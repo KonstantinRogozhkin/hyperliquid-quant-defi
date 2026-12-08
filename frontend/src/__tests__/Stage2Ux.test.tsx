@@ -470,4 +470,97 @@ describe("Stage 2 UX: Command Palette, Home Sparkline & Engines, Interactive Por
     expect(within(spreadsSec).queryByText("MEME")).not.toBeInTheDocument();
     expect(within(spreadsSec).getByText("SOL")).toBeInTheDocument();
   });
+
+  it("handles PR #164 review regressions: reserve sleeve filter, Cmd+K deal >20 reveal, hasDetailModal=false routing, and focused Esc Enter", async () => {
+    const overview = makeRichOverview();
+    // 1. Clicking HLP reserve sleeve chip filters to the HLP reserve row emitted under strategy_id="autopilot"
+    const user = userEvent.setup();
+    const { unmount } = render(
+      <LangProvider>
+        <PortfolioWorkspace
+          data={overview}
+          proMode={false}
+          accountScope="demo"
+          standaloneFundMode
+          onAccountScopeChange={() => undefined}
+          onNavigateRadar={() => undefined}
+          onNavigateStrategies={() => undefined}
+        />
+      </LangProvider>,
+    );
+
+    await user.click(screen.getByRole("button", { name: /HLP Community Vault Reserve 30\.0%/i }));
+    let dealRows = document.querySelectorAll("tr.deal-row");
+    expect(dealRows).toHaveLength(1);
+    expect(dealRows[0]).toHaveTextContent("HLP Vault");
+    unmount();
+
+    // 2. Cmd+K selecting deal #25 (beyond initial 20-row cap) expands list and opens PositionSpreadModal
+    const manyDeals = Array.from({ length: 25 }, (_, i) =>
+      makeDeal({ symbol: `COIN${i + 1}`, direction: "Long Spot / Short Perp" }),
+    );
+    const manyOverview = {
+      ...overview,
+      payback: { ...overview.payback!, open_positions: manyDeals },
+    } as OverviewPayload;
+
+    const requestedUrls: string[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      requestedUrls.push(url);
+      if (url.includes("/api/v1/overview")) {
+        return new Response(JSON.stringify(manyOverview), { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      if (url.includes("/api/v1/positions/spread-history")) {
+        return new Response(
+          JSON.stringify({
+            strategy_id: "spot_perp_paper",
+            symbol: "COIN25",
+            kind: "funding_arb",
+            legs: [],
+            series: [],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.includes("/build-info.json")) {
+        return new Response(JSON.stringify({ service: "hl-frontend", sha: "abc12345", built_at: "" }), { status: 200 });
+      }
+      if (url.includes("/api/v1/analytics")) {
+        return new Response(JSON.stringify({ generated_at_utc: overview.generated_at_utc, leaderboard: [], curves: {} }), {
+          status: 200,
+        });
+      }
+      return new Response(JSON.stringify({ authenticated: false }), { status: 200 });
+    });
+
+    render(<App />);
+    await screen.findByTestId("home-workspace");
+
+    // 3. Focusing Esc button inside Cmd+K and pressing Enter closes the palette (does not activate item 0)
+    await user.click(screen.getByTestId("cmdk-trigger"));
+    const palette1 = await screen.findByTestId("command-palette");
+    const escBtn = within(palette1).getByRole("button", { name: "Esc" });
+    escBtn.focus();
+    await user.keyboard("{Enter}");
+    expect(screen.queryByTestId("command-palette")).not.toBeInTheDocument();
+    expect(window.location.pathname).toBe("/");
+
+    // 4. Selecting hasDetailModal=false reserve guide routes to /strategies/guide without fetching /api/v1/strategies/*
+    await user.click(screen.getByTestId("cmdk-trigger"));
+    const palette2 = await screen.findByTestId("command-palette");
+    await user.type(within(palette2).getByRole("searchbox"), "HLP Community Vault");
+    await user.keyboard("{Enter}");
+    expect(await screen.findByTestId("strategy-guide-section")).toBeInTheDocument();
+    expect(window.location.pathname).toBe("/strategies/guide");
+    expect(requestedUrls.some((u) => u.includes("/api/v1/strategies/hlp_savings_reserve"))).toBe(false);
+
+    // Now pick deal #25 from Cmd+K -> opens PortfolioWorkspace with PositionSpreadModal on COIN25
+    await user.click(screen.getByTestId("cmdk-trigger"));
+    const palette3 = await screen.findByTestId("command-palette");
+    await user.type(within(palette3).getByRole("searchbox"), "COIN25");
+    await user.keyboard("{Enter}");
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByRole("heading", { name: "COIN25" })).toBeInTheDocument();
+  });
 });

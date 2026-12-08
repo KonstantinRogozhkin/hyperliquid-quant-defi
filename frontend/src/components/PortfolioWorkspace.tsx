@@ -36,10 +36,30 @@ function dealCategory(d: PaybackOpenPositionRow): "spread" | "cta" | "reserve" {
   return isReserveDeal(d) ? "reserve" : isCtaDeal(d) ? "cta" : "spread";
 }
 
-function matchesSleeveStrategy(sleeveName: string, dealStrategyId: string): boolean {
-  if (sleeveName === dealStrategyId) return true;
+function matchesSleeveDeal(sleeveName: string, deal: PaybackOpenPositionRow): boolean {
+  if (sleeveName === deal.strategy_id) return true;
+  if (sleeveName === "hlp_savings_reserve" || sleeveName === "tier0_lending_reserve" || sleeveName === "hyperevm_yield_stack") {
+    if (!isReserveDeal(deal)) return false;
+    const text = `${deal.symbol} ${deal.direction} ${deal.strategy_label_en} ${deal.strategy_label_ru}`.toLowerCase();
+    if (sleeveName === "hlp_savings_reserve") return text.includes("hlp");
+    if (sleeveName === "hyperevm_yield_stack") return text.includes("hyperevm") || text.includes("yield stack") || text.includes("evm");
+    return (
+      text.includes("lending") ||
+      text.includes("tier-0") ||
+      text.includes("tier0") ||
+      text.includes("лендинг") ||
+      (!text.includes("hlp") && !text.includes("hyperevm"))
+    );
+  }
   const g1 = getStrategyGuide(sleeveName);
-  const g2 = getStrategyGuide(dealStrategyId);
+  const g2 = getStrategyGuide(deal.strategy_id);
+  return Boolean(g1 && g2 && g1.id === g2.id);
+}
+
+function matchesSleeveSelection(sleeveName: string, selectedFilter: string): boolean {
+  if (sleeveName === selectedFilter) return true;
+  const g1 = getStrategyGuide(sleeveName);
+  const g2 = getStrategyGuide(selectedFilter);
   return Boolean(g1 && g2 && g1.id === g2.id);
 }
 
@@ -113,6 +133,13 @@ export function PortfolioWorkspace({
 
   useEffect(() => {
     if (!initialDealKey) return;
+    // Clear any conflicting filters and expand the full list so a Cmd+K selection
+    // past row 20 or outside the current filter is revealed rather than dropped.
+    setDealCatFilter("all");
+    setDealStratFilter("all");
+    setDealQuery("");
+    setDealSort("default");
+    setShowAllDeals(true);
     setOpenDealKey(initialDealKey);
     onInitialDealConsumed?.();
   }, [initialDealKey, onInitialDealConsumed]);
@@ -160,14 +187,17 @@ export function PortfolioWorkspace({
         seen.set(d.strategy_id, lang === "ru" ? d.strategy_label_ru : d.strategy_label_en);
       }
     }
+    if (dealStratFilter !== "all" && !seen.has(dealStratFilter)) {
+      seen.set(dealStratFilter, humanSleeveName(dealStratFilter, lang));
+    }
     return Array.from(seen.entries());
-  }, [openDeals, lang]);
+  }, [openDeals, dealStratFilter, lang]);
 
   const filteredDeals = useMemo(() => {
     const q = dealQuery.trim().toLowerCase();
     const list = openDeals.filter((d) => {
       if (dealCatFilter !== "all" && dealCategory(d) !== dealCatFilter) return false;
-      if (dealStratFilter !== "all" && !matchesSleeveStrategy(dealStratFilter, d.strategy_id)) return false;
+      if (dealStratFilter !== "all" && !matchesSleeveDeal(dealStratFilter, d)) return false;
       if (q) {
         const hay = `${d.symbol} ${d.strategy_id} ${d.strategy_label_en} ${d.strategy_label_ru} ${d.direction}`.toLowerCase();
         if (!hay.includes(q)) return false;
@@ -211,12 +241,17 @@ export function PortfolioWorkspace({
     dealCatFilter !== "all" || dealStratFilter !== "all" || dealQuery.trim() !== "" || dealSort !== "default";
 
   // Track the selected deal by identity, not row index: an overview refresh can drop / reorder positions.
+  // Fall back to allOpenDeals when a deal was opened directly from Cmd+K (e.g. an isolated sandbox position).
   const openDealIdx = openDealKey !== null ? visibleDeals.findIndex((d) => dealKey(d) === openDealKey) : -1;
-  const activeDeal = openDealIdx >= 0 ? visibleDeals[openDealIdx] : null;
+  const fallbackDeal =
+    openDealKey !== null && openDealIdx < 0
+      ? (allOpenDeals.find((d) => dealKey(d) === openDealKey) ?? null)
+      : null;
+  const activeDeal = openDealIdx >= 0 ? visibleDeals[openDealIdx] : fallbackDeal;
   const dealsLoaded = data !== null;
   useEffect(() => {
-    if (openDealKey !== null && dealsLoaded && openDealIdx < 0) setOpenDealKey(null);
-  }, [openDealKey, openDealIdx, dealsLoaded]);
+    if (openDealKey !== null && dealsLoaded && activeDeal === null) setOpenDealKey(null);
+  }, [openDealKey, activeDeal, dealsLoaded]);
   const stepDeal = (delta: number) => {
     if (openDealIdx < 0 || visibleDeals.length === 0) return;
     const next = visibleDeals[(openDealIdx + delta + visibleDeals.length) % visibleDeals.length];
@@ -454,7 +489,7 @@ export function PortfolioWorkspace({
               </div>
               <div className="home-alloc-bar" aria-label={t("Capital allocation", "Распределение капитала")}>
                 {allocatedSleeves.map((sl, idx) => {
-                  const selected = dealStratFilter !== "all" && matchesSleeveStrategy(sl.name, dealStratFilter);
+                  const selected = dealStratFilter !== "all" && matchesSleeveSelection(sl.name, dealStratFilter);
                   const label = humanSleeveName(sl.name, lang);
                   return (
                     <button
@@ -470,7 +505,7 @@ export function PortfolioWorkspace({
                       onClick={() => {
                         setDemoSubTab("summary");
                         setDealStratFilter((prev) =>
-                          prev !== "all" && matchesSleeveStrategy(sl.name, prev) ? "all" : sl.name,
+                          prev !== "all" && matchesSleeveSelection(sl.name, prev) ? "all" : sl.name,
                         );
                       }}
                     />
@@ -479,7 +514,7 @@ export function PortfolioWorkspace({
               </div>
               <div className="home-alloc-legend">
                 {allocatedSleeves.map((sl, idx) => {
-                  const selected = dealStratFilter !== "all" && matchesSleeveStrategy(sl.name, dealStratFilter);
+                  const selected = dealStratFilter !== "all" && matchesSleeveSelection(sl.name, dealStratFilter);
                   return (
                     <button
                       key={sl.name}
@@ -489,7 +524,7 @@ export function PortfolioWorkspace({
                       onClick={() => {
                         setDemoSubTab("summary");
                         setDealStratFilter((prev) =>
-                          prev !== "all" && matchesSleeveStrategy(sl.name, prev) ? "all" : sl.name,
+                          prev !== "all" && matchesSleeveSelection(sl.name, prev) ? "all" : sl.name,
                         );
                       }}
                     >
@@ -856,9 +891,9 @@ export function PortfolioWorkspace({
         <PositionSpreadModal
           deal={activeDeal}
           onClose={() => setOpenDealKey(null)}
-          onPrev={() => stepDeal(-1)}
-          onNext={() => stepDeal(1)}
-          position={{ index: openDealIdx, total: visibleDeals.length }}
+          onPrev={openDealIdx >= 0 ? () => stepDeal(-1) : undefined}
+          onNext={openDealIdx >= 0 ? () => stepDeal(1) : undefined}
+          position={openDealIdx >= 0 ? { index: openDealIdx, total: visibleDeals.length } : undefined}
         />
       )}
     </div>

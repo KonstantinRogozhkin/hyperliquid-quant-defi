@@ -255,10 +255,10 @@ export function CommandPalette({
           guide.tagline.ru,
         ].join(" "),
         onSelect: () => {
-          if (onSelectStrategy) {
+          if (guide.hasDetailModal && onSelectStrategy) {
             onSelectStrategy(guide.id);
           } else {
-            onNavigate("strategies", "showcase");
+            onNavigate("strategies", "guide");
           }
         },
       });
@@ -365,7 +365,9 @@ export function CommandPalette({
       if (flatList.length > 0) setActiveIdx((i) => (i - 1 + flatList.length) % flatList.length);
       return;
     }
-    if (e.key === "Enter") {
+    // Only intercept Enter when focus is on the search input; focused buttons (Esc, result items)
+    // must keep their native Enter activation.
+    if (e.key === "Enter" && e.target === inputRef.current) {
       e.preventDefault();
       selectIndex(activeIdx);
     }
@@ -427,6 +429,7 @@ export function CommandPalette({
                       type="button"
                       className={`cmdk-item ${isActive ? "cmdk-item-active" : ""}`}
                       onMouseEnter={() => setActiveIdx(flatIndex)}
+                      onFocus={() => setActiveIdx(flatIndex)}
                       onClick={() => selectIndex(flatIndex)}
                     >
                       <span className="cmdk-item-icon" aria-hidden="true">
