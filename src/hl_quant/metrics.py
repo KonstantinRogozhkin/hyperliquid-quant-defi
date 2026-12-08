@@ -3034,12 +3034,14 @@ def _emit_live_health_and_rl_metrics(
                 if d_num <= 1e-6:
                     ap_idle_weight += w_num
 
-        ledger_path = root / "hl_order_ledger" / "ledger.sqlite3"
-        try:
-            if ledger_path.is_file():
-                ledger_mb = round(ledger_path.stat().st_size / 1_000_000.0, 4)
-        except OSError:
-            ledger_mb = 0.0
+        for ledger_name in ("order_ledger.sqlite3", "ledger.sqlite3"):
+            ledger_path = root / "hl_order_ledger" / ledger_name
+            try:
+                if ledger_path.is_file():
+                    ledger_mb = round(ledger_path.stat().st_size / 1_000_000.0, 4)
+                    break
+            except OSError:
+                ledger_mb = 0.0
 
     b.emit(
         "hl_rl_ensemble_active_components",
