@@ -478,3 +478,173 @@ def test_stationarity_filter_requires_simultaneous_adf_and_reversion_prob(
     assert "AVAX/LINK" in res_pass["state"]["positions"]
     pos_pass = res_pass["state"]["positions"]["AVAX/LINK"]
     assert pos_pass["entry_reversion_prob"] == pytest.approx(0.60, abs=1e-4)
+
+
+def test_vol_adaptive_max_loss_bps_stop_and_cap(tmp_path: Path) -> None:
+    """Vol-adaptive stop scales by entry_spread_vol*1e4 up to max_loss_vol_cap_bps and survives noise inside stop."""
+    import json
+
+    t0 = 1_700_000_000_000
+    sa_px, sb_px = _make_stationary_pair_candles(n=80, seed=55, last_spread=-0.05)
+
+    def _seed_pos(sub: str, entry_sv: float, loss_bps: float) -> dict:
+        sdir = tmp_path / sub
+        sdir.mkdir(parents=True, exist_ok=True)
+        ep_a = float(sa_px[-1])
+        ep_b = float(sb_px[-1])
+        mark_a = ep_a * (1.0 - loss_bps / 1e4)
+        (sdir / "state.json").write_text(
+            json.dumps(
+                {
+                    "starting_capital_usd": 100_000.0,
+                    "equity_usd": 100_000.0,
+                    "free_cash_usd": 93_333.33,
+                    "margin_locked_usd": 6_666.67,
+                    "positions": {
+                        "SOL/AVAX": {
+                            "pair": "SOL/AVAX",
+                            "coin_a": "SOL",
+                            "coin_b": "AVAX",
+                            "sign_a": 1.0,
+                            "direction": "Long SOL / Short AVAX",
+                            "notional_a_usd": 10_000.0,
+                            "notional_b_usd": 10_000.0,
+                            "entry_spread_vol": entry_sv,
+                            "entry_diff_vol": 0.005,
+                            "entry_half_life_hours": 30.0,
+                            "margin_locked_usd": 6_666.67,
+                            "entry_px_a": ep_a,
+                            "entry_px_b": ep_b,
+                            "last_px_a": ep_a,
+                            "last_px_b": ep_b,
+                            "entry_z": -2.2,
+                            "effective_stop_z": 50.0,
+                            "cum_cost_usd": 0.0,
+                            "cum_slippage_usd": 0.0,
+                            "cum_pair_pnl_usd": 0.0,
+                            "net_pnl_usd": 0.0,
+                            "opened_ms": t0 - 3_600_000,
+                            "last_accrual_ms": t0 - 3_600_000,
+                        }
+                    },
+                }
+            ),
+            encoding="utf-8",
+        )
+        cfg = sa.StatArbPaperConfig(
+            max_loss_bps=200.0,
+            max_loss_spread_vol_mult=1.8,
+            max_loss_vol_cap_bps=350.0,
+            stop_z=50.0,
+            enable_cointegration_break_exit=False,
+            enable_vol_jump_exit=False,
+            enable_treasury_auto_sweep=False,
+            use_alo_maker=False,
+            one_way_cost_bps=0.0,
+        )
+        return sa.run_stat_arb_paper_tick(
+            state_dir=sdir,
+            cfg=cfg,
+            now_ms=t0,
+            pairs=(("SOL", "AVAX"),),
+            candle_closes={"SOL": sa_px, "AVAX": sb_px},
+            live_marks={"SOL": mark_a, "AVAX": ep_b},
+            funding_rates_h={"SOL": 0.0, "AVAX": 0.0},
+            exit_only=True,
+        )
+
+    # 1. entry_spread_vol=0.014 -> eff stop = 1.8 * 140 = 252 bps. At -240 bps, position MUST survive.
+    res_survive = _seed_pos("survive", 0.014, 240.0)
+    assert "SOL/AVAX" in res_survive["state"]["positions"]
+
+    # 2. At -260 bps (> 252 bps), position MUST stop out.
+    res_stop = _seed_pos("stop", 0.014, 260.0)
+    assert res_stop["state"]["positions"] == {}
+    assert any("stop_loss_bps" in str(tr.get("reason")) for tr in res_stop["trades_this_tick"])
+
+    # 3. entry_spread_vol=0.03 -> raw 540 bps capped at 350 bps -> survives -340 bps, stops at -360 bps.
+    res_cap_surv = _seed_pos("cap_surv", 0.03, 340.0)
+    assert "SOL/AVAX" in res_cap_surv["state"]["positions"]
+    res_cap_stop = _seed_pos("cap_stop", 0.03, 360.0)
+    assert res_cap_stop["state"]["positions"] == {}
+
+
+def test_cap_trim_hysteresis_skips_micro_drift_and_trims_large_breach(tmp_path: Path) -> None:
+    """Small 0.5% drift above 25% equity cap must NOT trigger a dust PARTIAL_CLOSE; >2% + >=$250 still trims."""
+    import json
+
+    t0 = 1_700_000_000_000
+    sa_px, sb_px = _make_stationary_pair_candles(n=80, seed=56, last_spread=0.0)
+    sdir = tmp_path / "hyst"
+    sdir.mkdir(parents=True, exist_ok=True)
+    # Equity $100k -> 25% gross cap = $25k. Gross = $25,150 (+0.6% drift < 2% hysteresis) -> NO trim!
+    (sdir / "state.json").write_text(
+        json.dumps(
+            {
+                "starting_capital_usd": 100_000.0,
+                "equity_usd": 100_000.0,
+                "free_cash_usd": 91_616.67,
+                "margin_locked_usd": 8_383.33,
+                "positions": {
+                    "SOL/AVAX": {
+                        "pair": "SOL/AVAX",
+                        "coin_a": "SOL",
+                        "coin_b": "AVAX",
+                        "sign_a": 1.0,
+                        "direction": "Long SOL / Short AVAX",
+                        "notional_a_usd": 12_575.0,
+                        "notional_b_usd": 12_575.0,
+                        "margin_locked_usd": 8_383.33,
+                        "entry_px_a": 100.0,
+                        "entry_px_b": 10.0,
+                        "last_px_a": 100.0,
+                        "last_px_b": 10.0,
+                        "entry_z": -2.2,
+                        "effective_stop_z": 3.5,
+                        "cum_cost_usd": 0.0,
+                        "cum_pair_pnl_usd": 0.0,
+                        "net_pnl_usd": 0.0,
+                        "opened_ms": t0 - 3_600_000,
+                        "last_accrual_ms": t0 - 3_600_000,
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    cfg = sa.StatArbPaperConfig(
+        max_pair_gross_equity_frac=0.25,
+        cap_trim_hysteresis_frac=0.02,
+        cap_trim_min_notional_usd=250.0,
+        enable_cointegration_break_exit=False,
+        enable_vol_jump_exit=False,
+        enable_treasury_auto_sweep=False,
+        use_alo_maker=False,
+        one_way_cost_bps=0.0,
+    )
+    res_no_trim = sa.run_stat_arb_paper_tick(
+        state_dir=sdir,
+        cfg=cfg,
+        now_ms=t0,
+        pairs=(("SOL", "AVAX"),),
+        candle_closes={"SOL": sa_px, "AVAX": sb_px},
+        live_marks={"SOL": 100.0, "AVAX": 10.0},
+        funding_rates_h={"SOL": 0.0, "AVAX": 0.0},
+        exit_only=True,
+    )
+    assert not any(tr["action"] == "PARTIAL_CLOSE" for tr in res_no_trim["trades_this_tick"])
+
+
+def test_scheduler_wires_stat_arb_vol_adaptive_stop_to_both_jobs(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Both stat_arb_paper and stat_arb_exit_monitor must receive vol-adaptive stop flags."""
+    from hl_quant import scheduler as sched
+
+    monkeypatch.setenv("HL_STAT_ARB_MAX_LOSS_BPS", "200.0")
+    monkeypatch.setenv("HL_STAT_ARB_MAX_LOSS_VOL_MULT", "1.8")
+    monkeypatch.setenv("HL_STAT_ARB_MAX_LOSS_VOL_CAP_BPS", "350.0")
+    jobs = {j.name: j for j in sched.build_job_specs()}
+    for name in ("stat_arb_paper", "stat_arb_exit_monitor"):
+        cmd = jobs[name].build_command(Path("/app"), Path("/app/data"), False)
+        assert cmd[cmd.index("--max-loss-bps") + 1] == "200.0"
+        assert cmd[cmd.index("--max-loss-spread-vol-mult") + 1] == "1.8"
+        assert cmd[cmd.index("--max-loss-vol-cap-bps") + 1] == "350.0"

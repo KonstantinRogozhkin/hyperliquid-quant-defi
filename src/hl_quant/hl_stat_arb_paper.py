@@ -270,6 +270,10 @@ class StatArbPaperConfig:
     blacklisted_pairs: tuple[str, ...] = ()
     extra_pairs: tuple[tuple[str, str], ...] = ()
     max_loss_bps: float = 0.0
+    max_loss_spread_vol_mult: float = 0.0  # > 0 scales MAE stop-loss by entry_spread_vol * 1e4 (capped by max_loss_vol_cap_bps)
+    max_loss_vol_cap_bps: float = 350.0  # Hard safety cap (bps) for vol-adaptive MAE stop-loss
+    cap_trim_hysteresis_frac: float = 0.02  # 2% hysteresis buffer above equity cap before partial cap_trim fires
+    cap_trim_min_notional_usd: float = 250.0  # Skip dust partial trims (< $250/leg) unless breach exceeds 5% of ceiling
     min_take_profit_roe_bps: float = 0.0
     max_drift_divergence_ann_pct: float = 0.0  # > 0 rejects pairs with |ann_drift_a - ann_drift_b| > threshold (%)
     enable_vol_normalized_drift_filter: bool = False  # When True, use vol-normalized drift t-stat (|cum_diff| / (bar_sd * sqrt(T))) instead of flat ann %
@@ -2216,11 +2220,19 @@ def _run_stat_arb_paper_tick_locked(
                             max(cur_trail_bps, float(cfg.mfe_breakeven_stop_bps), dyn_trail_bps),
                             2,
                         )
+                eff_max_loss_bps = max(0.0, float(cfg.max_loss_bps))
+                if eff_max_loss_bps > 0.0 and float(cfg.max_loss_spread_vol_mult) > 0.0:
+                    ent_sv = _f(pos.get("entry_spread_vol"), 0.0)
+                    if ent_sv > 1e-8:
+                        vol_stop = float(cfg.max_loss_spread_vol_mult) * ent_sv * 1e4
+                        eff_max_loss_bps = max(eff_max_loss_bps, vol_stop)
+                    if float(cfg.max_loss_vol_cap_bps) > 0.0:
+                        eff_max_loss_bps = min(eff_max_loss_bps, float(cfg.max_loss_vol_cap_bps))
                 if acct_liquidated:
                     exit_reason = "cross_margin_liquidation"
                 elif hours_held >= cfg.max_hold_hours:
                     exit_reason = "max_hold"
-                elif cfg.max_loss_bps > 0.0 and net_pnl_bps <= -cfg.max_loss_bps:
+                elif eff_max_loss_bps > 0.0 and net_pnl_bps <= -eff_max_loss_bps:
                     exit_reason = f"stop_loss_bps({net_pnl_bps:+.1f}bps)"
                 elif cfg.time_stop_half_life_mult > 0.0 and entry_hl > 0.0 and hours_held > cfg.time_stop_half_life_mult * entry_hl:
                     exit_reason = f"time_stop({hours_held:.1f}h>{cfg.time_stop_half_life_mult:.1f}x{entry_hl:.1f}h)"
@@ -2313,7 +2325,8 @@ def _run_stat_arb_paper_tick_locked(
                     max_leg_ntl = max(ntl_a, ntl_b)
                     gross_ceiling = (eff_gross_cap_frac * post_mtm_eq) if eff_gross_cap_frac > 0.0 else float("inf")
                     leg_ceiling = (eff_leg_cap_frac * post_mtm_eq) if eff_leg_cap_frac > 0.0 else float("inf")
-                    if (cur_gross > gross_ceiling * 1.005) or (max_leg_ntl > leg_ceiling * 1.005):
+                    hyst_mult = 1.0 + max(0.005, float(cfg.cap_trim_hysteresis_frac))
+                    if (cur_gross > gross_ceiling * hyst_mult) or (max_leg_ntl > leg_ceiling * hyst_mult):
                         scale_factor = min(
                             (gross_ceiling / cur_gross) if (cur_gross > 0.0 and math.isfinite(gross_ceiling)) else 1.0,
                             (leg_ceiling / max_leg_ntl) if (max_leg_ntl > 0.0 and math.isfinite(leg_ceiling)) else 1.0,
@@ -2326,6 +2339,10 @@ def _run_stat_arb_paper_tick_locked(
                             trim_ntl_a = ntl_a * trim_frac
                             trim_ntl_b = ntl_b * trim_frac
                             trim_leg_ntl = 0.5 * (trim_ntl_a + trim_ntl_b)
+                            severe_breach = (cur_gross > gross_ceiling * 1.05) or (max_leg_ntl > leg_ceiling * 1.05)
+                            if (not severe_breach) and trim_leg_ntl < max(0.0, float(cfg.cap_trim_min_notional_usd)):
+                                trim_leg_ntl = 0.0
+                        if not exit_reason and scale_factor < 1.0 and trim_leg_ntl > 0.0:
                             if cfg.use_alo_maker and (has_live_marks or has_books):
                                 if alo_exit_safe:
                                     trim_exit_cost = alo_exit_cost * trim_frac

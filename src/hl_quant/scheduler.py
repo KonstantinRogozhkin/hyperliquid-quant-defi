@@ -710,6 +710,15 @@ def build_job_specs() -> list[JobSpec]:
         rev_prob_env = os.environ.get("HL_STAT_ARB_STATIONARITY_MIN_REV_PROB", "").strip()
         if rev_prob_env:
             cmd.extend(["--stationarity-min-reversion-prob", rev_prob_env])
+        max_loss_env = os.environ.get("HL_STAT_ARB_MAX_LOSS_BPS", "").strip()
+        if max_loss_env:
+            cmd.extend(["--max-loss-bps", max_loss_env])
+        max_loss_vol_mult_env = os.environ.get("HL_STAT_ARB_MAX_LOSS_VOL_MULT", "").strip()
+        if max_loss_vol_mult_env:
+            cmd.extend(["--max-loss-spread-vol-mult", max_loss_vol_mult_env])
+        max_loss_vol_cap_env = os.environ.get("HL_STAT_ARB_MAX_LOSS_VOL_CAP_BPS", "").strip()
+        if max_loss_vol_cap_env:
+            cmd.extend(["--max-loss-vol-cap-bps", max_loss_vol_cap_env])
         if _env_flag("HL_STAT_ARB_VOL_ADAPTIVE_ENTRY_Z", True):
             cmd.append("--enable-vol-adaptive-entry-z")
         else:
