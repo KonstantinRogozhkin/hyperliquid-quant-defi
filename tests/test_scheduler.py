@@ -372,3 +372,24 @@ def test_worker_sends_cooldown_gated_failure_and_recovery_alerts(tmp_path: Path)
     # Subsequent healthy run sends no alert
     assert sched.run_job(job) == 0
     assert len(sent_alerts) == 2
+
+
+def test_micro_alpha_scheduler_flags_are_accepted_by_cli(tmp_path, monkeypatch):
+    """Регрессия: каждый --флаг, который планировщик передаёт micro_alpha CLI, должен существовать в Typer-команде."""
+    import importlib.util
+
+    import typer.main
+
+    script = Path(__file__).resolve().parents[1] / "scripts/analytics/run_hl_micro_alpha_paper_tick.py"
+    spec = importlib.util.spec_from_file_location("_micro_alpha_cli", script)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    command = typer.main.get_command(mod.app)
+    known = {opt for param in command.params for opt in (*param.opts, *param.secondary_opts)}
+
+    jobs = {j.name: j for j in build_job_specs()}
+    for env in ("true", "false"):
+        monkeypatch.setenv("HL_MICRO_ALPHA_OI_SCALED_CLIP_GATE", env)
+        cmd = jobs["micro_alpha_paper"].build_command(Path("/app"), tmp_path, False)
+        unknown = [a for a in cmd if a.startswith("--") and a not in known]
+        assert not unknown, unknown

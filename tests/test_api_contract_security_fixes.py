@@ -212,6 +212,8 @@ def test_limit_validation_and_pre_cache_canonicalization_prevent_cache_eviction(
     assert trades_calls[1]["status"] == "open"
 
     # Gates limit clamping before cache key: 150 distinct limits > 100 share 1 cache entry
+    # Pin wall clock inside a single 30s TTL bucket so slow CI runners never flake across a bucket boundary.
+    monkeypatch.setattr(api_app_mod.time, "time", lambda: 1_800_000_005.0)
     for i in range(150):
         rg = client.get(f"/api/v1/diagnostics/gates?window=24h&limit={101 + i}")
         assert rg.status_code == 200
