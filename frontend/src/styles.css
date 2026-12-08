@@ -3688,3 +3688,162 @@ tr.deal-row:focus-visible .deal-chevron {
     padding-top: 24px;
   }
 }
+
+
+/* ============================================================================
+   Stage 3 Polish: Interactive Chart Hover Readouts, Scanner Smart Presets &
+   Collapsible Desktop Sidebar
+   ============================================================================ */
+
+.chart-interactive-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.chart-svg-hoverable {
+  cursor: crosshair;
+}
+
+.chart-hover-readout {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: rgba(15, 23, 42, 0.9);
+  border: 1px solid #334155;
+  font-size: 12px;
+}
+
+.chart-hover-date {
+  color: var(--cyan);
+  font-weight: 600;
+  padding-right: 8px;
+  border-right: 1px solid var(--border);
+}
+
+.chart-hover-items {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+}
+
+.chart-hover-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--text);
+}
+
+.chart-hover-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  display: inline-block;
+  flex-shrink: 0;
+}
+
+.scanner-presets {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 10px;
+  padding-bottom: 10px;
+  border-bottom: 1px dashed var(--border);
+}
+
+/* Collapsible Desktop Sidebar */
+
+.sidebar-brand-mini {
+  display: none;
+  font-size: 15px;
+  font-weight: 800;
+  color: var(--cyan);
+  letter-spacing: 0.04em;
+}
+
+.sidebar-collapse-btn {
+  padding: 2px 7px;
+  font-size: 12px;
+  line-height: 1.2;
+}
+
+.desk-sidebar {
+  transition: width 0.16s ease, transform 0.2s ease;
+}
+
+@media (min-width: 961px) {
+  .desk-sidebar-collapsed {
+    width: 68px;
+  }
+
+  .desk-sidebar-collapsed .sidebar-brand {
+    padding: 14px 10px 10px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .desk-sidebar-collapsed .sidebar-brand-title,
+  .desk-sidebar-collapsed .sidebar-status-btn,
+  .desk-sidebar-collapsed .sidebar-group-title,
+  .desk-sidebar-collapsed .sidebar-badge,
+  .desk-sidebar-collapsed .sidebar-footer {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
+  }
+
+  .desk-sidebar-collapsed .sidebar-item-text {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
+  }
+
+  .desk-sidebar-collapsed .sidebar-brand-mini {
+    display: block;
+    text-align: center;
+  }
+
+  .desk-sidebar-collapsed .sidebar-brand-meta {
+    margin-top: 0;
+    justify-content: center;
+  }
+
+  .desk-sidebar-collapsed .sidebar-nav {
+    padding: 10px 8px;
+    gap: 10px;
+  }
+
+  .desk-sidebar-collapsed .sidebar-item {
+    justify-content: center;
+    padding: 9px 0;
+  }
+
+  .desk-sidebar-collapsed .sidebar-item-icon {
+    font-size: 16px;
+  }
+}
+
+@media (max-width: 960px) {
+  .sidebar-collapse-btn {
+    display: none;
+  }
+}

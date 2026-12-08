@@ -1,7 +1,8 @@
-import { render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import App from "../App";
+import { EquityCurveChart, MultiSeriesChart, PaybackFanChart } from "../components/Charts";
 import { PortfolioWorkspace } from "../components/PortfolioWorkspace";
 import { LangProvider } from "../i18n";
 import type { OverviewPayload, PaybackOpenPositionRow } from "../types";
@@ -294,5 +295,179 @@ describe("Stage 2 UX: Command Palette, Home Sparkline & Engines, Interactive Por
     dealRows = document.querySelectorAll("tr.deal-row");
     expect(dealRows).toHaveLength(1);
     expect(dealRows[0]).toHaveTextContent("HYPE");
+  });
+
+  it("renders interactive hover crosshairs and readouts on MultiSeriesChart, EquityCurveChart, and PaybackFanChart", () => {
+    const { container } = render(
+      <LangProvider>
+        <div>
+          <MultiSeriesChart
+            dates={["2026-12-01", "2026-12-02", "2026-12-03"]}
+            series={[
+              { id: "ap", name: "Autopilot", color: "#10b981", values: [0, 1.25, 2.5] },
+              { id: "btc", name: "BTC", color: "#f59e0b", values: [0, -1.0, -3.0] },
+            ]}
+          />
+          <EquityCurveChart values={[10_000, 10_150, 10_320]} initialValue={10_000} />
+          <PaybackFanChart
+            startingCapitalUsd={250_000}
+            etaDays={10}
+            etaDateUtc="2026-12-18"
+            history={[
+              { date: "2026-12-06", equity_usd: 249_800 },
+              { date: "2026-12-08", equity_usd: 249_950 },
+            ]}
+            forecast={[
+              { day_offset: 0, date: "2026-12-08", current_pace_usd: 249_950, target_mode_usd: 249_950, conservative_usd: 249_950 },
+              { day_offset: 30, date: "2027-01-07", current_pace_usd: 253_500, target_mode_usd: 254_200, conservative_usd: 251_800 },
+            ]}
+          />
+        </div>
+      </LangProvider>,
+    );
+
+    const svgs = container.querySelectorAll("svg");
+    svgs.forEach((svg) => {
+      vi.spyOn(svg, "getBoundingClientRect").mockReturnValue({
+        left: 0,
+        top: 0,
+        width: 800,
+        height: 220,
+        right: 800,
+        bottom: 220,
+        x: 0,
+        y: 0,
+        toJSON: () => ({}),
+      });
+    });
+
+    // MultiSeriesChart hover shows crosshair and exact % readout, then clears on leave
+    const multiSvg = screen.getByRole("img", { name: "Multi-strategy cumulative performance chart" });
+    fireEvent.mouseMove(multiSvg, { clientX: 780, clientY: 100 });
+    expect(screen.getByTestId("chart-crosshair")).toBeInTheDocument();
+    expect(screen.getByTestId("chart-hover-readout")).toHaveTextContent("Autopilot:");
+    expect(screen.getByTestId("chart-hover-readout")).toHaveTextContent("+2.50%");
+    fireEvent.mouseLeave(multiSvg);
+    expect(screen.queryByTestId("chart-hover-readout")).not.toBeInTheDocument();
+
+    // EquityCurveChart hover shows tick & exact equity readout
+    const eqSvg = screen.getByRole("img", { name: "Equity curve" });
+    fireEvent.mouseMove(eqSvg, { clientX: 400, clientY: 60 });
+    expect(screen.getByTestId("equity-hover-marker")).toBeInTheDocument();
+    expect(screen.getByTestId("equity-hover-readout")).toHaveTextContent("$10,150.00");
+    fireEvent.mouseLeave(eqSvg);
+    expect(screen.queryByTestId("equity-hover-readout")).not.toBeInTheDocument();
+
+    // PaybackFanChart hover on forecast side shows target / current / conservative readout
+    const fanSvg = screen.getByRole("img", { name: /Capital trajectory and forecast fan chart/i });
+    fireEvent.mouseMove(fanSvg, { clientX: 760, clientY: 100 });
+    expect(screen.getByTestId("fan-crosshair")).toBeInTheDocument();
+    expect(screen.getByTestId("fan-hover-readout")).toHaveTextContent("$254,200");
+    fireEvent.mouseLeave(fanSvg);
+    expect(screen.queryByTestId("fan-hover-readout")).not.toBeInTheDocument();
+  });
+
+  it("toggles and persists collapsible desktop sidebar and applies 1-click Market Scanner presets", async () => {
+    const overview = makeRichOverview();
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes("/api/v1/overview")) {
+        return new Response(JSON.stringify(overview), { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      if (url.includes("/build-info.json")) {
+        return new Response(JSON.stringify({ service: "hl-frontend", sha: "abc12345", built_at: "" }), { status: 200 });
+      }
+      if (url.includes("/api/v1/analytics")) {
+        return new Response(JSON.stringify({ generated_at_utc: overview.generated_at_utc, leaderboard: [], curves: {} }), {
+          status: 200,
+        });
+      }
+      if (url.includes("/api/v1/live/arb-spreads")) {
+        return new Response(
+          JSON.stringify({
+            observed_at_utc: "2026-12-08 12:00:00 UTC",
+            observed_at_ms: 1796731200000,
+            cache_hit: false,
+            cache_age_s: 0,
+            cache_ttl_s: 4,
+            hl_markets_count: 150,
+            venues_ok: ["hyperliquid", "binance", "lighter"],
+            venues_failed: {},
+            total_candidates: 2,
+            count: 2,
+            rows: [
+              {
+                coin: "SOL",
+                venue: "binance",
+                venue_label: "Binance",
+                venue_type: "CEX",
+                direction: "Short HL / Long Binance",
+                short_hl: true,
+                hl_mark_px: 200,
+                venue_mark_px: 199.8,
+                favorable_basis_bps: 10,
+                hl_apr_pct: 45,
+                venue_apr_pct: 10,
+                spread_apr_pct: 35,
+                rt_cost_bps: 14,
+                breakeven_hours: 3.5,
+                hl_vol_m: 120,
+                venue_vol_m: 400,
+                hl_oi_m: 80,
+                venue_oi_m: 200,
+                quality_score: 88,
+                risk_flags: [],
+              },
+              {
+                coin: "MEME",
+                venue: "lighter",
+                venue_label: "Lighter",
+                venue_type: "DEX",
+                direction: "Short HL / Long Lighter",
+                short_hl: true,
+                hl_mark_px: 1,
+                venue_mark_px: 0.95,
+                favorable_basis_bps: -40,
+                hl_apr_pct: 60,
+                venue_apr_pct: 5,
+                spread_apr_pct: 55,
+                rt_cost_bps: 14,
+                breakeven_hours: 2.2,
+                hl_vol_m: 0.5,
+                venue_vol_m: 0.2,
+                hl_oi_m: 0.3,
+                venue_oi_m: 0.1,
+                quality_score: 20,
+                risk_flags: ["ORACLE_DECOUPLING"],
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response(JSON.stringify({ authenticated: false }), { status: 200 });
+    });
+
+    const user = userEvent.setup();
+    render(<App />);
+    await screen.findByTestId("home-workspace");
+
+    // Collapse desktop sidebar & verify persistence
+    const collapseBtn = screen.getByTestId("sidebar-collapse-btn");
+    await user.click(collapseBtn);
+    expect(collapseBtn).toHaveAttribute("aria-pressed", "true");
+    expect(window.localStorage.getItem("hl_desk_sidebar_collapsed")).toBe("1");
+
+    // Navigate to Market Radar even while sidebar is collapsed
+    const nav = screen.getByRole("navigation", { name: /Dashboard sections/i });
+    await user.click(within(nav).getByRole("button", { name: /Market Radar/i }));
+    const spreadsSec = await screen.findByTestId("live-arb-spreads-section");
+    expect(await within(spreadsSec).findByText("MEME")).toBeInTheDocument();
+
+    // Apply "⭐ Best Clean (1/coin)" preset -> hides ORACLE_DECOUPLING MEME trap, keeps clean SOL
+    const presets = within(spreadsSec).getByTestId("scanner-presets");
+    await user.click(within(presets).getByRole("button", { name: /Best Clean/i }));
+    expect(within(spreadsSec).queryByText("MEME")).not.toBeInTheDocument();
+    expect(within(spreadsSec).getByText("SOL")).toBeInTheDocument();
   });
 });

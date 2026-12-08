@@ -1363,6 +1363,88 @@ export function LiveAccountTab({
             {viewMode === "spreads" && pollControls}
           </div>
 
+          {/* One-click Smart Filter Presets */}
+          <div className="scanner-presets" role="group" aria-label={t("Quick filter presets", "Быстрые пресеты фильтров")} data-testid="scanner-presets">
+            <span className="section-sub">{t("Presets:", "Пресеты:")}</span>
+            <button
+              type="button"
+              className={`btn btn-sm ${
+                venueTypeFilter === "ALL" && venueFilter === "ALL" && !hideTraps && !bestPerCoin && minSpreadApr === 10 && minVolUsd === 0
+                  ? "tab-active"
+                  : ""
+              }`}
+              onClick={() => {
+                setVenueTypeFilter("ALL");
+                setVenueFilter("ALL");
+                setCoinFilter("");
+                setMinSpreadApr(10);
+                setMinVolUsd(0);
+                setHideTraps(false);
+                setBestPerCoin(false);
+                setSortField("default");
+                setSortDir("desc");
+              }}
+            >
+              {t("All Spreads", "Все спреды")}
+            </button>
+            <button
+              type="button"
+              className={`btn btn-sm ${
+                hideTraps && bestPerCoin && sortField === "quality_score" ? "tab-active" : ""
+              }`}
+              onClick={() => {
+                setVenueTypeFilter("ALL");
+                setVenueFilter("ALL");
+                setMinSpreadApr(15);
+                setMinVolUsd(0);
+                setHideTraps(true);
+                setBestPerCoin(true);
+                setSortField("quality_score");
+                setSortDir("desc");
+              }}
+            >
+              {t("⭐ Best Clean (1/coin)", "⭐ Лучшие без ловушек")}
+            </button>
+            <button
+              type="button"
+              className={`btn btn-sm ${
+                hideTraps && bestPerCoin && sortField === "effective_breakeven_hours" && sortDir === "asc"
+                  ? "tab-active"
+                  : ""
+              }`}
+              onClick={() => {
+                setVenueTypeFilter("ALL");
+                setVenueFilter("ALL");
+                setMinSpreadApr(15);
+                setMinVolUsd(0);
+                setHideTraps(true);
+                setBestPerCoin(true);
+                setSortField("effective_breakeven_hours");
+                setSortDir("asc");
+              }}
+            >
+              {t("⚡ Fastest Payback", "⚡ Быстрая окупаемость")}
+            </button>
+            <button
+              type="button"
+              className={`btn btn-sm ${
+                venueTypeFilter === "CEX" && hideTraps && minVolUsd >= 1_000_000 ? "tab-active" : ""
+              }`}
+              onClick={() => {
+                setVenueTypeFilter("CEX");
+                setVenueFilter("ALL");
+                setMinSpreadApr(10);
+                setMinVolUsd(1_000_000);
+                setHideTraps(true);
+                setBestPerCoin(true);
+                setSortField("spread_apr_pct");
+                setSortDir("desc");
+              }}
+            >
+              {t("🏛 Liquid CEX × HL", "🏛 Ликвидные CEX × HL")}
+            </button>
+          </div>
+
           <div className="controls" style={{ marginBottom: 12 }}>
             <div className="segmented" role="group" aria-label={t("Venue type", "Тип биржи")}>
               {(["ALL", "CEX", "DEX"] as const).map((vt) => (

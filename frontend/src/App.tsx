@@ -67,6 +67,15 @@ export type { WorkspaceId } from "./types";
 export type UiMode = "simple" | "pro";
 
 const UI_MODE_STORAGE_KEY = "hl_desk_ui_mode";
+const SIDEBAR_COLLAPSED_KEY = "hl_desk_sidebar_collapsed";
+
+function detectInitialSidebarCollapsed(): boolean {
+  try {
+    return window.localStorage.getItem(SIDEBAR_COLLAPSED_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
 
 interface NavItemDef {
   id: WorkspaceId;
@@ -170,6 +179,7 @@ function Desk() {
   const { lang, t, g } = useLang();
   const [route, setRoute] = useState<DeskRoute>(readCurrentRoute);
   const [mobileNavOpen, setMobileNavOpen] = useState<boolean>(false);
+  const [sidebarCollapsed, setSidebarCollapsedState] = useState<boolean>(detectInitialSidebarCollapsed);
   const [paletteOpen, setPaletteOpen] = useState<boolean>(false);
   const [quickStrategyId, setQuickStrategyId] = useState<string | null>(null);
   const [pendingDealKey, setPendingDealKey] = useState<string | null>(null);
@@ -231,6 +241,18 @@ function Desk() {
     } catch {
       // Non-persistent preference is fine
     }
+  }, []);
+
+  const toggleSidebarCollapsed = useCallback(() => {
+    setSidebarCollapsedState((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem(SIDEBAR_COLLAPSED_KEY, next ? "1" : "0");
+      } catch {
+        // Non-persistent preference is fine
+      }
+      return next;
+    });
   }, []);
 
   // Restore the MetaMask SIWE session (HttpOnly cookie, 14d TTL) on page load so the header wallet
@@ -445,7 +467,7 @@ function Desk() {
 
       {/* Left Sidebar Navigation */}
       <aside
-        className={`desk-sidebar ${mobileNavOpen ? "desk-sidebar-open" : ""}`}
+        className={`desk-sidebar ${mobileNavOpen ? "desk-sidebar-open" : ""} ${sidebarCollapsed ? "desk-sidebar-collapsed" : ""}`}
         aria-label={t("Sidebar", "Боковое меню")}
       >
         <div className="sidebar-brand">
@@ -453,8 +475,12 @@ function Desk() {
             type="button"
             className="sidebar-brand-btn"
             onClick={() => navigate("home")}
+            title="Hyperliquid Quant DeFi · Live Desk"
           >
-            <h1>Hyperliquid Quant DeFi · Live Desk</h1>
+            <h1 className="sidebar-brand-title">Hyperliquid Quant DeFi · Live Desk</h1>
+            <span className="sidebar-brand-mini mono" aria-hidden="true">
+              HL
+            </span>
           </button>
           <div className="sidebar-brand-meta">
             <button
@@ -462,10 +488,22 @@ function Desk() {
               className="sidebar-status-btn"
               onClick={() => navigate("system")}
               style={{ color: workerState === "stale" ? "var(--amber)" : "var(--green)" }}
+              title={workerState === "stale" ? t("Worker Stale", "Воркер устарел") : t("System Online", "Система в норме")}
             >
               {workerState === "stale"
                 ? t("● Worker Stale", "● Воркер устарел")
                 : t("● System Online", "● Система в норме")}
+            </button>
+            <button
+              type="button"
+              className="btn btn-sm sidebar-collapse-btn"
+              data-testid="sidebar-collapse-btn"
+              aria-label={sidebarCollapsed ? t("Expand sidebar", "Развернуть меню") : t("Collapse sidebar", "Свернуть меню")}
+              aria-pressed={sidebarCollapsed}
+              title={sidebarCollapsed ? t("Expand sidebar", "Развернуть меню") : t("Collapse sidebar", "Свернуть меню")}
+              onClick={toggleSidebarCollapsed}
+            >
+              {sidebarCollapsed ? "»" : "«"}
             </button>
             <button
               type="button"
@@ -495,11 +533,13 @@ function Desk() {
                     : item.id === "radar" && anyAlert
                       ? "⚡"
                       : item.badge;
+                const itemLabel = lang === "ru" ? item.ru : item.en;
                 return (
                   <button
                     key={item.id}
                     type="button"
                     aria-current={isActive ? "page" : undefined}
+                    title={sidebarCollapsed ? itemLabel : undefined}
                     className={`sidebar-item ${isActive ? "sidebar-item-active" : ""}`}
                     onClick={() => navigate(item.id, item.defaultSub)}
                   >
@@ -507,7 +547,7 @@ function Desk() {
                       <span className="sidebar-item-icon" aria-hidden="true">
                         {item.icon}
                       </span>
-                      <span>{lang === "ru" ? item.ru : item.en}</span>
+                      <span className="sidebar-item-text">{itemLabel}</span>
                     </span>
                     {badgeText && (
                       <span
