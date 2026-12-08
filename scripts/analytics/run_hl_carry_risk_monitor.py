@@ -69,6 +69,14 @@ def build_sleeve_commands(root: Path, data_root: Path, python_exe: str | None = 
     ]
     if _env_flag("HL_SPOT_PERP_PORTFOLIO_MARGIN", True):
         spot_perp_cmd.append("--enable-portfolio-margin")
+    if os.environ.get("HL_SPOT_PERP_HLP_RESERVE_SHARE"):
+        spot_perp_cmd.extend(["--hlp-reserve-share", os.environ["HL_SPOT_PERP_HLP_RESERVE_SHARE"]])
+    if os.environ.get("HL_SPOT_PERP_MAX_HLP_RESERVE_SHARE"):
+        spot_perp_cmd.extend(["--max-hlp-reserve-share", os.environ["HL_SPOT_PERP_MAX_HLP_RESERVE_SHARE"]])
+    if os.environ.get("HL_SPOT_PERP_IDLE_SWEEP_MAX_HLP_SHARE"):
+        spot_perp_cmd.extend(
+            ["--idle-sweep-max-hlp-share", os.environ["HL_SPOT_PERP_IDLE_SWEEP_MAX_HLP_SHARE"]]
+        )
     spot_perp_cmd.append("--exit-only")
 
     cross_dex_cmd = [
@@ -95,8 +103,14 @@ def build_sleeve_commands(root: Path, data_root: Path, python_exe: str | None = 
         "--enable-aster" if _env_flag("HL_CROSS_DEX_ENABLE_ASTER", True) else "--no-enable-aster",
         "--enable-variational" if _env_flag("HL_CROSS_DEX_ENABLE_VARIATIONAL", True) else "--no-enable-variational",
         "--enable-grvt" if _env_flag("HL_CROSS_DEX_ENABLE_GRVT", True) else "--no-enable-grvt",
-        "--exit-only",
     ]
+    if os.environ.get("HL_CROSS_DEX_MAX_SLOTS"):
+        cross_dex_cmd.extend(["--max-slots", os.environ["HL_CROSS_DEX_MAX_SLOTS"]])
+    if os.environ.get("HL_CROSS_DEX_SLOT_NOTIONAL_USD"):
+        cross_dex_cmd.extend(["--slot-notional-usd", os.environ["HL_CROSS_DEX_SLOT_NOTIONAL_USD"]])
+    if os.environ.get("HL_CROSS_DEX_PER_LEG_LEVERAGE"):
+        cross_dex_cmd.extend(["--per-leg-leverage", os.environ["HL_CROSS_DEX_PER_LEG_LEVERAGE"]])
+    cross_dex_cmd.append("--exit-only")
 
     hip3_cmd = [
         py,
@@ -166,8 +180,14 @@ def build_sleeve_commands(root: Path, data_root: Path, python_exe: str | None = 
             if _env_flag("HL_CEX_DEX_DISCRETE_SETTLEMENT", True)
             else "--no-use-discrete-settlement-accrual"
         ),
-        "--exit-only",
     ]
+    if os.environ.get("HL_CEX_DEX_MAX_SLOTS"):
+        cex_dex_cmd.extend(["--max-slots", os.environ["HL_CEX_DEX_MAX_SLOTS"]])
+    if os.environ.get("HL_CEX_DEX_SLOT_NOTIONAL_USD"):
+        cex_dex_cmd.extend(["--slot-notional-usd", os.environ["HL_CEX_DEX_SLOT_NOTIONAL_USD"]])
+    if os.environ.get("HL_CEX_DEX_PER_LEG_LEVERAGE"):
+        cex_dex_cmd.extend(["--per-leg-leverage", os.environ["HL_CEX_DEX_PER_LEG_LEVERAGE"]])
+    cex_dex_cmd.append("--exit-only")
 
     return [
         ("spot_perp_paper", spot_perp_cmd),

@@ -76,9 +76,23 @@ def test_p0a_carry_risk_monitor_forwards_lighter_rwa_and_venue_flags(
     assert "--exit-only" in cx_cmd
 
     monkeypatch.setenv("HL_HIP3_ENABLE_LIGHTER_RWA", "false")
-    hp_disabled = dict(crm.build_sleeve_commands(ROOT, tmp_path / "paper"))["hip3_paper"]
+    monkeypatch.setenv("HL_SPOT_PERP_HLP_RESERVE_SHARE", "0.0")
+    monkeypatch.setenv("HL_SPOT_PERP_MAX_HLP_RESERVE_SHARE", "0.05")
+    monkeypatch.setenv("HL_SPOT_PERP_IDLE_SWEEP_MAX_HLP_SHARE", "0.0")
+    monkeypatch.setenv("HL_CEX_DEX_MAX_SLOTS", "12")
+    monkeypatch.setenv("HL_CEX_DEX_PER_LEG_LEVERAGE", "2.5")
+    monkeypatch.setenv("HL_CROSS_DEX_MAX_SLOTS", "12")
+    monkeypatch.setenv("HL_CROSS_DEX_PER_LEG_LEVERAGE", "2.5")
+    cmds_env = dict(crm.build_sleeve_commands(ROOT, tmp_path / "paper"))
+    hp_disabled = cmds_env["hip3_paper"]
     assert "--no-lighter-rwa" in hp_disabled
     assert "--lighter-rwa" not in hp_disabled
+    assert cmds_env["spot_perp_paper"][cmds_env["spot_perp_paper"].index("--hlp-reserve-share") + 1] == "0.0"
+    assert cmds_env["spot_perp_paper"][cmds_env["spot_perp_paper"].index("--idle-sweep-max-hlp-share") + 1] == "0.0"
+    assert cmds_env["cex_dex_paper"][cmds_env["cex_dex_paper"].index("--max-slots") + 1] == "12"
+    assert cmds_env["cex_dex_paper"][cmds_env["cex_dex_paper"].index("--per-leg-leverage") + 1] == "2.5"
+    assert cmds_env["cross_dex_paper"][cmds_env["cross_dex_paper"].index("--max-slots") + 1] == "12"
+    assert cmds_env["cross_dex_paper"][cmds_env["cross_dex_paper"].index("--per-leg-leverage") + 1] == "2.5"
 
 
 # --------------------------------------------------------------------------- P0-B: Regime outlier immunity & spread carry
