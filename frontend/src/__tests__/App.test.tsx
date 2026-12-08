@@ -492,38 +492,45 @@ function enableProMode() {
   window.localStorage.setItem("hl_desk_ui_mode", "pro");
 }
 
+function getNav() {
+  return screen.getByRole("navigation", { name: /Dashboard sections|Разделы дашборда/i });
+}
+
+async function openFund(user: ReturnType<typeof userEvent.setup>) {
+  await user.click(within(getNav()).getByRole("button", { name: /Autopilot Fund|Автопилот-фонд/i }));
+}
+
 async function openLab(user: ReturnType<typeof userEvent.setup>) {
-  await user.click(screen.getByRole("tab", { name: /Strategies|Стратегии/i }));
+  await user.click(within(getNav()).getByRole("button", { name: /Testnet & R&D|Полигон и R&D/i }));
   await user.click(await screen.findByRole("button", { name: /R&D Lab|Лаборатория R&D/i }));
 }
 
 async function openAnalytics(user: ReturnType<typeof userEvent.setup>) {
-  await user.click(screen.getByRole("tab", { name: /Strategies|Стратегии/i }));
-  await user.click(await screen.findByRole("button", { name: /Comparison & Risk|Сравнение и риски/i }));
+  await user.click(within(getNav()).getByRole("button", { name: /Performance & Risk|Доходность и риски/i }));
 }
 
 async function openExecution(user: ReturnType<typeof userEvent.setup>) {
-  await user.click(screen.getByRole("tab", { name: /Strategies|Стратегии/i }));
+  await user.click(within(getNav()).getByRole("button", { name: /Testnet & R&D|Полигон и R&D/i }));
   await user.click(await screen.findByRole("button", { name: /Testnet & Market Making|Боевой тест/i }));
 }
 
 async function openRadarSpreads(user: ReturnType<typeof userEvent.setup>) {
-  await user.click(screen.getByRole("tab", { name: /Market Radar|Сканер рынка/i }));
+  await user.click(within(getNav()).getByRole("button", { name: /Market Radar|Сканер рынка/i }));
   await user.click(await screen.findByRole("button", { name: /Cross-Exchange Spreads|Межбиржевые спреды/i }));
 }
 
 async function openRadarYield(user: ReturnType<typeof userEvent.setup>) {
-  await user.click(screen.getByRole("tab", { name: /Market Radar|Сканер рынка/i }));
+  await user.click(within(getNav()).getByRole("button", { name: /Market Radar|Сканер рынка/i }));
   await user.click(await screen.findByRole("button", { name: /Equities & Fixed Yield|Акции и фикс/i }));
 }
 
 async function openRadarSignals(user: ReturnType<typeof userEvent.setup>) {
-  await user.click(screen.getByRole("tab", { name: /Market Radar|Сканер рынка/i }));
+  await user.click(within(getNav()).getByRole("button", { name: /Market Radar|Сканер рынка/i }));
   await user.click(await screen.findByRole("button", { name: /Market Signals & Whales|Сигналы рынка/i }));
 }
 
 async function openSystem(user: ReturnType<typeof userEvent.setup>) {
-  await user.click(screen.getByRole("tab", { name: /System|Система/i }));
+  await user.click(within(getNav()).getByRole("button", { name: /System|Система/i }));
 }
 
 describe("Formatting helpers", () => {
@@ -1036,7 +1043,7 @@ describe("App", () => {
     await screen.findByText("Hyperliquid Quant DeFi · Live Desk");
 
     await openAnalytics(user);
-    expect(screen.getByText(/Backend \/api\/v1\/analytics returned HTTP 500/i)).toBeInTheDocument();
+    expect(await screen.findByText(/Backend \/api\/v1\/analytics returned HTTP 500/i)).toBeInTheDocument();
     expect(screen.queryByText(/No strategy ticks persisted yet/i)).not.toBeInTheDocument();
   });
 
@@ -1508,13 +1515,13 @@ describe("i18n & tooltips", () => {
     expect(screen.getByRole("button", { name: "RU" })).toHaveAttribute("aria-pressed", "true");
     expect(screen.getByText("Открытые позиции метамодели (paper-журнал)")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Обновить" })).toBeInTheDocument();
-    expect(screen.getByRole("tab", { name: /Стратегии/ })).toBeInTheDocument();
+    expect(within(getNav()).getByRole("button", { name: /Каталог стратегий/ })).toBeInTheDocument();
     expect(document.documentElement.lang).toBe("ru");
     expect(window.localStorage.getItem("hl_desk_lang")).toBe("ru");
 
     unmount();
     render(<App />);
-    expect(await screen.findByRole("tab", { name: /Портфель/ })).toBeInTheDocument();
+    expect(await within(getNav()).findByRole("button", { name: /Автопилот-фонд/ })).toBeInTheDocument();
     await openLab(user);
     expect(await screen.findByText("Открытые позиции метамодели (paper-журнал)")).toBeInTheDocument();
   });
@@ -2301,10 +2308,12 @@ describe("Wave 4 UI-01..UI-04 regressions", () => {
       ),
     );
     enableProMode();
+    const user = userEvent.setup();
     render(<App />);
     await screen.findByText("Hyperliquid Quant DeFi · Live Desk");
+    await openFund(user);
     expect(screen.queryByText(/NaN tps/)).toBeNull();
-    expect(screen.getByText(/— tps/)).toBeInTheDocument();
+    expect(await screen.findByText(/— tps/)).toBeInTheDocument();
   });
 
   it("handles fractional Russian plurals, neutral near-zero returns, and tight-span Y-axis ticks", () => {
@@ -2521,11 +2530,9 @@ describe("Wave 4 UI-01..UI-04 regressions", () => {
     render(<App />);
     await screen.findByText("Hyperliquid Quant DeFi · Live Desk");
 
-    // Fresher 15m tnRisk equity ($949.08) overrides older 4h attribution ($1,018.45) on Overview
-    expect(screen.getByText("$949.08")).toBeInTheDocument();
-
-    // Compact Payback strip renders on Overview and opens Capital & Payback tab on click
-    const strip = screen.getByTestId("overview-payback-strip");
+    // Navigate to Autopilot Fund -> Compact Payback strip renders and opens Capital & Payback tab on click
+    await openFund(user);
+    const strip = await screen.findByTestId("overview-payback-strip");
     expect(strip).toHaveTextContent("$249,934.37");
     await user.click(within(strip).getByRole("button", { name: /Capital & Payback/i }));
 
@@ -2540,12 +2547,13 @@ describe("Wave 4 UI-01..UI-04 regressions", () => {
     expect(pbTab).toHaveTextContent("+90d projection");
 
     await user.click(screen.getByRole("button", { name: "RU" }));
-    expect(screen.getByRole("tab", { name: /Портфель/ })).toHaveAttribute("aria-selected", "true");
+    expect(within(getNav()).getByRole("button", { name: /Автопилот-фонд/ })).toHaveAttribute("aria-current", "page");
     expect(screen.getByRole("button", { name: /Окупаемость и прогноз 30\/90д/ })).toHaveClass("subtab-active");
     expect(pbTab).toHaveTextContent("Монета WLFI дала 70% просадки");
 
-    // Switch to Testnet & MM sub-view and verify thin_book_blocked_coins renders in audit table
+    // Switch to Testnet & MM in dedicated Lab section: fresher 15m tnRisk equity ($949.08) overrides older 4h attribution ($1,018.45)
     await openExecution(user);
+    expect(await screen.findByText("$949.08")).toBeInTheDocument();
     expect(await screen.findByText(/блок тонкого стакана: WLFI/)).toBeInTheDocument();
   });
 
@@ -2727,8 +2735,9 @@ describe("Wave 4 UI-01..UI-04 regressions", () => {
     await screen.findByText("Hyperliquid Quant DeFi · Live Desk");
     await user.click(screen.getByRole("button", { name: "RU" }));
 
-    // Open 30D/90D Payback sub-tab on Portfolio and check closed-deals hit-rate + Boros fixed-rate locks + Go-Live Gate
-    await user.click(screen.getByRole("button", { name: /Окупаемость и прогноз 30\/90д/ }));
+    // Open Autopilot Fund -> 30D/90D Payback sub-tab and check closed-deals hit-rate + Boros fixed-rate locks + Go-Live Gate
+    await openFund(user);
+    await user.click(await screen.findByRole("button", { name: /Окупаемость и прогноз 30\/90д/ }));
     const closedSec = await screen.findByTestId("closed-payback-section");
     expect(closedSec).toHaveTextContent("1/2 (50%)");
     expect(closedSec).toHaveTextContent("PAXG");
@@ -3011,8 +3020,9 @@ describe("Wave 4 UI-01..UI-04 regressions", () => {
     render(<App />);
     await screen.findByText("Hyperliquid Quant DeFi · Live Desk");
 
-    // 0. Default Portfolio landing page hides experimental CASHCAT leg from Active Delta-Neutral Deals
-    const portWs = screen.getByTestId("portfolio-workspace");
+    // 0. Autopilot Fund page hides experimental CASHCAT leg from Active Delta-Neutral Deals
+    await openFund(user);
+    const portWs = await screen.findByTestId("portfolio-workspace");
     expect(within(portWs).getByText("PAXG")).toBeInTheDocument();
     expect(within(portWs).queryByText("CASHCAT")).not.toBeInTheDocument();
 
@@ -3027,8 +3037,8 @@ describe("Wave 4 UI-01..UI-04 regressions", () => {
     await user.click(within(expSec).getByRole("button", { name: /Show experimental open positions/i }));
     expect(within(expSec).getByText("CASHCAT")).toBeInTheDocument();
 
-    // 2. Strategies Showcase & Comparison/Risk isolate experimental sleeves and hide -5.69% curve on chart by default
-    await user.click(screen.getByRole("tab", { name: /Strategies/i }));
+    // 2. Strategies Showcase & Performance/Risk isolate experimental sleeves and hide -5.69% curve on chart by default
+    await user.click(within(getNav()).getByRole("button", { name: /Strategy Catalog/i }));
     const showcaseExp = await screen.findByTestId("showcase-experiments-section");
     expect(showcaseExp).toHaveTextContent("Metamodel 5bps ($100k)");
 
@@ -3043,7 +3053,7 @@ describe("Wave 4 UI-01..UI-04 regressions", () => {
     expect(chartSvg.querySelectorAll("polyline")).toHaveLength(2);
   });
 
-  it("renders Portfolio immediately when /api/v1/overview resolves even while /api/v1/analytics is still pending", async () => {
+  it("renders Home Overview immediately when /api/v1/overview resolves even while /api/v1/analytics is still pending", async () => {
     let resolveAnalytics!: (res: Response) => void;
     const analyticsDeferred = new Promise<Response>((resolve) => {
       resolveAnalytics = resolve;
@@ -3073,11 +3083,11 @@ describe("Wave 4 UI-01..UI-04 regressions", () => {
     const user = userEvent.setup();
     render(<App />);
 
-    // Portfolio renders immediately while /api/v1/analytics is still pending
-    expect(await screen.findByTestId("portfolio-workspace")).toBeInTheDocument();
+    // Home Overview renders immediately while /api/v1/analytics is still pending
+    expect(await screen.findByTestId("home-workspace")).toBeInTheDocument();
     expect(screen.queryByText(/Loading Hyperliquid live desk telemetry/i)).not.toBeInTheDocument();
 
-    // Resolve analytics later and confirm Strategies -> Comparison & Risk renders cleanly without error
+    // Resolve analytics later and confirm Performance & Risk renders cleanly without error
     await act(async () => {
       resolveAnalytics(
         new Response(
@@ -3095,5 +3105,34 @@ describe("Wave 4 UI-01..UI-04 regressions", () => {
     await waitFor(() => {
       expect(screen.queryByText(/Backend \/api\/v1\/analytics returned/i)).not.toBeInTheDocument();
     });
+  });
+
+  it("syncs browser URL routes across sidebar sections and restores deep links on load and popstate", async () => {
+    mockFetch(makeOverview());
+    window.history.replaceState(null, "", "/markets/yield");
+    const user = userEvent.setup();
+
+    render(<App />);
+    await screen.findByText("Hyperliquid Quant DeFi · Live Desk");
+
+    // Deep link /markets/yield opens Market Radar directly on Equities & Fixed Yield
+    expect(await screen.findByTestId("market-radar-workspace")).toBeInTheDocument();
+    expect(screen.getByText("HIP-3 Cross-Builder Spread Persistence")).toBeInTheDocument();
+
+    // Navigating via sidebar updates window.location.pathname
+    await openFund(user);
+    expect(await screen.findByTestId("portfolio-workspace")).toBeInTheDocument();
+    expect(window.location.pathname).toBe("/portfolio/fund");
+
+    await openAnalytics(user);
+    expect(await screen.findByTestId("analytics-workspace")).toBeInTheDocument();
+    expect(window.location.pathname).toBe("/analytics");
+
+    // Simulating browser Back (popstate) returns to Home Overview cleanly
+    await act(async () => {
+      window.history.replaceState(null, "", "/");
+      window.dispatchEvent(new PopStateEvent("popstate"));
+    });
+    expect(await screen.findByTestId("home-workspace")).toBeInTheDocument();
   });
 });

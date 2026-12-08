@@ -32,12 +32,21 @@ export type RadarView = "spreads" | "yield" | "signals";
 export function MarketRadarWorkspace({
   data,
   proMode,
+  activeView,
+  onViewChange,
 }: {
   data: OverviewPayload | null;
   proMode: boolean;
+  activeView?: RadarView;
+  onViewChange?: (view: RadarView) => void;
 }) {
   const { lang, t, p, g } = useLang();
-  const [radarView, setRadarView] = useState<RadarView>("spreads");
+  const [internalRadarView, setInternalRadarView] = useState<RadarView>("spreads");
+  const radarView = activeView ?? internalRadarView;
+  const setRadarView = (next: RadarView) => {
+    setInternalRadarView(next);
+    onViewChange?.(next);
+  };
 
   // Filters
   const [crossDexMinApr, setCrossDexMinApr] = useState<number>(0);
@@ -776,30 +785,45 @@ export function MarketRadarWorkspace({
 
   return (
     <div className="stack" data-testid="market-radar-workspace">
-      <div className="subtabs" role="group" aria-label={t("Market Radar views", "Разделы сканера рынка")}>
-        <button
-          type="button"
-          className={`subtab ${radarView === "spreads" ? "subtab-active" : ""}`}
-          onClick={() => setRadarView("spreads")}
-        >
-          {t("Cross-Exchange Spreads (8 Venues Live)", "Межбиржевые спреды (8 бирж Live)")}
-        </button>
-        <button
-          type="button"
-          className={`subtab ${radarView === "yield" ? "subtab-active" : ""}`}
-          onClick={() => setRadarView("yield")}
-        >
-          {t("Equities & Fixed Yield (HIP-3 · Boros)", "Акции и фикс. ставки (HIP-3 · Boros)")}
-        </button>
-        <button
-          type="button"
-          className={`subtab ${radarView === "signals" ? "subtab-active" : ""}`}
-          onClick={() => setRadarView("signals")}
-        >
-          {t("Market Signals & Whales", "Сигналы рынка и киты")}
-          {anyAlert ? " ⚡" : ""}
-        </button>
-      </div>
+      <section className="card" style={{ padding: "12px 16px" }}>
+        <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
+          <div>
+            <h2 className="section-title">
+              {t("⚡ Market Radar & Live Opportunities", "⚡ Сканер рынка и живые возможности")}
+            </h2>
+            <div className="section-sub">
+              {t(
+                "Cross-exchange funding spreads across 8 venues, HIP-3 equities, Boros fixed rates, and whale/stress signals",
+                "Межбиржевые спреды фандинга на 8 биржах, акции HIP-3, фиксированные ставки Boros и сигналы китов",
+              )}
+            </div>
+          </div>
+          <div className="subtabs" role="group" aria-label={t("Market Radar views", "Разделы сканера рынка")}>
+            <button
+              type="button"
+              className={`subtab ${radarView === "spreads" ? "subtab-active" : ""}`}
+              onClick={() => setRadarView("spreads")}
+            >
+              {t("Cross-Exchange Spreads (8 Venues Live)", "Межбиржевые спреды (8 бирж Live)")}
+            </button>
+            <button
+              type="button"
+              className={`subtab ${radarView === "yield" ? "subtab-active" : ""}`}
+              onClick={() => setRadarView("yield")}
+            >
+              {t("Equities & Fixed Yield (HIP-3 · Boros)", "Акции и фикс. ставки (HIP-3 · Boros)")}
+            </button>
+            <button
+              type="button"
+              className={`subtab ${radarView === "signals" ? "subtab-active" : ""}`}
+              onClick={() => setRadarView("signals")}
+            >
+              {t("Market Signals & Whales", "Сигналы рынка и киты")}
+              {anyAlert ? " ⚡" : ""}
+            </button>
+          </div>
+        </div>
+      </section>
 
       {radarView === "spreads" && (
         <div className="stack">

@@ -1,4 +1,14 @@
-export type WorkspaceId = "portfolio" | "radar" | "strategies" | "activity" | "api" | "system";
+export type WorkspaceId =
+  | "home"
+  | "wallet"
+  | "portfolio"
+  | "radar"
+  | "strategies"
+  | "analytics"
+  | "lab"
+  | "activity"
+  | "api"
+  | "system";
 
 export interface CircuitBreakerReason {
   source?: string;

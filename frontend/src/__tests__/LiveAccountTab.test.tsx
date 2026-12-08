@@ -259,10 +259,12 @@ describe("4-Workspace UX v2, Simple/PRO mode & MetaMask SIWE", () => {
 
     await screen.findByText(/Updated:/i);
 
-    // Exactly 6 top-level human workspaces (Portfolio, Market Radar, Strategies, Activity Log, API, System)
-    expect(screen.getAllByRole("tab")).toHaveLength(6);
+    // Sidebar exposes grouped human-centric navigation (Overview, Portfolio, Markets, Strategies, Tools)
+    const nav = screen.getByRole("navigation", { name: /Dashboard sections/i });
+    expect(within(nav).getAllByRole("button")).toHaveLength(10);
+    expect(screen.getByTestId("home-workspace")).toBeInTheDocument();
 
-    // Zero /api/v1/live/* or /api/v1/auth/* calls while viewing Demo Portfolio — except the single
+    // Zero /api/v1/live/* or /api/v1/auth/* calls while viewing Home Overview — except the single
     // local cookie check /api/v1/auth/session that restores a persisted MetaMask SIWE session.
     const liveCallsBefore = fetchSpy.mock.calls.filter(([u]) => {
       const s = String(u);
@@ -273,7 +275,7 @@ describe("4-Workspace UX v2, Simple/PRO mode & MetaMask SIWE", () => {
     expect(sessionChecks).toHaveLength(1);
 
     // Open Market Radar -> Live Cross-Exchange Spreads load immediately; Simple mode hides PRO columns
-    await user.click(screen.getByRole("tab", { name: /Market Radar/i }));
+    await user.click(within(nav).getByRole("button", { name: /Market Radar/i }));
     const spreadsSection = await screen.findByTestId("live-arb-spreads-section");
     expect(await within(spreadsSection).findByText("TRUMP")).toBeInTheDocument();
     expect(within(spreadsSection).getByText("Gross Spread APR")).toBeInTheDocument();
@@ -290,7 +292,8 @@ describe("4-Workspace UX v2, Simple/PRO mode & MetaMask SIWE", () => {
     expect(within(spreadsSection).getByText("ETH")).toBeInTheDocument();
 
     // Jump to Real Wallet via header 🦊 Wallet button -> Connect MetaMask & Sign SIWE
-    await user.click(screen.getByRole("button", { name: /Wallet/i }));
+    const header = screen.getByRole("banner");
+    await user.click(within(header).getByRole("button", { name: /Wallet/i }));
     const connectBtn = await screen.findByTestId("connect-wallet-btn");
     await user.click(connectBtn);
 
@@ -397,7 +400,8 @@ describe("4-Workspace UX v2, Simple/PRO mode & MetaMask SIWE", () => {
 
     const user = userEvent.setup();
     render(<App />);
-    await user.click(await screen.findByTestId("scope-real-btn"));
+    const nav = screen.getByRole("navigation", { name: /Dashboard sections/i });
+    await user.click(within(nav).getByRole("button", { name: /My Wallet/i }));
 
     const pollSelect = await screen.findByLabelText("Live poll interval");
     await user.selectOptions(pollSelect, "0");
@@ -540,7 +544,8 @@ describe("4-Workspace UX v2, Simple/PRO mode & MetaMask SIWE", () => {
     render(<App />);
     await screen.findByText(/Updated:/i);
 
-    await user.click(screen.getByRole("tab", { name: /Strategies/i }));
+    const nav = screen.getByRole("navigation", { name: /Dashboard sections/i });
+    await user.click(within(nav).getByRole("button", { name: /Strategy Catalog/i }));
     await user.click(await screen.findByRole("button", { name: /Details →/i }));
 
     expect(requestedStrategyUrls).toContain("/api/v1/strategies/spot_perp");
@@ -691,7 +696,8 @@ describe("Upgraded Market Scanner & MarketRadarWorkspace", () => {
     render(<App />);
     await screen.findByText(/Updated:/i);
 
-    await user.click(screen.getByRole("tab", { name: /Market Radar/i }));
+    const nav = screen.getByRole("navigation", { name: /Dashboard sections/i });
+    await user.click(within(nav).getByRole("button", { name: /Market Radar/i }));
     const spreadsSection = await screen.findByTestId("live-arb-spreads-section");
     expect(await within(spreadsSection).findByText("DOGE")).toBeInTheDocument();
 
@@ -786,7 +792,8 @@ describe("Upgraded Market Scanner & MarketRadarWorkspace", () => {
 
     const user = userEvent.setup();
     render(<App />);
-    await user.click(await screen.findByRole("tab", { name: /Сканер рынка/i }));
+    const nav = await screen.findByRole("navigation", { name: /Разделы дашборда/i });
+    await user.click(within(nav).getByRole("button", { name: /Сканер рынка/i }));
     const spreadsSection = await screen.findByTestId("live-arb-spreads-section");
     expect(await within(spreadsSection).findByText("ETH")).toBeInTheDocument();
     expect(within(spreadsSection).getByText("~4.9ч")).toBeInTheDocument();

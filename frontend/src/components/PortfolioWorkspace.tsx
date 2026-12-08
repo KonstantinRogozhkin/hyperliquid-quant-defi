@@ -8,7 +8,9 @@ import { isCtaDeal, isReserveDeal, LegChip, parseLegs, PositionSpreadModal } fro
 import { SectionTitle, Th, Tip } from "./Tooltip";
 
 export type AccountScope = "real" | "demo";
-type DemoSubTab = "summary" | "payback";
+export type DemoSubTab = "summary" | "payback";
+
+const ALLOC_COLORS = ["#38bdf8", "#10b981", "#a855f7", "#f59e0b", "#ec4899", "#22d3ee", "#94a3b8"];
 
 const EXPERIMENTAL_DEAL_STRATEGIES = new Set(["metamodel_paper", "testnet_alo_live", "mm_paper_queue"]);
 
@@ -42,6 +44,9 @@ export function PortfolioWorkspace({
   data,
   proMode,
   accountScope,
+  standaloneFundMode = false,
+  demoSubTab: controlledDemoSubTab,
+  onDemoSubTabChange,
   onAccountScopeChange,
   onSessionChange,
   onNavigateRadar,
@@ -50,13 +55,21 @@ export function PortfolioWorkspace({
   data: OverviewPayload | null;
   proMode: boolean;
   accountScope: AccountScope;
+  standaloneFundMode?: boolean;
+  demoSubTab?: DemoSubTab;
+  onDemoSubTabChange?: (next: DemoSubTab) => void;
   onAccountScopeChange: (scope: AccountScope) => void;
   onSessionChange?: (session: AuthSessionPayload | null) => void;
   onNavigateRadar: () => void;
   onNavigateStrategies: () => void;
 }) {
   const { lang, t } = useLang();
-  const [demoSubTab, setDemoSubTab] = useState<DemoSubTab>("summary");
+  const [internalDemoSubTab, setInternalDemoSubTab] = useState<DemoSubTab>("summary");
+  const demoSubTab = controlledDemoSubTab ?? internalDemoSubTab;
+  const setDemoSubTab = (next: DemoSubTab) => {
+    setInternalDemoSubTab(next);
+    onDemoSubTabChange?.(next);
+  };
   const [showExpSummaryDeals, setShowExpSummaryDeals] = useState<boolean>(false);
   const [openDealKey, setOpenDealKey] = useState<string | null>(null);
 
@@ -64,6 +77,14 @@ export function PortfolioWorkspace({
     const pb = data?.payback;
     if (!pb?.strategies?.length) return null;
     return pb.strategies.find((s) => s.strategy_id === pb.primary_strategy_id) ?? pb.strategies[0];
+  }, [data]);
+
+  const allocatedSleeves = useMemo(() => {
+    const sleeves = data?.autopilot?.sleeves ?? [];
+    return sleeves
+      .filter((sl) => (num(sl.actual_weight_pct) ?? 0) >= 0.5)
+      .sort((a, b) => (num(b.actual_weight_pct) ?? 0) - (num(a.actual_weight_pct) ?? 0))
+      .slice(0, 7);
   }, [data]);
 
   const tnRisk = data?.testnet_risk ?? null;
@@ -99,52 +120,78 @@ export function PortfolioWorkspace({
 
   return (
     <div className="stack" data-testid="portfolio-workspace">
-      {/* Top Account Scope Switcher: Real Wallet vs Demo $250k */}
-      <section className="card" style={{ padding: "12px 16px" }}>
-        <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
-          <div className="controls">
-            <div className="segmented" role="group" aria-label={t("Portfolio scope", "Режим портфеля")}>
-              <button
-                type="button"
-                className={`btn btn-sm ${accountScope === "real" ? "tab-active" : ""}`}
-                onClick={() => onAccountScopeChange("real")}
-                data-testid="scope-real-btn"
-              >
-                {t("🟢 Real Wallet (MetaMask)", "🟢 Реальный кошелёк (MetaMask)")}
-              </button>
-              <button
-                type="button"
-                className={`btn btn-sm ${accountScope === "demo" ? "tab-active" : ""}`}
-                onClick={() => onAccountScopeChange("demo")}
-                data-testid="scope-demo-btn"
-              >
-                {t("🧪 Demo Portfolio ($250k)", "🧪 Демо-портфель ($250k)")}
-              </button>
+      {/* Top Account Header: clean Fund header in standalone mode, or legacy Real/Demo switcher */}
+      {standaloneFundMode ? (
+        <section className="card" style={{ padding: "12px 16px" }}>
+          <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
+            <div>
+              <h2 className="section-title">
+                {t("🧪 Autopilot Fund ($250k Demo)", "🧪 Автопилот-фонд ($250k Демо)")}
+              </h2>
+              <div className="section-sub">
+                {t(
+                  "Live-market $250k multi-strategy simulation (real quotes & fees, virtual capital) · Testnet & R&D Sandbox isolated at 0% weight",
+                  "Живая симуляция мульти-стратегического фонда $250k на реальных котировках и комиссиях · Testnet и R&D Песочница изолированы (0% вес)",
+                )}
+              </div>
             </div>
-            <span className="section-sub">
-              {accountScope === "real"
-                ? t(
-                    "Your personal Hyperliquid Mainnet / Testnet wallet via read-only SIWE",
-                    "Ваш личный счёт на Hyperliquid Mainnet / Testnet (только чтение)",
-                  )
-                : t(
-                    "Live-market $250k multi-strategy simulation (real quotes & fees, virtual capital)",
-                    "Живая симуляция мульти-стратегического фонда $250k на реальных котировках и комиссиях",
-                  )}
-            </span>
-          </div>
-
-          {accountScope === "demo" && (
             <button
               type="button"
-              className="btn btn-sm tab-active"
+              className="btn btn-sm"
               onClick={() => onAccountScopeChange("real")}
+              data-testid="scope-real-btn"
             >
-              {t("🦊 Connect My Wallet →", "🦊 Подключить свой кошелёк →")}
+              {t("🦊 My Wallet (MetaMask) →", "🦊 Мой кошелёк (MetaMask) →")}
             </button>
-          )}
-        </div>
-      </section>
+          </div>
+        </section>
+      ) : (
+        <section className="card" style={{ padding: "12px 16px" }}>
+          <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
+            <div className="controls">
+              <div className="segmented" role="group" aria-label={t("Portfolio scope", "Режим портфеля")}>
+                <button
+                  type="button"
+                  className={`btn btn-sm ${accountScope === "real" ? "tab-active" : ""}`}
+                  onClick={() => onAccountScopeChange("real")}
+                  data-testid="scope-real-btn"
+                >
+                  {t("🟢 Real Wallet (MetaMask)", "🟢 Реальный кошелёк (MetaMask)")}
+                </button>
+                <button
+                  type="button"
+                  className={`btn btn-sm ${accountScope === "demo" ? "tab-active" : ""}`}
+                  onClick={() => onAccountScopeChange("demo")}
+                  data-testid="scope-demo-btn"
+                >
+                  {t("🧪 Demo Portfolio ($250k)", "🧪 Демо-портфель ($250k)")}
+                </button>
+              </div>
+              <span className="section-sub">
+                {accountScope === "real"
+                  ? t(
+                      "Your personal Hyperliquid Mainnet / Testnet wallet via read-only SIWE",
+                      "Ваш личный счёт на Hyperliquid Mainnet / Testnet (только чтение)",
+                    )
+                  : t(
+                      "Live-market $250k multi-strategy simulation (real quotes & fees, virtual capital)",
+                      "Живая симуляция мульти-стратегического фонда $250k на реальных котировках и комиссиях",
+                    )}
+              </span>
+            </div>
+
+            {accountScope === "demo" && (
+              <button
+                type="button"
+                className="btn btn-sm tab-active"
+                onClick={() => onAccountScopeChange("real")}
+              >
+                {t("🦊 Connect My Wallet →", "🦊 Подключить свой кошелёк →")}
+              </button>
+            )}
+          </div>
+        </section>
+      )}
 
       {accountScope === "real" ? (
         <LiveAccountTab viewMode="wallet" proMode={proMode} onSessionChange={onSessionChange} />
@@ -222,14 +269,28 @@ export function PortfolioWorkspace({
               </div>
             </div>
 
-            <div className="card">
-              <div className="kpi-label">{t("Testnet Live Account", "Боевой тест на Testnet")}</div>
-              <div className="kpi-value">{fmtUsd(liveTnEquityUsd)}</div>
-              <div className="kpi-sub">
-                {t("Maker", "Мейкер")} {fmtPct(data?.attribution?.maker_volume_share_pct, 1, false)} ·{" "}
-                {t("ALO Fill", "Исп. ALO")} {fmtPct(data?.attribution?.real_alo_fill_rate_pct, 1, false)}
+            {standaloneFundMode ? (
+              <div className="card">
+                <div className="kpi-label">{t("Active Deals & Reserve", "Сделки и резерв")}</div>
+                <div className="kpi-value">
+                  {openDeals.length} {t("active", "акт.")}
+                </div>
+                <div className="kpi-sub">
+                  {primaryPayback
+                    ? `${t("Active", "В работе")} ${fmtUsd(primaryPayback.active_notional_usd, 0)} · ${t("Reserve", "Резерв")} ${fmtUsd(primaryPayback.reserve_notional_usd, 0)}`
+                    : `HLP ${fmtPct(data?.frontier_history?.hlp_apr_pct, 1)}`}
+                </div>
               </div>
-            </div>
+            ) : (
+              <div className="card">
+                <div className="kpi-label">{t("Testnet Live Account", "Боевой тест на Testnet")}</div>
+                <div className="kpi-value">{fmtUsd(liveTnEquityUsd)}</div>
+                <div className="kpi-sub">
+                  {t("Maker", "Мейкер")} {fmtPct(data?.attribution?.maker_volume_share_pct, 1, false)} ·{" "}
+                  {t("ALO Fill", "Исп. ALO")} {fmtPct(data?.attribution?.real_alo_fill_rate_pct, 1, false)}
+                </div>
+              </div>
+            )}
 
             <div className="card">
               <div className="kpi-label">{t("Entry Fee Payback", "Окупаемость комиссий входа")}</div>
@@ -268,6 +329,44 @@ export function PortfolioWorkspace({
               </>
             )}
           </section>
+
+          {allocatedSleeves.length > 0 && (
+            <section className="card" style={{ padding: "12px 16px" }}>
+              <div className="section-header" style={{ marginBottom: 8 }}>
+                <strong style={{ fontSize: 13 }}>
+                  {t("Capital Allocation by Strategy Sleeve", "Распределение капитала по стратегиям и резервам")}
+                </strong>
+                <span className="section-sub">
+                  {t("Rebalanced every 4h with deadbands", "Автобалансировка каждые 4ч с защитой от лишнего оборота")}
+                </span>
+              </div>
+              <div className="home-alloc-bar" aria-label={t("Capital allocation", "Распределение капитала")}>
+                {allocatedSleeves.map((sl, idx) => (
+                  <div
+                    key={sl.name}
+                    className="home-alloc-seg"
+                    style={{
+                      width: `${Math.max(2, num(sl.actual_weight_pct) ?? 0)}%`,
+                      background: ALLOC_COLORS[idx % ALLOC_COLORS.length],
+                    }}
+                    title={`${sl.name}: ${fx(sl.actual_weight_pct, 1, "%")}`}
+                  />
+                ))}
+              </div>
+              <div className="home-alloc-legend">
+                {allocatedSleeves.map((sl, idx) => (
+                  <span key={sl.name} className="home-alloc-chip">
+                    <span
+                      className="home-alloc-swatch"
+                      style={{ background: ALLOC_COLORS[idx % ALLOC_COLORS.length] }}
+                      aria-hidden="true"
+                    />
+                    {sl.name.replace(/_paper$/, "").replace(/_/g, " ")} {fx(sl.actual_weight_pct, 1, "%")}
+                  </span>
+                ))}
+              </div>
+            </section>
+          )}
 
           {/* Clean Sub-Tabs inside Demo Portfolio */}
           <div className="subtabs" role="group" aria-label={t("Demo portfolio sections", "Разделы демо-портфеля")}>
