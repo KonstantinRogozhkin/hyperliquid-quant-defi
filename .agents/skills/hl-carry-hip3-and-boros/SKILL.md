@@ -31,6 +31,18 @@ description: >-
    - Keep `metamodel_paper` isolated in the **Sandbox** (`0%` Autopilot allocation while Sharpe `< 0.50` at measured `5.0 bps` HL cost).
    - In `CEX × DEX` (`hl_cex_dex_paper.py`), enforce `max_single_cex_venue_share <= 0.25` and model passive HyperCore pick-off drag via `maker_subslot_lvr_bps` (`estimate_subslot_maker_lvr_bps` in `execution_stress.py`).
    - In `universe_selection.py`, compute `compute_volume_decay_ratio` strictly on `hour_ms < split_hour_ms` (zero test leakage).
+6. **Epoch-Aware Health & Carry Churn Guard (`hl_autopilot.py`, `bayes_cusum.py`, `run_hl_unified_portfolio_tick.py`):**
+   - When a sleeve upgrades its logic (`config_hash` change), slice health baseline (`epoch_start_equity_usd`), trailing DD, CUSUM, Empirical-Bayes Sharpe, and `trades.parquet` fallbacks to the active `config_hash` epoch so legacy pre-upgrade losses do not block the upgraded strategy's allocation floor.
+   - **Carry Churn Guard:** Sleeves that hash dynamic live borrow/FX rates into `config_hash` every tick (`cex_dex_paper`, `cross_dex_paper`, `spot_perp_paper`, `stat_arb_paper`) must skip epoch slicing when recent transition rate is `>= 0.45`, preserving full tick history.
+   - Keep `spot_perp_paper` zero-position idle sweeping active (`flat_carry_zero_ok`) even when internal `hlp_reserve_usd > 0`, and never reset Autopilot's global rebalance cooldown on a single-sleeve `scoped_cap_remediation_only` tick.
+7. **HIP-3 Cold-Start Half-Life, Boros Cross-Venue EWMA & Stat-Arb Risk Hygiene:**
+   - In `hl_hip3_paper.py`, evaluate empirical multi-hour persistence shelves *before* the cold-start `min_samples` fallback and *after* `shrink_short_samples`; keep `default_expected_half_life_hours = 36.0` (never `6.0`, which creates a `<= 2.4h` breakeven deadlock).
+   - In `hl_boros_fixed_funding.py` / `hl_boros_paper.py`, never stamp or fall back to `hl_ewma_72h_floating_apr_pct` on non-Hyperliquid solo venues (`LIGHTER`, `BYBIT`, `OKX`, `KUCOIN`); track `source: "external" | "internal"` so cross-venue funding stays uncontaminated.
+   - In `hl_stat_arb_paper.py`, enforce strict `AND` stationarity (`adf_tstat <= -2.86` and `reversion_prob >= threshold`), use vol-adaptive MAE stop (`max_loss_spread_vol_mult = 1.8`, cap `350 bps`) wired to both `stat_arb_paper` and `stat_arb_exit_monitor`, keep `cap_trim` hysteresis (`2%` / `$250`), and never scale 168h level-std `std_log_ratio` by `sqrt(24)` as a 24h diff-vol fallback.
+8. **Neutral Alpha 5-Gate OOU Governance (`hl_rl_alpha_ensemble.py`, `rl_oou_validator.py`):**
+   - Validate any new cross-sectional alpha candidate with `scripts/analytics/validate_rl_alpha_candidate.py` before ShadowRunner intake: 2-prefix causality (`max_abs_diff == 0`), OOU Sharpe `>= 2.0` @ `5 bps` on `>= 20` non-blacklisted coins (verified on 90d multi-regime data), LOCO min Sharpe `>= 2.0`, `lag +1h/+2h >= 1.5`, ensemble corr `< 0.30`, and max pairwise corr `< 0.65` against each individual champion (blocks pseudo-orthogonal twins).
+   - Pass `project_final=False` from `hl_xsec_alpha_paper.py` into `compute_rl_alpha_ensemble_snapshot` so dollar/beta/liquidity-cap projection runs once cleanly; align `scheduler.py` CLI defaults (`$5M/$5M/15bps`) with `default_rl_alpha_ensemble_config()`.
+   - Never write forbidden external monorepo names (`BackTesterv2`, `ResearchLAB`) in `src/` or `scripts/analytics/` (including docstrings — enforced by `test_zero_external_monorepo_env_paths_in_src_and_analytics_scripts`).
 
 ## Validation Commands
 
@@ -45,4 +57,7 @@ make scan-spot-perp
   tests/test_pr4_cex_dex_paper.py tests/test_hl_hip3_builder_arb.py tests/test_hl_hip3_paper.py \
   tests/test_hl_boros_fixed_funding.py tests/test_hl_autopilot.py \
   tests/test_payback_cex_dex_and_stat_arb.py tests/test_q4_2026_w2_regimes_stp.py
+
+# 5-gate OOU causality/LOCO/lag/orthogonality check on local xsec cache
+.venv/bin/python scripts/analytics/validate_rl_alpha_candidate.py --candidate rl_alpha_ensemble --no-require-orthogonality
 ```
