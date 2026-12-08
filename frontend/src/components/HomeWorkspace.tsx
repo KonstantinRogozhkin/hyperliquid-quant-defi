@@ -155,14 +155,21 @@ export function HomeWorkspace({
       const aliases = [sl.name, canonicalId, ...(guide?.aliases ?? [])];
       const pb = aliases.map((k) => pbMap.get(k)).find(Boolean);
       const lb = aliases.map((k) => lbMap.get(k)).find(Boolean);
+      const allocationUsd = num(sl.allocation_usd);
+      const standaloneEquity = num(pb?.current_equity_usd) ?? num(pb?.starting_capital_usd);
+      const standaloneDaily = num(pb?.net_carry_per_day_usd);
+      const scaledDailyUsd =
+        standaloneDaily !== null && allocationUsd !== null && standaloneEquity !== null && standaloneEquity > 0
+          ? standaloneDaily * (allocationUsd / standaloneEquity)
+          : standaloneDaily;
       return {
         id: canonicalId,
         name: humanSleeveName(sl.name, lang),
         color: SLEEVE_COLORS[idx % SLEEVE_COLORS.length],
         weightPct: num(sl.actual_weight_pct) ?? 0,
-        allocationUsd: num(sl.allocation_usd),
+        allocationUsd,
         aprPct: pb?.current_net_apr_pct ?? lb?.net_apy?.all_time ?? null,
-        dailyUsd: pb?.net_carry_per_day_usd ?? null,
+        dailyUsd: scaledDailyUsd,
         positions: pb?.open_positions_count ?? null,
         hasDetail: Boolean(guide?.hasDetailModal),
       };

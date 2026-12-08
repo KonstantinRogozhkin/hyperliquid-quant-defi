@@ -38,6 +38,7 @@ function dealCategory(d: PaybackOpenPositionRow): "spread" | "cta" | "reserve" {
 
 function matchesSleeveDeal(sleeveName: string, deal: PaybackOpenPositionRow): boolean {
   if (sleeveName === deal.strategy_id) return true;
+  if (sleeveName === "crisis_cta") return isCtaDeal(deal);
   if (sleeveName === "hlp_savings_reserve" || sleeveName === "tier0_lending_reserve" || sleeveName === "hyperevm_yield_stack") {
     if (!isReserveDeal(deal)) return false;
     const text = `${deal.symbol} ${deal.direction} ${deal.strategy_label_en} ${deal.strategy_label_ru}`.toLowerCase();

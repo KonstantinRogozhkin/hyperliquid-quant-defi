@@ -518,7 +518,9 @@ describe("Stage 2 UX: Command Palette, Home Sparkline & Engines, Interactive Por
             symbol: "COIN25",
             kind: "funding_arb",
             legs: [],
-            series: [],
+            points: [],
+            sources: [],
+            warnings: [],
           }),
           { status: 200, headers: { "Content-Type": "application/json" } },
         );
@@ -562,5 +564,99 @@ describe("Stage 2 UX: Command Palette, Home Sparkline & Engines, Interactive Por
     await user.keyboard("{Enter}");
     const dialog = await screen.findByRole("dialog");
     expect(within(dialog).getByRole("heading", { name: "COIN25" })).toBeInTheDocument();
+  });
+
+  it("matches Crisis CTA sleeve legs emitted under autopilot and scales Home engine daily carry by allocation", async () => {
+    const base = makeRichOverview();
+    const withCta: OverviewPayload = {
+      ...base,
+      autopilot: {
+        ...base.autopilot!,
+        sleeves: [
+          {
+            name: "spot_perp",
+            category: "Carry",
+            target_weight_pct: 10,
+            actual_weight_pct: 10,
+            drift_pct: 0,
+            allocation_usd: 10_000,
+            tick_pnl_usd: 5,
+          },
+          {
+            name: "crisis_cta",
+            category: "Hedge",
+            target_weight_pct: 10,
+            actual_weight_pct: 10,
+            drift_pct: 0,
+            allocation_usd: 25_000,
+            tick_pnl_usd: 4,
+          },
+        ],
+      },
+      payback: {
+        ...base.payback!,
+        strategies: [
+          base.payback!.strategies[0],
+          {
+            ...base.payback!.strategies[1],
+            current_equity_usd: 100_000,
+            net_carry_per_day_usd: 50,
+          },
+        ],
+        open_positions: [
+          makeDeal(),
+          makeDeal({
+            strategy_id: "autopilot",
+            strategy_label_en: "Crisis CTA",
+            strategy_label_ru: "Кризисный CTA",
+            symbol: "BTC (CTA)",
+            direction: "Short BTC Perp",
+          }),
+        ],
+      },
+    };
+
+    const user = userEvent.setup();
+    const { unmount } = render(
+      <LangProvider>
+        <PortfolioWorkspace
+          data={withCta}
+          proMode={false}
+          accountScope="demo"
+          standaloneFundMode
+          onAccountScopeChange={() => undefined}
+          onNavigateRadar={() => undefined}
+          onNavigateStrategies={() => undefined}
+        />
+      </LangProvider>,
+    );
+
+    await user.click(screen.getAllByRole("button", { name: /Crisis.*10\.0%/i })[0]);
+    const rows = document.querySelectorAll("tr.deal-row");
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toHaveTextContent("BTC (CTA)");
+    unmount();
+
+    // Home Active Engine card scales $50/d standalone carry on $100k strategy down to $5.00/d for $10k allocation
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes("/api/v1/overview")) {
+        return new Response(JSON.stringify(withCta), { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      if (url.includes("/build-info.json")) {
+        return new Response(JSON.stringify({ service: "hl-frontend", sha: "abc12345", built_at: "" }), { status: 200 });
+      }
+      if (url.includes("/api/v1/analytics")) {
+        return new Response(JSON.stringify({ generated_at_utc: withCta.generated_at_utc, leaderboard: [], curves: {} }), {
+          status: 200,
+        });
+      }
+      return new Response(JSON.stringify({ authenticated: false }), { status: 200 });
+    });
+
+    render(<App />);
+    const engines = await screen.findByTestId("home-active-engines");
+    expect(within(engines).getByText(/\+\$5\.00\/d/)).toBeInTheDocument();
+    expect(within(engines).queryByText(/\+\$50\.00\/d/)).not.toBeInTheDocument();
   });
 });
