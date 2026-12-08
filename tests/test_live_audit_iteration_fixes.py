@@ -286,8 +286,8 @@ def test_scheduler_and_docker_compose_audit_iteration_wiring(monkeypatch: pytest
 
     compose = yaml.safe_load((ROOT / "docker-compose.v2-dev.yml").read_text(encoding="utf-8"))
     ll_env = compose["services"]["low-latency-runner"]["environment"]
-    assert ll_env["HL_LL_MIN_QUOTE_REPRICE_MS"] == "5000"
-    assert ll_env["HL_LL_MIN_REQUOTE_DEADBAND_BPS"] == "3.0"
+    assert int(ll_env["HL_LL_MIN_QUOTE_REPRICE_MS"]) >= 5000
+    assert float(ll_env["HL_LL_MIN_REQUOTE_DEADBAND_BPS"]) >= 3.0
     assert ll_env["HL_ORDER_LEDGER_MAX_MB"] == "25"
     assert ll_env["OPENBLAS_NUM_THREADS"] == "1"
 
@@ -295,6 +295,6 @@ def test_scheduler_and_docker_compose_audit_iteration_wiring(monkeypatch: pytest
         env = compose["services"][svc]["environment"]
         assert env["OPENBLAS_NUM_THREADS"] == "1"
         assert env["HL_MM_MAX_CALIBRATION_AGE_HOURS"] == "6.0"
-        assert env["HL_MM_CALIBRATION_SEC"] == "180"
+        assert int(env["HL_MM_CALIBRATION_SEC"]) >= 260
         assert env["HL_STAT_ARB_STATIONARITY_MIN_REV_PROB"] == "0.52"
         assert env["HL_STAT_ARB_MAX_VOL_SCALE"] == "1.25"

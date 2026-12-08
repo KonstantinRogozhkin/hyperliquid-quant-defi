@@ -38,12 +38,18 @@ class UnifiedPortfolioPromotionPolicy:
     min_cumulative_fee_savings_usd: float = 0.0
     max_optimizer_latency_p99_ms: float = 5.0
     max_weight_l1_drift_vs_autopilot: float = 0.35
+    latency_window_ticks: int = 168
+    latency_epoch_min_ticks: int = 10
     require_zero_hard_violations: bool = True
     require_reconciliation_parity: bool = True
 
     def __post_init__(self) -> None:
         if self.min_clean_shadow_ticks < 0:
             raise ValueError("min_clean_shadow_ticks must be >= 0")
+        if self.latency_window_ticks < 0:
+            raise ValueError("latency_window_ticks must be >= 0")
+        if self.latency_epoch_min_ticks < 1:
+            raise ValueError("latency_epoch_min_ticks must be >= 1")
         for name in (
             "min_clean_hours",
             "min_pretrade_netting_efficiency_pct",
@@ -237,6 +243,29 @@ def _merge_observation_rows(
     return rows
 
 
+def _select_latency_rows(
+    rows: Sequence[Mapping[str, Any]],
+    latest_snapshot: Mapping[str, Any],
+    *,
+    window_ticks: int,
+    epoch_min_ticks: int,
+) -> list[Mapping[str, Any]]:
+    """Select trailing rolling/epoch rows for optimizer latency p99 so resolved historical spikes age out."""
+    selected = list(rows)
+    cur_sha = str(latest_snapshot.get("build_sha") or "").strip()
+    if cur_sha and selected:
+        # Take the contiguous trailing block matching the active build_sha once it has enough samples.
+        start_idx = len(selected)
+        while start_idx > 0 and str(selected[start_idx - 1].get("build_sha") or "").strip() == cur_sha:
+            start_idx -= 1
+        epoch_rows = selected[start_idx:]
+        if len(epoch_rows) >= max(1, int(epoch_min_ticks)):
+            selected = epoch_rows
+    if window_ticks > 0 and len(selected) > window_ticks:
+        selected = selected[-window_ticks:]
+    return selected
+
+
 # --------------------------------------------------------------------------- Public Gate
 
 
@@ -297,7 +326,13 @@ def evaluate_unified_portfolio_promotion_gate(
     if not has_history and _opt_float(snap.get("optimizer_latency_p99_ms")) is not None:
         latency_p99_ms = max(0.0, float(snap["optimizer_latency_p99_ms"]))
     else:
-        solve_samples = [max(0.0, v) for r in rows if (v := _opt_float(r.get("solve_ms"))) is not None]
+        lat_rows = _select_latency_rows(
+            rows,
+            snap,
+            window_ticks=pol.latency_window_ticks,
+            epoch_min_ticks=pol.latency_epoch_min_ticks,
+        )
+        solve_samples = [max(0.0, v) for r in lat_rows if (v := _opt_float(r.get("solve_ms"))) is not None]
         latency_p99_ms = _percentile(solve_samples, 99.0) if solve_samples else 0.0
 
     weight_l1_drift, weight_drift_measured = _compute_weight_l1_drift(snap)

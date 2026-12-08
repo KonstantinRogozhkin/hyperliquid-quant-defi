@@ -2058,10 +2058,10 @@ def run_cross_dex_paper_tick(
                 and (not passes_persist)
                 and (not could_be_combo)
                 and len(positions) < cfg.max_slots
+                and streak >= 1
                 and spread_apr >= eff_soft_persist_hurdle_mult * cfg.entry_apr_pct
                 and ewma_apr > 0.0
                 and ((not cfg.use_ewma_entry_gate) or ewma_apr >= cfg.entry_apr_pct)
-                and (streak >= 1 or spread_apr >= eff_soft_persist_hurdle_mult * cfg.entry_apr_pct)
             )
             starter_roe_floor_pct = (
                 _resolve_soft_persistence_tier0_roe_floor_pct(eff_idle_apr_pct, state_dir.parent)

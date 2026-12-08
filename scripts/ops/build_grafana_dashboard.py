@@ -1983,6 +1983,60 @@ def build_dashboard() -> dict[str, Any]:
             description="Совместный график расхождения Paper vs Live (bps) и доли отклонённых/отменённых ALO-ордеров (%) для обнаружения скрытой деградации исполнения.",
         )
     )
+    panels.append(
+        _stat(
+            next_id(),
+            "RL Ensemble Active Components",
+            "hl_rl_ensemble_active_components",
+            0,
+            209,
+            6,
+            decimals=0,
+            description="Число активных ортогональных компонентов в 4-чемпионном RL-ансамбле xsec_alpha_paper (цель: 4).",
+            thresholds=[{"color": "red", "value": None}, {"color": "yellow", "value": 2}, {"color": "green", "value": 4}],
+        )
+    )
+    panels.append(
+        _stat(
+            next_id(),
+            "MM Fresh Calibrated Coins",
+            "hl_mm_fresh_calibrated_coins",
+            6,
+            209,
+            6,
+            decimals=0,
+            description="Число свежих нетоксичных монет MM в hl_mm_universe.json, прошедших калибровку kappa/R².",
+            thresholds=[{"color": "red", "value": None}, {"color": "yellow", "value": 1}, {"color": "green", "value": 2}],
+        )
+    )
+    panels.append(
+        _stat(
+            next_id(),
+            "Autopilot Idle Sleeve Capital",
+            "hl_autopilot_idle_capital_weight",
+            12,
+            209,
+            6,
+            unit="percentunit",
+            decimals=1,
+            description="Доля капитала Autopilot в торговых рукавах с нулевым развёртыванием позиций (цель < 5%).",
+            thresholds=[{"color": "green", "value": None}, {"color": "yellow", "value": 0.05}, {"color": "red", "value": 0.12}],
+        )
+    )
+    panels.append(
+        _stat(
+            next_id(),
+            "OrderLedger DB Size (MB)",
+            "hl_order_ledger_db_size_mb",
+            18,
+            209,
+            6,
+            decimals=2,
+            unit="decmbytes",
+            description="Размер текущей базы SQLite OrderLedger (МБ); авторотация срабатывает при превышении лимита.",
+            thresholds=[{"color": "green", "value": None}, {"color": "yellow", "value": 20.0}, {"color": "red", "value": 30.0}],
+        )
+    )
 
     for _p in panels:
         if _p.get("type") != "row":

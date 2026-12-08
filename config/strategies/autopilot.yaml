@@ -46,6 +46,15 @@ value_flags:
   min-xsec-alpha-weight:
     env: "HL_AP_MIN_XSEC_ALPHA_WEIGHT"
     default: "0.0"
+  max-xsec-alpha-weight:
+    env: "HL_AP_MAX_XSEC_ALPHA_WEIGHT"
+    default: "0.25"
+  max-xs-session-vol-weight:
+    env: "HL_AP_MAX_XS_SESSION_VOL_WEIGHT"
+    default: "0.25"
+  max-xs-clv-pressure-weight:
+    env: "HL_AP_MAX_XS_CLV_PRESSURE_WEIGHT"
+    default: "0.25"
   max-tier0-reserve-weight:
     env: "HL_AP_MAX_TIER0_WEIGHT"
     default: "0.15"

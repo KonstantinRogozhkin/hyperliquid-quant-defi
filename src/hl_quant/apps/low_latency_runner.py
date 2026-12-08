@@ -677,31 +677,35 @@ class LowLatencyExecutionRunner:
     ) -> tuple[int, list[tuple[int, str]]]:
         planned: list[PlannedOrder] = []
         if decision.bid_px is not None and decision.bid_sz > 0.0:
-            planned.append(
-                PlannedOrder(
-                    coin=coin,
-                    side="buy",
-                    sz=decision.bid_sz,
-                    limit_px=decision.bid_px,
-                    notional_usd=round(decision.bid_px * decision.bid_sz, 2),
-                    tif="Alo",
-                    reduce_only=bool(decision.bid_reduce_only),
-                    child_index=0,
+            bid_ntl = float(decision.bid_px) * float(decision.bid_sz)
+            if bool(decision.bid_reduce_only) or bid_ntl >= 10.0:
+                planned.append(
+                    PlannedOrder(
+                        coin=coin,
+                        side="buy",
+                        sz=decision.bid_sz,
+                        limit_px=decision.bid_px,
+                        notional_usd=round(bid_ntl, 2),
+                        tif="Alo",
+                        reduce_only=bool(decision.bid_reduce_only),
+                        child_index=0,
+                    )
                 )
-            )
         if decision.ask_px is not None and decision.ask_sz > 0.0:
-            planned.append(
-                PlannedOrder(
-                    coin=coin,
-                    side="sell",
-                    sz=decision.ask_sz,
-                    limit_px=decision.ask_px,
-                    notional_usd=round(decision.ask_px * decision.ask_sz, 2),
-                    tif="Alo",
-                    reduce_only=bool(decision.ask_reduce_only),
-                    child_index=len(planned),
+            ask_ntl = float(decision.ask_px) * float(decision.ask_sz)
+            if bool(decision.ask_reduce_only) or ask_ntl >= 10.0:
+                planned.append(
+                    PlannedOrder(
+                        coin=coin,
+                        side="sell",
+                        sz=decision.ask_sz,
+                        limit_px=decision.ask_px,
+                        notional_usd=round(ask_ntl, 2),
+                        tif="Alo",
+                        reduce_only=bool(decision.ask_reduce_only),
+                        child_index=len(planned),
+                    )
                 )
-            )
 
         if not planned or self.config.dry_run or self.execution_core is None:
             return 0, []
@@ -853,15 +857,24 @@ class LowLatencyExecutionRunner:
                 if coin not in stale_hits:
                     stale_hits.append(coin)
 
+        stale_hit_set = set(stale_hits)
+        fresh_target_coins = [c for c in target_coins if c not in stale_hit_set]
+        stale_cancelled_pre = 0
         if stale_hits:
-            cancelled = self.cancel_all_active_quotes()
-            return self._make_halt_report(
-                t0_ns=t0_ns,
-                ts_ms=ts_ms,
-                seq=snap.seq,
-                reason=f"stale_feed:{','.join(sorted(stale_hits))}",
-                stale_cancelled=cancelled,
-            )
+            if not fresh_target_coins:
+                cancelled = self.cancel_all_active_quotes()
+                return self._make_halt_report(
+                    t0_ns=t0_ns,
+                    ts_ms=ts_ms,
+                    seq=snap.seq,
+                    reason=f"stale_feed:{','.join(sorted(stale_hits))}",
+                    stale_cancelled=cancelled,
+                )
+            # Partial book staleness: isolate & cancel only stale coins while healthy markets continue quoting.
+            for stale_coin in stale_hits:
+                stale_cancelled_pre += self._cancel_coin_quote(stale_coin)
+                self._decision_cache.pop(stale_coin, None)
+            target_coins = fresh_target_coins
 
         # 2. Match resting paper L2 quotes against live trades & BBO crossings BEFORE repricing
         self._advance_paper_fills(snap, ts_ms)
@@ -870,7 +883,7 @@ class LowLatencyExecutionRunner:
         eff_dvol = btc_dvol if btc_dvol is not None else self.btc_dvol
         eff_dvol_ratio = btc_dvol_24h_ratio if btc_dvol_24h_ratio is not None else self.btc_dvol_24h_ratio
         mm_refreshed = 0
-        stale_cancelled = 0
+        stale_cancelled = stale_cancelled_pre
         orders_submitted = 0
         max_quote_age_ms = self.config.max_quote_age_ms
 

@@ -472,6 +472,7 @@ def compute_rl_alpha_ensemble_weights(
     notional: pd.DataFrame,
     *,
     config: RLAlphaEnsembleConfig | None = None,
+    project_final: bool = True,
 ) -> tuple[pd.DataFrame, dict[str, Any]]:
     """Compute strictly causal, netted, dollar- and BTC-beta-neutral 4-champion ensemble weights.
 
@@ -577,20 +578,23 @@ def compute_rl_alpha_ensemble_weights(
     out_vals = np.zeros(c.shape, dtype=float)
     min_req = max(4, min(int(cfg.min_assets), c.shape[1]))
 
-    for t in range(len(c.index)):
-        if float(np.sum(np.abs(raw_vals[t]))) <= _EPS:
-            continue
-        out_vals[t] = _project_vector_dollar_beta_neutral(
-            raw_vals[t],
-            beta_vals[t],
-            mask_vals[t],
-            gross_target=float(cfg.target_gross),
-            max_w=float(cfg.max_single_coin_weight),
-            beta_ridge=0.0,
-            min_valid=min_req,
-        )
-
-    out_df = pd.DataFrame(out_vals, index=c.index, columns=c.columns)
+    if project_final:
+        for t in range(len(c.index)):
+            if float(np.sum(np.abs(raw_vals[t]))) <= _EPS:
+                continue
+            out_vals[t] = _project_vector_dollar_beta_neutral(
+                raw_vals[t],
+                beta_vals[t],
+                mask_vals[t],
+                gross_target=float(cfg.target_gross),
+                max_w=float(cfg.max_single_coin_weight),
+                beta_ridge=0.0,
+                min_valid=min_req,
+            )
+        out_df = pd.DataFrame(out_vals, index=c.index, columns=c.columns)
+    else:
+        # Caller applies its own authoritative dollar/beta/liquidity-cap projection once.
+        out_df = blended_raw.where(valid_mask, 0.0).fillna(0.0)
     # Compute internal cross-component netting efficiency on active bars (latest bar + trailing 48h avg)
     active_bars = indiv_gross_norm > 1e-6
     if bool(active_bars.any()):
@@ -685,6 +689,7 @@ def compute_rl_alpha_ensemble_snapshot(
     eligible_coins: Sequence[str],
     now_ms: int,
     config: RLAlphaEnsembleConfig | None = None,
+    project_final: bool = True,
 ) -> RLAlphaEnsembleSnapshot:
     """Compute the latest-bar 4-champion neutral alpha ensemble weights from live candle/funding caches."""
     cfg = config or RLAlphaEnsembleConfig()
@@ -705,7 +710,13 @@ def compute_rl_alpha_ensemble_snapshot(
             coins_used=int(close_df.shape[1]),
         )
 
-    w_df, diag = compute_rl_alpha_ensemble_weights(close_df, rate_df, notional_df, config=cfg)
+    w_df, diag = compute_rl_alpha_ensemble_weights(
+        close_df,
+        rate_df,
+        notional_df,
+        config=cfg,
+        project_final=project_final,
+    )
     latest = w_df.iloc[-1]
     weights: dict[str, float] = {}
     alpha_bps: dict[str, float] = {}

@@ -2612,6 +2612,7 @@ def run_cex_dex_paper_tick(
                     soft_persist_base_ok = (
                         eff_soft_persist_enabled
                         and len(positions) < cfg.max_slots
+                        and cur_streak_val >= 1
                         and (not ewma_failed)
                         and (not basis_prem_failed)
                         and (not defer_en)
@@ -2619,7 +2620,6 @@ def run_cex_dex_paper_tick(
                         and apr_cand >= eff_soft_persist_hurdle_mult * venue_entry_apr
                         and ewma_apr > 0.0
                         and ((not cfg.use_ewma_entry_gate) or ewma_apr >= eff_ewma_floor)
-                        and (cur_streak_val >= 1 or apr_cand >= eff_soft_persist_hurdle_mult * venue_entry_apr)
                     )
                     if soft_persist_base_ok:
                         starter_roe_floor_pct = _resolve_soft_persistence_tier0_roe_floor_pct(

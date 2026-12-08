@@ -1950,10 +1950,10 @@ def run_hip3_paper_tick(
                 can_soft_persist = (
                     eff_soft_persist_enabled
                     and len(positions) < cfg.max_slots
+                    and eff_streak >= 1
                     and float(opp.spread_apr_pct) >= eff_soft_persist_hurdle_mult * float(cfg.entry_apr_pct)
                     and ewma_apr > 0.0
                     and ((not cfg.use_ewma_entry_gate) or ewma_apr >= cfg.entry_apr_pct)
-                    and (eff_streak >= 1 or float(opp.spread_apr_pct) >= eff_soft_persist_hurdle_mult * float(cfg.entry_apr_pct))
                 )
                 can_alo_soft_starter = (
                     enable_soft_persistence_entry is not False

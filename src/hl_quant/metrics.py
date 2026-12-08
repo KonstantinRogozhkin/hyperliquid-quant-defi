@@ -2977,7 +2977,96 @@ def render_prometheus_metrics(
         data_root=data_root,
     )
 
+    # 16. RL Ensemble, MM Fresh Calibration, Autopilot Idle Capital & OrderLedger Size Gauges (read-only safe)
+    _emit_live_health_and_rl_metrics(b, data_root=data_root)
+
     return b.render()
+
+
+def _emit_live_health_and_rl_metrics(
+    b: Any,
+    *,
+    data_root: Path | str | None = None,
+) -> None:
+    """Emit read-only gauges for RL ensemble status, fresh MM calibration, idle capital, and ledger size."""
+    root = Path(data_root) if data_root is not None else None
+    rl_components = 0.0
+    rl_netting_pct = 0.0
+    rl_coins_active = 0.0
+    mm_fresh_cal = 0.0
+    ap_idle_weight = 0.0
+    ledger_mb = 0.0
+
+    if root is not None:
+        xs_doc = _read_optional_json(root / "hl_xsec_alpha_paper" / "state.json")
+        if isinstance(xs_doc, dict):
+            xs_meta = xs_doc.get("last_meta") if isinstance(xs_doc.get("last_meta"), dict) else {}
+            rl_components = float(_num(xs_meta.get("rl_ensemble_active_components")) or 0.0)
+            rl_netting_pct = float(_num(xs_meta.get("rl_ensemble_internal_netting_pct")) or 0.0)
+            xs_pos = xs_doc.get("positions")
+            if isinstance(xs_pos, dict):
+                rl_coins_active = float(len(xs_pos))
+
+        mm_uni = _read_optional_json(root / "hl_mm_universe.json")
+        if isinstance(mm_uni, dict) and isinstance(mm_uni.get("fresh_calibrated_coins"), list):
+            mm_fresh_cal = float(len(mm_uni["fresh_calibrated_coins"]))
+
+        ap_doc = _read_optional_json(root / "hl_autopilot" / "state.json")
+        if isinstance(ap_doc, dict):
+            act_w = ap_doc.get("actual_weights") if isinstance(ap_doc.get("actual_weights"), dict) else {}
+            dep_f = (
+                ap_doc.get("last_sleeve_deployed_fracs")
+                if isinstance(ap_doc.get("last_sleeve_deployed_fracs"), dict)
+                else {}
+            )
+            reserve_keys = {"tier0_lending_reserve", "hlp_savings_reserve", "hyperevm_yield_stack", "crisis_cta"}
+            for s_key, w_val in act_w.items():
+                if str(s_key) in reserve_keys:
+                    continue
+                w_num = float(_num(w_val) or 0.0)
+                if w_num <= 0.0:
+                    continue
+                d_num = float(_num(dep_f.get(s_key)) or 0.0)
+                if d_num <= 1e-6:
+                    ap_idle_weight += w_num
+
+        ledger_path = root / "hl_order_ledger" / "ledger.sqlite3"
+        try:
+            if ledger_path.is_file():
+                ledger_mb = round(ledger_path.stat().st_size / 1_000_000.0, 4)
+        except OSError:
+            ledger_mb = 0.0
+
+    b.emit(
+        "hl_rl_ensemble_active_components",
+        rl_components,
+        help_text="Number of active orthogonal RL alpha components in xsec_alpha_paper (target 4)",
+    )
+    b.emit(
+        "hl_rl_ensemble_internal_netting_pct",
+        rl_netting_pct,
+        help_text="Internal cross-component netting efficiency (%) inside the 4-champion RL alpha ensemble",
+    )
+    b.emit(
+        "hl_rl_ensemble_coins_active",
+        rl_coins_active,
+        help_text="Number of active coin positions held by the RL alpha ensemble sleeve",
+    )
+    b.emit(
+        "hl_mm_fresh_calibrated_coins",
+        mm_fresh_cal,
+        help_text="Count of freshly calibrated non-toxic MM coins in hl_mm_universe.json",
+    )
+    b.emit(
+        "hl_autopilot_idle_capital_weight",
+        round(ap_idle_weight, 6),
+        help_text="Fraction of Autopilot NAV sitting in trading sleeves with zero active deployment",
+    )
+    b.emit(
+        "hl_order_ledger_db_size_mb",
+        ledger_mb,
+        help_text="Current SQLite OrderLedger database file size in megabytes",
+    )
 
 
 def build_openmetrics_text(

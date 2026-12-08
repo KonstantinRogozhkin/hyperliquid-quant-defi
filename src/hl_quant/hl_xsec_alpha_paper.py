@@ -185,6 +185,9 @@ def default_rl_alpha_ensemble_config() -> XSecAlphaConfig:
     """Live-calibrated config upgrading ``xsec_alpha_paper`` to the 4-champion neutral alpha ensemble."""
     return XSecAlphaConfig(
         target_gross_leverage=1.8,
+        min_oi_usd=5_000_000.0,
+        min_day_vol_usd=5_000_000.0,
+        max_impact_spread_bps=15.0,
         rebalance_interval_hours=6.0,
         weight_ema_alpha=0.55,
         margin_buffer_share=0.02,
@@ -1094,6 +1097,7 @@ def compute_xsec_target_weights(
             eligible_coins=eligible_coins,
             now_ms=now_ms,
             config=rl_cfg,
+            project_final=False,
         )
         if rl_snap.weights:
             raw_w = dict(rl_snap.weights)

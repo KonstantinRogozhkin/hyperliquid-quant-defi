@@ -1157,6 +1157,7 @@ def _append_shadow_history(history_path: Path, state: Mapping[str, Any]) -> list
     rows = _load_shadow_history(history_path)
     compact_row: dict[str, Any] = {
         "observed_at_ms": state.get("observed_at_ms"),
+        "build_sha": state.get("build_sha"),
         "equity_usd": state.get("equity_usd"),
         "gross_intent_flow_usd": state.get("gross_intent_flow_usd"),
         "pretrade_netting_efficiency_pct": state.get("pretrade_netting_efficiency_pct"),
@@ -2432,6 +2433,7 @@ def run_unified_portfolio_tick(
         "smart_autopilot": smart_eval.to_dict(),
         "stress_alpha": stress_bundle.to_dict(),
         "yield_target": yield_target.to_dict(),
+        "build_sha": os.environ.get("HL_BUILD_SHA", "").strip() or None,
     }
     if autopilot_weights is not None:
         state["autopilot_weights"] = autopilot_weights

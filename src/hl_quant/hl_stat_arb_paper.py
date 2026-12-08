@@ -2902,8 +2902,13 @@ def _run_stat_arb_paper_tick_locked(
                     cfg,
                     median_universe_vol=median_uni_vol if cfg.enable_vol_parity_sizing else None,
                 )
+                # Fallback when 24h diff-vol is unavailable: ``spread_vol`` is ``std_log_ratio``
+                # (168h level std), NOT 1h diff std, so never scale it by sqrt(24).
+                eff_sigma_24h = _f(s.get("sigma_spread_24h"), 0.0)
+                if eff_sigma_24h <= 1e-8:
+                    eff_sigma_24h = spread_vol
                 eff_slot_ntl, vol_scale = compute_vol_parity_notional_usd(
-                    _f(s.get("sigma_spread_24h"), spread_vol * math.sqrt(24.0)),
+                    eff_sigma_24h,
                     cfg,
                     base_slot_ntl=base_slot_ntl,
                     fallback_vol_scale=fallback_vol_scale,

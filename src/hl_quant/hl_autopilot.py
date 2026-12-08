@@ -556,6 +556,52 @@ def _slice_current_config_epoch(df: pd.DataFrame, sleeve_dir: Path) -> pd.DataFr
     return df.iloc[start_idx:].copy()
 
 
+def _read_sleeve_epoch_start_equity_usd(ticks_path: Path) -> float | None:
+    """Return the starting equity of the active ``config_hash`` epoch when an epoch transition occurred."""
+    path = Path(ticks_path)
+    if not path.is_file():
+        return None
+    try:
+        df = pd.read_parquet(path)
+    except Exception:
+        return None
+    if df is None or df.empty or "config_hash" not in df.columns:
+        return None
+    work = df
+    ts_col = next((c for c in ("ts_ms", "tick_ms", "timestamp_ms") if c in work.columns), None)
+    if ts_col is not None:
+        try:
+            ts_series = pd.to_numeric(work[ts_col], errors="coerce")
+            valid_ts = ts_series.notna()
+            if valid_ts.any():
+                work = work.loc[valid_ts].copy()
+                work["_ep_ts"] = ts_series.loc[valid_ts].astype("int64")
+                work = work.sort_values("_ep_ts").drop_duplicates(subset=["_ep_ts"], keep="last")
+        except Exception:
+            pass
+    sliced = _slice_current_config_epoch(work, path.parent)
+    if sliced is None or sliced.empty or len(sliced) >= len(work):
+        return None
+    for cand in ("equity_usd", "net_equity_usd"):
+        if cand not in sliced.columns:
+            continue
+        series = pd.to_numeric(sliced[cand], errors="coerce").dropna().to_numpy(dtype=np.float64)
+        series = series[np.isfinite(series) & (series > 0.0)]
+        if series.size >= 1:
+            return float(series[0])
+    return None
+
+
+def _sleeve_health_baseline_equity_usd(s_info: dict[str, Any] | None, default: float = 1.0) -> float:
+    """Return epoch-aware baseline equity for sleeve health checks (epoch start if upgraded, else starting_capital)."""
+    if not isinstance(s_info, dict):
+        return float(default)
+    ep_eq = _f(s_info.get("epoch_start_equity_usd"), 0.0)
+    if ep_eq > 0.0:
+        return ep_eq
+    return _f(s_info.get("starting_capital_usd"), default)
+
+
 def extract_ticks_parquet_z_returns(
     ticks_path: Path,
     *,
@@ -1789,6 +1835,9 @@ def collect_desk_sleeve_metrics(
         s_doc = _state_docs_by_sleeve.get(s_name)
         state_dd = _f(s_doc.get("trailing_dd_pct"), 0.0) if isinstance(s_doc, dict) else 0.0
         out[s_name]["trailing_dd_pct"] = max(_f(out[s_name].get("trailing_dd_pct"), 0.0), tick_dd, state_dd)
+        epoch_eq = _read_sleeve_epoch_start_equity_usd(t_path)
+        if epoch_eq is not None and epoch_eq > 0.0:
+            out[s_name]["epoch_start_equity_usd"] = round(epoch_eq, 4)
         if isinstance(s_doc, dict):
             s_eq_cur = max(_f(out[s_name].get("equity_usd"), _f(s_doc.get("equity_usd"), 0.0)), 0.0)
             s_swept_cur = _swept_usd(s_doc)
@@ -1993,7 +2042,7 @@ def _compute_sleeve_hard_cap(
                     and cfg.min_micro_alpha_weight > 0.0
                     and cfg.enable_go_live_gate_scaling
                     and _f(s_info.get("trailing_dd_pct")) < cfg.sleeve_dd_stop_pct
-                    and _f(s_info.get("equity_usd"), 0.0) >= _f(s_info.get("starting_capital_usd"), 1e18) * 0.98
+                    and _f(s_info.get("equity_usd"), 0.0) >= _sleeve_health_baseline_equity_usd(s_info, 1e18) * 0.98
                 ):
                     target_ma_cap = cfg.micro_alpha_post_gate_cap_weight if ma_confirmed else max(
                         cfg.min_micro_alpha_weight, cfg.micro_alpha_pre_gate_cap_weight
@@ -2004,7 +2053,7 @@ def _compute_sleeve_hard_cap(
                     name == "cex_dex_paper"
                     and cfg.min_healthy_cex_dex_weight > 0.0
                     and _f(s_info.get("trailing_dd_pct")) < cfg.sleeve_dd_stop_pct
-                    and _f(s_info.get("equity_usd"), 0.0) >= _f(s_info.get("starting_capital_usd"), 1e18) * 0.99
+                    and _f(s_info.get("equity_usd"), 0.0) >= _sleeve_health_baseline_equity_usd(s_info, 1e18) * 0.99
                 ):
                     target_cx_cap = min(cfg.min_healthy_cex_dex_weight, cfg.max_single_sleeve_weight)
                     if eff_rc < target_cx_cap:
@@ -2013,7 +2062,7 @@ def _compute_sleeve_hard_cap(
                     name == "xsec_alpha_paper"
                     and cfg.min_xsec_alpha_weight > 0.0
                     and _f(s_info.get("trailing_dd_pct")) < cfg.sleeve_dd_stop_pct
-                    and _f(s_info.get("equity_usd"), 0.0) >= _f(s_info.get("starting_capital_usd"), 1e18) * 0.98
+                    and _f(s_info.get("equity_usd"), 0.0) >= _sleeve_health_baseline_equity_usd(s_info, 1e18) * 0.98
                 ):
                     target_xs_cap = min(cfg.min_xsec_alpha_weight, cfg.max_xsec_alpha_weight, cfg.max_single_sleeve_weight)
                     if eff_rc < target_xs_cap:
@@ -2022,7 +2071,7 @@ def _compute_sleeve_hard_cap(
                     name == "xs_funding_shock_paper"
                     and cfg.min_xs_funding_shock_weight > 0.0
                     and _f(s_info.get("trailing_dd_pct")) < cfg.sleeve_dd_stop_pct
-                    and _f(s_info.get("equity_usd"), 0.0) >= _f(s_info.get("starting_capital_usd"), 1e18) * 0.98
+                    and _f(s_info.get("equity_usd"), 0.0) >= _sleeve_health_baseline_equity_usd(s_info, 1e18) * 0.98
                 ):
                     target_fs_cap = min(
                         cfg.min_xs_funding_shock_weight, cfg.max_xs_funding_shock_weight, cfg.max_single_sleeve_weight
@@ -2033,7 +2082,7 @@ def _compute_sleeve_hard_cap(
                     name == "xs_session_vol_paper"
                     and cfg.min_xs_session_vol_weight > 0.0
                     and _f(s_info.get("trailing_dd_pct")) < cfg.sleeve_dd_stop_pct
-                    and _f(s_info.get("equity_usd"), 0.0) >= _f(s_info.get("starting_capital_usd"), 1e18) * 0.98
+                    and _f(s_info.get("equity_usd"), 0.0) >= _sleeve_health_baseline_equity_usd(s_info, 1e18) * 0.98
                 ):
                     target_sv_cap = min(
                         cfg.min_xs_session_vol_weight, cfg.max_xs_session_vol_weight, cfg.max_single_sleeve_weight
@@ -2044,7 +2093,7 @@ def _compute_sleeve_hard_cap(
                     name == "xs_clv_pressure_paper"
                     and cfg.min_xs_clv_pressure_weight > 0.0
                     and _f(s_info.get("trailing_dd_pct")) < cfg.sleeve_dd_stop_pct
-                    and _f(s_info.get("equity_usd"), 0.0) >= _f(s_info.get("starting_capital_usd"), 1e18) * 0.98
+                    and _f(s_info.get("equity_usd"), 0.0) >= _sleeve_health_baseline_equity_usd(s_info, 1e18) * 0.98
                 ):
                     target_clv_cap = min(
                         cfg.min_xs_clv_pressure_weight, cfg.max_xs_clv_pressure_weight, cfg.max_single_sleeve_weight
@@ -2055,7 +2104,7 @@ def _compute_sleeve_hard_cap(
                     name == "xs_funding_vr_paper"
                     and cfg.min_xs_funding_vr_weight > 0.0
                     and _f(s_info.get("trailing_dd_pct")) < cfg.sleeve_dd_stop_pct
-                    and _f(s_info.get("equity_usd"), 0.0) >= _f(s_info.get("starting_capital_usd"), 1e18) * 0.98
+                    and _f(s_info.get("equity_usd"), 0.0) >= _sleeve_health_baseline_equity_usd(s_info, 1e18) * 0.98
                 ):
                     target_fvr_cap = min(
                         cfg.min_xs_funding_vr_weight, cfg.max_xs_funding_vr_weight, cfg.max_single_sleeve_weight
@@ -3712,7 +3761,7 @@ def compute_autopilot_target_weights(
     def _is_healthy_sleeve(s_name: str, eq_mult: float = 0.98) -> bool:
         s_inf = sleeves.get(s_name) or {}
         return _f(s_inf.get("trailing_dd_pct")) < cfg.sleeve_dd_stop_pct and (
-            _f(s_inf.get("equity_usd"), 1.0) >= _f(s_inf.get("starting_capital_usd"), 1.0) * eq_mult
+            _f(s_inf.get("equity_usd"), 1.0) >= _sleeve_health_baseline_equity_usd(s_inf, 1.0) * eq_mult
         )
 
     eff_dynamic_idle_floor_release = _resolve_dynamic_idle_floor_release(
@@ -3869,14 +3918,14 @@ def compute_autopilot_target_weights(
             flat_carry_zero_ok = (
                 cfg.enable_yield_stack_priority_sweep
                 and s_pos_cnt == 0
-                and dep_f <= 1e-6
+                and (dep_f <= 1e-6 or n == "spot_perp_paper")
                 and n in ("spot_perp_paper", "hip3_paper", "cross_dex_paper", "boros_paper")
             )
             min_retained = 0.0 if flat_carry_zero_ok else max(0.01, final[n] * dep_f)
             if n == "stat_arb_paper" and cfg.min_stat_arb_weight > 0.0:
                 sa_info = sleeves.get("stat_arb_paper") or {}
                 sa_healthy = _f(sa_info.get("trailing_dd_pct")) < cfg.sleeve_dd_stop_pct and (
-                    _f(sa_info.get("equity_usd"), 1.0) >= _f(sa_info.get("starting_capital_usd"), 1.0) * 0.98
+                    _f(sa_info.get("equity_usd"), 1.0) >= _sleeve_health_baseline_equity_usd(sa_info, 1.0) * 0.98
                 )
                 if sa_healthy:
                     sa_fl_sw = dynamic_adjusted_floors.get(
@@ -3886,7 +3935,7 @@ def compute_autopilot_target_weights(
             elif n == "micro_alpha_paper" and cfg.min_micro_alpha_weight > 0.0:
                 ma_info = sleeves.get("micro_alpha_paper") or {}
                 ma_healthy = _f(ma_info.get("trailing_dd_pct")) < cfg.sleeve_dd_stop_pct and (
-                    _f(ma_info.get("equity_usd"), 1.0) >= _f(ma_info.get("starting_capital_usd"), 1.0) * 0.98
+                    _f(ma_info.get("equity_usd"), 1.0) >= _sleeve_health_baseline_equity_usd(ma_info, 1.0) * 0.98
                 )
                 if ma_healthy:
                     # Micro-Alpha holds only :56:30..:15:00 UTC and is flat at :40 UTC when Autopilot runs,
@@ -3898,7 +3947,7 @@ def compute_autopilot_target_weights(
             elif n == "cex_dex_paper" and cfg.min_healthy_cex_dex_weight > 0.0:
                 cx_info = sleeves.get("cex_dex_paper") or {}
                 cx_healthy = _f(cx_info.get("trailing_dd_pct")) < cfg.sleeve_dd_stop_pct and (
-                    _f(cx_info.get("equity_usd"), 1.0) >= _f(cx_info.get("starting_capital_usd"), 1.0) * 0.99
+                    _f(cx_info.get("equity_usd"), 1.0) >= _sleeve_health_baseline_equity_usd(cx_info, 1.0) * 0.99
                 )
                 if cx_healthy:
                     cx_fl_sw = dynamic_adjusted_floors.get(
@@ -3914,7 +3963,7 @@ def compute_autopilot_target_weights(
             ):
                 xs_info = sleeves.get(n) or {}
                 xs_healthy = _f(xs_info.get("trailing_dd_pct")) < cfg.sleeve_dd_stop_pct and (
-                    _f(xs_info.get("equity_usd"), 1.0) >= _f(xs_info.get("starting_capital_usd"), 1.0) * 0.98
+                    _f(xs_info.get("equity_usd"), 1.0) >= _sleeve_health_baseline_equity_usd(xs_info, 1.0) * 0.98
                 )
                 xs_floor_cfg = {
                     "xsec_alpha_paper": cfg.min_xsec_alpha_weight,
@@ -3931,9 +3980,10 @@ def compute_autopilot_target_weights(
                     # as perp margin and ~50% as maintenance/Tier-0 collateral buffer; do not strip active XS sleeves.
                     if int(_f(xs_info.get("positions_count"), 0.0)) > 0 and dep_f >= 0.35:
                         min_retained = max(min_retained, final[n])
-            if (cfg.sweep_all_idle_cash or dep_f < cfg.idle_sleeve_max_deployed_frac) and final[n] > min_retained:
-                sweep_frac = 1.0 if cfg.sweep_all_idle_cash else cfg.idle_sleeve_sweep_fraction
-                sweep_w = min(room, final[n] * (1.0 - dep_f) * sweep_frac, final[n] - min_retained)
+            if (cfg.sweep_all_idle_cash or dep_f < cfg.idle_sleeve_max_deployed_frac or flat_carry_zero_ok) and final[n] > min_retained:
+                sweep_frac = 1.0 if (cfg.sweep_all_idle_cash or flat_carry_zero_ok) else cfg.idle_sleeve_sweep_fraction
+                eff_idle_frac = 1.0 if flat_carry_zero_ok else (1.0 - dep_f)
+                sweep_w = min(room, final[n] * eff_idle_frac * sweep_frac, final[n] - min_retained)
                 if sweep_w > 0.005:
                     final[n] -= sweep_w
                     rem_sweep = sweep_w
