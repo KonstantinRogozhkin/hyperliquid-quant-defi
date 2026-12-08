@@ -19,6 +19,7 @@ const CANONICAL_BACKEND_STRATEGIES = [
   "xs_session_vol_paper",
   "xs_clv_pressure_paper",
   "xs_funding_vr_paper",
+  "listing_short_paper",
   "crisis_cta",
   "metamodel",
   "testnet_alo_live",

@@ -915,6 +915,51 @@ export const STRATEGY_GUIDES: readonly StrategyGuide[] = [
       ru: "Стаканы в Testnet намного тоньше и шумнее, чем на Mainnet, что мешает исполнениям. Защита: жёсткая привязка к URL тестовой сети, торговый Agent-кошелёк без прав вывода, kill-switch на 5% просадки и фильтры тонкого стакана/оракула.",
     },
   },
+  {
+    id: "listing_short_paper",
+    hasDetailModal: true,
+    group: "sandbox",
+    title: {
+      en: "New-Listing Short (BTC-Beta Hedged)",
+      ru: "Шорт новых листингов (с хеджем BTC)",
+    },
+    tagline: {
+      en: "Event-driven sleeve that shorts liquid newly listed Hyperliquid perps after launch hype cools while hedging overall crypto beta with 1.5x long BTC.",
+      ru: "Событийная стратегия: шортит ликвидные новые листинги перпов на Hyperliquid после остывания стартового хайпа и перекрывает рыночный риск длинным хеджем BTC (1.5x бета).",
+    },
+    neutrality: {
+      en: "Beta-hedged event short — long 1.5x BTC neutralizes broad market rallies while isolating post-listing decay.",
+      ru: "Хеджирована по бете к BTC (1.5x лонг BTC) — сглаживает общий рост крипторынка и выделяет именно пост-листинговое снижение.",
+    },
+    howItWorks: {
+      en: "Most high-volume newly listed tokens launch with inflated retail hype and heavy unlock/airdrop selling over the first month. After a new perp completes its first full UTC day with >=$20M volume, the engine opens a short paired with a 1.5x BTC long hedge, holding up to 30 days with a hard +100% catastrophe stop.",
+      ru: "Большинство новых ликвидных листингов выходят на пике розничного хайпа и в первый месяц испытывают давление продаж от эйрдропов и разлоков. После первого полного дня торгов с объёмом >=$20M алгоритм открывает шорт новинки в паре с лонгом BTC (1.5x) и держит позицию до 30 дней с жёстким стопом +100%.",
+    },
+    howItEarns: {
+      en: [
+        "Captures systematic post-listing valuation decay on liquid newly launched perps (>= $20M volume).",
+        "Avoids illiquid short-squeeze traps by skipping thin listings under $20M volume.",
+        "Collects positive funding when hyped longs keep paying shorts during the hold window.",
+      ],
+      ru: [
+        "Зарабатывает на систематическом остывании завышенных оценок новых ликвидных листингов (объём >= $20M).",
+        "Отсекает тонкие неликвидные монеты, где чаще всего происходят шорт-сквизы.",
+        "Дополнительно получает фандинг, пока оптимистичные лонги платят шортам.",
+      ],
+    },
+    example: {
+      en: "A new token launches with $35M day-1 volume. At UTC close we short $5,000 of the token and buy $7,500 of BTC. Over 30 days BTC rises +5% while the new token drops -28% — the hedged pair finishes strongly positive.",
+      ru: "Новый токен выходит с объёмом $35M за первые сутки. На закрытии дня мы шортим $5 000 новинки и покупаем $7 500 BTC. За 30 дней BTC вырос на +5%, а новинка упала на -28% — хеджированная пара закрывается в уверенный плюс.",
+    },
+    whenItShines: {
+      en: "Active listing cycles where multiple liquid tokens launch per month and post-TGE supply gradually hits the market.",
+      ru: "Периоды активных новых листингов, когда каждый месяц выходят ликвидные токены с постепенным давлением продаж после TGE.",
+    },
+    risksAndGuards: {
+      en: "Main risk is a violent post-listing short squeeze. Protected by strict >=$20M liquidity floor, 1.5x BTC beta hedge, +100% catastrophe stop, 10% max slot size, 25% drawdown halt, and 0% Autopilot weight until >=6 live paper trades complete.",
+      ru: "Главный риск — резкий шорт-сквиз сразу после листинга. Защита: жёсткий порог ликвидности >=$20M, хедж 1.5x BTC, катастрофический стоп +100%, лимит 10% на слот, пауза на просадке 25% и 0% вес в Автопилоте до накопления >=6 живых paper-сделок.",
+    },
+  },
 ];
 
 const GUIDE_LOOKUP: ReadonlyMap<string, StrategyGuide> = (() => {

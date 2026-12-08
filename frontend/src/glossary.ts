@@ -1881,6 +1881,74 @@ export const GLOSSARY = {
     "What the strategy holds right now.",
     "Что стратегия держит прямо сейчас.",
   ),
+
+  /* ───────────────────────────── Strategy Catalog Table ───────────────────────────── */
+  colCatStrategy: e(
+    "Strategy",
+    "Стратегия",
+    "Engine name, category tag, and plain-language source of profit. Click any row to expand the full strategy dossier inline.",
+    "Название стратегии, категория и понятный источник дохода. Нажмите на любую строку, чтобы раскрыть карточку стратегии прямо в таблице.",
+  ),
+  colCatAutopilot: e(
+    "Autopilot",
+    "Автопилот",
+    "Actual weight (%) and dollar allocation inside the $250k Capital Autopilot fund. An arrow (→) shows target weight when rebalancing is in progress.",
+    "Фактический вес (%) и сумма аллокации внутри фонда Автопилота ($250k). Стрелка (→) показывает целевой вес во время плавной перебалансировки.",
+  ),
+  colCatCapital: e(
+    "Capital / PnL",
+    "Капитал / PnL",
+    "Standalone strategy equity (or Autopilot reserve allocation) and cumulative net return since inception after fees.",
+    "Капитал отдельного paper-счёта стратегии (или объём резерва в Автопилоте) и накопленная чистая доходность с начала учёта после комиссий.",
+  ),
+  colCatApr: e(
+    "APR / Pace",
+    "APR / Темп",
+    "Current annualized net APR compared against target working APR, plus daily net carry pace ($/day) when available.",
+    "Текущий чистый годовой APR в сравнении с целевым рабочим APR, а также суточный темп дохода ($/день).",
+  ),
+  colCatTrend: e(
+    "Trend",
+    "Тренд",
+    "Inline net share-price / equity sparkline over tracked observations. Green = net gain, red = net drawdown.",
+    "Мини-график чистой динамики цены пая / капитала за период наблюдения. Зелёный — рост, красный — просадка.",
+  ),
+  colCatRisk: e(
+    "DD / Ready",
+    "DD / Готовн.",
+    "Worst historical net drawdown from peak and 0–100 institutional readiness score (Curated Core / Sandbox / Observation).",
+    "Максимальная историческая чистая просадка от пика и индекс готовности к реальному капиталу 0–100 (Ядро / Песочница / Наблюдение).",
+  ),
+  colCatActivity: e(
+    "Pos / Payback",
+    "Поз. / Окуп.",
+    "Active open positions count and % of entry + exit fee budget already recovered by earned carry (or gross leverage for non-carry sleeves).",
+    "Число открытых позиций и доля комиссий входа/выхода, уже отбитая заработанным кэри (или плечо / статус резерва).",
+  ),
+  colCatStatus: e(
+    "Status",
+    "Статус",
+    "Live operational status: In Profit, Recovering (with breakeven ETA), Waiting in Cash, Active, Testnet Live, or Fee Churn warning.",
+    "Текущий статус работы: В плюсе, Окупается (со сроком до нуля), В кэше, Активна, Живой Testnet или предупреждение о перерасходе комиссий.",
+  ),
+  colCatSharpe: e(
+    "Sharpe / Win%",
+    "Sharpe / Дни+",
+    "Annualized 90D net Sharpe ratio (requires >=14 tracked days to avoid small-sample noise) and percentage of profitable days.",
+    "Годовой чистый коэффициент Шарпа за 90д (требуется >=14 дней истории, чтобы исключить шум малой выборки) и доля прибыльных дней.",
+  ),
+  colCatLevExp: e(
+    "Lev / Net Δ",
+    "Плечо / Чист. Δ",
+    "Current gross leverage, net directional exposure (% of NAV — near 0% confirms delta neutrality), and capacity utilization.",
+    "Текущее валовое плечо, чистый направленный перекос (% от капитала — около 0% подтверждает дельта-нейтральность) и загрузка ёмкости.",
+  ),
+  colCatActions: e(
+    "Actions",
+    "Действия",
+    "Open the plain-language explanation tab or full charts, positions, and PnL bridge modal.",
+    "Открыть понятное описание стратегии или полную карточку с графиками, позициями и разбором PnL.",
+  ),
 } satisfies Record<string, GlossaryEntry>;
 
 export type GlossaryKey = keyof typeof GLOSSARY;
