@@ -20,7 +20,13 @@ from typing import Any, Literal
 import numpy as np
 import pandas as pd
 
-from hl_quant.hl_rl_alpha_ensemble import compute_rl_alpha_ensemble_weights
+from hl_quant.hl_rl_alpha_ensemble import (
+    compute_crowded_shock_rev12_weights,
+    compute_divergence_activity_staggered_weights,
+    compute_funding_breadth_risk_weights,
+    compute_funding_factor_residual_weights,
+    compute_rl_alpha_ensemble_weights,
+)
 
 __all__ = [
     "RLCandidateGatePolicy",
@@ -47,6 +53,7 @@ class RLCandidateGatePolicy:
     min_lag1_sharpe: float = 1.5
     min_lag2_sharpe: float = 1.5
     max_corr_with_ensemble: float = 0.30
+    max_pairwise_component_corr: float = 0.65
     require_orthogonality_check: bool = True
 
     def to_dict(self) -> dict[str, Any]:
@@ -223,6 +230,7 @@ def evaluate_alpha_candidate(
         failed.append(f"loco_min_sharpe_below_min:{loco_min_sr:.2f}<{pol.min_loco_sharpe:.2f}")
 
     corr_with_ens: float | None = None
+    max_comp_corr: float | None = None
     if pol.require_orthogonality_check:
         if ensemble_weights is None:
             ens_w, _ = compute_rl_alpha_ensemble_weights(c_oou, r_oou, n_oou)
@@ -234,6 +242,26 @@ def evaluate_alpha_candidate(
             failed.append(
                 f"high_ensemble_correlation:{abs(corr_with_ens):.3f}>={pol.max_corr_with_ensemble:.3f}"
             )
+        # Pairwise correlation guard against each live champion blocks pseudo-orthogonal twins
+        if pol.max_pairwise_component_corr < 1.0:
+            comp_corrs: list[float] = []
+            for comp_fn in (
+                compute_crowded_shock_rev12_weights,
+                compute_funding_breadth_risk_weights,
+                compute_funding_factor_residual_weights,
+                compute_divergence_activity_staggered_weights,
+            ):
+                cw = comp_fn(c_oou, r_oou, n_oou)
+                c_ret, _ = backtest_weight_matrix(cw, c_oou, r_oou, cost_bps=pol.cost_bps, lag_hours=0)
+                c_corr = _daily_correlation(ret_0, c_ret)
+                if c_corr is not None:
+                    comp_corrs.append(abs(c_corr))
+            if comp_corrs:
+                max_comp_corr = max(comp_corrs)
+                if max_comp_corr >= pol.max_pairwise_component_corr:
+                    failed.append(
+                        f"high_component_pairwise_correlation:{max_comp_corr:.3f}>={pol.max_pairwise_component_corr:.3f}"
+                    )
 
     passed = len(failed) == 0
     return RLCandidateGateVerdict(
@@ -254,6 +282,7 @@ def evaluate_alpha_candidate(
             "lag2_sharpe_5bp": float(stats_2["sharpe"]),
             "loco_min_sharpe": round(float(loco_min_sr), 4),
             "corr_with_ensemble": round(float(corr_with_ens), 4) if corr_with_ens is not None else None,
+            "max_pairwise_component_corr": round(float(max_comp_corr), 4) if max_comp_corr is not None else None,
         },
         policy=pol.to_dict(),
     )

@@ -45,7 +45,7 @@ def main(
     allowed_dexes: str = typer.Option("xyz,io", help="Comma-separated allowed HIP-3 builder DEXes (empty = all; default bans thin para)"),
     min_clean_streak: int = typer.Option(3, help="Consecutive spaced clean ticks required before opening"),
     min_streak_spacing_hours: float = typer.Option(1.0, help="Minimum hours between clean-streak increments"),
-    default_expected_half_life_hours: float = typer.Option(6.0, help="Cold-start AR(1) funding-spread half-life prior (hours)"),
+    default_expected_half_life_hours: float = typer.Option(36.0, help="Cold-start AR(1) funding-spread half-life prior (hours)"),
     min_exec_basis_bps: float = typer.Option(0.0, help="Minimum favorable entry basis (bps) required to open"),
     min_half_life_to_breakeven_ratio: float = typer.Option(2.5, help="Minimum Expected_Half_Life / Breakeven_Hours ratio on entry"),
     half_life_min_samples: int = typer.Option(16, help="Minimum APR history samples before AR(1) overrides cold-start half-life prior"),

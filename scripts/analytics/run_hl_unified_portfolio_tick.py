@@ -256,6 +256,18 @@ def _extract_intents_for_strategy(
 ) -> list[TargetIntent]:
     intents: list[TargetIntent] = []
 
+    sig_meta = state_doc.get("last_signal_meta") if isinstance(state_doc.get("last_signal_meta"), Mapping) else {}
+    raw_alpha_map = sig_meta.get("alpha_bps_by_coin") if isinstance(sig_meta.get("alpha_bps_by_coin"), Mapping) else {}
+    signal_alpha_by_coin: dict[str, float] = {}
+    for rk, rv in raw_alpha_map.items():
+        fv = _opt_finite_float(rv)
+        sym_k = _canon_hl_symbol(rk)
+        if sym_k and fv is not None and abs(fv) > 1e-9:
+            signal_alpha_by_coin[sym_k] = fv
+    default_sleeve_horizon_h: float | None = (
+        6.0 if bool(sig_meta.get("used_rl_alpha_ensemble", False)) else None
+    )
+
     if folder == "hl_micro_alpha_paper":
         books = ("positions", "settlement_positions")
     else:
@@ -383,11 +395,28 @@ def _extract_intents_for_strategy(
             if signed_ntl is None:
                 continue
             raw_sym = pos.get("coin") or pos.get("underlying") or pos.get("base_symbol") or pos.get("symbol") or key
+            pos_enriched: Mapping[str, Any] = pos
+            if signal_alpha_by_coin or default_sleeve_horizon_h is not None:
+                sym_canon = _canon_hl_symbol(raw_sym)
+                has_pos_alpha = any(
+                    _opt_finite_float(pos.get(ak)) is not None and abs(_safe_float(pos.get(ak))) > 1e-9
+                    for ak in ("alpha_bps", "expected_alpha_bps", "signal_bps")
+                )
+                has_pos_h = _opt_finite_float(pos.get("horizon_hours")) is not None
+                if (not has_pos_alpha and sym_canon in signal_alpha_by_coin) or (
+                    not has_pos_h and default_sleeve_horizon_h is not None
+                ):
+                    tmp_pos = dict(pos)
+                    if not has_pos_alpha and sym_canon in signal_alpha_by_coin:
+                        tmp_pos["alpha_bps"] = signal_alpha_by_coin[sym_canon]
+                    if not has_pos_h and default_sleeve_horizon_h is not None:
+                        tmp_pos["horizon_hours"] = default_sleeve_horizon_h
+                    pos_enriched = tmp_pos
             it = _make_intent(
                 strategy_id=folder,
                 raw_symbol=raw_sym,
                 signed_notional_usd=signed_ntl,
-                pos=pos,
+                pos=pos_enriched,
                 ts_ms=ts_ms,
             )
             if it is not None:
@@ -1357,7 +1386,7 @@ def _extract_sleeve_smart_inputs(
                 break
 
         # Most paper sleeves do not persist rolling Sharpe in state.json (or initialize it to 0.0
-        # with n_eff == 0): derive an honest annualized Sharpe from ticks.parquet / trades.parquet.
+        # with n_eff == 0): derive an honest epoch-aware annualized Sharpe from ticks.parquet / trades.parquet.
         if raw_sharpe is None or (abs(raw_sharpe) <= 1e-12 and n_eff <= 0.0):
             pq_sharpe, pq_obs = extract_ticks_parquet_sharpe_stats(
                 root / folder / "ticks.parquet",
@@ -1366,7 +1395,11 @@ def _extract_sleeve_smart_inputs(
             )
             if pq_sharpe is not None:
                 raw_sharpe = pq_sharpe
-                n_eff = max(n_eff, pq_obs)
+                # Do not inflate epoch-sliced tick Sharpe shrinkage with cumulative pre-epoch closed_trades_count.
+                n_eff = pq_obs
+            else:
+                # Fresh config_hash epoch with insufficient ticks -> neutral prior (n_eff = 0.0).
+                n_eff = 0.0
 
         z_returns: list[float] = []
         for zkey in ("standardized_returns", "z_returns", "recent_z_returns"):
@@ -2069,8 +2102,11 @@ def _extract_yield_target_sleeve_inputs(
                     break
 
             eq_val = _opt_finite_float(doc.get("equity_usd"))
-            start_val = _opt_finite_float(doc.get("starting_capital_usd"))
+            orig_start_val = _opt_finite_float(doc.get("starting_capital_usd"))
+            start_val = orig_start_val
             eff_elapsed_h = elapsed_hours
+            epoch_switched = False
+            epoch_tick_count = 0
             cur_cfg_h = str(doc.get("config_hash") or "").strip()
             t_pq = root / folder / "ticks.parquet"
             if cur_cfg_h and t_pq.is_file():
@@ -2084,34 +2120,93 @@ def _extract_yield_target_sleeve_inputs(
                             t_df = t_df.sort_values(ts_c)
                         h_list = t_df["config_hash"].fillna("").astype(str).str.strip().tolist()
                         h_dist = {h for h in h_list if h}
-                        if len(h_dist) > 1 and cur_cfg_h in h_dist:
+                        # Ignore per-tick dynamic-parameter hash churn (e.g., carry sleeves hashing live borrow/FX rates).
+                        is_churning = False
+                        if len(h_list) >= 6:
+                            tail_h = h_list[-min(len(h_list), 20) :]
+                            tail_trans = sum(1 for i in range(1, len(tail_h)) if tail_h[i] != tail_h[i - 1])
+                            if tail_trans / max(1, len(tail_h) - 1) >= 0.45:
+                                is_churning = True
+                        if (not is_churning) and len(h_dist) > 1 and cur_cfg_h in h_dist:
                             s_idx = len(h_list)
                             while s_idx > 0 and h_list[s_idx - 1] == cur_cfg_h:
                                 s_idx -= 1
-                            if s_idx < len(h_list):
+                            if 0 < s_idx < len(h_list):
                                 ep_df = t_df.iloc[s_idx:]
                                 ep_eq = _pd.to_numeric(ep_df["equity_usd"], errors="coerce").dropna()
                                 ep_eq = ep_eq[ep_eq > 0.0]
-                                if len(ep_eq) >= 1:
+                                epoch_tick_count = len(ep_eq)
+                                if epoch_tick_count >= 1:
+                                    epoch_switched = True
                                     start_val = float(ep_eq.iloc[0])
                                     if ts_c is not None:
                                         ep_ts = _pd.to_numeric(ep_df[ts_c], errors="coerce").dropna()
                                         if len(ep_ts) >= 2:
                                             eff_elapsed_h = max(1.0, (float(ep_ts.iloc[-1]) - float(ep_ts.iloc[0])) / 3_600_000.0)
+                                        else:
+                                            eff_elapsed_h = 0.0
                 except Exception:
                     pass
             if eq_val is not None and start_val is not None and start_val > 0.0:
-                ret_pct = ((eq_val / start_val) - 1.0) * 100.0
-                # Bayesian posterior mean under 30d (720h) zero-mean prior; capped to [-35%, +35%]
-                shrunk_apr = ret_pct * (8760.0 / (eff_elapsed_h + 720.0))
-                realized_apr = max(-35.0, min(35.0, shrunk_apr))
-                if eq_val < start_val - 1e-6:
-                    negative_realized_sleeves.add(folder)
+                if epoch_switched and epoch_tick_count < 2:
+                    # Brand-new config_hash epoch with a single tick (0 elapsed hours): no realized
+                    # return observation yet, so leave realized_apr=None to allow calibrated signal fallback.
+                    realized_apr = None
+                elif (
+                    epoch_switched
+                    and eff_elapsed_h < 24.0
+                    and eq_val < start_val
+                    and orig_start_val is not None
+                    and orig_start_val > 0.0
+                    and eq_val >= orig_start_val
+                ):
+                    # Sub-day noise dip inside a freshly tagged epoch of an overall-profitable sleeve:
+                    # avoid extrapolating <24h of normal intraday vol into a large negative APR.
+                    ret_pct = ((eq_val / orig_start_val) - 1.0) * 100.0
+                    shrunk_apr = ret_pct * (8760.0 / (elapsed_hours + 720.0))
+                    realized_apr = max(-35.0, min(35.0, shrunk_apr))
+                else:
+                    ret_pct = ((eq_val / start_val) - 1.0) * 100.0
+                    # Bayesian posterior mean under 30d (720h) zero-mean prior; capped to [-35%, +35%]
+                    shrunk_apr = ret_pct * (8760.0 / (eff_elapsed_h + 720.0))
+                    realized_apr = max(-35.0, min(35.0, shrunk_apr))
+                    if eq_val < start_val - 1e-6:
+                        negative_realized_sleeves.add(folder)
             for skey in ("sharpe", "rolling_sharpe", "live_sharpe", "sharpe_30d", "sharpe_ex_outliers"):
                 sv = _opt_finite_float(doc.get(skey))
                 if sv is not None and sv < 0.0:
                     negative_realized_sleeves.add(folder)
                     break
+
+            signal_apr: float | None = None
+            if explicit_apr is None and realized_apr is None and folder not in negative_realized_sleeves and has_open_pos:
+                sig_meta_doc = doc.get("last_signal_meta") if isinstance(doc.get("last_signal_meta"), Mapping) else {}
+                raw_ab_map = (
+                    sig_meta_doc.get("alpha_bps_by_coin")
+                    if isinstance(sig_meta_doc.get("alpha_bps_by_coin"), Mapping)
+                    else {}
+                )
+                if raw_ab_map:
+                    h_sig = 6.0 if bool(sig_meta_doc.get("used_rl_alpha_ensemble", False)) else 12.0
+                    # Conservative 0.5x live realization/turnover haircut on signal alpha_bps, capped at 35%.
+                    w_sig_sum, apr_sig_sum = 0.0, 0.0
+                    for pk, pos in _iter_position_entries(doc.get("positions")):
+                        sym_p = _canon_hl_symbol(pos.get("coin") or pos.get("symbol") or pk)
+                        ab_v = _opt_finite_float(raw_ab_map.get(sym_p) or raw_ab_map.get(pk))
+                        if ab_v is None or abs(ab_v) <= 1e-9:
+                            continue
+                        p_ntl = abs(
+                            _safe_float(
+                                pos.get("signed_notional_usd"),
+                                _safe_float(pos.get("notional_usd"), 1.0),
+                            )
+                        )
+                        w_i = p_ntl if p_ntl > 1e-9 else 1.0
+                        ann_sig = min(35.0, 0.5 * abs(ab_v) * min(120.0, 8760.0 / h_sig) / 100.0)
+                        w_sig_sum += w_i
+                        apr_sig_sum += w_i * ann_sig
+                    if w_sig_sum > 1e-9:
+                        signal_apr = round(apr_sig_sum / w_sig_sum, 4)
 
             if explicit_apr is None:
                 w_sum, apr_w_sum = 0.0, 0.0
@@ -2159,8 +2254,33 @@ def _extract_yield_target_sleeve_inputs(
                 sleeve_expected_apr_pct[folder] = round(carry_apr, 4)
         elif realized_apr is not None:
             sleeve_expected_apr_pct[folder] = round(realized_apr, 4)
+        elif doc is not None and signal_apr is not None:
+            sleeve_expected_apr_pct[folder] = signal_apr
         elif folder in ap_aprs:
             sleeve_expected_apr_pct[folder] = ap_aprs[folder]
+
+    # Honest Bayesian-shrunk realized APR for Crisis-CTA from Autopilot's cta_state.return_history
+    if (
+        "crisis_cta" in sleeve_weights
+        and "crisis_cta" not in sleeve_expected_apr_pct
+        and ap_doc is not None
+        and isinstance(ap_doc.get("cta_state"), Mapping)
+    ):
+        cta_rh = ap_doc["cta_state"].get("return_history")
+        if isinstance(cta_rh, list) and cta_rh:
+            cta_ret_sum = 0.0
+            cta_dt_sum = 0.0
+            for item in cta_rh:
+                if not isinstance(item, Mapping):
+                    continue
+                rv = _opt_finite_float(item.get("ret"))
+                dv = _opt_finite_float(item.get("dt_h"))
+                if rv is not None:
+                    cta_ret_sum += rv
+                    cta_dt_sum += max(0.05, dv) if dv is not None else 4.0
+            if cta_dt_sum >= 6.0:
+                cta_shrunk = max(-35.0, min(35.0, (cta_ret_sum * 100.0) * (8760.0 / (cta_dt_sum + 720.0))))
+                sleeve_expected_apr_pct["crisis_cta"] = round(cta_shrunk, 4)
 
     for canon, apr_val in ap_aprs.items():
         if canon in sleeve_weights and canon not in sleeve_expected_apr_pct:
@@ -2370,14 +2490,32 @@ def run_unified_portfolio_tick(
         0.0,
         float(alloc.tier0_lending_usd) + float(alloc.yield_stack_usd) + float(alloc.hlp_vault_usd),
     )
-    swept_idle_weight = (swept_idle_usd / float(opt_res.equity_usd)) if float(opt_res.equity_usd) > 0.0 else 0.0
+    eff_collateral_usd = swept_idle_usd
+    eff_collateral_apr_pct = float(alloc.blended_idle_apr_pct)
+    # Include honest post-haircut yield-bearing margin collateral (USDH/sUSDe) on CentralTreasury's
+    # locked required_margin_usd when Autopilot reports yield_bearing_margin_enabled=True.
+    req_margin_usd = max(0.0, float(alloc.required_margin_usd))
+    if req_margin_usd > 1e-6:
+        ap_doc_ce = _read_json_mapping(root / "hl_autopilot" / "state.json")
+        rt_ce = ap_doc_ce.get("risk_telemetry") if isinstance(ap_doc_ce, Mapping) else None
+        cap_eff = rt_ce.get("capital_efficiency") if isinstance(rt_ce, Mapping) else None
+        if isinstance(cap_eff, Mapping) and bool(cap_eff.get("yield_bearing_margin_enabled", False)):
+            margin_yield_apr = max(0.0, min(15.0, _safe_float(cap_eff.get("blended_margin_yield_apr_pct"), 0.0)))
+            if margin_yield_apr > 0.0:
+                tot_coll_usd = swept_idle_usd + req_margin_usd
+                if tot_coll_usd > 1e-6:
+                    eff_collateral_apr_pct = (
+                        swept_idle_usd * float(alloc.blended_idle_apr_pct) + req_margin_usd * margin_yield_apr
+                    ) / tot_coll_usd
+                    eff_collateral_usd = tot_coll_usd
+    swept_idle_weight = (eff_collateral_usd / float(opt_res.equity_usd)) if float(opt_res.equity_usd) > 0.0 else 0.0
     freed_idle_weight = _safe_float((smart_eval.idle_floor_release or {}).get("released_total_weight"), 0.0)
     yield_target = evaluate_portfolio_yield_target(
         equity_usd=float(opt_res.equity_usd),
         sleeve_weights=sleeve_weights,
         sleeve_expected_apr_pct=sleeve_expected_apr_pct,
         yield_stack_weight=swept_idle_weight,
-        yield_stack_apr_pct=float(alloc.blended_idle_apr_pct),
+        yield_stack_apr_pct=eff_collateral_apr_pct,
         freed_idle_weight=freed_idle_weight,
         idle_base_apr_pct=0.0,
         reallocation_target_apr_pct=float(alloc.blended_idle_apr_pct),

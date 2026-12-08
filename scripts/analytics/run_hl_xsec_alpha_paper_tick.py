@@ -55,7 +55,7 @@ def main(
         base_rl = xsec.default_rl_alpha_ensemble_config()
         click_ctx = click.get_current_context(silent=True)
 
-        def _is_explicit(param_name: str, current_val: float, cli_default: float) -> bool:
+        def _is_explicit(param_name: str, current_val: object, cli_default: object) -> bool:
             if click_ctx is not None:
                 return click_ctx.get_parameter_source(param_name) == click.core.ParameterSource.COMMANDLINE
             return current_val != cli_default
@@ -68,26 +68,66 @@ def main(
                 if _is_explicit("target_gross_leverage", target_gross_leverage, 1.5)
                 else base_rl.target_gross_leverage
             ),
-            per_leg_margin_leverage=per_leg_margin_leverage,
-            min_oi_usd=min_oi_usd,
-            min_day_vol_usd=min_day_vol_usd,
-            max_impact_spread_bps=max_impact_spread_bps,
+            per_leg_margin_leverage=(
+                per_leg_margin_leverage
+                if _is_explicit("per_leg_margin_leverage", per_leg_margin_leverage, 3.0)
+                else base_rl.per_leg_margin_leverage
+            ),
+            min_oi_usd=(
+                min_oi_usd
+                if _is_explicit("min_oi_usd", min_oi_usd, 10_000_000.0)
+                else base_rl.min_oi_usd
+            ),
+            min_day_vol_usd=(
+                min_day_vol_usd
+                if _is_explicit("min_day_vol_usd", min_day_vol_usd, 10_000_000.0)
+                else base_rl.min_day_vol_usd
+            ),
+            max_impact_spread_bps=(
+                max_impact_spread_bps
+                if _is_explicit("max_impact_spread_bps", max_impact_spread_bps, 12.0)
+                else base_rl.max_impact_spread_bps
+            ),
             rebalance_interval_hours=(
                 rebalance_interval_hours
                 if _is_explicit("rebalance_interval_hours", rebalance_interval_hours, 12.0)
                 else base_rl.rebalance_interval_hours
             ),
-            rev_weight=rev_weight,
-            funding_shock_weight=funding_shock_weight,
-            premium_disloc_weight=premium_disloc_weight,
+            rev_weight=(
+                rev_weight
+                if _is_explicit("rev_weight", rev_weight, 0.80)
+                else base_rl.rev_weight
+            ),
+            funding_shock_weight=(
+                funding_shock_weight
+                if _is_explicit("funding_shock_weight", funding_shock_weight, 0.10)
+                else base_rl.funding_shock_weight
+            ),
+            premium_disloc_weight=(
+                premium_disloc_weight
+                if _is_explicit("premium_disloc_weight", premium_disloc_weight, 0.10)
+                else base_rl.premium_disloc_weight
+            ),
             weight_ema_alpha=(
                 weight_ema_alpha
                 if _is_explicit("weight_ema_alpha", weight_ema_alpha, 0.45)
                 else base_rl.weight_ema_alpha
             ),
-            rebalance_deadband_frac=rebalance_deadband_frac,
-            relative_no_trade_buffer_frac=relative_no_trade_buffer_frac,
-            use_maker_alo=use_maker_alo,
+            rebalance_deadband_frac=(
+                rebalance_deadband_frac
+                if _is_explicit("rebalance_deadband_frac", rebalance_deadband_frac, 0.025)
+                else base_rl.rebalance_deadband_frac
+            ),
+            relative_no_trade_buffer_frac=(
+                relative_no_trade_buffer_frac
+                if _is_explicit("relative_no_trade_buffer_frac", relative_no_trade_buffer_frac, 0.25)
+                else base_rl.relative_no_trade_buffer_frac
+            ),
+            use_maker_alo=(
+                use_maker_alo
+                if _is_explicit("use_maker_alo", use_maker_alo, True)
+                else base_rl.use_maker_alo
+            ),
             use_rl_alpha_ensemble=True,
             margin_buffer_share=(
                 margin_buffer_share

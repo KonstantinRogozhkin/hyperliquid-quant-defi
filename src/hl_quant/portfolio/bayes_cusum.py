@@ -198,6 +198,10 @@ def extract_ticks_parquet_sharpe_stats(
     eff_vf = max(1e-9, _finite(vol_floor, 0.001))
     eff_clip = max(0.5, _finite(clip_abs, 6.0))
     observed_span_h = 0.0
+    epoch_truncated = False
+    epoch_cur_hash = ""
+    epoch_start_ts_ms: float | None = None
+    epoch_start_eq: float | None = None
 
     # 1. Primary: ticks.parquet equity / share-price curve
     if path.is_file():
@@ -222,20 +226,41 @@ def extract_ticks_parquet_sharpe_stats(
                 except Exception:
                     ts_col = None
 
-            # Epoch-aware filtering: when ticks.parquet spans multiple config_hash epochs,
+            # Epoch-aware filtering: when ticks.parquet spans multiple discrete config_hash epochs,
             # evaluate the contiguous trailing block matching state.json's active config_hash.
+            # Skip slicing when config_hash churns per-tick (>=45% transitions in recent window, e.g.
+            # carry sleeves embedding live borrow/FX rates into config_hash).
             if "config_hash" in work.columns:
                 st_cur = _read_state_json_mapping(sleeve_dir / "state.json")
                 cur_cfg_h = str((st_cur or {}).get("config_hash") or "").strip()
                 if cur_cfg_h:
                     h_list = work["config_hash"].fillna("").astype(str).str.strip().tolist()
                     h_distinct = {h for h in h_list if h}
-                    if len(h_distinct) > 1 and cur_cfg_h in h_distinct:
+                    is_churning = False
+                    if len(h_list) >= 6:
+                        tail_h = h_list[-min(len(h_list), 20) :]
+                        tail_trans = sum(1 for i in range(1, len(tail_h)) if tail_h[i] != tail_h[i - 1])
+                        if tail_trans / max(1, len(tail_h) - 1) >= 0.45:
+                            is_churning = True
+                    if (not is_churning) and len(h_distinct) > 1 and cur_cfg_h in h_distinct:
                         s_idx = len(h_list)
                         while s_idx > 0 and h_list[s_idx - 1] == cur_cfg_h:
                             s_idx -= 1
-                        if s_idx < len(h_list):
+                        if 0 < s_idx < len(h_list):
                             work = work.iloc[s_idx:].copy()
+                            epoch_truncated = True
+                            epoch_cur_hash = cur_cfg_h
+                            if ts_col is not None and ts_col in work.columns:
+                                ts_ep = pd.to_numeric(work[ts_col], errors="coerce").dropna()
+                                if len(ts_ep) >= 1 and _is_finite_number(ts_ep.iloc[0]):
+                                    epoch_start_ts_ms = float(ts_ep.iloc[0])
+                            for eq_c in ("equity_usd", "net_equity_usd"):
+                                if eq_c in work.columns:
+                                    eq_ep = pd.to_numeric(work[eq_c], errors="coerce").dropna()
+                                    eq_ep = eq_ep[eq_ep > 0.0]
+                                    if len(eq_ep) >= 1 and _is_finite_number(eq_ep.iloc[0]):
+                                        epoch_start_eq = float(eq_ep.iloc[0])
+                                        break
 
             for val_col in ("share_price_net", "net_share_price", "share_price", "equity_usd", "net_equity_usd"):
                 if val_col not in work.columns:
@@ -273,7 +298,7 @@ def extract_ticks_parquet_sharpe_stats(
 
     state_doc = _read_state_json_mapping(sleeve_dir / "state.json")
 
-    # 2. Fallback: sibling trades.parquet realized returns
+    # 2. Fallback: sibling trades.parquet realized returns (epoch-isolated when ticks.parquet upgraded)
     trades_path = sleeve_dir / "trades.parquet"
     if trades_path.is_file():
         try:
@@ -282,6 +307,22 @@ def extract_ticks_parquet_sharpe_stats(
             tdf = pd.read_parquet(trades_path)
         except Exception:
             tdf = None
+        if tdf is not None and not tdf.empty and epoch_truncated:
+            # Never leak pre-upgrade trades from an earlier config_hash epoch into EB Sharpe.
+            if epoch_cur_hash and "config_hash" in tdf.columns:
+                tdf = tdf.loc[tdf["config_hash"].fillna("").astype(str).str.strip() == epoch_cur_hash]
+            elif epoch_start_ts_ms is not None:
+                ts_tc = next(
+                    (c for c in ("ts_ms", "close_ts_ms", "exit_ts_ms", "timestamp_ms") if c in tdf.columns),
+                    None,
+                )
+                if ts_tc is not None:
+                    ts_tv = pd.to_numeric(tdf[ts_tc], errors="coerce")
+                    tdf = tdf.loc[ts_tv.notna() & (ts_tv >= epoch_start_ts_ms)]
+                else:
+                    tdf = None
+            else:
+                tdf = None
         if tdf is not None and not tdf.empty:
             t_rets: list[float] = []
             for rcol, scale in (
@@ -334,10 +375,16 @@ def extract_ticks_parquet_sharpe_stats(
                 if sharpe is not None:
                     return sharpe, float(len(t_rets))
 
-    # 3. Fallback: sibling state.json cumulative return vs starting_capital_usd (shrunk conservatively)
+    # 3. Fallback: sibling state.json cumulative return vs starting_capital_usd (epoch-aware, shrunk conservatively)
     if state_doc is not None:
         eq_val = _finite(state_doc.get("equity_usd"), 0.0)
-        start_val = _finite(state_doc.get("starting_capital_usd"), 0.0)
+        start_val = (
+            epoch_start_eq
+            if (epoch_truncated and epoch_start_eq is not None and epoch_start_eq > 0.0)
+            else _finite(state_doc.get("starting_capital_usd"), 0.0)
+        )
+        if epoch_truncated and observed_span_h < 1.0:
+            return None, 0.0
         if eq_val > 0.0 and start_val > 0.0 and abs(eq_val - start_val) > 1e-6:
             ret = (eq_val / start_val) - 1.0
             elapsed_h = observed_span_h

@@ -464,7 +464,7 @@ def test_scheduler_wires_wave2_pr_c_mm_and_hip3_flags(tmp_path: Path) -> None:
     assert "--allow-liquid-us-overnight-entries" in hip3_cmd
     assert "--child-clip-usd" in hip3_cmd and "2000" in hip3_cmd
     assert "--payback-funding-only" in hip3_cmd
-    assert "--default-expected-half-life-hours" in hip3_cmd and "6.0" in hip3_cmd
+    assert "--default-expected-half-life-hours" in hip3_cmd and "36.0" in hip3_cmd
     assert "--min-clean-streak" in hip3_cmd and hip3_cmd[hip3_cmd.index("--min-clean-streak") + 1] == "2"
     assert "--min-streak-spacing-hours" in hip3_cmd and "1.0" in hip3_cmd
     assert "--min-exec-basis-bps" in hip3_cmd and "0.0" in hip3_cmd

@@ -547,6 +547,13 @@ def _slice_current_config_epoch(df: pd.DataFrame, sleeve_dir: Path) -> pd.DataFr
     distinct = {h for h in hashes if h}
     if len(distinct) <= 1 or cur_hash not in distinct:
         return df
+    # Distinguish discrete config epoch upgrades from per-tick dynamic-parameter hash churn
+    # (e.g., carry sleeves whose config_hash embeds live borrow/FX rates and flips nearly every tick).
+    if len(hashes) >= 6:
+        tail_h = hashes[-min(len(hashes), 20) :]
+        tail_transitions = sum(1 for i in range(1, len(tail_h)) if tail_h[i] != tail_h[i - 1])
+        if tail_transitions / max(1, len(tail_h) - 1) >= 0.45:
+            return df
     # Find contiguous trailing block matching cur_hash
     start_idx = len(hashes)
     while start_idx > 0 and hashes[start_idx - 1] == cur_hash:
@@ -6562,6 +6569,11 @@ def run_autopilot_tick(
     )
 
     rebal_payback_ok = True
+    policy_floor_cold_start_payback_override = False
+    point_delta_expected_daily_net_carry_usd = _f(
+        payback_uncertainty_diag.get("point_delta_daily_usd"),
+        delta_expected_daily_net_carry_usd,
+    )
     if (
         not is_initial
         and not risk_emergency_breach
@@ -6598,6 +6610,40 @@ def run_autopilot_tick(
                 else True
             )
             rebal_payback_ok = payback_ok and gain_ratio_ok
+            # Break the brand-new-epoch / cold-start policy-floor deadlock: when an explicit
+            # policy-floor alpha sleeve sits at ~0% actual weight (e.g. freshly upgraded RL ensemble
+            # with obs_days <= 1 whose uncertainty LCB collapses to Tier-0 < Yield Stack APR), allow
+            # controlled step-clamped entry if the honest point-estimate carry uplift strictly
+            # clears BOTH the payback-days and gain-to-cost hurdles and the sleeve is healthy.
+            if (
+                not rebal_payback_ok
+                and cfg.enable_policy_floor_fast_path
+                and cfg.enable_uncertainty_adjusted_payback
+                and point_delta_expected_daily_net_carry_usd > 1e-9
+            ):
+                has_cold_start_policy_floor_sleeve = any(
+                    post_ewma_floors.get(k, 0.0) >= 0.03
+                    and actual_weights.get(k, 0.0) <= 0.005
+                    and planned_exec_weights.get(k, 0.0) >= 0.03
+                    and k not in quarantined_sleeves_set
+                    and int(_f((sleeves.get(k) or {}).get("positions_count"), 0.0)) > 0
+                    and _f((sleeves.get(k) or {}).get("trailing_dd_pct"), 0.0) < cfg.sleeve_dd_stop_pct
+                    for k in _alpha_sleeve_keys
+                )
+                if has_cold_start_policy_floor_sleeve:
+                    pt_payback_ok = (
+                        (est_rebal_cost_usd / point_delta_expected_daily_net_carry_usd) < eff_max_payback_d
+                        if eff_max_payback_d > 0.0
+                        else True
+                    )
+                    pt_gain_ratio_ok = (
+                        (gain_horizon_d * point_delta_expected_daily_net_carry_usd >= cfg.min_rebalance_gain_to_cost_ratio * est_rebal_cost_usd)
+                        if cfg.min_rebalance_gain_to_cost_ratio > 0.0
+                        else True
+                    )
+                    if pt_payback_ok and pt_gain_ratio_ok:
+                        rebal_payback_ok = True
+                        policy_floor_cold_start_payback_override = True
         else:
             # Close the zero-cost negative-carry loophole: even a 0-fee transfer must not
             # degrade expected daily carry (except activating an under-floor Crisis-CTA hedge).
@@ -6625,6 +6671,16 @@ def run_autopilot_tick(
             eff_deadband_triggered = deadband_triggered or (max_drift_pct >= cfg.zero_cost_rebalance_deadband_pct)
 
     # Safe asymmetric policy-floor / newly activated sleeve fast-path (>=6h, non-reversing within 12h, <=1d payback, >=5x 7d gain/cost)
+    eff_fp_uplift_d = (
+        point_delta_expected_daily_net_carry_usd
+        if policy_floor_cold_start_payback_override
+        else delta_expected_daily_net_carry_usd
+    )
+    eff_fp_payback_d = (
+        round(est_rebal_cost_usd / eff_fp_uplift_d, 2)
+        if (est_rebal_cost_usd > 0.01 and eff_fp_uplift_d > 1e-9)
+        else rebalance_payback_days_est
+    )
     if (
         cfg.enable_policy_floor_fast_path
         and not is_initial
@@ -6633,12 +6689,12 @@ def run_autopilot_tick(
         and eff_deadband_triggered
         and rebal_payback_ok
         and (hours_since_last_rebal is None or hours_since_last_rebal >= 6.0)
-        and delta_expected_daily_net_carry_usd > 0.0
+        and eff_fp_uplift_d > 0.0
     ):
         fp_cost_ok = est_rebal_cost_usd <= 0.01 or (
-            rebalance_payback_days_est is not None
-            and rebalance_payback_days_est <= 1.0
-            and (7.0 * delta_expected_daily_net_carry_usd) >= (5.0 * est_rebal_cost_usd)
+            eff_fp_payback_d is not None
+            and eff_fp_payback_d <= 1.0
+            and (7.0 * eff_fp_uplift_d) >= (5.0 * est_rebal_cost_usd)
         )
         prev_deltas = state.get("last_rebalance_deltas") if isinstance(state.get("last_rebalance_deltas"), dict) else {}
         if not prev_deltas and hours_since_last_rebal is not None and hours_since_last_rebal < 12.0:
@@ -6710,9 +6766,11 @@ def run_autopilot_tick(
     dust_unwound_sleeves: list[str] = []
     actual_flow_netting: dict[str, Any] = flow_netting
     rebal_flow_netting_savings_usd = est_flow_netting_savings_usd
+    scoped_cap_remediation_only = False
     if should_rebalance:
         eff_target_weights = dict(exec_target_weights)
         if soft_cap_breach and not normal_rebal_due and not is_initial:
+            scoped_cap_remediation_only = True
             # Scope non-emergency single-sleeve cap excesses (cta_cap / hlp_cap) strictly to the
             # breaching sleeve(s) instead of snapping every unrelated alpha sleeve in the portfolio.
             scoped = {k: max(0.0, _f(actual_weights.get(k), 0.0)) for k in set(exec_target_weights) | set(actual_weights)}
@@ -7034,8 +7092,12 @@ def run_autopilot_tick(
                 if not hlp_tranches:
                     hlp_last_deposit_ts_ms = 0
             state["rebalances_count"] = _int_safe(state.get("rebalances_count"), 0) + 1
-            state["last_rebalance_ms"] = ts_ms
-            state["last_rebalance_ts_ms"] = ts_ms
+            # A scoped single-sleeve cap cut (e.g. CUSUM quarantine) leaves all unrelated sleeves
+            # untouched, so preserve the existing portfolio-wide cooldown clock instead of locking
+            # out normal portfolio rebalances for another cooldown window.
+            if not (scoped_cap_remediation_only and last_rebal_ms > 0):
+                state["last_rebalance_ms"] = ts_ms
+                state["last_rebalance_ts_ms"] = ts_ms
             state["last_rebalance_deltas"] = {
                 k: round(eff_target_weights.get(k, 0.0) - before_weights_snap.get(k, 0.0), 6)
                 for k in (set(eff_target_weights) | set(before_weights_snap))

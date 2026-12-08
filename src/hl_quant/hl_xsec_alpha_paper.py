@@ -2121,7 +2121,9 @@ def plan_xsec_alpha_tick_intents(
         fund_hist = funding_by_coin or {}
 
     build_sha = current_build_sha()
+    prev_cfg_hash = str(state.get("config_hash") or "").strip()
     cfg_hash = compute_config_hash(asdict(cfg))
+    config_epoch_changed = bool(prev_cfg_hash and prev_cfg_hash != cfg_hash)
     state["build_sha"] = build_sha
     state["config_hash"] = cfg_hash
 
@@ -2316,8 +2318,7 @@ def plan_xsec_alpha_tick_intents(
 
     # 3b. Per-coin tail stop-loss & cooldown enforcement (runs on every tick, including inter-rebalance)
     raw_cooldowns = state.get("stop_loss_cooldowns")
-    prev_cfg_hash_sl = str(state.get("config_hash") or "")
-    clear_stale_cd = bool(prev_cfg_hash_sl and prev_cfg_hash_sl != cfg_hash)
+    clear_stale_cd = config_epoch_changed
     stop_loss_cooldowns: dict[str, int] = (
         {}
         if clear_stale_cd
@@ -2409,6 +2410,7 @@ def plan_xsec_alpha_tick_intents(
         and (not exit_only)
         and (
             force_rebalance
+            or config_epoch_changed
             or last_rebal_ms <= 0
             or (ts_ms - last_rebal_ms) >= max(0, int(cfg.rebalance_interval_hours * MS_PER_HOUR) - rebal_jitter_ms)
         )

@@ -218,6 +218,21 @@ def resolve_unified_mm_universe(
             if halt_reason != "dropped_from_universe_unwind":
                 summary_healthy_coins.append(coin_name)
 
+    for raw_coin, meta in cal_doc.items():
+        if not isinstance(meta, Mapping) or meta.get("toxic_at_calibration") is not True:
+            continue
+        coin_name = str(meta.get("coin") or raw_coin or "").strip()
+        if not coin_name:
+            continue
+        key = canonicalize_coin(coin_name).upper()
+        if not key or key in evicted_canon_keys:
+            continue
+        rej = str(meta.get("calibration_reject_reason") or "toxic_at_calibration").strip()
+        evicted_toxic_coins[coin_name] = (
+            rej if rej.startswith("toxic_at_calibration:") else f"toxic_at_calibration:{rej}"
+        )
+        evicted_canon_keys.add(key)
+
     raw_active = summary_doc.get("active_universe")
     active_coins: list[str] = (
         [str(c).strip() for c in raw_active if str(c or "").strip()]

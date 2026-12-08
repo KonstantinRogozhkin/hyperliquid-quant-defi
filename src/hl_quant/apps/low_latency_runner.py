@@ -835,12 +835,20 @@ class LowLatencyExecutionRunner:
                 or (target_coins and not any(c in snap.books_by_coin for c in target_coins))
             )
         ):
-            evicted = (
-                set(self.last_unified_universe.evicted_toxic_coins.keys())
+            evicted_keys = (
+                {
+                    canonicalize_coin(c).upper()
+                    for c in self.last_unified_universe.evicted_toxic_coins
+                }
                 if self.last_unified_universe is not None
                 else set()
             )
-            fallback_live = [c for c in sorted(snap.books_by_coin.keys()) if c not in evicted]
+            fallback_live = [
+                c
+                for c in sorted(snap.books_by_coin.keys())
+                if canonicalize_coin(c).upper() not in evicted_keys
+                and (not self.config.hip3_growth_only or is_hip3_growth_market(c))
+            ]
             if fallback_live:
                 target_coins = fallback_live
         snap_stale_set = set(snap.stale_coins) if snap.stale_coins else None
@@ -875,6 +883,13 @@ class LowLatencyExecutionRunner:
                 stale_cancelled_pre += self._cancel_coin_quote(stale_coin)
                 self._decision_cache.pop(stale_coin, None)
             target_coins = fresh_target_coins
+
+        if self._active_quotes:
+            target_coin_set = set(target_coins)
+            for active_coin in list(self._active_quotes.keys()):
+                if active_coin not in target_coin_set:
+                    stale_cancelled_pre += self._cancel_coin_quote(active_coin)
+                    self._decision_cache.pop(active_coin, None)
 
         # 2. Match resting paper L2 quotes against live trades & BBO crossings BEFORE repricing
         self._advance_paper_fills(snap, ts_ms)

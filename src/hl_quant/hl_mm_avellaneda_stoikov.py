@@ -6920,6 +6920,25 @@ def run_mm_paper_queue_tick(
     base_cap = float(prev_doc.get("starting_capital_usd") or starting_capital_usd)
     tot_pnl = sum(float(s.get("net_pnl_usd") or 0.0) for s in summaries.values() if isinstance(s, dict))
     eq_usd = round(base_cap + tot_pnl, 2)
+    if toxic_eviction_enabled:
+        for sum_c, sum_row in summaries.items():
+            if not isinstance(sum_row, Mapping):
+                continue
+            coin_name = str(sum_row.get("coin") or sum_c).strip()
+            if not coin_name or coin_name in toxic_evicted_coins:
+                continue
+            mk60_v = sum_row.get("vw_markout_60s_bps")
+            if mk60_v is None:
+                mk60_v = sum_row.get("realized_vw_markout_60s_bps")
+            tox_check = evaluate_toxic_coin_eviction(
+                coin_name,
+                vw_markout_60s_bps=float(mk60_v) if mk60_v is not None else 0.0,
+                vw_markout_1s_bps=float(sum_row.get("vw_markout_1s_bps") or 0.0),
+                fills=int(sum_row.get("fills_count") or 0),
+                adverse_fills=int(sum_row.get("adverse_fills_count") or 0),
+            )
+            if tox_check.evicted:
+                toxic_evicted_coins[coin_name] = tox_check.reason
     eff_active_universe = (
         [
             c

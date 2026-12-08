@@ -49,6 +49,7 @@ def main(
     max_hurst: float = typer.Option(0.45, help="Max Hurst exponent for mean-reverting spread entry"),
     stationarity_min_reversion_prob: float = typer.Option(
         0.58,
+        envvar="HL_STAT_ARB_STATIONARITY_MIN_REV_PROB",
         help="Minimum MeanReversionProbabilityModel score required by stationarity filter",
     ),
     max_funding_drag_share: float = typer.Option(0.25, help="Max fraction of expected convergence PnL eaten by negative funding"),

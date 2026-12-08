@@ -454,11 +454,15 @@ def _load_or_init_state(state_path: Path, cfg: BorosPaperConfig) -> dict[str, An
                     if isinstance(rec, dict):
                         v_opt = _opt_f(rec.get("val"))
                         if v_opt is not None:
-                            clean_ewma[str(mk_id)] = {
+                            ew_entry: dict[str, Any] = {
                                 "val": round(v_opt, 4),
                                 "last_ms": max(0, _int_safe(rec.get("last_ms"), 0)),
                                 "samples": max(1, _int_safe(rec.get("samples"), 1)),
                             }
+                            src_raw = str(rec.get("source") or "").strip().lower()
+                            if src_raw in {"external", "internal"}:
+                                ew_entry["source"] = src_raw
+                            clean_ewma[str(mk_id)] = ew_entry
                 st["floating_ewma_by_market"] = clean_ewma
             else:
                 st["floating_ewma_by_market"] = {}
@@ -619,11 +623,22 @@ def _extract_external_ewma_float(
                 if val is not None:
                     return val
         return None
-    keys = (
-        ("ewma_14d_floating_apr_pct", "ewma_7d_floating_apr_pct", "ewma_72h_floating_apr_pct", "hl_ewma_72h_floating_apr_pct")
-        if prefer_14d
-        else ("ewma_72h_floating_apr_pct", "hl_ewma_72h_floating_apr_pct", "ewma_7d_floating_apr_pct", "ewma_14d_floating_apr_pct")
+    venue = _resolve_boros_venue(mkt)
+    is_hl_row = (not is_spread_row) and (
+        venue == "hyperliquid" or (venue == "" and bool(mkt.get("is_hyperliquid", False)))
     )
+    if prefer_14d:
+        keys = (
+            ("ewma_14d_floating_apr_pct", "ewma_7d_floating_apr_pct", "ewma_72h_floating_apr_pct", "hl_ewma_72h_floating_apr_pct")
+            if is_hl_row
+            else ("ewma_14d_floating_apr_pct", "ewma_7d_floating_apr_pct", "ewma_72h_floating_apr_pct")
+        )
+    else:
+        keys = (
+            ("ewma_72h_floating_apr_pct", "hl_ewma_72h_floating_apr_pct", "ewma_7d_floating_apr_pct", "ewma_14d_floating_apr_pct")
+            if is_hl_row
+            else ("ewma_72h_floating_apr_pct", "ewma_7d_floating_apr_pct", "ewma_14d_floating_apr_pct")
+        )
     for key in keys:
         val = _opt_f(mkt.get(key))
         if val is not None:
@@ -732,6 +747,8 @@ def _evaluate_candidate_full(
         if (short_edge_ewma is not None and short_edge_live is not None)
         else None
     )
+    raw_candidates = [e for e in (long_edge, short_edge) if e is not None and math.isfinite(e)]
+    raw_best_edge: float | None = max(raw_candidates) if raw_candidates else None
     if long_edge is not None and long_edge <= 0.0:
         long_edge = None
     if short_edge is not None and short_edge <= 0.0:
@@ -743,6 +760,7 @@ def _evaluate_candidate_full(
         venue == "hyperliquid" or (venue == "" and bool(mkt.get("is_hyperliquid", True)))
     )
     is_lighter_floor_venue = (not is_spread_mkt) and venue == "lighter"
+    short_blocked_by_baseline = False
     if cfg.block_short_yu_below_hl_baseline and (is_hl_floor_venue or is_lighter_floor_venue) and bid_apr is not None:
         eff_floor_apr = 10.0 if is_lighter_floor_venue else float(cfg.hl_baseline_floor_apr_pct)
         if bid_apr < eff_floor_apr:
@@ -752,6 +770,8 @@ def _evaluate_candidate_full(
             bear_72h_ok = (ew72_chk if ew72_chk is not None else ref_float) < 6.0
             bear_live_ok = floating_apr < 8.0
             if not (bear_14d_ok and bear_72h_ok and bear_live_ok):
+                if short_edge is not None:
+                    short_blocked_by_baseline = True
                 short_edge = None
 
     best_side: str | None = None
@@ -799,7 +819,13 @@ def _evaluate_candidate_full(
         else max(hurdle, min_edge_for_venue)
     )
     if best_side is None or best_edge <= 0.0:
-        return None, "ewma_edge_below_hurdle", f"edge={best_edge:+.2f}%<hurdle={eff_hurdle:.2f}%", ["ewma_edge_below_hurdle"]
+        if short_blocked_by_baseline and raw_best_edge is not None:
+            det_str = f"edge={raw_best_edge:+.2f}%(short_below_baseline)<hurdle={eff_hurdle:.2f}%"
+        elif raw_best_edge is not None:
+            det_str = f"edge={raw_best_edge:+.2f}%<hurdle={eff_hurdle:.2f}%"
+        else:
+            det_str = f"edge=no_quote<hurdle={eff_hurdle:.2f}%"
+        return None, "ewma_edge_below_hurdle", det_str, ["ewma_edge_below_hurdle"]
 
     live_inst_edge = (
         (float(floating_apr) - float(entry_fixed_apr))
@@ -1055,20 +1081,42 @@ def run_boros_paper_tick(
                 "val": round(ext_ewma, 4),
                 "last_ms": ts_ms,
                 "samples": max(2, _int_safe((prev_ew or {}).get("samples"), 2)),
+                "source": "external",
             }
-        elif not isinstance(prev_ew, dict) or _opt_f(prev_ew.get("val")) is None:
-            ewma_map[mk_id] = {"val": round(float(flt_opt), 4), "last_ms": ts_ms, "samples": 1}  # type: ignore[arg-type]
         else:
-            last_ew_ms = _int_safe(prev_ew.get("last_ms"), 0)
-            dt_ew_h = max(0.0, (ts_ms - last_ew_ms) / 3_600_000.0) if last_ew_ms > 0 else dt_hours
-            if dt_ew_h > 0.0 and flt_opt is not None:
-                alpha_ew = 1.0 - math.exp(-dt_ew_h / tau_ewma_h)
-                new_ew = alpha_ew * flt_opt + (1.0 - alpha_ew) * _f(prev_ew.get("val"), flt_opt)
+            # Self-heal legacy non-HL entries that were previously overwritten with HL's hl_ewma_72h_floating_apr_pct.
+            mkt_venue_ew = _resolve_boros_venue(mkt_row)
+            stale_hl_ew = _opt_f(mkt_row.get("hl_ewma_72h_floating_apr_pct"))
+            prev_val_ew = _opt_f(prev_ew.get("val")) if isinstance(prev_ew, dict) else None
+            was_hl_contaminated = (
+                (not is_spread_row)
+                and mkt_venue_ew not in {"", "hyperliquid"}
+                and isinstance(prev_ew, dict)
+                and str(prev_ew.get("source") or "") != "internal"
+                and prev_val_ew is not None
+                and stale_hl_ew is not None
+                and abs(prev_val_ew - stale_hl_ew) <= 1e-3
+                and flt_opt is not None
+            )
+            if was_hl_contaminated or not isinstance(prev_ew, dict) or prev_val_ew is None:
                 ewma_map[mk_id] = {
-                    "val": round(new_ew, 4),
+                    "val": round(float(flt_opt), 4),  # type: ignore[arg-type]
                     "last_ms": ts_ms,
-                    "samples": _int_safe(prev_ew.get("samples"), 1) + 1,
+                    "samples": 1,
+                    "source": "internal",
                 }
+            else:
+                last_ew_ms = _int_safe(prev_ew.get("last_ms"), 0)
+                dt_ew_h = max(0.0, (ts_ms - last_ew_ms) / 3_600_000.0) if last_ew_ms > 0 else dt_hours
+                if dt_ew_h > 0.0 and flt_opt is not None:
+                    alpha_ew = 1.0 - math.exp(-dt_ew_h / tau_ewma_h)
+                    new_ew = alpha_ew * flt_opt + (1.0 - alpha_ew) * _f(prev_ew.get("val"), flt_opt)
+                    ewma_map[mk_id] = {
+                        "val": round(new_ew, 4),
+                        "last_ms": ts_ms,
+                        "samples": _int_safe(prev_ew.get("samples"), 1) + 1,
+                        "source": "internal",
+                    }
 
     prev_equity = _f(state.get("equity_usd"), cfg.starting_capital_usd)
     locked_before_trades = sum(max(0.0, _f(p.get("collateral_posted_usd"))) for p in positions.values())

@@ -458,7 +458,7 @@ def build_job_specs() -> list[JobSpec]:
             "--oracle-div-allowlist",
             os.environ.get("HL_HIP3_ORACLE_DIV_ALLOWLIST", ""),
             "--default-expected-half-life-hours",
-            os.environ.get("HL_HIP3_DEFAULT_HALF_LIFE_HOURS", "6.0"),
+            os.environ.get("HL_HIP3_DEFAULT_HALF_LIFE_HOURS", "36.0"),
             "--min-clean-streak",
             os.environ.get("HL_HIP3_MIN_CLEAN_STREAK", "2"),
             "--min-streak-spacing-hours",
@@ -900,6 +900,7 @@ def build_job_specs() -> list[JobSpec]:
         return cmd
 
     def _xsec_alpha_paper_cmd(root: Path, data_dir: Path, _tg: bool) -> list[str]:
+        use_rl = _env_flag("HL_XSEC_USE_RL_ENSEMBLE", True)
         cmd = [
             py,
             str(root / "scripts/analytics/run_hl_xsec_alpha_paper_tick.py"),
@@ -912,9 +913,11 @@ def build_job_specs() -> list[JobSpec]:
             "--per-leg-margin-leverage",
             os.environ.get("HL_XSEC_ALPHA_MARGIN_LEV", "3.0"),
             "--min-oi-usd",
-            os.environ.get("HL_XSEC_ALPHA_MIN_OI_USD", "10000000"),
+            os.environ.get("HL_XSEC_ALPHA_MIN_OI_USD", "5000000" if use_rl else "10000000"),
             "--min-day-vol-usd",
-            os.environ.get("HL_XSEC_ALPHA_MIN_VOL_USD", "10000000"),
+            os.environ.get("HL_XSEC_ALPHA_MIN_VOL_USD", "5000000" if use_rl else "10000000"),
+            "--max-impact-spread-bps",
+            os.environ.get("HL_XSEC_ALPHA_MAX_IMPACT_BPS", "15.0" if use_rl else "12.0"),
             "--rebalance-interval-hours",
             os.environ.get("HL_XSEC_ALPHA_REBAL_HOURS", "6.0"),
             "--funding-shock-weight",
@@ -925,7 +928,7 @@ def build_job_specs() -> list[JobSpec]:
             os.environ.get("HL_XS_MARGIN_BUFFER_SHARE", "0.02"),
             "--maker-alo",
         ]
-        if _env_flag("HL_XSEC_USE_RL_ENSEMBLE", True):
+        if use_rl:
             cmd.append("--rl-ensemble")
         return cmd
 

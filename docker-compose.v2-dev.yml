@@ -65,7 +65,7 @@ services:
       - --data-root
       - /app/data/paper
       - --coins
-      - BTC,ETH,SOL,HYPE,AVAX,xyz:NVDA,xyz:TSLA,xyz:META,xyz:PLTR,xyz:SILVER,io:OAI
+      - BTC,ETH,SOL,HYPE,AVAX,xyz:NVDA,xyz:TSLA,xyz:META,xyz:PLTR,xyz:SILVER,io:OAI,xyz:SKHX,xyz:DRAM,xyz:CRCL,io:ANTH
       - --flush-interval-sec
       - "1.0"
       - --max-stale-ms
@@ -172,10 +172,13 @@ services:
       HL_MM_FAST_SCRATCH_SEC: "12.0"
       HL_MM_MAX_CALIBRATION_AGE_HOURS: "6.0"
       HL_MM_CALIBRATION_SEC: "270"
+      HL_MM_MIN_BOOK_SPREAD_BPS: "1.2"
       HL_XSEC_USE_RL_ENSEMBLE: "true"
       HL_STAT_ARB_STATIONARITY_MIN_REV_PROB: "0.52"
       HL_STAT_ARB_MAX_VOL_SCALE: "1.25"
       HL_STAT_ARB_SLOT_EQUITY_FRAC: "0.18"
+      HL_STAT_ARB_TARGET_RISK_USD: "350"
+      HL_HIP3_DEFAULT_HALF_LIFE_HOURS: "36.0"
       OPENBLAS_NUM_THREADS: "1"
       OMP_NUM_THREADS: "1"
       MKL_NUM_THREADS: "1"
@@ -234,10 +237,13 @@ services:
       HL_MM_FAST_SCRATCH_SEC: "12.0"
       HL_MM_MAX_CALIBRATION_AGE_HOURS: "6.0"
       HL_MM_CALIBRATION_SEC: "270"
+      HL_MM_MIN_BOOK_SPREAD_BPS: "1.2"
       HL_XSEC_USE_RL_ENSEMBLE: "true"
       HL_STAT_ARB_STATIONARITY_MIN_REV_PROB: "0.52"
       HL_STAT_ARB_MAX_VOL_SCALE: "1.25"
       HL_STAT_ARB_SLOT_EQUITY_FRAC: "0.18"
+      HL_STAT_ARB_TARGET_RISK_USD: "350"
+      HL_HIP3_DEFAULT_HALF_LIFE_HOURS: "36.0"
       OPENBLAS_NUM_THREADS: "1"
       OMP_NUM_THREADS: "1"
       MKL_NUM_THREADS: "1"
