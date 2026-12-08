@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 import threading
 import time
 from collections.abc import Callable
@@ -26,6 +27,8 @@ from typing import Any
 from urllib.parse import quote
 
 import httpx
+
+from hl_quant.domain.instruments import cex_symbol
 
 HOUR_MS = 3_600_000
 MAX_LOOKBACK_MS = 14 * 24 * HOUR_MS
@@ -57,7 +60,29 @@ STRATEGY_STATE_FILES: dict[str, str] = {
     "autopilot": "hl_autopilot/state.json",
 }
 
-_NON_FETCHABLE_DEX_PREFIXES = frozenset({"extended", "dydx", "paradex"})
+_NON_FETCHABLE_DEX_PREFIXES = frozenset({"extended", "paradex"})
+
+_AUTOPILOT_RESERVE_KEY_ALIASES: dict[str, str] = {
+    "tier0_lending_reserve": "tier0_lending_reserve",
+    "hlp_savings_reserve": "hlp_savings_reserve",
+    "hlp_vault": "hlp_savings_reserve",
+    "hyperevm_yield_stack": "hyperevm_yield_stack",
+}
+
+_AUTOPILOT_RESERVE_PATTERNS: dict[str, re.Pattern[str]] = {
+    "tier0_lending_reserve": re.compile(
+        r"^(?:tier0_lending_reserve|(?:savings\s*/\s*)?tier-0 lending(?:\s*\(\d+(?:\.\d+)?%\))?)$",
+        re.IGNORECASE,
+    ),
+    "hlp_savings_reserve": re.compile(
+        r"^(?:hlp_savings_reserve|hlp_vault|hlp (?:savings|reserve)(?:\s*\((?:<=)?\d+(?:\.\d+)?%\))?)$",
+        re.IGNORECASE,
+    ),
+    "hyperevm_yield_stack": re.compile(
+        r"^(?:hyperevm_yield_stack|hyperevm yield(?:\s+stack)?(?:\s*\((?:<=)?\d+(?:\.\d+)?%\))?)$",
+        re.IGNORECASE,
+    ),
+}
 
 FetchCloses = Callable[[str, str, int, int], dict[int, float]]
 
@@ -142,9 +167,82 @@ def _hip3_leg_source(sym: str, dex: str) -> tuple[str, str | None, str | None]:
     venue = str(dex or pfx or "hl").strip() or "hl"
     if pfx == "lighter":
         return venue, "lighter", rest if rest.isdigit() else None
+    if pfx == "dydx" or venue.lower() == "dydx":
+        base = rest or raw
+        return venue, "dydx", (base if base.endswith("-USD") else f"{base}-USD") if base else None
     if pfx in _NON_FETCHABLE_DEX_PREFIXES or venue.lower() in _NON_FETCHABLE_DEX_PREFIXES:
         return venue, None, None
     return venue, "hl", raw or None
+
+
+def _active_autopilot_reserves(state: dict[str, Any]) -> set[str]:
+    """Return canonical active reserve sleeve keys present with positive allocation in ``hl_autopilot/state.json``."""
+    active: set[str] = set()
+    alloc = state.get("sleeve_allocations_usd")
+    if isinstance(alloc, dict):
+        for key, val in alloc.items():
+            canon = _AUTOPILOT_RESERVE_KEY_ALIASES.get(str(key).strip().lower())
+            if canon and (_f(val, 0.0) or 0.0) > 0.01:
+                active.add(canon)
+    weights = state.get("actual_weights")
+    if isinstance(weights, dict):
+        for key, val in weights.items():
+            canon = _AUTOPILOT_RESERVE_KEY_ALIASES.get(str(key).strip().lower())
+            if canon and (_f(val, 0.0) or 0.0) > 1e-6:
+                active.add(canon)
+    sleeves = state.get("sleeves")
+    if isinstance(sleeves, list):
+        for sl in sleeves:
+            if not isinstance(sl, dict):
+                continue
+            canon = _AUTOPILOT_RESERVE_KEY_ALIASES.get(str(sl.get("name") or "").strip().lower())
+            if not canon:
+                continue
+            alloc_u = _f(sl.get("allocation_usd"), 0.0) or 0.0
+            w_pct = _f(sl.get("actual_weight_pct"), 0.0) or 0.0
+            if alloc_u > 0.01 or w_pct > 1e-4:
+                active.add(canon)
+    return active
+
+
+def _is_active_autopilot_reserve(state: dict[str, Any], symbol: str) -> bool:
+    sym_clean = str(symbol or "").strip()
+    if not sym_clean:
+        return False
+    for canon in _active_autopilot_reserves(state):
+        pat = _AUTOPILOT_RESERVE_PATTERNS.get(canon)
+        if pat is not None and pat.match(sym_clean):
+            return True
+    return False
+
+
+def _cross_dex_other_source(
+    other_dex: str,
+    symbol: str,
+    pos: dict[str, Any],
+    state: dict[str, Any],
+) -> tuple[str | None, str | None]:
+    """Resolve candle venue & fetch symbol for the non-HL leg of a ``cross_dex_paper`` position."""
+    other_low = str(other_dex or "").strip().lower()
+    raw_oth = str(pos.get("raw_other_symbol") or "").strip()
+    base = str(pos.get("coin") or symbol).strip()
+    if other_low == "aster":
+        sym_aster = raw_oth or (cex_symbol(base) if base else "")
+        return ("aster", sym_aster) if sym_aster else (None, None)
+    if other_low == "dydx":
+        sym_dydx = raw_oth or ((base if base.endswith("-USD") else f"{base}-USD") if base else "")
+        return ("dydx", sym_dydx) if sym_dydx else (None, None)
+    if other_low == "lighter":
+        mid_raw: Any = pos.get("other_market_id")
+        if mid_raw is None or str(mid_raw).strip() == "":
+            mid_raw = raw_oth
+        if (mid_raw is None or str(mid_raw).strip() == "") and isinstance(state.get("lighter_market_ids"), dict):
+            mid_raw = state["lighter_market_ids"].get(symbol) or state["lighter_market_ids"].get(base)
+        mid_str = str(mid_raw).strip() if mid_raw is not None else ""
+        if mid_str.lower().startswith("lighter:"):
+            mid_str = mid_str.split(":", 1)[1].strip()
+        return ("lighter", mid_str) if mid_str.isdigit() else (None, None)
+    return None, None
 
 
 def _find_position(raw_positions: Any, symbol: str) -> dict[str, Any] | None:
@@ -169,6 +267,8 @@ def resolve_position(state: dict[str, Any], strategy_id: str, symbol: str) -> di
         cta = state.get("cta_state") if isinstance(state.get("cta_state"), dict) else {}
         weights = cta.get("weights") if isinstance(cta.get("weights"), dict) else {}
         if not coin:
+            if not _is_active_autopilot_reserve(state, symbol):
+                return None
             return {"kind": "reserve", "symbol": symbol, "direction": "", "legs": [], "opened_ms": None, "pos": {}}
         w = _f(weights.get(coin), 0.0) or 0.0
         if abs(w) < 1e-4:
@@ -208,8 +308,12 @@ def resolve_position(state: dict[str, Any], strategy_id: str, symbol: str) -> di
         cex_sym = str(pos.get("cex_raw_symbol") or "") or None
         hl_leg_args = {"fetch_venue": "hl", "fetch_symbol": hl_coin,
                        "entry_px": pos.get("entry_hl_mark_px"), "last_px": pos.get("last_hl_px")}
-        cex_leg_args = {"fetch_venue": venue if venue in {"binance", "bybit", "okx"} else None, "fetch_symbol": cex_sym,
-                        "entry_px": pos.get("entry_cex_mark_px"), "last_px": pos.get("last_cex_px")}
+        cex_leg_args = {
+            "fetch_venue": venue if (cex_sym and venue in SUPPORTED_CANDLE_VENUES) else None,
+            "fetch_symbol": cex_sym,
+            "entry_px": pos.get("entry_cex_mark_px"),
+            "last_px": pos.get("last_cex_px"),
+        }
         short_hl = (_f(pos.get("hl_sign"), -1.0) or -1.0) < 0.0
         legs = (
             [_leg("long", venue or "cex", cex_sym or hl_coin, **cex_leg_args), _leg("short", "hl", hl_coin, **hl_leg_args)]
@@ -223,7 +327,8 @@ def resolve_position(state: dict[str, Any], strategy_id: str, symbol: str) -> di
         hl_sym = str(pos.get("raw_hl_symbol") or pos.get("coin") or symbol)
         hl_args = {"fetch_venue": "hl", "fetch_symbol": hl_sym,
                    "entry_px": pos.get("entry_hl_px"), "last_px": pos.get("last_hl_px")}
-        oth_args = {"fetch_venue": None, "fetch_symbol": None,
+        oth_fv, oth_fs = _cross_dex_other_source(other, symbol, pos, state)
+        oth_args = {"fetch_venue": oth_fv, "fetch_symbol": oth_fs,
                     "entry_px": pos.get("entry_other_px") or pos.get("entry_lt_px"),
                     "last_px": pos.get("last_other_px") or pos.get("last_lt_px")}
         short_hl = (_f(pos.get("hl_sign"), -1.0) or -1.0) < 0.0
@@ -411,7 +516,7 @@ def _kraken_futures_closes(client: httpx.Client, symbol: str, start_ms: int, end
 
 
 def _phemex_closes(client: httpx.Client, symbol: str, start_ms: int, end_ms: int) -> dict[int, float]:
-    r = client.get(PHEMEX_KLINES_URL, params={"symbol": symbol, "resolution": 3600, "limit": 200})
+    r = client.get(PHEMEX_KLINES_URL, params={"symbol": symbol, "resolution": 3600, "limit": 500})
     r.raise_for_status()
     rows = ((r.json() or {}).get("data") or {}).get("rows")
     out: dict[int, float] = {}
@@ -518,7 +623,7 @@ def fetch_hourly_closes(venue: str, symbol: str, start_ms: int, end_ms: int) -> 
         if len(_cache) >= CACHE_MAX_ENTRIES:
             for stale in sorted(_cache, key=lambda k: _cache[k][0])[: CACHE_MAX_ENTRIES // 4]:
                 _cache.pop(stale, None)
-        _cache[key] = (now_s + CACHE_TTL_S, closes)
+        _cache[key] = (time.monotonic() + CACHE_TTL_S, closes)
     return dict(closes)
 
 

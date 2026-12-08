@@ -284,4 +284,75 @@ describe("LiveArbSpreadModal", () => {
     expect(within(dialog).getByText(/Variational: no public 1h candle endpoint/i)).toBeInTheDocument();
     expect(within(dialog).getByText(/Разный цикл фандинга/i)).toBeInTheDocument();
   });
+
+  it("uses leg_a_label and leg_b_label on cross-venue rows (gate:bitget) instead of hardcoding Hyperliquid/HL", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+      new Response(
+        JSON.stringify(
+          makeHistory({
+            venue: "gate:bitget",
+            direction: "Short Gate.io / Long Bitget",
+            legs: [
+              {
+                side: "long",
+                venue: "bitget",
+                label: "Bitget",
+                symbol: "Bitget:XPL",
+                mark_px: 0.4214,
+                funding_apr_pct: 15.1,
+                funding_interval_h: 8,
+                has_history: true,
+                has_funding_history: true,
+              },
+              {
+                side: "short",
+                venue: "gate",
+                label: "Gate.io",
+                symbol: "Gate.io:XPL",
+                mark_px: 0.4215,
+                funding_apr_pct: 79.2,
+                funding_interval_h: 4,
+                has_history: true,
+                has_funding_history: true,
+              },
+            ],
+          }),
+        ),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      ),
+    );
+
+    const crossRow: LiveArbSpreadRow = {
+      ...SAMPLE_ROW,
+      venue: "gate:bitget",
+      venue_label: "Gate.io ↔ Bitget",
+      venue_type: "CEX×CEX",
+      leg_a_venue: "gate",
+      leg_a_label: "Gate.io",
+      leg_a_type: "CEX",
+      leg_b_venue: "bitget",
+      leg_b_label: "Bitget",
+      leg_b_type: "CEX",
+      direction: "Short Gate.io / Long Bitget",
+      hl_funding_interval_h: 4,
+      venue_funding_interval_h: 8,
+      risk_flags: ["ORACLE_DECOUPLING", "LOW_OI", "INTERVAL_MISMATCH"],
+    };
+
+    render(
+      <LangProvider>
+        <LiveArbSpreadModal row={crossRow} onClose={() => {}} />
+      </LangProvider>,
+    );
+
+    const dialog = screen.getByRole("dialog", { name: /XPL — Gate\.io ↔ Bitget/i });
+    expect(within(dialog).getByText(/Gate\.io: \$0\.42150 \(\+79\.2%\) · Bitget: \$0\.42140 \(\+15\.1%\)/)).toBeInTheDocument();
+    expect(within(dialog).getByText(/Gate\.io \+79\.2% · Bitget \+15\.1%/)).toBeInTheDocument();
+    expect(within(dialog).getByText(/Gate\.io mark deviates/)).toBeInTheDocument();
+    expect(within(dialog).getByText(/Gate\.io \$3\.40M \/ Bitget \$5\.80M/)).toBeInTheDocument();
+    expect(within(dialog).getByText(/Gate\.io settles every 4h while Bitget settles every 8h/)).toBeInTheDocument();
+    expect(within(dialog).queryByText(/Hyperliquid mark deviates/)).toBeNull();
+    expect(within(dialog).queryByText(/HL settles every/)).toBeNull();
+    expect(within(dialog).queryByText(/HL \$3\.40M/)).toBeNull();
+  });
 });

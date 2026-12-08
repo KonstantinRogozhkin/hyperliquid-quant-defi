@@ -437,16 +437,36 @@ class _ShadowLedgerRecorder:
 
             desired_by_coin: dict[str, tuple[float | None, float, bool, float | None, float, bool]] = {}
             for coin, curr in curr_quotes.items():
-                decision = runner.last_decisions.get(coin)
-                raw_bid_px = decision.bid_px if decision is not None else curr.get("bid_px")
+                raw_bid_px = curr.get("bid_px")
                 bid_px = float(raw_bid_px) if raw_bid_px is not None else None
-                bid_sz = float(decision.bid_sz if decision is not None else (curr.get("bid_sz") or 0.0))
-                bid_ro = bool(decision.bid_reduce_only) if decision is not None else False
-                raw_ask_px = decision.ask_px if decision is not None else curr.get("ask_px")
+                bid_sz = float(curr.get("bid_sz") or 0.0)
+                bid_ro = bool(curr.get("bid_reduce_only", curr.get("reduce_only", False)))
+                if (
+                    bid_px is None
+                    or not math.isfinite(bid_px)
+                    or bid_px <= 0.0
+                    or not math.isfinite(bid_sz)
+                    or bid_sz <= 0.0
+                    or not (bid_ro or (bid_px * bid_sz) >= 10.0)
+                ):
+                    bid_px, bid_sz, bid_ro = None, 0.0, False
+
+                raw_ask_px = curr.get("ask_px")
                 ask_px = float(raw_ask_px) if raw_ask_px is not None else None
-                ask_sz = float(decision.ask_sz if decision is not None else (curr.get("ask_sz") or 0.0))
-                ask_ro = bool(decision.ask_reduce_only) if decision is not None else False
-                desired_by_coin[coin] = (bid_px, bid_sz, bid_ro, ask_px, ask_sz, ask_ro)
+                ask_sz = float(curr.get("ask_sz") or 0.0)
+                ask_ro = bool(curr.get("ask_reduce_only", curr.get("reduce_only", False)))
+                if (
+                    ask_px is None
+                    or not math.isfinite(ask_px)
+                    or ask_px <= 0.0
+                    or not math.isfinite(ask_sz)
+                    or ask_sz <= 0.0
+                    or not (ask_ro or (ask_px * ask_sz) >= 10.0)
+                ):
+                    ask_px, ask_sz, ask_ro = None, 0.0, False
+
+                if bid_px is not None or ask_px is not None:
+                    desired_by_coin[coin] = (bid_px, bid_sz, bid_ro, ask_px, ask_sz, ask_ro)
 
             coins_to_cancel: list[str] = []
             for coin in sorted(self.resting_by_coin.keys()):
@@ -456,13 +476,13 @@ class _ShadowLedgerRecorder:
             if coins_to_cancel:
                 self._cancel_coins(coins_to_cancel)
 
-            for coin in sorted(curr_quotes.keys()):
+            for coin in sorted(desired_by_coin.keys()):
                 sig = desired_by_coin[coin]
                 if coin in self.resting_by_coin and self.last_quote_by_coin.get(coin) == sig:
                     continue
                 bid_px, bid_sz, bid_ro, ask_px, ask_sz, ask_ro = sig
                 planned: list[PlannedOrder] = []
-                if bid_px is not None and bid_sz > 0.0:
+                if bid_px is not None and bid_sz > 0.0 and (bid_ro or (bid_px * bid_sz) >= 10.0):
                     planned.append(
                         PlannedOrder(
                             coin=coin,
@@ -475,7 +495,7 @@ class _ShadowLedgerRecorder:
                             child_index=0,
                         )
                     )
-                if ask_px is not None and ask_sz > 0.0:
+                if ask_px is not None and ask_sz > 0.0 and (ask_ro or (ask_px * ask_sz) >= 10.0):
                     planned.append(
                         PlannedOrder(
                             coin=coin,
@@ -580,7 +600,10 @@ class _ShadowLedgerRecorder:
                 return
         try:
             ledger.wal_checkpoint("TRUNCATE")
-            max_db_mb = float(os.environ.get("HL_ORDER_LEDGER_MAX_MB", "25") or "25")
+            raw_max_mb = str(os.environ.get("HL_ORDER_LEDGER_MAX_MB", "")).strip()
+            if not raw_max_mb:
+                raw_max_mb = str(os.environ.get("HL_LEDGER_MAX_DB_MB", "")).strip()
+            max_db_mb = float(raw_max_mb or "25")
             if max_db_mb > 0.0:
                 rotated = ledger.rotate_if_oversized(
                     max_db_bytes=int(max_db_mb * 1024 * 1024),
@@ -638,6 +661,10 @@ class _ShadowLedgerRecorder:
         bad_count = alo_rejected + alo_cancelled
         denom = max(alo_submitted, filled_count + bad_count, bad_count)
         alo_reject_cancel_ratio = round(min(1.0, bad_count / denom), 6) if denom > 0 else 0.0
+        rej_denom = max(alo_submitted, alo_rejected)
+        alo_reject_ratio = round(min(1.0, alo_rejected / rej_denom), 6) if rej_denom > 0 else 0.0
+        cancel_denom = max(alo_submitted, alo_cancelled)
+        mm_quote_cancel_ratio = round(min(1.0, alo_cancelled / cancel_denom), 6) if cancel_denom > 0 else 0.0
 
         lat_list = [round(v, 3) for v in self.latencies_ms if math.isfinite(v) and v >= 0.0]
         if lat_list:
@@ -662,6 +689,8 @@ class _ShadowLedgerRecorder:
             "alo_cancelled_count": int(alo_cancelled),
             "filled_count": int(filled_count),
             "alo_reject_cancel_ratio": float(alo_reject_cancel_ratio),
+            "alo_reject_ratio": float(alo_reject_ratio),
+            "mm_quote_cancel_ratio": float(mm_quote_cancel_ratio),
             "signal_to_ack_latencies_ms": lat_list,
             "signal_to_ack_ms": signal_to_ack_ms,
             "shadow_mode": bool(self.shadow_dry_run),
@@ -689,6 +718,19 @@ def load_low_latency_config_from_yaml(
     d = LowLatencyRunnerConfig()
     min_reprice_ms = float(os.environ.get("HL_LL_MIN_QUOTE_REPRICE_MS", "0") or "0")
     min_deadband_bps = float(os.environ.get("HL_LL_MIN_REQUOTE_DEADBAND_BPS", "0") or "0")
+    raw_min_book_sp = str(os.environ.get("HL_MM_MIN_BOOK_SPREAD_BPS", "")).strip()
+    if raw_min_book_sp:
+        try:
+            parsed_min_sp = float(raw_min_book_sp)
+            min_book_spread_bps = (
+                max(0.0, parsed_min_sp)
+                if math.isfinite(parsed_min_sp)
+                else float(mm_cfg.get("min_book_spread_bps", 1.2))
+            )
+        except ValueError:
+            min_book_spread_bps = float(mm_cfg.get("min_book_spread_bps", 1.2))
+    else:
+        min_book_spread_bps = float(mm_cfg.get("min_book_spread_bps", 1.2))
     return LowLatencyRunnerConfig(
         max_quote_age_ms=float(mm_cfg.get("max_quote_age_ms", d.max_quote_age_ms)),
         max_feed_stale_ms=float(mm_cfg.get("max_feed_stale_ms", d.max_feed_stale_ms)),
@@ -702,6 +744,7 @@ def load_low_latency_config_from_yaml(
         dry_run=True,
         min_quote_reprice_interval_ms=max(0.0, min_reprice_ms),
         min_requote_deadband_bps=max(0.0, min_deadband_bps),
+        min_book_spread_bps=max(0.0, min_book_spread_bps),
     )
 
 
@@ -1080,6 +1123,13 @@ def main(
         "--btc-dvol",
         help="Optional BTC DVOL index level (halts crypto coins above threshold without halting TradFi HIP-3)",
     ),
+    min_book_spread_bps: float | None = typer.Option(
+        None,
+        "--min-book-spread-bps",
+        min=0.0,
+        envvar="HL_MM_MIN_BOOK_SPREAD_BPS",
+        help="Minimum L2 book spread in bps to quote (default: 1.2 for HIP-3 Growth Mode)",
+    ),
     record_shadow_ledger: bool | None = typer.Option(
         None,
         "--record-shadow-ledger/--no-record-shadow-ledger",
@@ -1095,12 +1145,18 @@ def main(
         else _env_flag("HL_LL_RECORD_SHADOW_LEDGER", False)
     )
     coin_list = _parse_coins(coins)
+    base_yaml_cfg = load_low_latency_config_from_yaml()
     cfg = replace(
-        load_low_latency_config_from_yaml(),
+        base_yaml_cfg,
         max_quote_age_ms=float(max_quote_age_ms),
         max_feed_stale_ms=float(max_feed_stale_ms),
         hip3_growth_only=bool(hip3_growth_only),
         dry_run=bool(dry_run),
+        min_book_spread_bps=(
+            max(0.0, float(min_book_spread_bps))
+            if min_book_spread_bps is not None
+            else base_yaml_cfg.min_book_spread_bps
+        ),
     )
 
     now_ms = int(time.time() * 1000)

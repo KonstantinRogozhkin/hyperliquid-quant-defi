@@ -448,7 +448,8 @@ def test_f4_central_no_circular_import_and_zero_double_counting(tmp_path: Path) 
     # Zero double-counting: initial equity stays 250,000.0 (not inflated by sleeve swept_treasury_usd or cum_idle_yield_usd)
     assert st["gross_equity_usd"] == pytest.approx(250_000.0, abs=1.0)
     assert st["cum_tier0_lending_yield_usd"] == 0.0
-    assert st["treasury_pool"]["sleeve_swept_treasury_usd"] == pytest.approx(400_000.0)
+    assert st["treasury_pool"]["sleeve_swept_treasury_usd"] == pytest.approx(50_000.0)
+    assert st["treasury_pool"]["standalone_sleeves_swept_usd"] == pytest.approx(400_000.0)
     assert len(st["treasury_pool"]["sleeve_in_centralized_treasury"]) == 5
 
 

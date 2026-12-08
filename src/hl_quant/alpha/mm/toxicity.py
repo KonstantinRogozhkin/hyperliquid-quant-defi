@@ -332,6 +332,7 @@ class CalibrationToxicityConfig:
     min_r2_ok: float = 0.5
     max_implied_to_book_spread_ratio: float = 1.0
     max_spread_deficit_bps: float = 2.0
+    min_book_spread_bps: float = 0.0
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -406,6 +407,12 @@ def evaluate_calibration_toxicity(
         toxic = True
         reasons.append(f"high_adverse_fill_share:{adv_share:.4f}>={cfg.max_adverse_fill_share:.2f}")
 
+    if med_book > 0.0 and float(cfg.min_book_spread_bps) > 0.0 and med_book < float(cfg.min_book_spread_bps):
+        toxic = True
+        reasons.append(
+            f"compressed_book_spread:{med_book:.3f}bps<{float(cfg.min_book_spread_bps):.2f}bps"
+        )
+
     if med_book > 0.0 and imp_half > 0.0:
         half_book = 0.5 * med_book
         spread_deficit = imp_half - half_book
@@ -467,6 +474,13 @@ def is_calibration_entry_healthy(
             return False
 
     med_book = _opt_finite_float(entry.get("median_book_spread_bps"))
+    if (
+        med_book is not None
+        and med_book > 0.0
+        and float(cfg.min_book_spread_bps) > 0.0
+        and med_book < float(cfg.min_book_spread_bps)
+    ):
+        return False
     imp_half = _opt_finite_float(entry.get("implied_min_half_spread_bps"))
     if med_book is not None and med_book > 0.0 and imp_half is not None and imp_half > 0.0:
         half_book = 0.5 * med_book

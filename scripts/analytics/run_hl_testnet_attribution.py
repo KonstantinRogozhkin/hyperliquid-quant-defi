@@ -61,12 +61,29 @@ def main(
     mm_audit_log: Path = typer.Option(ROOT / "data/paper/hl_mm_testnet/mm_audit.jsonl"),
     paper_dir: Path = typer.Option(ROOT / "data/paper/hl_metamodel"),
     output_dir: Path | None = typer.Option(ROOT / "data/paper/hl_testnet_attribution"),
+    is_growth_mode: bool = typer.Option(
+        False,
+        "--is-growth-mode/--no-is-growth-mode",
+        envvar="HL_ATTRIBUTION_IS_GROWTH_MODE",
+        help="Force HIP-3 Growth Mode -90% API volume weight (0.1x) across all fills (HIP-3 fills auto-detect even when False)",
+    ),
+    growth_coins: str | None = typer.Option(
+        None,
+        "--growth-coins",
+        envvar="HL_ATTRIBUTION_GROWTH_COINS",
+        help="Optional comma-separated list of coins to weight as HIP-3 Growth Mode (0.1x API quota)",
+    ),
     telegram: bool = typer.Option(False, help="Send Rich HTML attribution table to Telegram"),
 ) -> None:
     _load_dotenv(ROOT / ".env")
     addr = (account_address or os.getenv("HL_TESTNET_ACCOUNT_ADDRESS", "")).strip()
     if not addr:
         raise typer.BadParameter("account_address or HL_TESTNET_ACCOUNT_ADDRESS is required")
+    parsed_growth_coins = (
+        [c.strip() for c in growth_coins.split(",") if c.strip()]
+        if growth_coins
+        else None
+    )
 
     mk_cache_path = (output_dir / "markout_cache.json") if output_dir is not None else None
     eq_hist_path = (output_dir / "equity_history.parquet") if output_dir is not None else None
@@ -78,6 +95,8 @@ def main(
         audit_log_path=audit_log,
         mm_audit_log_path=mm_audit_log,
         paper_dir=paper_dir,
+        is_growth_mode=is_growth_mode,
+        growth_mode_coins=parsed_growth_coins,
         markout_cache_path=mk_cache_path,
         equity_history_path=eq_hist_path,
     )

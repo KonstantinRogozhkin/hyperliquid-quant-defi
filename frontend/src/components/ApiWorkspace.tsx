@@ -14,7 +14,7 @@ interface Eip1193Provider {
 interface EndpointDoc {
   method: "GET" | "POST";
   path: string;
-  auth: "public" | "bearer_or_siwe" | "siwe_cookie" | "bearer";
+  auth: "public" | "optional_bearer" | "bearer_or_siwe" | "siwe_cookie" | "bearer";
   summaryEn: string;
   summaryRu: string;
   params?: string;
@@ -47,7 +47,7 @@ export const API_ENDPOINTS: EndpointDoc[] = [
     method: "GET",
     path: "/api/v1/overview",
     auth: "public",
-    params: "include=mm_paper_queue|...",
+    params: "include=all|summary|anomalies|scheduler|payback",
     summaryEn: "Full live desk snapshot: paper sleeves, Autopilot state, worker status, artifact freshness, and payback.",
     summaryRu: "Полный снимок деска: бумажные сливы, состояние Autopilot, статус воркера, свежесть артефактов и payback.",
   },
@@ -70,9 +70,9 @@ export const API_ENDPOINTS: EndpointDoc[] = [
     method: "GET",
     path: "/api/v1/trades",
     auth: "public",
-    params: "strategy=spot_perp_paper|cross_dex_paper|cex_dex_paper|hip3_paper|stat_arb_paper|boros_paper|micro_alpha_paper, status=closed|open|all, limit=100, window=itd|7d|24h|since_deploy, epoch_id=...",
-    summaryEn: "Normalized trade journal with entry/exit APR, fees, hold_hours, MAE/MFE bps, payback flag, and exit_reason.",
-    summaryRu: "Нормализованный журнал сделок: APR входа/выхода, комиссии, время удержания, MAE/MFE, окупаемость и причина закрытия.",
+    params: "strategy=spot_perp_paper|cross_dex_paper|cex_dex_paper|hip3_paper|stat_arb_paper|boros_paper|micro_alpha_paper|xsec_alpha_paper|xs_funding_shock_paper|xs_session_vol_paper|xs_clv_pressure_paper|xs_funding_vr_paper|listing_short_paper, status=closed|open|all, limit=100, window=itd|7d|24h|since_deploy, epoch_id=...",
+    summaryEn: "Normalized trade journal across 13 paper strategies: entry/exit APR, fees, hold_hours, MAE/MFE bps, payback flag, and exit_reason.",
+    summaryRu: "Нормализованный журнал сделок по 13 paper-стратегиям: APR входа/выхода, комиссии, время удержания, MAE/MFE, окупаемость и причина закрытия.",
   },
   {
     method: "GET",
@@ -93,7 +93,7 @@ export const API_ENDPOINTS: EndpointDoc[] = [
     method: "GET",
     path: "/api/v1/scanner/pair-history",
     auth: "public",
-    params: "kind=hip3|spot_perp, base=GOOGL|HYPE",
+    params: "kind=hip3|spot_perp, base=GOOGL|HYPE, short=xyz:GOOGL, long=io:GOOGL, source=persistence|live",
     summaryEn: "7-day history behind a Market Radar row: hourly prices of both legs and their basis (bps), hourly realized funding per leg and net carry APR, and the HIP-3 scanner's own 30-min history.",
     summaryRu: "История за 7 дней по строке сканера: почасовые цены обеих ног и базис (б.п.), почасовой фактический фандинг по ногам и чистый кэри APR, а также 30-минутная история самого сканера HIP-3.",
   },
@@ -229,14 +229,14 @@ export const API_ENDPOINTS: EndpointDoc[] = [
     path: "/api/v1/live/arb-spreads",
     auth: "public",
     params: "min_day_vol_usd=250000, min_oi_usd=0, limit=80, include_cross_venue=false, force=false",
-    summaryEn: "Live cross-exchange funding arbitrage spreads across Hyperliquid, Binance, Bybit, OKX, Lighter, Extended, dYdX v4, and Paradex.",
-    summaryRu: "Живые кросс-биржевые спреды фандинга между Hyperliquid, Binance, Bybit, OKX, Lighter, Extended, dYdX v4 и Paradex.",
+    summaryEn: "Live cross-exchange funding arbitrage spreads across 17 venues: Hyperliquid, Binance, Bybit, OKX, Gate.io, Bitget, MEXC, Kraken Futures, Deribit USDC, Phemex, Lighter, Extended, Aster, dYdX v4, Paradex, Variational, and GRVT.",
+    summaryRu: "Живые кросс-биржевые спреды фандинга по 17 площадкам: Hyperliquid, Binance, Bybit, OKX, Gate.io, Bitget, MEXC, Kraken Futures, Deribit USDC, Phemex, Lighter, Extended, Aster, dYdX v4, Paradex, Variational и GRVT.",
   },
   {
     method: "GET",
     path: "/api/v1/live/arb-depth",
     auth: "public",
-    params: "coin=BTC, venue=bybit, clip_usd=10000, short_hl=true",
+    params: "coin=BTC, venue=bybit, clip_usd=10000, short_hl=true, force=false",
     summaryEn: "Executable L2 order-book depth, VWAP slippage, and executable entry basis for a coin/venue pair.",
     summaryRu: "Исполнимая глубина стакана L2, VWAP-проскальзывание и реальный базис входа для выбранной монеты и биржи.",
   },
@@ -244,16 +244,16 @@ export const API_ENDPOINTS: EndpointDoc[] = [
     method: "GET",
     path: "/api/v1/live/arb-history",
     auth: "public",
-    params: "coin=BTC, venue=bybit, short_hl=true",
-    summaryEn: "7-day hourly two-leg prices, entry basis spread (bps), and realized net funding APR history for a cross-exchange arbitrage pair.",
-    summaryRu: "7-дневная почасовая история цен обеих ног, базисного спреда (bps) и реализованного чистого фандинга APR для межбиржевой пары.",
+    params: "coin=BTC, venue=bybit|v1:v2, short_hl=true, force=false",
+    summaryEn: "7-day hourly two-leg prices, entry basis spread (bps), and realized net funding APR history for an HL-anchored or cross-venue (v1:v2) arbitrage pair.",
+    summaryRu: "7-дневная почасовая история цен обеих ног, базисного спреда (bps) и реализованного чистого фандинга APR для пары с HL или кросс-площадочной пары (v1:v2).",
   },
   {
     method: "GET",
     path: "/api/v1/metrics",
-    auth: "public",
-    summaryEn: "Prometheus / OpenMetrics text exposition for Grafana dashboards and Alertmanager rules.",
-    summaryRu: "Экспорт метрик в формате Prometheus / OpenMetrics для Grafana и алертов.",
+    auth: "optional_bearer",
+    summaryEn: "Prometheus / OpenMetrics text exposition for Grafana dashboards and Alertmanager rules (supports optional Bearer auth when HL_METRICS_BEARER_TOKEN is configured).",
+    summaryRu: "Экспорт метрик в формате Prometheus / OpenMetrics для Grafana и алертов (поддерживает опциональный Bearer-токен при заданном HL_METRICS_BEARER_TOKEN).",
   },
   {
     method: "GET",
@@ -413,9 +413,13 @@ export function buildApiDocsMarkdown(baseUrl: string, lang: Lang, token?: string
           ? "Bearer `hlro_...` / SIWE"
           : ep.auth === "siwe_cookie"
             ? "SIWE Cookie"
-            : isRu
-              ? "Публичный (Read-Only)"
-              : "Public (Read-Only)";
+            : ep.auth === "optional_bearer"
+              ? isRu
+                ? "Публичный / опц. Bearer (`HL_METRICS_BEARER_TOKEN`)"
+                : "Public / Optional Bearer (`HL_METRICS_BEARER_TOKEN`)"
+              : isRu
+                ? "Публичный (Read-Only)"
+                : "Public (Read-Only)";
     const desc = escapeMarkdownTableCell(isRu ? ep.summaryRu : ep.summaryEn);
     const params = ep.params ? `\`${escapeMarkdownTableCell(ep.params)}\`` : "—";
     lines.push(
@@ -907,7 +911,9 @@ export function ApiWorkspace({
                         ? "Bearer / SIWE"
                         : ep.auth === "siwe_cookie"
                           ? "SIWE"
-                          : t("Public", "Публичный")}
+                          : ep.auth === "optional_bearer"
+                            ? t("Public / Opt. Bearer", "Публичный / опц. Bearer")
+                            : t("Public", "Публичный")}
                   </td>
                   <td className="muted" style={{ fontSize: "0.82rem" }}>
                     {ep.params ?? "—"}

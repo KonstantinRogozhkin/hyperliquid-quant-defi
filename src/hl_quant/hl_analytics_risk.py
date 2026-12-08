@@ -624,7 +624,7 @@ def compute_series_performance(
         return sh, so, psr
 
     # Positive-days % and win/loss streaks are computed strictly on consecutive real observed UTC
-    # calendar-day closes (never on synthetic pre-inception anchors, intraday ticks, or outage jumps).
+    # calendar-day closes (LIVE-03: never include a synthetic Day-0 pre-inception transition).
     daily_ords_g: np.ndarray | None = None
     daily_vals_g: np.ndarray | None = None
     daily_ords_n: np.ndarray | None = None
@@ -1372,6 +1372,7 @@ def canonical_tier(label: str) -> str:
 _SLEEVE_TIER_LABEL = {
     "tier0_lending_reserve": TIER_LENDING,
     "hlp_savings_reserve": TIER_HLP,
+    "hyperevm_yield_stack": "HyperEVM Yield Stack",
     "crisis_cta": "Crypto - Directional CTA",
     "cross_dex_paper": "Crypto - Cross-DEX Neutral",
     "cex_dex_paper": "Crypto - CEXxDEX Neutral",
@@ -1408,6 +1409,7 @@ _CANONICAL_VENUE = {
 _SLEEVE_VENUE_LABEL = {
     "tier0_lending_reserve": VENUE_LENDING,
     "hlp_savings_reserve": VENUE_HLP,
+    "hyperevm_yield_stack": "HyperEVM Yield Stack",
     "crisis_cta": "HyperCore Perp (CTA)",
     "cross_dex_paper": "HL x Lighter/Extended",
     "cex_dex_paper": "HL x OKX/Bybit/Binance",
@@ -3313,14 +3315,21 @@ def compute_strategy_readiness_and_capacity(
         "xs_session_vol_paper": "xs_session_vol_paper",
         "xs_clv_pressure_paper": "xs_clv_pressure_paper",
         "xs_funding_vr_paper": "xs_funding_vr_paper",
+        "mm_paper_queue": "mm_as_sleeve",
+        "mm_as": "mm_as_sleeve",
+        "metamodel": "metamodel_paper",
+        "listing_short_paper": "listing_short_paper",
     }
     ap_sleeve_key = _analytics_to_ap_sleeve.get(sid)
-    if ap_sleeve_key:
-        ap_st = _read_json(data_root / "hl_autopilot" / "state.json")
-        alloc_map = ap_st.get("sleeve_allocations_usd") if isinstance(ap_st, dict) else None
-        if isinstance(alloc_map, dict) and ap_sleeve_key in alloc_map and alloc_map[ap_sleeve_key] is not None:
-            cap_alloc_usd = max(0.0, _f(alloc_map.get(ap_sleeve_key)))
-            deployed_ntl = deployed_ntl * (cap_alloc_usd / standalone_eq) if standalone_eq > 0.0 else 0.0
+    ap_st = _read_json(data_root / "hl_autopilot" / "state.json")
+    has_ap_state = isinstance(ap_st, dict)
+    alloc_map = ap_st.get("sleeve_allocations_usd") if has_ap_state else None
+    if ap_sleeve_key and isinstance(alloc_map, dict) and ap_sleeve_key in alloc_map and alloc_map[ap_sleeve_key] is not None:
+        cap_alloc_usd = max(0.0, _f(alloc_map.get(ap_sleeve_key)))
+        deployed_ntl = deployed_ntl * (cap_alloc_usd / standalone_eq) if standalone_eq > 0.0 else 0.0
+    elif has_ap_state and (sid in EXPERIMENTAL_ANALYTICS_IDS or sid == "mm_as" or bool(row.get("is_experimental"))):
+        cap_alloc_usd = 0.0
+        deployed_ntl = 0.0
 
     capacity = _estimate_strategy_capacity(
         data_root,
@@ -3616,9 +3625,32 @@ def _compute_row_pnl_bridge(
         perf_fee_abs = abs(_f(st.get("cum_perf_fee_usd"))) + abs(_f(st.get("accrued_perf_fee_usd")))
         mgmt_perf = mgmt_fee_abs + perf_fee_abs
         fees_abs = rebal_cost + mgmt_perf
-        idle_reserve_yield = max(0.0, _f(st.get("cum_tier0_lending_yield_usd"))) + max(0.0, _f(st.get("cum_hlp_savings_yield_usd")))
-        cta_pnl = _f((st.get("cta_state") or {}).get("cum_pnl_usd")) if isinstance(st.get("cta_state"), dict) else 0.0
-        gross_basis_mtm = cta_pnl
+        sleeve_cum_pnl = st.get("sleeve_cum_pnl_usd") if isinstance(st.get("sleeve_cum_pnl_usd"), dict) else {}
+        ys_yield = max(
+            0.0,
+            _f(st.get("cum_hyperevm_yield_stack_usd"), _f(sleeve_cum_pnl.get("hyperevm_yield_stack"))),
+        )
+        collat_yield = max(0.0, _f(st.get("cum_yield_collateral_usd")))
+        netting_recycle_yield = max(0.0, _f(st.get("cum_margin_netting_recycle_usd")))
+        idle_reserve_yield = (
+            max(0.0, _f(st.get("cum_tier0_lending_yield_usd")))
+            + max(0.0, _f(st.get("cum_hlp_savings_yield_usd")))
+            + ys_yield
+            + collat_yield
+            + netting_recycle_yield
+        )
+        cta_sleeve_pnl = sleeve_cum_pnl.get("crisis_cta")
+        cta_pnl = (
+            _f(cta_sleeve_pnl)
+            if (cta_sleeve_pnl is not None and abs(_f(cta_sleeve_pnl)) > 1e-9)
+            else (_f((st.get("cta_state") or {}).get("cum_pnl_usd")) if isinstance(st.get("cta_state"), dict) else 0.0)
+        )
+        non_funding_mtm = cta_pnl
+        for sl_k, sl_v in sleeve_cum_pnl.items():
+            sl_name = str(sl_k or "")
+            if sl_name == "stat_arb_paper" or sl_name.startswith("xsec_") or sl_name.startswith("xs_"):
+                non_funding_mtm += _f(sl_v)
+        gross_basis_mtm = non_funding_mtm
         raw_gross_gain = (gross_eq - sc) + rebal_cost
         gross_funding = raw_gross_gain - idle_reserve_yield - gross_basis_mtm
         net_total_pnl = net_eq - sc
@@ -4070,6 +4102,47 @@ def _compute_metrics_by_window(
     }
 
 
+def _slice_and_rebase_curve(curve: dict[str, Any], cutoff_ms: int) -> dict[str, Any]:
+    """Slice a daily/intraday curve to ``>= cutoff_ms`` and rebase gross/net shares to ``1.0`` at window start."""
+    if cutoff_ms <= 0:
+        return curve
+    dates = list(curve.get("dates") or [])
+    gross = list(curve.get("gross_shares") or [])
+    net_raw = curve.get("net_shares")
+    net = list(net_raw) if isinstance(net_raw, list) else None
+    if not dates or len(dates) != len(gross):
+        return curve
+    cutoff_day = datetime.fromtimestamp(cutoff_ms / 1000.0, tz=timezone.utc).strftime("%Y-%m-%d")
+    keep_idx: list[int] = []
+    for i, d in enumerate(dates):
+        ds = str(d or "").strip()
+        if len(ds) > 10:
+            dt = _to_utc_dt(ds)
+            if dt is not None and int(dt.timestamp() * 1000.0) >= cutoff_ms:
+                keep_idx.append(i)
+        elif ds[:10] >= cutoff_day:
+            keep_idx.append(i)
+    out = dict(curve)
+    if not keep_idx:
+        out["dates"] = []
+        out["gross_shares"] = []
+        if net is not None:
+            out["net_shares"] = []
+        out["inception_share"] = 1.0
+        return out
+    s_dates = [dates[i] for i in keep_idx]
+    s_gross_raw = [float(gross[i]) for i in keep_idx]
+    base_g = s_gross_raw[0] if (s_gross_raw and s_gross_raw[0] > 0.0) else 1.0
+    out["dates"] = s_dates
+    out["gross_shares"] = [round(v / base_g, 6) for v in s_gross_raw]
+    if net is not None and len(net) == len(dates):
+        s_net_raw = [float(net[i]) for i in keep_idx]
+        base_n = s_net_raw[0] if (s_net_raw and s_net_raw[0] > 0.0) else 1.0
+        out["net_shares"] = [round(v / base_n, 6) for v in s_net_raw]
+    out["inception_share"] = 1.0
+    return out
+
+
 def build_desk_analytics_payload(
     data_root: Path,
     *,
@@ -4088,7 +4161,7 @@ def build_desk_analytics_payload(
     )
 
     deploy_epoch = resolve_deploy_epoch(data_root, build_sha=build_sha, built_at=built_at, epoch_id=epoch_id)
-    norm_window, _ = resolve_window_cutoff_ms(window, deploy_epoch=deploy_epoch)
+    norm_window, window_cutoff_ms = resolve_window_cutoff_ms(window, deploy_epoch=deploy_epoch)
     deploy_cutoff_ms = int(_f(deploy_epoch.get("cutoff_ms")))
     tier0_apr = resolve_tier0_benchmark_apr(data_root)
     eff_exp_ids = _effective_experimental_analytics_ids(data_root)
@@ -4370,26 +4443,63 @@ def build_desk_analytics_payload(
             )
             cta_dates: list[str] = [cta_day]
             cta_shares: list[float] = [cta_share]
+            cta_intra_dates: list[str] = []
+            cta_intra_shares: list[float] = []
+            has_compounded_cta = False
             ap_ticks_cta = _read_parquet_cached(data_root / "hl_autopilot" / "ticks.parquet", parquet_cache)
             if ap_ticks_cta is not None and not ap_ticks_cta.empty:
                 ts_col_cta = next((c for c in ("tick_ms", "ts_ms") if c in ap_ticks_cta.columns), None)
                 if ts_col_cta:
-                    raw_days = sorted(
-                        {
-                            datetime.fromtimestamp(int(ms) / 1000.0, tz=timezone.utc).strftime("%Y-%m-%d")
-                            for ms in ap_ticks_cta[ts_col_cta].dropna().tolist()
-                            if _f(ms) > 0.0
-                        }
-                    )
-                    if cta_day and (not raw_days or raw_days[-1] < cta_day):
-                        raw_days.append(cta_day)
-                    if len(raw_days) >= 2:
-                        cta_dates = raw_days
-                        n_d = len(raw_days)
-                        cta_shares = [
-                            round(1.0 + ((cta_share - 1.0) * (idx / max(n_d - 1, 1))), 6)
-                            for idx in range(n_d)
-                        ]
+                    if "cta_net_ret_pct" in ap_ticks_cta.columns:
+                        cta_df = ap_ticks_cta[[ts_col_cta, "cta_net_ret_pct"]].copy()
+                        cta_df[ts_col_cta] = pd.to_numeric(cta_df[ts_col_cta], errors="coerce")
+                        cta_df["cta_net_ret_pct"] = pd.to_numeric(cta_df["cta_net_ret_pct"], errors="coerce")
+                        cta_df = cta_df.dropna(subset=[ts_col_cta])
+                        cta_df = cta_df[cta_df[ts_col_cta] > 0.0].sort_values(ts_col_cta).drop_duplicates(subset=[ts_col_cta], keep="last")
+                        finite_rets = cta_df["cta_net_ret_pct"].dropna()
+                        has_nonzero_cta = bool((finite_rets.abs() > 1e-12).any()) if not finite_rets.empty else False
+                        if not cta_df.empty and (has_nonzero_cta or abs(cta_pnl) <= 1e-9):
+                            comp_share = 1.0
+                            day_close_map: dict[str, float] = {}
+                            for row_ts, row_ret in zip(
+                                cta_df[ts_col_cta].tolist(),
+                                cta_df["cta_net_ret_pct"].tolist(),
+                                strict=False,
+                            ):
+                                ms_i = int(_f(row_ts))
+                                if ms_i <= 0:
+                                    continue
+                                r_pct = _f(row_ret, 0.0)
+                                comp_share *= max(0.01, 1.0 + (r_pct / 100.0))
+                                sh_val = round(comp_share, 6)
+                                dt_u = datetime.fromtimestamp(ms_i / 1000.0, tz=timezone.utc)
+                                day_close_map[dt_u.strftime("%Y-%m-%d")] = sh_val
+                                cta_intra_dates.append(dt_u.isoformat())
+                                cta_intra_shares.append(sh_val)
+                            if day_close_map:
+                                cta_dates = sorted(day_close_map.keys())
+                                cta_shares = [day_close_map[d] for d in cta_dates]
+                                if cta_day and cta_dates[-1] < cta_day:
+                                    cta_dates.append(cta_day)
+                                    cta_shares.append(cta_shares[-1])
+                                has_compounded_cta = True
+                    if not has_compounded_cta:
+                        raw_days = sorted(
+                            {
+                                datetime.fromtimestamp(int(ms) / 1000.0, tz=timezone.utc).strftime("%Y-%m-%d")
+                                for ms in ap_ticks_cta[ts_col_cta].dropna().tolist()
+                                if _f(ms) > 0.0
+                            }
+                        )
+                        if cta_day and (not raw_days or raw_days[-1] < cta_day):
+                            raw_days.append(cta_day)
+                        if len(raw_days) >= 2:
+                            cta_dates = raw_days
+                            n_d = len(raw_days)
+                            cta_shares = [
+                                round(1.0 + ((cta_share - 1.0) * (idx / max(n_d - 1, 1))), 6)
+                                for idx in range(n_d)
+                            ]
             cta_row = compute_series_performance(
                 strategy_id="crisis_cta",
                 name=STRATEGY_NAMES["crisis_cta"],
@@ -4402,11 +4512,36 @@ def build_desk_analytics_payload(
                 perf_fee_pct=0.0,
                 is_benchmark=False,
                 inception_share=1.0,
+                intraday_dates=cta_intra_dates or None,
+                intraday_gross_shares=cta_intra_shares or None,
+                intraday_net_shares=cta_intra_shares or None,
             )
             cta_row["fee_schedule"] = "Internal Autopilot Sleeve"
-            cta_row["gross_returns"]["all_time"] = cta_ret
-            cta_row["net_returns"]["all_time"] = cta_ret
+            cta_row["is_experimental"] = False
+            if not has_compounded_cta:
+                cta_row["gross_returns"]["all_time"] = cta_ret
+                cta_row["net_returns"]["all_time"] = cta_ret
             leaderboard.append(cta_row)
+            if cta_intra_dates and cta_intra_shares:
+                intraday_map["crisis_cta"] = (list(cta_intra_dates), list(cta_intra_shares))
+            cta_c_dates, cta_c_g, cta_c_n = _with_inception_anchor(cta_dates, cta_shares, cta_shares)
+            curves["crisis_cta"] = {
+                "id": "crisis_cta",
+                "strategy_id": canonical_strategy_id("crisis_cta"),
+                "mode": strategy_mode("crisis_cta"),
+                "name": STRATEGY_NAMES["crisis_cta"],
+                "category": "Directional CTA",
+                "is_benchmark": False,
+                "is_experimental": False,
+                "dates": cta_c_dates,
+                "gross_shares": cta_c_g,
+                "net_shares": cta_c_n,
+                "inception_share": 1.0,
+            }
+            if len(cta_dates) >= 2:
+                cta_ser = pd.Series(cta_shares, index=[d[:10] for d in cta_dates]).groupby(level=0).last()
+                corr_inputs["crisis_cta"] = cta_ser
+                ols_strat_inputs["crisis_cta"] = (STRATEGY_NAMES["crisis_cta"], cta_ser)
 
     tn_dates, tn_gross, tn_intra_d, tn_intra_g, tn_eq, tn_persisted_dd, tn_persisted_cur_dd = _load_testnet_live_series(
         data_root
@@ -4696,9 +4831,16 @@ def build_desk_analytics_payload(
             row["strategy_id"] = str(row.get("id") or "")
             row["mode"] = "benchmark"
 
+    window_applied = norm_window == "itd"
+    if window_cutoff_ms > 0:
+        curves = {cid: _slice_and_rebase_curve(c_doc, window_cutoff_ms) for cid, c_doc in curves.items()}
+        window_applied = True
+
     return {
         "generated_at_utc": datetime.now(tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
         "window": norm_window,
+        "window_applied": window_applied,
+        "window_cutoff_ms": window_cutoff_ms,
         "deploy_epoch": deploy_epoch,
         "tier0_benchmark": tier0_benchmark,
         "methodology": {

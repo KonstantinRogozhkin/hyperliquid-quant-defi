@@ -123,7 +123,8 @@ def test_slo_metrics_populated_artifacts_values_and_cutover_toggle(tmp_path: Pat
     assert samples['hl_quant_execution_signal_to_ack_ms{stat="p50"}'] == pytest.approx(300.0, abs=1e-6)
     assert samples['hl_quant_execution_signal_to_ack_ms{stat="p95"}'] == pytest.approx(576.0, abs=1e-6)
     assert samples['hl_quant_execution_signal_to_ack_ms{stat="latest"}'] == pytest.approx(620.0, abs=1e-6)
-    assert samples["hl_quant_alo_reject_cancel_ratio"] == pytest.approx(0.4, abs=1e-6)
+    assert samples["hl_quant_alo_reject_cancel_ratio"] == pytest.approx(0.25, abs=1e-6)
+    assert samples["hl_quant_mm_quote_cancel_ratio"] == pytest.approx(0.15, abs=1e-6)
     assert 0.0 <= samples["hl_quant_alo_reject_cancel_ratio"] <= 1.0
     assert samples["hl_quant_unified_portfolio_promotion_ready"] == 1.0
 
@@ -159,7 +160,8 @@ def test_slo_metrics_fallback_sources_mm_queue_and_low_latency_runner(tmp_path: 
     assert samples['hl_quant_execution_signal_to_ack_ms{stat="p50"}'] == pytest.approx(42.5, abs=1e-6)
     assert samples['hl_quant_execution_signal_to_ack_ms{stat="p95"}'] == pytest.approx(115.0, abs=1e-6)
     assert samples['hl_quant_execution_signal_to_ack_ms{stat="latest"}'] == pytest.approx(38.0, abs=1e-6)
-    assert samples["hl_quant_alo_reject_cancel_ratio"] == pytest.approx(0.25, abs=1e-6)
+    assert samples["hl_quant_alo_reject_cancel_ratio"] == pytest.approx(0.10, abs=1e-6)
+    assert samples["hl_quant_mm_quote_cancel_ratio"] == pytest.approx(0.15, abs=1e-6)
     assert samples["hl_quant_unified_portfolio_promotion_ready"] == 0.0
 
 

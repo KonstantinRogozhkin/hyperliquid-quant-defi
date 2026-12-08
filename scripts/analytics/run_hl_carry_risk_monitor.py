@@ -22,6 +22,12 @@ from typing import Any
 import typer
 
 ROOT = Path(__file__).resolve().parents[2]
+_SRC_DIR = ROOT / "src"
+if str(_SRC_DIR) not in sys.path:
+    sys.path.insert(0, str(_SRC_DIR))
+
+from hl_quant.scheduler import CARRY_SLEEVE_NAMES, build_carry_sleeve_cmd  # noqa: E402
+
 app = typer.Typer(add_completion=False, help=__doc__)
 
 
@@ -39,161 +45,72 @@ def _write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
                 pass
 
 
-def _env_flag(name: str, default: bool) -> bool:
-    raw = os.environ.get(name)
-    if raw is None or not raw.strip():
-        return default
-    return raw.strip().lower() not in {"0", "false", "no", "off"}
+def _acquire_ledger_lock(data_root: Path, sleeve_id: str, *, timeout_s: float = 30.0) -> int | None:
+    """Acquire cross-process ``flock`` on ``locks/ledger_{sleeve_id}.lock`` (shared with ``hl_quant.scheduler``).
+
+    Returns the locked file descriptor, ``-1`` when ``fcntl`` is unavailable, or ``None`` if
+    another process still holds the ledger lock after ``timeout_s``.
+    """
+    try:
+        import fcntl
+    except ImportError:
+        return -1
+    lock_path = data_root / "locks" / f"ledger_{sleeve_id}.lock"
+    deadline = time.monotonic() + max(0.0, float(timeout_s))
+    while True:
+        fd = -1
+        try:
+            lock_path.parent.mkdir(parents=True, exist_ok=True)
+            fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o644)
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return fd
+        except BlockingIOError:
+            if fd >= 0:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+            rem = deadline - time.monotonic()
+            if rem <= 0.0:
+                return None
+            time.sleep(min(0.05, rem))
+        except OSError:
+            if fd >= 0:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+            return -1
+
+
+def _release_ledger_lock(fd: int | None) -> None:
+    if fd is not None and fd >= 0:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
 
 
 def build_sleeve_commands(root: Path, data_root: Path, python_exe: str | None = None) -> list[tuple[str, list[str]]]:
     """Return ordered ``(sleeve_id, argv)`` pairs for ``--exit-only`` risk checks.
 
-    Keeps venue/policy flags strictly synchronized with ``hl_quant.scheduler`` so an
-    ``--exit-only`` pass never force-closes healthy positions (e.g. ``venue_disabled_policy``
-    on Lighter/Variational RWA legs in ``hip3_paper``).
+    Delegates directly to :func:`hl_quant.scheduler.build_carry_sleeve_cmd` so every
+    venue/policy/risk CLI flag stays 100% synchronized with ``hl_quant.scheduler`` and
+    ``--exit-only`` passes never force-close healthy positions due to flag drift.
     """
-    py = python_exe or sys.executable
-    spot_perp_cmd = [
-        py,
-        str(root / "scripts/analytics/run_hl_spot_perp_paper_tick.py"),
-        "--state-dir",
-        str(data_root / "hl_spot_perp_paper"),
-        "--min-streak-spacing-hours",
-        os.environ.get("HL_SPOT_PERP_MIN_STREAK_SPACING_HOURS", "1.0"),
-        "--min-payback-hold-mult",
-        os.environ.get("HL_SPOT_PERP_MIN_PAYBACK_HOLD_MULT", "1.5"),
-        "--min-hold-hours-before-passive-uw-exit",
-        os.environ.get("HL_SPOT_PERP_MIN_HOLD_PASSIVE_UW_H", "48.0"),
-        "--enforce-alo-maker-fee-floor",
-    ]
-    if _env_flag("HL_SPOT_PERP_PORTFOLIO_MARGIN", True):
-        spot_perp_cmd.append("--enable-portfolio-margin")
-    if os.environ.get("HL_SPOT_PERP_HLP_RESERVE_SHARE"):
-        spot_perp_cmd.extend(["--hlp-reserve-share", os.environ["HL_SPOT_PERP_HLP_RESERVE_SHARE"]])
-    if os.environ.get("HL_SPOT_PERP_MAX_HLP_RESERVE_SHARE"):
-        spot_perp_cmd.extend(["--max-hlp-reserve-share", os.environ["HL_SPOT_PERP_MAX_HLP_RESERVE_SHARE"]])
-    if os.environ.get("HL_SPOT_PERP_IDLE_SWEEP_MAX_HLP_SHARE"):
-        spot_perp_cmd.extend(
-            ["--idle-sweep-max-hlp-share", os.environ["HL_SPOT_PERP_IDLE_SWEEP_MAX_HLP_SHARE"]]
-        )
-    spot_perp_cmd.append("--exit-only")
-
-    cross_dex_cmd = [
-        py,
-        str(root / "scripts/analytics/run_hl_cross_dex_paper_tick.py"),
-        "--state-dir",
-        str(data_root / "hl_cross_dex_paper"),
-        "--margin-buffer-share",
-        os.environ.get("HL_CROSS_DEX_MARGIN_BUFFER_SHARE", "0.0075"),
-        "--min-streak-spacing-hours",
-        os.environ.get("HL_CROSS_DEX_MIN_STREAK_SPACING_HOURS", "1.0"),
-        "--min-payback-hold-mult",
-        os.environ.get("HL_CROSS_DEX_MIN_PAYBACK_HOLD_MULT", "1.5"),
-        "--max-book-mark-divergence-bps",
-        os.environ.get("HL_CROSS_DEX_MAX_BOOK_MARK_DIV_BPS", "10.0"),
-        "--adaptive-book-mark-div",
-        (
-            "--require-7d-hl-funding-stability"
-            if _env_flag("HL_CROSS_DEX_REQUIRE_7D_STABILITY", False)
-            else "--no-require-7d-hl-funding-stability"
-        ),
-        "--enable-paradex" if _env_flag("HL_CROSS_DEX_ENABLE_PARADEX", False) else "--no-enable-paradex",
-        "--enable-dydx" if _env_flag("HL_CROSS_DEX_ENABLE_DYDX", False) else "--no-enable-dydx",
-        "--enable-aster" if _env_flag("HL_CROSS_DEX_ENABLE_ASTER", True) else "--no-enable-aster",
-        "--enable-variational" if _env_flag("HL_CROSS_DEX_ENABLE_VARIATIONAL", True) else "--no-enable-variational",
-        "--enable-grvt" if _env_flag("HL_CROSS_DEX_ENABLE_GRVT", True) else "--no-enable-grvt",
-    ]
-    if os.environ.get("HL_CROSS_DEX_MAX_SLOTS"):
-        cross_dex_cmd.extend(["--max-slots", os.environ["HL_CROSS_DEX_MAX_SLOTS"]])
-    if os.environ.get("HL_CROSS_DEX_SLOT_NOTIONAL_USD"):
-        cross_dex_cmd.extend(["--slot-notional-usd", os.environ["HL_CROSS_DEX_SLOT_NOTIONAL_USD"]])
-    if os.environ.get("HL_CROSS_DEX_PER_LEG_LEVERAGE"):
-        cross_dex_cmd.extend(["--per-leg-leverage", os.environ["HL_CROSS_DEX_PER_LEG_LEVERAGE"]])
-    cross_dex_cmd.append("--exit-only")
-
-    hip3_cmd = [
-        py,
-        str(root / "scripts/analytics/run_hl_hip3_paper_tick.py"),
-        "--state-dir",
-        str(data_root / "hl_hip3_paper"),
-        "--frontier-summary",
-        str(data_root / "hl_frontier_history/latest_summary.json"),
-        "--allowed-dexes",
-        os.environ.get("HL_HIP3_ALLOWED_DEXES", "xyz,io,para"),
-        "--oracle-div-allowlist",
-        os.environ.get("HL_HIP3_ORACLE_DIV_ALLOWLIST", ""),
-        "--default-expected-half-life-hours",
-        os.environ.get("HL_HIP3_DEFAULT_HALF_LIFE_HOURS", "36.0"),
-        "--min-streak-spacing-hours",
-        os.environ.get("HL_HIP3_MIN_STREAK_SPACING_HOURS", "1.0"),
-        "--margin-buffer-share",
-        os.environ.get("HL_HIP3_MARGIN_BUFFER_SHARE", "0.0075"),
-        "--payback-funding-only",
-        (
-            "--underwater-roe-exit"
-            if _env_flag("HL_HIP3_UNDERWATER_ROE_EXIT", True)
-            else "--no-underwater-roe-exit"
-        ),
-        (
-            "--allow-liquid-us-overnight-entries"
-            if _env_flag("HL_HIP3_ALLOW_US_OVERNIGHT", True)
-            else "--no-allow-liquid-us-overnight-entries"
-        ),
-        "--lighter-rwa" if _env_flag("HL_HIP3_ENABLE_LIGHTER_RWA", True) else "--no-lighter-rwa",
-        "--variational-rwa" if _env_flag("HL_HIP3_ENABLE_VARIATIONAL_RWA", True) else "--no-variational-rwa",
-    ]
-    if _env_flag("HL_HIP3_ALLOW_WEEKEND_EXTREME_CARRY", True):
-        hip3_cmd.append("--allow-weekend-extreme-carry-entries")
-    hip3_cmd.append("--exit-only")
-
-    cex_dex_cmd = [
-        py,
-        str(root / "scripts/analytics/run_hl_cex_dex_paper_tick.py"),
-        "--state-dir",
-        str(data_root / "hl_cex_dex_paper"),
-        "--margin-buffer-share",
-        os.environ.get("HL_CEX_DEX_MARGIN_BUFFER_SHARE", "0.0075"),
-        "--allow-calendar-normalized-squeeze",
-        "--entry-mode",
-        os.environ.get("HL_CEX_DEX_ENTRY_MODE", "maker_alo"),
-        "--enabled-cex-venues",
-        os.environ.get(
-            "HL_CEX_DEX_VENUES",
-            "okx,bybit,binance,gate,bitget,mexc,kraken_futures,deribit_usdc,phemex",
-        ),
-        "--cex-entry-blackout-min",
-        os.environ.get("HL_CEX_DEX_ENTRY_BLACKOUT_MIN", "15.0"),
-        "--cex-soft-exit-blackout-min",
-        os.environ.get("HL_CEX_DEX_EXIT_BLACKOUT_MIN", "25.0"),
-        "--min-streak-spacing-hours",
-        os.environ.get("HL_CEX_DEX_MIN_STREAK_SPACING_HOURS", "1.5"),
-        "--underwater-roe-exit-gap-apr-pct",
-        os.environ.get("HL_CEX_DEX_UW_ROE_GAP_APR_PCT", "0.5"),
-        (
-            "--streak-decay-hysteresis"
-            if _env_flag("HL_CEX_DEX_STREAK_DECAY_HYSTERESIS", True)
-            else "--no-streak-decay-hysteresis"
-        ),
-        (
-            "--use-discrete-settlement-accrual"
-            if _env_flag("HL_CEX_DEX_DISCRETE_SETTLEMENT", True)
-            else "--no-use-discrete-settlement-accrual"
-        ),
-    ]
-    if os.environ.get("HL_CEX_DEX_MAX_SLOTS"):
-        cex_dex_cmd.extend(["--max-slots", os.environ["HL_CEX_DEX_MAX_SLOTS"]])
-    if os.environ.get("HL_CEX_DEX_SLOT_NOTIONAL_USD"):
-        cex_dex_cmd.extend(["--slot-notional-usd", os.environ["HL_CEX_DEX_SLOT_NOTIONAL_USD"]])
-    if os.environ.get("HL_CEX_DEX_PER_LEG_LEVERAGE"):
-        cex_dex_cmd.extend(["--per-leg-leverage", os.environ["HL_CEX_DEX_PER_LEG_LEVERAGE"]])
-    cex_dex_cmd.append("--exit-only")
-
     return [
-        ("spot_perp_paper", spot_perp_cmd),
-        ("cross_dex_paper", cross_dex_cmd),
-        ("hip3_paper", hip3_cmd),
-        ("cex_dex_paper", cex_dex_cmd),
+        (
+            sleeve_id,
+            build_carry_sleeve_cmd(
+                sleeve_id,
+                root,
+                data_root,
+                telegram=False,
+                exit_only=True,
+                python_exe=python_exe,
+            ),
+        )
+        for sleeve_id in CARRY_SLEEVE_NAMES
     ]
 
 
@@ -202,12 +119,14 @@ def run_carry_risk_monitor(
     root: Path = ROOT,
     data_root: Path = ROOT / "data/paper",
     timeout_s: float = 120.0,
+    lock_timeout_s: float | None = None,
     output_json: Path | None = None,
     runner: Any = None,
 ) -> dict[str, Any]:
-    """Execute ``--exit-only`` concurrently across all 4 carry sleeves with isolated error capture."""
+    """Execute ``--exit-only`` concurrently across all 4 carry sleeves with per-sleeve ledger ``flock``."""
     exec_fn = runner or subprocess.run
     cmds = build_sleeve_commands(root, data_root)
+    eff_lock_timeout_s = min(max(0.0, float(timeout_s)), 30.0) if lock_timeout_s is None else max(0.0, float(lock_timeout_s))
 
     def _run_one(sleeve_id: str, cmd: list[str]) -> dict[str, Any]:
         t0 = time.monotonic()
@@ -219,6 +138,14 @@ def run_carry_risk_monitor(
             "error": None,
             "duration_s": 0.0,
         }
+        lock_fd = _acquire_ledger_lock(data_root, sleeve_id, timeout_s=eff_lock_timeout_s)
+        if lock_fd is None:
+            entry["ok"] = True
+            entry["returncode"] = 0
+            entry["skipped"] = True
+            entry["skip_reason"] = "ledger_lock_busy"
+            entry["duration_s"] = round(time.monotonic() - t0, 3)
+            return entry
         try:
             proc = exec_fn(
                 cmd,
@@ -240,6 +167,8 @@ def run_carry_risk_monitor(
             entry["error"] = f"timeout_after_{timeout_s:.0f}s"
         except Exception as exc:  # noqa: BLE001
             entry["error"] = str(exc)[:400]
+        finally:
+            _release_ledger_lock(lock_fd)
         entry["duration_s"] = round(time.monotonic() - t0, 3)
         return entry
 

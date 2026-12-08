@@ -14,7 +14,7 @@
 
 ## What It Is & Verified Architecture (`2026-12-06` Snapshot)
 
-Standalone full-stack Hyperliquid quantitative DeFi research, market-making, execution, and live desk suite: Python package **`hl_quant`** (`src/hl_quant/`, **70 reusable modules**, zero external monorepo or DuckDB dependencies, **1,999 passing `pytest` unit tests** across 190 test modules), **40-route FastAPI backend** (read-only desk telemetry at `/api/v1/analytics`, `/api/v1/overview`, `/api/v1/metrics`, `/metrics` OpenMetrics, `/api/v1/payback`, `/api/v1/diagnostics/doctor` with 12 system invariants `INV-01..INV-12`, `/api/v1/diagnostics/gates`, `/api/v1/autopilot/attribution`, `/api/v1/live/reconciliation-bridge`, `/api/v1/risk/stress`, MetaMask **SIWE** + Read-Only `hlro_...` Bearer API tokens with `jti` revocation, and **8-venue Arb Spreads**), **4-Workspace React + Vite + TypeScript Live Desk SPA** (**104 Vitest checks**, EN/RU i18n, `Simple / PRO` & `Real / Demo` modes, **Mainnet Go-Live Gate**, and **Anti-Leakage Sandbox + 7-Day Forward Judge**), **32-job Docker `worker` scheduler** (including 5 cross-sectional `xs_*` market-neutral sleeves, `Portable Alpha Overlay`, 30m `carry_risk_monitor`, 4h `mm_calibration`, cooldown-gated Telegram alerts, daily payback digest, `Idle HLP Auto-Sweep`, and `Testnet Thin-Book Guards`), and immutable `:sha-<commit>` **GHCR + Dokploy CI/CD** behind a protected PR-only `main` branch (`tests` + `frontend` required checks).
+Standalone full-stack Hyperliquid quantitative DeFi research, market-making, execution, and live desk suite: Python package **`hl_quant`** (`src/hl_quant/`, **70 reusable modules**, zero external monorepo or DuckDB dependencies, **1,999 passing `pytest` unit tests** across 190 test modules), **40-route FastAPI backend** (read-only desk telemetry at `/api/v1/analytics`, `/api/v1/overview` with `include=all|summary|anomalies|scheduler|payback`, `/api/v1/trades` across **13 paper strategies**, `/api/v1/metrics` & `/metrics` OpenMetrics with optional Bearer auth via `HL_METRICS_BEARER_TOKEN`, `/api/v1/payback`, `/api/v1/diagnostics/doctor` with 12 system invariants `INV-01..INV-12`, `/api/v1/diagnostics/gates`, `/api/v1/autopilot/attribution`, `/api/v1/live/reconciliation-bridge`, `/api/v1/risk/stress`, MetaMask **SIWE** + Read-Only `hlro_...` Bearer API tokens with `jti` revocation, and **17-venue Arb Spreads** across Hyperliquid, 9 CEXs, and 7 DEXs including `venue=v1:v2` cross-venue history), **4-Workspace React + Vite + TypeScript Live Desk SPA** (**104 Vitest checks**, EN/RU i18n, `Simple / PRO` & `Real / Demo` modes, **Mainnet Go-Live Gate**, and **Anti-Leakage Sandbox + 7-Day Forward Judge**), **32-job Docker `worker` scheduler** (including 5 cross-sectional `xs_*` market-neutral sleeves, `Portable Alpha Overlay`, 30m `carry_risk_monitor`, 4h `mm_calibration`, cooldown-gated Telegram alerts, daily payback digest, `Idle HLP Auto-Sweep`, and `Testnet Thin-Book Guards`), and immutable `:sha-<commit>` **GHCR + Dokploy CI/CD** behind a protected PR-only `main` branch (`tests` + `frontend` required checks).
 
 > **Live Telemetry Note:** Live rolling metrics, readiness scores, invariants (`INV-01..INV-12`), and PSR telemetry are served continuously at [`https://hl.rogozhkin.com`](https://hl.rogozhkin.com) via [`/api/v1/analytics`](https://hl.rogozhkin.com/api/v1/analytics), [`/api/v1/overview`](https://hl.rogozhkin.com/api/v1/overview), [`/api/v1/diagnostics/doctor`](https://hl.rogozhkin.com/api/v1/diagnostics/doctor), and [`/api/v1/metrics`](https://hl.rogozhkin.com/api/v1/metrics).
 
@@ -47,7 +47,7 @@ flowchart LR
     subgraph Feeds["Live Market & On-Chain Feeds"]
         HL["HyperCore L1<br/>WS bbo + l2Book + trades + REST"]
         HIP3["HIP-3 Builders<br/>xyz · io · para (Growth Mode · 23x5)"]
-        VEN8["Lighter · Extended · dYdX · Paradex<br/>+ OKX · Bybit · Binance"]
+        VEN17["9 CEX: Binance · Bybit · OKX · Gate · Bitget · MEXC · Kraken · Deribit · Phemex<br/>+ 7 DEX: Lighter · Extended · Aster · dYdX · Paradex · Variational · GRVT"]
         EVM["HyperEVM Chain 999<br/>L1Read · V3 Pools · Boros · HLP"]
     end
 
@@ -61,13 +61,13 @@ flowchart LR
 
     subgraph Web["Dokploy Stack (GHCR Immutable :sha-*)"]
         VOL[("Shared Volume<br/>/app/data (Atomic Parquet/JSON)")]
-        API["FastAPI Backend (:8000)<br/>40 Routes · SIWE · Bearer · /metrics"]
+        API["FastAPI Backend (:8000)<br/>40 Routes · SIWE · Bearer · /metrics (opt. Bearer)"]
         SPA["4-Workspace React/TS SPA (:80)<br/>Portfolio · Strategies · Live Account · Sandbox"]
     end
 
     HL --> MM --> VOL
     HL --> EXEC --> VOL
-    VEN8 --> CARRY --> AUTO --> VOL
+    VEN17 --> CARRY --> AUTO --> VOL
     HIP3 --> CARRY
     EVM --> EVENT --> VOL
     HL --> EVENT
@@ -120,8 +120,8 @@ Coding agents (Antigravity, Claude Code, Codex, Gemini CLI) automatically discov
 
 ## Repository Layout
 
-- `src/hl_quant/` — **49 reusable modules** (MM v3, pure-NumPy `hl_lob_tkan.py`, Testnet `ALO` executor + `STP` + `surveillance_meta`, BTC-deconfounded attribution, `Autopilot` + `Capital & Payback`, `Spot+Perp`, `5-DEX`, `CEX×DEX`, `Stat-Arb`, `HIP-3`, `Pendle Boros`, `HyperEVM` + `HLP` delta-hedge, OpenMetrics `metrics.py`, 25-route FastAPI `api/`, and 22-job `scheduler.py`).
-- `frontend/` — **4-Workspace React + Vite + TypeScript Live Desk SPA** (`Portfolio`, `Strategies`, `Live Account` SIWE + 8-Venue Spreads, `Analytics & Sandbox`, EN/RU i18n, **55 Vitest checks**).
+- `src/hl_quant/` — **70 reusable modules** (MM v3, pure-NumPy `hl_lob_tkan.py`, Testnet `ALO` executor + `STP` + `surveillance_meta`, BTC-deconfounded attribution, `Autopilot` + `Capital & Payback`, 13 paper sleeves including `Spot+Perp`, `5-DEX`, `CEX×DEX`, `Stat-Arb`, `HIP-3`, `Pendle Boros`, `Micro-Alpha`, 5 `xs_*` market-neutral sleeves & `listing_short_paper`, `HyperEVM` + `HLP` delta-hedge, OpenMetrics `metrics.py`, 40-route FastAPI `api/` with optional Bearer `/metrics`, and 32-job `scheduler.py`).
+- `frontend/` — **4-Workspace React + Vite + TypeScript Live Desk SPA** (`Portfolio`, `Strategies`, `Live Account` SIWE + **17-Venue Spreads**, `Analytics & Sandbox`, EN/RU i18n, **104+ Vitest checks**).
 - `.agents/skills/`, `AGENTS.md` & [`SECURITY.md`](SECURITY.md) — workspace agent rules, security review policy, and 4 progressive-disclosure domain runbooks.
 - `docker/`, `docs/grafana/` & `docker-compose*.yml` — multi-stage `backend`/`worker`/`frontend` containers, Prometheus alert rules, and generated 30-panel Grafana dashboard.
 - `scripts/analytics/` & `scripts/ops/` — thin CLI entrypoints, lock-aware cron wrappers, Grafana builder, data backup rotation, Wiki publisher, and Dokploy SHA deployer.

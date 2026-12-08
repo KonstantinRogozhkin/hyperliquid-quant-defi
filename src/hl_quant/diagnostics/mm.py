@@ -50,8 +50,6 @@ def build_mm_diagnostics_payload(data_root: Path) -> dict[str, Any]:
         if csum.get("tkan_weights_loaded") is True or (tkan_st is not None and bool(tkan_st)):
             weights_loaded = True
         ic_1 = _opt_f(csum.get("tkan_ic_1s"))
-        if ic_1 is None:
-            ic_1 = _opt_f(csum.get("tkan_alpha_ic"))
         ic_5 = _opt_f(csum.get("tkan_ic_5s"))
         if ic_5 is None:
             ic_5 = _opt_f(csum.get("tkan_alpha_ic"))
@@ -65,7 +63,9 @@ def build_mm_diagnostics_payload(data_root: Path) -> dict[str, Any]:
             ic_by_coin.setdefault(c_name, round(ic_5, 4))
             if abs(ic_5) > 0.0:
                 weights_loaded = True
-        t_bps = _opt_f(csum.get("tkan_tilt_bps") or csum.get("tkan_tilt_p90_bps"))
+        t_bps = _opt_f(csum.get("tkan_tilt_bps"))
+        if t_bps is None:
+            t_bps = _opt_f(csum.get("tkan_tilt_p90_bps"))
         if t_bps is not None:
             tilts.append(abs(t_bps))
             if abs(t_bps) > 0.0:
@@ -97,8 +97,8 @@ def build_mm_diagnostics_payload(data_root: Path) -> dict[str, Any]:
         "weights_artifact_loaded": weights_loaded,
         "warmup_progress_pct": round(sum(warmups) / len(warmups), 1) if warmups else (100.0 if weights_loaded else 0.0),
         "inference_p99_us": round(max(inf_us), 1) if inf_us else None,
-        "rolling_ic_1s": round(sum(ics_1s) / len(ics_1s), 4) if ics_1s else 0.0,
-        "rolling_ic_5s": round(sum(ics_5s) / len(ics_5s), 4) if ics_5s else 0.0,
+        "rolling_ic_1s": round(sum(ics_1s) / len(ics_1s), 4) if ics_1s else None,
+        "rolling_ic_5s": round(sum(ics_5s) / len(ics_5s), 4) if ics_5s else None,
         "active_tilt_p90_bps": tilt_p90,
         "tilt_std_bps": tilt_std,
         "ic_by_coin": ic_by_coin,
@@ -142,10 +142,11 @@ def build_mm_diagnostics_payload(data_root: Path) -> dict[str, Any]:
             hip3_universe_count += 1
         else:
             hypercore_universe_count += 1
+        norm_pause_reason = pause_reason.split(":", 1)[0].strip() if pause_reason else ""
         if is_paused:
             paused_coins.append(c_name)
-            if pause_reason:
-                paused_reasons[pause_reason] = paused_reasons.get(pause_reason, 0) + 1
+            if norm_pause_reason:
+                paused_reasons[norm_pause_reason] = paused_reasons.get(norm_pause_reason, 0) + 1
         else:
             active_coins.append(c_name)
             if is_hip3_coin:
@@ -153,16 +154,18 @@ def build_mm_diagnostics_payload(data_root: Path) -> dict[str, Any]:
             else:
                 hypercore_quoting_count += 1
 
-        med_bk_sp = _opt_f(cal_c.get("median_book_spread_bps"))
+        med_bk_sp = _opt_f(csum.get("median_book_spread_bps"))
         if med_bk_sp is None:
-            med_bk_sp = _opt_f(csum.get("median_book_spread_bps"))
+            med_bk_sp = _opt_f(cal_c.get("median_book_spread_bps"))
+        quoted_hs = _opt_f(csum.get("avg_half_spread_bps"))
+        if quoted_hs is None:
+            quoted_hs = _opt_f(cal_c.get("avg_half_spread_bps"))
         if med_bk_sp is not None and med_bk_sp >= 0.0:
             book_full_spreads.append(med_bk_sp)
             hs: float | None = med_bk_sp * 0.5
         else:
-            hs = _opt_f(csum.get("avg_half_spread_bps"))
-            if hs is None:
-                hs = _opt_f(cal_c.get("avg_half_spread_bps"))
+            hs = quoted_hs
+        audit_hs = quoted_hs if quoted_hs is not None else hs
         if hs is not None:
             book_half_spreads.append(hs)
             if is_hip3_coin:
@@ -228,7 +231,7 @@ def build_mm_diagnostics_payload(data_root: Path) -> dict[str, Any]:
                 "paused": is_paused,
                 "pause_reason": pause_reason or None,
                 "active_quoting_uptime_pct": round(uptime, 1),
-                "avg_half_spread_bps": round(hs, 2) if hs is not None else None,
+                "avg_half_spread_bps": round(audit_hs, 2) if audit_hs is not None else None,
                 "median_book_spread_bps": round(med_bk_sp, 2) if med_bk_sp is not None else None,
                 "calibration_ok": bool(cal_c.get("calibration_ok", True)) if cal_c else None,
             }

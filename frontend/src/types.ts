@@ -95,6 +95,7 @@ export interface ArtifactFreshness {
   age_minutes: number | null;
   expected_sla_minutes?: number;
   is_stale?: boolean;
+  disabled?: boolean;
 }
 
 export interface WorkerJobStatus {
@@ -102,6 +103,9 @@ export interface WorkerJobStatus {
   job_id?: string;
   strategy_id?: string;
   mode?: string;
+  plane?: string;
+  in_process?: boolean;
+  detail?: Record<string, unknown> | string | null;
   description: string;
   cron_expr: string;
   readonly: boolean;
@@ -126,8 +130,18 @@ export interface WorkerJobStatus {
   next_run_utc: string;
 }
 
+export interface WorkerPlaneStatus {
+  started_at_utc?: string;
+  heartbeat_utc?: string;
+  jobs_count?: number;
+  [key: string]: unknown;
+}
+
 export interface WorkerStatus {
   service: string;
+  plane?: string;
+  planes?: Record<string, WorkerPlaneStatus>;
+  env_profile?: string | null;
   build_sha: string;
   started_at_utc: string;
   heartbeat_utc: string;
@@ -193,6 +207,7 @@ export interface TestnetAuditRecord {
   foreign_coins?: string[];
   skipped_unquoted_coins?: string[];
   orphan_positions?: Record<string, number> | null;
+  surveillance_meta?: Record<string, unknown> | null;
 }
 
 export interface TestnetRiskSnapshot {
@@ -435,6 +450,22 @@ export interface CoinCalibration {
   depth_curve: CalibrationPoint[];
 }
 
+export interface SystemHealthFlags {
+  overall_status: "OK" | "WARN" | "CRIT" | string;
+  summary: {
+    total_checks: number;
+    ok: number;
+    warn: number;
+    crit: number;
+  };
+  invariants_summary?: Partial<InvariantsSummary> & Record<string, unknown>;
+  active_alerts: Array<{
+    check_id: string;
+    status: string;
+    summary: string;
+  }>;
+}
+
 export interface OverviewPayload {
   generated_at_utc: string;
   build_info?: BuildInfo;
@@ -553,6 +584,18 @@ export interface OverviewPayload {
   mm_calibration?: Record<string, CoinCalibration> | null;
   mm_session?: (Record<string, unknown> & { feature_health?: MmFeatureHealth }) | null;
   mm_paper_queue?: (Record<string, unknown> & { feature_health?: MmFeatureHealth }) | null;
+  stat_arb_paper?: Record<string, unknown> | null;
+  boros_paper?: Record<string, unknown> | null;
+  micro_alpha_paper?: Record<string, unknown> | null;
+  xsec_alpha_paper?: Record<string, unknown> | null;
+  xs_funding_shock_paper?: Record<string, unknown> | null;
+  xs_session_vol_paper?: Record<string, unknown> | null;
+  xs_clv_pressure_paper?: Record<string, unknown> | null;
+  xs_funding_vr_paper?: Record<string, unknown> | null;
+  listing_short_paper?: Record<string, unknown> | null;
+  hlp_hedge?: Record<string, unknown> | null;
+  hlp_metrics?: Record<string, unknown> | null;
+  system_health_flags?: SystemHealthFlags | null;
   testnet_alo_live?: TestnetAloLiveSummary | null;
   active_anomalies?: ActiveAnomaly[];
   spot_perp_paper?: SpotPerpPaperState | null;
@@ -903,8 +946,47 @@ export interface StrategyCapacitySummary {
   bottleneck_note: string;
 }
 
+export interface Tier0BenchmarkSummary {
+  benchmark_id: string;
+  rate_source: string;
+  historical_rate_coverage_pct: number;
+  starting_capital_usd: number;
+  tier0_benchmark_equity_usd: number;
+  autopilot_net_equity_usd: number;
+  days_observed: number;
+  avg_tier0_apr_pct: number;
+  tier0_benchmark_return_pct: number;
+  autopilot_net_return_pct: number;
+  excess_return_vs_tier0_pct: number;
+  excess_pnl_vs_tier0_usd: number;
+  excess_alpha_vs_tier0_apr_pct: number | null;
+  beats_tier0_benchmark: boolean;
+}
+
+export interface IdleCashDragSummary {
+  uninvested_cash_usd: number;
+  uninvested_cash_pct: number;
+  deployed_usd: number;
+  hlp_or_tier0_swept_usd: number;
+  foregone_tier0_yield_usd_per_day: number;
+  idle_cash_drag_usd_per_day: number;
+  reserve_sweep_enabled: boolean;
+  reserve_apr_pct: number;
+  reserve_yield_usd: number;
+}
+
+export interface AnalyticsStrategyReadinessRow extends StrategyReadinessSummary, StrategyCapacitySummary {
+  id: string;
+  strategy_id?: string;
+  mode?: string;
+  name: string;
+  is_experimental?: boolean;
+}
+
 export interface LeaderboardRow {
   id: string;
+  strategy_id?: string;
+  mode?: string;
   name: string;
   category: string;
   is_benchmark: boolean;
@@ -926,6 +1008,9 @@ export interface LeaderboardRow {
   sortino_gross: number | null;
   sharpe_net: number | null;
   sortino_net: number | null;
+  psr_gross_pct?: number | null;
+  psr_net_pct?: number | null;
+  metrics_by_window?: Record<string, { return_pct: number | null; [key: string]: unknown }>;
   max_dd_gross_pct: number;
   max_dd_net_pct: number;
   current_dd_gross_pct?: number;
@@ -946,6 +1031,9 @@ export interface LeaderboardRow {
   monthly_net: MonthlyReturnRow[];
   readiness?: StrategyReadinessSummary;
   capacity?: StrategyCapacitySummary;
+  tier0_benchmark?: Tier0BenchmarkSummary | null;
+  idle_cash_drag?: IdleCashDragSummary | null;
+  capital_efficiency?: CapitalEfficiency | null;
   pnl_bridge?: PnlBridge | null;
   neutrality_audit?: NeutralityAudit | null;
 }
@@ -999,6 +1087,10 @@ export interface StrategyLeverageRow {
 
 export interface AnalyticsPayload {
   generated_at_utc: string;
+  window?: string;
+  window_applied?: boolean;
+  deploy_epoch?: DeployEpochInfo;
+  tier0_benchmark?: Tier0BenchmarkSummary | null;
   methodology?: Record<string, unknown>;
   leaderboard: LeaderboardRow[];
   curves: Record<string, AnalyticsCurve>;
@@ -1022,6 +1114,7 @@ export interface AnalyticsPayload {
     asset_tier_concentration: RiskConcentrationRow[];
     total_nav_guard_triggers: number;
   };
+  strategy_readiness?: AnalyticsStrategyReadinessRow[];
 }
 
 export interface AuthorizedWalletEntry {
@@ -1209,7 +1302,11 @@ export interface LiveArbSpreadRow {
   streak_ticks?: number;
   avg_spread_apr_pct?: number;
   leg_a_venue?: string;
+  leg_a_label?: string;
+  leg_a_type?: "CEX" | "DEX" | string;
   leg_b_venue?: string;
+  leg_b_label?: string;
+  leg_b_type?: "CEX" | "DEX" | string;
 }
 
 export interface LiveArbSpreadsPayload {
@@ -1246,6 +1343,8 @@ export interface LiveArbDepthPayload {
   observed_at_utc: string;
   book_mid_basis_bps: number | null;
   mark_basis_bps: number | null;
+  hl_spread_apr_pct?: number | null;
+  venue_spread_apr_pct?: number | null;
   spread_apr_pct: number | null;
   maker_rt_bps: number;
   taker_rt_bps: number;
@@ -1456,6 +1555,8 @@ export interface TradeTimelineSnapshot {
   spot_1h_apr?: number | null;
   ewma_24h_apr?: number | null;
   fixed_yu_apr?: number | null;
+  px_long?: number | null;
+  px_short?: number | null;
   cum_funding_usd: number;
   cum_fees_usd: number;
   net_pnl_usd: number;
@@ -1517,6 +1618,7 @@ export interface ReconciliationBridgePayload {
   effective_window: string;
   window_applied: boolean;
   window_note: string | null;
+  paper_source?: string;
   deploy_epoch: DeployEpochInfo;
   strategy_id: string;
   mode: string;
@@ -1541,6 +1643,7 @@ export interface ReconciliationBridgePayload {
     has_attribution: boolean;
     has_paper_comparison: boolean;
     has_testnet_risk: boolean;
+    windowed_paper_components_available?: boolean;
   };
 }
 
@@ -1548,16 +1651,19 @@ export interface MmDiagnosticsPayload {
   strategy_id: string;
   mode: string;
   total_coins: number;
+  universe_coins_count?: number;
   active_coins_count: number;
   paused_coins_count: number;
+  dominant_pause_reason?: string | null;
+  pause_reasons_breakdown?: Record<string, number>;
   active_quoting_ratio: number;
   feature_health?: MmFeatureHealth;
   tkan_health: {
     weights_artifact_loaded: boolean;
     warmup_progress_pct: number;
     inference_p99_us: number | null;
-    rolling_ic_1s: number;
-    rolling_ic_5s: number;
+    rolling_ic_1s: number | null;
+    rolling_ic_5s: number | null;
     active_tilt_p90_bps: number;
     tilt_std_bps: number;
     ic_by_coin: Record<string, number>;
@@ -1569,6 +1675,8 @@ export interface MmDiagnosticsPayload {
       median_book_spread_bps?: number | null;
       median_book_half_spread_bps?: number | null;
       min_profitable_half_spread_bps: number;
+      universe_coins_count?: number;
+      active_coins_count?: number;
       viable: boolean;
     }
   >;
@@ -1683,7 +1791,7 @@ export interface PositionSpreadPayload {
 
 export interface ScannerFundingPoint {
   ts_ms: number;
-  short_apr_pct: number;
+  short_apr_pct: number | null;
   long_apr_pct: number | null;
   /** What the pair collects: short-leg funding minus long-leg funding, annualised %. */
   net_apr_pct: number;
@@ -1806,6 +1914,44 @@ export interface V2UnifiedPortfolioTreasurySummary {
   free_collateral_usd: number | null;
 }
 
+export interface V2SmartAutopilotSummary {
+  dominant_regime: string | null;
+  probabilities: Record<string, number>;
+  cov_stress_multiplier: number | null;
+  quarantined_sleeves: string[];
+  idle_floor_released_weight: number | null;
+  counterfactual_action: string | null;
+  recommended_tc_aversion_gamma: number | null;
+}
+
+export interface V2StressAlphaSummary {
+  intents_count: number;
+  liq_funding_count: number;
+  defi_arb_count: number;
+  total_notional_usd: number | null;
+  expected_weighted_alpha_bps: number | null;
+}
+
+export interface V2YieldTargetLever {
+  lever: string;
+  category: string;
+  contribution_apy_pct: number | null;
+  status: string;
+  detail: string;
+}
+
+export interface V2YieldTargetSummary {
+  target_net_apy_pct: number | null;
+  current_expected_net_apy_pct: number | null;
+  gap_to_target_apy_pct: number | null;
+  progress_pct: number | null;
+  cross_sleeve_netting_savings_apy_pct: number | null;
+  idle_floor_reallocation_gain_apy_pct: number | null;
+  stress_alpha_gain_apy_pct: number | null;
+  on_track_for_target: boolean;
+  top_levers: V2YieldTargetLever[];
+}
+
 export interface V2UnifiedPortfolioSummary {
   present: boolean;
   observed_at_ms: number | null;
@@ -1820,6 +1966,9 @@ export interface V2UnifiedPortfolioSummary {
   converged: boolean | null;
   treasury: V2UnifiedPortfolioTreasurySummary;
   promotion_gate?: UnifiedPortfolioPromotionGate | null;
+  smart_autopilot?: V2SmartAutopilotSummary | null;
+  stress_alpha?: V2StressAlphaSummary | null;
+  yield_target?: V2YieldTargetSummary | null;
 }
 
 export interface V2ShadowDecision {

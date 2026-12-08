@@ -40,6 +40,7 @@ DEFAULT_HYPEREVM_RPC_CANDIDATES: tuple[str, ...] = (
     "https://rpc.hypurrscan.io",
 )
 DEFAULT_MAX_SPOT_ARB_RPC_LATENCY_MS = 100.0
+DEFAULT_MAX_OBSERVATION_RPC_LATENCY_MS = 500.0
 DEFAULT_RPC_PROBE_TIMEOUT_S = 1.5
 DEFAULT_RPC_TIMEOUT_S = 5.0
 HYPERCORE_INFO_URL = "https://api.hyperliquid.xyz/info"
@@ -239,6 +240,7 @@ class EvmPoolArbOpportunity:
     slippage_100k_bps: float
     net_arb_25k_bps: float  # net_arb_bps - slippage_25k_bps
     executable: bool
+    execution_blocked_reason: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1674,6 +1676,7 @@ def run_hyperevm_defi_scan(
     rpc_url: str | None = None,
     info_url: str = HYPERCORE_INFO_URL,
     max_spot_arb_rpc_latency_ms: float | None = None,
+    max_observation_rpc_latency_ms: float | None = None,
     candidate_urls: Iterable[str] | str | None = None,
     probe_timeout_s: float | None = None,
     use_default_rpc_pool: bool = False,
@@ -1691,6 +1694,19 @@ def run_hyperevm_defi_scan(
         if max_spot_arb_rpc_latency_ms is not None
         else _env_float("HL_HYPEREVM_MAX_ARB_RPC_LATENCY_MS", DEFAULT_MAX_SPOT_ARB_RPC_LATENCY_MS)
     )
+    obs_env_raw = os.getenv("HL_HYPEREVM_MAX_OBS_RPC_LATENCY_MS", "").strip()
+    arb_env_raw = os.getenv("HL_HYPEREVM_MAX_ARB_RPC_LATENCY_MS", "").strip()
+    if max_observation_rpc_latency_ms is not None:
+        eff_obs_latency_ms = max(eff_max_latency_ms, float(max_observation_rpc_latency_ms))
+    elif obs_env_raw:
+        eff_obs_latency_ms = max(
+            eff_max_latency_ms,
+            _env_float("HL_HYPEREVM_MAX_OBS_RPC_LATENCY_MS", DEFAULT_MAX_OBSERVATION_RPC_LATENCY_MS),
+        )
+    elif max_spot_arb_rpc_latency_ms is not None or arb_env_raw:
+        eff_obs_latency_ms = eff_max_latency_ms
+    else:
+        eff_obs_latency_ms = max(eff_max_latency_ms, DEFAULT_MAX_OBSERVATION_RPC_LATENCY_MS)
     eff_candidates: Iterable[str] | str | None = candidate_urls
     if eff_candidates is None and use_default_rpc_pool and not os.getenv("HL_HYPEREVM_RPC_URLS", "").strip():
         eff_candidates = DEFAULT_HYPEREVM_RPC_CANDIDATES
@@ -1741,7 +1757,8 @@ def run_hyperevm_defi_scan(
                     else None
                 )
                 f_l1 = pool.submit(fetch_hyperevm_l1_read_precompiles, http, perps, rpc_url=selected_rpc_url)
-                if chain.rpc_latency_ms > eff_max_latency_ms:
+                exec_latency_blocked = chain.rpc_latency_ms > eff_max_latency_ms
+                if chain.rpc_latency_ms > eff_obs_latency_ms:
                     f_arb = None
                     spot_arb_skipped_reason: str | None = "high_rpc_latency"
                 else:
@@ -1753,7 +1770,7 @@ def run_hyperevm_defi_scan(
                         usdt0_per_usdc=chain.usdt0_per_usdc,
                         rpc_url=selected_rpc_url,
                     )
-                    spot_arb_skipped_reason = None
+                    spot_arb_skipped_reason = "high_rpc_latency" if exec_latency_blocked else None
 
                 hype_px_scan = float((perps.get("HYPE") or {}).get("mark_px") or 0.0)
                 f_lst = (
@@ -1776,6 +1793,11 @@ def run_hyperevm_defi_scan(
                 stable_peg_arb = f_stable.result() if f_stable is not None else []
                 l1_oracles = f_l1.result()
                 arb: list[EvmPoolArbOpportunity] = f_arb.result() if f_arb is not None else []
+                if exec_latency_blocked and arb:
+                    arb = [
+                        replace(opp, executable=False, execution_blocked_reason="high_rpc_latency")
+                        for opp in arb
+                    ]
                 vaults = f_vaults.result()
                 lst_depeg_arb = f_lst.result() if f_lst is not None else []
         else:
@@ -1791,7 +1813,8 @@ def run_hyperevm_defi_scan(
             )
             perps, spots = fetch_hypercore_markets(http, info_url=info_url)
             l1_oracles = fetch_hyperevm_l1_read_precompiles(http, perps, rpc_url=selected_rpc_url)
-            if chain.rpc_latency_ms > eff_max_latency_ms:
+            exec_latency_blocked = chain.rpc_latency_ms > eff_max_latency_ms
+            if chain.rpc_latency_ms > eff_obs_latency_ms:
                 arb = []
                 spot_arb_skipped_reason = "high_rpc_latency"
             else:
@@ -1802,7 +1825,12 @@ def run_hyperevm_defi_scan(
                     usdt0_per_usdc=chain.usdt0_per_usdc,
                     rpc_url=selected_rpc_url,
                 )
-                spot_arb_skipped_reason = None
+                if exec_latency_blocked and arb:
+                    arb = [
+                        replace(opp, executable=False, execution_blocked_reason="high_rpc_latency")
+                        for opp in arb
+                    ]
+                spot_arb_skipped_reason = "high_rpc_latency" if exec_latency_blocked else None
             basis = compute_spot_perp_basis(perps, spots)
             vaults = fetch_hl_vault_intelligence(http, info_url=info_url)
             ext = extract_extreme_funding_markets(perps)

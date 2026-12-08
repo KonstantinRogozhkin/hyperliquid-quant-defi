@@ -158,13 +158,17 @@ def _compute_regime_logits(features: RegimeFeatures) -> np.ndarray:
     dvol_z = (dvol - 55.0) / 15.0
     fund_z = (funding - 6.0) / 10.0
     disp_z = (disp - 10.0) / 8.0
-    xvol_z = (xvol - 45.0) / 15.0
+    # Crypto cross-sectional vol baseline (~60% +/- 20%) clipped to [-3.0, 2.0] so normal altcoin
+    # volatility in a calm market (liq_z=0, calm BTC DVOL) never forces vol_shock_deleveraging.
+    xvol_z = min(max((xvol - 60.0) / 20.0, -3.0), 2.0)
+    # Separate low-vol-chop anchor (~45% +/- 15%) so healthy 45%-60% crypto vol stays calm_positive_carry.
+    xvol_low_z = min(max((xvol - 45.0) / 15.0, -3.0), 2.0)
 
     logit_calm_carry = (
         0.90 * min(fund_z, 3.0)
         + 0.45 * min(disp_z, 2.5)
         - 0.85 * max(0.0, dvol_z)
-        - 0.65 * max(0.0, xvol_z)
+        - 0.35 * max(0.0, xvol_z)
         - 1.10 * max(0.0, liq_z)
         + 0.60
     )
@@ -178,12 +182,12 @@ def _compute_regime_logits(features: RegimeFeatures) -> np.ndarray:
     logit_vol_shock = (
         1.25 * max(0.0, dvol_z)
         + 1.35 * max(0.0, liq_z)
-        + 0.85 * max(0.0, xvol_z)
+        + 0.45 * max(0.0, xvol_z)
         - 0.90
     )
     logit_low_vol_chop = (
         -1.10 * dvol_z
-        - 0.75 * xvol_z
+        - 0.75 * xvol_low_z
         - 0.60 * disp_z
         - 0.55 * (abs(funding) / 8.0)
         - 0.90 * max(0.0, liq_z)

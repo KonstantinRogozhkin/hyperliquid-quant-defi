@@ -380,6 +380,20 @@ def test_prometheus_and_grafana_alert_rules_valid_and_reference_emitted_metrics(
         assert "hl_worker_job_enabled" in by_uid[uid]["data"][0]["model"]["expr"]
         assert "hl_artifact_exists" in by_alert[alert]["expr"]
         assert "hl_worker_job_enabled" in by_alert[alert]["expr"]
+    # Parity checks: Autopilot HLP reserve cap, signed phase lag abs(), and enabled-gated artifact staleness.
+    ap_prom = by_alert["HLAutopilotRiskLimitBreach"]["expr"]
+    ap_graf = by_uid["hl-crit-autopilot-breach"]["data"][0]["model"]["expr"]
+    for metric in (
+        "hl_autopilot_directional_sleeve_pct",
+        "hl_autopilot_max_drift_pct",
+        "hl_autopilot_hlp_reserve_pct",
+    ):
+        assert metric in ap_prom
+        assert metric in ap_graf
+    assert "abs(hl_worker_job_phase_lag_seconds)" in by_alert["HLWorkerJobPhaseLagViolated"]["expr"]
+    assert "abs(hl_worker_job_phase_lag_seconds)" in by_uid["hl-warn-worker-phase-lag"]["data"][0]["model"]["expr"]
+    assert "hl_artifact_enabled" in by_alert["HLArtifactStale"]["expr"]
+    assert "hl_artifact_enabled" in by_uid["hl-warn-artifact-stale"]["data"][0]["model"]["expr"]
     for rule in g_rules:
         expr = str(rule["data"][0]["model"]["expr"])
         assert "bool(" not in expr, f"Invalid PromQL bool(...) function in '{rule['title']}'; use '< bool' / '> bool'"

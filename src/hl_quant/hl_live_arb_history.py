@@ -241,15 +241,15 @@ def fetch_venue_hourly_funding(
         if len(_funding_cache) >= FUNDING_CACHE_MAX:
             for stale in sorted(_funding_cache, key=lambda k: _funding_cache[k][0])[: FUNDING_CACHE_MAX // 4]:
                 _funding_cache.pop(stale, None)
-        _funding_cache[key] = (now_s + ttl_s, hourly)
+        _funding_cache[key] = (time.monotonic() + ttl_s, hourly)
     return dict(hourly)
 
 
 def _basis_stats(vals: list[float]) -> tuple[float | None, float | None, float | None, float | None]:
-    if not vals:
+    if len(vals) < 2:
         return None, None, None, None
     mean_v = round(statistics.fmean(vals), 3)
-    std_v = round(statistics.pstdev(vals), 3) if len(vals) >= 2 else 0.0
+    std_v = round(statistics.pstdev(vals), 3)
     return mean_v, std_v, round(min(vals), 3), round(max(vals), 3)
 
 
@@ -372,7 +372,6 @@ def build_live_arb_history_payload(
                     "spread_bps": round(live_basis_bps, 3),
                 }
             )
-            basis_vals.append(live_basis_bps)
         sources.append("live_marks")
 
     long_f, short_f = funding_maps

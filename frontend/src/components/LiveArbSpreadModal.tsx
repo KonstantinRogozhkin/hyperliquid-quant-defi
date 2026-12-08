@@ -58,11 +58,28 @@ function fmtCountdown(targetMs: number | null | undefined, t: (en: string, ru: s
   return `${Math.max(1, m)}${t("m", "м")}`;
 }
 
+function resolveLegLabels(row: LiveArbSpreadRow): { legA: string; legAFull: string; legB: string } {
+  const isCrossVenue = row.venue.includes(":");
+  const [venueA, venueB] = isCrossVenue ? row.venue.split(":", 2) : ["hyperliquid", row.venue];
+  const isHlLegA =
+    !isCrossVenue &&
+    (!row.leg_a_venue || row.leg_a_venue === "hyperliquid") &&
+    (!row.leg_a_label || row.leg_a_label === "HL");
+  const legA =
+    row.leg_a_label ||
+    (row.leg_a_venue && row.leg_a_venue !== "hyperliquid" ? row.leg_a_venue : null) ||
+    (isCrossVenue ? venueA : "HL");
+  const legAFull = isHlLegA ? "Hyperliquid" : legA;
+  const legB = row.leg_b_label || (isCrossVenue ? row.leg_b_venue || venueB : row.venue_label);
+  return { legA, legAFull, legB };
+}
+
 function describeRiskFlag(
   flag: string,
   row: LiveArbSpreadRow,
   t: (en: string, ru: string) => string,
 ): { label: string; tip: string; tone: "danger" | "warn" } {
+  const { legA, legAFull, legB } = resolveLegLabels(row);
   switch (flag) {
     case "ADVERSE_BASIS":
       return {
@@ -77,8 +94,8 @@ function describeRiskFlag(
       return {
         label: t("Oracle Decoupling", "Отрыв от оракула"),
         tip: t(
-          `Hyperliquid mark deviates ${fmtBps(row.hl_oracle_dev_bps ?? null, 1, true)} from oracle — elevated squeeze or snap-back risk.`,
-          `Mark-цена Hyperliquid отклоняется на ${fmtBps(row.hl_oracle_dev_bps ?? null, 1, true)} от оракула — повышенный риск резкого отката.`,
+          `${legAFull} mark deviates ${fmtBps(row.hl_oracle_dev_bps ?? null, 1, true)} from oracle — elevated squeeze or snap-back risk.`,
+          `Mark-цена ${legAFull} отклоняется на ${fmtBps(row.hl_oracle_dev_bps ?? null, 1, true)} от оракула — повышенный риск резкого отката.`,
         ),
         tone: "danger",
       };
@@ -87,8 +104,8 @@ function describeRiskFlag(
       return {
         label: t("Low Open Interest", "Низкий Open Interest"),
         tip: t(
-          `At least one leg has OI below $0.5M (HL $${row.hl_oi_m.toFixed(2)}M / ${row.venue_label} $${row.venue_oi_m.toFixed(2)}M) — harder to scale size safely.`,
-          `Хотя бы на одной ноге OI ниже $0.5M (HL $${row.hl_oi_m.toFixed(2)}M / ${row.venue_label} $${row.venue_oi_m.toFixed(2)}M) — сложнее безопасно зайти крупным объёмом.`,
+          `At least one leg has OI below $0.5M (${legA} $${row.hl_oi_m.toFixed(2)}M / ${legB} $${row.venue_oi_m.toFixed(2)}M) — harder to scale size safely.`,
+          `Хотя бы на одной ноге OI ниже $0.5M (${legA} $${row.hl_oi_m.toFixed(2)}M / ${legB} $${row.venue_oi_m.toFixed(2)}M) — сложнее безопасно зайти крупным объёмом.`,
         ),
         tone: "warn",
       };
@@ -97,8 +114,8 @@ function describeRiskFlag(
       return {
         label: t("Funding Cadence Mismatch", "Разный цикл фандинга"),
         tip: t(
-          `HL settles every ${row.hl_funding_interval_h ?? 1}h while ${row.venue_label} settles every ${row.venue_funding_interval_h ?? 8}h — headline APR can shift before the slower coupon lands.`,
-          `HL начисляет фандинг каждые ${row.hl_funding_interval_h ?? 1}ч, а ${row.venue_label} — каждые ${row.venue_funding_interval_h ?? 8}ч: ставка может измениться до выплаты редкого купона.`,
+          `${legA} settles every ${row.hl_funding_interval_h ?? 1}h while ${legB} settles every ${row.venue_funding_interval_h ?? 8}h — headline APR can shift before the slower coupon lands.`,
+          `${legA} начисляет фандинг каждые ${row.hl_funding_interval_h ?? 1}ч, а ${legB} — каждые ${row.venue_funding_interval_h ?? 8}ч: ставка может измениться до выплаты редкого купона.`,
         ),
         tone: "warn",
       };
@@ -496,8 +513,7 @@ export function LiveArbSpreadModal({
     parsedLegs?.find((l) => l.side === "short")?.label ??
     "Short";
 
-  const hlLegLabel = row.leg_a_venue && row.leg_a_venue !== "hyperliquid" ? row.leg_a_venue : "HL";
-  const counterLabel = row.venue_label;
+  const { legA: hlLegLabel, legB: counterLabel } = resolveLegLabels(row);
 
   return (
     <div className="dm-overlay" data-testid="live-arb-spread-modal-overlay" onClick={onClose}>

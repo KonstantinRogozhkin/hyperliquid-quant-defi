@@ -184,10 +184,13 @@ export function FundingChart({ funding, scanner }: { funding: ScannerFundingPoin
           <div className={hp.net_apr_pct >= 0 ? "pos" : "neg"}>
             {t("Net", "Чистый")} {fmtPct(hp.net_apr_pct, 1)}
           </div>
-          <div>
-            ▼ Short {fmtPct(hp.short_apr_pct, 1)}
-            {hp.long_apr_pct !== null && <> · ▲ Long {fmtPct(hp.long_apr_pct, 1)}</>}
-          </div>
+          {(hp.short_apr_pct !== null || hp.long_apr_pct !== null) && (
+            <div>
+              {hp.short_apr_pct !== null && <>▼ Short {fmtPct(hp.short_apr_pct, 1)}</>}
+              {hp.short_apr_pct !== null && hp.long_apr_pct !== null && " · "}
+              {hp.long_apr_pct !== null && <>▲ Long {fmtPct(hp.long_apr_pct, 1)}</>}
+            </div>
+          )}
           <div className="muted">
             {t("24h avg", "Среднее 24ч")} {fmtPct(avg[hover], 1)}
           </div>

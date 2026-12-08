@@ -632,11 +632,45 @@ def evaluate_counterfactuals(
             ev_borrow = _opt_f(ev.get("borrow_apr_pct"))
             ev_l2_slip = _opt_f(ev.get("l2_slip_bps"))
             ev_exec_basis = _opt_f(ev.get("exec_basis_bps"))
+            ev_reason = _clean_str(ev.get("reason")) or None
+            ev_reason_raw = _clean_str(ev.get("reason_raw"), ev.get("reason")) or None
+            raw_fg = ev.get("failed_gates")
+            ev_failed_gates = (
+                [str(x).strip() for x in raw_fg if str(x).strip()]
+                if isinstance(raw_fg, (list, tuple))
+                else ([ev_reason] if ev_reason else None)
+            )
+            ev_detail = _clean_str(ev.get("detail")) or None
+            ev_apr_rounded = round(_f(ev.get("apr_pct")), 2)
+            ev_entry_apr_opt = _opt_f(ev.get("entry_apr_pct"))
+            ev_entry_apr_rounded = round(ev_entry_apr_opt, 2) if ev_entry_apr_opt is not None else ev_apr_rounded
             if key in rejected_gates:
+                rg_item = rejected_gates[key]
+                if isinstance(rg_item, dict):
+                    if not rg_item.get("reason") and ev_reason:
+                        rg_item["reason"] = ev_reason
+                    if not rg_item.get("reason_raw") and ev_reason_raw:
+                        rg_item["reason_raw"] = ev_reason_raw
+                    if not rg_item.get("failed_gates") and ev_failed_gates:
+                        rg_item["failed_gates"] = ev_failed_gates
+                    if not rg_item.get("detail") and ev_detail:
+                        rg_item["detail"] = ev_detail
+                    if rg_item.get("entry_apr_pct") is None:
+                        rg_item["entry_apr_pct"] = ev_entry_apr_rounded
                 continue
             if key in pending_gates:
                 if not pending_gates[key].get("direction") and ev_dir:
                     pending_gates[key]["direction"] = ev_dir
+                if not pending_gates[key].get("reason") and ev_reason:
+                    pending_gates[key]["reason"] = ev_reason
+                if not pending_gates[key].get("reason_raw") and ev_reason_raw:
+                    pending_gates[key]["reason_raw"] = ev_reason_raw
+                if not pending_gates[key].get("failed_gates") and ev_failed_gates:
+                    pending_gates[key]["failed_gates"] = ev_failed_gates
+                if not pending_gates[key].get("detail") and ev_detail:
+                    pending_gates[key]["detail"] = ev_detail
+                if pending_gates[key].get("entry_apr_pct") is None:
+                    pending_gates[key]["entry_apr_pct"] = ev_entry_apr_rounded
                 if pending_gates[key].get("borrow_apr_pct") is None and ev_borrow is not None:
                     pending_gates[key]["borrow_apr_pct"] = round(max(0.0, ev_borrow), 4)
                 if pending_gates[key].get("l2_slip_bps") is None and ev_l2_slip is not None:
@@ -648,8 +682,13 @@ def evaluate_counterfactuals(
                 "strategy_id": sid,
                 "symbol": sym,
                 "venue": ven,
-                "apr_pct": round(_f(ev.get("apr_pct")), 2),
+                "apr_pct": ev_apr_rounded,
+                "entry_apr_pct": ev_entry_apr_rounded,
                 "direction": ev_dir,
+                **({"reason": ev_reason} if ev_reason else {}),
+                **({"reason_raw": ev_reason_raw} if ev_reason_raw else {}),
+                **({"failed_gates": ev_failed_gates} if ev_failed_gates else {}),
+                **({"detail": ev_detail} if ev_detail else {}),
                 **({"borrow_apr_pct": round(max(0.0, ev_borrow), 4)} if ev_borrow is not None else {}),
                 **({"l2_slip_bps": round(max(0.0, ev_l2_slip), 3)} if ev_l2_slip is not None else {}),
                 **({"exec_basis_bps": round(ev_exec_basis, 3)} if ev_exec_basis is not None else {}),
@@ -708,11 +747,28 @@ def evaluate_counterfactuals(
         would_have_paid_back = shadow_net_bps > 0.0
         coverage_quality = "full" if (samples_24h >= 4 and coverage_h_24h >= 6.0) else "sparse"
         verdict = "true_missed_alpha" if would_have_paid_back else "saved_from_funding_mirage"
+        pev_reason = _clean_str(pev.get("reason")) or None
+        pev_reason_raw = _clean_str(pev.get("reason_raw"), pev.get("reason")) or None
+        pev_raw_fg = pev.get("failed_gates")
+        pev_failed_gates = (
+            [str(x).strip() for x in pev_raw_fg if str(x).strip()]
+            if isinstance(pev_raw_fg, (list, tuple))
+            else ([pev_reason] if pev_reason else None)
+        )
+        pev_detail = _clean_str(pev.get("detail")) or None
+        pev_entry_apr = _opt_f(pev.get("entry_apr_pct"))
+        if pev_entry_apr is None:
+            pev_entry_apr = _opt_f(pev.get("apr_pct"))
         rejected_gates[key] = {
             "strategy_id": sid,
             "symbol": sym,
             "venue": ven,
             "direction": dir_tag or None,
+            **({"reason": pev_reason} if pev_reason else {}),
+            **({"reason_raw": pev_reason_raw} if pev_reason_raw else {}),
+            **({"failed_gates": pev_failed_gates} if pev_failed_gates else {}),
+            **({"detail": pev_detail} if pev_detail else {}),
+            **({"entry_apr_pct": round(pev_entry_apr, 2)} if pev_entry_apr is not None else {}),
             "ts_ms": ev_ts,
             "avg_apr_6h_pct": avg_6h,
             "avg_apr_24h_pct": round(eff_gate_apr, 2),

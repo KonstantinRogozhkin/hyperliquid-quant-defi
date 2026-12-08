@@ -318,6 +318,120 @@ def discover_live_shadow_candidates(
     return bundles, live_stats
 
 
+def _discover_live_control_weights(
+    data_root: Path,
+    *,
+    strategy_id: str = "xs_meta",
+) -> tuple[dict[str, float], str]:
+    """Resolve real baseline control weights from Autopilot or XS Meta-Combiner artifacts.
+
+    Replaces the legacy alphabetical coin-flip dummy with actual live baseline exposures:
+    1. ``hl_unified_portfolio/state.json -> autopilot_weights`` (netted Autopilot + CTA coin weights);
+    2. ``hl_autopilot/netting_snapshot.json`` + ``hl_autopilot/state.json`` (live Autopilot coin weights);
+    3. ``hl_xs_meta_combiner/state.json -> combined_target_weights`` / ``target_weights``.
+    """
+    root = Path(data_root)
+
+    # 1. Pre-computed Autopilot baseline coin weights from Unified Portfolio state
+    up_state = _read_json_mapping(root / "hl_unified_portfolio" / "state.json")
+    if up_state is not None:
+        ap_w = _extract_finite_weights(up_state.get("autopilot_weights"), max_abs=0.25)
+        if ap_w:
+            return ap_w, "autopilot_weights"
+
+    # 2. Direct Autopilot netting snapshot + CTA weights
+    ap_state = _read_json_mapping(root / "hl_autopilot" / "state.json")
+    net_snap = _read_json_mapping(root / "hl_autopilot" / "netting_snapshot.json")
+    if ap_state is not None or net_snap is not None:
+        ap_eq = (
+            _opt_finite_float((ap_state or {}).get("gross_equity_usd"))
+            or _opt_finite_float((ap_state or {}).get("equity_usd"))
+            or _opt_finite_float((ap_state or {}).get("net_equity_usd"))
+            or 250_000.0
+        )
+        ap_eq = max(1.0, ap_eq)
+        signed_usd_by_coin: dict[str, float] = {}
+        if net_snap is not None:
+            ndv = net_snap.get("net_delta_vector")
+            if isinstance(ndv, Mapping) and ndv:
+                for coin, val in ndv.items():
+                    v = _opt_finite_float(val)
+                    c = str(coin or "").strip()
+                    if c and v is not None and abs(v) > 1e-6:
+                        signed_usd_by_coin[c] = signed_usd_by_coin.get(c, 0.0) + v
+            elif isinstance(net_snap.get("sleeve_targets_usd"), Mapping):
+                for _sl, cmap in net_snap["sleeve_targets_usd"].items():
+                    if isinstance(cmap, Mapping):
+                        for coin, val in cmap.items():
+                            v = _opt_finite_float(val)
+                            c = str(coin or "").strip()
+                            if c and v is not None and abs(v) > 1e-6:
+                                signed_usd_by_coin[c] = signed_usd_by_coin.get(c, 0.0) + v
+        if ap_state is not None:
+            cta_st = ap_state.get("cta_state") if isinstance(ap_state.get("cta_state"), Mapping) else {}
+            cta_w = cta_st.get("weights") if isinstance(cta_st.get("weights"), Mapping) else {}
+            alloc_map = (
+                ap_state.get("sleeve_allocations_usd")
+                if isinstance(ap_state.get("sleeve_allocations_usd"), Mapping)
+                else {}
+            )
+            cta_alloc = _opt_finite_float(alloc_map.get("crisis_cta")) or 0.0
+            has_cta_in_net = isinstance((net_snap or {}).get("sleeve_targets_usd"), Mapping) and (
+                "crisis_cta" in (net_snap or {}).get("sleeve_targets_usd", {})
+            )
+            if cta_alloc > 1.0 and cta_w and not has_cta_in_net:
+                for coin, w_raw in cta_w.items():
+                    wv = _opt_finite_float(w_raw)
+                    c = str(coin or "").strip()
+                    if c and wv is not None and abs(wv) > 1e-6:
+                        signed_usd_by_coin[c] = signed_usd_by_coin.get(c, 0.0) + cta_alloc * wv
+        if signed_usd_by_coin:
+            ap_net_w = _extract_finite_weights(
+                {c: u / ap_eq for c, u in signed_usd_by_coin.items()},
+                max_abs=0.25,
+            )
+            if ap_net_w:
+                return ap_net_w, "autopilot_netting_snapshot"
+
+    # 3. XS Meta-Combiner control baseline
+    xs_state = _read_json_mapping(root / "hl_xs_meta_combiner" / "state.json")
+    if xs_state is not None:
+        xs_w = _extract_finite_weights(xs_state.get("combined_target_weights"), max_abs=0.15)
+        if not xs_w:
+            xs_w = _extract_finite_weights(xs_state.get("target_weights"), max_abs=0.15)
+        if xs_w:
+            return xs_w, "xs_meta_control"
+
+    _ = strategy_id
+    return {}, "flat_cash"
+
+
+def _extract_checkpoint_tracked_coins(cp_path: Path) -> set[str]:
+    """Extract coins with persisted open positions or resting orders from runner_state.json."""
+    doc = _read_json_mapping(cp_path)
+    if doc is None or not isinstance(doc.get("variants"), Mapping):
+        return set()
+    coins: set[str] = set()
+    for v_doc in doc["variants"].values():
+        if not isinstance(v_doc, Mapping):
+            continue
+        ad = v_doc.get("adapter")
+        if not isinstance(ad, Mapping):
+            continue
+        pos_map = ad.get("positions")
+        if isinstance(pos_map, Mapping):
+            for c, sz in pos_map.items():
+                sv = _opt_finite_float(sz)
+                if c and sv is not None and abs(sv) > 1e-12:
+                    coins.add(str(c).strip())
+        resting = ad.get("resting_orders")
+        if isinstance(resting, list):
+            for ro in resting:
+                if isinstance(ro, Mapping) and ro.get("coin"):
+                    coins.add(str(ro["coin"]).strip())
+    return coins
+
+
 def _default_shadow_signal(
     bundle: ParameterBundle,
     books: dict[str, L2TopBook],
@@ -334,11 +448,18 @@ def _default_shadow_signal(
                     out[str(coin)] = w
         return out
 
+    mode = str(bundle.params.get("mode") or "").strip()
+    if mode in ("autopilot_control", "xs_meta_control", "control", "baseline"):
+        return {}
+
+    # Preserve deterministic synthetic signal ONLY when explicit scale & direction params are supplied.
+    if "scale" not in bundle.params or "direction" not in bundle.params:
+        return {}
     coins = sorted(books.keys())
     if len(coins) < 2:
         return {}
-    scale = float(bundle.params.get("scale", 0.04))
-    direction = float(bundle.params.get("direction", 1.0))
+    scale = float(bundle.params["scale"])
+    direction = float(bundle.params["direction"])
     if not (math.isfinite(scale) and math.isfinite(direction)):
         return {}
     mid = len(coins) // 2
@@ -418,12 +539,19 @@ def run_shadow_rollback(
 
 def _make_live_shadow_signal(
     live_candidate_stats: Mapping[str, Mapping[str, Any]],
+    *,
+    live_control_weights: Mapping[str, float] | None = None,
 ) -> SignalCallback:
     live_weights_by_mode: dict[str, dict[str, float]] = {}
     for mode, stat in live_candidate_stats.items():
         raw_w = stat.get("live_target_weights")
         if isinstance(raw_w, Mapping) and raw_w:
             live_weights_by_mode[str(mode)] = {str(k): float(v) for k, v in raw_w.items()}
+    ctrl_w: dict[str, float] = {
+        str(k): float(v)
+        for k, v in (live_control_weights or {}).items()
+        if math.isfinite(float(v)) and abs(float(v)) > 1e-6
+    }
 
     def _signal(
         bundle: ParameterBundle,
@@ -438,6 +566,22 @@ def _make_live_shadow_signal(
                 for coin, w in live_weights_by_mode[mode].items()
                 if coin in books and math.isfinite(w)
             }
+        raw_weights = bundle.params.get("target_weights")
+        if isinstance(raw_weights, Mapping):
+            return {
+                str(coin): float(raw_w)
+                for coin, raw_w in raw_weights.items()
+                if coin in books and math.isfinite(float(raw_w))
+            }
+        if mode in ("", "autopilot_control", "xs_meta_control", "control", "baseline"):
+            if ctrl_w:
+                return {
+                    coin: w
+                    for coin, w in ctrl_w.items()
+                    if coin in books and math.isfinite(w)
+                }
+            # No live control artifact yet -> honest flat-cash baseline (never alphabetical dummy).
+            return {}
         return _default_shadow_signal(bundle, books, positions, ts_ms)
 
     return _signal
@@ -509,13 +653,17 @@ def run_shadow_evaluation_tick(
     )
     store = ParameterStore(root)
 
+    live_control_weights, control_baseline_source = _discover_live_control_weights(
+        root,
+        strategy_id=strategy_id,
+    )
     active = store.get_active(strategy_id)
     if active is None:
         baseline = ParameterBundle(
             strategy_id=strategy_id,
             config_version="v1",
-            params={"scale": 0.04, "direction": 1.0},
-            description="default baseline control bundle",
+            params={"mode": "autopilot_control", "baseline_source": control_baseline_source},
+            description="real autopilot/xs_meta baseline control bundle",
             created_at_ms=ts_ms,
             build_sha=_default_build_sha(),
         )
@@ -539,20 +687,82 @@ def run_shadow_evaluation_tick(
     promoted_flag = False
     promoted_version: str | None = None
     snapshot_used = False
+    fallback_marked_coins_count = 0
 
     if candidates:
+        cp_path = _checkpoint_path(root)
         snap = SharedMarketSnapshotStore(default_market_snapshot_path(root)).read_latest()
         books: dict[str, L2TopBook] = {}
         trades_by_coin: dict[str, list[dict[str, Any]]] | None = None
-        if snap is not None and snap.books_by_coin:
-            books = {coin: bk.to_l2_top_book() for coin, bk in snap.books_by_coin.items()}
-            trades_by_coin = snap.recent_trades_by_coin or None
+        snap_ts = ts_ms
+        if snap is not None:
+            snap_ts = int(getattr(snap, "ts_ms", ts_ms) or ts_ms)
+            if snap.books_by_coin:
+                books = {coin: bk.to_l2_top_book() for coin, bk in snap.books_by_coin.items()}
+                trades_by_coin = snap.recent_trades_by_coin or None
 
         reg_path = root / "hl_instrument_registry" / "registry.json"
         try:
             registry = InstrumentRegistry.load_json(reg_path)
         except Exception:
             registry = InstrumentRegistry()
+
+        # Collect all coins needed by live control/candidate weights or existing checkpoint positions
+        # so coins outside the ~19 subscribed WS L2 books get honest oracle/BBO/registry fallback marks.
+        needed_coins: set[str] = set(live_control_weights.keys()) | _extract_checkpoint_tracked_coins(cp_path)
+        for stat in live_candidate_stats.values():
+            raw_tw = stat.get("live_target_weights")
+            if isinstance(raw_tw, Mapping):
+                needed_coins.update(str(c).strip() for c in raw_tw.keys() if str(c).strip())
+        for bnd in (active, *candidates):
+            raw_tw = bnd.params.get("target_weights")
+            if isinstance(raw_tw, Mapping):
+                needed_coins.update(str(c).strip() for c in raw_tw.keys() if str(c).strip())
+
+        bbo_map = getattr(snap, "bbo_by_coin", None) or {}
+        oracle_map = getattr(snap, "oracle_by_coin", None) or {}
+        if not books:
+            needed_coins.update(str(c).strip() for c in bbo_map.keys() if str(c).strip())
+            needed_coins.update(str(c).strip() for c in oracle_map.keys() if str(c).strip())
+
+        for coin in sorted(needed_coins):
+            if not coin or coin in books:
+                continue
+            bbo_entry = bbo_map.get(coin)
+            if isinstance(bbo_entry, (list, tuple)) and len(bbo_entry) >= 2:
+                bid_f = _opt_finite_float(bbo_entry[0])
+                ask_f = _opt_finite_float(bbo_entry[1])
+                b_ts = int(_opt_finite_float(bbo_entry[2]) or snap_ts) if len(bbo_entry) >= 3 else snap_ts
+                if bid_f is not None and ask_f is not None and bid_f > 0.0 and ask_f >= bid_f:
+                    books[coin] = L2TopBook(
+                        coin=coin,
+                        best_bid=bid_f,
+                        best_ask=ask_f,
+                        bid_usd1=50_000.0,
+                        ask_usd1=50_000.0,
+                        top5_depth_usd=100_000.0,
+                        ts_ms=b_ts,
+                    )
+                    fallback_marked_coins_count += 1
+                    continue
+            mid_px = _opt_finite_float(oracle_map.get(coin))
+            spec = registry.resolve(coin)
+            if mid_px is None or mid_px <= 0.0:
+                mid_px = _opt_finite_float(getattr(spec, "mark_px", None)) or _opt_finite_float(
+                    getattr(spec, "oracle_px", None)
+                )
+            if mid_px is not None and mid_px > 0.0:
+                half_spr_bps = max(1.0, min(25.0, 0.5 * float(getattr(spec, "impact_spread_bps", None) or 6.0)))
+                books[coin] = L2TopBook(
+                    coin=coin,
+                    best_bid=mid_px * (1.0 - half_spr_bps * 1e-4),
+                    best_ask=mid_px * (1.0 + half_spr_bps * 1e-4),
+                    bid_usd1=50_000.0,
+                    ask_usd1=50_000.0,
+                    top5_depth_usd=100_000.0,
+                    ts_ms=snap_ts,
+                )
+                fallback_marked_coins_count += 1
 
         meta: dict[str, AssetSpec] = {}
         for coin in books:
@@ -568,9 +778,12 @@ def run_shadow_evaluation_tick(
         eff_signal_fn = (
             signal_fn
             if signal_fn is not None
-            else (_make_live_shadow_signal(live_candidate_stats) if live_candidate_stats else _default_shadow_signal)
+            else (
+                _make_live_shadow_signal(live_candidate_stats, live_control_weights=live_control_weights)
+                if (live_candidate_stats or live_control_weights)
+                else _default_shadow_signal
+            )
         )
-        cp_path = _checkpoint_path(root)
         runner = ShadowRunner.from_checkpoint(
             cp_path,
             control_bundle=active,
@@ -641,6 +854,8 @@ def run_shadow_evaluation_tick(
         "promoted_config_version": promoted_version,
         "snapshot_used": snapshot_used,
         "auto_discovered_candidates": auto_discovered,
+        "control_baseline_source": control_baseline_source,
+        "fallback_marked_coins_count": fallback_marked_coins_count,
         "live_candidate_stats": report_live_stats,
         "decisions": decisions_out,
         "variants": variants_out,

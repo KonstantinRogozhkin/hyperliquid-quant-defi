@@ -22,7 +22,7 @@ import time
 from typing import Any
 from urllib.parse import urlparse
 
-from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi import FastAPI, HTTPException, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import PlainTextResponse
 import pandas as pd
@@ -39,7 +39,12 @@ from hl_quant.diagnostics.doctor import (
     build_testnet_alo_diagnostics,
     compute_job_phase_sla,
 )
-from hl_quant.hl_analytics_risk import _read_parquet_cached, build_desk_analytics_payload, is_dry_run_audit_rec
+from hl_quant.hl_analytics_risk import (
+    STRATEGY_NAMES,
+    _read_parquet_cached,
+    build_desk_analytics_payload,
+    is_dry_run_audit_rec,
+)
 from hl_quant.hl_diagnostics_doctor import (
     build_doctor_diagnostics_payload,
     build_live_reconciliation_bridge_payload,
@@ -53,6 +58,8 @@ from hl_quant.hl_position_spread import build_position_spread_payload
 from hl_quant.hl_scanner_pair_history import build_scanner_pair_payload
 from hl_quant.hl_portfolio_dashboard import collect_dashboard_payload, normalize_autopilot_state
 from hl_quant.hl_telemetry_diagnostics import (
+    _STRATEGY_ALIASES as _TRADE_STRATEGY_ALIASES,
+    _STRATEGY_FOLDERS as _TRADE_STRATEGY_FOLDERS,
     build_autopilot_attribution_payload,
     build_gates_diagnostics_payload,
     build_metrics_diagnostics_bundle,
@@ -118,6 +125,10 @@ ARTIFACT_FILES: dict[str, str] = {
     "xs_clv_pressure_paper": "hl_xs_clv_pressure_paper/state.json",
     "xs_funding_vr_paper": "hl_xs_funding_vr_paper/state.json",
     "listing_short_paper": "hl_listing_short_paper/state.json",
+    "xs_meta_combiner": "hl_xs_meta_combiner/state.json",
+    "unified_portfolio_shadow": "hl_unified_portfolio/state.json",
+    "shadow_runner_eval": "hl_shadow/report.json",
+    "carry_risk_monitor": "hl_carry_risk_monitor/latest.json",
 }
 
 
@@ -531,7 +542,7 @@ def _audit_record(rec: dict[str, Any]) -> dict[str, Any]:
         if ts_ms > 0
         else None
     )
-    return {
+    out: dict[str, Any] = {
         "ts_ms": ts_ms,
         "observed_at_utc": obs,
         "mode": "dry_run" if is_dry_run_audit_rec(rec) else str(rec.get("mode") or "testnet_live"),
@@ -562,6 +573,9 @@ def _audit_record(rec: dict[str, Any]) -> dict[str, Any]:
         "capital_base_usd": _opt_float(rec.get("capital_base_usd")),
         "capital_loss_pct": _opt_float(rec.get("capital_loss_pct")),
     }
+    if "surveillance_meta" in rec:
+        out["surveillance_meta"] = sanitize_json(rec.get("surveillance_meta"))
+    return out
 
 
 def _opt_float(raw: Any) -> float | None:
@@ -612,16 +626,54 @@ ARTIFACT_SLA_MINUTES: dict[str, int] = {
     "xs_clv_pressure_paper": 180,
     "xs_funding_vr_paper": 180,
     "listing_short_paper": 180,
+    "xs_meta_combiner": 120,
+    "unified_portfolio_shadow": 45,
+    "shadow_runner_eval": 90,
+    "carry_risk_monitor": 60,
 }
+
+ARTIFACT_TO_JOB_NAME: dict[str, str] = {
+    "testnet_audit": "testnet_executor",
+    "testnet_risk": "testnet_risk_probe",
+    "reconciliation": "testnet_reconciliation",
+    "circuit_breaker": "testnet_executor",
+    "testnet_attribution": "testnet_attribution",
+    "autopilot": "autopilot_allocator",
+    "portfolio_netting": "autopilot_allocator",
+    "frontier_history": "frontier_persistence",
+    "hip3": "frontier_persistence",
+    "boros": "frontier_persistence",
+    "yield_stack": "frontier_persistence",
+    "spot_perp_scan": "spot_perp_paper",
+    "hlp_hedge": "hlp_delta_hedge",
+    "hyperevm_defi": "hyperevm_defi_scan",
+    "xs_meta_combiner": "xs_meta_combiner",
+    "unified_portfolio_shadow": "unified_portfolio_shadow",
+    "shadow_runner_eval": "shadow_runner_eval",
+    "carry_risk_monitor": "carry_risk_monitor",
+}
+
+_TESTNET_ARTIFACT_KEYS: frozenset[str] = frozenset(
+    {"testnet_audit", "testnet_risk", "reconciliation", "circuit_breaker", "testnet_attribution"}
+)
+
+_OPTIONAL_V2_ARTIFACT_KEYS: frozenset[str] = frozenset(
+    {"xs_meta_combiner", "unified_portfolio_shadow", "shadow_runner_eval"}
+)
 
 
 def collect_artifact_freshness(data_root: Path, now_utc: datetime | None = None) -> dict[str, dict[str, Any]]:
     """Return existence, UTC mtime, age in minutes, and SLA staleness for each expected artifact."""
     now = now_utc or datetime.fromtimestamp(time.time(), tz=timezone.utc)
     disabled_jobs: set[str] = set()
+    enabled_jobs: set[str] = set()
     ws_rel = ARTIFACT_FILES.get("worker_status", "hl_worker_status.json")
     ws_doc = _read_json(data_root / ws_rel)
+    ws_testnet_disabled = False
+    ws_has_jobs = False
     if isinstance(ws_doc, dict):
+        if ws_doc.get("testnet_execution_enabled") is False:
+            ws_testnet_disabled = True
         raw_jobs = ws_doc.get("jobs")
         job_iter: list[tuple[str, dict[str, Any]]] = []
         if isinstance(raw_jobs, list):
@@ -632,14 +684,27 @@ def collect_artifact_freshness(data_root: Path, now_utc: datetime | None = None)
             for jname_k, job in raw_jobs.items():
                 if isinstance(job, dict):
                     job_iter.append((str(job.get("name") or jname_k).strip(), job))
+        ws_has_jobs = bool(job_iter)
         for jname, job in job_iter:
-            if jname and (job.get("enabled") is False or str(job.get("state") or "").lower() == "disabled"):
+            if not jname:
+                continue
+            if job.get("enabled") is False or str(job.get("state") or "").lower() == "disabled":
                 disabled_jobs.add(jname)
+            else:
+                enabled_jobs.add(jname)
     out: dict[str, dict[str, Any]] = {}
     for key, rel in ARTIFACT_FILES.items():
         target = data_root / rel
         sla_min = ARTIFACT_SLA_MINUTES.get(key, 300)
-        is_disabled = key in disabled_jobs
+        job_name = ARTIFACT_TO_JOB_NAME.get(key, key)
+        is_disabled = (key in disabled_jobs) or (job_name in disabled_jobs)
+        if not is_disabled and key in _TESTNET_ARTIFACT_KEYS and ws_testnet_disabled and job_name not in enabled_jobs:
+            is_disabled = True
+        if not is_disabled and key in _OPTIONAL_V2_ARTIFACT_KEYS:
+            if ws_has_jobs:
+                is_disabled = job_name not in enabled_jobs
+            elif not target.is_file():
+                is_disabled = True
         if target.is_file():
             mtime = datetime.fromtimestamp(target.stat().st_mtime, tz=timezone.utc)
             age_min = round(max((now - mtime).total_seconds() / 60.0, 0.0), 1)
@@ -671,6 +736,87 @@ def collect_artifact_freshness(data_root: Path, now_utc: datetime | None = None)
 
 def _no_store(response: Response) -> None:
     response.headers["Cache-Control"] = "no-store"
+
+
+_ALLOWED_WINDOWS: frozenset[str] = frozenset({"itd", "7d", "24h", "since_deploy"})
+_EPOCH_ID_RE = re.compile(r"^[a-zA-Z0-9._-]{1,64}$")
+_STRATEGY_ROUTE_ALIASES: dict[str, str] = {
+    "mm_as": "mm_paper_queue",
+    "mm_as_sleeve": "mm_paper_queue",
+    "spot_perp_paper": "spot_perp",
+    "cross_dex_paper": "cross_dex",
+    "metamodel_paper": "metamodel",
+}
+
+
+def _validate_window(window: str | None, *, default: str) -> str:
+    raw = str(window if window is not None else default).strip().lower()
+    if not raw:
+        raw = default
+    if raw not in _ALLOWED_WINDOWS:
+        raise HTTPException(
+            status_code=422,
+            detail=f"Invalid window parameter; expected one of {sorted(_ALLOWED_WINDOWS)}",
+        )
+    return raw
+
+
+def _validate_epoch_id(epoch_id: str | None) -> str | None:
+    if epoch_id is None:
+        return None
+    cleaned = str(epoch_id).strip()
+    if not cleaned:
+        return None
+    if not _EPOCH_ID_RE.match(cleaned) or ".." in cleaned:
+        raise HTTPException(
+            status_code=422,
+            detail="Invalid epoch_id parameter; expected 1-64 chars matching [a-zA-Z0-9._-] without '..'",
+        )
+    return cleaned
+
+
+def _normalize_trades_status(status: str | None) -> str:
+    norm = str(status or "closed").strip().lower()
+    return norm if norm in {"closed", "open", "all"} else "closed"
+
+
+def _normalize_trades_strategy(strategy: str | None) -> tuple[str | None, str]:
+    raw = str(strategy or "").strip()
+    if not raw:
+        return None, "all"
+    s_low = raw.lower()[:64]
+    canon = _TRADE_STRATEGY_ALIASES.get(s_low, canonical_strategy_id(s_low))
+    if canon in _TRADE_STRATEGY_FOLDERS:
+        return canon, canon
+    return "__unknown__", "__unknown__"
+
+
+def _resolve_strategy_route_id(raw_id: str, extra_aliases: dict[str, str] | None = None) -> str:
+    cleaned = str(raw_id or "").strip()
+    aliases = {**_STRATEGY_ROUTE_ALIASES, **(extra_aliases or {})}
+    return aliases.get(cleaned, cleaned)
+
+
+class _DefaultNoStoreMiddleware:
+    """Ensure every HTTP response (including 401/403/404/422/500/openapi) sends Cache-Control: no-store."""
+
+    def __init__(self, app: Any) -> None:
+        self.app = app
+
+    async def __call__(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
+            return
+
+        async def send_wrapper(message: dict[str, Any]) -> None:
+            if message.get("type") == "http.response.start":
+                headers = list(message.get("headers") or [])
+                if not any(k.lower() == b"cache-control" for k, _ in headers):
+                    headers.append((b"cache-control", b"no-store"))
+                    message["headers"] = headers
+            await send(message)
+
+        await self.app(scope, receive, send_wrapper)
 
 
 class SiweVerifyBody(BaseModel):
@@ -849,6 +995,16 @@ def create_app(
                 allow_headers=["*"],
             )
 
+    app.add_middleware(_DefaultNoStoreMiddleware)
+
+    @app.exception_handler(500)
+    async def _internal_server_error_handler(_request: Request, _exc: Exception) -> PlainTextResponse:
+        return PlainTextResponse(
+            content="Internal Server Error",
+            status_code=500,
+            headers={"Cache-Control": "no-store"},
+        )
+
     build_payload = {
         "service": "hl-backend",
         "sha": resolved_sha,
@@ -920,7 +1076,7 @@ def create_app(
         stats: list[tuple[Any, ...]] = []
         ws_rel_fp = ARTIFACT_FILES.get("worker_status", "hl_worker_status.json")
         if dir_exists:
-            for rel in (*ARTIFACT_FILES.values(), *_BATCH_EXTRA_CACHE_PATHS):
+            for rel in dict.fromkeys((*ARTIFACT_FILES.values(), *_BATCH_EXTRA_CACHE_PATHS)):
                 if (not include_worker_status) and rel == ws_rel_fp:
                     continue
                 target = resolved_data_root / rel
@@ -1596,16 +1752,16 @@ def create_app(
         epoch_id: str | None = None,
     ) -> Any:
         _no_store(response)
-        w_clean = str(window or "itd").strip()[:24]
-        e_clean = (epoch_id or "").strip()[:64] or None
-        use_base_an = w_clean in {"itd", "7d", "24h"} and e_clean is None
+        w_clean = _validate_window(window, default="itd")
+        e_clean = _validate_epoch_id(epoch_id)
+        use_base_an = (w_clean == "itd") and (e_clean is None)
         has_deploy_epoch = (resolved_data_root / "deploy_epoch.json").is_file()
         an_etag = _weak_etag(
             f"analytics:{w_clean}:{e_clean or ''}",
             _artifact_fingerprint(
                 id(build_desk_analytics_payload),
                 ttl_seconds=300 if use_base_an else 30,
-                include_worker_status=(not use_base_an) and (not has_deploy_epoch),
+                include_worker_status=(w_clean == "since_deploy") and (not has_deploy_epoch),
                 include_ttl_bucket=False,
             ),
             extra=int(time.time() // (300 if use_base_an else 120)),
@@ -1615,17 +1771,15 @@ def create_app(
             return not_mod
         if use_base_an:
             base_an = _build_analytics_cached(sanitized=True)
-            if w_clean == "itd":
-                with cache_lock:
-                    cached_bytes = analytics_cache.get("json_bytes")
-                if cached_bytes is not None:
-                    return Response(
-                        content=cached_bytes,
-                        media_type="application/json",
-                        headers={"Cache-Control": "no-store", "ETag": an_etag},
-                    )
-                return base_an
-            return {**base_an, "window": w_clean}
+            with cache_lock:
+                cached_bytes = analytics_cache.get("json_bytes")
+            if cached_bytes is not None:
+                return Response(
+                    content=cached_bytes,
+                    media_type="application/json",
+                    headers={"Cache-Control": "no-store", "ETag": an_etag},
+                )
+            return base_an
         return _cached_subroute(
             f"analytics:{w_clean}:{e_clean or ''}",
             lambda: build_desk_analytics_payload(
@@ -1827,22 +1981,24 @@ def create_app(
         response: Response,
         strategy: str | None = None,
         status: str = "closed",
-        limit: int = 100,
+        limit: int = Query(default=100, ge=1),
         window: str = "itd",
         epoch_id: str | None = None,
     ) -> dict[str, Any]:
         _no_store(response)
-        w_clean = str(window or "itd").strip()[:24]
-        e_clean = (epoch_id or "").strip()[:64] or None
-        s_clean = (strategy or "").strip()[:64] or None
-        key = f"trades:{s_clean or 'all'}:{status[:16]}:{limit}:{w_clean}:{e_clean or ''}"
+        w_clean = _validate_window(window, default="itd")
+        e_clean = _validate_epoch_id(epoch_id)
+        norm_status = _normalize_trades_status(status)
+        s_arg, s_key = _normalize_trades_strategy(strategy)
+        eff_limit = min(int(limit), 1000)
+        key = f"trades:{s_key}:{norm_status}:{eff_limit}:{w_clean}:{e_clean or ''}"
         return _cached_subroute(
             key,
             lambda: build_trades_payload(
                 resolved_data_root,
-                strategy=s_clean,
-                status=status,
-                limit=limit,
+                strategy=s_arg,
+                status=norm_status,
+                limit=eff_limit,
                 window=w_clean,
                 build_sha=resolved_sha,
                 built_at=resolved_built_at,
@@ -1854,19 +2010,20 @@ def create_app(
     def diagnostics_gates(
         response: Response,
         window: str = "24h",
-        limit: int = 10,
+        limit: int = Query(default=10, ge=1),
         epoch_id: str | None = None,
     ) -> dict[str, Any]:
         _no_store(response)
-        w_clean = str(window or "24h").strip()[:24]
-        e_clean = (epoch_id or "").strip()[:64] or None
-        key = f"gates:{w_clean}:{limit}:{e_clean or ''}"
+        w_clean = _validate_window(window, default="24h")
+        e_clean = _validate_epoch_id(epoch_id)
+        eff_limit = min(int(limit), 100)
+        key = f"gates:{w_clean}:{eff_limit}:{e_clean or ''}"
         return _cached_subroute(
             key,
             lambda: build_gates_diagnostics_payload(
                 resolved_data_root,
                 window=w_clean,
-                limit=limit,
+                limit=eff_limit,
                 build_sha=resolved_sha,
                 built_at=resolved_built_at,
                 epoch_id=e_clean,
@@ -1881,8 +2038,8 @@ def create_app(
         epoch_id: str | None = None,
     ) -> Any:
         _no_store(response)
-        w_clean = str(window or "itd").strip()[:24]
-        e_clean = (epoch_id or "").strip()[:64] or None
+        w_clean = _validate_window(window, default="itd")
+        e_clean = _validate_epoch_id(epoch_id)
         attr_etag = _weak_etag(
             f"autopilot_attribution:{w_clean}:{e_clean or ''}",
             _artifact_fingerprint(
@@ -1918,8 +2075,8 @@ def create_app(
         epoch_id: str | None = None,
     ) -> Any:
         _no_store(response)
-        w_clean = str(window or "24h").strip()[:24]
-        e_clean = (epoch_id or "").strip()[:64] or None
+        w_clean = _validate_window(window, default="24h")
+        e_clean = _validate_epoch_id(epoch_id)
         doc_fp = _artifact_fingerprint(id(build_doctor_diagnostics_payload), ttl_seconds=30)
         doc_etag = _weak_etag(
             f"doctor:{w_clean}:{e_clean or ''}",
@@ -1956,8 +2113,8 @@ def create_app(
         epoch_id: str | None = None,
     ) -> dict[str, Any]:
         _no_store(response)
-        w_clean = str(window or "7d").strip()[:24]
-        e_clean = (epoch_id or "").strip()[:64] or None
+        w_clean = _validate_window(window, default="7d")
+        e_clean = _validate_epoch_id(epoch_id)
         return _cached_subroute(
             f"recon_bridge:{w_clean}:{e_clean or ''}",
             lambda: build_live_reconciliation_bridge_payload(
@@ -1990,14 +2147,21 @@ def create_app(
 
     @app.get("/api/v1/strategies/{strategy_id}")
     def strategy_detail(strategy_id: str, response: Response) -> dict[str, Any]:
-        from hl_quant.hl_strategy_updates import STRATEGY_MANDATES, build_strategy_detail_payload
+        from hl_quant.hl_strategy_updates import (
+            STRATEGY_ID_ALIASES,
+            STRATEGY_MANDATES,
+            build_strategy_detail_payload,
+        )
 
         _no_store(response)
-        if strategy_id not in STRATEGY_MANDATES and len(strategy_id) > 64:
+        if len(strategy_id) > 64:
+            raise HTTPException(status_code=404, detail=f"Unknown strategy: {strategy_id}")
+        resolved_id = _resolve_strategy_route_id(strategy_id, STRATEGY_ID_ALIASES)
+        if resolved_id not in STRATEGY_NAMES and resolved_id not in STRATEGY_MANDATES:
             raise HTTPException(status_code=404, detail=f"Unknown strategy: {strategy_id}")
         payload = _cached_subroute(
-            f"strategy_detail:{strategy_id}",
-            lambda: build_strategy_detail_payload(resolved_data_root, strategy_id),
+            f"strategy_detail:{resolved_id}",
+            lambda: build_strategy_detail_payload(resolved_data_root, resolved_id),
         )
         if payload is None:
             raise HTTPException(status_code=404, detail=f"Unknown strategy: {strategy_id}")
@@ -2005,17 +2169,24 @@ def create_app(
 
     @app.get("/api/v1/strategies/{strategy_id}/export.csv")
     def strategy_export_csv(strategy_id: str) -> Response:
-        from hl_quant.hl_strategy_updates import render_strategy_csv
+        from hl_quant.hl_strategy_updates import (
+            STRATEGY_ID_ALIASES,
+            STRATEGY_MANDATES,
+            render_strategy_csv,
+        )
 
         if len(strategy_id) > 64:
             raise HTTPException(status_code=404, detail=f"Unknown strategy: {strategy_id}")
+        resolved_id = _resolve_strategy_route_id(strategy_id, STRATEGY_ID_ALIASES)
+        if resolved_id not in STRATEGY_NAMES and resolved_id not in STRATEGY_MANDATES:
+            raise HTTPException(status_code=404, detail=f"Unknown strategy: {strategy_id}")
         csv_res = _cached_subroute(
-            f"strategy_csv:{strategy_id}",
-            lambda: render_strategy_csv(resolved_data_root, strategy_id),
+            f"strategy_csv:{resolved_id}",
+            lambda: render_strategy_csv(resolved_data_root, resolved_id),
         )
         if csv_res is None:
             raise HTTPException(status_code=404, detail=f"Unknown strategy: {strategy_id}")
-        safe_fname = re.sub(r"[^A-Za-z0-9_.-]", "_", strategy_id)
+        safe_fname = re.sub(r"[^A-Za-z0-9_.-]", "_", resolved_id)
         return Response(
             content=str(csv_res),
             media_type="text/csv; charset=utf-8",
@@ -2029,25 +2200,34 @@ def create_app(
     def strategy_updates(
         response: Response,
         strategy_id: str | None = None,
-        limit: int = 50,
+        limit: int = Query(default=50, ge=1),
     ) -> dict[str, Any]:
-        from hl_quant.hl_strategy_updates import build_strategy_updates_feed
+        from hl_quant.hl_strategy_updates import (
+            STRATEGY_ID_ALIASES,
+            STRATEGY_MANDATES,
+            build_strategy_updates_feed,
+        )
 
         _no_store(response)
-        eff_lim = min(max(limit, 1), 200)
-        eff_sid = (strategy_id or "").strip()[:64] or None
+        eff_lim = min(int(limit), 200)
+        raw_sid = (strategy_id or "").strip()[:64] or None
+        if raw_sid is not None:
+            resolved_sid = _resolve_strategy_route_id(raw_sid, STRATEGY_ID_ALIASES)
+            eff_sid = resolved_sid if (resolved_sid in STRATEGY_NAMES or resolved_sid in STRATEGY_MANDATES) else "__unknown__"
+        else:
+            eff_sid = None
         return _cached_subroute(
             f"updates:{eff_sid or 'all'}:{eff_lim}",
             lambda: {"updates": build_strategy_updates_feed(resolved_data_root, strategy_id=eff_sid, limit=eff_lim)},
         )
 
     @app.get("/api/v1/activity")
-    def activity_log(response: Response, limit: int = 500) -> dict[str, Any]:
+    def activity_log(response: Response, limit: int = Query(default=500, ge=1)) -> dict[str, Any]:
         """Unified chronological feed of every recorded system action (Live Desk "Activity Log")."""
         from hl_quant.hl_activity_log import MAX_LIMIT, build_activity_log_payload
 
         _no_store(response)
-        eff_lim = min(max(int(limit), 1), MAX_LIMIT)
+        eff_lim = min(int(limit), MAX_LIMIT)
         expose_addr = os.environ.get("HL_EXPOSE_ACCOUNT_ADDRESS", "").strip().lower() in {"1", "true", "yes", "on"}
 
         def _build_activity() -> dict[str, Any]:
@@ -2068,7 +2248,7 @@ def create_app(
         return _cached_subroute(f"activity:{eff_lim}", _build_activity)
 
     @app.get("/api/v1/auth/nonce")
-    def auth_nonce(request: Request, response: Response, chain_id: int = 1) -> dict[str, Any]:
+    def auth_nonce(request: Request, response: Response, chain_id: int = Query(default=1, ge=1)) -> dict[str, Any]:
         _no_store(response)
         host, origin_uri, _ = _request_origin_context(request)
         return siwe_auth.issue_nonce(domain=host, uri=origin_uri, chain_id=chain_id)
@@ -2216,7 +2396,11 @@ def create_app(
         bearer_tok = extract_bearer_token(request.headers.get("authorization"))
         api_claims = siwe_auth.verify_api_token(bearer_tok)
         if api_claims is None:
-            raise HTTPException(status_code=401, detail="Invalid or expired read-only API token")
+            raise HTTPException(
+                status_code=401,
+                detail="Invalid or expired read-only API token",
+                headers={"WWW-Authenticate": "Bearer"},
+            )
         return {
             "valid": True,
             "scope": api_claims.scope,
@@ -2282,17 +2466,19 @@ def create_app(
     def live_arb_spreads(
         request: Request,
         response: Response,
-        min_day_vol_usd: float = 250_000.0,
-        min_oi_usd: float = 0.0,
-        limit: int = 80,
+        min_day_vol_usd: float = Query(default=250_000.0, allow_inf_nan=False),
+        min_oi_usd: float = Query(default=0.0, allow_inf_nan=False),
+        limit: int = Query(default=80, ge=1),
         include_cross_venue: bool = False,
         force: bool = False,
     ) -> dict[str, Any]:
         _no_store(response)
+        if not (math.isfinite(min_day_vol_usd) and math.isfinite(min_oi_usd)):
+            raise HTTPException(status_code=422, detail="Numeric filters must be finite")
         _enforce_live_fanout_rate_limit(request)
         claims = _resolve_read_auth_claims(request)
         eff_force = bool(force) and (claims is not None)
-        clamped_limit = min(max(int(limit), 1), 500)
+        clamped_limit = min(int(limit), 500)
         clamped_vol = min(max(float(min_day_vol_usd), 0.0), 100_000_000.0)
         clamped_oi = min(max(float(min_oi_usd), 0.0), 1_000_000_000.0)
         try:
@@ -2336,11 +2522,13 @@ def create_app(
         response: Response,
         coin: str,
         venue: str,
-        clip_usd: float = 10_000.0,
+        clip_usd: float = Query(default=10_000.0, allow_inf_nan=False),
         short_hl: bool = True,
         force: bool = False,
     ) -> dict[str, Any]:
         _no_store(response)
+        if not math.isfinite(clip_usd):
+            raise HTTPException(status_code=422, detail="clip_usd must be finite")
         _enforce_live_fanout_rate_limit(request)
         claims = _resolve_read_auth_claims(request)
         eff_force = bool(force) and (claims is not None)

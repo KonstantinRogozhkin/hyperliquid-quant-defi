@@ -92,6 +92,7 @@ services:
       HL_MM_CALIBRATION_SEC: ${HL_MM_CALIBRATION_SEC:-300}
       HL_SETTLEMENT_INTERVAL: ${HL_SETTLEMENT_INTERVAL:-15m}
       HL_SETTLEMENT_MAX_COINS: ${HL_SETTLEMENT_MAX_COINS:-35}
+      HL_STAT_ARB_MAX_LOSS_VOL_MULT: "${HL_STAT_ARB_MAX_LOSS_VOL_MULT:-1.8}"
     volumes:
       - hl-data:/app/data:rw
     stop_grace_period: 30s

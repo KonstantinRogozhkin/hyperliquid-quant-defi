@@ -731,13 +731,14 @@ class ShadowRunner:
 
         assert state.returns is not None
         rets = [r for _, r in state.returns]
+        nonzero_rets = [r for r in rets if math.isfinite(r) and abs(r) > 1e-12]
         sharpe = 0.0
         sortino = 0.0
-        if len(rets) >= 2 and clean_hours >= 1.0:
+        if len(rets) >= 10 and len(nonzero_rets) >= 10 and clean_hours >= 1.0:
             arr = np.asarray(rets, dtype=np.float64)
             mean_r = float(np.mean(arr))
             std_r = float(np.std(arr, ddof=1))
-            avg_step_hours = max(1.0, clean_hours / len(rets))
+            avg_step_hours = max(0.25, clean_hours / len(rets))
             ann_factor = math.sqrt(8_760.0 / avg_step_hours)
             if math.isfinite(std_r) and std_r > 1e-12:
                 sharpe = (mean_r / std_r) * ann_factor
@@ -1116,7 +1117,8 @@ class ForwardJudgePromoter:
         underperf_reasons: list[str] = []
         if net_return_delta_pct <= 0.0:
             underperf_reasons.append(f"underperforms_net_return:{net_return_delta_pct:.4f}%<=0")
-        if sharpe_delta <= 0.0:
+        sharpe_unmeasured = cand.sharpe == 0.0 and ctrl.sharpe == 0.0 and len(cand_rets) < 10
+        if sharpe_delta < 0.0 or (sharpe_delta == 0.0 and not sharpe_unmeasured):
             underperf_reasons.append(f"underperforms_sharpe:{sharpe_delta:.4f}<=0")
         if paired_tstat <= 0.0:
             underperf_reasons.append(f"underperforms_paired_tstat:{paired_tstat:.4f}<=0")

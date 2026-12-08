@@ -375,20 +375,17 @@ def build_doctor_diagnostics_payload(
     """Build ``GET /api/v1/diagnostics/doctor`` automated invariant self-audit."""
     deploy_epoch = resolve_deploy_epoch(data_root, build_sha=build_sha, built_at=built_at, epoch_id=epoch_id)
     norm_window, cutoff_ms = resolve_window_cutoff_ms(window, deploy_epoch=deploy_epoch)
-    tier0_apr = resolve_tier0_benchmark_apr(data_root)
+    tier0_apr = resolve_tier0_benchmark_apr(data_root, overview=overview)
+    ov = overview or {}
 
     checks: list[dict[str, Any]] = []
 
-    # 1. CARRY_NEGATIVE_EXCESS_ROE
-    carry_folders = (
-        ("spot_perp_paper", "hl_spot_perp_paper"),
-        ("cross_dex_paper", "hl_cross_dex_paper"),
-        ("cex_dex_paper", "hl_cex_dex_paper"),
-        ("hip3_paper", "hl_hip3_paper"),
-    )
+    # 1. CARRY_NEGATIVE_EXCESS_ROE (unified with INV-04: all 5 carry sleeves + -0.5% tolerance)
+    from hl_quant.diagnostics.doctor import _CARRY_SLEEVE_FOLDERS
+
     neg_carry_items: list[dict[str, Any]] = []
-    for sid, folder in carry_folders:
-        st = _read_json(data_root / folder / "state.json") or {}
+    for sid, folder in _CARRY_SLEEVE_FOLDERS:
+        st = ov.get(sid) if isinstance(ov.get(sid), dict) else (_read_json(data_root / folder / "state.json") or {})
         positions = st.get("positions") if isinstance(st.get("positions"), dict) else {}
         for pkey, pos in positions.items():
             if not isinstance(pos, dict):
@@ -414,20 +411,20 @@ def build_doctor_diagnostics_payload(
                 nominal_apr_pct=nom_apr,
                 benchmark_tier0_apr_pct=tier0_apr,
             )
-            if ce["excess_roe_vs_tier0_pct"] < 0.0 and ntl > 0.0:
-                neg_carry_items.append({"strategy_id": sid, "pair": str(pkey), **ce})
+            if ce["excess_roe_vs_tier0_pct"] < -0.5 and ntl > 0.0:
+                neg_carry_items.append({"strategy_id": sid, "pair": str(pos.get("coin") or pos.get("base_symbol") or pkey), **ce})
     checks.append(
         _make_check(
             "CARRY_NEGATIVE_EXCESS_ROE",
             category="capital_efficiency",
             status="WARN" if neg_carry_items else "OK",
             summary=(
-                f"{len(neg_carry_items)} open carry position(s) earn less ROE on locked capital than Tier-0 ({tier0_apr:.2f}%)"
+                f"{len(neg_carry_items)} open carry position(s) earn >0.5% less ROE on locked capital than Tier-0 ({tier0_apr:.2f}%)"
                 if neg_carry_items
-                else f"All open carry positions beat Tier-0 benchmark ({tier0_apr:.2f}%)"
+                else f"All open carry positions earn within 0.5% of or above Tier-0 benchmark ({tier0_apr:.2f}%)"
             ),
             metric_value=min((x["excess_roe_vs_tier0_pct"] for x in neg_carry_items), default=0.0),
-            threshold=0.0,
+            threshold=-0.5,
             affected_strategies=sorted({x["strategy_id"] for x in neg_carry_items}),
             hint="Close or rotate carry positions whose capital-adjusted ROE is below Tier-0 lending.",
             evidence={"positions": neg_carry_items[:10]},
@@ -503,24 +500,29 @@ def build_doctor_diagnostics_payload(
     mm_doc = mm_diag if isinstance(mm_diag, dict) else build_mm_diagnostics_payload(data_root)
     tkan_h = mm_doc.get("tkan_health") if isinstance(mm_doc.get("tkan_health"), dict) else {}
     total_mm = int(_f(mm_doc.get("total_coins")))
-    dormant_ml = total_mm > 0 and (
-        (_f(tkan_h.get("tilt_std_bps")) == 0.0 and _f(tkan_h.get("rolling_ic_1s")) == 0.0)
-        or not bool(tkan_h.get("weights_artifact_loaded", True))
-    )
+    ic_1s = _opt_f(tkan_h.get("rolling_ic_1s"))
+    ic_5s = _opt_f(tkan_h.get("rolling_ic_5s"))
+    eff_rolling_ic = ic_1s if ic_1s is not None else ic_5s
+    ic_non_positive = eff_rolling_ic is not None and eff_rolling_ic <= 0.0
+    zero_disp_no_ic = _f(tkan_h.get("tilt_std_bps")) == 0.0 and (eff_rolling_ic is None or eff_rolling_ic <= 0.0)
+    weights_missing = not bool(tkan_h.get("weights_artifact_loaded", True))
+    dormant_ml = total_mm > 0 and (ic_non_positive or zero_disp_no_ic or weights_missing)
+    if eff_rolling_ic is not None and eff_rolling_ic < 0.0:
+        ml_summary = f"T-KAN microprice alpha has negative rolling IC ({eff_rolling_ic:+.4f} <= 0.0)"
+    elif dormant_ml:
+        ml_summary = "T-KAN microprice alpha is dormant (non-positive IC, zero tilt dispersion, or weights not loaded)"
+    else:
+        ml_summary = "T-KAN microprice alpha active or MM session not running"
     checks.append(
         _make_check(
             "ML_ALPHA_DORMANT",
             category="ml_alpha",
             status="WARN" if dormant_ml else "OK",
-            summary=(
-                "T-KAN microprice alpha is dormant (zero tilt dispersion & zero IC or weights not loaded)"
-                if dormant_ml
-                else "T-KAN microprice alpha active or MM session not running"
-            ),
-            metric_value=_f(tkan_h.get("rolling_ic_1s")),
+            summary=ml_summary,
+            metric_value=round(eff_rolling_ic, 4) if eff_rolling_ic is not None else 0.0,
             threshold="> 0.0",
             affected_strategies=["mm_as"] if dormant_ml else [],
-            hint="Verify T-KAN weights artifact loading and feature warmup before quoting.",
+            hint="Verify T-KAN weights artifact loading, feature warmup, and online IC sign before quoting.",
             evidence=tkan_h,
         )
     )
@@ -564,7 +566,7 @@ def build_doctor_diagnostics_payload(
         pr_counts: dict[str, int] = {}
         for row_u in mm_doc["universe_selector_audit"]:
             if isinstance(row_u, dict) and row_u.get("paused") and row_u.get("pause_reason"):
-                pr_k = str(row_u["pause_reason"]).strip()
+                pr_k = str(row_u["pause_reason"]).split(":", 1)[0].strip()
                 if pr_k:
                     pr_counts[pr_k] = pr_counts.get(pr_k, 0) + 1
         if pr_counts:
@@ -602,10 +604,7 @@ def build_doctor_diagnostics_payload(
         )
     )
 
-    # 7. EVENT_CRON_PHASE_ERROR
-    # micro_alpha_paper intentionally enters pre-settlement at :56:30 UTC (-210s before :00:00Z,
-    # valid pre-settlement window [-360s, 0s]). Flag post-:00 late entries (> 0s) or entries
-    # opened >360s early (< -360s) relative to the target :00:00Z settlement boundary.
+    # 7. EVENT_CRON_PHASE_ERROR (unified with INV-07: valid pre-settlement window [-300s, -5s])
     phase_errs = []
     for t in tr_list:
         if not isinstance(t, dict):
@@ -615,7 +614,7 @@ def build_doctor_diagnostics_payload(
         lag_v = _opt_f((t.get("event_timing") or {}).get("opened_lag_sec"))
         if lag_v is None:
             continue
-        if lag_v > 0.0 or lag_v < -360.0:
+        if lag_v < -300.0 or lag_v > -5.0:
             phase_errs.append(t)
     max_lag = max((abs(_f((t.get("event_timing") or {}).get("opened_lag_sec"))) for t in phase_errs), default=0.0)
     checks.append(
@@ -624,12 +623,12 @@ def build_doctor_diagnostics_payload(
             category="scheduling",
             status="WARN" if phase_errs else "OK",
             summary=(
-                f"{len(phase_errs)} micro_alpha trade(s) opened outside pre-settlement window [-360s, 0s] (max lag {max_lag:.0f}s)"
+                f"{len(phase_errs)} micro_alpha trade(s) opened outside pre-settlement window [-300s, -5s] (max lag {max_lag:.0f}s)"
                 if phase_errs
-                else "Event-driven cron phase alignment within pre-settlement window [-360s, 0s]"
+                else "Event-driven cron phase alignment within pre-settlement window [-300s, -5s]"
             ),
             metric_value=round(max_lag, 1),
-            threshold="[-360s, 0s]",
+            threshold="[-300, -5]",
             affected_strategies=["micro_alpha_paper"] if phase_errs else [],
             hint="Align micro_alpha scheduler trigger to :56:30 UTC pre-settlement slot (never after :00:00Z).",
             evidence={"lagging_trades": len(phase_errs)},
@@ -637,35 +636,80 @@ def build_doctor_diagnostics_payload(
     )
 
     # 8. ALO_ASYMMETRIC_LEG_DRIFT
-    tn_risk = _read_json(data_root / "hl_testnet_risk" / "latest.json") or {}
+    tn_risk = ov.get("testnet_risk") if isinstance(ov.get("testnet_risk"), dict) else (_read_json(data_root / "hl_testnet_risk" / "latest.json") or {})
     raw_delta = extract_testnet_net_delta_pct(tn_risk)
-    net_delta_pct = abs(raw_delta) if raw_delta is not None else 0.0
-    alo_drift = net_delta_pct > 2.5
-    checks.append(
-        _make_check(
-            "ALO_ASYMMETRIC_LEG_DRIFT",
-            category="live_execution",
-            status="CRIT" if net_delta_pct > 5.0 else ("WARN" if alo_drift else "OK"),
-            summary=(
-                f"Live Testnet net delta drift is {net_delta_pct:.2f}% (> 2.5%) due to asymmetric ALO fills"
-                if alo_drift
-                else f"Live Testnet net delta within threshold ({net_delta_pct:.2f}%)"
-            ),
-            metric_value=round(net_delta_pct, 2),
-            threshold=2.5,
-            affected_strategies=["testnet_alo"] if alo_drift else [],
-            hint="Enforce atomic hedge-leg completion or IOC fallback when net delta exceeds 2.5%.",
-            evidence={"net_delta_pct": round(net_delta_pct, 2)},
+    if not tn_risk or raw_delta is None:
+        paper_only = not bool(tn_risk)
+        checks.append(
+            _make_check(
+                "ALO_ASYMMETRIC_LEG_DRIFT",
+                category="live_execution",
+                status="OK",
+                summary=(
+                    "Paper-only mode (no hl_testnet_risk/latest.json snapshot; Testnet ALO execution inactive)"
+                    if paper_only
+                    else "Live Testnet risk snapshot present without net delta telemetry"
+                ),
+                metric_value=None,
+                threshold=2.5,
+                affected_strategies=[],
+                hint="Enable Testnet ALO execution & risk probe to monitor live net delta drift.",
+                evidence={"net_delta_pct": None, "paper_only": paper_only},
+            )
         )
-    )
+    else:
+        net_delta_pct = abs(raw_delta)
+        alo_drift = net_delta_pct > 2.5
+        checks.append(
+            _make_check(
+                "ALO_ASYMMETRIC_LEG_DRIFT",
+                category="live_execution",
+                status="CRIT" if net_delta_pct > 5.0 else ("WARN" if alo_drift else "OK"),
+                summary=(
+                    f"Live Testnet net delta drift is {net_delta_pct:.2f}% (> 2.5%) due to asymmetric ALO fills"
+                    if alo_drift
+                    else f"Live Testnet net delta within threshold ({net_delta_pct:.2f}%)"
+                ),
+                metric_value=round(net_delta_pct, 2),
+                threshold=2.5,
+                affected_strategies=["testnet_alo"] if alo_drift else [],
+                hint="Enforce atomic hedge-leg completion or IOC fallback when net delta exceeds 2.5%.",
+                evidence={"net_delta_pct": round(net_delta_pct, 2), "paper_only": False},
+            )
+        )
 
     # 9. ALLOCATOR_TARGET_CHURN
     ap_attr = autopilot_attr
     if not isinstance(ap_attr, dict):
         from hl_quant.hl_telemetry_diagnostics import build_autopilot_attribution_payload
 
-        ap_attr = build_autopilot_attribution_payload(data_root)
-    turnover_24h_pct = _f(ap_attr.get("target_jump_turnover_24h_pct"))
+        ap_attr = build_autopilot_attribution_payload(
+            data_root,
+            overview=overview,
+            analytics=analytics,
+            window=norm_window,
+            build_sha=build_sha,
+            built_at=built_at,
+            epoch_id=epoch_id,
+        )
+    if norm_window == "since_deploy" and cutoff_ms > 0:
+        rebs_chk = [r for r in (ap_attr.get("rebalances") or []) if isinstance(r, dict)]
+        ap_st_chk = ov.get("autopilot") if isinstance(ov.get("autopilot"), dict) else (_read_json(data_root / "hl_autopilot" / "state.json") or {})
+        ap_lt_chk = int(_f(ap_st_chk.get("last_tick_ms") or ap_st_chk.get("observed_at_ms"), 0.0))
+        max_r_ts = max((int(_f(r.get("ts_ms"))) for r in rebs_chk), default=0)
+        now_ms_chk = int(datetime.now(tz=timezone.utc).timestamp() * 1000.0)
+        anchor_chk = max(ap_lt_chk, max_r_ts) or now_ms_chk
+        eff_churn_cut = max(cutoff_ms, anchor_chk - 86_400_000)
+        turnover_24h_pct = round(
+            sum(
+                max(0.0, _f(((r.get("drift_breakdown") or {}).get("optimizer_target_jump_pct"))))
+                for r in rebs_chk
+                if int(_f(r.get("ts_ms"))) >= eff_churn_cut
+            ),
+            2,
+        )
+    else:
+        turnover_24h_pct = _f(ap_attr.get("target_jump_turnover_24h_pct"))
     max_nav_move = _f(ap_attr.get("max_sleeve_nav_move_24h_pct"))
     target_churn = turnover_24h_pct > 20.0 and max_nav_move < 0.5
     checks.append(

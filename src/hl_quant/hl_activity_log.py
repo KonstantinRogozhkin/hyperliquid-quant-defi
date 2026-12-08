@@ -38,6 +38,8 @@ MM_AUDIT_FILE = "hl_mm_testnet/mm_audit.jsonl"
 DEFAULT_LIMIT = 500
 MAX_LIMIT = 2000
 _PER_SOURCE_TAIL = 300
+_WORKER_RUNS_SCAN_LIMIT = 5_000
+_WORKER_RUNS_NON_OK_CAP = 100
 _TRADES_TAIL = 60
 _LIST_CAP = 12
 
@@ -443,9 +445,26 @@ def _risk_events(data_root: Path) -> list[dict[str, Any]]:
 # --------------------------------------------------------------------------- scheduler
 
 
+_JOB_STRATEGY_OVERRIDES: dict[str, str] = {
+    "autopilot_allocator": "autopilot",
+    "stat_arb_exit_monitor": "stat_arb_paper",
+    "xs_meta_combiner": "xs_meta_combiner",
+    "xsec_alpha": "xsec_alpha_paper",
+    "xsec_alpha_paper": "xsec_alpha_paper",
+    "xs_funding_shock": "xs_funding_shock_paper",
+    "xs_funding_shock_paper": "xs_funding_shock_paper",
+    "xs_session_vol": "xs_session_vol_paper",
+    "xs_session_vol_paper": "xs_session_vol_paper",
+    "xs_clv_pressure": "xs_clv_pressure_paper",
+    "xs_clv_pressure_paper": "xs_clv_pressure_paper",
+    "xs_funding_vr": "xs_funding_vr_paper",
+    "xs_funding_vr_paper": "xs_funding_vr_paper",
+}
+
+
 def _job_strategy(job: str) -> str | None:
     key = job.strip().lower()
-    return CANONICAL_STRATEGY_MAP.get(key)
+    return _JOB_STRATEGY_OVERRIDES.get(key) or CANONICAL_STRATEGY_MAP.get(key)
 
 
 def _job_level(state: str) -> str:
@@ -460,7 +479,21 @@ def _job_level(state: str) -> str:
 
 def _scheduler_events(data_root: Path, tail_fn: TailFn) -> list[dict[str, Any]]:
     events: list[dict[str, Any]] = []
-    runs = _tail_records(tail_fn, data_root / WORKER_RUNS_FILE, _PER_SOURCE_TAIL)
+    all_runs = _tail_records(tail_fn, data_root / WORKER_RUNS_FILE, _WORKER_RUNS_SCAN_LIMIT)
+    if all_runs:
+        if len(all_runs) > _PER_SOURCE_TAIL:
+            older_runs = all_runs[:-_PER_SOURCE_TAIL]
+            recent_tail = all_runs[-_PER_SOURCE_TAIL:]
+            preserved_non_ok = [
+                item
+                for item in older_runs
+                if str(item[1].get("state") or "unknown").strip().lower() != "ok"
+            ][-_WORKER_RUNS_NON_OK_CAP:]
+            runs = preserved_non_ok + recent_tail
+        else:
+            runs = all_runs
+    else:
+        runs = []
     if runs:
         for raw, rec in runs:
             ts_ms = _i(rec.get("ts_ms"))
@@ -597,12 +630,14 @@ def _trade_events(data_root: Path) -> list[dict[str, Any]]:
                 row.get("pair") or row.get("coin") or row.get("base_symbol") or row.get("spot_pair") or row.get("symbol") or ""
             )[:40]
             pnl = row.get("final_net_pnl_usd")
+            pnl_val = _f(pnl, float("nan"))
+            pnl_finite = pnl is not None and math.isfinite(pnl_val)
             notional = row.get("leg_notional_usd") or row.get("notional_usd")
             parts_en: list[str] = []
             parts_ru: list[str] = []
-            if pnl is not None and math.isfinite(_f(pnl, float("nan"))):
-                parts_en.append(f"PnL {_f(pnl):+,.2f} $")
-                parts_ru.append(f"PnL {_f(pnl):+,.2f} $")
+            if pnl_finite:
+                parts_en.append(f"PnL {pnl_val:+,.2f} $")
+                parts_ru.append(f"PnL {pnl_val:+,.2f} $")
             if notional is not None and _f(notional) > 0:
                 parts_en.append(f"notional ${_f(notional):,.0f}")
                 parts_ru.append(f"объём ${_f(notional):,.0f}")
@@ -627,7 +662,7 @@ def _trade_events(data_root: Path) -> list[dict[str, Any]]:
                     context={
                         "action": action,
                         "symbol": sym,
-                        "final_net_pnl_usd": round(_f(pnl), 4) if pnl is not None else None,
+                        "final_net_pnl_usd": round(pnl_val, 4) if pnl_finite else None,
                     },
                 )
             )

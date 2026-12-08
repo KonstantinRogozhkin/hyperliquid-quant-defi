@@ -11,10 +11,12 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+import html
 import json
 import os
 from pathlib import Path
 import re
+import sys
 import tempfile
 import threading
 import time
@@ -192,11 +194,38 @@ def default_inprocess_job_specs(*, plane: str = "execution") -> list[InProcessJo
     ]
 
 
+def _format_inprocess_alert_html(
+    *,
+    job: InProcessJobSpec,
+    recovered: bool,
+    result: InProcessRunResult,
+    build_sha: str,
+    observed_at_utc: str,
+) -> str:
+    icon = "🟢" if recovered else "🚨"
+    title = f"hl-worker: восстановлен {job.name}" if recovered else f"hl-worker: сбой {job.name}"
+    err_html = (
+        f"<p><b>Ошибка:</b> <code>{html.escape(result.error[:240])}</code></p>"
+        if (not recovered and result.error)
+        else ""
+    )
+    return (
+        f"<h1>{icon} {html.escape(title)}</h1>"
+        f"<p><b>Время:</b> {html.escape(observed_at_utc)} · <b>SHA:</b> <code>{html.escape(build_sha[:12])}</code><br>"
+        f"<b>Расписание:</b> <code>every {job.interval_s:g}s (in-process)</code> · "
+        f"<b>Exit code:</b> <code>{0 if result.ok else 1}</code> · "
+        f"<b>Время:</b> {result.duration_s:.2f}s</p>"
+        f"{err_html}"
+        "<footer>Автоматический watchdog hl_quant.apps.inprocess_worker</footer>"
+    )
+
+
 class InProcessLoopRunner:
     """Executes registered fast jobs in-process with scheduler-compatible telemetry and lock-merge."""
 
     RUNS_LOG_MAX_BYTES = 2_000_000
     RUNS_LOG_KEEP_LINES = 5_000
+    OK_RUN_LOG_INTERVAL_S = 900.0
 
     def __init__(
         self,
@@ -205,6 +234,9 @@ class InProcessLoopRunner:
         jobs: Sequence[InProcessJobSpec] | None = None,
         plane: str = "execution",
         build_sha: str | None = None,
+        ok_run_log_interval_s: float = OK_RUN_LOG_INTERVAL_S,
+        alert_sender: Callable[[str], Any] | None = None,
+        alert_cooldown_s: float = 3600.0,
     ) -> None:
         self.data_dir = Path(data_dir)
         self.plane = str(plane or "execution").strip().lower() or "execution"
@@ -216,12 +248,97 @@ class InProcessLoopRunner:
         self.runs_log_path = self.data_dir / "hl_worker_runs.jsonl"
         self.runs_log_lock_path = self.data_dir / "hl_worker_runs.lock"
         self.build_sha = build_sha or os.environ.get("HL_BUILD_SHA", "dev")
+        self.ok_run_log_interval_s = max(0.0, float(ok_run_log_interval_s))
+        self._alert_sender = alert_sender
+        self.alert_cooldown_s = max(0.0, float(alert_cooldown_s))
         self.started_at_utc = datetime.now(tz=timezone.utc)
         self._last_run_mono: dict[str, float] = {}
+        self._last_job_ok: dict[str, bool] = {}
+        self._last_ok_logged_ts: dict[str, float] = {}
+        self._alerted_failed_jobs: set[str] = set()
+        self._last_failure_alert_ts: dict[str, float] = {}
+        self._last_failure_alert_utc: dict[str, str] = {}
         self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
         self._runs_lock = threading.Lock()
         self._status_lock = threading.Lock()
+        self._hydrate_alert_state()
+
+    def _hydrate_alert_state(self) -> None:
+        if not self.status_path.is_file():
+            return
+        try:
+            parsed = json.loads(self.status_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError, TypeError):
+            return
+        if not isinstance(parsed, dict) or not isinstance(parsed.get("jobs"), list):
+            return
+        job_names = {j.name for j in self.jobs}
+        for item in parsed["jobs"]:
+            if not isinstance(item, dict):
+                continue
+            jname = str(item.get("name") or "")
+            if jname not in job_names:
+                continue
+            if bool(item.get("alerted_failed")):
+                self._alerted_failed_jobs.add(jname)
+            prev_alert_utc = item.get("last_failure_alert_utc")
+            if isinstance(prev_alert_utc, str) and prev_alert_utc.strip():
+                self._last_failure_alert_utc[jname] = prev_alert_utc.strip()
+                try:
+                    dt = datetime.strptime(prev_alert_utc.strip(), "%Y-%m-%d %H:%M:%S UTC").replace(tzinfo=timezone.utc)
+                    self._last_failure_alert_ts[jname] = dt.timestamp()
+                except ValueError:
+                    pass
+
+    def _maybe_send_alert(self, job: InProcessJobSpec, result: InProcessRunResult, *, end_dt: datetime) -> None:
+        end_str = end_dt.strftime("%Y-%m-%d %H:%M:%S UTC")
+        end_ts = end_dt.timestamp()
+        if self._alert_sender is None:
+            if result.ok:
+                self._alerted_failed_jobs.discard(job.name)
+                self._last_failure_alert_ts.pop(job.name, None)
+                self._last_failure_alert_utc.pop(job.name, None)
+            return
+
+        should_send = False
+        recovered = False
+        if not result.ok:
+            last_ts = self._last_failure_alert_ts.get(job.name)
+            if last_ts is None or (end_ts - last_ts) >= self.alert_cooldown_s:
+                should_send = True
+        elif job.name in self._alerted_failed_jobs:
+            should_send = True
+            recovered = True
+
+        if not should_send:
+            return
+        try:
+            rich = _format_inprocess_alert_html(
+                job=job,
+                recovered=recovered,
+                result=result,
+                build_sha=self.build_sha,
+                observed_at_utc=end_str,
+            )
+            dispatched = self._alert_sender(rich)
+        except Exception as exc:  # noqa: BLE001
+            print(
+                f"[hl-worker] failed to send in-process alert for {job.name}: {_redact_error(str(exc))}",
+                file=sys.stderr,
+                flush=True,
+            )
+            return
+        if dispatched is False:
+            return
+        if not recovered:
+            self._alerted_failed_jobs.add(job.name)
+            self._last_failure_alert_ts[job.name] = end_ts
+            self._last_failure_alert_utc[job.name] = end_str
+        else:
+            self._alerted_failed_jobs.discard(job.name)
+            self._last_failure_alert_ts.pop(job.name, None)
+            self._last_failure_alert_utc.pop(job.name, None)
 
     def register(self, job: InProcessJobSpec) -> None:
         """Register or replace an in-process job spec by name."""
@@ -301,8 +418,8 @@ class InProcessLoopRunner:
                     "last_error": result.error,
                     "runs_ok": int(prev.get("runs_ok", 0)) + (1 if result.ok else 0),
                     "runs_failed": int(prev.get("runs_failed", 0)) + (0 if result.ok else 1),
-                    "alerted_failed": False,
-                    "last_failure_alert_utc": None,
+                    "alerted_failed": job.name in self._alerted_failed_jobs,
+                    "last_failure_alert_utc": self._last_failure_alert_utc.get(job.name),
                     "next_run_utc": next_str,
                     "in_process": True,
                     "detail": result.detail,
@@ -320,13 +437,14 @@ class InProcessLoopRunner:
                 cur_plane = dict(planes_meta.get(job.plane) or {})
                 cur_plane.setdefault("started_at_utc", self.started_at_utc.strftime("%Y-%m-%d %H:%M UTC"))
                 cur_plane.setdefault("heartbeat_utc", end_str)
+                cur_plane.setdefault("build_sha", self.build_sha)
                 cur_plane["in_process_heartbeat_utc"] = end_str
                 planes_meta[job.plane] = cur_plane
 
                 payload: dict[str, Any] = {
                     **disk_doc,
                     "service": str(disk_doc.get("service") or "hl-worker"),
-                    "plane": str(disk_doc.get("plane") or ("multi" if len(planes_meta) > 1 else self.plane)),
+                    "plane": "multi" if len(planes_meta) > 1 else str(disk_doc.get("plane") or self.plane),
                     "build_sha": str(disk_doc.get("build_sha") or self.build_sha),
                     "started_at_utc": str(
                         disk_doc.get("started_at_utc") or self.started_at_utc.strftime("%Y-%m-%d %H:%M UTC")
@@ -367,20 +485,32 @@ class InProcessLoopRunner:
             job=job.name, ok=ok, duration_s=duration_s, detail=detail, error=error, ts_ms=ts_ms
         )
         self._last_run_mono[job.name] = time.monotonic()
-        self._append_run_record(
-            {
-                "ts_ms": ts_ms,
-                "finished_at_utc": end_dt.strftime("%Y-%m-%d %H:%M:%S UTC"),
-                "job": job.name,
-                "state": "ok" if ok else "failed",
-                "exit_code": 0 if ok else 1,
-                "duration_s": duration_s,
-                "attempts": 1,
-                "last_error": error,
-                "in_process": True,
-                "detail": detail,
-            }
-        )
+        self._maybe_send_alert(job, result, end_dt=end_dt)
+
+        prev_ok = self._last_job_ok.get(job.name)
+        end_ts_s = end_dt.timestamp()
+        last_ok_ts = self._last_ok_logged_ts.get(job.name)
+        state_changed = prev_ok is None or prev_ok != ok
+        ok_log_due = last_ok_ts is None or (end_ts_s - last_ok_ts) >= self.ok_run_log_interval_s
+        if (not ok) or state_changed or ok_log_due:
+            self._append_run_record(
+                {
+                    "ts_ms": ts_ms,
+                    "finished_at_utc": end_dt.strftime("%Y-%m-%d %H:%M:%S UTC"),
+                    "job": job.name,
+                    "state": "ok" if ok else "failed",
+                    "exit_code": 0 if ok else 1,
+                    "duration_s": duration_s,
+                    "attempts": 1,
+                    "last_error": error,
+                    "in_process": True,
+                    "detail": detail,
+                }
+            )
+            if ok:
+                self._last_ok_logged_ts[job.name] = end_ts_s
+        self._last_job_ok[job.name] = ok
+
         self._merge_status_entry(job, result, start_dt=start_dt, end_dt=end_dt)
         return result
 

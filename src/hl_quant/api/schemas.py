@@ -104,6 +104,8 @@ class TradeTimelineSnapshotModel(_FlexibleModel):
     spot_1h_apr: float | None = None
     ewma_24h_apr: float | None = None
     fixed_yu_apr: float | None = None
+    px_long: float | None = None
+    px_short: float | None = None
     cum_funding_usd: float = 0.0
     cum_fees_usd: float = 0.0
     net_pnl_usd: float = 0.0
@@ -141,6 +143,7 @@ class ReconciliationBridgeResponse(_FlexibleModel):
     effective_window: str
     window_applied: bool
     window_note: str | None = None
+    paper_source: str | None = None
     deploy_epoch: DeployEpochModel
     strategy_id: str
     mode: str
@@ -156,8 +159,8 @@ class TkanHealthModel(_FlexibleModel):
     weights_artifact_loaded: bool
     warmup_progress_pct: float
     inference_p99_us: float | None = None
-    rolling_ic_1s: float
-    rolling_ic_5s: float
+    rolling_ic_1s: float | None = None
+    rolling_ic_5s: float | None = None
     active_tilt_p90_bps: float
     tilt_std_bps: float
     ic_by_coin: dict[str, float] = Field(default_factory=dict)
@@ -184,10 +187,14 @@ class MmDiagnosticsResponse(_FlexibleModel):
     strategy_id: str
     mode: str
     total_coins: int
+    universe_coins_count: int | None = None
     active_coins_count: int
     paused_coins_count: int
+    dominant_pause_reason: str | None = None
+    pause_reasons_breakdown: dict[str, int] = Field(default_factory=dict)
     active_quoting_ratio: float
     tkan_health: TkanHealthModel
+    feature_health: dict[str, Any] | None = None
     venue_fee_viability: dict[str, Any] = Field(default_factory=dict)
     horizon_calibration_audit: HorizonCalibrationAuditModel
     universe_selector_audit: list[UniverseSelectorAuditItem] = Field(default_factory=list)

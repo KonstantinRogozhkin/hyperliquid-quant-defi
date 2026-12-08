@@ -28,6 +28,19 @@ from pathlib import Path
 import time
 from typing import Any
 
+from hl_quant.apps.low_latency_calibration import (
+    _CachedCoinCalibration,
+    _extract_resting_oid,
+    _file_stat_sig,
+    _filter_quote_leg_dust,
+    _parse_calibration_entries,
+    _trade_dedup_key,
+    build_coin_quote_context,
+    ingest_calibration_to_factor_store,
+    load_tkan_engines_from_disk,
+    merge_unified_mm_universe,
+    reconcile_paper_adapter_on_boot,
+)
 from hl_quant.data.market_data_bus import (
     MarketDataBus,
     MarketDataSnapshot,
@@ -40,12 +53,14 @@ from hl_quant.domain.instruments import (
     is_crypto_dvol_sensitive_coin,
     is_hip3_growth_market,
 )
-from hl_quant.domain.mm_universe import (
-    UnifiedMMUniverseResult,
-    resolve_unified_mm_universe,
-)
+from hl_quant.domain.mm_universe import UnifiedMMUniverseResult
 from hl_quant.execution_core import ExecutionCore, PaperL2QueueAdapter
 from hl_quant.hl_circuit_breaker import is_entries_halted
+from hl_quant.hl_lob_tkan import (
+    OnlineTKANEngine,
+    RollingAlphaDecayMonitor,
+    TemporalKANSplineForecaster,
+)
 from hl_quant.hl_mm_avellaneda_stoikov import (
     ASParams,
     MMQuoteDecision,
@@ -54,14 +69,9 @@ from hl_quant.hl_mm_avellaneda_stoikov import (
 from hl_quant.hl_testnet_executor import (
     AssetSpec,
     PlannedOrder,
-    extract_hl_order_statuses,
     safe_int,
 )
-from hl_quant.order_ledger import (
-    BootReconciliationReport,
-    OrderEventType,
-    OrderState,
-)
+from hl_quant.order_ledger import BootReconciliationReport
 
 _ORIG_IS_ENTRIES_HALTED = is_entries_halted
 
@@ -91,6 +101,7 @@ class LowLatencyRunnerConfig:
     min_quote_reprice_interval_ms: float = 0.0
     min_requote_deadband_bps: float = 0.0
     emergency_reprice_bps: float = 12.0
+    min_book_spread_bps: float | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -117,6 +128,11 @@ class _ActiveQuoteState:
     bid_sz: float
     ask_sz: float
     resting_orders: list[tuple[int, str]]  # (oid, cloid)
+    bid_reduce_only: bool = False
+    ask_reduce_only: bool = False
+
+
+_DEFAULT_HIP3_MIN_BOOK_SPREAD_BPS = 1.2
 
 
 # --------------------------------------------------------------------------- Pure Helpers
@@ -168,64 +184,6 @@ def _env_nonneg_float(name: str, default: float = 0.0) -> float:
     return val if (math.isfinite(val) and val >= 0.0) else default
 
 
-def _extract_resting_oid(envelope: dict[str, Any]) -> int | None:
-    statuses, err = extract_hl_order_statuses(envelope.get("response"))
-    if err is not None:
-        return None
-    for st in statuses:
-        if isinstance(st, dict) and isinstance(st.get("resting"), dict):
-            return safe_int(st["resting"].get("oid"))
-    return None
-
-
-def _read_mm_universe_file(data_root: Path) -> tuple[list[str], dict[str, str]] | None:
-    """Read synchronized post-eviction ``active_coins`` and ``toxic_evicted_coins`` from ``hl_mm_universe.json``."""
-    uni_path = Path(data_root) / "hl_mm_universe.json"
-    if not uni_path.is_file():
-        return None
-    try:
-        doc = json.loads(uni_path.read_text(encoding="utf-8"))
-    except Exception:
-        return None
-    if not isinstance(doc, Mapping):
-        return None
-    raw_active = doc.get("active_coins")
-    if not isinstance(raw_active, list):
-        return None
-
-    evicted_map: dict[str, str] = {}
-    raw_evicted = doc.get("toxic_evicted_coins")
-    if isinstance(raw_evicted, Mapping):
-        evicted_map = {str(k).strip(): str(v) for k, v in raw_evicted.items() if str(k).strip()}
-    elif isinstance(raw_evicted, list):
-        evicted_map = {str(k).strip(): "toxic_evicted" for k in raw_evicted if str(k).strip()}
-    evicted_keys = {canonicalize_coin(c).upper() for c in evicted_map}
-
-    clean_active: list[str] = []
-    seen: set[str] = set()
-    for raw_c in raw_active:
-        c = str(raw_c or "").strip()
-        if not c:
-            continue
-        k = canonicalize_coin(c).upper()
-        if not k or k in seen or k in evicted_keys:
-            continue
-        seen.add(k)
-        clean_active.append(c)
-
-    if not clean_active and not evicted_map:
-        return None
-    return clean_active, evicted_map
-
-
-def _trade_dedup_key(coin: str, tr: Mapping[str, Any]) -> str:
-    tid = tr.get("tid")
-    if tid is not None and str(tid).strip() != "":
-        return f"tid:{coin}:{tid}"
-    tx_hash = str(tr.get("hash") or "").strip()
-    return f"fb:{coin}:{tr.get('time')}:{tr.get('side')}:{tr.get('px')}:{tr.get('sz')}:{tx_hash}"
-
-
 # --------------------------------------------------------------------------- Event-Driven Runner
 
 
@@ -247,6 +205,8 @@ class LowLatencyExecutionRunner:
         btc_dvol: float | None = None,
         btc_dvol_24h_ratio: float | None = None,
         default_sigma_1s_bps: float = 1.5,
+        tkan_forecasters: Mapping[str, TemporalKANSplineForecaster] | None = None,
+        alpha_decay_monitors: Mapping[str, RollingAlphaDecayMonitor] | None = None,
     ) -> None:
         self.config: LowLatencyRunnerConfig = config
         self.data_root: Path | None = Path(data_root) if data_root is not None else None
@@ -280,6 +240,17 @@ class LowLatencyExecutionRunner:
             if (math.isfinite(config.fast_scratch_age_sec) and config.fast_scratch_age_sec > 0.0)
             else _env_nonneg_float("HL_MM_FAST_SCRATCH_SEC", 0.0)
         )
+        if (
+            config.min_book_spread_bps is not None
+            and math.isfinite(config.min_book_spread_bps)
+            and config.min_book_spread_bps >= 0.0
+        ):
+            self._min_book_spread_bps: float = float(config.min_book_spread_bps)
+        else:
+            self._min_book_spread_bps = _env_nonneg_float(
+                "HL_MM_MIN_BOOK_SPREAD_BPS",
+                _DEFAULT_HIP3_MIN_BOOK_SPREAD_BPS,
+            )
         self._use_unified_mm_universe: bool = bool(config.use_unified_mm_universe) or _env_flag(
             "HL_MM_UNIFIED_UNIVERSE"
         )
@@ -292,11 +263,41 @@ class LowLatencyExecutionRunner:
         self.last_boot_reconciliation: BootReconciliationReport | None = None
         self._seen_trade_keys: dict[str, set[str]] = {}
         self._seen_trade_order: dict[str, deque[str]] = {}
-        self._coin_params_cache: dict[str, tuple[tuple[int, int, bool, float, float], AssetSpec, ASParams]] = {}
+        self._coin_params_cache: dict[
+            str,
+            tuple[tuple[int, int, bool, float, float, float, int], AssetSpec, ASParams, float, float],
+        ] = {}
         self._decision_cache: dict[str, tuple[tuple[Any, ...], MMQuoteDecision]] = {}
         self._cb_stat_cache: tuple[tuple[int, int, int] | None, tuple[bool, str]] | None = None
+        self._calibration_file_stat_cache: tuple[int, int, int] | None = None
+        self._calibration_loaded_once: bool = False
+        self._calibration_version: int = 0
+        self._calibration_by_coin: dict[str, _CachedCoinCalibration] = {}
+        self._calibration_by_canon: dict[str, _CachedCoinCalibration] = {}
+        self._tkan_stat_cache: tuple[tuple[int, int, int] | None, ...] | None = None
+        self._tkan_loaded_once: bool = False
+        self._explicit_tkan_forecasters: dict[str, TemporalKANSplineForecaster] = {
+            str(k): v for k, v in (tkan_forecasters or {}).items() if v is not None and v.is_fitted
+        }
+        self._explicit_tkan_monitors: dict[str, RollingAlphaDecayMonitor] = {
+            str(k): v for k, v in (alpha_decay_monitors or {}).items() if v is not None
+        }
+        self._tkan_engines: dict[str, OnlineTKANEngine] = {}
+        self._tkan_engines_by_canon: dict[str, OnlineTKANEngine] = {}
         self._book_last_seen_ms: dict[str, int] = {}
         self.last_decisions: dict[str, MMQuoteDecision] = {}
+
+        if self._explicit_tkan_forecasters:
+            for c_tk, fc_obj in self._explicit_tkan_forecasters.items():
+                eng = OnlineTKANEngine(fc_obj, self._explicit_tkan_monitors.get(c_tk))
+                self._tkan_engines[c_tk] = eng
+                ck = canonicalize_coin(c_tk).upper()
+                if ck:
+                    self._tkan_engines_by_canon[ck] = eng
+
+        if self.data_root is not None:
+            self._refresh_calibration_cache_if_needed(now_ms=int(time.time() * 1000))
+            self._refresh_tkan_cache_if_needed()
 
         if not self._explicit_mm_coins and self.data_root is not None:
             uni_path = self.data_root / "hl_mm_universe.json"
@@ -314,79 +315,102 @@ class LowLatencyExecutionRunner:
     def _universe_file_stat_sig(self) -> tuple[int, int, int] | None:
         if self.data_root is None:
             return None
-        uni_path = self.data_root / "hl_mm_universe.json"
-        try:
-            st = uni_path.stat()
-            return (st.st_mtime_ns, st.st_size, st.st_ino)
-        except OSError:
+        return _file_stat_sig(self.data_root / "hl_mm_universe.json")
+
+    def _get_coin_calibration(self, coin: str) -> _CachedCoinCalibration | None:
+        cal = self._calibration_by_coin.get(coin)
+        if cal is not None:
+            return cal
+        if not self._calibration_by_canon:
             return None
+        canon = canonicalize_coin(coin).upper()
+        return self._calibration_by_canon.get(canon) if canon else None
+
+    def _get_tkan_engine(self, coin: str) -> OnlineTKANEngine | None:
+        eng = self._tkan_engines.get(coin)
+        if eng is not None:
+            return eng
+        if not self._tkan_engines_by_canon:
+            return None
+        canon = canonicalize_coin(coin).upper()
+        return self._tkan_engines_by_canon.get(canon) if canon else None
+
+    def _refresh_calibration_cache_if_needed(self, *, now_ms: int) -> bool:
+        """Stat-cached refresh of ``hl_mm_calibration/calibration.json`` (zero JSON parsing unless changed)."""
+        if self.data_root is None:
+            return False
+        cal_path = self.data_root / "hl_mm_calibration" / "calibration.json"
+        sig = _file_stat_sig(cal_path)
+        if self._calibration_loaded_once and sig == self._calibration_file_stat_cache:
+            return False
+        self._calibration_loaded_once = True
+        self._calibration_file_stat_cache = sig
+        if sig is None:
+            if self._calibration_by_coin or self._calibration_by_canon:
+                self._calibration_by_coin = {}
+                self._calibration_by_canon = {}
+                self._calibration_version += 1
+                self._coin_params_cache.clear()
+                self._decision_cache.clear()
+                return True
+            return False
+        try:
+            loaded = json.loads(cal_path.read_text(encoding="utf-8"))
+        except Exception:
+            return False
+        if not isinstance(loaded, Mapping):
+            return False
+        by_coin, by_canon = _parse_calibration_entries(loaded)
+        self._calibration_by_coin = by_coin
+        self._calibration_by_canon = by_canon
+        self._calibration_version += 1
+        self._coin_params_cache.clear()
+        self._decision_cache.clear()
+        ingest_calibration_to_factor_store(self.factor_store, loaded, now_ms=now_ms)
+        return True
+
+    def _refresh_tkan_cache_if_needed(self) -> bool:
+        """Stat-cached refresh of ``tkan_models.json`` & persisted ``RollingAlphaDecayMonitor`` state."""
+        if self.data_root is None:
+            return False
+        model_paths = (
+            self.data_root / "hl_mm_calibration" / "tkan_models.json",
+            self.data_root / "hl_mm_paper_queue" / "tkan_models.json",
+        )
+        mon_path = self.data_root / "hl_mm_paper_queue" / "tkan_monitor_state.json"
+        sig = (*(_file_stat_sig(p) for p in model_paths), _file_stat_sig(mon_path))
+        if self._tkan_loaded_once and sig == self._tkan_stat_cache:
+            return False
+        self._tkan_loaded_once = True
+        self._tkan_stat_cache = sig
+        if all(s is None for s in sig[: len(model_paths)]):
+            if not self._explicit_tkan_forecasters and (self._tkan_engines or self._tkan_engines_by_canon):
+                self._tkan_engines.clear()
+                self._tkan_engines_by_canon.clear()
+                self._decision_cache.clear()
+                return True
+            return False
+        loaded_engines = load_tkan_engines_from_disk(
+            self.data_root,
+            prev_engines=self._tkan_engines,
+            explicit_forecasters=self._explicit_tkan_forecasters,
+            explicit_monitors=self._explicit_tkan_monitors,
+            model_paths=model_paths,
+            mon_path=mon_path,
+            mon_present=(sig[-1] is not None),
+        )
+        if loaded_engines is None:
+            return False
+        self._tkan_engines, self._tkan_engines_by_canon = loaded_engines
+        self._decision_cache.clear()
+        return True
 
     def reconcile_on_boot(self, *, now_ms: int | None = None) -> BootReconciliationReport | None:
         """Run clean startup reconciliation on ``OrderLedger`` against in-memory paper/shadow adapter state."""
-        if (
-            self.execution_core is None
-            or self.execution_core.ledger is None
-            or self.execution_core.ledger.read_only
-            or not isinstance(self.execution_core.adapter, PaperL2QueueAdapter)
-        ):
-            return None
-        ledger = self.execution_core.ledger
-        adapter = self.execution_core.adapter
-        venue = adapter.mode
         ts_v = int(now_ms if now_ms is not None else time.time() * 1000)
-
-        # Cleanly transition stale prior-process paper_l2 resting orders to CANCEL_PENDING before boot reconciliation
-        live_oids = set(adapter._resting_orders.keys())
-        live_cloids = {ro.cloid for ro in adapter._resting_orders.values()}
-        for rec in ledger.get_open_orders(venue=venue):
-            in_adapter = (rec.cloid in live_cloids) or (rec.oid is not None and rec.oid in live_oids)
-            if not in_adapter and rec.state != OrderState.CANCEL_PENDING:
-                ledger.append_event(
-                    OrderEventType.CANCEL_REQUESTED,
-                    cloid=rec.cloid,
-                    oid=rec.oid,
-                    venue=rec.venue,
-                    strategy_id=rec.strategy_id,
-                    coin=rec.coin,
-                    side=rec.side,
-                    tif=rec.tif,
-                    reduce_only=rec.reduce_only,
-                    limit_px=rec.limit_px,
-                    order_sz=rec.order_sz,
-                    payload={"reason": "paper_boot_stale_cleanup"},
-                    ts_ms=ts_v,
-                )
-
-        # Restore persisted paper positions into a cold-booted empty adapter so restarts stay drift-free
-        last_px_map = ledger._last_fill_prices(venue=venue)
-        if not adapter.positions:
-            persisted_pos = ledger.get_net_positions(venue=venue)
-            for coin, qty in persisted_pos.items():
-                if abs(qty) > 1e-12:
-                    adapter.positions[coin] = float(qty)
-                    ref_px = last_px_map.get(coin)
-                    if ref_px is not None and ref_px > 0.0:
-                        adapter.entry_prices[coin] = ref_px
-
-        acct = adapter.fetch_account(ts_ms=ts_v)
-        all_pos_coins = set(acct.positions_sz.keys()) | set(ledger.get_net_positions(venue=venue).keys())
-        mark_prices: dict[str, float] = {}
-        for coin in all_pos_coins:
-            px = adapter._mark_px(coin)
-            if px <= 0.0:
-                px = last_px_map.get(coin, 1.0)
-            if px > 0.0 and math.isfinite(px):
-                mark_prices[coin] = px
-
-        report = ledger.reconcile_on_boot(
-            exchange_open_orders=list(acct.open_orders),
-            exchange_positions=dict(acct.positions_sz),
-            recent_fills=adapter.fetch_fills(),
-            venue=venue,
-            mark_prices=mark_prices or None,
-            now_ms=ts_v,
-        )
-        self.last_boot_reconciliation = report
+        report = reconcile_paper_adapter_on_boot(self.execution_core, ts_v=ts_v)
+        if report is not None:
+            self.last_boot_reconciliation = report
         return report
 
     def refresh_unified_universe(self, *, max_coins: int = 6) -> UnifiedMMUniverseResult | None:
@@ -394,48 +418,16 @@ class LowLatencyExecutionRunner:
         if self.data_root is None:
             return None
         self._universe_file_stat_cache = self._universe_file_stat_sig()
-        res = resolve_unified_mm_universe(
+        res, next_coins = merge_unified_mm_universe(
             self.data_root,
             self.registry,
             fallback_coins=self._fallback_mm_coins,
             max_coins=max_coins,
+            liquid_fallback_enabled=_env_flag("HL_MM_LIQUID_FALLBACK_ENABLED"),
         )
-        uni_file = _read_mm_universe_file(self.data_root)
-        if uni_file is not None:
-            uni_active, uni_evicted = uni_file
-            merged_evicted = {**uni_evicted, **res.evicted_toxic_coins}
-            evicted_keys = {canonicalize_coin(c).upper() for c in merged_evicted}
-            filtered_keys = {canonicalize_coin(c).upper() for c in res.registry_filtered_out}
-            cap = max(0, int(max_coins))
-            clean_selected: list[str] = []
-            for c in uni_active:
-                c_key = canonicalize_coin(c).upper()
-                if c_key in evicted_keys or c_key in filtered_keys:
-                    continue
-                if cap == 0 or len(clean_selected) < cap:
-                    if cap > 0:
-                        clean_selected.append(c)
-            if not clean_selected and _env_flag("HL_MM_LIQUID_FALLBACK_ENABLED"):
-                for c in res.selected_coins:
-                    c_key = canonicalize_coin(c).upper()
-                    if c_key in evicted_keys or c_key in filtered_keys:
-                        continue
-                    if cap == 0 or len(clean_selected) < cap:
-                        if cap > 0:
-                            clean_selected.append(c)
-            res = UnifiedMMUniverseResult(
-                selected_coins=clean_selected,
-                evicted_toxic_coins=merged_evicted,
-                source_calibration_coins=res.source_calibration_coins,
-                registry_filtered_out=res.registry_filtered_out,
-            )
-            self.last_unified_universe = res
-            self.mm_coins = tuple(clean_selected)
-            return res
-
         self.last_unified_universe = res
-        if res.selected_coins or res.evicted_toxic_coins or res.registry_filtered_out:
-            self.mm_coins = tuple(res.selected_coins)
+        if next_coins is not None:
+            self.mm_coins = next_coins
         return res
 
     def _advance_paper_fills(
@@ -548,6 +540,9 @@ class LowLatencyExecutionRunner:
                 "ask_px": st.ask_px,
                 "bid_sz": st.bid_sz,
                 "ask_sz": st.ask_sz,
+                "bid_reduce_only": st.bid_reduce_only,
+                "ask_reduce_only": st.ask_reduce_only,
+                "reduce_only": bool(st.bid_reduce_only or st.ask_reduce_only),
                 "oids": [oid for oid, _ in st.resting_orders],
             }
             for coin, st in self._active_quotes.items()
@@ -576,7 +571,7 @@ class LowLatencyExecutionRunner:
             cancelled += self._cancel_coin_quote(coin)
         return cancelled
 
-    def _resolve_coin_spec_and_params(self, coin: str) -> tuple[AssetSpec, ASParams]:
+    def _resolve_coin_quote_context(self, coin: str) -> tuple[AssetSpec, ASParams, float, float]:
         reg = self.registry
         inst_spec = reg.get(coin) if reg is not None else None
         override_params = self.as_params_by_coin.get(coin) or self.as_params
@@ -586,63 +581,29 @@ class LowLatencyExecutionRunner:
             self.config.hip3_growth_only,
             self.config.max_quote_age_ms,
             self._fast_scratch_age_sec,
+            self._min_book_spread_bps,
+            self._calibration_version,
         )
         cached = self._coin_params_cache.get(coin)
         if cached is not None and cached[0] == cache_key:
-            return cached[1], cached[2]
+            return cached[1], cached[2], cached[3], cached[4]
 
-        if inst_spec is not None:
-            is_growth = bool(inst_spec.growth_mode)
-            dfs: float | None = float(inst_spec.deployer_fee_scale) if is_growth else None
-            asset_spec = AssetSpec(
-                coin=coin,
-                sz_decimals=int(inst_spec.sz_decimals),
-                max_leverage=int(inst_spec.max_leverage),
-                only_isolated=bool(inst_spec.only_isolated),
-                growth_mode=is_growth,
-            )
-            spec_maker_bps = float(inst_spec.maker_fee_bps)
-        else:
-            is_growth = is_hip3_growth_market(coin)
-            dfs = 1.0 if is_growth else None
-            asset_spec = AssetSpec(
-                coin=coin,
-                sz_decimals=4,
-                max_leverage=20,
-                only_isolated=(":" in coin),
-                growth_mode=is_growth,
-            )
-            spec_maker_bps = 0.30 if is_growth else 1.5
+        asset_spec, base_params, eff_cal_floor, depth_tox_bps = build_coin_quote_context(
+            coin,
+            registry=reg,
+            override_params=override_params,
+            has_coin_override=(coin in self.as_params_by_coin),
+            hip3_growth_only=self.config.hip3_growth_only,
+            max_quote_age_ms=self.config.max_quote_age_ms,
+            fast_scratch_age_sec=self._fast_scratch_age_sec,
+            min_book_spread_bps=self._min_book_spread_bps,
+            cal_entry=self._get_coin_calibration(coin),
+        )
+        self._coin_params_cache[coin] = (cache_key, asset_spec, base_params, eff_cal_floor, depth_tox_bps)
+        return asset_spec, base_params, eff_cal_floor, depth_tox_bps
 
-        base_params = override_params
-        if base_params is None:
-            base_params = ASParams.retargeted_hip3_growth(
-                hip3_growth_mode=is_growth,
-                hip3_growth_only=self.config.hip3_growth_only,
-                deployer_fee_scale=dfs,
-                maker_fee_bps=spec_maker_bps,
-                min_book_spread_bps=0.0,
-                max_quoting_half_spread_bps=0.0,
-                exclude_compressed_majors=False,
-                max_quote_age_sec=self.config.max_quote_age_ms / 1000.0,
-                fast_scratch_age_sec=self._fast_scratch_age_sec,
-            )
-        else:
-            eff_fast_scratch = (
-                base_params.fast_scratch_age_sec
-                if base_params.fast_scratch_age_sec > 0.0
-                else self._fast_scratch_age_sec
-            )
-            base_params = replace(
-                base_params,
-                hip3_growth_mode=is_growth,
-                hip3_growth_only=self.config.hip3_growth_only,
-                deployer_fee_scale=dfs if is_growth else base_params.deployer_fee_scale,
-                maker_fee_bps=spec_maker_bps if (inst_spec is not None and not is_growth) else base_params.maker_fee_bps,
-                max_quote_age_sec=self.config.max_quote_age_ms / 1000.0,
-                fast_scratch_age_sec=eff_fast_scratch,
-            )
-        self._coin_params_cache[coin] = (cache_key, asset_spec, base_params)
+    def _resolve_coin_spec_and_params(self, coin: str) -> tuple[AssetSpec, ASParams]:
+        asset_spec, base_params, _, _ = self._resolve_coin_quote_context(coin)
         return asset_spec, base_params
 
     def _current_inventory(self, coin: str, inventory_by_coin: Mapping[str, float] | None) -> float:
@@ -676,36 +637,38 @@ class LowLatencyExecutionRunner:
         ts_ms: int,
     ) -> tuple[int, list[tuple[int, str]]]:
         planned: list[PlannedOrder] = []
-        if decision.bid_px is not None and decision.bid_sz > 0.0:
-            bid_ntl = float(decision.bid_px) * float(decision.bid_sz)
-            if bool(decision.bid_reduce_only) or bid_ntl >= 10.0:
-                planned.append(
-                    PlannedOrder(
-                        coin=coin,
-                        side="buy",
-                        sz=decision.bid_sz,
-                        limit_px=decision.bid_px,
-                        notional_usd=round(bid_ntl, 2),
-                        tif="Alo",
-                        reduce_only=bool(decision.bid_reduce_only),
-                        child_index=0,
-                    )
+        bid_px, bid_sz, bid_ro = _filter_quote_leg_dust(
+            decision.bid_px, decision.bid_sz, decision.bid_reduce_only
+        )
+        if bid_px is not None and bid_sz > 0.0:
+            planned.append(
+                PlannedOrder(
+                    coin=coin,
+                    side="buy",
+                    sz=bid_sz,
+                    limit_px=bid_px,
+                    notional_usd=round(bid_px * bid_sz, 2),
+                    tif="Alo",
+                    reduce_only=bid_ro,
+                    child_index=0,
                 )
-        if decision.ask_px is not None and decision.ask_sz > 0.0:
-            ask_ntl = float(decision.ask_px) * float(decision.ask_sz)
-            if bool(decision.ask_reduce_only) or ask_ntl >= 10.0:
-                planned.append(
-                    PlannedOrder(
-                        coin=coin,
-                        side="sell",
-                        sz=decision.ask_sz,
-                        limit_px=decision.ask_px,
-                        notional_usd=round(ask_ntl, 2),
-                        tif="Alo",
-                        reduce_only=bool(decision.ask_reduce_only),
-                        child_index=len(planned),
-                    )
+            )
+        ask_px, ask_sz, ask_ro = _filter_quote_leg_dust(
+            decision.ask_px, decision.ask_sz, decision.ask_reduce_only
+        )
+        if ask_px is not None and ask_sz > 0.0:
+            planned.append(
+                PlannedOrder(
+                    coin=coin,
+                    side="sell",
+                    sz=ask_sz,
+                    limit_px=ask_px,
+                    notional_usd=round(ask_px * ask_sz, 2),
+                    tif="Alo",
+                    reduce_only=ask_ro,
+                    child_index=len(planned),
                 )
+            )
 
         if not planned or self.config.dry_run or self.execution_core is None:
             return 0, []
@@ -804,6 +767,10 @@ class LowLatencyExecutionRunner:
                 stale_cancelled=cancelled,
             )
 
+        if self.data_root is not None:
+            self._refresh_calibration_cache_if_needed(now_ms=ts_ms)
+            self._refresh_tkan_cache_if_needed()
+
         if not self._explicit_mm_coins and self.data_root is not None:
             uni_sig = self._universe_file_stat_sig()
             uni_file_changed = uni_sig is not None and uni_sig != self._universe_file_stat_cache
@@ -848,6 +815,10 @@ class LowLatencyExecutionRunner:
                 for c in sorted(snap.books_by_coin.keys())
                 if canonicalize_coin(c).upper() not in evicted_keys
                 and (not self.config.hip3_growth_only or is_hip3_growth_market(c))
+                and not (
+                    (cal_fb := self._get_coin_calibration(c)) is not None
+                    and (cal_fb.toxic_at_calibration or not cal_fb.calibration_ok)
+                )
             ]
             if fallback_live:
                 target_coins = fallback_live
@@ -915,7 +886,38 @@ class LowLatencyExecutionRunner:
                 continue
             self._book_last_seen_ms[coin] = int(book.ts_ms or ts_ms)
 
-            asset_spec, eff_params = self._resolve_coin_spec_and_params(coin)
+            cal_entry = self._get_coin_calibration(coin)
+            if cal_entry is not None and (cal_entry.toxic_at_calibration or not cal_entry.calibration_ok):
+                if cal_entry.toxic_at_calibration:
+                    rej = cal_entry.reject_reason
+                    cal_halt_reason = (
+                        rej
+                        if (rej and rej.startswith("toxic_at_calibration:"))
+                        else (f"toxic_at_calibration:{rej}" if rej else "toxic_at_calibration")
+                    )
+                else:
+                    rej = cal_entry.reject_reason
+                    cal_halt_reason = f"uncalibrated_kappa_fit:{rej}" if rej else "uncalibrated_kappa_fit"
+                self.last_decisions[coin] = MMQuoteDecision(
+                    coin=coin,
+                    mid_px=book.mid_px,
+                    fair_px=book.mid_px,
+                    reservation_px=book.mid_px,
+                    sigma_tau_bps=0.0,
+                    q_norm=0.0,
+                    skew_bps=0.0,
+                    half_spread_bps=0.0,
+                    bid_px=None,
+                    bid_sz=0.0,
+                    ask_px=None,
+                    ask_sz=0.0,
+                    halt_reason=cal_halt_reason,
+                )
+                if active is not None:
+                    stale_cancelled += self._cancel_coin_quote(coin)
+                continue
+
+            asset_spec, eff_params, eff_cal_floor, depth_tox_bps = self._resolve_coin_quote_context(coin)
             dvol_sensitive = is_crypto_dvol_sensitive_coin(coin)
             coin_dvol = eff_dvol if dvol_sensitive else None
             coin_dvol_ratio = eff_dvol_ratio if dvol_sensitive else None
@@ -934,6 +936,15 @@ class LowLatencyExecutionRunner:
                 if (scratch_age > 0.0 and abs(inv_sz) > 1e-12 and inv_age_sec >= scratch_age)
                 else 0.0
             )
+            tkan_tilt_bps = 0.0
+            tkan_decayed = False
+            mm_l2_snap = None
+            tkan_eng = self._get_tkan_engine(coin)
+            if tkan_eng is not None and tkan_eng.forecaster.is_fitted:
+                mm_l2_snap = book.to_mm_l2_snapshot()
+                tkan_tilt_bps, d_snap = tkan_eng.on_tick(mm_l2_snap, ts_ms=ts_ms, mid_px=book.mid_px)
+                tkan_decayed = bool(d_snap.decayed)
+
             decision_key = (
                 id(asset_spec),
                 id(eff_params),
@@ -950,6 +961,11 @@ class LowLatencyExecutionRunner:
                 coin_dvol_ratio,
                 inv_sz,
                 eff_inv_age,
+                eff_cal_floor,
+                depth_tox_bps,
+                tkan_tilt_bps,
+                tkan_decayed,
+                self._calibration_version,
             )
             cached_dec = self._decision_cache.get(coin)
             if cached_dec is not None and cached_dec[0] == decision_key:
@@ -957,20 +973,44 @@ class LowLatencyExecutionRunner:
             else:
                 sigma_tau = eff_sig_1s * math.sqrt(max(1.0, float(eff_params.horizon_sec)))
                 decision = compute_as_quotes(
-                    book.to_mm_l2_snapshot(),
+                    mm_l2_snap if mm_l2_snap is not None else book.to_mm_l2_snapshot(),
                     asset_spec,
                     inventory_sz=inv_sz,
                     sigma_tau_bps=sigma_tau,
                     params=eff_params,
                     btc_dvol=coin_dvol,
                     btc_dvol_24h_ratio=coin_dvol_ratio,
+                    tkan_tilt_bps=tkan_tilt_bps,
+                    tkan_decayed=tkan_decayed,
+                    depth_toxicity_bps=depth_tox_bps,
+                    calibrated_min_half_spread_bps=eff_cal_floor,
                     ewma_sigma_1s_bps=eff_sig_1s,
                     inventory_age_sec=inv_age_sec,
                 )
                 self._decision_cache[coin] = (decision_key, decision)
-            self.last_decisions[coin] = decision
 
             if decision.halt_reason is not None or (decision.bid_px is None and decision.ask_px is None):
+                self.last_decisions[coin] = decision
+                if active is not None:
+                    stale_cancelled += self._cancel_coin_quote(coin)
+                continue
+
+            eff_bid_px, eff_bid_sz, eff_bid_ro = _filter_quote_leg_dust(
+                decision.bid_px, decision.bid_sz, decision.bid_reduce_only
+            )
+            eff_ask_px, eff_ask_sz, eff_ask_ro = _filter_quote_leg_dust(
+                decision.ask_px, decision.ask_sz, decision.ask_reduce_only
+            )
+            if eff_bid_px is None and eff_ask_px is None:
+                self.last_decisions[coin] = replace(
+                    decision,
+                    bid_px=None,
+                    bid_sz=0.0,
+                    ask_px=None,
+                    ask_sz=0.0,
+                    bid_reduce_only=False,
+                    ask_reduce_only=False,
+                )
                 if active is not None:
                     stale_cancelled += self._cancel_coin_quote(coin)
                 continue
@@ -992,21 +1032,25 @@ class LowLatencyExecutionRunner:
                 float(eff_params.requote_threshold_bps),
                 max(0.0, float(self.config.min_requote_deadband_bps)),
             )
-            moved_normal = active is None or resting_filled_or_missing or (
-                _price_moved_beyond_deadband(active.bid_px, decision.bid_px, eff_deadband_bps)
-                or _price_moved_beyond_deadband(active.ask_px, decision.ask_px, eff_deadband_bps)
+            ro_changed = active is not None and (
+                active.bid_reduce_only != eff_bid_ro or active.ask_reduce_only != eff_ask_ro
+            )
+            moved_normal = active is None or resting_filled_or_missing or ro_changed or (
+                _price_moved_beyond_deadband(active.bid_px, eff_bid_px, eff_deadband_bps)
+                or _price_moved_beyond_deadband(active.ask_px, eff_ask_px, eff_deadband_bps)
             )
             if (
                 moved_normal
                 and active is not None
                 and not resting_filled_or_missing
+                and not ro_changed
                 and float(self.config.min_quote_reprice_interval_ms) > 0.0
                 and (ts_ms - active.quoted_ts_ms) < float(self.config.min_quote_reprice_interval_ms)
             ):
                 emerg_bps = max(eff_deadband_bps, float(self.config.emergency_reprice_bps))
                 emerg_moved = (
-                    _price_moved_beyond_deadband(active.bid_px, decision.bid_px, emerg_bps)
-                    or _price_moved_beyond_deadband(active.ask_px, decision.ask_px, emerg_bps)
+                    _price_moved_beyond_deadband(active.bid_px, eff_bid_px, emerg_bps)
+                    or _price_moved_beyond_deadband(active.ask_px, eff_ask_px, emerg_bps)
                 )
                 price_moved = emerg_moved
             else:
@@ -1027,7 +1071,11 @@ class LowLatencyExecutionRunner:
                         ask_px=active.ask_px,
                         bid_sz=active.bid_sz,
                         ask_sz=active.ask_sz,
+                        bid_reduce_only=active.bid_reduce_only,
+                        ask_reduce_only=active.ask_reduce_only,
                     )
+                else:
+                    self.last_decisions[coin] = decision
                 continue
 
             if active is not None:
@@ -1046,11 +1094,22 @@ class LowLatencyExecutionRunner:
             self._active_quotes[coin] = _ActiveQuoteState(
                 coin=coin,
                 quoted_ts_ms=ts_ms,
-                bid_px=decision.bid_px,
-                ask_px=decision.ask_px,
-                bid_sz=decision.bid_sz,
-                ask_sz=decision.ask_sz,
+                bid_px=eff_bid_px,
+                ask_px=eff_ask_px,
+                bid_sz=eff_bid_sz,
+                ask_sz=eff_ask_sz,
                 resting_orders=resting,
+                bid_reduce_only=eff_bid_ro,
+                ask_reduce_only=eff_ask_ro,
+            )
+            self.last_decisions[coin] = replace(
+                decision,
+                bid_px=eff_bid_px,
+                ask_px=eff_ask_px,
+                bid_sz=eff_bid_sz,
+                ask_sz=eff_ask_sz,
+                bid_reduce_only=eff_bid_ro,
+                ask_reduce_only=eff_ask_ro,
             )
             mm_refreshed += 1
 

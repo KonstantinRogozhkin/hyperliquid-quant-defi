@@ -256,7 +256,9 @@ class OrderLedger:
         if max_db_bytes is not None:
             self._max_db_bytes = max(0, int(max_db_bytes))
         else:
-            env_mb = _env_nonneg_float("HL_LEDGER_MAX_DB_MB", 0.0)
+            env_mb = _env_nonneg_float("HL_ORDER_LEDGER_MAX_MB", -1.0)
+            if env_mb < 0.0:
+                env_mb = _env_nonneg_float("HL_LEDGER_MAX_DB_MB", 0.0)
             self._max_db_bytes = int(env_mb * 1024 * 1024) if env_mb > 0.0 else 0
 
         self._rlock = _get_path_rlock(self.lock_path)

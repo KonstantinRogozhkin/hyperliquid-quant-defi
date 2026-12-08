@@ -2179,6 +2179,7 @@ def calibrate_as_arrival_intensity(
     separate_adverse_fills: bool = True,
     adverse_drift_threshold_bps: float = 1.5,
     is_growth_mode: bool | None = None,
+    min_book_spread_bps: float | None = None,
 ) -> ArrivalCalibrationResult:
     """Calibrate Avellaneda–Stoikov ``(kappa, A)`` and 1s volatility from recorded L2 + trades.
 
@@ -2444,6 +2445,16 @@ def calibrate_as_arrival_intensity(
     eff_implied_min_half = round(eff_adv_term + max(0.0, maker_fee_bps), 2)
     fit_pts = int(sum(1 for row in raw_curve if row["hits"] > 0))
     eff_adv_share = round(adv_share, 4)
+    eff_is_growth_mode = (
+        bool(is_growth_mode)
+        if is_growth_mode is not None
+        else bool(is_hip3_growth_market(coin) and float(maker_fee_bps) <= HIP3_GROWTH_MAKER_FEE_BPS + 1e-9)
+    )
+    eff_cal_min_book_sp = (
+        max(0.0, float(min_book_spread_bps))
+        if (min_book_spread_bps is not None and math.isfinite(float(min_book_spread_bps)))
+        else (round(2.0 * HIP3_GROWTH_MAKER_FEE_BPS + 0.5, 2) if eff_is_growth_mode else 0.0)
+    )
     cal_tox = evaluate_calibration_toxicity(
         coin,
         adverse_fill_share=eff_adv_share,
@@ -2453,7 +2464,10 @@ def calibrate_as_arrival_intensity(
         n_windows=len(bid_excursions_bps),
         fit_points=fit_pts,
         min_windows_ok=min_windows_ok,
-        config=CalibrationToxicityConfig(min_r2_ok=min_r2_ok),
+        config=CalibrationToxicityConfig(
+            min_r2_ok=min_r2_ok,
+            min_book_spread_bps=eff_cal_min_book_sp,
+        ),
     )
 
     return ArrivalCalibrationResult(
@@ -2483,11 +2497,7 @@ def calibrate_as_arrival_intensity(
         adverse_fill_share=eff_adv_share,
         toxicity_by_depth_bps=toxicity_by_depth_bps,
         adverse_horizon_sec=round(adv_ms / 1000.0, 2),
-        is_growth_mode=(
-            bool(is_growth_mode)
-            if is_growth_mode is not None
-            else bool(is_hip3_growth_market(coin) and float(maker_fee_bps) <= HIP3_GROWTH_MAKER_FEE_BPS + 1e-9)
-        ),
+        is_growth_mode=eff_is_growth_mode,
         toxic_at_calibration=cal_tox.toxic_at_calibration,
         calibration_reject_reason=None if cal_tox.calibration_ok else cal_tox.reason,
     )
@@ -5720,6 +5730,7 @@ def run_mm_paper_queue_tick(
     btc_dvol: float | None = None,
     btc_dvol_24h_ratio: float | None = None,
     price_history_by_coin: Mapping[str, Sequence[Any]] | None = None,
+    signed_vpin_by_coin: Mapping[str, float] | None = None,
 ) -> dict[str, Any]:
     """Run one passive Avellaneda-Stoikov paper MM queue tick and persist ``<out_subdir>/summary.json``."""
     ts_ms = int(now_ms if now_ms is not None else time.time() * 1000)
@@ -5789,6 +5800,18 @@ def run_mm_paper_queue_tick(
     tick_pnl_total = 0.0
     tick_fill_samples: list[tuple[str, int, float, float]] = []
     bus_trades_cache: dict[str, list[tuple[int, float]]] = {}
+    bus_raw_trades_by_coin: dict[str, list[Any]] = {}
+    bus_snap_path = data_root / "hl_market_data_bus" / "snapshot.json"
+    if bus_snap_path.is_file():
+        try:
+            bus_snap_doc = json.loads(bus_snap_path.read_text(encoding="utf-8"))
+            raw_tmap = bus_snap_doc.get("recent_trades_by_coin") if isinstance(bus_snap_doc, dict) else None
+            if isinstance(raw_tmap, dict):
+                bus_raw_trades_by_coin = {
+                    str(c_k): tr_l for c_k, tr_l in raw_tmap.items() if isinstance(tr_l, list)
+                }
+        except Exception:
+            bus_raw_trades_by_coin = {}
     try:
         if coins is not None:
             base_coins = tuple(coins)
@@ -6250,6 +6273,33 @@ def run_mm_paper_queue_tick(
                 if (abs(prev_inv_usd) > 1e-6 and prev_inv_open_ms > 0 and ts_ms >= prev_inv_open_ms)
                 else 0.0
             )
+            coin_signed_vpin = 0.0
+            if signed_vpin_by_coin is not None and coin in signed_vpin_by_coin:
+                try:
+                    sv_raw = float(signed_vpin_by_coin[coin])
+                    if math.isfinite(sv_raw):
+                        coin_signed_vpin = max(-1.0, min(1.0, sv_raw))
+                except (TypeError, ValueError):
+                    coin_signed_vpin = 0.0
+            elif bus_raw_trades_by_coin:
+                raw_tr_list = bus_raw_trades_by_coin.get(coin)
+                if raw_tr_list:
+                    vpin_est = OrderFlowToxicityEstimator(
+                        window_sec=coin_params.vpin_window_sec,
+                        min_volume_usd=coin_params.vpin_min_volume_usd,
+                    )
+                    for tr in raw_tr_list:
+                        if not isinstance(tr, Mapping):
+                            continue
+                        try:
+                            t_ms_v = int(tr.get("time") or tr.get("ts_ms") or 0)
+                            t_px_v = float(tr.get("px") or 0.0)
+                            t_sz_v = abs(float(tr.get("sz") or 0.0))
+                        except (TypeError, ValueError):
+                            continue
+                        if t_ms_v > 0 and t_px_v > 0.0 and t_sz_v > 0.0:
+                            vpin_est.update(t_ms_v, str(tr.get("side") or ""), t_px_v * t_sz_v)
+                    coin_signed_vpin = vpin_est.signed_vpin(ts_ms)
             dec = compute_as_quotes(
                 l2_snap,
                 AssetSpec(coin=coin, sz_decimals=4, max_leverage=25, growth_mode=coin_hip3_growth),
@@ -6260,6 +6310,7 @@ def run_mm_paper_queue_tick(
                 lead_impulse_bps=lead_impulse_bps,
                 funding_overlay_bps=coin_funding_overlay_bps,
                 funding_rate_1h_bps=coin_funding_1h_bps,
+                signed_vpin=coin_signed_vpin,
                 rolling_markout_5s_bps=eff_prev_ewma_mk if prev_s.get("ewma_markout_bps") is not None else None,
                 tkan_tilt_bps=tkan_tilt_bps,
                 tkan_decayed=tkan_decayed,
@@ -6610,8 +6661,14 @@ def run_mm_paper_queue_tick(
             ]
             prev_bid_px_lt = prev_s.get("last_bid_px")
             prev_ask_px_lt = prev_s.get("last_ask_px")
-            had_resting_q = (prev_bid_px_lt is not None) or (prev_ask_px_lt is not None)
-            prev_placed_raw = prev_s.get("quote_placed_ms") if prev_s.get("quote_placed_ms") is not None else prev_s.get("observed_at_ms")
+            was_paused_prev = bool(prev_s.get("paused"))
+            had_resting_q = (
+                not was_paused_prev
+                and ((prev_bid_px_lt is not None) or (prev_ask_px_lt is not None))
+            )
+            prev_placed_raw = prev_s.get("quote_placed_ms")
+            if prev_placed_raw is None and had_resting_q:
+                prev_placed_raw = prev_s.get("observed_at_ms")
             try:
                 prev_placed_ms = int(prev_placed_raw) if prev_placed_raw is not None else 0
             except (TypeError, ValueError):
@@ -6634,9 +6691,10 @@ def run_mm_paper_queue_tick(
                     and (abs(float(dec.ask_px) - float(prev_ask_px_lt)) / mid) * 10_000.0 >= float(coin_params.requote_threshold_bps)
                 )
             )
-            quote_lifecycle_event = bool(
-                had_resting_q
-                and (fills_delta > 0 or pause_reason is not None or lead_pulled or is_dropped or bid_requoted or ask_requoted)
+            elapsed_q_ms = (
+                float(ts_ms - prev_placed_ms)
+                if (had_resting_q and prev_placed_ms > 0 and ts_ms > prev_placed_ms)
+                else 0.0
             )
             eff_max_age_ms = (
                 min(2.0, float(coin_params.max_quote_age_sec)) * 1000.0
@@ -6648,26 +6706,50 @@ def run_mm_paper_queue_tick(
                 if (quote_refresh_ms is not None and math.isfinite(quote_refresh_ms) and quote_refresh_ms > 0.0)
                 else None
             )
-            if eff_q_refresh_ms is not None:
-                if had_resting_q and prev_placed_ms > 0 and ts_ms > prev_placed_ms:
-                    tick_life_ms = min(float(ts_ms - prev_placed_ms), eff_q_refresh_ms, eff_max_age_ms)
-                else:
-                    tick_life_ms = min(eff_q_refresh_ms, eff_max_age_ms)
+            aged_refresh = bool(
+                had_resting_q
+                and elapsed_q_ms > 0.0
+                and (
+                    (eff_q_refresh_ms is not None and elapsed_q_ms >= eff_q_refresh_ms)
+                    or (coin_params.max_quote_age_sec > 0.0 and elapsed_q_ms >= eff_max_age_ms)
+                )
+            )
+            quote_lifecycle_event = bool(
+                had_resting_q
+                and (
+                    fills_delta > 0
+                    or pause_reason is not None
+                    or lead_pulled
+                    or is_dropped
+                    or bid_requoted
+                    or ask_requoted
+                    or aged_refresh
+                )
+            )
+            has_new_quote = bool(
+                pause_reason is None
+                and not is_dropped
+                and (dec.bid_px is not None or dec.ask_px is not None)
+            )
+            if quote_lifecycle_event and elapsed_q_ms > 0.0:
+                tick_life_ms = min(elapsed_q_ms, 86_400_000.0)
+                if coin_params.max_quote_age_sec > 0.0:
+                    tick_life_ms = min(tick_life_ms, eff_max_age_ms)
                 hist_lifetimes.append(round(tick_life_ms, 1))
-                next_quote_placed_ms: int | None = ts_ms if (pause_reason is None and not is_dropped and (dec.bid_px is not None or dec.ask_px is not None)) else None
-            elif quote_lifecycle_event and prev_placed_ms > 0 and ts_ms > prev_placed_ms:
-                tick_life_ms = min(float(ts_ms - prev_placed_ms), eff_max_age_ms)
-                hist_lifetimes.append(round(tick_life_ms, 1))
-                next_quote_placed_ms = ts_ms if (pause_reason is None and not is_dropped and (dec.bid_px is not None or dec.ask_px is not None)) else None
-            elif had_resting_q and pause_reason is None and not is_dropped and prev_placed_ms > 0:
+                next_quote_placed_ms: int | None = ts_ms if has_new_quote else None
+            elif had_resting_q and has_new_quote and prev_placed_ms > 0:
                 next_quote_placed_ms = prev_placed_ms
             else:
-                next_quote_placed_ms = ts_ms if (pause_reason is None and not is_dropped and (dec.bid_px is not None or dec.ask_px is not None)) else None
+                next_quote_placed_ms = ts_ms if has_new_quote else None
             hist_lifetimes = hist_lifetimes[-32:]
             quote_lifetime_p50_ms = (
                 round(float(np.median(hist_lifetimes)), 1)
                 if hist_lifetimes
-                else round(min(max(50.0, float(coin_params.quote_refresh_ms)), eff_max_age_ms), 1)
+                else (
+                    round(min(max(50.0, float(coin_params.quote_refresh_ms)), eff_max_age_ms), 1)
+                    if has_new_quote
+                    else 0.0
+                )
             )
 
             ticks_total_c = int(prev_s.get("ticks_total") or 0) + 1
@@ -6698,8 +6780,8 @@ def run_mm_paper_queue_tick(
             synth_vw_60s = _upd_mk(synth_key_q, mk_60s, base_60s)
             new_pending_60s: list[tuple[str, float, float, float, int]] = []
             if not is_dropped and fills_delta > 0:
-                prev_bid_px = float(prev_s.get("bid_px") or 0.0)
-                prev_ask_px = float(prev_s.get("ask_px") or 0.0)
+                prev_bid_px = float(prev_s.get("last_bid_px") or prev_s.get("bid_px") or 0.0)
+                prev_ask_px = float(prev_s.get("last_ask_px") or prev_s.get("ask_px") or 0.0)
                 if bid_fill_d > 0:
                     f_px_b = (
                         prev_bid_px
@@ -6787,6 +6869,9 @@ def run_mm_paper_queue_tick(
                 "quote_placed_ms": next_quote_placed_ms,
                 "lead_pull_saved_bps": new_saved_bps,
                 "avg_half_spread_bps": round(half_sp_bps, 2),
+                "bid_half_spread_bps": round(float(dec.bid_half_spread_bps), 4),
+                "ask_half_spread_bps": round(float(dec.ask_half_spread_bps), 4),
+                "signed_vpin": round(coin_signed_vpin, 4),
                 "median_book_spread_bps": round(book_half_sp_bps * 2.0, 2),
                 "inventory_usd": round(new_inv_usd, 2),
                 **({"inventory_open_ts_ms": next_inv_open_ms} if next_inv_open_ms is not None else {}),
@@ -7958,8 +8043,14 @@ async def run_mm_paper_ws_loop(
             "fill_ratio_ask_pct": round((new_ask_fills / prev_ask_q) * 100.0, 2) if prev_ask_q > 0 else 0.0,
             "quote_lifetime_p50_ms": quote_lifetime_p50_ms,
             "quote_lifetimes_ms": list(lifetimes_by_coin[coin][-32:]),
+            "quote_placed_ms": (
+                int(resting_quotes[coin]["placed_ms"]) if coin in resting_quotes else None
+            ),
             "lead_pull_saved_bps": new_saved_bps,
             "avg_half_spread_bps": round(eff_fill_sp_bps, 2),
+            "bid_half_spread_bps": round(float(dec.bid_half_spread_bps), 4),
+            "ask_half_spread_bps": round(float(dec.ask_half_spread_bps), 4),
+            "signed_vpin": round(signed_vpin, 4),
             "inventory_usd": round(new_inv_usd, 2),
             "arrival_progress": round(float(ws_touch_prog.get(coin, 0.0)), 4),
             "calibrated_adverse_bps": round(cal_adverse_cap, 3),

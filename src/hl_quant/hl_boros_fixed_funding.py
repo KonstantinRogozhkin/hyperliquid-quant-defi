@@ -1354,7 +1354,7 @@ def run_boros_fixed_funding_scan(
         observed_at_ms=now_ms,
         total_markets_scanned=total_seen,
         active_markets_count=len(all_active),
-        hl_and_spread_count=len(hl_and_spread),
+        hl_and_spread_count=sum(1 for m in hl_and_spread if m.is_hyperliquid or m.is_spread_market),
         markets=hl_and_spread,
     )
 

@@ -528,8 +528,17 @@ def standardize_returns_for_cusum(
     return [float(r / scale) for r in arr.tolist()]
 
 
-def _slice_current_config_epoch(df: pd.DataFrame, sleeve_dir: Path) -> pd.DataFrame:
-    """When ``ticks.parquet`` spans multiple ``config_hash`` epochs, return the trailing block matching ``state.json``."""
+def _slice_current_config_epoch(
+    df: pd.DataFrame,
+    sleeve_dir: Path,
+    *,
+    min_epoch_ticks: int = 1,
+) -> pd.DataFrame:
+    """When ``ticks.parquet`` spans multiple ``config_hash`` epochs, return the trailing block matching ``state.json``.
+
+    Falls back to the full unsliced ``df`` when the trailing block has fewer than ``min_epoch_ticks`` rows
+    so a brand-new 1-tick cosmetic config change never zeroes CUSUM or trailing DD history.
+    """
     if df is None or df.empty or "config_hash" not in df.columns:
         return df
     state_p = Path(sleeve_dir) / "state.json"
@@ -561,7 +570,10 @@ def _slice_current_config_epoch(df: pd.DataFrame, sleeve_dir: Path) -> pd.DataFr
         start_idx -= 1
     if start_idx >= len(hashes):
         return df
-    return df.iloc[start_idx:].copy()
+    sliced = df.iloc[start_idx:].copy()
+    if len(sliced) < max(1, int(min_epoch_ticks)):
+        return df
+    return sliced
 
 
 def _read_sleeve_epoch_start_equity_usd(ticks_path: Path) -> float | None:
@@ -639,19 +651,22 @@ def extract_ticks_parquet_z_returns(
                 work = work.sort_values("_cusum_ts").drop_duplicates(subset=["_cusum_ts"], keep="last")
         except Exception:
             pass
-    work = _slice_current_config_epoch(work, path.parent)
+    work_full = work
+    work = _slice_current_config_epoch(work_full, path.parent, min_epoch_ticks=4)
 
-    val_col: str | None = None
-    vals: np.ndarray | None = None
-    for cand in ("share_price_net", "net_share_price", "share_price", "equity_usd", "net_equity_usd"):
-        if cand not in work.columns:
-            continue
-        series = pd.to_numeric(work[cand], errors="coerce").dropna().to_numpy(dtype=np.float64)
-        series = series[np.isfinite(series) & (series > 0.0)]
-        if series.size >= 2:
-            val_col = cand
-            vals = series
-            break
+    def _extract_valid_series(frame: pd.DataFrame) -> tuple[str | None, np.ndarray | None]:
+        for cand in ("share_price_net", "net_share_price", "share_price", "equity_usd", "net_equity_usd"):
+            if cand not in frame.columns:
+                continue
+            series = pd.to_numeric(frame[cand], errors="coerce").dropna().to_numpy(dtype=np.float64)
+            series = series[np.isfinite(series) & (series > 0.0)]
+            if series.size >= 2:
+                return cand, series
+        return None, None
+
+    val_col, vals = _extract_valid_series(work)
+    if (val_col is None or vals is None or vals.size < 4) and len(work) < len(work_full):
+        val_col, vals = _extract_valid_series(work_full)
     if val_col is None or vals is None or vals.size < 2:
         return []
 
@@ -1049,11 +1064,17 @@ def _read_sleeve_trailing_dd_pct(ticks_path: Path) -> float:
                 work = work.loc[ts_num_dd.notna()].copy()
                 work["_dd_ts"] = ts_num_dd.loc[ts_num_dd.notna()].astype("int64")
                 work = work.sort_values("_dd_ts").drop_duplicates(subset=["_dd_ts"], keep="last")
-        work = _slice_current_config_epoch(work, ticks_path.parent)
-        if "nav_guard_triggered" in work.columns:
-            work = work[~work["nav_guard_triggered"].fillna(False).astype(bool)]
-        eq = pd.to_numeric(work[eq_col], errors="coerce").dropna()
-        eq = eq[eq > 0]
+        work_full = work
+        work = _slice_current_config_epoch(work_full, ticks_path.parent, min_epoch_ticks=4)
+
+        def _clean_eq_series(frame: pd.DataFrame) -> pd.Series:
+            sub = frame[~frame["nav_guard_triggered"].fillna(False).astype(bool)] if "nav_guard_triggered" in frame.columns else frame
+            s_eq = pd.to_numeric(sub[eq_col], errors="coerce").dropna()
+            return s_eq[s_eq > 0]
+
+        eq = _clean_eq_series(work)
+        if len(eq) < 4 and len(work) < len(work_full):
+            eq = _clean_eq_series(work_full)
         if len(eq) < 2:
             return 0.0
         peak = float(eq.max())
@@ -2641,6 +2662,178 @@ def _compute_realized_portfolio_ann_vol_pct(
     return None
 
 
+def _evaluate_portable_alpha_overlay_metrics(
+    alloc_usd: dict[str, float],
+    sleeves: dict[str, dict[str, Any]],
+    *,
+    overlay_usd: dict[str, float],
+    portfolio_nav_usd: float,
+    cfg: AutopilotConfig = AutopilotConfig(),
+    yield_collat_cfg: Any | None = None,
+    cta_idle_collateral_share: float = 0.0,
+    cta_gross_leverage: float = 0.0,
+    freed_hc_margin_usd: float = 0.0,
+) -> dict[str, Any]:
+    """Evaluate Portable Alpha telemetry metrics for an exact realized ``overlay_usd`` map.
+
+    Shared by ``compute_portable_alpha_overlay`` and the ``deadband_held=True`` branch so
+    ``per_sleeve_overlay_margin_usd``, ``ex_ante_port_vol_pct``, ``zero_netting_margin_util_pct``,
+    ``zero_netting_stressed_mmr_x``, and ``liquid_tier0_share_pct`` always stay consistent with
+    the persisted ``overlay_usd`` (guaranteeing ``set(per_sleeve_overlay_margin_usd) == set(overlay_usd)``).
+    """
+    from hl_quant.hl_capital_efficiency import (
+        CEX_MARGIN_SLEEVES,
+        HARD_MAX_SUSDE_NAV_SHARE,
+        HYPERCORE_MARGIN_SLEEVES,
+        YieldCollateralConfig,
+        compute_yield_collateral_layer,
+    )
+
+    nav = max(_f(portfolio_nav_usd, 0.0), 1.0)
+    yc_cfg = (
+        yield_collat_cfg
+        if isinstance(yield_collat_cfg, YieldCollateralConfig)
+        else YieldCollateralConfig(
+            usdh_tbill_apr_pct=cfg.yield_collateral_usdh_apr_pct,
+            susde_apr_pct=cfg.yield_collateral_susde_apr_pct,
+            cex_yield_margin_apr_pct=cfg.yield_collateral_cex_margin_apr_pct,
+            max_susde_nav_share=min(HARD_MAX_SUSDE_NAV_SHARE, max(0.0, float(cfg.yield_collateral_max_susde_nav_share))),
+        )
+    )
+    phys_w: dict[str, float] = {
+        str(k): max(0.0, _f(v)) / nav for k, v in alloc_usd.items() if _f(v) > 0.0
+    }
+    ov_u: dict[str, float] = {
+        str(k): round(max(0.0, _f(v)), 2)
+        for k, v in (overlay_usd or {}).items()
+        if round(max(0.0, _f(v)), 2) > 0.0
+    }
+    ov_w: dict[str, float] = {k: u / nav for k, u in ov_u.items()}
+
+    def _sleeve_margin_frac(s_name: str, *, conservative_for_overlay: bool = False) -> float:
+        info = sleeves.get(s_name) or {}
+        if s_name == "crisis_cta":
+            return max(0.0, min(1.0, 1.0 - max(0.0, min(1.0, _f(cta_idle_collateral_share, 0.0)))))
+        dep_live = max(0.0, min(1.0, _f(info.get("deployed_frac"), 0.0)))
+        if conservative_for_overlay and s_name in PORTABLE_ALPHA_ELIGIBLE_SLEEVES:
+            floor_m = 0.45 if s_name == "stat_arb_paper" else 0.50
+            return max(dep_live, floor_m)
+        return dep_live
+
+    def _sleeve_ann_vol_pct(s_name: str) -> float:
+        floor_v = _PORTABLE_ALPHA_VOL_FLOOR_PCT.get(s_name, 0.0)
+        info = sleeves.get(s_name) or {}
+        rets = [float(r) for r in (info.get("returns") or []) if isinstance(r, (int, float)) and math.isfinite(float(r))]
+        dts = info.get("returns_dt_hours")
+        if len(rets) >= 6:
+            _, vol_dec = _sleeve_sharpe_and_vol(rets, dt_hours=dts if isinstance(dts, list) and len(dts) == len(rets) else None)
+            return max(floor_v, min(40.0, vol_dec * 100.0))
+        return floor_v
+
+    def _port_ex_ante_vol_pct(eff_w: dict[str, float]) -> float:
+        risk_keys = [k for k, w in eff_w.items() if w > 1e-6 and k != "tier0_lending_reserve"]
+        if not risk_keys:
+            return 0.0
+        var_sum = 0.0
+        vols = {k: _sleeve_ann_vol_pct(k) / 100.0 for k in risk_keys}
+        for i, ki in enumerate(risk_keys):
+            wi = eff_w[ki] * vols[ki]
+            var_sum += wi * wi
+            for kj in risk_keys[i + 1 :]:
+                wj = eff_w[kj] * vols[kj]
+                if ki in PORTABLE_ALPHA_ELIGIBLE_SLEEVES and kj in PORTABLE_ALPHA_ELIGIBLE_SLEEVES:
+                    corr = 0.15
+                elif "crisis_cta" in (ki, kj):
+                    corr = -0.10
+                else:
+                    corr = 0.05
+                var_sum += 2.0 * corr * wi * wj
+        return math.sqrt(max(0.0, var_sum)) * 100.0
+
+    ov_tot_w = sum(ov_w.values())
+    ov_tot_u = round(sum(ov_u.values()), 2)
+    eff_w = dict(phys_w)
+    for k, w in ov_w.items():
+        eff_w[k] = eff_w.get(k, 0.0) + w
+    ex_ante_vol = round(_port_ex_ante_vol_pct(eff_w), 3)
+    per_sl_ov_margin_u = {
+        k: round(ov_u[k] * _sleeve_margin_frac(k, conservative_for_overlay=False), 2)
+        for k in ov_u
+    }
+    w_hlp = phys_w.get("hlp_savings_reserve", 0.0)
+    w_ys = phys_w.get("hyperevm_yield_stack", 0.0)
+    w_t0_master = phys_w.get("tier0_lending_reserve", 0.0)
+    m_hc_phys = sum(
+        phys_w.get(k, 0.0) * _sleeve_margin_frac(k, conservative_for_overlay=False)
+        for k in HYPERCORE_MARGIN_SLEEVES
+    )
+    m_hc_ov = sum(
+        ov_w.get(k, 0.0) * _sleeve_margin_frac(k, conservative_for_overlay=False)
+        for k in ov_w
+    )
+    m_cex = sum(
+        phys_w.get(k, 0.0) * _sleeve_margin_frac(k, conservative_for_overlay=False)
+        for k in CEX_MARGIN_SLEEVES
+    )
+    m_other_locked = sum(
+        phys_w.get(k, 0.0) * _sleeve_margin_frac(k, conservative_for_overlay=False)
+        for k in phys_w
+        if k not in HYPERCORE_MARGIN_SLEEVES
+        and k not in CEX_MARGIN_SLEEVES
+        and k not in ("tier0_lending_reserve", "hlp_savings_reserve", "hyperevm_yield_stack")
+    )
+    child_swept_t0 = 0.0
+    c_dead = 0.0
+    for k, wk in phys_w.items():
+        if k in ("tier0_lending_reserve", "hlp_savings_reserve", "hyperevm_yield_stack"):
+            continue
+        dep_k = _sleeve_margin_frac(k, conservative_for_overlay=False)
+        if k == "crisis_cta":
+            sw_k = max(0.0, min(1.0 - dep_k, _f(cta_idle_collateral_share, 0.0)))
+        else:
+            sw_k = max(0.0, min(1.0 - dep_k, _f((sleeves.get(k) or {}).get("swept_share"), 0.0)))
+        child_swept_t0 += wk * sw_k
+        c_dead += wk * max(0.0, 1.0 - dep_k - sw_k)
+    m_hc_raw = m_hc_phys + m_hc_ov
+    m_hc_freed = min(0.50 * m_hc_raw, max(0.0, _f(freed_hc_margin_usd, 0.0)) / nav)
+    m_hc_net = max(0.0, m_hc_raw - m_hc_freed)
+    t0_liq = w_t0_master + child_swept_t0 + m_hc_freed - m_hc_ov
+    part_sum_pct = round((w_hlp + w_ys + m_hc_net + m_cex + m_other_locked + c_dead + t0_liq) * 100.0, 4)
+
+    zero_net_m_phys = sum(
+        phys_w.get(k, 0.0) * _sleeve_margin_frac(k, conservative_for_overlay=False)
+        for k in phys_w
+        if k not in ("tier0_lending_reserve", "hlp_savings_reserve", "hyperevm_yield_stack")
+    )
+    zero_net_m_ov = sum(
+        ov_w.get(k, 0.0) * _sleeve_margin_frac(k, conservative_for_overlay=True)
+        for k in ov_w
+    )
+    eff_alloc_check = {k: max(0.0, _f(alloc_usd.get(k))) + ov_u.get(k, 0.0) for k in set(alloc_usd) | set(ov_u)}
+    ce_zero_net = compute_yield_collateral_layer(
+        eff_alloc_check,
+        sleeves,
+        portfolio_nav_usd=nav,
+        cta_idle_collateral_share=cta_idle_collateral_share,
+        cta_gross_leverage=cta_gross_leverage,
+        freed_hc_margin_usd=0.0,
+        cfg=yc_cfg,
+    )
+    return {
+        "active": ov_tot_w > 1e-4,
+        "overlay_total_weight_pct": round(ov_tot_w * 100.0, 2),
+        "overlay_total_usd": ov_tot_u,
+        "overlay_weights": {k: round(ov_w[k], 6) for k in ov_u},
+        "overlay_usd": ov_u,
+        "per_sleeve_overlay_margin_usd": per_sl_ov_margin_u,
+        "ex_ante_port_vol_pct": ex_ante_vol,
+        "zero_netting_margin_util_pct": round((zero_net_m_phys + zero_net_m_ov) * 100.0, 2),
+        "zero_netting_stressed_mmr_x": round(ce_zero_net.stressed_mmr_coverage_x, 2),
+        "partition_check_sum_pct": part_sum_pct,
+        "liquid_tier0_share_pct": round(t0_liq * 100.0, 2),
+    }
+
+
 def compute_portable_alpha_overlay(
     alloc_usd: dict[str, float],
     sleeves: dict[str, dict[str, Any]],
@@ -2863,9 +3056,22 @@ def compute_portable_alpha_overlay(
             continue
         if cusum_budget_scales is not None and _f(cusum_budget_scales.get(s_name), 1.0) < 0.75:
             continue
+        closed_cnt_s = max(
+            _int_safe(s_info.get("closed_pairs_count"), 0),
+            _int_safe(s_info.get("closed_trades_count"), 0),
+        )
+        est_obs_days_s = estimate_sleeve_obs_days_and_vol_pct(s_name, sleeves)[0]
+        obs_days_s = est_obs_days_s if est_obs_days_s > 0.0 else _f(s_info.get("obs_days"), 0.0)
+        if (
+            obs_days_s < 1.0
+            and (closed_cnt_s < 5 or _f(s_info.get("epoch_start_equity_usd"), 0.0) > 0.0)
+            and st_s > 0.0
+            and eq_s < st_s * 0.99
+        ):
+            continue
         if tier0_apr_pct is not None and (
-            int(_f(s_info.get("closed_trades_count"), 0.0)) >= 5
-            or _f(s_info.get("obs_days"), 0.0) >= 1.0
+            closed_cnt_s >= 5
+            or obs_days_s >= 1.0
             or dd_s >= 0.5
         ):
             est_s_apr = estimate_sleeve_expected_apr_pct(
@@ -6665,7 +6871,8 @@ def run_autopilot_tick(
             ):
                 has_cold_start_policy_floor_sleeve = any(
                     post_ewma_floors.get(k, 0.0) >= 0.03
-                    and actual_weights.get(k, 0.0) <= 0.005
+                    and (post_ewma_floors.get(k, 0.0) - actual_weights.get(k, 0.0)) >= 0.03
+                    and actual_weights.get(k, 0.0) < 0.5 * post_ewma_floors.get(k, 0.0)
                     and planned_exec_weights.get(k, 0.0) >= 0.03
                     and k not in quarantined_sleeves_set
                     and _f(cusum_budget_scales_tick.get(k), 1.0) >= 0.75
@@ -6774,7 +6981,16 @@ def run_autopilot_tick(
             and exec_target_weights.get("crisis_cta", 0.0) >= actual_weights.get("crisis_cta", 0.0) + 0.01
         )
         new_alpha_deploy = any(
-            actual_weights.get(k, 0.0) <= 0.005 and exec_target_weights.get(k, 0.0) >= 0.03
+            (
+                actual_weights.get(k, 0.0) <= 0.005
+                and exec_target_weights.get(k, 0.0) >= 0.03
+            )
+            or (
+                policy_floor_cold_start_payback_override
+                and (post_ewma_floors.get(k, 0.0) - actual_weights.get(k, 0.0)) >= 0.03
+                and actual_weights.get(k, 0.0) < 0.5 * post_ewma_floors.get(k, 0.0)
+                and exec_target_weights.get(k, 0.0) >= actual_weights.get(k, 0.0) + 0.03
+            )
             for k in _alpha_sleeve_keys
         )
         if fp_cost_ok and (not reverses_recent) and (cta_under_floor or new_alpha_deploy):
@@ -7443,17 +7659,19 @@ def run_autopilot_tick(
             )
             ov_l1_pct = (ov_l1_usd / max(pre_ov_gross, 1.0)) * 100.0
             if ov_l1_pct < float(cfg.portable_alpha_rebal_deadband_pct):
-                pa_post_overlay_usd = dict(prev_overlay_usd)
-                pa_telemetry["overlay_usd"] = pa_post_overlay_usd
-                pa_telemetry["overlay_weights"] = {
-                    k_o: round(v_o / max(pre_ov_gross, 1.0), 6)
-                    for k_o, v_o in pa_post_overlay_usd.items()
-                    if v_o > 1e-5
-                }
-                pa_telemetry["overlay_total_usd"] = round(sum(pa_post_overlay_usd.values()), 2)
-                pa_telemetry["overlay_total_weight_pct"] = round(
-                    sum(pa_post_overlay_usd.values()) / max(pre_ov_gross, 1.0) * 100.0, 2
+                held_metrics = _evaluate_portable_alpha_overlay_metrics(
+                    alloc_usd,
+                    sleeves,
+                    overlay_usd=prev_overlay_usd,
+                    portfolio_nav_usd=pre_ov_gross,
+                    cfg=eff_cfg,
+                    yield_collat_cfg=yield_collat_cfg,
+                    cta_idle_collateral_share=pa_cta_idle_share,
+                    cta_gross_leverage=pa_cta_gross_lev,
+                    freed_hc_margin_usd=0.0,
                 )
+                pa_post_overlay_usd = dict(held_metrics["overlay_usd"])
+                pa_telemetry.update(held_metrics)
                 pa_telemetry["deadband_held"] = True
     pa_telemetry["realized_port_vol_pct"] = realized_port_vol_pct
 
@@ -7499,6 +7717,7 @@ def run_autopilot_tick(
                 overlay_exec_notional_usd = round(naive_ov_notional, 2)
                 overlay_rebal_cost_usd = round(naive_ov_cost, 4)
 
+    physical_rebal_cost_usd = rebal_cost_usd
     if overlay_rebal_cost_usd > 0.0:
         rebal_cost_usd = round(rebal_cost_usd + overlay_rebal_cost_usd, 4)
         state["cum_turnover_usd"] = round(_f(state.get("cum_turnover_usd")) + overlay_turnover_usd, 2)
@@ -7813,10 +8032,20 @@ def run_autopilot_tick(
         weighted_lev = 0.0
         venue_breakdown = {}
 
+        tier0_lending_venue = str(
+            (sleeves.get("tier0_lending_reserve") or {}).get("venue")
+            or "HyperEVM + Multi-Chain Lending (Morpho/Fluid)"
+        )
+
         def _add_venue(label: str, amount_usd: float) -> None:
             if amount_usd <= 0:
                 return
-            canon = "Cash / USDC" if label in ("Free USDC Reserve", "Free USDC Buffer") else label
+            if label in ("Free USDC Reserve", "Free USDC Buffer", "Idle USDC Buffer"):
+                canon = "Cash / USDC"
+            elif label == "HyperEVM Lending (Morpho/Felix)":
+                canon = tier0_lending_venue
+            else:
+                canon = label
             venue_breakdown[canon] = round(venue_breakdown.get(canon, 0.0) + amount_usd, 2)
 
         for k, usd in alloc_usd.items():
@@ -7827,7 +8056,10 @@ def run_autopilot_tick(
                 lev_k = _f(cta_state.get("gross_leverage"), live_cta_gross_lev)
                 dep_frac = min(1.0, max(0.0, lev_k))
                 _add_venue("HyperCore Perp (CTA)", usd * dep_frac)
-                _add_venue("Cash / USDC", usd * (1.0 - dep_frac))
+                rem_frac_cta = max(0.0, 1.0 - dep_frac)
+                cta_swept_sh = min(rem_frac_cta, max(0.0, _f(cta_state.get("idle_collateral_swept_share"), 0.0)))
+                _add_venue(tier0_lending_venue, usd * cta_swept_sh)
+                _add_venue("Cash / USDC", usd * max(0.0, rem_frac_cta - cta_swept_sh))
             elif k == "hyperevm_yield_stack":
                 lev_k = 1.0
                 _add_venue("HyperEVM Yield Stack", usd)
@@ -7846,15 +8078,29 @@ def run_autopilot_tick(
                     pos_sum = sum(amt for _, amt in pos_items)
                     scale = usd / max(s_eq, pos_sum)
                     used = 0.0
+                    sub_has_lending = False
                     for sv_lbl, sv_amt in pos_items:
                         part = sv_amt * scale
                         used += part
+                        if "lending" in sv_lbl.lower():
+                            sub_has_lending = True
                         _add_venue(sv_lbl, part)
-                    _add_venue("Cash / USDC", max(0.0, usd - used))
+                    rem_sub = max(0.0, usd - used)
+                    if rem_sub > 0.0:
+                        if not sub_has_lending:
+                            sw_sub = min(rem_sub, usd * max(0.0, min(1.0, _f(s_info.get("swept_share"), 0.0))))
+                            _add_venue(tier0_lending_venue, sw_sub)
+                            _add_venue("Cash / USDC", max(0.0, rem_sub - sw_sub))
+                        else:
+                            _add_venue("Cash / USDC", rem_sub)
                 else:
                     dep_frac = min(1.0, max(0.0, _f(s_info.get("deployed_frac"), 1.0)))
                     _add_venue(venue_k, usd * dep_frac)
-                    _add_venue("Cash / USDC", usd * (1.0 - dep_frac))
+                    rem_frac = max(0.0, 1.0 - dep_frac)
+                    if rem_frac > 0.0:
+                        sw_sh = min(rem_frac, max(0.0, _f(s_info.get("swept_share"), 0.0)))
+                        _add_venue(tier0_lending_venue, usd * sw_sh)
+                        _add_venue("Cash / USDC", usd * max(0.0, rem_frac - sw_sh))
             else:
                 lev_k = 1.0
                 _add_venue("HyperCore", usd)
@@ -7934,9 +8180,21 @@ def run_autopilot_tick(
     _ys_ref_w = yield_stack_weight if yield_stack_weight > 0.0 else _effective_yield_stack_cap(eff_cfg, _ys_t0_info)
     _ys_blended_apr, _ys_proto_weights = _compute_yield_stack_blended_apr(eff_cfg, _ys_t0_info, _ys_ref_w)
     yield_stack_apr_pct = round(_ys_blended_apr, 2)
+    scaled_sleeve_swept_usd = sum(
+        max(0.0, _f(alloc_usd.get(k))) * max(0.0, min(1.0, _f(s.get("swept_share"), 0.0)))
+        for k, s in sleeves.items()
+        if isinstance(s, dict)
+        and k not in ("tier0_lending_reserve", "hlp_savings_reserve", "hyperevm_yield_stack")
+    )
+    standalone_sleeves_swept_usd = sum(
+        max(0.0, _f(s.get("swept_treasury_usd"), 0.0))
+        for s in sleeves.values()
+        if isinstance(s, dict)
+    )
     treasury_pool_summary = {
         "master_tier0_reserve_usd": round(_f(alloc_usd.get("tier0_lending_reserve")), 2),
-        "sleeve_swept_treasury_usd": round(sum(_f(s.get("swept_treasury_usd")) for s in sleeves.values()), 2),
+        "sleeve_swept_treasury_usd": round(scaled_sleeve_swept_usd, 2),
+        "standalone_sleeves_swept_usd": round(standalone_sleeves_swept_usd, 2),
         "sleeve_in_centralized_treasury": sorted(
             k for k, s in sleeves.items() if bool(s.get("in_centralized_treasury"))
         ),
@@ -7953,19 +8211,26 @@ def run_autopilot_tick(
                 hist_rebal_sum = float(_rdf["cost_usd"].fillna(0.0).abs().sum())
         except Exception:
             hist_rebal_sum = 0.0
+    tick_overlay_rebal_cost = 0.0 if nav_guard_triggered else overlay_rebal_cost_usd
+    eff_cum_pa_rebal_cost = round(
+        _f(state.get("cum_portable_alpha_rebal_cost_usd"), 0.0) + tick_overlay_rebal_cost,
+        4,
+    )
     hist_bootstrap_cost = _f(state.get("bootstrap_cost_usd"), 0.0)
     if is_initial:
-        hist_bootstrap_cost = round(rebal_cost_usd, 4)
+        hist_bootstrap_cost = round(physical_rebal_cost_usd, 4)
     elif hist_bootstrap_cost <= 0.0 and ticks_path.is_file():
         try:
             _tdf = pd.read_parquet(ticks_path)
             if not _tdf.empty:
                 r0 = _tdf.iloc[0]
                 r0_reb = abs(_f(r0.get("rebalance_cost_usd"), 0.0)) if "rebalance_cost_usd" in _tdf.columns else 0.0
-                if r0_reb > 0.0 and not bool(r0.get("rebalanced", False)):
-                    hist_bootstrap_cost = round(r0_reb, 4)
+                r0_ov = abs(_f(r0.get("overlay_rebal_cost_usd"), 0.0)) if "overlay_rebal_cost_usd" in _tdf.columns else 0.0
+                r0_phys = max(0.0, r0_reb - r0_ov)
+                if r0_phys > 0.0 and not bool(r0.get("rebalanced", False)):
+                    hist_bootstrap_cost = round(r0_phys, 4)
                 elif "equity_usd" in _tdf.columns and not bool(r0.get("rebalanced", False)):
-                    gap0 = start_cap - _f(r0.get("equity_usd"), start_cap)
+                    gap0 = start_cap - _f(r0.get("equity_usd"), start_cap) - r0_ov
                     if 0.0 < gap0 <= start_cap * 0.002:
                         hist_bootstrap_cost = round(gap0, 4)
         except Exception:
@@ -7973,7 +8238,7 @@ def run_autopilot_tick(
     eff_cum_rebal_cost = round(
         max(
             _f(state.get("cum_rebalance_cost_usd"), 0.0) + rebal_cost_usd,
-            hist_bootstrap_cost + hist_rebal_sum,
+            hist_bootstrap_cost + hist_rebal_sum + eff_cum_pa_rebal_cost,
         ),
         4,
     )
@@ -8081,11 +8346,7 @@ def run_autopilot_tick(
                 + (0.0 if nav_guard_triggered else tick_portable_alpha_opp_cost_usd),
                 4,
             ),
-            "cum_portable_alpha_rebal_cost_usd": round(
-                _f(state.get("cum_portable_alpha_rebal_cost_usd"), 0.0)
-                + (0.0 if nav_guard_triggered else overlay_rebal_cost_usd),
-                4,
-            ),
+            "cum_portable_alpha_rebal_cost_usd": eff_cum_pa_rebal_cost,
             "cum_fee_accrual_rounding_usd": cum_fee_accrual_rounding,
             "unattributed_pnl_breakdown_usd": {
                 "fee_accrual_rounding_usd": round(cum_fee_accrual_rounding, 2),
@@ -8319,6 +8580,7 @@ def run_autopilot_tick(
                 "pre_rebalance_max_drift_pct": pre_rebalance_drift_pct,
                 "rebalanced": bool(should_rebalance and not is_initial),
                 "rebalance_cost_usd": rebal_cost_usd,
+                "overlay_rebal_cost_usd": round(tick_overlay_rebal_cost, 4),
                 "tier0_lending_apr_pct": round(tier0_apr_cta, 4),
                 "nav_guard_triggered": nav_guard_triggered,
                 "build_sha": state["build_sha"],

@@ -80,6 +80,10 @@ _JOB_ARTIFACT_KEY: dict[str, str] = {
     "xs_clv_pressure_paper": "xs_clv_pressure_paper",
     "xs_funding_vr_paper": "xs_funding_vr_paper",
     "listing_short_paper": "listing_short_paper",
+    "xs_meta_combiner": "xs_meta_combiner",
+    "unified_portfolio_shadow": "unified_portfolio_shadow",
+    "shadow_runner_eval": "shadow_runner_eval",
+    "carry_risk_monitor": "carry_risk_monitor",
     "settlement_study": "settlement_study",
     "testnet_attribution": "testnet_attribution",
     "testnet_risk_probe": "testnet_risk",
@@ -238,8 +242,13 @@ def build_mm_feature_health(
             tier_acc[t_key]["mk_num"] += mk60 * w_mk
             tier_acc[t_key]["mk_den"] += w_mk
 
-        # T-KAN signal activity
-        t_tilt = _opt_f(csum.get("tkan_tilt_bps") or csum.get("tkan_tilt_p90_bps"))
+        if is_retired:
+            continue
+
+        # T-KAN signal activity (scoped strictly to non-retired active/open-inventory coins)
+        t_tilt = _opt_f(csum.get("tkan_tilt_bps"))
+        if t_tilt is None:
+            t_tilt = _opt_f(csum.get("tkan_tilt_p90_bps"))
         t_ic = _opt_f(csum.get("tkan_alpha_ic"))
         if t_ic is None:
             t_ic = _opt_f(csum.get("tkan_ic_1s"))
@@ -264,16 +273,14 @@ def build_mm_feature_health(
         if ll_active:
             lead_lag_active += 1
 
-        if is_retired:
-            continue
-
         # Calibration freshness per coin
         has_explicit_age = "calibration_age_min" in csum
         cal_age_min = _opt_f(csum.get("calibration_age_min"))
         cal_entry = cal_coins.get(c_name) if isinstance(cal_coins.get(c_name), dict) else None
+        norm_pause_reason = pause_reason.split(":", 1)[0].strip() if pause_reason else ""
         cal_ok_flag = (
             csum.get("calibration_ok") is not False
-            and str(csum.get("pause_reason") or "") != "uncalibrated_kappa_fit"
+            and norm_pause_reason != "uncalibrated_kappa_fit"
             and (cal_entry is None or cal_entry.get("calibration_ok", True) is not False)
         )
         if has_explicit_age:
@@ -584,6 +591,73 @@ def build_testnet_alo_diagnostics(
     }
 
 
+def _parse_cron_field(expr: str, lo: int, hi: int) -> tuple[int, ...] | None:
+    """Parse a single 5-field cron token supporting ``*``, ``*/N``, ``a-b``, ``a-b/n``, and ``,`` lists."""
+    s = str(expr or "").strip()
+    if not s:
+        return None
+    vals: set[int] = set()
+    for raw_part in s.split(","):
+        part = raw_part.strip()
+        if not part:
+            return None
+        step = 1
+        has_step = "/" in part
+        if has_step:
+            base, step_s = part.split("/", 1)
+            base = base.strip()
+            try:
+                step = int(step_s.strip())
+            except ValueError:
+                return None
+            if step <= 0:
+                return None
+        else:
+            base = part
+        if base == "*":
+            start, end = lo, hi
+        elif "-" in base:
+            a_s, b_s = base.split("-", 1)
+            try:
+                start, end = int(a_s.strip()), int(b_s.strip())
+            except ValueError:
+                return None
+            if start < lo or end > hi or start > end:
+                return None
+        else:
+            try:
+                v = int(base)
+            except ValueError:
+                return None
+            if v < lo or v > hi:
+                return None
+            start, end = (v, hi) if has_step else (v, v)
+        vals.update(range(start, end + 1, step))
+    return tuple(sorted(vals)) if vals else None
+
+
+def _parse_cron_expr_minutes_hours(cron_expr: str) -> tuple[tuple[int, ...] | None, tuple[int, ...] | None]:
+    """Parse ``(minutes, hours)`` from a standard 5-field cron expression.
+
+    Returns ``hours=None`` when the hour field covers all 24 hours (``*``).
+    """
+    parts = str(cron_expr or "").strip().split()
+    if len(parts) < 2:
+        return None, None
+    mins = _parse_cron_field(parts[0], 0, 59)
+    if mins is None:
+        return None, None
+    hour_tok = parts[1].strip()
+    if hour_tok == "*":
+        hrs: tuple[int, ...] | None = None
+    else:
+        parsed_hrs = _parse_cron_field(hour_tok, 0, 23)
+        if parsed_hrs is None:
+            return None, None
+        hrs = None if len(parsed_hrs) == 24 else parsed_hrs
+    return mins, hrs
+
+
 def compute_job_phase_sla(
     job: dict[str, Any],
     *,
@@ -641,27 +715,47 @@ def compute_job_phase_sla(
                 phase_lag_sec = round(min(dist_close, dist_entry), 1)
                 domain_violated = True
     else:
-        cron_expr = str(job.get("cron_expr") or (spec.cron_expr if spec is not None else "")).strip()
-        if spec is not None and spec.minutes:
-            mins = list(spec.minutes)
-            if len(mins) <= 4:
-                win_parts = [f"HH:{m:02d}:{spec.second_for_minute(m):02d}..HH:{(m + 2) % 60:02d}:00 UTC" for m in mins]
+        raw_job_cron = str(job.get("cron_expr") or "").strip()
+        cron_expr = raw_job_cron or (str(spec.cron_expr).strip() if spec is not None else "")
+        parsed_mins, parsed_hours = _parse_cron_expr_minutes_hours(raw_job_cron) if raw_job_cron else (None, None)
+        if parsed_mins is not None:
+            eff_mins = list(parsed_mins)
+            eff_hours = parsed_hours
+            use_spec_sec = spec is not None and (not spec.cron_expr or raw_job_cron == str(spec.cron_expr).strip())
+        elif spec is not None and spec.minutes:
+            eff_mins = list(spec.minutes)
+            eff_hours = tuple(spec.hours) if spec.hours is not None else None
+            use_spec_sec = True
+        else:
+            eff_mins = []
+            eff_hours = None
+            use_spec_sec = False
+
+        def _slot_second(minute_val: int) -> int:
+            if use_spec_sec and spec is not None:
+                return int(spec.second_for_minute(minute_val))
+            return 0
+
+        if eff_mins:
+            if len(eff_mins) <= 4:
+                win_parts = [f"HH:{m:02d}:{_slot_second(m):02d}..HH:{(m + 2) % 60:02d}:00 UTC" for m in eff_mins]
                 expected_window = ", ".join(win_parts)
             else:
                 expected_window = cron_expr or "scheduled"
         else:
             expected_window = cron_expr or "unscheduled"
 
-        if ref_dt is not None and spec is not None and spec.minutes:
-            # Find nearest scheduled slot within [-12h, +12h] of ref_dt
+        if ref_dt is not None and eff_mins:
+            # Find nearest scheduled slot within [-24h, +24h] (or [-1h, +1h] for hourly schedules) of ref_dt
             base_day = ref_dt.replace(minute=0, second=0, microsecond=0)
             best_lag: float | None = None
-            for dh in range(-24, 25):
+            dh_range = range(-1, 2) if eff_hours is None else range(-24, 25)
+            for dh in dh_range:
                 cand_h = base_day + timedelta(hours=dh)
-                if spec.hours is not None and cand_h.hour not in spec.hours:
+                if eff_hours is not None and cand_h.hour not in eff_hours:
                     continue
-                for m in spec.minutes:
-                    slot = cand_h.replace(minute=m, second=spec.second_for_minute(m), microsecond=0)
+                for m in eff_mins:
+                    slot = cand_h.replace(minute=m, second=_slot_second(m), microsecond=0)
                     diff = (ref_dt - slot).total_seconds()
                     if best_lag is None or abs(diff) < abs(best_lag):
                         best_lag = diff
@@ -785,7 +879,15 @@ def evaluate_system_invariants(
     if not isinstance(ap_attr, dict):
         from hl_quant.hl_telemetry_diagnostics import build_autopilot_attribution_payload
 
-        ap_attr = build_autopilot_attribution_payload(data_root, overview=ov, analytics=analytics)
+        ap_attr = build_autopilot_attribution_payload(
+            data_root,
+            overview=ov,
+            analytics=analytics,
+            window=norm_window,
+            build_sha=build_sha,
+            built_at=built_at,
+            epoch_id=epoch_id,
+        )
     ap_state = (
         ov.get("autopilot")
         if isinstance(ov.get("autopilot"), dict)
@@ -869,10 +971,43 @@ def evaluate_system_invariants(
     rebalances = [r for r in (ap_attr.get("rebalances") or []) if isinstance(r, dict)]
     ap_last_tick_ms = int(_f(ap_state.get("last_tick_ms"), 0.0))
     ap_cutoff_24h_ms = (ap_last_tick_ms - 86_400_000) if ap_last_tick_ms > 0 else cutoff_24h_ms
-    rebal_24h = [r for r in rebalances if int(_f(r.get("ts_ms"))) >= ap_cutoff_24h_ms]
+    eff_inv02_cutoff_ms = (
+        max(ap_cutoff_24h_ms, cutoff_ms)
+        if (norm_window == "since_deploy" and cutoff_ms > 0)
+        else ap_cutoff_24h_ms
+    )
+    rebal_24h = [r for r in rebalances if int(_f(r.get("ts_ms"))) >= eff_inv02_cutoff_ms]
     ap_nav = max(_f(ap_state.get("gross_equity_usd"), _f(ap_state.get("starting_capital_usd"), 250_000.0)), 1.0)
     turnover_24h_usd = round(sum(max(0.0, _f(r.get("turnover_usd"))) for r in rebal_24h), 2)
-    rebal_cost_24h = round(sum(abs(_f(r.get("cost_usd"))) for r in rebal_24h), 2)
+    rebal_cost_from_log = sum(abs(_f(r.get("cost_usd"))) for r in rebal_24h)
+    overlay_cost_24h = 0.0
+    ticks_rebal_cost_24h = 0.0
+    ap_ticks_path = data_root / "hl_autopilot" / "ticks.parquet"
+    if ap_ticks_path.is_file():
+        try:
+            from hl_quant.hl_analytics_risk import _read_parquet_cached
+
+            ap_tdf = _read_parquet_cached(ap_ticks_path)
+            if ap_tdf is not None and not ap_tdf.empty:
+                ts_c = "tick_ms" if "tick_ms" in ap_tdf.columns else ("ts_ms" if "ts_ms" in ap_tdf.columns else None)
+                if ts_c is not None:
+                    df_w = ap_tdf[ap_tdf[ts_c].astype(float) >= float(eff_inv02_cutoff_ms)]
+                    if not df_w.empty:
+                        ov_col = next(
+                            (c for c in ("overlay_rebal_cost_usd", "tick_overlay_rebal_cost_usd") if c in df_w.columns),
+                            None,
+                        )
+                        explicit_ov = float(df_w[ov_col].fillna(0.0).abs().sum()) if ov_col is not None else 0.0
+                        non_rebal_cost = 0.0
+                        if "rebalance_cost_usd" in df_w.columns:
+                            ticks_rebal_cost_24h = float(df_w["rebalance_cost_usd"].fillna(0.0).abs().sum())
+                            if "rebalanced" in df_w.columns:
+                                non_reb_mask = ~df_w["rebalanced"].fillna(False).astype(bool)
+                                non_rebal_cost = float(df_w.loc[non_reb_mask, "rebalance_cost_usd"].fillna(0.0).abs().sum())
+                        overlay_cost_24h = max(explicit_ov, non_rebal_cost)
+        except Exception:
+            pass
+    rebal_cost_24h = round(max(rebal_cost_from_log + overlay_cost_24h, ticks_rebal_cost_24h), 2)
     ping_pong_events = [r for r in rebal_24h if r.get("reverses_previous_rebalance_within_6h") is True]
     inv02_thresh = round(0.5 * ap_nav, 2)
     # One-way low-cost policy/onboarding rebalances with 0 reversals and <=5 bps total fee impact
@@ -918,6 +1053,7 @@ def evaluate_system_invariants(
                 "rebalances_24h_count": len(rebal_24h),
                 "turnover_24h_usd": turnover_24h_usd,
                 "rebalance_cost_24h_usd": rebal_cost_24h,
+                "overlay_rebal_cost_24h_usd": round(overlay_cost_24h, 2),
                 "ping_pong_reversals_count": len(ping_pong_events),
             },
         )
@@ -1140,7 +1276,7 @@ def evaluate_system_invariants(
             continue
         prem_cnt = sum(1 for r in rows if (r.get("exit_diagnostics") or {}).get("premature_exit_flag") is True)
         prem_rate = round((prem_cnt / len(rows)) * 100.0, 1)
-        bridge = (lb_by_sid.get(sid) or {}).get("pnl_bridge") if not inv06_use_window_only else None
+        bridge = (lb_by_sid.get(sid) or {}).get("pnl_bridge") if row_scope in ("itd", "itd_fallback") else None
         if isinstance(bridge, dict) and "cost_to_gross_alpha_ratio" in bridge:
             cost_ratio = _opt_f(bridge.get("cost_to_gross_alpha_ratio"))
             costs_abs = abs(_f(bridge.get("total_execution_costs_usd")))
@@ -1175,7 +1311,7 @@ def evaluate_system_invariants(
             else "∞ (gross<=0)"
         )
         + ")"
-        for o in inv06_offenders[:4]
+        for o in inv06_offenders
     )
     inv06_status = "WARN" if inv06_legacy_only else ("FAIL" if inv06_fail else "PASS")
     inv06_severity = "warning" if inv06_legacy_only else ("critical" if inv06_fail else "ok")
@@ -1334,9 +1470,14 @@ def evaluate_system_invariants(
                         if sn is not None:
                             signed_sum += sn
                         elif "spot_notional_usd" in p or "perp_notional_usd" in p:
-                            signed_sum += abs(_f(p.get("spot_notional_usd"))) - abs(_f(p.get("perp_notional_usd")))
+                            sp_sign = -1.0 if str(p.get("direction") or "").strip().lower() == "reverse" else 1.0
+                            signed_sum += sp_sign * (abs(_f(p.get("spot_notional_usd"))) - abs(_f(p.get("perp_notional_usd"))))
                         elif "notional_a_usd" in p or "notional_b_usd" in p:
-                            signed_sum += abs(_f(p.get("notional_a_usd"))) - abs(_f(p.get("notional_b_usd")))
+                            sgn_a = _f(p.get("sign_a"), 1.0)
+                            sgn_a = 1.0 if sgn_a >= 0.0 else -1.0
+                            sgn_b = _opt_f(p.get("sign_b"))
+                            sgn_b = (1.0 if sgn_b >= 0.0 else -1.0) if sgn_b is not None else -sgn_a
+                            signed_sum += sgn_a * abs(_f(p.get("notional_a_usd"))) + sgn_b * abs(_f(p.get("notional_b_usd")))
                         elif "long_notional_usd" in p or "short_notional_usd" in p:
                             signed_sum += abs(_f(p.get("long_notional_usd"))) - abs(_f(p.get("short_notional_usd")))
                         elif "hl_notional_usd" in p or "other_notional_usd" in p or "cex_notional_usd" in p:

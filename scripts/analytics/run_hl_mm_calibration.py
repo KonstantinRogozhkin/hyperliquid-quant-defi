@@ -204,6 +204,69 @@ def _atomic_write_text(path: Path, content: str) -> None:
     tmp.replace(path)
 
 
+def _safe_float(val: object, default: float = 0.0) -> float:
+    if val is None or isinstance(val, bool):
+        return default
+    try:
+        out = float(val)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return default
+    return out if np.isfinite(out) else default
+
+
+def _safe_int(val: object, default: int = 0) -> int:
+    if val is None or isinstance(val, bool):
+        return default
+    try:
+        out = float(val)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return default
+    return int(out) if np.isfinite(out) else default
+
+
+def _effective_cal_min_book_spread_bps(min_book_spread_bps: float, *, is_growth: bool) -> float:
+    raw = max(0.0, _safe_float(min_book_spread_bps, 0.0))
+    if raw <= 0.0:
+        return 0.0
+    if is_growth:
+        hip3_floor = round(2.0 * mm.HIP3_GROWTH_MAKER_FEE_BPS + 0.5, 2)
+        return min(raw, hip3_floor)
+    return raw
+
+
+def _backfill_legacy_calibration_toxicity(
+    coin: str,
+    prev_row: dict,
+    *,
+    hip3_growth_mode: bool,
+    min_book_spread_bps: float,
+) -> dict:
+    """Backfill ``toxic_at_calibration`` / ``calibration_ok`` on legacy carried-forward rows."""
+    carried = dict(prev_row)
+    if carried.get("toxic_at_calibration") is not None:
+        return carried
+    prev_is_gm = (
+        bool(carried["is_growth_mode"])
+        if carried.get("is_growth_mode") is not None
+        else bool(hip3_growth_mode and mm.is_hip3_growth_market(coin))
+    )
+    eff_min_sp = _effective_cal_min_book_spread_bps(min_book_spread_bps, is_growth=prev_is_gm)
+    tox = mm.evaluate_calibration_toxicity(
+        coin,
+        adverse_fill_share=_safe_float(carried.get("adverse_fill_share"), 0.0),
+        r2_fit=_safe_float(carried.get("r2_fit"), 0.0),
+        implied_min_half_spread_bps=_safe_float(carried.get("implied_min_half_spread_bps"), 0.0),
+        median_book_spread_bps=_safe_float(carried.get("median_book_spread_bps"), 0.0),
+        n_windows=_safe_int(carried.get("n_windows"), 0),
+        fit_points=_safe_int(carried.get("fit_points"), 0),
+        config=mm.CalibrationToxicityConfig(min_book_spread_bps=eff_min_sp),
+    )
+    carried["toxic_at_calibration"] = tox.toxic_at_calibration
+    carried["calibration_ok"] = tox.calibration_ok
+    carried["calibration_reject_reason"] = None if tox.calibration_ok else tox.reason
+    return carried
+
+
 def load_active_paper_mm_coins(
     capture_dir: Path,
     *,
@@ -511,6 +574,10 @@ def main(
             else (mm.HIP3_GROWTH_MAKER_FEE_BPS if coin_hip3_growth else 1.5)
         )
         eff_adv_horizon = float(adverse_horizon_sec) if adverse_horizon_sec is not None else float(horizon_sec)
+        cal_min_book_sp = _effective_cal_min_book_spread_bps(
+            min_book_spread_bps,
+            is_growth=coin_hip3_growth,
+        )
         cal = mm.calibrate_as_arrival_intensity(
             l2_c,
             tr_c,
@@ -520,6 +587,7 @@ def main(
             adverse_horizon_sec=eff_adv_horizon,
             maker_fee_bps=coin_maker_fee_bps,
             is_growth_mode=coin_hip3_growth,
+            min_book_spread_bps=cal_min_book_sp,
         )
         cal_dict = cal.to_dict()
         online_c = online_summaries.get(coin) if isinstance(online_summaries.get(coin), dict) else None
@@ -582,12 +650,25 @@ def main(
             prev_obs_ms = int(prev_row.get("observed_at_ms") or 0)
             prev_ticks = int(prev_row.get("l2_ticks") or 0)
             if prev_ticks > 0 and prev_obs_ms > 0 and (now_ms - prev_obs_ms) <= preserve_max_age_ms:
-                calibrations[coin] = prev_row
+                calibrations[coin] = _backfill_legacy_calibration_toxicity(
+                    coin,
+                    prev_row,
+                    hip3_growth_mode=hip3_growth_mode,
+                    min_book_spread_bps=min_book_spread_bps,
+                )
                 if coin not in tkan_models and coin in prior_tkan_models:
                     tkan_models[coin] = prior_tkan_models[coin]
 
     if not calibrations and prior_calibrations:
-        calibrations = dict(prior_calibrations)
+        calibrations = {
+            coin: _backfill_legacy_calibration_toxicity(
+                coin,
+                prev_row,
+                hip3_growth_mode=hip3_growth_mode,
+                min_book_spread_bps=min_book_spread_bps,
+            )
+            for coin, prev_row in prior_calibrations.items()
+        }
 
     md = "\n".join(md_lines + sweep_blocks) + "\n"
     capture_dir.mkdir(parents=True, exist_ok=True)

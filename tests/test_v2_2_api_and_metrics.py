@@ -163,12 +163,20 @@ def _populate_v2_artifacts(root: Path) -> None:
 
 
 def test_v2_paths_cache_only_and_not_required_sla() -> None:
-    for rel in V2_ARCHITECTURE_ARTIFACT_PATHS.values():
+    scheduled_v2_rel_to_key = {
+        "hl_unified_portfolio/state.json": "unified_portfolio_shadow",
+        "hl_shadow/report.json": "shadow_runner_eval",
+    }
+    for key, rel in V2_ARCHITECTURE_ARTIFACT_PATHS.items():
         assert rel in _EXTRA_CACHE_PATHS
-        assert rel not in ARTIFACT_FILES.values()
-    for key in V2_ARCHITECTURE_ARTIFACT_PATHS:
-        assert key not in ARTIFACT_FILES
-        assert key not in ARTIFACT_SLA_MINUTES
+        sla_key = scheduled_v2_rel_to_key.get(rel)
+        if sla_key is not None:
+            assert ARTIFACT_FILES[sla_key] == rel
+            assert sla_key in ARTIFACT_SLA_MINUTES
+        else:
+            assert rel not in ARTIFACT_FILES.values()
+            assert key not in ARTIFACT_FILES
+            assert key not in ARTIFACT_SLA_MINUTES
 
 
 def test_v2_architecture_endpoint_empty_data_root(tmp_path: Path) -> None:

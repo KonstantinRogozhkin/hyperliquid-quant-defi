@@ -264,4 +264,32 @@ describe("ScannerPairModal live APR", () => {
     expect(await within(dialog).findByText(/The scanner sees \+12\.0% now/)).toBeInTheDocument();
     expect(within(dialog).queryByText("+99.0%")).toBeNull();
   });
+
+  it("handles reverse spot+perp funding points where short_apr_pct is null without rendering a bogus Short placeholder", async () => {
+    mockFetch(
+      payload({
+        kind: "spot_perp",
+        base_symbol: "FARTCOIN",
+        direction: "Short @162 / Long FARTCOIN",
+        scanner_history: [],
+        funding: [
+          { ts_ms: NOW - 2 * H, short_apr_pct: null, long_apr_pct: -24.5, net_apr_pct: 24.5 },
+          { ts_ms: NOW - H, short_apr_pct: null, long_apr_pct: -20.0, net_apr_pct: 20.0 },
+        ],
+      }),
+    );
+    render(
+      <ScannerPairModal
+        kind="spot_perp"
+        base="FARTCOIN"
+        spot={spotRow({ base_symbol: "FARTCOIN", spot_pair: "@162", direction: "reverse" })}
+        onClose={() => undefined}
+      />,
+    );
+    const fundingSvg = await screen.findByRole("img", { name: "Hourly net funding" });
+    fireEvent.mouseMove(fundingSvg, { clientX: 200, clientY: 50 });
+    const dialog = screen.getByRole("dialog");
+    expect(within(dialog).getByText(/▲ Long -24\.5%|▲ Long -20\.0%/)).toBeInTheDocument();
+    expect(within(dialog).queryByText(/▼ Short/)).toBeNull();
+  });
 });

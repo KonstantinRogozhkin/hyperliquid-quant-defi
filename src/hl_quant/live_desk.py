@@ -803,7 +803,7 @@ class LiveDeskService:
             return cached
         raw = self._post_hl_info(info_url, {"type": "metaAndAssetCtxs"})
         parsed = _parse_perp_meta_ctxs(raw)
-        self._cache_put(cache_key, parsed, now_mono)
+        self._cache_put(cache_key, parsed, time.monotonic())
         return parsed
 
     def _get_spot_px_map(self, network: str, info_url: str, ttl_s: float, now_mono: float) -> dict[str, float]:
@@ -813,7 +813,7 @@ class LiveDeskService:
             return cached
         raw = self._post_hl_info(info_url, {"type": "spotMetaAndAssetCtxs"})
         parsed = _parse_spot_px_map(raw)
-        self._cache_put(cache_key, parsed, now_mono)
+        self._cache_put(cache_key, parsed, time.monotonic())
         return parsed
 
     def get_live_account(
@@ -1222,7 +1222,8 @@ class LiveDeskService:
             "recent_fills": recent_fills,
         }
         if not degraded_sections:
-            self._cache_put(cache_key, result, now_mono)
+            done_mono = time.monotonic()
+            self._cache_put(cache_key, result, done_mono)
         return result
 
     def _record_spread_tick(
@@ -1264,7 +1265,11 @@ class LiveDeskService:
                 {
                     "ts_ms": t_ms,
                     "spread_apr_pct": round(apr if s_hl == short_hl else -apr, 2),
-                    "basis_bps": b_bps,
+                    "basis_bps": (
+                        round(b_bps if s_hl == short_hl else -b_bps, 2) + 0.0
+                        if b_bps is not None
+                        else None
+                    ),
                 }
                 for s_hl, apr, t_ms, b_bps in dq
             ]
@@ -1323,7 +1328,9 @@ class LiveDeskService:
             risk_flags.append("ORACLE_DECOUPLING")
         if (q_a.oi_usd > 0.0 and q_a.oi_usd < 500_000.0) or (q_b.oi_usd > 0.0 and q_b.oi_usd < 500_000.0):
             risk_flags.append("LOW_OI")
-        if (q_b.funding_interval_h or 1.0) >= 4.0 and abs_apr >= 100.0:
+        iv_a = float(q_a.funding_interval_h or 1.0)
+        iv_b = float(q_b.funding_interval_h or 1.0)
+        if abs(iv_a - iv_b) >= 1.0 and max(iv_a, iv_b) >= 4.0 and abs_apr >= 100.0:
             risk_flags.append("INTERVAL_MISMATCH")
         if (est_bbo_slip_bps or 0.0) > 15.0:
             risk_flags.append("WIDE_BBO")
@@ -1417,8 +1424,14 @@ class LiveDeskService:
         ttl_s = max(4.0, live_cache_ttl_s())
         eff_ttl = min(2.0, ttl_s) if force else ttl_s
         now_mono = time.monotonic()
-        vol_floor = max(0.0, float(min_day_vol_usd))
-        oi_floor = max(0.0, float(min_oi_usd))
+        raw_vol = float(min_day_vol_usd)
+        raw_oi = float(min_oi_usd)
+        if not math.isfinite(raw_vol):
+            raise ValueError("min_day_vol_usd must be finite")
+        if not math.isfinite(raw_oi):
+            raise ValueError("min_oi_usd must be finite")
+        vol_floor = max(0.0, raw_vol)
+        oi_floor = max(0.0, raw_oi)
         lim_n = max(1, int(limit))
         cache_key = f"arb_spreads:{'cross' if include_cross_venue else 'hl'}"
 
@@ -1505,6 +1518,7 @@ class LiveDeskService:
                 future_map[fut] = v_name
 
         done_futs, not_done_futs = wait(future_map.keys(), timeout=self._arb_deadline_s)
+        done_mono = time.monotonic()
         failed_reasons: dict[str, str] = {}
         for fut in done_futs:
             v_name = future_map[fut]
@@ -1514,7 +1528,7 @@ class LiveDeskService:
                     quotes_by_venue[v_name] = q_map
                     venues_ok.append(v_name)
                     with self._cache_lock:
-                        self._venue_cache[v_name] = (now_mono, q_map)
+                        self._venue_cache[v_name] = (done_mono, q_map)
                 else:
                     failed_reasons[v_name] = "empty_response"
             except Exception as exc:
@@ -1529,7 +1543,7 @@ class LiveDeskService:
                 stale_hit = self._venue_cache.get(v_name)
             if stale_hit is not None:
                 stale_ts, stale_quotes = stale_hit
-                stale_age = max(0.0, now_mono - stale_ts)
+                stale_age = max(0.0, done_mono - stale_ts)
                 if stale_age <= 30.0 and stale_quotes:
                     quotes_by_venue[v_name] = stale_quotes
                     venues_stale[v_name] = round(stale_age, 1)
@@ -1648,7 +1662,8 @@ class LiveDeskService:
             "_all_rows": all_rows,
         }
         if hl_quotes:
-            self._cache_put(cache_key, cache_payload, now_mono)
+            done_mono = time.monotonic()
+            self._cache_put(cache_key, cache_payload, done_mono)
         sliced, tot_cands = _filter_and_slice(all_rows)
         return {
             "observed_at_utc": cache_payload["observed_at_utc"],
@@ -1679,7 +1694,10 @@ class LiveDeskService:
         now_mono = time.monotonic()
         clean_coin = str(coin).strip()
         clean_venue = str(venue).strip().lower()
-        eff_clip = round(float(clip_usd), 2)
+        raw_clip = float(clip_usd)
+        if not math.isfinite(raw_clip) or raw_clip <= 0.0:
+            raise ValueError("clip_usd must be a finite positive number")
+        eff_clip = round(raw_clip, 2)
         cache_key = f"arb_depth:{clean_coin}:{clean_venue}:{eff_clip}:{int(bool(short_hl))}"
         eff_ttl = 0.0 if force else 2.0
         ok, cached, _ = self._cache_get(cache_key, eff_ttl, now_mono)
@@ -1712,12 +1730,13 @@ class LiveDeskService:
         def _get_venue_quotes(v_name: str) -> dict[str, cds.DexMarketQuote]:
             with self._cache_lock:
                 hit = self._venue_cache.get(v_name)
-            if hit is not None and (now_mono - hit[0]) <= 30.0 and hit[1]:
+            if hit is not None and (time.monotonic() - hit[0]) <= 30.0 and hit[1]:
                 return hit[1]
             q_map = venue_fetchers[v_name](client) or {}
             if q_map:
+                done_v_mono = time.monotonic()
                 with self._cache_lock:
-                    self._venue_cache[v_name] = (now_mono, q_map)
+                    self._venue_cache[v_name] = (done_v_mono, q_map)
             return q_map
 
         hl_quotes = _get_venue_quotes("hyperliquid")
@@ -1747,8 +1766,13 @@ class LiveDeskService:
 
         hl_spread_apr = round(hl_q.funding_apr_pct, 2)
         ven_spread_apr = round(oth_q.funding_apr_pct, 2)
-        spread_apr = round(abs(hl_q.funding_apr_pct - oth_q.funding_apr_pct), 2)
-        hourly_spread_bps = abs(hl_q.funding_rate_h - oth_q.funding_rate_h) * 1e4
+        if short_hl:
+            dir_spread_apr = hl_q.funding_apr_pct - oth_q.funding_apr_pct
+            hourly_spread_bps = (hl_q.funding_rate_h - oth_q.funding_rate_h) * 1e4
+        else:
+            dir_spread_apr = oth_q.funding_apr_pct - hl_q.funding_apr_pct
+            hourly_spread_bps = (oth_q.funding_rate_h - hl_q.funding_rate_h) * 1e4
+        spread_apr = round(dir_spread_apr, 2)
         taker_rt_bps = LIVE_ARB_RT_COST_BPS.get(clean_venue, 15.0)
         maker_rt_bps = round(max(0.0, taker_rt_bps - 4.0), 2)
 
@@ -1801,7 +1825,8 @@ class LiveDeskService:
             "taker_rt_bps": taker_rt_bps,
             "clips": clips,
         }
-        self._cache_put(cache_key, result, now_mono)
+        done_mono = time.monotonic()
+        self._cache_put(cache_key, result, done_mono)
         return result
 
     def get_live_arb_history(
@@ -1864,12 +1889,13 @@ class LiveDeskService:
         def _get_venue_quotes(v_name: str) -> dict[str, cds.DexMarketQuote]:
             with self._cache_lock:
                 hit = self._venue_cache.get(v_name)
-            if hit is not None and (now_mono - hit[0]) <= 60.0 and hit[1]:
+            if hit is not None and (time.monotonic() - hit[0]) <= 60.0 and hit[1]:
                 return hit[1]
             q_map = venue_fetchers[v_name](client) or {}
             if q_map:
+                done_v_mono = time.monotonic()
                 with self._cache_lock:
-                    self._venue_cache[v_name] = (now_mono, q_map)
+                    self._venue_cache[v_name] = (done_v_mono, q_map)
             return q_map
 
         fut_a = self._pool.submit(_get_venue_quotes, leg_a_venue)
@@ -1896,5 +1922,6 @@ class LiveDeskService:
             live_ticks=live_ticks,
             now_ms=int(wall_now * 1000),
         )
-        self._cache_put(cache_key, result, now_mono)
+        done_mono = time.monotonic()
+        self._cache_put(cache_key, result, done_mono)
         return result

@@ -1099,6 +1099,13 @@ def run_cross_dex_paper_tick(
         pos["last_accrual_ms"] = ts_ms
         pos["raw_hl_symbol"] = str(pos.get("raw_hl_symbol") or h.raw_symbol or coin)
         raw_hl_sym = pos["raw_hl_symbol"]
+        raw_other_sym = str(getattr(oth, "raw_symbol", "") or pos.get("raw_other_symbol") or "").strip()
+        if raw_other_sym:
+            pos["raw_other_symbol"] = raw_other_sym
+        if other_dex == "lighter":
+            lt_mid = raw_other_sym.split(":", 1)[-1].strip() if ":" in raw_other_sym else raw_other_sym
+            if lt_mid.isdigit():
+                pos["other_market_id"] = lt_mid
         hl_notional = hl_qty * cur_hl_px
         oth_notional = oth_qty * cur_oth_px
         settled_val = settled_hl.get((eff_start, raw_hl_sym), settled_hl.get(raw_hl_sym))
@@ -1914,7 +1921,7 @@ def run_cross_dex_paper_tick(
                 qualifying_keys.append(key)
     state["ewma_apr_by_key"] = ewma_apr_by_key
     state["spread_history_by_key"] = spread_hist_by_key
-    if nav_guard_triggered:
+    if nav_guard_triggered or exit_only:
         new_streaks = dict(state.get("spread_streaks") or {})
         combo_streaks = dict(state.get("combo_streaks") or {})
     else:
@@ -3060,10 +3067,17 @@ def run_cross_dex_paper_tick(
             entry_cost_usd = eff_clip_usd * entry_cost_bps * 1e-4
             tick_costs_usd += entry_cost_usd
             pair_margin_locked = round(2.0 * eff_clip_usd / max(cfg.per_leg_leverage, 1.0), 4)
+            raw_other_sym = str(getattr(oth, "raw_symbol", "") or "").strip()
+            other_market_id = (
+                (raw_other_sym.split(":", 1)[-1].strip() if ":" in raw_other_sym else raw_other_sym)
+                if other_dex == "lighter"
+                else ""
+            )
             positions[coin] = {
                 "coin": coin,
                 "raw_hl_symbol": h.raw_symbol,
                 "other_dex": other_dex,
+                "raw_other_symbol": raw_other_sym or None,
                 "entry_type": entry_type,
                 "entry_mode": "soft_persistence_starter" if soft_persistence_starter_used else "standard",
                 "slot_scale": round(eff_soft_persist_scale, 4) if soft_persistence_starter_used else 1.0,
@@ -3136,6 +3150,8 @@ def run_cross_dex_paper_tick(
             if other_dex == "lighter":
                 positions[coin]["entry_lt_px"] = oth.mark_px  # legacy alias (Lighter only)
                 positions[coin]["last_lt_px"] = oth.mark_px
+                if other_market_id.isdigit():
+                    positions[coin]["other_market_id"] = other_market_id
             est_exit = _estimate_exit_cost_usd(
                 cfg, other_dex, eff_clip_usd, eff_clip_usd, positions[coin]
             )

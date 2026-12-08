@@ -30,6 +30,18 @@ CANONICAL_STRATEGY_MAP: dict[str, str] = {
     "boros_paper": "boros_paper",
     "micro_alpha": "micro_alpha_paper",
     "micro_alpha_paper": "micro_alpha_paper",
+    "xsec_alpha": "xsec_alpha_paper",
+    "xsec_alpha_paper": "xsec_alpha_paper",
+    "xs_funding_shock": "xs_funding_shock_paper",
+    "xs_funding_shock_paper": "xs_funding_shock_paper",
+    "xs_session_vol": "xs_session_vol_paper",
+    "xs_session_vol_paper": "xs_session_vol_paper",
+    "xs_clv_pressure": "xs_clv_pressure_paper",
+    "xs_clv_pressure_paper": "xs_clv_pressure_paper",
+    "xs_funding_vr": "xs_funding_vr_paper",
+    "xs_funding_vr_paper": "xs_funding_vr_paper",
+    "xs_meta_combiner": "xs_meta_combiner",
+    "stat_arb_exit_monitor": "stat_arb_paper",
     "mm_as": "mm_as",
     "mm_as_sleeve": "mm_as",
     "mm_paper_queue": "mm_as",
@@ -43,6 +55,7 @@ CANONICAL_STRATEGY_MAP: dict[str, str] = {
     "listing_short_paper": "listing_short_paper",
     "crisis_cta": "crisis_cta",
     "autopilot": "autopilot",
+    "autopilot_allocator": "autopilot",
     "tier0_lending_reserve": "tier0_lending_reserve",
     "hlp_savings_reserve": "hlp_savings_reserve",
     "hyperevm_yield_stack": "hyperevm_yield_stack",
@@ -287,6 +300,9 @@ def ensure_deploy_epoch_file(
     return doc
 
 
+_EPOCH_ID_RE = re.compile(r"^[a-zA-Z0-9._-]{1,64}$")
+
+
 def resolve_deploy_epoch(
     data_root: Path,
     *,
@@ -298,34 +314,42 @@ def resolve_deploy_epoch(
     epoch_doc = _read_json(data_root / "deploy_epoch.json") or {}
     worker_doc = _read_json(data_root / "hl_worker_status.json") or {}
 
-    req_epoch = str(epoch_id or "").strip()
-    if req_epoch:
-        history = epoch_doc.get("history") if isinstance(epoch_doc.get("history"), list) else []
-        for h in reversed(history):
-            if not isinstance(h, dict):
-                continue
-            if req_epoch in {str(h.get("epoch_id") or "").strip(), str(h.get("build_sha") or "").strip()}:
-                h_cutoff = _parse_utc_to_ms(h.get("cutoff_ms") or h.get("started_at_utc"))
-                if h_cutoff > 0:
-                    return {
-                        "build_sha": str(h.get("build_sha") or req_epoch),
-                        "epoch_id": str(h.get("epoch_id") or req_epoch),
-                        "started_at_utc": _fmt_utc(h_cutoff),
-                        "cutoff_ms": h_cutoff,
-                        "source": "deploy_epoch_history",
-                    }
-
     resolved_sha = str(
         epoch_doc.get("build_sha")
         or worker_doc.get("build_sha")
         or build_sha
         or "dev"
     ).strip() or "dev"
-    resolved_epoch = str(
-        req_epoch
-        or epoch_doc.get("epoch_id")
+    canonical_current_epoch = str(
+        epoch_doc.get("epoch_id")
         or resolved_sha
-    ).strip()
+    ).strip() or resolved_sha
+
+    req_epoch = str(epoch_id or "").strip()
+    epoch_found = True
+    if req_epoch:
+        if not _EPOCH_ID_RE.match(req_epoch):
+            epoch_found = False
+        elif req_epoch in {canonical_current_epoch, resolved_sha}:
+            epoch_found = True
+        else:
+            history = epoch_doc.get("history") if isinstance(epoch_doc.get("history"), list) else []
+            for h in reversed(history):
+                if not isinstance(h, dict):
+                    continue
+                if req_epoch in {str(h.get("epoch_id") or "").strip(), str(h.get("build_sha") or "").strip()}:
+                    h_cutoff = _parse_utc_to_ms(h.get("cutoff_ms") or h.get("started_at_utc"))
+                    if h_cutoff > 0:
+                        return {
+                            "build_sha": str(h.get("build_sha") or req_epoch),
+                            "epoch_id": str(h.get("epoch_id") or req_epoch),
+                            "started_at_utc": _fmt_utc(h_cutoff),
+                            "cutoff_ms": h_cutoff,
+                            "source": "deploy_epoch_history",
+                            "epoch_found": True,
+                        }
+            # Never reflect arbitrary/unmatched epoch_id strings back in response payload
+            epoch_found = False
 
     cutoff_ms = 0
     source = "none"
@@ -343,10 +367,11 @@ def resolve_deploy_epoch(
 
     return {
         "build_sha": resolved_sha,
-        "epoch_id": resolved_epoch,
+        "epoch_id": canonical_current_epoch,
         "started_at_utc": _fmt_utc(cutoff_ms) if cutoff_ms > 0 else (str(built_at or "") or None),
         "cutoff_ms": cutoff_ms,
         "source": source,
+        "epoch_found": epoch_found,
     }
 
 

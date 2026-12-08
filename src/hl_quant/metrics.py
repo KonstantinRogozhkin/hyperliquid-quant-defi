@@ -620,33 +620,36 @@ def _collect_signal_to_ack_from_doc(
                 break
 
 
-def _accumulate_alo_counts_from_doc(doc: dict[str, Any] | None) -> tuple[float, float]:
-    """Return ``(rejected_or_cancelled, total_attempted)`` extracted from a summary/state doc."""
+def _first_num(doc: dict[str, Any], *keys: str) -> float:
+    for k in keys:
+        v = _num(doc.get(k))
+        if v is not None:
+            return v
+    return 0.0
+
+
+def _accumulate_alo_counts_from_doc(doc: dict[str, Any] | None) -> tuple[float, float, float]:
+    """Return ``(rejected, cancelled, total_attempted)`` extracted from a summary/state doc."""
     if not isinstance(doc, dict) or not doc:
-        return 0.0, 0.0
-    rej = (
-        _num(doc.get("alo_rejected_count"))
-        or _num(doc.get("alo_rejected_cross"))
-        or _num(doc.get("rejected_count"))
-        or 0.0
+        return 0.0, 0.0, 0.0
+    rej = _first_num(doc, "alo_rejected_count", "alo_rejected_cross", "rejected_count")
+    canc = _first_num(
+        doc,
+        "alo_cancelled_count",
+        "alo_canceled_count",
+        "cancelled_count",
+        "canceled_count",
+        "canceled_stale",
     )
-    canc = (
-        _num(doc.get("alo_cancelled_count"))
-        or _num(doc.get("alo_canceled_count"))
-        or _num(doc.get("cancelled_count"))
-        or _num(doc.get("canceled_count"))
-        or _num(doc.get("canceled_stale"))
-        or 0.0
+    sub = _first_num(
+        doc,
+        "alo_submitted_count",
+        "submitted_count",
+        "total_orders",
+        "quotes_placed",
+        "placed_count",
     )
-    sub = (
-        _num(doc.get("alo_submitted_count"))
-        or _num(doc.get("submitted_count"))
-        or _num(doc.get("total_orders"))
-        or _num(doc.get("quotes_placed"))
-        or _num(doc.get("placed_count"))
-        or 0.0
-    )
-    filled = _num(doc.get("filled_count")) or _num(doc.get("fills_count")) or _num(doc.get("filled_full")) or 0.0
+    filled = _first_num(doc, "filled_count", "fills_count", "filled_full")
 
     status_map = doc.get("order_status_counts") or doc.get("status_counts")
     if isinstance(status_map, dict) and rej == 0.0 and canc == 0.0 and sub == 0.0:
@@ -667,9 +670,10 @@ def _accumulate_alo_counts_from_doc(doc: dict[str, Any] | None) -> tuple[float, 
             sum(max(0.0, _num(v) or 0.0) for v in status_map.values()),
         )
 
-    bad = max(0.0, rej) + max(0.0, canc)
-    total = max(sub, filled + bad, bad)
-    return bad, total
+    rej_c = max(0.0, rej)
+    canc_c = max(0.0, canc)
+    total = max(sub, filled + rej_c + canc_c, rej_c + canc_c)
+    return rej_c, canc_c, total
 
 
 def _emit_silent_degradation_slo_metrics(
@@ -817,81 +821,113 @@ def _emit_silent_degradation_slo_metrics(
             labels={"stat": stat_name},
         )
 
-    # 3. hl_quant_alo_reject_cancel_ratio in [0.0, 1.0]
+    # 3. hl_quant_alo_reject_cancel_ratio (real ALO reject ratio) & hl_quant_mm_quote_cancel_ratio
+    total_rej = 0.0
+    total_canc = 0.0
+    total_att = 0.0
+    for src_doc in (ledger_doc, exec_doc):
+        r_i, c_i, att_i = _accumulate_alo_counts_from_doc(src_doc)
+        total_rej += r_i
+        total_canc += c_i
+        total_att += att_i
+    if audit_rows:
+        a_rej = 0.0
+        a_canc = 0.0
+        a_placed = 0.0
+        a_filled = 0.0
+        for rec in audit_rows:
+            a_rej += max(0.0, _num(rec.get("rejected_count")) or 0.0)
+            a_canc += max(0.0, _num(rec.get("cancelled_count")) or _num(rec.get("canceled_count")) or 0.0)
+            a_placed += max(0.0, _num(rec.get("placed_count")) or 0.0)
+            a_filled += max(0.0, _num(rec.get("filled_count")) or 0.0)
+        total_rej += a_rej
+        total_canc += a_canc
+        total_att += max(a_placed + a_rej, a_filled + a_rej + a_canc, a_rej + a_canc)
+    elif isinstance(diagnostics.get("exec_orders_total"), dict):
+        for st_map in diagnostics["exec_orders_total"].values():
+            if not isinstance(st_map, dict):
+                continue
+            d_rej = max(0.0, _num(st_map.get("alo_rejected_cross")) or 0.0) + max(0.0, _num(st_map.get("rejected")) or 0.0)
+            d_canc = (
+                max(0.0, _num(st_map.get("canceled_stale")) or 0.0)
+                + max(0.0, _num(st_map.get("cancelled")) or 0.0)
+                + max(0.0, _num(st_map.get("canceled")) or 0.0)
+            )
+            d_sub = max(0.0, _num(st_map.get("submitted")) or 0.0)
+            d_fill = max(0.0, _num(st_map.get("filled_full")) or 0.0) + max(0.0, _num(st_map.get("filled")) or 0.0)
+            total_rej += d_rej
+            total_canc += d_canc
+            total_att += max(d_sub, d_fill + d_rej + d_canc, d_rej + d_canc)
+    elif isinstance(overview.get("testnet_audit_recent"), list):
+        r_rej = 0.0
+        r_canc = 0.0
+        r_placed = 0.0
+        r_filled = 0.0
+        for rec in overview["testnet_audit_recent"]:
+            if not isinstance(rec, dict):
+                continue
+            r_rej += max(0.0, _num(rec.get("rejected_count")) or 0.0)
+            r_canc += max(0.0, _num(rec.get("cancelled_count")) or _num(rec.get("canceled_count")) or 0.0)
+            r_placed += max(0.0, _num(rec.get("placed_count")) or 0.0)
+            r_filled += max(0.0, _num(rec.get("filled_count")) or 0.0)
+        total_rej += r_rej
+        total_canc += r_canc
+        total_att += max(r_placed + r_rej, r_filled + r_rej + r_canc, r_rej + r_canc)
+    if isinstance(mm_q_doc, dict):
+        m_rej, m_canc, m_att = _accumulate_alo_counts_from_doc(mm_q_doc)
+        if m_att > 0.0:
+            total_rej += m_rej
+            total_canc += m_canc
+            total_att += m_att
+        elif isinstance(mm_q_doc.get("summaries"), dict):
+            for csum in mm_q_doc["summaries"].values():
+                if isinstance(csum, dict):
+                    cr, cc, ca = _accumulate_alo_counts_from_doc(csum)
+                    total_rej += cr
+                    total_canc += cc
+                    total_att += ca
+
     alo_ratio: float | None = None
     for cand_doc in (diagnostics, ledger_doc, exec_doc, mm_q_doc):
         if isinstance(cand_doc, dict):
-            v = _num(cand_doc.get("alo_reject_cancel_ratio"))
+            v = _num(cand_doc.get("alo_reject_ratio"))
             if v is not None:
-                alo_ratio = max(0.0, min(1.0, v))
+                alo_ratio = round(max(0.0, min(1.0, v)), 6)
                 break
     if alo_ratio is None:
-        total_bad = 0.0
-        total_att = 0.0
-        for src_doc in (ledger_doc, exec_doc):
-            bad_i, att_i = _accumulate_alo_counts_from_doc(src_doc)
-            total_bad += bad_i
-            total_att += att_i
-        if audit_rows:
-            a_rej = 0.0
-            a_canc = 0.0
-            a_placed = 0.0
-            a_filled = 0.0
-            for rec in audit_rows:
-                a_rej += max(0.0, _num(rec.get("rejected_count")) or 0.0)
-                a_canc += max(0.0, _num(rec.get("cancelled_count")) or _num(rec.get("canceled_count")) or 0.0)
-                a_placed += max(0.0, _num(rec.get("placed_count")) or 0.0)
-                a_filled += max(0.0, _num(rec.get("filled_count")) or 0.0)
-            a_bad = a_rej + a_canc
-            total_bad += a_bad
-            total_att += max(a_placed + a_rej, a_filled + a_bad, a_bad)
-        elif isinstance(diagnostics.get("exec_orders_total"), dict):
-            for st_map in diagnostics["exec_orders_total"].values():
-                if not isinstance(st_map, dict):
-                    continue
-                d_rej = max(0.0, _num(st_map.get("alo_rejected_cross")) or 0.0) + max(0.0, _num(st_map.get("rejected")) or 0.0)
-                d_canc = (
-                    max(0.0, _num(st_map.get("canceled_stale")) or 0.0)
-                    + max(0.0, _num(st_map.get("cancelled")) or 0.0)
-                    + max(0.0, _num(st_map.get("canceled")) or 0.0)
-                )
-                d_sub = max(0.0, _num(st_map.get("submitted")) or 0.0)
-                d_fill = max(0.0, _num(st_map.get("filled_full")) or 0.0) + max(0.0, _num(st_map.get("filled")) or 0.0)
-                d_bad = d_rej + d_canc
-                total_bad += d_bad
-                total_att += max(d_sub, d_fill + d_bad, d_bad)
-        elif isinstance(overview.get("testnet_audit_recent"), list):
-            r_rej = 0.0
-            r_canc = 0.0
-            r_placed = 0.0
-            r_filled = 0.0
-            for rec in overview["testnet_audit_recent"]:
-                if not isinstance(rec, dict):
-                    continue
-                r_rej += max(0.0, _num(rec.get("rejected_count")) or 0.0)
-                r_canc += max(0.0, _num(rec.get("cancelled_count")) or _num(rec.get("canceled_count")) or 0.0)
-                r_placed += max(0.0, _num(rec.get("placed_count")) or 0.0)
-                r_filled += max(0.0, _num(rec.get("filled_count")) or 0.0)
-            r_bad = r_rej + r_canc
-            total_bad += r_bad
-            total_att += max(r_placed + r_rej, r_filled + r_bad, r_bad)
-        if isinstance(mm_q_doc, dict):
-            m_bad, m_att = _accumulate_alo_counts_from_doc(mm_q_doc)
-            if m_att > 0.0:
-                total_bad += m_bad
-                total_att += m_att
-            elif isinstance(mm_q_doc.get("summaries"), dict):
-                for csum in mm_q_doc["summaries"].values():
-                    if isinstance(csum, dict):
-                        cb, ca = _accumulate_alo_counts_from_doc(csum)
-                        total_bad += cb
-                        total_att += ca
-        alo_ratio = round(max(0.0, min(1.0, total_bad / total_att)), 6) if total_att > 0.0 else 0.0
+        if total_att > 0.0:
+            alo_ratio = round(max(0.0, min(1.0, total_rej / total_att)), 6)
+        else:
+            for cand_doc in (diagnostics, ledger_doc, exec_doc, mm_q_doc):
+                if isinstance(cand_doc, dict):
+                    v = _num(cand_doc.get("alo_reject_cancel_ratio"))
+                    if v is not None:
+                        alo_ratio = round(max(0.0, min(1.0, v)), 6)
+                        break
+    if alo_ratio is None:
+        alo_ratio = 0.0
+
+    mm_cancel_ratio: float | None = None
+    for cand_doc in (diagnostics, ledger_doc, exec_doc, mm_q_doc):
+        if isinstance(cand_doc, dict):
+            v = _num(cand_doc.get("mm_quote_cancel_ratio"))
+            if v is None:
+                v = _num(cand_doc.get("quote_cancel_ratio"))
+            if v is not None:
+                mm_cancel_ratio = round(max(0.0, min(1.0, v)), 6)
+                break
+    if mm_cancel_ratio is None:
+        mm_cancel_ratio = round(max(0.0, min(1.0, total_canc / total_att)), 6) if total_att > 0.0 else 0.0
 
     b.emit(
         "hl_quant_alo_reject_cancel_ratio",
         alo_ratio,
-        help_text="Ratio [0, 1] of rejected or cancelled ALO post-only orders across execution telemetry",
+        help_text="Ratio [0, 1] of rejected ALO post-only orders across execution telemetry (excludes routine MM quote cancels)",
+    )
+    b.emit(
+        "hl_quant_mm_quote_cancel_ratio",
+        mm_cancel_ratio,
+        help_text="Ratio [0, 1] of routine MM quote cancellations/refreshes across execution telemetry",
     )
 
     # 4. hl_quant_unified_portfolio_promotion_ready (1.0 if eligible_for_cutover else 0.0)
@@ -1102,14 +1138,97 @@ def render_prometheus_metrics(
     # 1. Worker scheduler health & jobs
     ws = overview.get("worker_status")
     testnet_frozen_disabled = False
+    job_enabled_map: dict[str, bool] = {}
     if isinstance(ws, dict):
-        hb_dt = _parse_utc_timestamp(ws.get("heartbeat_utc"))
-        if hb_dt is not None:
-            hb_age = max(0.0, (now - hb_dt).total_seconds())
-            b.emit("hl_worker_heartbeat_age_seconds", hb_age, help_text="Seconds since last hl-worker heartbeat")
-            b.emit("hl_worker_up", 1.0 if hb_age <= 300.0 else 0.0, help_text="1 if hl-worker heartbeat <= 300s")
+        raw_planes = ws.get("planes")
+        plane_items = (
+            [(str(pk), pv) for pk, pv in sorted(raw_planes.items()) if isinstance(pv, dict)]
+            if isinstance(raw_planes, dict)
+            else []
+        )
+        if plane_items:
+            plane_ages: list[float] = []
+            any_plane_missing_hb = False
+            for plane_name, pmeta in plane_items:
+                p_hb_dt = _parse_utc_timestamp(pmeta.get("heartbeat_utc"))
+                p_sha = str(pmeta.get("build_sha") or ws.get("build_sha") or "dev")[:12]
+                b.emit(
+                    "hl_worker_build_info",
+                    1.0,
+                    help_text="Build metadata for hl-worker plane",
+                    labels={"plane": plane_name, "sha": p_sha},
+                )
+                if p_hb_dt is not None:
+                    p_age = max(0.0, (now - p_hb_dt).total_seconds())
+                    plane_ages.append(p_age)
+                    b.emit(
+                        "hl_worker_plane_heartbeat_age_seconds",
+                        p_age,
+                        help_text="Seconds since last hl-worker plane heartbeat",
+                        labels={"plane": plane_name},
+                    )
+                    b.emit(
+                        "hl_worker_plane_up",
+                        1.0 if p_age <= 300.0 else 0.0,
+                        help_text="1 if hl-worker plane heartbeat <= 300s",
+                        labels={"plane": plane_name},
+                    )
+                else:
+                    any_plane_missing_hb = True
+                    b.emit(
+                        "hl_worker_plane_up",
+                        0.0,
+                        help_text="1 if hl-worker plane heartbeat <= 300s",
+                        labels={"plane": plane_name},
+                    )
+            if plane_ages:
+                agg_hb_age = max(plane_ages)
+                b.emit(
+                    "hl_worker_heartbeat_age_seconds",
+                    agg_hb_age,
+                    help_text="Seconds since last hl-worker heartbeat (worst plane when multi-plane)",
+                )
+                b.emit(
+                    "hl_worker_up",
+                    0.0 if any_plane_missing_hb else (1.0 if agg_hb_age <= 300.0 else 0.0),
+                    help_text="1 if hl-worker heartbeat <= 300s across all active planes",
+                )
+            else:
+                b.emit("hl_worker_up", 0.0, help_text="1 if hl-worker heartbeat <= 300s across all active planes")
         else:
-            b.emit("hl_worker_up", 0.0, help_text="1 if hl-worker heartbeat <= 300s")
+            eff_plane = str(ws.get("plane") or "all").strip().lower() or "all"
+            w_sha = str(ws.get("build_sha") or "dev")[:12]
+            b.emit(
+                "hl_worker_build_info",
+                1.0,
+                help_text="Build metadata for hl-worker plane",
+                labels={"plane": eff_plane, "sha": w_sha},
+            )
+            hb_dt = _parse_utc_timestamp(ws.get("heartbeat_utc"))
+            if hb_dt is not None:
+                hb_age = max(0.0, (now - hb_dt).total_seconds())
+                b.emit("hl_worker_heartbeat_age_seconds", hb_age, help_text="Seconds since last hl-worker heartbeat")
+                b.emit("hl_worker_up", 1.0 if hb_age <= 300.0 else 0.0, help_text="1 if hl-worker heartbeat <= 300s")
+                b.emit(
+                    "hl_worker_plane_heartbeat_age_seconds",
+                    hb_age,
+                    help_text="Seconds since last hl-worker plane heartbeat",
+                    labels={"plane": eff_plane},
+                )
+                b.emit(
+                    "hl_worker_plane_up",
+                    1.0 if hb_age <= 300.0 else 0.0,
+                    help_text="1 if hl-worker plane heartbeat <= 300s",
+                    labels={"plane": eff_plane},
+                )
+            else:
+                b.emit("hl_worker_up", 0.0, help_text="1 if hl-worker heartbeat <= 300s")
+                b.emit(
+                    "hl_worker_plane_up",
+                    0.0,
+                    help_text="1 if hl-worker plane heartbeat <= 300s",
+                    labels={"plane": eff_plane},
+                )
         b.emit("hl_worker_telegram_enabled", bool(ws.get("telegram_enabled")), help_text="1 if worker Telegram alerts enabled")
         testnet_exec_enabled = bool(ws.get("testnet_execution_enabled"))
         b.emit(
@@ -1118,6 +1237,9 @@ def render_prometheus_metrics(
             help_text="1 if live Testnet ALO execution enabled in worker",
         )
         jobs = [j for j in (ws.get("jobs") or []) if isinstance(j, dict) and j.get("name")]
+        for j in jobs:
+            jn = str(j["name"])
+            job_enabled_map[jn] = bool(j.get("enabled", True)) and str(j.get("state") or "").strip().lower() != "disabled"
         if not testnet_exec_enabled:
             probe_job = next((j for j in jobs if str(j.get("name") or "") == "testnet_risk_probe"), None)
             if probe_job is None or not bool(probe_job.get("enabled")):
@@ -1178,14 +1300,37 @@ def render_prometheus_metrics(
                 )
 
     # 2. Artifact freshness
+    _artifact_producer_jobs: dict[str, tuple[str, ...]] = {
+        "metamodel_paper": ("metamodel_paper",),
+        "reconciliation": ("testnet_reconciliation",),
+        "circuit_breaker": ("testnet_risk_probe", "testnet_reconciliation"),
+        "testnet_risk": ("testnet_risk_probe",),
+        "testnet_attribution": ("testnet_attribution",),
+        "testnet_audit": ("testnet_executor",),
+    }
     freshness = overview.get("artifact_freshness")
     if isinstance(freshness, dict):
         for key, info in freshness.items():
             if not isinstance(info, dict):
                 continue
             lbl = {"artifact": key}
+            if bool(info.get("disabled")) or info.get("enabled") is False:
+                art_enabled = False
+            elif key in _artifact_producer_jobs:
+                present_producers = [p for p in _artifact_producer_jobs[key] if p in job_enabled_map]
+                art_enabled = any(job_enabled_map[p] for p in present_producers) if present_producers else True
+            elif key in job_enabled_map:
+                art_enabled = job_enabled_map[key]
+            else:
+                art_enabled = True
             b.emit("hl_artifact_exists", bool(info.get("exists")), help_text="1 if telemetry artifact exists", labels=lbl)
             b.emit("hl_artifact_age_minutes", info.get("age_minutes"), help_text="Artifact age in minutes", labels=lbl)
+            b.emit(
+                "hl_artifact_enabled",
+                1.0 if art_enabled else 0.0,
+                help_text="1 if telemetry artifact producer job is enabled, 0 if disabled",
+                labels=lbl,
+            )
 
     # 3. Testnet ALO execution & post-trade attribution (+ per-coin risk)
     attr = overview.get("attribution")
@@ -2805,7 +2950,49 @@ def render_prometheus_metrics(
                 share_price=round(1.0 + cta_ret / 100.0, 6),
             )
 
-    ma_m = diag.get("micro_alpha_metrics") if isinstance(diag.get("micro_alpha_metrics"), dict) else {}
+    ma_m = dict(diag.get("micro_alpha_metrics")) if isinstance(diag.get("micro_alpha_metrics"), dict) else {}
+    if any(ma_m.get(k) is None for k in ("avg_pre_slip_bps", "avg_net_capture_1m_bps", "avg_net_capture_5m_bps")):
+        ma_ov = overview.get("micro_alpha_paper") if isinstance(overview.get("micro_alpha_paper"), dict) else None
+        if isinstance(ma_ov, dict):
+            msum = ma_ov.get("summary") if isinstance(ma_ov.get("summary"), dict) else ma_ov
+            for k in ("avg_pre_slip_bps", "avg_net_capture_1m_bps", "avg_net_capture_5m_bps"):
+                if ma_m.get(k) is None and _num(msum.get(k)) is not None:
+                    ma_m[k] = _num(msum.get(k))
+    if any(ma_m.get(k) is None for k in ("avg_pre_slip_bps", "avg_net_capture_1m_bps", "avg_net_capture_5m_bps")):
+        liq_doc = (
+            overview.get("liq_funding")
+            if isinstance(overview.get("liq_funding"), dict)
+            else overview.get("liq_funding_alpha")
+        )
+        if not isinstance(liq_doc, dict) and data_root is not None:
+            liq_doc = _read_optional_json(Path(data_root) / "hl_liq_funding_alpha" / "snapshot.json")
+        if isinstance(liq_doc, dict):
+            raw_rows = liq_doc.get("funding_micro") or liq_doc.get("hourly_funding_micro") or []
+            rows = [r for r in raw_rows if isinstance(r, dict)]
+            if rows:
+                if ma_m.get("avg_pre_slip_bps") is None:
+                    pre_vals = [
+                        v
+                        for r in rows
+                        if (
+                            v := (
+                                _num(r.get("pre_slip_bps"))
+                                if _num(r.get("pre_slip_bps")) is not None
+                                else _num(r.get("avg_pre_5m_bps"))
+                            )
+                        )
+                        is not None
+                    ]
+                    if pre_vals:
+                        ma_m["avg_pre_slip_bps"] = round(sum(pre_vals) / len(pre_vals), 3)
+                if ma_m.get("avg_net_capture_1m_bps") is None:
+                    c1_vals = [v for r in rows if (v := _num(r.get("net_capture_1m_bps"))) is not None]
+                    if c1_vals:
+                        ma_m["avg_net_capture_1m_bps"] = round(sum(c1_vals) / len(c1_vals), 3)
+                if ma_m.get("avg_net_capture_5m_bps") is None:
+                    c5_vals = [v for r in rows if (v := _num(r.get("net_capture_5m_bps"))) is not None]
+                    if c5_vals:
+                        ma_m["avg_net_capture_5m_bps"] = round(sum(c5_vals) / len(c5_vals), 3)
     if ma_m.get("avg_pre_slip_bps") is not None:
         b.emit("hl_micro_alpha_avg_pre_slip_bps", ma_m.get("avg_pre_slip_bps"), help_text="Micro-alpha :00 settlement average pre-settlement slippage bps")
     if ma_m.get("avg_net_capture_1m_bps") is not None:
@@ -2866,10 +3053,18 @@ def render_prometheus_metrics(
         b.emit("hl_venue_margin_headroom_pct", hr_pct, help_text="Available margin headroom % per venue", labels={"venue": venue_k})
     for venue_k, disc_cnt in (diag.get("venue_ws_disconnects_total") or {}).items():
         b.emit("hl_venue_ws_disconnects_total", disc_cnt, metric_type="counter", help_text="WebSocket disconnect count by venue", labels={"venue": venue_k})
-    evm_doc = overview.get("hyperevm_defi")
-    rpc_p95 = diag.get("hyperevm_rpc_latency_p95_ms")
+    evm_doc = overview.get("hyperevm") if isinstance(overview.get("hyperevm"), dict) else overview.get("hyperevm_defi")
+    if not isinstance(evm_doc, dict) and data_root is not None:
+        evm_doc = _read_optional_json(Path(data_root) / "hl_hyperevm_defi" / "snapshot.json")
+    rpc_p95 = _num(diag.get("hyperevm_rpc_latency_p95_ms"))
     if rpc_p95 is None and isinstance(evm_doc, dict):
-        rpc_p95 = evm_doc.get("rpc_latency_p95_ms")
+        rpc_p95 = _num(evm_doc.get("rpc_latency_p95_ms"))
+        if rpc_p95 is None:
+            chain_doc = evm_doc.get("chain")
+            if isinstance(chain_doc, dict):
+                rpc_p95 = _num(chain_doc.get("rpc_latency_p95_ms"))
+                if rpc_p95 is None:
+                    rpc_p95 = _num(chain_doc.get("rpc_latency_ms"))
     if rpc_p95 is not None:
         b.emit("hl_hyperevm_rpc_latency_p95_ms", rpc_p95, help_text="HyperEVM RPC p95 latency ms")
 

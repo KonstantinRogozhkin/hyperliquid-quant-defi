@@ -1353,25 +1353,35 @@ def _extract_regime_features(data_root: Path, snap: Any) -> RegimeFeatures:
         median_funding = defaults.median_funding_apr_pct
         funding_disp = defaults.funding_dispersion_apr_pct
 
-    # 3. Cross-sectional annualized volatility (%) — prioritize HyperCore crypto assets
-    # from Autopilot CTA telemetry before MM calibration (which is mostly HIP-3 equities/ETFs).
+    # 3. Cross-sectional annualized volatility (%) — prioritize major HyperCore crypto assets
+    # (BTC/ETH/SOL) from Autopilot CTA telemetry before broad alts or MM calibration (which is mostly
+    # HIP-3 equities/ETFs) so high-beta altcoin vol does not falsely trigger vol_shock in calm markets.
+    _major_crypto_coins = frozenset({"BTC", "ETH", "SOL"})
     xvol_pct: float | None = None
     ap_doc_vol = _read_json_mapping(root / "hl_autopilot" / "state.json")
     if ap_doc_vol is not None and isinstance(ap_doc_vol.get("cta_state"), Mapping):
         cta_assets = ap_doc_vol["cta_state"].get("assets")
         if isinstance(cta_assets, Mapping):
+            major_ann_vols: list[float] = []
             crypto_ann_vols: list[float] = []
             for sym, meta in cta_assets.items():
-                if ":" in str(sym) or not isinstance(meta, Mapping):
+                sym_s = str(sym).strip()
+                if ":" in sym_s or not isinstance(meta, Mapping):
                     continue
                 av = _opt_finite_float(meta.get("ann_vol_pct"))
                 if av is not None and av > 0.0:
-                    crypto_ann_vols.append(max(5.0, min(250.0, av)))
-            if crypto_ann_vols:
+                    clipped_av = max(5.0, min(250.0, av))
+                    crypto_ann_vols.append(clipped_av)
+                    if sym_s.upper() in _major_crypto_coins:
+                        major_ann_vols.append(clipped_av)
+            if major_ann_vols:
+                xvol_pct = float(np.median(major_ann_vols))
+            elif crypto_ann_vols:
                 xvol_pct = float(np.median(crypto_ann_vols))
     if xvol_pct is None:
         cal_doc = _read_json_mapping(root / "hl_mm_calibration" / "calibration.json")
         if cal_doc is not None:
+            major_cal_vols: list[float] = []
             crypto_cal_vols: list[float] = []
             all_cal_vols: list[float] = []
             ann_scale = 1e-4 * math.sqrt(31_536_000.0) * 100.0
@@ -1381,9 +1391,12 @@ def _extract_regime_features(data_root: Path, snap: Any) -> RegimeFeatures:
                     if sig1s is not None and sig1s > 0.0:
                         v_ann = max(5.0, min(250.0, sig1s * ann_scale))
                         all_cal_vols.append(v_ann)
-                        if ":" not in str(sym):
+                        sym_s = str(sym).strip()
+                        if ":" not in sym_s:
                             crypto_cal_vols.append(v_ann)
-            chosen_vols = crypto_cal_vols or all_cal_vols
+                            if sym_s.upper() in _major_crypto_coins:
+                                major_cal_vols.append(v_ann)
+            chosen_vols = major_cal_vols or crypto_cal_vols or all_cal_vols
             if chosen_vols:
                 xvol_pct = float(np.median(chosen_vols))
     if xvol_pct is None and ap_doc_vol is not None and isinstance(ap_doc_vol.get("risk_telemetry"), Mapping):
@@ -2360,10 +2373,21 @@ def _extract_yield_target_sleeve_inputs(
     return sleeve_weights, sleeve_expected_apr_pct, negative_realized_sleeves
 
 
+def _resolve_default_equity_usd(data_root: Path, *, fallback: float = 250_000.0) -> float:
+    """Read live master equity from ``hl_autopilot/state.json -> gross_equity_usd`` (fallback ``250_000.0``)."""
+    ap_doc = _read_json_mapping(Path(data_root) / "hl_autopilot" / "state.json")
+    if ap_doc is not None:
+        for key in ("gross_equity_usd", "equity_usd", "net_equity_usd"):
+            val = _opt_finite_float(ap_doc.get(key))
+            if val is not None and val >= 1.0:
+                return float(val)
+    return float(fallback)
+
+
 def run_unified_portfolio_tick(
     data_root: Path,
     *,
-    equity_usd: float = 250_000.0,
+    equity_usd: float | None = None,
     now_ms: int | None = None,
     optimizer_cfg: PortfolioOptimizerConfig | None = None,
     treasury_cfg: CentralTreasuryConfig | None = None,
@@ -2376,6 +2400,11 @@ def run_unified_portfolio_tick(
 ) -> dict[str, Any]:
     """Run one shadow unified portfolio optimization + Central Treasury sweep tick without mutating legacy state."""
     root = Path(data_root)
+    eff_equity_usd = (
+        float(equity_usd)
+        if equity_usd is not None
+        else _resolve_default_equity_usd(root, fallback=250_000.0)
+    )
     ts_ms = int(now_ms if now_ms is not None else time.time() * 1000)
     state_path = root / "hl_unified_portfolio" / "state.json"
     history_path = root / "hl_unified_portfolio" / "history.jsonl"
@@ -2413,7 +2442,7 @@ def run_unified_portfolio_tick(
     intents, autopilot_scaled_sleeves = _scale_intents_by_autopilot_budget(
         raw_intents,
         root,
-        equity_usd=float(equity_usd),
+        equity_usd=eff_equity_usd,
     )
     # Always enforce canonical toxic/illiquid blacklist through InstrumentRegistry; apply full OI/vol/spread
     # thresholds when a hydrated registry snapshot is present.
@@ -2438,7 +2467,7 @@ def run_unified_portfolio_tick(
     )
     stress_bundle = load_stress_alpha_intents(
         root,
-        equity_usd=float(equity_usd),
+        equity_usd=eff_equity_usd,
         max_total_weight=0.08,
         blacklist=stress_blacklist,
     )
@@ -2497,7 +2526,7 @@ def run_unified_portfolio_tick(
     )
     opt_res = optimizer.optimize(
         adjusted_intents,
-        equity_usd=float(equity_usd),
+        equity_usd=eff_equity_usd,
         current_positions_usd=reconciled_prev_positions,
         previous_strategy_positions_usd=prev_strategy_positions,
         cov_matrix=blended_cov,
@@ -2512,7 +2541,7 @@ def run_unified_portfolio_tick(
 
     treasury = CentralTreasuryEngine(cfg=eff_treasury_cfg, registry=reg)
     alloc = treasury.allocate(
-        equity_usd=float(equity_usd),
+        equity_usd=eff_equity_usd,
         net_positions_usd=opt_res.target_notionals_usd,
         data_root=root,
         now_ms=ts_ms,
@@ -2523,7 +2552,7 @@ def run_unified_portfolio_tick(
         snap=snap,
         registry=reg,
         factor_store=fs,
-        equity_usd=float(equity_usd),
+        equity_usd=eff_equity_usd,
         now_ms=ts_ms,
         state_path=root / "hl_unified_portfolio" / "shadow_exec_state.json",
         data_root=root,
@@ -2668,11 +2697,11 @@ def main(
         "--data-root",
         help="Paper data root directory containing legacy strategy folders",
     ),
-    equity_usd: float = typer.Option(
-        250_000.0,
+    equity_usd: float | None = typer.Option(
+        None,
         "--equity-usd",
         min=1.0,
-        help="Unified portfolio shadow desk equity in USD",
+        help="Unified portfolio shadow desk equity in USD (default: hl_autopilot/state.json gross_equity_usd, fallback 250000)",
     ),
     max_coin_weight: float = typer.Option(
         _DEFAULT_OPT_CFG.max_coin_weight,
@@ -2728,7 +2757,7 @@ def main(
     )
     state = run_unified_portfolio_tick(
         data_root,
-        equity_usd=float(equity_usd),
+        equity_usd=float(equity_usd) if equity_usd is not None else None,
         optimizer_cfg=opt_cfg,
         treasury_cfg=treasury_cfg,
     )

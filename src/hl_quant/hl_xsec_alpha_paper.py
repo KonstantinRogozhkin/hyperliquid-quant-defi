@@ -50,6 +50,7 @@ from hl_quant.hl_rl_alpha_ensemble import (
 from hl_quant.hl_telemetry_diagnostics import (
     finalize_closed_position_timeline,
     record_gate_rejection,
+    stamp_strategy_tick_artifacts,
     update_position_excursion,
 )
 from hl_quant.instrument_registry import compute_rolling_btc_betas
@@ -76,6 +77,10 @@ def _f(val: object, default: float = 0.0) -> float:
     except (TypeError, ValueError):
         return default
     return x if math.isfinite(x) else default
+
+
+def _fmt_utc(ts_ms: int) -> str:
+    return datetime.fromtimestamp(ts_ms / 1000.0, tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
 
 
 def _opt_f(val: object) -> float | None:
@@ -3140,7 +3145,7 @@ def apply_xsec_alpha_fills(
                 trade_rows.append(
                     {
                         "ts_ms": ts_ms,
-                        "observed_at_utc": datetime.fromtimestamp(ts_ms / 1000.0, tz=timezone.utc).isoformat(),
+                        "observed_at_utc": _fmt_utc(ts_ms),
                         "action": "CLOSE",
                         "coin": coin,
                         "side": str(cur_pos.get("side") or ("long" if cur_signed_ntl > 0 else "short")),
@@ -3157,6 +3162,8 @@ def apply_xsec_alpha_fills(
                         "basis_pnl_usd": round(tot_price, 4),
                         "final_net_pnl_usd": final_net,
                         "net_pnl_usd": final_net,
+                        "mae_bps": cur_pos.get("mae_bps"),
+                        "mfe_bps": cur_pos.get("mfe_bps"),
                         "exit_reason": exit_rsn,
                         "build_sha": cur_pos.get("build_sha") or build_sha,
                         "config_hash": cur_pos.get("config_hash") or cfg_hash,
@@ -3176,7 +3183,7 @@ def apply_xsec_alpha_fills(
                         "signed_notional_usd": round(raw_target_ntl, 2),
                         "margin_locked_usd": _pos_margin_locked_usd(raw_target_ntl, cfg.per_leg_margin_leverage),
                         "opened_ms": ts_ms,
-                        "opened_at_utc": datetime.fromtimestamp(ts_ms / 1000.0, tz=timezone.utc).isoformat(),
+                        "opened_at_utc": _fmt_utc(ts_ms),
                         "last_accrual_ms": ts_ms,
                         "hours_held": 0.0,
                         "entry_cost_usd": round(open_fee, 4),
@@ -3229,7 +3236,7 @@ def apply_xsec_alpha_fills(
                     "signed_notional_usd": round(raw_target_ntl, 2),
                     "margin_locked_usd": _pos_margin_locked_usd(raw_target_ntl, cfg.per_leg_margin_leverage),
                     "opened_ms": ts_ms,
-                    "opened_at_utc": datetime.fromtimestamp(ts_ms / 1000.0, tz=timezone.utc).isoformat(),
+                    "opened_at_utc": _fmt_utc(ts_ms),
                     "last_accrual_ms": ts_ms,
                     "hours_held": 0.0,
                     "entry_cost_usd": round(fee_usd, 4),
@@ -3311,6 +3318,8 @@ def apply_xsec_alpha_fills(
                         "funding_pnl_usd": round(trim_ratio * prev_fund, 4),
                         "basis_pnl_usd": round(trim_ratio * prev_price_pnl, 4),
                         "final_net_pnl_usd": round(trim_ratio * (prev_price_pnl + prev_fund - prev_cost) - fee_usd, 4),
+                        "mae_bps": cur_pos.get("mae_bps"),
+                        "mfe_bps": cur_pos.get("mfe_bps"),
                     }
                 else:
                     add_abs_qty = max(0.0, new_abs_qty - old_abs_qty)
@@ -3334,8 +3343,9 @@ def apply_xsec_alpha_fills(
                 trade_rows.append(
                     {
                         "ts_ms": ts_ms,
-                        "observed_at_utc": datetime.fromtimestamp(ts_ms / 1000.0, tz=timezone.utc).isoformat(),
-                        "action": "REBALANCE",
+                        "observed_at_utc": _fmt_utc(ts_ms),
+                        "action": "PARTIAL_CLOSE" if is_trim else "REBALANCE",
+                        "is_trim": bool(is_trim),
                         "coin": coin,
                         "side": str(cur_pos.get("side") or ("long" if raw_target_ntl > 0 else "short")),
                         "notional_usd": round(trade_ntl, 2),
@@ -3421,6 +3431,14 @@ def apply_xsec_alpha_fills(
         "build_sha": build_sha,
         "config_hash": cfg_hash,
     }
+    stamp_strategy_tick_artifacts(
+        state,
+        trade_rows,
+        cfg=cfg,
+        build_sha=build_sha,
+        ts_ms=ts_ms,
+        tick_rows=[tick_row],
+    )
     _atomic_write_json(state_path, state)
     _append_parquet_atomic(ticks_path, [tick_row])
     if trade_rows:

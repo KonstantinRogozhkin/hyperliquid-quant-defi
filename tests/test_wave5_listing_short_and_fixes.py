@@ -151,7 +151,9 @@ def test_listing_short_tick_lifecycle(tmp_path: Path) -> None:
     assert r4["summary"]["open_positions"] == 0
     assert r4["closed_trades"][0]["exit_reason"] == "catastrophe_stop"
     trades = pd.read_parquet(tmp_path / "trades.parquet")
-    assert len(trades) == 1 and trades["net_pnl_usd"].iloc[0] < -9_000.0
+    assert len(trades) == 2
+    assert list(trades["action"]) == ["OPEN", "CLOSE_SHORT"]
+    assert trades["net_pnl_usd"].iloc[1] < -9_000.0
     ticks = pd.read_parquet(tmp_path / "ticks.parquet")
     assert len(ticks) == 5  # duplicate invocation did not append a tick
     # Equity identity: start + realized + funding - costs (flat book).
@@ -536,9 +538,10 @@ def test_listing_short_full_desk_observability_wiring(tmp_path: Path) -> None:
 
     log_payload = act.build_activity_log_payload(tmp_path, tail_fn=lambda _p, _n: [])
     trade_evts = [e for e in log_payload["events"] if e["strategy_id"] == "listing_short_paper" and e["category"] == "trade"]
-    assert len(trade_evts) == 1
-    assert trade_evts[0]["context"]["action"] == "CLOSE_SHORT"
-    assert trade_evts[0]["context"]["final_net_pnl_usd"] > 0.0
+    assert len(trade_evts) == 2
+    assert {e["context"]["action"] for e in trade_evts} == {"OPEN", "CLOSE_SHORT"}
+    close_evt = next(e for e in trade_evts if e["context"]["action"] == "CLOSE_SHORT")
+    assert close_evt["context"]["final_net_pnl_usd"] > 0.0
 
 
 def test_listing_short_persists_net_exposure_for_neutrality_audit(tmp_path: Path) -> None:

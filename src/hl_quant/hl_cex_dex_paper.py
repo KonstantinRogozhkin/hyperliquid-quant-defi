@@ -884,56 +884,82 @@ def _fetch_cex_settled_funding_events(
         except Exception:
             return None
     if v_low == "bitget":
-        try:
-            resp = client.get(
-                f"{cex.BITGET_API}/history-fund-rate",
-                params={
-                    "productType": "USDT-FUTURES",
-                    "symbol": raw_symbol,
-                    "pageSize": 100,
-                    "pageNo": 1,
-                },
-            )
-            if resp.status_code != 200 or not isinstance(resp.json(), dict):
-                return None
-            rows_bg = resp.json().get("data")
-            if not isinstance(rows_bg, list):
-                return None
-            out_b: list[tuple[int, float]] = []
+        events_b: dict[int, float] = {}
+        prev_oldest_b: int | None = None
+        for page_no in range(1, 4):
+            try:
+                resp = client.get(
+                    f"{cex.BITGET_API}/history-fund-rate",
+                    params={
+                        "productType": "USDT-FUTURES",
+                        "symbol": raw_symbol,
+                        "pageSize": 100,
+                        "pageNo": page_no,
+                    },
+                )
+                if resp.status_code != 200 or not isinstance(resp.json(), dict):
+                    break
+                rows_bg = resp.json().get("data")
+            except Exception:
+                break
+            if not isinstance(rows_bg, list) or not rows_bg:
+                break
+            oldest_ms_b: int | None = None
             for item in rows_bg:
                 if not isinstance(item, dict):
                     continue
                 t_ms_v = _int_safe(item.get("fundingTime"), -1)
+                if t_ms_v > 0:
+                    oldest_ms_b = t_ms_v if oldest_ms_b is None else min(oldest_ms_b, t_ms_v)
                 r_val = _opt_f(item.get("fundingRate"))
                 if r_val is not None and start_ms <= t_ms_v <= end_ms:
-                    out_b.append((t_ms_v, r_val))
-            out_b.sort(key=lambda kv: kv[0])
-            return out_b if out_b else None
-        except Exception:
-            return None
+                    events_b[t_ms_v] = r_val
+            if (
+                len(rows_bg) < 100
+                or oldest_ms_b is None
+                or oldest_ms_b <= start_ms
+                or (prev_oldest_b is not None and oldest_ms_b >= prev_oldest_b)
+            ):
+                break
+            prev_oldest_b = oldest_ms_b
+        out_b = sorted(events_b.items())
+        return out_b if out_b else None
     if v_low == "mexc":
-        try:
-            resp = client.get(
-                f"{cex.MEXC_API}/funding_rate/history",
-                params={"symbol": raw_symbol, "page_num": 1, "page_size": 100},
-            )
-            if resp.status_code != 200 or not isinstance(resp.json(), dict):
-                return None
-            rlist = (resp.json().get("data") or {}).get("resultList")
-            if not isinstance(rlist, list):
-                return None
-            out_m: list[tuple[int, float]] = []
+        events_m: dict[int, float] = {}
+        prev_oldest_m: int | None = None
+        for page_num in range(1, 4):
+            try:
+                resp = client.get(
+                    f"{cex.MEXC_API}/funding_rate/history",
+                    params={"symbol": raw_symbol, "page_num": page_num, "page_size": 100},
+                )
+                if resp.status_code != 200 or not isinstance(resp.json(), dict):
+                    break
+                rlist = (resp.json().get("data") or {}).get("resultList")
+            except Exception:
+                break
+            if not isinstance(rlist, list) or not rlist:
+                break
+            oldest_ms_m: int | None = None
             for item in rlist:
                 if not isinstance(item, dict):
                     continue
                 t_ms_v = _int_safe(item.get("settleTime"), -1)
+                if t_ms_v > 0:
+                    oldest_ms_m = t_ms_v if oldest_ms_m is None else min(oldest_ms_m, t_ms_v)
                 r_val = _opt_f(item.get("fundingRate"))
                 if r_val is not None and start_ms <= t_ms_v <= end_ms:
-                    out_m.append((t_ms_v, r_val))
-            out_m.sort(key=lambda kv: kv[0])
-            return out_m if out_m else None
-        except Exception:
-            return None
+                    events_m[t_ms_v] = r_val
+            if (
+                len(rlist) < 100
+                or oldest_ms_m is None
+                or oldest_ms_m <= start_ms
+                or (prev_oldest_m is not None and oldest_ms_m >= prev_oldest_m)
+            ):
+                break
+            prev_oldest_m = oldest_ms_m
+        out_m = sorted(events_m.items())
+        return out_m if out_m else None
     if v_low == "kraken_futures":
         try:
             resp = client.get(
@@ -992,28 +1018,60 @@ def _fetch_cex_settled_funding_events(
         except Exception:
             return None
     if v_low == "phemex":
-        try:
-            resp = client.get(
-                f"{cex.PHEMEX_API}/api-data/public/data/funding-rate-history",
-                params={"symbol": raw_symbol, "limit": 100},
-            )
-            if resp.status_code != 200 or not isinstance(resp.json(), dict):
-                return None
-            rows_p = (resp.json().get("data") or {}).get("rows")
-            if not isinstance(rows_p, list):
-                return None
-            out_p: list[tuple[int, float]] = []
+        phemex_sym = str(raw_symbol).strip()
+        if not phemex_sym.startswith("."):
+            phemex_sym = f".{phemex_sym}" if phemex_sym.endswith("FR8H") else f".{phemex_sym}FR8H"
+        events_p: dict[int, float] = {}
+        cursor_start = int(start_ms)
+        cursor_end = int(end_ms)
+        for _ in range(3):
+            if cursor_start > cursor_end:
+                break
+            try:
+                resp = client.get(
+                    f"{cex.PHEMEX_API}/api-data/public/data/funding-rate-history",
+                    params={
+                        "symbol": phemex_sym,
+                        "start": cursor_start,
+                        "end": cursor_end,
+                        "limit": 100,
+                    },
+                )
+                if resp.status_code != 200 or not isinstance(resp.json(), dict):
+                    break
+                rows_p = (resp.json().get("data") or {}).get("rows")
+            except Exception:
+                break
+            if not isinstance(rows_p, list) or not rows_p:
+                break
+            page_min_t: int | None = None
+            page_max_t: int | None = None
             for item in rows_p:
                 if not isinstance(item, dict):
                     continue
                 t_ms_v = _int_safe(item.get("fundingTime"), -1)
+                if t_ms_v > 0:
+                    page_min_t = t_ms_v if page_min_t is None else min(page_min_t, t_ms_v)
+                    page_max_t = t_ms_v if page_max_t is None else max(page_max_t, t_ms_v)
                 r_val = _opt_f(item.get("fundingRate"))
                 if r_val is not None and start_ms <= t_ms_v <= end_ms:
-                    out_p.append((t_ms_v, r_val))
-            out_p.sort(key=lambda kv: kv[0])
-            return out_p if out_p else None
-        except Exception:
-            return None
+                    events_p[t_ms_v] = r_val
+            if len(rows_p) < 100 or page_min_t is None or page_max_t is None:
+                break
+            gap_start = max(0, page_min_t - cursor_start)
+            gap_end = max(0, cursor_end - page_max_t)
+            if gap_start <= gap_end:
+                next_start = page_max_t + 1
+                if next_start <= cursor_start or next_start > cursor_end:
+                    break
+                cursor_start = next_start
+            else:
+                next_end = page_min_t - 1
+                if next_end >= cursor_end or next_end < cursor_start:
+                    break
+                cursor_end = next_end
+        out_p = sorted(events_p.items())
+        return out_p if out_p else None
     base_urls = {
         "binance": cex.BINANCE_FAPI,
         "bybit": cex.BYBIT_API,

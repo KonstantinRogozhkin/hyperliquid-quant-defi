@@ -113,6 +113,7 @@ class ListingPosition:
     stale_price: bool = False
     last_active_tick_ms: int = 0
     last_stop_checked_ms: int = 0
+    timeline_snapshots: list[dict[str, Any]] = field(default_factory=list)
     meta: dict[str, Any] = field(default_factory=dict)
 
 
@@ -127,6 +128,10 @@ def _position_from_dict(raw: dict[str, Any]) -> ListingPosition:
 # --------------------------------------------------------------------------------------------
 # Pure helpers (unit-tested)
 # --------------------------------------------------------------------------------------------
+
+
+def _fmt_utc(ts_ms: int) -> str:
+    return datetime.fromtimestamp(ts_ms / 1000.0, tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
 
 
 def _f(v: object, default: float = 0.0) -> float:
@@ -857,7 +862,12 @@ def run_listing_short_paper_tick(
         c: _position_from_dict(p) for c, p in (st.get("positions") or {}).items() if isinstance(p, dict)
     }
     skipped: list[dict[str, Any]] = list(st.get("skipped") or [])
-    trades_out: list[dict[str, Any]] = []
+    closed_trades_out: list[dict[str, Any]] = []
+    open_trades_out: list[dict[str, Any]] = []
+    from hl_quant.hl_telemetry_diagnostics import (
+        append_trade_timeline_snapshot,
+        finalize_closed_position_timeline,
+    )
 
     # 1) Discovery: bootstrap the known universe once, then diff for new listings.
     if not st.get("bootstrapped"):
@@ -1044,9 +1054,25 @@ def run_listing_short_paper_tick(
         st["costs_usd"] = _f(st.get("costs_usd")) + exit_cost
         st["closed_trades_count"] = int(st.get("closed_trades_count") or 0) + 1
         st["winning_trades_count"] = int(st.get("winning_trades_count") or 0) + (1 if net > 0 else 0)
-        trades_out.append(
+        tl_close_pos = {
+            "opened_ms": pos.entry_ms,
+            "timeline_snapshots": list(pos.timeline_snapshots),
+        }
+        finalize_closed_position_timeline(
+            state_dir,
+            strategy_id=STRATEGY_ID,
+            pair=coin,
+            pos=tl_close_pos,
+            ts_ms=eff_exit_ms,
+            exit_reason=reason,
+            cum_funding_usd=round(pos.funding_usd, 4),
+            cum_fees_usd=round(pos.costs_usd + exit_cost, 4),
+            net_pnl_usd=round(net, 4),
+        )
+        closed_trades_out.append(
             {
                 "ts_ms": ts,
+                "observed_at_utc": _fmt_utc(ts),
                 "action": "CLOSE_SHORT",
                 "coin": coin,
                 "entry_ms": pos.entry_ms,
@@ -1065,6 +1091,10 @@ def run_listing_short_paper_tick(
                 "btc_exit_px": eff_btc_exit_px,
                 "price_pnl_usd": round(price_pnl, 2),
                 "funding_usd": round(pos.funding_usd, 2),
+                "cost_usd": round(exit_cost, 4),
+                "entry_fee_usd": round(pos.costs_usd, 4),
+                "exit_fee_usd": round(exit_cost, 4),
+                "round_trip_cost_usd": round(pos.costs_usd + exit_cost, 4),
                 "costs_usd": round(pos.costs_usd + exit_cost, 2),
                 "net_pnl_usd": round(net, 2),
                 "final_net_pnl_usd": round(net, 2),
@@ -1178,7 +1208,7 @@ def run_listing_short_paper_tick(
         size = notional / mark
         btc_size = cfg.btc_hedge_beta * notional / btc_px
         entry_cost = leg_costs_usd(notional, btc_size * btc_px, cfg)
-        positions[coin] = ListingPosition(
+        new_pos = ListingPosition(
             coin=coin,
             entry_ms=ts,
             entry_px=mark,
@@ -1199,6 +1229,40 @@ def run_listing_short_paper_tick(
             last_active_tick_ms=ts,
             last_stop_checked_ms=ts,
         )
+        tl_open_pos: dict[str, Any] = {"opened_ms": ts, "timeline_snapshots": new_pos.timeline_snapshots}
+        append_trade_timeline_snapshot(
+            tl_open_pos,
+            ts_ms=ts,
+            cum_funding_usd=0.0,
+            cum_fees_usd=round(entry_cost, 4),
+            net_pnl_usd=round(-entry_cost, 4),
+            event="open",
+            px_long=btc_px,
+            px_short=mark,
+        )
+        new_pos.timeline_snapshots = list(tl_open_pos.get("timeline_snapshots") or [])
+        positions[coin] = new_pos
+        open_trades_out.append(
+            {
+                "ts_ms": ts,
+                "observed_at_utc": _fmt_utc(ts),
+                "action": "OPEN",
+                "coin": coin,
+                "side": "short_listing/long_btc",
+                "direction": "short_listing/long_btc",
+                "entry_ms": ts,
+                "opened_ms": ts,
+                "entry_px": mark,
+                "btc_entry_px": btc_px,
+                "notional_usd": round(notional, 2),
+                "hedge_notional_usd": round(btc_size * btc_px, 2),
+                "cost_usd": round(entry_cost, 4),
+                "entry_fee_usd": round(entry_cost, 4),
+                "fee_usd": round(entry_cost, 4),
+                "costs_usd": round(entry_cost, 2),
+                "first_days_volume_usd": float(decision.get("first_days_volume_usd", 0.0)),
+            }
+        )
         st["costs_usd"] = _f(st.get("costs_usd")) + entry_cost
         opened_this_tick += 1
         pending.pop(coin, None)
@@ -1214,6 +1278,21 @@ def run_listing_short_paper_tick(
         elif pos.last_mark_px <= 0.0:
             pos.last_mark_px = pos.entry_px
         pos.last_btc_px = btc_px
+        if pos.entry_ms < ts or not pos.timeline_snapshots:
+            val_mark = _valuation_mark(coin, pos)
+            pos_net = position_mtm(pos, val_mark, btc_px) + pos.funding_usd - pos.costs_usd
+            tl_tick_pos: dict[str, Any] = {"opened_ms": pos.entry_ms, "timeline_snapshots": pos.timeline_snapshots}
+            append_trade_timeline_snapshot(
+                tl_tick_pos,
+                ts_ms=ts,
+                cum_funding_usd=round(pos.funding_usd, 4),
+                cum_fees_usd=round(pos.costs_usd, 4),
+                net_pnl_usd=round(pos_net, 4),
+                event="open" if not pos.timeline_snapshots else None,
+                px_long=btc_px,
+                px_short=val_mark,
+            )
+            pos.timeline_snapshots = list(tl_tick_pos.get("timeline_snapshots") or [])
 
     equity, unreal = _equity()
     if cfg.enable_idle_cash_sweep and idle_accrual is not None:
@@ -1295,7 +1374,8 @@ def run_listing_short_paper_tick(
     cfg_hash = compute_config_hash(cfg)
     st["build_sha"] = build_sha
     st["config_hash"] = cfg_hash
-    for tr_row in trades_out:
+    trades_to_persist = [*closed_trades_out, *open_trades_out]
+    for tr_row in trades_to_persist:
         tr_row["build_sha"] = build_sha
         tr_row["config_hash"] = cfg_hash
     tick_row = {
@@ -1313,7 +1393,7 @@ def run_listing_short_paper_tick(
         "config_hash": cfg_hash,
     }
     state_dir.mkdir(parents=True, exist_ok=True)
-    _append_parquet(state_dir / "trades.parquet", trades_out)
+    _append_parquet(state_dir / "trades.parquet", trades_to_persist)
     _append_parquet(state_dir / "ticks.parquet", [tick_row])
     _write_json_atomic(state_path, st)
-    return {"skipped": False, "summary": summary, "closed_trades": trades_out}
+    return {"skipped": False, "summary": summary, "closed_trades": closed_trades_out}

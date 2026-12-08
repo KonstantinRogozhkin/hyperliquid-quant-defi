@@ -165,8 +165,11 @@ groups:
     rules:
       - alert: HLArtifactStale
         expr: >-
-          hl_artifact_age_minutes{artifact!~"mm_calibration|settlement_study|onchain_events|testnet_.*"} > 360
-          or hl_artifact_exists{artifact!~"mm_calibration|settlement_study|onchain_events|testnet_.*"} == 0
+          (
+            hl_artifact_age_minutes{artifact!~"mm_calibration|settlement_study|onchain_events|testnet_.*"} > 360
+            or hl_artifact_exists{artifact!~"mm_calibration|settlement_study|onchain_events|testnet_.*"} == 0
+          )
+          and on(artifact) hl_artifact_enabled == 1
         for: 15m
         labels:
           severity: warning
@@ -396,7 +399,7 @@ groups:
           description: "All evaluated signals were blocked by entry gates. Inspect GET /api/v1/diagnostics/gates what_if_unlocks and rejected_counterfactual_24h."
 
       - alert: HLWorkerJobPhaseLagViolated
-        expr: hl_worker_job_phase_lag_seconds > 120
+        expr: abs(hl_worker_job_phase_lag_seconds) > 120
         for: 10m
         labels:
           severity: warning

@@ -7,6 +7,7 @@ Read-only analytics over ``userFills``, ``userFunding``, ``clearinghouseState``,
 
 from __future__ import annotations
 
+from collections.abc import Iterable, Mapping
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 import html
@@ -18,6 +19,7 @@ from typing import Any
 import httpx
 import pandas as pd
 
+from hl_quant.domain.instruments import canonicalize_coin, is_hip3_growth_market
 from hl_quant.hl_testnet_executor import extract_hl_order_statuses, load_logged_order_oids
 
 TESTNET_INFO_URL = "https://api.hyperliquid-testnet.xyz/info"
@@ -118,6 +120,91 @@ MARKOUT_CACHE_MAX_ENTRIES = 10_000
 def _is_spot_fill_coin(coin: str) -> bool:
     """True for Hyperliquid Spot fill symbols (e.g. ``@107`` or ``PURR/USDC``)."""
     return coin.startswith("@") or ("/" in coin)
+
+
+def _parse_growth_mode_flag(raw: Any) -> bool | None:
+    if raw is None:
+        return None
+    if isinstance(raw, bool):
+        return raw
+    tok = str(raw).strip().lower()
+    if tok in {"enabled", "true", "1", "yes", "on", "growth"}:
+        return True
+    if tok in {"disabled", "false", "0", "no", "off", "standard"}:
+        return False
+    return None
+
+
+def _build_growth_lookup(
+    raw: Iterable[str] | Mapping[str, Any] | None,
+) -> tuple[dict[str, bool], set[str]]:
+    flag_map: dict[str, bool] = {}
+    coin_set: set[str] = set()
+    if raw is None:
+        return flag_map, coin_set
+    if isinstance(raw, Mapping):
+        for k, v in raw.items():
+            parsed = _parse_growth_mode_flag(v)
+            if parsed is None:
+                continue
+            k_str = str(k or "").strip()
+            if not k_str:
+                continue
+            flag_map[k_str] = parsed
+            flag_map[k_str.upper()] = parsed
+            ck = canonicalize_coin(k_str).upper()
+            if ck:
+                flag_map[ck] = parsed
+    elif not isinstance(raw, (str, bytes)):
+        for item in raw:
+            k_str = str(item or "").strip()
+            if not k_str:
+                continue
+            coin_set.add(k_str)
+            coin_set.add(k_str.upper())
+            ck = canonicalize_coin(k_str).upper()
+            if ck:
+                coin_set.add(ck)
+    return flag_map, coin_set
+
+
+def is_fill_growth_mode(
+    fill: Mapping[str, Any] | None,
+    coin: str,
+    *,
+    is_growth_mode: bool = False,
+    growth_mode_by_coin: Mapping[str, Any] | None = None,
+    growth_mode_coins: Iterable[str] | Mapping[str, Any] | None = None,
+) -> bool:
+    """Determine whether a fill/coin carries HIP-3 Growth Mode (-90% API volume weight: 0.1x vs 1.0x)."""
+    if is_growth_mode:
+        return True
+    if isinstance(fill, Mapping):
+        for key in ("growthMode", "is_growth_mode", "hip3_growth_mode"):
+            if key in fill and fill.get(key) is not None:
+                parsed = _parse_growth_mode_flag(fill.get(key))
+                if parsed is not None:
+                    return parsed
+    c_clean = str(coin or "").strip()
+    if not c_clean:
+        return False
+    c_upper = c_clean.upper()
+    c_canon = canonicalize_coin(c_clean).upper()
+
+    explicit_map, explicit_set = _build_growth_lookup(growth_mode_coins)
+    for k in (c_clean, c_upper, c_canon):
+        if k and k in explicit_map:
+            return explicit_map[k]
+    if explicit_set and any(k in explicit_set for k in (c_clean, c_upper, c_canon) if k):
+        return True
+
+    meta_map, _ = _build_growth_lookup(growth_mode_by_coin)
+    for k in (c_clean, c_upper, c_canon):
+        if k and k in meta_map:
+            val = meta_map[k]
+            return is_hip3_growth_market(c_clean, growth_mode=val) if ":" in c_clean else val
+
+    return is_hip3_growth_market(c_clean)
 
 
 def _markout_cache_key(fl: dict[str, Any]) -> str:
@@ -617,6 +704,7 @@ def fetch_post_trade_snapshot(
     mids = {str(k): _f(v) for k, v in (mids_raw or {}).items()} if isinstance(mids_raw, dict) else {}
 
     mark_prices: dict[str, float] = {}
+    growth_mode_by_coin: dict[str, bool] = {}
     try:
         mc_raw = _post_info_with_retry(client, info_url, {"type": "metaAndAssetCtxs"}).json()
         if isinstance(mc_raw, list) and len(mc_raw) == 2 and isinstance(mc_raw[0], dict) and isinstance(mc_raw[1], list):
@@ -626,8 +714,13 @@ def fetch_post_trade_snapshot(
                     mpx = _f(ctx.get("markPx"))
                     if cname and mpx > 0:
                         mark_prices[cname] = mpx
+                    if cname and u.get("growthMode") is not None:
+                        gm_flag = _parse_growth_mode_flag(u.get("growthMode"))
+                        if gm_flag is not None:
+                            growth_mode_by_coin[cname] = gm_flag
     except Exception:
         mark_prices = {}
+        growth_mode_by_coin = {}
 
     spot_prices: dict[str, float] = {}
     has_non_usdc_spot = any(
@@ -714,6 +807,7 @@ def fetch_post_trade_snapshot(
         "all_mids": mids,
         "mark_prices": mark_prices,
         "spot_prices": spot_prices,
+        "growth_mode_by_coin": growth_mode_by_coin,
     }
 
 
@@ -1055,6 +1149,7 @@ def compute_post_trade_attribution(
     liq_warn_threshold_pct: float = 15.0,
     adl_warn_threshold: float = 2.0,
     is_growth_mode: bool = False,
+    growth_mode_coins: Iterable[str] | Mapping[str, bool] | None = None,
     markout_cache_path: Path | None = None,
     equity_history_path: Path | None = None,
 ) -> PostTradeAttribution:
@@ -1139,6 +1234,14 @@ def compute_post_trade_attribution(
     illiquid_gt_100bps_count = 0
     perp_fills_count = 0
     fill_by_oid_vol: dict[int, float] = {}
+    fill_by_oid_eff_vol: dict[int, float] = {}
+    growth_filled_oids: set[int] = set()
+    any_growth_fill = False
+    snap_gm_by_coin = snapshot.get("growth_mode_by_coin") if isinstance(snapshot.get("growth_mode_by_coin"), Mapping) else None
+    snap_gm_coins = snapshot.get("growth_mode_coins")
+    eff_growth_mode_coins: Iterable[str] | Mapping[str, Any] | None = (
+        growth_mode_coins if growth_mode_coins is not None else snap_gm_coins
+    )
     btc_bench_series = markout_series.get("BTC")
     beta_cache: dict[str, float] = {}
     mk_cache = load_markout_cache(markout_cache_path)
@@ -1179,8 +1282,22 @@ def compute_post_trade_attribution(
                 "dmk_num": 0.0, "dmk_den": 0.0, "conf_num": 0.0,
             },
         )
+        fl_is_gm = is_fill_growth_mode(
+            fl,
+            coin,
+            is_growth_mode=is_growth_mode,
+            growth_mode_by_coin=snap_gm_by_coin,
+            growth_mode_coins=eff_growth_mode_coins,
+        )
+        if fl_is_gm:
+            any_growth_fill = True
         if "oid" in fl and fl["oid"] is not None:
-            fill_by_oid_vol[int(fl["oid"])] = fill_by_oid_vol.get(int(fl["oid"]), 0.0) + notional
+            f_oid_i = int(fl["oid"])
+            fill_by_oid_vol[f_oid_i] = fill_by_oid_vol.get(f_oid_i, 0.0) + notional
+            fl_vol_weight = 0.1 if fl_is_gm else 1.0
+            fill_by_oid_eff_vol[f_oid_i] = fill_by_oid_eff_vol.get(f_oid_i, 0.0) + (notional * fl_vol_weight)
+            if fl_is_gm:
+                growth_filled_oids.add(f_oid_i)
         st["count"] += 1.0
         st["vol"] += notional
         if not crossed:
@@ -1469,10 +1586,20 @@ def compute_post_trade_attribution(
     api_quota_health = "OK"
     audit_actions = count_audit_actions(audit_log_path, min_ts_ms=audit_min_ts_ms)
     audit_vol = sum(v for oid, v in fill_by_oid_vol.items() if oid in all_audit_oids)
+    audit_eff_vol = sum(v for oid, v in fill_by_oid_eff_vol.items() if oid in all_audit_oids)
     audit_filled_oids_count = sum(1 for oid in all_audit_oids if oid in fill_by_oid_vol)
+    has_growth_quota = bool(
+        is_growth_mode
+        or bool(growth_filled_oids & all_audit_oids)
+        or (audit_vol <= 0.0 and any_growth_fill)
+    )
     if len(audit_oids) > 0 or audit_actions > 0:
-        vol_weight = 0.1 if is_growth_mode else 1.0
-        eff_vol = max(audit_vol * vol_weight, 1.0)
+        if audit_vol > 0.0:
+            eff_vol = max(audit_eff_vol, 1.0)
+            vol_weight = max(0.1, min(1.0, audit_eff_vol / audit_vol))
+        else:
+            vol_weight = 0.1 if has_growth_quota else 1.0
+            eff_vol = max(audit_vol * vol_weight, 1.0)
         api_reqs_per_usd = round(max(audit_actions, len(audit_oids)) / eff_vol, 4)
         if all_audit_oids and audit_vol > 0:
             avg_order_usd = audit_vol / max(audit_filled_oids_count, 1)
@@ -1485,10 +1612,11 @@ def compute_post_trade_attribution(
             and len(audit_oids) >= 20
         )
         if api_reqs_per_usd > 1.0 or low_fill_risk:
-            gm_tag = " [Growth 0.1x]" if is_growth_mode else ""
+            gm_tag = " [Growth 0.1x]" if has_growth_quota else ""
             api_quota_health = f"THROTTLE_RISK (>1 req/eff.${gm_tag} or fill<{safe_fill_pct:.2f}%)"
         elif api_reqs_per_usd > 0.5:
-            api_quota_health = "WATCH (>0.5 req/eff.$)"
+            gm_tag = " [Growth 0.1x]" if has_growth_quota else ""
+            api_quota_health = f"WATCH (>0.5 req/eff.${gm_tag})"
 
     # Account hygiene: fills within the active audit coverage window that do not belong to audited
     # executor orders mean the address is concurrently shared with MM / manual trading. Historical
