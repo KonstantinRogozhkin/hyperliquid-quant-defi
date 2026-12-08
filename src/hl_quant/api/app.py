@@ -2370,6 +2370,50 @@ def create_app(
             raise HTTPException(status_code=502, detail="Upstream orderbook feed temporarily unavailable") from exc
         return _sanitize_json_inner(payload, expose_addr=False)
 
+    @app.get("/api/v1/live/arb-history")
+    def live_arb_history(
+        request: Request,
+        response: Response,
+        coin: str,
+        venue: str,
+        short_hl: bool = True,
+        force: bool = False,
+    ) -> dict[str, Any]:
+        _no_store(response)
+        _enforce_live_fanout_rate_limit(request)
+        claims = _resolve_read_auth_claims(request)
+        eff_force = bool(force) and (claims is not None)
+        clean_coin = str(coin or "").strip()
+        if not _ARB_DEPTH_COIN_RE.match(clean_coin):
+            raise HTTPException(status_code=422, detail="Invalid coin parameter")
+        clean_venue = str(venue or "").strip().lower()
+        if ":" in clean_venue:
+            parts = clean_venue.split(":")
+            if (
+                len(parts) != 2
+                or parts[0] == parts[1]
+                or parts[0] not in _ARB_DEPTH_VENUES
+                or parts[1] not in _ARB_DEPTH_VENUES
+            ):
+                raise HTTPException(status_code=422, detail="Unsupported venue parameter")
+        elif clean_venue not in _ARB_DEPTH_VENUES:
+            raise HTTPException(status_code=422, detail="Unsupported venue parameter")
+        try:
+            hist_kwargs: dict[str, Any] = {"short_hl": bool(short_hl)}
+            if eff_force:
+                hist_kwargs["force"] = True
+            payload = live_desk.get_live_arb_history(
+                clean_coin,
+                clean_venue,
+                **hist_kwargs,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except Exception as exc:
+            logger.warning("live_arb_history fetch failed (%s/%s): %s", clean_coin, clean_venue, type(exc).__name__)
+            raise HTTPException(status_code=502, detail="Upstream spread history temporarily unavailable") from exc
+        return _sanitize_json_inner(payload, expose_addr=False)
+
     return app
 
 

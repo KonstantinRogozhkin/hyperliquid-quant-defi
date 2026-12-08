@@ -55,7 +55,7 @@ export function rollingMean(points: Array<{ ts_ms: number; v: number }>, windowM
   return out;
 }
 
-function FundingChart({ funding, scanner }: { funding: ScannerFundingPoint[]; scanner: ScannerHistoryPoint[] }) {
+export function FundingChart({ funding, scanner }: { funding: ScannerFundingPoint[]; scanner: ScannerHistoryPoint[] }) {
   const { t } = useLang();
   const [hover, setHover] = useState<number | null>(null);
   const W = 760;

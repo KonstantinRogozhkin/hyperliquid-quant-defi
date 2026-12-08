@@ -1252,6 +1252,55 @@ export interface LiveArbDepthPayload {
   clips: LiveArbDepthClip[];
 }
 
+export interface LiveArbHistoryLeg {
+  side: "long" | "short";
+  venue: string;
+  label: string;
+  symbol: string;
+  mark_px: number;
+  funding_apr_pct: number;
+  funding_interval_h: number | null;
+  has_history: boolean;
+  has_funding_history: boolean;
+}
+
+export interface LiveArbLiveTick {
+  ts_ms: number;
+  spread_apr_pct: number;
+  basis_bps: number | null;
+}
+
+export interface LiveArbHistoryStats {
+  basis_now_bps: number | null;
+  basis_mean_bps: number | null;
+  basis_std_bps: number | null;
+  basis_min_bps: number | null;
+  basis_max_bps: number | null;
+  realized_net_apr_24h_pct: number | null;
+  realized_net_apr_7d_pct: number | null;
+  funding_positive_share_pct: number | null;
+  funding_hours: number;
+  live_spread_apr_pct: number | null;
+  live_short_apr_pct: number | null;
+  live_long_apr_pct: number | null;
+}
+
+export interface LiveArbHistoryPayload {
+  coin: string;
+  venue: string;
+  direction: string;
+  short_hl: boolean;
+  observed_at_ms: number;
+  window_start_ms: number;
+  legs: LiveArbHistoryLeg[];
+  points: PositionSpreadPoint[];
+  funding: ScannerFundingPoint[];
+  live_ticks: LiveArbLiveTick[];
+  stats: LiveArbHistoryStats;
+  sources: string[];
+  warnings: string[];
+}
+
 export interface DeployEpochInfo {
   build_sha: string;
   epoch_id: string;

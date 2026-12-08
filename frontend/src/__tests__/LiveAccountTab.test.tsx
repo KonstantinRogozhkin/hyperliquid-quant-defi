@@ -724,11 +724,14 @@ describe("Upgraded Market Scanner & MarketRadarWorkspace", () => {
     await user.click(within(spreadsSection).getByLabelText("Best per coin"));
     expect(within(spreadsSection).getAllByText("SOL")).toHaveLength(1);
 
-    // Click SOL row -> opens L2 Depth Simulator
+    // Click SOL row -> opens Spread Details & Chart modal with L2 Depth Simulator
     await user.click(within(spreadsSection).getByText("SOL"));
-    const drawer = await screen.findByTestId("arb-depth-drawer");
+    const modal = await screen.findByTestId("live-arb-spread-modal");
+    expect(modal).toHaveAttribute("role", "dialog");
+    const drawer = within(modal).getByTestId("arb-depth-drawer");
     expect(within(drawer).getByText(/L2 Orderbook Depth Simulator: SOL/i)).toBeInTheDocument();
     expect(requestedUrls.some((u) => u.includes("/api/v1/live/arb-depth"))).toBe(true);
+    expect(requestedUrls.some((u) => u.includes("/api/v1/live/arb-history"))).toBe(true);
   });
 
   it("renders RU payback unit (ч) in Market Scanner", async () => {

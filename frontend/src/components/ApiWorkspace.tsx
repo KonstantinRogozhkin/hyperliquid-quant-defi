@@ -242,6 +242,14 @@ export const API_ENDPOINTS: EndpointDoc[] = [
   },
   {
     method: "GET",
+    path: "/api/v1/live/arb-history",
+    auth: "public",
+    params: "coin=BTC, venue=bybit, short_hl=true",
+    summaryEn: "7-day hourly two-leg prices, entry basis spread (bps), and realized net funding APR history for a cross-exchange arbitrage pair.",
+    summaryRu: "7-дневная почасовая история цен обеих ног, базисного спреда (bps) и реализованного чистого фандинга APR для межбиржевой пары.",
+  },
+  {
+    method: "GET",
     path: "/api/v1/metrics",
     auth: "public",
     summaryEn: "Prometheus / OpenMetrics text exposition for Grafana dashboards and Alertmanager rules.",

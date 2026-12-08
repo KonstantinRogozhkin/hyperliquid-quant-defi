@@ -42,6 +42,7 @@ import httpx
 
 from hl_quant import cex_perp_public as cex
 from hl_quant import cross_dex_scanner as cds
+from hl_quant import hl_live_arb_history as arb_hist
 
 logger = logging.getLogger(__name__)
 
@@ -755,7 +756,7 @@ class LiveDeskService:
         self._cache_lock = threading.Lock()
         self._cache: dict[str, tuple[float, Any]] = {}
         self._venue_cache: dict[str, tuple[float, dict[str, cds.DexMarketQuote]]] = {}
-        self._spread_history: dict[tuple[str, str], deque[tuple[bool, float]]] = {}
+        self._spread_history: dict[tuple[str, str], deque[tuple[bool, float, int, float | None]]] = {}
         self._history_lock = threading.Lock()
         self._arb_deadline_s = max(0.2, float(arb_deadline_s))
         self._inflight_lock = threading.RLock()
@@ -1224,25 +1225,49 @@ class LiveDeskService:
             self._cache_put(cache_key, result, now_mono)
         return result
 
-    def _record_spread_tick(self, coin: str, venue_key: str, short_hl: bool, abs_apr: float) -> tuple[int, float]:
+    def _record_spread_tick(
+        self,
+        coin: str,
+        venue_key: str,
+        short_hl: bool,
+        abs_apr: float,
+        *,
+        basis_bps: float | None = None,
+        ts_ms: int | None = None,
+    ) -> tuple[int, float]:
         key = (coin, venue_key)
+        tick_ts = int(ts_ms if ts_ms is not None else time.time() * 1000)
         with self._history_lock:
             dq = self._spread_history.get(key)
             if dq is None:
                 if len(self._spread_history) >= 2000:
                     oldest_key = next(iter(self._spread_history))
                     self._spread_history.pop(oldest_key, None)
-                dq = deque(maxlen=30)
+                dq = deque(maxlen=60)
                 self._spread_history[key] = dq
-            dq.append((short_hl, abs_apr))
+            dq.append((short_hl, abs_apr, tick_ts, basis_bps))
             streak = 0
-            for prev_short, prev_apr in reversed(dq):
+            for prev_short, prev_apr, _, _ in reversed(dq):
                 if prev_short == short_hl and prev_apr >= 10.0:
                     streak += 1
                 else:
                     break
             avg_apr = round(sum(item[1] for item in dq) / len(dq), 2)
         return streak, avg_apr
+
+    def _get_live_ticks(self, coin: str, venue_key: str, short_hl: bool) -> list[dict[str, Any]]:
+        with self._history_lock:
+            dq = self._spread_history.get((coin, venue_key))
+            if not dq:
+                return []
+            return [
+                {
+                    "ts_ms": t_ms,
+                    "spread_apr_pct": round(apr if s_hl == short_hl else -apr, 2),
+                    "basis_bps": b_bps,
+                }
+                for s_hl, apr, t_ms, b_bps in dq
+            ]
 
     def _build_arb_row(
         self,
@@ -1326,7 +1351,13 @@ class LiveDeskService:
         else:
             quality_grade = "D"
 
-        streak_ticks, avg_spread_apr_pct = self._record_spread_tick(coin, venue_key, short_a, abs_apr)
+        streak_ticks, avg_spread_apr_pct = self._record_spread_tick(
+            coin,
+            venue_key,
+            short_a,
+            abs_apr,
+            basis_bps=round(favorable_basis_bps, 2),
+        )
 
         return {
             "coin": coin,
@@ -1770,5 +1801,100 @@ class LiveDeskService:
             "taker_rt_bps": taker_rt_bps,
             "clips": clips,
         }
+        self._cache_put(cache_key, result, now_mono)
+        return result
+
+    def get_live_arb_history(
+        self,
+        coin: str,
+        venue: str,
+        *,
+        short_hl: bool = True,
+        force: bool = False,
+        now_s: float | None = None,
+    ) -> dict[str, Any]:
+        """Fetch 7-day price basis & realized funding spread history for a live arb pair (120s TTL)."""
+        now_mono = time.monotonic()
+        clean_coin = str(coin).strip()
+        clean_venue = str(venue).strip().lower()
+        cache_key = f"arb_history:{clean_coin}:{clean_venue}:{int(bool(short_hl))}"
+        eff_ttl = 2.0 if force else 120.0
+        ok, cached, _ = self._cache_get(cache_key, eff_ttl, now_mono)
+        if ok and isinstance(cached, dict):
+            return cached
+
+        venue_fetchers: dict[str, Callable[[httpx.Client], dict[str, cds.DexMarketQuote]]] = {
+            "hyperliquid": cds.fetch_hyperliquid_quotes,
+            "binance": cex.fetch_binance_live_quotes,
+            "bybit": cex.fetch_bybit_live_quotes,
+            "okx": cex.fetch_okx_live_quotes,
+            "gate": cex.fetch_gate_live_quotes,
+            "bitget": cex.fetch_bitget_live_quotes,
+            "mexc": lambda c: cex.fetch_mexc_live_quotes(c, require_verified_interval=True),
+            "kraken_futures": cex.fetch_kraken_futures_live_quotes,
+            "deribit_usdc": cex.fetch_deribit_usdc_live_quotes,
+            "phemex": cex.fetch_phemex_live_quotes,
+            "lighter": cds.fetch_lighter_quotes,
+            "extended": cds.fetch_extended_quotes,
+            "aster": cds.fetch_aster_quotes,
+            "dydx": cds.fetch_dydx_quotes,
+            "paradex": cds.fetch_paradex_quotes,
+            "variational": cds.fetch_variational_quotes,
+            "grvt": cds.fetch_grvt_quotes,
+        }
+
+        if ":" in clean_venue:
+            parts = clean_venue.split(":")
+            if len(parts) != 2 or parts[0] == parts[1]:
+                raise ValueError(f"Unsupported venue pair for spread history: {clean_venue}")
+            leg_a_venue, leg_b_venue = parts[0], parts[1]
+            if leg_a_venue not in venue_fetchers or leg_b_venue not in venue_fetchers:
+                raise ValueError(f"Unsupported venue pair for spread history: {clean_venue}")
+            leg_a_label = VENUE_LABELS.get(leg_a_venue, leg_a_venue)
+            leg_b_label = VENUE_LABELS.get(leg_b_venue, leg_b_venue)
+        else:
+            if clean_venue not in venue_fetchers or clean_venue == "hyperliquid":
+                raise ValueError(f"Unsupported venue for spread history: {clean_venue}")
+            leg_a_venue, leg_b_venue = "hyperliquid", clean_venue
+            leg_a_label = "HL"
+            leg_b_label = VENUE_LABELS.get(clean_venue, clean_venue)
+
+        client = self._client()
+
+        def _get_venue_quotes(v_name: str) -> dict[str, cds.DexMarketQuote]:
+            with self._cache_lock:
+                hit = self._venue_cache.get(v_name)
+            if hit is not None and (now_mono - hit[0]) <= 60.0 and hit[1]:
+                return hit[1]
+            q_map = venue_fetchers[v_name](client) or {}
+            if q_map:
+                with self._cache_lock:
+                    self._venue_cache[v_name] = (now_mono, q_map)
+            return q_map
+
+        fut_a = self._pool.submit(_get_venue_quotes, leg_a_venue)
+        fut_b = self._pool.submit(_get_venue_quotes, leg_b_venue)
+        q_a_map = fut_a.result(timeout=self._arb_deadline_s)
+        q_b_map = fut_b.result(timeout=self._arb_deadline_s)
+        q_a = q_a_map.get(clean_coin)
+        q_b = q_b_map.get(clean_coin)
+        if q_a is None or q_b is None:
+            raise ValueError(f"Market {clean_coin} not found on {leg_a_venue} and {leg_b_venue}")
+
+        wall_now = float(now_s if now_s is not None else time.time())
+        live_ticks = self._get_live_ticks(clean_coin, clean_venue, bool(short_hl))
+        result = arb_hist.build_live_arb_history_payload(
+            coin=clean_coin,
+            venue_key=clean_venue,
+            leg_a_venue=leg_a_venue,
+            leg_a_label=leg_a_label,
+            leg_a_quote=q_a,
+            leg_b_venue=leg_b_venue,
+            leg_b_label=leg_b_label,
+            leg_b_quote=q_b,
+            short_a=bool(short_hl),
+            live_ticks=live_ticks,
+            now_ms=int(wall_now * 1000),
+        )
         self._cache_put(cache_key, result, now_mono)
         return result

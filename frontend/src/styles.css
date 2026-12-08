@@ -1481,8 +1481,22 @@ tr.deal-row:focus-visible .deal-chevron {
 .dm-legs-row {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: 6px;
   margin-top: 8px;
+}
+
+.dm-leg-px {
+  font-size: 12px;
+  margin-left: 4px;
+}
+
+.dm-depth-section {
+  margin-top: 16px;
+  padding: 14px 16px;
+  background: var(--panel-alt);
+  border: 1px solid var(--border);
+  border-radius: 10px;
 }
 
 .dm-head-actions {

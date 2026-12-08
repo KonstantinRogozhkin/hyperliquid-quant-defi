@@ -20,8 +20,10 @@ import threading
 import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 
@@ -37,6 +39,14 @@ LIGHTER_CANDLES_URL = "https://mainnet.zklighter.elliot.ai/api/v1/candles"
 BINANCE_KLINES_URL = "https://fapi.binance.com/fapi/v1/klines"
 BYBIT_KLINES_URL = "https://api.bybit.com/v5/market/kline"
 OKX_CANDLES_URL = "https://www.okx.com/api/v5/market/history-candles"
+ASTER_KLINES_URL = "https://fapi.asterdex.com/fapi/v1/klines"
+BITGET_CANDLES_URL = "https://api.bitget.com/api/v2/mix/market/candles"
+GATE_CANDLES_URL = "https://api.gateio.ws/api/v4/futures/usdt/candlesticks"
+MEXC_KLINES_URL = "https://contract.mexc.com/api/v1/contract/kline"
+KRAKEN_CHARTS_URL = "https://futures.kraken.com/api/charts/v1/mark"
+PHEMEX_KLINES_URL = "https://api.phemex.com/exchange/public/md/v2/kline/last"
+DYDX_CANDLES_URL = "https://indexer.dydx.trade/v4/candles/perpetualMarkets"
+DERIBIT_CHART_URL = "https://www.deribit.com/api/v2/public/get_tradingview_chart_data"
 
 STRATEGY_STATE_FILES: dict[str, str] = {
     "hip3_paper": "hl_hip3_paper/state.json",
@@ -327,13 +337,162 @@ def _okx_closes(client: httpx.Client, symbol: str, start_ms: int, end_ms: int) -
     return {t: c for t, c in out.items() if t >= start_ms}
 
 
+def _aster_closes(client: httpx.Client, symbol: str, start_ms: int, end_ms: int) -> dict[int, float]:
+    r = client.get(ASTER_KLINES_URL, params={"symbol": symbol, "interval": "1h", "startTime": start_ms, "endTime": end_ms, "limit": 500})
+    r.raise_for_status()
+    rows = r.json()
+    return {_hour(int(b[0])): float(b[4]) for b in rows if isinstance(b, list) and len(b) > 4} if isinstance(rows, list) else {}
+
+
+def _bitget_closes(client: httpx.Client, symbol: str, start_ms: int, end_ms: int) -> dict[int, float]:
+    r = client.get(
+        BITGET_CANDLES_URL,
+        params={"productType": "USDT-FUTURES", "symbol": symbol, "granularity": "1H", "startTime": start_ms, "endTime": end_ms, "limit": 200},
+    )
+    r.raise_for_status()
+    rows = (r.json() or {}).get("data")
+    return {_hour(int(b[0])): float(b[4]) for b in rows if isinstance(b, list) and len(b) > 4} if isinstance(rows, list) else {}
+
+
+def _gate_closes(client: httpx.Client, symbol: str, start_ms: int, end_ms: int) -> dict[int, float]:
+    r = client.get(
+        GATE_CANDLES_URL,
+        params={"contract": symbol, "interval": "1h", "from": int(start_ms // 1000), "to": int(end_ms // 1000)},
+    )
+    r.raise_for_status()
+    rows = r.json()
+    return (
+        {_hour(int(b["t"]) * 1000): float(b["c"]) for b in rows if isinstance(b, dict) and "t" in b and "c" in b}
+        if isinstance(rows, list)
+        else {}
+    )
+
+
+def _mexc_closes(client: httpx.Client, symbol: str, start_ms: int, end_ms: int) -> dict[int, float]:
+    r = client.get(
+        f"{MEXC_KLINES_URL}/{quote(symbol, safe='')}",
+        params={"interval": "Min60", "start": int(start_ms // 1000), "end": int(end_ms // 1000)},
+    )
+    r.raise_for_status()
+    data = (r.json() or {}).get("data")
+    if not isinstance(data, dict):
+        return {}
+    times = data.get("time")
+    closes = data.get("close")
+    if not isinstance(times, list) or not isinstance(closes, list):
+        return {}
+    out: dict[int, float] = {}
+    for t_s, c in zip(times, closes, strict=False):
+        t_val = _f(t_s)
+        c_val = _f(c)
+        if t_val is not None and c_val is not None and c_val > 0.0:
+            out[_hour(int(t_val) * 1000)] = c_val
+    return out
+
+
+def _kraken_futures_closes(client: httpx.Client, symbol: str, start_ms: int, end_ms: int) -> dict[int, float]:
+    r = client.get(
+        f"{KRAKEN_CHARTS_URL}/{quote(symbol, safe='')}/1h",
+        params={"from": int(start_ms // 1000), "to": int(end_ms // 1000)},
+    )
+    r.raise_for_status()
+    rows = (r.json() or {}).get("candles")
+    out: dict[int, float] = {}
+    if isinstance(rows, list):
+        for b in rows:
+            if not isinstance(b, dict):
+                continue
+            t_val = _f(b.get("time"))
+            c_val = _f(b.get("close"))
+            if t_val is not None and c_val is not None and c_val > 0.0:
+                ts_ms = int(t_val) if t_val > 1e11 else int(t_val * 1000)
+                out[_hour(ts_ms)] = c_val
+    return out
+
+
+def _phemex_closes(client: httpx.Client, symbol: str, start_ms: int, end_ms: int) -> dict[int, float]:
+    r = client.get(PHEMEX_KLINES_URL, params={"symbol": symbol, "resolution": 3600, "limit": 200})
+    r.raise_for_status()
+    rows = ((r.json() or {}).get("data") or {}).get("rows")
+    out: dict[int, float] = {}
+    if isinstance(rows, list):
+        for b in rows:
+            if not isinstance(b, list) or len(b) < 7:
+                continue
+            t_val = _f(b[0])
+            c_val = _f(b[6])
+            if t_val is not None and c_val is not None and c_val > 0.0:
+                ts_ms = int(t_val) if t_val > 1e11 else int(t_val * 1000)
+                if start_ms <= ts_ms <= end_ms + HOUR_MS:
+                    out[_hour(ts_ms)] = c_val
+    return out
+
+
+def _dydx_closes(client: httpx.Client, symbol: str, start_ms: int, end_ms: int) -> dict[int, float]:
+    r = client.get(
+        f"{DYDX_CANDLES_URL}/{quote(symbol, safe='')}",
+        params={"resolution": "1HOUR", "limit": 200},
+    )
+    r.raise_for_status()
+    rows = (r.json() or {}).get("candles")
+    out: dict[int, float] = {}
+    if isinstance(rows, list):
+        for b in rows:
+            if not isinstance(b, dict):
+                continue
+            ts_raw = str(b.get("startedAt") or "").strip()
+            c_val = _f(b.get("close"))
+            if not ts_raw or c_val is None or c_val <= 0.0:
+                continue
+            try:
+                ts_ms = int(datetime.fromisoformat(ts_raw.replace("Z", "+00:00")).timestamp() * 1000)
+            except ValueError:
+                continue
+            if start_ms <= ts_ms <= end_ms + HOUR_MS:
+                out[_hour(ts_ms)] = c_val
+    return out
+
+
+def _deribit_usdc_closes(client: httpx.Client, symbol: str, start_ms: int, end_ms: int) -> dict[int, float]:
+    r = client.get(
+        DERIBIT_CHART_URL,
+        params={"instrument_name": symbol, "start_timestamp": start_ms, "end_timestamp": end_ms, "resolution": "60"},
+    )
+    r.raise_for_status()
+    res = (r.json() or {}).get("result")
+    if not isinstance(res, dict):
+        return {}
+    ticks = res.get("ticks")
+    closes = res.get("close")
+    if not isinstance(ticks, list) or not isinstance(closes, list):
+        return {}
+    out: dict[int, float] = {}
+    for t_ms, c in zip(ticks, closes, strict=False):
+        t_val = _f(t_ms)
+        c_val = _f(c)
+        if t_val is not None and c_val is not None and c_val > 0.0:
+            out[_hour(int(t_val))] = c_val
+    return out
+
+
 _FETCHERS: dict[str, Callable[[httpx.Client, str, int, int], dict[int, float]]] = {
     "hl": _hl_closes,
+    "hyperliquid": _hl_closes,
     "lighter": _lighter_closes,
     "binance": _binance_closes,
     "bybit": _bybit_closes,
     "okx": _okx_closes,
+    "aster": _aster_closes,
+    "bitget": _bitget_closes,
+    "gate": _gate_closes,
+    "mexc": _mexc_closes,
+    "kraken_futures": _kraken_futures_closes,
+    "phemex": _phemex_closes,
+    "dydx": _dydx_closes,
+    "deribit_usdc": _deribit_usdc_closes,
 }
+
+SUPPORTED_CANDLE_VENUES = frozenset(_FETCHERS.keys())
 
 _cache_lock = threading.Lock()
 _cache: dict[tuple[str, str, int], tuple[float, dict[int, float]]] = {}
