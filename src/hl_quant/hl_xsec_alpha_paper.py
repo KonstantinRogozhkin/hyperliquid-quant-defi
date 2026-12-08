@@ -48,6 +48,7 @@ from hl_quant.hl_rl_alpha_ensemble import (
     compute_rl_alpha_ensemble_snapshot,
 )
 from hl_quant.hl_telemetry_diagnostics import (
+    append_trade_timeline_snapshot,
     finalize_closed_position_timeline,
     record_gate_rejection,
     stamp_strategy_tick_artifacts,
@@ -81,6 +82,10 @@ def _f(val: object, default: float = 0.0) -> float:
 
 def _fmt_utc(ts_ms: int) -> str:
     return datetime.fromtimestamp(ts_ms / 1000.0, tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+
+
+def _fmt_iso_utc(ts_ms: int) -> str:
+    return datetime.fromtimestamp(ts_ms / 1000.0, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def _opt_f(val: object) -> float | None:
@@ -153,17 +158,27 @@ class XSecAlphaConfig:
     exit_impact_spread_mult: float = 1.75  # entry/exit spread hysteresis so transient widening doesn't force-close open legs
     min_position_notional_usd: float = 250.0
     min_rebalance_notional_usd: float = 50.0  # suppress dust same-side resize deltas < $50 unless closing/flipping or required for neutrality
-    per_coin_stop_loss_bps: float = 1200.0  # close single coin immediately when BTC-residual MTM loss breaches -1200 bps
+    per_coin_stop_loss_bps: float = 1200.0  # close single coin immediately when BTC-residual MTM loss breaches -1200 bps (or hard ceiling)
     per_coin_stop_cooldown_hours: float = 6.0  # cooldown before re-entering a coin closed by per-coin stop-loss
+    use_vol_scaled_soft_trim: bool = True  # Vol-scaled 50% soft trim at -soft_trim_sigma*sigma and full stop at -hard_stop_sigma*sigma
+    soft_trim_sigma: float = 3.0  # Horizon volatility multiple triggering 50% soft trim (PARTIAL_CLOSE / per_coin_soft_trim)
+    hard_stop_sigma: float = 4.5  # Horizon volatility multiple triggering 100% hard stop-loss (per_coin_stop_loss)
+    soft_trim_fraction: float = 0.50  # Fraction of leg trimmed on soft-trim breach
+    soft_trim_min_bps: float = 350.0  # Sensible lower floor (bps) for vol-scaled soft trim
+    soft_trim_max_bps: float = 1600.0  # Sensible upper cap (bps) for vol-scaled soft trim
+    hard_stop_min_bps: float = 500.0  # Sensible lower floor (bps) for vol-scaled hard stop
+    hard_stop_max_bps: float = 2400.0  # Sensible upper cap (bps) for vol-scaled hard stop
     maker_fee_bps: float = 1.5
     taker_fee_bps: float = 4.5
     min_slippage_bps: float = 1.5
     use_maker_alo: bool = True
     btc_beta_neutralize: bool = True
     enable_dvol_spike_guard: bool = False  # Opt-in defensive Deribit BTC DVOL spike cut (validated for xs_session_vol)
-    dvol_spike_level: float = 65.0
-    dvol_spike_24h_ratio: float = 1.12
+    dvol_spike_level: float = 65.0  # Static DVOL fallback cap when 24h baseline is missing
+    dvol_spike_24h_ratio: float = 1.15  # Relative 24h spike trigger (dvol_24h_ratio > 1.15) when 24h baseline available
     dvol_spike_ratio_min_level: float = 48.0  # Absolute DVOL floor for 24h ratio trigger (avoids calm 30->34 false cuts)
+    dvol_extreme_panic_level: float = 95.0  # Extreme panic absolute ceiling that always fires even with stable 24h ratio
+    use_relative_dvol_guard: bool = True  # Use relative 24h ratio when baseline present; fallback to static cap if missing or > dvol_extreme_panic_level
     dvol_spike_gross_scale: float = 0.40
     min_tick_interval_ms: int = 600_000  # 10m idempotency guard
     max_tick_nav_jump_pct: float = 8.0
@@ -1712,6 +1727,144 @@ def _normalize_dvol_snapshot(raw: Any) -> dict[str, Any]:
     return {"ok": False, "btc_dvol": None, "btc_dvol_24h_ratio": None}
 
 
+def _estimate_coin_horizon_sigma_bps(
+    coin: str,
+    pos: dict[str, Any],
+    *,
+    candles_by_coin: dict[str, list[dict[str, Any]]] | None,
+    sig_meta: dict[str, Any] | None,
+    now_ms: int,
+    cfg: XSecAlphaConfig,
+) -> float | None:
+    """Estimate per-coin horizon residual volatility ``sigma`` (in bps) for vol-scaled stop-loss / soft-trim."""
+    vol_h: float | None = None
+    lb_vol = max(24, int(cfg.vol_lookback_hours))
+    if candles_by_coin and coin in candles_by_coin:
+        series = _extract_closed_hourly_closes(candles_by_coin.get(coin) or [], now_ms=now_ms)
+        coin_rets: list[tuple[int, float]] = []
+        for i in range(1, len(series)):
+            t_p, p_p = series[i - 1]
+            t_c, p_c = series[i]
+            if t_c - t_p == MS_PER_HOUR and p_p > 0.0 and p_c > 0.0:
+                coin_rets.append((t_c, math.log(p_c / p_p)))
+        if len(coin_rets) >= 12:
+            recent_pairs = coin_rets[-lb_vol:]
+            beta_i = _f(pos.get("btc_beta"), 1.0)
+            btc_ret_map: dict[int, float] = {}
+            if coin.upper() != "BTC" and "BTC" in candles_by_coin:
+                btc_ser = _extract_closed_hourly_closes(candles_by_coin.get("BTC") or [], now_ms=now_ms)
+                for i in range(1, len(btc_ser)):
+                    t_p, p_p = btc_ser[i - 1]
+                    t_c, p_c = btc_ser[i]
+                    if t_c - t_p == MS_PER_HOUR and p_p > 0.0 and p_c > 0.0:
+                        btc_ret_map[t_c] = math.log(p_c / p_p)
+            resid_samples = [
+                r_c - beta_i * btc_ret_map[t_c]
+                for t_c, r_c in recent_pairs
+                if t_c in btc_ret_map
+            ]
+            samples = resid_samples if len(resid_samples) >= 12 else [r_c for _, r_c in recent_pairs]
+            sd = float(np.std(samples))
+            if math.isfinite(sd) and sd > 0.0:
+                vol_h = sd
+
+    if vol_h is None:
+        stored_v = _opt_f(pos.get("hourly_vol"))
+        if stored_v is not None and stored_v > 0.0:
+            vol_h = stored_v
+    if vol_h is None and isinstance(sig_meta, dict):
+        meta_vols = sig_meta.get("vols")
+        if isinstance(meta_vols, dict):
+            mv = _opt_f(meta_vols.get(coin))
+            if mv is not None and mv > 0.0:
+                vol_h = mv
+    if vol_h is None:
+        return None
+
+    # Clamp hourly vol cleanly to [20 bps/h, 800 bps/h] so sigma never divides by zero or explodes.
+    eff_vol_h = max(0.002, min(0.08, float(vol_h)))
+    rebal_h = float(cfg.rebalance_interval_hours)
+    horizon_h = max(6.0, min(24.0, rebal_h if rebal_h >= 6.0 else 12.0))
+    return round(eff_vol_h * math.sqrt(horizon_h) * 1e4, 4)
+
+
+def _apply_opposite_leg_neutrality_trim(
+    planned: dict[str, float],
+    positions: dict[str, dict[str, Any]],
+    *,
+    locked_coins: set[str],
+    equity_usd: float,
+    frozen_net_dollar_usd: float,
+    cfg: XSecAlphaConfig,
+) -> set[str]:
+    """Proportionally trim worst/largest opposite-side leg(s) after a stop/soft-trim to preserve INV-08 neutrality."""
+    trimmed_opp: set[str] = set()
+    if equity_usd <= 0.0 or not planned:
+        return trimmed_opp
+    post_net = frozen_net_dollar_usd + sum(planned.values())
+    max_tol_frac = (
+        min(float(cfg.max_post_deadband_net_delta_frac), 0.02)
+        if cfg.max_post_deadband_net_delta_frac > 0.0
+        else 0.0075
+    )
+    max_tol_usd = max_tol_frac * equity_usd
+    if abs(post_net) <= max_tol_usd:
+        return trimmed_opp
+
+    excess_sign = 1.0 if post_net > 0.0 else -1.0
+    opp_cands = [
+        c
+        for c, v in planned.items()
+        if c not in locked_coins
+        and (v * excess_sign) > 1e-6
+        and not (cfg.btc_beta_neutralize and str(c).strip().upper() == "BTC")
+    ]
+    if not opp_cands:
+        opp_cands = [
+            c
+            for c, v in planned.items()
+            if c not in locked_coins and (v * excess_sign) > 1e-6
+        ]
+    if not opp_cands:
+        return trimmed_opp
+
+    # Prioritize trimming worst-performing opposite-side legs first, breaking ties by largest notional.
+    opp_cands.sort(
+        key=lambda c: (
+            _f((positions.get(c) or {}).get("net_pnl_usd"), 0.0),
+            -abs(planned[c]),
+            c,
+        )
+    )
+    need_reduce = abs(post_net)
+    min_ntl = max(0.0, float(cfg.min_position_notional_usd))
+    inv08_safe_usd = 0.02 * equity_usd
+
+    for idx, c_opp in enumerate(opp_cands):
+        if need_reduce <= max_tol_usd * 0.25:
+            break
+        cur_v = planned[c_opp]
+        cur_abs = abs(cur_v)
+        sgn = 1.0 if cur_v > 0.0 else -1.0
+        rem_others_abs = sum(abs(planned[o]) for o in opp_cands[idx + 1 :])
+        if cur_abs - need_reduce >= min_ntl:
+            trim_amt = need_reduce
+        elif cur_abs > min_ntl and (need_reduce - (cur_abs - min_ntl)) <= inv08_safe_usd:
+            # Keep leg above min_position_notional_usd while landing comfortably inside INV-08 <= 2% net delta.
+            trim_amt = cur_abs - min_ntl
+        elif rem_others_abs >= max(0.0, need_reduce - max(0.0, cur_abs - min_ntl)) and cur_abs > min_ntl:
+            trim_amt = cur_abs - min_ntl
+        else:
+            trim_amt = cur_abs
+        if trim_amt <= 1e-6:
+            continue
+        new_abs = max(0.0, cur_abs - trim_amt)
+        planned[c_opp] = 0.0 if new_abs < min_ntl - 1e-6 else (sgn * new_abs)
+        need_reduce = max(0.0, need_reduce - trim_amt)
+        trimmed_opp.add(c_opp)
+    return trimmed_opp
+
+
 def _project_post_deadband_targets(
     planned: dict[str, float],
     raw_targets: dict[str, float],
@@ -2336,9 +2489,13 @@ def plan_xsec_alpha_tick_intents(
         }
     )
     stopped_coins: dict[str, float] = {}
+    soft_trimmed_coins: dict[str, dict[str, float]] = {}
+    stop_neutrality_trimmed_coins: set[str] = set()
     if (not nav_guard_triggered) and cfg.per_coin_stop_loss_bps > 0.0 and positions:
         stop_thresh_bps = float(cfg.per_coin_stop_loss_bps)
         cd_ms = int(max(0.0, float(cfg.per_coin_stop_cooldown_hours)) * MS_PER_HOUR)
+        prior_sig_meta = state.get("last_signal_meta") if isinstance(state.get("last_signal_meta"), dict) else None
+        has_custom_hard_cap = abs(stop_thresh_bps - 1200.0) > 1e-6
         for coin_sl, pos_sl in positions.items():
             # Never stop-loss or cooldown BTC when it serves as the portfolio's beta hedge leg.
             if cfg.btc_beta_neutralize and str(coin_sl).strip().upper() == "BTC":
@@ -2377,10 +2534,69 @@ def plan_xsec_alpha_tick_intents(
                 live_mtm_ret_bps = min(resid_px_ret_bps, resid_pnl_ret_bps)
             else:
                 live_mtm_ret_bps = resid_pnl_ret_bps
-            if math.isfinite(live_mtm_ret_bps) and live_mtm_ret_bps <= -stop_thresh_bps:
+
+            eff_hard_thresh_bps = stop_thresh_bps
+            eff_soft_thresh_bps: float | None = None
+            coin_sigma_bps: float | None = None
+            if (
+                cfg.use_vol_scaled_soft_trim
+                and float(cfg.soft_trim_sigma) > 0.0
+                and float(cfg.hard_stop_sigma) > float(cfg.soft_trim_sigma)
+            ):
+                coin_sigma_bps = _estimate_coin_horizon_sigma_bps(
+                    coin_sl,
+                    pos_sl,
+                    candles_by_coin=candles,
+                    sig_meta=prior_sig_meta,
+                    now_ms=ts_ms,
+                    cfg=cfg,
+                )
+                if coin_sigma_bps is not None and coin_sigma_bps > 0.0:
+                    vol_soft = max(
+                        float(cfg.soft_trim_min_bps),
+                        min(float(cfg.soft_trim_max_bps), float(cfg.soft_trim_sigma) * coin_sigma_bps),
+                    )
+                    vol_hard = max(
+                        max(vol_soft + 50.0, float(cfg.hard_stop_min_bps)),
+                        min(float(cfg.hard_stop_max_bps), float(cfg.hard_stop_sigma) * coin_sigma_bps),
+                    )
+                    if has_custom_hard_cap:
+                        # Honor explicit tighter/custom per_coin_stop_loss_bps overrides cleanly
+                        eff_hard_thresh_bps = min(vol_hard, stop_thresh_bps)
+                        ratio_sh = float(cfg.soft_trim_sigma) / max(float(cfg.hard_stop_sigma), 1e-6)
+                        eff_soft_thresh_bps = min(vol_soft, eff_hard_thresh_bps * ratio_sh)
+                    else:
+                        eff_hard_thresh_bps = vol_hard
+                        eff_soft_thresh_bps = vol_soft
+
+            if math.isfinite(live_mtm_ret_bps) and live_mtm_ret_bps <= -eff_hard_thresh_bps:
                 stopped_coins[coin_sl] = round(live_mtm_ret_bps, 2)
                 if cd_ms > 0:
                     stop_loss_cooldowns[coin_sl] = ts_ms + cd_ms
+            elif (
+                eff_soft_thresh_bps is not None
+                and not bool(pos_sl.get("soft_trim_applied", False))
+                and math.isfinite(live_mtm_ret_bps)
+                and live_mtm_ret_bps <= -eff_soft_thresh_bps
+            ):
+                eff_trim_frac = max(0.10, min(0.90, float(cfg.soft_trim_fraction)))
+                cur_abs_sl = abs(cur_signed_sl)
+                post_trim_abs = cur_abs_sl * (1.0 - eff_trim_frac)
+                if post_trim_abs < cfg.min_position_notional_usd:
+                    if cur_abs_sl > cfg.min_position_notional_usd * 1.15:
+                        eff_trim_frac = max(0.10, 1.0 - (cfg.min_position_notional_usd / cur_abs_sl))
+                    else:
+                        stopped_coins[coin_sl] = round(live_mtm_ret_bps, 2)
+                        if cd_ms > 0:
+                            stop_loss_cooldowns[coin_sl] = ts_ms + cd_ms
+                        continue
+                soft_trimmed_coins[coin_sl] = {
+                    "ret_bps": round(live_mtm_ret_bps, 2),
+                    "sigma_bps": round(coin_sigma_bps or 0.0, 2),
+                    "soft_thresh_bps": round(eff_soft_thresh_bps, 2),
+                    "hard_thresh_bps": round(eff_hard_thresh_bps, 2),
+                    "trim_frac": round(eff_trim_frac, 4),
+                }
     state["stop_loss_cooldowns"] = stop_loss_cooldowns
     active_stop_excluded = set(stopped_coins.keys()) | set(stop_loss_cooldowns.keys())
 
@@ -2456,14 +2672,32 @@ def plan_xsec_alpha_tick_intents(
                     cur_dv_ratio = _opt_f(dvol_doc.get("btc_dvol_24h_ratio"))
                     dvol_guard_info["btc_dvol"] = round(cur_dv, 2) if cur_dv is not None else None
                     dvol_guard_info["btc_dvol_24h_ratio"] = round(cur_dv_ratio, 4) if cur_dv_ratio is not None else None
-                    is_dv_spike = bool(
-                        (cur_dv is not None and cur_dv > float(cfg.dvol_spike_level))
-                        or (
-                            cur_dv_ratio is not None
-                            and cur_dv_ratio > float(cfg.dvol_spike_24h_ratio)
-                            and (cur_dv is None or cur_dv >= float(cfg.dvol_spike_ratio_min_level))
+                    eff_ratio_thresh = float(cfg.dvol_spike_24h_ratio)
+                    if cfg.use_relative_dvol_guard and cur_dv_ratio is not None:
+                        rel_ratio_thresh = (
+                            max(eff_ratio_thresh, 1.15)
+                            if abs(eff_ratio_thresh - 1.12) < 1e-9
+                            else eff_ratio_thresh
                         )
-                    )
+                        is_dv_spike = bool(
+                            (cur_dv is not None and cur_dv > float(cfg.dvol_extreme_panic_level))
+                            or (
+                                cur_dv_ratio > rel_ratio_thresh
+                                and (cur_dv is None or cur_dv >= float(cfg.dvol_spike_ratio_min_level))
+                            )
+                        )
+                        dvol_guard_info["mode"] = "relative_24h"
+                        dvol_guard_info["ratio_threshold"] = round(rel_ratio_thresh, 4)
+                    else:
+                        is_dv_spike = bool(
+                            (cur_dv is not None and cur_dv > float(cfg.dvol_spike_level))
+                            or (
+                                cur_dv_ratio is not None
+                                and cur_dv_ratio > eff_ratio_thresh
+                                and (cur_dv is None or cur_dv >= float(cfg.dvol_spike_ratio_min_level))
+                            )
+                        )
+                        dvol_guard_info["mode"] = "static_fallback" if cfg.use_relative_dvol_guard else "static"
                     if is_dv_spike:
                         dv_scale = max(0.05, min(1.0, float(cfg.dvol_spike_gross_scale)))
                         eff_gross *= dv_scale
@@ -2577,6 +2811,18 @@ def plan_xsec_alpha_tick_intents(
                     raw_targets_map[coin] = 0.0
                     planned_targets_map[coin] = 0.0
                     spread_capped_coins[coin] = 0.0
+                    continue
+                if coin in soft_trimmed_coins and positions.get(coin) is not None:
+                    cur_signed_st = _f(positions[coin].get("signed_notional_usd"), 0.0)
+                    st_frac = float(soft_trimmed_coins[coin].get("trim_frac", cfg.soft_trim_fraction))
+                    st_cap_abs = abs(cur_signed_st) * (1.0 - st_frac)
+                    if (raw_t * cur_signed_st) > 0.0 and abs(raw_t) > st_cap_abs:
+                        raw_t = math.copysign(st_cap_abs, cur_signed_st)
+                    if abs(raw_t) < cfg.min_position_notional_usd:
+                        raw_t = 0.0
+                    raw_targets_map[coin] = raw_t
+                    planned_targets_map[coin] = raw_t
+                    spread_capped_coins[coin] = abs(raw_t)
                     continue
                 if abs(raw_t) < cfg.min_position_notional_usd:
                     raw_t = 0.0
@@ -2750,13 +2996,14 @@ def plan_xsec_alpha_tick_intents(
             exec_planned_targets = planned_targets_map
             exec_valid_coins = valid_exec_coins
 
-    # 4a. Immediate per-coin stop-loss execution on inter-rebalance or exit_only ticks
-    if (exec_planned_targets is None) and stopped_coins:
+    # 4a. Immediate per-coin stop-loss / vol-scaled soft-trim execution on inter-rebalance or exit_only ticks
+    if (exec_planned_targets is None) and (stopped_coins or soft_trimmed_coins):
         sl_planned: dict[str, float] = {}
         sl_valid: list[str] = []
         sl_frozen_dollar = 0.0
         sl_frozen_beta = 0.0
         sl_betas: dict[str, float] = {}
+        sl_soft_targets: dict[str, float] = {}
         for coin in sorted(positions.keys()):
             cur_pos = positions[coin]
             cur_signed_ntl = _f(cur_pos.get("signed_notional_usd"), 0.0)
@@ -2767,9 +3014,29 @@ def plan_xsec_alpha_tick_intents(
                 sl_frozen_beta += cur_signed_ntl * cur_beta
                 continue
             sl_valid.append(coin)
-            sl_planned[coin] = 0.0 if coin in stopped_coins else cur_signed_ntl
+            if coin in stopped_coins:
+                sl_planned[coin] = 0.0
+            elif coin in soft_trimmed_coins:
+                st_frac = float(soft_trimmed_coins[coin].get("trim_frac", cfg.soft_trim_fraction))
+                trimmed_val = cur_signed_ntl * (1.0 - st_frac)
+                if abs(trimmed_val) < cfg.min_position_notional_usd:
+                    trimmed_val = 0.0
+                sl_planned[coin] = trimmed_val
+                sl_soft_targets[coin] = trimmed_val
+            else:
+                sl_planned[coin] = cur_signed_ntl
             sl_betas[coin] = cur_beta
         if sl_planned:
+            sl_before = dict(sl_planned)
+            # First proportionally trim worst/largest opposite-side leg(s) to preserve dollar neutrality (INV-08)
+            stop_neutrality_trimmed_coins = _apply_opposite_leg_neutrality_trim(
+                sl_planned,
+                positions,
+                locked_coins=set(stopped_coins.keys()) | set(soft_trimmed_coins.keys()),
+                equity_usd=mid_equity,
+                frozen_net_dollar_usd=sl_frozen_dollar,
+                cfg=cfg,
+            )
             sl_post_net = sl_frozen_dollar + sum(sl_planned.values())
             sl_post_beta = sl_frozen_beta + sum(v * sl_betas.get(c, 1.0) for c, v in sl_planned.items())
             sl_needs_recenter = (
@@ -2790,6 +3057,9 @@ def plan_xsec_alpha_tick_intents(
                     if c in stopped_coins:
                         sl_coin_caps[c] = 0.0
                         continue
+                    if c in soft_trimmed_coins:
+                        sl_coin_caps[c] = abs(sl_soft_targets.get(c, sl_planned[c]))
+                        continue
                     c_ctx_sl = ctxs.get(c) or {}
                     cap_sl = _compute_coin_liquidity_cap(
                         c_ctx_sl,
@@ -2801,7 +3071,6 @@ def plan_xsec_alpha_tick_intents(
                     if exit_only or imp_bps_sl is None or imp_bps_sl < 0.0 or imp_bps_sl > cfg.max_impact_spread_bps:
                         cap_sl = min(cap_sl, abs(sl_planned[c]))
                     sl_coin_caps[c] = cap_sl
-                sl_before = dict(sl_planned)
                 sl_planned = _project_post_deadband_targets(
                     sl_planned,
                     sl_planned,
@@ -2827,6 +3096,9 @@ def plan_xsec_alpha_tick_intents(
                 for c_st in stopped_coins:
                     if c_st in sl_planned:
                         sl_planned[c_st] = 0.0
+                for c_trim, trim_v in sl_soft_targets.items():
+                    if c_trim in sl_planned and abs(sl_planned[c_trim]) > abs(trim_v) + 1e-6:
+                        sl_planned[c_trim] = trim_v
                 sl_planned = _suppress_dust_resizes(
                     sl_planned,
                     positions,
@@ -2842,12 +3114,15 @@ def plan_xsec_alpha_tick_intents(
                     frozen_net_beta_usd=sl_frozen_beta,
                     max_net_beta=(cfg.max_post_deadband_net_beta if cfg.btc_beta_neutralize else 0.0),
                 )
-                if any(
-                    abs(sl_planned.get(c, 0.0) - sl_before.get(c, 0.0)) > 1e-6
-                    for c in sl_valid
-                    if c not in stopped_coins
-                ):
-                    did_drift_recenter = True
+                for c_trim, trim_v in sl_soft_targets.items():
+                    if c_trim in sl_planned and abs(sl_planned[c_trim]) > abs(trim_v) + 1e-6:
+                        sl_planned[c_trim] = trim_v
+            if any(
+                abs(sl_planned.get(c, 0.0) - sl_before.get(c, 0.0)) > 1e-6
+                for c in sl_valid
+                if c not in stopped_coins and c not in soft_trimmed_coins
+            ):
+                did_drift_recenter = True
             exec_planned_targets = sl_planned
             exec_valid_coins = sl_valid
 
@@ -2985,6 +3260,8 @@ def plan_xsec_alpha_tick_intents(
         "build_sha": build_sha,
         "cfg_hash": cfg_hash,
         "stopped_coins": stopped_coins,
+        "soft_trimmed_coins": soft_trimmed_coins,
+        "stop_neutrality_trimmed_coins": sorted(stop_neutrality_trimmed_coins),
         "btc_px_now": btc_px_now,
         "intents": intents,
     }
@@ -3038,8 +3315,11 @@ def apply_xsec_alpha_fills(
     build_sha: str = str(plan["build_sha"])
     cfg_hash: str = str(plan["cfg_hash"])
     stopped_coins: dict[str, float] = dict(plan.get("stopped_coins") or {})
+    soft_trimmed_coins: dict[str, dict[str, float]] = dict(plan.get("soft_trimmed_coins") or {})
+    stop_neutrality_trimmed_coins: set[str] = set(plan.get("stop_neutrality_trimmed_coins") or ())
     btc_px_now: float = _f(plan.get("btc_px_now"), _f((ctxs.get("BTC") or {}).get("mark_px"), 0.0))
     sig_betas = sig_meta.get("betas") if isinstance(sig_meta.get("betas"), dict) else {}
+    sig_vols = sig_meta.get("vols") if isinstance(sig_meta.get("vols"), dict) else {}
     sig_alpha_bps = sig_meta.get("alpha_bps_by_coin") if isinstance(sig_meta.get("alpha_bps_by_coin"), dict) else {}
 
     # Phase C: execute finalized planned orders (full rebalance OR neutrality-only drift re-center)
@@ -3107,19 +3387,26 @@ def apply_xsec_alpha_fills(
                 tot_fund = _f(cur_pos.get("cum_funding_usd"))
                 tot_price = _f(cur_pos.get("cum_price_pnl_usd"))
                 final_net = round(tot_fund + tot_price - tot_cost, 4)
+                whole_tot_fund = round(tot_fund + _f(cur_pos.get("partial_realized_funding_usd")), 4)
+                whole_tot_cost = round(tot_cost + _f(cur_pos.get("partial_realized_fees_usd")), 4)
+                whole_final_net = round(final_net + _f(cur_pos.get("partial_realized_pnl_usd")), 4)
                 exit_rsn = (
                     "per_coin_stop_loss"
                     if coin in stopped_coins
                     else (
-                        "neutrality_recenter"
-                        if did_drift_recenter and not did_rebalance
+                        "stop_loss_neutrality_trim"
+                        if coin in stop_neutrality_trimmed_coins
                         else (
-                            f"dd_halt({dd_cur:.1f}%)"
-                            if dd_cur >= cfg.dd_halt_entries_pct
+                            "neutrality_recenter"
+                            if did_drift_recenter and not did_rebalance
                             else (
-                                "zero_target_gross"
-                                if sig_meta.get("reason") == "zero_target_gross"
-                                else ("signal_flip" if is_flip else "rebalance_exit")
+                                f"dd_halt({dd_cur:.1f}%)"
+                                if dd_cur >= cfg.dd_halt_entries_pct
+                                else (
+                                    "zero_target_gross"
+                                    if sig_meta.get("reason") == "zero_target_gross"
+                                    else ("signal_flip" if is_flip else "rebalance_exit")
+                                )
                             )
                         )
                     )
@@ -3138,14 +3425,20 @@ def apply_xsec_alpha_fills(
                     pos=cur_pos,
                     ts_ms=ts_ms,
                     exit_reason=exit_rsn,
-                    cum_funding_usd=round(tot_fund, 4),
-                    cum_fees_usd=round(tot_cost, 4),
-                    net_pnl_usd=final_net,
+                    cum_funding_usd=whole_tot_fund,
+                    cum_fees_usd=whole_tot_cost,
+                    net_pnl_usd=whole_final_net,
                 )
+                opened_iso_c = str(
+                    cur_pos.get("opened_at") or _fmt_iso_utc(_int_safe(cur_pos.get("opened_ms"), ts_ms))
+                )
+                closed_iso_c = _fmt_iso_utc(ts_ms)
                 trade_rows.append(
                     {
                         "ts_ms": ts_ms,
                         "observed_at_utc": _fmt_utc(ts_ms),
+                        "opened_at": opened_iso_c,
+                        "closed_at": closed_iso_c,
                         "action": "CLOSE",
                         "coin": coin,
                         "side": str(cur_pos.get("side") or ("long" if cur_signed_ntl > 0 else "short")),
@@ -3172,6 +3465,8 @@ def apply_xsec_alpha_fills(
                 positions.pop(coin, None)
                 if is_flip and raw_target_ntl != 0.0:
                     new_side = "long" if raw_target_ntl > 0.0 else "short"
+                    opened_iso_f = _fmt_iso_utc(ts_ms)
+                    vol_f = _opt_f(sig_vols.get(coin))
                     new_pos = {
                         "coin": coin,
                         "side": new_side,
@@ -3184,6 +3479,7 @@ def apply_xsec_alpha_fills(
                         "margin_locked_usd": _pos_margin_locked_usd(raw_target_ntl, cfg.per_leg_margin_leverage),
                         "opened_ms": ts_ms,
                         "opened_at_utc": _fmt_utc(ts_ms),
+                        "opened_at": opened_iso_f,
                         "last_accrual_ms": ts_ms,
                         "hours_held": 0.0,
                         "entry_cost_usd": round(open_fee, 4),
@@ -3195,8 +3491,14 @@ def apply_xsec_alpha_fills(
                         "cum_funding_usd": 0.0,
                         "cum_price_pnl_usd": 0.0,
                         "cum_resid_price_pnl_usd": 0.0,
+                        "partial_realized_pnl_usd": 0.0,
+                        "partial_realized_fees_usd": 0.0,
+                        "partial_realized_funding_usd": 0.0,
+                        "partial_realized_cost_usd": 0.0,
+                        "partial_realized_gross_pnl_usd": 0.0,
                         "net_pnl_usd": round(-open_fee, 4),
                         "btc_beta": round(float(fresh_betas.get(coin, sig_betas.get(coin, 1.0))), 4),
+                        **({"hourly_vol": round(vol_f, 6)} if (vol_f is not None and vol_f > 0.0) else {}),
                         "alpha_bps": round(float(sig_alpha_bps.get(coin, 0.0)), 2),
                         "horizon_hours": 24.0,
                         "build_sha": build_sha,
@@ -3207,6 +3509,7 @@ def apply_xsec_alpha_fills(
                         {
                             "ts_ms": ts_ms,
                             "observed_at_utc": new_pos["opened_at_utc"],
+                            "opened_at": opened_iso_f,
                             "action": "OPEN",
                             "coin": coin,
                             "side": new_side,
@@ -3225,6 +3528,8 @@ def apply_xsec_alpha_fills(
                     )
             elif cur_pos is None and raw_target_ntl != 0.0:
                 new_side = "long" if raw_target_ntl > 0.0 else "short"
+                opened_iso_n = _fmt_iso_utc(ts_ms)
+                vol_n = _opt_f(sig_vols.get(coin))
                 new_pos = {
                     "coin": coin,
                     "side": new_side,
@@ -3237,6 +3542,7 @@ def apply_xsec_alpha_fills(
                     "margin_locked_usd": _pos_margin_locked_usd(raw_target_ntl, cfg.per_leg_margin_leverage),
                     "opened_ms": ts_ms,
                     "opened_at_utc": _fmt_utc(ts_ms),
+                    "opened_at": opened_iso_n,
                     "last_accrual_ms": ts_ms,
                     "hours_held": 0.0,
                     "entry_cost_usd": round(fee_usd, 4),
@@ -3248,8 +3554,14 @@ def apply_xsec_alpha_fills(
                     "cum_funding_usd": 0.0,
                     "cum_price_pnl_usd": 0.0,
                     "cum_resid_price_pnl_usd": 0.0,
+                    "partial_realized_pnl_usd": 0.0,
+                    "partial_realized_fees_usd": 0.0,
+                    "partial_realized_funding_usd": 0.0,
+                    "partial_realized_cost_usd": 0.0,
+                    "partial_realized_gross_pnl_usd": 0.0,
                     "net_pnl_usd": round(-fee_usd, 4),
                     "btc_beta": round(float(fresh_betas.get(coin, sig_betas.get(coin, 1.0))), 4),
+                    **({"hourly_vol": round(vol_n, 6)} if (vol_n is not None and vol_n > 0.0) else {}),
                     "alpha_bps": round(float(sig_alpha_bps.get(coin, 0.0)), 2),
                     "horizon_hours": 24.0,
                     "build_sha": build_sha,
@@ -3260,6 +3572,7 @@ def apply_xsec_alpha_fills(
                     {
                         "ts_ms": ts_ms,
                         "observed_at_utc": new_pos["opened_at_utc"],
+                        "opened_at": opened_iso_n,
                         "action": "OPEN",
                         "coin": coin,
                         "side": new_side,
@@ -3301,6 +3614,10 @@ def apply_xsec_alpha_fills(
                     prev_slip = _f(cur_pos.get("cum_slippage_usd"))
                     prev_entry_fee = _f(cur_pos.get("entry_fee_usd"))
                     prev_entry_slip = _f(cur_pos.get("entry_slippage_usd"))
+                    trim_fund_usd = trim_ratio * prev_fund
+                    trim_price_usd = trim_ratio * prev_price_pnl
+                    trim_rt_fees_usd = trim_ratio * prev_cost + fee_usd
+                    trim_net_pnl_usd = trim_price_usd + trim_fund_usd - trim_rt_fees_usd
                     cur_pos["cum_price_pnl_usd"] = round(prev_price_pnl * keep_ratio, 4)
                     cur_pos["cum_resid_price_pnl_usd"] = round(prev_resid_price_pnl * keep_ratio, 4)
                     cur_pos["cum_funding_usd"] = round(prev_fund * keep_ratio, 4)
@@ -3313,11 +3630,57 @@ def apply_xsec_alpha_fills(
                         cur_pos["cum_price_pnl_usd"] + cur_pos["cum_funding_usd"] - cur_pos["cum_cost_usd"],
                         4,
                     )
+                    cur_pos["partial_realized_pnl_usd"] = round(
+                        _f(cur_pos.get("partial_realized_pnl_usd")) + trim_net_pnl_usd,
+                        4,
+                    )
+                    cur_pos["partial_realized_fees_usd"] = round(
+                        _f(cur_pos.get("partial_realized_fees_usd")) + trim_rt_fees_usd,
+                        4,
+                    )
+                    cur_pos["partial_realized_funding_usd"] = round(
+                        _f(cur_pos.get("partial_realized_funding_usd")) + trim_fund_usd,
+                        4,
+                    )
+                    cur_pos["partial_realized_cost_usd"] = cur_pos["partial_realized_fees_usd"]
+                    cur_pos["partial_realized_gross_pnl_usd"] = round(
+                        _f(cur_pos.get("partial_realized_gross_pnl_usd")) + trim_price_usd + trim_fund_usd,
+                        4,
+                    )
+                    if coin in soft_trimmed_coins:
+                        cur_pos["soft_trim_applied"] = True
+                        cur_pos["soft_trim_ts_ms"] = ts_ms
+                        state["soft_trim_triggers_count"] = int(state.get("soft_trim_triggers_count") or 0) + 1
+                    try:
+                        from hl_quant.hl_position_spread import extract_leg_marks
+
+                        trim_leg_marks = extract_leg_marks(cur_pos) or {}
+                    except Exception:
+                        trim_leg_marks = {}
+                    append_trade_timeline_snapshot(
+                        cur_pos,
+                        ts_ms=ts_ms,
+                        cum_funding_usd=round(
+                            cur_pos["cum_funding_usd"] + cur_pos["partial_realized_funding_usd"],
+                            4,
+                        ),
+                        cum_fees_usd=round(
+                            cur_pos["cum_cost_usd"] + cur_pos["partial_realized_fees_usd"],
+                            4,
+                        ),
+                        net_pnl_usd=round(
+                            cur_pos["net_pnl_usd"] + cur_pos["partial_realized_pnl_usd"],
+                            4,
+                        ),
+                        event="PARTIAL_CLOSE",
+                        px_long=trim_leg_marks.get("px_long"),
+                        px_short=trim_leg_marks.get("px_short"),
+                    )
                     trim_row_extras = {
-                        "round_trip_cost_usd": round(trim_ratio * prev_cost + fee_usd, 4),
-                        "funding_pnl_usd": round(trim_ratio * prev_fund, 4),
-                        "basis_pnl_usd": round(trim_ratio * prev_price_pnl, 4),
-                        "final_net_pnl_usd": round(trim_ratio * (prev_price_pnl + prev_fund - prev_cost) - fee_usd, 4),
+                        "round_trip_cost_usd": round(trim_rt_fees_usd, 4),
+                        "funding_pnl_usd": round(trim_fund_usd, 4),
+                        "basis_pnl_usd": round(trim_price_usd, 4),
+                        "final_net_pnl_usd": round(trim_net_pnl_usd, 4),
                         "mae_bps": cur_pos.get("mae_bps"),
                         "mfe_bps": cur_pos.get("mfe_bps"),
                     }
@@ -3340,10 +3703,26 @@ def apply_xsec_alpha_fills(
                     float(fresh_betas.get(coin, sig_betas.get(coin, cur_pos.get("btc_beta", 1.0)))),
                     4,
                 )
+                vol_r = _opt_f(sig_vols.get(coin))
+                if vol_r is not None and vol_r > 0.0:
+                    cur_pos["hourly_vol"] = round(vol_r, 6)
+                resize_exit_rsn = (
+                    "per_coin_soft_trim"
+                    if (is_trim and coin in soft_trimmed_coins)
+                    else (
+                        "stop_loss_neutrality_trim"
+                        if (is_trim and coin in stop_neutrality_trimmed_coins)
+                        else ("neutrality_recenter" if (did_drift_recenter and not did_rebalance) else "rebalance_resize")
+                    )
+                )
                 trade_rows.append(
                     {
                         "ts_ms": ts_ms,
                         "observed_at_utc": _fmt_utc(ts_ms),
+                        "timestamp_utc": _fmt_iso_utc(ts_ms),
+                        "opened_at": str(
+                            cur_pos.get("opened_at") or _fmt_iso_utc(_int_safe(cur_pos.get("opened_ms"), ts_ms))
+                        ),
                         "action": "PARTIAL_CLOSE" if is_trim else "REBALANCE",
                         "is_trim": bool(is_trim),
                         "coin": coin,
@@ -3357,7 +3736,7 @@ def apply_xsec_alpha_fills(
                         "exit_slippage_usd": round(slip_part_usd, 4) if is_trim else 0.0,
                         "slippage_bps": round(eff_slippage_bps, 4),
                         **trim_row_extras,
-                        "exit_reason": "neutrality_recenter" if (did_drift_recenter and not did_rebalance) else "rebalance_resize",
+                        "exit_reason": resize_exit_rsn,
                         "build_sha": cur_pos.get("build_sha") or build_sha,
                         "config_hash": cur_pos.get("config_hash") or cfg_hash,
                     }
@@ -3407,7 +3786,7 @@ def apply_xsec_alpha_fills(
 
     tick_row = {
         "ts_ms": ts_ms,
-        "observed_at_utc": datetime.fromtimestamp(ts_ms / 1000.0, tz=timezone.utc).isoformat(),
+        "observed_at_utc": _fmt_iso_utc(ts_ms),
         "dt_hours": round(dt_hours, 4),
         "equity_usd": final_equity,
         "open_positions": len(positions),

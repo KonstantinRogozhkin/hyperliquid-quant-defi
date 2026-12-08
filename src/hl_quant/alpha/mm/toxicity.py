@@ -11,11 +11,15 @@ from dataclasses import asdict, dataclass
 import math
 from typing import Any
 
-from hl_quant.domain.instruments import is_crypto_dvol_sensitive_coin
+from hl_quant.domain.instruments import (
+    is_crypto_dvol_sensitive_coin,
+    is_hip3_growth_market,
+)
 
 __all__ = [
     "CalibrationToxicityConfig",
     "CalibrationToxicityDecision",
+    "EVSessionVolDecision",
     "EWMAVolatilityEstimator",
     "OrderFlowToxicityEstimator",
     "ToxicCoinEvictionConfig",
@@ -23,6 +27,7 @@ __all__ = [
     "compute_informed_flow_surcharge",
     "evaluate_calibration_toxicity",
     "evaluate_dvol_mm_guard",
+    "evaluate_ev_session_vol_guard",
     "evaluate_toxic_coin_eviction",
     "interpolate_depth_toxicity_bps",
     "is_calibration_entry_healthy",
@@ -120,7 +125,7 @@ class OrderFlowToxicityEstimator:
     reaches ``min_volume_usd``.
     """
 
-    def __init__(self, *, window_sec: float = 15.0, min_volume_usd: float = 2_500.0) -> None:
+    def __init__(self, *, window_sec: float = 60.0, min_volume_usd: float = 500.0) -> None:
         self.window_ms = max(1_000, int(round(window_sec * 1000.0)))
         self.min_volume_usd = max(1.0, float(min_volume_usd))
         self._events: list[tuple[int, float, float]] = []  # (ts_ms, buy_usd, sell_usd)
@@ -248,7 +253,7 @@ class ToxicCoinEvictionConfig:
 
     max_negative_markout_60s_bps: float = -10.0
     min_fills: int = 2
-    max_adverse_fill_share: float = 0.75
+    max_adverse_fill_share: float = 0.62
     cooldown_minutes: int = 240
     severe_markout_60s_bps: float = -30.0
 
@@ -308,9 +313,9 @@ def evaluate_toxic_coin_eviction(
     elif n_fills >= min_fills and mk60 <= cfg.max_negative_markout_60s_bps:
         evicted = True
         reason = f"toxic_markout_60s:{mk60:.2f}bps<={cfg.max_negative_markout_60s_bps:.1f}bps"
-    elif n_fills >= min_fills and adv_share >= cfg.max_adverse_fill_share and mk60 < 0.0:
+    elif n_fills >= min_fills and adv_share > cfg.max_adverse_fill_share and mk60 < 0.0:
         evicted = True
-        reason = f"high_adverse_fill_share:{adv_share:.2f}>={cfg.max_adverse_fill_share:.2f}"
+        reason = f"high_adverse_fill_share:{adv_share:.2f}>{cfg.max_adverse_fill_share:.2f}"
 
     return ToxicCoinEvictionDecision(
         coin=coin_clean,
@@ -328,10 +333,11 @@ def evaluate_toxic_coin_eviction(
 class CalibrationToxicityConfig:
     """Thresholds for rejecting toxic or unprofitable MM markets at calibration time."""
 
-    max_adverse_fill_share: float = 0.75
+    max_adverse_fill_share: float = 0.62
     min_r2_ok: float = 0.5
     max_implied_to_book_spread_ratio: float = 1.0
     max_spread_deficit_bps: float = 2.0
+    hip3_growth_max_spread_deficit_bps: float = 1.0
     min_book_spread_bps: float = 0.0
 
     def to_dict(self) -> dict[str, Any]:
@@ -376,22 +382,34 @@ def evaluate_calibration_toxicity(
     fit_points: int = 0,
     min_windows_ok: int = 50,
     min_fit_points_ok: int = 4,
+    is_growth_mode: bool | None = None,
     config: CalibrationToxicityConfig | None = None,
 ) -> CalibrationToxicityDecision:
     """Evaluate whether a calibrated MM coin is structurally healthy enough to enter live quoting.
 
     Rejects a market at calibration time when:
-    1. ``adverse_fill_share >= config.max_adverse_fill_share`` (default ``0.75``) — directional
+    1. ``adverse_fill_share > config.max_adverse_fill_share`` (default ``0.62``) — directional
        sweep toxicity dominates passive touches;
     2. ``median_book_spread_bps > 0`` and ``implied_min_half_spread_bps`` exceeds both
        ``config.max_implied_to_book_spread_ratio * median_book_spread_bps`` and
-       ``0.5 * median_book_spread_bps + config.max_spread_deficit_bps`` — adverse selection
-       forces quoting well behind the full book spread;
+       ``0.5 * median_book_spread_bps + eff_max_spread_deficit_bps`` (tightened to ``1.0 bps``
+       for HIP-3 Growth markets, ``2.0 bps`` otherwise) — adverse selection forces quoting well
+       behind the full book spread;
     3. Sample sufficiency (``n_windows >= min_windows_ok``, ``fit_points >= min_fit_points_ok``)
        or arrival-intensity fit quality (``r2_fit >= config.min_r2_ok``) fails.
     """
     cfg = config if config is not None else CalibrationToxicityConfig()
     coin_clean = str(coin or "").strip()
+    eff_is_growth = (
+        bool(is_growth_mode)
+        if is_growth_mode is not None
+        else is_hip3_growth_market(coin_clean)
+    )
+    eff_max_deficit = (
+        min(float(cfg.max_spread_deficit_bps), float(cfg.hip3_growth_max_spread_deficit_bps))
+        if eff_is_growth
+        else float(cfg.max_spread_deficit_bps)
+    )
     adv_share = float(adverse_fill_share) if math.isfinite(adverse_fill_share) else 0.0
     adv_share = max(0.0, min(1.0, round(adv_share, 4)))
     r2_val = float(r2_fit) if math.isfinite(r2_fit) else 0.0
@@ -403,9 +421,9 @@ def evaluate_calibration_toxicity(
     toxic = False
     reasons: list[str] = []
 
-    if adv_share >= float(cfg.max_adverse_fill_share):
+    if adv_share > float(cfg.max_adverse_fill_share):
         toxic = True
-        reasons.append(f"high_adverse_fill_share:{adv_share:.4f}>={cfg.max_adverse_fill_share:.2f}")
+        reasons.append(f"high_adverse_fill_share:{adv_share:.4f}>{cfg.max_adverse_fill_share:.2f}")
 
     if med_book > 0.0 and float(cfg.min_book_spread_bps) > 0.0 and med_book < float(cfg.min_book_spread_bps):
         toxic = True
@@ -418,7 +436,7 @@ def evaluate_calibration_toxicity(
         spread_deficit = imp_half - half_book
         if (
             imp_half > float(cfg.max_implied_to_book_spread_ratio) * med_book
-            and spread_deficit > float(cfg.max_spread_deficit_bps)
+            and spread_deficit > eff_max_deficit
         ):
             toxic = True
             reasons.append(
@@ -450,6 +468,7 @@ def is_calibration_entry_healthy(
     entry: Mapping[str, Any] | None,
     *,
     config: CalibrationToxicityConfig | None = None,
+    is_growth_mode: bool | None = None,
 ) -> bool:
     """Validate a persisted ``calibration.json`` entry for toxicity and fit quality.
 
@@ -465,7 +484,7 @@ def is_calibration_entry_healthy(
 
     cfg = config if config is not None else CalibrationToxicityConfig()
     adv_share = _opt_finite_float(entry.get("adverse_fill_share"))
-    if adv_share is not None and adv_share >= float(cfg.max_adverse_fill_share):
+    if adv_share is not None and adv_share > float(cfg.max_adverse_fill_share):
         return False
 
     if "r2_fit" in entry and entry.get("r2_fit") is not None:
@@ -483,10 +502,98 @@ def is_calibration_entry_healthy(
         return False
     imp_half = _opt_finite_float(entry.get("implied_min_half_spread_bps"))
     if med_book is not None and med_book > 0.0 and imp_half is not None and imp_half > 0.0:
+        eff_is_growth = (
+            bool(is_growth_mode)
+            if is_growth_mode is not None
+            else (entry.get("is_growth_mode") is True)
+        )
+        eff_max_deficit = (
+            min(float(cfg.max_spread_deficit_bps), float(cfg.hip3_growth_max_spread_deficit_bps))
+            if eff_is_growth
+            else float(cfg.max_spread_deficit_bps)
+        )
         half_book = 0.5 * med_book
         if (
             imp_half > float(cfg.max_implied_to_book_spread_ratio) * med_book
-            and (imp_half - half_book) > float(cfg.max_spread_deficit_bps)
+            and (imp_half - half_book) > eff_max_deficit
         ):
             return False
     return True
+
+
+@dataclass(frozen=True, slots=True)
+class EVSessionVolDecision:
+    """Session/volatility negative-EV guard and positive-EV priority weight decision."""
+
+    should_pause: bool
+    pause_reason: str | None
+    priority_weight: float
+    session_bucket: str
+    vol_regime: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+def evaluate_ev_session_vol_guard(
+    *,
+    session_bucket: str,
+    sigma_tau_bps: float,
+    tkan_ic: float | None = None,
+    pause_on_normal_vol: bool = False,
+    pause_on_weekend: bool = False,
+    normal_vol_sigma_bps: float = 8.0,
+    high_vol_sigma_bps: float = 20.0,
+    asia_priority_weight: float = 1.25,
+    tkan_ic_threshold: float = 0.05,
+    tkan_ic_priority_weight: float = 1.25,
+) -> EVSessionVolDecision:
+    """Evaluate negative-EV quoting guards (``normal_vol``/``weekend``) and +EV priority weights.
+
+    Priority weighting boosts ``asia`` session and ``tkan_ic > 0.05`` markets while halting
+    negative-EV ``weekend`` and ``normal_vol`` regimes when enabled.
+    """
+    sess = str(session_bucket or "").strip().lower()
+    sig = float(sigma_tau_bps) if math.isfinite(sigma_tau_bps) and sigma_tau_bps >= 0.0 else 0.0
+    if sig >= float(high_vol_sigma_bps):
+        vol_regime = "high_vol"
+    elif sig >= float(normal_vol_sigma_bps):
+        vol_regime = "normal_vol"
+    else:
+        vol_regime = "low_vol"
+
+    if pause_on_weekend and sess == "weekend":
+        return EVSessionVolDecision(
+            should_pause=True,
+            pause_reason="weekend_negative_ev_pause",
+            priority_weight=0.0,
+            session_bucket=sess,
+            vol_regime=vol_regime,
+        )
+    if pause_on_normal_vol and vol_regime in {"normal_vol", "high_vol"}:
+        return EVSessionVolDecision(
+            should_pause=True,
+            pause_reason=f"normal_vol_negative_ev_pause:{sig:.1f}bps>={float(normal_vol_sigma_bps):.1f}bps",
+            priority_weight=0.0,
+            session_bucket=sess,
+            vol_regime=vol_regime,
+        )
+
+    weight = 1.0
+    if sess == "asia" and math.isfinite(asia_priority_weight) and asia_priority_weight > 1.0:
+        weight *= min(2.0, float(asia_priority_weight))
+    if (
+        tkan_ic is not None
+        and math.isfinite(tkan_ic)
+        and float(tkan_ic) > float(tkan_ic_threshold)
+        and math.isfinite(tkan_ic_priority_weight)
+        and tkan_ic_priority_weight > 1.0
+    ):
+        weight *= min(2.0, float(tkan_ic_priority_weight))
+    return EVSessionVolDecision(
+        should_pause=False,
+        pause_reason=None,
+        priority_weight=round(weight, 4),
+        session_bucket=sess,
+        vol_regime=vol_regime,
+    )

@@ -169,6 +169,35 @@ STRATEGY_ID_ALIASES: dict[str, str] = {
     "mm_as": "mm_paper_queue",
 }
 
+UPDATES_CANONICAL_STRATEGY_ALIASES: dict[str, str] = {
+    "spot_perp": "spot_perp_paper",
+    "spot_perp_hlp": "spot_perp_paper",
+    "cross_dex": "cross_dex_paper",
+    "cex_dex": "cex_dex_paper",
+    "stat_arb": "stat_arb_paper",
+    "hip3": "hip3_paper",
+    "boros": "boros_paper",
+    "micro_alpha": "micro_alpha_paper",
+    "xsec_alpha": "xsec_alpha_paper",
+    "xs_funding_shock": "xs_funding_shock_paper",
+    "xs_session_vol": "xs_session_vol_paper",
+    "xs_clv_pressure": "xs_clv_pressure_paper",
+    "xs_funding_vr": "xs_funding_vr_paper",
+    "listing_short": "listing_short_paper",
+    "metamodel_paper": "metamodel",
+    "mm_as_sleeve": "mm_paper_queue",
+    "mm_as": "mm_paper_queue",
+    "testnet_alo": "testnet_alo_live",
+    "testnet_executor": "testnet_alo_live",
+    "autopilot_allocator": "autopilot",
+}
+
+
+def canonicalize_updates_strategy_id(strategy_id: str) -> str:
+    """Normalize legacy short strategy aliases to canonical ``/api/v1/updates`` IDs."""
+    key = str(strategy_id or "").strip().lower()
+    return UPDATES_CANONICAL_STRATEGY_ALIASES.get(key, str(strategy_id or "").strip())
+
 
 def _f(v: object, default: float = 0.0) -> float:
     try:
@@ -240,8 +269,8 @@ def build_strategy_updates_feed(
             pass
 
     trade_sources = [
-        ("spot_perp", data_root / "hl_spot_perp_paper" / "trades.parquet"),
-        ("cross_dex", data_root / "hl_cross_dex_paper" / "trades.parquet"),
+        ("spot_perp_paper", data_root / "hl_spot_perp_paper" / "trades.parquet"),
+        ("cross_dex_paper", data_root / "hl_cross_dex_paper" / "trades.parquet"),
         ("cex_dex_paper", data_root / "hl_cex_dex_paper" / "trades.parquet"),
         ("stat_arb_paper", data_root / "hl_stat_arb_paper" / "trades.parquet"),
         ("hip3_paper", data_root / "hl_hip3_paper" / "trades.parquet"),
@@ -322,8 +351,11 @@ def build_strategy_updates_feed(
             }
         )
 
+    for ev in events:
+        ev["strategy_id"] = canonicalize_updates_strategy_id(str(ev.get("strategy_id") or ""))
+
     if strategy_id:
-        canon_filter = STRATEGY_ID_ALIASES.get(strategy_id, strategy_id)
+        canon_filter = canonicalize_updates_strategy_id(strategy_id)
         events = [e for e in events if e["strategy_id"] == canon_filter]
     events.sort(key=lambda e: -int(e.get("ts_ms") or 0))
     return events[: max(1, int(limit))]

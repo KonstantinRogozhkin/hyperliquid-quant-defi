@@ -55,6 +55,18 @@ _MARKET_NEUTRAL_SLEEVES: tuple[str, ...] = (
     "xs_funding_vr_paper",
 )
 
+_DIRECTIONAL_OR_RV_SLEEVES: frozenset[str] = frozenset(
+    {
+        "xsec_alpha_paper",
+        "xs_funding_shock_paper",
+        "xs_session_vol_paper",
+        "xs_clv_pressure_paper",
+        "xs_funding_vr_paper",
+        "listing_short_paper",
+        "stat_arb_paper",
+    }
+)
+
 _JOB_ARTIFACT_KEY: dict[str, str] = {
     "onchain_events": "onchain_events",
     "metamodel_paper": "metamodel_paper",
@@ -860,8 +872,6 @@ def evaluate_system_invariants(
     from hl_quant.hl_analytics_risk import extract_sleeve_cash_and_sweep
     from hl_quant.hl_diagnostics_doctor import (
         canonical_strategy_id,
-        compute_capital_efficiency,
-        extract_position_nominal_apr,
         resolve_deploy_epoch,
         resolve_tier0_benchmark_apr,
         resolve_window_cutoff_ms,
@@ -1111,39 +1121,19 @@ def evaluate_system_invariants(
     )
 
     # ------------------------------------------------------------------ INV-04
-    # All open carry positions: live_locked_roe >= tier0_apr - 0.5%
-    neg_roe_positions: list[dict[str, Any]] = []
-    for sid, folder in _CARRY_SLEEVE_FOLDERS:
-        st = ov.get(sid) if isinstance(ov.get(sid), dict) else (_read_json(data_root / folder / "state.json") or {})
-        positions = st.get("positions") if isinstance(st.get("positions"), dict) else {}
-        for pkey, pos in positions.items():
-            if not isinstance(pos, dict):
-                continue
-            ntl = max(
-                0.0,
-                _f(pos.get("notional_usd") or pos.get("leg_notional_usd") or pos.get("perp_notional_usd") or pos.get("spot_notional_usd")),
-            )
-            if ntl <= 0.0:
-                continue
-            pos_hours_held = max(0.0, _f(pos.get("hours_held"), 0.0))
-            nom_apr = extract_position_nominal_apr(pos, prefer_ewma=(pos_hours_held >= 6.0))
-            spot_l = max(0.0, _f(pos.get("spot_notional_usd")))
-            marg_l = max(
-                0.0,
-                _f(
-                    pos.get("margin_locked_usd"),
-                    _f(pos.get("perp_margin_usd"), _f(pos.get("collateral_posted_usd"), _f(pos.get("boros_margin_usd")))),
-                ),
-            )
-            ce = compute_capital_efficiency(
-                notional_usd=ntl,
-                locked_spot_usd=spot_l,
-                locked_margin_usd=marg_l,
-                nominal_apr_pct=nom_apr,
-                benchmark_tier0_apr_pct=tier0_apr,
-            )
-            if ce["excess_roe_vs_tier0_pct"] < -0.5:
-                neg_roe_positions.append({"strategy_id": sid, "pair": str(pos.get("coin") or pos.get("base_symbol") or pkey), **ce})
+    # All open carry positions (including Boros): live_locked_roe >= tier0_apr - 0.5%
+    # Uses canonical helper shared with Prometheus /metrics so both surfaces stay identical.
+    from hl_quant.hl_telemetry_diagnostics import iter_open_positions_excess_roe
+
+    neg_roe_positions: list[dict[str, Any]] = [
+        item
+        for item in iter_open_positions_excess_roe(
+            data_root,
+            overview=ov,
+            tier0_apr_pct=tier0_apr,
+        )
+        if item["excess_roe_vs_tier0_pct"] < -0.5
+    ]
     inv04_fail = bool(neg_roe_positions)
     worst_inv04 = min(neg_roe_positions, key=lambda x: x["excess_roe_vs_tier0_pct"]) if neg_roe_positions else None
     inv04_comp = worst_inv04["strategy_id"] if worst_inv04 else "carry"
@@ -1286,21 +1276,41 @@ def evaluate_system_invariants(
             gross_a = sum(_f(r.get("gross_alpha_usd")) for r in rows)
             cost_ratio = round(costs_abs / gross_a, 2) if gross_a > 1e-4 else (None if costs_abs > 0.0 else 0.0)
         burn_breach = (costs_abs > 0.0 and gross_a <= 1e-4) or (cost_ratio is not None and cost_ratio >= 0.8)
+        total_notional = sum(abs(_f(r.get("notional_usd"))) for r in rows)
+        cost_to_notional_bps = round((costs_abs / total_notional) * 1e4, 2) if total_notional > 1e-6 else None
+        is_directional_zero_churn_low_cost = bool(
+            sid in _DIRECTIONAL_OR_RV_SLEEVES
+            and prem_rate == 0.0
+            and burn_breach
+            and (cost_to_notional_bps is None or cost_to_notional_bps < 30.0)
+        )
         if prem_rate >= 40.0 or burn_breach:
-            inv06_offenders.append(
-                {
-                    "strategy_id": sid,
-                    "closed_count": len(rows),
-                    "premature_exit_rate_pct": prem_rate,
-                    "cost_to_gross_alpha_ratio": cost_ratio,
-                    "window": row_scope,
-                }
-            )
+            off_row: dict[str, Any] = {
+                "strategy_id": sid,
+                "closed_count": len(rows),
+                "premature_exit_rate_pct": prem_rate,
+                "cost_to_gross_alpha_ratio": cost_ratio,
+                "window": row_scope,
+            }
+            if cost_to_notional_bps is not None:
+                off_row["cost_to_notional_bps"] = cost_to_notional_bps
+            if is_directional_zero_churn_low_cost:
+                off_row["soft_warning"] = True
+                off_row["downgraded_reason"] = "directional_zero_churn_low_cost"
+            inv06_offenders.append(off_row)
     inv06_fail = bool(inv06_offenders)
     inv06_legacy_only = bool(
         inv06_offenders
         and norm_window in ("24h", "7d")
         and all(o.get("window") == "itd_fallback" for o in inv06_offenders)
+    )
+    inv06_directional_soft_only = bool(
+        inv06_offenders
+        and not inv06_legacy_only
+        and all(
+            bool(o.get("soft_warning")) or (norm_window in ("24h", "7d") and o.get("window") == "itd_fallback")
+            for o in inv06_offenders
+        )
     )
     worst_inv06 = max(inv06_offenders, key=lambda x: x["premature_exit_rate_pct"]) if inv06_offenders else None
     inv06_details_str = ", ".join(
@@ -1310,12 +1320,43 @@ def evaluate_system_invariants(
             if o["cost_to_gross_alpha_ratio"] is not None
             else "∞ (gross<=0)"
         )
+        + (
+            f", cost/notional {o['cost_to_notional_bps']} bps"
+            if (o.get("soft_warning") and o.get("cost_to_notional_bps") is not None)
+            else ""
+        )
         + ")"
         for o in inv06_offenders
     )
-    inv06_status = "WARN" if inv06_legacy_only else ("FAIL" if inv06_fail else "PASS")
-    inv06_severity = "warning" if inv06_legacy_only else ("critical" if inv06_fail else "ok")
-    inv06_code = "LEGACY_ITD_CHURN_OR_COST_BURN" if inv06_legacy_only else "EXCESSIVE_PREMATURE_EXIT_OR_COST_BURN"
+    if inv06_legacy_only:
+        inv06_status = "WARN"
+        inv06_severity = "warning"
+        inv06_code = "LEGACY_ITD_CHURN_OR_COST_BURN"
+        inv06_msg = (
+            f"{len(inv06_offenders)} sleeve(s) breach churn/cost-burn caps (legacy ITD fallback; 0 active breaches in {norm_window} window): "
+            + inv06_details_str
+        )
+    elif inv06_directional_soft_only:
+        inv06_status = "WARN"
+        inv06_severity = "warning"
+        inv06_code = "DIRECTIONAL_NEGATIVE_GROSS_LOW_COST"
+        inv06_msg = (
+            f"{len(inv06_offenders)} directional/RV sleeve(s) had negative/low short-term gross alpha with 0% premature exits and low execution cost (window={norm_window}): "
+            + inv06_details_str
+        )
+    elif inv06_fail:
+        inv06_status = "FAIL"
+        inv06_severity = "critical"
+        inv06_code = "EXCESSIVE_PREMATURE_EXIT_OR_COST_BURN"
+        inv06_msg = (
+            f"{len(inv06_offenders)} sleeve(s) breach churn/cost-burn caps (window={norm_window}): "
+            + inv06_details_str
+        )
+    else:
+        inv06_status = "PASS"
+        inv06_severity = "ok"
+        inv06_code = "EXCESSIVE_PREMATURE_EXIT_OR_COST_BURN"
+        inv06_msg = f"All sleeves with >=5 closed trades keep premature exits <40% and cost/alpha <0.8x (window={norm_window})"
     invariants.append(
         _make_invariant(
             "INV-06",
@@ -1324,22 +1365,13 @@ def evaluate_system_invariants(
             severity=inv06_severity,
             component=worst_inv06["strategy_id"] if worst_inv06 else "execution",
             formula="closed >= 5 => premature_exit_rate < 40% and costs / gross_carry < 0.8",
-            message=(
-                f"{len(inv06_offenders)} sleeve(s) breach churn/cost-burn caps (legacy ITD fallback; 0 active breaches in {norm_window} window): "
-                + inv06_details_str
-                if inv06_legacy_only
-                else (
-                    f"{len(inv06_offenders)} sleeve(s) breach churn/cost-burn caps (window={norm_window}): "
-                    + inv06_details_str
-                    if inv06_fail
-                    else f"All sleeves with >=5 closed trades keep premature exits <40% and cost/alpha <0.8x (window={norm_window})"
-                )
-            ),
+            message=inv06_msg,
             metric_value=worst_inv06["premature_exit_rate_pct"] if worst_inv06 else 0.0,
             threshold=40.0,
             evidence={
                 "requested_window": norm_window,
                 "legacy_itd_fallback_only": inv06_legacy_only,
+                "directional_zero_churn_soft_only": inv06_directional_soft_only,
                 "offenders": inv06_offenders,
             },
         )

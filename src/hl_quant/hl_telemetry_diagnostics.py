@@ -24,6 +24,7 @@ from hl_quant.hl_boros_fixed_funding import (
     compute_boros_ttm_lock_hurdle_apr,
 )
 from hl_quant.hl_diagnostics_doctor import (
+    _parse_utc_to_ms,
     build_doctor_diagnostics_payload,
     build_mm_diagnostics_payload,
     canonical_strategy_id,
@@ -96,6 +97,7 @@ CANONICAL_GATE_REASONS = frozenset(
         "payback_gate",
         "ewma_gate",
         "spread_gate",
+        "wide_spread",
         "slot_cap",
         "timing_gate",
         "hedge_gate",
@@ -191,9 +193,25 @@ def _fmt_utc(ts_ms: int) -> str | None:
     if ts_ms <= 0:
         return None
     try:
-        return datetime.fromtimestamp(ts_ms / 1000.0, tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+        return datetime.fromtimestamp(ts_ms / 1000.0, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     except Exception:
         return None
+
+
+def _fmt_utc_or_norm(ts_ms: int, raw: Any = None) -> str:
+    """Format timestamp canonically as UTC ``Z`` ISO-8601, preferring epoch ``ts_ms`` over raw string."""
+    if ts_ms > 0:
+        formatted = _fmt_utc(ts_ms)
+        if formatted:
+            return formatted
+    cleaned = _clean_str(raw, default="")
+    if cleaned:
+        parsed_ms = _parse_utc_to_ms(cleaned)
+        if parsed_ms > 0:
+            formatted = _fmt_utc(parsed_ms)
+            if formatted:
+                return formatted
+    return cleaned
 
 
 def _row_ts_ms(row: dict[str, Any]) -> int:
@@ -204,16 +222,23 @@ def _row_ts_ms(row: dict[str, Any]) -> int:
     return 0
 
 
-def normalize_gate_reason(raw: str | None) -> str:
-    """Map raw gate rejection strings into a bounded low-cardinality Prometheus label."""
-    s = str(raw or "").strip().lower()
+def _normalize_gate_token(s: str) -> str:
     if not s:
         return "other"
     if s in CANONICAL_GATE_REASONS:
         return s
+    if "wide_spread" in s or "missing_bbo_spread" in s:
+        return "wide_spread"
     if "l2" in s or "slip" in s or "alo_" in s:
         return "l2_slippage"
-    if "min_oi" in s or "min_other_oi" in s or "min_vol" in s or "liquidity" in s:
+    if (
+        "min_oi" in s
+        or "min_other_oi" in s
+        or "min_vol" in s
+        or "liquidity" in s
+        or "illiquid" in s
+        or "not_actionable" in s
+    ):
         return "liquidity_gate"
     if "lvr" in s:
         return "lvr_gate"
@@ -236,19 +261,22 @@ def normalize_gate_reason(raw: str | None) -> str:
         or "z_hook" in s
         or "off_hours" in s
         or "stale_snapshot" in s
+        or "interval_mismatch_squeeze" in s
+        or "funding_interval_mismatch" in s
     ):
         return "timing_gate"
     if "beta_hedge" in s or "hedge" in s or "residual_vol" in s:
         return "hedge_gate"
-    if "cooldown" in s or "blacklisted_pair" in s or "blocked_coin" in s:
+    if "cooldown" in s or "blacklist" in s or "blocked_coin" in s:
         return "cooldown"
     if "slot" in s:
         return "slot_cap"
+    if "spread" in s:
+        return "spread_gate"
     if "margin" in s or "venue_cap" in s or "collateral" in s or ("cap" in s and "capture" not in s):
         return "margin_cap"
     if (
-        "spread" in s
-        or "apr" in s
+        "apr" in s
         or "z_score" in s
         or "edge" in s
         or "capture" in s
@@ -260,6 +288,22 @@ def normalize_gate_reason(raw: str | None) -> str:
     ):
         return "spread_gate"
     return "other"
+
+
+def normalize_gate_reason(raw: str | None, *, detail: str | None = None) -> str:
+    """Map raw gate rejection strings into a bounded low-cardinality Prometheus label.
+
+    When ``raw`` resolves to ``"other"`` and ``detail`` is provided, inspects ``detail``
+    to recover the true canonical gate reason (e.g. ``blacklisted``, ``min_other_oi``,
+    ``interval_mismatch_squeeze``, ``illiquid``).
+    """
+    s = str(raw or "").strip().lower()
+    mapped = _normalize_gate_token(s)
+    if mapped == "other" and detail:
+        det_mapped = _normalize_gate_token(str(detail).strip().lower())
+        if det_mapped != "other":
+            return det_mapped
+    return mapped
 
 
 def normalize_exit_reason(raw: str | None) -> str:
@@ -382,7 +426,7 @@ def record_gate_rejection(
 ) -> None:
     """Increment low-cardinality gate rejection counter, multi-gate breakdown, hourly bucket, and bounded recent log."""
     _init_gate_bucket_coverage_marker(state, ts_ms=int(ts_ms))
-    canon = normalize_gate_reason(reason)
+    canon = normalize_gate_reason(reason, detail=detail)
     counts = state.setdefault("gate_rejections", {})
     if isinstance(counts, dict):
         counts[canon] = int(counts.get(canon, 0) or 0) + 1
@@ -391,7 +435,8 @@ def record_gate_rejection(
     norm_failed: list[str] = [canon]
     if failed_gates:
         for fg in failed_gates:
-            c_fg = normalize_gate_reason(str(fg))
+            fg_str = str(fg)
+            c_fg = normalize_gate_reason(fg_str, detail=detail if fg_str.strip().lower() == "other" else None)
             if c_fg not in norm_failed:
                 norm_failed.append(c_fg)
     breakdown = state.setdefault("gate_breakdown", {})
@@ -547,6 +592,131 @@ def append_trade_timeline_snapshot(
     return snap
 
 
+_XSEC_STRATEGIES: frozenset[str] = frozenset(
+    {
+        "xsec_alpha_paper",
+        "xs_funding_shock_paper",
+        "xs_session_vol_paper",
+        "xs_clv_pressure_paper",
+        "xs_funding_vr_paper",
+    }
+)
+
+
+def _load_lifecycle_partial_trims(
+    trades_path: Path,
+    strategy: str,
+    match_key: str,
+    *,
+    open_ms: int = 0,
+    end_ms: int | None = None,
+) -> list[dict[str, float]]:
+    """Return chronological realized partial-trim records belonging to one trade lifecycle."""
+    df = _read_parquet_cached(trades_path)
+    if df is None or df.empty or "action" not in df.columns:
+        return []
+    key_norm = str(match_key or "").strip()
+    if not key_norm:
+        return []
+    active_trims: list[dict[str, float]] = []
+    for rec in df.to_dict(orient="records"):
+        act = str(rec.get("action") or "").upper()
+        if not act:
+            continue
+        pair, _ = _trade_pair_and_legs(strategy, rec)
+        if strategy == "micro_alpha_paper" and _clean_str(rec.get("sleeve"), default=""):
+            rec_key = f"{pair}:{_clean_str(rec.get('sleeve'), default='')}"
+        elif strategy == "boros_paper" and _clean_str(rec.get("market_id"), default=""):
+            rec_key = _clean_str(rec.get("market_id"), default="")
+        else:
+            rec_key = pair
+        if rec_key != key_norm:
+            continue
+        ts_ms = _row_ts_ms(rec)
+        if end_ms is not None and end_ms > 0 and ts_ms > end_ms + 60_000:
+            break
+        if act in {"OPEN", "SETTLEMENT_OPEN", "FILL"}:
+            if end_ms is not None and end_ms > 0 and ts_ms > end_ms:
+                break
+            active_trims = []
+            continue
+        if act in {"CLOSE", "SETTLEMENT_CLOSE", "CLOSE_SHORT"}:
+            if end_ms is not None and end_ms > 0 and abs(ts_ms - end_ms) <= 120_000:
+                break
+            if open_ms > 0 and ts_ms > 0 and ts_ms < open_ms - 60_000:
+                active_trims = []
+                continue
+            if end_ms is None:
+                active_trims = []
+                continue
+            break
+        if act in {"PARTIAL_CLOSE", "REBALANCE"}:
+            p_net = _first_opt_f(rec.get("final_net_pnl_usd"), rec.get("net_pnl_usd"))
+            is_trim = (act == "PARTIAL_CLOSE") or (p_net is not None)
+            if not is_trim:
+                continue
+            if open_ms > 0 and ts_ms > 0 and ts_ms < open_ms - 60_000:
+                continue
+            p_exit_c = abs(_f(rec.get("cost_usd")))
+            p_rt_c = abs(_f(rec.get("round_trip_cost_usd"), p_exit_c))
+            p_fund = _f(rec.get("funding_pnl_usd"))
+            p_basis_opt = _first_opt_f(rec.get("basis_pnl_usd"), rec.get("pair_pnl_usd"), rec.get("price_pnl_usd"))
+            active_trims.append(
+                {
+                    "ts_ms": float(ts_ms),
+                    "net_pnl": float(p_net or 0.0),
+                    "funding_pnl": float(p_fund),
+                    "basis_pnl": float(p_basis_opt) if p_basis_opt is not None else float((p_net or 0.0) + p_rt_c - p_fund),
+                    "rt_cost": float(p_rt_c),
+                }
+            )
+    return active_trims
+
+
+def _apply_partial_trims_to_snapshots(
+    snaps: list[dict[str, Any]],
+    trims: list[dict[str, float]],
+    *,
+    matched_trade: dict[str, Any] | None = None,
+    reconcile_exit: bool = True,
+) -> list[dict[str, Any]]:
+    """Fold cumulative realized partial trims into timeline snapshots so curves and terminal PnL match ``/api/v1/trades``."""
+    out = [dict(s) for s in snaps if isinstance(s, dict)]
+    if not out:
+        return out
+    if trims:
+        for snap in out:
+            if snap.get("partials_included") is True:
+                continue
+            ev_s = str(snap.get("event") or "").strip().lower()
+            if ev_s in {"open", "partial_close"}:
+                continue
+            is_exit = ev_s.startswith("exit:")
+            if is_exit and not reconcile_exit:
+                continue
+            s_ts = int(_f(snap.get("ts_ms"), 0.0))
+            rel_trims = [t for t in trims if s_ts <= 0 or int(t["ts_ms"]) <= s_ts]
+            if not rel_trims:
+                continue
+            add_net = sum(t["net_pnl"] for t in rel_trims)
+            add_fund = sum(t["funding_pnl"] for t in rel_trims)
+            add_fees = sum(t["rt_cost"] for t in rel_trims)
+            snap["cum_funding_usd"] = round(_f(snap.get("cum_funding_usd")) + add_fund, 4)
+            snap["cum_fees_usd"] = round(-(abs(_f(snap.get("cum_fees_usd"))) + add_fees), 4)
+            snap["net_pnl_usd"] = round(_f(snap.get("net_pnl_usd")) + add_net, 4)
+    if reconcile_exit and isinstance(matched_trade, dict) and matched_trade.get("net_pnl_usd") is not None:
+        last_snap = out[-1]
+        last_ev = str(last_snap.get("event") or "").strip().lower()
+        if last_ev.startswith("exit:") or (str(matched_trade.get("status") or "").lower() == "open" and trims):
+            tr_net = round(_f(matched_trade.get("net_pnl_usd")), 4)
+            tr_fund = round(_f(matched_trade.get("funding_pnl_usd")), 4)
+            tr_fees = round(-abs(_f(matched_trade.get("round_trip_cost_usd"))), 4)
+            last_snap["net_pnl_usd"] = tr_net
+            last_snap["cum_funding_usd"] = tr_fund
+            last_snap["cum_fees_usd"] = tr_fees
+    return out
+
+
 def persist_closed_trade_timeline(
     state_dir: Path,
     *,
@@ -555,6 +725,7 @@ def persist_closed_trade_timeline(
     pair: str,
     snapshots: list[dict[str, Any]],
     max_trades: int = 200,
+    partials_reconciled: bool = False,
 ) -> None:
     """Persist closed trade timeline ring buffer atomically into ``state_dir/trade_timelines.json``."""
     if not trade_id or not snapshots:
@@ -569,6 +740,7 @@ def persist_closed_trade_timeline(
         "pair": str(pair),
         "status": "closed",
         "saved_at_ms": int(datetime.now(tz=timezone.utc).timestamp() * 1000.0),
+        **({"partials_reconciled": True} if partials_reconciled else {}),
         "snapshots": list(snapshots)[-168:],
     }
     if len(trades_map) > max_trades:
@@ -630,12 +802,35 @@ def finalize_closed_position_timeline(
                 or ("settlement_00" if (pos.get("settlement_hour_ms") or pos.get("settle_hour_ms")) else "h2_bounce")
             )
         tid = make_trade_id(strategy_id, pair, opened_ms, fallback_ts_ms=ts_ms, qualifier=eff_qual)
+        raw_snaps = list(pos.get("timeline_snapshots") or [])
+        reconciled_flag = False
+        # Reconcile prior realized PARTIAL_CLOSE trims for positions whose exit args cover only the remaining slice
+        # (e.g. XSec sleeves, which do not maintain partial_realized_cost_usd on pos like stat_arb_paper does).
+        pos_already_tracks_partials = (
+            pos.get("partial_realized_cost_usd") is not None
+            or pos.get("partial_realized_gross_pnl_usd") is not None
+            or pos.get("partial_realized_pnl_usd") is not None
+        )
+        if pos_already_tracks_partials:
+            reconciled_flag = True
+        elif canon_s in _XSEC_STRATEGIES:
+            trims = _load_lifecycle_partial_trims(
+                state_dir / "trades.parquet",
+                canon_s,
+                pair,
+                open_ms=opened_ms,
+                end_ms=int(ts_ms),
+            )
+            if trims:
+                raw_snaps = _apply_partial_trims_to_snapshots(raw_snaps, trims, reconcile_exit=True)
+                reconciled_flag = True
         persist_closed_trade_timeline(
             state_dir,
             trade_id=tid,
             strategy_id=strategy_id,
             pair=pair,
-            snapshots=list(pos.get("timeline_snapshots") or []),
+            snapshots=raw_snaps,
+            partials_reconciled=reconciled_flag,
         )
     except Exception:
         pass
@@ -680,21 +875,47 @@ def stamp_strategy_tick_artifacts(
                             or pos.get("live_spread_apr_pct")
                         )
                         fixed_apr = _opt_f(pos.get("entry_fixed_apr_pct"))
-                        is_new_open = not pos.get("timeline_snapshots")
+                        pos_open_ms = int(_f(pos.get("opened_ms") or pos.get("settle_hour_ms") or pos.get("entry_ms"), 0.0))
+                        pos_hold_h = _opt_f(pos.get("hours_held"))
+                        is_new_open = (
+                            not pos.get("timeline_snapshots")
+                            and (
+                                (pos_open_ms > 0 and abs(eff_ts - pos_open_ms) <= 120_000)
+                                or (pos_open_ms <= 0 and (pos_hold_h is None or pos_hold_h <= 0.05))
+                            )
+                        )
                         leg_marks = extract_leg_marks(pos) or {}
+                        part_fund = _f(pos.get("partial_realized_funding_usd"))
+                        part_cost = abs(
+                            _f(
+                                pos.get("partial_realized_cost_usd"),
+                                _f(pos.get("partial_realized_fees_usd")),
+                            )
+                        )
+                        if pos.get("partial_realized_pnl_usd") is not None:
+                            part_net = _f(pos.get("partial_realized_pnl_usd"))
+                        elif pos.get("partial_realized_gross_pnl_usd") is not None:
+                            part_net = _f(pos.get("partial_realized_gross_pnl_usd")) - part_cost
+                        else:
+                            part_net = 0.0
+                        has_pos_partials = (
+                            abs(part_net) > 1e-9 or abs(part_fund) > 1e-9 or part_cost > 1e-9
+                        )
                         append_trade_timeline_snapshot(
                             pos,
                             ts_ms=eff_ts,
                             spot_1h_apr=spot_apr,
                             ewma_24h_apr=ewma_apr,
                             fixed_yu_apr=fixed_apr,
-                            cum_funding_usd=_f(pos.get("cum_funding_usd")),
-                            cum_fees_usd=abs(_f(pos.get("cum_cost_usd"))),
-                            net_pnl_usd=_f(pos.get("net_pnl_usd")),
+                            cum_funding_usd=_f(pos.get("cum_funding_usd")) + part_fund,
+                            cum_fees_usd=abs(_f(pos.get("cum_cost_usd"))) + part_cost,
+                            net_pnl_usd=_f(pos.get("net_pnl_usd")) + part_net,
                             event="open" if is_new_open else None,
                             px_long=leg_marks.get("px_long"),
                             px_short=leg_marks.get("px_short"),
                         )
+                        if has_pos_partials and isinstance(pos.get("timeline_snapshots"), list) and pos["timeline_snapshots"]:
+                            pos["timeline_snapshots"][-1]["partials_included"] = True
     for row in trade_rows:
         if not isinstance(row, dict):
             continue
@@ -827,9 +1048,9 @@ def _extract_strategy_trades(
     st_cfg_hash = _clean_str(st.get("config_hash"), default="") or None
 
     closed_rows: list[dict[str, Any]] = []
+    open_by_key: dict[str, dict[str, Any]] = {}
+    partials_by_key: dict[str, dict[str, Any]] = {}
     if df is not None and not df.empty and ("action" in df.columns or strategy == "listing_short_paper"):
-        open_by_key: dict[str, dict[str, Any]] = {}
-        partials_by_key: dict[str, dict[str, float]] = {}
         for rec in df.to_dict(orient="records"):
             act = str(rec.get("action") or "").upper()
             if not act and strategy == "listing_short_paper" and _opt_f(rec.get("exit_ms")) is not None:
@@ -913,6 +1134,7 @@ def _extract_strategy_trades(
                         "addon_notional": 0.0,
                         "trim_count": 0.0,
                         "addon_count": 0.0,
+                        "trims": [],
                     },
                 )
                 if is_trim_row:
@@ -928,8 +1150,18 @@ def _extract_strategy_trades(
                         p_acc["basis_pnl"] += p_basis
                         p_acc["has_basis"] = 1.0
                     p_exit_c = abs(_f(rec.get("cost_usd")))
+                    p_rt_c = _f(rec.get("round_trip_cost_usd"), p_exit_c)
                     p_acc["exit_cost"] += p_exit_c
-                    p_acc["rt_cost"] += _f(rec.get("round_trip_cost_usd"), p_exit_c)
+                    p_acc["rt_cost"] += p_rt_c
+                    p_acc["trims"].append(
+                        {
+                            "ts_ms": float(ts_ms),
+                            "net_pnl": float(p_net or 0.0),
+                            "funding_pnl": float(p_fund or 0.0),
+                            "basis_pnl": float(p_basis) if p_basis is not None else float((p_net or 0.0) + p_rt_c - (p_fund or 0.0)),
+                            "rt_cost": float(p_rt_c),
+                        }
+                    )
                     p_fee = _first_opt_f(rec.get("exit_fee_usd"), rec.get("fee_usd"))
                     if p_fee is not None:
                         p_acc["exit_fee"] += abs(p_fee)
@@ -1385,7 +1617,7 @@ def _extract_strategy_trades(
                     **({"days_to_maturity": round(trade_rem_days, 4)} if trade_rem_days is not None else {}),
                     "opened_at": _fmt_utc(open_ms) if open_ms > 0 else None,
                     "opened_at_ms": open_ms if open_ms > 0 else None,
-                    "closed_at": _clean_str(rec.get("observed_at_utc"), _fmt_utc(ts_ms), default=""),
+                    "closed_at": _fmt_utc_or_norm(ts_ms, rec.get("observed_at_utc")),
                     "closed_at_ms": ts_ms,
                     "hold_hours": round(hold_hours, 2),
                     "notional_usd": round(notional, 2),
@@ -1639,6 +1871,53 @@ def _extract_strategy_trades(
                 o_basis_usd = _f(pos.get("cum_basis_mtm_usd"))
 
             cum_cost_o = abs(_f(pos.get("cum_cost_usd"), _f(pos.get("costs_usd"))))
+            # Fold realized partial-trim PnL/funding/basis/costs on still-open positions
+            # (e.g. XSec / Stat-Arb PARTIAL_CLOSE rows) so open_rows + closed_rows reconcile to equity.
+            if strategy == "micro_alpha_paper" and sleeve_tag:
+                open_match_key = f"{pair}:{sleeve_tag}"
+            elif strategy == "boros_paper":
+                open_match_key = _clean_str(pos.get("market_id"), key, default=pair)
+            else:
+                open_match_key = pair
+            open_partial_acc = partials_by_key.get(open_match_key) or (
+                partials_by_key.get(str(key)) if str(key) != open_match_key else None
+            )
+            open_partial_net = 0.0
+            folded_open_trims = False
+            if isinstance(open_partial_acc, dict) and open_partial_acc.get("trims"):
+                active_open_trims = [
+                    tr_p
+                    for tr_p in open_partial_acc["trims"]
+                    if open_ms <= 0 or int(_f(tr_p.get("ts_ms"))) <= 0 or int(_f(tr_p.get("ts_ms"))) >= open_ms - 60_000
+                ]
+                if active_open_trims:
+                    o_funding_usd += sum(_f(tr_p.get("funding_pnl")) for tr_p in active_open_trims)
+                    o_basis_usd += sum(_f(tr_p.get("basis_pnl")) for tr_p in active_open_trims)
+                    cum_cost_o += sum(abs(_f(tr_p.get("rt_cost"))) for tr_p in active_open_trims)
+                    open_partial_net = sum(_f(tr_p.get("net_pnl")) for tr_p in active_open_trims)
+                    folded_open_trims = True
+            if not folded_open_trims:
+                pos_p_cost = abs(
+                    _f(pos.get("partial_realized_cost_usd"), _f(pos.get("partial_realized_fees_usd")))
+                )
+                pos_p_fund = _f(pos.get("partial_realized_funding_usd"))
+                if pos.get("partial_realized_pnl_usd") is not None:
+                    pos_p_net = _f(pos.get("partial_realized_pnl_usd"))
+                    pos_p_gross = _f(
+                        pos.get("partial_realized_gross_pnl_usd"),
+                        pos_p_net + pos_p_cost,
+                    )
+                elif pos.get("partial_realized_gross_pnl_usd") is not None:
+                    pos_p_gross = _f(pos.get("partial_realized_gross_pnl_usd"))
+                    pos_p_net = pos_p_gross - pos_p_cost
+                else:
+                    pos_p_gross = 0.0
+                    pos_p_net = 0.0
+                if abs(pos_p_net) > 1e-9 or abs(pos_p_fund) > 1e-9 or pos_p_cost > 1e-9:
+                    o_funding_usd += pos_p_fund
+                    o_basis_usd += pos_p_gross - pos_p_fund
+                    cum_cost_o += pos_p_cost
+                    open_partial_net = pos_p_net
             est_rt_cost_o = _opt_f(pos.get("est_rt_cost_usd"))
             if est_rt_cost_o is None or est_rt_cost_o <= 0.0:
                 est_rt_cost_o = cum_cost_o * 2.0 if cum_cost_o > 0.0 else 0.0
@@ -1712,7 +1991,7 @@ def _extract_strategy_trades(
             o_net_pnl_usd = (
                 round(o_funding_usd + o_basis_usd - cum_cost_o, 4)
                 if strategy == "listing_short_paper" and pos.get("net_pnl_usd") is None
-                else round(_f(pos.get("net_pnl_usd")), 4)
+                else round(_f(pos.get("net_pnl_usd")) + open_partial_net, 4)
             )
             open_row: dict[str, Any] = {
                 "trade_id": open_trade_id,
@@ -1727,7 +2006,7 @@ def _extract_strategy_trades(
                 "venue": o_venue,
                 "legs": legs,
                 **({"direction": o_dir} if o_dir is not None else {}),
-                "opened_at": str(pos.get("opened_at_utc") or _fmt_utc(open_ms) or ""),
+                "opened_at": _fmt_utc_or_norm(open_ms, pos.get("opened_at_utc")),
                 "opened_at_ms": open_ms if open_ms > 0 else None,
                 "closed_at": None,
                 "closed_at_ms": None,
@@ -1902,20 +2181,43 @@ def build_trade_timeline_payload(data_root: Path, trade_id: str) -> dict[str, An
             base_pair_r = parts_r[1].split("~", 1)[0]
             legacy_req_id = ":".join([parts_r[0], base_pair_r, *parts_r[2:]])
 
+    def _find_extracted_trade(strat_key: str) -> dict[str, Any] | None:
+        try:
+            c_tr, o_tr = _extract_strategy_trades(data_root, strat_key)
+            for cand_tr in [*o_tr, *c_tr]:
+                cand_tid = str(cand_tr.get("trade_id") or "")
+                if cand_tid == req_id or (legacy_req_id and cand_tid == legacy_req_id):
+                    return cand_tr
+        except Exception:
+            return None
+        return None
+
     def _ensure_ring_buffer_open(
         raw_snaps: list[Any],
         *,
         strat_key: str,
         pos_doc: dict[str, Any] | None = None,
+        matched_trade: dict[str, Any] | None = None,
     ) -> list[dict[str, Any]]:
         out_snaps = [dict(s) for s in raw_snaps if isinstance(s, dict)]
-        has_open_ev = any(str(s.get("event") or "").strip().lower() == "open" for s in out_snaps)
-        if len(out_snaps) >= 2 and has_open_ev:
-            return out_snaps
-        if not has_open_ev:
+        # Strip bogus event="open" from late snapshots (e.g. t+8.0h legacy snapshots mislabeled as open)
+        for snap_i in out_snaps:
+            if str(snap_i.get("event") or "").strip().lower() == "open":
+                th_val = _opt_f(snap_i.get("t_plus_h"))
+                if th_val is not None and th_val > 0.05:
+                    snap_i.pop("event", None)
+
+        has_valid_open = bool(
+            out_snaps
+            and str(out_snaps[0].get("event") or "").strip().lower() == "open"
+            and ((_opt_f(out_snaps[0].get("t_plus_h")) or 0.0) <= 0.05)
+        )
+        if not has_valid_open:
             open_ms_syn = 0
             if isinstance(pos_doc, dict):
                 open_ms_syn = int(_f(pos_doc.get("opened_ms") or pos_doc.get("settle_hour_ms") or pos_doc.get("entry_ms")))
+            if open_ms_syn <= 0 and isinstance(matched_trade, dict):
+                open_ms_syn = int(_f(matched_trade.get("opened_at_ms")))
             if open_ms_syn <= 0 and ":" in req_id:
                 tail_tok = req_id.rsplit(":", 1)[-1].split("~", 1)[0]
                 if tail_tok.isdigit():
@@ -1946,25 +2248,19 @@ def build_trade_timeline_payload(data_root: Path, trade_id: str) -> dict[str, An
                 spot_syn = _opt_f(first_s.get("spot_1h_apr"))
                 ewma_syn = _opt_f(first_s.get("ewma_24h_apr"))
                 fixed_syn = _opt_f(first_s.get("fixed_yu_apr"))
-                # Enrich from extracted trade record if available
-                try:
-                    c_tr, o_tr = _extract_strategy_trades(data_root, strat_key)
-                    for cand_tr in [*o_tr, *c_tr]:
-                        if str(cand_tr.get("trade_id") or "") == req_id:
-                            tr_open = int(_f(cand_tr.get("opened_at_ms")))
-                            if tr_open > 0:
-                                open_ms_syn = tr_open
-                            cb = cand_tr.get("costs_breakdown_usd") if isinstance(cand_tr.get("costs_breakdown_usd"), dict) else {}
-                            ef_tr = abs(_f(cb.get("entry_fee")) + _f(cb.get("entry_slippage")))
-                            if ef_tr > 0.0:
-                                entry_fee_syn = ef_tr
-                            eda_tr = cand_tr.get("entry_decision_audit") if isinstance(cand_tr.get("entry_decision_audit"), dict) else {}
-                            spot_syn = _first_opt_f(eda_tr.get("spot_apr_at_entry"), spot_syn)
-                            ewma_syn = _first_opt_f(eda_tr.get("ewma_24h_apr_at_entry"), ewma_syn)
-                            fixed_syn = _first_opt_f(cand_tr.get("entry_fixed_apr_pct"), fixed_syn)
-                            break
-                except Exception:
-                    pass
+                cand_tr = matched_trade if isinstance(matched_trade, dict) else _find_extracted_trade(strat_key)
+                if isinstance(cand_tr, dict):
+                    tr_open = int(_f(cand_tr.get("opened_at_ms")))
+                    if tr_open > 0:
+                        open_ms_syn = tr_open
+                    cb = cand_tr.get("costs_breakdown_usd") if isinstance(cand_tr.get("costs_breakdown_usd"), dict) else {}
+                    ef_tr = abs(_f(cb.get("entry_fee")) + _f(cb.get("entry_slippage")))
+                    if ef_tr > 0.0:
+                        entry_fee_syn = ef_tr
+                    eda_tr = cand_tr.get("entry_decision_audit") if isinstance(cand_tr.get("entry_decision_audit"), dict) else {}
+                    spot_syn = _first_opt_f(eda_tr.get("spot_apr_at_entry"), spot_syn)
+                    ewma_syn = _first_opt_f(eda_tr.get("ewma_24h_apr_at_entry"), ewma_syn)
+                    fixed_syn = _first_opt_f(cand_tr.get("entry_fixed_apr_pct"), fixed_syn)
             open_snap = {
                 "t_plus_h": 0.0,
                 "ts_ms": open_ms_syn if open_ms_syn > 0 else None,
@@ -1980,6 +2276,62 @@ def build_trade_timeline_payload(data_root: Path, trade_id: str) -> dict[str, An
             out_snaps.insert(0, open_snap)
         return out_snaps
 
+    def _reconcile_ring_buffer_partials(
+        snaps: list[dict[str, Any]],
+        *,
+        strat_key: str,
+        folder: str,
+        pair_key: str,
+        matched_trade: dict[str, Any] | None,
+        status_str: str,
+        already_reconciled: bool = False,
+    ) -> list[dict[str, Any]]:
+        if not snaps:
+            return snaps
+        open_ms_ref = int(_f((matched_trade or {}).get("opened_at_ms")))
+        if open_ms_ref <= 0 and snaps:
+            open_ms_ref = int(_f(snaps[0].get("ts_ms")))
+        close_ms_ref: int | None = None
+        if status_str == "closed":
+            cm = int(_f((matched_trade or {}).get("closed_at_ms")))
+            if cm <= 0 and snaps:
+                cm = int(_f(snaps[-1].get("ts_ms")))
+            close_ms_ref = cm if cm > 0 else None
+        trims = _load_lifecycle_partial_trims(
+            data_root / folder / "trades.parquet",
+            strat_key,
+            pair_key,
+            open_ms=open_ms_ref,
+            end_ms=close_ms_ref,
+        )
+        if not trims:
+            return snaps
+        # Detect whether persisted closed terminal snapshot ALREADY reflects the full trade PnL
+        # (e.g. stat_arb_paper passes whole_net_pnl directly, or new timelines with partials_reconciled=True).
+        last_snap = snaps[-1]
+        exit_already_matches = bool(already_reconciled)
+        if not exit_already_matches and status_str == "closed":
+            if isinstance(matched_trade, dict) and matched_trade.get("net_pnl_usd") is not None:
+                tr_net_v = _f(matched_trade.get("net_pnl_usd"))
+                ex_net_v = _f(last_snap.get("net_pnl_usd"))
+                if abs(ex_net_v - tr_net_v) <= 1e-2:
+                    exit_already_matches = True
+            elif strat_key == "stat_arb_paper":
+                exit_already_matches = True
+        if already_reconciled:
+            return _apply_partial_trims_to_snapshots(
+                snaps,
+                [],
+                matched_trade=matched_trade,
+                reconcile_exit=not exit_already_matches,
+            )
+        return _apply_partial_trims_to_snapshots(
+            snaps,
+            trims,
+            matched_trade=matched_trade,
+            reconcile_exit=not exit_already_matches,
+        )
+
     # 1. Check persisted closed trade timelines sidecars first
     for strat, folder in _STRATEGY_FOLDERS.items():
         tl_doc = _read_json(data_root / folder / "trade_timelines.json")
@@ -1988,13 +2340,30 @@ def build_trade_timeline_payload(data_root: Path, trade_id: str) -> dict[str, An
             if hit is None and legacy_req_id:
                 hit = tl_doc["trades"].get(legacy_req_id)
             if isinstance(hit, dict) and isinstance(hit.get("snapshots"), list):
+                matched_tr = _find_extracted_trade(strat)
+                hit_pair = str(hit.get("pair") or (matched_tr or {}).get("pair") or "")
+                hit_status = str(hit.get("status") or "closed")
+                snaps_out = _ensure_ring_buffer_open(
+                    hit["snapshots"],
+                    strat_key=strat,
+                    matched_trade=matched_tr,
+                )
+                snaps_out = _reconcile_ring_buffer_partials(
+                    snaps_out,
+                    strat_key=strat,
+                    folder=folder,
+                    pair_key=hit_pair,
+                    matched_trade=matched_tr,
+                    status_str=hit_status,
+                    already_reconciled=bool(hit.get("partials_reconciled")),
+                )
                 return {
                     "trade_id": req_id,
                     "strategy_id": canonical_strategy_id(hit.get("strategy_id") or strat),
-                    "pair": str(hit.get("pair") or ""),
-                    "status": str(hit.get("status") or "closed"),
+                    "pair": hit_pair,
+                    "status": hit_status,
                     "source": "ring_buffer",
-                    "snapshots": _ensure_ring_buffer_open(hit["snapshots"], strat_key=strat),
+                    "snapshots": snaps_out,
                 }
 
     # 2. Check open positions' live ring buffers in state.json
@@ -2033,13 +2402,29 @@ def build_trade_timeline_payload(data_root: Path, trade_id: str) -> dict[str, An
                 if cand_id == req_id or legacy_id == req_id:
                     snaps = pos.get("timeline_snapshots") if isinstance(pos.get("timeline_snapshots"), list) else []
                     if snaps:
+                        matched_tr = _find_extracted_trade(strat)
+                        snaps_out = _ensure_ring_buffer_open(
+                            snaps,
+                            strat_key=strat,
+                            pos_doc=pos,
+                            matched_trade=matched_tr,
+                        )
+                        snaps_out = _reconcile_ring_buffer_partials(
+                            snaps_out,
+                            strat_key=strat,
+                            folder=folder,
+                            pair_key=pair,
+                            matched_trade=matched_tr,
+                            status_str="open",
+                            already_reconciled=False,
+                        )
                         return {
                             "trade_id": req_id,
                             "strategy_id": canon_sid,
                             "pair": pair,
                             "status": "open",
                             "source": "ring_buffer",
-                            "snapshots": _ensure_ring_buffer_open(snaps, strat_key=strat, pos_doc=pos),
+                            "snapshots": snaps_out,
                         }
 
     # 3. Fallback reconstruction from extracted trade record + rate_observations.json (for historical trades)
@@ -2306,6 +2691,7 @@ def _extract_boros_gate_state(data_root: Path, st: dict[str, Any] | None) -> dic
 
 _SAFETY_GATE_RAW_TOKENS: tuple[str, ...] = (
     "blacklisted_pair",
+    "blacklisted",
     "blacklist",
     "blocked_coin",
     "toxic_asset",
@@ -2335,6 +2721,14 @@ _SAFETY_GATE_RAW_TOKENS: tuple[str, ...] = (
     "isolated_margin_unsafe",
     "cooldown",
     "beta_hedge",
+    "wide_spread_hard_cap",
+    "wide_spread",
+    "missing_bbo_spread",
+    "min_oi",
+    "min_other_oi",
+    "illiquid",
+    "interval_mismatch_squeeze",
+    "funding_interval_mismatch",
 )
 
 _SAFETY_GATE_CANONICAL: frozenset[str] = frozenset(
@@ -2343,8 +2737,20 @@ _SAFETY_GATE_CANONICAL: frozenset[str] = frozenset(
         "cooldown",
         "timing_gate",
         "hedge_gate",
+        "wide_spread",
+        "liquidity_gate",
     }
 )
+
+
+def _resolve_event_gate_reason(ev: dict[str, Any]) -> tuple[str, str, str]:
+    """Return ``(canon_reason, raw_reason, detail)`` recovering canonical reason from ``reason_raw`` / ``detail``."""
+    raw_reason = _clean_str(ev.get("reason_raw"), ev.get("reason"), default="other")
+    detail_s = _clean_str(ev.get("detail"), default="")
+    canon_reason = normalize_gate_reason(raw_reason, detail=detail_s)
+    if canon_reason == "other":
+        canon_reason = normalize_gate_reason(_clean_str(ev.get("reason"), default="other"), detail=detail_s)
+    return canon_reason, raw_reason, detail_s
 
 
 def _classify_gate_class(
@@ -2717,10 +3123,23 @@ def build_gates_diagnostics_payload(
             has_masks = any(isinstance(ev.get("failed_gates"), list) and ev["failed_gates"] for ev in events)
             if has_masks or (allow_maskless_events and events):
                 for ev in events:
+                    canon_ev, _raw_ev, detail_ev = _resolve_event_gate_reason(ev)
                     raw_fg = ev.get("failed_gates")
                     if not isinstance(raw_fg, list) or not raw_fg:
-                        raw_fg = [ev.get("reason") or ev.get("reason_raw") or "other"]
-                    norm_fg = list(dict.fromkeys(normalize_gate_reason(str(x)) for x in raw_fg))
+                        norm_fg = [canon_ev]
+                    else:
+                        if len(raw_fg) == 1 and str(raw_fg[0] or "").strip().lower() == str(ev.get("reason") or "").strip().lower():
+                            norm_fg = [canon_ev]
+                        else:
+                            norm_fg = list(
+                                dict.fromkeys(
+                                    normalize_gate_reason(
+                                        str(x),
+                                        detail=detail_ev if str(x).strip().lower() == "other" else None,
+                                    )
+                                    for x in raw_fg
+                                )
+                            )
                     is_sole = len(norm_fg) == 1
                     for fg in norm_fg:
                         dst = bd.setdefault(fg, {"failed_total": 0, "sole_blocker_count": 0})
@@ -2972,7 +3391,7 @@ def build_gates_diagnostics_payload(
             win_events_strat = [ev for ev in raw_recent_rej if int(_f(ev.get("ts_ms"))) >= cutoff_ms]
             win_strat_map: dict[str, int] = {}
             for ev in win_events_strat:
-                canon_r = normalize_gate_reason(str(ev.get("reason") or ev.get("reason_raw") or "other"))
+                canon_r, _, _ = _resolve_event_gate_reason(ev)
                 win_strat_map[canon_r] = win_strat_map.get(canon_r, 0) + 1
             effective_strat_map = win_strat_map
             strat_breakdown = _breakdown_from_events(win_events_strat, win_strat_map, allow_maskless_events=True)
@@ -3096,11 +3515,9 @@ def build_gates_diagnostics_payload(
         ev_ts = int(_f(ev.get("ts_ms")))
         if cutoff_ms > 0 and ev_ts > 0 and ev_ts < cutoff_ms:
             continue
-        raw_reason = _clean_str(ev.get("reason_raw"), ev.get("reason"), default="other")
-        canon_reason = normalize_gate_reason(_clean_str(ev.get("reason"), raw_reason, default="other"))
+        canon_reason, raw_reason, detail_s = _resolve_event_gate_reason(ev)
         sym_s = _clean_str(ev.get("symbol"), ev.get("coin"), ev.get("pair"), default="")
         ven_s = _clean_str(ev.get("venue"), default="")
-        detail_s = _clean_str(ev.get("detail"), default="")
         fg_list = ev.get("failed_gates") if isinstance(ev.get("failed_gates"), list) and ev["failed_gates"] else [canon_reason]
         gate_cls = _classify_gate_class(canon_reason, raw_reason, fg_list, detail_s)
         shadow_bps = _opt_f(ev.get("shadow_net_pnl_24h_bps") or ev.get("counterfactual_24h_bps"))
@@ -3187,11 +3604,14 @@ def build_gates_diagnostics_payload(
             orig_ev.get("reason"),
             default="",
         )
+        cf_detail = _clean_str(cf_v.get("detail"), orig_ev.get("detail"), cf_v.get("direction"), default="")
         orig_reason_canon = (
-            normalize_gate_reason(_clean_str(cf_v.get("reason"), orig_reason_raw, default=""))
+            normalize_gate_reason(orig_reason_raw, detail=cf_detail)
             if orig_reason_raw
             else "counterfactual_matured"
         )
+        if orig_reason_canon == "other" and orig_reason_raw:
+            orig_reason_canon = normalize_gate_reason(_clean_str(cf_v.get("reason"), orig_reason_raw, default=""), detail=cf_detail)
         orig_reason_raw_out = orig_reason_raw or "counterfactual_matured"
         orig_failed_gates = (
             list(cf_v["failed_gates"])
@@ -3205,7 +3625,6 @@ def build_gates_diagnostics_payload(
         entry_apr_cf = _first_opt_f(cf_v.get("entry_apr_pct"), cf_v.get("apr_pct"), orig_ev.get("apr_pct"))
         realized_24h_apr_cf = _opt_f(cf_v.get("avg_apr_24h_pct"))
         eff_apr_cf = entry_apr_cf if entry_apr_cf is not None else _f(realized_24h_apr_cf)
-        cf_detail = _clean_str(cf_v.get("detail"), orig_ev.get("detail"), cf_v.get("direction"), default="")
         shadow_items.append(
             {
                 "strategy": sid_cf,
@@ -3289,6 +3708,38 @@ _CARRY_STRESS_SLEEVES: tuple[str, ...] = (
     "hip3_paper",
     "boros_paper",
 )
+
+CARRY_EXCESS_ROE_SLEEVES: tuple[str, ...] = (
+    "spot_perp_paper",
+    "cross_dex_paper",
+    "cex_dex_paper",
+    "hip3_paper",
+    "boros_paper",
+)
+
+_DISPERSION_STRESS_SLEEVES: tuple[str, ...] = (
+    "xsec_alpha_paper",
+    "xs_funding_shock_paper",
+    "xs_session_vol_paper",
+    "xs_clv_pressure_paper",
+    "xs_funding_vr_paper",
+    "stat_arb_paper",
+    "listing_short_paper",
+)
+
+_CEX_VENUE_CAP_WEIGHTS: dict[str, float] = {
+    "binance": 0.25,
+    "okx": 0.25,
+    "bybit": 0.25,
+    "bitget": 0.25,
+    "gate": 0.25,
+    "kucoin": 0.25,
+    "deribit_usdc": 0.25,
+    "phemex": 0.20,
+    "mexc": 0.15,
+    "kraken_futures": 0.15,
+    "kraken": 0.15,
+}
 
 _EXTERNAL_DEX_VENUES: frozenset[str] = frozenset(
     {
@@ -3535,6 +3986,145 @@ def _extract_hip3_leg_venues(pos: dict[str, Any]) -> tuple[str, str]:
     return v_short, v_long
 
 
+def _extract_cta_net_btc_usd(ap: dict[str, Any] | None, cta_alloc_usd: float) -> float:
+    """Return signed BTC USD exposure held by ``crisis_cta`` (negative = net short).
+
+    Prefers live ``positions_qty["BTC"] * mark_px`` (via ``last_closes`` / ``assets``),
+    then ``assets["BTC"]["signed_notional_usd"]`` / ``notional_usd``, then
+    ``weights["BTC"] * cta_alloc_usd``. Matches BTC keys case-insensitively.
+    """
+    if not isinstance(ap, dict):
+        return 0.0
+    cta_st = ap.get("cta_state") if isinstance(ap.get("cta_state"), dict) else {}
+    if not cta_st:
+        return 0.0
+
+    def _is_btc_key(raw_k: Any) -> bool:
+        k = str(raw_k or "").strip().upper()
+        if ":" in k:
+            k = k.split(":", 1)[1].strip()
+        for suf in ("-PERP", "/USDC", "/USDT", "-USD", "PERP"):
+            if k.endswith(suf) and k != suf:
+                k = k[: -len(suf)].strip("-_/")
+        return k == "BTC"
+
+    pos_qty = cta_st.get("positions_qty") if isinstance(cta_st.get("positions_qty"), dict) else {}
+    last_closes = cta_st.get("last_closes") if isinstance(cta_st.get("last_closes"), dict) else {}
+    assets = cta_st.get("assets") if isinstance(cta_st.get("assets"), dict) else {}
+    weights = cta_st.get("weights") if isinstance(cta_st.get("weights"), dict) else {}
+
+    # 1. Exact live quantity * mark price (already in Autopilot-allocated USD)
+    qty_usd = 0.0
+    found_qty = False
+    for k, q_raw in pos_qty.items():
+        if not _is_btc_key(k):
+            continue
+        q = _f(q_raw, 0.0)
+        if abs(q) <= 1e-12:
+            continue
+        a_info = (
+            assets.get(k)
+            if isinstance(assets.get(k), dict)
+            else (assets.get("BTC") if isinstance(assets.get("BTC"), dict) else {})
+        )
+        px = _f(
+            last_closes.get(k),
+            _f(
+                last_closes.get("BTC"),
+                _f(a_info.get("mark_px"), _f(a_info.get("last_close"), _f(a_info.get("price"), 0.0))),
+            ),
+        )
+        if px > 0.0:
+            qty_usd += q * px
+            found_qty = True
+    if found_qty:
+        return qty_usd
+
+    # 2. Signed notional in assets["BTC"]
+    asset_usd = 0.0
+    found_asset_ntl = False
+    for k, a_info in assets.items():
+        if not _is_btc_key(k) or not isinstance(a_info, dict):
+            continue
+        sn = _opt_f(a_info.get("signed_notional_usd"))
+        if sn is not None:
+            asset_usd += sn
+            found_asset_ntl = True
+        else:
+            ntl = _opt_f(a_info.get("notional_usd"))
+            side_s = str(a_info.get("side") or "").strip().lower()
+            if ntl is not None and abs(ntl) > 0.0 and side_s in {"long", "buy", "short", "sell"}:
+                asset_usd += abs(ntl) if side_s in {"long", "buy"} else -abs(ntl)
+                found_asset_ntl = True
+    if found_asset_ntl:
+        return asset_usd
+
+    # 3. CTA weight * allocation_usd
+    alloc = max(0.0, _f(cta_alloc_usd, 0.0))
+    if alloc <= 0.0:
+        return 0.0
+    btc_w = 0.0
+    found_w = False
+    for k, w_raw in weights.items():
+        if _is_btc_key(k):
+            btc_w += _f(w_raw, 0.0)
+            found_w = True
+    if not found_w:
+        for k, a_info in assets.items():
+            if _is_btc_key(k) and isinstance(a_info, dict) and _opt_f(a_info.get("weight")) is not None:
+                btc_w += _f(a_info.get("weight"), 0.0)
+                found_w = True
+    if found_w:
+        return btc_w * alloc
+    return 0.0
+
+
+def _allocate_external_venue_equity(
+    strat: str,
+    st: dict[str, Any],
+    venues: list[str],
+    eq_pool: float,
+) -> dict[str, float]:
+    """Allocate a sleeve's external-venue equity pool without locked-margin cancellation.
+
+    Priority:
+      1. Explicit per-venue equity/balance map in ``st`` (``venue_equity_usd``,
+         ``per_venue_equity_usd``, ``venue_balances_usd``) normalized to ``eq_pool``.
+      2. Explicit per-venue cap/share map in ``st`` (``venue_cap_shares``,
+         ``max_venue_shares``, ``venue_weights``) normalized across ``venues``.
+      3. Strategy cap-weighted allocation (``_CEX_VENUE_CAP_WEIGHTS`` for
+         ``cex_dex_paper`` matching venue margin caps; equal-weighted across active
+         external venues for ``cross_dex_paper`` and ``hip3_paper``).
+    """
+    if not venues or eq_pool <= 0.0:
+        return {}
+    for field in ("venue_equity_usd", "per_venue_equity_usd", "venue_balances_usd"):
+        raw_map = st.get(field)
+        if isinstance(raw_map, dict) and raw_map:
+            norm_map = {str(k).strip().lower(): max(0.0, _f(val)) for k, val in raw_map.items()}
+            vals = {v: norm_map.get(v, 0.0) for v in venues}
+            tot = sum(vals.values())
+            if tot > 0.0:
+                return {v: eq_pool * (vals[v] / tot) for v in venues}
+    for field in ("venue_cap_shares", "max_venue_shares", "venue_weights"):
+        raw_map = st.get(field)
+        if isinstance(raw_map, dict) and raw_map:
+            norm_map = {str(k).strip().lower(): max(0.0, _f(val)) for k, val in raw_map.items()}
+            vals = {v: norm_map.get(v, 0.0) for v in venues}
+            tot = sum(vals.values())
+            if tot > 0.0:
+                return {v: eq_pool * (vals[v] / tot) for v in venues}
+    if strat == "cex_dex_paper":
+        weights = {v: _CEX_VENUE_CAP_WEIGHTS.get(v, 0.20) for v in venues}
+    else:
+        weights = {v: 1.0 for v in venues}
+    tot_w = sum(weights.values())
+    if tot_w <= 0.0:
+        eq_each = eq_pool / len(venues)
+        return {v: eq_each for v in venues}
+    return {v: eq_pool * (weights[v] / tot_w) for v in venues}
+
+
 def _compute_lookthrough_metrics(
     data_root: Path,
     *,
@@ -3716,6 +4306,7 @@ def _compute_lookthrough_metrics(
             sleeve_iter.append((str(sname), a_v, a_v / master_eq if master_eq > 0 else 0.0))
 
     active_risk_weight = 0.0
+    cta_btc_counted = False
     for sname, alloc, wt in sleeve_iter:
         if alloc <= 0.0 and wt <= 0.0:
             continue
@@ -3733,9 +4324,15 @@ def _compute_lookthrough_metrics(
             continue
         if sname == "crisis_cta":
             active_risk_weight += wt
-            cta_w = ((ap.get("cta_state") or {}).get("weights") or {}) if isinstance(ap.get("cta_state"), dict) else {}
-            btc_w = _f(cta_w.get("BTC"))
-            net_beta_sum += wt * btc_w
+            cta_btc_counted = True
+            eff_cta_alloc = alloc if alloc > 0.0 else (wt * master_eq if master_eq > 0.0 else 0.0)
+            cta_btc_usd = _extract_cta_net_btc_usd(ap, eff_cta_alloc)
+            if master_eq > 0.0 and abs(cta_btc_usd) > 1e-6:
+                net_beta_sum += cta_btc_usd / master_eq
+            else:
+                cta_w = ((ap.get("cta_state") or {}).get("weights") or {}) if isinstance(ap.get("cta_state"), dict) else {}
+                btc_w = _f(cta_w.get("BTC"))
+                net_beta_sum += wt * btc_w
             cta_swept_t0, cta_unswept_cash = _cta_idle_cash_and_swept_tier0(ap, alloc)
             tier0_usd += cta_swept_t0
             idle_cash_usd += cta_unswept_cash
@@ -3780,6 +4377,12 @@ def _compute_lookthrough_metrics(
             ex_ante_b = _extract_ex_ante_sleeve_btc_beta(sname, s_doc)
             s_eff_beta = ex_ante_b if ex_ante_b is not None else 0.0
         net_beta_sum += wt * s_eff_beta
+
+    # Capture live CTA BTC exposure even if crisis_cta was omitted from sleeve_iter
+    if not cta_btc_counted and master_eq > 0.0:
+        cta_btc_extra = _extract_cta_net_btc_usd(ap, _f(alloc_map.get("crisis_cta")))
+        if abs(cta_btc_extra) > 1e-6:
+            net_beta_sum += cta_btc_extra / master_eq
 
     # Add disjoint yield-bearing margin collateral & standing cross-sleeve margin netting recycle APR
     ap_rt_lt = (ap.get("risk_telemetry") or {}) if isinstance(ap, dict) else {}
@@ -4892,18 +5495,17 @@ def _compute_venue_margin_headroom(data_root: Path, overview: dict[str, Any] | N
             venue_locked["hyperliquid"] = venue_locked.get("hyperliquid", 0.0) + hl_l
             venue_equity["hyperliquid"] = venue_equity.get("hyperliquid", 0.0) + (eff_eq * 0.5)
             ext_eq_pool = eff_eq * 0.5
-            tot_ext_l = sum(ext_locked.values())
-            if tot_ext_l > 0.0:
-                for v, v_l in ext_locked.items():
-                    venue_locked[v] = venue_locked.get(v, 0.0) + v_l
-                    venue_equity[v] = venue_equity.get(v, 0.0) + ext_eq_pool * (v_l / tot_ext_l)
-            elif seen_ext:
-                eq_each = ext_eq_pool / len(seen_ext)
-                for v in seen_ext:
-                    venue_equity[v] = venue_equity.get(v, 0.0) + eq_each
+            for v, v_l in ext_locked.items():
+                venue_locked[v] = venue_locked.get(v, 0.0) + v_l
+            if seen_ext:
+                ext_eq_alloc = _allocate_external_venue_equity(strat, st, seen_ext, ext_eq_pool)
+                for v, v_eq in ext_eq_alloc.items():
+                    venue_equity[v] = venue_equity.get(v, 0.0) + v_eq
         elif strat == "hip3_paper":
             hip3_v_locked: dict[str, float] = {}
             seen_hip3_ext: list[str] = []
+            hl_legs = 0
+            ext_legs = 0
             for p in positions.values():
                 if not isinstance(p, dict):
                     continue
@@ -4912,8 +5514,12 @@ def _compute_venue_margin_headroom(data_root: Path, overview: dict[str, Any] | N
                 hip3_v_locked[v1] = hip3_v_locked.get(v1, 0.0) + pm * 0.5
                 hip3_v_locked[v2] = hip3_v_locked.get(v2, 0.0) + pm * 0.5
                 for vv in (v1, v2):
-                    if vv != "hyperliquid" and vv not in seen_hip3_ext:
-                        seen_hip3_ext.append(vv)
+                    if vv == "hyperliquid":
+                        hl_legs += 1
+                    else:
+                        ext_legs += 1
+                        if vv not in seen_hip3_ext:
+                            seen_hip3_ext.append(vv)
             if not seen_hip3_ext:
                 locked_h = sum(hip3_v_locked.values())
                 if locked_h <= 0.0:
@@ -4921,16 +5527,14 @@ def _compute_venue_margin_headroom(data_root: Path, overview: dict[str, Any] | N
                 venue_locked["hyperliquid"] = venue_locked.get("hyperliquid", 0.0) + locked_h
                 venue_equity["hyperliquid"] = venue_equity.get("hyperliquid", 0.0) + eff_eq
             else:
-                tot_h_l = sum(hip3_v_locked.values())
-                if tot_h_l > 0.0:
-                    for vv, vl in hip3_v_locked.items():
-                        venue_locked[vv] = venue_locked.get(vv, 0.0) + vl
-                        venue_equity[vv] = venue_equity.get(vv, 0.0) + eff_eq * (vl / tot_h_l)
-                else:
-                    venue_equity["hyperliquid"] = venue_equity.get("hyperliquid", 0.0) + (eff_eq * 0.5)
-                    eq_each = (eff_eq * 0.5) / len(seen_hip3_ext)
-                    for vv in seen_hip3_ext:
-                        venue_equity[vv] = venue_equity.get(vv, 0.0) + eq_each
+                for vv, vl in hip3_v_locked.items():
+                    venue_locked[vv] = venue_locked.get(vv, 0.0) + vl
+                tot_legs = hl_legs + ext_legs
+                hl_share = (hl_legs / tot_legs) if tot_legs > 0 else 0.5
+                venue_equity["hyperliquid"] = venue_equity.get("hyperliquid", 0.0) + (eff_eq * hl_share)
+                ext_eq_alloc = _allocate_external_venue_equity(strat, st, seen_hip3_ext, eff_eq * (1.0 - hl_share))
+                for vv, v_eq in ext_eq_alloc.items():
+                    venue_equity[vv] = venue_equity.get(vv, 0.0) + v_eq
         else:
             locked = _compute_sleeve_locked_usd(strat, st) * scale
             venue_locked["hyperliquid"] = venue_locked.get("hyperliquid", 0.0) + locked
@@ -4972,7 +5576,7 @@ def build_risk_stress_payload(
     lookthrough = _compute_lookthrough_metrics(data_root, ap_st=ap_norm, overview=ov, analytics=analytics)
     net_btc_beta = _f(lookthrough.get("net_btc_beta"))
     if abs(net_btc_beta) <= 1e-9:
-        # Fallback to ex-ante BTC beta / net BTC exposure from sleeve states when OLS beta is 0 or absent
+        # Fallback to ex-ante BTC beta / net BTC exposure from sleeve states + crisis_cta when OLS beta is 0 or absent
         ex_ante_beta_sum = 0.0
         if has_autopilot and master_eq > 0.0:
             for sname, alloc_u in alloc_map.items():
@@ -4991,6 +5595,10 @@ def build_risk_stress_payload(
                 b_ex = _extract_ex_ante_sleeve_btc_beta(sname, s_doc)
                 if b_ex is not None and s_eq > 0.0:
                     ex_ante_beta_sum += (s_eq / master_eq) * b_ex
+        cta_alloc_fb = alloc_map.get("crisis_cta", _f(((ap_norm or {}).get("sleeve_allocations_usd") or {}).get("crisis_cta")))
+        cta_btc_usd_fb = _extract_cta_net_btc_usd(ap_norm if isinstance(ap_norm, dict) else None, cta_alloc_fb)
+        if abs(cta_btc_usd_fb) > 1e-6 and master_eq > 0.0:
+            ex_ante_beta_sum += cta_btc_usd_fb / master_eq
         if abs(ex_ante_beta_sum) > 1e-9:
             net_btc_beta = round(ex_ante_beta_sum, 4)
             if isinstance(lookthrough, dict):
@@ -5047,6 +5655,59 @@ def build_risk_stress_payload(
             sleeve_ntl += ntl
         carry_notional_usd += sleeve_ntl * c_scale
 
+    # Autopilot-scaled gross notional across XSec & Stat-Arb dispersion-sensitive sleeves
+    xsec_statarb_gross_notional_usd = 0.0
+    xsec_statarb_alloc_usd = 0.0
+    for d_strat in _DISPERSION_STRESS_SLEEVES:
+        folder = _STRATEGY_FOLDERS.get(d_strat)
+        if not folder:
+            continue
+        s_doc = ov.get(d_strat) if isinstance(ov.get(d_strat), dict) else _read_json(data_root / folder / "state.json")
+        if has_autopilot:
+            alloc_u = alloc_map.get(d_strat, 0.0)
+            if alloc_u <= 0.0:
+                continue
+            xsec_statarb_alloc_usd += alloc_u
+            if not isinstance(s_doc, dict):
+                continue
+            s_eq = _f(s_doc.get("equity_usd"))
+            if s_eq <= 0.0:
+                continue
+            d_scale = alloc_u / s_eq
+        else:
+            if not isinstance(s_doc, dict):
+                continue
+            s_eq = _f(s_doc.get("equity_usd"))
+            if s_eq > 0.0:
+                xsec_statarb_alloc_usd += s_eq
+            d_scale = 1.0
+        pos_map = s_doc.get("positions") if isinstance(s_doc.get("positions"), dict) else {}
+        sleeve_gross = 0.0
+        for p in pos_map.values():
+            if not isinstance(p, dict):
+                continue
+            if d_strat == "stat_arb_paper":
+                long_n = abs(_f(p.get("long_notional_usd")))
+                short_n = abs(_f(p.get("short_notional_usd")))
+                if long_n > 0.0 or short_n > 0.0:
+                    sleeve_gross += long_n + short_n
+                else:
+                    leg_n = abs(_f(p.get("leg_notional_usd")))
+                    if leg_n > 0.0:
+                        sleeve_gross += 2.0 * leg_n
+                    else:
+                        sleeve_gross += abs(_f(p.get("gross_notional_usd") or p.get("notional_usd")))
+            elif d_strat == "listing_short_paper":
+                coin_n = abs(_f(p.get("notional_usd")))
+                btc_px = _f(p.get("last_btc_px"), _f(p.get("btc_entry_px")))
+                btc_n = abs(_f(p.get("btc_size")) * btc_px) if btc_px > 0.0 else 0.0
+                sleeve_gross += coin_n + btc_n
+            else:
+                sleeve_gross += abs(_f(p.get("signed_notional_usd") or p.get("notional_usd")))
+        if sleeve_gross <= 0.0:
+            sleeve_gross = max(0.0, _f(s_doc.get("gross_notional_usd")))
+        xsec_statarb_gross_notional_usd += sleeve_gross * d_scale
+
     scenarios = [
         {
             "scenario": "btc_down_20",
@@ -5087,6 +5748,16 @@ def build_risk_stress_payload(
             "notes": "1% haircut on Tier-0 lending + HyperEVM yield stack stablecoin reserves",
         },
     ]
+    if xsec_statarb_gross_notional_usd > 0.0 or xsec_statarb_alloc_usd > 0.0:
+        scenarios.append(
+            {
+                "scenario": "xsec_statarb_dispersion_shock",
+                "label": "XSec & Stat-Arb Dispersion Shock (-5% Gross)",
+                "portfolio_pnl_usd": round(-xsec_statarb_gross_notional_usd * 0.05, 2),
+                "dispersion_gross_notional_usd": round(xsec_statarb_gross_notional_usd, 2),
+                "notes": "Simultaneous idiosyncratic dispersion / correlation breakdown hurting XSec & Stat-Arb long/short legs (-5% of Autopilot-scaled gross notional)",
+            }
+        )
     for sc in scenarios:
         sc["portfolio_pnl_pct"] = round((sc["portfolio_pnl_usd"] / master_eq) * 100.0, 2) if master_eq > 0 else 0.0
 
@@ -5098,11 +5769,21 @@ def build_risk_stress_payload(
     }
 
 
-def _compute_execution_funnel_and_te(data_root: Path, overview: dict[str, Any] | None) -> dict[str, Any]:
+def compute_execution_funnel_and_te(
+    data_root: Path,
+    overview: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Compute execution order funnel, ACK/fill latencies, and tracking-error decomposition.
+
+    Falls back to ``hl_order_ledger/summary.json`` tagged ``venue="hl_shadow_ledger"``
+    whenever live/testnet order logs are absent or contain zero orders so execution
+    telemetry panels never render empty/NO DATA.
+    """
     ov = overview or {}
     exec_orders: dict[str, dict[str, int]] = {}
     fill_latencies_ms: dict[str, list[float]] = {}
     ack_latencies_ms: dict[str, list[float]] = {}
+    ack_p95_override: dict[str, float] = {}
 
     # 1. Testnet executor audit JSONL
     audit_path = data_root / "hl_testnet_audit.jsonl"
@@ -5158,15 +5839,220 @@ def _compute_execution_funnel_and_te(data_root: Path, overview: dict[str, Any] |
             eq_u = max(_f(attr.get("equity_usd")), 1.0)
             te_components["fees"] = round(-(fees_u / eq_u) * 1e4, 3)
             te_components["funding"] = round((fund_u / eq_u) * 1e4, 3)
+            te_components.setdefault("missed_fills", 0.0)
+
+    # 3. M7 fallback: read shadow/low-latency order ledger summary when live/testnet order logs are empty
+    has_testnet_orders = any(
+        int(v) > 0
+        for st_map in exec_orders.values()
+        if isinstance(st_map, dict)
+        for v in st_map.values()
+    )
+    if not has_testnet_orders:
+        ledger_sum = (
+            ov.get("order_ledger_summary")
+            if isinstance(ov.get("order_ledger_summary"), dict)
+            else _read_json(data_root / "hl_order_ledger" / "summary.json")
+        )
+        if isinstance(ledger_sum, dict) and ledger_sum:
+            st_counts = (
+                ledger_sum.get("order_status_counts")
+                if isinstance(ledger_sum.get("order_status_counts"), dict)
+                else (
+                    ledger_sum.get("status_counts")
+                    if isinstance(ledger_sum.get("status_counts"), dict)
+                    else {}
+                )
+            )
+            st_upper = {str(k).strip().upper(): max(0, int(_f(v))) for k, v in st_counts.items()}
+
+            s_sub = _first_opt_f(
+                ledger_sum.get("alo_submitted_count"),
+                ledger_sum.get("orders_submitted"),
+                ledger_sum.get("submitted_count"),
+                ledger_sum.get("submitted"),
+            )
+            s_rej = _first_opt_f(
+                ledger_sum.get("alo_rejected_count"),
+                ledger_sum.get("orders_rejected"),
+                ledger_sum.get("rejected_count"),
+                ledger_sum.get("alo_rejected_cross"),
+            )
+            s_can = _first_opt_f(
+                ledger_sum.get("alo_cancelled_count"),
+                ledger_sum.get("alo_canceled_count"),
+                ledger_sum.get("orders_cancelled"),
+                ledger_sum.get("cancelled_count"),
+                ledger_sum.get("canceled_stale"),
+            )
+            s_fil = _first_opt_f(
+                ledger_sum.get("filled_count"),
+                ledger_sum.get("orders_filled"),
+                ledger_sum.get("filled_full"),
+            )
+            if s_sub is None:
+                s_sub = float(
+                    st_upper.get("SUBMITTED", 0)
+                    + st_upper.get("ACKED", 0)
+                    + st_upper.get("OPEN", 0)
+                    + st_upper.get("NEW", 0)
+                    + st_upper.get("FILLED", 0)
+                    + st_upper.get("PARTIAL_FILL", 0)
+                    + st_upper.get("CANCELLED", 0)
+                    + st_upper.get("CANCELED", 0)
+                )
+                if s_sub <= 0.0 and _opt_f(ledger_sum.get("total_events")) is not None:
+                    s_sub = max(0.0, _f(ledger_sum.get("total_events")))
+            if s_rej is None:
+                s_rej = float(st_upper.get("REJECTED", 0) + st_upper.get("ALO_REJECTED", 0))
+            if s_can is None:
+                s_can = float(st_upper.get("CANCELLED", 0) + st_upper.get("CANCELED", 0))
+            if s_fil is None:
+                s_fil = float(st_upper.get("FILLED", 0) + st_upper.get("PARTIAL_FILL", 0))
+
+            exec_orders["hl_shadow_ledger"] = {
+                "submitted": max(0, int(s_sub or 0)),
+                "alo_rejected_cross": max(0, int(s_rej or 0)),
+                "canceled_stale": max(0, int(s_can or 0)),
+                "filled_full": max(0, int(s_fil or 0)),
+            }
+
+            raw_ack_list = ledger_sum.get("signal_to_ack_latencies_ms")
+            if isinstance(raw_ack_list, list):
+                valid_lats = [_f(x, -1.0) for x in raw_ack_list if _opt_f(x) is not None and _f(x, -1.0) >= 0.0]
+                if valid_lats:
+                    ack_latencies_ms["hl_shadow_ledger"] = valid_lats
+            if "hl_shadow_ledger" not in ack_latencies_ms:
+                s2a = ledger_sum.get("signal_to_ack_ms")
+                p95_val = (
+                    _first_opt_f(
+                        s2a.get("p95") if isinstance(s2a, dict) else s2a,
+                        s2a.get("p50") if isinstance(s2a, dict) else None,
+                        s2a.get("latest") if isinstance(s2a, dict) else None,
+                        ledger_sum.get("ack_latency_p95_ms"),
+                    )
+                )
+                if p95_val is not None and p95_val >= 0.0:
+                    ack_p95_override["hl_shadow_ledger"] = round(p95_val, 2)
+
+            if "missed_fills" not in te_components:
+                led_te = ledger_sum.get("tracking_error_components_bps")
+                mf_val = _first_opt_f(
+                    led_te.get("missed_fills") if isinstance(led_te, dict) else None,
+                    ledger_sum.get("missed_fills_bps"),
+                )
+                te_components["missed_fills"] = round(mf_val, 3) if mf_val is not None else 0.0
+
+    ack_p95_out = {
+        v: round(float(pd.Series(vals).quantile(0.95)), 2) for v, vals in ack_latencies_ms.items() if vals
+    }
+    for v, p95_v in ack_p95_override.items():
+        ack_p95_out.setdefault(v, p95_v)
 
     return {
         "exec_orders_total": exec_orders,
         "fill_latencies_ms": fill_latencies_ms,
-        "ack_latency_p95_ms": {
-            v: round(float(pd.Series(vals).quantile(0.95)), 2) for v, vals in ack_latencies_ms.items() if vals
-        },
+        "ack_latency_p95_ms": ack_p95_out,
         "tracking_error_components_bps": te_components,
     }
+
+
+_compute_execution_funnel_and_te = compute_execution_funnel_and_te
+
+
+def compute_position_excess_roe_vs_tier0(
+    pos: dict[str, Any],
+    *,
+    tier0_apr_pct: float,
+    ewma_min_hold_hours: float = 6.0,
+) -> dict[str, float] | None:
+    """Canonical locked-capital excess ROE vs Tier-0 for a single open carry position.
+
+    Shared by Doctor ``INV-04``, ``build_metrics_diagnostics_bundle``, and Prometheus
+    ``/metrics`` so carry-vs-Tier0 gauges and invariant checks use identical EWMA
+    horizon logic (``prefer_ewma=(hours_held >= ewma_min_hold_hours)``) and Boros
+    margin fields (``collateral_posted_usd``, ``boros_margin_usd``).
+    Returns ``None`` when notional is non-positive.
+    """
+    if not isinstance(pos, dict):
+        return None
+    ntl = max(
+        0.0,
+        _f(
+            pos.get("notional_usd")
+            or pos.get("leg_notional_usd")
+            or pos.get("perp_notional_usd")
+            or pos.get("spot_notional_usd")
+        ),
+    )
+    if ntl <= 0.0:
+        return None
+    pos_hours_held = max(0.0, _f(pos.get("hours_held"), 0.0))
+    nom_apr = extract_position_nominal_apr(pos, prefer_ewma=(pos_hours_held >= float(ewma_min_hold_hours)))
+    spot_l = max(0.0, _f(pos.get("spot_notional_usd")))
+    marg_l = max(
+        0.0,
+        _f(
+            pos.get("margin_locked_usd"),
+            _f(
+                pos.get("perp_margin_usd"),
+                _f(pos.get("collateral_posted_usd"), _f(pos.get("boros_margin_usd"))),
+            ),
+        ),
+    )
+    return compute_capital_efficiency(
+        notional_usd=ntl,
+        locked_spot_usd=spot_l,
+        locked_margin_usd=marg_l,
+        nominal_apr_pct=nom_apr,
+        benchmark_tier0_apr_pct=tier0_apr_pct,
+    )
+
+
+def iter_open_positions_excess_roe(
+    data_root: Path,
+    *,
+    overview: dict[str, Any] | None = None,
+    tier0_apr_pct: float | None = None,
+    sleeves: tuple[str, ...] = CARRY_EXCESS_ROE_SLEEVES,
+    ewma_min_hold_hours: float = 6.0,
+) -> list[dict[str, Any]]:
+    """Compute canonical excess ROE vs Tier-0 for every open carry position (including Boros)."""
+    ov = overview or {}
+    eff_tier0 = float(tier0_apr_pct) if tier0_apr_pct is not None else resolve_tier0_benchmark_apr(data_root, overview=ov)
+    rows: list[dict[str, Any]] = []
+    for raw_sid in sleeves:
+        sid = canonical_strategy_id(raw_sid) or str(raw_sid)
+        folder = _STRATEGY_FOLDERS.get(sid)
+        st_p = (
+            ov.get(sid)
+            if isinstance(ov.get(sid), dict)
+            else (_read_json(data_root / folder / "state.json") if folder else None)
+        )
+        if not isinstance(st_p, dict) or not isinstance(st_p.get("positions"), dict):
+            continue
+        for pkey, pos in st_p["positions"].items():
+            if not isinstance(pos, dict):
+                continue
+            ce = compute_position_excess_roe_vs_tier0(
+                pos,
+                tier0_apr_pct=eff_tier0,
+                ewma_min_hold_hours=ewma_min_hold_hours,
+            )
+            if ce is None:
+                continue
+            coin = str(pos.get("coin") or pos.get("base_symbol") or pos.get("symbol") or pkey)
+            rows.append(
+                {
+                    "strategy_id": sid,
+                    "strategy": sid,
+                    "pair": coin,
+                    "coin": coin,
+                    "excess_roe_pct": ce["excess_roe_vs_tier0_pct"],
+                    **ce,
+                }
+            )
+    return rows
 
 
 def build_metrics_diagnostics_bundle(
@@ -5385,33 +6271,20 @@ def build_metrics_diagnostics_bundle(
         else None
     )
 
-    # 10 new Prometheus alert metrics inputs
+    # 10 new Prometheus alert metrics inputs (canonical helper shared with Doctor INV-04)
     tier0_apr = resolve_tier0_benchmark_apr(data_root, overview=ov)
-    position_excess_roe: list[dict[str, Any]] = []
-    for strat in ("spot_perp_paper", "cross_dex_paper", "cex_dex_paper", "hip3_paper"):
-        st_p = ov.get(strat) if isinstance(ov.get(strat), dict) else _read_json(data_root / _STRATEGY_FOLDERS[strat] / "state.json")
-        if not isinstance(st_p, dict) or not isinstance(st_p.get("positions"), dict):
-            continue
-        for pkey, pos in st_p["positions"].items():
-            if not isinstance(pos, dict):
-                continue
-            ntl = max(0.0, _f(pos.get("notional_usd") or pos.get("leg_notional_usd") or pos.get("perp_notional_usd") or pos.get("spot_notional_usd")))
-            if ntl <= 0.0:
-                continue
-            ce = compute_capital_efficiency(
-                notional_usd=ntl,
-                locked_spot_usd=max(0.0, _f(pos.get("spot_notional_usd"))),
-                locked_margin_usd=max(0.0, _f(pos.get("margin_locked_usd"), _f(pos.get("perp_margin_usd")))),
-                nominal_apr_pct=extract_position_nominal_apr(pos),
-                benchmark_tier0_apr_pct=tier0_apr,
-            )
-            position_excess_roe.append(
-                {
-                    "strategy": canonical_strategy_id(strat),
-                    "coin": str(pos.get("coin") or pos.get("base_symbol") or pkey),
-                    "excess_roe_pct": ce["excess_roe_vs_tier0_pct"],
-                }
-            )
+    position_excess_roe = [
+        {
+            "strategy": item["strategy"],
+            "coin": item["coin"],
+            "excess_roe_pct": item["excess_roe_pct"],
+        }
+        for item in iter_open_positions_excess_roe(
+            data_root,
+            overview=ov,
+            tier0_apr_pct=tier0_apr,
+        )
+    ]
 
     premature_exits_24h: dict[str, int] = {}
     now_ms = int(datetime.now(tz=timezone.utc).timestamp() * 1000.0)
@@ -6001,31 +6874,36 @@ def compute_deploy_epoch_comparison(
         for s_name in sleeves_out
         if _exp_alias.get(s_name, s_name) in exp_ids
     )
-    # Prefer Autopilot as the authoritative portfolio-level source when available so
-    # Crisis-CTA, Tier-0, HLP, yield-stack returns, portfolio fees, and Autopilot
-    # capital weights are preserved; fall back to eligible sleeves only when Autopilot
-    # has no recorded epoch artifacts.
-    agg_sources = (
-        [autopilot_ep]
-        if autopilot_ep is not None
-        else eligible_sleeves_out
-    )
+    # Prefer Autopilot as the authoritative portfolio-level source for P&L and fees when
+    # available (preserving Crisis-CTA, Tier-0, HLP, yield-stack returns, and capital weights),
+    # while aggregating active sleeve counts, trade counts, and epoch duration across
+    # eligible sleeves so portfolio_summary never reports active_sleeves=1 / trades=0 / hours=0.
+    pnl_sources = [autopilot_ep] if autopilot_ep is not None else eligible_sleeves_out
+    activity_sources = eligible_sleeves_out if eligible_sleeves_out else pnl_sources
+
     cur_net_pnl = 0.0
     prior_net_pnl = 0.0
     cur_fees = 0.0
     prior_fees = 0.0
+    for s_ep in pnl_sources:
+        cur = s_ep.get("current_epoch")
+        if isinstance(cur, dict):
+            cur_net_pnl += _f(cur.get("net_pnl_usd"))
+            cur_fees += _f(cur.get("fees_usd"))
+        for pr in s_ep.get("prior_epochs") or []:
+            if isinstance(pr, dict):
+                prior_net_pnl += _f(pr.get("net_pnl_usd"))
+                prior_fees += _f(pr.get("fees_usd"))
+
     cur_trades = 0
     prior_trades = 0
     cur_hours_list: list[float] = []
     active_cur_sleeves = 0
     sleeves_with_priors = 0
-
-    for s_ep in agg_sources:
+    for s_ep in activity_sources:
         cur = s_ep.get("current_epoch")
         if isinstance(cur, dict):
             active_cur_sleeves += 1
-            cur_net_pnl += _f(cur.get("net_pnl_usd"))
-            cur_fees += _f(cur.get("fees_usd"))
             cur_trades += int(_f(cur.get("trades_count")))
             cur_hours_list.append(_f(cur.get("duration_hours")))
         priors = s_ep.get("prior_epochs") or []
@@ -6033,9 +6911,11 @@ def compute_deploy_epoch_comparison(
             sleeves_with_priors += 1
             for pr in priors:
                 if isinstance(pr, dict):
-                    prior_net_pnl += _f(pr.get("net_pnl_usd"))
-                    prior_fees += _f(pr.get("fees_usd"))
                     prior_trades += int(_f(pr.get("trades_count")))
+    if autopilot_ep is not None and isinstance(autopilot_ep.get("current_epoch"), dict):
+        ap_h = _f(autopilot_ep["current_epoch"].get("duration_hours"))
+        if ap_h > 0.0:
+            cur_hours_list.append(ap_h)
 
     cur_epoch_hours = round(max(cur_hours_list), 3) if cur_hours_list else 0.0
     is_clean = bool(cur_epoch_hours >= 24.0)

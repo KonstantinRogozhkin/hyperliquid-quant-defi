@@ -21,9 +21,11 @@ from typing import Any
 from hl_quant.hl_diagnostics_doctor import _parse_utc_to_ms, canonical_strategy_id
 from hl_quant.hl_telemetry_diagnostics import (
     _STRATEGY_FOLDERS,
+    _classify_gate_class,
     _clean_str,
     _extract_strategy_trades,
     _gate_counterfactual_key,
+    _resolve_event_gate_reason,
     _trade_counterfactual_key,
 )
 
@@ -64,6 +66,117 @@ def _opt_f(value: Any) -> float | None:
     except (TypeError, ValueError):
         return None
     return x if math.isfinite(x) else None
+
+
+def _is_safety_gate_event(ev: dict[str, Any]) -> bool:
+    """Return True when a rejected gate event is a non-tunable safety guard."""
+    if not isinstance(ev, dict):
+        return False
+    canon_r, raw_r, det_s = _resolve_event_gate_reason(ev)
+    raw_fg = ev.get("failed_gates")
+    fg_list = [str(x).strip() for x in raw_fg if str(x).strip()] if isinstance(raw_fg, (list, tuple)) else None
+    return _classify_gate_class(canon_r, raw_r, fg_list, det_s) == "safety"
+
+
+def _select_top_rejections_fair(raw_rej: list[dict[str, Any]], *, limit: int = 20) -> list[dict[str, Any]]:
+    """Select up to ``limit`` tunable rejections using per-(symbol, venue) round-robin by highest APR."""
+    if len(raw_rej) <= limit:
+        return sorted(raw_rej, key=lambda e: (-_f(e.get("apr_pct")), -int(_f(e.get("ts_ms")))))
+    by_sym: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    for ev in raw_rej:
+        sym = _clean_str(ev.get("symbol"), ev.get("coin"), ev.get("pair")).upper()
+        ven = _clean_str(ev.get("venue")).lower()
+        by_sym.setdefault((sym, ven), []).append(ev)
+    for lst in by_sym.values():
+        lst.sort(key=lambda e: (-_f(e.get("apr_pct")), -int(_f(e.get("ts_ms")))))
+    ordered = sorted(
+        by_sym.values(),
+        key=lambda lst: (_f(lst[0].get("apr_pct")), int(_f(lst[0].get("ts_ms")))),
+        reverse=True,
+    )
+    out: list[dict[str, Any]] = []
+    idx = 0
+    while len(out) < limit:
+        added = False
+        for lst in ordered:
+            if idx < len(lst):
+                out.append(lst[idx])
+                added = True
+                if len(out) >= limit:
+                    break
+        if not added:
+            break
+        idx += 1
+    return out
+
+
+def _bound_pending_gates_fair(
+    pending_gates: dict[str, dict[str, Any]],
+    *,
+    max_total: int = 200,
+) -> dict[str, dict[str, Any]]:
+    """Bound ``pending_gates`` to ``max_total`` via fair per-strategy & per-symbol round-robin.
+
+    Prevents high-APR funding mirages (e.g. ``ZETA``/``AZTEC`` on one strategy) from
+    monopolizing all 200 slots and starving other strategies out of counterfactual scoring.
+    """
+    if len(pending_gates) <= max_total:
+        return pending_gates
+
+    by_strat: dict[str, list[tuple[str, dict[str, Any]]]] = {}
+    for key, val in pending_gates.items():
+        if not isinstance(val, dict):
+            continue
+        sid = str(val.get("strategy_id") or "unknown")
+        by_strat.setdefault(sid, []).append((key, val))
+
+    strat_queues: dict[str, list[tuple[str, dict[str, Any]]]] = {}
+    for sid, items in by_strat.items():
+        by_sym: dict[tuple[str, str], list[tuple[str, dict[str, Any]]]] = {}
+        for kv in items:
+            v = kv[1]
+            sk = (str(v.get("symbol") or "").upper(), str(v.get("venue") or "").lower())
+            by_sym.setdefault(sk, []).append(kv)
+        for sk_items in by_sym.values():
+            sk_items.sort(
+                key=lambda kv: (_f(kv[1].get("apr_pct")), int(_f(kv[1].get("ts_ms")))),
+                reverse=True,
+            )
+        ordered_syms = sorted(
+            by_sym.values(),
+            key=lambda lst: (_f(lst[0][1].get("apr_pct")), int(_f(lst[0][1].get("ts_ms")))),
+            reverse=True,
+        )
+        interleaved: list[tuple[str, dict[str, Any]]] = []
+        idx_s = 0
+        while True:
+            added = False
+            for lst in ordered_syms:
+                if idx_s < len(lst):
+                    interleaved.append(lst[idx_s])
+                    added = True
+            if not added:
+                break
+            idx_s += 1
+        strat_queues[sid] = interleaved
+
+    selected: list[tuple[str, dict[str, Any]]] = []
+    strat_order = sorted(strat_queues.keys())
+    cursors = {sid: 0 for sid in strat_order}
+    while len(selected) < max_total:
+        progressed = False
+        for sid in strat_order:
+            q = strat_queues[sid]
+            c = cursors[sid]
+            if c < len(q):
+                selected.append(q[c])
+                cursors[sid] = c + 1
+                progressed = True
+                if len(selected) >= max_total:
+                    break
+        if not progressed:
+            break
+    return dict(selected)
 
 
 def _first_opt_f(*values: Any) -> float | None:
@@ -615,13 +728,16 @@ def evaluate_counterfactuals(
                 )
                 post_exit_trades[key] = entry
 
-    # 2a. Persist newly observed top rejected signals into durable pending_gates before source ring rotates
+    # 2a. Persist newly observed top tunable rejected signals into durable pending_gates before source ring rotates
     for strat, folder in _STRATEGY_FOLDERS.items():
         st = _read_json(data_root / folder / "state.json") or {}
-        raw_rej = [e for e in (st.get("recent_gate_rejections") or []) if isinstance(e, dict)]
-        raw_rej.sort(key=lambda e: (-_f(e.get("apr_pct")), -int(_f(e.get("ts_ms")))))
+        raw_rej = [
+            e
+            for e in (st.get("recent_gate_rejections") or [])
+            if isinstance(e, dict) and not _is_safety_gate_event(e)
+        ]
         sid = canonical_strategy_id(strat)
-        for ev in raw_rej[:20]:
+        for ev in _select_top_rejections_fair(raw_rej, limit=20):
             ev_ts = int(_f(ev.get("ts_ms")))
             sym = _clean_str(ev.get("symbol"), ev.get("coin"), ev.get("pair"))
             ven = _clean_str(ev.get("venue"))
@@ -632,15 +748,23 @@ def evaluate_counterfactuals(
             ev_borrow = _opt_f(ev.get("borrow_apr_pct"))
             ev_l2_slip = _opt_f(ev.get("l2_slip_bps"))
             ev_exec_basis = _opt_f(ev.get("exec_basis_bps"))
-            ev_reason = _clean_str(ev.get("reason")) or None
-            ev_reason_raw = _clean_str(ev.get("reason_raw"), ev.get("reason")) or None
+            ev_canon_reason, ev_raw_resolved, ev_detail_resolved = _resolve_event_gate_reason(ev)
+            ev_reason_orig = _clean_str(ev.get("reason")) or None
+            ev_reason = (
+                ev_canon_reason
+                if (not ev_reason_orig or ev_reason_orig == "other") and ev_canon_reason != "other"
+                else (ev_reason_orig or (ev_canon_reason if ev_canon_reason != "other" else None))
+            )
+            ev_reason_raw = _clean_str(ev.get("reason_raw"), ev.get("reason")) or (
+                ev_raw_resolved if ev_raw_resolved != "other" else None
+            )
             raw_fg = ev.get("failed_gates")
             ev_failed_gates = (
                 [str(x).strip() for x in raw_fg if str(x).strip()]
                 if isinstance(raw_fg, (list, tuple))
                 else ([ev_reason] if ev_reason else None)
             )
-            ev_detail = _clean_str(ev.get("detail")) or None
+            ev_detail = ev_detail_resolved or None
             ev_apr_rounded = round(_f(ev.get("apr_pct")), 2)
             ev_entry_apr_opt = _opt_f(ev.get("entry_apr_pct"))
             ev_entry_apr_rounded = round(ev_entry_apr_opt, 2) if ev_entry_apr_opt is not None else ev_apr_rounded
@@ -698,7 +822,7 @@ def evaluate_counterfactuals(
     # 2b. Evaluate intermediate (+6h) and matured (+24h) pending rejected signals from durable queue
     for key, pev in list(pending_gates.items()):
         ev_ts = int(_f(pev.get("ts_ms")))
-        if ev_ts < min_keep_ms:
+        if ev_ts < min_keep_ms or _is_safety_gate_event(pev):
             pending_gates.pop(key, None)
             continue
         sid = str(pev.get("strategy_id") or "")
@@ -785,14 +909,9 @@ def evaluate_counterfactuals(
         }
         pending_gates.pop(key, None)
 
-    # Bound stored dictionaries to recent / highest-APR entries
+    # Bound stored dictionaries with fair per-strategy round-robin quota for pending_gates
     if len(pending_gates) > 200:
-        keep_p = sorted(
-            pending_gates.items(),
-            key=lambda kv: (_f((kv[1] or {}).get("apr_pct")), int(_f((kv[1] or {}).get("ts_ms")))),
-            reverse=True,
-        )[:200]
-        pending_gates = dict(keep_p)
+        pending_gates = _bound_pending_gates_fair(pending_gates, max_total=200)
     if len(post_exit_trades) > 200:
         keep_tr = sorted(
             post_exit_trades.items(),

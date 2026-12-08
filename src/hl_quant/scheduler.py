@@ -121,7 +121,7 @@ def build_carry_sleeve_cmd(
             "--state-dir",
             str(paper_dir / "hl_spot_perp_paper"),
             "--min-streak-spacing-hours",
-            os.environ.get("HL_SPOT_PERP_MIN_STREAK_SPACING_HOURS", "1.0"),
+            os.environ.get("HL_SPOT_PERP_MIN_STREAK_SPACING_HOURS", "0.85"),
             "--min-payback-hold-mult",
             os.environ.get("HL_SPOT_PERP_MIN_PAYBACK_HOLD_MULT", "1.5"),
             "--hurdle-amortization-days",
@@ -162,7 +162,7 @@ def build_carry_sleeve_cmd(
             "--margin-buffer-share",
             os.environ.get("HL_CROSS_DEX_MARGIN_BUFFER_SHARE", "0.0075"),
             "--min-streak-spacing-hours",
-            os.environ.get("HL_CROSS_DEX_MIN_STREAK_SPACING_HOURS", "1.0"),
+            os.environ.get("HL_CROSS_DEX_MIN_STREAK_SPACING_HOURS", "0.85"),
             "--min-payback-hold-mult",
             os.environ.get("HL_CROSS_DEX_MIN_PAYBACK_HOLD_MULT", "1.5"),
             "--max-book-mark-divergence-bps",
@@ -221,7 +221,7 @@ def build_carry_sleeve_cmd(
             "--min-clean-streak",
             os.environ.get("HL_HIP3_MIN_CLEAN_STREAK", "2"),
             "--min-streak-spacing-hours",
-            os.environ.get("HL_HIP3_MIN_STREAK_SPACING_HOURS", "1.0"),
+            os.environ.get("HL_HIP3_MIN_STREAK_SPACING_HOURS", "0.85"),
             "--min-exec-basis-bps",
             os.environ.get("HL_HIP3_MIN_EXEC_BASIS_BPS", "0.0"),
             "--min-leg-oi-usd",
@@ -289,7 +289,7 @@ def build_carry_sleeve_cmd(
             "--kraken-min-oi-usd",
             os.environ.get("HL_CEX_DEX_KRAKEN_MIN_OI_USD", "1000000"),
             "--min-streak-spacing-hours",
-            os.environ.get("HL_CEX_DEX_MIN_STREAK_SPACING_HOURS", "1.5"),
+            os.environ.get("HL_CEX_DEX_MIN_STREAK_SPACING_HOURS", "1.35"),
             "--underwater-roe-exit-gap-apr-pct",
             os.environ.get("HL_CEX_DEX_UW_ROE_GAP_APR_PCT", "0.5"),
             "--require-ewma-6h-spot-ratio",
@@ -598,6 +598,7 @@ def build_job_specs() -> list[JobSpec]:
             str(root / "scripts/analytics/run_hl_carry_risk_monitor.py"),
             "--data-root",
             str(data_dir / "paper"),
+            "--skip-counterfactuals",
         ]
 
     def _autopilot_cmd(root: Path, data_dir: Path, tg: bool) -> list[str]:
@@ -997,7 +998,7 @@ def build_job_specs() -> list[JobSpec]:
             "--max-impact-spread-bps",
             os.environ.get("HL_XSEC_ALPHA_MAX_IMPACT_BPS", "15.0" if use_rl else "12.0"),
             "--rebalance-interval-hours",
-            os.environ.get("HL_XSEC_ALPHA_REBAL_HOURS", "6.0"),
+            os.environ.get("HL_XSEC_ALPHA_REBAL_HOURS", "2.0"),
             "--funding-shock-weight",
             os.environ.get("HL_XSEC_ALPHA_FSHOCK_WEIGHT", "0.0"),
             "--premium-disloc-weight",
@@ -1497,7 +1498,7 @@ def build_job_specs() -> list[JobSpec]:
         ),
         JobSpec(
             name="xsec_alpha_paper",
-            description="Ultra-Liquid HyperCore 24h BTC-Residual Reversal + Dislocation Paper Sleeve (hourly :34, 12h rebal)",
+            description="Ultra-Liquid HyperCore 24h BTC-Residual Reversal + Dislocation Paper Sleeve (hourly :34, 2h rebal)",
             cron_expr="34 * * * *",
             minutes=(34,),
             hours=None,
@@ -1852,6 +1853,7 @@ class WorkerScheduler:
         single_job_mode: str | None = None,
         plane: str | None = None,
         inprocess_fast_jobs: bool | None = None,
+        counterfactual_evaluator: Callable[[Path], dict[str, Any]] | None = None,
     ) -> None:
         self.root_dir = Path(root_dir)
         self.data_dir = Path(
@@ -1941,6 +1943,9 @@ class WorkerScheduler:
         self._state: dict[str, dict[str, Any]] = {}
         self._last_slot_run: dict[str, str] = {}
         self._last_checked_minute: datetime | None = None
+        self._flock_skips_total: int = 0
+        self._counterfactual_lock = threading.Lock()
+        self._counterfactual_evaluator = counterfactual_evaluator
         self.inprocess_fast_jobs_enabled = (
             bool(inprocess_fast_jobs)
             if inprocess_fast_jobs is not None
@@ -1963,9 +1968,15 @@ class WorkerScheduler:
         if self.status_path.is_file():
             try:
                 raw = json.loads(self.status_path.read_text(encoding="utf-8"))
-                for item in raw.get("jobs") or []:
-                    if isinstance(item, dict) and item.get("name"):
-                        existing[str(item["name"])] = item
+                if isinstance(raw, dict):
+                    raw_planes = raw.get("planes")
+                    if self.plane != "all" and isinstance(raw_planes, dict) and isinstance(raw_planes.get(self.plane), dict):
+                        self._flock_skips_total = max(0, int(raw_planes[self.plane].get("flock_skips_total", 0) or 0))
+                    elif self.plane == "all":
+                        self._flock_skips_total = max(0, int(raw.get("flock_skips_total", 0) or 0))
+                    for item in raw.get("jobs") or []:
+                        if isinstance(item, dict) and item.get("name"):
+                            existing[str(item["name"])] = item
             except Exception:
                 pass
         now = datetime.now(tz=timezone.utc)
@@ -2283,6 +2294,10 @@ class WorkerScheduler:
                             disk_doc.get("started_at_utc") or self.started_at_utc.strftime("%Y-%m-%d %H:%M UTC")
                         ),
                         "heartbeat_utc": str(disk_doc.get("heartbeat_utc") or now.strftime("%Y-%m-%d %H:%M:%S UTC")),
+                        "flock_skips_total": max(
+                            int(disk_doc.get("flock_skips_total", 0) or 0),
+                            int(self._flock_skips_total),
+                        ),
                         "jobs": merged_jobs,
                     }
                 else:
@@ -2372,13 +2387,21 @@ class WorkerScheduler:
                                     and (str(d.get("plane") or "") != self.plane or bool(d.get("in_process")))
                                 ]
                                 merged_jobs_out = own_jobs_list + other_plane_jobs
+                        own_plane_inproc = sum(
+                            1
+                            for d in merged_jobs_out
+                            if bool(d.get("in_process"))
+                            and str(d.get("name") or "") not in own_names
+                            and str(d.get("plane") or self.plane) == self.plane
+                        )
                         prev_plane_meta = dict(planes_meta.get(self.plane) or {})
                         planes_meta[self.plane] = {
                             **prev_plane_meta,
                             "started_at_utc": self.started_at_utc.strftime("%Y-%m-%d %H:%M UTC"),
                             "heartbeat_utc": now.strftime("%Y-%m-%d %H:%M:%S UTC"),
-                            "jobs_count": len(self.jobs),
+                            "jobs_count": len(self.jobs) + own_plane_inproc,
                             "build_sha": cur_build_sha,
+                            "flock_skips_total": int(self._flock_skips_total),
                         }
                     elif self._inprocess_runner is not None and isinstance(disk_doc, dict):
                         own_names = {j.name for j in self.jobs}
@@ -2387,16 +2410,8 @@ class WorkerScheduler:
                             for pk, pv in existing_planes.items():
                                 if isinstance(pv, dict):
                                     planes_meta[str(pk)] = dict(pv)
-                        if self.plane in planes_meta:
-                            prev_plane_meta = dict(planes_meta.get(self.plane) or {})
-                            planes_meta[self.plane] = {
-                                **prev_plane_meta,
-                                "started_at_utc": self.started_at_utc.strftime("%Y-%m-%d %H:%M UTC"),
-                                "heartbeat_utc": now.strftime("%Y-%m-%d %H:%M:%S UTC"),
-                                "jobs_count": len(self.jobs),
-                                "build_sha": cur_build_sha,
-                            }
                         disk_jobs_raw = disk_doc.get("jobs")
+                        inproc_jobs: list[dict[str, Any]] = []
                         if isinstance(disk_jobs_raw, list):
                             inproc_jobs = [
                                 dict(d)
@@ -2407,6 +2422,16 @@ class WorkerScheduler:
                                 and bool(d.get("in_process"))
                             ]
                             merged_jobs_out = own_jobs_list + inproc_jobs
+                        if self.plane in planes_meta:
+                            prev_plane_meta = dict(planes_meta.get(self.plane) or {})
+                            planes_meta[self.plane] = {
+                                **prev_plane_meta,
+                                "started_at_utc": self.started_at_utc.strftime("%Y-%m-%d %H:%M UTC"),
+                                "heartbeat_utc": now.strftime("%Y-%m-%d %H:%M:%S UTC"),
+                                "jobs_count": len(self.jobs) + len(inproc_jobs),
+                                "build_sha": cur_build_sha,
+                                "flock_skips_total": int(self._flock_skips_total),
+                            }
                     if len(merged_jobs_out) > 1:
                         job_order = _canonical_job_order()
                         merged_jobs_out.sort(
@@ -2415,6 +2440,14 @@ class WorkerScheduler:
                                 str(item.get("name") or ""),
                             )
                         )
+                    total_flock_skips = (
+                        max(
+                            int(self._flock_skips_total),
+                            sum(int(pm.get("flock_skips_total", 0) or 0) for pm in planes_meta.values()),
+                        )
+                        if planes_meta
+                        else int(self._flock_skips_total)
+                    )
                     payload = {
                         "service": "hl-worker",
                         "plane": "multi" if len(planes_meta) > 1 else self.plane,
@@ -2423,6 +2456,7 @@ class WorkerScheduler:
                         "heartbeat_utc": now.strftime("%Y-%m-%d %H:%M:%S UTC"),
                         "telegram_enabled": self.telegram_enabled,
                         "testnet_execution_enabled": _testnet_exec_enabled()[0],
+                        "flock_skips_total": total_flock_skips,
                         "jobs": merged_jobs_out,
                     }
                     if planes_meta:
@@ -2533,6 +2567,60 @@ class WorkerScheduler:
             self._stop_event.wait(timeout=min(self._dependency_poll_s, max(0.01, deadline - time.monotonic())))
         return bool(self._stop_event.is_set() and any(self._is_job_running(d) for d in dep_names))
 
+    def _record_flock_skip(self, job_name: str) -> None:
+        """Increment cross-process flock skip counter and persist to ``hl_worker_status.json``."""
+        with self._status_lock:
+            self._flock_skips_total += 1
+            entry = self._state.get(job_name)
+            if isinstance(entry, dict):
+                entry["flock_skips"] = int(entry.get("flock_skips", 0) or 0) + 1
+        try:
+            self.publish_status()
+        except Exception:
+            pass
+
+    def _maybe_run_batch_counterfactual_eval(self, job: JobSpec) -> dict[str, Any] | None:
+        """Offload post-exit & gate counterfactual evaluation from ``execution`` to ``batch`` plane.
+
+        Triggered after the 30-minute ``spot_perp_paper`` batch tick (``:27, :57``) so counterfactuals
+        stay fresh right after all 4 carry sleeves complete without stalling ``carry_risk_monitor``.
+        """
+        if job.name != "spot_perp_paper" or job.plane != "batch":
+            return None
+        if self.plane not in {"batch", "all"} or self._stop_event.is_set():
+            return None
+        if not self._counterfactual_lock.acquire(blocking=False):
+            return None
+        cf_fd: int | None = None
+        try:
+            cf_fd = self._acquire_process_lock("counterfactual_eval")
+            if cf_fd is None:
+                return None
+            eval_fn = self._counterfactual_evaluator
+            if eval_fn is None:
+                from hl_quant.hl_counterfactual import evaluate_counterfactuals as _eval_cf
+
+                eval_fn = _eval_cf
+            res = eval_fn(self.paper_dir)
+            if isinstance(res, dict):
+                print(
+                    "[hl-worker] batch counterfactual_eval completed: "
+                    f"post_exit={res.get('post_exit_trades_count', 0)} "
+                    f"rejected_gates={res.get('rejected_gates_count', 0)}",
+                    flush=True,
+                )
+            return res if isinstance(res, dict) else None
+        except Exception as exc:  # noqa: BLE001
+            print(
+                f"[hl-worker] batch counterfactual_eval failed (non-fatal): {_redact_worker_error(str(exc))}",
+                file=sys.stderr,
+                flush=True,
+            )
+            return None
+        finally:
+            self._release_process_lock(cf_fd)
+            self._counterfactual_lock.release()
+
     def run_job(self, job: JobSpec, *, force: bool = False) -> int:
         enabled, reason = job.is_enabled()
         if not enabled:
@@ -2556,6 +2644,7 @@ class WorkerScheduler:
         proc_lock_fd = self._acquire_process_lock(job.name)
         if proc_lock_fd is None:
             lock.release()
+            self._record_flock_skip(job.name)
             print(f"[hl-worker] skipping {job.name}: another process holds its run lock", flush=True)
             return 0
         ledger_lock: threading.Lock | None = None
@@ -2568,12 +2657,15 @@ class WorkerScheduler:
             if acquired is None:
                 self._release_process_lock(proc_lock_fd)
                 lock.release()
+                if not self._stop_event.is_set():
+                    self._record_flock_skip(job.name)
                 print(
                     f"[hl-worker] skipping {job.name}: timed out or stopped waiting for ledger lock {job.ledger_lock_name}",
                     flush=True,
                 )
                 return 0
             ledger_lock, ledger_proc_fd = acquired
+        run_post_counterfactual = False
         try:
             if self._wait_for_dependency(job.name):
                 return 0
@@ -2680,7 +2772,8 @@ class WorkerScheduler:
                     now_utc=end_dt,
                 )
             self.publish_status(end_dt)
-            return exit_code
+            run_post_counterfactual = exit_code == 0 and not interrupted
+            rc_out = exit_code
         finally:
             if ledger_proc_fd is not None:
                 self._release_process_lock(ledger_proc_fd)
@@ -2688,6 +2781,9 @@ class WorkerScheduler:
                 ledger_lock.release()
             self._release_process_lock(proc_lock_fd)
             lock.release()
+        if run_post_counterfactual:
+            self._maybe_run_batch_counterfactual_eval(job)
+        return rc_out
 
     def _acquire_ledger_lock(self, ledger_name: str, *, timeout_s: float = 120.0) -> tuple[threading.Lock, int] | None:
         """Serialize distinct jobs that read/write the same paper ledger (in-process & cross-process)."""

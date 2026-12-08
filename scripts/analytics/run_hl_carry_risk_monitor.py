@@ -122,6 +122,7 @@ def run_carry_risk_monitor(
     lock_timeout_s: float | None = None,
     output_json: Path | None = None,
     runner: Any = None,
+    skip_counterfactuals: bool = False,
 ) -> dict[str, Any]:
     """Execute ``--exit-only`` concurrently across all 4 carry sleeves with per-sleeve ledger ``flock``."""
     exec_fn = runner or subprocess.run
@@ -177,28 +178,32 @@ def run_carry_risk_monitor(
         futures = [pool.submit(_run_one, sleeve_id, cmd) for sleeve_id, cmd in cmds]
         results = [fut.result() for fut in futures]
     errors_count = sum(1 for entry in results if not entry["ok"])
+    flock_skips_count = sum(1 for entry in results if entry.get("skip_reason") == "ledger_lock_busy")
 
     cf_summary: dict[str, Any] | None = None
-    try:
-        src_dir = root / "src"
-        if str(src_dir) not in sys.path:
-            sys.path.insert(0, str(src_dir))
-        from hl_quant.hl_counterfactual import evaluate_counterfactuals
+    if not skip_counterfactuals:
+        try:
+            src_dir = root / "src"
+            if str(src_dir) not in sys.path:
+                sys.path.insert(0, str(src_dir))
+            from hl_quant.hl_counterfactual import evaluate_counterfactuals
 
-        cf_res = evaluate_counterfactuals(data_root)
-        cf_summary = {
-            "post_exit_trades_count": cf_res.get("post_exit_trades_count", 0),
-            "rejected_gates_count": cf_res.get("rejected_gates_count", 0),
-        }
-    except Exception:
-        cf_summary = None
+            cf_res = evaluate_counterfactuals(data_root)
+            cf_summary = {
+                "post_exit_trades_count": cf_res.get("post_exit_trades_count", 0),
+                "rejected_gates_count": cf_res.get("rejected_gates_count", 0),
+            }
+        except Exception:
+            cf_summary = None
 
     payload: dict[str, Any] = {
         "observed_at_utc": datetime.now(tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC"),
         "status": "ok" if errors_count == 0 else "partial_error",
         "errors_count": errors_count,
+        "flock_skips_count": flock_skips_count,
         "sleeves": results,
         **({"counterfactual": cf_summary} if cf_summary is not None else {}),
+        **({"counterfactual_skipped": True} if skip_counterfactuals else {}),
     }
     out_path = output_json or (data_root / "hl_carry_risk_monitor/latest.json")
     _write_json_atomic(out_path, payload)
@@ -210,12 +215,18 @@ def main(
     data_root: Path = typer.Option(ROOT / "data/paper", help="Paper data root directory"),
     timeout_s: float = typer.Option(120.0, min=5.0, max=600.0, help="Per-sleeve subprocess timeout (seconds)"),
     output_json: Path | None = typer.Option(None, help="Optional output summary JSON path"),
+    skip_counterfactuals: bool = typer.Option(
+        False,
+        "--skip-counterfactuals",
+        help="Skip counterfactual evaluation (offloaded to batch plane when invoked by scheduler)",
+    ),
 ) -> None:
     payload = run_carry_risk_monitor(
         root=ROOT,
         data_root=data_root,
         timeout_s=timeout_s,
         output_json=output_json,
+        skip_counterfactuals=skip_counterfactuals,
     )
     typer.echo(json.dumps(payload, default=str))
     if payload["errors_count"] > 0:

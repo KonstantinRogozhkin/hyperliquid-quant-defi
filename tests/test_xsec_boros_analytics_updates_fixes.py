@@ -563,8 +563,8 @@ def test_strategy_updates_aliases_mandates_and_all_13_trade_sources(tmp_path: Pa
     # All 13 strategies emit trade events into updates feed
     t0 = 1_796_000_000_000
     all_13 = [
-        ("spot_perp", "hl_spot_perp_paper"),
-        ("cross_dex", "hl_cross_dex_paper"),
+        ("spot_perp_paper", "hl_spot_perp_paper"),
+        ("cross_dex_paper", "hl_cross_dex_paper"),
         ("cex_dex_paper", "hl_cex_dex_paper"),
         ("stat_arb_paper", "hl_stat_arb_paper"),
         ("hip3_paper", "hl_hip3_paper"),

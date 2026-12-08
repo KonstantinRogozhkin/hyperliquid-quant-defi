@@ -38,7 +38,7 @@ class UnifiedPortfolioPromotionPolicy:
     min_cumulative_fee_savings_usd: float = 0.0
     max_optimizer_latency_p99_ms: float = 5.0
     max_weight_l1_drift_vs_autopilot: float = 0.35
-    latency_window_ticks: int = 168
+    latency_window_ticks: int = 48
     latency_epoch_min_ticks: int = 10
     require_zero_hard_violations: bool = True
     require_reconciliation_parity: bool = True
@@ -252,15 +252,28 @@ def _select_latency_rows(
 ) -> list[Mapping[str, Any]]:
     """Select trailing rolling/epoch rows for optimizer latency p99 so resolved historical spikes age out."""
     selected = list(rows)
+    min_ep = max(1, int(epoch_min_ticks))
     cur_sha = str(latest_snapshot.get("build_sha") or "").strip()
+    epoch_applied = False
     if cur_sha and selected:
         # Take the contiguous trailing block matching the active build_sha once it has enough samples.
         start_idx = len(selected)
         while start_idx > 0 and str(selected[start_idx - 1].get("build_sha") or "").strip() == cur_sha:
             start_idx -= 1
         epoch_rows = selected[start_idx:]
-        if len(epoch_rows) >= max(1, int(epoch_min_ticks)):
+        if len(epoch_rows) >= min_ep:
             selected = epoch_rows
+            epoch_applied = True
+    if not epoch_applied and selected:
+        cutoff_ms = _opt_float(latest_snapshot.get("deploy_epoch_cutoff_ms"))
+        if cutoff_ms is not None and cutoff_ms > 0.0:
+            cutoff_rows = [
+                r
+                for r in selected
+                if (ts := _opt_float(r.get("observed_at_ms"))) is not None and ts >= cutoff_ms
+            ]
+            if len(cutoff_rows) >= min_ep:
+                selected = cutoff_rows
     if window_ticks > 0 and len(selected) > window_ticks:
         selected = selected[-window_ticks:]
     return selected

@@ -588,7 +588,7 @@ def test_scheduler_wires_pr127_production_flags(tmp_path: Path) -> None:
 
     assert "--underwater-require-nonpositive-edge" in br_cmd
     assert "--use-market-margin-ratio" in br_cmd
-    assert "--min-streak-spacing-hours" in sp_cmd and "1.0" in sp_cmd
+    assert "--min-streak-spacing-hours" in sp_cmd and "0.85" in sp_cmd
     assert "--enforce-alo-maker-fee-floor" in sp_cmd
     assert "--entry-z" in sa_cmd and "2.2" in sa_cmd
     assert "--target-risk-usd" in sa_cmd and "1900" in sa_cmd

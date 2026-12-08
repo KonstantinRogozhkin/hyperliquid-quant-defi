@@ -321,3 +321,9 @@ bool_flags:
     default: true
     true_flag: "--perf-fee-hurdle-tier0"
     false_flag: "--no-perf-fee-hurdle-tier0"
+
+boros_sandbox:
+  # Intermediate 3%-5% sandbox cap while closed_trades < boros-min-closed-trades (15)
+  # when Boros holds >=2 active locked-ROE spread positions with positive expected ROE.
+  boros_sandbox_weight_cap: 0.05
+  boros_sandbox_min_open_positions: 2

@@ -632,6 +632,19 @@ def _build_trades_with_book_crosses(
     return merged or None
 
 
+def _is_legacy_synthetic_v1_control(bundle: ParameterBundle) -> bool:
+    """Detect legacy synthetic ``v1`` control params (``{"scale", "direction"}``) lacking v2 schema."""
+    keys = set(bundle.params.keys())
+    if keys == {"scale", "direction"}:
+        return True
+    return (
+        bundle.config_version == "v1"
+        and "mode" not in keys
+        and "target_weights" not in keys
+        and keys <= {"scale", "direction"}
+    )
+
+
 def run_shadow_evaluation_tick(
     data_root: Path,
     *,
@@ -658,6 +671,15 @@ def run_shadow_evaluation_tick(
         strategy_id=strategy_id,
     )
     active = store.get_active(strategy_id)
+    is_explicit_synthetic_eval = (
+        candidate_bundles is not None
+        and len(candidate_bundles) > 0
+        and all(
+            "mode" not in b.params and set(b.params.keys()) <= {"scale", "direction"}
+            for b in candidate_bundles
+        )
+    )
+    control_migrated_from_legacy = False
     if active is None:
         baseline = ParameterBundle(
             strategy_id=strategy_id,
@@ -668,6 +690,24 @@ def run_shadow_evaluation_tick(
             build_sha=_default_build_sha(),
         )
         active = store.set_active(baseline, reason="default_baseline_init", now_ms=ts_ms)
+    elif _is_legacy_synthetic_v1_control(active) and not is_explicit_synthetic_eval:
+        migrated = ParameterBundle(
+            strategy_id=strategy_id,
+            config_version="v2",
+            params={"mode": "autopilot_control", "baseline_source": control_baseline_source},
+            description="auto-migrated v2 real autopilot/xs_meta baseline control bundle",
+            created_at_ms=ts_ms,
+            build_sha=active.build_sha or _default_build_sha(),
+        )
+        active = store.set_active(
+            migrated,
+            reason="auto_migrate_legacy_synthetic_v1_control",
+            now_ms=ts_ms,
+        )
+        control_migrated_from_legacy = True
+        cp_legacy = _checkpoint_path(root)
+        if cp_legacy.is_file():
+            cp_legacy.unlink(missing_ok=True)
 
     if candidate_bundles is None:
         candidates, live_candidate_stats = discover_live_shadow_candidates(
@@ -855,6 +895,7 @@ def run_shadow_evaluation_tick(
         "snapshot_used": snapshot_used,
         "auto_discovered_candidates": auto_discovered,
         "control_baseline_source": control_baseline_source,
+        "control_migrated_from_legacy": control_migrated_from_legacy,
         "fallback_marked_coins_count": fallback_marked_coins_count,
         "live_candidate_stats": report_live_stats,
         "decisions": decisions_out,

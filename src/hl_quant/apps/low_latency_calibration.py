@@ -15,6 +15,7 @@ from hl_quant.alpha.mm.toxicity import (
 )
 from hl_quant.domain.factors import FactorStore
 from hl_quant.domain.instruments import (
+    HIP3_GROWTH_MAKER_FEE_BPS,
     InstrumentRegistry,
     canonicalize_coin,
     is_hip3_growth_market,
@@ -501,4 +502,99 @@ def merge_unified_mm_universe(
         else None
     )
     return res, next_coins
+
+
+@dataclass(slots=True)
+class _SpreadHysteresisState:
+    paused: bool = False
+    cooldown_until_ms: int = 0
+    last_reason: str = ""
+
+
+def compute_eff_spread_hysteresis_bounds(
+    eff_params: ASParams,
+    asset_spec: AssetSpec,
+) -> tuple[float, float]:
+    """Return ``(pause_bps, resume_bps)`` Schmitt-trigger bounds for ``compressed_book_spread``.
+
+    For default HIP-3 Growth (``min_book_spread_bps=1.2``, fee-scaled to ``1.10 bps``),
+    pauses when ``spread < 1.10 bps`` and requires ``spread >= 1.35 bps`` to resume.
+    """
+    raw_min = float(eff_params.min_book_spread_bps)
+    if not math.isfinite(raw_min) or raw_min <= 0.0:
+        return 0.0, 0.0
+    is_growth = bool(
+        asset_spec.growth_mode
+        or (eff_params.hip3_growth_mode and is_hip3_growth_market(asset_spec.coin))
+    )
+    if eff_params.fee_scale_min_book_spread and is_growth:
+        fee_floor = max(0.8, 2.0 * HIP3_GROWTH_MAKER_FEE_BPS + 0.5)
+        pause_bps = min(raw_min, fee_floor)
+        resume_bps = round(pause_bps + 0.25, 4)
+        return round(pause_bps, 4), resume_bps
+    pause_bps = max(0.0, round(raw_min - 0.10, 4))
+    resume_bps = round(raw_min + 0.15, 4)
+    return pause_bps, resume_bps
+
+
+class CompressedSpreadHysteresis:
+    """Schmitt-trigger + cooldown gate stopping ``compressed_book_spread`` cancel/resubmit chatter."""
+
+    def __init__(self) -> None:
+        self._states: dict[str, _SpreadHysteresisState] = {}
+
+    def clear(self, coin: str) -> None:
+        self._states.pop(coin, None)
+
+    def evaluate(
+        self,
+        coin: str,
+        *,
+        spread_bps: float,
+        ts_ms: int,
+        eff_params: ASParams,
+        asset_spec: AssetSpec,
+        decision_halt_reason: str | None,
+        had_active_quote: bool,
+        cooldown_ms: float = 12_000.0,
+    ) -> str | None:
+        """Return a ``compressed_book_spread*`` halt reason while latched/cooling, else ``None``."""
+        pause_bps, resume_bps = compute_eff_spread_hysteresis_bounds(eff_params, asset_spec)
+        is_compressed_halt = (
+            decision_halt_reason is not None
+            and str(decision_halt_reason).startswith("compressed_book_spread")
+        )
+        below_pause = pause_bps > 0.0 and math.isfinite(spread_bps) and spread_bps < pause_bps
+        eff_cd_ms = max(0, int(round(cooldown_ms))) if math.isfinite(cooldown_ms) else 0
+
+        if is_compressed_halt or below_pause:
+            st = self._states.get(coin)
+            if st is None:
+                st = _SpreadHysteresisState()
+                self._states[coin] = st
+            st.paused = True
+            st.last_reason = (
+                str(decision_halt_reason)
+                if is_compressed_halt
+                else f"compressed_book_spread:{spread_bps:.2f}bps<{pause_bps:.2f}bps"
+            )
+            if eff_cd_ms > 0 and (had_active_quote or st.cooldown_until_ms > 0):
+                st.cooldown_until_ms = max(st.cooldown_until_ms, int(ts_ms) + eff_cd_ms)
+            return st.last_reason
+
+        if decision_halt_reason is not None:
+            return None
+
+        st = self._states.get(coin)
+        if st is None or not st.paused:
+            return None
+
+        if resume_bps > 0.0 and math.isfinite(spread_bps) and spread_bps < resume_bps:
+            return f"compressed_book_spread_hysteresis:{spread_bps:.2f}bps<{resume_bps:.2f}bps"
+        if st.cooldown_until_ms > 0 and int(ts_ms) < st.cooldown_until_ms:
+            rem_s = (st.cooldown_until_ms - int(ts_ms)) / 1000.0
+            return f"compressed_book_spread_cooldown:{rem_s:.1f}s_rem"
+
+        self._states.pop(coin, None)
+        return None
 

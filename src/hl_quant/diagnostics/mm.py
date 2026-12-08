@@ -177,9 +177,31 @@ def build_mm_diagnostics_payload(data_root: Path) -> dict[str, Any]:
                 hip3_full_spreads.append(med_bk_sp)
             else:
                 hypercore_full_spreads.append(med_bk_sp)
-        lt_ms = _opt_f(csum.get("quote_lifetime_p50_ms"))
-        if lt_ms is not None and lt_ms > 0:
-            lifetimes_sec.append(lt_ms / 1000.0)
+        if not is_paused:
+            raw_lts = csum.get("quote_lifetimes_ms")
+            measured_lts = (
+                sorted(
+                    float(v)
+                    for v in raw_lts
+                    if isinstance(v, (int, float))
+                    and not isinstance(v, bool)
+                    and math.isfinite(float(v))
+                    and float(v) > 0.0
+                )
+                if isinstance(raw_lts, list)
+                else []
+            )
+            if measured_lts:
+                n_lt = len(measured_lts)
+                lt_ms: float | None = (
+                    measured_lts[n_lt // 2]
+                    if (n_lt % 2 == 1)
+                    else 0.5 * (measured_lts[n_lt // 2 - 1] + measured_lts[n_lt // 2])
+                )
+            else:
+                lt_ms = _opt_f(csum.get("quote_lifetime_p50_ms"))
+            if lt_ms is not None and lt_ms > 0:
+                lifetimes_sec.append(lt_ms / 1000.0)
 
         # Toxicity / arrival calibration window precedence:
         # 1) explicit calibration_window_sec

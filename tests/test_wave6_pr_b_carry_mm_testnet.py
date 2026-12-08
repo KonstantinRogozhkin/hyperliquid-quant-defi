@@ -279,7 +279,7 @@ def test_carry_risk_monitor_forwards_matching_scheduler_exit_flags(tmp_path: Pat
     cx_cmd = cmds["cex_dex_paper"]
     assert "--cex-entry-blackout-min" in cx_cmd and "15.0" in cx_cmd
     assert "--cex-soft-exit-blackout-min" in cx_cmd and "25.0" in cx_cmd
-    assert "--min-streak-spacing-hours" in cx_cmd and "1.5" in cx_cmd
+    assert "--min-streak-spacing-hours" in cx_cmd and "1.35" in cx_cmd
     assert "--underwater-roe-exit-gap-apr-pct" in cx_cmd and "0.5" in cx_cmd
     assert "--streak-decay-hysteresis" in cx_cmd
     hp_cmd = cmds["hip3_paper"]

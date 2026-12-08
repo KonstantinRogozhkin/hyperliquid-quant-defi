@@ -133,6 +133,8 @@ export interface WorkerJobStatus {
 export interface WorkerPlaneStatus {
   started_at_utc?: string;
   heartbeat_utc?: string;
+  in_process_heartbeat_utc?: string | null;
+  build_sha?: string | null;
   jobs_count?: number;
   [key: string]: unknown;
 }
@@ -330,6 +332,7 @@ export interface CrossDexOpp {
   depth_be_10k_h?: number | null;
   depth_50k_ok?: boolean;
   hl_vol_m?: number;
+  oi_missing?: boolean;
 }
 
 export interface CrossDexPosition {
@@ -340,6 +343,7 @@ export interface CrossDexPosition {
   leg_notional_usd: number;
   hours_held: number;
   entry_spread_apr_pct: number;
+  entry_apr_pct?: number | null;
   live_spread_apr_pct: number;
   entry_l2_slip_bps: number;
   entry_exec_basis_bps: number;
@@ -466,6 +470,22 @@ export interface SystemHealthFlags {
   }>;
 }
 
+export interface EvmPoolArbRow {
+  dex?: string;
+  label?: string;
+  executable?: boolean;
+  execution_blocked_reason?: string | null;
+  [key: string]: unknown;
+}
+
+export interface AlphaPaperState {
+  equity_usd?: number;
+  cum_funding_usd?: number;
+  cum_price_pnl_usd?: number | null;
+  cum_costs_usd?: number;
+  [key: string]: unknown;
+}
+
 export interface OverviewPayload {
   generated_at_utc: string;
   build_info?: BuildInfo;
@@ -479,6 +499,7 @@ export interface OverviewPayload {
     return_pct: number;
     active_positions: number;
     cum_funding_usd?: number;
+    cum_price_pnl_usd?: number | null;
     cum_costs_usd?: number;
     nav_guard_triggers?: number;
     nav_guard_triggered?: boolean;
@@ -578,21 +599,21 @@ export interface OverviewPayload {
     observed_at_utc?: string;
     chain?: Record<string, unknown>;
     l1_read_oracles?: Array<Record<string, unknown>>;
-    evm_arb?: Array<Record<string, unknown>>;
+    evm_arb?: Array<EvmPoolArbRow>;
     vaults?: Array<Record<string, unknown>>;
   } | null;
   mm_calibration?: Record<string, CoinCalibration> | null;
   mm_session?: (Record<string, unknown> & { feature_health?: MmFeatureHealth }) | null;
   mm_paper_queue?: (Record<string, unknown> & { feature_health?: MmFeatureHealth }) | null;
-  stat_arb_paper?: Record<string, unknown> | null;
+  stat_arb_paper?: AlphaPaperState | null;
   boros_paper?: Record<string, unknown> | null;
-  micro_alpha_paper?: Record<string, unknown> | null;
-  xsec_alpha_paper?: Record<string, unknown> | null;
-  xs_funding_shock_paper?: Record<string, unknown> | null;
-  xs_session_vol_paper?: Record<string, unknown> | null;
-  xs_clv_pressure_paper?: Record<string, unknown> | null;
-  xs_funding_vr_paper?: Record<string, unknown> | null;
-  listing_short_paper?: Record<string, unknown> | null;
+  micro_alpha_paper?: AlphaPaperState | null;
+  xsec_alpha_paper?: AlphaPaperState | null;
+  xs_funding_shock_paper?: AlphaPaperState | null;
+  xs_session_vol_paper?: AlphaPaperState | null;
+  xs_clv_pressure_paper?: AlphaPaperState | null;
+  xs_funding_vr_paper?: AlphaPaperState | null;
+  listing_short_paper?: AlphaPaperState | null;
   hlp_hedge?: Record<string, unknown> | null;
   hlp_metrics?: Record<string, unknown> | null;
   system_health_flags?: SystemHealthFlags | null;
@@ -636,6 +657,8 @@ export interface PaybackStrategyRow {
   breakeven_required_usd: number;
   earned_carry_usd: number;
   basis_mtm_usd: number;
+  alpha_price_pnl_usd?: number | null;
+  alpha_price_pnl_by_sleeve_usd?: Record<string, number> | null;
   fees_recovered_pct: number;
   raw_fees_recovered_pct: number;
   gross_carry_per_day_usd: number;
@@ -677,6 +700,7 @@ export interface PaybackOpenPositionRow {
   carry_payback_pct?: number;
   carry_per_day_usd: number;
   live_apr_pct: number;
+  entry_apr_pct?: number | null;
   eta_breakeven_hours: number | null;
   status_code: string;
   status_en: string;
@@ -824,6 +848,7 @@ export interface SpotPerpPosition {
   effective_perp_leverage: number;
   perp_liq_distance_pct: number;
   live_funding_apr_pct: number;
+  entry_apr_pct?: number | null;
   cum_funding_usd: number;
   net_pnl_usd: number;
   hours_held: number;
@@ -877,6 +902,14 @@ export interface AutopilotCtaAsset {
   target_weight: number;
 }
 
+export interface AutopilotTreasuryPool {
+  master_tier0_reserve_usd?: number;
+  sleeve_swept_treasury_usd?: number;
+  standalone_sleeves_swept_usd?: number | null;
+  sleeve_in_centralized_treasury?: string[];
+  pullback_active_sleeves?: string[];
+}
+
 export interface AutopilotState {
   starting_capital_usd: number;
   gross_equity_usd: number;
@@ -889,6 +922,10 @@ export interface AutopilotState {
   cum_mgmt_fee_usd: number;
   cum_perf_fee_usd: number;
   cum_rebalance_cost_usd: number;
+  overlay_rebal_cost_usd?: number | null;
+  reconstructed_cum_rebalance_cost_usd?: number | null;
+  rebalance_cost_reconciliation_adj_usd?: number | null;
+  treasury_pool?: AutopilotTreasuryPool | null;
   observed_at_utc?: string;
   sleeves: AutopilotSleeveRow[];
   cta_state?: {
@@ -907,7 +944,59 @@ export interface AutopilotState {
     max_weight_drift_pct: number;
     rebalanced_this_tick: boolean;
     nav_guard_triggered?: boolean;
+    policy_floor_cold_start_payback_override?: boolean | null;
   };
+}
+
+export interface AutopilotAttributionPayload {
+  window?: string;
+  deploy_epoch?: DeployEpochInfo;
+  master_net_pnl_itd_usd?: number;
+  window_pnl_usd?: number | null;
+  window_turnover_usd?: number;
+  window_rebalance_cost_usd?: number;
+  cum_rebalance_cost_usd?: number;
+  overlay_rebal_cost_usd?: number | null;
+  bootstrap_cost_usd?: number;
+  ongoing_rebalance_cost_usd?: number;
+  cum_fees_usd?: number;
+  unattributed_pnl_usd?: number | null;
+  unattributed_pnl_threshold_usd?: number | null;
+  unattributed_pnl_breakdown_usd?: Record<string, number | null>;
+  max_sleeve_nav_move_24h_pct?: number | null;
+  reconciliation?: Record<string, unknown>;
+  sleeves?: Array<Record<string, unknown>>;
+  rebalances?: Array<Record<string, unknown>>;
+  [key: string]: unknown;
+}
+
+export interface GateRejectionEvent {
+  strategy?: string;
+  strategy_id?: string;
+  mode?: string;
+  symbol?: string;
+  venue?: string;
+  apr_pct?: number | null;
+  entry_apr_pct?: number | null;
+  realized_24h_apr_pct?: number | null;
+  reason?: string;
+  reason_raw?: string;
+  gate_class?: "safety" | "economics" | "liquidity" | "timing" | string | null;
+  detail?: string;
+  failed_gates?: string[];
+  shadow_net_pnl_24h_bps?: number | null;
+  shadow_outcome_24h?: Record<string, unknown> | null;
+  ts_ms?: number;
+  observed_at_utc?: string | null;
+}
+
+export interface GatesDiagnosticsPayload {
+  window?: string;
+  deploy_epoch?: DeployEpochInfo;
+  total_rejections?: number;
+  top_rejected?: GateRejectionEvent[];
+  shadow_items?: GateRejectionEvent[];
+  [key: string]: unknown;
 }
 
 export interface HorizonMetrics {
@@ -1290,6 +1379,11 @@ export interface LiveArbSpreadRow {
   venue_vol_m: number;
   hl_oi_m: number;
   venue_oi_m: number;
+  oi_missing?: boolean;
+  hl_oi_missing?: boolean;
+  venue_oi_missing?: boolean;
+  hl_open_interest_usd?: number | null;
+  venue_open_interest_usd?: number | null;
   effective_breakeven_hours?: number | null;
   est_bbo_slip_bps?: number | null;
   hl_oracle_dev_bps?: number | null;
@@ -1338,6 +1432,11 @@ export interface LiveArbDepthPayload {
   coin: string;
   venue: string;
   venue_label: string;
+  leg_a_venue?: string;
+  leg_a_label?: string;
+  leg_b_venue?: string;
+  leg_b_label?: string;
+  direction?: string;
   short_hl: boolean;
   clip_usd: number;
   observed_at_utc: string;
@@ -1345,6 +1444,8 @@ export interface LiveArbDepthPayload {
   mark_basis_bps: number | null;
   hl_spread_apr_pct?: number | null;
   venue_spread_apr_pct?: number | null;
+  leg_a_spread_apr_pct?: number | null;
+  leg_b_spread_apr_pct?: number | null;
   spread_apr_pct: number | null;
   maker_rt_bps: number;
   taker_rt_bps: number;
@@ -1595,10 +1696,68 @@ export interface InvariantsSummary {
   warning: number;
 }
 
+export interface DeployEpochSegment {
+  epoch_id?: string;
+  build_sha?: string;
+  config_hash?: string | null;
+  started_at_utc?: string | null;
+  ended_at_utc?: string | null;
+  start_ms?: number;
+  end_ms?: number;
+  duration_hours?: number;
+  meets_min_duration?: boolean;
+  ticks_count?: number;
+  trades_count?: number;
+  net_pnl_usd?: number;
+  fees_usd?: number;
+  return_pct?: number | null;
+  sharpe?: number | null;
+  max_dd_pct?: number | null;
+  [key: string]: unknown;
+}
+
+export interface SleeveDeployEpochSummary {
+  strategy_id?: string;
+  current_epoch?: DeployEpochSegment | null;
+  prior_epochs?: DeployEpochSegment[];
+  filtered_short_epochs_count?: number;
+  epoch_delta_vs_prior?: Record<string, unknown>;
+}
+
+export interface DeployEpochsPortfolioSummary {
+  current_build_sha?: string;
+  api_build_sha?: string | null;
+  current_epoch_hours?: number;
+  current_epoch_net_pnl_usd?: number;
+  prior_epochs_net_pnl_usd?: number;
+  current_epoch_fees_usd?: number;
+  prior_epochs_fees_usd?: number;
+  current_epoch_trades_count?: number;
+  prior_epochs_trades_count?: number;
+  active_sleeves_in_current_epoch?: number;
+  sleeves_with_prior_epochs?: number;
+  excluded_experimental_sleeves?: string[];
+  is_clean_post_deploy_sample?: boolean;
+}
+
+export interface DeployEpochsComparison {
+  current_build_sha?: string;
+  api_build_sha?: string | null;
+  min_epoch_hours?: number;
+  current_epoch_hours?: number;
+  current_epoch_net_pnl_usd?: number;
+  prior_epochs_net_pnl_usd?: number;
+  is_clean_post_deploy_sample?: boolean;
+  portfolio_summary?: DeployEpochsPortfolioSummary | null;
+  sleeves?: Record<string, SleeveDeployEpochSummary>;
+  autopilot?: SleeveDeployEpochSummary | null;
+}
+
 export interface DoctorDiagnosticsPayload {
   generated_at_utc: string;
   window: string;
   deploy_epoch: DeployEpochInfo;
+  deploy_epochs?: DeployEpochsComparison | null;
   overall_status: "OK" | "WARN" | "CRIT" | string;
   summary: {
     total_checks: number;
@@ -1610,6 +1769,7 @@ export interface DoctorDiagnosticsPayload {
   invariants_summary?: InvariantsSummary;
   invariants?: SystemInvariantItem[];
   active_anomalies?: ActiveAnomaly[];
+  unattributed_pnl_threshold_usd?: number | null;
 }
 
 export interface ReconciliationBridgePayload {
@@ -1978,6 +2138,7 @@ export interface V2ShadowDecision {
   reasons?: string[];
   paired_tstat?: number | null;
   sharpe_delta?: number | null;
+  sharpe_delta_ready?: boolean | null;
   [key: string]: unknown;
 }
 
@@ -1990,6 +2151,7 @@ export interface V2ShadowRunnerSummary {
   build_sha: string | null;
   candidates_count: number;
   approved_count: number;
+  control_migrated_from_legacy?: boolean | null;
   decisions: V2ShadowDecision[];
 }
 

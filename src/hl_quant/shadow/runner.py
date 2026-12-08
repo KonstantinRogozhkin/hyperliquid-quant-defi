@@ -160,6 +160,19 @@ def _compute_paired_tstat(control_rets: list[float], candidate_rets: list[float]
     return float(tstat) if math.isfinite(tstat) else 0.0
 
 
+def _compute_guarded_sharpe_delta(
+    ctrl: VariantMetrics, cand: VariantMetrics, ctrl_rets: list[float], cand_rets: list[float]
+) -> tuple[float, bool]:
+    """Return ``(sharpe_delta, ready)`` requiring >=72h clean observation and >=30 non-zero ticks."""
+    if min(ctrl.clean_hours, cand.clean_hours) + 1e-9 < 72.0:
+        return 0.0, False
+    nz_ctrl = sum(1 for r in ctrl_rets if math.isfinite(r) and abs(r) > 1e-12)
+    nz_cand = sum(1 for r in cand_rets if math.isfinite(r) and abs(r) > 1e-12)
+    if max(nz_ctrl, nz_cand) < 30:
+        return 0.0, False
+    return cand.sharpe - ctrl.sharpe, True
+
+
 # --------------------------------------------------------------------------- 1. ParameterBundle & ParameterStore
 
 
@@ -792,10 +805,12 @@ class ShadowRunner:
         for cid in self._candidate_ids:
             cand_m = self.get_metrics(cid)
             ctrl_r, cand_r = self.get_paired_returns(cid)
+            s_delta, s_ready = _compute_guarded_sharpe_delta(ctrl_metrics, cand_m, ctrl_r, cand_r)
             comparisons[cid] = {
                 "paired_samples": len(ctrl_r),
                 "paired_tstat": round(_compute_paired_tstat(ctrl_r, cand_r), 6),
-                "sharpe_delta": round(cand_m.sharpe - ctrl_metrics.sharpe, 6),
+                "sharpe_delta": round(s_delta, 6),
+                "sharpe_delta_ready": s_ready,
                 "net_return_delta_pct": round(cand_m.net_return_pct - ctrl_metrics.net_return_pct, 6),
                 "max_dd_delta_pct": round(cand_m.max_drawdown_pct - ctrl_metrics.max_drawdown_pct, 6),
             }
@@ -1068,7 +1083,7 @@ class ForwardJudgePromoter:
         ctrl_rets, cand_rets = runner.get_paired_returns(candidate_id)
 
         paired_tstat = _compute_paired_tstat(ctrl_rets, cand_rets)
-        sharpe_delta = cand.sharpe - ctrl.sharpe
+        sharpe_delta, sharpe_delta_ready = _compute_guarded_sharpe_delta(ctrl, cand, ctrl_rets, cand_rets)
         net_return_delta_pct = cand.net_return_pct - ctrl.net_return_pct
         max_dd_delta_pct = cand.max_drawdown_pct - ctrl.max_drawdown_pct
         clean_hours = min(ctrl.clean_hours, cand.clean_hours)
@@ -1117,7 +1132,7 @@ class ForwardJudgePromoter:
         underperf_reasons: list[str] = []
         if net_return_delta_pct <= 0.0:
             underperf_reasons.append(f"underperforms_net_return:{net_return_delta_pct:.4f}%<=0")
-        sharpe_unmeasured = cand.sharpe == 0.0 and ctrl.sharpe == 0.0 and len(cand_rets) < 10
+        sharpe_unmeasured = not sharpe_delta_ready
         if sharpe_delta < 0.0 or (sharpe_delta == 0.0 and not sharpe_unmeasured):
             underperf_reasons.append(f"underperforms_sharpe:{sharpe_delta:.4f}<=0")
         if paired_tstat <= 0.0:

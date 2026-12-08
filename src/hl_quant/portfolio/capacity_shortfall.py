@@ -53,6 +53,8 @@ class CapacityShortfallConfig:
     max_shortfall_haircut_bps: float = 50.0
     idle_floor_release_threshold_deployed_frac: float = 0.05
     min_retained_floor_frac: float = 0.15
+    partial_idle_release_threshold_deployed_frac: float = 0.35
+    partial_idle_safety_buffer_frac: float = 0.15
 
 
 def compute_marginal_capacity_apr_pct(
@@ -152,16 +154,21 @@ def compute_dynamic_idle_floor_release(
     *,
     config: CapacityShortfallConfig | None = None,
 ) -> dict[str, Any]:
-    """Smoothly release idle floor weight from empty, under-deployed sleeves.
+    """Smoothly release idle floor weight from empty or under-deployed sleeves.
 
-    Sleeves with ``open_positions == 0`` and ``deployed_frac < threshold`` smoothly
-    scale their retained floor fraction linearly from ``min_retained_floor_frac`` (at
-    ``deployed_frac == 0``) up to ``1.0`` (at ``deployed_frac >= threshold``). Active
-    sleeves with open positions retain 100% of their base floor.
+    - Sleeves with ``open_positions == 0`` and ``deployed_frac < threshold`` smoothly
+      scale their retained floor fraction linearly from ``min_retained_floor_frac`` (at
+      ``deployed_frac == 0``) up to ``1.0`` (at ``deployed_frac >= threshold``).
+    - Sleeves with ``deployed_frac < partial_idle_release_threshold_deployed_frac``
+      (default ``0.35``, even when ``open_positions >= 1``) release unused floor slack
+      while retaining ``max(min_retained_floor_frac, deployed_frac + safety_buffer)``
+      to cover active deployment plus safety headroom.
     """
     cfg = config or CapacityShortfallConfig()
     threshold = max(1e-9, _finite(cfg.idle_floor_release_threshold_deployed_frac, 0.05))
     min_retained = max(0.0, min(1.0, _finite(cfg.min_retained_floor_frac, 0.15)))
+    partial_threshold = max(0.0, min(1.0, _finite(cfg.partial_idle_release_threshold_deployed_frac, 0.35)))
+    safety_buffer = max(0.0, min(1.0, _finite(cfg.partial_idle_safety_buffer_frac, 0.15)))
 
     adjusted_floors: dict[str, float] = {}
     released_by_sleeve: dict[str, float] = {}
@@ -180,6 +187,10 @@ def compute_dynamic_idle_floor_release(
             retained_frac = min_retained + (1.0 - min_retained) * ramp
             adjusted = base_floor * retained_frac
             released = max(0.0, base_floor - adjusted)
+        elif deployed < partial_threshold:
+            retained_frac = max(min_retained, min(1.0, deployed + safety_buffer))
+            adjusted = base_floor * retained_frac
+            released = max(0.0, base_floor - adjusted)
         else:
             adjusted = base_floor
             released = 0.0
@@ -193,4 +204,6 @@ def compute_dynamic_idle_floor_release(
         "released_by_sleeve": released_by_sleeve,
         "threshold_deployed_frac": float(threshold),
         "min_retained_floor_frac": float(min_retained),
+        "partial_threshold_deployed_frac": float(partial_threshold),
+        "partial_safety_buffer_frac": float(safety_buffer),
     }

@@ -299,14 +299,14 @@ groups:
           description: "hl_onchain_events/latest_snapshot.json has not refreshed for > 45 minutes; H2/H5/H6 on-chain alerts are blind. Check the onchain_events job."
 
       - alert: HLPaybackFeeChurnHigh
-        expr: hl_payback_fee_to_carry_ratio > 1.2
+        expr: hl_payback_fee_to_carry_ratio{strategy!~"stat_arb_paper|mm_paper_queue"} > 1.2
         for: 24h
         labels:
           severity: warning
           service: hyperliquid-quant-defi
         annotations:
           summary: "Strategy fee churn exceeds live carry (>1.2x) for 24h on {{ $labels.strategy }}"
-          description: "hl_payback_fee_to_carry_ratio for {{ $labels.strategy }} has stayed above 1.2x for 24h; inspect rotation frequency and min-hold filters."
+          description: "hl_payback_fee_to_carry_ratio for carry strategy {{ $labels.strategy }} has stayed above 1.2x for 24h; inspect rotation frequency and min-hold filters."
 
       - alert: HLPaybackNegativeCarryVelocity
         expr: hl_payback_net_carry_per_day_usd{strategy="autopilot"} < 0
@@ -349,14 +349,14 @@ groups:
           description: "Inspect GET /api/v1/diagnostics/doctor to see which alpha, ROE, MM, or allocator invariant raised WARN."
 
       - alert: HLCarryNegativeExcessROE
-        expr: hl_position_excess_roe_vs_tier0_pct < 0
+        expr: hl_position_excess_roe_vs_tier0_pct < -0.5
         for: 30m
         labels:
           severity: warning
           service: hyperliquid-quant-defi
         annotations:
-          summary: "Carry position {{ $labels.strategy }}/{{ $labels.coin }} ROE below Tier-0 ({{ $value | humanize }}%)"
-          description: "Open carry position earns less capital-adjusted ROE on total locked capital than the Tier-0 lending benchmark."
+          summary: "Carry position {{ $labels.strategy }}/{{ $labels.coin }} ROE > 0.5 pp below Tier-0 ({{ $value | humanize }}%)"
+          description: "Open carry position earns > 0.5 pp less capital-adjusted ROE on total locked capital than the Tier-0 lending benchmark (aligned with Doctor INV-04)."
 
       - alert: HLTradePrematureExitChurn
         expr: hl_trade_premature_exits_24h_total >= 3
@@ -379,14 +379,16 @@ groups:
           description: "Inspect GET /api/v1/mm/diagnostics for horizon_calibration_audit, venue_fee_viability, and paused coins."
 
       - alert: HLAutopilotUnattributedPnLHigh
-        expr: hl_autopilot_unattributed_pnl_abs_usd > 5.0 or hl_autopilot_target_jump_turnover_24h_pct > 20.0
+        expr: >-
+          (hl_autopilot_unattributed_pnl_abs_usd > (hl_autopilot_unattributed_pnl_threshold_usd or vector(5.0)))
+          or (hl_autopilot_target_jump_turnover_24h_pct > 20.0 and hl_autopilot_max_sleeve_nav_move_24h_pct < 0.5)
         for: 15m
         labels:
           severity: warning
           service: hyperliquid-quant-defi
         annotations:
-          summary: "Autopilot unattributed PnL > $5 or 24h target-jump turnover > 20%"
-          description: "Inspect GET /api/v1/autopilot/attribution for unattributed_pnl_breakdown_usd and drift_breakdown."
+          summary: "Autopilot unattributed PnL > INV-01 tolerance or 24h target-jump turnover > 20% on flat sleeve NAVs"
+          description: "Inspect GET /api/v1/autopilot/attribution for unattributed_pnl_breakdown_usd (Doctor INV-01 threshold 0.02*|gross_pnl|+$5) and drift_breakdown (target-jump turnover >20% with max sleeve NAV move <0.5%)."
 
       - alert: HLGatePassRateAnomaly
         expr: hl_gate_pass_rate_24h_pct == 0

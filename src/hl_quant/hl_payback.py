@@ -2346,8 +2346,8 @@ def build_payback_payload(
             current_equity_usd=sa_eq,
             sunk_entry_fees_usd=sa_costs,
             est_exit_cost_usd=sa_exit_cost,
-            earned_carry_usd=max(0.0, sa_pair_pnl) + sa_idle_yield,
-            basis_mtm_usd=min(0.0, sa_pair_pnl),
+            earned_carry_usd=sa_idle_yield,
+            basis_mtm_usd=0.0,
             gross_carry_per_day_usd=sa_daily + sa_res_daily,
             mgmt_fee_per_day_usd=0.0,
             open_positions_count=len(sa_pos_list),
@@ -2367,6 +2367,7 @@ def build_payback_payload(
             idle_reason_en="In cash — awaiting cointegrated z-score entry",
             idle_reason_ru="В кэше — ждёт сигнал коинтеграции",
         )
+        sa_row["alpha_price_pnl_usd"] = round(sa_pair_pnl, 2)
 
     # 4. Paper Metamodel HL+CEX ($100k)
     mm_start = _sf((mm_paper or {}).get("starting_capital_usd"), _sf(mm_state.get("starting_capital_usd"), 100_000.0))
@@ -2493,7 +2494,7 @@ def build_payback_payload(
     if cx_row is not None:
         sleeve_by_name["cex_dex_paper"] = (cx_eq, cx_days, cx_total_daily, cx_fund + cx_idle_yield, cx_costs, cx_open_entry_costs, cx_exit_cost, cx_active_ntl, cx_swept, len(cx_pos_list))
     if sa_row is not None:
-        sleeve_by_name["stat_arb_paper"] = (sa_eq, sa_days, sa_daily + sa_res_daily, max(0.0, sa_pair_pnl) + sa_idle_yield, sa_costs, sa_open_entry_costs, sa_exit_cost, sa_active_ntl, sa_swept, len(sa_pos_list))
+        sleeve_by_name["stat_arb_paper"] = (sa_eq, sa_days, sa_daily + sa_res_daily, sa_idle_yield, sa_costs, sa_open_entry_costs, sa_exit_cost, sa_active_ntl, sa_swept, len(sa_pos_list))
 
     # Additional active paper sleeves (xsec_alpha, xs_funding_shock, micro_alpha, boros) for complete Autopilot payback tracking
     _extra_sleeve_specs = (
@@ -2506,6 +2507,8 @@ def build_payback_payload(
         ("boros_paper", "hl_boros_paper", 50_000.0, 0.0005),
     )
     sleeve_alpha_price_pnl: dict[str, float] = {}
+    if sa_row is not None:
+        sleeve_alpha_price_pnl["stat_arb_paper"] = sa_pair_pnl
     _fallback_t0_apr_pb = resolve_live_reserve_benchmark_apr(data_root)[0]
     for _es_id, _es_folder, _es_default_start, _es_exit_rate in _extra_sleeve_specs:
         _es_state = _read_json(data_root / _es_folder / "state.json")
@@ -2574,6 +2577,7 @@ def build_payback_payload(
     ap_gross_daily = 0.0
     ap_earned_carry = 0.0
     ap_alpha_price_pnl = 0.0
+    ap_alpha_price_pnl_by_sleeve: dict[str, float] = {}
     ap_exit_cost = 0.0
     ap_active_ntl = 0.0
     ap_reserve_ntl = 0.0
@@ -2603,7 +2607,11 @@ def build_payback_payload(
                 ap_gross_daily += b_daily * live_ratio
                 ap_earned_carry += b_carry * live_ratio * hist_overlap
                 if s_name in sleeve_alpha_price_pnl:
-                    ap_alpha_price_pnl += sleeve_alpha_price_pnl[s_name] * live_ratio * hist_overlap
+                    _s_alpha_pnl = sleeve_alpha_price_pnl[s_name] * live_ratio * hist_overlap
+                    ap_alpha_price_pnl += _s_alpha_pnl
+                    ap_alpha_price_pnl_by_sleeve[s_name] = round(
+                        ap_alpha_price_pnl_by_sleeve.get(s_name, 0.0) + _s_alpha_pnl, 2
+                    )
                 ap_sunk_fees += max(b_open_c * live_ratio, b_costs * live_ratio * hist_overlap)
                 ap_exit_cost += b_exit * live_ratio
                 ap_active_ntl += b_act * live_ratio
@@ -2886,7 +2894,7 @@ def build_payback_payload(
                 ap_rebal_span_d = max(min(ap_days, 14.0), span_d, 1.0)
     ap_rebal_daily = ap_post_reb / ap_rebal_span_d
     ap_daily_fee_burn = ap_mgmt_daily + ap_rebal_daily
-    ap_basis_mtm = (ap_eq - ap_start) - ap_earned_carry + ap_sunk_fees
+    ap_basis_mtm = (ap_eq - ap_start) - ap_earned_carry - ap_alpha_price_pnl + ap_sunk_fees
     ap_tag = _fmt_cap_tag(ap_start)
     ap_row = _finalize_strategy_row(
         strategy_id="autopilot",
@@ -2921,6 +2929,7 @@ def build_payback_payload(
     ap_row["gross_equity_usd"] = round(ap_gross_eq, 2)
     ap_row["net_equity_usd"] = round(ap_eq, 2)
     ap_row["alpha_price_pnl_usd"] = round(ap_alpha_price_pnl, 2)
+    ap_row["alpha_price_pnl_by_sleeve_usd"] = dict(sorted(ap_alpha_price_pnl_by_sleeve.items()))
 
     # 6. Live Hyperliquid Testnet ALO
     tn_cap_base = max(
@@ -3245,6 +3254,15 @@ def build_payback_payload(
                 if str(c_o) not in recent_oracle_blocked:
                     recent_oracle_blocked.append(str(c_o))
 
+    def _classify_carry_churn_verdict(daily_carry: float, daily_fees: float) -> str:
+        if daily_carry <= 0.01 and daily_fees <= 0.01:
+            return "idle_cash"
+        if daily_carry <= 0.01 or daily_fees > daily_carry:
+            return "fee_churn_warning"
+        if (daily_fees / daily_carry) >= 0.50:
+            return "watch_carry"
+        return "healthy_carry"
+
     sp_churn_costs = _sleeve_churn_cost_usd(
         sp_ticks_df,
         "tick_costs_usd",
@@ -3253,11 +3271,7 @@ def build_payback_payload(
         open_positions=sp_pos_list,
     )
     sp_daily_fees = sp_churn_costs / max(sp_days, 1.0)
-    sp_verdict = (
-        "idle_cash"
-        if (sp_gross_daily <= 0.01 and sp_daily_fees <= 0.01)
-        else ("healthy_carry" if sp_gross_daily >= sp_daily_fees else "fee_churn_warning")
-    )
+    sp_verdict = _classify_carry_churn_verdict(sp_gross_daily, sp_daily_fees)
 
     cd_churn_costs = _sleeve_churn_cost_usd(
         cd_ticks_df,
@@ -3267,11 +3281,7 @@ def build_payback_payload(
         open_positions=cd_pos_list,
     )
     cd_daily_fees = cd_churn_costs / max(cd_days, 1.0)
-    cd_verdict = (
-        "idle_cash"
-        if (cd_total_daily <= 0.01 and cd_daily_fees <= 0.01)
-        else ("healthy_carry" if cd_total_daily >= cd_daily_fees else "fee_churn_warning")
-    )
+    cd_verdict = _classify_carry_churn_verdict(cd_total_daily, cd_daily_fees)
 
     h3_churn_costs = _sleeve_churn_cost_usd(
         h3_ticks_df,
@@ -3281,17 +3291,9 @@ def build_payback_payload(
         open_positions=h3_pos_list,
     )
     h3_daily_fees = h3_churn_costs / max(h3_days, 1.0)
-    h3_verdict = (
-        "idle_cash"
-        if (h3_total_daily <= 0.01 and h3_daily_fees <= 0.01)
-        else ("healthy_carry" if h3_total_daily >= h3_daily_fees else "fee_churn_warning")
-    )
+    h3_verdict = _classify_carry_churn_verdict(h3_total_daily, h3_daily_fees)
 
-    ap_verdict = (
-        "idle_cash"
-        if (ap_gross_daily <= 0.01 and ap_daily_fee_burn <= 0.01)
-        else ("healthy_carry" if ap_gross_daily >= ap_daily_fee_burn else "fee_churn_warning")
-    )
+    ap_verdict = _classify_carry_churn_verdict(ap_gross_daily, ap_daily_fee_burn)
 
     churn_detectors = [
         {
@@ -3327,18 +3329,26 @@ def build_payback_payload(
                 f"Live funding + HLP reserve (+${sp_gross_daily:.2f}/d) outpaces closed-slot rotation fees (-${sp_daily_fees:.2f}/d)."
                 if sp_verdict == "healthy_carry"
                 else (
-                    "Waiting in cash / HLP for persistent positive funding."
-                    if sp_verdict == "idle_cash"
-                    else f"Recent slot exits (-${sp_daily_fees:.2f}/d) temporarily exceed live carry (+${sp_gross_daily:.2f}/d); HLP + open pairs are recovering."
+                    f"Elevated fee-to-carry watch: rotation fees (-${sp_daily_fees:.2f}/d) consume >=50% of live carry (+${sp_gross_daily:.2f}/d)."
+                    if sp_verdict == "watch_carry"
+                    else (
+                        "Waiting in cash / HLP for persistent positive funding."
+                        if sp_verdict == "idle_cash"
+                        else f"Recent slot exits (-${sp_daily_fees:.2f}/d) temporarily exceed live carry (+${sp_gross_daily:.2f}/d); HLP + open pairs are recovering."
+                    )
                 )
             ),
             "note_ru": (
                 f"Доход пар и HLP (+${sp_gross_daily:.2f}/дн) перекрывает комиссии ротации (-${sp_daily_fees:.2f}/дн)."
                 if sp_verdict == "healthy_carry"
                 else (
-                    "Ждёт устойчивого положительного фандинга в кэше / HLP."
-                    if sp_verdict == "idle_cash"
-                    else f"Комиссии недавней ротации слотов (-${sp_daily_fees:.2f}/дн) пока выше текущего кэри (+${sp_gross_daily:.2f}/дн); резерв HLP и открытые пары отбивают расход."
+                    f"Зона наблюдения: комиссии ротации (-${sp_daily_fees:.2f}/дн) составляют >=50% от кэри (+${sp_gross_daily:.2f}/дн)."
+                    if sp_verdict == "watch_carry"
+                    else (
+                        "Ждёт устойчивого положительного фандинга в кэше / HLP."
+                        if sp_verdict == "idle_cash"
+                        else f"Комиссии недавней ротации слотов (-${sp_daily_fees:.2f}/дн) пока выше текущего кэри (+${sp_gross_daily:.2f}/дн); резерв HLP и открытые пары отбивают расход."
+                    )
                 )
             ),
             "worst_coin": None,
@@ -3363,18 +3373,26 @@ def build_payback_payload(
                 f"Active Cross-DEX spread & reserve carry (+${cd_total_daily:.2f}/d) exceeds rotation fee drag (-${cd_daily_fees:.2f}/d); 8h min-hold guard active."
                 if cd_verdict == "healthy_carry"
                 else (
-                    "In cash — awaiting >=15% persistent Cross-DEX spread."
-                    if cd_verdict == "idle_cash"
-                    else f"Early pair rotation fees (-${cd_daily_fees:.2f}/d) > live carry (+${cd_total_daily:.2f}/d); 8h min-hold soft-exit guard active."
+                    f"Elevated fee-to-carry watch: rotation fees (-${cd_daily_fees:.2f}/d) consume >=50% of carry (+${cd_total_daily:.2f}/d)."
+                    if cd_verdict == "watch_carry"
+                    else (
+                        "In cash — awaiting >=15% persistent Cross-DEX spread."
+                        if cd_verdict == "idle_cash"
+                        else f"Early pair rotation fees (-${cd_daily_fees:.2f}/d) > live carry (+${cd_total_daily:.2f}/d); 8h min-hold soft-exit guard active."
+                    )
                 )
             ),
             "note_ru": (
                 f"Кэри кросс-DEX пар и резерва (+${cd_total_daily:.2f}/дн) выше расхода на ротацию (-${cd_daily_fees:.2f}/дн); включено удержание >=8 ч."
                 if cd_verdict == "healthy_carry"
                 else (
-                    "В кэше — ждёт устойчивый спред >=15% между DEX."
-                    if cd_verdict == "idle_cash"
-                    else f"Комиссии ранней ротации пар (-${cd_daily_fees:.2f}/дн) выше текущего кэри (+${cd_total_daily:.2f}/дн); включён фильтр удержания >=8 ч."
+                    f"Зона наблюдения: комиссии ротации (-${cd_daily_fees:.2f}/дн) составляют >=50% от кэри (+${cd_total_daily:.2f}/дн)."
+                    if cd_verdict == "watch_carry"
+                    else (
+                        "В кэше — ждёт устойчивый спред >=15% между DEX."
+                        if cd_verdict == "idle_cash"
+                        else f"Комиссии ранней ротации пар (-${cd_daily_fees:.2f}/дн) выше текущего кэри (+${cd_total_daily:.2f}/дн); включён фильтр удержания >=8 ч."
+                    )
                 )
             ),
             "worst_coin": None,
@@ -3399,18 +3417,26 @@ def build_payback_payload(
                 f"Active HIP-3 builder spread & reserve carry (+${h3_total_daily:.2f}/d) exceeds rotation fee burn (-${h3_daily_fees:.2f}/d)."
                 if h3_verdict == "healthy_carry"
                 else (
-                    "In cash — zero weekend fee burn while awaiting US TradFi / RWA session spreads."
-                    if h3_verdict == "idle_cash"
-                    else f"Prior session rotation fees (-${h3_daily_fees:.2f}/d) > weekend carry (+${h3_total_daily:.2f}/d); 8h min-hold guard active."
+                    f"Elevated fee-to-carry watch: rotation fees (-${h3_daily_fees:.2f}/d) consume >=50% of carry (+${h3_total_daily:.2f}/d)."
+                    if h3_verdict == "watch_carry"
+                    else (
+                        "In cash — zero weekend fee burn while awaiting US TradFi / RWA session spreads."
+                        if h3_verdict == "idle_cash"
+                        else f"Prior session rotation fees (-${h3_daily_fees:.2f}/d) > weekend carry (+${h3_total_daily:.2f}/d); 8h min-hold guard active."
+                    )
                 )
             ),
             "note_ru": (
                 f"Спред HIP-3 пар и резерва (+${h3_total_daily:.2f}/дн) перекрывает комиссии ротации (-${h3_daily_fees:.2f}/дн)."
                 if h3_verdict == "healthy_carry"
                 else (
-                    "В кэше — нулевой расход комиссий в ожидании сессии TradFi / RWA."
-                    if h3_verdict == "idle_cash"
-                    else f"Комиссии прошлых сделок (-${h3_daily_fees:.2f}/дн) выше кэри выходного дня (+${h3_total_daily:.2f}/дн); включён фильтр >=8 ч."
+                    f"Зона наблюдения: комиссии ротации (-${h3_daily_fees:.2f}/дн) составляют >=50% от кэри (+${h3_total_daily:.2f}/дн)."
+                    if h3_verdict == "watch_carry"
+                    else (
+                        "В кэше — нулевой расход комиссий в ожидании сессии TradFi / RWA."
+                        if h3_verdict == "idle_cash"
+                        else f"Комиссии прошлых сделок (-${h3_daily_fees:.2f}/дн) выше кэри выходного дня (+${h3_total_daily:.2f}/дн); включён фильтр >=8 ч."
+                    )
                 )
             ),
             "worst_coin": None,
@@ -3507,11 +3533,7 @@ def build_payback_payload(
             open_positions=cx_pos_list,
         )
         cx_daily_fees = cx_churn_costs / max(cx_days, 1.0)
-        cx_verdict = (
-            "idle_cash"
-            if (cx_total_daily <= 0.01 and cx_daily_fees <= 0.01)
-            else ("healthy_carry" if cx_total_daily >= cx_daily_fees else "fee_churn_warning")
-        )
+        cx_verdict = _classify_carry_churn_verdict(cx_total_daily, cx_daily_fees)
         churn_detectors.append(
             {
                 "strategy_id": "cex_dex_paper",
@@ -3556,7 +3578,7 @@ def build_payback_payload(
         sa_verdict = (
             "idle_cash"
             if (sa_total_daily <= 0.01 and sa_daily_fees <= 0.01)
-            else ("healthy_carry" if sa_total_daily >= sa_daily_fees else "fee_churn_warning")
+            else "non_carry_sleeve"
         )
         churn_detectors.append(
             {
@@ -3566,7 +3588,7 @@ def build_payback_payload(
                 "days_observed": round(sa_days, 1),
                 "daily_carry_usd": round(sa_total_daily, 2),
                 "daily_fee_burn_usd": round(sa_daily_fees, 2),
-                "fee_to_carry_ratio": round(sa_daily_fees / max(sa_total_daily, 0.01), 2) if sa_total_daily > 0.01 else None,
+                "fee_to_carry_ratio": None,
                 "verdict": sa_verdict,
                 "note_en": f"Cointegrated mean-reversion pairs & reserve pace (+${sa_total_daily:.2f}/d) vs closed-pair fees (-${sa_daily_fees:.2f}/d).",
                 "note_ru": f"Темп стат-арбитражных пар и резерва (+${sa_total_daily:.2f}/дн) против комиссий закрытых кругов (-${sa_daily_fees:.2f}/дн).",
@@ -3592,7 +3614,7 @@ def build_payback_payload(
                 "daily_carry_usd": round(max(0.0, mm_q_daily), 2),
                 "daily_fee_burn_usd": round(abs(min(0.0, mm_q_daily)), 2),
                 "fee_to_carry_ratio": None,
-                "verdict": "healthy_carry" if avg_mk_bps >= 0.0 else "fee_churn_warning",
+                "verdict": "non_carry_sleeve" if avg_mk_bps >= 0.0 else "fee_churn_warning",
                 "note_en": f"Avellaneda-Stoikov queue simulator ({mm_q_fills} fills, 5s markout {avg_mk_bps:+.2f} bps) · 0% Autopilot weight.",
                 "note_ru": f"Симулятор очереди Avellaneda-Stoikov ({mm_q_fills} сделок, 5с маркаут {avg_mk_bps:+.2f} б.п.) · 0% вес в Автопилоте.",
                 "worst_coin": None,

@@ -448,7 +448,7 @@ def test_micro_alpha_preserves_wide_spread_cap_and_settlement_entry_window(tmp_p
     assert res_wide["state"]["settlement_positions"] == {}
     assert any(r["reason_raw"] == "wide_spread_hard_cap" for r in res_wide["state"]["recent_gate_rejections"])
 
-    # :15:00 UTC outside :54:00..:59:45 window -> MUST reject with post_settlement_window
+    # :15:00 UTC outside :54:00..:59:45 window (idle, H2 bounce off) -> stays flat with zero false timing_gate spam
     ts_out_win = int(datetime(2026, 12, 7, 20, 15, 0, tzinfo=timezone.utc).timestamp() * 1000)
     res_out = ma.run_micro_alpha_paper_tick(
         state_dir=tmp_path / "ma_out",
@@ -461,4 +461,4 @@ def test_micro_alpha_preserves_wide_spread_cap_and_settlement_entry_window(tmp_p
         live_bbo_spread_bps={"AZTEC": 2.0},
     )
     assert res_out["state"]["settlement_positions"] == {}
-    assert any(r["reason_raw"] == "post_settlement_window" for r in res_out["state"]["recent_gate_rejections"])
+    assert not any(r["reason_raw"] == "post_settlement_window" for r in res_out["state"]["recent_gate_rejections"])

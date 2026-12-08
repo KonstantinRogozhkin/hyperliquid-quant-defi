@@ -147,8 +147,8 @@ class ASParams:
     funding_overlay_skew_bps: float = 2.5  # Bearish fair-price tilt (bps) across :59->:05 settlement window
     continuous_funding_skew_beta: float = 0.0  # Continuous funding-drift reservation tilt (-beta * funding_1h_bps)
     max_continuous_funding_skew_bps: float = 3.0  # Hard cap on continuous funding fair-price tilt (bps)
-    vpin_window_sec: float = 15.0  # Rolling trade-flow toxicity window (seconds)
-    vpin_min_volume_usd: float = 2_500.0  # Minimum notional flow before VPIN widens spreads
+    vpin_window_sec: float = 60.0  # Rolling trade-flow toxicity window (seconds)
+    vpin_min_volume_usd: float = 500.0  # Minimum notional flow before VPIN widens spreads
     vpin_widen_threshold: float = 0.75  # |V_buy - V_sell| / (V_buy + V_sell) trigger for 1.35x toxic spread + explicit cancel
     api_budget_free_buffer_reqs: int = 40  # Initial free requests before adaptive rate-limit throttle engages
     hip3_growth_mode: bool = False  # HIP-3 Growth Mode (-90% fee/volume tier: 0.30 bps maker fee at deployerFeeScale=1.0)
@@ -186,6 +186,11 @@ class ASParams:
     max_quote_age_sec: float = 0.0  # > 0 enforces ceiling (<= 2.0s) on quote_refresh_ms / quote lifetime
     fast_scratch_age_sec: float = 0.0  # > 0 ramps inventory skew once held >= age_sec (e.g. 12.0s)
     fast_scratch_skew_mult: float = 2.5  # Max inventory reservation skew multiplier under fast-scratch
+    pause_on_normal_vol: bool = False  # Negative-EV guard: pause MM quoting during normal_vol regime (sigma >= 8 bps)
+    pause_on_weekend: bool = False  # Negative-EV guard: pause MM quoting during weekend session
+    asia_size_mult: float = 1.0  # > 1.0 boosts quote order sizing during positive-EV Asia session (00:00-08:00 UTC)
+    tkan_ic_priority_threshold: float = 0.05  # T-KAN +5s IC threshold for priority quote sizing
+    tkan_ic_priority_size_mult: float = 1.0  # > 1.0 boosts quote order sizing when tkan_alpha_ic > threshold
 
     @classmethod
     def retargeted_hip3_growth(cls, **overrides: Any) -> ASParams:
@@ -538,6 +543,8 @@ def compute_as_quotes(
     conditional_ev_grid_points: int = 9,
     ewma_sigma_1s_bps: float | None = None,
     inventory_age_sec: float = 0.0,
+    session_bucket: str | None = None,
+    tkan_alpha_ic: float | None = None,
 ) -> MMQuoteDecision:
     """Compute Avellaneda–Stoikov reservation price, optimal spread, and post-only ALO quotes.
 
@@ -649,6 +656,13 @@ def compute_as_quotes(
         )
     if params.tkan_halt_on_decay and tkan_decayed:
         return _halt_decision(book_coin, mid_px, fair_px, fair_px, sigma_tau_bps, q_norm, "tkan_alpha_decayed")
+    if params.pause_on_weekend and session_bucket == "weekend":
+        return _halt_decision(book_coin, mid_px, fair_px, fair_px, sigma_tau_bps, q_norm, "weekend_negative_ev_pause")
+    if params.pause_on_normal_vol and sigma_tau_bps >= 8.0:
+        return _halt_decision(
+            book_coin, mid_px, fair_px, fair_px, sigma_tau_bps, q_norm,
+            f"normal_vol_negative_ev_pause:{sigma_tau_bps:.1f}bps>=8.0bps",
+        )
     min_bk_sp = params.min_book_spread_bps
     if params.exclude_compressed_majors:
         coin_u = book_coin.strip().upper()
@@ -939,31 +953,44 @@ def compute_as_quotes(
     # 3. Inventory-aware asymmetric quote sizing & hard inventory caps
     bid_reduce_only = False
     ask_reduce_only = False
+    priority_size_mult = 1.0
+    if session_bucket == "asia" and params.asia_size_mult > 1.0:
+        a_m = params.asia_size_mult
+        priority_size_mult *= 2.0 if a_m > 2.0 else a_m
+    if (
+        tkan_alpha_ic is not None
+        and params.tkan_ic_priority_size_mult > 1.0
+        and (tkan_alpha_ic - tkan_alpha_ic == 0.0)
+        and tkan_alpha_ic > params.tkan_ic_priority_threshold
+    ):
+        tk_m = params.tkan_ic_priority_size_mult
+        priority_size_mult *= 2.0 if tk_m > 2.0 else tk_m
+    eff_base_order_usd = base_order_usd * priority_size_mult
 
     if inv_usd >= max_inv_usd:
         # At or above max long cap -> turn off bids completely, unwind aggressively on ask
         bid_px, bid_usd = None, 0.0
         abs_inv = inv_usd if inv_usd >= 0.0 else -inv_usd
-        cap_ord = base_order_usd * 1.5
+        cap_ord = eff_base_order_usd * 1.5
         ask_usd = cap_ord if cap_ord < abs_inv else abs_inv
         ask_reduce_only = True
     elif inv_usd <= -max_inv_usd:
         # At or below max short cap -> turn off asks completely, unwind aggressively on bid
         ask_px, ask_usd = None, 0.0
         abs_inv = inv_usd if inv_usd >= 0.0 else -inv_usd
-        cap_ord = base_order_usd * 1.5
+        cap_ord = eff_base_order_usd * 1.5
         bid_usd = cap_ord if cap_ord < abs_inv else abs_inv
         bid_reduce_only = True
     else:
         if q_norm >= 0.0:
             bid_scale = 1.0 - 0.85 * q_norm
-            bid_usd = base_order_usd * bid_scale if bid_scale > 0.0 else 0.0
-            ask_usd = base_order_usd * (1.0 + 0.5 * q_norm)
+            bid_usd = eff_base_order_usd * bid_scale if bid_scale > 0.0 else 0.0
+            ask_usd = eff_base_order_usd * (1.0 + 0.5 * q_norm)
         else:
             abs_qn = -q_norm
-            bid_usd = base_order_usd * (1.0 + 0.5 * abs_qn)
+            bid_usd = eff_base_order_usd * (1.0 + 0.5 * abs_qn)
             ask_scale = 1.0 - 0.85 * abs_qn
-            ask_usd = base_order_usd * ask_scale if ask_scale > 0.0 else 0.0
+            ask_usd = eff_base_order_usd * ask_scale if ask_scale > 0.0 else 0.0
         if max_inv_usd > 0.0:
             rem_bid = max_inv_usd - inv_usd
             rem_bid = 0.0 if rem_bid < 0.0 else rem_bid

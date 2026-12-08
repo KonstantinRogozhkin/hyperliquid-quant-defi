@@ -46,6 +46,12 @@ from hl_quant.storage.ledger_sqlite import (
     DEFAULT_CHECKPOINT_WRITES as _DEFAULT_CHECKPOINT_WRITES,
 )
 from hl_quant.storage.ledger_sqlite import (
+    DEFAULT_MAX_CORRUPT_SNAPSHOTS as _DEFAULT_MAX_CORRUPT_SNAPSHOTS,
+)
+from hl_quant.storage.ledger_sqlite import (
+    DEFAULT_MAX_DB_MB as _DEFAULT_MAX_DB_MB,
+)
+from hl_quant.storage.ledger_sqlite import (
     DEFAULT_WAL_AUTOCHECKPOINT as _DEFAULT_WAL_AUTOCHECKPOINT,
 )
 from hl_quant.storage.ledger_sqlite import (
@@ -58,6 +64,7 @@ from hl_quant.storage.ledger_sqlite import (
     compact_and_rollover_db,
     fold_order_rows,
     open_rw_connection,
+    prune_ledger_backups,
     quarantine_corrupt_files,
 )
 from hl_quant.storage.ledger_sqlite import (
@@ -236,6 +243,7 @@ class OrderLedger:
         checkpoint_every_writes: int | None = None,
         checkpoint_interval_sec: float | None = None,
         max_db_bytes: int | None = None,
+        auto_checkpoint: bool = True,
     ) -> None:
         self.db_path = Path(db_path)
         self.lock_path = Path(f"{self.db_path}.lock")
@@ -243,6 +251,7 @@ class OrderLedger:
         self._synchronous_mode = _resolve_synchronous_mode(synchronous)
         self._busy_timeout_ms = max(1_000, int(busy_timeout_ms))
         self._wal_autocheckpoint = max(100, int(wal_autocheckpoint))
+        self._auto_checkpoint = bool(auto_checkpoint)
         self._checkpoint_every_writes = (
             max(1, int(checkpoint_every_writes))
             if checkpoint_every_writes is not None
@@ -258,7 +267,7 @@ class OrderLedger:
         else:
             env_mb = _env_nonneg_float("HL_ORDER_LEDGER_MAX_MB", -1.0)
             if env_mb < 0.0:
-                env_mb = _env_nonneg_float("HL_LEDGER_MAX_DB_MB", 0.0)
+                env_mb = _env_nonneg_float("HL_LEDGER_MAX_DB_MB", _DEFAULT_MAX_DB_MB)
             self._max_db_bytes = int(env_mb * 1024 * 1024) if env_mb > 0.0 else 0
 
         self._rlock = _get_path_rlock(self.lock_path)
@@ -266,6 +275,7 @@ class OrderLedger:
         self._lock_fd: int | None = None
         self._writes_since_checkpoint = 0
         self._last_checkpoint_mono = time.monotonic()
+        self._total_maintenance_ns = 0
         self._conn: sqlite3.Connection | None = None
 
         if self.read_only:
@@ -334,8 +344,18 @@ class OrderLedger:
             synchronous_mode=self._synchronous_mode,
         )
 
+    @property
+    def total_maintenance_ns(self) -> int:
+        """Cumulative monotonic nanoseconds spent inside WAL checkpoint/compaction maintenance."""
+        return self._total_maintenance_ns
+
     def _quarantine_corrupt_files(self, exc: BaseException) -> list[Path]:
-        return quarantine_corrupt_files(self.db_path, exc)
+        return quarantine_corrupt_files(
+            self.db_path,
+            exc,
+            max_corrupt_snapshots=_DEFAULT_MAX_CORRUPT_SNAPSHOTS,
+            max_dir_bytes=(3 * self._max_db_bytes if self._max_db_bytes > 0 else 0),
+        )
 
     def _open_rw_with_recovery(self) -> sqlite3.Connection:
         with self._file_lock():
@@ -349,12 +369,18 @@ class OrderLedger:
                             raise sqlite3.DatabaseError(
                                 f"file is not a database (invalid header size={st_size})"
                             )
-                return self._open_rw()
+                conn = self._open_rw()
             except sqlite3.DatabaseError as exc:
                 if not _is_corruption_error(exc):
                     raise
                 self._quarantine_corrupt_files(exc)
-                return self._open_rw()
+                conn = self._open_rw()
+            prune_ledger_backups(
+                self.db_path,
+                max_corrupt_snapshots=_DEFAULT_MAX_CORRUPT_SNAPSHOTS,
+                max_dir_bytes=(3 * self._max_db_bytes if self._max_db_bytes > 0 else 0),
+            )
+            return conn
 
     def wal_checkpoint(self, mode: str = "TRUNCATE") -> tuple[int, int, int] | None:
         """Execute ``PRAGMA wal_checkpoint(<mode>)`` on a read-write ledger connection."""
@@ -373,23 +399,44 @@ class OrderLedger:
             return (int(row[0]), int(row[1]), int(row[2]))
 
     def _maybe_auto_checkpoint(self) -> None:
-        if self.read_only or self._writes_since_checkpoint <= 0:
+        if not self._auto_checkpoint or self.read_only or self._writes_since_checkpoint <= 0:
             return
         now_mono = time.monotonic()
         due_writes = self._writes_since_checkpoint >= self._checkpoint_every_writes
         due_time = (now_mono - self._last_checkpoint_mono) >= self._checkpoint_interval_sec
         if not (due_writes or due_time):
             return
+        self.run_deferred_maintenance(force=True)
+
+    def run_deferred_maintenance(self, *, force: bool = False) -> bool:
+        """Run WAL checkpoint + oversized rollover + backup pruning outside hot ack timers."""
+        if self.read_only:
+            return False
+        now_mono = time.monotonic()
+        if not force:
+            if self._writes_since_checkpoint <= 0:
+                return False
+            due_writes = self._writes_since_checkpoint >= self._checkpoint_every_writes
+            due_time = (now_mono - self._last_checkpoint_mono) >= self._checkpoint_interval_sec
+            if not (due_writes or due_time):
+                return False
+        m_t0 = time.perf_counter_ns()
         try:
-            self.wal_checkpoint("TRUNCATE")
-        except sqlite3.DatabaseError:
-            self._writes_since_checkpoint = 0
-            self._last_checkpoint_mono = now_mono
-        if self._max_db_bytes > 0:
             try:
-                self.rotate_if_oversized(max_db_bytes=self._max_db_bytes)
-            except Exception:
-                pass
+                self.wal_checkpoint("TRUNCATE")
+            except sqlite3.DatabaseError:
+                self._writes_since_checkpoint = 0
+                self._last_checkpoint_mono = now_mono
+            if self._max_db_bytes > 0:
+                try:
+                    self.rotate_if_oversized(max_db_bytes=self._max_db_bytes)
+                except Exception:
+                    pass
+            else:
+                prune_ledger_backups(self.db_path, max_corrupt_snapshots=_DEFAULT_MAX_CORRUPT_SNAPSHOTS)
+        finally:
+            self._total_maintenance_ns += max(0, time.perf_counter_ns() - m_t0)
+        return True
 
     def rotate_if_oversized(
         self,

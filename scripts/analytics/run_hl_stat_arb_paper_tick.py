@@ -38,7 +38,7 @@ def main(
     exit_z: float = typer.Option(0.10, help="Take-profit |z| threshold"),
     stop_z: float = typer.Option(3.1, help="Stop-loss |z| threshold"),
     stop_cooldown_hours: float = typer.Option(24.0, help="Cooldown hours blocking same-pair re-entry after stop_z"),
-    min_half_life_hours: float = typer.Option(6.0, help="Minimum OU AR(1) mean-reversion half-life (hours)"),
+    min_half_life_hours: float = typer.Option(3.5, help="Minimum OU AR(1) mean-reversion half-life (hours)"),
     max_half_life_hours: float = typer.Option(72.0, help="Maximum OU AR(1) mean-reversion half-life (hours)"),
     use_beta_neutral_sizing: bool = typer.Option(True, help="Use Kalman hedge ratio beta in [0.5, 2.0] for spread & leg sizing"),
     enable_stationarity_filter: bool = typer.Option(
@@ -100,6 +100,14 @@ def main(
     ),
     max_entry_z_accel: float = typer.Option(0.0, help="Max allowed |z_t| - |z_{t-1}| acceleration under z-hook confirmation (0.0 = strict hook)"),
     hook_confirmed_max_entry_z: float = typer.Option(3.25, help="Upper |z| entry cap when z-hook reversal is confirmed (scaled 0.65x above max_entry_z)"),
+    partial_entry_on_unconfirmed_z_hook_fraction: float = typer.Option(
+        0.40,
+        help="Controlled partial probe size fraction (0 disables; e.g. 0.40) when |z| >= partial_entry_min_abs_z is blocked solely by z_hook_unconfirmed",
+    ),
+    partial_entry_min_abs_z: float = typer.Option(
+        2.5,
+        help="Minimum |z| required for partial probe entry when z-hook confirmation is unconfirmed",
+    ),
     max_drift_divergence_ann_pct: float = typer.Option(35.0, help="Max annualized log-return drift divergence (%) between pair legs"),
     enable_vol_normalized_drift_filter: bool = typer.Option(
         False,
@@ -204,6 +212,8 @@ def main(
         require_z_hook_confirmation=require_z_hook_confirmation,
         max_entry_z_accel=max_entry_z_accel,
         hook_confirmed_max_entry_z=hook_confirmed_max_entry_z,
+        partial_entry_on_unconfirmed_z_hook_fraction=max(0.0, min(0.90, float(partial_entry_on_unconfirmed_z_hook_fraction))),
+        partial_entry_min_abs_z=max(0.5, float(partial_entry_min_abs_z)),
         min_tp_cost_mult=min_tp_cost_mult,
         idle_cash_lending_apr_pct=eff_tier0_apr,
         treasury_margin_buffer_share=treasury_margin_buffer_share,

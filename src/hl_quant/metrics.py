@@ -521,6 +521,193 @@ def _emit_v2_architecture_metrics(b: _PromBuilder, v2_arch: dict[str, Any] | Non
     )
 
 
+def _compute_order_ledger_dir_size_mb(data_root: Path | str | None) -> float:
+    """Return total read-only disk footprint (MB) of ``hl_order_ledger/`` (sqlite, WAL/SHM, archives, corrupt backups)."""
+    if data_root is None:
+        return 0.0
+    ledger_dir = Path(data_root) / "hl_order_ledger"
+    if not ledger_dir.is_dir():
+        return 0.0
+    total_bytes = 0
+    try:
+        for p in ledger_dir.rglob("*"):
+            try:
+                if p.is_file():
+                    total_bytes += p.stat().st_size
+            except OSError:
+                continue
+    except OSError:
+        return 0.0
+    return round(total_bytes / 1_000_000.0, 4)
+
+
+def _emit_realtime_v2_metrics(
+    b: _PromBuilder,
+    v2_architecture: dict[str, Any] | None,
+    *,
+    data_root: Path | str | None = None,
+    api_http_metrics: dict[str, Any] | None = None,
+) -> None:
+    """Emit fast realtime Architecture v2, ledger directory size, and optional API HTTP metrics."""
+    _emit_v2_architecture_metrics(b, v2_architecture)
+    b.emit(
+        "hl_order_ledger_dir_size_mb",
+        _compute_order_ledger_dir_size_mb(data_root),
+        help_text="Total disk footprint in megabytes of hl_order_ledger/ including SQLite, WAL, SHM, archives, and corrupt backups",
+    )
+    if isinstance(api_http_metrics, dict):
+        req_tot = _num(api_http_metrics.get("requests_total"))
+        if req_tot is not None:
+            b.emit(
+                "hl_api_requests_total",
+                max(0.0, req_tot),
+                metric_type="counter",
+                help_text="Total HTTP requests served by hl-backend API",
+            )
+        err_5xx = _num(api_http_metrics.get("errors_5xx_total"))
+        if err_5xx is not None:
+            b.emit(
+                "hl_api_errors_5xx_total",
+                max(0.0, err_5xx),
+                metric_type="counter",
+                help_text="Total HTTP 5xx error responses returned by hl-backend API",
+            )
+        lat_p95 = _num(api_http_metrics.get("latency_p95_ms"))
+        if lat_p95 is not None:
+            b.emit(
+                "hl_api_request_latency_p95_ms",
+                max(0.0, lat_p95),
+                help_text="Rolling p95 HTTP request latency in milliseconds for hl-backend API",
+            )
+        metrics_lat_p95 = _num(api_http_metrics.get("metrics_latency_p95_ms"))
+        if metrics_lat_p95 is not None:
+            b.emit(
+                "hl_api_metrics_latency_p95_ms",
+                max(0.0, metrics_lat_p95),
+                help_text="Rolling p95 /metrics render latency in milliseconds for hl-backend API",
+            )
+
+
+def render_realtime_v2_metrics(
+    v2_architecture: dict[str, Any] | None,
+    *,
+    data_root: Path | str | None = None,
+    api_http_metrics: dict[str, Any] | None = None,
+) -> str:
+    """Render fast realtime Architecture v2, ledger directory footprint, and API HTTP Prometheus metrics.
+
+    Designed for split-cache concatenation with ``render_prometheus_metrics(..., include_v2_architecture=False)``
+    with zero duplicate ``# HELP`` / ``# TYPE`` families.
+    """
+    resolved_v2 = v2_architecture
+    if resolved_v2 is None and data_root is not None:
+        resolved_v2 = read_v2_architecture_summary(Path(data_root))
+    b = _PromBuilder()
+    _emit_realtime_v2_metrics(
+        b,
+        resolved_v2,
+        data_root=data_root,
+        api_http_metrics=api_http_metrics,
+    )
+    return b.render()
+
+
+def _compute_boros_live_apr_and_utilization(
+    boros_st: dict[str, Any] | None,
+    *,
+    capacity_cap_usd: float | None = None,
+) -> tuple[float, float]:
+    """Compute equity-weighted live portfolio APR % and L2 capacity utilization % for ``boros_paper``."""
+    if not isinstance(boros_st, dict):
+        return 0.0, 0.0
+    es = boros_st.get("summary") if isinstance(boros_st.get("summary"), dict) else boros_st
+    eq = max(_num(es.get("equity_usd")) or _num(boros_st.get("equity_usd")) or 0.0, 1.0)
+    positions = boros_st.get("positions") if isinstance(boros_st.get("positions"), dict) else {}
+
+    annual_carry_pct_usd = 0.0
+    gross_ntl = 0.0
+    collat_used = 0.0
+    for pos in positions.values():
+        if not isinstance(pos, dict):
+            continue
+        ntl = max(0.0, _num(pos.get("notional_usd")) or 0.0)
+        collat = max(
+            0.0,
+            _num(pos.get("collateral_posted_usd"))
+            or _num(pos.get("margin_locked_usd"))
+            or _num(pos.get("boros_margin_usd"))
+            or 0.0,
+        )
+        gross_ntl += ntl
+        collat_used += collat
+
+        pos_h = max(0.0, _num(pos.get("hours_held")) or 0.0)
+        ewma_apr = _num(pos.get("ewma_spread_apr_pct"))
+        nom_apr: float | None = ewma_apr if (pos_h >= 6.0 and ewma_apr is not None) else None
+        if nom_apr is None:
+            for k in (
+                "live_spread_apr_pct",
+                "spread_apr_pct",
+                "entry_edge_apr_pct",
+                "entry_spread_apr_pct",
+                "ewma_spread_apr_pct",
+                "entry_fixed_apr_pct",
+            ):
+                v = _num(pos.get(k))
+                if v is not None:
+                    nom_apr = v
+                    break
+        locked_roe = _num(pos.get("gross_locked_roe_apr_pct"))
+        if locked_roe is None:
+            locked_roe = _num(pos.get("locked_roe_at_entry_pct"))
+
+        if nom_apr is not None and nom_apr != 0.0 and ntl > 0.0:
+            annual_carry_pct_usd += ntl * nom_apr
+        elif locked_roe is not None and collat > 0.0:
+            annual_carry_pct_usd += collat * locked_roe
+        elif nom_apr is not None and ntl > 0.0:
+            annual_carry_pct_usd += ntl * nom_apr
+
+    swept_usd = max(
+        0.0,
+        _num(boros_st.get("swept_treasury_usd"))
+        or _num(es.get("swept_treasury_usd"))
+        or 0.0,
+    )
+    res_apr = max(
+        0.0,
+        _num(boros_st.get("reserve_apr_pct"))
+        or _num(es.get("reserve_apr_pct"))
+        or 0.0,
+    )
+    if swept_usd > 0.0 and res_apr > 0.0:
+        annual_carry_pct_usd += swept_usd * res_apr
+
+    if positions or (swept_usd > 0.0 and res_apr > 0.0):
+        live_apr = round(annual_carry_pct_usd / eq, 2)
+    else:
+        live_apr = 0.0
+    if live_apr == 0.0:
+        explicit_apr = _num(es.get("live_apr_pct"))
+        if explicit_apr is None:
+            explicit_apr = _num(boros_st.get("blended_portfolio_apr_pct"))
+        if explicit_apr is not None and explicit_apr != 0.0:
+            live_apr = round(explicit_apr, 2)
+
+    if gross_ntl <= 0.0:
+        gross_ntl = max(0.0, _num(boros_st.get("gross_notional_usd")) or 0.0)
+    if collat_used <= 0.0:
+        collat_used = max(0.0, _num(boros_st.get("collateral_used_usd")) or 0.0)
+    eff_cap = capacity_cap_usd if (capacity_cap_usd is not None and capacity_cap_usd > 0.0) else 100_000.0
+    if gross_ntl > 0.0:
+        util_pct = round(min(999.9, max(0.0, (gross_ntl / eff_cap) * 100.0)), 1)
+    elif collat_used > 0.0:
+        util_pct = round(min(999.9, max(0.0, (collat_used / eq) * 100.0)), 1)
+    else:
+        util_pct = 0.0
+    return live_apr, util_pct
+
+
 def _percentile_sorted(sorted_vals: list[float], q: float) -> float:
     if not sorted_vals:
         return 0.0
@@ -1118,6 +1305,8 @@ def render_prometheus_metrics(
     v2_architecture: dict[str, Any] | None = None,
     data_root: Path | str | None = None,
     now_utc: datetime | None = None,
+    include_v2_architecture: bool = True,
+    api_http_metrics: dict[str, Any] | None = None,
 ) -> str:
     """Render full ``/api/v1/overview`` (+ optional ``/api/v1/analytics`` & diagnostics) as Prometheus exposition text."""
     now = now_utc or datetime.now(tz=timezone.utc)
@@ -1249,6 +1438,18 @@ def render_prometheus_metrics(
             j for j in enabled_jobs if str(j.get("state") or "idle") not in {"failed", "interrupted"}
         ]
         b.emit("hl_worker_jobs_configured", len(jobs), help_text="Configured scheduled worker jobs")
+        raw_flock_skips = _num(ws.get("flock_skips_total"))
+        if raw_flock_skips is None and plane_items:
+            raw_flock_skips = sum(
+                max(0.0, _num(pmeta.get("flock_skips_total")) or 0.0)
+                for _, pmeta in plane_items
+            )
+        b.emit(
+            "hl_scheduler_flock_skips_total",
+            max(0.0, raw_flock_skips if raw_flock_skips is not None else 0.0),
+            metric_type="counter",
+            help_text="Cumulative scheduler job skips caused by busy cross-process flock locks",
+        )
         if enabled_jobs:
             b.emit(
                 "hl_worker_jobs_healthy_ratio",
@@ -2008,9 +2209,17 @@ def render_prometheus_metrics(
                     )
                 cap = row.get("capacity")
                 if isinstance(cap, dict) and cap.get("utilization_pct") is not None:
+                    cap_util_val = _num(cap.get("utilization_pct"))
+                    if rid == "boros_paper" and (cap_util_val is None or cap_util_val <= 0.0):
+                        _, boros_pos_util = _compute_boros_live_apr_and_utilization(
+                            overview.get("boros_paper") if isinstance(overview.get("boros_paper"), dict) else None,
+                            capacity_cap_usd=_num(cap.get("capacity_cap_usd")),
+                        )
+                        if boros_pos_util > 0.0:
+                            cap_util_val = boros_pos_util
                     b.emit(
                         "hl_strategy_capacity_utilization_pct",
-                        cap.get("utilization_pct"),
+                        cap_util_val if cap_util_val is not None else cap.get("utilization_pct"),
                         help_text="Strategy L2 Capacity Utilization %",
                         labels={"strategy": rid},
                     )
@@ -2121,11 +2330,16 @@ def render_prometheus_metrics(
         t0_val = _num(ap_st["risk_telemetry"].get("tier0_lending_apr_pct"))
         if t0_val is not None and t0_val > 0.0:
             tier0_live_apr = t0_val
+    boros_live_apr, boros_util_pct = _compute_boros_live_apr_and_utilization(
+        overview.get("boros_paper") if isinstance(overview.get("boros_paper"), dict) else None,
+        capacity_cap_usd=_num(((lb_by_id.get("boros_paper") or {}).get("capacity") or {}).get("capacity_cap_usd")),
+    )
     sleeve_apr_map = {
         "spot_perp_paper": sp_live_apr,
         "cross_dex_paper": cd_live_apr,
         "cex_dex_paper": 0.0,
         "hip3_paper": hp_live_apr,
+        "boros_paper": boros_live_apr,
         "tier0_lending_reserve": tier0_live_apr,
         "hlp_savings_reserve": hlp_live_apr,
         "metamodel_paper": 0.0,
@@ -2635,6 +2849,7 @@ def render_prometheus_metrics(
             es_lev = _num(es.get("leverage"))
             if es_lev is None:
                 es_lev = _num(extra_st.get("gross_leverage")) or 0.0
+            es_live_apr = boros_live_apr if extra_key == "boros_paper" else 0.0
             _emit_strategy_row(
                 b,
                 strategy=extra_key,
@@ -2648,13 +2863,20 @@ def render_prometheus_metrics(
                 net_pnl_usd=_num(es.get("net_pnl_usd")) if _num(es.get("net_pnl_usd")) is not None else round(es_eq - es_sc, 2),
                 funding_pnl_usd=_num(es.get("funding_pnl_usd")) if _num(es.get("funding_pnl_usd")) is not None else (_num(extra_st.get("cum_funding_usd")) or 0.0),
                 costs_usd=_num(es.get("costs_usd")) if _num(es.get("costs_usd")) is not None else (_num(extra_st.get("cum_costs_usd")) or 0.0),
-                live_apr_pct=0.0,
+                live_apr_pct=es_live_apr,
                 open_positions=int(es_pos),
                 leverage=es_lev,
                 max_dd_pct=_num(es.get("max_dd_pct")) or 0.0,
                 current_dd_pct=_num(es.get("current_dd_pct")),
                 share_price=_num(es.get("share_price")) or (round(es_eq / es_sc, 6) if es_sc > 0 else 1.0),
             )
+            if extra_key == "boros_paper" and boros_util_pct > 0.0:
+                b.emit(
+                    "hl_strategy_capacity_utilization_pct",
+                    boros_util_pct,
+                    help_text="Strategy L2 Capacity Utilization %",
+                    labels={"strategy": "boros_paper"},
+                )
 
     if hlp_apr_val is not None or hlp_tvl_val is not None:
         _emit_strategy_row(
@@ -3020,7 +3242,27 @@ def render_prometheus_metrics(
                 )
 
     # 13e. Execution Funnel, Tracking Error Decomposition & Cross-Venue Margin Risk
-    for venue_k, st_map in (diag.get("exec_orders_total") or {}).items():
+    exec_orders_map = diag.get("exec_orders_total") if isinstance(diag.get("exec_orders_total"), dict) else {}
+    ack_p95_map = diag.get("ack_latency_p95_ms") if isinstance(diag.get("ack_latency_p95_ms"), dict) else {}
+    te_comp_map = (
+        diag.get("tracking_error_components_bps")
+        if isinstance(diag.get("tracking_error_components_bps"), dict)
+        else {}
+    )
+    if not exec_orders_map and data_root is not None:
+        try:
+            from hl_quant.hl_telemetry_diagnostics import compute_execution_funnel_and_te
+
+            fallback_exec_te = compute_execution_funnel_and_te(Path(data_root), overview=overview)
+            if isinstance(fallback_exec_te.get("exec_orders_total"), dict):
+                exec_orders_map = fallback_exec_te["exec_orders_total"]
+            if not ack_p95_map and isinstance(fallback_exec_te.get("ack_latency_p95_ms"), dict):
+                ack_p95_map = fallback_exec_te["ack_latency_p95_ms"]
+            if not te_comp_map and isinstance(fallback_exec_te.get("tracking_error_components_bps"), dict):
+                te_comp_map = fallback_exec_te["tracking_error_components_bps"]
+        except Exception:
+            pass
+    for venue_k, st_map in exec_orders_map.items():
         if not isinstance(st_map, dict):
             continue
         for st_name, cnt in st_map.items():
@@ -3040,9 +3282,9 @@ def render_prometheus_metrics(
                 help_text="Order time-to-fill latency distribution ms",
                 labels={"venue": venue_k},
             )
-    for venue_k, ack_p95 in (diag.get("ack_latency_p95_ms") or {}).items():
+    for venue_k, ack_p95 in ack_p95_map.items():
         b.emit("hl_exec_order_ack_latency_p95_ms", ack_p95, help_text="Order acknowledgement p95 latency ms", labels={"venue": venue_k})
-    for te_comp, te_bps in (diag.get("tracking_error_components_bps") or {}).items():
+    for te_comp, te_bps in te_comp_map.items():
         b.emit(
             "hl_exec_tracking_error_component_bps",
             te_bps,
@@ -3099,7 +3341,24 @@ def render_prometheus_metrics(
             labels={"severity": "warning"},
         )
 
-    for roe_item in diag.get("position_excess_roe_vs_tier0") or []:
+    pos_excess_roe_rows = diag.get("position_excess_roe_vs_tier0")
+    if pos_excess_roe_rows is None and (
+        data_root is not None
+        or any(
+            isinstance(overview.get(s), dict) and isinstance(overview[s].get("positions"), dict) and overview[s]["positions"]
+            for s in ("spot_perp_paper", "cross_dex_paper", "cex_dex_paper", "hip3_paper", "boros_paper")
+        )
+    ):
+        try:
+            from hl_quant.hl_telemetry_diagnostics import iter_open_positions_excess_roe
+
+            pos_excess_roe_rows = iter_open_positions_excess_roe(
+                Path(data_root) if data_root is not None else Path("__no_data_root__"),
+                overview=overview,
+            )
+        except Exception:
+            pos_excess_roe_rows = []
+    for roe_item in pos_excess_roe_rows or []:
         if isinstance(roe_item, dict) and roe_item.get("strategy") and roe_item.get("coin"):
             b.emit(
                 "hl_position_excess_roe_vs_tier0_pct",
@@ -3137,6 +3396,48 @@ def render_prometheus_metrics(
     if diag.get("autopilot_unattributed_pnl_abs_usd") is not None:
         b.emit("hl_autopilot_unattributed_pnl_abs_usd", diag.get("autopilot_unattributed_pnl_abs_usd"), help_text="Absolute unattributed master vault PnL USD")
 
+    ap_max_nav_move = _num(diag.get("autopilot_max_sleeve_nav_move_24h_pct"))
+    if ap_max_nav_move is None:
+        ap_max_nav_move = _num(ap_attr.get("max_sleeve_nav_move_24h_pct"))
+    if ap_max_nav_move is None and isinstance(ap_st, dict):
+        ap_rt_mv = ap_st.get("risk_telemetry") if isinstance(ap_st.get("risk_telemetry"), dict) else {}
+        ap_max_nav_move = _num(ap_st.get("max_sleeve_nav_move_24h_pct"))
+        if ap_max_nav_move is None:
+            ap_max_nav_move = _num(ap_rt_mv.get("max_sleeve_nav_move_24h_pct"))
+    if ap_max_nav_move is None and (
+        isinstance(ap_st, dict) or bool(ap_attr) or diag.get("autopilot_target_jump_turnover_24h_pct") is not None
+    ):
+        ap_max_nav_move = 0.0
+    if ap_max_nav_move is not None:
+        b.emit(
+            "hl_autopilot_max_sleeve_nav_move_24h_pct",
+            max(0.0, ap_max_nav_move),
+            help_text="Maximum 24h sleeve NAV percentage move used to gate Autopilot target-jump churn alerts",
+        )
+
+    ap_unattr_thresh = _num(diag.get("autopilot_unattributed_pnl_threshold_usd"))
+    if ap_unattr_thresh is None and (
+        isinstance(ap_st, dict) or bool(ap_attr) or diag.get("autopilot_unattributed_pnl_abs_usd") is not None
+    ):
+        ap_recon = ap_attr.get("reconciliation") if isinstance(ap_attr.get("reconciliation"), dict) else {}
+        sum_sl_pnl = _num(ap_recon.get("sum_sleeve_pnl_usd"))
+        if sum_sl_pnl is None and isinstance(ap_attr.get("sleeves"), list) and ap_attr["sleeves"]:
+            sum_sl_pnl = sum(
+                _num(s.get("pnl_itd_usd")) or 0.0 for s in ap_attr["sleeves"] if isinstance(s, dict)
+            )
+        if sum_sl_pnl is None and isinstance(ap_st, dict):
+            ap_ge = _num(ap_st.get("gross_equity_usd"))
+            ap_sc = _num(ap_st.get("starting_capital_usd"))
+            if ap_ge is not None and ap_sc is not None:
+                sum_sl_pnl = ap_ge - ap_sc
+        ap_unattr_thresh = round(0.02 * abs(sum_sl_pnl or 0.0) + 5.0, 2)
+    if ap_unattr_thresh is not None:
+        b.emit(
+            "hl_autopilot_unattributed_pnl_threshold_usd",
+            max(5.0, ap_unattr_thresh),
+            help_text="Dynamic Doctor INV-01 tolerance threshold (0.02 * |gross_sleeve_pnl| + $5) for Autopilot unattributed PnL USD",
+        )
+
     for acct_k, delta_pct in (diag.get("live_unhedged_residual_delta_pct") or {}).items():
         b.emit(
             "hl_live_unhedged_residual_delta_pct",
@@ -3155,13 +3456,19 @@ def render_prometheus_metrics(
 
     # 14. Architecture v2.1/v2.2 Read-Only JSON Telemetry Gauges (strictly :ro safe, zero sqlite3)
     resolved_v2: dict[str, Any] | None = None
-    if isinstance(v2_architecture, dict):
-        resolved_v2 = v2_architecture
-    elif isinstance(overview.get("v2_architecture"), dict):
-        resolved_v2 = overview["v2_architecture"]
-    elif data_root is not None:
-        resolved_v2 = read_v2_architecture_summary(Path(data_root), now_utc=now)
-    _emit_v2_architecture_metrics(b, resolved_v2)
+    if include_v2_architecture:
+        if isinstance(v2_architecture, dict):
+            resolved_v2 = v2_architecture
+        elif isinstance(overview.get("v2_architecture"), dict):
+            resolved_v2 = overview["v2_architecture"]
+        elif data_root is not None:
+            resolved_v2 = read_v2_architecture_summary(Path(data_root), now_utc=now)
+        _emit_realtime_v2_metrics(
+            b,
+            resolved_v2,
+            data_root=data_root,
+            api_http_metrics=api_http_metrics,
+        )
 
     # 15. Silent-Degradation SLO Gauges (always emitted with safe finite defaults)
     _emit_silent_degradation_slo_metrics(
@@ -3278,6 +3585,8 @@ def build_openmetrics_text(
     diagnostics: dict[str, Any] | None = None,
     v2_architecture: dict[str, Any] | None = None,
     now_utc: datetime | None = None,
+    include_v2_architecture: bool = True,
+    api_http_metrics: dict[str, Any] | None = None,
 ) -> str:
     """Convenience OpenMetrics text entrypoint delegating to :func:`render_prometheus_metrics`."""
     return render_prometheus_metrics(
@@ -3287,4 +3596,6 @@ def build_openmetrics_text(
         v2_architecture=v2_architecture,
         data_root=data_root,
         now_utc=now_utc,
+        include_v2_architecture=include_v2_architecture,
+        api_http_metrics=api_http_metrics,
     )

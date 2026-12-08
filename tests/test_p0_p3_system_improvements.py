@@ -50,9 +50,9 @@ def test_p0_autopilot_epoch_baseline_equity_unlocks_upgraded_sleeve_health(tmp_p
     )
     df = pd.DataFrame(
         {
-            "ts_ms": [1_000, 2_000, 3_000, 4_000],
-            "equity_usd": [50_000.0, 48_100.0, 48_150.0, 48_300.0],
-            "config_hash": ["epoch_old", "epoch_old", "epoch_new", "epoch_new"],
+            "ts_ms": [1_000, 2_000, 3_000, 4_000, 5_000, 6_000],
+            "equity_usd": [50_000.0, 48_100.0, 48_150.0, 48_200.0, 48_250.0, 48_300.0],
+            "config_hash": ["epoch_old", "epoch_old", "epoch_new", "epoch_new", "epoch_new", "epoch_new"],
         }
     )
     t_path = sleeve_dir / "ticks.parquet"

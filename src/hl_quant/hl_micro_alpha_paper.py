@@ -113,6 +113,8 @@ class MicroAlphaPaperConfig:
     settlement_wide_spread_scale_bps: float = 10.0
     settlement_wide_spread_slot_scale: float = 0.50
     fail_closed_missing_bbo_spread: bool = True
+    settlement_maker_l1_queue_slip_fraction: float = 0.50  # Passive ALO queue/adverse-selection slip share of verified L1 BBO spread
+    settlement_maker_impact_fallback_scale: float = 0.25  # Scale $50k-$100k impactPxs fallback down for <=$6k ALO clips when L1 BBO unavailable
     # Lever 8: Maker ALO 1.5-2.0 bps RT cost model, net-positive funding hurdle, dynamic SL, ex-outlier Sharpe
     settlement_alo_rt_cost_bps: float = 0.0  # > 0 overrides 2*maker_fee_bps for :00 settlement ALO (e.g. 1.75 bps RT)
     settlement_min_net_funding_bps: float = 0.0  # > 0 requires |funding_hourly_bps| >= total_rt_cost_bps + hurdle
@@ -1040,6 +1042,8 @@ def run_micro_alpha_paper_tick(
     live_funding_micro_rows: list[dict[str, Any]] | None = None,
     live_oi_usd: dict[str, float] | None = None,
     live_bbo_spread_bps: dict[str, float] | None = None,
+    live_impact_spread_bps: dict[str, float] | None = None,
+    live_bbo_source_by_coin: dict[str, str] | None = None,
     onchain_snapshot_path: Path | None = None,
     live_candle_ranges: dict[str, tuple[float, float]] | None = None,
     live_l2_books: dict[str, Any] | None = None,
@@ -1183,6 +1187,20 @@ def run_micro_alpha_paper_tick(
             fv = _opt_f(v)
             if c_u and fv is not None and fv >= 0.0:
                 live_bbo_map[c_u] = fv
+    live_impact_map: dict[str, float] = {}
+    if isinstance(live_impact_spread_bps, dict):
+        for k, v in live_impact_spread_bps.items():
+            c_u = str(k or "").strip().upper()
+            fv = _opt_f(v)
+            if c_u and fv is not None and fv >= 0.0:
+                live_impact_map[c_u] = fv
+    live_bbo_source_map: dict[str, str] = {}
+    if isinstance(live_bbo_source_by_coin, dict):
+        for k, v in live_bbo_source_by_coin.items():
+            c_u = str(k or "").strip().upper()
+            sv = str(v or "").strip()
+            if c_u and sv:
+                live_bbo_source_map[c_u] = sv
     mark_by_coin: dict[str, float] = {}
     cluster_by_coin: dict[str, dict[str, Any]] = {}
     for c in clusters:
@@ -1674,7 +1692,21 @@ def run_micro_alpha_paper_tick(
         )
     else:
         can_open_settlement = (fresh_snapshot or has_live_micro_rows) and (prev_snap_obs_ms == 0 or study_obs_fresh)
-    if not exit_only and not entry_window_ok and funding_micro and cfg.enforce_settlement_entry_window:
+    is_idle_post_settlement_noop = (
+        dt_utc.minute < 30
+        and (not cfg.h2_bounce_enabled)
+        and (not has_open)
+        and (not settlement_positions)
+        and (not positions)
+        and settlement_trades == 0
+    )
+    if (
+        not exit_only
+        and not entry_window_ok
+        and funding_micro
+        and cfg.enforce_settlement_entry_window
+        and not is_idle_post_settlement_noop
+    ):
         record_gate_rejection(
             state,
             ts_ms=ts_ms,
@@ -1885,8 +1917,17 @@ def run_micro_alpha_paper_tick(
                 )
                 continue
             eff_rt_cost_bps = cfg.effective_settlement_rt_cost_bps
+            coin_bbo_sp = live_bbo_map.get(coin)
+            coin_bbo_src = live_bbo_source_map.get(coin)
+            if l2_levels is not None:
+                bb_l1, ba_l1 = l2_levels[0][0][0], l2_levels[1][0][0]
+                mid_l1 = 0.5 * (bb_l1 + ba_l1)
+                if mid_l1 > 0.0 and ba_l1 >= bb_l1:
+                    l1_from_book = round(((ba_l1 - bb_l1) / mid_l1) * 1e4, 4)
+                    if coin_bbo_sp is None or coin_bbo_src == "impact_fallback":
+                        coin_bbo_sp = l1_from_book
+                        coin_bbo_src = "l2_book"
             if cfg.enable_economic_spread_gate:
-                coin_bbo_sp = live_bbo_map.get(coin)
                 if coin_bbo_sp is None or not math.isfinite(coin_bbo_sp) or coin_bbo_sp < 0.0:
                     if cfg.fail_closed_missing_bbo_spread:
                         record_gate_rejection(
@@ -1900,7 +1941,43 @@ def run_micro_alpha_paper_tick(
                         )
                         continue
                 else:
-                    if cfg.settlement_max_spread_bps > 0.0 and coin_bbo_sp > cfg.settlement_max_spread_bps:
+                    eff_ev_spread_bps = float(coin_bbo_sp)
+                    eff_cap_spread_bps = float(coin_bbo_sp)
+                    if cfg.settlement_use_maker_alo:
+                        if coin_bbo_src in ("market_data_bus", "l2_book") or (
+                            coin_bbo_src is None and l2_levels is not None
+                        ):
+                            queue_frac = max(0.0, min(1.0, float(cfg.settlement_maker_l1_queue_slip_fraction)))
+                            maker_sp = queue_frac * float(coin_bbo_sp)
+                            if l2_levels is not None:
+                                est_clip = round(cfg.settlement_slot_notional_usd * tier_slot_scale, 2)
+                                if (
+                                    cfg.enable_oi_scaled_clip_gate
+                                    and cfg.settlement_max_clip_oi_share > 0.0
+                                    and eff_oi_usd > 0.0
+                                ):
+                                    est_clip = min(
+                                        est_clip,
+                                        round(eff_oi_usd * float(cfg.settlement_max_clip_oi_share), 2),
+                                    )
+                                clip_l2_slip = _compute_l2_book_slip_bps(l2_levels, side=eff_side, clip_usd=est_clip)
+                                if clip_l2_slip is not None and math.isfinite(clip_l2_slip):
+                                    maker_sp = min(float(coin_bbo_sp), maker_sp + 0.25 * float(clip_l2_slip))
+                            eff_ev_spread_bps = round(max(0.0, maker_sp), 4)
+                            eff_cap_spread_bps = float(coin_bbo_sp)
+                        elif coin_bbo_src == "impact_fallback":
+                            fb_scale = max(0.05, min(1.0, float(cfg.settlement_maker_impact_fallback_scale)))
+                            eff_ev_spread_bps = round(min(float(coin_bbo_sp), max(0.5, float(coin_bbo_sp) * fb_scale)), 4)
+                            eff_cap_spread_bps = eff_ev_spread_bps
+                    raw_impact_hard_cap = (
+                        max(50.0, 2.5 * float(cfg.settlement_max_spread_bps))
+                        if (coin_bbo_src == "impact_fallback" and cfg.settlement_max_spread_bps > 0.0)
+                        else 0.0
+                    )
+                    if cfg.settlement_max_spread_bps > 0.0 and (
+                        eff_cap_spread_bps > cfg.settlement_max_spread_bps
+                        or (raw_impact_hard_cap > 0.0 and float(coin_bbo_sp) > raw_impact_hard_cap)
+                    ):
                         record_gate_rejection(
                             state,
                             ts_ms=ts_ms,
@@ -1908,10 +1985,10 @@ def run_micro_alpha_paper_tick(
                             venue="hyperliquid",
                             apr_pct=abs(eff_fund_apr_pct),
                             reason="wide_spread_hard_cap",
-                            detail=f"bbo_spread={coin_bbo_sp:.2f}bps>{cfg.settlement_max_spread_bps:.1f}bps",
+                            detail=f"bbo_spread={eff_cap_spread_bps:.2f}bps>{cfg.settlement_max_spread_bps:.1f}bps",
                         )
                         continue
-                    req_ev_fund_bps = float(cfg.settlement_spread_ev_mult) * (coin_bbo_sp + eff_rt_cost_bps)
+                    req_ev_fund_bps = float(cfg.settlement_spread_ev_mult) * (eff_ev_spread_bps + eff_rt_cost_bps)
                     if cfg.settlement_spread_ev_mult > 0.0 and abs(eff_fund_bps) < req_ev_fund_bps:
                         record_gate_rejection(
                             state,
@@ -1920,12 +1997,12 @@ def run_micro_alpha_paper_tick(
                             venue="hyperliquid",
                             apr_pct=abs(eff_fund_apr_pct),
                             reason="spread_ev_insufficient",
-                            detail=f"|fund|={abs(eff_fund_bps):.2f}bps<{cfg.settlement_spread_ev_mult:.1f}x({coin_bbo_sp:.2f}+{eff_rt_cost_bps:.2f})",
+                            detail=f"|fund|={abs(eff_fund_bps):.2f}bps<{cfg.settlement_spread_ev_mult:.1f}x({eff_ev_spread_bps:.2f}+{eff_rt_cost_bps:.2f})",
                         )
                         continue
                     if (
                         cfg.settlement_wide_spread_scale_bps > 0.0
-                        and coin_bbo_sp > cfg.settlement_wide_spread_scale_bps
+                        and eff_cap_spread_bps > cfg.settlement_wide_spread_scale_bps
                     ):
                         tier_slot_scale *= max(0.10, min(1.0, float(cfg.settlement_wide_spread_slot_scale)))
             row_rt_bps = _f(r.get("round_trip_maker_bps"), 2.0 * float(cfg.maker_fee_bps))
@@ -2280,6 +2357,9 @@ def run_micro_alpha_paper_tick(
                 "adaptive_clip_scale": adaptive_clip_scale,
                 "adaptive_l2_resized": adaptive_l2_resized,
                 "entry_l2_slip_bps": round(entry_l2_slip_bps, 4) if entry_l2_slip_bps is not None else None,
+                "bbo_spread_bps": round(live_bbo_map[coin], 4) if coin in live_bbo_map else None,
+                "bbo_source": live_bbo_source_map.get(coin),
+                "impact_spread_bps": round(live_impact_map[coin], 4) if coin in live_impact_map else None,
                 "residual_vol_18m_bps": round(rvol_18m, 2) if rvol_18m is not None else None,
                 "snr": snr_val,
                 "execution_mode": exec_mode,

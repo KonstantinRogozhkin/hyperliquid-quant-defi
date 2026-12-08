@@ -62,6 +62,12 @@ from hl_quant.order_ledger import (  # noqa: E402
     default_order_ledger_path,
 )
 
+from hl_quant.storage.ledger_sqlite import (  # noqa: E402
+    DEFAULT_MAX_CORRUPT_SNAPSHOTS,
+    DEFAULT_MAX_DB_MB,
+    prune_ledger_backups,
+)
+
 app = typer.Typer(add_completion=False, help=__doc__)
 
 
@@ -70,6 +76,34 @@ def _env_flag(name: str, default: bool = False) -> bool:
     if raw is None or not raw.strip():
         return default
     return raw.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _env_nonneg_float(name: str, default: float) -> float:
+    raw = os.environ.get(name)
+    if raw is None or not raw.strip():
+        return float(default)
+    try:
+        val = float(raw.strip())
+    except ValueError:
+        return float(default)
+    return val if (math.isfinite(val) and val >= 0.0) else float(default)
+
+
+def _load_universe_subscription_coins(data_root: Path) -> list[str]:
+    """Read active MM universe coins from ``hl_mm_universe.json`` for bus subscription sync."""
+    uni_path = Path(data_root) / "hl_mm_universe.json"
+    if not uni_path.is_file():
+        return []
+    try:
+        doc = json.loads(uni_path.read_text(encoding="utf-8"))
+    except Exception:
+        return []
+    if not isinstance(doc, Mapping):
+        return []
+    raw_active = doc.get("active_coins")
+    if not isinstance(raw_active, list):
+        return []
+    return list(dict.fromkeys(str(c).strip() for c in raw_active if str(c).strip()))
 
 
 def _parse_coins(raw: str | None) -> list[str] | None:
@@ -410,6 +444,8 @@ class _ShadowLedgerRecorder:
     ) -> None:
         _ = prev_quotes
         adapter = self.execution_core.adapter
+        ledger = self.execution_core.ledger
+        maint_t0_ns = ledger.total_maintenance_ns if ledger is not None else 0
         if self.shadow_dry_run and isinstance(adapter, PaperL2QueueAdapter):
             if report.halted:
                 self.cancel_all_resting()
@@ -525,7 +561,11 @@ class _ShadowLedgerRecorder:
                     self.last_quote_by_coin[coin] = sig
                 else:
                     self.last_quote_by_coin.pop(coin, None)
-                ack_ms = max(0.0, (time.perf_counter_ns() - t0_ns) / 1_000_000.0)
+                maint_delta_ns = (
+                    max(0, ledger.total_maintenance_ns - maint_t0_ns) if ledger is not None else 0
+                )
+                ack_elapsed_ns = max(0, (time.perf_counter_ns() - t0_ns) - maint_delta_ns)
+                ack_ms = ack_elapsed_ns / 1_000_000.0
                 if math.isfinite(ack_ms):
                     self.latencies_ms.append(round(ack_ms, 3))
                 self.dirty = True
@@ -536,7 +576,11 @@ class _ShadowLedgerRecorder:
             or int(report.stale_quotes_cancelled) > 0
             or int(report.orders_submitted) > 0
         ):
-            ack_ms = max(0.0, (time.perf_counter_ns() - t0_ns) / 1_000_000.0)
+            maint_delta_ns = (
+                max(0, ledger.total_maintenance_ns - maint_t0_ns) if ledger is not None else 0
+            )
+            ack_elapsed_ns = max(0, (time.perf_counter_ns() - t0_ns) - maint_delta_ns)
+            ack_ms = ack_elapsed_ns / 1_000_000.0
             if math.isfinite(ack_ms):
                 self.latencies_ms.append(round(ack_ms, 3))
             self.dirty = True
@@ -603,7 +647,7 @@ class _ShadowLedgerRecorder:
             raw_max_mb = str(os.environ.get("HL_ORDER_LEDGER_MAX_MB", "")).strip()
             if not raw_max_mb:
                 raw_max_mb = str(os.environ.get("HL_LEDGER_MAX_DB_MB", "")).strip()
-            max_db_mb = float(raw_max_mb or "25")
+            max_db_mb = float(raw_max_mb) if raw_max_mb else DEFAULT_MAX_DB_MB
             if max_db_mb > 0.0:
                 rotated = ledger.rotate_if_oversized(
                     max_db_bytes=int(max_db_mb * 1024 * 1024),
@@ -612,6 +656,11 @@ class _ShadowLedgerRecorder:
                 if rotated is not None:
                     self._cache_initialized = False
                     self._last_scanned_seq = 0
+            else:
+                prune_ledger_backups(
+                    ledger.db_path,
+                    max_corrupt_snapshots=DEFAULT_MAX_CORRUPT_SNAPSHOTS,
+                )
         except (sqlite3.DatabaseError, ValueError):
             pass
         self._writes_since_checkpoint = 0
@@ -716,8 +765,18 @@ def load_low_latency_config_from_yaml(
     """
     mm_cfg = load_strategy_config("mm_hip3", config_root=config_root)
     d = LowLatencyRunnerConfig()
-    min_reprice_ms = float(os.environ.get("HL_LL_MIN_QUOTE_REPRICE_MS", "0") or "0")
-    min_deadband_bps = float(os.environ.get("HL_LL_MIN_REQUOTE_DEADBAND_BPS", "0") or "0")
+    min_reprice_ms = _env_nonneg_float(
+        "HL_LL_MIN_QUOTE_REPRICE_MS",
+        float(mm_cfg.get("min_quote_reprice_interval_ms", 5_000.0)),
+    )
+    min_deadband_bps = _env_nonneg_float(
+        "HL_LL_MIN_REQUOTE_DEADBAND_BPS",
+        float(mm_cfg.get("min_requote_deadband_bps", 3.0)),
+    )
+    compressed_cooldown_ms = _env_nonneg_float(
+        "HL_LL_COMPRESSED_SPREAD_COOLDOWN_MS",
+        float(mm_cfg.get("compressed_spread_cooldown_ms", d.compressed_spread_cooldown_ms)),
+    )
     raw_min_book_sp = str(os.environ.get("HL_MM_MIN_BOOK_SPREAD_BPS", "")).strip()
     if raw_min_book_sp:
         try:
@@ -731,6 +790,10 @@ def load_low_latency_config_from_yaml(
             min_book_spread_bps = float(mm_cfg.get("min_book_spread_bps", 1.2))
     else:
         min_book_spread_bps = float(mm_cfg.get("min_book_spread_bps", 1.2))
+    use_unified_uni = _env_flag(
+        "HL_MM_UNIFIED_UNIVERSE",
+        bool(mm_cfg.get("use_unified_mm_universe", True)),
+    )
     return LowLatencyRunnerConfig(
         max_quote_age_ms=float(mm_cfg.get("max_quote_age_ms", d.max_quote_age_ms)),
         max_feed_stale_ms=float(mm_cfg.get("max_feed_stale_ms", d.max_feed_stale_ms)),
@@ -742,9 +805,11 @@ def load_low_latency_config_from_yaml(
         ),
         hip3_growth_only=bool(mm_cfg.get("hip3_growth_only", d.hip3_growth_only)),
         dry_run=True,
+        use_unified_mm_universe=use_unified_uni,
         min_quote_reprice_interval_ms=max(0.0, min_reprice_ms),
         min_requote_deadband_bps=max(0.0, min_deadband_bps),
         min_book_spread_bps=max(0.0, min_book_spread_bps),
+        compressed_spread_cooldown_ms=max(0.0, compressed_cooldown_ms),
     )
 
 
@@ -919,6 +984,7 @@ def run_low_latency_once(
         if eff_core is not None and isinstance(eff_core.adapter, PaperL2QueueAdapter):
             _sync_paper_adapter_from_snapshot(eff_core.adapter, snap, registry)
 
+        sig_t0_ns = time.perf_counter_ns()
         prev_quotes = active_runner.active_quotes if active_recorder is not None else {}
         report = active_runner.on_snapshot(snap, now_ms=ts_ms, btc_dvol=btc_dvol)
         if active_recorder is not None:
@@ -926,13 +992,15 @@ def run_low_latency_once(
                 runner=active_runner,
                 report=report,
                 prev_quotes=prev_quotes,
-                t0_ns=t0_ns,
+                t0_ns=sig_t0_ns,
                 ts_ms=int(report.ts_ms),
             )
             if write_state and (active_recorder.dirty or not active_recorder.flushed_once):
                 active_recorder.export_summary(now_ms=int(report.ts_ms))
 
         active_coins = sorted(active_runner.active_quotes.keys())
+        universe_coins = _load_universe_subscription_coins(root)
+        missing_bus_coins = [c for c in universe_coins if c not in snap.books_by_coin]
         payload = {
             "observed_at_ms": int(report.ts_ms),
             "seq": int(report.seq),
@@ -946,6 +1014,8 @@ def run_low_latency_once(
             "cycle_latency_us": float(report.cycle_latency_us),
             "active_quotes_count": len(active_coins),
             "active_coins": active_coins,
+            "universe_coins": universe_coins,
+            "missing_bus_coins": missing_bus_coins,
             "dry_run": bool(eff_config.dry_run),
         }
         if write_state:
@@ -969,7 +1039,7 @@ def _build_execution_core_for_cli(
     if dry_run:
         if not record_shadow_ledger:
             return None
-        ledger = OrderLedger(default_order_ledger_path(data_root))
+        ledger = OrderLedger(default_order_ledger_path(data_root), auto_checkpoint=False)
         shadow_adapter = PaperL2QueueAdapter(
             initial_equity_usd=100_000.0,
             ledger=ledger,
@@ -989,7 +1059,7 @@ def _build_execution_core_for_cli(
         raise typer.Exit(2)
 
     if execute_paper:
-        ledger = OrderLedger(default_order_ledger_path(data_root)) if record_shadow_ledger else None
+        ledger = OrderLedger(default_order_ledger_path(data_root), auto_checkpoint=False) if record_shadow_ledger else None
         paper_adapter = PaperL2QueueAdapter(
             initial_equity_usd=100_000.0,
             ledger=ledger,
@@ -1025,7 +1095,7 @@ def _build_execution_core_for_cli(
             account_address=acct_addr,
             require_agent_wallet=True,
         )
-        ledger = OrderLedger(default_order_ledger_path(data_root)) if record_shadow_ledger else None
+        ledger = OrderLedger(default_order_ledger_path(data_root), auto_checkpoint=False) if record_shadow_ledger else None
         venue_adapter = TestnetExecutorVenueAdapter(
             sdk_adapter,
             ledger=ledger,

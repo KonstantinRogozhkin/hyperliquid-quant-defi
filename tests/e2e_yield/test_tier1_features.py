@@ -1681,7 +1681,12 @@ def test_f9_cross_dex_maker_blocks_breakeven_gt_24h(
     e2e_base_now_ms: int,
 ) -> None:
     bf = h.make_book_fetcher({"ETH": h.make_l2_book(2500.0, spread_bps=2.0)})
-    cfg = xdp.CrossDexPaperConfig(use_hl_maker_fee=True, use_passive_alo=True, enable_extended=True)
+    cfg = xdp.CrossDexPaperConfig(
+        use_hl_maker_fee=True,
+        use_passive_alo=True,
+        enable_extended=True,
+        streak_relaxed_max_breakeven_hours=24.0,
+    )
     hl_q = {"ETH": h.make_dex_quote("hyperliquid", "ETH", mark_px=2500.0, funding_apr_pct=38.0)}
     ext_q = {"ETH": h.make_dex_quote("extended", "ETH", mark_px=2500.0, funding_apr_pct=5.0)}
     for idx in range(2):

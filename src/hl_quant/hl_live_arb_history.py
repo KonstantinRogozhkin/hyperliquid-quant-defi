@@ -147,43 +147,85 @@ def _expand_events_to_hourly_rates(
     is_hourly_rate: bool,
     interval_h_hint: float | None,
 ) -> dict[int, float]:
-    """Convert discrete venue funding settlement coupons into an hourly-rate map ``{hour_ms: rate_per_h}``."""
+    """Convert discrete venue funding settlement coupons into an hourly-rate map ``{hour_ms: rate_per_h}``.
+
+    Computes each coupon's settlement cadence individually from ``(t_i - t_{i-1})`` (clamped to
+    ``[1, 24]`` hours, with outage gaps ``> 24h`` inferred from immediate neighbor cadence or
+    ``interval_h_hint``) so mid-window cadence switches (e.g. ``1h <-> 4h <-> 8h``) never
+    divide a multi-hour coupon by ``1h`` or leave uncovered hours.
+    """
     if not events:
         return {}
     sorted_events = sorted(events, key=lambda kv: kv[0])
-    if is_hourly_rate:
-        coupon_h = 1
-    else:
-        gaps_h: list[float] = []
-        for (t0, _), (t1, _) in zip(sorted_events, sorted_events[1:], strict=False):
-            dt_h = (t1 - t0) / HOUR_MS
-            if 0.5 <= dt_h <= 24.5:
-                gaps_h.append(dt_h)
-        if gaps_h:
-            coupon_h = max(1, min(24, int(round(statistics.median(gaps_h)))))
-        elif interval_h_hint is not None and math.isfinite(interval_h_hint) and interval_h_hint >= 1.0:
-            coupon_h = max(1, min(24, int(round(interval_h_hint))))
-        else:
-            coupon_h = 8
+    # Round near-boundary settlement timestamps (e.g. :59:59.999) to their nearest hour and
+    # deduplicate same-hour rows (keeping the latest event) so duplicate API rows never yield 0h gaps.
+    dedup_by_hour: dict[int, float] = {}
+    for t_ms, coupon_rate in sorted_events:
+        settle_h = int(round(t_ms / HOUR_MS)) * HOUR_MS
+        dedup_by_hour[settle_h] = float(coupon_rate)
+    dedup_events = sorted(dedup_by_hour.items(), key=lambda kv: kv[0])
+    n_ev = len(dedup_events)
+
+    hint_h = (
+        max(1, min(24, int(round(interval_h_hint))))
+        if (interval_h_hint is not None and math.isfinite(interval_h_hint) and interval_h_hint >= 1.0)
+        else None
+    )
+
+    gaps_h: list[float] = [0.0] * n_ev
+    valid_all_gaps: list[float] = []
+    for idx in range(1, n_ev):
+        dt_h = (dedup_events[idx][0] - dedup_events[idx - 1][0]) / HOUR_MS
+        gaps_h[idx] = dt_h
+        if 0.5 <= dt_h <= 24.5:
+            valid_all_gaps.append(dt_h)
+
+    fallback_h = (
+        hint_h
+        if hint_h is not None
+        else (max(1, min(24, int(round(statistics.median(valid_all_gaps))))) if valid_all_gaps else 8)
+    )
+
+    def _infer_event_coupon_h(idx: int) -> int:
+        if is_hourly_rate:
+            return 1
+        if idx == 0:
+            first_neighbors = [gaps_h[j] for j in range(1, min(n_ev, 4)) if 0.5 <= gaps_h[j] <= 24.5]
+            if first_neighbors:
+                return max(1, min(24, int(round(statistics.median(first_neighbors)))))
+            return fallback_h
+        dt_h = gaps_h[idx]
+        if 0.5 <= dt_h <= 24.5:
+            return max(1, min(24, int(round(dt_h))))
+        # Outlier gap (> 24h outage): infer from immediate post-outage or pre-outage neighbors
+        post_neighbors = [gaps_h[j] for j in range(idx + 1, min(n_ev, idx + 4)) if 0.5 <= gaps_h[j] <= 24.5]
+        if post_neighbors:
+            return max(1, min(24, int(round(statistics.median(post_neighbors)))))
+        pre_neighbors = [gaps_h[j] for j in range(max(1, idx - 3), idx) if 0.5 <= gaps_h[j] <= 24.5]
+        if pre_neighbors:
+            return max(1, min(24, int(round(statistics.median(pre_neighbors)))))
+        return fallback_h
 
     floor_ms = _hour(start_ms)
     ceil_ms = _hour(end_ms)
     out: dict[int, float] = {}
-    for t_ms, coupon_rate in sorted_events:
-        # Round near-boundary settlement timestamps (e.g. :59:59.999) to their nearest hour.
-        settle_h = int(round(t_ms / HOUR_MS)) * HOUR_MS
-        hourly_rate = float(coupon_rate) / float(coupon_h)
-        for step in range(coupon_h):
+    last_settle_h = dedup_events[-1][0]
+    last_coupon = dedup_events[-1][1]
+    last_coupon_h = 1
+
+    for idx, (settle_h, coupon_rate) in enumerate(dedup_events):
+        ev_coupon_h = _infer_event_coupon_h(idx)
+        last_coupon_h = ev_coupon_h
+        hourly_rate = float(coupon_rate) / float(ev_coupon_h)
+        for step in range(ev_coupon_h):
             bucket = settle_h - step * HOUR_MS
             if floor_ms <= bucket <= ceil_ms:
                 out[bucket] = hourly_rate
 
     # Forward-fill the most recent settled coupon up to one settlement cycle so the current
     # open interval before the next settlement renders continuously up to now.
-    last_t_ms, last_coupon = sorted_events[-1]
-    last_settle_h = int(round(last_t_ms / HOUR_MS)) * HOUR_MS
-    last_hourly = float(last_coupon) / float(coupon_h)
-    for step in range(1, coupon_h + 1):
+    last_hourly = float(last_coupon) / float(last_coupon_h)
+    for step in range(1, last_coupon_h + 1):
         bucket = last_settle_h + step * HOUR_MS
         if bucket > ceil_ms:
             break

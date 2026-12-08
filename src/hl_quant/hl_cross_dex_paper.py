@@ -33,7 +33,10 @@ import pandas as pd
 
 from hl_quant import cross_dex_scanner as cds
 from hl_quant import persistence_clock as pc
-from hl_quant.common.config_loader import build_eligibility_policy_from_config
+from hl_quant.common.config_loader import (
+    build_eligibility_policy_from_config,
+    load_instruments_config,
+)
 from hl_quant.data.market_data_bus import (
     extract_mids_and_ctxs_from_bus,
     load_fresh_bus_snapshot,
@@ -55,7 +58,7 @@ from hl_quant.hl_telemetry_diagnostics import (
     update_position_excursion,
 )
 from hl_quant.instrument_registry import canonicalize_coin
-from hl_quant.persistence_clock import streak_count, update_streak_map
+from hl_quant.persistence_clock import effective_spacing_ms, streak_count, update_streak_map
 
 
 NAV_GUARD_CONFIRM_MS = 3_600_000
@@ -79,6 +82,7 @@ class CrossDexPaperConfig:
     max_breakeven_hours: float | None = None  # None -> auto 24h (maker) / 36h (taker)
     max_breakeven_hours_maker: float = 24.0  # F9: max breakeven hours under ALO maker
     max_breakeven_hours_taker: float = 36.0  # F9: max breakeven hours under taker
+    streak_relaxed_max_breakeven_hours: float = 36.0  # Relaxed breakeven cap (h) for confirmed persistence (streak >= 2)
     hl_fee_bps: float = 4.5  # HL Tier-0 taker fee
     hl_maker_fee_bps: float = 1.5  # HL passive ALO maker fee
     use_hl_maker_fee: bool = True  # F11: default passive HL ALO maker leg
@@ -159,6 +163,9 @@ class CrossDexPaperConfig:
     margin_buffer_share: float = 0.10  # F4: retain <= 10% free cash buffer when positions open
     blacklisted_pairs: tuple[str, ...] = ()
     enforce_canonical_blacklist: bool = False  # Live CLI enables True to enforce config/instruments.yaml canonical blacklist
+    respect_blacklist_ttl: bool = False  # Opt-in: graduate expired ttl_review_eligible entries in config/instruments.yaml
+    enable_underwater_slot_rotation: bool = True  # Rotate underwater slots (ROE/APR <= Tier-0) when streak>=2 replacement pays back
+    underwater_rotate_min_hold_hours: float = 4.0  # Min hold hours before rotating an underwater slot
     enable_two_tier_exit_hysteresis: bool = False
     exit_ewma_apr_threshold: float = -5.0
     exit_ewma_half_life_hours: float = 12.0
@@ -378,7 +385,52 @@ def _sanitize_cross_dex_position(raw_pos: dict[str, Any], cfg: CrossDexPaperConf
     return pos
 
 
-def _resolve_canonical_blacklist(cfg: CrossDexPaperConfig) -> frozenset[str]:
+def _expired_ttl_blacklist_symbols(now_ms: int | None) -> set[str]:
+    """Return symbols in ``toxic_blacklist_meta`` whose review TTL has elapsed and are eligible for graduation."""
+    if not now_ms or now_ms <= 0:
+        return set()
+    try:
+        doc = load_instruments_config()
+    except Exception:
+        return set()
+    meta = doc.get("toxic_blacklist_meta")
+    if not isinstance(meta, dict):
+        return set()
+    graduated: set[str] = set()
+    for sym, info in meta.items():
+        if not isinstance(info, dict):
+            continue
+        if str(info.get("evidence_status") or "").strip().lower() != "ttl_review_eligible":
+            continue
+        added_raw = str(info.get("added_at") or "").strip()
+        try:
+            ttl_days = float(info.get("ttl_days") or 0.0)
+        except (TypeError, ValueError):
+            continue
+        if not added_raw or not math.isfinite(ttl_days) or ttl_days <= 0.0:
+            continue
+        try:
+            added_dt = datetime.fromisoformat(added_raw.replace("Z", "+00:00"))
+            if added_dt.tzinfo is None:
+                added_dt = added_dt.replace(tzinfo=timezone.utc)
+            expiry_ms = int(added_dt.timestamp() * 1000.0 + ttl_days * 86_400_000.0)
+        except ValueError:
+            continue
+        if int(now_ms) >= expiry_ms:
+            sym_u = str(sym).strip().upper()
+            if sym_u:
+                graduated.add(sym_u)
+                canon = canonicalize_coin(sym_u)
+                if canon:
+                    graduated.add(canon.upper())
+    return graduated
+
+
+def _resolve_canonical_blacklist(
+    cfg: CrossDexPaperConfig,
+    *,
+    now_ms: int | None = None,
+) -> frozenset[str]:
     """Resolve canonical toxic/illiquid blacklist from ``config/instruments.yaml`` + ``cfg.blacklisted_pairs``."""
     coins: set[str] = set()
     if cfg.enforce_canonical_blacklist:
@@ -390,6 +442,8 @@ def _resolve_canonical_blacklist(cfg: CrossDexPaperConfig) -> frozenset[str]:
                 coins.update(DEFAULT_TOXIC_BLACKLIST)
         except Exception:
             coins.update(DEFAULT_TOXIC_BLACKLIST)
+        if cfg.respect_blacklist_ttl:
+            coins.difference_update(_expired_ttl_blacklist_symbols(now_ms))
     for raw in cfg.blacklisted_pairs:
         s = str(raw or "").strip()
         if not s:
@@ -400,6 +454,28 @@ def _resolve_canonical_blacklist(cfg: CrossDexPaperConfig) -> frozenset[str]:
             if canon:
                 coins.add(canon.upper())
     return frozenset(coins)
+
+
+def _is_underwater_rotatable_pos(
+    pos_d: dict[str, Any],
+    *,
+    tier0_apr_pct: float,
+    default_slot_usd: float,
+    default_lev: float,
+    min_hold_h: float,
+) -> bool:
+    """Return True if an open slot is underwater vs Tier-0 (ROE < Tier-0 or live APR <= Tier-0) and past min hold."""
+    if bool(pos_d.get("split_margin_leg_liquidated")):
+        return False
+    if _f(pos_d.get("hours_held"), 0.0) < max(0.0, float(min_hold_h)):
+        return False
+    p_ntl = max(1.0, _f(pos_d.get("leg_notional_usd"), default_slot_usd))
+    p_apr = _f(pos_d.get("live_spread_apr_pct"), 0.0)
+    p_lev = max(_f(pos_d.get("per_leg_leverage"), default_lev), 1.0)
+    p_margin = max(1.0, _f(pos_d.get("margin_locked_usd"), 2.0 * p_ntl / p_lev))
+    p_live_roe = (p_apr * p_ntl) / p_margin
+    excess_roe_vs_tier0 = p_live_roe - float(tier0_apr_pct)
+    return bool(excess_roe_vs_tier0 < 0.0 or p_apr <= float(tier0_apr_pct))
 
 
 def _load_or_init_state(state_path: Path, cfg: CrossDexPaperConfig) -> dict[str, Any]:
@@ -1500,6 +1576,7 @@ def run_cross_dex_paper_tick(
                 "exit_other_limit_px": exit_other_limit_px,
                 "post_only_safe": exit_post_only_safe,
                 "direction": c_pos["direction"],
+                "short_hl": bool(_f(c_pos.get("hl_sign"), -1.0) < 0.0),
                 "leg_notional_usd": notional,
                 "spread_apr_pct": c_live_dir_apr,
                 "l2_slip_bps": round(l2_slip, 2),
@@ -1532,7 +1609,7 @@ def run_cross_dex_paper_tick(
         closed_this_tick.add(close_coin)
         return True
 
-    exit_blacklist = _resolve_canonical_blacklist(cfg)
+    exit_blacklist = _resolve_canonical_blacklist(cfg, now_ms=ts_ms)
     for coin in (list(positions.keys()) if not nav_guard_triggered else []):
         pos = positions[coin]
         other_dex = str(pos.get("other_dex") or "lighter")
@@ -1894,7 +1971,7 @@ def run_cross_dex_paper_tick(
         for k, v in (state.get("spread_history_by_key") or {}).items()
     }
     hist_win = max(6, int(cfg.spread_history_window))
-    min_hist_spacing_ms = int(max(0.0, float(cfg.min_streak_spacing_hours)) * 3_600_000)
+    min_hist_spacing_ms = effective_spacing_ms(cfg.min_streak_spacing_hours)
     qualifying_keys: list[str] = []
     if not all_opps.empty:
         alpha = max(0.05, min(1.0, float(cfg.ewma_alpha)))
@@ -1961,12 +2038,33 @@ def run_cross_dex_paper_tick(
         "skipped_oi": 0,
     }
     stability_cache: dict[str, tuple[float, float] | None] = {}
-    has_paid_back_slot = any(bool(p.get("payback_achieved")) for p in positions.values())
+    tier0_bench_rot = (
+        float(cfg.reserve_benchmark_apr_pct)
+        if cfg.reserve_benchmark_apr_pct > 0.0
+        else (eff_idle_apr_pct if eff_idle_apr_pct > 0.0 else 10.42)
+    )
+
+    def _has_rotatable_slot() -> bool:
+        for p in positions.values():
+            if p.get("split_margin_leg_liquidated"):
+                continue
+            if bool(p.get("payback_achieved")):
+                return True
+            if cfg.enable_underwater_slot_rotation and _is_underwater_rotatable_pos(
+                p,
+                tier0_apr_pct=tier0_bench_rot,
+                default_slot_usd=cfg.slot_notional_usd,
+                default_lev=cfg.per_leg_leverage,
+                min_hold_h=cfg.underwater_rotate_min_hold_hours,
+            ):
+                return True
+        return False
+
     if (
         not exit_only
         and not nav_guard_triggered
         and not all_opps.empty
-        and (len(positions) < cfg.max_slots or has_paid_back_slot)
+        and (len(positions) < cfg.max_slots or _has_rotatable_slot())
     ):
         # Check top 30 candidates by spread UNIONED with any H1-combo candidates with strong favorable basis
         min_scan_apr = min(cfg.entry_apr_pct, cfg.combo_min_apr_pct) if cfg.enable_basis_carry_combo else cfg.entry_apr_pct
@@ -1982,10 +2080,7 @@ def run_cross_dex_paper_tick(
         else:
             pool = top30
         for r in pool.itertuples(index=False):
-            if len(positions) >= cfg.max_slots and not any(
-                bool(p.get("payback_achieved")) and not p.get("split_margin_leg_liquidated")
-                for p in positions.values()
-            ):
+            if len(positions) >= cfg.max_slots and not _has_rotatable_slot():
                 break
             coin = str(r.coin)
             other_dex = str(r.other_dex)
@@ -2002,7 +2097,7 @@ def run_cross_dex_paper_tick(
                 or coin_canon in exit_blacklist
                 or pair_tag_upper in exit_blacklist
             ):
-                record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=other_dex, apr_pct=spread_apr, reason="other", detail="blacklisted_pair", direction=direction, short_hl=short_hl)
+                record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=other_dex, apr_pct=spread_apr, reason="blacklisted_pair", detail="blacklisted_pair", direction=direction, short_hl=short_hl)
                 continue
 
             h = hl_q[coin]
@@ -2027,7 +2122,7 @@ def run_cross_dex_paper_tick(
                         symbol=coin,
                         venue=other_dex,
                         apr_pct=spread_apr,
-                        reason="other",
+                        reason="min_other_oi_usd",
                         detail=f"min_other_oi_usd:{oth_oi:.0f}<{cfg.min_other_oi_usd:.0f}",
                         direction=direction,
                         short_hl=short_hl,
@@ -2155,7 +2250,7 @@ def run_cross_dex_paper_tick(
                             symbol=coin,
                             venue=other_dex,
                             apr_pct=spread_apr,
-                            reason="other",
+                            reason="min_oi_leg_cap",
                             detail=f"max_leg_oi_cap:{oi_cap_usd:.0f}<500",
                             direction=direction,
                             short_hl=short_hl,
@@ -2852,6 +2947,14 @@ def run_cross_dex_paper_tick(
                     else cfg.eff_max_breakeven_hours
                 )
             )
+            if (
+                cfg.max_breakeven_hours is None
+                and eff_max_be > 0.0
+                and streak >= 2
+                and (not soft_persistence_starter_used)
+                and float(cfg.streak_relaxed_max_breakeven_hours) > eff_max_be
+            ):
+                eff_max_be = float(cfg.streak_relaxed_max_breakeven_hours)
             if eff_max_be > 0.0 and be_hours > eff_max_be:
                 gated_stats["skipped_breakeven"] += 1
                 record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=other_dex, apr_pct=spread_apr, reason="payback_gate", detail=f"be={be_hours:.1f}h>{eff_max_be:.1f}h", direction=direction, short_hl=short_hl)
@@ -2992,13 +3095,27 @@ def run_cross_dex_paper_tick(
                             continue
 
             if len(positions) >= cfg.max_slots:
-                paid_back_cands = [
-                    (c_k, c_p)
-                    for c_k, c_p in positions.items()
-                    if bool(c_p.get("payback_achieved")) and not c_p.get("split_margin_leg_liquidated")
-                ]
-                if not paid_back_cands:
-                    break
+                cand_streak_confirmed = streak >= 2 and (not soft_persistence_starter_used)
+                rotatable_cands: list[tuple[str, dict[str, Any], bool]] = []
+                for c_k, c_p in positions.items():
+                    if c_p.get("split_margin_leg_liquidated"):
+                        continue
+                    is_uw_slot = bool(
+                        cfg.enable_underwater_slot_rotation
+                        and _is_underwater_rotatable_pos(
+                            c_p,
+                            tier0_apr_pct=tier0_bench_rot,
+                            default_slot_usd=cfg.slot_notional_usd,
+                            default_lev=cfg.per_leg_leverage,
+                            min_hold_h=cfg.underwater_rotate_min_hold_hours,
+                        )
+                    )
+                    if bool(c_p.get("payback_achieved")) or (is_uw_slot and cand_streak_confirmed):
+                        rotatable_cands.append((c_k, c_p, is_uw_slot))
+                if not rotatable_cands:
+                    if not _has_rotatable_slot():
+                        break
+                    continue
 
                 idle_apr_frac = max(0.0, float(eff_idle_apr_pct)) / 100.0
 
@@ -3009,7 +3126,9 @@ def run_cross_dex_paper_tick(
                     p_margin = float(pos_d.get("margin_locked_usd") or (2.0 * p_ntl / p_lev))
                     return p_ntl * (p_apr * (1.0 - disc) / 100.0) - p_margin * idle_apr_frac
 
-                worst_coin, worst_pos = min(paid_back_cands, key=lambda kv: _pos_excess_annual_carry_usd(kv[1]))
+                worst_coin, worst_pos, worst_is_underwater = min(
+                    rotatable_cands, key=lambda item: _pos_excess_annual_carry_usd(item[1])
+                )
                 old_leg_ntl = max(
                     1.0, float(worst_pos.get("leg_notional_usd", cfg.slot_notional_usd) or cfg.slot_notional_usd)
                 )
@@ -3054,13 +3173,28 @@ def run_cross_dex_paper_tick(
                     if net_annual_uplift_usd > 1e-9
                     else float("inf")
                 )
-                if (
-                    uplift_apr < cfg.switch_uplift_apr_pct
+                use_underwater_rot = bool(worst_is_underwater and cand_streak_confirmed)
+                if use_underwater_rot:
+                    if (
+                        uplift_apr <= 0.0
+                        or spread_apr <= tier0_bench_rot
+                        or net_annual_uplift_usd <= 0.0
+                        or switch_be_h > cfg.switch_max_payback_hours
+                    ):
+                        continue
+                elif (
+                    (not bool(worst_pos.get("payback_achieved")))
+                    or uplift_apr < cfg.switch_uplift_apr_pct
                     or net_annual_uplift_usd <= 0.0
                     or switch_be_h > cfg.switch_max_payback_hours
                 ):
                     continue
-                if not _close_position(worst_coin, f"opportunity_switch(+{uplift_apr:.1f}%->{coin})"):
+                sw_reason = (
+                    f"opportunity_switch(+{uplift_apr:.1f}%->{coin},underwater)"
+                    if (use_underwater_rot and not bool(worst_pos.get("payback_achieved")))
+                    else f"opportunity_switch(+{uplift_apr:.1f}%->{coin})"
+                )
+                if not _close_position(worst_coin, sw_reason):
                     continue
 
             entry_type = "basis_carry_combo" if is_h1_combo else "carry_persistent"
@@ -3211,6 +3345,7 @@ def run_cross_dex_paper_tick(
                     "entry_other_limit_px": trade_other_limit_px,
                     "post_only_safe": entry_alo_post_only_safe,
                     "direction": direction,
+                    "short_hl": bool(short_hl),
                     "leg_notional_usd": eff_clip_usd,
                     "spread_apr_pct": spread_apr,
                     "l2_slip_bps": round(l2_slip, 2),

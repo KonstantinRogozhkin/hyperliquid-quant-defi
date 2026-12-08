@@ -67,6 +67,7 @@ from hl_quant.portfolio import (  # noqa: E402
     transform_intents_with_smart_autopilot,
 )
 from hl_quant.portfolio.bayes_cusum import extract_ticks_parquet_sharpe_stats  # noqa: E402
+from hl_quant.portfolio.regimes import extract_canonical_regime_features  # noqa: E402
 from hl_quant.portfolio_optimizer import (  # noqa: E402
     PortfolioOptimizerConfig,
     TargetIntent,
@@ -1225,211 +1226,12 @@ def _load_smart_autopilot_config(config_root: Path | None) -> SmartAutopilotConf
 
 
 def _extract_regime_features(data_root: Path, snap: Any) -> RegimeFeatures:
-    """Extract observable market regime features from local read-only paper artifacts."""
-    root = Path(data_root)
-    defaults = RegimeFeatures()
-
-    # 1. BTC DVOL from MM paper queue, Autopilot, or Low-Latency Runner state
-    btc_dvol: float | None = None
-    for rel_path in (
-        "hl_mm_paper_queue/summary.json",
-        "hl_mm_paper_queue/state.json",
-        "hl_autopilot/state.json",
-        "hl_low_latency_runner/state.json",
-    ):
-        doc = _read_json_mapping(root / rel_path)
-        if doc is None:
-            continue
-        for cand in (
-            doc.get("btc_dvol"),
-            (doc.get("risk_telemetry") or {}).get("btc_dvol") if isinstance(doc.get("risk_telemetry"), Mapping) else None,
-            (doc.get("cta_state") or {}).get("btc_dvol") if isinstance(doc.get("cta_state"), Mapping) else None,
-        ):
-            v = _opt_finite_float(cand)
-            if v is not None and v > 0.0:
-                btc_dvol = v
-                break
-        if btc_dvol is not None:
-            break
-
-    # 2. Median funding APR (%) & cross-sectional funding dispersion (%)
-    # Strictly prioritize HyperCore crypto perps so extreme TradFi/HIP-3 outliers
-    # (e.g. xyz:NATGAS -1250% APR) cannot saturate dispersion and falsely trigger
-    # negative_funding_squeeze during calm positive crypto carry regimes.
-    funding_aprs: list[float] = []
-    bus_raw = _read_json_mapping(default_market_snapshot_path(root))
-    if bus_raw is not None:
-        for map_key in ("funding_apr_by_coin", "funding_rates_apr_pct"):
-            fmap = bus_raw.get(map_key)
-            if isinstance(fmap, Mapping):
-                for coin_k, val in fmap.items():
-                    if ":" in str(coin_k):
-                        continue
-                    fv = _opt_finite_float(val)
-                    if fv is not None:
-                        funding_aprs.append(fv)
-        raw_ctxs = bus_raw.get("asset_ctxs") or bus_raw.get("ctxs")
-        if isinstance(raw_ctxs, Mapping) and not funding_aprs:
-            for coin_k, ctx in raw_ctxs.items():
-                if ":" in str(coin_k) or not isinstance(ctx, Mapping):
-                    continue
-                fv = _opt_finite_float(ctx.get("funding_apr_pct"))
-                if fv is None:
-                    fr_h = _opt_finite_float(ctx.get("funding_rate_h", ctx.get("funding")))
-                    if fr_h is not None:
-                        fv = fr_h * 8760.0 * 100.0
-                if fv is not None:
-                    funding_aprs.append(fv)
-        raw_books = bus_raw.get("books_by_coin")
-        if isinstance(raw_books, Mapping) and not funding_aprs:
-            for coin_k, bk in raw_books.items():
-                if ":" in str(coin_k) or not isinstance(bk, Mapping):
-                    continue
-                fv = _opt_finite_float(bk.get("funding_apr_pct"))
-                if fv is not None:
-                    funding_aprs.append(fv)
-    if not funding_aprs:
-        seen_crypto: dict[str, float] = {}
-        cx_snap = _read_json_mapping(root / "hl_cex_dex_paper" / "snapshot.json")
-        if cx_snap is not None and isinstance(cx_snap.get("all_spread_rates"), list):
-            for row in cx_snap["all_spread_rates"]:
-                if isinstance(row, Mapping):
-                    coin_k = str(row.get("coin") or "")
-                    if not coin_k or ":" in coin_k or coin_k in seen_crypto:
-                        continue
-                    fv = _opt_finite_float(row.get("hl_apr_pct"))
-                    if fv is not None:
-                        seen_crypto[coin_k] = fv
-        sp_snap = _read_json_mapping(root / "hl_spot_perp_paper" / "snapshot.json")
-        if sp_snap is not None and isinstance(sp_snap.get("opportunities"), list):
-            for row in sp_snap["opportunities"]:
-                if isinstance(row, Mapping):
-                    coin_k = str(row.get("base_symbol") or "")
-                    fv = _opt_finite_float(row.get("funding_apr_pct"))
-                    if fv is not None:
-                        if coin_k and ":" not in coin_k:
-                            seen_crypto.setdefault(coin_k, fv)
-                        elif not coin_k:
-                            funding_aprs.append(fv)
-        if seen_crypto:
-            funding_aprs.extend(seen_crypto.values())
-    if not funding_aprs:
-        ap_doc = _read_json_mapping(root / "hl_autopilot" / "state.json")
-        if ap_doc is not None and isinstance(ap_doc.get("cta_state"), Mapping):
-            fmap = ap_doc["cta_state"].get("funding_apr_by_coin")
-            if isinstance(fmap, Mapping):
-                for coin_k, val in fmap.items():
-                    if ":" in str(coin_k):
-                        continue
-                    fv = _opt_finite_float(val)
-                    if fv is not None:
-                        funding_aprs.append(fv)
-    if not funding_aprs:
-        for hip3_rel in ("hl_hip3_arb/snapshot.json", "hl_hip3/snapshot.json"):
-            h_snap = _read_json_mapping(root / hip3_rel)
-            if h_snap is not None and isinstance(h_snap.get("top_tradfi_markets"), list):
-                for row in h_snap["top_tradfi_markets"]:
-                    if isinstance(row, Mapping):
-                        fv = _opt_finite_float(row.get("funding_apr_pct"))
-                        if fv is not None:
-                            funding_aprs.append(fv)
-                break
-
-    if funding_aprs:
-        arr_f = np.asarray(funding_aprs, dtype=float)
-        median_funding = float(np.median(arr_f))
-        if len(arr_f) >= 2:
-            clipped_f = np.clip(arr_f, -100.0, 100.0)
-            std_f = float(np.std(clipped_f))
-            if len(clipped_f) >= 4:
-                q75, q25 = np.percentile(clipped_f, [75.0, 25.0])
-                iqr_std = float((q75 - q25) / 1.3489795)
-                funding_disp = min(std_f, iqr_std) if iqr_std > 0.0 else std_f
-            else:
-                funding_disp = std_f
-        else:
-            funding_disp = defaults.funding_dispersion_apr_pct
-    else:
-        median_funding = defaults.median_funding_apr_pct
-        funding_disp = defaults.funding_dispersion_apr_pct
-
-    # 3. Cross-sectional annualized volatility (%) — prioritize major HyperCore crypto assets
-    # (BTC/ETH/SOL) from Autopilot CTA telemetry before broad alts or MM calibration (which is mostly
-    # HIP-3 equities/ETFs) so high-beta altcoin vol does not falsely trigger vol_shock in calm markets.
-    _major_crypto_coins = frozenset({"BTC", "ETH", "SOL"})
-    xvol_pct: float | None = None
-    ap_doc_vol = _read_json_mapping(root / "hl_autopilot" / "state.json")
-    if ap_doc_vol is not None and isinstance(ap_doc_vol.get("cta_state"), Mapping):
-        cta_assets = ap_doc_vol["cta_state"].get("assets")
-        if isinstance(cta_assets, Mapping):
-            major_ann_vols: list[float] = []
-            crypto_ann_vols: list[float] = []
-            for sym, meta in cta_assets.items():
-                sym_s = str(sym).strip()
-                if ":" in sym_s or not isinstance(meta, Mapping):
-                    continue
-                av = _opt_finite_float(meta.get("ann_vol_pct"))
-                if av is not None and av > 0.0:
-                    clipped_av = max(5.0, min(250.0, av))
-                    crypto_ann_vols.append(clipped_av)
-                    if sym_s.upper() in _major_crypto_coins:
-                        major_ann_vols.append(clipped_av)
-            if major_ann_vols:
-                xvol_pct = float(np.median(major_ann_vols))
-            elif crypto_ann_vols:
-                xvol_pct = float(np.median(crypto_ann_vols))
-    if xvol_pct is None:
-        cal_doc = _read_json_mapping(root / "hl_mm_calibration" / "calibration.json")
-        if cal_doc is not None:
-            major_cal_vols: list[float] = []
-            crypto_cal_vols: list[float] = []
-            all_cal_vols: list[float] = []
-            ann_scale = 1e-4 * math.sqrt(31_536_000.0) * 100.0
-            for sym, row in cal_doc.items():
-                if isinstance(row, Mapping):
-                    sig1s = _opt_finite_float(row.get("empirical_sigma_1s_bps"))
-                    if sig1s is not None and sig1s > 0.0:
-                        v_ann = max(5.0, min(250.0, sig1s * ann_scale))
-                        all_cal_vols.append(v_ann)
-                        sym_s = str(sym).strip()
-                        if ":" not in sym_s:
-                            crypto_cal_vols.append(v_ann)
-                            if sym_s.upper() in _major_crypto_coins:
-                                major_cal_vols.append(v_ann)
-            chosen_vols = major_cal_vols or crypto_cal_vols or all_cal_vols
-            if chosen_vols:
-                xvol_pct = float(np.median(chosen_vols))
-    if xvol_pct is None and ap_doc_vol is not None and isinstance(ap_doc_vol.get("risk_telemetry"), Mapping):
-        v = _opt_finite_float(ap_doc_vol["risk_telemetry"].get("realized_ann_vol_pct"))
-        if v is not None and v > 0.0:
-            xvol_pct = v
-
-    # 4. Liquidation impulse z-score from hl_liq_funding_alpha/snapshot.json
-    liq_z: float | None = None
-    liq_snap = _read_json_mapping(root / "hl_liq_funding_alpha" / "snapshot.json")
-    if liq_snap is not None:
-        summary_sub = liq_snap.get("summary") if isinstance(liq_snap.get("summary"), Mapping) else {}
-        for cand in (
-            liq_snap.get("liquidation_impulse_z"),
-            liq_snap.get("liq_impulse_z"),
-            liq_snap.get("impulse_z"),
-            liq_snap.get("cascade_z"),
-            liq_snap.get("z_score"),
-            summary_sub.get("liquidation_impulse_z"),
-            summary_sub.get("liq_impulse_z"),
-        ):
-            v = _opt_finite_float(cand)
-            if v is not None:
-                liq_z = v
-                break
-
+    """Extract canonical market regime features shared with Autopilot."""
     _ = snap
-    return RegimeFeatures(
-        btc_dvol=btc_dvol if btc_dvol is not None else defaults.btc_dvol,
-        median_funding_apr_pct=median_funding,
-        funding_dispersion_apr_pct=funding_disp,
-        cross_sectional_vol_pct=xvol_pct if xvol_pct is not None else defaults.cross_sectional_vol_pct,
-        liquidation_impulse_z=liq_z if liq_z is not None else defaults.liquidation_impulse_z,
+    root = Path(data_root)
+    return extract_canonical_regime_features(
+        root,
+        market_snapshot_path=default_market_snapshot_path(root),
     )
 
 
@@ -2115,21 +1917,23 @@ def _extract_yield_target_sleeve_inputs(
         pref = f"hl_{s}"
         return pref if pref in folder_set else s
 
-    _TWO_VENUE_CARRY_SLEEVES: frozenset[str] = frozenset({"hl_cex_dex_paper", "hl_cross_dex_paper"})
     sleeve_weights: dict[str, float] = {}
     for strat_id, coin_map in strategy_positions_usd.items():
         if strat_id in _STRESS_ALPHA_STRATEGY_IDS or not isinstance(coin_map, Mapping):
             continue
         gross_usd = sum(abs(_safe_float(v)) for v in coin_map.values())
         if gross_usd > 1e-9:
-            # Two-venue delta-neutral carry sleeves hold an equal-sized offsetting leg on the
-            # external venue while ``strategy_positions_usd`` only tracks the Hyperliquid leg.
-            leg_mult = 2.0 if str(strat_id) in _TWO_VENUE_CARRY_SLEEVES else 1.0
-            sleeve_weights[str(strat_id)] = (gross_usd * leg_mult) / eq
+            # Use true single-leg notional weight so per-leg spread_apr_pct is never doubled by 2x.
+            sleeve_weights[str(strat_id)] = gross_usd / eq
 
     ap_aprs: dict[str, float] = {}
+    ap_tier0_apr = 5.0
+    ap_hlp_apr = 10.0
     ap_doc = _read_json_mapping(root / "hl_autopilot" / "state.json")
     if ap_doc is not None:
+        ap_rt_yt = ap_doc.get("risk_telemetry") if isinstance(ap_doc.get("risk_telemetry"), Mapping) else {}
+        ap_tier0_apr = max(0.0, _safe_float(ap_rt_yt.get("tier0_lending_apr_pct"), 5.0))
+        ap_hlp_apr = max(0.0, _safe_float(ap_rt_yt.get("hlp_reserve_apr_pct"), 10.0))
         raw_ap_sleeves = ap_doc.get("sleeves")
         ap_sleeve_items: list[tuple[str, Mapping[str, Any]]] = []
         if isinstance(raw_ap_sleeves, Mapping):
@@ -2164,11 +1968,14 @@ def _extract_yield_target_sleeve_inputs(
 
     sleeve_expected_apr_pct: dict[str, float] = {}
     negative_realized_sleeves: set[str] = set()
+    internal_res_apr_by_folder: dict[str, float] = {}
     for folder in STRATEGY_STATE_FOLDERS:
         doc = _read_json_mapping(root / folder / "state.json")
         explicit_apr: float | None = None
+        explicit_key: str = ""
         carry_apr: float | None = None
         realized_apr: float | None = None
+        sleeve_internal_res_apr = 0.0
         if doc is not None:
             has_open_pos = bool(_iter_position_entries(doc.get("positions")))
             apr_keys = (
@@ -2183,6 +1990,7 @@ def _extract_yield_target_sleeve_inputs(
                 v = _opt_finite_float(doc.get(key))
                 if v is not None:
                     explicit_apr = v
+                    explicit_key = key
                     break
 
             eq_val = _opt_finite_float(doc.get("equity_usd"))
@@ -2191,6 +1999,33 @@ def _extract_yield_target_sleeve_inputs(
             eff_elapsed_h = elapsed_hours
             epoch_switched = False
             epoch_tick_count = 0
+            # Compute overlapping internal reserve/idle yield so baseline_active_sleeves stays
+            # strictly excess active carry/alpha without double-counting yield_stack_collateral_base.
+            if eq_val is not None and eq_val > 0.0:
+                s_swept_u = max(
+                    0.0,
+                    _safe_float(doc.get("swept_treasury_usd"), 0.0),
+                    _safe_float(doc.get("swept_to_treasury_usd"), 0.0),
+                    _safe_float(doc.get("pooled_treasury_usd"), 0.0),
+                    _safe_float(doc.get("tier0_reserve_usd"), 0.0),
+                )
+                s_hlp_u = max(0.0, _safe_float(doc.get("hlp_reserve_usd"), 0.0))
+                s_swept_sh = min(1.0, s_swept_u / eq_val)
+                s_hlp_sh = min(max(0.0, 1.0 - s_swept_sh), s_hlp_u / eq_val)
+                s_res_r = max(
+                    0.0,
+                    _safe_float(
+                        doc.get("reserve_apr_pct"),
+                        _safe_float(
+                            doc.get("idle_reserve_apr_pct"),
+                            _safe_float(doc.get("treasury_lending_apr_pct"), ap_tier0_apr),
+                        ),
+                    ),
+                )
+                s_rt_doc = doc.get("risk_telemetry") if isinstance(doc.get("risk_telemetry"), Mapping) else {}
+                s_hlp_r = max(0.0, _safe_float(s_rt_doc.get("hlp_apr_pct"), ap_hlp_apr))
+                sleeve_internal_res_apr = s_swept_sh * s_res_r + s_hlp_sh * s_hlp_r
+                internal_res_apr_by_folder[folder] = sleeve_internal_res_apr
             cur_cfg_h = str(doc.get("config_hash") or "").strip()
             t_pq = root / folder / "ticks.parquet"
             if cur_cfg_h and t_pq.is_file():
@@ -2232,6 +2067,17 @@ def _extract_yield_target_sleeve_inputs(
                 except Exception:
                     pass
             if eq_val is not None and start_val is not None and start_val > 0.0:
+                cum_int_res_usd = sum(
+                    max(0.0, _safe_float(doc.get(rk), 0.0))
+                    for rk in (
+                        "cum_idle_yield_usd",
+                        "cum_idle_reserve_yield_usd",
+                        "cum_tier0_lending_yield_usd",
+                        "cum_hlp_yield_usd",
+                        "cum_hlp_savings_yield_usd",
+                        "cum_collateral_yield_usd",
+                    )
+                )
                 if epoch_switched and epoch_tick_count < 2:
                     # Brand-new config_hash epoch with a single tick (0 elapsed hours): no realized
                     # return observation yet, so leave realized_apr=None to allow calibrated signal fallback.
@@ -2246,11 +2092,20 @@ def _extract_yield_target_sleeve_inputs(
                 ):
                     # Sub-day noise dip inside a freshly tagged epoch of an overall-profitable sleeve:
                     # avoid extrapolating <24h of normal intraday vol into a large negative APR.
-                    ret_pct = ((eq_val / orig_start_val) - 1.0) * 100.0
+                    strip_u = cum_int_res_usd if cum_int_res_usd > 0.0 else (
+                        orig_start_val * (sleeve_internal_res_apr / 100.0) * (elapsed_hours / 8760.0)
+                    )
+                    ret_pct = (((eq_val - strip_u) / orig_start_val) - 1.0) * 100.0
                     shrunk_apr = ret_pct * (8760.0 / (elapsed_hours + 720.0))
                     realized_apr = max(-35.0, min(35.0, shrunk_apr))
                 else:
-                    ret_pct = ((eq_val / start_val) - 1.0) * 100.0
+                    if epoch_switched:
+                        strip_u = start_val * (sleeve_internal_res_apr / 100.0) * (eff_elapsed_h / 8760.0)
+                    else:
+                        strip_u = cum_int_res_usd if cum_int_res_usd > 0.0 else (
+                            start_val * (sleeve_internal_res_apr / 100.0) * (eff_elapsed_h / 8760.0)
+                        )
+                    ret_pct = (((eq_val - strip_u) / start_val) - 1.0) * 100.0
                     # Bayesian posterior mean under 30d (720h) zero-mean prior; capped to [-35%, +35%]
                     shrunk_apr = ret_pct * (8760.0 / (eff_elapsed_h + 720.0))
                     realized_apr = max(-35.0, min(35.0, shrunk_apr))
@@ -2292,7 +2147,7 @@ def _extract_yield_target_sleeve_inputs(
                     if w_sig_sum > 1e-9:
                         signal_apr = round(apr_sig_sum / w_sig_sum, 4)
 
-            if explicit_apr is None:
+            if explicit_apr is None or explicit_key == "blended_portfolio_apr_pct":
                 w_sum, apr_w_sum = 0.0, 0.0
                 for _pk, pos in _iter_position_entries(doc.get("positions")):
                     p_apr: float | None = None
@@ -2328,8 +2183,8 @@ def _extract_yield_target_sleeve_inputs(
                 if w_sum > 1e-9:
                     carry_apr = apr_w_sum / w_sum
 
-        if explicit_apr is not None:
-            sleeve_expected_apr_pct[folder] = explicit_apr
+        if explicit_apr is not None and not (explicit_key == "blended_portfolio_apr_pct" and carry_apr is not None):
+            sleeve_expected_apr_pct[folder] = round(explicit_apr - sleeve_internal_res_apr, 4)
         elif carry_apr is not None:
             if realized_apr is not None:
                 w_real = elapsed_hours / (elapsed_hours + 168.0)
@@ -2341,7 +2196,7 @@ def _extract_yield_target_sleeve_inputs(
         elif doc is not None and signal_apr is not None:
             sleeve_expected_apr_pct[folder] = signal_apr
         elif folder in ap_aprs:
-            sleeve_expected_apr_pct[folder] = ap_aprs[folder]
+            sleeve_expected_apr_pct[folder] = round(ap_aprs[folder] - sleeve_internal_res_apr, 4)
 
     # Honest Bayesian-shrunk realized APR for Crisis-CTA from Autopilot's cta_state.return_history
     if (
@@ -2350,7 +2205,8 @@ def _extract_yield_target_sleeve_inputs(
         and ap_doc is not None
         and isinstance(ap_doc.get("cta_state"), Mapping)
     ):
-        cta_rh = ap_doc["cta_state"].get("return_history")
+        cta_st_yt = ap_doc["cta_state"]
+        cta_rh = cta_st_yt.get("return_history")
         if isinstance(cta_rh, list) and cta_rh:
             cta_ret_sum = 0.0
             cta_dt_sum = 0.0
@@ -2364,11 +2220,20 @@ def _extract_yield_target_sleeve_inputs(
                     cta_dt_sum += max(0.05, dv) if dv is not None else 4.0
             if cta_dt_sum >= 6.0:
                 cta_shrunk = max(-35.0, min(35.0, (cta_ret_sum * 100.0) * (8760.0 / (cta_dt_sum + 720.0))))
-                sleeve_expected_apr_pct["crisis_cta"] = round(cta_shrunk, 4)
+                cta_idle_sh_raw = _opt_finite_float(cta_st_yt.get("idle_collateral_swept_share"))
+                cta_lev_yt = min(1.0, max(0.0, _safe_float(cta_st_yt.get("gross_leverage"), 0.0)))
+                cta_uninv = max(0.0, 1.0 - cta_lev_yt)
+                if cta_idle_sh_raw is not None and cta_idle_sh_raw > 0.0:
+                    cta_overlap_apr = min(cta_uninv, cta_idle_sh_raw) * ap_tier0_apr
+                elif bool(cta_st_yt.get("collateral_yield_enabled", False)):
+                    cta_overlap_apr = min(cta_uninv, 0.90) * ap_tier0_apr
+                else:
+                    cta_overlap_apr = 0.0
+                sleeve_expected_apr_pct["crisis_cta"] = round(cta_shrunk - cta_overlap_apr, 4)
 
     for canon, apr_val in ap_aprs.items():
         if canon in sleeve_weights and canon not in sleeve_expected_apr_pct:
-            sleeve_expected_apr_pct[canon] = apr_val
+            sleeve_expected_apr_pct[canon] = round(apr_val - internal_res_apr_by_folder.get(canon, 0.0), 4)
 
     return sleeve_weights, sleeve_expected_apr_pct, negative_realized_sleeves
 
@@ -2636,6 +2501,23 @@ def run_unified_portfolio_tick(
         already_scaled_sleeves=autopilot_scaled_sleeves,
     )
 
+    live_build_sha: str | None = None
+    for _env_k in ("HL_BUILD_SHA", "GIT_SHA", "SOURCE_COMMIT"):
+        _env_v = os.environ.get(_env_k, "").strip()
+        if _env_v:
+            live_build_sha = _env_v
+            break
+    deploy_epoch_doc = _read_json_mapping(root / "deploy_epoch.json")
+    deploy_epoch_cutoff_ms: int | None = None
+    if deploy_epoch_doc is not None:
+        if not live_build_sha:
+            _ep_sha = str(deploy_epoch_doc.get("build_sha") or "").strip()
+            if _ep_sha:
+                live_build_sha = _ep_sha
+        _ep_cut = _opt_finite_float(deploy_epoch_doc.get("cutoff_ms"))
+        if _ep_cut is not None and _ep_cut > 0.0:
+            deploy_epoch_cutoff_ms = int(_ep_cut)
+
     state: dict[str, Any] = {
         "observed_at_ms": ts_ms,
         "equity_usd": round(float(opt_res.equity_usd), 2),
@@ -2671,8 +2553,10 @@ def run_unified_portfolio_tick(
         "smart_autopilot": smart_eval.to_dict(),
         "stress_alpha": stress_bundle.to_dict(),
         "yield_target": yield_target.to_dict(),
-        "build_sha": os.environ.get("HL_BUILD_SHA", "").strip() or None,
+        "build_sha": live_build_sha,
     }
+    if deploy_epoch_cutoff_ms is not None:
+        state["deploy_epoch_cutoff_ms"] = deploy_epoch_cutoff_ms
     if autopilot_weights is not None:
         state["autopilot_weights"] = autopilot_weights
     history_rows = _append_shadow_history(history_path, state)

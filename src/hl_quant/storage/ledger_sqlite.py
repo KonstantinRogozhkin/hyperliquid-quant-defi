@@ -22,6 +22,8 @@ DEFAULT_BUSY_TIMEOUT_MS = 10_000
 DEFAULT_WAL_AUTOCHECKPOINT = 1_000
 DEFAULT_CHECKPOINT_WRITES = 250
 DEFAULT_CHECKPOINT_INTERVAL_SEC = 60.0
+DEFAULT_MAX_DB_MB = 50.0
+DEFAULT_MAX_CORRUPT_SNAPSHOTS = 2
 
 _PATH_LOCKS_GUARD = threading.Lock()
 _PATH_RLOCKS: dict[str, threading.RLock] = {}
@@ -311,7 +313,110 @@ def open_rw_connection(
         raise
 
 
-def quarantine_corrupt_files(db_path: Path, exc: BaseException) -> list[Path]:
+def _token_sort_key(token: str) -> tuple[tuple[int, int | str], ...]:
+    parts: list[tuple[int, int | str]] = []
+    for seg in str(token).split("."):
+        if seg.isdigit():
+            parts.append((0, int(seg)))
+        else:
+            parts.append((1, seg))
+    return tuple(parts)
+
+
+def _safe_file_stat(path: Path) -> tuple[int, int] | None:
+    try:
+        st = path.stat()
+        return (st.st_mtime_ns, st.st_size)
+    except OSError:
+        return None
+
+
+def prune_ledger_backups(
+    db_path: Path,
+    *,
+    max_corrupt_snapshots: int = DEFAULT_MAX_CORRUPT_SNAPSHOTS,
+    max_dir_bytes: int = 0,
+    protect_paths: set[Path] | None = None,
+) -> list[Path]:
+    """Prune oldest ``.corrupt.*`` snapshots and enforce total ledger directory size cap.
+
+    Never removes the active ``db_path``, its active WAL/SHM/journal sidecars, lock file,
+    ``summary.json``, or any path in ``protect_paths``.
+    """
+    parent = db_path.parent
+    if not parent.is_dir():
+        return []
+    db_name = db_path.name
+    protected_names = {p.name for p in (protect_paths or set())}
+    removed: list[Path] = []
+
+    corrupt_groups: dict[str, list[Path]] = {}
+    for p in parent.glob(f"{db_name}*.corrupt.*"):
+        if not p.is_file() or p.name in protected_names:
+            continue
+        _, _, tok = p.name.partition(".corrupt.")
+        corrupt_groups.setdefault(tok or p.name, []).append(p)
+
+    if max_corrupt_snapshots >= 0 and len(corrupt_groups) > int(max_corrupt_snapshots):
+        ordered_groups: list[tuple[int, tuple[tuple[int, int | str], ...], str, list[Path]]] = []
+        for tok, paths in corrupt_groups.items():
+            mtimes = [st[0] for p in paths if (st := _safe_file_stat(p)) is not None]
+            ordered_groups.append((min(mtimes) if mtimes else 0, _token_sort_key(tok), tok, paths))
+        ordered_groups.sort(key=lambda item: (item[0], item[1]))
+        drop_count = len(ordered_groups) - int(max_corrupt_snapshots)
+        for _, _, _, paths in ordered_groups[:drop_count]:
+            for p in paths:
+                try:
+                    p.unlink(missing_ok=True)
+                    removed.append(p)
+                except OSError:
+                    pass
+
+    if int(max_dir_bytes) > 0:
+        cap_bytes = int(max_dir_bytes)
+        total_bytes = 0
+        prunable_corrupt: list[tuple[int, tuple[tuple[int, int | str], ...], Path, int]] = []
+        prunable_archive: list[tuple[int, tuple[tuple[int, int | str], ...], Path, int]] = []
+        for p in parent.iterdir():
+            if not p.is_file():
+                continue
+            st = _safe_file_stat(p)
+            if st is None:
+                continue
+            mtime_ns, sz = st
+            total_bytes += sz
+            name = p.name
+            if name in protected_names:
+                continue
+            if name.startswith(db_name) and ".corrupt." in name:
+                _, _, tok = name.partition(".corrupt.")
+                prunable_corrupt.append((mtime_ns, _token_sort_key(tok), p, sz))
+            elif name.startswith(f"{db_name}.archive."):
+                _, _, tok = name.partition(".archive.")
+                prunable_archive.append((mtime_ns, _token_sort_key(tok), p, sz))
+
+        if total_bytes > cap_bytes:
+            prunable_corrupt.sort(key=lambda item: (item[0], item[1]))
+            prunable_archive.sort(key=lambda item: (item[0], item[1]))
+            for _, _, p, sz in (*prunable_corrupt, *prunable_archive):
+                if total_bytes <= cap_bytes:
+                    break
+                try:
+                    p.unlink(missing_ok=True)
+                    removed.append(p)
+                    total_bytes = max(0, total_bytes - sz)
+                except OSError:
+                    pass
+    return removed
+
+
+def quarantine_corrupt_files(
+    db_path: Path,
+    exc: BaseException,
+    *,
+    max_corrupt_snapshots: int = DEFAULT_MAX_CORRUPT_SNAPSHOTS,
+    max_dir_bytes: int = 0,
+) -> list[Path]:
     """Move corrupt SQLite database + WAL/SHM/journal sidecars to timestamped quarantine paths."""
     ts_ms = int(time.time() * 1000)
     quarantined: list[Path] = []
@@ -335,6 +440,11 @@ def quarantine_corrupt_files(db_path: Path, exc: BaseException) -> list[Path]:
             [str(p) for p in quarantined],
             exc,
         )
+    prune_ledger_backups(
+        db_path,
+        max_corrupt_snapshots=max_corrupt_snapshots,
+        max_dir_bytes=max_dir_bytes,
+    )
     return quarantined
 
 
@@ -368,6 +478,11 @@ def compact_and_rollover_db(
     except OSError:
         return None, conn
     if cur_size <= int(max_db_bytes):
+        prune_ledger_backups(
+            db_path,
+            max_corrupt_snapshots=DEFAULT_MAX_CORRUPT_SNAPSHOTS,
+            max_dir_bytes=3 * int(max_db_bytes),
+        )
         return None, conn
 
     ts_v = int(now_ms if now_ms is not None else time.time() * 1000)
@@ -524,6 +639,12 @@ def compact_and_rollover_db(
         archives = sorted(db_path.parent.glob(f"{db_path.name}.archive.*"), key=lambda p: p.name)
         for old_arch in archives[: max(0, len(archives) - int(max_archives))]:
             old_arch.unlink(missing_ok=True)
+    prune_ledger_backups(
+        db_path,
+        max_corrupt_snapshots=DEFAULT_MAX_CORRUPT_SNAPSHOTS,
+        max_dir_bytes=3 * int(max_db_bytes) if int(max_db_bytes) > 0 else 0,
+        protect_paths={archive_path},
+    )
     _logger.info(
         "Rolled over oversized OrderLedger (%d bytes > %d bytes) to archive %s",
         cur_size,

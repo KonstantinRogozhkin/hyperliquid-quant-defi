@@ -21,7 +21,7 @@ Inspired by Neutral Trade's *Neutral Autopilot* master vault:
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
 import html
 import json
@@ -61,6 +61,7 @@ from hl_quant.portfolio.capacity_shortfall import (
 from hl_quant.portfolio.regimes import (
     RegimeFeatures as RegimeFeatures,
     classify_market_regime as classify_market_regime,
+    extract_canonical_regime_features as extract_canonical_regime_features,
 )
 from hl_quant.portfolio.projection import (
     SLEEVE_RISK_CLUSTERS as SLEEVE_RISK_CLUSTERS,
@@ -135,7 +136,7 @@ SLEEVE_CATEGORY: dict[str, str] = {
     "metamodel_paper": "Market Neutral (Obs)",
     "tier0_lending_reserve": "Savings / Tier-0 Lending",
     "hlp_savings_reserve": "HLP Reserve (<=20%)",
-    "hyperevm_yield_stack": "HyperEVM Yield Stack (<=20%)",
+    "hyperevm_yield_stack": "HyperEVM Yield Stack",
     "crisis_cta": "Directional CTA",
 }
 
@@ -194,6 +195,30 @@ def _append_parquet(path: Path, rows: list[dict[str, Any]]) -> None:
     tmp = path.with_suffix(".tmp.parquet")
     combined.to_parquet(tmp, index=False)
     tmp.replace(path)
+
+
+def _load_boros_sandbox_yaml_defaults(config_root: Path | None = None) -> tuple[float, int]:
+    """Read optional ``boros_sandbox`` defaults from ``config/strategies/autopilot.yaml``."""
+    try:
+        from hl_quant.common.config_loader import load_strategy_config
+
+        doc = load_strategy_config("autopilot", config_root=config_root)
+        sec = doc.get("boros_sandbox") if isinstance(doc, dict) else None
+        if isinstance(sec, dict):
+            cap = min(0.15, max(0.0, _f(sec.get("boros_sandbox_weight_cap"), 0.05)))
+            min_pos = max(0, int(_f(sec.get("boros_sandbox_min_open_positions"), 2)))
+            return cap, min_pos
+    except Exception:
+        pass
+    return 0.05, 2
+
+
+def _default_boros_sandbox_weight_cap() -> float:
+    return _load_boros_sandbox_yaml_defaults()[0]
+
+
+def _default_boros_sandbox_min_open_positions() -> int:
+    return _load_boros_sandbox_yaml_defaults()[1]
 
 
 @dataclass(frozen=True, slots=True)
@@ -328,7 +353,9 @@ class AutopilotConfig:
     micro_alpha_min_closed_trades: int = 100
     micro_alpha_min_ex_outlier_sharpe: float = 0.50
     micro_alpha_unproven_cap_weight: float = 1.0  # <= 0.05 caps unproven micro_alpha_paper in prod
-    boros_min_closed_trades: int = 0  # > 0 keeps standalone boros_paper at 0% until >= N closed trades AND equity > starting capital
+    boros_min_closed_trades: int = 0  # > 0 keeps full-scale boros_paper gated until >= N closed trades AND equity > starting capital
+    boros_sandbox_weight_cap: float = field(default_factory=_default_boros_sandbox_weight_cap)  # intermediate 3-5% sandbox cap for active locked-ROE Boros positions while closed < boros_min_closed_trades
+    boros_sandbox_min_open_positions: int = field(default_factory=_default_boros_sandbox_min_open_positions)  # minimum active locked-ROE spread positions for Boros intermediate sandbox allocation
     hip3_min_closed_trades: int = 0  # > 0 keeps hip3_paper at 0% until >= N closed trades AND equity > starting capital
     max_hip3_weight: float = 1.0  # <= 0.02 caps low-capacity io cross-builder carry sleeve to <= $5k on $250k NAV
     max_xsec_alpha_weight: float = 0.25  # Ultra-liquid HyperCore cross-sectional 24h reversal cap
@@ -394,74 +421,12 @@ def _build_autopilot_smart_regime_summary(
     cta_snap: dict[str, Any] | None = None,
     closes_map: dict[str, list[float]] | None = None,
 ) -> dict[str, Any]:
-    """Compute pure-math Smart Autopilot 4-regime posterior summary from local artifacts."""
-    defaults = RegimeFeatures()
-    eff_dvol = (
-        float(btc_dvol)
-        if (btc_dvol is not None and math.isfinite(float(btc_dvol)) and float(btc_dvol) > 0.0)
-        else defaults.btc_dvol
-    )
-    funding_map = _load_local_funding_apr_map(data_root)
-    if not funding_map and isinstance(cta_snap, dict):
-        raw_fmap = cta_snap.get("funding_apr_by_coin")
-        if isinstance(raw_fmap, dict):
-            for ck, cv in raw_fmap.items():
-                fv = _f(cv, float("nan"))
-                if math.isfinite(fv):
-                    funding_map[str(ck)] = fv
-    f_vals = [float(v) for v in funding_map.values() if math.isfinite(float(v))]
-    median_funding = float(np.median(f_vals)) if f_vals else defaults.median_funding_apr_pct
-    funding_disp = float(np.std(f_vals)) if len(f_vals) >= 2 else defaults.funding_dispersion_apr_pct
-
-    xvol_pct: float | None = None
-    cal_doc = _read_json(data_root / "hl_mm_calibration" / "calibration.json")
-    if isinstance(cal_doc, dict):
-        ann_scale = 1e-4 * math.sqrt(31_536_000.0) * 100.0
-        ann_vols: list[float] = []
-        for row in cal_doc.values():
-            if isinstance(row, dict):
-                sig1s = _f(row.get("empirical_sigma_1s_bps"), float("nan"))
-                if math.isfinite(sig1s) and sig1s > 0.0:
-                    ann_vols.append(max(5.0, min(250.0, sig1s * ann_scale)))
-        if ann_vols:
-            xvol_pct = float(np.median(ann_vols))
-    if xvol_pct is None and isinstance(closes_map, dict):
-        close_vols: list[float] = []
-        for pts in closes_map.values():
-            if isinstance(pts, list) and len(pts) >= 10:
-                arr = np.asarray([_f(x, 0.0) for x in pts[-21:]], dtype=float)
-                arr = arr[arr > 0.0]
-                if len(arr) >= 10:
-                    rets = np.diff(np.log(arr))
-                    if len(rets) >= 5:
-                        close_vols.append(max(5.0, min(250.0, float(np.std(rets)) * math.sqrt(365.0) * 100.0)))
-        if close_vols:
-            xvol_pct = float(np.median(close_vols))
-
-    liq_z: float | None = None
-    liq_snap = _read_json(data_root / "hl_liq_funding_alpha" / "snapshot.json")
-    if isinstance(liq_snap, dict):
-        liq_sub = liq_snap.get("summary") if isinstance(liq_snap.get("summary"), dict) else {}
-        for cand in (
-            liq_snap.get("liquidation_impulse_z"),
-            liq_snap.get("liq_impulse_z"),
-            liq_snap.get("impulse_z"),
-            liq_snap.get("cascade_z"),
-            liq_snap.get("z_score"),
-            liq_sub.get("liquidation_impulse_z"),
-            liq_sub.get("liq_impulse_z"),
-        ):
-            fv = _f(cand, float("nan"))
-            if math.isfinite(fv):
-                liq_z = fv
-                break
-
-    features = RegimeFeatures(
-        btc_dvol=eff_dvol,
-        median_funding_apr_pct=median_funding,
-        funding_dispersion_apr_pct=funding_disp,
-        cross_sectional_vol_pct=xvol_pct if xvol_pct is not None else defaults.cross_sectional_vol_pct,
-        liquidation_impulse_z=liq_z if liq_z is not None else defaults.liquidation_impulse_z,
+    """Compute canonical Smart Autopilot 4-regime posterior summary shared with UnifiedPortfolio."""
+    features = extract_canonical_regime_features(
+        data_root,
+        btc_dvol_override=btc_dvol,
+        cta_snap=cta_snap,
+        closes_map=closes_map,
     )
     posterior = classify_market_regime(features)
     return {
@@ -599,7 +564,7 @@ def _read_sleeve_epoch_start_equity_usd(ticks_path: Path) -> float | None:
                 work = work.sort_values("_ep_ts").drop_duplicates(subset=["_ep_ts"], keep="last")
         except Exception:
             pass
-    sliced = _slice_current_config_epoch(work, path.parent)
+    sliced = _slice_current_config_epoch(work, path.parent, min_epoch_ticks=4)
     if sliced is None or sliced.empty or len(sliced) >= len(work):
         return None
     for cand in ("equity_usd", "net_equity_usd"):
@@ -1019,7 +984,7 @@ def _read_sleeve_tick_returns_with_dt(ticks_path: Path, eq_col: str = "equity_us
                 work = work.loc[ts_num_dd.notna()].copy()
                 work["_dd_ts"] = ts_num_dd.loc[ts_num_dd.notna()].astype("int64")
                 work = work.sort_values("_dd_ts").drop_duplicates(subset=["_dd_ts"], keep="last")
-        work = _slice_current_config_epoch(work, ticks_path.parent)
+        work = _slice_current_config_epoch(work, ticks_path.parent, min_epoch_ticks=4)
         if "nav_guard_triggered" in work.columns:
             clamped = work["nav_guard_triggered"].fillna(False).astype(bool)
             work = work[~clamped]
@@ -1109,7 +1074,7 @@ def _read_sleeve_daily_returns_and_days(
                 work = work.loc[ts_num_dd.notna()].copy()
                 work["_dd_ts"] = ts_num_dd.loc[ts_num_dd.notna()].astype("int64")
                 work = work.sort_values("_dd_ts").drop_duplicates(subset=["_dd_ts"], keep="last")
-        work = _slice_current_config_epoch(work, ticks_path.parent)
+        work = _slice_current_config_epoch(work, ticks_path.parent, min_epoch_ticks=4)
         if "nav_guard_triggered" in work.columns:
             work = work[~work["nav_guard_triggered"].fillna(False).astype(bool)]
         work["_ts"] = pd.to_numeric(work[ts_col], errors="coerce")
@@ -1562,6 +1527,28 @@ def collect_desk_sleeve_metrics(
             notional_keys=("notional_usd", "yu_notional_usd"),
             apr_keys=("live_spread_apr_pct", "expected_carry_apr_pct", "entry_spread_apr_pct"),
         )
+        b_locked_roe_cnt = 0
+        b_roe_num = 0.0
+        b_roe_den = 0.0
+        for _bp in b_pos.values():
+            if not isinstance(_bp, dict):
+                continue
+            _roe_p = _f(
+                _bp.get("gross_locked_roe_apr_pct"),
+                _f(_bp.get("live_spread_apr_pct"), _f(_bp.get("spread_apr_pct"), 0.0)),
+            )
+            if _roe_p > 0.0:
+                b_locked_roe_cnt += 1
+                _w_p = max(
+                    1.0,
+                    _f(
+                        _bp.get("margin_locked_usd"),
+                        _f(_bp.get("collateral_posted_usd"), _f(_bp.get("notional_usd"), 1.0)),
+                    ),
+                )
+                b_roe_num += _w_p * _roe_p
+                b_roe_den += _w_p
+        b_expected_roe = round(b_roe_num / b_roe_den, 4) if b_roe_den > 0.0 else (b_live_apr or 0.0)
         out["boros_paper"] = {
             "active": True,
             "equity_usd": b_eq,
@@ -1569,6 +1556,8 @@ def collect_desk_sleeve_metrics(
             "leverage": _f(boros_st.get("gross_leverage"), 1.0),
             "net_exposure_frac": 0.0,
             "positions_count": len(b_pos),
+            "locked_roe_positions_count": b_locked_roe_cnt,
+            "expected_roe_pct": b_expected_roe,
             "ticks": int(_f(boros_st.get("ticks_count", boros_st.get("ticks")), len(boros_rets))),
             "deployed_frac": b_dep,
             "returns": boros_rets,
@@ -1990,6 +1979,43 @@ def _extract_readiness_meta(s_info: dict[str, Any]) -> tuple[float | None, str, 
     return rc, tier_lc, has_meta
 
 
+def _is_negative_itd_observation_sleeve(s_info: dict[str, Any] | None) -> bool:
+    """Return True when a sleeve is in Observation tier (or <=0 readiness cap) AND has negative ITD equity."""
+    if not isinstance(s_info, dict) or not s_info:
+        return False
+    rc_v, tier_lc, _has_rd = _extract_readiness_meta(s_info)
+    if tier_lc != "observation" and not (rc_v is not None and float(rc_v) <= 0.0):
+        return False
+    st_v = _f(s_info.get("starting_capital_usd"), 0.0)
+    eq_v = _f(s_info.get("equity_usd"), st_v)
+    return st_v > 0.0 and eq_v < st_v
+
+
+def _is_boros_sandbox_eligible(info: dict[str, Any] | None, cfg: AutopilotConfig) -> bool:
+    """Return True when ``boros_paper`` qualifies for intermediate 3%-5% sandbox allocation.
+
+    Unlocks bounded sandbox capital when Boros holds active locked-ROE spread positions with
+    positive expected ROE and non-negative ITD, while keeping full-scale 10% cap gated by
+    ``boros_min_closed_trades``.
+    """
+    if not isinstance(info, dict) or not info:
+        return False
+    if cfg.boros_sandbox_weight_cap <= 0.0 or cfg.boros_sandbox_min_open_positions <= 0:
+        return False
+    b_start = _f(info.get("starting_capital_usd"), 0.0)
+    b_eq = _f(info.get("equity_usd"), 0.0)
+    if b_start > 0.0 and b_eq < b_start:
+        return False
+    if _f(info.get("trailing_dd_pct"), 0.0) >= cfg.sleeve_dd_stop_pct:
+        return False
+    pos_cnt = _int_safe(info.get("positions_count"), _int_safe(info.get("positions"), 0))
+    locked_cnt = _int_safe(info.get("locked_roe_positions_count"), pos_cnt)
+    if min(pos_cnt, locked_cnt) < cfg.boros_sandbox_min_open_positions:
+        return False
+    exp_roe = _f(info.get("expected_roe_pct"), _f(info.get("apr_pct"), 0.0))
+    return exp_roe > 0.0
+
+
 def _compute_sleeve_hard_cap(
     name: str,
     sleeves: dict[str, dict[str, Any]],
@@ -2003,7 +2029,20 @@ def _compute_sleeve_hard_cap(
     if name == "mm_as_sleeve":
         base_cap = min(base_cap, cfg.max_mm_sleeve_weight)
     elif name == "boros_paper":
-        base_cap = min(base_cap, 0.10)
+        b_info_cap = sleeves.get("boros_paper") or {}
+        b_closed_cap = _int_safe(b_info_cap.get("closed_pairs_count", b_info_cap.get("closed_trades_count")), 0)
+        b_eq_cap = _f(b_info_cap.get("equity_usd"), 0.0)
+        b_start_cap = _f(b_info_cap.get("starting_capital_usd"), 0.0)
+        b_full_proven_cap = (
+            cfg.boros_min_closed_trades <= 0
+            or (b_closed_cap >= cfg.boros_min_closed_trades and (b_start_cap <= 0.0 or b_eq_cap > b_start_cap))
+        )
+        if b_full_proven_cap:
+            base_cap = min(base_cap, 0.10)
+        elif _is_boros_sandbox_eligible(b_info_cap, cfg):
+            base_cap = min(base_cap, cfg.boros_sandbox_weight_cap)
+        else:
+            base_cap = 0.0
     elif name == "micro_alpha_paper":
         if cfg.enable_go_live_gate_scaling:
             ma_cap = cfg.micro_alpha_post_gate_cap_weight if ma_confirmed else cfg.micro_alpha_pre_gate_cap_weight
@@ -2044,6 +2083,7 @@ def _compute_sleeve_hard_cap(
                 name == "stat_arb_paper"
                 and cfg.enforce_readiness_caps
                 and cfg.enable_go_live_gate_scaling
+                and not _is_negative_itd_observation_sleeve(s_info)
                 and (int(_f(s_info.get("positions_count"))) > 0 or _f(s_info.get("equity_usd")) > _f(s_info.get("starting_capital_usd"), 1e18))
             ):
                 if eff_rc <= 0.0:
@@ -2065,6 +2105,8 @@ def _compute_sleeve_hard_cap(
                         cfg.stat_arb_post_gate_cap_weight if sa_confirmed else cfg.stat_arb_pre_gate_cap_weight,
                         cfg.max_single_sleeve_weight,
                     )
+            elif name == "boros_paper" and eff_rc <= 0.0 and _is_boros_sandbox_eligible(s_info, cfg):
+                eff_rc = min(cfg.boros_sandbox_weight_cap, base_cap)
             elif eff_rc > 0.0 and tier_lc != "observation":
                 if (
                     name == "micro_alpha_paper"
@@ -3052,7 +3094,8 @@ def compute_portable_alpha_overlay(
         dd_s = _f(s_info.get("trailing_dd_pct"), 0.0)
         eq_s = _f(s_info.get("equity_usd"), 1.0)
         st_s = _f(s_info.get("starting_capital_usd"), 1.0)
-        if dd_s >= cfg.sleeve_dd_warn_pct or (st_s > 0.0 and eq_s < st_s * 0.98):
+        _rc_s, tier_lc_s, _has_rd_s = _extract_readiness_meta(s_info)
+        if dd_s >= cfg.sleeve_dd_warn_pct or (st_s > 0.0 and eq_s < st_s) or tier_lc_s == "observation":
             continue
         if cusum_budget_scales is not None and _f(cusum_budget_scales.get(s_name), 1.0) < 0.75:
             continue
@@ -3631,7 +3674,8 @@ def compute_autopilot_target_weights(
             b_closed = _int_safe(info.get("closed_pairs_count", info.get("closed_trades_count")), 0)
             b_eq_v = _f(info.get("equity_usd"), 0.0)
             b_start_v = _f(info.get("starting_capital_usd"), 0.0)
-            if b_closed < cfg.boros_min_closed_trades or (b_start_v > 0.0 and b_eq_v <= b_start_v):
+            b_full_proven = b_closed >= cfg.boros_min_closed_trades and (b_start_v <= 0.0 or b_eq_v > b_start_v)
+            if not b_full_proven and not _is_boros_sandbox_eligible(info, cfg):
                 continue
         if name == "hip3_paper" and cfg.hip3_min_closed_trades > 0:
             h3_closed = _int_safe(info.get("closed_pairs_count", info.get("closed_trades_count")), 0)
@@ -3652,20 +3696,23 @@ def compute_autopilot_target_weights(
                 or (cfg.enforce_readiness_caps and "obs" in SLEEVE_CATEGORY.get(name, "").lower())
             )
             if is_obs:
+                boros_sandbox_obs = name == "boros_paper" and _is_boros_sandbox_eligible(info, cfg)
                 ma_healthy_obs = (
                     name == "micro_alpha_paper"
                     and cfg.min_micro_alpha_weight > 0.0
+                    and not _is_negative_itd_observation_sleeve(info)
                     and _f(info.get("trailing_dd_pct")) < cfg.sleeve_dd_stop_pct
                     and _f(info.get("equity_usd"), 0.0) >= _f(info.get("starting_capital_usd"), 1e18) * 0.98
                 )
                 sa_healthy_obs = (
                     name == "stat_arb_paper"
                     and cfg.enforce_readiness_caps
+                    and not _is_negative_itd_observation_sleeve(info)
                     and (cfg.min_stat_arb_weight > 0.0 or cfg.enable_go_live_gate_scaling)
                     and (pos_cnt > 0 or _f(info.get("equity_usd")) > _f(info.get("starting_capital_usd"), 1e18))
                     and _f(info.get("trailing_dd_pct")) < cfg.sleeve_dd_stop_pct
                 )
-                if not sa_healthy_obs and not ma_healthy_obs:
+                if not sa_healthy_obs and not ma_healthy_obs and not boros_sandbox_obs:
                     if pos_cnt == 0 or tier == "observation" or (rc_val is not None and float(rc_val) <= 0.0):
                         continue
         eligible_mn.append(name)
@@ -4001,6 +4048,8 @@ def compute_autopilot_target_weights(
 
     def _is_healthy_sleeve(s_name: str, eq_mult: float = 0.98) -> bool:
         s_inf = sleeves.get(s_name) or {}
+        if _is_negative_itd_observation_sleeve(s_inf):
+            return False
         return _f(s_inf.get("trailing_dd_pct")) < cfg.sleeve_dd_stop_pct and (
             _f(s_inf.get("equity_usd"), 1.0) >= _sleeve_health_baseline_equity_usd(s_inf, 1.0) * eq_mult
         )
@@ -4168,21 +4217,13 @@ def compute_autopilot_target_weights(
             )
             min_retained = 0.0 if flat_carry_zero_ok else max(0.01, final[n] * dep_f)
             if n == "stat_arb_paper" and cfg.min_stat_arb_weight > 0.0:
-                sa_info = sleeves.get("stat_arb_paper") or {}
-                sa_healthy = _f(sa_info.get("trailing_dd_pct")) < cfg.sleeve_dd_stop_pct and (
-                    _f(sa_info.get("equity_usd"), 1.0) >= _sleeve_health_baseline_equity_usd(sa_info, 1.0) * 0.98
-                )
-                if sa_healthy:
+                if _is_healthy_sleeve("stat_arb_paper", 0.98):
                     sa_fl_sw = dynamic_adjusted_floors.get(
                         "stat_arb_paper", min(cfg.min_stat_arb_weight, _sleeve_cap("stat_arb_paper"))
                     )
                     min_retained = max(min_retained, sa_fl_sw)
             elif n == "micro_alpha_paper" and cfg.min_micro_alpha_weight > 0.0:
-                ma_info = sleeves.get("micro_alpha_paper") or {}
-                ma_healthy = _f(ma_info.get("trailing_dd_pct")) < cfg.sleeve_dd_stop_pct and (
-                    _f(ma_info.get("equity_usd"), 1.0) >= _sleeve_health_baseline_equity_usd(ma_info, 1.0) * 0.98
-                )
-                if ma_healthy:
+                if _is_healthy_sleeve("micro_alpha_paper", 0.98):
                     # Micro-Alpha holds only :56:30..:15:00 UTC and is flat at :40 UTC when Autopilot runs,
                     # while sweeping its own idle cash internally into Tier-0. Retain its healthy floor.
                     ma_fl_sw = dynamic_adjusted_floors.get(
@@ -4190,21 +4231,13 @@ def compute_autopilot_target_weights(
                     )
                     min_retained = max(min_retained, ma_fl_sw)
             elif n == "cex_dex_paper" and cfg.min_healthy_cex_dex_weight > 0.0:
-                cx_info = sleeves.get("cex_dex_paper") or {}
-                cx_healthy = _f(cx_info.get("trailing_dd_pct")) < cfg.sleeve_dd_stop_pct and (
-                    _f(cx_info.get("equity_usd"), 1.0) >= _sleeve_health_baseline_equity_usd(cx_info, 1.0) * 0.99
-                )
-                if cx_healthy:
+                if _is_healthy_sleeve("cex_dex_paper", 0.99):
                     cx_fl_sw = dynamic_adjusted_floors.get(
                         "cex_dex_paper", min(cfg.min_healthy_cex_dex_weight, _sleeve_cap("cex_dex_paper"))
                     )
                     min_retained = max(min_retained, cx_fl_sw)
             elif n == "cross_dex_paper" and cfg.min_healthy_cross_dex_weight > 0.0:
-                cd_info = sleeves.get("cross_dex_paper") or {}
-                cd_healthy = _f(cd_info.get("trailing_dd_pct")) < cfg.sleeve_dd_stop_pct and (
-                    _f(cd_info.get("equity_usd"), 1.0) >= _sleeve_health_baseline_equity_usd(cd_info, 1.0) * 0.99
-                )
-                if cd_healthy:
+                if _is_healthy_sleeve("cross_dex_paper", 0.99):
                     cd_fl_sw = dynamic_adjusted_floors.get(
                         "cross_dex_paper", min(cfg.min_healthy_cross_dex_weight, _sleeve_cap("cross_dex_paper"))
                     )
@@ -4217,9 +4250,7 @@ def compute_autopilot_target_weights(
                 "xs_funding_vr_paper",
             ):
                 xs_info = sleeves.get(n) or {}
-                xs_healthy = _f(xs_info.get("trailing_dd_pct")) < cfg.sleeve_dd_stop_pct and (
-                    _f(xs_info.get("equity_usd"), 1.0) >= _sleeve_health_baseline_equity_usd(xs_info, 1.0) * 0.98
-                )
+                xs_healthy = _is_healthy_sleeve(n, 0.98)
                 xs_floor_cfg = {
                     "xsec_alpha_paper": cfg.min_xsec_alpha_weight,
                     "xs_funding_shock_paper": cfg.min_xs_funding_shock_weight,
@@ -7432,6 +7463,7 @@ def run_autopilot_tick(
                         "expected_7d_yield_uplift_usd": rebal_expected_7d_uplift_usd,
                         "delta_expected_daily_net_carry_usd": round(delta_expected_daily_net_carry_usd, 4),
                         "rebalance_payback_days_est": rebalance_payback_days_est,
+                        "policy_floor_cold_start_payback_override": bool(policy_floor_cold_start_payback_override),
                         "hlp_lockup_remaining_hours": pre_rebal_hlp_lockup_remaining_h,
                         "netting_fee_savings_usd": round(rebal_flow_netting_savings_usd, 4),
                         "turnover_pct": round(rebal_turnover * 100.0, 2),
@@ -8118,12 +8150,17 @@ def run_autopilot_tick(
         ) * 100.0
         net_dir_pct = round(cta_dir_pct + sleeve_dir_pct, 3)
 
+    _ys_t0_info_lbl = sleeves.get("tier0_lending_reserve") or {}
+    _ys_cap_lbl = _effective_yield_stack_cap(eff_cfg, _ys_t0_info_lbl)
     sleeve_summary = []
     for k in target_weights:
+        cat_k = SLEEVE_CATEGORY.get(k, "Other")
+        if k == "hyperevm_yield_stack" and _ys_cap_lbl > 0.0:
+            cat_k = f"HyperEVM Yield Stack (<={int(round(_ys_cap_lbl * 100.0))}%)"
         sleeve_summary.append(
             {
                 "name": k,
-                "category": SLEEVE_CATEGORY.get(k, "Other"),
+                "category": cat_k,
                 "target_weight_pct": round(target_weights[k] * 100.0, 2),
                 "actual_weight_pct": round(actual_weights.get(k, 0.0) * 100.0, 2),
                 "drift_pct": round((actual_weights.get(k, 0.0) - target_weights[k]) * 100.0, 2),
@@ -8180,11 +8217,21 @@ def run_autopilot_tick(
     _ys_ref_w = yield_stack_weight if yield_stack_weight > 0.0 else _effective_yield_stack_cap(eff_cfg, _ys_t0_info)
     _ys_blended_apr, _ys_proto_weights = _compute_yield_stack_blended_apr(eff_cfg, _ys_t0_info, _ys_ref_w)
     yield_stack_apr_pct = round(_ys_blended_apr, 2)
-    scaled_sleeve_swept_usd = sum(
-        max(0.0, _f(alloc_usd.get(k))) * max(0.0, min(1.0, _f(s.get("swept_share"), 0.0)))
-        for k, s in sleeves.items()
-        if isinstance(s, dict)
-        and k not in ("tier0_lending_reserve", "hlp_savings_reserve", "hyperevm_yield_stack")
+    cta_alloc_swept_usd = 0.0
+    cta_alloc_cur = max(0.0, _f(alloc_usd.get("crisis_cta")))
+    if cta_alloc_cur > 0.0:
+        cta_lev_cur = _f(cta_state.get("gross_leverage"), live_cta_gross_lev)
+        cta_rem_frac = max(0.0, 1.0 - min(1.0, max(0.0, cta_lev_cur)))
+        cta_swept_sh_cur = min(cta_rem_frac, max(0.0, _f(cta_state.get("idle_collateral_swept_share"), 0.0)))
+        cta_alloc_swept_usd = cta_alloc_cur * cta_swept_sh_cur
+    scaled_sleeve_swept_usd = (
+        sum(
+            max(0.0, _f(alloc_usd.get(k))) * max(0.0, min(1.0, _f(s.get("swept_share"), 0.0)))
+            for k, s in sleeves.items()
+            if isinstance(s, dict)
+            and k not in ("tier0_lending_reserve", "hlp_savings_reserve", "hyperevm_yield_stack", "crisis_cta")
+        )
+        + cta_alloc_swept_usd
     )
     standalone_sleeves_swept_usd = sum(
         max(0.0, _f(s.get("swept_treasury_usd"), 0.0))
@@ -8235,13 +8282,20 @@ def run_autopilot_tick(
                         hist_bootstrap_cost = round(gap0, 4)
         except Exception:
             pass
-    eff_cum_rebal_cost = round(
-        max(
-            _f(state.get("cum_rebalance_cost_usd"), 0.0) + rebal_cost_usd,
-            hist_bootstrap_cost + hist_rebal_sum + eff_cum_pa_rebal_cost,
-        ),
+    tick_nav_rebal_cost = 0.0 if nav_guard_triggered else rebal_cost_usd
+    nav_deducted_cum_rebal_cost = round(
+        _f(state.get("cum_rebalance_cost_usd"), 0.0) + tick_nav_rebal_cost,
         4,
     )
+    reconstructed_cum_rebal_cost = round(
+        hist_bootstrap_cost + hist_rebal_sum + eff_cum_pa_rebal_cost,
+        4,
+    )
+    rebal_cost_reconciliation_adj_usd = round(
+        reconstructed_cum_rebal_cost - nav_deducted_cum_rebal_cost,
+        4,
+    )
+    eff_cum_rebal_cost = nav_deducted_cum_rebal_cost
 
     eff_last_rebal_ms = max(_int_safe(state.get("last_rebalance_ms"), 0), _int_safe(state.get("last_rebalance_ts_ms"), 0))
     post_locked_tranches = [
@@ -8323,6 +8377,8 @@ def run_autopilot_tick(
             "cum_perf_fee_usd": round(_f(state.get("cum_perf_fee_usd"), 0.0) + perf_fee_usd, 4),
             "weight_constraints_active": weight_constraints_active,
             "cum_rebalance_cost_usd": eff_cum_rebal_cost,
+            "reconstructed_cum_rebalance_cost_usd": reconstructed_cum_rebal_cost,
+            "rebalance_cost_reconciliation_adj_usd": rebal_cost_reconciliation_adj_usd,
             "bootstrap_cost_usd": round(hist_bootstrap_cost, 4),
             "cum_tier0_lending_yield_usd": cum_tier0_yield,
             "cum_hlp_savings_yield_usd": cum_hlp_yield,
@@ -8433,6 +8489,7 @@ def run_autopilot_tick(
                 "expected_7d_yield_uplift_usd": expected_7d_yield_uplift_usd,
                 "rebalance_payback_days_est": rebalance_payback_days_est,
                 "rebalance_payback_ok": bool(rebal_payback_ok),
+                "policy_floor_cold_start_payback_override": bool(policy_floor_cold_start_payback_override),
                 "hlp_lockup_active": post_hlp_lockup_active,
                 "hlp_lockup_remaining_hours": post_hlp_lockup_remaining_h,
                 "hlp_lockup_blocked_weight_pct": round(hlp_lockup_blocked_w * 100.0, 2),

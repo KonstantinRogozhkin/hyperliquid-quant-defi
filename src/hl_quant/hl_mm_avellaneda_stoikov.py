@@ -236,7 +236,7 @@ def _mm_universe_score_key(
         eff_sp = book_spread_by_coin.get(coin)
     book_half = 0.5 * float(eff_sp) if (eff_sp is not None and math.isfinite(float(eff_sp))) else 0.0
     margin_bps = book_half - as_min_half
-    pos_ic_tier = 1 if ic >= 0.03 else (0 if ic >= 0.0 else -1)
+    pos_ic_tier = 2 if ic > 0.05 else (1 if ic >= 0.03 else (0 if ic >= 0.0 else -1))
     pos_margin_tier = 1 if margin_bps >= 0.0 else 0
     composite = ic * 50.0 + margin_bps
     return (pos_ic_tier, pos_margin_tier, composite, 0 if only_isolated else 1, float(day_vol_usd))
@@ -264,7 +264,7 @@ def discover_mm_target_coins(
     r2_fit_by_coin: Mapping[str, float] | None = None,
     min_r2_ok: float = 0.5,
     adverse_fill_share_by_coin: Mapping[str, float] | None = None,
-    max_adverse_fill_share: float = 0.75,
+    max_adverse_fill_share: float = 0.62,
     toxic_coins: Iterable[str] | None = None,
 ) -> tuple[str, ...]:
     """Discover HIP-3 Growth Mode (0.30 bps maker) + mid-liq alt MM targets excluding compressed majors."""
@@ -292,7 +292,7 @@ def discover_mm_target_coins(
                 adv_v = float(adverse_fill_share_by_coin[sym])
             except (TypeError, ValueError):
                 adv_v = 0.0
-            if math.isfinite(adv_v) and adv_v >= float(max_adverse_fill_share):
+            if math.isfinite(adv_v) and adv_v > float(max_adverse_fill_share):
                 return False
         if r2_fit_by_coin is not None and sym in r2_fit_by_coin:
             raw_r2 = r2_fit_by_coin[sym]
@@ -2464,6 +2464,7 @@ def calibrate_as_arrival_intensity(
         n_windows=len(bid_excursions_bps),
         fit_points=fit_pts,
         min_windows_ok=min_windows_ok,
+        is_growth_mode=eff_is_growth_mode,
         config=CalibrationToxicityConfig(
             min_r2_ok=min_r2_ok,
             min_book_spread_bps=eff_cal_min_book_sp,
@@ -4974,6 +4975,8 @@ def _resolve_session_vol_throttle(
         if params.us_open_toxicity_mult > 1.0:
             mult *= float(params.us_open_toxicity_mult)
     elif is_weekend:
+        if params.pause_on_weekend:
+            return 1.0, "weekend_negative_ev_pause"
         if params.pause_on_weekend_equities and coin is not None:
             coin_s = str(coin).strip()
             base_u = coin_s.split(":", 1)[-1].upper()
@@ -5000,6 +5003,8 @@ def _resolve_session_vol_throttle(
         if params.high_vol_toxicity_mult > 1.0:
             mult *= float(params.high_vol_toxicity_mult)
     elif vol_regime == "normal_vol":
+        if params.pause_on_normal_vol:
+            return mult, f"normal_vol_negative_ev_pause:{sigma_tau_bps:.1f}bps>=8.0bps"
         if params.normal_vol_toxicity_mult > 1.0:
             mult *= float(params.normal_vol_toxicity_mult)
     return mult, None
@@ -5705,6 +5710,46 @@ def resolve_mm_universe(
     return out
 
 
+def _reset_legacy_quote_lifetimes_on_build_change(
+    summaries: dict[str, dict[str, Any]],
+    *,
+    prev_build_sha: str,
+    cur_build_sha: str,
+    had_prev_doc: bool,
+) -> bool:
+    """Clear stale synthetic ``350.0 ms`` quote-lifetime history when ``build_sha`` changes."""
+    if not (had_prev_doc and cur_build_sha and prev_build_sha != cur_build_sha):
+        return False
+    for row in summaries.values():
+        if not isinstance(row, dict):
+            continue
+        raw_lt = row.get("quote_lifetimes_ms")
+        lt_vals = [float(v) for v in raw_lt if isinstance(v, (int, float)) and math.isfinite(float(v))] if isinstance(raw_lt, list) else []
+        is_legacy_350 = bool(lt_vals) and all(abs(v - 350.0) <= 1e-6 for v in lt_vals)
+        raw_p50 = row.get("quote_lifetime_p50_ms")
+        p50_is_350 = isinstance(raw_p50, (int, float)) and math.isfinite(float(raw_p50)) and abs(float(raw_p50) - 350.0) <= 1e-6
+        if is_legacy_350 or p50_is_350 or bool(row.get("paused")):
+            row["quote_lifetimes_ms"] = []
+            row["quote_lifetime_p50_ms"] = 0.0
+    return True
+
+
+def _classify_mm_session_bucket(ts_ms: int) -> str:
+    dt_utc = datetime.fromtimestamp(ts_ms / 1000.0, tz=timezone.utc)
+    dt_ny = dt_utc.astimezone(_US_EASTERN_TZ) if _US_EASTERN_TZ is not None else dt_utc
+    ny_hm = dt_ny.hour * 60 + dt_ny.minute
+    utc_hm = dt_utc.hour * 60 + dt_utc.minute
+    if dt_ny.weekday() >= 5:
+        return "weekend"
+    if 9 * 60 + 30 <= ny_hm < 10 * 60 + 30:
+        return "us_open"
+    if 10 * 60 + 30 <= ny_hm < 16 * 60:
+        return "us_regular"
+    if 0 <= utc_hm < 8 * 60:
+        return "asia"
+    return "off_hours"
+
+
 def run_mm_paper_queue_tick(
     data_root: Path,
     *,
@@ -5792,7 +5837,17 @@ def run_mm_paper_queue_tick(
     persisted_monitors = load_alpha_decay_monitors(out_dir / "tkan_monitor_state.json")
     monitors_to_save: dict[str, RollingAlphaDecayMonitor] = {}
 
+    from hl_quant.hl_diagnostics_doctor import compute_config_hash, current_build_sha
+
+    cur_build_sha = current_build_sha()
+    tick_session_bucket = _classify_mm_session_bucket(ts_ms)
     summaries: dict[str, dict[str, Any]] = dict(prev_doc.get("summaries") or {})
+    _reset_legacy_quote_lifetimes_on_build_change(
+        summaries,
+        prev_build_sha=str(prev_doc.get("build_sha") or "").strip(),
+        cur_build_sha=cur_build_sha,
+        had_prev_doc=bool(prev_doc),
+    )
     prev_obs_ms = int(prev_doc.get("observed_at_ms") or 0)
     horizon_s = max(3.0, float(params.horizon_sec))
     own_client = client is None and snapshots is None
@@ -5939,7 +5994,11 @@ def run_mm_paper_queue_tick(
                     if prev_tox.evicted:
                         blocked_toxic_canon.add(_canonicalize_coin(prev_name).upper())
                 for cal_c, cal_row in cal_map.items():
-                    if isinstance(cal_row, Mapping) and cal_row.get("toxic_at_calibration") is True:
+                    if isinstance(cal_row, Mapping) and (
+                        cal_row.get("toxic_at_calibration") is True
+                        or cal_row.get("calibration_ok") is False
+                        or not is_calibration_entry_healthy(cal_row)
+                    ):
                         blocked_toxic_canon.add(_canonicalize_coin(str(cal_c)).upper())
                 added_fb = False
                 while fallback_cursor < len(DEFAULT_LIQUID_HIP3_GROWTH_FALLBACKS):
@@ -6324,6 +6383,8 @@ def run_mm_paper_queue_tick(
                 h6_stress_bias=coin_h6_bias,
                 ewma_sigma_1s_bps=new_ewma_sig_1s,
                 inventory_age_sec=inv_age_sec,
+                session_bucket=tick_session_bucket,
+                tkan_alpha_ic=tkan_alpha_ic if tkan_fc is not None else None,
             )
             bid_quote_dist_bps = (
                 max(0.0, (mid - dec.bid_px) / mid * 1e4) if (dec.bid_px is not None and mid > 0.0) else None
@@ -6376,7 +6437,7 @@ def run_mm_paper_queue_tick(
                 pause_reason = "missing_calibration"
             elif coin_params.require_fresh_calibration and (not is_liquid_fallback) and cal_stale:
                 pause_reason = f"stale_calibration:{cal_age_min:.1f}m>{max_calibration_age_hours * 60.0:.0f}m"
-            elif coin_params.require_fresh_calibration and (not is_liquid_fallback) and not cal_ok:
+            elif coin_params.require_fresh_calibration and (not is_liquid_fallback or cal_coin is not None) and not cal_ok:
                 pause_reason = "uncalibrated_kappa_fit"
             elif dec.halt_reason:
                 pause_reason = dec.halt_reason
@@ -6697,7 +6758,7 @@ def run_mm_paper_queue_tick(
                 else 0.0
             )
             eff_max_age_ms = (
-                min(2.0, float(coin_params.max_quote_age_sec)) * 1000.0
+                float(coin_params.max_quote_age_sec) * 1000.0
                 if coin_params.max_quote_age_sec > 0.0
                 else horizon_s * 1000.0
             )
@@ -6733,8 +6794,6 @@ def run_mm_paper_queue_tick(
             )
             if quote_lifecycle_event and elapsed_q_ms > 0.0:
                 tick_life_ms = min(elapsed_q_ms, 86_400_000.0)
-                if coin_params.max_quote_age_sec > 0.0:
-                    tick_life_ms = min(tick_life_ms, eff_max_age_ms)
                 hist_lifetimes.append(round(tick_life_ms, 1))
                 next_quote_placed_ms: int | None = ts_ms if has_new_quote else None
             elif had_resting_q and has_new_quote and prev_placed_ms > 0:
@@ -6744,7 +6803,7 @@ def run_mm_paper_queue_tick(
             hist_lifetimes = hist_lifetimes[-32:]
             quote_lifetime_p50_ms = (
                 round(float(np.median(hist_lifetimes)), 1)
-                if hist_lifetimes
+                if (hist_lifetimes and (has_new_quote or quote_lifecycle_event))
                 else (
                     round(min(max(50.0, float(coin_params.quote_refresh_ms)), eff_max_age_ms), 1)
                     if has_new_quote
@@ -6955,23 +7014,8 @@ def run_mm_paper_queue_tick(
         if own_client and http_client is not None:
             http_client.close()
 
-    from hl_quant.hl_diagnostics_doctor import compute_config_hash, current_build_sha
-
     # Update rolling fill toxicity buckets by America/New_York equity session (DST-aware) and volatility regime
-    dt_utc = datetime.fromtimestamp(ts_ms / 1000.0, tz=timezone.utc)
-    dt_ny = dt_utc.astimezone(_US_EASTERN_TZ) if _US_EASTERN_TZ is not None else dt_utc
-    ny_hm = dt_ny.hour * 60 + dt_ny.minute
-    utc_hm = dt_utc.hour * 60 + dt_utc.minute
-    if dt_ny.weekday() >= 5:
-        session_bucket = "weekend"
-    elif 9 * 60 + 30 <= ny_hm < 10 * 60 + 30:
-        session_bucket = "us_open"
-    elif 10 * 60 + 30 <= ny_hm < 16 * 60:
-        session_bucket = "us_regular"
-    elif 0 <= utc_hm < 8 * 60:
-        session_bucket = "asia"
-    else:
-        session_bucket = "off_hours"
+    session_bucket = tick_session_bucket
 
     tox_by_session = dict(prev_doc.get("toxicity_by_session") or {}) if isinstance(prev_doc.get("toxicity_by_session"), dict) else {}
     tox_by_vol = dict(prev_doc.get("toxicity_by_vol_regime") or {}) if isinstance(prev_doc.get("toxicity_by_vol_regime"), dict) else {}
@@ -7090,7 +7134,7 @@ def run_mm_paper_queue_tick(
     )
     payload = {
         "mode": "paper_queue",
-        "build_sha": current_build_sha(),
+        "build_sha": cur_build_sha,
         "config_hash": compute_config_hash(params),
         "starting_capital_usd": base_cap,
         "equity_usd": eq_usd,
@@ -7193,6 +7237,12 @@ async def run_mm_paper_ws_loop(
         except Exception:
             prev_doc = {}
     summaries: dict[str, dict[str, Any]] = dict(prev_doc.get("summaries") or {})
+    _reset_legacy_quote_lifetimes_on_build_change(
+        summaries,
+        prev_build_sha=str(prev_doc.get("build_sha") or "").strip(),
+        cur_build_sha=ws_build_sha,
+        had_prev_doc=bool(prev_doc),
+    )
     for _coin_k, _row in summaries.items():
         if not isinstance(_row, dict):
             continue

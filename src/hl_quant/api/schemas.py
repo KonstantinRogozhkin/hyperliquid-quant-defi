@@ -85,16 +85,74 @@ class ActiveAnomalyModel(_FlexibleModel):
     threshold: Any = None
 
 
+class DeployEpochSegmentModel(_FlexibleModel):
+    epoch_id: str | None = None
+    build_sha: str | None = None
+    config_hash: str | None = None
+    started_at_utc: str | None = None
+    ended_at_utc: str | None = None
+    start_ms: int | None = None
+    end_ms: int | None = None
+    duration_hours: float | None = None
+    meets_min_duration: bool | None = None
+    ticks_count: int | None = None
+    trades_count: int | None = None
+    net_pnl_usd: float | None = None
+    fees_usd: float | None = None
+    return_pct: float | None = None
+    sharpe: float | None = None
+    max_dd_pct: float | None = None
+
+
+class SleeveDeployEpochSummaryModel(_FlexibleModel):
+    strategy_id: str | None = None
+    current_epoch: DeployEpochSegmentModel | None = None
+    prior_epochs: list[DeployEpochSegmentModel] = Field(default_factory=list)
+    filtered_short_epochs_count: int | None = None
+    epoch_delta_vs_prior: dict[str, Any] = Field(default_factory=dict)
+
+
+class DeployEpochsPortfolioSummaryModel(_FlexibleModel):
+    current_build_sha: str | None = None
+    api_build_sha: str | None = None
+    current_epoch_hours: float | None = None
+    current_epoch_net_pnl_usd: float | None = None
+    prior_epochs_net_pnl_usd: float | None = None
+    current_epoch_fees_usd: float | None = None
+    prior_epochs_fees_usd: float | None = None
+    current_epoch_trades_count: int | None = None
+    prior_epochs_trades_count: int | None = None
+    active_sleeves_in_current_epoch: int | None = None
+    sleeves_with_prior_epochs: int | None = None
+    excluded_experimental_sleeves: list[str] | None = None
+    is_clean_post_deploy_sample: bool | None = None
+
+
+class DeployEpochsComparisonModel(_FlexibleModel):
+    current_build_sha: str | None = None
+    api_build_sha: str | None = None
+    min_epoch_hours: float | None = None
+    current_epoch_hours: float | None = None
+    current_epoch_net_pnl_usd: float | None = None
+    prior_epochs_net_pnl_usd: float | None = None
+    is_clean_post_deploy_sample: bool | None = None
+    portfolio_summary: DeployEpochsPortfolioSummaryModel | None = None
+    sleeves: dict[str, SleeveDeployEpochSummaryModel] = Field(default_factory=dict)
+    autopilot: SleeveDeployEpochSummaryModel | None = None
+
+
 class DoctorDiagnosticsResponse(_FlexibleModel):
     generated_at_utc: str
     window: str
     deploy_epoch: DeployEpochModel
+    deploy_epochs: DeployEpochsComparisonModel | None = None
     overall_status: str
     summary: DoctorSummaryModel
     checks: list[DoctorCheckModel] = Field(default_factory=list)
     invariants_summary: dict[str, Any] = Field(default_factory=dict)
     invariants: list[SystemInvariantModel] = Field(default_factory=list)
     active_anomalies: list[ActiveAnomalyModel] = Field(default_factory=list)
+    unattributed_pnl_threshold_usd: float | None = None
 
 
 class TradeTimelineSnapshotModel(_FlexibleModel):
@@ -199,3 +257,153 @@ class MmDiagnosticsResponse(_FlexibleModel):
     horizon_calibration_audit: HorizonCalibrationAuditModel
     universe_selector_audit: list[UniverseSelectorAuditItem] = Field(default_factory=list)
     fill_toxicity_matrix: dict[str, Any] = Field(default_factory=dict)
+
+
+class WorkerPlaneStatusModel(_FlexibleModel):
+    started_at_utc: str | None = None
+    heartbeat_utc: str | None = None
+    in_process_heartbeat_utc: str | None = None
+    build_sha: str | None = None
+    jobs_count: int | None = None
+
+
+class PaybackStrategyRowModel(_FlexibleModel):
+    strategy_id: str
+    alpha_price_pnl_usd: float | None = None
+    alpha_price_pnl_by_sleeve_usd: dict[str, float] | None = None
+
+
+class AutopilotTreasuryPoolModel(_FlexibleModel):
+    master_tier0_reserve_usd: float | None = None
+    sleeve_swept_treasury_usd: float | None = None
+    standalone_sleeves_swept_usd: float | None = None
+    sleeve_in_centralized_treasury: list[str] | None = None
+    pullback_active_sleeves: list[str] | None = None
+
+
+class AutopilotRiskTelemetryModel(_FlexibleModel):
+    gross_leverage: float | None = None
+    policy_floor_cold_start_payback_override: bool | None = None
+
+
+class AutopilotStateModel(_FlexibleModel):
+    starting_capital_usd: float | None = None
+    gross_equity_usd: float | None = None
+    net_equity_usd: float | None = None
+    cum_rebalance_cost_usd: float | None = None
+    overlay_rebal_cost_usd: float | None = None
+    reconstructed_cum_rebalance_cost_usd: float | None = None
+    rebalance_cost_reconciliation_adj_usd: float | None = None
+    treasury_pool: AutopilotTreasuryPoolModel | None = None
+    risk_telemetry: AutopilotRiskTelemetryModel | None = None
+
+
+class AutopilotAttributionResponse(_FlexibleModel):
+    window: str | None = None
+    unattributed_pnl_usd: float | None = None
+    unattributed_pnl_threshold_usd: float | None = None
+    max_sleeve_nav_move_24h_pct: float | None = None
+    overlay_rebal_cost_usd: float | None = None
+
+
+class EvmPoolArbOpportunityModel(_FlexibleModel):
+    dex: str | None = None
+    label: str | None = None
+    executable: bool | None = None
+    execution_blocked_reason: str | None = None
+
+
+class GateRejectionEventModel(_FlexibleModel):
+    strategy: str | None = None
+    strategy_id: str | None = None
+    symbol: str | None = None
+    venue: str | None = None
+    apr_pct: float | None = None
+    entry_apr_pct: float | None = None
+    gate_class: str | None = None
+    reason: str | None = None
+
+
+class GatesDiagnosticsResponse(_FlexibleModel):
+    window: str | None = None
+    top_rejected: list[GateRejectionEventModel] = Field(default_factory=list)
+    shadow_items: list[GateRejectionEventModel] = Field(default_factory=list)
+
+
+class LiveArbSpreadRowModel(_FlexibleModel):
+    coin: str
+    venue: str
+    venue_label: str | None = None
+    leg_a_venue: str | None = None
+    leg_a_label: str | None = None
+    leg_b_venue: str | None = None
+    leg_b_label: str | None = None
+    oi_missing: bool | None = None
+    hl_oi_missing: bool | None = None
+    venue_oi_missing: bool | None = None
+    hl_open_interest_usd: float | None = None
+    venue_open_interest_usd: float | None = None
+
+
+class LiveArbDepthClipModel(_FlexibleModel):
+    clip_usd: float
+    exec_basis_bps: float | None = None
+    l2_slip_bps: float | None = None
+    full_fill_ok: bool
+    credited_basis_bps: float | None = None
+    net_payback_maker_h: float | None = None
+    net_payback_taker_h: float | None = None
+
+
+class LiveArbDepthResponse(_FlexibleModel):
+    coin: str
+    venue: str
+    venue_label: str
+    leg_a_venue: str | None = None
+    leg_a_label: str | None = None
+    leg_b_venue: str | None = None
+    leg_b_label: str | None = None
+    direction: str | None = None
+    short_hl: bool
+    clip_usd: float
+    observed_at_utc: str
+    book_mid_basis_bps: float | None = None
+    mark_basis_bps: float | None = None
+    hl_spread_apr_pct: float | None = None
+    venue_spread_apr_pct: float | None = None
+    leg_a_spread_apr_pct: float | None = None
+    leg_b_spread_apr_pct: float | None = None
+    spread_apr_pct: float | None = None
+    maker_rt_bps: float
+    taker_rt_bps: float
+    clips: list[LiveArbDepthClipModel] = Field(default_factory=list)
+
+
+class AlphaPaperStateModel(_FlexibleModel):
+    equity_usd: float | None = None
+    cum_funding_usd: float | None = None
+    cum_price_pnl_usd: float | None = None
+    cum_costs_usd: float | None = None
+
+
+class V2ShadowDecisionModel(_FlexibleModel):
+    candidate_id: str | None = None
+    verdict: str | None = None
+    approved: bool | None = None
+    reasons: list[str] | None = None
+    paired_tstat: float | None = None
+    sharpe_delta: float | None = None
+    sharpe_delta_ready: bool | None = None
+
+
+class V2ShadowRunnerSummaryModel(_FlexibleModel):
+    present: bool = False
+    observed_at_ms: int | None = None
+    strategy_id: str | None = None
+    active_config_version: str | None = None
+    active_config_sha256: str | None = None
+    build_sha: str | None = None
+    candidates_count: int = 0
+    approved_count: int = 0
+    control_migrated_from_legacy: bool | None = None
+    decisions: list[V2ShadowDecisionModel] = Field(default_factory=list)

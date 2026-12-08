@@ -29,6 +29,10 @@ services:
       HL_EXPOSE_ACCOUNT_ADDRESS: "false"
       HL_ENABLE_API_DOCS: "true"
       HL_LIVE_CACHE_TTL_S: "4"
+      OPENBLAS_NUM_THREADS: "1"
+      OMP_NUM_THREADS: "1"
+      MKL_NUM_THREADS: "1"
+      NUMEXPR_NUM_THREADS: "1"
     volumes:
       - ./data-v2-dev:/app/data:ro
     ports:
@@ -74,6 +78,10 @@ services:
       HL_DATA_DIR: /app/data
       HL_DATA_ROOT: /app/data/paper
       HL_BUILD_SHA: ${DEPLOY_SHA:-v2-dev}
+      OPENBLAS_NUM_THREADS: "1"
+      OMP_NUM_THREADS: "1"
+      MKL_NUM_THREADS: "1"
+      NUMEXPR_NUM_THREADS: "1"
     volumes:
       - ./data-v2-dev:/app/data:rw
     healthcheck:
@@ -126,6 +134,7 @@ services:
       OPENBLAS_NUM_THREADS: "1"
       OMP_NUM_THREADS: "1"
       MKL_NUM_THREADS: "1"
+      NUMEXPR_NUM_THREADS: "1"
       HL_ENABLE_TESTNET_EXECUTION: "false"
     volumes:
       - ./data-v2-dev:/app/data:rw
@@ -182,9 +191,11 @@ services:
       HL_STAT_ARB_MAX_LOSS_VOL_MULT: "1.8"
       HL_STAT_ARB_MAX_LOSS_VOL_CAP_BPS: "350.0"
       HL_HIP3_DEFAULT_HALF_LIFE_HOURS: "36.0"
+      HL_ORDER_LEDGER_MAX_MB: "25"
       OPENBLAS_NUM_THREADS: "1"
       OMP_NUM_THREADS: "1"
       MKL_NUM_THREADS: "1"
+      NUMEXPR_NUM_THREADS: "1"
       HL_AP_MAX_YIELD_STACK_WEIGHT: "0.50"
       HL_AP_MIN_CEX_DEX_WEIGHT: "0.28"
       HL_AP_MIN_CROSS_DEX_WEIGHT: "0.14"
@@ -271,9 +282,11 @@ services:
       HL_STAT_ARB_MAX_LOSS_VOL_MULT: "1.8"
       HL_STAT_ARB_MAX_LOSS_VOL_CAP_BPS: "350.0"
       HL_HIP3_DEFAULT_HALF_LIFE_HOURS: "36.0"
+      HL_ORDER_LEDGER_MAX_MB: "25"
       OPENBLAS_NUM_THREADS: "1"
       OMP_NUM_THREADS: "1"
       MKL_NUM_THREADS: "1"
+      NUMEXPR_NUM_THREADS: "1"
       HL_AP_MAX_YIELD_STACK_WEIGHT: "0.50"
       HL_AP_MIN_CEX_DEX_WEIGHT: "0.28"
       HL_AP_MIN_CROSS_DEX_WEIGHT: "0.14"

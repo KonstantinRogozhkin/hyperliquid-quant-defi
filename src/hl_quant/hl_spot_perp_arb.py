@@ -4173,7 +4173,7 @@ def run_spot_perp_paper_tick(
                             symbol=opp.base_symbol,
                             venue="hyperliquid",
                             apr_pct=opp.net_deposit_apr_pct,
-                            reason="other",
+                            reason="borrow_liquidity_unverified",
                             detail=opp.reject_reason,
                             direction=opp.direction,
                             borrow_apr_pct=opp.borrow_apr_pct,
@@ -4182,7 +4182,7 @@ def run_spot_perp_paper_tick(
                 if opp.base_symbol in positions or opp.base_symbol in closed_this_tick:
                     continue
                 if opp.base_symbol.strip().upper() in sp_blacklist:
-                    record_gate_rejection(state, ts_ms=ts_ms, symbol=opp.base_symbol, venue="hyperliquid", apr_pct=opp.net_deposit_apr_pct, reason="other", detail="blacklisted_coin", direction=opp.direction, borrow_apr_pct=opp.borrow_apr_pct)
+                    record_gate_rejection(state, ts_ms=ts_ms, symbol=opp.base_symbol, venue="hyperliquid", apr_pct=opp.net_deposit_apr_pct, reason="blocked_coin", detail="blacklisted_coin", direction=opp.direction, borrow_apr_pct=opp.borrow_apr_pct)
                     continue
                 ewma_ent_rec_ft = ewma_entry_map.get(opp.base_symbol)
                 ewma_ent_raw_ft = (
@@ -4619,7 +4619,7 @@ def run_spot_perp_paper_tick(
                             symbol=opp.base_symbol,
                             venue="hyperliquid",
                             apr_pct=open_expected_roe,
-                            reason="other",
+                            reason="borrow_liquidity_blocked",
                             detail=f"live_borrow_blocked:{b_open_dec.block_reason}",
                             direction=opp.direction,
                             borrow_apr_pct=float(b_open_dec.borrow_apr_pct),
@@ -4660,7 +4660,7 @@ def run_spot_perp_paper_tick(
                                 symbol=opp.base_symbol,
                                 venue="hyperliquid",
                                 apr_pct=open_expected_roe,
-                                reason="other",
+                                reason="borrow_liquidity_unverified",
                                 detail=f"unverified_live_borrow:{b_open_ver.reason}",
                                 direction=opp.direction,
                                 borrow_apr_pct=open_borrow_apr,

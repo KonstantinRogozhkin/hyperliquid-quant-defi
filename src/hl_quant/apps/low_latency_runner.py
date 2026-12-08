@@ -29,6 +29,7 @@ import time
 from typing import Any
 
 from hl_quant.apps.low_latency_calibration import (
+    CompressedSpreadHysteresis,
     _CachedCoinCalibration,
     _extract_resting_oid,
     _file_stat_sig,
@@ -102,6 +103,7 @@ class LowLatencyRunnerConfig:
     min_requote_deadband_bps: float = 0.0
     emergency_reprice_bps: float = 12.0
     min_book_spread_bps: float | None = None
+    compressed_spread_cooldown_ms: float = 12_000.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -285,6 +287,7 @@ class LowLatencyExecutionRunner:
         self._tkan_engines: dict[str, OnlineTKANEngine] = {}
         self._tkan_engines_by_canon: dict[str, OnlineTKANEngine] = {}
         self._book_last_seen_ms: dict[str, int] = {}
+        self._spread_hysteresis = CompressedSpreadHysteresis()
         self.last_decisions: dict[str, MMQuoteDecision] = {}
 
         if self._explicit_tkan_forecasters:
@@ -988,6 +991,19 @@ class LowLatencyExecutionRunner:
                     inventory_age_sec=inv_age_sec,
                 )
                 self._decision_cache[coin] = (decision_key, decision)
+
+            hyst_reason = self._spread_hysteresis.evaluate(
+                coin,
+                spread_bps=book.spread_bps,
+                ts_ms=ts_ms,
+                eff_params=eff_params,
+                asset_spec=asset_spec,
+                decision_halt_reason=decision.halt_reason,
+                had_active_quote=(active is not None),
+                cooldown_ms=self.config.compressed_spread_cooldown_ms,
+            )
+            if hyst_reason is not None and decision.halt_reason != hyst_reason:
+                decision = replace(decision, bid_px=None, bid_sz=0.0, ask_px=None, ask_sz=0.0, halt_reason=hyst_reason)
 
             if decision.halt_reason is not None or (decision.bid_px is None and decision.ask_px is None):
                 self.last_decisions[coin] = decision

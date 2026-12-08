@@ -625,9 +625,9 @@ _BINANCE_OI_TTL_S = 300.0
 def fetch_binance_live_quotes(
     client: httpx.Client,
     *,
-    fetch_oi_limit: int = 15,
+    fetch_oi_limit: int = 30,
     oi_min_abs_apr_pct: float = 18.0,
-    oi_budget_sec: float = 2.5,
+    oi_budget_sec: float = 2.0,
     oi_priority_coins: Iterable[str] | None = None,
 ) -> dict[str, cds.DexMarketQuote]:
     """Fetch zero-key live USD-M perpetual quotes & 1h-normalized funding from Binance Futures."""
@@ -723,9 +723,11 @@ def fetch_binance_live_quotes(
             funding_interval_h=interval_h,
             next_funding_ms=next_ms,
             vol_missing=not vol_ok,
+            oi_missing=True,
         )
 
-    # Populate real Binance USD open interest for priority & top high-funding candidates (bounded TTL cache & deadline).
+    # Populate real Binance USD open interest for priority, high-funding & top-volume candidates
+    # (bounded parallel batch + 300s TTL cache). Unfetched coins keep oi_missing=True (open_interest_usd=None).
     if fetch_oi_limit > 0 and out:
         prio_set = {str(c).strip().upper() for c in (oi_priority_coins or ()) if str(c).strip()}
         cands = [
@@ -738,51 +740,99 @@ def fetch_binance_live_quotes(
             )
         ]
         cands.sort(key=lambda q: (0 if q.coin in prio_set else 1, -abs(q.funding_apr_pct), -q.day_vol_usd))
+        if len(cands) < int(fetch_oi_limit):
+            seen_c = {q.coin for q in cands}
+            vol_backfill = [
+                q
+                for q in out.values()
+                if q.coin not in seen_c and (not vol_ok or q.day_vol_usd >= 5_000_000.0)
+            ]
+            vol_backfill.sort(key=lambda q: (-q.day_vol_usd, -abs(q.funding_apr_pct)))
+            cands.extend(vol_backfill[: max(0, int(fetch_oi_limit) - len(cands))])
         oi_deadline = time.monotonic() + max(0.25, float(oi_budget_sec))
         with _BINANCE_OI_LOCK:
             cached_oi = dict(_BINANCE_OI_CACHE.get(cache_key) or {})
         updated_oi: dict[str, tuple[float, float]] = {}
+        resolved_oi: dict[str, tuple[cds.DexMarketQuote, float]] = {}
+        to_fetch: list[cds.DexMarketQuote] = []
         for q in cands[: int(fetch_oi_limit)]:
             c_entry = cached_oi.get(q.raw_symbol)
             if c_entry is not None and (now_mono - c_entry[0]) < _BINANCE_OI_TTL_S:
-                oi_val = c_entry[1]
+                if c_entry[1] >= 0.0:
+                    resolved_oi[q.coin] = (q, c_entry[1])
             else:
-                rem_sec = oi_deadline - time.monotonic()
-                if rem_sec <= 0.05:
-                    break
-                req_timeout = min(1.5, rem_sec)
-                oi_val = 0.0
+                to_fetch.append(q)
+
+        def _fetch_one_binance_oi(q_item: cds.DexMarketQuote) -> tuple[cds.DexMarketQuote, float | None]:
+            rem_sec = oi_deadline - time.monotonic()
+            if rem_sec <= 0.05:
+                return q_item, None
+            req_timeout = min(1.2, rem_sec)
+            try:
                 try:
+                    oi_r = client.get(
+                        f"{BINANCE_FAPI}/fapi/v1/openInterest",
+                        params={"symbol": q_item.raw_symbol},
+                        timeout=req_timeout,
+                    )
+                except TypeError:
+                    oi_r = client.get(f"{BINANCE_FAPI}/fapi/v1/openInterest", params={"symbol": q_item.raw_symbol})
+                if oi_r.status_code == 200 and isinstance(oi_r.json(), dict) and oi_r.json().get("openInterest") is not None:
+                    raw_oi = oi_r.json().get("openInterest")
                     try:
-                        oi_r = client.get(
-                            f"{BINANCE_FAPI}/fapi/v1/openInterest",
-                            params={"symbol": q.raw_symbol},
-                            timeout=req_timeout,
-                        )
-                    except TypeError:
-                        oi_r = client.get(f"{BINANCE_FAPI}/fapi/v1/openInterest", params={"symbol": q.raw_symbol})
-                    if oi_r.status_code == 200 and isinstance(oi_r.json(), dict):
-                        oi_qty = _pos_float(oi_r.json().get("openInterest"))
-                        if oi_qty > 0.0 and q.mark_px > 0.0:
-                            oi_val = round(oi_qty * q.mark_px, 2)
-                            updated_oi[q.raw_symbol] = (now_mono, oi_val)
-                except Exception:
-                    oi_val = 0.0
-            if oi_val > 0.0:
-                out[q.coin] = cds.DexMarketQuote(
-                    dex=q.dex,
-                    coin=q.coin,
-                    raw_symbol=q.raw_symbol,
-                    mark_px=q.mark_px,
-                    funding_rate_h=q.funding_rate_h,
-                    funding_apr_pct=q.funding_apr_pct,
-                    day_vol_usd=q.day_vol_usd,
-                    oi_usd=oi_val,
-                    spread_bps=q.spread_bps,
-                    funding_interval_h=q.funding_interval_h,
-                    next_funding_ms=q.next_funding_ms,
-                    vol_missing=q.vol_missing,
-                )
+                        oi_qty = float(raw_oi)
+                    except (TypeError, ValueError):
+                        return q_item, None
+                    if math.isfinite(oi_qty) and oi_qty >= 0.0 and q_item.mark_px > 0.0:
+                        return q_item, round(oi_qty * q_item.mark_px, 2)
+            except Exception:
+                return q_item, None
+            return q_item, None
+
+        if to_fetch:
+            workers = min(6, len(to_fetch))
+            if workers <= 1:
+                q_item, oi_opt = _fetch_one_binance_oi(to_fetch[0])
+                if oi_opt is not None:
+                    resolved_oi[q_item.coin] = (q_item, oi_opt)
+                    if oi_opt > 0.0:
+                        updated_oi[q_item.raw_symbol] = (now_mono, oi_opt)
+            else:
+                pool = ThreadPoolExecutor(max_workers=workers)
+                try:
+                    fut_map = {pool.submit(_fetch_one_binance_oi, q_item): q_item for q_item in to_fetch}
+                    rem_total = max(0.1, oi_deadline - time.monotonic())
+                    try:
+                        for fut in as_completed(fut_map, timeout=rem_total):
+                            try:
+                                q_item, oi_opt = fut.result()
+                                if oi_opt is not None:
+                                    resolved_oi[q_item.coin] = (q_item, oi_opt)
+                                    if oi_opt > 0.0:
+                                        updated_oi[q_item.raw_symbol] = (now_mono, oi_opt)
+                            except Exception:
+                                continue
+                    except TimeoutError:
+                        pass
+                finally:
+                    pool.shutdown(wait=False, cancel_futures=True)
+
+        for coin_k, (q, oi_val) in resolved_oi.items():
+            out[coin_k] = cds.DexMarketQuote(
+                dex=q.dex,
+                coin=q.coin,
+                raw_symbol=q.raw_symbol,
+                mark_px=q.mark_px,
+                funding_rate_h=q.funding_rate_h,
+                funding_apr_pct=q.funding_apr_pct,
+                day_vol_usd=q.day_vol_usd,
+                oi_usd=oi_val,
+                spread_bps=q.spread_bps,
+                funding_interval_h=q.funding_interval_h,
+                next_funding_ms=q.next_funding_ms,
+                vol_missing=q.vol_missing,
+                oi_missing=False,
+            )
         if updated_oi:
             with _BINANCE_OI_LOCK:
                 if len(_BINANCE_OI_CACHE) > 64 and cache_key not in _BINANCE_OI_CACHE:
@@ -1320,12 +1370,12 @@ def _fetch_mexc_symbol_funding_meta(
     deadline_mono: float | None = None,
 ) -> tuple[float, int | None, float | None] | None:
     """Fetch per-symbol MEXC ``/funding_rate/{symbol}`` returning ``(collect_cycle_h, next_settle_ms, funding_rate)``."""
-    req_timeout = 2.0
+    req_timeout = 1.5
     if deadline_mono is not None:
         rem = deadline_mono - time.monotonic()
         if rem <= 0.02:
             return None
-        req_timeout = min(2.0, rem)
+        req_timeout = min(1.5, rem)
     try:
         try:
             r_fr = client.get(f"{MEXC_API}/funding_rate/{raw_sym}", timeout=req_timeout)
@@ -1423,15 +1473,19 @@ def fetch_mexc_live_quotes(
     coins: Iterable[str] | None = None,
     held_coins: Iterable[str] | None = None,
     hl_coins: Iterable[str] | None = None,
-    funding_meta_limit: int = 60,
-    funding_meta_budget_sec: float = 4.0,
+    funding_meta_limit: int = 40,
+    funding_meta_budget_sec: float = 2.5,
     cache_path: Path | None = None,
     require_verified_interval: bool = False,
 ) -> dict[str, cds.DexMarketQuote]:
     """Fetch zero-key live USDT linear perpetual quotes & exact per-symbol normalized funding from MEXC Futures."""
+    init_timeout = max(1.5, min(3.0, float(funding_meta_budget_sec)))
     det_map: dict[str, dict[str, Any]] = {}
     try:
-        r_dt = client.get(f"{MEXC_API}/detail")
+        try:
+            r_dt = client.get(f"{MEXC_API}/detail", timeout=init_timeout)
+        except TypeError:
+            r_dt = client.get(f"{MEXC_API}/detail")
         if r_dt.status_code == 200 and isinstance(r_dt.json(), dict):
             for drow in r_dt.json().get("data") or []:
                 if isinstance(drow, dict) and drow.get("symbol"):
@@ -1439,7 +1493,10 @@ def fetch_mexc_live_quotes(
     except Exception:
         pass
 
-    r_tk = client.get(f"{MEXC_API}/ticker")
+    try:
+        r_tk = client.get(f"{MEXC_API}/ticker", timeout=init_timeout)
+    except TypeError:
+        r_tk = client.get(f"{MEXC_API}/ticker")
     r_tk.raise_for_status()
     t_body = r_tk.json() or {}
     t_rows = t_body.get("data") if isinstance(t_body, dict) and isinstance(t_body.get("data"), list) else []

@@ -309,8 +309,8 @@ def test_unified_portfolio_two_venue_carry_weight_accounting(tmp_path: Path) -> 
         250_000.0,
         now_ms=1_796_660_000_000,
     )
-    # Two-venue carry: $15k HL leg + $15k CEX leg = $30k / $250k = 0.12
-    assert sw["hl_cex_dex_paper"] == pytest.approx(0.12, rel=1e-6)
+    # Two-venue carry: single-leg carry weight $15k / $250k = 0.06 (matching single-leg spread_apr_pct without 2x doubling)
+    assert sw["hl_cex_dex_paper"] == pytest.approx(0.06, rel=1e-6)
     # Single-venue XS: $10k / $250k = 0.04
     assert sw["hl_xs_funding_vr_paper"] == pytest.approx(0.04, rel=1e-6)
     assert sapr["hl_cex_dex_paper"] > 0.0
