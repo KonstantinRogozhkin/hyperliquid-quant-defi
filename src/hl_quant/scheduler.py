@@ -364,6 +364,15 @@ def build_job_specs() -> list[JobSpec]:
             os.environ.get("HL_CROSS_DEX_MAX_BOOK_MARK_DIV_BPS", "10.0"),
             "--adaptive-book-mark-div",
         ]
+        cd_max_slots = os.environ.get("HL_CROSS_DEX_MAX_SLOTS", "").strip()
+        if cd_max_slots:
+            cmd.extend(["--max-slots", cd_max_slots])
+        cd_slot_usd = os.environ.get("HL_CROSS_DEX_SLOT_NOTIONAL_USD", "").strip()
+        if cd_slot_usd:
+            cmd.extend(["--slot-notional-usd", cd_slot_usd])
+        cd_per_leg_lev = os.environ.get("HL_CROSS_DEX_PER_LEG_LEVERAGE", "").strip()
+        if cd_per_leg_lev:
+            cmd.extend(["--per-leg-leverage", cd_per_leg_lev])
         if _env_flag("HL_CROSS_DEX_REQUIRE_7D_STABILITY", False):
             cmd.append("--require-7d-hl-funding-stability")
         else:
@@ -427,6 +436,15 @@ def build_job_specs() -> list[JobSpec]:
             "--require-ewma-6h-spot-ratio",
             os.environ.get("HL_CEX_DEX_REQUIRE_EWMA_6H_SPOT_RATIO", "0.70"),
         ]
+        cx_max_slots = os.environ.get("HL_CEX_DEX_MAX_SLOTS", "").strip()
+        if cx_max_slots:
+            cmd.extend(["--max-slots", cx_max_slots])
+        cx_slot_usd = os.environ.get("HL_CEX_DEX_SLOT_NOTIONAL_USD", "").strip()
+        if cx_slot_usd:
+            cmd.extend(["--slot-notional-usd", cx_slot_usd])
+        cx_per_leg_lev = os.environ.get("HL_CEX_DEX_PER_LEG_LEVERAGE", "").strip()
+        if cx_per_leg_lev:
+            cmd.extend(["--per-leg-leverage", cx_per_leg_lev])
         if _env_flag("HL_CEX_DEX_STREAK_DECAY_HYSTERESIS", True):
             cmd.append("--streak-decay-hysteresis")
         else:
@@ -523,6 +541,15 @@ def build_job_specs() -> list[JobSpec]:
             os.environ.get("HL_SPOT_PERP_MIN_HOLD_PASSIVE_UW_H", "48.0"),
             "--enforce-alo-maker-fee-floor",
         ]
+        sp_hlp_share = os.environ.get("HL_SPOT_PERP_HLP_RESERVE_SHARE", "").strip()
+        if sp_hlp_share:
+            cmd.extend(["--hlp-reserve-share", sp_hlp_share])
+        sp_max_hlp = os.environ.get("HL_SPOT_PERP_MAX_HLP_RESERVE_SHARE", "").strip()
+        if sp_max_hlp:
+            cmd.extend(["--max-hlp-reserve-share", sp_max_hlp])
+        sp_idle_hlp = os.environ.get("HL_SPOT_PERP_IDLE_SWEEP_MAX_HLP_SHARE", "").strip()
+        if sp_idle_hlp:
+            cmd.extend(["--idle-sweep-max-hlp-share", sp_idle_hlp])
         if _env_flag("HL_SPOT_PERP_PORTFOLIO_MARGIN", True):
             cmd.append("--enable-portfolio-margin")
         if tg:
@@ -800,6 +827,8 @@ def build_job_specs() -> list[JobSpec]:
             cmd.append("--pause-on-us-open-equities")
         else:
             cmd.append("--no-pause-on-us-open-equities")
+        if _env_flag("HL_MM_PAUSE_WEEKEND_EQUITIES", False):
+            cmd.append("--pause-on-weekend-equities")
         if _env_flag("HL_MM_REQUIRE_BOOK_HALF_GE_CAL", False):
             cmd.append("--require-book-half-spread-ge-calibrated")
         else:
@@ -841,7 +870,11 @@ def build_job_specs() -> list[JobSpec]:
             "--hold-to-maturity",
             "--no-roll-down-exit",
             "--no-underwater-legacy-exit",
-            "--no-allow-spread-markets",
+            (
+                "--allow-spread-markets"
+                if _env_flag("HL_BOROS_ALLOW_SPREAD_MARKETS", False)
+                else "--no-allow-spread-markets"
+            ),
             "--block-cex-long-yu",
             "--prefer-ewma-14d",
             "--use-market-cost-model",
@@ -1087,6 +1120,8 @@ def build_job_specs() -> list[JobSpec]:
             cmd.append("--use-intrahour-high-stop")
         else:
             cmd.append("--no-intrahour-high-stop")
+        if _env_flag("HL_LISTING_SHORT_IDLE_SWEEP", False):
+            cmd.append("--enable-idle-cash-sweep")
         return cmd
 
     def _risk_probe_cmd(root: Path, data_dir: Path, _tg: bool) -> list[str]:
@@ -1113,6 +1148,8 @@ def build_job_specs() -> list[JobSpec]:
 
     four_hour = (0, 4, 8, 12, 16, 20)
     two_hour = (0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22)
+    ap_hourly = _env_flag("HL_AUTOPILOT_HOURLY", False)
+    stress_hourly = _env_flag("HL_STRESS_SCANNERS_HOURLY", False)
     return [
         JobSpec(
             name="onchain_events",
@@ -1319,10 +1356,12 @@ def build_job_specs() -> list[JobSpec]:
         ),
         JobSpec(
             name="hyperevm_defi_scan",
-            description="HyperEVM Chain 999 L1Read + V3 Depth + HLP Scan (4h :32)",
-            cron_expr="32 */4 * * *",
+            description="HyperEVM Chain 999 L1Read + V3 Depth + HLP Scan (1h :32)"
+            if stress_hourly
+            else "HyperEVM Chain 999 L1Read + V3 Depth + HLP Scan (4h :32)",
+            cron_expr="32 * * * *" if stress_hourly else "32 */4 * * *",
             minutes=(32,),
-            hours=four_hour,
+            hours=None if stress_hourly else four_hour,
             timeout_s=240,
             readonly=True,
             bootstrap_eligible=True,
@@ -1332,10 +1371,12 @@ def build_job_specs() -> list[JobSpec]:
         ),
         JobSpec(
             name="liq_funding_alpha",
-            description="H2 Whale Liquidation Clusters & :00 Funding Microstructure (4h :35)",
-            cron_expr="35 */4 * * *",
+            description="H2 Whale Liquidation Clusters & :00 Funding Microstructure (1h :35)"
+            if stress_hourly
+            else "H2 Whale Liquidation Clusters & :00 Funding Microstructure (4h :35)",
+            cron_expr="35 * * * *" if stress_hourly else "35 */4 * * *",
             minutes=(35,),
-            hours=four_hour,
+            hours=None if stress_hourly else four_hour,
             timeout_s=240,
             readonly=True,
             bootstrap_eligible=True,
@@ -1359,10 +1400,12 @@ def build_job_specs() -> list[JobSpec]:
         ),
         JobSpec(
             name="autopilot_allocator",
-            description="Neutral Autopilot Multi-Strategy Allocator + <=5% Crisis-CTA (4h :40)",
-            cron_expr="40 */4 * * *",
+            description="Neutral Autopilot Multi-Strategy Allocator + <=5% Crisis-CTA (1h :40)"
+            if ap_hourly
+            else "Neutral Autopilot Multi-Strategy Allocator + <=5% Crisis-CTA (4h :40)",
+            cron_expr="40 * * * *" if ap_hourly else "40 */4 * * *",
             minutes=(40,),
-            hours=four_hour,
+            hours=None if ap_hourly else four_hour,
             timeout_s=180,
             readonly=True,
             bootstrap_eligible=True,

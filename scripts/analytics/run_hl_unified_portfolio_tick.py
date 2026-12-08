@@ -1232,6 +1232,7 @@ def _extract_regime_features(data_root: Path, snap: Any) -> RegimeFeatures:
     # 1. BTC DVOL from MM paper queue, Autopilot, or Low-Latency Runner state
     btc_dvol: float | None = None
     for rel_path in (
+        "hl_mm_paper_queue/summary.json",
         "hl_mm_paper_queue/state.json",
         "hl_autopilot/state.json",
         "hl_low_latency_runner/state.json",
@@ -1252,73 +1253,143 @@ def _extract_regime_features(data_root: Path, snap: Any) -> RegimeFeatures:
             break
 
     # 2. Median funding APR (%) & cross-sectional funding dispersion (%)
+    # Strictly prioritize HyperCore crypto perps so extreme TradFi/HIP-3 outliers
+    # (e.g. xyz:NATGAS -1250% APR) cannot saturate dispersion and falsely trigger
+    # negative_funding_squeeze during calm positive crypto carry regimes.
     funding_aprs: list[float] = []
     bus_raw = _read_json_mapping(default_market_snapshot_path(root))
     if bus_raw is not None:
         for map_key in ("funding_apr_by_coin", "funding_rates_apr_pct"):
             fmap = bus_raw.get(map_key)
             if isinstance(fmap, Mapping):
-                for val in fmap.values():
+                for coin_k, val in fmap.items():
+                    if ":" in str(coin_k):
+                        continue
                     fv = _opt_finite_float(val)
                     if fv is not None:
                         funding_aprs.append(fv)
-        raw_books = bus_raw.get("books_by_coin")
-        if isinstance(raw_books, Mapping) and not funding_aprs:
-            for bk in raw_books.values():
-                if isinstance(bk, Mapping):
-                    fv = _opt_finite_float(bk.get("funding_apr_pct"))
-                    if fv is not None:
-                        funding_aprs.append(fv)
-    sp_snap = _read_json_mapping(root / "hl_spot_perp_paper" / "snapshot.json")
-    if sp_snap is not None and isinstance(sp_snap.get("opportunities"), list):
-        for row in sp_snap["opportunities"]:
-            if isinstance(row, Mapping):
-                fv = _opt_finite_float(row.get("funding_apr_pct"))
+        raw_ctxs = bus_raw.get("asset_ctxs") or bus_raw.get("ctxs")
+        if isinstance(raw_ctxs, Mapping) and not funding_aprs:
+            for coin_k, ctx in raw_ctxs.items():
+                if ":" in str(coin_k) or not isinstance(ctx, Mapping):
+                    continue
+                fv = _opt_finite_float(ctx.get("funding_apr_pct"))
+                if fv is None:
+                    fr_h = _opt_finite_float(ctx.get("funding_rate_h", ctx.get("funding")))
+                    if fr_h is not None:
+                        fv = fr_h * 8760.0 * 100.0
                 if fv is not None:
                     funding_aprs.append(fv)
-    for hip3_rel in ("hl_hip3_arb/snapshot.json", "hl_hip3/snapshot.json"):
-        h_snap = _read_json_mapping(root / hip3_rel)
-        if h_snap is not None and isinstance(h_snap.get("top_tradfi_markets"), list):
-            for row in h_snap["top_tradfi_markets"]:
+        raw_books = bus_raw.get("books_by_coin")
+        if isinstance(raw_books, Mapping) and not funding_aprs:
+            for coin_k, bk in raw_books.items():
+                if ":" in str(coin_k) or not isinstance(bk, Mapping):
+                    continue
+                fv = _opt_finite_float(bk.get("funding_apr_pct"))
+                if fv is not None:
+                    funding_aprs.append(fv)
+    if not funding_aprs:
+        seen_crypto: dict[str, float] = {}
+        cx_snap = _read_json_mapping(root / "hl_cex_dex_paper" / "snapshot.json")
+        if cx_snap is not None and isinstance(cx_snap.get("all_spread_rates"), list):
+            for row in cx_snap["all_spread_rates"]:
                 if isinstance(row, Mapping):
+                    coin_k = str(row.get("coin") or "")
+                    if not coin_k or ":" in coin_k or coin_k in seen_crypto:
+                        continue
+                    fv = _opt_finite_float(row.get("hl_apr_pct"))
+                    if fv is not None:
+                        seen_crypto[coin_k] = fv
+        sp_snap = _read_json_mapping(root / "hl_spot_perp_paper" / "snapshot.json")
+        if sp_snap is not None and isinstance(sp_snap.get("opportunities"), list):
+            for row in sp_snap["opportunities"]:
+                if isinstance(row, Mapping):
+                    coin_k = str(row.get("base_symbol") or "")
                     fv = _opt_finite_float(row.get("funding_apr_pct"))
                     if fv is not None:
-                        funding_aprs.append(fv)
-            break
+                        if coin_k and ":" not in coin_k:
+                            seen_crypto.setdefault(coin_k, fv)
+                        elif not coin_k:
+                            funding_aprs.append(fv)
+        if seen_crypto:
+            funding_aprs.extend(seen_crypto.values())
     if not funding_aprs:
         ap_doc = _read_json_mapping(root / "hl_autopilot" / "state.json")
         if ap_doc is not None and isinstance(ap_doc.get("cta_state"), Mapping):
             fmap = ap_doc["cta_state"].get("funding_apr_by_coin")
             if isinstance(fmap, Mapping):
-                for val in fmap.values():
+                for coin_k, val in fmap.items():
+                    if ":" in str(coin_k):
+                        continue
                     fv = _opt_finite_float(val)
                     if fv is not None:
                         funding_aprs.append(fv)
+    if not funding_aprs:
+        for hip3_rel in ("hl_hip3_arb/snapshot.json", "hl_hip3/snapshot.json"):
+            h_snap = _read_json_mapping(root / hip3_rel)
+            if h_snap is not None and isinstance(h_snap.get("top_tradfi_markets"), list):
+                for row in h_snap["top_tradfi_markets"]:
+                    if isinstance(row, Mapping):
+                        fv = _opt_finite_float(row.get("funding_apr_pct"))
+                        if fv is not None:
+                            funding_aprs.append(fv)
+                break
 
-    median_funding = float(np.median(funding_aprs)) if funding_aprs else defaults.median_funding_apr_pct
-    funding_disp = (
-        float(np.std(funding_aprs)) if len(funding_aprs) >= 2 else defaults.funding_dispersion_apr_pct
-    )
+    if funding_aprs:
+        arr_f = np.asarray(funding_aprs, dtype=float)
+        median_funding = float(np.median(arr_f))
+        if len(arr_f) >= 2:
+            clipped_f = np.clip(arr_f, -100.0, 100.0)
+            std_f = float(np.std(clipped_f))
+            if len(clipped_f) >= 4:
+                q75, q25 = np.percentile(clipped_f, [75.0, 25.0])
+                iqr_std = float((q75 - q25) / 1.3489795)
+                funding_disp = min(std_f, iqr_std) if iqr_std > 0.0 else std_f
+            else:
+                funding_disp = std_f
+        else:
+            funding_disp = defaults.funding_dispersion_apr_pct
+    else:
+        median_funding = defaults.median_funding_apr_pct
+        funding_disp = defaults.funding_dispersion_apr_pct
 
-    # 3. Cross-sectional annualized volatility (%) from MM calibration sigma_1s or Autopilot
+    # 3. Cross-sectional annualized volatility (%) — prioritize HyperCore crypto assets
+    # from Autopilot CTA telemetry before MM calibration (which is mostly HIP-3 equities/ETFs).
     xvol_pct: float | None = None
-    cal_doc = _read_json_mapping(root / "hl_mm_calibration" / "calibration.json")
-    if cal_doc is not None:
-        ann_vols: list[float] = []
-        ann_scale = 1e-4 * math.sqrt(31_536_000.0) * 100.0
-        for row in cal_doc.values():
-            if isinstance(row, Mapping):
-                sig1s = _opt_finite_float(row.get("empirical_sigma_1s_bps"))
-                if sig1s is not None and sig1s > 0.0:
-                    ann_vols.append(max(5.0, min(250.0, sig1s * ann_scale)))
-        if ann_vols:
-            xvol_pct = float(np.median(ann_vols))
+    ap_doc_vol = _read_json_mapping(root / "hl_autopilot" / "state.json")
+    if ap_doc_vol is not None and isinstance(ap_doc_vol.get("cta_state"), Mapping):
+        cta_assets = ap_doc_vol["cta_state"].get("assets")
+        if isinstance(cta_assets, Mapping):
+            crypto_ann_vols: list[float] = []
+            for sym, meta in cta_assets.items():
+                if ":" in str(sym) or not isinstance(meta, Mapping):
+                    continue
+                av = _opt_finite_float(meta.get("ann_vol_pct"))
+                if av is not None and av > 0.0:
+                    crypto_ann_vols.append(max(5.0, min(250.0, av)))
+            if crypto_ann_vols:
+                xvol_pct = float(np.median(crypto_ann_vols))
     if xvol_pct is None:
-        ap_doc = _read_json_mapping(root / "hl_autopilot" / "state.json")
-        if ap_doc is not None and isinstance(ap_doc.get("risk_telemetry"), Mapping):
-            v = _opt_finite_float(ap_doc["risk_telemetry"].get("realized_ann_vol_pct"))
-            if v is not None and v > 0.0:
-                xvol_pct = v
+        cal_doc = _read_json_mapping(root / "hl_mm_calibration" / "calibration.json")
+        if cal_doc is not None:
+            crypto_cal_vols: list[float] = []
+            all_cal_vols: list[float] = []
+            ann_scale = 1e-4 * math.sqrt(31_536_000.0) * 100.0
+            for sym, row in cal_doc.items():
+                if isinstance(row, Mapping):
+                    sig1s = _opt_finite_float(row.get("empirical_sigma_1s_bps"))
+                    if sig1s is not None and sig1s > 0.0:
+                        v_ann = max(5.0, min(250.0, sig1s * ann_scale))
+                        all_cal_vols.append(v_ann)
+                        if ":" not in str(sym):
+                            crypto_cal_vols.append(v_ann)
+            chosen_vols = crypto_cal_vols or all_cal_vols
+            if chosen_vols:
+                xvol_pct = float(np.median(chosen_vols))
+    if xvol_pct is None and ap_doc_vol is not None and isinstance(ap_doc_vol.get("risk_telemetry"), Mapping):
+        v = _opt_finite_float(ap_doc_vol["risk_telemetry"].get("realized_ann_vol_pct"))
+        if v is not None and v > 0.0:
+            xvol_pct = v
 
     # 4. Liquidation impulse z-score from hl_liq_funding_alpha/snapshot.json
     liq_z: float | None = None

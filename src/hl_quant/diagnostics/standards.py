@@ -167,18 +167,39 @@ def current_build_sha(default: str = "dev") -> str:
     return str(os.environ.get("HL_BUILD_SHA", default) or default).strip() or default
 
 
+_DYNAMIC_RATE_CONFIG_KEYS: frozenset[str] = frozenset(
+    {
+        "idle_cash_lending_apr_pct",
+        "reserve_benchmark_apr_pct",
+        "reserve_tier0_apr_pct",
+        "live_tier0_apr_pct",
+        "default_tier0_lending_apr_pct",
+        "default_hlp_apr_pct",
+        "usdt_usdc_fx_rate",
+        "live_borrow_apr_pct",
+    }
+)
+
+
 def compute_config_hash(cfg: Any) -> str:
-    """Compute a deterministic 12-char SHA-256 hash of a strategy/allocator config."""
+    """Compute a deterministic 12-char SHA-256 hash of a strategy/allocator config.
+
+    Excludes ephemeral live market-rate fields (e.g. ``idle_cash_lending_apr_pct``,
+    ``reserve_benchmark_apr_pct``) so hourly rate drift does not churn ``config_hash``
+    every tick and fragment epoch tracking.
+    """
     if cfg is None:
         return "default"
     if is_dataclass(cfg) and not isinstance(cfg, type):
         payload: Any = asdict(cfg)
     elif isinstance(cfg, dict):
-        payload = cfg
+        payload = dict(cfg)
     elif hasattr(cfg, "__dict__"):
         payload = {k: v for k, v in vars(cfg).items() if not k.startswith("_")}
     else:
         payload = str(cfg)
+    if isinstance(payload, dict):
+        payload = {k: v for k, v in payload.items() if k not in _DYNAMIC_RATE_CONFIG_KEYS}
     raw = json.dumps(payload, sort_keys=True, default=str, separators=(",", ":"))
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:12]
 

@@ -62,7 +62,7 @@ smart_autopilot:
     isolated_margin_multiplier: 2.0
     shortfall_haircut_weight: 1.0
     max_shortfall_haircut_bps: 50.0
-    idle_floor_release_threshold_deployed_frac: 0.05
+    idle_floor_release_threshold_deployed_frac: 0.20
     min_retained_floor_frac: 0.15
   counterfactual:
     min_window_periods: 7

@@ -82,6 +82,9 @@ class ListingShortConfig:
     btc_cost_bps_per_side: float = 4.5
     max_dd_halt_pct: float = 25.0
     min_tick_spacing_minutes: float = 10.0
+    enable_idle_cash_sweep: bool = False
+    idle_cash_lending_apr_pct: float | None = None
+    margin_buffer_share: float = 0.04
 
 
 def default_listing_short_config(**overrides: Any) -> ListingShortConfig:
@@ -1080,9 +1083,44 @@ def run_listing_short_paper_tick(
         live_m = marks.get(c, 0.0)
         return live_m if live_m > 0.0 else (p.last_mark_px or p.entry_px)
 
+    # Accrue Tier-0 lending yield on previously swept idle cash when enabled.
+    idle_accrual: dict[str, Any] | None = None
+    tick_idle_yield_usd = 0.0
+    if cfg.enable_idle_cash_sweep:
+        from hl_quant.hl_payback import (
+            accrue_idle_cash_reserve_yield,
+            apply_idle_cash_reserve_sweep_to_state,
+        )
+
+        prev_equity = _f(st.get("equity_usd"), start_cap)
+        gross_open_before = sum(p.size * _valuation_mark(c, p) + p.btc_size * btc_px for c, p in positions.items())
+        locked_before = min(max(0.0, prev_equity), gross_open_before / 3.0)
+        idle_accrual = accrue_idle_cash_reserve_yield(
+            st,
+            now_ms=ts,
+            locked_capital_usd=locked_before,
+            equity_usd=prev_equity,
+            reserve_apr_pct=cfg.idle_cash_lending_apr_pct,
+            data_root=state_dir.parent,
+            has_open_positions=bool(positions),
+            margin_buffer_share=cfg.margin_buffer_share,
+            dt_cap_hours=24.0,
+            prev_tick_ms=prev_tick_ms,
+            enabled=True,
+        )
+        tick_idle_yield_usd = float(idle_accrual["tick_reserve_yield_usd"])
+
     def _equity() -> tuple[float, float]:
         unreal = sum(position_mtm(p, _valuation_mark(c, p), btc_px) for c, p in positions.items())
-        eq = start_cap + _f(st.get("realized_pnl_usd")) + unreal + _f(st.get("funding_pnl_usd")) - _f(st.get("costs_usd"))
+        eq = (
+            start_cap
+            + _f(st.get("realized_pnl_usd"))
+            + unreal
+            + _f(st.get("funding_pnl_usd"))
+            + _f(st.get("cum_idle_yield_usd"))
+            + tick_idle_yield_usd
+            - _f(st.get("costs_usd"))
+        )
         return eq, unreal
 
     equity, _ = _equity()
@@ -1091,6 +1129,7 @@ def run_listing_short_paper_tick(
     halted = cur_dd >= cfg.max_dd_halt_pct
 
     # 4) Entries for pending listings.
+    opened_this_tick = 0
     for coin in list(pending):
         info = pending[coin]
         if coin in positions:
@@ -1161,6 +1200,7 @@ def run_listing_short_paper_tick(
             last_stop_checked_ms=ts,
         )
         st["costs_usd"] = _f(st.get("costs_usd")) + entry_cost
+        opened_this_tick += 1
         pending.pop(coin, None)
 
     for coin, pos in positions.items():
@@ -1176,6 +1216,25 @@ def run_listing_short_paper_tick(
         pos.last_btc_px = btc_px
 
     equity, unreal = _equity()
+    if cfg.enable_idle_cash_sweep and idle_accrual is not None:
+        # Lock conservative ~33% margin (3x perp) on open gross notional; sweep remaining idle USDC to Tier-0.
+        gross_open_now = sum(p.size * _valuation_mark(c, p) + p.btc_size * btc_px for c, p in positions.items())
+        locked_margin_usd = min(max(0.0, equity), gross_open_now / 3.0)
+        apply_idle_cash_reserve_sweep_to_state(
+            st,
+            now_ms=ts,
+            locked_capital_usd=locked_margin_usd,
+            equity_usd=max(0.0, equity),
+            reserve_apr_pct=float(idle_accrual["reserve_apr_pct"]),
+            tick_reserve_yield_usd=tick_idle_yield_usd,
+            has_open_positions=bool(positions),
+            margin_buffer_share=cfg.margin_buffer_share,
+            prev_swept_usd=float(idle_accrual["prev_swept_usd"]),
+            prev_last_idle_ms=int(idle_accrual["last_idle_accrual_ms"]),
+            signal_triggered=(opened_this_tick > 0),
+            nav_guard_triggered=False,
+            enabled=True,
+        )
     hwm = max(hwm, equity)
     cur_dd = (hwm - equity) / hwm * 100.0 if hwm > 0 else 0.0
     max_dd = max(_f(st.get("max_dd_pct")), cur_dd)
@@ -1193,6 +1252,7 @@ def run_listing_short_paper_tick(
         "realized_pnl_usd": round(_f(st.get("realized_pnl_usd")), 2),
         "unrealized_pnl_usd": round(unreal, 2),
         "funding_pnl_usd": round(_f(st.get("funding_pnl_usd")), 2),
+        "idle_yield_usd": round(_f(st.get("cum_idle_yield_usd")), 2),
         "costs_usd": round(_f(st.get("costs_usd")), 2),
         "open_positions": len(positions),
         "stale_positions_count": stale_positions_count,

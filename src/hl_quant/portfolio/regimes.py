@@ -170,7 +170,7 @@ def _compute_regime_logits(features: RegimeFeatures) -> np.ndarray:
     )
     logit_neg_squeeze = (
         -1.35 * ((funding + 4.0) / 10.0)
-        + 0.40 * max(0.0, disp_z)
+        + 0.40 * min(max(0.0, disp_z), 3.0)
         + 0.35 * max(0.0, liq_z)
         - 0.35 * max(0.0, liq_z - 2.0)
         - 0.25 * max(0.0, dvol_z - 1.5)

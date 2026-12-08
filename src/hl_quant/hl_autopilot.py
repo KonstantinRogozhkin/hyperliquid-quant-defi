@@ -294,6 +294,7 @@ class AutopilotConfig:
     min_stat_arb_weight: float = 0.0
     min_micro_alpha_weight: float = 0.0
     min_healthy_cex_dex_weight: float = 0.0
+    min_healthy_cross_dex_weight: float = 0.0
     min_xsec_alpha_weight: float = 0.0
     min_xs_funding_shock_weight: float = 0.0
     min_xs_session_vol_weight: float = 0.0
@@ -2066,6 +2067,15 @@ def _compute_sleeve_hard_cap(
                     if eff_rc < target_cx_cap:
                         eff_rc = target_cx_cap
                 elif (
+                    name == "cross_dex_paper"
+                    and cfg.min_healthy_cross_dex_weight > 0.0
+                    and _f(s_info.get("trailing_dd_pct")) < cfg.sleeve_dd_stop_pct
+                    and _f(s_info.get("equity_usd"), 0.0) >= _sleeve_health_baseline_equity_usd(s_info, 1e18) * 0.99
+                ):
+                    target_cd_cap = min(cfg.min_healthy_cross_dex_weight, cfg.max_single_sleeve_weight)
+                    if eff_rc < target_cd_cap:
+                        eff_rc = target_cd_cap
+                elif (
                     name == "xsec_alpha_paper"
                     and cfg.min_xsec_alpha_weight > 0.0
                     and _f(s_info.get("trailing_dd_pct")) < cfg.sleeve_dd_stop_pct
@@ -2470,6 +2480,7 @@ def _enforce_post_ewma_hard_caps(
             if not inferred_floors:
                 cfg_fl_map = {
                     "cex_dex_paper": cfg.min_healthy_cex_dex_weight,
+                    "cross_dex_paper": cfg.min_healthy_cross_dex_weight,
                     "stat_arb_paper": cfg.min_stat_arb_weight,
                     "micro_alpha_paper": cfg.min_micro_alpha_weight,
                     "xsec_alpha_paper": cfg.min_xsec_alpha_weight,
@@ -2643,6 +2654,8 @@ def compute_portable_alpha_overlay(
     freed_hc_margin_usd: float = 0.0,
     cb_halted: bool = False,
     portfolio_ann_vol_pct: float | None = None,
+    cusum_budget_scales: dict[str, float] | None = None,
+    tier0_apr_pct: float | None = None,
 ) -> dict[str, Any]:
     """Compute gated vol-targeted Portable Alpha Overlay on unified HyperCore cross-margin sleeves.
 
@@ -2848,6 +2861,21 @@ def compute_portable_alpha_overlay(
         st_s = _f(s_info.get("starting_capital_usd"), 1.0)
         if dd_s >= cfg.sleeve_dd_warn_pct or (st_s > 0.0 and eq_s < st_s * 0.98):
             continue
+        if cusum_budget_scales is not None and _f(cusum_budget_scales.get(s_name), 1.0) < 0.75:
+            continue
+        if tier0_apr_pct is not None and (
+            int(_f(s_info.get("closed_trades_count"), 0.0)) >= 5
+            or _f(s_info.get("obs_days"), 0.0) >= 1.0
+            or dd_s >= 0.5
+        ):
+            est_s_apr = estimate_sleeve_expected_apr_pct(
+                s_name,
+                sleeves,
+                cfg=cfg,
+                tier0_apr_pct=float(tier0_apr_pct),
+            )
+            if est_s_apr < float(tier0_apr_pct) - 1e-6:
+                continue
         eligible_phys[s_name] = w_p
 
     if not eligible_phys:
@@ -3797,6 +3825,10 @@ def compute_autopilot_target_weights(
         dynamic_floor_specs_base.append(
             ("cex_dex_paper", min(cfg.min_healthy_cex_dex_weight, _sleeve_cap("cex_dex_paper")), 0.99)
         )
+    if cfg.min_healthy_cross_dex_weight > 0.0 and "cross_dex_paper" in eligible_mn:
+        dynamic_floor_specs_base.append(
+            ("cross_dex_paper", min(cfg.min_healthy_cross_dex_weight, _sleeve_cap("cross_dex_paper")), 0.99)
+        )
     if cfg.min_xs_funding_shock_weight > 0.0 and "xs_funding_shock_paper" in eligible_mn:
         dynamic_floor_specs_base.append(
             (
@@ -3961,6 +3993,16 @@ def compute_autopilot_target_weights(
                         "cex_dex_paper", min(cfg.min_healthy_cex_dex_weight, _sleeve_cap("cex_dex_paper"))
                     )
                     min_retained = max(min_retained, cx_fl_sw)
+            elif n == "cross_dex_paper" and cfg.min_healthy_cross_dex_weight > 0.0:
+                cd_info = sleeves.get("cross_dex_paper") or {}
+                cd_healthy = _f(cd_info.get("trailing_dd_pct")) < cfg.sleeve_dd_stop_pct and (
+                    _f(cd_info.get("equity_usd"), 1.0) >= _sleeve_health_baseline_equity_usd(cd_info, 1.0) * 0.99
+                )
+                if cd_healthy:
+                    cd_fl_sw = dynamic_adjusted_floors.get(
+                        "cross_dex_paper", min(cfg.min_healthy_cross_dex_weight, _sleeve_cap("cross_dex_paper"))
+                    )
+                    min_retained = max(min_retained, cd_fl_sw)
             elif n in (
                 "xsec_alpha_paper",
                 "xs_funding_shock_paper",
@@ -6626,8 +6668,11 @@ def run_autopilot_tick(
                     and actual_weights.get(k, 0.0) <= 0.005
                     and planned_exec_weights.get(k, 0.0) >= 0.03
                     and k not in quarantined_sleeves_set
+                    and _f(cusum_budget_scales_tick.get(k), 1.0) >= 0.75
                     and int(_f((sleeves.get(k) or {}).get("positions_count"), 0.0)) > 0
                     and _f((sleeves.get(k) or {}).get("trailing_dd_pct"), 0.0) < cfg.sleeve_dd_stop_pct
+                    and _f((sleeves.get(k) or {}).get("equity_usd"), 0.0)
+                    >= _sleeve_health_baseline_equity_usd(sleeves.get(k) or {}, 0.0) * 0.995
                     for k in _alpha_sleeve_keys
                 )
                 if has_cold_start_policy_floor_sleeve:
@@ -7328,6 +7373,8 @@ def run_autopilot_tick(
             cta_gross_leverage=pa_cta_gross_lev,
             freed_hc_margin_usd=prev_freed_margin_causal,
             cb_halted=cb_halted,
+            cusum_budget_scales=cusum_budget_scales_tick,
+            tier0_apr_pct=tier0_apr_cta,
         )
         pa_telemetry["overlay_usd"] = pa_post_overlay_usd
         pa_telemetry["overlay_total_usd"] = round(sum(pa_post_overlay_usd.values()), 2)
@@ -7348,6 +7395,8 @@ def run_autopilot_tick(
             cta_gross_leverage=pa_cta_gross_lev,
             freed_hc_margin_usd=0.0,
             cb_halted=cb_halted,
+            cusum_budget_scales=cusum_budget_scales_tick,
+            tier0_apr_pct=tier0_apr_cta,
         )
         pa_post_overlay_usd = dict(pa_telemetry.get("overlay_usd") or {})
         # Suppress 4h Portable Alpha Overlay micro-churn when L1 overlay drift stays inside deadband,
