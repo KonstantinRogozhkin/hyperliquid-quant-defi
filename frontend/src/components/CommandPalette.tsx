@@ -183,6 +183,16 @@ export function CommandPalette({
         onSelect: () => onNavigate("lab", "lab"),
       },
       {
+        id: "sec-changelog",
+        group: "section",
+        icon: "✨",
+        title: t("What's New · Changelog", "Что нового · История релизов"),
+        subtitle: t("Visual timeline of 161+ PRs, v2.2 engine & Waves 1–3", "Таймлайн 161+ PR, архитектуры v2.2 и всех обновлений"),
+        meta: "/whats-new",
+        keywords: "whats new changelog releases timeline history pr updates что нового чейнджлог релизы история таймлайн обновления",
+        onSelect: () => onNavigate("changelog"),
+      },
+      {
         id: "sec-activity",
         group: "section",
         icon: "📜",

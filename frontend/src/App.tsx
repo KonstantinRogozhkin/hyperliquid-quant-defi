@@ -1,4 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { LATEST_CHANGELOG_ID } from "./changelogMeta";
 import { CommandPalette } from "./components/CommandPalette";
 import { HomeWorkspace } from "./components/HomeWorkspace";
 import {
@@ -29,6 +30,9 @@ const AnalyticsRiskTab = lazy(() =>
 );
 const ApiWorkspace = lazy(() =>
   import("./components/ApiWorkspace").then((m) => ({ default: m.ApiWorkspace })),
+);
+const ChangelogWorkspace = lazy(() =>
+  import("./components/ChangelogWorkspace").then((m) => ({ default: m.ChangelogWorkspace })),
 );
 const LiveAccountTab = lazy(() =>
   import("./components/LiveAccountTab").then((m) => ({ default: m.LiveAccountTab })),
@@ -68,6 +72,16 @@ export type UiMode = "simple" | "pro";
 
 const UI_MODE_STORAGE_KEY = "hl_desk_ui_mode";
 const SIDEBAR_COLLAPSED_KEY = "hl_desk_sidebar_collapsed";
+const CHANGELOG_SEEN_KEY = "hl_desk_last_seen_changelog_id";
+
+function detectHasUnseenChangelog(): boolean {
+  if (!LATEST_CHANGELOG_ID) return false;
+  try {
+    return window.localStorage.getItem(CHANGELOG_SEEN_KEY) !== LATEST_CHANGELOG_ID;
+  } catch {
+    return true;
+  }
+}
 
 function detectInitialSidebarCollapsed(): boolean {
   try {
@@ -132,6 +146,7 @@ const NAV_GROUPS: NavGroupDef[] = [
     ru: "Инструменты",
     quiet: true,
     items: [
+      { id: "changelog", icon: "✨", en: "What's New", ru: "Что нового" },
       { id: "activity", icon: "📜", en: "Activity Log", ru: "Лог работы" },
       { id: "api", icon: "🔌", en: "Read-Only API", ru: "API и токены" },
       { id: "system", icon: "⚙️", en: "System", ru: "Система" },
@@ -147,6 +162,7 @@ const ROUTE_TITLES: Record<WorkspaceId, { en: string; ru: string; groupEn?: stri
   strategies: { en: "Strategy Catalog & Guide", ru: "Каталог стратегий и гайд", groupEn: "Strategies", groupRu: "Стратегии" },
   analytics: { en: "Performance & Risk", ru: "Доходность и риски", groupEn: "Strategies", groupRu: "Стратегии" },
   lab: { en: "Testnet & R&D Sandbox", ru: "Полигон Testnet и R&D", groupEn: "Strategies", groupRu: "Стратегии" },
+  changelog: { en: "What's New · Changelog", ru: "Что нового · Чейнджлог", groupEn: "Tools", groupRu: "Инструменты" },
   activity: { en: "Activity Log", ru: "Лог работы", groupEn: "Tools", groupRu: "Инструменты" },
   api: { en: "Read-Only API", ru: "API и токены", groupEn: "Tools", groupRu: "Инструменты" },
   system: { en: "System Health & Jobs", ru: "Система и задачи", groupEn: "Tools", groupRu: "Инструменты" },
@@ -180,6 +196,7 @@ function Desk() {
   const [route, setRoute] = useState<DeskRoute>(readCurrentRoute);
   const [mobileNavOpen, setMobileNavOpen] = useState<boolean>(false);
   const [sidebarCollapsed, setSidebarCollapsedState] = useState<boolean>(detectInitialSidebarCollapsed);
+  const [hasUnseenChangelog, setHasUnseenChangelog] = useState<boolean>(detectHasUnseenChangelog);
   const [paletteOpen, setPaletteOpen] = useState<boolean>(false);
   const [quickStrategyId, setQuickStrategyId] = useState<string | null>(null);
   const [pendingDealKey, setPendingDealKey] = useState<string | null>(null);
@@ -453,8 +470,22 @@ function Desk() {
   const catalogSub: StrategiesCatalogSubView = route.sub === "guide" ? "guide" : "showcase";
   const labSub: LabSubView = route.sub === "lab" ? "lab" : "execution";
 
+  useEffect(() => {
+    if (workspace !== "changelog" || !LATEST_CHANGELOG_ID) return;
+    setHasUnseenChangelog(false);
+    try {
+      window.localStorage.setItem(CHANGELOG_SEEN_KEY, LATEST_CHANGELOG_ID);
+    } catch {
+      // Non-persistent preference is fine
+    }
+  }, [workspace]);
+
   const bypassLoadingGate =
-    workspace === "wallet" || workspace === "radar" || workspace === "api" || workspace === "activity";
+    workspace === "wallet" ||
+    workspace === "radar" ||
+    workspace === "api" ||
+    workspace === "activity" ||
+    workspace === "changelog";
 
   return (
     <div className="desk-layout">
@@ -533,7 +564,9 @@ function Desk() {
                     ? "Real"
                     : item.id === "radar" && anyAlert
                       ? "⚡"
-                      : item.badge;
+                      : item.id === "changelog" && hasUnseenChangelog
+                        ? "NEW"
+                        : item.badge;
                 const itemLabel = lang === "ru" ? item.ru : item.en;
                 return (
                   <button
@@ -557,7 +590,9 @@ function Desk() {
                             ? "sidebar-badge-warn"
                             : item.id === "wallet"
                               ? "sidebar-badge-ok"
-                              : ""
+                              : item.id === "changelog"
+                                ? "sidebar-badge-new"
+                                : ""
                         }`}
                       >
                         {badgeText}
@@ -831,6 +866,10 @@ function Desk() {
                     navigate("lab", next === "lab" ? "lab" : "execution")
                   }
                 />
+              )}
+
+              {workspace === "changelog" && (
+                <ChangelogWorkspace data={data} feBuild={feBuild} onNavigate={navigate} />
               )}
 
               {workspace === "activity" && <ActivityWorkspace />}

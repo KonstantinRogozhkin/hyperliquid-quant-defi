@@ -30,6 +30,8 @@ export function routeToPath(route: DeskRoute): string {
       return route.sub === "lab" ? "/lab/research" : "/lab";
     case "activity":
       return "/ops/activity";
+    case "changelog":
+      return "/whats-new";
     case "api":
       return "/ops/api";
     case "system":
@@ -83,6 +85,10 @@ export function pathToRoute(pathname: string): DeskRoute {
     case "/ops/activity":
     case "/activity":
       return { workspace: "activity" };
+    case "/whats-new":
+    case "/changelog":
+    case "/ops/changelog":
+      return { workspace: "changelog" };
     case "/ops/api":
     case "/api":
       return { workspace: "api" };
