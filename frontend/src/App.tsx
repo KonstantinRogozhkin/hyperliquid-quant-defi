@@ -1,4 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { CommandPalette } from "./components/CommandPalette";
 import { HomeWorkspace } from "./components/HomeWorkspace";
 import {
   formatCircuitBreakerReasons,
@@ -41,6 +42,9 @@ const PortfolioWorkspace = lazy(() =>
 const StrategiesWorkspace = lazy(() =>
   import("./components/StrategiesWorkspace").then((m) => ({ default: m.StrategiesWorkspace })),
 );
+const StrategyDetailModal = lazy(() =>
+  import("./components/StrategyDetailModal").then((m) => ({ default: m.StrategyDetailModal })),
+);
 const SystemWorkspace = lazy(() =>
   import("./components/SystemWorkspace").then((m) => ({ default: m.SystemWorkspace })),
 );
@@ -63,6 +67,15 @@ export type { WorkspaceId } from "./types";
 export type UiMode = "simple" | "pro";
 
 const UI_MODE_STORAGE_KEY = "hl_desk_ui_mode";
+const SIDEBAR_COLLAPSED_KEY = "hl_desk_sidebar_collapsed";
+
+function detectInitialSidebarCollapsed(): boolean {
+  try {
+    return window.localStorage.getItem(SIDEBAR_COLLAPSED_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
 
 interface NavItemDef {
   id: WorkspaceId;
@@ -166,6 +179,10 @@ function Desk() {
   const { lang, t, g } = useLang();
   const [route, setRoute] = useState<DeskRoute>(readCurrentRoute);
   const [mobileNavOpen, setMobileNavOpen] = useState<boolean>(false);
+  const [sidebarCollapsed, setSidebarCollapsedState] = useState<boolean>(detectInitialSidebarCollapsed);
+  const [paletteOpen, setPaletteOpen] = useState<boolean>(false);
+  const [quickStrategyId, setQuickStrategyId] = useState<string | null>(null);
+  const [pendingDealKey, setPendingDealKey] = useState<string | null>(null);
   const [uiMode, setUiModeState] = useState<UiMode>(detectInitialUiMode);
   const [walletSession, setWalletSession] = useState<AuthSessionPayload | null>(null);
 
@@ -206,6 +223,18 @@ function Desk() {
     return () => window.removeEventListener("popstate", onPopState);
   }, []);
 
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setQuickStrategyId(null);
+        setPaletteOpen((v) => !v);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+
   const setUiMode = useCallback((next: UiMode) => {
     setUiModeState(next);
     try {
@@ -213,6 +242,18 @@ function Desk() {
     } catch {
       // Non-persistent preference is fine
     }
+  }, []);
+
+  const toggleSidebarCollapsed = useCallback(() => {
+    setSidebarCollapsedState((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem(SIDEBAR_COLLAPSED_KEY, next ? "1" : "0");
+      } catch {
+        // Non-persistent preference is fine
+      }
+      return next;
+    });
   }, []);
 
   // Restore the MetaMask SIWE session (HttpOnly cookie, 14d TTL) on page load so the header wallet
@@ -427,7 +468,7 @@ function Desk() {
 
       {/* Left Sidebar Navigation */}
       <aside
-        className={`desk-sidebar ${mobileNavOpen ? "desk-sidebar-open" : ""}`}
+        className={`desk-sidebar ${mobileNavOpen ? "desk-sidebar-open" : ""} ${sidebarCollapsed ? "desk-sidebar-collapsed" : ""}`}
         aria-label={t("Sidebar", "Боковое меню")}
       >
         <div className="sidebar-brand">
@@ -435,8 +476,12 @@ function Desk() {
             type="button"
             className="sidebar-brand-btn"
             onClick={() => navigate("home")}
+            title="Hyperliquid Quant DeFi · Live Desk"
           >
-            <h1>Hyperliquid Quant DeFi · Live Desk</h1>
+            <h1 className="sidebar-brand-title">Hyperliquid Quant DeFi · Live Desk</h1>
+            <span className="sidebar-brand-mini mono" aria-hidden="true">
+              HL
+            </span>
           </button>
           <div className="sidebar-brand-meta">
             <button
@@ -444,10 +489,22 @@ function Desk() {
               className="sidebar-status-btn"
               onClick={() => navigate("system")}
               style={{ color: workerState === "stale" ? "var(--amber)" : "var(--green)" }}
+              title={workerState === "stale" ? t("Worker Stale", "Воркер устарел") : t("System Online", "Система в норме")}
             >
               {workerState === "stale"
                 ? t("● Worker Stale", "● Воркер устарел")
                 : t("● System Online", "● Система в норме")}
+            </button>
+            <button
+              type="button"
+              className="btn btn-sm sidebar-collapse-btn"
+              data-testid="sidebar-collapse-btn"
+              aria-label={sidebarCollapsed ? t("Expand sidebar", "Развернуть меню") : t("Collapse sidebar", "Свернуть меню")}
+              aria-pressed={sidebarCollapsed}
+              title={sidebarCollapsed ? t("Expand sidebar", "Развернуть меню") : t("Collapse sidebar", "Свернуть меню")}
+              onClick={toggleSidebarCollapsed}
+            >
+              {sidebarCollapsed ? "»" : "«"}
             </button>
             <button
               type="button"
@@ -477,11 +534,13 @@ function Desk() {
                     : item.id === "radar" && anyAlert
                       ? "⚡"
                       : item.badge;
+                const itemLabel = lang === "ru" ? item.ru : item.en;
                 return (
                   <button
                     key={item.id}
                     type="button"
                     aria-current={isActive ? "page" : undefined}
+                    title={sidebarCollapsed ? itemLabel : undefined}
                     className={`sidebar-item ${isActive ? "sidebar-item-active" : ""}`}
                     onClick={() => navigate(item.id, item.defaultSub)}
                   >
@@ -489,7 +548,7 @@ function Desk() {
                       <span className="sidebar-item-icon" aria-hidden="true">
                         {item.icon}
                       </span>
-                      <span>{lang === "ru" ? item.ru : item.en}</span>
+                      <span className="sidebar-item-text">{itemLabel}</span>
                     </span>
                     {badgeText && (
                       <span
@@ -553,6 +612,17 @@ function Desk() {
           </div>
 
           <div className="controls">
+            <button
+              type="button"
+              className="btn btn-sm cmdk-trigger"
+              data-testid="cmdk-trigger"
+              aria-label={t("Quick search (Cmd+K)", "Быстрый поиск (Cmd+K)")}
+              onClick={() => setPaletteOpen(true)}
+            >
+              <span>🔍 {t("Search…", "Поиск…")}</span>
+              <kbd className="cmdk-kbd">⌘K</kbd>
+            </button>
+
             {/* Simple vs PRO toggle */}
             <div className="segmented" role="group" aria-label={t("Interface detail mode", "Режим детализации")}>
               <button
@@ -653,9 +723,11 @@ function Desk() {
               {workspace === "home" && (
                 <HomeWorkspace
                   data={data}
+                  analytics={analytics}
                   proMode={proMode}
                   walletSession={walletSession}
                   onNavigate={navigate}
+                  onOpenStrategy={(id) => setQuickStrategyId(id)}
                 />
               )}
 
@@ -703,6 +775,8 @@ function Desk() {
                   standaloneFundMode
                   demoSubTab={fundSub}
                   onDemoSubTabChange={(next) => navigate("portfolio", next)}
+                  initialDealKey={pendingDealKey}
+                  onInitialDealConsumed={() => setPendingDealKey(null)}
                   onAccountScopeChange={(next) => navigate(next === "real" ? "wallet" : "portfolio")}
                   onSessionChange={setWalletSession}
                   onNavigateRadar={() => navigate("radar", "spreads")}
@@ -778,6 +852,30 @@ function Desk() {
           )}
         </main>
       </div>
+
+      <CommandPalette
+        open={paletteOpen}
+        onClose={() => setPaletteOpen(false)}
+        data={data}
+        proMode={proMode}
+        onTogglePro={() => setUiMode(proMode ? "simple" : "pro")}
+        onRefresh={() => void loadAll()}
+        onNavigate={navigate}
+        onSelectDeal={(deal) => {
+          setPendingDealKey(`${deal.strategy_id}|${deal.symbol}`);
+          navigate("portfolio", "summary");
+        }}
+        onSelectStrategy={(strategyId) => setQuickStrategyId(strategyId)}
+      />
+
+      {quickStrategyId && (
+        <Suspense fallback={null}>
+          <StrategyDetailModal
+            strategyId={quickStrategyId}
+            onClose={() => setQuickStrategyId(null)}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }

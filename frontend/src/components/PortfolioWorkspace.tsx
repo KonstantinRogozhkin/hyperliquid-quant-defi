@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { fmtPct, fmtUsd, fx, num, signCls } from "../helpers";
 import { useLang } from "../i18n";
+import { getStrategyGuide } from "../strategyGuides";
 import type { AuthSessionPayload, OverviewPayload, PaybackOpenPositionRow } from "../types";
 import { CapitalPaybackTab } from "./CapitalPaybackTab";
 import { LiveAccountTab } from "./LiveAccountTab";
@@ -9,10 +10,59 @@ import { SectionTitle, Th, Tip } from "./Tooltip";
 
 export type AccountScope = "real" | "demo";
 export type DemoSubTab = "summary" | "payback";
+type DealCategoryFilter = "all" | "spread" | "cta" | "reserve";
+type DealSortKey = "default" | "notional_desc" | "carry_desc" | "apr_desc" | "pnl_desc" | "pnl_asc" | "payback_desc";
 
 const ALLOC_COLORS = ["#38bdf8", "#10b981", "#a855f7", "#f59e0b", "#ec4899", "#22d3ee", "#94a3b8"];
 
-const EXPERIMENTAL_DEAL_STRATEGIES = new Set(["metamodel_paper", "testnet_alo_live", "mm_paper_queue"]);
+const EXPERIMENTAL_DEAL_STRATEGIES = new Set([
+  "metamodel_paper",
+  "metamodel",
+  "testnet_alo_live",
+  "mm_paper_queue",
+  "listing_short_paper",
+]);
+
+function humanSleeveName(rawName: string, lang: "en" | "ru"): string {
+  const guide = getStrategyGuide(rawName);
+  if (guide) {
+    const full = lang === "ru" ? guide.title.ru : guide.title.en;
+    return full.replace(/\s*\([^)]*\)\s*/g, "").trim();
+  }
+  return rawName.replace(/_paper$/, "").replace(/_/g, " ");
+}
+
+function dealCategory(d: PaybackOpenPositionRow): "spread" | "cta" | "reserve" {
+  return isReserveDeal(d) ? "reserve" : isCtaDeal(d) ? "cta" : "spread";
+}
+
+function matchesSleeveDeal(sleeveName: string, deal: PaybackOpenPositionRow): boolean {
+  if (sleeveName === deal.strategy_id) return true;
+  if (sleeveName === "crisis_cta") return isCtaDeal(deal);
+  if (sleeveName === "hlp_savings_reserve" || sleeveName === "tier0_lending_reserve" || sleeveName === "hyperevm_yield_stack") {
+    if (!isReserveDeal(deal)) return false;
+    const text = `${deal.symbol} ${deal.direction} ${deal.strategy_label_en} ${deal.strategy_label_ru}`.toLowerCase();
+    if (sleeveName === "hlp_savings_reserve") return text.includes("hlp");
+    if (sleeveName === "hyperevm_yield_stack") return text.includes("hyperevm") || text.includes("yield stack") || text.includes("evm");
+    return (
+      text.includes("lending") ||
+      text.includes("tier-0") ||
+      text.includes("tier0") ||
+      text.includes("лендинг") ||
+      (!text.includes("hlp") && !text.includes("hyperevm"))
+    );
+  }
+  const g1 = getStrategyGuide(sleeveName);
+  const g2 = getStrategyGuide(deal.strategy_id);
+  return Boolean(g1 && g2 && g1.id === g2.id);
+}
+
+function matchesSleeveSelection(sleeveName: string, selectedFilter: string): boolean {
+  if (sleeveName === selectedFilter) return true;
+  const g1 = getStrategyGuide(sleeveName);
+  const g2 = getStrategyGuide(selectedFilter);
+  return Boolean(g1 && g2 && g1.id === g2.id);
+}
 
 function dealKey(d: PaybackOpenPositionRow): string {
   return `${d.strategy_id}|${d.symbol}`;
@@ -47,6 +97,8 @@ export function PortfolioWorkspace({
   standaloneFundMode = false,
   demoSubTab: controlledDemoSubTab,
   onDemoSubTabChange,
+  initialDealKey,
+  onInitialDealConsumed,
   onAccountScopeChange,
   onSessionChange,
   onNavigateRadar,
@@ -58,6 +110,8 @@ export function PortfolioWorkspace({
   standaloneFundMode?: boolean;
   demoSubTab?: DemoSubTab;
   onDemoSubTabChange?: (next: DemoSubTab) => void;
+  initialDealKey?: string | null;
+  onInitialDealConsumed?: () => void;
   onAccountScopeChange: (scope: AccountScope) => void;
   onSessionChange?: (session: AuthSessionPayload | null) => void;
   onNavigateRadar: () => void;
@@ -72,6 +126,24 @@ export function PortfolioWorkspace({
   };
   const [showExpSummaryDeals, setShowExpSummaryDeals] = useState<boolean>(false);
   const [openDealKey, setOpenDealKey] = useState<string | null>(null);
+  const [dealCatFilter, setDealCatFilter] = useState<DealCategoryFilter>("all");
+  const [dealStratFilter, setDealStratFilter] = useState<string>("all");
+  const [dealQuery, setDealQuery] = useState<string>("");
+  const [dealSort, setDealSort] = useState<DealSortKey>("default");
+  const [showAllDeals, setShowAllDeals] = useState<boolean>(false);
+
+  useEffect(() => {
+    if (!initialDealKey) return;
+    // Clear any conflicting filters and expand the full list so a Cmd+K selection
+    // past row 20 or outside the current filter is revealed rather than dropped.
+    setDealCatFilter("all");
+    setDealStratFilter("all");
+    setDealQuery("");
+    setDealSort("default");
+    setShowAllDeals(true);
+    setOpenDealKey(initialDealKey);
+    onInitialDealConsumed?.();
+  }, [initialDealKey, onInitialDealConsumed]);
 
   const primaryPayback = useMemo(() => {
     const pb = data?.payback;
@@ -98,16 +170,89 @@ export function PortfolioWorkspace({
     : data?.attribution?.equity_usd;
 
   const allOpenDeals = data?.payback?.open_positions ?? [];
-  const openDeals = allOpenDeals.filter((d) => !isExpDeal(d, data));
-  const expOpenDeals = allOpenDeals.filter((d) => isExpDeal(d, data));
-  const visibleDeals = openDeals.slice(0, 20);
+  const openDeals = useMemo(() => allOpenDeals.filter((d) => !isExpDeal(d, data)), [allOpenDeals, data]);
+  const expOpenDeals = useMemo(() => allOpenDeals.filter((d) => isExpDeal(d, data)), [allOpenDeals, data]);
+
+  const dealCatCounts = useMemo(() => {
+    const counts = { all: openDeals.length, spread: 0, cta: 0, reserve: 0 };
+    for (const d of openDeals) {
+      counts[dealCategory(d)] += 1;
+    }
+    return counts;
+  }, [openDeals]);
+
+  const dealStrategyOptions = useMemo(() => {
+    const seen = new Map<string, string>();
+    for (const d of openDeals) {
+      if (!seen.has(d.strategy_id)) {
+        seen.set(d.strategy_id, lang === "ru" ? d.strategy_label_ru : d.strategy_label_en);
+      }
+    }
+    if (dealStratFilter !== "all" && !seen.has(dealStratFilter)) {
+      seen.set(dealStratFilter, humanSleeveName(dealStratFilter, lang));
+    }
+    return Array.from(seen.entries());
+  }, [openDeals, dealStratFilter, lang]);
+
+  const filteredDeals = useMemo(() => {
+    const q = dealQuery.trim().toLowerCase();
+    const list = openDeals.filter((d) => {
+      if (dealCatFilter !== "all" && dealCategory(d) !== dealCatFilter) return false;
+      if (dealStratFilter !== "all" && !matchesSleeveDeal(dealStratFilter, d)) return false;
+      if (q) {
+        const hay = `${d.symbol} ${d.strategy_id} ${d.strategy_label_en} ${d.strategy_label_ru} ${d.direction}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+    if (dealSort === "default") return list;
+    return [...list].sort((a, b) => {
+      switch (dealSort) {
+        case "notional_desc":
+          return (num(b.notional_usd) ?? -Infinity) - (num(a.notional_usd) ?? -Infinity);
+        case "carry_desc":
+          return (num(b.carry_per_day_usd) ?? -Infinity) - (num(a.carry_per_day_usd) ?? -Infinity);
+        case "apr_desc":
+          return (num(b.live_apr_pct) ?? -Infinity) - (num(a.live_apr_pct) ?? -Infinity);
+        case "pnl_desc":
+          return (num(b.net_pnl_usd) ?? -Infinity) - (num(a.net_pnl_usd) ?? -Infinity);
+        case "pnl_asc":
+          return (num(a.net_pnl_usd) ?? Infinity) - (num(b.net_pnl_usd) ?? Infinity);
+        case "payback_desc":
+          return (num(b.payback_pct) ?? -Infinity) - (num(a.payback_pct) ?? -Infinity);
+        default:
+          return 0;
+      }
+    });
+  }, [openDeals, dealCatFilter, dealStratFilter, dealQuery, dealSort]);
+
+  const visibleDeals = showAllDeals ? filteredDeals : filteredDeals.slice(0, 20);
+  const filteredTotals = useMemo(() => {
+    let notional = 0;
+    let carryDay = 0;
+    let netPnl = 0;
+    for (const d of filteredDeals) {
+      notional += num(d.notional_usd) ?? 0;
+      carryDay += num(d.carry_per_day_usd) ?? 0;
+      netPnl += num(d.net_pnl_usd) ?? 0;
+    }
+    return { notional, carryDay, netPnl };
+  }, [filteredDeals]);
+  const hasActiveDealFilters =
+    dealCatFilter !== "all" || dealStratFilter !== "all" || dealQuery.trim() !== "" || dealSort !== "default";
+
   // Track the selected deal by identity, not row index: an overview refresh can drop / reorder positions.
+  // Fall back to allOpenDeals when a deal was opened directly from Cmd+K (e.g. an isolated sandbox position).
   const openDealIdx = openDealKey !== null ? visibleDeals.findIndex((d) => dealKey(d) === openDealKey) : -1;
-  const activeDeal = openDealIdx >= 0 ? visibleDeals[openDealIdx] : null;
+  const fallbackDeal =
+    openDealKey !== null && openDealIdx < 0
+      ? (allOpenDeals.find((d) => dealKey(d) === openDealKey) ?? null)
+      : null;
+  const activeDeal = openDealIdx >= 0 ? visibleDeals[openDealIdx] : fallbackDeal;
   const dealsLoaded = data !== null;
   useEffect(() => {
-    if (openDealKey !== null && dealsLoaded && openDealIdx < 0) setOpenDealKey(null);
-  }, [openDealKey, openDealIdx, dealsLoaded]);
+    if (openDealKey !== null && dealsLoaded && activeDeal === null) setOpenDealKey(null);
+  }, [openDealKey, activeDeal, dealsLoaded]);
   const stepDeal = (delta: number) => {
     if (openDealIdx < 0 || visibleDeals.length === 0) return;
     const next = visibleDeals[(openDealIdx + delta + visibleDeals.length) % visibleDeals.length];
@@ -337,33 +482,62 @@ export function PortfolioWorkspace({
                   {t("Capital Allocation by Strategy Sleeve", "Распределение капитала по стратегиям и резервам")}
                 </strong>
                 <span className="section-sub">
-                  {t("Rebalanced every 4h with deadbands", "Автобалансировка каждые 4ч с защитой от лишнего оборота")}
+                  {t(
+                    "Click a sleeve to filter active deals · rebalanced every 4h",
+                    "Нажмите на стратегию для фильтра сделок · автобалансировка каждые 4ч",
+                  )}
                 </span>
               </div>
               <div className="home-alloc-bar" aria-label={t("Capital allocation", "Распределение капитала")}>
-                {allocatedSleeves.map((sl, idx) => (
-                  <div
-                    key={sl.name}
-                    className="home-alloc-seg"
-                    style={{
-                      width: `${Math.max(2, num(sl.actual_weight_pct) ?? 0)}%`,
-                      background: ALLOC_COLORS[idx % ALLOC_COLORS.length],
-                    }}
-                    title={`${sl.name}: ${fx(sl.actual_weight_pct, 1, "%")}`}
-                  />
-                ))}
+                {allocatedSleeves.map((sl, idx) => {
+                  const selected = dealStratFilter !== "all" && matchesSleeveSelection(sl.name, dealStratFilter);
+                  const label = humanSleeveName(sl.name, lang);
+                  return (
+                    <button
+                      key={sl.name}
+                      type="button"
+                      className={`home-alloc-seg home-alloc-seg-btn ${selected ? "is-selected" : ""}`}
+                      style={{
+                        width: `${Math.max(2, num(sl.actual_weight_pct) ?? 0)}%`,
+                        background: ALLOC_COLORS[idx % ALLOC_COLORS.length],
+                      }}
+                      title={`${label}: ${fx(sl.actual_weight_pct, 1, "%")}`}
+                      aria-pressed={selected}
+                      onClick={() => {
+                        setDemoSubTab("summary");
+                        setDealStratFilter((prev) =>
+                          prev !== "all" && matchesSleeveSelection(sl.name, prev) ? "all" : sl.name,
+                        );
+                      }}
+                    />
+                  );
+                })}
               </div>
               <div className="home-alloc-legend">
-                {allocatedSleeves.map((sl, idx) => (
-                  <span key={sl.name} className="home-alloc-chip">
-                    <span
-                      className="home-alloc-swatch"
-                      style={{ background: ALLOC_COLORS[idx % ALLOC_COLORS.length] }}
-                      aria-hidden="true"
-                    />
-                    {sl.name.replace(/_paper$/, "").replace(/_/g, " ")} {fx(sl.actual_weight_pct, 1, "%")}
-                  </span>
-                ))}
+                {allocatedSleeves.map((sl, idx) => {
+                  const selected = dealStratFilter !== "all" && matchesSleeveSelection(sl.name, dealStratFilter);
+                  return (
+                    <button
+                      key={sl.name}
+                      type="button"
+                      className={`home-alloc-chip home-alloc-chip-btn ${selected ? "is-selected" : ""}`}
+                      aria-pressed={selected}
+                      onClick={() => {
+                        setDemoSubTab("summary");
+                        setDealStratFilter((prev) =>
+                          prev !== "all" && matchesSleeveSelection(sl.name, prev) ? "all" : sl.name,
+                        );
+                      }}
+                    >
+                      <span
+                        className="home-alloc-swatch"
+                        style={{ background: ALLOC_COLORS[idx % ALLOC_COLORS.length] }}
+                        aria-hidden="true"
+                      />
+                      {humanSleeveName(sl.name, lang)} {fx(sl.actual_weight_pct, 1, "%")}
+                    </button>
+                  );
+                })}
               </div>
             </section>
           )}
@@ -410,6 +584,90 @@ export function PortfolioWorkspace({
                 </div>
               </div>
 
+              {openDeals.length > 0 && (
+                <div className="deals-toolbar" data-testid="deals-toolbar">
+                  <div className="segmented" role="group" aria-label={t("Filter deals by type", "Фильтр сделок по типу")}>
+                    {(
+                      [
+                        ["all", t("All", "Все"), dealCatCounts.all],
+                        ["spread", t("Spread / Carry", "Спред / Carry"), dealCatCounts.spread],
+                        ["cta", t("CTA / Trend", "CTA / Тренд"), dealCatCounts.cta],
+                        ["reserve", t("Reserves", "Резервы"), dealCatCounts.reserve],
+                      ] as const
+                    )
+                      .filter(([key, , cnt]) => key === "all" || cnt > 0)
+                      .map(([key, label, cnt]) => (
+                        <button
+                          key={key}
+                          type="button"
+                          className={`btn btn-sm ${dealCatFilter === key ? "tab-active" : ""}`}
+                          aria-pressed={dealCatFilter === key}
+                          onClick={() => setDealCatFilter(key)}
+                        >
+                          {label} ({cnt})
+                        </button>
+                      ))}
+                  </div>
+
+                  <div className="deals-toolbar-right">
+                    {dealStrategyOptions.length > 1 && (
+                      <select
+                        className="select"
+                        aria-label={t("Filter by strategy", "Фильтр по стратегии")}
+                        value={dealStratFilter}
+                        onChange={(e) => setDealStratFilter(e.target.value)}
+                      >
+                        <option value="all">{t("All strategies", "Все стратегии")}</option>
+                        {dealStrategyOptions.map(([id, label]) => (
+                          <option key={id} value={id}>
+                            {label}
+                          </option>
+                        ))}
+                      </select>
+                    )}
+
+                    <select
+                      className="select"
+                      aria-label={t("Sort open deals", "Сортировка сделок")}
+                      value={dealSort}
+                      onChange={(e) => setDealSort(e.target.value as DealSortKey)}
+                    >
+                      <option value="default">{t("Sort: Default", "Сортировка: По умолчанию")}</option>
+                      <option value="notional_desc">{t("Notional ↓", "Объём ↓")}</option>
+                      <option value="carry_desc">{t("Carry / Day ↓", "Доход / день ↓")}</option>
+                      <option value="apr_desc">{t("Live APR ↓", "Live APR ↓")}</option>
+                      <option value="pnl_desc">{t("Net PnL ↓", "Чистый PnL ↓")}</option>
+                      <option value="pnl_asc">{t("Net PnL ↑", "Чистый PnL ↑")}</option>
+                      <option value="payback_desc">{t("Payback % ↓", "Окупаемость ↓")}</option>
+                    </select>
+
+                    <input
+                      type="search"
+                      className="input deals-search"
+                      value={dealQuery}
+                      onChange={(e) => setDealQuery(e.target.value)}
+                      placeholder={t("Search coin or leg…", "Поиск монеты или ноги…")}
+                      aria-label={t("Search open deals", "Поиск по открытым сделкам")}
+                    />
+
+                    {hasActiveDealFilters && (
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        onClick={() => {
+                          setDealCatFilter("all");
+                          setDealStratFilter("all");
+                          setDealQuery("");
+                          setDealSort("default");
+                        }}
+                      >
+                        {t("Reset", "Сбросить")}
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+
               {openDeals.length === 0 ? (
                 <div className="muted">
                   {data === null
@@ -422,100 +680,147 @@ export function PortfolioWorkspace({
                         "Капитал сейчас размещён в защитном резерве (HLP / лендинг) в ожидании устойчивых спредов.",
                       )}
                 </div>
-              ) : (
-                <div className="table-wrap">
-                  <table>
-                    <thead>
-                      <tr>
-                        <Th k="colDealAsset" />
-                        <Th k="colDealStrategy" />
-                        <Th k="colDealStructure" />
-                        <Th k="colDealNotional" num />
-                        <Th k="colDealCarryDay" num />
-                        <Th k="colDealLiveApr" num />
-                        <Th k="colDealNetPnl" num />
-                        <Th k="colDealPayback" />
-                        <th aria-hidden="true" />
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {visibleDeals.map((d, idx) => {
-                        const legs = parseLegs(d.direction);
-                        const cat = isReserveDeal(d) ? "reserve" : isCtaDeal(d) ? "cta" : "spread";
-                        const aprSpike = Math.abs(num(d.live_apr_pct) ?? 0) >= 200;
-                        return (
-                        <tr
-                          key={`${d.strategy_id}-${d.symbol}-${idx}`}
-                          className="deal-row"
-                          data-cat={cat}
-                          tabIndex={0}
-                          aria-label={t(`Open chart for ${d.symbol}`, `Открыть график ${d.symbol}`)}
-                          onClick={() => setOpenDealKey(dealKey(d))}
-                          onKeyDown={(e) => {
-                            if (e.key === "Enter" || e.key === " ") {
-                              e.preventDefault();
-                              setOpenDealKey(dealKey(d));
-                            }
-                          }}
-                        >
-                          <td className="mono">
-                            <strong>{d.symbol}</strong>
-                          </td>
-                          <td>{lang === "ru" ? d.strategy_label_ru : d.strategy_label_en}</td>
-                          <td>
-                            {legs ? (
-                              <span className="deal-legs">
-                                {legs.map((l) => (
-                                  <LegChip key={`${l.side}-${l.label}`} side={l.side} label={l.label} />
-                                ))}
-                              </span>
-                            ) : (
-                              <span className="mono muted">{d.direction}</span>
-                            )}
-                          </td>
-                          <td className="num">{fmtUsd(d.notional_usd, 0)}</td>
-                          <td className={`num ${signCls(d.carry_per_day_usd)}`}>
-                            {(num(d.carry_per_day_usd) ?? 0) >= 0 ? "+" : ""}
-                            {fmtUsd(d.carry_per_day_usd)}
-                          </td>
-                          <td className={`num ${signCls(d.live_apr_pct, 1)}`}>
-                            {fmtPct(d.live_apr_pct, 1)}
-                            {aprSpike && (
-                              <Tip
-                                className="apr-spike"
-                                focusable={false}
-                                text={t(
-                                  "Funding spike: this APR is from the last hour only and usually fades within hours. Judge the deal by Net PnL and Daily Carry over several days.",
-                                  "Всплеск фандинга: этот APR посчитан по последнему часу и обычно угасает за несколько часов. Оценивайте сделку по чистому PnL и доходу за несколько дней.",
-                                )}
-                              >
-                                ⚡
-                              </Tip>
-                            )}
-                          </td>
-                          <td className={`num ${signCls(d.net_pnl_usd)}`}>{fmtUsd(d.net_pnl_usd)}</td>
-                          <td>
-                            <span
-                              className={`badge ${
-                                d.payback_pct >= 100
-                                  ? "badge-ok"
-                                  : d.payback_pct >= 40
-                                    ? "badge-cyan"
-                                    : "badge-warn"
-                              }`}
-                            >
-                              {lang === "ru" ? d.status_ru : d.status_en} ({fx(d.payback_pct, 0, "%")})
-                            </span>
-                          </td>
-                          <td className="deal-chevron" aria-hidden="true">
-                            ›
-                          </td>
-                        </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
+              ) : filteredDeals.length === 0 ? (
+                <div className="muted" style={{ padding: "12px 0" }}>
+                  {t(
+                    "No open positions match the current filter.",
+                    "Нет открытых позиций под выбранные фильтры.",
+                  )}
                 </div>
+              ) : (
+                <>
+                  <div className="table-wrap">
+                    <table>
+                      <thead>
+                        <tr>
+                          <Th k="colDealAsset" />
+                          <Th k="colDealStrategy" />
+                          <Th k="colDealStructure" />
+                          <Th k="colDealNotional" num />
+                          <Th k="colDealCarryDay" num />
+                          <Th k="colDealLiveApr" num />
+                          <Th k="colDealNetPnl" num />
+                          <Th k="colDealPayback" />
+                          <th aria-hidden="true" />
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {visibleDeals.map((d, idx) => {
+                          const legs = parseLegs(d.direction);
+                          const cat = dealCategory(d);
+                          const aprSpike = Math.abs(num(d.live_apr_pct) ?? 0) >= 200;
+                          return (
+                            <tr
+                              key={`${d.strategy_id}-${d.symbol}-${idx}`}
+                              className="deal-row"
+                              data-cat={cat}
+                              tabIndex={0}
+                              aria-label={t(`Open chart for ${d.symbol}`, `Открыть график ${d.symbol}`)}
+                              onClick={() => setOpenDealKey(dealKey(d))}
+                              onKeyDown={(e) => {
+                                if (e.key === "Enter" || e.key === " ") {
+                                  e.preventDefault();
+                                  setOpenDealKey(dealKey(d));
+                                }
+                              }}
+                            >
+                              <td className="mono">
+                                <strong>{d.symbol}</strong>
+                              </td>
+                              <td>{lang === "ru" ? d.strategy_label_ru : d.strategy_label_en}</td>
+                              <td>
+                                {legs ? (
+                                  <span className="deal-legs">
+                                    {legs.map((l) => (
+                                      <LegChip key={`${l.side}-${l.label}`} side={l.side} label={l.label} />
+                                    ))}
+                                  </span>
+                                ) : (
+                                  <span className="mono muted">{d.direction}</span>
+                                )}
+                              </td>
+                              <td className="num">{fmtUsd(d.notional_usd, 0)}</td>
+                              <td className={`num ${signCls(d.carry_per_day_usd)}`}>
+                                {(num(d.carry_per_day_usd) ?? 0) >= 0 ? "+" : ""}
+                                {fmtUsd(d.carry_per_day_usd)}
+                              </td>
+                              <td className={`num ${signCls(d.live_apr_pct, 1)}`}>
+                                {fmtPct(d.live_apr_pct, 1)}
+                                {aprSpike && (
+                                  <Tip
+                                    className="apr-spike"
+                                    focusable={false}
+                                    text={t(
+                                      "Funding spike: this APR is from the last hour only and usually fades within hours. Judge the deal by Net PnL and Daily Carry over several days.",
+                                      "Всплеск фандинга: этот APR посчитан по последнему часу и обычно угасает за несколько часов. Оценивайте сделку по чистому PnL и доходу за несколько дней.",
+                                    )}
+                                  >
+                                    ⚡
+                                  </Tip>
+                                )}
+                              </td>
+                              <td className={`num ${signCls(d.net_pnl_usd)}`}>{fmtUsd(d.net_pnl_usd)}</td>
+                              <td>
+                                <span
+                                  className={`badge ${
+                                    d.payback_pct >= 100
+                                      ? "badge-ok"
+                                      : d.payback_pct >= 40
+                                        ? "badge-cyan"
+                                        : "badge-warn"
+                                  }`}
+                                >
+                                  {lang === "ru" ? d.status_ru : d.status_en} ({fx(d.payback_pct, 0, "%")})
+                                </span>
+                              </td>
+                              <td className="deal-chevron" aria-hidden="true">
+                                ›
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                      {filteredDeals.length > 1 && (
+                        <tfoot>
+                          <tr className="deals-total-row" data-testid="deals-total-row">
+                            <td colSpan={3}>
+                              <strong>
+                                {t(`Total (${filteredDeals.length} deals)`, `Итого (${filteredDeals.length} сделок)`)}
+                              </strong>
+                            </td>
+                            <td className="num">
+                              <strong>{fmtUsd(filteredTotals.notional, 0)}</strong>
+                            </td>
+                            <td className={`num ${signCls(filteredTotals.carryDay)}`}>
+                              <strong>
+                                {filteredTotals.carryDay >= 0 ? "+" : ""}
+                                {fmtUsd(filteredTotals.carryDay)}
+                              </strong>
+                            </td>
+                            <td className="num muted">—</td>
+                            <td className={`num ${signCls(filteredTotals.netPnl)}`}>
+                              <strong>{fmtUsd(filteredTotals.netPnl)}</strong>
+                            </td>
+                            <td colSpan={2} />
+                          </tr>
+                        </tfoot>
+                      )}
+                    </table>
+                  </div>
+                  {filteredDeals.length > 20 && (
+                    <div style={{ marginTop: 10, display: "flex", justifyContent: "center" }}>
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        onClick={() => setShowAllDeals((v) => !v)}
+                      >
+                        {showAllDeals
+                          ? t("Show top 20", "Показать первые 20")
+                          : t(`Show all ${filteredDeals.length} deals`, `Показать все ${filteredDeals.length} сделок`)}
+                      </button>
+                    </div>
+                  )}
+                </>
               )}
 
               {expOpenDeals.length > 0 && (
@@ -587,9 +892,9 @@ export function PortfolioWorkspace({
         <PositionSpreadModal
           deal={activeDeal}
           onClose={() => setOpenDealKey(null)}
-          onPrev={() => stepDeal(-1)}
-          onNext={() => stepDeal(1)}
-          position={{ index: openDealIdx, total: visibleDeals.length }}
+          onPrev={openDealIdx >= 0 ? () => stepDeal(-1) : undefined}
+          onNext={openDealIdx >= 0 ? () => stepDeal(1) : undefined}
+          position={openDealIdx >= 0 ? { index: openDealIdx, total: visibleDeals.length } : undefined}
         />
       )}
     </div>
