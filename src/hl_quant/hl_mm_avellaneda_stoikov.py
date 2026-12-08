@@ -4964,6 +4964,19 @@ def _resolve_session_vol_throttle(
         if params.us_open_toxicity_mult > 1.0:
             mult *= float(params.us_open_toxicity_mult)
     elif is_weekend:
+        if params.pause_on_weekend_equities and coin is not None:
+            coin_s = str(coin).strip()
+            base_u = coin_s.split(":", 1)[-1].upper()
+            is_non_crypto_hip3 = (
+                _is_hip3_us_equity_ticker(coin_s)
+                or (
+                    ":" in coin_s
+                    and base_u
+                    not in {"BTC", "ETH", "SOL", "HYPE", "XRP", "DOGE", "BNB", "AVAX", "LINK", "SUI", "TAO", "AAVE"}
+                )
+            )
+            if is_non_crypto_hip3:
+                return 1.0, "weekend_hip3_session_pause"
         if params.weekend_spread_mult > 1.0:
             mult *= float(params.weekend_spread_mult)
     elif is_asia:

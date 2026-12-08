@@ -352,9 +352,27 @@ def transform_intents_with_smart_autopilot(
         risk_budget = max(0.0, _finite(intent.risk_budget_usd, 0.0))
         target_ntl = _finite(intent.target_signed_notional_usd, 0.0)
 
-        # (a) Smooth regime alpha multiplier
+        # (a) Smooth regime alpha multiplier.
+        # Two-sided cross-venue carry sleeves (CEXxDEX, Cross-DEX, HIP-3, Boros) earn funding
+        # *dispersion* rather than directional positive funding, so they must not suffer the
+        # 0.45x directional negative-funding penalty in ``negative_funding_squeeze`` (while still
+        # respecting ``vol_shock_deleveraging`` deleveraging).
         if cfg.enable_regime_blending:
-            alpha = blend_regime_alpha({family: alpha}, posterior)[family]
+            low_sid = strat_id.lower()
+            is_two_sided_spread_carry = family == "carry" and any(
+                tok in low_sid for tok in ("cex_dex", "cross_dex", "hip3", "boros")
+            )
+            if is_two_sided_spread_carry:
+                p_r = posterior.probabilities
+                spread_mult = (
+                    p_r.get("calm_positive_carry", 0.0) * 1.15
+                    + p_r.get("negative_funding_squeeze", 0.0) * 1.05
+                    + p_r.get("vol_shock_deleveraging", 0.0) * 0.55
+                    + p_r.get("low_vol_chop", 0.0) * 0.85
+                )
+                alpha *= float(spread_mult)
+            else:
+                alpha = blend_regime_alpha({family: alpha}, posterior)[family]
 
         # (b) Empirical Bayes confidence scaling
         if cfg.enable_empirical_bayes:

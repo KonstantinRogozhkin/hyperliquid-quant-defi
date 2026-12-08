@@ -47,84 +47,153 @@ def _env_flag(name: str, default: bool) -> bool:
 
 
 def build_sleeve_commands(root: Path, data_root: Path, python_exe: str | None = None) -> list[tuple[str, list[str]]]:
-    """Return ordered ``(sleeve_id, argv)`` pairs for ``--exit-only`` risk checks."""
+    """Return ordered ``(sleeve_id, argv)`` pairs for ``--exit-only`` risk checks.
+
+    Keeps venue/policy flags strictly synchronized with ``hl_quant.scheduler`` so an
+    ``--exit-only`` pass never force-closes healthy positions (e.g. ``venue_disabled_policy``
+    on Lighter/Variational RWA legs in ``hip3_paper``).
+    """
     py = python_exe or sys.executable
+    spot_perp_cmd = [
+        py,
+        str(root / "scripts/analytics/run_hl_spot_perp_paper_tick.py"),
+        "--state-dir",
+        str(data_root / "hl_spot_perp_paper"),
+        "--min-streak-spacing-hours",
+        os.environ.get("HL_SPOT_PERP_MIN_STREAK_SPACING_HOURS", "1.0"),
+        "--min-payback-hold-mult",
+        os.environ.get("HL_SPOT_PERP_MIN_PAYBACK_HOLD_MULT", "1.5"),
+        "--min-hold-hours-before-passive-uw-exit",
+        os.environ.get("HL_SPOT_PERP_MIN_HOLD_PASSIVE_UW_H", "48.0"),
+        "--enforce-alo-maker-fee-floor",
+    ]
+    if _env_flag("HL_SPOT_PERP_PORTFOLIO_MARGIN", True):
+        spot_perp_cmd.append("--enable-portfolio-margin")
+    if os.environ.get("HL_SPOT_PERP_HLP_RESERVE_SHARE"):
+        spot_perp_cmd.extend(["--hlp-reserve-share", os.environ["HL_SPOT_PERP_HLP_RESERVE_SHARE"]])
+    if os.environ.get("HL_SPOT_PERP_MAX_HLP_RESERVE_SHARE"):
+        spot_perp_cmd.extend(["--max-hlp-reserve-share", os.environ["HL_SPOT_PERP_MAX_HLP_RESERVE_SHARE"]])
+    if os.environ.get("HL_SPOT_PERP_IDLE_SWEEP_MAX_HLP_SHARE"):
+        spot_perp_cmd.extend(
+            ["--idle-sweep-max-hlp-share", os.environ["HL_SPOT_PERP_IDLE_SWEEP_MAX_HLP_SHARE"]]
+        )
+    spot_perp_cmd.append("--exit-only")
+
+    cross_dex_cmd = [
+        py,
+        str(root / "scripts/analytics/run_hl_cross_dex_paper_tick.py"),
+        "--state-dir",
+        str(data_root / "hl_cross_dex_paper"),
+        "--margin-buffer-share",
+        os.environ.get("HL_CROSS_DEX_MARGIN_BUFFER_SHARE", "0.0075"),
+        "--min-streak-spacing-hours",
+        os.environ.get("HL_CROSS_DEX_MIN_STREAK_SPACING_HOURS", "1.0"),
+        "--min-payback-hold-mult",
+        os.environ.get("HL_CROSS_DEX_MIN_PAYBACK_HOLD_MULT", "1.5"),
+        "--max-book-mark-divergence-bps",
+        os.environ.get("HL_CROSS_DEX_MAX_BOOK_MARK_DIV_BPS", "10.0"),
+        "--adaptive-book-mark-div",
+        (
+            "--require-7d-hl-funding-stability"
+            if _env_flag("HL_CROSS_DEX_REQUIRE_7D_STABILITY", False)
+            else "--no-require-7d-hl-funding-stability"
+        ),
+        "--enable-paradex" if _env_flag("HL_CROSS_DEX_ENABLE_PARADEX", False) else "--no-enable-paradex",
+        "--enable-dydx" if _env_flag("HL_CROSS_DEX_ENABLE_DYDX", False) else "--no-enable-dydx",
+        "--enable-aster" if _env_flag("HL_CROSS_DEX_ENABLE_ASTER", True) else "--no-enable-aster",
+        "--enable-variational" if _env_flag("HL_CROSS_DEX_ENABLE_VARIATIONAL", True) else "--no-enable-variational",
+        "--enable-grvt" if _env_flag("HL_CROSS_DEX_ENABLE_GRVT", True) else "--no-enable-grvt",
+    ]
+    if os.environ.get("HL_CROSS_DEX_MAX_SLOTS"):
+        cross_dex_cmd.extend(["--max-slots", os.environ["HL_CROSS_DEX_MAX_SLOTS"]])
+    if os.environ.get("HL_CROSS_DEX_SLOT_NOTIONAL_USD"):
+        cross_dex_cmd.extend(["--slot-notional-usd", os.environ["HL_CROSS_DEX_SLOT_NOTIONAL_USD"]])
+    if os.environ.get("HL_CROSS_DEX_PER_LEG_LEVERAGE"):
+        cross_dex_cmd.extend(["--per-leg-leverage", os.environ["HL_CROSS_DEX_PER_LEG_LEVERAGE"]])
+    cross_dex_cmd.append("--exit-only")
+
+    hip3_cmd = [
+        py,
+        str(root / "scripts/analytics/run_hl_hip3_paper_tick.py"),
+        "--state-dir",
+        str(data_root / "hl_hip3_paper"),
+        "--frontier-summary",
+        str(data_root / "hl_frontier_history/latest_summary.json"),
+        "--allowed-dexes",
+        os.environ.get("HL_HIP3_ALLOWED_DEXES", "xyz,io,para"),
+        "--oracle-div-allowlist",
+        os.environ.get("HL_HIP3_ORACLE_DIV_ALLOWLIST", ""),
+        "--default-expected-half-life-hours",
+        os.environ.get("HL_HIP3_DEFAULT_HALF_LIFE_HOURS", "36.0"),
+        "--min-streak-spacing-hours",
+        os.environ.get("HL_HIP3_MIN_STREAK_SPACING_HOURS", "1.0"),
+        "--margin-buffer-share",
+        os.environ.get("HL_HIP3_MARGIN_BUFFER_SHARE", "0.0075"),
+        "--payback-funding-only",
+        (
+            "--underwater-roe-exit"
+            if _env_flag("HL_HIP3_UNDERWATER_ROE_EXIT", True)
+            else "--no-underwater-roe-exit"
+        ),
+        (
+            "--allow-liquid-us-overnight-entries"
+            if _env_flag("HL_HIP3_ALLOW_US_OVERNIGHT", True)
+            else "--no-allow-liquid-us-overnight-entries"
+        ),
+        "--lighter-rwa" if _env_flag("HL_HIP3_ENABLE_LIGHTER_RWA", True) else "--no-lighter-rwa",
+        "--variational-rwa" if _env_flag("HL_HIP3_ENABLE_VARIATIONAL_RWA", True) else "--no-variational-rwa",
+    ]
+    if _env_flag("HL_HIP3_ALLOW_WEEKEND_EXTREME_CARRY", True):
+        hip3_cmd.append("--allow-weekend-extreme-carry-entries")
+    hip3_cmd.append("--exit-only")
+
+    cex_dex_cmd = [
+        py,
+        str(root / "scripts/analytics/run_hl_cex_dex_paper_tick.py"),
+        "--state-dir",
+        str(data_root / "hl_cex_dex_paper"),
+        "--margin-buffer-share",
+        os.environ.get("HL_CEX_DEX_MARGIN_BUFFER_SHARE", "0.0075"),
+        "--allow-calendar-normalized-squeeze",
+        "--entry-mode",
+        os.environ.get("HL_CEX_DEX_ENTRY_MODE", "maker_alo"),
+        "--enabled-cex-venues",
+        os.environ.get(
+            "HL_CEX_DEX_VENUES",
+            "okx,bybit,binance,gate,bitget,mexc,kraken_futures,deribit_usdc,phemex",
+        ),
+        "--cex-entry-blackout-min",
+        os.environ.get("HL_CEX_DEX_ENTRY_BLACKOUT_MIN", "15.0"),
+        "--cex-soft-exit-blackout-min",
+        os.environ.get("HL_CEX_DEX_EXIT_BLACKOUT_MIN", "25.0"),
+        "--min-streak-spacing-hours",
+        os.environ.get("HL_CEX_DEX_MIN_STREAK_SPACING_HOURS", "1.5"),
+        "--underwater-roe-exit-gap-apr-pct",
+        os.environ.get("HL_CEX_DEX_UW_ROE_GAP_APR_PCT", "0.5"),
+        (
+            "--streak-decay-hysteresis"
+            if _env_flag("HL_CEX_DEX_STREAK_DECAY_HYSTERESIS", True)
+            else "--no-streak-decay-hysteresis"
+        ),
+        (
+            "--use-discrete-settlement-accrual"
+            if _env_flag("HL_CEX_DEX_DISCRETE_SETTLEMENT", True)
+            else "--no-use-discrete-settlement-accrual"
+        ),
+    ]
+    if os.environ.get("HL_CEX_DEX_MAX_SLOTS"):
+        cex_dex_cmd.extend(["--max-slots", os.environ["HL_CEX_DEX_MAX_SLOTS"]])
+    if os.environ.get("HL_CEX_DEX_SLOT_NOTIONAL_USD"):
+        cex_dex_cmd.extend(["--slot-notional-usd", os.environ["HL_CEX_DEX_SLOT_NOTIONAL_USD"]])
+    if os.environ.get("HL_CEX_DEX_PER_LEG_LEVERAGE"):
+        cex_dex_cmd.extend(["--per-leg-leverage", os.environ["HL_CEX_DEX_PER_LEG_LEVERAGE"]])
+    cex_dex_cmd.append("--exit-only")
+
     return [
-        (
-            "spot_perp_paper",
-            [
-                py,
-                str(root / "scripts/analytics/run_hl_spot_perp_paper_tick.py"),
-                "--state-dir",
-                str(data_root / "hl_spot_perp_paper"),
-                "--min-streak-spacing-hours",
-                os.environ.get("HL_SPOT_PERP_MIN_STREAK_SPACING_HOURS", "1.0"),
-                "--min-payback-hold-mult",
-                os.environ.get("HL_SPOT_PERP_MIN_PAYBACK_HOLD_MULT", "1.5"),
-                "--exit-only",
-            ],
-        ),
-        (
-            "cross_dex_paper",
-            [
-                py,
-                str(root / "scripts/analytics/run_hl_cross_dex_paper_tick.py"),
-                "--state-dir",
-                str(data_root / "hl_cross_dex_paper"),
-                "--min-streak-spacing-hours",
-                os.environ.get("HL_CROSS_DEX_MIN_STREAK_SPACING_HOURS", "1.0"),
-                "--min-payback-hold-mult",
-                os.environ.get("HL_CROSS_DEX_MIN_PAYBACK_HOLD_MULT", "1.5"),
-                "--exit-only",
-            ],
-        ),
-        (
-            "hip3_paper",
-            [
-                py,
-                str(root / "scripts/analytics/run_hl_hip3_paper_tick.py"),
-                "--state-dir",
-                str(data_root / "hl_hip3_paper"),
-                "--frontier-summary",
-                str(data_root / "hl_frontier_history/latest_summary.json"),
-                "--min-streak-spacing-hours",
-                os.environ.get("HL_HIP3_MIN_STREAK_SPACING_HOURS", "1.0"),
-                (
-                    "--underwater-roe-exit"
-                    if _env_flag("HL_HIP3_UNDERWATER_ROE_EXIT", True)
-                    else "--no-underwater-roe-exit"
-                ),
-                "--exit-only",
-            ],
-        ),
-        (
-            "cex_dex_paper",
-            [
-                py,
-                str(root / "scripts/analytics/run_hl_cex_dex_paper_tick.py"),
-                "--state-dir",
-                str(data_root / "hl_cex_dex_paper"),
-                "--cex-entry-blackout-min",
-                os.environ.get("HL_CEX_DEX_ENTRY_BLACKOUT_MIN", "15.0"),
-                "--cex-soft-exit-blackout-min",
-                os.environ.get("HL_CEX_DEX_EXIT_BLACKOUT_MIN", "25.0"),
-                "--min-streak-spacing-hours",
-                os.environ.get("HL_CEX_DEX_MIN_STREAK_SPACING_HOURS", "1.5"),
-                "--underwater-roe-exit-gap-apr-pct",
-                os.environ.get("HL_CEX_DEX_UW_ROE_GAP_APR_PCT", "0.5"),
-                (
-                    "--streak-decay-hysteresis"
-                    if _env_flag("HL_CEX_DEX_STREAK_DECAY_HYSTERESIS", True)
-                    else "--no-streak-decay-hysteresis"
-                ),
-                (
-                    "--use-discrete-settlement-accrual"
-                    if _env_flag("HL_CEX_DEX_DISCRETE_SETTLEMENT", True)
-                    else "--no-use-discrete-settlement-accrual"
-                ),
-                "--exit-only",
-            ],
-        ),
+        ("spot_perp_paper", spot_perp_cmd),
+        ("cross_dex_paper", cross_dex_cmd),
+        ("hip3_paper", hip3_cmd),
+        ("cex_dex_paper", cex_dex_cmd),
     ]
 
 

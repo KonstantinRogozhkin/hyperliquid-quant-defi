@@ -31,6 +31,9 @@ value_flags:
   min-healthy-cex-dex-weight:
     env: "HL_AP_MIN_CEX_DEX_WEIGHT"
     default: "0.22"
+  min-healthy-cross-dex-weight:
+    env: "HL_AP_MIN_CROSS_DEX_WEIGHT"
+    default: "0.0"
   min-xs-funding-shock-weight:
     env: "HL_AP_MIN_XS_FUNDING_SHOCK_WEIGHT"
     default: "0.025"
@@ -54,6 +57,9 @@ value_flags:
     default: "0.25"
   max-xs-clv-pressure-weight:
     env: "HL_AP_MAX_XS_CLV_PRESSURE_WEIGHT"
+    default: "0.25"
+  max-xs-funding-vr-weight:
+    env: "HL_AP_MAX_XS_FUNDING_VR_WEIGHT"
     default: "0.25"
   max-tier0-reserve-weight:
     env: "HL_AP_MAX_TIER0_WEIGHT"

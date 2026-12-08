@@ -171,6 +171,7 @@ class ASParams:
     pause_on_high_vol: bool = False  # Pause MM quoting during high_vol regime (focus on low_vol/off_hours)
     pause_on_us_open: bool = False  # Pause MM quoting during us_open session instead of widening
     pause_on_us_open_equities: bool = False  # Pause US equity HIP-3 tickers during 09:30-10:30 ET cash open
+    pause_on_weekend_equities: bool = False  # Pause non-crypto HIP-3 TradFi tickers during weekend off-hours
     require_book_half_spread_ge_calibrated: bool = False  # Gate quoting on median_book_half_spread_bps >= calibrated_min_half_spread_bps
     funding_target_inventory_share: float = 0.0  # > 0 shifts target inventory q*_fund toward funding-receiving side (up to share * max_inventory_usd)
     funding_target_inventory_min_apr_pct: float = 10.0  # Minimum |funding APR| (%) to activate target inventory shift q*_fund

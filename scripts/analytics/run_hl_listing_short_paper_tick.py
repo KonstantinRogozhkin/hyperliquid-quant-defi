@@ -40,6 +40,11 @@ def main(
     max_missing_ticks: int = typer.Option(3, help="Consecutive missing-market ticks before conservative stale_missing_exit"),
     missing_market_adverse_haircut_pct: float = typer.Option(10.0, help="Adverse price haircut (%) on unconfirmed stale exit / unsettleable delisting"),
     max_dd_halt_pct: float = typer.Option(25.0, help="Halt new entries at this sleeve drawdown (%)"),
+    enable_idle_cash_sweep: bool = typer.Option(
+        False,
+        "--enable-idle-cash-sweep/--no-idle-cash-sweep",
+        help="Sweep idle USDC collateral beyond margin buffer into live Tier-0 Treasury yield",
+    ),
     seed_coin: list[str] = typer.Option([], help="Coins to evaluate as fresh listings (repeatable)"),
     force: bool = typer.Option(False, help="Ignore the minimum tick spacing"),
     report_path: Path | None = typer.Option(None, help="Optional Markdown summary report output path"),
@@ -58,6 +63,7 @@ def main(
         max_missing_ticks=max(1, int(max_missing_ticks)),
         missing_market_adverse_haircut_pct=max(0.0, float(missing_market_adverse_haircut_pct)),
         max_dd_halt_pct=max_dd_halt_pct,
+        enable_idle_cash_sweep=enable_idle_cash_sweep,
     )
     with httpx.Client(timeout=15.0) as client:
         def _live_candle_fetcher(coin: str, start_ms: int, end_ms: int) -> list[dict]:
