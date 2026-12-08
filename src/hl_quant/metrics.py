@@ -3000,7 +3000,11 @@ def _emit_live_health_and_rl_metrics(
     if root is not None:
         xs_doc = _read_optional_json(root / "hl_xsec_alpha_paper" / "state.json")
         if isinstance(xs_doc, dict):
-            xs_meta = xs_doc.get("last_meta") if isinstance(xs_doc.get("last_meta"), dict) else {}
+            xs_meta = (
+                xs_doc.get("last_signal_meta")
+                if isinstance(xs_doc.get("last_signal_meta"), dict)
+                else (xs_doc.get("last_meta") if isinstance(xs_doc.get("last_meta"), dict) else {})
+            )
             rl_components = float(_num(xs_meta.get("rl_ensemble_active_components")) or 0.0)
             rl_netting_pct = float(_num(xs_meta.get("rl_ensemble_internal_netting_pct")) or 0.0)
             xs_pos = xs_doc.get("positions")

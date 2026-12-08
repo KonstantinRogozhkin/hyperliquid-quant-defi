@@ -1349,6 +1349,7 @@ def create_app(
                     analytics=analytics_payload,
                     diagnostics=diagnostics_bundle,
                     v2_architecture=v2_arch_payload,
+                    data_root=resolved_data_root,
                 )
             except Exception:
                 if analytics_payload is None and diagnostics_bundle is None and v2_arch_payload is None:
@@ -1360,6 +1361,7 @@ def create_app(
                     analytics=None,
                     diagnostics=None,
                     v2_architecture=None,
+                    data_root=resolved_data_root,
                 )
             if body and not body.endswith("\n"):
                 body += "\n"
