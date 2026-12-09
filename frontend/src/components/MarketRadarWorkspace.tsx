@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
-import { cascadeBiasLabel, fmtBps, fmtPct, fmtUsd, fx, num, signCls } from "../helpers";
+import { cascadeBiasLabel, fmtBps, fmtPct, fmtPriceUsd, fmtUsd, fx, num, signCls } from "../helpers";
 import { useLang } from "../i18n";
 import type { OverviewPayload } from "../types";
 import { decodeReason, splitReasons } from "../scannerReasons";
@@ -510,7 +510,7 @@ export function MarketRadarWorkspace({
                       <strong>{String(c.coin)}</strong>{" "}
                       {Boolean(c.alert) && <span className="badge badge-danger">{t("ALERT", "АЛЕРТ")}</span>}
                     </td>
-                    <td className="num">{fmtUsd(c.mark_px)}</td>
+                    <td className="num">{fmtPriceUsd(c.mark_px)}</td>
                     {useLiveH2 ? (
                       <>
                         <td className="num">{fmtUsd(c.total_0_5_usd, 0)}</td>
@@ -576,8 +576,8 @@ export function MarketRadarWorkspace({
                     <td>
                       <strong>{String(o.coin)}</strong>
                     </td>
-                    <td className="num">{fmtUsd(o.l1read_mark_px)}</td>
-                    <td className="num">{fmtUsd(o.rest_mark_px)}</td>
+                    <td className="num">{fmtPriceUsd(o.l1read_mark_px)}</td>
+                    <td className="num">{fmtPriceUsd(o.rest_mark_px)}</td>
                     <td
                       className={`num ${
                         num(o.drift_bps) === null ? "" : Math.abs(num(o.drift_bps)!) > 15 ? "warn" : "pos"

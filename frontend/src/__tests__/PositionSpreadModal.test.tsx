@@ -105,7 +105,7 @@ describe("PositionSpreadModal", () => {
     // narrowing spread on a same-asset deal is favourable → green, with dollar effect
     const move = kpiValues.find((el) => el.textContent === "-5.8bps");
     expect(move?.className).toContain("pos");
-    expect(within(dialog).getByText("≈ +$1.39")).toBeInTheDocument();
+    expect(within(dialog).getByText("≈ +$1")).toBeInTheDocument();
     expect(within(dialog).getByText("3.5000 → 3.5200")).toBeInTheDocument();
     expect(within(dialog).getByText(/candles:hl · candles:lighter · engine_last_mark/)).toBeInTheDocument();
     // every KPI carries a plain-language info tooltip

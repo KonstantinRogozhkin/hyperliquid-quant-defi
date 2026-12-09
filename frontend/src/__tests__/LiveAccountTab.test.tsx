@@ -298,7 +298,7 @@ describe("4-Workspace UX v2, Simple/PRO mode & MetaMask SIWE", () => {
     await user.click(connectBtn);
 
     expect(personalSignCalls).toHaveLength(1);
-    expect(await screen.findByText("$15,250.00")).toBeInTheDocument();
+    expect(await screen.findByText("$15,250")).toBeInTheDocument();
     expect(screen.getByText("Admin Access")).toBeInTheDocument();
 
     // Switch sub-tabs inside clean wallet card (Active Orders & Spot & HLP)
@@ -407,7 +407,7 @@ describe("4-Workspace UX v2, Simple/PRO mode & MetaMask SIWE", () => {
     await user.selectOptions(pollSelect, "0");
     await user.click(await screen.findByRole("button", { name: "Testnet" }));
 
-    expect((await screen.findAllByText("$943.12")).length).toBeGreaterThan(0);
+    expect((await screen.findAllByText("$943")).length).toBeGreaterThan(0);
 
     deferred.resolve?.(
       new Response(
@@ -453,7 +453,7 @@ describe("4-Workspace UX v2, Simple/PRO mode & MetaMask SIWE", () => {
 
     await new Promise((r) => setTimeout(r, 50));
     expect(screen.queryByText("$99,999.00")).not.toBeInTheDocument();
-    expect(screen.getAllByText("$943.12").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("$943").length).toBeGreaterThan(0);
   });
 
   it("normalizes payback strategy IDs (spot_perp_paper -> spot_perp) when opening StrategyDetailModal", async () => {
@@ -984,7 +984,7 @@ describe("Upgraded Market Scanner & MarketRadarWorkspace", () => {
     expect(screen.getByText(/HyperEVM Arbitrage Dislocation: WHYPE\/USDT0/i)).toBeInTheDocument();
 
     // H2 live table shows Long / Short (0-5%) breakdown
-    expect(screen.getByText("$8.00M")).toBeInTheDocument();
-    expect(screen.getByText("$4.00M")).toBeInTheDocument();
+    expect(screen.getByText("$8M")).toBeInTheDocument();
+    expect(screen.getByText("$4M")).toBeInTheDocument();
   });
 });

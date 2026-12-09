@@ -11,42 +11,148 @@ export function num(v: unknown): number | null {
   return typeof v === "number" && Number.isFinite(v) ? v : null;
 }
 
+/** Strip insignificant trailing decimal zeros while preserving scientific-notation exponents. */
+function trimZeros(formatted: string): string {
+  const expIdx = formatted.search(/[eE]/);
+  if (expIdx >= 0) {
+    const mantissa = formatted.slice(0, expIdx);
+    const exp = formatted.slice(expIdx);
+    return `${mantissa.includes(".") ? mantissa.replace(/\.?0+$/, "") : mantissa}${exp}`;
+  }
+  if (!formatted.includes(".")) return formatted;
+  return formatted.replace(/\.?0+$/, "");
+}
+
+/**
+ * Company Zero-Noise Numeric Display Policy:
+ * - Never display micro-noise (e.g. 0.000001%, +0.00%, -$0.001) or pointless pennies on >= $1 amounts.
+ * - Snap sub-threshold values cleanly to unsigned "0" with neutral styling.
+ * - Strip trailing zeros (37.0% -> 37%, $52.00M -> $52M, 18.0h -> 18h).
+ * - Adapt precision to magnitude so users read the essence at a glance.
+ */
+
 export function fx(v: unknown, digits = 2, suffix = ""): string {
   const n = num(v);
   if (n === null) return "—";
-  const norm = Math.abs(n) < 0.5 * Math.pow(10, -digits) ? 0 : n;
-  return `${norm.toFixed(digits)}${suffix}`;
+  if (suffix === "%") {
+    return fmtPct(n, digits, false);
+  }
+  const effDigits = Math.max(0, digits);
+  const abs = Math.abs(n);
+  const threshold = Math.max(0.5 * Math.pow(10, -effDigits), effDigits > 0 ? 1e-4 : 0.5);
+  const norm = abs < threshold ? 0 : n;
+  return `${trimZeros(norm.toFixed(effDigits))}${suffix}`;
 }
 
 export function fmtUsd(v: unknown, digits = 2): string {
   const n = num(v);
   if (n === null) return "—";
   const abs = Math.abs(n);
-  const sign = n < 0 && abs >= 0.5 * Math.pow(10, -digits) ? "-" : "";
-  if (abs >= 1_000_000_000) return `${sign}$${(abs / 1_000_000_000).toFixed(2)}B`;
-  if (abs >= 1_000_000) return `${sign}$${(abs / 1_000_000).toFixed(2)}M`;
-  return `${sign}$${abs.toLocaleString("en-US", { minimumFractionDigits: digits, maximumFractionDigits: digits })}`;
+  // Zero-noise floor: < $0.50 in whole-dollar mode or < $0.05 in sub-dollar mode -> "$0"
+  const zeroFloor = digits <= 0 ? 0.5 : 0.05;
+  if (abs < zeroFloor) return "$0";
+  const sign = n < 0 ? "-" : "";
+  if (abs >= 1_000_000_000) {
+    const d = abs >= 10_000_000_000 ? 1 : 2;
+    return `${sign}$${trimZeros((abs / 1_000_000_000).toFixed(d))}B`;
+  }
+  if (abs >= 1_000_000) {
+    const d = abs >= 10_000_000 ? 1 : 2;
+    return `${sign}$${trimZeros((abs / 1_000_000).toFixed(d))}M`;
+  }
+  // No pennies on dollar amounts >= $1: show crisp whole dollars ($92,779, $70, -$5)
+  if (abs >= 1 || digits <= 0) {
+    const rounded = Math.round(abs);
+    if (rounded === 0) return "$0";
+    return `${sign}$${rounded.toLocaleString("en-US", { maximumFractionDigits: 0 })}`;
+  }
+  // Sub-dollar real fees / micro fills ($0.05 .. $0.99): up to 2 clean decimals without trailing zero
+  const maxD = Math.min(2, Math.max(1, digits));
+  const roundedSub = Number(abs.toFixed(maxD));
+  if (roundedSub >= 1) {
+    return `${sign}$1`;
+  }
+  return `${sign}$${trimZeros(roundedSub.toFixed(maxD))}`;
+}
+
+export function fmtSignedUsd(v: unknown, digits = 2): string {
+  const n = num(v);
+  if (n === null) return "—";
+  const formatted = fmtUsd(n, digits);
+  if (formatted === "$0" || formatted === "—") return formatted;
+  return n > 0 ? `+${formatted}` : formatted;
+}
+
+export function fmtCostUsd(v: unknown, digits = 2): string {
+  const n = num(v);
+  if (n === null) return "—";
+  const abs = Math.abs(n);
+  const formatted = fmtUsd(-abs, digits);
+  return formatted === "$0" ? "$0" : formatted;
 }
 
 export function fmtPct(v: unknown, digits = 2, signed = true): string {
   const n = num(v);
   if (n === null) return "—";
-  const norm = Math.abs(n) < 0.5 * Math.pow(10, -digits) ? 0 : n;
-  return `${signed && norm >= 0 ? "+" : ""}${norm.toFixed(digits)}%`;
+  const abs = Math.abs(n);
+  // Zero-noise floor: anything below 0.01% (1 bp) or below requested rounding resolution -> unsigned "0%"
+  const reqDigits = Math.max(0, digits);
+  const absEffDigits = abs >= 20 ? 0 : abs >= 1 ? Math.min(reqDigits, 1) : Math.min(reqDigits, 2);
+  const noiseFloor = Math.max(0.01, 0.5 * Math.pow(10, -absEffDigits));
+  if (abs < noiseFloor) return "0%";
+  const rounded = Number(n.toFixed(absEffDigits));
+  if (Math.abs(rounded) < 0.01) return "0%";
+  const prefix = signed && rounded > 0 ? "+" : "";
+  return `${prefix}${trimZeros(rounded.toFixed(absEffDigits))}%`;
 }
 
 export function fmtBps(v: unknown, digits = 1, signed = false): string {
   const n = num(v);
   if (n === null) return "—";
-  const norm = Math.abs(n) < 0.5 * Math.pow(10, -digits) ? 0 : n;
-  return `${signed && norm >= 0 ? "+" : ""}${norm.toFixed(digits)} bps`;
+  const abs = Math.abs(n);
+  const effDigits = abs >= 10 ? 0 : Math.min(1, Math.max(0, digits));
+  const noiseFloor = Math.max(0.1, 0.5 * Math.pow(10, -effDigits));
+  if (abs < noiseFloor) return "0 bps";
+  const rounded = Number(n.toFixed(effDigits));
+  if (Math.abs(rounded) < 0.1) return "0 bps";
+  const prefix = signed && rounded > 0 ? "+" : "";
+  return `${prefix}${trimZeros(rounded.toFixed(effDigits))} bps`;
 }
 
-/** Sign colour class; values that round to zero at `digits` (as displayed) are neutral. */
+/** Format market-neutral beta without 4-decimal noise (|beta| < 0.01 -> "0"). */
+export function fmtBeta(v: unknown): string {
+  const n = num(v);
+  if (n === null) return "—";
+  if (Math.abs(n) < 0.01) return "0";
+  const rounded = Number(n.toFixed(2));
+  if (Math.abs(rounded) < 0.01) return "0";
+  return `${rounded > 0 ? "+" : ""}${trimZeros(rounded.toFixed(2))}`;
+}
+
+/** Format unit asset prices with clean significant figures (no trailing-zero padding). */
+export function fmtPx(v: unknown): string {
+  const n = num(v);
+  if (n === null || n <= 0) return "—";
+  if (n >= 1000) return n.toLocaleString("en-US", { maximumFractionDigits: 2 });
+  if (n >= 10) return trimZeros(n.toFixed(2));
+  if (n >= 1) return trimZeros(n.toFixed(3));
+  if (n >= 0.1) return trimZeros(n.toFixed(4));
+  return trimZeros(n.toPrecision(4));
+}
+
+/** Format unit asset or NAV share prices prefixed with `$` using :func:`fmtPx`. */
+export function fmtPriceUsd(v: unknown): string {
+  const px = fmtPx(v);
+  return px === "—" ? "—" : `$${px}`;
+}
+
+/** Sign colour class; values that snap to zero under the Zero-Noise Policy are neutral. */
 export function signCls(v: unknown, digits = 2): string {
   const n = num(v);
   if (n === null) return "";
-  if (Math.abs(n) < 0.5 * Math.pow(10, -digits)) return "";
+  const abs = Math.abs(n);
+  const threshold = Math.max(0.01, 0.5 * Math.pow(10, -Math.max(0, digits)));
+  if (abs < threshold) return "";
   return n > 0 ? "pos" : n < 0 ? "neg" : "";
 }
 

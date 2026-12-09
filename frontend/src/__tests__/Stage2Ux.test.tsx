@@ -346,15 +346,15 @@ describe("Stage 2 UX: Command Palette, Home Sparkline & Engines, Interactive Por
     fireEvent.mouseMove(multiSvg, { clientX: 780, clientY: 100 });
     expect(screen.getByTestId("chart-crosshair")).toBeInTheDocument();
     expect(screen.getByTestId("chart-hover-readout")).toHaveTextContent("Autopilot:");
-    expect(screen.getByTestId("chart-hover-readout")).toHaveTextContent("+2.50%");
+    expect(screen.getByTestId("chart-hover-readout")).toHaveTextContent("+2.5%");
     fireEvent.mouseLeave(multiSvg);
     expect(screen.queryByTestId("chart-hover-readout")).not.toBeInTheDocument();
 
-    // EquityCurveChart hover shows tick & exact equity readout
+    // EquityCurveChart hover shows tick & whole-dollar equity readout
     const eqSvg = screen.getByRole("img", { name: "Equity curve" });
     fireEvent.mouseMove(eqSvg, { clientX: 400, clientY: 60 });
     expect(screen.getByTestId("equity-hover-marker")).toBeInTheDocument();
-    expect(screen.getByTestId("equity-hover-readout")).toHaveTextContent("$10,150.00");
+    expect(screen.getByTestId("equity-hover-readout")).toHaveTextContent("$10,150");
     fireEvent.mouseLeave(eqSvg);
     expect(screen.queryByTestId("equity-hover-readout")).not.toBeInTheDocument();
 
@@ -489,7 +489,7 @@ describe("Stage 2 UX: Command Palette, Home Sparkline & Engines, Interactive Por
       </LangProvider>,
     );
 
-    await user.click(screen.getByRole("button", { name: /HLP Community Vault Reserve 30\.0%/i }));
+    await user.click(screen.getByRole("button", { name: /HLP Community Vault Reserve 30%/i }));
     let dealRows = document.querySelectorAll("tr.deal-row");
     expect(dealRows).toHaveLength(1);
     expect(dealRows[0]).toHaveTextContent("HLP Vault");
@@ -631,7 +631,7 @@ describe("Stage 2 UX: Command Palette, Home Sparkline & Engines, Interactive Por
       </LangProvider>,
     );
 
-    await user.click(screen.getAllByRole("button", { name: /Crisis.*10\.0%/i })[0]);
+    await user.click(screen.getAllByRole("button", { name: /Crisis.*10%/i })[0]);
     const rows = document.querySelectorAll("tr.deal-row");
     expect(rows).toHaveLength(1);
     expect(rows[0]).toHaveTextContent("BTC (CTA)");
@@ -656,7 +656,7 @@ describe("Stage 2 UX: Command Palette, Home Sparkline & Engines, Interactive Por
 
     render(<App />);
     const engines = await screen.findByTestId("home-active-engines");
-    expect(within(engines).getByText(/\+\$5\.00\/d/)).toBeInTheDocument();
-    expect(within(engines).queryByText(/\+\$50\.00\/d/)).not.toBeInTheDocument();
+    expect(within(engines).getByText(/\+\$5\/d/)).toBeInTheDocument();
+    expect(within(engines).queryByText(/\+\$50\/d/)).not.toBeInTheDocument();
   });
 });

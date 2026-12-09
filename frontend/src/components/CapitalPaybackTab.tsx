@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import { PaybackFanChart } from "./Charts";
 import { KpiLabel, SectionTitle, Th } from "./Tooltip";
+import { fmtCostUsd, fmtPct, fmtSignedUsd, fmtUsd, signCls } from "../helpers";
 import { useLang } from "../i18n";
 import type {
   OverviewPayload,
@@ -35,46 +36,6 @@ function isExpPayback(id?: string, flag?: boolean, overview?: OverviewPayload | 
 
 function safeNum(v: unknown, fallback = 0): number {
   return typeof v === "number" && Number.isFinite(v) ? v : fallback;
-}
-
-function fmtUsd(v: unknown, digits = 2): string {
-  if (typeof v !== "number" || !Number.isFinite(v)) return "—";
-  const abs = Math.abs(v);
-  const sign = v < 0 && abs >= 0.5 * Math.pow(10, -digits) ? "-" : "";
-  return `${sign}$${abs.toLocaleString("en-US", {
-    minimumFractionDigits: digits,
-    maximumFractionDigits: digits,
-  })}`;
-}
-
-function fmtCostUsd(v: unknown, digits = 2): string {
-  if (typeof v !== "number" || !Number.isFinite(v)) return "—";
-  const abs = Math.abs(v);
-  if (abs < 0.5 * Math.pow(10, -digits)) return `$0.${"0".repeat(digits)}`;
-  return fmtUsd(-abs, digits);
-}
-
-function fmtSignedUsd(v: unknown, digits = 2): string {
-  if (typeof v !== "number" || !Number.isFinite(v)) return "—";
-  const abs = Math.abs(v);
-  if (abs < 0.5 * Math.pow(10, -digits)) return `$0.${"0".repeat(digits)}`;
-  const sign = v > 0 ? "+" : "-";
-  return `${sign}$${abs.toLocaleString("en-US", {
-    minimumFractionDigits: digits,
-    maximumFractionDigits: digits,
-  })}`;
-}
-
-function fmtPct(v: unknown, digits = 2, signed = true): string {
-  if (typeof v !== "number" || !Number.isFinite(v)) return "—";
-  const norm = Math.abs(v) < 0.5 * Math.pow(10, -digits) ? 0 : v;
-  return `${signed && norm >= 0 ? "+" : ""}${norm.toFixed(digits)}%`;
-}
-
-function signCls(v: unknown, digits = 2): string {
-  if (typeof v !== "number" || !Number.isFinite(v)) return "";
-  if (Math.abs(v) < 0.5 * Math.pow(10, -digits)) return "";
-  return v > 0 ? "pos" : v < 0 ? "neg" : "";
 }
 
 function statusBadgeCls(code: string): string {

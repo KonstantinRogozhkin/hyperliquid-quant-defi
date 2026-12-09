@@ -192,24 +192,24 @@ describe("LivePnlBoard", () => {
 
     const strip = await screen.findByTestId("live-pnl-strip");
     await waitFor(() => {
-      expect(strip.textContent).toContain("+$429.55");
+      expect(strip.textContent).toContain("+$430");
     });
-    expect(strip.textContent).toContain("14.22%");
+    expect(strip.textContent).toContain("14.2%");
     expect(strip.textContent).toContain("6.3%");
-    expect(strip.textContent).toContain("-0.0033");
+    expect(strip.textContent).toContain("β 0");
 
     const table = screen.getByTestId("live-pnl-table");
     // Default "Active & Allocated" excludes 0%-weight Sandbox metamodel_paper
     expect(table.textContent).toContain("HyperEVM Delta-Neutral Yield Stack");
     expect(table.textContent).toContain("Cross-Sectional Funding-Vol + Variance-Ratio");
     expect(table.textContent).not.toContain("Metamodel");
-    // Realized Net P&L for xs_funding_vr_paper = 1227.38 - 200 = +1,027.38
-    expect(table.textContent).toContain("+$1,027.38");
-    // Open MTM for xs_funding_vr_paper = +$185.00
-    expect(table.textContent).toContain("+$185.00");
-    // Totals row closed count = 3, realized net = 1042.88
+    // Realized Net P&L for xs_funding_vr_paper = 1227.38 - 200 = +1,027
+    expect(table.textContent).toContain("+$1,027");
+    // Open MTM for xs_funding_vr_paper = +$185
+    expect(table.textContent).toContain("+$185");
+    // Totals row closed count = 3, realized net = +$1,043
     expect(table.textContent).toContain("TOTAL");
-    expect(table.textContent).toContain("+$1,042.88");
+    expect(table.textContent).toContain("+$1,043");
 
     // Top winners, losers, and exit reasons strip
     const insights = screen.getByTestId("live-pnl-insights");
@@ -230,7 +230,7 @@ describe("LivePnlBoard", () => {
     // Switching window to 7d refetches attribution & closed trades with window=7d
     await user.click(screen.getByTestId("pnl-win-7d"));
     await waitFor(() => {
-      expect(strip.textContent).toContain("+$812.40");
+      expect(strip.textContent).toContain("+$812");
     });
     expect(
       fetchSpy.mock.calls.some(([u]) => String(u).includes("/api/v1/trades?status=closed&window=7d")),
@@ -255,7 +255,7 @@ describe("LivePnlBoard", () => {
     const board = await screen.findByTestId("live-pnl-board");
     expect(board.textContent).toContain("Живая PnL-таблица и статус Автопилота");
     expect(board.textContent).toContain("Доходный стек HyperEVM");
-    expect(board.textContent).toContain("37.1%");
+    expect(board.textContent).toContain("37%");
   });
 
   it("merges active Crisis-CTA legs from payback open_positions and clears loading on partial request timeout", async () => {
@@ -345,11 +345,11 @@ describe("LivePnlBoard", () => {
       expect(refreshBtn).not.toBeDisabled();
     });
     const strip = screen.getByTestId("live-pnl-strip");
-    // Attribution survived closed-trades timeout AND open count = 1 (cex_dex) + 1 (BTC CTA) = 2 (+$52.50)
-    expect(strip.textContent).toContain("+$429.55");
-    expect(strip.textContent).toContain("2 (+$52.50)");
+    // Attribution survived closed-trades timeout AND open count = 1 (cex_dex) + 1 (BTC CTA) = 2 (+$53)
+    expect(strip.textContent).toContain("+$430");
+    expect(strip.textContent).toContain("2 (+$53)");
     const table = screen.getByTestId("live-pnl-table");
-    expect(table.textContent).toContain("+$42.50");
+    expect(table.textContent).toContain("+$43");
   });
 
   it("maps /portfolio/fund/pnl cleanly in router helpers", () => {

@@ -19,8 +19,8 @@ describe("Charts", () => {
     const { container, rerender } = render(<EquityCurveChart values={[10050, 10125]} initialValue={10000} />);
     expect(screen.getByRole("img", { name: "Equity curve" })).toBeInTheDocument();
     expect(container.querySelectorAll("circle")).toHaveLength(2);
-    // Computed against initialValue=10000 (+1.250%), not values[0]=10050 (+0.746%)
-    expect(screen.getByText(/\+1\.250% \(2 ticks\)/)).toBeInTheDocument();
+    // Computed against initialValue=10000 (+1.25% -> +1.3%), not values[0]=10050 (+0.75%)
+    expect(screen.getByText(/\+1\.3% \(2 ticks\)/)).toBeInTheDocument();
     expect(screen.getByText(/Min \$10,050/)).toBeInTheDocument();
     expect(screen.getByText(/Max \$10,125/)).toBeInTheDocument();
 
@@ -38,14 +38,14 @@ describe("Charts", () => {
     );
     // 720 > 48 -> only first and last endpoint circles rendered (never 720 overlapping circles)
     expect(container.querySelectorAll("circle")).toHaveLength(2);
-    // Trailing slice (totalTicks 1500 > 720) computes +2.500% from values[0]=12000, not +23.000% from initialValue=10000
-    expect(screen.getByText("+2.500% (720 / 1500 ticks)")).toBeInTheDocument();
+    // Trailing slice (totalTicks 1500 > 720) computes +2.5% from values[0]=12000, not +23% from initialValue=10000
+    expect(screen.getByText("+2.5% (720 / 1500 ticks)")).toBeInTheDocument();
 
     // Boundary check: 48 points keeps all 48 circles; 49 points caps at 2 endpoint circles
     const pts48 = Array.from({ length: 48 }, (_, i) => 10000 + i);
     rerender(<EquityCurveChart values={pts48} initialValue={10000} totalTicks={48} />);
     expect(container.querySelectorAll("circle")).toHaveLength(48);
-    expect(screen.getByText(/\+0\.470% \(48 ticks\)/)).toBeInTheDocument();
+    expect(screen.getByText(/\+0\.47% \(48 ticks\)/)).toBeInTheDocument();
 
     const pts49 = Array.from({ length: 49 }, (_, i) => 10000 + i);
     rerender(<EquityCurveChart values={pts49} initialValue={10000} totalTicks={49} />);
@@ -108,7 +108,8 @@ describe("Charts", () => {
       />,
     );
     expect(container.textContent).not.toContain("-0.0%");
-    expect(container.textContent).toContain("+0.0%");
+    expect(container.textContent).not.toContain("+0.0%");
+    expect(container.textContent).toContain("0%");
   });
 
   it("right-aligns shorter series to the end of MultiSeriesChart date window", () => {

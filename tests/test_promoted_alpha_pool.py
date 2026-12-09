@@ -182,7 +182,8 @@ def test_repo_promoted_alpha_registry_passes_integrity_causality_and_neutrality(
     if not reg.models:
         return
 
-    now_ms, _, candles, funding = _make_synthetic_live_inputs(hours=240)
+    # 30-day synthetic window (720h) gives seasonal/weekly-lag models full post-warmup activity.
+    now_ms, _, candles, funding = _make_synthetic_live_inputs(hours=720)
     market = pool.build_live_8feat_wide_market(
         candles,
         funding,

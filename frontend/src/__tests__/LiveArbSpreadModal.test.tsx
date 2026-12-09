@@ -346,13 +346,13 @@ describe("LiveArbSpreadModal", () => {
     );
 
     const dialog = screen.getByRole("dialog", { name: /XPL — Gate\.io ↔ Bitget/i });
-    expect(within(dialog).getByText(/Gate\.io: \$0\.42150 \(\+79\.2%\) · Bitget: \$0\.42140 \(\+15\.1%\)/)).toBeInTheDocument();
-    expect(within(dialog).getByText(/Gate\.io \+79\.2% · Bitget \+15\.1%/)).toBeInTheDocument();
+    expect(within(dialog).getByText(/Gate\.io: \$0\.42150 \(\+79%\) · Bitget: \$0\.42140 \(\+15\.1%\)/)).toBeInTheDocument();
+    expect(within(dialog).getByText(/Gate\.io \+79% · Bitget \+15\.1%/)).toBeInTheDocument();
     expect(within(dialog).getByText(/Gate\.io mark deviates/)).toBeInTheDocument();
-    expect(within(dialog).getByText(/Gate\.io \$3\.40M \/ Bitget \$5\.80M/)).toBeInTheDocument();
+    expect(within(dialog).getByText(/Gate\.io \$3\.4M \/ Bitget \$5\.8M/)).toBeInTheDocument();
     expect(within(dialog).getByText(/Gate\.io settles every 4h while Bitget settles every 8h/)).toBeInTheDocument();
     expect(within(dialog).queryByText(/Hyperliquid mark deviates/)).toBeNull();
     expect(within(dialog).queryByText(/HL settles every/)).toBeNull();
-    expect(within(dialog).queryByText(/HL \$3\.40M/)).toBeNull();
+    expect(within(dialog).queryByText(/HL \$3\.4M/)).toBeNull();
   });
 });
