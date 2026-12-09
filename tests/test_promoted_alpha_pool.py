@@ -753,3 +753,21 @@ def test_tracker_realized_funding_interval_and_flat_entry_cost(tmp_path: Path) -
     )
     assert rec_reenter["equity"] == pytest.approx(0.9995, abs=1e-6)
     assert rec_reenter["ret_hist"] == [pytest.approx(-0.0005, abs=1e-6)]
+
+    # 4. Consecutive flat -> flat hourly interval must record zero return, BTC return, and elapsed live_hours
+    rec_flat_hold = pool._update_model_tracker_entry(
+        {**rec_flat, "last_prices": {"BTC": 60000.0}, "live_hours": 10.0},
+        entry=entry,
+        new_weights={},
+        latest_prices={"ETH": 2000.0, "SOL": 100.0, "BTC": 60600.0},
+        latest_rates={"ETH": 0.0, "SOL": 0.0},
+        funding_by_coin={},
+        now_ms=t1 + HOUR_MS,
+        policy=reg.policy,
+        runtime_error=None,
+    )
+    assert rec_flat_hold["equity"] == pytest.approx(1.0, abs=1e-6)
+    assert rec_flat_hold["live_hours"] == pytest.approx(11.0, abs=1e-3)
+    assert rec_flat_hold["ret_hist"] == [pytest.approx(0.0, abs=1e-8)]
+    assert rec_flat_hold["btc_hist"] == [pytest.approx(0.01, abs=1e-6)]
+    assert rec_flat_hold["dt_hist"] == [pytest.approx(1.0, abs=1e-4)]

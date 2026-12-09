@@ -712,9 +712,13 @@ def _update_model_tracker_entry(
     cost_pnl = -(turnover * (policy.tracker_turnover_cost_bps / 10_000.0))
 
     has_holding_period = elapsed_h >= 0.45 and bool(prev_weights) and bool(prev_prices)
-    has_flat_reentry_period = elapsed_h >= 0.45 and not prev_weights and turnover > _EPS
+    is_post_quarantine_idle = (
+        not prev_weights
+        and not new_weights
+        and (entry.status == "quarantined" or preserve_consec_errors)
+    )
 
-    if has_holding_period or has_flat_reentry_period:
+    if elapsed_h >= 0.45 and bool(latest_prices) and not is_post_quarantine_idle:
         price_pnl = 0.0
         fund_pnl = 0.0
         if has_holding_period:
