@@ -41,6 +41,24 @@ def test_overview_strips_engine_internal_ring_buffers_preserving_contract(tmp_pa
             "positions": {},
         },
     )
+    _write_json(
+        tmp_path / "hl_mm_paper_queue" / "summary.json",
+        {
+            "mode": "paper",
+            "equity_usd": 10_000.0,
+            "summaries": {
+                "BTC": {
+                    "coin": "BTC",
+                    "fills_count": 5,
+                    "quote_lifetimes_ms": [120] * 50,
+                    "tkan_inference_latencies_us": [42] * 50,
+                    "pending_60s_markouts": [{"ts": 1}] * 10,
+                    "tkan_state": {"buf": [0.1] * 20},
+                    "model_challengers": {"ridge": {"ic": 0.01}},
+                }
+            },
+        },
+    )
     app = create_app(data_root=tmp_path, warmup=False)
     client = TestClient(app)
 
@@ -58,6 +76,35 @@ def test_overview_strips_engine_internal_ring_buffers_preserving_contract(tmp_pa
     sp = body["spot_perp_paper"]
     assert sp["equity_usd"] == 40_000.0
     assert "funding_history_by_symbol" not in sp
+
+    assert "hip3_paper_ticks" not in body
+    assert "spot_perp_paper_ticks" not in body
+
+    mm_btc = body["mm_paper_queue"]["summaries"]["BTC"]
+    assert mm_btc["fills_count"] == 5
+    for heavy_k in ("quote_lifetimes_ms", "tkan_inference_latencies_us", "pending_60s_markouts", "tkan_state", "model_challengers"):
+        assert heavy_k not in mm_btc
+
+
+def test_overview_and_doctor_share_cached_24h_payload(tmp_path: Path, monkeypatch) -> None:
+    import hl_quant.api.app as api_app
+
+    calls = 0
+    orig = api_app.build_doctor_diagnostics_payload
+
+    def counting_doctor(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        return orig(*args, **kwargs)
+
+    monkeypatch.setattr(api_app, "build_doctor_diagnostics_payload", counting_doctor)
+    app = create_app(data_root=tmp_path, warmup=False)
+    client = TestClient(app)
+
+    assert client.get("/api/v1/overview").status_code == 200
+    assert calls == 1
+    assert client.get("/api/v1/diagnostics/doctor").status_code == 200
+    assert calls == 1, "diagnostics/doctor?window=24h should reuse overview's cached doctor payload"
 
 
 def test_yaml_config_cache_returns_isolated_copies_and_invalidates_on_change(tmp_path: Path) -> None:

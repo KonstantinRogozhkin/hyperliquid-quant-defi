@@ -1926,6 +1926,19 @@ def create_app(
             "oracle_div_history_by_key",
             "median_oracle_div_bps_by_key",
             "funding_history_by_symbol",
+            "ewma_apr_by_key",
+            "spread_streaks",
+            "gate_hourly_buckets",
+        }
+    )
+    _OVERVIEW_TOP_LEVEL_UNUSED_TICKS = ("hip3_paper_ticks", "spot_perp_paper_ticks")
+    _OVERVIEW_MM_SUMMARY_HEAVY_KEYS = frozenset(
+        {
+            "quote_lifetimes_ms",
+            "tkan_inference_latencies_us",
+            "pending_60s_markouts",
+            "tkan_state",
+            "model_challengers",
         }
     )
     _OVERVIEW_PAPER_STATE_KEYS = (
@@ -1947,10 +1960,10 @@ def create_app(
     def _strip_overview_internal_bloat(doc: dict[str, Any]) -> dict[str, Any]:
         """Drop high-volume engine-internal ring buffers from HTTP /overview responses.
 
-        Disk state files (read directly by ``/api/v1/positions/spread-history``) and internal
-        diagnostics/payback builders are unaffected.
+        Disk state files (read directly by ``/api/v1/positions/spread-history`` and ``/api/v1/hip3``)
+        and internal diagnostics/payback builders are unaffected.
         """
-        out = dict(doc)
+        out = {k: v for k, v in doc.items() if k not in _OVERVIEW_TOP_LEVEL_UNUSED_TICKS}
         for key in _OVERVIEW_PAPER_STATE_KEYS:
             val = out.get(key)
             if not isinstance(val, dict):
@@ -1969,6 +1982,21 @@ def create_app(
                 if changed:
                     trimmed["positions"] = clean_pos
             out[key] = trimmed
+        for mm_key in ("mm_session", "mm_paper_queue"):
+            mm_val = out.get(mm_key)
+            if not isinstance(mm_val, dict):
+                continue
+            sums = mm_val.get("summaries")
+            if isinstance(sums, dict) and sums:
+                clean_sums = {
+                    c_k: (
+                        {sk: sv for sk, sv in c_v.items() if sk not in _OVERVIEW_MM_SUMMARY_HEAVY_KEYS}
+                        if isinstance(c_v, dict)
+                        else c_v
+                    )
+                    for c_k, c_v in sums.items()
+                }
+                out[mm_key] = {**mm_val, "summaries": clean_sums}
         return out
 
     def _build_overview_response_bytes(ov_etag: str) -> bytes:
@@ -1978,13 +2006,15 @@ def create_app(
                     return overview_response_cache["json_bytes"]
             full = _build_overview_payload(sanitized=True)
             doc_flags = _cached_subroute(
-                "overview_health_flags",
+                "doctor:24h:",
                 lambda: build_doctor_diagnostics_payload(
                     resolved_data_root,
+                    window="24h",
                     build_sha=resolved_sha,
                     built_at=resolved_built_at,
+                    epoch_id=None,
                     overview=full,
-                    analytics=_build_analytics_cached(sanitized=False),
+                    analytics=_build_analytics_cached(sanitized=True),
                 ),
                 include_freshness=True,
             )
@@ -2072,13 +2102,15 @@ def create_app(
             )
         full = _build_overview_payload(sanitized=True)
         doc_flags = _cached_subroute(
-            "overview_health_flags",
+            "doctor:24h:",
             lambda: build_doctor_diagnostics_payload(
                 resolved_data_root,
+                window="24h",
                 build_sha=resolved_sha,
                 built_at=resolved_built_at,
+                epoch_id=None,
                 overview=full,
-                analytics=_build_analytics_cached(sanitized=False),
+                analytics=_build_analytics_cached(sanitized=True),
             ),
             include_freshness=True,
         )

@@ -1,6 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { LATEST_CHANGELOG_ID } from "./changelogMeta";
-import { CommandPalette } from "./components/CommandPalette";
 import { HomeWorkspace } from "./components/HomeWorkspace";
 import {
   formatCircuitBreakerReasons,
@@ -52,6 +51,9 @@ const StrategyDetailModal = lazy(() =>
 );
 const SystemWorkspace = lazy(() =>
   import("./components/SystemWorkspace").then((m) => ({ default: m.SystemWorkspace })),
+);
+const CommandPalette = lazy(() =>
+  import("./components/CommandPalette").then((m) => ({ default: m.CommandPalette })),
 );
 
 export {
@@ -926,20 +928,24 @@ function Desk() {
         </main>
       </div>
 
-      <CommandPalette
-        open={paletteOpen}
-        onClose={() => setPaletteOpen(false)}
-        data={data}
-        proMode={proMode}
-        onTogglePro={() => setUiMode(proMode ? "simple" : "pro")}
-        onRefresh={() => void loadAll()}
-        onNavigate={navigate}
-        onSelectDeal={(deal) => {
-          setPendingDealKey(`${deal.strategy_id}|${deal.symbol}`);
-          navigate("portfolio", "summary");
-        }}
-        onSelectStrategy={(strategyId) => setQuickStrategyId(strategyId)}
-      />
+      {paletteOpen && (
+        <Suspense fallback={null}>
+          <CommandPalette
+            open={paletteOpen}
+            onClose={() => setPaletteOpen(false)}
+            data={data}
+            proMode={proMode}
+            onTogglePro={() => setUiMode(proMode ? "simple" : "pro")}
+            onRefresh={() => void loadAll()}
+            onNavigate={navigate}
+            onSelectDeal={(deal) => {
+              setPendingDealKey(`${deal.strategy_id}|${deal.symbol}`);
+              navigate("portfolio", "summary");
+            }}
+            onSelectStrategy={(strategyId) => setQuickStrategyId(strategyId)}
+          />
+        </Suspense>
+      )}
 
       {quickStrategyId && (
         <Suspense fallback={null}>

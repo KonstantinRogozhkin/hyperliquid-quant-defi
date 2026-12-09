@@ -25,6 +25,9 @@ export default defineConfig({
           if (id.includes("/src/strategyGuides.ts")) {
             return "strategy-guides";
           }
+          if (id.includes("/src/glossary.ts")) {
+            return "glossary";
+          }
           return undefined;
         },
       },
