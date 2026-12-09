@@ -667,3 +667,89 @@ def test_eval_budget_checkpoints_errors_and_skips_runtime_quarantined(
     assert snap3.quarantined_models == 1
     assert snap3.active_models == 1
     assert len(snap3.weights) >= 4
+
+
+def test_tracker_realized_funding_interval_and_flat_entry_cost(tmp_path: Path) -> None:
+    """Per-model tracker must sum realized funding inside (prev_ms, now_ms] and charge entry cost from flat."""
+    reg_dir = tmp_path / "promoted_alphas"
+    m1 = _write_model_bundle(
+        reg_dir, public_id="hl_fund01", name="fund_accrual", direction="intraday_structure", source=CLV_8FEAT_STRATEGY
+    )
+    (reg_dir / "registry.json").write_text(
+        json.dumps({"schema": "hl_promoted_alpha_registry_v1", "models": [m1]}),
+        encoding="utf-8",
+    )
+    reg = pool.load_promoted_alpha_registry(reg_dir)
+    entry = reg.models[0]
+
+    # 1. Flat -> nonzero initial entry (prev_ms == 0) must charge unit-gross entry cost (5 bps -> equity 0.9995)
+    t0 = 1_760_000_000_000 - (1_760_000_000_000 % HOUR_MS) + 600_000  # HH:10
+    rec_init = pool._update_model_tracker_entry(
+        {},
+        entry=entry,
+        new_weights={"ETH": 0.5, "SOL": -0.5},
+        latest_prices={"ETH": 2000.0, "SOL": 100.0, "BTC": 60000.0},
+        latest_rates={"ETH": 0.0, "SOL": 0.0},
+        funding_by_coin={},
+        now_ms=t0,
+        policy=reg.policy,
+        runtime_error=None,
+    )
+    assert rec_init["equity"] == pytest.approx(0.9995, abs=1e-6)
+    assert rec_init["live_hours"] == 0.0
+
+    # 2. Multi-hour holding gap across 3 distinct settlements: must sum ACTUAL interval settlements, not latest*3
+    t1 = t0 + 3 * HOUR_MS
+    base_hr = (t0 // HOUR_MS) * HOUR_MS
+    funding_rows = {
+        "ETH": [
+            {"time": base_hr, "fundingRate": 0.0500},  # before prev_ms (must NOT be accrued)
+            {"time": base_hr + HOUR_MS, "fundingRate": 0.0100},  # crossed #1
+            {"time": base_hr + 2 * HOUR_MS, "fundingRate": 0.0200},  # crossed #2
+            {"time": base_hr + 3 * HOUR_MS, "fundingRate": 0.0300},  # crossed #3
+        ],
+        "SOL": [
+            {"time": base_hr + HOUR_MS, "fundingRate": 0.0},
+            {"time": base_hr + 2 * HOUR_MS, "fundingRate": 0.0},
+            {"time": base_hr + 3 * HOUR_MS, "fundingRate": 0.0},
+        ],
+    }
+    # Flat prices and unchanged weights -> turnover == 0, price_pnl == 0; ETH long 0.5 pays -(0.5 * (0.01+0.02+0.03)) = -0.03
+    rec_hold = pool._update_model_tracker_entry(
+        rec_init,
+        entry=entry,
+        new_weights={"ETH": 0.5, "SOL": -0.5},
+        latest_prices={"ETH": 2000.0, "SOL": 100.0, "BTC": 60000.0},
+        latest_rates={"ETH": 0.0999, "SOL": 0.0},  # bogus fallback rate that would produce -0.14985 if used!
+        funding_by_coin=funding_rows,
+        now_ms=t1,
+        policy=reg.policy,
+        runtime_error=None,
+    )
+    expected_eq = 0.9995 * (1.0 - 0.03)
+    assert rec_hold["equity"] == pytest.approx(expected_eq, abs=1e-5)
+
+    # 3. Re-entry from flat after 1 hour must charge 5 bps cost AND record in ret_hist + live_hours
+    rec_flat = {
+        **rec_hold,
+        "last_weights": {},
+        "last_tick_ms": t1,
+        "equity": 1.0,
+        "hwm": 1.0,
+        "ret_hist": [],
+        "btc_hist": [],
+        "dt_hist": [],
+    }
+    rec_reenter = pool._update_model_tracker_entry(
+        rec_flat,
+        entry=entry,
+        new_weights={"ETH": 0.5, "SOL": -0.5},
+        latest_prices={"ETH": 2000.0, "SOL": 100.0, "BTC": 60000.0},
+        latest_rates={"ETH": 0.0, "SOL": 0.0},
+        funding_by_coin={},
+        now_ms=t1 + HOUR_MS,
+        policy=reg.policy,
+        runtime_error=None,
+    )
+    assert rec_reenter["equity"] == pytest.approx(0.9995, abs=1e-6)
+    assert rec_reenter["ret_hist"] == [pytest.approx(-0.0005, abs=1e-6)]

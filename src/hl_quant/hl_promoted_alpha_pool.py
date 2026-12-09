@@ -631,6 +631,46 @@ def _is_runtime_quarantined_record(
     return consec_errs >= policy.quarantine_max_runtime_errors
 
 
+def _compute_realized_funding_rate_sum(
+    rows: Sequence[Mapping[str, Any]],
+    *,
+    start_ms: int,
+    end_ms: int,
+    fallback_hourly_rate: float,
+    cap_hours: float = 24.0,
+) -> tuple[float, int]:
+    """Sum realized hourly funding rates over crossed ``:00`` settlements in ``(start_ms, end_ms]``.
+
+    Mirrors :func:`hl_quant.hl_xsec_alpha_paper._compute_realized_funding_rate_sum`: sums actual
+    settlement rows inside the holding interval and falls back to ``fallback_hourly_rate`` only
+    for crossed settlement hours missing from ``rows``.
+    """
+    settled_h = max(0, int(pc.settled_hours_between(start_ms, end_ms, cap_hours=cap_hours)))
+    if settled_h <= 0:
+        return 0.0, 0
+    end_hour = int(end_ms) // MS_PER_HOUR
+    start_hour = max(int(start_ms) // MS_PER_HOUR, end_hour - settled_h)
+    realized_by_hour: dict[int, float] = {}
+    for row in rows:
+        if not isinstance(row, Mapping):
+            continue
+        try:
+            ts = int(float(row.get("time", row.get("ts_ms", row.get("time_ms", row.get("t", 0))))))
+            fr = float(row.get("fundingRate", row.get("funding_rate", row.get("rate", math.nan))))
+        except (TypeError, ValueError):
+            continue
+        if ts <= 0 or ts <= start_ms or ts > end_ms or not math.isfinite(fr):
+            continue
+        nearest_h = int(round(ts / MS_PER_HOUR))
+        bucket_h = nearest_h if abs(ts - nearest_h * MS_PER_HOUR) <= 300_000 else (ts // MS_PER_HOUR)
+        if start_hour < bucket_h <= end_hour:
+            realized_by_hour[bucket_h] = fr
+    total_rate = 0.0
+    for h_bucket in range(start_hour + 1, end_hour + 1):
+        total_rate += realized_by_hour.get(h_bucket, fallback_hourly_rate)
+    return total_rate, settled_h
+
+
 def _update_model_tracker_entry(
     rec: dict[str, Any],
     *,
@@ -638,6 +678,7 @@ def _update_model_tracker_entry(
     new_weights: dict[str, float],
     latest_prices: Mapping[str, float],
     latest_rates: Mapping[str, float],
+    funding_by_coin: Mapping[str, Sequence[Mapping[str, Any]]] | None = None,
     now_ms: int,
     policy: PromotedAlphaPolicy,
     runtime_error: str | None,
@@ -666,25 +707,35 @@ def _update_model_tracker_entry(
     if prev_ms > 0 and now_ms > prev_ms:
         elapsed_h = min(24.0, (now_ms - prev_ms) / float(MS_PER_HOUR))
 
-    if elapsed_h >= 0.45 and prev_weights and prev_prices:
+    all_coins = set(prev_weights.keys()) | set(new_weights.keys())
+    turnover = sum(abs(_f(new_weights.get(c), 0.0) - _f(prev_weights.get(c), 0.0)) for c in all_coins)
+    cost_pnl = -(turnover * (policy.tracker_turnover_cost_bps / 10_000.0))
+
+    has_holding_period = elapsed_h >= 0.45 and bool(prev_weights) and bool(prev_prices)
+    has_flat_reentry_period = elapsed_h >= 0.45 and not prev_weights and turnover > _EPS
+
+    if has_holding_period or has_flat_reentry_period:
         price_pnl = 0.0
         fund_pnl = 0.0
-        settled_h = max(0, int(pc.settled_hours_between(prev_ms, now_ms, cap_hours=24.0)))
-        for coin, w_raw in prev_weights.items():
-            w = _f(w_raw, 0.0)
-            if abs(w) <= _EPS:
-                continue
-            p0 = _f(prev_prices.get(coin), 0.0)
-            p1 = _f(latest_prices.get(coin), 0.0)
-            if p0 > 0.0 and p1 > 0.0:
-                price_pnl += w * (p1 / p0 - 1.0)
-            if settled_h > 0:
-                r_h = _f(latest_rates.get(coin), 0.0)
-                fund_pnl += -w * r_h * settled_h
+        if has_holding_period:
+            for coin, w_raw in prev_weights.items():
+                w = _f(w_raw, 0.0)
+                if abs(w) <= _EPS:
+                    continue
+                p0 = _f(prev_prices.get(coin), 0.0)
+                p1 = _f(latest_prices.get(coin), 0.0)
+                if p0 > 0.0 and p1 > 0.0:
+                    price_pnl += w * (p1 / p0 - 1.0)
+                rate_sum, _ = _compute_realized_funding_rate_sum(
+                    (funding_by_coin or {}).get(coin) or (),
+                    start_ms=prev_ms,
+                    end_ms=now_ms,
+                    fallback_hourly_rate=_f(latest_rates.get(coin), 0.0),
+                    cap_hours=24.0,
+                )
+                if rate_sum != 0.0:
+                    fund_pnl += -w * rate_sum
 
-        all_coins = set(prev_weights.keys()) | set(new_weights.keys())
-        turnover = sum(abs(_f(new_weights.get(c), 0.0) - _f(prev_weights.get(c), 0.0)) for c in all_coins)
-        cost_pnl = -(turnover * (policy.tracker_turnover_cost_bps / 10_000.0))
         net_ret = max(-0.25, min(0.25, price_pnl + fund_pnl + cost_pnl))
 
         btc_p0 = _f(prev_prices.get("BTC"), 0.0)
@@ -699,6 +750,14 @@ def _update_model_tracker_entry(
         ret_hist = (ret_hist + [round(net_ret, 8)])[-_MAX_TRACKER_RETURNS:]
         btc_hist = (btc_hist + [round(btc_ret, 8)])[-_MAX_TRACKER_RETURNS:]
         dt_hist = (dt_hist + [round(elapsed_h, 4)])[-_MAX_TRACKER_RETURNS:]
+    elif not prev_weights and turnover > _EPS:
+        # Initial entry from flat (or intra-hour entry): charge entry turnover cost immediately
+        # without distorting live_hours or adding a zero-duration observation to ret_hist.
+        entry_ret = max(-0.25, min(0.25, cost_pnl))
+        equity *= max(1e-6, 1.0 + entry_ret)
+        hwm = max(hwm, equity)
+        cur_dd_pct = (equity / hwm - 1.0) * 100.0
+        max_dd_pct = min(max_dd_pct, cur_dd_pct)
 
     live_sharpe, live_btc_corr = _rolling_sharpe_and_btc_corr(ret_hist, btc_hist, dt_hist)
     live_total_return_pct = (equity - 1.0) * 100.0
@@ -953,6 +1012,7 @@ def evaluate_promoted_alpha_pool_snapshot(
             new_weights={},
             latest_prices=latest_prices,
             latest_rates=latest_rates,
+            funding_by_coin=funding_by_coin,
             now_ms=now_ms,
             policy=registry.policy,
             runtime_error=None,
@@ -1025,6 +1085,7 @@ def evaluate_promoted_alpha_pool_snapshot(
             new_weights=model_weights,
             latest_prices=latest_prices,
             latest_rates=latest_rates,
+            funding_by_coin=funding_by_coin,
             now_ms=now_ms,
             policy=registry.policy,
             runtime_error=runtime_error,
