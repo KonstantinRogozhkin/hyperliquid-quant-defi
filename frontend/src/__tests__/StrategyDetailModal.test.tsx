@@ -126,7 +126,7 @@ describe("StrategyDetailModal", () => {
     expect(dialog.querySelectorAll(".sd-score")).toHaveLength(6);
     expect(within(dialog).getByText("Hedged")).toBeInTheDocument();
     expect(within(dialog).getByText("0.04")).toBeInTheDocument();
-    expect(within(dialog).getByText("$100,000 / $200,000 · 50%")).toBeInTheDocument();
+    expect(within(dialog).getByText("$100 000 / $200 000 · 50%")).toBeInTheDocument();
 
     fireEvent.keyDown(window, { key: "ArrowRight" });
     expect(dialog.querySelectorAll(".sd-wf-row")).toHaveLength(7);
@@ -134,7 +134,7 @@ describe("StrategyDetailModal", () => {
 
     fireEvent.keyDown(window, { key: "ArrowRight" });
     expect(within(dialog).getByText("xyz:NVDA/xyz:AVGO")).toBeInTheDocument();
-    expect(within(dialog).getByText("$5,293")).toBeInTheDocument();
+    expect(within(dialog).getByText("$5 293")).toBeInTheDocument();
 
     fireEvent.keyDown(window, { key: "ArrowRight" });
     expect(within(dialog).getByText("Opened NVDA/AVGO")).toBeInTheDocument();

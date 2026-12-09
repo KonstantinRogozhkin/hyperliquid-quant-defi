@@ -11,6 +11,34 @@ export function num(v: unknown): number | null {
   return typeof v === "number" && Number.isFinite(v) ? v : null;
 }
 
+/** Format an integer string with space thousands grouping (no commas: "250567" -> "250 567"). */
+export function groupThousands(intStr: string): string {
+  return intStr.replace(/\B(?=(\d{3})+(?!\d))/g, " ");
+}
+
+/** Format an integer count/block/throughput with space grouping and no commas (e.g. 250567 -> "250 567"). */
+export function fmtInt(v: unknown, suffix = ""): string {
+  const n = num(v);
+  if (n === null) return "—";
+  const rounded = Math.round(n);
+  const sign = rounded < 0 ? "-" : "";
+  return `${sign}${groupThousands(String(Math.abs(rounded)))}${suffix}`;
+}
+
+/** Format a quantity or decimal number with space thousands grouping and trimmed trailing zeros. */
+export function fmtGrouped(v: unknown, maxDigits = 4): string {
+  const n = num(v);
+  if (n === null) return "—";
+  const effDigits = Math.max(0, maxDigits);
+  const abs = Math.abs(n);
+  const threshold = effDigits > 0 ? 0.5 * Math.pow(10, -effDigits) : 0.5;
+  if (abs < threshold) return "0";
+  const sign = n < 0 ? "-" : "";
+  const trimmed = trimZeros(abs.toFixed(effDigits));
+  const [intPart, fracPart] = trimmed.split(".");
+  return fracPart ? `${sign}${groupThousands(intPart)}.${fracPart}` : `${sign}${groupThousands(intPart)}`;
+}
+
 /** Strip insignificant trailing decimal zeros while preserving scientific-notation exponents. */
 function trimZeros(formatted: string): string {
   const expIdx = formatted.search(/[eE]/);
@@ -60,11 +88,11 @@ export function fmtUsd(v: unknown, digits = 2): string {
     const d = abs >= 10_000_000 ? 1 : 2;
     return `${sign}$${trimZeros((abs / 1_000_000).toFixed(d))}M`;
   }
-  // No pennies on dollar amounts >= $1: show crisp whole dollars ($92,779, $70, -$5)
+  // No pennies on dollar amounts >= $1: show crisp whole dollars with space grouping ($92 779, $70, -$5)
   if (abs >= 1 || digits <= 0) {
     const rounded = Math.round(abs);
     if (rounded === 0) return "$0";
-    return `${sign}$${rounded.toLocaleString("en-US", { maximumFractionDigits: 0 })}`;
+    return `${sign}$${groupThousands(String(rounded))}`;
   }
   // Sub-dollar real fees / micro fills ($0.05 .. $0.99): up to 2 clean decimals without trailing zero
   const maxD = Math.min(2, Math.max(1, digits));
@@ -129,11 +157,15 @@ export function fmtBeta(v: unknown): string {
   return `${rounded > 0 ? "+" : ""}${trimZeros(rounded.toFixed(2))}`;
 }
 
-/** Format unit asset prices with clean significant figures (no trailing-zero padding). */
+/** Format unit asset prices with clean significant figures (no trailing-zero padding or commas). */
 export function fmtPx(v: unknown): string {
   const n = num(v);
   if (n === null || n <= 0) return "—";
-  if (n >= 1000) return n.toLocaleString("en-US", { maximumFractionDigits: 2 });
+  if (n >= 1000) {
+    const trimmed = trimZeros(n.toFixed(2));
+    const [intPart, fracPart] = trimmed.split(".");
+    return fracPart ? `${groupThousands(intPart)}.${fracPart}` : groupThousands(intPart);
+  }
   if (n >= 10) return trimZeros(n.toFixed(2));
   if (n >= 1) return trimZeros(n.toFixed(3));
   if (n >= 0.1) return trimZeros(n.toFixed(4));

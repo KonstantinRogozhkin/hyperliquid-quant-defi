@@ -1407,9 +1407,9 @@ def create_app(
         payload["promoted_alpha_pool_paper"] = _read_json(
             resolved_data_root / "hl_promoted_alpha_pool_paper" / "state.json"
         )
-        payload["promoted_alpha_pool_summary"] = _read_json(
-            resolved_data_root / "hl_promoted_alpha_pool_paper" / "pool_summary.json"
-        )
+        from hl_quant.hl_promoted_alpha_pool import build_promoted_alphas_view
+
+        payload["promoted_alpha_pool_summary"] = build_promoted_alphas_view(resolved_data_root)
         if payload.get("yield_stack") is None:
             payload["yield_stack"] = _read_json(resolved_data_root / "hl_hyperevm_yield_stack" / "snapshot.json")
         if payload.get("hlp_hedge") is None:
@@ -3158,82 +3158,11 @@ def create_app(
     @app.get("/api/v1/promoted-alphas")
     def promoted_alphas(response: Response) -> dict[str, Any]:
         """Read-only promoted neutral alpha registry and live pool tracker status."""
-        from hl_quant.hl_promoted_alpha_pool import load_promoted_alpha_registry
+        from hl_quant.hl_promoted_alpha_pool import build_promoted_alphas_view
 
         _no_store(response)
-        summary = _read_json(resolved_data_root / "hl_promoted_alpha_pool_paper" / "pool_summary.json")
-        sleeve_state = _read_json(resolved_data_root / "hl_promoted_alpha_pool_paper" / "state.json")
-        if isinstance(summary, dict):
-            payload: dict[str, Any] = {
-                **summary,
-                "source": "live_pool_summary",
-                "sleeve_equity_usd": sleeve_state.get("equity_usd") if isinstance(sleeve_state, dict) else None,
-                "sleeve_total_return_pct": (
-                    sleeve_state.get("total_return_pct") if isinstance(sleeve_state, dict) else None
-                ),
-            }
-            return _sanitize_json_inner(payload, expose_addr=False)
-
-        reg = load_promoted_alpha_registry()
-        tier_counts = {"shadow": 0, "sandbox": 0, "core": 0}
-        quarantined = 0
-        retired = 0
-        models_out: list[dict[str, Any]] = []
-        for m in reg.models:
-            if m.status == "retired":
-                retired += 1
-            elif m.status == "quarantined":
-                quarantined += 1
-            else:
-                tier_counts[m.tier] = tier_counts.get(m.tier, 0) + 1
-            models_out.append(
-                {
-                    "public_id": m.public_id,
-                    "name": m.name,
-                    "direction": m.direction,
-                    "registry_tier": m.tier,
-                    "effective_tier": m.tier,
-                    "stage_verified": m.stage_verified,
-                    "promoted_at_utc": m.promoted_at_utc,
-                    "code_sha256": m.code_sha256[:12],
-                    "status": m.status,
-                    "quarantined": m.status == "quarantined",
-                    "quarantine_reason": None,
-                    "active_signal": False,
-                    "ensemble_share": 0.0,
-                    "live_hours": 0.0,
-                    "live_total_return_pct": 0.0,
-                    "live_max_dd_pct": 0.0,
-                    "live_sharpe": None,
-                    "live_btc_corr": None,
-                    "t0_stressed_sharpe": m.metrics.get("t0_stressed_sharpe"),
-                    "t0_lag1h_sharpe": m.metrics.get("t0_lag1h_sharpe"),
-                    "oou_stressed_sharpe": m.metrics.get("oou_stressed_sharpe"),
-                    "novelty_deg": m.metrics.get("novelty_deg"),
-                }
-            )
-        fallback_payload: dict[str, Any] = {
-            "schema": "hl_promoted_alpha_pool_summary_v1",
-            "source": "registry_manifest",
-            "updated_at_utc": reg.updated_at_utc,
-            "last_replenished_date_utc": reg.last_replenished_date_utc,
-            "registry_updated_at_utc": reg.updated_at_utc,
-            "total_models": len(reg.models),
-            "active_models": sum(tier_counts.values()),
-            "quarantined_models": quarantined,
-            "retired_models": retired,
-            "tier_counts": tier_counts,
-            "internal_netting_pct": 0.0,
-            "bars_used": 0,
-            "coins_used": 0,
-            "integrity_errors": list(reg.integrity_errors),
-            "models": models_out,
-            "sleeve_equity_usd": sleeve_state.get("equity_usd") if isinstance(sleeve_state, dict) else None,
-            "sleeve_total_return_pct": (
-                sleeve_state.get("total_return_pct") if isinstance(sleeve_state, dict) else None
-            ),
-        }
-        return _sanitize_json_inner(fallback_payload, expose_addr=False)
+        payload = build_promoted_alphas_view(resolved_data_root)
+        return _sanitize_json_inner(payload, expose_addr=False)
 
     return app
 

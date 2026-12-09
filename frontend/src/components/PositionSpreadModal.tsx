@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { GlossaryKey } from "../glossary";
-import { fmtPct, fmtUsd, fx, num, signCls } from "../helpers";
+import { fmtPct, fmtPx, fmtUsd, fx, num, signCls } from "../helpers";
+export { fmtPx };
 import { useLang } from "../i18n";
 import type { PaybackOpenPositionRow, PositionSpreadPayload, PositionSpreadPoint } from "../types";
 import { InfoTip, Tip } from "./Tooltip";
@@ -48,15 +49,6 @@ export function LegChip({ side, label }: { side: "long" | "short"; label: string
       <span className="leg-chip-sym">{label}</span>
     </span>
   );
-}
-
-export function fmtPx(v: number | null | undefined): string {
-  if (v === null || v === undefined || !Number.isFinite(v)) return "—";
-  const a = Math.abs(v);
-  if (a >= 1000) return v.toLocaleString("en-US", { maximumFractionDigits: 1, minimumFractionDigits: 1 });
-  if (a >= 10) return v.toFixed(3);
-  if (a >= 1) return v.toFixed(4);
-  return v.toPrecision(5);
 }
 
 export function fmtTs(ms: number, withDate = true): string {

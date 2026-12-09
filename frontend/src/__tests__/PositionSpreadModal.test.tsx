@@ -83,9 +83,10 @@ describe("PositionSpreadModal helpers", () => {
     expect(isReserveDeal(row({ strategy_id: "autopilot", symbol: "HLP Savings (31.0%)", direction: "Direct HLP Vault Reserve" }))).toBe(true);
     expect(isReserveDeal(row({ strategy_id: "spot_perp_paper", symbol: "HLP Vault", direction: "Idle USDC Reserve" }))).toBe(true);
     expect(isReserveDeal(row({ strategy_id: "autopilot", symbol: "BTC (CTA)", direction: "Short Perp TSMOM" }))).toBe(false);
-    expect(fmtPx(91234.56)).toBe("91,234.6");
-    expect(fmtPx(3.52)).toBe("3.5200");
-    expect(fmtPx(0.000012345)).toBe("0.000012345");
+    expect(fmtPx(91234.56)).toBe("91 234.56");
+    expect(fmtPx(91000)).toBe("91 000");
+    expect(fmtPx(3.52)).toBe("3.52");
+    expect(fmtPx(0.000012345)).toBe("0.00001234");
   });
 });
 
@@ -106,7 +107,7 @@ describe("PositionSpreadModal", () => {
     const move = kpiValues.find((el) => el.textContent === "-5.8bps");
     expect(move?.className).toContain("pos");
     expect(within(dialog).getByText("≈ +$1")).toBeInTheDocument();
-    expect(within(dialog).getByText("3.5000 → 3.5200")).toBeInTheDocument();
+    expect(within(dialog).getByText("3.5 → 3.52")).toBeInTheDocument();
     expect(within(dialog).getByText(/candles:hl · candles:lighter · engine_last_mark/)).toBeInTheDocument();
     // every KPI carries a plain-language info tooltip
     expect(dialog.querySelectorAll(".dm-kpi .tip-icon").length).toBe(dialog.querySelectorAll(".dm-kpi").length);
@@ -176,7 +177,7 @@ describe("PositionSpreadModal", () => {
     await screen.findByRole("img", { name: "Leg prices and spread over time" });
     expect(screen.queryByText("spread, bps")).toBeNull();
     expect(screen.queryByText("Spread now")).toBeNull();
-    expect(screen.getByText(/entry 91,000.0/)).toBeInTheDocument();
+    expect(screen.getByText(/entry 91 000$/)).toBeInTheDocument();
   });
 });
 

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   fmtBps as fmtBpsShared,
+  fmtGrouped,
   fmtPct,
   fmtPx,
   fmtSignedUsd,
@@ -1061,10 +1062,10 @@ export function LiveAccountTab({
                                         <strong>{b.coin}</strong> <span className="badge">SPOT</span>
                                       </td>
                                       <td className="num">
-                                        {b.total.toLocaleString("en-US", { maximumFractionDigits: 4 })}
+                                        {fmtGrouped(b.total, 4)}
                                       </td>
                                       <td className="num muted">
-                                        {b.hold.toLocaleString("en-US", { maximumFractionDigits: 4 })}
+                                        {fmtGrouped(b.hold, 4)}
                                       </td>
                                       <td className="num">{fmtUsd(b.value_usd)}</td>
                                     </tr>

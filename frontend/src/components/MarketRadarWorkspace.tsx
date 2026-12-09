@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
-import { cascadeBiasLabel, fmtBps, fmtPct, fmtPriceUsd, fmtUsd, fx, num, signCls } from "../helpers";
+import { cascadeBiasLabel, fmtBps, fmtInt, fmtPct, fmtPriceUsd, fmtUsd, fx, num, signCls } from "../helpers";
 import { useLang } from "../i18n";
 import type { OverviewPayload } from "../types";
 import { decodeReason, splitReasons } from "../scannerReasons";
@@ -453,7 +453,7 @@ export function MarketRadarWorkspace({
           <KpiLabel k="kpiEvmChain" />
           <div className="kpi-value">
             {num(data?.hyperevm?.chain?.block_number) !== null
-              ? `#${(num(data?.hyperevm?.chain?.block_number) as number).toLocaleString("en-US")}`
+              ? `#${fmtInt(data?.hyperevm?.chain?.block_number)}`
               : "—"}
           </div>
           <div className="kpi-sub">

@@ -346,7 +346,7 @@ describe("LiveArbSpreadModal", () => {
     );
 
     const dialog = screen.getByRole("dialog", { name: /XPL — Gate\.io ↔ Bitget/i });
-    expect(within(dialog).getByText(/Gate\.io: \$0\.42150 \(\+79%\) · Bitget: \$0\.42140 \(\+15\.1%\)/)).toBeInTheDocument();
+    expect(within(dialog).getByText(/Gate\.io: \$0\.4215 \(\+79%\) · Bitget: \$0\.4214 \(\+15\.1%\)/)).toBeInTheDocument();
     expect(within(dialog).getByText(/Gate\.io \+79% · Bitget \+15\.1%/)).toBeInTheDocument();
     expect(within(dialog).getByText(/Gate\.io mark deviates/)).toBeInTheDocument();
     expect(within(dialog).getByText(/Gate\.io \$3\.4M \/ Bitget \$5\.8M/)).toBeInTheDocument();

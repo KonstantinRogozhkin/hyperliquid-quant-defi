@@ -298,7 +298,7 @@ describe("4-Workspace UX v2, Simple/PRO mode & MetaMask SIWE", () => {
     await user.click(connectBtn);
 
     expect(personalSignCalls).toHaveLength(1);
-    expect(await screen.findByText("$15,250")).toBeInTheDocument();
+    expect(await screen.findByText("$15 250")).toBeInTheDocument();
     expect(screen.getByText("Admin Access")).toBeInTheDocument();
 
     // Switch sub-tabs inside clean wallet card (Active Orders & Spot & HLP)

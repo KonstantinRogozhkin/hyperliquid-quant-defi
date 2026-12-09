@@ -43,6 +43,7 @@ __all__ = [
     "PromotedAlphaRegistry",
     "PromotedAlphaPoolSnapshot",
     "build_live_8feat_wide_market",
+    "build_promoted_alphas_view",
     "evaluate_promoted_alpha_pool_snapshot",
     "load_promoted_alpha_registry",
     "resolve_registry_dir",
@@ -1179,3 +1180,140 @@ def evaluate_promoted_alpha_pool_snapshot(
             },
         )
     return snap
+
+
+def _parse_iso_utc(raw: str | None) -> datetime | None:
+    if not raw:
+        return None
+    text = str(raw).strip()
+    if not text:
+        return None
+    try:
+        dt = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+def build_promoted_alphas_view(
+    data_root: Path,
+    *,
+    registry_dir: str | Path | None = None,
+) -> dict[str, Any]:
+    """Build the unified read-only payload for `/api/v1/promoted-alphas`, `/api/v1/overview`, and metrics.
+
+    Merges live worker tracking from ``hl_promoted_alpha_pool_paper/pool_summary.json`` with the
+    Git-bundled ``config/promoted_alphas/registry.json`` so freshly deployed daily promotions
+    or retirements appear immediately instead of waiting up to 59 minutes for the next hourly ``:12`` tick.
+    """
+    sleeve_dir = data_root / "hl_promoted_alpha_pool_paper"
+    summary_raw = _read_json_dict(sleeve_dir / "pool_summary.json")
+    summary: dict[str, Any] | None = summary_raw if summary_raw else None
+    sleeve_raw = _read_json_dict(sleeve_dir / "state.json")
+    sleeve_state: dict[str, Any] | None = sleeve_raw if sleeve_raw else None
+
+    sleeve_equity_usd = sleeve_state.get("equity_usd") if sleeve_state else None
+    sleeve_total_return_pct = sleeve_state.get("total_return_pct") if sleeve_state else None
+
+    reg = load_promoted_alpha_registry(registry_dir)
+
+    summary_is_stale = False
+    if summary is not None:
+        summary_total = int(_f(summary.get("total_models"), 0.0))
+        summary_reg_ts = str(summary.get("registry_updated_at_utc") or "").strip()
+        if summary_total == 0 and bool(reg.models):
+            summary_is_stale = True
+        elif summary_reg_ts and reg.updated_at_utc:
+            reg_dt = _parse_iso_utc(reg.updated_at_utc)
+            sum_dt = _parse_iso_utc(summary_reg_ts)
+            if reg_dt is not None and sum_dt is not None:
+                summary_is_stale = reg_dt > sum_dt
+            else:
+                summary_is_stale = reg.updated_at_utc > summary_reg_ts
+
+    if summary is not None and not summary_is_stale:
+        return {
+            **summary,
+            "source": "live_pool_summary",
+            "sleeve_equity_usd": sleeve_equity_usd,
+            "sleeve_total_return_pct": sleeve_total_return_pct,
+        }
+
+    # Merge any existing live model tracker rows (for unchanged code hashes) onto the live registry.
+    prior_by_id: dict[str, Mapping[str, Any]] = {}
+    if summary is not None and isinstance(summary.get("models"), list):
+        for row in summary["models"]:
+            if isinstance(row, Mapping) and row.get("public_id"):
+                prior_by_id[str(row["public_id"])] = row
+
+    tier_counts: dict[str, int] = {"shadow": 0, "sandbox": 0, "core": 0}
+    quarantined = 0
+    retired = 0
+    models_out: list[dict[str, Any]] = []
+    for m in reg.models:
+        raw_prev = prior_by_id.get(m.public_id)
+        prev_sha = str(raw_prev.get("code_sha256") or "").strip() if raw_prev else ""
+        prev = raw_prev if (raw_prev is not None and (not prev_sha or prev_sha == m.code_sha256[:12])) else None
+        is_retired = m.status == "retired"
+        is_quar = (not is_retired) and (m.status == "quarantined" or bool(prev and prev.get("quarantined")))
+        eff_tier = str(prev.get("effective_tier") or m.tier) if (prev and not is_retired) else m.tier
+        if is_retired:
+            retired += 1
+        elif is_quar:
+            quarantined += 1
+        else:
+            tier_counts[eff_tier] = tier_counts.get(eff_tier, 0) + 1
+        models_out.append(
+            {
+                "public_id": m.public_id,
+                "name": m.name,
+                "direction": m.direction,
+                "registry_tier": m.tier,
+                "effective_tier": eff_tier,
+                "stage_verified": m.stage_verified,
+                "promoted_at_utc": m.promoted_at_utc,
+                "code_sha256": m.code_sha256[:12],
+                "status": "retired" if is_retired else ("quarantined" if is_quar else m.status),
+                "quarantined": is_quar,
+                "quarantine_reason": (prev.get("quarantine_reason") if (prev and is_quar) else None),
+                "active_signal": (bool(prev.get("active_signal")) if (prev and not is_retired and not is_quar) else False),
+                "ensemble_share": (
+                    float(_f(prev.get("ensemble_share"), 0.0)) if (prev and not is_retired and not is_quar) else 0.0
+                ),
+                "live_hours": float(_f(prev.get("live_hours"), 0.0)) if prev else 0.0,
+                "live_total_return_pct": float(_f(prev.get("live_total_return_pct"), 0.0)) if prev else 0.0,
+                "live_max_dd_pct": float(_f(prev.get("live_max_dd_pct"), 0.0)) if prev else 0.0,
+                "live_sharpe": prev.get("live_sharpe") if prev else None,
+                "live_btc_corr": prev.get("live_btc_corr") if prev else None,
+                "t0_stressed_sharpe": m.metrics.get("t0_stressed_sharpe"),
+                "t0_lag1h_sharpe": m.metrics.get("t0_lag1h_sharpe"),
+                "oou_stressed_sharpe": m.metrics.get("oou_stressed_sharpe"),
+                "novelty_deg": m.metrics.get("novelty_deg"),
+            }
+        )
+
+    # Active count strictly reflects models contributing live signals (matching worker `len(shares)` and Prometheus gauge).
+    active_live = sum(1 for row in models_out if bool(row["active_signal"]))
+    return {
+        "schema": "hl_promoted_alpha_pool_summary_v1",
+        "source": "registry_synced_pending_tick" if summary is not None else "registry_manifest",
+        "updated_at_utc": reg.updated_at_utc or (summary.get("updated_at_utc") if summary else None),
+        "last_replenished_date_utc": reg.last_replenished_date_utc,
+        "registry_updated_at_utc": reg.updated_at_utc,
+        "total_models": len(reg.models),
+        "active_models": active_live,
+        "quarantined_models": quarantined,
+        "retired_models": retired,
+        "tier_counts": tier_counts,
+        "internal_netting_pct": (
+            float(_f(summary.get("internal_netting_pct"), 0.0)) if (summary and active_live > 0) else 0.0
+        ),
+        "bars_used": int(_f(summary.get("bars_used"), 0.0)) if summary else 0,
+        "coins_used": int(_f(summary.get("coins_used"), 0.0)) if summary else 0,
+        "integrity_errors": list(reg.integrity_errors),
+        "models": models_out,
+        "sleeve_equity_usd": sleeve_equity_usd,
+        "sleeve_total_return_pct": sleeve_total_return_pct,
+    }

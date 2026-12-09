@@ -21,8 +21,8 @@ describe("Charts", () => {
     expect(container.querySelectorAll("circle")).toHaveLength(2);
     // Computed against initialValue=10000 (+1.25% -> +1.3%), not values[0]=10050 (+0.75%)
     expect(screen.getByText(/\+1\.3% \(2 ticks\)/)).toBeInTheDocument();
-    expect(screen.getByText(/Min \$10,050/)).toBeInTheDocument();
-    expect(screen.getByText(/Max \$10,125/)).toBeInTheDocument();
+    expect(screen.getByText(/Min \$10 050/)).toBeInTheDocument();
+    expect(screen.getByText(/Max \$10 125/)).toBeInTheDocument();
 
     // Flat series centers circles vertically at height / 2 = 65
     rerender(<EquityCurveChart values={[10000, 10000, 10000]} height={130} />);
