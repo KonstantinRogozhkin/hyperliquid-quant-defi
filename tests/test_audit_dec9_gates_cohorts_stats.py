@@ -51,6 +51,11 @@ from hl_quant.shadow import (
     compute_economic_cohort_id,
     evaluate_unified_portfolio_promotion_gate,
 )
+from hl_quant.shadow.promoter import (
+    _DEFAULT_ECONOMIC_CODE_REL_PATHS,
+    _DEFAULT_ECONOMIC_CONFIG_REL_PATHS,
+    compute_economic_logic_sha,
+)
 from hl_quant.shadow.runner import (
     _compute_hac_paired_tstat,
     _compute_paired_tstat,
@@ -290,6 +295,28 @@ def test_shadow_runner_economic_cohort_isolation_across_logic_and_fee_changes(tm
         economic_logic_sha="econ_2",
     )
     assert cid_a != cid_b
+
+    # All configured economic implementation & YAML paths MUST exist on disk and rotate hash when edited
+    code_root = REPO_ROOT / "src" / "hl_quant"
+    cfg_root = REPO_ROOT / "config"
+    for rel in _DEFAULT_ECONOMIC_CODE_REL_PATHS:
+        assert (code_root / rel).is_file(), f"Missing fingerprinted economic module: {rel}"
+    for rel in _DEFAULT_ECONOMIC_CONFIG_REL_PATHS:
+        assert (cfg_root / rel).is_file(), f"Missing fingerprinted economic config: {rel}"
+
+    # Mutating central_treasury.py or execution/adapters/paper_l2.py rotates compute_economic_logic_sha
+    tmp_code = tmp_path / "fake_hl_quant"
+    for rel in _DEFAULT_ECONOMIC_CODE_REL_PATHS:
+        p = tmp_code / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(f"# stub {rel}\n", encoding="utf-8")
+    base_sha = compute_economic_logic_sha(code_root=tmp_code, config_root=cfg_root)
+    (tmp_code / "treasury/central_treasury.py").write_text("# updated treasury logic\n", encoding="utf-8")
+    treasury_sha = compute_economic_logic_sha(code_root=tmp_code, config_root=cfg_root)
+    assert treasury_sha != base_sha
+    (tmp_code / "execution/adapters/paper_l2.py").write_text("# updated paper L2 fill logic\n", encoding="utf-8")
+    l2_sha = compute_economic_logic_sha(code_root=tmp_code, config_root=cfg_root)
+    assert l2_sha != treasury_sha
 
 
 def test_shadow_runner_hac_deflates_autocorrelation_and_bonferroni_controls_multiple_testing() -> None:
@@ -665,6 +692,54 @@ def test_gate_ablation_cluster_stationary_bootstrap_widens_se_under_clustering_a
     # With 6 noisy timestamp clusters (+/-22 bps), true 95% CI must straddle 0 (NOT falsely CANDIDATE_RELAX!)
     assert g1.ev_ci_low_bps < 0.0 < g1.ev_ci_high_bps
     assert g1.verdict != "CANDIDATE_RELAX"
+
+    # 3. Single timestamp cluster (20 simultaneous symbols at 1 timestamp: 9 x -100 bps, 11 x +100 bps -> mean +10 bps)
+    #    MUST NOT report a zero-width positive CI or CANDIDATE_RELAX -> must be INSUFFICIENT_OOS_DATA!
+    single_recs: list[SignalAuditRecord] = [
+        SignalAuditRecord(
+            sleeve="test",
+            symbol="BTC",
+            direction="long",
+            ts_ms=base_ts + i * HOUR_MS,
+            passed=True,
+            evaluated_gates=["g_one_ts"],
+            failed_gates=[],
+            outcomes_net_pnl_bps={24.0: 5.0},
+        )
+        for i in range(40)
+    ]
+    ts_single = base_ts + 41 * HOUR_MS
+    single_recs.append(
+        SignalAuditRecord(
+            sleeve="test",
+            symbol="BTC",
+            direction="long",
+            ts_ms=ts_single,
+            passed=True,
+            evaluated_gates=["g_one_ts"],
+            failed_gates=[],
+            outcomes_net_pnl_bps={24.0: 5.0},
+        )
+    )
+    single_outcomes = [-100.0] * 9 + [100.0] * 11
+    for c_idx, pnl_v in enumerate(single_outcomes):
+        single_recs.append(
+            SignalAuditRecord(
+                sleeve="test",
+                symbol=f"SYM{c_idx}",
+                direction="long",
+                ts_ms=ts_single,
+                passed=False,
+                evaluated_gates=["g_one_ts"],
+                failed_gates=["g_one_ts"],
+                outcomes_net_pnl_bps={24.0: pnl_v},
+            )
+        )
+    rep_single = run_oos_gate_ablation(single_recs, train_frac=40 / len(single_recs), min_oos_samples=15, n_bootstrap=400)
+    g_one = rep_single.gates_by_name["g_one_ts"]
+    assert g_one.exclusively_blocked_oos == 20
+    assert g_one.ev_ci_low_bps <= 0.0
+    assert g_one.verdict == "INSUFFICIENT_OOS_DATA"
 
 
 # =========================================================================== 7. Unified 20% Primary Yield Target

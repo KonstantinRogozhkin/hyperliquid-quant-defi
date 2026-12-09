@@ -686,8 +686,12 @@ def _bootstrap_ev_stats(
     _, clusters = _group_chronological_clusters(timestamps_ms, k)
     c = len(clusters)
     if c == 1:
-        mean_v = float(np.mean(blocked_pnls))
-        return 0.0, mean_v, mean_v, 1.0 if mean_v > 0.0 else 0.0
+        # Single timestamp cluster has zero between-cluster degrees of freedom: never emit a
+        # zero-width point CI that could falsely certify positive EV from one contemporaneous bar.
+        se_single = float(np.std(blocked_pnls, ddof=1)) if k >= 2 else 0.0
+        ci_lo_single = min(0.0, float(np.min(blocked_pnls)))
+        ci_hi_single = max(0.0, float(np.max(blocked_pnls)))
+        return se_single, ci_lo_single, ci_hi_single, 0.0
 
     c_sums = np.asarray([float(np.sum(blocked_pnls[g])) for g in clusters], dtype=np.float64)
     c_counts = np.asarray([float(g.size) for g in clusters], dtype=np.float64)
@@ -1055,11 +1059,13 @@ def run_oos_gate_ablation(
         oos_relax_sharpe = _compute_sharpe(oos_relax_vec)
         oos_delta_sharpe = oos_relax_sharpe - oos_base_sharpe
 
+        excl_oos_ts = oos_ts[oos_excl_mask]
+        excl_oos_clusters = int(np.unique(excl_oos_ts).size) if excl_blocked_oos > 0 else 0
         ev_se, ev_ci_lo, ev_ci_hi, prob_pos = _bootstrap_ev_stats(
             oos_blocked_pnls,
             n_bootstrap=n_bootstrap,
             rng=rng,
-            timestamps_ms=oos_ts[oos_excl_mask],
+            timestamps_ms=excl_oos_ts,
         )
         sh_se, sh_ci_lo, sh_ci_hi = _bootstrap_delta_sharpe_stats(
             oos_base_vec,
@@ -1073,10 +1079,12 @@ def run_oos_gate_ablation(
         if is_blocked_mean is not None and oos_blocked_mean is not None:
             is_oos_aligned = bool((is_blocked_mean > 0.0) == (oos_blocked_mean > 0.0))
 
-        # Verdict decision hierarchy: safety lock ALWAYS wins over empirical stats
+        # Verdict decision hierarchy: safety lock ALWAYS wins over empirical stats;
+        # require both >= min_oos_samples and >= 2 independent timestamp clusters.
+        min_clusters_req = 2 if eff_min_oos >= 2 else 1
         if locked:
             verdict = VERDICT_KEEP_IMMUTABLE
-        elif excl_blocked_oos < eff_min_oos or oos_blocked_mean is None:
+        elif excl_blocked_oos < eff_min_oos or excl_oos_clusters < min_clusters_req or oos_blocked_mean is None:
             verdict = VERDICT_INSUFFICIENT_OOS_DATA
         elif oos_blocked_mean > 0.0 and ev_ci_lo > 0.0 and oos_delta_sharpe > 0.0:
             verdict = VERDICT_CANDIDATE_RELAX

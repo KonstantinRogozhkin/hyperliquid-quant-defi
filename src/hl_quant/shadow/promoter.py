@@ -29,9 +29,15 @@ __all__ = [
 CONTROL_VARIANT_ID: str = "control"
 
 _DEFAULT_ECONOMIC_CODE_REL_PATHS: tuple[str, ...] = (
-    "execution_core.py",
+    "execution/core.py",
+    "execution/adapters/paper_l2.py",
     "portfolio/optimizer.py",
-    "portfolio/treasury.py",
+    "portfolio/smart_coordinator.py",
+    "portfolio/bayes_cusum.py",
+    "portfolio/capacity_shortfall.py",
+    "portfolio/regimes.py",
+    "portfolio/projection.py",
+    "treasury/central_treasury.py",
     "hl_autopilot.py",
     "shadow/runner.py",
     "shadow/promoter.py",
