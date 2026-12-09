@@ -1,0 +1,19 @@
+{
+  "code_sha256": "e61e99521b50e1c47190a7323490d8b1b8bbd76e21245cb92261ae6e5d9f464a",
+  "direction": "oi_imbalance",
+  "metrics": {
+    "btc_corr": 0.1476,
+    "fwd_1d_return": -0.0151,
+    "fwd_1d_sharpe": -56.8457,
+    "novelty_deg": 73.35,
+    "oou_stressed_sharpe": 2.4191,
+    "t0_lag1h_sharpe": 2.9262,
+    "t0_stressed_sharpe": 2.8879
+  },
+  "name": "vol_scaled_funding_carry_robust_v7",
+  "promoted_at_utc": "2026-12-09T20:57:00Z",
+  "public_id": "hl_afb20776",
+  "stage_verified": "forward_1d_passed",
+  "tier": "shadow",
+  "venue_mode": "hl_single_venue"
+}

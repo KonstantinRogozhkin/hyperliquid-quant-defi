@@ -1,0 +1,11 @@
+{
+  "beta_window": 168,
+  "funding_span": 72,
+  "gross_target": 0.85,
+  "max_single_coin_weight": 0.25,
+  "rebal_h": 24,
+  "response_h": 12,
+  "response_span": 240,
+  "shrinkage": 0.15,
+  "smooth_h": 36
+}

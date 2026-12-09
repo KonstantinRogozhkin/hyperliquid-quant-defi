@@ -1,0 +1,6 @@
+{
+  "carry_window": 72,
+  "ema_span": 24,
+  "max_single_coin_weight": 0.25,
+  "reversal_window": 48
+}

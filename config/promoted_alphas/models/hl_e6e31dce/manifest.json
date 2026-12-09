@@ -1,0 +1,19 @@
+{
+  "code_sha256": "2d479317d722220f71c4cd54b49c094a963d4689b0b217012dd9cf9d633e1425",
+  "direction": "xs_reversal",
+  "metrics": {
+    "btc_corr": -0.0165,
+    "fwd_1d_return": -0.0066,
+    "fwd_1d_sharpe": -21.0211,
+    "novelty_deg": 86.18,
+    "oou_stressed_sharpe": 1.3251,
+    "t0_lag1h_sharpe": 2.892,
+    "t0_stressed_sharpe": 2.8896
+  },
+  "name": "xs_multi_horizon_reversal_carry_ema72_v7",
+  "promoted_at_utc": "2026-12-09T20:57:00Z",
+  "public_id": "hl_e6e31dce",
+  "stage_verified": "forward_1d_passed",
+  "tier": "shadow",
+  "venue_mode": "hl_single_venue"
+}

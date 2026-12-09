@@ -1,0 +1,19 @@
+{
+  "code_sha256": "b5a81ea551dc232aea58e6cdc61b4f7b324c2b5af39da67357a4b5078d10aed1",
+  "direction": "oi_imbalance",
+  "metrics": {
+    "btc_corr": 0.0335,
+    "fwd_1d_return": 0.0042,
+    "fwd_1d_sharpe": 47.7609,
+    "novelty_deg": 69.2,
+    "oou_stressed_sharpe": 1.3442,
+    "t0_lag1h_sharpe": 2.2167,
+    "t0_stressed_sharpe": 2.2325
+  },
+  "name": "volume_confirmed_residual_compression_breakout_v7",
+  "promoted_at_utc": "2026-12-09T20:57:00Z",
+  "public_id": "hl_24756135",
+  "stage_verified": "forward_1d_passed",
+  "tier": "shadow",
+  "venue_mode": "hl_single_venue"
+}

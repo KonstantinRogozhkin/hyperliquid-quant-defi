@@ -1,0 +1,19 @@
+{
+  "code_sha256": "71da1360d0f09ec4d1005c7055aedb49e1422b340b065b956328940c45c1b6e4",
+  "direction": "oi_imbalance",
+  "metrics": {
+    "btc_corr": 0.0124,
+    "fwd_1d_return": -0.0089,
+    "fwd_1d_sharpe": -73.3448,
+    "novelty_deg": 59.94,
+    "oou_stressed_sharpe": 1.8989,
+    "t0_lag1h_sharpe": 2.3693,
+    "t0_stressed_sharpe": 2.3592
+  },
+  "name": "hybrid_funding_carry_residual_reversal_v6",
+  "promoted_at_utc": "2026-12-09T20:57:00Z",
+  "public_id": "hl_972d00af",
+  "stage_verified": "forward_1d_passed",
+  "tier": "shadow",
+  "venue_mode": "hl_single_venue"
+}

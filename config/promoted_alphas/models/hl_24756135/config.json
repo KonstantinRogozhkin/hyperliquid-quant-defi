@@ -1,0 +1,10 @@
+{
+  "beta_window": 168,
+  "long_vol": 168,
+  "max_single_coin_weight": 0.25,
+  "rebalance_h": 24,
+  "short_vol": 24,
+  "smooth_halflife": 36,
+  "trend_h": 48,
+  "volume_window": 168
+}

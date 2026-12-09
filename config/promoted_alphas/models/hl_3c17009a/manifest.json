@@ -1,0 +1,19 @@
+{
+  "code_sha256": "11da83f046ae2595ac3f79584a2d907a8947096f4b8fd50208d4a902270b3449",
+  "direction": "funding_shock",
+  "metrics": {
+    "btc_corr": 0.0241,
+    "fwd_1d_return": -0.01,
+    "fwd_1d_sharpe": -30.7744,
+    "novelty_deg": 71.6,
+    "oou_stressed_sharpe": 3.1988,
+    "t0_lag1h_sharpe": 2.6271,
+    "t0_stressed_sharpe": 2.736
+  },
+  "name": "persistent_crowding_carry_shockdamp_betaproj_v5",
+  "promoted_at_utc": "2026-12-09T20:57:00Z",
+  "public_id": "hl_3c17009a",
+  "stage_verified": "forward_1d_passed",
+  "tier": "shadow",
+  "venue_mode": "hl_single_venue"
+}
