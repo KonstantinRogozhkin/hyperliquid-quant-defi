@@ -1608,7 +1608,7 @@ def build_job_specs() -> list[JobSpec]:
             cron_expr="12 * * * *",
             minutes=(12,),
             hours=None,
-            timeout_s=240,
+            timeout_s=300,
             readonly=True,
             bootstrap_eligible=True,
             build_command=_promoted_alpha_pool_paper_cmd,

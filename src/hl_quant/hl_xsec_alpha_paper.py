@@ -1122,6 +1122,7 @@ def compute_xsec_target_weights(
             registry_dir=cfg.promoted_alpha_registry_dir,
             state_dir=state_dir,
             min_assets=max(4, min(int(cfg.min_active_coins), n_elig)),
+            live_ctxs=live_ctxs,
         )
         if not pool_snap.weights:
             return {}, {

@@ -418,3 +418,252 @@ def test_api_promoted_alphas_and_prometheus_metrics(tmp_path: Path) -> None:
     assert "hl_promoted_alpha_pool_active_models 7" in text
     assert "hl_promoted_alpha_pool_quarantined_models 1" in text
     assert "hl_promoted_alpha_pool_internal_netting_pct 41.2" in text
+
+
+def test_funding_alignment_stable_with_and_without_current_hour_settlement() -> None:
+    """Historical funding & premium features must not shift when current-hour settlement arrives."""
+    now_ms, _, candles, funding = _make_synthetic_live_inputs(hours=60)
+    coins = sorted(candles.keys())
+
+    # Baseline without current-hour settlement row
+    m_without = pool.build_live_8feat_wide_market(
+        candles,
+        funding,
+        eligible_coins=coins,
+        now_ms=now_ms,
+        append_decision_bar=True,
+    )
+    assert m_without is not None
+
+    # Add the current hour's settlement (timestamp == latest closed candle open + 1h <= now_ms)
+    funding_with_current = {c: list(rows) for c, rows in funding.items()}
+    next_hr = int(candles["BTC"][-1]["t"]) + HOUR_MS
+    assert next_hr <= now_ms
+    for c in coins:
+        funding_with_current[c].append({"time": next_hr, "fundingRate": 0.0099, "premium": 0.0199})
+
+    m_with = pool.build_live_8feat_wide_market(
+        candles,
+        funding_with_current,
+        eligible_coins=coins,
+        now_ms=now_ms,
+        append_decision_bar=True,
+    )
+    assert m_with is not None
+
+    # Every historical closed bar must match identically (no -1h shift!)
+    np.testing.assert_allclose(
+        m_without.hl_rate_h.iloc[:-1].to_numpy(),
+        m_with.hl_rate_h.iloc[:-1].to_numpy(),
+        equal_nan=True,
+    )
+    np.testing.assert_allclose(
+        m_without.hl_premium.iloc[:-1].to_numpy(),
+        m_with.hl_premium.iloc[:-1].to_numpy(),
+        equal_nan=True,
+    )
+    assert m_with.hl_rate_h.iloc[-1].isna().all()
+    assert m_with.hl_premium.iloc[-1].isna().all()
+
+
+def test_ineligible_dropped_holding_is_marked_before_exit(tmp_path: Path) -> None:
+    """A held coin dropped from eligible_coins must still realize its exit mark loss and trigger DD quarantine."""
+    reg_dir = tmp_path / "promoted_alphas"
+    m1 = _write_model_bundle(
+        reg_dir,
+        public_id="hl_drop01",
+        name="drop_mark_test",
+        direction="intraday_structure",
+        source=CLV_8FEAT_STRATEGY,
+    )
+    (reg_dir / "registry.json").write_text(
+        json.dumps({"schema": "hl_promoted_alpha_registry_v1", "models": [m1]}),
+        encoding="utf-8",
+    )
+
+    now_ms, live_ctxs, candles, funding = _make_synthetic_live_inputs(hours=60)
+    # Force DOGE's latest closed candle to 80.0 (down 20% from previous mark 100.0)
+    candles["DOGE"][-1]["c"] = 80.0
+    candles["ARB"][-1]["c"] = 10.0
+
+    state_dir = tmp_path / "state"
+    state_dir.mkdir(parents=True, exist_ok=True)
+    (state_dir / "model_tracker.json").write_text(
+        json.dumps(
+            {
+                "models": {
+                    "hl_drop01": {
+                        "code_sha256": m1["code_sha256"],
+                        "equity": 1.0,
+                        "hwm": 1.0,
+                        "live_hours": 75.0,
+                        "live_max_dd_pct": 0.0,
+                        "last_tick_ms": now_ms - HOUR_MS,
+                        "last_weights": {"DOGE": 0.5, "ARB": -0.5},
+                        "last_prices": {"DOGE": 100.0, "ARB": 10.0, "BTC": candles["BTC"][-2]["c"]},
+                    }
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    # Remove DOGE from eligible_coins (e.g., failed liquidity filter or stop-loss cooldown)
+    eligible_without_doge = [c for c in sorted(candles.keys()) if c != "DOGE"]
+    snap = pool.evaluate_promoted_alpha_pool_snapshot(
+        candles,
+        funding,
+        eligible_coins=eligible_without_doge,
+        now_ms=now_ms,
+        registry_dir=reg_dir,
+        state_dir=state_dir,
+        live_ctxs=live_ctxs,
+    )
+    # 50% long DOGE falling 100 -> 80 = -10% return, breaching -6% DD limit after 75h -> quarantined!
+    assert snap.quarantined_models == 1
+    assert snap.active_models == 0
+    assert "DOGE" not in snap.weights
+    summary = snap.model_summaries[0]
+    assert summary["quarantined"] is True
+    assert "live_dd_breach" in str(summary["quarantine_reason"])
+    assert summary["live_max_dd_pct"] <= -9.5
+
+
+def test_quarantined_registry_entries_do_not_consume_max_active_slots(tmp_path: Path) -> None:
+    """Registry-quarantined models placed before healthy models must not exhaust max_active_models."""
+    reg_dir = tmp_path / "promoted_alphas"
+    q1 = _write_model_bundle(
+        reg_dir, public_id="hl_quar01", name="q1", direction="intraday_structure", source=CLV_8FEAT_STRATEGY, status="quarantined"
+    )
+    q2 = _write_model_bundle(
+        reg_dir, public_id="hl_quar02", name="q2", direction="intraday_structure", source=CLV_8FEAT_STRATEGY, status="quarantined"
+    )
+    q3 = _write_model_bundle(
+        reg_dir, public_id="hl_quar03", name="q3", direction="intraday_structure", source=CLV_8FEAT_STRATEGY, status="quarantined"
+    )
+    a1 = _write_model_bundle(
+        reg_dir, public_id="hl_actv01", name="a1", direction="intraday_structure", source=CLV_8FEAT_STRATEGY, status="active"
+    )
+    a2 = _write_model_bundle(
+        reg_dir, public_id="hl_actv02", name="a2", direction="basis_microstructure", source=PREMIUM_8FEAT_STRATEGY, status="active"
+    )
+    (reg_dir / "registry.json").write_text(
+        json.dumps(
+            {
+                "schema": "hl_promoted_alpha_registry_v1",
+                "policy": {"max_active_models": 2},
+                "models": [q1, q2, q3, a1, a2],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    now_ms, _, candles, funding = _make_synthetic_live_inputs(hours=120)
+    snap = pool.evaluate_promoted_alpha_pool_snapshot(
+        candles,
+        funding,
+        eligible_coins=sorted(candles.keys()),
+        now_ms=now_ms,
+        registry_dir=reg_dir,
+        state_dir=tmp_path / "state",
+    )
+    assert snap.quarantined_models == 3
+    assert snap.active_models == 2
+    assert len(snap.weights) >= 4
+    by_id = {m["public_id"]: m for m in snap.model_summaries}
+    assert by_id["hl_actv01"]["active_signal"] is True
+    assert by_id["hl_actv02"]["active_signal"] is True
+    assert by_id["hl_quar01"]["quarantined"] is True
+
+
+def test_eval_budget_checkpoints_errors_and_skips_runtime_quarantined(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Budget exhaustion defers remaining models cleanly, while runtime-quarantined models stop burning budget."""
+    reg_dir = tmp_path / "promoted_alphas"
+    bad = _write_model_bundle(
+        reg_dir, public_id="hl_slow01", name="slow_bad", direction="intraday_structure", source=CLV_8FEAT_STRATEGY
+    )
+    good = _write_model_bundle(
+        reg_dir, public_id="hl_fast02", name="fast_good", direction="basis_microstructure", source=PREMIUM_8FEAT_STRATEGY
+    )
+    (reg_dir / "registry.json").write_text(
+        json.dumps(
+            {
+                "schema": "hl_promoted_alpha_registry_v1",
+                "policy": {"quarantine_max_runtime_errors": 2, "per_model_timeout_seconds": 5.0},
+                "models": [bad, good],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    now_ms, _, candles, funding = _make_synthetic_live_inputs(hours=60)
+    state_dir = tmp_path / "state"
+    real_run = ss.run_strategy_on_wide_market
+
+    # Simulate a monotonic clock that exhausts the 2s budget immediately after the first failing call.
+    clock = [100.0]
+    calls: list[str] = []
+
+    def fake_monotonic() -> float:
+        return clock[0]
+
+    def fake_run(source: str, market: Any, **kwargs: Any) -> Any:
+        if source == CLV_8FEAT_STRATEGY:
+            calls.append("bad")
+            clock[0] += 3.0
+            raise ss.StrategySandboxError("strategy execution timed out after 5s")
+        calls.append("good")
+        return real_run(source, market, **kwargs)
+
+    monkeypatch.setattr(pool.time, "monotonic", fake_monotonic)
+    monkeypatch.setattr(ss, "run_strategy_on_wide_market", fake_run)
+
+    # Tick 1: bad fails (consec_errs=1) and consumes budget -> good is deferred without runtime error
+    snap1 = pool.evaluate_promoted_alpha_pool_snapshot(
+        candles,
+        funding,
+        eligible_coins=sorted(candles.keys()),
+        now_ms=now_ms,
+        registry_dir=reg_dir,
+        state_dir=state_dir,
+        eval_budget_seconds=2.0,
+    )
+    assert calls == ["bad"]
+    by_id1 = {m["public_id"]: m for m in snap1.model_summaries}
+    assert by_id1["hl_fast02"].get("budget_deferred") is True
+    tracker1 = json.loads((state_dir / "model_tracker.json").read_text(encoding="utf-8"))
+    assert tracker1["models"]["hl_slow01"]["consecutive_runtime_errors"] == 1
+
+    # Tick 2: bad fails a 2nd time -> hits quarantine_max_runtime_errors == 2 and is checkpointed
+    snap2 = pool.evaluate_promoted_alpha_pool_snapshot(
+        candles,
+        funding,
+        eligible_coins=sorted(candles.keys()),
+        now_ms=now_ms + HOUR_MS,
+        registry_dir=reg_dir,
+        state_dir=state_dir,
+        eval_budget_seconds=2.0,
+    )
+    assert snap2.quarantined_models == 1
+    tracker2 = json.loads((state_dir / "model_tracker.json").read_text(encoding="utf-8"))
+    assert tracker2["models"]["hl_slow01"]["consecutive_runtime_errors"] == 2
+    assert tracker2["models"]["hl_slow01"]["quarantined"] is True
+
+    # Tick 3: bad is ALREADY runtime-quarantined on the same code SHA -> skipped (0s budget!) so good runs cleanly!
+    calls.clear()
+    snap3 = pool.evaluate_promoted_alpha_pool_snapshot(
+        candles,
+        funding,
+        eligible_coins=sorted(candles.keys()),
+        now_ms=now_ms + 2 * HOUR_MS,
+        registry_dir=reg_dir,
+        state_dir=state_dir,
+        eval_budget_seconds=2.0,
+    )
+    assert calls == ["good"]
+    assert snap3.quarantined_models == 1
+    assert snap3.active_models == 1
+    assert len(snap3.weights) >= 4

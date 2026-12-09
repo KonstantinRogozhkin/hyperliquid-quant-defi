@@ -12,7 +12,8 @@
     "quarantine_max_abs_btc_corr": 0.28,
     "live_promote_sandbox_min_hours": 168,
     "live_promote_sandbox_min_sharpe": 0.5,
-    "per_model_timeout_seconds": 15.0
+    "per_model_timeout_seconds": 15.0,
+    "total_eval_budget_seconds": 180.0
   },
   "models": []
 }

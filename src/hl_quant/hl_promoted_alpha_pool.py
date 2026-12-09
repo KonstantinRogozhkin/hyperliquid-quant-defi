@@ -26,6 +26,7 @@ import math
 import os
 from pathlib import Path
 import re
+import time
 from typing import Any
 
 import numpy as np
@@ -104,6 +105,7 @@ class PromotedAlphaPolicy:
     live_promote_sandbox_min_hours: int = 168
     live_promote_sandbox_min_sharpe: float = 0.50
     per_model_timeout_seconds: float = 15.0
+    total_eval_budget_seconds: float = 180.0
     tracker_turnover_cost_bps: float = 5.0
 
     @classmethod
@@ -111,6 +113,13 @@ class PromotedAlphaPolicy:
         if not isinstance(raw, Mapping):
             return cls()
         defaults = cls()
+        per_model_timeout = max(
+            2.0, min(60.0, _f(raw.get("per_model_timeout_seconds"), defaults.per_model_timeout_seconds))
+        )
+        total_eval_budget = max(
+            per_model_timeout,
+            min(600.0, _f(raw.get("total_eval_budget_seconds"), defaults.total_eval_budget_seconds)),
+        )
         return cls(
             max_active_models=max(1, min(100, int(_f(raw.get("max_active_models"), defaults.max_active_models)))),
             max_single_model_share=max(
@@ -138,9 +147,8 @@ class PromotedAlphaPolicy:
             live_promote_sandbox_min_sharpe=_f(
                 raw.get("live_promote_sandbox_min_sharpe"), defaults.live_promote_sandbox_min_sharpe
             ),
-            per_model_timeout_seconds=max(
-                2.0, min(60.0, _f(raw.get("per_model_timeout_seconds"), defaults.per_model_timeout_seconds))
-            ),
+            per_model_timeout_seconds=per_model_timeout,
+            total_eval_budget_seconds=total_eval_budget,
             tracker_turnover_cost_bps=max(
                 0.0, min(50.0, _f(raw.get("tracker_turnover_cost_bps"), defaults.tracker_turnover_cost_bps))
             ),
@@ -412,7 +420,7 @@ def build_live_8feat_wide_market(
         trades_cols[coin] = pd.Series([c_pts[h][5] for h in hrs], index=hrs, dtype=float)
 
         f_rows = funding_by_coin.get(coin) or []
-        f_pts: dict[int, tuple[float, float]] = {}
+        f_obs: list[tuple[int, int, float, float]] = []
         for row in f_rows:
             if not isinstance(row, Mapping):
                 continue
@@ -424,12 +432,15 @@ def build_live_8feat_wide_market(
                 continue
             if t_f > now_ms or not math.isfinite(fr):
                 continue
-            hr_ms = ((t_f + 300_000) // MS_PER_HOUR) * MS_PER_HOUR
-            f_pts[hr_ms] = (fr, prem if math.isfinite(prem) else 0.0)
-        if f_pts:
-            max_c_hr = max(c_pts.keys())
-            if max(f_pts) > max_c_hr:
-                f_pts = {h - MS_PER_HOUR: v for h, v in f_pts.items()}
+            # Match _collect_hl_coin_frame in run_hl_neutral_sandbox.py: bucket strictly by
+            # original floor hour without shifting history when the current-hour settlement arrives.
+            hr_ms = (t_f // MS_PER_HOUR) * MS_PER_HOUR
+            f_obs.append((t_f, hr_ms, fr, prem if math.isfinite(prem) else 0.0))
+        if f_obs:
+            f_obs.sort(key=lambda item: item[0])
+            f_pts: dict[int, tuple[float, float]] = {}
+            for _, hr_ms, fr, prem in f_obs:
+                f_pts[hr_ms] = (fr, prem)
             f_hrs = sorted(f_pts.keys())
             rate_cols[coin] = pd.Series([f_pts[h][0] for h in f_hrs], index=f_hrs, dtype=float)
             premium_cols[coin] = pd.Series([f_pts[h][1] for h in f_hrs], index=f_hrs, dtype=float)
@@ -537,6 +548,89 @@ def _rolling_sharpe_and_btc_corr(
     return sharpe, btc_corr
 
 
+def _extract_latest_coin_mark(
+    coin: str,
+    candles_by_coin: Mapping[str, Sequence[Mapping[str, Any]]],
+    funding_by_coin: Mapping[str, Sequence[Mapping[str, Any]]],
+    live_ctxs: Mapping[str, Mapping[str, Any]] | None,
+    *,
+    now_ms: int,
+) -> tuple[float, float | None]:
+    """Extract latest closed-bar price and funding rate for a coin outside the eligible universe."""
+    best_c_hr = -1
+    best_px = 0.0
+    for row in candles_by_coin.get(coin) or ():
+        if not isinstance(row, Mapping):
+            continue
+        try:
+            t_open = int(float(row.get("t", row.get("open_time_ms", 0))))
+            t_close = int(float(row.get("T", row.get("close_time_ms", t_open + MS_PER_HOUR - 1))))
+            c_px = float(row.get("c", row.get("close", 0.0)))
+        except (TypeError, ValueError):
+            continue
+        if t_close >= now_ms or not (math.isfinite(c_px) and c_px > 0.0):
+            continue
+        hr_ms = (t_open // MS_PER_HOUR) * MS_PER_HOUR
+        if hr_ms >= best_c_hr:
+            best_c_hr = hr_ms
+            best_px = c_px
+
+    if best_px <= 0.0 and isinstance(live_ctxs, Mapping):
+        ctx = live_ctxs.get(coin)
+        if isinstance(ctx, Mapping):
+            for key in ("mark_px", "mid_px", "oracle_px"):
+                px = _f(ctx.get(key), 0.0)
+                if px > 0.0:
+                    best_px = px
+                    break
+
+    best_f_ts = -1
+    best_rate: float | None = None
+    for row in funding_by_coin.get(coin) or ():
+        if not isinstance(row, Mapping):
+            continue
+        try:
+            t_f = int(float(row.get("time", row.get("time_ms", row.get("t", 0)))))
+            fr = float(row.get("fundingRate", row.get("funding_rate", row.get("rate", 0.0))))
+        except (TypeError, ValueError):
+            continue
+        if t_f > now_ms or not math.isfinite(fr):
+            continue
+        if t_f >= best_f_ts:
+            best_f_ts = t_f
+            best_rate = fr
+
+    if best_rate is None and isinstance(live_ctxs, Mapping):
+        ctx = live_ctxs.get(coin)
+        if isinstance(ctx, Mapping):
+            for key in ("funding_rate_h", "funding_rate"):
+                raw_fr = ctx.get(key)
+                if raw_fr is not None and not isinstance(raw_fr, bool):
+                    try:
+                        fr_val = float(raw_fr)
+                    except (TypeError, ValueError):
+                        fr_val = math.nan
+                    if math.isfinite(fr_val):
+                        best_rate = fr_val
+                        break
+
+    return best_px, best_rate
+
+
+def _is_runtime_quarantined_record(
+    rec: Mapping[str, Any],
+    *,
+    entry: PromotedAlphaEntry,
+    policy: PromotedAlphaPolicy,
+) -> bool:
+    """Return True when a tracked active model already tripped runtime-error quarantine on the same code SHA."""
+    prev_sha = str(rec.get("code_sha256") or "").strip().lower()
+    if prev_sha and prev_sha != entry.code_sha256:
+        return False
+    consec_errs = int(_f(rec.get("consecutive_runtime_errors"), 0.0))
+    return consec_errs >= policy.quarantine_max_runtime_errors
+
+
 def _update_model_tracker_entry(
     rec: dict[str, Any],
     *,
@@ -547,6 +641,7 @@ def _update_model_tracker_entry(
     now_ms: int,
     policy: PromotedAlphaPolicy,
     runtime_error: str | None,
+    preserve_consec_errors: bool = False,
 ) -> dict[str, Any]:
     """Advance one model's persistent live paper tracking record and evaluate quarantine/promotion."""
     prev_ms = int(_f(rec.get("last_tick_ms"), 0.0))
@@ -559,11 +654,12 @@ def _update_model_tracker_entry(
     ret_hist = [float(x) for x in (rec.get("ret_hist") or []) if isinstance(x, (int, float)) and math.isfinite(x)]
     btc_hist = [float(x) for x in (rec.get("btc_hist") or []) if isinstance(x, (int, float)) and math.isfinite(x)]
     dt_hist = [float(x) for x in (rec.get("dt_hist") or []) if isinstance(x, (int, float)) and math.isfinite(x)]
-    consec_errs = int(_f(rec.get("consecutive_runtime_errors"), 0.0))
+    prev_sha = str(rec.get("code_sha256") or "").strip().lower()
+    consec_errs = 0 if (prev_sha and prev_sha != entry.code_sha256) else int(_f(rec.get("consecutive_runtime_errors"), 0.0))
 
     if runtime_error:
         consec_errs += 1
-    else:
+    elif not preserve_consec_errors:
         consec_errs = 0
 
     elapsed_h = 0.0
@@ -643,12 +739,17 @@ def _update_model_tracker_entry(
         "public_id": entry.public_id,
         "name": entry.name,
         "direction": entry.direction,
+        "code_sha256": entry.code_sha256,
         "registry_tier": entry.tier,
         "effective_tier": effective_tier,
         "status": "quarantined" if quarantine_reason else entry.status,
         "quarantined": bool(quarantine_reason),
         "quarantine_reason": quarantine_reason,
-        "last_runtime_error": runtime_error[:200] if runtime_error else None,
+        "last_runtime_error": (
+            runtime_error[:200]
+            if runtime_error
+            else (rec.get("last_runtime_error") if preserve_consec_errors else None)
+        ),
         "consecutive_runtime_errors": consec_errs,
         "equity": round(equity, 8),
         "hwm": round(hwm, 8),
@@ -697,6 +798,57 @@ def _cap_and_normalize_shares(raw_shares: dict[str, float], *, max_share: float)
     return {k: v / total for k, v in shares.items()} if total > _EPS else {}
 
 
+def _persist_tracker(tracker_path: Path | None, tracker_models: Mapping[str, Any], *, now_ms: int) -> None:
+    if tracker_path is None:
+        return
+    _atomic_write_json(
+        tracker_path,
+        {
+            "schema": "hl_promoted_alpha_tracker_v1",
+            "updated_at_utc": _fmt_iso_utc(now_ms),
+            "models": tracker_models,
+        },
+    )
+
+
+def _build_model_summary(
+    entry: PromotedAlphaEntry,
+    rec: Mapping[str, Any],
+    *,
+    active_signal: bool,
+    budget_deferred: bool = False,
+) -> dict[str, Any]:
+    eff_tier = str(rec.get("effective_tier") or entry.tier)
+    is_quar = bool(rec.get("quarantined"))
+    summary: dict[str, Any] = {
+        "public_id": entry.public_id,
+        "name": entry.name,
+        "direction": entry.direction,
+        "registry_tier": entry.tier,
+        "effective_tier": eff_tier,
+        "stage_verified": entry.stage_verified,
+        "promoted_at_utc": entry.promoted_at_utc,
+        "code_sha256": entry.code_sha256[:12],
+        "status": str(rec.get("status") or ("quarantined" if is_quar else entry.status)),
+        "quarantined": is_quar,
+        "quarantine_reason": rec.get("quarantine_reason"),
+        "active_signal": bool(active_signal and not is_quar),
+        "ensemble_share": 0.0,
+        "live_hours": _f(rec.get("live_hours"), 0.0),
+        "live_total_return_pct": _f(rec.get("live_total_return_pct"), 0.0),
+        "live_max_dd_pct": _f(rec.get("live_max_dd_pct"), 0.0),
+        "live_sharpe": rec.get("live_sharpe"),
+        "live_btc_corr": rec.get("live_btc_corr"),
+        "t0_stressed_sharpe": entry.metrics.get("t0_stressed_sharpe"),
+        "t0_lag1h_sharpe": entry.metrics.get("t0_lag1h_sharpe"),
+        "oou_stressed_sharpe": entry.metrics.get("oou_stressed_sharpe"),
+        "novelty_deg": entry.metrics.get("novelty_deg"),
+    }
+    if budget_deferred:
+        summary["budget_deferred"] = True
+    return summary
+
+
 def evaluate_promoted_alpha_pool_snapshot(
     candles_by_coin: Mapping[str, Sequence[Mapping[str, Any]]],
     funding_by_coin: Mapping[str, Sequence[Mapping[str, Any]]],
@@ -706,6 +858,8 @@ def evaluate_promoted_alpha_pool_snapshot(
     registry_dir: str | Path | None = None,
     state_dir: Path | None = None,
     min_assets: int = 8,
+    live_ctxs: Mapping[str, Mapping[str, Any]] | None = None,
+    eval_budget_seconds: float | None = None,
 ) -> PromotedAlphaPoolSnapshot:
     """Evaluate all verified models in the promoted alpha registry on live HyperCore bars."""
     registry = load_promoted_alpha_registry(registry_dir)
@@ -726,44 +880,123 @@ def evaluate_promoted_alpha_pool_snapshot(
         dict(tracker_doc.get("models") or {}) if isinstance(tracker_doc.get("models"), dict) else {}
     )
 
+    eligible_prices: dict[str, float] = {}
     latest_prices: dict[str, float] = {}
     latest_rates: dict[str, float] = {}
     if market is not None and len(market.hours) >= 2:
         last_close = market.hl_close.iloc[-2]
         last_rate = market.hl_rate_h.iloc[-2]
         for c in market.coins:
+            c_str = str(c)
             px = _f(last_close.get(c), 0.0)
             if px > 0.0:
-                latest_prices[str(c)] = px
-            latest_rates[str(c)] = _f(last_rate.get(c), 0.0)
+                eligible_prices[c_str] = px
+                latest_prices[c_str] = px
+            latest_rates[c_str] = _f(last_rate.get(c), 0.0)
+
+    # Mark previously held coins (and BTC benchmark) even when dropped from eligible_coins
+    # so exits capture their full price/funding return before weights are restricted to eligible_coins.
+    tracked_coins: set[str] = {"BTC"}
+    for rec in tracker_models.values():
+        if isinstance(rec, Mapping):
+            lw = rec.get("last_weights")
+            if isinstance(lw, Mapping):
+                for coin in lw:
+                    tracked_coins.add(str(coin))
+    for coin in sorted(tracked_coins):
+        if coin not in latest_prices or coin not in latest_rates:
+            mark_px, mark_rate = _extract_latest_coin_mark(
+                coin,
+                candles_by_coin,
+                funding_by_coin,
+                live_ctxs,
+                now_ms=now_ms,
+            )
+            if coin not in latest_prices and mark_px > 0.0:
+                latest_prices[coin] = mark_px
+            if coin not in latest_rates and mark_rate is not None:
+                latest_rates[coin] = mark_rate
 
     tier_counts: dict[str, int] = {"shadow": 0, "sandbox": 0, "core": 0}
     quarantined_count = 0
-    retired_count = 0
     unit_weights_by_model: dict[str, dict[str, float]] = {}
     raw_model_scores: dict[str, float] = {}
     model_summaries: list[dict[str, Any]] = []
 
-    eligible_entries = [m for m in registry.models if m.status != "retired"]
-    retired_count = len(registry.models) - len(eligible_entries)
-    eligible_entries = eligible_entries[: registry.policy.max_active_models]
+    retired_entries = [m for m in registry.models if m.status == "retired"]
+    retired_count = len(retired_entries)
+    registry_quarantined_entries = [m for m in registry.models if m.status == "quarantined"]
+    active_candidates = [m for m in registry.models if m.status == "active"]
+
+    runtime_quarantined_entries: list[PromotedAlphaEntry] = []
+    runnable_active_entries: list[PromotedAlphaEntry] = []
+    for entry in active_candidates:
+        prev_rec = tracker_models.get(entry.public_id)
+        if isinstance(prev_rec, Mapping) and _is_runtime_quarantined_record(
+            prev_rec, entry=entry, policy=registry.policy
+        ):
+            runtime_quarantined_entries.append(entry)
+        else:
+            runnable_active_entries.append(entry)
+
+    # Apply max_active_models strictly to runnable active entries so quarantined entries never starve healthy ones.
+    runnable_active_entries = runnable_active_entries[: registry.policy.max_active_models]
+
+    # Report and settle quarantined entries without launching subprocesses or consuming active slots.
+    for entry in (*registry_quarantined_entries, *runtime_quarantined_entries):
+        prev_rec = tracker_models.get(entry.public_id)
+        if not isinstance(prev_rec, dict):
+            prev_rec = {}
+        updated_rec = _update_model_tracker_entry(
+            prev_rec,
+            entry=entry,
+            new_weights={},
+            latest_prices=latest_prices,
+            latest_rates=latest_rates,
+            now_ms=now_ms,
+            policy=registry.policy,
+            runtime_error=None,
+            preserve_consec_errors=True,
+        )
+        tracker_models[entry.public_id] = updated_rec
+        quarantined_count += 1
+        model_summaries.append(_build_model_summary(entry, updated_rec, active_signal=False))
 
     can_eval = market is not None and coins_used >= max(4, min(min_assets, coins_used)) and bars_used >= 24
+    eff_budget = (
+        max(1.0, float(eval_budget_seconds))
+        if eval_budget_seconds is not None
+        else float(registry.policy.total_eval_budget_seconds)
+    )
+    eval_deadline = time.monotonic() + eff_budget
 
-    for entry in eligible_entries:
+    for entry in runnable_active_entries:
         prev_rec = tracker_models.get(entry.public_id)
         if not isinstance(prev_rec, dict):
             prev_rec = {}
 
+        remaining = eval_deadline - time.monotonic()
+        if can_eval and remaining < 1.0:
+            # Evaluation budget exhausted: preserve prior tracker state without fabricating runtime errors
+            # so already-recorded timeout counts persist cleanly before the outer scheduler deadline.
+            eff_tier = str(prev_rec.get("effective_tier") or entry.tier)
+            if bool(prev_rec.get("quarantined")):
+                quarantined_count += 1
+            else:
+                tier_counts[eff_tier] = tier_counts.get(eff_tier, 0) + 1
+            model_summaries.append(_build_model_summary(entry, prev_rec, active_signal=False, budget_deferred=True))
+            continue
+
         model_weights: dict[str, float] = {}
         runtime_error: str | None = None
-        if can_eval and market is not None and entry.status != "quarantined":
+        if can_eval and market is not None:
+            per_call_timeout = min(registry.policy.per_model_timeout_seconds, max(1.0, remaining))
             try:
                 w_df, _ = ss.run_strategy_on_wide_market(
                     entry.source,
                     market,
                     config=entry.config,
-                    timeout_seconds=registry.policy.per_model_timeout_seconds,
+                    timeout_seconds=per_call_timeout,
                 )
                 aligned = (
                     w_df.reindex(index=market.hours, columns=market.coins)
@@ -771,9 +1004,9 @@ def evaluate_promoted_alpha_pool_snapshot(
                     .fillna(0.0)
                 )
                 latest_row = aligned.iloc[-1]
-                # Enforce dollar-neutrality + finite bounds defensively on live bar
+                # Enforce dollar-neutrality + finite bounds defensively on live eligible bar
                 vals = latest_row.to_numpy(dtype=float, copy=True)
-                valid_c = np.array([latest_prices.get(c, 0.0) > 0.0 for c in market.coins], dtype=bool)
+                valid_c = np.array([eligible_prices.get(c, 0.0) > 0.0 for c in market.coins], dtype=bool)
                 vals[~valid_c] = 0.0
                 if int(valid_c.sum()) >= 4:
                     vals[valid_c] -= float(vals[valid_c].mean())
@@ -797,6 +1030,9 @@ def evaluate_promoted_alpha_pool_snapshot(
             runtime_error=runtime_error,
         )
         tracker_models[entry.public_id] = updated_rec
+        if runtime_error is not None:
+            # Checkpoint runtime failures immediately so quarantine accumulation survives hard aborts.
+            _persist_tracker(tracker_path, tracker_models, now_ms=now_ms)
 
         eff_tier = str(updated_rec["effective_tier"])
         is_quar = bool(updated_rec["quarantined"])
@@ -811,32 +1047,7 @@ def evaluate_promoted_alpha_pool_snapshot(
                 qual_mult = max(0.7, min(2.0, math.sqrt(max(t0_lag, 0.5))))
                 raw_model_scores[entry.public_id] = tier_mult * qual_mult
 
-        model_summaries.append(
-            {
-                "public_id": entry.public_id,
-                "name": entry.name,
-                "direction": entry.direction,
-                "registry_tier": entry.tier,
-                "effective_tier": eff_tier,
-                "stage_verified": entry.stage_verified,
-                "promoted_at_utc": entry.promoted_at_utc,
-                "code_sha256": entry.code_sha256[:12],
-                "status": updated_rec["status"],
-                "quarantined": is_quar,
-                "quarantine_reason": updated_rec["quarantine_reason"],
-                "active_signal": bool(model_weights and not is_quar),
-                "ensemble_share": 0.0,
-                "live_hours": updated_rec["live_hours"],
-                "live_total_return_pct": updated_rec["live_total_return_pct"],
-                "live_max_dd_pct": updated_rec["live_max_dd_pct"],
-                "live_sharpe": updated_rec["live_sharpe"],
-                "live_btc_corr": updated_rec["live_btc_corr"],
-                "t0_stressed_sharpe": entry.metrics.get("t0_stressed_sharpe"),
-                "t0_lag1h_sharpe": entry.metrics.get("t0_lag1h_sharpe"),
-                "oou_stressed_sharpe": entry.metrics.get("oou_stressed_sharpe"),
-                "novelty_deg": entry.metrics.get("novelty_deg"),
-            }
-        )
+        model_summaries.append(_build_model_summary(entry, updated_rec, active_signal=bool(model_weights)))
 
     shares = _cap_and_normalize_shares(raw_model_scores, max_share=registry.policy.max_single_model_share)
     blended: dict[str, float] = {}
@@ -862,15 +1073,7 @@ def evaluate_promoted_alpha_pool_snapshot(
             est_bps = (12.0 + 28.0 * rel_conv) * (1.0 if val > 0.0 else -1.0)
             alpha_bps[coin] = round(est_bps, 2)
 
-    if tracker_path is not None:
-        _atomic_write_json(
-            tracker_path,
-            {
-                "schema": "hl_promoted_alpha_tracker_v1",
-                "updated_at_utc": _fmt_iso_utc(now_ms),
-                "models": tracker_models,
-            },
-        )
+    _persist_tracker(tracker_path, tracker_models, now_ms=now_ms)
 
     snap = PromotedAlphaPoolSnapshot(
         weights=weights_out,
