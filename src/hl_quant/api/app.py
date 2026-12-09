@@ -1152,29 +1152,54 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
+        stop_event = threading.Event()
         if should_warmup:
 
-            def _run_warmup() -> None:
-                try:
-                    ov_full = _build_overview_payload(sanitized=True)
-                    an_raw = _build_analytics_cached(sanitized=False)
+            def _warm_once() -> None:
+                ov_fp_w = _artifact_fingerprint(id(collect_dashboard_payload), ttl_seconds=30, include_ttl_bucket=False)
+                ov_etag_w = _weak_etag(
+                    "overview:all",
+                    ov_fp_w,
+                    extra=_freshness_validator(ov_fp_w, max_age_bucket_s=120),
+                )
+                with cache_lock:
+                    ov_hot = overview_response_cache["etag"] == ov_etag_w and overview_response_cache["json_bytes"] is not None
+                if not ov_hot:
+                    _build_overview_response_bytes(ov_etag_w)
+                an_etag_w = _weak_etag(
+                    "analytics:itd:",
+                    _artifact_fingerprint(
+                        id(build_desk_analytics_payload),
+                        ttl_seconds=300,
+                        include_worker_status=False,
+                        include_ttl_bucket=False,
+                    ),
+                    extra=int(time.time() // 300),
+                )
+                with cache_lock:
+                    an_hot = analytics_cache.get("etag") == an_etag_w and analytics_cache.get("json_bytes") is not None
+                if not an_hot:
                     _build_analytics_cached(sanitized=True)
-                    _cached_subroute(
-                        "overview_health_flags",
-                        lambda: build_doctor_diagnostics_payload(
-                            resolved_data_root,
-                            build_sha=resolved_sha,
-                            built_at=resolved_built_at,
-                            overview=ov_full,
-                            analytics=an_raw,
-                        ),
-                        include_freshness=True,
-                    )
+                    with cache_lock:
+                        if analytics_cache.get("json_bytes") is not None:
+                            analytics_cache["etag"] = an_etag_w
+
+            def _run_warmup_loop() -> None:
+                try:
+                    _warm_once()
                 except Exception:
                     logger.exception("startup warmup failed; continuing with lazy cache")
+                while not stop_event.wait(15.0):
+                    try:
+                        _warm_once()
+                    except Exception:
+                        logger.debug("background cache refresh iteration failed", exc_info=True)
 
-            threading.Thread(target=_run_warmup, name="hl-api-warmup", daemon=True).start()
-        yield
+            threading.Thread(target=_run_warmup_loop, name="hl-api-warmup", daemon=True).start()
+        try:
+            yield
+        finally:
+            stop_event.set()
 
     enable_api_docs = os.environ.get("HL_ENABLE_API_DOCS", "").strip().lower() in {"1", "true", "yes", "on"}
     app = FastAPI(
@@ -1242,6 +1267,7 @@ def create_app(
     cache_lock = threading.Lock()
     overview_base_build_lock = threading.Lock()
     overview_build_lock = threading.Lock()
+    overview_response_build_lock = threading.Lock()
     analytics_build_lock = threading.Lock()
     metrics_diag_build_lock = threading.Lock()
     metrics_build_lock = threading.Lock()
@@ -1249,8 +1275,10 @@ def create_app(
     subroute_lock_stripes: tuple[threading.Lock, ...] = tuple(threading.Lock() for _ in range(64))
     overview_base_cache: dict[str, Any] = {"fp": None, "payload": None}
     overview_cache: dict[str, Any] = {"fp": None, "raw": None, "sanitized": None}
-    overview_response_cache: dict[str, Any] = {"etag": None, "json_bytes": None}
-    analytics_cache: dict[str, Any] = {"fp": None, "raw": None, "sanitized": None, "json_bytes": None}
+    overview_response_cache: dict[str, Any] = {"etag": None, "json_bytes": None, "built_mono": 0.0}
+    overview_bg_refreshing: dict[str, bool] = {"active": False}
+    analytics_cache: dict[str, Any] = {"fp": None, "raw": None, "sanitized": None, "json_bytes": None, "built_mono": 0.0, "etag": None}
+    analytics_bg_refreshing: dict[str, bool] = {"active": False}
     metrics_diag_cache: dict[str, Any] = {"fp": None, "bundle": None}
     metrics_slow_cache: dict[str, Any] = {"fp": None, "body": None, "metric_names": frozenset()}
     metrics_realtime_cache: dict[str, Any] = {"fp": None, "body": None}
@@ -1572,6 +1600,7 @@ def create_app(
                 if analytics_cache["fp"] == fp:
                     analytics_cache["sanitized"] = clean_cached
                     analytics_cache["json_bytes"] = json_bytes
+                    analytics_cache["built_mono"] = time.monotonic()
             return clean_cached
 
         with analytics_build_lock:
@@ -1603,6 +1632,8 @@ def create_app(
                 analytics_cache["raw"] = built
                 analytics_cache["sanitized"] = clean
                 analytics_cache["json_bytes"] = json_bytes
+                if json_bytes is not None:
+                    analytics_cache["built_mono"] = time.monotonic()
             return clean if sanitized and clean is not None else built
 
     @app.get("/metrics")
@@ -1888,6 +1919,145 @@ def create_app(
                 headers={"Cache-Control": "no-store"},
             )
 
+    _OVERVIEW_INTERNAL_HISTORY_KEYS = frozenset(
+        {
+            "spread_history_by_key",
+            "apr_history_by_key",
+            "oracle_div_history_by_key",
+            "median_oracle_div_bps_by_key",
+            "funding_history_by_symbol",
+            "ewma_apr_by_key",
+            "spread_streaks",
+            "gate_hourly_buckets",
+        }
+    )
+    _OVERVIEW_TOP_LEVEL_UNUSED_TICKS = ("hip3_paper_ticks", "spot_perp_paper_ticks")
+    _OVERVIEW_MM_SUMMARY_HEAVY_KEYS = frozenset(
+        {
+            "quote_lifetimes_ms",
+            "tkan_inference_latencies_us",
+            "pending_60s_markouts",
+            "tkan_state",
+            "model_challengers",
+        }
+    )
+    _OVERVIEW_PAPER_STATE_KEYS = (
+        "cex_dex_paper",
+        "cross_dex_paper",
+        "hip3_paper",
+        "spot_perp_paper",
+        "stat_arb_paper",
+        "boros_paper",
+        "micro_alpha_paper",
+        "xsec_alpha_paper",
+        "xs_funding_shock_paper",
+        "xs_session_vol_paper",
+        "xs_clv_pressure_paper",
+        "xs_funding_vr_paper",
+        "listing_short_paper",
+    )
+
+    def _strip_overview_internal_bloat(doc: dict[str, Any]) -> dict[str, Any]:
+        """Drop high-volume engine-internal ring buffers from HTTP /overview responses.
+
+        Disk state files (read directly by ``/api/v1/positions/spread-history`` and ``/api/v1/hip3``)
+        and internal diagnostics/payback builders are unaffected.
+        """
+        out = {k: v for k, v in doc.items() if k not in _OVERVIEW_TOP_LEVEL_UNUSED_TICKS}
+        for key in _OVERVIEW_PAPER_STATE_KEYS:
+            val = out.get(key)
+            if not isinstance(val, dict):
+                continue
+            trimmed = {k: v for k, v in val.items() if k not in _OVERVIEW_INTERNAL_HISTORY_KEYS}
+            pos_map = trimmed.get("positions")
+            if isinstance(pos_map, dict) and pos_map:
+                clean_pos: dict[str, Any] = {}
+                changed = False
+                for p_key, p_val in pos_map.items():
+                    if isinstance(p_val, dict) and "timeline_snapshots" in p_val:
+                        clean_pos[p_key] = {pk: pv for pk, pv in p_val.items() if pk != "timeline_snapshots"}
+                        changed = True
+                    else:
+                        clean_pos[p_key] = p_val
+                if changed:
+                    trimmed["positions"] = clean_pos
+            out[key] = trimmed
+        for mm_key in ("mm_session", "mm_paper_queue"):
+            mm_val = out.get(mm_key)
+            if not isinstance(mm_val, dict):
+                continue
+            sums = mm_val.get("summaries")
+            if isinstance(sums, dict) and sums:
+                clean_sums = {
+                    c_k: (
+                        {sk: sv for sk, sv in c_v.items() if sk not in _OVERVIEW_MM_SUMMARY_HEAVY_KEYS}
+                        if isinstance(c_v, dict)
+                        else c_v
+                    )
+                    for c_k, c_v in sums.items()
+                }
+                out[mm_key] = {**mm_val, "summaries": clean_sums}
+        return out
+
+    def _build_overview_response_bytes(ov_etag: str) -> bytes:
+        with overview_response_build_lock:
+            with cache_lock:
+                if overview_response_cache["etag"] == ov_etag and overview_response_cache["json_bytes"] is not None:
+                    return overview_response_cache["json_bytes"]
+            full = _build_overview_payload(sanitized=True)
+            doc_flags = _cached_subroute(
+                "doctor:24h:",
+                lambda: build_doctor_diagnostics_payload(
+                    resolved_data_root,
+                    window="24h",
+                    build_sha=resolved_sha,
+                    built_at=resolved_built_at,
+                    epoch_id=None,
+                    overview=full,
+                    analytics=_build_analytics_cached(sanitized=True),
+                ),
+                include_freshness=True,
+            )
+            health_flags = {
+                "overall_status": (doc_flags or {}).get("overall_status", "OK"),
+                "summary": (doc_flags or {}).get("summary", {"total_checks": 0, "ok": 0, "warn": 0, "crit": 0}),
+                "invariants_summary": (doc_flags or {}).get("invariants_summary") or {},
+                "active_alerts": [
+                    {"check_id": c["check_id"], "status": c["status"], "summary": c["summary"]}
+                    for c in ((doc_flags or {}).get("checks") or [])
+                    if isinstance(c, dict) and c.get("status") != "OK"
+                ],
+            }
+            active_anomalies = list((doc_flags or {}).get("active_anomalies") or [])
+            combined = {
+                **_strip_overview_internal_bloat(full),
+                "system_health_flags": health_flags,
+                "active_anomalies": active_anomalies,
+            }
+            serialized = json.dumps(combined, allow_nan=False, separators=(",", ":")).encode("utf-8")
+            with cache_lock:
+                overview_response_cache["etag"] = ov_etag
+                overview_response_cache["json_bytes"] = serialized
+                overview_response_cache["built_mono"] = time.monotonic()
+            return serialized
+
+    def _trigger_overview_bg_refresh(target_etag: str) -> None:
+        with cache_lock:
+            if overview_bg_refreshing["active"]:
+                return
+            overview_bg_refreshing["active"] = True
+
+        def _worker() -> None:
+            try:
+                _build_overview_response_bytes(target_etag)
+            except Exception:
+                logger.debug("background overview refresh failed", exc_info=True)
+            finally:
+                with cache_lock:
+                    overview_bg_refreshing["active"] = False
+
+        threading.Thread(target=_worker, name="hl-api-ov-swr", daemon=True).start()
+
     @app.get("/api/v1/overview")
     def overview(request: Request, response: Response, include: str | None = None) -> Any:
         _no_store(response)
@@ -1903,21 +2073,44 @@ def create_app(
             return not_mod
         if not inc_raw or inc_raw == "all":
             with cache_lock:
-                if overview_response_cache["etag"] == ov_etag and overview_response_cache["json_bytes"] is not None:
-                    return Response(
-                        content=overview_response_cache["json_bytes"],
-                        media_type="application/json",
-                        headers={"Cache-Control": "no-store", "ETag": ov_etag},
-                    )
+                cached_etag = overview_response_cache["etag"]
+                cached_bytes = overview_response_cache["json_bytes"]
+                cached_age_s = time.monotonic() - float(overview_response_cache["built_mono"] or 0.0)
+            if cached_etag == ov_etag and cached_bytes is not None:
+                return Response(
+                    content=cached_bytes,
+                    media_type="application/json",
+                    headers={"Cache-Control": "no-store", "ETag": ov_etag},
+                )
+            # In server mode (should_warmup=True), serve a recent snapshot immediately (SWR)
+            # and refresh asynchronously so worker heartbeats never stall browser initial load.
+            if should_warmup and cached_bytes is not None and cached_etag and cached_age_s <= 120.0:
+                _trigger_overview_bg_refresh(ov_etag)
+                swr_not_mod = _maybe_not_modified(request, response, str(cached_etag))
+                if swr_not_mod is not None:
+                    return swr_not_mod
+                return Response(
+                    content=cached_bytes,
+                    media_type="application/json",
+                    headers={"Cache-Control": "no-store", "ETag": str(cached_etag)},
+                )
+            serialized = _build_overview_response_bytes(ov_etag)
+            return Response(
+                content=serialized,
+                media_type="application/json",
+                headers={"Cache-Control": "no-store", "ETag": ov_etag},
+            )
         full = _build_overview_payload(sanitized=True)
         doc_flags = _cached_subroute(
-            "overview_health_flags",
+            "doctor:24h:",
             lambda: build_doctor_diagnostics_payload(
                 resolved_data_root,
+                window="24h",
                 build_sha=resolved_sha,
                 built_at=resolved_built_at,
+                epoch_id=None,
                 overview=full,
-                analytics=_build_analytics_cached(sanitized=False),
+                analytics=_build_analytics_cached(sanitized=True),
             ),
             include_freshness=True,
         )
@@ -1932,20 +2125,10 @@ def create_app(
             ],
         }
         active_anomalies = list((doc_flags or {}).get("active_anomalies") or [])
-        if not inc_raw or inc_raw == "all":
-            combined = {**full, "system_health_flags": health_flags, "active_anomalies": active_anomalies}
-            serialized = json.dumps(combined, allow_nan=False, separators=(",", ":")).encode("utf-8")
-            with cache_lock:
-                overview_response_cache["etag"] = ov_etag
-                overview_response_cache["json_bytes"] = serialized
-            return Response(
-                content=serialized,
-                media_type="application/json",
-                headers={"Cache-Control": "no-store", "ETag": ov_etag},
-            )
+        slim_full = _strip_overview_internal_bloat(full)
         requested = {part.strip() for part in inc_raw.split(",") if part.strip()}
         filtered: dict[str, Any] = {
-            "build_info": full.get("build_info"),
+            "build_info": slim_full.get("build_info"),
             "system_health_flags": health_flags,
         }
         if "summary" in requested:
@@ -1968,22 +2151,22 @@ def create_app(
                 "listing_short_paper",
                 "paper",
             ):
-                if k in full:
-                    filtered[k] = full[k]
+                if k in slim_full:
+                    filtered[k] = slim_full[k]
         if "anomalies" in requested:
             filtered["active_anomalies"] = active_anomalies
             for k in ("circuit_breaker", "reconciliation", "testnet_risk", "testnet_alo_live"):
-                if k in full:
-                    filtered[k] = full[k]
+                if k in slim_full:
+                    filtered[k] = slim_full[k]
         if "scheduler" in requested:
             for k in ("worker_status", "artifact_freshness"):
-                if k in full:
-                    filtered[k] = full[k]
-        if "payback" in requested and "payback" in full:
-            filtered["payback"] = full["payback"]
+                if k in slim_full:
+                    filtered[k] = slim_full[k]
+        if "payback" in requested and "payback" in slim_full:
+            filtered["payback"] = slim_full["payback"]
         for extra_k in requested - {"summary", "anomalies", "scheduler", "payback"}:
-            if extra_k in full:
-                filtered[extra_k] = full[extra_k]
+            if extra_k in slim_full:
+                filtered[extra_k] = slim_full[extra_k]
         return filtered
 
     def _cached_subroute(
@@ -2122,9 +2305,48 @@ def create_app(
         if not_mod is not None:
             return not_mod
         if use_base_an:
+            if should_warmup:
+                with cache_lock:
+                    cached_an_bytes = analytics_cache.get("json_bytes")
+                    cached_an_etag = analytics_cache.get("etag")
+                    cached_an_age = time.monotonic() - float(analytics_cache.get("built_mono") or 0.0)
+                if cached_an_bytes is not None and cached_an_etag == an_etag:
+                    return Response(
+                        content=cached_an_bytes,
+                        media_type="application/json",
+                        headers={"Cache-Control": "no-store", "ETag": an_etag},
+                    )
+                if cached_an_bytes is not None and cached_an_etag and cached_an_age <= 600.0:
+                    with cache_lock:
+                        should_spawn = not analytics_bg_refreshing["active"]
+                        if should_spawn:
+                            analytics_bg_refreshing["active"] = True
+                    if should_spawn:
+                        def _refresh_an(target_etag: str = an_etag) -> None:
+                            try:
+                                _build_analytics_cached(sanitized=True)
+                                with cache_lock:
+                                    analytics_cache["etag"] = target_etag
+                            except Exception:
+                                logger.debug("background analytics refresh failed", exc_info=True)
+                            finally:
+                                with cache_lock:
+                                    analytics_bg_refreshing["active"] = False
+
+                        threading.Thread(target=_refresh_an, name="hl-api-an-swr", daemon=True).start()
+                    swr_an_not_mod = _maybe_not_modified(request, response, str(cached_an_etag))
+                    if swr_an_not_mod is not None:
+                        return swr_an_not_mod
+                    return Response(
+                        content=cached_an_bytes,
+                        media_type="application/json",
+                        headers={"Cache-Control": "no-store", "ETag": str(cached_an_etag)},
+                    )
             base_an = _build_analytics_cached(sanitized=True)
             with cache_lock:
                 cached_bytes = analytics_cache.get("json_bytes")
+                if cached_bytes is not None:
+                    analytics_cache["etag"] = an_etag
             if cached_bytes is not None:
                 return Response(
                     content=cached_bytes,

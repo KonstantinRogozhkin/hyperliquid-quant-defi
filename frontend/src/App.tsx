@@ -1,6 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { LATEST_CHANGELOG_ID } from "./changelogMeta";
-import { CommandPalette } from "./components/CommandPalette";
 import { HomeWorkspace } from "./components/HomeWorkspace";
 import {
   formatCircuitBreakerReasons,
@@ -8,6 +7,7 @@ import {
   NotificationCenter,
 } from "./components/NotificationCenter";
 import { Tip } from "./components/Tooltip";
+import { consumeEarlyOverviewFetch } from "./earlyOverview";
 import { FETCH_TIMEOUT_MS, shortSha, workerLiveness } from "./helpers";
 import { LangProvider, LangToggle, useLang } from "./i18n";
 import {
@@ -51,6 +51,9 @@ const StrategyDetailModal = lazy(() =>
 );
 const SystemWorkspace = lazy(() =>
   import("./components/SystemWorkspace").then((m) => ({ default: m.SystemWorkspace })),
+);
+const CommandPalette = lazy(() =>
+  import("./components/CommandPalette").then((m) => ({ default: m.CommandPalette })),
 );
 
 export {
@@ -311,7 +314,8 @@ function Desk() {
       anFetchInit.headers = { "If-None-Match": analyticsEtagRef.current };
     }
 
-    const ovPromise = fetch("/api/v1/overview", ovFetchInit)
+    const earlyOv = !overviewEtagRef.current ? consumeEarlyOverviewFetch(signal) : null;
+    const ovPromise = (earlyOv ?? fetch("/api/v1/overview", ovFetchInit))
       .then(async (ovRes) => {
         if (seq !== reqSeqRef.current || signal.aborted) return;
         let ovJson: OverviewPayload;
@@ -751,8 +755,37 @@ function Desk() {
           )}
 
           {loading && !data && !bypassLoadingGate ? (
-            <div className="card muted">
-              {t("Loading Hyperliquid live desk telemetry...", "Загрузка телеметрии Hyperliquid live desk...")}
+            <div className="boot-skeleton" role="status" aria-live="polite" data-testid="boot-skeleton">
+              <div className="boot-skeleton-bar muted">
+                <span className="boot-skeleton-dot" aria-hidden="true" />
+                {t("Loading Hyperliquid live desk telemetry...", "Загрузка телеметрии Hyperliquid live desk...")}
+              </div>
+              <div className="boot-skeleton-kpis" aria-hidden="true">
+                <div className="card boot-skel-card">
+                  <div className="boot-skel-line short" />
+                  <div className="boot-skel-line big" />
+                  <div className="boot-skel-line mid" />
+                </div>
+                <div className="card boot-skel-card">
+                  <div className="boot-skel-line short" />
+                  <div className="boot-skel-line big" />
+                  <div className="boot-skel-line mid" />
+                </div>
+                <div className="card boot-skel-card">
+                  <div className="boot-skel-line short" />
+                  <div className="boot-skel-line big" />
+                  <div className="boot-skel-line mid" />
+                </div>
+                <div className="card boot-skel-card">
+                  <div className="boot-skel-line short" />
+                  <div className="boot-skel-line big" />
+                  <div className="boot-skel-line mid" />
+                </div>
+              </div>
+              <div className="card boot-skel-panel" aria-hidden="true">
+                <div className="boot-skel-line mid" />
+                <div className="boot-skel-chart" />
+              </div>
             </div>
           ) : (
             <Suspense fallback={<div className="card muted">{t("Loading section...", "Загрузка раздела...")}</div>}>
@@ -895,20 +928,24 @@ function Desk() {
         </main>
       </div>
 
-      <CommandPalette
-        open={paletteOpen}
-        onClose={() => setPaletteOpen(false)}
-        data={data}
-        proMode={proMode}
-        onTogglePro={() => setUiMode(proMode ? "simple" : "pro")}
-        onRefresh={() => void loadAll()}
-        onNavigate={navigate}
-        onSelectDeal={(deal) => {
-          setPendingDealKey(`${deal.strategy_id}|${deal.symbol}`);
-          navigate("portfolio", "summary");
-        }}
-        onSelectStrategy={(strategyId) => setQuickStrategyId(strategyId)}
-      />
+      {paletteOpen && (
+        <Suspense fallback={null}>
+          <CommandPalette
+            open={paletteOpen}
+            onClose={() => setPaletteOpen(false)}
+            data={data}
+            proMode={proMode}
+            onTogglePro={() => setUiMode(proMode ? "simple" : "pro")}
+            onRefresh={() => void loadAll()}
+            onNavigate={navigate}
+            onSelectDeal={(deal) => {
+              setPendingDealKey(`${deal.strategy_id}|${deal.symbol}`);
+              navigate("portfolio", "summary");
+            }}
+            onSelectStrategy={(strategyId) => setQuickStrategyId(strategyId)}
+          />
+        </Suspense>
+      )}
 
       {quickStrategyId && (
         <Suspense fallback={null}>

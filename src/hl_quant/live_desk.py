@@ -756,6 +756,8 @@ class LiveDeskService:
         self._cache_lock = threading.Lock()
         self._cache: dict[str, tuple[float, Any]] = {}
         self._venue_cache: dict[str, tuple[float, dict[str, cds.DexMarketQuote]]] = {}
+        self._venue_slow_until: dict[str, tuple[float, str]] = {}
+        self._arb_bg_refreshing: dict[str, bool] = {}
         self._spread_history: dict[tuple[str, str], deque[tuple[bool, float, int, float | None]]] = {}
         self._history_lock = threading.Lock()
         self._arb_deadline_s = max(0.2, float(arb_deadline_s))
@@ -1485,6 +1487,34 @@ class LiveDeskService:
             return filtered[:lim_n], len(filtered)
 
         ok, cached, age_s = self._cache_get(cache_key, eff_ttl, now_mono)
+        if not ok and (not force) and (self._injected_client is None):
+            # Serve a recent snapshot immediately (SWR up to 25s) while refreshing asynchronously
+            # so live UI polls never stall behind upstream exchange tail latency.
+            swr_ok, swr_cached, swr_age = self._cache_get(cache_key, max(25.0, ttl_s * 5.0), now_mono)
+            if swr_ok and isinstance(swr_cached, dict):
+                with self._inflight_lock:
+                    already_bg = self._arb_bg_refreshing.get(cache_key, False)
+                    if not already_bg:
+                        self._arb_bg_refreshing[cache_key] = True
+                if not already_bg:
+                    def _bg_refresh_spreads() -> None:
+                        try:
+                            self.get_live_arb_spreads(
+                                min_day_vol_usd=min_day_vol_usd,
+                                min_oi_usd=min_oi_usd,
+                                limit=limit,
+                                include_cross_venue=include_cross_venue,
+                                force=True,
+                            )
+                        except Exception:
+                            logger.debug("background arb_spreads SWR refresh failed", exc_info=True)
+                        finally:
+                            with self._inflight_lock:
+                                self._arb_bg_refreshing[cache_key] = False
+
+                    self._pool.submit(_bg_refresh_spreads)
+                ok, cached, age_s = True, swr_cached, swr_age
+
         if ok and isinstance(cached, dict):
             rows_sliced, tot_cands = _filter_and_slice(list(cached.get("_all_rows") or []))
             return {
@@ -1542,12 +1572,19 @@ class LiveDeskService:
 
             # Deduplicate per-venue in-flight futures so stalled upstream venues cannot pile up across polls.
             # Attach a completion callback that populates _venue_cache even if a venue finishes after arb_deadline_s.
+            # Venues that recently timed out are refreshed asynchronously without blocking wait() for 4.5s.
             future_map: dict[Future[dict[str, cds.DexMarketQuote]], str] = {}
+            cooldown_reasons: dict[str, str] = {}
             with self._inflight_lock:
                 for v_name, fn in venue_fetchers.items():
+                    slow_entry = None if (force or v_name == "hyperliquid") else self._venue_slow_until.get(v_name)
+                    in_cooldown = slow_entry is not None and slow_entry[0] > now_mono
                     existing = self._inflight_venues.get(v_name)
                     if existing is not None and not existing.done():
-                        future_map[existing] = v_name
+                        if in_cooldown and slow_entry is not None:
+                            cooldown_reasons[v_name] = slow_entry[1]
+                        else:
+                            future_map[existing] = v_name
                         continue
                     fut = self._pool.submit(fn, client)
                     self._inflight_venues[v_name] = fut
@@ -1567,17 +1604,22 @@ class LiveDeskService:
                             return
                         if late_quotes:
                             fin_mono = time.monotonic()
+                            with self._inflight_lock:
+                                self._venue_slow_until.pop(name, None)
                             with self._cache_lock:
                                 prev_hit = self._venue_cache.get(name)
                                 if prev_hit is None or fin_mono >= prev_hit[0]:
                                     self._venue_cache[name] = (fin_mono, late_quotes)
 
                     fut.add_done_callback(_on_venue_done)
-                    future_map[fut] = v_name
+                    if in_cooldown and slow_entry is not None:
+                        cooldown_reasons[v_name] = slow_entry[1]
+                    else:
+                        future_map[fut] = v_name
 
             done_futs, not_done_futs = wait(future_map.keys(), timeout=self._arb_deadline_s)
             done_mono = time.monotonic()
-            failed_reasons: dict[str, str] = {}
+            failed_reasons: dict[str, str] = dict(cooldown_reasons)
             for fut in done_futs:
                 v_name = future_map[fut]
                 try:
@@ -1585,6 +1627,8 @@ class LiveDeskService:
                     if q_map:
                         quotes_by_venue[v_name] = q_map
                         venues_ok.append(v_name)
+                        with self._inflight_lock:
+                            self._venue_slow_until.pop(v_name, None)
                         with self._cache_lock:
                             self._venue_cache[v_name] = (done_mono, q_map)
                     else:
@@ -1595,6 +1639,9 @@ class LiveDeskService:
             for fut in not_done_futs:
                 v_name = future_map[fut]
                 failed_reasons[v_name] = "TimeoutError"
+                if v_name != "hyperliquid" and self._injected_client is None:
+                    with self._inflight_lock:
+                        self._venue_slow_until[v_name] = (done_mono + 45.0, "TimeoutError")
 
             for v_name, err_name in failed_reasons.items():
                 with self._cache_lock:
