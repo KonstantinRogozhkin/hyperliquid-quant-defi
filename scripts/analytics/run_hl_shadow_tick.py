@@ -655,6 +655,8 @@ def run_shadow_evaluation_tick(
     now_ms: int | None = None,
     signal_fn: SignalCallback | None = None,
     config_root: Path | None = None,
+    max_snapshot_age_ms: int = 120_000,
+    max_step_gap_ms: int = 2 * 3_600_000,
 ) -> dict[str, Any]:
     """Evaluate shadow candidate bundle(s) against active control and write ``hl_shadow/report.json``."""
     root = Path(data_root)
@@ -728,18 +730,43 @@ def run_shadow_evaluation_tick(
     promoted_version: str | None = None
     snapshot_used = False
     fallback_marked_coins_count = 0
+    feed_stale_reason: str | None = None
 
     if candidates:
         cp_path = _checkpoint_path(root)
         snap = SharedMarketSnapshotStore(default_market_snapshot_path(root)).read_latest()
         books: dict[str, L2TopBook] = {}
         trades_by_coin: dict[str, list[dict[str, Any]]] | None = None
-        snap_ts = ts_ms
-        if snap is not None:
-            snap_ts = int(getattr(snap, "ts_ms", ts_ms) or ts_ms)
+        snap_ts = 0
+        eff_max_age_ms = max(1_000, int(max_snapshot_age_ms))
+        snap_fresh = False
+        if snap is None:
+            feed_stale_reason = "snapshot_missing"
+        elif not bool(getattr(snap, "ws_connected", False)):
+            feed_stale_reason = "ws_disconnected"
+        else:
+            snap_ts = int(getattr(snap, "ts_ms", 0) or 0)
+            if snap_ts <= 0:
+                feed_stale_reason = "snapshot_missing_ts"
+            elif (ts_ms - snap_ts) > eff_max_age_ms:
+                feed_stale_reason = f"snapshot_stale:{ts_ms - snap_ts}ms>{eff_max_age_ms}ms"
+            elif (snap_ts - ts_ms) > 300_000:
+                feed_stale_reason = f"snapshot_future:{snap_ts - ts_ms}ms"
+            else:
+                snap_fresh = True
+
+        stale_coin_set = set(getattr(snap, "stale_coins", ()) or ()) if snap is not None else set()
+        if snap_fresh and snap is not None:
             if snap.books_by_coin:
-                books = {coin: bk.to_l2_top_book() for coin, bk in snap.books_by_coin.items()}
-                trades_by_coin = snap.recent_trades_by_coin or None
+                for coin, bk in snap.books_by_coin.items():
+                    if coin in stale_coin_set:
+                        continue
+                    bk_ts = int(getattr(bk, "ts_ms", 0) or 0)
+                    if bk_ts <= 0 or (ts_ms - bk_ts) > eff_max_age_ms or (bk_ts - ts_ms) > 300_000:
+                        continue
+                    books[coin] = bk.to_l2_top_book()
+                if books:
+                    trades_by_coin = snap.recent_trades_by_coin or None
 
         reg_path = root / "hl_instrument_registry" / "registry.json"
         try:
@@ -748,61 +775,71 @@ def run_shadow_evaluation_tick(
             registry = InstrumentRegistry()
 
         # Collect all coins needed by live control/candidate weights or existing checkpoint positions
-        # so coins outside the ~19 subscribed WS L2 books get honest oracle/BBO/registry fallback marks.
-        needed_coins: set[str] = set(live_control_weights.keys()) | _extract_checkpoint_tracked_coins(cp_path)
-        for stat in live_candidate_stats.values():
-            raw_tw = stat.get("live_target_weights")
-            if isinstance(raw_tw, Mapping):
-                needed_coins.update(str(c).strip() for c in raw_tw.keys() if str(c).strip())
-        for bnd in (active, *candidates):
-            raw_tw = bnd.params.get("target_weights")
-            if isinstance(raw_tw, Mapping):
-                needed_coins.update(str(c).strip() for c in raw_tw.keys() if str(c).strip())
+        # ONLY when the market-data snapshot is fresh and WS-connected.
+        if snap_fresh and snap is not None:
+            needed_coins: set[str] = set(live_control_weights.keys()) | _extract_checkpoint_tracked_coins(cp_path)
+            for stat in live_candidate_stats.values():
+                raw_tw = stat.get("live_target_weights")
+                if isinstance(raw_tw, Mapping):
+                    needed_coins.update(str(c).strip() for c in raw_tw.keys() if str(c).strip())
+            for bnd in (active, *candidates):
+                raw_tw = bnd.params.get("target_weights")
+                if isinstance(raw_tw, Mapping):
+                    needed_coins.update(str(c).strip() for c in raw_tw.keys() if str(c).strip())
 
-        bbo_map = getattr(snap, "bbo_by_coin", None) or {}
-        oracle_map = getattr(snap, "oracle_by_coin", None) or {}
-        if not books:
-            needed_coins.update(str(c).strip() for c in bbo_map.keys() if str(c).strip())
-            needed_coins.update(str(c).strip() for c in oracle_map.keys() if str(c).strip())
+            bbo_map = getattr(snap, "bbo_by_coin", None) or {}
+            oracle_map = getattr(snap, "oracle_by_coin", None) or {}
+            if not books:
+                needed_coins.update(str(c).strip() for c in bbo_map.keys() if str(c).strip())
+                needed_coins.update(str(c).strip() for c in oracle_map.keys() if str(c).strip())
 
-        for coin in sorted(needed_coins):
-            if not coin or coin in books:
-                continue
-            bbo_entry = bbo_map.get(coin)
-            if isinstance(bbo_entry, (list, tuple)) and len(bbo_entry) >= 2:
-                bid_f = _opt_finite_float(bbo_entry[0])
-                ask_f = _opt_finite_float(bbo_entry[1])
-                b_ts = int(_opt_finite_float(bbo_entry[2]) or snap_ts) if len(bbo_entry) >= 3 else snap_ts
-                if bid_f is not None and ask_f is not None and bid_f > 0.0 and ask_f >= bid_f:
+            for coin in sorted(needed_coins):
+                if not coin or coin in books or coin in stale_coin_set:
+                    continue
+                bbo_entry = bbo_map.get(coin)
+                if isinstance(bbo_entry, (list, tuple)) and len(bbo_entry) >= 2:
+                    bid_f = _opt_finite_float(bbo_entry[0])
+                    ask_f = _opt_finite_float(bbo_entry[1])
+                    b_ts = int(_opt_finite_float(bbo_entry[2]) or snap_ts) if len(bbo_entry) >= 3 else snap_ts
+                    if (
+                        bid_f is not None
+                        and ask_f is not None
+                        and bid_f > 0.0
+                        and ask_f >= bid_f
+                        and b_ts > 0
+                        and (ts_ms - b_ts) <= eff_max_age_ms
+                    ):
+                        books[coin] = L2TopBook(
+                            coin=coin,
+                            best_bid=bid_f,
+                            best_ask=ask_f,
+                            bid_usd1=50_000.0,
+                            ask_usd1=50_000.0,
+                            top5_depth_usd=100_000.0,
+                            ts_ms=b_ts,
+                        )
+                        fallback_marked_coins_count += 1
+                        continue
+                mid_px = _opt_finite_float(oracle_map.get(coin))
+                spec = registry.resolve(coin)
+                if mid_px is None or mid_px <= 0.0:
+                    mid_px = _opt_finite_float(getattr(spec, "mark_px", None)) or _opt_finite_float(
+                        getattr(spec, "oracle_px", None)
+                    )
+                if mid_px is not None and mid_px > 0.0:
+                    half_spr_bps = max(1.0, min(25.0, 0.5 * float(getattr(spec, "impact_spread_bps", None) or 6.0)))
                     books[coin] = L2TopBook(
                         coin=coin,
-                        best_bid=bid_f,
-                        best_ask=ask_f,
+                        best_bid=mid_px * (1.0 - half_spr_bps * 1e-4),
+                        best_ask=mid_px * (1.0 + half_spr_bps * 1e-4),
                         bid_usd1=50_000.0,
                         ask_usd1=50_000.0,
                         top5_depth_usd=100_000.0,
-                        ts_ms=b_ts,
+                        ts_ms=snap_ts,
                     )
                     fallback_marked_coins_count += 1
-                    continue
-            mid_px = _opt_finite_float(oracle_map.get(coin))
-            spec = registry.resolve(coin)
-            if mid_px is None or mid_px <= 0.0:
-                mid_px = _opt_finite_float(getattr(spec, "mark_px", None)) or _opt_finite_float(
-                    getattr(spec, "oracle_px", None)
-                )
-            if mid_px is not None and mid_px > 0.0:
-                half_spr_bps = max(1.0, min(25.0, 0.5 * float(getattr(spec, "impact_spread_bps", None) or 6.0)))
-                books[coin] = L2TopBook(
-                    coin=coin,
-                    best_bid=mid_px * (1.0 - half_spr_bps * 1e-4),
-                    best_ask=mid_px * (1.0 + half_spr_bps * 1e-4),
-                    bid_usd1=50_000.0,
-                    ask_usd1=50_000.0,
-                    top5_depth_usd=100_000.0,
-                    ts_ms=snap_ts,
-                )
-                fallback_marked_coins_count += 1
+            if not books and feed_stale_reason is None:
+                feed_stale_reason = "no_fresh_books"
 
         meta: dict[str, AssetSpec] = {}
         for coin in books:
@@ -834,7 +871,7 @@ def run_shadow_evaluation_tick(
             registry=registry if registry.all_specs() else None,
         )
 
-        if books:
+        if snap_fresh and books:
             snapshot_used = True
             prev_runner_ts = runner._last_ts_ms
             step_ts = max(ts_ms, prev_runner_ts) if prev_runner_ts is not None else ts_ms
@@ -845,7 +882,7 @@ def run_shadow_evaluation_tick(
                 ts_ms=step_ts,
                 prev_ts_ms=prev_runner_ts,
             )
-            runner.step(books, trades_by_coin=eff_trades, ts_ms=step_ts)
+            runner.step(books, trades_by_coin=eff_trades, ts_ms=step_ts, max_step_gap_ms=max_step_gap_ms)
             runner.save_checkpoint(cp_path)
 
         promoter = ForwardJudgePromoter()
@@ -893,6 +930,7 @@ def run_shadow_evaluation_tick(
         "promoted": promoted_flag,
         "promoted_config_version": promoted_version,
         "snapshot_used": snapshot_used,
+        "feed_stale_reason": feed_stale_reason,
         "auto_discovered_candidates": auto_discovered,
         "control_baseline_source": control_baseline_source,
         "control_migrated_from_legacy": control_migrated_from_legacy,

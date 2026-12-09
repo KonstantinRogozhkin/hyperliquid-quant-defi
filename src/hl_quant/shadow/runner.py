@@ -474,6 +474,7 @@ class _ShadowVariantState:
     ticks: int = 0
     first_ts_ms: int | None = None
     last_ts_ms: int | None = None
+    clean_elapsed_ms: int = 0
     processed_fills_idx: int = 0
     tracked_positions: dict[str, float] | None = None
     returns: list[tuple[int, float]] | None = None
@@ -643,6 +644,7 @@ class ShadowRunner:
         trades_by_coin: dict[str, list[dict[str, Any]]] | None = None,
         ts_ms: int,
         critical_breaches_by_variant: dict[str, int] | None = None,
+        max_step_gap_ms: int | None = None,
     ) -> dict[str, float]:
         """Advance control and all candidate variants by one synchronized market tick."""
         ts_now = int(ts_ms)
@@ -712,6 +714,8 @@ class ShadowRunner:
             if state.ticks == 0:
                 state.first_ts_ms = ts_now
             else:
+                if state.last_ts_ms is not None and (max_step_gap_ms is None or (ts_now - state.last_ts_ms) <= max_step_gap_ms):
+                    state.clean_elapsed_ms += max(0, ts_now - state.last_ts_ms)
                 prev_eq = state.last_equity_usd
                 ret = ((equity - prev_eq) / prev_eq) if prev_eq > 1e-12 else 0.0
                 assert state.returns is not None
@@ -736,11 +740,7 @@ class ShadowRunner:
         state = self._require_variant(variant_id)
         equity = float(state.adapter.equity_usd)
         net_ret_pct = ((equity - state.initial_equity_usd) / state.initial_equity_usd) * 100.0
-        clean_hours = (
-            max(0.0, (state.last_ts_ms - state.first_ts_ms) / 3_600_000.0)
-            if (state.first_ts_ms is not None and state.last_ts_ms is not None and state.ticks >= 2)
-            else 0.0
-        )
+        clean_hours = (max(0.0, state.clean_elapsed_ms / 3_600_000.0) if state.ticks >= 2 else 0.0)
 
         assert state.returns is not None
         rets = [r for _, r in state.returns]
@@ -856,7 +856,7 @@ class ShadowRunner:
                 "max_drawdown_pct": float(st.max_drawdown_pct), "total_turnover_usd": float(st.total_turnover_usd),
                 "closed_trades_count": int(st.closed_trades_count),
                 "critical_invariant_breaches": int(st.critical_invariant_breaches),
-                "ticks": int(st.ticks), "first_ts_ms": st.first_ts_ms, "last_ts_ms": st.last_ts_ms,
+                "ticks": int(st.ticks), "first_ts_ms": st.first_ts_ms, "last_ts_ms": st.last_ts_ms, "clean_elapsed_ms": int(st.clean_elapsed_ms),
                 "processed_fills_idx": proc_idx,
                 "tracked_positions": {str(k): float(v) for k, v in sorted((st.tracked_positions or {}).items())},
                 "returns": [[int(t), float(r)] for t, r in (st.returns or [])[-cap:]],
@@ -956,6 +956,7 @@ class ShadowRunner:
                 st.ticks = max(0, int(vdoc["ticks"]))
                 st.first_ts_ms = int(vdoc["first_ts_ms"]) if vdoc.get("first_ts_ms") is not None else None
                 st.last_ts_ms = int(vdoc["last_ts_ms"]) if vdoc.get("last_ts_ms") is not None else None
+                st.clean_elapsed_ms = max(0, int(vdoc["clean_elapsed_ms"])) if vdoc.get("clean_elapsed_ms") is not None else (max(0, st.last_ts_ms - st.first_ts_ms) if (st.first_ts_ms is not None and st.last_ts_ms is not None) else 0)
                 st.tracked_positions = {
                     str(k): float(v) for k, v in (vdoc.get("tracked_positions") or {}).items()
                     if math.isfinite(float(v)) and abs(float(v)) > 1e-12

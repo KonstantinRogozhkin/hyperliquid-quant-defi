@@ -756,11 +756,6 @@ class LowLatencyExecutionRunner:
             return self._make_halt_report(t0_ns=t0_ns, ts_ms=ts_ms, seq=snap.seq, reason="ws_disconnected", stale_cancelled=self.cancel_all_active_quotes())
         if snap.ts_ms > 0 and (ts_ms - snap.ts_ms) > self.config.max_feed_stale_ms:
             return self._make_halt_report(t0_ns=t0_ns, ts_ms=ts_ms, seq=snap.seq, reason=f"feed_stale:{ts_ms - snap.ts_ms}ms", stale_cancelled=self.cancel_all_active_quotes())
-        eff_inventory, inv_halt = self._live_inventory.resolve(
-            self.execution_core, dry_run=self.config.dry_run, inventory_by_coin=inventory_by_coin, ts_ms=ts_ms, coins=self.mm_coins or tuple(snap.books_by_coin), bbo_by_coin=snap.bbo_by_coin, data_root=self.data_root
-        )
-        if inv_halt is not None:
-            return self._make_halt_report(t0_ns=t0_ns, ts_ms=ts_ms, seq=snap.seq, reason=inv_halt, stale_cancelled=self.cancel_all_active_quotes())
         if self.data_root is not None:
             self._refresh_calibration_cache_if_needed(now_ms=ts_ms)
             self._refresh_tkan_cache_if_needed()
@@ -856,6 +851,11 @@ class LowLatencyExecutionRunner:
                     stale_cancelled_pre += self._cancel_coin_quote(active_coin)
                     self._decision_cache.pop(active_coin, None)
 
+        eff_inventory, inv_halt = self._live_inventory.resolve(
+            self.execution_core, dry_run=self.config.dry_run, inventory_by_coin=inventory_by_coin, ts_ms=ts_ms, coins=target_coins, bbo_by_coin=snap.bbo_by_coin, data_root=self.data_root
+        )
+        if inv_halt is not None:
+            return self._make_halt_report(t0_ns=t0_ns, ts_ms=ts_ms, seq=snap.seq, reason=inv_halt, stale_cancelled=stale_cancelled_pre + self.cancel_all_active_quotes())
         # 2. Reconcile surviving live orders on first live tick (adopt unconfirmed cancels before quoting)
         if not self._live_startup_reconciled and not self.config.dry_run and self.execution_core is not None and not isinstance(self.execution_core.adapter, PaperL2QueueAdapter):
             unconf, c_boot, boot_err = reconcile_live_startup_orders(

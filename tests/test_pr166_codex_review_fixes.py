@@ -1429,3 +1429,164 @@ def test_r6_p2_unified_portfolio_enforces_rolling_24h_hlp_inflow_cap_across_tick
     snap_store.publish(_make_snap("BTC", 95_000.0, t3, seq=3))
     r3 = up_cli.run_unified_portfolio_tick(tmp_path, equity_usd=100_000.0, now_ms=t3, treasury_cfg=cfg)
     assert r3["treasury"]["hlp_vault_usd"] == pytest.approx(3_000.0, abs=1.0)
+
+
+# --------------------------------------------------------------------------- Round-7 P1 #1: Live account coverage after final universe selection
+
+
+def test_r7_p1_live_account_resolved_after_universe_transition_to_new_hip3_dex(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Transitioning universe from ETH to xyz:META must resolve xyz DEX collateral/inventory BEFORE quoting."""
+    import json
+    import httpx
+
+    t0 = 1_796_700_000_000
+    (tmp_path / "hl_mm_universe.json").write_text(json.dumps({"active_coins": ["ETH"]}), encoding="utf-8")
+
+    class _FakeResp:
+        def __init__(self, status_code: int, payload: Any) -> None:
+            self.status_code = status_code
+            self._payload = payload
+
+        def raise_for_status(self) -> None:
+            return None
+
+        def json(self) -> Any:
+            return self._payload
+
+    class _FakeClient:
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            pass
+
+        def __enter__(self) -> _FakeClient:
+            return self
+
+        def __exit__(self, *args: Any) -> None:
+            return None
+
+        def post(self, url: str, *, json: dict[str, Any], timeout: float | None = None) -> _FakeResp:
+            req_type = str(json.get("type") or "")
+            dex = json.get("dex")
+            if req_type == "clearinghouseState":
+                if dex == "xyz":
+                    # Breached xyz DEX collateral ($1k eq, $900 used = 10% free < 20%)
+                    return _FakeResp(
+                        200,
+                        {
+                            "marginSummary": {"accountValue": "1000.0", "totalMarginUsed": "900.0"},
+                            "assetPositions": [{"position": {"coin": "META", "szi": "30.0", "positionValue": "3000.0"}}],
+                        },
+                    )
+                return _FakeResp(
+                    200,
+                    {"marginSummary": {"accountValue": "10000.0", "totalMarginUsed": "0.0"}, "withdrawable": "10000.0", "assetPositions": []},
+                )
+            if req_type == "userAbstraction":
+                return _FakeResp(200, "standard")
+            if req_type == "spotClearinghouseState":
+                return _FakeResp(200, {"balances": []})
+            if req_type in {"frontendOpenOrders", "openOrders", "userFills"}:
+                return _FakeResp(200, [])
+            raise AssertionError(f"Unexpected info call: {json}")
+
+    monkeypatch.setattr(httpx, "Client", _FakeClient)
+
+    class _SdkLikeAdapter:
+        mode = "testnet_live"
+        api_url = TESTNET_API_URL
+        account_address = "0x1111111111111111111111111111111111111111"
+        is_agent_wallet = True
+
+        def __init__(self) -> None:
+            self.submitted: list[Any] = []
+
+        def place_alo_order(self, order: Any) -> dict[str, Any]:
+            self.submitted.append(order)
+            return {"mode": "testnet_live", "response": {"status": "ok", "response": {"data": {"statuses": [{"resting": {"oid": 701}}]}}}}
+
+        def place_ioc_order(self, order: Any) -> dict[str, Any]:
+            return self.place_alo_order(order)
+
+        def place_bulk_alo_orders(self, orders: list[Any]) -> list[dict[str, Any]]:
+            return [self.place_alo_order(o) for o in orders]
+
+        def modify_bulk_alo_orders(self, modifications: list[tuple[int, Any]]) -> list[dict[str, Any]]:
+            return [{"status": "ok"} for _ in modifications]
+
+        def cancel_all_open_orders(self, open_orders: list[dict[str, Any]], *, fast: bool = False) -> list[dict[str, Any]]:
+            return [{"mode": "testnet_live", "requests": open_orders, "response": {"status": "ok", "response": {"type": "cancel", "data": {"statuses": ["success" for _ in open_orders]}}}}]
+
+        def set_leverage(self, coin_c: str, leverage: int, *, is_cross: bool = False) -> dict[str, Any]:
+            return {"status": "ok"}
+
+    ad = _SdkLikeAdapter()
+    runner = LowLatencyExecutionRunner(
+        config=LowLatencyRunnerConfig(dry_run=False, hip3_growth_only=False),
+        data_root=tmp_path,
+        execution_core=ExecutionCore(adapter=ad, strategy_id="mm_uni_shift"),  # type: ignore[arg-type]
+        mm_coins=None,
+    )
+    assert runner.mm_coins == ("ETH",)
+
+    # Universe file flips to xyz:META right before the tick!
+    (tmp_path / "hl_mm_universe.json").write_text(json.dumps({"active_coins": ["xyz:META"]}), encoding="utf-8")
+    os.utime(tmp_path / "hl_mm_universe.json", (time.time() + 10.0, time.time() + 10.0))
+
+    rep = runner.on_snapshot(_make_snap("xyz:META", 100.0, t0 + 1_000, seq=2), now_ms=t0 + 1_000)
+    assert rep.halted is True
+    assert rep.halt_reason is not None and "hip3_dex:xyz:" in rep.halt_reason
+    assert rep.orders_submitted == 0
+    assert ad.submitted == []
+
+
+# --------------------------------------------------------------------------- Round-7 P2 #2: Reject stale snapshots in ShadowRunner tick
+
+
+def test_r7_p2_shadow_tick_rejects_stale_snapshots_and_excludes_outage_gaps(tmp_path: Path) -> None:
+    """Stalled market_snapshot must NOT accumulate 168 clean_hours, and recovery after a 168h outage must not credit the gap."""
+    import scripts.analytics.run_hl_shadow_tick as shadow_cli
+    from hl_quant.shadow import ParameterBundle, ParameterStore
+
+    t0 = 1_796_700_000_000
+    store = ParameterStore(tmp_path)
+    store.set_active(
+        ParameterBundle(strategy_id="xs_meta", config_version="ctrl_v1", params={"mode": "weights", "target_weights": {"BTC": 0.1}}, build_sha="sha1"),
+        reason="init",
+        now_ms=t0,
+    )
+    cand = ParameterBundle(strategy_id="xs_meta", config_version="cand_v1", params={"mode": "weights", "target_weights": {"BTC": 0.15}}, build_sha="sha1")
+
+    snap_store = SharedMarketSnapshotStore(default_market_snapshot_path(tmp_path))
+    snap_store.publish(_make_snap("BTC", 95_000.0, t0, seq=1))
+
+    # Tick 1 (fresh): initializes shadow checkpoint at ticks=1, clean_hours=0.0
+    r1 = shadow_cli.run_shadow_evaluation_tick(tmp_path, strategy_id="xs_meta", candidate_bundles=[cand], now_ms=t0)
+    assert r1["snapshot_used"] is True
+    assert r1["variants"]["cand_v1"]["ticks"] == 1
+    assert r1["variants"]["cand_v1"]["clean_hours"] == pytest.approx(0.0)
+
+    # Tick 2 (168h later, market daemon stalled — snapshot still from t0!): MUST be rejected, clean_hours stays 0.0!
+    t_outage = t0 + 168 * 3_600_000
+    r_stale = shadow_cli.run_shadow_evaluation_tick(tmp_path, strategy_id="xs_meta", candidate_bundles=[cand], now_ms=t_outage)
+    assert r_stale["snapshot_used"] is False
+    assert r_stale["feed_stale_reason"] is not None and "snapshot_stale" in r_stale["feed_stale_reason"]
+    assert r_stale["variants"]["cand_v1"]["ticks"] == 1
+    assert r_stale["variants"]["cand_v1"]["clean_hours"] == pytest.approx(0.0)
+
+    # Tick 3 (daemon recovers at t0 + 169h with a fresh snapshot): outage gap (169h > 2h max_step_gap_ms) MUST NOT count as clean_hours!
+    t_rec = t0 + 169 * 3_600_000
+    snap_store.publish(_make_snap("BTC", 95_100.0, t_rec, seq=2))
+    r_rec = shadow_cli.run_shadow_evaluation_tick(tmp_path, strategy_id="xs_meta", candidate_bundles=[cand], now_ms=t_rec)
+    assert r_rec["snapshot_used"] is True
+    assert r_rec["variants"]["cand_v1"]["ticks"] == 2
+    assert r_rec["variants"]["cand_v1"]["clean_hours"] == pytest.approx(0.0)
+
+    # Tick 4 (1h later with continuous fresh snapshots): clean_hours advances honestly to 1.0h!
+    t_next = t_rec + 3_600_000
+    snap_store.publish(_make_snap("BTC", 95_200.0, t_next, seq=3))
+    r_next = shadow_cli.run_shadow_evaluation_tick(tmp_path, strategy_id="xs_meta", candidate_bundles=[cand], now_ms=t_next)
+    assert r_next["snapshot_used"] is True
+    assert r_next["variants"]["cand_v1"]["ticks"] == 3
+    assert r_next["variants"]["cand_v1"]["clean_hours"] == pytest.approx(1.0, abs=1e-4)
