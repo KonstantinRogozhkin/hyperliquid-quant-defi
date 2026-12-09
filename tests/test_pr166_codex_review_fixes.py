@@ -1590,3 +1590,52 @@ def test_r7_p2_shadow_tick_rejects_stale_snapshots_and_excludes_outage_gaps(tmp_
     assert r_next["snapshot_used"] is True
     assert r_next["variants"]["cand_v1"]["ticks"] == 3
     assert r_next["variants"]["cand_v1"]["clean_hours"] == pytest.approx(1.0, abs=1e-4)
+
+
+# --------------------------------------------------------------------------- Round-8 P1 #1: Persist live runner HWM peaks
+
+
+def test_r8_p1_live_inventory_tracker_persists_new_hwm_across_restart(tmp_path: Path) -> None:
+    """Standalone live runner must persist newly observed HWM peaks so restarting after drawdown still halts."""
+    from hl_quant.apps.low_latency_calibration import LiveInventoryTracker
+    from hl_quant.hl_testnet_executor import load_high_water_mark, load_hwm_net_flow, save_high_water_mark
+
+    class _DynEqAdapter:
+        def __init__(self, eq: float) -> None:
+            self.eq = eq
+
+        def fetch_account(self, ts_ms: int | None = None) -> AccountSnapshot:
+            return AccountSnapshot(
+                equity_usd=self.eq,
+                free_margin_usd=self.eq * 0.8,
+                positions_sz={},
+                open_orders=[],
+                observed_at_ms=int(ts_ms or 1_000),
+            )
+
+    # 1. Fresh data_root with NO pre-existing hl_testnet_hwm.json: observe $10,000 -> drop to $9,400 (6% >= 5%)
+    ad = _DynEqAdapter(10_000.0)
+    core = type("_Core", (), {"adapter": ad})()
+    t1 = LiveInventoryTracker(refresh_ttl_ms=1_000)
+    _, halt1 = t1.resolve(core, dry_run=False, inventory_by_coin=None, ts_ms=1_000, coins=["BTC"], data_root=tmp_path)
+    assert halt1 is None
+    assert (tmp_path / "hl_testnet_hwm.json").is_file()
+    assert load_high_water_mark(tmp_path / "hl_testnet_hwm.json") == pytest.approx(10_000.0)
+
+    ad.eq = 9_400.0
+    _, halt2 = t1.resolve(core, dry_run=False, inventory_by_coin=None, ts_ms=3_000, coins=["BTC"], data_root=tmp_path)
+    assert halt2 is not None and "drawdown_limit:6.00%>=5.00%" in halt2
+
+    # 2. Restart brand-new tracker at depressed $9,400 -> MUST still halt from persisted $10,000 HWM!
+    t2 = LiveInventoryTracker(refresh_ttl_ms=1_000)
+    _, halt_restart = t2.resolve(core, dry_run=False, inventory_by_coin=None, ts_ms=5_000, coins=["BTC"], data_root=tmp_path)
+    assert halt_restart is not None and "drawdown_limit:6.00%>=5.00%" in halt_restart
+
+    # 3. Verify existing net_external_flow_usd baseline is preserved when ratcheting to a new $11,000 peak
+    save_high_water_mark(tmp_path / "hl_testnet_hwm.json", 10_000.0, net_external_flow_usd=10_000.0)
+    ad.eq = 11_000.0
+    t3 = LiveInventoryTracker(refresh_ttl_ms=1_000)
+    _, halt_up = t3.resolve(core, dry_run=False, inventory_by_coin=None, ts_ms=7_000, coins=["BTC"], data_root=tmp_path)
+    assert halt_up is None
+    assert load_high_water_mark(tmp_path / "hl_testnet_hwm.json") == pytest.approx(11_000.0)
+    assert load_hwm_net_flow(tmp_path / "hl_testnet_hwm.json") == pytest.approx(10_000.0)

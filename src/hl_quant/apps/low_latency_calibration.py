@@ -899,27 +899,55 @@ def reconcile_live_startup_orders(
     return unconfirmed, cancelled_coins, None
 
 
-def _load_hwm_and_capital_base(data_root: Path | None) -> tuple[float, float | None]:
-    """Read persisted HWM and net external capital baseline from the executor's ``hl_testnet_hwm.json``."""
+def _resolve_hwm_path(data_root: Path | None) -> Path | None:
     if data_root is None:
-        return 0.0, None
-    from hl_quant.hl_testnet_executor import load_high_water_mark, load_hwm_net_flow
-
-    candidates = (
+        return None
+    for p in (
         data_root / "hl_testnet_hwm.json",
         data_root / "paper" / "hl_testnet_hwm.json",
         data_root.parent / "hl_testnet_hwm.json",
-    )
-    for p in candidates:
-        if not p.is_file():
-            continue
-        hwm_v = float(load_high_water_mark(p))
-        cap_v = load_hwm_net_flow(p)
-        if cap_v is not None and cap_v <= 0.0:
-            cap_v = None
-        if hwm_v > 0.0 or cap_v is not None:
-            return max(0.0, hwm_v), cap_v
-    return 0.0, None
+    ):
+        if p.is_file():
+            return p
+    return data_root / "hl_testnet_hwm.json"
+
+
+def _load_hwm_and_capital_base(data_root: Path | None) -> tuple[float, float | None]:
+    """Read persisted HWM and net external capital baseline from the executor's ``hl_testnet_hwm.json``."""
+    p = _resolve_hwm_path(data_root)
+    if p is None or not p.is_file():
+        return 0.0, None
+    from hl_quant.hl_testnet_executor import load_high_water_mark, load_hwm_net_flow
+
+    hwm_v = float(load_high_water_mark(p))
+    cap_v = load_hwm_net_flow(p)
+    if cap_v is not None and cap_v <= 0.0:
+        cap_v = None
+    return max(0.0, hwm_v), cap_v
+
+
+def _persist_live_hwm_if_higher(data_root: Path | None, *, candidate_hwm_usd: float, equity_usd: float) -> float:
+    """Atomically persist a newly ratcheted live HWM to ``hl_testnet_hwm.json`` while preserving flow baseline."""
+    p = _resolve_hwm_path(data_root)
+    if p is None or not math.isfinite(candidate_hwm_usd) or candidate_hwm_usd <= 0.0:
+        return max(0.0, candidate_hwm_usd if math.isfinite(candidate_hwm_usd) else 0.0)
+    from hl_quant.hl_testnet_executor import hwm_file_lock, load_high_water_mark, load_hwm_net_flow, save_high_water_mark
+
+    try:
+        with hwm_file_lock(p):
+            disk_hwm = float(load_high_water_mark(p)) if p.is_file() else 0.0
+            disk_flow = load_hwm_net_flow(p) if p.is_file() else None
+            eff_hwm = max(disk_hwm, float(candidate_hwm_usd))
+            if eff_hwm > disk_hwm + 1e-6:
+                save_high_water_mark(
+                    p,
+                    eff_hwm,
+                    net_external_flow_usd=disk_flow,
+                    last_equity_usd=equity_usd if (math.isfinite(equity_usd) and equity_usd > 0.0) else None,
+                )
+            return eff_hwm
+    except OSError:
+        return float(candidate_hwm_usd)
 
 
 class LiveInventoryTracker:
@@ -1088,7 +1116,10 @@ class LiveInventoryTracker:
 
         disk_hwm, cap_base = _load_hwm_and_capital_base(data_root)
         eq_val = float(native_acct.equity_usd) if math.isfinite(float(native_acct.equity_usd)) else 0.0
-        self._high_water_mark_usd = max(self._high_water_mark_usd, disk_hwm, eq_val if eq_val > 0.0 else 0.0)
+        new_hwm = max(self._high_water_mark_usd, disk_hwm, eq_val if eq_val > 0.0 else 0.0)
+        if data_root is not None and new_hwm > disk_hwm + 1e-6:
+            new_hwm = _persist_live_hwm_if_higher(data_root, candidate_hwm_usd=new_hwm, equity_usd=eq_val)
+        self._high_water_mark_usd = new_hwm
         violations = list(
             check_kill_switch(
                 native_acct,
