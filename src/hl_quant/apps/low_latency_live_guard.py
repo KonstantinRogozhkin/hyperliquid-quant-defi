@@ -446,7 +446,7 @@ def _reconcile_live_hwm_and_flow(
                             net_external_flow_usd=cur_flow,
                             last_equity_usd=eq_pos if eq_pos > 0.0 else None,
                         )
-                elif eff_hwm > adj_disk_hwm + 1e-6:
+                elif eq_pos > adj_disk_hwm + 1e-6:
                     next_deferred = True
 
             if cur_flow is not None:
@@ -591,12 +591,16 @@ class LiveInventoryTracker:
             if ":" in str(c) and str(c).split(":", 1)[0].strip()
         )
         dexes_covered = req_dexes.issubset(self._covered_dexes)
+        hwm_path = _resolve_hwm_path(data_root)
+        cur_hwm_stat = _hwm_file_stat_sig(hwm_path)
+        hwm_file_changed = hwm_path != self._hwm_reconciled_path or cur_hwm_stat != self._hwm_file_stat_cache
         acct = self._account
         did_refresh = False
         if not (
             acct is not None
             and self._last_ok_ms is not None
             and dexes_covered
+            and not hwm_file_changed
             and 0 <= (ts_ms - self._last_ok_ms) <= self.refresh_ttl_ms
         ):
             fresh_bundle = self._query_adapter_account(execution_core.adapter, ts_ms, coins=coins)
@@ -627,6 +631,7 @@ class LiveInventoryTracker:
                 acct is not None
                 and self._last_ok_ms is not None
                 and dexes_covered
+                and not hwm_file_changed
                 and 0 <= (ts_ms - self._last_ok_ms) <= self.max_stale_ms
             ):
                 self._account = None
@@ -664,15 +669,7 @@ class LiveInventoryTracker:
             native_acct = eff_acct
 
         eq_val = float(native_acct.equity_usd) if math.isfinite(float(native_acct.equity_usd)) else 0.0
-        hwm_path = _resolve_hwm_path(data_root)
-        cur_hwm_stat = _hwm_file_stat_sig(hwm_path)
-        if (
-            did_refresh
-            or hwm_path != self._hwm_reconciled_path
-            or cur_hwm_stat != self._hwm_file_stat_cache
-            or eq_val > self._high_water_mark_usd + 1e-6
-            or (self._high_water_mark_usd <= 0.0 and eq_val > 0.0)
-        ):
+        if did_refresh:
             eff_hwm, eff_cap, next_flow_base, next_deferred = _reconcile_live_hwm_and_flow(
                 hwm_path,
                 equity_usd=eq_val,

@@ -1816,3 +1816,77 @@ def test_r9_p2_rl_oou_backtest_charges_initial_allocation_turnover() -> None:
     assert float(ret0.sum()) == pytest.approx(-0.0005, abs=1e-12)
     assert float(ret1.sum()) == pytest.approx(-0.0005, abs=1e-12)
     assert stats0["avg_daily_turnover"] == pytest.approx(stats1["avg_daily_turnover"], rel=1e-9)
+
+
+# --------------------------------------------------------------------------- Round-10 P1 #1: Refresh account/flow on external HWM update
+
+
+def test_r10_p1_external_hwm_update_within_ttl_refreshes_account_and_flows(tmp_path: Path) -> None:
+    """An external HWM update within refresh_ttl_ms must refresh account + flows (never reuse stale flow/equity)."""
+    from hl_quant.apps.low_latency_calibration import LiveInventoryTracker
+    from hl_quant.hl_testnet_executor import (
+        flow_adjusted_high_water_mark,
+        load_high_water_mark,
+        load_hwm_net_flow,
+        save_high_water_mark,
+    )
+
+    hwm_path = tmp_path / "hl_testnet_hwm.json"
+    save_high_water_mark(hwm_path, 10_000.0, net_external_flow_usd=10_000.0, last_equity_usd=9_400.0)
+
+    class _DynamicAdapter:
+        def __init__(self, eq: float, flow: float) -> None:
+            self.eq = eq
+            self.flow = flow
+            self.fail_account = False
+            self.account_calls = 0
+            self.flow_calls = 0
+
+        def fetch_account(self, ts_ms: int | None = None) -> AccountSnapshot:
+            self.account_calls += 1
+            if self.fail_account:
+                raise RuntimeError("exchange temporarily unavailable")
+            return AccountSnapshot(
+                equity_usd=self.eq,
+                free_margin_usd=self.eq * 0.8,
+                positions_sz={},
+                open_orders=[],
+                observed_at_ms=int(ts_ms or 1_000),
+            )
+
+        def fetch_net_external_flow_usd(self) -> float:
+            self.flow_calls += 1
+            return self.flow
+
+    ad = _DynamicAdapter(9_400.0, 10_000.0)
+    core = type("_Core", (), {"adapter": ad})()
+    tracker = LiveInventoryTracker(refresh_ttl_ms=5_000, max_stale_ms=15_000)
+
+    # 1. Tick at t=1_000ms caches equity=$9,400, flow=$10,000 -> 6.00% drawdown halt
+    _, halt1 = tracker.resolve(core, dry_run=False, inventory_by_coin=None, ts_ms=1_000, coins=["BTC"], data_root=tmp_path)
+    assert halt1 is not None and "drawdown_limit:6.00%>=5.00%" in halt1
+    assert ad.account_calls == 1 and ad.flow_calls == 1
+
+    # 2. Within the 5s TTL (t=2_000ms), user withdraws $5,000 and executor writes reconciled HWM ($4,680.85, flow=$5,000)!
+    expected_hwm = flow_adjusted_high_water_mark(
+        10_000.0, 10_000.0, 5_000.0, current_equity_usd=4_400.0, pre_flow_equity_usd=9_400.0
+    )
+    assert expected_hwm == pytest.approx(4_680.8510638, abs=1e-4)
+    save_high_water_mark(hwm_path, expected_hwm, net_external_flow_usd=5_000.0, last_equity_usd=4_400.0)
+    ad.eq = 4_400.0
+    ad.flow = 5_000.0
+
+    _, halt2 = tracker.resolve(core, dry_run=False, inventory_by_coin=None, ts_ms=2_000, coins=["BTC"], data_root=tmp_path)
+    assert ad.account_calls == 2 and ad.flow_calls == 2
+    assert load_high_water_mark(hwm_path) == pytest.approx(expected_hwm, abs=1e-4)
+    assert load_hwm_net_flow(hwm_path) == pytest.approx(5_000.0)
+    assert halt2 is not None and "drawdown_limit:6.00%>=5.00%" in halt2
+
+    # 3. If another external HWM update occurs within TTL while live account fetch fails, fail closed & do NOT corrupt HWM!
+    save_high_water_mark(hwm_path, 4_000.0, net_external_flow_usd=4_500.0, last_equity_usd=3_800.0)
+    hwm_before_fail = load_high_water_mark(hwm_path)
+    ad.fail_account = True
+    inv_fail, halt_fail = tracker.resolve(core, dry_run=False, inventory_by_coin=None, ts_ms=2_500, coins=["BTC"], data_root=tmp_path)
+    assert inv_fail is None and halt_fail == "live_inventory_unavailable"
+    assert load_high_water_mark(hwm_path) == pytest.approx(hwm_before_fail, abs=1e-9)
+    assert load_hwm_net_flow(hwm_path) == pytest.approx(4_500.0)
