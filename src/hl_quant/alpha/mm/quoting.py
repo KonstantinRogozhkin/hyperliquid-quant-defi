@@ -785,7 +785,17 @@ def compute_as_quotes(
     total_spread_bps = (gamma * eff_sigma2 + adverse_term) * tox_mult
 
     is_growth = params.hip3_growth_mode
-    eff_maker_fee = params.effective_maker_fee_bps()
+    raw_maker_fee = params.effective_maker_fee_bps()
+    unknown_maker_fee = raw_maker_fee - raw_maker_fee != 0.0
+    if unknown_maker_fee:
+        if -1e-9 <= inv_usd <= 1e-9:
+            return _halt_decision(
+                book_coin, mid_px, fair_px, reservation_px, sigma_tau_bps, q_norm, "invalid_maker_fee",
+                skew_bps=skew_bps, half_spread_bps=0.5 * total_spread_bps,
+            )
+        eff_maker_fee = 1.5
+    else:
+        eff_maker_fee = raw_maker_fee
     eff_fee_floor = eff_maker_fee + params.min_edge_bps
     min_half_sp = params.min_half_spread_bps
     fee_floor = (
@@ -967,7 +977,20 @@ def compute_as_quotes(
         priority_size_mult *= 2.0 if tk_m > 2.0 else tk_m
     eff_base_order_usd = base_order_usd * priority_size_mult
 
-    if inv_usd >= max_inv_usd:
+    if unknown_maker_fee:
+        if inv_usd > 1e-9:
+            bid_px, bid_usd = None, 0.0
+            ask_usd = eff_base_order_usd if eff_base_order_usd < inv_usd else inv_usd
+            ask_reduce_only = True
+        elif inv_usd < -1e-9:
+            ask_px, ask_usd = None, 0.0
+            abs_inv = -inv_usd
+            bid_usd = eff_base_order_usd if eff_base_order_usd < abs_inv else abs_inv
+            bid_reduce_only = True
+        else:
+            bid_px, bid_usd = None, 0.0
+            ask_px, ask_usd = None, 0.0
+    elif inv_usd >= max_inv_usd:
         # At or above max long cap -> turn off bids completely, unwind aggressively on ask
         bid_px, bid_usd = None, 0.0
         abs_inv = inv_usd if inv_usd >= 0.0 else -inv_usd

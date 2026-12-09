@@ -160,10 +160,10 @@ def test_unified_portfolio_tick_wires_stress_alpha_intents_and_honest_30pct_yiel
     assert "liq_funding_alpha" in state["strategies_contributing"]
     assert "hyperevm_defi_arb" in state["strategies_contributing"]
 
-    # 2. Honest strictly-additive 30% APY yield bridge persisted cleanly
+    # 2. Honest strictly-additive 20% primary APY yield bridge persisted cleanly
     assert "yield_target" in state
     yt = state["yield_target"]
-    assert yt["target_net_apy_pct"] == pytest.approx(30.0)
+    assert yt["target_net_apy_pct"] == pytest.approx(20.0)
     assert yt["baseline_sleeve_apy_pct"] > 0.0
     assert yt["yield_stack_contribution_apy_pct"] > 0.0
     assert yt["idle_floor_reallocation_gain_apy_pct"] > 0.0
@@ -179,11 +179,11 @@ def test_unified_portfolio_tick_wires_stress_alpha_intents_and_honest_30pct_yiel
     )
     assert yt["current_expected_net_apy_pct"] == pytest.approx(additive_sum, abs=1e-3)
     assert yt["gap_to_target_apy_pct"] == pytest.approx(
-        max(0.0, 30.0 - yt["current_expected_net_apy_pct"]), abs=1e-3
+        max(0.0, 20.0 - yt["current_expected_net_apy_pct"]), abs=1e-3
     )
-    expected_progress = min(100.0, (yt["current_expected_net_apy_pct"] / 30.0) * 100.0)
+    expected_progress = min(100.0, (yt["current_expected_net_apy_pct"] / 20.0) * 100.0)
     assert yt["progress_pct"] == pytest.approx(expected_progress, abs=0.02)
-    assert yt["on_track_for_target"] is (yt["current_expected_net_apy_pct"] >= 30.0 - 1e-9)
+    assert yt["on_track_for_target"] is (yt["current_expected_net_apy_pct"] >= 20.0 - 1e-9)
     assert isinstance(yt["top_levers"], list) and len(yt["top_levers"]) >= 5
 
     # 3. Persisted state.json matches returned state and never mutates any legacy input files
@@ -274,7 +274,7 @@ def test_v2_architecture_surfaces_compact_stress_alpha_and_yield_target_additive
         "on_track_for_target",
         "top_levers",
     }
-    assert yt_api["target_net_apy_pct"] == pytest.approx(30.0)
+    assert yt_api["target_net_apy_pct"] == pytest.approx(20.0)
     assert yt_api["current_expected_net_apy_pct"] == pytest.approx(
         tick_state["yield_target"]["current_expected_net_apy_pct"]
     )

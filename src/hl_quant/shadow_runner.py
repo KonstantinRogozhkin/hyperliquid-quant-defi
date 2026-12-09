@@ -19,9 +19,13 @@ from hl_quant.shadow.runner import (
     SignalCallback,
     VariantMetrics,
     _atomic_write_json as _atomic_write_json,
+    _compute_hac_paired_tstat as _compute_hac_paired_tstat,
     _compute_paired_tstat as _compute_paired_tstat,
     _is_security_protected_key as _is_security_protected_key,
+    _multiple_testing_adjusted_tstat as _multiple_testing_adjusted_tstat,
     _validate_and_copy_param_value as _validate_and_copy_param_value,
+    compute_economic_cohort_id,
+    compute_economic_logic_sha,
 )
 
 __all__ = [
@@ -35,6 +39,8 @@ __all__ = [
     "PromotionPolicy",
     "PromotionDecision",
     "ForwardJudgePromoter",
+    "compute_economic_logic_sha",
+    "compute_economic_cohort_id",
 ]
 
 

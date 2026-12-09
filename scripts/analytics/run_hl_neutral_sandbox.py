@@ -254,6 +254,16 @@ def evaluate(
     eval_start_ms: int | None = typer.Option(None, help="Evaluation slice start timestamp (ms)"),
     eval_end_ms: int | None = typer.Option(None, help="Evaluation slice end timestamp (ms)"),
     forward_judge: bool = typer.Option(False, help="Run 7-day forward hold verdict on the report"),
+    submitted_at_ms: int | None = typer.Option(
+        None,
+        help="UTC epoch ms when the candidate strategy was frozen/submitted (must be <= eval_start_ms)",
+    ),
+    existing_returns: Path | None = typer.Option(
+        None,
+        exists=True,
+        readable=True,
+        help="Optional parquet/csv of existing portfolio hourly returns indexed by hour_ms for correlation gating",
+    ),
     deep_gates: bool = typer.Option(False, help="Enforce deep stability, gross, 10bp, lag+2h, LOCO, and OOU gates"),
     oou_bundle: Path | None = typer.Option(None, exists=True, readable=True, help="Optional held-out OOU dataset_bundle.parquet"),
     save_series: Path | None = typer.Option(None, help="Optional output .npz path for hourly returns and weights"),
@@ -280,8 +290,13 @@ def evaluate(
         oou_market=oou_market,
     )
 
+    data_sha256 = _sha256_file(bundle)
+    config_sha256 = hashlib.sha256(
+        json.dumps(cfg, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
     payload: dict[str, Any] = {
-        "data_sha256": _sha256_file(bundle),
+        "data_sha256": data_sha256,
+        "config_sha256": config_sha256,
         "report": report.to_dict(),
     }
     if save_series is not None:
@@ -297,7 +312,30 @@ def evaluate(
         )
         payload["series_path"] = str(save_series)
     if forward_judge:
-        verdict = ss.judge_forward_hold(report, stressed_returns=stressed_ret)
+        existing_df: pd.DataFrame | None = None
+        if existing_returns is not None:
+            if existing_returns.suffix.lower() == ".csv":
+                existing_df = pd.read_csv(existing_returns, index_col=0)
+            else:
+                existing_df = pd.read_parquet(existing_returns)
+            if "hour_ms" in existing_df.columns:
+                existing_df = existing_df.set_index("hour_ms")
+        prov = (
+            ss.ForwardProvenance(
+                code_sha256=report.code_sha256,
+                data_sha256=data_sha256,
+                config_sha256=config_sha256,
+                submitted_at_ms=int(submitted_at_ms),
+            )
+            if submitted_at_ms is not None
+            else None
+        )
+        verdict = ss.judge_forward_hold(
+            report,
+            stressed_returns=stressed_ret,
+            existing_returns=existing_df,
+            provenance=prov,
+        )
         payload["forward_verdict"] = verdict.to_dict()
 
     rendered = json.dumps(payload, indent=2, sort_keys=True)

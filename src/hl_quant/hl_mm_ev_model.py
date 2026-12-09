@@ -780,7 +780,7 @@ def optimize_quote_ev_half_spread(
 
     lo = min_half_spread_bps if (min_half_spread_bps - min_half_spread_bps == 0.0 and min_half_spread_bps >= 0.0) else 0.0
     hi = max_half_spread_bps if (max_half_spread_bps - max_half_spread_bps == 0.0 and max_half_spread_bps >= lo) else lo
-    fee = maker_fee_bps if (maker_fee_bps - maker_fee_bps == 0.0) else 0.0
+    fee_valid = maker_fee_bps - maker_fee_bps == 0.0
     sig = sigma_tau_bps if (sigma_tau_bps - sigma_tau_bps == 0.0 and sigma_tau_bps > 0.0) else 0.0
     g = gamma if (gamma - gamma == 0.0 and gamma > 0.0) else 0.0
     tau = horizon_sec if (horizon_sec - horizon_sec == 0.0 and horizon_sec > 0.05) else 0.05
@@ -791,6 +791,24 @@ def optimize_quote_ev_half_spread(
     elif q_raw < -1.5:
         q_raw = -1.5
     q_signed = side_sign * q_raw
+
+    # Fail closed on non-finite maker_fee_bps: block flat or inventory-increasing quotes while
+    # allowing reduce-only unwinding under a conservative Tier-0 (1.5 bps) fee assumption.
+    if not fee_valid:
+        if q_signed >= -1e-9:
+            return QuoteEVDecision(
+                optimal_half_spread_bps=hi,
+                expected_ev_bps=-1.0,
+                fill_prob=0.0,
+                expected_adverse_bps=0.0,
+                risk_cost_bps=0.0,
+                should_quote=False,
+                cell_source=cell.source,
+                sample_count=cell.sample_count,
+            )
+        fee = 1.5
+    else:
+        fee = maker_fee_bps
 
     # Asymmetric inventory variance cost: penalizes accumulating inventory and flat baseline variance;
     # zero penalty on the inventory-unloading side so the MM can always flatten risk.

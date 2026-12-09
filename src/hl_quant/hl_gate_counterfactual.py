@@ -607,13 +607,75 @@ def _compute_sharpe(values: np.ndarray) -> float:
     return float(max(-_MAX_FINITE_SHARPE, min(_MAX_FINITE_SHARPE, mean_v / std_v)))
 
 
+def _group_chronological_clusters(
+    timestamps_ms: np.ndarray | None,
+    n: int,
+) -> tuple[np.ndarray, list[np.ndarray]]:
+    """Group observation indices into chronologically ordered timestamp clusters.
+
+    Simultaneous cross-sectional signals sharing the same ``ts_ms`` form an atomic cluster
+    so block resampling never splits contemporaneous bets.
+    """
+    if n <= 0:
+        return np.empty(0, dtype=np.int64), []
+    if timestamps_ms is None or int(timestamps_ms.size) != n:
+        return np.arange(n, dtype=np.int64), [np.asarray([i], dtype=np.int64) for i in range(n)]
+    ts_arr = np.asarray(timestamps_ms, dtype=np.int64)
+    order = np.argsort(ts_arr, kind="mergesort")
+    sorted_ts = ts_arr[order]
+    split_pts = np.flatnonzero(sorted_ts[1:] != sorted_ts[:-1]) + 1
+    groups = np.split(order, split_pts)
+    uniq_ts = np.empty(len(groups), dtype=np.int64)
+    for idx, g in enumerate(groups):
+        uniq_ts[idx] = ts_arr[g[0]]
+    return uniq_ts, list(groups)
+
+
+def _stationary_bootstrap_cluster_indices(
+    n_clusters: int,
+    *,
+    n_bootstrap: int,
+    rng: np.random.Generator,
+    expected_block_len: float | None = None,
+) -> np.ndarray:
+    """Politis-Romano (1994) stationary block bootstrap over chronological clusters.
+
+    Uses geometric random block lengths (mean ``L``) with circular wrap-around so both
+    serial autocorrelation and cross-sectional clustering are preserved without fixed-block
+    alternating-sign cancellation artifacts.
+    """
+    c = int(n_clusters)
+    n_boot = max(100, int(n_bootstrap))
+    if c <= 1:
+        return np.zeros((n_boot, max(1, c)), dtype=np.int64)
+
+    if expected_block_len is None:
+        exp_len = max(1.0, min(float(c) / 3.0, float(c) ** (1.0 / 3.0)))
+    else:
+        exp_len = max(1.0, min(float(c), float(expected_block_len)))
+    restart_p = min(1.0, max(1.0 / float(c), 1.0 / exp_len))
+
+    idx = np.empty((n_boot, c), dtype=np.int64)
+    idx[:, 0] = rng.integers(0, c, size=n_boot)
+    if c > 1:
+        restart_mask = rng.random(size=(n_boot, c - 1)) < restart_p
+        fresh_starts = rng.integers(0, c, size=(n_boot, c - 1))
+        for col in range(1, c):
+            prev = idx[:, col - 1]
+            cont = (prev + 1) % c
+            idx[:, col] = np.where(restart_mask[:, col - 1], fresh_starts[:, col - 1], cont)
+    return idx
+
+
 def _bootstrap_ev_stats(
     blocked_pnls: np.ndarray,
     *,
     n_bootstrap: int,
     rng: np.random.Generator,
+    timestamps_ms: np.ndarray | None = None,
+    expected_block_len: float | None = None,
 ) -> tuple[float, float, float, float]:
-    """Return ``(se_bps, ci_low_bps, ci_high_bps, prob_positive)`` for blocked trade PnLs."""
+    """Return ``(se_bps, ci_low_bps, ci_high_bps, prob_positive)`` via cluster-stationary block bootstrap."""
     k = int(blocked_pnls.size)
     if k == 0:
         return 0.0, 0.0, 0.0, 0.0
@@ -621,12 +683,51 @@ def _bootstrap_ev_stats(
         v = float(blocked_pnls[0])
         return 0.0, v, v, 1.0 if v > 0.0 else 0.0
 
-    se = float(np.std(blocked_pnls, ddof=1) / math.sqrt(k))
-    idx = rng.integers(0, k, size=(max(100, int(n_bootstrap)), k))
-    boot_means = np.mean(blocked_pnls[idx], axis=1)
-    ci_low = float(np.percentile(boot_means, 2.5))
-    ci_high = float(np.percentile(boot_means, 97.5))
-    prob_pos = float(np.mean(boot_means > 0.0))
+    _, clusters = _group_chronological_clusters(timestamps_ms, k)
+    c = len(clusters)
+    if c == 1:
+        # Single timestamp cluster has zero between-cluster degrees of freedom: never emit a
+        # zero-width point CI that could falsely certify positive EV from one contemporaneous bar.
+        se_single = float(np.std(blocked_pnls, ddof=1)) if k >= 2 else 0.0
+        ci_lo_single = min(0.0, float(np.min(blocked_pnls)))
+        ci_hi_single = max(0.0, float(np.max(blocked_pnls)))
+        return se_single, ci_lo_single, ci_hi_single, 0.0
+
+    c_sums = np.asarray([float(np.sum(blocked_pnls[g])) for g in clusters], dtype=np.float64)
+    c_counts = np.asarray([float(g.size) for g in clusters], dtype=np.float64)
+    n_boot = max(100, int(n_bootstrap))
+
+    # Conservative envelope over timestamp-clustered Stationary Block Bootstrap and
+    # timestamp-clustered bootstrap (L=1): preserves cross-sectional clustering and widens
+    # bounds under positive serial dependence without artificially shrinking CIs on short
+    # negatively-autocorrelated/alternating sequences.
+    block_idx = _stationary_bootstrap_cluster_indices(
+        c,
+        n_bootstrap=n_boot,
+        rng=rng,
+        expected_block_len=expected_block_len,
+    )
+    boot_block = np.sum(c_sums[block_idx], axis=1) / np.maximum(1.0, np.sum(c_counts[block_idx], axis=1))
+    se_block = float(np.std(boot_block, ddof=1))
+    lo_block = float(np.percentile(boot_block, 2.5))
+    hi_block = float(np.percentile(boot_block, 97.5))
+    p_block = float(np.mean(boot_block > 0.0))
+
+    if expected_block_len is not None and float(expected_block_len) <= 1.0 + 1e-9:
+        return se_block, lo_block, hi_block, p_block
+
+    clust_idx = rng.integers(0, c, size=(n_boot, c))
+    boot_clust = np.sum(c_sums[clust_idx], axis=1) / np.maximum(1.0, np.sum(c_counts[clust_idx], axis=1))
+    se_clust = float(np.std(boot_clust, ddof=1))
+    lo_clust = float(np.percentile(boot_clust, 2.5))
+    hi_clust = float(np.percentile(boot_clust, 97.5))
+    p_clust = float(np.mean(boot_clust > 0.0))
+
+    mean_obs = float(np.mean(blocked_pnls))
+    se = max(se_block, se_clust)
+    ci_low = min(lo_block, lo_clust)
+    ci_high = max(hi_block, hi_clust)
+    prob_pos = min(p_block, p_clust) if mean_obs >= 0.0 else max(p_block, p_clust)
     return se, ci_low, ci_high, prob_pos
 
 
@@ -636,35 +737,66 @@ def _bootstrap_delta_sharpe_stats(
     *,
     n_bootstrap: int,
     rng: np.random.Generator,
+    timestamps_ms: np.ndarray | None = None,
+    expected_block_len: float | None = None,
 ) -> tuple[float, float, float]:
-    """Paired nonparametric bootstrap for ``Sharpe(relaxed) - Sharpe(baseline)``."""
+    """Paired cluster-stationary block bootstrap for ``Sharpe(relaxed) - Sharpe(baseline)``."""
     n = int(base_vec.size)
     if n < 2:
         return 0.0, 0.0, 0.0
+
+    _, clusters = _group_chronological_clusters(timestamps_ms, n)
+    c = len(clusters)
+    if c < 2:
+        return 0.0, 0.0, 0.0
+
+    c_counts = np.asarray([float(g.size) for g in clusters], dtype=np.float64)
+    b_sums = np.asarray([float(np.sum(base_vec[g])) for g in clusters], dtype=np.float64)
+    b_sq_sums = np.asarray([float(np.sum(base_vec[g] * base_vec[g])) for g in clusters], dtype=np.float64)
+    r_sums = np.asarray([float(np.sum(relax_vec[g])) for g in clusters], dtype=np.float64)
+    r_sq_sums = np.asarray([float(np.sum(relax_vec[g] * relax_vec[g])) for g in clusters], dtype=np.float64)
+
+    def _delta_sharpe_dist(c_idx: np.ndarray) -> np.ndarray:
+        tot_n = np.maximum(2.0, np.sum(c_counts[c_idx], axis=1))
+        b_mean = np.sum(b_sums[c_idx], axis=1) / tot_n
+        r_mean = np.sum(r_sums[c_idx], axis=1) / tot_n
+        b_var = np.maximum(0.0, (np.sum(b_sq_sums[c_idx], axis=1) - tot_n * b_mean * b_mean) / (tot_n - 1.0))
+        r_var = np.maximum(0.0, (np.sum(r_sq_sums[c_idx], axis=1) - tot_n * r_mean * r_mean) / (tot_n - 1.0))
+        b_std = np.sqrt(b_var)
+        r_std = np.sqrt(r_var)
+
+        b_sr = np.where(
+            b_std > 1e-12,
+            np.clip(b_mean / np.where(b_std > 1e-12, b_std, 1.0), -_MAX_FINITE_SHARPE, _MAX_FINITE_SHARPE),
+            np.where(np.abs(b_mean) <= 1e-12, 0.0, np.where(b_mean > 0.0, _MAX_FINITE_SHARPE, -_MAX_FINITE_SHARPE)),
+        )
+        r_sr = np.where(
+            r_std > 1e-12,
+            np.clip(r_mean / np.where(r_std > 1e-12, r_std, 1.0), -_MAX_FINITE_SHARPE, _MAX_FINITE_SHARPE),
+            np.where(np.abs(r_mean) <= 1e-12, 0.0, np.where(r_mean > 0.0, _MAX_FINITE_SHARPE, -_MAX_FINITE_SHARPE)),
+        )
+        return r_sr - b_sr
+
     n_boot = max(100, int(n_bootstrap))
-    idx = rng.integers(0, n, size=(n_boot, n))
-    b_samp = base_vec[idx]
-    r_samp = relax_vec[idx]
-
-    b_mean = np.mean(b_samp, axis=1)
-    b_std = np.std(b_samp, axis=1, ddof=1)
-    r_mean = np.mean(r_samp, axis=1)
-    r_std = np.std(r_samp, axis=1, ddof=1)
-
-    b_sr = np.where(
-        b_std > 1e-12,
-        np.clip(b_mean / np.where(b_std > 1e-12, b_std, 1.0), -_MAX_FINITE_SHARPE, _MAX_FINITE_SHARPE),
-        np.where(np.abs(b_mean) <= 1e-12, 0.0, np.where(b_mean > 0.0, _MAX_FINITE_SHARPE, -_MAX_FINITE_SHARPE)),
+    block_idx = _stationary_bootstrap_cluster_indices(
+        c,
+        n_bootstrap=n_boot,
+        rng=rng,
+        expected_block_len=expected_block_len,
     )
-    r_sr = np.where(
-        r_std > 1e-12,
-        np.clip(r_mean / np.where(r_std > 1e-12, r_std, 1.0), -_MAX_FINITE_SHARPE, _MAX_FINITE_SHARPE),
-        np.where(np.abs(r_mean) <= 1e-12, 0.0, np.where(r_mean > 0.0, _MAX_FINITE_SHARPE, -_MAX_FINITE_SHARPE)),
-    )
-    deltas = r_sr - b_sr
-    se = float(np.std(deltas, ddof=1))
-    ci_low = float(np.percentile(deltas, 2.5))
-    ci_high = float(np.percentile(deltas, 97.5))
+    d_block = _delta_sharpe_dist(block_idx)
+    se_block = float(np.std(d_block, ddof=1))
+    lo_block = float(np.percentile(d_block, 2.5))
+    hi_block = float(np.percentile(d_block, 97.5))
+
+    if expected_block_len is not None and float(expected_block_len) <= 1.0 + 1e-9:
+        return se_block, lo_block, hi_block
+
+    clust_idx = rng.integers(0, c, size=(n_boot, c))
+    d_clust = _delta_sharpe_dist(clust_idx)
+    se = max(se_block, float(np.std(d_clust, ddof=1)))
+    ci_low = min(lo_block, float(np.percentile(d_clust, 2.5)))
+    ci_high = max(hi_block, float(np.percentile(d_clust, 97.5)))
     return se, ci_low, ci_high
 
 
@@ -869,6 +1001,7 @@ def run_oos_gate_ablation(
     oos_failed = [_effective_failed_gates(r) for r in oos_recs]
     is_pnls = np.asarray([r.outcomes_net_pnl_bps[eff_horizon] for r in is_recs], dtype=float)
     oos_pnls = np.asarray([r.outcomes_net_pnl_bps[eff_horizon] for r in oos_recs], dtype=float)
+    oos_ts = np.asarray([r.ts_ms for r in oos_recs], dtype=np.int64)
 
     is_base_mask = np.asarray([len(fg) == 0 for fg in is_failed], dtype=bool)
     oos_base_mask = np.asarray([len(fg) == 0 for fg in oos_failed], dtype=bool)
@@ -926,26 +1059,32 @@ def run_oos_gate_ablation(
         oos_relax_sharpe = _compute_sharpe(oos_relax_vec)
         oos_delta_sharpe = oos_relax_sharpe - oos_base_sharpe
 
+        excl_oos_ts = oos_ts[oos_excl_mask]
+        excl_oos_clusters = int(np.unique(excl_oos_ts).size) if excl_blocked_oos > 0 else 0
         ev_se, ev_ci_lo, ev_ci_hi, prob_pos = _bootstrap_ev_stats(
             oos_blocked_pnls,
             n_bootstrap=n_bootstrap,
             rng=rng,
+            timestamps_ms=excl_oos_ts,
         )
         sh_se, sh_ci_lo, sh_ci_hi = _bootstrap_delta_sharpe_stats(
             oos_base_vec,
             oos_relax_vec,
             n_bootstrap=n_bootstrap,
             rng=rng,
+            timestamps_ms=oos_ts,
         )
 
         is_oos_aligned: bool | None = None
         if is_blocked_mean is not None and oos_blocked_mean is not None:
             is_oos_aligned = bool((is_blocked_mean > 0.0) == (oos_blocked_mean > 0.0))
 
-        # Verdict decision hierarchy: safety lock ALWAYS wins over empirical stats
+        # Verdict decision hierarchy: safety lock ALWAYS wins over empirical stats;
+        # require both >= min_oos_samples and >= 2 independent timestamp clusters.
+        min_clusters_req = 2 if eff_min_oos >= 2 else 1
         if locked:
             verdict = VERDICT_KEEP_IMMUTABLE
-        elif excl_blocked_oos < eff_min_oos or oos_blocked_mean is None:
+        elif excl_blocked_oos < eff_min_oos or excl_oos_clusters < min_clusters_req or oos_blocked_mean is None:
             verdict = VERDICT_INSUFFICIENT_OOS_DATA
         elif oos_blocked_mean > 0.0 and ev_ci_lo > 0.0 and oos_delta_sharpe > 0.0:
             verdict = VERDICT_CANDIDATE_RELAX
