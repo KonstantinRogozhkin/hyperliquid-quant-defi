@@ -771,3 +771,14 @@ def test_tracker_realized_funding_interval_and_flat_entry_cost(tmp_path: Path) -
     assert rec_flat_hold["ret_hist"] == [pytest.approx(0.0, abs=1e-8)]
     assert rec_flat_hold["btc_hist"] == [pytest.approx(0.01, abs=1e-6)]
     assert rec_flat_hold["dt_hist"] == [pytest.approx(1.0, abs=1e-4)]
+
+    # 5. Live-context fallback for dropped coin must read production `funding_hourly` key
+    px_fb, rate_fb = pool._extract_latest_coin_mark(
+        "PEPE",
+        candles_by_coin={},
+        funding_by_coin={},
+        live_ctxs={"PEPE": {"mark_px": 0.012, "funding_hourly": 0.00025}},
+        now_ms=t1,
+    )
+    assert px_fb == pytest.approx(0.012)
+    assert rate_fb == pytest.approx(0.00025)

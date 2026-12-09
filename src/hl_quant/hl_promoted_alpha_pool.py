@@ -603,7 +603,7 @@ def _extract_latest_coin_mark(
     if best_rate is None and isinstance(live_ctxs, Mapping):
         ctx = live_ctxs.get(coin)
         if isinstance(ctx, Mapping):
-            for key in ("funding_rate_h", "funding_rate"):
+            for key in ("funding_hourly", "funding_rate_h", "funding_rate", "funding"):
                 raw_fr = ctx.get(key)
                 if raw_fr is not None and not isinstance(raw_fr, bool):
                     try:
