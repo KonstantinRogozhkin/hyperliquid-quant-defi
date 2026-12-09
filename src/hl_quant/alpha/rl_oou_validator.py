@@ -112,7 +112,7 @@ def backtest_weight_matrix(
     fwd_fund = r.shift(-1).fillna(0.0)
     # Long pays positive funding, short receives positive funding: -w * funding_rate
     gross_pnl = (w * (fwd_ret - fwd_fund)).sum(axis=1)
-    turnover = w.diff().abs().sum(axis=1).fillna(w.abs().sum(axis=1))
+    turnover = w.sub(w.shift(1).fillna(0.0)).abs().sum(axis=1)
     cost = turnover * (max(0.0, float(cost_bps)) / 10_000.0)
     net_ret = (gross_pnl - cost).iloc[:-1] if len(gross_pnl) > 1 else (gross_pnl - cost)
 

@@ -1088,13 +1088,8 @@ class LowLatencyExecutionRunner:
                 active.quoted_ts_ms = ts_ms
                 if eff_inv_age <= 0.0:
                     self.last_decisions[coin] = replace(
-                        decision,
-                        bid_px=active.bid_px,
-                        ask_px=active.ask_px,
-                        bid_sz=active.bid_sz,
-                        ask_sz=active.ask_sz,
-                        bid_reduce_only=active.bid_reduce_only,
-                        ask_reduce_only=active.ask_reduce_only,
+                        decision, bid_px=active.bid_px, ask_px=active.ask_px, bid_sz=active.bid_sz, ask_sz=active.ask_sz,
+                        bid_reduce_only=active.bid_reduce_only, ask_reduce_only=active.ask_reduce_only,
                     )
                 else:
                     self.last_decisions[coin] = decision
@@ -1107,50 +1102,27 @@ class LowLatencyExecutionRunner:
                 if coin in self._active_quotes:
                     continue
 
-            submitted_count, resting = self._submit_mm_orders(
-                coin,
-                decision,
-                seq=snap.seq,
-                ts_ms=ts_ms,
-            )
+            submitted_count, resting = self._submit_mm_orders(coin, decision, seq=snap.seq, ts_ms=ts_ms)
             orders_submitted += submitted_count
             self._active_quotes[coin] = _ActiveQuoteState(
-                coin=coin,
-                quoted_ts_ms=ts_ms,
-                bid_px=eff_bid_px,
-                ask_px=eff_ask_px,
-                bid_sz=eff_bid_sz,
-                ask_sz=eff_ask_sz,
-                resting_orders=resting,
-                bid_reduce_only=eff_bid_ro,
-                ask_reduce_only=eff_ask_ro,
+                coin=coin, quoted_ts_ms=ts_ms, bid_px=eff_bid_px, ask_px=eff_ask_px, bid_sz=eff_bid_sz, ask_sz=eff_ask_sz,
+                resting_orders=resting, bid_reduce_only=eff_bid_ro, ask_reduce_only=eff_ask_ro,
             )
             self.last_decisions[coin] = replace(
-                decision,
-                bid_px=eff_bid_px,
-                ask_px=eff_ask_px,
-                bid_sz=eff_bid_sz,
-                ask_sz=eff_ask_sz,
-                bid_reduce_only=eff_bid_ro,
-                ask_reduce_only=eff_ask_ro,
+                decision, bid_px=eff_bid_px, ask_px=eff_ask_px, bid_sz=eff_bid_sz, ask_sz=eff_ask_sz,
+                bid_reduce_only=eff_bid_ro, ask_reduce_only=eff_ask_ro,
             )
             mm_refreshed += 1
 
         # 3. :00 Pre-settlement window detection [-300s, -5s] (INV-07)
         pre_settlement_triggered = False
-        if is_in_pre_settlement_window(
-            ts_ms,
-            start_s=self.config.settlement_window_start_s,
-            end_s=self.config.settlement_window_end_s,
-        ):
+        if is_in_pre_settlement_window(ts_ms, start_s=self.config.settlement_window_start_s, end_s=self.config.settlement_window_end_s):
             settlement_hour_epoch = (ts_ms // 3_600_000) + 1
             if settlement_hour_epoch not in self._triggered_settlement_hours:
                 self._triggered_settlement_hours.add(settlement_hour_epoch)
                 if len(self._triggered_settlement_hours) > 48:
                     cutoff_epoch = settlement_hour_epoch - 24
-                    self._triggered_settlement_hours = {
-                        h for h in self._triggered_settlement_hours if h >= cutoff_epoch
-                    }
+                    self._triggered_settlement_hours = {h for h in self._triggered_settlement_hours if h >= cutoff_epoch}
                 pre_settlement_triggered = True
                 if self.on_pre_settlement is not None:
                     cb_res = self.on_pre_settlement(snap)
@@ -1183,16 +1155,23 @@ class LowLatencyExecutionRunner:
         ev = stop_event if stop_event is not None else asyncio.Event()
         q = bus.subscribe(maxsize=queue_maxsize)
         reports: list[LowLatencyTickReport] = []
+        wait_s = min(0.25, max(0.02, float(self.config.max_feed_stale_ms) / 2000.0))
+        last_rx_mono_ms = time.monotonic_ns() // 1_000_000
         try:
             while not ev.is_set():
                 if max_ticks is not None and len(reports) >= int(max_ticks):
                     break
                 try:
-                    snap = await asyncio.wait_for(q.get(), timeout=0.25)
+                    snap = await asyncio.wait_for(q.get(), timeout=wait_s)
                 except asyncio.TimeoutError:
+                    if self._active_quotes:
+                        cb_halted, _ = self._check_circuit_breaker(int(time.time() * 1000))
+                        silent_ms = (time.monotonic_ns() // 1_000_000) - last_rx_mono_ms
+                        if cb_halted or not getattr(bus, "ws_connected", True) or silent_ms > self.config.max_feed_stale_ms:
+                            self.cancel_all_active_quotes()
                     continue
-                rep = self.on_snapshot(snap)
-                reports.append(rep)
+                last_rx_mono_ms = time.monotonic_ns() // 1_000_000
+                reports.append(self.on_snapshot(snap))
         finally:
             bus.unsubscribe(q)
             self.cancel_all_active_quotes()

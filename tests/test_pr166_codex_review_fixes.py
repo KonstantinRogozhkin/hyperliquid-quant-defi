@@ -1657,3 +1657,162 @@ def test_r8_p1_live_inventory_tracker_persists_new_hwm_across_restart(tmp_path: 
     assert halt_sync is None
     assert load_high_water_mark(tmp_path / "hl_testnet_hwm.json") == pytest.approx(11_000.0)
     assert load_hwm_net_flow(tmp_path / "hl_testnet_hwm.json") == pytest.approx(11_000.0)
+
+
+# --------------------------------------------------------------------------- Round-9 P1 #1: Reconcile deposits below peak
+
+
+def test_r9_p1_reconciles_external_flows_even_below_saved_equity_peak(tmp_path: Path) -> None:
+    """A $500 deposit during drawdown ($9,400 -> $9,900 vs $10,000 peak) must adjust HWM to $10,500 and stay halted."""
+    from hl_quant.apps.low_latency_calibration import LiveInventoryTracker
+    from hl_quant.hl_testnet_executor import load_high_water_mark, load_hwm_net_flow, save_high_water_mark
+
+    hwm_path = tmp_path / "hl_testnet_hwm.json"
+    save_high_water_mark(hwm_path, 10_000.0, net_external_flow_usd=10_000.0, last_equity_usd=9_400.0)
+
+    class _FlowAdapter:
+        def __init__(self, eq: float, flow: float) -> None:
+            self.eq = eq
+            self.flow = flow
+
+        def fetch_account(self, ts_ms: int | None = None) -> AccountSnapshot:
+            return AccountSnapshot(
+                equity_usd=self.eq,
+                free_margin_usd=self.eq * 0.8,
+                positions_sz={},
+                open_orders=[],
+                observed_at_ms=int(ts_ms or 1_000),
+            )
+
+        def fetch_net_external_flow_usd(self) -> float:
+            return self.flow
+
+    # 1. Start in drawdown ($9,400 vs $10,000 HWM, 6.00% >= 5.00% -> halted)
+    ad = _FlowAdapter(9_400.0, 10_000.0)
+    core = type("_Core", (), {"adapter": ad})()
+    tracker = LiveInventoryTracker(refresh_ttl_ms=1_000)
+    _, halt1 = tracker.resolve(core, dry_run=False, inventory_by_coin=None, ts_ms=1_000, coins=["BTC"], data_root=tmp_path)
+    assert halt1 is not None and "drawdown_limit:6.00%>=5.00%" in halt1
+
+    # 2. Deposit $500 while still below old $10,000 peak ($9,900 eq, $10,500 flow -> $10,500 HWM, 5.71% >= 5.00%!)
+    ad.eq = 9_900.0
+    ad.flow = 10_500.0
+    _, halt2 = tracker.resolve(core, dry_run=False, inventory_by_coin=None, ts_ms=3_000, coins=["BTC"], data_root=tmp_path)
+    assert halt2 is not None and "drawdown_limit:5.71%>=5.00%" in halt2
+    assert load_high_water_mark(hwm_path) == pytest.approx(10_500.0)
+    assert load_hwm_net_flow(hwm_path) == pytest.approx(10_500.0)
+
+    # 3. Withdrawal from healthy equity ($10,500 -> $8,500 after $2,000 withdrawal) must lower HWM cleanly (0% DD)
+    save_high_water_mark(hwm_path, 10_500.0, net_external_flow_usd=10_500.0, last_equity_usd=10_500.0)
+    ad.eq = 8_500.0
+    ad.flow = 8_500.0
+    t_wd = LiveInventoryTracker(refresh_ttl_ms=1_000)
+    _, halt_wd = t_wd.resolve(core, dry_run=False, inventory_by_coin=None, ts_ms=5_000, coins=["BTC"], data_root=tmp_path)
+    assert halt_wd is None
+    assert load_high_water_mark(hwm_path) == pytest.approx(8_500.0)
+    assert load_hwm_net_flow(hwm_path) == pytest.approx(8_500.0)
+
+
+# --------------------------------------------------------------------------- Round-9 P1 #2: Cancel quotes on feed silence
+
+
+def test_r9_p1_event_driven_run_cancels_quotes_on_feed_silence_and_circuit_breaker(tmp_path: Path) -> None:
+    """LowLatencyExecutionRunner.run() must cancel resting quotes when the feed goes silent or circuit breaker trips."""
+    import asyncio
+    import json
+    from hl_quant.data.market_data_bus import MarketDataBus
+
+    async def _run_silence_check() -> tuple[int, int]:
+        bus = MarketDataBus(max_stale_ms=60_000)
+        bus.ws_connected = True
+        adapter = PaperL2QueueAdapter(initial_equity_usd=25_000.0)
+        core = ExecutionCore(adapter=adapter, strategy_id="mm_silence_test")
+        runner = LowLatencyExecutionRunner(
+            config=LowLatencyRunnerConfig(dry_run=False, hip3_growth_only=True, max_feed_stale_ms=120.0),
+            data_root=tmp_path,
+            execution_core=core,
+            mm_coins=["xyz:META"],
+            as_params_by_coin={"xyz:META": ASParams(gamma=0.1, kappa=1.5, max_inventory_usd=1_000.0, base_order_usd=200.0, min_half_spread_bps=2.0)},
+        )
+        stop_ev = asyncio.Event()
+        task = asyncio.create_task(runner.run(bus, stop_event=stop_ev))
+        await asyncio.sleep(0.02)
+        t0 = int(time.time() * 1000)
+        bus.ingest_ws_message(
+            {"channel": "l2Book", "data": {"coin": "xyz:META", "time": t0, "levels": [[{"px": "99.9", "sz": "50"}], [{"px": "100.1", "sz": "50"}]]}},
+            now_ms=t0,
+        )
+        await asyncio.sleep(0.03)
+        resting_after_tick = len(adapter._resting_orders)
+        # Go silent past max_feed_stale_ms=120ms -> watchdog inside run() must cancel resting quotes!
+        await asyncio.sleep(0.22)
+        resting_after_silence = len(adapter._resting_orders)
+        assert runner.active_quotes == {}
+        stop_ev.set()
+        await asyncio.wait_for(task, timeout=2.0)
+        return resting_after_tick, resting_after_silence
+
+    resting_before, resting_after = asyncio.run(_run_silence_check())
+    assert resting_before > 0
+    assert resting_after == 0
+
+    # Also verify operator circuit-breaker trip cancels resting quotes even before max_feed_stale_ms elapses!
+    async def _run_cb_check() -> tuple[int, int]:
+        bus = MarketDataBus(max_stale_ms=60_000)
+        bus.ws_connected = True
+        adapter = PaperL2QueueAdapter(initial_equity_usd=25_000.0)
+        core = ExecutionCore(adapter=adapter, strategy_id="mm_cb_silence")
+        cb_root = tmp_path / "cb_case"
+        cb_root.mkdir()
+        runner = LowLatencyExecutionRunner(
+            config=LowLatencyRunnerConfig(dry_run=False, hip3_growth_only=True, max_feed_stale_ms=10_000.0),
+            data_root=cb_root,
+            execution_core=core,
+            mm_coins=["xyz:META"],
+            as_params_by_coin={"xyz:META": ASParams(gamma=0.1, kappa=1.5, max_inventory_usd=1_000.0, base_order_usd=200.0, min_half_spread_bps=2.0)},
+        )
+        stop_ev = asyncio.Event()
+        task = asyncio.create_task(runner.run(bus, stop_event=stop_ev))
+        await asyncio.sleep(0.02)
+        t0 = int(time.time() * 1000)
+        bus.ingest_ws_message(
+            {"channel": "l2Book", "data": {"coin": "xyz:META", "time": t0, "levels": [[{"px": "99.9", "sz": "50"}], [{"px": "100.1", "sz": "50"}]]}},
+            now_ms=t0,
+        )
+        await asyncio.sleep(0.03)
+        before_cb = len(adapter._resting_orders)
+        (cb_root / "circuit_breaker.json").write_text(
+            json.dumps({"tripped": True, "reasons": [{"code": "operator_halt_test"}]}),
+            encoding="utf-8",
+        )
+        await asyncio.sleep(0.35)
+        after_cb = len(adapter._resting_orders)
+        stop_ev.set()
+        await asyncio.wait_for(task, timeout=2.0)
+        return before_cb, after_cb
+
+    cb_before, cb_after = asyncio.run(_run_cb_check())
+    assert cb_before > 0
+    assert cb_after == 0
+
+
+# --------------------------------------------------------------------------- Round-9 P2 #3: Initial backtest turnover cost
+
+
+def test_r9_p2_rl_oou_backtest_charges_initial_allocation_turnover() -> None:
+    """backtest_weight_matrix must charge entry turnover on bar 0 so lag_hours=0 cannot enter for free."""
+    import pandas as pd
+    from hl_quant.alpha.rl_oou_validator import backtest_weight_matrix
+
+    idx = pd.date_range("2026-10-01", periods=5, freq="1h", tz="UTC")
+    close = pd.DataFrame({"BTC": [100.0] * 5, "ETH": [100.0] * 5}, index=idx)
+    rate = pd.DataFrame({"BTC": [0.0] * 5, "ETH": [0.0] * 5}, index=idx)
+    weights = pd.DataFrame({"BTC": [0.5] * 5, "ETH": [-0.5] * 5}, index=idx)
+
+    ret0, stats0 = backtest_weight_matrix(weights, close, rate, cost_bps=5.0, lag_hours=0)
+    ret1, stats1 = backtest_weight_matrix(weights, close, rate, cost_bps=5.0, lag_hours=1)
+    # Gross initial allocation is 1.0 -> 5 bps = -0.0005 entry cost on bar 0 (and total cost matches lag_hours=1!)
+    assert float(ret0.iloc[0]) == pytest.approx(-0.0005, abs=1e-12)
+    assert float(ret0.sum()) == pytest.approx(-0.0005, abs=1e-12)
+    assert float(ret1.sum()) == pytest.approx(-0.0005, abs=1e-12)
+    assert stats0["avg_daily_turnover"] == pytest.approx(stats1["avg_daily_turnover"], rel=1e-9)

@@ -363,18 +363,27 @@ def _fetch_live_net_external_flow(adapter: Any, *, timeout_s: float = 3.0) -> fl
         return None
 
 
-def _persist_live_hwm_if_higher(
-    data_root: Path | None,
+def _hwm_file_stat_sig(path: Path | None) -> tuple[int, int, int] | None:
+    if path is None:
+        return None
+    try:
+        st = path.stat()
+        return (int(st.st_mtime_ns), int(st.st_size), int(st.st_ino))
+    except OSError:
+        return None
+
+
+def _reconcile_live_hwm_and_flow(
+    hwm_path: Path | None,
     *,
-    candidate_hwm_usd: float,
     equity_usd: float,
-    adapter: Any | None = None,
-    timeout_s: float = 3.0,
-) -> float:
-    """Atomically persist a newly ratcheted live HWM while reconciling external flows via ``hwm_persist_allowed``."""
-    p = _resolve_hwm_path(data_root)
-    if p is None or not math.isfinite(candidate_hwm_usd) or candidate_hwm_usd <= 0.0:
-        return max(0.0, candidate_hwm_usd if math.isfinite(candidate_hwm_usd) else 0.0)
+    cur_flow: float | None,
+    in_mem_hwm: float,
+    in_mem_flow: float | None,
+    in_mem_last_eq: float | None,
+    persist_deferred: bool,
+) -> tuple[float, float | None, float | None, bool]:
+    """Reconcile in-memory and persisted HWM/capital-base against external USDC flows (even below peak)."""
     from hl_quant.hl_testnet_executor import (
         flow_adjusted_high_water_mark,
         hwm_file_lock,
@@ -385,28 +394,98 @@ def _persist_live_hwm_if_higher(
         save_high_water_mark,
     )
 
-    cur_flow = _fetch_live_net_external_flow(adapter, timeout_s=timeout_s) if adapter is not None else None
+    eq_pos = equity_usd if (math.isfinite(equity_usd) and equity_usd > 0.0) else 0.0
+    adj_mem_hwm = flow_adjusted_high_water_mark(
+        max(0.0, float(in_mem_hwm)),
+        in_mem_flow,
+        cur_flow,
+        current_equity_usd=eq_pos if eq_pos > 0.0 else None,
+        pre_flow_equity_usd=in_mem_last_eq,
+    )
+    if hwm_path is None:
+        eff_hwm = max(adj_mem_hwm, eq_pos)
+        cap_base = cur_flow if (cur_flow is not None and math.isfinite(cur_flow) and cur_flow > 0.0) else None
+        next_flow_base = cur_flow if cur_flow is not None else in_mem_flow
+        return eff_hwm, cap_base, next_flow_base, False
+
     try:
-        with hwm_file_lock(p):
-            disk_hwm = float(load_high_water_mark(p)) if p.is_file() else 0.0
-            disk_flow = load_hwm_net_flow(p) if p.is_file() else None
-            prev_last_eq = load_hwm_last_equity(p) if p.is_file() else None
-            if not hwm_persist_allowed(cur_flow, disk_flow):
-                return max(disk_hwm, float(candidate_hwm_usd))
+        with hwm_file_lock(hwm_path):
+            existed = hwm_path.is_file()
+            disk_hwm = float(load_high_water_mark(hwm_path)) if existed else 0.0
+            disk_flow = load_hwm_net_flow(hwm_path) if existed else None
+            disk_last_eq = load_hwm_last_equity(hwm_path) if existed else None
+
+            prev_disk_flow = disk_flow
+            if prev_disk_flow is None and cur_flow is not None and disk_hwm > 0.0:
+                prev_disk_flow = cur_flow  # first run with flow tracking: baseline, no adjustment
             adj_disk_hwm = flow_adjusted_high_water_mark(
-                disk_hwm, disk_flow, cur_flow, current_equity_usd=equity_usd, pre_flow_equity_usd=prev_last_eq
+                disk_hwm,
+                prev_disk_flow,
+                cur_flow,
+                current_equity_usd=eq_pos if eq_pos > 0.0 else None,
+                pre_flow_equity_usd=disk_last_eq,
             )
-            eff_hwm = max(adj_disk_hwm, float(candidate_hwm_usd))
-            if eff_hwm > adj_disk_hwm + 1e-6 or (cur_flow is not None and cur_flow != disk_flow):
-                save_high_water_mark(
-                    p,
-                    eff_hwm,
-                    net_external_flow_usd=cur_flow,
-                    last_equity_usd=equity_usd if (math.isfinite(equity_usd) and equity_usd > 0.0) else None,
-                )
-            return eff_hwm
+            can_persist = hwm_persist_allowed(cur_flow, disk_flow)
+            if existed and disk_hwm > 0.0 and can_persist and not persist_deferred:
+                eff_hwm = max(adj_disk_hwm, eq_pos)
+            else:
+                eff_hwm = max(adj_disk_hwm, adj_mem_hwm, eq_pos)
+            raw_cap = cur_flow if cur_flow is not None else disk_flow
+            cap_base = raw_cap if (raw_cap is not None and math.isfinite(raw_cap) and raw_cap > 0.0) else None
+
+            next_deferred = False
+            if eff_hwm > 0.0:
+                if can_persist:
+                    flow_changed = cur_flow is not None and (disk_flow is None or abs(cur_flow - disk_flow) > 1e-6)
+                    hwm_changed = abs(eff_hwm - disk_hwm) > 1e-6
+                    eq_changed = eq_pos > 0.0 and (disk_last_eq is None or abs(eq_pos - disk_last_eq) > 1e-2)
+                    if (not existed) or flow_changed or hwm_changed or eq_changed:
+                        save_high_water_mark(
+                            hwm_path,
+                            eff_hwm,
+                            net_external_flow_usd=cur_flow,
+                            last_equity_usd=eq_pos if eq_pos > 0.0 else None,
+                        )
+                elif eff_hwm > adj_disk_hwm + 1e-6:
+                    next_deferred = True
+
+            if cur_flow is not None:
+                next_flow_base: float | None = cur_flow
+            elif disk_flow is not None and eff_hwm <= disk_hwm + 1e-6:
+                next_flow_base = disk_flow
+            else:
+                next_flow_base = None
+            return eff_hwm, cap_base, next_flow_base, next_deferred
     except OSError:
-        return float(candidate_hwm_usd)
+        eff_hwm = max(adj_mem_hwm, eq_pos)
+        cap_base = cur_flow if (cur_flow is not None and math.isfinite(cur_flow) and cur_flow > 0.0) else None
+        next_flow_base = cur_flow if cur_flow is not None else in_mem_flow
+        return eff_hwm, cap_base, next_flow_base, True
+
+
+def _persist_live_hwm_if_higher(
+    data_root: Path | None,
+    *,
+    candidate_hwm_usd: float,
+    equity_usd: float,
+    adapter: Any | None = None,
+    timeout_s: float = 3.0,
+) -> float:
+    """Backward-compatible wrapper around :func:`_reconcile_live_hwm_and_flow`."""
+    p = _resolve_hwm_path(data_root)
+    if p is None or not math.isfinite(candidate_hwm_usd) or candidate_hwm_usd <= 0.0:
+        return max(0.0, candidate_hwm_usd if math.isfinite(candidate_hwm_usd) else 0.0)
+    cur_flow = _fetch_live_net_external_flow(adapter, timeout_s=timeout_s) if adapter is not None else None
+    eff_hwm, _, _, _ = _reconcile_live_hwm_and_flow(
+        p,
+        equity_usd=equity_usd,
+        cur_flow=cur_flow,
+        in_mem_hwm=candidate_hwm_usd,
+        in_mem_flow=None,
+        in_mem_last_eq=None,
+        persist_deferred=True,
+    )
+    return eff_hwm
 
 
 class LiveInventoryTracker:
@@ -429,6 +508,13 @@ class LiveInventoryTracker:
         self._last_ok_ms: int | None = None
         self._covered_dexes: frozenset[str] = frozenset()
         self._high_water_mark_usd: float = 0.0
+        self._hwm_flow_baseline: float | None = None
+        self._hwm_last_eq: float | None = None
+        self._hwm_persist_deferred: bool = False
+        self._cur_net_flow: float | None = None
+        self._capital_base_usd: float | None = None
+        self._hwm_reconciled_path: Path | None = None
+        self._hwm_file_stat_cache: tuple[int, int, int] | None = None
         self._live_open_oids: frozenset[int] | None = None
         self._live_open_orders: list[dict[str, Any]] | None = None
 
@@ -506,6 +592,7 @@ class LiveInventoryTracker:
         )
         dexes_covered = req_dexes.issubset(self._covered_dexes)
         acct = self._account
+        did_refresh = False
         if not (
             acct is not None
             and self._last_ok_ms is not None
@@ -520,6 +607,8 @@ class LiveInventoryTracker:
                 self._dex_accounts = fresh_dex_accts
                 self._last_ok_ms = int(ts_ms)
                 self._covered_dexes = req_dexes
+                self._cur_net_flow = _fetch_live_net_external_flow(execution_core.adapter, timeout_s=self.timeout_s)
+                did_refresh = True
                 raw_oo = getattr(fresh, "open_orders", None)
                 if isinstance(raw_oo, list):
                     self._live_open_orders = [dict(r) for r in raw_oo if isinstance(r, Mapping)]
@@ -544,6 +633,7 @@ class LiveInventoryTracker:
                 self._dex_accounts = {}
                 self._last_ok_ms = None
                 self._covered_dexes = frozenset()
+                self._cur_net_flow = None
                 self._live_open_oids = None
                 self._live_open_orders = None
                 return None, "live_inventory_unavailable"
@@ -573,14 +663,33 @@ class LiveInventoryTracker:
         else:
             native_acct = eff_acct
 
-        disk_hwm, cap_base = _load_hwm_and_capital_base(data_root)
         eq_val = float(native_acct.equity_usd) if math.isfinite(float(native_acct.equity_usd)) else 0.0
-        new_hwm = max(self._high_water_mark_usd, disk_hwm, eq_val if eq_val > 0.0 else 0.0)
-        if data_root is not None and new_hwm > disk_hwm + 1e-6:
-            new_hwm = _persist_live_hwm_if_higher(
-                data_root, candidate_hwm_usd=new_hwm, equity_usd=eq_val, adapter=execution_core.adapter, timeout_s=self.timeout_s
+        hwm_path = _resolve_hwm_path(data_root)
+        cur_hwm_stat = _hwm_file_stat_sig(hwm_path)
+        if (
+            did_refresh
+            or hwm_path != self._hwm_reconciled_path
+            or cur_hwm_stat != self._hwm_file_stat_cache
+            or eq_val > self._high_water_mark_usd + 1e-6
+            or (self._high_water_mark_usd <= 0.0 and eq_val > 0.0)
+        ):
+            eff_hwm, eff_cap, next_flow_base, next_deferred = _reconcile_live_hwm_and_flow(
+                hwm_path,
+                equity_usd=eq_val,
+                cur_flow=self._cur_net_flow,
+                in_mem_hwm=self._high_water_mark_usd,
+                in_mem_flow=self._hwm_flow_baseline,
+                in_mem_last_eq=self._hwm_last_eq,
+                persist_deferred=self._hwm_persist_deferred,
             )
-        self._high_water_mark_usd = new_hwm
+            self._high_water_mark_usd = eff_hwm
+            self._capital_base_usd = eff_cap
+            self._hwm_flow_baseline = next_flow_base
+            self._hwm_persist_deferred = next_deferred
+            if eq_val > 0.0:
+                self._hwm_last_eq = eq_val
+            self._hwm_reconciled_path = hwm_path
+            self._hwm_file_stat_cache = _hwm_file_stat_sig(hwm_path)
         violations = list(
             check_kill_switch(
                 native_acct,
@@ -590,7 +699,7 @@ class LiveInventoryTracker:
                 high_water_mark_usd=self._high_water_mark_usd,
                 now_ms=ts_ms,
                 retained_coins=set(native_acct.positions_sz.keys()),
-                capital_base_usd=cap_base,
+                capital_base_usd=self._capital_base_usd,
             )
         )
         # Standard Accounts margin each HIP-3 DEX independently: enforce per-DEX collateral/leverage checks too.
