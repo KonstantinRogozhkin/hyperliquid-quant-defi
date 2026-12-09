@@ -12,10 +12,12 @@ and enforces immutable security guards:
 from __future__ import annotations
 
 from collections.abc import Mapping
+import copy
 import math
 import os
 from pathlib import Path
 import re
+import threading
 from typing import Any
 
 import yaml
@@ -177,16 +179,34 @@ def _req_bool(section: Mapping[str, Any], key: str, default: bool) -> bool:
 # --------------------------------------------------------------------------- Public Loaders
 
 
+_YAML_CACHE_LOCK = threading.Lock()
+_YAML_CACHE: dict[tuple[str, int, int], dict[str, Any]] = {}
+_YAML_CACHE_MAX = 128
+
+
 def load_yaml_config(path: Path) -> dict[str, Any]:
-    """Safely load and security-validate a single YAML mapping file."""
+    """Safely load and security-validate a single YAML mapping file (mtime-cached)."""
     file_path = Path(path)
+    try:
+        st = file_path.stat()
+    except OSError as exc:
+        raise FileNotFoundError(f"config file not found: {file_path}") from exc
     if not file_path.is_file():
         raise FileNotFoundError(f"config file not found: {file_path}")
+    cache_key = (str(file_path.resolve()), st.st_mtime_ns, st.st_size)
+    with _YAML_CACHE_LOCK:
+        cached = _YAML_CACHE.get(cache_key)
+    if cached is not None:
+        return copy.deepcopy(cached)
     parsed = yaml.safe_load(file_path.read_text(encoding="utf-8"))
     if not isinstance(parsed, dict):
         raise ValueError(f"YAML root must be a mapping: {file_path}")
     validated = _validate_yaml_tree(parsed)
     assert isinstance(validated, dict)
+    with _YAML_CACHE_LOCK:
+        if len(_YAML_CACHE) >= _YAML_CACHE_MAX:
+            _YAML_CACHE.clear()
+        _YAML_CACHE[cache_key] = copy.deepcopy(validated)
     return validated
 
 
