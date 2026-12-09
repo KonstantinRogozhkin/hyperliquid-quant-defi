@@ -832,10 +832,59 @@ def test_promoted_alphas_view_immediately_supersedes_stale_empty_pool_summary(tm
     view = pool.build_promoted_alphas_view(tmp_path, registry_dir=reg_dir)
     assert view["source"] == "registry_synced_pending_tick"
     assert view["total_models"] == 1
-    assert view["active_models"] == 1
+    # Newly registered model has not been evaluated by a worker tick yet -> live active_models stays 0
+    assert view["active_models"] == 0
+    assert view["tier_counts"] == {"shadow": 1, "sandbox": 0, "core": 0}
     assert view["last_replenished_date_utc"] == "2026-12-09"
     assert view["sleeve_equity_usd"] == pytest.approx(50_000.0)
     assert [m["public_id"] for m in view["models"]] == ["hl_fresh1"]
+
+    # Adding a second model while first already has live signal preserves active_models=1 (not 2)
+    m2 = _write_model_bundle(
+        reg_dir,
+        public_id="hl_fresh2",
+        name="fresh_promoted_v2",
+        direction="funding_shock",
+        source=CLV_8FEAT_STRATEGY,
+    )
+    (pool_dir / "pool_summary.json").write_text(
+        json.dumps(
+            {
+                "schema": "hl_promoted_alpha_pool_summary_v1",
+                "updated_at_utc": "2026-12-09T21:19:00Z",
+                "registry_updated_at_utc": "2026-12-09T21:18:10Z",
+                "total_models": 1,
+                "active_models": 1,
+                "internal_netting_pct": 18.5,
+                "models": [
+                    {
+                        "public_id": "hl_fresh1",
+                        "code_sha256": m1["code_sha256"][:12],
+                        "quarantined": False,
+                        "active_signal": True,
+                        "ensemble_share": 1.0,
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    (reg_dir / "registry.json").write_text(
+        json.dumps(
+            {
+                "schema": "hl_promoted_alpha_registry_v1",
+                "updated_at_utc": "2026-12-09T21:25:00Z",
+                "last_replenished_date_utc": "2026-12-09",
+                "models": [m1, m2],
+            }
+        ),
+        encoding="utf-8",
+    )
+    view_partial = pool.build_promoted_alphas_view(tmp_path, registry_dir=reg_dir)
+    assert view_partial["source"] == "registry_synced_pending_tick"
+    assert view_partial["total_models"] == 2
+    assert view_partial["active_models"] == 1
+    assert view_partial["internal_netting_pct"] == pytest.approx(18.5)
 
     # Retirement in a newer registry must override prior quarantine & zero out active/netting fields
     (pool_dir / "pool_summary.json").write_text(

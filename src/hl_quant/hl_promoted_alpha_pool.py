@@ -1294,7 +1294,8 @@ def build_promoted_alphas_view(
             }
         )
 
-    active_total = sum(tier_counts.values())
+    # Active count strictly reflects models contributing live signals (matching worker `len(shares)` and Prometheus gauge).
+    active_live = sum(1 for row in models_out if bool(row["active_signal"]))
     return {
         "schema": "hl_promoted_alpha_pool_summary_v1",
         "source": "registry_synced_pending_tick" if summary is not None else "registry_manifest",
@@ -1302,12 +1303,12 @@ def build_promoted_alphas_view(
         "last_replenished_date_utc": reg.last_replenished_date_utc,
         "registry_updated_at_utc": reg.updated_at_utc,
         "total_models": len(reg.models),
-        "active_models": active_total,
+        "active_models": active_live,
         "quarantined_models": quarantined,
         "retired_models": retired,
         "tier_counts": tier_counts,
         "internal_netting_pct": (
-            float(_f(summary.get("internal_netting_pct"), 0.0)) if (summary and active_total > 0) else 0.0
+            float(_f(summary.get("internal_netting_pct"), 0.0)) if (summary and active_live > 0) else 0.0
         ),
         "bars_used": int(_f(summary.get("bars_used"), 0.0)) if summary else 0,
         "coins_used": int(_f(summary.get("coins_used"), 0.0)) if summary else 0,
