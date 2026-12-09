@@ -1486,7 +1486,9 @@ def run_cex_dex_paper_tick(
                     fut_map = {v: pool.submit(_fetch_one_venue, v) for v in valid_fetch_venues}
                     for v in valid_fetch_venues:
                         try:
-                            _, v_quotes = fut_map[v].result(timeout=20.0)
+                            # Per-request socket timeouts (12s read / 5s connect) bound stalled venues
+                            # without prematurely discarding valid multi-request fallbacks (e.g. OKX).
+                            _, v_quotes = fut_map[v].result()
                             cex_maps[v] = v_quotes
                         except Exception:
                             cex_maps[v] = {}

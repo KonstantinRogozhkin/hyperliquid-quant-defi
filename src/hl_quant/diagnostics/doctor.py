@@ -1117,7 +1117,33 @@ def evaluate_system_invariants(
             if tr_ts > 0 and tr_amt > 1e-6:
                 ap_hlp_tranches.append((tr_ts, tr_amt))
     hlp_dust_usd = max(10.0, 0.0005 * ap_gross_eq_inv03) if ap_gross_eq_inv03 > 0.0 else 10.0
-    last_material_hlp_inc_ms = 0
+    # Inspect the full unbounded rebalances.parquet so window-filtered attribution (e.g. 24h)
+    # can never hide a material (>0.5%) HLP deposit that occurred 24h–96h before a withdrawal.
+    full_rebal_earliest_ms: int | None = None
+    full_material_hlp_inc_ms: list[int] = []
+    ap_rebal_path = data_root / "hl_autopilot" / "rebalances.parquet"
+    if ap_rebal_path.is_file():
+        try:
+            from hl_quant.hl_analytics_risk import _read_parquet_cached
+
+            full_rdf = _read_parquet_cached(ap_rebal_path)
+            if full_rdf is not None and not full_rdf.empty:
+                for rec in full_rdf.to_dict(orient="records"):
+                    rec_ts = int(_f(rec.get("tick_ms"), _f(rec.get("ts_ms"))))
+                    if rec_ts <= 0:
+                        continue
+                    if full_rebal_earliest_ms is None or rec_ts < full_rebal_earliest_ms:
+                        full_rebal_earliest_ms = rec_ts
+                    raw_bw = rec.get("before_weights_json")
+                    raw_aw = rec.get("after_weights_json")
+                    bw_rec = json.loads(raw_bw) if isinstance(raw_bw, str) and raw_bw.startswith("{") else (raw_bw if isinstance(raw_bw, dict) else None)
+                    aw_rec = json.loads(raw_aw) if isinstance(raw_aw, str) and raw_aw.startswith("{") else (raw_aw if isinstance(raw_aw, dict) else None)
+                    if isinstance(bw_rec, dict) and isinstance(aw_rec, dict):
+                        if _f(aw_rec.get("hlp_savings_reserve")) > _f(bw_rec.get("hlp_savings_reserve")) + 0.005:
+                            full_material_hlp_inc_ms.append(rec_ts)
+        except Exception:
+            full_rebal_earliest_ms = None
+            full_material_hlp_inc_ms = []
     # Sort all rebalances chronologically to detect early redemptions of locked principal
     rebal_chrono = sorted(rebalances, key=lambda r: int(_f(r.get("ts_ms"))))
     for r in rebal_chrono:
@@ -1132,7 +1158,7 @@ def evaluate_system_invariants(
         locked_w_before = _opt_f(r.get("hlp_locked_weight_before"))
         if a_hlp > b_hlp + 0.005 and r_ts > 0:
             last_hlp_inc_ms = r_ts
-            last_material_hlp_inc_ms = r_ts
+            full_material_hlp_inc_ms.append(r_ts)
         elif a_hlp < b_hlp - 0.005:
             lock_rem = rem_h
             if lock_rem is None and last_hlp_inc_ms > 0 and r_ts > last_hlp_inc_ms:
@@ -1142,17 +1168,18 @@ def evaluate_system_invariants(
                 if locked_w_before is not None:
                     if a_hlp >= locked_w_before - 0.005:
                         continue
-                # 2. Legacy rebalance rows without hlp_locked_weight_before: if no material (>0.5%) HLP deposit
-                #    occurred within 96h and state still holds the exact dust tranche matching lock_rem untouched,
-                #    only unlocked >96h tranches were redeemed.
+                # 2. Legacy rebalance rows without hlp_locked_weight_before: only exempt when unbounded
+                #    rebalances.parquet covers >=96h before r_ts with ZERO material (>0.5%) HLP deposits
+                #    in (r_ts - 96h, r_ts] AND state still holds the untouched dust tranche matching lock_rem.
                 elif (
                     ap_hlp_tranches
                     and ap_gross_eq_inv03 > 0.0
                     and r_ts > 0
-                    and not (
-                        last_material_hlp_inc_ms > 0
-                        and r_ts > last_material_hlp_inc_ms
-                        and (r_ts - last_material_hlp_inc_ms) < 96 * 3_600_000
+                    and full_rebal_earliest_ms is not None
+                    and full_rebal_earliest_ms <= r_ts - 96 * 3_600_000
+                    and not any(
+                        (r_ts - 96 * 3_600_000) < inc_ts <= r_ts
+                        for inc_ts in full_material_hlp_inc_ms
                     )
                 ):
                     locked_at_r = [

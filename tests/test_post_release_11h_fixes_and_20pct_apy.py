@@ -60,9 +60,21 @@ def test_inv03_fifo_unlocked_withdrawal_passes_while_true_early_redemption_fails
             "risk_telemetry": {"tier0_lending_apr_pct": 6.7},
         },
     )
-    # Case A: legacy rows (without hlp_locked_weight_before) matching untouched $1.77 dust tranche
+    # Case A: legacy rows (without hlp_locked_weight_before) with >=96h unbroken history showing
+    # zero material (>0.5%) HLP deposits in the 96h before withdrawal and untouched $1.77 dust tranche
     pd.DataFrame(
         [
+            {
+                "tick_ms": old_dep_ms,
+                "observed_at_utc": "2026-12-04 04:40 UTC",
+                "reason": "deadband_drift(10.00%)",
+                "turnover_usd": 54_000.0,
+                "cost_usd": 5.4,
+                "gross_equity_usd": 250_000.0,
+                "hlp_lockup_remaining_hours": 0.0,
+                "before_weights_json": json.dumps({"hlp_savings_reserve": 0.0, "tier0_lending_reserve": 1.0}),
+                "after_weights_json": json.dumps({"hlp_savings_reserve": 0.2165, "tier0_lending_reserve": 0.7835}),
+            },
             {
                 "tick_ms": rebal1_ms,
                 "observed_at_utc": "2026-12-08 20:40 UTC",
@@ -146,6 +158,87 @@ def test_inv03_fifo_unlocked_withdrawal_passes_while_true_early_redemption_fails
     invs_mat_fail, _, _ = inv_doc.evaluate_system_invariants(tmp_path, window="24h", now_ms=now_ms)
     inv03_mat_fail = next(i for i in invs_mat_fail if i["id"] == "INV-03")
     assert inv03_mat_fail["status"] == "FAIL"
+
+    # Case D: material deposit 48h ago (OUTSIDE 24h attribution window!) partially redeemed 1h ago -> MUST STILL FAIL
+    dep_48h_ms = now_ms - 48 * 3_600_000
+    _write_json(
+        tmp_path / "hl_autopilot" / "state.json",
+        {
+            "starting_capital_usd": 250_000.0,
+            "gross_equity_usd": 250_000.0,
+            "net_equity_usd": 250_000.0,
+            "hlp_last_deposit_ts_ms": dep_48h_ms,
+            "hlp_tranches": [{"ts_ms": dep_48h_ms, "amount_usd": 1.77}],
+            "sleeve_allocations_usd": {"tier0_lending_reserve": 249_998.23, "hlp_savings_reserve": 1.77},
+            "sleeves": [
+                {"name": "tier0_lending_reserve", "actual_weight_pct": 100.0, "allocation_usd": 249_998.23},
+                {"name": "hlp_savings_reserve", "actual_weight_pct": 0.0, "allocation_usd": 1.77},
+            ],
+            "risk_telemetry": {"tier0_lending_apr_pct": 6.7},
+        },
+    )
+    pd.DataFrame(
+        [
+            {
+                "tick_ms": old_dep_ms,
+                "observed_at_utc": "2026-12-04 04:40 UTC",
+                "reason": "deadband_drift(5.00%)",
+                "turnover_usd": 10_000.0,
+                "cost_usd": 1.0,
+                "gross_equity_usd": 250_000.0,
+                "hlp_lockup_remaining_hours": 0.0,
+                "before_weights_json": json.dumps({"hlp_savings_reserve": 0.0, "tier0_lending_reserve": 1.0}),
+                "after_weights_json": json.dumps({"hlp_savings_reserve": 0.0, "tier0_lending_reserve": 1.0}),
+            },
+            {
+                "tick_ms": dep_48h_ms,
+                "observed_at_utc": "2026-12-07 05:40 UTC",
+                "reason": "deadband_drift(10.00%)",
+                "turnover_usd": 25_000.0,
+                "cost_usd": 2.5,
+                "gross_equity_usd": 250_000.0,
+                "hlp_lockup_remaining_hours": 0.0,
+                "before_weights_json": json.dumps({"hlp_savings_reserve": 0.0, "tier0_lending_reserve": 1.0}),
+                "after_weights_json": json.dumps({"hlp_savings_reserve": 0.10, "tier0_lending_reserve": 0.90}),
+            },
+            {
+                "tick_ms": rebal2_ms,
+                "observed_at_utc": "2026-12-09 04:40 UTC",
+                "reason": "deadband_drift(10.00%)",
+                "turnover_usd": 25_000.0,
+                "cost_usd": 2.5,
+                "gross_equity_usd": 250_000.0,
+                "hlp_lockup_remaining_hours": 49.0,
+                "before_weights_json": json.dumps({"hlp_savings_reserve": 0.10, "tier0_lending_reserve": 0.90}),
+                "after_weights_json": json.dumps({"hlp_savings_reserve": 0.0, "tier0_lending_reserve": 1.0}),
+            },
+        ]
+    ).to_parquet(tmp_path / "hl_autopilot" / "rebalances.parquet", index=False)
+
+    invs_48h_fail, _, _ = inv_doc.evaluate_system_invariants(tmp_path, window="24h", now_ms=now_ms)
+    inv03_48h_fail = next(i for i in invs_48h_fail if i["id"] == "INV-03")
+    assert inv03_48h_fail["status"] == "FAIL"
+
+    # Case E: truncated rebalance history (<96h available before withdrawal) -> withhold exemption -> MUST FAIL
+    pd.DataFrame(
+        [
+            {
+                "tick_ms": rebal2_ms,
+                "observed_at_utc": "2026-12-09 04:40 UTC",
+                "reason": "deadband_drift(10.00%)",
+                "turnover_usd": 25_000.0,
+                "cost_usd": 2.5,
+                "gross_equity_usd": 250_000.0,
+                "hlp_lockup_remaining_hours": 49.0,
+                "before_weights_json": json.dumps({"hlp_savings_reserve": 0.10, "tier0_lending_reserve": 0.90}),
+                "after_weights_json": json.dumps({"hlp_savings_reserve": 0.0, "tier0_lending_reserve": 1.0}),
+            },
+        ]
+    ).to_parquet(tmp_path / "hl_autopilot" / "rebalances.parquet", index=False)
+
+    invs_trunc_fail, _, _ = inv_doc.evaluate_system_invariants(tmp_path, window="24h", now_ms=now_ms)
+    inv03_trunc_fail = next(i for i in invs_trunc_fail if i["id"] == "INV-03")
+    assert inv03_trunc_fail["status"] == "FAIL"
 
 
 def test_autopilot_ignores_sub_dust_hlp_drift_when_creating_lockup_tranche(tmp_path: Path) -> None:
