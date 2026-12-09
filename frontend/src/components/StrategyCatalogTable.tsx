@@ -1,6 +1,6 @@
 import { Fragment, useMemo, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import type { GlossaryKey } from "../glossary";
-import { fmtPct, fmtUsd, fx, num, signCls } from "../helpers";
+import { fmtPct, fmtSignedUsd, fmtUsd, fx, num, signCls } from "../helpers";
 import { useLang } from "../i18n";
 import {
   getStrategyGuide,
@@ -156,19 +156,6 @@ function inferGroup(id: string, guide: StrategyGuide | undefined, isExp: boolean
   if (cat.includes("cta") || cat.includes("hedge") || cat.includes("fixed")) return "hedge";
   if (cat.includes("stat") || cat.includes("alpha") || cat.includes("factor")) return "alpha";
   return "carry";
-}
-
-function fmtSignedUsd(v: number | null | undefined, digits = 0): string {
-  const n = num(v);
-  if (n === null) return "—";
-  const abs = Math.abs(n);
-  if (abs < 0.5 * Math.pow(10, -digits)) return `$0`;
-  const sign = n > 0 ? "+" : "-";
-  if (abs >= 1_000_000) return `${sign}$${(abs / 1_000_000).toFixed(2)}M`;
-  return `${sign}$${abs.toLocaleString("en-US", {
-    minimumFractionDigits: digits,
-    maximumFractionDigits: digits,
-  })}`;
 }
 
 function readinessTierLabel(tier: string | null, lang: "en" | "ru"): string {

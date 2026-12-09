@@ -1,4 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  fmtBps as fmtBpsShared,
+  fmtPct,
+  fmtPx,
+  fmtSignedUsd,
+  fmtUsd,
+  signCls,
+} from "../helpers";
 import { useLang } from "../i18n";
 import type {
   AuthSessionPayload,
@@ -38,52 +46,8 @@ function shortAddr(addr: string | null | undefined): string {
   return s.length >= 12 ? `${s.slice(0, 6)}...${s.slice(-4)}` : s;
 }
 
-function fmtUsd(v: number | null | undefined, digits = 2): string {
-  if (typeof v !== "number" || !Number.isFinite(v)) return "—";
-  const abs = Math.abs(v);
-  const sign = v < 0 && abs >= 0.5 * Math.pow(10, -digits) ? "-" : "";
-  if (abs >= 1_000_000) return `${sign}$${(abs / 1_000_000).toFixed(2)}M`;
-  return `${sign}$${abs.toLocaleString("en-US", {
-    minimumFractionDigits: digits,
-    maximumFractionDigits: digits,
-  })}`;
-}
-
-function fmtSignedUsd(v: number | null | undefined, digits = 2): string {
-  if (typeof v !== "number" || !Number.isFinite(v)) return "—";
-  const abs = Math.abs(v);
-  if (abs < 0.5 * Math.pow(10, -digits)) return `$0.${"0".repeat(digits)}`;
-  const sign = v > 0 ? "+" : "-";
-  return `${sign}$${abs.toLocaleString("en-US", {
-    minimumFractionDigits: digits,
-    maximumFractionDigits: digits,
-  })}`;
-}
-
-function fmtPx(v: number | null | undefined): string {
-  if (typeof v !== "number" || !Number.isFinite(v) || v <= 0) return "—";
-  if (v >= 1000) return v.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-  if (v >= 1) return v.toFixed(4);
-  if (v >= 0.01) return v.toFixed(5);
-  return v.toPrecision(4);
-}
-
-function fmtPct(v: number | null | undefined, digits = 2, signed = true): string {
-  if (typeof v !== "number" || !Number.isFinite(v)) return "—";
-  const norm = Math.abs(v) < 0.5 * Math.pow(10, -digits) ? 0 : v;
-  return `${signed && norm >= 0 ? "+" : ""}${norm.toFixed(digits)}%`;
-}
-
 function fmtBps(v: number | null | undefined, digits = 1): string {
-  if (typeof v !== "number" || !Number.isFinite(v)) return "—";
-  const norm = Math.abs(v) < 0.5 * Math.pow(10, -digits) ? 0 : v;
-  return `${norm >= 0 ? "+" : ""}${norm.toFixed(digits)} bps`;
-}
-
-function signCls(v: number | null | undefined, digits = 2): string {
-  if (typeof v !== "number" || !Number.isFinite(v)) return "";
-  if (Math.abs(v) < 0.5 * Math.pow(10, -digits)) return "";
-  return v > 0 ? "pos" : v < 0 ? "neg" : "";
+  return fmtBpsShared(v, digits, true);
 }
 
 function liqBufferPct(markPx: number | null, liqPx: number | null): number | null {

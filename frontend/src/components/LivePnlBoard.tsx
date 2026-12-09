@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { FETCH_TIMEOUT_MS, fmtPct, fmtUsd, fx, num, signCls } from "../helpers";
+import { FETCH_TIMEOUT_MS, fmtBeta, fmtPct, fmtSignedUsd, fmtUsd, fx, num, signCls } from "../helpers";
 import { useLang } from "../i18n";
 import { getStrategyGuide } from "../strategyGuides";
 import type {
@@ -101,13 +101,6 @@ function sleeveCategory(id: string, fallbackCat?: string): string {
   if (fallbackCat && fallbackCat.trim()) return fallbackCat;
   if (id === "stat_arb_paper" || id === "micro_alpha_paper") return "Alpha";
   return "Carry";
-}
-
-function fmtSignedUsd(val: number | null | undefined, digits = 2): string {
-  const n = num(val);
-  if (n === null) return "—";
-  const prefix = n > 0.004 ? "+" : "";
-  return `${prefix}${fmtUsd(n, digits)}`;
 }
 
 function formatExitReasonLabel(raw: string, lang: "en" | "ru"): string {
@@ -733,7 +726,7 @@ export function LivePnlBoard({
           </div>
           <div className="pnl-tile-val mono">
             <span className={netBeta !== null && Math.abs(netBeta) > 0.05 ? "warn" : "pos"}>
-              β {netBeta !== null ? `${netBeta >= 0 ? "+" : ""}${netBeta.toFixed(4)}` : "—"}
+              β {netBeta !== null ? fmtBeta(netBeta) : "—"}
             </span>
           </div>
           <div className="pnl-tile-sub mono">

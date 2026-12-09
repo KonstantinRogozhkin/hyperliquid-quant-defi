@@ -2,6 +2,7 @@ import { useMemo, useState } from "react";
 import { MultiSeriesChart, OlsScatterChart, type SeriesLine } from "./Charts";
 import { StrategyDetailModal } from "./StrategyDetailModal";
 import { KpiLabel, SectionTitle, Th } from "./Tooltip";
+import { fmtPct, fmtUsd, fx, signCls as sharedSignCls } from "../helpers";
 import { useLang } from "../i18n";
 import type { AnalyticsPayload, HorizonMetrics, LeaderboardRow, OverviewPayload } from "../types";
 
@@ -52,25 +53,15 @@ function isExpAnalytics(id?: string, flag?: boolean, overview?: OverviewPayload 
 
 function fmtNum(v: number | null | undefined, digits = 2, suffix = "", signed = false): string {
   if (v === null || v === undefined || !Number.isFinite(v)) return "—";
-  const norm = Math.abs(v) < 0.5 * Math.pow(10, -digits) ? 0 : v;
-  const prefix = signed && norm >= 0 ? "+" : "";
-  return `${prefix}${norm.toFixed(digits)}${suffix}`;
+  if (suffix === "%") return fmtPct(v, digits, signed);
+  const formatted = fx(v, digits, suffix);
+  if (formatted === "—" || formatted === `0${suffix}`) return formatted;
+  return signed && v > 0 ? `+${formatted}` : formatted;
 }
 
-function fmtUsd(v: number | null | undefined, digits = 2): string {
-  if (v === null || v === undefined || !Number.isFinite(v)) return "—";
-  const abs = Math.abs(v);
-  const sign = v < 0 && abs >= 0.5 * Math.pow(10, -digits) ? "-" : "";
-  if (abs >= 1_000_000_000) return `${sign}$${(abs / 1_000_000_000).toFixed(2)}B`;
-  if (abs >= 1_000_000) return `${sign}$${(abs / 1_000_000).toFixed(2)}M`;
-  return `${sign}$${abs.toLocaleString("en-US", { minimumFractionDigits: digits, maximumFractionDigits: digits })}`;
-}
-
-/** Sign colour class; values that round to zero at `digits` (as displayed) are neutral. */
+/** Sign colour class; values that snap to zero under the Zero-Noise Policy are neutral. */
 export function signCls(v: number | null | undefined, digits = 2): string {
-  if (v === null || v === undefined || !Number.isFinite(v)) return "";
-  if (Math.abs(v) < 0.5 * Math.pow(10, -digits)) return "";
-  return v > 0 ? "pos" : v < 0 ? "neg" : "";
+  return sharedSignCls(v, digits);
 }
 
 function shortCorrHeader(label: string, maxLen = 14): string {

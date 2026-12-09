@@ -1,5 +1,5 @@
 import { useMemo } from "react";
-import { fmtPct, fmtUsd, fx, num, signCls } from "../helpers";
+import { fmtPct, fmtSignedUsd, fmtUsd, fx, num, signCls } from "../helpers";
 import { useLang } from "../i18n";
 import { getStrategyGuide } from "../strategyGuides";
 import type {
@@ -462,7 +462,7 @@ export function HomeWorkspace({
                 </div>
                 <div className="section-sub mono">
                   {eng.dailyUsd !== null
-                    ? `${eng.dailyUsd >= 0 ? "+" : ""}${fmtUsd(eng.dailyUsd)}/${t("d", "д")}`
+                    ? `${fmtSignedUsd(eng.dailyUsd, 0)}/${t("d", "д")}`
                     : t("Passive reserve / steady yield", "Пассивный резерв / базовая доходность")}
                   {eng.positions !== null ? ` · ${eng.positions} ${t("pos", "поз.")}` : ""}
                 </div>

@@ -260,9 +260,9 @@ describe("ScannerPairModal live APR", () => {
       />,
     );
     const dialog = screen.getByRole("dialog");
-    expect(within(dialog).getByText("+12.0%", { selector: ".dm-kpi > .dm-kpi-value" })).toBeInTheDocument();
-    expect(await within(dialog).findByText(/The scanner sees \+12\.0% now/)).toBeInTheDocument();
-    expect(within(dialog).queryByText("+99.0%")).toBeNull();
+    expect(within(dialog).getByText("+12%", { selector: ".dm-kpi > .dm-kpi-value" })).toBeInTheDocument();
+    expect(await within(dialog).findByText(/The scanner sees \+12% now/)).toBeInTheDocument();
+    expect(within(dialog).queryByText("+99%")).toBeNull();
   });
 
   it("handles reverse spot+perp funding points where short_apr_pct is null without rendering a bogus Short placeholder", async () => {
@@ -289,7 +289,7 @@ describe("ScannerPairModal live APR", () => {
     const fundingSvg = await screen.findByRole("img", { name: "Hourly net funding" });
     fireEvent.mouseMove(fundingSvg, { clientX: 200, clientY: 50 });
     const dialog = screen.getByRole("dialog");
-    expect(within(dialog).getByText(/▲ Long -24\.5%|▲ Long -20\.0%/)).toBeInTheDocument();
+    expect(within(dialog).getByText(/▲ Long -25%|▲ Long -20%/)).toBeInTheDocument();
     expect(within(dialog).queryByText(/▼ Short/)).toBeNull();
   });
 });

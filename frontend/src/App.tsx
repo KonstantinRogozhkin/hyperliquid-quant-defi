@@ -59,8 +59,12 @@ const CommandPalette = lazy(() =>
 export {
   FETCH_TIMEOUT_MS,
   WORKER_STALE_AFTER_S,
+  fmtBeta,
   fmtBps,
+  fmtCostUsd,
   fmtPct,
+  fmtPx,
+  fmtSignedUsd,
   fmtUsd,
   fx,
   parseUtcTs,

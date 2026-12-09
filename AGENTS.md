@@ -25,6 +25,12 @@
 - Automated order execution stays hard-pinned to `https://api.hyperliquid-testnet.xyz` (`HL_ENABLE_TESTNET_EXECUTION=false` by default) unless explicitly redesigned and approved.
 - Security policy, review invariants, severity rubric, and accepted-risk boundaries live in `SECURITY.md` and `docs/threat-model.md`.
 
+## Numeric Display Policy (Zero-Noise UI)
+- All frontend numeric rendering MUST go through the shared formatters in `frontend/src/helpers.ts` (`fmtUsd`, `fmtSignedUsd`, `fmtCostUsd`, `fmtPct`, `fmtBps`, `fmtBeta`, `fmtPx`, `fx`, `signCls`) — never duplicate ad-hoc `fmtUsd`/`fmtPct`/`.toFixed(...)` helpers in components.
+- **No pennies on `$1+` USD amounts:** monetary amounts `>= $1` display as whole dollars (`$92,779`, `+$70/д`, `-$5`); `$1M+` / `$1B+` compact with trailing zeros stripped (`$52M`, `$3.4M`, `$1.25M`); only genuine sub-dollar fees/dust (`$0.05..$0.99`) show up to 2 clean decimals, and `< $0.05` (`< $0.50` in whole-dollar mode) snaps to unsigned `$0`.
+- **No micro-noise or trailing zeros on `%` / `bps` / ratios:** values below `0.01%` (e.g. `0.000001%`, `0.003%`) snap to unsigned `0%` with neutral `signCls`; `|v| >= 20%` uses whole percents (`37%`, `22%`, `+47% APR`); `1%..20%` uses at most 1 decimal; `0.01%..1%` uses at most 2 decimals; always strip trailing `.0` / `.00` (`37.0%` -> `37%`, `18.0h` -> `18h`, `β < 0.01` -> `0`).
+- **Exception — unit asset prices (`fmtPx`):** token prices preserve up to 4 significant digits with trailing zeros trimmed (`$60,420`, `$0.4215`, `$0.00001234`). Raw `/api/v1/*` JSON payloads keep full numeric precision.
+
 ## Code & Security Review Guidelines
 - Enforce all security invariants and false-positive boundaries in `SECURITY.md` and `docs/threat-model.md` on every PR.
 - Flag any weakening of execution hard-pinning (`TESTNET_API_URL`, `require_mainnet_execution_opt_in`), risk/kill-switch or `circuit_breaker.json` latching, SIWE verification/replay/CSRF/IDOR checks (`live_desk.py`, `api/app.py`), output redaction (`sanitize_json`, `_redact_*`), container `:ro`/secret isolation (`docker-compose.dokploy.yml`), or Nginx CSP/proxy headers (`docker/nginx.conf`).

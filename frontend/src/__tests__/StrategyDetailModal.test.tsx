@@ -97,15 +97,15 @@ describe("StrategyDetailModal", () => {
     expect(kpis).toHaveLength(8);
     expect(dialog.querySelectorAll(".dm-kpi .tip-icon")).toHaveLength(8);
     expect(within(dialog).getAllByText("+0.92%", { selector: ".dm-kpi > .dm-kpi-value" })).toHaveLength(1);
-    expect(within(dialog).getByText("2.40")).toBeInTheDocument();
+    expect(within(dialog).getByText("2.4")).toBeInTheDocument();
     expect(within(dialog).getByText("Sandbox · 68/100")).toBeInTheDocument();
     expect(within(dialog).getByRole("img", { name: "Underwater curve" })).toBeInTheDocument();
     expect(dialog.querySelectorAll(".sd-horizon")).toHaveLength(4);
     expect(within(dialog).getByText("-0.30")).toBeInTheDocument();
 
     fireEvent.click(within(dialog).getByRole("button", { name: "Gross" }));
-    expect(within(dialog).getByText("+1.20%", { selector: ".dm-kpi > .dm-kpi-value" })).toBeInTheDocument();
-    expect(within(dialog).getByText("3.10")).toBeInTheDocument();
+    expect(within(dialog).getByText("+1.2%", { selector: ".dm-kpi > .dm-kpi-value" })).toBeInTheDocument();
+    expect(within(dialog).getByText("3.1")).toBeInTheDocument();
   });
 
   it("navigates tabs with arrows and renders about, risk, PnL waterfall, positions and terms", async () => {

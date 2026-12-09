@@ -104,8 +104,8 @@ function describeRiskFlag(
       return {
         label: t("Low Open Interest", "Низкий Open Interest"),
         tip: t(
-          `At least one leg has OI below $0.5M (${legA} $${row.hl_oi_m.toFixed(2)}M / ${legB} $${row.venue_oi_m.toFixed(2)}M) — harder to scale size safely.`,
-          `Хотя бы на одной ноге OI ниже $0.5M (${legA} $${row.hl_oi_m.toFixed(2)}M / ${legB} $${row.venue_oi_m.toFixed(2)}M) — сложнее безопасно зайти крупным объёмом.`,
+          `At least one leg has OI below $0.5M (${legA} $${fx(row.hl_oi_m, 2)}M / ${legB} $${fx(row.venue_oi_m, 2)}M) — harder to scale size safely.`,
+          `Хотя бы на одной ноге OI ниже $0.5M (${legA} $${fx(row.hl_oi_m, 2)}M / ${legB} $${fx(row.venue_oi_m, 2)}M) — сложнее безопасно зайти крупным объёмом.`,
         ),
         tone: "warn",
       };

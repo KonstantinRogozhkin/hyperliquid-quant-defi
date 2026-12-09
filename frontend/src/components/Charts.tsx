@@ -1,4 +1,5 @@
 import { useState, type MouseEvent as ReactMouseEvent } from "react";
+import { fmtPct, fmtUsd, signCls } from "../helpers";
 import { useLang } from "../i18n";
 import type { CoinCalibration, OlsScatterPoint, PaybackForecastPoint, PaybackHistoryPoint } from "../types";
 
@@ -158,7 +159,7 @@ export function MultiSeriesChart({
               <g key={idx}>
                 <line x1={pl} y1={y} x2={width - pr} y2={y} stroke="#1e293b" strokeWidth="1" />
                 <text x={4} y={y + 3} fill="#94a3b8" fontSize="10" fontFamily="monospace">
-                  {v >= 0 ? `+${v.toFixed(tickDigits)}%` : `${v.toFixed(tickDigits)}%`}
+                  {fmtPct(v, tickDigits)}
                 </text>
               </g>
             );
@@ -227,9 +228,8 @@ export function MultiSeriesChart({
               <span key={entry.id} className="chart-hover-item mono">
                 <span className="chart-hover-dot" style={{ background: entry.color }} aria-hidden="true" />
                 <span>{entry.name}:</span>
-                <strong className={entry.value > 0 ? "pos" : entry.value < 0 ? "neg" : ""}>
-                  {entry.value >= 0 ? "+" : ""}
-                  {entry.value.toFixed(2)}%
+                <strong className={signCls(entry.value)}>
+                  {fmtPct(entry.value)}
                 </strong>
               </span>
             ))}
@@ -451,26 +451,18 @@ export function EquityCurveChart({
           <span className="section-sub mono" data-testid="equity-hover-readout">
             {t("Tick", "Тик")} #{hoveredPoint.idx + 1} ·{" "}
             <strong style={{ color: "var(--text)" }}>
-              ${hoveredPoint.val.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+              {fmtUsd(hoveredPoint.val, 0)}
             </strong>{" "}
-            ({hoveredPoint.val >= base ? "+" : ""}
-            {(base > 0 ? ((hoveredPoint.val - base) / base) * 100 : 0).toFixed(3)}%)
+            ({fmtPct(base > 0 ? ((hoveredPoint.val - base) / base) * 100 : 0)})
           </span>
         ) : (
           <span className="section-sub mono">
-            {t("Min", "Мин")} ${minVal.toLocaleString("en-US", { maximumFractionDigits: 2 })} · {t("Max", "Макс")} $
-            {maxVal.toLocaleString("en-US", { maximumFractionDigits: 2 })}
+            {t("Min", "Мин")} {fmtUsd(minVal, 0)} · {t("Max", "Макс")} {fmtUsd(maxVal, 0)}
           </span>
         )}
-        {(() => {
-          const normPct = Math.abs(pct) < 0.0005 ? 0 : pct;
-          return (
-            <span className={`mono ${normPct > 0 ? "pos" : normPct < 0 ? "neg" : ""}`}>
-              {normPct >= 0 ? "+" : ""}
-              {normPct.toFixed(3)}% ({tickSummary})
-            </span>
-          );
-        })()}
+        <span className={`mono ${signCls(pct)}`}>
+          {fmtPct(pct)} ({tickSummary})
+        </span>
       </div>
     </div>
   );
@@ -610,12 +602,7 @@ export function PaybackFanChart({
       : null;
   const targetFlipLeft = targetCrossX !== null && targetCrossX > width - pr - 185;
 
-  const fmtAxisUsd = (val: number) => {
-    if (Math.abs(val) >= 100_000) {
-      return `$${val.toLocaleString("en-US", { maximumFractionDigits: 0 })}`;
-    }
-    return `$${val.toLocaleString("en-US", { minimumFractionDigits: 0, maximumFractionDigits: 2 })}`;
-  };
+  const fmtAxisUsd = (val: number) => fmtUsd(val, 0);
 
   const fanHover = (() => {
     if (hoverSvgX === null) return null;

@@ -93,7 +93,7 @@ def default_promoted_alpha_pool_config(
         use_rl_alpha_ensemble=False,
         use_promoted_alpha_pool=True,
         promoted_alpha_registry_dir=registry_dir,
-        rl_ensemble_lookback_hours=408,
+        rl_ensemble_lookback_hours=504,
         strategy_id=STRATEGY_ID,
     )
 

@@ -3,7 +3,10 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import App, {
   FETCH_TIMEOUT_MS,
+  fmtBeta,
+  fmtBps,
   fmtPct,
+  fmtSignedUsd,
   fmtUsd,
   fx,
   parseUtcTs,
@@ -534,15 +537,36 @@ async function openSystem(user: ReturnType<typeof userEvent.setup>) {
 }
 
 describe("Formatting helpers", () => {
-  it("formats signed USD values cleanly without $-5.40 or —h artifacts", () => {
-    expect(fmtUsd(-5.4)).toBe("-$5.40");
+  it("enforces the Company Zero-Noise Numeric Display Policy (no pennies on $1+, no micro-noise %, no trailing zeros)", () => {
+    // Whole dollars on $1+, sub-dollar only for real dust >= $0.05, zero-noise < $0.05 -> $0
+    expect(fmtUsd(-5.4)).toBe("-$5");
+    expect(fmtSignedUsd(69.62)).toBe("+$70");
+    expect(fmtSignedUsd(0.004)).toBe("$0");
+    expect(fmtUsd(-0.45)).toBe("-$0.45");
     expect(fmtUsd(-1_250_000)).toBe("-$1.25M");
-    expect(fmtUsd(-1_100_000_000)).toBe("-$1.10B");
-    expect(fmtUsd(-0.0001, 2)).toBe("$0.00");
+    expect(fmtUsd(52_000_000)).toBe("$52M");
+    expect(fmtUsd(-1_100_000_000)).toBe("-$1.1B");
+    expect(fmtUsd(-0.0001, 2)).toBe("$0");
     expect(fmtUsd(null)).toBe("—");
     expect(fmtUsd(Number.NaN)).toBe("—");
+    // Percentages: snap < 0.01% micro-noise to unsigned 0%, whole % >= 20%, strip trailing zeros
+    expect(fmtPct(0.000001)).toBe("0%");
+    expect(fmtPct(-0.003)).toBe("0%");
+    expect(fmtPct(0)).toBe("0%");
+    expect(fmtPct(0.04)).toBe("+0.04%");
+    expect(fmtPct(6.9)).toBe("+6.9%");
+    expect(fmtPct(46.6, 1)).toBe("+47%");
+    expect(fx(37.0, 1, "%")).toBe("37%");
+    expect(fx(21.8, 1, "%")).toBe("22%");
+    // Bps & beta & scalars: strip trailing .0 and micro-noise
+    expect(fmtBps(0.004)).toBe("0 bps");
+    expect(fmtBps(16.5)).toBe("17 bps");
+    expect(fmtBps(4.5)).toBe("4.5 bps");
+    expect(fmtBeta(-0.0033)).toBe("0");
+    expect(fmtBeta(0.12)).toBe("+0.12");
     expect(fx(null, 1, "h")).toBe("—");
     expect(fx(undefined, 1, "ч")).toBe("—");
+    expect(fx(18.0, 1, "h")).toBe("18h");
     expect(fx(18.4, 1, "h")).toBe("18.4h");
   });
 });
@@ -565,11 +589,11 @@ describe("App", () => {
 
     await openLab(user);
 
-    // Metamodel positions table shows both BTC and SOL (with -$5.40, never $-5.40)
+    // Metamodel positions table shows both BTC and SOL (with -$5, never $-5)
     const posSection = screen.getByText("Metamodel Open Positions (Live Paper Ledger)").closest("section")!;
     expect(within(posSection).getByText("BTC")).toBeInTheDocument();
     expect(within(posSection).getByText("SOL")).toBeInTheDocument();
-    expect(within(posSection).getByText("-$5.40")).toBeInTheDocument();
+    expect(within(posSection).getByText("-$5")).toBeInTheDocument();
     expect(within(posSection).getByText("bybit")).toBeInTheDocument();
     expect(within(posSection).getByText("HL-only")).toBeInTheDocument();
 
@@ -655,8 +679,8 @@ describe("App", () => {
     await openRadarYield(user);
 
     const hip3PaperSection = screen.getByText("HIP-3 Split-Margin Paper Ledger").closest("section")!;
-    expect(within(hip3PaperSection).getByText("$50,042.50")).toBeInTheDocument();
-    expect(within(hip3PaperSection).getByText(/Fees -\$7\.50/)).toBeInTheDocument();
+    expect(within(hip3PaperSection).getByText("$50,043")).toBeInTheDocument();
+    expect(within(hip3PaperSection).getByText(/Fees -\$8/)).toBeInTheDocument();
     expect(within(hip3PaperSection).getByText("MU")).toBeInTheDocument();
     expect(within(hip3PaperSection).getByText("Isolated")).toHaveClass("badge-warn");
 
@@ -746,11 +770,11 @@ describe("App", () => {
     await openExecution(user);
 
     expect(screen.getByText(/22% fill volume is from non-audited MM orders/)).toBeInTheDocument();
-    expect(screen.getByText(/Peak DD 6\.90%/)).toBeInTheDocument();
-    expect(screen.getByText("$742.10")).toBeInTheDocument();
-    expect(screen.getByText("$48.50")).toBeInTheDocument();
+    expect(screen.getByText(/Peak DD 6\.9%/)).toBeInTheDocument();
+    expect(screen.getByText("$742")).toBeInTheDocument();
+    expect(screen.getByText("$49")).toBeInTheDocument();
     expect(screen.getByText("Orphan pos: 1")).toBeInTheDocument();
-    expect(screen.getByText("-16.96%")).toHaveClass("warn");
+    expect(screen.getByText("-17%")).toHaveClass("warn");
 
     const attrSection = screen.getByText("Per-Coin Testnet Attribution, Liq Distance & ADL Rank").closest("section")!;
     const zroRow = within(attrSection).getByText("ZRO").closest("tr")!;
@@ -867,16 +891,16 @@ describe("App", () => {
     render(<App />);
     await screen.findByText("Hyperliquid Quant DeFi · Live Desk");
 
-    // 5-DEX sub-view: shows depth_be_10k_h=11.6h, l2_slip_10k_bps=88.0 bps, and clean "—" (never "—h") for null breakeven
+    // 5-DEX sub-view: shows depth_be_10k_h=11.6h, l2_slip_10k_bps=88 bps, and clean "—" (never "—h") for null breakeven
     await openRadarSpreads(user);
     const dexSection = screen.getByText("5-DEX Live Funding & Basis Opportunities").closest("section")!;
     expect(within(dexSection).getByText("11.6h")).toBeInTheDocument();
-    expect(within(dexSection).getByText("88.0 bps")).toBeInTheDocument();
+    expect(within(dexSection).getByText("88 bps")).toBeInTheDocument();
     expect(dexSection.textContent).not.toContain("—h");
 
-    // Market Signals sub-view: prefers 15m h2_events (ETH $52.00M) over stale 4h clusters, and renders H5 + H6 tables
+    // Market Signals sub-view: prefers 15m h2_events (ETH $52M) over stale 4h clusters, and renders H5 + H6 tables
     await openRadarSignals(user);
-    expect(screen.getByText("$52.00M")).toBeInTheDocument();
+    expect(screen.getByText("$52M")).toBeInTheDocument();
     expect(screen.getByText("HLP_SHORT")).toBeInTheDocument();
     expect(screen.getByText("-$420,000")).toBeInTheDocument();
     expect(screen.getByText("CROWDED_FUNDING_BASIS")).toBeInTheDocument();
@@ -919,7 +943,7 @@ describe("App", () => {
     const settleSection = screen.getByText(":00 Funding Settlement OOS Study").closest("section")!;
     const bodyRows = within(settleSection).getAllByRole("row").slice(1);
     expect(bodyRows[0]).toHaveTextContent("APR<=-50% + pre15m>0");
-    expect(bodyRows[0]).toHaveTextContent("52.37 bps");
+    expect(bodyRows[0]).toHaveTextContent("52 bps");
   });
 
   it("surfaces backend error state and recovers on manual Refresh", async () => {
@@ -1236,20 +1260,20 @@ describe("App", () => {
 
     await openAnalytics(user);
     expect(screen.getByText("Performance vs Buy & Hold Leaderboard")).toBeInTheDocument();
-    // Default Net mode uses net positive days (76.5%) and net streaks (11d / 3d)
-    expect(screen.getByText("76.5%")).toBeInTheDocument();
+    // Default Net mode uses net positive days (77%) and net streaks (11d / 3d)
+    expect(screen.getByText("77%")).toBeInTheDocument();
     expect(screen.getByText("11d / 3d")).toBeInTheDocument();
 
     // 1x1 correlation matrix triggers the >= 2 strategies guard instead of rendering self-correlation
     expect(screen.getByText(/Waiting for at least 2 strategies with ≥ 10 overlapping days/i)).toBeInTheDocument();
 
-    // Switch to Gross mode -> shows gross positive days (82.0%) and gross streaks (14d / 2d)
+    // Switch to Gross mode -> shows gross positive days (82%) and gross streaks (14d / 2d)
     await user.click(screen.getByRole("button", { name: "Gross" }));
-    expect(screen.getByText("82.0%")).toBeInTheDocument();
+    expect(screen.getByText("82%")).toBeInTheDocument();
     expect(screen.getByText("14d / 2d")).toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "APY" }));
-    expect(screen.getAllByText("+15.10%").length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText("+15.1%").length).toBeGreaterThanOrEqual(1);
     await user.click(screen.getByRole("button", { name: "How calculated" }));
     expect(screen.getByText(/apy_min_days = 14/i)).toBeInTheDocument();
 
@@ -1472,15 +1496,15 @@ describe("App", () => {
     render(<App />);
     await screen.findByText("Hyperliquid Quant DeFi · Live Desk");
 
-    // R&D Lab: net-zero multi-venue hedge shows +0.00% (never "—") and singular "1 active HL × CEX position"
+    // R&D Lab: net-zero multi-venue hedge shows 0% (never "—") and singular "1 active HL × CEX position"
     await openLab(user);
     const posSection = screen.getByText("Metamodel Open Positions (Live Paper Ledger)").closest("section")!;
     expect(within(posSection).getByText(/1 active HL × CEX position sorted/i)).toBeInTheDocument();
-    expect(within(posSection).getByText("+0.00%")).toBeInTheDocument();
+    expect(within(posSection).getByText("0%")).toBeInTheDocument();
 
     // Market Radar -> Equities & Fixed Yield: HIP-3 Clean Leader skips STALE_TOP and picks active NVDA + Boros SPREAD badge
     await openRadarYield(user);
-    expect(screen.getByText("NVDA +41.3%")).toBeInTheDocument();
+    expect(screen.getByText("NVDA +41%")).toBeInTheDocument();
     const borosSection = screen.getByText("Pendle Boros Fixed vs Floating Markets").closest("section")!;
     expect(within(borosSection).getByText("Hyperliquid ETH - Gate ETHUSDT")).toBeInTheDocument();
     expect(within(borosSection).getByText("SPREAD")).toHaveClass("badge-cyan");
@@ -1588,26 +1612,28 @@ describe("i18n & tooltips", () => {
     await openRadarSpreads(user);
     const dualSec = screen.getByText("Open Dual-Leg Paper Positions").closest("section")!;
     expect(within(dualSec).getByText("extended")).toBeInTheDocument();
-    expect(within(dualSec).getByText("$19.80")).toBeInTheDocument();
-    expect(within(dualSec).getByText("-$4.20")).toBeInTheDocument();
-    expect(within(dualSec).getByText("$11.40")).toBeInTheDocument();
+    expect(within(dualSec).getByText("$20")).toBeInTheDocument();
+    expect(within(dualSec).getByText("-$4")).toBeInTheDocument();
+    expect(within(dualSec).getByText("$11")).toBeInTheDocument();
   });
 });
 
 describe("Audit 2026-11-28 regressions", () => {
-  it("signCls treats values that display as 0.00 as neutral (no red +0.00%)", () => {
+  it("signCls treats micro-noise values that display as 0% as neutral (no red/green 0%)", () => {
     expect(signCls(-0.001)).toBe("");
     expect(signCls(0.004)).toBe("");
-    expect(signCls(-0.006)).toBe("neg");
+    expect(signCls(-0.006)).toBe("");
+    expect(signCls(-0.02)).toBe("neg");
     expect(signCls(-0.04, 1)).toBe("");
     expect(signCls(-0.4, 0)).toBe("");
     expect(signCls(-0.6, 0)).toBe("neg");
     expect(signCls(0.0004, 3)).toBe("");
-    expect(signCls(0.0006, 3)).toBe("pos");
+    expect(signCls(0.02, 3)).toBe("pos");
     expect(riskSignCls(-0.001)).toBe("");
     expect(riskSignCls(-0.02, 1)).toBe("");
     expect(riskSignCls(-0.2, 1)).toBe("neg");
-    expect(fmtPct(-0.001)).toBe("+0.00%");
+    expect(fmtPct(-0.001)).toBe("0%");
+    expect(fmtPct(0.000001)).toBe("0%");
   });
 
   it("parses worker heartbeat stamps and classifies liveness with the 300 s hl_worker_up threshold", () => {
@@ -1635,7 +1661,7 @@ describe("Audit 2026-11-28 regressions", () => {
     render(<App />);
     await screen.findByText("Hyperliquid Quant DeFi · Live Desk");
     await openSystem(user);
-    expect(screen.getByText("STALE")).toBeInTheDocument();
+    expect(await screen.findByText("STALE")).toBeInTheDocument();
     expect(screen.queryByText("ONLINE")).not.toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "RU" }));
     expect(screen.getByText("УСТАРЕЛ")).toBeInTheDocument();
@@ -1915,12 +1941,12 @@ describe("Wave 4 UI-01..UI-04 regressions", () => {
     // Verified row ranks #1 ahead of higher-bps unverified rows
     const bodyRows = within(settleSection).getAllByRole("row").slice(1);
     expect(bodyRows[0]).toHaveTextContent("verified_edge_15m");
-    expect(within(bodyRows[0]).getByText("16.50 bps")).toHaveClass("pos");
+    expect(within(bodyRows[0]).getByText("17 bps")).toHaveClass("pos");
 
     // fdr_pass === false and clustered t < 2.0 do NOT color net_maker_bps bright green (.pos)
-    const fdrFailCell = within(settleSection).getByText("32.00 bps").closest("td")!;
+    const fdrFailCell = within(settleSection).getByText("32 bps").closest("td")!;
     expect(fdrFailCell).not.toHaveClass("pos");
-    const lowClusterCell = within(settleSection).getByText("21.00 bps").closest("td")!;
+    const lowClusterCell = within(settleSection).getByText("21 bps").closest("td")!;
     expect(lowClusterCell).not.toHaveClass("pos");
 
     // Switch to RU -> degraded badge & notice translate cleanly
@@ -2023,12 +2049,12 @@ describe("Wave 4 UI-01..UI-04 regressions", () => {
     // BTC stays clamped to 2026-11-26 and rebased (max ~ +2.5% from Spot+Perp inception, never +102.0% from 2025-11-20)
     expect(chartSvg.textContent).toContain("2026-11-26");
     expect(chartSvg.textContent).not.toContain("2025-11-20");
-    expect(chartSvg.textContent).not.toContain("+102.0%");
+    expect(chartSvg.textContent).not.toContain("+102%");
 
     // Hide the only desk strategy -> earliestStrategyMs becomes null, revealing full 370d BTC benchmark history
     await user.click(screen.getByRole("button", { name: "Spot+Perp" }));
     expect(chartSvg.textContent).toContain("2025-11-20");
-    expect(chartSvg.textContent).toContain("+102.0%");
+    expect(chartSvg.textContent).toContain("+102%");
   });
 
   it("UI-04: formats cross_dex_paper costs negative, keeps null oracle drift neutral, and gates maker/orphan KPI classes", async () => {
@@ -2071,10 +2097,10 @@ describe("Wave 4 UI-01..UI-04 regressions", () => {
     const { unmount } = render(<App />);
     await screen.findByText("Hyperliquid Quant DeFi · Live Desk");
 
-    // 1. Cross-DEX cum_costs_usd renders as -$73.96
+    // 1. Cross-DEX cum_costs_usd renders as -$74
     await openRadarSpreads(user);
-    expect(screen.getByText("-$73.96")).toBeInTheDocument();
-    expect(screen.queryByText("$73.96")).not.toBeInTheDocument();
+    expect(screen.getByText("-$74")).toBeInTheDocument();
+    expect(screen.queryByText("$74")).not.toBeInTheDocument();
 
     // 2. Null drift_bps is neutral (never .pos), valid small drift stays .pos
     await openRadarSignals(user);
@@ -2084,14 +2110,15 @@ describe("Wave 4 UI-01..UI-04 regressions", () => {
     expect(nullDriftCell).not.toHaveClass("pos");
     expect(nullDriftCell).not.toHaveClass("warn");
     const okRow = screen.getByText("OK_DRIFT").closest("tr")!;
-    expect(within(okRow).getByText("3.78 bps").closest("td")).toHaveClass("pos");
+    expect(within(okRow).getByText("3.8 bps").closest("td")).toHaveClass("pos");
 
-    // 3. Maker share 0.0% (<50%) gets .warn (never .pos); managed orphan ($48.50, unmanaged=0) has no .warn
+    // 3. Maker share 0% (<50%) gets .warn (never .pos); managed orphan ($49, unmanaged=0) has no .warn
     await openExecution(user);
-    const makerKpi = screen.getByText("0.0%");
+    const makerCard0 = screen.getByText("Maker Share & ALO Fill").closest<HTMLElement>(".card")!;
+    const makerKpi = within(makerCard0).getByText("0%");
     expect(makerKpi).toHaveClass("warn");
     expect(makerKpi).not.toHaveClass("pos");
-    const orphanKpi = screen.getByText("$48.50");
+    const orphanKpi = screen.getByText("$49");
     expect(orphanKpi).not.toHaveClass("warn");
     unmount();
 
@@ -2125,7 +2152,7 @@ describe("Wave 4 UI-01..UI-04 regressions", () => {
     expect(nullMakerVal).toHaveTextContent("—");
     expect(nullMakerVal).not.toHaveClass("pos");
     expect(nullMakerVal).not.toHaveClass("warn");
-    expect(screen.getByText("$48.50")).toHaveClass("warn");
+    expect(screen.getByText("$49")).toHaveClass("warn");
   });
 
   it("UI-03: passes paper.ticks as totalTicks to Overview EquityCurveChart for trailing slice % and label", async () => {
@@ -2163,8 +2190,8 @@ describe("Wave 4 UI-01..UI-04 regressions", () => {
     render(<App />);
     await screen.findByText("Hyperliquid Quant DeFi · Live Desk");
     await openLab(user);
-    // Trailing window return is (11220 - 11000) / 11000 = +2.000% over 2 / 1200 ticks (not +12.200% from 10000)
-    expect(screen.getByText("+2.000% (2 / 1200 ticks)")).toBeInTheDocument();
+    // Trailing window return is (11220 - 11000) / 11000 = +2% over 2 / 1200 ticks (not +12.2% from 10000)
+    expect(screen.getByText("+2% (2 / 1200 ticks)")).toBeInTheDocument();
   });
 
   it("Pass-5: does not fall back to unclustered t_stat when clustered key is null, gates ex_top1, and suppresses .pos whenever !isVerified", async () => {
@@ -2269,16 +2296,16 @@ describe("Wave 4 UI-01..UI-04 regressions", () => {
     const settleSection = screen.getByText(":00 Funding Settlement OOS Study").closest("section")!;
     const bodyRows = within(settleSection).getAllByRole("row").slice(1);
     expect(bodyRows[0]).toHaveTextContent("clean_verified_15m");
-    expect(within(bodyRows[0]).getByText("12.00 bps").closest("td")).toHaveClass("pos");
+    expect(within(bodyRows[0]).getByText("12 bps").closest("td")).toHaveClass("pos");
 
     // Null clustered t renders "—" in t-stat column (never naive 6.00/5.50) and has NO .pos class
     const nullClRow = within(settleSection).getByText("null_clustered_t_15m").closest("tr")!;
     expect(within(nullClRow).getAllByRole("cell")[5]).toHaveTextContent("—");
-    expect(within(nullClRow).getByText("42.00 bps").closest("td")).not.toHaveClass("pos");
+    expect(within(nullClRow).getByText("42 bps").closest("td")).not.toHaveClass("pos");
 
     // Ex-top1 net <= 0 and Dev loser both suppress .pos
-    expect(within(settleSection).getByText("35.00 bps").closest("td")).not.toHaveClass("pos");
-    expect(within(settleSection).getByText("26.00 bps").closest("td")).not.toHaveClass("pos");
+    expect(within(settleSection).getByText("35 bps").closest("td")).not.toHaveClass("pos");
+    expect(within(settleSection).getByText("26 bps").closest("td")).not.toHaveClass("pos");
   });
 
   it("never displays positive gross t-stat on losing net settlement rows and guards NaN tps", async () => {
@@ -2533,7 +2560,7 @@ describe("Wave 4 UI-01..UI-04 regressions", () => {
     // Navigate to Autopilot Fund -> Compact Payback strip renders and opens Capital & Payback tab on click
     await openFund(user);
     const strip = await screen.findByTestId("overview-payback-strip");
-    expect(strip).toHaveTextContent("$249,934.37");
+    expect(strip).toHaveTextContent("$249,934");
     await user.click(within(strip).getByRole("button", { name: /Capital & Payback/i }));
 
     const pbTab = await screen.findByTestId("capital-payback-tab");
@@ -2551,9 +2578,9 @@ describe("Wave 4 UI-01..UI-04 regressions", () => {
     expect(screen.getByRole("button", { name: /Окупаемость и прогноз 30\/90д/ })).toHaveClass("subtab-active");
     expect(pbTab).toHaveTextContent("Монета WLFI дала 70% просадки");
 
-    // Switch to Testnet & MM in dedicated Lab section: fresher 15m tnRisk equity ($949.08) overrides older 4h attribution ($1,018.45)
+    // Switch to Testnet & MM in dedicated Lab section: fresher 15m tnRisk equity ($949) overrides older 4h attribution ($1,018)
     await openExecution(user);
-    expect(await screen.findByText("$949.08")).toBeInTheDocument();
+    expect(await screen.findByText("$949")).toBeInTheDocument();
     expect(await screen.findByText(/блок тонкого стакана: WLFI/)).toBeInTheDocument();
   });
 
