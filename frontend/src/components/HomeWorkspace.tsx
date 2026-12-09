@@ -9,6 +9,7 @@ import type {
   PaybackOpenPositionRow,
   WorkspaceId,
 } from "../types";
+import { LivePnlBoard } from "./LivePnlBoard";
 
 const EXPERIMENTAL_HOME_STRATEGIES = new Set([
   "metamodel_paper",
@@ -398,6 +399,16 @@ export function HomeWorkspace({
           </div>
         </section>
       </div>
+
+      {/* Live PnL & Autopilot Status Board (24h / 7d / Deploy / ITD) */}
+      <LivePnlBoard
+        data={data}
+        analytics={analytics}
+        proMode={proMode}
+        compact
+        onOpenStrategy={onOpenStrategy}
+        onNavigateFundPnl={() => onNavigate("portfolio", "pnl")}
+      />
 
       {/* Active Strategy Engines (Allocated in Autopilot) */}
       {activeEngines.length > 0 && (

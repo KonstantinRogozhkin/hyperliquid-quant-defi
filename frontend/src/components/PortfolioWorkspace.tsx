@@ -2,14 +2,15 @@ import { useEffect, useMemo, useState } from "react";
 import { fmtPct, fmtUsd, fx, num, signCls } from "../helpers";
 import { useLang } from "../i18n";
 import { getStrategyGuide } from "../strategyGuides";
-import type { AuthSessionPayload, OverviewPayload, PaybackOpenPositionRow } from "../types";
+import type { AnalyticsPayload, AuthSessionPayload, OverviewPayload, PaybackOpenPositionRow } from "../types";
 import { CapitalPaybackTab } from "./CapitalPaybackTab";
 import { LiveAccountTab } from "./LiveAccountTab";
+import { LivePnlBoard } from "./LivePnlBoard";
 import { isCtaDeal, isReserveDeal, LegChip, parseLegs, PositionSpreadModal } from "./PositionSpreadModal";
 import { SectionTitle, Th, Tip } from "./Tooltip";
 
 export type AccountScope = "real" | "demo";
-export type DemoSubTab = "summary" | "payback";
+export type DemoSubTab = "summary" | "pnl" | "payback";
 type DealCategoryFilter = "all" | "spread" | "cta" | "reserve";
 type DealSortKey = "default" | "notional_desc" | "carry_desc" | "apr_desc" | "pnl_desc" | "pnl_asc" | "payback_desc";
 
@@ -92,6 +93,7 @@ function isExpDeal(d: PaybackOpenPositionRow, data?: OverviewPayload | null): bo
 
 export function PortfolioWorkspace({
   data,
+  analytics,
   proMode,
   accountScope,
   standaloneFundMode = false,
@@ -103,8 +105,10 @@ export function PortfolioWorkspace({
   onSessionChange,
   onNavigateRadar,
   onNavigateStrategies,
+  onOpenStrategy,
 }: {
   data: OverviewPayload | null;
+  analytics?: AnalyticsPayload | null;
   proMode: boolean;
   accountScope: AccountScope;
   standaloneFundMode?: boolean;
@@ -116,6 +120,7 @@ export function PortfolioWorkspace({
   onSessionChange?: (session: AuthSessionPayload | null) => void;
   onNavigateRadar: () => void;
   onNavigateStrategies: () => void;
+  onOpenStrategy?: (strategyId: string) => void;
 }) {
   const { lang, t } = useLang();
   const [internalDemoSubTab, setInternalDemoSubTab] = useState<DemoSubTab>("summary");
@@ -553,6 +558,14 @@ export function PortfolioWorkspace({
             </button>
             <button
               type="button"
+              className={`subtab ${demoSubTab === "pnl" ? "subtab-active" : ""}`}
+              data-testid="fund-subtab-pnl"
+              onClick={() => setDemoSubTab("pnl")}
+            >
+              {t("Live PnL & Trades", "PnL-таблица и сделки")}
+            </button>
+            <button
+              type="button"
               className={`subtab ${demoSubTab === "payback" ? "subtab-active" : ""}`}
               onClick={() => setDemoSubTab("payback")}
             >
@@ -562,6 +575,13 @@ export function PortfolioWorkspace({
 
           {demoSubTab === "payback" ? (
             <CapitalPaybackTab payback={data?.payback} overview={data} />
+          ) : demoSubTab === "pnl" ? (
+            <LivePnlBoard
+              data={data}
+              analytics={analytics}
+              proMode={proMode}
+              onOpenStrategy={onOpenStrategy}
+            />
           ) : (
             <section className="card">
               <div className="section-header">
