@@ -8,6 +8,7 @@ import type {
   OverviewPayload,
   TradesPayload,
 } from "../types";
+import { isCtaDeal, isReserveDeal } from "./PositionSpreadModal";
 
 export type PnlWindow = "24h" | "7d" | "since_deploy" | "itd";
 type PnlSortKey =
@@ -190,17 +191,24 @@ export function LivePnlBoard({
   const overviewStamp = data?.generated_at_utc ?? "";
 
   useEffect(() => {
-    const controller = new AbortController();
-    const timer = window.setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
+    let cleanedUp = false;
+    const controllers: AbortController[] = [];
+    const timers: number[] = [];
     setFetching(true);
 
     async function fetchJsonSafe<T>(url: string): Promise<T | null> {
+      const ctrl = new AbortController();
+      controllers.push(ctrl);
+      const tId = window.setTimeout(() => ctrl.abort(), FETCH_TIMEOUT_MS);
+      timers.push(tId);
       try {
-        const res = await fetch(url, { cache: "no-store", signal: controller.signal });
+        const res = await fetch(url, { cache: "no-store", signal: ctrl.signal });
         if (!res.ok) return null;
         return (await res.json()) as T;
       } catch {
         return null;
+      } finally {
+        window.clearTimeout(tId);
       }
     }
 
@@ -213,8 +221,7 @@ export function LivePnlBoard({
       ),
       fetchJsonSafe<TradesPayload>("/api/v1/trades?status=open&limit=500"),
     ]).then(([att, trC, trO]) => {
-      window.clearTimeout(timer);
-      if (controller.signal.aborted) return;
+      if (cleanedUp) return;
       setAttribution(att);
       setClosedTrades(trC);
       setOpenTrades(trO);
@@ -222,8 +229,9 @@ export function LivePnlBoard({
     });
 
     return () => {
-      window.clearTimeout(timer);
-      controller.abort();
+      cleanedUp = true;
+      for (const tId of timers) window.clearTimeout(tId);
+      for (const ctrl of controllers) ctrl.abort();
     };
   }, [win, overviewStamp, refreshTick]);
 
@@ -373,20 +381,34 @@ export function LivePnlBoard({
     }
 
     // 4. Aggregate currently open positions (MTM); fall back to overview payback only when /api/v1/trades is unavailable
+    let hasCtaOpenFromTrades = false;
     if (openTrades !== null) {
       for (const tr of openTrades.trades ?? []) {
         const sid = String(tr.strategy_id ?? "").trim();
         if (!sid) continue;
         const r = ensureRow(sid);
+        if (r.id === "crisis_cta") hasCtaOpenFromTrades = true;
         r.openCount += 1;
         const net = num(tr.net_pnl_usd);
         if (net !== null) r.openNetPnlUsd = (r.openNetPnlUsd ?? 0) + net;
       }
     } else if (data?.payback?.open_positions?.length) {
       for (const pos of data.payback.open_positions) {
+        if (isReserveDeal(pos) || isCtaDeal(pos)) continue;
         const sid = String(pos.strategy_id ?? "").trim();
         if (!sid || sid === "autopilot") continue;
         const r = ensureRow(sid);
+        r.openCount += 1;
+        const net = num(pos.net_pnl_usd);
+        if (net !== null) r.openNetPnlUsd = (r.openNetPnlUsd ?? 0) + net;
+      }
+    }
+
+    // Merge active Crisis-CTA legs from payback.open_positions (build_trades_payload excludes CTA)
+    if (!hasCtaOpenFromTrades && data?.payback?.open_positions?.length) {
+      for (const pos of data.payback.open_positions) {
+        if (!isCtaDeal(pos)) continue;
+        const r = ensureRow("crisis_cta", "CTA");
         r.openCount += 1;
         const net = num(pos.net_pnl_usd);
         if (net !== null) r.openNetPnlUsd = (r.openNetPnlUsd ?? 0) + net;

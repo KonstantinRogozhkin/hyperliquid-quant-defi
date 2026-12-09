@@ -258,6 +258,100 @@ describe("LivePnlBoard", () => {
     expect(board.textContent).toContain("37.1%");
   });
 
+  it("merges active Crisis-CTA legs from payback open_positions and clears loading on partial request timeout", async () => {
+    window.localStorage.setItem("hl_desk_lang", "en");
+    const ov = makeOverview();
+    ov.autopilot!.sleeves.push({
+      name: "crisis_cta",
+      category: "CTA",
+      target_weight_pct: 5.0,
+      actual_weight_pct: 4.9,
+      drift_pct: -0.1,
+      allocation_usd: 12_261,
+      tick_pnl_usd: 14.0,
+    });
+    ov.payback = {
+      generated_at_utc: "2026-12-09 14:55 UTC",
+      primary_strategy_id: "autopilot",
+      strategies: [],
+      churn_detectors: [],
+      open_positions: [
+        {
+          strategy_id: "autopilot",
+          strategy_label_en: "Capital Autopilot",
+          strategy_label_ru: "Автопилот капитала",
+          symbol: "BTC (CTA)",
+          direction: "Short Perp TSMOM",
+          notional_usd: 4_200,
+          hours_held: 14,
+          entry_plus_exit_cost_usd: 3.8,
+          earned_carry_usd: 0,
+          basis_mtm_usd: 0,
+          net_pnl_usd: 42.5,
+          payback_pct: 100,
+          carry_per_day_usd: 0,
+          live_apr_pct: 0,
+          eta_breakeven_hours: null,
+          status_code: "in_profit",
+          status_en: "Crisis tail hedge",
+          status_ru: "Защитный CTA-рукав",
+        },
+      ],
+    };
+
+    // Simulate /api/v1/trades?status=closed aborting/failing while attribution and open trades succeed
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes("status=closed")) {
+        throw new DOMException("Timed out", "AbortError");
+      }
+      if (url.includes("/api/v1/autopilot/attribution")) {
+        return new Response(
+          JSON.stringify({
+            window: "24h",
+            master_net_pnl_itd_usd: 65.94,
+            window_pnl_usd: 429.55,
+            lookthrough: { expected_blended_net_apr_pct: 14.22, net_btc_beta: -0.0033 },
+            sleeves: [],
+            rebalances: [],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.includes("status=open")) {
+        return new Response(
+          JSON.stringify({
+            window: "itd",
+            status: "open",
+            count: 1,
+            total_available: 1,
+            summary_by_strategy: {},
+            trades: [{ strategy_id: "cex_dex_paper", symbol: "ETH", net_pnl_usd: 10.0 }],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response("Not found", { status: 404 });
+    });
+
+    render(
+      <LangProvider>
+        <LivePnlBoard data={ov} proMode />
+      </LangProvider>,
+    );
+
+    const refreshBtn = screen.getByRole("button", { name: /Refresh PnL board/i });
+    await waitFor(() => {
+      expect(refreshBtn).not.toBeDisabled();
+    });
+    const strip = screen.getByTestId("live-pnl-strip");
+    // Attribution survived closed-trades timeout AND open count = 1 (cex_dex) + 1 (BTC CTA) = 2 (+$52.50)
+    expect(strip.textContent).toContain("+$429.55");
+    expect(strip.textContent).toContain("2 (+$52.50)");
+    const table = screen.getByTestId("live-pnl-table");
+    expect(table.textContent).toContain("+$42.50");
+  });
+
   it("maps /portfolio/fund/pnl cleanly in router helpers", () => {
     expect(routeToPath({ workspace: "portfolio", sub: "pnl" })).toBe("/portfolio/fund/pnl");
     expect(pathToRoute("/portfolio/fund/pnl")).toEqual({ workspace: "portfolio", sub: "pnl" });
