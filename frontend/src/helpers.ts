@@ -133,11 +133,17 @@ export function fmtBeta(v: unknown): string {
 export function fmtPx(v: unknown): string {
   const n = num(v);
   if (n === null || n <= 0) return "—";
-  if (n >= 1000) return Math.round(n).toLocaleString("en-US");
+  if (n >= 1000) return n.toLocaleString("en-US", { maximumFractionDigits: 2 });
   if (n >= 10) return trimZeros(n.toFixed(2));
   if (n >= 1) return trimZeros(n.toFixed(3));
-  if (n >= 0.01) return trimZeros(n.toFixed(4));
+  if (n >= 0.1) return trimZeros(n.toFixed(4));
   return trimZeros(n.toPrecision(4));
+}
+
+/** Format unit asset or NAV share prices prefixed with `$` using :func:`fmtPx`. */
+export function fmtPriceUsd(v: unknown): string {
+  const px = fmtPx(v);
+  return px === "—" ? "—" : `$${px}`;
 }
 
 /** Sign colour class; values that snap to zero under the Zero-Noise Policy are neutral. */

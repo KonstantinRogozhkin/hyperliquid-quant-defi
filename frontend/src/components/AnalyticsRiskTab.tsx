@@ -2,7 +2,7 @@ import { useMemo, useState } from "react";
 import { MultiSeriesChart, OlsScatterChart, type SeriesLine } from "./Charts";
 import { StrategyDetailModal } from "./StrategyDetailModal";
 import { KpiLabel, SectionTitle, Th } from "./Tooltip";
-import { fmtPct, fmtUsd, fx, signCls as sharedSignCls } from "../helpers";
+import { fmtPct, fmtPriceUsd, fmtUsd, fx, signCls as sharedSignCls } from "../helpers";
 import { useLang } from "../i18n";
 import type { AnalyticsPayload, HorizonMetrics, LeaderboardRow, OverviewPayload } from "../types";
 
@@ -535,7 +535,7 @@ export function AnalyticsRiskTab({
                     ? `${fmtNum(winStreak, 0, dayUnit)} / ${fmtNum(lossStreak, 0, dayUnit)}`
                     : "—"}
                 </td>
-                <td className="num">{fmtUsd(sp, r.is_benchmark ? 2 : 4)}</td>
+                <td className="num">{fmtPriceUsd(sp)}</td>
               </tr>
             );
           })}

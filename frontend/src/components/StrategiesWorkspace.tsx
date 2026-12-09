@@ -2,6 +2,7 @@ import { useMemo, useState } from "react";
 import {
   fmtBps,
   fmtPct,
+  fmtPriceUsd,
   fmtUsd,
   fx,
   normalizeSplitLabel,
@@ -977,7 +978,7 @@ export function StrategiesWorkspace({
                           )}
                         </td>
                         <td className="num">{showCexWeight ? fmtPct(pos.cex_weight * 100, 2) : "—"}</td>
-                        <td className="num">{fmtUsd(pos.last_hl_px, 4)}</td>
+                        <td className="num">{fmtPriceUsd(pos.last_hl_px)}</td>
                         <td className="num">{fmtBps(pos.l2_spread_bps, 2)}</td>
                         <td className={`num ${signCls(pos.cum_pnl_usd)}`}>{fmtUsd(pos.cum_pnl_usd)}</td>
                       </tr>

@@ -63,6 +63,7 @@ export {
   fmtBps,
   fmtCostUsd,
   fmtPct,
+  fmtPriceUsd,
   fmtPx,
   fmtSignedUsd,
   fmtUsd,
