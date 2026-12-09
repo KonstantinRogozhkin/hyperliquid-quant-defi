@@ -314,7 +314,7 @@ function Desk() {
       anFetchInit.headers = { "If-None-Match": analyticsEtagRef.current };
     }
 
-    const earlyOv = !overviewEtagRef.current ? consumeEarlyOverviewFetch() : null;
+    const earlyOv = !overviewEtagRef.current ? consumeEarlyOverviewFetch(signal) : null;
     const ovPromise = (earlyOv ?? fetch("/api/v1/overview", ovFetchInit))
       .then(async (ovRes) => {
         if (seq !== reqSeqRef.current || signal.aborted) return;
