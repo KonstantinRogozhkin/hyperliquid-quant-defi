@@ -510,6 +510,29 @@ class PaperL2QueueAdapter:
         fill_sz = sz
         exec_px = full_exec_px
 
+        if order.reduce_only:
+            cur_pos = float(self.positions.get(order.coin, 0.0))
+            max_red = max(0.0, -cur_pos) if side == "buy" else max(0.0, cur_pos)
+            if max_red <= 1e-12:
+                self._record_submit_and_terminal(
+                    terminal_event=OrderEventType.ORDER_CANCELLED,
+                    cloid=eff_cloid,
+                    coin=order.coin,
+                    side=side,
+                    tif="Ioc",
+                    reduce_only=True,
+                    limit_px=collar_px,
+                    order_sz=sz,
+                    payload={"error": "Reduce only order would increase position"},
+                    ts_ms=ts_ms,
+                )
+                return make_hl_status_envelope(
+                    self.mode, eff_order, {"error": "Reduce only order would increase position"}
+                )
+            fill_sz = min(fill_sz, max_red)
+            if spec is not None and fill_sz < sz - 1e-12:
+                fill_sz = min(max_red, round_hl_size(fill_sz, spec.sz_decimals))
+
         collar_breached = (side == "buy" and full_exec_px > collar_px + 1e-12) or (
             side == "sell" and full_exec_px < collar_px - 1e-12
         )
@@ -524,7 +547,7 @@ class PaperL2QueueAdapter:
             else:
                 max_fill_usd = top5_depth * ((min(500.0, max_impact_bps) / coeff_bps) ** (1.0 / eta))
                 fill_frac = min(1.0, max(0.0, max_fill_usd / max(order_usd, 1e-12)))
-                fill_sz = sz * fill_frac
+                fill_sz = min(fill_sz, sz * fill_frac)
                 if spec is not None:
                     fill_sz = round_hl_size(fill_sz, spec.sz_decimals)
                 if fill_sz > 0.0:
@@ -692,10 +715,39 @@ class PaperL2QueueAdapter:
                 if fill_sz <= 1e-12:
                     continue
 
+                cancel_ro_remainder = False
+                if ro.reduce_only:
+                    cur_pos = float(self.positions.get(ro.coin, 0.0))
+                    max_red = max(0.0, -cur_pos) if ro.side == "buy" else max(0.0, cur_pos)
+                    if max_red <= 1e-12:
+                        ro.remaining_sz = 0.0
+                        ro.updated_ms = tr_ts
+                        self._resting_orders.pop(ro.oid, None)
+                        if self.ledger is not None:
+                            self.ledger.append_event(
+                                OrderEventType.ORDER_CANCELLED,
+                                cloid=ro.cloid,
+                                venue=self.mode,
+                                strategy_id=self.strategy_id,
+                                coin=ro.coin,
+                                side=ro.side,
+                                tif=ro.tif,
+                                reduce_only=True,
+                                oid=ro.oid,
+                                limit_px=ro.limit_px,
+                                order_sz=ro.orig_sz,
+                                payload={"reason": "reduce_only_rejected_non_reducing"},
+                                ts_ms=tr_ts,
+                            )
+                        continue
+                    if fill_sz >= max_red - 1e-12:
+                        fill_sz = max_red
+                        cancel_ro_remainder = ro.remaining_sz > max_red + 1e-12
+
                 ro.filled_sz += fill_sz
-                ro.remaining_sz = max(0.0, ro.remaining_sz - fill_sz)
+                ro.remaining_sz = 0.0 if cancel_ro_remainder else max(0.0, ro.remaining_sz - fill_sz)
                 ro.updated_ms = tr_ts
-                is_complete = ro.remaining_sz <= 1e-12
+                is_complete = (not cancel_ro_remainder) and (ro.remaining_sz <= 1e-12)
 
                 tid = self._alloc_tid()
                 fee_usd = self._apply_fill_accounting(
@@ -738,7 +790,25 @@ class PaperL2QueueAdapter:
                         ts_ms=tr_ts,
                     )
 
-                if is_complete:
+                if cancel_ro_remainder:
+                    if self.ledger is not None:
+                        self.ledger.append_event(
+                            OrderEventType.ORDER_CANCELLED,
+                            cloid=ro.cloid,
+                            venue=self.mode,
+                            strategy_id=self.strategy_id,
+                            coin=ro.coin,
+                            side=ro.side,
+                            tif=ro.tif,
+                            reduce_only=True,
+                            oid=ro.oid,
+                            limit_px=ro.limit_px,
+                            order_sz=ro.orig_sz,
+                            payload={"reason": "reduce_only_clamped_remainder_cancelled", "filled_sz": ro.filled_sz},
+                            ts_ms=tr_ts,
+                        )
+                    self._resting_orders.pop(ro.oid, None)
+                elif is_complete:
                     self._resting_orders.pop(ro.oid, None)
 
         return new_fills

@@ -1021,17 +1021,22 @@ class LowLatencyExecutionRunner:
                 continue
 
             resting_filled_or_missing = False
-            if (
-                active is not None
-                and not self.config.dry_run
-                and self.execution_core is not None
-                and isinstance(self.execution_core.adapter, PaperL2QueueAdapter)
-            ):
-                expected_legs = (1 if (active.bid_px is not None and active.bid_sz > 0.0) else 0) + (
-                    1 if (active.ask_px is not None and active.ask_sz > 0.0) else 0
-                )
-                if len(active.resting_orders) < expected_legs:
-                    resting_filled_or_missing = True
+            if active is not None and not self.config.dry_run and self.execution_core is not None:
+                if not isinstance(self.execution_core.adapter, PaperL2QueueAdapter):
+                    still_open, any_gone = self._live_inventory.reconcile_live_resting_orders(
+                        active.resting_orders, quoted_ts_ms=active.quoted_ts_ms
+                    )
+                    if any_gone:
+                        active.resting_orders = still_open
+                        if not still_open and active.cancel_pending:
+                            self._active_quotes.pop(coin, None)
+                            active = None
+                if active is not None:
+                    expected_legs = (1 if (active.bid_px is not None and active.bid_sz > 0.0) else 0) + (
+                        1 if (active.ask_px is not None and active.ask_sz > 0.0) else 0
+                    )
+                    if len(active.resting_orders) < expected_legs:
+                        resting_filled_or_missing = True
 
             eff_deadband_bps = max(
                 float(eff_params.requote_threshold_bps),

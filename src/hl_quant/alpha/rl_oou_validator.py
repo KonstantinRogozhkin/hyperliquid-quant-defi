@@ -238,24 +238,31 @@ def evaluate_alpha_candidate(
             ens_w = ensemble_weights.reindex(index=c_oou.index, columns=cols).fillna(0.0)
         ens_ret, _ = backtest_weight_matrix(ens_w, c_oou, r_oou, cost_bps=pol.cost_bps, lag_hours=0)
         corr_with_ens = _daily_correlation(ret_0, ens_ret)
-        if corr_with_ens is not None and abs(corr_with_ens) >= pol.max_corr_with_ensemble:
+        if corr_with_ens is None:
+            failed.append("orthogonality_unmeasurable:ensemble_correlation_unavailable")
+        elif abs(corr_with_ens) >= pol.max_corr_with_ensemble:
             failed.append(
                 f"high_ensemble_correlation:{abs(corr_with_ens):.3f}>={pol.max_corr_with_ensemble:.3f}"
             )
         # Pairwise correlation guard against each live champion blocks pseudo-orthogonal twins
         if pol.max_pairwise_component_corr < 1.0:
             comp_corrs: list[float] = []
-            for comp_fn in (
-                compute_crowded_shock_rev12_weights,
-                compute_funding_breadth_risk_weights,
-                compute_funding_factor_residual_weights,
-                compute_divergence_activity_staggered_weights,
+            missing_comps: list[str] = []
+            for comp_name, comp_fn in (
+                ("crowded_shock_rev12", compute_crowded_shock_rev12_weights),
+                ("funding_breadth_risk", compute_funding_breadth_risk_weights),
+                ("funding_factor_residual", compute_funding_factor_residual_weights),
+                ("divergence_activity_staggered", compute_divergence_activity_staggered_weights),
             ):
                 cw = comp_fn(c_oou, r_oou, n_oou)
                 c_ret, _ = backtest_weight_matrix(cw, c_oou, r_oou, cost_bps=pol.cost_bps, lag_hours=0)
                 c_corr = _daily_correlation(ret_0, c_ret)
-                if c_corr is not None:
+                if c_corr is None:
+                    missing_comps.append(comp_name)
+                else:
                     comp_corrs.append(abs(c_corr))
+            if missing_comps:
+                failed.append(f"orthogonality_unmeasurable:components={','.join(missing_comps)}")
             if comp_corrs:
                 max_comp_corr = max(comp_corrs)
                 if max_comp_corr >= pol.max_pairwise_component_corr:

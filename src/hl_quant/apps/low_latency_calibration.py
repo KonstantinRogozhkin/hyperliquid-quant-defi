@@ -771,27 +771,25 @@ def fetch_testnet_live_account_snapshot(
 
 
 def _load_hwm_and_capital_base(data_root: Path | None) -> tuple[float, float | None]:
-    """Read persisted HWM and capital base from Testnet executor state if present."""
+    """Read persisted HWM and net external capital baseline from the executor's ``hl_testnet_hwm.json``."""
     if data_root is None:
         return 0.0, None
-    for rel in (
-        Path("hl_testnet_executor") / "hwm_state.json",
-        Path("paper") / "hl_testnet_executor" / "hwm_state.json",
-        Path("hwm_state.json"),
-    ):
-        p = data_root / rel
+    from hl_quant.hl_testnet_executor import load_high_water_mark, load_hwm_net_flow
+
+    candidates = (
+        data_root / "hl_testnet_hwm.json",
+        data_root / "paper" / "hl_testnet_hwm.json",
+        data_root.parent / "hl_testnet_hwm.json",
+    )
+    for p in candidates:
         if not p.is_file():
             continue
-        try:
-            doc = json.loads(p.read_text(encoding="utf-8"))
-        except Exception:
-            continue
-        if isinstance(doc, Mapping):
-            hwm_raw = doc.get("high_water_mark_usd")
-            cap_raw = doc.get("capital_base_usd")
-            hwm_v = float(hwm_raw) if isinstance(hwm_raw, (int, float)) and math.isfinite(float(hwm_raw)) and float(hwm_raw) > 0.0 else 0.0
-            cap_v = float(cap_raw) if isinstance(cap_raw, (int, float)) and math.isfinite(float(cap_raw)) and float(cap_raw) > 0.0 else None
-            return hwm_v, cap_v
+        hwm_v = float(load_high_water_mark(p))
+        cap_v = load_hwm_net_flow(p)
+        if cap_v is not None and cap_v <= 0.0:
+            cap_v = None
+        if hwm_v > 0.0 or cap_v is not None:
+            return max(0.0, hwm_v), cap_v
     return 0.0, None
 
 
@@ -814,6 +812,25 @@ class LiveInventoryTracker:
         self._last_ok_ms: int | None = None
         self._covered_dexes: frozenset[str] = frozenset()
         self._high_water_mark_usd: float = 0.0
+        self._live_open_oids: frozenset[int] | None = None
+
+    def reconcile_live_resting_orders(
+        self,
+        resting_orders: Sequence[tuple[int, str]],
+        *,
+        quoted_ts_ms: int,
+    ) -> tuple[list[tuple[int, str]], bool]:
+        """Prune tracked live OIDs confirmed absent from an exchange snapshot taken AFTER ``quoted_ts_ms``."""
+        orders = [(int(oid), str(cloid)) for oid, cloid in resting_orders]
+        if (
+            not orders
+            or self._live_open_oids is None
+            or self._last_ok_ms is None
+            or self._last_ok_ms <= int(quoted_ts_ms)
+        ):
+            return orders, False
+        still_open = [(oid, cloid) for oid, cloid in orders if oid in self._live_open_oids]
+        return still_open, len(still_open) < len(orders)
 
     def _query_adapter_account(
         self,
@@ -878,6 +895,18 @@ class LiveInventoryTracker:
                 self._account = fresh
                 self._last_ok_ms = int(ts_ms)
                 self._covered_dexes = req_dexes
+                raw_oo = getattr(fresh, "open_orders", None)
+                if isinstance(raw_oo, list):
+                    oids_set: set[int] = set()
+                    for row in raw_oo:
+                        if isinstance(row, Mapping) and row.get("oid") is not None:
+                            try:
+                                oids_set.add(int(row["oid"]))
+                            except (TypeError, ValueError):
+                                pass
+                    self._live_open_oids = frozenset(oids_set)
+                else:
+                    self._live_open_oids = None
             elif not (
                 acct is not None
                 and self._last_ok_ms is not None
@@ -887,6 +916,7 @@ class LiveInventoryTracker:
                 self._account = None
                 self._last_ok_ms = None
                 self._covered_dexes = frozenset()
+                self._live_open_oids = None
                 return None, "live_inventory_unavailable"
 
         # Enforce shared account-risk kill switch (drawdown, capital floor, free margin, gross leverage).

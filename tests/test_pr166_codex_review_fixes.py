@@ -591,8 +591,6 @@ def test_r2_p1_reconcile_on_boot_deduplicates_ioc_placement_fills_against_user_f
 
 def test_r2_p1_low_latency_runner_retains_unconfirmed_cancels_and_enforces_account_risk_gates(tmp_path: Path) -> None:
     """Live runner must retain unconfirmed cancels, block replacements, and enforce check_kill_switch()."""
-    import json
-
     t0 = 1_796_700_000_000
     coin = "xyz:META"
 
@@ -605,6 +603,7 @@ def test_r2_p1_low_latency_runner_retains_unconfirmed_cancels_and_enforces_accou
             self.equity_usd = 10_000.0
             self.free_margin_usd = 8_000.0
             self.positions: dict[str, float] = {}
+            self.open_orders: list[dict[str, Any]] = []
             self.fail_cancels = False
             self.submitted: list[Any] = []
             self.cancel_calls: list[list[dict[str, Any]]] = []
@@ -615,13 +614,14 @@ def test_r2_p1_low_latency_runner_retains_unconfirmed_cancels_and_enforces_accou
                 equity_usd=self.equity_usd,
                 free_margin_usd=self.free_margin_usd,
                 positions_sz=dict(self.positions),
-                open_orders=[],
+                open_orders=list(self.open_orders),
                 observed_at_ms=int(ts_ms or t0),
             )
 
         def place_alo_order(self, order: Any) -> dict[str, Any]:
             self._oid += 1
             self.submitted.append(order)
+            self.open_orders.append({"coin": order.coin, "oid": self._oid})
             return {"mode": "testnet_live", "response": {"status": "ok", "response": {"data": {"statuses": [{"resting": {"oid": self._oid}}]}}}}
 
         def place_ioc_order(self, order: Any) -> dict[str, Any]:
@@ -657,12 +657,10 @@ def test_r2_p1_low_latency_runner_retains_unconfirmed_cancels_and_enforces_accou
         def set_leverage(self, coin_c: str, leverage: int, *, is_cross: bool = False) -> dict[str, Any]:
             return {"status": "ok"}
 
-    # Persist HWM = $10,000 so later equity drop to $9,000 breaches default 5% drawdown limit
-    (tmp_path / "hl_testnet_executor").mkdir(parents=True, exist_ok=True)
-    (tmp_path / "hl_testnet_executor" / "hwm_state.json").write_text(
-        json.dumps({"high_water_mark_usd": 10_000.0, "capital_base_usd": 10_000.0}),
-        encoding="utf-8",
-    )
+    # Persist real executor hl_testnet_hwm.json via save_high_water_mark() (with net_external_flow_usd schema)
+    from hl_quant.hl_testnet_executor import save_high_water_mark
+
+    save_high_water_mark(tmp_path / "hl_testnet_hwm.json", 10_000.0, net_external_flow_usd=10_000.0)
 
     adapter = _StrictLiveAdapter()
     core = ExecutionCore(adapter=adapter, strategy_id="mm_strict_test")  # type: ignore[arg-type]
@@ -692,17 +690,52 @@ def test_r2_p1_low_latency_runner_retains_unconfirmed_cancels_and_enforces_accou
     assert runner.active_quotes[coin]["oids"] == orig_oids
     assert len(adapter.submitted) == 2
 
-    # Tick 3: Account drawdown drops to $9,000 (10% >= 5% limit) after TTL refresh -> check_kill_switch halts fail-closed
-    # and retries cancellation of the retained OIDs now that cancels succeed!
+    # Tick 3: Account drawdown drops to $8,800 (12% drawdown + capital_floor breach) after TTL refresh ->
+    # check_kill_switch halts fail-closed and retries cancellation of the retained OIDs now that cancels succeed!
     adapter.fail_cancels = False
-    adapter.equity_usd = 9_000.0
+    adapter.equity_usd = 8_800.0
     rep3 = runner.on_snapshot(_make_snap(coin, 105.0, t0 + 6_000, seq=3), now_ms=t0 + 6_000)
     assert rep3.halted is True
-    assert rep3.halt_reason is not None and rep3.halt_reason.startswith("account_risk_gate:drawdown_limit")
+    assert rep3.halt_reason is not None and "drawdown_limit" in rep3.halt_reason and "capital_floor" in rep3.halt_reason
     assert rep3.orders_submitted == 0
     assert rep3.stale_quotes_cancelled == 1
     assert runner.active_quotes == {}
     assert [o["oid"] for o in adapter.cancel_calls[-1]] == orig_oids
+
+    # Tick 4 (fresh restarted runner): must STILL read hl_testnet_hwm.json (not depressed $8,800 equity) and halt!
+    restarted = LowLatencyExecutionRunner(
+        config=LowLatencyRunnerConfig(dry_run=False, hip3_growth_only=True, max_quote_age_ms=10_000.0),
+        data_root=tmp_path,
+        execution_core=core,
+        mm_coins=[coin],
+    )
+    rep_restart = restarted.on_snapshot(_make_snap(coin, 105.0, t0 + 7_000, seq=4), now_ms=t0 + 7_000)
+    assert rep_restart.halted is True
+    assert rep_restart.halt_reason is not None and "drawdown_limit" in rep_restart.halt_reason and "capital_floor" in rep_restart.halt_reason
+    assert rep_restart.orders_submitted == 0
+
+    # Tick 5-6 (live quote fill detection): healthy account places 2 quotes, both fill leaving open_orders=[] and flat
+    # with unchanged mid inside deadband -> after TTL refresh, runner must detect missing OIDs & re-quote (not renew)!
+    adapter.equity_usd = 10_000.0
+    adapter.open_orders = []
+    runner2 = LowLatencyExecutionRunner(
+        config=LowLatencyRunnerConfig(dry_run=False, hip3_growth_only=True, max_quote_age_ms=10_000.0),
+        data_root=tmp_path,
+        execution_core=core,
+        mm_coins=[coin],
+        as_params_by_coin={
+            coin: ASParams(gamma=0.1, kappa=1.5, max_inventory_usd=1_000.0, base_order_usd=200.0, min_half_spread_bps=2.0, requote_threshold_bps=5.0)
+        },
+    )
+    rep_q1 = runner2.on_snapshot(_make_snap(coin, 100.0, t0 + 20_000, seq=10), now_ms=t0 + 20_000)
+    assert rep_q1.halted is False and rep_q1.orders_submitted == 2
+    placed_oids = list(runner2.active_quotes[coin]["oids"])
+    # Both legs fill on exchange (leaving account flat & open_orders=[]), mid price stays identical at 100.0
+    adapter.open_orders = []
+    rep_q2 = runner2.on_snapshot(_make_snap(coin, 100.0, t0 + 35_000, seq=11), now_ms=t0 + 35_000)
+    assert rep_q2.halted is False
+    assert rep_q2.orders_submitted == 2
+    assert runner2.active_quotes[coin]["oids"] != placed_oids
 
 
 # --------------------------------------------------------------------------- Round-2 P2 #4: CEX legacy USDT mark migration
@@ -839,3 +872,101 @@ def test_r2_p2_stress_alpha_rejects_missing_expired_and_future_snapshots(tmp_pat
     b_ok = load_stress_alpha_intents(tmp_path, equity_usd=250_000.0, now_ms=t_now)
     assert len(b_ok.intents) == 1
     assert b_ok.intents[0].symbol == "ETH"
+
+
+# --------------------------------------------------------------------------- Round-3 P2 #2: PaperL2 reduce-only semantics
+
+
+def test_r3_p2_paper_l2_enforces_reduce_only_clamping_and_rejection() -> None:
+    """PaperL2QueueAdapter must clamp reduce-only fills to opposing inventory and reject non-reducing orders."""
+    from hl_quant.execution.adapters.paper_l2 import L2TopBook
+    from hl_quant.hl_testnet_executor import PlannedOrder
+
+    t0 = 1_796_700_000_000
+    bk = L2TopBook(
+        coin="ETH",
+        best_bid=2_499.0,
+        best_ask=2_501.0,
+        bid_usd1=50_000.0,
+        ask_usd1=50_000.0,
+        top5_depth_usd=200_000.0,
+        ts_ms=t0,
+    )
+    adapter = PaperL2QueueAdapter(
+        initial_equity_usd=50_000.0,
+        books={"ETH": bk},
+        meta={"ETH": AssetSpec(coin="ETH", sz_decimals=4, max_leverage=20)},
+    )
+    # Seed 0.25 ETH long (Codex exact repro: reduce-only sell of 1.0 ETH must NOT flip to -0.75 ETH!)
+    adapter.positions["ETH"] = 0.25
+    ro_alo = PlannedOrder(
+        coin="ETH", side="sell", sz=1.0, limit_px=2_501.0, notional_usd=2_501.0, tif="Alo", reduce_only=True
+    )
+    env = adapter.place_alo_order(ro_alo)
+    assert "resting" in env["response"]["response"]["data"]["statuses"][0]
+
+    fills = adapter.advance_trades(
+        "ETH", [{"px": "2502.0", "sz": "5.0", "side": "B", "time": t0 + 100}], ts_ms=t0 + 100
+    )
+    assert len(fills) == 1
+    assert float(fills[0]["sz"]) == pytest.approx(0.25, abs=1e-9)
+    assert adapter.positions.get("ETH", 0.0) == pytest.approx(0.0, abs=1e-9)
+    assert adapter._resting_orders == {}
+
+    # IOC reduce-only sell when flat must be rejected cleanly with zero position change
+    ro_ioc_flat = PlannedOrder(
+        coin="ETH", side="sell", sz=1.0, limit_px=2_490.0, notional_usd=2_490.0, tif="Ioc", reduce_only=True
+    )
+    env_flat = adapter.place_ioc_order(ro_ioc_flat)
+    assert "error" in env_flat["response"]["response"]["data"]["statuses"][0]
+    assert adapter.positions.get("ETH", 0.0) == pytest.approx(0.0, abs=1e-9)
+
+    # IOC reduce-only sell of 1.0 ETH against 0.25 ETH long must clamp to 0.25 ETH (flat, never -0.75)
+    adapter.positions["ETH"] = 0.25
+    env_clamp = adapter.place_ioc_order(ro_ioc_flat)
+    filled_info = env_clamp["response"]["response"]["data"]["statuses"][0]["filled"]
+    assert float(filled_info["totalSz"]) == pytest.approx(0.25, abs=1e-9)
+    assert adapter.positions.get("ETH", 0.0) == pytest.approx(0.0, abs=1e-9)
+
+
+# --------------------------------------------------------------------------- Round-3 P2 #4: Reject unmeasurable orthogonality
+
+
+def test_r3_p2_rl_oou_validator_rejects_unmeasurable_orthogonality() -> None:
+    """With require_orthogonality_check=True, <5 daily buckets (unmeasurable correlation) must REJECT, not promote."""
+    import numpy as np
+    import pandas as pd
+    from hl_quant.alpha.rl_oou_validator import RLCandidateGatePolicy, evaluate_alpha_candidate
+
+    rng = np.random.default_rng(7)
+    # 96 hourly bars = 4 days (< 5 daily buckets -> _daily_correlation returns None!)
+    idx = pd.date_range("2026-10-01", periods=96, freq="1h", tz="UTC")
+    coins = ["BTC"] + [f"ALT{i}" for i in range(1, 21)]
+    close = pd.DataFrame(100.0 * np.exp(np.cumsum(rng.normal(0.0, 0.005, (96, len(coins))), axis=0)), index=idx, columns=coins)
+    rate = pd.DataFrame(rng.normal(0.0001, 0.0001, (96, len(coins))), index=idx, columns=coins)
+    notional = pd.DataFrame(rng.uniform(5e6, 5e7, (96, len(coins))), index=idx, columns=coins)
+
+    def _causal_cand(c: pd.DataFrame, r: pd.DataFrame, n: pd.DataFrame) -> pd.DataFrame:
+        raw = -r.shift(1).fillna(0.0)
+        return raw.sub(raw.mean(axis=1), axis=0)
+
+    ens_w = _causal_cand(close, rate, notional)  # Identical to candidate!
+    verdict = evaluate_alpha_candidate(
+        "short_history_twin",
+        _causal_cand,
+        close,
+        rate,
+        notional,
+        policy=RLCandidateGatePolicy(
+            min_oou_coins=10,
+            min_oou_sharpe_5bp=-99.0,
+            min_lag1_sharpe=-99.0,
+            min_lag2_sharpe=-99.0,
+            min_loco_sharpe=-99.0,
+            require_orthogonality_check=True,
+        ),
+        ensemble_weights=ens_w,
+    )
+    assert verdict.passed is False
+    assert verdict.status == "REJECT"
+    assert any(g.startswith("orthogonality_unmeasurable:") for g in verdict.failed_gates)
