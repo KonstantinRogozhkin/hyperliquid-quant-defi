@@ -22,6 +22,12 @@ description: >-
 4. **API Rate-Limit Accounting:**
    - Standard HyperCore grants `1 req / 1 USDC` traded (`+10,000` initial buffer).
    - **HIP-3 Growth Mode** applies a `-90%` volume weight (`0.1 req / 1 USDC` = `1 req / 10 USDC`). Always pass `is_growth_mode=True` into `compute_adaptive_action_interval_ms` and `compute_post_trade_attribution` for Growth Mode markets.
+5. **Empirical Calibration Window & HIP-3 Growth Discovery Alignment:**
+   - `evaluate_calibration_toxicity` requires `min_windows_ok = 50` non-overlapping `5s` windows; always configure `HL_MM_CALIBRATION_SEC >= 270` (`180s` yields only `35` windows and drops all healthy coins with `insufficient_windows:35<50`).
+   - Align `HL_MM_MIN_BOOK_SPREAD_BPS = 1.2` with HIP-3 Growth Mode's `1.10 bps` quoting floor (default `4.0 bps` skips liquid `$15M–$243M` markets and discovers only thin toxic micro-caps).
+6. **Toxic Eviction Persistence, Zombie Quote Cleanup & `OrderLedger` Churn Discipline:**
+   - `resolve_unified_mm_universe` must evict `toxic_at_calibration == True` coins alongside 60s-markout-toxic coins, and preserve `toxic_evicted_coins` across ticks after evicted coins leave `eval_queue`.
+   - In `LowLatencyExecutionRunner`, always cancel any coin in `_active_quotes` absent from finalized `target_coins` (prevents zombie fallback quotes leaking into `OrderLedger`), isolate partial stale books per-coin (global halt only when all target coins are stale), skip non-`reduceOnly` dust `< $10`, and enforce reprice hysteresis (`HL_LL_MIN_QUOTE_REPRICE_MS >= 5000`, `HL_LL_MIN_REQUOTE_DEADBAND_BPS >= 3.0`) plus `OrderLedger` rotation (`HL_ORDER_LEDGER_MAX_MB=25`).
 
 ## Domain Workflows
 

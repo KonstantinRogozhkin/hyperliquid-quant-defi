@@ -175,7 +175,8 @@ describe("NotificationCenter", () => {
     // Clicking the action button navigates to Market Radar and closes the popover
     await user.click(within(dialog).getByRole("button", { name: "Открыть Сканер рынка →" }));
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-    expect(screen.getByRole("tab", { name: /Сканер рынка/ })).toHaveAttribute("aria-selected", "true");
+    const nav = screen.getByRole("navigation", { name: "Разделы дашборда" });
+    expect(within(nav).getByRole("button", { name: /Сканер рынка/ })).toHaveAttribute("aria-current", "page");
   });
 
   it("retains the top-level emergency alert banner AND red notification item for HALTED (manual_ack_required)", async () => {

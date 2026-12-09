@@ -3,10 +3,10 @@ import { useLang } from "../i18n";
 import type {
   AuthSessionPayload,
   LiveAccountPayload,
-  LiveArbDepthPayload,
   LiveArbSpreadRow,
   LiveArbSpreadsPayload,
 } from "../types";
+import { LiveArbSpreadModal } from "./LiveArbSpreadModal";
 
 interface Eip1193Provider {
   request: (args: { method: string; params?: unknown[] }) => Promise<unknown>;
@@ -99,8 +99,6 @@ type ArbSortField =
   | "hl_vol_m"
   | "hl_oi_m"
   | "quality_score";
-
-const DEPTH_CLIP_PRESETS = [5000, 10000, 25000, 50000] as const;
 
 function fmtCountdown(targetMs: number | null | undefined, t: (en: string, ru: string) => string): string {
   if (typeof targetMs !== "number" || !Number.isFinite(targetMs) || targetMs <= 0) return "";
@@ -217,18 +215,12 @@ export function LiveAccountTab({
   const [sortDir, setSortDir] = useState<"asc" | "desc">("desc");
 
   const [selectedRow, setSelectedRow] = useState<LiveArbSpreadRow | null>(null);
-  const [depthClipUsd, setDepthClipUsd] = useState<number>(10000);
-  const [depthData, setDepthData] = useState<LiveArbDepthPayload | null>(null);
-  const [depthLoading, setDepthLoading] = useState<boolean>(false);
-  const [depthError, setDepthError] = useState<string | null>(null);
 
   const mountedRef = useRef<boolean>(true);
   const accountReqSeqRef = useRef<number>(0);
   const accountAbortRef = useRef<AbortController | null>(null);
   const spreadsReqSeqRef = useRef<number>(0);
   const spreadsAbortRef = useRef<AbortController | null>(null);
-  const depthReqSeqRef = useRef<number>(0);
-  const depthAbortRef = useRef<AbortController | null>(null);
   const onSessionChangeRef = useRef(onSessionChange);
   onSessionChangeRef.current = onSessionChange;
 
@@ -238,7 +230,6 @@ export function LiveAccountTab({
       mountedRef.current = false;
       accountAbortRef.current?.abort();
       spreadsAbortRef.current?.abort();
-      depthAbortRef.current?.abort();
     };
   }, []);
 
@@ -374,64 +365,9 @@ export function LiveAccountTab({
     [showSpreads, proMode, pairScope],
   );
 
-  const loadDepth = useCallback(async (row: LiveArbSpreadRow, clipUsd: number) => {
-    if (row.venue.includes(":")) return;
-    depthAbortRef.current?.abort();
-    const controller = new AbortController();
-    depthAbortRef.current = controller;
-    const seq = ++depthReqSeqRef.current;
-    setDepthLoading(true);
-    setDepthError(null);
-    try {
-      const params = new URLSearchParams({
-        coin: row.coin,
-        venue: row.venue,
-        clip_usd: String(clipUsd),
-        short_hl: String(row.short_hl),
-      });
-      const res = await fetch(`/api/v1/live/arb-depth?${params.toString()}`, {
-        cache: "no-store",
-        signal: controller.signal,
-      });
-      if (!mountedRef.current || controller.signal.aborted || seq !== depthReqSeqRef.current) {
-        return;
-      }
-      if (!res.ok) {
-        const errJson = (await res.json().catch(() => null)) as { detail?: string } | null;
-        throw new Error(errJson?.detail || `HTTP ${res.status}`);
-      }
-      const body = (await res.json()) as LiveArbDepthPayload;
-      if (!mountedRef.current || controller.signal.aborted || seq !== depthReqSeqRef.current) {
-        return;
-      }
-      setDepthData(body);
-      setDepthError(null);
-    } catch (err) {
-      if (
-        !mountedRef.current ||
-        controller.signal.aborted ||
-        (err instanceof DOMException && err.name === "AbortError") ||
-        seq !== depthReqSeqRef.current
-      ) {
-        return;
-      }
-      setDepthError(err instanceof Error ? err.message : String(err));
-    } finally {
-      if (mountedRef.current && !controller.signal.aborted && seq === depthReqSeqRef.current) {
-        setDepthLoading(false);
-      }
-    }
+  const handleRowSelect = useCallback((row: LiveArbSpreadRow) => {
+    setSelectedRow(row);
   }, []);
-
-  const handleRowSelect = useCallback(
-    (row: LiveArbSpreadRow) => {
-      if (row.venue.includes(":")) return;
-      setSelectedRow(row);
-      setDepthData(null);
-      void loadDepth(row, depthClipUsd);
-    },
-    [depthClipUsd, loadDepth],
-  );
 
   const handleSort = useCallback(
     (field: Exclude<ArbSortField, "default">) => {
@@ -683,6 +619,24 @@ export function LiveAccountTab({
     sortField,
     sortDir,
   ]);
+
+  const visibleSpreads = useMemo(() => filteredSpreads.slice(0, 60), [filteredSpreads]);
+
+  const selectedRowIndex = useMemo(() => {
+    if (!selectedRow) return -1;
+    return visibleSpreads.findIndex(
+      (r) => r.coin === selectedRow.coin && r.venue === selectedRow.venue && r.short_hl === selectedRow.short_hl,
+    );
+  }, [selectedRow, visibleSpreads]);
+
+  const activeModalRow = useMemo(() => {
+    if (!selectedRow) return null;
+    if (selectedRowIndex >= 0) return visibleSpreads[selectedRowIndex];
+    const fresh = (spreads?.rows ?? []).find(
+      (r) => r.coin === selectedRow.coin && r.venue === selectedRow.venue && r.short_hl === selectedRow.short_hl,
+    );
+    return fresh ?? selectedRow;
+  }, [selectedRow, selectedRowIndex, visibleSpreads, spreads]);
 
   const availableAccounts = session?.available_accounts ?? [];
   const summary = account?.summary;
@@ -1363,6 +1317,88 @@ export function LiveAccountTab({
             {viewMode === "spreads" && pollControls}
           </div>
 
+          {/* One-click Smart Filter Presets */}
+          <div className="scanner-presets" role="group" aria-label={t("Quick filter presets", "Быстрые пресеты фильтров")} data-testid="scanner-presets">
+            <span className="section-sub">{t("Presets:", "Пресеты:")}</span>
+            <button
+              type="button"
+              className={`btn btn-sm ${
+                venueTypeFilter === "ALL" && venueFilter === "ALL" && !hideTraps && !bestPerCoin && minSpreadApr === 10 && minVolUsd === 0
+                  ? "tab-active"
+                  : ""
+              }`}
+              onClick={() => {
+                setVenueTypeFilter("ALL");
+                setVenueFilter("ALL");
+                setCoinFilter("");
+                setMinSpreadApr(10);
+                setMinVolUsd(0);
+                setHideTraps(false);
+                setBestPerCoin(false);
+                setSortField("default");
+                setSortDir("desc");
+              }}
+            >
+              {t("All Spreads", "Все спреды")}
+            </button>
+            <button
+              type="button"
+              className={`btn btn-sm ${
+                hideTraps && bestPerCoin && sortField === "quality_score" ? "tab-active" : ""
+              }`}
+              onClick={() => {
+                setVenueTypeFilter("ALL");
+                setVenueFilter("ALL");
+                setMinSpreadApr(15);
+                setMinVolUsd(0);
+                setHideTraps(true);
+                setBestPerCoin(true);
+                setSortField("quality_score");
+                setSortDir("desc");
+              }}
+            >
+              {t("⭐ Best Clean (1/coin)", "⭐ Лучшие без ловушек")}
+            </button>
+            <button
+              type="button"
+              className={`btn btn-sm ${
+                hideTraps && bestPerCoin && sortField === "effective_breakeven_hours" && sortDir === "asc"
+                  ? "tab-active"
+                  : ""
+              }`}
+              onClick={() => {
+                setVenueTypeFilter("ALL");
+                setVenueFilter("ALL");
+                setMinSpreadApr(15);
+                setMinVolUsd(0);
+                setHideTraps(true);
+                setBestPerCoin(true);
+                setSortField("effective_breakeven_hours");
+                setSortDir("asc");
+              }}
+            >
+              {t("⚡ Fastest Payback", "⚡ Быстрая окупаемость")}
+            </button>
+            <button
+              type="button"
+              className={`btn btn-sm ${
+                venueTypeFilter === "CEX" && hideTraps && minVolUsd >= 1_000_000 ? "tab-active" : ""
+              }`}
+              onClick={() => {
+                setVenueTypeFilter("CEX");
+                setVenueFilter("ALL");
+                setMinSpreadApr(10);
+                setMinVolUsd(1_000_000);
+                setHideTraps(true);
+                setBestPerCoin(true);
+                setSortField("spread_apr_pct");
+                setSortDir("desc");
+              }}
+            >
+              {t("🏛 Liquid CEX × HL", "🏛 Ликвидные CEX × HL")}
+            </button>
+          </div>
+
           <div className="controls" style={{ marginBottom: 12 }}>
             <div className="segmented" role="group" aria-label={t("Venue type", "Тип биржи")}>
               {(["ALL", "CEX", "DEX"] as const).map((vt) => (
@@ -1538,8 +1574,7 @@ export function LiveAccountTab({
                   </tr>
                 </thead>
                 <tbody>
-                  {filteredSpreads.slice(0, 60).map((row) => {
-                    const isHlAnchored = !row.venue.includes(":");
+                  {visibleSpreads.map((row) => {
                     const isSelected =
                       selectedRow?.coin === row.coin &&
                       selectedRow?.venue === row.venue &&
@@ -1561,24 +1596,19 @@ export function LiveAccountTab({
                     return (
                       <tr
                         key={`${row.coin}-${row.venue}-${row.short_hl ? "s" : "l"}`}
-                        className={`${isHlAnchored ? "tr-clickable" : ""} ${isSelected ? "tr-selected" : ""}`.trim()}
-                        tabIndex={isHlAnchored ? 0 : undefined}
-                        onClick={isHlAnchored ? () => handleRowSelect(row) : undefined}
-                        onKeyDown={
-                          isHlAnchored
-                            ? (e) => {
-                                if (e.key === "Enter" || e.key === " ") {
-                                  e.preventDefault();
-                                  handleRowSelect(row);
-                                }
-                              }
-                            : undefined
-                        }
-                        title={
-                          isHlAnchored
-                            ? t("Click to inspect L2 orderbook depth & slippage", "Нажмите для симуляции L2 глубины и проскальзывания")
-                            : undefined
-                        }
+                        className={`tr-clickable ${isSelected ? "tr-selected" : ""}`.trim()}
+                        tabIndex={0}
+                        onClick={() => handleRowSelect(row)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" || e.key === " ") {
+                            e.preventDefault();
+                            handleRowSelect(row);
+                          }
+                        }}
+                        title={t(
+                          "Click to open spread details, chart & L2 simulator",
+                          "Нажмите, чтобы открыть детали, график спреда и симулятор L2",
+                        )}
                       >
                         <td className="mono">
                           <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
@@ -1609,14 +1639,14 @@ export function LiveAccountTab({
                                     </span>
                                   );
                                 }
-                                if (flag === "THIN_OI") {
+                                if (flag === "THIN_OI" || flag === "LOW_OI") {
                                   return (
                                     <span key={flag} className="badge badge-warn">
                                       {t("⚠️ OI", "⚠️ OI")}
                                     </span>
                                   );
                                 }
-                                if (flag === "FUNDING_CADENCE_MISMATCH") {
+                                if (flag === "FUNDING_CADENCE_MISMATCH" || flag === "INTERVAL_MISMATCH") {
                                   return (
                                     <span key={flag} className="badge badge-warn">
                                       {`⏱ ${row.hl_funding_interval_h ?? 1}${t("h", "ч")}/${row.venue_funding_interval_h ?? 4}${t("h", "ч")}`}
@@ -1715,106 +1745,32 @@ export function LiveAccountTab({
             </div>
           )}
 
-          {selectedRow && (
-            <div className="depth-drawer" data-testid="arb-depth-drawer">
-              <div className="section-header" style={{ marginBottom: 10 }}>
-                <div>
-                  <h3 className="section-title">
-                    {t(
-                      `L2 Orderbook Depth Simulator: ${selectedRow.coin} (${selectedRow.direction})`,
-                      `Симулятор глубины стакана L2: ${selectedRow.coin} (${selectedRow.direction})`,
-                    )}
-                  </h3>
-                  <div className="section-sub">
-                    {depthData
-                      ? t(
-                          `Observed ${depthData.observed_at_utc} · Book mid basis ${fmtBps(depthData.book_mid_basis_bps)} · Maker RT ${depthData.maker_rt_bps.toFixed(1)} bps / Taker RT ${depthData.taker_rt_bps.toFixed(1)} bps`,
-                          `Снимок ${depthData.observed_at_utc} · Базис по миду стакана ${fmtBps(depthData.book_mid_basis_bps)} · Комиссии RT Maker ${depthData.maker_rt_bps.toFixed(1)} bps / Taker ${depthData.taker_rt_bps.toFixed(1)} bps`,
-                        )
-                      : t("Simulating fill across HL & venue orderbooks...", "Симуляция исполнения по стаканам HL и площадки...")}
-                  </div>
-                </div>
-                <div className="controls">
-                  <div className="segmented" role="group" aria-label={t("Clip size USD", "Размер ордера USD")}>
-                    {DEPTH_CLIP_PRESETS.map((clip) => (
-                      <button
-                        key={clip}
-                        type="button"
-                        className={`btn btn-sm ${depthClipUsd === clip ? "tab-active" : ""}`}
-                        onClick={() => {
-                          setDepthClipUsd(clip);
-                          void loadDepth(selectedRow, clip);
-                        }}
-                      >
-                        ${clip / 1000}k
-                      </button>
-                    ))}
-                  </div>
-                  <button
-                    type="button"
-                    className="btn btn-sm"
-                    aria-label={t("Close depth simulator", "Закрыть симулятор стакана")}
-                    onClick={() => {
-                      depthAbortRef.current?.abort();
-                      setSelectedRow(null);
-                      setDepthData(null);
-                      setDepthError(null);
-                    }}
-                  >
-                    ×
-                  </button>
-                </div>
-              </div>
-
-              {depthError && (
-                <div className="error-box" role="alert" style={{ marginBottom: 10 }}>
-                  <strong>{t("Depth Simulator:", "Симулятор глубины:")}</strong> {depthError}
-                </div>
-              )}
-
-              {depthLoading && !depthData ? (
-                <div className="muted">
-                  {t("Fetching live L2 orderbooks...", "Загрузка живых стаканов L2...")}
-                </div>
-              ) : depthData ? (
-                <div className="table-wrap">
-                  <table>
-                    <thead>
-                      <tr>
-                        <th className="num">{t("Clip Size", "Размер")}</th>
-                        <th className="num">{t("Exec Basis", "Базис исп.")}</th>
-                        <th className="num">{t("L2 Slippage", "Проскальзывание L2")}</th>
-                        <th>{t("Fill Status", "Статус")}</th>
-                        <th className="num">{t("Maker Payback", "Окуп. Maker")}</th>
-                        <th className="num">{t("Taker Payback", "Окуп. Taker")}</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {depthData.clips.map((c) => (
-                        <tr key={c.clip_usd} className={c.clip_usd === depthClipUsd ? "tr-selected" : ""}>
-                          <td className="num mono">
-                            <strong>${(c.clip_usd / 1000).toFixed(0)}k</strong>
-                          </td>
-                          <td className={`num ${signCls(c.exec_basis_bps, 1)}`}>{fmtBps(c.exec_basis_bps)}</td>
-                          <td className="num muted">{fmtBps(c.l2_slip_bps)}</td>
-                          <td>
-                            <span className={`badge ${c.full_fill_ok ? "badge-ok" : "badge-danger"}`}>
-                              {c.full_fill_ok ? t("Full Fill", "Полный филл") : t("Thin Book", "Тонкий стакан")}
-                            </span>
-                          </td>
-                          <td className="num">
-                            {c.net_payback_maker_h !== null ? `~${c.net_payback_maker_h.toFixed(1)}${t("h", "ч")}` : "—"}
-                          </td>
-                          <td className="num">
-                            {c.net_payback_taker_h !== null ? `~${c.net_payback_taker_h.toFixed(1)}${t("h", "ч")}` : "—"}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              ) : null}
-            </div>
+          {activeModalRow && (
+            <LiveArbSpreadModal
+              row={activeModalRow}
+              onClose={() => setSelectedRow(null)}
+              position={
+                selectedRowIndex >= 0 && visibleSpreads.length > 1
+                  ? { index: selectedRowIndex, total: visibleSpreads.length }
+                  : undefined
+              }
+              onPrev={
+                selectedRowIndex >= 0 && visibleSpreads.length > 1
+                  ? () => {
+                      const prevIdx = (selectedRowIndex - 1 + visibleSpreads.length) % visibleSpreads.length;
+                      setSelectedRow(visibleSpreads[prevIdx]);
+                    }
+                  : undefined
+              }
+              onNext={
+                selectedRowIndex >= 0 && visibleSpreads.length > 1
+                  ? () => {
+                      const nextIdx = (selectedRowIndex + 1) % visibleSpreads.length;
+                      setSelectedRow(visibleSpreads[nextIdx]);
+                    }
+                  : undefined
+              }
+            />
           )}
         </section>
       )}

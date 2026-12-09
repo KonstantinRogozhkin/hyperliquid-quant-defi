@@ -638,7 +638,8 @@ def test_pr120_round2_codex_fixes_disambig_timeline_flat_denom_statarb_fields_an
     ).to_parquet(tmp_path / "hl_stat_arb_paper" / "ticks.parquet", index=False)
     pb_sa = build_payback_payload(tmp_path, overview={})
     sa_pb_row = next(s for s in pb_sa["strategies"] if s["strategy_id"] == "stat_arb_paper")
-    assert sa_pb_row["earned_carry_usd"] == 100.0
+    assert sa_pb_row["earned_carry_usd"] == 40.0
+    assert sa_pb_row["alpha_price_pnl_usd"] == 60.0
     assert abs(sa_pb_row["gross_carry_per_day_usd"] - (60.0 / 7.0 + 80_000.0 * 0.095 / 365.0)) < 0.25
 
     # 4. Long (>7d) gap in Autopilot ticks is integrated over full horizon and lowers historical_rate_coverage_pct

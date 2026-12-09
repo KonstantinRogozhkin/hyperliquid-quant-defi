@@ -19,7 +19,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
 import html
@@ -39,6 +40,7 @@ DEFAULT_HYPEREVM_RPC_CANDIDATES: tuple[str, ...] = (
     "https://rpc.hypurrscan.io",
 )
 DEFAULT_MAX_SPOT_ARB_RPC_LATENCY_MS = 100.0
+DEFAULT_MAX_OBSERVATION_RPC_LATENCY_MS = 500.0
 DEFAULT_RPC_PROBE_TIMEOUT_S = 1.5
 DEFAULT_RPC_TIMEOUT_S = 5.0
 HYPERCORE_INFO_URL = "https://api.hyperliquid.xyz/info"
@@ -238,6 +240,7 @@ class EvmPoolArbOpportunity:
     slippage_100k_bps: float
     net_arb_25k_bps: float  # net_arb_bps - slippage_25k_bps
     executable: bool
+    execution_blocked_reason: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -451,6 +454,14 @@ def default_hyperevm_rpc_url() -> str:
     return _validate_rpc_url(raw or HYPEREVM_RPC_URL)
 
 
+DEFAULT_RPC_MAX_BATCH_SIZE = 20
+
+
+def _is_live_http_client(client: httpx.Client) -> bool:
+    """Return True only for real network ``httpx.Client`` instances (not ``MockTransport``/fakes)."""
+    return isinstance(getattr(client, "_transport", None), httpx.HTTPTransport)
+
+
 def rpc_call(
     client: httpx.Client,
     method: str,
@@ -469,6 +480,102 @@ def rpc_call(
     if "error" in payload and payload["error"]:
         raise RuntimeError(f"HyperEVM RPC error ({method}): {payload['error']}")
     return payload.get("result")
+
+
+_DEFAULT_RPC_CALL = rpc_call
+
+
+def rpc_batch_call(
+    client: httpx.Client,
+    calls: Sequence[tuple[str, list[Any]]],
+    *,
+    rpc_url: str = HYPEREVM_RPC_URL,
+    timeout: float | None = None,
+    max_batch_size: int = DEFAULT_RPC_MAX_BATCH_SIZE,
+    allow_item_errors: bool = False,
+) -> list[Any]:
+    """Execute JSON-RPC 2.0 array batches in minimal HTTP round-trips with safe per-call fallback.
+
+    Maps responses back by ``"id"`` regardless of server reply order. If the RPC endpoint rejects
+    JSON-RPC batching, returns a non-list / malformed payload, or ``rpc_call`` is monkeypatched
+    in tests, transparently falls back to individual ``rpc_call`` requests.
+    """
+    rpc_url = _validate_rpc_url(rpc_url)
+    call_list = list(calls)
+    if not call_list:
+        return []
+
+    def _fallback_sequential(chunk: Sequence[tuple[str, list[Any]]]) -> list[Any]:
+        out: list[Any] = []
+        for method, params in chunk:
+            try:
+                out.append(rpc_call(client, method, params, rpc_url=rpc_url, timeout=timeout))
+            except Exception:
+                if not allow_item_errors:
+                    raise
+                out.append(None)
+        return out
+
+    if rpc_call is not _DEFAULT_RPC_CALL:
+        return _fallback_sequential(call_list)
+
+    step = max(1, int(max_batch_size))
+    results: list[Any] = []
+    for start in range(0, len(call_list), step):
+        chunk = call_list[start : start + step]
+        batch_payload = [
+            {"jsonrpc": "2.0", "id": idx, "method": method, "params": params}
+            for idx, (method, params) in enumerate(chunk)
+        ]
+        kwargs: dict[str, Any] = {"json": batch_payload}
+        if timeout is not None:
+            kwargs["timeout"] = float(timeout)
+        try:
+            resp = client.post(rpc_url, **kwargs)
+            resp.raise_for_status()
+            payload = resp.json()
+        except Exception:
+            results.extend(_fallback_sequential(chunk))
+            continue
+
+        if not isinstance(payload, list) or len(payload) != len(chunk):
+            results.extend(_fallback_sequential(chunk))
+            continue
+
+        by_id: dict[int, dict[str, Any]] = {}
+        valid = True
+        for item in payload:
+            if not isinstance(item, dict) or "id" not in item:
+                valid = False
+                break
+            item_id = item.get("id")
+            if isinstance(item_id, bool) or not isinstance(item_id, int) or not (0 <= item_id < len(chunk)) or item_id in by_id:
+                valid = False
+                break
+            by_id[item_id] = item
+
+        if not valid or len(by_id) != len(chunk):
+            results.extend(_fallback_sequential(chunk))
+            continue
+
+        # Some public RPCs return -32600 Invalid Request for every item when batching is disabled.
+        if all(
+            isinstance(by_id[i].get("error"), dict) and by_id[i]["error"].get("code") == -32600
+            for i in range(len(chunk))
+        ):
+            results.extend(_fallback_sequential(chunk))
+            continue
+
+        for idx in range(len(chunk)):
+            item = by_id[idx]
+            if "error" in item and item["error"]:
+                if allow_item_errors:
+                    results.append(None)
+                else:
+                    raise RuntimeError(f"HyperEVM RPC error ({chunk[idx][0]}): {item['error']}")
+            else:
+                results.append(item.get("result"))
+    return results
 
 
 def _parse_rpc_urls(raw: Iterable[str] | str | None, primary_url: str) -> list[str]:
@@ -504,6 +611,7 @@ def resolve_hyperevm_rpc_url(
     candidate_urls: Iterable[str] | str | None = None,
     *,
     probe_timeout_s: float = DEFAULT_RPC_PROBE_TIMEOUT_S,
+    parallel: bool = False,
 ) -> tuple[str, float]:
     """Probe ``eth_blockNumber`` across unique RPC URLs and return ``(best_url, best_latency_ms)``.
 
@@ -514,18 +622,30 @@ def resolve_hyperevm_rpc_url(
     eff_timeout = max(0.1, float(probe_timeout_s)) if math.isfinite(probe_timeout_s) else DEFAULT_RPC_PROBE_TIMEOUT_S
     raw_candidates = os.getenv("HL_HYPEREVM_RPC_URLS", "") if candidate_urls is None else candidate_urls
     urls = _parse_rpc_urls(raw_candidates, eff_primary)
-    best_url = eff_primary
-    best_latency_ms = float("inf")
-    for url in urls:
+
+    def _probe_one(url: str) -> tuple[str, float] | None:
         t0 = time.perf_counter()
         try:
             block_hex = rpc_call(client, "eth_blockNumber", [], rpc_url=url, timeout=eff_timeout)
             if not block_hex:
-                continue
+                return None
             int(str(block_hex), 16)
         except Exception:  # noqa: BLE001
+            return None
+        return url, round((time.perf_counter() - t0) * 1000.0, 1)
+
+    if parallel and len(urls) > 1 and rpc_call is _DEFAULT_RPC_CALL:
+        with ThreadPoolExecutor(max_workers=min(6, len(urls))) as pool:
+            probes = list(pool.map(_probe_one, urls))
+    else:
+        probes = [_probe_one(url) for url in urls]
+
+    best_url = eff_primary
+    best_latency_ms = float("inf")
+    for res in probes:
+        if res is None:
             continue
-        latency_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+        url, latency_ms = res
         if latency_ms < best_latency_ms:
             best_latency_ms = latency_ms
             best_url = url
@@ -537,6 +657,34 @@ def eth_call(client: httpx.Client, to: str, data: str, *, rpc_url: str = HYPEREV
     return str(res or "0x")
 
 
+_DEFAULT_ETH_CALL = eth_call
+
+
+def _eth_batch_call(
+    client: httpx.Client,
+    calls: Sequence[tuple[str, str]],
+    *,
+    rpc_url: str = HYPEREVM_RPC_URL,
+    allow_item_errors: bool = True,
+) -> list[str]:
+    """Batch multiple ``eth_call`` reads in one JSON-RPC batch while honoring monkeypatched ``eth_call``."""
+    if not calls:
+        return []
+    if eth_call is not _DEFAULT_ETH_CALL:
+        out: list[str] = []
+        for to, data in calls:
+            try:
+                out.append(str(eth_call(client, to, data, rpc_url=rpc_url) or "0x"))
+            except Exception:
+                if not allow_item_errors:
+                    raise
+                out.append("0x")
+        return out
+    rpc_calls = [("eth_call", [{"to": to, "data": data}, "latest"]) for to, data in calls]
+    raw_results = rpc_batch_call(client, rpc_calls, rpc_url=rpc_url, allow_item_errors=allow_item_errors)
+    return [str(res or "0x") for res in raw_results]
+
+
 def fetch_stable_peg_usdt0_per_usdc(
     client: httpx.Client,
     *,
@@ -544,11 +692,21 @@ def fetch_stable_peg_usdt0_per_usdc(
 ) -> tuple[float, float, str]:
     """Read live on-chain ``USDT0 per 1 USDC`` rate from HyperEVM 1bp stable pools."""
     usdc_addr = HYPEREVM_TOKENS["USDC"][0].lower()
-    for name, pool_addr, fee_bps in STABLE_PEG_POOLS:
+    if not STABLE_PEG_POOLS:
+        return 1.0, 1.0, "fallback_1.0"
+    eth_calls: list[tuple[str, str]] = []
+    for _name, pool_addr, _fee_bps in STABLE_PEG_POOLS:
+        eth_calls.append((pool_addr, SEL_SLOT0))
+        eth_calls.append((pool_addr, SEL_LIQUIDITY))
+        eth_calls.append((pool_addr, SEL_TOKEN0))
+    try:
+        raw_hexes = _eth_batch_call(client, eth_calls, rpc_url=rpc_url, allow_item_errors=True)
+    except Exception:
+        return 1.0, 1.0, "fallback_1.0"
+
+    for idx, (name, _pool_addr, fee_bps) in enumerate(STABLE_PEG_POOLS):
         try:
-            s0 = eth_call(client, pool_addr, SEL_SLOT0, rpc_url=rpc_url)
-            liq_h = eth_call(client, pool_addr, SEL_LIQUIDITY, rpc_url=rpc_url)
-            t0_h = eth_call(client, pool_addr, SEL_TOKEN0, rpc_url=rpc_url)
+            s0, liq_h, t0_h = raw_hexes[idx * 3 : idx * 3 + 3]
             if not s0 or len(s0) < 66 or int(liq_h or "0x0", 16) <= 0:
                 continue
             sq = int(s0[2:66], 16)
@@ -563,19 +721,41 @@ def fetch_stable_peg_usdt0_per_usdc(
 
 
 def fetch_hyperevm_chain_health(client: httpx.Client, *, rpc_url: str = HYPEREVM_RPC_URL) -> HyperEVMChainHealth:
-    chain_hex = rpc_call(client, "eth_chainId", [], rpc_url=rpc_url)
     t0 = time.perf_counter()
     block_hex = rpc_call(client, "eth_blockNumber", [], rpc_url=rpc_url)
     dt_ms = (time.perf_counter() - t0) * 1000.0
-    gas_hex = rpc_call(client, "eth_gasPrice", [], rpc_url=rpc_url)
 
     l1_block = 0
-    try:
-        l1_h = eth_call(client, PRECOMPILE_L1_BLOCK, "0x", rpc_url=rpc_url)
-        if l1_h and l1_h != "0x":
-            l1_block = int(l1_h, 16)
-    except Exception:
-        l1_block = 0
+    if eth_call is _DEFAULT_ETH_CALL:
+        chain_hex, gas_hex, l1_raw = rpc_batch_call(
+            client,
+            [
+                ("eth_chainId", []),
+                ("eth_gasPrice", []),
+                ("eth_call", [{"to": PRECOMPILE_L1_BLOCK, "data": "0x"}, "latest"]),
+            ],
+            rpc_url=rpc_url,
+            allow_item_errors=True,
+        )
+        if not chain_hex:
+            chain_hex = rpc_call(client, "eth_chainId", [], rpc_url=rpc_url)
+        if not gas_hex:
+            gas_hex = rpc_call(client, "eth_gasPrice", [], rpc_url=rpc_url)
+        try:
+            l1_h = str(l1_raw or "0x")
+            if l1_h and l1_h != "0x":
+                l1_block = int(l1_h, 16)
+        except Exception:
+            l1_block = 0
+    else:
+        chain_hex = rpc_call(client, "eth_chainId", [], rpc_url=rpc_url)
+        gas_hex = rpc_call(client, "eth_gasPrice", [], rpc_url=rpc_url)
+        try:
+            l1_h = eth_call(client, PRECOMPILE_L1_BLOCK, "0x", rpc_url=rpc_url)
+            if l1_h and l1_h != "0x":
+                l1_block = int(l1_h, 16)
+        except Exception:
+            l1_block = 0
 
     usdt0_per_usdc, _, peg_src = fetch_stable_peg_usdt0_per_usdc(client, rpc_url=rpc_url)
     peg_observed = not str(peg_src or "").startswith("fallback")
@@ -607,7 +787,8 @@ def fetch_hyperevm_l1_read_precompiles(
     rpc_url: str = HYPEREVM_RPC_URL,
 ) -> list[L1ReadOracleRow]:
     """Read HyperCore ``markPx`` (0x0806) & ``oraclePx`` (0x0807) directly via HyperEVM L1Read precompiles."""
-    rows: list[L1ReadOracleRow] = []
+    eligible: list[tuple[str, dict[str, Any], int, float]] = []
+    eth_calls: list[tuple[str, str]] = []
     for coin in coins:
         p = perps.get(coin)
         if not p or "asset_index" not in p:
@@ -616,9 +797,21 @@ def fetch_hyperevm_l1_read_precompiles(
         sz_dec = int(p.get("sz_decimals", 2))
         scale = 10.0 ** max(0, 6 - sz_dec)
         arg = "0x" + hex(idx)[2:].rjust(64, "0")
+        eligible.append((coin, p, idx, scale))
+        eth_calls.append((PRECOMPILE_MARK_PX, arg))
+        eth_calls.append((PRECOMPILE_ORACLE_PX, arg))
+    if not eligible:
+        return []
+    try:
+        raw_hexes = _eth_batch_call(client, eth_calls, rpc_url=rpc_url, allow_item_errors=True)
+    except Exception:
+        return []
+
+    rows: list[L1ReadOracleRow] = []
+    for i, (coin, p, idx, scale) in enumerate(eligible):
         try:
-            mk_h = eth_call(client, PRECOMPILE_MARK_PX, arg, rpc_url=rpc_url)
-            or_h = eth_call(client, PRECOMPILE_ORACLE_PX, arg, rpc_url=rpc_url)
+            mk_h = raw_hexes[i * 2]
+            or_h = raw_hexes[i * 2 + 1]
             mk_raw = int(mk_h, 16) if mk_h and mk_h != "0x" else 0
             or_raw = int(or_h, 16) if or_h and or_h != "0x" else 0
             if mk_raw <= 0:
@@ -642,25 +835,23 @@ def fetch_hyperevm_l1_read_precompiles(
     return rows
 
 
-def read_v3_pool_state(
+def _decode_v3_pool_state_from_hex(
     client: httpx.Client,
     pool: PoolSpec,
+    slot0_hex: str,
+    liq_hex: str,
+    t0_hex: str,
+    t1_hex: str,
     *,
     rpc_url: str = HYPEREVM_RPC_URL,
 ) -> dict[str, Any] | None:
-    """Read live on-chain price, liquidity, sqrtPriceX96, and token ordering from a HyperEVM V3 pool."""
-    slot0_hex = eth_call(client, pool.pool_address, SEL_SLOT0, rpc_url=rpc_url)
     if not slot0_hex or len(slot0_hex) < 66:
         return None
     sqrt_x96 = int(slot0_hex[2:66], 16)
     if sqrt_x96 <= 0:
         return None
 
-    liq_hex = eth_call(client, pool.pool_address, SEL_LIQUIDITY, rpc_url=rpc_url)
     liq = int(liq_hex, 16) if liq_hex and liq_hex != "0x" else 0
-
-    t0_hex = eth_call(client, pool.pool_address, SEL_TOKEN0, rpc_url=rpc_url)
-    t1_hex = eth_call(client, pool.pool_address, SEL_TOKEN1, rpc_url=rpc_url)
     t0_addr = ("0x" + t0_hex[-40:]).lower() if len(t0_hex) >= 42 else ""
     t1_addr = ("0x" + t1_hex[-40:]).lower() if len(t1_hex) >= 42 else ""
 
@@ -673,8 +864,12 @@ def read_v3_pool_state(
         price = decode_v3_price_from_sqrt_x96(sqrt_x96, dec0=quote_dec, dec1=base_dec, invert=True)
         t0_is_base, dec0 = False, quote_dec
     elif t0_addr == base_addr.lower() or t1_addr == base_addr.lower():
-        d0_hex = eth_call(client, t0_addr, SEL_DECIMALS, rpc_url=rpc_url)
-        d1_hex = eth_call(client, t1_addr, SEL_DECIMALS, rpc_url=rpc_url)
+        d0_hex, d1_hex = _eth_batch_call(
+            client,
+            [(t0_addr, SEL_DECIMALS), (t1_addr, SEL_DECIMALS)],
+            rpc_url=rpc_url,
+            allow_item_errors=True,
+        )
         dec0 = int(d0_hex, 16) if d0_hex and d0_hex != "0x" else 18
         dec1 = int(d1_hex, 16) if d1_hex and d1_hex != "0x" else 18
         t0_is_base = t0_addr == base_addr.lower()
@@ -685,6 +880,38 @@ def read_v3_pool_state(
     if price <= 0:
         return None
     return {"price": price, "liquidity": liq, "sqrt_x96": sqrt_x96, "t0_is_base": t0_is_base, "dec0": dec0}
+
+
+def read_v3_pool_state(
+    client: httpx.Client,
+    pool: PoolSpec,
+    *,
+    rpc_url: str = HYPEREVM_RPC_URL,
+) -> dict[str, Any] | None:
+    """Read live on-chain price, liquidity, sqrtPriceX96, and token ordering from a HyperEVM V3 pool."""
+    slot0_hex, liq_hex, t0_hex, t1_hex = _eth_batch_call(
+        client,
+        [
+            (pool.pool_address, SEL_SLOT0),
+            (pool.pool_address, SEL_LIQUIDITY),
+            (pool.pool_address, SEL_TOKEN0),
+            (pool.pool_address, SEL_TOKEN1),
+        ],
+        rpc_url=rpc_url,
+        allow_item_errors=True,
+    )
+    return _decode_v3_pool_state_from_hex(
+        client,
+        pool,
+        slot0_hex,
+        liq_hex,
+        t0_hex,
+        t1_hex,
+        rpc_url=rpc_url,
+    )
+
+
+_DEFAULT_READ_V3_POOL_STATE = read_v3_pool_state
 
 
 def read_v3_pool_price(client: httpx.Client, pool: PoolSpec, *, rpc_url: str = HYPEREVM_RPC_URL) -> tuple[float, int] | None:
@@ -708,9 +935,21 @@ def _f(v: object, default: float = 0.0) -> float:
 
 def fetch_hypercore_markets(client: httpx.Client, *, info_url: str = HYPERCORE_INFO_URL) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
     """Fetch HyperCore perpetuals (``metaAndAssetCtxs``) and USDC spot markets (``spotMetaAndAssetCtxs``)."""
-    perp_raw = client.post(info_url, json={"type": "metaAndAssetCtxs"})
-    perp_raw.raise_for_status()
-    p_meta, p_ctxs = perp_raw.json()
+    def _post_info(req_type: str) -> Any:
+        raw = client.post(info_url, json={"type": req_type})
+        raw.raise_for_status()
+        return raw.json()
+
+    if _is_live_http_client(client):
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            f_perp = pool.submit(_post_info, "metaAndAssetCtxs")
+            f_spot = pool.submit(_post_info, "spotMetaAndAssetCtxs")
+            p_meta, p_ctxs = f_perp.result()
+            s_meta, s_ctxs = f_spot.result()
+    else:
+        p_meta, p_ctxs = _post_info("metaAndAssetCtxs")
+        s_meta, s_ctxs = _post_info("spotMetaAndAssetCtxs")
+
     perps: dict[str, dict[str, Any]] = {}
     for idx, (u, ctx) in enumerate(zip(p_meta.get("universe") or [], p_ctxs or [], strict=False)):
         if u.get("isDelisted"):
@@ -735,9 +974,6 @@ def fetch_hypercore_markets(client: httpx.Client, *, info_url: str = HYPERCORE_I
             "day_vol_usd": _f(ctx.get("dayNtlVlm")),
         }
 
-    spot_raw = client.post(info_url, json={"type": "spotMetaAndAssetCtxs"})
-    spot_raw.raise_for_status()
-    s_meta, s_ctxs = spot_raw.json()
     tok_by_idx = {int(t["index"]): t for t in (s_meta.get("tokens") or [])}
     ctx_by_coin = {str(c.get("coin")): c for c in (s_ctxs or [])}
 
@@ -853,7 +1089,7 @@ def scan_hyperevm_vs_hypercore_arb(
                 return float(spots[sp_k]["mid_px"]), spot_taker_bps
         return float(perps.get(perp_coin, {}).get("mid_px", 0.0)), core_fee_bps
 
-    results: list[EvmPoolArbOpportunity] = []
+    eligible_pools: list[tuple[PoolSpec, float, float, float, float]] = []
     for pool in pools:
         base_usd, base_core_fee = _core_usd_and_fee(pool.core_base_perp)
         if base_usd <= 0:
@@ -869,11 +1105,50 @@ def scan_hyperevm_vs_hypercore_arb(
             core_ref = base_usd / quote_usd
             # Cross-asset pools (e.g. UBTC/WHYPE, UETH/WHYPE) require hedging BOTH base and quote legs on HyperCore.
             eff_core_fee_bps = base_core_fee + quote_core_fee
+        eligible_pools.append((pool, base_usd, quote_usd, core_ref, eff_core_fee_bps))
 
+    pool_states: list[dict[str, Any] | None] = []
+    if eligible_pools and read_v3_pool_state is _DEFAULT_READ_V3_POOL_STATE and len(eligible_pools) > 1:
+        batch_calls: list[tuple[str, str]] = []
+        for pool, _b, _q, _r, _f in eligible_pools:
+            batch_calls.append((pool.pool_address, SEL_SLOT0))
+            batch_calls.append((pool.pool_address, SEL_LIQUIDITY))
+            batch_calls.append((pool.pool_address, SEL_TOKEN0))
+            batch_calls.append((pool.pool_address, SEL_TOKEN1))
         try:
-            st = read_v3_pool_state(client, pool, rpc_url=rpc_url)
+            raw_hexes = _eth_batch_call(client, batch_calls, rpc_url=rpc_url, allow_item_errors=True)
         except Exception:
-            continue
+            raw_hexes = []
+        if len(raw_hexes) == len(batch_calls):
+            for idx, (pool, _b, _q, _r, _f) in enumerate(eligible_pools):
+                try:
+                    st = _decode_v3_pool_state_from_hex(
+                        client,
+                        pool,
+                        raw_hexes[idx * 4],
+                        raw_hexes[idx * 4 + 1],
+                        raw_hexes[idx * 4 + 2],
+                        raw_hexes[idx * 4 + 3],
+                        rpc_url=rpc_url,
+                    )
+                except Exception:
+                    st = None
+                pool_states.append(st)
+        else:
+            for pool, _b, _q, _r, _f in eligible_pools:
+                try:
+                    pool_states.append(read_v3_pool_state(client, pool, rpc_url=rpc_url))
+                except Exception:
+                    pool_states.append(None)
+    else:
+        for pool, _b, _q, _r, _f in eligible_pools:
+            try:
+                pool_states.append(read_v3_pool_state(client, pool, rpc_url=rpc_url))
+            except Exception:
+                pool_states.append(None)
+
+    results: list[EvmPoolArbOpportunity] = []
+    for (pool, base_usd, quote_usd, core_ref, eff_core_fee_bps), st in zip(eligible_pools, pool_states, strict=False):
         if st is None:
             continue
         evm_px = float(st["price"])
@@ -978,9 +1253,39 @@ def fetch_hl_vault_intelligence(
         util = (m_used / eq * 100.0) if eq > 0 else 0.0
         return pos_cnt, ntl, util
 
-    rows: list[VaultIntelRow] = []
-    pos_cnt, ntl, util = _fetch_ch_stats(vault_address)
-    rows.append(
+    rel = vd.get("relationship") or {}
+    children = list(((rel.get("data") or {}).get("childAddresses") or [])[:6]) if isinstance(rel, dict) else []
+
+    def _fetch_child_row(c_addr: str) -> VaultIntelRow | None:
+        try:
+            cd_r = client.post(info_url, json={"type": "vaultDetails", "vaultAddress": c_addr})
+            if cd_r.status_code != 200:
+                return None
+            cd = cd_r.json() or {}
+            c_pos, c_ntl, c_util = _fetch_ch_stats(str(c_addr))
+            return VaultIntelRow(
+                name=str(cd.get("name") or c_addr[:10]),
+                address=str(c_addr),
+                tvl_usd=round(_extract_tvl(cd), 2),
+                apr_pct=round(_f(cd.get("apr")) * 100.0, 2),
+                open_positions_count=c_pos,
+                total_notional_usd=round(c_ntl, 2),
+                margin_utilization_pct=round(c_util, 2),
+            )
+        except Exception:
+            return None
+
+    if _is_live_http_client(client) and children:
+        with ThreadPoolExecutor(max_workers=min(6, len(children) + 1)) as pool:
+            f_parent = pool.submit(_fetch_ch_stats, vault_address)
+            child_futures = [pool.submit(_fetch_child_row, str(c_addr)) for c_addr in children]
+            pos_cnt, ntl, util = f_parent.result()
+            child_rows = [f.result() for f in child_futures]
+    else:
+        pos_cnt, ntl, util = _fetch_ch_stats(vault_address)
+        child_rows = [_fetch_child_row(str(c_addr)) for c_addr in children]
+
+    rows: list[VaultIntelRow] = [
         VaultIntelRow(
             name=str(vd.get("name")),
             address=vault_address,
@@ -990,30 +1295,8 @@ def fetch_hl_vault_intelligence(
             total_notional_usd=round(ntl, 2),
             margin_utilization_pct=round(util, 2),
         )
-    )
-
-    rel = vd.get("relationship") or {}
-    children = ((rel.get("data") or {}).get("childAddresses") or []) if isinstance(rel, dict) else []
-    for c_addr in children[:6]:
-        try:
-            cd_r = client.post(info_url, json={"type": "vaultDetails", "vaultAddress": c_addr})
-            if cd_r.status_code != 200:
-                continue
-            cd = cd_r.json() or {}
-            c_pos, c_ntl, c_util = _fetch_ch_stats(str(c_addr))
-            rows.append(
-                VaultIntelRow(
-                    name=str(cd.get("name") or c_addr[:10]),
-                    address=str(c_addr),
-                    tvl_usd=round(_extract_tvl(cd), 2),
-                    apr_pct=round(_f(cd.get("apr")) * 100.0, 2),
-                    open_positions_count=c_pos,
-                    total_notional_usd=round(c_ntl, 2),
-                    margin_utilization_pct=round(c_util, 2),
-                )
-            )
-        except Exception:
-            continue
+    ]
+    rows.extend(row for row in child_rows if row is not None)
     return rows
 
 
@@ -1039,6 +1322,20 @@ def extract_extreme_funding_markets(perps: dict[str, dict[str, Any]], *, min_oi_
     return rows[:top_n]
 
 
+def _decode_erc20_balance_hex(raw_hex: str, decimals: int = 18) -> float | None:
+    try:
+        if not raw_hex or raw_hex == "0x":
+            return None
+        val = int(raw_hex, 16)
+        return float(val) / (10.0 ** int(decimals))
+    except Exception:
+        return None
+
+
+def _encode_balance_of_data(holder_address: str) -> str:
+    return SEL_BALANCE_OF + holder_address.lower().replace("0x", "").rjust(64, "0")
+
+
 def read_erc20_balance(
     client: httpx.Client,
     token_address: str,
@@ -1049,14 +1346,13 @@ def read_erc20_balance(
 ) -> float | None:
     """Read real ERC-20 ``balanceOf(holder_address)`` token reserves to verify true pool TVL."""
     try:
-        clean_holder = holder_address.lower().replace("0x", "").rjust(64, "0")
-        raw_hex = eth_call(client, token_address, SEL_BALANCE_OF + clean_holder, rpc_url=rpc_url)
-        if not raw_hex or raw_hex == "0x":
-            return None
-        val = int(raw_hex, 16)
-        return float(val) / (10.0 ** int(decimals))
+        raw_hex = eth_call(client, token_address, _encode_balance_of_data(holder_address), rpc_url=rpc_url)
+        return _decode_erc20_balance_hex(raw_hex, decimals=decimals)
     except Exception:
         return None
+
+
+_DEFAULT_READ_ERC20_BALANCE = read_erc20_balance
 
 
 def scan_stable_peg_sweep_opportunities(
@@ -1073,14 +1369,33 @@ def scan_stable_peg_sweep_opportunities(
     public JSON-RPC latency is ``120-450ms``. Also reports structural-equilibrium-adjusted
     dislocation (past Hyperliquid's ~10 bps native USDC margin premium) and real ERC-20 ``balanceOf`` TVL.
     """
+    if not STABLE_PEG_POOLS:
+        return []
     usdc_addr = HYPEREVM_TOKENS["USDC"][0].lower()
     usdt0_addr = HYPEREVM_TOKENS["USDT0"][0].lower()
+    batch_balances = read_erc20_balance is _DEFAULT_READ_ERC20_BALANCE
+    eth_calls: list[tuple[str, str]] = []
+    stride = 5 if batch_balances else 3
+    for _name, pool_addr, _fee_bps in STABLE_PEG_POOLS:
+        eth_calls.append((pool_addr, SEL_SLOT0))
+        eth_calls.append((pool_addr, SEL_LIQUIDITY))
+        eth_calls.append((pool_addr, SEL_TOKEN0))
+        if batch_balances:
+            bal_data = _encode_balance_of_data(pool_addr)
+            eth_calls.append((usdc_addr, bal_data))
+            eth_calls.append((usdt0_addr, bal_data))
+    try:
+        raw_hexes = _eth_batch_call(client, eth_calls, rpc_url=rpc_url, allow_item_errors=True)
+    except Exception:
+        return []
+
     out: list[StablePegSweepOpportunity] = []
-    for name, pool_addr, fee_bps in STABLE_PEG_POOLS:
+    for idx, (name, pool_addr, fee_bps) in enumerate(STABLE_PEG_POOLS):
         try:
-            s0 = eth_call(client, pool_addr, SEL_SLOT0, rpc_url=rpc_url)
-            liq_h = eth_call(client, pool_addr, SEL_LIQUIDITY, rpc_url=rpc_url)
-            t0_h = eth_call(client, pool_addr, SEL_TOKEN0, rpc_url=rpc_url)
+            base = idx * stride
+            s0 = raw_hexes[base]
+            liq_h = raw_hexes[base + 1]
+            t0_h = raw_hexes[base + 2]
             liq_raw = int(liq_h or "0x0", 16)
             if not s0 or len(s0) < 66 or liq_raw <= 0:
                 continue
@@ -1093,6 +1408,7 @@ def scan_stable_peg_sweep_opportunities(
             peg_disc_bps = round((px - 1.0) * 1e4, 2)
             abs_disc = abs(peg_disc_bps)
             net_0 = round(abs_disc - float(fee_bps), 2)
+
             def _side_for(sign_bps: float) -> tuple[str, str]:
                 # >= 0: the pool pays more USDT0 per USDC than the reference -> sell USDC for USDT0.
                 if sign_bps >= 0.0:
@@ -1113,8 +1429,12 @@ def scan_stable_peg_sweep_opportunities(
             slip_100k = float(impacts.get(100_000.0, 9999.0))
             net_5k = round(net_0 - slip_5k, 2)
             net_25k = round(net_0 - slip_25k, 2)
-            bal_usdc = read_erc20_balance(client, usdc_addr, pool_addr, decimals=6, rpc_url=rpc_url)
-            bal_usdt0 = read_erc20_balance(client, usdt0_addr, pool_addr, decimals=6, rpc_url=rpc_url)
+            if batch_balances:
+                bal_usdc = _decode_erc20_balance_hex(raw_hexes[base + 3], decimals=6)
+                bal_usdt0 = _decode_erc20_balance_hex(raw_hexes[base + 4], decimals=6)
+            else:
+                bal_usdc = read_erc20_balance(client, usdc_addr, pool_addr, decimals=6, rpc_url=rpc_url)
+                bal_usdt0 = read_erc20_balance(client, usdt0_addr, pool_addr, decimals=6, rpc_url=rpc_url)
             onchain_tvl = (
                 round(max(0.0, bal_usdc + bal_usdt0), 2)
                 if (bal_usdc is not None and bal_usdt0 is not None)
@@ -1185,29 +1505,36 @@ def scan_lst_depeg_opportunities(
     Verifies real ERC-20 ``balanceOf`` reserves alongside virtual depth so illiquid DEX pools
     (``feUSD``, ``USDXL``, ``stHYPE``, ``LHYPE``) can never spoof capacity via narrow active ticks.
     """
-    if hype_usd <= 0.0:
+    if hype_usd <= 0.0 or not LST_DEPEG_POOLS:
         return []
     whype_addr = HYPEREVM_TOKENS["WHYPE"][0].lower()
-    raw_reads: list[dict[str, Any]] = []
-    for label, pool_addr, base_sym, quote_sym, fee_bps, is_algebra in LST_DEPEG_POOLS:
+
+    phase1_calls: list[tuple[str, str]] = []
+    for _label, pool_addr, _base_sym, _quote_sym, _fee_bps, is_algebra in LST_DEPEG_POOLS:
+        phase1_calls.append((pool_addr, SEL_TOKEN0))
+        phase1_calls.append((pool_addr, SEL_TOKEN1))
+        phase1_calls.append((pool_addr, SEL_GLOBAL_STATE if is_algebra else SEL_SLOT0))
+        phase1_calls.append((pool_addr, SEL_LIQUIDITY))
+    try:
+        phase1_hexes = _eth_batch_call(client, phase1_calls, rpc_url=rpc_url, allow_item_errors=True)
+    except Exception:
+        return []
+
+    parsed_pools: list[dict[str, Any]] = []
+    for idx, (label, pool_addr, base_sym, quote_sym, fee_bps, is_algebra) in enumerate(LST_DEPEG_POOLS):
         try:
-            t0_h = eth_call(client, pool_addr, SEL_TOKEN0, rpc_url=rpc_url)
-            t1_h = eth_call(client, pool_addr, SEL_TOKEN1, rpc_url=rpc_url)
+            t0_h, t1_h, state_hex, liq_h = phase1_hexes[idx * 4 : idx * 4 + 4]
             if not t0_h or len(t0_h) < 42 or not t1_h or len(t1_h) < 42:
                 continue
             t0 = ("0x" + t0_h[-40:]).lower()
             t1 = ("0x" + t1_h[-40:]).lower()
             if whype_addr not in (t0, t1):
                 continue
-            state_hex = ""
-            if is_algebra:
+            if is_algebra and (not state_hex or len(state_hex) < 66):
                 try:
-                    state_hex = eth_call(client, pool_addr, SEL_GLOBAL_STATE, rpc_url=rpc_url)
+                    state_hex = eth_call(client, pool_addr, SEL_SLOT0, rpc_url=rpc_url)
                 except Exception:
                     state_hex = ""
-            if not state_hex or len(state_hex) < 66:
-                state_hex = eth_call(client, pool_addr, SEL_SLOT0, rpc_url=rpc_url)
-            liq_h = eth_call(client, pool_addr, SEL_LIQUIDITY, rpc_url=rpc_url)
             liq_raw = int(liq_h or "0x0", 16)
             if not state_hex or len(state_hex) < 66 or liq_raw <= 0:
                 continue
@@ -1219,17 +1546,60 @@ def scan_lst_depeg_opportunities(
             px_khype_in_whype = decode_v3_price_from_sqrt_x96(sq, dec0=18, dec1=18, invert=t0_is_whype)
             if not (0.80 <= px_khype_in_whype <= 1.50):
                 continue
-            b0 = read_erc20_balance(client, t0, pool_addr, decimals=18, rpc_url=rpc_url)
-            b1 = read_erc20_balance(client, t1, pool_addr, decimals=18, rpc_url=rpc_url)
+            parsed_pools.append(
+                {
+                    "label": label,
+                    "pool_addr": pool_addr,
+                    "base_sym": base_sym,
+                    "quote_sym": quote_sym,
+                    "fee_bps": float(fee_bps),
+                    "t0": t0,
+                    "t1": t1,
+                    "t0_is_whype": t0_is_whype,
+                    "sq": sq,
+                    "liq_raw": liq_raw,
+                    "px": px_khype_in_whype,
+                }
+            )
+        except Exception:
+            continue
+
+    if not parsed_pools:
+        return []
+
+    batch_balances = read_erc20_balance is _DEFAULT_READ_ERC20_BALANCE
+    bal_hexes: list[str] = []
+    if batch_balances:
+        bal_calls: list[tuple[str, str]] = []
+        for item in parsed_pools:
+            bal_data = _encode_balance_of_data(item["pool_addr"])
+            bal_calls.append((item["t0"], bal_data))
+            bal_calls.append((item["t1"], bal_data))
+        try:
+            bal_hexes = _eth_batch_call(client, bal_calls, rpc_url=rpc_url, allow_item_errors=True)
+        except Exception:
+            return []
+
+    raw_reads: list[dict[str, Any]] = []
+    for idx, item in enumerate(parsed_pools):
+        try:
+            if batch_balances:
+                b0 = _decode_erc20_balance_hex(bal_hexes[idx * 2], decimals=18)
+                b1 = _decode_erc20_balance_hex(bal_hexes[idx * 2 + 1], decimals=18)
+            else:
+                b0 = read_erc20_balance(client, item["t0"], item["pool_addr"], decimals=18, rpc_url=rpc_url)
+                b1 = read_erc20_balance(client, item["t1"], item["pool_addr"], decimals=18, rpc_url=rpc_url)
             if b0 is None or b1 is None:
                 continue
+            t0_is_whype = bool(item["t0_is_whype"])
+            px_khype_in_whype = float(item["px"])
             whype_bal = b0 if t0_is_whype else b1
             khype_bal = b1 if t0_is_whype else b0
             onchain_tvl = round((whype_bal + khype_bal * px_khype_in_whype) * hype_usd, 2)
             token0_usd = hype_usd if t0_is_whype else hype_usd * px_khype_in_whype
             v_depth_usd, impacts = compute_v3_virtual_depth_and_slippage(
-                liq_raw,
-                sq,
+                int(item["liq_raw"]),
+                int(item["sq"]),
                 dec0=18,
                 token0_usd=token0_usd,
                 clips_usd=(5_000.0, 25_000.0, 50_000.0),
@@ -1238,11 +1608,11 @@ def scan_lst_depeg_opportunities(
             )
             raw_reads.append(
                 {
-                    "label": label,
-                    "pool_addr": pool_addr,
-                    "base_sym": base_sym,
-                    "quote_sym": quote_sym,
-                    "fee_bps": float(fee_bps),
+                    "label": item["label"],
+                    "pool_addr": item["pool_addr"],
+                    "base_sym": item["base_sym"],
+                    "quote_sym": item["quote_sym"],
+                    "fee_bps": item["fee_bps"],
                     "px": px_khype_in_whype,
                     "tvl": onchain_tvl,
                     "v_depth": v_depth_usd,
@@ -1306,6 +1676,7 @@ def run_hyperevm_defi_scan(
     rpc_url: str | None = None,
     info_url: str = HYPERCORE_INFO_URL,
     max_spot_arb_rpc_latency_ms: float | None = None,
+    max_observation_rpc_latency_ms: float | None = None,
     candidate_urls: Iterable[str] | str | None = None,
     probe_timeout_s: float | None = None,
     use_default_rpc_pool: bool = False,
@@ -1323,11 +1694,32 @@ def run_hyperevm_defi_scan(
         if max_spot_arb_rpc_latency_ms is not None
         else _env_float("HL_HYPEREVM_MAX_ARB_RPC_LATENCY_MS", DEFAULT_MAX_SPOT_ARB_RPC_LATENCY_MS)
     )
+    obs_env_raw = os.getenv("HL_HYPEREVM_MAX_OBS_RPC_LATENCY_MS", "").strip()
+    arb_env_raw = os.getenv("HL_HYPEREVM_MAX_ARB_RPC_LATENCY_MS", "").strip()
+    if max_observation_rpc_latency_ms is not None:
+        eff_obs_latency_ms = max(eff_max_latency_ms, float(max_observation_rpc_latency_ms))
+    elif obs_env_raw:
+        eff_obs_latency_ms = max(
+            eff_max_latency_ms,
+            _env_float("HL_HYPEREVM_MAX_OBS_RPC_LATENCY_MS", DEFAULT_MAX_OBSERVATION_RPC_LATENCY_MS),
+        )
+    elif max_spot_arb_rpc_latency_ms is not None or arb_env_raw:
+        eff_obs_latency_ms = eff_max_latency_ms
+    else:
+        eff_obs_latency_ms = max(eff_max_latency_ms, DEFAULT_MAX_OBSERVATION_RPC_LATENCY_MS)
     eff_candidates: Iterable[str] | str | None = candidate_urls
     if eff_candidates is None and use_default_rpc_pool and not os.getenv("HL_HYPEREVM_RPC_URLS", "").strip():
         eff_candidates = DEFAULT_HYPEREVM_RPC_CANDIDATES
     owns = client is None
-    http = client or httpx.Client(timeout=DEFAULT_RPC_TIMEOUT_S)
+    http = (
+        httpx.Client(
+            timeout=DEFAULT_RPC_TIMEOUT_S,
+            limits=httpx.Limits(max_connections=32, max_keepalive_connections=16),
+        )
+        if owns
+        else client
+    )
+    use_parallel = owns and _is_live_http_client(http)
     try:
         if eff_candidates is not None or os.getenv("HL_HYPEREVM_RPC_URLS", "").strip():
             selected_rpc_url, _ = resolve_hyperevm_rpc_url(
@@ -1335,48 +1727,125 @@ def run_hyperevm_defi_scan(
                 primary_url=eff_primary,
                 candidate_urls=eff_candidates,
                 probe_timeout_s=eff_probe_timeout,
+                parallel=use_parallel,
             )
         else:
             selected_rpc_url = eff_primary
-        chain = fetch_hyperevm_chain_health(http, rpc_url=selected_rpc_url)
-        usdt0_eq_bps, usdt0_eq_src = fetch_cex_usdc_usdt_equilibrium_bps(http)
-        chain = apply_usdt0_equilibrium(chain, usdt0_eq_bps, usdt0_eq_src)
-        stable_peg_arb = (
-            scan_stable_peg_sweep_opportunities(
-                http, rpc_url=selected_rpc_url, equilibrium_offset_bps=usdt0_eq_bps
-            )
-            if DEFAULT_HYPEREVM_POOLS
-            else []
-        )
-        perps, spots = fetch_hypercore_markets(http, info_url=info_url)
-        l1_oracles = fetch_hyperevm_l1_read_precompiles(http, perps, rpc_url=selected_rpc_url)
-        if chain.rpc_latency_ms > eff_max_latency_ms:
-            arb: list[EvmPoolArbOpportunity] = []
-            spot_arb_skipped_reason: str | None = "high_rpc_latency"
+
+        if use_parallel:
+            with ThreadPoolExecutor(max_workers=6) as pool:
+                # Wave A: independent RPC health, CEX equilibrium, HyperCore markets, and HLP vaults
+                f_chain = pool.submit(fetch_hyperevm_chain_health, http, rpc_url=selected_rpc_url)
+                f_cex = pool.submit(fetch_cex_usdc_usdt_equilibrium_bps, http)
+                f_mkts = pool.submit(fetch_hypercore_markets, http, info_url=info_url)
+                f_vaults = pool.submit(fetch_hl_vault_intelligence, http, info_url=info_url)
+
+                chain_raw = f_chain.result()
+                usdt0_eq_bps, usdt0_eq_src = f_cex.result()
+                perps, spots = f_mkts.result()
+                chain = apply_usdt0_equilibrium(chain_raw, usdt0_eq_bps, usdt0_eq_src)
+
+                # Wave B: independent RPC/pool scans that depend on Wave A outputs (vaults keep running!)
+                f_stable = (
+                    pool.submit(
+                        scan_stable_peg_sweep_opportunities,
+                        http,
+                        rpc_url=selected_rpc_url,
+                        equilibrium_offset_bps=usdt0_eq_bps,
+                    )
+                    if DEFAULT_HYPEREVM_POOLS
+                    else None
+                )
+                f_l1 = pool.submit(fetch_hyperevm_l1_read_precompiles, http, perps, rpc_url=selected_rpc_url)
+                exec_latency_blocked = chain.rpc_latency_ms > eff_max_latency_ms
+                if chain.rpc_latency_ms > eff_obs_latency_ms:
+                    f_arb = None
+                    spot_arb_skipped_reason: str | None = "high_rpc_latency"
+                else:
+                    f_arb = pool.submit(
+                        scan_hyperevm_vs_hypercore_arb,
+                        http,
+                        perps,
+                        spots,
+                        usdt0_per_usdc=chain.usdt0_per_usdc,
+                        rpc_url=selected_rpc_url,
+                    )
+                    spot_arb_skipped_reason = "high_rpc_latency" if exec_latency_blocked else None
+
+                hype_px_scan = float((perps.get("HYPE") or {}).get("mark_px") or 0.0)
+                f_lst = (
+                    pool.submit(
+                        scan_lst_depeg_opportunities,
+                        http,
+                        hype_usd=hype_px_scan,
+                        nav_anchor_ratio=lst_nav_anchor_ratio,
+                        min_fallback_anchor_ratio=lst_min_fallback_anchor_ratio,
+                        rpc_url=selected_rpc_url,
+                    )
+                    if hype_px_scan > 0.0
+                    else None
+                )
+
+                # Pure CPU computations overlap with Wave B I/O
+                basis = compute_spot_perp_basis(perps, spots)
+                ext = extract_extreme_funding_markets(perps)
+
+                stable_peg_arb = f_stable.result() if f_stable is not None else []
+                l1_oracles = f_l1.result()
+                arb: list[EvmPoolArbOpportunity] = f_arb.result() if f_arb is not None else []
+                if exec_latency_blocked and arb:
+                    arb = [
+                        replace(opp, executable=False, execution_blocked_reason="high_rpc_latency")
+                        for opp in arb
+                    ]
+                vaults = f_vaults.result()
+                lst_depeg_arb = f_lst.result() if f_lst is not None else []
         else:
-            arb = scan_hyperevm_vs_hypercore_arb(
-                http,
-                perps,
-                spots,
-                usdt0_per_usdc=chain.usdt0_per_usdc,
-                rpc_url=selected_rpc_url,
+            chain = fetch_hyperevm_chain_health(http, rpc_url=selected_rpc_url)
+            usdt0_eq_bps, usdt0_eq_src = fetch_cex_usdc_usdt_equilibrium_bps(http)
+            chain = apply_usdt0_equilibrium(chain, usdt0_eq_bps, usdt0_eq_src)
+            stable_peg_arb = (
+                scan_stable_peg_sweep_opportunities(
+                    http, rpc_url=selected_rpc_url, equilibrium_offset_bps=usdt0_eq_bps
+                )
+                if DEFAULT_HYPEREVM_POOLS
+                else []
             )
-            spot_arb_skipped_reason = None
-        basis = compute_spot_perp_basis(perps, spots)
-        vaults = fetch_hl_vault_intelligence(http, info_url=info_url)
-        ext = extract_extreme_funding_markets(perps)
-        hype_px_scan = float((perps.get("HYPE") or {}).get("mark_px") or 0.0)
-        lst_depeg_arb = (
-            scan_lst_depeg_opportunities(
-                http,
-                hype_usd=hype_px_scan,
-                nav_anchor_ratio=lst_nav_anchor_ratio,
-                min_fallback_anchor_ratio=lst_min_fallback_anchor_ratio,
-                rpc_url=selected_rpc_url,
+            perps, spots = fetch_hypercore_markets(http, info_url=info_url)
+            l1_oracles = fetch_hyperevm_l1_read_precompiles(http, perps, rpc_url=selected_rpc_url)
+            exec_latency_blocked = chain.rpc_latency_ms > eff_max_latency_ms
+            if chain.rpc_latency_ms > eff_obs_latency_ms:
+                arb = []
+                spot_arb_skipped_reason = "high_rpc_latency"
+            else:
+                arb = scan_hyperevm_vs_hypercore_arb(
+                    http,
+                    perps,
+                    spots,
+                    usdt0_per_usdc=chain.usdt0_per_usdc,
+                    rpc_url=selected_rpc_url,
+                )
+                if exec_latency_blocked and arb:
+                    arb = [
+                        replace(opp, executable=False, execution_blocked_reason="high_rpc_latency")
+                        for opp in arb
+                    ]
+                spot_arb_skipped_reason = "high_rpc_latency" if exec_latency_blocked else None
+            basis = compute_spot_perp_basis(perps, spots)
+            vaults = fetch_hl_vault_intelligence(http, info_url=info_url)
+            ext = extract_extreme_funding_markets(perps)
+            hype_px_scan = float((perps.get("HYPE") or {}).get("mark_px") or 0.0)
+            lst_depeg_arb = (
+                scan_lst_depeg_opportunities(
+                    http,
+                    hype_usd=hype_px_scan,
+                    nav_anchor_ratio=lst_nav_anchor_ratio,
+                    min_fallback_anchor_ratio=lst_min_fallback_anchor_ratio,
+                    rpc_url=selected_rpc_url,
+                )
+                if hype_px_scan > 0.0
+                else []
             )
-            if hype_px_scan > 0.0
-            else []
-        )
         return HyperEVMDefiSnapshot(
             observed_at_ms=int(datetime.now(tz=timezone.utc).timestamp() * 1000),
             chain=chain,

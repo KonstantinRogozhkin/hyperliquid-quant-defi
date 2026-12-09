@@ -1,0 +1,121 @@
+import type { WorkspaceId } from "./types";
+
+export type FundSubView = "summary" | "payback";
+export type MarketSubView = "spreads" | "yield" | "signals";
+export type StrategiesCatalogSubView = "showcase" | "guide";
+export type LabSubView = "execution" | "lab";
+
+export interface DeskRoute {
+  workspace: WorkspaceId;
+  sub?: string;
+}
+
+export function routeToPath(route: DeskRoute): string {
+  switch (route.workspace) {
+    case "home":
+      return "/";
+    case "wallet":
+      return "/portfolio/wallet";
+    case "portfolio":
+      return route.sub === "payback" ? "/portfolio/fund/payback" : "/portfolio/fund";
+    case "radar":
+      if (route.sub === "yield") return "/markets/yield";
+      if (route.sub === "signals") return "/markets/signals";
+      return "/markets/spreads";
+    case "strategies":
+      return route.sub === "guide" ? "/strategies/guide" : "/strategies";
+    case "analytics":
+      return "/analytics";
+    case "lab":
+      return route.sub === "lab" ? "/lab/research" : "/lab";
+    case "activity":
+      return "/ops/activity";
+    case "changelog":
+      return "/whats-new";
+    case "api":
+      return "/ops/api";
+    case "system":
+      return "/ops/system";
+    default:
+      return "/";
+  }
+}
+
+export function pathToRoute(pathname: string): DeskRoute {
+  const clean = pathname.replace(/\/+$/, "") || "/";
+  switch (clean) {
+    case "/":
+    case "/home":
+    case "/overview":
+      return { workspace: "home" };
+    case "/portfolio/wallet":
+    case "/wallet":
+      return { workspace: "wallet" };
+    case "/portfolio":
+    case "/portfolio/fund":
+    case "/fund":
+      return { workspace: "portfolio", sub: "summary" };
+    case "/portfolio/fund/payback":
+    case "/portfolio/payback":
+    case "/payback":
+      return { workspace: "portfolio", sub: "payback" };
+    case "/markets":
+    case "/markets/spreads":
+    case "/radar":
+      return { workspace: "radar", sub: "spreads" };
+    case "/markets/yield":
+      return { workspace: "radar", sub: "yield" };
+    case "/markets/signals":
+      return { workspace: "radar", sub: "signals" };
+    case "/strategies":
+    case "/strategies/catalog":
+      return { workspace: "strategies", sub: "showcase" };
+    case "/strategies/guide":
+      return { workspace: "strategies", sub: "guide" };
+    case "/analytics":
+    case "/strategies/analytics":
+      return { workspace: "analytics" };
+    case "/lab":
+    case "/lab/testnet":
+    case "/strategies/execution":
+      return { workspace: "lab", sub: "execution" };
+    case "/lab/research":
+    case "/strategies/lab":
+      return { workspace: "lab", sub: "lab" };
+    case "/ops/activity":
+    case "/activity":
+      return { workspace: "activity" };
+    case "/whats-new":
+    case "/changelog":
+    case "/ops/changelog":
+      return { workspace: "changelog" };
+    case "/ops/api":
+    case "/api":
+      return { workspace: "api" };
+    case "/ops/system":
+    case "/system":
+      return { workspace: "system" };
+    default:
+      return { workspace: "home" };
+  }
+}
+
+export function readCurrentRoute(): DeskRoute {
+  if (typeof window === "undefined") return { workspace: "home" };
+  return pathToRoute(window.location.pathname || "/");
+}
+
+export function pushRoutePath(route: DeskRoute, replace = false): void {
+  if (typeof window === "undefined") return;
+  const nextPath = routeToPath(route);
+  if (window.location.pathname === nextPath) return;
+  try {
+    if (replace) {
+      window.history.replaceState(null, "", nextPath);
+    } else {
+      window.history.pushState(null, "", nextPath);
+    }
+  } catch {
+    // Non-fatal in restricted browser / test contexts
+  }
+}

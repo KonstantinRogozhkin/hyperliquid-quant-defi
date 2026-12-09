@@ -1,0 +1,333 @@
+# Isolated local Architecture v2.2 (3-plane) dev stack for `dev` branch.
+# Runs completely isolated from production (`main`) and local `./data`:
+#   - Frontend Live Desk UI: http://127.0.0.1:8082
+#   - Backend Read-Only API: http://127.0.0.1:8002
+#   - Data directory:        ./data-v2-dev (mounted :ro on backend, :rw on worker planes)
+#   - Safety:                HL_ENABLE_TESTNET_EXECUTION=false & HL_TELEGRAM_ENABLED=false hard-pinned.
+#
+# Launch:  docker compose -f docker-compose.v2-dev.yml up -d --build
+# Stop:    docker compose -f docker-compose.v2-dev.yml down
+
+name: hyperliquid-quant-defi-v2-dev
+
+services:
+  backend:
+    build:
+      context: .
+      dockerfile: docker/backend.Dockerfile
+      target: backend
+      args:
+        BUILD_SHA: ${DEPLOY_SHA:-v2-dev}
+        BUILT_AT: ${BUILT_AT:-}
+    environment:
+      HL_DATA_DIR: /app/data
+      HL_DATA_ROOT: /app/data/paper
+      HL_BUILD_SHA: ${DEPLOY_SHA:-v2-dev}
+      HL_CORS_ORIGINS: ${HL_CORS_ORIGINS:-}
+      HL_METRICS_BEARER_TOKEN: ${HL_METRICS_BEARER_TOKEN:-}
+      HL_REQUIRE_METRICS_AUTH: "false"
+      HL_EXPOSE_ACCOUNT_ADDRESS: "false"
+      HL_ENABLE_API_DOCS: "true"
+      HL_LIVE_CACHE_TTL_S: "4"
+      OPENBLAS_NUM_THREADS: "1"
+      OMP_NUM_THREADS: "1"
+      MKL_NUM_THREADS: "1"
+      NUMEXPR_NUM_THREADS: "1"
+    volumes:
+      - ./data-v2-dev:/app/data:ro
+    ports:
+      - "127.0.0.1:8002:8000"
+    stop_grace_period: 15s
+    restart: unless-stopped
+
+  frontend:
+    build:
+      context: .
+      dockerfile: docker/frontend.Dockerfile
+      target: frontend
+      args:
+        BUILD_SHA: ${DEPLOY_SHA:-v2-dev}
+        BUILT_AT: ${BUILT_AT:-}
+    depends_on:
+      backend:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:8082:80"
+    restart: unless-stopped
+
+  market-data:
+    build:
+      context: .
+      dockerfile: docker/backend.Dockerfile
+      target: worker
+      args:
+        BUILD_SHA: ${DEPLOY_SHA:-v2-dev}
+        BUILT_AT: ${BUILT_AT:-}
+    command:
+      - python
+      - scripts/ops/run_hl_market_data_daemon.py
+      - --data-root
+      - /app/data/paper
+      - --coins
+      - BTC,ETH,SOL,HYPE,AVAX,xyz:NVDA,xyz:TSLA,xyz:META,xyz:PLTR,xyz:SILVER,io:OAI,xyz:SKHX,xyz:DRAM,xyz:CRCL,io:ANTH
+      - --flush-interval-sec
+      - "1.0"
+      - --max-stale-ms
+      - "10000"
+    environment:
+      HL_DATA_DIR: /app/data
+      HL_DATA_ROOT: /app/data/paper
+      HL_BUILD_SHA: ${DEPLOY_SHA:-v2-dev}
+      OPENBLAS_NUM_THREADS: "1"
+      OMP_NUM_THREADS: "1"
+      MKL_NUM_THREADS: "1"
+      NUMEXPR_NUM_THREADS: "1"
+    volumes:
+      - ./data-v2-dev:/app/data:rw
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import json, time, sys; s=json.load(open('/app/data/paper/hl_market_data_bus/snapshot.json')); sys.exit(0 if (time.time()*1000 - int(s.get('ts_ms', 0))) < 60000 else 1)"
+      interval: 15s
+      timeout: 5s
+      retries: 4
+      start_period: 15s
+    stop_grace_period: 15s
+    restart: unless-stopped
+
+  low-latency-runner:
+    build:
+      context: .
+      dockerfile: docker/backend.Dockerfile
+      target: worker
+      args:
+        BUILD_SHA: ${DEPLOY_SHA:-v2-dev}
+        BUILT_AT: ${BUILT_AT:-}
+    command:
+      - python
+      - scripts/ops/run_hl_low_latency_runner.py
+      - --data-root
+      - /app/data/paper
+      - --max-quote-age-ms
+      - "15000.0"
+      - --max-feed-stale-ms
+      - "10000.0"
+      - --poll-interval-ms
+      - "500"
+      - --dry-run
+    depends_on:
+      market-data:
+        condition: service_healthy
+    environment:
+      HL_DATA_DIR: /app/data
+      HL_DATA_ROOT: /app/data/paper
+      HL_BUILD_SHA: ${DEPLOY_SHA:-v2-dev}
+      HL_MM_FAST_SCRATCH_SEC: "12.0"
+      HL_MM_UNIFIED_UNIVERSE: "true"
+      HL_MM_LIQUID_FALLBACK_ENABLED: "true"
+      HL_LL_RECORD_SHADOW_LEDGER: "true"
+      HL_LL_MIN_QUOTE_REPRICE_MS: "10000"
+      HL_LL_MIN_REQUOTE_DEADBAND_BPS: "5.0"
+      HL_ORDER_LEDGER_MAX_MB: "25"
+      OPENBLAS_NUM_THREADS: "1"
+      OMP_NUM_THREADS: "1"
+      MKL_NUM_THREADS: "1"
+      NUMEXPR_NUM_THREADS: "1"
+      HL_ENABLE_TESTNET_EXECUTION: "false"
+    volumes:
+      - ./data-v2-dev:/app/data:rw
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import json, time, sys; s=json.load(open('/app/data/paper/hl_low_latency_runner/state.json')); sys.exit(0 if (time.time()*1000 - int(s.get('observed_at_ms', 0))) < 60000 else 1)"
+      interval: 15s
+      timeout: 5s
+      retries: 4
+      start_period: 15s
+    stop_grace_period: 15s
+    restart: unless-stopped
+
+  worker-exec:
+    build:
+      context: .
+      dockerfile: docker/backend.Dockerfile
+      target: worker
+      args:
+        BUILD_SHA: ${DEPLOY_SHA:-v2-dev}
+        BUILT_AT: ${BUILT_AT:-}
+    command: ["python", "-m", "hl_quant.scheduler", "--plane", "execution"]
+    environment:
+      HL_DATA_DIR: /app/data
+      HL_DATA_ROOT: /app/data/paper
+      HL_BUILD_SHA: ${DEPLOY_SHA:-v2-dev}
+      HL_WORKER_PLANE: execution
+      HL_WORKER_BOOTSTRAP_READONLY: "true"
+      HL_WORKER_STARTUP_CATCHUP_MIN: "5"
+      HL_MARKET_DATA_BUS_ENABLED: "true"
+      HL_SCHEDULER_INPROCESS_FAST_JOBS: "true"
+      HL_USE_LIVE_BORROW_RATES: "true"
+      HL_FETCH_LIVE_USDT_USDC_FX: "true"
+      HL_AP_ENABLE_DYNAMIC_IDLE_FLOOR_RELEASE: "true"
+      HL_AP_ENABLE_CUSUM_BRAKE: "true"
+      HL_SPOT_PERP_ALLOW_BASELINE_CARRY: "true"
+      HL_ENABLE_SOFT_PERSISTENCE_ENTRY: "true"
+      HL_MICRO_ALPHA_ADAPTIVE_L2_CLIP: "true"
+      HL_MM_TOXIC_EVICTION_ENABLED: "true"
+      HL_MM_LIQUID_FALLBACK_ENABLED: "true"
+      HL_MM_FAST_SCRATCH_SEC: "12.0"
+      HL_MM_MAX_CALIBRATION_AGE_HOURS: "6.0"
+      HL_MM_CALIBRATION_SEC: "270"
+      HL_MM_MIN_BOOK_SPREAD_BPS: "1.2"
+      HL_XSEC_USE_RL_ENSEMBLE: "true"
+      HL_STAT_ARB_STATIONARITY_MIN_REV_PROB: "0.52"
+      HL_STAT_ARB_MAX_VOL_SCALE: "1.25"
+      HL_STAT_ARB_SLOT_EQUITY_FRAC: "0.18"
+      HL_STAT_ARB_TARGET_RISK_USD: "350"
+      HL_STAT_ARB_MAX_LOSS_BPS: "200.0"
+      HL_STAT_ARB_MAX_LOSS_VOL_MULT: "1.8"
+      HL_STAT_ARB_MAX_LOSS_VOL_CAP_BPS: "350.0"
+      HL_HIP3_DEFAULT_HALF_LIFE_HOURS: "36.0"
+      HL_ORDER_LEDGER_MAX_MB: "25"
+      OPENBLAS_NUM_THREADS: "1"
+      OMP_NUM_THREADS: "1"
+      MKL_NUM_THREADS: "1"
+      NUMEXPR_NUM_THREADS: "1"
+      HL_AP_MAX_YIELD_STACK_WEIGHT: "0.50"
+      HL_AP_MIN_CEX_DEX_WEIGHT: "0.28"
+      HL_AP_MIN_CROSS_DEX_WEIGHT: "0.14"
+      HL_AP_MIN_XSEC_ALPHA_WEIGHT: "0.08"
+      HL_AP_MAX_XSEC_ALPHA_WEIGHT: "0.25"
+      HL_AP_MIN_XS_FUNDING_VR_WEIGHT: "0.0"
+      HL_AP_MAX_XS_FUNDING_VR_WEIGHT: "0.04"
+      HL_AP_MIN_XS_FUNDING_SHOCK_WEIGHT: "0.14"
+      HL_AP_MIN_XS_SESSION_VOL_WEIGHT: "0.0"
+      HL_AP_MAX_XS_SESSION_VOL_WEIGHT: "0.02"
+      HL_AP_MAX_XS_CLV_PRESSURE_WEIGHT: "0.02"
+      HL_AP_MAX_XS_CLUSTER_WEIGHT: "0.40"
+      HL_AP_MIN_MICRO_ALPHA_WEIGHT: "0.0"
+      HL_AP_MIN_STAT_ARB_WEIGHT: "0.04"
+      HL_AP_MIN_REBAL_INTERVAL_HOURS: "6.0"
+      HL_AP_MAX_REBALANCE_STEP_WEIGHT: "0.10"
+      HL_AP_TARGET_WEIGHT_EWMA_ALPHA: "0.45"
+      HL_CEX_DEX_MAX_SLOTS: "12"
+      HL_CEX_DEX_SLOT_NOTIONAL_USD: "9000"
+      HL_CEX_DEX_PER_LEG_LEVERAGE: "2.5"
+      HL_CROSS_DEX_MAX_SLOTS: "12"
+      HL_CROSS_DEX_SLOT_NOTIONAL_USD: "5000"
+      HL_CROSS_DEX_PER_LEG_LEVERAGE: "2.5"
+      HL_CROSS_DEX_MIN_OTHER_OI_USD: "100000"
+      HL_BOROS_ALLOW_SPREAD_MARKETS: "true"
+      HL_BOROS_MIN_DAYS_TO_MATURITY: "10.0"
+      HL_BOROS_MIN_ENTRY_EDGE_APR_PCT: "2.5"
+      HL_BOROS_CEX_MIN_ENTRY_EDGE_APR_PCT: "2.5"
+      HL_SPOT_PERP_HLP_RESERVE_SHARE: "0.0"
+      HL_SPOT_PERP_MAX_HLP_RESERVE_SHARE: "0.0"
+      HL_SPOT_PERP_IDLE_SWEEP_MAX_HLP_SHARE: "0.0"
+      HL_SPOT_PERP_HURDLE_AMORT_DAYS: "30.0"
+      HL_LISTING_SHORT_IDLE_SWEEP: "true"
+      HL_MICRO_ALPHA_SPREAD_EV_MULT: "1.4"
+      HL_AUTOPILOT_HOURLY: "true"
+      HL_STRESS_SCANNERS_HOURLY: "true"
+      HL_MM_PAUSE_WEEKEND_EQUITIES: "true"
+      HL_HIP3_MIN_CLEAN_STREAK: "2"
+      HL_TELEGRAM_ENABLED: "false"
+      HL_ENABLE_TESTNET_EXECUTION: "false"
+    volumes:
+      - ./data-v2-dev:/app/data:rw
+    stop_grace_period: 30s
+    restart: unless-stopped
+
+  worker-batch:
+    build:
+      context: .
+      dockerfile: docker/backend.Dockerfile
+      target: worker
+      args:
+        BUILD_SHA: ${DEPLOY_SHA:-v2-dev}
+        BUILT_AT: ${BUILT_AT:-}
+    command: ["python", "-m", "hl_quant.scheduler", "--plane", "batch"]
+    environment:
+      HL_DATA_DIR: /app/data
+      HL_DATA_ROOT: /app/data/paper
+      HL_BUILD_SHA: ${DEPLOY_SHA:-v2-dev}
+      HL_WORKER_PLANE: batch
+      HL_WORKER_BOOTSTRAP_READONLY: "true"
+      HL_WORKER_STARTUP_CATCHUP_MIN: "10"
+      HL_MARKET_DATA_BUS_ENABLED: "true"
+      HL_USE_XS_META_COMBINER: "true"
+      HL_ENABLE_V2_SHADOW_JOBS: "true"
+      HL_USE_LIVE_BORROW_RATES: "true"
+      HL_FETCH_LIVE_USDT_USDC_FX: "true"
+      HL_AP_ENABLE_DYNAMIC_IDLE_FLOOR_RELEASE: "true"
+      HL_AP_ENABLE_CUSUM_BRAKE: "true"
+      HL_SPOT_PERP_ALLOW_BASELINE_CARRY: "true"
+      HL_ENABLE_SOFT_PERSISTENCE_ENTRY: "true"
+      HL_MICRO_ALPHA_ADAPTIVE_L2_CLIP: "true"
+      HL_MM_TOXIC_EVICTION_ENABLED: "true"
+      HL_MM_LIQUID_FALLBACK_ENABLED: "true"
+      HL_MM_FAST_SCRATCH_SEC: "12.0"
+      HL_MM_MAX_CALIBRATION_AGE_HOURS: "6.0"
+      HL_MM_CALIBRATION_SEC: "270"
+      HL_MM_MIN_BOOK_SPREAD_BPS: "1.2"
+      HL_XSEC_USE_RL_ENSEMBLE: "true"
+      HL_STAT_ARB_STATIONARITY_MIN_REV_PROB: "0.52"
+      HL_STAT_ARB_MAX_VOL_SCALE: "1.25"
+      HL_STAT_ARB_SLOT_EQUITY_FRAC: "0.18"
+      HL_STAT_ARB_TARGET_RISK_USD: "350"
+      HL_STAT_ARB_MAX_LOSS_BPS: "200.0"
+      HL_STAT_ARB_MAX_LOSS_VOL_MULT: "1.8"
+      HL_STAT_ARB_MAX_LOSS_VOL_CAP_BPS: "350.0"
+      HL_HIP3_DEFAULT_HALF_LIFE_HOURS: "36.0"
+      HL_ORDER_LEDGER_MAX_MB: "25"
+      OPENBLAS_NUM_THREADS: "1"
+      OMP_NUM_THREADS: "1"
+      MKL_NUM_THREADS: "1"
+      NUMEXPR_NUM_THREADS: "1"
+      HL_AP_MAX_YIELD_STACK_WEIGHT: "0.50"
+      HL_AP_MIN_CEX_DEX_WEIGHT: "0.28"
+      HL_AP_MIN_CROSS_DEX_WEIGHT: "0.14"
+      HL_AP_MIN_XSEC_ALPHA_WEIGHT: "0.08"
+      HL_AP_MAX_XSEC_ALPHA_WEIGHT: "0.25"
+      HL_AP_MIN_XS_FUNDING_VR_WEIGHT: "0.0"
+      HL_AP_MAX_XS_FUNDING_VR_WEIGHT: "0.04"
+      HL_AP_MIN_XS_FUNDING_SHOCK_WEIGHT: "0.14"
+      HL_AP_MIN_XS_SESSION_VOL_WEIGHT: "0.0"
+      HL_AP_MAX_XS_SESSION_VOL_WEIGHT: "0.02"
+      HL_AP_MAX_XS_CLV_PRESSURE_WEIGHT: "0.02"
+      HL_AP_MAX_XS_CLUSTER_WEIGHT: "0.40"
+      HL_AP_MIN_MICRO_ALPHA_WEIGHT: "0.0"
+      HL_AP_MIN_STAT_ARB_WEIGHT: "0.04"
+      HL_AP_MIN_REBAL_INTERVAL_HOURS: "6.0"
+      HL_AP_MAX_REBALANCE_STEP_WEIGHT: "0.10"
+      HL_AP_TARGET_WEIGHT_EWMA_ALPHA: "0.45"
+      HL_CEX_DEX_MAX_SLOTS: "12"
+      HL_CEX_DEX_SLOT_NOTIONAL_USD: "9000"
+      HL_CEX_DEX_PER_LEG_LEVERAGE: "2.5"
+      HL_CROSS_DEX_MAX_SLOTS: "12"
+      HL_CROSS_DEX_SLOT_NOTIONAL_USD: "5000"
+      HL_CROSS_DEX_PER_LEG_LEVERAGE: "2.5"
+      HL_CROSS_DEX_MIN_OTHER_OI_USD: "100000"
+      HL_BOROS_ALLOW_SPREAD_MARKETS: "true"
+      HL_BOROS_MIN_DAYS_TO_MATURITY: "10.0"
+      HL_BOROS_MIN_ENTRY_EDGE_APR_PCT: "2.5"
+      HL_BOROS_CEX_MIN_ENTRY_EDGE_APR_PCT: "2.5"
+      HL_SPOT_PERP_HLP_RESERVE_SHARE: "0.0"
+      HL_SPOT_PERP_MAX_HLP_RESERVE_SHARE: "0.0"
+      HL_SPOT_PERP_IDLE_SWEEP_MAX_HLP_SHARE: "0.0"
+      HL_SPOT_PERP_HURDLE_AMORT_DAYS: "30.0"
+      HL_LISTING_SHORT_IDLE_SWEEP: "true"
+      HL_MICRO_ALPHA_SPREAD_EV_MULT: "1.4"
+      HL_AUTOPILOT_HOURLY: "true"
+      HL_STRESS_SCANNERS_HOURLY: "true"
+      HL_MM_PAUSE_WEEKEND_EQUITIES: "true"
+      HL_HIP3_MIN_CLEAN_STREAK: "2"
+      HL_TELEGRAM_ENABLED: "false"
+      HL_ENABLE_TESTNET_EXECUTION: "false"
+    volumes:
+      - ./data-v2-dev:/app/data:rw
+    stop_grace_period: 30s
+    restart: unless-stopped

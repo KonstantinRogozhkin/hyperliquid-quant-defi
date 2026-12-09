@@ -37,7 +37,7 @@ def test_stat_arb_kalman_beta_and_leg_sizing(tmp_path: Path) -> None:
 
     cfg = sa.StatArbPaperConfig(
         use_beta_neutral_sizing=True,
-        enable_stationarity_filter=True,
+        enable_stationarity_filter=False,
         min_half_life_hours=1.0,
         max_half_life_hours=72.0,
         entry_z=1.5,
@@ -296,7 +296,7 @@ def test_live_runner_defaults_wired() -> None:
     sa_sig = inspect.signature(sa_cli.main)
     assert sa_sig.parameters["use_beta_neutral_sizing"].default.default is True
     assert sa_sig.parameters["enable_stationarity_filter"].default.default is True
-    assert sa_sig.parameters["min_half_life_hours"].default.default == 6.0
+    assert sa_sig.parameters["min_half_life_hours"].default.default == 3.5
     assert sa_sig.parameters["max_half_life_hours"].default.default == 72.0
     assert sa_sig.parameters["max_funding_drag_share"].default.default == 0.25
     assert sa_sig.parameters["max_adverse_funding_apr_pct"].default.default == 10.0

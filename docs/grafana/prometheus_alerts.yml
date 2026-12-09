@@ -165,8 +165,11 @@ groups:
     rules:
       - alert: HLArtifactStale
         expr: >-
-          hl_artifact_age_minutes{artifact!~"mm_calibration|settlement_study|onchain_events|testnet_.*"} > 360
-          or hl_artifact_exists{artifact!~"mm_calibration|settlement_study|onchain_events|testnet_.*"} == 0
+          (
+            hl_artifact_age_minutes{artifact!~"mm_calibration|settlement_study|onchain_events|testnet_.*"} > 360
+            or hl_artifact_exists{artifact!~"mm_calibration|settlement_study|onchain_events|testnet_.*"} == 0
+          )
+          and on(artifact) hl_artifact_enabled == 1
         for: 15m
         labels:
           severity: warning
@@ -296,14 +299,14 @@ groups:
           description: "hl_onchain_events/latest_snapshot.json has not refreshed for > 45 minutes; H2/H5/H6 on-chain alerts are blind. Check the onchain_events job."
 
       - alert: HLPaybackFeeChurnHigh
-        expr: hl_payback_fee_to_carry_ratio > 1.2
+        expr: hl_payback_fee_to_carry_ratio{strategy!~"stat_arb_paper|mm_paper_queue"} > 1.2
         for: 24h
         labels:
           severity: warning
           service: hyperliquid-quant-defi
         annotations:
           summary: "Strategy fee churn exceeds live carry (>1.2x) for 24h on {{ $labels.strategy }}"
-          description: "hl_payback_fee_to_carry_ratio for {{ $labels.strategy }} has stayed above 1.2x for 24h; inspect rotation frequency and min-hold filters."
+          description: "hl_payback_fee_to_carry_ratio for carry strategy {{ $labels.strategy }} has stayed above 1.2x for 24h; inspect rotation frequency and min-hold filters."
 
       - alert: HLPaybackNegativeCarryVelocity
         expr: hl_payback_net_carry_per_day_usd{strategy="autopilot"} < 0
@@ -346,14 +349,14 @@ groups:
           description: "Inspect GET /api/v1/diagnostics/doctor to see which alpha, ROE, MM, or allocator invariant raised WARN."
 
       - alert: HLCarryNegativeExcessROE
-        expr: hl_position_excess_roe_vs_tier0_pct < 0
+        expr: hl_position_excess_roe_vs_tier0_pct < -0.5
         for: 30m
         labels:
           severity: warning
           service: hyperliquid-quant-defi
         annotations:
-          summary: "Carry position {{ $labels.strategy }}/{{ $labels.coin }} ROE below Tier-0 ({{ $value | humanize }}%)"
-          description: "Open carry position earns less capital-adjusted ROE on total locked capital than the Tier-0 lending benchmark."
+          summary: "Carry position {{ $labels.strategy }}/{{ $labels.coin }} ROE > 0.5 pp below Tier-0 ({{ $value | humanize }}%)"
+          description: "Open carry position earns > 0.5 pp less capital-adjusted ROE on total locked capital than the Tier-0 lending benchmark (aligned with Doctor INV-04)."
 
       - alert: HLTradePrematureExitChurn
         expr: hl_trade_premature_exits_24h_total >= 3
@@ -376,14 +379,16 @@ groups:
           description: "Inspect GET /api/v1/mm/diagnostics for horizon_calibration_audit, venue_fee_viability, and paused coins."
 
       - alert: HLAutopilotUnattributedPnLHigh
-        expr: hl_autopilot_unattributed_pnl_abs_usd > 5.0 or hl_autopilot_target_jump_turnover_24h_pct > 20.0
+        expr: >-
+          (hl_autopilot_unattributed_pnl_abs_usd > (hl_autopilot_unattributed_pnl_threshold_usd or vector(5.0)))
+          or (hl_autopilot_target_jump_turnover_24h_pct > 20.0 and hl_autopilot_max_sleeve_nav_move_24h_pct < 0.5)
         for: 15m
         labels:
           severity: warning
           service: hyperliquid-quant-defi
         annotations:
-          summary: "Autopilot unattributed PnL > $5 or 24h target-jump turnover > 20%"
-          description: "Inspect GET /api/v1/autopilot/attribution for unattributed_pnl_breakdown_usd and drift_breakdown."
+          summary: "Autopilot unattributed PnL > INV-01 tolerance or 24h target-jump turnover > 20% on flat sleeve NAVs"
+          description: "Inspect GET /api/v1/autopilot/attribution for unattributed_pnl_breakdown_usd (Doctor INV-01 threshold 0.02*|gross_pnl|+$5) and drift_breakdown (target-jump turnover >20% with max sleeve NAV move <0.5%)."
 
       - alert: HLGatePassRateAnomaly
         expr: hl_gate_pass_rate_24h_pct == 0
@@ -396,7 +401,7 @@ groups:
           description: "All evaluated signals were blocked by entry gates. Inspect GET /api/v1/diagnostics/gates what_if_unlocks and rejected_counterfactual_24h."
 
       - alert: HLWorkerJobPhaseLagViolated
-        expr: hl_worker_job_phase_lag_seconds > 120
+        expr: abs(hl_worker_job_phase_lag_seconds) > 120
         for: 10m
         labels:
           severity: warning
@@ -404,3 +409,33 @@ groups:
         annotations:
           summary: "Worker job {{ $labels.worker_job }} domain cron phase lag is {{ $value }}s (>120s)"
           description: "Job ran outside its target market window (e.g. :00 settlement capture). Inspect GET /api/v1/scheduler/status domain_sla_status."
+
+      - alert: HLQuantPaperVsLiveShortfallHigh
+        expr: abs(hl_quant_paper_vs_live_shortfall_bps) > 15
+        for: 15m
+        labels:
+          severity: warning
+          service: hyperliquid-quant-defi
+        annotations:
+          summary: "Paper vs Live implementation shortfall exceeded 15 bps ({{ $value | humanize }} bps)"
+          description: "abs(hl_quant_paper_vs_live_shortfall_bps) has exceeded 15 bps for 15m. Inspect GET /api/v1/live/reconciliation-bridge for adverse fills, universe mismatch, or partial ALO drift."
+
+      - alert: HLQuantSignalToAckLatencyHigh
+        expr: hl_quant_execution_signal_to_ack_ms{stat="p95"} > 500
+        for: 10m
+        labels:
+          severity: warning
+          service: hyperliquid-quant-defi
+        annotations:
+          summary: "Execution signal-to-ACK p95 latency exceeded 500 ms ({{ $value | humanize }} ms)"
+          description: "hl_quant_execution_signal_to_ack_ms{stat=\"p95\"} exceeded 500 ms for 10m. Inspect hl_order_ledger, hl_low_latency_runner, and exchange connectivity."
+
+      - alert: HLQuantAloRejectCancelRatioHigh
+        expr: hl_quant_alo_reject_cancel_ratio > 0.35
+        for: 15m
+        labels:
+          severity: warning
+          service: hyperliquid-quant-defi
+        annotations:
+          summary: "ALO post-only reject/cancel ratio exceeded 35% ({{ $value | humanizePercentage }})"
+          description: "hl_quant_alo_reject_cancel_ratio stayed above 0.35 for 15m. Inspect BBO crossing rate, stale quote timeouts, and ALO repricing cadence."

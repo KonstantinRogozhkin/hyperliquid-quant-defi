@@ -95,7 +95,8 @@ def test_scheduler_explicitly_passes_no_enforce_readiness_caps_and_new_flags(
     assert "--enforce-readiness-caps" not in ap_cmd
     assert "--perf-fee-hurdle-tier0" in ap_cmd
     assert "--reserve-to-alpha-gain-horizon-days" in ap_cmd and "14.0" in ap_cmd
-    assert "--unhedged-hlp-reserve-cap" in ap_cmd and "0.20" in ap_cmd
+    assert "--unhedged-hlp-reserve-cap" in ap_cmd
+    assert ap_cmd[ap_cmd.index("--unhedged-hlp-reserve-cap") + 1] == "0.05"
 
     monkeypatch.setenv("HL_AUTOPILOT_ENFORCE_READINESS_CAPS", "true")
     monkeypatch.setenv("HL_AP_PERF_FEE_HURDLE_TIER0", "false")

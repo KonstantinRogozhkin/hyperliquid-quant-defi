@@ -51,11 +51,15 @@ def _write_text_atomic(path: Path, text: str) -> None:
 
 
 def _fetch_live_hl_market_context() -> tuple[dict[str, float], dict[str, float], dict[str, float], dict[str, float]]:
-    """Fetch live HyperCore markPx, hourly funding (bps), OI ($), and impact spread (bps) via metaAndAssetCtxs."""
+    """Fetch live HyperCore markPx, hourly funding (bps), OI ($), and impactPxs spread (bps) via metaAndAssetCtxs.
+
+    Note: ``impactPxs`` reflects $50k-$100k market impact width (5-10x wider than L1 BBO) and is kept as a
+    diagnostic/fallback metric rather than treated directly as top-of-book L1 BBO spread.
+    """
     marks: dict[str, float] = {}
     funding_bps: dict[str, float] = {}
     oi_usd: dict[str, float] = {}
-    bbo_spread_bps: dict[str, float] = {}
+    impact_spread_bps: dict[str, float] = {}
     try:
         with httpx.Client(timeout=8.0) as client:
             resp = client.post("https://api.hyperliquid.xyz/info", json={"type": "metaAndAssetCtxs"})
@@ -91,11 +95,11 @@ def _fetch_live_hl_market_context() -> tuple[dict[str, float], dict[str, float],
                         if isinstance(imp, list) and len(imp) >= 2 and mk > 0.0:
                             ib, ia = float(imp[0] or 0.0), float(imp[1] or 0.0)
                             if ib > 0.0 and ia >= ib:
-                                bbo_spread_bps[coin] = round((ia - ib) / mk * 1e4, 2)
+                                impact_spread_bps[coin] = round((ia - ib) / mk * 1e4, 2)
                     except (TypeError, ValueError):
                         pass
                 if marks:
-                    return marks, funding_bps, oi_usd, bbo_spread_bps
+                    return marks, funding_bps, oi_usd, impact_spread_bps
 
             resp_mids = client.post("https://api.hyperliquid.xyz/info", json={"type": "allMids"})
             if resp_mids.status_code == 200 and isinstance(resp_mids.json(), dict):
@@ -108,7 +112,169 @@ def _fetch_live_hl_market_context() -> tuple[dict[str, float], dict[str, float],
                         continue
     except Exception:
         pass
-    return marks, funding_bps, oi_usd, bbo_spread_bps
+    return marks, funding_bps, oi_usd, impact_spread_bps
+
+
+def _extract_l1_bbo_spread_bps_from_l2_book(payload: Any) -> float | None:
+    """Compute real L1 top-of-book spread (bps) from a Hyperliquid ``l2Book`` JSON payload."""
+    if not isinstance(payload, dict):
+        return None
+    levels = payload.get("levels")
+    if not isinstance(levels, (list, tuple)) or len(levels) < 2:
+        return None
+    bids, asks = levels[0], levels[1]
+    if not isinstance(bids, list) or not isinstance(asks, list) or not bids or not asks:
+        return None
+    try:
+        top_bid = bids[0]
+        top_ask = asks[0]
+        bb = float(top_bid["px"] if isinstance(top_bid, dict) else top_bid[0])
+        ba = float(top_ask["px"] if isinstance(top_ask, dict) else top_ask[0])
+    except (TypeError, ValueError, KeyError, IndexError):
+        return None
+    if not (math.isfinite(bb) and math.isfinite(ba) and bb > 0.0 and ba >= bb):
+        return None
+    mid = 0.5 * (bb + ba)
+    if mid <= 0.0:
+        return None
+    return round(((ba - bb) / mid) * 1e4, 2)
+
+
+def _load_bus_l1_bbo_spreads(
+    data_root: Path,
+    *,
+    now_ms: int | None = None,
+    max_age_ms: int = 120_000,
+) -> dict[str, float]:
+    """Read fresh zero-network L1 BBO spreads (bps) from ``hl_market_data_bus/snapshot.json``."""
+    out: dict[str, float] = {}
+    try:
+        from hl_quant.data.market_data_bus import (
+            SharedMarketSnapshotStore,
+            default_market_snapshot_path,
+        )
+
+        snap = SharedMarketSnapshotStore(default_market_snapshot_path(data_root)).read_latest(
+            max_age_ms=max_age_ms,
+            now_ms=now_ms,
+        )
+        if snap is None:
+            return out
+        for raw_coin, bbo_tup in (snap.bbo_by_coin or {}).items():
+            coin = str(raw_coin or "").strip().upper()
+            if not coin or not isinstance(bbo_tup, (tuple, list)) or len(bbo_tup) < 2:
+                continue
+            try:
+                bb, ba = float(bbo_tup[0]), float(bbo_tup[1])
+            except (TypeError, ValueError):
+                continue
+            if math.isfinite(bb) and math.isfinite(ba) and bb > 0.0 and ba >= bb:
+                mid = 0.5 * (bb + ba)
+                out[coin] = round(((ba - bb) / mid) * 1e4, 2)
+        for raw_coin, bk in (snap.books_by_coin or {}).items():
+            coin = str(raw_coin or "").strip().upper()
+            if not coin or coin in out:
+                continue
+            sp = float(getattr(bk, "spread_bps", float("nan")))
+            if math.isfinite(sp) and sp >= 0.0:
+                out[coin] = round(sp, 2)
+    except Exception:
+        return out
+    return out
+
+
+def _resolve_live_l1_bbo_spreads(
+    *,
+    data_root: Path,
+    live_funding_bps: dict[str, float],
+    live_oi_usd: dict[str, float],
+    impact_spread_bps: dict[str, float],
+    cand_coins: list[str] | set[str] | None = None,
+    now_ms: int | None = None,
+    min_abs_apr_pct: float = 50.0,
+    allow_network_l2: bool = True,
+    max_l2_fetches: int = 12,
+    bus_max_age_ms: int = 120_000,
+    l2_timeout_sec: float = 2.5,
+    l2_budget_sec: float = 5.0,
+    http_client: httpx.Client | None = None,
+) -> tuple[dict[str, float], dict[str, str], dict[str, Any]]:
+    """Resolve real L1 BBO spread (bps) for top funding candidates.
+
+    Resolution order:
+    1. Fresh local ``hl_market_data_bus/snapshot.json`` (zero network).
+    2. Capped Hyperliquid ``l2Book`` REST calls for qualifying candidates missing from the bus.
+    3. Explicit ``impact_fallback`` from ``metaAndAssetCtxs.impactPxs`` only when L1 BBO is unavailable.
+    """
+    resolved_bbo: dict[str, float] = {}
+    bbo_source: dict[str, str] = {}
+    l2_books: dict[str, Any] = {}
+
+    bus_spreads = _load_bus_l1_bbo_spreads(
+        data_root,
+        now_ms=now_ms,
+        max_age_ms=bus_max_age_ms,
+    )
+    for coin, sp in bus_spreads.items():
+        resolved_bbo[coin] = sp
+        bbo_source[coin] = "market_data_bus"
+
+    if allow_network_l2 and live_funding_bps and max_l2_fetches > 0:
+        eff_apr_floor = 50.0 if float(min_abs_apr_pct) <= 0.0 else min(50.0, max(15.0, float(min_abs_apr_pct)))
+        cand_set = {str(c or "").strip().upper() for c in (cand_coins or ()) if str(c or "").strip()}
+        ranked_missing: list[tuple[float, float, str]] = []
+        for raw_coin, f_bps in live_funding_bps.items():
+            coin = str(raw_coin or "").strip().upper()
+            if not coin or coin in resolved_bbo:
+                continue
+            abs_apr = abs(float(f_bps) * 87.6)
+            if abs_apr >= eff_apr_floor or coin in cand_set:
+                ranked_missing.append((abs_apr, float(live_oi_usd.get(coin, 0.0)), coin))
+        ranked_missing.sort(key=lambda item: (-item[0], -item[1], item[2]))
+        fetch_coins = [c for _apr, _oi, c in ranked_missing[: max(1, int(max_l2_fetches))]]
+        if fetch_coins:
+            deadline = time.monotonic() + max(0.5, float(l2_budget_sec))
+            own_client = http_client is None
+            try:
+                client = http_client if http_client is not None else httpx.Client(timeout=max(0.5, float(l2_timeout_sec)))
+                try:
+                    for coin in fetch_coins:
+                        if time.monotonic() >= deadline:
+                            break
+                        try:
+                            resp = client.post(
+                                "https://api.hyperliquid.xyz/info",
+                                json={"type": "l2Book", "coin": coin},
+                            )
+                            if resp.status_code != 200:
+                                continue
+                            payload = resp.json()
+                            l1_sp = _extract_l1_bbo_spread_bps_from_l2_book(payload)
+                            if l1_sp is not None:
+                                resolved_bbo[coin] = l1_sp
+                                bbo_source[coin] = "l2_book"
+                                l2_books[coin] = payload
+                        except Exception:
+                            continue
+                finally:
+                    if own_client:
+                        client.close()
+            except Exception:
+                pass
+
+    for raw_coin, raw_imp in (impact_spread_bps or {}).items():
+        coin = str(raw_coin or "").strip().upper()
+        if not coin or coin in resolved_bbo:
+            continue
+        try:
+            imp_v = float(raw_imp)
+        except (TypeError, ValueError):
+            continue
+        if math.isfinite(imp_v) and imp_v >= 0.0:
+            resolved_bbo[coin] = round(imp_v, 2)
+            bbo_source[coin] = "impact_fallback"
+
+    return resolved_bbo, bbo_source, l2_books
 
 
 def _fetch_live_hl_marks_and_funding() -> tuple[dict[str, float], dict[str, float]]:
@@ -566,7 +732,7 @@ def main(
         h2_bounce_enabled=h2_bounce_enabled,
     )
     now_ms = int(time.time() * 1000)
-    live_marks, live_funding_bps, live_oi_usd, live_bbo_spread_bps = _fetch_live_hl_market_context()
+    live_marks, live_funding_bps, live_oi_usd, live_impact_spread_bps = _fetch_live_hl_market_context()
     settled_funding_bps = _fetch_settled_funding_bps_for_open_positions(
         state_dir,
         now_ms=now_ms,
@@ -600,6 +766,22 @@ def main(
         set(_extract_snapshot_coins(state_dir, snapshot_path))
         | {str(r.get("coin") or "").strip().upper() for r in live_micro_rows if r.get("coin")}
     )
+    live_bbo_spread_bps, live_bbo_source_by_coin, live_l2_books = _resolve_live_l1_bbo_spreads(
+        data_root=state_dir.parent,
+        live_funding_bps=live_funding_bps,
+        live_oi_usd=live_oi_usd,
+        impact_spread_bps=live_impact_spread_bps,
+        cand_coins=cand_coins,
+        now_ms=now_ms,
+        min_abs_apr_pct=min(
+            x
+            for x in (cfg.settlement_min_abs_apr_pct, cfg.settlement_min_pos_apr_pct)
+            if x > 0.0
+        )
+        if (cfg.settlement_min_abs_apr_pct > 0.0 or cfg.settlement_min_pos_apr_pct > 0.0)
+        else 50.0,
+        allow_network_l2=(not exit_only and in_entry_window),
+    )
     live_residual_vols: dict[str, float] = {}
     live_betas = _fetch_live_betas(
         cand_coins,
@@ -622,8 +804,11 @@ def main(
         live_funding_micro_rows=live_micro_rows or None,
         live_oi_usd=live_oi_usd or None,
         live_bbo_spread_bps=live_bbo_spread_bps or None,
+        live_impact_spread_bps=live_impact_spread_bps or None,
+        live_bbo_source_by_coin=live_bbo_source_by_coin or None,
         onchain_snapshot_path=onchain_snapshot_path,
         live_candle_ranges=live_candle_ranges or None,
+        live_l2_books=live_l2_books or None,
         exit_only=exit_only,
     )
     if res.get("status") == "duplicate_hour_skipped":

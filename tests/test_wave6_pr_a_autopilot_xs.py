@@ -505,7 +505,7 @@ def test_scheduler_wave6_pr_a_wiring(tmp_path: Path) -> None:
     jobs = {j.name: j for j in scheduler.build_job_specs()}
     ap_cmd = jobs["autopilot_allocator"].build_command(Path("/app"), tmp_path, False)
     assert "--min-rebalance-interval-hours" in ap_cmd
-    assert ap_cmd[ap_cmd.index("--min-rebalance-interval-hours") + 1] == "48.0"
+    assert ap_cmd[ap_cmd.index("--min-rebalance-interval-hours") + 1] == "12.0"
     assert "--max-rebalance-step-weight" in ap_cmd
     assert ap_cmd[ap_cmd.index("--max-rebalance-step-weight") + 1] == "0.06"
     assert "--portable-alpha-rebal-deadband-pct" in ap_cmd
@@ -515,7 +515,7 @@ def test_scheduler_wave6_pr_a_wiring(tmp_path: Path) -> None:
     assert "--no-alpha-ewma-accelerator" in ap_cmd
     assert "--enable-scoped-cap-remediation" in ap_cmd
     assert ap_cmd[ap_cmd.index("--min-micro-alpha-weight") + 1] == "0.02"
-    assert ap_cmd[ap_cmd.index("--min-xs-funding-shock-weight") + 1] == "0.04"
+    assert ap_cmd[ap_cmd.index("--min-xs-funding-shock-weight") + 1] == "0.025"
 
     for job_name in ("xs_funding_shock_paper", "xs_session_vol_paper", "xs_clv_pressure_paper", "xs_funding_vr_paper"):
         cmd = jobs[job_name].build_command(Path("/app"), tmp_path, False)
@@ -553,7 +553,7 @@ def test_scheduler_autopilot_cli_flags_parse_cleanly(tmp_path: Path, monkeypatch
     res = CliRunner().invoke(mod.app, ap_cmd[2:])
     assert res.exit_code == 0, res.output
     cfg = captured["cfg"]
-    assert cfg.min_rebalance_interval_hours == pytest.approx(48.0)
+    assert cfg.min_rebalance_interval_hours == pytest.approx(12.0)
     assert cfg.max_rebalance_step_weight == pytest.approx(0.06)
     assert cfg.min_rebalance_cost_deployed_frac == pytest.approx(0.25)
     assert cfg.portable_alpha_rebal_deadband_pct == pytest.approx(1.5)

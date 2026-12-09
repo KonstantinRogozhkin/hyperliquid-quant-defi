@@ -688,7 +688,7 @@ def test_telemetry_diagnostics_surfaces_boros_gate_rejections_not_100pct_pass(tm
     assert bo_a["rejected"] == 3
     assert bo_a["total_evaluated"] == 4
     assert bo_a["pass_rate_pct"] == pytest.approx(25.0)
-    assert bo_a["counts_by_reason"]["other"] == 1  # not_actionable
+    assert bo_a["counts_by_reason"]["liquidity_gate"] == 1  # not_actionable (illiquid)
     assert bo_a["counts_by_reason"]["payback_gate"] == 2  # days_to_maturity < 7 + below_ttm_hurdle
 
     bundle_a = td.build_metrics_diagnostics_bundle(d_synth)

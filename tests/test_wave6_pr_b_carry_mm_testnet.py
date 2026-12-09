@@ -279,7 +279,7 @@ def test_carry_risk_monitor_forwards_matching_scheduler_exit_flags(tmp_path: Pat
     cx_cmd = cmds["cex_dex_paper"]
     assert "--cex-entry-blackout-min" in cx_cmd and "15.0" in cx_cmd
     assert "--cex-soft-exit-blackout-min" in cx_cmd and "25.0" in cx_cmd
-    assert "--min-streak-spacing-hours" in cx_cmd and "1.5" in cx_cmd
+    assert "--min-streak-spacing-hours" in cx_cmd and "1.35" in cx_cmd
     assert "--underwater-roe-exit-gap-apr-pct" in cx_cmd and "0.5" in cx_cmd
     assert "--streak-decay-hysteresis" in cx_cmd
     hp_cmd = cmds["hip3_paper"]
@@ -422,7 +422,7 @@ def test_boros_payback_hold_mult_and_scheduler_28d_maturity(tmp_path: Path) -> N
     jobs = {j.name: j for j in sched.build_job_specs()}
     br_cmd = jobs["boros_paper"].build_command(ROOT, tmp_path, False)
     idx_ttm = br_cmd.index("--min-days-to-maturity")
-    assert br_cmd[idx_ttm + 1] == "28.0"
+    assert br_cmd[idx_ttm + 1] == "10.0"
     idx_pb = br_cmd.index("--min-payback-hold-mult")
     assert br_cmd[idx_pb + 1] == "1.5"
 

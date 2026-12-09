@@ -850,7 +850,7 @@ def test_codex_pr81_review_regressions(tmp_path: Path, monkeypatch: pytest.Monke
     sa_res = sap.run_stat_arb_paper_tick(
         None,
         state_dir=sa_dir,
-        cfg=sap.StatArbPaperConfig(max_tick_nav_jump_pct=0.0),
+        cfg=sap.StatArbPaperConfig(max_tick_nav_jump_pct=0.0, max_pair_gross_equity_frac=0.0),
         now_ms=1_796_000_000_000 + 3_600_000,
         pairs=(),
         candle_closes={},

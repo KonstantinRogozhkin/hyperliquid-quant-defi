@@ -1,4 +1,4 @@
-.PHONY: lint test api frontend-dev frontend-test frontend-build docker-up dashboard scan-hip3 scan-spot-perp run-autopilot scan-boros scan-evm bench-mm
+.PHONY: lint test test-invariants test-v2 check-api-types api frontend-dev frontend-test frontend-build docker-up dashboard scan-hip3 scan-spot-perp run-autopilot scan-boros scan-evm bench-mm
 
 PYTHON := .venv/bin/python
 PYTEST := .venv/bin/pytest
@@ -10,6 +10,15 @@ lint:
 
 test:
 	$(PYTEST) -q
+
+test-invariants:
+	$(PYTEST) -q tests/invariants
+
+test-v2:
+	$(PYTEST) -q tests/invariants tests/test_v2_1_*.py tests/test_v2_2_*.py
+
+check-api-types:
+	$(PYTHON) scripts/ops/check_openapi_ts_contract.py
 
 api:
 	PYTHONPATH=src $(UVICORN) hl_quant.api.app:app --reload --host 127.0.0.1 --port 8000

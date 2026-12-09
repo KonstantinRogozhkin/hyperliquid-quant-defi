@@ -123,3 +123,22 @@ Single-executor guard: the script exits with code 2 and leaves the crontab untou
 
 - `--keep-local-testnet` while the Dokploy worker has `HL_ENABLE_TESTNET_EXECUTION=true` (both would rebalance the same account at `:10 */4`), or while the worker state cannot be checked (`--skip-remote-check`). Override: `--force-dual-executor`.
 - Disabling the local executor while the Dokploy worker is read-only, which would stop execution silently. Override: `--allow-no-testnet-executor`.
+
+---
+
+## 6. Optional Architecture v2.2 3-Plane Process Split
+
+By default, the production `worker` container runs with `HL_WORKER_PLANE=all` (single process executing all 32 scheduled jobs). When scaling toward Mainnet or isolating heavy batch calibration (`mm_calibration`, analytics, stress tests) from low-latency quoting and execution, you can run the optional `v2-planes` profile locally or replicate the same command split in Dokploy:
+
+```bash
+# Start frontend + read-only backend + isolated Data / Execution / Batch planes locally
+docker compose --profile v2-planes up --build
+```
+
+Services in the `v2-planes` profile:
+- **`market-data`**: read-only public WebSocket daemon (`scripts/ops/run_hl_market_data_daemon.py`), zero signing keys, writes atomic `hl_market_data_bus/snapshot.json`.
+- **`low-latency-runner`**: event-driven MM/pre-settlement runner (`scripts/ops/run_hl_low_latency_runner.py --dry-run` by default) reading the shared snapshot with `max_quote_age_ms=1500`.
+- **`worker-exec`**: `python -m hl_quant.scheduler --plane execution` (`HL_WORKER_PLANE=execution`, `HL_ENABLE_TESTNET_EXECUTION=false` by default).
+- **`worker-batch`**: `python -m hl_quant.scheduler --plane batch` (`HL_WORKER_PLANE=batch`, `HL_ENABLE_TESTNET_EXECUTION=false` hard-off).
+
+Read-only telemetry for all v2.1/v2.2 subsystems is exposed safely via `GET /api/v1/v2/architecture` and OpenMetrics `hl_v2_*` gauges (reading only atomic JSON summaries without opening SQLite WAL files on `backend`'s `:ro` mount).

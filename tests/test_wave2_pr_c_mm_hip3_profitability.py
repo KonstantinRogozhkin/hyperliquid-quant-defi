@@ -464,15 +464,15 @@ def test_scheduler_wires_wave2_pr_c_mm_and_hip3_flags(tmp_path: Path) -> None:
     assert "--allow-liquid-us-overnight-entries" in hip3_cmd
     assert "--child-clip-usd" in hip3_cmd and "2000" in hip3_cmd
     assert "--payback-funding-only" in hip3_cmd
-    assert "--default-expected-half-life-hours" in hip3_cmd and "6.0" in hip3_cmd
-    assert "--min-clean-streak" in hip3_cmd and "3" in hip3_cmd
-    assert "--min-streak-spacing-hours" in hip3_cmd and "1.0" in hip3_cmd
+    assert "--default-expected-half-life-hours" in hip3_cmd and "36.0" in hip3_cmd
+    assert "--min-clean-streak" in hip3_cmd and hip3_cmd[hip3_cmd.index("--min-clean-streak") + 1] == "2"
+    assert "--min-streak-spacing-hours" in hip3_cmd and "0.85" in hip3_cmd
     assert "--min-exec-basis-bps" in hip3_cmd and "0.0" in hip3_cmd
     assert "--min-leg-oi-usd" in hip3_cmd and "150000" in hip3_cmd
 
     ap_cmd = jobs["autopilot_allocator"].build_command(Path("/app"), tmp_path, False)
-    assert "--hip3-min-closed-trades" in ap_cmd and "10" in ap_cmd
-    assert "--max-hip3-weight" in ap_cmd and "0.02" in ap_cmd
+    assert "--hip3-min-closed-trades" in ap_cmd and ap_cmd[ap_cmd.index("--hip3-min-closed-trades") + 1] == "5"
+    assert "--max-hip3-weight" in ap_cmd and ap_cmd[ap_cmd.index("--max-hip3-weight") + 1] == "0.08"
 
     mm_cmd = jobs["mm_paper_queue"].build_command(Path("/app"), tmp_path, False)
     assert "--pause-on-us-open-equities" in mm_cmd

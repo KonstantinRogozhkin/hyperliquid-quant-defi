@@ -1,0 +1,12 @@
+# Testnet environment profile (hard-pinned to https://api.hyperliquid-testnet.xyz in code).
+# SAFETY: enable_testnet_execution MUST remain false in versioned YAML. Testnet order
+# routing requires explicit runtime env opt-in (HL_ENABLE_TESTNET_EXECUTION=true) and
+# an agent wallet outside versioned config.
+version: "2.2.0"
+mode: "testnet"
+read_only: true
+enable_testnet_execution: false
+enable_mainnet_execution: false
+equity_usd: 10000.0
+max_child_usd: 1500.0
+worker_plane: "execution"

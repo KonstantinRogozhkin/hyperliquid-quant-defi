@@ -725,11 +725,11 @@ def test_second_round_codex_findings_and_real_schemas(tmp_path: Path) -> None:
     assert gates["by_strategy"]["mm_paper_queue"]["rejected"] == 2
     assert gates["by_strategy"]["mm_paper_queue"]["pass_rate_pct"] == 0.0
 
-    # Assert MM diagnostics real calibration schema (299/59 = 5.07s vs 30s -> ~5.92x, halt_reason exposed, book half-spread < fee)
+    # Assert MM diagnostics real calibration schema (all coins paused -> no stale lifetime ratio, halt_reason exposed, book half-spread < fee)
     mm_d = client.get("/api/v1/mm/diagnostics").json()
     assert mm_d["paused_coins_count"] == 2
     assert mm_d["active_quoting_ratio"] == 0.0
-    assert mm_d["horizon_calibration_audit"]["horizon_to_calib_ratio"] > 5.0
+    assert mm_d["horizon_calibration_audit"]["horizon_to_calib_ratio"] is None
     assert mm_d["venue_fee_viability"]["hypercore"]["viable"] is False
     assert all(u["pause_reason"] and "compressed_book_spread" in u["pause_reason"] for u in mm_d["universe_selector_audit"])
 
@@ -737,7 +737,7 @@ def test_second_round_codex_findings_and_real_schemas(tmp_path: Path) -> None:
     doc = client.get("/api/v1/diagnostics/doctor?window=24h").json()
     doc_map = {c["check_id"]: c for c in doc["checks"]}
     assert doc_map["SIGNAL_EXIT_SIGN_CONFLICT"]["status"] == "OK"
-    assert doc_map["MM_HORIZON_MISMATCH"]["status"] == "WARN"
+    assert doc_map["MM_HORIZON_MISMATCH"]["status"] == "OK"
     assert doc_map["MM_UNIVERSE_STARVATION"]["status"] == "WARN"
     metrics_txt = client.get("/api/v1/metrics").text
     assert "hl_doctor_critical_checks_total 0" in metrics_txt

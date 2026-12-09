@@ -18,7 +18,7 @@ STRATEGY_MANDATES: dict[str, dict[str, Any]] = {
     "autopilot": {
         "max_leverage": "1.5x (weighted)",
         "max_dd_pct": "5.0% (global circuit breaker)",
-        "venue_caps": "Tier-0 Lending >=10% · HLP <=10% · Crisis CTA <=5% · Single Sleeve <=40%",
+        "venue_caps": "Tier-0 Lending >=10% · HLP <=10% · Crisis CTA <=10% · Single Sleeve <=40%",
         "redemption_window_en": "T+0 (Tier-0 + cash) / T+1h (perps) / T+4d (HLP + Boros)",
         "redemption_window_ru": "T+0 (Tier-0 + кэш) / T+1ч (перпы) / T+4д (HLP + Boros)",
         "fee_structure": "1% annual mgmt + 10% HWM perf fee (quarterly)",
@@ -111,6 +111,30 @@ STRATEGY_MANDATES: dict[str, dict[str, Any]] = {
         "redemption_window_ru": "T+1ч закрытие HIP-3",
         "fee_structure": "1% mgmt + 20% perf",
     },
+    "boros_paper": {
+        "max_leverage": "4.0x YU notional (25% margin lock)",
+        "max_dd_pct": "5.0%",
+        "venue_caps": "Pendle Boros fixed-rate YU x HyperCore / CEX perps (OI >= $100k, 24h Vol >= $10k)",
+        "redemption_window_en": "T+1h liquid close (or hold to TTM maturity)",
+        "redemption_window_ru": "T+1ч ликвидное закрытие (или до экспирации TTM)",
+        "fee_structure": "1% mgmt + 20% perf",
+    },
+    "micro_alpha_paper": {
+        "max_leverage": "1.5x gross (4.0x margin)",
+        "max_dd_pct": "5.0%",
+        "venue_caps": "HyperCore :00 funding settlement capture + H2 liquidation bounce (BTC-beta hedged)",
+        "redemption_window_en": "T+1h intraday unwind",
+        "redemption_window_ru": "T+1ч внутридневное закрытие",
+        "fee_structure": "1% mgmt + 20% perf",
+    },
+    "crisis_cta": {
+        "max_leverage": "1.5x gross (<=10% of Autopilot NAV)",
+        "max_dd_pct": "10.0% (trailing stop + -3.0σ squeeze guard)",
+        "venue_caps": "HyperCore TSMOM trend-following (BTC · ETH · SOL · HYPE · PAXG · HIP-3 RWA)",
+        "redemption_window_en": "T+1h liquid perp unwind",
+        "redemption_window_ru": "T+1ч ликвидное закрытие перпов",
+        "fee_structure": "Internal Autopilot Sleeve (0% standalone fee)",
+    },
     "metamodel": {
         "max_leverage": "2.0x",
         "max_dd_pct": "5.0% (Observation-only unless Sharpe >= 0.50)",
@@ -142,7 +166,37 @@ STRATEGY_ID_ALIASES: dict[str, str] = {
     "cross_dex_paper": "cross_dex",
     "metamodel_paper": "metamodel",
     "mm_as_sleeve": "mm_paper_queue",
+    "mm_as": "mm_paper_queue",
 }
+
+UPDATES_CANONICAL_STRATEGY_ALIASES: dict[str, str] = {
+    "spot_perp": "spot_perp_paper",
+    "spot_perp_hlp": "spot_perp_paper",
+    "cross_dex": "cross_dex_paper",
+    "cex_dex": "cex_dex_paper",
+    "stat_arb": "stat_arb_paper",
+    "hip3": "hip3_paper",
+    "boros": "boros_paper",
+    "micro_alpha": "micro_alpha_paper",
+    "xsec_alpha": "xsec_alpha_paper",
+    "xs_funding_shock": "xs_funding_shock_paper",
+    "xs_session_vol": "xs_session_vol_paper",
+    "xs_clv_pressure": "xs_clv_pressure_paper",
+    "xs_funding_vr": "xs_funding_vr_paper",
+    "listing_short": "listing_short_paper",
+    "metamodel_paper": "metamodel",
+    "mm_as_sleeve": "mm_paper_queue",
+    "mm_as": "mm_paper_queue",
+    "testnet_alo": "testnet_alo_live",
+    "testnet_executor": "testnet_alo_live",
+    "autopilot_allocator": "autopilot",
+}
+
+
+def canonicalize_updates_strategy_id(strategy_id: str) -> str:
+    """Normalize legacy short strategy aliases to canonical ``/api/v1/updates`` IDs."""
+    key = str(strategy_id or "").strip().lower()
+    return UPDATES_CANONICAL_STRATEGY_ALIASES.get(key, str(strategy_id or "").strip())
 
 
 def _f(v: object, default: float = 0.0) -> float:
@@ -215,11 +269,19 @@ def build_strategy_updates_feed(
             pass
 
     trade_sources = [
-        ("spot_perp", data_root / "hl_spot_perp_paper" / "trades.parquet"),
-        ("cross_dex", data_root / "hl_cross_dex_paper" / "trades.parquet"),
+        ("spot_perp_paper", data_root / "hl_spot_perp_paper" / "trades.parquet"),
+        ("cross_dex_paper", data_root / "hl_cross_dex_paper" / "trades.parquet"),
         ("cex_dex_paper", data_root / "hl_cex_dex_paper" / "trades.parquet"),
         ("stat_arb_paper", data_root / "hl_stat_arb_paper" / "trades.parquet"),
         ("hip3_paper", data_root / "hl_hip3_paper" / "trades.parquet"),
+        ("boros_paper", data_root / "hl_boros_paper" / "trades.parquet"),
+        ("micro_alpha_paper", data_root / "hl_micro_alpha_paper" / "trades.parquet"),
+        ("xsec_alpha_paper", data_root / "hl_xsec_alpha_paper" / "trades.parquet"),
+        ("xs_funding_shock_paper", data_root / "hl_xs_funding_shock_paper" / "trades.parquet"),
+        ("xs_session_vol_paper", data_root / "hl_xs_session_vol_paper" / "trades.parquet"),
+        ("xs_clv_pressure_paper", data_root / "hl_xs_clv_pressure_paper" / "trades.parquet"),
+        ("xs_funding_vr_paper", data_root / "hl_xs_funding_vr_paper" / "trades.parquet"),
+        ("listing_short_paper", data_root / "hl_listing_short_paper" / "trades.parquet"),
     ]
     for sid, tpath in trade_sources:
         if not tpath.is_file():
@@ -235,6 +297,7 @@ def build_strategy_updates_feed(
                     or r.get("base_symbol")
                     or r.get("spot_pair")
                     or r.get("symbol")
+                    or r.get("market_id")
                     or ""
                 )
                 rsn = str(r.get("reason") or r.get("exit_reason") or "")
@@ -288,8 +351,11 @@ def build_strategy_updates_feed(
             }
         )
 
+    for ev in events:
+        ev["strategy_id"] = canonicalize_updates_strategy_id(str(ev.get("strategy_id") or ""))
+
     if strategy_id:
-        canon_filter = STRATEGY_ID_ALIASES.get(strategy_id, strategy_id)
+        canon_filter = canonicalize_updates_strategy_id(strategy_id)
         events = [e for e in events if e["strategy_id"] == canon_filter]
     events.sort(key=lambda e: -int(e.get("ts_ms") or 0))
     return events[: max(1, int(limit))]
@@ -326,6 +392,9 @@ def build_strategy_detail_payload(data_root: Path, strategy_id: str) -> dict[str
         "cross_dex": data_root / "hl_cross_dex_paper" / "state.json",
         "cex_dex_paper": data_root / "hl_cex_dex_paper" / "state.json",
         "stat_arb_paper": data_root / "hl_stat_arb_paper" / "state.json",
+        "boros_paper": data_root / "hl_boros_paper" / "state.json",
+        "micro_alpha_paper": data_root / "hl_micro_alpha_paper" / "state.json",
+        "crisis_cta": data_root / "hl_autopilot" / "state.json",
         "xsec_alpha_paper": data_root / "hl_xsec_alpha_paper" / "state.json",
         "xs_funding_shock_paper": data_root / "hl_xs_funding_shock_paper" / "state.json",
         "xs_session_vol_paper": data_root / "hl_xs_session_vol_paper" / "state.json",
@@ -355,6 +424,46 @@ def build_strategy_detail_payload(data_root: Path, strategy_id: str) -> dict[str
         if strategy_id == "autopilot":
             positions = list(st.get("sleeves") or [])
             liquidity_ladder = (st.get("risk_telemetry") or {}).get("liquidity_ladder")
+        elif strategy_id == "crisis_cta":
+            cta_st = st.get("cta_state") if isinstance(st.get("cta_state"), dict) else {}
+            cta_alloc = max(0.0, _f((st.get("sleeve_allocations_usd") or {}).get("crisis_cta")))
+            pos_qty = cta_st.get("positions_qty") if isinstance(cta_st.get("positions_qty"), dict) else {}
+            weights = cta_st.get("weights") if isinstance(cta_st.get("weights"), dict) else {}
+            assets = cta_st.get("assets") if isinstance(cta_st.get("assets"), dict) else {}
+            last_closes = cta_st.get("last_closes") if isinstance(cta_st.get("last_closes"), dict) else {}
+            leg_opened = cta_st.get("leg_opened_ms") if isinstance(cta_st.get("leg_opened_ms"), dict) else {}
+            for coin in sorted(set(pos_qty.keys()) | set(weights.keys()) | set(assets.keys())):
+                qty = _f(pos_qty.get(coin), 0.0)
+                a_info = assets.get(coin) if isinstance(assets.get(coin), dict) else {}
+                w = _f(weights.get(coin), _f(a_info.get("weight"), 0.0))
+                if abs(qty) <= 1e-12 and abs(w) <= 1e-6:
+                    continue
+                mark_px = _f(a_info.get("mark_px"), _f(last_closes.get(coin), _f(a_info.get("last_close"), 0.0)))
+                signed_ntl = (qty * mark_px) if (abs(qty) > 1e-12 and mark_px > 0.0) else (w * cta_alloc)
+                side = "long" if (qty > 0.0 or (abs(qty) <= 1e-12 and w > 0.0)) else "short"
+                row_pos: dict[str, Any] = {
+                    **{k: v for k, v in a_info.items() if k != "key"},
+                    "key": str(coin),
+                    "coin": str(coin),
+                    "side": side,
+                    "qty": qty,
+                    "weight": round(w, 4),
+                    "mark_px": mark_px,
+                    "notional_usd": round(abs(signed_ntl), 2),
+                    "signed_notional_usd": round(signed_ntl, 2),
+                }
+                if coin in leg_opened and int(_f(leg_opened.get(coin))) > 0:
+                    row_pos["opened_ms"] = int(_f(leg_opened.get(coin)))
+                positions.append(row_pos)
+        elif strategy_id == "micro_alpha_paper":
+            if isinstance(st.get("positions"), dict):
+                positions.extend(dict(v, key=k) for k, v in st["positions"].items() if isinstance(v, dict))
+            if isinstance(st.get("settlement_positions"), dict):
+                positions.extend(
+                    dict(v, key=f"{k}:settlement_00")
+                    for k, v in st["settlement_positions"].items()
+                    if isinstance(v, dict)
+                )
         elif isinstance(st.get("positions"), dict):
             positions = [dict(v, key=k) for k, v in st["positions"].items() if isinstance(v, dict)]
 

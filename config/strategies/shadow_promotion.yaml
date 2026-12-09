@@ -1,0 +1,11 @@
+# Shadow Runner & Forward Judge statistical promotion gate policy.
+# Versioned declarative configuration — ZERO secrets, ZERO execution toggles.
+version: "2.2.0"
+
+promotion_policy:
+  min_clean_hours: 168.0
+  min_closed_trades: 10
+  min_sharpe_delta: 0.15
+  min_paired_tstat: 1.50
+  max_dd_degradation_pct: 0.50
+  require_zero_critical_breaches: true

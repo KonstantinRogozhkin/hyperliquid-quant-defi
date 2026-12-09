@@ -27,11 +27,16 @@ import sys
 import tempfile
 import threading
 import time
-from typing import Any, Callable
+from typing import Any, Callable, Sequence
 
 import typer
 
 from hl_quant import paper_tracker as pt
+from hl_quant.apps.inprocess_worker import InProcessLoopRunner
+from hl_quant.common.config_loader import (
+    build_autopilot_cli_args_from_config,
+    load_env_config,
+)
 
 ROOT_DIR = Path(__file__).resolve().parents[2]
 
@@ -80,9 +85,258 @@ def _env_float(name: str, default: float) -> float:
 
 def _env_flag(name: str, default: bool = False) -> bool:
     raw = os.environ.get(name)
-    if raw is None:
+    if raw is None or not raw.strip():
         return default
     return raw.strip().lower() in {"1", "true", "yes", "on"}
+
+
+CARRY_SLEEVE_NAMES: tuple[str, ...] = (
+    "spot_perp_paper",
+    "cross_dex_paper",
+    "hip3_paper",
+    "cex_dex_paper",
+)
+
+
+def build_carry_sleeve_cmd(
+    sleeve_name: str,
+    root: Path,
+    paper_dir: Path,
+    *,
+    telegram: bool = False,
+    exit_only: bool = False,
+    python_exe: str | None = None,
+) -> list[str]:
+    """Build the canonical CLI argv for one of the 4 paper carry sleeves.
+
+    Shared single source of truth between :func:`build_job_specs` and
+    ``scripts/analytics/run_hl_carry_risk_monitor.py`` so ``--exit-only`` risk
+    passes always receive the exact same venue/policy/risk flags as full ticks.
+    """
+    py = python_exe or sys.executable
+    if sleeve_name == "spot_perp_paper":
+        cmd = [
+            py,
+            str(root / "scripts/analytics/run_hl_spot_perp_paper_tick.py"),
+            "--state-dir",
+            str(paper_dir / "hl_spot_perp_paper"),
+            "--min-streak-spacing-hours",
+            os.environ.get("HL_SPOT_PERP_MIN_STREAK_SPACING_HOURS", "0.85"),
+            "--min-payback-hold-mult",
+            os.environ.get("HL_SPOT_PERP_MIN_PAYBACK_HOLD_MULT", "1.5"),
+            "--hurdle-amortization-days",
+            os.environ.get("HL_SPOT_PERP_HURDLE_AMORT_DAYS", "14.0"),
+            "--default-ueth-collateral-apr-pct",
+            os.environ.get("HL_SPOT_PERP_UETH_COLLAT_APR", "0.0"),
+            "--default-ubtc-collateral-apr-pct",
+            os.environ.get("HL_SPOT_PERP_UBTC_COLLAT_APR", "0.0"),
+            "--min-hold-hours-before-passive-uw-exit",
+            os.environ.get("HL_SPOT_PERP_MIN_HOLD_PASSIVE_UW_H", "48.0"),
+            "--enforce-alo-maker-fee-floor",
+        ]
+        sp_hlp_share = os.environ.get("HL_SPOT_PERP_HLP_RESERVE_SHARE", "").strip()
+        if sp_hlp_share:
+            cmd.extend(["--hlp-reserve-share", sp_hlp_share])
+        sp_max_hlp = os.environ.get("HL_SPOT_PERP_MAX_HLP_RESERVE_SHARE", "").strip()
+        if sp_max_hlp:
+            cmd.extend(["--max-hlp-reserve-share", sp_max_hlp])
+        sp_idle_hlp = os.environ.get("HL_SPOT_PERP_IDLE_SWEEP_MAX_HLP_SHARE", "").strip()
+        if sp_idle_hlp:
+            cmd.extend(["--idle-sweep-max-hlp-share", sp_idle_hlp])
+        if _env_flag("HL_SPOT_PERP_PORTFOLIO_MARGIN", True):
+            cmd.append("--enable-portfolio-margin")
+        if telegram:
+            cmd.append("--telegram")
+    elif sleeve_name == "cross_dex_paper":
+        cmd = [
+            py,
+            str(root / "scripts/analytics/run_hl_cross_dex_paper_tick.py"),
+            "--state-dir",
+            str(paper_dir / "hl_cross_dex_paper"),
+            "--entry-apr-pct",
+            os.environ.get("HL_CROSS_DEX_ENTRY_APR_PCT", "22.0"),
+            "--min-other-oi-usd",
+            os.environ.get("HL_CROSS_DEX_MIN_OTHER_OI_USD", "200000"),
+            "--max-leg-oi-share",
+            os.environ.get("HL_CROSS_DEX_MAX_LEG_OI_SHARE", "0.025"),
+            "--margin-buffer-share",
+            os.environ.get("HL_CROSS_DEX_MARGIN_BUFFER_SHARE", "0.0075"),
+            "--min-streak-spacing-hours",
+            os.environ.get("HL_CROSS_DEX_MIN_STREAK_SPACING_HOURS", "0.85"),
+            "--min-payback-hold-mult",
+            os.environ.get("HL_CROSS_DEX_MIN_PAYBACK_HOLD_MULT", "1.5"),
+            "--max-book-mark-divergence-bps",
+            os.environ.get("HL_CROSS_DEX_MAX_BOOK_MARK_DIV_BPS", "10.0"),
+            "--adaptive-book-mark-div",
+        ]
+        cd_max_slots = os.environ.get("HL_CROSS_DEX_MAX_SLOTS", "").strip()
+        if cd_max_slots:
+            cmd.extend(["--max-slots", cd_max_slots])
+        cd_slot_usd = os.environ.get("HL_CROSS_DEX_SLOT_NOTIONAL_USD", "").strip()
+        if cd_slot_usd:
+            cmd.extend(["--slot-notional-usd", cd_slot_usd])
+        cd_per_leg_lev = os.environ.get("HL_CROSS_DEX_PER_LEG_LEVERAGE", "").strip()
+        if cd_per_leg_lev:
+            cmd.extend(["--per-leg-leverage", cd_per_leg_lev])
+        if _env_flag("HL_CROSS_DEX_REQUIRE_7D_STABILITY", False):
+            cmd.append("--require-7d-hl-funding-stability")
+        else:
+            cmd.append("--no-require-7d-hl-funding-stability")
+        if _env_flag("HL_CROSS_DEX_ENABLE_PARADEX", False):
+            cmd.append("--enable-paradex")
+        else:
+            cmd.append("--no-enable-paradex")
+        if _env_flag("HL_CROSS_DEX_ENABLE_DYDX", False):
+            cmd.append("--enable-dydx")
+        else:
+            cmd.append("--no-enable-dydx")
+        if _env_flag("HL_CROSS_DEX_ENABLE_ASTER", True):
+            cmd.append("--enable-aster")
+        else:
+            cmd.append("--no-enable-aster")
+        if _env_flag("HL_CROSS_DEX_ENABLE_VARIATIONAL", True):
+            cmd.append("--enable-variational")
+        else:
+            cmd.append("--no-enable-variational")
+        if _env_flag("HL_CROSS_DEX_ENABLE_GRVT", True):
+            cmd.append("--enable-grvt")
+        else:
+            cmd.append("--no-enable-grvt")
+        if telegram:
+            cmd.append("--telegram")
+    elif sleeve_name == "hip3_paper":
+        cmd = [
+            py,
+            str(root / "scripts/analytics/run_hl_hip3_paper_tick.py"),
+            "--state-dir",
+            str(paper_dir / "hl_hip3_paper"),
+            "--frontier-summary",
+            str(paper_dir / "hl_frontier_history/latest_summary.json"),
+            "--allowed-dexes",
+            os.environ.get("HL_HIP3_ALLOWED_DEXES", "xyz,io,para"),
+            "--oracle-div-allowlist",
+            os.environ.get("HL_HIP3_ORACLE_DIV_ALLOWLIST", ""),
+            "--default-expected-half-life-hours",
+            os.environ.get("HL_HIP3_DEFAULT_HALF_LIFE_HOURS", "36.0"),
+            "--min-clean-streak",
+            os.environ.get("HL_HIP3_MIN_CLEAN_STREAK", "2"),
+            "--min-streak-spacing-hours",
+            os.environ.get("HL_HIP3_MIN_STREAK_SPACING_HOURS", "0.85"),
+            "--min-exec-basis-bps",
+            os.environ.get("HL_HIP3_MIN_EXEC_BASIS_BPS", "0.0"),
+            "--min-leg-oi-usd",
+            os.environ.get("HL_HIP3_MIN_LEG_OI_USD", "150000"),
+            "--max-leg-oi-share",
+            os.environ.get("HL_HIP3_MAX_LEG_OI_SHARE", "0.025"),
+            "--child-clip-usd",
+            os.environ.get("HL_HIP3_CHILD_CLIP_USD", "2000"),
+            "--alo-adverse-selection-half-spread-mult",
+            os.environ.get("HL_HIP3_ALO_ADVERSE_HALF_SPREAD_MULT", "0.5"),
+            "--margin-buffer-share",
+            os.environ.get("HL_HIP3_MARGIN_BUFFER_SHARE", "0.0075"),
+            "--payback-funding-only",
+        ]
+        if _env_flag("HL_HIP3_UNDERWATER_ROE_EXIT", True):
+            cmd.append("--underwater-roe-exit")
+        else:
+            cmd.append("--no-underwater-roe-exit")
+        if _env_flag("HL_HIP3_CONCAVE_CHILD_SLICING", True):
+            cmd.append("--concave-child-slicing")
+        else:
+            cmd.append("--cap-to-child-clip")
+        if _env_flag("HL_HIP3_ALLOW_US_OVERNIGHT", True):
+            cmd.append("--allow-liquid-us-overnight-entries")
+        else:
+            cmd.append("--no-allow-liquid-us-overnight-entries")
+        if _env_flag("HL_HIP3_ENABLE_LIGHTER_RWA", True):
+            cmd.append("--lighter-rwa")
+        else:
+            cmd.append("--no-lighter-rwa")
+        if _env_flag("HL_HIP3_ENABLE_VARIATIONAL_RWA", True):
+            cmd.append("--variational-rwa")
+        else:
+            cmd.append("--no-variational-rwa")
+        if _env_flag("HL_HIP3_ALLOW_WEEKEND_EXTREME_CARRY", True):
+            cmd.append("--allow-weekend-extreme-carry-entries")
+        if telegram:
+            cmd.append("--telegram")
+    elif sleeve_name == "cex_dex_paper":
+        cmd = [
+            py,
+            str(root / "scripts/analytics/run_hl_cex_dex_paper_tick.py"),
+            "--state-dir",
+            str(paper_dir / "hl_cex_dex_paper"),
+            "--child-clip-usd",
+            os.environ.get("HL_CEX_DEX_CHILD_CLIP_USD", "2500"),
+            "--margin-buffer-share",
+            os.environ.get("HL_CEX_DEX_MARGIN_BUFFER_SHARE", "0.0075"),
+            "--allow-calendar-normalized-squeeze",
+            "--entry-mode",
+            os.environ.get("HL_CEX_DEX_ENTRY_MODE", "maker_alo"),
+            "--enabled-cex-venues",
+            os.environ.get(
+                "HL_CEX_DEX_VENUES",
+                "okx,bybit,binance,gate,bitget,mexc,kraken_futures,deribit_usdc,phemex",
+            ),
+            "--cex-entry-blackout-min",
+            os.environ.get("HL_CEX_DEX_ENTRY_BLACKOUT_MIN", "15.0"),
+            "--cex-soft-exit-blackout-min",
+            os.environ.get("HL_CEX_DEX_EXIT_BLACKOUT_MIN", "25.0"),
+            "--kraken-entry-apr-pct",
+            os.environ.get("HL_CEX_DEX_KRAKEN_ENTRY_APR_PCT", "22.0"),
+            "--kraken-min-persistence-ticks",
+            os.environ.get("HL_CEX_DEX_KRAKEN_MIN_PERSISTENCE_TICKS", "2"),
+            "--kraken-min-oi-usd",
+            os.environ.get("HL_CEX_DEX_KRAKEN_MIN_OI_USD", "1000000"),
+            "--min-streak-spacing-hours",
+            os.environ.get("HL_CEX_DEX_MIN_STREAK_SPACING_HOURS", "1.35"),
+            "--underwater-roe-exit-gap-apr-pct",
+            os.environ.get("HL_CEX_DEX_UW_ROE_GAP_APR_PCT", "0.5"),
+            "--require-ewma-6h-spot-ratio",
+            os.environ.get("HL_CEX_DEX_REQUIRE_EWMA_6H_SPOT_RATIO", "0.70"),
+        ]
+        cx_max_slots = os.environ.get("HL_CEX_DEX_MAX_SLOTS", "").strip()
+        if cx_max_slots:
+            cmd.extend(["--max-slots", cx_max_slots])
+        cx_slot_usd = os.environ.get("HL_CEX_DEX_SLOT_NOTIONAL_USD", "").strip()
+        if cx_slot_usd:
+            cmd.extend(["--slot-notional-usd", cx_slot_usd])
+        cx_per_leg_lev = os.environ.get("HL_CEX_DEX_PER_LEG_LEVERAGE", "").strip()
+        if cx_per_leg_lev:
+            cmd.extend(["--per-leg-leverage", cx_per_leg_lev])
+        if _env_flag("HL_CEX_DEX_STREAK_DECAY_HYSTERESIS", True):
+            cmd.append("--streak-decay-hysteresis")
+        else:
+            cmd.append("--no-streak-decay-hysteresis")
+        if _env_flag("HL_CEX_DEX_DISCRETE_SETTLEMENT", True):
+            cmd.append("--use-discrete-settlement-accrual")
+        else:
+            cmd.append("--no-use-discrete-settlement-accrual")
+    else:
+        raise ValueError(f"Unknown carry sleeve {sleeve_name!r}; expected one of {CARRY_SLEEVE_NAMES}")
+
+    if exit_only:
+        cmd.append("--exit-only")
+    return cmd
+
+
+VALID_WORKER_PLANES: tuple[str, ...] = ("all", "execution", "batch")
+
+
+def _load_scheduler_env_profile(
+    config_root: Path | None = None,
+) -> tuple[str | None, dict[str, Any] | None]:
+    """Optionally load declarative ``config/envs/<HL_ENV_PROFILE>.yaml`` when configured.
+
+    Returns ``(None, None)`` when ``HL_ENV_PROFILE`` is unset or blank. Never weakens
+    runtime execution opt-in guards (``load_env_config`` enforces ``enable_testnet_execution: false``
+    and ``enable_mainnet_execution: false``).
+    """
+    profile_name = os.environ.get("HL_ENV_PROFILE", "").strip().lower()
+    if not profile_name:
+        return None, None
+    doc = load_env_config(profile_name, config_root=config_root)
+    return profile_name, doc
 
 
 @dataclass(frozen=True)
@@ -102,6 +356,7 @@ class JobSpec:
     minute_seconds: tuple[tuple[int, int], ...] = ()
     minute_max_catchup_lag_s: tuple[tuple[int, int], ...] = ()
     ledger_lock_name: str | None = None
+    plane: str = "batch"
 
     def second_for_minute(self, minute: int) -> int:
         for m, sec in self.minute_seconds:
@@ -136,6 +391,19 @@ class JobSpec:
                     return cand
             cursor += timedelta(minutes=1)
         return cursor
+
+
+ScheduledJob = JobSpec
+
+
+def filter_jobs_by_plane(jobs: Sequence[JobSpec], plane: str = "all") -> list[JobSpec]:
+    """Filter scheduled jobs by process plane (``all``, ``execution``, or ``batch``)."""
+    eff = (plane or "all").strip().lower() or "all"
+    if eff not in VALID_WORKER_PLANES:
+        raise ValueError(f"Invalid worker plane {plane!r}; expected one of {VALID_WORKER_PLANES}")
+    if eff == "all":
+        return list(jobs)
+    return [j for j in jobs if j.plane == eff]
 
 
 def _default_enabled() -> tuple[bool, str]:
@@ -305,99 +573,10 @@ def build_job_specs() -> list[JobSpec]:
         return cmd
 
     def _cross_dex_paper_cmd(root: Path, data_dir: Path, tg: bool) -> list[str]:
-        cmd = [
-            py,
-            str(root / "scripts/analytics/run_hl_cross_dex_paper_tick.py"),
-            "--state-dir",
-            str(data_dir / "paper/hl_cross_dex_paper"),
-            "--entry-apr-pct",
-            os.environ.get("HL_CROSS_DEX_ENTRY_APR_PCT", "22.0"),
-            "--min-other-oi-usd",
-            os.environ.get("HL_CROSS_DEX_MIN_OTHER_OI_USD", "200000"),
-            "--max-leg-oi-share",
-            os.environ.get("HL_CROSS_DEX_MAX_LEG_OI_SHARE", "0.025"),
-            "--margin-buffer-share",
-            os.environ.get("HL_CROSS_DEX_MARGIN_BUFFER_SHARE", "0.0075"),
-            "--min-streak-spacing-hours",
-            os.environ.get("HL_CROSS_DEX_MIN_STREAK_SPACING_HOURS", "1.0"),
-            "--min-payback-hold-mult",
-            os.environ.get("HL_CROSS_DEX_MIN_PAYBACK_HOLD_MULT", "1.5"),
-            "--max-book-mark-divergence-bps",
-            os.environ.get("HL_CROSS_DEX_MAX_BOOK_MARK_DIV_BPS", "10.0"),
-            "--adaptive-book-mark-div",
-        ]
-        if _env_flag("HL_CROSS_DEX_REQUIRE_7D_STABILITY", False):
-            cmd.append("--require-7d-hl-funding-stability")
-        else:
-            cmd.append("--no-require-7d-hl-funding-stability")
-        if _env_flag("HL_CROSS_DEX_ENABLE_PARADEX", False):
-            cmd.append("--enable-paradex")
-        else:
-            cmd.append("--no-enable-paradex")
-        if _env_flag("HL_CROSS_DEX_ENABLE_DYDX", False):
-            cmd.append("--enable-dydx")
-        else:
-            cmd.append("--no-enable-dydx")
-        if _env_flag("HL_CROSS_DEX_ENABLE_ASTER", True):
-            cmd.append("--enable-aster")
-        else:
-            cmd.append("--no-enable-aster")
-        if _env_flag("HL_CROSS_DEX_ENABLE_VARIATIONAL", True):
-            cmd.append("--enable-variational")
-        else:
-            cmd.append("--no-enable-variational")
-        if _env_flag("HL_CROSS_DEX_ENABLE_GRVT", True):
-            cmd.append("--enable-grvt")
-        else:
-            cmd.append("--no-enable-grvt")
-        if tg:
-            cmd.append("--telegram")
-        return cmd
+        return build_carry_sleeve_cmd("cross_dex_paper", root, data_dir / "paper", telegram=tg, python_exe=py)
 
     def _cex_dex_paper_cmd(root: Path, data_dir: Path, _tg: bool) -> list[str]:
-        cmd = [
-            py,
-            str(root / "scripts/analytics/run_hl_cex_dex_paper_tick.py"),
-            "--state-dir",
-            str(data_dir / "paper/hl_cex_dex_paper"),
-            "--child-clip-usd",
-            os.environ.get("HL_CEX_DEX_CHILD_CLIP_USD", "2500"),
-            "--margin-buffer-share",
-            os.environ.get("HL_CEX_DEX_MARGIN_BUFFER_SHARE", "0.0075"),
-            "--allow-calendar-normalized-squeeze",
-            "--entry-mode",
-            os.environ.get("HL_CEX_DEX_ENTRY_MODE", "maker_alo"),
-            "--enabled-cex-venues",
-            os.environ.get(
-                "HL_CEX_DEX_VENUES",
-                "okx,bybit,binance,gate,bitget,mexc,kraken_futures,deribit_usdc,phemex",
-            ),
-            "--cex-entry-blackout-min",
-            os.environ.get("HL_CEX_DEX_ENTRY_BLACKOUT_MIN", "15.0"),
-            "--cex-soft-exit-blackout-min",
-            os.environ.get("HL_CEX_DEX_EXIT_BLACKOUT_MIN", "25.0"),
-            "--kraken-entry-apr-pct",
-            os.environ.get("HL_CEX_DEX_KRAKEN_ENTRY_APR_PCT", "22.0"),
-            "--kraken-min-persistence-ticks",
-            os.environ.get("HL_CEX_DEX_KRAKEN_MIN_PERSISTENCE_TICKS", "2"),
-            "--kraken-min-oi-usd",
-            os.environ.get("HL_CEX_DEX_KRAKEN_MIN_OI_USD", "1000000"),
-            "--min-streak-spacing-hours",
-            os.environ.get("HL_CEX_DEX_MIN_STREAK_SPACING_HOURS", "1.5"),
-            "--underwater-roe-exit-gap-apr-pct",
-            os.environ.get("HL_CEX_DEX_UW_ROE_GAP_APR_PCT", "0.5"),
-            "--require-ewma-6h-spot-ratio",
-            os.environ.get("HL_CEX_DEX_REQUIRE_EWMA_6H_SPOT_RATIO", "0.70"),
-        ]
-        if _env_flag("HL_CEX_DEX_STREAK_DECAY_HYSTERESIS", True):
-            cmd.append("--streak-decay-hysteresis")
-        else:
-            cmd.append("--no-streak-decay-hysteresis")
-        if _env_flag("HL_CEX_DEX_DISCRETE_SETTLEMENT", True):
-            cmd.append("--use-discrete-settlement-accrual")
-        else:
-            cmd.append("--no-use-discrete-settlement-accrual")
-        return cmd
+        return build_carry_sleeve_cmd("cex_dex_paper", root, data_dir / "paper", telegram=False, python_exe=py)
 
     def _frontier_cmd(root: Path, data_dir: Path, _tg: bool) -> list[str]:
         return [
@@ -408,88 +587,10 @@ def build_job_specs() -> list[JobSpec]:
         ]
 
     def _hip3_paper_cmd(root: Path, data_dir: Path, tg: bool) -> list[str]:
-        cmd = [
-            py,
-            str(root / "scripts/analytics/run_hl_hip3_paper_tick.py"),
-            "--state-dir",
-            str(data_dir / "paper/hl_hip3_paper"),
-            "--frontier-summary",
-            str(data_dir / "paper/hl_frontier_history/latest_summary.json"),
-            "--allowed-dexes",
-            os.environ.get("HL_HIP3_ALLOWED_DEXES", "xyz,io,para"),
-            "--oracle-div-allowlist",
-            os.environ.get("HL_HIP3_ORACLE_DIV_ALLOWLIST", ""),
-            "--default-expected-half-life-hours",
-            os.environ.get("HL_HIP3_DEFAULT_HALF_LIFE_HOURS", "6.0"),
-            "--min-clean-streak",
-            os.environ.get("HL_HIP3_MIN_CLEAN_STREAK", "3"),
-            "--min-streak-spacing-hours",
-            os.environ.get("HL_HIP3_MIN_STREAK_SPACING_HOURS", "1.0"),
-            "--min-exec-basis-bps",
-            os.environ.get("HL_HIP3_MIN_EXEC_BASIS_BPS", "0.0"),
-            "--min-leg-oi-usd",
-            os.environ.get("HL_HIP3_MIN_LEG_OI_USD", "150000"),
-            "--max-leg-oi-share",
-            os.environ.get("HL_HIP3_MAX_LEG_OI_SHARE", "0.025"),
-            "--child-clip-usd",
-            os.environ.get("HL_HIP3_CHILD_CLIP_USD", "2000"),
-            "--alo-adverse-selection-half-spread-mult",
-            os.environ.get("HL_HIP3_ALO_ADVERSE_HALF_SPREAD_MULT", "0.5"),
-            "--margin-buffer-share",
-            os.environ.get("HL_HIP3_MARGIN_BUFFER_SHARE", "0.0075"),
-            "--payback-funding-only",
-        ]
-        if _env_flag("HL_HIP3_UNDERWATER_ROE_EXIT", True):
-            cmd.append("--underwater-roe-exit")
-        else:
-            cmd.append("--no-underwater-roe-exit")
-        if _env_flag("HL_HIP3_CONCAVE_CHILD_SLICING", True):
-            cmd.append("--concave-child-slicing")
-        else:
-            cmd.append("--cap-to-child-clip")
-        if _env_flag("HL_HIP3_ALLOW_US_OVERNIGHT", True):
-            cmd.append("--allow-liquid-us-overnight-entries")
-        else:
-            cmd.append("--no-allow-liquid-us-overnight-entries")
-        if _env_flag("HL_HIP3_ENABLE_LIGHTER_RWA", True):
-            cmd.append("--lighter-rwa")
-        else:
-            cmd.append("--no-lighter-rwa")
-        if _env_flag("HL_HIP3_ENABLE_VARIATIONAL_RWA", True):
-            cmd.append("--variational-rwa")
-        else:
-            cmd.append("--no-variational-rwa")
-        if _env_flag("HL_HIP3_ALLOW_WEEKEND_EXTREME_CARRY", True):
-            cmd.append("--allow-weekend-extreme-carry-entries")
-        if tg:
-            cmd.append("--telegram")
-        return cmd
+        return build_carry_sleeve_cmd("hip3_paper", root, data_dir / "paper", telegram=tg, python_exe=py)
 
     def _spot_perp_paper_cmd(root: Path, data_dir: Path, tg: bool) -> list[str]:
-        cmd = [
-            py,
-            str(root / "scripts/analytics/run_hl_spot_perp_paper_tick.py"),
-            "--state-dir",
-            str(data_dir / "paper/hl_spot_perp_paper"),
-            "--min-streak-spacing-hours",
-            os.environ.get("HL_SPOT_PERP_MIN_STREAK_SPACING_HOURS", "1.0"),
-            "--min-payback-hold-mult",
-            os.environ.get("HL_SPOT_PERP_MIN_PAYBACK_HOLD_MULT", "1.5"),
-            "--hurdle-amortization-days",
-            os.environ.get("HL_SPOT_PERP_HURDLE_AMORT_DAYS", "14.0"),
-            "--default-ueth-collateral-apr-pct",
-            os.environ.get("HL_SPOT_PERP_UETH_COLLAT_APR", "0.0"),
-            "--default-ubtc-collateral-apr-pct",
-            os.environ.get("HL_SPOT_PERP_UBTC_COLLAT_APR", "0.0"),
-            "--min-hold-hours-before-passive-uw-exit",
-            os.environ.get("HL_SPOT_PERP_MIN_HOLD_PASSIVE_UW_H", "48.0"),
-            "--enforce-alo-maker-fee-floor",
-        ]
-        if _env_flag("HL_SPOT_PERP_PORTFOLIO_MARGIN", True):
-            cmd.append("--enable-portfolio-margin")
-        if tg:
-            cmd.append("--telegram")
-        return cmd
+        return build_carry_sleeve_cmd("spot_perp_paper", root, data_dir / "paper", telegram=tg, python_exe=py)
 
     def _carry_risk_monitor_cmd(root: Path, data_dir: Path, _tg: bool) -> list[str]:
         return [
@@ -497,221 +598,19 @@ def build_job_specs() -> list[JobSpec]:
             str(root / "scripts/analytics/run_hl_carry_risk_monitor.py"),
             "--data-root",
             str(data_dir / "paper"),
+            "--skip-counterfactuals",
         ]
 
     def _autopilot_cmd(root: Path, data_dir: Path, tg: bool) -> list[str]:
+        cfg_root = root / "config"
+        eff_cfg_root = cfg_root if (cfg_root / "strategies" / "autopilot.yaml").is_file() else None
         cmd = [
             py,
             str(root / "scripts/analytics/run_hl_autopilot_tick.py"),
             "--data-root",
             str(data_dir / "paper"),
-            "--min-stat-arb-weight",
-            os.environ.get("HL_AP_MIN_STAT_ARB_WEIGHT", "0.18"),
-            "--stat-arb-pre-gate-cap-weight",
-            os.environ.get("HL_AP_STAT_ARB_PRE_CAP", "0.24"),
-            "--stat-arb-post-gate-target-weight",
-            os.environ.get("HL_AP_STAT_ARB_POST_TARGET", "0.24"),
-            "--stat-arb-post-gate-cap-weight",
-            os.environ.get("HL_AP_STAT_ARB_POST_CAP", "0.28"),
-            "--min-micro-alpha-weight",
-            os.environ.get("HL_AP_MIN_MICRO_ALPHA_WEIGHT", "0.02"),
-            "--micro-alpha-pre-gate-cap-weight",
-            os.environ.get("HL_AP_MICRO_ALPHA_PRE_CAP", "0.05"),
-            "--micro-alpha-post-gate-target-weight",
-            os.environ.get("HL_AP_MICRO_ALPHA_POST_TARGET", "0.08"),
-            "--micro-alpha-post-gate-cap-weight",
-            os.environ.get("HL_AP_MICRO_ALPHA_POST_CAP", "0.10"),
-            "--min-healthy-cex-dex-weight",
-            os.environ.get("HL_AP_MIN_CEX_DEX_WEIGHT", "0.12"),
-            "--min-xs-funding-shock-weight",
-            os.environ.get("HL_AP_MIN_XS_FUNDING_SHOCK_WEIGHT", "0.04"),
-            "--min-xs-session-vol-weight",
-            os.environ.get("HL_AP_MIN_XS_SESSION_VOL_WEIGHT", "0.04"),
-            "--min-xs-clv-pressure-weight",
-            os.environ.get("HL_AP_MIN_XS_CLV_PRESSURE_WEIGHT", "0.0"),
-            "--min-xs-funding-vr-weight",
-            os.environ.get("HL_AP_MIN_XS_FUNDING_VR_WEIGHT", "0.03"),
-            "--min-xsec-alpha-weight",
-            os.environ.get("HL_AP_MIN_XSEC_ALPHA_WEIGHT", "0.03"),
-            "--max-tier0-reserve-weight",
-            os.environ.get("HL_AP_MAX_TIER0_WEIGHT", "0.16"),
-            "--carry-tilt-strength",
-            os.environ.get("HL_AP_CARRY_TILT", "1.0"),
-            "--target-hlp-reserve-weight",
-            os.environ.get("HL_AP_TARGET_HLP_WEIGHT", "0.0"),
-            "--max-hlp-reserve-weight",
-            os.environ.get("HL_AP_MAX_HLP_WEIGHT", "0.05"),
-            "--unhedged-hlp-reserve-cap",
-            os.environ.get("HL_AP_UNHEDGED_HLP_CAP", "0.05"),
-            "--max-yield-stack-weight",
-            os.environ.get("HL_AP_MAX_YIELD_STACK_WEIGHT", "0.20"),
-            "--max-single-protocol-yield-stack-weight",
-            os.environ.get("HL_AP_MAX_SINGLE_PROTOCOL_YIELD_STACK_WEIGHT", "0.05"),
-            "--min-lookthrough-tier0-weight",
-            os.environ.get("HL_AP_MIN_LOOKTHROUGH_TIER0_WEIGHT", "0.15"),
-            "--min-tier0-lockup-floor-weight",
-            os.environ.get("HL_AP_MIN_TIER0_LOCKUP_FLOOR_WEIGHT", "0.05"),
-            "--idle-sleeve-max-deployed-frac",
-            os.environ.get("HL_AP_IDLE_SLEEVE_MAX_DEPLOYED_FRAC", "0.30"),
-            "--rebalance-deadband-pct",
-            os.environ.get("HL_AP_REBALANCE_DEADBAND_PCT", "8.0"),
-            "--rebalance-l1-deadband-pct",
-            os.environ.get("HL_AP_REBALANCE_L1_DEADBAND_PCT", "10.0"),
-            "--min-rebalance-interval-hours",
-            os.environ.get("HL_AP_MIN_REBAL_INTERVAL_HOURS", "48.0"),
-            "--max-rebalance-step-weight",
-            os.environ.get("HL_AP_MAX_REBALANCE_STEP_WEIGHT", "0.06"),
-            "--min-rebalance-cost-deployed-frac",
-            os.environ.get("HL_AP_MIN_REBAL_COST_DEPLOYED_FRAC", "0.25"),
-            "--min-rebalance-gain-to-cost-ratio",
-            os.environ.get("HL_AP_MIN_REBAL_GAIN_COST_RATIO", "3.0"),
-            "--reserve-to-alpha-gain-horizon-days",
-            os.environ.get("HL_AP_RESERVE_TO_ALPHA_GAIN_HORIZON_DAYS", "14.0"),
-            "--target-weight-ewma-alpha",
-            os.environ.get("HL_AP_TARGET_WEIGHT_EWMA_ALPHA", "0.15"),
-            "--reserve-to-alpha-deadband-pct",
-            os.environ.get("HL_AP_RESERVE_TO_ALPHA_DEADBAND_PCT", "3.0"),
-            "--reserve-to-alpha-cooldown-hours",
-            os.environ.get("HL_AP_RESERVE_TO_ALPHA_COOLDOWN_HOURS", "4.0"),
-            "--min-crisis-cta-floor-weight",
-            os.environ.get("HL_AP_MIN_CRISIS_CTA_FLOOR_WEIGHT", "0.0"),
-            "--max-directional-weight",
-            os.environ.get("HL_AP_MAX_DIRECTIONAL_WEIGHT", "0.05"),
-            "--cta-universe",
-            os.environ.get(
-                "HL_AP_CTA_UNIVERSE",
-                "BTC,ETH,SOL,HYPE,PAXG,DOGE,LINK,AAVE,SUI,AVAX,TAO,BNB,XRP,"
-                "xyz:SILVER,xyz:CL,xyz:BRENTOIL,xyz:PLATINUM,xyz:COPPER,xyz:EUR,xyz:JPY,xyz:SP500,xyz:XYZ100",
-            ),
-            "--cta-tsmom-horizons",
-            os.environ.get("HL_AP_CTA_TSMOM_HORIZONS", "10,20,40,60"),
-            "--cta-hip3-tsmom-horizons",
-            os.environ.get("HL_AP_CTA_HIP3_TSMOM_HORIZONS", "10,20,40,60"),
-            "--cta-hip3-macro-bucket-share",
-            os.environ.get("HL_AP_CTA_HIP3_MACRO_BUCKET_SHARE", "0.30"),
-            "--cta-bucket-split-mode",
-            os.environ.get("HL_AP_CTA_BUCKET_SPLIT_MODE", "risk_budget"),
-            "--cta-carry-tilt-mode",
-            os.environ.get("HL_AP_CTA_CARRY_TILT_MODE", "symmetric"),
-            "--cta-min-open-weight",
-            os.environ.get("HL_AP_CTA_MIN_OPEN_WEIGHT", "0.004"),
-            "--cta-weight-deadband",
-            os.environ.get("HL_AP_CTA_WEIGHT_DEADBAND", "0.015"),
-            "--cta-short-confirm-z",
-            os.environ.get("HL_AP_CTA_SHORT_CONFIRM_Z", "0.0"),
-            "--cta-turnover-cost-bps",
-            os.environ.get("HL_AP_CTA_TURNOVER_COST_BPS", "1.5"),
-            "--cta-target-ann-vol",
-            os.environ.get("HL_AP_CTA_TARGET_ANN_VOL", "0.15"),
-            "--cta-chandelier-atr-mult",
-            os.environ.get("HL_AP_CTA_CHANDELIER_ATR_MULT", "0.0"),
-            "--cta-short-trailing-stop-pct",
-            os.environ.get("HL_AP_CTA_SHORT_TRAILING_STOP_PCT", "0.0"),
-            "--micro-alpha-unproven-cap-weight",
-            os.environ.get("HL_AP_MICRO_ALPHA_UNPROVEN_CAP_WEIGHT", "0.03"),
-            "--boros-min-closed-trades",
-            os.environ.get("HL_AP_BOROS_MIN_CLOSED_TRADES", "15"),
-            "--hip3-min-closed-trades",
-            os.environ.get("HL_AP_HIP3_MIN_CLOSED_TRADES", "10"),
-            "--max-hip3-weight",
-            os.environ.get("HL_AP_MAX_HIP3_WEIGHT", "0.02"),
-            "--yield-collateral-usdh-apr-pct",
-            os.environ.get("HL_AP_YIELD_COLLATERAL_USDH_APR_PCT", "2.55"),
-            "--yield-collateral-susde-apr-pct",
-            os.environ.get("HL_AP_YIELD_COLLATERAL_SUSDE_APR_PCT", "5.14"),
-            "--yield-collateral-max-susde-nav-share",
-            os.environ.get("HL_AP_MAX_SUSDE_NAV_SHARE", "0.15"),
-            "--max-portable-alpha-overlay-weight",
-            os.environ.get("HL_AP_MAX_PORTABLE_ALPHA_OVERLAY_WEIGHT", "0.22"),
-            "--portable-alpha-target-port-vol-pct",
-            os.environ.get("HL_AP_PORTABLE_ALPHA_TARGET_VOL_PCT", "4.5"),
-            "--portable-alpha-dd-brake-start-pct",
-            os.environ.get("HL_AP_PORTABLE_ALPHA_DD_START_PCT", "1.5"),
-            "--portable-alpha-dd-brake-zero-pct",
-            os.environ.get("HL_AP_PORTABLE_ALPHA_DD_ZERO_PCT", "2.5"),
-            "--portable-alpha-min-stressed-mmr-x",
-            os.environ.get("HL_AP_PORTABLE_ALPHA_MIN_MMR_X", "8.0"),
-            "--portable-alpha-zero-netting-margin-cap",
-            os.environ.get("HL_AP_PORTABLE_ALPHA_ZERO_NET_CAP", "0.45"),
-            "--portable-alpha-rebal-deadband-pct",
-            os.environ.get("HL_AP_PORTABLE_ALPHA_REBAL_DEADBAND_PCT", "1.5"),
-            "--max-xs-cluster-weight",
-            os.environ.get("HL_AP_MAX_XS_CLUSTER_WEIGHT", "0.32"),
-            "--max-daily-hlp-inflow-weight",
-            os.environ.get("HL_AP_MAX_DAILY_HLP_INFLOW_WEIGHT", "0.025"),
+            *build_autopilot_cli_args_from_config(environ=os.environ, config_root=eff_cfg_root),
         ]
-        if _env_flag("HL_AP_UNCERTAINTY_ADJUSTED_PAYBACK", True):
-            cmd.append("--uncertainty-adjusted-payback")
-        else:
-            cmd.append("--no-uncertainty-adjusted-payback")
-        if _env_flag("HL_AP_ENABLE_ALPHA_EWMA_ACCELERATOR", False):
-            cmd.append("--enable-alpha-ewma-accelerator")
-        else:
-            cmd.append("--no-alpha-ewma-accelerator")
-        if _env_flag("HL_AP_ENABLE_SCOPED_CAP_REMEDIATION", True):
-            cmd.append("--enable-scoped-cap-remediation")
-        else:
-            cmd.append("--no-scoped-cap-remediation")
-        if _env_flag("HL_AP_SWEEP_ALL_IDLE_CASH", False):
-            cmd.append("--sweep-all-idle-cash")
-        else:
-            cmd.append("--no-sweep-all-idle-cash")
-        if _env_flag("HL_AP_ENABLE_YIELD_STACK_PRIORITY_SWEEP", True):
-            cmd.append("--enable-yield-stack-priority-sweep")
-        else:
-            cmd.append("--no-yield-stack-priority-sweep")
-        if _env_flag("HL_AP_ENABLE_POLICY_FLOOR_FAST_PATH", True):
-            cmd.append("--enable-policy-floor-fast-path")
-        else:
-            cmd.append("--no-policy-floor-fast-path")
-        if _env_flag("HL_AP_CTA_FUNDING_CARRY_TILT", True):
-            cmd.append("--enable-cta-funding-carry-tilt")
-        else:
-            cmd.append("--no-cta-funding-carry-tilt")
-        if _env_flag("HL_AP_CTA_HIP3_EQUITIES", False):
-            cmd.append("--enable-cta-hip3-equities")
-        else:
-            cmd.append("--no-cta-hip3-equities")
-        if _env_flag("HL_AP_ENABLE_YIELD_COLLATERAL", True):
-            cmd.append("--enable-yield-bearing-margin-collateral")
-        else:
-            cmd.append("--no-yield-bearing-margin-collateral")
-        if _env_flag("HL_AP_ENABLE_MARGIN_NETTING_RECYCLE", True):
-            cmd.append("--enable-standing-margin-netting-recycle")
-        else:
-            cmd.append("--no-standing-margin-netting-recycle")
-        if _env_flag("HL_AP_ENABLE_PORTABLE_ALPHA_OVERLAY", True):
-            cmd.append("--enable-portable-alpha-overlay")
-        else:
-            cmd.append("--no-portable-alpha-overlay")
-        if _env_flag("HL_AP_CTA_COV_VOL_TARGET", True):
-            cmd.append("--enable-cta-cov-vol-target")
-        if _env_flag("HL_AP_CTA_DONCHIAN_BLEND", False):
-            cmd.append("--enable-cta-donchian-blend")
-        else:
-            cmd.append("--no-cta-donchian-blend")
-        if _env_flag("HL_AP_CTA_SQUEEZE_GUARD", False):
-            cmd.append("--enable-cta-squeeze-guard")
-        else:
-            cmd.append("--no-cta-squeeze-guard")
-        if _env_flag("HL_AP_SCALE_BOOTSTRAP_BY_DEPLOYED", True):
-            cmd.append("--scale-bootstrap-by-deployed-frac")
-        if _env_flag("HL_AP_USE_MAKER_REBAL_COSTS", True):
-            cmd.append("--use-sleeve-maker-rebalance-costs")
-        if _env_flag("HL_AP_ENABLE_CTA_REGIME_GATE", True):
-            cmd.append("--enable-cta-regime-gate")
-        if _env_flag("HL_AP_CTA_DISABLE_ALT_LONGS", True):
-            cmd.append("--cta-disable-alt-longs")
-        if _env_flag("HL_AP_EXCLUDE_NEG_ACTIVE_SPOT_PERP", True):
-            cmd.append("--exclude-negative-active-alpha-spot-perp")
-        if _env_flag("HL_AUTOPILOT_ENFORCE_READINESS_CAPS", False):
-            cmd.append("--enforce-readiness-caps")
-        else:
-            cmd.append("--no-enforce-readiness-caps")
-        if _env_flag("HL_AP_PERF_FEE_HURDLE_TIER0", True):
-            cmd.append("--perf-fee-hurdle-tier0")
-        else:
-            cmd.append("--no-perf-fee-hurdle-tier0")
         if tg:
             cmd.append("--telegram")
         return cmd
@@ -763,7 +662,7 @@ def build_job_specs() -> list[JobSpec]:
             "--ws-network",
             "mainnet",
             "--min-book-spread-bps",
-            os.environ.get("HL_MM_MIN_BOOK_SPREAD_BPS", "4.0"),
+            os.environ.get("HL_MM_MIN_BOOK_SPREAD_BPS", "1.2"),
             "--capture-dir",
             str(data_dir / "paper/hl_mm_calibration"),
         ]
@@ -872,6 +771,18 @@ def build_job_specs() -> list[JobSpec]:
             "--min-cash-buffer-share",
             os.environ.get("HL_STAT_ARB_MIN_CASH_BUFFER_SHARE", "0.02"),
         ]
+        rev_prob_env = os.environ.get("HL_STAT_ARB_STATIONARITY_MIN_REV_PROB", "").strip()
+        if rev_prob_env:
+            cmd.extend(["--stationarity-min-reversion-prob", rev_prob_env])
+        max_loss_env = os.environ.get("HL_STAT_ARB_MAX_LOSS_BPS", "").strip()
+        if max_loss_env:
+            cmd.extend(["--max-loss-bps", max_loss_env])
+        max_loss_vol_mult_env = os.environ.get("HL_STAT_ARB_MAX_LOSS_VOL_MULT", "").strip()
+        if max_loss_vol_mult_env:
+            cmd.extend(["--max-loss-spread-vol-mult", max_loss_vol_mult_env])
+        max_loss_vol_cap_env = os.environ.get("HL_STAT_ARB_MAX_LOSS_VOL_CAP_BPS", "").strip()
+        if max_loss_vol_cap_env:
+            cmd.extend(["--max-loss-vol-cap-bps", max_loss_vol_cap_env])
         if _env_flag("HL_STAT_ARB_VOL_ADAPTIVE_ENTRY_Z", True):
             cmd.append("--enable-vol-adaptive-entry-z")
         else:
@@ -928,7 +839,7 @@ def build_job_specs() -> list[JobSpec]:
             "--data-root",
             str(data_dir / "paper"),
             "--min-book-spread-bps",
-            os.environ.get("HL_MM_MIN_BOOK_SPREAD_BPS", "4.0"),
+            os.environ.get("HL_MM_MIN_BOOK_SPREAD_BPS", "1.2"),
             "--asset-vol-warn-sigma-1s-bps",
             os.environ.get("HL_MM_ASSET_VOL_WARN_SIGMA_1S_BPS", "10.0"),
             "--asset-vol-halt-sigma-1s-bps",
@@ -953,6 +864,8 @@ def build_job_specs() -> list[JobSpec]:
             cmd.append("--pause-on-us-open-equities")
         else:
             cmd.append("--no-pause-on-us-open-equities")
+        if _env_flag("HL_MM_PAUSE_WEEKEND_EQUITIES", False):
+            cmd.append("--pause-on-weekend-equities")
         if _env_flag("HL_MM_REQUIRE_BOOK_HALF_GE_CAL", False):
             cmd.append("--require-book-half-spread-ge-calibrated")
         else:
@@ -978,7 +891,7 @@ def build_job_specs() -> list[JobSpec]:
             "--hype-max-slot-notional-usd",
             os.environ.get("HL_BOROS_HYPE_MAX_SLOT_USD", "10000"),
             "--min-days-to-maturity",
-            os.environ.get("HL_BOROS_MIN_DAYS_TO_MATURITY", "28.0"),
+            os.environ.get("HL_BOROS_MIN_DAYS_TO_MATURITY", "10.0"),
             "--max-days-to-maturity",
             os.environ.get("HL_BOROS_MAX_DAYS_TO_MATURITY", "60.0"),
             "--min-payback-hold-mult",
@@ -994,7 +907,11 @@ def build_job_specs() -> list[JobSpec]:
             "--hold-to-maturity",
             "--no-roll-down-exit",
             "--no-underwater-legacy-exit",
-            "--no-allow-spread-markets",
+            (
+                "--allow-spread-markets"
+                if _env_flag("HL_BOROS_ALLOW_SPREAD_MARKETS", False)
+                else "--no-allow-spread-markets"
+            ),
             "--block-cex-long-yu",
             "--prefer-ewma-14d",
             "--use-market-cost-model",
@@ -1045,6 +962,8 @@ def build_job_specs() -> list[JobSpec]:
         ]
         if _env_flag("HL_MICRO_ALPHA_OI_SCALED_CLIP_GATE", True):
             cmd.append("--oi-scaled-clip-gate")
+        else:
+            cmd.append("--no-oi-scaled-clip-gate")
         if _env_flag("HL_MICRO_ALPHA_ECONOMIC_SPREAD_GATE", True):
             cmd.append("--economic-spread-gate")
         else:
@@ -1060,7 +979,8 @@ def build_job_specs() -> list[JobSpec]:
         return cmd
 
     def _xsec_alpha_paper_cmd(root: Path, data_dir: Path, _tg: bool) -> list[str]:
-        return [
+        use_rl = _env_flag("HL_XSEC_USE_RL_ENSEMBLE", True)
+        cmd = [
             py,
             str(root / "scripts/analytics/run_hl_xsec_alpha_paper_tick.py"),
             "--state-dir",
@@ -1068,15 +988,17 @@ def build_job_specs() -> list[JobSpec]:
             "--report-path",
             str(data_dir / "paper/hl_xsec_alpha_paper/report.md"),
             "--target-gross-leverage",
-            os.environ.get("HL_XSEC_ALPHA_GROSS_LEV", "1.5"),
+            os.environ.get("HL_XSEC_ALPHA_GROSS_LEV", "1.8"),
             "--per-leg-margin-leverage",
             os.environ.get("HL_XSEC_ALPHA_MARGIN_LEV", "3.0"),
             "--min-oi-usd",
-            os.environ.get("HL_XSEC_ALPHA_MIN_OI_USD", "10000000"),
+            os.environ.get("HL_XSEC_ALPHA_MIN_OI_USD", "5000000" if use_rl else "10000000"),
             "--min-day-vol-usd",
-            os.environ.get("HL_XSEC_ALPHA_MIN_VOL_USD", "10000000"),
+            os.environ.get("HL_XSEC_ALPHA_MIN_VOL_USD", "5000000" if use_rl else "10000000"),
+            "--max-impact-spread-bps",
+            os.environ.get("HL_XSEC_ALPHA_MAX_IMPACT_BPS", "15.0" if use_rl else "12.0"),
             "--rebalance-interval-hours",
-            os.environ.get("HL_XSEC_ALPHA_REBAL_HOURS", "12.0"),
+            os.environ.get("HL_XSEC_ALPHA_REBAL_HOURS", "2.0"),
             "--funding-shock-weight",
             os.environ.get("HL_XSEC_ALPHA_FSHOCK_WEIGHT", "0.0"),
             "--premium-disloc-weight",
@@ -1085,6 +1007,9 @@ def build_job_specs() -> list[JobSpec]:
             os.environ.get("HL_XS_MARGIN_BUFFER_SHARE", "0.02"),
             "--maker-alo",
         ]
+        if use_rl:
+            cmd.append("--rl-ensemble")
+        return cmd
 
     def _xs_funding_shock_paper_cmd(root: Path, data_dir: Path, _tg: bool) -> list[str]:
         return [
@@ -1232,6 +1157,8 @@ def build_job_specs() -> list[JobSpec]:
             cmd.append("--use-intrahour-high-stop")
         else:
             cmd.append("--no-intrahour-high-stop")
+        if _env_flag("HL_LISTING_SHORT_IDLE_SWEEP", False):
+            cmd.append("--enable-idle-cash-sweep")
         return cmd
 
     def _risk_probe_cmd(root: Path, data_dir: Path, _tg: bool) -> list[str]:
@@ -1258,6 +1185,8 @@ def build_job_specs() -> list[JobSpec]:
 
     four_hour = (0, 4, 8, 12, 16, 20)
     two_hour = (0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22)
+    ap_hourly = _env_flag("HL_AUTOPILOT_HOURLY", False)
+    stress_hourly = _env_flag("HL_STRESS_SCANNERS_HOURLY", False)
     return [
         JobSpec(
             name="onchain_events",
@@ -1311,6 +1240,7 @@ def build_job_specs() -> list[JobSpec]:
             is_enabled=_testnet_exec_enabled,
             has_required_credentials=_testnet_exec_creds,
             ledger_lock_name="testnet_executor",
+            plane="execution",
         ),
         JobSpec(
             name="testnet_orphan_watchdog",
@@ -1325,6 +1255,7 @@ def build_job_specs() -> list[JobSpec]:
             is_enabled=_testnet_exec_enabled,
             has_required_credentials=_testnet_exec_creds,
             ledger_lock_name="testnet_executor",
+            plane="execution",
         ),
         JobSpec(
             name="cex_dex_paper",
@@ -1338,6 +1269,7 @@ def build_job_specs() -> list[JobSpec]:
             build_command=_cex_dex_paper_cmd,
             is_enabled=_default_enabled,
             has_required_credentials=_default_enabled,
+            ledger_lock_name="cex_dex_paper",
         ),
         JobSpec(
             name="cross_dex_paper",
@@ -1351,6 +1283,7 @@ def build_job_specs() -> list[JobSpec]:
             build_command=_cross_dex_paper_cmd,
             is_enabled=_default_enabled,
             has_required_credentials=_default_enabled,
+            ledger_lock_name="cross_dex_paper",
         ),
         JobSpec(
             name="frontier_persistence",
@@ -1377,6 +1310,7 @@ def build_job_specs() -> list[JobSpec]:
             build_command=_hip3_paper_cmd,
             is_enabled=_default_enabled,
             has_required_credentials=_default_enabled,
+            ledger_lock_name="hip3_paper",
         ),
         JobSpec(
             name="cross_dex_scan",
@@ -1403,6 +1337,7 @@ def build_job_specs() -> list[JobSpec]:
             build_command=_spot_perp_paper_cmd,
             is_enabled=_default_enabled,
             has_required_credentials=_default_enabled,
+            ledger_lock_name="spot_perp_paper",
         ),
         JobSpec(
             name="stat_arb_paper",
@@ -1431,6 +1366,7 @@ def build_job_specs() -> list[JobSpec]:
             is_enabled=_default_enabled,
             has_required_credentials=_default_enabled,
             ledger_lock_name="stat_arb_paper",
+            plane="execution",
         ),
         JobSpec(
             name="hlp_delta_hedge",
@@ -1457,13 +1393,16 @@ def build_job_specs() -> list[JobSpec]:
             build_command=_mm_paper_queue_cmd,
             is_enabled=_default_enabled,
             has_required_credentials=_default_enabled,
+            plane="execution",
         ),
         JobSpec(
             name="hyperevm_defi_scan",
-            description="HyperEVM Chain 999 L1Read + V3 Depth + HLP Scan (4h :32)",
-            cron_expr="32 */4 * * *",
+            description="HyperEVM Chain 999 L1Read + V3 Depth + HLP Scan (1h :32)"
+            if stress_hourly
+            else "HyperEVM Chain 999 L1Read + V3 Depth + HLP Scan (4h :32)",
+            cron_expr="32 * * * *" if stress_hourly else "32 */4 * * *",
             minutes=(32,),
-            hours=four_hour,
+            hours=None if stress_hourly else four_hour,
             timeout_s=240,
             readonly=True,
             bootstrap_eligible=True,
@@ -1473,10 +1412,12 @@ def build_job_specs() -> list[JobSpec]:
         ),
         JobSpec(
             name="liq_funding_alpha",
-            description="H2 Whale Liquidation Clusters & :00 Funding Microstructure (4h :35)",
-            cron_expr="35 */4 * * *",
+            description="H2 Whale Liquidation Clusters & :00 Funding Microstructure (1h :35)"
+            if stress_hourly
+            else "H2 Whale Liquidation Clusters & :00 Funding Microstructure (4h :35)",
+            cron_expr="35 * * * *" if stress_hourly else "35 */4 * * *",
             minutes=(35,),
-            hours=four_hour,
+            hours=None if stress_hourly else four_hour,
             timeout_s=240,
             readonly=True,
             bootstrap_eligible=True,
@@ -1496,13 +1437,16 @@ def build_job_specs() -> list[JobSpec]:
             build_command=_carry_risk_monitor_cmd,
             is_enabled=_default_enabled,
             has_required_credentials=_default_enabled,
+            plane="execution",
         ),
         JobSpec(
             name="autopilot_allocator",
-            description="Neutral Autopilot Multi-Strategy Allocator + <=5% Crisis-CTA (4h :40)",
-            cron_expr="40 */4 * * *",
+            description="Neutral Autopilot Multi-Strategy Allocator + <=5% Crisis-CTA (1h :40)"
+            if ap_hourly
+            else "Neutral Autopilot Multi-Strategy Allocator + <=5% Crisis-CTA (4h :40)",
+            cron_expr="40 * * * *" if ap_hourly else "40 */4 * * *",
             minutes=(40,),
-            hours=four_hour,
+            hours=None if ap_hourly else four_hour,
             timeout_s=180,
             readonly=True,
             bootstrap_eligible=True,
@@ -1550,10 +1494,11 @@ def build_job_specs() -> list[JobSpec]:
             has_required_credentials=_default_enabled,
             minute_seconds=((1, 0), (5, 0), (15, 0), (56, 30)),
             minute_max_catchup_lag_s=((56, 180), (1, 90), (5, 90)),
+            plane="execution",
         ),
         JobSpec(
             name="xsec_alpha_paper",
-            description="Ultra-Liquid HyperCore 24h BTC-Residual Reversal + Dislocation Paper Sleeve (hourly :34, 12h rebal)",
+            description="Ultra-Liquid HyperCore 24h BTC-Residual Reversal + Dislocation Paper Sleeve (hourly :34, 2h rebal)",
             cron_expr="34 * * * *",
             minutes=(34,),
             hours=None,
@@ -1676,6 +1621,7 @@ def build_job_specs() -> list[JobSpec]:
             build_command=_risk_probe_cmd,
             is_enabled=_testnet_attr_enabled,
             has_required_credentials=_testnet_attr_enabled,
+            plane="execution",
         ),
         JobSpec(
             name="testnet_reconciliation",
@@ -1689,6 +1635,7 @@ def build_job_specs() -> list[JobSpec]:
             build_command=_reconciliation_cmd,
             is_enabled=_testnet_attr_enabled,
             has_required_credentials=_testnet_attr_enabled,
+            plane="execution",
         ),
     ]
 
@@ -1756,6 +1703,115 @@ def format_worker_alert_rich_html(
     )
 
 
+def _xs_meta_combiner_cmd(root: Path, data_dir: Path, _tg: bool) -> list[str]:
+    return [
+        sys.executable,
+        str(root / "scripts" / "analytics" / "run_hl_xs_meta_combiner_tick.py"),
+        "--data-root",
+        str(data_dir / "paper"),
+    ]
+
+
+def _unified_portfolio_shadow_cmd(root: Path, data_dir: Path, _tg: bool) -> list[str]:
+    return [
+        sys.executable,
+        str(root / "scripts" / "analytics" / "run_hl_unified_portfolio_tick.py"),
+        "--data-root",
+        str(data_dir / "paper"),
+    ]
+
+
+def _shadow_runner_eval_cmd(root: Path, data_dir: Path, _tg: bool) -> list[str]:
+    return [
+        sys.executable,
+        str(root / "scripts" / "analytics" / "run_hl_shadow_tick.py"),
+        "--data-root",
+        str(data_dir / "paper"),
+    ]
+
+
+_XS_INDIVIDUAL_JOB_NAMES: frozenset[str] = frozenset(
+    {
+        "xsec_alpha_paper",
+        "xs_funding_shock_paper",
+        "xs_session_vol_paper",
+        "xs_clv_pressure_paper",
+        "xs_funding_vr_paper",
+    }
+)
+
+_CANONICAL_JOB_ORDER_CACHE: dict[str, int] | None = None
+
+
+def _canonical_job_order() -> dict[str, int]:
+    """Return deterministic canonical rank for scheduled jobs (used across multi-plane merges)."""
+    global _CANONICAL_JOB_ORDER_CACHE
+    if _CANONICAL_JOB_ORDER_CACHE is None:
+        names = [j.name for j in build_job_specs()]
+        for extra in ("xs_meta_combiner", "unified_portfolio_shadow", "shadow_runner_eval"):
+            if extra not in names:
+                names.append(extra)
+        _CANONICAL_JOB_ORDER_CACHE = {name: idx for idx, name in enumerate(names)}
+    return _CANONICAL_JOB_ORDER_CACHE
+
+
+def _apply_optional_v2_scheduler_jobs(jobs: list[JobSpec]) -> list[JobSpec]:
+    """Apply opt-in Architecture v2.2 scheduler options without altering default 32-job build_job_specs()."""
+    out = list(jobs)
+    if _env_flag("HL_USE_XS_META_COMBINER", False):
+        out = [j for j in out if j.name not in _XS_INDIVIDUAL_JOB_NAMES]
+        out.append(
+            JobSpec(
+                name="xs_meta_combiner",
+                description="Synchronous 5-sleeve XS Meta-Combiner (shared fetch + internal crossing + FactorStore betas)",
+                cron_expr="5 * * * *",
+                minutes=(5,),
+                hours=tuple(range(24)),
+                timeout_s=240.0,
+                readonly=True,
+                bootstrap_eligible=True,
+                build_command=_xs_meta_combiner_cmd,
+                is_enabled=_default_enabled,
+                has_required_credentials=_default_enabled,
+                plane="batch",
+            )
+        )
+    if _env_flag("HL_ENABLE_V2_SHADOW_JOBS", False):
+        out.append(
+            JobSpec(
+                name="unified_portfolio_shadow",
+                description="v2.2 Shadow Unified Portfolio Optimizer + Central Treasury tick (15m)",
+                cron_expr="*/15 * * * *",
+                minutes=(0, 15, 30, 45),
+                hours=tuple(range(24)),
+                timeout_s=120.0,
+                readonly=True,
+                bootstrap_eligible=True,
+                build_command=_unified_portfolio_shadow_cmd,
+                is_enabled=_default_enabled,
+                has_required_credentials=_default_enabled,
+                plane="batch",
+            )
+        )
+        out.append(
+            JobSpec(
+                name="shadow_runner_eval",
+                description="v2.2 ShadowRunner + ForwardJudgePromoter dry-run evaluation (30m)",
+                cron_expr="7,37 * * * *",
+                minutes=(7, 37),
+                hours=tuple(range(24)),
+                timeout_s=120.0,
+                readonly=True,
+                bootstrap_eligible=True,
+                build_command=_shadow_runner_eval_cmd,
+                is_enabled=_default_enabled,
+                has_required_credentials=_default_enabled,
+                plane="batch",
+            )
+        )
+    return out
+
+
 class WorkerScheduler:
     """UTC scheduler executing isolated subprocess ticks with non-overlapping per-job concurrency."""
 
@@ -1763,7 +1819,17 @@ class WorkerScheduler:
         "testnet_executor": (("stat_arb_paper", "metamodel_paper"), 750.0),
         "hip3_paper": ("frontier_persistence", 510.0),
         "autopilot_allocator": (
-            ("spot_perp_paper", "cross_dex_paper", "cex_dex_paper", "stat_arb_paper", "hip3_paper", "metamodel_paper"),
+            (
+                "spot_perp_paper",
+                "cross_dex_paper",
+                "cex_dex_paper",
+                "stat_arb_paper",
+                "hip3_paper",
+                "metamodel_paper",
+                "xs_meta_combiner",
+                "boros_paper",
+                "frontier_persistence",
+            ),
             750.0,
         ),
     }
@@ -1785,6 +1851,9 @@ class WorkerScheduler:
         dependency_poll_s: float = 0.25,
         startup_catchup_minutes: int | None = None,
         single_job_mode: str | None = None,
+        plane: str | None = None,
+        inprocess_fast_jobs: bool | None = None,
+        counterfactual_evaluator: Callable[[Path], dict[str, Any]] | None = None,
     ) -> None:
         self.root_dir = Path(root_dir)
         self.data_dir = Path(
@@ -1796,7 +1865,29 @@ class WorkerScheduler:
         # Append-only per-run ledger feeding the Live Desk "Activity Log" (`/api/v1/activity`).
         self.runs_log_path = self.paper_dir / "hl_worker_runs.jsonl"
         self.runs_log_lock_path = self.paper_dir / "hl_worker_runs.lock"
-        self.jobs = jobs if jobs is not None else build_job_specs()
+        env_cfg_root = self.root_dir / "config"
+        self.env_profile_name, self.env_profile = _load_scheduler_env_profile(
+            config_root=env_cfg_root if (env_cfg_root / "envs").is_dir() else None
+        )
+        env_plane = os.environ.get("HL_WORKER_PLANE", "").strip().lower()
+        profile_plane = (
+            str(self.env_profile.get("worker_plane") or "").strip().lower()
+            if self.env_profile is not None
+            else ""
+        )
+        eff_plane = (
+            (plane.strip().lower() if plane is not None else "")
+            or env_plane
+            or profile_plane
+            or "all"
+        )
+        if eff_plane not in VALID_WORKER_PLANES:
+            raise ValueError(f"Invalid worker plane {eff_plane!r}; expected one of {VALID_WORKER_PLANES}")
+        self.plane = eff_plane
+        if jobs is not None:
+            self.jobs = filter_jobs_by_plane(jobs, plane=eff_plane) if plane is not None else list(jobs)
+        else:
+            self.jobs = filter_jobs_by_plane(_apply_optional_v2_scheduler_jobs(build_job_specs()), plane=eff_plane)
         self.max_workers = max(1, int(max_workers))
         self.readonly_retries = max(0, int(readonly_retries))
         self.readonly_retry_delay_s = max(0.0, float(readonly_retry_delay_s))
@@ -1852,6 +1943,24 @@ class WorkerScheduler:
         self._state: dict[str, dict[str, Any]] = {}
         self._last_slot_run: dict[str, str] = {}
         self._last_checked_minute: datetime | None = None
+        self._flock_skips_total: int = 0
+        self._counterfactual_lock = threading.Lock()
+        self._counterfactual_evaluator = counterfactual_evaluator
+        self.inprocess_fast_jobs_enabled = (
+            bool(inprocess_fast_jobs)
+            if inprocess_fast_jobs is not None
+            else _env_flag("HL_SCHEDULER_INPROCESS_FAST_JOBS", False)
+        )
+        self._inprocess_runner: InProcessLoopRunner | None = (
+            InProcessLoopRunner(
+                data_dir=self.paper_dir,
+                plane="execution" if self.plane == "execution" else self.plane,
+                alert_sender=(self._dispatch_alert_html if self.telegram_enabled else None),
+                alert_cooldown_s=self.alert_cooldown_s,
+            )
+            if (self.inprocess_fast_jobs_enabled and self.plane in {"execution", "all"})
+            else None
+        )
         self._load_existing_state()
 
     def _load_existing_state(self) -> None:
@@ -1859,9 +1968,15 @@ class WorkerScheduler:
         if self.status_path.is_file():
             try:
                 raw = json.loads(self.status_path.read_text(encoding="utf-8"))
-                for item in raw.get("jobs") or []:
-                    if isinstance(item, dict) and item.get("name"):
-                        existing[str(item["name"])] = item
+                if isinstance(raw, dict):
+                    raw_planes = raw.get("planes")
+                    if self.plane != "all" and isinstance(raw_planes, dict) and isinstance(raw_planes.get(self.plane), dict):
+                        self._flock_skips_total = max(0, int(raw_planes[self.plane].get("flock_skips_total", 0) or 0))
+                    elif self.plane == "all":
+                        self._flock_skips_total = max(0, int(raw.get("flock_skips_total", 0) or 0))
+                    for item in raw.get("jobs") or []:
+                        if isinstance(item, dict) and item.get("name"):
+                            existing[str(item["name"])] = item
             except Exception:
                 pass
         now = datetime.now(tz=timezone.utc)
@@ -1926,6 +2041,7 @@ class WorkerScheduler:
                 "name": job.name,
                 "description": job.description,
                 "cron_expr": job.cron_expr,
+                "plane": job.plane,
                 "readonly": job.readonly,
                 "enabled": enabled,
                 "status_reason": reason,
@@ -2038,7 +2154,11 @@ class WorkerScheduler:
                     if rc_final != 0:
                         extracted = _extract_meaningful_stderr(raw_err, max_len=240)
                         if extracted:
-                            self._thread_local.last_stderr = extracted
+                            if rc_final == 124:
+                                prefix = f"timed out after {timeout_s}s"
+                                self._thread_local.last_stderr = f"{prefix}: {extracted}"[:240]
+                            else:
+                                self._thread_local.last_stderr = extracted
             finally:
                 err_file.close()
         return rc_final
@@ -2174,6 +2294,10 @@ class WorkerScheduler:
                             disk_doc.get("started_at_utc") or self.started_at_utc.strftime("%Y-%m-%d %H:%M UTC")
                         ),
                         "heartbeat_utc": str(disk_doc.get("heartbeat_utc") or now.strftime("%Y-%m-%d %H:%M:%S UTC")),
+                        "flock_skips_total": max(
+                            int(disk_doc.get("flock_skips_total", 0) or 0),
+                            int(self._flock_skips_total),
+                        ),
                         "jobs": merged_jobs,
                     }
                 else:
@@ -2237,18 +2361,108 @@ class WorkerScheduler:
                                         self._alerted_failed_jobs.discard(jn)
                                         self._last_failure_alert_dt.pop(jn, None)
                                         self._last_failure_alert_mono.pop(jn, None)
+                    own_jobs_list = [
+                        dict(ext_running_overrides.get(j.name) or self._state[j.name])
+                        for j in self.jobs
+                    ]
+                    merged_jobs_out = list(own_jobs_list)
+                    planes_meta: dict[str, dict[str, Any]] = {}
+                    cur_build_sha = os.environ.get("HL_BUILD_SHA", "dev")
+                    if self.plane != "all":
+                        own_names = {j.name for j in self.jobs}
+                        if isinstance(disk_doc, dict):
+                            existing_planes = disk_doc.get("planes")
+                            if isinstance(existing_planes, dict):
+                                for pk, pv in existing_planes.items():
+                                    if isinstance(pv, dict):
+                                        planes_meta[str(pk)] = dict(pv)
+                            disk_jobs_raw = disk_doc.get("jobs")
+                            if isinstance(disk_jobs_raw, list):
+                                other_plane_jobs = [
+                                    dict(d)
+                                    for d in disk_jobs_raw
+                                    if isinstance(d, dict)
+                                    and d.get("name")
+                                    and str(d["name"]) not in own_names
+                                    and (str(d.get("plane") or "") != self.plane or bool(d.get("in_process")))
+                                ]
+                                merged_jobs_out = own_jobs_list + other_plane_jobs
+                        own_plane_inproc = sum(
+                            1
+                            for d in merged_jobs_out
+                            if bool(d.get("in_process"))
+                            and str(d.get("name") or "") not in own_names
+                            and str(d.get("plane") or self.plane) == self.plane
+                        )
+                        prev_plane_meta = dict(planes_meta.get(self.plane) or {})
+                        planes_meta[self.plane] = {
+                            **prev_plane_meta,
+                            "started_at_utc": self.started_at_utc.strftime("%Y-%m-%d %H:%M UTC"),
+                            "heartbeat_utc": now.strftime("%Y-%m-%d %H:%M:%S UTC"),
+                            "jobs_count": len(self.jobs) + own_plane_inproc,
+                            "build_sha": cur_build_sha,
+                            "flock_skips_total": int(self._flock_skips_total),
+                        }
+                    elif self._inprocess_runner is not None and isinstance(disk_doc, dict):
+                        own_names = {j.name for j in self.jobs}
+                        existing_planes = disk_doc.get("planes")
+                        if isinstance(existing_planes, dict):
+                            for pk, pv in existing_planes.items():
+                                if isinstance(pv, dict):
+                                    planes_meta[str(pk)] = dict(pv)
+                        disk_jobs_raw = disk_doc.get("jobs")
+                        inproc_jobs: list[dict[str, Any]] = []
+                        if isinstance(disk_jobs_raw, list):
+                            inproc_jobs = [
+                                dict(d)
+                                for d in disk_jobs_raw
+                                if isinstance(d, dict)
+                                and d.get("name")
+                                and str(d["name"]) not in own_names
+                                and bool(d.get("in_process"))
+                            ]
+                            merged_jobs_out = own_jobs_list + inproc_jobs
+                        if self.plane in planes_meta:
+                            prev_plane_meta = dict(planes_meta.get(self.plane) or {})
+                            planes_meta[self.plane] = {
+                                **prev_plane_meta,
+                                "started_at_utc": self.started_at_utc.strftime("%Y-%m-%d %H:%M UTC"),
+                                "heartbeat_utc": now.strftime("%Y-%m-%d %H:%M:%S UTC"),
+                                "jobs_count": len(self.jobs) + len(inproc_jobs),
+                                "build_sha": cur_build_sha,
+                                "flock_skips_total": int(self._flock_skips_total),
+                            }
+                    if len(merged_jobs_out) > 1:
+                        job_order = _canonical_job_order()
+                        merged_jobs_out.sort(
+                            key=lambda item: (
+                                job_order.get(str(item.get("name") or ""), 10_000),
+                                str(item.get("name") or ""),
+                            )
+                        )
+                    total_flock_skips = (
+                        max(
+                            int(self._flock_skips_total),
+                            sum(int(pm.get("flock_skips_total", 0) or 0) for pm in planes_meta.values()),
+                        )
+                        if planes_meta
+                        else int(self._flock_skips_total)
+                    )
                     payload = {
                         "service": "hl-worker",
-                        "build_sha": os.environ.get("HL_BUILD_SHA", "dev"),
+                        "plane": "multi" if len(planes_meta) > 1 else self.plane,
+                        "build_sha": cur_build_sha,
                         "started_at_utc": self.started_at_utc.strftime("%Y-%m-%d %H:%M UTC"),
                         "heartbeat_utc": now.strftime("%Y-%m-%d %H:%M:%S UTC"),
                         "telegram_enabled": self.telegram_enabled,
                         "testnet_execution_enabled": _testnet_exec_enabled()[0],
-                        "jobs": [
-                            dict(ext_running_overrides.get(j.name) or self._state[j.name])
-                            for j in self.jobs
-                        ],
+                        "flock_skips_total": total_flock_skips,
+                        "jobs": merged_jobs_out,
                     }
+                    if planes_meta:
+                        payload["planes"] = planes_meta
+                    if self.env_profile_name is not None:
+                        payload["env_profile"] = self.env_profile_name
                 _write_json_atomic(self.status_path, payload)
                 if not target_only:
                     try:
@@ -2353,6 +2567,60 @@ class WorkerScheduler:
             self._stop_event.wait(timeout=min(self._dependency_poll_s, max(0.01, deadline - time.monotonic())))
         return bool(self._stop_event.is_set() and any(self._is_job_running(d) for d in dep_names))
 
+    def _record_flock_skip(self, job_name: str) -> None:
+        """Increment cross-process flock skip counter and persist to ``hl_worker_status.json``."""
+        with self._status_lock:
+            self._flock_skips_total += 1
+            entry = self._state.get(job_name)
+            if isinstance(entry, dict):
+                entry["flock_skips"] = int(entry.get("flock_skips", 0) or 0) + 1
+        try:
+            self.publish_status()
+        except Exception:
+            pass
+
+    def _maybe_run_batch_counterfactual_eval(self, job: JobSpec) -> dict[str, Any] | None:
+        """Offload post-exit & gate counterfactual evaluation from ``execution`` to ``batch`` plane.
+
+        Triggered after the 30-minute ``spot_perp_paper`` batch tick (``:27, :57``) so counterfactuals
+        stay fresh right after all 4 carry sleeves complete without stalling ``carry_risk_monitor``.
+        """
+        if job.name != "spot_perp_paper" or job.plane != "batch":
+            return None
+        if self.plane not in {"batch", "all"} or self._stop_event.is_set():
+            return None
+        if not self._counterfactual_lock.acquire(blocking=False):
+            return None
+        cf_fd: int | None = None
+        try:
+            cf_fd = self._acquire_process_lock("counterfactual_eval")
+            if cf_fd is None:
+                return None
+            eval_fn = self._counterfactual_evaluator
+            if eval_fn is None:
+                from hl_quant.hl_counterfactual import evaluate_counterfactuals as _eval_cf
+
+                eval_fn = _eval_cf
+            res = eval_fn(self.paper_dir)
+            if isinstance(res, dict):
+                print(
+                    "[hl-worker] batch counterfactual_eval completed: "
+                    f"post_exit={res.get('post_exit_trades_count', 0)} "
+                    f"rejected_gates={res.get('rejected_gates_count', 0)}",
+                    flush=True,
+                )
+            return res if isinstance(res, dict) else None
+        except Exception as exc:  # noqa: BLE001
+            print(
+                f"[hl-worker] batch counterfactual_eval failed (non-fatal): {_redact_worker_error(str(exc))}",
+                file=sys.stderr,
+                flush=True,
+            )
+            return None
+        finally:
+            self._release_process_lock(cf_fd)
+            self._counterfactual_lock.release()
+
     def run_job(self, job: JobSpec, *, force: bool = False) -> int:
         enabled, reason = job.is_enabled()
         if not enabled:
@@ -2376,6 +2644,7 @@ class WorkerScheduler:
         proc_lock_fd = self._acquire_process_lock(job.name)
         if proc_lock_fd is None:
             lock.release()
+            self._record_flock_skip(job.name)
             print(f"[hl-worker] skipping {job.name}: another process holds its run lock", flush=True)
             return 0
         ledger_lock: threading.Lock | None = None
@@ -2388,12 +2657,15 @@ class WorkerScheduler:
             if acquired is None:
                 self._release_process_lock(proc_lock_fd)
                 lock.release()
+                if not self._stop_event.is_set():
+                    self._record_flock_skip(job.name)
                 print(
                     f"[hl-worker] skipping {job.name}: timed out or stopped waiting for ledger lock {job.ledger_lock_name}",
                     flush=True,
                 )
                 return 0
             ledger_lock, ledger_proc_fd = acquired
+        run_post_counterfactual = False
         try:
             if self._wait_for_dependency(job.name):
                 return 0
@@ -2500,7 +2772,8 @@ class WorkerScheduler:
                     now_utc=end_dt,
                 )
             self.publish_status(end_dt)
-            return exit_code
+            run_post_counterfactual = exit_code == 0 and not interrupted
+            rc_out = exit_code
         finally:
             if ledger_proc_fd is not None:
                 self._release_process_lock(ledger_proc_fd)
@@ -2508,6 +2781,9 @@ class WorkerScheduler:
                 ledger_lock.release()
             self._release_process_lock(proc_lock_fd)
             lock.release()
+        if run_post_counterfactual:
+            self._maybe_run_batch_counterfactual_eval(job)
+        return rc_out
 
     def _acquire_ledger_lock(self, ledger_name: str, *, timeout_s: float = 120.0) -> tuple[threading.Lock, int] | None:
         """Serialize distinct jobs that read/write the same paper ledger (in-process & cross-process)."""
@@ -2698,6 +2974,9 @@ class WorkerScheduler:
             "xs_clv_pressure_paper": self.paper_dir / "hl_xs_clv_pressure_paper" / "state.json",
             "xs_funding_vr_paper": self.paper_dir / "hl_xs_funding_vr_paper" / "state.json",
             "listing_short_paper": self.paper_dir / "hl_listing_short_paper" / "state.json",
+            "xs_meta_combiner": self.paper_dir / "hl_xs_meta_combiner" / "state.json",
+            "unified_portfolio_shadow": self.paper_dir / "hl_unified_portfolio" / "state.json",
+            "shadow_runner_eval": self.paper_dir / "hl_shadow" / "report.json",
         }
         return sentinels.get(job_name)
 
@@ -2925,6 +3204,13 @@ class WorkerScheduler:
             )
             bootstrap_thread.start()
 
+        if self._inprocess_runner is not None:
+            self._inprocess_runner.start_background(stop_event=self._stop_event)
+            print(
+                f"[hl-worker] in-process fast jobs active (plane={self.plane}, jobs={len(self._inprocess_runner.jobs)})",
+                flush=True,
+            )
+
         print(
             f"[hl-worker] scheduler active (data_dir={self.data_dir}, jobs={len(self.jobs)}, workers={self.max_workers})",
             flush=True,
@@ -2954,6 +3240,8 @@ class WorkerScheduler:
                     wait_s = self._next_poll_wait_seconds(datetime.now(tz=timezone.utc), poll_seconds)
                     self._stop_event.wait(timeout=wait_s)
             finally:
+                if self._inprocess_runner is not None:
+                    self._inprocess_runner.stop(timeout_s=5.0)
                 self.terminate_active_children(grace_sec=15.0)
                 if bootstrap_thread is not None and bootstrap_thread.is_alive():
                     bootstrap_thread.join(timeout=5.0)
@@ -2976,12 +3264,38 @@ def main(
     force: bool = typer.Option(False, "--force", help="Allow running a disabled opt-in job with --run-once"),
     bootstrap_only: bool = typer.Option(False, "--bootstrap-only", help="Run read-only bootstrap jobs and exit"),
     no_bootstrap: bool = typer.Option(False, "--no-bootstrap", help="Skip fresh-volume bootstrap on startup"),
+    plane: str | None = typer.Option(
+        None,
+        "--plane",
+        help="Worker process plane: all, execution, or batch (default: $HL_WORKER_PLANE or all)",
+    ),
 ) -> None:
-    sched = WorkerScheduler(data_dir=data_dir, single_job_mode=run_once)
+    _, env_profile_doc = _load_scheduler_env_profile()
+    env_plane_raw = os.environ.get("HL_WORKER_PLANE", "").strip().lower()
+    profile_plane_raw = (
+        str(env_profile_doc.get("worker_plane") or "").strip().lower()
+        if env_profile_doc is not None
+        else ""
+    )
+    eff_plane = (
+        (plane.strip().lower() if plane is not None else "")
+        or env_plane_raw
+        or profile_plane_raw
+        or "all"
+    )
+    if eff_plane not in VALID_WORKER_PLANES:
+        typer.echo(
+            f"Invalid --plane '{eff_plane}'. Valid planes: {', '.join(VALID_WORKER_PLANES)}",
+            err=True,
+        )
+        raise typer.Exit(2)
+    sched = WorkerScheduler(data_dir=data_dir, single_job_mode=run_once, plane=eff_plane)
     if list_jobs:
         for job in sched.jobs:
             enabled, reason = job.is_enabled()
-            typer.echo(f"{job.name:22s} | {job.cron_expr:12s} | enabled={str(enabled):5s} | {reason}")
+            typer.echo(
+                f"{job.name:22s} | {job.plane:9s} | {job.cron_expr:12s} | enabled={str(enabled):5s} | {reason}"
+            )
         raise typer.Exit(0)
     if run_once is not None:
         match = next((j for j in sched.jobs if j.name == run_once), None)

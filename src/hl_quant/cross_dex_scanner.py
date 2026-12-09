@@ -65,9 +65,17 @@ class DexMarketQuote:
     next_funding_ms: int | None = None
     vol_missing: bool = False
     interval_verified: bool = True
+    oi_missing: bool = False
+
+    @property
+    def open_interest_usd(self) -> float | None:
+        """Return USD open interest, or ``None`` when OI was not fetched/available."""
+        return None if self.oi_missing else float(self.oi_usd)
 
     def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        d = asdict(self)
+        d["open_interest_usd"] = self.open_interest_usd
+        return d
 
 
 def is_mark_price_parity_ok(
@@ -362,7 +370,7 @@ def fetch_aster_quotes(
     *,
     fetch_oi_limit: int = 35,
     oi_min_abs_apr_pct: float = 18.0,
-    oi_budget_sec: float = 5.0,
+    oi_budget_sec: float = 2.5,
     oi_priority_coins: Iterable[str] | None = None,
     hl_coins: Iterable[str] | None = None,
     hl_quotes: dict[str, DexMarketQuote] | None = None,
@@ -459,6 +467,7 @@ def fetch_aster_quotes(
             funding_interval_h=interval_h,
             next_funding_ms=next_ms,
             vol_missing=not vol_ok,
+            oi_missing=True,
         )
 
     if fetch_oi_limit > 0 and out:
@@ -496,6 +505,18 @@ def fetch_aster_quotes(
                 -q.day_vol_usd,
             )
         )
+        # Backfill remaining OI slots up to fetch_oi_limit with top-volume coins (still scoped to hl_coin_set if given)
+        if len(cands) < int(fetch_oi_limit):
+            seen_c = {q.coin for q in cands}
+            vol_backfill = [
+                q
+                for q in out.values()
+                if q.coin not in seen_c
+                and (hl_coin_set is None or q.coin.upper() in hl_coin_set)
+                and (not vol_ok or q.day_vol_usd >= 1_000_000.0)
+            ]
+            vol_backfill.sort(key=lambda q: (-q.day_vol_usd, -_aster_spread_score(q)))
+            cands.extend(vol_backfill[: max(0, int(fetch_oi_limit) - len(cands))])
         oi_deadline = time.monotonic() + max(0.25, float(oi_budget_sec))
         with _ASTER_OI_LOCK:
             cached_oi = dict(_ASTER_OI_CACHE.get(cache_key) or {})
@@ -514,7 +535,7 @@ def fetch_aster_quotes(
             rem_sec = oi_deadline - time.monotonic()
             if rem_sec <= 0.05:
                 return q_item, 0.0
-            req_timeout = min(1.8, rem_sec)
+            req_timeout = min(1.2, rem_sec)
             try:
                 try:
                     oi_r = client.get(
@@ -573,6 +594,7 @@ def fetch_aster_quotes(
                 funding_interval_h=q.funding_interval_h,
                 next_funding_ms=q.next_funding_ms,
                 vol_missing=q.vol_missing,
+                oi_missing=False,
             )
         if updated_oi:
             with _ASTER_OI_LOCK:
@@ -820,8 +842,8 @@ def fetch_grvt_quotes(
     client: httpx.Client,
     *,
     hl_coins: Iterable[str] | None = None,
-    max_tickers: int = 75,
-    budget_sec: float = 4.0,
+    max_tickers: int = 60,
+    budget_sec: float = 2.8,
     base_url: str = GRVT_MARKET_DATA_URL,
 ) -> dict[str, DexMarketQuote]:
     """Fetch zero-key live USDT perpetual quotes from GRVT (-0.1 bps maker / 4.5 bps taker).
@@ -840,7 +862,14 @@ def fetch_grvt_quotes(
         inst_meta: dict[str, tuple[str, float]] = dict(c_map)
 
     if not inst_fresh:
-        ri = client.post(f"{base_url}/all_instruments", json={"is_active": True})
+        try:
+            ri = client.post(
+                f"{base_url}/all_instruments",
+                json={"is_active": True},
+                timeout=min(2.0, max(0.25, float(budget_sec))),
+            )
+        except TypeError:
+            ri = client.post(f"{base_url}/all_instruments", json={"is_active": True})
         ri.raise_for_status()
         inst_rows = (ri.json() or {}).get("result") or []
         fresh_inst: dict[str, tuple[str, float]] = {}
@@ -891,7 +920,7 @@ def fetch_grvt_quotes(
             return None
         try:
             try:
-                rt = client.post(f"{base_url}/ticker", json={"instrument": inst_name}, timeout=min(2.0, rem))
+                rt = client.post(f"{base_url}/ticker", json={"instrument": inst_name}, timeout=min(1.5, rem))
             except TypeError:
                 rt = client.post(f"{base_url}/ticker", json={"instrument": inst_name})
             if rt.status_code != 200:

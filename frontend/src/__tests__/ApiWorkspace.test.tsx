@@ -236,4 +236,34 @@ describe("ApiWorkspace", () => {
       expect(md).toContain("`window=itd\\|7d\\|24h\\|since_deploy, epoch_id=...`");
     }
   });
+
+  it("documents 13 /trades strategies, 17 arb venues, missing query params, and optional Bearer auth on /metrics", () => {
+    const byPath = new Map(API_ENDPOINTS.map((ep) => [ep.path, ep]));
+    const trades = byPath.get("/api/v1/trades");
+    const strategies = (trades?.params ?? "").match(/strategy=([^,]+)/)?.[1]?.split("|") ?? [];
+    expect(strategies).toHaveLength(13);
+    expect(strategies).toContain("xs_funding_vr_paper");
+    expect(strategies).toContain("listing_short_paper");
+
+    expect(byPath.get("/api/v1/overview")?.params).toBe("include=all|summary|anomalies|scheduler|payback");
+    expect(byPath.get("/api/v1/scanner/pair-history")?.params).toContain("short=");
+    expect(byPath.get("/api/v1/scanner/pair-history")?.params).toContain("long=");
+    expect(byPath.get("/api/v1/scanner/pair-history")?.params).toContain("source=persistence|live");
+    expect(byPath.get("/api/v1/live/arb-depth")?.params).toContain("force=false");
+    expect(byPath.get("/api/v1/live/arb-history")?.params).toContain("venue=bybit|v1:v2");
+    expect(byPath.get("/api/v1/live/arb-history")?.params).toContain("force=false");
+
+    const spreads = byPath.get("/api/v1/live/arb-spreads");
+    expect(spreads?.summaryEn).toContain("17 venues");
+    expect(spreads?.summaryEn).toContain("Gate.io");
+    expect(spreads?.summaryEn).toContain("GRVT");
+    expect(spreads?.summaryRu).toContain("17 площадкам");
+
+    const metrics = byPath.get("/api/v1/metrics");
+    expect(metrics?.auth).toBe("optional_bearer");
+    expect(metrics?.summaryEn).toContain("HL_METRICS_BEARER_TOKEN");
+    expect(metrics?.summaryRu).toContain("HL_METRICS_BEARER_TOKEN");
+    expect(buildApiDocsMarkdown("https://hl.rogozhkin.com", "en")).toContain("Optional Bearer");
+    expect(buildApiDocsMarkdown("https://hl.rogozhkin.com", "ru")).toContain("опц. Bearer");
+  });
 });

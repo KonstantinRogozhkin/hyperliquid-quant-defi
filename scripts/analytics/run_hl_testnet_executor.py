@@ -18,6 +18,7 @@ from pathlib import Path
 import re
 import sys
 import time
+from typing import Any
 
 import httpx
 import typer
@@ -27,10 +28,13 @@ SRC = ROOT / "src"
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
+from hl_quant import execution_core as ec  # noqa: E402
 from hl_quant import hl_post_trade_attribution as pta  # noqa: E402
 from hl_quant import hl_testnet_executor as ex  # noqa: E402
 from hl_quant import hl_testnet_risk as risk  # noqa: E402
 from hl_quant import paper_tracker as pt  # noqa: E402
+from hl_quant.instrument_registry import EligibilityPolicy, InstrumentRegistry  # noqa: E402
+from hl_quant.order_ledger import OrderLedger, default_order_ledger_path  # noqa: E402
 
 app = typer.Typer(add_completion=False, help=__doc__)
 
@@ -166,6 +170,435 @@ def _load_targets(
         )
     except ValueError as exc:
         raise typer.BadParameter(str(exc)) from exc
+
+
+def _extract_ctx_value(ctx: Any, keys: tuple[str, ...]) -> tuple[bool, Any]:
+    if isinstance(ctx, dict):
+        for k in keys:
+            if k in ctx:
+                return True, ctx[k]
+        return False, None
+    for k in keys:
+        if hasattr(ctx, k):
+            return True, getattr(ctx, k)
+    return False, None
+
+
+def _opt_finite_float(val: Any) -> float | None:
+    if val is None or isinstance(val, bool):
+        return None
+    try:
+        f = float(val)
+    except (TypeError, ValueError):
+        return None
+    return f if math.isfinite(f) else None
+
+
+def _extract_ctx_float(ctx: Any, keys: tuple[str, ...]) -> float | None:
+    found, raw = _extract_ctx_value(ctx, keys)
+    return _opt_finite_float(raw) if found else None
+
+
+def _compute_bbo_spread_bps(quote: tuple[float, float, int] | None) -> float | None:
+    if quote is None or len(quote) < 2:
+        return None
+    bid = _opt_finite_float(quote[0])
+    ask = _opt_finite_float(quote[1])
+    if bid is None or ask is None or bid <= 0.0 or ask < bid:
+        return None
+    mid = 0.5 * (bid + ask)
+    if mid <= 0.0:
+        return None
+    return round(((ask - bid) / mid) * 1e4, 4)
+
+
+def _compute_hold_only_pair_coins(
+    *,
+    account: ex.AccountSnapshot,
+    target_weights: dict[str, float],
+    pair_groups: Any,
+    bbo: dict[str, tuple[float, float, int]] | None,
+    reference_px: dict[str, float] | None,
+) -> frozenset[str]:
+    """Return coins in already-held hedged stat-arb pairs that are strictly non-increasing holds."""
+    if not pair_groups:
+        return frozenset()
+    perp_eq = ex.effective_perp_equity_usd(account)
+    if not math.isfinite(perp_eq) or perp_eq <= 0.0:
+        return frozenset()
+
+    hold_only: set[str] = set()
+    for pair in pair_groups:
+        if not isinstance(pair, dict) or len(pair) < 2:
+            continue
+        all_held_same_dir = True
+        pair_hold_ok: set[str] = set()
+        for coin, raw_w in pair.items():
+            pw = float(raw_w or 0.0)
+            pos_sz = float(account.positions_sz.get(coin, 0.0) or 0.0)
+            if abs(pw) <= 1e-12 or abs(pos_sz) <= 1e-12 or pos_sz * pw <= 0.0:
+                all_held_same_dir = False
+                break
+            tgt_w = float(target_weights.get(coin, 0.0) or 0.0)
+            if tgt_w * pos_sz <= 0.0:
+                all_held_same_dir = False
+                break
+            ref_px = 0.0
+            if bbo and coin in bbo and bbo[coin][0] > 0.0 and bbo[coin][1] >= bbo[coin][0]:
+                ref_px = 0.5 * (bbo[coin][0] + bbo[coin][1])
+            elif reference_px and float(reference_px.get(coin, 0.0) or 0.0) > 0.0:
+                ref_px = float(reference_px[coin])
+            elif abs(float(account.position_notional_usd.get(coin, 0.0) or 0.0)) > 0.0:
+                ref_px = abs(float(account.position_notional_usd[coin])) / abs(pos_sz)
+            if ref_px <= 0.0:
+                all_held_same_dir = False
+                break
+            held_w = (abs(pos_sz) * ref_px) / perp_eq
+            if abs(tgt_w) <= held_w + 1e-4:
+                pair_hold_ok.add(coin)
+        if all_held_same_dir and pair_hold_ok:
+            hold_only |= pair_hold_ok
+    return frozenset(hold_only)
+
+
+class _PairHoldAwareRegistry(InstrumentRegistry):
+    """InstrumentRegistry that preserves strictly hold-only legs of already-held hedged pairs."""
+
+    def __init__(
+        self,
+        *,
+        default_policy: EligibilityPolicy | None = None,
+        hold_only_pair_coins: frozenset[str] = frozenset(),
+    ) -> None:
+        super().__init__(default_policy=default_policy)
+        self._hold_only_pair_coins = hold_only_pair_coins
+
+    def evaluate_eligibility(
+        self,
+        symbol: str,
+        *,
+        policy: EligibilityPolicy | None = None,
+        ts_ms: int | None = None,
+    ) -> tuple[bool, str | None]:
+        if symbol in self._hold_only_pair_coins:
+            return True, None
+        return super().evaluate_eligibility(symbol, policy=policy, ts_ms=ts_ms)
+
+
+def _build_testnet_instrument_registry(
+    *,
+    asset_ctxs: dict[str, Any] | None,
+    meta: dict[str, ex.AssetSpec] | None,
+    bbo: dict[str, tuple[float, float, int]] | None,
+    limits: ex.RiskLimits,
+    hold_only_pair_coins: frozenset[str] = frozenset(),
+    ts_ms: int | None = None,
+) -> tuple[InstrumentRegistry | None, EligibilityPolicy]:
+    """Build an ``InstrumentRegistry`` from already-fetched Testnet ``asset_ctxs`` / ``meta`` / ``bbo``.
+
+    Performs zero network calls. When ``asset_ctxs`` is empty/absent, returns ``(None, policy)``
+    so callers fall back cleanly without falsely blocking valid symbols.
+    """
+    has_explicit_impact_field = bool(asset_ctxs) and any(
+        _extract_ctx_value(ctx, ("impact_spread_bps", "impactPxs"))[0]
+        for ctx in (asset_ctxs or {}).values()
+    )
+    policy = EligibilityPolicy(
+        min_oi_usd=max(0.0, float(limits.min_entry_oi_usd)),
+        min_day_vol_usd=max(0.0, float(limits.min_entry_day_vol_usd)),
+        max_impact_spread_bps=max(0.0, float(limits.max_entry_spread_bps)),
+        require_impact_spread=bool(has_explicit_impact_field and limits.max_entry_spread_bps > 0.0),
+        allow_hip3=True,
+        hip3_growth_only=False,
+        block_off_hours_tradfi=False,
+        blacklist=frozenset(str(c).strip().upper() for c in limits.blocked_coins if str(c).strip()),
+    )
+    if not asset_ctxs:
+        return None, policy
+
+    ctxs_payload: dict[str, dict[str, Any]] = {}
+    for raw_coin, ctx in asset_ctxs.items():
+        coin = str(raw_coin or "").strip()
+        if not coin:
+            continue
+        mark_px = _extract_ctx_float(ctx, ("mark_px", "markPx", "oracle_px", "oraclePx"))
+        oi_usd = _extract_ctx_float(ctx, ("open_interest_usd", "oi_usd"))
+        if oi_usd is None:
+            oi_coins = _extract_ctx_float(ctx, ("openInterest",))
+            if oi_coins is not None and mark_px is not None and mark_px > 0.0:
+                oi_usd = max(0.0, oi_coins * mark_px)
+            else:
+                oi_usd = 0.0
+        day_vol_usd = _extract_ctx_float(ctx, ("day_ntl_vlm_usd", "day_vol_usd", "dayNtlVlm")) or 0.0
+
+        has_imp_bps, raw_imp_bps = _extract_ctx_value(ctx, ("impact_spread_bps",))
+        has_imp_pxs, raw_imp_pxs = _extract_ctx_value(ctx, ("impactPxs",))
+        entry: dict[str, Any] = {
+            "mark_px": mark_px,
+            "oi_usd": max(0.0, oi_usd),
+            "day_vol_usd": max(0.0, day_vol_usd),
+        }
+        if has_imp_bps:
+            entry["impact_spread_bps"] = _opt_finite_float(raw_imp_bps)
+        elif has_imp_pxs:
+            entry["impactPxs"] = raw_imp_pxs
+        elif bbo and coin in bbo:
+            entry["impact_spread_bps"] = _compute_bbo_spread_bps(bbo.get(coin))
+        else:
+            entry["impact_spread_bps"] = None
+
+        spec = (meta or {}).get(coin)
+        if spec is not None:
+            entry["only_isolated"] = bool(spec.only_isolated)
+            entry["sz_decimals"] = int(spec.sz_decimals)
+            entry["max_leverage"] = int(spec.max_leverage)
+        else:
+            _, only_iso = _extract_ctx_value(ctx, ("only_isolated", "onlyIsolated"))
+            _, sz_dec = _extract_ctx_value(ctx, ("sz_decimals", "szDecimals"))
+            _, max_lev = _extract_ctx_value(ctx, ("max_leverage", "maxLeverage"))
+            entry["only_isolated"] = bool(only_iso) if only_iso is not None else (":" in coin)
+            entry["sz_decimals"] = int(sz_dec) if sz_dec is not None else 4
+            entry["max_leverage"] = int(max_lev) if max_lev is not None else 20
+        ctxs_payload[coin] = entry
+
+    reg: InstrumentRegistry = (
+        _PairHoldAwareRegistry(default_policy=policy, hold_only_pair_coins=hold_only_pair_coins)
+        if hold_only_pair_coins
+        else InstrumentRegistry(default_policy=policy)
+    )
+    reg.ingest_hypercore_ctxs(ctxs_payload, policy=policy, ts_ms=ts_ms)
+    return reg, policy
+
+
+def _build_mark_prices(
+    *,
+    account: ex.AccountSnapshot,
+    asset_ctxs: dict[str, Any] | None,
+    bbo: dict[str, tuple[float, float, int]] | None,
+    reference_px: dict[str, float] | None,
+) -> dict[str, float]:
+    marks: dict[str, float] = {}
+    for coin, ctx in (asset_ctxs or {}).items():
+        px = _extract_ctx_float(ctx, ("mark_px", "markPx", "oracle_px", "oraclePx"))
+        if px is not None and px > 0.0:
+            marks[str(coin)] = px
+    for coin, px in (reference_px or {}).items():
+        p = _opt_finite_float(px)
+        if coin not in marks and p is not None and p > 0.0:
+            marks[str(coin)] = p
+    for coin, quote in (bbo or {}).items():
+        if coin not in marks and quote[0] > 0.0 and quote[1] >= quote[0]:
+            marks[str(coin)] = 0.5 * (float(quote[0]) + float(quote[1]))
+    for coin, sz in account.positions_sz.items():
+        sz_f = _opt_finite_float(sz)
+        if coin not in marks and sz_f is not None and abs(sz_f) > 1e-12:
+            ntl = abs(float(account.position_notional_usd.get(coin, 0.0) or 0.0))
+            if ntl > 0.0:
+                marks[str(coin)] = ntl / abs(sz_f)
+    return marks
+
+
+def _prepare_v2_venue_adapter(
+    adapter: ex.ExchangeAdapter,
+    *,
+    execute_testnet: bool,
+    ledger: OrderLedger,
+    strategy_id: str,
+) -> ec.VenueAdapter:
+    """Wrap live Testnet adapter in ``TestnetExecutorVenueAdapter`` or adapt ``DryRunAdapter`` cleanly."""
+    if execute_testnet:
+        if isinstance(adapter, ec.TestnetExecutorVenueAdapter):
+            return adapter
+        return ec.TestnetExecutorVenueAdapter(
+            inner=adapter,
+            ledger=ledger,
+            strategy_id=strategy_id,
+        )
+    if isinstance(adapter, ex.DryRunAdapter):
+        if not hasattr(adapter, "mode"):
+            adapter.mode = "dry_run"  # type: ignore[attr-defined]
+        if not hasattr(adapter, "is_agent_wallet"):
+            adapter.is_agent_wallet = None  # type: ignore[attr-defined]
+    return adapter  # type: ignore[return-value]
+
+
+def _resolve_boot_recent_fills(
+    *,
+    recent_fills: list[dict[str, Any]] | None,
+    adapter: Any,
+    venue_adapter: Any,
+    account: ex.AccountSnapshot,
+) -> list[dict[str, Any]] | None:
+    """Resolve exchange fills for boot reconciliation (explicit arg -> ``account.recent_fills`` -> adapter)."""
+    if recent_fills is not None:
+        return recent_fills
+    acct_fills = getattr(account, "recent_fills", None)
+    if isinstance(acct_fills, list):
+        return [row for row in acct_fills if isinstance(row, dict)]
+    for candidate in (venue_adapter, adapter, getattr(venue_adapter, "_inner", None)):
+        fetch_fn = getattr(candidate, "fetch_fills", None)
+        if callable(fetch_fn):
+            try:
+                fetched = fetch_fn()
+                if isinstance(fetched, list):
+                    return [row for row in fetched if isinstance(row, dict)]
+            except Exception:
+                pass
+    return None
+
+
+def run_executor_with_v2_core(
+    *,
+    account: ex.AccountSnapshot,
+    target_weights: dict[str, float],
+    meta: dict[str, ex.AssetSpec],
+    bbo: dict[str, tuple[float, float, int]],
+    adapter: ex.ExchangeAdapter,
+    limits: ex.RiskLimits,
+    data_root: Path,
+    execute_testnet: bool = False,
+    strategy_id: str = "testnet_executor",
+    asset_ctxs: dict[str, Any] | None = None,
+    reference_px: dict[str, float] | None = None,
+    foreign_coins: set[str] | None = None,
+    foreign_order_oids: set[int] | None = None,
+    recent_fills: list[dict[str, Any]] | None = None,
+    circuit_breaker_data_root: Path | None = None,
+    max_pos_drift_usd: float = 25.0,
+    cycle_id: str | int | None = None,
+    now_ms: int | None = None,
+    **rebalance_kwargs: Any,
+) -> dict[str, Any]:
+    """Route a Testnet/dry-run rebalance cycle through Architecture v2.1 ``ExecutionCore``.
+
+    Opens the worker-side SQLite WAL ``OrderLedger`` at ``default_order_ledger_path(data_root)``,
+    builds an ``InstrumentRegistry`` from already-fetched Testnet ``asset_ctxs``/``meta``/``bbo``
+    (zero extra network calls), wraps live adapters in ``TestnetExecutorVenueAdapter``, runs
+    fail-closed ``reconcile_on_boot()`` on live tracked state (with cold-start migration grace on
+    a brand-new empty ledger), executes via ``core.execute_rebalance(...)``, and atomically exports
+    ``data_root / "hl_order_ledger" / "summary.json"`` for ``:ro`` backend consumers.
+    """
+    ts_now = int(now_ms if now_ms is not None else time.time() * 1000)
+    eff_strategy_id = str(strategy_id or "testnet_executor").strip() or "testnet_executor"
+    ledger_path = default_order_ledger_path(data_root)
+    summary_json_path = ledger_path.parent / "summary.json"
+
+    hold_only_pair_coins = _compute_hold_only_pair_coins(
+        account=account,
+        target_weights=target_weights,
+        pair_groups=rebalance_kwargs.get("pair_groups"),
+        bbo=bbo,
+        reference_px=reference_px,
+    )
+    registry, eligibility_policy = _build_testnet_instrument_registry(
+        asset_ctxs=asset_ctxs,
+        meta=meta,
+        bbo=bbo,
+        limits=limits,
+        hold_only_pair_coins=hold_only_pair_coins,
+        ts_ms=ts_now,
+    )
+
+    with OrderLedger(ledger_path) as ledger:
+        venue_adapter = _prepare_v2_venue_adapter(
+            adapter,
+            execute_testnet=execute_testnet,
+            ledger=ledger,
+            strategy_id=eff_strategy_id,
+        )
+        core = ec.ExecutionCore(
+            adapter=venue_adapter,
+            registry=registry,
+            ledger=ledger,
+            eligibility_policy=eligibility_policy,
+            strategy_id=eff_strategy_id,
+        )
+
+        boot_report = None
+        if execute_testnet:
+            foreign_c = {str(c) for c in (foreign_coins or set()) if c}
+            foreign_oids = {int(o) for o in (foreign_order_oids or set())}
+            has_tracked_state = bool(
+                ledger.get_open_orders(venue=venue_adapter.mode)
+                or ledger.get_net_positions(venue=venue_adapter.mode)
+            )
+            has_non_foreign_exchange_state = any(
+                c not in foreign_c and abs(float(sz or 0.0)) > 1e-12
+                for c, sz in account.positions_sz.items()
+            ) or any(
+                isinstance(oo, dict)
+                and str(oo.get("coin") or "") not in foreign_c
+                and ex.safe_int(oo.get("oid")) not in foreign_oids
+                for oo in account.open_orders
+            )
+            # Strictly fail closed whenever the ledger already tracks open orders or net positions,
+            # or when a fresh ledger boots against a flat exchange. On brand-new empty ledger cold-start
+            # with pre-existing exchange positions/orders, skip spurious migration halt.
+            if has_tracked_state or not has_non_foreign_exchange_state:
+                mark_prices = _build_mark_prices(
+                    account=account,
+                    asset_ctxs=asset_ctxs,
+                    bbo=bbo,
+                    reference_px=reference_px,
+                )
+                eff_recent_fills = _resolve_boot_recent_fills(
+                    recent_fills=recent_fills,
+                    adapter=adapter,
+                    venue_adapter=venue_adapter,
+                    account=account,
+                )
+                boot_report = core.reconcile_on_boot(
+                    exchange_open_orders=account.open_orders,
+                    exchange_positions=account.positions_sz,
+                    recent_fills=eff_recent_fills,
+                    foreign_coins=foreign_coins,
+                    foreign_order_oids=foreign_order_oids,
+                    max_pos_drift_usd=max_pos_drift_usd,
+                    mark_prices=mark_prices,
+                    now_ms=ts_now,
+                )
+
+        call_kwargs: dict[str, Any] = dict(rebalance_kwargs)
+        if asset_ctxs is not None and "asset_ctxs" not in call_kwargs:
+            call_kwargs["asset_ctxs"] = asset_ctxs
+        if reference_px is not None and "reference_px" not in call_kwargs:
+            call_kwargs["reference_px"] = reference_px
+        if foreign_coins is not None and "foreign_coins" not in call_kwargs:
+            call_kwargs["foreign_coins"] = foreign_coins
+        if foreign_order_oids is not None and "foreign_order_oids" not in call_kwargs:
+            call_kwargs["foreign_order_oids"] = foreign_order_oids
+        if circuit_breaker_data_root is not None and "data_root" not in call_kwargs:
+            call_kwargs["data_root"] = circuit_breaker_data_root
+
+        orig_ec_exec = ec.execute_rebalance_cycle
+        needs_sync = orig_ec_exec is not ex.execute_rebalance_cycle
+        if needs_sync:
+            ec.execute_rebalance_cycle = ex.execute_rebalance_cycle  # type: ignore[assignment]
+        try:
+            result = core.execute_rebalance(
+                account=account,
+                target_weights=target_weights,
+                meta=meta,
+                bbo=bbo,
+                limits=limits,
+                cycle_id=cycle_id,
+                now_ms=ts_now,
+                summary_json_path=summary_json_path,
+                **call_kwargs,
+            )
+        finally:
+            if needs_sync:
+                ec.execute_rebalance_cycle = orig_ec_exec  # type: ignore[assignment]
+
+        if not summary_json_path.is_file():
+            ledger.export_summary_json(summary_json_path, now_ms=ts_now)
+
+        core_meta = result.get("execution_core")
+        if isinstance(core_meta, dict):
+            core_meta["boot_reconciliation"] = boot_report.to_dict() if boot_report is not None else None
+            core_meta["ledger_summary_path"] = str(summary_json_path)
+            core_meta["registry_enabled"] = registry is not None
+        return result
 
 
 @app.command()
@@ -343,6 +776,11 @@ def main(
         False,
         "--watchdog-only/--no-watchdog-only",
         help="Protective reduce-only watchdog mode: never opens new entries; unwinds kill-switch/stop-loss/orphans/unhedged delta only",
+    ),
+    use_execution_core: bool = typer.Option(
+        True,
+        "--use-execution-core/--no-use-execution-core",
+        help="Route execution through v2.1 ExecutionCore + SQLite WAL OrderLedger + reconcile_on_boot() (env HL_USE_EXECUTION_CORE)",
     ),
 ) -> None:
     _load_dotenv(ROOT / ".env")
@@ -592,6 +1030,17 @@ def main(
         if audit_log is not None
         else ((hwm_state.parent / "hl_testnet_audit.jsonl") if execute_testnet else None)
     )
+    eff_use_execution_core = bool(use_execution_core)
+    raw_use_core = os.getenv("HL_USE_EXECUTION_CORE")
+    if eff_use_execution_core and raw_use_core is not None and raw_use_core.strip():
+        eff_use_execution_core = _env_flag("HL_USE_EXECUTION_CORE", True)
+    default_hwm = ROOT / "data/paper/hl_testnet_hwm.json"
+    if eff_audit_log is not None:
+        ledger_data_root = eff_audit_log.parent
+    elif hwm_state != default_hwm:
+        ledger_data_root = hwm_state.parent
+    else:
+        ledger_data_root = paper_root
     with httpx.Client(timeout=15.0) as client:
         meta = ex.fetch_testnet_meta(client)
         # Keep only coins listed on Hyperliquid Testnet (and skip isolated-only coins unless opted in)
@@ -1272,6 +1721,52 @@ def main(
     if watchdog_only:
         exec_kwargs["watchdog_reduce_only"] = True
 
+    def _run_rebalance_cycle(extra_kwargs: dict[str, Any]) -> dict[str, Any]:
+        common_kwargs: dict[str, Any] = {
+            "high_water_mark_usd": hwm,
+            "audit_log_path": eff_audit_log,
+            "funding_apr_by_coin": funding_apr_by_coin,
+            "skipped_unquoted_coins": skipped_unquoted,
+            "book_tops": book_tops,
+            "reference_px": reference_px,
+            "foreign_order_oids": mm_order_oids,
+            "foreign_coins": foreign_coin_set,
+            "orphan_target_weights": intended_targets,
+            "oracle_equity_usd": oracle_eq,
+            "capital_base_usd": capital_base,
+            "book_depth_usd": book_depth_usd,
+            "blocked_entry_coins": h6_blocked | liq_blocked | allowlist_blocked,
+            "asset_ctxs": asset_ctxs,
+            "pair_groups": sa_final_pairs if uses_stat_arb else None,
+            "pair_controller_state_path": (
+                eff_audit_log.with_name("pair_controller_state.json") if eff_audit_log is not None else None
+            ),
+            "paper_universe": sorted(all_raw_target_coins) if targets is None else None,
+            **extra_kwargs,
+        }
+        if eff_use_execution_core:
+            return run_executor_with_v2_core(
+                account=account,
+                target_weights=valid_targets,
+                meta=meta,
+                bbo=bbo,
+                adapter=adapter,
+                limits=limits,
+                data_root=ledger_data_root,
+                execute_testnet=execute_testnet,
+                strategy_id=eff_src,
+                **common_kwargs,
+            )
+        return ex.execute_rebalance_cycle(
+            account,
+            valid_targets,
+            meta,
+            bbo,
+            adapter,
+            limits=limits,
+            **common_kwargs,
+        )
+
     cycle_lock_cm = (
         ex.hwm_file_lock(hwm_state.with_name("testnet_executor_cycle"))
         if execute_testnet
@@ -1313,35 +1808,15 @@ def main(
             )
             wd_sl_triggered = bool(pre_sl_active_coins and any(c in wd_managed_pos for c in pre_sl_active_coins))
             if wd_violations or wd_orphans or wd_sl_triggered:
-                result = ex.execute_rebalance_cycle(
-                    account,
-                    valid_targets,
-                    meta,
-                    bbo,
-                    adapter,
-                    limits=limits,
-                    high_water_mark_usd=hwm,
-                    audit_log_path=eff_audit_log,
-                    funding_apr_by_coin=funding_apr_by_coin,
-                    skipped_unquoted_coins=skipped_unquoted,
-                    book_tops=book_tops,
-                    reference_px=reference_px,
-                    foreign_order_oids=mm_order_oids,
-                    foreign_coins=foreign_coin_set,
-                    orphan_target_weights=intended_targets,
-                    oracle_equity_usd=oracle_eq,
-                    capital_base_usd=capital_base,
-                    book_depth_usd=book_depth_usd,
-                    blocked_entry_coins=h6_blocked | liq_blocked | allowlist_blocked,
-                    asset_ctxs=asset_ctxs,
-                    pair_groups=sa_final_pairs if uses_stat_arb else None,
-                    pair_controller_state_path=(
-                        eff_audit_log.with_name("pair_controller_state.json") if eff_audit_log is not None else None
-                    ),
-                    paper_universe=sorted(all_raw_target_coins) if targets is None else None,
-                    **exec_kwargs,
-                )
+                result = _run_rebalance_cycle(exec_kwargs)
             else:
+                if eff_use_execution_core:
+                    wd_ledger_path = default_order_ledger_path(ledger_data_root)
+                    with OrderLedger(wd_ledger_path) as wd_ledger:
+                        wd_ledger.export_summary_json(
+                            wd_ledger_path.parent / "summary.json",
+                            now_ms=int(time.time() * 1000),
+                        )
                 result = {
                     "mode": "testnet_live" if execute_testnet else "dry_run",
                     "status": "watchdog_flat" if not wd_managed_pos else "watchdog_ok",
@@ -1378,34 +1853,7 @@ def main(
                     exec_kwargs["fetch_book_depth_fn"] = lambda cs: {
                         c: _seq_depth_cache[c] for c in cs if c in _seq_depth_cache
                     }
-                result = ex.execute_rebalance_cycle(
-                    account,
-                    valid_targets,
-                    meta,
-                    bbo,
-                    adapter,
-                    limits=limits,
-                    high_water_mark_usd=hwm,
-                    audit_log_path=eff_audit_log,
-                    funding_apr_by_coin=funding_apr_by_coin,
-                    skipped_unquoted_coins=skipped_unquoted,
-                    book_tops=book_tops,
-                    reference_px=reference_px,
-                    foreign_order_oids=mm_order_oids,
-                    foreign_coins=foreign_coin_set,
-                    orphan_target_weights=intended_targets,
-                    oracle_equity_usd=oracle_eq,
-                    capital_base_usd=capital_base,
-                    book_depth_usd=book_depth_usd,
-                    blocked_entry_coins=h6_blocked | liq_blocked | allowlist_blocked,
-                    asset_ctxs=asset_ctxs,
-                    pair_groups=sa_final_pairs if uses_stat_arb else None,
-                    pair_controller_state_path=(
-                        eff_audit_log.with_name("pair_controller_state.json") if eff_audit_log is not None else None
-                    ),
-                    paper_universe=sorted(all_raw_target_coins) if targets is None else None,
-                    **exec_kwargs,
-                )
+                result = _run_rebalance_cycle(exec_kwargs)
         post_sl_targets = result.get("target_weights") if isinstance(result.get("target_weights"), dict) else valid_targets
         has_paired_targets = any(w > 1e-9 for w in post_sl_targets.values()) and any(
             w < -1e-9 for w in post_sl_targets.values()
@@ -1419,6 +1867,7 @@ def main(
             and cycle_status not in ("kill_switch_triggered", "halted", "circuit_breaker_halted", "error")
             and derisk_mode not in ("halt", "flatten", "reduce_only", "orphan_unwind_only")
             and not cycle_violations
+            and not bool(result.get("boot_reconciliation_halted"))
         )
         has_open_managed_pos = False
         residual_delta_pct_nav = 0.0

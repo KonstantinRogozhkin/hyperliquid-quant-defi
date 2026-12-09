@@ -1681,7 +1681,12 @@ def test_f9_cross_dex_maker_blocks_breakeven_gt_24h(
     e2e_base_now_ms: int,
 ) -> None:
     bf = h.make_book_fetcher({"ETH": h.make_l2_book(2500.0, spread_bps=2.0)})
-    cfg = xdp.CrossDexPaperConfig(use_hl_maker_fee=True, use_passive_alo=True, enable_extended=True)
+    cfg = xdp.CrossDexPaperConfig(
+        use_hl_maker_fee=True,
+        use_passive_alo=True,
+        enable_extended=True,
+        streak_relaxed_max_breakeven_hours=24.0,
+    )
     hl_q = {"ETH": h.make_dex_quote("hyperliquid", "ETH", mark_px=2500.0, funding_apr_pct=38.0)}
     ext_q = {"ETH": h.make_dex_quote("extended", "ETH", mark_px=2500.0, funding_apr_pct=5.0)}
     for idx in range(2):
@@ -2202,6 +2207,7 @@ def test_f12_stat_arb_cointegration_break_filter(
         enable_stationarity_filter=True,
         max_adf_tstat=-2.86,
         max_hurst=0.45,
+        stationarity_min_reversion_prob=0.50,
     )
     c_a, c_b = h.make_cointegrated_candles(n_bars=90, shock_z=2.3, seed=7)
     d_a, d_b = h.make_divergent_candles(n_bars=90, drift_per_bar=0.008, seed=42)
@@ -2228,6 +2234,7 @@ def test_f12_stat_arb_rolling_vol_jump_filter(
     cfg = h.build_config_if_supported(
         sa.StatArbPaperConfig,
         enable_stationarity_filter=True,
+        stationarity_min_reversion_prob=0.50,
         enable_vol_jump_exit=True,
         vol_jump_exit_mult=2.5,
         one_way_cost_bps=1.5,

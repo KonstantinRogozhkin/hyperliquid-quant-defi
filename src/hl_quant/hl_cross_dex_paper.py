@@ -22,6 +22,7 @@ from datetime import datetime, timezone
 import html
 import json
 import math
+import os
 from pathlib import Path
 import statistics
 import time
@@ -32,6 +33,14 @@ import pandas as pd
 
 from hl_quant import cross_dex_scanner as cds
 from hl_quant import persistence_clock as pc
+from hl_quant.common.config_loader import (
+    build_eligibility_policy_from_config,
+    load_instruments_config,
+)
+from hl_quant.data.market_data_bus import (
+    extract_mids_and_ctxs_from_bus,
+    load_fresh_bus_snapshot,
+)
 from hl_quant.execution_stress import (
     compute_top5_book_depth_usd,
     evaluate_settlement_timing_overlay,
@@ -48,10 +57,14 @@ from hl_quant.hl_telemetry_diagnostics import (
     record_gate_rejection,
     update_position_excursion,
 )
-from hl_quant.persistence_clock import streak_count, update_streak_map
+from hl_quant.instrument_registry import canonicalize_coin
+from hl_quant.persistence_clock import effective_spacing_ms, streak_count, update_streak_map
 
 
 NAV_GUARD_CONFIRM_MS = 3_600_000
+DEFAULT_TOXIC_BLACKLIST: frozenset[str] = frozenset(
+    {"WLFI", "TRUMP", "FARTCOIN", "PUMP", "MELANIA", "LIT"}
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -69,6 +82,7 @@ class CrossDexPaperConfig:
     max_breakeven_hours: float | None = None  # None -> auto 24h (maker) / 36h (taker)
     max_breakeven_hours_maker: float = 24.0  # F9: max breakeven hours under ALO maker
     max_breakeven_hours_taker: float = 36.0  # F9: max breakeven hours under taker
+    streak_relaxed_max_breakeven_hours: float = 36.0  # Relaxed breakeven cap (h) for confirmed persistence (streak >= 2)
     hl_fee_bps: float = 4.5  # HL Tier-0 taker fee
     hl_maker_fee_bps: float = 1.5  # HL passive ALO maker fee
     use_hl_maker_fee: bool = True  # F11: default passive HL ALO maker leg
@@ -110,6 +124,10 @@ class CrossDexPaperConfig:
     hard_flip_apr_pct: float = -20.0  # F7: confirmed negative funding flip threshold (%)
     emergency_flip_apr_pct: float = -50.0  # F7: 1-tick immediate exit on deep negative funding flip
     hard_flip_confirm_ticks: int = 2  # F7: consecutive negative-flip ticks when > emergency_flip_apr_pct
+    sustained_negative_apr_pct: float = -10.0  # Close clearly negative carry after consecutive ticks once EWMA collapses
+    sustained_negative_confirm_ticks: int = 2  # Consecutive spaced ticks at <= sustained_negative_apr_pct with collapsed EWMA
+    sustained_negative_min_hold_hours: float = 8.0  # Min hold/bleed hours (>6h dip guard) before sustained-negative-spread exit fires
+    sustained_negative_ewma_max_apr_pct: float = 0.0  # Require EWMA spread <= this ceiling so transient 1-tick noise is ignored
     ewma_exit_apr_pct: float = -18.0  # F7: EWMA(8h) sustained inversion exit threshold (%)
     exit_review_window_hours: float = 12.0  # F7: review window (8-12h) for holding loss vs exit cost
     exit_cost_bleed_ratio: float = 1.0  # F7: close soft exit only if holding loss > ratio * exit_cost
@@ -144,6 +162,10 @@ class CrossDexPaperConfig:
     idle_cash_lending_apr_pct: float | None = None  # None auto-resolves live Tier-0 APR via resolve_live_reserve_benchmark_apr
     margin_buffer_share: float = 0.10  # F4: retain <= 10% free cash buffer when positions open
     blacklisted_pairs: tuple[str, ...] = ()
+    enforce_canonical_blacklist: bool = False  # Live CLI enables True to enforce config/instruments.yaml canonical blacklist
+    respect_blacklist_ttl: bool = False  # Opt-in: graduate expired ttl_review_eligible entries in config/instruments.yaml
+    enable_underwater_slot_rotation: bool = True  # Rotate underwater slots (ROE/APR <= Tier-0) when streak>=2 replacement pays back
+    underwater_rotate_min_hold_hours: float = 4.0  # Min hold hours before rotating an underwater slot
     enable_two_tier_exit_hysteresis: bool = False
     exit_ewma_apr_threshold: float = -5.0
     exit_ewma_half_life_hours: float = 12.0
@@ -169,9 +191,13 @@ class CrossDexPaperConfig:
     settlement_overlay_min_apr_pct: float = 40.0
     # Passive underwater ROE exit parity with CEXxDEX/HIP-3
     enable_underwater_roe_exit: bool = False
-    underwater_roe_exit_min_hold_hours: float = 12.0
+    underwater_roe_exit_min_hold_hours: float = 6.0
     underwater_roe_exit_gap_apr_pct: float = 3.0
     underwater_roe_exit_cost_mult: float = 1.5
+    # Opt-in H3 stepped soft-persistence starter clip (default False; honors HL_ENABLE_SOFT_PERSISTENCE_ENTRY)
+    enable_soft_persistence_entry: bool | None = None
+    soft_persistence_starter_scale: float = 0.35
+    soft_persistence_hurdle_mult: float = 1.25
 
     @property
     def use_alo_maker_active(self) -> bool:
@@ -225,6 +251,33 @@ class CrossDexPaperConfig:
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
+
+
+def _soft_persistence_env_enabled() -> bool:
+    return os.environ.get("HL_ENABLE_SOFT_PERSISTENCE_ENTRY", "").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }
+
+
+def _resolve_soft_persistence_tier0_roe_floor_pct(
+    eff_idle_apr_pct: float,
+    data_root: Path,
+    *,
+    fallback_floor_pct: float = 7.0,
+) -> float:
+    """Return strict Tier-0 ROE floor (%) for soft-persistence starter entries (INV-04 guard)."""
+    tier0_apr = float(eff_idle_apr_pct) if eff_idle_apr_pct > 0.0 else 0.0
+    if tier0_apr <= 0.0:
+        tier0_apr = float(
+            resolve_live_reserve_benchmark_apr(
+                data_root,
+                default_tier0_apr_pct=fallback_floor_pct,
+            )[0]
+        )
+    return max(tier0_apr, float(fallback_floor_pct))
 
 
 def _f(v: object, default: float = 0.0) -> float:
@@ -281,7 +334,7 @@ def _sanitize_cross_dex_position(raw_pos: dict[str, Any], cfg: CrossDexPaperConf
     pos["persistence_streak"] = max(0, _int_safe(pos.get("persistence_streak"), 0))
     pos["combo_persistence_streak"] = max(0, _int_safe(pos.get("combo_persistence_streak"), 0))
     pos["missing_quote_ticks"] = max(0, _int_safe(pos.get("missing_quote_ticks"), 0))
-    for streak_k in ("missing_streak", "hard_flip_streak", "ewma_exit_streak", "low_apr_streak", "underwater_roe_streak"):
+    for streak_k in ("missing_streak", "hard_flip_streak", "sustained_neg_streak", "ewma_exit_streak", "low_apr_streak", "underwater_roe_streak"):
         if streak_k in pos:
             pos[streak_k] = _sanitize_streak_val(pos.get(streak_k))
     for opt_k in ("limit_px", "entry_hl_limit_px", "entry_other_limit_px", "entry_alo_fill_prob", "mae_bps", "mfe_bps"):
@@ -330,6 +383,99 @@ def _sanitize_cross_dex_position(raw_pos: dict[str, Any], cfg: CrossDexPaperConf
         if isinstance(v, float) and not math.isfinite(v):
             pos[k] = 0.0
     return pos
+
+
+def _expired_ttl_blacklist_symbols(now_ms: int | None) -> set[str]:
+    """Return symbols in ``toxic_blacklist_meta`` whose review TTL has elapsed and are eligible for graduation."""
+    if not now_ms or now_ms <= 0:
+        return set()
+    try:
+        doc = load_instruments_config()
+    except Exception:
+        return set()
+    meta = doc.get("toxic_blacklist_meta")
+    if not isinstance(meta, dict):
+        return set()
+    graduated: set[str] = set()
+    for sym, info in meta.items():
+        if not isinstance(info, dict):
+            continue
+        if str(info.get("evidence_status") or "").strip().lower() != "ttl_review_eligible":
+            continue
+        added_raw = str(info.get("added_at") or "").strip()
+        try:
+            ttl_days = float(info.get("ttl_days") or 0.0)
+        except (TypeError, ValueError):
+            continue
+        if not added_raw or not math.isfinite(ttl_days) or ttl_days <= 0.0:
+            continue
+        try:
+            added_dt = datetime.fromisoformat(added_raw.replace("Z", "+00:00"))
+            if added_dt.tzinfo is None:
+                added_dt = added_dt.replace(tzinfo=timezone.utc)
+            expiry_ms = int(added_dt.timestamp() * 1000.0 + ttl_days * 86_400_000.0)
+        except ValueError:
+            continue
+        if int(now_ms) >= expiry_ms:
+            sym_u = str(sym).strip().upper()
+            if sym_u:
+                graduated.add(sym_u)
+                canon = canonicalize_coin(sym_u)
+                if canon:
+                    graduated.add(canon.upper())
+    return graduated
+
+
+def _resolve_canonical_blacklist(
+    cfg: CrossDexPaperConfig,
+    *,
+    now_ms: int | None = None,
+) -> frozenset[str]:
+    """Resolve canonical toxic/illiquid blacklist from ``config/instruments.yaml`` + ``cfg.blacklisted_pairs``."""
+    coins: set[str] = set()
+    if cfg.enforce_canonical_blacklist:
+        try:
+            policy = build_eligibility_policy_from_config()
+            if policy.blacklist:
+                coins.update(str(b).strip().upper() for b in policy.blacklist if str(b).strip())
+            else:
+                coins.update(DEFAULT_TOXIC_BLACKLIST)
+        except Exception:
+            coins.update(DEFAULT_TOXIC_BLACKLIST)
+        if cfg.respect_blacklist_ttl:
+            coins.difference_update(_expired_ttl_blacklist_symbols(now_ms))
+    for raw in cfg.blacklisted_pairs:
+        s = str(raw or "").strip()
+        if not s:
+            continue
+        coins.add(s.upper())
+        if "@" not in s:
+            canon = canonicalize_coin(s)
+            if canon:
+                coins.add(canon.upper())
+    return frozenset(coins)
+
+
+def _is_underwater_rotatable_pos(
+    pos_d: dict[str, Any],
+    *,
+    tier0_apr_pct: float,
+    default_slot_usd: float,
+    default_lev: float,
+    min_hold_h: float,
+) -> bool:
+    """Return True if an open slot is underwater vs Tier-0 (ROE < Tier-0 or live APR <= Tier-0) and past min hold."""
+    if bool(pos_d.get("split_margin_leg_liquidated")):
+        return False
+    if _f(pos_d.get("hours_held"), 0.0) < max(0.0, float(min_hold_h)):
+        return False
+    p_ntl = max(1.0, _f(pos_d.get("leg_notional_usd"), default_slot_usd))
+    p_apr = _f(pos_d.get("live_spread_apr_pct"), 0.0)
+    p_lev = max(_f(pos_d.get("per_leg_leverage"), default_lev), 1.0)
+    p_margin = max(1.0, _f(pos_d.get("margin_locked_usd"), 2.0 * p_ntl / p_lev))
+    p_live_roe = (p_apr * p_ntl) / p_margin
+    excess_roe_vs_tier0 = p_live_roe - float(tier0_apr_pct)
+    return bool(excess_roe_vs_tier0 < 0.0 or p_apr <= float(tier0_apr_pct))
 
 
 def _load_or_init_state(state_path: Path, cfg: CrossDexPaperConfig) -> dict[str, Any]:
@@ -653,6 +799,66 @@ def settled_funding_by_position(
     return out
 
 
+def _bus_enabled() -> bool:
+    return os.environ.get("HL_MARKET_DATA_BUS_ENABLED", "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def fetch_hyperliquid_quotes_with_bus(
+    client: httpx.Client | None,
+    *,
+    info_url: str = cds.HL_INFO_URL,
+    bus_snapshot: dict[str, Any] | None = None,
+    bus_data_root: Path | None = None,
+    max_age_s: float = 30.0,
+    now_ms: int | None = None,
+) -> dict[str, cds.DexMarketQuote]:
+    """Read Hyperliquid perp quotes from a fresh shared MarketDataBus snapshot, falling back to REST."""
+    if bus_snapshot is not None or bus_data_root is not None or _bus_enabled():
+        snap = bus_snapshot
+        if snap is None:
+            snap = load_fresh_bus_snapshot(bus_data_root, max_age_s=max_age_s, now_ms=now_ms)
+            if snap is None and bus_data_root is not None and _bus_enabled():
+                snap = load_fresh_bus_snapshot(None, max_age_s=max_age_s, now_ms=now_ms)
+        if snap is not None:
+            mids, ctxs = extract_mids_and_ctxs_from_bus(snap)
+            ref_sec = int((now_ms / 1000.0) if now_ms is not None else time.time())
+            next_funding_ms = ((ref_sec // 3600) + 1) * 3_600_000
+            out: dict[str, cds.DexMarketQuote] = {}
+            for raw_coin, ctx in ctxs.items():
+                mark = _f(ctx.get("mark_px"), _f(mids.get(raw_coin)))
+                funding_raw = ctx.get("funding_rate_h", ctx.get("funding"))
+                oi_raw = ctx.get("oi_usd")
+                vol_raw = ctx.get("day_vol_usd")
+                if mark <= 0 or funding_raw is None or oi_raw is None or vol_raw is None:
+                    continue
+                oi_usd = _f(oi_raw)
+                day_vol_usd = _f(vol_raw)
+                if oi_usd <= 0 or day_vol_usd <= 0:
+                    continue
+                rate_h = _f(funding_raw)
+                coin = cds._normalize_coin(raw_coin)
+                oracle_px = _f(ctx.get("oracle_px"))
+                spread_raw = ctx.get("spread_bps")
+                out[coin] = cds.DexMarketQuote(
+                    dex="hyperliquid",
+                    coin=coin,
+                    raw_symbol=raw_coin,
+                    mark_px=mark,
+                    funding_rate_h=rate_h,
+                    funding_apr_pct=rate_h * cds.HOURS_PER_YEAR * 100.0,
+                    day_vol_usd=day_vol_usd,
+                    oi_usd=oi_usd,
+                    spread_bps=_f(spread_raw) if spread_raw is not None else None,
+                    oracle_px=oracle_px if oracle_px > 0 else None,
+                    funding_interval_h=1.0,
+                    next_funding_ms=next_funding_ms,
+                )
+            if out:
+                return out
+    assert client is not None
+    return cds.fetch_hyperliquid_quotes(client, info_url=info_url)
+
+
 def run_cross_dex_paper_tick(
     client: httpx.Client,
     *,
@@ -670,8 +876,41 @@ def run_cross_dex_paper_tick(
     book_fetcher: Any = None,
     exit_only: bool = False,
     info_url: str = cds.HL_INFO_URL,
+    bus_snapshot: dict[str, Any] | None = None,
+    bus_data_root: Path | None = None,
+    enable_soft_persistence_entry: bool | None = None,
+    soft_persistence_starter_scale: float | None = None,
+    soft_persistence_hurdle_mult: float | None = None,
 ) -> dict[str, Any]:
     """Run one idempotent Hyperliquid × Lighter × Extended L2 paper tick and update the ledger."""
+    eff_soft_persist_enabled = (
+        bool(enable_soft_persistence_entry)
+        if enable_soft_persistence_entry is not None
+        else (
+            bool(cfg.enable_soft_persistence_entry)
+            if cfg.enable_soft_persistence_entry is not None
+            else _soft_persistence_env_enabled()
+        )
+    )
+    eff_soft_persist_scale = max(
+        0.05,
+        min(
+            1.0,
+            float(
+                soft_persistence_starter_scale
+                if soft_persistence_starter_scale is not None
+                else cfg.soft_persistence_starter_scale
+            ),
+        ),
+    )
+    eff_soft_persist_hurdle_mult = max(
+        1.0,
+        float(
+            soft_persistence_hurdle_mult
+            if soft_persistence_hurdle_mult is not None
+            else cfg.soft_persistence_hurdle_mult
+        ),
+    )
     ts_ms = int(now_ms if now_ms is not None else time.time() * 1000)
     state_dir.mkdir(parents=True, exist_ok=True)
     state_path = state_dir / "state.json"
@@ -732,7 +971,17 @@ def run_cross_dex_paper_tick(
 
     from hl_quant.hl_mm_avellaneda_stoikov import compute_passive_execution_quote
 
-    hl_q = hl_quotes if hl_quotes is not None else cds.fetch_hyperliquid_quotes(client, info_url=info_url)
+    hl_q = (
+        hl_quotes
+        if hl_quotes is not None
+        else fetch_hyperliquid_quotes_with_bus(
+            client,
+            info_url=info_url,
+            bus_snapshot=bus_snapshot,
+            bus_data_root=bus_data_root or (state_dir.parent if _bus_enabled() else None),
+            now_ms=ts_ms,
+        )
+    )
     lt_q = lighter_quotes if lighter_quotes is not None else cds.fetch_lighter_quotes(client)
     if extended_quotes is not None:
         ext_q = extended_quotes
@@ -926,6 +1175,13 @@ def run_cross_dex_paper_tick(
         pos["last_accrual_ms"] = ts_ms
         pos["raw_hl_symbol"] = str(pos.get("raw_hl_symbol") or h.raw_symbol or coin)
         raw_hl_sym = pos["raw_hl_symbol"]
+        raw_other_sym = str(getattr(oth, "raw_symbol", "") or pos.get("raw_other_symbol") or "").strip()
+        if raw_other_sym:
+            pos["raw_other_symbol"] = raw_other_sym
+        if other_dex == "lighter":
+            lt_mid = raw_other_sym.split(":", 1)[-1].strip() if ":" in raw_other_sym else raw_other_sym
+            if lt_mid.isdigit():
+                pos["other_market_id"] = lt_mid
         hl_notional = hl_qty * cur_hl_px
         oth_notional = oth_qty * cur_oth_px
         settled_val = settled_hl.get((eff_start, raw_hl_sym), settled_hl.get(raw_hl_sym))
@@ -1200,6 +1456,7 @@ def run_cross_dex_paper_tick(
             is_forced_liq
             or r_low.startswith("hard_")
             or r_low.startswith("emergency_")
+            or r_low.startswith("sustained_neg_")
             or "liq" in r_low
             or "oracle_div" in r_low
             or "missing" in r_low
@@ -1319,6 +1576,7 @@ def run_cross_dex_paper_tick(
                 "exit_other_limit_px": exit_other_limit_px,
                 "post_only_safe": exit_post_only_safe,
                 "direction": c_pos["direction"],
+                "short_hl": bool(_f(c_pos.get("hl_sign"), -1.0) < 0.0),
                 "leg_notional_usd": notional,
                 "spread_apr_pct": c_live_dir_apr,
                 "l2_slip_bps": round(l2_slip, 2),
@@ -1351,6 +1609,7 @@ def run_cross_dex_paper_tick(
         closed_this_tick.add(close_coin)
         return True
 
+    exit_blacklist = _resolve_canonical_blacklist(cfg, now_ms=ts_ms)
     for coin in (list(positions.keys()) if not nav_guard_triggered else []):
         pos = positions[coin]
         other_dex = str(pos.get("other_dex") or "lighter")
@@ -1358,9 +1617,19 @@ def run_cross_dex_paper_tick(
         h = hl_q.get(coin)
         oth = (venue_quotes.get(other_dex) or {}).get(coin)
         exit_reason = ""
+        coin_upper_ex = str(coin).strip().upper()
+        coin_canon_ex = canonicalize_coin(coin_upper_ex).upper()
+        pair_tag_ex = f"{coin_upper_ex}@{other_dex.strip().upper()}"
         if bool(pos.get("split_margin_leg_liquidated")):
             should_exit = True
             exit_reason = "split_margin_leg_liquidation"
+        elif (
+            coin_upper_ex in exit_blacklist
+            or coin_canon_ex in exit_blacklist
+            or pair_tag_ex in exit_blacklist
+        ):
+            should_exit = True
+            exit_reason = "blacklisted_pair"
         elif not h or not oth:
             if not venue_online:
                 # Venue feed outage: hold position untouched rather than force-closing on synthetic slippage.
@@ -1570,6 +1839,38 @@ def run_cross_dex_paper_tick(
                         pos.pop("low_apr_streak", None)
                         should_exit = False
 
+            # Sustained-negative-spread exit: prevent positions from bleeding clearly negative carry
+            # (e.g. <= -10% APR) behind 24h soft-exit / hysteresis guards or slow 24h-half-life EWMA inertia.
+            if not should_exit and float(cfg.sustained_negative_apr_pct) < 0.0:
+                if live_dir_apr <= float(cfg.sustained_negative_apr_pct):
+                    pos["sustained_neg_streak"] = pc.advance_streak(
+                        pos.get("sustained_neg_streak"),
+                        qualifies=True,
+                        now_ms=ts_ms,
+                        min_spacing_hours=cfg.min_streak_spacing_hours,
+                    )
+                    neg_streak_h = float(pos.get("neg_carry_streak_hours", 0.0))
+                    sustained_ewma_collapsed = pos_ewma <= float(cfg.sustained_negative_ewma_max_apr_pct)
+                    sustained_hyst_bleed_h = bool(
+                        cfg.enable_two_tier_exit_hysteresis
+                        and neg_streak_h
+                        >= max(
+                            float(cfg.sustained_negative_min_hold_hours),
+                            float(cfg.hysteresis_min_neg_hours),
+                        )
+                    )
+                    if (
+                        streak_count(pos["sustained_neg_streak"]) >= max(1, int(cfg.sustained_negative_confirm_ticks))
+                        and hours_held >= max(0.0, float(cfg.sustained_negative_min_hold_hours))
+                        and (sustained_ewma_collapsed or sustained_hyst_bleed_h)
+                    ):
+                        should_exit = True
+                        exit_reason = f"sustained_neg_spread({live_dir_apr:+.1f}%,ewma={pos_ewma:+.1f}%)"
+                else:
+                    pos.pop("sustained_neg_streak", None)
+            elif should_exit:
+                pos.pop("sustained_neg_streak", None)
+
             # Passive underwater ROE exit (evaluated uniformly across live_dir_apr regimes; resets on non-qualifying ticks)
             if not should_exit and cfg.enable_underwater_roe_exit:
                 locked_cap_uw = max(
@@ -1589,11 +1890,15 @@ def run_cross_dex_paper_tick(
                     * (14.0 / 365.0)
                     * locked_cap_uw
                 )
-                uw_cost_ok = paid_back_now or (
+                uw_shortfall_exceeds_cost = (
                     shortfall_14d_uw > max(1.0, float(cfg.underwater_roe_exit_cost_mult)) * max(est_exit_chk, 0.01)
                 )
+                uw_cost_ok = paid_back_now or uw_shortfall_exceeds_cost
+                eff_uw_min_hold_h = max(1.0, float(cfg.underwater_roe_exit_min_hold_hours))
+                if not (paid_back_now or uw_shortfall_exceeds_cost):
+                    eff_uw_min_hold_h = max(eff_uw_min_hold_h, payback_min_hold_h)
                 uw_qualifies = (
-                    hours_held >= max(1.0, float(cfg.underwater_roe_exit_min_hold_hours), payback_min_hold_h)
+                    hours_held >= eff_uw_min_hold_h
                     and live_roe_uw < (t0_bench_uw - float(cfg.underwater_roe_exit_gap_apr_pct))
                     and uw_cost_ok
                 )
@@ -1615,7 +1920,7 @@ def run_cross_dex_paper_tick(
             if (
                 cfg.enable_settlement_timing_overlay
                 and h is not None
-                and not str(exit_reason or "").startswith(("hard_", "split_margin_", "missing_"))
+                and not str(exit_reason or "").startswith(("hard_", "split_margin_", "missing_", "sustained_neg_"))
             ):
                 defer_exit, _defer_rsn = evaluate_settlement_timing_overlay(
                     ts_ms,
@@ -1666,7 +1971,7 @@ def run_cross_dex_paper_tick(
         for k, v in (state.get("spread_history_by_key") or {}).items()
     }
     hist_win = max(6, int(cfg.spread_history_window))
-    min_hist_spacing_ms = int(max(0.0, float(cfg.min_streak_spacing_hours)) * 3_600_000)
+    min_hist_spacing_ms = effective_spacing_ms(cfg.min_streak_spacing_hours)
     qualifying_keys: list[str] = []
     if not all_opps.empty:
         alpha = max(0.05, min(1.0, float(cfg.ewma_alpha)))
@@ -1693,7 +1998,7 @@ def run_cross_dex_paper_tick(
                 qualifying_keys.append(key)
     state["ewma_apr_by_key"] = ewma_apr_by_key
     state["spread_history_by_key"] = spread_hist_by_key
-    if nav_guard_triggered:
+    if nav_guard_triggered or exit_only:
         new_streaks = dict(state.get("spread_streaks") or {})
         combo_streaks = dict(state.get("combo_streaks") or {})
     else:
@@ -1733,12 +2038,33 @@ def run_cross_dex_paper_tick(
         "skipped_oi": 0,
     }
     stability_cache: dict[str, tuple[float, float] | None] = {}
-    has_paid_back_slot = any(bool(p.get("payback_achieved")) for p in positions.values())
+    tier0_bench_rot = (
+        float(cfg.reserve_benchmark_apr_pct)
+        if cfg.reserve_benchmark_apr_pct > 0.0
+        else (eff_idle_apr_pct if eff_idle_apr_pct > 0.0 else 10.42)
+    )
+
+    def _has_rotatable_slot() -> bool:
+        for p in positions.values():
+            if p.get("split_margin_leg_liquidated"):
+                continue
+            if bool(p.get("payback_achieved")):
+                return True
+            if cfg.enable_underwater_slot_rotation and _is_underwater_rotatable_pos(
+                p,
+                tier0_apr_pct=tier0_bench_rot,
+                default_slot_usd=cfg.slot_notional_usd,
+                default_lev=cfg.per_leg_leverage,
+                min_hold_h=cfg.underwater_rotate_min_hold_hours,
+            ):
+                return True
+        return False
+
     if (
         not exit_only
         and not nav_guard_triggered
         and not all_opps.empty
-        and (len(positions) < cfg.max_slots or has_paid_back_slot)
+        and (len(positions) < cfg.max_slots or _has_rotatable_slot())
     ):
         # Check top 30 candidates by spread UNIONED with any H1-combo candidates with strong favorable basis
         min_scan_apr = min(cfg.entry_apr_pct, cfg.combo_min_apr_pct) if cfg.enable_basis_carry_combo else cfg.entry_apr_pct
@@ -1754,10 +2080,7 @@ def run_cross_dex_paper_tick(
         else:
             pool = top30
         for r in pool.itertuples(index=False):
-            if len(positions) >= cfg.max_slots and not any(
-                bool(p.get("payback_achieved")) and not p.get("split_margin_leg_liquidated")
-                for p in positions.values()
-            ):
+            if len(positions) >= cfg.max_slots and not _has_rotatable_slot():
                 break
             coin = str(r.coin)
             other_dex = str(r.other_dex)
@@ -1766,9 +2089,15 @@ def run_cross_dex_paper_tick(
             spread_apr = float(r.spread_apr_pct)
             if coin in positions or coin in closed_this_tick:
                 continue
-            cd_blacklist = {str(p).strip().lower() for p in cfg.blacklisted_pairs if str(p).strip()}
-            if coin.lower() in cd_blacklist or f"{coin}@{other_dex}".lower() in cd_blacklist:
-                record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=other_dex, apr_pct=spread_apr, reason="other", detail="blacklisted_pair", direction=direction, short_hl=short_hl)
+            coin_upper = str(coin).strip().upper()
+            coin_canon = canonicalize_coin(coin_upper).upper()
+            pair_tag_upper = f"{coin_upper}@{str(other_dex).strip().upper()}"
+            if (
+                coin_upper in exit_blacklist
+                or coin_canon in exit_blacklist
+                or pair_tag_upper in exit_blacklist
+            ):
+                record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=other_dex, apr_pct=spread_apr, reason="blacklisted_pair", detail="blacklisted_pair", direction=direction, short_hl=short_hl)
                 continue
 
             h = hl_q[coin]
@@ -1793,7 +2122,7 @@ def run_cross_dex_paper_tick(
                         symbol=coin,
                         venue=other_dex,
                         apr_pct=spread_apr,
-                        reason="other",
+                        reason="min_other_oi_usd",
                         detail=f"min_other_oi_usd:{oth_oi:.0f}<{cfg.min_other_oi_usd:.0f}",
                         direction=direction,
                         short_hl=short_hl,
@@ -1826,8 +2155,41 @@ def run_cross_dex_paper_tick(
                 and mark_basis_dir >= (cfg.combo_min_exec_basis_bps - 2.0)
             )
             passes_persist = spread_apr >= cfg.entry_apr_pct and streak >= cfg.min_persistence_ticks
-            if not (passes_persist or could_be_combo):
-                if spread_apr >= cfg.entry_apr_pct or (
+            soft_persist_base_ok = (
+                eff_soft_persist_enabled
+                and (not passes_persist)
+                and (not could_be_combo)
+                and len(positions) < cfg.max_slots
+                and streak >= 1
+                and spread_apr >= eff_soft_persist_hurdle_mult * cfg.entry_apr_pct
+                and ewma_apr > 0.0
+                and ((not cfg.use_ewma_entry_gate) or ewma_apr >= cfg.entry_apr_pct)
+            )
+            starter_roe_floor_pct = (
+                _resolve_soft_persistence_tier0_roe_floor_pct(eff_idle_apr_pct, state_dir.parent)
+                if soft_persist_base_ok
+                else 0.0
+            )
+            starter_eff_spread_pre = min(spread_apr, ewma_apr) if ewma_apr > 0.0 else spread_apr
+            starter_locked_roe_pre = starter_eff_spread_pre * (max(float(cfg.per_leg_leverage), 1.0) / 2.0)
+            soft_persistence_starter_used = (
+                soft_persist_base_ok and starter_locked_roe_pre >= starter_roe_floor_pct
+            )
+            if not (passes_persist or could_be_combo or soft_persistence_starter_used):
+                if soft_persist_base_ok and starter_locked_roe_pre < starter_roe_floor_pct:
+                    gated_stats["skipped_persistence"] += 1
+                    record_gate_rejection(
+                        state,
+                        ts_ms=ts_ms,
+                        symbol=coin,
+                        venue=other_dex,
+                        apr_pct=starter_locked_roe_pre,
+                        reason="roe_hurdle",
+                        detail=f"soft_persistence_below_tier0_roe({starter_locked_roe_pre:.2f}%<{starter_roe_floor_pct:.2f}%)",
+                        direction=direction,
+                        short_hl=short_hl,
+                    )
+                elif spread_apr >= cfg.entry_apr_pct or (
                     cfg.enable_basis_carry_combo and spread_apr >= cfg.combo_min_apr_pct and not combo_persist_ok
                 ):
                     gated_stats["skipped_persistence"] += 1
@@ -1871,6 +2233,9 @@ def run_cross_dex_paper_tick(
                     else cfg.slot_notional_usd
                 )
             )
+            if soft_persistence_starter_used:
+                starter_notional = round(cfg.slot_notional_usd * eff_soft_persist_scale, 2)
+                max_entry_clip_usd = min(max_entry_clip_usd, starter_notional)
             if cfg.max_leg_oi_share > 0.0:
                 hl_oi_c = float(getattr(h, "oi_usd", 0.0) or 0.0)
                 oth_oi_c = float(getattr(oth, "oi_usd", 0.0) or 0.0)
@@ -1885,7 +2250,7 @@ def run_cross_dex_paper_tick(
                             symbol=coin,
                             venue=other_dex,
                             apr_pct=spread_apr,
-                            reason="other",
+                            reason="min_oi_leg_cap",
                             detail=f"max_leg_oi_cap:{oi_cap_usd:.0f}<500",
                             direction=direction,
                             short_hl=short_hl,
@@ -2411,7 +2776,7 @@ def run_cross_dex_paper_tick(
                         failed_gates=_post_fg,
                     )
                     continue
-                if not passes_persist:
+                if (not passes_persist) and (not soft_persistence_starter_used):
                     gated_stats["skipped_persistence"] += 1
                     record_gate_rejection(
                         state,
@@ -2582,6 +2947,14 @@ def run_cross_dex_paper_tick(
                     else cfg.eff_max_breakeven_hours
                 )
             )
+            if (
+                cfg.max_breakeven_hours is None
+                and eff_max_be > 0.0
+                and streak >= 2
+                and (not soft_persistence_starter_used)
+                and float(cfg.streak_relaxed_max_breakeven_hours) > eff_max_be
+            ):
+                eff_max_be = float(cfg.streak_relaxed_max_breakeven_hours)
             if eff_max_be > 0.0 and be_hours > eff_max_be:
                 gated_stats["skipped_breakeven"] += 1
                 record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=other_dex, apr_pct=spread_apr, reason="payback_gate", detail=f"be={be_hours:.1f}h>{eff_max_be:.1f}h", direction=direction, short_hl=short_hl)
@@ -2612,6 +2985,36 @@ def run_cross_dex_paper_tick(
                     short_hl=short_hl,
                 )
                 continue
+            if soft_persistence_starter_used:
+                starter_eff_spread = min(spread_apr, ewma_apr) if ewma_apr > 0.0 else spread_apr
+                starter_locked_cap = max(1.0, total_locked_capital_usd)
+                starter_locked_roe_pct = starter_eff_spread * (eff_clip_usd / starter_locked_cap)
+                starter_net_roe = compute_carry_net_roe_apr(
+                    spread_apr_pct=starter_eff_spread,
+                    leg_notional_usd=eff_clip_usd,
+                    total_locked_capital_usd=starter_locked_cap,
+                    rt_cost_bps=full_rt_cost_bps,
+                    amort_days=cfg.roe_hurdle_amort_days,
+                )
+                if starter_locked_roe_pct < starter_roe_floor_pct or starter_net_roe < 0.0:
+                    gated_stats["skipped_persistence"] += 1
+                    below_tier0 = starter_locked_roe_pct < starter_roe_floor_pct
+                    record_gate_rejection(
+                        state,
+                        ts_ms=ts_ms,
+                        symbol=coin,
+                        venue=other_dex,
+                        apr_pct=starter_locked_roe_pct if below_tier0 else spread_apr,
+                        reason="roe_hurdle" if below_tier0 else "persistence",
+                        detail=(
+                            f"soft_persistence_below_tier0_roe({starter_locked_roe_pct:.2f}%<{starter_roe_floor_pct:.2f}%)"
+                            if below_tier0
+                            else f"soft_persistence_neg_net_carry({starter_net_roe:.2f}%)"
+                        ),
+                        direction=direction,
+                        short_hl=short_hl,
+                    )
+                    continue
             if cfg.min_roe_excess_over_reserve_apr_pct > 0.0:
                 reserve_bench = (
                     float(cfg.reserve_benchmark_apr_pct)
@@ -2692,13 +3095,27 @@ def run_cross_dex_paper_tick(
                             continue
 
             if len(positions) >= cfg.max_slots:
-                paid_back_cands = [
-                    (c_k, c_p)
-                    for c_k, c_p in positions.items()
-                    if bool(c_p.get("payback_achieved")) and not c_p.get("split_margin_leg_liquidated")
-                ]
-                if not paid_back_cands:
-                    break
+                cand_streak_confirmed = streak >= 2 and (not soft_persistence_starter_used)
+                rotatable_cands: list[tuple[str, dict[str, Any], bool]] = []
+                for c_k, c_p in positions.items():
+                    if c_p.get("split_margin_leg_liquidated"):
+                        continue
+                    is_uw_slot = bool(
+                        cfg.enable_underwater_slot_rotation
+                        and _is_underwater_rotatable_pos(
+                            c_p,
+                            tier0_apr_pct=tier0_bench_rot,
+                            default_slot_usd=cfg.slot_notional_usd,
+                            default_lev=cfg.per_leg_leverage,
+                            min_hold_h=cfg.underwater_rotate_min_hold_hours,
+                        )
+                    )
+                    if bool(c_p.get("payback_achieved")) or (is_uw_slot and cand_streak_confirmed):
+                        rotatable_cands.append((c_k, c_p, is_uw_slot))
+                if not rotatable_cands:
+                    if not _has_rotatable_slot():
+                        break
+                    continue
 
                 idle_apr_frac = max(0.0, float(eff_idle_apr_pct)) / 100.0
 
@@ -2709,7 +3126,9 @@ def run_cross_dex_paper_tick(
                     p_margin = float(pos_d.get("margin_locked_usd") or (2.0 * p_ntl / p_lev))
                     return p_ntl * (p_apr * (1.0 - disc) / 100.0) - p_margin * idle_apr_frac
 
-                worst_coin, worst_pos = min(paid_back_cands, key=lambda kv: _pos_excess_annual_carry_usd(kv[1]))
+                worst_coin, worst_pos, worst_is_underwater = min(
+                    rotatable_cands, key=lambda item: _pos_excess_annual_carry_usd(item[1])
+                )
                 old_leg_ntl = max(
                     1.0, float(worst_pos.get("leg_notional_usd", cfg.slot_notional_usd) or cfg.slot_notional_usd)
                 )
@@ -2754,24 +3173,48 @@ def run_cross_dex_paper_tick(
                     if net_annual_uplift_usd > 1e-9
                     else float("inf")
                 )
-                if (
-                    uplift_apr < cfg.switch_uplift_apr_pct
+                use_underwater_rot = bool(worst_is_underwater and cand_streak_confirmed)
+                if use_underwater_rot:
+                    if (
+                        uplift_apr <= 0.0
+                        or spread_apr <= tier0_bench_rot
+                        or net_annual_uplift_usd <= 0.0
+                        or switch_be_h > cfg.switch_max_payback_hours
+                    ):
+                        continue
+                elif (
+                    (not bool(worst_pos.get("payback_achieved")))
+                    or uplift_apr < cfg.switch_uplift_apr_pct
                     or net_annual_uplift_usd <= 0.0
                     or switch_be_h > cfg.switch_max_payback_hours
                 ):
                     continue
-                if not _close_position(worst_coin, f"opportunity_switch(+{uplift_apr:.1f}%->{coin})"):
+                sw_reason = (
+                    f"opportunity_switch(+{uplift_apr:.1f}%->{coin},underwater)"
+                    if (use_underwater_rot and not bool(worst_pos.get("payback_achieved")))
+                    else f"opportunity_switch(+{uplift_apr:.1f}%->{coin})"
+                )
+                if not _close_position(worst_coin, sw_reason):
                     continue
 
             entry_type = "basis_carry_combo" if is_h1_combo else "carry_persistent"
             entry_cost_usd = eff_clip_usd * entry_cost_bps * 1e-4
             tick_costs_usd += entry_cost_usd
             pair_margin_locked = round(2.0 * eff_clip_usd / max(cfg.per_leg_leverage, 1.0), 4)
+            raw_other_sym = str(getattr(oth, "raw_symbol", "") or "").strip()
+            other_market_id = (
+                (raw_other_sym.split(":", 1)[-1].strip() if ":" in raw_other_sym else raw_other_sym)
+                if other_dex == "lighter"
+                else ""
+            )
             positions[coin] = {
                 "coin": coin,
                 "raw_hl_symbol": h.raw_symbol,
                 "other_dex": other_dex,
+                "raw_other_symbol": raw_other_sym or None,
                 "entry_type": entry_type,
+                "entry_mode": "soft_persistence_starter" if soft_persistence_starter_used else "standard",
+                "slot_scale": round(eff_soft_persist_scale, 4) if soft_persistence_starter_used else 1.0,
                 "direction": direction,
                 "hl_sign": -1.0 if short_hl else 1.0,
                 "leg_notional_usd": eff_clip_usd,
@@ -2841,12 +3284,52 @@ def run_cross_dex_paper_tick(
             if other_dex == "lighter":
                 positions[coin]["entry_lt_px"] = oth.mark_px  # legacy alias (Lighter only)
                 positions[coin]["last_lt_px"] = oth.mark_px
+                if other_market_id.isdigit():
+                    positions[coin]["other_market_id"] = other_market_id
             est_exit = _estimate_exit_cost_usd(
                 cfg, other_dex, eff_clip_usd, eff_clip_usd, positions[coin]
             )
             positions[coin]["est_exit_cost_usd"] = round(est_exit, 4)
             positions[coin]["liquidation_net_pnl_usd"] = round(-entry_cost_usd - est_exit, 4)
             opened_coins.append(f"{coin}@{other_dex}")
+            hl_lim_valid = (
+                float(entry_hl_limit_px)
+                if (
+                    entry_hl_limit_px is not None
+                    and math.isfinite(float(entry_hl_limit_px))
+                    and float(entry_hl_limit_px) > 0.0
+                )
+                else None
+            )
+            oth_lim_valid = (
+                float(entry_other_limit_px)
+                if (
+                    entry_other_limit_px is not None
+                    and math.isfinite(float(entry_other_limit_px))
+                    and float(entry_other_limit_px) > 0.0
+                )
+                else None
+            )
+            if entry_tif == "Alo":
+                hl_mark_fb = _f(h.mark_px, 0.0)
+                oth_mark_fb = _f(oth.mark_px, 0.0)
+                trade_hl_limit_px = hl_lim_valid if hl_lim_valid is not None else (hl_mark_fb if hl_mark_fb > 0.0 else None)
+                trade_other_limit_px = (
+                    oth_lim_valid if oth_lim_valid is not None else (oth_mark_fb if oth_mark_fb > 0.0 else None)
+                )
+                trade_limit_px = (
+                    hl_lim_valid
+                    if hl_lim_valid is not None
+                    else (
+                        oth_lim_valid
+                        if oth_lim_valid is not None
+                        else (trade_hl_limit_px if trade_hl_limit_px is not None else trade_other_limit_px)
+                    )
+                )
+            else:
+                trade_hl_limit_px = hl_lim_valid
+                trade_other_limit_px = oth_lim_valid
+                trade_limit_px = hl_lim_valid if hl_lim_valid is not None else oth_lim_valid
             trade_rows.append(
                 {
                     "ts_ms": ts_ms,
@@ -2854,12 +3337,15 @@ def run_cross_dex_paper_tick(
                     "coin": coin,
                     "other_dex": other_dex,
                     "entry_type": entry_type,
+                    "entry_mode": "soft_persistence_starter" if soft_persistence_starter_used else "standard",
+                    "slot_scale": round(eff_soft_persist_scale, 4) if soft_persistence_starter_used else 1.0,
                     "execution_tif": entry_tif,
-                    "limit_px": entry_hl_limit_px,
-                    "entry_hl_limit_px": entry_hl_limit_px,
-                    "entry_other_limit_px": entry_other_limit_px,
+                    "limit_px": trade_limit_px,
+                    "entry_hl_limit_px": trade_hl_limit_px,
+                    "entry_other_limit_px": trade_other_limit_px,
                     "post_only_safe": entry_alo_post_only_safe,
                     "direction": direction,
+                    "short_hl": bool(short_hl),
                     "leg_notional_usd": eff_clip_usd,
                     "spread_apr_pct": spread_apr,
                     "l2_slip_bps": round(l2_slip, 2),

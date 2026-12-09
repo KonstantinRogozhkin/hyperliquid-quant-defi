@@ -5,23 +5,82 @@ from __future__ import annotations
 
 import argparse
 import os
+import sqlite3
 import tarfile
+import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
 DEFAULT_KEEP = 14
+_SQLITE_SUFFIXES = frozenset({".sqlite", ".sqlite3", ".db"})
+_EXCLUDED_TOP_DIRS = frozenset({"backups", ".locks", "logs"})
 
 
 def _should_include(rel_path: Path) -> bool:
     parts = rel_path.parts
     if not parts:
         return False
-    if parts[0] in {"backups", ".locks", "logs"}:
+    if parts[0] in _EXCLUDED_TOP_DIRS:
+        return False
+    if any(part.startswith(".tmp") for part in parts):
         return False
     name = rel_path.name
-    if name.startswith(".tmp") or name.endswith(".tmp.json") or name.endswith(".tmp.parquet") or name.endswith(".lock"):
+    if (
+        name.startswith(".tmp")
+        or name.endswith(".tmp.json")
+        or name.endswith(".tmp.parquet")
+        or name.endswith(".lock")
+        or name.endswith("-wal")
+        or name.endswith("-shm")
+        or name.endswith("-journal")
+    ):
+        return False
+    if rel_path.suffix.lower() in _SQLITE_SUFFIXES:
         return False
     return rel_path.suffix in {".json", ".parquet", ".jsonl"}
+
+
+def _discover_sqlite_files(data_root: Path) -> list[Path]:
+    root = Path(data_root)
+    if not root.exists():
+        return []
+    discovered: list[Path] = []
+    for p in sorted(root.rglob("*")):
+        if not p.is_file():
+            continue
+        rel = p.relative_to(root)
+        parts = rel.parts
+        if not parts or parts[0] in _EXCLUDED_TOP_DIRS:
+            continue
+        if any(part.startswith(".tmp") for part in parts):
+            continue
+        name = rel.name
+        if (
+            name.startswith(".tmp")
+            or name.endswith(".lock")
+            or name.endswith("-wal")
+            or name.endswith("-shm")
+            or name.endswith("-journal")
+        ):
+            continue
+        if rel.suffix.lower() in _SQLITE_SUFFIXES:
+            discovered.append(p)
+    return discovered
+
+
+def _hot_backup_sqlite(src: Path, dst: Path, *, timeout: float = 5.0) -> None:
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    src_conn = sqlite3.connect(str(src), timeout=timeout)
+    try:
+        dst_conn = sqlite3.connect(str(dst), timeout=timeout)
+        try:
+            src_conn.backup(dst_conn)
+            dst_conn.execute("PRAGMA journal_mode=DELETE;")
+            dst_conn.commit()
+        finally:
+            dst_conn.close()
+    finally:
+        src_conn.close()
 
 
 def create_data_backup(
@@ -48,20 +107,30 @@ def create_data_backup(
             if _should_include(rel):
                 files_to_pack.append((p, rel))
 
+    sqlite_files = _discover_sqlite_files(root)
+    total_files_count = len(files_to_pack) + len(sqlite_files)
+
     if dry_run:
         return {
             "status": "dry_run",
             "archive_path": str(archive_path),
-            "files_count": len(files_to_pack),
+            "files_count": total_files_count,
             "pruned": [],
         }
 
     dest_dir.mkdir(parents=True, exist_ok=True)
     tmp_path = dest_dir / f".tmp_hl_data_{stamp}_{os.getpid()}.tar.gz"
     try:
-        with tarfile.open(tmp_path, "w:gz") as tf:
-            for src, rel in files_to_pack:
-                tf.add(src, arcname=str(rel))
+        with tempfile.TemporaryDirectory(prefix="hl_sqlite_backup_") as tmp_dir_str:
+            tmp_dir = Path(tmp_dir_str)
+            with tarfile.open(tmp_path, "w:gz") as tf:
+                for src, rel in files_to_pack:
+                    tf.add(src, arcname=str(rel))
+                for idx, db_src in enumerate(sqlite_files):
+                    rel = db_src.relative_to(root)
+                    snap_path = tmp_dir / f"snap_{idx}_{db_src.name}"
+                    _hot_backup_sqlite(db_src, snap_path, timeout=5.0)
+                    tf.add(snap_path, arcname=str(rel))
         tmp_path.replace(archive_path)
     finally:
         if tmp_path.exists():
@@ -77,7 +146,7 @@ def create_data_backup(
     return {
         "status": "ok",
         "archive_path": str(archive_path),
-        "files_count": len(files_to_pack),
+        "files_count": total_files_count,
         "bytes": archive_path.stat().st_size if archive_path.exists() else 0,
         "retained_count": min(len(existing), keep_n),
         "pruned": pruned,

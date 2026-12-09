@@ -12,60 +12,55 @@ import {
   signCls,
 } from "../helpers";
 import { useLang } from "../i18n";
-import { getStrategyGuide } from "../strategyGuides";
 import type { AnalyticsPayload, CoinAttributionRow, OverviewPayload, SettlementStat } from "../types";
 import { AnalyticsRiskTab } from "./AnalyticsRiskTab";
 import { EquityCurveChart, KappaCalibrationChart } from "./Charts";
+import { StrategyCatalogTable } from "./StrategyCatalogTable";
 import { StrategyDetailModal, type ModalTab } from "./StrategyDetailModal";
 import { StrategyGuideSection } from "./StrategyGuidePanel";
 import { KpiLabel, SectionTitle, Th } from "./Tooltip";
 
 export type StrategiesSubView = "showcase" | "guide" | "analytics" | "execution" | "lab";
 
-const EXPERIMENTAL_SHOWCASE_IDS = new Set(["metamodel_paper", "testnet_alo_live", "mm_paper_queue"]);
-
-function isExpShowcase(id?: string, flag?: boolean, data?: OverviewPayload | null): boolean {
-  if (id && data?.autopilot?.sleeves) {
-    const aliases =
-      id === "metamodel_paper"
-        ? ["metamodel_paper", "metamodel"]
-        : id === "mm_paper_queue"
-          ? ["mm_paper_queue", "mm_as_sleeve"]
-          : [id];
-    if (
-      data.autopilot.sleeves.some(
-        (sl) =>
-          aliases.includes(sl.name) &&
-          ((sl.allocation_usd ?? 0) > 1 || (sl.actual_weight_pct ?? 0) > 0.01 || (sl.target_weight_pct ?? 0) > 0.01),
-      )
-    ) {
-      return false;
-    }
-  }
-  if (typeof flag === "boolean") return flag;
-  return typeof id === "string" && EXPERIMENTAL_SHOWCASE_IDS.has(id);
-}
-
 function toDetailStrategyId(rawId: string): string {
   if (rawId === "spot_perp_paper") return "spot_perp";
   if (rawId === "cross_dex_paper") return "cross_dex";
   if (rawId === "metamodel_paper") return "metamodel";
+  if (rawId === "mm_as_sleeve") return "mm_paper_queue";
   return rawId;
 }
+
+export type StrategiesSectionMode = "all" | "catalog" | "lab";
 
 export function StrategiesWorkspace({
   data,
   analytics,
   analyticsError,
   proMode,
+  section = "all",
+  activeSubView,
+  onSubViewChange,
+  onNavigateAnalytics,
+  onNavigateLab,
 }: {
   data: OverviewPayload | null;
   analytics: AnalyticsPayload | null;
   analyticsError: string | null;
   proMode: boolean;
+  section?: StrategiesSectionMode;
+  activeSubView?: StrategiesSubView;
+  onSubViewChange?: (view: StrategiesSubView) => void;
+  onNavigateAnalytics?: () => void;
+  onNavigateLab?: () => void;
 }) {
-  const { lang, t, p } = useLang();
-  const [subView, setSubView] = useState<StrategiesSubView>("showcase");
+  const { t, p } = useLang();
+  const defaultSubView: StrategiesSubView = section === "lab" ? "execution" : "showcase";
+  const [internalSubView, setInternalSubView] = useState<StrategiesSubView>(defaultSubView);
+  const subView = activeSubView ?? internalSubView;
+  const setSubView = (next: StrategiesSubView) => {
+    setInternalSubView(next);
+    onSubViewChange?.(next);
+  };
   const [modalStrategyId, setModalStrategyId] = useState<string | null>(null);
   const [modalInitialTab, setModalInitialTab] = useState<ModalTab>("performance");
 
@@ -77,8 +72,6 @@ export function StrategiesWorkspace({
   // R&D Lab filters
   const [posQuery, setPosQuery] = useState<string>("");
   const [settlementSplit, setSettlementSplit] = useState<string>("OOS");
-
-  const paybackRows = data?.payback?.strategies ?? [];
 
   const tnRisk = data?.testnet_risk ?? null;
   const tnRiskNewer =
@@ -212,205 +205,143 @@ export function StrategiesWorkspace({
     );
 
   return (
-    <div className="stack" data-testid="strategies-workspace">
-      <div className="subtabs" role="group" aria-label={t("Strategies sections", "Разделы стратегий")}>
-        <button
-          type="button"
-          className={`subtab ${subView === "showcase" ? "subtab-active" : ""}`}
-          onClick={() => setSubView("showcase")}
+    <div className="stack" data-testid={section === "lab" ? "lab-workspace" : "strategies-workspace"}>
+      {section === "lab" ? (
+        <section
+          className="card"
+          style={{ padding: "12px 16px", borderLeft: "3px solid rgba(245, 158, 11, 0.7)" }}
         >
-          {t("Strategy Vaults", "Витрина стратегий")}
-        </button>
-        <button
-          type="button"
-          className={`subtab ${subView === "guide" ? "subtab-active" : ""}`}
-          onClick={() => setSubView("guide")}
-        >
-          {t("Strategy Guide", "Описание стратегий")}
-        </button>
-        <button
-          type="button"
-          className={`subtab ${subView === "analytics" ? "subtab-active" : ""}`}
-          onClick={() => setSubView("analytics")}
-        >
-          {t("Comparison & Risk", "Сравнение и риски")}
-        </button>
-        <button
-          type="button"
-          className={`subtab ${subView === "execution" ? "subtab-active" : ""}`}
-          onClick={() => setSubView("execution")}
-        >
-          {t("Testnet & Market Making", "Боевой тест (Testnet & MM)")}
-        </button>
-        <button
-          type="button"
-          className={`subtab ${subView === "lab" ? "subtab-active" : ""}`}
-          onClick={() => setSubView("lab")}
-        >
-          {t("🔬 R&D Lab", "🔬 Лаборатория R&D")}
-        </button>
-      </div>
-
-      {/* 1. Strategy Vault Showcase */}
-      {subView === "showcase" && (() => {
-        const coreRowsRaw = paybackRows.filter((r) => !isExpShowcase(r.strategy_id, r.is_experimental, data));
-        const expRows = paybackRows.filter((r) => isExpShowcase(r.strategy_id, r.is_experimental, data));
-        const coreRows = coreRowsRaw.length > 0 ? coreRowsRaw : paybackRows;
-        const renderShowcaseCard = (row: (typeof paybackRows)[number], isExp = false) => {
-          const guide = getStrategyGuide(row.strategy_id);
-          const primaryEarn = guide ? (lang === "ru" ? guide.howItEarns.ru[0] : guide.howItEarns.en[0]) : null;
-          const badgeCls =
-            row.status_code === "in_profit"
-              ? "badge-ok"
-              : row.is_live || isExp
-                ? "badge-warn"
-                : "badge-cyan";
-          return (
-            <article key={row.strategy_id} className="strategy-card">
-              <div>
-                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 8 }}>
-                  <strong style={{ fontSize: 15 }}>
-                    {isExp ? "🧪 " : ""}
-                    {lang === "ru" ? row.label_ru : row.label_en}
-                  </strong>
-                  <span className={`badge ${badgeCls}`}>
-                    {row.is_live ? "⚡ Testnet Live" : lang === "ru" ? row.status_ru : row.status_en}
-                  </span>
-                </div>
-                <p className="muted" style={{ fontSize: 12.5, margin: "8px 0 0", lineHeight: 1.45 }}>
-                  {guide
-                    ? lang === "ru"
-                      ? guide.tagline.ru
-                      : guide.tagline.en
-                    : lang === "ru"
-                      ? row.status_ru
-                      : row.status_en}
-                </p>
-                {primaryEarn && (
-                  <div className="sg-card-earn">
-                    <strong>{t("Earns from:", "На чём зарабатывает:")}</strong> {primaryEarn}
-                  </div>
+          <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
+            <div>
+              <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                <h2 className="section-title">
+                  {t("🧪 Testnet Execution & R&D Sandbox", "🧪 Полигон Testnet и Лаборатория R&D")}
+                </h2>
+                <span className="badge badge-warn">
+                  {t("0% Autopilot Weight · Isolated", "0% вес в Автопилоте · Изолировано")}
+                </span>
+              </div>
+              <div className="section-sub">
+                {t(
+                  "Live Testnet ALO order execution, market-making calibration, and observation-only research archives",
+                  "Боевой полигон исполнения ALO-ордеров на Testnet, калибровка маркет-мейкинга и наблюдательный архив R&D",
                 )}
               </div>
-
-              <div className="grid-2" style={{ gap: 8, marginBottom: 0, gridTemplateColumns: "1fr 1fr" }}>
-                <div>
-                  <div className="kpi-label">{t("Current / Target APR", "Текущий / Цел. APR")}</div>
-                  <div className={`mono ${signCls(row.current_net_apr_pct)}`} style={{ fontWeight: 700 }}>
-                    {fmtPct(row.current_net_apr_pct, 1)}{" "}
-                    <span className="muted" style={{ fontWeight: 400 }}>
-                      / {fmtPct(row.target_working_apr_pct, 0)}
-                    </span>
-                  </div>
-                </div>
-                <div>
-                  <div className="kpi-label">{t("Capital", "Капитал")}</div>
-                  <div className="mono" style={{ fontWeight: 700 }}>
-                    {fmtUsd(row.current_equity_usd, 0)}
-                  </div>
-                </div>
-              </div>
-
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-                <span className="muted mono" style={{ fontSize: 12 }}>
-                  {t("Positions", "Позиций")}: {row.open_positions_count} ·{" "}
-                  {t("Payback", "Окупаемость")}: {fx(row.fees_recovered_pct, 0, "%")}
-                </span>
-                <div className="sg-card-actions">
-                  {guide && (
-                    <button
-                      type="button"
-                      className="btn btn-sm"
-                      onClick={() => openStrategyModal(row.strategy_id, "about")}
-                    >
-                      {t("How it works", "Как работает")}
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    className="btn btn-sm"
-                    onClick={() => openStrategyModal(row.strategy_id, "performance")}
-                  >
-                    {t("Details →", "Подробнее →")}
-                  </button>
-                </div>
-              </div>
-            </article>
-          );
-        };
-
-        return (
-          <div className="stack">
-            <div className="strategy-grid">{coreRows.map((row) => renderShowcaseCard(row, false))}</div>
-
-            {(expRows.length > 0 || !paybackRows.some((r) => r.is_live)) && (
-              <section
-                className="card"
-                data-testid="showcase-experiments-section"
-                style={{ borderLeft: "3px solid rgba(245, 158, 11, 0.65)" }}
+            </div>
+            <div className="subtabs" role="group" aria-label={t("Lab sections", "Разделы полигона")}>
+              <button
+                type="button"
+                className={`subtab ${subView === "execution" ? "subtab-active" : ""}`}
+                onClick={() => setSubView("execution")}
               >
-                <div className="section-header">
-                  <div>
-                    <strong>
-                      🧪 {t("Experiments & R&D Sandbox", "Эксперименты и Песочница")}
-                    </strong>
-                    <div className="section-sub">
-                      {t(
-                        "Observation, Testnet execution & MM queue sleeves · 0% weight in Capital Autopilot",
-                        "Наблюдательные рукава, боевой полигон Testnet и симуляция очереди MM · 0% вес в Автопилоте капитала",
-                      )}
-                    </div>
-                  </div>
-                  <span className="badge badge-warn">
-                    {t("0% Autopilot Weight · Sandbox", "0% в Автопилоте · Песочница")}
-                  </span>
-                </div>
-                <div className="strategy-grid">
-                  {expRows.map((row) => renderShowcaseCard(row, true))}
-                  {!paybackRows.some((r) => r.is_live) && (
-                    <article className="strategy-card">
-                      <div>
-                        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 8 }}>
-                          <strong style={{ fontSize: 15 }}>🧪 Testnet ALO & Market Making</strong>
-                          <span className="badge badge-warn">⚡ Testnet Live</span>
-                        </div>
-                        <p className="muted" style={{ fontSize: 12.5, margin: "8px 0 0", lineHeight: 1.45 }}>
-                          {(() => {
-                            const tnGuide = getStrategyGuide("testnet_alo_live");
-                            return tnGuide ? (lang === "ru" ? tnGuide.tagline.ru : tnGuide.tagline.en) : "";
-                          })()}
-                        </p>
-                      </div>
-                      <div className="grid-2" style={{ gap: 8, marginBottom: 0, gridTemplateColumns: "1fr 1fr" }}>
-                        <div>
-                          <div className="kpi-label">{t("Maker Share", "Доля мейкера")}</div>
-                          <div className="mono pos" style={{ fontWeight: 700 }}>
-                            {fmtPct(data?.attribution?.maker_volume_share_pct, 1, false)}
-                          </div>
-                        </div>
-                        <div>
-                          <div className="kpi-label">{t("Account Equity", "Баланс Testnet")}</div>
-                          <div className="mono" style={{ fontWeight: 700 }}>
-                            {fmtUsd(liveTnEquityUsd)}
-                          </div>
-                        </div>
-                      </div>
-                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
-                        <span className="muted mono" style={{ fontSize: 12 }}>
-                          {t("Fills", "Сделок")}: {String(data?.attribution?.total_fills ?? 0)}
-                        </span>
-                        <button type="button" className="btn btn-sm" onClick={() => setSubView("execution")}>
-                          {t("Execution Log →", "Журнал ордеров →")}
-                        </button>
-                      </div>
-                    </article>
-                  )}
-                </div>
-              </section>
-            )}
+                {t("⚡ Testnet & Market Making", "⚡ Боевой тест (Testnet & MM)")}
+              </button>
+              <button
+                type="button"
+                className={`subtab ${subView === "lab" ? "subtab-active" : ""}`}
+                onClick={() => setSubView("lab")}
+              >
+                {t("🔬 R&D Lab", "🔬 Лаборатория R&D")}
+              </button>
+            </div>
           </div>
-        );
-      })()}
+        </section>
+      ) : section === "catalog" ? (
+        <section className="card" style={{ padding: "12px 16px" }}>
+          <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
+            <div>
+              <h2 className="section-title">
+                {t("🤖 Strategy Catalog & Plain-Language Guide", "🤖 Каталог стратегий и понятный гайд")}
+              </h2>
+              <div className="section-sub">
+                {t(
+                  "Live APR, capital allocation, plain-language mechanics, trade examples, and risk safeguards",
+                  "Живой APR, аллокация капитала, понятное объяснение механики, примеры сделок и защитные лимиты",
+                )}
+              </div>
+            </div>
+            <div className="controls">
+              <div className="subtabs" role="group" aria-label={t("Strategies sections", "Разделы стратегий")}>
+                <button
+                  type="button"
+                  className={`subtab ${subView === "showcase" ? "subtab-active" : ""}`}
+                  onClick={() => setSubView("showcase")}
+                >
+                  {t("Strategy Table", "Таблица стратегий")}
+                </button>
+                <button
+                  type="button"
+                  className={`subtab ${subView === "guide" ? "subtab-active" : ""}`}
+                  onClick={() => setSubView("guide")}
+                >
+                  {t("Strategy Guide", "Описание стратегий")}
+                </button>
+              </div>
+              {onNavigateAnalytics && (
+                <button type="button" className="btn btn-sm" onClick={onNavigateAnalytics}>
+                  {t("📊 Performance & Risk →", "📊 Доходность и риски →")}
+                </button>
+              )}
+              {onNavigateLab && (
+                <button type="button" className="btn btn-sm" onClick={onNavigateLab}>
+                  {t("🧪 Sandbox (0%) →", "🧪 Полигон (0%) →")}
+                </button>
+              )}
+            </div>
+          </div>
+        </section>
+      ) : (
+        <div className="subtabs" role="group" aria-label={t("Strategies sections", "Разделы стратегий")}>
+          <button
+            type="button"
+            className={`subtab ${subView === "showcase" ? "subtab-active" : ""}`}
+            onClick={() => setSubView("showcase")}
+          >
+            {t("Strategy Table", "Таблица стратегий")}
+          </button>
+          <button
+            type="button"
+            className={`subtab ${subView === "guide" ? "subtab-active" : ""}`}
+            onClick={() => setSubView("guide")}
+          >
+            {t("Strategy Guide", "Описание стратегий")}
+          </button>
+          <button
+            type="button"
+            className={`subtab ${subView === "analytics" ? "subtab-active" : ""}`}
+            onClick={() => setSubView("analytics")}
+          >
+            {t("Comparison & Risk", "Сравнение и риски")}
+          </button>
+          <button
+            type="button"
+            className={`subtab ${subView === "execution" ? "subtab-active" : ""}`}
+            onClick={() => setSubView("execution")}
+          >
+            {t("Testnet & Market Making", "Боевой тест (Testnet & MM)")}
+          </button>
+          <button
+            type="button"
+            className={`subtab ${subView === "lab" ? "subtab-active" : ""}`}
+            onClick={() => setSubView("lab")}
+          >
+            {t("🔬 R&D Lab", "🔬 Лаборатория R&D")}
+          </button>
+        </div>
+      )}
+
+      {/* 1. Strategy Catalog Table */}
+      {subView === "showcase" && (
+        <StrategyCatalogTable
+          data={data}
+          analytics={analytics}
+          proMode={proMode}
+          liveTnEquityUsd={liveTnEquityUsd}
+          onOpenModal={openStrategyModal}
+          onOpenGuide={() => setSubView("guide")}
+          onNavigateLab={onNavigateLab ?? (() => setSubView("execution"))}
+        />
+      )}
 
       {/* 1b. Plain-Language Strategy Guide */}
       {subView === "guide" && (

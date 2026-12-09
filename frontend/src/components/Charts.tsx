@@ -1,5 +1,12 @@
+import { useState, type MouseEvent as ReactMouseEvent } from "react";
 import { useLang } from "../i18n";
 import type { CoinCalibration, OlsScatterPoint, PaybackForecastPoint, PaybackHistoryPoint } from "../types";
+
+function svgMouseX(e: ReactMouseEvent<SVGSVGElement>, viewBoxWidth: number): number | null {
+  const rect = e.currentTarget.getBoundingClientRect();
+  if (!rect || rect.width <= 0) return null;
+  return ((e.clientX - rect.left) / rect.width) * viewBoxWidth;
+}
 
 export interface SeriesLine {
   id: string;
@@ -27,6 +34,7 @@ export function MultiSeriesChart({
   height?: number;
 }) {
   const { t } = useLang();
+  const [hoverSvgX, setHoverSvgX] = useState<number | null>(null);
   const valid = series.filter((s) => s.values.length >= 2);
   if (valid.length === 0) {
     return (
@@ -86,13 +94,58 @@ export function MultiSeriesChart({
     ? new Date(maxTs).toISOString().slice(0, 10)
     : (dates[dates.length - 1]?.slice(0, 10) ?? "");
 
+  // Resolve nearest observation per series when hovering
+  const hoverSnapshot = (() => {
+    if (hoverSvgX === null) return null;
+    const clampedX = Math.min(width - pr, Math.max(pl, hoverSvgX));
+    const entries: Array<{ id: string; name: string; color: string; value: number; x: number; y: number; dateLabel: string }> = [];
+    for (let sIdx = 0; sIdx < valid.length; sIdx++) {
+      const s = valid[sIdx];
+      const tsArr = useTimeAxis ? (parsedSeriesDates[sIdx] as number[]) : null;
+      const offset = maxLen - s.values.length;
+      let bestI = 0;
+      let bestDist = Infinity;
+      let bestX = pl;
+      for (let i = 0; i < s.values.length; i++) {
+        const px = tsArr ? sxTime(tsArr[i]) : sx(i + offset, maxLen);
+        const d = Math.abs(px - clampedX);
+        if (d < bestDist) {
+          bestDist = d;
+          bestI = i;
+          bestX = px;
+        }
+      }
+      const rawDate = s.dates?.[bestI] ?? dates[bestI + offset] ?? "";
+      entries.push({
+        id: s.id,
+        name: s.name,
+        color: s.color,
+        value: s.values[bestI],
+        x: bestX,
+        y: sy(s.values[bestI]),
+        dateLabel: rawDate ? rawDate.slice(0, 16).replace("T", " ") : `t=${bestI}`,
+      });
+    }
+    if (entries.length === 0) return null;
+    const primary = entries.reduce((best, cur) =>
+      Math.abs(cur.x - clampedX) < Math.abs(best.x - clampedX) ? cur : best,
+    );
+    return {
+      x: primary.x,
+      dateLabel: primary.dateLabel,
+      entries: [...entries].sort((a, b) => b.value - a.value),
+    };
+  })();
+
   return (
-    <div>
+    <div className="chart-interactive-wrap">
       <svg
         viewBox={`0 0 ${width} ${height}`}
-        className="chart-svg"
+        className="chart-svg chart-svg-hoverable"
         role="img"
         aria-label="Multi-strategy cumulative performance chart"
+        onMouseMove={(e) => setHoverSvgX(svgMouseX(e, width))}
+        onMouseLeave={() => setHoverSvgX(null)}
       >
         {(() => {
           const tickDigits = span < 0.04 ? 3 : span < 0.4 ? 2 : 1;
@@ -135,6 +188,30 @@ export function MultiSeriesChart({
             />
           );
         })}
+        {hoverSnapshot && (
+          <g data-testid="chart-crosshair">
+            <line
+              x1={hoverSnapshot.x}
+              y1={pt}
+              x2={hoverSnapshot.x}
+              y2={height - pb}
+              stroke="#94a3b8"
+              strokeWidth="1"
+              strokeDasharray="3 3"
+            />
+            {hoverSnapshot.entries.map((entry) => (
+              <circle
+                key={entry.id}
+                cx={entry.x}
+                cy={entry.y}
+                r="4"
+                fill={entry.color}
+                stroke="#080c14"
+                strokeWidth="1.5"
+              />
+            ))}
+          </g>
+        )}
         <text x={pl} y={height - 6} fill="#94a3b8" fontSize="10" fontFamily="monospace">
           {firstDate || `t=0`}
         </text>
@@ -142,6 +219,23 @@ export function MultiSeriesChart({
           {lastDate || `t=${maxLen - 1}`}
         </text>
       </svg>
+      {hoverSnapshot && (
+        <div className="chart-hover-readout" data-testid="chart-hover-readout">
+          <span className="chart-hover-date mono">{hoverSnapshot.dateLabel}</span>
+          <div className="chart-hover-items">
+            {hoverSnapshot.entries.slice(0, 6).map((entry) => (
+              <span key={entry.id} className="chart-hover-item mono">
+                <span className="chart-hover-dot" style={{ background: entry.color }} aria-hidden="true" />
+                <span>{entry.name}:</span>
+                <strong className={entry.value > 0 ? "pos" : entry.value < 0 ? "neg" : ""}>
+                  {entry.value >= 0 ? "+" : ""}
+                  {entry.value.toFixed(2)}%
+                </strong>
+              </span>
+            ))}
+          </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -280,6 +374,7 @@ export function EquityCurveChart({
   height?: number;
 }) {
   const { t, p } = useLang();
+  const [hoverIdx, setHoverIdx] = useState<number | null>(null);
   if (values.length < 2) {
     return <div className="muted">{t("Waiting for at least 2 equity ticks...", "Ждём минимум 2 тика капитала...")}</div>;
   }
@@ -314,20 +409,59 @@ export function EquityCurveChart({
     ? `${values.length} / ${validTotalTicks} ${p(validTotalTicks, "tick", "ticks", "тик", "тика", "тиков")}`
     : `${values.length} ${p(values.length, "tick", "ticks", "тик", "тика", "тиков")}`;
 
+  const hoveredPoint = hoverIdx !== null && hoverIdx >= 0 && hoverIdx < values.length ? { idx: hoverIdx, val: values[hoverIdx], coord: coords[hoverIdx] } : null;
+
   return (
     <div>
-      <svg viewBox={`0 0 ${width} ${height}`} className="chart-svg" role="img" aria-label="Equity curve">
+      <svg
+        viewBox={`0 0 ${width} ${height}`}
+        className="chart-svg chart-svg-hoverable"
+        role="img"
+        aria-label="Equity curve"
+        onMouseMove={(e) => {
+          const mx = svgMouseX(e, width);
+          if (mx === null) return;
+          const frac = Math.min(1, Math.max(0, (mx - padX) / Math.max(width - 2 * padX, 1)));
+          setHoverIdx(Math.round(frac * (values.length - 1)));
+        }}
+        onMouseLeave={() => setHoverIdx(null)}
+      >
         <polygon points={polygon} fill={stroke} fillOpacity="0.14" />
         <polyline points={polyline} fill="none" stroke={stroke} strokeWidth="2.4" strokeLinecap="round" />
         {markerCoords.map(([x, y], i) => (
           <circle key={i} cx={x} cy={y} r="3" fill={stroke} />
         ))}
+        {hoveredPoint && (
+          <g data-testid="equity-hover-marker">
+            <line
+              x1={hoveredPoint.coord[0]}
+              y1={padY}
+              x2={hoveredPoint.coord[0]}
+              y2={height - padY}
+              stroke="#94a3b8"
+              strokeWidth="1"
+              strokeDasharray="3 3"
+            />
+            <circle cx={hoveredPoint.coord[0]} cy={hoveredPoint.coord[1]} r="4.5" fill={stroke} stroke="#080c14" strokeWidth="1.5" />
+          </g>
+        )}
       </svg>
       <div className="section-header" style={{ marginTop: 6, marginBottom: 0 }}>
-        <span className="section-sub mono">
-          {t("Min", "Мин")} ${minVal.toLocaleString("en-US", { maximumFractionDigits: 2 })} · {t("Max", "Макс")} $
-          {maxVal.toLocaleString("en-US", { maximumFractionDigits: 2 })}
-        </span>
+        {hoveredPoint ? (
+          <span className="section-sub mono" data-testid="equity-hover-readout">
+            {t("Tick", "Тик")} #{hoveredPoint.idx + 1} ·{" "}
+            <strong style={{ color: "var(--text)" }}>
+              ${hoveredPoint.val.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+            </strong>{" "}
+            ({hoveredPoint.val >= base ? "+" : ""}
+            {(base > 0 ? ((hoveredPoint.val - base) / base) * 100 : 0).toFixed(3)}%)
+          </span>
+        ) : (
+          <span className="section-sub mono">
+            {t("Min", "Мин")} ${minVal.toLocaleString("en-US", { maximumFractionDigits: 2 })} · {t("Max", "Макс")} $
+            {maxVal.toLocaleString("en-US", { maximumFractionDigits: 2 })}
+          </span>
+        )}
         {(() => {
           const normPct = Math.abs(pct) < 0.0005 ? 0 : pct;
           return (
@@ -405,6 +539,7 @@ export function PaybackFanChart({
   etaTargetDays?: number | null;
 }) {
   const { t } = useLang();
+  const [hoverSvgX, setHoverSvgX] = useState<number | null>(null);
   const histClean = history.filter((p) => Number.isFinite(p.equity_usd) && p.equity_usd > 0);
   const fcClean = forecast.filter(
     (p) =>
@@ -482,13 +617,57 @@ export function PaybackFanChart({
     return `$${val.toLocaleString("en-US", { minimumFractionDigits: 0, maximumFractionDigits: 2 })}`;
   };
 
+  const fanHover = (() => {
+    if (hoverSvgX === null) return null;
+    const cx = Math.min(width - pr, Math.max(pl, hoverSvgX));
+    if (cx <= todayX && histClean.length > 0) {
+      let bestI = 0;
+      let bestDist = Infinity;
+      for (let i = 0; i < histClean.length; i++) {
+        const d = Math.abs(sxHist(i) - cx);
+        if (d < bestDist) {
+          bestDist = d;
+          bestI = i;
+        }
+      }
+      const ptObj = histClean[bestI];
+      return {
+        kind: "history" as const,
+        x: sxHist(bestI),
+        y: sy(ptObj.equity_usd),
+        date: ptObj.date ?? "",
+        equity: ptObj.equity_usd,
+      };
+    }
+    let bestF = fcClean[0];
+    let bestDist = Infinity;
+    for (const f of fcClean) {
+      const d = Math.abs(sxFc(f.day_offset) - cx);
+      if (d < bestDist) {
+        bestDist = d;
+        bestF = f;
+      }
+    }
+    return {
+      kind: "forecast" as const,
+      x: sxFc(bestF.day_offset),
+      dayOffset: bestF.day_offset,
+      date: bestF.date,
+      current: bestF.current_pace_usd,
+      target: bestF.target_mode_usd,
+      conservative: bestF.conservative_usd,
+    };
+  })();
+
   return (
-    <div>
+    <div className="chart-interactive-wrap">
       <svg
         viewBox={`0 0 ${width} ${height}`}
-        className="chart-svg"
+        className="chart-svg chart-svg-hoverable"
         role="img"
         aria-label={t("Capital trajectory and forecast fan chart", "График кривой капитала и веера прогноза")}
+        onMouseMove={(e) => setHoverSvgX(svgMouseX(e, width))}
+        onMouseLeave={() => setHoverSvgX(null)}
       >
         {[0, 0.25, 0.5, 0.75, 1].map((frac, idx) => {
           const y = pt + innerH * frac;
@@ -588,6 +767,29 @@ export function PaybackFanChart({
           </g>
         )}
 
+        {fanHover && (
+          <g data-testid="fan-crosshair">
+            <line
+              x1={fanHover.x}
+              y1={pt}
+              x2={fanHover.x}
+              y2={height - pb}
+              stroke="#94a3b8"
+              strokeWidth="1"
+              strokeDasharray="3 3"
+            />
+            {fanHover.kind === "history" ? (
+              <circle cx={fanHover.x} cy={fanHover.y} r="4.5" fill="#e2e8f0" stroke="#080c14" strokeWidth="1.5" />
+            ) : (
+              <>
+                <circle cx={fanHover.x} cy={sy(fanHover.target)} r="4" fill="#10b981" stroke="#080c14" strokeWidth="1.5" />
+                <circle cx={fanHover.x} cy={sy(fanHover.current)} r="4" fill="#38bdf8" stroke="#080c14" strokeWidth="1.5" />
+                <circle cx={fanHover.x} cy={sy(fanHover.conservative)} r="3.5" fill="#f59e0b" stroke="#080c14" strokeWidth="1.5" />
+              </>
+            )}
+          </g>
+        )}
+
         {/* X axis labels */}
         {histClean.length > 1 && (
           <text x={pl} y={height - 8} fill="#94a3b8" fontSize="10" fontFamily="monospace">
@@ -602,6 +804,42 @@ export function PaybackFanChart({
           {t("d", "д")} ({fcClean[fcClean.length - 1].date})
         </text>
       </svg>
+
+      {fanHover && (
+        <div className="chart-hover-readout" data-testid="fan-hover-readout">
+          {fanHover.kind === "history" ? (
+            <>
+              <span className="chart-hover-date mono">{fanHover.date || t("Fact", "Факт")}</span>
+              <div className="chart-hover-items mono">
+                <span className="chart-hover-item">
+                  {t("Realized Equity:", "Факт капитала:")}{" "}
+                  <strong>{fmtAxisUsd(fanHover.equity)}</strong> (
+                  {fanHover.equity >= startingCapitalUsd ? "+" : ""}
+                  {fmtAxisUsd(fanHover.equity - startingCapitalUsd)})
+                </span>
+              </div>
+            </>
+          ) : (
+            <>
+              <span className="chart-hover-date mono">
+                +{fanHover.dayOffset}
+                {t("d", "д")} · {fanHover.date}
+              </span>
+              <div className="chart-hover-items mono">
+                <span className="chart-hover-item" style={{ color: "#10b981" }}>
+                  {t("Target", "Рабочий")}: <strong>{fmtAxisUsd(fanHover.target)}</strong>
+                </span>
+                <span className="chart-hover-item" style={{ color: "#38bdf8" }}>
+                  {t("Current", "Текущий")}: <strong>{fmtAxisUsd(fanHover.current)}</strong>
+                </span>
+                <span className="chart-hover-item" style={{ color: "#f59e0b" }}>
+                  {t("Conservative", "Осторожный")}: <strong>{fmtAxisUsd(fanHover.conservative)}</strong>
+                </span>
+              </div>
+            </>
+          )}
+        </div>
+      )}
 
       <div className="filter-row" style={{ marginTop: 8, fontSize: 12 }}>
         <span className="mono" style={{ color: "#e2e8f0" }}>

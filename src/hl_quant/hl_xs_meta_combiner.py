@@ -11,13 +11,17 @@ and persists combined batch netting telemetry to ``data/paper/hl_xs_meta_combine
 
 from __future__ import annotations
 
+from collections.abc import Callable, Iterator
+from contextlib import ExitStack, contextmanager
 from dataclasses import replace
 from datetime import datetime, timezone
 import json
 import math
+import os
 from pathlib import Path
+import threading
 import time
-from typing import Any, Callable
+from typing import Any
 
 import httpx
 
@@ -28,11 +32,12 @@ from hl_quant import hl_xs_funding_vr_paper as xfvr
 from hl_quant import hl_xs_session_vol_paper as xssv
 from hl_quant import hl_xsec_alpha_paper as xsec
 from hl_quant.hl_diagnostics_doctor import current_build_sha
+from hl_quant.instrument_registry import FactorStore
 
 STRATEGY_ID = "xs_meta_combiner"
 
 XS_SLEEVE_SPECS: tuple[tuple[str, str, Callable[[], xsec.XSecAlphaConfig]], ...] = (
-    ("xsec_alpha_paper", "hl_xsec_alpha_paper", xsec.XSecAlphaConfig),
+    ("xsec_alpha_paper", "hl_xsec_alpha_paper", xsec.default_rl_alpha_ensemble_config),
     ("xs_funding_shock_paper", "hl_xs_funding_shock_paper", xsfs.default_xs_funding_shock_config),
     ("xs_session_vol_paper", "hl_xs_session_vol_paper", xssv.default_xs_session_vol_config),
     ("xs_clv_pressure_paper", "hl_xs_clv_pressure_paper", xclv.default_xs_clv_pressure_config),
@@ -46,6 +51,43 @@ def _f(v: object, default: float = 0.0) -> float:
     except (TypeError, ValueError):
         return default
     return x if math.isfinite(x) else default
+
+
+_META_LOCKS_GUARD = threading.Lock()
+_META_THREAD_LOCKS: dict[str, threading.Lock] = {}
+
+
+@contextmanager
+def _xs_meta_ledger_lock(data_root: Path) -> Iterator[None]:
+    """Serialize in-process and cross-process XS Meta-Combiner state writes."""
+    lock_dir = data_root / "hl_xs_meta_combiner"
+    lock_dir.mkdir(parents=True, exist_ok=True)
+    key = str(lock_dir.resolve())
+    with _META_LOCKS_GUARD:
+        t_lock = _META_THREAD_LOCKS.setdefault(key, threading.Lock())
+    t_lock.acquire()
+    fd = -1
+    try:
+        try:
+            import fcntl
+
+            fd = os.open(lock_dir / ".ledger.lock", os.O_RDWR | os.O_CREAT, 0o644)
+            fcntl.flock(fd, fcntl.LOCK_EX)
+        except (ImportError, OSError):
+            if fd >= 0:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+                fd = -1
+        yield
+    finally:
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        t_lock.release()
 
 
 def _load_json(path: Path) -> dict[str, Any]:
@@ -117,6 +159,8 @@ def _compute_shared_fetch_cfg(cfgs: dict[str, xsec.XSecAlphaConfig]) -> tuple[xs
             req_lookback_h = max(req_lookback_h, int(c.var_ratio_lookback_hours) + 48)
         if c.nfrc_weight > 0.0:
             req_lookback_h = max(req_lookback_h, int(c.nfrc_lookback_hours) + 48)
+        if c.use_rl_alpha_ensemble:
+            req_lookback_h = max(req_lookback_h, int(c.rl_ensemble_lookback_hours) + 24)
     return union_cfg, req_lookback_h
 
 
@@ -168,7 +212,8 @@ def _allocate_netted_costs(
         for sid, fill_info in per_sleeve.items():
             d_usd = _f(fill_info.get("filled_usd"), 0.0)
             cfg_s = cfgs.get(sid, ref_cfg)
-            fee_bps_s, slip_bps_s, _ = xsec._compute_one_way_cost_bps(cfg_s, imp_bps)
+            imp_bps_s = imp_opt if (imp_opt is not None and imp_opt >= 0.0) else cfg_s.max_impact_spread_bps
+            fee_bps_s, slip_bps_s, _ = xsec._compute_one_way_cost_bps(cfg_s, imp_bps_s)
             is_dominant = (ext_net > 0.0 and d_usd > 0.0) or (ext_net < 0.0 and d_usd < 0.0)
             if is_dominant and ext_abs > 1e-9 and dom_total > 1e-9:
                 share = abs(d_usd) / dom_total
@@ -214,28 +259,18 @@ def run_xs_meta_combiner_tick(
     if live_ctxs is None or candles_by_coin is None or funding_by_coin is None:
         union_cfg, req_lookback_h = _compute_shared_fetch_cfg(cfgs)
         extra_coins = _collect_open_coins(data_root)
-        f_cache_dir = data_root / "xsec_funding_cache" if req_lookback_h > 480 else None
-        if client is None:
-            with httpx.Client(timeout=12.0) as own_client:
-                f_ctxs, f_candles, f_fund = xsec.fetch_xsec_live_inputs(
-                    own_client,
-                    now_ms=ts_ms,
-                    cfg=union_cfg,
-                    info_url=info_url,
-                    lookback_hours=req_lookback_h,
-                    extra_coins=extra_coins,
-                    funding_cache_dir=f_cache_dir,
-                )
-        else:
-            f_ctxs, f_candles, f_fund = xsec.fetch_xsec_live_inputs(
-                client,
-                now_ms=ts_ms,
-                cfg=union_cfg,
-                info_url=info_url,
-                lookback_hours=req_lookback_h,
-                extra_coins=extra_coins,
-                funding_cache_dir=f_cache_dir,
-            )
+        f_cache_dir = data_root / "xsec_funding_cache"
+        c_cache_dir = data_root / "xsec_candle_cache"
+        f_ctxs, f_candles, f_fund = xsec.fetch_xsec_live_inputs(
+            client,
+            now_ms=ts_ms,
+            cfg=union_cfg,
+            info_url=info_url,
+            lookback_hours=req_lookback_h,
+            extra_coins=extra_coins,
+            funding_cache_dir=f_cache_dir,
+            candle_cache_dir=c_cache_dir,
+        )
         ctxs = live_ctxs if live_ctxs is not None else f_ctxs
         candles = candles_by_coin if candles_by_coin is not None else f_candles
         fund_hist = funding_by_coin if funding_by_coin is not None else f_fund
@@ -257,95 +292,193 @@ def run_xs_meta_combiner_tick(
         except Exception:
             dvol_snap = {"ok": False}
 
-    # 2. Plan target intents for all 5 XS sleeves synchronously at ts_ms
+    # 1b. Compute shared causal rolling BTC betas once per tick via FactorStore
+    factor_store = FactorStore()
+    if ctxs:
+        factor_store.ingest_ctxs(ctxs, now_ms=ts_ms)
+    beta_coins = sorted(set(ctxs.keys()) | set(candles.keys()))
+    primary_beta_lb = int(cfgs["xsec_alpha_paper"].beta_lookback_hours)
+    shared_betas = factor_store.refresh_btc_betas(
+        candles,
+        beta_coins,
+        now_ms=ts_ms,
+        beta_lookback_hours=primary_beta_lb,
+    )
+    betas_by_lb: dict[int, dict[str, float]] = {primary_beta_lb: shared_betas}
+
+    # 2-5. Serialize across meta-combiner + all 5 XS sleeves in fixed canonical order
     plans: dict[str, dict[str, Any]] = {}
     all_intents: list[pn.SleeveOrderIntent] = []
-    for sid, folder, _factory in XS_SLEEVE_SPECS:
-        plan = xsec.plan_xsec_alpha_tick_intents(
-            client,
-            state_dir=data_root / folder,
-            cfg=cfgs[sid],
-            now_ms=ts_ms,
-            live_ctxs=ctxs,
-            candles_by_coin=candles,
-            funding_by_coin=fund_hist,
-            btc_dvol_snap=dvol_snap,
-            force_rebalance=force_rebalance,
-            exit_only=exit_only,
-            info_url=info_url,
-        )
-        plans[sid] = plan
-        if not plan.get("skipped"):
-            all_intents.extend(plan.get("intents") or [])
-
-    # 3. Internal crossing at 0 bps mid-price + pro-rata external ALO cost allocation
-    mid_prices = {
-        coin: _f(ctx.get("mark_px"), 0.0)
-        for coin, ctx in ctxs.items()
-        if isinstance(ctx, dict) and _f(ctx.get("mark_px"), 0.0) > 0.0
-    }
-    batch_res = pn.execute_pretrade_netted_batch(
-        all_intents,
-        mid_prices=mid_prices,
-        external_fee_bps=float(cfgs["xsec_alpha_paper"].base_fee_bps),
-        batch_id=f"xs_meta:{ts_ms}",
-    )
-    fee_overrides, naive_cost_usd, external_cost_usd = _allocate_netted_costs(
-        all_intents,
-        batch_res,
-        ctxs=ctxs,
-        cfgs=cfgs,
-    )
-    fee_savings_usd = round(max(0.0, naive_cost_usd - external_cost_usd), 4)
-
-    # 4. Commit all 5 per-sleeve ledgers atomically
     sleeve_results: dict[str, dict[str, Any]] = {}
-    for sid, _folder, _factory in XS_SLEEVE_SPECS:
-        res_s = xsec.apply_xsec_alpha_fills(
-            plans[sid],
-            fee_override_by_coin=fee_overrides.get(sid),
-        )
-        st_s = res_s.get("state") or {}
-        sleeve_results[sid] = {
-            "skipped": bool(res_s.get("skipped")),
-            "equity_usd": round(_f(st_s.get("equity_usd")), 2),
-            "open_positions": len(st_s.get("positions") or {}),
-            "gross_leverage": round(_f(st_s.get("gross_leverage")), 4),
-            "net_btc_beta": round(_f(st_s.get("net_btc_beta")), 4),
-            "trades_count": len(res_s.get("trades") or []),
-            "tick_costs_usd": round(_f((res_s.get("tick") or {}).get("tick_costs_usd")), 4),
-        }
-
-    # 5. Persist combined batch netting telemetry to data_root/hl_xs_meta_combiner/state.json
+    committed_states: dict[str, dict[str, Any]] = {}
     meta_state_path = data_root / "hl_xs_meta_combiner" / "state.json"
-    prev_meta = _load_json(meta_state_path)
-    gross_flow_usd = round(_f(batch_res.get("gross_intent_volume_usd")), 2)
-    net_flow_usd = round(_f(batch_res.get("external_net_volume_usd")), 2)
-    eff_pct = round(_f(batch_res.get("netting_efficiency_pct")), 2)
 
-    meta_state = {
-        "strategy": STRATEGY_ID,
-        "ts_ms": ts_ms,
-        "observed_at_utc": datetime.fromtimestamp(ts_ms / 1000.0, tz=timezone.utc).isoformat(),
-        "batch_id": batch_res["batch_id"],
-        "sleeves": [sid for sid, _, _ in XS_SLEEVE_SPECS],
-        "pretrade_netting_efficiency_pct": eff_pct,
-        "gross_flow_usd": gross_flow_usd,
-        "net_flow_usd": net_flow_usd,
-        "internal_matched_one_way_usd": round(_f(batch_res.get("internal_matched_one_way_usd")), 2),
-        "internal_cancelled_volume_usd": round(_f(batch_res.get("internal_cancelled_volume_usd")), 2),
-        "naive_cost_usd": naive_cost_usd,
-        "external_cost_usd": external_cost_usd,
-        "fee_savings_usd": fee_savings_usd,
-        "cum_gross_flow_usd": round(_f(prev_meta.get("cum_gross_flow_usd")) + gross_flow_usd, 2),
-        "cum_net_flow_usd": round(_f(prev_meta.get("cum_net_flow_usd")) + net_flow_usd, 2),
-        "cum_fee_savings_usd": round(_f(prev_meta.get("cum_fee_savings_usd")) + fee_savings_usd, 4),
-        "tick_count": int(prev_meta.get("tick_count") or 0) + 1,
-        "sleeve_results": sleeve_results,
-        "allocations": batch_res.get("allocations") or [],
-        "build_sha": current_build_sha(),
-    }
-    _atomic_write_json(meta_state_path, meta_state)
+    with ExitStack() as lock_stack:
+        lock_stack.enter_context(_xs_meta_ledger_lock(data_root))
+        for _sid, folder, _factory in XS_SLEEVE_SPECS:
+            lock_stack.enter_context(xsec._xsec_ledger_lock(data_root / folder))
+
+        # 2. Plan target intents for all 5 XS sleeves synchronously at ts_ms
+        for sid, folder, _factory in XS_SLEEVE_SPECS:
+            lb_s = int(cfgs[sid].beta_lookback_hours)
+            if lb_s not in betas_by_lb:
+                betas_by_lb[lb_s] = factor_store.refresh_btc_betas(
+                    candles,
+                    beta_coins,
+                    now_ms=ts_ms,
+                    beta_lookback_hours=lb_s,
+                )
+            plan = xsec.plan_xsec_alpha_tick_intents(
+                client,
+                state_dir=data_root / folder,
+                cfg=cfgs[sid],
+                now_ms=ts_ms,
+                live_ctxs=ctxs,
+                candles_by_coin=candles,
+                funding_by_coin=fund_hist,
+                btc_dvol_snap=dvol_snap,
+                force_rebalance=force_rebalance,
+                exit_only=exit_only,
+                info_url=info_url,
+                precomputed_betas=betas_by_lb[lb_s],
+            )
+            plans[sid] = plan
+            if not plan.get("skipped"):
+                all_intents.extend(plan.get("intents") or [])
+
+        # 3. Internal crossing at 0 bps mid-price + pro-rata external ALO cost allocation
+        mid_prices = {
+            coin: _f(ctx.get("mark_px"), 0.0)
+            for coin, ctx in ctxs.items()
+            if isinstance(ctx, dict) and _f(ctx.get("mark_px"), 0.0) > 0.0
+        }
+        avg_ext_fee_bps = (
+            sum(float(cfgs[it.sleeve_id].base_fee_bps) * abs(_f(it.delta_usd)) for it in all_intents if it.sleeve_id in cfgs)
+            / max(sum(abs(_f(it.delta_usd)) for it in all_intents), 1e-9)
+            if all_intents
+            else float(cfgs["xsec_alpha_paper"].base_fee_bps)
+        )
+        batch_res = pn.execute_pretrade_netted_batch(
+            all_intents,
+            mid_prices=mid_prices,
+            external_fee_bps=avg_ext_fee_bps,
+            batch_id=f"xs_meta:{ts_ms}",
+        )
+        fee_overrides, naive_cost_usd, external_cost_usd = _allocate_netted_costs(
+            all_intents,
+            batch_res,
+            ctxs=ctxs,
+            cfgs=cfgs,
+        )
+        # Reconcile batch allocations so external_fee_usd vs external_cost_usd (fee + slippage)
+        # match per-sleeve fee_overrides exactly.
+        external_fee_usd = 0.0
+        for alloc in batch_res.get("allocations") or []:
+            coin_a = str(alloc.get("coin") or "")
+            per_sleeve_a = alloc.get("per_sleeve_fills") or {}
+            alloc_fee_sum = 0.0
+            alloc_slip_sum = 0.0
+            alloc_cost_sum = 0.0
+            for sid_a, fill_a in per_sleeve_a.items():
+                ov = (fee_overrides.get(sid_a) or {}).get(coin_a)
+                if isinstance(ov, dict):
+                    f_usd = round(_f(ov.get("fee_usd"), 0.0), 6)
+                    s_usd = round(_f(ov.get("slippage_usd"), 0.0), 6)
+                    c_usd = round(_f(ov.get("cost_usd"), f_usd + s_usd), 6)
+                    fill_a["fee_usd"] = f_usd
+                    fill_a["slippage_usd"] = s_usd
+                    fill_a["cost_usd"] = c_usd
+                    alloc_fee_sum += f_usd
+                    alloc_slip_sum += s_usd
+                    alloc_cost_sum += c_usd
+            alloc["external_fee_usd"] = round(alloc_fee_sum, 6)
+            alloc["external_slippage_usd"] = round(alloc_slip_sum, 6)
+            alloc["external_cost_usd"] = round(alloc_cost_sum, 6)
+            external_fee_usd += alloc_fee_sum
+        external_fee_usd = round(external_fee_usd, 4)
+        batch_res["external_fee_usd"] = external_fee_usd
+        batch_res["external_cost_usd"] = external_cost_usd
+        fee_savings_usd = round(max(0.0, naive_cost_usd - external_cost_usd), 4)
+
+        # 4. Commit all 5 per-sleeve ledgers atomically
+        for sid, _folder, _factory in XS_SLEEVE_SPECS:
+            res_s = xsec.apply_xsec_alpha_fills(
+                plans[sid],
+                fee_override_by_coin=fee_overrides.get(sid),
+            )
+            st_s = res_s.get("state") or {}
+            committed_states[sid] = st_s
+            sleeve_results[sid] = {
+                "skipped": bool(res_s.get("skipped")),
+                "equity_usd": round(_f(st_s.get("equity_usd")), 2),
+                "open_positions": len(st_s.get("positions") or {}),
+                "gross_leverage": round(_f(st_s.get("gross_leverage")), 4),
+                "net_btc_beta": round(_f(st_s.get("net_btc_beta")), 4),
+                "trades_count": len(res_s.get("trades") or []),
+                "tick_costs_usd": round(_f((res_s.get("tick") or {}).get("tick_costs_usd")), 4),
+            }
+
+        # Compute portfolio-level normalized target weights across all 5 XS sleeves (D-A8)
+        total_xs_eq = 0.0
+        net_by_coin_usd: dict[str, float] = {}
+        for sid, _folder, _factory in XS_SLEEVE_SPECS:
+            st_s = committed_states.get(sid) or {}
+            eq_s = _f(st_s.get("equity_usd"), 0.0)
+            if eq_s > 0.0:
+                total_xs_eq += eq_s
+            pos_map = st_s.get("positions")
+            if isinstance(pos_map, dict):
+                for coin_p, p_obj in pos_map.items():
+                    if not isinstance(p_obj, dict):
+                        continue
+                    cn = str(coin_p).strip()
+                    s_ntl = _f(p_obj.get("signed_notional_usd"), 0.0)
+                    if cn and abs(s_ntl) > 1e-6:
+                        net_by_coin_usd[cn] = net_by_coin_usd.get(cn, 0.0) + s_ntl
+        if total_xs_eq <= 1.0:
+            total_xs_eq = sum(max(0.0, float(c.starting_capital_usd)) for c in cfgs.values())
+        combined_target_weights = (
+            {
+                cn: round(ntl / total_xs_eq, 6)
+                for cn, ntl in sorted(net_by_coin_usd.items())
+                if abs(ntl / total_xs_eq) > 1e-6
+            }
+            if total_xs_eq > 1.0
+            else {}
+        )
+
+        # 5. Persist combined batch netting telemetry to data_root/hl_xs_meta_combiner/state.json
+        prev_meta = _load_json(meta_state_path)
+        gross_flow_usd = round(_f(batch_res.get("gross_intent_volume_usd")), 2)
+        net_flow_usd = round(_f(batch_res.get("external_net_volume_usd")), 2)
+        eff_pct = round(_f(batch_res.get("netting_efficiency_pct")), 2)
+
+        meta_state = {
+            "strategy": STRATEGY_ID,
+            "ts_ms": ts_ms,
+            "observed_at_utc": datetime.fromtimestamp(ts_ms / 1000.0, tz=timezone.utc).isoformat(),
+            "batch_id": batch_res["batch_id"],
+            "sleeves": [sid for sid, _, _ in XS_SLEEVE_SPECS],
+            "pretrade_netting_efficiency_pct": eff_pct,
+            "gross_flow_usd": gross_flow_usd,
+            "net_flow_usd": net_flow_usd,
+            "internal_matched_one_way_usd": round(_f(batch_res.get("internal_matched_one_way_usd")), 2),
+            "internal_cancelled_volume_usd": round(_f(batch_res.get("internal_cancelled_volume_usd")), 2),
+            "naive_cost_usd": naive_cost_usd,
+            "external_fee_usd": external_fee_usd,
+            "external_cost_usd": external_cost_usd,
+            "fee_savings_usd": fee_savings_usd,
+            "cum_gross_flow_usd": round(_f(prev_meta.get("cum_gross_flow_usd")) + gross_flow_usd, 2),
+            "cum_net_flow_usd": round(_f(prev_meta.get("cum_net_flow_usd")) + net_flow_usd, 2),
+            "cum_fee_savings_usd": round(_f(prev_meta.get("cum_fee_savings_usd")) + fee_savings_usd, 4),
+            "tick_count": int(prev_meta.get("tick_count") or 0) + 1,
+            "sleeve_results": sleeve_results,
+            "combined_target_weights": combined_target_weights,
+            "allocations": batch_res.get("allocations") or [],
+            "factor_store_betas_count": len(shared_betas),
+            "build_sha": current_build_sha(),
+        }
+        _atomic_write_json(meta_state_path, meta_state)
     return {
         "state": meta_state,
         "batch": batch_res,

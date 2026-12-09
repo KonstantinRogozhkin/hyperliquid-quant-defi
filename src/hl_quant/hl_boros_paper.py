@@ -115,6 +115,7 @@ class BorosPaperConfig:
     enable_settle_fee_accrual: bool = False
     htm_catastrophic_stop_nav_pct: float = 2.5
     child_clip_usd: float = 0.0  # Opt-in child clip size (USD) for concave impact + inter-clip decay modeling
+    max_snapshot_age_hours: float = 6.0  # Guard against stale scanner snapshots (>0 blocks new entries & decays TTM)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -453,11 +454,15 @@ def _load_or_init_state(state_path: Path, cfg: BorosPaperConfig) -> dict[str, An
                     if isinstance(rec, dict):
                         v_opt = _opt_f(rec.get("val"))
                         if v_opt is not None:
-                            clean_ewma[str(mk_id)] = {
+                            ew_entry: dict[str, Any] = {
                                 "val": round(v_opt, 4),
                                 "last_ms": max(0, _int_safe(rec.get("last_ms"), 0)),
                                 "samples": max(1, _int_safe(rec.get("samples"), 1)),
                             }
+                            src_raw = str(rec.get("source") or "").strip().lower()
+                            if src_raw in {"external", "internal"}:
+                                ew_entry["source"] = src_raw
+                            clean_ewma[str(mk_id)] = ew_entry
                 st["floating_ewma_by_market"] = clean_ewma
             else:
                 st["floating_ewma_by_market"] = {}
@@ -618,11 +623,22 @@ def _extract_external_ewma_float(
                 if val is not None:
                     return val
         return None
-    keys = (
-        ("ewma_14d_floating_apr_pct", "ewma_7d_floating_apr_pct", "ewma_72h_floating_apr_pct", "hl_ewma_72h_floating_apr_pct")
-        if prefer_14d
-        else ("ewma_72h_floating_apr_pct", "hl_ewma_72h_floating_apr_pct", "ewma_7d_floating_apr_pct", "ewma_14d_floating_apr_pct")
+    venue = _resolve_boros_venue(mkt)
+    is_hl_row = (not is_spread_row) and (
+        venue == "hyperliquid" or (venue == "" and bool(mkt.get("is_hyperliquid", False)))
     )
+    if prefer_14d:
+        keys = (
+            ("ewma_14d_floating_apr_pct", "ewma_7d_floating_apr_pct", "ewma_72h_floating_apr_pct", "hl_ewma_72h_floating_apr_pct")
+            if is_hl_row
+            else ("ewma_14d_floating_apr_pct", "ewma_7d_floating_apr_pct", "ewma_72h_floating_apr_pct")
+        )
+    else:
+        keys = (
+            ("ewma_72h_floating_apr_pct", "hl_ewma_72h_floating_apr_pct", "ewma_7d_floating_apr_pct", "ewma_14d_floating_apr_pct")
+            if is_hl_row
+            else ("ewma_72h_floating_apr_pct", "ewma_7d_floating_apr_pct", "ewma_14d_floating_apr_pct")
+        )
     for key in keys:
         val = _opt_f(mkt.get(key))
         if val is not None:
@@ -731,6 +747,8 @@ def _evaluate_candidate_full(
         if (short_edge_ewma is not None and short_edge_live is not None)
         else None
     )
+    raw_candidates = [e for e in (long_edge, short_edge) if e is not None and math.isfinite(e)]
+    raw_best_edge: float | None = max(raw_candidates) if raw_candidates else None
     if long_edge is not None and long_edge <= 0.0:
         long_edge = None
     if short_edge is not None and short_edge <= 0.0:
@@ -742,6 +760,7 @@ def _evaluate_candidate_full(
         venue == "hyperliquid" or (venue == "" and bool(mkt.get("is_hyperliquid", True)))
     )
     is_lighter_floor_venue = (not is_spread_mkt) and venue == "lighter"
+    short_blocked_by_baseline = False
     if cfg.block_short_yu_below_hl_baseline and (is_hl_floor_venue or is_lighter_floor_venue) and bid_apr is not None:
         eff_floor_apr = 10.0 if is_lighter_floor_venue else float(cfg.hl_baseline_floor_apr_pct)
         if bid_apr < eff_floor_apr:
@@ -751,6 +770,8 @@ def _evaluate_candidate_full(
             bear_72h_ok = (ew72_chk if ew72_chk is not None else ref_float) < 6.0
             bear_live_ok = floating_apr < 8.0
             if not (bear_14d_ok and bear_72h_ok and bear_live_ok):
+                if short_edge is not None:
+                    short_blocked_by_baseline = True
                 short_edge = None
 
     best_side: str | None = None
@@ -798,7 +819,13 @@ def _evaluate_candidate_full(
         else max(hurdle, min_edge_for_venue)
     )
     if best_side is None or best_edge <= 0.0:
-        return None, "ewma_edge_below_hurdle", f"edge={best_edge:+.2f}%<hurdle={eff_hurdle:.2f}%", ["ewma_edge_below_hurdle"]
+        if short_blocked_by_baseline and raw_best_edge is not None:
+            det_str = f"edge={raw_best_edge:+.2f}%(short_below_baseline)<hurdle={eff_hurdle:.2f}%"
+        elif raw_best_edge is not None:
+            det_str = f"edge={raw_best_edge:+.2f}%<hurdle={eff_hurdle:.2f}%"
+        else:
+            det_str = f"edge=no_quote<hurdle={eff_hurdle:.2f}%"
+        return None, "ewma_edge_below_hurdle", det_str, ["ewma_edge_below_hurdle"]
 
     live_inst_edge = (
         (float(floating_apr) - float(entry_fixed_apr))
@@ -1015,6 +1042,17 @@ def run_boros_paper_tick(
     )
 
     snap_obs_ms, markets = _load_snapshot(snapshot, snapshot_path, state_dir)
+    prev_snap_obs_ms = _int_safe(state.get("snapshot_observed_at_ms"), 0)
+    snapshot_stale = (
+        cfg.max_snapshot_age_hours > 0.0
+        and snap_obs_ms > 0
+        and (ts_ms - snap_obs_ms) > float(cfg.max_snapshot_age_hours) * 3_600_000.0
+    )
+    snapshot_frozen = snap_obs_ms > 0 and (
+        snapshot_stale
+        or (prev_snap_obs_ms > 0 and snap_obs_ms <= prev_snap_obs_ms)
+        or (prev_ms > 0 and snap_obs_ms <= prev_ms)
+    )
     mkt_by_id = {str(m.get("market_id") or m.get("symbol") or m.get("name")): m for m in markets}
 
     dt_cap_h = 168.0 if state.get("nav_guard_pending_ms") else 24.0
@@ -1043,20 +1081,42 @@ def run_boros_paper_tick(
                 "val": round(ext_ewma, 4),
                 "last_ms": ts_ms,
                 "samples": max(2, _int_safe((prev_ew or {}).get("samples"), 2)),
+                "source": "external",
             }
-        elif not isinstance(prev_ew, dict) or _opt_f(prev_ew.get("val")) is None:
-            ewma_map[mk_id] = {"val": round(float(flt_opt), 4), "last_ms": ts_ms, "samples": 1}  # type: ignore[arg-type]
         else:
-            last_ew_ms = _int_safe(prev_ew.get("last_ms"), 0)
-            dt_ew_h = max(0.0, (ts_ms - last_ew_ms) / 3_600_000.0) if last_ew_ms > 0 else dt_hours
-            if dt_ew_h > 0.0 and flt_opt is not None:
-                alpha_ew = 1.0 - math.exp(-dt_ew_h / tau_ewma_h)
-                new_ew = alpha_ew * flt_opt + (1.0 - alpha_ew) * _f(prev_ew.get("val"), flt_opt)
+            # Self-heal legacy non-HL entries that were previously overwritten with HL's hl_ewma_72h_floating_apr_pct.
+            mkt_venue_ew = _resolve_boros_venue(mkt_row)
+            stale_hl_ew = _opt_f(mkt_row.get("hl_ewma_72h_floating_apr_pct"))
+            prev_val_ew = _opt_f(prev_ew.get("val")) if isinstance(prev_ew, dict) else None
+            was_hl_contaminated = (
+                (not is_spread_row)
+                and mkt_venue_ew not in {"", "hyperliquid"}
+                and isinstance(prev_ew, dict)
+                and str(prev_ew.get("source") or "") != "internal"
+                and prev_val_ew is not None
+                and stale_hl_ew is not None
+                and abs(prev_val_ew - stale_hl_ew) <= 1e-3
+                and flt_opt is not None
+            )
+            if was_hl_contaminated or not isinstance(prev_ew, dict) or prev_val_ew is None:
                 ewma_map[mk_id] = {
-                    "val": round(new_ew, 4),
+                    "val": round(float(flt_opt), 4),  # type: ignore[arg-type]
                     "last_ms": ts_ms,
-                    "samples": _int_safe(prev_ew.get("samples"), 1) + 1,
+                    "samples": 1,
+                    "source": "internal",
                 }
+            else:
+                last_ew_ms = _int_safe(prev_ew.get("last_ms"), 0)
+                dt_ew_h = max(0.0, (ts_ms - last_ew_ms) / 3_600_000.0) if last_ew_ms > 0 else dt_hours
+                if dt_ew_h > 0.0 and flt_opt is not None:
+                    alpha_ew = 1.0 - math.exp(-dt_ew_h / tau_ewma_h)
+                    new_ew = alpha_ew * flt_opt + (1.0 - alpha_ew) * _f(prev_ew.get("val"), flt_opt)
+                    ewma_map[mk_id] = {
+                        "val": round(new_ew, 4),
+                        "last_ms": ts_ms,
+                        "samples": _int_safe(prev_ew.get("samples"), 1) + 1,
+                        "source": "internal",
+                    }
 
     prev_equity = _f(state.get("equity_usd"), cfg.starting_capital_usd)
     locked_before_trades = sum(max(0.0, _f(p.get("collateral_posted_usd"))) for p in positions.values())
@@ -1114,7 +1174,10 @@ def run_boros_paper_tick(
                 if live_v is not None:
                     pos[live_k] = live_v
             live_mark = _f(mkt.get("mark_apr_pct"), live_float)
-            rem_days = max(0.0, _f(mkt.get("days_to_maturity"), prev_rem_days - dt_hours / 24.0))
+            if snapshot_frozen:
+                rem_days = max(0.0, prev_rem_days - (dt_hours / 24.0))
+            else:
+                rem_days = max(0.0, _f(mkt.get("days_to_maturity"), prev_rem_days - dt_hours / 24.0))
 
         carry_apr = side_sign * (live_float - entry_fixed)
         fund_pnl = notional * (carry_apr / 100.0) * (accrual_hours / HOURS_PER_YEAR) if accrual_hours > 0 else 0.0
@@ -1246,6 +1309,7 @@ def run_boros_paper_tick(
     )
     if not nav_guard_triggered:
         for mid, pos in list(positions.items()):
+            pos_notional = _f(pos.get("notional_usd"), cfg.slot_notional_usd)
             rem_days = _f(pos.get("days_to_maturity"))
             live_mkt_exit = mkt_by_id.get(mid)
             exit_cost_mkt: dict[str, Any] = dict(pos)
@@ -1254,7 +1318,7 @@ def run_boros_paper_tick(
                     if live_mkt_exit.get(cost_k) is not None:
                         exit_cost_mkt[cost_k] = live_mkt_exit[cost_k]
             _, _, pos_exit_cost_bps, _, _ = _effective_boros_cost_bps(
-                rem_days, cfg, mkt=exit_cost_mkt, total_notional_usd=notional
+                rem_days, cfg, mkt=exit_cost_mkt, total_notional_usd=pos_notional
             )
             # At maturity settlement, Boros book/taker exit fees are waived, while coin-margined
             # collateral delta hedges still incur their closing trading fee leg.
@@ -1485,47 +1549,60 @@ def run_boros_paper_tick(
         if not isinstance(raw_detail_counts, dict):
             raw_detail_counts = {}
             state["boros_gate_rejections_detail"] = raw_detail_counts
-        for mkt in markets:
-            mk_id = str(mkt.get("market_id") or mkt.get("symbol") or mkt.get("name"))
-            if mk_id in positions or mk_id in closed_this_tick:
-                continue
-            state["total_evaluated"] = _int_safe(state.get("total_evaluated"), 0) + 1
-            is_spread_c = _is_spread_market_row(mkt)
-            ext_ew_c = _extract_external_ewma_float(
-                mkt,
-                is_spread_row=is_spread_c,
-                prefer_14d=cfg.prefer_ewma_14d,
+        if snapshot_stale:
+            age_h = (ts_ms - snap_obs_ms) / 3_600_000.0
+            raw_detail_counts["stale_snapshot"] = _int_safe(raw_detail_counts.get("stale_snapshot"), 0) + 1
+            record_gate_rejection(
+                state,
+                ts_ms=ts_ms,
+                symbol="ALL",
+                venue="boros",
+                apr_pct=None,
+                reason="stale_snapshot",
+                detail=f"age={age_h:.2f}h>{cfg.max_snapshot_age_hours:.2f}h",
             )
-            ew_rec_c = ewma_map.get(mk_id)
-            ew_val_c = (
-                ext_ew_c
-                if ext_ew_c is not None
-                else (
-                    _opt_f(ew_rec_c.get("val"))
-                    if isinstance(ew_rec_c, dict) and _int_safe(ew_rec_c.get("samples"), 0) >= 2
-                    else None
+        else:
+            for mkt in markets:
+                mk_id = str(mkt.get("market_id") or mkt.get("symbol") or mkt.get("name"))
+                if mk_id in positions or mk_id in closed_this_tick:
+                    continue
+                state["total_evaluated"] = _int_safe(state.get("total_evaluated"), 0) + 1
+                is_spread_c = _is_spread_market_row(mkt)
+                ext_ew_c = _extract_external_ewma_float(
+                    mkt,
+                    is_spread_row=is_spread_c,
+                    prefer_14d=cfg.prefer_ewma_14d,
                 )
-            )
-            cand, rej_reason, rej_detail, failed_gates = _evaluate_candidate_full(
-                mkt,
-                cfg,
-                ewma_floating_apr_pct=ew_val_c,
-                tier0_apr_pct=tier0_hurdle_apr_pct,
-            )
-            if cand is not None:
-                cands.append(cand)
-            elif rej_reason is not None:
-                raw_detail_counts[rej_reason] = _int_safe(raw_detail_counts.get(rej_reason), 0) + 1
-                record_gate_rejection(
-                    state,
-                    ts_ms=ts_ms,
-                    symbol=str(mkt.get("symbol") or mkt.get("underlying") or mk_id),
-                    venue="boros",
-                    apr_pct=_opt_f(mkt.get("mark_apr_pct")),
-                    reason=rej_reason,
-                    detail=rej_detail,
-                    failed_gates=failed_gates,
+                ew_rec_c = ewma_map.get(mk_id)
+                ew_val_c = (
+                    ext_ew_c
+                    if ext_ew_c is not None
+                    else (
+                        _opt_f(ew_rec_c.get("val"))
+                        if isinstance(ew_rec_c, dict) and _int_safe(ew_rec_c.get("samples"), 0) >= 2
+                        else None
+                    )
                 )
+                cand, rej_reason, rej_detail, failed_gates = _evaluate_candidate_full(
+                    mkt,
+                    cfg,
+                    ewma_floating_apr_pct=ew_val_c,
+                    tier0_apr_pct=tier0_hurdle_apr_pct,
+                )
+                if cand is not None:
+                    cands.append(cand)
+                elif rej_reason is not None:
+                    raw_detail_counts[rej_reason] = _int_safe(raw_detail_counts.get(rej_reason), 0) + 1
+                    record_gate_rejection(
+                        state,
+                        ts_ms=ts_ms,
+                        symbol=str(mkt.get("symbol") or mkt.get("underlying") or mk_id),
+                        venue="boros",
+                        apr_pct=_opt_f(mkt.get("mark_apr_pct")),
+                        reason=rej_reason,
+                        detail=rej_detail,
+                        failed_gates=failed_gates,
+                    )
         # Deduplicate duplicate (venue, underlying, maturity) markets across coin-margined vs USDT0 pools,
         # preferring stable-margined (USDT0) collateral to avoid 4.5 bps collateral delta-hedge drag.
         def _vum_key(item: dict[str, Any]) -> tuple[str, str, int] | None:

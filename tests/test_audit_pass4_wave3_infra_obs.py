@@ -522,7 +522,7 @@ def test_ops01_ops02_ops03_ops05_ops09_scheduler_hardening(tmp_path: Path, monke
     assert merged_jobs["onchain_events"]["runs_ok"] == 11
     assert not list((tmp_path / "paper").glob(".*.tmp"))
 
-    # OPS-05: _queued_or_running marks queued upstream dependencies as running, and autopilot_allocator waits on all 6 sleeves
+    # OPS-05: _queued_or_running marks queued upstream dependencies as running, and autopilot_allocator waits on all 9 sleeves/feeds
     deps = WorkerScheduler.DEFAULT_JOB_DEPENDENCIES["autopilot_allocator"][0]
     assert set(deps) == {
         "spot_perp_paper",
@@ -531,6 +531,9 @@ def test_ops01_ops02_ops03_ops05_ops09_scheduler_hardening(tmp_path: Path, monke
         "stat_arb_paper",
         "hip3_paper",
         "metamodel_paper",
+        "xs_meta_combiner",
+        "boros_paper",
+        "frontier_persistence",
     }
     sched._mark_job_queued("spot_perp_paper")
     assert sched._is_job_running("spot_perp_paper") is True

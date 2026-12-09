@@ -451,3 +451,37 @@ def test_cex_funding_separates_hourly_signal_from_discrete_settlements() -> None
     # Discrete settlement cash flow lands only on the settlement boundary (hour 7 -> next bar 8)
     assert out.loc[0, "bybit_fund_next"] == pytest.approx(0.0)
     assert out.loc[7, "bybit_fund_next"] == pytest.approx(0.0016)
+
+
+def test_deep_quality_gates_reject_micro_gross_and_compute_oou() -> None:
+    micro_gross_src = """
+import pandas as pd
+
+STRATEGY_MODE = "hl_single_venue"
+
+def generate_weights(market, config):
+    r = market.hl_close.pct_change().fillna(0.0)
+    sig = -r.sub(r.mean(axis=1), axis=0)
+    abs_sum = sig.abs().sum(axis=1).replace(0.0, 1.0)
+    return (sig.div(abs_sum, axis=0) * 0.01).fillna(0.0)
+"""
+    dev_market = af.build_wide_market(_make_synthetic_bundle(hours=400))
+    oou_df = _make_synthetic_bundle(hours=200)
+    oou_df["coin"] = oou_df["coin"].map({"BTC": "XRP", "ETH": "BNB", "SOL": "ADA", "ARB": "LTC"}).fillna(oou_df["coin"])
+    oou_market = af.build_wide_market(oou_df)
+
+    report, _, _ = ss.evaluate_strategy_full(
+        micro_gross_src,
+        dev_market,
+        truncation_hours=48,
+        deep_gates=ss.DeepQualityGates(),
+        oou_market=oou_market,
+    )
+    assert report.passed_dev_gates is False
+    assert any(r.startswith("mean_gross_low:") for r in report.gate_reasons)
+    assert any(r.startswith("active_hours_low:") for r in report.gate_reasons)
+    assert any(r.startswith("oou_mean_gross_low:") for r in report.gate_reasons)
+    assert report.deep_metrics["oou_n_coins"] == len(oou_market.coins)
+    assert "loco_min_sharpe" in report.deep_metrics
+    assert "h1_sharpe" in report.deep_metrics and "h2_sharpe" in report.deep_metrics
+    assert "stress10bp_sharpe" in report.deep_metrics and "lag2h_sharpe" in report.deep_metrics

@@ -734,6 +734,12 @@ def main(
         "--pause-on-us-open-equities/--no-pause-on-us-open-equities",
         help="Pause US equity HIP-3 tickers during 09:30-10:30 America/New_York cash open adverse-selection window",
     ),
+    pause_on_weekend_equities: bool = typer.Option(
+        False,
+        "--pause-on-weekend-equities/--no-pause-on-weekend-equities",
+        envvar="HL_MM_PAUSE_WEEKEND_EQUITIES",
+        help="Pause non-crypto HIP-3 TradFi tickers during Saturday/Sunday NY weekend illiquidity window",
+    ),
     require_book_half_spread_ge_calibrated: bool = typer.Option(
         True,
         "--require-book-half-spread-ge-calibrated/--no-require-book-half-spread-ge-calibrated",
@@ -818,6 +824,7 @@ def main(
         "paper_adverse_pause_cooldown_min": max(0.0, float(adverse_pause_cooldown_min)),
         "us_open_toxicity_mult": eff_us_open_mult,
         "pause_on_us_open_equities": bool(pause_on_us_open_equities),
+        "pause_on_weekend_equities": bool(pause_on_weekend_equities),
         "lead_pull_bps": 1.0,
         "fee_scale_min_book_spread": True,
         "tighten_unloading_quote_on_inventory": True,

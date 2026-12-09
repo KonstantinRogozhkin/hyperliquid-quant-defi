@@ -1291,20 +1291,30 @@ def run_boros_fixed_funding_scan(
                         e7d = v7d
                     if v14d is not None:
                         e14d = v14d
+                new_hl_ew72 = (
+                    hl_ew72_map.get(u, m.hl_ewma_72h_floating_apr_pct)
+                    if (m.is_hyperliquid or is_gate_sp)
+                    else m.hl_ewma_72h_floating_apr_pct
+                )
+                new_gate_ew72 = (
+                    gate_ew72_map.get(u, m.gate_ewma_72h_floating_apr_pct)
+                    if (m.venue == "gate" or is_gate_sp)
+                    else m.gate_ewma_72h_floating_apr_pct
+                )
                 changed = (
                     e72 != m.ewma_72h_floating_apr_pct
                     or e7d != m.ewma_7d_floating_apr_pct
                     or e14d != m.ewma_14d_floating_apr_pct
-                    or u in hl_ew72_map
-                    or u in gate_ew72_map
+                    or new_hl_ew72 != m.hl_ewma_72h_floating_apr_pct
+                    or new_gate_ew72 != m.gate_ewma_72h_floating_apr_pct
                 )
                 if changed:
                     md_dict = m.to_dict()
                     md_dict["ewma_72h_floating_apr_pct"] = e72
                     md_dict["ewma_7d_floating_apr_pct"] = e7d
                     md_dict["ewma_14d_floating_apr_pct"] = e14d
-                    md_dict["hl_ewma_72h_floating_apr_pct"] = hl_ew72_map.get(u, m.hl_ewma_72h_floating_apr_pct)
-                    md_dict["gate_ewma_72h_floating_apr_pct"] = gate_ew72_map.get(u, m.gate_ewma_72h_floating_apr_pct)
+                    md_dict["hl_ewma_72h_floating_apr_pct"] = new_hl_ew72
+                    md_dict["gate_ewma_72h_floating_apr_pct"] = new_gate_ew72
                     enriched.append(BorosActiveMarket(**md_dict))
                 else:
                     enriched.append(m)
@@ -1344,7 +1354,7 @@ def run_boros_fixed_funding_scan(
         observed_at_ms=now_ms,
         total_markets_scanned=total_seen,
         active_markets_count=len(all_active),
-        hl_and_spread_count=len(hl_and_spread),
+        hl_and_spread_count=sum(1 for m in hl_and_spread if m.is_hyperliquid or m.is_spread_market),
         markets=hl_and_spread,
     )
 

@@ -796,7 +796,7 @@ def test_live_desk_api_and_scheduler_wave4_pr3_parity(tmp_path: Path, monkeypatc
     venues_arg = cx_cmd[cx_cmd.index("--enabled-cex-venues") + 1]
     assert "deribit_usdc" in venues_arg and "phemex" in venues_arg
     assert "--lighter-rwa" in hp_cmd and "--variational-rwa" in hp_cmd
-    assert "--min-streak-spacing-hours" in sp_cmd and "1.0" in sp_cmd
+    assert "--min-streak-spacing-hours" in sp_cmd and "0.85" in sp_cmd
 
     runner = CliRunner()
     monkeypatch.setattr(cdp, "run_cross_dex_paper_tick", lambda *_a, **_kw: {"status": "duplicate_hour_skipped", "tick": {"ts_ms": 1}})

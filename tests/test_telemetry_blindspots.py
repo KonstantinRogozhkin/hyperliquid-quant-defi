@@ -386,13 +386,16 @@ def test_four_new_endpoints_and_prometheus_metrics(tmp_path: Path) -> None:
     assert tr0["max_favorable_excursion_bps"] == 22.0
     assert tr0["payback_achieved"] is True
 
-    # Test /api/v1/diagnostics/gates
+    # Test /api/v1/diagnostics/gates (strictly windowed on 24h, lifetime on itd)
     r_gates = client.get("/api/v1/diagnostics/gates?window=24h")
     assert r_gates.status_code == 200
     d_gates = r_gates.json()
-    assert d_gates["total_rejections"] == 6
+    assert d_gates["total_rejections"] == 2
     assert d_gates["top_rejected"][0]["symbol"] == "XMR"
     assert d_gates["top_rejected"][0]["reason"] == "l2_slippage"
+    r_gates_itd = client.get("/api/v1/diagnostics/gates?window=itd")
+    assert r_gates_itd.status_code == 200
+    assert r_gates_itd.json()["total_rejections"] == 6
 
     # Test /api/v1/autopilot/attribution
     r_attr = client.get("/api/v1/autopilot/attribution")
@@ -551,9 +554,17 @@ def test_review_regression_fixes(tmp_path: Path) -> None:
 
     stress = build_risk_stress_payload(tmp_path, analytics=analytics_mock)
     assert stress["master_equity_usd"] == 100_000.0
-    assert stress["venue_margin_headroom_pct"]["bybit"] == 60.0
-    assert stress["venue_margin_headroom_pct"]["hyperliquid"] == 73.33
+    # Unallocated cex_dex_paper (0% in Autopilot) must not add phantom Bybit venue equity;
+    # allocated spot_perp_paper (89% * ($60k spot + $20k perp) = $71.2k locked on $89k) + $11k flat CTA = 28.8% HL headroom.
+    assert "bybit" not in stress["venue_margin_headroom_pct"]
+    assert stress["venue_margin_headroom_pct"]["hyperliquid"] == pytest.approx(28.8, abs=0.05)
     assert stress["lookthrough"]["net_btc_beta"] == 0.2225
+    # Verify multiple Bybit positions credit Bybit equity once when cex_dex_paper is allocated
+    ap_with_cxd = json.loads((tmp_path / "hl_autopilot" / "state.json").read_text(encoding="utf-8"))
+    ap_with_cxd["sleeve_allocations_usd"]["cex_dex_paper"] = 100_000.0
+    _write_json(tmp_path / "hl_autopilot" / "state.json", ap_with_cxd)
+    stress_cxd = build_risk_stress_payload(tmp_path, analytics=analytics_mock)
+    assert stress_cxd["venue_margin_headroom_pct"]["bybit"] == 60.0
 
     tr_ma = build_trades_payload(tmp_path, strategy="micro_alpha_paper", status="closed")
     assert tr_ma["count"] == 2

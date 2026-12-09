@@ -169,7 +169,7 @@ groups:
             model: { type: threshold, expression: A, conditions: [{ evaluator: { type: gt, params: [0] } }], refId: C }
 
       - uid: hl-crit-autopilot-breach
-        title: "CRITICAL: Autopilot CTA Cap (>11%) or Drift (>6%) Breach"
+        title: "CRITICAL: Autopilot CTA/HLP Cap (>11%) or Drift (>6%) Breach"
         condition: C
         for: 5m
         noDataState: OK
@@ -178,12 +178,12 @@ groups:
           severity: critical
           service: hyperliquid-quant-defi
         annotations:
-          summary: "Neutral Autopilot breached directional CTA cap or deadband weight drift limit"
+          summary: "Neutral Autopilot breached directional CTA cap (>11%), HLP reserve cap (>11%), or deadband weight drift limit (>6%)"
         data:
           - refId: A
             relativeTimeRange: { from: 300, to: 0 }
             datasourceUid: prometheus
-            model: { expr: "(max(hl_autopilot_directional_sleeve_pct > bool 11.0) or on() vector(0)) + (max(hl_autopilot_max_drift_pct > bool 6.0) or on() vector(0))", instant: true, refId: A }
+            model: { expr: "(max(hl_autopilot_directional_sleeve_pct > bool 11.0) or on() vector(0)) + (max(hl_autopilot_max_drift_pct > bool 6.0) or on() vector(0)) + (max(hl_autopilot_hlp_reserve_pct > bool 11.0) or on() vector(0))", instant: true, refId: A }
           - refId: C
             datasourceUid: __expr__
             model: { type: threshold, expression: A, conditions: [{ evaluator: { type: gt, params: [0] } }], refId: C }
@@ -328,7 +328,7 @@ groups:
           - refId: A
             relativeTimeRange: { from: 300, to: 0 }
             datasourceUid: prometheus
-            model: { expr: "(max(hl_artifact_age_minutes{artifact!~\"mm_calibration|settlement_study|onchain_events|testnet_.*\"} > bool 360) or vector(0)) + (max(hl_artifact_exists{artifact!~\"mm_calibration|settlement_study|onchain_events|testnet_.*\"} == bool 0) or vector(0))", instant: true, refId: A }
+            model: { expr: "(max((hl_artifact_age_minutes{artifact!~\"mm_calibration|settlement_study|onchain_events|testnet_.*\"} > bool 360) and on(artifact) hl_artifact_enabled == 1) or vector(0)) + (max((hl_artifact_exists{artifact!~\"mm_calibration|settlement_study|onchain_events|testnet_.*\"} == bool 0) and on(artifact) hl_artifact_enabled == 1) or vector(0))", instant: true, refId: A }
           - refId: C
             datasourceUid: __expr__
             model: { type: threshold, expression: A, conditions: [{ evaluator: { type: gt, params: [0] } }], refId: C }
@@ -563,12 +563,12 @@ groups:
           severity: warning
           service: hyperliquid-quant-defi
         annotations:
-          summary: "Strategy fee churn ratio exceeded 1.2x live carry for 24h; review rotation frequency and min-hold guards"
+          summary: "Carry strategy fee churn ratio exceeded 1.2x live carry for 24h; review rotation frequency and min-hold guards"
         data:
           - refId: A
             relativeTimeRange: { from: 300, to: 0 }
             datasourceUid: prometheus
-            model: { expr: "max(hl_payback_fee_to_carry_ratio)", instant: true, refId: A }
+            model: { expr: 'max(hl_payback_fee_to_carry_ratio{strategy!~"stat_arb_paper|mm_paper_queue"})', instant: true, refId: A }
           - refId: C
             datasourceUid: __expr__
             model: { type: threshold, expression: A, conditions: [{ evaluator: { type: gt, params: [1.2] } }], refId: C }
@@ -654,7 +654,7 @@ groups:
             model: { type: threshold, expression: A, conditions: [{ evaluator: { type: gt, params: [0] } }], refId: C }
 
       - uid: hl-warn-carry-neg-excess-roe
-        title: "WARNING: Carry Position Excess ROE < 0% vs Tier-0"
+        title: "WARNING: Carry Position Excess ROE < -0.5% vs Tier-0"
         condition: C
         for: 30m
         noDataState: OK
@@ -663,7 +663,7 @@ groups:
           severity: warning
           service: hyperliquid-quant-defi
         annotations:
-          summary: "At least one open carry position earns less capital-adjusted ROE than Tier-0 Lending benchmark"
+          summary: "At least one open carry position earns >0.5 pp less capital-adjusted ROE than Tier-0 Lending benchmark (Doctor INV-04)"
         data:
           - refId: A
             relativeTimeRange: { from: 300, to: 0 }
@@ -671,7 +671,7 @@ groups:
             model: { expr: "min(hl_position_excess_roe_vs_tier0_pct)", instant: true, refId: A }
           - refId: C
             datasourceUid: __expr__
-            model: { type: threshold, expression: A, conditions: [{ evaluator: { type: lt, params: [0] } }], refId: C }
+            model: { type: threshold, expression: A, conditions: [{ evaluator: { type: lt, params: [-0.5] } }], refId: C }
 
       - uid: hl-warn-premature-exit-churn
         title: "WARNING: Premature Exit Churn (>= 3 exits/24h < 25% payback)"
@@ -714,7 +714,7 @@ groups:
             model: { type: threshold, expression: A, conditions: [{ evaluator: { type: gt, params: [0] } }], refId: C }
 
       - uid: hl-warn-autopilot-unattr-or-churn
-        title: "WARNING: Autopilot Unattributed PnL > $5 or Target-Jump Turnover > 20%"
+        title: "WARNING: Autopilot Unattributed PnL > Tolerance or Target-Jump Churn > 20%"
         condition: C
         for: 15m
         noDataState: OK
@@ -723,12 +723,12 @@ groups:
           severity: warning
           service: hyperliquid-quant-defi
         annotations:
-          summary: "Autopilot unattributed PnL exceeded $5 or 24h target-jump turnover exceeded 20%; inspect /api/v1/autopilot/attribution"
+          summary: "Autopilot unattributed PnL exceeded Doctor INV-01 tolerance or 24h target-jump turnover > 20% while max sleeve NAV move < 0.5%; inspect /api/v1/autopilot/attribution"
         data:
           - refId: A
             relativeTimeRange: { from: 300, to: 0 }
             datasourceUid: prometheus
-            model: { expr: "(max(hl_autopilot_unattributed_pnl_abs_usd > bool 5.0) or vector(0)) + (max(hl_autopilot_target_jump_turnover_24h_pct > bool 20.0) or vector(0))", instant: true, refId: A }
+            model: { expr: "(max(hl_autopilot_unattributed_pnl_abs_usd > bool (hl_autopilot_unattributed_pnl_threshold_usd or vector(5.0))) or vector(0)) + (max((hl_autopilot_target_jump_turnover_24h_pct > bool 20.0) * (hl_autopilot_max_sleeve_nav_move_24h_pct < bool 0.5)) or vector(0))", instant: true, refId: A }
           - refId: C
             datasourceUid: __expr__
             model: { type: threshold, expression: A, conditions: [{ evaluator: { type: gt, params: [0] } }], refId: C }
@@ -768,7 +768,67 @@ groups:
           - refId: A
             relativeTimeRange: { from: 300, to: 0 }
             datasourceUid: prometheus
-            model: { expr: "max(hl_worker_job_phase_lag_seconds)", instant: true, refId: A }
+            model: { expr: "max(abs(hl_worker_job_phase_lag_seconds))", instant: true, refId: A }
           - refId: C
             datasourceUid: __expr__
             model: { type: threshold, expression: A, conditions: [{ evaluator: { type: gt, params: [120] } }], refId: C }
+
+      - uid: hl-warn-paper-vs-live-shortfall
+        title: "WARNING: Paper vs Live Implementation Shortfall > 15 bps"
+        condition: C
+        for: 15m
+        noDataState: OK
+        execErrState: Alerting
+        labels:
+          severity: warning
+          service: hyperliquid-quant-defi
+        annotations:
+          summary: "Paper-vs-Live implementation shortfall exceeded 15 bps; inspect /api/v1/live/reconciliation-bridge"
+        data:
+          - refId: A
+            relativeTimeRange: { from: 300, to: 0 }
+            datasourceUid: prometheus
+            model: { expr: "abs(hl_quant_paper_vs_live_shortfall_bps)", instant: true, refId: A }
+          - refId: C
+            datasourceUid: __expr__
+            model: { type: threshold, expression: A, conditions: [{ evaluator: { type: gt, params: [15] } }], refId: C }
+
+      - uid: hl-warn-signal-to-ack-latency
+        title: "WARNING: Execution Signal-to-ACK Latency p95 > 500 ms"
+        condition: C
+        for: 10m
+        noDataState: OK
+        execErrState: Alerting
+        labels:
+          severity: warning
+          service: hyperliquid-quant-defi
+        annotations:
+          summary: "Execution signal-to-ACK p95 latency exceeded 500 ms; inspect order ledger and low-latency runner telemetry"
+        data:
+          - refId: A
+            relativeTimeRange: { from: 300, to: 0 }
+            datasourceUid: prometheus
+            model: { expr: 'hl_quant_execution_signal_to_ack_ms{stat="p95"}', instant: true, refId: A }
+          - refId: C
+            datasourceUid: __expr__
+            model: { type: threshold, expression: A, conditions: [{ evaluator: { type: gt, params: [500] } }], refId: C }
+
+      - uid: hl-warn-alo-reject-cancel-ratio
+        title: "WARNING: ALO Reject/Cancel Ratio > 35%"
+        condition: C
+        for: 15m
+        noDataState: OK
+        execErrState: Alerting
+        labels:
+          severity: warning
+          service: hyperliquid-quant-defi
+        annotations:
+          summary: "Post-only ALO reject/cancel ratio exceeded 0.35; inspect order crossing and stale cancel telemetry"
+        data:
+          - refId: A
+            relativeTimeRange: { from: 300, to: 0 }
+            datasourceUid: prometheus
+            model: { expr: "hl_quant_alo_reject_cancel_ratio", instant: true, refId: A }
+          - refId: C
+            datasourceUid: __expr__
+            model: { type: threshold, expression: A, conditions: [{ evaluator: { type: gt, params: [0.35] } }], refId: C }

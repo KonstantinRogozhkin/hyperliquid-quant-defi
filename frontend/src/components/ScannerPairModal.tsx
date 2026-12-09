@@ -55,7 +55,7 @@ export function rollingMean(points: Array<{ ts_ms: number; v: number }>, windowM
   return out;
 }
 
-function FundingChart({ funding, scanner }: { funding: ScannerFundingPoint[]; scanner: ScannerHistoryPoint[] }) {
+export function FundingChart({ funding, scanner }: { funding: ScannerFundingPoint[]; scanner: ScannerHistoryPoint[] }) {
   const { t } = useLang();
   const [hover, setHover] = useState<number | null>(null);
   const W = 760;
@@ -184,10 +184,13 @@ function FundingChart({ funding, scanner }: { funding: ScannerFundingPoint[]; sc
           <div className={hp.net_apr_pct >= 0 ? "pos" : "neg"}>
             {t("Net", "Чистый")} {fmtPct(hp.net_apr_pct, 1)}
           </div>
-          <div>
-            ▼ Short {fmtPct(hp.short_apr_pct, 1)}
-            {hp.long_apr_pct !== null && <> · ▲ Long {fmtPct(hp.long_apr_pct, 1)}</>}
-          </div>
+          {(hp.short_apr_pct !== null || hp.long_apr_pct !== null) && (
+            <div>
+              {hp.short_apr_pct !== null && <>▼ Short {fmtPct(hp.short_apr_pct, 1)}</>}
+              {hp.short_apr_pct !== null && hp.long_apr_pct !== null && " · "}
+              {hp.long_apr_pct !== null && <>▲ Long {fmtPct(hp.long_apr_pct, 1)}</>}
+            </div>
+          )}
           <div className="muted">
             {t("24h avg", "Среднее 24ч")} {fmtPct(avg[hover], 1)}
           </div>

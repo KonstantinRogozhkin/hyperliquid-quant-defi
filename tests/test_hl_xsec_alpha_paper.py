@@ -734,6 +734,7 @@ def test_nav_guard_rejects_opposite_direction_outlier_and_restarts_confirmation(
         max_tick_nav_jump_pct=8.0,
         rebalance_interval_hours=24,
         idle_cash_lending_apr_pct=0.0,
+        per_coin_stop_loss_bps=0.0,  # isolate 2-stage NAV guard confirmation without per-coin stop-loss exit fees
     )
 
     def _ctx(px: float) -> dict[str, dict]:

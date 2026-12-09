@@ -589,7 +589,7 @@ def test_testnet_v4_blocked_coins_tiered_oracle_xs_source_and_alo_one_tick_retry
 
     jobs = {j.name: j for j in build_job_specs()}
     mm_cmd = jobs["mm_paper_queue"].build_command(Path("/app"), tmp_path, False)
-    assert "--min-book-spread-bps" in mm_cmd and "4.0" in mm_cmd
+    assert "--min-book-spread-bps" in mm_cmd and "1.2" in mm_cmd
     tn_cmd = jobs["testnet_executor"].build_command(Path("/app"), tmp_path, False)
     assert "--xs-funding-shock-state-json" in tn_cmd
     assert "--max-entry-spread-bps" in tn_cmd and "15.0" in tn_cmd

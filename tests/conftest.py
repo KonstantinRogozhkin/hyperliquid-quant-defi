@@ -6,6 +6,17 @@ import os
 import socket
 from typing import Any
 
+# Pin BLAS/OpenMP thread pools before numpy/scipy imports so pytest-xdist (-n auto)
+# on shared CI runners never oversubscribes CPU cores during latency-sensitive tests.
+for _blas_var in (
+    "OPENBLAS_NUM_THREADS",
+    "OMP_NUM_THREADS",
+    "MKL_NUM_THREADS",
+    "NUMEXPR_NUM_THREADS",
+    "VECLIB_MAXIMUM_THREADS",
+):
+    os.environ.setdefault(_blas_var, "1")
+
 import pytest
 
 _LOCAL_HOSTS = frozenset({"", "localhost", "127.0.0.1", "::1", "0.0.0.0", "::", "::ffff:127.0.0.1"})

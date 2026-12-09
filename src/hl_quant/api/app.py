@@ -7,10 +7,12 @@ plus immutable ``/build-info.json`` and ``/healthz`` probes for Dokploy CI/CD ve
 
 from __future__ import annotations
 
+from collections import deque
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 import hashlib
 import hmac
+import inspect
 import json
 import logging
 import math
@@ -22,7 +24,7 @@ import time
 from typing import Any
 from urllib.parse import urlparse
 
-from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi import FastAPI, HTTPException, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import PlainTextResponse
 import pandas as pd
@@ -39,7 +41,12 @@ from hl_quant.diagnostics.doctor import (
     build_testnet_alo_diagnostics,
     compute_job_phase_sla,
 )
-from hl_quant.hl_analytics_risk import _read_parquet_cached, build_desk_analytics_payload, is_dry_run_audit_rec
+from hl_quant.hl_analytics_risk import (
+    STRATEGY_NAMES,
+    _read_parquet_cached,
+    build_desk_analytics_payload,
+    is_dry_run_audit_rec,
+)
 from hl_quant.hl_diagnostics_doctor import (
     build_doctor_diagnostics_payload,
     build_live_reconciliation_bridge_payload,
@@ -53,6 +60,8 @@ from hl_quant.hl_position_spread import build_position_spread_payload
 from hl_quant.hl_scanner_pair_history import build_scanner_pair_payload
 from hl_quant.hl_portfolio_dashboard import collect_dashboard_payload, normalize_autopilot_state
 from hl_quant.hl_telemetry_diagnostics import (
+    _STRATEGY_ALIASES as _TRADE_STRATEGY_ALIASES,
+    _STRATEGY_FOLDERS as _TRADE_STRATEGY_FOLDERS,
     build_autopilot_attribution_payload,
     build_gates_diagnostics_payload,
     build_metrics_diagnostics_bundle,
@@ -77,7 +86,8 @@ from hl_quant.live_desk import (
     list_authorized_accounts,
     normalize_evm_address,
 )
-from hl_quant.metrics import PROMETHEUS_CONTENT_TYPE, render_prometheus_metrics
+from hl_quant import metrics as hl_metrics
+from hl_quant.metrics import PROMETHEUS_CONTENT_TYPE, read_v2_architecture_summary, render_prometheus_metrics
 
 logger = logging.getLogger(__name__)
 
@@ -118,6 +128,10 @@ ARTIFACT_FILES: dict[str, str] = {
     "xs_clv_pressure_paper": "hl_xs_clv_pressure_paper/state.json",
     "xs_funding_vr_paper": "hl_xs_funding_vr_paper/state.json",
     "listing_short_paper": "hl_listing_short_paper/state.json",
+    "xs_meta_combiner": "hl_xs_meta_combiner/state.json",
+    "unified_portfolio_shadow": "hl_unified_portfolio/state.json",
+    "shadow_runner_eval": "hl_shadow/report.json",
+    "carry_risk_monitor": "hl_carry_risk_monitor/latest.json",
 }
 
 
@@ -128,7 +142,7 @@ _ADDRESS_KEYS = frozenset(
     {"account_address", "user_address", "wallet_address", "subaccount_address", "conflicting_subaccount"}
 )
 _ERROR_TEXT_KEYS = frozenset(
-    {"last_error", "error", "stderr", "traceback", "halt_reason", "reason", "warnings", "violations"}
+    {"last_error", "error", "stderr", "traceback", "halt_reason", "reason", "reasons", "warnings", "violations"}
 )
 
 
@@ -228,7 +242,15 @@ def _read_json(path: Path) -> dict[str, Any] | None:
         return None
 
 
-_EXTRA_CACHE_PATHS: tuple[str, ...] = (
+# High-frequency v2 daemon artifacts rewritten every 0.25-0.5s. Kept out of the default
+# _artifact_fingerprint() path set so /overview, /analytics, and /diagnostics/doctor retain ~100%
+# cache hit rates; explicitly included by /api/v1/v2/architecture and /api/v1/metrics.
+_REALTIME_V2_CACHE_PATHS: tuple[str, ...] = (
+    "hl_market_data_bus/snapshot.json",
+    "hl_low_latency_runner/state.json",
+)
+
+_BATCH_EXTRA_CACHE_PATHS: tuple[str, ...] = (
     "hl_autopilot/ticks.parquet",
     "hl_autopilot/rebalances.parquet",
     "hl_spot_perp_paper/ticks.parquet",
@@ -285,7 +307,115 @@ _EXTRA_CACHE_PATHS: tuple[str, ...] = (
     "hl_mm_calibration/tkan_models.json",
     "deploy_epoch.json",
     "hl_counterfactual/latest.json",
+    "hl_order_ledger/summary.json",
+    "hl_unified_portfolio/state.json",
+    "hl_shadow/report.json",
 )
+
+# Full non-SLA cache catalog (union of batch + realtime v2 paths) preserved for contract checks.
+_EXTRA_CACHE_PATHS: tuple[str, ...] = (*_BATCH_EXTRA_CACHE_PATHS, *_REALTIME_V2_CACHE_PATHS)
+
+
+def _compact_smart_autopilot_summary(raw_sa: dict[str, Any]) -> dict[str, Any]:
+    regime = raw_sa.get("regime") if isinstance(raw_sa.get("regime"), dict) else {}
+    raw_probs = regime.get("probabilities") if isinstance(regime.get("probabilities"), dict) else {}
+    probabilities = {
+        str(k): round(fv, 6)
+        for k, v in raw_probs.items()
+        if (fv := _opt_float(v)) is not None
+    }
+    idle_rel = raw_sa.get("idle_floor_release") if isinstance(raw_sa.get("idle_floor_release"), dict) else {}
+    cf = raw_sa.get("counterfactual") if isinstance(raw_sa.get("counterfactual"), dict) else {}
+    raw_quar = raw_sa.get("quarantined_sleeves")
+    if not isinstance(raw_quar, list):
+        cusum = raw_sa.get("cusum_decay") if isinstance(raw_sa.get("cusum_decay"), dict) else {}
+        raw_quar = cusum.get("quarantined_sleeves") if isinstance(cusum.get("quarantined_sleeves"), list) else []
+    dom = regime.get("dominant_regime")
+    cf_act = cf.get("action")
+    return {
+        "dominant_regime": str(dom) if dom is not None else None,
+        "probabilities": probabilities,
+        "cov_stress_multiplier": _opt_float(regime.get("cov_stress_multiplier")),
+        "quarantined_sleeves": [str(s) for s in raw_quar],
+        "idle_floor_released_weight": _opt_float(idle_rel.get("released_total_weight")),
+        "counterfactual_action": str(cf_act) if cf_act is not None else None,
+        "recommended_tc_aversion_gamma": _opt_float(cf.get("recommended_tc_aversion_gamma")),
+    }
+
+
+def _compact_stress_alpha_summary(raw_stress: dict[str, Any]) -> dict[str, Any]:
+    raw_intents = raw_stress.get("intents")
+    liq_raw = _opt_float(raw_stress.get("liq_funding_count"))
+    defi_raw = _opt_float(raw_stress.get("defi_arb_count"))
+    liq_cnt = max(0, int(liq_raw)) if liq_raw is not None else 0
+    defi_cnt = max(0, int(defi_raw)) if defi_raw is not None else 0
+    intents_cnt = len(raw_intents) if isinstance(raw_intents, list) else (liq_cnt + defi_cnt)
+    return {
+        "intents_count": max(0, intents_cnt),
+        "liq_funding_count": liq_cnt,
+        "defi_arb_count": defi_cnt,
+        "total_notional_usd": _opt_float(raw_stress.get("total_notional_usd")),
+        "expected_weighted_alpha_bps": _opt_float(raw_stress.get("expected_weighted_alpha_bps")),
+    }
+
+
+def _compact_yield_target_summary(raw_yt: dict[str, Any]) -> dict[str, Any]:
+    raw_levers = raw_yt.get("top_levers")
+    top_levers: list[dict[str, Any]] = []
+    if isinstance(raw_levers, list):
+        for item in raw_levers[:10]:
+            if not isinstance(item, dict):
+                continue
+            top_levers.append(
+                {
+                    "lever": str(item.get("lever") or ""),
+                    "category": str(item.get("category") or ""),
+                    "contribution_apy_pct": _opt_float(item.get("contribution_apy_pct")),
+                    "status": str(item.get("status") or ""),
+                    "detail": str(item.get("detail") or ""),
+                }
+            )
+    raw_on_track = raw_yt.get("on_track_for_target")
+    return {
+        "target_net_apy_pct": _opt_float(raw_yt.get("target_net_apy_pct")),
+        "current_expected_net_apy_pct": _opt_float(raw_yt.get("current_expected_net_apy_pct")),
+        "gap_to_target_apy_pct": _opt_float(raw_yt.get("gap_to_target_apy_pct")),
+        "progress_pct": _opt_float(raw_yt.get("progress_pct")),
+        "cross_sleeve_netting_savings_apy_pct": _opt_float(raw_yt.get("cross_sleeve_netting_savings_apy_pct")),
+        "idle_floor_reallocation_gain_apy_pct": _opt_float(raw_yt.get("idle_floor_reallocation_gain_apy_pct")),
+        "stress_alpha_gain_apy_pct": _opt_float(raw_yt.get("stress_alpha_gain_apy_pct")),
+        "on_track_for_target": bool(raw_on_track) if isinstance(raw_on_track, bool) else False,
+        "top_levers": top_levers,
+    }
+
+
+def build_v2_architecture_payload(data_root: Path) -> dict[str, Any]:
+    """Build read-only Architecture v2.1/v2.2 summary strictly from worker-exported atomic JSON files."""
+    root = Path(data_root)
+    payload = read_v2_architecture_summary(root, json_reader=_read_json)
+    up_state = _read_json(root / "hl_unified_portfolio" / "state.json")
+    if isinstance(up_state, dict):
+        up_block = payload.get("unified_portfolio")
+        if isinstance(up_block, dict):
+            if "promotion_gate" in up_state:
+                raw_gate = up_state.get("promotion_gate")
+                up_block["promotion_gate"] = dict(raw_gate) if isinstance(raw_gate, dict) else None
+            if "smart_autopilot" in up_state:
+                raw_sa = up_state.get("smart_autopilot")
+                up_block["smart_autopilot"] = (
+                    _compact_smart_autopilot_summary(raw_sa) if isinstance(raw_sa, dict) else None
+                )
+            if "stress_alpha" in up_state:
+                raw_stress = up_state.get("stress_alpha")
+                up_block["stress_alpha"] = (
+                    _compact_stress_alpha_summary(raw_stress) if isinstance(raw_stress, dict) else None
+                )
+            if "yield_target" in up_state:
+                raw_yt = up_state.get("yield_target")
+                up_block["yield_target"] = (
+                    _compact_yield_target_summary(raw_yt) if isinstance(raw_yt, dict) else None
+                )
+    return payload
 
 
 def _read_parquet_tail(path: Path, limit: int = 100) -> list[dict[str, Any]]:
@@ -415,7 +545,7 @@ def _audit_record(rec: dict[str, Any]) -> dict[str, Any]:
         if ts_ms > 0
         else None
     )
-    return {
+    out: dict[str, Any] = {
         "ts_ms": ts_ms,
         "observed_at_utc": obs,
         "mode": "dry_run" if is_dry_run_audit_rec(rec) else str(rec.get("mode") or "testnet_live"),
@@ -446,6 +576,9 @@ def _audit_record(rec: dict[str, Any]) -> dict[str, Any]:
         "capital_base_usd": _opt_float(rec.get("capital_base_usd")),
         "capital_loss_pct": _opt_float(rec.get("capital_loss_pct")),
     }
+    if "surveillance_meta" in rec:
+        out["surveillance_meta"] = sanitize_json(rec.get("surveillance_meta"))
+    return out
 
 
 def _opt_float(raw: Any) -> float | None:
@@ -496,16 +629,54 @@ ARTIFACT_SLA_MINUTES: dict[str, int] = {
     "xs_clv_pressure_paper": 180,
     "xs_funding_vr_paper": 180,
     "listing_short_paper": 180,
+    "xs_meta_combiner": 120,
+    "unified_portfolio_shadow": 45,
+    "shadow_runner_eval": 90,
+    "carry_risk_monitor": 60,
 }
+
+ARTIFACT_TO_JOB_NAME: dict[str, str] = {
+    "testnet_audit": "testnet_executor",
+    "testnet_risk": "testnet_risk_probe",
+    "reconciliation": "testnet_reconciliation",
+    "circuit_breaker": "testnet_executor",
+    "testnet_attribution": "testnet_attribution",
+    "autopilot": "autopilot_allocator",
+    "portfolio_netting": "autopilot_allocator",
+    "frontier_history": "frontier_persistence",
+    "hip3": "frontier_persistence",
+    "boros": "frontier_persistence",
+    "yield_stack": "frontier_persistence",
+    "spot_perp_scan": "spot_perp_paper",
+    "hlp_hedge": "hlp_delta_hedge",
+    "hyperevm_defi": "hyperevm_defi_scan",
+    "xs_meta_combiner": "xs_meta_combiner",
+    "unified_portfolio_shadow": "unified_portfolio_shadow",
+    "shadow_runner_eval": "shadow_runner_eval",
+    "carry_risk_monitor": "carry_risk_monitor",
+}
+
+_TESTNET_ARTIFACT_KEYS: frozenset[str] = frozenset(
+    {"testnet_audit", "testnet_risk", "reconciliation", "circuit_breaker", "testnet_attribution"}
+)
+
+_OPTIONAL_V2_ARTIFACT_KEYS: frozenset[str] = frozenset(
+    {"xs_meta_combiner", "unified_portfolio_shadow", "shadow_runner_eval"}
+)
 
 
 def collect_artifact_freshness(data_root: Path, now_utc: datetime | None = None) -> dict[str, dict[str, Any]]:
     """Return existence, UTC mtime, age in minutes, and SLA staleness for each expected artifact."""
     now = now_utc or datetime.fromtimestamp(time.time(), tz=timezone.utc)
     disabled_jobs: set[str] = set()
+    enabled_jobs: set[str] = set()
     ws_rel = ARTIFACT_FILES.get("worker_status", "hl_worker_status.json")
     ws_doc = _read_json(data_root / ws_rel)
+    ws_testnet_disabled = False
+    ws_has_jobs = False
     if isinstance(ws_doc, dict):
+        if ws_doc.get("testnet_execution_enabled") is False:
+            ws_testnet_disabled = True
         raw_jobs = ws_doc.get("jobs")
         job_iter: list[tuple[str, dict[str, Any]]] = []
         if isinstance(raw_jobs, list):
@@ -516,14 +687,27 @@ def collect_artifact_freshness(data_root: Path, now_utc: datetime | None = None)
             for jname_k, job in raw_jobs.items():
                 if isinstance(job, dict):
                     job_iter.append((str(job.get("name") or jname_k).strip(), job))
+        ws_has_jobs = bool(job_iter)
         for jname, job in job_iter:
-            if jname and (job.get("enabled") is False or str(job.get("state") or "").lower() == "disabled"):
+            if not jname:
+                continue
+            if job.get("enabled") is False or str(job.get("state") or "").lower() == "disabled":
                 disabled_jobs.add(jname)
+            else:
+                enabled_jobs.add(jname)
     out: dict[str, dict[str, Any]] = {}
     for key, rel in ARTIFACT_FILES.items():
         target = data_root / rel
         sla_min = ARTIFACT_SLA_MINUTES.get(key, 300)
-        is_disabled = key in disabled_jobs
+        job_name = ARTIFACT_TO_JOB_NAME.get(key, key)
+        is_disabled = (key in disabled_jobs) or (job_name in disabled_jobs)
+        if not is_disabled and key in _TESTNET_ARTIFACT_KEYS and ws_testnet_disabled and job_name not in enabled_jobs:
+            is_disabled = True
+        if not is_disabled and key in _OPTIONAL_V2_ARTIFACT_KEYS:
+            if ws_has_jobs:
+                is_disabled = job_name not in enabled_jobs
+            elif not target.is_file():
+                is_disabled = True
         if target.is_file():
             mtime = datetime.fromtimestamp(target.stat().st_mtime, tz=timezone.utc)
             age_min = round(max((now - mtime).total_seconds() / 60.0, 0.0), 1)
@@ -555,6 +739,290 @@ def collect_artifact_freshness(data_root: Path, now_utc: datetime | None = None)
 
 def _no_store(response: Response) -> None:
     response.headers["Cache-Control"] = "no-store"
+
+
+_ALLOWED_WINDOWS: frozenset[str] = frozenset({"itd", "7d", "24h", "since_deploy"})
+_EPOCH_ID_RE = re.compile(r"^[a-zA-Z0-9._-]{1,64}$")
+_STRATEGY_ROUTE_ALIASES: dict[str, str] = {
+    "mm_as": "mm_paper_queue",
+    "mm_as_sleeve": "mm_paper_queue",
+    "spot_perp_paper": "spot_perp",
+    "cross_dex_paper": "cross_dex",
+    "metamodel_paper": "metamodel",
+}
+
+
+def _validate_window(window: str | None, *, default: str) -> str:
+    raw = str(window if window is not None else default).strip().lower()
+    if not raw:
+        raw = default
+    if raw not in _ALLOWED_WINDOWS:
+        raise HTTPException(
+            status_code=422,
+            detail=f"Invalid window parameter; expected one of {sorted(_ALLOWED_WINDOWS)}",
+        )
+    return raw
+
+
+def _validate_epoch_id(epoch_id: str | None) -> str | None:
+    if epoch_id is None:
+        return None
+    cleaned = str(epoch_id).strip()
+    if not cleaned:
+        return None
+    if not _EPOCH_ID_RE.match(cleaned) or ".." in cleaned:
+        raise HTTPException(
+            status_code=422,
+            detail="Invalid epoch_id parameter; expected 1-64 chars matching [a-zA-Z0-9._-] without '..'",
+        )
+    return cleaned
+
+
+def _normalize_trades_status(status: str | None) -> str:
+    norm = str(status or "closed").strip().lower()
+    return norm if norm in {"closed", "open", "all"} else "closed"
+
+
+def _normalize_trades_strategy(strategy: str | None) -> tuple[str | None, str]:
+    raw = str(strategy or "").strip()
+    if not raw:
+        return None, "all"
+    s_low = raw.lower()[:64]
+    canon = _TRADE_STRATEGY_ALIASES.get(s_low, canonical_strategy_id(s_low))
+    if canon in _TRADE_STRATEGY_FOLDERS:
+        return canon, canon
+    return "__unknown__", "__unknown__"
+
+
+def _resolve_strategy_route_id(raw_id: str, extra_aliases: dict[str, str] | None = None) -> str:
+    cleaned = str(raw_id or "").strip()
+    aliases = {**_STRATEGY_ROUTE_ALIASES, **(extra_aliases or {})}
+    return aliases.get(cleaned, cleaned)
+
+
+class _DefaultNoStoreMiddleware:
+    """Ensure every HTTP response (including 401/403/404/422/500/openapi) sends Cache-Control: no-store."""
+
+    def __init__(self, app: Any) -> None:
+        self.app = app
+
+    async def __call__(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
+            return
+
+        async def send_wrapper(message: dict[str, Any]) -> None:
+            if message.get("type") == "http.response.start":
+                headers = list(message.get("headers") or [])
+                if not any(k.lower() == b"cache-control" for k, _ in headers):
+                    headers.append((b"cache-control", b"no-store"))
+                    message["headers"] = headers
+            await send(message)
+
+        await self.app(scope, receive, send_wrapper)
+
+
+class _ApiHttpTelemetry:
+    """Zero-overhead, lock-guarded in-process HTTP request latency & 5xx ring buffer."""
+
+    __slots__ = ("_lock", "_requests_total", "_errors_5xx_total", "_latencies_ms", "_metrics_latencies_ms")
+
+    def __init__(self, maxlen: int = 256) -> None:
+        self._lock = threading.Lock()
+        self._requests_total: int = 0
+        self._errors_5xx_total: int = 0
+        self._latencies_ms: deque[float] = deque(maxlen=maxlen)
+        self._metrics_latencies_ms: deque[float] = deque(maxlen=maxlen)
+
+    def record(self, *, path: str, status_code: int, duration_ms: float) -> None:
+        dur = max(0.0, float(duration_ms)) if math.isfinite(duration_ms) else 0.0
+        is_5xx = int(status_code) >= 500
+        is_metrics = path in ("/metrics", "/api/v1/metrics")
+        with self._lock:
+            self._requests_total += 1
+            if is_5xx:
+                self._errors_5xx_total += 1
+            self._latencies_ms.append(dur)
+            if is_metrics:
+                self._metrics_latencies_ms.append(dur)
+
+    @staticmethod
+    def _p95(samples: list[float]) -> float:
+        if not samples:
+            return 0.0
+        samples.sort()
+        idx = min(len(samples) - 1, max(0, int(math.ceil(0.95 * len(samples))) - 1))
+        return round(samples[idx], 3)
+
+    def snapshot(self) -> dict[str, Any]:
+        with self._lock:
+            req_total = self._requests_total
+            err_5xx = self._errors_5xx_total
+            all_lat = list(self._latencies_ms)
+            met_lat = list(self._metrics_latencies_ms)
+        return {
+            "requests_total": req_total,
+            "errors_5xx_total": err_5xx,
+            "latency_p95_ms": self._p95(all_lat),
+            "metrics_latency_p95_ms": self._p95(met_lat),
+        }
+
+
+class _ApiHttpTelemetryMiddleware:
+    """Pure-ASGI middleware recording HTTP request count, 5xx count, and rolling p95 latency."""
+
+    def __init__(self, app: Any, *, telemetry: _ApiHttpTelemetry) -> None:
+        self.app = app
+        self.telemetry = telemetry
+
+    async def __call__(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
+            return
+        t0 = time.perf_counter()
+        path = str(scope.get("path") or "")
+        status_code = 500
+
+        async def send_wrapper(message: dict[str, Any]) -> None:
+            nonlocal status_code
+            if message.get("type") == "http.response.start":
+                status_code = int(message.get("status") or 500)
+            await send(message)
+
+        try:
+            await self.app(scope, receive, send_wrapper)
+        finally:
+            elapsed_ms = (time.perf_counter() - t0) * 1000.0
+            self.telemetry.record(path=path, status_code=status_code, duration_ms=elapsed_ms)
+
+
+def _has_explicit_param(fn: Any, param_name: str) -> bool:
+    try:
+        return param_name in inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return False
+
+
+def _accepts_kwarg(fn: Any, param_name: str) -> bool:
+    try:
+        params = inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return False
+    if param_name in params:
+        return True
+    return any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+
+
+def _supports_split_metrics_render(render_fn: Any) -> tuple[bool, Any]:
+    """Return ``(True, render_realtime_v2_metrics)`` when split-cache rendering is supported."""
+    rt_fn = getattr(hl_metrics, "render_realtime_v2_metrics", None)
+    if not callable(rt_fn):
+        return False, None
+    if not _has_explicit_param(render_fn, "include_v2_architecture"):
+        return False, None
+    return True, rt_fn
+
+
+def _extract_prometheus_metric_names(body: str) -> frozenset[str]:
+    names: set[str] = set()
+    for line in body.splitlines():
+        if line.startswith("# TYPE ") or line.startswith("# HELP "):
+            parts = line.split(" ", 3)
+            if len(parts) >= 3 and parts[2]:
+                names.add(parts[2])
+    return frozenset(names)
+
+
+def _strip_prometheus_families(body: str, drop_names: set[str]) -> str:
+    if not drop_names or not body:
+        return body
+    out_lines: list[str] = []
+    for line in body.splitlines():
+        if line.startswith("# HELP ") or line.startswith("# TYPE "):
+            parts = line.split(" ", 3)
+            if len(parts) >= 3 and parts[2] in drop_names:
+                continue
+        elif line and not line.startswith("#"):
+            metric_part = line.split(" ", 1)[0]
+            sample_name = metric_part.split("{", 1)[0]
+            base_name = sample_name
+            for suffix in ("_bucket", "_sum", "_count"):
+                if sample_name.endswith(suffix) and sample_name[: -len(suffix)] in drop_names:
+                    base_name = sample_name[: -len(suffix)]
+                    break
+            if sample_name in drop_names or base_name in drop_names:
+                continue
+        out_lines.append(line)
+    return ("\n".join(out_lines) + "\n") if out_lines else ""
+
+
+def _merge_prometheus_blocks(
+    slow_body: str,
+    slow_metric_names: frozenset[str],
+    realtime_body: str,
+) -> str:
+    """Concatenate slow + realtime Prometheus exposition blocks with zero duplicate families."""
+    s_body = slow_body or ""
+    r_body = realtime_body or ""
+    if s_body and not s_body.endswith("\n"):
+        s_body += "\n"
+    if r_body and not r_body.endswith("\n"):
+        r_body += "\n"
+    if not r_body:
+        return s_body
+    if not s_body:
+        return r_body
+    rt_names = _extract_prometheus_metric_names(r_body)
+    overlap = set(rt_names & slow_metric_names)
+    if overlap:
+        s_body = _strip_prometheus_families(s_body, overlap)
+    return s_body + r_body
+
+
+_ARB_DEPTH_COIN_RE = re.compile(r"^[A-Za-z0-9_-]{1,24}$")
+_ARB_DEPTH_VENUES: frozenset[str] = frozenset(
+    {
+        "binance",
+        "bybit",
+        "okx",
+        "gate",
+        "bitget",
+        "mexc",
+        "kraken_futures",
+        "deribit_usdc",
+        "phemex",
+        "lighter",
+        "extended",
+        "dydx",
+        "paradex",
+        "aster",
+        "variational",
+        "grvt",
+    }
+)
+_ARB_CROSS_PAIR_VENUES: frozenset[str] = _ARB_DEPTH_VENUES | {"hyperliquid"}
+
+
+def _validate_arb_venue_param(venue: str, *, allow_cross_venue: bool = True) -> str:
+    """Validate single venue (``okx``) or cross-venue pair (``okx:aster``, ``hyperliquid:okx``)."""
+    clean_venue = str(venue or "").strip().lower()
+    if ":" in clean_venue:
+        if not allow_cross_venue:
+            raise HTTPException(status_code=422, detail="Unsupported venue parameter")
+        parts = [p.strip() for p in clean_venue.split(":")]
+        if (
+            len(parts) != 2
+            or not parts[0]
+            or not parts[1]
+            or parts[0] == parts[1]
+            or parts[0] not in _ARB_CROSS_PAIR_VENUES
+            or parts[1] not in _ARB_CROSS_PAIR_VENUES
+        ):
+            raise HTTPException(status_code=422, detail="Unsupported venue parameter")
+        return f"{parts[0]}:{parts[1]}"
+    if clean_venue not in _ARB_DEPTH_VENUES:
+        raise HTTPException(status_code=422, detail="Unsupported venue parameter")
+    return clean_venue
 
 
 class SiweVerifyBody(BaseModel):
@@ -733,6 +1201,19 @@ def create_app(
                 allow_headers=["*"],
             )
 
+    api_http_telemetry = _ApiHttpTelemetry(maxlen=256)
+    app.state.api_http_telemetry = api_http_telemetry
+    app.add_middleware(_DefaultNoStoreMiddleware)
+    app.add_middleware(_ApiHttpTelemetryMiddleware, telemetry=api_http_telemetry)
+
+    @app.exception_handler(500)
+    async def _internal_server_error_handler(_request: Request, _exc: Exception) -> PlainTextResponse:
+        return PlainTextResponse(
+            content="Internal Server Error",
+            status_code=500,
+            headers={"Cache-Control": "no-store"},
+        )
+
     build_payload = {
         "service": "hl-backend",
         "sha": resolved_sha,
@@ -762,11 +1243,18 @@ def create_app(
     overview_base_build_lock = threading.Lock()
     overview_build_lock = threading.Lock()
     analytics_build_lock = threading.Lock()
+    metrics_diag_build_lock = threading.Lock()
+    metrics_build_lock = threading.Lock()
+    metrics_realtime_build_lock = threading.Lock()
     subroute_lock_stripes: tuple[threading.Lock, ...] = tuple(threading.Lock() for _ in range(64))
     overview_base_cache: dict[str, Any] = {"fp": None, "payload": None}
     overview_cache: dict[str, Any] = {"fp": None, "raw": None, "sanitized": None}
     overview_response_cache: dict[str, Any] = {"etag": None, "json_bytes": None}
     analytics_cache: dict[str, Any] = {"fp": None, "raw": None, "sanitized": None, "json_bytes": None}
+    metrics_diag_cache: dict[str, Any] = {"fp": None, "bundle": None}
+    metrics_slow_cache: dict[str, Any] = {"fp": None, "body": None, "metric_names": frozenset()}
+    metrics_realtime_cache: dict[str, Any] = {"fp": None, "body": None}
+    metrics_response_cache: dict[str, Any] = {"fp": None, "body": None}
     subroute_cache: dict[str, tuple[Any, dict[str, Any]]] = {}
 
     def _get_subroute_lock(route_key: str) -> threading.Lock:
@@ -775,18 +1263,32 @@ def create_app(
         )
         return subroute_lock_stripes[idx]
 
+    def _realtime_v2_stat_sig() -> tuple[tuple[str, int, int, int], ...]:
+        if not resolved_data_root.is_dir():
+            return ()
+        stats: list[tuple[str, int, int, int]] = []
+        for rel in _REALTIME_V2_CACHE_PATHS:
+            target = resolved_data_root / rel
+            try:
+                st = target.stat()
+                stats.append((rel, st.st_mtime_ns, st.st_size, st.st_ino))
+            except OSError:
+                stats.append((rel, -1, -1, -1))
+        return tuple(stats)
+
     def _artifact_fingerprint(
         extra_id: int,
         *,
         ttl_seconds: int = 30,
         include_worker_status: bool = True,
         include_ttl_bucket: bool = True,
+        include_realtime_v2: bool = False,
     ) -> tuple[Any, ...]:
         dir_exists = resolved_data_root.is_dir()
-        stats: list[tuple[str, int, int]] = []
+        stats: list[tuple[Any, ...]] = []
         ws_rel_fp = ARTIFACT_FILES.get("worker_status", "hl_worker_status.json")
         if dir_exists:
-            for rel in (*ARTIFACT_FILES.values(), *_EXTRA_CACHE_PATHS):
+            for rel in dict.fromkeys((*ARTIFACT_FILES.values(), *_BATCH_EXTRA_CACHE_PATHS)):
                 if (not include_worker_status) and rel == ws_rel_fp:
                     continue
                 target = resolved_data_root / rel
@@ -795,6 +1297,8 @@ def create_app(
                     stats.append((rel, st.st_mtime_ns, st.st_size))
                 except OSError:
                     stats.append((rel, -1, -1))
+            if include_realtime_v2:
+                stats.extend(_realtime_v2_stat_sig())
         expose_flag = os.environ.get("HL_EXPOSE_ACCOUNT_ADDRESS", "").strip().lower() in {"1", "true", "yes", "on"}
         bucket = int(time.monotonic() // max(1, int(ttl_seconds))) if include_ttl_bucket else 0
         return (dir_exists, bucket, extra_id, expose_flag, tuple(stats))
@@ -1112,55 +1616,265 @@ def create_app(
                 headers={"Cache-Control": "no-store"},
             )
         sanitize_metrics_inputs = not bool(expected_token)
-        render_errors = 0
-        try:
-            overview_payload = _build_overview_payload(sanitized=sanitize_metrics_inputs)
-        except Exception:
-            logger.exception("metrics: _build_overview_payload failed; emitting fallback empty overview")
-            overview_payload = {}
-            render_errors += 1
-        # Analytics-derived gauges are best-effort: a failure there must not turn the whole scrape into a 500
-        # (that would also fire HLWorkerDown via absent(hl_worker_up)).
-        try:
-            analytics_payload: dict[str, Any] | None = _build_analytics_cached(sanitized=sanitize_metrics_inputs)
-        except Exception:
-            logger.exception("metrics: build_desk_analytics_payload failed; emitting overview-only metrics")
-            analytics_payload = None
-            render_errors += 1
-        try:
-            diagnostics_bundle: dict[str, Any] | None = build_metrics_diagnostics_bundle(
-                resolved_data_root,
-                overview=overview_payload,
-                analytics=analytics_payload,
-            )
-        except Exception:
-            logger.exception("metrics: build_metrics_diagnostics_bundle failed; omitting extended diagnostics")
-            diagnostics_bundle = None
-            render_errors += 1
-        try:
-            body = render_prometheus_metrics(
-                overview_payload,
-                analytics=analytics_payload,
-                diagnostics=diagnostics_bundle,
-            )
-        except Exception:
-            if analytics_payload is None and diagnostics_bundle is None:
-                raise
-            logger.exception("metrics: analytics-derived rendering failed; emitting overview-only metrics")
-            render_errors += 1
-            body = render_prometheus_metrics(overview_payload, analytics=None, diagnostics=None)
-        if body and not body.endswith("\n"):
-            body += "\n"
-        body += (
-            "# HELP hl_metrics_render_errors Analytics sections that failed during this /metrics render\n"
-            "# TYPE hl_metrics_render_errors gauge\n"
-            f"hl_metrics_render_errors {render_errors}\n"
+        ov_full_fp = _artifact_fingerprint(id(collect_dashboard_payload), include_ttl_bucket=False)
+        overview_fp = (ov_full_fp, _freshness_validator(ov_full_fp, max_age_bucket_s=120))
+        analytics_fp = (
+            _artifact_fingerprint(
+                id(build_desk_analytics_payload),
+                ttl_seconds=300,
+                include_worker_status=False,
+                include_ttl_bucket=False,
+            ),
+            int(time.time() // 300),
         )
-        return PlainTextResponse(
-            content=body,
-            media_type=PROMETHEUS_CONTENT_TYPE,
-            headers={"Cache-Control": "no-store"},
+        realtime_stat_sig = _realtime_v2_stat_sig()
+        split_ok, render_rt_fn = _supports_split_metrics_render(render_prometheus_metrics)
+
+        def _load_slow_metrics_inputs() -> tuple[dict[str, Any], dict[str, Any] | None, dict[str, Any] | None, int]:
+            errs = 0
+            try:
+                ov_payload = _build_overview_payload(sanitized=sanitize_metrics_inputs)
+            except Exception:
+                logger.exception("metrics: _build_overview_payload failed; emitting fallback empty overview")
+                ov_payload = {}
+                errs += 1
+            # Analytics-derived gauges are best-effort: a failure there must not turn the whole scrape into a 500
+            # (that would also fire HLWorkerDown via absent(hl_worker_up)).
+            try:
+                an_payload: dict[str, Any] | None = _build_analytics_cached(sanitized=sanitize_metrics_inputs)
+            except Exception:
+                logger.exception("metrics: build_desk_analytics_payload failed; emitting overview-only metrics")
+                an_payload = None
+                errs += 1
+            try:
+                diag_fp = (
+                    overview_fp,
+                    analytics_fp,
+                    sanitize_metrics_inputs,
+                    id(build_metrics_diagnostics_bundle),
+                )
+                diag_bundle: dict[str, Any] | None = None
+                if errs == 0:
+                    with cache_lock:
+                        if metrics_diag_cache["fp"] == diag_fp:
+                            diag_bundle = metrics_diag_cache["bundle"]
+                if diag_bundle is None:
+                    with metrics_diag_build_lock:
+                        if errs == 0:
+                            with cache_lock:
+                                if metrics_diag_cache["fp"] == diag_fp:
+                                    diag_bundle = metrics_diag_cache["bundle"]
+                        if diag_bundle is None:
+                            diag_bundle = build_metrics_diagnostics_bundle(
+                                resolved_data_root,
+                                overview=ov_payload,
+                                analytics=an_payload,
+                            )
+                            if errs == 0:
+                                with cache_lock:
+                                    metrics_diag_cache["fp"] = diag_fp
+                                    metrics_diag_cache["bundle"] = diag_bundle
+            except Exception:
+                logger.exception("metrics: build_metrics_diagnostics_bundle failed; omitting extended diagnostics")
+                diag_bundle = None
+                errs += 1
+            return ov_payload, an_payload, diag_bundle, errs
+
+        if split_ok and render_rt_fn is not None:
+            slow_metrics_fp = (
+                overview_fp,
+                analytics_fp,
+                sanitize_metrics_inputs,
+                id(build_metrics_diagnostics_bundle),
+                id(render_prometheus_metrics),
+            )
+            slow_body: str | None = None
+            slow_metric_names: frozenset[str] = frozenset()
+            slow_render_errors = 0
+            with cache_lock:
+                if metrics_slow_cache["fp"] == slow_metrics_fp and metrics_slow_cache["body"] is not None:
+                    slow_body = metrics_slow_cache["body"]
+                    slow_metric_names = metrics_slow_cache["metric_names"]
+
+            if slow_body is None:
+                with metrics_build_lock:
+                    with cache_lock:
+                        if metrics_slow_cache["fp"] == slow_metrics_fp and metrics_slow_cache["body"] is not None:
+                            slow_body = metrics_slow_cache["body"]
+                            slow_metric_names = metrics_slow_cache["metric_names"]
+                    if slow_body is None:
+                        overview_payload, analytics_payload, diagnostics_bundle, slow_render_errors = (
+                            _load_slow_metrics_inputs()
+                        )
+                        try:
+                            slow_body = render_prometheus_metrics(
+                                overview_payload,
+                                analytics=analytics_payload,
+                                diagnostics=diagnostics_bundle,
+                                v2_architecture=None,
+                                data_root=resolved_data_root,
+                                include_v2_architecture=False,
+                            )
+                        except Exception:
+                            if analytics_payload is None and diagnostics_bundle is None:
+                                raise
+                            logger.exception("metrics: analytics-derived rendering failed; emitting overview-only metrics")
+                            slow_render_errors += 1
+                            slow_body = render_prometheus_metrics(
+                                overview_payload,
+                                analytics=None,
+                                diagnostics=None,
+                                v2_architecture=None,
+                                data_root=resolved_data_root,
+                                include_v2_architecture=False,
+                            )
+                        slow_metric_names = _extract_prometheus_metric_names(slow_body)
+                        if slow_render_errors == 0:
+                            with cache_lock:
+                                metrics_slow_cache["fp"] = slow_metrics_fp
+                                metrics_slow_cache["body"] = slow_body
+                                metrics_slow_cache["metric_names"] = slow_metric_names
+
+            http_metrics_snap = api_http_telemetry.snapshot()
+            http_metrics_key = (
+                http_metrics_snap["requests_total"],
+                http_metrics_snap["errors_5xx_total"],
+                http_metrics_snap["latency_p95_ms"],
+                http_metrics_snap["metrics_latency_p95_ms"],
+            )
+            realtime_fp = (
+                realtime_stat_sig,
+                ov_full_fp,
+                id(build_v2_architecture_payload),
+                id(render_rt_fn),
+                http_metrics_key,
+            )
+            realtime_body: str | None = None
+            rt_render_errors = 0
+            with cache_lock:
+                if metrics_realtime_cache["fp"] == realtime_fp and metrics_realtime_cache["body"] is not None:
+                    realtime_body = metrics_realtime_cache["body"]
+
+            if realtime_body is None:
+                with metrics_realtime_build_lock:
+                    with cache_lock:
+                        if metrics_realtime_cache["fp"] == realtime_fp and metrics_realtime_cache["body"] is not None:
+                            realtime_body = metrics_realtime_cache["body"]
+                    if realtime_body is None:
+                        try:
+                            v2_arch_payload: dict[str, Any] | None = _cached_subroute(
+                                "v2_architecture",
+                                lambda: build_v2_architecture_payload(resolved_data_root),
+                                include_realtime_v2=True,
+                            )
+                        except Exception:
+                            logger.exception("metrics: build_v2_architecture_payload failed; emitting default v2 gauges")
+                            v2_arch_payload = None
+                            rt_render_errors += 1
+                        try:
+                            rt_kwargs: dict[str, Any] = {"data_root": resolved_data_root}
+                            if _accepts_kwarg(render_rt_fn, "api_http_metrics"):
+                                rt_kwargs["api_http_metrics"] = http_metrics_snap
+                            realtime_body = render_rt_fn(v2_arch_payload, **rt_kwargs)
+                        except Exception:
+                            logger.exception("metrics: render_realtime_v2_metrics failed; omitting realtime v2 gauges")
+                            realtime_body = ""
+                            rt_render_errors += 1
+                        if rt_render_errors == 0:
+                            with cache_lock:
+                                metrics_realtime_cache["fp"] = realtime_fp
+                                metrics_realtime_cache["body"] = realtime_body
+
+            total_render_errors = slow_render_errors + rt_render_errors
+            body = _merge_prometheus_blocks(slow_body or "", slow_metric_names, realtime_body or "")
+            if body and not body.endswith("\n"):
+                body += "\n"
+            body += (
+                "# HELP hl_metrics_render_errors Analytics sections that failed during this /metrics render\n"
+                "# TYPE hl_metrics_render_errors gauge\n"
+                f"hl_metrics_render_errors {total_render_errors}\n"
+            )
+            return PlainTextResponse(
+                content=body,
+                media_type=PROMETHEUS_CONTENT_TYPE,
+                headers={"Cache-Control": "no-store"},
+            )
+
+        metrics_fp = (
+            overview_fp,
+            analytics_fp,
+            sanitize_metrics_inputs,
+            realtime_stat_sig,
+            id(build_metrics_diagnostics_bundle),
+            id(build_v2_architecture_payload),
+            id(render_prometheus_metrics),
         )
+        with cache_lock:
+            if metrics_response_cache["fp"] == metrics_fp and metrics_response_cache["body"] is not None:
+                return PlainTextResponse(
+                    content=metrics_response_cache["body"],
+                    media_type=PROMETHEUS_CONTENT_TYPE,
+                    headers={"Cache-Control": "no-store"},
+                )
+
+        with metrics_build_lock:
+            with cache_lock:
+                if metrics_response_cache["fp"] == metrics_fp and metrics_response_cache["body"] is not None:
+                    return PlainTextResponse(
+                        content=metrics_response_cache["body"],
+                        media_type=PROMETHEUS_CONTENT_TYPE,
+                        headers={"Cache-Control": "no-store"},
+                    )
+
+            overview_payload, analytics_payload, diagnostics_bundle, render_errors = _load_slow_metrics_inputs()
+            try:
+                v2_arch_payload = _cached_subroute(
+                    "v2_architecture",
+                    lambda: build_v2_architecture_payload(resolved_data_root),
+                    include_realtime_v2=True,
+                )
+            except Exception:
+                logger.exception("metrics: build_v2_architecture_payload failed; emitting default v2 gauges")
+                v2_arch_payload = None
+                render_errors += 1
+            try:
+                render_kwargs: dict[str, Any] = {
+                    "analytics": analytics_payload,
+                    "diagnostics": diagnostics_bundle,
+                    "v2_architecture": v2_arch_payload,
+                    "data_root": resolved_data_root,
+                }
+                if _has_explicit_param(render_prometheus_metrics, "api_http_metrics"):
+                    render_kwargs["api_http_metrics"] = api_http_telemetry.snapshot()
+                body = render_prometheus_metrics(overview_payload, **render_kwargs)
+            except Exception:
+                if analytics_payload is None and diagnostics_bundle is None and v2_arch_payload is None:
+                    raise
+                logger.exception("metrics: analytics-derived rendering failed; emitting overview-only metrics")
+                render_errors += 1
+                body = render_prometheus_metrics(
+                    overview_payload,
+                    analytics=None,
+                    diagnostics=None,
+                    v2_architecture=None,
+                    data_root=resolved_data_root,
+                )
+            if body and not body.endswith("\n"):
+                body += "\n"
+            body += (
+                "# HELP hl_metrics_render_errors Analytics sections that failed during this /metrics render\n"
+                "# TYPE hl_metrics_render_errors gauge\n"
+                f"hl_metrics_render_errors {render_errors}\n"
+            )
+            if render_errors == 0:
+                with cache_lock:
+                    metrics_response_cache["fp"] = metrics_fp
+                    metrics_response_cache["body"] = body
+            return PlainTextResponse(
+                content=body,
+                media_type=PROMETHEUS_CONTENT_TYPE,
+                headers={"Cache-Control": "no-store"},
+            )
 
     @app.get("/api/v1/overview")
     def overview(request: Request, response: Response, include: str | None = None) -> Any:
@@ -1267,8 +1981,13 @@ def create_app(
         include_freshness: bool = False,
         freshness_bucket_s: int = 120,
         ttl_seconds: int = 120,
+        include_realtime_v2: bool = False,
     ) -> Any:
-        base_fp = _artifact_fingerprint(hash(route_key), include_ttl_bucket=False)
+        base_fp = _artifact_fingerprint(
+            hash(route_key),
+            include_ttl_bucket=False,
+            include_realtime_v2=include_realtime_v2,
+        )
         fp: tuple[Any, ...] = (
             (base_fp, _freshness_validator(base_fp, max_age_bucket_s=freshness_bucket_s))
             if include_freshness
@@ -1293,6 +2012,15 @@ def create_app(
                     subroute_cache.clear()
                 subroute_cache[route_key] = (fp, built)
             return built
+
+    @app.get("/api/v1/v2/architecture")
+    def v2_architecture(response: Response) -> dict[str, Any]:
+        _no_store(response)
+        return _cached_subroute(
+            "v2_architecture",
+            lambda: build_v2_architecture_payload(resolved_data_root),
+            include_realtime_v2=True,
+        )
 
     @app.get("/api/v1/metamodel/positions")
     def metamodel_positions(response: Response) -> dict[str, Any]:
@@ -1364,16 +2092,16 @@ def create_app(
         epoch_id: str | None = None,
     ) -> Any:
         _no_store(response)
-        w_clean = str(window or "itd").strip()[:24]
-        e_clean = (epoch_id or "").strip()[:64] or None
-        use_base_an = w_clean in {"itd", "7d", "24h"} and e_clean is None
+        w_clean = _validate_window(window, default="itd")
+        e_clean = _validate_epoch_id(epoch_id)
+        use_base_an = (w_clean == "itd") and (e_clean is None)
         has_deploy_epoch = (resolved_data_root / "deploy_epoch.json").is_file()
         an_etag = _weak_etag(
             f"analytics:{w_clean}:{e_clean or ''}",
             _artifact_fingerprint(
                 id(build_desk_analytics_payload),
                 ttl_seconds=300 if use_base_an else 30,
-                include_worker_status=(not use_base_an) and (not has_deploy_epoch),
+                include_worker_status=(w_clean == "since_deploy") and (not has_deploy_epoch),
                 include_ttl_bucket=False,
             ),
             extra=int(time.time() // (300 if use_base_an else 120)),
@@ -1383,17 +2111,15 @@ def create_app(
             return not_mod
         if use_base_an:
             base_an = _build_analytics_cached(sanitized=True)
-            if w_clean == "itd":
-                with cache_lock:
-                    cached_bytes = analytics_cache.get("json_bytes")
-                if cached_bytes is not None:
-                    return Response(
-                        content=cached_bytes,
-                        media_type="application/json",
-                        headers={"Cache-Control": "no-store", "ETag": an_etag},
-                    )
-                return base_an
-            return {**base_an, "window": w_clean}
+            with cache_lock:
+                cached_bytes = analytics_cache.get("json_bytes")
+            if cached_bytes is not None:
+                return Response(
+                    content=cached_bytes,
+                    media_type="application/json",
+                    headers={"Cache-Control": "no-store", "ETag": an_etag},
+                )
+            return base_an
         return _cached_subroute(
             f"analytics:{w_clean}:{e_clean or ''}",
             lambda: build_desk_analytics_payload(
@@ -1595,22 +2321,24 @@ def create_app(
         response: Response,
         strategy: str | None = None,
         status: str = "closed",
-        limit: int = 100,
+        limit: int = Query(default=100, ge=1),
         window: str = "itd",
         epoch_id: str | None = None,
     ) -> dict[str, Any]:
         _no_store(response)
-        w_clean = str(window or "itd").strip()[:24]
-        e_clean = (epoch_id or "").strip()[:64] or None
-        s_clean = (strategy or "").strip()[:64] or None
-        key = f"trades:{s_clean or 'all'}:{status[:16]}:{limit}:{w_clean}:{e_clean or ''}"
+        w_clean = _validate_window(window, default="itd")
+        e_clean = _validate_epoch_id(epoch_id)
+        norm_status = _normalize_trades_status(status)
+        s_arg, s_key = _normalize_trades_strategy(strategy)
+        eff_limit = min(int(limit), 1000)
+        key = f"trades:{s_key}:{norm_status}:{eff_limit}:{w_clean}:{e_clean or ''}"
         return _cached_subroute(
             key,
             lambda: build_trades_payload(
                 resolved_data_root,
-                strategy=s_clean,
-                status=status,
-                limit=limit,
+                strategy=s_arg,
+                status=norm_status,
+                limit=eff_limit,
                 window=w_clean,
                 build_sha=resolved_sha,
                 built_at=resolved_built_at,
@@ -1622,19 +2350,20 @@ def create_app(
     def diagnostics_gates(
         response: Response,
         window: str = "24h",
-        limit: int = 10,
+        limit: int = Query(default=10, ge=1),
         epoch_id: str | None = None,
     ) -> dict[str, Any]:
         _no_store(response)
-        w_clean = str(window or "24h").strip()[:24]
-        e_clean = (epoch_id or "").strip()[:64] or None
-        key = f"gates:{w_clean}:{limit}:{e_clean or ''}"
+        w_clean = _validate_window(window, default="24h")
+        e_clean = _validate_epoch_id(epoch_id)
+        eff_limit = min(int(limit), 100)
+        key = f"gates:{w_clean}:{eff_limit}:{e_clean or ''}"
         return _cached_subroute(
             key,
             lambda: build_gates_diagnostics_payload(
                 resolved_data_root,
                 window=w_clean,
-                limit=limit,
+                limit=eff_limit,
                 build_sha=resolved_sha,
                 built_at=resolved_built_at,
                 epoch_id=e_clean,
@@ -1649,8 +2378,8 @@ def create_app(
         epoch_id: str | None = None,
     ) -> Any:
         _no_store(response)
-        w_clean = str(window or "itd").strip()[:24]
-        e_clean = (epoch_id or "").strip()[:64] or None
+        w_clean = _validate_window(window, default="itd")
+        e_clean = _validate_epoch_id(epoch_id)
         attr_etag = _weak_etag(
             f"autopilot_attribution:{w_clean}:{e_clean or ''}",
             _artifact_fingerprint(
@@ -1686,8 +2415,8 @@ def create_app(
         epoch_id: str | None = None,
     ) -> Any:
         _no_store(response)
-        w_clean = str(window or "24h").strip()[:24]
-        e_clean = (epoch_id or "").strip()[:64] or None
+        w_clean = _validate_window(window, default="24h")
+        e_clean = _validate_epoch_id(epoch_id)
         doc_fp = _artifact_fingerprint(id(build_doctor_diagnostics_payload), ttl_seconds=30)
         doc_etag = _weak_etag(
             f"doctor:{w_clean}:{e_clean or ''}",
@@ -1724,8 +2453,8 @@ def create_app(
         epoch_id: str | None = None,
     ) -> dict[str, Any]:
         _no_store(response)
-        w_clean = str(window or "7d").strip()[:24]
-        e_clean = (epoch_id or "").strip()[:64] or None
+        w_clean = _validate_window(window, default="7d")
+        e_clean = _validate_epoch_id(epoch_id)
         return _cached_subroute(
             f"recon_bridge:{w_clean}:{e_clean or ''}",
             lambda: build_live_reconciliation_bridge_payload(
@@ -1758,14 +2487,21 @@ def create_app(
 
     @app.get("/api/v1/strategies/{strategy_id}")
     def strategy_detail(strategy_id: str, response: Response) -> dict[str, Any]:
-        from hl_quant.hl_strategy_updates import STRATEGY_MANDATES, build_strategy_detail_payload
+        from hl_quant.hl_strategy_updates import (
+            STRATEGY_ID_ALIASES,
+            STRATEGY_MANDATES,
+            build_strategy_detail_payload,
+        )
 
         _no_store(response)
-        if strategy_id not in STRATEGY_MANDATES and len(strategy_id) > 64:
+        if len(strategy_id) > 64:
+            raise HTTPException(status_code=404, detail=f"Unknown strategy: {strategy_id}")
+        resolved_id = _resolve_strategy_route_id(strategy_id, STRATEGY_ID_ALIASES)
+        if resolved_id not in STRATEGY_NAMES and resolved_id not in STRATEGY_MANDATES:
             raise HTTPException(status_code=404, detail=f"Unknown strategy: {strategy_id}")
         payload = _cached_subroute(
-            f"strategy_detail:{strategy_id}",
-            lambda: build_strategy_detail_payload(resolved_data_root, strategy_id),
+            f"strategy_detail:{resolved_id}",
+            lambda: build_strategy_detail_payload(resolved_data_root, resolved_id),
         )
         if payload is None:
             raise HTTPException(status_code=404, detail=f"Unknown strategy: {strategy_id}")
@@ -1773,17 +2509,24 @@ def create_app(
 
     @app.get("/api/v1/strategies/{strategy_id}/export.csv")
     def strategy_export_csv(strategy_id: str) -> Response:
-        from hl_quant.hl_strategy_updates import render_strategy_csv
+        from hl_quant.hl_strategy_updates import (
+            STRATEGY_ID_ALIASES,
+            STRATEGY_MANDATES,
+            render_strategy_csv,
+        )
 
         if len(strategy_id) > 64:
             raise HTTPException(status_code=404, detail=f"Unknown strategy: {strategy_id}")
+        resolved_id = _resolve_strategy_route_id(strategy_id, STRATEGY_ID_ALIASES)
+        if resolved_id not in STRATEGY_NAMES and resolved_id not in STRATEGY_MANDATES:
+            raise HTTPException(status_code=404, detail=f"Unknown strategy: {strategy_id}")
         csv_res = _cached_subroute(
-            f"strategy_csv:{strategy_id}",
-            lambda: render_strategy_csv(resolved_data_root, strategy_id),
+            f"strategy_csv:{resolved_id}",
+            lambda: render_strategy_csv(resolved_data_root, resolved_id),
         )
         if csv_res is None:
             raise HTTPException(status_code=404, detail=f"Unknown strategy: {strategy_id}")
-        safe_fname = re.sub(r"[^A-Za-z0-9_.-]", "_", strategy_id)
+        safe_fname = re.sub(r"[^A-Za-z0-9_.-]", "_", resolved_id)
         return Response(
             content=str(csv_res),
             media_type="text/csv; charset=utf-8",
@@ -1797,25 +2540,34 @@ def create_app(
     def strategy_updates(
         response: Response,
         strategy_id: str | None = None,
-        limit: int = 50,
+        limit: int = Query(default=50, ge=1),
     ) -> dict[str, Any]:
-        from hl_quant.hl_strategy_updates import build_strategy_updates_feed
+        from hl_quant.hl_strategy_updates import (
+            STRATEGY_ID_ALIASES,
+            STRATEGY_MANDATES,
+            build_strategy_updates_feed,
+        )
 
         _no_store(response)
-        eff_lim = min(max(limit, 1), 200)
-        eff_sid = (strategy_id or "").strip()[:64] or None
+        eff_lim = min(int(limit), 200)
+        raw_sid = (strategy_id or "").strip()[:64] or None
+        if raw_sid is not None:
+            resolved_sid = _resolve_strategy_route_id(raw_sid, STRATEGY_ID_ALIASES)
+            eff_sid = resolved_sid if (resolved_sid in STRATEGY_NAMES or resolved_sid in STRATEGY_MANDATES) else "__unknown__"
+        else:
+            eff_sid = None
         return _cached_subroute(
             f"updates:{eff_sid or 'all'}:{eff_lim}",
             lambda: {"updates": build_strategy_updates_feed(resolved_data_root, strategy_id=eff_sid, limit=eff_lim)},
         )
 
     @app.get("/api/v1/activity")
-    def activity_log(response: Response, limit: int = 500) -> dict[str, Any]:
+    def activity_log(response: Response, limit: int = Query(default=500, ge=1)) -> dict[str, Any]:
         """Unified chronological feed of every recorded system action (Live Desk "Activity Log")."""
         from hl_quant.hl_activity_log import MAX_LIMIT, build_activity_log_payload
 
         _no_store(response)
-        eff_lim = min(max(int(limit), 1), MAX_LIMIT)
+        eff_lim = min(int(limit), MAX_LIMIT)
         expose_addr = os.environ.get("HL_EXPOSE_ACCOUNT_ADDRESS", "").strip().lower() in {"1", "true", "yes", "on"}
 
         def _build_activity() -> dict[str, Any]:
@@ -1836,7 +2588,7 @@ def create_app(
         return _cached_subroute(f"activity:{eff_lim}", _build_activity)
 
     @app.get("/api/v1/auth/nonce")
-    def auth_nonce(request: Request, response: Response, chain_id: int = 1) -> dict[str, Any]:
+    def auth_nonce(request: Request, response: Response, chain_id: int = Query(default=1, ge=1)) -> dict[str, Any]:
         _no_store(response)
         host, origin_uri, _ = _request_origin_context(request)
         return siwe_auth.issue_nonce(domain=host, uri=origin_uri, chain_id=chain_id)
@@ -1984,7 +2736,11 @@ def create_app(
         bearer_tok = extract_bearer_token(request.headers.get("authorization"))
         api_claims = siwe_auth.verify_api_token(bearer_tok)
         if api_claims is None:
-            raise HTTPException(status_code=401, detail="Invalid or expired read-only API token")
+            raise HTTPException(
+                status_code=401,
+                detail="Invalid or expired read-only API token",
+                headers={"WWW-Authenticate": "Bearer"},
+            )
         return {
             "valid": True,
             "scope": api_claims.scope,
@@ -2050,17 +2806,19 @@ def create_app(
     def live_arb_spreads(
         request: Request,
         response: Response,
-        min_day_vol_usd: float = 250_000.0,
-        min_oi_usd: float = 0.0,
-        limit: int = 80,
+        min_day_vol_usd: float = Query(default=250_000.0, allow_inf_nan=False),
+        min_oi_usd: float = Query(default=0.0, allow_inf_nan=False),
+        limit: int = Query(default=80, ge=1),
         include_cross_venue: bool = False,
         force: bool = False,
     ) -> dict[str, Any]:
         _no_store(response)
+        if not (math.isfinite(min_day_vol_usd) and math.isfinite(min_oi_usd)):
+            raise HTTPException(status_code=422, detail="Numeric filters must be finite")
         _enforce_live_fanout_rate_limit(request)
         claims = _resolve_read_auth_claims(request)
         eff_force = bool(force) and (claims is not None)
-        clamped_limit = min(max(int(limit), 1), 500)
+        clamped_limit = min(int(limit), 500)
         clamped_vol = min(max(float(min_day_vol_usd), 0.0), 100_000_000.0)
         clamped_oi = min(max(float(min_oi_usd), 0.0), 1_000_000_000.0)
         try:
@@ -2076,48 +2834,26 @@ def create_app(
             raise HTTPException(status_code=502, detail="Upstream market feeds temporarily unavailable") from exc
         return _sanitize_json_inner(payload, expose_addr=False)
 
-    _ARB_DEPTH_COIN_RE = re.compile(r"^[A-Za-z0-9_-]{1,24}$")
-    _ARB_DEPTH_VENUES = frozenset(
-        {
-            "binance",
-            "bybit",
-            "okx",
-            "gate",
-            "bitget",
-            "mexc",
-            "kraken_futures",
-            "deribit_usdc",
-            "phemex",
-            "lighter",
-            "extended",
-            "dydx",
-            "paradex",
-            "aster",
-            "variational",
-            "grvt",
-        }
-    )
-
     @app.get("/api/v1/live/arb-depth")
     def live_arb_depth(
         request: Request,
         response: Response,
         coin: str,
         venue: str,
-        clip_usd: float = 10_000.0,
+        clip_usd: float = Query(default=10_000.0, allow_inf_nan=False),
         short_hl: bool = True,
         force: bool = False,
     ) -> dict[str, Any]:
         _no_store(response)
+        if not math.isfinite(clip_usd):
+            raise HTTPException(status_code=422, detail="clip_usd must be finite")
         _enforce_live_fanout_rate_limit(request)
         claims = _resolve_read_auth_claims(request)
         eff_force = bool(force) and (claims is not None)
         clean_coin = str(coin or "").strip()
         if not _ARB_DEPTH_COIN_RE.match(clean_coin):
             raise HTTPException(status_code=422, detail="Invalid coin parameter")
-        clean_venue = str(venue or "").strip().lower()
-        if clean_venue not in _ARB_DEPTH_VENUES:
-            raise HTTPException(status_code=422, detail="Unsupported venue parameter")
+        clean_venue = _validate_arb_venue_param(venue, allow_cross_venue=True)
         clamped_clip = min(max(float(clip_usd), 100.0), 500_000.0)
         try:
             depth_kwargs: dict[str, Any] = {
@@ -2136,6 +2872,39 @@ def create_app(
         except Exception as exc:
             logger.warning("live_arb_depth fetch failed (%s/%s): %s", clean_coin, clean_venue, type(exc).__name__)
             raise HTTPException(status_code=502, detail="Upstream orderbook feed temporarily unavailable") from exc
+        return _sanitize_json_inner(payload, expose_addr=False)
+
+    @app.get("/api/v1/live/arb-history")
+    def live_arb_history(
+        request: Request,
+        response: Response,
+        coin: str,
+        venue: str,
+        short_hl: bool = True,
+        force: bool = False,
+    ) -> dict[str, Any]:
+        _no_store(response)
+        _enforce_live_fanout_rate_limit(request)
+        claims = _resolve_read_auth_claims(request)
+        eff_force = bool(force) and (claims is not None)
+        clean_coin = str(coin or "").strip()
+        if not _ARB_DEPTH_COIN_RE.match(clean_coin):
+            raise HTTPException(status_code=422, detail="Invalid coin parameter")
+        clean_venue = _validate_arb_venue_param(venue, allow_cross_venue=True)
+        try:
+            hist_kwargs: dict[str, Any] = {"short_hl": bool(short_hl)}
+            if eff_force:
+                hist_kwargs["force"] = True
+            payload = live_desk.get_live_arb_history(
+                clean_coin,
+                clean_venue,
+                **hist_kwargs,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except Exception as exc:
+            logger.warning("live_arb_history fetch failed (%s/%s): %s", clean_coin, clean_venue, type(exc).__name__)
+            raise HTTPException(status_code=502, detail="Upstream spread history temporarily unavailable") from exc
         return _sanitize_json_inner(payload, expose_addr=False)
 
     return app

@@ -1,0 +1,76 @@
+# Unified TC-aware Portfolio Optimizer & Central Treasury desk-wide parameters.
+# Versioned declarative configuration — ZERO secrets, ZERO execution toggles.
+version: "2.2.0"
+
+optimizer:
+  risk_aversion_lambda: 2.0
+  tc_aversion_gamma: 1.0
+  default_one_way_cost_bps: 3.0
+  max_coin_weight: 0.15
+  max_gross_leverage: 2.50
+  max_net_dollar_frac: 0.02
+  max_net_beta: 0.03
+  max_directional_sleeve_weight: 0.05
+  min_trade_notional_usd: 50.0
+  cap_to_intent_notional: true
+
+treasury:
+  default_cross_leverage: 3.0
+  hip3_isolated_leverage: 2.0
+  margin_safety_buffer_frac: 0.02
+  max_hlp_weight: 0.05
+  target_hlp_weight: 0.03
+  max_daily_hlp_inflow_weight: 0.015
+  hlp_lockup_hours: 96.0
+  max_yield_stack_weight: 0.50
+  min_yield_stack_liq_buffer_pct: 25.0
+
+promotion_gate:
+  min_clean_shadow_ticks: 168
+  min_clean_hours: 168.0
+  min_pretrade_netting_efficiency_pct: 5.0
+  min_cumulative_fee_savings_usd: 0.0
+  max_optimizer_latency_p99_ms: 5.0
+  max_weight_l1_drift_vs_autopilot: 0.35
+  require_zero_hard_violations: true
+  require_reconciliation_parity: true
+
+smart_autopilot:
+  regime_temperature: 1.0
+  idle_collateral_apr_pct: 5.0
+  default_leverage: 3.0
+  enable_regime_blending: true
+  enable_empirical_bayes: true
+  enable_cusum_brake: true
+  enable_shortfall_haircut: true
+  enable_rosm_hurdle: true
+  empirical_bayes:
+    prior_sharpe: 0.6
+    prior_strength_n_eff: 20.0
+    min_shrunk_sharpe: -2.0
+    max_shrunk_sharpe: 4.0
+  cusum:
+    reference_drift_k: 0.25
+    warn_threshold_h: 2.5
+    quarantine_threshold_h: 4.5
+    warn_cap_scale: 0.50
+    quarantine_cap_scale: 0.10
+    min_observations: 8
+  capacity_shortfall:
+    impact_coeff_k_bps: 25.0
+    default_adv_usd: 5000000.0
+    isolated_margin_multiplier: 2.0
+    shortfall_haircut_weight: 1.0
+    max_shortfall_haircut_bps: 50.0
+    idle_floor_release_threshold_deployed_frac: 0.20
+    min_retained_floor_frac: 0.15
+  counterfactual:
+    min_window_periods: 7
+    base_tc_aversion_gamma: 1.0
+    min_tc_aversion_gamma: 0.5
+    max_tc_aversion_gamma: 4.0
+    gamma_step_up: 0.25
+    gamma_step_down: 0.10
+    base_rebalance_deadband_pct: 8.0
+    max_rebalance_deadband_pct: 18.0
+    underperformance_tolerance_bps: 5.0

@@ -573,7 +573,7 @@ def test_cex_dex_5venue_gate_bitget_and_settlement_blackout_guards(tmp_path: Pat
     assert "--enabled-cex-venues" in cxd_cmd and "okx,bybit,binance,gate,bitget,mexc,kraken_futures,deribit_usdc,phemex" in cxd_cmd
     assert "--cex-entry-blackout-min" in cxd_cmd and "15.0" in cxd_cmd
     assert "--cex-soft-exit-blackout-min" in cxd_cmd and "25.0" in cxd_cmd
-    assert "--min-streak-spacing-hours" in cxd_cmd and "1.5" in cxd_cmd
+    assert "--min-streak-spacing-hours" in cxd_cmd and "1.35" in cxd_cmd
 
     cap_cxd: dict[str, Any] = {}
 
@@ -587,6 +587,6 @@ def test_cex_dex_5venue_gate_bitget_and_settlement_blackout_guards(tmp_path: Pat
     assert cap_cxd["cfg"].enabled_cex_venues == ("okx", "bybit", "binance", "gate", "bitget", "mexc", "kraken_futures", "deribit_usdc", "phemex")
     assert cap_cxd["cfg"].cex_entry_blackout_min == pytest.approx(15.0)
     assert cap_cxd["cfg"].cex_soft_exit_blackout_min == pytest.approx(25.0)
-    assert cap_cxd["cfg"].min_streak_spacing_hours == pytest.approx(1.5)
+    assert cap_cxd["cfg"].min_streak_spacing_hours == pytest.approx(1.35)
     assert cap_cxd["cfg"].cex_taker_fee_bps_for("bitget") == pytest.approx(6.0)
     assert cap_cxd["cfg"].cex_taker_fee_bps_for("gate") == pytest.approx(5.0)

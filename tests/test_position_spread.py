@@ -181,7 +181,10 @@ def test_autopilot_cta_single_leg_and_reserve(tmp_path: Path) -> None:
     _write(
         tmp_path,
         "hl_autopilot/state.json",
-        {"cta_state": {"weights": {"BTC": -0.2}, "leg_opened_ms": {"BTC": OPENED}, "last_closes": {"BTC": 90000.0}}},
+        {
+            "cta_state": {"weights": {"BTC": -0.2}, "leg_opened_ms": {"BTC": OPENED}, "last_closes": {"BTC": 90000.0}},
+            "sleeve_allocations_usd": {"hlp_savings_reserve": 77_500.0},
+        },
     )
     out = ps.build_position_spread_payload(
         tmp_path, "autopilot", "BTC (CTA)", now_ms=NOW, fetch_closes=lambda v, s, a, b: _hourly(91000.0, -50.0)
@@ -192,6 +195,7 @@ def test_autopilot_cta_single_leg_and_reserve(tmp_path: Path) -> None:
     reserve = ps.build_position_spread_payload(tmp_path, "autopilot", "HLP Savings (31.0%)", now_ms=NOW)
     assert reserve is not None and reserve["kind"] == "reserve" and reserve["points"] == []
     assert ps.build_position_spread_payload(tmp_path, "autopilot", "ETH (CTA)", now_ms=NOW) is None
+    assert ps.build_position_spread_payload(tmp_path, "autopilot", "FAKE_RESERVE", now_ms=NOW) is None
 
 
 @pytest.mark.parametrize(

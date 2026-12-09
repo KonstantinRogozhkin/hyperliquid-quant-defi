@@ -17,10 +17,36 @@ from typing import Any
 
 MS_PER_HOUR = 3_600_000
 DEFAULT_MIN_SPACING_HOURS = 3.5  # 4h cron cadence with jitter tolerance
+# Default cron jitter tolerance applied when min_spacing_hours >= 0.5h (1800s) so minor
+# scheduler jitter (e.g. 59m 50.4s on a 60m cron) never starves streak advancement.
+DEFAULT_JITTER_TOLERANCE_SEC = 180.0
+MIN_SPACING_FOR_DEFAULT_JITTER_MS = 1_800_000  # 30 minutes
+MAX_JITTER_SPACING_FRAC = 0.15
 # A streak is "consecutive" only while qualifying ticks keep arriving: a gap longer than this
 # (worker down, job failing) restarts the streak at 1 instead of silently continuing it.
 GAP_SPACING_MULTIPLE = 2.5
 MIN_GAP_HOURS = 8.5
+
+
+def effective_spacing_ms(
+    min_spacing_hours: float,
+    *,
+    jitter_tolerance_sec: float | None = None,
+) -> int:
+    """Return effective wall-clock spacing (ms) after subtracting cron jitter tolerance."""
+    spacing_ms = int(max(0.0, float(min_spacing_hours)) * MS_PER_HOUR)
+    if spacing_ms <= 0:
+        return 0
+    if jitter_tolerance_sec is not None:
+        tol_ms = int(max(0.0, float(jitter_tolerance_sec)) * 1000.0)
+    elif spacing_ms >= MIN_SPACING_FOR_DEFAULT_JITTER_MS:
+        tol_ms = min(
+            int(DEFAULT_JITTER_TOLERANCE_SEC * 1000.0),
+            int(spacing_ms * MAX_JITTER_SPACING_FRAC),
+        )
+    else:
+        tol_ms = 0
+    return max(0, spacing_ms - tol_ms)
 
 
 def streak_count(value: object) -> int:
@@ -53,16 +79,20 @@ def advance_streak(
     now_ms: int,
     min_spacing_hours: float = DEFAULT_MIN_SPACING_HOURS,
     max_gap_hours: float | None = None,
+    jitter_tolerance_sec: float | None = None,
 ) -> dict[str, int]:
     """Advance (or reset) one streak honoring the minimum wall-clock spacing between increments.
 
     ``max_gap_hours`` (default ``max(8.5h, 2.5 x spacing)``): if the last increment is older than
     this, the ticks in between were missed, so the streak restarts at 1 rather than continuing.
+    ``jitter_tolerance_sec``: optional tolerance subtracted from ``min_spacing_hours``; defaults to
+    ``min(180s, 15% of spacing)`` when ``min_spacing_hours >= 0.5h`` so small cron jitter never
+    blocks ``1 -> 2`` increments. Pass ``0.0`` for strict exact-boundary semantics.
     """
     cur = _normalize(value)
     if not qualifies:
         return {"n": 0, "first_ms": 0, "last_inc_ms": 0}
-    spacing_ms = int(max(0.0, min_spacing_hours) * MS_PER_HOUR)
+    spacing_ms = effective_spacing_ms(min_spacing_hours, jitter_tolerance_sec=jitter_tolerance_sec)
     if max_gap_hours is not None:
         gap_h = max_gap_hours
     elif min_spacing_hours <= 0.0:
@@ -87,13 +117,20 @@ def update_streak_map(
     min_spacing_hours: float = DEFAULT_MIN_SPACING_HOURS,
     keep_non_qualifying: bool = False,
     decay_step: int | None = None,
+    jitter_tolerance_sec: float | None = None,
 ) -> dict[str, dict[str, int]]:
     """Return a new streak map: qualifying keys advance, all others reset (or decay by ``decay_step``)."""
     prev_map = dict(prev or {})
     q = set(qualifying_keys)
     out: dict[str, dict[str, int]] = {}
     for key in q:
-        out[key] = advance_streak(prev_map.get(key), qualifies=True, now_ms=now_ms, min_spacing_hours=min_spacing_hours)
+        out[key] = advance_streak(
+            prev_map.get(key),
+            qualifies=True,
+            now_ms=now_ms,
+            min_spacing_hours=min_spacing_hours,
+            jitter_tolerance_sec=jitter_tolerance_sec,
+        )
     step = int(decay_step) if (decay_step is not None and int(decay_step) > 0) else 0
     if step > 0:
         for key, raw_val in prev_map.items():

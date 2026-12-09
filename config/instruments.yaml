@@ -1,0 +1,68 @@
+# Canonical Hyperliquid instrument metadata & fail-closed eligibility defaults.
+# Versioned declarative configuration — ZERO secrets, ZERO execution toggles.
+version: "2.2.0"
+
+# HIP-3 builder markets confirmed to run on Standard fee tier (3.0/9.0 bps, NOT Growth Mode).
+hip3_standard_fee_markets:
+  - "XYZ:GOLD"
+  - "XYZ:MSTR"
+  - "XYZ:STRC"
+  - "XYZ:PURRDAT"
+  - "MKTS:BVIV"
+
+# Canonical toxic / adverse-selection symbols (unified across Paper & Testnet).
+# Kept backward-compatible for fail-closed EligibilityPolicy readers; see
+# `toxic_blacklist_meta` below for evidence-based TTL review metadata.
+toxic_blacklist:
+  - "WLFI"
+  - "TRUMP"
+  - "FARTCOIN"
+  - "PUMP"
+  - "MELANIA"
+  - "LIT"
+
+# Evidence-based TTL review metadata for `toxic_blacklist` entries.
+# Carry sleeves can opt into `respect_blacklist_ttl=True` to graduate
+# `ttl_review_eligible` symbols whose `added_at + ttl_days` window has expired
+# once liquidity/markout evidence stabilizes, while `permanent` entries remain blocked.
+toxic_blacklist_meta:
+  WLFI:
+    added_at: "2026-10-15"
+    ttl_days: 30
+    evidence_status: "ttl_review_eligible"
+    review_reason: "Post-launch funding squeeze & thin-book adverse selection; eligible for graduation once 7d OI/spread/markout normalize"
+  TRUMP:
+    added_at: "2026-10-01"
+    ttl_days: 180
+    evidence_status: "permanent"
+    review_reason: "Headline-driven jump risk & recurring negative post-trade markouts"
+  FARTCOIN:
+    added_at: "2026-10-01"
+    ttl_days: 180
+    evidence_status: "permanent"
+    review_reason: "Extreme memecoin volatility & adverse-selection pickoff on passive fills"
+  PUMP:
+    added_at: "2026-10-15"
+    ttl_days: 90
+    evidence_status: "ttl_review_eligible"
+    review_reason: "Post-TGE basis volatility; re-evaluate after 90d depth & funding stability check"
+  MELANIA:
+    added_at: "2026-10-01"
+    ttl_days: 180
+    evidence_status: "permanent"
+    review_reason: "Illiquid memecoin tail-risk & chronic book-mark divergence"
+  LIT:
+    added_at: "2026-11-01"
+    ttl_days: 90
+    evidence_status: "ttl_review_eligible"
+    review_reason: "Low-OI squeeze & thin cross-venue depth; re-evaluate after 90d OI/depth recovery"
+
+# Default fail-closed eligibility policy mapped to EligibilityPolicy.
+default_eligibility_policy:
+  min_oi_usd: 10000000.0
+  min_day_vol_usd: 10000000.0
+  max_impact_spread_bps: 12.0
+  require_impact_spread: true
+  allow_hip3: true
+  hip3_growth_only: false
+  block_off_hours_tradfi: false

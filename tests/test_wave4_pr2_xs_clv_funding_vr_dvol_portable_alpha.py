@@ -265,7 +265,7 @@ def test_dvol_spike_guard_respects_absolute_floor_and_throttles_real_spikes(tmp_
     assert res_accel["state"]["dvol_guard"]["gross_scale"] == pytest.approx(0.40)
     assert res_accel["state"]["gross_leverage"] < calm_gross * 0.55
 
-    # 3. Absolute high vol panic: DVOL = 75.0 (ratio 1.01) => 0.40x cut!
+    # 3. Extreme absolute vol panic: DVOL = 96.0 (> 95 extreme panic cap, ratio 1.01) => 0.40x cut!
     res_panic = xs_sv.run_xs_session_vol_paper_tick(
         state_dir=tmp_path / "sv_panic",
         cfg=sv_cfg,
@@ -273,7 +273,7 @@ def test_dvol_spike_guard_respects_absolute_floor_and_throttles_real_spikes(tmp_
         live_ctxs=ctxs,
         candles_by_coin=candles,
         funding_by_coin=funding,
-        btc_dvol_snap={"ok": True, "btc_dvol": 75.0, "btc_dvol_24h_ratio": 1.01},
+        btc_dvol_snap={"ok": True, "btc_dvol": 96.0, "btc_dvol_24h_ratio": 1.01},
     )
     assert res_panic["state"]["dvol_guard"]["active"] is True
     assert res_panic["state"]["dvol_guard"]["gross_scale"] == pytest.approx(0.40)
@@ -667,8 +667,8 @@ def test_dvol_guard_unpacks_fetch_deribit_btc_dvol_tuple(tmp_path: Path, monkeyp
     calm_gross = res_calm["state"]["gross_leverage"]
     assert calm_gross > 0.5
 
-    # Spike tuple (82.5, 1.05) -> MUST unpack and cut gross exposure to 0.40x!
-    monkeypatch.setattr(mm_as, "fetch_deribit_btc_dvol", lambda _client, **_kw: (82.5, 1.05))
+    # Spike tuple (82.5, 1.18) -> MUST unpack and cut gross exposure to 0.40x!
+    monkeypatch.setattr(mm_as, "fetch_deribit_btc_dvol", lambda _client, **_kw: (82.5, 1.18))
     res_spike = xs_sv.run_xs_session_vol_paper_tick(
         _DummyClient(),  # type: ignore[arg-type]
         state_dir=tmp_path / "sv_tuple_spike",
@@ -890,7 +890,7 @@ def test_dvol_guard_bypasses_turnover_deadband_on_existing_open_book(tmp_path: P
     gross_0 = r0["state"]["gross_leverage"]
     assert gross_0 > 1.2
 
-    # Tick 1 (1h later): DVOL spikes to 82.0 on the EXISTING open book -> MUST bypass deadband and cut gross <= 0.65x!
+    # Tick 1 (1h later): DVOL spikes to 82.0 (+18% vs 24h) on the EXISTING open book -> MUST bypass deadband and cut gross <= 0.65x!
     r1 = xs_sv.run_xs_session_vol_paper_tick(
         state_dir=st_dir,
         cfg=sv_cfg,
@@ -898,7 +898,7 @@ def test_dvol_guard_bypasses_turnover_deadband_on_existing_open_book(tmp_path: P
         live_ctxs=ctxs,
         candles_by_coin=candles,
         funding_by_coin=funding,
-        btc_dvol_snap={"ok": True, "btc_dvol": 82.0, "btc_dvol_24h_ratio": 1.05},
+        btc_dvol_snap={"ok": True, "btc_dvol": 82.0, "btc_dvol_24h_ratio": 1.18},
     )
     assert r1["state"]["dvol_guard"]["active"] is True
     assert r1["state"]["gross_leverage"] <= 0.65

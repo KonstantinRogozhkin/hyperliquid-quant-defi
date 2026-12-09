@@ -234,6 +234,9 @@ def evaluate(
     eval_start_ms: int | None = typer.Option(None, help="Evaluation slice start timestamp (ms)"),
     eval_end_ms: int | None = typer.Option(None, help="Evaluation slice end timestamp (ms)"),
     forward_judge: bool = typer.Option(False, help="Run 7-day forward hold verdict on the report"),
+    deep_gates: bool = typer.Option(False, help="Enforce deep stability, gross, 10bp, lag+2h, LOCO, and OOU gates"),
+    oou_bundle: Path | None = typer.Option(None, exists=True, readable=True, help="Optional held-out OOU dataset_bundle.parquet"),
+    save_series: Path | None = typer.Option(None, help="Optional output .npz path for hourly returns and weights"),
     output: Path | None = typer.Option(None, help="Optional JSON output file"),
 ) -> None:
     """Evaluate ``strategy.py`` inside the anti-leakage neutrality sandbox."""
@@ -243,21 +246,36 @@ def evaluate(
 
     df = pd.read_parquet(bundle)
     market = af.build_wide_market(df)
+    oou_market = af.build_wide_market(pd.read_parquet(oou_bundle)) if oou_bundle is not None else None
     source = strategy.read_text(encoding="utf-8")
 
-    report, stressed_ret = ss.evaluate_strategy_with_returns(
+    report, stressed_ret, weights_slice = ss.evaluate_strategy_full(
         source,
         market,
         config=cfg,
         mode=mode,
         eval_start_ms=eval_start_ms,
         eval_end_ms=eval_end_ms,
+        deep_gates=ss.DeepQualityGates() if deep_gates else None,
+        oou_market=oou_market,
     )
 
     payload: dict[str, Any] = {
         "data_sha256": _sha256_file(bundle),
         "report": report.to_dict(),
     }
+    if save_series is not None:
+        import numpy as np
+
+        save_series.parent.mkdir(parents=True, exist_ok=True)
+        np.savez_compressed(
+            save_series,
+            hours_ms=stressed_ret.index.to_numpy(dtype=np.int64),
+            returns=stressed_ret.to_numpy(dtype=np.float32),
+            coins=np.asarray([str(c) for c in weights_slice.columns], dtype=str),
+            weights=weights_slice.to_numpy(dtype=np.float32),
+        )
+        payload["series_path"] = str(save_series)
     if forward_judge:
         verdict = ss.judge_forward_hold(report, stressed_returns=stressed_ret)
         payload["forward_verdict"] = verdict.to_dict()

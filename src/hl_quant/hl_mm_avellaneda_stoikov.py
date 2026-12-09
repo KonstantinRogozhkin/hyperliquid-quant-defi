@@ -14,6 +14,7 @@ Implements a scale-invariant (bps-space) Avellaneda–Stoikov / GLFT quoting mod
 from __future__ import annotations
 
 import asyncio
+from bisect import bisect_left
 import copy
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
@@ -40,13 +41,39 @@ from hl_quant.hl_lob_tkan import (
     save_alpha_decay_monitors_atomic,
     save_tkan_models_atomic,
 )
+from hl_quant.alpha.mm.quoting import (
+    _DEFAULT_COMPRESSED_MAJORS as _DEFAULT_COMPRESSED_MAJORS,
+    ASParams as ASParams,
+    L2BookSnapshot as L2BookSnapshot,
+    MMQuoteDecision as MMQuoteDecision,
+    OutcomeQuoteDecision as OutcomeQuoteDecision,
+    _hl_price_tick as _hl_price_tick,
+    compute_adaptive_action_interval_ms as compute_adaptive_action_interval_ms,
+    compute_as_quotes as compute_as_quotes,
+    compute_logit_outcome_quotes as compute_logit_outcome_quotes,
+    reduce_only_is_valid as reduce_only_is_valid,
+)
+from hl_quant.alpha.mm.toxicity import (
+    CalibrationToxicityConfig as CalibrationToxicityConfig,
+    CalibrationToxicityDecision as CalibrationToxicityDecision,
+    EWMAVolatilityEstimator as EWMAVolatilityEstimator,
+    OrderFlowToxicityEstimator as OrderFlowToxicityEstimator,
+    ToxicCoinEvictionConfig as ToxicCoinEvictionConfig,
+    ToxicCoinEvictionDecision as ToxicCoinEvictionDecision,
+    compute_informed_flow_surcharge as compute_informed_flow_surcharge,
+    evaluate_calibration_toxicity as evaluate_calibration_toxicity,
+    evaluate_dvol_mm_guard as evaluate_dvol_mm_guard,
+    evaluate_toxic_coin_eviction as evaluate_toxic_coin_eviction,
+    interpolate_depth_toxicity_bps as interpolate_depth_toxicity_bps,
+    is_calibration_entry_healthy as is_calibration_entry_healthy,
+)
 from hl_quant.hl_microstructure import MAINNET_WS_URL, TESTNET_WS_URL
 from hl_quant.hl_mm_ev_model import (
-    ConditionalMMCalibration,
-    ConditionalMMContext,
-    classify_session_bucket,
-    classify_vol_regime,
-    optimize_quote_ev_half_spread,
+    ConditionalMMCalibration as ConditionalMMCalibration,
+    ConditionalMMContext as ConditionalMMContext,
+    classify_session_bucket as classify_session_bucket,
+    classify_vol_regime as classify_vol_regime,
+    optimize_quote_ev_half_spread as optimize_quote_ev_half_spread,
 )
 from hl_quant.persistence_clock import settled_hours_between
 from hl_quant.hl_testnet_executor import (
@@ -63,10 +90,24 @@ from hl_quant.hl_testnet_executor import (
 )
 
 
+from hl_quant.domain.mm_universe import (
+    DEFAULT_LIQUID_HIP3_GROWTH_FALLBACKS as DEFAULT_LIQUID_HIP3_GROWTH_FALLBACKS,
+)
+from hl_quant.instrument_registry import (
+    CRYPTO_DVOL_SENSITIVE_HIP3_BASES as _CRYPTO_DVOL_SENSITIVE_HIP3_BASES,  # noqa: F401
+    HIP3_GROWTH_MAKER_FEE_BPS as HIP3_GROWTH_MAKER_FEE_BPS,
+    HIP3_NON_US_EQUITY_BASES as _HIP3_NON_US_EQUITY_BASES,  # noqa: F401
+    KNOWN_HIP3_STANDARD_FEE_MARKETS as _KNOWN_HIP3_STANDARD_FEE_MARKETS,  # noqa: F401
+    canonicalize_coin as _canonicalize_coin,
+    is_crypto_dvol_sensitive_coin as is_crypto_dvol_sensitive_coin,
+    is_hip3_growth_market as is_hip3_growth_market,
+    is_hip3_us_equity as _is_hip3_us_equity_ticker,
+)
+
+
 # --------------------------------------------------------------------------- Data models
 
 
-HIP3_GROWTH_MAKER_FEE_BPS = 0.30
 DEFAULT_MM_RETARGET_COINS: tuple[str, ...] = (
     "xyz:NVDA",
     "xyz:TSLA",
@@ -74,148 +115,12 @@ DEFAULT_MM_RETARGET_COINS: tuple[str, ...] = (
     "ENA",
     "WIF",
 )
-_DEFAULT_COMPRESSED_MAJORS: tuple[str, ...] = ("BTC", "ETH", "SOL", "HYPE")
 _DEFAULT_COMPRESSED_HIP3_INDICES: tuple[str, ...] = ("SP500", "XYZ100", "USTECH", "US500")
-# HIP-3 builder markets known to run on Standard fee tier (deployerFeeScale=1.0 -> 3.0/9.0 bps, NOT Growth Mode)
-_KNOWN_HIP3_STANDARD_FEE_MARKETS: frozenset[str] = frozenset(
-    {"XYZ:GOLD", "XYZ:MSTR", "XYZ:STRC", "XYZ:PURRDAT", "MKTS:BVIV"}
-)
-_HIP3_NON_US_EQUITY_BASES: frozenset[str] = frozenset(
-    {
-        "BTC",
-        "ETH",
-        "SOL",
-        "HYPE",
-        "XRP",
-        "DOGE",
-        "BNB",
-        "AVAX",
-        "LINK",
-        "SUI",
-        "TAO",
-        "PAXG",
-        "GOLD",
-        "SILVER",
-        "CL",
-        "BRENTOIL",
-        "NATGAS",
-        "COPPER",
-        "PLATINUM",
-        "EUR",
-        "JPY",
-        "GBP",
-        "AUD",
-        "CHF",
-        "CAD",
-        "DXY",
-        "SP500",
-        "XYZ100",
-        "USTECH",
-        "US500",
-        "BVIV",
-        "SKHX",
-        "SKHY",
-        "SMSN",
-        "EWY",
-        "EWT",
-    }
-)
-
-
-def is_hip3_growth_market(coin: str, *, growth_mode: bool | None = None) -> bool:
-    """Return True only for HIP-3 builder markets confirmed (or expected) to run in Growth Mode (0.30 bps maker).
-
-    When ``growth_mode`` metadata from live ``metaAndAssetCtxs`` is passed, it is authoritative.
-    Otherwise falls back to rejecting native HyperCore symbols and known Standard-fee HIP-3 markets
-    (e.g. ``xyz:GOLD``, ``xyz:MSTR``, ``xyz:STRC``, ``xyz:PURRDAT``, ``mkts:BVIV``).
-    """
-    c = str(coin or "").strip()
-    if ":" not in c:
-        return False
-    if growth_mode is not None:
-        return bool(growth_mode)
-    return c.upper() not in _KNOWN_HIP3_STANDARD_FEE_MARKETS
-
-
-_CRYPTO_DVOL_SENSITIVE_HIP3_BASES: frozenset[str] = frozenset(
-    {
-        "BTC",
-        "ETH",
-        "SOL",
-        "HYPE",
-        "XRP",
-        "DOGE",
-        "SUI",
-        "ARB",
-        "OP",
-        "AVAX",
-        "LINK",
-        "PAXG",
-        "MSTR",
-        "COIN",
-        "STRC",
-    }
-)
-
-
-def is_crypto_dvol_sensitive_coin(coin: str) -> bool:
-    """Return True when ``coin`` is crypto or a crypto-proxy equity sensitive to BTC DVOL.
-
-    Native HyperCore crypto perps (no ``:`` prefix) and HIP-3 crypto / crypto-proxy tickers
-    (``MSTR``, ``COIN``, ``STRC``, ``BTC``, ``ETH``, etc.) remain guarded by Deribit
-    BTC DVOL; non-crypto TradFi equities, commodities, FX, and indices (including ``xyz:CRCL``,
-    ``io:*``, ``para:*``) are never halted by BTC DVOL.
-    """
-    c = str(coin or "").strip()
-    if not c or ":" not in c:
-        return True
-    base = c.split(":", 1)[-1].strip().upper()
-    return base in _CRYPTO_DVOL_SENSITIVE_HIP3_BASES
-
-
-def _is_hip3_us_equity_ticker(coin: str) -> bool:
-    """Return True for HIP-3 single-name US equity perp tickers (e.g. ``xyz:NVDA``, ``xyz:TSLA``)."""
-    c = str(coin or "").strip()
-    if ":" not in c:
-        return False
-    base = c.split(":", 1)[-1].strip().upper()
-    return bool(base) and base not in _HIP3_NON_US_EQUITY_BASES
 
 
 DERIBIT_BTC_DVOL_URL = "https://www.deribit.com/api/v2/public/get_volatility_index_data"
 _DVOL_CACHE_LOCK = threading.Lock()
 _DVOL_CACHE: dict[str, Any] = {"fetched_mono": 0.0, "dvol": None, "ratio_24h": None}
-
-
-def evaluate_dvol_mm_guard(
-    btc_dvol: float | None,
-    btc_dvol_24h_ratio: float | None = None,
-    *,
-    coin: str | None = None,
-    warn_level: float = 60.0,
-    halt_level: float = 75.0,
-    spike_ratio: float = 1.15,
-) -> tuple[bool, float, float, str | None]:
-    """Evaluate MM-only Deribit BTC DVOL regime guard (strictly fail-open on missing/invalid inputs).
-
-    When ``coin`` is provided and is a non-crypto TradFi HIP-3 asset (e.g. ``xyz:NVDA``,
-    ``xyz:SILVER``), BTC DVOL never throttles or halts quoting.
-    Returns ``(should_halt, spread_mult, inv_cap_scale, halt_or_regime_tag)``:
-    - ``btc_dvol > 75`` -> halt quoting / flatten (`should_halt=True`, `inv_cap_scale=0.0`).
-    - ``btc_dvol > 60`` or ``btc_dvol_24h_ratio > 1.15`` -> widen spreads `2.0x`, cut max inventory to `0.25x`.
-    - Missing / non-finite / normal -> `(False, 1.0, 1.0, None)`.
-    """
-    if coin is not None and not is_crypto_dvol_sensitive_coin(coin):
-        return False, 1.0, 1.0, None
-    dvol_ok = btc_dvol is not None and math.isfinite(btc_dvol) and btc_dvol > 0.0
-    ratio_ok = btc_dvol_24h_ratio is not None and math.isfinite(btc_dvol_24h_ratio) and btc_dvol_24h_ratio > 0.0
-    if not dvol_ok and not ratio_ok:
-        return False, 1.0, 1.0, None
-    if dvol_ok and float(btc_dvol) > halt_level:  # type: ignore[arg-type]
-        return True, 2.0, 0.0, f"btc_dvol_halt:{float(btc_dvol):.1f}>{halt_level:.0f}"  # type: ignore[arg-type]
-    if (dvol_ok and float(btc_dvol) > warn_level) or (ratio_ok and float(btc_dvol_24h_ratio) > spike_ratio):  # type: ignore[arg-type]
-        return False, 2.0, 0.25, "btc_dvol_elevated"
-    return False, 1.0, 1.0, None
 
 
 def fetch_deribit_btc_dvol(
@@ -331,7 +236,7 @@ def _mm_universe_score_key(
         eff_sp = book_spread_by_coin.get(coin)
     book_half = 0.5 * float(eff_sp) if (eff_sp is not None and math.isfinite(float(eff_sp))) else 0.0
     margin_bps = book_half - as_min_half
-    pos_ic_tier = 1 if ic >= 0.03 else (0 if ic >= 0.0 else -1)
+    pos_ic_tier = 2 if ic > 0.05 else (1 if ic >= 0.03 else (0 if ic >= 0.0 else -1))
     pos_margin_tier = 1 if margin_bps >= 0.0 else 0
     composite = ic * 50.0 + margin_bps
     return (pos_ic_tier, pos_margin_tier, composite, 0 if only_isolated else 1, float(day_vol_usd))
@@ -358,12 +263,17 @@ def discover_mm_target_coins(
     min_tkan_ic: float | None = None,
     r2_fit_by_coin: Mapping[str, float] | None = None,
     min_r2_ok: float = 0.5,
+    adverse_fill_share_by_coin: Mapping[str, float] | None = None,
+    max_adverse_fill_share: float = 0.62,
+    toxic_coins: Iterable[str] | None = None,
 ) -> tuple[str, ...]:
     """Discover HIP-3 Growth Mode (0.30 bps maker) + mid-liq alt MM targets excluding compressed majors."""
     limit = max(0, int(max_coins))
     if limit == 0:
         return ()
     excluded = {c.strip().upper() for c in excluded_coins if c.strip()}
+    if toxic_coins is not None:
+        excluded |= {str(c).strip().upper() for c in toxic_coins if str(c).strip()}
     hip3_excluded = excluded | (
         set(_DEFAULT_COMPRESSED_HIP3_INDICES) if hip3_min_book_spread_bps is not None else set()
     )
@@ -377,6 +287,13 @@ def discover_mm_target_coins(
     )
 
     def _passes_v4_quality_gates(sym: str, eff_full_sp_bps: float | None) -> bool:
+        if adverse_fill_share_by_coin is not None and sym in adverse_fill_share_by_coin:
+            try:
+                adv_v = float(adverse_fill_share_by_coin[sym])
+            except (TypeError, ValueError):
+                adv_v = 0.0
+            if math.isfinite(adv_v) and adv_v > float(max_adverse_fill_share):
+                return False
         if r2_fit_by_coin is not None and sym in r2_fit_by_coin:
             raw_r2 = r2_fit_by_coin[sym]
             try:
@@ -588,189 +505,6 @@ def discover_mm_target_coins(
 
 
 @dataclass(frozen=True, slots=True)
-class ASParams:
-    """Scale-invariant Avellaneda–Stoikov parameters (prices/vol in basis points)."""
-
-    gamma: float = 0.03  # Inventory risk aversion (1/bp)
-    kappa: float = 0.35  # Arrival intensity decay (1/bp); small gamma -> spread ~ 2/kappa = 5.7 bps
-    horizon_sec: float = 30.0  # Effective inventory holding horizon tau (seconds)
-    default_sigma_bps: float = 10.0  # Cold-start horizon volatility before EWMA warms up
-    vol_half_life_sec: float = 30.0  # EWMA half-life for realized volatility
-    min_sigma_bps: float = 4.0  # Floor on effective horizon volatility
-    max_sigma_bps: float = 40.0  # Cap on volatility plugged into spread formula
-    vol_halt_sigma_bps: float = 65.0  # Hard circuit breaker: halt quoting above this horizon vol
-    obi_tilt_bps: float = 2.0  # Microstructure fair-price tilt from top-5 OBI in [-1, 1]
-    maker_fee_bps: float = 1.5  # Hyperliquid Tier-0 perp maker fee
-    min_edge_bps: float = 1.0  # Minimum required gross edge per side above maker fee
-    min_half_spread_bps: float = 2.5  # Absolute floor on half-spread (bps)
-    max_half_spread_bps: float = 60.0  # Ceiling on half-spread (bps)
-    clamp_to_bbo: bool = True  # Enforce bid <= best_bid and ask >= best_ask for strict ALO
-    base_order_usd: float = 30.0  # Base quote size per side in USD
-    max_inventory_usd: float = 100.0  # Hard per-coin net inventory cap in USD
-    min_order_usd: float = 15.0  # Minimum notional per order (HL min ~$10)
-    requote_threshold_bps: float = 1.0  # Deadband to preserve queue priority
-    max_book_spread_bps: float = 25.0  # Halt quoting if L2 book spread exceeds this
-    min_book_spread_bps: float = 0.0  # Minimum book spread required to quote (0 = disabled for backward compat)
-    exclude_compressed_majors: bool = False  # Exclude compressed-spread majors (BTC/ETH/SOL/HYPE) when spread < min
-    compressed_major_coins: tuple[str, ...] = _DEFAULT_COMPRESSED_MAJORS
-    max_session_drawdown_usd: float = 10.0  # Hard session PnL stop-loss
-    adverse_markout_widen_bps: float = -8.0  # Widen spreads 1.5x if rolling markout falls below this
-    adverse_markout_halt_bps: float = -20.0  # Halt quoting if rolling markout collapses below this
-    enable_markout_spread_widening: bool = True  # Widen min half-spread floor on negative rolling 5s markout
-    markout_widen_trigger_bps: float = -1.0  # Rolling 5s markout (bps) below which spread floor widens
-    markout_widen_slope: float = 0.5  # Half-spread widening (bps) per 1 bps markout below trigger
-    markout_widen_max_bps: float = 3.0  # Max additive markout-based half-spread widening (bps)
-    lead_beta: float = 0.60  # Cross-exchange CEX lead-lag weight into fair price
-    lead_pull_bps: float = 2.0  # Pull exposed side immediately if CEX jumps >= this many bps vs basis
-    max_lead_shift_bps: float = 15.0  # Cap on lead-lag fair-price shift
-    portfolio_beta_coupling: float = 0.25  # Cross-asset inventory beta spill in multi-coin MM
-    funding_overlay_apr_threshold: float = 25.0  # Trigger :59->:05 quote skew when |funding APR| >= 25%
-    funding_overlay_skew_bps: float = 2.5  # Bearish fair-price tilt (bps) across :59->:05 settlement window
-    continuous_funding_skew_beta: float = 0.0  # Continuous funding-drift reservation tilt (-beta * funding_1h_bps)
-    max_continuous_funding_skew_bps: float = 3.0  # Hard cap on continuous funding fair-price tilt (bps)
-    vpin_window_sec: float = 15.0  # Rolling trade-flow toxicity window (seconds)
-    vpin_min_volume_usd: float = 2_500.0  # Minimum notional flow before VPIN widens spreads
-    vpin_widen_threshold: float = 0.75  # |V_buy - V_sell| / (V_buy + V_sell) trigger for 1.35x toxic spread + explicit cancel
-    api_budget_free_buffer_reqs: int = 40  # Initial free requests before adaptive rate-limit throttle engages
-    hip3_growth_mode: bool = False  # HIP-3 Growth Mode (-90% fee/volume tier: 0.30 bps maker fee at deployerFeeScale=1.0)
-    deployer_fee_scale: float | None = None  # Exact per-asset HIP-3 deployerFeeScale (None defaults to 1.0 -> 0.30 bps)
-    max_quoting_half_spread_bps: float = 0.0  # Pause quoting if required half-spread exceeds this (0 = disabled)
-    max_quoting_half_spread_book_mult: float = 0.0  # > 0 scales wide-spread pause cap to mult * rolling_median_half_spread_bps
-    max_quoting_half_spread_hard_cap_bps: float = 20.0  # Absolute ceiling (bps) for relative wide-spread pause cap
-    require_fresh_calibration: bool = False  # Hard-gate: pause quoting if calibration_age_min is None, stale, or not ok
-    paper_adverse_pause_bps: float = 0.0  # Pause paper quoting if rolling markout <= this after >= 6 fills (CLI sets -5.0)
-    paper_adverse_pause_cooldown_min: float = 0.0  # > 0 enables auto-recovery after cooldown (decays stale EWMA markout & probes at 0.5x size)
-    us_open_toxicity_mult: float = 1.0  # > 1.0 widens HIP-3 quotes during US equity cash open (13:30-14:30 UTC)
-    tkan_tilt_weight: float = 1.0  # Weight applied to T-KAN +5s microprice tilt (bps)
-    tkan_halt_on_decay: bool = False  # Halt quoting when T-KAN rolling +5s IC monitor reports decay
-    fee_scale_min_book_spread: bool = True  # Scale min_book_spread_bps to max(0.8, 2*maker_fee+0.5) on HIP-3 Growth Mode
-    tighten_unloading_quote_on_inventory: bool = False  # Keep inventory-unloading quote tight near BBO (1-2 bps) instead of toxic widening
-    hip3_growth_only: bool = False  # Restrict quoting strictly to HIP-3 Growth Mode (0.30 bps) unless standard maker_fee_bps <= 0.0
-    quote_refresh_ms: float = 350.0  # Target sub-second quote refresh cadence (ms) for paper/WS loops
-    normal_vol_toxicity_mult: float = 1.0  # > 1.0 widens spreads during normal_vol regime (sigma >= 8 bps)
-    high_vol_toxicity_mult: float = 1.0  # > 1.0 widens spreads during high_vol regime (sigma >= 20 bps)
-    pause_on_high_vol: bool = False  # Pause MM quoting during high_vol regime (focus on low_vol/off_hours)
-    pause_on_us_open: bool = False  # Pause MM quoting during us_open session instead of widening
-    pause_on_us_open_equities: bool = False  # Pause US equity HIP-3 tickers during 09:30-10:30 ET cash open
-    require_book_half_spread_ge_calibrated: bool = False  # Gate quoting on median_book_half_spread_bps >= calibrated_min_half_spread_bps
-    funding_target_inventory_share: float = 0.0  # > 0 shifts target inventory q*_fund toward funding-receiving side (up to share * max_inventory_usd)
-    funding_target_inventory_min_apr_pct: float = 10.0  # Minimum |funding APR| (%) to activate target inventory shift q*_fund
-    high_vol_relative_mult: float = 0.0  # > 0 triggers scale-invariant high_vol pause when sigma_tau >= mult * baseline_sigma_tau
-    tkan_asymmetric_widen_mult: float = 0.0  # > 0 asymmetrically widens the vulnerable side proportional to |tkan_shift|
-    enable_hip3_growth_lead_widening: bool = False  # Enable soft cross-builder/oracle lead-lag widening on HIP-3 Growth markets
-    enable_ws_queue_touch_fills: bool = False  # Enable non-adverse passive queue-touch fills in run_mm_paper_ws_loop
-    asset_vol_warn_sigma_1s_bps: float = 0.0  # Non-crypto HIP-3 1s vol warn threshold (bps) -> 2.0x spread + 0.25x inv cap (0 = disabled)
-    asset_vol_halt_sigma_1s_bps: float = 0.0  # Non-crypto HIP-3 1s vol halt threshold (bps) -> asset_vol_halt (0 = disabled)
-    asia_toxicity_mult: float = 1.0  # > 1.0 widens spreads during Asia session (00:00-08:00 UTC)
-    weekend_spread_mult: float = 1.0  # > 1.0 widens spreads during weekend session
-    max_quote_age_sec: float = 0.0  # > 0 enforces ceiling (<= 2.0s) on quote_refresh_ms / quote lifetime
-
-    @classmethod
-    def retargeted_hip3_growth(cls, **overrides: Any) -> ASParams:
-        """Preset retargeted off base-tier BTC/ETH/SOL/HYPE onto HIP-3 Growth Mode & mid-liq alts (>5 bps)."""
-        defaults: dict[str, Any] = {
-            "hip3_growth_mode": True,
-            "min_book_spread_bps": 5.0,
-            "exclude_compressed_majors": True,
-            "max_quoting_half_spread_bps": 8.0,
-            "paper_adverse_pause_bps": -5.0,
-            "lead_pull_bps": 1.0,
-            "fee_scale_min_book_spread": True,
-            "tighten_unloading_quote_on_inventory": True,
-        }
-        defaults.update(overrides)
-        return cls(**defaults)
-
-    @classmethod
-    def mm_v31_hip3_growth(cls, **overrides: Any) -> ASParams:
-        """Lever 9A / Wave-2 MM v3.1 preset: 5s horizon, gamma=0.08, funding q*, scale-invariant vol pause, asymmetric T-KAN & WS queue-touch."""
-        defaults: dict[str, Any] = {
-            "gamma": 0.08,
-            "horizon_sec": 5.0,
-            "us_open_toxicity_mult": 1.8,
-            "normal_vol_toxicity_mult": 1.8,
-            "high_vol_toxicity_mult": 1.8,
-            "pause_on_high_vol": True,
-            "require_book_half_spread_ge_calibrated": True,
-            "funding_target_inventory_share": 0.35,
-            "high_vol_relative_mult": 2.5,
-            "tkan_asymmetric_widen_mult": 0.50,
-            "enable_hip3_growth_lead_widening": True,
-            "enable_ws_queue_touch_fills": True,
-        }
-        defaults.update(overrides)
-        return cls.retargeted_hip3_growth(**defaults)
-
-    def effective_maker_fee_bps(self) -> float:
-        """Return active maker fee in bps (exact HIP-3 deployerFeeScale Growth tier, else ``maker_fee_bps``)."""
-        if self.hip3_growth_mode:
-            dfs = self.deployer_fee_scale
-            if dfs is not None and (dfs - dfs == 0.0):
-                fs = dfs if dfs > 0.0 else 0.0
-                scale_mult = (1.0 + fs) if fs <= 1.0 else (2.0 * fs)
-                return round(0.15 * scale_mult, 4)
-            return HIP3_GROWTH_MAKER_FEE_BPS
-        return float(self.maker_fee_bps)
-
-    def effective_max_quoting_half_spread_bps(self, ref_book_half_spread_bps: float = 0.0) -> float:
-        """Return effective wide-spread adverse pause cap (bps), optionally scaled to book half-spread."""
-        base_cap = float(self.max_quoting_half_spread_bps)
-        if base_cap <= 0.0:
-            return 0.0
-        mult = float(self.max_quoting_half_spread_book_mult)
-        if mult > 0.0 and ref_book_half_spread_bps > 0.0 and math.isfinite(ref_book_half_spread_bps):
-            rel_cap = mult * float(ref_book_half_spread_bps)
-            hard_cap = float(self.max_quoting_half_spread_hard_cap_bps)
-            if hard_cap > 0.0 and rel_cap > hard_cap:
-                rel_cap = hard_cap
-            if rel_cap > base_cap:
-                return rel_cap
-        return base_cap
-
-    def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
-
-
-@dataclass(frozen=True, slots=True)
-class L2BookSnapshot:
-    coin: str
-    observed_ms: int
-    best_bid: float
-    best_ask: float
-    bid_sz1: float
-    ask_sz1: float
-    imbalance5: float
-    mid_px: float
-    microprice: float
-    book_spread_bps: float
-
-
-@dataclass(frozen=True, slots=True)
-class MMQuoteDecision:
-    coin: str
-    mid_px: float
-    fair_px: float
-    reservation_px: float
-    sigma_tau_bps: float
-    q_norm: float
-    skew_bps: float
-    half_spread_bps: float
-    bid_px: float | None
-    bid_sz: float
-    ask_px: float | None
-    ask_sz: float
-    bid_reduce_only: bool = False
-    ask_reduce_only: bool = False
-    halt_reason: str | None = None
-    bid_half_spread_bps: float = 0.0
-    ask_half_spread_bps: float = 0.0
-    alpha_tox: float = 0.0
-
-    def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
-
-
-@dataclass(frozen=True, slots=True)
 class MMSessionSummary:
     mode: str
     coin: str
@@ -847,6 +581,8 @@ class ArrivalCalibrationResult:
     toxicity_by_depth_bps: dict[str, float] = field(default_factory=dict)
     adverse_horizon_sec: float = 0.0
     is_growth_mode: bool = False
+    toxic_at_calibration: bool = False
+    calibration_reject_reason: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -932,58 +668,6 @@ def parse_bbo_snapshot(
         microprice=microprice,
         book_spread_bps=(best_ask - best_bid) / mid * 1e4,
     )
-
-
-class EWMAVolatilityEstimator:
-    """Online time-aware EWMA realized volatility estimator (returns horizon sigma in bps)."""
-
-    def __init__(
-        self,
-        *,
-        horizon_sec: float = 60.0,
-        half_life_sec: float = 30.0,
-        default_sigma_bps: float = 10.0,
-        min_sample_sec: float = 1.0,
-    ) -> None:
-        self.horizon_sec = max(1.0, float(horizon_sec))
-        self.half_life_sec = max(1.0, float(half_life_sec))
-        self.default_sigma_bps = max(0.5, float(default_sigma_bps))
-        self.min_sample_sec = max(0.05, float(min_sample_sec))
-        self._last_ms: int | None = None
-        self._last_mid: float | None = None
-        # Initialize per-second variance from default horizon sigma
-        self._var_per_sec: float = (self.default_sigma_bps**2) / self.horizon_sec
-        self._obs_count: int = 0
-
-    def update(self, ts_ms: int, mid_px: float) -> float:
-        if not math.isfinite(mid_px) or mid_px <= 0:
-            return self.sigma_tau_bps
-        t_cur = int(ts_ms)
-        if self._last_ms is not None and t_cur <= self._last_ms:
-            return self.sigma_tau_bps
-        if self._last_ms is not None and self._last_mid is not None and self._last_mid > 0:
-            dt_sec = (t_cur - self._last_ms) / 1000.0
-            if dt_sec < self.min_sample_sec:
-                # Bucket sub-second bbo ticks to >= min_sample_sec (matching 1s calibration sampling)
-                # so 50-200ms bid-ask bounce does not inflate realized variance 3-4x.
-                return self.sigma_tau_bps
-            ret_bps = math.log(mid_px / self._last_mid) * 1e4
-            # Winsorize extreme single-tick outliers at 200 bps / sqrt(s)
-            inst_var = min((ret_bps**2) / max(dt_sec, 0.05), 40_000.0)
-            alpha = 1.0 - math.exp(-math.log(2.0) * dt_sec / self.half_life_sec)
-            alpha = min(max(alpha, 0.0), 0.50)
-            self._var_per_sec = (1.0 - alpha) * self._var_per_sec + alpha * inst_var
-            self._obs_count += 1
-        self._last_ms = t_cur
-        self._last_mid = float(mid_px)
-        return self.sigma_tau_bps
-
-    @property
-    def sigma_tau_bps(self) -> float:
-        est = math.sqrt(max(self._var_per_sec, 1e-8) * self.horizon_sec)
-        # Smooth cold-start blend for the first 5 ticks
-        w = min(1.0, self._obs_count / 5.0)
-        return w * est + (1.0 - w) * self.default_sigma_bps
 
 
 class LeadLagEstimator:
@@ -1109,124 +793,6 @@ class CrossVenueLeadLagGuard:
                 est = self._get(str(coin))
                 est._basis_bps = b_val
                 est._last_update_ms = int(entry.get("last_update_ms") or 0) or None
-
-
-class OrderFlowToxicityEstimator:
-    """Rolling trade-flow imbalance (VPIN proxy) over public ``trades`` stream.
-
-    Detects one-sided aggressive sweeps before fills accumulate adverse markout:
-    ``vpin = |V_buy - V_sell| / (V_buy + V_sell)`` in ``[0, 1]`` once rolling notional
-    reaches ``min_volume_usd``.
-    """
-
-    def __init__(self, *, window_sec: float = 15.0, min_volume_usd: float = 2_500.0) -> None:
-        self.window_ms = max(1_000, int(round(window_sec * 1000.0)))
-        self.min_volume_usd = max(1.0, float(min_volume_usd))
-        self._events: list[tuple[int, float, float]] = []  # (ts_ms, buy_usd, sell_usd)
-
-    def _prune(self, now_ms: int) -> None:
-        cutoff = now_ms - self.window_ms
-        if self._events and self._events[0][0] < cutoff:
-            self._events = [e for e in self._events if e[0] >= cutoff]
-
-    def update(self, ts_ms: int, side: str, notional_usd: float) -> None:
-        if not math.isfinite(notional_usd) or notional_usd <= 0:
-            return
-        s = str(side).upper()
-        if s in {"B", "BUY"}:
-            self._events.append((int(ts_ms), float(notional_usd), 0.0))
-        elif s in {"A", "S", "SELL"}:
-            self._events.append((int(ts_ms), 0.0, float(notional_usd)))
-        self._prune(int(ts_ms))
-
-    def vpin(self, now_ms: int) -> float:
-        self._prune(int(now_ms))
-        buy_v = sum(e[1] for e in self._events)
-        sell_v = sum(e[2] for e in self._events)
-        tot = buy_v + sell_v
-        if tot < self.min_volume_usd:
-            return 0.0
-        return abs(buy_v - sell_v) / tot
-
-    def signed_vpin(self, now_ms: int) -> float:
-        """Signed trade-flow imbalance ``(V_buy - V_sell) / (V_buy + V_sell)`` in ``[-1, 1]``."""
-        self._prune(int(now_ms))
-        buy_v = sum(e[1] for e in self._events)
-        sell_v = sum(e[2] for e in self._events)
-        tot = buy_v + sell_v
-        if tot < self.min_volume_usd:
-            return 0.0
-        return (buy_v - sell_v) / tot
-
-
-def compute_informed_flow_surcharge(
-    *,
-    signed_vpin: float = 0.0,
-    rolling_markout_5s_bps: float | None = None,
-    lead_impulse_bps: float = 0.0,
-    expected_adverse_move_bps: float = 4.0,
-    max_alpha_tox: float = 0.80,
-) -> tuple[float, float, float]:
-    """Compute continuous Broker-Trader informed-flow share and asymmetric half-spread surcharges.
-
-    Derives an informed-flow probability ``alpha_tox in [0, max_alpha_tox]`` from signed VPIN,
-    rolling post-fill markout, and CEX lead-lag impulse, then maps the analytical adverse-selection
-    term ``(alpha_tox / (1 - alpha_tox)) * E[Delta S_adv]`` asymmetrically onto the vulnerable side
-    while keeping the passive inventory-unloading side closer to BBO.
-    """
-    sv = max(-1.0, min(1.0, float(signed_vpin))) if math.isfinite(signed_vpin) else 0.0
-    li = float(lead_impulse_bps) if math.isfinite(lead_impulse_bps) else 0.0
-    mk_neg = (
-        max(0.0, -float(rolling_markout_5s_bps))
-        if (rolling_markout_5s_bps is not None and math.isfinite(rolling_markout_5s_bps))
-        else 0.0
-    )
-    cap_alpha = min(0.95, max(0.05, float(max_alpha_tox)))
-    raw_alpha = 0.55 * abs(sv) + 0.35 * min(1.0, mk_neg / 12.0) + 0.25 * min(1.0, abs(li) / 6.0)
-    alpha_tox = min(cap_alpha, max(0.0, raw_alpha))
-    if alpha_tox <= 1e-9:
-        return 0.0, 0.0, 0.0
-
-    base_surcharge = (alpha_tox / max(1.0 - alpha_tox, 0.05)) * max(0.0, float(expected_adverse_move_bps))
-    # Signed directional pressure in [-1, +1]: > 0 means toxic buy flow (ask vulnerable), < 0 sell flow (bid vulnerable)
-    dir_raw = 0.65 * sv + 0.35 * max(-1.0, min(1.0, li / 4.0))
-    d_flow = max(-1.0, min(1.0, dir_raw))
-    if d_flow >= 0.0:
-        ask_add = base_surcharge * (1.0 + d_flow)
-        bid_add = base_surcharge * max(0.0, 1.0 - d_flow) * 0.35
-    else:
-        bid_add = base_surcharge * (1.0 + abs(d_flow))
-        ask_add = base_surcharge * max(0.0, 1.0 - abs(d_flow)) * 0.35
-    return round(alpha_tox, 4), round(bid_add, 4), round(ask_add, 4)
-
-
-def compute_adaptive_action_interval_ms(
-    base_interval_ms: int,
-    api_reqs: int,
-    volume_usd: float,
-    *,
-    free_buffer_reqs: int = 40,
-    is_growth_mode: bool = False,
-) -> int:
-    """Dynamically slow calm requotes as address API usage approaches HyperCore's rate-limit budget.
-
-    Standard HyperCore markets grant ``1 request per 1 USDC`` traded; HIP-3 **Growth Mode** applies
-    a ``-90%`` fee/volume scale so every ``$1`` traded contributes only ``0.1`` request quota
-    (effective ``1 req / 10 USDC``).
-    """
-    base = max(50, int(base_interval_ms))
-    if api_reqs <= free_buffer_reqs:
-        return base
-    vol_weight = 0.1 if is_growth_mode else 1.0
-    effective_vol = max(float(volume_usd) * vol_weight, 1.0)
-    ratio = (api_reqs - free_buffer_reqs) / effective_vol
-    if ratio >= 1.2:
-        return base * 8
-    if ratio >= 0.9:
-        return base * 4
-    if ratio >= 0.6:
-        return base * 2
-    return base
 
 
 # --------------------------------------------------------------------------- Avellaneda–Stoikov core
@@ -1448,1007 +1014,6 @@ def _reconcile_ambiguous_submissions(
 
 
 MAX_BOOK_STALENESS_FOR_DMS_SEC = 10.0
-
-
-def _hl_price_tick(px: float, sz_decimals: int) -> float:
-    """Minimum Hyperliquid perp price tick at ``px`` for ``sz_decimals``."""
-    if not math.isfinite(px) or px <= 0:
-        return 1e-6
-    if px >= 100_000:
-        return 1.0
-    max_dec = max(0, 6 - int(sz_decimals))
-    magnitude = math.floor(math.log10(px))
-    sig_dec = max(0, 4 - magnitude)
-    decimals = min(max_dec, sig_dec)
-    return float(10.0 ** (-decimals))
-
-
-def reduce_only_is_valid(side: str, sz: float, account_position_sz: float) -> bool:
-    """True when a ``side`` order of ``sz`` only reduces the signed *account* position."""
-    if sz <= 0:
-        return False
-    if side == "sell":
-        return account_position_sz >= sz - 1e-12
-    return account_position_sz <= -sz + 1e-12
-
-
-def compute_as_quotes(
-    book: L2BookSnapshot,
-    spec: AssetSpec,
-    *,
-    inventory_sz: float,
-    sigma_tau_bps: float,
-    params: ASParams = ASParams(),
-    toxicity_mult: float = 1.0,
-    lead_impulse_bps: float = 0.0,
-    portfolio_other_inv_usd: float = 0.0,
-    funding_overlay_bps: float = 0.0,
-    funding_rate_1h_bps: float = 0.0,
-    account_position_sz: float | None = None,
-    signed_vpin: float = 0.0,
-    rolling_markout_5s_bps: float | None = None,
-    tkan_tilt_bps: float = 0.0,
-    tkan_decayed: bool = False,
-    liq_cascade_bias: float = 0.0,
-    depth_toxicity_bps: float = 0.0,
-    calibrated_min_half_spread_bps: float = 0.0,
-    rolling_median_half_spread_bps: float | None = None,
-    session_vol_mult: float = 1.0,
-    btc_dvol: float | None = None,
-    btc_dvol_24h_ratio: float | None = None,
-    h6_stress_bias: float = 0.0,
-    conditional_ev_cal: ConditionalMMCalibration | None = None,
-    conditional_ev_use_adverse: bool = True,
-    conditional_ev_grid_points: int = 9,
-    ewma_sigma_1s_bps: float | None = None,
-) -> MMQuoteDecision:
-    """Compute Avellaneda–Stoikov reservation price, optimal spread, and post-only ALO quotes.
-
-    Supports external CEX lead-lag fair-price shifting & toxic-side pulling, cross-asset
-    portfolio beta inventory coupling, and hourly ``:59->:05`` funding-unwind overlay.
-
-    ``inventory_sz`` is the MM *session* inventory (drives skew and caps). The exchange applies
-    ``reduceOnly`` to the *account* position, which on a shared address also holds other engines'
-    inventory; pass ``account_position_sz`` so the unwind side is only flagged reduce-only when it
-    actually reduces the account position (otherwise Hyperliquid rejects it and the MM sticks).
-    """
-    mid_px = book.mid_px
-    best_bid = book.best_bid
-    best_ask = book.best_ask
-    book_coin = book.coin
-    book_spread_bps = book.book_spread_bps
-    sz_decimals = spec.sz_decimals
-
-    if (
-        not (mid_px > 0.0 and mid_px - mid_px == 0.0)
-        or not (best_bid > 0.0 and best_bid - best_bid == 0.0)
-        or not (best_ask > 0.0 and best_ask - best_ask == 0.0)
-        or book_spread_bps - book_spread_bps != 0.0
-    ):
-        safe_mid = mid_px if (mid_px > 0.0 and mid_px - mid_px == 0.0) else 0.0
-        safe_sig = sigma_tau_bps if (sigma_tau_bps >= 0.0 and math.isfinite(sigma_tau_bps)) else 0.0
-        return MMQuoteDecision(
-            coin=book_coin,
-            mid_px=safe_mid,
-            fair_px=safe_mid,
-            reservation_px=safe_mid,
-            sigma_tau_bps=safe_sig,
-            q_norm=0.0,
-            skew_bps=0.0,
-            half_spread_bps=0.0,
-            bid_px=None,
-            bid_sz=0.0,
-            ask_px=None,
-            ask_sz=0.0,
-            halt_reason="invalid_book_prices",
-        )
-    if sigma_tau_bps != sigma_tau_bps or (sigma_tau_bps < 0.0 and not math.isfinite(sigma_tau_bps)):
-        return MMQuoteDecision(
-            coin=book_coin,
-            mid_px=mid_px,
-            fair_px=mid_px,
-            reservation_px=mid_px,
-            sigma_tau_bps=0.0,
-            q_norm=0.0,
-            skew_bps=0.0,
-            half_spread_bps=0.0,
-            bid_px=None,
-            bid_sz=0.0,
-            ask_px=None,
-            ask_sz=0.0,
-            halt_reason="non_finite_sigma",
-        )
-    if sigma_tau_bps < 0.0:
-        sigma_tau_bps = 0.0
-    if inventory_sz - inventory_sz != 0.0:
-        return MMQuoteDecision(
-            coin=book_coin,
-            mid_px=mid_px,
-            fair_px=mid_px,
-            reservation_px=mid_px,
-            sigma_tau_bps=sigma_tau_bps if math.isfinite(sigma_tau_bps) else 0.0,
-            q_norm=0.0,
-            skew_bps=0.0,
-            half_spread_bps=0.0,
-            bid_px=None,
-            bid_sz=0.0,
-            ask_px=None,
-            ask_sz=0.0,
-            halt_reason="non_finite_inventory",
-        )
-
-    other_inv = portfolio_other_inv_usd if (portfolio_other_inv_usd - portfolio_other_inv_usd == 0.0) else 0.0
-    lead_imp = lead_impulse_bps if (lead_impulse_bps - lead_impulse_bps == 0.0) else 0.0
-    fund_overlay = funding_overlay_bps if (funding_overlay_bps - funding_overlay_bps == 0.0) else 0.0
-    raw_micro = book.microprice
-    micro_px = raw_micro if (raw_micro > 0.0 and raw_micro - raw_micro == 0.0) else mid_px
-    raw_imb5 = book.imbalance5
-    imb5 = raw_imb5 if (raw_imb5 - raw_imb5 == 0.0) else 0.0
-
-    dvol_spread_mult = 1.0
-    dvol_inv_scale = 1.0
-    if (btc_dvol is not None or btc_dvol_24h_ratio is not None) and is_crypto_dvol_sensitive_coin(book_coin):
-        dvol_ok = btc_dvol is not None and btc_dvol > 0.0 and btc_dvol - btc_dvol == 0.0
-        ratio_ok = (
-            btc_dvol_24h_ratio is not None
-            and btc_dvol_24h_ratio > 0.0
-            and btc_dvol_24h_ratio - btc_dvol_24h_ratio == 0.0
-        )
-        if dvol_ok and btc_dvol > 75.0:  # type: ignore[operator]
-            inv_u_halt = inventory_sz * mid_px
-            max_i_halt = params.max_inventory_usd
-            return MMQuoteDecision(
-                coin=book_coin,
-                mid_px=mid_px,
-                fair_px=micro_px,
-                reservation_px=micro_px,
-                sigma_tau_bps=sigma_tau_bps,
-                q_norm=inv_u_halt / (max_i_halt if max_i_halt > 1.0 else 1.0),
-                skew_bps=0.0,
-                half_spread_bps=0.0,
-                bid_px=None,
-                bid_sz=0.0,
-                ask_px=None,
-                ask_sz=0.0,
-                halt_reason=f"btc_dvol_halt:{btc_dvol:.1f}>75",
-            )
-        if (dvol_ok and btc_dvol > 60.0) or (ratio_ok and btc_dvol_24h_ratio > 1.15):  # type: ignore[operator]
-            dvol_spread_mult = 2.0
-            dvol_inv_scale = 0.25
-
-    warn_sig1s = params.asset_vol_warn_sigma_1s_bps
-    halt_sig1s = params.asset_vol_halt_sigma_1s_bps
-    if (halt_sig1s > 0.0 or warn_sig1s > 0.0) and not is_crypto_dvol_sensitive_coin(book_coin):
-        if ewma_sigma_1s_bps is not None and ewma_sigma_1s_bps > 0.0 and ewma_sigma_1s_bps - ewma_sigma_1s_bps == 0.0:
-            sig_1s = ewma_sigma_1s_bps
-        else:
-            h_s = params.horizon_sec if params.horizon_sec > 0.0 else 30.0
-            sig_1s = sigma_tau_bps / math.sqrt(h_s)
-        if halt_sig1s > 0.0 and sig_1s > halt_sig1s:
-            inv_u_halt = inventory_sz * mid_px
-            max_i_halt = params.max_inventory_usd
-            return MMQuoteDecision(
-                coin=book_coin,
-                mid_px=mid_px,
-                fair_px=micro_px,
-                reservation_px=micro_px,
-                sigma_tau_bps=sigma_tau_bps,
-                q_norm=inv_u_halt / (max_i_halt if max_i_halt > 1.0 else 1.0),
-                skew_bps=0.0,
-                half_spread_bps=0.0,
-                bid_px=None,
-                bid_sz=0.0,
-                ask_px=None,
-                ask_sz=0.0,
-                halt_reason=f"asset_vol_halt:{sig_1s:.2f}>{halt_sig1s:.2f}",
-            )
-        if warn_sig1s > 0.0 and sig_1s > warn_sig1s:
-            if dvol_spread_mult < 2.0:
-                dvol_spread_mult = 2.0
-            if dvol_inv_scale > 0.25:
-                dvol_inv_scale = 0.25
-
-    inv_usd = inventory_sz * mid_px
-    eff_inv_usd = inv_usd if other_inv == 0.0 else (inv_usd + params.portfolio_beta_coupling * other_inv)
-    max_inv_usd = params.max_inventory_usd * dvol_inv_scale
-    q_norm = eff_inv_usd / (max_inv_usd if max_inv_usd > 1.0 else 1.0)
-    max_lead_shift = params.max_lead_shift_bps
-    lead_shift = params.lead_beta * lead_imp
-    if lead_shift > max_lead_shift:
-        lead_shift = max_lead_shift
-    elif lead_shift < -max_lead_shift:
-        lead_shift = -max_lead_shift
-    tkan_w = params.tkan_tilt_weight
-    raw_tkan = float(tkan_tilt_bps) * float(tkan_w) if ((tkan_tilt_bps - tkan_tilt_bps == 0.0) and (tkan_w - tkan_w == 0.0)) else 0.0
-    tkan_shift = raw_tkan
-    if tkan_shift > max_lead_shift:
-        tkan_shift = max_lead_shift
-    elif tkan_shift < -max_lead_shift:
-        tkan_shift = -max_lead_shift
-    cont_fund_skew = 0.0
-    cf_beta = params.continuous_funding_skew_beta
-    if cf_beta > 0.0 and funding_rate_1h_bps != 0.0 and (funding_rate_1h_bps - funding_rate_1h_bps == 0.0):
-        cont_fund_skew = -cf_beta * funding_rate_1h_bps
-        max_cf = params.max_continuous_funding_skew_bps
-        if cont_fund_skew > max_cf:
-            cont_fund_skew = max_cf
-        elif cont_fund_skew < -max_cf:
-            cont_fund_skew = -max_cf
-    fair_px = micro_px * (
-        1.0 + (params.obi_tilt_bps * imb5 + lead_shift + tkan_shift + fund_overlay + cont_fund_skew) * 1e-4
-    )
-
-    # Pre-quote circuit breakers
-    if (
-        params.hip3_growth_only
-        and params.maker_fee_bps > 0.0
-        and not (spec.growth_mode or (params.hip3_growth_mode and is_hip3_growth_market(book_coin)))
-    ):
-        return MMQuoteDecision(
-            coin=book_coin,
-            mid_px=mid_px,
-            fair_px=fair_px,
-            reservation_px=fair_px,
-            sigma_tau_bps=sigma_tau_bps,
-            q_norm=q_norm,
-            skew_bps=0.0,
-            half_spread_bps=0.0,
-            bid_px=None,
-            bid_sz=0.0,
-            ask_px=None,
-            ask_sz=0.0,
-            halt_reason=f"non_hip3_growth_fee_excluded:{book_coin}:{params.maker_fee_bps:.2f}bps",
-        )
-    if params.tkan_halt_on_decay and tkan_decayed:
-        return MMQuoteDecision(
-            coin=book_coin,
-            mid_px=mid_px,
-            fair_px=fair_px,
-            reservation_px=fair_px,
-            sigma_tau_bps=sigma_tau_bps,
-            q_norm=q_norm,
-            skew_bps=0.0,
-            half_spread_bps=0.0,
-            bid_px=None,
-            bid_sz=0.0,
-            ask_px=None,
-            ask_sz=0.0,
-            halt_reason="tkan_alpha_decayed",
-        )
-    min_bk_sp = params.min_book_spread_bps
-    if params.exclude_compressed_majors:
-        coin_u = book_coin.strip().upper()
-        req_sp = min_bk_sp if min_bk_sp > 5.0 else 5.0
-        if any(coin_u == c.upper() for c in params.compressed_major_coins) and book_spread_bps < req_sp:
-            return MMQuoteDecision(
-                coin=book_coin,
-                mid_px=mid_px,
-                fair_px=fair_px,
-                reservation_px=fair_px,
-                sigma_tau_bps=sigma_tau_bps,
-                q_norm=q_norm,
-                skew_bps=0.0,
-                half_spread_bps=0.0,
-                bid_px=None,
-                bid_sz=0.0,
-                ask_px=None,
-                ask_sz=0.0,
-                halt_reason=f"compressed_major_excluded:{book_coin}:{book_spread_bps:.2f}bps",
-            )
-    eff_min_bk_sp = min_bk_sp
-    cal_floor_valid = calibrated_min_half_spread_bps > 0.0 and calibrated_min_half_spread_bps - calibrated_min_half_spread_bps == 0.0
-    if params.require_book_half_spread_ge_calibrated and cal_floor_valid:
-        eff_med_half = (
-            rolling_median_half_spread_bps
-            if (
-                rolling_median_half_spread_bps is not None
-                and rolling_median_half_spread_bps > 0.0
-                and rolling_median_half_spread_bps - rolling_median_half_spread_bps == 0.0
-            )
-            else (0.5 * book_spread_bps)
-        )
-        if eff_med_half < calibrated_min_half_spread_bps:
-            return MMQuoteDecision(
-                coin=book_coin,
-                mid_px=mid_px,
-                fair_px=fair_px,
-                reservation_px=fair_px,
-                sigma_tau_bps=sigma_tau_bps,
-                q_norm=q_norm,
-                skew_bps=0.0,
-                half_spread_bps=0.0,
-                bid_px=None,
-                bid_sz=0.0,
-                ask_px=None,
-                ask_sz=0.0,
-                halt_reason=f"compressed_book_spread:{eff_med_half:.2f}bps<{calibrated_min_half_spread_bps:.2f}bps",
-            )
-    else:
-        if (
-            min_bk_sp > 0.0
-            and params.fee_scale_min_book_spread
-            and (spec.growth_mode or (params.hip3_growth_mode and is_hip3_growth_market(book_coin)))
-        ):
-            fee_min_sp = 2.0 * HIP3_GROWTH_MAKER_FEE_BPS + 0.5
-            if fee_min_sp < 0.8:
-                fee_min_sp = 0.8
-            if fee_min_sp < eff_min_bk_sp:
-                eff_min_bk_sp = fee_min_sp
-        if eff_min_bk_sp > 0.0 and book_spread_bps < eff_min_bk_sp:
-            return MMQuoteDecision(
-                coin=book_coin,
-                mid_px=mid_px,
-                fair_px=fair_px,
-                reservation_px=fair_px,
-                sigma_tau_bps=sigma_tau_bps,
-                q_norm=q_norm,
-                skew_bps=0.0,
-                half_spread_bps=0.0,
-                bid_px=None,
-                bid_sz=0.0,
-                ask_px=None,
-                ask_sz=0.0,
-                halt_reason=f"compressed_book_spread:{book_spread_bps:.2f}bps<{eff_min_bk_sp:.2f}bps",
-            )
-    if book_spread_bps > params.max_book_spread_bps:
-        return MMQuoteDecision(
-            coin=book_coin,
-            mid_px=mid_px,
-            fair_px=fair_px,
-            reservation_px=fair_px,
-            sigma_tau_bps=sigma_tau_bps,
-            q_norm=q_norm,
-            skew_bps=0.0,
-            half_spread_bps=0.0,
-            bid_px=None,
-            bid_sz=0.0,
-            ask_px=None,
-            ask_sz=0.0,
-            halt_reason=f"wide_book_spread:{book_spread_bps:.1f}bps>{params.max_book_spread_bps:.1f}bps",
-        )
-    if sigma_tau_bps > params.vol_halt_sigma_bps:
-        return MMQuoteDecision(
-            coin=book_coin,
-            mid_px=mid_px,
-            fair_px=fair_px,
-            reservation_px=fair_px,
-            sigma_tau_bps=sigma_tau_bps,
-            q_norm=q_norm,
-            skew_bps=0.0,
-            half_spread_bps=0.0,
-            bid_px=None,
-            bid_sz=0.0,
-            ask_px=None,
-            ask_sz=0.0,
-            halt_reason=f"high_volatility:{sigma_tau_bps:.1f}bps>{params.vol_halt_sigma_bps:.1f}bps",
-        )
-
-    eff_sigma = sigma_tau_bps
-    if eff_sigma < params.min_sigma_bps:
-        eff_sigma = params.min_sigma_bps
-    if eff_sigma > params.max_sigma_bps:
-        eff_sigma = params.max_sigma_bps
-    gamma = params.gamma
-    if gamma < 0.0:
-        gamma = 0.0
-    kappa = params.kappa
-    if kappa < 1e-4:
-        kappa = 1e-4
-    # Avellaneda-Stoikov HJB dimensional consistency: reservation skew uses inventory in order-lot
-    # units q_lots = (eff_inv_usd - target_inv_usd) / base_order_usd with the same gamma as total_spread_bps,
-    # optionally centering equilibrium inventory q*_fund toward the funding-receiving side.
-    base_order_usd = params.base_order_usd
-    order_unit_usd = base_order_usd if base_order_usd > 1.0 else 1.0
-    target_inv_usd = 0.0
-    f_share = params.funding_target_inventory_share
-    if f_share > 0.0 and funding_rate_1h_bps != 0.0 and (funding_rate_1h_bps - funding_rate_1h_bps == 0.0):
-        # HIP-3 US equity negative-funding spikes are 1h session/oracle artifacts that flip back positive:
-        # restrict HIP-3 US equity funding-skew strictly to SHORT+ (positive funding >= 30% APR).
-        is_hip3_eq_f = (":" in book_coin) and _is_hip3_us_equity_ticker(book_coin)
-        if not (is_hip3_eq_f and funding_rate_1h_bps < 0.0):
-            abs_apr_est = (funding_rate_1h_bps if funding_rate_1h_bps >= 0.0 else -funding_rate_1h_bps) * 87.6
-            min_f_apr = (
-                30.0
-                if (is_hip3_eq_f and params.funding_target_inventory_min_apr_pct < 30.0)
-                else params.funding_target_inventory_min_apr_pct
-            )
-            if abs_apr_est >= min_f_apr:
-                ramp = abs_apr_est / 40.0
-                if ramp > 1.0:
-                    ramp = 1.0
-                if f_share > 0.75:
-                    f_share = 0.75
-                target_inv_usd = (-1.0 if funding_rate_1h_bps > 0.0 else 1.0) * f_share * max_inv_usd * ramp
-    q_lots = (eff_inv_usd - target_inv_usd) / order_unit_usd
-    max_inv_or_unit = max_inv_usd if max_inv_usd > order_unit_usd else order_unit_usd
-    max_lots_cap = 1.5 * max_inv_or_unit / order_unit_usd
-    if max_lots_cap < 1.5:
-        max_lots_cap = 1.5
-    q_lots_clamped = q_lots
-    if q_lots_clamped > max_lots_cap:
-        q_lots_clamped = max_lots_cap
-    elif q_lots_clamped < -max_lots_cap:
-        q_lots_clamped = -max_lots_cap
-
-    # 1. Reservation price offset (bps): delta_r = -q_lots * gamma * sigma^2 (+ H2 liquidation magnet skew)
-    liq_bias = float(liq_cascade_bias) if (liq_cascade_bias - liq_cascade_bias == 0.0) else 0.0
-    if liq_bias < -1.0:
-        liq_bias = -1.0
-    elif liq_bias > 1.0:
-        liq_bias = 1.0
-    eff_sigma2 = eff_sigma * eff_sigma
-    max_half_sp = params.max_half_spread_bps
-    skew_bps = -q_lots_clamped * gamma * eff_sigma2 + liq_bias * 3.0
-    # Cap skew so quotes never collapse past sanity bounds
-    if skew_bps > max_half_sp:
-        skew_bps = max_half_sp
-    elif skew_bps < -max_half_sp:
-        skew_bps = -max_half_sp
-    reservation_px = fair_px * (1.0 + skew_bps * 1e-4)
-
-    # 2. Optimal total spread (bps): delta = gamma * sigma^2 + (2 / gamma) * ln(1 + gamma / kappa)
-    if gamma < 1e-9:
-        adverse_term = 2.0 / kappa
-    else:
-        adverse_term = (2.0 / gamma) * math.log(1.0 + gamma / kappa)
-    tox_mult = toxicity_mult if toxicity_mult > 1.0 else 1.0
-    sv_mult = (session_vol_mult if session_vol_mult > 1.0 else 1.0) * dvol_spread_mult
-    total_spread_bps = (gamma * eff_sigma2 + adverse_term) * tox_mult
-
-    is_growth = params.hip3_growth_mode
-    eff_maker_fee = params.effective_maker_fee_bps()
-    eff_fee_floor = eff_maker_fee + params.min_edge_bps
-    min_half_sp = params.min_half_spread_bps
-    fee_floor = (
-        eff_fee_floor
-        if (is_growth and eff_fee_floor <= min_half_sp)
-        else (min_half_sp if min_half_sp > eff_fee_floor else eff_fee_floor)
-    )
-    if depth_toxicity_bps > 0.0 and (depth_toxicity_bps - depth_toxicity_bps == 0.0):
-        d_floor = eff_maker_fee + depth_toxicity_bps
-        if d_floor > fee_floor:
-            fee_floor = d_floor
-    if (
-        calibrated_min_half_spread_bps > fee_floor
-        and calibrated_min_half_spread_bps - calibrated_min_half_spread_bps == 0.0
-    ):
-        fee_floor = calibrated_min_half_spread_bps
-    if (
-        params.enable_markout_spread_widening
-        and rolling_markout_5s_bps is not None
-        and (rolling_markout_5s_bps - rolling_markout_5s_bps == 0.0)
-        and rolling_markout_5s_bps < params.markout_widen_trigger_bps
-    ):
-        widen_add = (params.markout_widen_trigger_bps - rolling_markout_5s_bps) * params.markout_widen_slope
-        if widen_add > params.markout_widen_max_bps:
-            widen_add = params.markout_widen_max_bps
-        if widen_add > 0.0:
-            fee_floor += widen_add
-    eff_max_half_sp = max_half_sp if max_half_sp >= (fee_floor * sv_mult) else (fee_floor * sv_mult)
-    base_half_spread_bps = 0.5 * total_spread_bps
-    if base_half_spread_bps < fee_floor:
-        base_half_spread_bps = fee_floor
-    base_half_spread_bps *= sv_mult
-    if base_half_spread_bps > eff_max_half_sp:
-        base_half_spread_bps = eff_max_half_sp
-    eff_quote_pause_cap = params.max_quoting_half_spread_bps
-    if eff_quote_pause_cap > 0.0 and params.max_quoting_half_spread_book_mult > 0.0:
-        ref_book_half = (
-            rolling_median_half_spread_bps
-            if (rolling_median_half_spread_bps is not None and rolling_median_half_spread_bps > 0.0)
-            else (0.5 * book_spread_bps)
-        )
-        if ref_book_half > 0.0:
-            rel_pause_cap = params.max_quoting_half_spread_book_mult * ref_book_half
-            if params.max_quoting_half_spread_hard_cap_bps > 0.0 and rel_pause_cap > params.max_quoting_half_spread_hard_cap_bps:
-                rel_pause_cap = params.max_quoting_half_spread_hard_cap_bps
-            if rel_pause_cap > eff_quote_pause_cap:
-                eff_quote_pause_cap = rel_pause_cap
-    if eff_quote_pause_cap > 0.0 and (base_half_spread_bps / sv_mult) > eff_quote_pause_cap:
-        return MMQuoteDecision(
-            coin=book_coin,
-            mid_px=mid_px,
-            fair_px=fair_px,
-            reservation_px=reservation_px,
-            sigma_tau_bps=sigma_tau_bps,
-            q_norm=q_norm,
-            skew_bps=skew_bps,
-            half_spread_bps=base_half_spread_bps,
-            bid_px=None,
-            bid_sz=0.0,
-            ask_px=None,
-            ask_sz=0.0,
-            halt_reason="wide_spread_adverse_pause",
-        )
-
-    if signed_vpin > 1e-9 or signed_vpin < -1e-9 or rolling_markout_5s_bps is not None:
-        exp_adv = 0.5 * adverse_term
-        if exp_adv < 2.0:
-            exp_adv = 2.0
-        alpha_tox, bid_add_bps, ask_add_bps = compute_informed_flow_surcharge(
-            signed_vpin=signed_vpin,
-            rolling_markout_5s_bps=rolling_markout_5s_bps,
-            lead_impulse_bps=lead_imp,
-            expected_adverse_move_bps=exp_adv,
-        )
-    else:
-        alpha_tox, bid_add_bps, ask_add_bps = 0.0, 0.0, 0.0
-    if liq_bias < 0.0:
-        bid_add_bps += (-liq_bias) * 4.0
-    elif liq_bias > 0.0:
-        ask_add_bps += liq_bias * 4.0
-    tkan_asym = params.tkan_asymmetric_widen_mult
-    if tkan_asym > 0.0 and tkan_shift != 0.0:
-        if tkan_shift > 0.0:
-            ask_add_bps += tkan_shift * tkan_asym
-        else:
-            bid_add_bps += (-tkan_shift) * tkan_asym
-    lead_pull_bps = params.lead_pull_bps
-    if (not is_growth or params.enable_hip3_growth_lead_widening) and lead_pull_bps > 0.0:
-        abs_lead = lead_imp if lead_imp >= 0.0 else -lead_imp
-        if abs_lead >= 0.5 * lead_pull_bps:
-            if lead_imp > 0.0:
-                ask_add_bps += abs_lead
-            elif lead_imp < 0.0:
-                bid_add_bps += abs_lead
-
-    bid_half_spread_bps = base_half_spread_bps + bid_add_bps
-    if bid_half_spread_bps < fee_floor:
-        bid_half_spread_bps = fee_floor
-    if bid_half_spread_bps > eff_max_half_sp:
-        bid_half_spread_bps = eff_max_half_sp
-    ask_half_spread_bps = base_half_spread_bps + ask_add_bps
-    if ask_half_spread_bps < fee_floor:
-        ask_half_spread_bps = fee_floor
-    if ask_half_spread_bps > eff_max_half_sp:
-        ask_half_spread_bps = eff_max_half_sp
-
-    # Never push the inventory-unloading quote out into the 10-15 bps toxic sweep zone:
-    # keep the unloading side tight near BBO (1.3-2.0 bps) while widening/pausing the accumulating side.
-    has_tox_widen = tox_mult > 1.001 or depth_toxicity_bps > 0.0 or bid_add_bps > 0.0 or ask_add_bps > 0.0
-    if params.tighten_unloading_quote_on_inventory or has_tox_widen:
-        unload_cap = eff_fee_floor if eff_fee_floor > 1.8 else 1.8
-        if cal_floor_valid and calibrated_min_half_spread_bps > unload_cap:
-            unload_cap = calibrated_min_half_spread_bps
-        if q_lots >= 0.5 and liq_bias <= 0.0 and lead_imp <= (lead_pull_bps if lead_pull_bps > 0.0 else 2.0):
-            if ask_half_spread_bps > unload_cap:
-                ask_half_spread_bps = unload_cap
-        elif q_lots <= -0.5 and liq_bias >= 0.0 and lead_imp >= -(lead_pull_bps if lead_pull_bps > 0.0 else 2.0):
-            if bid_half_spread_bps > unload_cap:
-                bid_half_spread_bps = unload_cap
-
-    if (
-        eff_quote_pause_cap > 0.0
-        and (bid_half_spread_bps / sv_mult) > eff_quote_pause_cap
-        and (ask_half_spread_bps / sv_mult) > eff_quote_pause_cap
-    ):
-        return MMQuoteDecision(
-            coin=book_coin,
-            mid_px=mid_px,
-            fair_px=fair_px,
-            reservation_px=reservation_px,
-            sigma_tau_bps=sigma_tau_bps,
-            q_norm=q_norm,
-            skew_bps=skew_bps,
-            half_spread_bps=0.5 * (bid_half_spread_bps + ask_half_spread_bps),
-            bid_px=None,
-            bid_sz=0.0,
-            ask_px=None,
-            ask_sz=0.0,
-            halt_reason="wide_spread_adverse_pause",
-        )
-    ev_bid_allowed = True
-    ev_ask_allowed = True
-    if conditional_ev_cal is not None:
-        ev_sess = classify_session_bucket(book.observed_ms)
-        ev_vol = classify_vol_regime(sigma_tau_bps)
-        ev_bid = optimize_quote_ev_half_spread(
-            conditional_ev_cal,
-            ConditionalMMContext(book_coin, "bid", ev_sess, ev_vol),
-            maker_fee_bps=eff_maker_fee,
-            sigma_tau_bps=eff_sigma,
-            inventory_frac=q_norm,
-            gamma=gamma,
-            horizon_sec=params.horizon_sec,
-            min_half_spread_bps=fee_floor,
-            max_half_spread_bps=eff_max_half_sp,
-            tkan_tilt_bps=tkan_shift,
-            grid_points=conditional_ev_grid_points,
-            use_conditional_adverse=conditional_ev_use_adverse,
-        )
-        ev_ask = optimize_quote_ev_half_spread(
-            conditional_ev_cal,
-            ConditionalMMContext(book_coin, "ask", ev_sess, ev_vol),
-            maker_fee_bps=eff_maker_fee,
-            sigma_tau_bps=eff_sigma,
-            inventory_frac=q_norm,
-            gamma=gamma,
-            horizon_sec=params.horizon_sec,
-            min_half_spread_bps=fee_floor,
-            max_half_spread_bps=eff_max_half_sp,
-            tkan_tilt_bps=tkan_shift,
-            grid_points=conditional_ev_grid_points,
-            use_conditional_adverse=conditional_ev_use_adverse,
-        )
-        ev_bid_allowed = ev_bid.should_quote
-        ev_ask_allowed = ev_ask.should_quote
-        if not ev_bid_allowed and not ev_ask_allowed:
-            return MMQuoteDecision(
-                coin=book_coin,
-                mid_px=mid_px,
-                fair_px=fair_px,
-                reservation_px=reservation_px,
-                sigma_tau_bps=sigma_tau_bps,
-                q_norm=q_norm,
-                skew_bps=skew_bps,
-                half_spread_bps=0.5 * (ev_bid.optimal_half_spread_bps + ev_ask.optimal_half_spread_bps),
-                bid_px=None,
-                bid_sz=0.0,
-                ask_px=None,
-                ask_sz=0.0,
-                halt_reason="negative_conditional_ev",
-                bid_half_spread_bps=ev_bid.optimal_half_spread_bps,
-                ask_half_spread_bps=ev_ask.optimal_half_spread_bps,
-                alpha_tox=alpha_tox,
-            )
-        if ev_bid_allowed:
-            ev_bid_stressed = ev_bid.optimal_half_spread_bps * tox_mult * sv_mult
-            bid_half_spread_bps = max(ev_bid_stressed, base_half_spread_bps) + bid_add_bps
-            if bid_half_spread_bps < fee_floor:
-                bid_half_spread_bps = fee_floor
-            if bid_half_spread_bps > eff_max_half_sp:
-                bid_half_spread_bps = eff_max_half_sp
-        if ev_ask_allowed:
-            ev_ask_stressed = ev_ask.optimal_half_spread_bps * tox_mult * sv_mult
-            ask_half_spread_bps = max(ev_ask_stressed, base_half_spread_bps) + ask_add_bps
-            if ask_half_spread_bps < fee_floor:
-                ask_half_spread_bps = fee_floor
-            if ask_half_spread_bps > eff_max_half_sp:
-                ask_half_spread_bps = eff_max_half_sp
-
-        # Re-evaluate wide_spread_adverse_pause after conditional EV spread replacement
-        # so opting into the EV optimizer cannot bypass max_quoting_half_spread_bps.
-        if (
-            eff_quote_pause_cap > 0.0
-            and (not ev_bid_allowed or (bid_half_spread_bps / sv_mult) > eff_quote_pause_cap)
-            and (not ev_ask_allowed or (ask_half_spread_bps / sv_mult) > eff_quote_pause_cap)
-        ):
-            return MMQuoteDecision(
-                coin=book_coin,
-                mid_px=mid_px,
-                fair_px=fair_px,
-                reservation_px=reservation_px,
-                sigma_tau_bps=sigma_tau_bps,
-                q_norm=q_norm,
-                skew_bps=skew_bps,
-                half_spread_bps=0.5 * (bid_half_spread_bps + ask_half_spread_bps),
-                bid_px=None,
-                bid_sz=0.0,
-                ask_px=None,
-                ask_sz=0.0,
-                halt_reason="wide_spread_adverse_pause",
-                bid_half_spread_bps=bid_half_spread_bps,
-                ask_half_spread_bps=ask_half_spread_bps,
-                alpha_tox=alpha_tox,
-            )
-
-    half_spread_bps = 0.5 * (bid_half_spread_bps + ask_half_spread_bps)
-
-    raw_bid = reservation_px * (1.0 - bid_half_spread_bps * 1e-4)
-    raw_ask = reservation_px * (1.0 + ask_half_spread_bps * 1e-4)
-    if cal_floor_valid:
-        cal_bid_cap = mid_px * (1.0 - calibrated_min_half_spread_bps * 1e-4)
-        cal_ask_floor = mid_px * (1.0 + calibrated_min_half_spread_bps * 1e-4)
-        if raw_bid > cal_bid_cap:
-            raw_bid = cal_bid_cap
-        if raw_ask < cal_ask_floor:
-            raw_ask = cal_ask_floor
-    if params.clamp_to_bbo:
-        if raw_bid > best_bid:
-            raw_bid = best_bid
-        if raw_ask < best_ask:
-            raw_ask = best_ask
-
-    try:
-        bid_px: float | None = round_hl_price(raw_bid, sz_decimals, side="buy")
-    except ValueError:
-        bid_px = None
-    try:
-        ask_px: float | None = round_hl_price(raw_ask, sz_decimals, side="sell")
-    except ValueError:
-        ask_px = None
-    # Guarantee strict post-only non-crossing (bid < best_ask, ask > best_bid, bid < ask) even when clamp_to_bbo=False
-    if (bid_px is not None and ((ask_px is not None and bid_px >= ask_px) or bid_px >= best_ask)) or (
-        ask_px is not None and ask_px <= best_bid
-    ):
-        if best_bid < best_ask:
-            if bid_px is not None:
-                try:
-                    bb_r = round_hl_price(best_bid, sz_decimals, side="buy")
-                    if bb_r < bid_px:
-                        bid_px = bb_r
-                except ValueError:
-                    bid_px = None
-            if ask_px is not None:
-                try:
-                    ba_r = round_hl_price(best_ask, sz_decimals, side="sell")
-                    if ba_r > ask_px:
-                        ask_px = ba_r
-                except ValueError:
-                    ask_px = None
-        if bid_px is not None and ((ask_px is not None and bid_px >= ask_px) or bid_px >= best_ask):
-            b_tick = _hl_price_tick(best_bid, sz_decimals)
-            cand_bid = best_ask - b_tick
-            cand_bid_2 = best_bid * (1.0 - fee_floor * 1e-4)
-            if cand_bid_2 < cand_bid:
-                cand_bid = cand_bid_2
-            if cand_bid > 0.0:
-                try:
-                    bid_px = round_hl_price(cand_bid, sz_decimals, side="buy")
-                except ValueError:
-                    bid_px = None
-            else:
-                bid_px = None
-        if ask_px is not None and ((bid_px is not None and ask_px <= bid_px) or ask_px <= best_bid):
-            a_tick = _hl_price_tick(best_ask, sz_decimals)
-            cand_ask = best_bid + a_tick
-            cand_ask_2 = best_ask * (1.0 + fee_floor * 1e-4)
-            if cand_ask_2 > cand_ask:
-                cand_ask = cand_ask_2
-            try:
-                ask_px = round_hl_price(cand_ask, sz_decimals, side="sell")
-            except ValueError:
-                ask_px = None
-
-    # 3. Inventory-aware asymmetric quote sizing & hard inventory caps
-    bid_reduce_only = False
-    ask_reduce_only = False
-
-    if inv_usd >= max_inv_usd:
-        # At or above max long cap -> turn off bids completely, unwind aggressively on ask
-        bid_px = None
-        bid_usd = 0.0
-        abs_inv = inv_usd if inv_usd >= 0.0 else -inv_usd
-        cap_ord = base_order_usd * 1.5
-        ask_usd = cap_ord if cap_ord < abs_inv else abs_inv
-        ask_reduce_only = True
-    elif inv_usd <= -max_inv_usd:
-        # At or below max short cap -> turn off asks completely, unwind aggressively on bid
-        ask_px = None
-        ask_usd = 0.0
-        abs_inv = inv_usd if inv_usd >= 0.0 else -inv_usd
-        cap_ord = base_order_usd * 1.5
-        bid_usd = cap_ord if cap_ord < abs_inv else abs_inv
-        bid_reduce_only = True
-    else:
-        if q_norm >= 0.0:
-            bid_scale = 1.0 - 0.85 * q_norm
-            bid_usd = base_order_usd * bid_scale if bid_scale > 0.0 else 0.0
-            ask_usd = base_order_usd * (1.0 + 0.5 * q_norm)
-        else:
-            abs_qn = -q_norm
-            bid_usd = base_order_usd * (1.0 + 0.5 * abs_qn)
-            ask_scale = 1.0 - 0.85 * abs_qn
-            ask_usd = base_order_usd * ask_scale if ask_scale > 0.0 else 0.0
-        if max_inv_usd > 0.0:
-            rem_bid = max_inv_usd - inv_usd
-            if rem_bid < 0.0:
-                rem_bid = 0.0
-            if rem_bid < bid_usd:
-                bid_usd = rem_bid
-            rem_ask = max_inv_usd + inv_usd
-            if rem_ask < 0.0:
-                rem_ask = 0.0
-            if rem_ask < ask_usd:
-                ask_usd = rem_ask
-
-    min_order_usd = params.min_order_usd
-    bid_sz = round_hl_size(bid_usd / bid_px, sz_decimals) if (bid_px and bid_usd >= min_order_usd) else 0.0
-    if bid_px is None or bid_sz <= 0.0 or bid_sz * bid_px < min_order_usd:
-        bid_px = None
-        bid_sz = 0.0
-
-    ask_sz = round_hl_size(ask_usd / ask_px, sz_decimals) if (ask_px and ask_usd >= min_order_usd) else 0.0
-    if ask_px is None or ask_sz <= 0.0 or ask_sz * ask_px < min_order_usd:
-        ask_px = None
-        ask_sz = 0.0
-
-    if account_position_sz is not None:
-        bid_reduce_only = bid_reduce_only and reduce_only_is_valid("buy", bid_sz, account_position_sz)
-        ask_reduce_only = ask_reduce_only and reduce_only_is_valid("sell", ask_sz, account_position_sz)
-
-    # 4. Lead-Lag toxic-side instant pull (protect stale quotes when Binance jumps sharply)
-    if lead_pull_bps > 0.0:
-        if lead_imp >= lead_pull_bps and not ask_reduce_only:
-            ask_px = None
-            ask_sz = 0.0
-        elif lead_imp <= -lead_pull_bps and not bid_reduce_only:
-            bid_px = None
-            bid_sz = 0.0
-
-    # 5. Liquidation cascade & H6 mark-oracle dislocation one-sided block
-    # (never catch a falling knife or sell into an upside squeeze / mark-oracle dislocation;
-    # apply bid & ask vetoes independently so conflicting signals suppress both sides!)
-    if liq_bias <= -0.5 or (h6_stress_bias <= -0.5 and (h6_stress_bias - h6_stress_bias == 0.0)):
-        bid_px = None
-        bid_sz = 0.0
-    if liq_bias >= 0.5 or (h6_stress_bias >= 0.5 and (h6_stress_bias - h6_stress_bias == 0.0)):
-        ask_px = None
-        ask_sz = 0.0
-    if conditional_ev_cal is not None:
-        # Recheck conditional EV at the actual emitted mid-relative quote prices after
-        # reservation-price skew, BBO clamping, and tick rounding so the opt-in negative-EV
-        # gate governs the exact orders actually emitted.
-        if ev_bid_allowed and bid_px is not None:
-            actual_bid_delta_bps = (mid_px - bid_px) / mid_px * 1e4
-            if actual_bid_delta_bps <= 0.0:
-                ev_bid_allowed = False
-            else:
-                ev_bid_final = optimize_quote_ev_half_spread(
-                    conditional_ev_cal,
-                    ConditionalMMContext(book_coin, "bid", ev_sess, ev_vol),
-                    maker_fee_bps=eff_maker_fee,
-                    sigma_tau_bps=eff_sigma,
-                    inventory_frac=q_norm,
-                    gamma=gamma,
-                    horizon_sec=params.horizon_sec,
-                    min_half_spread_bps=actual_bid_delta_bps,
-                    max_half_spread_bps=actual_bid_delta_bps,
-                    tkan_tilt_bps=tkan_shift,
-                    grid_points=1,
-                    use_conditional_adverse=conditional_ev_use_adverse,
-                )
-                ev_bid_allowed = ev_bid_final.should_quote
-        if ev_ask_allowed and ask_px is not None:
-            actual_ask_delta_bps = (ask_px - mid_px) / mid_px * 1e4
-            if actual_ask_delta_bps <= 0.0:
-                ev_ask_allowed = False
-            else:
-                ev_ask_final = optimize_quote_ev_half_spread(
-                    conditional_ev_cal,
-                    ConditionalMMContext(book_coin, "ask", ev_sess, ev_vol),
-                    maker_fee_bps=eff_maker_fee,
-                    sigma_tau_bps=eff_sigma,
-                    inventory_frac=q_norm,
-                    gamma=gamma,
-                    horizon_sec=params.horizon_sec,
-                    min_half_spread_bps=actual_ask_delta_bps,
-                    max_half_spread_bps=actual_ask_delta_bps,
-                    tkan_tilt_bps=tkan_shift,
-                    grid_points=1,
-                    use_conditional_adverse=conditional_ev_use_adverse,
-                )
-                ev_ask_allowed = ev_ask_final.should_quote
-        if not ev_bid_allowed:
-            bid_px = None
-            bid_sz = 0.0
-        if not ev_ask_allowed:
-            ask_px = None
-            ask_sz = 0.0
-        if not ev_bid_allowed and not ev_ask_allowed:
-            return MMQuoteDecision(
-                coin=book_coin,
-                mid_px=mid_px,
-                fair_px=fair_px,
-                reservation_px=reservation_px,
-                sigma_tau_bps=sigma_tau_bps,
-                q_norm=q_norm,
-                skew_bps=skew_bps,
-                half_spread_bps=half_spread_bps,
-                bid_px=None,
-                bid_sz=0.0,
-                ask_px=None,
-                ask_sz=0.0,
-                halt_reason="negative_conditional_ev",
-                bid_half_spread_bps=bid_half_spread_bps,
-                ask_half_spread_bps=ask_half_spread_bps,
-                alpha_tox=alpha_tox,
-            )
-
-    return MMQuoteDecision(
-        coin=book_coin,
-        mid_px=mid_px,
-        fair_px=fair_px,
-        reservation_px=reservation_px,
-        sigma_tau_bps=sigma_tau_bps,
-        q_norm=q_norm,
-        skew_bps=skew_bps,
-        half_spread_bps=half_spread_bps,
-        bid_px=bid_px,
-        bid_sz=bid_sz,
-        ask_px=ask_px,
-        ask_sz=ask_sz,
-        bid_reduce_only=bid_reduce_only,
-        ask_reduce_only=ask_reduce_only,
-        bid_half_spread_bps=bid_half_spread_bps,
-        ask_half_spread_bps=ask_half_spread_bps,
-        alpha_tox=alpha_tox,
-    )
-
-
-@dataclass(frozen=True, slots=True)
-class OutcomeQuoteDecision:
-    """Bounded ``[0, 1]`` prediction / outcome market quotes in logit coordinates (arXiv:2607.17991)."""
-
-    prob_mid: float
-    prob_reservation: float
-    logit_mid: float
-    logit_skew: float
-    logit_half_spread: float
-    prob_bid: float
-    prob_ask: float
-    prob_spread: float
-    jump_risk_variance_add: float
-
-    def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
-
-
-def compute_logit_outcome_quotes(
-    prob_bid: float,
-    prob_ask: float,
-    *,
-    inventory_contracts: float,
-    max_inventory_contracts: float = 100.0,
-    sigma_logit_tau: float = 0.08,
-    time_to_expiry_sec: float = 3_600.0,
-    ref_horizon_sec: float = 3_600.0,
-    gamma: float = 0.25,
-    kappa_logit: float = 5.0,
-    expiry_jump_hazard: float = 0.04,
-    min_prob: float = 0.001,
-    max_prob: float = 0.999,
-) -> OutcomeQuoteDecision:
-    """Compute optimal MM quotes on bounded ``[0, 1]`` binary/outcome contracts (arXiv:2607.17991, 2604.10005).
-
-    Transforms probability ``p`` to logit ``x = ln(p / (1 - p))``, incorporates terminal binary
-    jump-to-``{0, 1}`` risk as ``time_to_expiry_sec -> 0``, and maps back via sigmoid so probability
-    spreads compress smoothly by the Jacobian ``p * (1 - p)`` near ``{0, 1}`` without breaching bounds.
-    """
-    lo = max(1e-5, min(0.49, float(min_prob)))
-    hi = min(1.0 - 1e-5, max(0.51, float(max_prob)))
-    b_clamped = max(lo, min(hi, float(prob_bid)))
-    a_clamped = max(b_clamped, min(hi, float(prob_ask)))
-    p_mid = max(lo, min(hi, 0.5 * (b_clamped + a_clamped)))
-    x_mid = math.log(p_mid / (1.0 - p_mid))
-
-    q_norm = max(-1.5, min(1.5, float(inventory_contracts) / max(1.0, float(max_inventory_contracts))))
-    tte = max(30.0, float(time_to_expiry_sec))
-    ref_h = max(60.0, float(ref_horizon_sec))
-    # Near resolution, binary payoff jump hazard dominates diffusive logit variance
-    jump_var_add = max(0.0, float(expiry_jump_hazard)) * min(10.0, math.sqrt(ref_h / tte))
-    eff_var = (max(0.005, float(sigma_logit_tau)) ** 2) + jump_var_add
-
-    eff_gamma = max(0.0, float(gamma))
-    eff_kappa = max(0.1, float(kappa_logit))
-    logit_skew = -q_norm * eff_gamma * eff_var
-    x_res = x_mid + logit_skew
-
-    if eff_gamma < 1e-9:
-        logit_total_spread = 2.0 / eff_kappa
-    else:
-        logit_total_spread = eff_gamma * eff_var + (2.0 / eff_gamma) * math.log(1.0 + eff_gamma / eff_kappa)
-    logit_half = max(0.01, min(3.0, 0.5 * logit_total_spread))
-
-    def _sigmoid(x: float) -> float:
-        xc = max(-12.0, min(12.0, x))
-        return 1.0 / (1.0 + math.exp(-xc))
-
-    p_res = max(lo, min(hi, _sigmoid(x_res)))
-    p_bid_out = max(lo, min(hi - 1e-4, _sigmoid(x_res - logit_half)))
-    p_ask_out = max(p_bid_out + 1e-4, min(hi, _sigmoid(x_res + logit_half)))
-
-    return OutcomeQuoteDecision(
-        prob_mid=round(p_mid, 6),
-        prob_reservation=round(p_res, 6),
-        logit_mid=round(x_mid, 6),
-        logit_skew=round(logit_skew, 6),
-        logit_half_spread=round(logit_half, 6),
-        prob_bid=round(p_bid_out, 6),
-        prob_ask=round(p_ask_out, 6),
-        prob_spread=round(p_ask_out - p_bid_out, 6),
-        jump_risk_variance_add=round(jump_var_add, 6),
-    )
 
 
 def should_requote_side(
@@ -3614,6 +2179,7 @@ def calibrate_as_arrival_intensity(
     separate_adverse_fills: bool = True,
     adverse_drift_threshold_bps: float = 1.5,
     is_growth_mode: bool | None = None,
+    min_book_spread_bps: float | None = None,
 ) -> ArrivalCalibrationResult:
     """Calibrate Avellaneda–Stoikov ``(kappa, A)`` and 1s volatility from recorded L2 + trades.
 
@@ -3875,6 +2441,36 @@ def calibrate_as_arrival_intensity(
         for row in raw_curve
     ]
 
+    eff_med_book_sp = round(float(np.median(spreads_bps)), 3)
+    eff_implied_min_half = round(eff_adv_term + max(0.0, maker_fee_bps), 2)
+    fit_pts = int(sum(1 for row in raw_curve if row["hits"] > 0))
+    eff_adv_share = round(adv_share, 4)
+    eff_is_growth_mode = (
+        bool(is_growth_mode)
+        if is_growth_mode is not None
+        else bool(is_hip3_growth_market(coin) and float(maker_fee_bps) <= HIP3_GROWTH_MAKER_FEE_BPS + 1e-9)
+    )
+    eff_cal_min_book_sp = (
+        max(0.0, float(min_book_spread_bps))
+        if (min_book_spread_bps is not None and math.isfinite(float(min_book_spread_bps)))
+        else (round(2.0 * HIP3_GROWTH_MAKER_FEE_BPS + 0.5, 2) if eff_is_growth_mode else 0.0)
+    )
+    cal_tox = evaluate_calibration_toxicity(
+        coin,
+        adverse_fill_share=eff_adv_share,
+        r2_fit=round(r2, 4),
+        implied_min_half_spread_bps=eff_implied_min_half,
+        median_book_spread_bps=eff_med_book_sp,
+        n_windows=len(bid_excursions_bps),
+        fit_points=fit_pts,
+        min_windows_ok=min_windows_ok,
+        is_growth_mode=eff_is_growth_mode,
+        config=CalibrationToxicityConfig(
+            min_r2_ok=min_r2_ok,
+            min_book_spread_bps=eff_cal_min_book_sp,
+        ),
+    )
+
     return ArrivalCalibrationResult(
         coin=coin,
         duration_sec=round(duration_sec, 2),
@@ -3883,79 +2479,32 @@ def calibrate_as_arrival_intensity(
         empirical_sigma_1s_bps=round(sigma_1s, 3),
         empirical_sigma_tau_bps=round(sigma_tau, 2),
         horizon_sec=float(horizon_sec),
-        median_book_spread_bps=round(float(np.median(spreads_bps)), 3),
+        median_book_spread_bps=eff_med_book_sp,
         kappa_per_bp=round(kappa, 4),
         arrival_a_per_sec=round(a_rate, 4),
         r2_fit=round(r2, 4),
         # Minimum profitable half-spread: adverse-selection term plus the maker fee paid
         # on each fill (the inventory term 0.5*gamma*sigma^2*tau is added by the quoting engine).
-        implied_min_half_spread_bps=round(eff_adv_term + max(0.0, maker_fee_bps), 2),
+        implied_min_half_spread_bps=eff_implied_min_half,
         depth_curve=depth_curve,
         adverse_term_bps=eff_adv_term,
         maker_fee_bps=float(maker_fee_bps),
         n_windows=len(bid_excursions_bps),
-        fit_points=int(sum(1 for row in raw_curve if row["hits"] > 0)),
+        fit_points=fit_pts,
         observed_at_ms=int(ts[-1]),
-        calibration_ok=bool(
-            len(bid_excursions_bps) >= min_windows_ok
-            and r2 >= min_r2_ok
-            and sum(1 for row in raw_curve if row["hits"] > 0) >= 4
-        ),
+        calibration_ok=cal_tox.calibration_ok,
         kappa_non_adverse_per_bp=round(kappa_non_adv, 4),
         arrival_a_non_adverse_per_sec=round(a_non_adv, 4),
-        adverse_fill_share=round(adv_share, 4),
+        adverse_fill_share=eff_adv_share,
         toxicity_by_depth_bps=toxicity_by_depth_bps,
         adverse_horizon_sec=round(adv_ms / 1000.0, 2),
-        is_growth_mode=(
-            bool(is_growth_mode)
-            if is_growth_mode is not None
-            else bool(is_hip3_growth_market(coin) and float(maker_fee_bps) <= HIP3_GROWTH_MAKER_FEE_BPS + 1e-9)
-        ),
+        is_growth_mode=eff_is_growth_mode,
+        toxic_at_calibration=cal_tox.toxic_at_calibration,
+        calibration_reject_reason=None if cal_tox.calibration_ok else cal_tox.reason,
     )
 
 
 calibrate_arrival_from_l2 = calibrate_as_arrival_intensity
-
-
-def interpolate_depth_toxicity_bps(
-    depth_bps: float,
-    toxicity_by_depth_bps: dict[str, float] | dict[float, float] | None,
-) -> float:
-    """Linearly interpolate expected adverse markout toxicity (bps) at quote depth ``depth_bps``."""
-    if not toxicity_by_depth_bps or not math.isfinite(depth_bps):
-        return 0.0
-    pts: list[tuple[float, float]] = []
-    for k, v in toxicity_by_depth_bps.items():
-        try:
-            kd = float(k)
-            kv = float(v)
-        except (TypeError, ValueError):
-            continue
-        if math.isfinite(kd) and math.isfinite(kv):
-            pts.append((kd, kv))
-    if not pts:
-        return 0.0
-    pts.sort(key=lambda item: item[0])
-    carried: list[tuple[float, float]] = []
-    last_pos = 0.0
-    for kd, kv in pts:
-        if kv <= 0.0 and last_pos > 0.0:
-            kv = last_pos
-        elif kv > 0.0:
-            last_pos = max(last_pos, kv)
-        carried.append((kd, kv))
-    pts = carried
-    if depth_bps <= pts[0][0]:
-        return pts[0][1]
-    if depth_bps >= pts[-1][0]:
-        return pts[-1][1]
-    for (d0, v0), (d1, v1) in zip(pts[:-1], pts[1:]):
-        if d0 <= depth_bps <= d1:
-            if d1 - d0 <= 1e-12:
-                return v0
-            t = (depth_bps - d0) / (d1 - d0)
-            return v0 + t * (v1 - v0)
-    return pts[-1][1]
 
 
 def sweep_as_parameters_on_l2(
@@ -6426,6 +4975,21 @@ def _resolve_session_vol_throttle(
         if params.us_open_toxicity_mult > 1.0:
             mult *= float(params.us_open_toxicity_mult)
     elif is_weekend:
+        if params.pause_on_weekend:
+            return 1.0, "weekend_negative_ev_pause"
+        if params.pause_on_weekend_equities and coin is not None:
+            coin_s = str(coin).strip()
+            base_u = coin_s.split(":", 1)[-1].upper()
+            is_non_crypto_hip3 = (
+                _is_hip3_us_equity_ticker(coin_s)
+                or (
+                    ":" in coin_s
+                    and base_u
+                    not in {"BTC", "ETH", "SOL", "HYPE", "XRP", "DOGE", "BNB", "AVAX", "LINK", "SUI", "TAO", "AAVE"}
+                )
+            )
+            if is_non_crypto_hip3:
+                return 1.0, "weekend_hip3_session_pause"
         if params.weekend_spread_mult > 1.0:
             mult *= float(params.weekend_spread_mult)
     elif is_asia:
@@ -6439,6 +5003,8 @@ def _resolve_session_vol_throttle(
         if params.high_vol_toxicity_mult > 1.0:
             mult *= float(params.high_vol_toxicity_mult)
     elif vol_regime == "normal_vol":
+        if params.pause_on_normal_vol:
+            return mult, f"normal_vol_negative_ev_pause:{sigma_tau_bps:.1f}bps>=8.0bps"
         if params.normal_vol_toxicity_mult > 1.0:
             mult *= float(params.normal_vol_toxicity_mult)
     return mult, None
@@ -6510,6 +5076,176 @@ def _resolve_adverse_markout_pause_state(
     return True, pause_since_ms, prev_mk, 1.0, 1.0, None
 
 
+def _extract_price_points_from_records(records: Sequence[Any]) -> list[tuple[int, float]]:
+    """Normalize ``(ts_ms, px)`` tuples, trade dicts, or 1m candle dicts into sorted ``(ts_ms, px)`` points."""
+    pts: list[tuple[int, float]] = []
+    for item in records:
+        if isinstance(item, (tuple, list)) and len(item) >= 2:
+            try:
+                ts_v = int(item[0])
+                px_v = float(item[1])
+            except (TypeError, ValueError):
+                continue
+        elif isinstance(item, Mapping):
+            # Candle dict: {"t": open_ms, "T": close_ms, "c": close_px}
+            if "c" in item and ("T" in item or "t" in item):
+                try:
+                    raw_t = item.get("T")
+                    ts_v = int(raw_t) if raw_t is not None else (int(item["t"]) + 60_000)
+                    px_v = float(item["c"])
+                except (TypeError, ValueError):
+                    continue
+            # Trade or price point dict: {"time": ts_ms, "px": px} or {"ts_ms": ..., "mid_px": ...}
+            elif ("px" in item or "mid_px" in item or "price" in item) and (
+                "time" in item or "ts_ms" in item or "ts" in item
+            ):
+                try:
+                    raw_ts = item.get("time")
+                    if raw_ts is None:
+                        raw_ts = item.get("ts_ms")
+                    if raw_ts is None:
+                        raw_ts = item.get("ts")
+                    raw_px = item.get("px")
+                    if raw_px is None:
+                        raw_px = item.get("mid_px")
+                    if raw_px is None:
+                        raw_px = item.get("price")
+                    ts_v = int(raw_ts)  # type: ignore[arg-type]
+                    px_v = float(raw_px)  # type: ignore[arg-type]
+                except (TypeError, ValueError):
+                    continue
+            else:
+                continue
+        else:
+            continue
+        if ts_v > 0 and math.isfinite(px_v) and px_v > 0.0:
+            pts.append((ts_v, px_v))
+    pts.sort(key=lambda pair: pair[0])
+    return pts
+
+
+def _make_historical_price_lookup_from_points(
+    points: Sequence[tuple[int, float]],
+    *,
+    max_forward_slack_ms: int = 120_000,
+) -> Callable[[int], float | None] | None:
+    """Return a strictly causal lookup finding earliest price in ``[target_ts, target_ts + max_forward_slack_ms]``."""
+    clean = sorted((int(ts), float(px)) for ts, px in points if int(ts) > 0 and math.isfinite(float(px)) and float(px) > 0.0)
+    if not clean:
+        return None
+    ts_list = [p[0] for p in clean]
+    px_list = [p[1] for p in clean]
+    slack = max(0, int(max_forward_slack_ms))
+
+    def _lookup(target_ts_ms: int) -> float | None:
+        idx = bisect_left(ts_list, int(target_ts_ms))
+        if idx < len(ts_list) and ts_list[idx] <= int(target_ts_ms) + slack:
+            return px_list[idx]
+        return None
+
+    return _lookup
+
+
+def _build_historical_60s_price_lookup(
+    prev_s: Mapping[str, Any],
+    *,
+    coin: str,
+    now_ms: int,
+    data_root: Path | None,
+    http_client: httpx.Client | None,
+    info_url: str,
+    explicit_history: Sequence[Any] | None = None,
+    bus_trades_cache: dict[str, list[tuple[int, float]]] | None = None,
+    horizon_ms: int = 60_000,
+    max_age_ms: int = 75_000,
+    max_historical_age_ms: int = 3_600_000,
+    max_forward_slack_ms: int = 120_000,
+) -> Callable[[int], float | None] | None:
+    """Build a ``target_ts_ms -> px`` lookup for aged pending fills (> ``max_age_ms``) from local bus or 1m candles."""
+    raw_pending = prev_s.get("pending_60s_markouts")
+    if not isinstance(raw_pending, list) or not raw_pending:
+        return None
+
+    aged_targets: list[int] = []
+    for item in raw_pending:
+        if not isinstance(item, Mapping):
+            continue
+        try:
+            f_ts = int(item.get("ts_ms") or 0)
+        except (TypeError, ValueError):
+            continue
+        if f_ts <= 0:
+            continue
+        age_ms = int(now_ms) - f_ts
+        if max_age_ms < age_ms <= max_historical_age_ms:
+            aged_targets.append(f_ts + int(horizon_ms))
+    if not aged_targets:
+        return None
+
+    pts: list[tuple[int, float]] = []
+    if explicit_history:
+        pts.extend(_extract_price_points_from_records(explicit_history))
+
+    # Check local MarketDataBus snapshot.json recent_trades_by_coin (zero network overhead)
+    if data_root is not None:
+        cached_pts: list[tuple[int, float]] | None = None
+        if bus_trades_cache is not None and coin in bus_trades_cache:
+            cached_pts = bus_trades_cache[coin]
+        elif bus_trades_cache is None or "__loaded__" not in bus_trades_cache:
+            snap_path = Path(data_root) / "hl_market_data_bus" / "snapshot.json"
+            if snap_path.is_file():
+                try:
+                    snap_doc = json.loads(snap_path.read_text(encoding="utf-8"))
+                    trades_map = snap_doc.get("recent_trades_by_coin") if isinstance(snap_doc, dict) else None
+                    if isinstance(trades_map, dict):
+                        if bus_trades_cache is not None:
+                            for c_k, tr_list in trades_map.items():
+                                if isinstance(tr_list, list):
+                                    bus_trades_cache[str(c_k)] = _extract_price_points_from_records(tr_list)
+                        elif isinstance(trades_map.get(coin), list):
+                            cached_pts = _extract_price_points_from_records(trades_map[coin])
+                except Exception:
+                    pass
+            if bus_trades_cache is not None:
+                bus_trades_cache["__loaded__"] = []
+                cached_pts = bus_trades_cache.get(coin)
+        if cached_pts:
+            pts.extend(cached_pts)
+
+    lookup = _make_historical_price_lookup_from_points(pts, max_forward_slack_ms=max_forward_slack_ms)
+    missing_targets = [t for t in aged_targets if lookup is None or lookup(t) is None]
+
+    # Fetch 1m candles from Hyperliquid /info only for targets not yet covered by local data
+    if missing_targets and http_client is not None:
+        start_ms = max(0, min(missing_targets) - 60_000)
+        end_ms = min(int(now_ms), max(missing_targets) + max(180_000, int(max_forward_slack_ms) + 60_000))
+        if end_ms > start_ms:
+            try:
+                resp = http_client.post(
+                    info_url,
+                    json={
+                        "type": "candleSnapshot",
+                        "req": {
+                            "coin": coin,
+                            "interval": "1m",
+                            "startTime": start_ms,
+                            "endTime": end_ms,
+                        },
+                    },
+                )
+                if resp.status_code == 200:
+                    candles = resp.json()
+                    if isinstance(candles, list) and candles:
+                        pts.extend(_extract_price_points_from_records(candles))
+                        lookup = _make_historical_price_lookup_from_points(
+                            pts, max_forward_slack_ms=max_forward_slack_ms
+                        )
+            except Exception:
+                pass
+
+    return lookup
+
+
 def _resolve_and_record_pending_60s_markouts(
     prev_s: dict[str, Any],
     *,
@@ -6520,14 +5256,19 @@ def _resolve_and_record_pending_60s_markouts(
     horizon_ms: int = 60_000,
     max_age_ms: int = 75_000,
     max_pending: int = 200,
+    historical_price_lookup: Callable[[int], float | None] | None = None,
+    max_historical_age_ms: int = 3_600_000,
+    total_fills_count: int | None = None,
 ) -> dict[str, Any]:
-    """Resolve matured real ``+60s`` post-fill markouts against live ``mid_px`` and queue new fills.
+    """Resolve matured real ``+60s`` post-fill markouts against live ``mid_px`` or historical ``+60s`` prices.
 
     Aggregates pending fills into exact 1-second ``(bucket_sec, side)`` harmonic-mean buckets so
     high-frequency WebSocket bursts (>1 fill/s) NEVER evict older fills before they mature at ``+60s``,
     while keeping state strictly bounded (<= ``2 * (max_age_ms/1000 + 2)`` buckets). Enforces a bounded
-    ``[horizon_ms, max_age_ms]`` tolerance window (default ``60s..75s``) so stale/sparse observations
-    expire cleanly instead of contaminating the ``+60s`` horizon metric.
+    ``[horizon_ms, max_age_ms]`` live tolerance window (default ``60s..75s``); for sparse cron ticks
+    (e.g. 15m cadence where ``age_ms > max_age_ms``), resolves strictly via ``historical_price_lookup``
+    at ``fill_ts + horizon_ms`` (never substituting ``now``'s stale ``mid_px``!) and expires truly stale
+    unresolvable fills cleanly.
     """
     real_vol = max(0.0, float(prev_s.get("realized_60s_fill_notional_usd") or 0.0))
     real_cnt = max(0, int(prev_s.get("realized_60s_fills_count") or 0))
@@ -6571,9 +5312,22 @@ def _resolve_and_record_pending_60s_markouts(
             if f_ts <= 0 or f_px <= 0.0 or f_ntl <= 0.0 or f_side not in {"bid", "ask"}:
                 continue
             age_ms = now_ms - f_ts
-            if age_ms > max_age_ms or age_ms < 0:
+            if age_ms < 0:
                 continue
-            if age_ms >= horizon_ms and mid_px > 0.0 and math.isfinite(mid_px):
+            if age_ms > max_age_ms:
+                if historical_price_lookup is None or age_ms > max_historical_age_ms:
+                    continue
+                eval_px = historical_price_lookup(f_ts + horizon_ms)
+                if eval_px is None or not (math.isfinite(eval_px) and eval_px > 0.0):
+                    continue
+                side_sgn = 1.0 if f_side == "bid" else -1.0
+                mk_real = side_sgn * ((eval_px - f_px) / f_px) * 1e4 - f_fee
+                if math.isfinite(mk_real):
+                    new_vol = real_vol + f_ntl
+                    real_vw = ((real_vw * real_vol) + (mk_real * f_ntl)) / max(new_vol, 1e-9)
+                    real_vol = new_vol
+                    real_cnt += f_cnt
+            elif age_ms >= horizon_ms and mid_px > 0.0 and math.isfinite(mid_px):
                 side_sgn = 1.0 if f_side == "bid" else -1.0
                 mk_real = side_sgn * ((mid_px - f_px) / f_px) * 1e4 - f_fee
                 if math.isfinite(mk_real):
@@ -6610,15 +5364,21 @@ def _resolve_and_record_pending_60s_markouts(
 
     if real_cnt > 0:
         eff_60s = round(real_vw, 3)
+        synth_out = round(float(synthetic_vw_60s_bps), 3)
         source = "realized_60s"
+    elif total_fills_count is not None and int(total_fills_count) == 0:
+        eff_60s = 0.0
+        synth_out = 0.0
+        source = "no_fills"
     else:
         eff_60s = round(float(synthetic_vw_60s_bps), 3)
+        synth_out = round(float(synthetic_vw_60s_bps), 3)
         source = "synthetic_sqrt_fallback"
 
     return {
         "vw_markout_60s_bps": eff_60s,
         "realized_vw_markout_60s_bps": round(real_vw, 3) if real_cnt > 0 else None,
-        "synthetic_vw_markout_60s_bps": round(float(synthetic_vw_60s_bps), 3),
+        "synthetic_vw_markout_60s_bps": synth_out,
         "realized_60s_fills_count": real_cnt,
         "realized_60s_fill_notional_usd": round(real_vol, 4),
         "markout_60s_source": source,
@@ -6751,6 +5511,20 @@ def _update_model_challengers(
     return out
 
 
+def _write_mm_universe_atomic(target_path: Path, payload: Mapping[str, Any]) -> None:
+    try:
+        target_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_u = target_path.with_name(f".{target_path.name}.{os.getpid()}.{time.time_ns()}.tmp")
+        try:
+            tmp_u.write_text(json.dumps(dict(payload), indent=2, sort_keys=True), encoding="utf-8")
+            tmp_u.replace(target_path)
+        finally:
+            if tmp_u.exists():
+                tmp_u.unlink(missing_ok=True)
+    except Exception:
+        pass
+
+
 def resolve_mm_universe(
     *,
     data_root: Path | None = None,
@@ -6769,6 +5543,7 @@ def resolve_mm_universe(
     allow_fresh_fallback: bool = True,
     persist: bool = False,
     universe_path: Path | None = None,
+    toxic_evicted_coins: Mapping[str, str] | Sequence[str] | None = None,
 ) -> dict[str, Any]:
     """Canonical MM universe resolver shared by calibration, paper tick, and queue tick.
 
@@ -6821,7 +5596,7 @@ def resolve_mm_universe(
     max_age_min = max(0.0, float(max_calibration_age_hours) * 60.0)
     fresh_candidates: list[tuple[float, float, str]] = []
     for c_cal, cm in eff_cal_map.items():
-        if not isinstance(cm, dict) or cm.get("calibration_ok") is not True:
+        if not isinstance(cm, dict) or not is_calibration_entry_healthy(cm):
             continue
         c_str = str(c_cal).strip()
         if not c_str:
@@ -6862,7 +5637,11 @@ def resolve_mm_universe(
         if not c_name or c_name in seen_active:
             continue
         hr = str(s_row.get("halt_reason") or "").strip()
-        if hr == "dropped_from_universe_unwind" or hr.startswith("non_hip3_growth_fee_excluded:"):
+        if (
+            hr == "dropped_from_universe_unwind"
+            or hr.startswith("non_hip3_growth_fee_excluded:")
+            or hr.startswith("toxic_coin_evicted:")
+        ):
             continue
         if active_universe_doc:
             try:
@@ -6891,12 +5670,27 @@ def resolve_mm_universe(
         seen_cand.add(c_s)
         candidates.append(c_s)
 
+    evicted_map: dict[str, str] = {}
+    if isinstance(toxic_evicted_coins, Mapping):
+        evicted_map = {str(k).strip(): str(v) for k, v in toxic_evicted_coins.items() if str(k).strip()}
+    elif toxic_evicted_coins is not None:
+        evicted_map = {str(k).strip(): "toxic_evicted" for k in toxic_evicted_coins if str(k).strip()}
+    evicted_keys = {_canonicalize_coin(c).upper() for c in evicted_map}
+    if evicted_keys:
+        eff_coins = tuple(c for c in eff_coins if _canonicalize_coin(c).upper() not in evicted_keys)
+        fresh_calibrated_coins = tuple(
+            c for c in fresh_calibrated_coins if _canonicalize_coin(c).upper() not in evicted_keys
+        )
+        active_paper_list = [c for c in active_paper_list if _canonicalize_coin(c).upper() not in evicted_keys]
+        candidates = [c for c in candidates if _canonicalize_coin(c).upper() not in evicted_keys]
+
     out = {
         "observed_at_ms": eff_now,
         "active_coins": tuple(eff_coins),
         "fresh_calibrated_coins": fresh_calibrated_coins,
         "active_paper_coins": tuple(active_paper_list),
         "candidate_coins": tuple(candidates),
+        "toxic_evicted_coins": evicted_map,
         "used_fresh_fallback": used_fresh_fallback,
         "hip3_growth_mode": bool(hip3_growth_mode),
         "hip3_growth_only": bool(hip3_growth_only),
@@ -6910,15 +5704,50 @@ def resolve_mm_universe(
             "fresh_calibrated_coins": list(fresh_calibrated_coins),
             "active_paper_coins": list(active_paper_list),
             "candidate_coins": list(candidates),
+            "toxic_evicted_coins": dict(evicted_map),
         }
-        try:
-            target_path.parent.mkdir(parents=True, exist_ok=True)
-            tmp_u = target_path.with_suffix(target_path.suffix + ".tmp")
-            tmp_u.write_text(json.dumps(serializable, indent=2, sort_keys=True), encoding="utf-8")
-            tmp_u.replace(target_path)
-        except Exception:
-            pass
+        _write_mm_universe_atomic(target_path, serializable)
     return out
+
+
+def _reset_legacy_quote_lifetimes_on_build_change(
+    summaries: dict[str, dict[str, Any]],
+    *,
+    prev_build_sha: str,
+    cur_build_sha: str,
+    had_prev_doc: bool,
+) -> bool:
+    """Clear stale synthetic ``350.0 ms`` quote-lifetime history when ``build_sha`` changes."""
+    if not (had_prev_doc and cur_build_sha and prev_build_sha != cur_build_sha):
+        return False
+    for row in summaries.values():
+        if not isinstance(row, dict):
+            continue
+        raw_lt = row.get("quote_lifetimes_ms")
+        lt_vals = [float(v) for v in raw_lt if isinstance(v, (int, float)) and math.isfinite(float(v))] if isinstance(raw_lt, list) else []
+        is_legacy_350 = bool(lt_vals) and all(abs(v - 350.0) <= 1e-6 for v in lt_vals)
+        raw_p50 = row.get("quote_lifetime_p50_ms")
+        p50_is_350 = isinstance(raw_p50, (int, float)) and math.isfinite(float(raw_p50)) and abs(float(raw_p50) - 350.0) <= 1e-6
+        if is_legacy_350 or p50_is_350 or bool(row.get("paused")):
+            row["quote_lifetimes_ms"] = []
+            row["quote_lifetime_p50_ms"] = 0.0
+    return True
+
+
+def _classify_mm_session_bucket(ts_ms: int) -> str:
+    dt_utc = datetime.fromtimestamp(ts_ms / 1000.0, tz=timezone.utc)
+    dt_ny = dt_utc.astimezone(_US_EASTERN_TZ) if _US_EASTERN_TZ is not None else dt_utc
+    ny_hm = dt_ny.hour * 60 + dt_ny.minute
+    utc_hm = dt_utc.hour * 60 + dt_utc.minute
+    if dt_ny.weekday() >= 5:
+        return "weekend"
+    if 9 * 60 + 30 <= ny_hm < 10 * 60 + 30:
+        return "us_open"
+    if 10 * 60 + 30 <= ny_hm < 16 * 60:
+        return "us_regular"
+    if 0 <= utc_hm < 8 * 60:
+        return "asia"
+    return "off_hours"
 
 
 def run_mm_paper_queue_tick(
@@ -6945,6 +5774,8 @@ def run_mm_paper_queue_tick(
     h6_stress_biases: Mapping[str, float] | None = None,
     btc_dvol: float | None = None,
     btc_dvol_24h_ratio: float | None = None,
+    price_history_by_coin: Mapping[str, Sequence[Any]] | None = None,
+    signed_vpin_by_coin: Mapping[str, float] | None = None,
 ) -> dict[str, Any]:
     """Run one passive Avellaneda-Stoikov paper MM queue tick and persist ``<out_subdir>/summary.json``."""
     ts_ms = int(now_ms if now_ms is not None else time.time() * 1000)
@@ -6959,6 +5790,23 @@ def run_mm_paper_queue_tick(
             if (coins is None and snapshots is None)
             else ASParams()
         )
+
+    toxic_eviction_enabled = str(os.environ.get("HL_MM_TOXIC_EVICTION_ENABLED", "")).strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }
+    raw_fast_scratch = str(os.environ.get("HL_MM_FAST_SCRATCH_SEC", "")).strip()
+    try:
+        env_fast_scratch_sec = float(raw_fast_scratch) if raw_fast_scratch else 0.0
+    except ValueError:
+        env_fast_scratch_sec = 0.0
+    if not math.isfinite(env_fast_scratch_sec) or env_fast_scratch_sec < 0.0:
+        env_fast_scratch_sec = 0.0
+    if env_fast_scratch_sec > 0.0 and params.fast_scratch_age_sec <= 0.0:
+        params = replace(params, fast_scratch_age_sec=env_fast_scratch_sec)
+    toxic_evicted_coins: dict[str, str] = {}
 
     prev_doc: dict[str, Any] = {}
     if summary_path.is_file():
@@ -6989,19 +5837,53 @@ def run_mm_paper_queue_tick(
     persisted_monitors = load_alpha_decay_monitors(out_dir / "tkan_monitor_state.json")
     monitors_to_save: dict[str, RollingAlphaDecayMonitor] = {}
 
+    from hl_quant.hl_diagnostics_doctor import compute_config_hash, current_build_sha
+
+    cur_build_sha = current_build_sha()
+    tick_session_bucket = _classify_mm_session_bucket(ts_ms)
     summaries: dict[str, dict[str, Any]] = dict(prev_doc.get("summaries") or {})
+    _reset_legacy_quote_lifetimes_on_build_change(
+        summaries,
+        prev_build_sha=str(prev_doc.get("build_sha") or "").strip(),
+        cur_build_sha=cur_build_sha,
+        had_prev_doc=bool(prev_doc),
+    )
     prev_obs_ms = int(prev_doc.get("observed_at_ms") or 0)
     horizon_s = max(3.0, float(params.horizon_sec))
     own_client = client is None and snapshots is None
     http_client = client or (httpx.Client(timeout=15.0) if own_client else None)
     tick_pnl_total = 0.0
     tick_fill_samples: list[tuple[str, int, float, float]] = []
+    bus_trades_cache: dict[str, list[tuple[int, float]]] = {}
+    bus_raw_trades_by_coin: dict[str, list[Any]] = {}
+    bus_snap_path = data_root / "hl_market_data_bus" / "snapshot.json"
+    if bus_snap_path.is_file():
+        try:
+            bus_snap_doc = json.loads(bus_snap_path.read_text(encoding="utf-8"))
+            raw_tmap = bus_snap_doc.get("recent_trades_by_coin") if isinstance(bus_snap_doc, dict) else None
+            if isinstance(raw_tmap, dict):
+                bus_raw_trades_by_coin = {
+                    str(c_k): tr_l for c_k, tr_l in raw_tmap.items() if isinstance(tr_l, list)
+                }
+        except Exception:
+            bus_raw_trades_by_coin = {}
     try:
         if coins is not None:
             base_coins = tuple(coins)
         elif snapshots is not None:
             base_coins = tuple(snapshots.keys())
         else:
+            adv_share_map = {
+                c: float(cm["adverse_fill_share"])
+                for c, cm in cal_map.items()
+                if isinstance(cm, dict) and cm.get("adverse_fill_share") is not None
+            }
+            toxic_cal_coins = {
+                c
+                for c, cm in cal_map.items()
+                if isinstance(cm, dict)
+                and (cm.get("toxic_at_calibration") is True or (cm.get("calibration_ok") is True and not is_calibration_entry_healthy(cm)))
+            }
             if params.hip3_growth_mode and params.maker_fee_bps > 0.0:
                 eff_sp_floor = max(2.5, float(params.min_book_spread_bps))
                 tkan_ic_map = {
@@ -7012,7 +5894,7 @@ def run_mm_paper_queue_tick(
                 as_min_map = {
                     c: float(cm.get("implied_min_half_spread_bps") or 0.0)
                     for c, cm in cal_map.items()
-                    if isinstance(cm, dict) and cm.get("calibration_ok")
+                    if isinstance(cm, dict) and is_calibration_entry_healthy(cm)
                 }
                 r2_fit_map = {
                     c: float(cm.get("r2_fit") if cm.get("r2_fit") is not None else 0.0)
@@ -7029,6 +5911,8 @@ def run_mm_paper_queue_tick(
                     as_min_half_spread_by_coin=as_min_map or None,
                     r2_fit_by_coin=r2_fit_map or None,
                     min_r2_ok=0.5,
+                    adverse_fill_share_by_coin=adv_share_map or None,
+                    toxic_coins=toxic_cal_coins or None,
                 )
             else:
                 r2_fit_map = {
@@ -7040,6 +5924,8 @@ def run_mm_paper_queue_tick(
                     http_client,
                     r2_fit_by_coin=r2_fit_map or None,
                     min_r2_ok=0.5,
+                    adverse_fill_share_by_coin=adv_share_map or None,
+                    toxic_coins=toxic_cal_coins or None,
                 )
         uni = resolve_mm_universe(
             data_root=data_root,
@@ -7057,21 +5943,130 @@ def run_mm_paper_queue_tick(
             allow_fresh_fallback=(snapshots is None),
             persist=True,
         )
-        eff_coins = tuple(uni["active_coins"])
+        eff_coins_list: list[str] = list(uni["active_coins"])
         held_dropped = tuple(
             c
             for c, s in summaries.items()
-            if c not in eff_coins
+            if c not in eff_coins_list
             and isinstance(s, dict)
             and abs(float(s.get("inventory_usd") or 0.0)) > 1e-6
         )
         dropped_set = set(held_dropped)
-        eval_coins = eff_coins + held_dropped
-        for coin in eval_coins:
+        eval_queue: list[str] = [*eff_coins_list, *held_dropped]
+        evaluated_canon: set[str] = set()
+        backfilled_liquid_fallbacks: set[str] = set()
+        cached_fallback_books: dict[str, tuple[list[tuple[float, float]], list[tuple[float, float]]]] = {}
+        fallback_cursor = 0
+        min_active_mm_coins = 2
+        idx = 0
+        while True:
+            if idx >= len(eval_queue):
+                if not toxic_eviction_enabled:
+                    break
+                healthy_active_count = sum(
+                    1
+                    for c in eff_coins_list
+                    if c not in toxic_evicted_coins
+                    and isinstance(summaries.get(c), dict)
+                    and not bool(summaries[c].get("paused"))
+                )
+                if healthy_active_count >= min_active_mm_coins:
+                    break
+                if fallback_cursor >= len(DEFAULT_LIQUID_HIP3_GROWTH_FALLBACKS):
+                    break
+                blocked_toxic_canon: set[str] = {_canonicalize_coin(c).upper() for c in toxic_evicted_coins}
+                for prev_c, prev_row in summaries.items():
+                    if not isinstance(prev_row, Mapping):
+                        continue
+                    prev_name = str(prev_row.get("coin") or prev_c).strip()
+                    if not prev_name:
+                        continue
+                    prev_mk60 = prev_row.get("vw_markout_60s_bps")
+                    if prev_mk60 is None:
+                        prev_mk60 = prev_row.get("realized_vw_markout_60s_bps")
+                    prev_tox = evaluate_toxic_coin_eviction(
+                        prev_name,
+                        vw_markout_60s_bps=float(prev_mk60) if prev_mk60 is not None else 0.0,
+                        vw_markout_1s_bps=float(prev_row.get("vw_markout_1s_bps") or 0.0),
+                        fills=int(prev_row.get("fills_count") or 0),
+                        adverse_fills=int(prev_row.get("adverse_fills_count") or 0),
+                    )
+                    if prev_tox.evicted:
+                        blocked_toxic_canon.add(_canonicalize_coin(prev_name).upper())
+                for cal_c, cal_row in cal_map.items():
+                    if isinstance(cal_row, Mapping) and (
+                        cal_row.get("toxic_at_calibration") is True
+                        or cal_row.get("calibration_ok") is False
+                        or not is_calibration_entry_healthy(cal_row)
+                    ):
+                        blocked_toxic_canon.add(_canonicalize_coin(str(cal_c)).upper())
+                added_fb = False
+                while fallback_cursor < len(DEFAULT_LIQUID_HIP3_GROWTH_FALLBACKS):
+                    fb_coin = DEFAULT_LIQUID_HIP3_GROWTH_FALLBACKS[fallback_cursor]
+                    fallback_cursor += 1
+                    fb_key = _canonicalize_coin(fb_coin).upper()
+                    if not fb_key or fb_key in evaluated_canon or fb_key in blocked_toxic_canon:
+                        continue
+                    fb_live_gm = growth_mode_by_coin.get(fb_coin) if growth_mode_by_coin is not None else None
+                    if not is_hip3_growth_market(fb_coin, growth_mode=fb_live_gm):
+                        continue
+                    if snapshots is not None:
+                        if fb_coin not in snapshots:
+                            continue
+                        fb_bids, fb_asks = snapshots[fb_coin]
+                    else:
+                        if http_client is None:
+                            continue
+                        try:
+                            fb_resp = http_client.post(info_url, json={"type": "l2Book", "coin": fb_coin})
+                            if fb_resp.status_code != 200 or not isinstance(fb_resp.json(), dict):
+                                continue
+                            fb_levels = fb_resp.json().get("levels") or [[], []]
+                            fb_bids = [
+                                (float(lv["px"]), float(lv["sz"]))
+                                for lv in (fb_levels[0] or [])[:5]
+                                if float(lv.get("px", 0)) > 0
+                            ]
+                            fb_asks = [
+                                (float(lv["px"]), float(lv["sz"]))
+                                for lv in (fb_levels[1] or [])[:5]
+                                if float(lv.get("px", 0)) > 0
+                            ]
+                        except Exception:
+                            continue
+                    if not fb_bids or not fb_asks:
+                        continue
+                    fb_bid, fb_ask = fb_bids[0][0], fb_asks[0][0]
+                    fb_mid = 0.5 * (fb_bid + fb_ask)
+                    if fb_mid <= 0.0 or fb_ask <= fb_bid:
+                        continue
+                    fb_spread_bps = (fb_ask - fb_bid) / fb_mid * 1e4
+                    fb_half_sp_bps = 0.5 * fb_spread_bps
+                    fb_maker_fee = (
+                        params.effective_maker_fee_bps() if params.hip3_growth_mode else HIP3_GROWTH_MAKER_FEE_BPS
+                    )
+                    min_healthy_spread_bps = max(0.8, 2.0 * fb_maker_fee + 0.5)
+                    max_healthy_half_bps = max(25.0, float(params.max_quoting_half_spread_hard_cap_bps or 20.0))
+                    if fb_spread_bps < min_healthy_spread_bps or fb_half_sp_bps > max_healthy_half_bps:
+                        continue
+                    cached_fallback_books[fb_coin] = (fb_bids, fb_asks)
+                    backfilled_liquid_fallbacks.add(fb_coin)
+                    if fb_coin not in eff_coins_list:
+                        eff_coins_list.append(fb_coin)
+                    eval_queue.append(fb_coin)
+                    added_fb = True
+                    break
+                if not added_fb:
+                    break
+            coin = eval_queue[idx]
+            idx += 1
+            evaluated_canon.add(_canonicalize_coin(coin).upper())
+            is_liquid_fallback = coin in backfilled_liquid_fallbacks
             is_dropped = coin in dropped_set
             coin_live_gm = growth_mode_by_coin.get(coin) if growth_mode_by_coin is not None else None
             coin_hip3_growth = bool(
-                params.hip3_growth_mode and is_hip3_growth_market(coin, growth_mode=coin_live_gm)
+                (params.hip3_growth_mode or is_liquid_fallback)
+                and is_hip3_growth_market(coin, growth_mode=coin_live_gm)
             )
             coin_dfs = (
                 float(deployer_fee_scale_by_coin[coin])
@@ -7090,7 +6085,9 @@ def run_mm_paper_queue_tick(
                 if (coin_hip3_growth and eff_fee_floor <= coin_params.min_half_spread_bps)
                 else max(coin_params.min_half_spread_bps, eff_fee_floor)
             )
-            if snapshots is not None:
+            if coin in cached_fallback_books:
+                bids, asks = cached_fallback_books[coin]
+            elif snapshots is not None:
                 if coin not in snapshots:
                     continue
                 bids, asks = snapshots[coin]
@@ -7110,7 +6107,7 @@ def run_mm_paper_queue_tick(
                 continue
             book_half_sp_bps = (best_ask - best_bid) / mid * 1e4 * 0.5
             cal_coin = cal_map.get(coin) if isinstance(cal_map.get(coin), dict) else None
-            cal_ok = bool(cal_coin and cal_coin.get("calibration_ok"))
+            cal_ok = bool(cal_coin and is_calibration_entry_healthy(cal_coin))
             cal_min_half = float(cal_coin.get("implied_min_half_spread_bps") or 0.0) if cal_ok else 0.0
             raw_cal_adv = float((cal_coin or {}).get("adverse_term_bps") or 0.0)
             cal_adverse_cap = raw_cal_adv if (cal_ok or (cal_coin is not None and raw_cal_adv > 0.0)) else 1.0
@@ -7325,6 +6322,43 @@ def run_mm_paper_queue_tick(
                 coin_params = replace(coin_params, base_order_usd=eff_order_usd)
 
             coin_h6_bias = float((h6_stress_biases or {}).get(coin) or 0.0)
+            prev_inv_open_ms = (
+                int(prev_s.get("inventory_open_ts_ms") or prev_s.get("observed_at_ms") or prev_obs_ms or 0)
+                if abs(prev_inv_usd) > 1e-6
+                else 0
+            )
+            inv_age_sec = (
+                max(0.0, (ts_ms - prev_inv_open_ms) / 1000.0)
+                if (abs(prev_inv_usd) > 1e-6 and prev_inv_open_ms > 0 and ts_ms >= prev_inv_open_ms)
+                else 0.0
+            )
+            coin_signed_vpin = 0.0
+            if signed_vpin_by_coin is not None and coin in signed_vpin_by_coin:
+                try:
+                    sv_raw = float(signed_vpin_by_coin[coin])
+                    if math.isfinite(sv_raw):
+                        coin_signed_vpin = max(-1.0, min(1.0, sv_raw))
+                except (TypeError, ValueError):
+                    coin_signed_vpin = 0.0
+            elif bus_raw_trades_by_coin:
+                raw_tr_list = bus_raw_trades_by_coin.get(coin)
+                if raw_tr_list:
+                    vpin_est = OrderFlowToxicityEstimator(
+                        window_sec=coin_params.vpin_window_sec,
+                        min_volume_usd=coin_params.vpin_min_volume_usd,
+                    )
+                    for tr in raw_tr_list:
+                        if not isinstance(tr, Mapping):
+                            continue
+                        try:
+                            t_ms_v = int(tr.get("time") or tr.get("ts_ms") or 0)
+                            t_px_v = float(tr.get("px") or 0.0)
+                            t_sz_v = abs(float(tr.get("sz") or 0.0))
+                        except (TypeError, ValueError):
+                            continue
+                        if t_ms_v > 0 and t_px_v > 0.0 and t_sz_v > 0.0:
+                            vpin_est.update(t_ms_v, str(tr.get("side") or ""), t_px_v * t_sz_v)
+                    coin_signed_vpin = vpin_est.signed_vpin(ts_ms)
             dec = compute_as_quotes(
                 l2_snap,
                 AssetSpec(coin=coin, sz_decimals=4, max_leverage=25, growth_mode=coin_hip3_growth),
@@ -7335,6 +6369,7 @@ def run_mm_paper_queue_tick(
                 lead_impulse_bps=lead_impulse_bps,
                 funding_overlay_bps=coin_funding_overlay_bps,
                 funding_rate_1h_bps=coin_funding_1h_bps,
+                signed_vpin=coin_signed_vpin,
                 rolling_markout_5s_bps=eff_prev_ewma_mk if prev_s.get("ewma_markout_bps") is not None else None,
                 tkan_tilt_bps=tkan_tilt_bps,
                 tkan_decayed=tkan_decayed,
@@ -7347,6 +6382,9 @@ def run_mm_paper_queue_tick(
                 btc_dvol_24h_ratio=btc_dvol_24h_ratio,
                 h6_stress_bias=coin_h6_bias,
                 ewma_sigma_1s_bps=new_ewma_sig_1s,
+                inventory_age_sec=inv_age_sec,
+                session_bucket=tick_session_bucket,
+                tkan_alpha_ic=tkan_alpha_ic if tkan_fc is not None else None,
             )
             bid_quote_dist_bps = (
                 max(0.0, (mid - dec.bid_px) / mid * 1e4) if (dec.bid_px is not None and mid > 0.0) else None
@@ -7374,14 +6412,32 @@ def run_mm_paper_queue_tick(
             if non_hip3_excluded and abs(prev_inv_usd) > 1e-6:
                 is_dropped = True
 
+            tox_evict_reason: str | None = None
+            if toxic_eviction_enabled:
+                prev_mk60_raw = prev_s.get("vw_markout_60s_bps")
+                if prev_mk60_raw is None:
+                    prev_mk60_raw = prev_s.get("realized_vw_markout_60s_bps")
+                tox_dec = evaluate_toxic_coin_eviction(
+                    coin,
+                    vw_markout_60s_bps=float(prev_mk60_raw) if prev_mk60_raw is not None else 0.0,
+                    vw_markout_1s_bps=float(prev_s.get("vw_markout_1s_bps") or 0.0),
+                    fills=int(prev_s.get("fills_count") or 0),
+                    adverse_fills=int(prev_s.get("adverse_fills_count") or 0),
+                )
+                if tox_dec.evicted:
+                    toxic_evicted_coins[coin] = tox_dec.reason
+                    tox_evict_reason = f"toxic_coin_evicted:{tox_dec.reason}"
+
             pause_reason: str | None = None
             if is_dropped:
                 pause_reason = "dropped_from_universe_unwind"
-            elif coin_params.require_fresh_calibration and (cal_coin is None or cal_age_min is None):
+            elif tox_evict_reason is not None:
+                pause_reason = tox_evict_reason
+            elif coin_params.require_fresh_calibration and (not is_liquid_fallback) and (cal_coin is None or cal_age_min is None):
                 pause_reason = "missing_calibration"
-            elif coin_params.require_fresh_calibration and cal_stale:
+            elif coin_params.require_fresh_calibration and (not is_liquid_fallback) and cal_stale:
                 pause_reason = f"stale_calibration:{cal_age_min:.1f}m>{max_calibration_age_hours * 60.0:.0f}m"
-            elif coin_params.require_fresh_calibration and not cal_ok:
+            elif coin_params.require_fresh_calibration and (not is_liquid_fallback or cal_coin is not None) and not cal_ok:
                 pause_reason = "uncalibrated_kappa_fit"
             elif dec.halt_reason:
                 pause_reason = dec.halt_reason
@@ -7567,18 +6623,18 @@ def run_mm_paper_queue_tick(
             prev_fills = int(prev_s.get("fills_count") or 0)
             prev_adv_fills = int(prev_s.get("adverse_fills_count") or 0)
             prev_non_adv_fills = int(prev_s.get("non_adverse_fills_count") or 0)
-            prev_mk = float(prev_s.get("vw_markout_5s_bps") or 0.0)
+            prev_mk = float(prev_s.get("vw_markout_5s_bps") or 0.0) if prev_fills > 0 else 0.0
             new_fills = prev_fills + fills_delta
             new_mk = (
                 ((prev_mk * prev_fills) + (realized_markout_bps * fills_delta)) / new_fills
                 if (fills_delta > 0 and new_fills > 0)
-                else prev_mk
+                else (prev_mk if new_fills > 0 else 0.0)
             )
             # Multi-horizon markout curve (1s, 5s, 15s, 30s, 60s): 1s captures immediate spread,
             # longer horizons reflect sqrt(T/5s) toxicity decay unless non-adverse.
             prev_half_sp = float(prev_s.get("avg_half_spread_bps") or half_sp_bps)
             prev_fee = float(prev_s.get("maker_fee_bps") or eff_maker_fee)
-            hist_adv_bps = max(0.0, prev_half_sp - prev_fee - prev_mk)
+            hist_adv_bps = max(0.0, prev_half_sp - prev_fee - prev_mk) if prev_fills > 0 else 0.0
             markouts_collapsed = prev_fills > 0 and hist_adv_bps > 0.05 and (
                 prev_s.get("vw_markout_1s_bps") is None
                 or all(
@@ -7586,10 +6642,10 @@ def run_mm_paper_queue_tick(
                     for k in ("vw_markout_1s_bps", "vw_markout_15s_bps", "vw_markout_30s_bps", "vw_markout_60s_bps")
                 )
             )
-            base_1s = prev_half_sp - prev_fee - (hist_adv_bps * math.sqrt(1.0 / 5.0))
-            base_15s = prev_half_sp - prev_fee - (hist_adv_bps * math.sqrt(15.0 / 5.0))
-            base_30s = prev_half_sp - prev_fee - (hist_adv_bps * math.sqrt(30.0 / 5.0))
-            base_60s = prev_half_sp - prev_fee - (hist_adv_bps * math.sqrt(60.0 / 5.0))
+            base_1s = (prev_half_sp - prev_fee - (hist_adv_bps * math.sqrt(1.0 / 5.0))) if prev_fills > 0 else 0.0
+            base_15s = (prev_half_sp - prev_fee - (hist_adv_bps * math.sqrt(15.0 / 5.0))) if prev_fills > 0 else 0.0
+            base_30s = (prev_half_sp - prev_fee - (hist_adv_bps * math.sqrt(30.0 / 5.0))) if prev_fills > 0 else 0.0
+            base_60s = (prev_half_sp - prev_fee - (hist_adv_bps * math.sqrt(60.0 / 5.0))) if prev_fills > 0 else 0.0
 
             mk_1s = fill_half_sp_bps - eff_maker_fee - (adverse_cost_bps * math.sqrt(1.0 / 5.0))
             mk_15s = fill_half_sp_bps - eff_maker_fee - (adverse_cost_bps * math.sqrt(15.0 / 5.0))
@@ -7597,9 +6653,11 @@ def run_mm_paper_queue_tick(
             mk_60s = fill_half_sp_bps - eff_maker_fee - (adverse_cost_bps * math.sqrt(60.0 / 5.0))
 
             def _upd_mk(key: str, cur_v: float, fallback_base: float | None = None) -> float:
+                if new_fills <= 0:
+                    return 0.0
                 if markouts_collapsed and fallback_base is not None:
                     pv = fallback_base
-                elif prev_s.get(key) is not None:
+                elif prev_fills > 0 and prev_s.get(key) is not None:
                     pv = float(prev_s.get(key))
                 else:
                     pv = fallback_base if fallback_base is not None else prev_mk
@@ -7664,8 +6722,14 @@ def run_mm_paper_queue_tick(
             ]
             prev_bid_px_lt = prev_s.get("last_bid_px")
             prev_ask_px_lt = prev_s.get("last_ask_px")
-            had_resting_q = (prev_bid_px_lt is not None) or (prev_ask_px_lt is not None)
-            prev_placed_raw = prev_s.get("quote_placed_ms") if prev_s.get("quote_placed_ms") is not None else prev_s.get("observed_at_ms")
+            was_paused_prev = bool(prev_s.get("paused"))
+            had_resting_q = (
+                not was_paused_prev
+                and ((prev_bid_px_lt is not None) or (prev_ask_px_lt is not None))
+            )
+            prev_placed_raw = prev_s.get("quote_placed_ms")
+            if prev_placed_raw is None and had_resting_q:
+                prev_placed_raw = prev_s.get("observed_at_ms")
             try:
                 prev_placed_ms = int(prev_placed_raw) if prev_placed_raw is not None else 0
             except (TypeError, ValueError):
@@ -7688,12 +6752,13 @@ def run_mm_paper_queue_tick(
                     and (abs(float(dec.ask_px) - float(prev_ask_px_lt)) / mid) * 10_000.0 >= float(coin_params.requote_threshold_bps)
                 )
             )
-            quote_lifecycle_event = bool(
-                had_resting_q
-                and (fills_delta > 0 or pause_reason is not None or lead_pulled or is_dropped or bid_requoted or ask_requoted)
+            elapsed_q_ms = (
+                float(ts_ms - prev_placed_ms)
+                if (had_resting_q and prev_placed_ms > 0 and ts_ms > prev_placed_ms)
+                else 0.0
             )
             eff_max_age_ms = (
-                min(2.0, float(coin_params.max_quote_age_sec)) * 1000.0
+                float(coin_params.max_quote_age_sec) * 1000.0
                 if coin_params.max_quote_age_sec > 0.0
                 else horizon_s * 1000.0
             )
@@ -7702,26 +6767,48 @@ def run_mm_paper_queue_tick(
                 if (quote_refresh_ms is not None and math.isfinite(quote_refresh_ms) and quote_refresh_ms > 0.0)
                 else None
             )
-            if eff_q_refresh_ms is not None:
-                if had_resting_q and prev_placed_ms > 0 and ts_ms > prev_placed_ms:
-                    tick_life_ms = min(float(ts_ms - prev_placed_ms), eff_q_refresh_ms, eff_max_age_ms)
-                else:
-                    tick_life_ms = min(eff_q_refresh_ms, eff_max_age_ms)
+            aged_refresh = bool(
+                had_resting_q
+                and elapsed_q_ms > 0.0
+                and (
+                    (eff_q_refresh_ms is not None and elapsed_q_ms >= eff_q_refresh_ms)
+                    or (coin_params.max_quote_age_sec > 0.0 and elapsed_q_ms >= eff_max_age_ms)
+                )
+            )
+            quote_lifecycle_event = bool(
+                had_resting_q
+                and (
+                    fills_delta > 0
+                    or pause_reason is not None
+                    or lead_pulled
+                    or is_dropped
+                    or bid_requoted
+                    or ask_requoted
+                    or aged_refresh
+                )
+            )
+            has_new_quote = bool(
+                pause_reason is None
+                and not is_dropped
+                and (dec.bid_px is not None or dec.ask_px is not None)
+            )
+            if quote_lifecycle_event and elapsed_q_ms > 0.0:
+                tick_life_ms = min(elapsed_q_ms, 86_400_000.0)
                 hist_lifetimes.append(round(tick_life_ms, 1))
-                next_quote_placed_ms: int | None = ts_ms if (pause_reason is None and not is_dropped and (dec.bid_px is not None or dec.ask_px is not None)) else None
-            elif quote_lifecycle_event and prev_placed_ms > 0 and ts_ms > prev_placed_ms:
-                tick_life_ms = min(float(ts_ms - prev_placed_ms), eff_max_age_ms)
-                hist_lifetimes.append(round(tick_life_ms, 1))
-                next_quote_placed_ms = ts_ms if (pause_reason is None and not is_dropped and (dec.bid_px is not None or dec.ask_px is not None)) else None
-            elif had_resting_q and pause_reason is None and not is_dropped and prev_placed_ms > 0:
+                next_quote_placed_ms: int | None = ts_ms if has_new_quote else None
+            elif had_resting_q and has_new_quote and prev_placed_ms > 0:
                 next_quote_placed_ms = prev_placed_ms
             else:
-                next_quote_placed_ms = ts_ms if (pause_reason is None and not is_dropped and (dec.bid_px is not None or dec.ask_px is not None)) else None
+                next_quote_placed_ms = ts_ms if has_new_quote else None
             hist_lifetimes = hist_lifetimes[-32:]
             quote_lifetime_p50_ms = (
                 round(float(np.median(hist_lifetimes)), 1)
-                if hist_lifetimes
-                else round(min(max(50.0, float(coin_params.quote_refresh_ms)), eff_max_age_ms), 1)
+                if (hist_lifetimes and (has_new_quote or quote_lifecycle_event))
+                else (
+                    round(min(max(50.0, float(coin_params.quote_refresh_ms)), eff_max_age_ms), 1)
+                    if has_new_quote
+                    else 0.0
+                )
             )
 
             ticks_total_c = int(prev_s.get("ticks_total") or 0) + 1
@@ -7752,8 +6839,8 @@ def run_mm_paper_queue_tick(
             synth_vw_60s = _upd_mk(synth_key_q, mk_60s, base_60s)
             new_pending_60s: list[tuple[str, float, float, float, int]] = []
             if not is_dropped and fills_delta > 0:
-                prev_bid_px = float(prev_s.get("bid_px") or 0.0)
-                prev_ask_px = float(prev_s.get("ask_px") or 0.0)
+                prev_bid_px = float(prev_s.get("last_bid_px") or prev_s.get("bid_px") or 0.0)
+                prev_ask_px = float(prev_s.get("last_ask_px") or prev_s.get("ask_px") or 0.0)
                 if bid_fill_d > 0:
                     f_px_b = (
                         prev_bid_px
@@ -7768,12 +6855,24 @@ def run_mm_paper_queue_tick(
                         else (float(dec.ask_px) if dec.ask_px is not None else mid * (1.0 + fill_half_sp_bps / 1e4))
                     )
                     new_pending_60s.append(("ask", f_px_a, coin_params.base_order_usd * ask_fill_d, eff_maker_fee, int(ask_fill_d)))
+            hist_60s_lookup = _build_historical_60s_price_lookup(
+                prev_s,
+                coin=coin,
+                now_ms=ts_ms,
+                data_root=data_root,
+                http_client=http_client,
+                info_url=info_url,
+                explicit_history=(price_history_by_coin.get(coin) if price_history_by_coin is not None else None),
+                bus_trades_cache=bus_trades_cache,
+            )
             mk60_fields = _resolve_and_record_pending_60s_markouts(
                 prev_s,
                 now_ms=ts_ms,
                 mid_px=mid,
                 new_fills=new_pending_60s,
                 synthetic_vw_60s_bps=synth_vw_60s,
+                historical_price_lookup=hist_60s_lookup,
+                total_fills_count=new_fills,
             )
             challengers_c = _update_model_challengers(
                 prev_s,
@@ -7790,6 +6889,13 @@ def run_mm_paper_queue_tick(
                 had_resting_quote=False if is_dropped else None,
                 quote_replaced=True,
             )
+
+            if abs(new_inv_usd) <= 1e-6:
+                next_inv_open_ms: int | None = None
+            elif abs(prev_inv_usd) <= 1e-6 or (prev_inv_usd * new_inv_usd < 0.0):
+                next_inv_open_ms = ts_ms
+            else:
+                next_inv_open_ms = prev_inv_open_ms if prev_inv_open_ms > 0 else ts_ms
 
             summaries[coin] = {
                 "coin": coin,
@@ -7822,8 +6928,12 @@ def run_mm_paper_queue_tick(
                 "quote_placed_ms": next_quote_placed_ms,
                 "lead_pull_saved_bps": new_saved_bps,
                 "avg_half_spread_bps": round(half_sp_bps, 2),
+                "bid_half_spread_bps": round(float(dec.bid_half_spread_bps), 4),
+                "ask_half_spread_bps": round(float(dec.ask_half_spread_bps), 4),
+                "signed_vpin": round(coin_signed_vpin, 4),
                 "median_book_spread_bps": round(book_half_sp_bps * 2.0, 2),
                 "inventory_usd": round(new_inv_usd, 2),
+                **({"inventory_open_ts_ms": next_inv_open_ms} if next_inv_open_ms is not None else {}),
                 "arrival_progress": round(new_progress, 4),
                 "calibrated_adverse_bps": round(cal_adverse_cap, 3),
                 "depth_toxicity_bps": round(depth_tox_bps, 4),
@@ -7884,27 +6994,28 @@ def run_mm_paper_queue_tick(
                 ),
                 **({"tkan_state": tkan_state_out} if tkan_state_out is not None else {}),
             }
+            if toxic_eviction_enabled and coin not in toxic_evicted_coins:
+                upd_row = summaries[coin]
+                upd_mk60_raw = upd_row.get("vw_markout_60s_bps")
+                if upd_mk60_raw is None:
+                    upd_mk60_raw = upd_row.get("realized_vw_markout_60s_bps")
+                post_tox = evaluate_toxic_coin_eviction(
+                    coin,
+                    vw_markout_60s_bps=float(upd_mk60_raw) if upd_mk60_raw is not None else 0.0,
+                    vw_markout_1s_bps=float(upd_row.get("vw_markout_1s_bps") or 0.0),
+                    fills=int(upd_row.get("fills_count") or 0),
+                    adverse_fills=int(upd_row.get("adverse_fills_count") or 0),
+                )
+                if post_tox.evicted:
+                    toxic_evicted_coins[coin] = post_tox.reason
+                    summaries[coin]["paused"] = True
+                    summaries[coin]["halt_reason"] = f"toxic_coin_evicted:{post_tox.reason}"
     finally:
         if own_client and http_client is not None:
             http_client.close()
 
-    from hl_quant.hl_diagnostics_doctor import compute_config_hash, current_build_sha
-
     # Update rolling fill toxicity buckets by America/New_York equity session (DST-aware) and volatility regime
-    dt_utc = datetime.fromtimestamp(ts_ms / 1000.0, tz=timezone.utc)
-    dt_ny = dt_utc.astimezone(_US_EASTERN_TZ) if _US_EASTERN_TZ is not None else dt_utc
-    ny_hm = dt_ny.hour * 60 + dt_ny.minute
-    utc_hm = dt_utc.hour * 60 + dt_utc.minute
-    if dt_ny.weekday() >= 5:
-        session_bucket = "weekend"
-    elif 9 * 60 + 30 <= ny_hm < 10 * 60 + 30:
-        session_bucket = "us_open"
-    elif 10 * 60 + 30 <= ny_hm < 16 * 60:
-        session_bucket = "us_regular"
-    elif 0 <= utc_hm < 8 * 60:
-        session_bucket = "asia"
-    else:
-        session_bucket = "off_hours"
+    session_bucket = tick_session_bucket
 
     tox_by_session = dict(prev_doc.get("toxicity_by_session") or {}) if isinstance(prev_doc.get("toxicity_by_session"), dict) else {}
     tox_by_vol = dict(prev_doc.get("toxicity_by_vol_regime") or {}) if isinstance(prev_doc.get("toxicity_by_vol_regime"), dict) else {}
@@ -7931,19 +7042,107 @@ def run_mm_paper_queue_tick(
             vol_key = "high_vol" if sig_tau >= 20.0 else ("normal_vol" if sig_tau >= 8.0 else "low_vol")
             _upd_tox_bucket(tox_by_vol, vol_key, tick_mk5, tick_mk30, d_fills)
 
+    for _coin_k, _row in summaries.items():
+        if not isinstance(_row, dict):
+            continue
+        if int(_row.get("fills_count") or 0) <= 0 and int(_row.get("realized_60s_fills_count") or 0) <= 0:
+            for _mk_key in (
+                "vw_markout_1s_bps",
+                "vw_markout_5s_bps",
+                "vw_markout_15s_bps",
+                "vw_markout_30s_bps",
+                "vw_markout_60s_bps",
+                "synthetic_vw_markout_60s_bps",
+            ):
+                if _mk_key in _row:
+                    _row[_mk_key] = 0.0
+            _row["realized_vw_markout_60s_bps"] = None
+            _row["markout_60s_source"] = "no_fills"
+
     base_cap = float(prev_doc.get("starting_capital_usd") or starting_capital_usd)
     tot_pnl = sum(float(s.get("net_pnl_usd") or 0.0) for s in summaries.values() if isinstance(s, dict))
     eq_usd = round(base_cap + tot_pnl, 2)
+    if toxic_eviction_enabled:
+        for sum_c, sum_row in summaries.items():
+            if not isinstance(sum_row, Mapping):
+                continue
+            coin_name = str(sum_row.get("coin") or sum_c).strip()
+            if not coin_name or coin_name in toxic_evicted_coins:
+                continue
+            mk60_v = sum_row.get("vw_markout_60s_bps")
+            if mk60_v is None:
+                mk60_v = sum_row.get("realized_vw_markout_60s_bps")
+            tox_check = evaluate_toxic_coin_eviction(
+                coin_name,
+                vw_markout_60s_bps=float(mk60_v) if mk60_v is not None else 0.0,
+                vw_markout_1s_bps=float(sum_row.get("vw_markout_1s_bps") or 0.0),
+                fills=int(sum_row.get("fills_count") or 0),
+                adverse_fills=int(sum_row.get("adverse_fills_count") or 0),
+            )
+            if tox_check.evicted:
+                toxic_evicted_coins[coin_name] = tox_check.reason
+    eff_active_universe = (
+        [
+            c
+            for c in eff_coins_list
+            if c not in toxic_evicted_coins
+            and (
+                c not in backfilled_liquid_fallbacks
+                or (isinstance(summaries.get(c), dict) and not bool(summaries[c].get("paused")))
+            )
+        ]
+        if toxic_eviction_enabled
+        else list(eff_coins_list)
+    )
+    # Synchronize hl_mm_universe.json atomically AFTER toxic eviction & liquid fallback backfilling
+    evicted_keys_post = {_canonicalize_coin(c).upper() for c in toxic_evicted_coins}
+    synced_active_paper: list[str] = []
+    seen_sync_paper: set[str] = set()
+    for c_p in (*eff_active_universe, *uni.get("active_paper_coins", ())):
+        c_key = _canonicalize_coin(str(c_p)).upper()
+        if not c_key or c_key in evicted_keys_post or c_key in seen_sync_paper:
+            continue
+        seen_sync_paper.add(c_key)
+        synced_active_paper.append(str(c_p))
+    synced_candidates: list[str] = []
+    seen_sync_cand: set[str] = set()
+    for c_k in (*eff_active_universe, *uni.get("candidate_coins", ())):
+        c_key = _canonicalize_coin(str(c_k)).upper()
+        if not c_key or c_key in evicted_keys_post or c_key in seen_sync_cand:
+            continue
+        seen_sync_cand.add(c_key)
+        synced_candidates.append(str(c_k))
+    synced_fresh = [
+        str(c_f)
+        for c_f in uni.get("fresh_calibrated_coins", ())
+        if _canonicalize_coin(str(c_f)).upper() not in evicted_keys_post
+    ]
+    _write_mm_universe_atomic(
+        data_root / "hl_mm_universe.json",
+        {
+            "observed_at_ms": ts_ms,
+            "active_coins": list(eff_active_universe),
+            "fresh_calibrated_coins": synced_fresh,
+            "active_paper_coins": synced_active_paper,
+            "candidate_coins": synced_candidates,
+            "toxic_evicted_coins": dict(toxic_evicted_coins),
+            "used_fresh_fallback": bool(uni.get("used_fresh_fallback", False)),
+            "hip3_growth_mode": bool(params.hip3_growth_mode),
+            "hip3_growth_only": bool(params.hip3_growth_only),
+            "require_fresh_calibration": bool(params.require_fresh_calibration),
+        },
+    )
     payload = {
         "mode": "paper_queue",
-        "build_sha": current_build_sha(),
+        "build_sha": cur_build_sha,
         "config_hash": compute_config_hash(params),
         "starting_capital_usd": base_cap,
         "equity_usd": eq_usd,
         "net_pnl_usd": round(tot_pnl, 4),
         "observed_at_ms": ts_ms,
         "observed_at_utc": obs_utc,
-        "active_universe": list(eff_coins),
+        "active_universe": eff_active_universe,
+        "toxic_evicted_coins": toxic_evicted_coins,
         "tkan_weights_loaded": any(bool(s.get("tkan_weights_loaded")) for s in summaries.values() if isinstance(s, dict)),
         "toxicity_by_session": tox_by_session,
         "toxicity_by_vol_regime": tox_by_vol,
@@ -8016,8 +7215,8 @@ async def run_mm_paper_ws_loop(
     eff_params = params if params is not None else ASParams.retargeted_hip3_growth(hip3_growth_only=True)
     horizon_s = max(3.0, float(eff_params.horizon_sec))
     eff_refresh_ms = max(50.0, min(500.0, float(quote_refresh_ms)))
-    if params.max_quote_age_sec > 0.0:
-        eff_refresh_ms = min(eff_refresh_ms, min(2.0, float(params.max_quote_age_sec)) * 1000.0)
+    if eff_params.max_quote_age_sec > 0.0:
+        eff_refresh_ms = min(eff_refresh_ms, min(2.0, float(eff_params.max_quote_age_sec)) * 1000.0)
     eff_flush_sec = max(0.5, float(state_flush_sec))
     eff_parquet_flush_sec = max(eff_flush_sec, float(parquet_flush_sec))
     eff_max_tick_rows = max(1, int(max_tick_rows))
@@ -8038,6 +7237,29 @@ async def run_mm_paper_ws_loop(
         except Exception:
             prev_doc = {}
     summaries: dict[str, dict[str, Any]] = dict(prev_doc.get("summaries") or {})
+    _reset_legacy_quote_lifetimes_on_build_change(
+        summaries,
+        prev_build_sha=str(prev_doc.get("build_sha") or "").strip(),
+        cur_build_sha=ws_build_sha,
+        had_prev_doc=bool(prev_doc),
+    )
+    for _coin_k, _row in summaries.items():
+        if not isinstance(_row, dict):
+            continue
+        if int(_row.get("fills_count") or 0) <= 0 and int(_row.get("realized_60s_fills_count") or 0) <= 0:
+            for _mk_key in (
+                "vw_markout_1s_bps",
+                "vw_markout_5s_bps",
+                "vw_markout_15s_bps",
+                "vw_markout_30s_bps",
+                "vw_markout_60s_bps",
+                "synthetic_vw_markout_60s_bps",
+            ):
+                if _mk_key in _row:
+                    _row[_mk_key] = 0.0
+            _row["realized_vw_markout_60s_bps"] = None
+            _row["markout_60s_source"] = "no_fills"
+
     base_cap = float(prev_doc.get("starting_capital_usd") or starting_capital_usd)
 
     cal_map: dict[str, dict[str, Any]] = {}
@@ -8245,7 +7467,7 @@ async def run_mm_paper_ws_loop(
         )
 
         cal_coin = cal_map.get(coin) if isinstance(cal_map.get(coin), dict) else None
-        cal_ok = bool(cal_coin and cal_coin.get("calibration_ok"))
+        cal_ok = bool(cal_coin and is_calibration_entry_healthy(cal_coin))
         cal_min_half = float(cal_coin.get("implied_min_half_spread_bps") or 0.0) if cal_ok else 0.0
         raw_cal_adv = float((cal_coin or {}).get("adverse_term_bps") or 0.0)
         cal_adverse_cap = raw_cal_adv if (cal_ok or (cal_coin is not None and raw_cal_adv > 0.0)) else 1.0
@@ -8775,7 +7997,7 @@ async def run_mm_paper_ws_loop(
         new_mk = (
             ((prev_mk * prev_fill_vol) + (realized_markout_bps * fill_notional)) / new_fill_vol
             if (fill_notional > 0.0 and new_fill_vol > 0.0)
-            else prev_mk
+            else (prev_mk if new_fills > 0 else 0.0)
         )
         mk_1s = eff_fill_sp_bps - eff_maker_fee - (adverse_cost_bps * math.sqrt(1.0 / 5.0))
         mk_15s = eff_fill_sp_bps - eff_maker_fee - (adverse_cost_bps * math.sqrt(15.0 / 5.0))
@@ -8783,6 +8005,8 @@ async def run_mm_paper_ws_loop(
         mk_60s = eff_fill_sp_bps - eff_maker_fee - (adverse_cost_bps * math.sqrt(60.0 / 5.0))
 
         def _upd_ws_mk(key: str, cur_v: float) -> float:
+            if new_fills <= 0:
+                return 0.0
             raw_prev = prev_s.get(key)
             if raw_prev is not None:
                 pv = float(raw_prev)
@@ -8823,6 +8047,7 @@ async def run_mm_paper_ws_loop(
             mid_px=mid,
             new_fills=ws_new_pending_60s,
             synthetic_vw_60s_bps=synth_ws_60s,
+            total_fills_count=new_fills,
         )
         ws_challengers = _update_model_challengers(
             prev_s,
@@ -8868,8 +8093,14 @@ async def run_mm_paper_ws_loop(
             "fill_ratio_ask_pct": round((new_ask_fills / prev_ask_q) * 100.0, 2) if prev_ask_q > 0 else 0.0,
             "quote_lifetime_p50_ms": quote_lifetime_p50_ms,
             "quote_lifetimes_ms": list(lifetimes_by_coin[coin][-32:]),
+            "quote_placed_ms": (
+                int(resting_quotes[coin]["placed_ms"]) if coin in resting_quotes else None
+            ),
             "lead_pull_saved_bps": new_saved_bps,
             "avg_half_spread_bps": round(eff_fill_sp_bps, 2),
+            "bid_half_spread_bps": round(float(dec.bid_half_spread_bps), 4),
+            "ask_half_spread_bps": round(float(dec.ask_half_spread_bps), 4),
+            "signed_vpin": round(signed_vpin, 4),
             "inventory_usd": round(new_inv_usd, 2),
             "arrival_progress": round(float(ws_touch_prog.get(coin, 0.0)), 4),
             "calibrated_adverse_bps": round(cal_adverse_cap, 3),
