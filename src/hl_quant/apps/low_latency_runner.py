@@ -42,6 +42,7 @@ from hl_quant.apps.low_latency_calibration import (
     ingest_calibration_to_factor_store,
     load_tkan_engines_from_disk,
     merge_unified_mm_universe,
+    reconcile_live_startup_orders,
     reconcile_paper_adapter_on_boot,
 )
 from hl_quant.data.market_data_bus import (
@@ -293,6 +294,7 @@ class LowLatencyExecutionRunner:
         self._spread_hysteresis = CompressedSpreadHysteresis()
         self._live_inventory = LiveInventoryTracker()
         self.last_decisions: dict[str, MMQuoteDecision] = {}
+        self._live_startup_reconciled: bool = False
 
         if self._explicit_tkan_forecasters:
             for c_tk, fc_obj in self._explicit_tkan_forecasters.items():
@@ -854,7 +856,17 @@ class LowLatencyExecutionRunner:
                     stale_cancelled_pre += self._cancel_coin_quote(active_coin)
                     self._decision_cache.pop(active_coin, None)
 
-        # 2. Match resting paper L2 quotes against live trades & BBO crossings BEFORE repricing
+        # 2. Reconcile surviving live orders on first live tick (adopt unconfirmed cancels before quoting)
+        if not self._live_startup_reconciled and not self.config.dry_run and self.execution_core is not None and not isinstance(self.execution_core.adapter, PaperL2QueueAdapter):
+            unconf, c_boot, boot_err = reconcile_live_startup_orders(
+                self.execution_core, self._live_inventory.live_open_orders, target_coins=target_coins
+            )
+            if boot_err is not None:
+                return self._make_halt_report(t0_ns=t0_ns, ts_ms=ts_ms, seq=snap.seq, reason=boot_err, stale_cancelled=stale_cancelled_pre)
+            stale_cancelled_pre += c_boot
+            for c_surv, rem_orders in unconf.items():
+                self._active_quotes[c_surv] = _ActiveQuoteState(coin=c_surv, quoted_ts_ms=ts_ms, bid_px=None, ask_px=None, bid_sz=0.0, ask_sz=0.0, resting_orders=rem_orders, cancel_pending=True)
+            self._live_startup_reconciled = True
         self._advance_paper_fills(snap, ts_ms)
 
         # 3. Sub-2s MM quote refresh loop

@@ -774,8 +774,13 @@ def _restore_shadow_exec_adapter(
     if saved is None or int(saved.get("schema_version") or 0) != 1:
         return adapter, meta_state
     saved_init_eq = _opt_finite_float(saved.get("initial_equity_usd"))
-    if saved_init_eq is None or abs(saved_init_eq - float(equity_usd)) > 1e-2:
+    if saved_init_eq is None or saved_init_eq <= 0.0:
         return adapter, meta_state
+    adapter = PaperL2QueueAdapter(
+        initial_equity_usd=saved_init_eq,
+        meta=meta,
+        strategy_id="unified_portfolio_shadow",
+    )
     try:
         adapter.cash_usd = float(saved["cash_usd"])
         adapter.realized_pnl_usd = float(saved.get("realized_pnl_usd", 0.0))
@@ -818,7 +823,7 @@ def _restore_shadow_exec_adapter(
         meta_state["last_ts_ms"] = int(last_ts) if last_ts is not None else None
         meta_state["total_fills_count"] = max(len(adapter.fills), int(saved.get("total_fills_count") or len(adapter.fills)))
         hwm = _opt_finite_float(saved.get("high_water_mark_usd"))
-        meta_state["high_water_mark_usd"] = max(float(equity_usd), hwm) if hwm is not None else float(equity_usd)
+        meta_state["high_water_mark_usd"] = max(float(saved_init_eq), hwm) if hwm is not None else float(saved_init_eq)
     except (KeyError, TypeError, ValueError):
         return (
             PaperL2QueueAdapter(
@@ -2405,12 +2410,63 @@ def run_unified_portfolio_tick(
     )
     structural_netting = _compute_structural_netting(adjusted_intents)
 
+    # Recover persisted HLP holdings and active 96h lockup lots from previous unified state
+    prev_state_doc = _read_json_mapping(state_path) or {}
+    prev_treasury = prev_state_doc.get("treasury") if isinstance(prev_state_doc.get("treasury"), Mapping) else {}
+    lockup_ms = int(round(max(0.0, float(eff_treasury_cfg.hlp_lockup_hours)) * 3_600_000.0))
+    hlp_lots: list[dict[str, Any]] = []
+    raw_lots = prev_treasury.get("hlp_lots")
+    if isinstance(raw_lots, list):
+        for lot in raw_lots:
+            if not isinstance(lot, Mapping):
+                continue
+            amt = _opt_finite_float(lot.get("amount_usd"))
+            dep_ts = _opt_finite_float(lot.get("deposited_at_ms"))
+            if amt is not None and amt > 1e-6 and dep_ts is not None and dep_ts > 0.0:
+                hlp_lots.append({"deposited_at_ms": int(dep_ts), "amount_usd": float(amt)})
+    else:
+        prev_hlp_v = _opt_finite_float(prev_treasury.get("hlp_vault_usd"))
+        prev_obs = _opt_finite_float(prev_state_doc.get("observed_at_ms"))
+        if prev_hlp_v is not None and prev_hlp_v > 1e-6:
+            hlp_lots.append({"deposited_at_ms": int(prev_obs if prev_obs and prev_obs > 0.0 else ts_ms), "amount_usd": float(prev_hlp_v)})
+    prev_hlp_usd = sum(float(lot["amount_usd"]) for lot in hlp_lots)
+    prev_hlp_locked_usd = sum(
+        float(lot["amount_usd"])
+        for lot in hlp_lots
+        if lockup_ms > 0 and (ts_ms - int(lot["deposited_at_ms"])) < lockup_ms
+    )
+
     treasury = CentralTreasuryEngine(cfg=eff_treasury_cfg, registry=reg)
     alloc = treasury.allocate(
         equity_usd=eff_equity_usd,
         net_positions_usd=opt_res.target_notionals_usd,
+        current_hlp_usd=prev_hlp_usd,
+        hlp_locked_usd=prev_hlp_locked_usd,
         data_root=root,
         now_ms=ts_ms,
+    )
+    target_hlp_usd = max(0.0, float(alloc.hlp_vault_usd))
+    updated_hlp_lots: list[dict[str, Any]] = [dict(lot) for lot in hlp_lots]
+    if target_hlp_usd > prev_hlp_usd + 1e-4:
+        updated_hlp_lots.append({"deposited_at_ms": int(ts_ms), "amount_usd": round(target_hlp_usd - prev_hlp_usd, 2)})
+    elif target_hlp_usd < prev_hlp_usd - 1e-4:
+        to_redeem = prev_hlp_usd - target_hlp_usd
+        # Redeem oldest unlocked lots first (FIFO), then locked only if forced
+        next_lots: list[dict[str, Any]] = []
+        for lot in sorted(updated_hlp_lots, key=lambda x: int(x["deposited_at_ms"])):
+            amt = float(lot["amount_usd"])
+            is_locked = lockup_ms > 0 and (ts_ms - int(lot["deposited_at_ms"])) < lockup_ms
+            if not is_locked and to_redeem > 1e-6:
+                take = min(amt, to_redeem)
+                amt -= take
+                to_redeem -= take
+            if amt > 1e-4:
+                next_lots.append({"deposited_at_ms": int(lot["deposited_at_ms"]), "amount_usd": round(amt, 2)})
+        updated_hlp_lots = next_lots
+    post_hlp_locked_usd = sum(
+        float(lot["amount_usd"])
+        for lot in updated_hlp_lots
+        if lockup_ms > 0 and (ts_ms - int(lot["deposited_at_ms"])) < lockup_ms
     )
 
     shadow_exec = _simulate_shadow_paper_execution(
@@ -2553,6 +2609,8 @@ def run_unified_portfolio_tick(
             "tier0_lending_usd": round(float(alloc.tier0_lending_usd), 2),
             "yield_stack_usd": round(float(alloc.yield_stack_usd), 2),
             "hlp_vault_usd": round(float(alloc.hlp_vault_usd), 2),
+            "hlp_locked_usd": round(float(post_hlp_locked_usd), 2),
+            "hlp_lots": updated_hlp_lots,
             "unswept_cash_pct": round(float(alloc.unswept_cash_pct), 6),
             "hlp_weight": round(float(alloc.weights.get("hlp_vault", 0.0)), 6),
             "blended_idle_apr_pct": round(float(alloc.blended_idle_apr_pct), 4),

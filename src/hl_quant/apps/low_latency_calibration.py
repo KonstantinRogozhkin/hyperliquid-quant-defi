@@ -700,13 +700,13 @@ def fetch_testnet_account_positions(
     return dict(acct.positions_sz) if acct is not None else None
 
 
-def fetch_testnet_live_account_snapshot(
+def fetch_testnet_live_account_bundle(
     account_address: str,
     *,
     coins: Sequence[str] | None = None,
     timeout_s: float = 3.0,
-) -> Any | None:
-    """Fetch a live hard-pinned Testnet ``AccountSnapshot`` (equity, free margin, perp + HIP-3 positions)."""
+) -> tuple[Any, dict[str, Any]] | None:
+    """Fetch hard-pinned Testnet ``(AccountSnapshot, hip3_dex_accounts)`` (positions, open orders, per-DEX margin)."""
     addr = str(account_address or "").strip()
     if not addr:
         return None
@@ -720,21 +720,19 @@ def fetch_testnet_live_account_snapshot(
     try:
         import httpx
         from hl_quant.hl_testnet_executor import TESTNET_API_URL, fetch_testnet_account
+        from hl_quant.risk.violations import AccountSnapshot
 
         with httpx.Client(timeout=timeout_s) as client:
             acct = fetch_testnet_account(client, addr)
             if not hip3_dexes:
-                return acct
+                return acct, {}
             merged_pos = dict(acct.positions_sz)
             merged_ntl = dict(acct.position_notional_usd)
             merged_oo: list[dict[str, Any]] = [dict(o) for o in (acct.open_orders or []) if isinstance(o, Mapping)]
-            seen_oids: set[int] = set()
-            for o in merged_oo:
-                if o.get("oid") is not None:
-                    try:
-                        seen_oids.add(int(o["oid"]))
-                    except (TypeError, ValueError):
-                        pass
+            seen_oids: set[int] = {
+                int(o["oid"]) for o in merged_oo if o.get("oid") is not None and str(o["oid"]).lstrip("-").isdigit()
+            }
+            dex_accounts: dict[str, Any] = {}
             for dex in hip3_dexes:
                 resp = client.post(
                     f"{TESTNET_API_URL}/info",
@@ -746,36 +744,37 @@ def fetch_testnet_live_account_snapshot(
                 if not isinstance(payload, Mapping):
                     return None
                 raw_positions = payload.get("assetPositions")
-                if raw_positions is None:
-                    pass
-                elif not isinstance(raw_positions, list):
+                if raw_positions is not None and not isinstance(raw_positions, list):
                     return None
-                else:
-                    for row in raw_positions:
-                        if not isinstance(row, Mapping):
-                            continue
-                        pos = row.get("position") if isinstance(row.get("position"), Mapping) else row
-                        coin = str(pos.get("coin") or "").strip()
-                        if not coin:
-                            continue
-                        if ":" not in coin:
-                            coin = f"{dex}:{coin}"
+                dex_pos: dict[str, float] = {}
+                dex_ntl: dict[str, float] = {}
+                for row in raw_positions or ():
+                    if not isinstance(row, Mapping):
+                        continue
+                    pos = row.get("position") if isinstance(row.get("position"), Mapping) else row
+                    coin = str(pos.get("coin") or "").strip()
+                    if not coin:
+                        continue
+                    if ":" not in coin:
+                        coin = f"{dex}:{coin}"
+                    try:
+                        szi = float(pos.get("szi", 0.0))
+                    except (TypeError, ValueError):
+                        continue
+                    if math.isfinite(szi) and abs(szi) > 1e-12:
+                        merged_pos[coin] = szi
+                        dex_pos[coin] = szi
                         try:
-                            szi = float(pos.get("szi", 0.0))
+                            pval = abs(float(pos.get("positionValue", 0.0) or 0.0))
+                            if pval <= 0.0:
+                                pval = abs(szi) * abs(float(pos.get("entryPx", 0.0) or 0.0))
+                            if math.isfinite(pval) and pval > 0.0:
+                                signed_v = math.copysign(pval, szi)
+                                merged_ntl[coin] = signed_v
+                                dex_ntl[coin] = signed_v
                         except (TypeError, ValueError):
-                            continue
-                        if math.isfinite(szi) and abs(szi) > 1e-12:
-                            merged_pos[coin] = szi
-                            try:
-                                pval = abs(float(pos.get("positionValue", 0.0) or 0.0))
-                                if pval <= 0.0:
-                                    pval = abs(szi) * abs(float(pos.get("entryPx", 0.0) or 0.0))
-                                if math.isfinite(pval) and pval > 0.0:
-                                    merged_ntl[coin] = math.copysign(pval, szi)
-                            except (TypeError, ValueError):
-                                pass
+                            pass
 
-                # Fetch & merge open orders for this HIP-3 dex (fail closed if open-order coverage fails).
                 dex_orders: list[Any] | None = None
                 for oo_type in ("frontendOpenOrders", "openOrders"):
                     try:
@@ -792,6 +791,7 @@ def fetch_testnet_live_account_snapshot(
                         continue
                 if dex_orders is None:
                     return None
+                dex_oo: list[dict[str, Any]] = []
                 for row in dex_orders:
                     if not isinstance(row, Mapping):
                         continue
@@ -799,6 +799,7 @@ def fetch_testnet_live_account_snapshot(
                     o_coin = str(o_copy.get("coin") or "").strip()
                     if o_coin and ":" not in o_coin:
                         o_copy["coin"] = f"{dex}:{o_coin}"
+                    dex_oo.append(o_copy)
                     raw_oid = o_copy.get("oid")
                     if raw_oid is not None:
                         try:
@@ -809,14 +810,93 @@ def fetch_testnet_live_account_snapshot(
                         except (TypeError, ValueError):
                             pass
                     merged_oo.append(o_copy)
-            return replace(
-                acct,
-                positions_sz=merged_pos,
-                position_notional_usd=merged_ntl,
-                open_orders=merged_oo,
+
+                margin = payload.get("marginSummary") if isinstance(payload.get("marginSummary"), Mapping) else {}
+                try:
+                    dex_eq = float(margin.get("accountValue", 0.0) or 0.0)
+                    dex_used = float(margin.get("totalMarginUsed", 0.0) or 0.0)
+                except (TypeError, ValueError):
+                    dex_eq, dex_used = 0.0, 0.0
+                dex_accounts[dex] = AccountSnapshot(
+                    equity_usd=dex_eq,
+                    free_margin_usd=max(0.0, dex_eq - dex_used),
+                    positions_sz=dex_pos,
+                    open_orders=dex_oo,
+                    observed_at_ms=acct.observed_at_ms,
+                    position_notional_usd=dex_ntl,
+                    perps_equity_usd=dex_eq,
+                    is_unified=bool(acct.is_unified),
+                )
+            return (
+                replace(acct, positions_sz=merged_pos, position_notional_usd=merged_ntl, open_orders=merged_oo),
+                dex_accounts,
             )
     except Exception:
         return None
+
+
+def fetch_testnet_live_account_snapshot(
+    account_address: str,
+    *,
+    coins: Sequence[str] | None = None,
+    timeout_s: float = 3.0,
+) -> Any | None:
+    """Fetch a live hard-pinned Testnet ``AccountSnapshot`` (equity, free margin, perp + HIP-3 positions/orders)."""
+    bundle = fetch_testnet_live_account_bundle(account_address, coins=coins, timeout_s=timeout_s)
+    return bundle[0] if bundle is not None else None
+
+
+def reconcile_live_startup_orders(
+    execution_core: Any,
+    live_open_orders: Sequence[Mapping[str, Any]] | None,
+    *,
+    target_coins: Sequence[str],
+) -> tuple[dict[str, list[tuple[int, str]]], int, str | None]:
+    """Cancel surviving runner-owned live orders on startup; return ``(unconfirmed_by_coin, cancelled_coins, halt_err)``."""
+    if live_open_orders is None:
+        return {}, 0, "live_startup_reconciliation_unavailable"
+    target_set = set(target_coins)
+    ledger_cloids: set[str] = set()
+    if getattr(execution_core, "ledger", None) is not None:
+        try:
+            ledger_cloids = {
+                o.cloid
+                for o in execution_core.ledger.get_open_orders(venue=execution_core.adapter.mode)
+                if o.strategy_id == execution_core.strategy_id
+            }
+        except Exception:
+            ledger_cloids = set()
+    by_coin: dict[str, list[tuple[int, str]]] = {}
+    for row in live_open_orders:
+        if not isinstance(row, Mapping):
+            continue
+        coin = str(row.get("coin") or "").strip()
+        raw_oid = row.get("oid")
+        cloid = str(row.get("cloid") or "").strip()
+        if not coin or raw_oid is None:
+            continue
+        if coin not in target_set and (not cloid or cloid not in ledger_cloids):
+            continue
+        try:
+            oid_i = int(raw_oid)
+        except (TypeError, ValueError):
+            continue
+        by_coin.setdefault(coin, []).append((oid_i, cloid))
+
+    unconfirmed: dict[str, list[tuple[int, str]]] = {}
+    cancelled_coins = 0
+    for coin, orders in by_coin.items():
+        payload = [{"coin": coin, "oid": oid, "cloid": cl} for oid, cl in orders]
+        try:
+            envs = execution_core.adapter.cancel_all_open_orders(payload, fast=True)
+            rem = extract_unconfirmed_cancel_orders(orders, envs)
+        except Exception:
+            rem = list(orders)
+        if rem:
+            unconfirmed[coin] = rem
+        else:
+            cancelled_coins += 1
+    return unconfirmed, cancelled_coins, None
 
 
 def _load_hwm_and_capital_base(data_root: Path | None) -> tuple[float, float | None]:
@@ -858,10 +938,16 @@ class LiveInventoryTracker:
         self.timeout_s = max(0.5, float(timeout_s))
         self._risk_limits = risk_limits
         self._account: Any | None = None
+        self._dex_accounts: dict[str, Any] = {}
         self._last_ok_ms: int | None = None
         self._covered_dexes: frozenset[str] = frozenset()
         self._high_water_mark_usd: float = 0.0
         self._live_open_oids: frozenset[int] | None = None
+        self._live_open_orders: list[dict[str, Any]] | None = None
+
+    @property
+    def live_open_orders(self) -> list[dict[str, Any]] | None:
+        return list(self._live_open_orders) if self._live_open_orders is not None else None
 
     def reconcile_live_resting_orders(
         self,
@@ -887,7 +973,7 @@ class LiveInventoryTracker:
         ts_ms: int,
         *,
         coins: Sequence[str] | None = None,
-    ) -> Any | None:
+    ) -> tuple[Any, dict[str, Any]] | None:
         inner = getattr(adapter, "_inner", None)
         for cand in (adapter, inner):
             if cand is None:
@@ -904,10 +990,11 @@ class LiveInventoryTracker:
                 except Exception:
                     acct = None
                 if acct is not None and hasattr(acct, "equity_usd") and hasattr(acct, "free_margin_usd") and isinstance(getattr(acct, "positions_sz", None), Mapping):
-                    return acct
+                    dex_map = getattr(acct, "dex_accounts", None)
+                    return acct, dict(dex_map) if isinstance(dex_map, Mapping) else {}
         addr = getattr(adapter, "account_address", None) or getattr(inner, "account_address", None)
         if addr:
-            return fetch_testnet_live_account_snapshot(str(addr), coins=coins, timeout_s=self.timeout_s)
+            return fetch_testnet_live_account_bundle(str(addr), coins=coins, timeout_s=self.timeout_s)
         return None
 
     def resolve(
@@ -938,23 +1025,27 @@ class LiveInventoryTracker:
             and dexes_covered
             and 0 <= (ts_ms - self._last_ok_ms) <= self.refresh_ttl_ms
         ):
-            fresh = self._query_adapter_account(execution_core.adapter, ts_ms, coins=coins)
-            if fresh is not None:
+            fresh_bundle = self._query_adapter_account(execution_core.adapter, ts_ms, coins=coins)
+            if fresh_bundle is not None:
+                fresh, fresh_dex_accts = fresh_bundle
                 acct = fresh
                 self._account = fresh
+                self._dex_accounts = fresh_dex_accts
                 self._last_ok_ms = int(ts_ms)
                 self._covered_dexes = req_dexes
                 raw_oo = getattr(fresh, "open_orders", None)
                 if isinstance(raw_oo, list):
+                    self._live_open_orders = [dict(r) for r in raw_oo if isinstance(r, Mapping)]
                     oids_set: set[int] = set()
-                    for row in raw_oo:
-                        if isinstance(row, Mapping) and row.get("oid") is not None:
+                    for row in self._live_open_orders:
+                        if row.get("oid") is not None:
                             try:
                                 oids_set.add(int(row["oid"]))
                             except (TypeError, ValueError):
                                 pass
                     self._live_open_oids = frozenset(oids_set)
                 else:
+                    self._live_open_orders = None
                     self._live_open_oids = None
             elif not (
                 acct is not None
@@ -963,9 +1054,11 @@ class LiveInventoryTracker:
                 and 0 <= (ts_ms - self._last_ok_ms) <= self.max_stale_ms
             ):
                 self._account = None
+                self._dex_accounts = {}
                 self._last_ok_ms = None
                 self._covered_dexes = frozenset()
                 self._live_open_oids = None
+                self._live_open_orders = None
                 return None, "live_inventory_unavailable"
 
         # Enforce shared account-risk kill switch (drawdown, capital floor, free margin, gross leverage).
@@ -984,16 +1077,42 @@ class LiveInventoryTracker:
         disk_hwm, cap_base = _load_hwm_and_capital_base(data_root)
         eq_val = float(eff_acct.equity_usd) if math.isfinite(float(eff_acct.equity_usd)) else 0.0
         self._high_water_mark_usd = max(self._high_water_mark_usd, disk_hwm, eq_val if eq_val > 0.0 else 0.0)
-        violations = check_kill_switch(
-            eff_acct,
-            {},
-            eff_bbo,
-            eff_limits,
-            high_water_mark_usd=self._high_water_mark_usd,
-            now_ms=ts_ms,
-            retained_coins=set(eff_acct.positions_sz.keys()),
-            capital_base_usd=cap_base,
+        violations = list(
+            check_kill_switch(
+                eff_acct,
+                {},
+                eff_bbo,
+                eff_limits,
+                high_water_mark_usd=self._high_water_mark_usd,
+                now_ms=ts_ms,
+                retained_coins=set(eff_acct.positions_sz.keys()),
+                capital_base_usd=cap_base,
+            )
         )
+        # Standard Accounts margin each HIP-3 DEX independently: enforce per-DEX collateral/leverage checks too.
+        if not bool(getattr(eff_acct, "is_unified", True)) and req_dexes:
+            for dex in sorted(req_dexes):
+                dex_acct = self._dex_accounts.get(dex)
+                if dex_acct is None:
+                    violations.append(f"hip3_dex:{dex}:collateral_unavailable")
+                    continue
+                d_ntl = dict(getattr(dex_acct, "position_notional_usd", None) or {})
+                for c, sz in (dex_acct.positions_sz or {}).items():
+                    if abs(float(sz or 0.0)) > 1e-12 and abs(float(d_ntl.get(c, 0.0) or 0.0)) <= 1e-12:
+                        bbo_c = eff_bbo.get(c)
+                        if bbo_c is not None and bbo_c[0] > 0.0 and bbo_c[1] > 0.0:
+                            d_ntl[c] = float(sz) * (0.5 * (bbo_c[0] + bbo_c[1]))
+                d_eff = replace(dex_acct, position_notional_usd=d_ntl)
+                for dv in check_kill_switch(
+                    d_eff,
+                    {},
+                    eff_bbo,
+                    eff_limits,
+                    high_water_mark_usd=0.0,
+                    now_ms=ts_ms,
+                    retained_coins=set(d_eff.positions_sz.keys()),
+                ):
+                    violations.append(f"hip3_dex:{dex}:{dv}")
         eff_inv = inventory_by_coin if inventory_by_coin is not None else eff_acct.positions_sz
         if violations:
             return eff_inv, f"account_risk_gate:{','.join(violations)}"

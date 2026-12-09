@@ -1014,7 +1014,10 @@ def test_r4_p1_fetch_testnet_live_account_merges_hip3_open_orders_and_fails_clos
                 if dex == "xyz":
                     return _FakeResp(
                         200,
-                        {"assetPositions": [{"position": {"coin": "META", "szi": "2.0", "positionValue": "200.0"}}]},
+                        {
+                            "marginSummary": {"accountValue": "2000.0", "totalMarginUsed": "200.0"},
+                            "assetPositions": [{"position": {"coin": "META", "szi": "2.0", "positionValue": "200.0"}}],
+                        },
                     )
                 return _FakeResp(
                     200,
@@ -1099,3 +1102,226 @@ def test_r4_p2_promotion_gate_requires_measured_weight_parity_before_cutover() -
     assert verdict.status == "NOT_READY"
     assert verdict.eligible_for_cutover is False
     assert any("weight_l1_drift_unmeasured" in r for r in verdict.failed_reasons)
+
+
+# --------------------------------------------------------------------------- Round-5 P1 #1: HIP-3 Standard Account per-DEX collateral
+
+
+def test_r5_p1_hip3_standard_account_enforces_per_dex_collateral_risk_gate(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Standard Account with $10k free on native perps but $1k equity / $900 used on HIP-3 xyz must halt fail-closed."""
+    import httpx
+    from hl_quant.apps.low_latency_calibration import LiveInventoryTracker
+
+    class _FakeResp:
+        def __init__(self, status_code: int, payload: Any) -> None:
+            self.status_code = status_code
+            self._payload = payload
+
+        def raise_for_status(self) -> None:
+            return None
+
+        def json(self) -> Any:
+            return self._payload
+
+    class _FakeClient:
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            pass
+
+        def __enter__(self) -> _FakeClient:
+            return self
+
+        def __exit__(self, *args: Any) -> None:
+            return None
+
+        def post(self, url: str, *, json: dict[str, Any], timeout: float | None = None) -> _FakeResp:
+            req_type = str(json.get("type") or "")
+            dex = json.get("dex")
+            if req_type == "clearinghouseState":
+                if dex == "xyz":
+                    # Codex exact repro: $1,000 equity with $900 margin used (10% free < 20% gate)
+                    return _FakeResp(
+                        200,
+                        {
+                            "marginSummary": {"accountValue": "1000.0", "totalMarginUsed": "900.0"},
+                            "assetPositions": [{"position": {"coin": "META", "szi": "5.0", "positionValue": "500.0"}}],
+                        },
+                    )
+                return _FakeResp(
+                    200,
+                    {
+                        "marginSummary": {"accountValue": "10000.0", "totalMarginUsed": "0.0"},
+                        "withdrawable": "10000.0",
+                        "assetPositions": [],
+                    },
+                )
+            if req_type == "userAbstraction":
+                return _FakeResp(200, "standard")
+            if req_type == "spotClearinghouseState":
+                return _FakeResp(200, {"balances": []})
+            if req_type in {"frontendOpenOrders", "openOrders", "userFills"}:
+                return _FakeResp(200, [])
+            raise AssertionError(f"Unexpected info call: {json}")
+
+    monkeypatch.setattr(httpx, "Client", _FakeClient)
+
+    addr = "0x1111111111111111111111111111111111111111"
+    core_stub = type("_Core", (), {"adapter": type("_Ad", (), {"account_address": addr})()})()
+    tracker = LiveInventoryTracker(refresh_ttl_ms=1_000)
+    _, halt = tracker.resolve(core_stub, dry_run=False, inventory_by_coin=None, ts_ms=5_000, coins=["xyz:META"])
+    assert halt is not None
+    assert "hip3_dex:xyz:low_free_margin" in halt
+
+
+# --------------------------------------------------------------------------- Round-5 P1 #2: Reconcile surviving live quotes on restart
+
+
+def test_r5_p1_live_runner_reconciles_surviving_exchange_orders_on_restart(tmp_path: Path) -> None:
+    """Restarted live runner must reconcile/cancel surviving exchange orders before placing replacements."""
+    t0 = 1_796_700_000_000
+    coin = "xyz:META"
+
+    class _SurvivingOrdersAdapter:
+        mode = "testnet_live"
+        api_url = TESTNET_API_URL
+        is_agent_wallet = True
+
+        def __init__(self, *, fail_cancel: bool) -> None:
+            self.fail_cancel = fail_cancel
+            self.open_orders = [{"coin": coin, "oid": 901}, {"coin": coin, "oid": 902}]
+            self.submitted: list[Any] = []
+            self.cancel_calls: list[list[dict[str, Any]]] = []
+            self._oid = 950
+
+        def fetch_account(self, ts_ms: int | None = None) -> AccountSnapshot:
+            return AccountSnapshot(
+                equity_usd=10_000.0,
+                free_margin_usd=8_000.0,
+                positions_sz={},
+                open_orders=list(self.open_orders),
+                observed_at_ms=int(ts_ms or t0),
+            )
+
+        def place_alo_order(self, order: Any) -> dict[str, Any]:
+            self._oid += 1
+            self.submitted.append(order)
+            return {"mode": "testnet_live", "response": {"status": "ok", "response": {"data": {"statuses": [{"resting": {"oid": self._oid}}]}}}}
+
+        def place_ioc_order(self, order: Any) -> dict[str, Any]:
+            return self.place_alo_order(order)
+
+        def place_bulk_alo_orders(self, orders: list[Any]) -> list[dict[str, Any]]:
+            return [self.place_alo_order(o) for o in orders]
+
+        def modify_bulk_alo_orders(self, modifications: list[tuple[int, Any]]) -> list[dict[str, Any]]:
+            return [{"status": "ok"} for _ in modifications]
+
+        def cancel_all_open_orders(self, open_orders: list[dict[str, Any]], *, fast: bool = False) -> list[dict[str, Any]]:
+            self.cancel_calls.append(list(open_orders))
+            if self.fail_cancel:
+                return [{"mode": "testnet_live", "requests": open_orders, "response": {"status": "err", "response": "busy"}}]
+            cancelled = {int(o["oid"]) for o in open_orders}
+            self.open_orders = [o for o in self.open_orders if int(o["oid"]) not in cancelled]
+            return [{"mode": "testnet_live", "requests": open_orders, "response": {"status": "ok", "response": {"type": "cancel", "data": {"statuses": ["success" for _ in open_orders]}}}}]
+
+        def set_leverage(self, coin_c: str, leverage: int, *, is_cross: bool = False) -> dict[str, Any]:
+            return {"status": "ok"}
+
+    # Case A: Cancel fails on startup -> surviving OIDs [901, 902] adopted as cancel_pending, ZERO replacements placed,
+    # and subsequent ws_disconnected halt retries and cancels [901, 902]!
+    ad_fail = _SurvivingOrdersAdapter(fail_cancel=True)
+    r_fail = LowLatencyExecutionRunner(
+        config=LowLatencyRunnerConfig(dry_run=False, hip3_growth_only=True),
+        execution_core=ExecutionCore(adapter=ad_fail, strategy_id="mm_restart"),  # type: ignore[arg-type]
+        mm_coins=[coin],
+        as_params_by_coin={coin: ASParams(gamma=0.1, kappa=1.5, max_inventory_usd=1_000.0, base_order_usd=200.0, min_half_spread_bps=2.0)},
+    )
+    rep1 = r_fail.on_snapshot(_make_snap(coin, 100.0, t0, seq=1), now_ms=t0)
+    assert rep1.orders_submitted == 0
+    assert ad_fail.submitted == []
+    assert r_fail.active_quotes[coin]["oids"] == [901, 902]
+
+    from dataclasses import replace as dc_replace
+
+    ad_fail.fail_cancel = False
+    disc_snap = dc_replace(_make_snap(coin, 100.0, t0 + 1_000, seq=2), ws_connected=False)
+    rep_halt = r_fail.on_snapshot(disc_snap, now_ms=t0 + 1_000)
+    assert rep_halt.halted is True and rep_halt.stale_quotes_cancelled == 1
+    assert ad_fail.open_orders == []
+
+    # Case B: Cancel succeeds on startup -> [901, 902] cancelled FIRST, then fresh quotes placed cleanly
+    ad_ok = _SurvivingOrdersAdapter(fail_cancel=False)
+    r_ok = LowLatencyExecutionRunner(
+        config=LowLatencyRunnerConfig(dry_run=False, hip3_growth_only=True),
+        execution_core=ExecutionCore(adapter=ad_ok, strategy_id="mm_restart"),  # type: ignore[arg-type]
+        mm_coins=[coin],
+        as_params_by_coin={coin: ASParams(gamma=0.1, kappa=1.5, max_inventory_usd=1_000.0, base_order_usd=200.0, min_half_spread_bps=2.0)},
+    )
+    rep_ok = r_ok.on_snapshot(_make_snap(coin, 100.0, t0, seq=1), now_ms=t0)
+    assert len(ad_ok.cancel_calls) == 1 and [o["oid"] for o in ad_ok.cancel_calls[0]] == [901, 902]
+    assert rep_ok.orders_submitted == 2
+
+
+# --------------------------------------------------------------------------- Round-5 P1 #3: Keep shadow state across NAV drift
+
+
+def test_r5_p1_shadow_exec_adapter_preserves_state_when_autopilot_equity_changes(tmp_path: Path) -> None:
+    """Autopilot NAV change ($250,000 -> $250,001) must NOT wipe saved shadow positions, fees, or ticks."""
+    state_file = tmp_path / "shadow_exec_state.json"
+    meta = {"ETH": AssetSpec(coin="ETH", sz_decimals=4, max_leverage=20)}
+
+    ad0, meta0 = up_cli._restore_shadow_exec_adapter(state_file, equity_usd=250_000.0, meta=meta)
+    ad0.positions["ETH"] = 2.0
+    ad0.entry_prices["ETH"] = 2_500.0
+    ad0.fees_paid_usd = 12.5
+    meta0["ticks"] = 5
+    meta0["total_fills_count"] = 3
+    up_cli._save_shadow_exec_adapter(state_file, ad0, meta0)
+
+    # Restore with Autopilot NAV shifted by +$1 (Codex exact repro: $250,000 -> $250,001)
+    ad1, meta1 = up_cli._restore_shadow_exec_adapter(state_file, equity_usd=250_001.0, meta=meta)
+    assert ad1.initial_equity_usd == pytest.approx(250_000.0)
+    assert ad1.positions["ETH"] == pytest.approx(2.0)
+    assert ad1.fees_paid_usd == pytest.approx(12.5)
+    assert meta1["ticks"] == 5
+    assert meta1["total_fills_count"] == 3
+
+
+# --------------------------------------------------------------------------- Round-5 P2 #4: Persist HLP holdings & 96h lockup
+
+
+def test_r5_p2_unified_portfolio_persists_hlp_holdings_and_96h_lockup_into_treasury(tmp_path: Path) -> None:
+    """Locked HLP holdings ($4,000 on $100k equity within 96h) must be preserved across ticks, not reset to $1,500."""
+    import json
+    from hl_quant.treasury.central_treasury import CentralTreasuryConfig
+
+    t0 = 1_796_700_000_000
+    (tmp_path / "hl_unified_portfolio").mkdir(parents=True)
+    # Seed prior unified state holding $4,000 deposited 12h ago (still within 96h lockup!)
+    (tmp_path / "hl_unified_portfolio" / "state.json").write_text(
+        json.dumps(
+            {
+                "observed_at_ms": t0 - 12 * 3_600_000,
+                "equity_usd": 100_000.0,
+                "target_notionals_usd": {},
+                "treasury": {
+                    "hlp_vault_usd": 4_000.0,
+                    "hlp_lots": [{"deposited_at_ms": t0 - 12 * 3_600_000, "amount_usd": 4_000.0}],
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    snap_store = SharedMarketSnapshotStore(default_market_snapshot_path(tmp_path))
+    snap_store.publish(_make_snap("BTC", 95_000.0, t0, seq=1))
+
+    res = up_cli.run_unified_portfolio_tick(
+        tmp_path,
+        equity_usd=100_000.0,
+        now_ms=t0,
+        treasury_cfg=CentralTreasuryConfig(max_hlp_weight=0.05, target_hlp_weight=0.03, max_daily_hlp_inflow_weight=0.015, hlp_lockup_hours=96.0),
+    )
+    assert res["treasury"]["hlp_vault_usd"] == pytest.approx(4_000.0, abs=1.0)
+    assert res["treasury"]["hlp_locked_usd"] == pytest.approx(4_000.0, abs=1.0)
+    assert len(res["treasury"]["hlp_lots"]) == 1
