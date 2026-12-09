@@ -54,6 +54,7 @@ SLEEVE_RISK_CLUSTERS: dict[str, str] = {
     "xs_session_vol_paper": "xs_momentum_cluster",
     "xs_clv_pressure_paper": "xs_momentum_cluster",
     "xs_funding_vr_paper": "xs_momentum_cluster",
+    "promoted_alpha_pool_paper": "xs_momentum_cluster",
     # Delta-neutral funding & basis carry cluster
     "spot_perp_paper": "carry_cluster",
     "cross_dex_paper": "carry_cluster",

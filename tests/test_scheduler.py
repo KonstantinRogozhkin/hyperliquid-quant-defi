@@ -13,7 +13,11 @@ from hl_quant.scheduler import WorkerScheduler, app, build_job_specs
 
 def test_job_schedule_matching(tmp_path: Path):
     jobs = {j.name: j for j in build_job_specs()}
-    assert len(jobs) == 32
+    assert len(jobs) == 33
+    assert jobs["promoted_alpha_pool_paper"].should_run_at(datetime(2026, 11, 26, 14, 12, tzinfo=timezone.utc))
+    assert not jobs["promoted_alpha_pool_paper"].should_run_at(datetime(2026, 11, 26, 14, 13, tzinfo=timezone.utc))
+    pool_cmd = jobs["promoted_alpha_pool_paper"].build_command(Path("/app"), tmp_path, False)
+    assert "run_hl_promoted_alpha_pool_tick.py" in " ".join(pool_cmd)
 
     probe = jobs["testnet_risk_probe"]
     assert probe.readonly is True

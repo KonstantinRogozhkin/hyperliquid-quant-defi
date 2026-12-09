@@ -615,6 +615,8 @@ export interface OverviewPayload {
   xs_clv_pressure_paper?: AlphaPaperState | null;
   xs_funding_vr_paper?: AlphaPaperState | null;
   listing_short_paper?: AlphaPaperState | null;
+  promoted_alpha_pool_paper?: AlphaPaperState | null;
+  promoted_alpha_pool_summary?: PromotedAlphaPoolSummary | null;
   hlp_hedge?: Record<string, unknown> | null;
   hlp_metrics?: Record<string, unknown> | null;
   system_health_flags?: SystemHealthFlags | null;
@@ -624,6 +626,51 @@ export interface OverviewPayload {
   spot_perp_scan?: SpotPerpScanSnapshot | null;
   autopilot?: AutopilotState | null;
   payback?: PaybackPayload | null;
+}
+
+export interface PromotedAlphaPoolModel {
+  public_id: string;
+  name: string;
+  direction: string;
+  registry_tier: "shadow" | "sandbox" | "core" | string;
+  effective_tier: "shadow" | "sandbox" | "core" | string;
+  stage_verified: string;
+  promoted_at_utc?: string;
+  code_sha256?: string;
+  status: string;
+  quarantined: boolean;
+  quarantine_reason?: string | null;
+  active_signal: boolean;
+  ensemble_share: number;
+  live_hours: number;
+  live_total_return_pct: number;
+  live_max_dd_pct: number;
+  live_sharpe?: number | null;
+  live_btc_corr?: number | null;
+  t0_stressed_sharpe?: number | null;
+  t0_lag1h_sharpe?: number | null;
+  oou_stressed_sharpe?: number | null;
+  novelty_deg?: number | null;
+}
+
+export interface PromotedAlphaPoolSummary {
+  schema?: string;
+  source?: string;
+  updated_at_utc?: string | null;
+  last_replenished_date_utc?: string | null;
+  registry_updated_at_utc?: string | null;
+  total_models: number;
+  active_models: number;
+  quarantined_models: number;
+  retired_models: number;
+  tier_counts?: Record<string, number>;
+  internal_netting_pct: number;
+  bars_used?: number;
+  coins_used?: number;
+  integrity_errors?: string[];
+  models: PromotedAlphaPoolModel[];
+  sleeve_equity_usd?: number | null;
+  sleeve_total_return_pct?: number | null;
 }
 
 export interface PaybackHistoryPoint {

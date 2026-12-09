@@ -103,6 +103,14 @@ STRATEGY_MANDATES: dict[str, dict[str, Any]] = {
         "redemption_window_ru": "T+1ч ликвидное закрытие (Наблюдение)",
         "fee_structure": "1% mgmt + 20% perf",
     },
+    "promoted_alpha_pool_paper": {
+        "max_leverage": "1.5x gross (0.75x long + 0.75x short, BTC-beta neutral)",
+        "max_dd_pct": "8.0% half-lev / 12.0% halt (per-model auto-quarantine at -6.0% DD)",
+        "venue_caps": "Daily-replenished orthogonal neutral alpha pool (8-feature isolated sandbox, <=12% coin cap, <=1% OI/coin; 0% Sandbox observation until Forward Judge)",
+        "redemption_window_en": "T+1h liquid basket unwind (Sandbox Pool)",
+        "redemption_window_ru": "T+1ч ликвидное закрытие корзины (Пул Полигона)",
+        "fee_structure": "1% mgmt + 20% perf",
+    },
     "hip3_paper": {
         "max_leverage": "2.0x split-margin",
         "max_dd_pct": "5.0%",
@@ -184,6 +192,7 @@ UPDATES_CANONICAL_STRATEGY_ALIASES: dict[str, str] = {
     "xs_clv_pressure": "xs_clv_pressure_paper",
     "xs_funding_vr": "xs_funding_vr_paper",
     "listing_short": "listing_short_paper",
+    "promoted_alpha_pool": "promoted_alpha_pool_paper",
     "metamodel_paper": "metamodel",
     "mm_as_sleeve": "mm_paper_queue",
     "mm_as": "mm_paper_queue",
@@ -282,6 +291,7 @@ def build_strategy_updates_feed(
         ("xs_clv_pressure_paper", data_root / "hl_xs_clv_pressure_paper" / "trades.parquet"),
         ("xs_funding_vr_paper", data_root / "hl_xs_funding_vr_paper" / "trades.parquet"),
         ("listing_short_paper", data_root / "hl_listing_short_paper" / "trades.parquet"),
+        ("promoted_alpha_pool_paper", data_root / "hl_promoted_alpha_pool_paper" / "trades.parquet"),
     ]
     for sid, tpath in trade_sources:
         if not tpath.is_file():
@@ -401,6 +411,7 @@ def build_strategy_detail_payload(data_root: Path, strategy_id: str) -> dict[str
         "xs_clv_pressure_paper": data_root / "hl_xs_clv_pressure_paper" / "state.json",
         "xs_funding_vr_paper": data_root / "hl_xs_funding_vr_paper" / "state.json",
         "listing_short_paper": data_root / "hl_listing_short_paper" / "state.json",
+        "promoted_alpha_pool_paper": data_root / "hl_promoted_alpha_pool_paper" / "state.json",
         "hip3_paper": data_root / "hl_hip3_paper" / "state.json",
         "metamodel": data_root / "hl_metamodel" / "state.json",
     }

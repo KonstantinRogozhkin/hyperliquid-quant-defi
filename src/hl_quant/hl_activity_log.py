@@ -56,6 +56,7 @@ TRADE_LEDGERS: tuple[tuple[str, str], ...] = (
     ("xs_clv_pressure_paper", "hl_xs_clv_pressure_paper/trades.parquet"),
     ("xs_funding_vr_paper", "hl_xs_funding_vr_paper/trades.parquet"),
     ("listing_short_paper", "hl_listing_short_paper/trades.parquet"),
+    ("promoted_alpha_pool_paper", "hl_promoted_alpha_pool_paper/trades.parquet"),
     ("boros_paper", "hl_boros_paper/trades.parquet"),
 )
 
@@ -459,6 +460,8 @@ _JOB_STRATEGY_OVERRIDES: dict[str, str] = {
     "xs_clv_pressure_paper": "xs_clv_pressure_paper",
     "xs_funding_vr": "xs_funding_vr_paper",
     "xs_funding_vr_paper": "xs_funding_vr_paper",
+    "promoted_alpha_pool": "promoted_alpha_pool_paper",
+    "promoted_alpha_pool_paper": "promoted_alpha_pool_paper",
 }
 
 

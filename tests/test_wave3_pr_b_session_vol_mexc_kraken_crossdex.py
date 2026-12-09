@@ -304,7 +304,7 @@ def test_live_desk_venue_parity_and_scheduler_pr_b_cli_parsing(tmp_path: Path) -
         assert v in ld.LIVE_ARB_RT_COST_BPS
 
     jobs = {j.name: j for j in sched.build_job_specs()}
-    assert len(jobs) == 32
+    assert len(jobs) == 33
     assert "xs_session_vol_paper" in jobs
     assert "xs_clv_pressure_paper" in jobs
     assert "xs_funding_vr_paper" in jobs

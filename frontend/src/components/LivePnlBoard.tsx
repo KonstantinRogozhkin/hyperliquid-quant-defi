@@ -28,6 +28,7 @@ const SANDBOX_SLEEVE_IDS = new Set([
   "mm_paper_queue",
   "mm_as_sleeve",
   "listing_short_paper",
+  "promoted_alpha_pool_paper",
 ]);
 
 const RESERVE_SLEEVE_IDS = new Set([
@@ -45,6 +46,7 @@ const ALIAS_TO_CANONICAL: Record<string, string> = {
   boros: "boros_paper",
   micro_alpha: "micro_alpha_paper",
   listing_short: "listing_short_paper",
+  promoted_alpha_pool: "promoted_alpha_pool_paper",
   metamodel: "metamodel_paper",
   mm_as_sleeve: "mm_paper_queue",
 };
@@ -84,6 +86,7 @@ function sleeveDisplayName(id: string, lang: "en" | "ru"): string {
     xs_clv_pressure_paper: { en: "XS CLV Pressure", ru: "XS Давление CLV" },
     xs_funding_vr_paper: { en: "XS Funding Vol-Ratio", ru: "XS Фандинг / Вол." },
     listing_short_paper: { en: "Listing Short (Sandbox)", ru: "Шорт листингов" },
+    promoted_alpha_pool_paper: { en: "Promoted Alpha Pool (Sandbox)", ru: "Пул альф (Полигон)" },
     legacy_pre_schema_sleeves: { en: "Legacy Pre-Schema", ru: "Архивные сливы" },
   };
   if (labels[id]) return lang === "ru" ? labels[id].ru : labels[id].en;

@@ -1,0 +1,784 @@
+"""Offline unit & CI gate tests for the daily-replenished Promoted Neutral Alpha Pool."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from pathlib import Path
+from typing import Any
+
+from fastapi.testclient import TestClient
+import numpy as np
+import pytest
+
+from hl_quant import hl_promoted_alpha_pool as pool
+from hl_quant import hl_promoted_alpha_pool_paper as pap
+from hl_quant import strategy_sandbox as ss
+from hl_quant.api.app import create_app
+
+HOUR_MS = 3_600_000
+
+CLV_8FEAT_STRATEGY = """
+import numpy as np
+import pandas as pd
+
+STRATEGY_MODE = "hl_single_venue"
+
+def generate_weights(market, config):
+    rng = (market.hl_high - market.hl_low).replace(0.0, np.nan)
+    clv = ((market.hl_close - market.hl_low) / rng).fillna(0.5)
+    sig = -(clv - 0.5).ewm(halflife=12, adjust=False).mean()
+    demeaned = sig.sub(sig.mean(axis=1), axis=0)
+    abs_sum = demeaned.abs().sum(axis=1).replace(0.0, np.nan)
+    w = (demeaned.div(abs_sum, axis=0).fillna(0.0) * 0.85).clip(-0.15, 0.15)
+    return w.sub(w.mean(axis=1), axis=0)
+"""
+
+PREMIUM_8FEAT_STRATEGY = """
+import numpy as np
+import pandas as pd
+
+STRATEGY_MODE = "hl_single_venue"
+
+def generate_weights(market, config):
+    avg_trade = (market.hl_notional / market.hl_trades.replace(0.0, np.nan)).fillna(0.0)
+    basis_wedge = (market.hl_premium - market.hl_rate_h).fillna(0.0)
+    sig = -basis_wedge.ewm(halflife=24, adjust=False).mean() + np.log1p(avg_trade.clip(lower=0.0)) * 1e-4
+    demeaned = sig.sub(sig.mean(axis=1), axis=0)
+    abs_sum = demeaned.abs().sum(axis=1).replace(0.0, np.nan)
+    w = (demeaned.div(abs_sum, axis=0).fillna(0.0) * 0.85).clip(-0.15, 0.15)
+    return w.sub(w.mean(axis=1), axis=0)
+"""
+
+
+def _write_model_bundle(
+    reg_dir: Path,
+    *,
+    public_id: str,
+    name: str,
+    direction: str,
+    source: str,
+    tier: str = "shadow",
+    status: str = "active",
+    stage_verified: str = "forward_1d_passed",
+    sha_override: str | None = None,
+) -> dict[str, Any]:
+    sha = hashlib.sha256(source.encode("utf-8")).hexdigest()
+    mdir = reg_dir / "models" / public_id
+    mdir.mkdir(parents=True, exist_ok=True)
+    (mdir / "strategy.py").write_text(source, encoding="utf-8")
+    (mdir / "config.json").write_text("{}\n", encoding="utf-8")
+    (mdir / "manifest.json").write_text(
+        json.dumps(
+            {
+                "public_id": public_id,
+                "name": name,
+                "direction": direction,
+                "code_sha256": sha_override or sha,
+            },
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    return {
+        "public_id": public_id,
+        "name": name,
+        "direction": direction,
+        "venue_mode": "hl_single_venue",
+        "tier": tier,
+        "status": status,
+        "code_sha256": sha_override or sha,
+        "promoted_at_utc": "2026-12-09T12:00:00Z",
+        "stage_verified": stage_verified,
+        "metrics": {
+            "t0_stressed_sharpe": 3.1,
+            "t0_lag1h_sharpe": 2.9,
+            "oou_stressed_sharpe": 1.6,
+            "btc_corr": 0.03,
+            "novelty_deg": 68.5,
+        },
+    }
+
+
+def _make_synthetic_live_inputs(
+    *,
+    hours: int = 240,
+    coins: tuple[str, ...] = ("BTC", "ETH", "SOL", "ARB", "DOGE", "AVAX", "LINK", "SUI", "OP", "INJ"),
+    seed: int = 17,
+) -> tuple[int, dict[str, dict[str, Any]], dict[str, list[dict[str, Any]]], dict[str, list[dict[str, Any]]]]:
+    rng = np.random.default_rng(seed)
+    base_ts = 1_760_000_000_000 - (1_760_000_000_000 % HOUR_MS)
+    now_ms = base_ts + hours * HOUR_MS + 600_000
+
+    live_ctxs: dict[str, dict[str, Any]] = {}
+    candles_by_coin: dict[str, list[dict[str, Any]]] = {}
+    funding_by_coin: dict[str, list[dict[str, Any]]] = {}
+
+    btc_noise = rng.normal(0.0, 0.004, size=hours)
+    for c_idx, coin in enumerate(coins):
+        if coin == "BTC":
+            rets = btc_noise
+            base_px = 60_000.0
+        else:
+            idio = rng.normal(0.0, 0.006, size=hours)
+            rets = 0.7 * btc_noise + idio
+            base_px = 10.0 + c_idx * 5.0
+
+        closes = base_px * np.exp(np.cumsum(rets))
+        opens = closes * (1.0 + rng.normal(0.0, 0.002, size=hours))
+        highs = np.maximum(opens, closes) * (1.0 + np.abs(rng.normal(0.0, 0.003, size=hours)))
+        lows = np.minimum(opens, closes) * (1.0 - np.abs(rng.normal(0.0, 0.003, size=hours)))
+        vols = (5_000_000.0 / closes) * (1.0 + rng.uniform(0.0, 0.5, size=hours))
+        trades = 800.0 + rng.integers(50, 400, size=hours)
+        rates = rng.normal(0.00005 * (1 if c_idx % 2 == 0 else -1), 0.00004, size=hours)
+        prems = rates * 1.5 + rng.normal(0.0, 0.00008, size=hours)
+
+        c_rows: list[dict[str, Any]] = []
+        f_rows: list[dict[str, Any]] = []
+        for t in range(hours):
+            t0 = base_ts + t * HOUR_MS
+            c_rows.append(
+                {
+                    "t": t0,
+                    "T": t0 + HOUR_MS - 1,
+                    "o": float(opens[t]),
+                    "h": float(highs[t]),
+                    "l": float(lows[t]),
+                    "c": float(closes[t]),
+                    "v": float(vols[t]),
+                    "n": int(trades[t]),
+                }
+            )
+            f_rows.append(
+                {
+                    "time": t0,
+                    "fundingRate": float(rates[t]),
+                    "premium": float(prems[t]),
+                }
+            )
+        candles_by_coin[coin] = c_rows
+        funding_by_coin[coin] = f_rows
+        last_c = float(closes[-1])
+        live_ctxs[coin] = {
+            "coin": coin,
+            "mark_px": last_c,
+            "mid_px": last_c,
+            "oracle_px": last_c,
+            "oi_usd": 25_000_000.0,
+            "day_vol_usd": 40_000_000.0,
+            "impact_spread_bps": 4.0,
+            "funding_rate_h": float(rates[-1]),
+            "premium": float(prems[-1]),
+        }
+    return now_ms, live_ctxs, candles_by_coin, funding_by_coin
+
+
+def test_repo_promoted_alpha_registry_passes_integrity_causality_and_neutrality() -> None:
+    """CI Gate: every promoted model committed under config/promoted_alphas/ must pass SHA256, AST, causality & neutrality."""
+    reg = pool.load_promoted_alpha_registry(pool.DEFAULT_REGISTRY_DIR)
+    assert reg.integrity_errors == (), f"Registry integrity errors: {reg.integrity_errors}"
+
+    if not reg.models:
+        return
+
+    now_ms, _, candles, funding = _make_synthetic_live_inputs(hours=240)
+    market = pool.build_live_8feat_wide_market(
+        candles,
+        funding,
+        eligible_coins=sorted(candles.keys()),
+        now_ms=now_ms,
+        append_decision_bar=False,
+    )
+    assert market is not None
+
+    for entry in reg.models:
+        assert "ResearchLAB" not in entry.source
+        assert "BackTesterv2" not in entry.source
+        if entry.status == "retired":
+            continue
+        report, _, _ = ss.evaluate_strategy_full(
+            entry.source,
+            market,
+            config=entry.config,
+            mode=entry.venue_mode,
+            truncation_hours=48,
+            timeout_seconds=20.0,
+        )
+        assert report.anti_leakage_ok is True, f"{entry.public_id} failed anti-leakage: {report.gate_reasons}"
+        assert report.neutrality_ok is True, f"{entry.public_id} failed neutrality: {report.neutrality_violations}"
+
+
+def test_promoted_alpha_pool_paper_tick_end_to_end(tmp_path: Path) -> None:
+    reg_dir = tmp_path / "promoted_alphas"
+    m1 = _write_model_bundle(
+        reg_dir,
+        public_id="hl_clv001",
+        name="clv_test_v1",
+        direction="intraday_structure",
+        source=CLV_8FEAT_STRATEGY,
+        tier="shadow",
+    )
+    m2 = _write_model_bundle(
+        reg_dir,
+        public_id="hl_prm002",
+        name="premium_test_v1",
+        direction="basis_microstructure",
+        source=PREMIUM_8FEAT_STRATEGY,
+        tier="sandbox",
+        stage_verified="forward_7d_passed",
+    )
+    (reg_dir / "registry.json").write_text(
+        json.dumps(
+            {
+                "schema": "hl_promoted_alpha_registry_v1",
+                "updated_at_utc": "2026-12-09T18:00:00Z",
+                "last_replenished_date_utc": "2026-12-09",
+                "models": [m1, m2],
+            },
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
+
+    state_dir = tmp_path / "hl_promoted_alpha_pool_paper"
+    now_ms, ctxs, candles, funding = _make_synthetic_live_inputs(hours=240)
+    cfg = pap.default_promoted_alpha_pool_config(registry_dir=str(reg_dir))
+
+    res1 = pap.run_promoted_alpha_pool_paper_tick(
+        state_dir=state_dir,
+        cfg=cfg,
+        now_ms=now_ms,
+        live_ctxs=ctxs,
+        candles_by_coin=candles,
+        funding_by_coin=funding,
+        force_rebalance=True,
+    )
+    assert res1["skipped"] is False
+    st1 = res1["state"]
+    assert int(st1["rebalance_count"]) >= 1
+    assert int(st1["last_tick_ms"]) == now_ms
+    assert (state_dir / "state.json").is_file()
+    assert (state_dir / "pool_summary.json").is_file()
+    assert (state_dir / "model_tracker.json").is_file()
+    assert len(st1["positions"]) >= 4
+
+    sig_meta = st1["last_signal_meta"]
+    assert sig_meta["used_promoted_alpha_pool"] is True
+    assert sig_meta["promoted_pool_models_total"] == 2
+    assert sig_meta["promoted_pool_active_models"] == 2
+    assert sig_meta["promoted_pool_quarantined_models"] == 0
+    assert sig_meta["promoted_pool_last_replenished_date_utc"] == "2026-12-09"
+
+    summary = json.loads((state_dir / "pool_summary.json").read_text(encoding="utf-8"))
+    assert summary["active_models"] == 2
+    assert summary["tier_counts"]["shadow"] == 1
+    assert summary["tier_counts"]["sandbox"] == 1
+    assert sum(m["ensemble_share"] for m in summary["models"]) == pytest.approx(1.0, abs=1e-3)
+
+    # Advance 1 hour and confirm per-model live_hours increments cleanly
+    res2 = pap.run_promoted_alpha_pool_paper_tick(
+        state_dir=state_dir,
+        cfg=cfg,
+        now_ms=now_ms + HOUR_MS,
+        live_ctxs=ctxs,
+        candles_by_coin=candles,
+        funding_by_coin=funding,
+        force_rebalance=True,
+    )
+    assert res2["skipped"] is False
+    assert int(res2["state"]["last_tick_ms"]) == now_ms + HOUR_MS
+    summary2 = json.loads((state_dir / "pool_summary.json").read_text(encoding="utf-8"))
+    assert all(m["live_hours"] >= 0.9 for m in summary2["models"])
+
+
+def test_registry_fail_closed_security_and_auto_quarantine(tmp_path: Path) -> None:
+    reg_dir = tmp_path / "promoted_alphas"
+    good = _write_model_bundle(
+        reg_dir,
+        public_id="hl_good01",
+        name="good_clv",
+        direction="intraday_structure",
+        source=CLV_8FEAT_STRATEGY,
+    )
+    tampered = _write_model_bundle(
+        reg_dir,
+        public_id="hl_tamp02",
+        name="tampered",
+        direction="intraday_structure",
+        source=CLV_8FEAT_STRATEGY,
+        sha_override="0" * 64,
+    )
+    evil_ast = _write_model_bundle(
+        reg_dir,
+        public_id="hl_evil03",
+        name="evil_import",
+        direction="intraday_structure",
+        source="import os\ndef generate_weights(market, config): return market.hl_close * 0\n",
+    )
+    (reg_dir / "registry.json").write_text(
+        json.dumps(
+            {
+                "schema": "hl_promoted_alpha_registry_v1",
+                "models": [
+                    good,
+                    tampered,
+                    evil_ast,
+                    {**good, "public_id": "../escape"},
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    reg = pool.load_promoted_alpha_registry(reg_dir)
+    assert [m.public_id for m in reg.models] == ["hl_good01"]
+    assert any("sha256_mismatch" in e for e in reg.integrity_errors)
+    assert any("ast_rejected" in e for e in reg.integrity_errors)
+    assert any("invalid_public_id" in e for e in reg.integrity_errors)
+
+    # Seed tracker with a -7.5% drawdown over 80 live hours -> must auto-quarantine
+    state_dir = tmp_path / "state"
+    state_dir.mkdir(parents=True, exist_ok=True)
+    (state_dir / "model_tracker.json").write_text(
+        json.dumps(
+            {
+                "models": {
+                    "hl_good01": {
+                        "equity": 0.925,
+                        "hwm": 1.0,
+                        "live_hours": 80.0,
+                        "live_max_dd_pct": -7.5,
+                        "last_tick_ms": 0,
+                    }
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    now_ms, _, candles, funding = _make_synthetic_live_inputs(hours=200)
+    snap = pool.evaluate_promoted_alpha_pool_snapshot(
+        candles,
+        funding,
+        eligible_coins=sorted(candles.keys()),
+        now_ms=now_ms,
+        registry_dir=reg_dir,
+        state_dir=state_dir,
+    )
+    assert snap.quarantined_models == 1
+    assert snap.active_models == 0
+    assert snap.weights == {}
+    assert snap.model_summaries[0]["quarantined"] is True
+    assert "live_dd_breach" in str(snap.model_summaries[0]["quarantine_reason"])
+
+
+def test_api_promoted_alphas_and_prometheus_metrics(tmp_path: Path) -> None:
+    pool_dir = tmp_path / "hl_promoted_alpha_pool_paper"
+    pool_dir.mkdir(parents=True, exist_ok=True)
+    (pool_dir / "state.json").write_text(
+        json.dumps({"equity_usd": 51_250.0, "starting_capital_usd": 50_000.0, "total_return_pct": 2.5}),
+        encoding="utf-8",
+    )
+    (pool_dir / "pool_summary.json").write_text(
+        json.dumps(
+            {
+                "schema": "hl_promoted_alpha_pool_summary_v1",
+                "updated_at_utc": "2026-12-09T19:00:00Z",
+                "last_replenished_date_utc": "2026-12-09",
+                "total_models": 8,
+                "active_models": 7,
+                "quarantined_models": 1,
+                "retired_models": 0,
+                "tier_counts": {"shadow": 5, "sandbox": 2, "core": 0},
+                "internal_netting_pct": 41.2,
+                "models": [],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    app = create_app(data_root=tmp_path)
+    client = TestClient(app)
+
+    resp = client.get("/api/v1/promoted-alphas")
+    assert resp.status_code == 200
+    assert resp.headers.get("cache-control") == "no-store"
+    body = resp.json()
+    assert body["source"] == "live_pool_summary"
+    assert body["total_models"] == 8
+    assert body["active_models"] == 7
+    assert body["quarantined_models"] == 1
+    assert body["internal_netting_pct"] == pytest.approx(41.2)
+    assert body["sleeve_equity_usd"] == pytest.approx(51_250.0)
+
+    m_resp = client.get("/metrics")
+    assert m_resp.status_code == 200
+    text = m_resp.text
+    assert "hl_promoted_alpha_pool_models_count 8" in text
+    assert "hl_promoted_alpha_pool_active_models 7" in text
+    assert "hl_promoted_alpha_pool_quarantined_models 1" in text
+    assert "hl_promoted_alpha_pool_internal_netting_pct 41.2" in text
+
+
+def test_funding_alignment_stable_with_and_without_current_hour_settlement() -> None:
+    """Historical funding & premium features must not shift when current-hour settlement arrives."""
+    now_ms, _, candles, funding = _make_synthetic_live_inputs(hours=60)
+    coins = sorted(candles.keys())
+
+    # Baseline without current-hour settlement row
+    m_without = pool.build_live_8feat_wide_market(
+        candles,
+        funding,
+        eligible_coins=coins,
+        now_ms=now_ms,
+        append_decision_bar=True,
+    )
+    assert m_without is not None
+
+    # Add the current hour's settlement (timestamp == latest closed candle open + 1h <= now_ms)
+    funding_with_current = {c: list(rows) for c, rows in funding.items()}
+    next_hr = int(candles["BTC"][-1]["t"]) + HOUR_MS
+    assert next_hr <= now_ms
+    for c in coins:
+        funding_with_current[c].append({"time": next_hr, "fundingRate": 0.0099, "premium": 0.0199})
+
+    m_with = pool.build_live_8feat_wide_market(
+        candles,
+        funding_with_current,
+        eligible_coins=coins,
+        now_ms=now_ms,
+        append_decision_bar=True,
+    )
+    assert m_with is not None
+
+    # Every historical closed bar must match identically (no -1h shift!)
+    np.testing.assert_allclose(
+        m_without.hl_rate_h.iloc[:-1].to_numpy(),
+        m_with.hl_rate_h.iloc[:-1].to_numpy(),
+        equal_nan=True,
+    )
+    np.testing.assert_allclose(
+        m_without.hl_premium.iloc[:-1].to_numpy(),
+        m_with.hl_premium.iloc[:-1].to_numpy(),
+        equal_nan=True,
+    )
+    assert m_with.hl_rate_h.iloc[-1].isna().all()
+    assert m_with.hl_premium.iloc[-1].isna().all()
+
+
+def test_ineligible_dropped_holding_is_marked_before_exit(tmp_path: Path) -> None:
+    """A held coin dropped from eligible_coins must still realize its exit mark loss and trigger DD quarantine."""
+    reg_dir = tmp_path / "promoted_alphas"
+    m1 = _write_model_bundle(
+        reg_dir,
+        public_id="hl_drop01",
+        name="drop_mark_test",
+        direction="intraday_structure",
+        source=CLV_8FEAT_STRATEGY,
+    )
+    (reg_dir / "registry.json").write_text(
+        json.dumps({"schema": "hl_promoted_alpha_registry_v1", "models": [m1]}),
+        encoding="utf-8",
+    )
+
+    now_ms, live_ctxs, candles, funding = _make_synthetic_live_inputs(hours=60)
+    # Force DOGE's latest closed candle to 80.0 (down 20% from previous mark 100.0)
+    candles["DOGE"][-1]["c"] = 80.0
+    candles["ARB"][-1]["c"] = 10.0
+
+    state_dir = tmp_path / "state"
+    state_dir.mkdir(parents=True, exist_ok=True)
+    (state_dir / "model_tracker.json").write_text(
+        json.dumps(
+            {
+                "models": {
+                    "hl_drop01": {
+                        "code_sha256": m1["code_sha256"],
+                        "equity": 1.0,
+                        "hwm": 1.0,
+                        "live_hours": 75.0,
+                        "live_max_dd_pct": 0.0,
+                        "last_tick_ms": now_ms - HOUR_MS,
+                        "last_weights": {"DOGE": 0.5, "ARB": -0.5},
+                        "last_prices": {"DOGE": 100.0, "ARB": 10.0, "BTC": candles["BTC"][-2]["c"]},
+                    }
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    # Remove DOGE from eligible_coins (e.g., failed liquidity filter or stop-loss cooldown)
+    eligible_without_doge = [c for c in sorted(candles.keys()) if c != "DOGE"]
+    snap = pool.evaluate_promoted_alpha_pool_snapshot(
+        candles,
+        funding,
+        eligible_coins=eligible_without_doge,
+        now_ms=now_ms,
+        registry_dir=reg_dir,
+        state_dir=state_dir,
+        live_ctxs=live_ctxs,
+    )
+    # 50% long DOGE falling 100 -> 80 = -10% return, breaching -6% DD limit after 75h -> quarantined!
+    assert snap.quarantined_models == 1
+    assert snap.active_models == 0
+    assert "DOGE" not in snap.weights
+    summary = snap.model_summaries[0]
+    assert summary["quarantined"] is True
+    assert "live_dd_breach" in str(summary["quarantine_reason"])
+    assert summary["live_max_dd_pct"] <= -9.5
+
+
+def test_quarantined_registry_entries_do_not_consume_max_active_slots(tmp_path: Path) -> None:
+    """Registry-quarantined models placed before healthy models must not exhaust max_active_models."""
+    reg_dir = tmp_path / "promoted_alphas"
+    q1 = _write_model_bundle(
+        reg_dir, public_id="hl_quar01", name="q1", direction="intraday_structure", source=CLV_8FEAT_STRATEGY, status="quarantined"
+    )
+    q2 = _write_model_bundle(
+        reg_dir, public_id="hl_quar02", name="q2", direction="intraday_structure", source=CLV_8FEAT_STRATEGY, status="quarantined"
+    )
+    q3 = _write_model_bundle(
+        reg_dir, public_id="hl_quar03", name="q3", direction="intraday_structure", source=CLV_8FEAT_STRATEGY, status="quarantined"
+    )
+    a1 = _write_model_bundle(
+        reg_dir, public_id="hl_actv01", name="a1", direction="intraday_structure", source=CLV_8FEAT_STRATEGY, status="active"
+    )
+    a2 = _write_model_bundle(
+        reg_dir, public_id="hl_actv02", name="a2", direction="basis_microstructure", source=PREMIUM_8FEAT_STRATEGY, status="active"
+    )
+    (reg_dir / "registry.json").write_text(
+        json.dumps(
+            {
+                "schema": "hl_promoted_alpha_registry_v1",
+                "policy": {"max_active_models": 2},
+                "models": [q1, q2, q3, a1, a2],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    now_ms, _, candles, funding = _make_synthetic_live_inputs(hours=120)
+    snap = pool.evaluate_promoted_alpha_pool_snapshot(
+        candles,
+        funding,
+        eligible_coins=sorted(candles.keys()),
+        now_ms=now_ms,
+        registry_dir=reg_dir,
+        state_dir=tmp_path / "state",
+    )
+    assert snap.quarantined_models == 3
+    assert snap.active_models == 2
+    assert len(snap.weights) >= 4
+    by_id = {m["public_id"]: m for m in snap.model_summaries}
+    assert by_id["hl_actv01"]["active_signal"] is True
+    assert by_id["hl_actv02"]["active_signal"] is True
+    assert by_id["hl_quar01"]["quarantined"] is True
+
+
+def test_eval_budget_checkpoints_errors_and_skips_runtime_quarantined(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Budget exhaustion defers remaining models cleanly, while runtime-quarantined models stop burning budget."""
+    reg_dir = tmp_path / "promoted_alphas"
+    bad = _write_model_bundle(
+        reg_dir, public_id="hl_slow01", name="slow_bad", direction="intraday_structure", source=CLV_8FEAT_STRATEGY
+    )
+    good = _write_model_bundle(
+        reg_dir, public_id="hl_fast02", name="fast_good", direction="basis_microstructure", source=PREMIUM_8FEAT_STRATEGY
+    )
+    (reg_dir / "registry.json").write_text(
+        json.dumps(
+            {
+                "schema": "hl_promoted_alpha_registry_v1",
+                "policy": {"quarantine_max_runtime_errors": 2, "per_model_timeout_seconds": 5.0},
+                "models": [bad, good],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    now_ms, _, candles, funding = _make_synthetic_live_inputs(hours=60)
+    state_dir = tmp_path / "state"
+    real_run = ss.run_strategy_on_wide_market
+
+    # Simulate a monotonic clock that exhausts the 2s budget immediately after the first failing call.
+    clock = [100.0]
+    calls: list[str] = []
+
+    def fake_monotonic() -> float:
+        return clock[0]
+
+    def fake_run(source: str, market: Any, **kwargs: Any) -> Any:
+        if source == CLV_8FEAT_STRATEGY:
+            calls.append("bad")
+            clock[0] += 3.0
+            raise ss.StrategySandboxError("strategy execution timed out after 5s")
+        calls.append("good")
+        return real_run(source, market, **kwargs)
+
+    monkeypatch.setattr(pool.time, "monotonic", fake_monotonic)
+    monkeypatch.setattr(ss, "run_strategy_on_wide_market", fake_run)
+
+    # Tick 1: bad fails (consec_errs=1) and consumes budget -> good is deferred without runtime error
+    snap1 = pool.evaluate_promoted_alpha_pool_snapshot(
+        candles,
+        funding,
+        eligible_coins=sorted(candles.keys()),
+        now_ms=now_ms,
+        registry_dir=reg_dir,
+        state_dir=state_dir,
+        eval_budget_seconds=2.0,
+    )
+    assert calls == ["bad"]
+    by_id1 = {m["public_id"]: m for m in snap1.model_summaries}
+    assert by_id1["hl_fast02"].get("budget_deferred") is True
+    tracker1 = json.loads((state_dir / "model_tracker.json").read_text(encoding="utf-8"))
+    assert tracker1["models"]["hl_slow01"]["consecutive_runtime_errors"] == 1
+
+    # Tick 2: bad fails a 2nd time -> hits quarantine_max_runtime_errors == 2 and is checkpointed
+    snap2 = pool.evaluate_promoted_alpha_pool_snapshot(
+        candles,
+        funding,
+        eligible_coins=sorted(candles.keys()),
+        now_ms=now_ms + HOUR_MS,
+        registry_dir=reg_dir,
+        state_dir=state_dir,
+        eval_budget_seconds=2.0,
+    )
+    assert snap2.quarantined_models == 1
+    tracker2 = json.loads((state_dir / "model_tracker.json").read_text(encoding="utf-8"))
+    assert tracker2["models"]["hl_slow01"]["consecutive_runtime_errors"] == 2
+    assert tracker2["models"]["hl_slow01"]["quarantined"] is True
+
+    # Tick 3: bad is ALREADY runtime-quarantined on the same code SHA -> skipped (0s budget!) so good runs cleanly!
+    calls.clear()
+    snap3 = pool.evaluate_promoted_alpha_pool_snapshot(
+        candles,
+        funding,
+        eligible_coins=sorted(candles.keys()),
+        now_ms=now_ms + 2 * HOUR_MS,
+        registry_dir=reg_dir,
+        state_dir=state_dir,
+        eval_budget_seconds=2.0,
+    )
+    assert calls == ["good"]
+    assert snap3.quarantined_models == 1
+    assert snap3.active_models == 1
+    assert len(snap3.weights) >= 4
+
+
+def test_tracker_realized_funding_interval_and_flat_entry_cost(tmp_path: Path) -> None:
+    """Per-model tracker must sum realized funding inside (prev_ms, now_ms] and charge entry cost from flat."""
+    reg_dir = tmp_path / "promoted_alphas"
+    m1 = _write_model_bundle(
+        reg_dir, public_id="hl_fund01", name="fund_accrual", direction="intraday_structure", source=CLV_8FEAT_STRATEGY
+    )
+    (reg_dir / "registry.json").write_text(
+        json.dumps({"schema": "hl_promoted_alpha_registry_v1", "models": [m1]}),
+        encoding="utf-8",
+    )
+    reg = pool.load_promoted_alpha_registry(reg_dir)
+    entry = reg.models[0]
+
+    # 1. Flat -> nonzero initial entry (prev_ms == 0) must charge unit-gross entry cost (5 bps -> equity 0.9995)
+    t0 = 1_760_000_000_000 - (1_760_000_000_000 % HOUR_MS) + 600_000  # HH:10
+    rec_init = pool._update_model_tracker_entry(
+        {},
+        entry=entry,
+        new_weights={"ETH": 0.5, "SOL": -0.5},
+        latest_prices={"ETH": 2000.0, "SOL": 100.0, "BTC": 60000.0},
+        latest_rates={"ETH": 0.0, "SOL": 0.0},
+        funding_by_coin={},
+        now_ms=t0,
+        policy=reg.policy,
+        runtime_error=None,
+    )
+    assert rec_init["equity"] == pytest.approx(0.9995, abs=1e-6)
+    assert rec_init["live_hours"] == 0.0
+
+    # 2. Multi-hour holding gap across 3 distinct settlements: must sum ACTUAL interval settlements, not latest*3
+    t1 = t0 + 3 * HOUR_MS
+    base_hr = (t0 // HOUR_MS) * HOUR_MS
+    funding_rows = {
+        "ETH": [
+            {"time": base_hr, "fundingRate": 0.0500},  # before prev_ms (must NOT be accrued)
+            {"time": base_hr + HOUR_MS, "fundingRate": 0.0100},  # crossed #1
+            {"time": base_hr + 2 * HOUR_MS, "fundingRate": 0.0200},  # crossed #2
+            {"time": base_hr + 3 * HOUR_MS, "fundingRate": 0.0300},  # crossed #3
+        ],
+        "SOL": [
+            {"time": base_hr + HOUR_MS, "fundingRate": 0.0},
+            {"time": base_hr + 2 * HOUR_MS, "fundingRate": 0.0},
+            {"time": base_hr + 3 * HOUR_MS, "fundingRate": 0.0},
+        ],
+    }
+    # Flat prices and unchanged weights -> turnover == 0, price_pnl == 0; ETH long 0.5 pays -(0.5 * (0.01+0.02+0.03)) = -0.03
+    rec_hold = pool._update_model_tracker_entry(
+        rec_init,
+        entry=entry,
+        new_weights={"ETH": 0.5, "SOL": -0.5},
+        latest_prices={"ETH": 2000.0, "SOL": 100.0, "BTC": 60000.0},
+        latest_rates={"ETH": 0.0999, "SOL": 0.0},  # bogus fallback rate that would produce -0.14985 if used!
+        funding_by_coin=funding_rows,
+        now_ms=t1,
+        policy=reg.policy,
+        runtime_error=None,
+    )
+    expected_eq = 0.9995 * (1.0 - 0.03)
+    assert rec_hold["equity"] == pytest.approx(expected_eq, abs=1e-5)
+
+    # 3. Re-entry from flat after 1 hour must charge 5 bps cost AND record in ret_hist + live_hours
+    rec_flat = {
+        **rec_hold,
+        "last_weights": {},
+        "last_tick_ms": t1,
+        "equity": 1.0,
+        "hwm": 1.0,
+        "ret_hist": [],
+        "btc_hist": [],
+        "dt_hist": [],
+    }
+    rec_reenter = pool._update_model_tracker_entry(
+        rec_flat,
+        entry=entry,
+        new_weights={"ETH": 0.5, "SOL": -0.5},
+        latest_prices={"ETH": 2000.0, "SOL": 100.0, "BTC": 60000.0},
+        latest_rates={"ETH": 0.0, "SOL": 0.0},
+        funding_by_coin={},
+        now_ms=t1 + HOUR_MS,
+        policy=reg.policy,
+        runtime_error=None,
+    )
+    assert rec_reenter["equity"] == pytest.approx(0.9995, abs=1e-6)
+    assert rec_reenter["ret_hist"] == [pytest.approx(-0.0005, abs=1e-6)]
+
+    # 4. Consecutive flat -> flat hourly interval must record zero return, BTC return, and elapsed live_hours
+    rec_flat_hold = pool._update_model_tracker_entry(
+        {**rec_flat, "last_prices": {"BTC": 60000.0}, "live_hours": 10.0},
+        entry=entry,
+        new_weights={},
+        latest_prices={"ETH": 2000.0, "SOL": 100.0, "BTC": 60600.0},
+        latest_rates={"ETH": 0.0, "SOL": 0.0},
+        funding_by_coin={},
+        now_ms=t1 + HOUR_MS,
+        policy=reg.policy,
+        runtime_error=None,
+    )
+    assert rec_flat_hold["equity"] == pytest.approx(1.0, abs=1e-6)
+    assert rec_flat_hold["live_hours"] == pytest.approx(11.0, abs=1e-3)
+    assert rec_flat_hold["ret_hist"] == [pytest.approx(0.0, abs=1e-8)]
+    assert rec_flat_hold["btc_hist"] == [pytest.approx(0.01, abs=1e-6)]
+    assert rec_flat_hold["dt_hist"] == [pytest.approx(1.0, abs=1e-4)]
+
+    # 5. Live-context fallback for dropped coin must read production `funding_hourly` key
+    px_fb, rate_fb = pool._extract_latest_coin_mark(
+        "PEPE",
+        candles_by_coin={},
+        funding_by_coin={},
+        live_ctxs={"PEPE": {"mark_px": 0.012, "funding_hourly": 0.00025}},
+        now_ms=t1,
+    )
+    assert px_fb == pytest.approx(0.012)
+    assert rate_fb == pytest.approx(0.00025)

@@ -79,24 +79,44 @@ def _collect_hl_coin_frame(
     c_df["hour_ms"] = (c_df["open_time_ms"].astype("int64") // HOUR_MS) * HOUR_MS
     c_df = c_df.sort_values("hour_ms").drop_duplicates("hour_ms", keep="last")
     c_df["hl_close"] = c_df["close"].astype(float)
+    c_df["hl_open"] = c_df["open"].astype(float) if "open" in c_df.columns else c_df["hl_close"]
+    c_df["hl_high"] = c_df["high"].astype(float) if "high" in c_df.columns else c_df["hl_close"]
+    c_df["hl_low"] = c_df["low"].astype(float) if "low" in c_df.columns else c_df["hl_close"]
     c_df["hl_notional_usd"] = c_df["hl_close"] * c_df["volume"].astype(float)
+    c_df["hl_trades"] = c_df["trade_count"].astype(float) if "trade_count" in c_df.columns else 0.0
 
+    candle_cols = ["hour_ms", "hl_open", "hl_high", "hl_low", "hl_close", "hl_notional_usd", "hl_trades"]
     if not funding.empty:
         f_df = funding.copy()
         f_df["hour_ms"] = (f_df["time_ms"].astype("int64") // HOUR_MS) * HOUR_MS
-        f_df = f_df.groupby("hour_ms", as_index=False)["funding_rate"].last()
         f_df["hl_rate_h"] = f_df["funding_rate"].astype(float)
-        merged = c_df[["hour_ms", "hl_close", "hl_notional_usd"]].merge(
-            f_df[["hour_ms", "hl_rate_h"]], on="hour_ms", how="left"
-        )
+        f_df["hl_premium"] = f_df["premium"].astype(float) if "premium" in f_df.columns else 0.0
+        f_df = f_df.groupby("hour_ms", as_index=False)[["hl_rate_h", "hl_premium"]].last()
+        merged = c_df[candle_cols].merge(f_df[["hour_ms", "hl_rate_h", "hl_premium"]], on="hour_ms", how="left")
     else:
-        merged = c_df[["hour_ms", "hl_close", "hl_notional_usd"]].copy()
+        merged = c_df[candle_cols].copy()
         merged["hl_rate_h"] = 0.0
+        merged["hl_premium"] = 0.0
 
     merged["hl_rate_h"] = merged["hl_rate_h"].fillna(0.0)
+    merged["hl_premium"] = merged["hl_premium"].fillna(0.0)
     merged["hl_fund_next"] = merged["hl_rate_h"].shift(-1).fillna(0.0)
     merged["coin"] = coin
-    return merged[["hour_ms", "coin", "hl_close", "hl_notional_usd", "hl_rate_h", "hl_fund_next"]]
+    return merged[
+        [
+            "hour_ms",
+            "coin",
+            "hl_open",
+            "hl_high",
+            "hl_low",
+            "hl_close",
+            "hl_notional_usd",
+            "hl_trades",
+            "hl_rate_h",
+            "hl_premium",
+            "hl_fund_next",
+        ]
+    ]
 
 
 def _compute_cex_funding_columns(k_df: pd.DataFrame, f_df: pd.DataFrame, venue: str) -> pd.DataFrame:

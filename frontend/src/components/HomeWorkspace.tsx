@@ -17,6 +17,7 @@ const EXPERIMENTAL_HOME_STRATEGIES = new Set([
   "testnet_alo_live",
   "mm_paper_queue",
   "listing_short_paper",
+  "promoted_alpha_pool_paper",
 ]);
 const SLEEVE_COLORS = ["#38bdf8", "#10b981", "#a855f7", "#f59e0b", "#ec4899", "#22d3ee", "#94a3b8"];
 

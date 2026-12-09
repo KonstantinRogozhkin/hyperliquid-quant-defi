@@ -43,6 +43,10 @@ from hl_quant.hl_payback import (
     apply_idle_cash_reserve_sweep_to_state,
 )
 from hl_quant.hl_portfolio_netting import SleeveOrderIntent
+from hl_quant.hl_promoted_alpha_pool import (
+    PromotedAlphaPoolSnapshot,
+    evaluate_promoted_alpha_pool_snapshot,
+)
 from hl_quant.hl_rl_alpha_ensemble import (
     RLAlphaEnsembleConfig,
     compute_rl_alpha_ensemble_snapshot,
@@ -189,6 +193,8 @@ class XSecAlphaConfig:
     blacklisted_coins: tuple[str, ...] = DEFAULT_XS_BLACKLISTED_COINS
     min_expected_edge_to_cost_ratio: float = 0.0
     use_rl_alpha_ensemble: bool = False  # Opt-in verified 4-champion multi-family orthogonal neutral alpha ensemble
+    use_promoted_alpha_pool: bool = False  # Opt-in daily-replenished sandboxed promoted neutral alpha pool
+    promoted_alpha_registry_dir: str | None = None
     rl_ensemble_lookback_hours: int = 408  # 17d lookback so 336h funding-factor & beta windows warm up cleanly
     strategy_id: str = "xsec_alpha_paper"
 
@@ -666,6 +672,7 @@ def compute_xsec_target_weights(
     held_coins: set[str] | frozenset[str] | None = None,
     precomputed_betas: dict[str, float] | None = None,
     cooldown_coins: set[str] | frozenset[str] | None = None,
+    state_dir: Path | None = None,
 ) -> tuple[dict[str, float], dict[str, Any]]:
     """Compute strictly causal cross-sectional target weights and diagnostic metadata."""
     bl = {str(c).strip().upper() for c in cfg.blacklisted_coins if str(c).strip()}
@@ -1105,7 +1112,38 @@ def compute_xsec_target_weights(
     eff_max_single_w = min(cfg.max_single_coin_weight, cfg.max_effective_coin_weight) if n_elig >= 15 else cfg.max_single_coin_weight
 
     rl_snap = None
-    if cfg.use_rl_alpha_ensemble:
+    pool_snap: PromotedAlphaPoolSnapshot | None = None
+    if cfg.use_promoted_alpha_pool:
+        pool_snap = evaluate_promoted_alpha_pool_snapshot(
+            candles_by_coin,
+            funding_by_coin or {},
+            eligible_coins=eligible_coins,
+            now_ms=now_ms,
+            registry_dir=cfg.promoted_alpha_registry_dir,
+            state_dir=state_dir,
+            min_assets=max(4, min(int(cfg.min_active_coins), n_elig)),
+            live_ctxs=live_ctxs,
+        )
+        if not pool_snap.weights:
+            return {}, {
+                "eligible_count": len(eligible_coins),
+                "alpha_count": len(alpha_coins),
+                "rejected": rejected,
+                "reason": "promoted_pool_empty",
+                "intentional_flatten": True,
+                "used_promoted_alpha_pool": True,
+                "promoted_pool_models_total": int(pool_snap.total_models),
+                "promoted_pool_active_models": int(pool_snap.active_models),
+                "promoted_pool_quarantined_models": int(pool_snap.quarantined_models),
+                "promoted_pool_retired_models": int(pool_snap.retired_models),
+                "promoted_pool_tier_counts": dict(pool_snap.tier_counts),
+                "promoted_pool_internal_netting_pct": float(pool_snap.internal_netting_pct),
+                "promoted_pool_last_replenished_date_utc": pool_snap.last_replenished_date_utc,
+                "promoted_pool_integrity_errors": list(pool_snap.integrity_errors),
+            }
+        raw_w = dict(pool_snap.weights)
+        scores_by_coin = {c: round(float(v), 6) for c, v in pool_snap.weights.items()}
+    elif cfg.use_rl_alpha_ensemble:
         rl_cfg = RLAlphaEnsembleConfig(
             target_gross=float(target_gross),
             max_single_coin_weight=float(eff_max_single_w),
@@ -1180,7 +1218,19 @@ def compute_xsec_target_weights(
         "rl_ensemble_active_components": int(rl_snap.active_components) if rl_snap is not None else 0,
         "rl_ensemble_internal_netting_pct": float(rl_snap.internal_netting_pct) if rl_snap is not None else 0.0,
         "rl_ensemble_component_gross": dict(rl_snap.component_gross) if rl_snap is not None else {},
-        "alpha_bps_by_coin": dict(rl_snap.alpha_bps_by_coin) if rl_snap is not None else {},
+        "used_promoted_alpha_pool": bool(pool_snap is not None and bool(pool_snap.weights)),
+        "promoted_pool_models_total": int(pool_snap.total_models) if pool_snap is not None else 0,
+        "promoted_pool_active_models": int(pool_snap.active_models) if pool_snap is not None else 0,
+        "promoted_pool_quarantined_models": int(pool_snap.quarantined_models) if pool_snap is not None else 0,
+        "promoted_pool_retired_models": int(pool_snap.retired_models) if pool_snap is not None else 0,
+        "promoted_pool_tier_counts": dict(pool_snap.tier_counts) if pool_snap is not None else {},
+        "promoted_pool_internal_netting_pct": float(pool_snap.internal_netting_pct) if pool_snap is not None else 0.0,
+        "promoted_pool_last_replenished_date_utc": pool_snap.last_replenished_date_utc if pool_snap is not None else None,
+        "alpha_bps_by_coin": (
+            dict(pool_snap.alpha_bps_by_coin)
+            if pool_snap is not None
+            else (dict(rl_snap.alpha_bps_by_coin) if rl_snap is not None else {})
+        ),
         "gross_leverage": round(gross_lev, 4),
         "net_dollar_exposure": round(net_dollar, 6),
         "net_btc_beta": round(net_beta, 6),
@@ -2256,7 +2306,7 @@ def plan_xsec_alpha_tick_intents(
             req_lookback_h = max(req_lookback_h, int(cfg.var_ratio_lookback_hours) + 48)
         if cfg.nfrc_weight > 0.0:
             req_lookback_h = max(req_lookback_h, int(cfg.nfrc_lookback_hours) + 48)
-        if cfg.use_rl_alpha_ensemble:
+        if cfg.use_rl_alpha_ensemble or cfg.use_promoted_alpha_pool:
             req_lookback_h = max(req_lookback_h, int(cfg.rl_ensemble_lookback_hours) + 24)
         f_cache_dir = state_dir.parent / "xsec_funding_cache"
         c_cache_dir = state_dir.parent / "xsec_candle_cache"
@@ -2736,6 +2786,7 @@ def plan_xsec_alpha_tick_intents(
                 held_coins=frozenset(positions.keys()),
                 precomputed_betas=precomputed_betas,
                 cooldown_coins=active_stop_excluded,
+                state_dir=state_dir,
             )
             if cfg.enable_dvol_spike_guard:
                 sig_meta = {**sig_meta, "dvol_guard": dvol_guard_info}

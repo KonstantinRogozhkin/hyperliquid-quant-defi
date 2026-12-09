@@ -88,6 +88,11 @@ class WideMarket:
     okx_fund_next: pd.DataFrame
     okx_rate_h: pd.DataFrame
     okx_notional: pd.DataFrame
+    hl_open: pd.DataFrame | None = None
+    hl_high: pd.DataFrame | None = None
+    hl_low: pd.DataFrame | None = None
+    hl_trades: pd.DataFrame | None = None
+    hl_premium: pd.DataFrame | None = None
 
 
 def build_wide_market(bundle: pd.DataFrame) -> WideMarket:
@@ -101,6 +106,19 @@ def build_wide_market(bundle: pd.DataFrame) -> WideMarket:
         return bundle.pivot(index="hour_ms", columns="coin", values=col).reindex(index=hours, columns=coins).astype(float)
 
     hl_close = piv("hl_close").replace(0.0, np.nan)
+    hl_open = piv("hl_open").replace(0.0, np.nan) if "hl_open" in bundle.columns else hl_close.copy()
+    hl_high = piv("hl_high").replace(0.0, np.nan) if "hl_high" in bundle.columns else hl_close.copy()
+    hl_low = piv("hl_low").replace(0.0, np.nan) if "hl_low" in bundle.columns else hl_close.copy()
+    hl_trades = (
+        piv("hl_trades").fillna(0.0)
+        if "hl_trades" in bundle.columns
+        else pd.DataFrame(0.0, index=hours, columns=coins, dtype=float)
+    )
+    hl_premium = (
+        piv("hl_premium").fillna(0.0)
+        if "hl_premium" in bundle.columns
+        else pd.DataFrame(0.0, index=hours, columns=coins, dtype=float)
+    )
     by_close = piv("bybit_close").replace(0.0, np.nan)
     bn_close = piv("binance_close").replace(0.0, np.nan)
     okx_close = piv("okx_close").replace(0.0, np.nan)
@@ -148,6 +166,11 @@ def build_wide_market(bundle: pd.DataFrame) -> WideMarket:
         okx_fund_next=piv("okx_fund_next").fillna(0.0),
         okx_rate_h=piv("okx_rate_h"),
         okx_notional=piv("okx_notional_usd"),
+        hl_open=hl_open,
+        hl_high=hl_high,
+        hl_low=hl_low,
+        hl_trades=hl_trades,
+        hl_premium=hl_premium,
     )
 
 
