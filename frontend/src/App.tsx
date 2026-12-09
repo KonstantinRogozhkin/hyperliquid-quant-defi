@@ -464,7 +464,8 @@ function Desk() {
   const currentMeta = ROUTE_TITLES[workspace] ?? ROUTE_TITLES.home;
   const currentPath = routeToPath(route);
 
-  const fundSub: FundSubView = route.sub === "payback" ? "payback" : "summary";
+  const fundSub: FundSubView =
+    route.sub === "payback" ? "payback" : route.sub === "pnl" ? "pnl" : "summary";
   const marketSub: MarketSubView =
     route.sub === "yield" || route.sub === "signals" ? route.sub : "spreads";
   const catalogSub: StrategiesCatalogSubView = route.sub === "guide" ? "guide" : "showcase";
@@ -805,6 +806,7 @@ function Desk() {
               {workspace === "portfolio" && (
                 <PortfolioWorkspace
                   data={data}
+                  analytics={analytics}
                   proMode={proMode}
                   accountScope="demo"
                   standaloneFundMode
@@ -816,6 +818,7 @@ function Desk() {
                   onSessionChange={setWalletSession}
                   onNavigateRadar={() => navigate("radar", "spreads")}
                   onNavigateStrategies={() => navigate("strategies", "showcase")}
+                  onOpenStrategy={(id) => setQuickStrategyId(id)}
                 />
               )}
 

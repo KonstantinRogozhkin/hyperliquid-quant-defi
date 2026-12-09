@@ -1,6 +1,6 @@
 import type { WorkspaceId } from "./types";
 
-export type FundSubView = "summary" | "payback";
+export type FundSubView = "summary" | "pnl" | "payback";
 export type MarketSubView = "spreads" | "yield" | "signals";
 export type StrategiesCatalogSubView = "showcase" | "guide";
 export type LabSubView = "execution" | "lab";
@@ -17,7 +17,9 @@ export function routeToPath(route: DeskRoute): string {
     case "wallet":
       return "/portfolio/wallet";
     case "portfolio":
-      return route.sub === "payback" ? "/portfolio/fund/payback" : "/portfolio/fund";
+      if (route.sub === "payback") return "/portfolio/fund/payback";
+      if (route.sub === "pnl") return "/portfolio/fund/pnl";
+      return "/portfolio/fund";
     case "radar":
       if (route.sub === "yield") return "/markets/yield";
       if (route.sub === "signals") return "/markets/signals";
@@ -55,6 +57,10 @@ export function pathToRoute(pathname: string): DeskRoute {
     case "/portfolio/fund":
     case "/fund":
       return { workspace: "portfolio", sub: "summary" };
+    case "/portfolio/fund/pnl":
+    case "/portfolio/pnl":
+    case "/pnl":
+      return { workspace: "portfolio", sub: "pnl" };
     case "/portfolio/fund/payback":
     case "/portfolio/payback":
     case "/payback":

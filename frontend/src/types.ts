@@ -946,7 +946,17 @@ export interface AutopilotState {
     rebalanced_this_tick: boolean;
     nav_guard_triggered?: boolean;
     policy_floor_cold_start_payback_override?: boolean | null;
+    portable_alpha?: Record<string, unknown> | null;
   };
+}
+
+export interface AutopilotLookthrough {
+  lookthrough_idle_cash_pct?: number | null;
+  lookthrough_hlp_pct?: number | null;
+  lookthrough_tier0_pct?: number | null;
+  lookthrough_hyperevm_pct?: number | null;
+  expected_blended_net_apr_pct?: number | null;
+  net_btc_beta?: number | null;
 }
 
 export interface AutopilotAttributionPayload {
@@ -966,6 +976,7 @@ export interface AutopilotAttributionPayload {
   unattributed_pnl_breakdown_usd?: Record<string, number | null>;
   max_sleeve_nav_move_24h_pct?: number | null;
   reconciliation?: Record<string, unknown>;
+  lookthrough?: AutopilotLookthrough | null;
   sleeves?: Array<Record<string, unknown>>;
   rebalances?: Array<Record<string, unknown>>;
   [key: string]: unknown;
