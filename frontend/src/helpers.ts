@@ -11,8 +11,14 @@ export function num(v: unknown): number | null {
   return typeof v === "number" && Number.isFinite(v) ? v : null;
 }
 
-/** Strip insignificant trailing decimal zeros ("37.0" -> "37", "1.50" -> "1.5"). */
+/** Strip insignificant trailing decimal zeros while preserving scientific-notation exponents. */
 function trimZeros(formatted: string): string {
+  const expIdx = formatted.search(/[eE]/);
+  if (expIdx >= 0) {
+    const mantissa = formatted.slice(0, expIdx);
+    const exp = formatted.slice(expIdx);
+    return `${mantissa.includes(".") ? mantissa.replace(/\.?0+$/, "") : mantissa}${exp}`;
+  }
   if (!formatted.includes(".")) return formatted;
   return formatted.replace(/\.?0+$/, "");
 }

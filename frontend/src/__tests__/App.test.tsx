@@ -6,6 +6,7 @@ import App, {
   fmtBeta,
   fmtBps,
   fmtPct,
+  fmtPx,
   fmtSignedUsd,
   fmtUsd,
   fx,
@@ -568,6 +569,11 @@ describe("Formatting helpers", () => {
     expect(fx(undefined, 1, "ч")).toBe("—");
     expect(fx(18.0, 1, "h")).toBe("18h");
     expect(fx(18.4, 1, "h")).toBe("18.4h");
+    // Unit asset prices preserve scientific-notation exponents when trimming mantissa zeros
+    expect(fmtPx(60420.4)).toBe("60,420");
+    expect(fmtPx(0.4215)).toBe("0.4215");
+    expect(fmtPx(1.234e-10)).toBe("1.234e-10");
+    expect(fmtPx(1.2e-10)).toBe("1.2e-10");
   });
 });
 
