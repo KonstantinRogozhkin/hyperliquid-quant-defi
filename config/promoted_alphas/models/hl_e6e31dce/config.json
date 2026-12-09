@@ -1,0 +1,7 @@
+{
+  "carry_span": 168,
+  "ema_halflife": 72,
+  "max_single_coin_weight": 0.25,
+  "rev_span_fast": 48,
+  "rev_span_slow": 144
+}

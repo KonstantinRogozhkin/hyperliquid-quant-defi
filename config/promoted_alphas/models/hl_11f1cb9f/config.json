@@ -1,0 +1,9 @@
+{
+  "gross_target": 0.65,
+  "max_single_coin_weight": 0.25,
+  "min_obs": 96,
+  "rebal_h": 24,
+  "risk_window": 240,
+  "shock_window": 168,
+  "smooth_halflife": 48
+}

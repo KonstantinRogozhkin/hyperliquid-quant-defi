@@ -1,0 +1,11 @@
+{
+  "beta_window": 168,
+  "impact_window": 120,
+  "max_single_coin_weight": 0.25,
+  "min_side_obs": 20,
+  "rebal_h": 24,
+  "smooth_h": 24,
+  "target_gross": 0.85,
+  "trade_band": 0.12,
+  "volume_window": 168
+}

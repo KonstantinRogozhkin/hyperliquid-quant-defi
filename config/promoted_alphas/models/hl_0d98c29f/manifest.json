@@ -1,0 +1,19 @@
+{
+  "code_sha256": "36eaca776822ca7625587330f5809b80ba88034de3fe76dae35c1b9534ca9ca4",
+  "direction": "funding_shock",
+  "metrics": {
+    "btc_corr": -0.007,
+    "fwd_1d_return": 0.0007,
+    "fwd_1d_sharpe": 2.8438,
+    "novelty_deg": 83.5,
+    "oou_stressed_sharpe": 0.8361,
+    "t0_lag1h_sharpe": 3.0819,
+    "t0_stressed_sharpe": 3.145
+  },
+  "name": "funding_shock_conditional_resilience_v5",
+  "promoted_at_utc": "2026-12-09T20:57:00Z",
+  "public_id": "hl_0d98c29f",
+  "stage_verified": "forward_1d_passed",
+  "tier": "shadow",
+  "venue_mode": "hl_single_venue"
+}

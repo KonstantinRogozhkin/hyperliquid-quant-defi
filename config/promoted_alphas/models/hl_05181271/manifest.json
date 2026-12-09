@@ -1,0 +1,19 @@
+{
+  "code_sha256": "f85b8bcf4468f358d2a54de3dc368512f7a59bc72a55a2f4a9d399373e8fdff6",
+  "direction": "xs_reversal",
+  "metrics": {
+    "btc_corr": 0.0065,
+    "fwd_1d_return": -0.0082,
+    "fwd_1d_sharpe": -34.6899,
+    "novelty_deg": 70.77,
+    "oou_stressed_sharpe": 2.1763,
+    "t0_lag1h_sharpe": 3.612,
+    "t0_stressed_sharpe": 3.63
+  },
+  "name": "funding_carry_reversal_ema24_betaneut_v6",
+  "promoted_at_utc": "2026-12-09T20:57:00Z",
+  "public_id": "hl_05181271",
+  "stage_verified": "forward_1d_passed",
+  "tier": "shadow",
+  "venue_mode": "hl_single_venue"
+}

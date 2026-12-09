@@ -1,0 +1,10 @@
+{
+  "beta_win": 336,
+  "carry_hl": 72,
+  "max_w": 0.2,
+  "pers_win": 168,
+  "shock_k": 0.5,
+  "smooth_hl": 24,
+  "target_gross": 0.9,
+  "vol_win": 168
+}

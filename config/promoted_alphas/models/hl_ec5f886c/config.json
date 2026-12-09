@@ -1,0 +1,11 @@
+{
+  "beta_ridge": 0.15,
+  "beta_window": 168,
+  "gross_target": 0.8,
+  "impact_window": 24,
+  "max_single_coin_weight": 0.25,
+  "rebal_h": 24,
+  "seasonal_lag": 168,
+  "signal_halflife": 48,
+  "trade_band": 0.12
+}

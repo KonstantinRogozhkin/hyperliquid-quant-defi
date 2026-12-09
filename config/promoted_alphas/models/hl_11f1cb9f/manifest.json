@@ -1,0 +1,19 @@
+{
+  "code_sha256": "7acf3984c54793c27052d2fbeb1253e0a407460d894fe963aa4bec421d67bb6e",
+  "direction": "funding_shock",
+  "metrics": {
+    "btc_corr": 0.0389,
+    "fwd_1d_return": 0.0078,
+    "fwd_1d_sharpe": 32.6983,
+    "novelty_deg": 78.13,
+    "oou_stressed_sharpe": 1.6578,
+    "t0_lag1h_sharpe": 1.862,
+    "t0_stressed_sharpe": 2.054
+  },
+  "name": "funding_tail_asymmetry_carry_orthogonal_v6",
+  "promoted_at_utc": "2026-12-09T20:57:00Z",
+  "public_id": "hl_11f1cb9f",
+  "stage_verified": "forward_1d_passed",
+  "tier": "shadow",
+  "venue_mode": "hl_single_venue"
+}
