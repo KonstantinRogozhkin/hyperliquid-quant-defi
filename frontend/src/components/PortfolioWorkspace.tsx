@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { fmtPct, fmtUsd, fx, num, signCls } from "../helpers";
+import { fmtInt, fmtPct, fmtUsd, fx, num, signCls } from "../helpers";
 import { useLang } from "../i18n";
 import { getStrategyGuide } from "../strategyGuides";
 import type { AnalyticsPayload, AuthSessionPayload, OverviewPayload, PaybackOpenPositionRow } from "../types";
@@ -471,7 +471,7 @@ export function PortfolioWorkspace({
                     {data?.latency_bench
                       ? `p99 ${fx(data.latency_bench.p99_us, 1, " µs")} · ${
                           num(data.latency_bench.throughput_ticks_per_sec) !== null
-                            ? `${Math.round(num(data.latency_bench.throughput_ticks_per_sec)!).toLocaleString()} tps`
+                            ? fmtInt(data.latency_bench.throughput_ticks_per_sec, " tps")
                             : "— tps"
                         }`
                       : t("Benchmark not logged", "Бенчмарк не записан")}

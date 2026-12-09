@@ -274,7 +274,7 @@ describe("Stage 2 UX: Command Palette, Home Sparkline & Engines, Interactive Por
     const toolbar = screen.getByTestId("deals-toolbar");
     const totalRow = screen.getByTestId("deals-total-row");
     expect(totalRow).toHaveTextContent("Total (3 deals)");
-    expect(totalRow).toHaveTextContent("$155,000");
+    expect(totalRow).toHaveTextContent("$155 000");
 
     // Sort by Net PnL descending -> NVDA ($215) moves to row 0
     await user.selectOptions(within(toolbar).getByLabelText("Sort open deals"), "pnl_desc");
@@ -354,7 +354,7 @@ describe("Stage 2 UX: Command Palette, Home Sparkline & Engines, Interactive Por
     const eqSvg = screen.getByRole("img", { name: "Equity curve" });
     fireEvent.mouseMove(eqSvg, { clientX: 400, clientY: 60 });
     expect(screen.getByTestId("equity-hover-marker")).toBeInTheDocument();
-    expect(screen.getByTestId("equity-hover-readout")).toHaveTextContent("$10,150");
+    expect(screen.getByTestId("equity-hover-readout")).toHaveTextContent("$10 150");
     fireEvent.mouseLeave(eqSvg);
     expect(screen.queryByTestId("equity-hover-readout")).not.toBeInTheDocument();
 
@@ -362,7 +362,7 @@ describe("Stage 2 UX: Command Palette, Home Sparkline & Engines, Interactive Por
     const fanSvg = screen.getByRole("img", { name: /Capital trajectory and forecast fan chart/i });
     fireEvent.mouseMove(fanSvg, { clientX: 760, clientY: 100 });
     expect(screen.getByTestId("fan-crosshair")).toBeInTheDocument();
-    expect(screen.getByTestId("fan-hover-readout")).toHaveTextContent("$254,200");
+    expect(screen.getByTestId("fan-hover-readout")).toHaveTextContent("$254 200");
     fireEvent.mouseLeave(fanSvg);
     expect(screen.queryByTestId("fan-hover-readout")).not.toBeInTheDocument();
   });

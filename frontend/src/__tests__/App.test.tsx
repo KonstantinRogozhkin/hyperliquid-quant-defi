@@ -17,6 +17,7 @@ import App, {
   signCls,
   workerLiveness,
 } from "../App";
+import { fmtGrouped, fmtInt } from "../helpers";
 import { signCls as riskSignCls } from "../components/AnalyticsRiskTab";
 import { MultiSeriesChart } from "../components/Charts";
 import { ErrorBoundary } from "../components/ErrorBoundary";
@@ -542,6 +543,7 @@ describe("Formatting helpers", () => {
   it("enforces the Company Zero-Noise Numeric Display Policy (no pennies on $1+, no micro-noise %, no trailing zeros)", () => {
     // Whole dollars on $1+, sub-dollar only for real dust >= $0.05, zero-noise < $0.05 -> $0
     expect(fmtUsd(-5.4)).toBe("-$5");
+    expect(fmtUsd(250567)).toBe("$250 567");
     expect(fmtSignedUsd(69.62)).toBe("+$70");
     expect(fmtSignedUsd(0.004)).toBe("$0");
     expect(fmtUsd(-0.45)).toBe("-$0.45");
@@ -571,13 +573,18 @@ describe("Formatting helpers", () => {
     expect(fx(18.0, 1, "h")).toBe("18h");
     expect(fx(18.4, 1, "h")).toBe("18.4h");
     // Unit asset prices preserve precision & scientific-notation exponents when trimming mantissa zeros
-    expect(fmtPx(60420)).toBe("60,420");
-    expect(fmtPx(59137.4)).toBe("59,137.4");
+    expect(fmtPx(60420)).toBe("60 420");
+    expect(fmtPx(59137.4)).toBe("59 137.4");
     expect(fmtPriceUsd(1.234)).toBe("$1.234");
     expect(fmtPriceUsd(0.01234)).toBe("$0.01234");
     expect(fmtPx(0.4215)).toBe("0.4215");
     expect(fmtPx(1.234e-10)).toBe("1.234e-10");
     expect(fmtPx(1.2e-10)).toBe("1.2e-10");
+    // Counts, blocks, and quantities use space thousands grouping (never English commas)
+    expect(fmtInt(52516174)).toBe("52 516 174");
+    expect(fmtInt(125000, " tps")).toBe("125 000 tps");
+    expect(fmtGrouped(12345.67, 4)).toBe("12 345.67");
+    expect(fmtGrouped(0.00001, 4)).toBe("0");
   });
 });
 
@@ -689,7 +696,7 @@ describe("App", () => {
     await openRadarYield(user);
 
     const hip3PaperSection = screen.getByText("HIP-3 Split-Margin Paper Ledger").closest("section")!;
-    expect(within(hip3PaperSection).getByText("$50,043")).toBeInTheDocument();
+    expect(within(hip3PaperSection).getByText("$50 043")).toBeInTheDocument();
     expect(within(hip3PaperSection).getByText(/Fees -\$8/)).toBeInTheDocument();
     expect(within(hip3PaperSection).getByText("MU")).toBeInTheDocument();
     expect(within(hip3PaperSection).getByText("Isolated")).toHaveClass("badge-warn");
@@ -912,7 +919,7 @@ describe("App", () => {
     await openRadarSignals(user);
     expect(screen.getByText("$52M")).toBeInTheDocument();
     expect(screen.getByText("HLP_SHORT")).toBeInTheDocument();
-    expect(screen.getByText("-$420,000")).toBeInTheDocument();
+    expect(screen.getByText("-$420 000")).toBeInTheDocument();
     expect(screen.getByText("CROWDED_FUNDING_BASIS")).toBeInTheDocument();
 
     // System workspace: surfaces last_error on failed job
@@ -2570,7 +2577,7 @@ describe("Wave 4 UI-01..UI-04 regressions", () => {
     // Navigate to Autopilot Fund -> Compact Payback strip renders and opens Capital & Payback tab on click
     await openFund(user);
     const strip = await screen.findByTestId("overview-payback-strip");
-    expect(strip).toHaveTextContent("$249,934");
+    expect(strip).toHaveTextContent("$249 934");
     await user.click(within(strip).getByRole("button", { name: /Capital & Payback/i }));
 
     const pbTab = await screen.findByTestId("capital-payback-tab");
@@ -2792,7 +2799,7 @@ describe("Wave 4 UI-01..UI-04 regressions", () => {
     // Open Market Radar -> Signals and check localized H2 alert banner, non-clipped squeeze badge, en-US block commas & 4h EVM scan time
     await openRadarSignals(user);
     expect(screen.getByText(/H2 \(стенка ликвидаций\): BTC/)).toBeInTheDocument();
-    expect(screen.getByText("#52,516,174")).toBeInTheDocument();
+    expect(screen.getByText("#52 516 174")).toBeInTheDocument();
     expect(screen.getByText("Сквиз вверх (шорты)")).toBeInTheDocument();
     expect(screen.getByText(/4ч EVM скан \(2026-11-29 12:32 UTC\)/)).toBeInTheDocument();
   });

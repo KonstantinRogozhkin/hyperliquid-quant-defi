@@ -783,3 +783,122 @@ def test_tracker_realized_funding_interval_and_flat_entry_cost(tmp_path: Path) -
     )
     assert px_fb == pytest.approx(0.012)
     assert rate_fb == pytest.approx(0.00025)
+
+
+def test_promoted_alphas_view_immediately_supersedes_stale_empty_pool_summary(tmp_path: Path) -> None:
+    """When a daily promotion deploys new models before the next :12 worker tick, API/overview/metrics must show them immediately."""
+    reg_dir = tmp_path / "promoted_alphas"
+    m1 = _write_model_bundle(
+        reg_dir,
+        public_id="hl_fresh1",
+        name="fresh_promoted_v1",
+        direction="funding_shock",
+        source=CLV_8FEAT_STRATEGY,
+    )
+    (reg_dir / "registry.json").write_text(
+        json.dumps(
+            {
+                "schema": "hl_promoted_alpha_registry_v1",
+                "updated_at_utc": "2026-12-09T21:18:10Z",
+                "last_replenished_date_utc": "2026-12-09",
+                "models": [m1],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    # Simulate stale 0-model pool_summary.json written before the new promotion deploy
+    pool_dir = tmp_path / "hl_promoted_alpha_pool_paper"
+    pool_dir.mkdir(parents=True, exist_ok=True)
+    (pool_dir / "state.json").write_text(json.dumps({"equity_usd": 50_000.0, "total_return_pct": 0.0}), encoding="utf-8")
+    (pool_dir / "pool_summary.json").write_text(
+        json.dumps(
+            {
+                "schema": "hl_promoted_alpha_pool_summary_v1",
+                "updated_at_utc": "2026-12-09T21:12:04Z",
+                "registry_updated_at_utc": "2026-12-09T00:00:00Z",
+                "last_replenished_date_utc": None,
+                "total_models": 0,
+                "active_models": 0,
+                "quarantined_models": 0,
+                "retired_models": 0,
+                "tier_counts": {"shadow": 0, "sandbox": 0, "core": 0},
+                "models": [],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    view = pool.build_promoted_alphas_view(tmp_path, registry_dir=reg_dir)
+    assert view["source"] == "registry_synced_pending_tick"
+    assert view["total_models"] == 1
+    assert view["active_models"] == 1
+    assert view["last_replenished_date_utc"] == "2026-12-09"
+    assert view["sleeve_equity_usd"] == pytest.approx(50_000.0)
+    assert [m["public_id"] for m in view["models"]] == ["hl_fresh1"]
+
+    # Retirement in a newer registry must override prior quarantine & zero out active/netting fields
+    (pool_dir / "pool_summary.json").write_text(
+        json.dumps(
+            {
+                "schema": "hl_promoted_alpha_pool_summary_v1",
+                "updated_at_utc": "2026-12-09T22:12:04Z",
+                "registry_updated_at_utc": "2026-12-09T21:18:10+00:00",
+                "total_models": 1,
+                "active_models": 0,
+                "quarantined_models": 1,
+                "internal_netting_pct": 25.0,
+                "models": [
+                    {
+                        "public_id": "hl_fresh1",
+                        "code_sha256": m1["code_sha256"][:12],
+                        "quarantined": True,
+                        "quarantine_reason": "dd",
+                        "active_signal": True,
+                        "ensemble_share": 0.5,
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    m1_retired = {**m1, "status": "retired"}
+    (reg_dir / "registry.json").write_text(
+        json.dumps(
+            {
+                "schema": "hl_promoted_alpha_registry_v1",
+                "updated_at_utc": "2026-12-10T06:15:00Z",
+                "last_replenished_date_utc": "2026-12-10",
+                "models": [m1_retired],
+            }
+        ),
+        encoding="utf-8",
+    )
+    view_retired = pool.build_promoted_alphas_view(tmp_path, registry_dir=reg_dir)
+    assert view_retired["source"] == "registry_synced_pending_tick"
+    assert view_retired["retired_models"] == 1
+    assert view_retired["quarantined_models"] == 0
+    assert view_retired["active_models"] == 0
+    assert view_retired["internal_netting_pct"] == 0.0
+    assert view_retired["models"][0]["status"] == "retired"
+    assert view_retired["models"][0]["quarantined"] is False
+    assert view_retired["models"][0]["active_signal"] is False
+    assert view_retired["models"][0]["ensemble_share"] == 0.0
+
+    # Emptying the registry with a newer updated_at_utc must supersede stale populated summary
+    (reg_dir / "registry.json").write_text(
+        json.dumps(
+            {
+                "schema": "hl_promoted_alpha_registry_v1",
+                "updated_at_utc": "2026-12-11T06:15:00Z",
+                "last_replenished_date_utc": "2026-12-11",
+                "models": [],
+            }
+        ),
+        encoding="utf-8",
+    )
+    view_empty = pool.build_promoted_alphas_view(tmp_path, registry_dir=reg_dir)
+    assert view_empty["source"] == "registry_synced_pending_tick"
+    assert view_empty["total_models"] == 0
+    assert view_empty["models"] == []
+    assert view_empty["internal_netting_pct"] == 0.0

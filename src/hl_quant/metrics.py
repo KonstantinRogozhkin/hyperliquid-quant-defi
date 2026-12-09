@@ -3522,7 +3522,9 @@ def _emit_live_health_and_rl_metrics(
         if isinstance(mm_uni, dict) and isinstance(mm_uni.get("fresh_calibrated_coins"), list):
             mm_fresh_cal = float(len(mm_uni["fresh_calibrated_coins"]))
 
-        pool_doc = _read_optional_json(root / "hl_promoted_alpha_pool_paper" / "pool_summary.json")
+        from hl_quant.hl_promoted_alpha_pool import build_promoted_alphas_view
+
+        pool_doc = build_promoted_alphas_view(root)
         if isinstance(pool_doc, dict):
             promoted_total = float(_num(pool_doc.get("total_models")) or 0.0)
             promoted_active = float(_num(pool_doc.get("active_models")) or 0.0)

@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import {
   fmtBps,
+  fmtInt,
   fmtPct,
   fmtPriceUsd,
   fmtUsd,
@@ -838,7 +839,7 @@ export function StrategiesWorkspace({
                 <div className="filter-row">
                   <span className="section-sub">
                     {fx(data?.settlement_meta?.span_days, 0, t("d", "д"))} ·{" "}
-                    {data?.settlement_meta?.total_settlement_events?.toLocaleString() ?? "—"}{" "}
+                    {fmtInt(data?.settlement_meta?.total_settlement_events)}{" "}
                     {p(data?.settlement_meta?.total_settlement_events ?? 0, "event", "events", "событие", "события", "событий")}
                   </span>
                   <select
