@@ -199,6 +199,7 @@ class AccountSnapshot:
     is_unified: bool = True
     spot_usdc_usd: float = 0.0
     spot_usdc_hold_usd: float = 0.0
+    recent_fills: list[dict[str, Any]] | None = None
 
 
 def effective_perp_equity_usd(account: AccountSnapshot) -> float:

@@ -877,6 +877,14 @@ def run_low_latency_once(
     )
     max_age_ms = max(1, int(eff_config.max_feed_stale_ms))
     snap = store.read_latest(max_age_ms=max_age_ms, now_ms=ts_ms, prefer_hot=True)
+    if snap is not None and not snap.recent_trades_by_coin:
+        full_snap = store.read_latest(max_age_ms=max_age_ms, now_ms=ts_ms, prefer_hot=False)
+        if full_snap is not None and full_snap.recent_trades_by_coin:
+            filtered_trades = {
+                c: trs for c, trs in full_snap.recent_trades_by_coin.items() if c in snap.books_by_coin and trs
+            }
+            if filtered_trades:
+                snap = replace(snap, recent_trades_by_coin=filtered_trades)
 
     if snap is None:
         cancelled = runner.cancel_all_active_quotes() if runner is not None else 0

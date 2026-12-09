@@ -38,49 +38,25 @@ from hl_quant.domain.contracts import (
 )
 from hl_quant.storage.ledger_sqlite import (
     DEFAULT_BUSY_TIMEOUT_MS as _DEFAULT_BUSY_TIMEOUT_MS,
-)
-from hl_quant.storage.ledger_sqlite import (
     DEFAULT_CHECKPOINT_INTERVAL_SEC as _DEFAULT_CHECKPOINT_INTERVAL_SEC,
-)
-from hl_quant.storage.ledger_sqlite import (
     DEFAULT_CHECKPOINT_WRITES as _DEFAULT_CHECKPOINT_WRITES,
-)
-from hl_quant.storage.ledger_sqlite import (
     DEFAULT_MAX_CORRUPT_SNAPSHOTS as _DEFAULT_MAX_CORRUPT_SNAPSHOTS,
-)
-from hl_quant.storage.ledger_sqlite import (
     DEFAULT_MAX_DB_MB as _DEFAULT_MAX_DB_MB,
-)
-from hl_quant.storage.ledger_sqlite import (
     DEFAULT_WAL_AUTOCHECKPOINT as _DEFAULT_WAL_AUTOCHECKPOINT,
-)
-from hl_quant.storage.ledger_sqlite import (
     SCHEMA_SQL as _SCHEMA_SQL,
-)
-from hl_quant.storage.ledger_sqlite import (
     WAL_CHECKPOINT_MODES as _WAL_CHECKPOINT_MODES,
-)
-from hl_quant.storage.ledger_sqlite import (
     compact_and_rollover_db,
+    env_nonneg_float as _env_nonneg_float,
+    env_nonneg_int as _env_nonneg_int,
     fold_order_rows,
+    get_path_rlock as _get_path_rlock,
+    is_corruption_error as _is_corruption_error,
     open_rw_connection,
     prune_ledger_backups,
     quarantine_corrupt_files,
-)
-from hl_quant.storage.ledger_sqlite import (
-    env_nonneg_float as _env_nonneg_float,
-)
-from hl_quant.storage.ledger_sqlite import (
-    env_nonneg_int as _env_nonneg_int,
-)
-from hl_quant.storage.ledger_sqlite import (
-    get_path_rlock as _get_path_rlock,
-)
-from hl_quant.storage.ledger_sqlite import (
-    is_corruption_error as _is_corruption_error,
-)
-from hl_quant.storage.ledger_sqlite import (
+    reconnect_if_db_replaced,
     resolve_synchronous_mode as _resolve_synchronous_mode,
+    stat_db_identity,
 )
 
 __all__ = [
@@ -277,6 +253,7 @@ class OrderLedger:
         self._last_checkpoint_mono = time.monotonic()
         self._total_maintenance_ns = 0
         self._conn: sqlite3.Connection | None = None
+        self._db_identity: tuple[int, int] | None = None
 
         if self.read_only:
             uri = f"file:{self.db_path.resolve()}?mode=ro"
@@ -285,6 +262,7 @@ class OrderLedger:
             self._conn.execute(f"PRAGMA busy_timeout={self._busy_timeout_ms};")
         else:
             self._conn = self._open_rw_with_recovery()
+        self._db_identity = stat_db_identity(self.db_path)
 
     @contextlib.contextmanager
     def _file_lock(self, *, shared: bool = False) -> Iterator[None]:
@@ -320,6 +298,7 @@ class OrderLedger:
             self._lock_fd = fd
             self._lock_depth = 1
             try:
+                self._sync_conn_identity()
                 yield
             finally:
                 self._lock_depth = 0
@@ -467,12 +446,22 @@ class OrderLedger:
                 side_sign_fn=_side_sign,
             )
             self._conn = new_conn
+            self._db_identity = stat_db_identity(self.db_path)
             if archive_path is not None:
                 self._writes_since_checkpoint = 0
                 self._last_checkpoint_mono = time.monotonic()
             return archive_path
 
+    def _sync_conn_identity(self) -> None:
+        if self._conn is None:
+            return
+        self._conn, self._db_identity = reconnect_if_db_replaced(
+            self.db_path, self._conn, self._db_identity,
+            read_only=self.read_only, busy_timeout_ms=self._busy_timeout_ms, open_rw_fn=self._open_rw_with_recovery,
+        )
+
     def _require_conn(self) -> sqlite3.Connection:
+        self._sync_conn_identity()
         if self._conn is None:
             raise RuntimeError("OrderLedger connection is closed")
         return self._conn
@@ -515,7 +504,6 @@ class OrderLedger:
         ts_ms: int | None = None,
     ) -> int | None:
         """Append one immutable order event; returns ``seq`` or ``None`` if ``dedup_key`` already exists."""
-        conn = self._require_conn()
         ev = OrderEventType(event_type).value
         lim_px_v = _validate_finite("limit_px", limit_px, allow_none=True)
         ord_sz_v = _validate_finite("order_sz", order_sz, allow_none=True)
@@ -533,6 +521,7 @@ class OrderLedger:
 
         try:
             with self._file_lock():
+                conn = self._require_conn()
                 with conn:
                     cur = conn.execute(
                         """
@@ -791,12 +780,12 @@ class OrderLedger:
         - When ``mark_prices`` is ``None``, ``exchange_positions`` is interpreted as signed USD
           notionals per coin and compared against ``local_qty * last_fill_px[coin]``.
         """
-        conn = self._require_conn()
         ts_v = int(now_ms if now_ms is not None else time.time() * 1000)
         foreign_c = {str(c) for c in (foreign_coins or set()) if c}
         foreign_oids = {int(o) for o in (foreign_order_oids or set())}
 
         with self._file_lock():
+            conn = self._require_conn()
             return self._reconcile_on_boot_locked(
                 conn=conn,
                 exchange_open_orders=exchange_open_orders,
@@ -1115,10 +1104,10 @@ class OrderLedger:
 
     def export_summary_json(self, path: Path, *, now_ms: int | None = None) -> dict[str, Any]:
         """Atomically write a compact read-only JSON summary for ``backend:ro`` consumers."""
-        conn = self._require_conn()
         ts_v = int(now_ms if now_ms is not None else time.time() * 1000)
 
         with self._file_lock(shared=True):
+            conn = self._require_conn()
             total_row = conn.execute("SELECT COUNT(*) AS cnt FROM order_events").fetchone()
             total_events = int(total_row["cnt"]) if total_row is not None else 0
 

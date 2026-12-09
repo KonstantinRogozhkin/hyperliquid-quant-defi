@@ -524,6 +524,14 @@ def fetch_testnet_account(client: httpx.Client, account_address: str) -> Account
         oo_val = oo_resp.json()
         if isinstance(oo_val, list):
             open_orders = [o for o in oo_val if isinstance(o, dict)]
+    recent_fills: list[dict[str, Any]] | None = None
+    try:
+        fills_resp = _post_testnet_info(client, {"type": "userFills", "user": account_address})
+        fills_val = fills_resp.json()
+        if isinstance(fills_val, list):
+            recent_fills = [f for f in fills_val if isinstance(f, dict)]
+    except Exception:
+        recent_fills = None
     return AccountSnapshot(
         equity_usd=equity,
         free_margin_usd=free_margin,
@@ -538,6 +546,7 @@ def fetch_testnet_account(client: httpx.Client, account_address: str) -> Account
         is_unified=is_unified_acct,
         spot_usdc_usd=spot_usdc_total,
         spot_usdc_hold_usd=spot_usdc_hold,
+        recent_fills=recent_fills,
     )
 
 

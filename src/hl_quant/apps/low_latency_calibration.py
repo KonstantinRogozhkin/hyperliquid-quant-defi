@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 import json
 import math
@@ -597,4 +597,172 @@ class CompressedSpreadHysteresis:
 
         self._states.pop(coin, None)
         return None
+
+
+def fetch_testnet_account_positions(
+    account_address: str,
+    *,
+    coins: Sequence[str] | None = None,
+    timeout_s: float = 3.0,
+) -> dict[str, float] | None:
+    """Fetch live signed per-coin inventory from hard-pinned Hyperliquid Testnet ``clearinghouseState``.
+
+    Queries the default perp clearinghouse plus any HIP-3 builder ``dex`` prefixes referenced by
+    ``coins`` (e.g. ``xyz:META`` -> ``{"dex": "xyz"}``), failing closed (``None``) if any query fails.
+    """
+    addr = str(account_address or "").strip()
+    if not addr:
+        return None
+    hip3_dexes = sorted(
+        {
+            str(c).split(":", 1)[0].strip().lower()
+            for c in (coins or ())
+            if ":" in str(c) and str(c).split(":", 1)[0].strip()
+        }
+    )
+    dex_queries: list[str | None] = [None, *hip3_dexes]
+    try:
+        import httpx
+        from hl_quant.hl_testnet_executor import TESTNET_API_URL
+
+        out: dict[str, float] = {}
+        with httpx.Client(timeout=timeout_s) as client:
+            for dex in dex_queries:
+                body: dict[str, Any] = {"type": "clearinghouseState", "user": addr}
+                if dex is not None:
+                    body["dex"] = dex
+                resp = client.post(f"{TESTNET_API_URL}/info", json=body)
+                if resp.status_code != 200:
+                    return None
+                payload = resp.json()
+                if not isinstance(payload, Mapping):
+                    return None
+                raw_positions = payload.get("assetPositions")
+                if raw_positions is None:
+                    continue
+                if not isinstance(raw_positions, list):
+                    return None
+                for row in raw_positions:
+                    if not isinstance(row, Mapping):
+                        continue
+                    pos = row.get("position") if isinstance(row.get("position"), Mapping) else row
+                    coin = str(pos.get("coin") or "").strip()
+                    if not coin:
+                        continue
+                    if dex is not None and ":" not in coin:
+                        coin = f"{dex}:{coin}"
+                    try:
+                        szi = float(pos.get("szi", 0.0))
+                    except (TypeError, ValueError):
+                        continue
+                    if math.isfinite(szi) and abs(szi) > 1e-12:
+                        out[coin] = szi
+        return out
+    except Exception:
+        return None
+
+
+class LiveInventoryTracker:
+    """Fail-closed live Testnet position snapshot tracker for the low-latency quote loop."""
+
+    def __init__(self, *, refresh_ttl_ms: int = 5_000, max_stale_ms: int = 15_000, timeout_s: float = 3.0) -> None:
+        self.refresh_ttl_ms = max(250, int(refresh_ttl_ms))
+        self.max_stale_ms = max(self.refresh_ttl_ms, int(max_stale_ms))
+        self.timeout_s = max(0.5, float(timeout_s))
+        self._positions: dict[str, float] | None = None
+        self._last_ok_ms: int | None = None
+        self._covered_dexes: frozenset[str] = frozenset()
+
+    def _query_adapter_positions(
+        self,
+        adapter: Any,
+        ts_ms: int,
+        *,
+        coins: Sequence[str] | None = None,
+    ) -> dict[str, float] | None:
+        inner = getattr(adapter, "_inner", None)
+        for cand in (adapter, inner):
+            if cand is None:
+                continue
+            fetch_acct = getattr(cand, "fetch_account", None)
+            if callable(fetch_acct):
+                try:
+                    acct = fetch_acct(ts_ms=ts_ms)
+                except TypeError:
+                    try:
+                        acct = fetch_acct()
+                    except Exception:
+                        acct = None
+                except Exception:
+                    acct = None
+                if acct is not None:
+                    pos_map = getattr(acct, "positions_sz", None)
+                    if isinstance(pos_map, Mapping):
+                        return {
+                            str(k): float(v)
+                            for k, v in pos_map.items()
+                            if math.isfinite(float(v))
+                        }
+            fetch_pos = getattr(cand, "fetch_positions", None)
+            if callable(fetch_pos):
+                try:
+                    pos_map = fetch_pos()
+                    if isinstance(pos_map, Mapping):
+                        return {
+                            str(k): float(v)
+                            for k, v in pos_map.items()
+                            if math.isfinite(float(v))
+                        }
+                except Exception:
+                    pass
+        addr = getattr(adapter, "account_address", None) or getattr(inner, "account_address", None)
+        if addr:
+            return fetch_testnet_account_positions(str(addr), coins=coins, timeout_s=self.timeout_s)
+        return None
+
+    def resolve(
+        self,
+        execution_core: Any | None,
+        *,
+        dry_run: bool,
+        inventory_by_coin: Mapping[str, float] | None,
+        ts_ms: int,
+        coins: Sequence[str] | None = None,
+    ) -> tuple[Mapping[str, float] | None, str | None]:
+        """Return ``(inventory_map, halt_reason)`` — fails closed in live Testnet mode when unavailable."""
+        if inventory_by_coin is not None:
+            return inventory_by_coin, None
+        if dry_run or execution_core is None or isinstance(execution_core.adapter, PaperL2QueueAdapter):
+            return None, None
+        req_dexes = frozenset(
+            str(c).split(":", 1)[0].strip().lower()
+            for c in (coins or ())
+            if ":" in str(c) and str(c).split(":", 1)[0].strip()
+        )
+        dexes_covered = req_dexes.issubset(self._covered_dexes)
+        if (
+            self._positions is not None
+            and self._last_ok_ms is not None
+            and dexes_covered
+            and 0 <= (ts_ms - self._last_ok_ms) <= self.refresh_ttl_ms
+        ):
+            return self._positions, None
+        fresh = self._query_adapter_positions(execution_core.adapter, ts_ms, coins=coins)
+        if fresh is not None:
+            self._positions = fresh
+            self._last_ok_ms = int(ts_ms)
+            self._covered_dexes = req_dexes
+            return fresh, None
+        if (
+            self._positions is not None
+            and self._last_ok_ms is not None
+            and dexes_covered
+            and 0 <= (ts_ms - self._last_ok_ms) <= self.max_stale_ms
+        ):
+            return self._positions, None
+        self._positions = None
+        self._last_ok_ms = None
+        self._covered_dexes = frozenset()
+        return None, "live_inventory_unavailable"
+
 

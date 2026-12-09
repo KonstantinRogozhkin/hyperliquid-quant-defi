@@ -30,6 +30,7 @@ from typing import Any
 
 from hl_quant.apps.low_latency_calibration import (
     CompressedSpreadHysteresis,
+    LiveInventoryTracker,
     _CachedCoinCalibration,
     _extract_resting_oid,
     _file_stat_sig,
@@ -288,6 +289,7 @@ class LowLatencyExecutionRunner:
         self._tkan_engines_by_canon: dict[str, OnlineTKANEngine] = {}
         self._book_last_seen_ms: dict[str, int] = {}
         self._spread_hysteresis = CompressedSpreadHysteresis()
+        self._live_inventory = LiveInventoryTracker()
         self.last_decisions: dict[str, MMQuoteDecision] = {}
 
         if self._explicit_tkan_forecasters:
@@ -770,6 +772,11 @@ class LowLatencyExecutionRunner:
                 stale_cancelled=cancelled,
             )
 
+        eff_inventory, inv_halt = self._live_inventory.resolve(
+            self.execution_core, dry_run=self.config.dry_run, inventory_by_coin=inventory_by_coin, ts_ms=ts_ms, coins=self.mm_coins or tuple(snap.books_by_coin)
+        )
+        if inv_halt is not None:
+            return self._make_halt_report(t0_ns=t0_ns, ts_ms=ts_ms, seq=snap.seq, reason=inv_halt, stale_cancelled=self.cancel_all_active_quotes())
         if self.data_root is not None:
             self._refresh_calibration_cache_if_needed(now_ms=ts_ms)
             self._refresh_tkan_cache_if_needed()
@@ -931,7 +938,7 @@ class LowLatencyExecutionRunner:
                 else None
             )
             eff_sig_1s = sig_1s if (sig_1s is not None and sig_1s > 0.0) else self.default_sigma_1s_bps
-            inv_sz = self._current_inventory(coin, inventory_by_coin)
+            inv_sz = self._current_inventory(coin, eff_inventory)
             inv_age_sec = self._update_inventory_age_sec(coin, inv_sz, ts_ms)
             scratch_age = eff_params.fast_scratch_age_sec
             eff_inv_age = (

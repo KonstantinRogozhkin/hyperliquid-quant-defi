@@ -2474,16 +2474,24 @@ def run_unified_portfolio_tick(
                     ) / tot_coll_usd
                     eff_collateral_usd = tot_coll_usd
     swept_idle_weight = (eff_collateral_usd / float(opt_res.equity_usd)) if float(opt_res.equity_usd) > 0.0 else 0.0
-    freed_idle_weight = _safe_float((smart_eval.idle_floor_release or {}).get("released_total_weight"), 0.0)
+    raw_freed_idle_weight = max(
+        0.0,
+        _safe_float((smart_eval.idle_floor_release or {}).get("released_total_weight"), 0.0),
+    )
+    # CentralTreasuryEngine.allocate() already sweeps all post-optimization free collateral, so
+    # released idle floors are a subset of swept_idle_weight rather than an additional pool.
+    # Decompose swept_idle_weight into (baseline_yield_stack + eff_freed_idle) with zero double-counting.
+    eff_freed_idle_weight = min(raw_freed_idle_weight, swept_idle_weight)
+    base_yield_stack_weight = max(0.0, swept_idle_weight - eff_freed_idle_weight)
     yield_target = evaluate_portfolio_yield_target(
         equity_usd=float(opt_res.equity_usd),
         sleeve_weights=sleeve_weights,
         sleeve_expected_apr_pct=sleeve_expected_apr_pct,
-        yield_stack_weight=swept_idle_weight,
+        yield_stack_weight=base_yield_stack_weight,
         yield_stack_apr_pct=eff_collateral_apr_pct,
-        freed_idle_weight=freed_idle_weight,
+        freed_idle_weight=eff_freed_idle_weight,
         idle_base_apr_pct=0.0,
-        reallocation_target_apr_pct=float(alloc.blended_idle_apr_pct),
+        reallocation_target_apr_pct=eff_collateral_apr_pct,
         opposing_sleeve_flow_usd=_safe_float(structural_netting.get("opposing_sleeve_flow_usd"), 0.0),
         netting_turnover_ratio=netting_turnover_ratio,
         stress_alpha_bundle=stress_bundle,

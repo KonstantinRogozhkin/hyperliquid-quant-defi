@@ -404,7 +404,7 @@ def test_inprocess_loop_runner_zero_subprocess_exceptions_jsonl_and_plane_merge(
         assert "bus_fresh" in by_job["bus_health_probe"].detail
 
         assert by_job["worker_watchdog_fast"].ok is True
-        assert not stale_lock.exists()  # stale unlocked lock cleaned
+        assert stale_lock.exists()  # coordination lock files are preserved (never unlinked to prevent flock inode split-brain)
         assert active_lock.exists()  # actively held lock preserved
 
         assert by_job["failing_fast_job"].ok is False

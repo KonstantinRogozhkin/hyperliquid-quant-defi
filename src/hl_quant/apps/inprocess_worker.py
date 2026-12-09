@@ -147,29 +147,28 @@ def worker_watchdog_fast(data_dir: Path, *, stale_lock_age_s: float = 3600.0) ->
         return {"ok": False, "writable": False, "cleaned_locks": 0, "checked_locks": 0, "detail": err, "error": err}
 
     locks_dir = root / "locks"
-    cleaned = checked = 0
-    now_s = time.time()
+    checked = idle_locks = held_locks = 0
     if locks_dir.is_dir():
         try:
             import fcntl
         except ImportError:
             fcntl = None  # type: ignore[assignment]
+        # Never unlink POSIX flock coordination files: unlinking while another process holds an
+        # open fd on the old inode allows two schedulers to lock different inodes concurrently.
         for lock_file in sorted(locks_dir.glob("*.lock")):
             if not lock_file.is_file():
                 continue
             checked += 1
-            try:
-                if (now_s - lock_file.stat().st_mtime) < float(stale_lock_age_s) or fcntl is None:
-                    continue
-            except OSError:
+            if fcntl is None:
                 continue
             fd = -1
             try:
                 fd = os.open(lock_file, os.O_RDWR)
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                lock_file.unlink(missing_ok=True)
-                cleaned += 1
-            except (BlockingIOError, OSError):
+                idle_locks += 1
+            except BlockingIOError:
+                held_locks += 1
+            except OSError:
                 continue
             finally:
                 _release_file_lock(fd)
@@ -177,9 +176,11 @@ def worker_watchdog_fast(data_dir: Path, *, stale_lock_age_s: float = 3600.0) ->
     return {
         "ok": True,
         "writable": True,
-        "cleaned_locks": cleaned,
+        "cleaned_locks": 0,
         "checked_locks": checked,
-        "detail": f"writable=true cleaned_locks={cleaned}/{checked}",
+        "idle_locks": idle_locks,
+        "held_locks": held_locks,
+        "detail": f"writable=true checked_locks={checked} held={held_locks} idle={idle_locks}",
     }
 
 

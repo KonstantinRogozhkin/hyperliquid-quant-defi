@@ -653,3 +653,41 @@ def compact_and_rollover_db(
     )
     assert new_conn is not None
     return archive_path, new_conn
+
+
+def stat_db_identity(db_path: Path) -> tuple[int, int] | None:
+    """Return ``(st_dev, st_ino)`` for ``db_path``, or ``None`` if absent."""
+    try:
+        st = db_path.stat()
+        return (int(st.st_dev), int(st.st_ino))
+    except OSError:
+        return None
+
+
+def reconnect_if_db_replaced(
+    db_path: Path,
+    conn: sqlite3.Connection,
+    recorded_identity: tuple[int, int] | None,
+    *,
+    read_only: bool,
+    busy_timeout_ms: int,
+    open_rw_fn: Callable[[], sqlite3.Connection],
+) -> tuple[sqlite3.Connection, tuple[int, int] | None]:
+    """Reopen ``conn`` when ``db_path`` has been atomically replaced (inode changed) by another handle."""
+    cur_identity = stat_db_identity(db_path)
+    if cur_identity is None:
+        return conn, recorded_identity
+    if recorded_identity is not None and cur_identity == recorded_identity:
+        return conn, recorded_identity
+    try:
+        conn.close()
+    except Exception:
+        pass
+    if read_only:
+        uri = f"file:{db_path.resolve()}?mode=ro"
+        new_conn = sqlite3.connect(uri, uri=True, timeout=busy_timeout_ms / 1000.0)
+        new_conn.row_factory = sqlite3.Row
+        new_conn.execute(f"PRAGMA busy_timeout={busy_timeout_ms};")
+    else:
+        new_conn = open_rw_fn()
+    return new_conn, stat_db_identity(db_path)

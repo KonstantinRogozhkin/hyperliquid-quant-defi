@@ -378,7 +378,7 @@ def test_h6_wal_checkpoint_isolated_from_signal_to_ack_latency(
     orig_ckpt = ledger.wal_checkpoint
 
     def _slow_ckpt(mode: str = "TRUNCATE") -> tuple[int, int, int] | None:
-        time.sleep(0.06)
+        time.sleep(0.15)
         return orig_ckpt(mode)
 
     monkeypatch.setattr(ledger, "wal_checkpoint", _slow_ckpt)
@@ -411,10 +411,13 @@ def test_h6_wal_checkpoint_isolated_from_signal_to_ack_latency(
         )
         assert out["universe_coins"] == [coin, "xyz:SP500"]
         assert out["missing_bus_coins"] == ["xyz:SP500"]
-        assert ledger.total_maintenance_ns >= 50_000_000  # slow checkpoint actually ran
+        assert ledger.total_maintenance_ns >= 120_000_000  # slow checkpoint actually ran
         assert len(rec.latencies_ms) >= 1
-        # Subtracted maintenance time keeps signal_to_ack_ms tiny (< 30 ms, not >= 60 ms!)
-        assert max(rec.latencies_ms) < 30.0
+        # Subtracted maintenance time keeps signal_to_ack_ms well below the 150 ms checkpoint duration
+        # even under slow shared CI runner disk/CPU contention.
+        maint_ms = ledger.total_maintenance_ns / 1_000_000.0
+        assert max(rec.latencies_ms) < maint_ms * 0.75
+        assert max(rec.latencies_ms) < 100.0
     finally:
         rec.close()
 

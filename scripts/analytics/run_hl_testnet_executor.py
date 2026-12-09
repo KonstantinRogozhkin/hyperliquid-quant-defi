@@ -422,6 +422,31 @@ def _prepare_v2_venue_adapter(
     return adapter  # type: ignore[return-value]
 
 
+def _resolve_boot_recent_fills(
+    *,
+    recent_fills: list[dict[str, Any]] | None,
+    adapter: Any,
+    venue_adapter: Any,
+    account: ex.AccountSnapshot,
+) -> list[dict[str, Any]] | None:
+    """Resolve exchange fills for boot reconciliation (explicit arg -> ``account.recent_fills`` -> adapter)."""
+    if recent_fills is not None:
+        return recent_fills
+    acct_fills = getattr(account, "recent_fills", None)
+    if isinstance(acct_fills, list):
+        return [row for row in acct_fills if isinstance(row, dict)]
+    for candidate in (venue_adapter, adapter, getattr(venue_adapter, "_inner", None)):
+        fetch_fn = getattr(candidate, "fetch_fills", None)
+        if callable(fetch_fn):
+            try:
+                fetched = fetch_fn()
+                if isinstance(fetched, list):
+                    return [row for row in fetched if isinstance(row, dict)]
+            except Exception:
+                pass
+    return None
+
+
 def run_executor_with_v2_core(
     *,
     account: ex.AccountSnapshot,
@@ -516,10 +541,16 @@ def run_executor_with_v2_core(
                     bbo=bbo,
                     reference_px=reference_px,
                 )
+                eff_recent_fills = _resolve_boot_recent_fills(
+                    recent_fills=recent_fills,
+                    adapter=adapter,
+                    venue_adapter=venue_adapter,
+                    account=account,
+                )
                 boot_report = core.reconcile_on_boot(
                     exchange_open_orders=account.open_orders,
                     exchange_positions=account.positions_sz,
-                    recent_fills=recent_fills,
+                    recent_fills=eff_recent_fills,
                     foreign_coins=foreign_coins,
                     foreign_order_oids=foreign_order_oids,
                     max_pos_drift_usd=max_pos_drift_usd,
