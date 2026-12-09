@@ -350,10 +350,14 @@ def evaluate_unified_portfolio_promotion_gate(
 
     weight_l1_drift, weight_drift_measured = _compute_weight_l1_drift(snap)
     if not weight_drift_measured and has_history:
-        row_drifts = [d for r in rows if (d := _opt_float(r.get("weight_l1_drift_vs_autopilot"))) is not None]
-        if row_drifts:
-            weight_l1_drift = max(0.0, row_drifts[-1])
-            weight_drift_measured = True
+        for r in reversed(rows):
+            if r.get("weight_drift_measured") is False:
+                continue
+            r_drift, r_measured = _compute_weight_l1_drift(r)
+            if r_measured:
+                weight_l1_drift = max(0.0, r_drift)
+                weight_drift_measured = True
+                break
 
     gate_specs: list[tuple[str, bool, Literal["blocking", "readiness"], float | int | bool, float | int | bool, str]] = [
         (
@@ -382,11 +386,15 @@ def evaluate_unified_portfolio_promotion_gate(
         ),
         (
             "weight_l1_drift_vs_autopilot",
-            weight_l1_drift <= pol.max_weight_l1_drift_vs_autopilot + 1e-9,
-            "blocking",
+            weight_drift_measured and (weight_l1_drift <= pol.max_weight_l1_drift_vs_autopilot + 1e-9),
+            "blocking" if weight_drift_measured else "readiness",
             round(weight_l1_drift, 6),
             pol.max_weight_l1_drift_vs_autopilot,
-            f"weight_l1_drift_breach:{weight_l1_drift:.4f}>{pol.max_weight_l1_drift_vs_autopilot:.4f}",
+            (
+                f"weight_l1_drift_breach:{weight_l1_drift:.4f}>{pol.max_weight_l1_drift_vs_autopilot:.4f}"
+                if weight_drift_measured
+                else "weight_l1_drift_unmeasured:insufficient_autopilot_comparison"
+            ),
         ),
         (
             "min_clean_shadow_ticks",

@@ -727,6 +727,14 @@ def fetch_testnet_live_account_snapshot(
                 return acct
             merged_pos = dict(acct.positions_sz)
             merged_ntl = dict(acct.position_notional_usd)
+            merged_oo: list[dict[str, Any]] = [dict(o) for o in (acct.open_orders or []) if isinstance(o, Mapping)]
+            seen_oids: set[int] = set()
+            for o in merged_oo:
+                if o.get("oid") is not None:
+                    try:
+                        seen_oids.add(int(o["oid"]))
+                    except (TypeError, ValueError):
+                        pass
             for dex in hip3_dexes:
                 resp = client.post(
                     f"{TESTNET_API_URL}/info",
@@ -739,33 +747,74 @@ def fetch_testnet_live_account_snapshot(
                     return None
                 raw_positions = payload.get("assetPositions")
                 if raw_positions is None:
-                    continue
-                if not isinstance(raw_positions, list):
+                    pass
+                elif not isinstance(raw_positions, list):
                     return None
-                for row in raw_positions:
+                else:
+                    for row in raw_positions:
+                        if not isinstance(row, Mapping):
+                            continue
+                        pos = row.get("position") if isinstance(row.get("position"), Mapping) else row
+                        coin = str(pos.get("coin") or "").strip()
+                        if not coin:
+                            continue
+                        if ":" not in coin:
+                            coin = f"{dex}:{coin}"
+                        try:
+                            szi = float(pos.get("szi", 0.0))
+                        except (TypeError, ValueError):
+                            continue
+                        if math.isfinite(szi) and abs(szi) > 1e-12:
+                            merged_pos[coin] = szi
+                            try:
+                                pval = abs(float(pos.get("positionValue", 0.0) or 0.0))
+                                if pval <= 0.0:
+                                    pval = abs(szi) * abs(float(pos.get("entryPx", 0.0) or 0.0))
+                                if math.isfinite(pval) and pval > 0.0:
+                                    merged_ntl[coin] = math.copysign(pval, szi)
+                            except (TypeError, ValueError):
+                                pass
+
+                # Fetch & merge open orders for this HIP-3 dex (fail closed if open-order coverage fails).
+                dex_orders: list[Any] | None = None
+                for oo_type in ("frontendOpenOrders", "openOrders"):
+                    try:
+                        oo_resp = client.post(
+                            f"{TESTNET_API_URL}/info",
+                            json={"type": oo_type, "user": addr, "dex": dex},
+                        )
+                        if oo_resp.status_code == 200:
+                            oo_val = oo_resp.json()
+                            if isinstance(oo_val, list):
+                                dex_orders = oo_val
+                                break
+                    except Exception:
+                        continue
+                if dex_orders is None:
+                    return None
+                for row in dex_orders:
                     if not isinstance(row, Mapping):
                         continue
-                    pos = row.get("position") if isinstance(row.get("position"), Mapping) else row
-                    coin = str(pos.get("coin") or "").strip()
-                    if not coin:
-                        continue
-                    if ":" not in coin:
-                        coin = f"{dex}:{coin}"
-                    try:
-                        szi = float(pos.get("szi", 0.0))
-                    except (TypeError, ValueError):
-                        continue
-                    if math.isfinite(szi) and abs(szi) > 1e-12:
-                        merged_pos[coin] = szi
+                    o_copy = dict(row)
+                    o_coin = str(o_copy.get("coin") or "").strip()
+                    if o_coin and ":" not in o_coin:
+                        o_copy["coin"] = f"{dex}:{o_coin}"
+                    raw_oid = o_copy.get("oid")
+                    if raw_oid is not None:
                         try:
-                            pval = abs(float(pos.get("positionValue", 0.0) or 0.0))
-                            if pval <= 0.0:
-                                pval = abs(szi) * abs(float(pos.get("entryPx", 0.0) or 0.0))
-                            if math.isfinite(pval) and pval > 0.0:
-                                merged_ntl[coin] = math.copysign(pval, szi)
+                            oid_i = int(raw_oid)
+                            if oid_i in seen_oids:
+                                continue
+                            seen_oids.add(oid_i)
                         except (TypeError, ValueError):
                             pass
-            return replace(acct, positions_sz=merged_pos, position_notional_usd=merged_ntl)
+                    merged_oo.append(o_copy)
+            return replace(
+                acct,
+                positions_sz=merged_pos,
+                position_notional_usd=merged_ntl,
+                open_orders=merged_oo,
+            )
     except Exception:
         return None
 

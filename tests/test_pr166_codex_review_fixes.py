@@ -970,3 +970,132 @@ def test_r3_p2_rl_oou_validator_rejects_unmeasurable_orthogonality() -> None:
     assert verdict.passed is False
     assert verdict.status == "REJECT"
     assert any(g.startswith("orthogonality_unmeasurable:") for g in verdict.failed_gates)
+
+
+# --------------------------------------------------------------------------- Round-4 P1 #1: Merge HIP-3 open orders
+
+
+def test_r4_p1_fetch_testnet_live_account_merges_hip3_open_orders_and_fails_closed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """HIP-3 open orders must be fetched per dex and merged so resting HIP-3 OIDs are not falsely pruned."""
+    import httpx
+    from hl_quant.apps.low_latency_calibration import LiveInventoryTracker, fetch_testnet_live_account_snapshot
+
+    fail_dex_oo = False
+
+    class _FakeResp:
+        def __init__(self, status_code: int, payload: Any) -> None:
+            self.status_code = status_code
+            self._payload = payload
+
+        def raise_for_status(self) -> None:
+            if self.status_code >= 400:
+                raise RuntimeError(f"HTTP {self.status_code}")
+
+        def json(self) -> Any:
+            return self._payload
+
+    class _FakeClient:
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            pass
+
+        def __enter__(self) -> _FakeClient:
+            return self
+
+        def __exit__(self, *args: Any) -> None:
+            return None
+
+        def post(self, url: str, *, json: dict[str, Any], timeout: float | None = None) -> _FakeResp:
+            assert url.startswith(TESTNET_API_URL)
+            req_type = str(json.get("type") or "")
+            dex = json.get("dex")
+            if req_type == "clearinghouseState":
+                if dex == "xyz":
+                    return _FakeResp(
+                        200,
+                        {"assetPositions": [{"position": {"coin": "META", "szi": "2.0", "positionValue": "200.0"}}]},
+                    )
+                return _FakeResp(
+                    200,
+                    {"marginSummary": {"accountValue": "10000.0", "totalMarginUsed": "200.0"}, "withdrawable": "9800.0", "assetPositions": []},
+                )
+            if req_type == "userAbstraction":
+                return _FakeResp(200, "standard")
+            if req_type == "spotClearinghouseState":
+                return _FakeResp(200, {"balances": []})
+            if req_type == "userFills":
+                return _FakeResp(200, [])
+            if req_type in {"frontendOpenOrders", "openOrders"}:
+                if dex == "xyz":
+                    if fail_dex_oo:
+                        return _FakeResp(500, {"error": "unavailable"})
+                    return _FakeResp(200, [{"coin": "META", "oid": 9001}])
+                return _FakeResp(200, [])
+            raise AssertionError(f"Unexpected info payload: {json}")
+
+    monkeypatch.setattr(httpx, "Client", _FakeClient)
+
+    addr = "0x1111111111111111111111111111111111111111"
+    acct = fetch_testnet_live_account_snapshot(addr, coins=["xyz:META"])
+    assert acct is not None
+    assert acct.positions_sz["xyz:META"] == pytest.approx(2.0)
+    assert any(o.get("oid") == 9001 and o.get("coin") == "xyz:META" for o in acct.open_orders)
+
+    # Confirm LiveInventoryTracker keeps resting HIP-3 OID 9001 alive after refresh!
+    tracker = LiveInventoryTracker(refresh_ttl_ms=1_000)
+
+    class _SdkLikeStub:
+        account_address = addr
+
+    core_stub = type("_Core", (), {"adapter": _SdkLikeStub()})()
+    inv, halt = tracker.resolve(core_stub, dry_run=False, inventory_by_coin=None, ts_ms=2_000, coins=["xyz:META"])
+    assert halt is None and inv is not None
+    still_open, any_gone = tracker.reconcile_live_resting_orders([(9001, "cl1")], quoted_ts_ms=1_000)
+    assert any_gone is False
+    assert still_open == [(9001, "cl1")]
+
+    # Fail closed if HIP-3 dex open-order coverage fails
+    fail_dex_oo = True
+    assert fetch_testnet_live_account_snapshot(addr, coins=["xyz:META"]) is None
+
+
+# --------------------------------------------------------------------------- Round-4 P2 #2: Promotion gate requires measured parity
+
+
+def test_r4_p2_promotion_gate_requires_measured_weight_parity_before_cutover() -> None:
+    """169 otherwise-clean ticks with unmeasured Autopilot comparison must NEVER approve cutover."""
+    from hl_quant.shadow.promotion_gate import evaluate_unified_portfolio_promotion_gate
+
+    t0 = 1_796_000_000_000
+    rows = [
+        {
+            "observed_at_ms": t0 + i * 3_600_000,
+            "equity_usd": 250_000.0,
+            "gross_intent_flow_usd": 100_000.0,
+            "pretrade_netting_efficiency_pct": 25.0,
+            "estimated_fee_savings_usd": 15.0,
+            "net_dollar_frac": 0.002,
+            "net_btc_beta": 0.005,
+            "gross_leverage": 1.0,
+            "solve_ms": 1.0,
+            "converged": True,
+            "target_weights": {"BTC": 0.2, "ETH": -0.2},
+            # Intentionally NO autopilot_weights and NO weight_l1_drift_vs_autopilot!
+            "treasury": {
+                "required_margin_usd": 50_000.0,
+                "free_collateral_usd": 200_000.0,
+                "tier0_lending_usd": 190_000.0,
+                "yield_stack_usd": 0.0,
+                "hlp_vault_usd": 10_000.0,
+                "unswept_cash_pct": 0.0,
+                "hlp_weight": 0.04,
+            },
+        }
+        for i in range(169)
+    ]
+    verdict = evaluate_unified_portfolio_promotion_gate(rows[-1], history_rows=rows)
+    assert verdict.summary_metrics["weight_drift_measured"] is False
+    assert verdict.status == "NOT_READY"
+    assert verdict.eligible_for_cutover is False
+    assert any("weight_l1_drift_unmeasured" in r for r in verdict.failed_reasons)
