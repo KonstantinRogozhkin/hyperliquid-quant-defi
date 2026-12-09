@@ -515,7 +515,7 @@ def test_scheduler_wave6_pr_a_wiring(tmp_path: Path) -> None:
     assert "--no-alpha-ewma-accelerator" in ap_cmd
     assert "--enable-scoped-cap-remediation" in ap_cmd
     assert ap_cmd[ap_cmd.index("--min-micro-alpha-weight") + 1] == "0.02"
-    assert ap_cmd[ap_cmd.index("--min-xs-funding-shock-weight") + 1] == "0.025"
+    assert ap_cmd[ap_cmd.index("--min-xs-funding-shock-weight") + 1] == "0.06"
 
     for job_name in ("xs_funding_shock_paper", "xs_session_vol_paper", "xs_clv_pressure_paper", "xs_funding_vr_paper"):
         cmd = jobs[job_name].build_command(Path("/app"), tmp_path, False)

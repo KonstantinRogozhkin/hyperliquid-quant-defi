@@ -216,6 +216,7 @@ def build_mm_feature_health(
     warmups: list[float] = []
 
     active_coins: list[str] = []
+    paused_coins: list[str] = []
     uncalibrated_active: list[str] = []
     calibrated_but_halted: list[str] = []
 
@@ -320,6 +321,7 @@ def build_mm_feature_health(
             or (has_explicit_age and cal_age_min is not None)
         )
         if is_paused:
+            paused_coins.append(c_name)
             if is_calibrated or has_cal_artifact:
                 calibrated_but_halted.append(c_name)
         else:
@@ -353,6 +355,28 @@ def build_mm_feature_health(
             "vw_markout_60s_bps": vw_mk,
         }
 
+    fresh_ok_cal: list[str] = []
+    fresh_toxic_cal: list[str] = []
+    fresh_nontoxic_fail_cal: list[str] = []
+    for ck, cent in cal_coins.items():
+        if not isinstance(cent, dict):
+            continue
+        ent_age = _opt_f(cent.get("calibration_age_min"))
+        if ent_age is None:
+            ent_ts = _opt_f(cent.get("calibrated_at_ms") or cent.get("observed_at_ms"))
+            if ent_ts is not None and ent_ts > 0:
+                ent_age = max(0.0, (eff_now_ms - ent_ts) / 60_000.0)
+            else:
+                ent_age = cal_file_age_min
+        if ent_age is None or ent_age >= 300.0:
+            continue
+        if cent.get("calibration_ok") is True:
+            fresh_ok_cal.append(str(ck))
+        elif cent.get("toxic_at_calibration") is True:
+            fresh_toxic_cal.append(str(ck))
+        else:
+            fresh_nontoxic_fail_cal.append(str(ck))
+
     return {
         "tkan_nonzero_coins_count": tkan_nonzero,
         "tkan_status": tkan_status,
@@ -360,6 +384,10 @@ def build_mm_feature_health(
         "calibrated_active_coverage_pct": cal_cov_pct,
         "uncalibrated_active": sorted(uncalibrated_active),
         "calibrated_but_halted": sorted(calibrated_but_halted),
+        "paused_coins": sorted(paused_coins),
+        "fresh_ok_calibrated": sorted(fresh_ok_cal),
+        "fresh_toxic_calibrated": sorted(fresh_toxic_cal),
+        "fresh_nontoxic_failed_calibrated": sorted(fresh_nontoxic_fail_cal),
         "fee_tier_breakdown": fee_tier_breakdown,
     }
 
@@ -1070,10 +1098,53 @@ def evaluate_system_invariants(
     )
 
     # ------------------------------------------------------------------ INV-03
-    # hlp_savings_reserve weight does not decrease before 96h lockup expires
+    # hlp_savings_reserve locked principal does not decrease before 96h lockup expires
     hlp_violations: list[dict[str, Any]] = []
     last_hlp_inc_ms = int(_f(ap_state.get("hlp_last_deposit_ts_ms"), 0.0))
-    # Sort all rebalances chronologically to detect early redemptions
+    ap_gross_eq_inv03 = max(
+        _f(ap_state.get("gross_equity_usd"), 0.0),
+        _f(ap_state.get("net_equity_usd"), 0.0),
+        _f(ap_state.get("starting_capital_usd"), 0.0),
+    )
+    ap_hlp_tranches: list[tuple[int, float]] = []
+    raw_ap_tranches = ap_state.get("hlp_tranches")
+    if isinstance(raw_ap_tranches, list):
+        for tr_item in raw_ap_tranches:
+            if not isinstance(tr_item, dict):
+                continue
+            tr_ts = int(_f(tr_item.get("ts_ms"), 0.0))
+            tr_amt = _f(tr_item.get("amount_usd"), 0.0)
+            if tr_ts > 0 and tr_amt > 1e-6:
+                ap_hlp_tranches.append((tr_ts, tr_amt))
+    hlp_dust_usd = max(10.0, 0.0005 * ap_gross_eq_inv03) if ap_gross_eq_inv03 > 0.0 else 10.0
+    # Inspect the full unbounded rebalances.parquet so window-filtered attribution (e.g. 24h)
+    # can never hide a material (>0.5%) HLP deposit that occurred 24h–96h before a withdrawal.
+    full_rebal_earliest_ms: int | None = None
+    full_material_hlp_inc_ms: list[int] = []
+    ap_rebal_path = data_root / "hl_autopilot" / "rebalances.parquet"
+    if ap_rebal_path.is_file():
+        try:
+            from hl_quant.hl_analytics_risk import _read_parquet_cached
+
+            full_rdf = _read_parquet_cached(ap_rebal_path)
+            if full_rdf is not None and not full_rdf.empty:
+                for rec in full_rdf.to_dict(orient="records"):
+                    rec_ts = int(_f(rec.get("tick_ms"), _f(rec.get("ts_ms"))))
+                    if rec_ts <= 0:
+                        continue
+                    if full_rebal_earliest_ms is None or rec_ts < full_rebal_earliest_ms:
+                        full_rebal_earliest_ms = rec_ts
+                    raw_bw = rec.get("before_weights_json")
+                    raw_aw = rec.get("after_weights_json")
+                    bw_rec = json.loads(raw_bw) if isinstance(raw_bw, str) and raw_bw.startswith("{") else (raw_bw if isinstance(raw_bw, dict) else None)
+                    aw_rec = json.loads(raw_aw) if isinstance(raw_aw, str) and raw_aw.startswith("{") else (raw_aw if isinstance(raw_aw, dict) else None)
+                    if isinstance(bw_rec, dict) and isinstance(aw_rec, dict):
+                        if _f(aw_rec.get("hlp_savings_reserve")) > _f(bw_rec.get("hlp_savings_reserve")) + 0.005:
+                            full_material_hlp_inc_ms.append(rec_ts)
+        except Exception:
+            full_rebal_earliest_ms = None
+            full_material_hlp_inc_ms = []
+    # Sort all rebalances chronologically to detect early redemptions of locked principal
     rebal_chrono = sorted(rebalances, key=lambda r: int(_f(r.get("ts_ms"))))
     for r in rebal_chrono:
         r_ts = int(_f(r.get("ts_ms")))
@@ -1084,19 +1155,59 @@ def evaluate_system_invariants(
         b_hlp = _f(bw.get("hlp_savings_reserve"))
         a_hlp = _f(aw.get("hlp_savings_reserve"))
         rem_h = _opt_f(r.get("hlp_lockup_remaining_hours"))
+        locked_w_before = _opt_f(r.get("hlp_locked_weight_before"))
         if a_hlp > b_hlp + 0.005 and r_ts > 0:
             last_hlp_inc_ms = r_ts
+            full_material_hlp_inc_ms.append(r_ts)
         elif a_hlp < b_hlp - 0.005:
             lock_rem = rem_h
             if lock_rem is None and last_hlp_inc_ms > 0 and r_ts > last_hlp_inc_ms:
                 lock_rem = max(0.0, 96.0 - (r_ts - last_hlp_inc_ms) / 3_600_000.0)
             if lock_rem is not None and lock_rem > 0.0:
+                # 1. Explicit FIFO locked-weight telemetry: only fail if withdrawal dipped below locked tranches.
+                if locked_w_before is not None:
+                    if a_hlp >= locked_w_before - 0.005:
+                        continue
+                # 2. Legacy rebalance rows without hlp_locked_weight_before: only exempt when unbounded
+                #    rebalances.parquet covers >=96h before r_ts with ZERO material (>0.5%) HLP deposits
+                #    in (r_ts - 96h, r_ts] AND state still holds the untouched dust tranche matching lock_rem.
+                elif (
+                    ap_hlp_tranches
+                    and ap_gross_eq_inv03 > 0.0
+                    and r_ts > 0
+                    and full_rebal_earliest_ms is not None
+                    and full_rebal_earliest_ms <= r_ts - 96 * 3_600_000
+                    and not any(
+                        (r_ts - 96 * 3_600_000) < inc_ts <= r_ts
+                        for inc_ts in full_material_hlp_inc_ms
+                    )
+                ):
+                    locked_at_r = [
+                        (t_ts, t_amt)
+                        for t_ts, t_amt in ap_hlp_tranches
+                        if t_ts <= r_ts and 0.0 < (96.0 - (r_ts - t_ts) / 3_600_000.0) <= 96.0
+                    ]
+                    if locked_at_r:
+                        newest_rem_h = max(0.0, 96.0 - (r_ts - max(t_ts for t_ts, _ in locked_at_r)) / 3_600_000.0)
+                        locked_usd_at_r = sum(t_amt for _, t_amt in locked_at_r)
+                        locked_w_at_r = locked_usd_at_r / ap_gross_eq_inv03
+                        if (
+                            abs(newest_rem_h - lock_rem) <= 0.25
+                            and locked_usd_at_r <= hlp_dust_usd
+                            and a_hlp >= locked_w_at_r - 0.005
+                        ):
+                            continue
                 hlp_violations.append(
                     {
                         "date": r.get("date"),
                         "before_weight": round(b_hlp, 4),
                         "after_weight": round(a_hlp, 4),
                         "hlp_lockup_remaining_hours": round(lock_rem, 2),
+                        **(
+                            {"hlp_locked_weight_before": round(locked_w_before, 4)}
+                            if locked_w_before is not None
+                            else {}
+                        ),
                     }
                 )
     inv03_fail = bool(hlp_violations)
@@ -1644,8 +1755,28 @@ def evaluate_system_invariants(
     )
     uncal_active = feat_health["uncalibrated_active"]
     cal_halted = feat_health["calibrated_but_halted"]
+    paused_coins = feat_health.get("paused_coins") or []
+    fresh_ok_cal = feat_health.get("fresh_ok_calibrated") or []
+    fresh_toxic_cal = feat_health.get("fresh_toxic_calibrated") or []
+    fresh_nontoxic_fail = feat_health.get("fresh_nontoxic_failed_calibrated") or []
+    fresh_toxic_set = set(fresh_toxic_cal)
     has_mm_sums = bool(isinstance(mm_sess.get("summaries"), dict) and mm_sess["summaries"])
-    cal_starved = bool(has_mm_sums and float(feat_health["calibrated_active_coverage_pct"]) == 0.0 and not cal_halted)
+    safe_toxicity_pause = bool(
+        has_mm_sums
+        and not uncal_active
+        and float(feat_health["calibrated_active_coverage_pct"]) == 0.0
+        and not cal_halted
+        and len(paused_coins) > 0
+        and all(c in fresh_toxic_set for c in paused_coins)
+        and len(fresh_ok_cal) == 0
+        and len(fresh_nontoxic_fail) == 0
+    )
+    cal_starved = bool(
+        has_mm_sums
+        and float(feat_health["calibrated_active_coverage_pct"]) == 0.0
+        and not cal_halted
+        and not safe_toxicity_pause
+    )
     inv09_fail = bool(uncal_active) or cal_starved
     invariants.append(
         _make_invariant(
@@ -1662,7 +1793,11 @@ def evaluate_system_invariants(
                     f"{len(uncal_active)} active symbol(s) have calibration_age_min=null or >=300m; "
                     f"{len(cal_halted)} calibrated symbol(s) are halted"
                     if inv09_fail
-                    else "All active MM symbols have fresh calibration (<300m)"
+                    else (
+                        f"Safe pause: fresh calibration (<300m) rejected all {len(paused_coins)} paused market(s) due to toxicity guards"
+                        if safe_toxicity_pause
+                        else "All active MM symbols have fresh calibration (<300m)"
+                    )
                 )
             ),
             metric_value=feat_health["calibrated_active_coverage_pct"],
@@ -1671,6 +1806,9 @@ def evaluate_system_invariants(
                 "calibrated_active_coverage_pct": feat_health["calibrated_active_coverage_pct"],
                 "uncalibrated_active": uncal_active,
                 "calibrated_but_halted": cal_halted,
+                "paused_coins": paused_coins,
+                "fresh_toxic_calibrated": fresh_toxic_cal,
+                "safe_toxicity_pause": safe_toxicity_pause,
             },
             extra={
                 "uncalibrated_active": uncal_active,

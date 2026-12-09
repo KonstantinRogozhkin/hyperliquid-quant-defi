@@ -173,6 +173,8 @@ def main(
     portable_alpha_min_stressed_mmr_x: float = typer.Option(8.0, help="Minimum stressed MMR coverage (x) at 0% netting required for Portable Alpha Overlay"),
     portable_alpha_zero_netting_margin_cap: float = typer.Option(0.45, help="Hard margin utilization ceiling at 0% cross-sleeve netting for Portable Alpha Overlay"),
     portable_alpha_rebal_deadband_pct: float = typer.Option(0.0, help="L1 NAV drift deadband (%) before resizing Portable Alpha Overlay (1.5 in prod; 0 = disabled)"),
+    portable_alpha_max_single_sleeve_weight: float = typer.Option(0.06, help="Maximum Portable Alpha Overlay weight fraction of NAV for any single sleeve (<=0.20)"),
+    portable_alpha_max_phys_ratio: float = typer.Option(0.50, help="Maximum ratio of Portable Alpha Overlay to physical weight for any single sleeve (<=1.0)"),
     enable_cta_regime_gate: bool = typer.Option(
         False,
         "--enable-cta-regime-gate/--no-cta-regime-gate",
@@ -315,6 +317,8 @@ def main(
         portable_alpha_min_stressed_mmr_x=max(4.0, float(portable_alpha_min_stressed_mmr_x)),
         portable_alpha_zero_netting_margin_cap=max(0.05, min(0.65, float(portable_alpha_zero_netting_margin_cap))),
         portable_alpha_rebal_deadband_pct=max(0.0, float(portable_alpha_rebal_deadband_pct)),
+        portable_alpha_max_single_sleeve_weight=max(0.01, min(0.20, float(portable_alpha_max_single_sleeve_weight))),
+        portable_alpha_max_phys_ratio=max(0.10, min(1.0, float(portable_alpha_max_phys_ratio))),
         enable_cta_regime_gate=enable_cta_regime_gate,
         cta_regime_min_btc_dvol=max(0.0, float(cta_regime_min_btc_dvol)),
         cta_regime_ema_days=max(2, int(cta_regime_ema_days)),

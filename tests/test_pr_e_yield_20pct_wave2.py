@@ -270,6 +270,6 @@ def test_scheduler_wires_wave2_production_flags(tmp_path: Path, monkeypatch: pyt
     assert "--max-slots" in sa_cmd and "14" in sa_cmd
     assert "--settlement-slot-notional-usd" in ma_cmd and "6000" in ma_cmd
     assert "--data-root" not in ma_cmd
-    assert "--min-stat-arb-weight" in ap_cmd and ap_cmd[ap_cmd.index("--min-stat-arb-weight") + 1] == "0.06"
+    assert "--min-stat-arb-weight" in ap_cmd and ap_cmd[ap_cmd.index("--min-stat-arb-weight") + 1] == "0.0"
     assert "--max-tier0-reserve-weight" in ap_cmd and ap_cmd[ap_cmd.index("--max-tier0-reserve-weight") + 1] == "0.15"
-    assert "--min-healthy-cex-dex-weight" in ap_cmd and ap_cmd[ap_cmd.index("--min-healthy-cex-dex-weight") + 1] == "0.22"
+    assert "--min-healthy-cex-dex-weight" in ap_cmd and ap_cmd[ap_cmd.index("--min-healthy-cex-dex-weight") + 1] == "0.18"

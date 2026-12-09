@@ -39,13 +39,13 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 def test_autopilot_yaml_cli_args_exactness_and_env_overrides(monkeypatch: pytest.MonkeyPatch) -> None:
     assert "autopilot" in ALLOWED_STRATEGY_CONFIGS
     doc = load_strategy_config("autopilot")
-    assert len(doc["value_flags"]) == 70
+    assert len(doc["value_flags"]) == 72
     assert len(doc["bool_flags"]) == 21
 
     # Baseline (clean env)
     base_args = build_autopilot_cli_args_from_config(environ={})
     assert "--min-stat-arb-weight" in base_args
-    assert base_args[base_args.index("--min-stat-arb-weight") + 1] == "0.06"
+    assert base_args[base_args.index("--min-stat-arb-weight") + 1] == "0.0"
     assert "--max-hlp-reserve-weight" in base_args
     assert base_args[base_args.index("--max-hlp-reserve-weight") + 1] == "0.05"
     assert "--uncertainty-adjusted-payback" in base_args

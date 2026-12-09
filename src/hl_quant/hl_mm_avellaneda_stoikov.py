@@ -2171,7 +2171,7 @@ def calibrate_as_arrival_intensity(
     horizon_sec: float = 30.0,
     window_sec: float = 5.0,
     adverse_horizon_sec: float | None = None,
-    deltas_bps: tuple[float, ...] = (0.5, 1.0, 2.0, 3.0, 5.0, 8.0, 12.0, 16.0),
+    deltas_bps: tuple[float, ...] = (0.5, 0.75, 1.0, 1.5, 2.0, 2.5, 3.0, 5.0, 8.0, 12.0, 16.0),
     step_sec: float | None = None,
     maker_fee_bps: float = 1.5,
     min_windows_ok: int = 50,
