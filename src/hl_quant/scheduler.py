@@ -1165,6 +1165,24 @@ def build_job_specs() -> list[JobSpec]:
             cmd.append("--enable-idle-cash-sweep")
         return cmd
 
+    def _promoted_alpha_pool_paper_cmd(root: Path, data_dir: Path, _tg: bool) -> list[str]:
+        cmd = [
+            py,
+            str(root / "scripts/analytics/run_hl_promoted_alpha_pool_tick.py"),
+            "--state-dir",
+            str(data_dir / "paper/hl_promoted_alpha_pool_paper"),
+            "--report-out",
+            str(data_dir / "paper/hl_promoted_alpha_pool_paper/report.md"),
+            "--target-gross-leverage",
+            os.environ.get("HL_PROMOTED_POOL_GROSS_LEV", "1.50"),
+            "--rebalance-interval-hours",
+            os.environ.get("HL_PROMOTED_POOL_REBAL_HOURS", "1.0"),
+        ]
+        reg_dir = os.environ.get("HL_PROMOTED_ALPHAS_DIR", "").strip()
+        if reg_dir:
+            cmd.extend(["--registry-dir", reg_dir])
+        return cmd
+
     def _risk_probe_cmd(root: Path, data_dir: Path, _tg: bool) -> list[str]:
         cmd = [
             py,
@@ -1583,6 +1601,21 @@ def build_job_specs() -> list[JobSpec]:
             is_enabled=_default_enabled,
             has_required_credentials=_default_enabled,
             ledger_lock_name="listing_short_paper",
+        ),
+        JobSpec(
+            name="promoted_alpha_pool_paper",
+            description="Daily-Replenished Promoted Neutral Alpha Pool Paper Sleeve (8-feat sandboxed ensemble, hourly :12)",
+            cron_expr="12 * * * *",
+            minutes=(12,),
+            hours=None,
+            timeout_s=240,
+            readonly=True,
+            bootstrap_eligible=True,
+            build_command=_promoted_alpha_pool_paper_cmd,
+            is_enabled=_default_enabled,
+            has_required_credentials=_default_enabled,
+            ledger_lock_name="promoted_alpha_pool_paper",
+            plane="batch",
         ),
         JobSpec(
             name="settlement_study",
@@ -2978,6 +3011,7 @@ class WorkerScheduler:
             "xs_clv_pressure_paper": self.paper_dir / "hl_xs_clv_pressure_paper" / "state.json",
             "xs_funding_vr_paper": self.paper_dir / "hl_xs_funding_vr_paper" / "state.json",
             "listing_short_paper": self.paper_dir / "hl_listing_short_paper" / "state.json",
+            "promoted_alpha_pool_paper": self.paper_dir / "hl_promoted_alpha_pool_paper" / "state.json",
             "xs_meta_combiner": self.paper_dir / "hl_xs_meta_combiner" / "state.json",
             "unified_portfolio_shadow": self.paper_dir / "hl_unified_portfolio" / "state.json",
             "shadow_runner_eval": self.paper_dir / "hl_shadow" / "report.json",

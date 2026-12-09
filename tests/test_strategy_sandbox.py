@@ -485,3 +485,74 @@ def generate_weights(market, config):
     assert "loco_min_sharpe" in report.deep_metrics
     assert "h1_sharpe" in report.deep_metrics and "h2_sharpe" in report.deep_metrics
     assert "stress10bp_sharpe" in report.deep_metrics and "lag2h_sharpe" in report.deep_metrics
+
+
+def test_eight_feature_wide_market_view_and_anti_leakage_parity() -> None:
+    df = _make_synthetic_bundle(hours=200)
+    df["hl_open"] = df["hl_close"] * 0.998
+    df["hl_high"] = df["hl_close"] * 1.006
+    df["hl_low"] = df["hl_close"] * 0.992
+    df["hl_trades"] = 1200.0 + (df["hour_ms"] // HOUR_MS) % 50
+    df["hl_premium"] = df["hl_rate_h"] * 1.4
+
+    market = af.build_wide_market(df)
+    view = ss.WideMarketView(market)
+    assert view.hl_open.iloc[0].isna().all()
+    assert view.hl_high.iloc[0].isna().all()
+    assert view.hl_low.iloc[0].isna().all()
+    assert view.hl_trades.iloc[0].isna().all()
+    assert view.hl_premium.iloc[0].isna().all()
+    assert view.hl_open.iloc[1].equals(market.hl_open.iloc[0])
+    assert view.hl_premium.iloc[1].equals(market.hl_premium.iloc[0])
+
+    eight_feat_src = """
+import numpy as np
+import pandas as pd
+
+STRATEGY_MODE = "hl_single_venue"
+
+def generate_weights(market, config):
+    rng = (market.hl_high - market.hl_low).replace(0.0, np.nan)
+    clv = ((market.hl_close - market.hl_low) / rng).fillna(0.5)
+    avg_trade = (market.hl_notional / market.hl_trades.replace(0.0, np.nan)).fillna(0.0)
+    basis_wedge = (market.hl_premium - market.hl_rate_h).fillna(0.0)
+    body = ((market.hl_close - market.hl_open) / market.hl_open.replace(0.0, np.nan)).fillna(0.0)
+    sig = -(clv - 0.5) - basis_wedge * 50.0 + np.log1p(avg_trade.clip(lower=0.0)) * 0.01 - body
+    demeaned = sig.sub(sig.mean(axis=1), axis=0)
+    abs_sum = demeaned.abs().sum(axis=1).replace(0.0, np.nan)
+    w = (demeaned.div(abs_sum, axis=0).fillna(0.0) * 0.80).clip(-0.20, 0.20)
+    return w.sub(w.mean(axis=1), axis=0)
+"""
+    report, _ = ss.evaluate_strategy_with_returns(eight_feat_src, market, truncation_hours=48)
+    assert report.anti_leakage_ok is True
+    assert report.neutrality_ok is True
+    assert ss.DeepQualityGates().min_h2_sharpe == pytest.approx(0.50)
+
+    # Lookahead via hl_premium.shift(-1) must fail anti-leakage on 8-feature view
+    premium_leak_src = """
+import numpy as np
+import pandas as pd
+
+STRATEGY_MODE = "hl_single_venue"
+
+def generate_weights(market, config):
+    sig = market.hl_premium.shift(-1).fillna(0.0)
+    demeaned = sig.sub(sig.mean(axis=1), axis=0)
+    abs_sum = demeaned.abs().sum(axis=1).replace(0.0, np.nan)
+    return (demeaned.div(abs_sum, axis=0).fillna(0.0) * 0.60).clip(-0.20, 0.20)
+"""
+    leak_report = ss.evaluate_strategy_source(premium_leak_src, market, truncation_hours=48)
+    assert leak_report.anti_leakage_ok is False
+
+
+def test_sandbox_has_zero_pickle_and_legacy_3feat_fallback() -> None:
+    sandbox_src = Path(ss.__file__).read_text(encoding="utf-8")
+    assert "import pickle" not in sandbox_src
+    assert "pickle.loads" not in sandbox_src
+
+    legacy_market = af.build_wide_market(_make_synthetic_bundle(hours=96))
+    view = ss.WideMarketView(legacy_market)
+    assert view.hl_open.iloc[1:].equals(view.hl_close.iloc[1:])
+    assert float(view.hl_trades.iloc[1:].abs().max().max()) == 0.0
+    assert float(view.hl_premium.iloc[1:].abs().max().max()) == 0.0
+

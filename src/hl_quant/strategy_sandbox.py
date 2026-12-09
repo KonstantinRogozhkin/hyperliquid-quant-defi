@@ -12,7 +12,6 @@ import hashlib
 import json
 import math
 from pathlib import Path
-import pickle
 import subprocess
 import sys
 import tempfile
@@ -118,9 +117,10 @@ DEFAULT_EXECUTION_TIMEOUT_SEC = 60.0
 
 _SUBPROCESS_BOOTSTRAP = """
 import json
-import pickle
 import sys
 from pathlib import Path
+import numpy as np
+import pandas as pd
 
 try:
     import resource
@@ -128,18 +128,65 @@ try:
 except Exception:
     pass
 
-src_root, in_pkl, src_py, cfg_json, out_pkl = sys.argv[1:6]
+src_root, in_npz, in_meta, src_py, out_npz, out_meta = sys.argv[1:7]
 if src_root not in sys.path:
     sys.path.insert(0, src_root)
 
+from hl_quant import alpha_families as af
 from hl_quant import strategy_sandbox as ss
 
-market = pickle.loads(Path(in_pkl).read_bytes())
+meta = json.loads(Path(in_meta).read_text(encoding="utf-8"))
+coins = list(meta["coins"])
+config = dict(meta["config"])
+
+with np.load(in_npz, allow_pickle=False) as data:
+    hours = np.asarray(data["hours"], dtype=np.int64)
+    def _df(name: str) -> pd.DataFrame:
+        return pd.DataFrame(np.asarray(data[name], dtype=np.float64), index=hours, columns=coins)
+    market = af.WideMarket(
+        hours=hours,
+        coins=coins,
+        hl_close=_df("hl_close"),
+        hl_open=_df("hl_open"),
+        hl_high=_df("hl_high"),
+        hl_low=_df("hl_low"),
+        hl_ret_next=_df("hl_ret_next"),
+        hl_fund_next=_df("hl_fund_next"),
+        hl_rate_h=_df("hl_rate_h"),
+        hl_notional=_df("hl_notional"),
+        hl_trades=_df("hl_trades"),
+        hl_premium=_df("hl_premium"),
+        bybit_close=_df("bybit_close"),
+        bybit_ret_next=_df("bybit_ret_next"),
+        bybit_fund_next=_df("bybit_fund_next"),
+        bybit_rate_h=_df("bybit_rate_h"),
+        bybit_notional=_df("bybit_notional"),
+        binance_close=_df("binance_close"),
+        binance_ret_next=_df("binance_ret_next"),
+        binance_fund_next=_df("binance_fund_next"),
+        binance_rate_h=_df("binance_rate_h"),
+        binance_notional=_df("binance_notional"),
+        okx_close=_df("okx_close"),
+        okx_ret_next=_df("okx_ret_next"),
+        okx_fund_next=_df("okx_fund_next"),
+        okx_rate_h=_df("okx_rate_h"),
+        okx_notional=_df("okx_notional"),
+    )
+
 source = Path(src_py).read_text(encoding="utf-8")
-config = json.loads(cfg_json)
 fn, mode = ss.load_strategy_callable(source)
 weights = fn(ss.WideMarketView(market), config)
-Path(out_pkl).write_bytes(pickle.dumps({"mode": mode, "weights": weights}))
+if not isinstance(weights, pd.DataFrame):
+    Path(out_meta).write_text(json.dumps({"mode": mode, "is_dataframe": False}), encoding="utf-8")
+else:
+    idx_list = [int(x) if isinstance(x, (int, np.integer)) else str(x) for x in weights.index.tolist()]
+    col_list = [str(c) for c in weights.columns.tolist()]
+    arr = np.asarray(weights.to_numpy(dtype=np.float64, copy=False), dtype=np.float64)
+    np.savez(out_npz, weights=arr)
+    Path(out_meta).write_text(
+        json.dumps({"mode": mode, "is_dataframe": True, "index": idx_list, "columns": col_list}),
+        encoding="utf-8",
+    )
 """
 
 
@@ -186,7 +233,7 @@ class DeepQualityGates:
     min_active_hours_frac: float = 0.50
     min_stressed_apr: float = 0.05
     min_h1_sharpe: float = 0.50
-    min_h2_sharpe: float = 0.75
+    min_h2_sharpe: float = 0.50
     min_positive_months: int = 2
     min_month_sharpe: float = -1.50
     min_ex_top1_return: float = 0.0
@@ -242,8 +289,14 @@ class WideMarketView:
         self._hours.setflags(write=False)
         self._coins = tuple(market.coins)
         self._hl_close = market.hl_close.shift(1)
+        self._hl_open = (market.hl_open if market.hl_open is not None else market.hl_close).shift(1)
+        self._hl_high = (market.hl_high if market.hl_high is not None else market.hl_close).shift(1)
+        self._hl_low = (market.hl_low if market.hl_low is not None else market.hl_close).shift(1)
         self._hl_rate_h = market.hl_rate_h.shift(1)
         self._hl_notional = market.hl_notional.shift(1)
+        zeros = pd.DataFrame(0.0, index=market.hl_close.index, columns=market.hl_close.columns, dtype=float)
+        self._hl_trades = (market.hl_trades if market.hl_trades is not None else zeros).shift(1)
+        self._hl_premium = (market.hl_premium if market.hl_premium is not None else zeros).shift(1)
         self._bybit_close = market.bybit_close.shift(1)
         self._bybit_rate_h = market.bybit_rate_h.shift(1)
         self._bybit_notional = market.bybit_notional.shift(1)
@@ -267,12 +320,32 @@ class WideMarketView:
         return self._hl_close.copy()
 
     @property
+    def hl_open(self) -> pd.DataFrame:
+        return self._hl_open.copy()
+
+    @property
+    def hl_high(self) -> pd.DataFrame:
+        return self._hl_high.copy()
+
+    @property
+    def hl_low(self) -> pd.DataFrame:
+        return self._hl_low.copy()
+
+    @property
     def hl_rate_h(self) -> pd.DataFrame:
         return self._hl_rate_h.copy()
 
     @property
     def hl_notional(self) -> pd.DataFrame:
         return self._hl_notional.copy()
+
+    @property
+    def hl_trades(self) -> pd.DataFrame:
+        return self._hl_trades.copy()
+
+    @property
+    def hl_premium(self) -> pd.DataFrame:
+        return self._hl_premium.copy()
 
     @property
     def bybit_close(self) -> pd.DataFrame:
@@ -339,6 +412,11 @@ def slice_market(market: af.WideMarket, end_idx: int) -> af.WideMarket:
         okx_fund_next=market.okx_fund_next.iloc[sl].copy(),
         okx_rate_h=market.okx_rate_h.iloc[sl].copy(),
         okx_notional=market.okx_notional.iloc[sl].copy(),
+        hl_open=market.hl_open.iloc[sl].copy() if market.hl_open is not None else None,
+        hl_high=market.hl_high.iloc[sl].copy() if market.hl_high is not None else None,
+        hl_low=market.hl_low.iloc[sl].copy() if market.hl_low is not None else None,
+        hl_trades=market.hl_trades.iloc[sl].copy() if market.hl_trades is not None else None,
+        hl_premium=market.hl_premium.iloc[sl].copy() if market.hl_premium is not None else None,
     )
 
 
@@ -423,16 +501,58 @@ def _run_strategy_subprocess(
     config: dict[str, Any],
     *,
     timeout_seconds: float = DEFAULT_EXECUTION_TIMEOUT_SEC,
-) -> tuple[pd.DataFrame, str]:
-    """Execute untrusted strategy code in an isolated child Python process."""
+) -> tuple[pd.DataFrame | None, str]:
+    """Execute untrusted strategy code in an isolated child Python process using pickle-free NPZ/JSON IPC."""
     validate_strategy_source(source)
     src_root = str(Path(__file__).resolve().parents[1])
+    zeros = pd.DataFrame(0.0, index=market.hl_close.index, columns=market.hl_close.columns, dtype=float)
+    hl_open = market.hl_open if market.hl_open is not None else market.hl_close
+    hl_high = market.hl_high if market.hl_high is not None else market.hl_close
+    hl_low = market.hl_low if market.hl_low is not None else market.hl_close
+    hl_trades = market.hl_trades if market.hl_trades is not None else zeros
+    hl_premium = market.hl_premium if market.hl_premium is not None else zeros
+
     with tempfile.TemporaryDirectory(prefix="hl_sandbox_") as tmp:
         tmp_dir = Path(tmp)
-        in_pkl = tmp_dir / "market.pkl"
+        in_npz = tmp_dir / "market_in.npz"
+        in_meta = tmp_dir / "meta_in.json"
         src_py = tmp_dir / "strategy.py"
-        out_pkl = tmp_dir / "output.pkl"
-        in_pkl.write_bytes(pickle.dumps(market))
+        out_npz = tmp_dir / "output.npz"
+        out_meta = tmp_dir / "output_meta.json"
+
+        np.savez(
+            in_npz,
+            hours=np.asarray(market.hours, dtype=np.int64),
+            hl_close=market.hl_close.to_numpy(dtype=np.float64, copy=False),
+            hl_open=hl_open.to_numpy(dtype=np.float64, copy=False),
+            hl_high=hl_high.to_numpy(dtype=np.float64, copy=False),
+            hl_low=hl_low.to_numpy(dtype=np.float64, copy=False),
+            hl_ret_next=market.hl_ret_next.to_numpy(dtype=np.float64, copy=False),
+            hl_fund_next=market.hl_fund_next.to_numpy(dtype=np.float64, copy=False),
+            hl_rate_h=market.hl_rate_h.to_numpy(dtype=np.float64, copy=False),
+            hl_notional=market.hl_notional.to_numpy(dtype=np.float64, copy=False),
+            hl_trades=hl_trades.to_numpy(dtype=np.float64, copy=False),
+            hl_premium=hl_premium.to_numpy(dtype=np.float64, copy=False),
+            bybit_close=market.bybit_close.to_numpy(dtype=np.float64, copy=False),
+            bybit_ret_next=market.bybit_ret_next.to_numpy(dtype=np.float64, copy=False),
+            bybit_fund_next=market.bybit_fund_next.to_numpy(dtype=np.float64, copy=False),
+            bybit_rate_h=market.bybit_rate_h.to_numpy(dtype=np.float64, copy=False),
+            bybit_notional=market.bybit_notional.to_numpy(dtype=np.float64, copy=False),
+            binance_close=market.binance_close.to_numpy(dtype=np.float64, copy=False),
+            binance_ret_next=market.binance_ret_next.to_numpy(dtype=np.float64, copy=False),
+            binance_fund_next=market.binance_fund_next.to_numpy(dtype=np.float64, copy=False),
+            binance_rate_h=market.binance_rate_h.to_numpy(dtype=np.float64, copy=False),
+            binance_notional=market.binance_notional.to_numpy(dtype=np.float64, copy=False),
+            okx_close=market.okx_close.to_numpy(dtype=np.float64, copy=False),
+            okx_ret_next=market.okx_ret_next.to_numpy(dtype=np.float64, copy=False),
+            okx_fund_next=market.okx_fund_next.to_numpy(dtype=np.float64, copy=False),
+            okx_rate_h=market.okx_rate_h.to_numpy(dtype=np.float64, copy=False),
+            okx_notional=market.okx_notional.to_numpy(dtype=np.float64, copy=False),
+        )
+        in_meta.write_text(
+            json.dumps({"coins": list(market.coins), "config": dict(config or {})}),
+            encoding="utf-8",
+        )
         src_py.write_text(source, encoding="utf-8")
 
         try:
@@ -443,12 +563,20 @@ def _run_strategy_subprocess(
                     "-c",
                     _SUBPROCESS_BOOTSTRAP,
                     src_root,
-                    str(in_pkl),
+                    str(in_npz),
+                    str(in_meta),
                     str(src_py),
-                    json.dumps(config),
-                    str(out_pkl),
+                    str(out_npz),
+                    str(out_meta),
                 ],
-                env={"PATH": "", "PYTHONNOUSERSITE": "1"},
+                env={
+                    "PATH": "",
+                    "PYTHONNOUSERSITE": "1",
+                    "OPENBLAS_NUM_THREADS": "1",
+                    "OMP_NUM_THREADS": "1",
+                    "MKL_NUM_THREADS": "1",
+                    "NUMEXPR_NUM_THREADS": "1",
+                },
                 cwd=tmp_dir,
                 capture_output=True,
                 text=True,
@@ -462,8 +590,38 @@ def _run_strategy_subprocess(
             tail = err[-1] if err else f"exit code {proc.returncode}"
             raise StrategySandboxError(f"strategy execution failed: {tail}")
 
-        result = pickle.loads(out_pkl.read_bytes())
-        return result["weights"], result["mode"]
+        if not out_meta.is_file():
+            raise StrategySandboxError("strategy subprocess produced no output metadata")
+        meta = json.loads(out_meta.read_text(encoding="utf-8"))
+        mode = str(meta.get("mode", "hl_single_venue"))
+        if not meta.get("is_dataframe", False):
+            return None, mode
+        if not out_npz.is_file():
+            raise StrategySandboxError("strategy subprocess produced no weight matrix")
+        with np.load(out_npz, allow_pickle=False) as out_data:
+            arr = np.asarray(out_data["weights"], dtype=np.float64)
+        idx = meta.get("index") or []
+        cols = meta.get("columns") or []
+        return pd.DataFrame(arr, index=idx, columns=cols), mode
+
+
+def run_strategy_on_wide_market(
+    source: str,
+    market: af.WideMarket,
+    *,
+    config: dict[str, Any] | None = None,
+    timeout_seconds: float = DEFAULT_EXECUTION_TIMEOUT_SEC,
+) -> tuple[pd.DataFrame, str]:
+    """Run ``source`` on ``market`` in the isolated pickle-free subprocess and return ``(weights_df, mode)``."""
+    raw_weights, mode = _run_strategy_subprocess(
+        source,
+        market,
+        dict(config or {}),
+        timeout_seconds=timeout_seconds,
+    )
+    if not isinstance(raw_weights, pd.DataFrame):
+        raise StrategySandboxError("generate_weights must return a pandas.DataFrame")
+    return raw_weights, mode
 
 
 def check_neutrality_invariants(

@@ -22,6 +22,7 @@ const EXPERIMENTAL_DEAL_STRATEGIES = new Set([
   "testnet_alo_live",
   "mm_paper_queue",
   "listing_short_paper",
+  "promoted_alpha_pool_paper",
 ]);
 
 function humanSleeveName(rawName: string, lang: "en" | "ru"): string {

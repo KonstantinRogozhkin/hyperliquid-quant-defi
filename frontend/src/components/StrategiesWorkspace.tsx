@@ -671,17 +671,136 @@ export function StrategiesWorkspace({
         </div>
       )}
 
-      {/* 4. R&D Lab (Metamodel + 52d Settlement OOS Study) */}
+      {/* 4. R&D Lab (Promoted Neutral Alpha Pool + Metamodel + 52d Settlement OOS Study) */}
       {subView === "lab" && (
         <div className="stack">
           <section className="card" style={{ padding: "12px 16px" }}>
             <div className="section-sub">
               {t(
-                "🔬 Research & Archive: Observation-only 6-family Metamodel (kept unallocated after real 5.0 bps BBO fill audit) and 52-day :00 hourly funding settlement OOS study.",
-                "🔬 Лабораторный архив R&D: наблюдательный журнал 6-семейной Метамодели (без реального капитала после замера 5.0 bps издержек стакана) и 52-дневное статистическое исследование расчётов :00 фандинга.",
+                "🔬 Research & Archive: Daily-replenished Promoted Neutral Alpha Pool (isolated 8-feature sandbox), observation-only 6-family Metamodel, and 52-day :00 hourly funding settlement OOS study.",
+                "🔬 Лабораторный архив R&D: ежедневно пополняемый пул отобранных нейтральных альф (изолированная 8-признаковая песочница), наблюдательная 6-семейная Метамодель и 52-дневное исследование расчётов :00 фандинга.",
               )}
             </div>
           </section>
+
+          {(() => {
+            const pool = data?.promoted_alpha_pool_summary;
+            const poolSleeve = data?.promoted_alpha_pool_paper;
+            const poolModels = pool?.models ?? [];
+            const tiers = pool?.tier_counts ?? {};
+            return (
+              <section className="card" data-testid="promoted-alpha-pool-panel">
+                <div className="section-header">
+                  <div>
+                    <h3 className="section-title">
+                      {t("🧬 Daily Promoted Neutral Alpha Pool", "🧬 Ежедневный пул нейтральных альф")}
+                    </h3>
+                    <div className="section-sub">
+                      {t(
+                        "Participant strategies promoted after T0 deep gates, novelty >=45°, and progressive 1d/7d/14d forward holds",
+                        "Стратегии участников, прошедшие T0-гейты, новизну >=45° и прогрессивный 1д/7д/14д форвард-холд",
+                      )}
+                      {pool?.last_replenished_date_utc
+                        ? ` · ${t("Last sync", "Последнее пополнение")}: ${pool.last_replenished_date_utc}`
+                        : ""}
+                    </div>
+                  </div>
+                  <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
+                    <span className="badge badge-cyan">
+                      {t("Active", "Активно")}: {pool?.active_models ?? 0}/{pool?.total_models ?? 0}
+                    </span>
+                    <span className="badge">
+                      Shadow {tiers.shadow ?? 0} · Sandbox {tiers.sandbox ?? 0} · Core {tiers.core ?? 0}
+                    </span>
+                    {(pool?.quarantined_models ?? 0) > 0 && (
+                      <span className="badge badge-warn">
+                        {t("Quarantined", "Карантин")}: {pool?.quarantined_models}
+                      </span>
+                    )}
+                    {pool && pool.internal_netting_pct > 0 && (
+                      <span className="badge badge-ok">
+                        {t("Netting", "Неттинг")}: {fx(pool.internal_netting_pct, 1, "%")}
+                      </span>
+                    )}
+                    {poolSleeve && (
+                      <span className={`badge ${signCls(poolSleeve.total_return_pct)}`}>
+                        {fmtUsd(poolSleeve.equity_usd)} ({fmtPct(poolSleeve.total_return_pct)})
+                      </span>
+                    )}
+                  </div>
+                </div>
+                <div className="table-wrap">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>{t("Model", "Модель")}</th>
+                        <th>{t("Direction", "Направление")}</th>
+                        <th>{t("Tier / Status", "Уровень / Статус")}</th>
+                        <th className="num">{t("Share", "Доля")}</th>
+                        <th className="num">{t("T0 Lag+1h", "T0 Lag+1ч")}</th>
+                        <th className="num">{t("OOU Sh", "OOU Sh")}</th>
+                        <th className="num">{t("Novelty", "Новизна")}</th>
+                        <th className="num">{t("Live h", "Жив. ч")}</th>
+                        <th className="num">{t("Live Ret", "Жив. дох.")}</th>
+                        <th className="num">{t("Live DD", "Жив. DD")}</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {poolModels.map((m) => (
+                        <tr key={m.public_id}>
+                          <td>
+                            <div className="mono" style={{ fontSize: 12 }}>
+                              <strong>{m.name}</strong>
+                            </div>
+                            <div className="section-sub mono">{m.public_id}</div>
+                          </td>
+                          <td className="mono">{m.direction}</td>
+                          <td>
+                            {m.quarantined ? (
+                              <span className="badge badge-warn" title={m.quarantine_reason ?? undefined}>
+                                {t("Quarantined", "Карантин")}
+                              </span>
+                            ) : (
+                              <span
+                                className={`badge ${
+                                  m.effective_tier === "core"
+                                    ? "badge-ok"
+                                    : m.effective_tier === "sandbox"
+                                      ? "badge-cyan"
+                                      : ""
+                                }`}
+                              >
+                                {m.effective_tier} · {m.stage_verified}
+                              </span>
+                            )}
+                          </td>
+                          <td className="num">{m.ensemble_share > 0 ? fmtPct(m.ensemble_share * 100, 1) : "—"}</td>
+                          <td className="num">{fx(m.t0_lag1h_sharpe, 2)}</td>
+                          <td className="num">{fx(m.oou_stressed_sharpe, 2)}</td>
+                          <td className="num">{m.novelty_deg != null ? `${fx(m.novelty_deg, 1)}°` : "—"}</td>
+                          <td className="num">{fx(m.live_hours, 0)}</td>
+                          <td className={`num ${signCls(m.live_total_return_pct)}`}>
+                            {m.live_hours > 0 ? fmtPct(m.live_total_return_pct, 2) : "—"}
+                          </td>
+                          <td className="num">{m.live_hours > 0 ? fmtPct(m.live_max_dd_pct, 2) : "—"}</td>
+                        </tr>
+                      ))}
+                      {poolModels.length === 0 && (
+                        <tr>
+                          <td colSpan={10} className="muted">
+                            {t(
+                              "Awaiting first daily promotion sync into config/promoted_alphas/.",
+                              "Ожидание первого ежедневного пополнения реестра config/promoted_alphas/.",
+                            )}
+                          </td>
+                        </tr>
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </section>
+            );
+          })()}
 
           <section className="kpi-grid">
             <div className="card">

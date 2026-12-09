@@ -61,6 +61,7 @@ STRATEGY_NAMES: dict[str, str] = {
     "xs_clv_pressure_paper": "Cross-Sectional CLV-14 Bar-Pressure (LIQ30)",
     "xs_funding_vr_paper": "Cross-Sectional Funding-Vol + VarRatio (LIQ30)",
     "listing_short_paper": "New-Listing Short (BTC-beta hedged)",
+    "promoted_alpha_pool_paper": "Promoted Neutral Alpha Pool (Sandbox)",
     "crisis_cta": "Crisis-Alpha CTA (TSMOM)",
     "metamodel": "6-Family Metamodel (Obs)",
     "testnet_alo_live": "Live Testnet ALO",
@@ -68,7 +69,7 @@ STRATEGY_NAMES: dict[str, str] = {
 }
 
 EXPERIMENTAL_ANALYTICS_IDS: frozenset[str] = frozenset(
-    {"metamodel", "testnet_alo_live", "mm_paper_queue", "listing_short_paper"}
+    {"metamodel", "testnet_alo_live", "mm_paper_queue", "listing_short_paper", "promoted_alpha_pool_paper"}
 )
 
 
@@ -2364,6 +2365,7 @@ def build_consolidated_risk_exposure(
         ("xs_clv_pressure_paper", "hl_xs_clv_pressure_paper"),
         ("xs_funding_vr_paper", "hl_xs_funding_vr_paper"),
         ("listing_short_paper", "hl_listing_short_paper"),
+        ("promoted_alpha_pool_paper", "hl_promoted_alpha_pool_paper"),
     ):
         xs_st = _read_json(data_root / xs_folder / "state.json")
         if xs_st:
@@ -3319,6 +3321,7 @@ def compute_strategy_readiness_and_capacity(
         "mm_as": "mm_as_sleeve",
         "metamodel": "metamodel_paper",
         "listing_short_paper": "listing_short_paper",
+        "promoted_alpha_pool_paper": "promoted_alpha_pool_paper",
     }
     ap_sleeve_key = _analytics_to_ap_sleeve.get(sid)
     ap_st = _read_json(data_root / "hl_autopilot" / "state.json")
@@ -3367,6 +3370,8 @@ def _effective_experimental_analytics_ids(data_root: Path) -> set[str]:
         eff.discard("mm_paper_queue")
     if "listing_short_paper" in allocated:
         eff.discard("listing_short_paper")
+    if "promoted_alpha_pool_paper" in allocated:
+        eff.discard("promoted_alpha_pool_paper")
     return eff
 
 
@@ -3487,6 +3492,7 @@ def _compute_row_idle_cash_and_capital_eff(
         "xs_clv_pressure_paper": "hl_xs_clv_pressure_paper",
         "xs_funding_vr_paper": "hl_xs_funding_vr_paper",
         "listing_short_paper": "hl_listing_short_paper",
+        "promoted_alpha_pool_paper": "hl_promoted_alpha_pool_paper",
     }
     folder = folder_map.get(rid)
     if not folder:
@@ -3602,6 +3608,7 @@ def _compute_row_pnl_bridge(
         "xs_clv_pressure_paper": "hl_xs_clv_pressure_paper",
         "xs_funding_vr_paper": "hl_xs_funding_vr_paper",
         "listing_short_paper": "hl_listing_short_paper",
+        "promoted_alpha_pool_paper": "hl_promoted_alpha_pool_paper",
         "metamodel": "hl_metamodel",
     }
     gross_funding = 0.0
@@ -3850,6 +3857,7 @@ def _compute_row_neutrality_audit(
         "xs_clv_pressure_paper": "hl_xs_clv_pressure_paper",
         "xs_funding_vr_paper": "hl_xs_funding_vr_paper",
         "listing_short_paper": "hl_listing_short_paper",
+        "promoted_alpha_pool_paper": "hl_promoted_alpha_pool_paper",
         "metamodel": "hl_metamodel",
         "autopilot": "hl_autopilot",
     }
@@ -4310,6 +4318,16 @@ def build_desk_analytics_payload(
             "category": "Event Driven",
             "ticks": data_root / "hl_listing_short_paper" / "ticks.parquet",
             "state": data_root / "hl_listing_short_paper" / "state.json",
+            "net_col": None,
+            "mgmt": 1.0,
+            "perf": 20.0,
+        },
+        {
+            "id": "promoted_alpha_pool_paper",
+            "name": STRATEGY_NAMES["promoted_alpha_pool_paper"],
+            "category": "Market Neutral",
+            "ticks": data_root / "hl_promoted_alpha_pool_paper" / "ticks.parquet",
+            "state": data_root / "hl_promoted_alpha_pool_paper" / "state.json",
             "net_col": None,
             "mgmt": 1.0,
             "perf": 20.0,

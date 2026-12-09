@@ -52,6 +52,7 @@ _STRATEGY_FOLDERS: dict[str, str] = {
     "xs_clv_pressure_paper": "hl_xs_clv_pressure_paper",
     "xs_funding_vr_paper": "hl_xs_funding_vr_paper",
     "listing_short_paper": "hl_listing_short_paper",
+    "promoted_alpha_pool_paper": "hl_promoted_alpha_pool_paper",
 }
 
 _STRATEGY_ALIASES: dict[str, str] = {
@@ -82,6 +83,8 @@ _STRATEGY_ALIASES: dict[str, str] = {
     "xs_funding_vr_paper": "xs_funding_vr_paper",
     "listing_short": "listing_short_paper",
     "listing_short_paper": "listing_short_paper",
+    "promoted_alpha_pool": "promoted_alpha_pool_paper",
+    "promoted_alpha_pool_paper": "promoted_alpha_pool_paper",
 }
 
 CANONICAL_GATE_REASONS = frozenset(
@@ -605,6 +608,7 @@ _XSEC_STRATEGIES: frozenset[str] = frozenset(
         "xs_session_vol_paper",
         "xs_clv_pressure_paper",
         "xs_funding_vr_paper",
+        "promoted_alpha_pool_paper",
     }
 )
 
@@ -1556,6 +1560,8 @@ def _extract_strategy_trades(
                     eda_sig_src = strategy
                 elif strategy == "listing_short_paper":
                     eda_sig_src = "listing_short_vol20m_btc15"
+                elif strategy == "promoted_alpha_pool_paper":
+                    eda_sig_src = "promoted_neutral_alpha_pool_8feat"
                 else:
                     eda_sig_src = "ewma_funding_spread" if eda_ewma24 is not None else "spot_1h_funding"
             eda_cap_mult = _first_opt_f(rec.get("capital_lock_multiplier"), prev_open.get("capital_lock_multiplier"))
@@ -1825,6 +1831,8 @@ def _extract_strategy_trades(
                     o_sig_src = strategy
                 elif strategy == "listing_short_paper":
                     o_sig_src = "listing_short_vol20m_btc15"
+                elif strategy == "promoted_alpha_pool_paper":
+                    o_sig_src = "promoted_neutral_alpha_pool_8feat"
                 else:
                     o_sig_src = "ewma_funding_spread" if o_ewma24_entry is not None else "spot_1h_funding"
             o_locked_roe_entry = _opt_f(pos.get("locked_roe_at_entry_pct") or pos.get("gross_locked_roe_apr_pct"))

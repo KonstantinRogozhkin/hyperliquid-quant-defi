@@ -1,0 +1,18 @@
+{
+  "schema": "hl_promoted_alpha_registry_v1",
+  "updated_at_utc": "2026-12-09T00:00:00Z",
+  "last_replenished_date_utc": null,
+  "policy": {
+    "max_active_models": 25,
+    "max_single_model_share": 0.25,
+    "quarantine_min_hours_dd": 72,
+    "quarantine_max_dd_pct": 6.0,
+    "quarantine_min_hours_sharpe": 168,
+    "quarantine_min_rolling_sharpe": -0.5,
+    "quarantine_max_abs_btc_corr": 0.28,
+    "live_promote_sandbox_min_hours": 168,
+    "live_promote_sandbox_min_sharpe": 0.5,
+    "per_model_timeout_seconds": 15.0
+  },
+  "models": []
+}

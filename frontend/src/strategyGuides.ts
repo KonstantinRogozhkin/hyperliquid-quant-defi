@@ -960,6 +960,52 @@ export const STRATEGY_GUIDES: readonly StrategyGuide[] = [
       ru: "Главный риск — резкий шорт-сквиз сразу после листинга. Защита: жёсткий порог ликвидности >=$20M, хедж 1.5x BTC, катастрофический стоп +100%, лимит 10% на слот, пауза на просадке 25% и 0% вес в Автопилоте до накопления >=6 живых paper-сделок.",
     },
   },
+  {
+    id: "promoted_alpha_pool_paper",
+    aliases: ["promoted_alpha_pool"],
+    hasDetailModal: true,
+    group: "sandbox",
+    title: {
+      en: "Promoted Neutral Alpha Pool (Daily Auto-Sync)",
+      ru: "Пул отобранных нейтральных альф (ежедневное пополнение)",
+    },
+    tagline: {
+      en: "Daily-replenished orthogonal ensemble of participant-discovered market-neutral Hyperliquid strategies running in isolated 8-feature sandboxes with live per-model quarantine.",
+      ru: "Ежедневно пополняемый ортогональный ансамбль рыночно-нейтральных стратегий участников, исполняемых в изолированных 8-признаковых песочницах с живым карантином по каждой модели.",
+    },
+    neutrality: {
+      en: "Dollar-neutral and BTC-beta-neutral on every hourly bar, with cross-model netting before order simulation.",
+      ru: "Долларово-нейтрален и BTC-бета-нейтрален на каждом часовом баре, с внутренним неттингом между моделями до расчёта ордеров.",
+    },
+    howItWorks: {
+      en: "Verified orthogonal strategies passing T0 deep stability, OOU, novelty (>=45 deg), and progressive 1d/7d/14d forward holds are promoted daily via CI-verified PRs into config/promoted_alphas/. Each hour, every active model runs inside a pickle-free, secret-free isolated subprocess on 8 strictly causal HyperCore features, receives live per-model paper attribution, and blends into a single netted basket.",
+      ru: "Проверенные ортогональные стратегии, прошедшие T0-гейты, OOU, проверку новизны (>=45°) и прогрессивный 1д/7д/14д форвард-холд, ежедневно попадают через CI-проверяемый PR в config/promoted_alphas/. Каждый час каждая активная модель исполняется в изолированном подпроцессе без секретов на 8 строго каузальных признаках HyperCore, получает живую атрибуцию PnL и сводится в единую неттированную корзину.",
+    },
+    howItEarns: {
+      en: [
+        "Combines orthogonal alpha families (reversal, funding shock, residual momentum, intraday OHLC structure, basis microstructure, OI/volume imbalance).",
+        "Internal cross-model netting cancels offsetting coin signals before paying turnover slippage.",
+        "Automatic tiered weighting elevates strategies from Shadow (1d OOS) to Sandbox (7d) and Core (14d).",
+      ],
+      ru: [
+        "Объединяет ортогональные семейства альф (разворот, шок фандинга, остаточный моментум, внутридневная OHLC-структура, микроструктура базиса, дисбаланс объёма).",
+        "Внутренний неттинг между моделями взаимозачитывает встречные сигналы до уплаты комиссий.",
+        "Ступенчатые веса автоматически повышают проверенные модели из Shadow (1д OOS) в Sandbox (7д) и Core (14д).",
+      ],
+    },
+    example: {
+      en: "12 orthogonal participant models submit hourly weights; internal netting cancels ~40% of gross turnover before projecting the net basket to 1.5x gross and 0.00 BTC beta.",
+      ru: "12 ортогональных моделей участников выдают часовые веса; внутренний неттинг сокращает ~40% оборота ещё до проекции итоговой корзины на 1.5x gross и 0.00 бету к BTC.",
+    },
+    whenItShines: {
+      en: "Diverse volatility and funding regimes where combining many orthogonal models smooths single-family drawdowns.",
+      ru: "Разнообразные режимы волатильности и фандинга, где комбинация многих ортогональных моделей сглаживает просадки отдельных семейств.",
+    },
+    risksAndGuards: {
+      en: "Protected by SHA256 bundle verification, AST allowlist + isolated subprocess execution, automatic per-model quarantine (-6% live DD, Sharpe decay, or |BTC corr| > 0.28), <=12% coin cap, and 0% Autopilot Sandbox isolation until promoted.",
+      ru: "Защита: проверка SHA256 каждого бандла, AST-фильтр и изолированный подпроцесс без секретов, авто-карантин отдельной модели (просадка -6%, деградация Sharpe или |BTC corr| > 0.28), кап 12% на монету и 0% вес в Автопилоте до прохождения Forward Judge.",
+    },
+  },
 ];
 
 const GUIDE_LOOKUP: ReadonlyMap<string, StrategyGuide> = (() => {

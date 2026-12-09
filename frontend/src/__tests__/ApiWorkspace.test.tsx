@@ -237,13 +237,15 @@ describe("ApiWorkspace", () => {
     }
   });
 
-  it("documents 13 /trades strategies, 17 arb venues, missing query params, and optional Bearer auth on /metrics", () => {
+  it("documents 14 /trades strategies, 17 arb venues, missing query params, and optional Bearer auth on /metrics", () => {
     const byPath = new Map(API_ENDPOINTS.map((ep) => [ep.path, ep]));
     const trades = byPath.get("/api/v1/trades");
     const strategies = (trades?.params ?? "").match(/strategy=([^,]+)/)?.[1]?.split("|") ?? [];
-    expect(strategies).toHaveLength(13);
+    expect(strategies).toHaveLength(14);
     expect(strategies).toContain("xs_funding_vr_paper");
     expect(strategies).toContain("listing_short_paper");
+    expect(strategies).toContain("promoted_alpha_pool_paper");
+    expect(byPath.get("/api/v1/promoted-alphas")).toBeDefined();
 
     expect(byPath.get("/api/v1/overview")?.params).toBe("include=all|summary|anomalies|scheduler|payback");
     expect(byPath.get("/api/v1/scanner/pair-history")?.params).toContain("short=");

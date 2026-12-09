@@ -27,6 +27,7 @@ const EXPERIMENTAL_CANONICAL_IDS = new Set([
   "testnet_alo_live",
   "mm_paper_queue",
   "listing_short_paper",
+  "promoted_alpha_pool_paper",
 ]);
 
 const SORT_LABELS: Record<CatalogSortKey, { en: string; ru: string }> = {

@@ -30,7 +30,7 @@ EXPERIMENTAL_STRATEGY_IDS: frozenset[str] = frozenset(
     {"metamodel_paper", "testnet_alo_live", "mm_paper_queue"}
 )
 SANDBOX_PAPER_STRATEGY_IDS: frozenset[str] = frozenset(
-    {"boros_paper", "micro_alpha_paper", "metamodel_paper"}
+    {"boros_paper", "micro_alpha_paper", "metamodel_paper", "promoted_alpha_pool_paper"}
 )
 
 
@@ -2503,6 +2503,7 @@ def build_payback_payload(
         ("xs_session_vol_paper", "hl_xs_session_vol_paper", 50_000.0, 0.00025),
         ("xs_clv_pressure_paper", "hl_xs_clv_pressure_paper", 50_000.0, 0.00025),
         ("xs_funding_vr_paper", "hl_xs_funding_vr_paper", 50_000.0, 0.00025),
+        ("promoted_alpha_pool_paper", "hl_promoted_alpha_pool_paper", 50_000.0, 0.00025),
         ("micro_alpha_paper", "hl_micro_alpha_paper", 25_000.0, 0.00035),
         ("boros_paper", "hl_boros_paper", 50_000.0, 0.0005),
     )

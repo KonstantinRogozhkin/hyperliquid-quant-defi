@@ -2832,6 +2832,7 @@ def render_prometheus_metrics(
         ("xs_clv_pressure_paper", "Market Neutral"),
         ("xs_funding_vr_paper", "Market Neutral"),
         ("listing_short_paper", "Event Driven"),
+        ("promoted_alpha_pool_paper", "Market Neutral"),
     ):
         extra_st = overview.get(extra_key)
         if isinstance(extra_st, dict):
@@ -3495,6 +3496,10 @@ def _emit_live_health_and_rl_metrics(
     rl_components = 0.0
     rl_netting_pct = 0.0
     rl_coins_active = 0.0
+    promoted_total = 0.0
+    promoted_active = 0.0
+    promoted_quarantined = 0.0
+    promoted_netting_pct = 0.0
     mm_fresh_cal = 0.0
     ap_idle_weight = 0.0
     ledger_mb = 0.0
@@ -3516,6 +3521,13 @@ def _emit_live_health_and_rl_metrics(
         mm_uni = _read_optional_json(root / "hl_mm_universe.json")
         if isinstance(mm_uni, dict) and isinstance(mm_uni.get("fresh_calibrated_coins"), list):
             mm_fresh_cal = float(len(mm_uni["fresh_calibrated_coins"]))
+
+        pool_doc = _read_optional_json(root / "hl_promoted_alpha_pool_paper" / "pool_summary.json")
+        if isinstance(pool_doc, dict):
+            promoted_total = float(_num(pool_doc.get("total_models")) or 0.0)
+            promoted_active = float(_num(pool_doc.get("active_models")) or 0.0)
+            promoted_quarantined = float(_num(pool_doc.get("quarantined_models")) or 0.0)
+            promoted_netting_pct = float(_num(pool_doc.get("internal_netting_pct")) or 0.0)
 
         ap_doc = _read_optional_json(root / "hl_autopilot" / "state.json")
         if isinstance(ap_doc, dict):
@@ -3559,6 +3571,26 @@ def _emit_live_health_and_rl_metrics(
         "hl_rl_ensemble_coins_active",
         rl_coins_active,
         help_text="Number of active coin positions held by the RL alpha ensemble sleeve",
+    )
+    b.emit(
+        "hl_promoted_alpha_pool_models_count",
+        promoted_total,
+        help_text="Total verified participant neutral alpha models registered in the promoted alpha pool",
+    )
+    b.emit(
+        "hl_promoted_alpha_pool_active_models",
+        promoted_active,
+        help_text="Number of active non-quarantined promoted alpha models contributing live signals",
+    )
+    b.emit(
+        "hl_promoted_alpha_pool_quarantined_models",
+        promoted_quarantined,
+        help_text="Number of promoted alpha models currently quarantined by live drawdown/Sharpe/beta guards",
+    )
+    b.emit(
+        "hl_promoted_alpha_pool_internal_netting_pct",
+        promoted_netting_pct,
+        help_text="Internal cross-model netting efficiency (%) inside the promoted neutral alpha pool",
     )
     b.emit(
         "hl_mm_fresh_calibrated_coins",
