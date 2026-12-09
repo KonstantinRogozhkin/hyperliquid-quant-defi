@@ -211,6 +211,20 @@ class NeutralityLimits:
 
 
 @dataclass(frozen=True, slots=True)
+class ForwardProvenance:
+    """Cryptographic and temporal provenance required for auditable forward-hold verdicts."""
+
+    code_sha256: str
+    data_sha256: str
+    config_sha256: str
+    submitted_at_ms: int
+    build_sha: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass(frozen=True, slots=True)
 class ForwardVerdictThresholds:
     min_forward_hours: int = 144
     min_stressed_sharpe: float = 0.5
@@ -219,6 +233,8 @@ class ForwardVerdictThresholds:
     max_abs_btc_corr: float = 0.20
     min_ex_top1_return: float = -0.01
     max_portfolio_corr: float = 0.50
+    require_provenance: bool = True
+    require_portfolio_corr: bool = True
 
 
 @dataclass(frozen=True, slots=True)
@@ -807,6 +823,40 @@ def _top_contributing_coin(
     return market.coins[best_idx]
 
 
+def _finite_float(raw: Any) -> float | None:
+    """Parse a finite non-boolean float, returning ``None`` for ``NaN``, ``+/-inf``, or invalid types."""
+    if raw is None or isinstance(raw, bool):
+        return None
+    try:
+        val = float(raw)
+    except (TypeError, ValueError):
+        return None
+    return val if math.isfinite(val) else None
+
+
+def _is_valid_sha_token(raw: Any, *, min_len: int = 16) -> bool:
+    tok = str(raw or "").strip().lower()
+    if len(tok) < min_len:
+        return False
+    return all(ch in "0123456789abcdef" for ch in tok)
+
+
+def _check_min_finite(
+    raw: Any,
+    threshold: float,
+    *,
+    metric_name: str,
+    fail_reason: str,
+    reasons: list[str],
+    strict_gt: bool = False,
+) -> None:
+    val = _finite_float(raw)
+    if val is None:
+        reasons.append(f"non_finite_{metric_name}")
+    elif (val <= threshold) if strict_gt else (val < threshold):
+        reasons.append(fail_reason)
+
+
 def evaluate_strategy_full(
     source: str,
     market: af.WideMarket,
@@ -983,64 +1033,149 @@ def evaluate_strategy_full(
         gate_reasons.append(f"anti_leakage_failed:max_diff={anti_leakage_max_diff:.6g}")
     if not neutrality_ok:
         gate_reasons.extend(neutrality_violations)
+    btc_corr_f = _finite_float(btc_corr)
     if btc_corr is None:
         gate_reasons.append("btc_benchmark_unavailable")
-    elif abs(btc_corr) > limits.max_abs_btc_corr:
-        gate_reasons.append(f"btc_corr_exceeded:{btc_corr:+.4f}")
+    elif btc_corr_f is None:
+        gate_reasons.append("non_finite_btc_corr")
+    elif abs(btc_corr_f) > limits.max_abs_btc_corr:
+        gate_reasons.append(f"btc_corr_exceeded:{btc_corr_f:+.4f}")
+
+    st_sr = _finite_float(stressed_metrics.get("sharpe"))
+    l1_sr = _finite_float(lag1h_stressed_metrics.get("sharpe"))
     if deep_gates is None:
-        if stressed_metrics["sharpe"] <= 0.0:
-            gate_reasons.append(f"stressed_sharpe_non_positive:{stressed_metrics['sharpe']:.4f}")
-        if lag1h_stressed_metrics["sharpe"] <= 0.0:
-            gate_reasons.append(f"lag1h_stressed_sharpe_non_positive:{lag1h_stressed_metrics['sharpe']:.4f}")
+        _check_min_finite(
+            st_sr,
+            0.0,
+            metric_name="stressed_sharpe",
+            fail_reason=f"stressed_sharpe_non_positive:{(st_sr or 0.0):.4f}",
+            reasons=gate_reasons,
+            strict_gt=True,
+        )
+        _check_min_finite(
+            l1_sr,
+            0.0,
+            metric_name="lag1h_stressed_sharpe",
+            fail_reason=f"lag1h_stressed_sharpe_non_positive:{(l1_sr or 0.0):.4f}",
+            reasons=gate_reasons,
+            strict_gt=True,
+        )
     else:
-        if stressed_metrics["sharpe"] < deep_gates.min_stressed_sharpe:
-            gate_reasons.append(f"stressed_sharpe_low:{stressed_metrics['sharpe']:.3f}<{deep_gates.min_stressed_sharpe}")
-        if lag1h_stressed_metrics["sharpe"] < deep_gates.min_lag1h_sharpe:
-            gate_reasons.append(f"lag1h_sharpe_low:{lag1h_stressed_metrics['sharpe']:.3f}<{deep_gates.min_lag1h_sharpe}")
+        _check_min_finite(
+            st_sr,
+            deep_gates.min_stressed_sharpe,
+            metric_name="stressed_sharpe",
+            fail_reason=f"stressed_sharpe_low:{(st_sr or 0.0):.3f}<{deep_gates.min_stressed_sharpe}",
+            reasons=gate_reasons,
+        )
+        _check_min_finite(
+            l1_sr,
+            deep_gates.min_lag1h_sharpe,
+            metric_name="lag1h_sharpe",
+            fail_reason=f"lag1h_sharpe_low:{(l1_sr or 0.0):.3f}<{deep_gates.min_lag1h_sharpe}",
+            reasons=gate_reasons,
+        )
         if deep_metrics and n_eval >= 360:
-            if deep_metrics["mean_gross"] < deep_gates.min_mean_gross:
-                gate_reasons.append(f"mean_gross_low:{deep_metrics['mean_gross']:.3f}<{deep_gates.min_mean_gross}")
-            if deep_metrics["active_hours_frac"] < deep_gates.min_active_hours_frac:
-                gate_reasons.append(f"active_hours_low:{deep_metrics['active_hours_frac']:.2f}<{deep_gates.min_active_hours_frac}")
-            if deep_metrics["stressed_apr"] < deep_gates.min_stressed_apr:
-                gate_reasons.append(f"stressed_apr_low:{deep_metrics['stressed_apr']:.3f}<{deep_gates.min_stressed_apr}")
-            if deep_metrics["stress10bp_sharpe"] < deep_gates.min_stress10bp_sharpe:
-                gate_reasons.append(f"stress10bp_sharpe_low:{deep_metrics['stress10bp_sharpe']:.3f}<{deep_gates.min_stress10bp_sharpe}")
-            if deep_metrics["lag2h_sharpe"] < deep_gates.min_lag2h_sharpe:
-                gate_reasons.append(f"lag2h_sharpe_low:{deep_metrics['lag2h_sharpe']:.3f}<{deep_gates.min_lag2h_sharpe}")
-            if deep_metrics["h1_sharpe"] < deep_gates.min_h1_sharpe:
-                gate_reasons.append(f"h1_sharpe_low:{deep_metrics['h1_sharpe']:.3f}<{deep_gates.min_h1_sharpe}")
-            if deep_metrics["h2_sharpe"] < deep_gates.min_h2_sharpe:
-                gate_reasons.append(f"h2_sharpe_low:{deep_metrics['h2_sharpe']:.3f}<{deep_gates.min_h2_sharpe}")
+            _check_min_finite(
+                deep_metrics.get("mean_gross"),
+                deep_gates.min_mean_gross,
+                metric_name="mean_gross",
+                fail_reason=f"mean_gross_low:{deep_metrics['mean_gross']:.3f}<{deep_gates.min_mean_gross}",
+                reasons=gate_reasons,
+            )
+            _check_min_finite(
+                deep_metrics.get("active_hours_frac"),
+                deep_gates.min_active_hours_frac,
+                metric_name="active_hours_frac",
+                fail_reason=f"active_hours_low:{deep_metrics['active_hours_frac']:.2f}<{deep_gates.min_active_hours_frac}",
+                reasons=gate_reasons,
+            )
+            _check_min_finite(
+                deep_metrics.get("stressed_apr"),
+                deep_gates.min_stressed_apr,
+                metric_name="stressed_apr",
+                fail_reason=f"stressed_apr_low:{deep_metrics['stressed_apr']:.3f}<{deep_gates.min_stressed_apr}",
+                reasons=gate_reasons,
+            )
+            _check_min_finite(
+                deep_metrics.get("stress10bp_sharpe"),
+                deep_gates.min_stress10bp_sharpe,
+                metric_name="stress10bp_sharpe",
+                fail_reason=f"stress10bp_sharpe_low:{deep_metrics['stress10bp_sharpe']:.3f}<{deep_gates.min_stress10bp_sharpe}",
+                reasons=gate_reasons,
+            )
+            _check_min_finite(
+                deep_metrics.get("lag2h_sharpe"),
+                deep_gates.min_lag2h_sharpe,
+                metric_name="lag2h_sharpe",
+                fail_reason=f"lag2h_sharpe_low:{deep_metrics['lag2h_sharpe']:.3f}<{deep_gates.min_lag2h_sharpe}",
+                reasons=gate_reasons,
+            )
+            _check_min_finite(
+                deep_metrics.get("h1_sharpe"),
+                deep_gates.min_h1_sharpe,
+                metric_name="h1_sharpe",
+                fail_reason=f"h1_sharpe_low:{deep_metrics['h1_sharpe']:.3f}<{deep_gates.min_h1_sharpe}",
+                reasons=gate_reasons,
+            )
+            _check_min_finite(
+                deep_metrics.get("h2_sharpe"),
+                deep_gates.min_h2_sharpe,
+                metric_name="h2_sharpe",
+                fail_reason=f"h2_sharpe_low:{deep_metrics['h2_sharpe']:.3f}<{deep_gates.min_h2_sharpe}",
+                reasons=gate_reasons,
+            )
+            min_month_sr = _finite_float(deep_metrics.get("min_month_sharpe"))
             if (
-                deep_metrics["positive_months"] < deep_gates.min_positive_months
-                or deep_metrics["min_month_sharpe"] < deep_gates.min_month_sharpe
+                min_month_sr is None
+                or deep_metrics["positive_months"] < deep_gates.min_positive_months
+                or min_month_sr < deep_gates.min_month_sharpe
             ):
                 gate_reasons.append(
                     f"monthly_stability_failed:pos={deep_metrics['positive_months']}/3,min={deep_metrics['min_month_sharpe']:.2f}"
                 )
-            if deep_metrics["ex_top1_return"] <= deep_gates.min_ex_top1_return:
-                gate_reasons.append(f"ex_top1_return_non_positive:{deep_metrics['ex_top1_return']:.4f}")
-            if deep_metrics["loco_min_sharpe"] < deep_gates.min_loco_sharpe:
-                gate_reasons.append(
-                    f"loco_min_sharpe_low:{deep_metrics['loco_min_sharpe']:.3f}<{deep_gates.min_loco_sharpe}({deep_metrics['loco_worst_coin']})"
-                )
+            _check_min_finite(
+                deep_metrics.get("ex_top1_return"),
+                deep_gates.min_ex_top1_return,
+                metric_name="ex_top1_return",
+                fail_reason=f"ex_top1_return_non_positive:{deep_metrics['ex_top1_return']:.4f}",
+                reasons=gate_reasons,
+                strict_gt=True,
+            )
+            _check_min_finite(
+                deep_metrics.get("loco_min_sharpe"),
+                deep_gates.min_loco_sharpe,
+                metric_name="loco_min_sharpe",
+                fail_reason=f"loco_min_sharpe_low:{deep_metrics['loco_min_sharpe']:.3f}<{deep_gates.min_loco_sharpe}({deep_metrics['loco_worst_coin']})",
+                reasons=gate_reasons,
+            )
         if oou_market is not None and len(oou_market.hours) >= 72:
             if deep_metrics.get("oou_error"):
                 gate_reasons.append(f"oou_error:{deep_metrics['oou_error']}")
             else:
                 if not deep_metrics.get("oou_neutrality_ok"):
                     gate_reasons.append("oou_neutrality_failed")
-                if float(deep_metrics.get("oou_mean_gross", 0.0)) < deep_gates.min_oou_mean_gross:
-                    gate_reasons.append(f"oou_mean_gross_low:{deep_metrics.get('oou_mean_gross', 0.0):.3f}<{deep_gates.min_oou_mean_gross}")
-                if float(deep_metrics.get("oou_stressed_sharpe", 0.0)) < deep_gates.min_oou_stressed_sharpe:
-                    gate_reasons.append(
-                        f"oou_stressed_sharpe_low:{deep_metrics.get('oou_stressed_sharpe', 0.0):.3f}<{deep_gates.min_oou_stressed_sharpe}"
-                    )
-                if float(deep_metrics.get("oou_lag1h_sharpe", 0.0)) < deep_gates.min_oou_lag1h_sharpe:
-                    gate_reasons.append(
-                        f"oou_lag1h_sharpe_low:{deep_metrics.get('oou_lag1h_sharpe', 0.0):.3f}<{deep_gates.min_oou_lag1h_sharpe}"
-                    )
+                _check_min_finite(
+                    deep_metrics.get("oou_mean_gross"),
+                    deep_gates.min_oou_mean_gross,
+                    metric_name="oou_mean_gross",
+                    fail_reason=f"oou_mean_gross_low:{deep_metrics.get('oou_mean_gross', 0.0):.3f}<{deep_gates.min_oou_mean_gross}",
+                    reasons=gate_reasons,
+                )
+                _check_min_finite(
+                    deep_metrics.get("oou_stressed_sharpe"),
+                    deep_gates.min_oou_stressed_sharpe,
+                    metric_name="oou_stressed_sharpe",
+                    fail_reason=f"oou_stressed_sharpe_low:{deep_metrics.get('oou_stressed_sharpe', 0.0):.3f}<{deep_gates.min_oou_stressed_sharpe}",
+                    reasons=gate_reasons,
+                )
+                _check_min_finite(
+                    deep_metrics.get("oou_lag1h_sharpe"),
+                    deep_gates.min_oou_lag1h_sharpe,
+                    metric_name="oou_lag1h_sharpe",
+                    fail_reason=f"oou_lag1h_sharpe_low:{deep_metrics.get('oou_lag1h_sharpe', 0.0):.3f}<{deep_gates.min_oou_lag1h_sharpe}",
+                    reasons=gate_reasons,
+                )
 
     report = StrategyEvalReport(
         code_sha256=code_sha256,
@@ -1130,40 +1265,96 @@ def judge_forward_hold(
     *,
     stressed_returns: pd.Series | None = None,
     existing_returns: pd.DataFrame | None = None,
+    provenance: ForwardProvenance | dict[str, Any] | None = None,
     thresholds: ForwardVerdictThresholds = ForwardVerdictThresholds(),
 ) -> ForwardVerdict:
-    """Issue final ``accepted`` (``+``) or ``rejected`` (``-``) verdict on a 7-day future-hold evaluation."""
+    """Issue fail-closed ``accepted`` or ``rejected`` verdict on a 7-day future-hold evaluation."""
     reasons: list[str] = []
-    hours = int(report.stressed_metrics.get("hours", 0))
-    stressed_sharpe = float(report.stressed_metrics.get("sharpe", 0.0))
-    stressed_ret = float(report.stressed_metrics.get("total_return", 0.0))
-    max_dd = float(report.stressed_metrics.get("max_drawdown", 0.0))
-    ex_top1_ret = float(report.ex_top1_stressed_metrics.get("total_return", 0.0))
+
+    raw_hours = _finite_float(report.stressed_metrics.get("hours", 0))
+    hours = int(raw_hours) if raw_hours is not None else -1
+    stressed_sharpe = _finite_float(report.stressed_metrics.get("sharpe"))
+    stressed_ret = _finite_float(report.stressed_metrics.get("total_return"))
+    max_dd = _finite_float(report.stressed_metrics.get("max_drawdown"))
+    ex_top1_ret = _finite_float(report.ex_top1_stressed_metrics.get("total_return"))
+    btc_corr_val = _finite_float(report.btc_corr) if report.btc_corr is not None else None
 
     if not report.anti_leakage_ok:
         reasons.append("forward_anti_leakage_failed")
     if not report.neutrality_ok:
         reasons.append("forward_neutrality_failed")
-    if hours < thresholds.min_forward_hours:
+    if raw_hours is None:
+        reasons.append("forward_non_finite_hours")
+    elif hours < thresholds.min_forward_hours:
         reasons.append("forward_too_short")
-    if stressed_ret < thresholds.min_stressed_total_return or stressed_sharpe < thresholds.min_stressed_sharpe:
+
+    if stressed_sharpe is None or stressed_ret is None:
+        reasons.append("forward_non_finite_stressed")
+    elif stressed_ret < thresholds.min_stressed_total_return or stressed_sharpe < thresholds.min_stressed_sharpe:
         reasons.append("forward_negative_stressed")
-    if max_dd < thresholds.max_drawdown:
+
+    if max_dd is None:
+        reasons.append("forward_non_finite_drawdown")
+    elif max_dd < thresholds.max_drawdown:
         reasons.append("forward_dd_breach")
+
     if report.btc_corr is None:
         reasons.append("forward_btc_benchmark_unavailable")
-    elif abs(float(report.btc_corr)) > thresholds.max_abs_btc_corr:
+    elif btc_corr_val is None:
+        reasons.append("forward_non_finite_btc_corr")
+    elif abs(btc_corr_val) > thresholds.max_abs_btc_corr:
         reasons.append("forward_beta_drift")
-    if ex_top1_ret < thresholds.min_ex_top1_return:
+
+    if ex_top1_ret is None:
+        reasons.append("forward_non_finite_ex_top1")
+    elif ex_top1_ret < thresholds.min_ex_top1_return:
         reasons.append("forward_single_coin_luck")
 
-    max_port_corr = 0.0
+    # Provenance verification (code hash, data hash, config hash, freeze timestamp <= eval_start_ms)
+    provenance_verified = False
+    if provenance is None:
+        if thresholds.require_provenance:
+            reasons.append("forward_provenance_missing")
+    else:
+        prov_dict = provenance.to_dict() if isinstance(provenance, ForwardProvenance) else dict(provenance)
+        prov_code = str(prov_dict.get("code_sha256") or "").strip().lower()
+        prov_data = str(prov_dict.get("data_sha256") or "").strip().lower()
+        prov_cfg = str(prov_dict.get("config_sha256") or "").strip().lower()
+        sub_ms_f = _finite_float(prov_dict.get("submitted_at_ms"))
+        sub_ms = int(sub_ms_f) if sub_ms_f is not None else 0
+        prov_ok = True
+        if not _is_valid_sha_token(prov_code) or prov_code != str(report.code_sha256 or "").strip().lower():
+            reasons.append("forward_provenance_code_mismatch")
+            prov_ok = False
+        if not _is_valid_sha_token(prov_data):
+            reasons.append("forward_provenance_missing_data_sha")
+            prov_ok = False
+        if not _is_valid_sha_token(prov_cfg):
+            reasons.append("forward_provenance_missing_config_sha")
+            prov_ok = False
+        if (
+            sub_ms <= 0
+            or report.eval_start_ms <= 0
+            or report.eval_end_ms <= report.eval_start_ms
+            or sub_ms > report.eval_start_ms
+        ):
+            reasons.append("forward_provenance_invalid_window")
+            prov_ok = False
+        provenance_verified = prov_ok
+
+    # Portfolio correlation check (strictly fail-closed when required or when existing_returns is supplied)
+    portfolio_corr_measured = False
+    max_port_corr: float | None = None
+    if stressed_returns is not None:
+        raw_s_arr = stressed_returns.to_numpy(dtype=float, copy=False)
+        if raw_s_arr.size > 0 and not np.all(np.isfinite(raw_s_arr)):
+            reasons.append("forward_non_finite_stressed_returns")
     if stressed_returns is not None and existing_returns is not None and not existing_returns.empty:
-        aligned_s = stressed_returns.dropna()
+        aligned_s = stressed_returns.replace([np.inf, -np.inf], np.nan).dropna()
         if len(aligned_s) >= 3 and float(aligned_s.std(ddof=1)) > 1e-12:
             corrs: list[float] = []
             for col in existing_returns.columns:
-                peer = existing_returns[col].reindex(aligned_s.index).dropna()
+                peer = existing_returns[col].reindex(aligned_s.index).replace([np.inf, -np.inf], np.nan).dropna()
                 common = aligned_s.reindex(peer.index).dropna()
                 if len(common) >= 3 and float(peer.loc[common.index].std(ddof=1)) > 1e-12:
                     c = float(common.corr(peer.loc[common.index]))
@@ -1171,8 +1362,12 @@ def judge_forward_hold(
                         corrs.append(abs(c))
             if corrs:
                 max_port_corr = max(corrs)
+                portfolio_corr_measured = True
                 if max_port_corr > thresholds.max_portfolio_corr:
                     reasons.append("forward_high_portfolio_corr")
+
+    if not portfolio_corr_measured and (thresholds.require_portfolio_corr or existing_returns is not None):
+        reasons.append("forward_portfolio_corr_unmeasured")
 
     passed = len(reasons) == 0
     return ForwardVerdict(
@@ -1184,8 +1379,10 @@ def judge_forward_hold(
             "stressed_sharpe": stressed_sharpe,
             "stressed_total_return": stressed_ret,
             "max_drawdown": max_dd,
-            "btc_corr": float(report.btc_corr) if report.btc_corr is not None else None,
+            "btc_corr": btc_corr_val,
             "ex_top1_total_return": ex_top1_ret,
             "max_portfolio_corr": max_port_corr,
+            "portfolio_corr_measured": portfolio_corr_measured,
+            "provenance_verified": provenance_verified,
         },
     )

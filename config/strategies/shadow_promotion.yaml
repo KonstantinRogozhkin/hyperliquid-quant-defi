@@ -9,3 +9,6 @@ promotion_policy:
   min_paired_tstat: 1.50
   max_dd_degradation_pct: 0.50
   require_zero_critical_breaches: true
+  use_hac_tstat: true
+  apply_multiple_testing_correction: true
+  n_interim_looks: 1

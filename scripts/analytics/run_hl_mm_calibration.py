@@ -158,12 +158,29 @@ def _fit_coin_tkan_model(l2_c: pd.DataFrame) -> dict | None:
     else:
         ho_count = max(1, min(50, int(np.ceil(0.20 * n_valid))))
     split = n_valid - ho_count
-    if split >= 10:
+    ho_idx = valid_idx[split:]
+    ho_start_row = int(ho_idx[0]) if len(ho_idx) > 0 else len(ts)
+    ho_start_ts = int(ts[ho_start_row]) if len(ho_idx) > 0 else 0
+    max_lag = max(fc.lags) if fc.lags else 0
+    ffill_pad = 3 if resampled_1s else 0
+    # Strict temporal purge + lag/ffill embargo:
+    # every training sample must have its +5s forward target AND feature/ffill window end strictly before ho_idx[0].
+    train_idx = np.asarray(
+        [
+            int(i)
+            for i in valid_idx[:split]
+            if int(fwd_idx[i]) < ho_start_row
+            and int(ts[i]) + 5_000 <= ho_start_ts
+            and (int(i) + max_lag + ffill_pad) < ho_start_row
+        ],
+        dtype=np.int64,
+    )
+    purged_boundary_samples = int(split - len(train_idx))
+    if len(train_idx) >= 10 and len(ho_idx) >= 1:
         fc_ho = tkan.TemporalKANSplineForecaster(
             n_knots=5, lags=(0, 2), ridge_alpha=35.0, max_pred_bps=5.0, lag_grid_sec=eff_lag_grid_sec
         )
-        fc_ho.fit(X[valid_idx[:split]], y_fwd[valid_idx[:split]], feature_names=names)
-        ho_idx = valid_idx[split:]
+        fc_ho.fit(X[train_idx], y_fwd[train_idx], feature_names=names)
         ho_preds = fc_ho.predict_batch(X[ho_idx])
         ho_real = y_fwd[ho_idx]
         ho_ts = ts[ho_idx]
@@ -185,14 +202,11 @@ def _fit_coin_tkan_model(l2_c: pd.DataFrame) -> dict | None:
                 if np.isfinite(p) and np.isfinite(r)
             ]
     meta = fc.fit(X, y_fwd, feature_names=names)
-    if not warmup_pairs:
-        tail_idx = valid_idx[-ho_count:]
-        tail_preds = fc.predict_batch(X[tail_idx])
-        warmup_pairs = [
-            [round(float(p), 6), round(float(r), 6)]
-            for p, r in zip(tail_preds[-50:], y_fwd[tail_idx][-50:])
-            if np.isfinite(p) and np.isfinite(r)
-        ]
+    meta["holdout_purged"] = True
+    meta["holdout_train_samples"] = int(len(train_idx))
+    meta["holdout_eval_samples"] = int(len(ho_idx))
+    meta["purged_boundary_samples"] = purged_boundary_samples
+    meta["warmup_ic_source"] = "purged_holdout" if warmup_pairs else "none"
     out = fc.to_dict()
     out["fit_meta"] = meta
     out["warmup_ic_pairs"] = warmup_pairs

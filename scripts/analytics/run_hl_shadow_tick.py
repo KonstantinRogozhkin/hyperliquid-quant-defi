@@ -731,6 +731,8 @@ def run_shadow_evaluation_tick(
     snapshot_used = False
     fallback_marked_coins_count = 0
     feed_stale_reason: str | None = None
+    economic_cohort_id = ""
+    economic_logic_sha = ""
 
     if candidates:
         cp_path = _checkpoint_path(root)
@@ -869,7 +871,10 @@ def run_shadow_evaluation_tick(
             meta=meta,
             initial_equity_usd=100_000.0,
             registry=registry if registry.all_specs() else None,
+            config_root=config_root,
         )
+        economic_cohort_id = runner.economic_cohort_id
+        economic_logic_sha = runner.economic_logic_sha
 
         if snap_fresh and books:
             snapshot_used = True
@@ -924,6 +929,8 @@ def run_shadow_evaluation_tick(
         "active_config_version": active_after.config_version,
         "active_config_sha256": active_after.config_sha256,
         "build_sha": live_build_sha,
+        "economic_cohort_id": economic_cohort_id,
+        "economic_logic_sha": economic_logic_sha,
         "candidates_count": len(candidates),
         "approved_count": approved_count,
         "promote_requested": bool(promote),

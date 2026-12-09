@@ -48,6 +48,18 @@ from hl_quant.execution_core import (
     _PaperRestingOrder,
 )
 from hl_quant.hl_testnet_executor import AssetSpec, RiskLimits
+from hl_quant.shadow.promoter import (
+    CONTROL_VARIANT_ID,
+    ForwardJudgePromoter,
+    PromotionDecision,
+    PromotionPolicy,
+    _compute_guarded_sharpe_delta,
+    _compute_hac_paired_tstat,
+    _compute_paired_tstat,
+    _multiple_testing_adjusted_tstat,
+    compute_economic_cohort_id,
+    compute_economic_logic_sha,
+)
 
 __all__ = [
     "CONTROL_VARIANT_ID",
@@ -60,9 +72,12 @@ __all__ = [
     "PromotionPolicy",
     "PromotionDecision",
     "ForwardJudgePromoter",
+    "compute_economic_logic_sha",
+    "compute_economic_cohort_id",
+    "_compute_paired_tstat",
+    "_compute_hac_paired_tstat",
+    "_multiple_testing_adjusted_tstat",
 ]
-
-CONTROL_VARIANT_ID: str = "control"
 
 SECURITY_PROTECTED_KEYS: frozenset[str] = frozenset(
     {
@@ -136,41 +151,6 @@ def _validate_and_copy_param_value(val: Any, path: str) -> Any:
     if isinstance(val, (list, tuple)):
         return [_validate_and_copy_param_value(item, f"{path}[{idx}]") for idx, item in enumerate(val)]
     raise ValueError(f"unsupported_parameter_type:{path}:{type(val).__name__}")
-
-
-def _compute_paired_tstat(control_rets: list[float], candidate_rets: list[float]) -> float:
-    """Compute paired t-statistic for ``d_t = r_cand_t - r_ctrl_t`` with safe zero-variance handling."""
-    n = min(len(control_rets), len(candidate_rets))
-    if n < 2:
-        return 0.0
-    ctrl_arr = np.asarray(control_rets[:n], dtype=np.float64)
-    cand_arr = np.asarray(candidate_rets[:n], dtype=np.float64)
-    diff = cand_arr - ctrl_arr
-    mean_d = float(np.mean(diff))
-    if not math.isfinite(mean_d):
-        return 0.0
-    std_d = float(np.std(diff, ddof=1))
-    if not math.isfinite(std_d) or std_d <= 1e-15:
-        if abs(mean_d) <= 1e-15:
-            return 0.0
-        # Strictly constant non-zero outperformance/underperformance on every tick:
-        # return a large finite t-stat preserving sign while staying JSON-safe.
-        return math.copysign(100.0, mean_d)
-    tstat = mean_d / (std_d / math.sqrt(float(n)))
-    return float(tstat) if math.isfinite(tstat) else 0.0
-
-
-def _compute_guarded_sharpe_delta(
-    ctrl: VariantMetrics, cand: VariantMetrics, ctrl_rets: list[float], cand_rets: list[float]
-) -> tuple[float, bool]:
-    """Return ``(sharpe_delta, ready)`` requiring >=72h clean observation and >=30 non-zero ticks."""
-    if min(ctrl.clean_hours, cand.clean_hours) + 1e-9 < 72.0:
-        return 0.0, False
-    nz_ctrl = sum(1 for r in ctrl_rets if math.isfinite(r) and abs(r) > 1e-12)
-    nz_cand = sum(1 for r in cand_rets if math.isfinite(r) and abs(r) > 1e-12)
-    if max(nz_ctrl, nz_cand) < 30:
-        return 0.0, False
-    return cand.sharpe - ctrl.sharpe, True
 
 
 # --------------------------------------------------------------------------- 1. ParameterBundle & ParameterStore
@@ -507,6 +487,9 @@ class ShadowRunner:
         registry: InstrumentRegistry | None = None,
         eligibility_policy: EligibilityPolicy | None = None,
         risk_limits: RiskLimits | None = None,
+        economic_logic_sha: str | None = None,
+        economic_cohort_id: str | None = None,
+        config_root: Path | None = None,
     ) -> None:
         if not isinstance(control_bundle, ParameterBundle):
             raise TypeError(f"control_bundle must be a ParameterBundle, got {type(control_bundle).__name__}")
@@ -544,6 +527,25 @@ class ShadowRunner:
             cid = self._allocate_candidate_id(cand, idx)
             self._register_variant(cid, cand)
             self._candidate_ids.append(cid)
+
+        self.economic_logic_sha: str = (
+            str(economic_logic_sha).strip()
+            if economic_logic_sha is not None and str(economic_logic_sha).strip()
+            else compute_economic_logic_sha(config_root=config_root)
+        )
+        cand_hashes = {cid: self._variants[cid].bundle.config_sha256 for cid in self._candidate_ids}
+        self.economic_cohort_id: str = (
+            str(economic_cohort_id).strip()
+            if economic_cohort_id is not None and str(economic_cohort_id).strip()
+            else compute_economic_cohort_id(
+                strategy_id=control_bundle.strategy_id,
+                control_config_sha256=control_bundle.config_sha256,
+                candidate_hashes=cand_hashes,
+                maker_fee_bps=self.maker_fee_bps,
+                taker_fee_bps=self.taker_fee_bps,
+                economic_logic_sha=self.economic_logic_sha,
+            )
+        )
 
     def _allocate_candidate_id(self, bundle: ParameterBundle, idx: int) -> str:
         base = bundle.config_version
@@ -808,7 +810,8 @@ class ShadowRunner:
             s_delta, s_ready = _compute_guarded_sharpe_delta(ctrl_metrics, cand_m, ctrl_r, cand_r)
             comparisons[cid] = {
                 "paired_samples": len(ctrl_r),
-                "paired_tstat": round(_compute_paired_tstat(ctrl_r, cand_r), 6),
+                "paired_tstat": round(_compute_hac_paired_tstat(ctrl_r, cand_r), 6),
+                "iid_paired_tstat": round(_compute_paired_tstat(ctrl_r, cand_r), 6),
                 "sharpe_delta": round(s_delta, 6),
                 "sharpe_delta_ready": s_ready,
                 "net_return_delta_pct": round(cand_m.net_return_pct - ctrl_metrics.net_return_pct, 6),
@@ -818,6 +821,8 @@ class ShadowRunner:
         report: dict[str, Any] = {
             "strategy_id": self.control_bundle.strategy_id,
             "build_sha": self.control_bundle.build_sha,
+            "economic_logic_sha": self.economic_logic_sha,
+            "economic_cohort_id": self.economic_cohort_id,
             "observed_at_ms": self._last_ts_ms if self._last_ts_ms is not None else int(time.time() * 1000),
             "ticks": ctrl_metrics.ticks,
             "clean_hours": round(ctrl_metrics.clean_hours, 6),
@@ -871,6 +876,8 @@ class ShadowRunner:
             }
         return {
             "schema_version": 1, "strategy_id": self.control_bundle.strategy_id,
+            "economic_logic_sha": self.economic_logic_sha,
+            "economic_cohort_id": self.economic_cohort_id,
             "control_config_version": self.control_bundle.config_version,
             "control_config_sha256": self.control_bundle.config_sha256,
             "candidate_hashes": {cid: self._variants[cid].bundle.config_sha256 for cid in self._candidate_ids},
@@ -900,14 +907,19 @@ class ShadowRunner:
         registry: InstrumentRegistry | None = None,
         eligibility_policy: EligibilityPolicy | None = None,
         risk_limits: RiskLimits | None = None,
+        economic_logic_sha: str | None = None,
+        economic_cohort_id: str | None = None,
+        config_root: Path | None = None,
     ) -> ShadowRunner:
-        """Restore a persisted :class:`ShadowRunner`, resetting cleanly on bundle hash mismatch."""
+        """Restore a persisted :class:`ShadowRunner`, resetting cleanly on bundle or economic cohort mismatch."""
         def _fresh() -> ShadowRunner:
             return cls(
                 control_bundle=control_bundle, candidate_bundles=candidate_bundles,
                 signal_fn=signal_fn, meta=meta, initial_equity_usd=initial_equity_usd,
                 maker_fee_bps=maker_fee_bps, taker_fee_bps=taker_fee_bps,
                 registry=registry, eligibility_policy=eligibility_policy, risk_limits=risk_limits,
+                economic_logic_sha=economic_logic_sha, economic_cohort_id=economic_cohort_id,
+                config_root=config_root,
             )
 
         runner = _fresh()
@@ -924,6 +936,7 @@ class ShadowRunner:
             not isinstance(raw_doc, Mapping)
             or int(raw_doc.get("schema_version") or 0) != 1
             or str(raw_doc.get("strategy_id") or "") != control_bundle.strategy_id
+            or str(raw_doc.get("economic_cohort_id") or "") != runner.economic_cohort_id
             or str(raw_doc.get("control_config_sha256") or "") != control_bundle.config_sha256
         ):
             return runner
@@ -933,10 +946,20 @@ class ShadowRunner:
             return runner
         try:
             saved_eq = float(raw_doc.get("initial_equity_usd", -1.0))
+            saved_maker_fee = float(raw_doc.get("maker_fee_bps", -1.0))
+            saved_taker_fee = float(raw_doc.get("taker_fee_bps", -1.0))
         except (TypeError, ValueError):
             return runner
         raw_variants = raw_doc.get("variants")
-        if not math.isfinite(saved_eq) or abs(saved_eq - runner.initial_equity_usd) > 1e-6 or not isinstance(raw_variants, Mapping):
+        if (
+            not math.isfinite(saved_eq)
+            or abs(saved_eq - runner.initial_equity_usd) > 1e-6
+            or not math.isfinite(saved_maker_fee)
+            or abs(saved_maker_fee - runner.maker_fee_bps) > 1e-9
+            or not math.isfinite(saved_taker_fee)
+            or abs(saved_taker_fee - runner.taker_fee_bps) > 1e-9
+            or not isinstance(raw_variants, Mapping)
+        ):
             return runner
 
         try:
@@ -1001,196 +1024,3 @@ class ShadowRunner:
         except (KeyError, TypeError, ValueError):
             return _fresh()
         return runner
-
-
-# --------------------------------------------------------------------------- 3. ForwardJudgePromoter
-
-
-@dataclass(frozen=True, slots=True)
-class PromotionPolicy:
-    """Statistical, drawdown, sample-size, and invariant gates for candidate promotion."""
-
-    min_clean_hours: float = 72.0
-    min_closed_trades: int = 10
-    min_sharpe_delta: float = 0.15
-    min_paired_tstat: float = 1.50
-    max_dd_degradation_pct: float = 0.50
-    require_zero_critical_breaches: bool = True
-
-    def __post_init__(self) -> None:
-        for name in ("min_clean_hours", "min_sharpe_delta", "min_paired_tstat", "max_dd_degradation_pct"):
-            val = float(getattr(self, name))
-            if not math.isfinite(val) or val < 0.0:
-                raise ValueError(f"{name} must be finite and non-negative, got {val!r}")
-        if int(self.min_closed_trades) < 0:
-            raise ValueError(f"min_closed_trades must be non-negative, got {self.min_closed_trades!r}")
-
-
-@dataclass(frozen=True, slots=True)
-class PromotionDecision:
-    """Auditable Forward Judge verdict for promoting a shadow candidate bundle."""
-
-    strategy_id: str
-    candidate_id: str
-    candidate_config_version: str
-    candidate_config_sha256: str
-    control_config_sha256: str
-    verdict: str
-    approved: bool
-    reasons: tuple[str, ...]
-    paired_tstat: float
-    sharpe_delta: float
-    net_return_delta_pct: float
-    max_dd_delta_pct: float
-    clean_hours: float
-    closed_trades_count: int
-    evaluated_at_ms: int
-
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "strategy_id": self.strategy_id,
-            "candidate_id": self.candidate_id,
-            "candidate_config_version": self.candidate_config_version,
-            "candidate_config_sha256": self.candidate_config_sha256,
-            "control_config_sha256": self.control_config_sha256,
-            "verdict": self.verdict,
-            "approved": self.approved,
-            "reasons": list(self.reasons),
-            "paired_tstat": round(self.paired_tstat, 6),
-            "sharpe_delta": round(self.sharpe_delta, 6),
-            "net_return_delta_pct": round(self.net_return_delta_pct, 6),
-            "max_dd_delta_pct": round(self.max_dd_delta_pct, 6),
-            "clean_hours": round(self.clean_hours, 6),
-            "closed_trades_count": self.closed_trades_count,
-            "evaluated_at_ms": self.evaluated_at_ms,
-        }
-
-
-class ForwardJudgePromoter:
-    """Paired statistical promoter gating transitions from shadow testing to active :class:`ParameterStore`."""
-
-    def evaluate(
-        self,
-        runner: ShadowRunner,
-        candidate_id: str,
-        *,
-        policy: PromotionPolicy = PromotionPolicy(),
-        now_ms: int | None = None,
-    ) -> PromotionDecision:
-        """Evaluate ``candidate_id`` vs ``control`` and emit ``PROMOTE``, ``HOLD``, or ``REJECT``."""
-        ts_now = int(now_ms if now_ms is not None else time.time() * 1000)
-        ctrl = runner.get_metrics(CONTROL_VARIANT_ID)
-        cand = runner.get_metrics(candidate_id)
-        ctrl_rets, cand_rets = runner.get_paired_returns(candidate_id)
-
-        paired_tstat = _compute_paired_tstat(ctrl_rets, cand_rets)
-        sharpe_delta, sharpe_delta_ready = _compute_guarded_sharpe_delta(ctrl, cand, ctrl_rets, cand_rets)
-        net_return_delta_pct = cand.net_return_pct - ctrl.net_return_pct
-        max_dd_delta_pct = cand.max_drawdown_pct - ctrl.max_drawdown_pct
-        clean_hours = min(ctrl.clean_hours, cand.clean_hours)
-        closed_trades_count = cand.closed_trades_count
-
-        def _decision(verdict: str, approved: bool, reasons: list[str]) -> PromotionDecision:
-            return PromotionDecision(
-                strategy_id=runner.control_bundle.strategy_id,
-                candidate_id=candidate_id,
-                candidate_config_version=cand.config_version,
-                candidate_config_sha256=cand.config_sha256,
-                control_config_sha256=ctrl.config_sha256,
-                verdict=verdict,
-                approved=approved,
-                reasons=tuple(reasons),
-                paired_tstat=paired_tstat,
-                sharpe_delta=sharpe_delta,
-                net_return_delta_pct=net_return_delta_pct,
-                max_dd_delta_pct=max_dd_delta_pct,
-                clean_hours=clean_hours,
-                closed_trades_count=closed_trades_count,
-                evaluated_at_ms=ts_now,
-            )
-
-        # 1. Hard safety / invariant rejection (immediate even before warm-up completes).
-        hard_reject: list[str] = []
-        if policy.require_zero_critical_breaches and cand.critical_invariant_breaches > 0:
-            hard_reject.append(f"critical_invariant_breaches:{cand.critical_invariant_breaches}>0")
-        if max_dd_delta_pct > policy.max_dd_degradation_pct + 1e-12:
-            hard_reject.append(
-                f"max_dd_degradation:{max_dd_delta_pct:.4f}%>{policy.max_dd_degradation_pct:.4f}%"
-            )
-        if hard_reject:
-            return _decision("REJECT", False, hard_reject)
-
-        # 2. Clean-window sample sufficiency gate.
-        hold_reasons: list[str] = []
-        if clean_hours + 1e-12 < policy.min_clean_hours:
-            hold_reasons.append(f"insufficient_clean_hours:{clean_hours:.2f}<{policy.min_clean_hours:.2f}")
-        if closed_trades_count < policy.min_closed_trades:
-            hold_reasons.append(f"insufficient_closed_trades:{closed_trades_count}<{policy.min_closed_trades}")
-        if hold_reasons:
-            return _decision("HOLD", False, hold_reasons)
-
-        # 3. Full-sample underperformance -> REJECT.
-        underperf_reasons: list[str] = []
-        if net_return_delta_pct <= 0.0:
-            underperf_reasons.append(f"underperforms_net_return:{net_return_delta_pct:.4f}%<=0")
-        sharpe_unmeasured = not sharpe_delta_ready
-        if sharpe_delta < 0.0 or (sharpe_delta == 0.0 and not sharpe_unmeasured):
-            underperf_reasons.append(f"underperforms_sharpe:{sharpe_delta:.4f}<=0")
-        if paired_tstat <= 0.0:
-            underperf_reasons.append(f"underperforms_paired_tstat:{paired_tstat:.4f}<=0")
-        if underperf_reasons:
-            return _decision("REJECT", False, underperf_reasons)
-
-        # 4. Positive but statistically inconclusive -> HOLD (not promoted).
-        stat_hold: list[str] = []
-        if sharpe_delta + 1e-12 < policy.min_sharpe_delta:
-            stat_hold.append(f"insufficient_sharpe_delta:{sharpe_delta:.4f}<{policy.min_sharpe_delta:.4f}")
-        if paired_tstat + 1e-12 < policy.min_paired_tstat:
-            stat_hold.append(f"insufficient_paired_tstat:{paired_tstat:.4f}<{policy.min_paired_tstat:.4f}")
-        if stat_hold:
-            return _decision("HOLD", False, stat_hold)
-
-        # 5. All gates passed -> PROMOTE.
-        return _decision("PROMOTE", True, ["all_gates_passed"])
-
-    def promote_if_approved(
-        self,
-        runner: ShadowRunner,
-        candidate_id: str,
-        store: ParameterStore,
-        *,
-        policy: PromotionPolicy = PromotionPolicy(),
-        dry_run: bool = False,
-        now_ms: int | None = None,
-    ) -> PromotionDecision:
-        """Evaluate ``candidate_id`` and atomically promote it in ``store`` when approved and not ``dry_run``.
-
-        Preserves the active ``build_sha`` and rollback history without resetting deploy epochs.
-        """
-        decision = self.evaluate(runner, candidate_id, policy=policy, now_ms=now_ms)
-        if not decision.approved or dry_run:
-            return decision
-
-        cand_bundle = runner.get_bundle(candidate_id)
-        active = store.get_active(cand_bundle.strategy_id)
-        if active is None:
-            # Seed control bundle first so instant rollback to control is immediately available.
-            store.set_active(
-                runner.control_bundle,
-                reason="shadow_control_seed",
-                now_ms=decision.evaluated_at_ms,
-            )
-            active = store.get_active(cand_bundle.strategy_id)
-
-        preserved_build_sha = (
-            active.build_sha
-            if (active is not None and active.build_sha)
-            else (runner.control_bundle.build_sha or cand_bundle.build_sha)
-        )
-        promoted_bundle = replace(cand_bundle, build_sha=preserved_build_sha)
-        store.set_active(
-            promoted_bundle,
-            reason=f"forward_judge_promote:{candidate_id}:tstat={decision.paired_tstat:.2f}",
-            now_ms=decision.evaluated_at_ms,
-        )
-        return decision

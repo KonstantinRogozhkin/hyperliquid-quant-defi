@@ -38,6 +38,7 @@ from hl_quant.common.config_loader import (  # noqa: E402
     build_optimizer_config_from_config,
     build_treasury_config_from_config,
     build_unified_portfolio_promotion_policy_from_config,
+    build_yield_target_config_from_config,
     load_strategy_config,
 )
 from hl_quant.execution_core import (  # noqa: E402
@@ -1189,7 +1190,7 @@ def _load_shadow_history(history_path: Path) -> list[dict[str, Any]]:
 
 
 def _append_shadow_history(history_path: Path, state: Mapping[str, Any]) -> list[dict[str, Any]]:
-    rows = _load_shadow_history(history_path)
+    raw_rows = _load_shadow_history(history_path)
     compact_row: dict[str, Any] = {
         "observed_at_ms": state.get("observed_at_ms"),
         "build_sha": state.get("build_sha"),
@@ -1204,7 +1205,27 @@ def _append_shadow_history(history_path: Path, state: Mapping[str, Any]) -> list
         "converged": state.get("converged"),
         "treasury": state.get("treasury"),
     }
-    rows.append(compact_row)
+    rows: list[dict[str, Any]] = []
+    ts_to_idx: dict[int, int] = {}
+    for item in (*raw_rows, compact_row):
+        raw_ts = item.get("observed_at_ms")
+        ts_int: int | None = None
+        if raw_ts is not None and not isinstance(raw_ts, bool):
+            try:
+                cand_ts = int(raw_ts)
+                if cand_ts > 0:
+                    ts_int = cand_ts
+            except (TypeError, ValueError):
+                ts_int = None
+        if ts_int is not None:
+            existing_idx = ts_to_idx.get(ts_int)
+            if existing_idx is not None:
+                rows[existing_idx] = item
+            else:
+                ts_to_idx[ts_int] = len(rows)
+                rows.append(item)
+        else:
+            rows.append(item)
     if len(rows) > _SHADOW_HISTORY_MAX_ROWS:
         rows = rows[-_SHADOW_HISTORY_MAX_ROWS:]
 
@@ -2546,6 +2567,7 @@ def run_unified_portfolio_tick(
     # Decompose swept_idle_weight into (baseline_yield_stack + eff_freed_idle) with zero double-counting.
     eff_freed_idle_weight = min(raw_freed_idle_weight, swept_idle_weight)
     base_yield_stack_weight = max(0.0, swept_idle_weight - eff_freed_idle_weight)
+    eff_yt_cfg = build_yield_target_config_from_config(config_root=config_root)
     yield_target = evaluate_portfolio_yield_target(
         equity_usd=float(opt_res.equity_usd),
         sleeve_weights=sleeve_weights,
@@ -2559,9 +2581,9 @@ def run_unified_portfolio_tick(
         netting_turnover_ratio=netting_turnover_ratio,
         stress_alpha_bundle=stress_bundle,
         config=YieldTargetConfig(
-            target_net_apy_pct=30.0,
+            target_net_apy_pct=eff_yt_cfg.target_net_apy_pct,
             max_gross_leverage=max(2.0, float(eff_opt_cfg.max_gross_leverage)),
-            assumed_rebalances_per_year=365.0,
+            assumed_rebalances_per_year=eff_yt_cfg.assumed_rebalances_per_year,
             one_way_cost_bps=float(eff_opt_cfg.default_one_way_cost_bps),
         ),
     )

@@ -256,35 +256,65 @@ def test_forward_hold_slicing_and_judge_verdicts() -> None:
         eval_end_ms=t_end_ms,
         passed_dev_gates=True,
     )
-    verdict_ok = ss.judge_forward_hold(passing_report)
+    idx = pd.Index([t0_ms + i * HOUR_MS for i in range(168)])
+    s_ret = pd.Series(np.sin(np.arange(168) / 3.0) * 0.01, index=idx)
+    orth_existing = pd.DataFrame({"existing_alpha": np.cos(np.arange(168) / 3.0) * 0.01}, index=idx)
+    valid_prov = ss.ForwardProvenance(
+        code_sha256=passing_report.code_sha256,
+        data_sha256="a" * 64,
+        config_sha256="b" * 64,
+        submitted_at_ms=t0_ms - HOUR_MS,
+    )
+    verdict_ok = ss.judge_forward_hold(
+        passing_report,
+        stressed_returns=s_ret,
+        existing_returns=orth_existing,
+        provenance=valid_prov,
+    )
     assert verdict_ok.passed is True
     assert verdict_ok.status == "accepted"
     assert verdict_ok.reasons == []
+    assert verdict_ok.metrics["provenance_verified"] is True
+    assert verdict_ok.metrics["portfolio_corr_measured"] is True
+
+    # Fail-closed when provenance or existing_returns are omitted by default
+    missing_verdict = ss.judge_forward_hold(passing_report)
+    assert missing_verdict.passed is False
+    assert "forward_provenance_missing" in missing_verdict.reasons
+    assert "forward_portfolio_corr_unmeasured" in missing_verdict.reasons
 
     # Rejected (-) cases
     neg_report = ss.StrategyEvalReport(
         **{**passing_report.to_dict(), "stressed_metrics": {"hours": 168, "sharpe": -0.4, "total_return": -0.02, "max_drawdown": -0.03}}
     )
-    assert "forward_negative_stressed" in ss.judge_forward_hold(neg_report).reasons
+    assert "forward_negative_stressed" in ss.judge_forward_hold(
+        neg_report, stressed_returns=s_ret, existing_returns=orth_existing, provenance=valid_prov
+    ).reasons
 
     beta_report = ss.StrategyEvalReport(**{**passing_report.to_dict(), "btc_corr": 0.35})
-    assert "forward_beta_drift" in ss.judge_forward_hold(beta_report).reasons
+    assert "forward_beta_drift" in ss.judge_forward_hold(
+        beta_report, stressed_returns=s_ret, existing_returns=orth_existing, provenance=valid_prov
+    ).reasons
 
     dd_report = ss.StrategyEvalReport(
         **{**passing_report.to_dict(), "stressed_metrics": {"hours": 168, "sharpe": 0.8, "total_return": 0.01, "max_drawdown": -0.12}}
     )
-    assert "forward_dd_breach" in ss.judge_forward_hold(dd_report).reasons
+    assert "forward_dd_breach" in ss.judge_forward_hold(
+        dd_report, stressed_returns=s_ret, existing_returns=orth_existing, provenance=valid_prov
+    ).reasons
 
     short_report = ss.StrategyEvalReport(
         **{**passing_report.to_dict(), "stressed_metrics": {"hours": 48, "sharpe": 1.5, "total_return": 0.01, "max_drawdown": -0.01}}
     )
-    assert "forward_too_short" in ss.judge_forward_hold(short_report).reasons
+    assert "forward_too_short" in ss.judge_forward_hold(
+        short_report, stressed_returns=s_ret, existing_returns=orth_existing, provenance=valid_prov
+    ).reasons
 
     # High portfolio correlation rejection
-    idx = pd.Index([t0_ms + i * HOUR_MS for i in range(168)])
-    s_ret = pd.Series(np.sin(np.arange(168) / 3.0) * 0.01, index=idx)
     existing = pd.DataFrame({"existing_alpha": s_ret * 2.0}, index=idx)
-    corr_verdict = ss.judge_forward_hold(passing_report, stressed_returns=s_ret, existing_returns=existing)
+    corr_verdict = ss.judge_forward_hold(
+        passing_report, stressed_returns=s_ret, existing_returns=existing, provenance=valid_prov
+    )
     assert corr_verdict.passed is False
     assert "forward_high_portfolio_corr" in corr_verdict.reasons
 

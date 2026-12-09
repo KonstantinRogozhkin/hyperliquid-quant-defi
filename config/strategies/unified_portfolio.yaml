@@ -28,12 +28,17 @@ treasury:
 promotion_gate:
   min_clean_shadow_ticks: 168
   min_clean_hours: 168.0
+  max_clean_step_gap_hours: 2.0
   min_pretrade_netting_efficiency_pct: 5.0
   min_cumulative_fee_savings_usd: 0.0
   max_optimizer_latency_p99_ms: 5.0
   max_weight_l1_drift_vs_autopilot: 0.35
   require_zero_hard_violations: true
   require_reconciliation_parity: true
+
+yield_target:
+  target_net_apy_pct: 20.0
+  stretch_target_net_apy_pct: 30.0
 
 smart_autopilot:
   regime_temperature: 1.0

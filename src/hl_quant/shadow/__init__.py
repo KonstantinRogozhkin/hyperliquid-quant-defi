@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from hl_quant.shadow.promotion_gate import (
+    PromotionCheckState,
     PromotionGateStatus,
     UnifiedPortfolioPromotionPolicy,
     UnifiedPortfolioPromotionVerdict,
@@ -19,6 +20,8 @@ from hl_quant.shadow.runner import (
     ShadowRunner,
     SignalCallback,
     VariantMetrics,
+    compute_economic_cohort_id,
+    compute_economic_logic_sha,
 )
 
 __all__ = [
@@ -32,6 +35,9 @@ __all__ = [
     "PromotionPolicy",
     "PromotionDecision",
     "ForwardJudgePromoter",
+    "compute_economic_logic_sha",
+    "compute_economic_cohort_id",
+    "PromotionCheckState",
     "PromotionGateStatus",
     "UnifiedPortfolioPromotionPolicy",
     "UnifiedPortfolioPromotionVerdict",

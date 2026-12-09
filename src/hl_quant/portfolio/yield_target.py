@@ -1,10 +1,11 @@
-"""Transparent 30% APY portfolio yield decomposition and gap tracker.
+"""Transparent 20% primary APY portfolio yield decomposition and gap tracker.
 
 Pure stdlib math module (zero I/O, zero network, zero SQLite, zero venue adapters).
 Computes an honest, strictly additive net-APY bridge from active sleeve carry/alpha,
 Yield Stack / Tier-0 collateral base, idle-floor reallocation uplift, cross-sleeve
 pre-trade netting fee savings, and risk-capped stress-alpha overlays, plus the exact
-remaining gap to the portfolio's target net APY (default ``30.0%``).
+remaining gap to the portfolio's target net APY (default ``20.0%``; optional stretch
+targets such as ``30.0%`` can be passed explicitly via :class:`YieldTargetConfig`).
 """
 
 from __future__ import annotations
@@ -64,7 +65,7 @@ def _extract_stress_metrics(bundle: object) -> tuple[float, float]:
 class YieldTargetConfig:
     """Configuration for portfolio net-APY target decomposition."""
 
-    target_net_apy_pct: float = 30.0
+    target_net_apy_pct: float = 20.0
     max_gross_leverage: float = 2.0
     assumed_rebalances_per_year: float = 365.0
     one_way_cost_bps: float = 3.0
@@ -111,7 +112,7 @@ def evaluate_portfolio_yield_target(
 ) -> YieldTargetBreakdown:
     """Compute an honest, strictly additive net-APY bridge and gap to target APY."""
     cfg = config or YieldTargetConfig()
-    target_apy = max(0.0, _finite(cfg.target_net_apy_pct, 30.0))
+    target_apy = max(0.0, _finite(cfg.target_net_apy_pct, 20.0))
     max_gross = max(0.0, _finite(cfg.max_gross_leverage, 2.0))
     rebal_yr = max(0.0, _finite(cfg.assumed_rebalances_per_year, 365.0))
     cost_bps = max(0.0, _finite(cfg.one_way_cost_bps, 3.0))
