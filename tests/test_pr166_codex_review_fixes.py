@@ -1631,11 +1631,29 @@ def test_r8_p1_live_inventory_tracker_persists_new_hwm_across_restart(tmp_path: 
     _, halt_restart = t2.resolve(core, dry_run=False, inventory_by_coin=None, ts_ms=5_000, coins=["BTC"], data_root=tmp_path)
     assert halt_restart is not None and "drawdown_limit:6.00%>=5.00%" in halt_restart
 
-    # 3. Verify existing net_external_flow_usd baseline is preserved when ratcheting to a new $11,000 peak
+    # 3. Flow-tracked baseline ($10k HWM, $10k flow) + $1k deposit -> if ledger flow is unreadable (None),
+    # persistence MUST be deferred (hwm_persist_allowed=False) so executor doesn't double-add the deposit to $12k!
+    from hl_quant.hl_testnet_executor import flow_adjusted_high_water_mark
+
     save_high_water_mark(tmp_path / "hl_testnet_hwm.json", 10_000.0, net_external_flow_usd=10_000.0)
     ad.eq = 11_000.0
     t3 = LiveInventoryTracker(refresh_ttl_ms=1_000)
-    _, halt_up = t3.resolve(core, dry_run=False, inventory_by_coin=None, ts_ms=7_000, coins=["BTC"], data_root=tmp_path)
-    assert halt_up is None
-    assert load_high_water_mark(tmp_path / "hl_testnet_hwm.json") == pytest.approx(11_000.0)
+    _, halt_defer = t3.resolve(core, dry_run=False, inventory_by_coin=None, ts_ms=7_000, coins=["BTC"], data_root=tmp_path)
+    assert halt_defer is None
+    assert load_high_water_mark(tmp_path / "hl_testnet_hwm.json") == pytest.approx(10_000.0)
     assert load_hwm_net_flow(tmp_path / "hl_testnet_hwm.json") == pytest.approx(10_000.0)
+    # Next executor cycle with reconciled flow=$11k computes $11k HWM (0% drawdown, NOT $12k / 8.33%!)
+    assert flow_adjusted_high_water_mark(
+        load_high_water_mark(tmp_path / "hl_testnet_hwm.json"),
+        load_hwm_net_flow(tmp_path / "hl_testnet_hwm.json"),
+        11_000.0,
+        current_equity_usd=11_000.0,
+    ) == pytest.approx(11_000.0)
+
+    # 4. When external flow IS readable ($11k), both HWM and net_external_flow_usd update atomically to $11k!
+    ad.fetch_net_external_flow_usd = lambda: 11_000.0  # type: ignore[attr-defined]
+    t4 = LiveInventoryTracker(refresh_ttl_ms=1_000)
+    _, halt_sync = t4.resolve(core, dry_run=False, inventory_by_coin=None, ts_ms=9_000, coins=["BTC"], data_root=tmp_path)
+    assert halt_sync is None
+    assert load_high_water_mark(tmp_path / "hl_testnet_hwm.json") == pytest.approx(11_000.0)
+    assert load_hwm_net_flow(tmp_path / "hl_testnet_hwm.json") == pytest.approx(11_000.0)
