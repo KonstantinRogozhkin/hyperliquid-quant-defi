@@ -216,6 +216,7 @@ def build_mm_feature_health(
     warmups: list[float] = []
 
     active_coins: list[str] = []
+    paused_coins: list[str] = []
     uncalibrated_active: list[str] = []
     calibrated_but_halted: list[str] = []
 
@@ -320,6 +321,7 @@ def build_mm_feature_health(
             or (has_explicit_age and cal_age_min is not None)
         )
         if is_paused:
+            paused_coins.append(c_name)
             if is_calibrated or has_cal_artifact:
                 calibrated_but_halted.append(c_name)
         else:
@@ -382,6 +384,7 @@ def build_mm_feature_health(
         "calibrated_active_coverage_pct": cal_cov_pct,
         "uncalibrated_active": sorted(uncalibrated_active),
         "calibrated_but_halted": sorted(calibrated_but_halted),
+        "paused_coins": sorted(paused_coins),
         "fresh_ok_calibrated": sorted(fresh_ok_cal),
         "fresh_toxic_calibrated": sorted(fresh_toxic_cal),
         "fresh_nontoxic_failed_calibrated": sorted(fresh_nontoxic_fail_cal),
@@ -1725,16 +1728,19 @@ def evaluate_system_invariants(
     )
     uncal_active = feat_health["uncalibrated_active"]
     cal_halted = feat_health["calibrated_but_halted"]
+    paused_coins = feat_health.get("paused_coins") or []
     fresh_ok_cal = feat_health.get("fresh_ok_calibrated") or []
     fresh_toxic_cal = feat_health.get("fresh_toxic_calibrated") or []
     fresh_nontoxic_fail = feat_health.get("fresh_nontoxic_failed_calibrated") or []
+    fresh_toxic_set = set(fresh_toxic_cal)
     has_mm_sums = bool(isinstance(mm_sess.get("summaries"), dict) and mm_sess["summaries"])
     safe_toxicity_pause = bool(
         has_mm_sums
         and not uncal_active
         and float(feat_health["calibrated_active_coverage_pct"]) == 0.0
         and not cal_halted
-        and len(fresh_toxic_cal) > 0
+        and len(paused_coins) > 0
+        and all(c in fresh_toxic_set for c in paused_coins)
         and len(fresh_ok_cal) == 0
         and len(fresh_nontoxic_fail) == 0
     )
@@ -1761,7 +1767,7 @@ def evaluate_system_invariants(
                     f"{len(cal_halted)} calibrated symbol(s) are halted"
                     if inv09_fail
                     else (
-                        f"Safe pause: fresh calibration (<300m) rejected all {len(fresh_toxic_cal)} evaluated market(s) due to toxicity guards"
+                        f"Safe pause: fresh calibration (<300m) rejected all {len(paused_coins)} paused market(s) due to toxicity guards"
                         if safe_toxicity_pause
                         else "All active MM symbols have fresh calibration (<300m)"
                     )
@@ -1773,6 +1779,7 @@ def evaluate_system_invariants(
                 "calibrated_active_coverage_pct": feat_health["calibrated_active_coverage_pct"],
                 "uncalibrated_active": uncal_active,
                 "calibrated_but_halted": cal_halted,
+                "paused_coins": paused_coins,
                 "fresh_toxic_calibrated": fresh_toxic_cal,
                 "safe_toxicity_pause": safe_toxicity_pause,
             },

@@ -319,6 +319,52 @@ def test_inv09_passes_on_fresh_safe_toxicity_pause_and_fails_when_stale(tmp_path
     inv09_stale = next(i for i in invs_stale if i["id"] == "INV-09")
     assert inv09_stale["status"] == "FAIL"
 
+    # 3. Mixed paused markets: fresh toxic TSLA (25m) must NOT mask stale toxic META (600m) -> MUST FAIL INV-09
+    _write_json(
+        tmp_path / "hl_mm_paper_queue" / "summary.json",
+        {
+            "observed_at_ms": now_ms,
+            "active_universe": ["xyz:TSLA", "xyz:META"],
+            "summaries": {
+                "xyz:TSLA": {
+                    "coin": "xyz:TSLA",
+                    "paused": True,
+                    "pause_reason": "toxic_at_calibration",
+                    "calibration_ok": False,
+                    "calibration_age_min": 25.0,
+                },
+                "xyz:META": {
+                    "coin": "xyz:META",
+                    "paused": True,
+                    "pause_reason": "stale_calibration:600.0m>180m",
+                    "calibration_ok": False,
+                    "calibration_age_min": 600.0,
+                },
+            },
+        },
+    )
+    _write_json(
+        tmp_path / "hl_mm_calibration" / "calibration.json",
+        {
+            "xyz:TSLA": {
+                "coin": "xyz:TSLA",
+                "observed_at_ms": now_ms - 25 * 60_000,
+                "calibration_ok": False,
+                "toxic_at_calibration": True,
+            },
+            "xyz:META": {
+                "coin": "xyz:META",
+                "observed_at_ms": now_ms - 600 * 60_000,
+                "calibration_ok": False,
+                "toxic_at_calibration": True,
+            },
+        },
+    )
+    invs_mixed, _, _ = inv_doc.evaluate_system_invariants(tmp_path, window="24h", now_ms=now_ms)
+    inv09_mixed = next(i for i in invs_mixed if i["id"] == "INV-09")
+    assert inv09_mixed["status"] == "FAIL"
+    assert inv09_mixed["evidence"]["safe_toxicity_pause"] is False
+
 
 # --------------------------------------------------------------------------- 3. CEX-DEX parallel venue fetching & exit reasons
 
