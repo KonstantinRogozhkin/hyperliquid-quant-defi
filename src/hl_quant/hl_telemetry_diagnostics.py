@@ -121,6 +121,8 @@ CANONICAL_EXIT_REASONS = frozenset(
         "time_stop",
         "maturity",
         "take_profit",
+        "signal_flip",
+        "risk_filter",
         "other",
     }
 )
@@ -333,11 +335,15 @@ def normalize_exit_reason(raw: str | None) -> str:
         return "take_profit"
     if "matur" in s:
         return "maturity"
-    if "rebalance" in s or "venue_cap" in s or "trim" in s:
+    if "rebalance" in s or "venue_cap" in s or "trim" in s or "switch" in s:
         return "rebalance"
+    if "signal_flip" in s:
+        return "signal_flip"
+    if "blacklist" in s or "risk_filter" in s or "toxic" in s:
+        return "risk_filter"
     if "basis" in s:
         return "basis_blowout"
-    if "decay" in s or "below" in s or "exit_edge" in s or "apr" in s or "settlement" in s:
+    if "decay" in s or "below" in s or "exit_edge" in s or "apr" in s or "settlement" in s or "underwater" in s or "roe_exit" in s:
         return "below_exit_threshold"
     return "other"
 
@@ -4272,8 +4278,17 @@ def _compute_lookthrough_metrics(
                     cum_ret = (s_eq / st_cap) - 1.0
                     tot_h = days_t * 24.0
             if cum_ret is not None and tot_h >= 6.0:
-                ann_realized = max(-25.0, min(45.0, cum_ret * (8760.0 / tot_h) * 100.0))
-                w_obs = min(0.85, tot_h / (tot_h + 168.0))
+                is_xsec_sleeve = sname in (
+                    "xsec_alpha_paper",
+                    "xs_funding_shock_paper",
+                    "xs_session_vol_paper",
+                    "xs_clv_pressure_paper",
+                    "xs_funding_vr_paper",
+                )
+                ann_cap_hi = 75.0 if (is_xsec_sleeve and cum_ret > 0.0 and tot_h >= 24.0) else 45.0
+                shrink_h = 72.0 if (is_xsec_sleeve and tot_h >= 24.0) else 168.0
+                ann_realized = max(-25.0, min(ann_cap_hi, cum_ret * (8760.0 / tot_h) * 100.0))
+                w_obs = min(0.85, tot_h / (tot_h + shrink_h))
                 shrunk_apr = w_obs * ann_realized + (1.0 - w_obs) * tier0_apr
                 return max(swept_reserve_apr, shrunk_apr) if shrunk_apr >= tier0_apr else shrunk_apr
             return swept_reserve_apr
@@ -4307,6 +4322,8 @@ def _compute_lookthrough_metrics(
 
     active_risk_weight = 0.0
     cta_btc_counted = False
+    sleeve_est_apr_map: dict[str, float] = {}
+    sleeve_swept_frac_map: dict[str, float] = {}
     for sname, alloc, wt in sleeve_iter:
         if alloc <= 0.0 and wt <= 0.0:
             continue
@@ -4369,6 +4386,8 @@ def _compute_lookthrough_metrics(
                 s_swept_t0=s_swept_t0,
                 s_hlp=s_hlp,
             )
+            sleeve_est_apr_map[sname] = s_apr
+            sleeve_swept_frac_map[sname] = min(1.0, max(0.0, s_swept_t0 / s_eq))
             weighted_apr_sum += wt * s_apr
         s_ols_beta = lb_beta_aliases.get(sname)
         if s_ols_beta is not None:
@@ -4400,6 +4419,49 @@ def _compute_lookthrough_metrics(
             if hc_locked_lt >= 0.0 and master_eq > 0.0:
                 recycle_apr_lt = min(recycle_apr_lt, (0.50 * hc_locked_lt / master_eq) * max(0.0, tier0_apr))
             weighted_apr_sum += recycle_apr_lt
+
+    # Add gated Portable Alpha Overlay net excess APR (strictly excluding internal Tier-0 sweep yield
+    # and deducting Tier-0 opportunity cost of incremental HyperCore margin — zero double-counting).
+    pa_lt = ap_rt_lt.get("portable_alpha") if isinstance(ap_rt_lt.get("portable_alpha"), dict) else {}
+    if pa_lt.get("enabled") and isinstance(pa_lt.get("overlay_usd"), dict) and master_eq > 0.0:
+        ov_margin_lt = (
+            pa_lt.get("per_sleeve_overlay_margin_usd")
+            if isinstance(pa_lt.get("per_sleeve_overlay_margin_usd"), dict)
+            else {}
+        )
+        for ov_s, raw_ov_u in pa_lt["overlay_usd"].items():
+            ov_u = max(0.0, _f(raw_ov_u, 0.0))
+            if ov_u <= 0.01:
+                continue
+            ov_s_str = str(ov_s)
+            if ov_s_str in sleeve_est_apr_map:
+                ov_s_apr = sleeve_est_apr_map[ov_s_str]
+                ov_swept_frac = sleeve_swept_frac_map.get(ov_s_str, 0.0)
+            else:
+                ov_doc = sleeve_docs.get(ov_s_str)
+                if not isinstance(ov_doc, dict):
+                    continue
+                ov_eq = max(_f(ov_doc.get("equity_usd")), 1.0)
+                ov_locked = _compute_sleeve_locked_usd(ov_s_str, ov_doc)
+                ov_cash = extract_sleeve_cash_and_sweep(ov_doc, eq=ov_eq, locked=ov_locked, tier0_apr=tier0_apr)
+                ov_swept_t0 = float(ov_cash["tier0_swept_usd"])
+                ov_hlp = float(ov_cash["hlp_reserve_usd"])
+                ov_swept_frac = min(1.0, max(0.0, ov_swept_t0 / ov_eq))
+                ov_s_apr = _estimate_lookthrough_sleeve_apr_pct(
+                    ov_s_str,
+                    ov_doc,
+                    s_eq=ov_eq,
+                    s_swept_t0=ov_swept_t0,
+                    s_hlp=ov_hlp,
+                )
+            ov_wt = ov_u / master_eq
+            ov_excess_apr = ov_s_apr - ov_swept_frac * tier0_apr
+            ov_m_u = (
+                max(0.0, _f(ov_margin_lt.get(ov_s_str), 0.0))
+                if ov_s_str in ov_margin_lt
+                else ov_u * max(0.0, 1.0 - ov_swept_frac)
+            )
+            weighted_apr_sum += ov_wt * ov_excess_apr - (ov_m_u / master_eq) * max(0.0, tier0_apr)
 
     if active_risk_weight > 0.0 and master_eq > 0.0:
         # Match hl_autopilot.py:5696: passive Tier-0, HLP, and Yield Stack reserves are exempt from 1% active mgmt fee
@@ -5031,6 +5093,11 @@ def build_autopilot_attribution_payload(
                     "estimated_rebalance_payback_days": round(payback_days, 2) if payback_days is not None else None,
                     "reverses_previous_rebalance_within_6h": reverses_prev_6h,
                     "hlp_lockup_remaining_hours": round(hlp_lockup_rem_h, 2) if hlp_lockup_rem_h is not None else 0.0,
+                    **(
+                        {"hlp_locked_weight_before": round(float(_opt_f(rec.get("hlp_locked_weight_before"))), 6)}
+                        if _opt_f(rec.get("hlp_locked_weight_before")) is not None
+                        else {}
+                    ),
                     "counterfactual_no_rebal_delta_usd": round(cost_u, 4),
                     "drift_breakdown": {
                         "market_nav_drift_pct": market_nav_drift,

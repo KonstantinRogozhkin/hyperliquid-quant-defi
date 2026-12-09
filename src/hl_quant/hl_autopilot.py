@@ -401,6 +401,8 @@ class AutopilotConfig:
     portable_alpha_min_stressed_mmr_x: float = 8.0
     portable_alpha_zero_netting_margin_cap: float = 0.45
     portable_alpha_rebal_deadband_pct: float = 0.0  # > 0 (e.g. 1.5 in prod) skips sub-threshold 4h overlay micro-resizes
+    portable_alpha_max_single_sleeve_weight: float = 0.06
+    portable_alpha_max_phys_ratio: float = 0.50
     # Opt-in CTA regime gate, alt-long disable, and negative-alpha spot_perp gating (Wave 13)
     enable_cta_regime_gate: bool = False
     cta_regime_min_btc_dvol: float = 75.0
@@ -2592,6 +2594,16 @@ _EVENT_ALPHA_SLEEVES: frozenset[str] = frozenset(
     }
 )
 
+_XSEC_ALPHA_SLEEVES: frozenset[str] = frozenset(
+    {
+        "xsec_alpha_paper",
+        "xs_funding_shock_paper",
+        "xs_session_vol_paper",
+        "xs_clv_pressure_paper",
+        "xs_funding_vr_paper",
+    }
+)
+
 PORTABLE_ALPHA_ELIGIBLE_SLEEVES: tuple[str, ...] = (
     "stat_arb_paper",
     "xs_funding_shock_paper",
@@ -3132,17 +3144,19 @@ def compute_portable_alpha_overlay(
 
     tot_elig_w = sum(eligible_phys.values())
     max_ov_cap = max(0.0, min(0.35, float(cfg.max_portable_alpha_overlay_weight)))
+    max_single_ov = max(0.01, min(0.20, float(cfg.portable_alpha_max_single_sleeve_weight)))
+    max_phys_ratio = max(0.10, min(1.0, float(cfg.portable_alpha_max_phys_ratio)))
     raw_ov_w: dict[str, float] = {}
     for s_name, w_p in eligible_phys.items():
-        # Per-sleeve overlay strictly bounded at <= 50% of physical weight and <= 6% NAV
-        raw_ov_w[s_name] = min(max_ov_cap * (w_p / tot_elig_w), 0.50 * w_p, 0.06)
+        # Per-sleeve overlay strictly bounded at <= max_phys_ratio * physical weight and <= max_single_ov NAV
+        raw_ov_w[s_name] = min(max_ov_cap * (w_p / tot_elig_w), max_phys_ratio * w_p, max_single_ov)
     raw_sum = sum(raw_ov_w.values())
     if raw_sum <= 1e-6:
         return _build_result({}, dd_mult=1.0, vol_mult=1.0, margin_mult=1.0, mmr_mult=1.0, gov_mult=0.0, reason="zero_raw_overlay")
     # If per-sleeve caps left budget unused and other sleeves have room, water-fill once
     if raw_sum < max_ov_cap - 1e-6:
         room_map = {
-            s_name: max(0.0, min(0.50 * eligible_phys[s_name], 0.06) - raw_ov_w[s_name])
+            s_name: max(0.0, min(max_phys_ratio * eligible_phys[s_name], max_single_ov) - raw_ov_w[s_name])
             for s_name in raw_ov_w
         }
         tot_room = sum(room_map.values())
@@ -3330,11 +3344,13 @@ def estimate_sleeve_expected_apr_pct(
     res_apr = raw_res_apr if raw_res_apr > 0.0 else tier0_apr_pct
     idle_apr = swept_sh * res_apr if (swept_sh > 0.0 and res_apr > 0.0) else 0.0
 
-    # Bayesian-shrunk realized APR from tick history (bounded [-25%, +45%] to suppress small-sample noise)
+    # Bayesian-shrunk realized APR from tick history (XSec sleeves with >=24h positive alpha
+    # use a 3-day shrinkage half-life and +75% cap so proven high-Sharpe sleeves outrank passive reserves)
     shrunk_realized_apr: float | None = None
     rets = [float(r) for r in (s_info.get("returns") or []) if isinstance(r, (int, float)) and math.isfinite(float(r))]
     dts_raw = s_info.get("returns_dt_hours")
     half_life_h = max(24.0, float(cfg.event_sleeve_shrinkage_half_life_days) * 24.0)
+    is_xsec_s = k_name in _XSEC_ALPHA_SLEEVES
     if len(rets) >= 3:
         if isinstance(dts_raw, list) and len(dts_raw) == len(rets):
             tot_h = sum(max(0.05, _f(d, 1.0)) for d in dts_raw)
@@ -3342,8 +3358,10 @@ def estimate_sleeve_expected_apr_pct(
             tot_h = max(1.0, float(len(rets)) * 4.0)
         if tot_h >= 6.0:
             cum_ret = sum(rets)
-            ann_realized = max(-25.0, min(45.0, cum_ret * (HOURS_PER_YEAR / tot_h) * 100.0))
-            w_obs = min(0.85, tot_h / (tot_h + half_life_h))
+            ann_cap_hi = 75.0 if (is_xsec_s and cum_ret > 0.0 and tot_h >= 24.0) else 45.0
+            eff_hl_h = min(half_life_h, 72.0) if (is_xsec_s and tot_h >= 24.0) else half_life_h
+            ann_realized = max(-25.0, min(ann_cap_hi, cum_ret * (HOURS_PER_YEAR / tot_h) * 100.0))
+            w_obs = min(0.85, tot_h / (tot_h + eff_hl_h))
             shrunk_realized_apr = w_obs * ann_realized + (1.0 - w_obs) * res_apr
     elif k_name in _EVENT_ALPHA_SLEEVES:
         eq_v = _f(s_info.get("equity_usd"), 0.0)
@@ -3351,8 +3369,11 @@ def estimate_sleeve_expected_apr_pct(
         obs_ticks = max(0, int(_f(s_info.get("ticks"), 0.0)))
         if eq_v > 0.0 and st_v > 0.0 and obs_ticks >= 3:
             est_h = max(24.0, float(obs_ticks) * 1.0)
-            ann_realized = max(-25.0, min(45.0, ((eq_v / st_v) - 1.0) * (HOURS_PER_YEAR / est_h) * 100.0))
-            w_obs = min(0.85, est_h / (est_h + half_life_h))
+            cum_ret_eq = (eq_v / st_v) - 1.0
+            ann_cap_hi = 75.0 if (is_xsec_s and cum_ret_eq > 0.0 and est_h >= 24.0) else 45.0
+            eff_hl_h = min(half_life_h, 72.0) if (is_xsec_s and est_h >= 24.0) else half_life_h
+            ann_realized = max(-25.0, min(ann_cap_hi, cum_ret_eq * (HOURS_PER_YEAR / est_h) * 100.0))
+            w_obs = min(0.85, est_h / (est_h + eff_hl_h))
             shrunk_realized_apr = w_obs * ann_realized + (1.0 - w_obs) * res_apr
 
     if k_name in _EVENT_ALPHA_SLEEVES:
@@ -6139,18 +6160,19 @@ def run_autopilot_tick(
                 for t in hlp_tranches
                 if t["amount_usd"] * scale_tr > 1e-6
             ]
+    hlp_dust_usd = max(10.0, 0.0005 * gross_before_rebal)
     locked_tranches_pre = [
         t for t in hlp_tranches if hlp_lockup_ms > 0 and (ts_ms - t["ts_ms"]) < hlp_lockup_ms and t["amount_usd"] > 1e-6
     ]
     locked_hlp_usd = sum(t["amount_usd"] for t in locked_tranches_pre)
     locked_hlp_weight = round(
         min(actual_weights.get("hlp_savings_reserve", 0.0), locked_hlp_usd / max(gross_before_rebal, 1.0)),
-        4,
+        6,
     )
     hlp_lockup_active = bool(
         (not is_initial)
         and hlp_lockup_ms > 0
-        and locked_hlp_usd > 1e-2
+        and locked_hlp_usd >= hlp_dust_usd
         and actual_weights.get("hlp_savings_reserve", 0.0) > 1e-6
     )
     newest_locked_ts_ms = max((t["ts_ms"] for t in locked_tranches_pre), default=pre_rebal_hlp_deposit_ts_ms)
@@ -7362,10 +7384,17 @@ def run_autopilot_tick(
         state["last_post_rebal_weights"] = {k: round(float(v), 6) for k, v in actual_weights.items()}
         if not is_initial:
             new_hlp_usd = _f(alloc_usd.get("hlp_savings_reserve"))
-            if new_hlp_usd > prev_hlp_usd_before_rebal + 1e-2:
+            if new_hlp_usd > prev_hlp_usd_before_rebal + hlp_dust_usd:
                 added_hlp_usd = round(new_hlp_usd - prev_hlp_usd_before_rebal, 4)
                 hlp_tranches.append({"ts_ms": ts_ms, "amount_usd": added_hlp_usd})
                 hlp_last_deposit_ts_ms = ts_ms
+            elif new_hlp_usd > prev_hlp_usd_before_rebal + 1e-2 and hlp_tranches:
+                # Absorb sub-0.05% NAV rounding dust into the oldest tranche without starting a false 96h lockup
+                oldest_tr_idx = min(range(len(hlp_tranches)), key=lambda i: hlp_tranches[i]["ts_ms"])
+                hlp_tranches[oldest_tr_idx]["amount_usd"] = round(
+                    hlp_tranches[oldest_tr_idx]["amount_usd"] + (new_hlp_usd - prev_hlp_usd_before_rebal),
+                    4,
+                )
             elif new_hlp_usd < prev_hlp_usd_before_rebal - 1e-2:
                 withdraw_rem = prev_hlp_usd_before_rebal - new_hlp_usd
                 # FIFO withdrawal: unlocked tranches first (oldest-first), then oldest locked if forced
@@ -7465,6 +7494,7 @@ def run_autopilot_tick(
                         "rebalance_payback_days_est": rebalance_payback_days_est,
                         "policy_floor_cold_start_payback_override": bool(policy_floor_cold_start_payback_override),
                         "hlp_lockup_remaining_hours": pre_rebal_hlp_lockup_remaining_h,
+                        "hlp_locked_weight_before": round(locked_hlp_weight, 6),
                         "netting_fee_savings_usd": round(rebal_flow_netting_savings_usd, 4),
                         "turnover_pct": round(rebal_turnover * 100.0, 2),
                         "turnover_usd": turnover_usd,
@@ -7665,10 +7695,12 @@ def run_autopilot_tick(
         )
         _prev_ov_tot = sum(_f(v) for v in prev_overlay_usd.values())
         _max_ov_cap_eff = min(0.35, max(0.0, float(eff_cfg.max_portable_alpha_overlay_weight)))
+        _max_single_ov_eff = max(0.01, min(0.20, float(eff_cfg.portable_alpha_max_single_sleeve_weight)))
+        _max_phys_ratio_eff = max(0.10, min(1.0, float(eff_cfg.portable_alpha_max_phys_ratio)))
         _prev_exceeds_cap = _prev_ov_tot > (_max_ov_cap_eff * max(pre_ov_gross, 1.0) + 1e-2)
         _prev_exceeds_per_sleeve_cap = any(
             _f(prev_overlay_usd.get(k_p))
-            > min(0.50 * max(0.0, _f(alloc_usd.get(k_p))), 0.06 * max(pre_ov_gross, 1.0)) + 1e-2
+            > min(_max_phys_ratio_eff * max(0.0, _f(alloc_usd.get(k_p))), _max_single_ov_eff * max(pre_ov_gross, 1.0)) + 1e-2
             for k_p in prev_overlay_usd
             if _f(prev_overlay_usd.get(k_p)) > 1.0
         )

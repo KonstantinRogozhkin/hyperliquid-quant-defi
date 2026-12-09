@@ -1385,20 +1385,32 @@ def create_app(
                 mm_cal_mtime_ms = int(mm_cal_path.stat().st_mtime * 1000.0)
             except OSError:
                 mm_cal_mtime_ms = None
-        if isinstance(payload.get("mm_session"), dict):
+        mm_sess_raw = payload.get("mm_session")
+        mm_pq_raw = payload.get("mm_paper_queue")
+        mm_same_doc = (
+            isinstance(mm_sess_raw, dict)
+            and isinstance(mm_pq_raw, dict)
+            and mm_sess_raw == mm_pq_raw
+        )
+        mm_fh: dict[str, Any] | None = None
+        if isinstance(mm_sess_raw, dict):
             mm_fh = build_mm_feature_health(
-                payload["mm_session"],
+                mm_sess_raw,
                 calibration=mm_cal_doc,
                 calibration_mtime_ms=mm_cal_mtime_ms,
             )
-            payload["mm_session"] = {**payload["mm_session"], "feature_health": mm_fh}
-        if isinstance(payload.get("mm_paper_queue"), dict):
-            mm_pq_fh = build_mm_feature_health(
-                payload["mm_paper_queue"],
-                calibration=mm_cal_doc,
-                calibration_mtime_ms=mm_cal_mtime_ms,
+            payload["mm_session"] = {**mm_sess_raw, "feature_health": mm_fh}
+        if isinstance(mm_pq_raw, dict):
+            mm_pq_fh = (
+                mm_fh
+                if (mm_same_doc and mm_fh is not None)
+                else build_mm_feature_health(
+                    mm_pq_raw,
+                    calibration=mm_cal_doc,
+                    calibration_mtime_ms=mm_cal_mtime_ms,
+                )
             )
-            payload["mm_paper_queue"] = {**payload["mm_paper_queue"], "feature_health": mm_pq_fh}
+            payload["mm_paper_queue"] = {**mm_pq_raw, "feature_health": mm_pq_fh}
 
         payload["payback"] = build_payback_payload(resolved_data_root, overview=payload)
         return payload

@@ -30,6 +30,8 @@ def main(
         help="Optional frontier persistence summary for clean_streak continuity",
     ),
     allow_only_isolated: bool = typer.Option(True, help="Allow half-sized entries on onlyIsolated builder legs"),
+    max_slots: int = typer.Option(5, help="Max concurrent HIP-3 cross-builder pairs"),
+    slot_notional_usd: float = typer.Option(5_000.0, help="Notional per builder leg USD (halved on onlyIsolated)"),
     entry_apr_pct: float = typer.Option(20.0, help="Minimum persistent spread APR (%) on entry"),
     max_oracle_div_bps: float = typer.Option(8.5, help="Reject pairs with builder oracle divergence > N bps"),
     exit_apr_pct: float = typer.Option(-12.0, help="Exit pair when directional carry decays below this APR (%)"),
@@ -99,6 +101,8 @@ def main(
         default_tier0_apr_pct=float(idle_cash_lending_apr_pct) if idle_cash_lending_apr_pct is not None else 5.79,
     )
     cfg = hp.Hip3PaperConfig(
+        max_slots=max(1, int(max_slots)),
+        slot_notional_usd=max(500.0, float(slot_notional_usd)),
         allow_only_isolated=allow_only_isolated,
         entry_apr_pct=entry_apr_pct,
         max_oracle_div_bps=max_oracle_div_bps,

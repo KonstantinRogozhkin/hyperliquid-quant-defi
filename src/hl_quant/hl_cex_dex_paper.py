@@ -8,6 +8,7 @@ persistence gating, and Bounded NAV Sanity Guard.
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 import json
@@ -1468,14 +1469,34 @@ def run_cex_dex_paper_tick(
                 "phemex": lambda c: cex.fetch_phemex_live_quotes(c, coins=hl_map.keys(), held_coins=held_phemex_coins),
             }
             cex_maps: dict[str, dict[str, cds.DexMarketQuote]] = {}
-            for v in fetch_venues:
-                fn = venue_fetchers.get(v)
-                if fn is None:
-                    continue
-                try:
-                    cex_maps[v] = fn(http_client)
-                except Exception:
-                    cex_maps[v] = {}
+            valid_fetch_venues = list(dict.fromkeys(v for v in fetch_venues if v in venue_fetchers))
+            use_parallel_fetch = len(valid_fetch_venues) > 1 and isinstance(
+                getattr(http_client, "_transport", None), httpx.HTTPTransport
+            )
+            if use_parallel_fetch:
+                def _fetch_one_venue(venue_name: str) -> tuple[str, dict[str, cds.DexMarketQuote]]:
+                    fn_v = venue_fetchers[venue_name]
+                    try:
+                        with httpx.Client(timeout=httpx.Timeout(12.0, connect=5.0)) as thread_client:
+                            return venue_name, fn_v(thread_client)
+                    except Exception:
+                        return venue_name, {}
+
+                with ThreadPoolExecutor(max_workers=min(6, len(valid_fetch_venues))) as pool:
+                    fut_map = {v: pool.submit(_fetch_one_venue, v) for v in valid_fetch_venues}
+                    for v in valid_fetch_venues:
+                        try:
+                            _, v_quotes = fut_map[v].result(timeout=20.0)
+                            cex_maps[v] = v_quotes
+                        except Exception:
+                            cex_maps[v] = {}
+            else:
+                for v in valid_fetch_venues:
+                    fn = venue_fetchers[v]
+                    try:
+                        cex_maps[v] = fn(http_client)
+                    except Exception:
+                        cex_maps[v] = {}
         else:
             cex_maps = {str(k).lower(): dict(v) for k, v in cex_quotes_by_venue.items()}
 

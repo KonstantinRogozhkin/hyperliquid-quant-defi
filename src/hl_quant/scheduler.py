@@ -212,6 +212,10 @@ def build_carry_sleeve_cmd(
             str(paper_dir / "hl_hip3_paper"),
             "--frontier-summary",
             str(paper_dir / "hl_frontier_history/latest_summary.json"),
+            "--max-slots",
+            os.environ.get("HL_HIP3_MAX_SLOTS", "6"),
+            "--slot-notional-usd",
+            os.environ.get("HL_HIP3_SLOT_NOTIONAL_USD", "7500"),
             "--allowed-dexes",
             os.environ.get("HL_HIP3_ALLOWED_DEXES", "xyz,io,para"),
             "--oracle-div-allowlist",
@@ -298,7 +302,7 @@ def build_carry_sleeve_cmd(
         cx_max_slots = os.environ.get("HL_CEX_DEX_MAX_SLOTS", "").strip()
         if cx_max_slots:
             cmd.extend(["--max-slots", cx_max_slots])
-        cx_slot_usd = os.environ.get("HL_CEX_DEX_SLOT_NOTIONAL_USD", "").strip()
+        cx_slot_usd = os.environ.get("HL_CEX_DEX_SLOT_NOTIONAL_USD", "12000").strip()
         if cx_slot_usd:
             cmd.extend(["--slot-notional-usd", cx_slot_usd])
         cx_per_leg_lev = os.environ.get("HL_CEX_DEX_PER_LEG_LEVERAGE", "").strip()
@@ -1059,11 +1063,11 @@ def build_job_specs() -> list[JobSpec]:
             "--max-impact-spread-bps",
             os.environ.get("HL_XS_SVOL_MAX_IMPACT_BPS", "12.0"),
             "--rebalance-interval-hours",
-            os.environ.get("HL_XS_SVOL_REBAL_HOURS", "1.0"),
+            os.environ.get("HL_XS_SVOL_REBAL_HOURS", "4.0"),
             "--weight-ema-alpha",
-            os.environ.get("HL_XS_SVOL_EMA_ALPHA", "0.04"),
+            os.environ.get("HL_XS_SVOL_EMA_ALPHA", "0.08"),
             "--rebalance-deadband-frac",
-            os.environ.get("HL_XS_SVOL_DEADBAND_FRAC", "0.03"),
+            os.environ.get("HL_XS_SVOL_DEADBAND_FRAC", "0.05"),
             "--margin-buffer-share",
             os.environ.get("HL_XS_MARGIN_BUFFER_SHARE", "0.02"),
             "--maker-alo",
