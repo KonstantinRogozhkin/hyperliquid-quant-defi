@@ -2335,6 +2335,7 @@ def run_unified_portfolio_tick(
         equity_usd=eff_equity_usd,
         max_total_weight=0.08,
         blacklist=stress_blacklist,
+        now_ms=ts_ms,
     )
     if stress_bundle.intents:
         intents.extend(stress_bundle.intents)

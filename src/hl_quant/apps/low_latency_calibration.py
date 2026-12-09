@@ -599,17 +599,114 @@ class CompressedSpreadHysteresis:
         return None
 
 
+def _is_cancel_status_confirmed(status_val: Any) -> bool:
+    """Return True iff an exchange cancel status confirms the order is cancelled or already gone."""
+    if isinstance(status_val, str):
+        low = status_val.strip().lower()
+        return (
+            low in {"success", "ok", "canceled", "cancelled"}
+            or "already canceled" in low
+            or "never placed" in low
+            or "already filled" in low
+            or "unknown order" in low
+        )
+    if isinstance(status_val, Mapping):
+        if "error" in status_val:
+            err = str(status_val.get("error") or "").strip().lower()
+            return (
+                "already canceled" in err
+                or "never placed" in err
+                or "already filled" in err
+                or "unknown order" in err
+            )
+        st_tok = str(status_val.get("status") or "").strip().lower()
+        if st_tok in {"err", "error", "failed", "rejected"}:
+            return False
+        if "response" in status_val and isinstance(status_val["response"], Mapping):
+            inner = status_val["response"]
+            if str(inner.get("status") or "").strip().lower() != "ok":
+                return False
+            data = inner.get("response", {}).get("data") if isinstance(inner.get("response"), Mapping) else None
+            statuses = data.get("statuses") if isinstance(data, Mapping) else None
+            if isinstance(statuses, list):
+                return bool(statuses) and all(_is_cancel_status_confirmed(s) for s in statuses)
+            return True
+        if st_tok in {"ok", "success", "canceled", "cancelled"}:
+            return True
+    return False
+
+
+def extract_unconfirmed_cancel_orders(
+    resting_orders: Sequence[tuple[int, str]],
+    envelopes: Any,
+) -> list[tuple[int, str]]:
+    """Return any ``(oid, cloid)`` pairs whose live cancellation was NOT confirmed by ``envelopes``."""
+    orders = [(int(oid), str(cloid)) for oid, cloid in resting_orders]
+    if not orders:
+        return []
+    if not isinstance(envelopes, list) or not envelopes:
+        return orders
+
+    confirmed_oids: set[int] = set()
+    used_structured = False
+    for env in envelopes:
+        if not isinstance(env, Mapping):
+            continue
+        if isinstance(env.get("response"), Mapping):
+            used_structured = True
+            inner = env["response"]
+            if str(inner.get("status") or "").strip().lower() != "ok":
+                continue
+            resp_body = inner.get("response")
+            data = resp_body.get("data") if isinstance(resp_body, Mapping) else None
+            statuses = data.get("statuses") if isinstance(data, Mapping) else None
+            if isinstance(statuses, list):
+                reqs = env.get("requests")
+                req_oids: list[int] = []
+                if isinstance(reqs, list) and reqs:
+                    for r in reqs:
+                        if isinstance(r, Mapping) and r.get("oid") is not None:
+                            req_oids.append(int(r["oid"]))
+                elif env.get("oid") is not None:
+                    req_oids.append(int(env["oid"]))
+                else:
+                    req_oids = [oid for oid, _ in orders]
+                for req_oid, st_item in zip(req_oids, statuses, strict=False):
+                    if _is_cancel_status_confirmed(st_item):
+                        confirmed_oids.add(int(req_oid))
+            elif env.get("oid") is not None:
+                confirmed_oids.add(int(env["oid"]))
+        elif env.get("oid") is not None:
+            used_structured = True
+            if _is_cancel_status_confirmed(env):
+                confirmed_oids.add(int(env["oid"]))
+
+    if not used_structured and len(envelopes) == len(orders):
+        for (oid, _), env in zip(orders, envelopes, strict=False):
+            if _is_cancel_status_confirmed(env):
+                confirmed_oids.add(int(oid))
+
+    return [(oid, cloid) for oid, cloid in orders if oid not in confirmed_oids]
+
+
 def fetch_testnet_account_positions(
     account_address: str,
     *,
     coins: Sequence[str] | None = None,
     timeout_s: float = 3.0,
 ) -> dict[str, float] | None:
-    """Fetch live signed per-coin inventory from hard-pinned Hyperliquid Testnet ``clearinghouseState``.
+    """Fetch live signed per-coin inventory from hard-pinned Hyperliquid Testnet ``clearinghouseState``."""
+    acct = fetch_testnet_live_account_snapshot(account_address, coins=coins, timeout_s=timeout_s)
+    return dict(acct.positions_sz) if acct is not None else None
 
-    Queries the default perp clearinghouse plus any HIP-3 builder ``dex`` prefixes referenced by
-    ``coins`` (e.g. ``xyz:META`` -> ``{"dex": "xyz"}``), failing closed (``None``) if any query fails.
-    """
+
+def fetch_testnet_live_account_snapshot(
+    account_address: str,
+    *,
+    coins: Sequence[str] | None = None,
+    timeout_s: float = 3.0,
+) -> Any | None:
+    """Fetch a live hard-pinned Testnet ``AccountSnapshot`` (equity, free margin, perp + HIP-3 positions)."""
     addr = str(account_address or "").strip()
     if not addr:
         return None
@@ -620,18 +717,21 @@ def fetch_testnet_account_positions(
             if ":" in str(c) and str(c).split(":", 1)[0].strip()
         }
     )
-    dex_queries: list[str | None] = [None, *hip3_dexes]
     try:
         import httpx
-        from hl_quant.hl_testnet_executor import TESTNET_API_URL
+        from hl_quant.hl_testnet_executor import TESTNET_API_URL, fetch_testnet_account
 
-        out: dict[str, float] = {}
         with httpx.Client(timeout=timeout_s) as client:
-            for dex in dex_queries:
-                body: dict[str, Any] = {"type": "clearinghouseState", "user": addr}
-                if dex is not None:
-                    body["dex"] = dex
-                resp = client.post(f"{TESTNET_API_URL}/info", json=body)
+            acct = fetch_testnet_account(client, addr)
+            if not hip3_dexes:
+                return acct
+            merged_pos = dict(acct.positions_sz)
+            merged_ntl = dict(acct.position_notional_usd)
+            for dex in hip3_dexes:
+                resp = client.post(
+                    f"{TESTNET_API_URL}/info",
+                    json={"type": "clearinghouseState", "user": addr, "dex": dex},
+                )
                 if resp.status_code != 200:
                     return None
                 payload = resp.json()
@@ -649,37 +749,79 @@ def fetch_testnet_account_positions(
                     coin = str(pos.get("coin") or "").strip()
                     if not coin:
                         continue
-                    if dex is not None and ":" not in coin:
+                    if ":" not in coin:
                         coin = f"{dex}:{coin}"
                     try:
                         szi = float(pos.get("szi", 0.0))
                     except (TypeError, ValueError):
                         continue
                     if math.isfinite(szi) and abs(szi) > 1e-12:
-                        out[coin] = szi
-        return out
+                        merged_pos[coin] = szi
+                        try:
+                            pval = abs(float(pos.get("positionValue", 0.0) or 0.0))
+                            if pval <= 0.0:
+                                pval = abs(szi) * abs(float(pos.get("entryPx", 0.0) or 0.0))
+                            if math.isfinite(pval) and pval > 0.0:
+                                merged_ntl[coin] = math.copysign(pval, szi)
+                        except (TypeError, ValueError):
+                            pass
+            return replace(acct, positions_sz=merged_pos, position_notional_usd=merged_ntl)
     except Exception:
         return None
 
 
-class LiveInventoryTracker:
-    """Fail-closed live Testnet position snapshot tracker for the low-latency quote loop."""
+def _load_hwm_and_capital_base(data_root: Path | None) -> tuple[float, float | None]:
+    """Read persisted HWM and capital base from Testnet executor state if present."""
+    if data_root is None:
+        return 0.0, None
+    for rel in (
+        Path("hl_testnet_executor") / "hwm_state.json",
+        Path("paper") / "hl_testnet_executor" / "hwm_state.json",
+        Path("hwm_state.json"),
+    ):
+        p = data_root / rel
+        if not p.is_file():
+            continue
+        try:
+            doc = json.loads(p.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        if isinstance(doc, Mapping):
+            hwm_raw = doc.get("high_water_mark_usd")
+            cap_raw = doc.get("capital_base_usd")
+            hwm_v = float(hwm_raw) if isinstance(hwm_raw, (int, float)) and math.isfinite(float(hwm_raw)) and float(hwm_raw) > 0.0 else 0.0
+            cap_v = float(cap_raw) if isinstance(cap_raw, (int, float)) and math.isfinite(float(cap_raw)) and float(cap_raw) > 0.0 else None
+            return hwm_v, cap_v
+    return 0.0, None
 
-    def __init__(self, *, refresh_ttl_ms: int = 5_000, max_stale_ms: int = 15_000, timeout_s: float = 3.0) -> None:
+
+class LiveInventoryTracker:
+    """Fail-closed live Testnet account-risk & inventory gate for the low-latency quote loop."""
+
+    def __init__(
+        self,
+        *,
+        refresh_ttl_ms: int = 5_000,
+        max_stale_ms: int = 15_000,
+        timeout_s: float = 3.0,
+        risk_limits: Any | None = None,
+    ) -> None:
         self.refresh_ttl_ms = max(250, int(refresh_ttl_ms))
         self.max_stale_ms = max(self.refresh_ttl_ms, int(max_stale_ms))
         self.timeout_s = max(0.5, float(timeout_s))
-        self._positions: dict[str, float] | None = None
+        self._risk_limits = risk_limits
+        self._account: Any | None = None
         self._last_ok_ms: int | None = None
         self._covered_dexes: frozenset[str] = frozenset()
+        self._high_water_mark_usd: float = 0.0
 
-    def _query_adapter_positions(
+    def _query_adapter_account(
         self,
         adapter: Any,
         ts_ms: int,
         *,
         coins: Sequence[str] | None = None,
-    ) -> dict[str, float] | None:
+    ) -> Any | None:
         inner = getattr(adapter, "_inner", None)
         for cand in (adapter, inner):
             if cand is None:
@@ -695,29 +837,11 @@ class LiveInventoryTracker:
                         acct = None
                 except Exception:
                     acct = None
-                if acct is not None:
-                    pos_map = getattr(acct, "positions_sz", None)
-                    if isinstance(pos_map, Mapping):
-                        return {
-                            str(k): float(v)
-                            for k, v in pos_map.items()
-                            if math.isfinite(float(v))
-                        }
-            fetch_pos = getattr(cand, "fetch_positions", None)
-            if callable(fetch_pos):
-                try:
-                    pos_map = fetch_pos()
-                    if isinstance(pos_map, Mapping):
-                        return {
-                            str(k): float(v)
-                            for k, v in pos_map.items()
-                            if math.isfinite(float(v))
-                        }
-                except Exception:
-                    pass
+                if acct is not None and hasattr(acct, "equity_usd") and hasattr(acct, "free_margin_usd") and isinstance(getattr(acct, "positions_sz", None), Mapping):
+                    return acct
         addr = getattr(adapter, "account_address", None) or getattr(inner, "account_address", None)
         if addr:
-            return fetch_testnet_account_positions(str(addr), coins=coins, timeout_s=self.timeout_s)
+            return fetch_testnet_live_account_snapshot(str(addr), coins=coins, timeout_s=self.timeout_s)
         return None
 
     def resolve(
@@ -728,41 +852,72 @@ class LiveInventoryTracker:
         inventory_by_coin: Mapping[str, float] | None,
         ts_ms: int,
         coins: Sequence[str] | None = None,
+        bbo_by_coin: Mapping[str, tuple[float, float, int]] | None = None,
+        data_root: Path | None = None,
     ) -> tuple[Mapping[str, float] | None, str | None]:
-        """Return ``(inventory_map, halt_reason)`` — fails closed in live Testnet mode when unavailable."""
-        if inventory_by_coin is not None:
-            return inventory_by_coin, None
+        """Return ``(inventory_map, halt_reason)`` — enforces live inventory + ``check_kill_switch`` fail-closed."""
         if dry_run or execution_core is None or isinstance(execution_core.adapter, PaperL2QueueAdapter):
-            return None, None
+            return inventory_by_coin, None
+
         req_dexes = frozenset(
             str(c).split(":", 1)[0].strip().lower()
             for c in (coins or ())
             if ":" in str(c) and str(c).split(":", 1)[0].strip()
         )
         dexes_covered = req_dexes.issubset(self._covered_dexes)
-        if (
-            self._positions is not None
+        acct = self._account
+        if not (
+            acct is not None
             and self._last_ok_ms is not None
             and dexes_covered
             and 0 <= (ts_ms - self._last_ok_ms) <= self.refresh_ttl_ms
         ):
-            return self._positions, None
-        fresh = self._query_adapter_positions(execution_core.adapter, ts_ms, coins=coins)
-        if fresh is not None:
-            self._positions = fresh
-            self._last_ok_ms = int(ts_ms)
-            self._covered_dexes = req_dexes
-            return fresh, None
-        if (
-            self._positions is not None
-            and self._last_ok_ms is not None
-            and dexes_covered
-            and 0 <= (ts_ms - self._last_ok_ms) <= self.max_stale_ms
-        ):
-            return self._positions, None
-        self._positions = None
-        self._last_ok_ms = None
-        self._covered_dexes = frozenset()
-        return None, "live_inventory_unavailable"
+            fresh = self._query_adapter_account(execution_core.adapter, ts_ms, coins=coins)
+            if fresh is not None:
+                acct = fresh
+                self._account = fresh
+                self._last_ok_ms = int(ts_ms)
+                self._covered_dexes = req_dexes
+            elif not (
+                acct is not None
+                and self._last_ok_ms is not None
+                and dexes_covered
+                and 0 <= (ts_ms - self._last_ok_ms) <= self.max_stale_ms
+            ):
+                self._account = None
+                self._last_ok_ms = None
+                self._covered_dexes = frozenset()
+                return None, "live_inventory_unavailable"
+
+        # Enforce shared account-risk kill switch (drawdown, capital floor, free margin, gross leverage).
+        from hl_quant.risk.violations import RiskLimits, check_kill_switch
+
+        eff_limits = self._risk_limits if self._risk_limits is not None else RiskLimits()
+        eff_bbo = dict(bbo_by_coin or {})
+        eff_ntl = dict(getattr(acct, "position_notional_usd", None) or {})
+        for c, sz in (acct.positions_sz or {}).items():
+            if abs(float(sz or 0.0)) > 1e-12 and abs(float(eff_ntl.get(c, 0.0) or 0.0)) <= 1e-12:
+                bbo_c = eff_bbo.get(c)
+                if bbo_c is not None and bbo_c[0] > 0.0 and bbo_c[1] > 0.0:
+                    eff_ntl[c] = float(sz) * (0.5 * (bbo_c[0] + bbo_c[1]))
+        eff_acct = replace(acct, position_notional_usd=eff_ntl)
+
+        disk_hwm, cap_base = _load_hwm_and_capital_base(data_root)
+        eq_val = float(eff_acct.equity_usd) if math.isfinite(float(eff_acct.equity_usd)) else 0.0
+        self._high_water_mark_usd = max(self._high_water_mark_usd, disk_hwm, eq_val if eq_val > 0.0 else 0.0)
+        violations = check_kill_switch(
+            eff_acct,
+            {},
+            eff_bbo,
+            eff_limits,
+            high_water_mark_usd=self._high_water_mark_usd,
+            now_ms=ts_ms,
+            retained_coins=set(eff_acct.positions_sz.keys()),
+            capital_base_usd=cap_base,
+        )
+        eff_inv = inventory_by_coin if inventory_by_coin is not None else eff_acct.positions_sz
+        if violations:
+            return eff_inv, f"account_risk_gate:{','.join(violations)}"
+        return eff_inv, None
 
 

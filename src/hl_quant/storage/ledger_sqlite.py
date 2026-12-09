@@ -691,3 +691,71 @@ def reconnect_if_db_replaced(
     else:
         new_conn = open_rw_fn()
     return new_conn, stat_db_identity(db_path)
+
+
+def plan_reconcile_fills_for_order(
+    conn: sqlite3.Connection,
+    cloid: str,
+    incoming_fills: list[tuple[dict[str, Any], float, float, float, int | None, int]],
+) -> list[tuple[dict[str, Any], float, float, float, int | None, int]]:
+    """Reconcile exchange ``userFills`` against already-booked aggregate placement-response fills.
+
+    When an IOC/marketable order fills synchronously on placement, ``ExecutionCore`` records its
+    aggregate ``totalSz``/``avgPx`` without a ``tid`` (``dedup_key`` prefixed ``fb:``). Later boot
+    reconciliation receives individual exchange fills keyed by ``tid:`` for the same ``cloid``.
+    This helper filters already-recorded ``tid``s and nets out the ``aggregate_no_tid_sz`` already
+    booked on placement so the same execution is never double-counted across boots.
+    """
+    if not incoming_fills:
+        return []
+    rows = conn.execute(
+        """
+        SELECT dedup_key, fill_sz FROM order_events
+        WHERE cloid = ? AND event_type IN ('ORDER_PARTIAL_FILL', 'ORDER_FILLED')
+        """,
+        (str(cloid),),
+    ).fetchall()
+    recorded_tids: set[str] = set()
+    aggregate_no_tid_sz = 0.0
+    for row in rows:
+        dkey = str(row["dedup_key"] or "")
+        fsz = float(row["fill_sz"] or 0.0)
+        if dkey.startswith("tid:"):
+            recorded_tids.add(dkey[4:])
+        elif fsz > 0.0:
+            aggregate_no_tid_sz += fsz
+
+    seen_batch_tids: set[str] = set()
+    new_fills: list[tuple[dict[str, Any], float, float, float, int | None, int]] = []
+    for item in incoming_fills:
+        fill = item[0]
+        raw_tid = fill.get("tid")
+        tid_tok = str(raw_tid).strip() if raw_tid is not None and str(raw_tid).strip() != "" else ""
+        if tid_tok:
+            if tid_tok in recorded_tids or tid_tok in seen_batch_tids:
+                continue
+            seen_batch_tids.add(tid_tok)
+        new_fills.append(item)
+
+    if not new_fills or aggregate_no_tid_sz <= 1e-12:
+        return new_fills
+
+    new_fills.sort(key=lambda x: (x[5], str(x[0].get("tid") or "")))
+    unbooked_sum = sum(item[1] for item in new_fills)
+    if unbooked_sum <= aggregate_no_tid_sz + 1e-9:
+        return []
+
+    rem_credit = aggregate_no_tid_sz
+    out: list[tuple[dict[str, Any], float, float, float, int | None, int]] = []
+    for fill, f_sz, f_px, f_fee, f_oid, f_ts in new_fills:
+        if rem_credit > 1e-12:
+            if f_sz <= rem_credit + 1e-9:
+                rem_credit = max(0.0, rem_credit - f_sz)
+                continue
+            eff_sz = f_sz - rem_credit
+            eff_fee = f_fee * (eff_sz / f_sz) if f_sz > 0.0 else 0.0
+            rem_credit = 0.0
+            out.append((fill, eff_sz, f_px, eff_fee, f_oid, f_ts))
+        else:
+            out.append((fill, f_sz, f_px, f_fee, f_oid, f_ts))
+    return out

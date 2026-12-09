@@ -278,6 +278,40 @@ def _extract_defi_arb_intents(
     return _scale_intent_group(out, equity_usd * _DEFI_TOTAL_W)
 
 
+DEFAULT_MAX_SNAPSHOT_AGE_MS = 6 * 3_600_000  # 6h (covers 4h cadence + 2h grace)
+DEFAULT_MAX_FUTURE_SKEW_MS = 300_000  # 5m clock-skew tolerance
+
+
+def _snapshot_ts_ms(snap: Mapping[str, Any]) -> int:
+    for key in ("observed_at_ms", "generated_at_ms", "ts_ms"):
+        val = _int_safe(snap.get(key), 0)
+        if val > 0:
+            return val
+    return 0
+
+
+def _is_snapshot_fresh(
+    snap: Mapping[str, Any] | None,
+    *,
+    now_ms: int | None,
+    max_age_ms: int = DEFAULT_MAX_SNAPSHOT_AGE_MS,
+    max_future_skew_ms: int = DEFAULT_MAX_FUTURE_SKEW_MS,
+) -> tuple[bool, int]:
+    """Validate snapshot timestamp presence and (when ``now_ms`` is given) age/future bounds."""
+    if not isinstance(snap, Mapping):
+        return False, 0
+    snap_ts = _snapshot_ts_ms(snap)
+    if snap_ts <= 0:
+        return False, 0
+    if now_ms is not None and now_ms > 0:
+        age_ms = int(now_ms) - snap_ts
+        if age_ms < -max(0, int(max_future_skew_ms)):
+            return False, snap_ts
+        if age_ms > max(0, int(max_age_ms)):
+            return False, snap_ts
+    return True, snap_ts
+
+
 def build_stress_alpha_intents_from_snapshots(
     liq_snap: Mapping[str, Any] | None,
     defi_snap: Mapping[str, Any] | None,
@@ -285,6 +319,9 @@ def build_stress_alpha_intents_from_snapshots(
     equity_usd: float = 250_000.0,
     max_total_weight: float = 0.08,
     blacklist: frozenset[str] | set[str] | None = None,
+    now_ms: int | None = None,
+    max_snapshot_age_ms: int = DEFAULT_MAX_SNAPSHOT_AGE_MS,
+    max_future_skew_ms: int = DEFAULT_MAX_FUTURE_SKEW_MS,
 ) -> StressAlphaIntentBundle:
     """Translate in-memory read-only snapshots into strictly risk-capped stress-alpha intents."""
     eq, total_w = max(0.0, _finite(equity_usd, 0.0)), max(0.0, _finite(max_total_weight, 0.0))
@@ -297,16 +334,20 @@ def build_stress_alpha_intents_from_snapshots(
         else DEFAULT_SHADOW_BLACKLIST
     )
     raw_intents: list[TargetIntent] = []
-    if isinstance(liq_snap, Mapping):
-        liq_ts = _int_safe(liq_snap.get("observed_at_ms"), 0)
+    liq_ok, liq_ts = _is_snapshot_fresh(
+        liq_snap, now_ms=now_ms, max_age_ms=max_snapshot_age_ms, max_future_skew_ms=max_future_skew_ms
+    )
+    if liq_ok and isinstance(liq_snap, Mapping):
         raw_intents.extend(
             _extract_funding_micro_intents(liq_snap, equity_usd=eq, ts_ms=liq_ts, blacklist=eff_blacklist)
         )
         raw_intents.extend(
             _extract_cluster_intents(liq_snap, equity_usd=eq, ts_ms=liq_ts, blacklist=eff_blacklist)
         )
-    if isinstance(defi_snap, Mapping):
-        defi_ts = _int_safe(defi_snap.get("observed_at_ms"), 0)
+    defi_ok, defi_ts = _is_snapshot_fresh(
+        defi_snap, now_ms=now_ms, max_age_ms=max_snapshot_age_ms, max_future_skew_ms=max_future_skew_ms
+    )
+    if defi_ok and isinstance(defi_snap, Mapping):
         raw_intents.extend(
             _extract_defi_arb_intents(defi_snap, equity_usd=eq, ts_ms=defi_ts, blacklist=eff_blacklist)
         )
@@ -327,7 +368,14 @@ def build_stress_alpha_intents_from_snapshots(
     )
 
 
-def _read_snapshot_json(data_root: Path, subdir: str) -> dict[str, Any] | None:
+def _read_snapshot_json(
+    data_root: Path,
+    subdir: str,
+    *,
+    now_ms: int | None = None,
+    max_age_ms: int = DEFAULT_MAX_SNAPSHOT_AGE_MS,
+    max_future_skew_ms: int = DEFAULT_MAX_FUTURE_SKEW_MS,
+) -> dict[str, Any] | None:
     for rel in (Path(subdir) / "snapshot.json", Path("paper") / subdir / "snapshot.json"):
         path = data_root / rel
         if not path.is_file():
@@ -337,7 +385,12 @@ def _read_snapshot_json(data_root: Path, subdir: str) -> dict[str, Any] | None:
         except Exception:
             continue
         if isinstance(raw, dict):
-            return raw
+            ok, _ = _is_snapshot_fresh(
+                raw, now_ms=now_ms, max_age_ms=max_age_ms, max_future_skew_ms=max_future_skew_ms
+            )
+            if ok:
+                return raw
+            return None
     return None
 
 
@@ -347,13 +400,31 @@ def load_stress_alpha_intents(
     equity_usd: float = 250_000.0,
     max_total_weight: float = 0.08,
     blacklist: frozenset[str] | set[str] | None = None,
+    now_ms: int | None = None,
+    max_snapshot_age_ms: int = DEFAULT_MAX_SNAPSHOT_AGE_MS,
+    max_future_skew_ms: int = DEFAULT_MAX_FUTURE_SKEW_MS,
 ) -> StressAlphaIntentBundle:
     """Load read-only snapshots under ``data_root`` and emit risk-capped stress-alpha intents."""
     root = Path(data_root)
     return build_stress_alpha_intents_from_snapshots(
-        _read_snapshot_json(root, "hl_liq_funding_alpha"),
-        _read_snapshot_json(root, "hl_hyperevm_defi"),
+        _read_snapshot_json(
+            root,
+            "hl_liq_funding_alpha",
+            now_ms=now_ms,
+            max_age_ms=max_snapshot_age_ms,
+            max_future_skew_ms=max_future_skew_ms,
+        ),
+        _read_snapshot_json(
+            root,
+            "hl_hyperevm_defi",
+            now_ms=now_ms,
+            max_age_ms=max_snapshot_age_ms,
+            max_future_skew_ms=max_future_skew_ms,
+        ),
         equity_usd=equity_usd,
         max_total_weight=max_total_weight,
         blacklist=blacklist,
+        now_ms=now_ms,
+        max_snapshot_age_ms=max_snapshot_age_ms,
+        max_future_skew_ms=max_future_skew_ms,
     )

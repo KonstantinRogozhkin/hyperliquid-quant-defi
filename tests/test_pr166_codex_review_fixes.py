@@ -291,13 +291,23 @@ def test_p1_low_latency_runner_feeds_live_testnet_inventory_and_fails_closed(tmp
         api_url = TESTNET_API_URL
         is_agent_wallet = True
 
-        def __init__(self, positions: dict[str, float] | None) -> None:
+        def __init__(self, positions: dict[str, float] | None, *, equity_usd: float = 10_000.0, free_margin_usd: float = 8_000.0) -> None:
             self._positions = positions
+            self._equity_usd = equity_usd
+            self._free_margin_usd = free_margin_usd
             self.submitted: list[Any] = []
             self.cancelled: list[tuple[str, int]] = []
 
-        def fetch_positions(self) -> dict[str, float] | None:
-            return self._positions
+        def fetch_account(self, ts_ms: int | None = None) -> AccountSnapshot | None:
+            if self._positions is None:
+                return None
+            return AccountSnapshot(
+                equity_usd=self._equity_usd,
+                free_margin_usd=self._free_margin_usd,
+                positions_sz=dict(self._positions),
+                open_orders=[],
+                observed_at_ms=int(ts_ms or t0),
+            )
 
         def place_alo_order(self, order: Any) -> dict[str, Any]:
             self.submitted.append(order)
@@ -474,3 +484,358 @@ def test_p2_hot_snapshot_path_merges_full_snapshot_trades_for_paper_fills(tmp_pa
     assert coin in seen_trades[0]
     assert len(seen_trades[0][coin]) == 1
     assert seen_trades[0][coin][0]["tid"] == 5001
+
+
+# --------------------------------------------------------------------------- Round-2 P1 #1: Dedup IOC placement fills vs userFills
+
+
+def test_r2_p1_reconcile_on_boot_deduplicates_ioc_placement_fills_against_user_fills(tmp_path: Path) -> None:
+    """Synchronous IOC placement fill (no tid) must NOT be double-counted by userFills with tid."""
+    t0 = 1_796_700_000_000
+    db_path = default_order_ledger_path(tmp_path)
+    cloid_full = generate_cloid("hl_v21", "stat_arb", "ETH", "buy", "ioc_full")
+    cloid_part = generate_cloid("hl_v21", "stat_arb", "BTC", "buy", "ioc_partial")
+
+    with OrderLedger(db_path) as ledger:
+        # Case A: IOC filled synchronously (0.1 ETH recorded without tid via placement envelope)
+        ledger.append_event(
+            OrderEventType.ORDER_SUBMITTED,
+            cloid=cloid_full,
+            venue="testnet_live",
+            strategy_id="stat_arb",
+            coin="ETH",
+            side="buy",
+            tif="Ioc",
+            limit_px=2500.0,
+            order_sz=0.1,
+            ts_ms=t0 - 10_000,
+        )
+        ledger.record_fill(
+            cloid=cloid_full,
+            venue="testnet_live",
+            strategy_id="stat_arb",
+            coin="ETH",
+            side="buy",
+            fill_sz=0.1,
+            fill_px=2500.0,
+            oid=801,
+            tid=None,
+            ts_ms=t0 - 9_900,
+            is_complete=True,
+        )
+
+        # Case B: Partial synchronous fill 0.04 BTC (no tid), then remaining 0.06 BTC filled later
+        ledger.append_event(
+            OrderEventType.ORDER_SUBMITTED,
+            cloid=cloid_part,
+            venue="testnet_live",
+            strategy_id="stat_arb",
+            coin="BTC",
+            side="buy",
+            tif="Alo",
+            limit_px=90_000.0,
+            order_sz=0.10,
+            ts_ms=t0 - 8_000,
+        )
+        ledger.record_fill(
+            cloid=cloid_part,
+            venue="testnet_live",
+            strategy_id="stat_arb",
+            coin="BTC",
+            side="buy",
+            fill_sz=0.04,
+            fill_px=90_000.0,
+            oid=802,
+            tid=None,
+            ts_ms=t0 - 7_900,
+        )
+
+        user_fills = [
+            {"coin": "ETH", "side": "B", "sz": "0.1", "px": "2500.0", "oid": 801, "cloid": cloid_full, "tid": 55001, "time": t0 - 9_900},
+            {"coin": "BTC", "side": "B", "sz": "0.04", "px": "90000.0", "oid": 802, "cloid": cloid_part, "tid": 55002, "time": t0 - 7_900},
+            {"coin": "BTC", "side": "B", "sz": "0.06", "px": "90000.0", "oid": 802, "cloid": cloid_part, "tid": 55003, "time": t0 - 5_000},
+        ]
+
+        # Boot 1: ETH must remain 0.1 (NOT 0.2), BTC must become 0.10 (NOT 0.14)
+        rep1 = ledger.reconcile_on_boot(
+            exchange_open_orders=[],
+            exchange_positions={"ETH": 0.1, "BTC": 0.10},
+            recent_fills=user_fills,
+            venue="testnet_live",
+            mark_prices={"ETH": 2500.0, "BTC": 90_000.0},
+            now_ms=t0,
+        )
+        assert rep1.ok is True, rep1.breaches
+        assert rep1.position_drifts == []
+        net1 = ledger.get_net_positions(venue="testnet_live")
+        assert net1["ETH"] == pytest.approx(0.1, abs=1e-9)
+        assert net1["BTC"] == pytest.approx(0.10, abs=1e-9)
+
+        # Boot 2 with identical userFills must stay completely idempotent!
+        rep2 = ledger.reconcile_on_boot(
+            exchange_open_orders=[],
+            exchange_positions={"ETH": 0.1, "BTC": 0.10},
+            recent_fills=user_fills,
+            venue="testnet_live",
+            mark_prices={"ETH": 2500.0, "BTC": 90_000.0},
+            now_ms=t0 + 10_000,
+        )
+        assert rep2.ok is True, rep2.breaches
+        net2 = ledger.get_net_positions(venue="testnet_live")
+        assert net2["ETH"] == pytest.approx(0.1, abs=1e-9)
+        assert net2["BTC"] == pytest.approx(0.10, abs=1e-9)
+
+
+# --------------------------------------------------------------------------- Round-2 P1 #2 & #3: Cancel confirmation + account risk gates
+
+
+def test_r2_p1_low_latency_runner_retains_unconfirmed_cancels_and_enforces_account_risk_gates(tmp_path: Path) -> None:
+    """Live runner must retain unconfirmed cancels, block replacements, and enforce check_kill_switch()."""
+    import json
+
+    t0 = 1_796_700_000_000
+    coin = "xyz:META"
+
+    class _StrictLiveAdapter:
+        mode = "testnet_live"
+        api_url = TESTNET_API_URL
+        is_agent_wallet = True
+
+        def __init__(self) -> None:
+            self.equity_usd = 10_000.0
+            self.free_margin_usd = 8_000.0
+            self.positions: dict[str, float] = {}
+            self.fail_cancels = False
+            self.submitted: list[Any] = []
+            self.cancel_calls: list[list[dict[str, Any]]] = []
+            self._oid = 500
+
+        def fetch_account(self, ts_ms: int | None = None) -> AccountSnapshot:
+            return AccountSnapshot(
+                equity_usd=self.equity_usd,
+                free_margin_usd=self.free_margin_usd,
+                positions_sz=dict(self.positions),
+                open_orders=[],
+                observed_at_ms=int(ts_ms or t0),
+            )
+
+        def place_alo_order(self, order: Any) -> dict[str, Any]:
+            self._oid += 1
+            self.submitted.append(order)
+            return {"mode": "testnet_live", "response": {"status": "ok", "response": {"data": {"statuses": [{"resting": {"oid": self._oid}}]}}}}
+
+        def place_ioc_order(self, order: Any) -> dict[str, Any]:
+            return self.place_alo_order(order)
+
+        def place_bulk_alo_orders(self, orders: list[Any]) -> list[dict[str, Any]]:
+            return [self.place_alo_order(o) for o in orders]
+
+        def modify_bulk_alo_orders(self, modifications: list[tuple[int, Any]]) -> list[dict[str, Any]]:
+            return [{"status": "ok"} for _ in modifications]
+
+        def cancel_order(self, coin_c: str, oid: int) -> dict[str, Any]:
+            return {"status": "ok"}
+
+        def cancel_all_open_orders(self, open_orders: list[dict[str, Any]], *, fast: bool = False) -> list[dict[str, Any]]:
+            self.cancel_calls.append(list(open_orders))
+            if self.fail_cancels:
+                return [
+                    {
+                        "mode": "testnet_live",
+                        "requests": [{"coin": o["coin"], "oid": o["oid"]} for o in open_orders],
+                        "response": {"status": "err", "response": "rate limit exceeded"},
+                    }
+                ]
+            return [
+                {
+                    "mode": "testnet_live",
+                    "requests": [{"coin": o["coin"], "oid": o["oid"]} for o in open_orders],
+                    "response": {"status": "ok", "response": {"type": "cancel", "data": {"statuses": ["success" for _ in open_orders]}}},
+                }
+            ]
+
+        def set_leverage(self, coin_c: str, leverage: int, *, is_cross: bool = False) -> dict[str, Any]:
+            return {"status": "ok"}
+
+    # Persist HWM = $10,000 so later equity drop to $9,000 breaches default 5% drawdown limit
+    (tmp_path / "hl_testnet_executor").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "hl_testnet_executor" / "hwm_state.json").write_text(
+        json.dumps({"high_water_mark_usd": 10_000.0, "capital_base_usd": 10_000.0}),
+        encoding="utf-8",
+    )
+
+    adapter = _StrictLiveAdapter()
+    core = ExecutionCore(adapter=adapter, strategy_id="mm_strict_test")  # type: ignore[arg-type]
+    runner = LowLatencyExecutionRunner(
+        config=LowLatencyRunnerConfig(dry_run=False, hip3_growth_only=True, max_quote_age_ms=10_000.0),
+        data_root=tmp_path,
+        execution_core=core,
+        mm_coins=[coin],
+        as_params_by_coin={
+            coin: ASParams(gamma=0.1, kappa=1.5, max_inventory_usd=1_000.0, base_order_usd=200.0, min_half_spread_bps=2.0, requote_threshold_bps=5.0)
+        },
+    )
+
+    # Tick 1: Healthy account -> places resting orders
+    rep1 = runner.on_snapshot(_make_snap(coin, 100.0, t0, seq=1), now_ms=t0)
+    assert rep1.halted is False
+    assert rep1.orders_submitted == 2
+    orig_oids = list(runner.active_quotes[coin]["oids"])
+    assert len(orig_oids) == 2
+
+    # Tick 2: Price moves sharply, triggering requote, BUT exchange rejects cancel!
+    # Runner MUST retain original OIDs and MUST NOT place replacement orders.
+    adapter.fail_cancels = True
+    rep2 = runner.on_snapshot(_make_snap(coin, 105.0, t0 + 1_000, seq=2), now_ms=t0 + 1_000)
+    assert rep2.halted is False
+    assert rep2.orders_submitted == 0
+    assert runner.active_quotes[coin]["oids"] == orig_oids
+    assert len(adapter.submitted) == 2
+
+    # Tick 3: Account drawdown drops to $9,000 (10% >= 5% limit) after TTL refresh -> check_kill_switch halts fail-closed
+    # and retries cancellation of the retained OIDs now that cancels succeed!
+    adapter.fail_cancels = False
+    adapter.equity_usd = 9_000.0
+    rep3 = runner.on_snapshot(_make_snap(coin, 105.0, t0 + 6_000, seq=3), now_ms=t0 + 6_000)
+    assert rep3.halted is True
+    assert rep3.halt_reason is not None and rep3.halt_reason.startswith("account_risk_gate:drawdown_limit")
+    assert rep3.orders_submitted == 0
+    assert rep3.stale_quotes_cancelled == 1
+    assert runner.active_quotes == {}
+    assert [o["oid"] for o in adapter.cancel_calls[-1]] == orig_oids
+
+
+# --------------------------------------------------------------------------- Round-2 P2 #4: CEX legacy USDT mark migration
+
+
+def test_r2_p2_cex_dex_migrates_legacy_usdt_mark_without_fictitious_loss(tmp_path: Path) -> None:
+    """Upgrading with an existing USDT-persisted CEX position must migrate last_cex_px before USDC MTM."""
+    import json
+    from hl_quant import hl_cex_dex_paper as cd
+
+    t0 = 1_796_700_000_000
+    state_path = tmp_path / "state.json"
+    # Legacy state persisted BEFORE cex_px_currency existed: last_cex_px = 100.0 USDT, leg = $10,000 long CEX
+    legacy_state = {
+        "schema_version": 1,
+        "started_ms": t0 - 3_600_000,
+        "last_tick_ms": t0 - 600_000,
+        "initial_capital_usd": 100_000.0,
+        "cash_usd": 90_000.0,
+        "equity_usd": 100_000.0,
+        "hl_equity_usd": 50_000.0,
+        "cex_equity_usd": 50_000.0,
+        "positions": {
+            "SOL": {
+                "coin": "SOL",
+                "cex_venue": "bybit",
+                "cex_raw_symbol": "SOLUSDT",
+                "direction": "short_hl_long_cex",
+                "short_hl": True,
+                "hl_sign": -1.0,
+                "leg_notional_usd": 10_000.0,
+                "hl_notional_usd": 10_000.0,
+                "cex_notional_usd": 10_000.0,
+                "hl_margin_usd": 5_000.0,
+                "cex_margin_usd": 5_000.0,
+                "margin_locked_usd": 10_000.0,
+                "per_leg_leverage": 2.0,
+                "last_hl_px": 100.0,
+                "last_cex_px": 100.0,
+                "entry_hl_mark_px": 100.0,
+                "entry_cex_mark_px": 100.0,
+                "entry_spread_apr_pct": 40.0,
+                "live_spread_apr_pct": 40.0,
+                "ewma_spread_apr_pct": 40.0,
+                "opened_ms": t0 - 3_600_000,
+                "last_accrual_ms": t0 - 600_000,
+                "hours_held": 1.0,
+                "cum_funding_usd": 0.0,
+                "cum_basis_pnl_usd": 0.0,
+                "entry_cost_usd": 10.0,
+            }
+        },
+        "closed_trades": [],
+        "equity_curve": [],
+    }
+    state_path.write_text(json.dumps(legacy_state), encoding="utf-8")
+
+    hl_q = cd.cds.DexMarketQuote(
+        dex="hyperliquid", coin="SOL", raw_symbol="SOL", mark_px=100.0,
+        funding_rate_h=0.0001, funding_apr_pct=87.6, day_vol_usd=100_000_000.0, oi_usd=50_000_000.0, spread_bps=2.0,
+    )
+    cq = cd.cds.DexMarketQuote(
+        dex="bybit", coin="SOL", raw_symbol="SOLUSDT", mark_px=100.0,
+        funding_rate_h=0.00001, funding_apr_pct=8.76, day_vol_usd=100_000_000.0, oi_usd=50_000_000.0, spread_bps=2.0,
+    )
+    fx = cd.UsdtUsdcFxQuote(
+        usdt_per_usdc=1.001, usdc_per_usdt=1.0 / 1.001, peg_deviation_bps=10.0,
+        sources={"test": 1.001}, is_fallback=False, ts_ms=t0,
+    )
+    cfg = cd.CexDexPaperConfig(enabled_cex_venues=("bybit",), max_slots=1, min_day_vol_usd=1_000_000.0)
+    cd.run_cex_dex_paper_tick(
+        state_dir=tmp_path,
+        cfg=cfg,
+        now_ms=t0,
+        hl_quotes={"SOL": hl_q},
+        cex_quotes_by_venue={"bybit": {"SOL": cq}},
+        usdt_usdc_fx=fx,
+        exit_only=True,
+    )
+    persisted = json.loads(state_path.read_text(encoding="utf-8"))
+    pos = persisted["positions"]["SOL"]
+    assert pos["cex_px_currency"] == "usdc"
+    assert pos["cum_basis_pnl_usd"] == pytest.approx(0.0, abs=1e-6)
+    assert pos["cex_notional_usd"] == pytest.approx(10_000.0, abs=1e-4)
+    assert pos["last_cex_px"] == pytest.approx(100.0 / 1.001, rel=1e-6)
+
+
+# --------------------------------------------------------------------------- Round-2 P2 #5: Stress-alpha freshness gate
+
+
+def test_r2_p2_stress_alpha_rejects_missing_expired_and_future_snapshots(tmp_path: Path) -> None:
+    """load_stress_alpha_intents must reject expired (e.g. observed_at_ms=1), missing, or future snapshots."""
+    import json
+    from hl_quant.portfolio.stress_intents import load_stress_alpha_intents
+
+    t_now = 1_796_700_000_000
+    snap_dir = tmp_path / "hl_liq_funding_alpha"
+    snap_dir.mkdir(parents=True)
+    snap_file = snap_dir / "snapshot.json"
+
+    def _write_snap(ts_val: Any) -> None:
+        doc: dict[str, Any] = {
+            "funding_micro": [
+                {
+                    "coin": "ETH",
+                    "receiver_side": "short",
+                    "settlements_measured": 12,
+                    "open_interest_usd": 80_000_000.0,
+                    "net_capture_5m_bps": 20.0,
+                }
+            ]
+        }
+        if ts_val is not None:
+            doc["observed_at_ms"] = ts_val
+        snap_file.write_text(json.dumps(doc), encoding="utf-8")
+
+    # 1. Expired timestamp (Codex exact repro: observed_at_ms=1) -> rejected
+    _write_snap(1)
+    b_exp = load_stress_alpha_intents(tmp_path, equity_usd=250_000.0, now_ms=t_now)
+    assert b_exp.intents == []
+
+    # 2. Missing timestamp -> rejected
+    _write_snap(None)
+    b_miss = load_stress_alpha_intents(tmp_path, equity_usd=250_000.0, now_ms=t_now)
+    assert b_miss.intents == []
+
+    # 3. Future timestamp beyond skew tolerance -> rejected
+    _write_snap(t_now + 600_000)
+    b_fut = load_stress_alpha_intents(tmp_path, equity_usd=250_000.0, now_ms=t_now)
+    assert b_fut.intents == []
+
+    # 4. Fresh snapshot within freshness window -> accepted
+    _write_snap(t_now - 60_000)
+    b_ok = load_stress_alpha_intents(tmp_path, equity_usd=250_000.0, now_ms=t_now)
+    assert len(b_ok.intents) == 1
+    assert b_ok.intents[0].symbol == "ETH"

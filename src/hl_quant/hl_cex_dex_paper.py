@@ -1661,6 +1661,12 @@ def run_cex_dex_paper_tick(
             hl_sign = _f(pos.get("hl_sign"), -1.0)
             p0_hl = _f(pos.get("last_hl_px"), 0.0)
             p0_cex = _f(pos.get("last_cex_px"), 0.0)
+            # One-time currency migration for legacy USDT-persisted positions before USDC MTM comparison.
+            if str(pos.get("cex_px_currency") or "").strip().lower() != "usdc":
+                if p0_cex > 0.0:
+                    p0_cex = _norm_cex_px(v, p0_cex)
+                    pos["last_cex_px"] = p0_cex
+                pos["cex_px_currency"] = "usdc"
             cur_hl_px = hl_q.mark_px if (math.isfinite(hl_q.mark_px) and hl_q.mark_px > 0.0) else p0_hl
             cur_cex_px = _norm_cex_px(v, cq.mark_px) if (math.isfinite(cq.mark_px) and cq.mark_px > 0.0) else p0_cex
             if cur_hl_px <= 0.0 or cur_cex_px <= 0.0:
@@ -1947,7 +1953,11 @@ def run_cex_dex_paper_tick(
                     cex_mid_e = (
                         _norm_cex_px(cv, cex_q_exit_mkt.mark_px)
                         if cex_q_exit_mkt
-                        else _f(c_pos.get("last_cex_px"))
+                        else (
+                            _f(c_pos.get("last_cex_px"))
+                            if str(c_pos.get("cex_px_currency") or "").strip().lower() == "usdc"
+                            else _norm_cex_px(cv, _f(c_pos.get("last_cex_px")))
+                        )
                     )
                     if isinstance(raw_cex_book_e, (tuple, list)) and len(raw_cex_book_e) == 2:
                         raw_cex_book_e = _norm_cex_book(cv, raw_cex_book_e[0], raw_cex_book_e[1])
@@ -3863,6 +3873,7 @@ def run_cex_dex_paper_tick(
                     "per_leg_leverage": cfg.per_leg_leverage,
                     "last_hl_px": r["hl_mark_px"],
                     "last_cex_px": r["cex_mark_px"],
+                    "cex_px_currency": "usdc",
                     "entry_spread_apr_pct": r["spread_apr_pct"],
                     "live_spread_apr_pct": r["spread_apr_pct"],
                     "ewma_24h_apr_at_entry": round(float(ewma_apr), 4),

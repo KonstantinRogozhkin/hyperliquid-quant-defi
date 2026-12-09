@@ -38,6 +38,7 @@ from hl_quant.apps.low_latency_calibration import (
     _parse_calibration_entries,
     _trade_dedup_key,
     build_coin_quote_context,
+    extract_unconfirmed_cancel_orders,
     ingest_calibration_to_factor_store,
     load_tkan_engines_from_disk,
     merge_unified_mm_universe,
@@ -133,6 +134,7 @@ class _ActiveQuoteState:
     resting_orders: list[tuple[int, str]]  # (oid, cloid)
     bid_reduce_only: bool = False
     ask_reduce_only: bool = False
+    cancel_pending: bool = False
 
 
 _DEFAULT_HIP3_MIN_BOOK_SPREAD_BPS = 1.2
@@ -554,19 +556,23 @@ class LowLatencyExecutionRunner:
         }
 
     def _cancel_coin_quote(self, coin: str) -> int:
-        state = self._active_quotes.pop(coin, None)
+        state = self._active_quotes.get(coin)
         if state is None:
             return 0
-        if (
-            not self.config.dry_run
-            and self.execution_core is not None
-            and state.resting_orders
-        ):
-            payload = [
-                {"coin": coin, "oid": oid, "cloid": cloid}
-                for oid, cloid in state.resting_orders
-            ]
-            self.execution_core.adapter.cancel_all_open_orders(payload, fast=True)
+        if not self.config.dry_run and self.execution_core is not None and state.resting_orders:
+            payload = [{"coin": coin, "oid": oid, "cloid": cloid} for oid, cloid in state.resting_orders]
+            try:
+                envs = self.execution_core.adapter.cancel_all_open_orders(payload, fast=True)
+            except Exception:
+                state.cancel_pending = True
+                return 0
+            if not isinstance(self.execution_core.adapter, PaperL2QueueAdapter):
+                remaining = extract_unconfirmed_cancel_orders(state.resting_orders, envs)
+                if remaining:
+                    state.resting_orders = remaining
+                    state.cancel_pending = True
+                    return 0
+        self._active_quotes.pop(coin, None)
         return 1
 
     def cancel_all_active_quotes(self) -> int:
@@ -743,37 +749,13 @@ class LowLatencyExecutionRunner:
         # 1. Fail-closed safety checks: circuit breaker, WS disconnect, feed staleness
         cb_halted, cb_reason = self._check_circuit_breaker(ts_ms)
         if cb_halted:
-            cancelled = self.cancel_all_active_quotes()
-            return self._make_halt_report(
-                t0_ns=t0_ns,
-                ts_ms=ts_ms,
-                seq=snap.seq,
-                reason=f"circuit_breaker:{cb_reason or 'tripped'}",
-                stale_cancelled=cancelled,
-            )
-
+            return self._make_halt_report(t0_ns=t0_ns, ts_ms=ts_ms, seq=snap.seq, reason=f"circuit_breaker:{cb_reason or 'tripped'}", stale_cancelled=self.cancel_all_active_quotes())
         if not snap.ws_connected:
-            cancelled = self.cancel_all_active_quotes()
-            return self._make_halt_report(
-                t0_ns=t0_ns,
-                ts_ms=ts_ms,
-                seq=snap.seq,
-                reason="ws_disconnected",
-                stale_cancelled=cancelled,
-            )
-
+            return self._make_halt_report(t0_ns=t0_ns, ts_ms=ts_ms, seq=snap.seq, reason="ws_disconnected", stale_cancelled=self.cancel_all_active_quotes())
         if snap.ts_ms > 0 and (ts_ms - snap.ts_ms) > self.config.max_feed_stale_ms:
-            cancelled = self.cancel_all_active_quotes()
-            return self._make_halt_report(
-                t0_ns=t0_ns,
-                ts_ms=ts_ms,
-                seq=snap.seq,
-                reason=f"feed_stale:{ts_ms - snap.ts_ms}ms",
-                stale_cancelled=cancelled,
-            )
-
+            return self._make_halt_report(t0_ns=t0_ns, ts_ms=ts_ms, seq=snap.seq, reason=f"feed_stale:{ts_ms - snap.ts_ms}ms", stale_cancelled=self.cancel_all_active_quotes())
         eff_inventory, inv_halt = self._live_inventory.resolve(
-            self.execution_core, dry_run=self.config.dry_run, inventory_by_coin=inventory_by_coin, ts_ms=ts_ms, coins=self.mm_coins or tuple(snap.books_by_coin)
+            self.execution_core, dry_run=self.config.dry_run, inventory_by_coin=inventory_by_coin, ts_ms=ts_ms, coins=self.mm_coins or tuple(snap.books_by_coin), bbo_by_coin=snap.bbo_by_coin, data_root=self.data_root
         )
         if inv_halt is not None:
             return self._make_halt_report(t0_ns=t0_ns, ts_ms=ts_ms, seq=snap.seq, reason=inv_halt, stale_cancelled=self.cancel_all_active_quotes())
@@ -1078,10 +1060,10 @@ class LowLatencyExecutionRunner:
                 price_moved = emerg_moved
             else:
                 price_moved = moved_normal
-            if not price_moved and not is_aged:
+            if not price_moved and not is_aged and not (active is not None and active.cancel_pending):
                 continue
 
-            if not price_moved and is_aged and active is not None:
+            if not price_moved and is_aged and active is not None and not active.cancel_pending:
                 # Quote aged past max_quote_age_ms, but fair price stayed within requote deadband:
                 # renew quote timestamp in-place without churning OrderLedger cancel/resubmit writes.
                 stale_cancelled += 1
@@ -1102,10 +1084,11 @@ class LowLatencyExecutionRunner:
                 continue
 
             if active is not None:
+                c_done = self._cancel_coin_quote(coin)
                 if is_aged:
-                    stale_cancelled += self._cancel_coin_quote(coin)
-                else:
-                    self._cancel_coin_quote(coin)
+                    stale_cancelled += c_done
+                if coin in self._active_quotes:
+                    continue
 
             submitted_count, resting = self._submit_mm_orders(
                 coin,

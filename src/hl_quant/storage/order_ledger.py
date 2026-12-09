@@ -52,6 +52,7 @@ from hl_quant.storage.ledger_sqlite import (
     get_path_rlock as _get_path_rlock,
     is_corruption_error as _is_corruption_error,
     open_rw_connection,
+    plan_reconcile_fills_for_order,
     prune_ledger_backups,
     quarantine_corrupt_files,
     reconnect_if_db_replaced,
@@ -820,7 +821,8 @@ class OrderLedger:
         by_cloid = {rec.cloid: rec for rec in pre_orders}
         by_oid = {rec.oid: rec for rec in pre_orders if rec.oid is not None}
 
-        # 1. Ingest recent_fills matching known ledger cloid/oid idempotently.
+        # 1. Ingest recent_fills matching known ledger cloid/oid idempotently (netting aggregate placement fills).
+        grouped_fills: dict[str, list[tuple[dict[str, Any], float, float, float, int | None, int]]] = {}
         for fill in recent_fills or []:
             if not isinstance(fill, dict):
                 continue
@@ -831,27 +833,32 @@ class OrderLedger:
                 matched_rec = by_oid.get(f_oid)
             if matched_rec is None:
                 continue
-
             f_sz = _opt_finite_float(fill.get("sz", fill.get("fill_sz")))
             f_px = _opt_finite_float(fill.get("px", fill.get("fill_px")))
             f_fee = _opt_finite_float(fill.get("fee", fill.get("fee_usd")))
             if f_sz is None or f_sz <= 0.0 or f_px is None:
                 continue
             f_ts = _opt_int(fill.get("time", fill.get("ts_ms")))
-            self.record_fill(
-                cloid=matched_rec.cloid,
-                venue=matched_rec.venue,
-                strategy_id=matched_rec.strategy_id,
-                coin=matched_rec.coin,
-                side=matched_rec.side,
-                fill_sz=abs(f_sz),
-                fill_px=f_px,
-                fee_usd=f_fee if f_fee is not None else 0.0,
-                oid=f_oid if f_oid is not None else matched_rec.oid,
-                tid=fill.get("tid"),
-                raw_fill=fill,
-                ts_ms=f_ts if f_ts is not None else ts_v,
+            grouped_fills.setdefault(matched_rec.cloid, []).append(
+                (fill, abs(f_sz), f_px, f_fee if f_fee is not None else 0.0, f_oid, f_ts if f_ts is not None else ts_v)
             )
+        for m_cloid, f_items in grouped_fills.items():
+            matched_rec = by_cloid[m_cloid]
+            for fill, eff_sz, f_px, eff_fee, f_oid, f_ts in plan_reconcile_fills_for_order(conn, m_cloid, f_items):
+                self.record_fill(
+                    cloid=matched_rec.cloid,
+                    venue=matched_rec.venue,
+                    strategy_id=matched_rec.strategy_id,
+                    coin=matched_rec.coin,
+                    side=matched_rec.side,
+                    fill_sz=eff_sz,
+                    fill_px=f_px,
+                    fee_usd=eff_fee,
+                    oid=f_oid if f_oid is not None else matched_rec.oid,
+                    tid=fill.get("tid"),
+                    raw_fill=fill,
+                    ts_ms=f_ts,
+                )
 
         # Refresh managed orders after fill ingestion.
         all_orders = self._get_all_orders(venue=venue)
