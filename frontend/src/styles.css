@@ -1,3 +1,13 @@
+/* Narrow no-break space (U+202F) micro-font: renders thousands grouping at a crisp 0.20em even inside monospace KPIs. */
+@font-face {
+  font-family: "HLThinSep";
+  src: url("./assets/hl-thin-sep.woff2") format("woff2");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: block;
+  unicode-range: U+202F;
+}
+
 :root {
   color-scheme: dark;
   --bg: #080c14;
@@ -10,7 +20,7 @@
   --cyan: #38bdf8;
   --amber: #f59e0b;
   --red: #ef4444;
-  --mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  --mono: "HLThinSep", "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 }
 
 * {
@@ -21,9 +31,13 @@ body {
   margin: 0;
   background: var(--bg);
   color: var(--text);
-  font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  font-family: "HLThinSep", Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
   line-height: 1.45;
   -webkit-font-smoothing: antialiased;
+}
+
+svg text[font-family="monospace"] {
+  font-family: var(--mono);
 }
 
 .app-shell {
@@ -475,7 +489,7 @@ th {
   border: 1px solid #2c3b5c;
   border-radius: 8px;
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
-  font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  font-family: "HLThinSep", Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
   font-size: 12px;
   font-weight: 400;
   line-height: 1.45;

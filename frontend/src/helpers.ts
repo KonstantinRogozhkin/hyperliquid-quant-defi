@@ -11,9 +11,12 @@ export function num(v: unknown): number | null {
   return typeof v === "number" && Number.isFinite(v) ? v : null;
 }
 
-/** Format an integer string with space thousands grouping (no commas: "250567" -> "250 567"). */
+/** Narrow no-break space (U+202F): SI/ISO thousands separator; rendered at 0.20em via @font-face "HLThinSep". */
+export const THOUSANDS_SEP = "\u202F";
+
+/** Format an integer string with narrow no-break space thousands grouping (no commas: "250567" -> "250\u202F567"). */
 export function groupThousands(intStr: string): string {
-  return intStr.replace(/\B(?=(\d{3})+(?!\d))/g, " ");
+  return intStr.replace(/\B(?=(\d{3})+(?!\d))/g, THOUSANDS_SEP);
 }
 
 /** Format an integer count/block/throughput with space grouping and no commas (e.g. 250567 -> "250 567"). */

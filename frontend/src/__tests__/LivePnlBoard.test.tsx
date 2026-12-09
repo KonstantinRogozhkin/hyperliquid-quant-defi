@@ -204,12 +204,12 @@ describe("LivePnlBoard", () => {
     expect(table.textContent).toContain("Cross-Sectional Funding-Vol + Variance-Ratio");
     expect(table.textContent).not.toContain("Metamodel");
     // Realized Net P&L for xs_funding_vr_paper = 1227.38 - 200 = +1,027
-    expect(table.textContent).toContain("+$1 027");
+    expect(table.textContent).toContain("+$1\u202F027");
     // Open MTM for xs_funding_vr_paper = +$185
     expect(table.textContent).toContain("+$185");
     // Totals row closed count = 3, realized net = +$1 043
     expect(table.textContent).toContain("TOTAL");
-    expect(table.textContent).toContain("+$1 043");
+    expect(table.textContent).toContain("+$1\u202F043");
 
     // Top winners, losers, and exit reasons strip
     const insights = screen.getByTestId("live-pnl-insights");

@@ -543,7 +543,7 @@ describe("Formatting helpers", () => {
   it("enforces the Company Zero-Noise Numeric Display Policy (no pennies on $1+, no micro-noise %, no trailing zeros)", () => {
     // Whole dollars on $1+, sub-dollar only for real dust >= $0.05, zero-noise < $0.05 -> $0
     expect(fmtUsd(-5.4)).toBe("-$5");
-    expect(fmtUsd(250567)).toBe("$250 567");
+    expect(fmtUsd(250567)).toBe("$250\u202F567");
     expect(fmtSignedUsd(69.62)).toBe("+$70");
     expect(fmtSignedUsd(0.004)).toBe("$0");
     expect(fmtUsd(-0.45)).toBe("-$0.45");
@@ -573,17 +573,17 @@ describe("Formatting helpers", () => {
     expect(fx(18.0, 1, "h")).toBe("18h");
     expect(fx(18.4, 1, "h")).toBe("18.4h");
     // Unit asset prices preserve precision & scientific-notation exponents when trimming mantissa zeros
-    expect(fmtPx(60420)).toBe("60 420");
-    expect(fmtPx(59137.4)).toBe("59 137.4");
+    expect(fmtPx(60420)).toBe("60\u202F420");
+    expect(fmtPx(59137.4)).toBe("59\u202F137.4");
     expect(fmtPriceUsd(1.234)).toBe("$1.234");
     expect(fmtPriceUsd(0.01234)).toBe("$0.01234");
     expect(fmtPx(0.4215)).toBe("0.4215");
     expect(fmtPx(1.234e-10)).toBe("1.234e-10");
     expect(fmtPx(1.2e-10)).toBe("1.2e-10");
-    // Counts, blocks, and quantities use space thousands grouping (never English commas)
-    expect(fmtInt(52516174)).toBe("52 516 174");
-    expect(fmtInt(125000, " tps")).toBe("125 000 tps");
-    expect(fmtGrouped(12345.67, 4)).toBe("12 345.67");
+    // Counts, blocks, and quantities use narrow no-break space thousands grouping (never English commas)
+    expect(fmtInt(52516174)).toBe("52\u202F516\u202F174");
+    expect(fmtInt(125000, " tps")).toBe("125\u202F000 tps");
+    expect(fmtGrouped(12345.67, 4)).toBe("12\u202F345.67");
     expect(fmtGrouped(0.00001, 4)).toBe("0");
   });
 });
