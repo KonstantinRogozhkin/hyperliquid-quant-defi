@@ -1074,23 +1074,35 @@ class LiveInventoryTracker:
                     eff_ntl[c] = float(sz) * (0.5 * (bbo_c[0] + bbo_c[1]))
         eff_acct = replace(acct, position_notional_usd=eff_ntl)
 
+        is_unified_acct = bool(getattr(eff_acct, "is_unified", True))
+        # On Standard Accounts, native perp collateral only backs native perp positions; builder DEX positions
+        # are checked below against their own independent DEX collateral snapshots.
+        if not is_unified_acct:
+            native_acct = replace(
+                eff_acct,
+                positions_sz={c: sz for c, sz in eff_acct.positions_sz.items() if ":" not in str(c)},
+                position_notional_usd={c: v for c, v in eff_acct.position_notional_usd.items() if ":" not in str(c)},
+            )
+        else:
+            native_acct = eff_acct
+
         disk_hwm, cap_base = _load_hwm_and_capital_base(data_root)
-        eq_val = float(eff_acct.equity_usd) if math.isfinite(float(eff_acct.equity_usd)) else 0.0
+        eq_val = float(native_acct.equity_usd) if math.isfinite(float(native_acct.equity_usd)) else 0.0
         self._high_water_mark_usd = max(self._high_water_mark_usd, disk_hwm, eq_val if eq_val > 0.0 else 0.0)
         violations = list(
             check_kill_switch(
-                eff_acct,
+                native_acct,
                 {},
                 eff_bbo,
                 eff_limits,
                 high_water_mark_usd=self._high_water_mark_usd,
                 now_ms=ts_ms,
-                retained_coins=set(eff_acct.positions_sz.keys()),
+                retained_coins=set(native_acct.positions_sz.keys()),
                 capital_base_usd=cap_base,
             )
         )
         # Standard Accounts margin each HIP-3 DEX independently: enforce per-DEX collateral/leverage checks too.
-        if not bool(getattr(eff_acct, "is_unified", True)) and req_dexes:
+        if not is_unified_acct and req_dexes:
             for dex in sorted(req_dexes):
                 dex_acct = self._dex_accounts.get(dex)
                 if dex_acct is None:

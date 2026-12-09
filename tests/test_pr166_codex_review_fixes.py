@@ -1325,3 +1325,107 @@ def test_r5_p2_unified_portfolio_persists_hlp_holdings_and_96h_lockup_into_treas
     assert res["treasury"]["hlp_vault_usd"] == pytest.approx(4_000.0, abs=1.0)
     assert res["treasury"]["hlp_locked_usd"] == pytest.approx(4_000.0, abs=1.0)
     assert len(res["treasury"]["hlp_lots"]) == 1
+
+
+# --------------------------------------------------------------------------- Round-6 P2 #1: Exclude HIP-3 from native leverage
+
+
+def test_r6_p2_standard_account_excludes_hip3_positions_from_native_leverage_check(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Standard Account with $1k unused native collateral and $2k HIP-3 pos backed by $10k on xyz must NOT false-halt."""
+    import httpx
+    from hl_quant.apps.low_latency_calibration import LiveInventoryTracker
+
+    class _FakeResp:
+        def __init__(self, status_code: int, payload: Any) -> None:
+            self.status_code = status_code
+            self._payload = payload
+
+        def raise_for_status(self) -> None:
+            return None
+
+        def json(self) -> Any:
+            return self._payload
+
+    class _FakeClient:
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            pass
+
+        def __enter__(self) -> _FakeClient:
+            return self
+
+        def __exit__(self, *args: Any) -> None:
+            return None
+
+        def post(self, url: str, *, json: dict[str, Any], timeout: float | None = None) -> _FakeResp:
+            req_type = str(json.get("type") or "")
+            dex = json.get("dex")
+            if req_type == "clearinghouseState":
+                if dex == "xyz":
+                    # Healthy independently funded HIP-3 DEX: $10k equity, $2k pos (0.2x leverage, 90% free)
+                    return _FakeResp(
+                        200,
+                        {
+                            "marginSummary": {"accountValue": "10000.0", "totalMarginUsed": "1000.0"},
+                            "assetPositions": [{"position": {"coin": "META", "szi": "20.0", "positionValue": "2000.0"}}],
+                        },
+                    )
+                # Smaller unused native collateral ($1k equity, $0 used, 0 native positions)
+                return _FakeResp(
+                    200,
+                    {
+                        "marginSummary": {"accountValue": "1000.0", "totalMarginUsed": "0.0"},
+                        "withdrawable": "1000.0",
+                        "assetPositions": [],
+                    },
+                )
+            if req_type == "userAbstraction":
+                return _FakeResp(200, "standard")
+            if req_type == "spotClearinghouseState":
+                return _FakeResp(200, {"balances": []})
+            if req_type in {"frontendOpenOrders", "openOrders", "userFills"}:
+                return _FakeResp(200, [])
+            raise AssertionError(f"Unexpected info call: {json}")
+
+    monkeypatch.setattr(httpx, "Client", _FakeClient)
+
+    addr = "0x1111111111111111111111111111111111111111"
+    core_stub = type("_Core", (), {"adapter": type("_Ad", (), {"account_address": addr})()})()
+    tracker = LiveInventoryTracker(refresh_ttl_ms=1_000)
+    inv, halt = tracker.resolve(core_stub, dry_run=False, inventory_by_coin=None, ts_ms=5_000, coins=["xyz:META"])
+    assert halt is None
+    assert inv is not None and inv["xyz:META"] == pytest.approx(20.0)
+
+
+# --------------------------------------------------------------------------- Round-6 P2 #2: Rolling 24h HLP inflow cap
+
+
+def test_r6_p2_unified_portfolio_enforces_rolling_24h_hlp_inflow_cap_across_ticks(tmp_path: Path) -> None:
+    """Two unified-portfolio ticks 1 minute apart on $100k equity must stay capped at $1,500 HLP (not $3,000)."""
+    from hl_quant.treasury.central_treasury import CentralTreasuryConfig
+
+    t0 = 1_796_700_000_000
+    snap_store = SharedMarketSnapshotStore(default_market_snapshot_path(tmp_path))
+    snap_store.publish(_make_snap("BTC", 95_000.0, t0, seq=1))
+    cfg = CentralTreasuryConfig(
+        max_hlp_weight=0.05,
+        target_hlp_weight=0.03,
+        max_daily_hlp_inflow_weight=0.015,
+        hlp_lockup_hours=96.0,
+    )
+
+    # Tick 1: allocates 1.5% = $1,500 HLP
+    r1 = up_cli.run_unified_portfolio_tick(tmp_path, equity_usd=100_000.0, now_ms=t0, treasury_cfg=cfg)
+    assert r1["treasury"]["hlp_vault_usd"] == pytest.approx(1_500.0, abs=1.0)
+
+    # Tick 2 (1 minute later): 24h inflow allowance is already exhausted -> must STAY $1,500 (not $3,000!)
+    snap_store.publish(_make_snap("BTC", 95_000.0, t0 + 60_000, seq=2))
+    r2 = up_cli.run_unified_portfolio_tick(tmp_path, equity_usd=100_000.0, now_ms=t0 + 60_000, treasury_cfg=cfg)
+    assert r2["treasury"]["hlp_vault_usd"] == pytest.approx(1_500.0, abs=1.0)
+
+    # Tick 3 (25 hours later): previous deposit aged out of 24h window -> now allowed to step up to $3,000 target!
+    t3 = t0 + 25 * 3_600_000
+    snap_store.publish(_make_snap("BTC", 95_000.0, t3, seq=3))
+    r3 = up_cli.run_unified_portfolio_tick(tmp_path, equity_usd=100_000.0, now_ms=t3, treasury_cfg=cfg)
+    assert r3["treasury"]["hlp_vault_usd"] == pytest.approx(3_000.0, abs=1.0)

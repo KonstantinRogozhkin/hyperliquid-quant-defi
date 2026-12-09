@@ -237,6 +237,7 @@ class CentralTreasuryEngine:
         net_positions_usd: dict[str, float],
         current_hlp_usd: float = 0.0,
         hlp_locked_usd: float = 0.0,
+        hlp_recent_24h_inflow_usd: float = 0.0,
         tier0_apr_pct: float | None = None,
         yield_stack_apr_pct: float | None = None,
         yield_stack_liq_buffer_pct: float = 35.0,
@@ -251,6 +252,8 @@ class CentralTreasuryEngine:
             raise ValueError(f"current_hlp_usd must be finite and >= 0, got {current_hlp_usd!r}")
         if not _is_finite_number(hlp_locked_usd) or float(hlp_locked_usd) < 0.0:
             raise ValueError(f"hlp_locked_usd must be finite and >= 0, got {hlp_locked_usd!r}")
+        if not _is_finite_number(hlp_recent_24h_inflow_usd) or float(hlp_recent_24h_inflow_usd) < 0.0:
+            raise ValueError(f"hlp_recent_24h_inflow_usd must be finite and >= 0, got {hlp_recent_24h_inflow_usd!r}")
 
         eq = float(equity_usd)
         ts_ms = int(now_ms if now_ms is not None else time.time() * 1000)
@@ -299,7 +302,9 @@ class CentralTreasuryEngine:
         hlp_floor_w = min(1.0, locked_hlp_usd / eq)
         hard_hlp_cap_w = min(HARD_MAX_HLP_WEIGHT, max(0.0, float(cfg.max_hlp_weight)))
         target_hlp_w = min(hard_hlp_cap_w, max(0.0, float(cfg.target_hlp_weight)))
-        daily_inflow_cap_w = cur_hlp_w + max(0.0, float(cfg.max_daily_hlp_inflow_weight))
+        recent_24h_inflow_w = min(1.0, max(0.0, float(hlp_recent_24h_inflow_usd)) / eq)
+        rem_daily_inflow_w = max(0.0, max(0.0, float(cfg.max_daily_hlp_inflow_weight)) - recent_24h_inflow_w)
+        daily_inflow_cap_w = cur_hlp_w + rem_daily_inflow_w
 
         req_margin_w = min(1.0, margin.total_required_margin_usd / eq)
         # If locked HLP alone exceeds (1 - required_margin), on-chain HLP lockup cannot be redeemed

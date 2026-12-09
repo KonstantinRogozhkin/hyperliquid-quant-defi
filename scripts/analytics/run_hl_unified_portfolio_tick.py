@@ -2435,6 +2435,11 @@ def run_unified_portfolio_tick(
         for lot in hlp_lots
         if lockup_ms > 0 and (ts_ms - int(lot["deposited_at_ms"])) < lockup_ms
     )
+    prev_hlp_24h_inflow_usd = sum(
+        float(lot["amount_usd"])
+        for lot in hlp_lots
+        if 0 <= (ts_ms - int(lot["deposited_at_ms"])) < 86_400_000
+    )
 
     treasury = CentralTreasuryEngine(cfg=eff_treasury_cfg, registry=reg)
     alloc = treasury.allocate(
@@ -2442,6 +2447,7 @@ def run_unified_portfolio_tick(
         net_positions_usd=opt_res.target_notionals_usd,
         current_hlp_usd=prev_hlp_usd,
         hlp_locked_usd=prev_hlp_locked_usd,
+        hlp_recent_24h_inflow_usd=prev_hlp_24h_inflow_usd,
         data_root=root,
         now_ms=ts_ms,
     )
