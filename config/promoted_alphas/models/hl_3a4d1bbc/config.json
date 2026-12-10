@@ -1,0 +1,11 @@
+{
+  "beta_window": 240,
+  "flow_window": 96,
+  "max_single_coin_weight": 0.25,
+  "min_history": 120,
+  "rebalance_hours": 12,
+  "target_gross": 0.85,
+  "vol_window": 120,
+  "volume_window": 168,
+  "weight_halflife": 48
+}

@@ -1,0 +1,19 @@
+{
+  "code_sha256": "3c06dede9faaafb6c3ef00a6638ca8f87b7cd6897ed181579569af6ac2ea3fc8",
+  "direction": "oi_imbalance",
+  "metrics": {
+    "btc_corr": -0.0326,
+    "fwd_1d_return": 0.0095,
+    "fwd_1d_sharpe": 25.83,
+    "novelty_deg": 55.41,
+    "oou_stressed_sharpe": 2.8673,
+    "t0_lag1h_sharpe": 3.8326,
+    "t0_stressed_sharpe": 3.5568
+  },
+  "name": "relative_liquidity_migration_carry_filter_v8",
+  "promoted_at_utc": "2026-12-10T02:32:50Z",
+  "public_id": "hl_c3cbb399",
+  "stage_verified": "forward_1d_passed",
+  "tier": "shadow",
+  "venue_mode": "hl_single_venue"
+}

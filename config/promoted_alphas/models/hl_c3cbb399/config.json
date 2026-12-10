@@ -1,0 +1,10 @@
+{
+  "beta_hours": 168,
+  "fast_hours": 48,
+  "funding_penalty": 0.6,
+  "max_single_coin_weight": 0.15,
+  "rebalance_hours": 24,
+  "signal_halflife": 36,
+  "slow_hours": 240,
+  "target_gross": 0.9
+}

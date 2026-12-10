@@ -1,0 +1,19 @@
+{
+  "code_sha256": "1365abb9a9d308654acfc8810be21699999bf862f9abc5e54a434a401d56be5d",
+  "direction": "funding_shock",
+  "metrics": {
+    "btc_corr": 0.0199,
+    "fwd_1d_return": -0.0049,
+    "fwd_1d_sharpe": -24.863,
+    "novelty_deg": 73.95,
+    "oou_stressed_sharpe": 1.4164,
+    "t0_lag1h_sharpe": 2.8878,
+    "t0_stressed_sharpe": 2.8282
+  },
+  "name": "funding_shock_volume_exhaustion_reversal_v4",
+  "promoted_at_utc": "2026-12-10T08:39:20Z",
+  "public_id": "hl_049c1af6",
+  "stage_verified": "forward_1d_passed",
+  "tier": "shadow",
+  "venue_mode": "hl_single_venue"
+}

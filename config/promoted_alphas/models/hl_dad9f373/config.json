@@ -1,0 +1,9 @@
+{
+  "beta_h": 168,
+  "max_single_coin_weight": 0.25,
+  "pullback_h": 12,
+  "rebal_h": 12,
+  "smooth_h": 18,
+  "target_gross": 0.85,
+  "trend_h": 96
+}

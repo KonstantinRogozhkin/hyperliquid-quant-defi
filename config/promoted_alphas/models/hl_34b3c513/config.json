@@ -1,0 +1,9 @@
+{
+  "beta_window": 168,
+  "max_single_coin_weight": 0.25,
+  "min_history": 72,
+  "reversal_hours": 24,
+  "volume_baseline_hours": 168,
+  "volume_recent_hours": 12,
+  "weight_halflife": 36
+}
