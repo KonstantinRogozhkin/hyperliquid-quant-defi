@@ -86,10 +86,12 @@ describe("ChangelogWorkspace & Release Timeline", () => {
     ).toBeInTheDocument();
     expect(screen.getByTestId(`changelog-entry-${LATEST_CHANGELOG_ID}`)).toBeInTheDocument();
 
-    // Dec 9 daily entry renders all 3 structured visualization blocks (breakdown, flow, comparison)
+    // Dec 9 daily entry renders all 3 animated business-friendly visualization blocks
     expect(screen.getByTestId("changelog-visuals-daily-2026-12-09")).toBeInTheDocument();
     expect(screen.getByTestId("changelog-vis-breakdown-daily-2026-12-09")).toBeInTheDocument();
-    expect(screen.getByTestId("changelog-vis-flow-daily-2026-12-09")).toBeInTheDocument();
+    const flowVis = screen.getByTestId("changelog-vis-flow-daily-2026-12-09");
+    expect(flowVis).toBeInTheDocument();
+    expect(within(flowVis).getByText("До 15% фонда")).toBeInTheDocument();
     expect(screen.getByTestId("changelog-vis-comparison-daily-2026-12-09")).toBeInTheDocument();
 
     // Quick CTA navigation from Hero
@@ -112,9 +114,9 @@ describe("ChangelogWorkspace & Release Timeline", () => {
     expect(prLink).toHaveAttribute("href", `${REPO_BASE_URL}/pull/176`);
     expect(prLink).toHaveAttribute("target", "_blank");
 
-    // Search matches content inside per-entry visualizations (e.g. HLThinSep)
+    // Search matches plain-language content inside per-entry visualizations
     await user.clear(search);
-    await user.type(search, "HLThinSep");
+    await user.type(search, "Основной пул");
     expect(screen.getByTestId("changelog-entry-daily-2026-12-09")).toBeInTheDocument();
 
     // Unmatched query shows actionable empty state & reset restores full timeline
