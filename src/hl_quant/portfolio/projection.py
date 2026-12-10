@@ -45,6 +45,7 @@ XS_MOMENTUM_CLUSTER_SLEEVES: tuple[str, ...] = (
     "xs_session_vol_paper",
     "xs_clv_pressure_paper",
     "xs_funding_vr_paper",
+    "promoted_alpha_pool_paper",
 )
 
 SLEEVE_RISK_CLUSTERS: dict[str, str] = {

@@ -333,3 +333,20 @@ boros_sandbox:
   # when Boros holds >=2 active locked-ROE spread positions with positive expected ROE.
   boros_sandbox_weight_cap: 0.05
   boros_sandbox_min_open_positions: 2
+
+promoted_alpha_pool_graduation:
+  # Fail-closed 3-stage Autopilot graduation for daily promoted participant strategies:
+  # Shadow (0%) -> Sandbox (48h+, <=6% NAV) -> Core (168h+, <=15% NAV).
+  sandbox_weight_cap: 0.06
+  core_weight_cap: 0.15
+  min_active_models: 3
+  sandbox_min_models: 2
+  sandbox_min_hours: 48.0
+  sandbox_min_sharpe: 0.50
+  sandbox_max_dd_pct: 4.0
+  sandbox_max_abs_btc_beta: 0.20
+  core_min_models: 3
+  core_min_hours: 168.0
+  core_min_sharpe: 1.00
+  core_max_dd_pct: 3.5
+  core_max_abs_btc_beta: 0.15

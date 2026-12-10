@@ -3500,6 +3500,8 @@ def _emit_live_health_and_rl_metrics(
     promoted_active = 0.0
     promoted_quarantined = 0.0
     promoted_netting_pct = 0.0
+    promoted_grad_stage = 0.0
+    promoted_grad_cap_pct = 0.0
     mm_fresh_cal = 0.0
     ap_idle_weight = 0.0
     ledger_mb = 0.0
@@ -3530,6 +3532,9 @@ def _emit_live_health_and_rl_metrics(
             promoted_active = float(_num(pool_doc.get("active_models")) or 0.0)
             promoted_quarantined = float(_num(pool_doc.get("quarantined_models")) or 0.0)
             promoted_netting_pct = float(_num(pool_doc.get("internal_netting_pct")) or 0.0)
+            grad_doc = pool_doc.get("graduation") if isinstance(pool_doc.get("graduation"), dict) else {}
+            promoted_grad_stage = float(_num(grad_doc.get("stage_code")) or 0.0)
+            promoted_grad_cap_pct = float(_num(grad_doc.get("cap_weight_pct")) or 0.0)
 
         ap_doc = _read_optional_json(root / "hl_autopilot" / "state.json")
         if isinstance(ap_doc, dict):
@@ -3593,6 +3598,16 @@ def _emit_live_health_and_rl_metrics(
         "hl_promoted_alpha_pool_internal_netting_pct",
         promoted_netting_pct,
         help_text="Internal cross-model netting efficiency (%) inside the promoted neutral alpha pool",
+    )
+    b.emit(
+        "hl_promoted_alpha_pool_graduation_stage",
+        promoted_grad_stage,
+        help_text="Autopilot graduation stage of promoted_alpha_pool_paper (0=shadow, 1=sandbox, 2=core)",
+    )
+    b.emit(
+        "hl_promoted_alpha_pool_autopilot_cap_pct",
+        promoted_grad_cap_pct,
+        help_text="Effective Autopilot capital allocation cap (%) unlocked for promoted_alpha_pool_paper",
     )
     b.emit(
         "hl_mm_fresh_calibrated_coins",

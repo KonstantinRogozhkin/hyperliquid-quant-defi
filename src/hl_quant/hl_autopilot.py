@@ -92,6 +92,7 @@ SLEEVE_REBALANCE_COST_BPS: dict[str, float] = {
     "xs_session_vol_paper": 2.5,
     "xs_clv_pressure_paper": 2.5,
     "xs_funding_vr_paper": 2.5,
+    "promoted_alpha_pool_paper": 2.5,
     "hip3_paper": 0.5,
     "cex_dex_paper": 2.5,
     "cross_dex_paper": 2.0,
@@ -113,6 +114,7 @@ DEFAULT_BASE_WEIGHTS: dict[str, float] = {
     "xs_session_vol_paper": 0.20,
     "xs_clv_pressure_paper": 0.16,
     "xs_funding_vr_paper": 0.16,
+    "promoted_alpha_pool_paper": 0.12,
     "tier0_lending_reserve": 0.10,
     "hlp_savings_reserve": 0.09,
     "crisis_cta": 0.05,
@@ -132,6 +134,7 @@ SLEEVE_CATEGORY: dict[str, str] = {
     "xs_session_vol_paper": "Market Neutral (XS-SV)",
     "xs_clv_pressure_paper": "Market Neutral (XS-CLV)",
     "xs_funding_vr_paper": "Market Neutral (XS-FVR)",
+    "promoted_alpha_pool_paper": "Market Neutral (Promoted Pool)",
     "mm_as_sleeve": "Market Making (AS)",
     "metamodel_paper": "Market Neutral (Obs)",
     "tier0_lending_reserve": "Savings / Tier-0 Lending",
@@ -219,6 +222,18 @@ def _default_boros_sandbox_weight_cap() -> float:
 
 def _default_boros_sandbox_min_open_positions() -> int:
     return _load_boros_sandbox_yaml_defaults()[1]
+
+
+def _load_promoted_pool_graduation_yaml_defaults(config_root: Path | None = None) -> dict[str, Any]:
+    """Read declarative ``promoted_alpha_pool_graduation`` policy from ``config/strategies/autopilot.yaml``."""
+    from hl_quant.hl_promoted_alpha_pool import load_promoted_pool_graduation_policy
+
+    pol = load_promoted_pool_graduation_policy(config_root=config_root)
+    return asdict(pol)
+
+
+def _default_promoted_pool_grad_field(field_name: str) -> Any:
+    return _load_promoted_pool_graduation_yaml_defaults()[field_name]
 
 
 @dataclass(frozen=True, slots=True)
@@ -364,6 +379,20 @@ class AutopilotConfig:
     max_xs_clv_pressure_weight: float = 0.25  # HyperCore LIQ30 14d CLV Bar-Pressure dispersion cap
     max_xs_funding_vr_weight: float = 0.25  # HyperCore LIQ30 30d Funding-Vol + 14d Variance-Ratio cap
     max_xs_cluster_weight: float = 0.0  # > 0 (e.g. 0.25) caps combined weight across all xs_momentum_cluster sleeves
+    # Fail-closed 3-stage Autopilot graduation for promoted_alpha_pool_paper: Shadow (0%) -> Sandbox (48h+) -> Core (168h+)
+    promoted_pool_sandbox_weight_cap: float = field(default_factory=lambda: float(_default_promoted_pool_grad_field("sandbox_weight_cap")))
+    promoted_pool_core_weight_cap: float = field(default_factory=lambda: float(_default_promoted_pool_grad_field("core_weight_cap")))
+    promoted_pool_min_active_models: int = field(default_factory=lambda: int(_default_promoted_pool_grad_field("min_active_models")))
+    promoted_pool_sandbox_min_models: int = field(default_factory=lambda: int(_default_promoted_pool_grad_field("sandbox_min_models")))
+    promoted_pool_sandbox_min_hours: float = field(default_factory=lambda: float(_default_promoted_pool_grad_field("sandbox_min_hours")))
+    promoted_pool_sandbox_min_sharpe: float = field(default_factory=lambda: float(_default_promoted_pool_grad_field("sandbox_min_sharpe")))
+    promoted_pool_sandbox_max_dd_pct: float = field(default_factory=lambda: float(_default_promoted_pool_grad_field("sandbox_max_dd_pct")))
+    promoted_pool_sandbox_max_abs_btc_beta: float = field(default_factory=lambda: float(_default_promoted_pool_grad_field("sandbox_max_abs_btc_beta")))
+    promoted_pool_core_min_models: int = field(default_factory=lambda: int(_default_promoted_pool_grad_field("core_min_models")))
+    promoted_pool_core_min_hours: float = field(default_factory=lambda: float(_default_promoted_pool_grad_field("core_min_hours")))
+    promoted_pool_core_min_sharpe: float = field(default_factory=lambda: float(_default_promoted_pool_grad_field("core_min_sharpe")))
+    promoted_pool_core_max_dd_pct: float = field(default_factory=lambda: float(_default_promoted_pool_grad_field("core_max_dd_pct")))
+    promoted_pool_core_max_abs_btc_beta: float = field(default_factory=lambda: float(_default_promoted_pool_grad_field("core_max_abs_btc_beta")))
     # Crisis-CTA v2/v3 (expanded liquid crypto + PAXG + HIP-3 GrowthMacro9, cov vol-targeting, Donchian blend, ATR Chandelier)
     cta_universe: tuple[str, ...] = CTA_UNIVERSE
     cta_tsmom_horizons: tuple[int, ...] = (10, 20, 40)
@@ -1625,12 +1654,16 @@ def collect_desk_sleeve_metrics(
     xsclv_rets, xsclv_rets_dt = _read_sleeve_tick_returns_with_dt(data_root / "hl_xs_clv_pressure_paper" / "ticks.parquet")
     xsfvr_st = _read_json(data_root / "hl_xs_funding_vr_paper" / "state.json")
     xsfvr_rets, xsfvr_rets_dt = _read_sleeve_tick_returns_with_dt(data_root / "hl_xs_funding_vr_paper" / "ticks.parquet")
+    pap_st = _read_json(data_root / "hl_promoted_alpha_pool_paper" / "state.json")
+    pap_ticks_path = data_root / "hl_promoted_alpha_pool_paper" / "ticks.parquet"
+    pap_rets, pap_rets_dt = _read_sleeve_tick_returns_with_dt(pap_ticks_path)
     for xs_name, s_doc, s_rets, s_dts, venue_lbl in (
         ("xsec_alpha_paper", xs_st, xs_rets, xs_rets_dt, "HyperCore Cross-Sectional Alpha"),
         ("xs_funding_shock_paper", xsfs_st, xsfs_rets, xsfs_rets_dt, "HyperCore XS Funding-Shock"),
         ("xs_session_vol_paper", xssv_st, xssv_rets, xssv_rets_dt, "HyperCore XS Session/Vol"),
         ("xs_clv_pressure_paper", xsclv_st, xsclv_rets, xsclv_rets_dt, "HyperCore XS CLV-14"),
         ("xs_funding_vr_paper", xsfvr_st, xsfvr_rets, xsfvr_rets_dt, "HyperCore XS Funding-VR"),
+        ("promoted_alpha_pool_paper", pap_st, pap_rets, pap_rets_dt, "HyperCore Promoted Neutral Alpha Pool"),
     ):
         if s_doc:
             xs_pos = s_doc.get("positions") if isinstance(s_doc.get("positions"), dict) else {}
@@ -1660,6 +1693,18 @@ def collect_desk_sleeve_metrics(
                 "returns_dt_hours": s_dts,
                 "venue": venue_lbl,
             }
+            if xs_name == "promoted_alpha_pool_paper":
+                from hl_quant.hl_promoted_alpha_pool import (
+                    _read_sleeve_tick_metrics,
+                    build_promoted_alphas_view,
+                )
+
+                pool_view = build_promoted_alphas_view(data_root)
+                pap_tm = _read_sleeve_tick_metrics(pap_ticks_path)
+                out[xs_name]["pool_summary"] = pool_view
+                out[xs_name]["pool_tick_metrics"] = pap_tm
+                out[xs_name]["sleeve_live_hours"] = pap_tm.get("clean_live_hours", 0.0)
+                out[xs_name]["pool_integrity_errors"] = list(pool_view.get("integrity_errors") or [])
 
     # 5. Live HLP & Tier-0 Stable Lending Reserve benchmark APRs
     ys = _read_json(data_root / "hl_hyperevm_yield_stack" / "snapshot.json")
@@ -1829,6 +1874,7 @@ def collect_desk_sleeve_metrics(
         "xs_session_vol_paper": data_root / "hl_xs_session_vol_paper" / "ticks.parquet",
         "xs_clv_pressure_paper": data_root / "hl_xs_clv_pressure_paper" / "ticks.parquet",
         "xs_funding_vr_paper": data_root / "hl_xs_funding_vr_paper" / "ticks.parquet",
+        "promoted_alpha_pool_paper": pap_ticks_path,
         "metamodel_paper": data_root / "hl_metamodel" / "ticks.parquet",
         "mm_as_sleeve": mm_as_dir / "ticks.parquet",
     }
@@ -1845,6 +1891,7 @@ def collect_desk_sleeve_metrics(
         "xs_session_vol_paper": xssv_st,
         "xs_clv_pressure_paper": xsclv_st,
         "xs_funding_vr_paper": xsfvr_st,
+        "promoted_alpha_pool_paper": pap_st,
         "metamodel_paper": mm_st,
         "mm_as_sleeve": mm_as_doc,
     }
@@ -2018,6 +2065,47 @@ def _is_boros_sandbox_eligible(info: dict[str, Any] | None, cfg: AutopilotConfig
     return exp_roe > 0.0
 
 
+def _promoted_pool_graduation_policy(cfg: AutopilotConfig) -> Any:
+    """Build :class:`PromotedPoolGraduationPolicy` from ``AutopilotConfig`` fields."""
+    from hl_quant.hl_promoted_alpha_pool import PromotedPoolGraduationPolicy
+
+    sb_cap = min(0.25, max(0.0, float(cfg.promoted_pool_sandbox_weight_cap)))
+    core_cap = min(0.35, max(sb_cap, float(cfg.promoted_pool_core_weight_cap)))
+    return PromotedPoolGraduationPolicy(
+        sandbox_weight_cap=sb_cap,
+        core_weight_cap=core_cap,
+        min_active_models=max(1, int(cfg.promoted_pool_min_active_models)),
+        sandbox_min_models=max(1, int(cfg.promoted_pool_sandbox_min_models)),
+        sandbox_min_hours=max(24.0, float(cfg.promoted_pool_sandbox_min_hours)),
+        sandbox_min_sharpe=float(cfg.promoted_pool_sandbox_min_sharpe),
+        sandbox_max_dd_pct=max(0.5, float(cfg.promoted_pool_sandbox_max_dd_pct)),
+        sandbox_max_abs_btc_beta=max(0.05, float(cfg.promoted_pool_sandbox_max_abs_btc_beta)),
+        core_min_models=max(1, int(cfg.promoted_pool_core_min_models)),
+        core_min_hours=max(float(cfg.promoted_pool_sandbox_min_hours), float(cfg.promoted_pool_core_min_hours)),
+        core_min_sharpe=float(cfg.promoted_pool_core_min_sharpe),
+        core_max_dd_pct=max(0.5, float(cfg.promoted_pool_core_max_dd_pct)),
+        core_max_abs_btc_beta=max(0.05, float(cfg.promoted_pool_core_max_abs_btc_beta)),
+    )
+
+
+def _evaluate_promoted_pool_for_autopilot(
+    info: dict[str, Any] | None,
+    cfg: AutopilotConfig,
+) -> dict[str, Any]:
+    """Evaluate strict fail-closed Shadow (0%) -> Sandbox (48h+) -> Core (168h+) graduation for Autopilot."""
+    from hl_quant.hl_promoted_alpha_pool import evaluate_promoted_pool_graduation
+
+    s_info = info if isinstance(info, dict) else {}
+    p_summary = s_info.get("pool_summary") if isinstance(s_info.get("pool_summary"), dict) else None
+    t_metrics = s_info.get("pool_tick_metrics") if isinstance(s_info.get("pool_tick_metrics"), dict) else None
+    return evaluate_promoted_pool_graduation(
+        p_summary,
+        s_info,
+        policy=_promoted_pool_graduation_policy(cfg),
+        tick_metrics=t_metrics,
+    )
+
+
 def _compute_sleeve_hard_cap(
     name: str,
     sleeves: dict[str, dict[str, Any]],
@@ -2064,6 +2152,9 @@ def _compute_sleeve_hard_cap(
         base_cap = min(base_cap, cfg.max_xs_clv_pressure_weight)
     elif name == "xs_funding_vr_paper":
         base_cap = min(base_cap, cfg.max_xs_funding_vr_weight)
+    elif name == "promoted_alpha_pool_paper":
+        pap_grad_cap = _evaluate_promoted_pool_for_autopilot(sleeves.get("promoted_alpha_pool_paper"), cfg)
+        base_cap = min(base_cap, float(pap_grad_cap["cap_weight"]))
     elif name == "hip3_paper":
         base_cap = min(base_cap, cfg.max_hip3_weight)
     if name == "spot_perp_paper" and internal_hlp_share > 1e-6:
@@ -2109,6 +2200,17 @@ def _compute_sleeve_hard_cap(
                     )
             elif name == "boros_paper" and eff_rc <= 0.0 and _is_boros_sandbox_eligible(s_info, cfg):
                 eff_rc = min(cfg.boros_sandbox_weight_cap, base_cap)
+            elif name == "promoted_alpha_pool_paper":
+                pap_grad_rd = _evaluate_promoted_pool_for_autopilot(s_info, cfg)
+                pap_cap_rd = float(pap_grad_rd["cap_weight"])
+                if pap_cap_rd <= 0.0:
+                    eff_rc = 0.0
+                elif eff_rc <= 0.0 or pap_grad_rd.get("stage") == "core":
+                    # Graduated 48h+ Sandbox or 168h+ Core pool is governed by its strict graduation cap,
+                    # not zeroed out by generic <7d analytics age ("observation").
+                    eff_rc = min(pap_cap_rd, base_cap)
+                else:
+                    eff_rc = min(eff_rc, pap_cap_rd, base_cap)
             elif eff_rc > 0.0 and tier_lc != "observation":
                 if (
                     name == "micro_alpha_paper"
@@ -2591,6 +2693,7 @@ _EVENT_ALPHA_SLEEVES: frozenset[str] = frozenset(
         "xs_session_vol_paper",
         "xs_clv_pressure_paper",
         "xs_funding_vr_paper",
+        "promoted_alpha_pool_paper",
     }
 )
 
@@ -2601,6 +2704,7 @@ _XSEC_ALPHA_SLEEVES: frozenset[str] = frozenset(
         "xs_session_vol_paper",
         "xs_clv_pressure_paper",
         "xs_funding_vr_paper",
+        "promoted_alpha_pool_paper",
     }
 )
 
@@ -2620,6 +2724,7 @@ _PORTABLE_ALPHA_VOL_FLOOR_PCT: dict[str, float] = {
     "xsec_alpha_paper": 12.5,
     "xs_clv_pressure_paper": 11.5,
     "xs_funding_vr_paper": 10.5,
+    "promoted_alpha_pool_paper": 11.0,
     "crisis_cta": 12.0,
     "cex_dex_paper": 1.8,
     "hyperevm_yield_stack": 1.2,
@@ -3612,6 +3717,7 @@ def compute_autopilot_target_weights(
         "xs_session_vol_paper",
         "xs_clv_pressure_paper",
         "xs_funding_vr_paper",
+        "promoted_alpha_pool_paper",
         "mm_as_sleeve",
         "metamodel_paper",
     ]
@@ -3704,6 +3810,10 @@ def compute_autopilot_target_weights(
             h3_start_v = _f(info.get("starting_capital_usd"), 0.0)
             if h3_closed < cfg.hip3_min_closed_trades or (h3_start_v > 0.0 and h3_eq_v <= h3_start_v):
                 continue
+        if name == "promoted_alpha_pool_paper":
+            pap_grad = _evaluate_promoted_pool_for_autopilot(info, cfg)
+            if float(pap_grad["cap_weight"]) <= 0.0:
+                continue
         rc_val, tier, has_rd_meta = _extract_readiness_meta(info)
         if cfg.enforce_readiness_caps or has_rd_meta:
             pos_cnt = int(_f(info.get("positions_count"), 0.0))
@@ -3718,6 +3828,10 @@ def compute_autopilot_target_weights(
             )
             if is_obs:
                 boros_sandbox_obs = name == "boros_paper" and _is_boros_sandbox_eligible(info, cfg)
+                pap_grad_obs = (
+                    name == "promoted_alpha_pool_paper"
+                    and float(_evaluate_promoted_pool_for_autopilot(info, cfg)["cap_weight"]) > 0.0
+                )
                 ma_healthy_obs = (
                     name == "micro_alpha_paper"
                     and cfg.min_micro_alpha_weight > 0.0
@@ -3733,7 +3847,7 @@ def compute_autopilot_target_weights(
                     and (pos_cnt > 0 or _f(info.get("equity_usd")) > _f(info.get("starting_capital_usd"), 1e18))
                     and _f(info.get("trailing_dd_pct")) < cfg.sleeve_dd_stop_pct
                 )
-                if not sa_healthy_obs and not ma_healthy_obs and not boros_sandbox_obs:
+                if not sa_healthy_obs and not ma_healthy_obs and not boros_sandbox_obs and not pap_grad_obs:
                     if pos_cnt == 0 or tier == "observation" or (rc_val is not None and float(rc_val) <= 0.0):
                         continue
         eligible_mn.append(name)
@@ -3810,6 +3924,7 @@ def compute_autopilot_target_weights(
             "xs_session_vol_paper": 0.0,
             "xs_clv_pressure_paper": 0.0,
             "xs_funding_vr_paper": 0.0,
+            "promoted_alpha_pool_paper": 0.0,
             "mm_as_sleeve": 0.0,
             "metamodel_paper": 0.0,
             "tier0_lending_reserve": round(tier0_w, 4),
@@ -4054,6 +4169,7 @@ def compute_autopilot_target_weights(
         "xs_session_vol_paper": 0.0,
         "xs_clv_pressure_paper": 0.0,
         "xs_funding_vr_paper": 0.0,
+        "promoted_alpha_pool_paper": 0.0,
         "mm_as_sleeve": 0.0,
         "metamodel_paper": 0.0,
         "tier0_lending_reserve": tier0_w,
@@ -4269,6 +4385,7 @@ def compute_autopilot_target_weights(
                 "xs_session_vol_paper",
                 "xs_clv_pressure_paper",
                 "xs_funding_vr_paper",
+                "promoted_alpha_pool_paper",
             ):
                 xs_info = sleeves.get(n) or {}
                 xs_healthy = _is_healthy_sleeve(n, 0.98)
@@ -4278,6 +4395,7 @@ def compute_autopilot_target_weights(
                     "xs_session_vol_paper": cfg.min_xs_session_vol_weight,
                     "xs_clv_pressure_paper": cfg.min_xs_clv_pressure_weight,
                     "xs_funding_vr_paper": cfg.min_xs_funding_vr_weight,
+                    "promoted_alpha_pool_paper": 0.0,
                 }[n]
                 if xs_healthy:
                     if xs_floor_cfg > 0.0:
@@ -5306,6 +5424,7 @@ def run_autopilot_tick(
                 "xs_session_vol_paper": "xs_session_vol_paper",
                 "xs_clv_pressure_paper": "xs_clv_pressure_paper",
                 "xs_funding_vr_paper": "xs_funding_vr_paper",
+                "promoted_alpha_pool_paper": "promoted_alpha_pool_paper",
                 "metamodel": "metamodel_paper",
             }
             for s_row in (
@@ -6195,6 +6314,7 @@ def run_autopilot_tick(
         "xs_session_vol_paper",
         "xs_clv_pressure_paper",
         "xs_funding_vr_paper",
+        "promoted_alpha_pool_paper",
         "mm_as_sleeve",
         "metamodel_paper",
         "crisis_cta",
@@ -6274,6 +6394,11 @@ def run_autopilot_tick(
         eff_cfg.max_xs_cluster_weight > 0.0
         and actual_xs_cluster_w > eff_cfg.max_xs_cluster_weight + 0.005
     )
+    pap_grad_tick = _evaluate_promoted_pool_for_autopilot(sleeves.get("promoted_alpha_pool_paper"), eff_cfg)
+    pap_grad_cap_tick = float(pap_grad_tick["cap_weight"])
+    promoted_pool_cap_breach = bool(
+        actual_weights.get("promoted_alpha_pool_paper", 0.0) > pap_grad_cap_tick + 0.005
+    )
     dd_stop_breach = bool(
         cfg.enable_sleeve_dd_brake
         and any(
@@ -6318,6 +6443,8 @@ def run_autopilot_tick(
         emergency_breach_triggers.append("hlp_cap")
     if xs_cluster_cap_breach:
         emergency_breach_triggers.append("xs_cluster_cap")
+    if promoted_pool_cap_breach:
+        emergency_breach_triggers.append("promoted_pool_cap")
     if dd_stop_breach:
         emergency_breach_triggers.append("sleeve_dd_stop")
     if cusum_quarantine_breach:
@@ -6332,7 +6459,14 @@ def run_autopilot_tick(
     )
     soft_cap_breach = bool(
         cfg.enable_scoped_cap_remediation
-        and (cta_cap_breach or hlp_cap_breach or xs_cluster_cap_breach or dd_stop_breach or cusum_quarantine_breach)
+        and (
+            cta_cap_breach
+            or hlp_cap_breach
+            or xs_cluster_cap_breach
+            or promoted_pool_cap_breach
+            or dd_stop_breach
+            or cusum_quarantine_breach
+        )
         and not risk_emergency_breach
     )
 
@@ -6389,6 +6523,7 @@ def run_autopilot_tick(
                         "xs_session_vol_paper",
                         "xs_clv_pressure_paper",
                         "xs_funding_vr_paper",
+                        "promoted_alpha_pool_paper",
                         "cross_dex_paper",
                     )
                     or (k == "cex_dex_paper" and cfg.min_healthy_cex_dex_weight > 0.0)
@@ -6536,6 +6671,7 @@ def run_autopilot_tick(
         "xs_session_vol_paper",
         "xs_clv_pressure_paper",
         "xs_funding_vr_paper",
+        "promoted_alpha_pool_paper",
         "mm_as_sleeve",
         "metamodel_paper",
     )
@@ -6730,6 +6866,7 @@ def run_autopilot_tick(
                     ("crisis_cta", cta_cap_breach),
                     ("hlp_savings_reserve", hlp_cap_breach),
                     ("spot_perp_paper", hlp_cap_breach),
+                    ("promoted_alpha_pool_paper", promoted_pool_cap_breach),
                 )
                 if breached
             }
@@ -7113,6 +7250,11 @@ def run_autopilot_tick(
                     scoped, max_xs_cluster_weight=eff_cfg.max_xs_cluster_weight
                 )
                 freed_w += xs_cut
+            if promoted_pool_cap_breach:
+                cur_pap = max(0.0, _f(scoped.get("promoted_alpha_pool_paper"), 0.0))
+                if cur_pap > pap_grad_cap_tick + 1e-6:
+                    scoped["promoted_alpha_pool_paper"] = pap_grad_cap_tick
+                    freed_w += cur_pap - pap_grad_cap_tick
             if dd_stop_breach:
                 for sk in list(scoped.keys()):
                     if sk in ("tier0_lending_reserve", "hlp_savings_reserve", "hyperevm_yield_stack"):
@@ -7152,6 +7294,8 @@ def run_autopilot_tick(
                 "crisis_cta": max(0.0, float(eff_cfg.max_directional_weight)),
                 "hyperevm_yield_stack": _effective_yield_stack_cap(eff_cfg, t0_info_sc_p),
             }
+            if promoted_pool_cap_breach:
+                sc_caps["promoted_alpha_pool_paper"] = pap_grad_cap_tick
             if cusum_quarantine_breach:
                 for qk in quarantined_sleeves_set:
                     if qk not in ("tier0_lending_reserve", "hlp_savings_reserve", "hyperevm_yield_stack"):
@@ -8605,6 +8749,11 @@ def run_autopilot_tick(
     pa_telemetry["cum_overlay_opp_cost_usd"] = round(_f(state.get("cum_portable_alpha_opp_cost_usd"), 0.0), 4)
     pa_telemetry["cum_overlay_rebal_cost_usd"] = round(_f(state.get("cum_portable_alpha_rebal_cost_usd"), 0.0), 4)
     state["risk_telemetry"]["portable_alpha"] = pa_telemetry
+    state["risk_telemetry"]["promoted_alpha_pool_graduation"] = {
+        **pap_grad_tick,
+        "autopilot_actual_weight_pct": round(actual_weights.get("promoted_alpha_pool_paper", 0.0) * 100.0, 2),
+        "autopilot_target_weight_pct": round(target_weights.get("promoted_alpha_pool_paper", 0.0) * 100.0, 2),
+    }
     state["risk_telemetry"]["capital_efficiency"] = {
         **cap_eff_post.to_dict(),
         "yield_bearing_margin_enabled": bool(cfg.enable_yield_bearing_margin_collateral),

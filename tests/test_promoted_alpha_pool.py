@@ -9,6 +9,7 @@ from typing import Any
 
 from fastapi.testclient import TestClient
 import numpy as np
+import pandas as pd
 import pytest
 
 from hl_quant import hl_promoted_alpha_pool as pool
@@ -951,3 +952,411 @@ def test_promoted_alphas_view_immediately_supersedes_stale_empty_pool_summary(tm
     assert view_empty["total_models"] == 0
     assert view_empty["models"] == []
     assert view_empty["internal_netting_pct"] == 0.0
+    assert view_empty["graduation"]["stage"] == "shadow"
+    assert view_empty["graduation"]["cap_weight"] == 0.0
+
+
+def test_per_model_tier_ladder_shadow_to_sandbox_48h_to_core_168h_fail_closed() -> None:
+    """Per-model live tracker promotes shadow -> sandbox at 48h+ and -> core at 168h+, failing closed on weak metrics."""
+    pol = pool.PromotedAlphaPolicy()
+    assert pol.live_promote_sandbox_min_hours == 48
+    assert pol.live_promote_core_min_hours == 168
+    entry = pool.PromotedAlphaEntry(
+        public_id="hl_grad01",
+        name="grad_model_v1",
+        direction="funding_shock",
+        venue_mode="hl_single_venue",
+        tier="shadow",
+        status="active",
+        code_sha256="a" * 64,
+        promoted_at_utc="2026-12-09T00:00:00Z",
+        stage_verified="forward_1d_passed",
+        source=CLV_8FEAT_STRATEGY,
+    )
+    rng = np.random.default_rng(123)
+    base_ms = 1_796_800_000_000
+    base_weights = {"BTC": 0.5, "ETH": -0.5}
+
+    def _run_hours(n_hours: int, *, drift: float, flat_btc: bool = False) -> dict[str, Any]:
+        rec: dict[str, Any] = {}
+        px_btc = 100.0
+        px_eth = 100.0
+        for h in range(n_hours + 1):
+            ts = base_ms + h * 3_600_000
+            if h > 0:
+                btc_step = 0.0 if flat_btc else float(rng.normal(0.0, 0.004))
+                # Strategy is long BTC / short ETH; add positive alpha drift independent of BTC
+                eth_step = btc_step - (drift + float(rng.normal(0.0, 0.0012)))
+                px_btc *= 1.0 + btc_step
+                px_eth *= 1.0 + eth_step
+            rec = pool._update_model_tracker_entry(
+                rec,
+                entry=entry,
+                new_weights=base_weights,
+                latest_prices={"BTC": px_btc, "ETH": px_eth},
+                latest_rates={"BTC": 0.0, "ETH": 0.0},
+                now_ms=ts,
+                policy=pol,
+                runtime_error=None,
+            )
+        return rec
+
+    # 1. At 36h (< 48h): must remain shadow
+    r36 = _run_hours(36, drift=0.0012)
+    assert r36["effective_tier"] == "shadow"
+
+    # 2. At 50h with flat BTC (live_btc_corr is None): fail closed -> stays shadow
+    r50_flat_btc = _run_hours(50, drift=0.0012, flat_btc=True)
+    assert r50_flat_btc["live_btc_corr"] is None
+    assert r50_flat_btc["effective_tier"] == "shadow"
+
+    # 3. At 50h with positive drift, finite low BTC corr, low DD -> promotes to sandbox
+    r50_ok = _run_hours(50, drift=0.0012)
+    assert r50_ok["quarantined"] is False
+    assert r50_ok["live_sharpe"] is not None and r50_ok["live_sharpe"] >= 0.50
+    assert r50_ok["live_btc_corr"] is not None and abs(r50_ok["live_btc_corr"]) <= 0.20
+    assert r50_ok["effective_tier"] == "sandbox"
+
+    # 4. At 175h with strong positive drift -> promotes to core
+    r175_ok = _run_hours(175, drift=0.0012)
+    assert r175_ok["quarantined"] is False
+    assert r175_ok["live_sharpe"] is not None and r175_ok["live_sharpe"] >= 1.00
+    assert r175_ok["live_btc_corr"] is not None and abs(r175_ok["live_btc_corr"]) <= 0.15
+    assert r175_ok["effective_tier"] == "core"
+
+    # 5. Sparse outage ticks (3 ticks spaced 24h apart -> live_hours=48h, obs=2) must NOT promote
+    rec_sparse: dict[str, Any] = {}
+    for idx in range(3):
+        rec_sparse = pool._update_model_tracker_entry(
+            rec_sparse,
+            entry=entry,
+            new_weights=base_weights,
+            latest_prices={"BTC": 100.0 + idx * 1.0, "ETH": 100.0 - idx * 0.5},
+            latest_rates={"BTC": 0.0, "ETH": 0.0},
+            now_ms=base_ms + idx * 24 * 3_600_000,
+            policy=pol,
+            runtime_error=None,
+        )
+    assert rec_sparse["effective_tier"] == "shadow"
+
+
+def test_promoted_pool_graduation_yaml_and_autopilot_config_defaults() -> None:
+    """autopilot.yaml declares promoted_alpha_pool_graduation defaults and AutopilotConfig loads them."""
+    from hl_quant import hl_autopilot as ap
+
+    pol = pool.load_promoted_pool_graduation_policy()
+    assert pol.sandbox_weight_cap == pytest.approx(0.06)
+    assert pol.core_weight_cap == pytest.approx(0.15)
+    assert pol.sandbox_min_hours == pytest.approx(48.0)
+    assert pol.core_min_hours == pytest.approx(168.0)
+    assert pol.min_active_models == 3
+    assert pol.sandbox_min_models == 2
+    assert pol.core_min_models == 3
+
+    cfg = ap.AutopilotConfig()
+    assert cfg.promoted_pool_sandbox_weight_cap == pytest.approx(0.06)
+    assert cfg.promoted_pool_core_weight_cap == pytest.approx(0.15)
+    assert cfg.promoted_pool_sandbox_min_hours == pytest.approx(48.0)
+    assert cfg.promoted_pool_core_min_hours == pytest.approx(168.0)
+    assert "promoted_alpha_pool_paper" in ap.XS_MOMENTUM_CLUSTER_SLEEVES
+
+
+def test_autopilot_tiered_graduation_shadow_zero_sandbox_6pct_core_15pct_and_fail_closed() -> None:
+    """Autopilot keeps Shadow at 0%, unlocks <=6% in Sandbox (48h+), <=15% in Core (168h+), and fails closed."""
+    from hl_quant import hl_autopilot as ap
+
+    rng = np.random.default_rng(77)
+
+    def _steady_rets(n: int, mean: float = 0.0005, sd: float = 0.0012) -> tuple[list[float], list[float]]:
+        r = (mean + rng.normal(0.0, sd, size=n)).tolist()
+        return r, [1.0] * n
+
+    def _pool_summary(tiers: list[str], *, integrity_errors: list[str] | None = None) -> dict[str, Any]:
+        return {
+            "active_models": len(tiers),
+            "quarantined_models": 0,
+            "integrity_errors": list(integrity_errors or []),
+            "models": [
+                {
+                    "public_id": f"hl_m{i}",
+                    "effective_tier": tier,
+                    "status": "active",
+                    "quarantined": False,
+                    "active_signal": True,
+                }
+                for i, tier in enumerate(tiers)
+            ],
+        }
+
+    sp_rets, sp_dts = _steady_rets(180, mean=0.00012, sd=0.0003)
+    sa_rets, sa_dts = _steady_rets(180, mean=0.00025, sd=0.0008)
+    base_sleeves: dict[str, dict[str, Any]] = {
+        "spot_perp_paper": {
+            "active": True,
+            "equity_usd": 102_000.0,
+            "starting_capital_usd": 100_000.0,
+            "positions_count": 4,
+            "deployed_frac": 0.80,
+            "apr_pct": 10.0,
+            "returns": sp_rets,
+            "returns_dt_hours": sp_dts,
+        },
+        "stat_arb_paper": {
+            "active": True,
+            "equity_usd": 103_000.0,
+            "starting_capital_usd": 100_000.0,
+            "positions_count": 3,
+            "deployed_frac": 0.70,
+            "returns": sa_rets,
+            "returns_dt_hours": sa_dts,
+        },
+        "tier0_lending_reserve": {"active": True, "apr_pct": 5.5},
+        "hlp_savings_reserve": {"active": True, "apr_pct": 10.0},
+    }
+
+    # 1. Shadow (< 48h or all models still shadow) -> strictly 0% even with enforce_readiness_caps=False
+    r20, dt20 = _steady_rets(20, mean=0.0008, sd=0.0010)
+    pap_shadow = {
+        "active": True,
+        "equity_usd": 50_600.0,
+        "starting_capital_usd": 50_000.0,
+        "positions_count": 8,
+        "deployed_frac": 0.55,
+        "net_btc_beta": 0.04,
+        "trailing_dd_pct": 0.4,
+        "returns": r20,
+        "returns_dt_hours": dt20,
+        "pool_summary": _pool_summary(["shadow", "shadow", "shadow", "shadow"]),
+    }
+    cfg_no_rd = ap.AutopilotConfig(enforce_readiness_caps=False, use_ledoit_wolf_shrinkage=True)
+    w_shadow = ap.compute_autopilot_target_weights(
+        {**base_sleeves, "promoted_alpha_pool_paper": pap_shadow}, cta_active=False, cfg=cfg_no_rd
+    )
+    assert w_shadow["promoted_alpha_pool_paper"] == 0.0
+
+    # 2. Sandbox (56h+, 2 sandbox + 2 shadow active models, positive equity, Sharpe>=0.5, DD<4%, |beta|<=0.20)
+    r56, dt56 = _steady_rets(56, mean=0.0008, sd=0.0010)
+    pap_sandbox = {
+        "active": True,
+        "equity_usd": 51_400.0,
+        "starting_capital_usd": 50_000.0,
+        "positions_count": 8,
+        "deployed_frac": 0.55,
+        "net_btc_beta": 0.05,
+        "trailing_dd_pct": 0.8,
+        "readiness_tier": "observation",  # generic <7d analytics tier must NOT zero out graduated Sandbox!
+        "readiness_cap_weight": 0.0,
+        "returns": r56,
+        "returns_dt_hours": dt56,
+        "pool_summary": _pool_summary(["sandbox", "sandbox", "shadow", "shadow"]),
+    }
+    cfg_rd = ap.AutopilotConfig(enforce_readiness_caps=True, use_ledoit_wolf_shrinkage=True)
+    w_sandbox = ap.compute_autopilot_target_weights(
+        {**base_sleeves, "promoted_alpha_pool_paper": pap_sandbox}, cta_active=False, cfg=cfg_rd
+    )
+    assert 0.01 <= w_sandbox["promoted_alpha_pool_paper"] <= 0.06 + 1e-6
+
+    # 3. Fail-closed checks on Sandbox: underwater equity, missing BTC beta, high DD, or integrity error -> 0%
+    for bad_override in (
+        {"equity_usd": 49_950.0},
+        {"net_btc_beta": None},
+        {"net_btc_beta": 0.35},
+        {"trailing_dd_pct": 4.2},
+        {"trailing_dd_pct": float("nan")},
+        {"pool_summary": _pool_summary(["sandbox", "sandbox", "shadow"], integrity_errors=["sha_mismatch:hl_m0"])},
+        {"pool_summary": _pool_summary(["sandbox", "shadow", "shadow"])},  # only 1 sandbox model (< 2)
+    ):
+        w_bad = ap.compute_autopilot_target_weights(
+            {**base_sleeves, "promoted_alpha_pool_paper": {**pap_sandbox, **bad_override}},
+            cta_active=False,
+            cfg=cfg_no_rd,
+        )
+        assert w_bad["promoted_alpha_pool_paper"] == 0.0, f"Expected 0.0 for {bad_override}, got {w_bad['promoted_alpha_pool_paper']}"
+
+    # 4. Core (180h+, 3 core models, Sharpe>=1.0, DD<3.5%, |beta|<=0.15) -> unlocks up to 15% (> 6% Sandbox cap!)
+    r180, dt180 = _steady_rets(180, mean=0.0010, sd=0.0010)
+    pap_core = {
+        "active": True,
+        "equity_usd": 55_500.0,
+        "starting_capital_usd": 50_000.0,
+        "positions_count": 10,
+        "deployed_frac": 0.60,
+        "net_btc_beta": 0.03,
+        "trailing_dd_pct": 0.6,
+        "returns": r180,
+        "returns_dt_hours": dt180,
+        "pool_summary": _pool_summary(["core", "core", "core", "sandbox"]),
+    }
+    w_core = ap.compute_autopilot_target_weights(
+        {**base_sleeves, "promoted_alpha_pool_paper": pap_core}, cta_active=False, cfg=cfg_no_rd
+    )
+    assert 0.06 < w_core["promoted_alpha_pool_paper"] <= 0.15 + 1e-6
+
+    # 5. Respects max_xs_cluster_weight when combined with other XS sleeves
+    cfg_cluster = ap.AutopilotConfig(
+        enforce_readiness_caps=False,
+        use_ledoit_wolf_shrinkage=True,
+        max_xs_cluster_weight=0.10,
+    )
+    w_cluster = ap.compute_autopilot_target_weights(
+        {**base_sleeves, "promoted_alpha_pool_paper": pap_core}, cta_active=False, cfg=cfg_cluster
+    )
+    assert sum(w_cluster[k] for k in ap.XS_MOMENTUM_CLUSTER_SLEEVES) <= 0.10 + 1e-6
+
+
+def test_autopilot_tick_graduation_demotion_scoped_remediation_and_metrics(tmp_path: Path) -> None:
+    """End-to-end Autopilot tick allocates graduated pool, demotes immediately on breach inside cooldown, and emits metrics."""
+    from hl_quant import hl_autopilot as ap
+
+    rng = np.random.default_rng(99)
+    base_ms = 1_796_000_000_000
+    n_ticks = 180
+
+    # Seed spot_perp_paper + promoted_alpha_pool_paper on disk
+    sp_dir = tmp_path / "hl_spot_perp_paper"
+    sp_dir.mkdir(parents=True)
+    sp_eqs = [100_000.0]
+    for _ in range(n_ticks):
+        sp_eqs.append(sp_eqs[-1] * (1.0 + 0.0001 + float(rng.normal(0.0, 0.0002))))
+    pd.DataFrame(
+        [{"tick_ms": base_ms + i * 3_600_000, "equity_usd": e} for i, e in enumerate(sp_eqs)]
+    ).to_parquet(sp_dir / "ticks.parquet", index=False)
+    (sp_dir / "state.json").write_text(
+        json.dumps(
+            {
+                "starting_capital_usd": 100_000.0,
+                "equity_usd": sp_eqs[-1],
+                "positions": {"BTC": {"notional_usd": 20_000.0}},
+                "hlp_reserve_usd": 0.0,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    pap_dir = tmp_path / "hl_promoted_alpha_pool_paper"
+    pap_dir.mkdir(parents=True)
+    pap_eqs = [50_000.0]
+    for _ in range(n_ticks):
+        pap_eqs.append(pap_eqs[-1] * (1.0 + 0.0009 + float(rng.normal(0.0, 0.0008))))
+    pd.DataFrame(
+        [{"tick_ms": base_ms + i * 3_600_000, "equity_usd": e} for i, e in enumerate(pap_eqs)]
+    ).to_parquet(pap_dir / "ticks.parquet", index=False)
+    (pap_dir / "state.json").write_text(
+        json.dumps(
+            {
+                "starting_capital_usd": 50_000.0,
+                "equity_usd": pap_eqs[-1],
+                "total_return_pct": round((pap_eqs[-1] / 50_000.0 - 1.0) * 100.0, 4),
+                "margin_locked_usd": 28_000.0,
+                "gross_notional_usd": 75_000.0,
+                "gross_leverage": 1.5,
+                "net_btc_beta": 0.02,
+                "positions": {"BTC": {"notional_usd": 10_000.0}, "ETH": {"notional_usd": -10_000.0}},
+            }
+        ),
+        encoding="utf-8",
+    )
+    core_models = [
+        {
+            "public_id": f"hl_core_{i}",
+            "name": f"core_alpha_{i}",
+            "direction": "funding_shock",
+            "registry_tier": "shadow",
+            "effective_tier": "core",
+            "stage_verified": "forward_7d_passed",
+            "status": "active",
+            "quarantined": False,
+            "active_signal": True,
+            "ensemble_share": 0.25,
+            "live_hours": 180.0,
+        }
+        for i in range(4)
+    ]
+    (pap_dir / "pool_summary.json").write_text(
+        json.dumps(
+            {
+                "schema": "hl_promoted_alpha_pool_summary_v1",
+                "updated_at_utc": "2026-12-09T22:12:00Z",
+                "last_replenished_date_utc": "2026-12-09",
+                "total_models": 4,
+                "active_models": 4,
+                "quarantined_models": 0,
+                "retired_models": 0,
+                "tier_counts": {"shadow": 0, "sandbox": 0, "core": 4},
+                "internal_netting_pct": 48.0,
+                "models": core_models,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    ap_dir = tmp_path / "hl_autopilot"
+    cfg = ap.AutopilotConfig(
+        enforce_readiness_caps=False,
+        enable_scoped_cap_remediation=True,
+        min_rebalance_interval_hours=72.0,
+        use_ledoit_wolf_shrinkage=True,
+        max_directional_weight=0.0,
+    )
+    t1_ms = base_ms + (n_ticks + 1) * 3_600_000
+    res1 = ap.run_autopilot_tick(
+        data_root=tmp_path,
+        state_dir=ap_dir,
+        cfg=cfg,
+        now_ms=t1_ms,
+        daily_closes={},
+    )
+    st1 = res1["state"]
+    w1 = st1["actual_weights"].get("promoted_alpha_pool_paper", 0.0)
+    assert 0.06 < w1 <= 0.15 + 1e-4
+    grad1 = st1["risk_telemetry"]["promoted_alpha_pool_graduation"]
+    assert grad1["stage"] == "core"
+    assert grad1["cap_weight_pct"] == pytest.approx(15.0)
+
+    # Check API + Prometheus metrics reflect Core graduation (stage=2, cap=15%)
+    app = create_app(data_root=tmp_path)
+    client = TestClient(app)
+    api_resp = client.get("/api/v1/promoted-alphas")
+    assert api_resp.status_code == 200
+    api_body = api_resp.json()
+    assert api_body["graduation"]["stage"] == "core"
+    assert api_body["graduation"]["cap_weight_pct"] == pytest.approx(15.0)
+    assert api_body["graduation"]["autopilot_actual_weight_pct"] == pytest.approx(round(w1 * 100.0, 2), abs=0.05)
+
+    metrics_txt = client.get("/metrics").text
+    assert "hl_promoted_alpha_pool_graduation_stage 2" in metrics_txt
+    assert "hl_promoted_alpha_pool_autopilot_cap_pct 15" in metrics_txt
+
+    # Now simulate degradation 2h later (well inside 72h rebalance cooldown): models quarantined -> Shadow (0%)
+    quar_models = [{**m, "quarantined": True, "active_signal": False, "status": "quarantined"} for m in core_models]
+    (pap_dir / "pool_summary.json").write_text(
+        json.dumps(
+            {
+                "schema": "hl_promoted_alpha_pool_summary_v1",
+                "updated_at_utc": "2026-12-10T00:12:00Z",
+                "last_replenished_date_utc": "2026-12-09",
+                "total_models": 4,
+                "active_models": 0,
+                "quarantined_models": 4,
+                "retired_models": 0,
+                "tier_counts": {"shadow": 0, "sandbox": 0, "core": 0},
+                "internal_netting_pct": 0.0,
+                "models": quar_models,
+            }
+        ),
+        encoding="utf-8",
+    )
+    res2 = ap.run_autopilot_tick(
+        data_root=tmp_path,
+        state_dir=ap_dir,
+        cfg=cfg,
+        now_ms=t1_ms + 2 * 3_600_000,
+        daily_closes={},
+    )
+    st2 = res2["state"]
+    assert st2["actual_weights"].get("promoted_alpha_pool_paper", 0.0) == pytest.approx(0.0, abs=1e-4)
+    assert st2["risk_telemetry"]["promoted_alpha_pool_graduation"]["stage"] == "shadow"
+    assert st2["risk_telemetry"]["promoted_alpha_pool_graduation"]["cap_weight_pct"] == pytest.approx(0.0)
+    metrics_txt_after = client.get("/metrics").text
+    assert "hl_promoted_alpha_pool_graduation_stage 0" in metrics_txt_after
+    assert "hl_promoted_alpha_pool_autopilot_cap_pct 0" in metrics_txt_after

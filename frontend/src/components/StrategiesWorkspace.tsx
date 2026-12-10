@@ -729,8 +729,77 @@ export function StrategiesWorkspace({
                         {fmtUsd(poolSleeve.equity_usd)} ({fmtPct(poolSleeve.total_return_pct)})
                       </span>
                     )}
+                    {pool?.graduation && (() => {
+                      const g = pool.graduation;
+                      const stageLabel =
+                        g.stage === "core" ? "Core" : g.stage === "sandbox" ? "Sandbox" : "Shadow";
+                      const badgeCls =
+                        g.stage === "core" ? "badge-ok" : g.stage === "sandbox" ? "badge-cyan" : "badge-warn";
+                      const capTxt =
+                        g.cap_weight_pct > 0
+                          ? `${t("cap", "лимит")} ${fx(g.cap_weight_pct, 0, "%")}`
+                          : "0%";
+                      const liveAp = num(g.autopilot_actual_weight_pct);
+                      return (
+                        <span className={`badge ${badgeCls}`} data-testid="promoted-pool-graduation-badge">
+                          {t("Autopilot", "Автопилот")}: {stageLabel} ({capTxt}
+                          {liveAp !== null && liveAp >= 0.05 ? ` · ${t("now", "сейчас")} ${fx(liveAp, 1, "%")}` : ""})
+                        </span>
+                      );
+                    })()}
                   </div>
                 </div>
+                {pool?.graduation && (() => {
+                  const g = pool.graduation;
+                  const sbReq = g.sandbox_thresholds;
+                  const coreReq = g.core_thresholds;
+                  const hSuffix = t("h", "ч");
+                  const targetH =
+                    g.stage === "shadow"
+                      ? (sbReq?.min_hours ?? 48)
+                      : g.stage === "sandbox"
+                        ? (coreReq?.min_hours ?? 168)
+                        : (coreReq?.min_hours ?? 168);
+                  const targetModels =
+                    g.stage === "shadow"
+                      ? (sbReq?.min_models ?? 2)
+                      : (coreReq?.min_models ?? 3);
+                  const readyModels =
+                    g.stage === "shadow" ? g.sandbox_or_core_active_models : g.core_active_models;
+                  const nextLabel =
+                    g.next_stage === "sandbox"
+                      ? `Sandbox (${t("up to", "до")} ${fx(g.next_stage_cap_weight_pct ?? 6, 0, "%")})`
+                      : g.next_stage === "core"
+                        ? `Core (${t("up to", "до")} ${fx(g.next_stage_cap_weight_pct ?? 15, 0, "%")})`
+                        : null;
+                  return (
+                    <div
+                      className="mono muted"
+                      data-testid="promoted-pool-graduation-strip"
+                      style={{
+                        fontSize: 12,
+                        marginBottom: 10,
+                        display: "flex",
+                        gap: 12,
+                        flexWrap: "wrap",
+                        alignItems: "center",
+                      }}
+                    >
+                      <span>
+                        {t("Graduation ladder", "Лестница допуска")}: Shadow 0% → Sandbox ({fx(sbReq?.min_hours ?? 48, 0, hSuffix)}+,{" "}
+                        {t("up to", "до")} {fx(sbReq?.cap_weight_pct ?? 6, 0, "%")}) → Core (
+                        {fx(coreReq?.min_hours ?? 168, 0, hSuffix)}+, {t("up to", "до")}{" "}
+                        {fx(coreReq?.cap_weight_pct ?? 15, 0, "%")})
+                      </span>
+                      {nextLabel && (
+                        <span>
+                          {t("Next", "Далее")} {nextLabel}: {fx(g.sleeve_live_hours, 0, hSuffix)}/{fx(targetH, 0, hSuffix)} ·{" "}
+                          {t("tier models", "моделей уровня")} {readyModels}/{targetModels}
+                        </span>
+                      )}
+                    </div>
+                  );
+                })()}
                 <div className="table-wrap">
                   <table>
                     <thead>
