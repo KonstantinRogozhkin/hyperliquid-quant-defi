@@ -4171,8 +4171,19 @@ tr.deal-row:focus-visible .deal-chevron {
 
 .cl-vel-bar-group {
   cursor: pointer;
-  transition: opacity 0.16s ease;
+  transition: opacity 0.18s ease;
   outline: none;
+}
+
+.cl-vel-bar-rect {
+  transform-box: fill-box;
+  transform-origin: center bottom;
+  animation: cl-vel-grow 0.55s cubic-bezier(0.22, 1, 0.36, 1) calc(var(--cl-idx, 0) * 32ms) both;
+  transition: fill 0.16s ease, filter 0.16s ease;
+}
+
+.cl-vel-bar-group:hover .cl-vel-bar-rect {
+  filter: brightness(1.12);
 }
 
 .cl-vel-bar-group:focus-visible rect {
@@ -4188,6 +4199,29 @@ tr.deal-row:focus-visible .deal-chevron {
   padding-top: 8px;
   border-top: 1px dashed rgba(148, 163, 184, 0.18);
   font-size: 12px;
+  animation: cl-readout-fade 0.24s ease both;
+}
+
+@keyframes cl-vel-grow {
+  from {
+    transform: scaleY(0);
+    opacity: 0.35;
+  }
+  to {
+    transform: scaleY(1);
+    opacity: 1;
+  }
+}
+
+@keyframes cl-readout-fade {
+  from {
+    opacity: 0;
+    transform: translateY(3px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
 }
 
 .cl-readout-date {
@@ -4724,7 +4758,7 @@ tr.deal-row:focus-visible .deal-chevron {
 @keyframes cl-vis-rise {
   from {
     opacity: 0;
-    transform: translateY(6px);
+    transform: translateY(8px);
   }
   to {
     opacity: 1;
@@ -4735,7 +4769,7 @@ tr.deal-row:focus-visible .deal-chevron {
 @keyframes cl-bar-reveal {
   from {
     transform: scaleX(0);
-    opacity: 0.4;
+    opacity: 0.35;
   }
   to {
     transform: scaleX(1);
@@ -4743,16 +4777,48 @@ tr.deal-row:focus-visible .deal-chevron {
   }
 }
 
-@keyframes cl-arrow-flow {
+@keyframes cl-pill-pop {
+  0% {
+    opacity: 0;
+    transform: scale(0.9);
+  }
+  70% {
+    opacity: 1;
+    transform: scale(1.04);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes cl-beam-travel {
+  0% {
+    transform: translateX(-120%);
+    opacity: 0;
+  }
+  25% {
+    opacity: 1;
+  }
+  75% {
+    opacity: 1;
+  }
+  100% {
+    transform: translateX(140%);
+    opacity: 0;
+  }
+}
+
+@keyframes cl-chevron-nudge {
   0%,
   100% {
-    opacity: 0.42;
+    opacity: 0.45;
     transform: translateX(0);
     color: #64748b;
   }
   50% {
     opacity: 1;
-    transform: translateX(2.5px);
+    transform: translateX(2px);
     color: #38bdf8;
   }
 }
@@ -4763,26 +4829,44 @@ tr.deal-row:focus-visible .deal-chevron {
     box-shadow: 0 0 0 0 rgba(16, 185, 129, 0.14);
   }
   50% {
-    box-shadow: 0 0 14px -2px rgba(16, 185, 129, 0.32);
+    box-shadow: 0 0 16px -2px rgba(16, 185, 129, 0.34);
+  }
+}
+
+@keyframes cl-ledger-open {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
   }
 }
 
 .cl-visuals {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 11px;
   margin-bottom: 14px;
 }
 
 .cl-vis-card {
-  background: rgba(8, 12, 20, 0.72);
+  background: rgba(8, 12, 20, 0.74);
   border: 1px solid rgba(148, 163, 184, 0.16);
-  border-radius: 11px;
-  padding: 12px 14px;
+  border-radius: 12px;
+  padding: 13px 15px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  animation: cl-vis-rise 0.42s cubic-bezier(0.22, 1, 0.36, 1) both;
+  gap: 11px;
+  opacity: 0.01;
+  transform: translateY(8px);
+}
+
+.cl-vis-card.cl-vis-visible {
+  opacity: 1;
+  transform: none;
+  animation: cl-vis-rise 0.44s cubic-bezier(0.22, 1, 0.36, 1) backwards;
 }
 
 .cl-vis-head {
@@ -4832,11 +4916,12 @@ tr.deal-row:focus-visible .deal-chevron {
 .cl-breakdown-track {
   display: flex;
   width: 100%;
-  height: 22px;
-  border-radius: 7px;
+  height: 24px;
+  border-radius: 8px;
   overflow: hidden;
   gap: 2px;
   background: rgba(15, 23, 42, 0.85);
+  padding: 2px;
 }
 
 .cl-breakdown-seg {
@@ -4846,14 +4931,26 @@ tr.deal-row:focus-visible .deal-chevron {
   font-size: 11px;
   font-weight: 700;
   color: #0b1120;
+  border-radius: 5px;
+  cursor: pointer;
   transform-origin: left center;
-  animation: cl-bar-reveal 0.62s cubic-bezier(0.22, 1, 0.36, 1) calc(var(--cl-idx, 0) * 75ms) both;
-  transition: filter 0.16s ease, transform 0.16s ease;
+  transform: scaleX(0);
+  transition: filter 0.18s ease, transform 0.18s ease, opacity 0.18s ease, box-shadow 0.18s ease;
 }
 
-.cl-breakdown-seg:hover {
-  filter: brightness(1.12);
-  transform: scaleY(1.06);
+.cl-vis-visible .cl-breakdown-seg {
+  transform: scaleX(1);
+  animation: cl-bar-reveal 0.62s cubic-bezier(0.22, 1, 0.36, 1) calc(var(--cl-idx, 0) * 85ms) backwards;
+}
+
+.cl-breakdown-seg:hover,
+.cl-breakdown-seg-active {
+  filter: brightness(1.16);
+  box-shadow: inset 0 0 0 1.5px rgba(255, 255, 255, 0.65);
+}
+
+.cl-breakdown-seg-dim {
+  opacity: 0.38;
 }
 
 .cl-seg-yield {
@@ -4874,8 +4971,8 @@ tr.deal-row:focus-visible .deal-chevron {
 
 .cl-breakdown-legend {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
-  gap: 6px 14px;
+  grid-template-columns: repeat(auto-fit, minmax(215px, 1fr));
+  gap: 6px 10px;
 }
 
 .cl-breakdown-item {
@@ -4885,6 +4982,21 @@ tr.deal-row:focus-visible .deal-chevron {
   font-size: 11.5px;
   color: #cbd5e1;
   min-width: 0;
+  padding: 4px 7px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  cursor: pointer;
+  transition: background 0.16s ease, border-color 0.16s ease, opacity 0.16s ease;
+}
+
+.cl-breakdown-item-active {
+  background: rgba(56, 189, 248, 0.1);
+  border-color: rgba(56, 189, 248, 0.32);
+  color: #f8fafc;
+}
+
+.cl-breakdown-item-dim {
+  opacity: 0.45;
 }
 
 .cl-breakdown-item .cl-bullet-dot {
@@ -4915,39 +5027,86 @@ tr.deal-row:focus-visible .deal-chevron {
   display: flex;
   flex-wrap: wrap;
   align-items: stretch;
-  gap: 8px 4px;
+  gap: 8px 2px;
 }
 
 .cl-flow-item {
   display: flex;
   align-items: center;
-  gap: 4px;
-  flex: 1 1 128px;
-  min-width: 120px;
-  animation: cl-vis-rise 0.45s cubic-bezier(0.22, 1, 0.36, 1) calc(var(--cl-idx, 0) * 85ms) both;
+  gap: 2px;
+  flex: 1 1 132px;
+  min-width: 124px;
+  opacity: 0;
+  transition: opacity 0.18s ease;
+}
+
+.cl-vis-visible .cl-flow-item {
+  opacity: 1;
+  animation: cl-vis-rise 0.46s cubic-bezier(0.22, 1, 0.36, 1) calc(var(--cl-idx, 0) * 95ms) backwards;
+}
+
+.cl-vis-visible .cl-flow-item-dim {
+  opacity: 0.56;
 }
 
 .cl-flow-node {
   flex: 1;
   display: flex;
   flex-direction: column;
-  gap: 2px;
-  padding: 8px 10px;
-  border-radius: 9px;
-  background: rgba(15, 23, 42, 0.78);
-  border: 1px solid rgba(148, 163, 184, 0.2);
+  gap: 3px;
+  padding: 9px 11px;
+  border-radius: 10px;
+  background: rgba(15, 23, 42, 0.8);
+  border: 1px solid rgba(148, 163, 184, 0.22);
   min-width: 0;
-  transition: transform 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease;
+  cursor: default;
+  transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.2s ease, box-shadow 0.2s ease;
 }
 
-.cl-flow-node:hover {
+.cl-flow-item-active .cl-flow-node,
+.cl-flow-node:hover,
+.cl-flow-node:focus-visible {
   transform: translateY(-2px);
-  border-color: rgba(148, 163, 184, 0.42);
+  border-color: rgba(125, 211, 252, 0.55);
+  box-shadow: 0 8px 20px -12px rgba(56, 189, 248, 0.55);
+  outline: none;
+}
+
+.cl-flow-node-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.cl-flow-step-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+
+.cl-flow-dot-ok {
+  background: #34d399;
+}
+
+.cl-flow-dot-info {
+  background: #38bdf8;
+}
+
+.cl-flow-dot-warn {
+  background: #fbbf24;
+}
+
+.cl-flow-dot-violet {
+  background: #a78bfa;
 }
 
 .cl-flow-tone-ok {
-  border-color: rgba(16, 185, 129, 0.42);
-  background: rgba(16, 185, 129, 0.08);
+  border-color: rgba(16, 185, 129, 0.45);
+  background: rgba(16, 185, 129, 0.09);
+}
+
+.cl-vis-visible .cl-flow-tone-ok {
   animation: cl-node-glow 3.4s ease-in-out infinite;
 }
 
@@ -4982,37 +5141,81 @@ tr.deal-row:focus-visible .deal-chevron {
 .cl-flow-detail {
   font-size: 10.5px;
   color: var(--muted);
-  line-height: 1.28;
+  line-height: 1.3;
 }
 
-.cl-flow-arrow {
-  color: #64748b;
-  font-weight: 700;
-  font-size: 13px;
+.cl-flow-connector {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  width: 18px;
+  height: 14px;
   flex-shrink: 0;
-  padding: 0 2px;
-  display: inline-block;
-  animation: cl-arrow-flow 2.4s ease-in-out calc(var(--cl-idx, 0) * 260ms) infinite;
+  overflow: hidden;
+  padding-right: 1px;
+}
+
+.cl-flow-connector::before {
+  content: "";
+  position: absolute;
+  left: 1px;
+  right: 7px;
+  top: 50%;
+  height: 1.5px;
+  transform: translateY(-50%);
+  background: rgba(148, 163, 184, 0.28);
+  border-radius: 999px;
+}
+
+.cl-flow-beam {
+  position: absolute;
+  left: 1px;
+  top: 50%;
+  width: 9px;
+  height: 2px;
+  margin-top: -1px;
+  border-radius: 999px;
+  background: linear-gradient(90deg, transparent, #38bdf8, #34d399);
+  opacity: 0;
+}
+
+.cl-vis-visible .cl-flow-beam {
+  animation: cl-beam-travel 2.4s ease-in-out calc(var(--cl-idx, 0) * 320ms) infinite;
+}
+
+.cl-flow-chevron {
+  margin-left: auto;
+  font-size: 14px;
+  line-height: 1;
+  font-weight: 700;
+  color: #64748b;
+  position: relative;
+}
+
+.cl-vis-visible .cl-flow-chevron {
+  animation: cl-chevron-nudge 2.4s ease-in-out calc(var(--cl-idx, 0) * 320ms) infinite;
 }
 
 /* Before -> After Comparison Bars */
 .cl-comp-list {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 9px;
 }
 
 .cl-comp-row {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  padding: 3px 4px;
-  border-radius: 6px;
-  transition: background 0.16s ease;
+  gap: 5px;
+  padding: 5px 7px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  transition: background 0.18s ease, border-color 0.18s ease;
 }
 
 .cl-comp-row:hover {
-  background: rgba(56, 189, 248, 0.05);
+  background: rgba(56, 189, 248, 0.06);
+  border-color: rgba(56, 189, 248, 0.2);
 }
 
 .cl-comp-row-head {
@@ -5025,7 +5228,7 @@ tr.deal-row:focus-visible .deal-chevron {
 }
 
 .cl-comp-label {
-  color: #cbd5e1;
+  color: #e2e8f0;
   font-weight: 600;
 }
 
@@ -5065,42 +5268,65 @@ tr.deal-row:focus-visible .deal-chevron {
 .cl-comp-delta {
   font-size: 10.5px;
   font-weight: 700;
-  padding: 1px 6px;
+  padding: 1px 7px;
   border-radius: 999px;
   background: rgba(16, 185, 129, 0.14);
   color: #6ee7b7;
-  border: 1px solid rgba(16, 185, 129, 0.3);
+  border: 1px solid rgba(16, 185, 129, 0.34);
+}
+
+.cl-vis-visible .cl-comp-delta {
+  animation: cl-pill-pop 0.42s cubic-bezier(0.22, 1, 0.36, 1) calc(var(--cl-idx, 0) * 95ms + 360ms) backwards;
 }
 
 .cl-delta-info {
   background: rgba(56, 189, 248, 0.14);
   color: #7dd3fc;
-  border-color: rgba(56, 189, 248, 0.3);
+  border-color: rgba(56, 189, 248, 0.32);
 }
 
 .cl-delta-violet {
   background: rgba(167, 139, 250, 0.14);
   color: #c4b5fd;
-  border-color: rgba(167, 139, 250, 0.3);
+  border-color: rgba(167, 139, 250, 0.32);
 }
 
 .cl-delta-warn {
   background: rgba(245, 158, 11, 0.14);
   color: #fcd34d;
-  border-color: rgba(245, 158, 11, 0.3);
+  border-color: rgba(245, 158, 11, 0.32);
 }
 
 .cl-comp-bars {
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 4px;
+}
+
+.cl-comp-track-row {
+  display: grid;
+  grid-template-columns: 44px minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+}
+
+.cl-comp-tag {
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: #64748b;
+  text-transform: uppercase;
+}
+
+.cl-comp-tag-after {
+  color: #94a3b8;
 }
 
 .cl-comp-track {
   width: 100%;
-  height: 5px;
+  height: 7px;
   border-radius: 999px;
-  background: rgba(30, 41, 59, 0.75);
+  background: rgba(30, 41, 59, 0.78);
   overflow: hidden;
 }
 
@@ -5108,28 +5334,41 @@ tr.deal-row:focus-visible .deal-chevron {
   height: 100%;
   border-radius: 999px;
   transform-origin: left center;
+  transform: scaleX(0);
 }
 
 .cl-comp-bar-before {
-  background: rgba(148, 163, 184, 0.38);
-  animation: cl-bar-reveal 0.55s cubic-bezier(0.22, 1, 0.36, 1) calc(var(--cl-idx, 0) * 85ms) both;
+  background: rgba(148, 163, 184, 0.42);
+}
+
+.cl-vis-visible .cl-comp-bar-before {
+  transform: scaleX(1);
+  animation: cl-bar-reveal 0.48s cubic-bezier(0.22, 1, 0.36, 1) calc(var(--cl-idx, 0) * 95ms) backwards;
 }
 
 .cl-comp-bar-after {
   background: linear-gradient(90deg, #10b981, #34d399);
-  animation: cl-bar-reveal 0.68s cubic-bezier(0.22, 1, 0.36, 1) calc(var(--cl-idx, 0) * 85ms + 130ms) both;
+  box-shadow: 0 0 10px rgba(16, 185, 129, 0.35);
+}
+
+.cl-vis-visible .cl-comp-bar-after {
+  transform: scaleX(1);
+  animation: cl-bar-reveal 0.7s cubic-bezier(0.22, 1, 0.36, 1) calc(var(--cl-idx, 0) * 95ms + 200ms) backwards;
 }
 
 .cl-bar-info {
   background: linear-gradient(90deg, #0ea5e9, #38bdf8);
+  box-shadow: 0 0 10px rgba(56, 189, 248, 0.35);
 }
 
 .cl-bar-violet {
   background: linear-gradient(90deg, #8b5cf6, #a78bfa);
+  box-shadow: 0 0 10px rgba(167, 139, 250, 0.35);
 }
 
 .cl-bar-warn {
   background: linear-gradient(90deg, #f59e0b, #fbbf24);
+  box-shadow: 0 0 10px rgba(245, 158, 11, 0.35);
 }
 
 /* Highlights Bullets */
@@ -5213,6 +5452,7 @@ tr.deal-row:focus-visible .deal-chevron {
   display: flex;
   flex-direction: column;
   gap: 8px;
+  animation: cl-ledger-open 0.22s ease both;
 }
 
 .cl-commit-row {
@@ -5379,30 +5619,47 @@ tr.deal-row:focus-visible .deal-chevron {
     flex: 1 1 100%;
   }
 
-  .cl-flow-arrow {
+  .cl-flow-connector {
     display: none;
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
   .cl-live-indicator,
+  .cl-vel-bar-rect,
+  .cl-velocity-readout,
   .cl-vis-card,
-  .cl-breakdown-seg,
-  .cl-flow-item,
-  .cl-flow-tone-ok,
-  .cl-flow-arrow,
-  .cl-comp-bar-before,
-  .cl-comp-bar-after {
+  .cl-vis-card.cl-vis-visible,
+  .cl-vis-visible .cl-breakdown-seg,
+  .cl-vis-visible .cl-flow-item,
+  .cl-vis-visible .cl-flow-tone-ok,
+  .cl-vis-visible .cl-flow-beam,
+  .cl-vis-visible .cl-flow-chevron,
+  .cl-vis-visible .cl-comp-delta,
+  .cl-vis-visible .cl-comp-bar-before,
+  .cl-vis-visible .cl-comp-bar-after,
+  .cl-ledger-body {
     animation: none;
+  }
+
+  .cl-vis-card,
+  .cl-flow-item,
+  .cl-breakdown-seg,
+  .cl-comp-bar {
+    opacity: 1;
+    transform: none;
   }
 
   .cl-card,
   .cl-vel-bar-group,
+  .cl-vel-bar-rect,
   .cl-cat-pill,
   .cl-rail-item,
   .cl-pr-row,
   .cl-commit-link,
   .cl-breakdown-seg,
+  .cl-breakdown-item,
+  .cl-flow-item,
   .cl-flow-node,
   .cl-comp-row {
     transition: none;

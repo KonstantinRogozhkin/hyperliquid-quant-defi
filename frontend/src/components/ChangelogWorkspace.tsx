@@ -1,4 +1,4 @@
-import { type CSSProperties, useMemo, useState } from "react";
+import { type CSSProperties, useEffect, useMemo, useRef, useState } from "react";
 import {
   CHANGELOG_CATEGORIES,
   CHANGELOG_ENTRIES,
@@ -7,6 +7,7 @@ import {
   DAILY_VELOCITY,
   REPO_BASE_URL,
   TOTAL_TRACKED_PRS,
+  type BilingualText,
   type ChangelogCategory,
   type ChangelogEntry,
   type ChangelogEraId,
@@ -20,6 +21,51 @@ import type { BuildInfo, OverviewPayload, WorkspaceId } from "../types";
 const RU_MONTHS = ["янв", "фев", "мар", "апр", "май", "июн", "июл", "авг", "сен", "окт", "ноя", "дек"];
 const EN_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const MAX_VELOCITY_BARS = 21;
+
+function resolveBi(val: string | BilingualText | undefined, lang: "en" | "ru"): string {
+  if (!val) return "";
+  return typeof val === "string" ? val : lang === "ru" ? val.ru : val.en;
+}
+
+function biSearchParts(val: string | BilingualText | undefined): string[] {
+  if (!val) return [];
+  return typeof val === "string" ? [val] : [val.en, val.ru];
+}
+
+function useRevealOnView(): { ref: React.RefObject<HTMLDivElement | null>; visible: boolean } {
+  const ref = useRef<HTMLDivElement | null>(null);
+  const [visible, setVisible] = useState<boolean>(() => {
+    if (typeof window === "undefined" || typeof IntersectionObserver === "undefined") {
+      return true;
+    }
+    if (typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      return true;
+    }
+    return false;
+  });
+
+  useEffect(() => {
+    if (visible) return;
+    const node = ref.current;
+    if (!node || typeof IntersectionObserver === "undefined") {
+      setVisible(true);
+      return;
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) {
+          setVisible(true);
+          observer.disconnect();
+        }
+      },
+      { threshold: 0.14, rootMargin: "0px 0px -24px 0px" },
+    );
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [visible]);
+
+  return { ref, visible };
+}
 
 function ruPlural(n: number, one: string, few: string, many: string): string {
   const abs = Math.abs(n) % 100;
@@ -43,13 +89,13 @@ function formatReleaseDate(isoDate: string, lang: "en" | "ru"): string {
 function categoryMeta(cat: ChangelogCategory): { en: string; ru: string; cls: string } {
   switch (cat) {
     case "yield":
-      return { en: "Alpha & Yield", ru: "Альфа и доходность", cls: "cl-cat-yield" };
+      return { en: "Profit & Strategies", ru: "Доходность и стратегии", cls: "cl-cat-yield" };
     case "architecture":
-      return { en: "Engine", ru: "Архитектура", cls: "cl-cat-arch" };
+      return { en: "Speed & Stability", ru: "Скорость и надёжность", cls: "cl-cat-arch" };
     case "ui":
-      return { en: "Interface", ru: "Интерфейс", cls: "cl-cat-ui" };
+      return { en: "Dashboard & Reports", ru: "Интерфейс и отчёты", cls: "cl-cat-ui" };
     case "safety":
-      return { en: "Risk & Audit", ru: "Риски и аудит", cls: "cl-cat-safety" };
+      return { en: "Capital Protection", ru: "Защита капитала", cls: "cl-cat-safety" };
   }
 }
 
@@ -70,15 +116,13 @@ function entryMatchesQuery(entry: ChangelogEntry, rawQuery: string): { matched: 
     if (vis.kind === "flow") {
       return [
         ...base,
-        ...vis.steps.flatMap((s) => {
-          const valParts =
-            typeof s.value === "string"
-              ? [s.value]
-              : s.value
-                ? [s.value.en, s.value.ru]
-                : [];
-          return [s.label.en, s.label.ru, ...valParts, s.detail?.en ?? "", s.detail?.ru ?? ""];
-        }),
+        ...vis.steps.flatMap((s) => [
+          s.label.en,
+          s.label.ru,
+          ...biSearchParts(s.value),
+          s.detail?.en ?? "",
+          s.detail?.ru ?? "",
+        ]),
       ];
     }
     if (vis.kind === "comparison") {
@@ -87,8 +131,8 @@ function entryMatchesQuery(entry: ChangelogEntry, rawQuery: string): { matched: 
         ...vis.rows.flatMap((r) => [
           r.label.en,
           r.label.ru,
-          r.beforeLabel,
-          r.afterLabel,
+          ...biSearchParts(r.beforeLabel),
+          ...biSearchParts(r.afterLabel),
           r.deltaLabel.en,
           r.deltaLabel.ru,
         ]),
@@ -96,7 +140,7 @@ function entryMatchesQuery(entry: ChangelogEntry, rawQuery: string): { matched: 
     }
     return [
       ...base,
-      vis.diffSummary ?? "",
+      ...biSearchParts(vis.diffSummary),
       ...vis.segments.flatMap((seg) => [seg.detail?.en ?? "", seg.detail?.ru ?? ""]),
     ];
   });
@@ -108,7 +152,7 @@ function entryMatchesQuery(entry: ChangelogEntry, rawQuery: string): { matched: 
     entry.summary.en,
     entry.summary.ru,
     ...entry.highlights.flatMap((h) => [h.en, h.ru]),
-    ...entry.impacts.flatMap((im) => [im.label.en, im.label.ru, im.value]),
+    ...entry.impacts.flatMap((im) => [im.label.en, im.label.ru, ...biSearchParts(im.value)]),
     ...visualText,
   ]
     .join(" ")
@@ -116,8 +160,234 @@ function entryMatchesQuery(entry: ChangelogEntry, rawQuery: string): { matched: 
   return { matched: textBlob.includes(q), prMatched: false };
 }
 
-function EntryVisualDeck({ entryId, visuals }: { entryId: string; visuals: ChangelogVisual[] }) {
+function BreakdownVisualCard({
+  entryId,
+  vis,
+}: {
+  entryId: string;
+  vis: Extract<ChangelogVisual, { kind: "breakdown" }>;
+}) {
   const { lang } = useLang();
+  const { ref, visible } = useRevealOnView();
+  const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
+  const total = vis.segments.reduce((acc, s) => acc + Math.max(0, s.count), 0) || 1;
+  const diffText = resolveBi(vis.diffSummary, lang);
+
+  return (
+    <div
+      ref={ref}
+      className={`cl-vis-card cl-vis-breakdown ${visible ? "cl-vis-visible" : ""}`}
+      data-testid={`changelog-vis-breakdown-${entryId}`}
+      onMouseLeave={() => setHoveredIdx(null)}
+    >
+      <div className="cl-vis-head">
+        <div>
+          <div className="cl-vis-title">{lang === "ru" ? vis.title.ru : vis.title.en}</div>
+          {vis.subtitle && <div className="cl-vis-sub">{lang === "ru" ? vis.subtitle.ru : vis.subtitle.en}</div>}
+        </div>
+        <div className="cl-vis-badges">
+          {vis.totalLabel && (
+            <span className="cl-vis-pill mono">{lang === "ru" ? vis.totalLabel.ru : vis.totalLabel.en}</span>
+          )}
+          {diffText && <span className="cl-vis-pill cl-vis-pill-diff mono">{diffText}</span>}
+        </div>
+      </div>
+
+      <div
+        className="cl-breakdown-track"
+        role="img"
+        aria-label={lang === "ru" ? vis.title.ru : vis.title.en}
+      >
+        {vis.segments.map((seg, sIdx) => {
+          const sharePct = Math.round((Math.max(0, seg.count) / total) * 100);
+          const meta = categoryMeta(seg.category);
+          const isActive = hoveredIdx === sIdx;
+          const isDimmed = hoveredIdx !== null && !isActive;
+          const segStyle = {
+            flexGrow: Math.max(1, seg.count),
+            minWidth: `${Math.min(Math.max(8, sharePct), 16)}%`,
+            "--cl-idx": sIdx,
+          } as CSSProperties;
+          return (
+            <div
+              key={`${entryId}-seg-${sIdx}`}
+              className={`cl-breakdown-seg cl-seg-${seg.category} ${isActive ? "cl-breakdown-seg-active" : ""} ${isDimmed ? "cl-breakdown-seg-dim" : ""}`}
+              style={segStyle}
+              tabIndex={0}
+              onMouseEnter={() => setHoveredIdx(sIdx)}
+              onFocus={() => setHoveredIdx(sIdx)}
+              onBlur={() => setHoveredIdx(null)}
+              title={`${lang === "ru" ? meta.ru : meta.en}: ${seg.count} (${sharePct}%)`}
+            >
+              <span className="mono">{seg.count}</span>
+            </div>
+          );
+        })}
+      </div>
+
+      <div className="cl-breakdown-legend">
+        {vis.segments.map((seg, sIdx) => {
+          const sharePct = Math.round((Math.max(0, seg.count) / total) * 100);
+          const meta = categoryMeta(seg.category);
+          const isActive = hoveredIdx === sIdx;
+          const isDimmed = hoveredIdx !== null && !isActive;
+          return (
+            <div
+              key={`${entryId}-leg-${sIdx}`}
+              className={`cl-breakdown-item ${isActive ? "cl-breakdown-item-active" : ""} ${isDimmed ? "cl-breakdown-item-dim" : ""}`}
+              onMouseEnter={() => setHoveredIdx(sIdx)}
+              onMouseLeave={() => setHoveredIdx(null)}
+            >
+              <span className={`cl-bullet-dot cl-bullet-${seg.category}`} aria-hidden="true" />
+              <span className="cl-breakdown-cat">{lang === "ru" ? meta.ru : meta.en}</span>
+              <span className="mono cl-breakdown-num">{sharePct}%</span>
+              {seg.detail && (
+                <span className="cl-breakdown-detail">· {lang === "ru" ? seg.detail.ru : seg.detail.en}</span>
+              )}
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+function FlowVisualCard({
+  entryId,
+  vis,
+}: {
+  entryId: string;
+  vis: Extract<ChangelogVisual, { kind: "flow" }>;
+}) {
+  const { lang } = useLang();
+  const { ref, visible } = useRevealOnView();
+  const [activeIdx, setActiveIdx] = useState<number | null>(null);
+
+  return (
+    <div
+      ref={ref}
+      className={`cl-vis-card cl-vis-flow ${visible ? "cl-vis-visible" : ""}`}
+      data-testid={`changelog-vis-flow-${entryId}`}
+      onMouseLeave={() => setActiveIdx(null)}
+    >
+      <div className="cl-vis-head">
+        <div>
+          <div className="cl-vis-title">{lang === "ru" ? vis.title.ru : vis.title.en}</div>
+          {vis.subtitle && <div className="cl-vis-sub">{lang === "ru" ? vis.subtitle.ru : vis.subtitle.en}</div>}
+        </div>
+      </div>
+
+      <div className="cl-flow-track" role="list" aria-label={lang === "ru" ? vis.title.ru : vis.title.en}>
+        {vis.steps.map((step, sIdx) => {
+          const stepVal = resolveBi(step.value, lang);
+          const isFocused = activeIdx === sIdx;
+          const isDimmed = activeIdx !== null && !isFocused;
+          const itemStyle = { "--cl-idx": sIdx } as CSSProperties;
+          return (
+            <div
+              key={`${entryId}-step-${sIdx}`}
+              className={`cl-flow-item ${isFocused ? "cl-flow-item-active" : ""} ${isDimmed ? "cl-flow-item-dim" : ""}`}
+              role="listitem"
+              style={itemStyle}
+              onMouseEnter={() => setActiveIdx(sIdx)}
+              onFocus={() => setActiveIdx(sIdx)}
+              onBlur={() => setActiveIdx(null)}
+            >
+              <div className={`cl-flow-node cl-flow-tone-${step.tone ?? "info"}`} tabIndex={0}>
+                <div className="cl-flow-node-top">
+                  <span className={`cl-flow-step-dot cl-flow-dot-${step.tone ?? "info"}`} aria-hidden="true" />
+                  <div className="cl-flow-label">{lang === "ru" ? step.label.ru : step.label.en}</div>
+                </div>
+                {stepVal && <div className="cl-flow-val mono">{stepVal}</div>}
+                {step.detail && (
+                  <div className="cl-flow-detail">{lang === "ru" ? step.detail.ru : step.detail.en}</div>
+                )}
+              </div>
+              {sIdx < vis.steps.length - 1 && (
+                <span className="cl-flow-connector" aria-hidden="true">
+                  <span className="cl-flow-beam" />
+                  <span className="cl-flow-chevron">›</span>
+                </span>
+              )}
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+function ComparisonVisualCard({
+  entryId,
+  vis,
+}: {
+  entryId: string;
+  vis: Extract<ChangelogVisual, { kind: "comparison" }>;
+}) {
+  const { lang, t } = useLang();
+  const { ref, visible } = useRevealOnView();
+
+  return (
+    <div
+      ref={ref}
+      className={`cl-vis-card cl-vis-comp ${visible ? "cl-vis-visible" : ""}`}
+      data-testid={`changelog-vis-comparison-${entryId}`}
+    >
+      <div className="cl-vis-head">
+        <div>
+          <div className="cl-vis-title">{lang === "ru" ? vis.title.ru : vis.title.en}</div>
+          {vis.subtitle && <div className="cl-vis-sub">{lang === "ru" ? vis.subtitle.ru : vis.subtitle.en}</div>}
+        </div>
+      </div>
+
+      <div className="cl-comp-list">
+        {vis.rows.map((row, rIdx) => {
+          const beforeW = Math.min(100, Math.max(5, row.beforePct));
+          const afterW = Math.min(100, Math.max(4, row.afterPct));
+          const beforeText = resolveBi(row.beforeLabel, lang);
+          const afterText = resolveBi(row.afterLabel, lang);
+          const rowStyle = { "--cl-idx": rIdx } as CSSProperties;
+          return (
+            <div key={`${entryId}-row-${rIdx}`} className="cl-comp-row" style={rowStyle}>
+              <div className="cl-comp-row-head">
+                <span className="cl-comp-label">{lang === "ru" ? row.label.ru : row.label.en}</span>
+                <span className="cl-comp-vals mono">
+                  <span className="cl-comp-before">{beforeText}</span>
+                  <span className="cl-comp-sep" aria-hidden="true">
+                    →
+                  </span>
+                  <span className={`cl-comp-after cl-tone-${row.tone ?? "ok"}`}>{afterText}</span>
+                  <span className={`cl-comp-delta cl-delta-${row.tone ?? "ok"}`}>
+                    {lang === "ru" ? row.deltaLabel.ru : row.deltaLabel.en}
+                  </span>
+                </span>
+              </div>
+              <div className="cl-comp-bars">
+                <div className="cl-comp-track-row">
+                  <span className="cl-comp-tag">{t("Before", "Было")}</span>
+                  <div className="cl-comp-track" aria-hidden="true">
+                    <div className="cl-comp-bar cl-comp-bar-before" style={{ width: `${beforeW}%` }} />
+                  </div>
+                </div>
+                <div className="cl-comp-track-row">
+                  <span className="cl-comp-tag cl-comp-tag-after">{t("After", "Стало")}</span>
+                  <div className="cl-comp-track" aria-hidden="true">
+                    <div
+                      className={`cl-comp-bar cl-comp-bar-after cl-bar-${row.tone ?? "ok"}`}
+                      style={{ width: `${afterW}%` }}
+                    />
+                  </div>
+                </div>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+function EntryVisualDeck({ entryId, visuals }: { entryId: string; visuals: ChangelogVisual[] }) {
   if (visuals.length === 0) return null;
 
   return (
@@ -125,166 +395,12 @@ function EntryVisualDeck({ entryId, visuals }: { entryId: string; visuals: Chang
       {visuals.map((vis, vIdx) => {
         const key = `${entryId}-vis-${vis.kind}-${vIdx}`;
         if (vis.kind === "breakdown") {
-          const total = vis.segments.reduce((acc, s) => acc + Math.max(0, s.count), 0) || 1;
-          return (
-            <div key={key} className="cl-vis-card cl-vis-breakdown" data-testid={`changelog-vis-breakdown-${entryId}`}>
-              <div className="cl-vis-head">
-                <div>
-                  <div className="cl-vis-title">{lang === "ru" ? vis.title.ru : vis.title.en}</div>
-                  {vis.subtitle && (
-                    <div className="cl-vis-sub">{lang === "ru" ? vis.subtitle.ru : vis.subtitle.en}</div>
-                  )}
-                </div>
-                <div className="cl-vis-badges">
-                  {vis.totalLabel && (
-                    <span className="cl-vis-pill mono">
-                      {lang === "ru" ? vis.totalLabel.ru : vis.totalLabel.en}
-                    </span>
-                  )}
-                  {vis.diffSummary && <span className="cl-vis-pill cl-vis-pill-diff mono">{vis.diffSummary}</span>}
-                </div>
-              </div>
-
-              <div
-                className="cl-breakdown-track"
-                role="img"
-                aria-label={lang === "ru" ? vis.title.ru : vis.title.en}
-              >
-                {vis.segments.map((seg, sIdx) => {
-                  const pct = Math.max(6, Math.round((Math.max(0, seg.count) / total) * 100));
-                  const meta = categoryMeta(seg.category);
-                  const segStyle = {
-                    flexGrow: Math.max(1, seg.count),
-                    minWidth: `${Math.min(pct, 14)}%`,
-                    "--cl-idx": sIdx,
-                  } as CSSProperties;
-                  return (
-                    <div
-                      key={`${key}-seg-${sIdx}`}
-                      className={`cl-breakdown-seg cl-seg-${seg.category}`}
-                      style={segStyle}
-                      title={`${lang === "ru" ? meta.ru : meta.en}: ${seg.count}`}
-                    >
-                      <span className="mono">{seg.count}</span>
-                    </div>
-                  );
-                })}
-              </div>
-
-              <div className="cl-breakdown-legend">
-                {vis.segments.map((seg, sIdx) => {
-                  const meta = categoryMeta(seg.category);
-                  return (
-                    <div key={`${key}-leg-${sIdx}`} className="cl-breakdown-item">
-                      <span className={`cl-bullet-dot cl-bullet-${seg.category}`} aria-hidden="true" />
-                      <span className="cl-breakdown-cat">{lang === "ru" ? meta.ru : meta.en}</span>
-                      <span className="mono cl-breakdown-num">{seg.count}</span>
-                      {seg.detail && (
-                        <span className="cl-breakdown-detail">
-                          · {lang === "ru" ? seg.detail.ru : seg.detail.en}
-                        </span>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-          );
+          return <BreakdownVisualCard key={key} entryId={entryId} vis={vis} />;
         }
-
         if (vis.kind === "flow") {
-          return (
-            <div key={key} className="cl-vis-card cl-vis-flow" data-testid={`changelog-vis-flow-${entryId}`}>
-              <div className="cl-vis-head">
-                <div>
-                  <div className="cl-vis-title">{lang === "ru" ? vis.title.ru : vis.title.en}</div>
-                  {vis.subtitle && (
-                    <div className="cl-vis-sub">{lang === "ru" ? vis.subtitle.ru : vis.subtitle.en}</div>
-                  )}
-                </div>
-              </div>
-
-              <div className="cl-flow-track" role="list" aria-label={lang === "ru" ? vis.title.ru : vis.title.en}>
-                {vis.steps.map((step, sIdx) => {
-                  const stepVal =
-                    typeof step.value === "string"
-                      ? step.value
-                      : step.value
-                        ? lang === "ru"
-                          ? step.value.ru
-                          : step.value.en
-                        : null;
-                  const itemStyle = { "--cl-idx": sIdx } as CSSProperties;
-                  return (
-                    <div key={`${key}-step-${sIdx}`} className="cl-flow-item" role="listitem" style={itemStyle}>
-                      <div className={`cl-flow-node cl-flow-tone-${step.tone ?? "info"}`}>
-                        <div className="cl-flow-label">{lang === "ru" ? step.label.ru : step.label.en}</div>
-                        {stepVal && <div className="cl-flow-val mono">{stepVal}</div>}
-                        {step.detail && (
-                          <div className="cl-flow-detail">{lang === "ru" ? step.detail.ru : step.detail.en}</div>
-                        )}
-                      </div>
-                      {sIdx < vis.steps.length - 1 && (
-                        <span className="cl-flow-arrow" aria-hidden="true">
-                          →
-                        </span>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-          );
+          return <FlowVisualCard key={key} entryId={entryId} vis={vis} />;
         }
-
-        return (
-          <div key={key} className="cl-vis-card cl-vis-comp" data-testid={`changelog-vis-comparison-${entryId}`}>
-            <div className="cl-vis-head">
-              <div>
-                <div className="cl-vis-title">{lang === "ru" ? vis.title.ru : vis.title.en}</div>
-                {vis.subtitle && (
-                  <div className="cl-vis-sub">{lang === "ru" ? vis.subtitle.ru : vis.subtitle.en}</div>
-                )}
-              </div>
-            </div>
-
-            <div className="cl-comp-list">
-              {vis.rows.map((row, rIdx) => {
-                const beforeW = Math.min(100, Math.max(4, row.beforePct));
-                const afterW = Math.min(100, Math.max(3, row.afterPct));
-                const rowStyle = { "--cl-idx": rIdx } as CSSProperties;
-                return (
-                  <div key={`${key}-row-${rIdx}`} className="cl-comp-row" style={rowStyle}>
-                    <div className="cl-comp-row-head">
-                      <span className="cl-comp-label">{lang === "ru" ? row.label.ru : row.label.en}</span>
-                      <span className="cl-comp-vals mono">
-                        <span className="cl-comp-before">{row.beforeLabel}</span>
-                        <span className="cl-comp-sep" aria-hidden="true">
-                          →
-                        </span>
-                        <span className={`cl-comp-after cl-tone-${row.tone ?? "ok"}`}>{row.afterLabel}</span>
-                        <span className={`cl-comp-delta cl-delta-${row.tone ?? "ok"}`}>
-                          {lang === "ru" ? row.deltaLabel.ru : row.deltaLabel.en}
-                        </span>
-                      </span>
-                    </div>
-                    <div className="cl-comp-bars" aria-hidden="true">
-                      <div className="cl-comp-track">
-                        <div className="cl-comp-bar cl-comp-bar-before" style={{ width: `${beforeW}%` }} />
-                      </div>
-                      <div className="cl-comp-track">
-                        <div
-                          className={`cl-comp-bar cl-comp-bar-after cl-bar-${row.tone ?? "ok"}`}
-                          style={{ width: `${afterW}%` }}
-                        />
-                      </div>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-        );
+        return <ComparisonVisualCard key={key} entryId={entryId} vis={vis} />;
       })}
     </div>
   );
@@ -342,11 +458,11 @@ function ReleaseVelocityChart({
         <span className="cl-velocity-legend">
           <span className="cl-legend-item">
             <span className="cl-legend-dot cl-dot-pr" />
-            {t("Merged PRs", "Слитые PR")}
+            {t("Updates", "Обновления")}
           </span>
           <span className="cl-legend-item">
             <span className="cl-legend-dot cl-dot-dev" />
-            {t("v2 / dev waves", "Волны v2 / dev")}
+            {t("Core upgrades", "Крупные этапы")}
           </span>
           {canToggleWindow && (
             <button
@@ -438,6 +554,8 @@ function ReleaseVelocityChart({
                   width={barW}
                   height={prH}
                   rx="3"
+                  className="cl-vel-bar-rect"
+                  style={{ "--cl-idx": idx } as CSSProperties}
                   fill={isHovered ? "#38bdf8" : "rgba(56, 189, 248, 0.72)"}
                 />
               )}
@@ -448,6 +566,8 @@ function ReleaseVelocityChart({
                   width={barW}
                   height={Math.max(3, devH)}
                   rx="3"
+                  className="cl-vel-bar-rect"
+                  style={{ "--cl-idx": idx } as CSSProperties}
                   fill={isHovered ? "#34d399" : "rgba(16, 185, 129, 0.85)"}
                 />
               )}
@@ -476,13 +596,13 @@ function ReleaseVelocityChart({
       </svg>
 
       {activePoint && (
-        <div className="cl-velocity-readout" aria-live="polite">
+        <div key={activePoint.date} className="cl-velocity-readout" aria-live="polite">
           <span className="mono cl-readout-date">{formatReleaseDate(activePoint.date, lang)}</span>
           <span className="cl-readout-counts mono">
-            {activePoint.prs > 0 ? `${activePoint.prs} PR` : ""}
+            {activePoint.prs > 0 ? `${activePoint.prs} ${t("updates", ruPlural(activePoint.prs, "обновление", "обновления", "обновлений"))}` : ""}
             {activePoint.prs > 0 && activePoint.devWaves > 0 ? " + " : ""}
             {activePoint.devWaves > 0
-              ? `${activePoint.devWaves} ${t("dev waves", "волн dev")}`
+              ? `${activePoint.devWaves} ${t("major upgrades", ruPlural(activePoint.devWaves, "этап", "этапа", "этапов"))}`
               : ""}
           </span>
           <span className="cl-readout-note">
@@ -613,19 +733,19 @@ export function ChangelogWorkspace({
             <div className="cl-hero-stats">
               <div className="cl-stat-box">
                 <span className="cl-stat-value mono">{fmtInt(CHANGELOG_HERO_METRICS.activeSleeves)}</span>
-                <span className="cl-stat-label">{t("Active Sleeves", "Стратегий")}</span>
+                <span className="cl-stat-label">{t("Active Strategies", "Стратегий в работе")}</span>
               </div>
               <div className="cl-stat-box">
                 <span className="cl-stat-value mono">{fmtInt(CHANGELOG_HERO_METRICS.venues)}</span>
-                <span className="cl-stat-label">{t("CEX & DEX Venues", "Бирж в радаре")}</span>
+                <span className="cl-stat-label">{t("Monitored Exchanges", "Бирж под контролем")}</span>
               </div>
               <div className="cl-stat-box">
                 <span className="cl-stat-value mono">{fmtInt(CHANGELOG_HERO_METRICS.invariants)}</span>
-                <span className="cl-stat-label">{t("Quant Invariants", "Инвариантов Doctor")}</span>
+                <span className="cl-stat-label">{t("Safety Rules", "Правил защиты")}</span>
               </div>
               <div className="cl-stat-box">
                 <span className="cl-stat-value mono">{fmtInt(CHANGELOG_HERO_METRICS.automatedTests)}</span>
-                <span className="cl-stat-label">{t("Automated Tests", "Автотестов")}</span>
+                <span className="cl-stat-label">{t("Automated Checks", "Автопроверок")}</span>
               </div>
             </div>
 
@@ -696,8 +816,8 @@ export function ChangelogWorkspace({
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder={t(
-                "Search releases, strategies, features or #PR (e.g. XSec, #164, SIWE, Boros)...",
-                "Поиск по релизам, стратегиям, фичам или #PR (например: XSec, #164, SIWE, Boros)...",
+                "Search updates, strategies, figures or #PR (e.g. Autopilot, 257×, safety, #176)...",
+                "Поиск по обновлениям, стратегиям, цифрам или #PR (например: Автопилот, 257×, стоп-кран, #176)...",
               )}
               aria-label={t("Search changelog", "Поиск по чейнджлогу")}
             />
@@ -883,7 +1003,7 @@ export function ChangelogWorkspace({
                                 <span className="cl-impact-label">
                                   {lang === "ru" ? imp.label.ru : imp.label.en}
                                 </span>
-                                <span className="cl-impact-val mono">{imp.value}</span>
+                                <span className="cl-impact-val mono">{resolveBi(imp.value, lang)}</span>
                               </div>
                             ))}
                           </div>

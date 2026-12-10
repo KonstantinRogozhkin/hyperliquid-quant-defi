@@ -88,11 +88,29 @@ describe("ChangelogWorkspace & Release Timeline", () => {
 
     // Dec 9 daily entry renders all 3 animated business-friendly visualization blocks
     expect(screen.getByTestId("changelog-visuals-daily-2026-12-09")).toBeInTheDocument();
-    expect(screen.getByTestId("changelog-vis-breakdown-daily-2026-12-09")).toBeInTheDocument();
+    const breakdownVis = screen.getByTestId("changelog-vis-breakdown-daily-2026-12-09");
+    expect(breakdownVis).toBeInTheDocument();
     const flowVis = screen.getByTestId("changelog-vis-flow-daily-2026-12-09");
     expect(flowVis).toBeInTheDocument();
     expect(within(flowVis).getByText("До 15% фонда")).toBeInTheDocument();
-    expect(screen.getByTestId("changelog-vis-comparison-daily-2026-12-09")).toBeInTheDocument();
+    const compVis = screen.getByTestId("changelog-vis-comparison-daily-2026-12-09");
+    expect(compVis).toBeInTheDocument();
+    expect(within(compVis).getAllByText("Было").length).toBeGreaterThanOrEqual(5);
+    expect(within(compVis).getAllByText("Стало").length).toBeGreaterThanOrEqual(5);
+
+    // Interactive breakdown highlight syncs bar segment with legend row
+    const firstLegendRow = breakdownVis.querySelector(".cl-breakdown-item");
+    expect(firstLegendRow).not.toBeNull();
+    await user.hover(firstLegendRow!);
+    expect(firstLegendRow).toHaveClass("cl-breakdown-item-active");
+    expect(breakdownVis.querySelector(".cl-breakdown-seg-active")).not.toBeNull();
+
+    // Earlier major milestones also include executive visuals
+    expect(screen.getByTestId("changelog-vis-flow-architecture-v2-1-v2-2")).toBeInTheDocument();
+    expect(screen.getByTestId("changelog-vis-comparison-wave-4-5-sleeves-and-venues")).toBeInTheDocument();
+    expect(screen.getByTestId("changelog-vis-flow-12-invariants-doctor-and-timelines")).toBeInTheDocument();
+    expect(screen.getByTestId("changelog-vis-flow-cexdex-statarb-payback-safety")).toBeInTheDocument();
+    expect(screen.getByTestId("changelog-vis-breakdown-genesis-core-platform")).toBeInTheDocument();
 
     // Quick CTA navigation from Hero
     await user.click(within(root).getByRole("button", { name: /Открыть радар 17 бирж/i }));
