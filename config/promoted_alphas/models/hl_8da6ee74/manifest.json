@@ -1,0 +1,19 @@
+{
+  "code_sha256": "42fc10f6fae6ab7c841bf4a541e17fa09c59434aae2cb446085827312b4701a6",
+  "direction": "funding_shock",
+  "metrics": {
+    "btc_corr": 0.0728,
+    "fwd_1d_return": -0.0012,
+    "fwd_1d_sharpe": -3.9275,
+    "novelty_deg": 71.85,
+    "oou_stressed_sharpe": 0.672,
+    "t0_lag1h_sharpe": 2.6933,
+    "t0_stressed_sharpe": 2.6577
+  },
+  "name": "idiosyncratic_vol_adj_momentum_v2",
+  "promoted_at_utc": "2026-12-10T08:39:20Z",
+  "public_id": "hl_8da6ee74",
+  "stage_verified": "forward_1d_passed",
+  "tier": "shadow",
+  "venue_mode": "hl_single_venue"
+}

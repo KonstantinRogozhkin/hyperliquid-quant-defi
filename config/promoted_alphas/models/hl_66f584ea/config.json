@@ -1,0 +1,12 @@
+{
+  "beta_window": 168,
+  "breadth_window": 168,
+  "dead_zone": 0.15,
+  "gross_target": 0.9,
+  "jump_threshold": 2,
+  "liquidity_window": 72,
+  "max_single_coin_weight": 0.25,
+  "rebal_h": 12,
+  "smooth_halflife": 36,
+  "vol_window": 72
+}

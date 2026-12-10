@@ -1,0 +1,19 @@
+{
+  "code_sha256": "263ba550b71021939a8f17fb9c35150076679c8143f6d245aab71f663cba9cea",
+  "direction": "residual_momentum",
+  "metrics": {
+    "btc_corr": -0.0024,
+    "fwd_1d_return": -0.0089,
+    "fwd_1d_sharpe": -28.746,
+    "novelty_deg": 67.8,
+    "oou_stressed_sharpe": 1.4521,
+    "t0_lag1h_sharpe": 4.4206,
+    "t0_stressed_sharpe": 4.2292
+  },
+  "name": "resmom_diffuse_move_breadth_v8",
+  "promoted_at_utc": "2026-12-10T08:39:20Z",
+  "public_id": "hl_66f584ea",
+  "stage_verified": "forward_1d_passed",
+  "tier": "shadow",
+  "venue_mode": "hl_single_venue"
+}

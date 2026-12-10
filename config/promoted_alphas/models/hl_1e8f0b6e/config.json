@@ -1,0 +1,12 @@
+{
+  "event_halflife_h": 48,
+  "max_single_coin_weight": 0.16,
+  "min_history_h": 96,
+  "rebal_h": 24,
+  "risk_h": 336,
+  "score_cap": 2.5,
+  "shock_cap": 3,
+  "shock_threshold": 0.5,
+  "target_gross": 0.85,
+  "weight_halflife_h": 24
+}

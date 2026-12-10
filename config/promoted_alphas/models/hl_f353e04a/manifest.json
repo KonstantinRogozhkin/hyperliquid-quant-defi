@@ -1,0 +1,19 @@
+{
+  "code_sha256": "76f652731af85a6a0c3c63b91d3d60e5b5f4f489d5440235e56a863b3d54a115",
+  "direction": "funding_shock",
+  "metrics": {
+    "btc_corr": 0.0027,
+    "fwd_1d_return": 0.0024,
+    "fwd_1d_sharpe": 20.5404,
+    "novelty_deg": 45.28,
+    "oou_stressed_sharpe": 2.0893,
+    "t0_lag1h_sharpe": 2.4641,
+    "t0_stressed_sharpe": 2.4811
+  },
+  "name": "funding_accel_dispersion_beta_neut_v6",
+  "promoted_at_utc": "2026-12-10T08:39:20Z",
+  "public_id": "hl_f353e04a",
+  "stage_verified": "forward_1d_passed",
+  "tier": "shadow",
+  "venue_mode": "hl_single_venue"
+}

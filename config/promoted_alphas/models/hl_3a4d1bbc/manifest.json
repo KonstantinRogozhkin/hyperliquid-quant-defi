@@ -1,0 +1,19 @@
+{
+  "code_sha256": "6b06cad8ccc71076b5a6b4ab648239867d68167d65d269461de7d10751b37e91",
+  "direction": "oi_imbalance",
+  "metrics": {
+    "btc_corr": -0.0016,
+    "fwd_1d_return": -0.011,
+    "fwd_1d_sharpe": -78.9581,
+    "novelty_deg": 67.4,
+    "oou_stressed_sharpe": 1.488,
+    "t0_lag1h_sharpe": 2.5431,
+    "t0_stressed_sharpe": 2.7246
+  },
+  "name": "participation_conditioned_residual_drift_v4",
+  "promoted_at_utc": "2026-12-10T02:48:02Z",
+  "public_id": "hl_3a4d1bbc",
+  "stage_verified": "forward_1d_passed",
+  "tier": "shadow",
+  "venue_mode": "hl_single_venue"
+}

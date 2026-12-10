@@ -1,0 +1,19 @@
+{
+  "code_sha256": "002b9bc98e3d55fd0ad141d84224e95dcffd02115f1340e8dff3cae603320514",
+  "direction": "residual_momentum",
+  "metrics": {
+    "btc_corr": 0.0028,
+    "fwd_1d_return": 0.0012,
+    "fwd_1d_sharpe": 3.786,
+    "novelty_deg": 65.86,
+    "oou_stressed_sharpe": 3.9686,
+    "t0_lag1h_sharpe": 2.4997,
+    "t0_stressed_sharpe": 2.1446
+  },
+  "name": "resmom_trend_pullback_continuation_v3",
+  "promoted_at_utc": "2026-12-10T02:32:50Z",
+  "public_id": "hl_dad9f373",
+  "stage_verified": "forward_1d_passed",
+  "tier": "shadow",
+  "venue_mode": "hl_single_venue"
+}

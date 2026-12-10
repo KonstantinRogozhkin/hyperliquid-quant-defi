@@ -1,0 +1,13 @@
+{
+  "beta_window": 240,
+  "funding_fast": 12,
+  "funding_slow": 120,
+  "max_single_coin_weight": 0.25,
+  "price_window": 48,
+  "rebalance_hours": 24,
+  "scale_window": 168,
+  "signal_halflife": 36,
+  "target_gross": 0.8,
+  "volume_window": 168,
+  "weight_halflife": 24
+}

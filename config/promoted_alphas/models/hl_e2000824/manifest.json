@@ -1,0 +1,19 @@
+{
+  "code_sha256": "c81d2f1a3d3e8f4e85f26bf55feeb43fba77cbdf9f6dae30f4586347286ce9bf",
+  "direction": "residual_momentum",
+  "metrics": {
+    "btc_corr": -0.0109,
+    "fwd_1d_return": -0.0038,
+    "fwd_1d_sharpe": -14.8327,
+    "novelty_deg": 67.61,
+    "oou_stressed_sharpe": 1.3179,
+    "t0_lag1h_sharpe": 2.4905,
+    "t0_stressed_sharpe": 2.0715
+  },
+  "name": "resmom_signed_volatility_innovation_v8",
+  "promoted_at_utc": "2026-12-10T08:39:20Z",
+  "public_id": "hl_e2000824",
+  "stage_verified": "forward_1d_passed",
+  "tier": "shadow",
+  "venue_mode": "hl_single_venue"
+}

@@ -1,0 +1,11 @@
+{
+  "beta_h": 336,
+  "fast_h": 24,
+  "gross_target": 0.9,
+  "max_single_coin_weight": 0.25,
+  "position_cap": 0.12,
+  "smooth_h": 36,
+  "trend_h": 168,
+  "trend_mix": 0.35,
+  "volume_h": 168
+}

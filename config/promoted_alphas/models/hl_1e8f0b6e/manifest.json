@@ -1,0 +1,19 @@
+{
+  "code_sha256": "06026e14b5666c68a91f56125314fdde93e3422a033455a9b0d00c1357ff78f3",
+  "direction": "xs_reversal",
+  "metrics": {
+    "btc_corr": 0.1033,
+    "fwd_1d_return": -0.0012,
+    "fwd_1d_sharpe": -4.5971,
+    "novelty_deg": 76.53,
+    "oou_stressed_sharpe": 2.2668,
+    "t0_lag1h_sharpe": 3.074,
+    "t0_stressed_sharpe": 3.4751
+  },
+  "name": "systemic_selloff_conditional_residual_rebound_v8",
+  "promoted_at_utc": "2026-12-10T08:39:20Z",
+  "public_id": "hl_1e8f0b6e",
+  "stage_verified": "forward_1d_passed",
+  "tier": "shadow",
+  "venue_mode": "hl_single_venue"
+}

@@ -1,0 +1,19 @@
+{
+  "code_sha256": "19c2d02b822eaf7fc38689f6cf5cef385e06037558f327a24f97c37a7b2ef9fa",
+  "direction": "xs_reversal",
+  "metrics": {
+    "btc_corr": 0.0071,
+    "fwd_1d_return": 0.0021,
+    "fwd_1d_sharpe": 3.5245,
+    "novelty_deg": 75.19,
+    "oou_stressed_sharpe": 1.7166,
+    "t0_lag1h_sharpe": 2.3339,
+    "t0_stressed_sharpe": 2.4908
+  },
+  "name": "volume_weighted_xs_momentum_ema48_v3",
+  "promoted_at_utc": "2026-12-10T08:39:20Z",
+  "public_id": "hl_711d72c0",
+  "stage_verified": "forward_1d_passed",
+  "tier": "shadow",
+  "venue_mode": "hl_single_venue"
+}

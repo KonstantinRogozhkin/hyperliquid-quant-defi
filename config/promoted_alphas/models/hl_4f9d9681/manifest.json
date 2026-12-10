@@ -1,0 +1,19 @@
+{
+  "code_sha256": "9df6b2a2ef42e0d818b0cf79ca08130aa897e192a527f08ac56935011bc26ae0",
+  "direction": "intraday_structure",
+  "metrics": {
+    "btc_corr": 0.0348,
+    "fwd_1d_return": 0.0146,
+    "fwd_1d_sharpe": 26.2582,
+    "novelty_deg": 49.15,
+    "oou_stressed_sharpe": 0.545,
+    "t0_lag1h_sharpe": 2.5898,
+    "t0_stressed_sharpe": 3.1873
+  },
+  "name": "adaptive_vol_reversal_funding_v6",
+  "promoted_at_utc": "2026-12-10T14:41:59Z",
+  "public_id": "hl_4f9d9681",
+  "stage_verified": "forward_1d_passed",
+  "tier": "shadow",
+  "venue_mode": "hl_single_venue"
+}

@@ -1,0 +1,10 @@
+{
+  "beta_window": 336,
+  "fast_window": 48,
+  "max_single_coin_weight": 0.25,
+  "rebalance_hours": 12,
+  "slow_window": 168,
+  "target_gross": 0.85,
+  "variance_floor": 1e-10,
+  "weight_halflife": 36
+}

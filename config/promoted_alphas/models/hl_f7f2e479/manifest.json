@@ -1,0 +1,19 @@
+{
+  "code_sha256": "0aaccd1df877b0ef182210e8d3ebeaf6a41149c59dc2def74f28d252b268d616",
+  "direction": "xs_reversal",
+  "metrics": {
+    "btc_corr": 0.0443,
+    "fwd_1d_return": -0.0108,
+    "fwd_1d_sharpe": -19.6606,
+    "novelty_deg": 65.16,
+    "oou_stressed_sharpe": 1.4559,
+    "t0_lag1h_sharpe": 1.2699,
+    "t0_stressed_sharpe": 1.2471
+  },
+  "name": "funding_carry_acceleration_ewm48_v4",
+  "promoted_at_utc": "2026-12-10T02:32:50Z",
+  "public_id": "hl_f7f2e479",
+  "stage_verified": "forward_1d_passed",
+  "tier": "shadow",
+  "venue_mode": "hl_single_venue"
+}
