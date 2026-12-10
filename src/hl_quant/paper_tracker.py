@@ -1538,7 +1538,7 @@ def send_telegram_rich_message(
 
     In production (``transport is None`` or ``humanize=True`` / ``HL_TELEGRAM_HUMANIZE=true``),
     analyzes the outgoing report via ``telegram_ai_explainer.humanize_telegram_rich_html`` so
-    users receive a plain-Russian explanation and see tables only when genuinely needed.
+    users receive a concise plain-Russian summary without noisy tables.
     """
     if not bot_token or not chat_id:
         raise ValueError("bot_token and chat_id are required")
