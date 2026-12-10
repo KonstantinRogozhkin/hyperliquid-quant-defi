@@ -164,7 +164,7 @@ describe("StrategyPipelineWorkspace", () => {
     expect(pathToRoute("/lab/pipeline")).toEqual({ workspace: "pipeline" });
   });
 
-  it("renders 7-stage 0->Prod schematic, live telemetry with Zero-Noise formatting, and interactive stage inspector", async () => {
+  it("renders calm 3-metric summary by default and reveals stage thresholds on click", async () => {
     window.localStorage.setItem("hl_desk_lang", "en");
     const user = userEvent.setup();
     const onNavigate = vi.fn();
@@ -185,7 +185,12 @@ describe("StrategyPipelineWorkspace", () => {
     expect(metrics).toHaveTextContent("35%");
     expect(metrics).toHaveTextContent("17h / 48h");
 
-    // All 7 main stages + safety return bar exist
+    // Details panels are closed by default to avoid clutter
+    expect(screen.queryByTestId("pipeline-stage-inspector")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("pipeline-readiness-checklist")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("pipeline-model-passport")).not.toBeInTheDocument();
+
+    // All 7 main stages + safety shield row exist
     for (const id of [
       "discovery",
       "t0_novelty",
@@ -199,27 +204,28 @@ describe("StrategyPipelineWorkspace", () => {
       expect(screen.getByTestId(`pipeline-stage-${id}`)).toBeInTheDocument();
     }
 
-    // Default inspector highlights current live stage (Shadow)
-    const inspector = screen.getByTestId("pipeline-stage-inspector");
-    expect(inspector).toHaveTextContent("Shadow Stage");
-
-    // Clicking OOS Hold stage switches inspector content
+    // Clicking OOS Hold stage opens inspector, and clicking exact thresholds reveals checkpoints
     await user.click(screen.getByTestId("pipeline-stage-oos_ladder"));
+    const inspector = screen.getByTestId("pipeline-stage-inspector");
     expect(inspector).toHaveTextContent("Real-Time OOS Hold");
+    await user.click(screen.getByTestId("pipeline-stage-tech-toggle"));
     expect(inspector).toHaveTextContent("Checkpoint 1d (Fail-Closed)");
     expect(inspector).toHaveTextContent("Checkpoint 7d (144h OOS)");
 
-    // Clicking Safety Loop switches inspector to auto-quarantine triggers
+    // Clicking Safety Shield switches inspector to auto-quarantine triggers
     await user.click(screen.getByTestId("pipeline-stage-safety"));
-    expect(inspector).toHaveTextContent("Auto-Quarantine & Demotion Loop");
-    expect(inspector).toHaveTextContent("Live Max DD ≥ 6%");
+    expect(screen.getByTestId("pipeline-stage-inspector")).toHaveTextContent(
+      "Auto-Quarantine & Demotion Loop",
+    );
+    await user.click(screen.getByTestId("pipeline-stage-tech-toggle"));
+    expect(screen.getByTestId("pipeline-stage-inspector")).toHaveTextContent("Live Max DD ≥ 6%");
 
     // Navigation button triggers callback cleanly
     await user.click(screen.getByRole("button", { name: /Open R&D Pool Table/i }));
     expect(onNavigate).toHaveBeenCalledWith("lab", "lab");
   });
 
-  it("filters live strategy roster and displays Strategy Passport with quarantine trigger and PRO metadata", async () => {
+  it("reveals readiness checklist and model passport on click with PRO metadata and filters", async () => {
     window.localStorage.setItem("hl_desk_lang", "en");
     const user = userEvent.setup();
 
@@ -229,7 +235,8 @@ describe("StrategyPipelineWorkspace", () => {
       </LangProvider>,
     );
 
-    // PRO mode exposes raw blocker codes inside readiness checklist
+    // Opening readiness disclosure exposes PRO blocker codes
+    await user.click(screen.getByTestId("pipeline-toggle-readiness"));
     const checklist = screen.getByTestId("pipeline-readiness-checklist");
     expect(checklist).toHaveTextContent("sandbox_models:0<2");
     expect(checklist).toHaveTextContent("equity_not_above_start");
@@ -255,8 +262,9 @@ describe("StrategyPipelineWorkspace", () => {
     expect(screen.queryByTestId("pipeline-model-row-hl_dad9f373")).not.toBeInTheDocument();
   });
 
-  it("renders cleanly in Russian and handles null/empty pool telemetry without crashing", () => {
+  it("renders cleanly in Russian and handles null/empty pool telemetry without crashing", async () => {
     window.localStorage.setItem("hl_desk_lang", "ru");
+    const user = userEvent.setup();
 
     render(
       <LangProvider>
@@ -264,8 +272,10 @@ describe("StrategyPipelineWorkspace", () => {
       </LangProvider>,
     );
 
-    expect(screen.getByText(/Конвейер стратегий: от идеи 0 → до реального капитала/i)).toBeInTheDocument();
-    expect(screen.getByText(/3-ступенчатая защита капитала/i)).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: /Конвейер стратегий/i })).toBeInTheDocument();
     expect(screen.getByText(/В реестре пока нет промоутированных моделей/i)).toBeInTheDocument();
+
+    await user.click(screen.getByTestId("pipeline-toggle-readiness"));
+    expect(screen.getByText(/3-ступенчатая защита капитала/i)).toBeInTheDocument();
   });
 });

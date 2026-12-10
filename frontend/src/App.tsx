@@ -13,7 +13,6 @@ import { LangProvider, LangToggle, useLang } from "./i18n";
 import {
   pushRoutePath,
   readCurrentRoute,
-  routeToPath,
   type DeskRoute,
   type FundSubView,
   type LabSubView,
@@ -131,7 +130,7 @@ const NAV_GROUPS: NavGroupDef[] = [
     en: "Portfolio",
     ru: "Портфель",
     items: [
-      { id: "portfolio", icon: "💼", en: "Autopilot Fund", ru: "Автопилот-фонд", badge: "$250k", defaultSub: "summary" },
+      { id: "portfolio", icon: "💼", en: "Autopilot Fund", ru: "Автопилот-фонд", defaultSub: "summary" },
       { id: "wallet", icon: "🦊", en: "My Wallet", ru: "Мой кошелёк" },
     ],
   },
@@ -147,9 +146,9 @@ const NAV_GROUPS: NavGroupDef[] = [
     ru: "Стратегии",
     items: [
       { id: "strategies", icon: "🤖", en: "Strategy Catalog", ru: "Каталог стратегий", defaultSub: "showcase" },
-      { id: "pipeline", icon: "🧬", en: "Strategy Pipeline", ru: "Конвейер 0→Прод", badge: "0→15%" },
+      { id: "pipeline", icon: "🧬", en: "Strategy Pipeline", ru: "Конвейер стратегий" },
       { id: "analytics", icon: "📊", en: "Performance & Risk", ru: "Доходность и риски" },
-      { id: "lab", icon: "🧪", en: "Testnet & R&D", ru: "Полигон и R&D", badge: "0%", defaultSub: "execution" },
+      { id: "lab", icon: "🧪", en: "Testnet & R&D", ru: "Полигон и R&D", defaultSub: "execution" },
     ],
   },
   {
@@ -168,18 +167,24 @@ const NAV_GROUPS: NavGroupDef[] = [
 
 const ROUTE_TITLES: Record<WorkspaceId, { en: string; ru: string; groupEn?: string; groupRu?: string }> = {
   home: { en: "Overview", ru: "Главная" },
-  portfolio: { en: "Autopilot Fund ($250k)", ru: "Автопилот-фонд ($250k)", groupEn: "Portfolio", groupRu: "Портфель" },
-  wallet: { en: "My Wallet (MetaMask)", ru: "Мой кошелёк (MetaMask)", groupEn: "Portfolio", groupRu: "Портфель" },
-  radar: { en: "Market Radar & Signals", ru: "Сканер рынка и сигналы", groupEn: "Markets", groupRu: "Рынок" },
-  strategies: { en: "Strategy Catalog & Guide", ru: "Каталог стратегий и гайд", groupEn: "Strategies", groupRu: "Стратегии" },
-  pipeline: { en: "Strategy Pipeline (0 → Prod)", ru: "Конвейер стратегий (0 → Прод)", groupEn: "Strategies", groupRu: "Стратегии" },
+  portfolio: { en: "Autopilot Fund", ru: "Автопилот-фонд", groupEn: "Portfolio", groupRu: "Портфель" },
+  wallet: { en: "My Wallet", ru: "Мой кошелёк", groupEn: "Portfolio", groupRu: "Портфель" },
+  radar: { en: "Market Radar", ru: "Сканер рынка", groupEn: "Markets", groupRu: "Рынок" },
+  strategies: { en: "Strategy Catalog", ru: "Каталог стратегий", groupEn: "Strategies", groupRu: "Стратегии" },
+  pipeline: { en: "Strategy Pipeline", ru: "Конвейер стратегий", groupEn: "Strategies", groupRu: "Стратегии" },
   analytics: { en: "Performance & Risk", ru: "Доходность и риски", groupEn: "Strategies", groupRu: "Стратегии" },
-  lab: { en: "Testnet & R&D Sandbox", ru: "Полигон Testnet и R&D", groupEn: "Strategies", groupRu: "Стратегии" },
-  changelog: { en: "What's New · Changelog", ru: "Что нового · Чейнджлог", groupEn: "Tools", groupRu: "Инструменты" },
+  lab: { en: "Testnet & R&D", ru: "Полигон и R&D", groupEn: "Strategies", groupRu: "Стратегии" },
+  changelog: { en: "What's New", ru: "Что нового", groupEn: "Tools", groupRu: "Инструменты" },
   activity: { en: "Activity Log", ru: "Лог работы", groupEn: "Tools", groupRu: "Инструменты" },
   api: { en: "Read-Only API", ru: "API и токены", groupEn: "Tools", groupRu: "Инструменты" },
-  system: { en: "System Health & Jobs", ru: "Система и задачи", groupEn: "Tools", groupRu: "Инструменты" },
+  system: { en: "System", ru: "Система", groupEn: "Tools", groupRu: "Инструменты" },
 };
+
+function formatCompactUpdatedUtc(ts: string | null | undefined): string {
+  if (!ts) return "";
+  const m = ts.match(/(\d{2}:\d{2})(?::\d{2})?\s*(?:Z|UTC)?/i);
+  return m ? `${m[1]} UTC` : ts;
+}
 
 function detectInitialUiMode(): UiMode {
   try {
@@ -476,7 +481,6 @@ function Desk() {
     : "external";
 
   const currentMeta = ROUTE_TITLES[workspace] ?? ROUTE_TITLES.home;
-  const currentPath = routeToPath(route);
 
   const fundSub: FundSubView =
     route.sub === "payback" ? "payback" : route.sub === "pnl" ? "pnl" : "summary";
@@ -579,11 +583,9 @@ function Desk() {
                     ? "Real"
                     : item.id === "radar" && anyAlert
                       ? "⚡"
-                      : item.id === "pipeline" && (data?.promoted_alpha_pool_summary?.total_models ?? 0) > 0
-                        ? String(data?.promoted_alpha_pool_summary?.total_models)
-                        : item.id === "changelog" && hasUnseenChangelog
-                          ? "NEW"
-                          : item.badge;
+                      : item.id === "changelog" && hasUnseenChangelog
+                        ? "NEW"
+                        : item.badge;
                 const itemLabel = lang === "ru" ? item.ru : item.en;
                 return (
                   <button
@@ -621,12 +623,6 @@ function Desk() {
             </div>
           ))}
         </nav>
-
-        <div className="sidebar-footer">
-          <span className="mono muted" style={{ fontSize: 11 }}>
-            {currentPath}
-          </span>
-        </div>
       </aside>
 
       {/* Main Content Area */}
@@ -642,36 +638,28 @@ function Desk() {
             >
               ☰
             </button>
-            <div>
+            <div className="topbar-title-group">
               <div className="topbar-breadcrumb">
-                {(currentMeta.groupEn || currentMeta.groupRu) && (
-                  <>
-                    <span className="muted">
-                      {lang === "ru" ? currentMeta.groupRu : currentMeta.groupEn}
-                    </span>
-                    <span className="muted"> / </span>
-                  </>
-                )}
                 <strong>{lang === "ru" ? currentMeta.ru : currentMeta.en}</strong>
               </div>
               <div className="brand-sub">
                 {data
-                  ? `${t("Updated", "Обновлено")}: ${data.generated_at_utc}`
-                  : t("Connecting to backend API...", "Подключение к API бэкенда...")}
-                {proMode && data?.frontier_history?.ny_session ? ` · NY: ${data.frontier_history.ny_session}` : ""}
+                  ? `${t("Updated:", "Обновлено:")} ${formatCompactUpdatedUtc(data.generated_at_utc)}`
+                  : t("Connecting…", "Подключение…")}
               </div>
             </div>
           </div>
 
-          <div className="controls">
+          <div className="controls topbar-controls-clean">
             <button
               type="button"
               className="btn btn-sm cmdk-trigger"
               data-testid="cmdk-trigger"
               aria-label={t("Quick search (Cmd+K)", "Быстрый поиск (Cmd+K)")}
+              title={t("Quick search (Cmd+K)", "Быстрый поиск (Cmd+K)")}
               onClick={() => setPaletteOpen(true)}
             >
-              <span>🔍 {t("Search…", "Поиск…")}</span>
+              <span aria-hidden="true">🔍</span>
               <kbd className="cmdk-kbd">⌘K</kbd>
             </button>
 
@@ -697,7 +685,10 @@ function Desk() {
 
             <LangToggle />
 
-            <Tip text={g("pillAlerts").tip} className={`pill ${anyAlert ? "pill-warn" : "pill-ok"}`}>
+            <Tip
+              text={g("pillAlerts").tip}
+              className={`pill ${anyAlert ? "pill-warn" : "pill-ok pill-quiet-ok"}`}
+            >
               <button
                 type="button"
                 className="pill-inner-btn"
@@ -712,7 +703,7 @@ function Desk() {
             {(!shaAligned || proMode) && (
               <Tip
                 text={`${g("pillSha").tip} (FE ${feSha} / BE ${beSha})`}
-                className={`pill ${shaAligned ? "pill-info" : "pill-warn"}`}
+                className={`pill ${shaAligned ? "pill-info pill-quiet-sha" : "pill-warn"}`}
               >
                 FE {shortSha(feSha)} · BE {shortSha(beSha)}
               </Tip>
@@ -728,8 +719,14 @@ function Desk() {
                 : t("🦊 Wallet", "🦊 Кошелёк")}
             </button>
 
-            <button type="button" className="btn btn-sm" onClick={() => void loadAll()}>
-              {t("Refresh", "Обновить")}
+            <button
+              type="button"
+              className="btn btn-sm btn-icon-compact"
+              aria-label={t("Refresh", "Обновить")}
+              title={t("Refresh", "Обновить")}
+              onClick={() => void loadAll()}
+            >
+              ↻
             </button>
 
             <NotificationCenter
