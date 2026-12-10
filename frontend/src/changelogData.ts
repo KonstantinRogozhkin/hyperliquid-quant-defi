@@ -33,7 +33,7 @@ export interface ChangelogCommitRef {
 
 export interface ChangelogImpactChip {
   label: BilingualText;
-  value: string;
+  value: string | BilingualText;
   tone?: ChangelogTone;
 }
 
@@ -46,8 +46,8 @@ export interface ChangelogFlowStep {
 
 export interface ChangelogComparisonRow {
   label: BilingualText;
-  beforeLabel: string;
-  afterLabel: string;
+  beforeLabel: string | BilingualText;
+  afterLabel: string | BilingualText;
   beforePct: number;
   afterPct: number;
   deltaLabel: BilingualText;
@@ -78,7 +78,7 @@ export type ChangelogVisual =
       title: BilingualText;
       subtitle?: BilingualText;
       totalLabel?: BilingualText;
-      diffSummary?: string;
+      diffSummary?: string | BilingualText;
       segments: ChangelogBreakdownSegment[];
     };
 
@@ -142,10 +142,10 @@ export const CHANGELOG_CATEGORIES: Array<{
   icon: string;
 }> = [
   { id: "all", en: "All updates", ru: "Все изменения", icon: "✦" },
-  { id: "yield", en: "Alpha & Yield", ru: "Альфа и доходность", icon: "📈" },
-  { id: "architecture", en: "Engine & Speed", ru: "Архитектура и скорость", icon: "⚡" },
-  { id: "ui", en: "Interface & UX", ru: "Интерфейс и UX", icon: "🎨" },
-  { id: "safety", en: "Risk, Audits & Ops", ru: "Риски, аудиты и защита", icon: "🛡️" },
+  { id: "yield", en: "Profit & Strategies", ru: "Доходность и стратегии", icon: "📈" },
+  { id: "architecture", en: "Speed & Stability", ru: "Скорость и надёжность", icon: "⚡" },
+  { id: "ui", en: "Dashboard & Reports", ru: "Интерфейс и отчёты", icon: "🎨" },
+  { id: "safety", en: "Capital Protection", ru: "Защита капитала", icon: "🛡️" },
 ];
 
 export const CHANGELOG_ERAS: ChangelogEraMeta[] = [
@@ -165,60 +165,78 @@ export const CHANGELOG_ERAS: ChangelogEraMeta[] = [
   {
     id: "v2-waves",
     range: { en: "Dec 08, 2026", ru: "8 дек 2026" },
-    label: { en: "Waves 1–3 & Live Desk UX", ru: "Волны 1–3 и новый Live Desk" },
+    label: {
+      en: "Smarter Protection, Speed Boost & Navigation Upgrade",
+      ru: "Мягкая защита сделок, ускорение и удобная навигация",
+    },
     subtitle: {
-      en: "80x faster /metrics, soft-trim XSec stops, 17-venue L2 depth & full UI upgrade",
-      ru: "Ускорение /metrics в 80×, мягкие стопы XSec, L2-стакан 17 бирж и редизайн UX",
+      en: "80× faster monitoring, gradual stop-loss protection, instant search & 17-exchange spread calculator",
+      ru: "Ускорение мониторинга в 80 раз, плавное сокращение убыточных сделок, быстрый поиск и калькулятор 17 бирж",
     },
     accent: "cyan",
   },
   {
     id: "v2-engine",
     range: { en: "Dec 06–07, 2026", ru: "6–7 дек 2026" },
-    label: { en: "Architecture v2.1 / v2.2", ru: "Архитектура v2.1 / v2.2" },
+    label: {
+      en: "Reliable Platform Core & Smarter Autopilot",
+      ru: "Надёжная основа платформы и умный Автопилот",
+    },
     subtitle: {
-      en: "3-plane Docker runtime, shared WS bus, SQLite OrderLedger & UnifiedPortfolio",
-      ru: "3-контурный Docker, общая WS-шина, SQLite OrderLedger и UnifiedPortfolio",
+      en: "3 independent service layers, tamper-resistant order ledger, market-aware Autopilot & strategy showcase",
+      ru: "3 независимых контура надёжности, единый журнал сделок, адаптивный Автопилот и витрина стратегий",
     },
     accent: "green",
   },
   {
     id: "alpha-expansion",
     range: { en: "Dec 05–06, 2026", ru: "5–6 дек 2026" },
-    label: { en: "13-Sleeve Alpha Expansion", ru: "Расширение до 13 стратегий" },
+    label: {
+      en: "Expansion to 13 Strategies & 17 Exchanges",
+      ru: "Расширение до 13 стратегий и 17 бирж",
+    },
     subtitle: {
-      en: "5 XSec alpha sleeves, Listing Short, 17 venues, Activity Log & Strategy Guide",
-      ru: "5 рукавов XSec-альфы, шорт листингов, 17 бирж, «Лог работы» и гайд по стратегиям",
+      en: "6 new trading strategies, 9 new global exchanges, Activity Log, Strategy Guide & 7-day strategy testing",
+      ru: "6 новых стратегий, 9 новых мировых бирж, журнал операций, справочник простыми словами и 7-дневная проверка",
     },
     accent: "violet",
   },
   {
     id: "scale-diagnostics",
     range: { en: "Dec 01–04, 2026", ru: "1–4 дек 2026" },
-    label: { en: "20% APY Scale & 12 Invariants", ru: "Разгон к 20% APY и 12 инвариантов" },
+    label: {
+      en: "Scaling Toward 20% Annual Return & 12 Control Rules",
+      ru: "Выход на 20% годовых и 12 правил контроля",
+    },
     subtitle: {
-      en: "Doctor invariants, trade timelines, counterfactual gates & SIWE API tokens",
-      ru: "Инварианты Doctor, почасовые графики сделок, контрфактика и API-токены SIWE",
+      en: "24/7 health rules, hour-by-hour deal tracking, 4× cross-exchange capacity & read-only access keys",
+      ru: "Круглосуточный контроль по 12 правилам, почасовая история сделок, рост ёмкости в 4× и ключи только для чтения",
     },
     accent: "amber",
   },
   {
     id: "live-desk",
     range: { en: "Nov 29–30, 2026", ru: "29–30 ноя 2026" },
-    label: { en: "Human-Centric Live Desk & Payback", ru: "Live Desk, MetaMask и Payback" },
+    label: {
+      en: "Executive Dashboard, Safety Reserve & Telegram Reports",
+      ru: "Удобный кабинет, резерв безопасности и отчёты в Telegram",
+    },
     subtitle: {
-      en: "4-workspace redesign, MetaMask SIWE wallet, CEX×DEX, Boros, Stat-Arb & T-KAN MM",
-      ru: "4 рабочих пространства, вход через MetaMask, CEX×DEX, Boros, Stat-Arb и T-KAN MM",
+      en: "4 clear sections, safe wallet viewing, Global Emergency Stop, 6-factor launch scoring & plain-language reports",
+      ru: "4 понятных раздела, безопасный просмотр кошелька, общий стоп-кран, оценка готовности и понятные сводки в Telegram",
     },
     accent: "cyan",
   },
   {
     id: "genesis",
     range: { en: "Nov 26–28, 2026", ru: "26–28 ноя 2026" },
-    label: { en: "Genesis & Hardening", ru: "Запуск платформы и аудит" },
+    label: {
+      en: "Platform Launch & First Full Safety Audit",
+      ru: "Запуск платформы и первый аудит безопасности",
+    },
     subtitle: {
-      en: "FastAPI + React SPA, Autopilot, HIP-3, Spot+Perp, Grafana & 100+ safety fixes",
-      ru: "FastAPI + React SPA, Автопилот, HIP-3, Spot+Perp, Grafana и 100+ фиксов безопасности",
+      en: "Built from scratch in 48 hours: Autopilot, first strategies, 64 monitoring panels & 100+ safety improvements",
+      ru: "Сборка с нуля за 48 часов: Автопилот, первые стратегии, 64 панели контроля и более 100 улучшений надёжности",
     },
     accent: "amber",
   },
@@ -231,7 +249,10 @@ export const DAILY_VELOCITY: DailyVelocityPoint[] = [
     prs: 3,
     devWaves: 0,
     era: "genesis",
-    note: { en: "Initial FastAPI + React SPA + Dokploy CI/CD", ru: "Запуск FastAPI + React SPA + Dokploy CI/CD" },
+    note: {
+      en: "Platform foundation & automated deployment setup",
+      ru: "Запуск базовой платформы и автоматической выкладки",
+    },
   },
   {
     date: "2026-11-27",
@@ -239,7 +260,10 @@ export const DAILY_VELOCITY: DailyVelocityPoint[] = [
     prs: 25,
     devWaves: 0,
     era: "genesis",
-    note: { en: "Autopilot, Spot+Perp, HIP-3, Grafana & RU/EN UI", ru: "Автопилот, Spot+Perp, HIP-3, Grafana и RU/EN" },
+    note: {
+      en: "Autopilot, first income strategies, 64 monitoring panels & RU/EN interface",
+      ru: "Автопилот, первые стратегии дохода, 64 панели мониторинга и RU/EN интерфейс",
+    },
   },
   {
     date: "2026-11-28",
@@ -247,7 +271,10 @@ export const DAILY_VELOCITY: DailyVelocityPoint[] = [
     prs: 17,
     devWaves: 0,
     era: "genesis",
-    note: { en: "Capital & Payback tab + 100+ audit safety fixes", ru: "Вкладка Payback и 100+ фиксов аудита" },
+    note: {
+      en: "Capital Payback screen, hard capital floor & 100+ safety fixes",
+      ru: "Экран окупаемости капитала, жёсткий лимит потерь и 100+ улучшений безопасности",
+    },
   },
   {
     date: "2026-11-29",
@@ -255,7 +282,10 @@ export const DAILY_VELOCITY: DailyVelocityPoint[] = [
     prs: 22,
     devWaves: 0,
     era: "live-desk",
-    note: { en: "CEX×DEX, Stat-Arb, Tier-0 reserve & Go-Live Gate", ru: "CEX×DEX, Stat-Arb, резерв Tier-0 и Go-Live Gate" },
+    note: {
+      en: "New cross-exchange strategies, liquidity reserve, Global Stop & Telegram reports",
+      ru: "Межбиржевые стратегии, резерв ликвидности, общий стоп-кран и понятные отчёты в Telegram",
+    },
   },
   {
     date: "2026-11-30",
@@ -263,7 +293,10 @@ export const DAILY_VELOCITY: DailyVelocityPoint[] = [
     prs: 13,
     devWaves: 0,
     era: "live-desk",
-    note: { en: "4-workspace UX, MetaMask SIWE & T-KAN MM", ru: "Редизайн 4 разделов, MetaMask SIWE и T-KAN MM" },
+    note: {
+      en: "4 clear sections, Simple/PRO mode, safe wallet viewer & smarter pricing",
+      ru: "4 понятных раздела, режим Простой/PRO, просмотр личного кошелька и улучшенное ценообразование",
+    },
   },
   {
     date: "2026-12-01",
@@ -271,7 +304,10 @@ export const DAILY_VELOCITY: DailyVelocityPoint[] = [
     prs: 12,
     devWaves: 0,
     era: "scale-diagnostics",
-    note: { en: "Read-only API tokens, Boros/MicroAlpha & Security model", ru: "Read-only API-токены, Boros/MicroAlpha и SECURITY.md" },
+    note: {
+      en: "Read-only reporting keys, fixed-rate income strategies & Security Policy",
+      ru: "Ключи доступа только на чтение, стратегии фиксированной доходности и политика безопасности",
+    },
   },
   {
     date: "2026-12-02",
@@ -279,7 +315,10 @@ export const DAILY_VELOCITY: DailyVelocityPoint[] = [
     prs: 8,
     devWaves: 0,
     era: "scale-diagnostics",
-    note: { en: "Diagnostic Doctor API, Bridge & Yield Sprints 2–3", ru: "Диагностика Doctor API, Bridge и спринты доходности" },
+    note: {
+      en: "Automated health diagnostics, reconciliation bridge & profitability tuning",
+      ru: "Автоматическая диагностика здоровья системы, сверка результатов и рост доходности",
+    },
   },
   {
     date: "2026-12-03",
@@ -287,7 +326,10 @@ export const DAILY_VELOCITY: DailyVelocityPoint[] = [
     prs: 10,
     devWaves: 0,
     era: "scale-diagnostics",
-    note: { en: "12 Quant Invariants, hourly trade timelines & Counterfactuals", ru: "12 квантовых инвариантов, таймлайны сделок и контрфактика" },
+    note: {
+      en: "12 automatic control rules, hourly deal histories & alert center",
+      ru: "12 автоматических правил контроля, почасовая история каждой сделки и центр уведомлений",
+    },
   },
   {
     date: "2026-12-04",
@@ -295,7 +337,10 @@ export const DAILY_VELOCITY: DailyVelocityPoint[] = [
     prs: 12,
     devWaves: 0,
     era: "scale-diagnostics",
-    note: { en: "Yield Waves 1–3, 4x CEX×DEX capacity & ALO state machine", ru: "Волны доходности 1–3, 4× ёмкость CEX×DEX и ALO-автомат" },
+    note: {
+      en: "4× cross-exchange capacity, 9 revenue-leak fixes & protected trade execution",
+      ru: "Рост ёмкости в 4×, устранение 9 потерь доходности и защищённое исполнение сделок",
+    },
   },
   {
     date: "2026-12-05",
@@ -303,7 +348,10 @@ export const DAILY_VELOCITY: DailyVelocityPoint[] = [
     prs: 22,
     devWaves: 0,
     era: "alpha-expansion",
-    note: { en: "XSec Alpha, Listing Short, Activity Log & Strategy Guide", ru: "XSec-альфа, шорт листингов, «Лог работы» и гайд" },
+    note: {
+      en: "6 new strategies, 9 new exchanges, Activity Log & plain-language Strategy Guide",
+      ru: "6 новых стратегий, 9 новых бирж, журнал работы и понятный справочник стратегий",
+    },
   },
   {
     date: "2026-12-06",
@@ -311,7 +359,10 @@ export const DAILY_VELOCITY: DailyVelocityPoint[] = [
     prs: 14,
     devWaves: 9,
     era: "v2-engine",
-    note: { en: "Waves 6–13 + v2.1/v2.2 3-Plane Architecture & Sandbox", ru: "Волны 6–13 + 3-контурная архитектура v2.1/v2.2" },
+    note: {
+      en: "3-layer reliability architecture, honest strategy sandbox & 7-direction audit",
+      ru: "3-контурная архитектура надёжности, честный полигон стратегий и аудит по 7 направлениям",
+    },
   },
   {
     date: "2026-12-07",
@@ -319,7 +370,10 @@ export const DAILY_VELOCITY: DailyVelocityPoint[] = [
     prs: 1,
     devWaves: 11,
     era: "v2-engine",
-    note: { en: "RL Alpha Ensemble, Smart Autopilot & 50x API speedup", ru: "RL-ансамбль, Smart Autopilot и ускорение API в 50×" },
+    note: {
+      en: "Adaptive Smart Autopilot, verified 4-model bundle & 50× faster data loading",
+      ru: "Адаптивный Автопилот, проверенная связка из 4 стратегий и ускорение данных в 50 раз",
+    },
   },
   {
     date: "2026-12-08",
@@ -327,7 +381,10 @@ export const DAILY_VELOCITY: DailyVelocityPoint[] = [
     prs: 3,
     devWaves: 6,
     era: "v2-waves",
-    note: { en: "PR #164–166, 17-venue modal & Waves 1–3 release", ru: "PR #164–166, модалка 17 бирж и релиз Волн 1–3" },
+    note: {
+      en: "80× faster monitoring, gradual stop protection, ⌘K search & 17-exchange calculator",
+      ru: "Ускорение мониторинга в 80 раз, мягкая защита сделок, поиск ⌘K и калькулятор 17 бирж",
+    },
   },
   {
     date: "2026-12-09",
@@ -408,7 +465,7 @@ export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
           ru: "10 внедрённых обновлений по 4 ключевым направлениям развития платформы",
         },
         totalLabel: { en: "10 updates", ru: "10 обновлений" },
-        diffSummary: "127 files",
+        diffSummary: { en: "127 files updated", ru: "127 файлов" },
         segments: [
           {
             category: "yield",
@@ -500,8 +557,8 @@ export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
         rows: [
           {
             label: { en: "17-Exchange Radar load time", ru: "Открытие радара 17 бирж" },
-            beforeLabel: "3.37 s",
-            afterLabel: "0.01 s",
+            beforeLabel: { en: "3.37 s", ru: "3.37 сек" },
+            afterLabel: { en: "0.01 s", ru: "0.01 сек" },
             beforePct: 100,
             afterPct: 3,
             deltaLabel: { en: "257× faster", ru: "в 257× быстрее" },
@@ -509,8 +566,8 @@ export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
           },
           {
             label: { en: "System health check time", ru: "Проверка здоровья системы" },
-            beforeLabel: "0.44 s",
-            afterLabel: "0.005 s",
+            beforeLabel: { en: "0.44 s", ru: "0.44 сек" },
+            afterLabel: { en: "0.005 s", ru: "0.005 сек" },
             beforePct: 100,
             afterPct: 3,
             deltaLabel: { en: "79× faster", ru: "в 79× быстрее" },
@@ -518,8 +575,8 @@ export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
           },
           {
             label: { en: "Home page data transfer", ru: "Объём данных Главной" },
-            beforeLabel: "395 KB",
-            afterLabel: "132 KB",
+            beforeLabel: { en: "395 KB", ru: "395 КБ" },
+            afterLabel: { en: "132 KB", ru: "132 КБ" },
             beforePct: 100,
             afterPct: 33,
             deltaLabel: { en: "67% lighter", ru: "на 67% легче" },
@@ -527,8 +584,8 @@ export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
           },
           {
             label: { en: "Initial web app size", ru: "Размер веб-приложения" },
-            beforeLabel: "246 KB",
-            afterLabel: "114 KB",
+            beforeLabel: { en: "246 KB", ru: "246 КБ" },
+            afterLabel: { en: "114 KB", ru: "114 КБ" },
             beforePct: 100,
             afterPct: 46,
             deltaLabel: { en: "54% smaller", ru: "на 54% компактнее" },
@@ -603,53 +660,57 @@ export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
     id: "v2-waves-1-3-5be48e7",
     era: "v2-waves",
     date: "2026-12-08",
-    versionTag: "v2.2 · Waves 1–3",
+    versionTag: "v2.2 · Release",
     categories: ["yield", "architecture", "safety", "ui"],
     title: {
-      en: "Post-Deploy Waves 1–3: Alpha Unlock, Soft-Trim Stops & 80x Faster Metrics",
-      ru: "Волны 1–3: разгон альфы, мягкие стопы XSec и ускорение /metrics в 80×",
+      en: "Smarter Deal Protection, Unlocked Yield & 80× Faster System Monitoring",
+      ru: "Мягкая защита убыточных сделок, рост доходности и ускорение мониторинга в 80 раз",
     },
     summary: {
-      en: "Closed 27 live post-deploy audit findings and shipped all 10 high-impact yield & observability upgrades — from vol-scaled soft stops in XSec to split-cache /metrics and cross-venue L2 depth.",
-      ru: "Закрыли 27 находок живого аудита и внедрили 10 апгрейдов доходности и скорости: от мягких стопов XSec и разблокировки Micro-Alpha до раздельного кэша /metrics и симулятора стакана для кросс-биржевых пар.",
+      en: "Resolved 27 live audit findings and shipped 10 high-impact upgrades: gentler two-step protection on losing trades instead of abrupt exits, more efficient use of strategy capital, 80× faster system monitoring, and cleaner order reporting.",
+      ru: "Закрыли 27 замечаний по итогам живой проверки и внедрили 10 ключевых улучшений: вместо резкого закрытия убыточных сделок заработало плавное сокращение риска, сняты лишние ограничения для доходных стратегий, мониторинг ускорился в 80 раз, а лишний шум в журнале сделок сократился на 94%.",
     },
     highlights: [
       {
-        en: "XSec soft-trim stop-loss: replaced rigid full-close stops with vol-scaled 50% trim at -3.0σ and full exit at -4.5σ (with opposite-leg neutrality trim) + 2h rebalance for xsec_alpha.",
-        ru: "Мягкие стопы XSec: заменили жёсткое закрытие на сокращение 50% при -3.0σ и полный выход на -4.5σ с парным тримом обратной ноги (INV-08), а ребаланс xsec_alpha ускорили с 6ч до 2ч.",
+        en: "Gradual loss protection instead of abrupt exits: underperforming positions now trim by 50% first and exit completely only if losses deepen, while keeping long and short sides balanced and rebalancing three times more often.",
+        ru: "Плавная защита сделок вместо резкого закрытия: при просадке позиция сначала аккуратно сокращается наполовину и закрывается полностью только при ухудшении ситуации, сохраняя баланс портфеля и обновляясь в 3 раза чаще.",
         category: "yield",
       },
       {
-        en: "Unblocked Micro-Alpha & Carry utilization: real L1 BBO spread from the market-data bus/l2Book replaces 50k impactPxs; cron jitter tolerance (0.85h/1.35h), 36h payback for confirmed streaks, underwater rotation & 5% Boros sandbox.",
-        ru: "Разблокировали Micro-Alpha и carry: вместо грубого impactPxs используется реальный L1 BBO; добавлен jitter-допуск для серий фандинга, окупаемость до 36ч при streak ≥ 2, ротация просевших слотов и песочница до 5% для Boros.",
+        en: "Unlocked idle yield opportunities: replaced coarse price estimates with real live market quotes, added automatic replacement of underperforming slots, and opened a safe 5% trial cap for fixed-rate income trades.",
+        ru: "Разблокировали потенциал доходных стратегий: перешли с примерных оценок на точные рыночные цены, добавили автоматическую замену слабых сделок на более выгодные и открыли осторожный 5%-лимит для стратегий с фиксированной ставкой.",
         category: "yield",
       },
       {
-        en: "Split-cache /metrics & 1.2ms optimizer: separated slow analytics from fast realtime v2 gauges (~485ms → 6ms), accelerated UnifiedPortfolioOptimizer.solve to 1.2ms, and added v1:v2 cross-venue depth (okx:aster, binance:lighter).",
-        ru: "Раздельный кэш /metrics (~485ms → 6ms), ускорение солвера UnifiedPortfolio до 1.2ms и поддержка пар вида «биржа A ↔ биржа B» (okx:aster, binance:lighter) в симуляторе стакана.",
+        en: "80× faster monitoring & faster portfolio math: split heavy analytics from live status checks (0.49s → 0.006s), sped up portfolio calculations by 3.6×, and added cross-exchange liquidity previews for any pair of venues.",
+        ru: "Ускорение мониторинга в 80 раз и быстрый расчёт портфеля: отделили тяжёлую аналитику от живого контроля (с 0.49 до 0.006 сек), ускорили расчёт распределения капитала в 3.6 раза и добавили оценку ликвидности для пар между любыми двумя биржами.",
         category: "architecture",
       },
       {
-        en: "Zero ledger spam & honest telemetry: Schmitt-trigger hysteresis stopped xyz:META OrderLedger chatter (+6,626 → ~400 ev/h), blocked uncalibrated MM fallbacks (INV-09), fixed per-coupon arb-history cadence, and reconciled +$111 XSec partial trims.",
-        ru: "Остановили дребезг OrderLedger (+6,626 → ~400 соб./ч), запретили котировать некалиброванные монеты в ММ (INV-09), исправили по-купонный APR в истории спредов и закрыли дрифт +$111 в XSec.",
+        en: "Cleaner reporting & stricter safety guards: cut redundant order-log chatter by 94%, blocked trading on markets without fresh calibration, and fixed reporting inaccuracies in spread history and partial trade closures.",
+        ru: "Чистая отчётность и надёжные предохранители: сократили лишние записи в журнале ордеров на 94%, запретили котировки на непроверенных рынках и устранили расхождения в учёте частичных закрытий сделок.",
         category: "safety",
       },
     ],
     impacts: [
-      { label: { en: "/metrics p95", ru: "/metrics p95" }, value: "485ms → 6ms", tone: "info" },
-      { label: { en: "Optimizer solve", ru: "Солвер портфеля" }, value: "4.3ms → 1.2ms", tone: "ok" },
-      { label: { en: "OrderLedger", ru: "Шум OrderLedger" }, value: "-94% events/h", tone: "ok" },
-      { label: { en: "Test suite", ru: "Автотесты" }, value: "2\u202F628 + 121", tone: "violet" },
+      { label: { en: "Monitoring speed", ru: "Скорость мониторинга" }, value: { en: "80× faster", ru: "в 80× быстрее" }, tone: "info" },
+      { label: { en: "Portfolio math", ru: "Расчёт портфеля" }, value: { en: "3.6× faster", ru: "в 3.6× быстрее" }, tone: "ok" },
+      { label: { en: "Log noise", ru: "Шум журнала" }, value: "-94%", tone: "ok" },
+      { label: { en: "Automated checks", ru: "Автопроверок" }, value: "2\u202F749", tone: "violet" },
     ],
     visuals: [
       {
         kind: "comparison",
         title: { en: "Platform Speed & Efficiency Gains", ru: "Ускорение и разгрузка системы" },
+        subtitle: {
+          en: "Measured improvements from the Dec 8 major platform release",
+          ru: "Подтверждённые замеры после крупного релиза от 8 декабря",
+        },
         rows: [
           {
             label: { en: "Monitoring refresh time", ru: "Скорость обновления мониторинга" },
-            beforeLabel: "0.49 s",
-            afterLabel: "0.006 s",
+            beforeLabel: { en: "0.49 s", ru: "0.49 сек" },
+            afterLabel: { en: "0.006 s", ru: "0.006 сек" },
             beforePct: 100,
             afterPct: 3,
             deltaLabel: { en: "80× faster", ru: "в 80× быстрее" },
@@ -657,8 +718,8 @@ export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
           },
           {
             label: { en: "Portfolio optimization time", ru: "Скорость расчёта портфеля" },
-            beforeLabel: "4.3 ms",
-            afterLabel: "1.2 ms",
+            beforeLabel: { en: "4.3 ms", ru: "4.3 мс" },
+            afterLabel: { en: "1.2 ms", ru: "1.2 мс" },
             beforePct: 100,
             afterPct: 28,
             deltaLabel: { en: "3.6× faster", ru: "в 3.6× быстрее" },
@@ -666,8 +727,8 @@ export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
           },
           {
             label: { en: "Redundant order log noise", ru: "Лишние записи журнала ордеров" },
-            beforeLabel: "6\u202F626/h",
-            afterLabel: "400/h",
+            beforeLabel: { en: "6\u202F626/h", ru: "6\u202F626/ч" },
+            afterLabel: { en: "400/h", ru: "400/ч" },
             beforePct: 100,
             afterPct: 6,
             deltaLabel: { en: "94% less noise", ru: "на 94% меньше шума" },
@@ -692,37 +753,37 @@ export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
     id: "live-desk-ux-and-spread-modal",
     era: "v2-waves",
     date: "2026-12-08",
-    versionTag: "PR #164–#165",
+    versionTag: "UX & Radar",
     categories: ["ui", "yield"],
     title: {
-      en: "Live Desk UX Stages 2–3, ⌘K Command Palette & 17-Venue Spread Modal",
-      ru: "Редизайн Live Desk (⌘K, живая Главная), модалка спредов 17 бирж и P0–P2 доходности",
+      en: "Instant Platform Search (⌘K), Collapsible Navigation & 17-Exchange Deal Calculator",
+      ru: "Мгновенный поиск по платформе (⌘K), удобное меню и калькулятор сделок по 17 биржам",
     },
     summary: {
-      en: "Transformed daily navigation with instant ⌘K search, collapsible sidebar, hover chart readouts, a deep 7-day spread + L2 depth modal for cross-exchange radar rows, and Autopilot yield waves P0–P2.",
-      ru: "Сделали платформу быстрой и удобной для ежедневной работы: добавили поиск ⌘K, сворачиваемый сайдбар, интерактивные графики, подробную модалку с 7-дневным спредом и L2-стаканом по любой паре 17 бирж, а также волны P0–P2 по доходности.",
+      en: "Made everyday portfolio review much faster: added universal ⌘K search across sections and open deals, a collapsible sidebar, interactive charts, a 7-day spread & trade-size calculator for any pair across 17 exchanges, and smoother Autopilot capital rotation.",
+      ru: "Сделали ежедневную работу с платформой значительно удобнее: добавили мгновенный поиск ⌘K по разделам и открытым сделкам, сворачиваемое меню, живые графики, детальный калькулятор доходности и глубины рынка по любой паре из 17 бирж, а также сняли лишние задержки перераспределения капитала в Автопилоте.",
     },
     highlights: [
       {
-        en: "⌘K Command Palette searches sections, open fund deals, strategies, and quick actions from any screen.",
-        ru: "Быстрый поиск ⌘K мгновенно находит разделы, открытые сделки фонда, стратегии и быстрые действия с любого экрана.",
+        en: "Universal ⌘K search lets you jump straight to any section, open fund position, strategy card, or quick action in one keystroke.",
+        ru: "Быстрый поиск ⌘K мгновенно находит любой раздел, открытую сделку фонда, стратегию или действие с любого экрана.",
         category: "ui",
       },
       {
-        en: "Live Arb Spread Modal: click any row in the 17-venue funding scanner to inspect 7-day realized APR, basis chart, and live L2 clip slippage.",
-        ru: "Модальное окно межбиржевого спреда: клик по любой строке радара открывает 7-дневный график спреда, базис и симуляцию проскальзывания по L2-стакану.",
+        en: "Interactive 17-exchange spread calculator: clicking any opportunity in the scanner opens a 7-day return chart and shows real trade execution cost for your chosen deal size.",
+        ru: "Калькулятор межбиржевой доходности: клик по любой строке радара 17 бирж открывает 7-дневный график доходности и расчёт реальных издержек для нужной суммы сделки.",
         category: "ui",
       },
       {
-        en: "Yield Waves P0–P2: aligned carry_risk_monitor with scheduler flags, upgraded UnifiedPortfolio mode, unlocked Autopilot reallocation & boosted carry utilization.",
-        ru: "Волны P0–P2 по доходности: выровняли риск-монитор со всеми флагами планировщика, улучшили режим UnifiedPortfolio и сняли блокировки реаллокации Автопилота.",
+        en: "Smoother Autopilot capital allocation: unified risk-monitor settings and removed outdated barriers so capital flows more efficiently into top-performing strategies.",
+        ru: "Более эффективная работа капитала: синхронизировали настройки риск-контроля и убрали лишние ограничения, мешавшие Автопилоту направлять средства в самые доходные стратегии.",
         category: "yield",
       },
     ],
     impacts: [
-      { label: { en: "Venues", ru: "Бирж в радаре" }, value: "17 CEX/DEX", tone: "info" },
-      { label: { en: "Quick nav", ru: "Навигация" }, value: "⌘K + Presets", tone: "violet" },
-      { label: { en: "Sidebar", ru: "Сайдбар" }, value: "Collapsible", tone: "ok" },
+      { label: { en: "Exchanges", ru: "Бирж в радаре" }, value: { en: "17 venues", ru: "17 бирж" }, tone: "info" },
+      { label: { en: "Quick navigation", ru: "Навигация" }, value: { en: "⌘K + Presets", ru: "⌘K + фильтры" }, tone: "violet" },
+      { label: { en: "Workspace layout", ru: "Меню экрана" }, value: { en: "Collapsible", ru: "Сворачиваемое" }, tone: "ok" },
     ],
     prs: [
       {
@@ -742,37 +803,37 @@ export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
     id: "smart-autopilot-rl-ensemble-dev",
     era: "v2-engine",
     date: "2026-12-07",
-    versionTag: "v2.2 · Smart Core",
+    versionTag: "Smart Autopilot",
     categories: ["yield", "architecture", "ui"],
     title: {
-      en: "Smart Autopilot, 4-Component Neutral Alpha Ensemble & Interactive Strategy Catalog",
-      ru: "Ядро Smart Autopilot, 4-компонентный альфа-ансамбль и таблица стратегий",
+      en: "Adaptive Smart Autopilot, Verified 4-Model Strategy Bundle & Strategy Showcase",
+      ru: "Адаптивный Автопилот, проверенная связка из 4 стратегий и витрина всех стратегий",
     },
     summary: {
-      en: "Introduced Bayesian/CUSUM drawdown brakes, counterfactual calibrator, dynamic idle-floor release, 4-component neutral alpha ensemble, and a full interactive Strategy Catalog table.",
-      ru: "Внедрили умное ядро Автопилота (рыночные режимы, Bayes/CUSUM-тормоз, динамический выпуск резерва), проверенный 4-компонентный нейтральный альфа-ансамбль, vol-адаптивные стопы в Stat-Arb и интерактивный каталог стратегий.",
+      en: "Upgraded Autopilot to sense changing market regimes and automatically slow down during drawdowns, added a stress-tested bundle of 4 market-neutral models, and turned the Strategies page into a clear comparison showcase.",
+      ru: "Научили Автопилот определять смену рыночной обстановки и автоматически притормаживать стратегии при начале просадки, подключили проверенную связку из 4 рыночно-нейтральных моделей и превратили каталог стратегий в удобную сравнительную витрину.",
     },
     highlights: [
       {
-        en: "Smart Autopilot core: regime detection, live CUSUM brake from ticks.parquet, RoSM sizing, counterfactual calibration & dynamic idle-floor release.",
-        ru: "Ядро Smart Autopilot: детектор режимов рынка, живой CUSUM-тормоз, RoSM-сайзинг, калибровка гейтов и динамическое освобождение неиспользуемого пола.",
+        en: "Adaptive Autopilot protection: detects calm vs. turbulent markets, triggers an automatic drawdown brake when a strategy loses edge, and puts idle reserve cash to work safely.",
+        ru: "Умный Автопилот: распознаёт спокойный и штормовой рынок, автоматически снижает долю стратегии при ухудшении результатов и бережно направляет свободный резерв в доходные инструменты.",
         category: "yield",
       },
       {
-        en: "4-component neutral alpha ensemble validated with deep OOS, LOCO (Leave-One-Coin-Out) & 10bp stress gates in the strategy sandbox.",
-        ru: "Интеграция 4-компонентного нейтрального альфа-ансамбля с глубокой проверкой устойчивости (H1/H2, 10 б.п., LOCO без BTC-ноги).",
+        en: "Stress-tested 4-model strategy bundle passed strict independent checks — including higher fee scenarios and testing without relying on any single coin.",
+        ru: "Связка из 4 рыночно-нейтральных моделей прошла жёсткие независимые стресс-тесты — включая повышенные комиссии и проверку устойчивости без зависимости от одной монеты.",
         category: "yield",
       },
       {
-        en: "Complete information-architecture redesign of the Live Desk sidebar and interactive /strategies catalog table with weights, APR & sparklines.",
-        ru: "Переработана информационная архитектура навигации и каталог /strategies превращён в полноценную интерактивную витрину с весами, APR и спарклайнами.",
+        en: "Rebuilt the navigation menu and turned the Strategies section into an interactive showcase showing capital share, annual return, and mini trend charts at a glance.",
+        ru: "Упростили структуру бокового меню и превратили раздел стратегий в наглядную витрину с долей капитала, доходностью и мини-графиками по каждой стратегии.",
         category: "ui",
       },
     ],
     impacts: [
-      { label: { en: "API speed", ru: "Скорость API" }, value: "50×–100×", tone: "info" },
-      { label: { en: "Alpha guards", ru: "Гейты песочницы" }, value: "H1/H2 + LOCO", tone: "ok" },
-      { label: { en: "Stat-Arb", ru: "Стоп Stat-Arb" }, value: "Vol-adaptive", tone: "warn" },
+      { label: { en: "Data loading", ru: "Скорость данных" }, value: "50×–100×", tone: "info" },
+      { label: { en: "Strategy vetting", ru: "Проверка моделей" }, value: { en: "Stress-tested", ru: "Стресс-тесты" }, tone: "ok" },
+      { label: { en: "Pair trading stops", ru: "Защита парных сделок" }, value: { en: "Market-adaptive", ru: "Гибкий стоп" }, tone: "warn" },
     ],
     prs: [
       {
@@ -794,37 +855,76 @@ export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
     id: "architecture-v2-1-v2-2",
     era: "v2-engine",
     date: "2026-12-06",
-    versionTag: "v2.1 → v2.2",
+    versionTag: "Core v2.2",
     categories: ["architecture", "safety"],
     title: {
-      en: "Architecture v2.1 / v2.2: 3-Plane Runtime, Shared WS Bus & SQLite OrderLedger",
-      ru: "Архитектура v2.1 / v2.2: 3-контурный рантайм, общая WS-шина и SQLite OrderLedger",
+      en: "Next-Generation Platform Foundation: 3 Isolated Reliability Layers & Unified Trade Ledger",
+      ru: "Новое поколение надёжности: 3 независимых контура работы и единый журнал сделок",
     },
     summary: {
-      en: "Rebuilt the core infrastructure into clean domain packages with an append-only SQLite WAL OrderLedger, shared async WebSocket MarketDataBus, UnifiedPortfolioOptimizer, ShadowRunner, and isolated 3-plane Docker Compose.",
-      ru: "Перевели платформу на модульную архитектуру v2.1/v2.2: разделили процессы на 3 контура (market-data, execution, batch), внедрили общую async WS-шину, append-only SQLite WAL OrderLedger, UnifiedPortfolioOptimizer и ShadowRunner.",
+      en: "Rebuilt the platform's engine into three independent layers — live market feeds, trading execution, and portfolio analytics — so heavy reports can never slow down live price monitoring or order control, backed by a tamper-resistant trade ledger.",
+      ru: "Перевели платформу на новую модульную основу с тремя независимыми контурами — сбор рыночных цен, контроль торговли и аналитика портфеля. Теперь тяжёлые отчёты никак не влияют на скорость работы в реальном времени, а каждая операция фиксируется в едином защищённом журнале.",
     },
     highlights: [
       {
-        en: "v2.1 Core: unified InstrumentRegistry, FactorStore, append-only SQLite WAL OrderLedger, and ExecutionCore with VenueAdapter.",
-        ru: "Ядро v2.1: единый реестр инструментов InstrumentRegistry, FactorStore, отказоустойчивый SQLite WAL OrderLedger и ExecutionCore.",
+        en: "Single source of truth for instruments and orders: every price, asset rule, and trade event is now recorded in one consistent, crash-safe audit log.",
+        ru: "Единый достоверный учёт: все параметры активов и история каждого ордера хранятся в одном защищённом от сбоев журнале, исключая расхождения между модулями.",
         category: "architecture",
       },
       {
-        en: "v2.2 3-Plane Runtime: shared async WS MarketDataBus, low-latency MM runner, in-process fast jobs, CentralTreasuryEngine, and declarative YAML config tree with AST boundary guards.",
-        ru: "Рантайм v2.2: общая async WS-шина, low-latency раннер, CentralTreasuryEngine, декларативные YAML-конфиги и AST-страж границ пакетов.",
+        en: "Three isolated service layers: live exchange prices flow through one shared real-time channel while portfolio rebalancing, treasury cash management, and reporting run cleanly without interfering with each other.",
+        ru: "Разделение на 3 независимых контура: живые цены с бирж поступают по общему быстрому каналу, а управление резервами, ребалансировка и аналитика работают изолированно и не мешают друг другу.",
         category: "architecture",
       },
       {
-        en: "Tracks A–C: OpenAPI/TS contract parity, promotion gate for shadow testing, SLO alerts & 50×–100× API telemetry caching.",
-        ru: "Треки A–C: жёсткий OpenAPI↔TS контракт, promotion-gate для теневого тестирования, SLO-алерты и ускорение API в 50–100×.",
+        en: "Safe shadow testing & 50×–100× faster dashboard data: new portfolio engines must prove themselves side-by-side against the current system before switching over, while backend responses accelerated by up to 100×.",
+        ru: "Безопасное параллельное тестирование и ускорение отчётов в 50–100 раз: новые алгоритмы сначала обкатываются в теневом режиме рядом с текущими, а скорость отдачи данных на экран выросла в десятки раз.",
         category: "safety",
       },
     ],
     impacts: [
-      { label: { en: "Process planes", ru: "Контуров стека" }, value: "6 containers", tone: "info" },
-      { label: { en: "Order ledger", ru: "Журнал ордеров" }, value: "SQLite WAL", tone: "ok" },
-      { label: { en: "Market data", ru: "Данные стакана" }, value: "Shared WS Bus", tone: "violet" },
+      { label: { en: "Reliability layers", ru: "Контуров защиты" }, value: { en: "3 isolated", ru: "3 контура" }, tone: "info" },
+      { label: { en: "Order audit log", ru: "Журнал сделок" }, value: { en: "Crash-safe", ru: "Неразрушимый" }, tone: "ok" },
+      { label: { en: "Dashboard speed", ru: "Скорость отдачи" }, value: "50×–100×", tone: "violet" },
+    ],
+    visuals: [
+      {
+        kind: "flow",
+        title: {
+          en: "How the 3-Layer Platform Protects Stability",
+          ru: "Как 3 независимых контура обеспечивают стабильность платформы",
+        },
+        subtitle: {
+          en: "Heavy reporting and analytics are completely separated from live market data and order controls",
+          ru: "Аналитика и отчёты изолированы от живого потока цен и контроля сделок",
+        },
+        steps: [
+          {
+            label: { en: "1. Live Market Feed", ru: "1. Живые цены" },
+            value: { en: "Shared stream", ru: "Единый поток" },
+            detail: { en: "Instant quotes without duplicate load", ru: "Мгновенные котировки без лишней нагрузки" },
+            tone: "info",
+          },
+          {
+            label: { en: "2. Trade & Risk Control", ru: "2. Торговля и риски" },
+            value: { en: "Audit ledger", ru: "Единый журнал" },
+            detail: { en: "Every order logged & safety-checked", ru: "Запись и проверка каждой операции" },
+            tone: "warn",
+          },
+          {
+            label: { en: "3. Shadow Verification", ru: "3. Теневой тест" },
+            value: { en: "Side-by-side", ru: "Параллельно" },
+            detail: { en: "New logic proves edge before switch", ru: "Проверка новинок до переключения" },
+            tone: "violet",
+          },
+          {
+            label: { en: "4. Executive Dashboard", ru: "4. Панель отчётов" },
+            value: { en: "50×–100× faster", ru: "в 50–100× быстрее" },
+            detail: { en: "Read-only & zero impact on trading", ru: "Только чтение, нулевое влияние на торги" },
+            tone: "ok",
+          },
+        ],
+      },
     ],
     prs: [],
     commits: [
@@ -840,37 +940,37 @@ export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
     id: "waves-6-13-quant-overhaul",
     era: "alpha-expansion",
     date: "2026-12-06",
-    versionTag: "Waves 6–13",
+    versionTag: "Quality Audit",
     categories: ["yield", "safety", "architecture"],
     title: {
-      en: "Waves 6–13: 7-Direction Quant Audit, Market-Neutral Sandbox & Funding Survival EV",
-      ru: "Волны 6–13: квантовый аудит по 7 направлениям, песочница без утечек и выживаемость фандинга",
+      en: "7-Direction Quality Audit, Honest Strategy Testing Sandbox & Release Before/After Tracking",
+      ru: "Большой аудит по 7 направлениям, честный полигон стратегий и сравнение релизов «До и После»",
     },
     summary: {
-      en: "Shipped 14 major PRs in one intensive stabilization & research cycle: Funding Survival EV, counterfactual gate ablation, Conditional MM EV, Wick Ladder sandbox, deploy-epoch comparisons, and 30× faster CI/tests.",
-      ru: "За один мощный цикл закрыли 14 PR: модель выживаемости фандинга, несмещённую OOS-абляцию гейтов, условный EV-оптимизатор MM, анти-утечную песочницу стратегий с 7-дневным форвард-судьёй, сравнение эпох деплоя и ускорение CI/тестов.",
+      en: "Completed 14 stabilization and quality updates in a single cycle: launched a strict strategy testing sandbox with 7-day forward verification to eliminate backtest illusions, improved protection on volatile new-listing trades, and enabled clear before/after release tracking.",
+      ru: "За один интенсивный цикл провели 14 обновлений качества и надёжности: открыли строгий полигон с 7-дневной проверкой новых стратегий на реальном рынке (исключающий «подгонку под прошлое»), усилили защиту в сделках по новым монетам и добавили сравнение результатов до и после каждого релиза.",
     },
     highlights: [
       {
-        en: "Anti-leakage market-neutral sandbox & 7-day forward judge (PR #156), plus Funding Survival EV & Conditional MM EV (PR #151).",
-        ru: "Рыночно-нейтральная песочница без lookahead-утечек и 7-дневный форвард-судья (PR #156), модель выживаемости фандинга и условный EV-оптимизатор ММ (PR #151).",
+        en: "Honest strategy testing sandbox (PR #156): every new strategy is verified on unseen future market data for 7 days before consideration, alongside smarter forecasting of how long profitable rate spreads last (PR #151).",
+        ru: "Честный полигон проверки стратегий (PR #156): каждая новая идея проходит 7-дневный экзамен на будущих данных без «подглядывания», а прогнозирование устойчивости доходных ставок стало точнее (PR #151).",
         category: "yield",
       },
       {
-        en: "Pair execution controller, deploy-epoch before/after comparison, Listing Short intraday stops & delisting state machine (PR #150).",
-        ru: "Контроллер парного исполнения, сравнение эпох до/после деплоя, внутричасовые стопы и стейт-машина делистинга для Listing Short (PR #150).",
+        en: "Stronger execution & release accountability (PR #150): added coordinated two-sided trade control, intraday risk stops for newly listed tokens, and automatic before/after performance comparison for every release.",
+        ru: "Контроль парных сделок и прозрачность релизов (PR #150): добавлены согласованное открытие обеих сторон сделки, внутридневные защитные стопы для новых листингов и сравнение показателей до/после каждого обновления.",
         category: "safety",
       },
       {
-        en: "Progressive Live Desk telemetry loading + gzip (PR #152), XS INV-08 neutrality & Ledoit-Wolf covariance (PR #146), and Waves 8–13 Doctor/INV-09/MM/Autopilot hardening (PR #153–#160).",
-        ru: "Прогрессивная загрузка Live Desk + gzip (PR #152), нейтральность XS INV-08 и ковариация Ledoit-Wolf (PR #146), а также глубокая чистка волн 8–13 (PR #153–#160).",
+        en: "Faster dashboard loading & deep stability cleanup (PR #146–#160): enabled progressive loading so key numbers appear first, balanced portfolio risk correlations, and cleared dozens of edge-case issues across all strategies.",
+        ru: "Быстрое открытие экранов и масштабная чистка (PR #146–#160): главные показатели теперь загружаются в первую очередь, улучшен баланс рисков между стратегиями и устранены десятки мелких сбоев.",
         category: "architecture",
       },
     ],
     impacts: [
-      { label: { en: "PRs shipped", ru: "Слито PR" }, value: "14 PRs", tone: "info" },
-      { label: { en: "Audit tracks", ru: "Направлений" }, value: "7 quant tracks", tone: "ok" },
-      { label: { en: "Sandbox", ru: "Песочница" }, value: "Zero leakage", tone: "violet" },
+      { label: { en: "Updates shipped", ru: "Обновлений" }, value: "14", tone: "info" },
+      { label: { en: "Audit areas", ru: "Направлений аудита" }, value: { en: "7 pillars", ru: "7 направлений" }, tone: "ok" },
+      { label: { en: "Strategy testing", ru: "Полигон проверки" }, value: { en: "7-day exam", ru: "7-дневный экзамен" }, tone: "violet" },
     ],
     prs: [
       { number: 160, title: "feat(wave13): unified 7-direction quant audit overhaul + Wave 12 INV-09/gates fixes", date: "2026-12-06" },
@@ -893,42 +993,84 @@ export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
     id: "wave-4-5-sleeves-and-venues",
     era: "alpha-expansion",
     date: "2026-12-05",
-    versionTag: "Waves 4–5",
+    versionTag: "13 Strategies · 17 Venues",
     categories: ["yield", "ui", "architecture"],
     title: {
-      en: "XSec Alpha Family (5 Sleeves), Listing Short, 17 Venues & Plain-Language Guide",
-      ru: "Семейство XSec-альфы (5 рукавов), шорт листингов, новые биржи и гайд по стратегиям",
+      en: "Major Expansion to 13 Strategies & 17 Exchanges, Activity Log & Plain-Language Guide",
+      ru: "Расширение до 13 стратегий и 17 бирж, «Лог работы» и понятный справочник стратегий",
     },
     summary: {
-      en: "Expanded the desk to 13 live paper strategies and 17 exchanges, launched Portable Alpha overlay, Activity Log, interactive deal & scanner modals, and sped up local tests from ~4 min to 6.8 seconds.",
-      ru: "Расширили деск до 13 стратегий и 17 бирж, добавили Portable Alpha overlay, вкладку «Лог работы», модалки сделок с графиками двух ног, подробный справочник стратегий простыми словами и ускорили тесты с ~4 минут до 6.8 секунд.",
+      en: "Doubled the platform's market reach in a 22-update sprint: launched 6 new market-neutral strategies, connected 9 additional global exchanges, added a transparent Activity Log and plain-language Strategy Guide, and sped up automated quality checks by 35×.",
+      ru: "За 22 обновления резко расширили масштаб платформы: запустили 6 новых рыночно-нейтральных стратегий, подключили ещё 9 крупных бирж (итого 17), добавили прозрачный «Лог работы» и справочник стратегий простыми словами, а автоматические проверки ускорили в 35 раз.",
     },
     highlights: [
       {
-        en: "5 new market-neutral alpha sleeves: xsec_alpha (24h BTC-residual reversal), xs_funding_shock, xs_session_vol, xs_clv_pressure, xs_funding_vr, plus Listing Short.",
-        ru: "Запустили 6 новых альфа-рукавов: xsec_alpha, xs_funding_shock, xs_session_vol, xs_clv_pressure, xs_funding_vr и шорт новых листингов (listing_short).",
+        en: "6 new diversified income strategies covering market-neutral mean reversion, funding-rate spikes, intraday volatility patterns, and newly listed tokens.",
+        ru: "Запущены 6 новых диверсифицированных стратегий, зарабатывающих на возврате цен к балансу, перекосах ставок финансирования, внутридневной активности и новых листингах.",
         category: "yield",
       },
       {
-        en: "Expanded multi-venue reach: added Aster DEX, Gate.io, Bitget, MEXC, Kraken Futures, Deribit USDC, Phemex, Variational Omni & GRVT.",
-        ru: "Подключили 9 новых площадок: Aster DEX, Gate.io, Bitget, MEXC, Kraken Futures, Deribit USDC, Phemex, Variational Omni и GRVT.",
+        en: "Global market coverage expanded by +9 exchanges: connected Aster, Gate.io, Bitget, MEXC, Kraken Futures, Deribit, Phemex, Variational, and GRVT for wider arbitrage opportunities.",
+        ru: "Охват рынка вырос на 9 новых бирж: подключены Aster, Gate.io, Bitget, MEXC, Kraken Futures, Deribit, Phemex, Variational и GRVT — больше возможностей для поиска выгодных спредов.",
         category: "yield",
       },
       {
-        en: "Rich Live Desk UX: Activity Log (/ops/activity), 2-leg deal spread modal, HIP-3/Spot+Perp scanner modal, persistent MetaMask SIWE sessions & plain-language Strategy Guide.",
-        ru: "Большой апгрейд интерфейса: вкладка «Лог работы», модалка сделки с графиком двух ног, модалка сканера, сохранение сессии MetaMask и раздел «Описание стратегий» простыми словами.",
+        en: "Transparency for leadership: launched the Activity Log showing every event, interactive deal charts, persistent wallet sign-in, and a plain-language Strategy Guide explaining how each strategy makes money.",
+        ru: "Прозрачность для команды и руководства: добавлены вкладка «Лог работы» со всеми событиями, детальные графики каждой сделки, удобное сохранение входа и раздел «Описание стратегий» простым языком.",
         category: "ui",
       },
       {
-        en: "Capital efficiency & engineering velocity: yield-bearing margin collateral, master order netting, portfolio stress audit, and pytest speedup (4 min → 6.8s).",
-        ru: "Доходное маржинальное обеспечение, мастер-неттинг ордеров, стресс-аудит портфеля и ускорение make lint / pytest с 3–5 минут до ~6.8 с.",
+        en: "Higher capital efficiency & faster releases: collateral now earns yield while backing positions, offsetting orders are netted to save fees, and automated testing dropped from 4 minutes to 7 seconds.",
+        ru: "Выше эффективность капитала и скорость развития: залоговые средства теперь приносят дополнительный доход, встречные сделки взаимозачитываются для экономии комиссий, а проверка качества ускорилась с 4 минут до 7 секунд.",
         category: "architecture",
       },
     ],
     impacts: [
-      { label: { en: "Strategies", ru: "Стратегий" }, value: "13 sleeves", tone: "ok" },
-      { label: { en: "New venues", ru: "Новых бирж" }, value: "+9 CEX/DEX", tone: "info" },
-      { label: { en: "Test speed", ru: "Скорость тестов" }, value: "4m → 6.8s", tone: "violet" },
+      { label: { en: "Active strategies", ru: "Активных стратегий" }, value: "13", tone: "ok" },
+      { label: { en: "New exchanges", ru: "Новых бирж" }, value: "+9", tone: "info" },
+      { label: { en: "Quality check speed", ru: "Скорость проверок" }, value: { en: "35× faster", ru: "в 35× быстрее" }, tone: "violet" },
+    ],
+    visuals: [
+      {
+        kind: "comparison",
+        title: {
+          en: "Platform Scale Jump on Dec 5 (Before → After)",
+          ru: "Скачок масштаба платформы 5 декабря (До → После)",
+        },
+        subtitle: {
+          en: "More strategies and exchanges mean better diversification and steadier returns",
+          ru: "Больше стратегий и бирж — выше диверсификация и стабильнее доходность",
+        },
+        rows: [
+          {
+            label: { en: "Active trading strategies", ru: "Активных стратегий" },
+            beforeLabel: "7",
+            afterLabel: "13",
+            beforePct: 54,
+            afterPct: 100,
+            deltaLabel: { en: "+6 strategies", ru: "+6 стратегий" },
+            tone: "ok",
+          },
+          {
+            label: { en: "Connected global exchanges", ru: "Подключённых бирж" },
+            beforeLabel: "8",
+            afterLabel: "17",
+            beforePct: 47,
+            afterPct: 100,
+            deltaLabel: { en: "+9 exchanges", ru: "+9 бирж" },
+            tone: "info",
+          },
+          {
+            label: { en: "Automated check runtime", ru: "Время автопроверок" },
+            beforeLabel: { en: "4 min", ru: "4 мин" },
+            afterLabel: { en: "7 s", ru: "7 сек" },
+            beforePct: 100,
+            afterPct: 3,
+            deltaLabel: { en: "35× faster", ru: "в 35× быстрее" },
+            tone: "violet",
+          },
+        ],
+      },
     ],
     prs: [
       { number: 145, title: "feat(wave4): PR 4 — MM v4, T-KAN v4, Boros P0/P1 fixes, Micro-Alpha v2 & Testnet ALO", date: "2026-12-05" },
@@ -959,37 +1101,37 @@ export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
     id: "yield-waves-and-alo-executor",
     era: "scale-diagnostics",
     date: "2026-12-04",
-    versionTag: "Yield Waves 1–3",
+    versionTag: "20%+ Return Scale",
     categories: ["yield", "safety"],
     title: {
-      en: "Scaling Toward 20%+ APY: 4× CEX×DEX Capacity, 9 Yield Levers & Two-Leg ALO State Machine",
-      ru: "Масштабирование к 20%+ APY: 4× ёмкость CEX×DEX, 9 рычагов доходности и ALO-автомат",
+      en: "Scaling Toward 20%+ Annual Return: 4× Deal Capacity, 9 Revenue-Leak Fixes & Safeguarded Execution",
+      ru: "Рост к цели 20%+ годовых: 4× объём сделок, закрытие 9 потерь дохода и защищённое исполнение",
     },
     summary: {
-      en: "Eliminated yield leaks across Autopilot, Carry, Stat-Arb, HIP-3, Boros, and MM while introducing a sequential two-leg ALO execution state machine with orphan watchdog on Testnet.",
-      ru: "Закрыли 9 системных утечек доходности, увеличили ёмкость CEX×DEX в 4 раза, ввели когортный учёт since_deploy, честную контрфактику и последовательный двухногий ALO-автомат с watchdog «сирот» на Testnet.",
+      en: "Removed 9 hidden sources of lost return across core strategies, expanded cross-exchange capacity fourfold, and introduced safeguarded two-step order execution on Testnet that automatically detects and resolves incomplete trades.",
+      ru: "Устранили 9 скрытых точек потери доходности в ключевых стратегиях, в 4 раза увеличили рабочий объём межбиржевого арбитража и внедрили защищённое пошаговое исполнение сделок на тестовом контуре, которое автоматически ловит и закрывает незавершённые позиции.",
     },
     highlights: [
       {
-        en: "Sequential two-leg ALO Testnet executor with IOC verification and automatic orphan-position watchdog (PR #123).",
-        ru: "Последовательный двухногий ALO-автомат исполнения на Testnet с проверкой IOC и watchdog-контролем висячих ног (PR #123).",
+        en: "Safeguarded two-step trade execution on Testnet: enters the second side only after verifying the first, with an automatic watchdog that prevents unhedged leftover positions (PR #123).",
+        ru: "Защищённое пошаговое исполнение на тестовом контуре: вторая сторона сделки открывается только после подтверждения первой, а автоконтроль мгновенно ловит и закрывает «зависшие» остатки (PR #123).",
         category: "safety",
       },
       {
-        en: "Unlocked 4× CEX×DEX capacity, concave child-slicing on HIP-3, Binance real OI & Tier-0 hurdle scaling for Stat-Arb (PR #114–#122).",
-        ru: "Разблокировали 4× ёмкость CEX×DEX, вогнутую нарезку ордеров в HIP-3, реальный OI Binance и масштабирование Stat-Arb (PR #114–#122).",
+        en: "4× larger cross-exchange capacity & smoother scaling: increased trade size limits safely, split larger orders into gentler chunks to reduce price impact, and improved return targets for pair trading (PR #114–#122).",
+        ru: "Рост рабочего объёма в 4 раза: безопасно расширили лимиты межбиржевых сделок, научились дробить крупные заявки для снижения потерь на проскальзывании и усилили отбор доходных пар (PR #114–#122).",
         category: "yield",
       },
       {
-        en: "Trade-journal integrity, since_deploy cohorts, honest counterfactual engine & Tier-0 benchmark accounting (PR #120).",
-        ru: "Целостность журнала сделок, когорты since_deploy, честная оценка пропущенных сделок и бенчмарк Tier-0 (PR #120).",
+        en: "Honest trade accounting & missed-opportunity tracking: ensured every closed trade is recorded accurately, separated results after each release, and measured the real value of filtered-out trades against a safe baseline yield (PR #120).",
+        ru: "Честный учёт и контроль упущенной выгоды: гарантировали точность журнала всех сделок, разделили статистику по релизам и добавили оценку отклонённых сделок относительно базового безрискового дохода (PR #120).",
         category: "safety",
       },
     ],
     impacts: [
-      { label: { en: "CEX×DEX cap", ru: "Ёмкость CEX×DEX" }, value: "4× unlocked", tone: "ok" },
-      { label: { en: "Yield audit", ru: "Рычаги доходности" }, value: "9 levers", tone: "info" },
-      { label: { en: "Testnet ALO", ru: "Исполнитель ALO" }, value: "2-leg FSM", tone: "warn" },
+      { label: { en: "Cross-exchange capacity", ru: "Объём арбитража" }, value: { en: "4× larger", ru: "в 4× больше" }, tone: "ok" },
+      { label: { en: "Revenue leaks closed", ru: "Закрыто потерь" }, value: { en: "9 levers", ru: "9 точек роста" }, tone: "info" },
+      { label: { en: "Trade execution", ru: "Исполнение сделок" }, value: { en: "2-step guard", ru: "Двойная защита" }, tone: "warn" },
     ],
     prs: [
       { number: 123, title: "feat(testnet-executor): последовательный двухногий ALO автомат, проверка IOC и watchdog сирот", date: "2026-12-04" },
@@ -1010,37 +1152,76 @@ export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
     id: "12-invariants-doctor-and-timelines",
     era: "scale-diagnostics",
     date: "2026-12-03",
-    versionTag: "Doctor & 12 INV",
+    versionTag: "12 Control Rules",
     categories: ["safety", "ui", "architecture"],
     title: {
-      en: "12 Quant Invariants, Hourly Trade Timelines & Notification Center",
-      ru: "12 квантовых инвариантов Doctor, почасовые таймлайны сделок и центр уведомлений",
+      en: "12 Automatic Financial Control Rules, Hourly Deal Histories & Notification Center",
+      ru: "12 автоматических правил финансового контроля, почасовая история сделок и центр уведомлений",
     },
     summary: {
-      en: "Built an automated mathematical health engine (INV-01..INV-12) that audits PnL attribution, funding signs, neutrality, and calibration continuously — plus hourly timelines for every deal and a top-right notification center.",
-      ru: "Построили автоматический аудит здоровья системы по 12 квантовым инвариантам (INV-01..INV-12), добавили почасовую историю каждой сделки от входа до выхода и вынесли уведомления и статус стоп-крана в удобную панель справа вверху.",
+      en: "Launched an automated 24/7 health auditor that continuously verifies 12 strict financial and risk rules — from profit reconciliation to market neutrality — alongside hour-by-hour timelines for every deal and a clean top-right alert panel.",
+      ru: "Запустили круглосуточного цифрового аудитора, который автоматически проверяет 12 строгих правил (точность учёта прибыли, баланс рисков, качество котировок), добавили почасовую историю каждой сделки от открытия до закрытия и вынесли все важные сигналы в удобный центр уведомлений.",
     },
     highlights: [
       {
-        en: "12 Quant Invariants (INV-01..INV-12): continuous verification of attribution, carry excess ROE, churn, neutrality, MM calibration & Testnet bridge.",
-        ru: "12 квантовых инвариантов (INV-01..INV-12): постоянная проверка атрибуции PnL, избыточного ROE, churn, нейтральности, калибровки ММ и моста Testnet.",
+        en: "12 automated financial rules running 24/7: continuously verify that every dollar of profit reconciles, positions stay market-neutral, trading turnover stays low, and market-making prices remain properly calibrated.",
+        ru: "12 автоматических правил контроля 24/7: система сама проверяет сходимость прибыли до доллара, нейтральность к колебаниям рынка, отсутствие лишних комиссий и актуальность настроек.",
         category: "safety",
       },
       {
-        en: "Hourly trade timelines (/api/v1/trades/{id}/timeline) tracking APR, accrued funding, fees & net PnL from entry to exit.",
-        ru: "Почасовой таймлайн каждой сделки (/api/v1/trades/{id}/timeline): динамика APR, накопленного фандинга, комиссий и чистого PnL.",
+        en: "Hour-by-hour deal history: inspect the exact path of any open or closed deal — accumulated yield, fees paid, and net profit hour by hour from entry to exit.",
+        ru: "Почасовая история каждой сделки: по любой позиции можно проследить весь путь от входа до закрытия — как копилась доходность, какие списались комиссии и как менялся итоговый результат.",
         category: "architecture",
       },
       {
-        en: "Top-right Notification Center & circuit-breaker banner (PR #107), plus full Markdown API docs sync (PR #111).",
-        ru: "Центр уведомлений и индикатор стоп-крана в шапке справа (PR #107) + синхронизация документации API и экспорта в Markdown (PR #111).",
+        en: "Unified Notification Center in the top-right header (PR #107): shows important warnings and emergency-stop status immediately from any page, plus updated external reporting documentation (PR #111).",
+        ru: "Центр уведомлений в верхней панели (PR #107): важные предупреждения и статус стоп-крана видны мгновенно с любого экрана, а справка по внешним отчётам полностью синхронизирована (PR #111).",
         category: "ui",
       },
     ],
     impacts: [
-      { label: { en: "Invariants", ru: "Инвариантов" }, value: "INV-01..12", tone: "warn" },
-      { label: { en: "Timelines", ru: "История сделки" }, value: "1h granularity", tone: "info" },
-      { label: { en: "Alpha leaks", ru: "Закрыто утечек" }, value: "8+ P0–P2", tone: "ok" },
+      { label: { en: "Automatic rules", ru: "Правил контроля" }, value: { en: "12 checks", ru: "12 правил" }, tone: "warn" },
+      { label: { en: "Deal tracking", ru: "Детализация сделок" }, value: { en: "Hourly", ru: "По часам" }, tone: "info" },
+      { label: { en: "Profit leaks fixed", ru: "Устранено потерь" }, value: { en: "8+ areas", ru: "8+ точек" }, tone: "ok" },
+    ],
+    visuals: [
+      {
+        kind: "flow",
+        title: {
+          en: "24/7 Automated Quality & Risk Audit Loop",
+          ru: "Как работает круглосуточный автоконтроль качества и рисков",
+        },
+        subtitle: {
+          en: "Every deal and balance check is audited automatically without manual spreadsheets",
+          ru: "Каждая сделка и баланс проверяются автоматически — без ручных сверок",
+        },
+        steps: [
+          {
+            label: { en: "1. Live Deals", ru: "1. Сделки фонда" },
+            value: { en: "Hourly log", ru: "Почасовой учёт" },
+            detail: { en: "Profit, funding & fees tracked", ru: "Фиксация дохода и комиссий" },
+            tone: "info",
+          },
+          {
+            label: { en: "2. 12 Control Rules", ru: "2. 12 правил" },
+            value: { en: "Auto-audit", ru: "Автоаудит" },
+            detail: { en: "Accounting, neutrality & safety", ru: "Сходимость, баланс и риски" },
+            tone: "violet",
+          },
+          {
+            label: { en: "3. Alert Center", ru: "3. Уведомления" },
+            value: { en: "Instant alert", ru: "Мгновенно" },
+            detail: { en: "Clear status in top header", ru: "Понятный сигнал в шапке" },
+            tone: "warn",
+          },
+          {
+            label: { en: "4. Protection", ru: "4. Защита" },
+            value: { en: "Auto-pause", ru: "Автопауза" },
+            detail: { en: "Halts risk before losses grow", ru: "Остановка при отклонениях" },
+            tone: "ok",
+          },
+        ],
+      },
     ],
     prs: [
       { number: 111, title: "fix: sync API Docs & Markdown export with all /api/v1/* routes + honest legacy INV-01 reconciliation", date: "2026-12-03" },
@@ -1059,31 +1240,31 @@ export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
     id: "diagnostic-api-and-sprints-2-3",
     era: "scale-diagnostics",
     date: "2026-12-02",
-    versionTag: "Sprints 2–3",
+    versionTag: "Health & Yield",
     categories: ["yield", "architecture", "safety"],
     title: {
-      en: "Diagnostic API Suite (Doctor, Bridge, MM) & Yield Sprints 2–3",
-      ru: "Диагностическое API (Doctor, Bridge, MM) и Спринты доходности 2–3",
+      en: "Deep System Health Diagnostics, Test-vs-Live Reconciliation & Yield Optimization",
+      ru: "Глубокая диагностика здоровья системы, сверка тестов с реалом и рост доходности",
     },
     summary: {
-      en: "Launched the unified Doctor, Reconciliation Bridge, and MM Diagnostics APIs with 10 new Prometheus metrics, Growth Mode ALO carry, HyperEVM RPC pool, and Stat-Arb volatility parity.",
-      ru: "Запустили диагностические эндпоинты Doctor, Reconciliation Bridge и MM Diagnostics с 10 метриками Prometheus, ALO-исполнение в Growth Mode, пул HyperEVM RPC и паритет волатильности в Stat-Arb.",
+      en: "Added comprehensive system diagnostics that automatically compare simulated results with live Testnet execution, upgraded backup network connections for stable on-chain yields, and fine-tuned core strategies for stronger net returns.",
+      ru: "Запустили единую диагностику, которая автоматически сверяет расчётные результаты с реальным исполнением на тестовом контуре, добавили резервные подключения для стабильной работы ончейн-доходности и провели два этапа оптимизации ключевых стратегий.",
     },
     highlights: [
       {
-        en: "Diagnostic API & 10 new Prometheus metrics covering Doctor, Paper↔Testnet Reconciliation Bridge, and MM micro-execution (PR #100).",
-        ru: "Новое диагностическое API и 10 метрик Prometheus: Doctor, мост сверки Paper↔Testnet и диагностика ММ (PR #100).",
+        en: "Unified health & reconciliation suite (PR #100): tracks system diagnostics, compares paper vs. live Testnet execution side by side, and adds 10 new live monitoring indicators.",
+        ru: "Единая диагностика и мост сверки (PR #100): система автоматически сравнивает расчётные и фактические результаты сделок и добавляет 10 новых индикаторов контроля.",
         category: "architecture",
       },
       {
-        en: "Sprint 2–3 Yield Upgrades: HIP-3 Growth Mode ALO, T-KAN burst, HyperEVM USDT0 peg-sweep, Stat-Arb vol-parity & CEX×DEX dynamic payback (PR #93–#99).",
-        ru: "Спринты 2–3: Growth Mode ALO, T-KAN burst, HyperEVM USDT0 peg-sweep, vol-parity в Stat-Arb и динамическая окупаемость CEX×DEX (PR #93–#99).",
+        en: "Two waves of profitability tuning (PR #93–#99): lowered trading fee drag, added backup network connections and stablecoin peg protection for on-chain reserves, and improved risk balance in pair trading.",
+        ru: "Два этапа роста доходности (PR #93–#99): снизили комиссионные издержки, добавили резервные каналы связи и защиту привязки стейблкоинов в ончейн-резерве, а также выровняли риски парной торговли.",
         category: "yield",
       },
     ],
     impacts: [
-      { label: { en: "Prometheus", ru: "Метрики" }, value: "+10 gauges", tone: "info" },
-      { label: { en: "HyperEVM", ru: "HyperEVM" }, value: "RPC pool + peg", tone: "ok" },
+      { label: { en: "Monitoring indicators", ru: "Индикаторов контроля" }, value: "+10", tone: "info" },
+      { label: { en: "On-chain reliability", ru: "Надёжность резерва" }, value: { en: "Backup links", ru: "Резервные каналы" }, tone: "ok" },
     ],
     prs: [
       { number: 101, title: "fix(exec,risk,carry,stat-arb,docs): устранение 6 замечаний ревью PR #99 и обязательный review-гейт", date: "2026-12-02" },
@@ -1100,37 +1281,37 @@ export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
     id: "readonly-api-boros-security",
     era: "scale-diagnostics",
     date: "2026-12-01",
-    versionTag: "API & Boros",
+    versionTag: "Read-Only & Security",
     categories: ["ui", "yield", "safety"],
     title: {
-      en: "Read-Only API Tokens, Pendle Boros & Micro-Alpha Sleeves, Security Threat Model",
-      ru: "Read-Only API-токены, рукава Pendle Boros и Micro-Alpha, модель угроз SECURITY.md",
+      en: "Read-Only External Reporting Keys, Fixed-Rate Income Strategies & Security Policy",
+      ru: "Безопасные ключи только для чтения отчётов, фиксированная доходность и политика безопасности",
     },
     summary: {
-      en: "Opened the Read-Only API workspace (stats:read Bearer tokens minted via gasless MetaMask SIWE), integrated Pendle Boros fixed-funding and Micro-Alpha sleeves, upgraded Market Radar, and codified SECURITY.md.",
-      ru: "Запустили раздел Read-Only API с выпуском токенов через MetaMask SIWE без газа, подключили рукава Pendle Boros и Micro-Alpha, полностью обновили Market Radar и закрепили политику безопасности SECURITY.md.",
+      en: "Opened a dedicated section for generating safe read-only reporting keys (zero ability to trade or move funds), added fixed-rate funding strategies and short-term alpha, upgraded Market Radar, and formalized the company Security Policy.",
+      ru: "Запустили раздел для выпуска ключей внешнего доступа строго «только на чтение» (без права торговать или переводить средства), подключили стратегии фиксации доходности и краткосрочных сигналов, обновили радар рынка и утвердили единую политику безопасности.",
     },
     highlights: [
       {
-        en: "Read-Only API & Markdown Docs Workspace (/ops/api): mint scoped hlro_... tokens for Python/curl integrations with zero trading permissions (PR #91).",
-        ru: "Раздел «API и токены» (/ops/api): выпуск read-only токенов hlro_... со скоупом stats:read и готовыми примерами на Python/curl (PR #91).",
+        en: "Safe external reporting access (PR #91): create read-only keys via wallet confirmation to pull live statistics into external dashboards or spreadsheets with zero trading risk.",
+        ru: "Безопасный доступ для внешней аналитики (PR #91): можно выпустить ключ строго «только для просмотра статистики» — без малейшей возможности совершать сделки или управлять средствами.",
         category: "ui",
       },
       {
-        en: "Added Pendle Boros fixed-rate lock & Micro-Alpha sleeves, full Market Radar P0–P3 upgrade, and ROE carry filter (PR #84–#89).",
-        ru: "Интеграция стратегий Pendle Boros и Micro-Alpha, большой апгрейд сканера рынка (P0–P3) и ROE-фильтр carry (PR #84–#89).",
+        en: "New income engines & smarter Market Radar (PR #84–#89): added fixed-rate yield locking and short-term signal strategies alongside a major upgrade to how the radar ranks the best opportunities.",
+        ru: "Новые источники дохода и обновлённый радар (PR #84–#89): подключены фиксация выгодных ставок и краткосрочные стратегии, а сканер рынка научился точнее ранжировать лучшие возможности.",
         category: "yield",
       },
       {
-        en: "Published SECURITY.md + threat model, added blind-spot observability & RU Grafana widgets (PR #83, #90).",
-        ru: "Опубликовали SECURITY.md и модель угроз, добавили метрики слепых зон и русскоязычные виджеты Grafana (PR #83, #90).",
+        en: "Formal Security Policy & blind-spot monitoring (PR #83, #90): documented every security boundary and threat scenario, added extra monitoring for previously hidden risks, and translated key monitoring widgets to Russian.",
+        ru: "Политика безопасности и устранение слепых зон (PR #83, #90): зафиксировали строгие правила защиты платформы, закрыли слепые зоны мониторинга и перевели ключевые панели контроля на русский язык.",
         category: "safety",
       },
     ],
     impacts: [
-      { label: { en: "API Access", ru: "Доступ API" }, value: "Bearer stats:read", tone: "violet" },
-      { label: { en: "New sleeves", ru: "Новые рукава" }, value: "Boros + Micro", tone: "ok" },
-      { label: { en: "Security", ru: "Безопасность" }, value: "SECURITY.md", tone: "warn" },
+      { label: { en: "External access", ru: "Внешний доступ" }, value: { en: "Read-only", ru: "Только чтение" }, tone: "violet" },
+      { label: { en: "New strategies", ru: "Новые стратегии" }, value: "+2", tone: "ok" },
+      { label: { en: "Security standard", ru: "Стандарт защиты" }, value: { en: "Formalized", ru: "Утверждён" }, tone: "warn" },
     ],
     prs: [
       { number: 92, title: "fix(telemetry): resolve 5 attribution, markout, NaN reason, capacity, and netting bugs", date: "2026-12-01" },
@@ -1151,37 +1332,37 @@ export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
     id: "four-workspaces-siwe-tkan",
     era: "live-desk",
     date: "2026-11-30",
-    versionTag: "Live Desk v2",
+    versionTag: "Dashboard v2",
     categories: ["ui", "yield", "architecture"],
     title: {
-      en: "4 Human-Centric Workspaces, MetaMask SIWE Live Account & Pure-NumPy T-KAN MM",
-      ru: "4 рабочих пространства, живой аккаунт MetaMask SIWE и T-KAN маркет-мейкинг",
+      en: "4 Clear Sections, Simple/PRO View Toggle, Safe Personal Wallet View & Smarter Pricing",
+      ru: "4 понятных раздела, режим «Простой / PRO», безопасный просмотр кошелька и умные котировки",
     },
     summary: {
-      en: "Redesigned the dashboard around 4 human-centric workspaces with Simple/PRO mode, added gasless MetaMask SIWE wallet connection, isolated experimental sleeves into Sandbox, and introduced pure-NumPy T-KAN microprice modeling.",
-      ru: "Перестроили интерфейс в 4 понятных рабочих пространства с режимом Простой/PRO, добавили вход по MetaMask SIWE для просмотра живого счёта Hyperliquid, вынесли экспериментальные стратегии в Песочницу и запустили T-KAN микропрайсинг на чистом NumPy.",
+      en: "Redesigned the entire interface into 4 intuitive sections with a Simple mode for quick executive review, added safe fee-free MetaMask sign-in to view real account balances, isolated experimental strategies into a separate Sandbox, and upgraded price-forecasting models.",
+      ru: "Полностью перестроили интерфейс в 4 понятных раздела с «Простым» режимом для быстрого обзора, добавили безопасный вход через MetaMask для просмотра личного счёта (без комиссий и без права торговать), отделили экспериментальные идеи в «Песочницу» и улучшили точность ценовых моделей.",
     },
     highlights: [
       {
-        en: "4-workspace redesign (Portfolio, Market Radar, Strategies, System) + MetaMask SIWE live Mainnet/Testnet account viewer & 8-venue Arb Spreads (PR #74–#76).",
-        ru: "Редизайн на 4 пространства, подключение личного кошелька MetaMask SIWE (Mainnet/Testnet) и 8-биржевые арбитражные спреды (PR #74–#76).",
+        en: "4 clear workspaces + Simple/PRO toggle (PR #74–#76): organized the platform into Portfolio, Market Radar, Strategies, and System, added safe read-only wallet viewing, and expanded cross-exchange tracking to 8 venues.",
+        ru: "4 логичных раздела и режим «Простой / PRO» (PR #74–#76): разделили экраны на Портфель, Радар рынка, Стратегии и Систему, добавили безопасный просмотр личного кошелька и расширили сравнение до 8 бирж.",
         category: "ui",
       },
       {
-        en: "Microstructure breakthrough: pure-NumPy T-KAN microprice, logit outcome MM, Boros TTM hurdle, asymmetric toxicity & BTC-deconfounded markout (PR #77–#79).",
-        ru: "Прорыв в микроструктуре: T-KAN на чистом NumPy, логит-MM, барьер Boros TTM, асимметричная токсичность и очищенный от BTC маркаут (PR #77–#79).",
+        en: "Smarter pricing & cleaner strategy separation (PR #76–#79): isolated early R&D experiments so they never distort main fund metrics, and upgraded market-making models to avoid unfavorable trades.",
+        ru: "Точнее котировки и чистая статистика фонда (PR #76–#79): экспериментальные стратегии вынесены в отдельную Песочницу, чтобы не искажать общие показатели, а модели маркет-мейкинга научились лучше обходить невыгодные сделки.",
         category: "yield",
       },
       {
-        en: "Expanded 11-page GitHub Wiki, hero README redesign, 4 domain skills & pre-payback fee-churn elimination (PR #73, #80).",
-        ru: "11-страничная Wiki, обновлённый README, 4 проектных скилла и защита от досрочного churn до окупаемости комиссий (PR #73, #80).",
+        en: "Full knowledge base & lower fee waste (PR #73, #80): published an 11-page internal guide and stopped strategies from closing deals before their trading fees pay back.",
+        ru: "Полная база знаний и экономия на комиссиях (PR #73, #80): собрали 11-страничное руководство по платформе и защитили стратегии от преждевременного закрытия сделок до окупаемости комиссий.",
         category: "architecture",
       },
     ],
     impacts: [
-      { label: { en: "Auth", ru: "Авторизация" }, value: "MetaMask SIWE", tone: "violet" },
-      { label: { en: "Microprice", ru: "Микропрайс" }, value: "Pure-NumPy T-KAN", tone: "info" },
-      { label: { en: "UX modes", ru: "Режимы UI" }, value: "Simple / PRO", tone: "ok" },
+      { label: { en: "Wallet view", ru: "Просмотр счёта" }, value: { en: "MetaMask (safe)", ru: "MetaMask (read-only)" }, tone: "violet" },
+      { label: { en: "View modes", ru: "Режимы экрана" }, value: { en: "Simple / PRO", ru: "Простой / PRO" }, tone: "ok" },
+      { label: { en: "Experiments", ru: "Эксперименты" }, value: { en: "Isolated Sandbox", ru: "В Песочнице" }, tone: "info" },
     ],
     prs: [
       { number: 80, title: "docs(readme,wiki,skills): refresh README & hero SVG, expand 11-page Wiki, and add 4 workspace skills", date: "2026-11-30" },
@@ -1203,37 +1384,76 @@ export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
     id: "cexdex-statarb-payback-safety",
     era: "live-desk",
     date: "2026-11-29",
-    versionTag: "Sleeves & Safety",
+    versionTag: "Safety & Strategies",
     categories: ["yield", "safety", "ui"],
     title: {
-      en: "CEX×DEX, Zero-Beta Stat-Arb, 6-Axis Readiness, Circuit Breaker & Plain-Russian Telegram AI",
-      ru: "CEX×DEX, Stat-Arb с нулевой бетой, 6-осевой скоринг готовности, стоп-кран и Telegram AI",
+      en: "Cross-Exchange & Pair Trading, Liquidity Reserve, Global Emergency Stop & Plain-Russian Telegram Reports",
+      ru: "Межбиржевые и парные стратегии, резерв ликвидности, общий стоп-кран и понятные отчёты в Telegram",
     },
     summary: {
-      en: "A massive 22-PR product sprint that introduced multi-venue CEX×DEX, zero-beta Stat-Arb, MM paper queue, two-tier Tier-0+HLP liquidity reserve, Mainnet Go-Live Gate, Global Circuit Breaker, and AI-explained Telegram reports.",
-      ru: "Масштабный 22-PR спринт: добавили CEX×DEX, парный Stat-Arb, очередь бумажного ММ, двухуровневый резерв Tier-0 + HLP, Mainnet Go-Live Gate, глобальный стоп-кран, 6-осевую матрицу готовности и понятные отчёты в Telegram.",
+      en: "A landmark 22-update sprint that launched cross-exchange and pair-trading strategies, built a two-tier cash safety reserve, added a 6-factor Launch Readiness score and Global Emergency Stop, and made every Telegram alert automatically readable in plain Russian.",
+      ru: "Крупнейший спринт из 22 обновлений: запустили арбитраж между крупными биржами и парную торговлю без зависимости от курса биткоина, создали двухуровневый резерв ликвидности, ввели оценку готовности стратегий по 6 критериям, глобальный стоп-кран и понятные пояснения всех отчётов в Telegram на простом русском языке.",
     },
     highlights: [
       {
-        en: "New alpha engines: CEX×DEX (OKX/Bybit/Binance), zero-beta Stat-Arb, Avellaneda-Stoikov MM paper queue & US 23×5 equity schedule for HIP-3 (PR #51, #57, #61).",
-        ru: "Новые стратегии: CEX×DEX (OKX/Bybit/Binance), парный Stat-Arb, бумажный ММ и расписание US 23×5 для акций HIP-3 (PR #51, #57, #61).",
+        en: "New diversified strategies (PR #51, #57, #61): launched cross-exchange trading (OKX, Bybit, Binance), market-neutral pair trading, automated market making, and US market trading hours for stock-linked markets.",
+        ru: "Новые стратегии дохода (PR #51, #57, #61): заработали межбиржевой арбитраж (OKX, Bybit, Binance), парная торговля с нулевой зависимостью от рынка, маркет-мейкинг и учёт расписания американского рынка для токенизированных акций.",
         category: "yield",
       },
       {
-        en: "Institutional risk & treasury: two-tier Tier-0 + HLP liquidity reserve, portfolio netting, Global Circuit Breaker, Mainnet Go-Live Gate & 6-axis Readiness Score (PR #50, #54, #55, #58, #64).",
-        ru: "Институциональный риск-контур: двухуровневый резерв Tier-0 + HLP, неттинг, глобальный стоп-кран, Go-Live Gate и 6-осевая готовность стратегий (PR #50–#64).",
+        en: "Institutional capital protection (PR #50–#64): added a two-tier liquid safety reserve, Global Emergency Stop, strict Mainnet launch checklist, and a 6-criteria Readiness Score for every strategy.",
+        ru: "Надёжный контур защиты капитала (PR #50–#64): внедрили двухуровневый резерв ликвидности, глобальный стоп-кран на случай шторма, строгий фильтр допуска к реальным деньгам и оценку готовности каждой стратегии по 6 критериям.",
         category: "safety",
       },
       {
-        en: "Neutral-style strategy detail cards, updates feed, CSV export & plain-Russian AI explainer for all Telegram reports (PR #46, #63).",
-        ru: "Карточки деталей стратегий с лентой обновлений и экспортом CSV (PR #63), а также ИИ-переводчик всех отчётов Telegram на простой русский язык (PR #46).",
+        en: "Clear reporting everywhere (PR #46, #63): added detailed strategy cards with history feed and Excel/CSV export, plus an AI assistant that translates every Telegram report into plain, readable Russian.",
+        ru: "Понятная отчётность в один клик (PR #46, #63): появились подробные карточки стратегий с выгрузкой таблиц (CSV) и ИИ-помощник, который переводит все сводки в Telegram на простой и понятный русский язык.",
         category: "ui",
       },
     ],
     impacts: [
-      { label: { en: "PRs shipped", ru: "Слито PR" }, value: "22 PRs", tone: "info" },
-      { label: { en: "Readiness", ru: "Оценка стратегий" }, value: "6-axis score", tone: "ok" },
-      { label: { en: "Safety", ru: "Защита" }, value: "Circuit Breaker", tone: "warn" },
+      { label: { en: "Updates shipped", ru: "Обновлений" }, value: "22", tone: "info" },
+      { label: { en: "Strategy scoring", ru: "Оценка готовности" }, value: { en: "6 criteria", ru: "6 критериев" }, tone: "ok" },
+      { label: { en: "Protection", ru: "Аварийная защита" }, value: { en: "Global Stop", ru: "Общий стоп-кран" }, tone: "warn" },
+    ],
+    visuals: [
+      {
+        kind: "flow",
+        title: {
+          en: "Multi-Layer Capital Safety Shield",
+          ru: "Многоуровневая защита капитала фонда",
+        },
+        subtitle: {
+          en: "Every strategy passes readiness scoring while reserves and emergency stops protect downside",
+          ru: "Каждая стратегия оценивается по 6 критериям, а резерв и стоп-кран страхуют капитал",
+        },
+        steps: [
+          {
+            label: { en: "Cash Reserve", ru: "Резерв средств" },
+            value: { en: "2 safety tiers", ru: "2 уровня резерва" },
+            detail: { en: "Always-available liquidity cushion", ru: "Подушка ликвидности всегда готова" },
+            tone: "info",
+          },
+          {
+            label: { en: "Readiness Score", ru: "Оценка готовности" },
+            value: { en: "6 criteria", ru: "6 критериев" },
+            detail: { en: "Profit, stability, fees & capacity", ru: "Прибыль, риск, комиссии, объём" },
+            tone: "violet",
+          },
+          {
+            label: { en: "Launch Gate", ru: "Фильтр допуска" },
+            value: { en: "Strict check", ru: "Строгий допуск" },
+            detail: { en: "Only proven strategies scale up", ru: "Растут только проверенные стратегии" },
+            tone: "warn",
+          },
+          {
+            label: { en: "Emergency Stop", ru: "Стоп-кран" },
+            value: { en: "Auto-halt", ru: "Автоостановка" },
+            detail: { en: "Instant pause + Telegram alert", ru: "Мгновенная пауза и сигнал в Telegram" },
+            tone: "ok",
+          },
+        ],
+      },
     ],
     prs: [
       { number: 67, title: "fix(audit): dampen stat-arb payback, wire netting/risk/metrics/mm, guard HLP hedges and carry churn", date: "2026-11-29" },
@@ -1264,36 +1484,36 @@ export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
     id: "payback-and-deep-audit",
     era: "genesis",
     date: "2026-11-28",
-    versionTag: "Audit Waves 1–5",
+    versionTag: "Safety Audit",
     categories: ["safety", "ui"],
     title: {
-      en: "Capital & Payback Tab, Hard Capital-Floor Kill-Switch & 100+ Audit Fixes",
-      ru: "Вкладка «Окупаемость капитала», жёсткий стоп по капиталу и 100+ фиксов аудита",
+      en: "Capital & Payback Screen, Hard Loss-Limit Protection & 100+ Security Audit Fixes",
+      ru: "Экран «Капитал и окупаемость», жёсткий предел потерь и более 100 исправлений аудита",
     },
     summary: {
-      en: "Hardened every layer of execution, accounting, privacy, and monitoring across 17 rapid remediation PRs — adding the Capital & Payback tab, never-re-anchored capital-floor kill-switch, and public address masking.",
-      ru: "Провели глубокое укрепление исполнения, учёта, безопасности и алертов за 17 PR: добавили вкладку «Капитал и окупаемость», непереякориваемый kill-switch по полу капитала и маскирование EVM-адресов в публичном API.",
+      en: "Completed a deep security and reliability sweep across 17 rapid updates: launched the Capital & Payback screen to see exactly when strategies cover their fees, locked in a permanent capital-floor stop, hid sensitive wallet addresses in public screens, and resolved 100+ audit findings.",
+      ru: "За 17 быстрых обновлений провели глубокую проверку безопасности и точности расчётов: добавили экран «Капитал и окупаемость» для контроля возврата комиссий, закрепили неснижаемый лимит защиты капитала, скрыли полные адреса кошельков и устранили более 100 замечаний аудита.",
     },
     highlights: [
       {
-        en: "Launched the Capital & Payback workspace tab with fee-recovery tracking and Testnet thin-book guards (PR #45).",
-        ru: "Запустили вкладку «Капитал и окупаемость» для контроля окупаемости комиссий и защиты от тонких стаканов на Testnet (PR #45).",
+        en: "Capital & Payback screen (PR #45): shows clearly how quickly each strategy recovers entry fees and avoids illiquid markets on the test environment.",
+        ru: "Вкладка «Капитал и окупаемость» (PR #45): наглядно показывает срок окупаемости комиссий по каждой стратегии и защищает от сделок на неликвидных рынках.",
         category: "ui",
       },
       {
-        en: "Never-re-anchored Testnet capital-floor kill-switch, true all-time max drawdown, public 42-char address masking & cancel verification (PR #34, #39, #40).",
-        ru: "Непереякориваемый kill-switch по полу капитала, честная просадка all-time, маскирование 42-символьных адресов в публичном API и проверка отмен (PR #34, #39, #40).",
+        en: "Permanent loss-floor stop & wallet privacy (PR #34, #39, #40): locked in an absolute capital floor that can never drift lower, tracked true peak-to-trough drawdown, and masked full wallet addresses in public responses.",
+        ru: "Неснижаемый стоп по капиталу и приватность (PR #34, #39, #40): установили жёсткую границу защиты капитала, честный учёт максимальной просадки и автоматическое скрытие полных адресов кошельков.",
         category: "safety",
       },
       {
-        en: "Remediated 100+ audit findings across MM, DeFi scanners, Boros normalization, causal alpha, HWM accounting, and alert hygiene (PR #29–#44).",
-        ru: "Устранили более 100 ошибок аудита в ММ, DeFi-сканерах, нормализации Boros, каузальной альфе, учёте HWM и гигиене алертов (PR #29–#44).",
+        en: "100+ reliability & accounting improvements (PR #29–#44): eliminated false alarms, verified order cancellations, and tightened profit and funding calculations across every strategy.",
+        ru: "Более 100 улучшений надёжности и учёта (PR #29–#44): убрали ложные тревоги, добавили перепроверку отменённых заявок и выровняли точность расчёта прибыли и ставок по всем стратегиям.",
         category: "safety",
       },
     ],
     impacts: [
-      { label: { en: "Audit fixes", ru: "Исправлено багов" }, value: "100+ items", tone: "warn" },
-      { label: { en: "Privacy", ru: "Приватность API" }, value: "Address masking", tone: "ok" },
+      { label: { en: "Audit fixes", ru: "Исправлено замечаний" }, value: "100+", tone: "warn" },
+      { label: { en: "Account privacy", ru: "Приватность счёта" }, value: { en: "Masked IDs", ru: "Скрытие адресов" }, tone: "ok" },
     ],
     prs: [
       { number: 45, title: "feat(desk): Capital & Payback tab, 4 Testnet thin-book guards & Wave 5 audit fixes", date: "2026-11-28" },
@@ -1319,37 +1539,74 @@ export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
     id: "genesis-core-platform",
     era: "genesis",
     date: "2026-11-27",
-    versionTag: "Genesis v1.0",
+    versionTag: "Launch v1.0",
     categories: ["architecture", "yield", "ui"],
     title: {
-      en: "Platform Birth: Full-Stack Live Desk, Autopilot, Spot+Perp, HIP-3, Analytics, Grafana & RU/EN UI",
-      ru: "Рождение платформы: Live Desk, Автопилот, Spot+Perp, HIP-3, Аналитика, Grafana и RU/EN",
+      en: "Platform Launch: Live Dashboard, Autopilot, First Income Strategies, 64-Panel Monitoring & RU/EN Interface",
+      ru: "Запуск платформы с нуля: кабинет инвестора, Автопилот, первые стратегии, 64 панели контроля и RU/EN",
     },
     summary: {
-      en: "From zero to a complete standalone Hyperliquid quant platform in 48 hours (PR #1–#28): FastAPI + React SPA, Docker/Dokploy CI/CD, Autopilot allocator, Spot+Perp & HIP-3 sleeves, 64-panel Grafana dashboard, and bilingual RU/EN UI with plain-language tooltips.",
-      ru: "За 48 часов (PR #1–#28) с нуля собрали автономную квантовую платформу: FastAPI + React SPA, деплой Docker/Dokploy, Автопилот, стратегии Spot+Perp и HIP-3, институциональный движок аналитики и рисков, дашборд Grafana на 64 панели и двуязычный интерфейс RU/EN с подсказками.",
+      en: "Built a complete, self-contained investment platform from scratch in just 48 hours (28 updates): automated server operations, Autopilot portfolio manager, first market-neutral funding strategies, an Analytics & Risk dashboard, 64 live monitoring panels, and a bilingual RU/EN interface with plain-language hints.",
+      ru: "За 48 часов с нуля собрали полностью автономную инвестиционную платформу (28 обновлений): веб-кабинет, автоматическую круглосуточную работу стратегий, Автопилот для распределения капитала, первые рыночно-нейтральные стратегии, раздел «Аналитика и риски», 64 панели мониторинга и двуязычный интерфейс RU/EN с понятными подсказками.",
     },
     highlights: [
       {
-        en: "Full-stack foundation: FastAPI read-only backend, React + Vite SPA, Vitest suite, Docker/Dokploy CI/CD & 12 staggered UTC worker jobs (PR #1–#14).",
-        ru: "Фундамент платформы: FastAPI backend, React + Vite SPA, тесты Vitest, Docker/Dokploy CI/CD и планировщик с 12 разнесёнными задачами UTC (PR #1–#14).",
+        en: "Complete cloud foundation (PR #1–#14): launched the web interface, automated data collection, continuous quality checks, and 12 scheduled background tasks with Telegram failure alerts.",
+        ru: "Надёжный фундамент (PR #1–#14): запустили веб-кабинет, автоматическую доставку обновлений, круглосуточный сбор данных по 12 расписаниям и оповещения в Telegram при любых сбоях.",
         category: "architecture",
       },
       {
-        en: "Core quant engines: multi-strategy Autopilot + Crisis-CTA, native HyperCore Spot+Perp arb + HLP reserve, and split-margin HIP-3 cross-builder tracker (PR #12, #16, #17).",
-        ru: "Первые квантовые движки: Автопилот + Crisis-CTA, нативный Spot+Perp на HyperCore с резервом HLP и кросс-билдер HIP-3 (PR #12, #16, #17).",
+        en: "First capital-management strategies (PR #12, #16, #17): launched the multi-strategy Autopilot allocator, market-neutral spot-and-futures funding income with a 10% safety reserve, and cross-market arbitrage tracking.",
+        ru: "Первые стратегии управления капиталом (PR #12, #16, #17): заработали Автопилот с автоматическим перераспределением средств, рыночно-нейтральный доход на ставках финансирования с 10%-резервом и межрыночный арбитраж.",
         category: "yield",
       },
       {
-        en: "Institutional Analytics & Risk tab, Prometheus /api/v1/metrics, 64-panel Grafana v2 dashboard, 15m live Testnet risk probe & RU/EN language toggle with plain-language tooltips (PR #15, #18, #19, #25, #27).",
-        ru: "Вкладка «Аналитика и риски», эндпоинт /api/v1/metrics, 64-панельный дашборд Grafana v2, 15-минутный риск-монитор Testnet и переключатель RU/EN с подсказками (PR #15–#27).",
+        en: "Executive analytics & bilingual clarity (PR #15–#27): built the Analytics & Risk tab, 64-panel live monitoring board, 15-minute risk checks, and instant RU/EN language switching with plain-language explanations.",
+        ru: "Аналитика, мониторинг и понятный интерфейс (PR #15–#27): добавлены вкладка «Аналитика и риски», 64 панели контроля в реальном времени, проверка рисков каждые 15 минут и переключатель RU/EN с простыми подсказками.",
         category: "ui",
       },
     ],
     impacts: [
-      { label: { en: "Launch velocity", ru: "Старт за 48ч" }, value: "28 PRs", tone: "info" },
-      { label: { en: "Grafana", ru: "Графана" }, value: "64 panels", tone: "ok" },
-      { label: { en: "Languages", ru: "Языки UI" }, value: "RU / EN", tone: "violet" },
+      { label: { en: "48h launch pace", ru: "Запуск за 48ч" }, value: { en: "28 updates", ru: "28 обновлений" }, tone: "info" },
+      { label: { en: "Live monitoring", ru: "Панели контроля" }, value: { en: "64 panels", ru: "64 панели" }, tone: "ok" },
+      { label: { en: "Interface languages", ru: "Языки кабинета" }, value: "RU / EN", tone: "violet" },
+    ],
+    visuals: [
+      {
+        kind: "breakdown",
+        title: {
+          en: "48-Hour Launch Foundation (Nov 26–27)",
+          ru: "Что собрали за первые 48 часов запуска (26–27 ноября)",
+        },
+        subtitle: {
+          en: "28 foundational updates that brought the entire platform online",
+          ru: "28 базовых обновлений, с которых началась работа платформы",
+        },
+        totalLabel: { en: "28 updates", ru: "28 обновлений" },
+        diffSummary: { en: "48 hours", ru: "48 часов" },
+        segments: [
+          {
+            category: "architecture",
+            count: 9,
+            detail: { en: "Web platform, cloud deployment & 12 scheduled tasks", ru: "Веб-кабинет, облачный запуск и 12 автозадач" },
+          },
+          {
+            category: "safety",
+            count: 9,
+            detail: { en: "Early risk audits, capital guards & Telegram alerts", ru: "Первые проверки рисков, стоп-защита и алерты в Telegram" },
+          },
+          {
+            category: "yield",
+            count: 5,
+            detail: { en: "Autopilot & first market-neutral income strategies", ru: "Автопилот и первые стратегии рыночно-нейтрального дохода" },
+          },
+          {
+            category: "ui",
+            count: 5,
+            detail: { en: "Analytics tab, 64 monitoring panels & RU/EN tooltips", ru: "Аналитика, 64 панели мониторинга и подсказки RU/EN" },
+          },
+        ],
+      },
     ],
     prs: [
       { number: 28, title: "fix(audit): 11 high-severity fixes — testnet kill-switch & orphans, MM safety, funding window, NAV guard, H2, cutover", date: "2026-11-27" },
