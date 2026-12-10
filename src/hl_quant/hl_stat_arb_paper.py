@@ -215,6 +215,7 @@ class StatArbPaperConfig:
     max_entry_z: float = 0.0  # Optional upper z-score cap (0 disables) to skip runaway trends near stop_z
     exit_z: float = 0.10
     stop_z: float = 3.1
+    min_stop_z_distance: float = 0.0  # > 0 (e.g. 1.8 in prod) floors effective_stop_z at max(stop_z, |entry_z| + min_stop_z_distance)
     stop_cooldown_hours: float = 0.0  # > 0 blocks re-entering a pair for N hours after a stop_z exit
     min_half_life_hours: float = 0.0  # > 0 requires OU AR(1) half-life >= min hours
     max_half_life_hours: float = 0.0  # > 0 requires mean-reverting slope (beta < 0) and half-life <= max hours
@@ -2247,7 +2248,13 @@ def _run_stat_arb_paper_tick_locked(
                     exit_reason = f"stop_loss_bps({net_pnl_bps:+.1f}bps)"
                 elif cfg.time_stop_half_life_mult > 0.0 and entry_hl > 0.0 and hours_held > cfg.time_stop_half_life_mult * entry_hl:
                     exit_reason = f"time_stop({hours_held:.1f}h>{cfg.time_stop_half_life_mult:.1f}x{entry_hl:.1f}h)"
-                elif z is not None and abs(float(z)) >= max(cfg.stop_z, _f(pos.get("effective_stop_z"), cfg.stop_z)):
+                elif z is not None and abs(float(z)) >= max(
+                    cfg.stop_z,
+                    _f(pos.get("effective_stop_z"), cfg.stop_z),
+                    (abs(_f(pos.get("entry_z"), 0.0)) + float(cfg.min_stop_z_distance))
+                    if (float(cfg.min_stop_z_distance) > 0.0 and abs(_f(pos.get("entry_z"), 0.0)) > 0.0)
+                    else 0.0,
+                ):
                     exit_reason = f"stop_z({z:+.2f})"
                 elif bool(pos.get("partial_tp_taken", False)) and net_pnl_bps <= _f(pos.get("trailing_stop_bps"), cfg.mfe_breakeven_stop_bps):
                     be_bps = _f(pos.get("trailing_stop_bps"), cfg.mfe_breakeven_stop_bps)
@@ -3164,7 +3171,11 @@ def _run_stat_arb_paper_tick_locked(
                     "entry_z": round(z, 3),
                     "entry_reversion_prob": entry_reversion_prob,
                     "entry_conf_scale": entry_conf_scale,
-                    "effective_stop_z": max(cfg.stop_z, round(abs(z) + 0.85, 3)) if hook_extended_entry else cfg.stop_z,
+                    "effective_stop_z": (
+                        max(cfg.stop_z, round(abs(z) + max(float(cfg.min_stop_z_distance), 0.85 if hook_extended_entry else 0.0), 3))
+                        if (hook_extended_entry or float(cfg.min_stop_z_distance) > 0.0)
+                        else cfg.stop_z
+                    ),
                     "hook_extended_entry": hook_extended_entry,
                     "z_hook_partial_probe": z_hook_partial_probe,
                     "partial_probe_fraction": round(z_hook_probe_frac, 4) if z_hook_partial_probe else 1.0,

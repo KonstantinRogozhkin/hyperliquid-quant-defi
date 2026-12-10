@@ -197,6 +197,7 @@ class XSecAlphaConfig:
     use_promoted_alpha_pool: bool = False  # Opt-in daily-replenished sandboxed promoted neutral alpha pool
     promoted_alpha_registry_dir: str | None = None
     rl_ensemble_lookback_hours: int = 408  # 17d lookback so 336h funding-factor & beta windows warm up cleanly
+    enable_realistic_alo_fill_model: bool = False  # Model <100% passive ALO fill rate + adverse-selection / missed-fill penalty
     strategy_id: str = "xsec_alpha_paper"
 
     def __post_init__(self) -> None:
@@ -256,15 +257,36 @@ def _compute_coin_liquidity_cap(
     return cap_w
 
 
+def estimate_passive_alo_fill_probability(imp_bps: float) -> float:
+    """Estimate realistic passive Post-Only ALO queue fill probability in ``[0.35, 0.85]`` from impact spread."""
+    clean_imp = max(0.0, _f(imp_bps, 2.0))
+    return round(max(0.35, min(0.85, 0.85 - 0.03 * clean_imp)), 4)
+
+
 def _compute_one_way_cost_bps(cfg: XSecAlphaConfig, imp_bps: float) -> tuple[float, float, float]:
     """Return ``(fee_bps, slippage_bps, one_way_bps)`` for ALO maker or IOC taker execution."""
     fee_bps = float(cfg.base_fee_bps)
     if cfg.use_maker_alo:
-        slippage_bps = (
-            min(float(cfg.min_slippage_bps), 0.25 * imp_bps)
-            if imp_bps > 0.0
-            else float(cfg.min_slippage_bps)
-        )
+        if cfg.enable_realistic_alo_fill_model:
+            p_alo = estimate_passive_alo_fill_probability(imp_bps)
+            eff_imp = max(0.0, float(imp_bps))
+            slippage_bps = round(
+                max(
+                    float(cfg.min_slippage_bps),
+                    p_alo * 0.35 * eff_imp + (1.0 - p_alo) * 0.60 * max(eff_imp, 2.0),
+                ),
+                4,
+            )
+            fee_bps = round(
+                p_alo * float(cfg.maker_fee_bps) + (1.0 - p_alo) * float(cfg.taker_fee_bps),
+                4,
+            )
+        else:
+            slippage_bps = (
+                min(float(cfg.min_slippage_bps), 0.25 * imp_bps)
+                if imp_bps > 0.0
+                else float(cfg.min_slippage_bps)
+            )
     else:
         slippage_bps = max(float(cfg.min_slippage_bps), 0.5 * imp_bps)
     return fee_bps, slippage_bps, fee_bps + slippage_bps
@@ -3273,6 +3295,32 @@ def plan_xsec_alpha_tick_intents(
                 did_drift_recenter = True
                 exec_planned_targets = recentered
                 exec_valid_coins = rc_valid
+
+    if (
+        exec_planned_targets is not None
+        and cfg.use_maker_alo
+        and cfg.enable_realistic_alo_fill_model
+        and did_rebalance
+        and (not did_drift_recenter)
+        and any(abs(v) > 1e-6 for v in exec_planned_targets.values())
+    ):
+        # Uniform basket passive ALO fill damping (<100% fill) preserves exact convex dollar/BTC-beta neutrality.
+        traded_imps = [
+            max(0.0, _f((ctxs.get(c) or {}).get("impact_spread_bps"), 4.0))
+            for c in exec_valid_coins
+            if abs(exec_planned_targets.get(c, 0.0) - _f((positions.get(c) or {}).get("signed_notional_usd"), 0.0)) > 1e-6
+        ]
+        if traded_imps:
+            p_basket = sum(estimate_passive_alo_fill_probability(iv) for iv in traded_imps) / len(traded_imps)
+            damped_targets: dict[str, float] = {}
+            for c in exec_valid_coins:
+                tgt_c = exec_planned_targets.get(c, 0.0)
+                cur_c = _f((positions.get(c) or {}).get("signed_notional_usd"), 0.0)
+                blended_c = cur_c + p_basket * (tgt_c - cur_c)
+                if abs(blended_c) < cfg.min_position_notional_usd:
+                    blended_c = 0.0 if abs(tgt_c) < cfg.min_position_notional_usd else tgt_c
+                damped_targets[c] = round(blended_c, 4)
+            exec_planned_targets = damped_targets
 
     intents: list[SleeveOrderIntent] = []
     if exec_planned_targets is not None:

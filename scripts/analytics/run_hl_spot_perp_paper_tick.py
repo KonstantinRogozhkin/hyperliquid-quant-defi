@@ -108,6 +108,11 @@ def main(
     hysteresis_min_neg_hours: int = typer.Option(5, help="Consecutive negative funding hours (4-6h) required before flip exit"),
     hysteresis_min_cum_bleed_bps: float = typer.Option(3.0, help="Cumulative negative funding bleed (bps) triggering flip exit"),
     max_l2_slip_bps: float = typer.Option(4.0, help="Maximum one-way L2 slippage (bps)"),
+    max_payback_hours: float = typer.Option(
+        360.0,
+        envvar="HL_SPOT_PERP_MAX_PAYBACK_HOURS",
+        help="Maximum round-trip fee payback horizon (hours; 360h = 15d aligned with 21d amortization)",
+    ),
     max_spot_leg_rt_slip_bps: float = typer.Option(8.0, help="Maximum round-trip L2 slippage on spot leg (bps)"),
     positive_basis_fast_track_cover_ratio: float = typer.Option(0.0, help="Entry positive basis / RT cost ratio for basis fast-track (0 = disabled under strict Locked ROE hurdle)"),
     blacklisted_coins: str = typer.Option("PAXG", help="Comma-separated blacklisted spot+perp coins"),
@@ -132,13 +137,13 @@ def main(
     alo_urgency: float = typer.Option(1.0, help="Passive ALO urgency [0.0 patient .. 1.0 join BBO]"),
     require_capital_adjusted_hurdle: bool = typer.Option(True, help="Enforce capital-adjusted hurdle vs max(Tier-0, HLP, Yield Stack) + amortized RT cost"),
     use_24h_ewma_roe_hurdle: bool = typer.Option(True, "--use-24h-ewma-roe-hurdle/--no-use-24h-ewma-roe-hurdle", help="Enforce exact 24h EWMA Locked Capital ROE hurdle: (max(Tier0,HLP) + RT_cost*365/7 + 2%) * cap_lock_mult"),
-    locked_roe_buffer_apr_pct: float = typer.Option(2.0, help="Required Locked ROE excess buffer (%) above max(Tier0, HLP) + amortized RT cost"),
+    locked_roe_buffer_apr_pct: float = typer.Option(1.5, help="Required Locked ROE excess buffer (%) above max(Tier0, HLP) + amortized RT cost"),
     enable_passive_underwater_roe_exit: bool = typer.Option(True, help="Unwind underwater-ROE positions (locked ROE < Tier-0) via passive Maker ALO exit only"),
     enable_khype_collateral_loop: bool = typer.Option(True, "--khype-collateral-loop/--no-khype-collateral-loop", help="Enable P1 #7 kHYPE/HyperLend composite collateral loop (~1.10x cap lock instead of 1.43x)"),
     khype_loop_max_ltv: float = typer.Option(0.60, help="Safe HyperLend/Felix LTV ceiling (0.55-0.65) for kHYPE composite collateral"),
     khype_loop_own_margin_floor: float = typer.Option(0.10, help="Minimum own-cash perp margin floor as share of notional for kHYPE loop"),
     default_yield_stack_apr_pct: float = typer.Option(0.0, help="Fallback HyperEVM Yield Stack benchmark APR (%)"),
-    hurdle_amortization_days: float = typer.Option(7.0, help="Round-trip cost amortization horizon (days) for Locked Capital ROE hurdle"),
+    hurdle_amortization_days: float = typer.Option(21.0, help="Round-trip cost amortization horizon (days; 14-30d) for Locked Capital ROE hurdle"),
     liquid_pair_perp_leverage: float = typer.Option(3.75, help="Target perp leverage (3.5x-4.0x) on liquid majors (BTC, ETH, SOL, HYPE)"),
     liquid_pair_max_perp_leverage: float = typer.Option(5.0, help="Max perp leverage ceiling before auto-top-up on liquid pairs"),
     liquid_pair_min_liq_distance_pct: float = typer.Option(18.0, help="Safe liquidation-distance floor (%) for 3.5x-4.0x liquid pairs"),
@@ -148,6 +153,21 @@ def main(
     default_ubtc_collateral_apr_pct: float = typer.Option(0.0, help="Fallback UBTC spot collateral APR (%) when no live yield exists (0.0 for Unit-bridged UBTC)"),
     min_hold_hours_before_passive_uw_exit: float = typer.Option(24.0, help="Minimum hours held before passive underwater ROE exit triggers"),
     min_streak_spacing_hours: float = typer.Option(3.0, help="Minimum spacing (hours) between clean-streak increments"),
+    enable_carry_amortized_basis_gate: bool = typer.Option(
+        True,
+        "--carry-amortized-basis-gate/--no-carry-amortized-basis-gate",
+        help="Allow modest adverse basis down to -20 bps when carry amortizes RT fees + basis within <=0.75x max_payback",
+    ),
+    enable_24h_regime_shift_persistence_starter: bool = typer.Option(
+        True,
+        "--regime-shift-persistence-starter/--no-regime-shift-persistence-starter",
+        help="Allow 0.5x starter slot when 24h positive funding share >=75% and streak >=2 even if trailing 7d lags",
+    ),
+    enable_realistic_alo_fill_model: bool = typer.Option(
+        True,
+        "--realistic-alo-fill/--no-realistic-alo-fill",
+        help="Model <100% passive ALO fill rate and missed-quote pickoff slippage on Spot+Perp entries",
+    ),
     exit_only: bool = typer.Option(False, "--exit-only", help="Run MTM, funding accrual, liq protection, and exits without opening new pairs"),
     telegram: bool = typer.Option(False, help="Send Rich HTML summary to Telegram"),
 ) -> None:
@@ -192,6 +212,7 @@ def main(
         hysteresis_min_cum_bleed_bps=hysteresis_min_cum_bleed_bps,
         hysteresis_bleed_exit_cost_ratio=exit_cost_bleed_ratio,
         max_l2_slip_bps=max_l2_slip_bps,
+        max_payback_hours=max(24.0, float(max_payback_hours)),
         max_spot_leg_rt_slip_bps=max_spot_leg_rt_slip_bps,
         positive_basis_fast_track_cover_ratio=positive_basis_fast_track_cover_ratio,
         blacklisted_coins=tuple(c.strip().upper() for c in blacklisted_coins.split(",") if c.strip()),
@@ -230,6 +251,9 @@ def main(
         default_ueth_collateral_apr_pct=max(0.0, float(default_ueth_collateral_apr_pct)),
         default_ubtc_collateral_apr_pct=max(0.0, float(default_ubtc_collateral_apr_pct)),
         min_hold_hours_before_passive_uw_exit=max(0.0, float(min_hold_hours_before_passive_uw_exit)),
+        enable_carry_amortized_basis_gate=enable_carry_amortized_basis_gate,
+        enable_24h_regime_shift_persistence_starter=enable_24h_regime_shift_persistence_starter,
+        enable_realistic_alo_fill_model=enable_realistic_alo_fill_model,
     )
     liq_signals = _load_json_safe(ROOT / "data/paper/hl_liq_funding/latest.json")
     boros_rates = _load_boros_rates(ROOT)

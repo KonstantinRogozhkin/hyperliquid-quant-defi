@@ -132,6 +132,7 @@ def _build_sleeve_configs(
     sleeve_configs: dict[str, xsec.XSecAlphaConfig] | None,
     *,
     specs: tuple[tuple[str, str, Callable[[], xsec.XSecAlphaConfig]], ...] = XS_SLEEVE_SPECS,
+    realistic_alo_fill: bool = False,
 ) -> dict[str, xsec.XSecAlphaConfig]:
     out: dict[str, xsec.XSecAlphaConfig] = {}
     overrides = sleeve_configs or {}
@@ -139,6 +140,8 @@ def _build_sleeve_configs(
         cfg = overrides.get(sid) if sid in overrides else factory()
         if cfg.strategy_id != sid:
             cfg = replace(cfg, strategy_id=sid)
+        if realistic_alo_fill and sid not in overrides and not cfg.enable_realistic_alo_fill_model:
+            cfg = replace(cfg, enable_realistic_alo_fill_model=True)
         out[sid] = cfg
     return out
 
@@ -343,6 +346,7 @@ def run_xs_meta_combiner_tick(
     force_rebalance: bool = False,
     exit_only: bool = False,
     include_promoted_pool: bool = False,
+    realistic_alo_fill: bool = False,
     record_order_ledger: bool = True,
     info_url: str = xsec.HL_INFO_URL,
 ) -> dict[str, Any]:
@@ -350,7 +354,7 @@ def run_xs_meta_combiner_tick(
     ts_ms = int(now_ms if now_ms is not None else time.time() * 1000)
     data_root.mkdir(parents=True, exist_ok=True)
     active_specs = _resolve_active_sleeve_specs(include_promoted_pool=include_promoted_pool)
-    cfgs = _build_sleeve_configs(sleeve_configs, specs=active_specs)
+    cfgs = _build_sleeve_configs(sleeve_configs, specs=active_specs, realistic_alo_fill=realistic_alo_fill)
 
     # 1. Single shared HyperCore market fetch
     if live_ctxs is None or candles_by_coin is None or funding_by_coin is None:

@@ -33,6 +33,11 @@ def main(
         "--include-promoted-pool/--no-include-promoted-pool",
         help="Include promoted_alpha_pool_paper in the synchronous :05 netted XS batch",
     ),
+    realistic_alo_fill: bool = typer.Option(
+        True,
+        "--realistic-alo-fill/--no-realistic-alo-fill",
+        help="Model <100% passive ALO fill probability and adverse-selection slippage across XS sleeves",
+    ),
 ) -> None:
     with httpx.Client(timeout=15.0) as client:
         res = xsmc.run_xs_meta_combiner_tick(
@@ -41,6 +46,7 @@ def main(
             force_rebalance=force_rebalance,
             exit_only=exit_only,
             include_promoted_pool=include_promoted_pool,
+            realistic_alo_fill=realistic_alo_fill,
         )
     st = res["state"]
     typer.echo(

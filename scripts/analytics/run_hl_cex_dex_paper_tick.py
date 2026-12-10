@@ -90,6 +90,16 @@ def main(
     ),
     idle_cash_lending_apr_pct: float = typer.Option(10.42, help="Tier-0 USDC lending sweep APR (%) on idle free cash"),
     margin_buffer_share: float = typer.Option(0.04, help="Max operational free-cash margin buffer share when positions open"),
+    enable_realistic_alo_execution: bool = typer.Option(
+        True,
+        "--realistic-alo-execution/--no-realistic-alo-execution",
+        help="Charge non-zero two-venue legging/pickoff slippage and <100% passive ALO fill probability in CEXxDEX paper",
+    ),
+    enable_24h_regime_shift_persistence_starter: bool = typer.Option(
+        True,
+        "--regime-shift-persistence-starter/--no-regime-shift-persistence-starter",
+        help="Allow 0.5x starter slot when 24h EWMA and streak >=2 confirm regime shift ahead of 7d stability share",
+    ),
     exit_only: bool = typer.Option(False, "--exit-only", help="Run MTM, funding accrual, and exits without opening new pairs"),
     dry_run: bool = typer.Option(False, help="Run against temp directory without modifying live ledger"),
 ) -> None:
@@ -172,6 +182,8 @@ def main(
         min_streak_spacing_hours=min_streak_spacing_hours,
         use_streak_decay_hysteresis=use_streak_decay_hysteresis,
         min_tick_interval_ms=1_200_000,
+        enable_realistic_alo_execution=enable_realistic_alo_execution,
+        enable_24h_regime_shift_persistence_starter=enable_24h_regime_shift_persistence_starter,
     )
     with httpx.Client(timeout=20.0) as client:
         res = cdp.run_cex_dex_paper_tick(client, state_dir=target_dir, cfg=cfg, exit_only=exit_only)

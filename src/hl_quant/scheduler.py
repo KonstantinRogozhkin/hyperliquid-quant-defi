@@ -125,7 +125,9 @@ def build_carry_sleeve_cmd(
             "--min-payback-hold-mult",
             os.environ.get("HL_SPOT_PERP_MIN_PAYBACK_HOLD_MULT", "1.5"),
             "--hurdle-amortization-days",
-            os.environ.get("HL_SPOT_PERP_HURDLE_AMORT_DAYS", "14.0"),
+            os.environ.get("HL_SPOT_PERP_HURDLE_AMORT_DAYS", "21.0"),
+            "--max-payback-hours",
+            os.environ.get("HL_SPOT_PERP_MAX_PAYBACK_HOURS", "360.0"),
             "--default-ueth-collateral-apr-pct",
             os.environ.get("HL_SPOT_PERP_UETH_COLLAT_APR", "0.0"),
             "--default-ubtc-collateral-apr-pct",
@@ -228,7 +230,7 @@ def build_carry_sleeve_cmd(
             "--min-streak-spacing-hours",
             os.environ.get("HL_HIP3_MIN_STREAK_SPACING_HOURS", "0.85"),
             "--min-exec-basis-bps",
-            os.environ.get("HL_HIP3_MIN_EXEC_BASIS_BPS", "0.0"),
+            os.environ.get("HL_HIP3_MIN_EXEC_BASIS_BPS", "-5.0"),
             "--min-leg-oi-usd",
             os.environ.get("HL_HIP3_MIN_LEG_OI_USD", "150000"),
             "--max-leg-oi-share",
@@ -317,6 +319,10 @@ def build_carry_sleeve_cmd(
             cmd.append("--use-discrete-settlement-accrual")
         else:
             cmd.append("--no-use-discrete-settlement-accrual")
+        if _env_flag("HL_CEX_DEX_REALISTIC_ALO", True):
+            cmd.append("--realistic-alo-execution")
+        else:
+            cmd.append("--no-realistic-alo-execution")
     else:
         raise ValueError(f"Unknown carry sleeve {sleeve_name!r}; expected one of {CARRY_SLEEVE_NAMES}")
 
@@ -766,6 +772,10 @@ def build_job_specs() -> list[JobSpec]:
             str(data_dir / "paper/hl_stat_arb_paper"),
             "--entry-z",
             os.environ.get("HL_STAT_ARB_ENTRY_Z", "2.2"),
+            "--stop-z",
+            os.environ.get("HL_STAT_ARB_STOP_Z", "4.0"),
+            "--min-stop-z-distance",
+            os.environ.get("HL_STAT_ARB_MIN_STOP_Z_DISTANCE", "1.8"),
             "--max-slots",
             os.environ.get("HL_STAT_ARB_MAX_SLOTS", "14"),
             "--max-pairs-per-cluster",
@@ -1809,6 +1819,10 @@ def _xs_meta_combiner_cmd(root: Path, data_dir: Path, _tg: bool) -> list[str]:
         cmd.append("--include-promoted-pool")
     else:
         cmd.append("--no-include-promoted-pool")
+    if _env_flag("HL_XS_REALISTIC_ALO_FILL", True):
+        cmd.append("--realistic-alo-fill")
+    else:
+        cmd.append("--no-realistic-alo-fill")
     return cmd
 
 

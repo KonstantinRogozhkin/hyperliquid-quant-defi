@@ -323,6 +323,9 @@ class CexDexPaperConfig:
     enforce_canonical_blacklist: bool = True  # Enforce canonical toxic/illiquid blacklist from config/instruments.yaml
     respect_blacklist_ttl: bool = False  # Opt-in: graduate expired ttl_review_eligible entries in config/instruments.yaml
     blacklisted_coins: tuple[str, ...] = ()  # Optional extra blacklisted coins or coin@venue pairs
+    enable_realistic_alo_execution: bool = False  # Charge non-zero dual-ALO legging/pickoff slip & scale passive fill by entry_alo_fill_prob < 100%
+    min_dual_alo_legging_slip_bps: float = 0.85  # Minimum one-way two-venue legging/adverse-selection slip (bps) in dual-ALO mode
+    enable_24h_regime_shift_persistence_starter: bool = False  # Allow 0.50x starter when 24h EWMA & streak >= 2 confirm regime shift ahead of 7d median
     enable_underwater_slot_rotation: bool = True  # Rotate underwater slots (ROE/APR <= Tier-0) when streak>=2 replacement pays back
     underwater_rotate_min_hold_hours: float = 4.0  # Min hold hours before rotating an underwater slot
 
@@ -1841,7 +1844,16 @@ def run_cex_dex_paper_tick(
             leg_ntl_cur = 0.5 * (pos["hl_notional_usd"] + pos["cex_notional_usd"])
             update_position_excursion(pos, notional_usd=leg_ntl_cur, pnl_usd=pos["net_pnl_usd"])
             use_alo_now = cfg.use_alo_maker_active
-            est_exit_slip_bps = 0.0 if (cfg.hl_alo_active and cfg.cex_alo_active) else (1.0 if use_alo_now else 2.0)
+            dual_alo_slip_floor = (
+                max(float(cfg.min_dual_alo_legging_slip_bps), float(cfg.maker_subslot_lvr_bps) + 0.35)
+                if cfg.enable_realistic_alo_execution
+                else 0.0
+            )
+            est_exit_slip_bps = (
+                dual_alo_slip_floor
+                if (cfg.hl_alo_active and cfg.cex_alo_active)
+                else (max(1.0, dual_alo_slip_floor) if use_alo_now else 2.0)
+            )
             est_exit_c = leg_ntl_cur * (cfg.one_way_total_bps_for(v) + est_exit_slip_bps) / 1e4
             pos["est_exit_cost_usd"] = round(est_exit_c, 4)
             pos["payback_achieved"] = bool(
@@ -2018,7 +2030,12 @@ def run_cex_dex_paper_tick(
                     exit_fee_bps = cfg.hl_taker_fee_bps + cfg.cex_taker_fee_bps_for(cv) + cfg.rebalance_drag_bps
                     exit_cost = leg_ntl * (exit_fee_bps + 2.0) / 1e4
                 else:
-                    exit_slip_bps = 0.0 if (cfg.hl_alo_active and cfg.cex_alo_active) else 1.0
+                    dual_exit_floor = (
+                        max(float(cfg.min_dual_alo_legging_slip_bps), float(cfg.maker_subslot_lvr_bps) + 0.35)
+                        if cfg.enable_realistic_alo_execution
+                        else 0.0
+                    )
+                    exit_slip_bps = dual_exit_floor if (cfg.hl_alo_active and cfg.cex_alo_active) else max(1.0, dual_exit_floor)
                     exit_cost = leg_ntl * (cfg.one_way_total_bps_for(cv) + exit_slip_bps) / 1e4
             else:
                 exit_fee_bps = (
@@ -3251,7 +3268,11 @@ def run_cex_dex_paper_tick(
                             ):
                                 continue
                             eff_slip_dyn = (
-                                0.0
+                                (
+                                    max(float(cfg.min_dual_alo_legging_slip_bps), 0.35 * float(cand_slip))
+                                    if cfg.enable_realistic_alo_execution
+                                    else 0.0
+                                )
                                 if (cfg.hl_alo_active and cfg.cex_alo_active)
                                 else (0.5 * float(cand_slip) if cfg.use_alo_maker_active else float(cand_slip))
                             )
@@ -3550,6 +3571,18 @@ def run_cex_dex_paper_tick(
                     if maker_first_leg == "hyperliquid":
                         # Passive HL ALO + immediate CEX market hedge: NEVER zero out CEX hedge L2 slip!
                         exec_slip_bps = float(l2_slip)
+                    elif cfg.enable_realistic_alo_execution:
+                        p_fill_cx = max(0.20, min(0.90, float(entry_alo_fill_prob if entry_alo_fill_prob is not None else 0.65)))
+                        base_alo_slip = max(
+                            float(cfg.min_dual_alo_legging_slip_bps),
+                            float(cfg.maker_subslot_lvr_bps),
+                            0.35 * float(l2_slip),
+                        )
+                        exec_slip_bps = round(base_alo_slip + (1.0 - p_fill_cx) * max(1.0, 0.50 * float(l2_slip)), 4)
+                        min_fill_clip = min(eff_clip_usd, max(500.0, float(eff_min_adaptive_clip) * 0.5))
+                        eff_clip_usd = round(max(min_fill_clip, eff_clip_usd * p_fill_cx), 2)
+                        leg_margin = eff_clip_usd / max(cfg.per_leg_leverage, 1.0)
+                        pair_margin = 2.0 * leg_margin
                     else:
                         exec_slip_bps = (
                             0.0
@@ -3745,8 +3778,18 @@ def run_cex_dex_paper_tick(
                             adverse_med_7d = (short_hl_flag and med_7d < -5.0) or ((not short_hl_flag) and med_7d > hl_long_tol)
                             sign_check_fails = (not other_driven_long_hl) and (same_sign_pct < cfg.min_7d_hl_same_sign_share_pct)
                             if sign_check_fails or adverse_med_7d:
-                                record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=v, apr_pct=apr_cand, reason="persistence", detail="7d_stability_hist", direction=cand_dir, short_hl=cand_short_hl)
-                                continue
+                                if (
+                                    cfg.enable_24h_regime_shift_persistence_starter
+                                    and (not adverse_med_7d)
+                                    and streak_count(spread_streaks.get(s_key)) >= 2
+                                    and float(ewma_apr) >= max(24.0, float(cfg.entry_apr_pct) * 1.15)
+                                ):
+                                    eff_clip_usd = round(max(min(eff_clip_usd, 750.0), eff_clip_usd * 0.50), 2)
+                                    leg_margin = eff_clip_usd / max(cfg.per_leg_leverage, 1.0)
+                                    pair_margin = 2.0 * leg_margin
+                                else:
+                                    record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=v, apr_pct=apr_cand, reason="persistence", detail="7d_stability_hist", direction=cand_dir, short_hl=cand_short_hl)
+                                    continue
 
                 if need_switch:
                     def _in_post_settle_blackout_pos(c_p: dict[str, Any]) -> bool:
