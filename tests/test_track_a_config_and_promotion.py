@@ -40,7 +40,7 @@ def test_autopilot_yaml_cli_args_exactness_and_env_overrides(monkeypatch: pytest
     assert "autopilot" in ALLOWED_STRATEGY_CONFIGS
     doc = load_strategy_config("autopilot")
     assert len(doc["value_flags"]) == 72
-    assert len(doc["bool_flags"]) == 21
+    assert len(doc["bool_flags"]) == 23
 
     # Baseline (clean env)
     base_args = build_autopilot_cli_args_from_config(environ={})
@@ -53,6 +53,8 @@ def test_autopilot_yaml_cli_args_exactness_and_env_overrides(monkeypatch: pytest
     assert "--enable-cta-cov-vol-target" in base_args
     assert "--no-enforce-readiness-caps" in base_args
     assert "--perf-fee-hurdle-tier0" in base_args
+    assert "--enable-dynamic-idle-floor-release" in base_args
+    assert "--enable-cusum-alpha-brake" in base_args
 
     # Env override precedence (value flag + dual bool flags + true-only bool flag)
     override_env = {
@@ -63,6 +65,8 @@ def test_autopilot_yaml_cli_args_exactness_and_env_overrides(monkeypatch: pytest
         "HL_AP_CTA_COV_VOL_TARGET": "0",
         "HL_AUTOPILOT_ENFORCE_READINESS_CAPS": "yes",
         "HL_AP_PERF_FEE_HURDLE_TIER0": "off",
+        "HL_AP_ENABLE_DYNAMIC_IDLE_FLOOR_RELEASE": "0",
+        "HL_AP_ENABLE_CUSUM_BRAKE": "false",
     }
     ov_args = build_autopilot_cli_args_from_config(environ=override_env)
     assert ov_args[ov_args.index("--min-stat-arb-weight") + 1] == "0.21"
@@ -74,6 +78,10 @@ def test_autopilot_yaml_cli_args_exactness_and_env_overrides(monkeypatch: pytest
     assert "--enable-cta-cov-vol-target" not in ov_args  # false_flag is null
     assert "--enforce-readiness-caps" in ov_args
     assert "--no-perf-fee-hurdle-tier0" in ov_args
+    assert "--no-dynamic-idle-floor-release" in ov_args
+    assert "--enable-dynamic-idle-floor-release" not in ov_args
+    assert "--no-cusum-alpha-brake" in ov_args
+    assert "--enable-cusum-alpha-brake" not in ov_args
 
     # Scheduler _autopilot_cmd uses YAML + os.environ + --telegram cleanly
     monkeypatch.setenv("HL_AP_MIN_STAT_ARB_WEIGHT", "0.22")

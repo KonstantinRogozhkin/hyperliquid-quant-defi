@@ -730,11 +730,11 @@ def test_scheduler_and_dokploy_wire_20pct_apy_defaults_and_v2_shadow_jobs(
     assert sv_cmd[sv_cmd.index("--rebalance-deadband-frac") + 1] == "0.05"
 
     ap_yaml = load_strategy_config("autopilot")
-    assert ap_yaml["value_flags"]["portable-alpha-max-single-sleeve-weight"]["default"] == "0.12"
-    assert ap_yaml["value_flags"]["portable-alpha-max-phys-ratio"]["default"] == "0.75"
+    assert ap_yaml["value_flags"]["portable-alpha-max-single-sleeve-weight"]["default"] == "0.06"
+    assert ap_yaml["value_flags"]["portable-alpha-max-phys-ratio"]["default"] == "0.40"
     cli_args = build_autopilot_cli_args_from_config(environ={})
-    assert cli_args[cli_args.index("--portable-alpha-max-single-sleeve-weight") + 1] == "0.12"
-    assert cli_args[cli_args.index("--portable-alpha-max-phys-ratio") + 1] == "0.75"
+    assert cli_args[cli_args.index("--portable-alpha-max-single-sleeve-weight") + 1] == "0.06"
+    assert cli_args[cli_args.index("--portable-alpha-max-phys-ratio") + 1] == "0.40"
 
     dok = yaml.safe_load((REPO_ROOT / "docker-compose.dokploy.yml").read_text(encoding="utf-8"))
     assert dok["services"]["worker"]["environment"]["HL_ENABLE_V2_SHADOW_JOBS"] == "${HL_ENABLE_V2_SHADOW_JOBS:-true}"
