@@ -467,7 +467,7 @@ def test_scheduler_wires_wave2_pr_c_mm_and_hip3_flags(tmp_path: Path) -> None:
     assert "--default-expected-half-life-hours" in hip3_cmd and "36.0" in hip3_cmd
     assert "--min-clean-streak" in hip3_cmd and hip3_cmd[hip3_cmd.index("--min-clean-streak") + 1] == "2"
     assert "--min-streak-spacing-hours" in hip3_cmd and "0.85" in hip3_cmd
-    assert "--min-exec-basis-bps" in hip3_cmd and "0.0" in hip3_cmd
+    assert "--min-exec-basis-bps" in hip3_cmd and "-5.0" in hip3_cmd
     assert "--min-leg-oi-usd" in hip3_cmd and "150000" in hip3_cmd
 
     ap_cmd = jobs["autopilot_allocator"].build_command(Path("/app"), tmp_path, False)

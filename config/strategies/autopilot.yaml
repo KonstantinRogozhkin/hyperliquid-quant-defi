@@ -9,7 +9,7 @@ value_flags:
     default: "0.0"
   stat-arb-pre-gate-cap-weight:
     env: "HL_AP_STAT_ARB_PRE_CAP"
-    default: "0.24"
+    default: "0.08"
   stat-arb-post-gate-target-weight:
     env: "HL_AP_STAT_ARB_POST_TARGET"
     default: "0.24"
@@ -30,7 +30,7 @@ value_flags:
     default: "0.10"
   min-healthy-cex-dex-weight:
     env: "HL_AP_MIN_CEX_DEX_WEIGHT"
-    default: "0.18"
+    default: "0.04"
   min-healthy-cross-dex-weight:
     env: "HL_AP_MIN_CROSS_DEX_WEIGHT"
     default: "0.0"
@@ -52,6 +52,9 @@ value_flags:
   max-xsec-alpha-weight:
     env: "HL_AP_MAX_XSEC_ALPHA_WEIGHT"
     default: "0.0"
+  max-xs-funding-shock-weight:
+    env: "HL_AP_MAX_XS_FUNDING_SHOCK_WEIGHT"
+    default: "0.20"
   max-xs-session-vol-weight:
     env: "HL_AP_MAX_XS_SESSION_VOL_WEIGHT"
     default: "0.0"
@@ -103,12 +106,15 @@ value_flags:
   max-rebalance-step-weight:
     env: "HL_AP_MAX_REBALANCE_STEP_WEIGHT"
     default: "0.06"
+  dust-unwind-full-threshold-weight:
+    env: "HL_AP_DUST_UNWIND_THRESHOLD"
+    default: "0.08"
   min-rebalance-cost-deployed-frac:
     env: "HL_AP_MIN_REBAL_COST_DEPLOYED_FRAC"
     default: "0.25"
   min-rebalance-gain-to-cost-ratio:
     env: "HL_AP_MIN_REBAL_GAIN_COST_RATIO"
-    default: "3.0"
+    default: "2.0"
   reserve-to-alpha-gain-horizon-days:
     env: "HL_AP_RESERVE_TO_ALPHA_GAIN_HORIZON_DAYS"
     default: "14.0"

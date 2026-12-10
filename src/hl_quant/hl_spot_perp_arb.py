@@ -616,6 +616,9 @@ class SpotPerpPaperConfig:
     # Blue-chip soft-persistence starter (BTC/ETH/SOL/HYPE) on streak=1 at reduced slot scale when carry & basis are clean
     enable_bluechip_soft_starter: bool = True
     bluechip_soft_starter_scale: float = 0.50
+    enable_carry_amortized_basis_gate: bool = False  # Allow adverse basis down to min_exec_basis_bps - min(8, 0.5*24h_carry_bps) when payback <= 0.75*max_payback
+    enable_24h_regime_shift_persistence_starter: bool = False  # Allow 0.50x starter when 24h positive share >= 75% & streak >= 2 even if trailing 7d lags
+    enable_realistic_alo_fill_model: bool = False  # Scale passive ALO fills by min(spot_fill_prob, perp_fill_prob) < 100% + missed-quote pickoff penalty
 
     @property
     def one_way_fee_bps(self) -> float:
@@ -1071,6 +1074,7 @@ def _quote_spot_perp_alo_legs(
         "spot_limit_px": spot_q.limit_px,
         "perp_limit_px": perp_q.limit_px,
         "post_only_safe": bool(spot_q.post_only_safe and perp_q.post_only_safe and not halt_reasons),
+        "fill_prob_est": round(min(float(spot_q.fill_prob_est), float(perp_q.fill_prob_est)), 4),
         "halt_reason": halt_reason,
         "used_l2_fallback": bool(spot_q.used_l2_fallback or perp_q.used_l2_fallback),
         "tif": "Alo",
@@ -1922,8 +1926,18 @@ def scan_spot_perp_opportunities(
                         spot_rt_slip_bps is None or spot_rt_slip_bps > cfg.max_spot_leg_rt_slip_bps
                     ):
                         reasons.append(f"spot_l2_rt_slip>{cfg.max_spot_leg_rt_slip_bps:.1f}bps")
-                if eff_exec_basis is not None and (not math.isfinite(eff_exec_basis) or eff_exec_basis < cfg.min_exec_basis_bps):
-                    reasons.append(f"neg_basis<{cfg.min_exec_basis_bps:.0f}bps")
+                eff_min_exec_basis = float(cfg.min_exec_basis_bps)
+                if cfg.enable_carry_amortized_basis_gate and dir_fund_apr > 0.0:
+                    carry_24h_bps = (dir_fund_apr / 365.0) * 100.0
+                    eff_check_pb_bg = (
+                        raw_alo_payback_h
+                        if (cfg.use_maker_fees and cfg.use_alo_maker_execution and raw_alo_payback_h is not None)
+                        else raw_payback_h
+                    )
+                    if eff_check_pb_bg is not None and eff_check_pb_bg <= 0.75 * float(cfg.max_payback_hours):
+                        eff_min_exec_basis = max(-22.0, eff_min_exec_basis - min(8.0, 0.5 * carry_24h_bps))
+                if eff_exec_basis is not None and (not math.isfinite(eff_exec_basis) or eff_exec_basis < eff_min_exec_basis):
+                    reasons.append(f"neg_basis<{eff_min_exec_basis:.0f}bps")
                 if (
                     book_mid_basis is not None
                     and math.isfinite(book_mid_basis)
@@ -4417,10 +4431,22 @@ def run_spot_perp_paper_tick(
                     and cred_basis_open >= cfg.positive_basis_fast_track_cover_ratio * max(rt_cost_bps_hurdle, 1.0)
                 )
                 if cfg.use_24h_ewma_roe_hurdle and cfg.require_capital_adjusted_hurdle:
+                    eff_hlp_sweep_ceiling = min(
+                        max(0.0, float(cfg.max_hlp_reserve_share)),
+                        max(
+                            max(0.0, float(cfg.hlp_reserve_share)),
+                            max(0.0, float(cfg.idle_sweep_max_hlp_share)) if cfg.enable_idle_hlp_sweep else float(cfg.max_hlp_reserve_share),
+                        ),
+                    )
                     hlp_cap_saturated = (
-                        cfg.max_hlp_reserve_share > 0.0
-                        and cur_equity > 0.0
-                        and hlp_usd >= cur_equity * float(cfg.max_hlp_reserve_share) * 0.98
+                        cur_equity > 0.0
+                        and (
+                            eff_hlp_sweep_ceiling <= 1e-6
+                            or (
+                                cfg.max_hlp_reserve_share > 0.0
+                                and hlp_usd >= cur_equity * eff_hlp_sweep_ceiling * 0.98
+                            )
+                        )
                     )
                     eff_hlp_hurdle_apr = (
                         float(hlp_apr) if (cfg.require_hlp_hurdle and not hlp_cap_saturated) else 0.0
@@ -4549,6 +4575,7 @@ def run_spot_perp_paper_tick(
                         record_gate_rejection(state, ts_ms=ts_ms, symbol=opp.base_symbol, venue="hyperliquid", apr_pct=expected_roe, reason="roe_hurdle", detail=f"net={expected_roe:.1f}%<hurdle={hurdle_apr:.1f}%", direction=opp.direction, borrow_apr_pct=opp.borrow_apr_pct)
                         continue
 
+                regime_shift_24h_starter = False
                 if cfg.require_7d_funding_stability and http_client is not None:
                     if opp.base_symbol not in stability_cache:
                         cached_fh = fh_cache.get(opp.base_symbol)
@@ -4563,13 +4590,36 @@ def run_spot_perp_paper_tick(
                     stab = stability_cache[opp.base_symbol]
                     if stab is not None:
                         med_7d, pos_7d = stab
+                        recent_fh = fh_cache.get(opp.base_symbol) or []
+                        recent_24 = recent_fh[-24:] if len(recent_fh) >= 12 else []
                         if opp.direction == "reverse":
-                            if (-med_7d) < cfg.min_7d_median_apr_pct or (100.0 - pos_7d) < cfg.min_7d_positive_share_pct:
-                                record_gate_rejection(state, ts_ms=ts_ms, symbol=opp.base_symbol, venue="hyperliquid", apr_pct=opp_total_net_apr, reason="persistence", detail="7d_stability_rev", direction=opp.direction, borrow_apr_pct=opp.borrow_apr_pct)
-                                continue
+                            fails_7d = (-med_7d) < cfg.min_7d_median_apr_pct or (100.0 - pos_7d) < cfg.min_7d_positive_share_pct
+                            if fails_7d:
+                                neg_24_pct = (sum(1 for r_v in recent_24 if float(r_v) < 0.0) / len(recent_24) * 100.0) if recent_24 else 0.0
+                                if (
+                                    cfg.enable_24h_regime_shift_persistence_starter
+                                    and cur_sp_streak >= max(2, int(cfg.min_clean_streak))
+                                    and neg_24_pct >= 75.0
+                                    and ewma24_dir_open >= max(12.0, float(cfg.entry_apr_pct) * 1.15)
+                                ):
+                                    regime_shift_24h_starter = True
+                                else:
+                                    record_gate_rejection(state, ts_ms=ts_ms, symbol=opp.base_symbol, venue="hyperliquid", apr_pct=opp_total_net_apr, reason="persistence", detail="7d_stability_rev", direction=opp.direction, borrow_apr_pct=opp.borrow_apr_pct)
+                                    continue
                         elif med_7d < cfg.min_7d_median_apr_pct or pos_7d < cfg.min_7d_positive_share_pct:
-                            record_gate_rejection(state, ts_ms=ts_ms, symbol=opp.base_symbol, venue="hyperliquid", apr_pct=opp_total_net_apr, reason="persistence", detail="7d_stability", direction=opp.direction, borrow_apr_pct=opp.borrow_apr_pct)
-                            continue
+                            pos_24_pct = (sum(1 for r_v in recent_24 if float(r_v) > 0.0) / len(recent_24) * 100.0) if recent_24 else 0.0
+                            if (
+                                cfg.enable_24h_regime_shift_persistence_starter
+                                and cur_sp_streak >= max(2, int(cfg.min_clean_streak))
+                                and pos_24_pct >= 75.0
+                                and ewma24_dir_open >= max(12.0, float(cfg.entry_apr_pct) * 1.15)
+                            ):
+                                regime_shift_24h_starter = True
+                            else:
+                                record_gate_rejection(state, ts_ms=ts_ms, symbol=opp.base_symbol, venue="hyperliquid", apr_pct=opp_total_net_apr, reason="persistence", detail="7d_stability", direction=opp.direction, borrow_apr_pct=opp.borrow_apr_pct)
+                                continue
+                if regime_shift_24h_starter:
+                    slot_eq *= 0.50
 
                 available_to_deploy = max(0.0, free_cash - min_free_cash)
                 if overflow_only_cap is not None:
@@ -4806,6 +4856,21 @@ def run_spot_perp_paper_tick(
                         open_exec_mode = "ALO"
                         open_tif = "Alo"
                         open_alo_cost_bps = float(alo_entry["effective_cost_bps"])
+                        if cfg.enable_realistic_alo_fill_model:
+                            p_fill_sp = max(0.40, min(0.90, _f(alo_entry.get("fill_prob_est"), 0.72)))
+                            if alloc_eq * p_fill_sp >= max(1_000.0, cfg.slot_equity_usd * 0.25):
+                                alloc_eq = round(alloc_eq * p_fill_sp, 4)
+                                if use_khype_loop_open:
+                                    notional = alloc_eq * eff_cap_eff_open
+                                    own_perp_margin = alloc_eq - notional
+                                    khype_borrowed_open = round(notional * khype_borrowed_ratio, 4)
+                                    perp_margin = own_perp_margin + khype_borrowed_open
+                                else:
+                                    notional = alloc_eq * cap_eff
+                                    own_perp_margin = alloc_eq - notional
+                                    khype_borrowed_open = 0.0
+                                    perp_margin = own_perp_margin
+                            open_alo_cost_bps = round(open_alo_cost_bps + (1.0 - p_fill_sp) * 2.0, 4)
                         entry_cost = notional * open_alo_cost_bps / 1e4
                     else:
                         open_exec_mode = "TAKER"

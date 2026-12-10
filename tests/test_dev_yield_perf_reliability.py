@@ -434,7 +434,7 @@ def test_m3_autopilot_rotates_from_idle_stat_arb_into_cex_dex_and_yield_stack(tm
     doc = load_strategy_config("autopilot")
     assert doc["value_flags"]["min-stat-arb-weight"]["default"] == "0.0"
     assert doc["value_flags"]["max-yield-stack-weight"]["default"] == "0.50"
-    assert doc["value_flags"]["min-healthy-cex-dex-weight"]["default"] == "0.18"
+    assert doc["value_flags"]["min-healthy-cex-dex-weight"]["default"] == "0.04"
 
     data_root = tmp_path / "paper"
     state_dir = data_root / "hl_autopilot"

@@ -16,6 +16,7 @@ execution, API, or scheduler dependencies:
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 import math
 
 import numpy as np
@@ -131,10 +132,14 @@ def _enforce_xs_cluster_cap_on_weights(
     weights: dict[str, float],
     *,
     max_xs_cluster_weight: float,
+    quality_scores: Mapping[str, float] | None = None,
 ) -> float:
-    """Proportionally trim ``xs_momentum_cluster`` weights in-place so their sum <= ``max_xs_cluster_weight``.
+    """Trim ``xs_momentum_cluster`` weights in-place so their sum <= ``max_xs_cluster_weight``.
 
-    Returns total trimmed excess weight (0.0 when disabled or already within cap).
+    When ``quality_scores`` is provided, solves ``w_new[k] = w[k] * min(1.0, tau * q[k])``
+    so lower-quality sleeves absorb cuts first while preserving ``0 <= w_new[k] <= w[k]``
+    (individual caps remain intact) and reducing identically to proportional scaling when
+    all quality scores are equal or omitted.
     """
     cap = max(0.0, float(max_xs_cluster_weight))
     if cap <= 0.0:
@@ -145,8 +150,25 @@ def _enforce_xs_cluster_cap_on_weights(
     xs_sum = sum(weights[k] for k in xs_keys)
     if xs_sum <= cap + 1e-9:
         return 0.0
-    scale = cap / xs_sum
     excess = xs_sum - cap
+    if quality_scores:
+        q_map = {k: max(0.05, _f(quality_scores.get(k), 1.0)) for k in xs_keys}
+        q_vals = list(q_map.values())
+        if max(q_vals) - min(q_vals) > 1e-9:
+            lo = 0.0
+            hi = 1.0 / min(q_vals)
+            for _ in range(56):
+                mid = 0.5 * (lo + hi)
+                cur_s = sum(weights[k] * min(1.0, mid * q_map[k]) for k in xs_keys)
+                if cur_s < cap:
+                    lo = mid
+                else:
+                    hi = mid
+            tau = 0.5 * (lo + hi)
+            for k in xs_keys:
+                weights[k] = weights[k] * min(1.0, tau * q_map[k])
+            return excess
+    scale = cap / xs_sum
     for k in xs_keys:
         weights[k] = weights[k] * scale
     return excess
@@ -156,6 +178,7 @@ def _trim_rounded_xs_cluster_overflow(
     rounded: dict[str, float],
     *,
     max_xs_cluster_weight: float,
+    quality_scores: Mapping[str, float] | None = None,
 ) -> float:
     """Eliminate 1e-4 rounding overshoot across ``xs_momentum_cluster`` keys; returns trimmed excess."""
     cap = max(0.0, float(max_xs_cluster_weight))
@@ -170,7 +193,11 @@ def _trim_rounded_xs_cluster_overflow(
     overflow = round(xs_sum - round(cap, 4), 4)
     trimmed = 0.0
     if overflow > 0.0:
-        for k in sorted(xs_keys, key=lambda x: rounded[x], reverse=True):
+        if quality_scores:
+            ordered_keys = sorted(xs_keys, key=lambda x: (_f(quality_scores.get(x), 1.0), -rounded[x]))
+        else:
+            ordered_keys = sorted(xs_keys, key=lambda x: rounded[x], reverse=True)
+        for k in ordered_keys:
             if overflow <= 1e-9:
                 break
             cut = min(rounded[k], overflow)
@@ -437,6 +464,7 @@ def _project_capped_simplex_weights(
     floors: dict[str, float] | None = None,
     fixed_keys: set[str] | None = None,
     max_xs_cluster_weight: float = 0.0,
+    xs_quality_scores: Mapping[str, float] | None = None,
 ) -> dict[str, float]:
     """Project weights onto the capped simplex ``sum == 1.0`` honoring floors and hard caps."""
     out = {k: max(0.0, _f(v, 0.0)) for k, v in weights.items()}
@@ -452,7 +480,11 @@ def _project_capped_simplex_weights(
         if k in out and k not in fixed:
             out[k] = min(out[k], max(floor_map.get(k, 0.0), cap_v))
     if max_xs_cluster_weight > 0.0:
-        _enforce_xs_cluster_cap_on_weights(out, max_xs_cluster_weight=max_xs_cluster_weight)
+        _enforce_xs_cluster_cap_on_weights(
+            out,
+            max_xs_cluster_weight=max_xs_cluster_weight,
+            quality_scores=xs_quality_scores,
+        )
 
     gap = 1.0 - sum(out.values())
     if gap > 1e-12:
@@ -529,7 +561,11 @@ def _project_capped_simplex_weights(
             if rounded[k] > eff_cap + 1e-12:
                 rounded[k] = math.floor(eff_cap * 10_000.0 + 1e-12) / 10_000.0
     if max_xs_cluster_weight > 0.0:
-        _trim_rounded_xs_cluster_overflow(rounded, max_xs_cluster_weight=max_xs_cluster_weight)
+        _trim_rounded_xs_cluster_overflow(
+            rounded,
+            max_xs_cluster_weight=max_xs_cluster_weight,
+            quality_scores=xs_quality_scores,
+        )
     diff = round(1.0 - sum(rounded.values()), 4)
     if abs(diff) > 0.0:
         if "tier0_lending_reserve" not in fixed:

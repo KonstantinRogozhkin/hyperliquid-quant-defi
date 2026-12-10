@@ -431,7 +431,8 @@ def build_autopilot_cli_args_from_config(
         default_str = str(default_val)
         env_key_raw = raw_spec.get("env")
         env_key = str(env_key_raw).strip() if env_key_raw is not None else ""
-        resolved = str(env.get(env_key, default_str)) if env_key else default_str
+        raw_env_val = env.get(env_key) if env_key else None
+        resolved = str(raw_env_val).strip() if (raw_env_val is not None and str(raw_env_val).strip() != "") else default_str
         args.extend([_normalize_cli_flag(str(flag_name)), resolved])
 
     for flag_name, raw_spec in bool_flags.items():

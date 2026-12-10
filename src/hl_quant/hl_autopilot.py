@@ -21,6 +21,7 @@ Inspired by Neutral Trade's *Neutral Autopilot* master vault:
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
 import html
@@ -492,20 +493,67 @@ def _resolve_cusum_alpha_brake(
     return raw_env in {"1", "true", "yes", "on"}
 
 
+def _aggregate_subblock_returns(
+    returns: list[float] | tuple[float, ...] | np.ndarray,
+    dt_hours: list[float] | tuple[float, ...] | None = None,
+    *,
+    target_block_hours: float = 4.0,
+) -> list[float]:
+    """Aggregate sub-4h/hourly tick returns into ~4h blocks so Page CUSUM ARL0 stays cadence-invariant."""
+    clean_r = [float(v) for v in returns if not isinstance(v, bool) and math.isfinite(float(v))]
+    if not clean_r or not dt_hours or len(dt_hours) != len(returns) or len(clean_r) < 24:
+        return clean_r
+    clean_dt: list[float] = []
+    for v, dt_v in zip(returns, dt_hours):
+        if isinstance(v, bool) or not math.isfinite(float(v)):
+            continue
+        d_f = _f(dt_v, 0.0)
+        clean_dt.append(d_f if d_f > 0.0 else 1.0)
+    if len(clean_dt) != len(clean_r):
+        return clean_r
+    sorted_dt = sorted(clean_dt)
+    med_dt = sorted_dt[len(sorted_dt) // 2]
+    tgt_h = max(1.0, float(target_block_hours))
+    if med_dt >= 0.65 * tgt_h:
+        return clean_r
+    blocks: list[float] = []
+    acc_r = 0.0
+    acc_h = 0.0
+    for r_v, d_v in zip(clean_r, clean_dt):
+        acc_r += r_v
+        acc_h += d_v
+        if acc_h >= tgt_h - 1e-6:
+            blocks.append(acc_r)
+            acc_r = 0.0
+            acc_h = 0.0
+    if acc_h >= 0.5 * tgt_h:
+        blocks.append(acc_r)
+    return blocks if len(blocks) >= 8 else clean_r
+
+
 def standardize_returns_for_cusum(
     returns: list[float] | tuple[float, ...] | np.ndarray,
     *,
     max_obs: int = 168,
     vol_floor: float = 0.001,
+    dt_hours: list[float] | tuple[float, ...] | None = None,
+    target_block_hours: float = 4.0,
 ) -> list[float]:
     """Standardize raw tick/hourly returns around 0.0 using robust MAD/std scale with floor.
 
     Centering at 0.0 (rather than sample mean) preserves persistent downward drift so one-sided
     Page CUSUM detects steady alpha bleed, while ``vol_floor`` (default 10 bps = 0.001) prevents
-    flat carry sleeves from dividing by zero or false-triggering on dust ticks.
+    flat carry sleeves from dividing by zero or false-triggering on dust ticks. When ``dt_hours``
+    indicates hourly/sub-4h cadence, aggregates into ~4h blocks first so hourly sleeves do not
+    suffer 4x faster false quarantine alarms.
     """
+    eff_returns = (
+        _aggregate_subblock_returns(returns, dt_hours, target_block_hours=target_block_hours)
+        if dt_hours is not None
+        else returns
+    )
     arr = np.asarray(
-        [float(v) for v in returns if not isinstance(v, bool) and math.isfinite(float(v))],
+        [float(v) for v in eff_returns if not isinstance(v, bool) and math.isfinite(float(v))],
         dtype=np.float64,
     )
     if arr.size == 0:
@@ -522,6 +570,95 @@ def standardize_returns_for_cusum(
     )
     scale = max(robust_vol, float(vol_floor), 1e-4)
     return [float(r / scale) for r in arr.tolist()]
+
+
+def _evaluate_sleeve_cusum_for_autopilot(
+    sleeve_id: str,
+    s_inf: Mapping[str, Any] | None,
+    *,
+    returns: list[float] | None = None,
+    dt_hours: list[float] | None = None,
+    cfg: AutopilotConfig | None = None,
+) -> CusumDecayState:
+    """Evaluate Page CUSUM with hourly-to-4h cadence normalization and positive-epoch quarantine guard.
+
+    Prevents a net-profitable low-drawdown hourly sleeve (e.g. ``xs_funding_vr`` +$554 ITD) from being
+    falsely slashed by 90% (``quarantine_cap_scale = 0.10``) on routine 4-6h intraday noise, while
+    preserving full ``0.10x`` quarantine for underwater/bleeding sleeves and explicit synthetic z-series.
+    """
+    info = s_inf or {}
+    z_src = info.get("standardized_returns") or info.get("cusum_z_returns")
+    explicit_z = isinstance(z_src, (list, tuple)) and len(z_src) > 0
+    if explicit_z:
+        z_rets = [float(v) for v in z_src if not isinstance(v, bool) and math.isfinite(float(v))]  # type: ignore[union-attr]
+    else:
+        raw_r = returns if returns is not None else (info.get("returns") or [])
+        raw_dt = dt_hours if dt_hours is not None else info.get("dt_hours")
+        eff_dt = list(raw_dt) if isinstance(raw_dt, (list, tuple)) else None
+        z_rets = standardize_returns_for_cusum(raw_r, dt_hours=eff_dt)
+    cs = evaluate_cusum_alpha_decay(sleeve_id, z_rets)
+    if not explicit_z and cs.status == "quarantine":
+        base_eq = _sleeve_health_baseline_equity_usd(dict(info), _f(info.get("starting_capital_usd"), 0.0))
+        cur_eq = _f(info.get("equity_usd"), base_eq)
+        dd_warn = float(cfg.sleeve_dd_warn_pct) if cfg is not None else 2.0
+        dd_cur = max(0.0, _f(info.get("trailing_dd_pct"), 0.0))
+        if base_eq > 0.0 and cur_eq >= base_eq * 1.001 and dd_cur < dd_warn:
+            return CusumDecayState(
+                sleeve_id=cs.sleeve_id,
+                cusum_stat=cs.cusum_stat,
+                observations=cs.observations,
+                status="warn",
+                budget_scale=max(0.65, float(cs.budget_scale)),
+                quarantine_required=False,
+            )
+    return cs
+
+
+def _compute_shrunk_sleeve_quality_scores(
+    sleeves: Mapping[str, Mapping[str, Any]],
+    *,
+    prior_days: float = 21.0,
+) -> dict[str, float]:
+    """Compute small-sample Empirical-Bayes shrunk quality scores in ``[0.25, 1.85]``.
+
+    At ~13 days of live history, ``w_rel = 13 / (13 + 21) = 0.38`` shrinks 62% toward ``1.0``
+    so short-window luck (e.g. ``xs_funding_shock``) tilts allocation prudently without
+    corner-concentrating 100% of the XS cluster before Sharpe becomes statistically reliable.
+    """
+    scores: dict[str, float] = {}
+    tau_d = max(1.0, float(prior_days))
+    for name, raw_info in sleeves.items():
+        if not isinstance(raw_info, Mapping) or name.startswith("_"):
+            continue
+        info = dict(raw_info)
+        base_eq = _sleeve_health_baseline_equity_usd(info, _f(info.get("starting_capital_usd"), 0.0))
+        cur_eq = _f(info.get("equity_usd"), base_eq)
+        rets = [float(v) for v in (info.get("returns") or []) if not isinstance(v, bool) and math.isfinite(float(v))]
+        raw_dts = info.get("dt_hours")
+        dts = (
+            [max(0.0, _f(d, 0.0)) for d in raw_dts]
+            if isinstance(raw_dts, (list, tuple)) and len(raw_dts) == len(rets)
+            else []
+        )
+        hist_days = (sum(dts) / 24.0) if dts else max(0.0, _f(info.get("days_tracked"), 0.0))
+        cum_ret = ((cur_eq / base_eq) - 1.0) if (base_eq > 0.0 and cur_eq > 0.0) else 0.0
+        if hist_days <= 0.0 and abs(cum_ret) > 1e-6 and rets:
+            hist_days = max(1.0, len(rets) / 6.0)
+        if hist_days <= 0.0 or (abs(cum_ret) <= 1e-6 and not dts):
+            scores[name] = 1.0
+            continue
+        w_rel = hist_days / (hist_days + tau_d)
+        ann_ret = cum_ret * (365.0 / max(7.0, hist_days))
+        raw_sh = _sleeve_sharpe_and_vol(rets, dt_hours=dts if dts else None)[0] if len(rets) >= 6 else 0.0
+        dd_pct = max(0.0, _f(info.get("trailing_dd_pct"), 0.0))
+        q_obs = (
+            1.0
+            + 1.8 * max(-0.40, min(0.50, ann_ret))
+            + 0.15 * max(-2.0, min(2.5, raw_sh))
+            - 0.12 * dd_pct
+        )
+        scores[name] = round(max(0.25, min(1.85, (1.0 - w_rel) * 1.0 + w_rel * q_obs)), 6)
+    return scores
 
 
 def _slice_current_config_epoch(
@@ -2591,12 +2728,7 @@ def _enforce_post_ewma_hard_caps(
             if k in non_sleeve_keys:
                 continue
             s_inf = sleeves.get(k) or {}
-            z_src = s_inf.get("standardized_returns") or s_inf.get("cusum_z_returns")
-            if isinstance(z_src, (list, tuple)) and z_src:
-                z_rets = [float(v) for v in z_src if not isinstance(v, bool) and math.isfinite(float(v))]
-            else:
-                z_rets = standardize_returns_for_cusum(s_inf.get("returns") or [])
-            cs = evaluate_cusum_alpha_decay(k, z_rets)
+            cs = _evaluate_sleeve_cusum_for_autopilot(k, s_inf, cfg=cfg)
             if cs.status in {"warn", "quarantine"} and cs.budget_scale < 1.0 - 1e-9:
                 eff_cusum[k] = max(0.0, min(1.0, float(cs.budget_scale)))
 
@@ -2637,9 +2769,12 @@ def _enforce_post_ewma_hard_caps(
         if k in non_sleeve_keys:
             continue
         _clamp_key(k, _eff_cap(k))
+    xs_q_post = _compute_shrunk_sleeve_quality_scores(sleeves)
     if cfg.max_xs_cluster_weight > 0.0:
         reserve_excess += _enforce_xs_cluster_cap_on_weights(
-            out, max_xs_cluster_weight=cfg.max_xs_cluster_weight
+            out,
+            max_xs_cluster_weight=cfg.max_xs_cluster_weight,
+            quality_scores=xs_q_post,
         )
     if "crisis_cta" in out:
         _clamp_key("crisis_cta", cfg.max_directional_weight)
@@ -2729,7 +2864,11 @@ def _enforce_post_ewma_hard_caps(
         rounded[k] = rv
 
     if cfg.max_xs_cluster_weight > 0.0:
-        _trim_rounded_xs_cluster_overflow(rounded, max_xs_cluster_weight=cfg.max_xs_cluster_weight)
+        _trim_rounded_xs_cluster_overflow(
+            rounded,
+            max_xs_cluster_weight=cfg.max_xs_cluster_weight,
+            quality_scores=xs_q_post,
+        )
 
     if "hlp_savings_reserve" in out:
         sp_rounded = rounded.get("spot_perp_paper", 0.0)
@@ -4058,6 +4197,8 @@ def compute_autopilot_target_weights(
         "micro_alpha_paper", sleeves.get("micro_alpha_paper") or {}, cfg=cfg, go_live_gate=eff_gate
     )
 
+    shrunk_quality_scores = _compute_shrunk_sleeve_quality_scores(sleeves)
+
     def _sleeve_prior(name: str) -> float:
         if name == "stat_arb_paper":
             sa_info = sleeves.get("stat_arb_paper") or {}
@@ -4075,10 +4216,15 @@ def compute_autopilot_target_weights(
                 return max(cfg.min_stat_arb_weight, 0.01)
         if cfg.enable_go_live_gate_scaling:
             if name == "stat_arb_paper":
-                return cfg.stat_arb_post_gate_target_weight if sa_confirmed else cfg.stat_arb_pre_gate_cap_weight
+                base_p = cfg.stat_arb_post_gate_target_weight if sa_confirmed else cfg.stat_arb_pre_gate_cap_weight
+                return base_p * shrunk_quality_scores.get(name, 1.0)
             if name == "micro_alpha_paper":
-                return cfg.micro_alpha_post_gate_target_weight if ma_confirmed else cfg.micro_alpha_pre_gate_cap_weight
-        return max(DEFAULT_BASE_WEIGHTS.get(name, 0.15), 0.05)
+                base_p = cfg.micro_alpha_post_gate_target_weight if ma_confirmed else cfg.micro_alpha_pre_gate_cap_weight
+                return base_p * shrunk_quality_scores.get(name, 1.0)
+        base_prior = max(DEFAULT_BASE_WEIGHTS.get(name, 0.15), 0.05)
+        if SLEEVE_RISK_CLUSTERS.get(name) == "xs_momentum_cluster":
+            return base_prior * shrunk_quality_scores.get(name, 1.0)
+        return base_prior
 
     # Check if >= 2 sleeves have enough live tick history (and calendar days) for shrinkage risk-parity optimization
     with_hist: list[str] = []
@@ -4198,12 +4344,13 @@ def compute_autopilot_target_weights(
     if eff_cusum_alpha_brake:
         for n in eligible_mn:
             s_inf = sleeves.get(n) or {}
-            z_src = s_inf.get("standardized_returns") or s_inf.get("cusum_z_returns")
-            if isinstance(z_src, (list, tuple)) and z_src:
-                z_rets = [float(v) for v in z_src if not isinstance(v, bool) and math.isfinite(float(v))]
-            else:
-                z_rets = standardize_returns_for_cusum(rets_map.get(n) or [])
-            cs = evaluate_cusum_alpha_decay(n, z_rets)
+            cs = _evaluate_sleeve_cusum_for_autopilot(
+                n,
+                s_inf,
+                returns=rets_map.get(n) or [],
+                dt_hours=dts_map.get(n) or [],
+                cfg=cfg,
+            )
             cusum_states[n] = cs
             if cs.status in {"warn", "quarantine"} and cs.budget_scale < 1.0 - 1e-9:
                 cusum_scale_by_sleeve[n] = max(0.0, min(1.0, float(cs.budget_scale)))
@@ -4241,7 +4388,11 @@ def compute_autopilot_target_weights(
         # 2) Then trim the combined XS risk cluster if needed; scaling XS weights down preserves
         # individual caps while locking XS sleeves from absorbing redistributed excess.
         xs_excess = (
-            _enforce_xs_cluster_cap_on_weights(mn_weights, max_xs_cluster_weight=cfg.max_xs_cluster_weight)
+            _enforce_xs_cluster_cap_on_weights(
+                mn_weights,
+                max_xs_cluster_weight=cfg.max_xs_cluster_weight,
+                quality_scores=shrunk_quality_scores,
+            )
             if cfg.max_xs_cluster_weight > 0.0
             else 0.0
         )
@@ -4485,6 +4636,13 @@ def compute_autopilot_target_weights(
                     if cfg.sweep_all_idle_cash and dep_f < 0.35:
                         margin_budget_frac = min(1.0, max(0.15, dep_f * 1.35))
                         cx_fl_sw = min(cx_fl_sw, max(0.01, cfg.min_healthy_cex_dex_weight * margin_budget_frac))
+                    elif cfg.sweep_all_idle_cash and dep_f < 0.65:
+                        cx_est_apr = estimate_sleeve_expected_apr_pct(
+                            "cex_dex_paper", sleeves, cfg=cfg, tier0_apr_pct=t0_apr_sweep
+                        )
+                        passive_bench_apr = max(t0_apr_sweep, ys_blended_sweep if ys_sweep_eligible else 0.0)
+                        if cx_est_apr < passive_bench_apr:
+                            cx_fl_sw = min(cx_fl_sw, max(0.01, final[n] * min(1.0, dep_f * 1.25)))
                     min_retained = max(min_retained, cx_fl_sw)
             elif n == "cross_dex_paper" and cfg.min_healthy_cross_dex_weight > 0.0:
                 if _is_healthy_sleeve("cross_dex_paper", 0.99):
@@ -4900,7 +5058,9 @@ def compute_autopilot_target_weights(
 
     if cfg.max_xs_cluster_weight > 0.0:
         xs_post_excess = _enforce_xs_cluster_cap_on_weights(
-            final, max_xs_cluster_weight=cfg.max_xs_cluster_weight
+            final,
+            max_xs_cluster_weight=cfg.max_xs_cluster_weight,
+            quality_scores=shrunk_quality_scores,
         )
         if xs_post_excess > 1e-9:
             final["tier0_lending_reserve"] += xs_post_excess
@@ -4912,7 +5072,9 @@ def compute_autopilot_target_weights(
     final = {k: round(v / s_tot, 4) for k, v in final.items()}
     if cfg.max_xs_cluster_weight > 0.0:
         xs_round_trim = _trim_rounded_xs_cluster_overflow(
-            final, max_xs_cluster_weight=cfg.max_xs_cluster_weight
+            final,
+            max_xs_cluster_weight=cfg.max_xs_cluster_weight,
+            quality_scores=shrunk_quality_scores,
         )
         if xs_round_trim > 0.0:
             final["tier0_lending_reserve"] = round(final["tier0_lending_reserve"] + xs_round_trim, 4)
@@ -6998,6 +7160,11 @@ def run_autopilot_tick(
             )
         return out_cl
 
+    eff_dust_unwind_threshold = max(
+        0.005,
+        float(cfg.dust_unwind_full_threshold_weight),
+        (float(cfg.max_rebalance_step_weight) + 0.015) if float(cfg.max_rebalance_step_weight) > 0.0 else 0.0,
+    )
     planned_exec_weights = dict(exec_target_weights)
     planned_dust_unwinds: list[str] = []
     if not is_initial and not risk_emergency_breach:
@@ -7048,7 +7215,7 @@ def run_autopilot_tick(
             planned_exec_weights,
             actual_weights,
             max_single_step_unwind_frac=cfg.max_single_step_unwind_frac,
-            dust_unwind_full_threshold_weight=cfg.dust_unwind_full_threshold_weight,
+            dust_unwind_full_threshold_weight=eff_dust_unwind_threshold,
             hlp_lockup_active=hlp_lockup_active,
             locked_floor_weights={"hlp_savings_reserve": locked_hlp_weight} if hlp_lockup_active else None,
             exempt_keys=cap_exempt_keys,
@@ -7502,7 +7669,9 @@ def run_autopilot_tick(
                     freed_w += sp_cut
             if xs_cluster_cap_breach and eff_cfg.max_xs_cluster_weight > 0.0:
                 xs_cut = _enforce_xs_cluster_cap_on_weights(
-                    scoped, max_xs_cluster_weight=eff_cfg.max_xs_cluster_weight
+                    scoped,
+                    max_xs_cluster_weight=eff_cfg.max_xs_cluster_weight,
+                    quality_scores=_compute_shrunk_sleeve_quality_scores(sleeves),
                 )
                 freed_w += xs_cut
             if promoted_pool_cap_breach:
@@ -7586,6 +7755,7 @@ def run_autopilot_tick(
                 caps=sc_caps,
                 floors=sc_floors,
                 max_xs_cluster_weight=eff_cfg.max_xs_cluster_weight if xs_cluster_cap_breach else 0.0,
+                xs_quality_scores=_compute_shrunk_sleeve_quality_scores(sleeves) if xs_cluster_cap_breach else None,
             )
         if cb_halted and hard_breach and not is_initial:
             # Never increase trading-sleeve allocations while circuit breaker is halted
@@ -7619,7 +7789,7 @@ def run_autopilot_tick(
                     eff_target_weights,
                     actual_weights,
                     max_single_step_unwind_frac=1.0,
-                    dust_unwind_full_threshold_weight=cfg.dust_unwind_full_threshold_weight,
+                    dust_unwind_full_threshold_weight=eff_dust_unwind_threshold,
                     hlp_lockup_active=hlp_lockup_active,
                     locked_floor_weights={"hlp_savings_reserve": locked_hlp_weight} if hlp_lockup_active else None,
                 )
@@ -7930,9 +8100,9 @@ def run_autopilot_tick(
                 ],
             )
     elif not nav_guard_triggered and not is_initial:
-        # Unwind any zero-target <5% residual dust sleeves (e.g. hyperevm_yield_stack stuck at 3.6%)
+        # Unwind any zero-target residual dust sleeves (including 6% step-clamped residuals when dust threshold >= 7.5%)
         # in a single step, bypassing deadband/cooldown/partial-unwind caps while respecting 96h HLP lockup.
-        dust_thresh = max(0.005, cfg.dust_unwind_full_threshold_weight)
+        dust_thresh = eff_dust_unwind_threshold
         dust_keys: list[tuple[str, float]] = []
         for dk, dv in list(alloc_usd.items()):
             dv_f = max(0.0, _f(dv))
