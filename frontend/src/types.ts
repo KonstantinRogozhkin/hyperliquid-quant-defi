@@ -653,6 +653,48 @@ export interface PromotedAlphaPoolModel {
   novelty_deg?: number | null;
 }
 
+export interface PromotedAlphaPoolGraduation {
+  stage: "shadow" | "sandbox" | "core" | string;
+  stage_code: number;
+  cap_weight: number;
+  cap_weight_pct: number;
+  autopilot_actual_weight_pct?: number | null;
+  autopilot_target_weight_pct?: number | null;
+  active_models: number;
+  sandbox_or_core_active_models: number;
+  core_active_models: number;
+  quarantined_models: number;
+  sleeve_live_hours: number;
+  sleeve_sharpe?: number | null;
+  trailing_dd_pct?: number | null;
+  net_btc_beta?: number | null;
+  equity_usd?: number | null;
+  starting_capital_usd?: number | null;
+  positions_count: number;
+  next_stage?: "sandbox" | "core" | null;
+  next_stage_cap_weight_pct?: number | null;
+  progress_pct: number;
+  blocking_reasons: string[];
+  sandbox_thresholds?: {
+    cap_weight_pct: number;
+    min_active_models: number;
+    min_models: number;
+    min_hours: number;
+    min_sharpe: number;
+    max_dd_pct: number;
+    max_abs_btc_beta: number;
+  };
+  core_thresholds?: {
+    cap_weight_pct: number;
+    min_active_models: number;
+    min_models: number;
+    min_hours: number;
+    min_sharpe: number;
+    max_dd_pct: number;
+    max_abs_btc_beta: number;
+  };
+}
+
 export interface PromotedAlphaPoolSummary {
   schema?: string;
   source?: string;
@@ -671,6 +713,7 @@ export interface PromotedAlphaPoolSummary {
   models: PromotedAlphaPoolModel[];
   sleeve_equity_usd?: number | null;
   sleeve_total_return_pct?: number | null;
+  graduation?: PromotedAlphaPoolGraduation | null;
 }
 
 export interface PaybackHistoryPoint {

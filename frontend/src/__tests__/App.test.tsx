@@ -3179,4 +3179,95 @@ describe("Wave 4 UI-01..UI-04 regressions", () => {
     });
     expect(await screen.findByTestId("home-workspace")).toBeInTheDocument();
   });
+
+  it("renders Promoted Alpha Pool Autopilot graduation ladder and stage badge in R&D Lab", async () => {
+    mockFetch(
+      makeOverview({
+        promoted_alpha_pool_summary: {
+          schema: "hl_promoted_alpha_pool_summary_v1",
+          source: "live_pool_summary",
+          last_replenished_date_utc: "2026-12-10",
+          total_models: 10,
+          active_models: 10,
+          quarantined_models: 0,
+          retired_models: 0,
+          tier_counts: { shadow: 8, sandbox: 2, core: 0 },
+          internal_netting_pct: 50.0,
+          models: [
+            {
+              public_id: "hl_3c17009a",
+              name: "persistent_crowding_carry_v5",
+              direction: "funding_shock",
+              registry_tier: "shadow",
+              effective_tier: "sandbox",
+              stage_verified: "forward_1d_passed",
+              status: "active",
+              quarantined: false,
+              active_signal: true,
+              ensemble_share: 0.12,
+              live_hours: 52,
+              live_total_return_pct: 1.4,
+              live_max_dd_pct: -0.6,
+              t0_lag1h_sharpe: 2.63,
+              oou_stressed_sharpe: 3.2,
+              novelty_deg: 71.6,
+            },
+          ],
+          graduation: {
+            stage: "sandbox",
+            stage_code: 1,
+            cap_weight: 0.06,
+            cap_weight_pct: 6.0,
+            autopilot_actual_weight_pct: 4.5,
+            autopilot_target_weight_pct: 5.0,
+            active_models: 10,
+            sandbox_or_core_active_models: 2,
+            core_active_models: 0,
+            quarantined_models: 0,
+            sleeve_live_hours: 52.0,
+            sleeve_sharpe: 1.15,
+            trailing_dd_pct: 0.6,
+            net_btc_beta: 0.03,
+            equity_usd: 50_700,
+            starting_capital_usd: 50_000,
+            positions_count: 8,
+            next_stage: "core",
+            next_stage_cap_weight_pct: 15.0,
+            progress_pct: 31.0,
+            blocking_reasons: ["live_hours:52.0h<168h", "core_models:0<3"],
+            sandbox_thresholds: {
+              cap_weight_pct: 6,
+              min_active_models: 3,
+              min_models: 2,
+              min_hours: 48,
+              min_sharpe: 0.5,
+              max_dd_pct: 4.0,
+              max_abs_btc_beta: 0.2,
+            },
+            core_thresholds: {
+              cap_weight_pct: 15,
+              min_active_models: 3,
+              min_models: 3,
+              min_hours: 168,
+              min_sharpe: 1.0,
+              max_dd_pct: 3.5,
+              max_abs_btc_beta: 0.15,
+            },
+          },
+        },
+      }),
+    );
+    window.history.replaceState(null, "", "/strategies/lab");
+    render(<App />);
+    const panel = await screen.findByTestId("promoted-alpha-pool-panel");
+    expect(within(panel).getByTestId("promoted-pool-graduation-badge")).toHaveTextContent(
+      "Autopilot: Sandbox (cap 6% · now 4.5%)",
+    );
+    expect(within(panel).getByTestId("promoted-pool-graduation-strip")).toHaveTextContent(
+      /Shadow 0% → Sandbox \(48h\+, up to 6%\) → Core \(168h\+, up to 15%\)/,
+    );
+    expect(within(panel).getByTestId("promoted-pool-graduation-strip")).toHaveTextContent(
+      /Next Core \(up to 15%\): 52h\/168h · tier models 0\/3/,
+    );
+  });
 });

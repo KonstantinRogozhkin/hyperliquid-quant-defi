@@ -42,10 +42,13 @@ __all__ = [
     "PromotedAlphaPolicy",
     "PromotedAlphaRegistry",
     "PromotedAlphaPoolSnapshot",
+    "PromotedPoolGraduationPolicy",
     "build_live_8feat_wide_market",
     "build_promoted_alphas_view",
     "evaluate_promoted_alpha_pool_snapshot",
+    "evaluate_promoted_pool_graduation",
     "load_promoted_alpha_registry",
+    "load_promoted_pool_graduation_policy",
     "resolve_registry_dir",
 ]
 
@@ -103,8 +106,14 @@ class PromotedAlphaPolicy:
     quarantine_min_rolling_sharpe: float = -0.50
     quarantine_max_abs_btc_corr: float = 0.28
     quarantine_max_runtime_errors: int = 3
-    live_promote_sandbox_min_hours: int = 168
+    live_promote_sandbox_min_hours: int = 48
     live_promote_sandbox_min_sharpe: float = 0.50
+    live_promote_sandbox_max_dd_pct: float = 5.0
+    live_promote_sandbox_max_abs_btc_corr: float = 0.20
+    live_promote_core_min_hours: int = 168
+    live_promote_core_min_sharpe: float = 1.00
+    live_promote_core_max_dd_pct: float = 4.0
+    live_promote_core_max_abs_btc_corr: float = 0.15
     per_model_timeout_seconds: float = 15.0
     total_eval_budget_seconds: float = 180.0
     tracker_turnover_cost_bps: float = 5.0
@@ -120,6 +129,13 @@ class PromotedAlphaPolicy:
         total_eval_budget = max(
             per_model_timeout,
             min(600.0, _f(raw.get("total_eval_budget_seconds"), defaults.total_eval_budget_seconds)),
+        )
+        sandbox_min_h = max(
+            24, int(_f(raw.get("live_promote_sandbox_min_hours"), defaults.live_promote_sandbox_min_hours))
+        )
+        core_min_h = max(
+            sandbox_min_h,
+            int(_f(raw.get("live_promote_core_min_hours"), defaults.live_promote_core_min_hours)),
         )
         return cls(
             max_active_models=max(1, min(100, int(_f(raw.get("max_active_models"), defaults.max_active_models)))),
@@ -142,11 +158,37 @@ class PromotedAlphaPolicy:
             quarantine_max_runtime_errors=max(
                 1, int(_f(raw.get("quarantine_max_runtime_errors"), defaults.quarantine_max_runtime_errors))
             ),
-            live_promote_sandbox_min_hours=max(
-                24, int(_f(raw.get("live_promote_sandbox_min_hours"), defaults.live_promote_sandbox_min_hours))
-            ),
+            live_promote_sandbox_min_hours=sandbox_min_h,
             live_promote_sandbox_min_sharpe=_f(
                 raw.get("live_promote_sandbox_min_sharpe"), defaults.live_promote_sandbox_min_sharpe
+            ),
+            live_promote_sandbox_max_dd_pct=max(
+                0.5,
+                min(25.0, _f(raw.get("live_promote_sandbox_max_dd_pct"), defaults.live_promote_sandbox_max_dd_pct)),
+            ),
+            live_promote_sandbox_max_abs_btc_corr=max(
+                0.05,
+                min(
+                    0.50,
+                    _f(
+                        raw.get("live_promote_sandbox_max_abs_btc_corr"),
+                        defaults.live_promote_sandbox_max_abs_btc_corr,
+                    ),
+                ),
+            ),
+            live_promote_core_min_hours=core_min_h,
+            live_promote_core_min_sharpe=_f(
+                raw.get("live_promote_core_min_sharpe"), defaults.live_promote_core_min_sharpe
+            ),
+            live_promote_core_max_dd_pct=max(
+                0.5, min(20.0, _f(raw.get("live_promote_core_max_dd_pct"), defaults.live_promote_core_max_dd_pct))
+            ),
+            live_promote_core_max_abs_btc_corr=max(
+                0.05,
+                min(
+                    0.50,
+                    _f(raw.get("live_promote_core_max_abs_btc_corr"), defaults.live_promote_core_max_abs_btc_corr),
+                ),
             ),
             per_model_timeout_seconds=per_model_timeout,
             total_eval_budget_seconds=total_eval_budget,
@@ -154,6 +196,68 @@ class PromotedAlphaPolicy:
                 0.0, min(50.0, _f(raw.get("tracker_turnover_cost_bps"), defaults.tracker_turnover_cost_bps))
             ),
         )
+
+
+@dataclass(frozen=True, slots=True)
+class PromotedPoolGraduationPolicy:
+    """Fail-closed 3-stage Autopilot capital graduation policy: Shadow (0%) -> Sandbox (48h+) -> Core (168h+)."""
+
+    sandbox_weight_cap: float = 0.06
+    core_weight_cap: float = 0.15
+    min_active_models: int = 3
+    sandbox_min_models: int = 2
+    sandbox_min_hours: float = 48.0
+    sandbox_min_sharpe: float = 0.50
+    sandbox_max_dd_pct: float = 4.0
+    sandbox_max_abs_btc_beta: float = 0.20
+    core_min_models: int = 3
+    core_min_hours: float = 168.0
+    core_min_sharpe: float = 1.00
+    core_max_dd_pct: float = 3.5
+    core_max_abs_btc_beta: float = 0.15
+
+    @classmethod
+    def from_mapping(cls, raw: Mapping[str, Any] | None) -> PromotedPoolGraduationPolicy:
+        if not isinstance(raw, Mapping):
+            return cls()
+        defaults = cls()
+        sb_cap = min(0.25, max(0.0, _f(raw.get("sandbox_weight_cap"), defaults.sandbox_weight_cap)))
+        core_cap = min(0.35, max(sb_cap, _f(raw.get("core_weight_cap"), defaults.core_weight_cap)))
+        sb_h = max(24.0, _f(raw.get("sandbox_min_hours"), defaults.sandbox_min_hours))
+        core_h = max(sb_h, _f(raw.get("core_min_hours"), defaults.core_min_hours))
+        return cls(
+            sandbox_weight_cap=sb_cap,
+            core_weight_cap=core_cap,
+            min_active_models=max(1, int(_f(raw.get("min_active_models"), defaults.min_active_models))),
+            sandbox_min_models=max(1, int(_f(raw.get("sandbox_min_models"), defaults.sandbox_min_models))),
+            sandbox_min_hours=sb_h,
+            sandbox_min_sharpe=_f(raw.get("sandbox_min_sharpe"), defaults.sandbox_min_sharpe),
+            sandbox_max_dd_pct=max(0.5, min(20.0, _f(raw.get("sandbox_max_dd_pct"), defaults.sandbox_max_dd_pct))),
+            sandbox_max_abs_btc_beta=max(
+                0.05, min(0.50, _f(raw.get("sandbox_max_abs_btc_beta"), defaults.sandbox_max_abs_btc_beta))
+            ),
+            core_min_models=max(1, int(_f(raw.get("core_min_models"), defaults.core_min_models))),
+            core_min_hours=core_h,
+            core_min_sharpe=_f(raw.get("core_min_sharpe"), defaults.core_min_sharpe),
+            core_max_dd_pct=max(0.5, min(20.0, _f(raw.get("core_max_dd_pct"), defaults.core_max_dd_pct))),
+            core_max_abs_btc_beta=max(
+                0.05, min(0.50, _f(raw.get("core_max_abs_btc_beta"), defaults.core_max_abs_btc_beta))
+            ),
+        )
+
+
+def load_promoted_pool_graduation_policy(config_root: Path | None = None) -> PromotedPoolGraduationPolicy:
+    """Load declarative ``promoted_alpha_pool_graduation`` policy from ``config/strategies/autopilot.yaml``."""
+    try:
+        from hl_quant.common.config_loader import load_strategy_config
+
+        doc = load_strategy_config("autopilot", config_root=config_root)
+        sec = doc.get("promoted_alpha_pool_graduation") if isinstance(doc, dict) else None
+        if isinstance(sec, Mapping):
+            return PromotedPoolGraduationPolicy.from_mapping(sec)
+    except Exception:
+        pass
+    return PromotedPoolGraduationPolicy()
 
 
 @dataclass(frozen=True, slots=True)
@@ -789,14 +893,38 @@ def _update_model_tracker_entry(
         quarantine_reason = f"live_btc_corr_drift:{live_btc_corr:.3f}"
 
     effective_tier = entry.tier
-    if quarantine_reason is None and entry.tier == "shadow":
-        if (
-            live_hours >= policy.live_promote_sandbox_min_hours
-            and live_sharpe is not None
-            and live_sharpe >= policy.live_promote_sandbox_min_sharpe
-            and max_dd_pct > -5.0
-            and abs(live_btc_corr or 0.0) <= 0.20
-        ):
+    obs_count = len(ret_hist)
+    min_sandbox_obs = max(24, int(policy.live_promote_sandbox_min_hours * 0.75))
+    min_core_obs = max(min_sandbox_obs, int(policy.live_promote_core_min_hours * 0.75))
+    clean_live_hours = sum(min(d, 2.0) for d in dt_hist if d > 0.0)
+    eff_live_hours = min(live_hours, clean_live_hours) if dt_hist else 0.0
+    btc_corr_finite = live_btc_corr is not None and math.isfinite(live_btc_corr)
+    sharpe_finite = live_sharpe is not None and math.isfinite(live_sharpe)
+
+    if quarantine_reason is None and entry.tier in ("shadow", "sandbox"):
+        core_ok = (
+            eff_live_hours >= policy.live_promote_core_min_hours
+            and obs_count >= min_core_obs
+            and live_total_return_pct > 0.0
+            and sharpe_finite
+            and float(live_sharpe or 0.0) >= policy.live_promote_core_min_sharpe
+            and max_dd_pct > -policy.live_promote_core_max_dd_pct
+            and btc_corr_finite
+            and abs(float(live_btc_corr or 0.0)) <= policy.live_promote_core_max_abs_btc_corr
+        )
+        sandbox_ok = (
+            eff_live_hours >= policy.live_promote_sandbox_min_hours
+            and obs_count >= min_sandbox_obs
+            and live_total_return_pct > 0.0
+            and sharpe_finite
+            and float(live_sharpe or 0.0) >= policy.live_promote_sandbox_min_sharpe
+            and max_dd_pct > -policy.live_promote_sandbox_max_dd_pct
+            and btc_corr_finite
+            and abs(float(live_btc_corr or 0.0)) <= policy.live_promote_sandbox_max_abs_btc_corr
+        )
+        if core_ok:
+            effective_tier = "core"
+        elif entry.tier == "shadow" and sandbox_ok:
             effective_tier = "sandbox"
 
     return {
@@ -1197,6 +1325,437 @@ def _parse_iso_utc(raw: str | None) -> datetime | None:
     return dt.astimezone(timezone.utc)
 
 
+def _opt_finite_float(val: object) -> float | None:
+    if val is None or isinstance(val, bool) or type(val).__name__ in ("bool", "bool_"):
+        return None
+    try:
+        x = float(val)  # type: ignore[arg-type]
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return x if math.isfinite(x) else None
+
+
+def _read_sleeve_tick_metrics(ticks_path: Path) -> dict[str, Any]:
+    """Compute causal clean live hours, tick count, annualized Sharpe, and trailing DD from ``ticks.parquet``."""
+    empty: dict[str, Any] = {
+        "clean_live_hours": 0.0,
+        "elapsed_hours": 0.0,
+        "obs_count": 0,
+        "sharpe": None,
+        "trailing_dd_pct": 0.0,
+    }
+    if not ticks_path.is_file():
+        return empty
+    try:
+        df = pd.read_parquet(ticks_path)
+    except Exception:
+        return empty
+    if df.empty:
+        return empty
+    ts_col = next((c for c in ("tick_ms", "ts_ms", "tick_hour_ms") if c in df.columns), None)
+    eq_col = next((c for c in ("equity_usd", "net_equity_usd", "gross_equity_usd") if c in df.columns), None)
+    if ts_col is None or eq_col is None:
+        return empty
+
+    work = df.copy()
+    if "nav_guard_triggered" in work.columns:
+        work = work[~work["nav_guard_triggered"].fillna(False).astype(bool)]
+    work["_ts"] = pd.to_numeric(work[ts_col], errors="coerce")
+    work["_eq"] = pd.to_numeric(work[eq_col], errors="coerce")
+    work = work.dropna(subset=["_ts", "_eq"])
+    work = work[work["_eq"] > 0.0].sort_values("_ts", kind="stable")
+    work = work.drop_duplicates(subset=["_ts"], keep="last")
+    # Trim leading idle 0-model ticks prior to first active traded bar so pre-promotion empty ticks
+    # cannot inflate live hours or dilute realized Sharpe with zero-exposure bars.
+    if "open_positions" in work.columns or "gross_notional_usd" in work.columns:
+        pos_s = pd.to_numeric(work["open_positions"], errors="coerce").fillna(0.0) if "open_positions" in work.columns else pd.Series(0.0, index=work.index)
+        ntl_s = pd.to_numeric(work["gross_notional_usd"], errors="coerce").fillna(0.0) if "gross_notional_usd" in work.columns else pd.Series(0.0, index=work.index)
+        active_mask = (pos_s > 0.0) | (ntl_s > 0.0)
+        if not active_mask.any():
+            return empty
+        first_active_idx = int(np.flatnonzero(active_mask.to_numpy())[0])
+        work = work.iloc[first_active_idx:]
+    if len(work) < 2:
+        return empty
+
+    ts_arr = work["_ts"].to_numpy(dtype=float)
+    eq_arr = work["_eq"].to_numpy(dtype=float)
+    elapsed_hours = max(0.0, float((ts_arr[-1] - ts_arr[0]) / float(MS_PER_HOUR)))
+
+    # Trailing peak-to-trough drawdown magnitude (% positive)
+    peaks = np.maximum.accumulate(eq_arr)
+    dds = np.where(peaks > _EPS, (1.0 - eq_arr / peaks) * 100.0, 0.0)
+    trailing_dd_pct = round(max(0.0, float(np.max(dds))), 4) if len(dds) else 0.0
+
+    # Clean live step hours (cap each gap at 2h so outages cannot spoof elapsed proof)
+    step_rets: list[float] = []
+    step_dts: list[float] = []
+    clean_live_hours = 0.0
+    for idx in range(1, len(ts_arr)):
+        dt_h = (ts_arr[idx] - ts_arr[idx - 1]) / float(MS_PER_HOUR)
+        if not math.isfinite(dt_h) or dt_h <= 0.0:
+            continue
+        clean_live_hours += min(dt_h, 2.0)
+        if dt_h >= 0.45 and eq_arr[idx - 1] > _EPS:
+            ret = (eq_arr[idx] / eq_arr[idx - 1]) - 1.0
+            if math.isfinite(ret):
+                step_rets.append(float(ret))
+                step_dts.append(min(dt_h, 24.0))
+
+    sharpe: float | None = None
+    if len(step_rets) >= 24:
+        r_np = np.asarray(step_rets, dtype=float)
+        dt_np = np.asarray(step_dts, dtype=float)
+        sd = float(np.std(r_np, ddof=1))
+        if sd > _EPS and math.isfinite(sd):
+            med_dt = max(0.5, float(np.median(dt_np)))
+            sr = (float(np.mean(r_np)) / sd) * math.sqrt(8760.0 / med_dt)
+            if math.isfinite(sr):
+                sharpe = round(sr, 4)
+
+    return {
+        "clean_live_hours": round(min(elapsed_hours, clean_live_hours), 2),
+        "elapsed_hours": round(elapsed_hours, 2),
+        "obs_count": len(step_rets),
+        "sharpe": sharpe,
+        "trailing_dd_pct": trailing_dd_pct,
+    }
+
+
+def evaluate_promoted_pool_graduation(
+    pool_summary: Mapping[str, Any] | None,
+    sleeve_info: Mapping[str, Any] | None,
+    *,
+    policy: PromotedPoolGraduationPolicy | None = None,
+    tick_metrics: Mapping[str, Any] | None = None,
+    autopilot_actual_weight_pct: float | None = None,
+    autopilot_target_weight_pct: float | None = None,
+) -> dict[str, Any]:
+    """Evaluate strict fail-closed 3-stage Autopilot graduation: ``shadow`` (0%) -> ``sandbox`` -> ``core``.
+
+    Single source of truth shared between :mod:`hl_quant.hl_autopilot`, `/api/v1/promoted-alphas`,
+    `/api/v1/overview`, and `/metrics`. Missing, stale, non-finite, underwater, or integrity-failed
+    inputs always fail closed to ``shadow`` (``cap_weight = 0.0``).
+    """
+    pol = policy if policy is not None else load_promoted_pool_graduation_policy()
+    s_info = sleeve_info if isinstance(sleeve_info, Mapping) else {}
+    p_doc = pool_summary if isinstance(pool_summary, Mapping) else {}
+
+    # 1. Integrity errors (any error immediately forces fail-closed shadow 0%)
+    integrity_errors: list[str] = []
+    for src_errs in (p_doc.get("integrity_errors"), s_info.get("pool_integrity_errors")):
+        if isinstance(src_errs, (list, tuple)):
+            for err in src_errs:
+                txt = str(err).strip()
+                if txt and txt not in integrity_errors:
+                    integrity_errors.append(txt)
+
+    # 2. Active non-quarantined live-signal models by effective tier
+    models_raw = p_doc.get("models")
+    if isinstance(models_raw, list) and len(models_raw) > 0:
+        live_models = [
+            m
+            for m in models_raw
+            if isinstance(m, Mapping)
+            and not bool(m.get("quarantined"))
+            and str(m.get("status") or "active").lower() not in ("retired", "quarantined")
+            and bool(m.get("active_signal"))
+        ]
+        active_models = len(live_models)
+        sandbox_or_core_models = sum(
+            1 for m in live_models if str(m.get("effective_tier") or "shadow").lower() in ("sandbox", "core")
+        )
+        core_models = sum(
+            1 for m in live_models if str(m.get("effective_tier") or "shadow").lower() == "core"
+        )
+        quarantined_models = sum(
+            1 for m in models_raw if isinstance(m, Mapping) and bool(m.get("quarantined"))
+        )
+    else:
+        active_models = max(
+            0,
+            int(
+                _f(
+                    s_info.get("pool_active_models"),
+                    _f(p_doc.get("active_models"), 0.0),
+                )
+            ),
+        )
+        core_models = max(0, int(_f(s_info.get("pool_core_active_models"), 0.0)))
+        sandbox_only = max(0, int(_f(s_info.get("pool_sandbox_active_models"), 0.0)))
+        sandbox_or_core_models = min(active_models, max(core_models, sandbox_only + core_models))
+        core_models = min(sandbox_or_core_models, core_models)
+        quarantined_models = max(
+            0,
+            int(
+                _f(
+                    s_info.get("pool_quarantined_models"),
+                    _f(p_doc.get("quarantined_models"), 0.0),
+                )
+            ),
+        )
+
+    # 3. Sleeve equity, open positions, BTC beta, drawdown, clean live hours, and live Sharpe
+    equity_usd = _opt_finite_float(s_info.get("equity_usd"))
+    starting_capital_usd = _opt_finite_float(s_info.get("starting_capital_usd"))
+    epoch_start_eq = _opt_finite_float(s_info.get("epoch_start_equity_usd"))
+
+    pos_raw = s_info.get("positions_count")
+    if pos_raw is not None:
+        positions_count = max(0, int(_f(pos_raw, 0.0)))
+    elif isinstance(s_info.get("positions"), Mapping):
+        positions_count = len(s_info["positions"])
+    else:
+        positions_count = 0
+
+    net_btc_beta = _opt_finite_float(s_info.get("net_btc_beta"))
+
+    raw_state_dd = s_info.get("trailing_dd_pct")
+    if raw_state_dd is not None and _opt_finite_float(raw_state_dd) is None:
+        # Explicit non-finite DD field -> fail closed
+        trailing_dd_pct: float | None = None
+    else:
+        dd_candidates: list[float] = []
+        state_dd_val = _opt_finite_float(raw_state_dd)
+        if state_dd_val is not None:
+            dd_candidates.append(abs(state_dd_val))
+        if isinstance(tick_metrics, Mapping):
+            tm_dd = _opt_finite_float(tick_metrics.get("trailing_dd_pct"))
+            if tm_dd is not None:
+                dd_candidates.append(abs(tm_dd))
+        rets_for_dd = s_info.get("returns")
+        if isinstance(rets_for_dd, (list, tuple)) and rets_for_dd:
+            eq_curve = 1.0
+            peak_curve = 1.0
+            ret_dd_max = 0.0
+            for rv in rets_for_dd:
+                rv_f = _opt_finite_float(rv)
+                if rv_f is None:
+                    continue
+                eq_curve *= max(1e-6, 1.0 + rv_f)
+                peak_curve = max(peak_curve, eq_curve)
+                ret_dd_max = max(ret_dd_max, (1.0 - eq_curve / peak_curve) * 100.0)
+            dd_candidates.append(ret_dd_max)
+        trailing_dd_pct = round(max(dd_candidates), 4) if dd_candidates else 0.0
+
+    # Clean live hours & observation count
+    obs_count: int | None = None
+    sleeve_live_hours = 0.0
+    sleeve_sharpe: float | None = None
+    if isinstance(tick_metrics, Mapping) and tick_metrics:
+        sleeve_live_hours = max(0.0, _f(tick_metrics.get("clean_live_hours"), 0.0))
+        obs_count = max(0, int(_f(tick_metrics.get("obs_count"), 0.0)))
+        sleeve_sharpe = _opt_finite_float(tick_metrics.get("sharpe"))
+    else:
+        rets_raw = s_info.get("returns")
+        dts_raw = s_info.get("returns_dt_hours")
+        if isinstance(rets_raw, (list, tuple)) and len(rets_raw) > 0:
+            clean_rets = [float(x) for x in rets_raw if _opt_finite_float(x) is not None]
+            obs_count = len(clean_rets)
+            if isinstance(dts_raw, (list, tuple)) and len(dts_raw) == len(rets_raw):
+                clean_dts = [max(0.0, _f(d, 0.0)) for d in dts_raw]
+                sleeve_live_hours = round(sum(min(d, 2.0) for d in clean_dts if d > 0.0), 2)
+                elapsed_days_v = _opt_finite_float(s_info.get("elapsed_days"))
+                if elapsed_days_v is not None and elapsed_days_v > 0.0:
+                    sleeve_live_hours = round(min(sleeve_live_hours, elapsed_days_v * 24.0), 2)
+                if len(clean_rets) >= 24:
+                    r_np = np.asarray(clean_rets, dtype=float)
+                    dt_pos = [d for d in clean_dts if d > 0.0]
+                    sd = float(np.std(r_np, ddof=1))
+                    if sd > _EPS and math.isfinite(sd) and dt_pos:
+                        med_dt = max(0.5, float(np.median(dt_pos)))
+                        sr = (float(np.mean(r_np)) / sd) * math.sqrt(8760.0 / med_dt)
+                        if math.isfinite(sr):
+                            sleeve_sharpe = round(sr, 4)
+            else:
+                # Fallback to explicit sleeve_live_hours when returns_dt_hours is omitted
+                explicit_h = _opt_finite_float(s_info.get("sleeve_live_hours"))
+                if explicit_h is not None and explicit_h > 0.0:
+                    sleeve_live_hours = round(explicit_h, 2)
+                elif obs_count > 0:
+                    sleeve_live_hours = float(obs_count)
+                if len(clean_rets) >= 24:
+                    r_np = np.asarray(clean_rets, dtype=float)
+                    sd = float(np.std(r_np, ddof=1))
+                    if sd > _EPS and math.isfinite(sd):
+                        sr = (float(np.mean(r_np)) / sd) * math.sqrt(8760.0)
+                        if math.isfinite(sr):
+                            sleeve_sharpe = round(sr, 4)
+        else:
+            explicit_h = _opt_finite_float(s_info.get("sleeve_live_hours"))
+            if explicit_h is not None and explicit_h > 0.0:
+                sleeve_live_hours = round(explicit_h, 2)
+            explicit_obs = s_info.get("sleeve_obs_count")
+            if explicit_obs is not None:
+                obs_count = max(0, int(_f(explicit_obs, 0.0)))
+
+    if sleeve_sharpe is None:
+        sleeve_sharpe = _opt_finite_float(s_info.get("sleeve_sharpe"))
+
+    # 4. Evaluate Sandbox (48h+) and Core (168h+) gates strictly fail-closed
+    def _check_gates(
+        *,
+        min_models_tier: int,
+        models_at_tier: int,
+        tier_label: str,
+        min_hours: float,
+        min_sharpe: float,
+        max_dd_pct: float,
+        max_abs_beta: float,
+    ) -> list[str]:
+        reasons: list[str] = []
+        if integrity_errors:
+            reasons.append(f"integrity_errors:{len(integrity_errors)}")
+        if active_models < pol.min_active_models:
+            reasons.append(f"active_models:{active_models}<{pol.min_active_models}")
+        if models_at_tier < min_models_tier:
+            reasons.append(f"{tier_label}_models:{models_at_tier}<{min_models_tier}")
+        if positions_count <= 0:
+            reasons.append("no_open_positions")
+        if equity_usd is None or starting_capital_usd is None or starting_capital_usd <= 0.0:
+            reasons.append("missing_sleeve_equity")
+        elif equity_usd <= starting_capital_usd:
+            reasons.append("equity_not_above_start")
+        elif epoch_start_eq is not None and epoch_start_eq > 0.0 and equity_usd <= epoch_start_eq:
+            reasons.append("equity_not_above_epoch_start")
+        if sleeve_live_hours < min_hours:
+            reasons.append(f"live_hours:{sleeve_live_hours:.1f}h<{min_hours:.0f}h")
+        min_obs_req = max(24, int(min_hours * 0.75))
+        if obs_count is not None and obs_count < min_obs_req:
+            reasons.append(f"clean_obs:{obs_count}<{min_obs_req}")
+        if sleeve_sharpe is None:
+            reasons.append("sharpe_unavailable")
+        elif sleeve_sharpe < min_sharpe:
+            reasons.append(f"sharpe:{sleeve_sharpe:.2f}<{min_sharpe:.2f}")
+        if trailing_dd_pct is None:
+            reasons.append("dd_unavailable")
+        elif trailing_dd_pct >= max_dd_pct:
+            reasons.append(f"dd:{trailing_dd_pct:.2f}%>={max_dd_pct:.1f}%")
+        if net_btc_beta is None:
+            reasons.append("btc_beta_unavailable")
+        elif abs(net_btc_beta) > max_abs_beta:
+            reasons.append(f"btc_beta:|{net_btc_beta:.2f}|>{max_abs_beta:.2f}")
+        return reasons
+
+    sandbox_reasons = _check_gates(
+        min_models_tier=pol.sandbox_min_models,
+        models_at_tier=sandbox_or_core_models,
+        tier_label="sandbox",
+        min_hours=pol.sandbox_min_hours,
+        min_sharpe=pol.sandbox_min_sharpe,
+        max_dd_pct=pol.sandbox_max_dd_pct,
+        max_abs_beta=pol.sandbox_max_abs_btc_beta,
+    )
+    core_reasons = _check_gates(
+        min_models_tier=pol.core_min_models,
+        models_at_tier=core_models,
+        tier_label="core",
+        min_hours=pol.core_min_hours,
+        min_sharpe=pol.core_min_sharpe,
+        max_dd_pct=pol.core_max_dd_pct,
+        max_abs_beta=pol.core_max_abs_btc_beta,
+    )
+
+    if pol.sandbox_weight_cap <= 0.0 and pol.core_weight_cap <= 0.0:
+        stage = "shadow"
+        stage_code = 0
+        cap_weight = 0.0
+        next_stage: str | None = None
+        next_cap_pct: float | None = None
+        blocking_reasons = ["graduation_disabled"]
+        progress_pct = 0.0
+    elif not sandbox_reasons and not core_reasons and pol.core_weight_cap > 0.0:
+        stage = "core"
+        stage_code = 2
+        cap_weight = pol.core_weight_cap
+        next_stage = None
+        next_cap_pct = None
+        blocking_reasons = []
+        progress_pct = 100.0
+    elif not sandbox_reasons and pol.sandbox_weight_cap > 0.0:
+        stage = "sandbox"
+        stage_code = 1
+        cap_weight = pol.sandbox_weight_cap
+        next_stage = "core" if pol.core_weight_cap > pol.sandbox_weight_cap else None
+        next_cap_pct = round(pol.core_weight_cap * 100.0, 2) if next_stage else None
+        blocking_reasons = core_reasons
+        raw_prog = (sleeve_live_hours / max(pol.core_min_hours, 1.0)) * 100.0
+        progress_pct = round(min(99.0, max(0.0, raw_prog)), 1)
+    else:
+        stage = "shadow"
+        stage_code = 0
+        cap_weight = 0.0
+        next_stage = "sandbox" if pol.sandbox_weight_cap > 0.0 else None
+        next_cap_pct = round(pol.sandbox_weight_cap * 100.0, 2) if next_stage else None
+        blocking_reasons = sandbox_reasons
+        raw_prog = (sleeve_live_hours / max(pol.sandbox_min_hours, 1.0)) * 100.0
+        progress_pct = round(min(99.0, max(0.0, raw_prog)), 1)
+
+    return {
+        "stage": stage,
+        "stage_code": stage_code,
+        "cap_weight": round(cap_weight, 4),
+        "cap_weight_pct": round(cap_weight * 100.0, 2),
+        "autopilot_actual_weight_pct": (
+            round(float(autopilot_actual_weight_pct), 2) if autopilot_actual_weight_pct is not None else None
+        ),
+        "autopilot_target_weight_pct": (
+            round(float(autopilot_target_weight_pct), 2) if autopilot_target_weight_pct is not None else None
+        ),
+        "active_models": active_models,
+        "sandbox_or_core_active_models": sandbox_or_core_models,
+        "core_active_models": core_models,
+        "quarantined_models": quarantined_models,
+        "sleeve_live_hours": round(sleeve_live_hours, 2),
+        "sleeve_sharpe": sleeve_sharpe,
+        "trailing_dd_pct": trailing_dd_pct,
+        "net_btc_beta": net_btc_beta,
+        "equity_usd": round(equity_usd, 2) if equity_usd is not None else None,
+        "starting_capital_usd": round(starting_capital_usd, 2) if starting_capital_usd is not None else None,
+        "positions_count": positions_count,
+        "next_stage": next_stage,
+        "next_stage_cap_weight_pct": next_cap_pct,
+        "progress_pct": progress_pct,
+        "blocking_reasons": blocking_reasons,
+        "sandbox_thresholds": {
+            "cap_weight_pct": round(pol.sandbox_weight_cap * 100.0, 2),
+            "min_active_models": pol.min_active_models,
+            "min_models": pol.sandbox_min_models,
+            "min_hours": pol.sandbox_min_hours,
+            "min_sharpe": pol.sandbox_min_sharpe,
+            "max_dd_pct": pol.sandbox_max_dd_pct,
+            "max_abs_btc_beta": pol.sandbox_max_abs_btc_beta,
+        },
+        "core_thresholds": {
+            "cap_weight_pct": round(pol.core_weight_cap * 100.0, 2),
+            "min_active_models": pol.min_active_models,
+            "min_models": pol.core_min_models,
+            "min_hours": pol.core_min_hours,
+            "min_sharpe": pol.core_min_sharpe,
+            "max_dd_pct": pol.core_max_dd_pct,
+            "max_abs_btc_beta": pol.core_max_abs_btc_beta,
+        },
+    }
+
+
+def _read_autopilot_pool_weights(data_root: Path) -> tuple[float, float]:
+    """Read current Autopilot actual & target weight (%) for ``promoted_alpha_pool_paper``."""
+    ap_raw = _read_json_dict(data_root / "hl_autopilot" / "state.json")
+    if not ap_raw:
+        return 0.0, 0.0
+    act_map = ap_raw.get("actual_weights") if isinstance(ap_raw.get("actual_weights"), Mapping) else {}
+    tgt_map = ap_raw.get("target_weights") if isinstance(ap_raw.get("target_weights"), Mapping) else {}
+    act_pct = _f(act_map.get("promoted_alpha_pool_paper"), 0.0) * 100.0
+    tgt_pct = _f(tgt_map.get("promoted_alpha_pool_paper"), 0.0) * 100.0
+    if act_pct <= 0.0 and tgt_pct <= 0.0 and isinstance(ap_raw.get("sleeves"), list):
+        for row in ap_raw["sleeves"]:
+            if isinstance(row, Mapping) and str(row.get("name") or "") == "promoted_alpha_pool_paper":
+                act_pct = _f(row.get("actual_weight_pct"), act_pct)
+                tgt_pct = _f(row.get("target_weight_pct"), tgt_pct)
+                break
+    return round(max(0.0, act_pct), 2), round(max(0.0, tgt_pct), 2)
+
+
 def build_promoted_alphas_view(
     data_root: Path,
     *,
@@ -1213,6 +1772,8 @@ def build_promoted_alphas_view(
     summary: dict[str, Any] | None = summary_raw if summary_raw else None
     sleeve_raw = _read_json_dict(sleeve_dir / "state.json")
     sleeve_state: dict[str, Any] | None = sleeve_raw if sleeve_raw else None
+    tick_metrics = _read_sleeve_tick_metrics(sleeve_dir / "ticks.parquet")
+    ap_act_pct, ap_tgt_pct = _read_autopilot_pool_weights(data_root)
 
     sleeve_equity_usd = sleeve_state.get("equity_usd") if sleeve_state else None
     sleeve_total_return_pct = sleeve_state.get("total_return_pct") if sleeve_state else None
@@ -1234,11 +1795,19 @@ def build_promoted_alphas_view(
                 summary_is_stale = reg.updated_at_utc > summary_reg_ts
 
     if summary is not None and not summary_is_stale:
+        grad = evaluate_promoted_pool_graduation(
+            summary,
+            sleeve_state,
+            tick_metrics=tick_metrics,
+            autopilot_actual_weight_pct=ap_act_pct,
+            autopilot_target_weight_pct=ap_tgt_pct,
+        )
         return {
             **summary,
             "source": "live_pool_summary",
             "sleeve_equity_usd": sleeve_equity_usd,
             "sleeve_total_return_pct": sleeve_total_return_pct,
+            "graduation": grad,
         }
 
     # Merge any existing live model tracker rows (for unchanged code hashes) onto the live registry.
@@ -1296,7 +1865,7 @@ def build_promoted_alphas_view(
 
     # Active count strictly reflects models contributing live signals (matching worker `len(shares)` and Prometheus gauge).
     active_live = sum(1 for row in models_out if bool(row["active_signal"]))
-    return {
+    merged_doc: dict[str, Any] = {
         "schema": "hl_promoted_alpha_pool_summary_v1",
         "source": "registry_synced_pending_tick" if summary is not None else "registry_manifest",
         "updated_at_utc": reg.updated_at_utc or (summary.get("updated_at_utc") if summary else None),
@@ -1317,3 +1886,11 @@ def build_promoted_alphas_view(
         "sleeve_equity_usd": sleeve_equity_usd,
         "sleeve_total_return_pct": sleeve_total_return_pct,
     }
+    merged_doc["graduation"] = evaluate_promoted_pool_graduation(
+        merged_doc,
+        sleeve_state,
+        tick_metrics=tick_metrics,
+        autopilot_actual_weight_pct=ap_act_pct,
+        autopilot_target_weight_pct=ap_tgt_pct,
+    )
+    return merged_doc
