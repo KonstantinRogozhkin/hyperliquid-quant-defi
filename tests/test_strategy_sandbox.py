@@ -586,3 +586,85 @@ def test_sandbox_has_zero_pickle_and_legacy_3feat_fallback() -> None:
     assert float(view.hl_trades.iloc[1:].abs().max().max()) == 0.0
     assert float(view.hl_premium.iloc[1:].abs().max().max()) == 0.0
 
+
+def test_eval_slice_flat_strategy_fails_slice_neutrality_and_min_forward_hours_cli(tmp_path: Path) -> None:
+    bundle = _make_synthetic_bundle(hours=240)
+    market = af.build_wide_market(bundle)
+    cutoff_ms = int(market.hours[192])  # last 48h slice
+
+    # Active in first 192h (dev), completely flat (0.0) in the last 48h (OOS slice)
+    flat_in_oos_src = f"""
+import pandas as pd
+
+STRATEGY_MODE = "hl_single_venue"
+
+def generate_weights(market, config):
+    r = -market.hl_close.pct_change().fillna(0.0)
+    d = r.sub(r.mean(axis=1), axis=0)
+    s = d.abs().sum(axis=1).replace(0.0, 1.0)
+    w = (d.div(s, axis=0) * 0.6).clip(-0.20, 0.20)
+    w = w.sub(w.mean(axis=1), axis=0)
+    w.loc[w.index >= {cutoff_ms}] = 0.0
+    return w
+"""
+    report, _, _ = ss.evaluate_strategy_full(
+        flat_in_oos_src,
+        market,
+        eval_start_ms=cutoff_ms,
+        eval_end_ms=int(market.hours[-1]),
+        truncation_hours=24,
+    )
+    assert report.neutrality_ok is False
+    assert "eval_slice_zero_active_hours" in report.neutrality_violations
+
+    # CLI --min-forward-hours enforces 14d (288h) requirement on a 168h window while accepting valid provenance + corr
+    bundle_path = tmp_path / "b.parquet"
+    strat_path = tmp_path / "s.py"
+    existing_path = tmp_path / "existing.parquet"
+    bundle_long = _make_synthetic_bundle(hours=400)
+    bundle_long.to_parquet(bundle_path, index=False)
+    strat_path.write_text(VALID_NEUTRAL_STRATEGY, encoding="utf-8")
+
+    m_long = af.build_wide_market(bundle_long)
+    t_start = int(m_long.hours[200])
+    t_end = int(m_long.hours[367])  # 168 hours
+    rng = np.random.default_rng(7)
+    pd.DataFrame({"pool_ens": rng.normal(0.0, 0.004, size=len(m_long.hours))}, index=pd.Index(m_long.hours, name="hour_ms")).to_parquet(
+        existing_path
+    )
+
+    script = Path(__file__).resolve().parents[1] / "scripts" / "analytics" / "run_hl_neutral_sandbox.py"
+    proc = subprocess.run(
+        [
+            sys.executable,
+            str(script),
+            "evaluate",
+            "--bundle",
+            str(bundle_path),
+            "--strategy",
+            str(strat_path),
+            "--eval-start-ms",
+            str(t_start),
+            "--eval-end-ms",
+            str(t_end),
+            "--submitted-at-ms",
+            str(t_start),
+            "--existing-returns",
+            str(existing_path),
+            "--forward-judge",
+            "--min-forward-hours",
+            "288",
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    data = json.loads(proc.stdout)
+    fv = data["forward_verdict"]
+    assert fv["metrics"]["provenance_verified"] is True
+    assert fv["metrics"]["portfolio_corr_measured"] is True
+    assert "forward_too_short" in fv["reasons"]
+    assert "forward_provenance_missing" not in fv["reasons"]
+    assert "forward_portfolio_corr_unmeasured" not in fv["reasons"]
+
+

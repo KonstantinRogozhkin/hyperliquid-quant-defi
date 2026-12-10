@@ -254,6 +254,11 @@ def evaluate(
     eval_start_ms: int | None = typer.Option(None, help="Evaluation slice start timestamp (ms)"),
     eval_end_ms: int | None = typer.Option(None, help="Evaluation slice end timestamp (ms)"),
     forward_judge: bool = typer.Option(False, help="Run 7-day forward hold verdict on the report"),
+    min_forward_hours: int | None = typer.Option(
+        None,
+        min=24,
+        help="Override minimum required forward hours for --forward-judge (default 144 for 7d; e.g. 288 for 14d)",
+    ),
     submitted_at_ms: int | None = typer.Option(
         None,
         help="UTC epoch ms when the candidate strategy was frozen/submitted (must be <= eval_start_ms)",
@@ -330,11 +335,17 @@ def evaluate(
             if submitted_at_ms is not None
             else None
         )
+        thresholds = (
+            ss.ForwardVerdictThresholds(min_forward_hours=int(min_forward_hours))
+            if min_forward_hours is not None
+            else ss.ForwardVerdictThresholds()
+        )
         verdict = ss.judge_forward_hold(
             report,
             stressed_returns=stressed_ret,
             existing_returns=existing_df,
             provenance=prov,
+            thresholds=thresholds,
         )
         payload["forward_verdict"] = verdict.to_dict()
 

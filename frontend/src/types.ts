@@ -703,6 +703,8 @@ export interface PromotedAlphaPoolSummary {
   registry_updated_at_utc?: string | null;
   total_models: number;
   active_models: number;
+  capital_eligible_models?: number;
+  shadow_isolated_from_capital?: boolean;
   quarantined_models: number;
   retired_models: number;
   tier_counts?: Record<string, number>;
