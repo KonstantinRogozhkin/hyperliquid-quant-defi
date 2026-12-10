@@ -5,12 +5,15 @@ export const REPO_BASE_URL = "https://github.com/KonstantinRogozhkin/hyperliquid
 export type ChangelogCategory = "yield" | "architecture" | "ui" | "safety";
 
 export type ChangelogEraId =
+  | "alpha-pool-live"
   | "v2-waves"
   | "v2-engine"
   | "alpha-expansion"
   | "scale-diagnostics"
   | "live-desk"
   | "genesis";
+
+export type ChangelogTone = "ok" | "info" | "warn" | "violet";
 
 export interface BilingualText {
   en: string;
@@ -31,8 +34,53 @@ export interface ChangelogCommitRef {
 export interface ChangelogImpactChip {
   label: BilingualText;
   value: string;
-  tone?: "ok" | "info" | "warn" | "violet";
+  tone?: ChangelogTone;
 }
+
+export interface ChangelogFlowStep {
+  label: BilingualText;
+  value?: string;
+  detail?: BilingualText;
+  tone?: ChangelogTone;
+}
+
+export interface ChangelogComparisonRow {
+  label: BilingualText;
+  beforeLabel: string;
+  afterLabel: string;
+  beforePct: number;
+  afterPct: number;
+  deltaLabel: BilingualText;
+  tone?: ChangelogTone;
+}
+
+export interface ChangelogBreakdownSegment {
+  category: ChangelogCategory;
+  count: number;
+  detail?: BilingualText;
+}
+
+export type ChangelogVisual =
+  | {
+      kind: "flow";
+      title: BilingualText;
+      subtitle?: BilingualText;
+      steps: ChangelogFlowStep[];
+    }
+  | {
+      kind: "comparison";
+      title: BilingualText;
+      subtitle?: BilingualText;
+      rows: ChangelogComparisonRow[];
+    }
+  | {
+      kind: "breakdown";
+      title: BilingualText;
+      subtitle?: BilingualText;
+      totalLabel?: BilingualText;
+      diffSummary?: string;
+      segments: ChangelogBreakdownSegment[];
+    };
 
 export interface ChangelogBullet {
   en: string;
@@ -51,9 +99,24 @@ export interface ChangelogEntry {
   summary: BilingualText;
   highlights: ChangelogBullet[];
   impacts: ChangelogImpactChip[];
+  visuals?: ChangelogVisual[];
   prs: ChangelogPrRef[];
   commits?: ChangelogCommitRef[];
 }
+
+export interface ChangelogHeroMetrics {
+  activeSleeves: number;
+  venues: number;
+  invariants: number;
+  automatedTests: number;
+}
+
+export const CHANGELOG_HERO_METRICS: ChangelogHeroMetrics = {
+  activeSleeves: 14,
+  venues: 17,
+  invariants: 12,
+  automatedTests: 2827,
+};
 
 export interface ChangelogEraMeta {
   id: ChangelogEraId;
@@ -86,6 +149,16 @@ export const CHANGELOG_CATEGORIES: Array<{
 ];
 
 export const CHANGELOG_ERAS: ChangelogEraMeta[] = [
+  {
+    id: "alpha-pool-live",
+    range: { en: "Dec 09, 2026", ru: "9 дек 2026" },
+    label: { en: "Promoted Alpha Pool, Speed & Zero-Noise UX", ru: "Пул альф, скорость и Zero-Noise UX" },
+    subtitle: {
+      en: "8-feature pickle-free sandbox, 10 live models, Shadow→Sandbox→Core graduation, SWR speed & HLThinSep",
+      ru: "8-признаковая песочница без pickle, 10 живых моделей, градуация Shadow→Sandbox→Core, SWR-кэш и HLThinSep",
+    },
+    accent: "green",
+  },
   {
     id: "v2-waves",
     range: { en: "Dec 08, 2026", ru: "8 дек 2026" },
@@ -248,21 +321,275 @@ export const DAILY_VELOCITY: DailyVelocityPoint[] = [
   {
     date: "2026-12-08",
     shortLabel: "08 Dec",
-    prs: 2,
+    prs: 3,
     devWaves: 6,
     era: "v2-waves",
-    note: { en: "PR #164–165, 17-venue modal & Waves 1–3 (5be48e7)", ru: "PR #164–165, модалка 17 бирж и Волны 1–3 (5be48e7)" },
+    note: { en: "PR #164–166, 17-venue modal & Waves 1–3 release", ru: "PR #164–166, модалка 17 бирж и релиз Волн 1–3" },
+  },
+  {
+    date: "2026-12-09",
+    shortLabel: "09 Dec",
+    prs: 10,
+    devWaves: 0,
+    era: "alpha-pool-live",
+    note: {
+      en: "10 PRs (#167–176): Alpha Pool (+10 models), Autopilot graduation, Live PnL, SWR speed & Zero-Noise UI",
+      ru: "10 PR (#167–176): пул альф (+10 моделей), градуация в Автопилот, Live PnL, SWR-кэш и Zero-Noise UI",
+    },
   },
 ];
 
 export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
+  {
+    id: "daily-2026-12-09",
+    era: "alpha-pool-live",
+    date: "2026-12-09",
+    versionTag: "2026-12-09 · PR #167–#176",
+    categories: ["yield", "architecture", "ui", "safety"],
+    isFeatured: true,
+    title: {
+      en: "Daily Neutral Alpha Pool (+10 Models), Fail-Closed Graduation, Instant SWR Desk & Zero-Noise Typography",
+      ru: "Ежедневный пул нейтральных альф (+10 моделей), градуация в Автопилот, мгновенный SWR-деск и Zero-Noise UI",
+    },
+    summary: {
+      en: "Shipped 10 merged PRs (+12\u202F088 / -1\u202F032 lines across 127 files): launched the pickle-free 8-feature sandbox and daily-replenished Promoted Alpha Pool wired into Autopilot behind a Shadow→Sandbox→Core ladder, fixed 11h post-release audit items for >=20% Net APY, hardened promotion gates with economic cohorts & HAC/block-bootstrap, accelerated /arb-spreads 257× via SWR, added the Live PnL & Autopilot Status Board, and unified Zero-Noise numeric typography with HLThinSep.",
+      ru: "За день влито 10 PR (+12\u202F088 / -1\u202F032 строк в 127 файлах): запущена 8-признаковая песочница без pickle и ежедневно пополняемый пул 10 нейтральных альф с fail-closed градуацией Shadow→Sandbox→Core в Автопилот, закрыт 11-часовой аудит после релиза v2.2 для стабильных >=20% Net APY, усилены гейты допуска (когорты + HAC/block-bootstrap), ускорен /arb-spreads в 257× через SWR, добавлена доска Live PnL & Autopilot и внедрена политика Zero-Noise с микрошрифтом HLThinSep.",
+    },
+    highlights: [
+      {
+        en: "Promoted Neutral Alpha Pool & fail-closed Autopilot graduation (PR #170, #172, #174, #176): 8 causal HyperCore features without pickle (JSON + .npz), SHA256 + AST verification, first 10 live orthogonal models deployed, instant live registry sync over stale summaries, and a 3-stage Autopilot ladder — Shadow (0%) → Sandbox (48h+, <=6% NAV) → Core (168h+, <=15% NAV) with immediate demotion cap remediation.",
+        ru: "Пул нейтральных альф и fail-closed градуация в Автопилот (PR #170, #172, #174, #176): 8 каузальных признаков без pickle (JSON + .npz), проверка SHA256 + AST, пополнение первыми 10 ортогональными моделями, моментальная синхронизация реестра поверх устаревших сводок и 3-ступенчатая лестница допуска капитала Shadow (0%) → Sandbox (48ч+, <=6% NAV) → Core (168ч+, <=15% NAV).",
+        category: "yield",
+      },
+      {
+        en: "11h post-release audit & stable >=20% Net APY upgrades (PR #167): eliminated false INV-03 HLP lockup CRITs and refined MM delta grids for calm HIP-3 markets, parallelized multi-CEX fetches in cex_dex_paper, enabled production v2 shadow jobs, and tuned Autopilot Bayesian expected-APR & Portable Alpha Overlay caps to reach 26.6% simulated Net APY at 14.7× stressed MMR.",
+        ru: "11-часовой аудит после релиза и апгрейд >=20% Net APY (PR #167): устранены ложные CRIT INV-03 по HLP, уточнена сетка калибровки ММ для спокойных HIP-3 рынков, распараллелены CEX-запросы в cex_dex_paper, включены prod v2 shadow-джобы и настроены капы Автопилота / Portable Alpha Overlay (расчётный Net APY 26.6% при 14.7× stressed MMR).",
+        category: "yield",
+      },
+      {
+        en: "Fail-closed promotion gates, economic cohorts & rigorous statistics (PR #173): added 3-state PASS/FAIL/UNKNOWN promotion checks, isolated research checkpoints by economic_cohort_id (ignoring cosmetic UI deploys), upgraded paired t-stats to Newey-West HAC + Bonferroni peaking adjustments, added T-KAN purge/embargo + Politis-Romano block bootstrap, and standardized the declarative 20% Net APY target.",
+        ru: "Fail-closed гейты допуска, изоляция когорт и статистика (PR #173): трёхсостоянные проверки PASS/FAIL/UNKNOWN, сброс чекпоинтов только при смене economic_cohort_id (косметические UI-деплои не обнуляют историю), Newey-West HAC + поправка Бонферрони, purge/embargo в T-KAN, блочный бутстрэп Politis-Romano и декларативная цель 20% Net APY.",
+        category: "safety",
+      },
+      {
+        en: "Instant Live Desk load & 257× faster /arb-spreads (PR #169): added 15s background warm loop + non-blocking SWR on /overview and /arb-spreads (with 45s hung-venue cooldown), unified /doctor caching (436ms → 5.5ms), trimmed /overview gzip payload by 67%, split glossary & lazy CommandPalette (index.js 246KB → 114KB), and enabled early pre-React overview prefetch with skeleton states.",
+        ru: "Мгновенная загрузка Live Desk и ускорение /arb-spreads в 257× (PR #169): фоновый прогрев каждые 15с + неблокирующий SWR для /overview и /arb-spreads (45с cooldown на зависшие биржи), общий кэш /doctor (436 мс → 5.5 мс), сжатие gzip-ответа /overview на 67%, разбиение бандла (index.js 246 КБ → 114 КБ) и ранний prefetch до монтирования React.",
+        category: "architecture",
+      },
+      {
+        en: "Live PnL & Autopilot Status Board (PR #168): added a 6-tile live Autopilot status strip, sortable strategy P&L attribution table with allocation bars & reconciled totals, and Top-3 winners/losers + exit-reason analytics on both Home and Autopilot Fund (/portfolio/fund/pnl).",
+        ru: "Доска Live PnL & Autopilot Status Board (PR #168): 6-плиточная панель статуса Автопилота (24h / 7d / Deploy / ITD), сортируемая таблица атрибуции PnL по стратегиям с полосами аллокации и итоговой сверкой, а также Топ-3 победителей/убытков и причины выходов на Главной и в /portfolio/fund/pnl.",
+        category: "ui",
+      },
+      {
+        en: "Zero-Noise numeric display policy & HLThinSep 0.20em micro-font (PR #171, #175): unified all UI formatters in helpers.ts (no pennies on >=$1, zero micro-noise <0.01%, no trailing zeros) and switched thousands grouping to SI/ISO narrow no-break space (U+202F) backed by an inline 412-byte WOFF2 font reducing separator width 3× (16.9px → 5.6px at 28px).",
+        ru: "Политика отображения цифр Zero-Noise и микрошрифт HLThinSep 0.20em (PR #171, #175): единые форматтеры в helpers.ts (целые доллары от $1, без микрошума <0.01% и нулевых хвостов) и неразрывный узкий пробел U+202F с встроенным 412-байтным WOFF2-шрифтом, сузившим разделитель разрядов в 3× (16.9px → 5.6px).",
+        category: "ui",
+      },
+    ],
+    impacts: [
+      { label: { en: "Daily delivery", ru: "Слито за день" }, value: "10 PRs · +12\u202F088", tone: "violet" },
+      { label: { en: "Alpha Pool", ru: "Пул альф" }, value: "10 live models", tone: "ok" },
+      { label: { en: "/arb-spreads", ru: "/arb-spreads" }, value: "3\u202F371ms → 13ms", tone: "info" },
+      { label: { en: "Separator width", ru: "Пробел U+202F" }, value: "16.9px → 5.6px", tone: "ok" },
+    ],
+    visuals: [
+      {
+        kind: "breakdown",
+        title: {
+          en: "Dec 9 Change Footprint by Domain",
+          ru: "Карта изменений за 9 декабря по направлениям",
+        },
+        subtitle: {
+          en: "10 merged PRs across 127 unique files (184 file edits)",
+          ru: "10 слитых PR в 127 уникальных файлах (184 правки)",
+        },
+        totalLabel: { en: "10 PRs", ru: "10 PR" },
+        diffSummary: "+12\u202F088 / -1\u202F032",
+        segments: [
+          {
+            category: "yield",
+            count: 4,
+            detail: { en: "Alpha Pool, +10 models, Graduation, 20% APY", ru: "Пул альф, +10 моделей, градуация, 20% APY" },
+          },
+          {
+            category: "ui",
+            count: 4,
+            detail: { en: "Live PnL Board, Zero-Noise, Sync, HLThinSep", ru: "Доска Live PnL, Zero-Noise, синк, HLThinSep" },
+          },
+          {
+            category: "architecture",
+            count: 1,
+            detail: { en: "SWR cache, 257× radar, -54% JS bundle", ru: "SWR-кэш, радар 257×, -54% JS-бандл" },
+          },
+          {
+            category: "safety",
+            count: 1,
+            detail: { en: "3-state gates, cohorts, HAC & block-bootstrap", ru: "3-состоянные гейты, когорты, HAC и бутстрэп" },
+          },
+        ],
+      },
+      {
+        kind: "flow",
+        title: {
+          en: "Promoted Alpha Pool → Autopilot Fail-Closed Graduation Ladder",
+          ru: "Лестница fail-closed допуска пула альф в Автопилот",
+        },
+        subtitle: {
+          en: "End-to-end daily alpha pipeline wired in PR #170, #172, #174 & #176",
+          ru: "Ежедневный конвейер нейтральных альф из PR #170, #172, #174 и #176",
+        },
+        steps: [
+          {
+            label: { en: "8-Feat Sandbox", ru: "8-призн. песочница" },
+            value: "JSON + .npz",
+            detail: { en: "No pickle · SHA256 + AST", ru: "Без pickle · SHA256 + AST" },
+            tone: "info",
+          },
+          {
+            label: { en: "Daily Pool", ru: "Реестр пула" },
+            value: "10 models",
+            detail: { en: "Live registry sync", ru: "Живой синк реестра" },
+            tone: "violet",
+          },
+          {
+            label: { en: "Shadow Stage", ru: "Уровень Shadow" },
+            value: "0% NAV",
+            detail: { en: "Fail-closed default", ru: "Fail-closed по умолчанию" },
+            tone: "warn",
+          },
+          {
+            label: { en: "Sandbox Stage", ru: "Уровень Sandbox" },
+            value: "<=6% NAV",
+            detail: { en: "48h+ · Sharpe >=0.5 · |β|<=0.2", ru: "48ч+ · Sharpe >=0.5 · |β|<=0.2" },
+            tone: "info",
+          },
+          {
+            label: { en: "Core Stage", ru: "Уровень Core" },
+            value: "<=15% NAV",
+            detail: { en: "168h+ · Sharpe >=1.0 · |β|<=0.15", ru: "168ч+ · Sharpe >=1.0 · |β|<=0.15" },
+            tone: "ok",
+          },
+        ],
+      },
+      {
+        kind: "comparison",
+        title: {
+          en: "Measured Speed, Payload & Typography Gains (Before → After)",
+          ru: "Подтверждённый прирост скорости, размера и типографики (До → После)",
+        },
+        subtitle: {
+          en: "Verified benchmarks from PR #169 (SWR + bundle split) & PR #175 (HLThinSep)",
+          ru: "Замеры из PR #169 (SWR-кэш и бандл) и PR #175 (микрошрифт HLThinSep)",
+        },
+        rows: [
+          {
+            label: { en: "/api/v1/live/arb-spreads", ru: "/api/v1/live/arb-spreads" },
+            beforeLabel: "3\u202F371 ms",
+            afterLabel: "13.1 ms",
+            beforePct: 100,
+            afterPct: 2,
+            deltaLabel: { en: "257× faster", ru: "в 257× быстрее" },
+            tone: "ok",
+          },
+          {
+            label: { en: "/api/v1/diagnostics/doctor", ru: "/api/v1/diagnostics/doctor" },
+            beforeLabel: "435.8 ms",
+            afterLabel: "5.5 ms",
+            beforePct: 100,
+            afterPct: 3,
+            deltaLabel: { en: "79× faster", ru: "в 79× быстрее" },
+            tone: "ok",
+          },
+          {
+            label: { en: "/api/v1/overview (gzip)", ru: "/api/v1/overview (gzip)" },
+            beforeLabel: "395 KB",
+            afterLabel: "132 KB",
+            beforePct: 100,
+            afterPct: 33,
+            deltaLabel: { en: "-67% payload", ru: "-67% трафика" },
+            tone: "info",
+          },
+          {
+            label: { en: "Main SPA chunk (index.js)", ru: "Главный бандл (index.js)" },
+            beforeLabel: "245.8 KB",
+            afterLabel: "113.7 KB",
+            beforePct: 100,
+            afterPct: 46,
+            deltaLabel: { en: "-54% JS", ru: "-54% JS" },
+            tone: "violet",
+          },
+          {
+            label: { en: "Thousands separator @ 28px", ru: "Разделитель тысяч при 28px" },
+            beforeLabel: "16.9 px",
+            afterLabel: "5.6 px",
+            beforePct: 100,
+            afterPct: 33,
+            deltaLabel: { en: "3× tighter", ru: "в 3× плотнее" },
+            tone: "info",
+          },
+        ],
+      },
+    ],
+    prs: [
+      {
+        number: 176,
+        title: "feat(autopilot,alpha-pool): fail-closed Autopilot graduation for Promoted Alpha Pool (Shadow 0% → Sandbox 48h+ → Core 168h+)",
+        date: "2026-12-09",
+      },
+      {
+        number: 175,
+        title: "fix(ui): narrow 0.20em NNBSP (U+202F) thousands spacing via bundled HLThinSep micro-font",
+        date: "2026-12-09",
+      },
+      {
+        number: 173,
+        title: "fix(gates,shadow,mm): fail-closed промоушн-гейты, изоляция когорт, HAC/block-bootstrap и цель 20% APY",
+        date: "2026-12-09",
+      },
+      {
+        number: 174,
+        title: "fix(promoted-pool,ui): live registry sync over stale pool summary & space thousands grouping",
+        date: "2026-12-09",
+      },
+      {
+        number: 172,
+        title: "chore(alphas): ежедневное пополнение пула моделей (2026-12-09: +10/↑0/-0)",
+        date: "2026-12-09",
+      },
+      {
+        number: 171,
+        title: "feat(ui,alpha-pool): политика отображения цифр без шума (Zero-Noise) и 30д окно CI-гейта пула",
+        date: "2026-12-09",
+      },
+      {
+        number: 170,
+        title: "feat(alpha-pool): 8-признаковая песочница без pickle и ежедневно пополняемый пул нейтральных альф",
+        date: "2026-12-09",
+      },
+      {
+        number: 169,
+        title: "perf(live-desk): моментальная загрузка /overview, SWR-кэш, фикс 4.5с залипания /arb-spreads и оптимизация JS-бандла",
+        date: "2026-12-09",
+      },
+      {
+        number: 168,
+        title: "feat(frontend): Live PnL & Autopilot Status Board (Home + Autopilot Fund)",
+        date: "2026-12-09",
+      },
+      {
+        number: 167,
+        title: "fix(quant,ops): 11h post-release audit fixes & stable >=20% Net APY upgrades",
+        date: "2026-12-09",
+      },
+    ],
+  },
   {
     id: "v2-waves-1-3-5be48e7",
     era: "v2-waves",
     date: "2026-12-08",
     versionTag: "v2.2 · Waves 1–3",
     categories: ["yield", "architecture", "safety", "ui"],
-    isFeatured: true,
     title: {
       en: "Post-Deploy Waves 1–3: Alpha Unlock, Soft-Trim Stops & 80x Faster Metrics",
       ru: "Волны 1–3: разгон альфы, мягкие стопы XSec и ускорение /metrics в 80×",
@@ -297,9 +624,50 @@ export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
       { label: { en: "/metrics p95", ru: "/metrics p95" }, value: "485ms → 6ms", tone: "info" },
       { label: { en: "Optimizer solve", ru: "Солвер портфеля" }, value: "4.3ms → 1.2ms", tone: "ok" },
       { label: { en: "OrderLedger", ru: "Шум OrderLedger" }, value: "-94% events/h", tone: "ok" },
-      { label: { en: "Test suite", ru: "Автотесты" }, value: "2,627 + 118", tone: "violet" },
+      { label: { en: "Test suite", ru: "Автотесты" }, value: "2\u202F628 + 121", tone: "violet" },
     ],
-    prs: [],
+    visuals: [
+      {
+        kind: "comparison",
+        title: { en: "v2.2 Release Engine Benchmarks", ru: "Бенчмарки движка релиза v2.2" },
+        rows: [
+          {
+            label: { en: "/api/v1/metrics p95", ru: "/api/v1/metrics p95" },
+            beforeLabel: "485 ms",
+            afterLabel: "6 ms",
+            beforePct: 100,
+            afterPct: 2,
+            deltaLabel: { en: "80× faster", ru: "в 80× быстрее" },
+            tone: "ok",
+          },
+          {
+            label: { en: "UnifiedPortfolio FISTA solve", ru: "Солвер UnifiedPortfolio" },
+            beforeLabel: "4.3 ms",
+            afterLabel: "1.2 ms",
+            beforePct: 100,
+            afterPct: 28,
+            deltaLabel: { en: "3.6× faster", ru: "в 3.6× быстрее" },
+            tone: "info",
+          },
+          {
+            label: { en: "OrderLedger event rate", ru: "Шум OrderLedger" },
+            beforeLabel: "6\u202F626/h",
+            afterLabel: "400/h",
+            beforePct: 100,
+            afterPct: 6,
+            deltaLabel: { en: "-94% chatter", ru: "-94% шума" },
+            tone: "ok",
+          },
+        ],
+      },
+    ],
+    prs: [
+      {
+        number: 166,
+        title: "feat(release): Architecture v2.1/v2.2, Smart Autopilot, Waves 1–3 & Live Desk UX",
+        date: "2026-12-08",
+      },
+    ],
     commits: [
       { sha: "5be48e7", label: "Waves 1–3: Alpha Unlock, Split /metrics & Hotfixes" },
       { sha: "e9b3877", label: "Comprehensive 34-Endpoint Live API Audit Remediation" },

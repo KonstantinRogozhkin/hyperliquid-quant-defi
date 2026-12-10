@@ -45,3 +45,17 @@ description: >-
    make frontend-test
    make frontend-build
    ```
+
+## Daily `/whats-new` Release Chronicle Workflow
+
+Keep the `/whats-new` timeline (`frontend/src/changelogData.ts`, `frontend/src/changelogMeta.ts`) updated at the end of each active development day:
+
+1. Fetch `origin/main` and run the read-only git/PR collector in `America/Sao_Paulo` time:
+   ```bash
+   .venv/bin/python scripts/ops/collect_daily_changelog_context.py --ref origin/main --tz America/Sao_Paulo --format markdown
+   ```
+2. If `Needs update: False`, stop and report `NO_OP` (the collector automatically ignores pure `changelogData.ts`/`changelogMeta.ts` PRs to avoid self-loops).
+3. For each uncovered day, work in an isolated `.neira/wt-whats-new-<YYYY-MM-DD>` worktree branched from `origin/main` (never disturb uncommitted root checkout work):
+   - Prepend a bilingual (EN + RU) `ChangelogEntry` (`id: "daily-<YYYY-MM-DD>"`, `isFeatured: true`, removing `isFeatured` from the prior top entry) with concise summary, categorized highlights, Zero-Noise impact chips (use `\u202F` narrow no-break space, never English commas `,`), complete PR ledger (`#NNN`), and 1–3 structured `visuals` (`breakdown` domain footprint + at least one `flow` or `comparison` visual grounded in real PR diffs/benchmarks).
+   - Append the day's bar to `DAILY_VELOCITY`, refresh the top era's `range` (or add a new era when a major milestone phase begins), update `CHANGELOG_HERO_METRICS`, and set `LATEST_CHANGELOG_ID` in `frontend/src/changelogMeta.ts`.
+   - Re-run `collect_daily_changelog_context.py --ref origin/main` to verify zero uncovered PRs remain, run `make frontend-test && make frontend-build` (plus `make lint && make test` if Python files changed), and ship via the protected-main PR workflow (`hl-pr-release-and-dokploy`).

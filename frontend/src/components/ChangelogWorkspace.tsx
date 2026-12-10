@@ -3,20 +3,32 @@ import {
   CHANGELOG_CATEGORIES,
   CHANGELOG_ENTRIES,
   CHANGELOG_ERAS,
+  CHANGELOG_HERO_METRICS,
   DAILY_VELOCITY,
   REPO_BASE_URL,
   TOTAL_TRACKED_PRS,
   type ChangelogCategory,
   type ChangelogEntry,
   type ChangelogEraId,
+  type ChangelogVisual,
   type DailyVelocityPoint,
 } from "../changelogData";
-import { shortSha } from "../helpers";
+import { fmtInt, shortSha } from "../helpers";
 import { useLang } from "../i18n";
 import type { BuildInfo, OverviewPayload, WorkspaceId } from "../types";
 
 const RU_MONTHS = ["янв", "фев", "мар", "апр", "май", "июн", "июл", "авг", "сен", "окт", "ноя", "дек"];
 const EN_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const MAX_VELOCITY_BARS = 21;
+
+function ruPlural(n: number, one: string, few: string, many: string): string {
+  const abs = Math.abs(n) % 100;
+  const last = abs % 10;
+  if (abs >= 11 && abs <= 19) return many;
+  if (last === 1) return one;
+  if (last >= 2 && last <= 4) return few;
+  return many;
+}
 
 function formatReleaseDate(isoDate: string, lang: "en" | "ru"): string {
   const parts = isoDate.split("-");
@@ -53,6 +65,33 @@ function entryMatchesQuery(entry: ChangelogEntry, rawQuery: string): { matched: 
     (c) => c.sha.toLowerCase().includes(q) || c.label.toLowerCase().includes(q),
   );
   if (commitMatched) return { matched: true, prMatched: true };
+  const visualText = (entry.visuals ?? []).flatMap((vis) => {
+    const base = [vis.title.en, vis.title.ru, vis.subtitle?.en ?? "", vis.subtitle?.ru ?? ""];
+    if (vis.kind === "flow") {
+      return [
+        ...base,
+        ...vis.steps.flatMap((s) => [s.label.en, s.label.ru, s.value ?? "", s.detail?.en ?? "", s.detail?.ru ?? ""]),
+      ];
+    }
+    if (vis.kind === "comparison") {
+      return [
+        ...base,
+        ...vis.rows.flatMap((r) => [
+          r.label.en,
+          r.label.ru,
+          r.beforeLabel,
+          r.afterLabel,
+          r.deltaLabel.en,
+          r.deltaLabel.ru,
+        ]),
+      ];
+    }
+    return [
+      ...base,
+      vis.diffSummary ?? "",
+      ...vis.segments.flatMap((seg) => [seg.detail?.en ?? "", seg.detail?.ru ?? ""]),
+    ];
+  });
   const textBlob = [
     entry.versionTag,
     entry.date,
@@ -62,10 +101,168 @@ function entryMatchesQuery(entry: ChangelogEntry, rawQuery: string): { matched: 
     entry.summary.ru,
     ...entry.highlights.flatMap((h) => [h.en, h.ru]),
     ...entry.impacts.flatMap((im) => [im.label.en, im.label.ru, im.value]),
+    ...visualText,
   ]
     .join(" ")
     .toLowerCase();
   return { matched: textBlob.includes(q), prMatched: false };
+}
+
+function EntryVisualDeck({ entryId, visuals }: { entryId: string; visuals: ChangelogVisual[] }) {
+  const { lang } = useLang();
+  if (visuals.length === 0) return null;
+
+  return (
+    <div className="cl-visuals" data-testid={`changelog-visuals-${entryId}`}>
+      {visuals.map((vis, vIdx) => {
+        const key = `${entryId}-vis-${vis.kind}-${vIdx}`;
+        if (vis.kind === "breakdown") {
+          const total = vis.segments.reduce((acc, s) => acc + Math.max(0, s.count), 0) || 1;
+          return (
+            <div key={key} className="cl-vis-card cl-vis-breakdown" data-testid={`changelog-vis-breakdown-${entryId}`}>
+              <div className="cl-vis-head">
+                <div>
+                  <div className="cl-vis-title">{lang === "ru" ? vis.title.ru : vis.title.en}</div>
+                  {vis.subtitle && (
+                    <div className="cl-vis-sub">{lang === "ru" ? vis.subtitle.ru : vis.subtitle.en}</div>
+                  )}
+                </div>
+                <div className="cl-vis-badges">
+                  {vis.totalLabel && (
+                    <span className="cl-vis-pill mono">
+                      {lang === "ru" ? vis.totalLabel.ru : vis.totalLabel.en}
+                    </span>
+                  )}
+                  {vis.diffSummary && <span className="cl-vis-pill cl-vis-pill-diff mono">{vis.diffSummary}</span>}
+                </div>
+              </div>
+
+              <div
+                className="cl-breakdown-track"
+                role="img"
+                aria-label={lang === "ru" ? vis.title.ru : vis.title.en}
+              >
+                {vis.segments.map((seg, sIdx) => {
+                  const pct = Math.max(6, Math.round((Math.max(0, seg.count) / total) * 100));
+                  const meta = categoryMeta(seg.category);
+                  return (
+                    <div
+                      key={`${key}-seg-${sIdx}`}
+                      className={`cl-breakdown-seg cl-seg-${seg.category}`}
+                      style={{ flexGrow: Math.max(1, seg.count), minWidth: `${Math.min(pct, 14)}%` }}
+                      title={`${lang === "ru" ? meta.ru : meta.en}: ${seg.count}`}
+                    >
+                      <span className="mono">{seg.count}</span>
+                    </div>
+                  );
+                })}
+              </div>
+
+              <div className="cl-breakdown-legend">
+                {vis.segments.map((seg, sIdx) => {
+                  const meta = categoryMeta(seg.category);
+                  return (
+                    <div key={`${key}-leg-${sIdx}`} className="cl-breakdown-item">
+                      <span className={`cl-bullet-dot cl-bullet-${seg.category}`} aria-hidden="true" />
+                      <span className="cl-breakdown-cat">{lang === "ru" ? meta.ru : meta.en}</span>
+                      <span className="mono cl-breakdown-num">{seg.count}</span>
+                      {seg.detail && (
+                        <span className="cl-breakdown-detail">
+                          · {lang === "ru" ? seg.detail.ru : seg.detail.en}
+                        </span>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          );
+        }
+
+        if (vis.kind === "flow") {
+          return (
+            <div key={key} className="cl-vis-card cl-vis-flow" data-testid={`changelog-vis-flow-${entryId}`}>
+              <div className="cl-vis-head">
+                <div>
+                  <div className="cl-vis-title">{lang === "ru" ? vis.title.ru : vis.title.en}</div>
+                  {vis.subtitle && (
+                    <div className="cl-vis-sub">{lang === "ru" ? vis.subtitle.ru : vis.subtitle.en}</div>
+                  )}
+                </div>
+              </div>
+
+              <div className="cl-flow-track" role="list" aria-label={lang === "ru" ? vis.title.ru : vis.title.en}>
+                {vis.steps.map((step, sIdx) => (
+                  <div key={`${key}-step-${sIdx}`} className="cl-flow-item" role="listitem">
+                    <div className={`cl-flow-node cl-flow-tone-${step.tone ?? "info"}`}>
+                      <div className="cl-flow-label">{lang === "ru" ? step.label.ru : step.label.en}</div>
+                      {step.value && <div className="cl-flow-val mono">{step.value}</div>}
+                      {step.detail && (
+                        <div className="cl-flow-detail">{lang === "ru" ? step.detail.ru : step.detail.en}</div>
+                      )}
+                    </div>
+                    {sIdx < vis.steps.length - 1 && (
+                      <span className="cl-flow-arrow" aria-hidden="true">
+                        →
+                      </span>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+          );
+        }
+
+        return (
+          <div key={key} className="cl-vis-card cl-vis-comp" data-testid={`changelog-vis-comparison-${entryId}`}>
+            <div className="cl-vis-head">
+              <div>
+                <div className="cl-vis-title">{lang === "ru" ? vis.title.ru : vis.title.en}</div>
+                {vis.subtitle && (
+                  <div className="cl-vis-sub">{lang === "ru" ? vis.subtitle.ru : vis.subtitle.en}</div>
+                )}
+              </div>
+            </div>
+
+            <div className="cl-comp-list">
+              {vis.rows.map((row, rIdx) => {
+                const beforeW = Math.min(100, Math.max(4, row.beforePct));
+                const afterW = Math.min(100, Math.max(3, row.afterPct));
+                return (
+                  <div key={`${key}-row-${rIdx}`} className="cl-comp-row">
+                    <div className="cl-comp-row-head">
+                      <span className="cl-comp-label">{lang === "ru" ? row.label.ru : row.label.en}</span>
+                      <span className="cl-comp-vals mono">
+                        <span className="cl-comp-before">{row.beforeLabel}</span>
+                        <span className="cl-comp-sep" aria-hidden="true">
+                          →
+                        </span>
+                        <span className={`cl-comp-after cl-tone-${row.tone ?? "ok"}`}>{row.afterLabel}</span>
+                        <span className={`cl-comp-delta cl-delta-${row.tone ?? "ok"}`}>
+                          {lang === "ru" ? row.deltaLabel.ru : row.deltaLabel.en}
+                        </span>
+                      </span>
+                    </div>
+                    <div className="cl-comp-bars" aria-hidden="true">
+                      <div className="cl-comp-track">
+                        <div className="cl-comp-bar cl-comp-bar-before" style={{ width: `${beforeW}%` }} />
+                      </div>
+                      <div className="cl-comp-track">
+                        <div
+                          className={`cl-comp-bar cl-comp-bar-after cl-bar-${row.tone ?? "ok"}`}
+                          style={{ width: `${afterW}%` }}
+                        />
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
 }
 
 function ReleaseVelocityChart({
@@ -76,27 +273,46 @@ function ReleaseVelocityChart({
   onSelectDay: (pt: DailyVelocityPoint) => void;
 }) {
   const { lang, t } = useLang();
-  const [hoveredIdx, setHoveredIdx] = useState<number>(DAILY_VELOCITY.length - 1);
+  const [showAllDays, setShowAllDays] = useState(false);
+  const canToggleWindow = DAILY_VELOCITY.length > MAX_VELOCITY_BARS;
+  const visiblePoints = useMemo(
+    () =>
+      !showAllDays && canToggleWindow
+        ? DAILY_VELOCITY.slice(-MAX_VELOCITY_BARS)
+        : DAILY_VELOCITY,
+    [showAllDays, canToggleWindow],
+  );
+  const [hoveredDate, setHoveredDate] = useState<string>(
+    DAILY_VELOCITY[DAILY_VELOCITY.length - 1]?.date ?? "",
+  );
   const maxTotal = useMemo(
-    () => Math.max(...DAILY_VELOCITY.map((d) => d.prs + d.devWaves), 1),
-    [],
+    () => Math.max(...visiblePoints.map((d) => d.prs + d.devWaves), 1),
+    [visiblePoints],
   );
 
-  const activePoint = DAILY_VELOCITY[hoveredIdx] ?? DAILY_VELOCITY[DAILY_VELOCITY.length - 1];
-  const svgW = 540;
+  const activePoint =
+    visiblePoints.find((p) => p.date === hoveredDate) ??
+    visiblePoints[visiblePoints.length - 1];
+  const dayCount = visiblePoints.length;
+  const firstPoint = visiblePoints[0];
+  const lastPoint = visiblePoints[visiblePoints.length - 1];
+  const svgW = Math.max(540, dayCount * 28);
   const svgH = 88;
   const padX = 12;
   const padTop = 10;
   const padBottom = 20;
   const chartH = svgH - padTop - padBottom;
-  const slotW = (svgW - padX * 2) / DAILY_VELOCITY.length;
-  const barW = Math.max(14, slotW - 10);
+  const slotW = (svgW - padX * 2) / Math.max(1, dayCount);
+  const barW = Math.min(28, Math.max(10, slotW - 8));
 
   return (
     <div className="cl-velocity-card" data-testid="changelog-velocity-chart">
       <div className="cl-velocity-header">
         <span className="cl-eyebrow">
-          {t("13-DAY BUILD VELOCITY", "ТЕМП РАЗРАБОТКИ ЗА 13 ДНЕЙ")}
+          {t(
+            `${dayCount}-DAY BUILD VELOCITY`,
+            `ТЕМП РАЗРАБОТКИ ЗА ${dayCount} ${ruPlural(dayCount, "ДЕНЬ", "ДНЯ", "ДНЕЙ")}`,
+          )}
         </span>
         <span className="cl-velocity-legend">
           <span className="cl-legend-item">
@@ -107,6 +323,17 @@ function ReleaseVelocityChart({
             <span className="cl-legend-dot cl-dot-dev" />
             {t("v2 / dev waves", "Волны v2 / dev")}
           </span>
+          {canToggleWindow && (
+            <button
+              type="button"
+              className="cl-rail-clear mono"
+              onClick={() => setShowAllDays((prev) => !prev)}
+            >
+              {showAllDays
+                ? t(`Last ${MAX_VELOCITY_BARS}d`, `Посл. ${MAX_VELOCITY_BARS}д`)
+                : t(`All ${DAILY_VELOCITY.length}d`, `Все ${DAILY_VELOCITY.length}д`)}
+            </button>
+          )}
         </span>
       </div>
 
@@ -115,8 +342,8 @@ function ReleaseVelocityChart({
         className="cl-velocity-svg"
         role="img"
         aria-label={t(
-          "Daily release velocity from Nov 26 to Dec 8",
-          "График релизов по дням с 26 ноября по 8 декабря",
+          `Daily release velocity from ${firstPoint?.shortLabel ?? ""} to ${lastPoint?.shortLabel ?? ""}`,
+          `График релизов по дням с ${firstPoint ? formatReleaseDate(firstPoint.date, "ru") : ""} по ${lastPoint ? formatReleaseDate(lastPoint.date, "ru") : ""}`,
         )}
       >
         <line
@@ -137,7 +364,7 @@ function ReleaseVelocityChart({
           strokeWidth="1"
         />
 
-        {DAILY_VELOCITY.map((pt, idx) => {
+        {visiblePoints.map((pt, idx) => {
           const total = pt.prs + pt.devWaves;
           const totalH = Math.max(4, (total / maxTotal) * chartH);
           const prH = total > 0 ? (pt.prs / total) * totalH : 0;
@@ -145,9 +372,9 @@ function ReleaseVelocityChart({
           const x = padX + idx * slotW + (slotW - barW) / 2;
           const prY = padTop + chartH - prH;
           const devY = prY - devH;
-          const isHovered = idx === hoveredIdx;
+          const isHovered = pt.date === activePoint?.date;
           const isEraMatch = selectedEra === "all" || pt.era === selectedEra;
-          const isLatest = idx === DAILY_VELOCITY.length - 1;
+          const isLatest = pt.date === DAILY_VELOCITY[DAILY_VELOCITY.length - 1]?.date;
 
           return (
             <g
@@ -156,16 +383,16 @@ function ReleaseVelocityChart({
               tabIndex={0}
               role="button"
               aria-label={`${pt.shortLabel}: ${pt.prs} PRs, ${pt.devWaves} dev waves — ${lang === "ru" ? pt.note.ru : pt.note.en}`}
-              onMouseEnter={() => setHoveredIdx(idx)}
-              onFocus={() => setHoveredIdx(idx)}
+              onMouseEnter={() => setHoveredDate(pt.date)}
+              onFocus={() => setHoveredDate(pt.date)}
               onClick={() => {
-                setHoveredIdx(idx);
+                setHoveredDate(pt.date);
                 onSelectDay(pt);
               }}
               onKeyDown={(e) => {
                 if (e.key === "Enter" || e.key === " ") {
                   e.preventDefault();
-                  setHoveredIdx(idx);
+                  setHoveredDate(pt.date);
                   onSelectDay(pt);
                 }
               }}
@@ -223,19 +450,21 @@ function ReleaseVelocityChart({
         })}
       </svg>
 
-      <div className="cl-velocity-readout" aria-live="polite">
-        <span className="mono cl-readout-date">{formatReleaseDate(activePoint.date, lang)}</span>
-        <span className="cl-readout-counts mono">
-          {activePoint.prs > 0 ? `${activePoint.prs} PR` : ""}
-          {activePoint.prs > 0 && activePoint.devWaves > 0 ? " + " : ""}
-          {activePoint.devWaves > 0
-            ? `${activePoint.devWaves} ${t("dev waves", "волн dev")}`
-            : ""}
-        </span>
-        <span className="cl-readout-note">
-          {lang === "ru" ? activePoint.note.ru : activePoint.note.en}
-        </span>
-      </div>
+      {activePoint && (
+        <div className="cl-velocity-readout" aria-live="polite">
+          <span className="mono cl-readout-date">{formatReleaseDate(activePoint.date, lang)}</span>
+          <span className="cl-readout-counts mono">
+            {activePoint.prs > 0 ? `${activePoint.prs} PR` : ""}
+            {activePoint.prs > 0 && activePoint.devWaves > 0 ? " + " : ""}
+            {activePoint.devWaves > 0
+              ? `${activePoint.devWaves} ${t("dev waves", "волн dev")}`
+              : ""}
+          </span>
+          <span className="cl-readout-note">
+            {lang === "ru" ? activePoint.note.ru : activePoint.note.en}
+          </span>
+        </div>
+      )}
     </div>
   );
 }
@@ -276,17 +505,15 @@ export function ChangelogWorkspace({
   }, []);
 
   const eraCounts = useMemo(() => {
-    const map: Record<ChangelogEraId, { milestones: number; prs: number }> = {
-      "v2-waves": { milestones: 0, prs: 0 },
-      "v2-engine": { milestones: 0, prs: 0 },
-      "alpha-expansion": { milestones: 0, prs: 0 },
-      "scale-diagnostics": { milestones: 0, prs: 0 },
-      "live-desk": { milestones: 0, prs: 0 },
-      genesis: { milestones: 0, prs: 0 },
-    };
+    const map = {} as Record<ChangelogEraId, { milestones: number; prs: number }>;
+    for (const era of CHANGELOG_ERAS) {
+      map[era.id] = { milestones: 0, prs: 0 };
+    }
     for (const entry of CHANGELOG_ENTRIES) {
-      map[entry.era].milestones += 1;
-      map[entry.era].prs += entry.prs.length + (entry.commits?.length ?? 0);
+      const bucket = map[entry.era];
+      if (!bucket) continue;
+      bucket.milestones += 1;
+      bucket.prs += entry.prs.length + (entry.commits?.length ?? 0);
     }
     return map;
   }, []);
@@ -343,7 +570,8 @@ export function ChangelogWorkspace({
                 {t("LIVE BUILD", "АКТИВНЫЙ БИЛД")} · {shortSha(runningSha)}
               </span>
               <span className="pill pill-info">
-                {TOTAL_TRACKED_PRS} {t("Merged PRs", "Слитых PR")} · 6 {t("Eras", "Эпох")}
+                {fmtInt(TOTAL_TRACKED_PRS)} {t("Merged PRs", "Слитых PR")} · {CHANGELOG_ERAS.length}{" "}
+                {t("Eras", ruPlural(CHANGELOG_ERAS.length, "Эпоха", "Эпохи", "Эпох"))}
               </span>
             </div>
 
@@ -352,26 +580,26 @@ export function ChangelogWorkspace({
             </h2>
             <p className="cl-hero-lead">
               {t(
-                "A chronological chronicle of every major upgrade — from day-one Genesis to 13 live strategies, 17 venues, 3-plane Architecture v2.2, and Waves 1–3 alpha & speed breakthroughs.",
-                "Хронология развития платформы: от первого запуска до 13 живых стратегий, 17 бирж, 3-контурной архитектуры v2.2 и последних волн роста доходности и скорости.",
+                "A daily chronological chronicle with change visualizations — from day-one Genesis to 14 live strategies, daily Promoted Alpha Pool graduation, 17 venues, 3-plane Architecture v2.2 & Zero-Noise UX.",
+                "Ежедневная хронология развития платформы с визуализацией изменений: от первого запуска до 14 стратегий, ежедневного пула альф с градуацией в Автопилот, 17 бирж, 3-контурной архитектуры v2.2 и Zero-Noise UX.",
               )}
             </p>
 
             <div className="cl-hero-stats">
               <div className="cl-stat-box">
-                <span className="cl-stat-value mono">13</span>
+                <span className="cl-stat-value mono">{fmtInt(CHANGELOG_HERO_METRICS.activeSleeves)}</span>
                 <span className="cl-stat-label">{t("Active Sleeves", "Стратегий")}</span>
               </div>
               <div className="cl-stat-box">
-                <span className="cl-stat-value mono">17</span>
+                <span className="cl-stat-value mono">{fmtInt(CHANGELOG_HERO_METRICS.venues)}</span>
                 <span className="cl-stat-label">{t("CEX & DEX Venues", "Бирж в радаре")}</span>
               </div>
               <div className="cl-stat-box">
-                <span className="cl-stat-value mono">12</span>
+                <span className="cl-stat-value mono">{fmtInt(CHANGELOG_HERO_METRICS.invariants)}</span>
                 <span className="cl-stat-label">{t("Quant Invariants", "Инвариантов Doctor")}</span>
               </div>
               <div className="cl-stat-box">
-                <span className="cl-stat-value mono">2,745</span>
+                <span className="cl-stat-value mono">{fmtInt(CHANGELOG_HERO_METRICS.automatedTests)}</span>
                 <span className="cl-stat-label">{t("Automated Tests", "Автотестов")}</span>
               </div>
             </div>
@@ -634,6 +862,10 @@ export function ChangelogWorkspace({
                               </div>
                             ))}
                           </div>
+                        )}
+
+                        {entry.visuals && entry.visuals.length > 0 && (
+                          <EntryVisualDeck entryId={entry.id} visuals={entry.visuals} />
                         )}
 
                         <ul className="cl-bullets">
