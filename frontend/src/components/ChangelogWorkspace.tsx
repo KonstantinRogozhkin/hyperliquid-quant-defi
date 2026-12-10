@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { type CSSProperties, useMemo, useState } from "react";
 import {
   CHANGELOG_CATEGORIES,
   CHANGELOG_ENTRIES,
@@ -70,7 +70,15 @@ function entryMatchesQuery(entry: ChangelogEntry, rawQuery: string): { matched: 
     if (vis.kind === "flow") {
       return [
         ...base,
-        ...vis.steps.flatMap((s) => [s.label.en, s.label.ru, s.value ?? "", s.detail?.en ?? "", s.detail?.ru ?? ""]),
+        ...vis.steps.flatMap((s) => {
+          const valParts =
+            typeof s.value === "string"
+              ? [s.value]
+              : s.value
+                ? [s.value.en, s.value.ru]
+                : [];
+          return [s.label.en, s.label.ru, ...valParts, s.detail?.en ?? "", s.detail?.ru ?? ""];
+        }),
       ];
     }
     if (vis.kind === "comparison") {
@@ -145,11 +153,16 @@ function EntryVisualDeck({ entryId, visuals }: { entryId: string; visuals: Chang
                 {vis.segments.map((seg, sIdx) => {
                   const pct = Math.max(6, Math.round((Math.max(0, seg.count) / total) * 100));
                   const meta = categoryMeta(seg.category);
+                  const segStyle = {
+                    flexGrow: Math.max(1, seg.count),
+                    minWidth: `${Math.min(pct, 14)}%`,
+                    "--cl-idx": sIdx,
+                  } as CSSProperties;
                   return (
                     <div
                       key={`${key}-seg-${sIdx}`}
                       className={`cl-breakdown-seg cl-seg-${seg.category}`}
-                      style={{ flexGrow: Math.max(1, seg.count), minWidth: `${Math.min(pct, 14)}%` }}
+                      style={segStyle}
                       title={`${lang === "ru" ? meta.ru : meta.en}: ${seg.count}`}
                     >
                       <span className="mono">{seg.count}</span>
@@ -192,22 +205,33 @@ function EntryVisualDeck({ entryId, visuals }: { entryId: string; visuals: Chang
               </div>
 
               <div className="cl-flow-track" role="list" aria-label={lang === "ru" ? vis.title.ru : vis.title.en}>
-                {vis.steps.map((step, sIdx) => (
-                  <div key={`${key}-step-${sIdx}`} className="cl-flow-item" role="listitem">
-                    <div className={`cl-flow-node cl-flow-tone-${step.tone ?? "info"}`}>
-                      <div className="cl-flow-label">{lang === "ru" ? step.label.ru : step.label.en}</div>
-                      {step.value && <div className="cl-flow-val mono">{step.value}</div>}
-                      {step.detail && (
-                        <div className="cl-flow-detail">{lang === "ru" ? step.detail.ru : step.detail.en}</div>
+                {vis.steps.map((step, sIdx) => {
+                  const stepVal =
+                    typeof step.value === "string"
+                      ? step.value
+                      : step.value
+                        ? lang === "ru"
+                          ? step.value.ru
+                          : step.value.en
+                        : null;
+                  const itemStyle = { "--cl-idx": sIdx } as CSSProperties;
+                  return (
+                    <div key={`${key}-step-${sIdx}`} className="cl-flow-item" role="listitem" style={itemStyle}>
+                      <div className={`cl-flow-node cl-flow-tone-${step.tone ?? "info"}`}>
+                        <div className="cl-flow-label">{lang === "ru" ? step.label.ru : step.label.en}</div>
+                        {stepVal && <div className="cl-flow-val mono">{stepVal}</div>}
+                        {step.detail && (
+                          <div className="cl-flow-detail">{lang === "ru" ? step.detail.ru : step.detail.en}</div>
+                        )}
+                      </div>
+                      {sIdx < vis.steps.length - 1 && (
+                        <span className="cl-flow-arrow" aria-hidden="true">
+                          →
+                        </span>
                       )}
                     </div>
-                    {sIdx < vis.steps.length - 1 && (
-                      <span className="cl-flow-arrow" aria-hidden="true">
-                        →
-                      </span>
-                    )}
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             </div>
           );
@@ -228,8 +252,9 @@ function EntryVisualDeck({ entryId, visuals }: { entryId: string; visuals: Chang
               {vis.rows.map((row, rIdx) => {
                 const beforeW = Math.min(100, Math.max(4, row.beforePct));
                 const afterW = Math.min(100, Math.max(3, row.afterPct));
+                const rowStyle = { "--cl-idx": rIdx } as CSSProperties;
                 return (
-                  <div key={`${key}-row-${rIdx}`} className="cl-comp-row">
+                  <div key={`${key}-row-${rIdx}`} className="cl-comp-row" style={rowStyle}>
                     <div className="cl-comp-row-head">
                       <span className="cl-comp-label">{lang === "ru" ? row.label.ru : row.label.en}</span>
                       <span className="cl-comp-vals mono">
@@ -580,8 +605,8 @@ export function ChangelogWorkspace({
             </h2>
             <p className="cl-hero-lead">
               {t(
-                "A daily chronological chronicle with change visualizations — from day-one Genesis to 14 live strategies, daily Promoted Alpha Pool graduation, 17 venues, 3-plane Architecture v2.2 & Zero-Noise UX.",
-                "Ежедневная хронология развития платформы с визуализацией изменений: от первого запуска до 14 стратегий, ежедневного пула альф с градуацией в Автопилот, 17 бирж, 3-контурной архитектуры v2.2 и Zero-Noise UX.",
+                "Daily progress summary written in plain business language with visual highlights — tracking profitability, risk protection, speed, and usability across 14 live strategies and 17 exchanges.",
+                "Ежедневная хронология развития платформы простым и понятным языком с наглядной визуализацией: рост доходности, защита капитала, скорость работы и удобство отчётности по 14 стратегиям и 17 биржам.",
               )}
             </p>
 
