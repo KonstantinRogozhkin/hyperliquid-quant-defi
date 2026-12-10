@@ -1,0 +1,271 @@
+import { render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it, vi } from "vitest";
+import { StrategyPipelineWorkspace } from "../components/StrategyPipelineWorkspace";
+import { LangProvider } from "../i18n";
+import { pathToRoute, routeToPath } from "../routes";
+import type { OverviewPayload, PromotedAlphaPoolSummary } from "../types";
+
+function makePoolSummary(overrides: Partial<PromotedAlphaPoolSummary> = {}): PromotedAlphaPoolSummary {
+  return {
+    schema: "hl_promoted_alpha_pool_summary_v1",
+    source: "live_pool_summary",
+    updated_at_utc: "2026-12-10T16:12:01Z",
+    last_replenished_date_utc: "2026-12-10",
+    registry_updated_at_utc: "2026-12-10T15:29:47Z",
+    total_models: 3,
+    active_models: 2,
+    capital_eligible_models: 2,
+    shadow_isolated_from_capital: false,
+    quarantined_models: 1,
+    retired_models: 0,
+    tier_counts: { shadow: 2, sandbox: 0, core: 0 },
+    internal_netting_pct: 47.38,
+    integrity_errors: [],
+    sleeve_equity_usd: 49685.95,
+    sleeve_total_return_pct: -0.6281,
+    graduation: {
+      stage: "shadow",
+      stage_code: 0,
+      cap_weight: 0,
+      cap_weight_pct: 0,
+      autopilot_actual_weight_pct: 0,
+      autopilot_target_weight_pct: 0,
+      active_models: 2,
+      sandbox_or_core_active_models: 0,
+      core_active_models: 0,
+      quarantined_models: 1,
+      sleeve_live_hours: 17,
+      sleeve_sharpe: null,
+      trailing_dd_pct: 1.2287,
+      net_btc_beta: 0.0007,
+      equity_usd: 49685.95,
+      starting_capital_usd: 50000,
+      positions_count: 20,
+      next_stage: "sandbox",
+      next_stage_cap_weight_pct: 6,
+      progress_pct: 35.4,
+      blocking_reasons: [
+        "sandbox_models:0<2",
+        "equity_not_above_start",
+        "live_hours:17.0h<48h",
+        "clean_obs:17<36",
+        "sharpe_unavailable",
+      ],
+      sandbox_thresholds: {
+        cap_weight_pct: 6,
+        min_active_models: 3,
+        min_models: 2,
+        min_hours: 48,
+        min_sharpe: 0.5,
+        max_dd_pct: 4,
+        max_abs_btc_beta: 0.2,
+      },
+      core_thresholds: {
+        cap_weight_pct: 15,
+        min_active_models: 3,
+        min_models: 3,
+        min_hours: 168,
+        min_sharpe: 1,
+        max_dd_pct: 3.5,
+        max_abs_btc_beta: 0.15,
+      },
+    },
+    models: [
+      {
+        public_id: "hl_3c17009a",
+        name: "persistent_crowding_carry_v5",
+        direction: "funding_shock",
+        registry_tier: "shadow",
+        effective_tier: "shadow",
+        stage_verified: "forward_1d_passed",
+        promoted_at_utc: "2026-12-09T20:57:00Z",
+        code_sha256: "11da83f046ae",
+        status: "active",
+        quarantined: false,
+        quarantine_reason: null,
+        active_signal: true,
+        ensemble_share: 0.5,
+        live_hours: 18,
+        live_total_return_pct: 1.065,
+        live_max_dd_pct: -0.5935,
+        live_sharpe: null,
+        live_btc_corr: 0.04,
+        t0_stressed_sharpe: 2.736,
+        t0_lag1h_sharpe: 2.6271,
+        oou_stressed_sharpe: 3.1988,
+        novelty_deg: 71.6,
+      },
+      {
+        public_id: "hl_dad9f373",
+        name: "resmom_trend_pullback_v3",
+        direction: "residual_momentum",
+        registry_tier: "shadow",
+        effective_tier: "shadow",
+        stage_verified: "forward_7d_passed",
+        promoted_at_utc: "2026-12-10T02:32:50Z",
+        code_sha256: "002b9bc98e3d",
+        status: "active",
+        quarantined: false,
+        quarantine_reason: null,
+        active_signal: true,
+        ensemble_share: 0.5,
+        live_hours: 4,
+        live_total_return_pct: 0.24,
+        live_max_dd_pct: -0.18,
+        live_sharpe: null,
+        live_btc_corr: -0.02,
+        t0_stressed_sharpe: 2.14,
+        t0_lag1h_sharpe: 2.5,
+        oou_stressed_sharpe: 3.97,
+        novelty_deg: 65.9,
+      },
+      {
+        public_id: "hl_bad00001",
+        name: "broken_drift_model_v1",
+        direction: "xs_reversal",
+        registry_tier: "shadow",
+        effective_tier: "shadow",
+        stage_verified: "forward_1d_passed",
+        promoted_at_utc: "2026-12-08T10:00:00Z",
+        code_sha256: "deadbeef1234",
+        status: "quarantined",
+        quarantined: true,
+        quarantine_reason: "live_max_dd_breach(-6.4%)",
+        active_signal: false,
+        ensemble_share: 0,
+        live_hours: 76,
+        live_total_return_pct: -5.8,
+        live_max_dd_pct: -6.4,
+        live_sharpe: -0.8,
+        live_btc_corr: 0.31,
+        t0_stressed_sharpe: 1.5,
+        t0_lag1h_sharpe: 1.4,
+        oou_stressed_sharpe: 1.8,
+        novelty_deg: 51.2,
+      },
+    ],
+    ...overrides,
+  };
+}
+
+function makeOverview(pool: PromotedAlphaPoolSummary | null = makePoolSummary()): OverviewPayload {
+  return {
+    generated_at_utc: "2026-12-10T16:12:30Z",
+    promoted_alpha_pool_summary: pool,
+  } as unknown as OverviewPayload;
+}
+
+describe("StrategyPipelineWorkspace", () => {
+  it("maps /strategies/pipeline and /pipeline routes cleanly", () => {
+    expect(routeToPath({ workspace: "pipeline" })).toBe("/strategies/pipeline");
+    expect(pathToRoute("/strategies/pipeline")).toEqual({ workspace: "pipeline" });
+    expect(pathToRoute("/pipeline")).toEqual({ workspace: "pipeline" });
+    expect(pathToRoute("/lab/pipeline")).toEqual({ workspace: "pipeline" });
+  });
+
+  it("renders 7-stage 0->Prod schematic, live telemetry with Zero-Noise formatting, and interactive stage inspector", async () => {
+    window.localStorage.setItem("hl_desk_lang", "en");
+    const user = userEvent.setup();
+    const onNavigate = vi.fn();
+
+    render(
+      <LangProvider>
+        <StrategyPipelineWorkspace data={makeOverview()} proMode={false} onNavigate={onNavigate} />
+      </LangProvider>,
+    );
+
+    const root = screen.getByTestId("strategy-pipeline-workspace");
+    expect(within(root).getByTestId("pipeline-stage-pill")).toHaveTextContent("Shadow (0%)");
+
+    // Zero-noise formatting: exact U+202F narrow no-break space ($49\u202F686), no pennies, 35% progress
+    const metrics = within(root).getByTestId("pipeline-hero-metrics");
+    expect(metrics.textContent).toContain("$49\u202F686");
+    expect(metrics).toHaveTextContent("-0.63%");
+    expect(metrics).toHaveTextContent("35%");
+    expect(metrics).toHaveTextContent("17h / 48h");
+
+    // All 7 main stages + safety return bar exist
+    for (const id of [
+      "discovery",
+      "t0_novelty",
+      "oos_ladder",
+      "ci_airlock",
+      "shadow",
+      "sandbox",
+      "core",
+      "safety",
+    ]) {
+      expect(screen.getByTestId(`pipeline-stage-${id}`)).toBeInTheDocument();
+    }
+
+    // Default inspector highlights current live stage (Shadow)
+    const inspector = screen.getByTestId("pipeline-stage-inspector");
+    expect(inspector).toHaveTextContent("Shadow Stage");
+
+    // Clicking OOS Hold stage switches inspector content
+    await user.click(screen.getByTestId("pipeline-stage-oos_ladder"));
+    expect(inspector).toHaveTextContent("Real-Time OOS Hold");
+    expect(inspector).toHaveTextContent("Checkpoint 1d (Fail-Closed)");
+    expect(inspector).toHaveTextContent("Checkpoint 7d (144h OOS)");
+
+    // Clicking Safety Loop switches inspector to auto-quarantine triggers
+    await user.click(screen.getByTestId("pipeline-stage-safety"));
+    expect(inspector).toHaveTextContent("Auto-Quarantine & Demotion Loop");
+    expect(inspector).toHaveTextContent("Live Max DD ≥ 6%");
+
+    // Navigation button triggers callback cleanly
+    await user.click(screen.getByRole("button", { name: /Open R&D Pool Table/i }));
+    expect(onNavigate).toHaveBeenCalledWith("lab", "lab");
+  });
+
+  it("filters live strategy roster and displays Strategy Passport with quarantine trigger and PRO metadata", async () => {
+    window.localStorage.setItem("hl_desk_lang", "en");
+    const user = userEvent.setup();
+
+    render(
+      <LangProvider>
+        <StrategyPipelineWorkspace data={makeOverview()} proMode={true} />
+      </LangProvider>,
+    );
+
+    // PRO mode exposes raw blocker codes inside readiness checklist
+    const checklist = screen.getByTestId("pipeline-readiness-checklist");
+    expect(checklist).toHaveTextContent("sandbox_models:0<2");
+    expect(checklist).toHaveTextContent("equity_not_above_start");
+
+    // Clicking a specific model opens its passport with SHA & quarantine alert
+    await user.click(screen.getByTestId("pipeline-model-row-hl_bad00001"));
+    const passport = screen.getByTestId("pipeline-model-passport");
+    expect(passport).toHaveTextContent("broken_drift_model_v1");
+    expect(passport).toHaveTextContent("live_max_dd_breach(-6.4%)");
+    expect(passport).toHaveTextContent("SHA: deadbeef1234");
+
+    // Filtering by Quarantine shows only the quarantined strategy
+    const roster = screen.getByTestId("pipeline-model-roster");
+    await user.click(within(roster).getByRole("button", { name: /Quarantine/i }));
+    expect(screen.getByTestId("pipeline-model-row-hl_bad00001")).toBeInTheDocument();
+    expect(screen.queryByTestId("pipeline-model-row-hl_3c17009a")).not.toBeInTheDocument();
+
+    // Filtering back to All + search narrows to funding shock strategy
+    await user.click(within(roster).getByRole("button", { name: /^All\s*3$/i }));
+    const search = screen.getByRole("searchbox", { name: /Filter models/i });
+    await user.type(search, "crowding");
+    expect(screen.getByTestId("pipeline-model-row-hl_3c17009a")).toBeInTheDocument();
+    expect(screen.queryByTestId("pipeline-model-row-hl_dad9f373")).not.toBeInTheDocument();
+  });
+
+  it("renders cleanly in Russian and handles null/empty pool telemetry without crashing", () => {
+    window.localStorage.setItem("hl_desk_lang", "ru");
+
+    render(
+      <LangProvider>
+        <StrategyPipelineWorkspace data={makeOverview(null)} proMode={false} />
+      </LangProvider>,
+    );
+
+    expect(screen.getByText(/Конвейер стратегий: от идеи 0 → до реального капитала/i)).toBeInTheDocument();
+    expect(screen.getByText(/3-ступенчатая защита капитала/i)).toBeInTheDocument();
+    expect(screen.getByText(/В реестре пока нет промоутированных моделей/i)).toBeInTheDocument();
+  });
+});
