@@ -177,31 +177,32 @@ def build_mm_diagnostics_payload(data_root: Path) -> dict[str, Any]:
                 hip3_full_spreads.append(med_bk_sp)
             else:
                 hypercore_full_spreads.append(med_bk_sp)
-        if not is_paused:
-            raw_lts = csum.get("quote_lifetimes_ms")
-            measured_lts = (
-                sorted(
-                    float(v)
-                    for v in raw_lts
-                    if isinstance(v, (int, float))
-                    and not isinstance(v, bool)
-                    and math.isfinite(float(v))
-                    and float(v) > 0.0
-                )
-                if isinstance(raw_lts, list)
-                else []
+        raw_lts = csum.get("quote_lifetimes_ms")
+        measured_lts = (
+            sorted(
+                float(v)
+                for v in raw_lts
+                if isinstance(v, (int, float))
+                and not isinstance(v, bool)
+                and math.isfinite(float(v))
+                and float(v) > 0.0
             )
-            if measured_lts:
-                n_lt = len(measured_lts)
-                lt_ms: float | None = (
-                    measured_lts[n_lt // 2]
-                    if (n_lt % 2 == 1)
-                    else 0.5 * (measured_lts[n_lt // 2 - 1] + measured_lts[n_lt // 2])
-                )
-            else:
-                lt_ms = _opt_f(csum.get("quote_lifetime_p50_ms"))
-            if lt_ms is not None and lt_ms > 0:
-                lifetimes_sec.append(lt_ms / 1000.0)
+            if isinstance(raw_lts, list)
+            else []
+        )
+        if measured_lts:
+            n_lt = len(measured_lts)
+            lt_ms: float | None = (
+                measured_lts[n_lt // 2]
+                if (n_lt % 2 == 1)
+                else 0.5 * (measured_lts[n_lt // 2 - 1] + measured_lts[n_lt // 2])
+            )
+        else:
+            lt_ms = _opt_f(csum.get("quote_lifetime_p50_ms"))
+        coin_fills = int(_opt_f(csum.get("fills")) or 0)
+        has_quote_placed = _opt_f(csum.get("quote_placed_ms")) is not None
+        if lt_ms is not None and lt_ms > 0 and ((not is_paused) or coin_fills > 0 or has_quote_placed):
+            lifetimes_sec.append(lt_ms / 1000.0)
 
         # Toxicity / arrival calibration window precedence:
         # 1) explicit calibration_window_sec

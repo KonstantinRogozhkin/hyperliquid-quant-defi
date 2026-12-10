@@ -51,7 +51,8 @@ def test_autopilot_yaml_cli_args_exactness_and_env_overrides(monkeypatch: pytest
     assert "--uncertainty-adjusted-payback" in base_args
     assert "--no-alpha-ewma-accelerator" in base_args
     assert "--enable-cta-cov-vol-target" in base_args
-    assert "--no-enforce-readiness-caps" in base_args
+    assert "--enforce-readiness-caps" in base_args
+    assert "--sweep-all-idle-cash" in base_args
     assert "--perf-fee-hurdle-tier0" in base_args
     assert "--enable-dynamic-idle-floor-release" in base_args
     assert "--enable-cusum-alpha-brake" in base_args
@@ -63,7 +64,7 @@ def test_autopilot_yaml_cli_args_exactness_and_env_overrides(monkeypatch: pytest
         "HL_AP_UNCERTAINTY_ADJUSTED_PAYBACK": "false",
         "HL_AP_ENABLE_ALPHA_EWMA_ACCELERATOR": "true",
         "HL_AP_CTA_COV_VOL_TARGET": "0",
-        "HL_AUTOPILOT_ENFORCE_READINESS_CAPS": "yes",
+        "HL_AUTOPILOT_ENFORCE_READINESS_CAPS": "no",
         "HL_AP_PERF_FEE_HURDLE_TIER0": "off",
         "HL_AP_ENABLE_DYNAMIC_IDLE_FLOOR_RELEASE": "0",
         "HL_AP_ENABLE_CUSUM_BRAKE": "false",
@@ -76,7 +77,7 @@ def test_autopilot_yaml_cli_args_exactness_and_env_overrides(monkeypatch: pytest
     assert "--enable-alpha-ewma-accelerator" in ov_args
     assert "--no-alpha-ewma-accelerator" not in ov_args
     assert "--enable-cta-cov-vol-target" not in ov_args  # false_flag is null
-    assert "--enforce-readiness-caps" in ov_args
+    assert "--no-enforce-readiness-caps" in ov_args
     assert "--no-perf-fee-hurdle-tier0" in ov_args
     assert "--no-dynamic-idle-floor-release" in ov_args
     assert "--enable-dynamic-idle-floor-release" not in ov_args

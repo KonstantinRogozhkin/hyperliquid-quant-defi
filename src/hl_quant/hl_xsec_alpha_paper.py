@@ -126,6 +126,7 @@ class XSecAlphaConfig:
     min_active_coins: int = 8
     max_single_coin_weight: float = 0.15  # max |notional| / equity per coin (before gross cap)
     max_effective_coin_weight: float = 0.12  # hardened NAV cap on >=15-coin live baskets & liquidity-scaled tier
+    max_coin_daily_vol_risk_pct: float = 0.015  # max 24h daily 1-sigma vol risk per coin (|w| * vol_24h <= 1.5% NAV)
     max_coin_oi_share: float = 0.01  # never exceed 1% of coin OI
     max_coin_adv_share: float = 0.002  # never exceed 0.2% of 24h ADV
     liquidity_cap_oi_usd: float = 20_000_000.0  # full-weight OI floor ($20M) for liquidity-scaled cap
@@ -737,6 +738,7 @@ def compute_xsec_target_weights(
     var_ratio_raw: dict[str, float] = {}
     betas: dict[str, float] = {"BTC": 1.0}
     vols: dict[str, float] = {}
+    vols_24h_daily: dict[str, float] = {}
     impact_by_coin: dict[str, float] = {}
 
     for raw_coin, ctx in sorted(live_ctxs.items()):
@@ -787,8 +789,11 @@ def compute_xsec_target_weights(
             continue
 
         recent_vol_r = [r for _, r in coin_rets[-lb_vol:]]
+        recent_24h_r = [r for _, r in coin_rets[-24:]]
         vol_h = max(0.002, float(np.std(recent_vol_r))) if len(recent_vol_r) >= 12 else 0.01
-        vols[coin] = vol_h
+        vol_24h_h = max(0.002, float(np.std(recent_24h_r))) if len(recent_24h_r) >= 12 else vol_h
+        vols[coin] = max(vol_h, vol_24h_h)
+        vols_24h_daily[coin] = vol_24h_h * math.sqrt(24.0)
         impact_by_coin[coin] = imp_bps
 
         # Rolling OLS beta vs BTC over trailing beta_lookback_hours
@@ -1100,15 +1105,18 @@ def compute_xsec_target_weights(
         raw_w[c] = score / max(vols.get(c, 0.01), 0.002)
 
     n_elig = len(eligible_coins)
-    per_coin_caps: dict[str, float] = {
-        c: _compute_coin_liquidity_cap(
+    per_coin_caps: dict[str, float] = {}
+    for c in eligible_coins:
+        cap_c_w = _compute_coin_liquidity_cap(
             live_ctxs.get(c),
             cfg=cfg,
             equity_usd=equity_usd,
             n_eligible=n_elig,
         )
-        for c in eligible_coins
-    }
+        v24_d = vols_24h_daily.get(c, 0.0)
+        if cfg.max_coin_daily_vol_risk_pct > 0.0 and v24_d > 1e-6:
+            cap_c_w = min(cap_c_w, float(cfg.max_coin_daily_vol_risk_pct) / v24_d)
+        per_coin_caps[c] = cap_c_w
     eff_max_single_w = min(cfg.max_single_coin_weight, cfg.max_effective_coin_weight) if n_elig >= 15 else cfg.max_single_coin_weight
 
     rl_snap = None
@@ -1241,6 +1249,10 @@ def compute_xsec_target_weights(
         "impact_bps": {c: round(float(impact_by_coin.get(c, 0.0)), 2) for c in target_weights},
         "scores": {c: scores_by_coin[c] for c in target_weights if c in scores_by_coin},
         "vols": {c: round(float(vols.get(c, 0.01)), 6) for c in target_weights},
+        "vols_24h_daily": {
+            c: round(float(vols_24h_daily.get(c, 0.05)), 6)
+            for c in (set(target_weights.keys()) | (set(held_coins or ()) & set(vols_24h_daily.keys())))
+        },
         "rejected": rejected,
     }
     return target_weights, meta
@@ -2203,14 +2215,16 @@ def _suppress_dust_resizes(
     betas: dict[str, float] | None = None,
     frozen_net_beta_usd: float = 0.0,
     max_net_beta: float = 0.0,
+    relative_deadband_frac: float = 0.0,
 ) -> dict[str, float]:
-    """Suppress sub-threshold same-side resize deltas (< min_rebalance_notional_usd) while preserving neutrality.
+    """Suppress sub-threshold same-side resize deltas (< min_rebalance_notional_usd or < relative_deadband_frac) while preserving neutrality.
 
     Never suppresses opens, closes, or sign flips; only snaps tiny same-side adjustments back to held
     notional when doing so keeps dollar and BTC-beta exposure within neutrality limits.
     """
     min_rebal = max(0.0, float(min_rebalance_notional_usd))
-    if min_rebal <= 0.0 or not planned or equity_usd <= 0.0:
+    rel_db = max(0.0, float(relative_deadband_frac))
+    if (min_rebal <= 0.0 and rel_db <= 0.0) or not planned or equity_usd <= 0.0:
         return planned
     out = dict(planned)
     max_net_dollar_usd = max(0.0, float(max_net_dollar_frac)) * float(equity_usd)
@@ -2226,7 +2240,8 @@ def _suppress_dust_resizes(
             continue  # flip or opening from zero -> never suppress
         delta = target_v - cur_v
         abs_d = abs(delta)
-        if 1e-6 < abs_d < min_rebal:
+        eff_thresh = max(min_rebal, rel_db * abs(cur_v))
+        if 1e-6 < abs_d < eff_thresh:
             candidates.append((abs_d, c, cur_v, delta))
 
     if not candidates:
@@ -2985,14 +3000,19 @@ def plan_xsec_alpha_tick_intents(
                 }
                 proj_coin_caps: dict[str, float] = {}
                 n_elig_p = _int_safe(sig_meta.get("eligible_count"), len(planned_targets_map))
+                sig_vols_24h = sig_meta.get("vols_24h_daily") if isinstance(sig_meta.get("vols_24h_daily"), dict) else {}
                 for c in planned_targets_map:
                     c_ctx_p = ctxs.get(c) or {}
-                    cap_c = _compute_coin_liquidity_cap(
+                    cap_c_w_p = _compute_coin_liquidity_cap(
                         c_ctx_p,
                         cfg=cfg,
                         equity_usd=mid_equity,
                         n_eligible=n_elig_p,
-                    ) * mid_equity
+                    )
+                    v24_p = _f(sig_vols_24h.get(c), 0.0)
+                    if cfg.max_coin_daily_vol_risk_pct > 0.0 and v24_p > 1e-6:
+                        cap_c_w_p = min(cap_c_w_p, float(cfg.max_coin_daily_vol_risk_pct) / v24_p)
+                    cap_c = cap_c_w_p * mid_equity
                     if c in spread_capped_coins:
                         cap_c = min(cap_c, spread_capped_coins[c])
                     imp_bps_p = _opt_f(c_ctx_p.get("impact_spread_bps"))
@@ -3043,6 +3063,7 @@ def plan_xsec_alpha_tick_intents(
                     betas=dust_betas,
                     frozen_net_beta_usd=frozen_net_beta_usd,
                     max_net_beta=(cfg.max_post_deadband_net_beta if cfg.btc_beta_neutralize else 0.0),
+                    relative_deadband_frac=min(0.20, max(0.0, float(cfg.relative_no_trade_buffer_frac))),
                 )
             exec_planned_targets = planned_targets_map
             exec_valid_coins = valid_exec_coins

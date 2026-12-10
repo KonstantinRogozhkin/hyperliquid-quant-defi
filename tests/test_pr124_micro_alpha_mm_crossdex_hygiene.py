@@ -232,7 +232,7 @@ def test_pr124_mm_calibration_5s_real_60s_markouts_and_challengers(tmp_path: Pat
     jobs = {j.name: j for j in scheduler.build_job_specs()}
     cal_cmd = jobs["mm_calibration"].build_command(Path("/repo"), tmp_path, False)
     assert cal_cmd[cal_cmd.index("--horizon-sec") + 1] == "5.0"
-    assert cal_cmd[cal_cmd.index("--adverse-horizon-sec") + 1] == "5.0"
+    assert cal_cmd[cal_cmd.index("--adverse-horizon-sec") + 1] == "30.0"
 
     coin = "io:NVDA"
     t0 = 1_796_200_000_000

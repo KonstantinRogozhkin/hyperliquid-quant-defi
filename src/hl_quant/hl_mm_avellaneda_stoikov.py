@@ -6795,15 +6795,15 @@ def run_mm_paper_queue_tick(
             if quote_lifecycle_event and elapsed_q_ms > 0.0:
                 tick_life_ms = min(elapsed_q_ms, 86_400_000.0)
                 hist_lifetimes.append(round(tick_life_ms, 1))
-                next_quote_placed_ms: int | None = ts_ms if has_new_quote else None
+                next_quote_placed_ms: int | None = ts_ms if has_new_quote else (prev_placed_ms if prev_placed_ms > 0 else None)
             elif had_resting_q and has_new_quote and prev_placed_ms > 0:
                 next_quote_placed_ms = prev_placed_ms
             else:
-                next_quote_placed_ms = ts_ms if has_new_quote else None
+                next_quote_placed_ms = ts_ms if has_new_quote else (prev_placed_ms if prev_placed_ms > 0 else None)
             hist_lifetimes = hist_lifetimes[-32:]
             quote_lifetime_p50_ms = (
                 round(float(np.median(hist_lifetimes)), 1)
-                if (hist_lifetimes and (has_new_quote or quote_lifecycle_event))
+                if hist_lifetimes
                 else (
                     round(min(max(50.0, float(coin_params.quote_refresh_ms)), eff_max_age_ms), 1)
                     if has_new_quote
@@ -8094,7 +8094,13 @@ async def run_mm_paper_ws_loop(
             "quote_lifetime_p50_ms": quote_lifetime_p50_ms,
             "quote_lifetimes_ms": list(lifetimes_by_coin[coin][-32:]),
             "quote_placed_ms": (
-                int(resting_quotes[coin]["placed_ms"]) if coin in resting_quotes else None
+                int(resting_quotes[coin]["placed_ms"])
+                if coin in resting_quotes
+                else (
+                    int(prev_s["quote_placed_ms"])
+                    if isinstance(prev_s.get("quote_placed_ms"), (int, float)) and int(prev_s["quote_placed_ms"]) > 0
+                    else None
+                )
             ),
             "lead_pull_saved_bps": new_saved_bps,
             "avg_half_spread_bps": round(eff_fill_sp_bps, 2),

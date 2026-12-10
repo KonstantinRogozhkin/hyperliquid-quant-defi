@@ -91,18 +91,18 @@ def test_scheduler_explicitly_passes_no_enforce_readiness_caps_and_new_flags(
     jobs = {j.name: j for j in build_job_specs()}
 
     ap_cmd = jobs["autopilot_allocator"].build_command(Path("/app"), tmp_path, False)
-    assert "--no-enforce-readiness-caps" in ap_cmd
-    assert "--enforce-readiness-caps" not in ap_cmd
+    assert "--enforce-readiness-caps" in ap_cmd
+    assert "--no-enforce-readiness-caps" not in ap_cmd
     assert "--perf-fee-hurdle-tier0" in ap_cmd
     assert "--reserve-to-alpha-gain-horizon-days" in ap_cmd and "14.0" in ap_cmd
     assert "--unhedged-hlp-reserve-cap" in ap_cmd
     assert ap_cmd[ap_cmd.index("--unhedged-hlp-reserve-cap") + 1] == "0.05"
 
-    monkeypatch.setenv("HL_AUTOPILOT_ENFORCE_READINESS_CAPS", "true")
+    monkeypatch.setenv("HL_AUTOPILOT_ENFORCE_READINESS_CAPS", "false")
     monkeypatch.setenv("HL_AP_PERF_FEE_HURDLE_TIER0", "false")
     ap_cmd_en = jobs["autopilot_allocator"].build_command(Path("/app"), tmp_path, False)
-    assert "--enforce-readiness-caps" in ap_cmd_en
-    assert "--no-enforce-readiness-caps" not in ap_cmd_en
+    assert "--no-enforce-readiness-caps" in ap_cmd_en
+    assert "--enforce-readiness-caps" not in ap_cmd_en
     assert "--no-perf-fee-hurdle-tier0" in ap_cmd_en
 
     # Verify Typer actually parses --no-enforce-readiness-caps and --perf-fee-hurdle-tier0 into AutopilotConfig

@@ -808,16 +808,28 @@ def _evaluate_candidate_full(
         )
         entry_fixed_apr = round(passive_mid, 4)
 
-    min_edge_for_venue = (
+    eff_mr = _effective_market_margin_ratio(mkt, cfg)
+    raw_min_edge_for_venue = (
         float(cfg.cex_min_entry_edge_apr_pct)
         if (is_cex_solo and cfg.cex_min_entry_edge_apr_pct is not None)
         else float(cfg.min_entry_edge_apr_pct)
     )
-    eff_hurdle = (
-        min_edge_for_venue
-        if (is_cex_solo and cfg.cex_min_entry_edge_apr_pct is not None)
-        else max(hurdle, min_edge_for_venue)
-    )
+    if cfg.use_market_margin_ratio and raw_min_edge_for_venue > 0.0 and eff_mr < float(cfg.collateral_margin_ratio):
+        # Evaluate hurdle relative to locked collateral margin (eff_mr already includes 3x VM buffer)
+        # rather than full unlevered YU notional, preserving fee amortization + Tier-0 ROE excess.
+        amort_cost_apr = (rt_cost_bps / 100.0) * (365.0 / max(days, 1.0))
+        req_roe_apr = float(tier0_apr_pct) + max(0.0, float(cfg.min_locked_roe_excess_over_tier0_pct))
+        margin_hurdle_edge = eff_mr * req_roe_apr + amort_cost_apr
+        scaled_edge = raw_min_edge_for_venue * (eff_mr / max(float(cfg.collateral_margin_ratio), 0.25))
+        min_edge_for_venue = min(raw_min_edge_for_venue, max(0.75, margin_hurdle_edge, scaled_edge))
+        eff_hurdle = min_edge_for_venue
+    else:
+        min_edge_for_venue = raw_min_edge_for_venue
+        eff_hurdle = (
+            min_edge_for_venue
+            if (is_cex_solo and cfg.cex_min_entry_edge_apr_pct is not None)
+            else max(hurdle, min_edge_for_venue)
+        )
     if best_side is None or best_edge <= 0.0:
         if short_blocked_by_baseline and raw_best_edge is not None:
             det_str = f"edge={raw_best_edge:+.2f}%(short_below_baseline)<hurdle={eff_hurdle:.2f}%"
@@ -837,7 +849,6 @@ def _evaluate_candidate_full(
     expected_net_spread_apr_frac = best_edge / 100.0
     min_payback_hours = (rt_cost_frac / expected_net_spread_apr_frac) * HOURS_PER_YEAR if expected_net_spread_apr_frac > 1e-9 else math.inf
     breakeven_days = min_payback_hours / 24.0
-    eff_mr = _effective_market_margin_ratio(mkt, cfg)
     gross_locked_roe_apr_pct = best_edge / max(eff_mr, 1e-6)
     spread_abs = (
         min(abs(float(entry_fixed_apr) - floating_apr), abs(float(entry_fixed_apr) - ref_float))

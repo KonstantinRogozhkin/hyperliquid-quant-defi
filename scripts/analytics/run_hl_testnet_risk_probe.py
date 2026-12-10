@@ -119,19 +119,42 @@ def main(
     )
     eff_stat_arb_state = hwm_state.parent / "hl_stat_arb_paper" / "state.json"
     eff_spot_perp_state = hwm_state.parent / "hl_spot_perp_paper" / "state.json"
+    eff_xs_fshock_state = hwm_state.parent / "hl_xs_funding_shock_paper" / "state.json"
+    eff_xs_fvr_state = hwm_state.parent / "hl_xs_funding_vr_paper" / "state.json"
+    eff_micro_alpha_state = hwm_state.parent / "hl_micro_alpha_paper" / "state.json"
+    eff_xs_meta_state = hwm_state.parent / "hl_xs_meta_combiner" / "state.json"
     target_weights: dict[str, float] | None = None
-    if eff_metamodel_state.is_file() or eff_stat_arb_state.is_file() or eff_spot_perp_state.is_file():
+    if any(
+        p.is_file()
+        for p in (
+            eff_metamodel_state,
+            eff_stat_arb_state,
+            eff_spot_perp_state,
+            eff_xs_fshock_state,
+            eff_xs_fvr_state,
+            eff_micro_alpha_state,
+            eff_xs_meta_state,
+        )
+    ):
         try:
             eff_src = ex.resolve_effective_signal_source(
                 eff_metamodel_state,
                 stat_arb_state_json=eff_stat_arb_state,
                 spot_perp_state_json=eff_spot_perp_state,
+                xs_funding_shock_state_json=eff_xs_fshock_state,
+                xs_funding_vr_state_json=eff_xs_fvr_state,
+                micro_alpha_state_json=eff_micro_alpha_state,
+                xs_meta_combiner_state_json=eff_xs_meta_state,
             )
             raw_targets = ex.resolve_executor_target_weights(
                 eff_metamodel_state,
                 None,
                 stat_arb_state_json=eff_stat_arb_state,
                 spot_perp_state_json=eff_spot_perp_state,
+                xs_funding_shock_state_json=eff_xs_fshock_state,
+                xs_funding_vr_state_json=eff_xs_fvr_state,
+                micro_alpha_state_json=eff_micro_alpha_state,
+                xs_meta_combiner_state_json=eff_xs_meta_state,
             )
             if raw_targets is not None:
                 def _filter_probe_weights(w_map: dict[str, float]) -> dict[str, float]:
