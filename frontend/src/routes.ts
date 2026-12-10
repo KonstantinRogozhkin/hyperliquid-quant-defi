@@ -26,6 +26,8 @@ export function routeToPath(route: DeskRoute): string {
       return "/markets/spreads";
     case "strategies":
       return route.sub === "guide" ? "/strategies/guide" : "/strategies";
+    case "pipeline":
+      return "/strategies/pipeline";
     case "analytics":
       return "/analytics";
     case "lab":
@@ -78,6 +80,10 @@ export function pathToRoute(pathname: string): DeskRoute {
       return { workspace: "strategies", sub: "showcase" };
     case "/strategies/guide":
       return { workspace: "strategies", sub: "guide" };
+    case "/strategies/pipeline":
+    case "/pipeline":
+    case "/lab/pipeline":
+      return { workspace: "pipeline" };
     case "/analytics":
     case "/strategies/analytics":
       return { workspace: "analytics" };

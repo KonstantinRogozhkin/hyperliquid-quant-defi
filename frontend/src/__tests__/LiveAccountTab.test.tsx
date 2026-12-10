@@ -259,9 +259,9 @@ describe("4-Workspace UX v2, Simple/PRO mode & MetaMask SIWE", () => {
 
     await screen.findByText(/Updated:/i);
 
-    // Sidebar exposes grouped human-centric navigation (Overview, Portfolio, Markets, Strategies, Tools)
+    // Sidebar exposes grouped human-centric navigation (Overview, Portfolio, Markets, Strategies incl. Pipeline, Tools)
     const nav = screen.getByRole("navigation", { name: /Dashboard sections/i });
-    expect(within(nav).getAllByRole("button")).toHaveLength(11);
+    expect(within(nav).getAllByRole("button")).toHaveLength(12);
     expect(screen.getByTestId("home-workspace")).toBeInTheDocument();
 
     // Zero /api/v1/live/* or /api/v1/auth/* calls while viewing Home Overview — except the single

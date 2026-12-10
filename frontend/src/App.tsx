@@ -46,6 +46,9 @@ const PortfolioWorkspace = lazy(() =>
 const StrategiesWorkspace = lazy(() =>
   import("./components/StrategiesWorkspace").then((m) => ({ default: m.StrategiesWorkspace })),
 );
+const StrategyPipelineWorkspace = lazy(() =>
+  import("./components/StrategyPipelineWorkspace").then((m) => ({ default: m.StrategyPipelineWorkspace })),
+);
 const StrategyDetailModal = lazy(() =>
   import("./components/StrategyDetailModal").then((m) => ({ default: m.StrategyDetailModal })),
 );
@@ -144,6 +147,7 @@ const NAV_GROUPS: NavGroupDef[] = [
     ru: "Стратегии",
     items: [
       { id: "strategies", icon: "🤖", en: "Strategy Catalog", ru: "Каталог стратегий", defaultSub: "showcase" },
+      { id: "pipeline", icon: "🧬", en: "Strategy Pipeline", ru: "Конвейер 0→Прод", badge: "0→15%" },
       { id: "analytics", icon: "📊", en: "Performance & Risk", ru: "Доходность и риски" },
       { id: "lab", icon: "🧪", en: "Testnet & R&D", ru: "Полигон и R&D", badge: "0%", defaultSub: "execution" },
     ],
@@ -168,6 +172,7 @@ const ROUTE_TITLES: Record<WorkspaceId, { en: string; ru: string; groupEn?: stri
   wallet: { en: "My Wallet (MetaMask)", ru: "Мой кошелёк (MetaMask)", groupEn: "Portfolio", groupRu: "Портфель" },
   radar: { en: "Market Radar & Signals", ru: "Сканер рынка и сигналы", groupEn: "Markets", groupRu: "Рынок" },
   strategies: { en: "Strategy Catalog & Guide", ru: "Каталог стратегий и гайд", groupEn: "Strategies", groupRu: "Стратегии" },
+  pipeline: { en: "Strategy Pipeline (0 → Prod)", ru: "Конвейер стратегий (0 → Прод)", groupEn: "Strategies", groupRu: "Стратегии" },
   analytics: { en: "Performance & Risk", ru: "Доходность и риски", groupEn: "Strategies", groupRu: "Стратегии" },
   lab: { en: "Testnet & R&D Sandbox", ru: "Полигон Testnet и R&D", groupEn: "Strategies", groupRu: "Стратегии" },
   changelog: { en: "What's New · Changelog", ru: "Что нового · Чейнджлог", groupEn: "Tools", groupRu: "Инструменты" },
@@ -574,9 +579,11 @@ function Desk() {
                     ? "Real"
                     : item.id === "radar" && anyAlert
                       ? "⚡"
-                      : item.id === "changelog" && hasUnseenChangelog
-                        ? "NEW"
-                        : item.badge;
+                      : item.id === "pipeline" && (data?.promoted_alpha_pool_summary?.total_models ?? 0) > 0
+                        ? String(data?.promoted_alpha_pool_summary?.total_models)
+                        : item.id === "changelog" && hasUnseenChangelog
+                          ? "NEW"
+                          : item.badge;
                 const itemLabel = lang === "ru" ? item.ru : item.en;
                 return (
                   <button
@@ -882,6 +889,15 @@ function Desk() {
                   }
                   onNavigateAnalytics={() => navigate("analytics")}
                   onNavigateLab={() => navigate("lab", "execution")}
+                  onNavigatePipeline={() => navigate("pipeline")}
+                />
+              )}
+
+              {workspace === "pipeline" && (
+                <StrategyPipelineWorkspace
+                  data={data}
+                  proMode={proMode}
+                  onNavigate={navigate}
                 />
               )}
 
@@ -906,6 +922,7 @@ function Desk() {
                   onSubViewChange={(next) =>
                     navigate("lab", next === "lab" ? "lab" : "execution")
                   }
+                  onNavigatePipeline={() => navigate("pipeline")}
                 />
               )}
 

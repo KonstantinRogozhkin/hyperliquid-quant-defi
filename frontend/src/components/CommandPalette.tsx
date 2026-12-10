@@ -153,6 +153,19 @@ export function CommandPalette({
         onSelect: () => onNavigate("strategies", "guide"),
       },
       {
+        id: "sec-pipeline",
+        group: "section",
+        icon: "🧬",
+        title: t("Strategy Pipeline (0 → Live Prod)", "Конвейер стратегий (0 → Прод)"),
+        subtitle: t(
+          "Visual 7-stage selection funnel, OOS 1d/7d/14d holds & 3-stage capital vault (0%→6%→15%)",
+          "Визуальный пайплайн отбора: T0, OOS 1д/7д/14д, CI-шлюз и 3-ступенчатая защита капитала (0%→6%→15%)",
+        ),
+        meta: "/strategies/pipeline",
+        keywords: "pipeline funnel oos shadow sandbox core graduation alpha pool 0 prod конвейер пайплайн отбор защита капитала",
+        onSelect: () => onNavigate("pipeline"),
+      },
+      {
         id: "sec-analytics",
         group: "section",
         icon: "📊",

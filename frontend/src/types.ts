@@ -4,6 +4,7 @@ export type WorkspaceId =
   | "portfolio"
   | "radar"
   | "strategies"
+  | "pipeline"
   | "analytics"
   | "lab"
   | "changelog"

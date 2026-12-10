@@ -44,6 +44,7 @@ export function StrategiesWorkspace({
   onSubViewChange,
   onNavigateAnalytics,
   onNavigateLab,
+  onNavigatePipeline,
 }: {
   data: OverviewPayload | null;
   analytics: AnalyticsPayload | null;
@@ -54,6 +55,7 @@ export function StrategiesWorkspace({
   onSubViewChange?: (view: StrategiesSubView) => void;
   onNavigateAnalytics?: () => void;
   onNavigateLab?: () => void;
+  onNavigatePipeline?: () => void;
 }) {
   const { t, p } = useLang();
   const defaultSubView: StrategiesSubView = section === "lab" ? "execution" : "showcase";
@@ -747,6 +749,15 @@ export function StrategiesWorkspace({
                         </span>
                       );
                     })()}
+                    {onNavigatePipeline && (
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        onClick={onNavigatePipeline}
+                      >
+                        {t("Visual Pipeline 0→Prod →", "Конвейер 0→Прод →")}
+                      </button>
+                    )}
                   </div>
                 </div>
                 {pool?.graduation && (() => {
