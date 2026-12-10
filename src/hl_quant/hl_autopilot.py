@@ -618,6 +618,106 @@ def _sleeve_health_baseline_equity_usd(s_info: dict[str, Any] | None, default: f
     return _f(s_info.get("starting_capital_usd"), default)
 
 
+def _is_flat_underwater_stat_arb(s_info: dict[str, Any] | None, *, cfg: AutopilotConfig) -> bool:
+    """Return True when stat_arb_paper is completely flat (0 positions, 0% deployed), underwater, and has 0% floor."""
+    if not cfg.enable_yield_stack_priority_sweep or cfg.min_stat_arb_weight > 0.0:
+        return False
+    if not isinstance(s_info, dict):
+        return False
+    pos_cnt = _int_safe(s_info.get("positions_count"), 0)
+    dep_f = max(0.0, min(1.0, _f(s_info.get("deployed_frac"), 0.0)))
+    eq_v = _f(s_info.get("equity_usd"), 0.0)
+    start_v = _f(s_info.get("starting_capital_usd"), 0.0)
+    return pos_cnt == 0 and dep_f <= 1e-6 and start_v > 0.0 and 0.0 < eq_v < start_v
+
+
+def _clamp_bleeding_sleeve_increases(
+    target_weights: dict[str, float],
+    actual_weights: dict[str, float],
+    sleeves: dict[str, dict[str, Any]],
+    *,
+    cfg: AutopilotConfig,
+    cusum_budget_scales: dict[str, float] | None = None,
+    tier0_apr_pct: float = 4.0,
+) -> tuple[dict[str, float], dict[str, dict[str, Any]]]:
+    """Block upward target allocations into sleeves currently in CUSUM decay or underwater DD warning.
+
+    Preserves downward trims (allowing bleeding sleeves to unwind cleanly) and routes prevented
+    increases into healthy HyperEVM Yield Stack (up to its effective cap) and Tier-0 Lending Reserve
+    so total portfolio weights stay conserved at 1.0.
+    """
+    non_alpha = {"tier0_lending_reserve", "hlp_savings_reserve", "hyperevm_yield_stack", "crisis_cta"}
+    out = dict(target_weights)
+    blocked: dict[str, dict[str, Any]] = {}
+    freed_w = 0.0
+    cusum_map = cusum_budget_scales or {}
+
+    for k, tgt_v in list(out.items()):
+        if k in non_alpha:
+            continue
+        act_v = max(0.0, _f(actual_weights.get(k), 0.0))
+        tgt_f = max(0.0, _f(tgt_v, 0.0))
+        if tgt_f <= act_v + 1e-6:
+            continue
+        reasons: list[str] = []
+        c_scale = _f(cusum_map.get(k), 1.0)
+        if k in cusum_map and c_scale < 1.0 - 1e-9:
+            reasons.append(f"cusum(scale={c_scale:.2f})")
+        if cfg.enable_sleeve_dd_brake:
+            s_inf = sleeves.get(k) or {}
+            dd_v = _f(s_inf.get("trailing_dd_pct"), 0.0)
+            eq_v = _f(s_inf.get("equity_usd"), 0.0)
+            base_v = _sleeve_health_baseline_equity_usd(s_inf, 0.0)
+            if dd_v >= cfg.sleeve_dd_warn_pct and base_v > 0.0 and 0.0 < eq_v < base_v * 0.98:
+                reasons.append(f"underwater_dd(dd={dd_v:.2f}%,eq={eq_v:.0f}<{base_v * 0.98:.0f})")
+        if reasons:
+            cut = tgt_f - act_v
+            out[k] = round(act_v, 4)
+            freed_w += cut
+            blocked[k] = {
+                "from_target_w": round(tgt_f, 4),
+                "clamped_to_w": round(act_v, 4),
+                "blocked_delta_w": round(cut, 4),
+                "reasons": reasons,
+            }
+
+    if freed_w <= 1e-6:
+        return out, blocked
+
+    cur_t0 = max(0.0, _f(out.get("tier0_lending_reserve"), 0.0))
+    if cur_t0 < cfg.min_tier0_reserve_weight - 1e-6:
+        t0_topup = min(freed_w, cfg.min_tier0_reserve_weight - cur_t0)
+        out["tier0_lending_reserve"] = round(cur_t0 + t0_topup, 4)
+        freed_w -= t0_topup
+
+    t0_info = sleeves.get("tier0_lending_reserve") or {}
+    eff_ys_cap = _effective_yield_stack_cap(cfg, t0_info)
+    ys_cur = max(0.0, _f(out.get("hyperevm_yield_stack"), 0.0))
+    ys_blended, _ = _compute_yield_stack_blended_apr(cfg, t0_info, max(eff_ys_cap, ys_cur, 0.05))
+    if (
+        freed_w > 1e-6
+        and cfg.max_yield_stack_weight > 0.0
+        and eff_ys_cap > ys_cur + 1e-6
+        and bool(t0_info.get("yield_stack_healthy", False))
+        and ys_blended > max(cfg.yield_stack_min_apr_pct, tier0_apr_pct)
+    ):
+        ys_add = min(freed_w, eff_ys_cap - ys_cur)
+        if ys_add > 0.005 or (ys_cur > 0.0 and ys_add > 1e-6):
+            out["hyperevm_yield_stack"] = round(ys_cur + ys_add, 4)
+            freed_w -= ys_add
+    if freed_w > 1e-6:
+        out["tier0_lending_reserve"] = round(max(0.0, _f(out.get("tier0_lending_reserve"), 0.0)) + freed_w, 4)
+
+    diff = round(1.0 - sum(out.values()), 4)
+    if abs(diff) > 0.0:
+        t0_adj = round(_f(out.get("tier0_lending_reserve"), 0.0) + diff, 4)
+        if t0_adj >= 0.0:
+            out["tier0_lending_reserve"] = t0_adj
+        elif "hyperevm_yield_stack" in out and _f(out.get("hyperevm_yield_stack"), 0.0) + diff >= 0.0:
+            out["hyperevm_yield_stack"] = round(_f(out.get("hyperevm_yield_stack"), 0.0) + diff, 4)
+    return out, blocked
+
+
 def extract_ticks_parquet_z_returns(
     ticks_path: Path,
     *,
@@ -3966,6 +4066,8 @@ def compute_autopilot_target_weights(
                 len(sa_rets) >= 3 and sharpe_map.get("stat_arb_paper", 0.0) < 0.0
             )
             if sa_pos == 0 and sa_dep <= 0.05 and sa_neg_perf:
+                if _is_flat_underwater_stat_arb(sa_info, cfg=cfg):
+                    return 0.0
                 return max(cfg.min_stat_arb_weight, 0.01)
         if cfg.enable_go_live_gate_scaling:
             if name == "stat_arb_paper":
@@ -4144,7 +4246,11 @@ def compute_autopilot_target_weights(
         excess = ind_excess + xs_excess
         if excess <= 1e-9:
             break
-        under = [n for n in mn_weights if n not in capped and n not in cusum_scale_by_sleeve]
+        under = [
+            n
+            for n in mn_weights
+            if n not in capped and n not in cusum_scale_by_sleeve and raw.get(n, 0.0) > 0.0
+        ]
         if not under:
             reserve_w += excess
             break
@@ -4351,7 +4457,7 @@ def compute_autopilot_target_weights(
                 and s_pos_cnt == 0
                 and (dep_f <= 1e-6 or n == "spot_perp_paper")
                 and n in ("spot_perp_paper", "hip3_paper", "cross_dex_paper", "boros_paper")
-            )
+            ) or (n == "stat_arb_paper" and _is_flat_underwater_stat_arb(sleeves.get(n), cfg=cfg))
             min_retained = 0.0 if flat_carry_zero_ok else max(0.01, final[n] * dep_f)
             if n == "stat_arb_paper" and cfg.min_stat_arb_weight > 0.0:
                 if _is_healthy_sleeve("stat_arb_paper", 0.98):
@@ -4521,8 +4627,16 @@ def compute_autopilot_target_weights(
                                 0.0
                                 if (
                                     cfg.enable_yield_stack_priority_sweep
-                                    and int(_f((sleeves.get(n) or {}).get("positions_count"), 0.0)) == 0
-                                    and n in ("spot_perp_paper", "hip3_paper", "cross_dex_paper", "boros_paper")
+                                    and (
+                                        (
+                                            int(_f((sleeves.get(n) or {}).get("positions_count"), 0.0)) == 0
+                                            and n in ("spot_perp_paper", "hip3_paper", "cross_dex_paper", "boros_paper")
+                                        )
+                                        or (
+                                            n == "stat_arb_paper"
+                                            and _is_flat_underwater_stat_arb(sleeves.get(n), cfg=cfg)
+                                        )
+                                    )
                                 )
                                 else 0.01,
                                 protected_floors.get(n, 0.0),
@@ -6616,6 +6730,22 @@ def run_autopilot_tick(
             }
             pre_rebal_actual_weights = dict(actual_weights)
 
+    bleeding_scaleup_blocks: dict[str, dict[str, Any]] = {}
+    if not is_initial and cusum_decay_telemetry.get("enabled"):
+        target_weights, bleeding_scaleup_blocks = _clamp_bleeding_sleeve_increases(
+            target_weights,
+            actual_weights,
+            sleeves,
+            cfg=eff_cfg,
+            cusum_budget_scales=cusum_budget_scales_tick,
+            tier0_apr_pct=tier0_apr_cta,
+        )
+        if bleeding_scaleup_blocks:
+            for k_bl in target_weights:
+                if k_bl not in actual_weights:
+                    actual_weights[k_bl] = round(alloc_usd.get(k_bl, 0.0) / max(gross_before_rebal, 1.0), 4)
+            pre_rebal_actual_weights = dict(actual_weights)
+
     optimizer_target_jump_pct = (
         round(
             0.5
@@ -8681,6 +8811,7 @@ def run_autopilot_tick(
                 "circuit_breaker_reason": cb_halt_reason,
                 "liquidity_ladder": liquidity_ladder,
                 "dd_brake_actions": dd_brake_actions,
+                "bleeding_scaleup_blocks": bleeding_scaleup_blocks,
                 "dynamic_idle_floor_release": dynamic_idle_floor_telemetry,
                 "cusum_decay_brake": cusum_decay_telemetry,
                 "smart_autopilot": smart_autopilot_regime_summary,

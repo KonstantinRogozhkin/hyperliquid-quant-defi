@@ -45,22 +45,22 @@ value_flags:
     default: "0.0"
   min-xs-funding-vr-weight:
     env: "HL_AP_MIN_XS_FUNDING_VR_WEIGHT"
-    default: "0.10"
+    default: "0.06"
   min-xsec-alpha-weight:
     env: "HL_AP_MIN_XSEC_ALPHA_WEIGHT"
-    default: "0.06"
+    default: "0.0"
   max-xsec-alpha-weight:
     env: "HL_AP_MAX_XSEC_ALPHA_WEIGHT"
-    default: "0.25"
+    default: "0.12"
   max-xs-session-vol-weight:
     env: "HL_AP_MAX_XS_SESSION_VOL_WEIGHT"
-    default: "0.25"
+    default: "0.05"
   max-xs-clv-pressure-weight:
     env: "HL_AP_MAX_XS_CLV_PRESSURE_WEIGHT"
-    default: "0.25"
+    default: "0.04"
   max-xs-funding-vr-weight:
     env: "HL_AP_MAX_XS_FUNDING_VR_WEIGHT"
-    default: "0.25"
+    default: "0.20"
   max-tier0-reserve-weight:
     env: "HL_AP_MAX_TIER0_WEIGHT"
     default: "0.15"
@@ -189,10 +189,10 @@ value_flags:
     default: "0.15"
   max-portable-alpha-overlay-weight:
     env: "HL_AP_MAX_PORTABLE_ALPHA_OVERLAY_WEIGHT"
-    default: "0.35"
+    default: "0.12"
   portable-alpha-target-port-vol-pct:
     env: "HL_AP_PORTABLE_ALPHA_TARGET_VOL_PCT"
-    default: "7.5"
+    default: "4.5"
   portable-alpha-dd-brake-start-pct:
     env: "HL_AP_PORTABLE_ALPHA_DD_START_PCT"
     default: "1.5"
@@ -210,13 +210,13 @@ value_flags:
     default: "1.5"
   portable-alpha-max-single-sleeve-weight:
     env: "HL_AP_PORTABLE_ALPHA_MAX_SINGLE_SLEEVE_WEIGHT"
-    default: "0.12"
+    default: "0.06"
   portable-alpha-max-phys-ratio:
     env: "HL_AP_PORTABLE_ALPHA_MAX_PHYS_RATIO"
-    default: "0.75"
+    default: "0.40"
   max-xs-cluster-weight:
     env: "HL_AP_MAX_XS_CLUSTER_WEIGHT"
-    default: "0.48"
+    default: "0.32"
   max-daily-hlp-inflow-weight:
     env: "HL_AP_MAX_DAILY_HLP_INFLOW_WEIGHT"
     default: "0.025"
@@ -327,6 +327,16 @@ bool_flags:
     default: true
     true_flag: "--perf-fee-hurdle-tier0"
     false_flag: "--no-perf-fee-hurdle-tier0"
+  enable_dynamic_idle_floor_release:
+    env: "HL_AP_ENABLE_DYNAMIC_IDLE_FLOOR_RELEASE"
+    default: true
+    true_flag: "--enable-dynamic-idle-floor-release"
+    false_flag: "--no-dynamic-idle-floor-release"
+  enable_cusum_alpha_brake:
+    env: "HL_AP_ENABLE_CUSUM_BRAKE"
+    default: true
+    true_flag: "--enable-cusum-alpha-brake"
+    false_flag: "--no-cusum-alpha-brake"
 
 boros_sandbox:
   # Intermediate 3%-5% sandbox cap while closed_trades < boros-min-closed-trades (15)

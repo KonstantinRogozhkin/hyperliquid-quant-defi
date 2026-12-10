@@ -922,6 +922,7 @@ def evaluate_system_invariants(
             overview=ov,
             analytics=analytics,
             window=norm_window,
+            now_ms=eff_now_ms,
             build_sha=build_sha,
             built_at=built_at,
             epoch_id=epoch_id,

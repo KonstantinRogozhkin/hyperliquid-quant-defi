@@ -4875,13 +4875,14 @@ def build_autopilot_attribution_payload(
     overview: dict[str, Any] | None = None,
     analytics: dict[str, Any] | None = None,
     window: str = "itd",
+    now_ms: int | None = None,
     build_sha: str | None = None,
     built_at: str | None = None,
     epoch_id: str | None = None,
 ) -> dict[str, Any]:
     """Build ``GET /api/v1/autopilot/attribution`` payload."""
     deploy_epoch = resolve_deploy_epoch(data_root, build_sha=build_sha, built_at=built_at, epoch_id=epoch_id)
-    norm_window, cutoff_ms = resolve_window_cutoff_ms(window, deploy_epoch=deploy_epoch)
+    norm_window, cutoff_ms = resolve_window_cutoff_ms(window, now_ms=now_ms, deploy_epoch=deploy_epoch)
     tier0_apr = resolve_tier0_benchmark_apr(data_root, overview=overview)
 
     ap_raw = (overview or {}).get("autopilot") if isinstance((overview or {}).get("autopilot"), dict) else _read_json(data_root / "hl_autopilot" / "state.json")
@@ -4973,9 +4974,9 @@ def build_autopilot_attribution_payload(
     cum_rebal_cost_all = 0.0
     rebal_turnover_sum = 0.0
     cum_turnover_usd = _f((ap or {}).get("cum_turnover_usd"))
-    now_ms = int(datetime.now(tz=timezone.utc).timestamp() * 1000.0)
+    eff_now_ms = int(now_ms) if (now_ms is not None and now_ms > 0) else int(datetime.now(tz=timezone.utc).timestamp() * 1000.0)
     ap_last_ts_24h = int(_f((ap or {}).get("last_tick_ms") or (ap or {}).get("observed_at_ms"))) if isinstance(ap, dict) else 0
-    cutoff_24h_ms = (ap_last_ts_24h if ap_last_ts_24h > 0 else now_ms) - 86_400_000
+    cutoff_24h_ms = (ap_last_ts_24h if ap_last_ts_24h > 0 else eff_now_ms) - 86_400_000
     target_jump_turn_24h_pct: float | None = None
     prior_rebal_deltas: list[tuple[int, dict[str, float]]] = []
     running_hlp_deposit_ms = 0

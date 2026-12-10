@@ -192,6 +192,16 @@ def main(
         "--exclude-negative-active-alpha-spot-perp/--no-exclude-negative-active-alpha-spot-perp",
         help="Gate spot_perp_paper to 0% when >=5 closed pairs and active net PnL (funding + basis - fees) < 0",
     ),
+    enable_dynamic_idle_floor_release: bool = typer.Option(
+        False,
+        "--enable-dynamic-idle-floor-release/--no-dynamic-idle-floor-release",
+        help="Smoothly release unused floor weight from empty/under-deployed sleeves into active carry and reserves",
+    ),
+    enable_cusum_alpha_brake: bool = typer.Option(
+        False,
+        "--enable-cusum-alpha-brake/--no-cusum-alpha-brake",
+        help="Enable one-sided Page CUSUM alpha-decay brake scaling down/quarantining bleeding sleeves",
+    ),
     telegram: bool = typer.Option(False, help="Send Rich HTML summary to Telegram"),
 ) -> None:
     parsed_cta_universe = tuple(
@@ -324,6 +334,8 @@ def main(
         cta_regime_ema_days=max(2, int(cta_regime_ema_days)),
         cta_disable_alt_longs=cta_disable_alt_longs,
         exclude_negative_active_alpha_spot_perp=exclude_negative_active_alpha_spot_perp,
+        enable_dynamic_idle_floor_release=enable_dynamic_idle_floor_release,
+        enable_cusum_alpha_brake=enable_cusum_alpha_brake,
     )
     out_dir = state_dir or (data_root / "hl_autopilot")
     with httpx.Client(timeout=25.0) as client:
