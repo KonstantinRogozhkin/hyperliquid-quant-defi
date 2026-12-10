@@ -3174,19 +3174,22 @@ def run_cross_dex_paper_tick(
                     else float("inf")
                 )
                 use_underwater_rot = bool(worst_is_underwater and cand_streak_confirmed)
+                eff_sw_max_pb_h = min(24.0, float(cfg.switch_max_payback_hours)) if cfg.switch_max_payback_hours > 0 else 24.0
                 if use_underwater_rot:
+                    min_uw_rot_uplift = min(float(cfg.switch_uplift_apr_pct), 12.0)
                     if (
-                        uplift_apr <= 0.0
+                        float(worst_pos.get("hours_held") or 0.0) < float(cfg.underwater_rotate_min_hold_hours)
+                        or uplift_apr < min_uw_rot_uplift
                         or spread_apr <= tier0_bench_rot
                         or net_annual_uplift_usd <= 0.0
-                        or switch_be_h > cfg.switch_max_payback_hours
+                        or switch_be_h > eff_sw_max_pb_h
                     ):
                         continue
                 elif (
                     (not bool(worst_pos.get("payback_achieved")))
                     or uplift_apr < cfg.switch_uplift_apr_pct
                     or net_annual_uplift_usd <= 0.0
-                    or switch_be_h > cfg.switch_max_payback_hours
+                    or switch_be_h > eff_sw_max_pb_h
                 ):
                     continue
                 sw_reason = (

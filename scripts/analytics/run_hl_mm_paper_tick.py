@@ -7,6 +7,7 @@ import asyncio
 from collections.abc import Sequence
 import json
 import math
+import os
 from pathlib import Path
 import sys
 import time
@@ -603,6 +604,74 @@ def _prioritize_calibrated_coins(
     return tuple(ordered[:eff_limit])
 
 
+def _maybe_bootstrap_missing_or_stale_calibrations(
+    data_root: Path,
+    coins: Sequence[str],
+    *,
+    max_calibration_age_hours: float,
+    min_book_spread_bps: float,
+    hip3_growth_mode: bool,
+    now_ms: int | None = None,
+) -> list[str]:
+    """Run on-demand bootstrap WS calibration for newly rotated or stale active_universe coins."""
+    if not coins:
+        return []
+    cal_path = data_root / "hl_mm_calibration" / "calibration.json"
+    cal_doc: dict[str, Any] = {}
+    if cal_path.is_file():
+        try:
+            raw = json.loads(cal_path.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                cal_doc = raw
+        except Exception:
+            cal_doc = {}
+    eff_now = int(now_ms if now_ms and now_ms > 0 else time.time() * 1000)
+    max_age_ms = max(0.25, float(max_calibration_age_hours)) * 3_600_000.0
+    need_bootstrap: list[str] = []
+    for coin in coins:
+        c_s = str(coin or "").strip()
+        if not c_s:
+            continue
+        row = cal_doc.get(c_s)
+        obs_ms = int(row.get("observed_at_ms") or 0) if isinstance(row, dict) else 0
+        if not isinstance(row, dict) or obs_ms <= 0 or (eff_now - obs_ms) > max_age_ms:
+            need_bootstrap.append(c_s)
+    if not need_bootstrap:
+        return []
+    import subprocess
+
+    cal_script = ROOT / "scripts" / "analytics" / "run_hl_mm_calibration.py"
+    if not cal_script.is_file():
+        return []
+    dur_sec = os.environ.get("HL_MM_BOOTSTRAP_CALIBRATION_SEC", "75").strip() or "75"
+    adv_sec = os.environ.get("HL_MM_CALIBRATION_ADVERSE_HORIZON_SEC", "30.0").strip() or "30.0"
+    cmd = [
+        sys.executable,
+        str(cal_script),
+        "--coins",
+        ",".join(need_bootstrap[:4]),
+        "--duration-sec",
+        dur_sec,
+        "--horizon-sec",
+        "5.0",
+        "--adverse-horizon-sec",
+        adv_sec,
+        "--ws-network",
+        "mainnet",
+        "--min-book-spread-bps",
+        str(max(0.0, float(min_book_spread_bps))),
+        "--capture-dir",
+        str(data_root / "hl_mm_calibration"),
+        "--hip3-growth-mode" if hip3_growth_mode else "--no-hip3-growth-mode",
+        "--no-sync-paper-universe",
+    ]
+    try:
+        subprocess.run(cmd, timeout=110, check=False, capture_output=True, text=True)
+    except Exception:
+        return []
+    return need_bootstrap[:4]
+
+
 @app.command()
 def main(
     data_root: Path = typer.Option(ROOT / "data/paper", help="Paper artifacts root directory"),
@@ -787,7 +856,32 @@ def main(
         envvar="HL_MM_MAX_QUOTE_AGE_SEC",
         help="Maximum quote age ceiling in seconds (clamped <= 2.0s when > 0)",
     ),
+    bootstrap_missing_calibration: bool | None = typer.Option(
+        None,
+        "--bootstrap-missing-calibration/--no-bootstrap-missing-calibration",
+        envvar="HL_MM_BOOTSTRAP_MISSING_CALIBRATION",
+        help="Run on-demand bootstrap WS calibration when an active_universe coin is missing or stale in calibration.json",
+    ),
+    gamma: float | None = typer.Option(
+        None,
+        "--gamma",
+        min=0.001,
+        envvar="HL_MM_GAMMA",
+        help="Optional Avellaneda-Stoikov inventory risk-aversion override (default: preset gamma)",
+    ),
+    fast_scratch_age_sec: float | None = typer.Option(
+        None,
+        "--fast-scratch-age-sec",
+        min=1.0,
+        envvar="HL_MM_FAST_SCRATCH_AGE_SEC",
+        help="Optional inventory age threshold (sec) before fast-scratch unloading skew engages",
+    ),
 ) -> None:
+    eff_bootstrap_cal = (
+        bool(bootstrap_missing_calibration)
+        if bootstrap_missing_calibration is not None
+        else ("PYTEST_CURRENT_TEST" not in os.environ)
+    )
     raw_coins = coins.strip()
     if not raw_coins:
         raise typer.BadParameter("coins must be non-empty")
@@ -809,6 +903,12 @@ def main(
         if us_open_toxicity_mult is not None
         else (1.8 if mm_v31_hip3_growth else 1.5)
     )
+    extra_as_overrides: dict[str, Any] = {}
+    if gamma is not None:
+        extra_as_overrides["gamma"] = max(0.001, float(gamma))
+    if fast_scratch_age_sec is not None:
+        extra_as_overrides["fast_scratch_age_sec"] = max(1.0, float(fast_scratch_age_sec))
+        extra_as_overrides["fast_scratch_skew_mult"] = 2.5
     common_param_kwargs: dict[str, Any] = {
         "maker_fee_bps": eff_maker_fee,
         "hip3_growth_mode": hip3_growth_mode,
@@ -835,6 +935,7 @@ def main(
         "asia_toxicity_mult": max(1.0, float(asia_toxicity_mult)),
         "weekend_spread_mult": max(1.0, float(weekend_spread_mult)),
         "max_quote_age_sec": eff_max_quote_age_sec,
+        **extra_as_overrides,
     }
     params = (
         mm.ASParams.mm_v31_hip3_growth(**common_param_kwargs)
@@ -918,6 +1019,14 @@ def main(
                     min_spread_to_vol_ratio=1.5 if cal_sig1s_map else None,
                     min_tkan_ic=-0.02 if cal_ic_map else None,
                 )
+            if eff_bootstrap_cal and coin_tuple:
+                _maybe_bootstrap_missing_or_stale_calibrations(
+                    data_root,
+                    coin_tuple[:6],
+                    max_calibration_age_hours=max_calibration_age_hours,
+                    min_book_spread_bps=eff_min_spread,
+                    hip3_growth_mode=bool(hip3_growth_mode),
+                )
             coin_tuple = _prioritize_calibrated_coins(
                 data_root,
                 coin_tuple,
@@ -927,6 +1036,14 @@ def main(
             )
         else:
             req_coins = tuple(c.strip() for c in raw_coins.split(",") if c.strip())
+            if eff_bootstrap_cal and req_coins:
+                _maybe_bootstrap_missing_or_stale_calibrations(
+                    data_root,
+                    req_coins,
+                    max_calibration_age_hours=max_calibration_age_hours,
+                    min_book_spread_bps=eff_min_spread,
+                    hip3_growth_mode=bool(hip3_growth_mode),
+                )
             if require_fresh_calibration and req_coins:
                 uni_cli = mm.resolve_mm_universe(
                     data_root=data_root,

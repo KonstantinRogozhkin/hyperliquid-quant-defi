@@ -1527,10 +1527,10 @@ def collect_desk_sleeve_metrics(
             reserve_apr_pct=h3_res_apr,
             notional_keys=("short_notional_usd", "leg_notional_usd", "notional_usd"),
             apr_keys=(
-                "live_net_spread_apr_pct",
-                "live_spread_apr_pct",
                 "ewma_24h_apr_pct",
                 "ewma_spread_apr_pct",
+                "live_net_spread_apr_pct",
+                "live_spread_apr_pct",
                 "spread_apr_pct",
                 "entry_spread_apr_pct",
             ),
@@ -2123,19 +2123,21 @@ def _extract_readiness_meta(s_info: dict[str, Any]) -> tuple[float | None, str, 
         rc = max(0.0, _f(rd.get("recommended_cap_weight_pct"), 0.0) / 100.0)
     elif s_info.get("readiness_cap_weight") is not None:
         rc = max(0.0, _f(s_info.get("readiness_cap_weight"), 0.0))
+    elif s_info.get("recommended_cap_weight_pct") is not None:
+        rc = max(0.0, _f(s_info.get("recommended_cap_weight_pct"), 0.0) / 100.0)
     tier_lc = str(rd.get("tier") or s_info.get("readiness_tier") or "").strip().lower()
     has_meta = (rc is not None) or bool(tier_lc)
     return rc, tier_lc, has_meta
 
 
 def _is_negative_itd_observation_sleeve(s_info: dict[str, Any] | None) -> bool:
-    """Return True when a sleeve is in Observation tier (or <=0 readiness cap) AND has negative ITD equity."""
+    """Return True when a sleeve is in Observation tier (or <=0 readiness cap) AND has negative ITD/epoch equity."""
     if not isinstance(s_info, dict) or not s_info:
         return False
     rc_v, tier_lc, _has_rd = _extract_readiness_meta(s_info)
     if tier_lc != "observation" and not (rc_v is not None and float(rc_v) <= 0.0):
         return False
-    st_v = _f(s_info.get("starting_capital_usd"), 0.0)
+    st_v = _sleeve_health_baseline_equity_usd(s_info, _f(s_info.get("starting_capital_usd"), 0.0))
     eq_v = _f(s_info.get("equity_usd"), st_v)
     return st_v > 0.0 and eq_v < st_v
 
@@ -2144,14 +2146,14 @@ def _is_boros_sandbox_eligible(info: dict[str, Any] | None, cfg: AutopilotConfig
     """Return True when ``boros_paper`` qualifies for intermediate 3%-5% sandbox allocation.
 
     Unlocks bounded sandbox capital when Boros holds active locked-ROE spread positions with
-    positive expected ROE and non-negative ITD, while keeping full-scale 10% cap gated by
-    ``boros_min_closed_trades``.
+    positive expected ROE and non-negative active-epoch equity, while keeping full-scale 10% cap
+    gated by ``boros_min_closed_trades``.
     """
     if not isinstance(info, dict) or not info:
         return False
     if cfg.boros_sandbox_weight_cap <= 0.0 or cfg.boros_sandbox_min_open_positions <= 0:
         return False
-    b_start = _f(info.get("starting_capital_usd"), 0.0)
+    b_start = _sleeve_health_baseline_equity_usd(info, _f(info.get("starting_capital_usd"), 0.0))
     b_eq = _f(info.get("equity_usd"), 0.0)
     if b_start > 0.0 and b_eq < b_start:
         return False
@@ -2222,7 +2224,9 @@ def _compute_sleeve_hard_cap(
         b_info_cap = sleeves.get("boros_paper") or {}
         b_closed_cap = _int_safe(b_info_cap.get("closed_pairs_count", b_info_cap.get("closed_trades_count")), 0)
         b_eq_cap = _f(b_info_cap.get("equity_usd"), 0.0)
-        b_start_cap = _f(b_info_cap.get("starting_capital_usd"), 0.0)
+        b_start_cap = _sleeve_health_baseline_equity_usd(
+            b_info_cap, _f(b_info_cap.get("starting_capital_usd"), 0.0)
+        )
         b_full_proven_cap = (
             cfg.boros_min_closed_trades <= 0
             or (b_closed_cap >= cfg.boros_min_closed_trades and (b_start_cap <= 0.0 or b_eq_cap > b_start_cap))
@@ -3900,14 +3904,14 @@ def compute_autopilot_target_weights(
         if name == "boros_paper" and cfg.boros_min_closed_trades > 0:
             b_closed = _int_safe(info.get("closed_pairs_count", info.get("closed_trades_count")), 0)
             b_eq_v = _f(info.get("equity_usd"), 0.0)
-            b_start_v = _f(info.get("starting_capital_usd"), 0.0)
+            b_start_v = _sleeve_health_baseline_equity_usd(info, _f(info.get("starting_capital_usd"), 0.0))
             b_full_proven = b_closed >= cfg.boros_min_closed_trades and (b_start_v <= 0.0 or b_eq_v > b_start_v)
             if not b_full_proven and not _is_boros_sandbox_eligible(info, cfg):
                 continue
         if name == "hip3_paper" and cfg.hip3_min_closed_trades > 0:
             h3_closed = _int_safe(info.get("closed_pairs_count", info.get("closed_trades_count")), 0)
             h3_eq_v = _f(info.get("equity_usd"), 0.0)
-            h3_start_v = _f(info.get("starting_capital_usd"), 0.0)
+            h3_start_v = _sleeve_health_baseline_equity_usd(info, _f(info.get("starting_capital_usd"), 0.0))
             if h3_closed < cfg.hip3_min_closed_trades or (h3_start_v > 0.0 and h3_eq_v <= h3_start_v):
                 continue
         if name == "promoted_alpha_pool_paper":
@@ -4478,12 +4482,18 @@ def compute_autopilot_target_weights(
                     cx_fl_sw = dynamic_adjusted_floors.get(
                         "cex_dex_paper", min(cfg.min_healthy_cex_dex_weight, _sleeve_cap("cex_dex_paper"))
                     )
+                    if cfg.sweep_all_idle_cash and dep_f < 0.35:
+                        margin_budget_frac = min(1.0, max(0.15, dep_f * 1.35))
+                        cx_fl_sw = min(cx_fl_sw, max(0.01, cfg.min_healthy_cex_dex_weight * margin_budget_frac))
                     min_retained = max(min_retained, cx_fl_sw)
             elif n == "cross_dex_paper" and cfg.min_healthy_cross_dex_weight > 0.0:
                 if _is_healthy_sleeve("cross_dex_paper", 0.99):
                     cd_fl_sw = dynamic_adjusted_floors.get(
                         "cross_dex_paper", min(cfg.min_healthy_cross_dex_weight, _sleeve_cap("cross_dex_paper"))
                     )
+                    if cfg.sweep_all_idle_cash and dep_f < 0.35:
+                        margin_budget_frac = min(1.0, max(0.15, dep_f * 1.35))
+                        cd_fl_sw = min(cd_fl_sw, max(0.01, cfg.min_healthy_cross_dex_weight * margin_budget_frac))
                     min_retained = max(min_retained, cd_fl_sw)
             elif n in (
                 "xsec_alpha_paper",
@@ -4695,8 +4705,9 @@ def compute_autopilot_target_weights(
             ]
             active_recipients.sort(
                 key=lambda n: (
+                    min(1.0, max(0.20, _f((sleeves.get(n) or {}).get("deployed_frac"), 0.0) * 1.35))
+                    * max(0.0, estimate_sleeve_expected_apr_pct(n, sleeves, cfg=cfg, tier0_apr_pct=t0_apr_rel) - t0_apr_rel),
                     1 if n in _carry_pref else 0,
-                    estimate_sleeve_expected_apr_pct(n, sleeves, cfg=cfg, tier0_apr_pct=t0_apr_rel),
                     final.get(n, 0.0),
                 ),
                 reverse=True,
@@ -4705,6 +4716,9 @@ def compute_autopilot_target_weights(
                 if rem_freed <= 1e-6:
                     break
                 cap_n = _sleeve_cap(n)
+                dep_n = max(0.0, min(1.0, _f((sleeves.get(n) or {}).get("deployed_frac"), 0.0)))
+                if cfg.sweep_all_idle_cash and n in _carry_pref and dep_n < 0.35:
+                    cap_n = min(cap_n, max(final.get(n, 0.0), cap_n * min(1.0, max(0.15, dep_n * 1.35))))
                 room_n = max(0.0, cap_n - final.get(n, 0.0))
                 if cfg.max_xs_cluster_weight > 0.0 and SLEEVE_RISK_CLUSTERS.get(n) == "xs_momentum_cluster":
                     xs_tot = sum(
@@ -6540,6 +6554,22 @@ def run_autopilot_tick(
             for sk in quarantined_sleeves_set
         )
     )
+    _tick_hard_caps = _build_projection_caps(
+        {**target_weights, **actual_weights},
+        sleeves,
+        cfg=eff_cfg,
+        internal_hlp_share=internal_hlp_share,
+        cusum_budget_scales=cusum_budget_scales_tick,
+    )
+    zero_cap_breach_sleeves = {
+        sk
+        for sk in actual_weights
+        if sk not in ("tier0_lending_reserve", "hlp_savings_reserve", "hyperevm_yield_stack", "crisis_cta")
+        and sk in sleeves
+        and actual_weights.get(sk, 0.0) > 0.005
+        and _f(_tick_hard_caps.get(sk), 1.0) <= 1e-6
+    }
+    readiness_zero_cap_breach = bool(zero_cap_breach_sleeves)
     cb_derisk_breach = bool(
         cb_halted
         and not is_initial
@@ -6563,6 +6593,8 @@ def run_autopilot_tick(
         emergency_breach_triggers.append("sleeve_dd_stop")
     if cusum_quarantine_breach:
         emergency_breach_triggers.append("cusum_quarantine")
+    if readiness_zero_cap_breach:
+        emergency_breach_triggers.append("readiness_zero_cap")
     if cb_derisk_breach:
         emergency_breach_triggers.append("circuit_breaker_derisk")
     hard_breach = bool(emergency_breach_triggers)
@@ -6580,6 +6612,7 @@ def run_autopilot_tick(
             or promoted_pool_cap_breach
             or dd_stop_breach
             or cusum_quarantine_breach
+            or readiness_zero_cap_breach
         )
         and not risk_emergency_breach
     )
@@ -6615,11 +6648,17 @@ def run_autopilot_tick(
                 # Reactivating or scaling Crisis-CTA upward in a confirmed bear regime must not
                 # be choked down by EWMA (e.g. 1.25% -> 2.19% instead of 5.0%).
                 accel_want[k] = max(0.0, tgt_v - base_v)
-            elif k == "hlp_savings_reserve" and tgt_v > prev_v and hlp_apr_ewma > tier0_apr_ewma + 0.50:
+            elif (
+                cfg.enable_alpha_ewma_accelerator
+                and k == "hlp_savings_reserve"
+                and tgt_v > prev_v
+                and hlp_apr_ewma > tier0_apr_ewma + 0.50
+            ):
                 eff_alpha = max(alpha, 0.75)
                 accel_want[k] = max(0.0, (eff_alpha * tgt_v + (1.0 - eff_alpha) * prev_v) - base_v)
             elif (
-                k == "hyperevm_yield_stack"
+                cfg.enable_alpha_ewma_accelerator
+                and k == "hyperevm_yield_stack"
                 and tgt_v > prev_v + 1e-6
                 and _f((sleeves.get("tier0_lending_reserve") or {}).get("yield_stack_apr_pct"), 0.0) > tier0_apr_ewma + 0.50
             ):
@@ -7003,6 +7042,7 @@ def run_autopilot_tick(
             | xs_exempt_keys
             | dd_exempt_keys
             | cusum_exempt_keys
+            | zero_cap_breach_sleeves
         )
         planned_exec_weights, planned_dust_unwinds = _apply_single_step_unwind_cap(
             planned_exec_weights,
@@ -7053,6 +7093,12 @@ def run_autopilot_tick(
     _reserve_leg_keys = ("tier0_lending_reserve", "hlp_savings_reserve", "hyperevm_yield_stack", "crisis_cta")
     _min_cost_dep = max(0.0, min(1.0, float(cfg.min_rebalance_cost_deployed_frac)))
 
+    def _eff_traded_dep_frac(k_name: str, tgt_v: float, act_v: float) -> float:
+        dep_raw = max(0.0, min(1.0, _f((sleeves.get(k_name) or {}).get("deployed_frac"), 1.0)))
+        if cfg.sweep_all_idle_cash and tgt_v < act_v - 1e-9:
+            return dep_raw
+        return max(_min_cost_dep, dep_raw)
+
     def _compute_netting_savings_on_cost_basis(
         *,
         naive_cost_usd: float,
@@ -7081,7 +7127,7 @@ def run_autopilot_tick(
             part_cost_raw = 0.5 * sum(
                 gross_before_rebal
                 * abs(tgt_w.get(k, 0.0) - act_w.get(k, 0.0))
-                * max(_min_cost_dep, min(1.0, _f((sleeves.get(k) or {}).get("deployed_frac"), 1.0)))
+                * _eff_traded_dep_frac(k, tgt_w.get(k, 0.0), act_w.get(k, 0.0))
                 * (_sleeve_rebal_bps(k) / 1e4)
                 for k in set(tgt_w) | set(act_w)
                 if k in part_set
@@ -7097,7 +7143,7 @@ def run_autopilot_tick(
         * sum(
             gross_before_rebal
             * abs(planned_exec_weights[k] - actual_weights.get(k, 0.0))
-            * max(_min_cost_dep, min(1.0, _f((sleeves.get(k) or {}).get("deployed_frac"), 1.0)))
+            * _eff_traded_dep_frac(k, planned_exec_weights[k], actual_weights.get(k, 0.0))
             * (_sleeve_rebal_bps(k) / 1e4)
             for k in planned_exec_weights
             if k not in _reserve_leg_keys
@@ -7177,7 +7223,8 @@ def run_autopilot_tick(
                 if cfg.min_rebalance_gain_to_cost_ratio > 0.0
                 else True
             )
-            rebal_payback_ok = payback_ok and gain_ratio_ok
+            min_7d_uplift_ok = (7.0 * uplift_d >= 2.0 * est_rebal_cost_usd)
+            rebal_payback_ok = payback_ok and gain_ratio_ok and min_7d_uplift_ok
             # Break the brand-new-epoch / cold-start policy-floor deadlock: when an explicit
             # policy-floor alpha sleeve sits at ~0% actual weight (e.g. freshly upgraded RL ensemble
             # with obs_days <= 1 whose uncertainty LCB collapses to Tier-0 < Yield Stack APR), allow
@@ -7270,7 +7317,7 @@ def run_autopilot_tick(
         )
         prev_deltas = state.get("last_rebalance_deltas") if isinstance(state.get("last_rebalance_deltas"), dict) else {}
         if not prev_deltas and hours_since_last_rebal is not None and hours_since_last_rebal < 12.0:
-            rebal_pq_fp = state_dir / "rebalances.parquet"
+            rebal_pq_fp = rebal_path
             if rebal_pq_fp.is_file():
                 try:
                     _rb_df = pd.read_parquet(rebal_pq_fp)
@@ -7316,11 +7363,89 @@ def run_autopilot_tick(
         if fp_cost_ok and (not reverses_recent) and (cta_under_floor or new_alpha_deploy):
             eff_rebal_cooldown_ok = True
 
+    # Universal <6h anti-ping-pong reversal guard: never reverse a prior rebalance delta within 6h on weight_drift
+    _prev_deltas_guard = state.get("last_rebalance_deltas") if isinstance(state.get("last_rebalance_deltas"), dict) else {}
+    if not _prev_deltas_guard and not is_initial and hours_since_last_rebal is not None and hours_since_last_rebal < 12.0:
+        _rebal_pq_fp_g = rebal_path
+        if _rebal_pq_fp_g.is_file():
+            try:
+                _rb_df_g = pd.read_parquet(_rebal_pq_fp_g)
+                if not _rb_df_g.empty:
+                    _last_rb_g = _rb_df_g.iloc[-1]
+                    _bw_g = json.loads(str(_last_rb_g.get("before_weights_json") or "{}"))
+                    _aw_g = json.loads(str(_last_rb_g.get("after_weights_json") or "{}"))
+                    if isinstance(_bw_g, dict) and isinstance(_aw_g, dict):
+                        _prev_deltas_guard = {
+                            k: _f(_aw_g.get(k), 0.0) - _f(_bw_g.get(k), 0.0)
+                            for k in (set(_bw_g) | set(_aw_g))
+                        }
+            except Exception:
+                _prev_deltas_guard = {}
+    reverses_within_6h = False
+    if not is_initial and hours_since_last_rebal is not None and hours_since_last_rebal < 6.0 and _prev_deltas_guard:
+        for dk in set(planned_exec_weights) | set(actual_weights):
+            cur_d = planned_exec_weights.get(dk, 0.0) - actual_weights.get(dk, 0.0)
+            prev_d = _f(_prev_deltas_guard.get(dk), 0.0)
+            if abs(cur_d) >= 0.005 and abs(prev_d) >= 0.005 and (cur_d * prev_d) < 0.0:
+                reverses_within_6h = True
+                break
+    if reverses_within_6h and not hard_breach:
+        eff_rebal_cooldown_ok = False
+
     normal_rebal_due = (not cb_halted) and eff_rebal_cooldown_ok and rebal_payback_ok and eff_deadband_triggered
+
+    # Priority 1: Decouple de-risking from blocked re-investment ("clamp deadlock" fix).
+    # When an active destination sleeve fails payback_hurdle_failed, unconditionally de-risk
+    # over-target underwater / bleeding / zero-capped donor sleeves into Central Treasury reserves.
+    derisk_blocked_payback_donors: set[str] = set()
+    if (
+        not is_initial
+        and not nav_guard_triggered
+        and not cb_halted
+        and not hard_breach
+        and not normal_rebal_due
+        and eff_deadband_triggered
+        and eff_rebal_cooldown_ok
+        and not rebal_payback_ok
+    ):
+        has_blocked_alpha_dest = any(
+            planned_exec_weights.get(dk, 0.0) > actual_weights.get(dk, 0.0) + 0.005
+            for dk in _alpha_sleeve_keys
+        )
+        if has_blocked_alpha_dest:
+            for sk in _alpha_sleeve_keys:
+                act_sk = max(0.0, _f(actual_weights.get(sk), 0.0))
+                tgt_sk = max(0.0, _f(planned_exec_weights.get(sk), 0.0))
+                if act_sk <= tgt_sk + 0.005 or sk not in sleeves:
+                    continue
+                s_inf_dr = sleeves.get(sk) or {}
+                base_eq_dr = _sleeve_health_baseline_equity_usd(
+                    s_inf_dr, _f(s_inf_dr.get("starting_capital_usd"), 0.0)
+                )
+                eq_dr = _f(s_inf_dr.get("equity_usd"), base_eq_dr)
+                underwater_dr = base_eq_dr > 0.0 and eq_dr < base_eq_dr * 0.999
+                flat_idle_dr = (
+                    _int_safe(s_inf_dr.get("positions_count"), 0) == 0
+                    and _f(s_inf_dr.get("deployed_frac"), 0.0) <= 1e-6
+                )
+                is_degraded_donor = (
+                    tgt_sk <= 1e-6
+                    or _f(_tick_hard_caps.get(sk), 1.0) <= 1e-6
+                    or sk in quarantined_sleeves_set
+                    or _f(cusum_budget_scales_tick.get(sk), 1.0) < 1.0 - 1e-6
+                    or sk in bleeding_scaleup_blocks
+                    or underwater_dr
+                    or flat_idle_dr
+                )
+                if is_degraded_donor:
+                    derisk_blocked_payback_donors.add(sk)
+    derisk_blocked_payback_only = bool(derisk_blocked_payback_donors)
+
     should_rebalance = (not nav_guard_triggered) and (
         (is_initial and not cb_halted)
         or normal_rebal_due
         or hard_breach
+        or derisk_blocked_payback_only
     )
 
     rebalance_skip_reason = ""
@@ -7350,10 +7475,10 @@ def run_autopilot_tick(
     scoped_cap_remediation_only = False
     if should_rebalance:
         eff_target_weights = dict(exec_target_weights)
-        if soft_cap_breach and not normal_rebal_due and not is_initial:
+        if (soft_cap_breach or derisk_blocked_payback_only) and not normal_rebal_due and not is_initial:
             scoped_cap_remediation_only = True
-            # Scope non-emergency single-sleeve cap excesses (cta_cap / hlp_cap) strictly to the
-            # breaching sleeve(s) instead of snapping every unrelated alpha sleeve in the portfolio.
+            # Scope non-emergency single-sleeve cap excesses or decoupled de-risking trims strictly
+            # to the breaching/degraded sleeve(s) instead of snapping unrelated alpha sleeves.
             scoped = {k: max(0.0, _f(actual_weights.get(k), 0.0)) for k in set(exec_target_weights) | set(actual_weights)}
             freed_w = 0.0
             if cta_cap_breach and scoped.get("crisis_cta", 0.0) > eff_cfg.max_directional_weight:
@@ -7404,6 +7529,19 @@ def run_autopilot_tick(
                     if cur_sk > 0.005 and cur_sk > tgt_sk + 0.005:
                         scoped[sk] = tgt_sk
                         freed_w += cur_sk - tgt_sk
+            if readiness_zero_cap_breach:
+                for sk in sorted(zero_cap_breach_sleeves):
+                    cur_sk = max(0.0, _f(scoped.get(sk), 0.0))
+                    if cur_sk > 1e-6:
+                        scoped[sk] = 0.0
+                        freed_w += cur_sk
+            if derisk_blocked_payback_only:
+                for sk in sorted(derisk_blocked_payback_donors):
+                    cur_sk = max(0.0, _f(scoped.get(sk), 0.0))
+                    tgt_sk = min(cur_sk, max(0.0, _f(planned_exec_weights.get(sk), 0.0)))
+                    if cur_sk > tgt_sk + 1e-6:
+                        scoped[sk] = tgt_sk
+                        freed_w += cur_sk - tgt_sk
             if freed_w > 1e-6:
                 t0_info_sc = sleeves.get("tier0_lending_reserve") or {}
                 eff_ys_cap_sc = _effective_yield_stack_cap(eff_cfg, t0_info_sc)
@@ -7433,6 +7571,15 @@ def run_autopilot_tick(
                             max(0.0, _f(scoped.get(qk), 0.0)),
                             max(0.0, _f(exec_target_weights.get(qk), 0.0)),
                         )
+            if readiness_zero_cap_breach:
+                for zk in zero_cap_breach_sleeves:
+                    sc_caps[zk] = 0.0
+            if derisk_blocked_payback_only:
+                for dk in derisk_blocked_payback_donors:
+                    sc_caps[dk] = min(
+                        max(0.0, _f(scoped.get(dk), 0.0)),
+                        max(0.0, _f(planned_exec_weights.get(dk), 0.0)),
+                    )
             sc_floors = {"hlp_savings_reserve": locked_hlp_weight} if hlp_lockup_active else None
             eff_target_weights = _project_capped_simplex_weights(
                 scoped,
@@ -7464,7 +7611,7 @@ def run_autopilot_tick(
                 cta_active=cta_active_now,
             )
         if not is_initial:
-            if (not hard_breach) or (soft_cap_breach and normal_rebal_due):
+            if (not hard_breach and not derisk_blocked_payback_only) or (soft_cap_breach and normal_rebal_due):
                 eff_target_weights = dict(planned_exec_weights)
                 dust_unwound_sleeves = list(planned_dust_unwinds)
             else:
@@ -7490,6 +7637,7 @@ def run_autopilot_tick(
                                 and _f((sleeves.get(sk) or {}).get("trailing_dd_pct")) >= cfg.sleeve_dd_stop_pct
                             )
                             or (cusum_quarantine_breach and sk in quarantined_sleeves_set)
+                            or (readiness_zero_cap_breach and sk in zero_cap_breach_sleeves)
                         )
                     }
                     eff_target_weights = _apply_symmetric_step_clamp(
@@ -7568,7 +7716,7 @@ def run_autopilot_tick(
             raw_rebal_cost = 0.5 * sum(
                 gross_before_rebal
                 * abs(eff_target_weights[k] - actual_weights.get(k, 0.0))
-                * max(_min_cost_dep, min(1.0, _f((sleeves.get(k) or {}).get("deployed_frac"), 1.0)))
+                * _eff_traded_dep_frac(k, eff_target_weights[k], actual_weights.get(k, 0.0))
                 * (_sleeve_rebal_bps(k) / 1e4)
                 for k in eff_target_weights
                 if k not in _reserve_leg_keys

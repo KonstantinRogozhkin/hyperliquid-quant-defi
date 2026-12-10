@@ -168,6 +168,7 @@ def build_carry_sleeve_cmd(
             "--max-book-mark-divergence-bps",
             os.environ.get("HL_CROSS_DEX_MAX_BOOK_MARK_DIV_BPS", "10.0"),
             "--adaptive-book-mark-div",
+            "--use-passive-alo",
         ]
         cd_max_slots = os.environ.get("HL_CROSS_DEX_MAX_SLOTS", "").strip()
         if cd_max_slots:
@@ -489,8 +490,17 @@ def build_job_specs() -> list[JobSpec]:
             cmd.append("--telegram")
         return cmd
 
+    default_testnet_src = "xs_funding_shock+xs_funding_vr+micro_alpha"
+    default_top15_allow = "BTC,ETH,SOL,HYPE,XRP,DOGE,SUI,LINK,AVAX,BNB,AAVE,TAO,ADA,ARB,UNI"
+
     def _testnet_exec_cmd(root: Path, data_dir: Path, tg: bool) -> list[str]:
-        signal_source = os.environ.get("HL_TESTNET_SIGNAL_SOURCE", "stat_arb").strip().lower() or "stat_arb"
+        signal_source = (
+            os.environ.get("HL_TESTNET_SIGNAL_SOURCE", default_testnet_src).strip().lower()
+            or default_testnet_src
+        )
+        allow_coins = os.environ.get("HL_TESTNET_ALLOW_COINS", "").strip()
+        if not allow_coins and ("xs_funding" in signal_source or "micro_alpha" in signal_source or signal_source == "xs_core"):
+            allow_coins = default_top15_allow
         cmd = [
             py,
             str(root / "scripts/analytics/run_hl_testnet_executor.py"),
@@ -504,6 +514,12 @@ def build_job_specs() -> list[JobSpec]:
             str(data_dir / "paper/hl_spot_perp_paper/state.json"),
             "--xs-funding-shock-state-json",
             str(data_dir / "paper/hl_xs_funding_shock_paper/state.json"),
+            "--xs-funding-vr-state-json",
+            str(data_dir / "paper/hl_xs_funding_vr_paper/state.json"),
+            "--micro-alpha-state-json",
+            str(data_dir / "paper/hl_micro_alpha_paper/state.json"),
+            "--xs-meta-combiner-state-json",
+            str(data_dir / "paper/hl_xs_meta_combiner/state.json"),
             "--audit-log",
             str(data_dir / "paper/hl_testnet_audit.jsonl"),
             "--hwm-state",
@@ -527,6 +543,8 @@ def build_job_specs() -> list[JobSpec]:
             os.environ.get("HL_TESTNET_MAX_IOC_SLIPPAGE_BPS", "15.0"),
             "--neutralize-net",
         ]
+        if allow_coins:
+            cmd.extend(["--allow-coins", allow_coins])
         if _env_flag("HL_TESTNET_TWO_LEG_SEQUENTIAL", True):
             cmd.append("--two-leg-sequential")
         else:
@@ -539,7 +557,13 @@ def build_job_specs() -> list[JobSpec]:
         return cmd
 
     def _testnet_watchdog_cmd(root: Path, data_dir: Path, _tg: bool) -> list[str]:
-        signal_source = os.environ.get("HL_TESTNET_SIGNAL_SOURCE", "stat_arb").strip().lower() or "stat_arb"
+        signal_source = (
+            os.environ.get("HL_TESTNET_SIGNAL_SOURCE", default_testnet_src).strip().lower()
+            or default_testnet_src
+        )
+        allow_coins = os.environ.get("HL_TESTNET_ALLOW_COINS", "").strip()
+        if not allow_coins and ("xs_funding" in signal_source or "micro_alpha" in signal_source or signal_source == "xs_core"):
+            allow_coins = default_top15_allow
         cmd = [
             py,
             str(root / "scripts/analytics/run_hl_testnet_executor.py"),
@@ -553,6 +577,12 @@ def build_job_specs() -> list[JobSpec]:
             str(data_dir / "paper/hl_spot_perp_paper/state.json"),
             "--xs-funding-shock-state-json",
             str(data_dir / "paper/hl_xs_funding_shock_paper/state.json"),
+            "--xs-funding-vr-state-json",
+            str(data_dir / "paper/hl_xs_funding_vr_paper/state.json"),
+            "--micro-alpha-state-json",
+            str(data_dir / "paper/hl_micro_alpha_paper/state.json"),
+            "--xs-meta-combiner-state-json",
+            str(data_dir / "paper/hl_xs_meta_combiner/state.json"),
             "--audit-log",
             str(data_dir / "paper/hl_testnet_audit.jsonl"),
             "--hwm-state",
@@ -571,6 +601,8 @@ def build_job_specs() -> list[JobSpec]:
             os.environ.get("HL_TESTNET_MAX_MAJOR_ORACLE_DEV_PCT", "0.35"),
             "--neutralize-net",
         ]
+        if allow_coins:
+            cmd.extend(["--allow-coins", allow_coins])
         cap_loss = os.environ.get("HL_TESTNET_MAX_CAPITAL_LOSS_PCT", "").strip()
         if cap_loss:
             cmd.extend(["--max-capital-loss-pct", cap_loss])
@@ -662,7 +694,7 @@ def build_job_specs() -> list[JobSpec]:
             "--horizon-sec",
             os.environ.get("HL_MM_CALIBRATION_HORIZON_SEC", "5.0"),
             "--adverse-horizon-sec",
-            os.environ.get("HL_MM_CALIBRATION_ADVERSE_HORIZON_SEC", "5.0"),
+            os.environ.get("HL_MM_CALIBRATION_ADVERSE_HORIZON_SEC", "30.0"),
             "--ws-network",
             "mainnet",
             "--min-book-spread-bps",
@@ -696,9 +728,16 @@ def build_job_specs() -> list[JobSpec]:
         ]
 
     def _attribution_cmd(root: Path, data_dir: Path, tg: bool) -> list[str]:
-        signal_source = os.environ.get("HL_TESTNET_SIGNAL_SOURCE", "stat_arb").strip().lower() or "stat_arb"
-        if signal_source == "xs_funding_shock":
-            paper_subdir = "paper/hl_xs_funding_shock_paper"
+        signal_source = (
+            os.environ.get("HL_TESTNET_SIGNAL_SOURCE", default_testnet_src).strip().lower()
+            or default_testnet_src
+        )
+        if signal_source == "xs_funding_vr":
+            paper_subdir = "paper/hl_xs_funding_vr_paper"
+        elif signal_source == "micro_alpha":
+            paper_subdir = "paper/hl_micro_alpha_paper"
+        elif "xs_funding_shock" in signal_source or signal_source == "xs_core":
+            paper_subdir = "paper/hl_xs_funding_shock_paper" if "stat_arb" not in signal_source else "paper/hl_stat_arb_paper"
         elif signal_source in {"stat_arb", "stat_arb+xs_funding_shock", "xs_funding_shock+stat_arb"}:
             paper_subdir = "paper/hl_stat_arb_paper"
         else:
@@ -850,6 +889,12 @@ def build_job_specs() -> list[JobSpec]:
             os.environ.get("HL_MM_ASSET_VOL_HALT_SIGMA_1S_BPS", "18.0"),
             "--asia-toxicity-mult",
             os.environ.get("HL_MM_ASIA_TOXICITY_MULT", "1.5"),
+            "--us-open-toxicity-mult",
+            os.environ.get("HL_MM_US_OPEN_TOXICITY_MULT", "2.5"),
+            "--gamma",
+            os.environ.get("HL_MM_GAMMA", "0.14"),
+            "--fast-scratch-age-sec",
+            os.environ.get("HL_MM_FAST_SCRATCH_AGE_SEC", "12.0"),
             "--max-quote-age-sec",
             os.environ.get("HL_MM_MAX_QUOTE_AGE_SEC", "2.0"),
         ]
@@ -968,6 +1013,19 @@ def build_job_specs() -> list[JobSpec]:
             cmd.append("--oi-scaled-clip-gate")
         else:
             cmd.append("--no-oi-scaled-clip-gate")
+        if _env_flag("HL_MICRO_ALPHA_ADAPTIVE_L2_CLIP", True):
+            cmd.append("--adaptive-l2-clip")
+        else:
+            cmd.append("--no-adaptive-l2-clip")
+        cmd.extend(
+            [
+                "--min-adaptive-clip-usd",
+                os.environ.get("HL_MICRO_ALPHA_MIN_ADAPTIVE_CLIP_USD", "500"),
+                "--min-adaptive-clip-scale",
+                os.environ.get("HL_MICRO_ALPHA_MIN_ADAPTIVE_CLIP_SCALE", "0.08"),
+                "--maker-alo",
+            ]
+        )
         if _env_flag("HL_MICRO_ALPHA_ECONOMIC_SPREAD_GATE", True):
             cmd.append("--economic-spread-gate")
         else:
@@ -1741,12 +1799,17 @@ def format_worker_alert_rich_html(
 
 
 def _xs_meta_combiner_cmd(root: Path, data_dir: Path, _tg: bool) -> list[str]:
-    return [
+    cmd = [
         sys.executable,
         str(root / "scripts" / "analytics" / "run_hl_xs_meta_combiner_tick.py"),
         "--data-root",
         str(data_dir / "paper"),
     ]
+    if _env_flag("HL_XS_META_INCLUDE_PROMOTED_POOL", True):
+        cmd.append("--include-promoted-pool")
+    else:
+        cmd.append("--no-include-promoted-pool")
+    return cmd
 
 
 def _unified_portfolio_shadow_cmd(root: Path, data_dir: Path, _tg: bool) -> list[str]:
@@ -1796,15 +1859,18 @@ def _apply_optional_v2_scheduler_jobs(jobs: list[JobSpec]) -> list[JobSpec]:
     """Apply opt-in Architecture v2.2 scheduler options without altering default 32-job build_job_specs()."""
     out = list(jobs)
     if _env_flag("HL_USE_XS_META_COMBINER", False):
-        out = [j for j in out if j.name not in _XS_INDIVIDUAL_JOB_NAMES]
+        drop_xs = set(_XS_INDIVIDUAL_JOB_NAMES)
+        if _env_flag("HL_XS_META_INCLUDE_PROMOTED_POOL", True):
+            drop_xs.add("promoted_alpha_pool_paper")
+        out = [j for j in out if j.name not in drop_xs]
         out.append(
             JobSpec(
                 name="xs_meta_combiner",
-                description="Synchronous 5-sleeve XS Meta-Combiner (shared fetch + internal crossing + FactorStore betas)",
+                description="Synchronous 6-sleeve XS Meta-Combiner (shared fetch + internal crossing + FactorStore betas)",
                 cron_expr="5 * * * *",
                 minutes=(5,),
                 hours=tuple(range(24)),
-                timeout_s=240.0,
+                timeout_s=300.0,
                 readonly=True,
                 bootstrap_eligible=True,
                 build_command=_xs_meta_combiner_cmd,
@@ -1933,6 +1999,24 @@ class WorkerScheduler:
         self._job_dependencies = (
             dict(dependency_wait_s) if dependency_wait_s is not None else dict(self.DEFAULT_JOB_DEPENDENCIES)
         )
+        if dependency_wait_s is None and "testnet_executor" in self._job_dependencies:
+            eff_te_src = (
+                os.environ.get("HL_TESTNET_SIGNAL_SOURCE", "xs_funding_shock+xs_funding_vr+micro_alpha").strip().lower()
+                or "xs_funding_shock+xs_funding_vr+micro_alpha"
+            )
+            if "xs_funding" in eff_te_src or "micro_alpha" in eff_te_src or eff_te_src == "xs_core":
+                base_deps, wait_budget = self._job_dependencies["testnet_executor"]
+                dep_tuple = (base_deps,) if isinstance(base_deps, str) else tuple(base_deps)
+                extra_deps = (
+                    "xs_meta_combiner",
+                    "xs_funding_shock_paper",
+                    "xs_funding_vr_paper",
+                    "micro_alpha_paper",
+                )
+                self._job_dependencies["testnet_executor"] = (
+                    dep_tuple + tuple(d for d in extra_deps if d not in dep_tuple),
+                    wait_budget,
+                )
         self._dependency_poll_s = max(0.01, float(dependency_poll_s))
         self._single_job_mode = single_job_mode
         # On (re)start, run each job's latest slot from the last N minutes that it has not started

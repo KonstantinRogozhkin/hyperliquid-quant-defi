@@ -245,14 +245,31 @@ def _latest_live_executor_known_coins(data_root: Path) -> set[str] | None:
         c_str = str(c)
         if abs(_f(sz)) > 1e-12 and c_str not in latest_orphans and not has_targets_field:
             known.add(c_str)
-    # 3. Active signal-source targets (stat_arb / metamodel) and MM coins.
+    # 3. Active signal-source targets (XS composite core / stat_arb / metamodel) and MM coins.
     try:
         from hl_quant import hl_testnet_executor as ex
 
         mm_state = data_root / "hl_metamodel" / "state.json"
         sa_state = data_root / "hl_stat_arb_paper" / "state.json"
-        if mm_state.is_file() or sa_state.is_file():
-            active_targets = ex.resolve_executor_target_weights(mm_state, None, stat_arb_state_json=sa_state)
+        sp_state = data_root / "hl_spot_perp_paper" / "state.json"
+        xs_fshock_state = data_root / "hl_xs_funding_shock_paper" / "state.json"
+        xs_fvr_state = data_root / "hl_xs_funding_vr_paper" / "state.json"
+        micro_state = data_root / "hl_micro_alpha_paper" / "state.json"
+        xs_meta_state = data_root / "hl_xs_meta_combiner" / "state.json"
+        if any(
+            p.is_file()
+            for p in (mm_state, sa_state, sp_state, xs_fshock_state, xs_fvr_state, micro_state, xs_meta_state)
+        ):
+            active_targets = ex.resolve_executor_target_weights(
+                mm_state,
+                None,
+                stat_arb_state_json=sa_state,
+                spot_perp_state_json=sp_state,
+                xs_funding_shock_state_json=xs_fshock_state,
+                xs_funding_vr_state_json=xs_fvr_state,
+                micro_alpha_state_json=micro_state,
+                xs_meta_combiner_state_json=xs_meta_state,
+            )
             for c_t, w_t in (active_targets or {}).items():
                 if abs(_f(w_t)) > 1e-9 and str(c_t) not in latest_orphans:
                     known.add(str(c_t))

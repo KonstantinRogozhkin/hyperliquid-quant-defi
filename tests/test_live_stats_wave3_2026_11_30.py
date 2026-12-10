@@ -119,9 +119,15 @@ def test_hip3_paper_blocks_new_entries_during_us_overnight(tmp_path: Path) -> No
     assert res["state"]["positions"] == {}
 
 
-def test_scheduler_attribution_uses_stat_arb_paper_dir_by_default(tmp_path: Path, monkeypatch) -> None:
+def test_scheduler_attribution_uses_xs_funding_shock_paper_dir_by_default(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.delenv("HL_TESTNET_SIGNAL_SOURCE", raising=False)
     jobs = {j.name: j for j in sched.build_job_specs()}
     cmd = jobs["testnet_attribution"].build_command(tmp_path, tmp_path / "data", False)
     idx = cmd.index("--paper-dir")
-    assert cmd[idx + 1].endswith("paper/hl_stat_arb_paper")
+    assert cmd[idx + 1].endswith("paper/hl_xs_funding_shock_paper")
+
+    monkeypatch.setenv("HL_TESTNET_SIGNAL_SOURCE", "stat_arb")
+    jobs_sa = {j.name: j for j in sched.build_job_specs()}
+    cmd_sa = jobs_sa["testnet_attribution"].build_command(tmp_path, tmp_path / "data", False)
+    idx_sa = cmd_sa.index("--paper-dir")
+    assert cmd_sa[idx_sa + 1].endswith("paper/hl_stat_arb_paper")

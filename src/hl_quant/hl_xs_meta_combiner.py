@@ -26,6 +26,7 @@ from typing import Any
 import httpx
 
 from hl_quant import hl_portfolio_netting as pn
+from hl_quant import hl_promoted_alpha_pool_paper as papp
 from hl_quant import hl_xs_clv_pressure_paper as xclv
 from hl_quant import hl_xs_funding_shock_paper as xsfs
 from hl_quant import hl_xs_funding_vr_paper as xfvr
@@ -33,6 +34,7 @@ from hl_quant import hl_xs_session_vol_paper as xssv
 from hl_quant import hl_xsec_alpha_paper as xsec
 from hl_quant.hl_diagnostics_doctor import current_build_sha
 from hl_quant.instrument_registry import FactorStore
+from hl_quant.order_ledger import OrderEventType, OrderLedger, default_order_ledger_path, generate_cloid
 
 STRATEGY_ID = "xs_meta_combiner"
 
@@ -42,6 +44,16 @@ XS_SLEEVE_SPECS: tuple[tuple[str, str, Callable[[], xsec.XSecAlphaConfig]], ...]
     ("xs_session_vol_paper", "hl_xs_session_vol_paper", xssv.default_xs_session_vol_config),
     ("xs_clv_pressure_paper", "hl_xs_clv_pressure_paper", xclv.default_xs_clv_pressure_config),
     ("xs_funding_vr_paper", "hl_xs_funding_vr_paper", xfvr.default_xs_funding_vr_config),
+)
+
+PROMOTED_POOL_SLEEVE_SPEC: tuple[str, str, Callable[[], xsec.XSecAlphaConfig]] = (
+    "promoted_alpha_pool_paper",
+    "hl_promoted_alpha_pool_paper",
+    papp.default_promoted_alpha_pool_config,
+)
+
+ACTIVE_FUNDING_CORE_SLEEVES: frozenset[str] = frozenset(
+    {"xs_funding_shock_paper", "xs_funding_vr_paper"}
 )
 
 
@@ -107,12 +119,23 @@ def _atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
     tmp.replace(path)
 
 
+def _resolve_active_sleeve_specs(
+    *,
+    include_promoted_pool: bool = False,
+) -> tuple[tuple[str, str, Callable[[], xsec.XSecAlphaConfig]], ...]:
+    if include_promoted_pool:
+        return (*XS_SLEEVE_SPECS, PROMOTED_POOL_SLEEVE_SPEC)
+    return XS_SLEEVE_SPECS
+
+
 def _build_sleeve_configs(
     sleeve_configs: dict[str, xsec.XSecAlphaConfig] | None,
+    *,
+    specs: tuple[tuple[str, str, Callable[[], xsec.XSecAlphaConfig]], ...] = XS_SLEEVE_SPECS,
 ) -> dict[str, xsec.XSecAlphaConfig]:
     out: dict[str, xsec.XSecAlphaConfig] = {}
     overrides = sleeve_configs or {}
-    for sid, _folder, factory in XS_SLEEVE_SPECS:
+    for sid, _folder, factory in specs:
         cfg = overrides.get(sid) if sid in overrides else factory()
         if cfg.strategy_id != sid:
             cfg = replace(cfg, strategy_id=sid)
@@ -120,9 +143,13 @@ def _build_sleeve_configs(
     return out
 
 
-def _collect_open_coins(data_root: Path) -> list[str]:
+def _collect_open_coins(
+    data_root: Path,
+    *,
+    specs: tuple[tuple[str, str, Callable[[], xsec.XSecAlphaConfig]], ...] = XS_SLEEVE_SPECS,
+) -> list[str]:
     coins: set[str] = set()
-    for _sid, folder, _factory in XS_SLEEVE_SPECS:
+    for _sid, folder, _factory in specs:
         st = _load_json(data_root / folder / "state.json")
         pos = st.get("positions")
         if isinstance(pos, dict):
@@ -236,6 +263,73 @@ def _allocate_netted_costs(
     return fee_overrides, round(naive_cost_usd, 4), round(actual_ext_cost_usd, 4)
 
 
+def _record_netted_batch_to_order_ledger(
+    data_root: Path,
+    *,
+    ts_ms: int,
+    batch_id: str,
+    allocations: list[dict[str, Any]],
+    mid_prices: dict[str, float],
+) -> int:
+    """Persist aggregated external net XS order vector into append-only ``OrderLedger``."""
+    recorded = 0
+    if not allocations:
+        return 0
+    try:
+        ledger_path = default_order_ledger_path(data_root)
+        with OrderLedger(ledger_path) as ledger:
+            for idx, alloc in enumerate(allocations):
+                coin = str(alloc.get("coin") or "").strip()
+                ext_net = _f(alloc.get("external_net_delta_usd"), 0.0)
+                px = _f(mid_prices.get(coin), 0.0)
+                if not coin or abs(ext_net) <= 1e-6 or px <= 0.0:
+                    continue
+                side = "buy" if ext_net > 0.0 else "sell"
+                sz = round(abs(ext_net) / px, 8)
+                if sz <= 0.0:
+                    continue
+                fee_usd = max(0.0, _f(alloc.get("external_fee_usd"), 0.0))
+                cloid = generate_cloid(
+                    namespace="paper_xs_netted",
+                    strategy_id=STRATEGY_ID,
+                    coin=coin,
+                    side=side,
+                    cycle_id=batch_id,
+                    leg_index=idx,
+                )
+                ledger.append_event(
+                    OrderEventType.ORDER_SUBMITTED,
+                    cloid=cloid,
+                    venue="paper_xs_netted",
+                    strategy_id=STRATEGY_ID,
+                    coin=coin,
+                    side=side,
+                    tif="Alo",
+                    limit_px=px,
+                    order_sz=sz,
+                    dedup_key=f"xs_meta_sub:{batch_id}:{coin}",
+                    payload={"batch_id": batch_id, "external_net_delta_usd": round(ext_net, 4)},
+                    ts_ms=ts_ms,
+                )
+                ledger.record_fill(
+                    cloid=cloid,
+                    venue="paper_xs_netted",
+                    strategy_id=STRATEGY_ID,
+                    coin=coin,
+                    side=side,
+                    fill_sz=sz,
+                    fill_px=px,
+                    fee_usd=fee_usd,
+                    tid=f"xs_meta:{batch_id}:{coin}",
+                    is_complete=True,
+                    ts_ms=ts_ms,
+                )
+                recorded += 1
+    except Exception:
+        return recorded
+    return recorded
+
+
 def run_xs_meta_combiner_tick(
     client: httpx.Client | None = None,
     *,
@@ -248,17 +342,20 @@ def run_xs_meta_combiner_tick(
     btc_dvol_snap: dict[str, Any] | None = None,
     force_rebalance: bool = False,
     exit_only: bool = False,
+    include_promoted_pool: bool = False,
+    record_order_ledger: bool = True,
     info_url: str = xsec.HL_INFO_URL,
 ) -> dict[str, Any]:
-    """Run one synchronous 5-sleeve XS Meta-Combiner tick with 0 bps internal pre-trade crossing."""
+    """Run one synchronous XS Meta-Combiner tick with 0 bps internal pre-trade crossing."""
     ts_ms = int(now_ms if now_ms is not None else time.time() * 1000)
     data_root.mkdir(parents=True, exist_ok=True)
-    cfgs = _build_sleeve_configs(sleeve_configs)
+    active_specs = _resolve_active_sleeve_specs(include_promoted_pool=include_promoted_pool)
+    cfgs = _build_sleeve_configs(sleeve_configs, specs=active_specs)
 
     # 1. Single shared HyperCore market fetch
     if live_ctxs is None or candles_by_coin is None or funding_by_coin is None:
         union_cfg, req_lookback_h = _compute_shared_fetch_cfg(cfgs)
-        extra_coins = _collect_open_coins(data_root)
+        extra_coins = _collect_open_coins(data_root, specs=active_specs)
         f_cache_dir = data_root / "xsec_funding_cache"
         c_cache_dir = data_root / "xsec_candle_cache"
         f_ctxs, f_candles, f_fund = xsec.fetch_xsec_live_inputs(
@@ -315,11 +412,11 @@ def run_xs_meta_combiner_tick(
 
     with ExitStack() as lock_stack:
         lock_stack.enter_context(_xs_meta_ledger_lock(data_root))
-        for _sid, folder, _factory in XS_SLEEVE_SPECS:
+        for _sid, folder, _factory in active_specs:
             lock_stack.enter_context(xsec._xsec_ledger_lock(data_root / folder))
 
-        # 2. Plan target intents for all 5 XS sleeves synchronously at ts_ms
-        for sid, folder, _factory in XS_SLEEVE_SPECS:
+        # 2. Plan target intents for all active XS sleeves synchronously at ts_ms
+        for sid, folder, _factory in active_specs:
             lb_s = int(cfgs[sid].beta_lookback_hours)
             if lb_s not in betas_by_lb:
                 betas_by_lb[lb_s] = factor_store.refresh_btc_betas(
@@ -400,8 +497,8 @@ def run_xs_meta_combiner_tick(
         batch_res["external_cost_usd"] = external_cost_usd
         fee_savings_usd = round(max(0.0, naive_cost_usd - external_cost_usd), 4)
 
-        # 4. Commit all 5 per-sleeve ledgers atomically
-        for sid, _folder, _factory in XS_SLEEVE_SPECS:
+        # 4. Commit all per-sleeve ledgers atomically
+        for sid, _folder, _factory in active_specs:
             res_s = xsec.apply_xsec_alpha_fills(
                 plans[sid],
                 fee_override_by_coin=fee_overrides.get(sid),
@@ -418,14 +515,32 @@ def run_xs_meta_combiner_tick(
                 "tick_costs_usd": round(_f((res_s.get("tick") or {}).get("tick_costs_usd")), 4),
             }
 
-        # Compute portfolio-level normalized target weights across all 5 XS sleeves (D-A8)
+        order_ledger_recorded = (
+            _record_netted_batch_to_order_ledger(
+                data_root,
+                ts_ms=ts_ms,
+                batch_id=str(batch_res["batch_id"]),
+                allocations=list(batch_res.get("allocations") or []),
+                mid_prices=mid_prices,
+            )
+            if record_order_ledger
+            else 0
+        )
+
+        # Compute portfolio-level normalized target weights across all XS sleeves (D-A8)
+        # plus active funding-core weights (excluding quarantined negative-expectancy price-reversal sleeves).
         total_xs_eq = 0.0
         net_by_coin_usd: dict[str, float] = {}
-        for sid, _folder, _factory in XS_SLEEVE_SPECS:
+        core_xs_eq = 0.0
+        core_net_by_coin_usd: dict[str, float] = {}
+        for sid, _folder, _factory in active_specs:
             st_s = committed_states.get(sid) or {}
             eq_s = _f(st_s.get("equity_usd"), 0.0)
+            is_core_s = sid in ACTIVE_FUNDING_CORE_SLEEVES
             if eq_s > 0.0:
                 total_xs_eq += eq_s
+                if is_core_s:
+                    core_xs_eq += eq_s
             pos_map = st_s.get("positions")
             if isinstance(pos_map, dict):
                 for coin_p, p_obj in pos_map.items():
@@ -435,8 +550,16 @@ def run_xs_meta_combiner_tick(
                     s_ntl = _f(p_obj.get("signed_notional_usd"), 0.0)
                     if cn and abs(s_ntl) > 1e-6:
                         net_by_coin_usd[cn] = net_by_coin_usd.get(cn, 0.0) + s_ntl
+                        if is_core_s:
+                            core_net_by_coin_usd[cn] = core_net_by_coin_usd.get(cn, 0.0) + s_ntl
         if total_xs_eq <= 1.0:
             total_xs_eq = sum(max(0.0, float(c.starting_capital_usd)) for c in cfgs.values())
+        if core_xs_eq <= 1.0:
+            core_xs_eq = sum(
+                max(0.0, float(c.starting_capital_usd))
+                for sid_c, c in cfgs.items()
+                if sid_c in ACTIVE_FUNDING_CORE_SLEEVES
+            )
         combined_target_weights = (
             {
                 cn: round(ntl / total_xs_eq, 6)
@@ -444,6 +567,15 @@ def run_xs_meta_combiner_tick(
                 if abs(ntl / total_xs_eq) > 1e-6
             }
             if total_xs_eq > 1.0
+            else {}
+        )
+        active_core_target_weights = (
+            {
+                cn: round(ntl / core_xs_eq, 6)
+                for cn, ntl in sorted(core_net_by_coin_usd.items())
+                if abs(ntl / core_xs_eq) > 1e-6
+            }
+            if core_xs_eq > 1.0
             else {}
         )
 
@@ -458,7 +590,7 @@ def run_xs_meta_combiner_tick(
             "ts_ms": ts_ms,
             "observed_at_utc": datetime.fromtimestamp(ts_ms / 1000.0, tz=timezone.utc).isoformat(),
             "batch_id": batch_res["batch_id"],
-            "sleeves": [sid for sid, _, _ in XS_SLEEVE_SPECS],
+            "sleeves": [sid for sid, _, _ in active_specs],
             "pretrade_netting_efficiency_pct": eff_pct,
             "gross_flow_usd": gross_flow_usd,
             "net_flow_usd": net_flow_usd,
@@ -472,8 +604,10 @@ def run_xs_meta_combiner_tick(
             "cum_net_flow_usd": round(_f(prev_meta.get("cum_net_flow_usd")) + net_flow_usd, 2),
             "cum_fee_savings_usd": round(_f(prev_meta.get("cum_fee_savings_usd")) + fee_savings_usd, 4),
             "tick_count": int(prev_meta.get("tick_count") or 0) + 1,
+            "order_ledger_recorded_orders": int(order_ledger_recorded),
             "sleeve_results": sleeve_results,
             "combined_target_weights": combined_target_weights,
+            "active_core_target_weights": active_core_target_weights,
             "allocations": batch_res.get("allocations") or [],
             "factor_store_betas_count": len(shared_betas),
             "build_sha": current_build_sha(),

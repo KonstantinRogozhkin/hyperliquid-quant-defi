@@ -2821,6 +2821,34 @@ def compute_strategy_readiness_and_capacity(
         "metamodel": data_root / "hl_metamodel" / "state.json",
     }
     st = _read_json(state_map[sid]) if sid in state_map else None
+    if underwater_since_inception and sid in state_map and isinstance(st, dict):
+        try:
+            raw_ep_eq = _f(st.get("epoch_start_equity_usd"), 0.0)
+            ep_start_eq: float | None = raw_ep_eq if raw_ep_eq > 0.0 else None
+            if ep_start_eq is None:
+                epoch_cfg_doc = _read_json(state_map[sid].parent / "config_epoch.json")
+                ep_ts = int(
+                    _f(
+                        (epoch_cfg_doc or {}).get("epoch_started_ms"),
+                        _f(st.get("config_epoch_started_ms"), 0.0),
+                    )
+                )
+                if ep_ts > 0:
+                    t_df = _read_parquet_cached(state_map[sid].parent / "ticks.parquet", parquet_cache)
+                    if t_df is not None and not t_df.empty:
+                        ts_col_ep = next((c for c in ("ts_ms", "tick_ms", "timestamp_ms") if c in t_df.columns), None)
+                        eq_col_ep = next((c for c in ("net_equity_usd", "equity_usd", "gross_equity_usd") if c in t_df.columns), None)
+                        if ts_col_ep is not None and eq_col_ep is not None:
+                            sub_ep = t_df[pd.to_numeric(t_df[ts_col_ep], errors="coerce") >= ep_ts]
+                            if len(sub_ep) >= 4:
+                                s_vals = pd.to_numeric(sub_ep[eq_col_ep], errors="coerce").dropna()
+                                if not s_vals.empty and float(s_vals.iloc[0]) > 0.0:
+                                    ep_start_eq = float(s_vals.iloc[0])
+            cur_eq_ep = _f(st.get("equity_usd"), _f(st.get("net_equity_usd"), 0.0))
+            if ep_start_eq is not None and ep_start_eq > 0.0 and cur_eq_ep >= ep_start_eq * 0.9999:
+                underwater_since_inception = False
+        except Exception:
+            pass
 
     # 1. Risk-Adjusted Return (25%) — never award free points when Sharpe is unavailable (<14d)
     sharpe_is_fallback = sh is None
@@ -3529,7 +3557,7 @@ def _compute_row_idle_cash_and_capital_eff(
             ),
         )
         ntl = max(0.0, _f(pos.get("notional_usd") or pos.get("leg_notional_usd") or pos.get("perp_notional_usd") or s_l))
-        apr = extract_position_nominal_apr(pos)
+        apr = extract_position_nominal_apr(pos, prefer_ewma=True)
         if apr == 0.0 and pos.get("entry_funding_apr_pct") is not None:
             apr = abs(_f(pos.get("entry_funding_apr_pct")))
         spot_locked += s_l

@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Mapping
 import json
+import math
 import os
 from pathlib import Path
 import sys
@@ -75,7 +76,7 @@ def _infer_sz_decimals(coin: str, mid_px: float) -> int:
     return 0
 
 
-def _fit_coin_tkan_model(l2_c: pd.DataFrame) -> dict | None:
+def _fit_coin_tkan_model(l2_c: pd.DataFrame, coin: str = "") -> dict | None:
     """Fit a causal +5s T-KAN spline forecaster on captured L2 ticks for online MM tilting."""
     if len(l2_c) < 30:
         return None
@@ -142,8 +143,15 @@ def _fit_coin_tkan_model(l2_c: pd.DataFrame) -> dict | None:
         }
     )
     eff_lag_grid_sec = 1.0 if resampled_1s else 0.0
+    eff_coin_str = str(coin or "").strip()
+    if not eff_coin_str and "coin" in l2_c.columns and not l2_c.empty:
+        eff_coin_str = str(l2_c["coin"].iloc[0] or "").strip()
+    is_hip3_book = ":" in eff_coin_str
+    eff_lags = (0, 1, 3) if is_hip3_book else (0, 2)
+    eff_ridge = 120.0 if is_hip3_book else 35.0
+    eff_max_pred = 2.5 if is_hip3_book else 5.0
     fc = tkan.TemporalKANSplineForecaster(
-        n_knots=5, lags=(0, 2), ridge_alpha=35.0, max_pred_bps=5.0, lag_grid_sec=eff_lag_grid_sec
+        n_knots=5, lags=eff_lags, ridge_alpha=eff_ridge, max_pred_bps=eff_max_pred, lag_grid_sec=eff_lag_grid_sec
     )
     X, names = fc.build_lagged_matrix(feat_df)
     valid_mask = np.isfinite(y_fwd) & np.all(np.isfinite(X), axis=1)
@@ -176,14 +184,21 @@ def _fit_coin_tkan_model(l2_c: pd.DataFrame) -> dict | None:
         dtype=np.int64,
     )
     purged_boundary_samples = int(split - len(train_idx))
+    ho_ic: float | None = None
     if len(train_idx) >= 10 and len(ho_idx) >= 1:
         fc_ho = tkan.TemporalKANSplineForecaster(
-            n_knots=5, lags=(0, 2), ridge_alpha=35.0, max_pred_bps=5.0, lag_grid_sec=eff_lag_grid_sec
+            n_knots=5, lags=eff_lags, ridge_alpha=eff_ridge, max_pred_bps=eff_max_pred, lag_grid_sec=eff_lag_grid_sec
         )
         fc_ho.fit(X[train_idx], y_fwd[train_idx], feature_names=names)
         ho_preds = fc_ho.predict_batch(X[ho_idx])
         ho_real = y_fwd[ho_idx]
         ho_ts = ts[ho_idx]
+        fin_ho = np.isfinite(ho_preds) & np.isfinite(ho_real)
+        if int(np.sum(fin_ho)) >= 5:
+            p_v = ho_preds[fin_ho]
+            r_v = ho_real[fin_ho]
+            if float(np.std(p_v)) > 1e-9 and float(np.std(r_v)) > 1e-9:
+                ho_ic = float(np.corrcoef(p_v, r_v)[0, 1])
         # Decimate holdout warmup pairs to non-overlapping 5s windows when duration supports >= 10 points.
         decimated_pairs: list[list[float]] = []
         last_w_ts = -1
@@ -202,6 +217,14 @@ def _fit_coin_tkan_model(l2_c: pd.DataFrame) -> dict | None:
                 if np.isfinite(p) and np.isfinite(r)
             ]
     meta = fc.fit(X, y_fwd, feature_names=names)
+    if is_hip3_book and ho_ic is not None and math.isfinite(ho_ic) and ho_ic <= 0.0:
+        # Attenuate HIP-3 equity/index spline tilt when purged holdout OOS IC is non-positive
+        fc.max_pred_bps = 0.0
+        if fc._weights_dm is not None:
+            fc._weights_dm = np.zeros_like(fc._weights_dm)
+        fc._pred_specs = ()
+    meta["is_hip3_book"] = is_hip3_book
+    meta["holdout_ic"] = round(float(ho_ic), 4) if (ho_ic is not None and math.isfinite(ho_ic)) else None
     meta["holdout_purged"] = True
     meta["holdout_train_samples"] = int(len(train_idx))
     meta["holdout_eval_samples"] = int(len(ho_idx))
@@ -975,7 +998,7 @@ def main(
                 cal_dict["online_ewma_markout_bps"] = float(online_c["ewma_markout_bps"])
         calibrations[coin] = cal_dict
         try:
-            tkan_doc = _fit_coin_tkan_model(l2_c)
+            tkan_doc = _fit_coin_tkan_model(l2_c, coin=coin)
             if tkan_doc is not None:
                 tkan_models[coin] = tkan_doc
         except Exception:

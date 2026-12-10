@@ -51,13 +51,13 @@ value_flags:
     default: "0.0"
   max-xsec-alpha-weight:
     env: "HL_AP_MAX_XSEC_ALPHA_WEIGHT"
-    default: "0.12"
+    default: "0.0"
   max-xs-session-vol-weight:
     env: "HL_AP_MAX_XS_SESSION_VOL_WEIGHT"
-    default: "0.05"
+    default: "0.0"
   max-xs-clv-pressure-weight:
     env: "HL_AP_MAX_XS_CLV_PRESSURE_WEIGHT"
-    default: "0.04"
+    default: "0.0"
   max-xs-funding-vr-weight:
     env: "HL_AP_MAX_XS_FUNDING_VR_WEIGHT"
     default: "0.20"
@@ -114,7 +114,7 @@ value_flags:
     default: "14.0"
   target-weight-ewma-alpha:
     env: "HL_AP_TARGET_WEIGHT_EWMA_ALPHA"
-    default: "0.30"
+    default: "0.25"
   reserve-to-alpha-deadband-pct:
     env: "HL_AP_RESERVE_TO_ALPHA_DEADBAND_PCT"
     default: "3.0"
@@ -239,7 +239,7 @@ bool_flags:
     false_flag: "--no-scoped-cap-remediation"
   sweep_all_idle_cash:
     env: "HL_AP_SWEEP_ALL_IDLE_CASH"
-    default: false
+    default: true
     true_flag: "--sweep-all-idle-cash"
     false_flag: "--no-sweep-all-idle-cash"
   enable_yield_stack_priority_sweep:
@@ -319,7 +319,7 @@ bool_flags:
     false_flag: null
   enforce_readiness_caps:
     env: "HL_AUTOPILOT_ENFORCE_READINESS_CAPS"
-    default: false
+    default: true
     true_flag: "--enforce-readiness-caps"
     false_flag: "--no-enforce-readiness-caps"
   perf_fee_hurdle_tier0:

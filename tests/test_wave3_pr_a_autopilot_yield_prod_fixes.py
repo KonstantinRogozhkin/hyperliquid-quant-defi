@@ -648,7 +648,7 @@ def test_wave3_scheduler_wave3_pra_flags_and_testnet_audit_target_weights(tmp_pa
     assert "--max-single-protocol-yield-stack-weight" in ap_cmd
     assert "--enable-yield-stack-priority-sweep" in ap_cmd
     assert "--enable-policy-floor-fast-path" in ap_cmd
-    assert "--no-sweep-all-idle-cash" in ap_cmd
+    assert "--sweep-all-idle-cash" in ap_cmd
 
     sa_cmd = jobs["stat_arb_paper"].build_command(Path("."), tmp_path, False)
     assert "--max-entry-z-accel" in sa_cmd

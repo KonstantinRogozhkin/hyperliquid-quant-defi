@@ -40,6 +40,23 @@ DEFAULT_TESTNET_LIQUID_ALLOWLIST: tuple[str, ...] = (
     "SUI",
     "AVAX",
 )
+TOP15_LIQUID_TESTNET_WHITELIST: tuple[str, ...] = (
+    "BTC",
+    "ETH",
+    "SOL",
+    "HYPE",
+    "XRP",
+    "DOGE",
+    "SUI",
+    "LINK",
+    "AVAX",
+    "BNB",
+    "AAVE",
+    "TAO",
+    "ADA",
+    "ARB",
+    "UNI",
+)
 DEFAULT_TESTNET_MAX_ENTRY_SPREAD_BPS = 15.0
 DEFAULT_TESTNET_MIN_TOP5_DEPTH_USD = 5_000.0
 DEFAULT_MIN_PERPS_EQUITY_USD = 50.0

@@ -158,6 +158,10 @@ def _load_targets(
     stat_arb_state_json: Path | None = None,
     spot_perp_state_json: Path | None = None,
     xs_funding_shock_state_json: Path | None = None,
+    xs_funding_vr_state_json: Path | None = None,
+    micro_alpha_state_json: Path | None = None,
+    xs_meta_combiner_state_json: Path | None = None,
+    allowed_coins: tuple[str, ...] | None = ("*",),
 ) -> dict[str, float]:
     try:
         return ex.resolve_executor_target_weights(
@@ -167,6 +171,10 @@ def _load_targets(
             stat_arb_state_json=stat_arb_state_json,
             spot_perp_state_json=spot_perp_state_json,
             xs_funding_shock_state_json=xs_funding_shock_state_json,
+            xs_funding_vr_state_json=xs_funding_vr_state_json,
+            micro_alpha_state_json=micro_alpha_state_json,
+            xs_meta_combiner_state_json=xs_meta_combiner_state_json,
+            allowed_coins=allowed_coins,
         )
     except ValueError as exc:
         raise typer.BadParameter(str(exc)) from exc
@@ -620,6 +628,18 @@ def main(
         None,
         help="XS Funding-Shock paper state.json (defaults under HL_DATA_ROOT/HL_DATA_DIR)",
     ),
+    xs_funding_vr_state_json: Path | None = typer.Option(
+        None,
+        help="XS Funding-VR paper state.json (defaults under HL_DATA_ROOT/HL_DATA_DIR)",
+    ),
+    micro_alpha_state_json: Path | None = typer.Option(
+        None,
+        help="Micro-Alpha paper state.json (defaults under HL_DATA_ROOT/HL_DATA_DIR)",
+    ),
+    xs_meta_combiner_state_json: Path | None = typer.Option(
+        None,
+        help="XS Meta-Combiner state.json (defaults under HL_DATA_ROOT/HL_DATA_DIR)",
+    ),
     allow_coins: str | None = typer.Option(
         None,
         help="Optional comma-separated coin allowlist for new entries (default: HL_TESTNET_ALLOW_COINS or liquid stat_arb allowlist 'BTC,ETH,SOL,HYPE,ARB,OP,SUI,AVAX'; '*'/'ALL' opts out to dynamic liquidity whitelist)",
@@ -797,6 +817,21 @@ def main(
         if xs_funding_shock_state_json is not None
         else (paper_root / "hl_xs_funding_shock_paper/state.json")
     )
+    eff_xs_fvr_json = (
+        xs_funding_vr_state_json
+        if xs_funding_vr_state_json is not None
+        else (paper_root / "hl_xs_funding_vr_paper/state.json")
+    )
+    eff_micro_alpha_json = (
+        micro_alpha_state_json
+        if micro_alpha_state_json is not None
+        else (paper_root / "hl_micro_alpha_paper/state.json")
+    )
+    eff_xs_meta_json = (
+        xs_meta_combiner_state_json
+        if xs_meta_combiner_state_json is not None
+        else (paper_root / "hl_xs_meta_combiner/state.json")
+    )
     eff_src = (
         "targets_override"
         if targets is not None
@@ -806,6 +841,9 @@ def main(
             stat_arb_state_json=eff_stat_arb_json,
             spot_perp_state_json=eff_spot_perp_json,
             xs_funding_shock_state_json=eff_xs_fshock_json,
+            xs_funding_vr_state_json=eff_xs_fvr_json,
+            micro_alpha_state_json=eff_micro_alpha_json,
+            xs_meta_combiner_state_json=eff_xs_meta_json,
         )
     )
     target_weights = _load_targets(
@@ -815,9 +853,13 @@ def main(
         stat_arb_state_json=eff_stat_arb_json,
         spot_perp_state_json=eff_spot_perp_json,
         xs_funding_shock_state_json=eff_xs_fshock_json,
+        xs_funding_vr_state_json=eff_xs_fvr_json,
+        micro_alpha_state_json=eff_micro_alpha_json,
+        xs_meta_combiner_state_json=eff_xs_meta_json,
     )
     is_composite_sp_sa = targets is None and eff_src in {"spot_perp+stat_arb", "stat_arb+spot_perp"}
     is_composite_sa_xs = targets is None and eff_src in {"stat_arb+xs_funding_shock", "xs_funding_shock+stat_arb"}
+    uses_xs_composite_core = targets is None and ex._is_xs_composite_source(eff_src)
     uses_stat_arb = targets is None and eff_src in {
         "stat_arb",
         "spot_perp+stat_arb",
@@ -847,7 +889,9 @@ def main(
     )
     raw_allow = allow_coins if allow_coins is not None else os.getenv("HL_TESTNET_ALLOW_COINS", "")
     if not raw_allow.strip():
-        raw_allow = ",".join(ex.DEFAULT_TESTNET_LIQUID_ALLOWLIST)
+        raw_allow = ",".join(
+            ex.TOP15_LIQUID_TESTNET_WHITELIST if uses_xs_composite_core else ex.DEFAULT_TESTNET_LIQUID_ALLOWLIST
+        )
     allow_set = {c.strip().upper() for c in raw_allow.split(",") if c.strip()}
     use_liquidity_whitelist = not allow_set or "*" in allow_set or "ALL" in allow_set
     all_raw_target_coins = (

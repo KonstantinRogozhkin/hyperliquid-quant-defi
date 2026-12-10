@@ -48,6 +48,7 @@ from hl_quant.risk.violations import (
     DEFAULT_SPOT_USDC_BUFFER_USD as DEFAULT_SPOT_USDC_BUFFER_USD,
     DEFAULT_TESTNET_BLOCKED_COINS as DEFAULT_TESTNET_BLOCKED_COINS,
     DEFAULT_TESTNET_LIQUID_ALLOWLIST as DEFAULT_TESTNET_LIQUID_ALLOWLIST,
+    TOP15_LIQUID_TESTNET_WHITELIST as TOP15_LIQUID_TESTNET_WHITELIST,
     DEFAULT_TESTNET_MAX_ENTRY_SPREAD_BPS as DEFAULT_TESTNET_MAX_ENTRY_SPREAD_BPS,
     DEFAULT_TESTNET_MIN_TOP5_DEPTH_USD as DEFAULT_TESTNET_MIN_TOP5_DEPTH_USD,
     FLATTEN_VIOLATIONS as FLATTEN_VIOLATIONS,
@@ -5491,6 +5492,167 @@ def xs_funding_shock_state_to_target_weights(
     return {c: round(v, 6) for c, v in raw.items() if abs(v) >= 1e-4}
 
 
+xs_funding_vr_state_to_target_weights = xs_funding_shock_state_to_target_weights
+
+DEFAULT_COMPOSITE_CORE_SIGNAL_SOURCE = "xs_funding_shock+xs_funding_vr+micro_alpha"
+_XS_CORE_COMPONENT_TOKENS = frozenset({"xs_funding_shock", "xs_funding_vr", "micro_alpha"})
+XS_COMPOSITE_SIGNAL_SOURCES = frozenset(
+    {
+        "xs_core",
+        "xs_funding_vr",
+        "micro_alpha",
+        "xs_funding_shock+xs_funding_vr",
+        "xs_funding_vr+xs_funding_shock",
+        "xs_funding_shock+xs_funding_vr+micro_alpha",
+        "xs_funding_vr+xs_funding_shock+micro_alpha",
+        "xs_funding_shock+micro_alpha",
+        "xs_funding_vr+micro_alpha",
+    }
+)
+
+
+def _is_xs_composite_source(src: str) -> bool:
+    s = str(src or "").strip().lower()
+    if s in XS_COMPOSITE_SIGNAL_SOURCES:
+        return True
+    parts = [p.strip() for p in s.split("+") if p.strip()]
+    return len(parts) >= 2 and all(p in _XS_CORE_COMPONENT_TOKENS for p in parts)
+
+
+def micro_alpha_state_to_target_weights(
+    state_json: Path,
+    *,
+    max_gross_leverage: float = 0.5,
+) -> dict[str, float]:
+    """Convert ``hl_micro_alpha_paper/state.json`` open bounce & settlement positions into target weights."""
+    if not state_json.is_file():
+        return {}
+    try:
+        st = json.loads(state_json.read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError):
+        return {}
+    if not isinstance(st, dict):
+        return {}
+    eq = max(_safe_finite_float(st.get("equity_usd"), 33_000.0), 1.0)
+    raw: dict[str, float] = {}
+
+    positions = st.get("positions")
+    if isinstance(positions, dict):
+        for coin_k, pos in positions.items():
+            if not isinstance(pos, dict):
+                continue
+            status = str(pos.get("status") or "open").strip().lower()
+            if status not in {"open", "filled", "active"}:
+                continue
+            coin = str(pos.get("coin") or coin_k).strip().upper()
+            ntl = abs(_safe_finite_float(pos.get("notional_usd"), 0.0))
+            side_s = str(pos.get("side") or "").strip().lower()
+            sgn = -1.0 if side_s in {"short", "sell"} else (1.0 if side_s in {"long", "buy"} else 0.0)
+            if coin and ntl > 0.0 and sgn != 0.0:
+                raw[coin] = raw.get(coin, 0.0) + (sgn * ntl) / eq
+
+    settlement_positions = st.get("settlement_positions")
+    if isinstance(settlement_positions, dict):
+        for coin_k, pos in settlement_positions.items():
+            if not isinstance(pos, dict):
+                continue
+            coin = str(pos.get("coin") or coin_k).strip().upper()
+            ntl = abs(_safe_finite_float(pos.get("notional_usd"), 0.0))
+            side_s = str(pos.get("side") or "").strip().lower()
+            sgn = -1.0 if side_s in {"short", "sell"} else (1.0 if side_s in {"long", "buy"} else 0.0)
+            if coin and ntl > 0.0 and sgn != 0.0:
+                raw[coin] = raw.get(coin, 0.0) + (sgn * ntl) / eq
+                if bool(pos.get("beta_hedged", False)):
+                    hedge_coin = str(pos.get("hedge_coin") or "BTC").strip().upper()
+                    hedge_ntl = abs(_safe_finite_float(pos.get("hedge_notional_usd"), 0.0))
+                    if hedge_coin and hedge_ntl > 0.0:
+                        raw[hedge_coin] = raw.get(hedge_coin, 0.0) - (sgn * hedge_ntl) / eq
+
+    gross = sum(abs(v) for v in raw.values())
+    if max_gross_leverage > 0.0 and gross > max_gross_leverage:
+        scale = max_gross_leverage / gross
+        raw = {c: v * scale for c, v in raw.items()}
+    return {c: round(v, 6) for c, v in raw.items() if abs(v) >= 1e-4}
+
+
+def xs_composite_core_to_target_weights(
+    *,
+    signal_source: str = DEFAULT_COMPOSITE_CORE_SIGNAL_SOURCE,
+    xs_funding_shock_state_json: Path | None = None,
+    xs_funding_vr_state_json: Path | None = None,
+    micro_alpha_state_json: Path | None = None,
+    xs_meta_combiner_state_json: Path | None = None,
+    allowed_coins: Iterable[str] | None = TOP15_LIQUID_TESTNET_WHITELIST,
+    max_gross_leverage: float = 1.0,
+) -> dict[str, float]:
+    """Build synchronized net target weights across ``xs_funding_shock``, ``xs_funding_vr``, and ``micro_alpha``."""
+    src = str(signal_source or DEFAULT_COMPOSITE_CORE_SIGNAL_SOURCE).strip().lower()
+    if src == "xs_core":
+        tokens = {"xs_funding_shock", "xs_funding_vr", "micro_alpha"}
+    else:
+        tokens = {p.strip() for p in src.split("+") if p.strip()}
+
+    allow_upper: set[str] | None = (
+        {str(c).strip().upper() for c in allowed_coins if str(c).strip()}
+        if allowed_coins is not None
+        else None
+    )
+    if allow_upper is not None and ("*" in allow_upper or "ALL" in allow_upper):
+        allow_upper = None
+
+    xs_components: list[dict[str, float]] = []
+    used_meta_combiner = False
+    if (
+        "xs_funding_shock" in tokens
+        and "xs_funding_vr" in tokens
+        and xs_meta_combiner_state_json is not None
+        and xs_meta_combiner_state_json.is_file()
+    ):
+        try:
+            mc_doc = json.loads(xs_meta_combiner_state_json.read_text(encoding="utf-8"))
+        except (OSError, ValueError, TypeError):
+            mc_doc = None
+        if isinstance(mc_doc, dict) and isinstance(mc_doc.get("active_core_target_weights"), dict):
+            mc_w = {
+                str(c).strip(): _safe_finite_float(v, 0.0)
+                for c, v in mc_doc["active_core_target_weights"].items()
+                if str(c).strip() and abs(_safe_finite_float(v, 0.0)) >= 1e-4
+            }
+            if mc_w:
+                xs_components.append(mc_w)
+                used_meta_combiner = True
+
+    if not used_meta_combiner:
+        if "xs_funding_shock" in tokens and xs_funding_shock_state_json is not None:
+            w_fshock = xs_funding_shock_state_to_target_weights(xs_funding_shock_state_json)
+            if w_fshock:
+                xs_components.append(w_fshock)
+        if "xs_funding_vr" in tokens and xs_funding_vr_state_json is not None:
+            w_fvr = xs_funding_vr_state_to_target_weights(xs_funding_vr_state_json)
+            if w_fvr:
+                xs_components.append(w_fvr)
+
+    combined: dict[str, float] = {}
+    if xs_components:
+        xs_scale = 1.0 / float(len(xs_components))
+        for comp in xs_components:
+            for coin, w in comp.items():
+                combined[coin] = combined.get(coin, 0.0) + w * xs_scale
+
+    if "micro_alpha" in tokens and micro_alpha_state_json is not None:
+        for coin, w in micro_alpha_state_to_target_weights(micro_alpha_state_json).items():
+            combined[coin] = combined.get(coin, 0.0) + w
+
+    if allow_upper is not None:
+        combined = {c: w for c, w in combined.items() if c.strip().upper() in allow_upper}
+
+    gross = sum(abs(v) for v in combined.values())
+    if max_gross_leverage > 0.0 and gross > max_gross_leverage:
+        scale = max_gross_leverage / gross
+        combined = {c: v * scale for c, v in combined.items()}
+    return {c: round(v, 6) for c, v in combined.items() if abs(v) >= 1e-4}
+
+
 def resolve_effective_signal_source(
     state_json: Path | None,
     *,
@@ -5498,8 +5660,12 @@ def resolve_effective_signal_source(
     stat_arb_state_json: Path | None = None,
     spot_perp_state_json: Path | None = None,
     xs_funding_shock_state_json: Path | None = None,
+    xs_funding_vr_state_json: Path | None = None,
+    micro_alpha_state_json: Path | None = None,
+    xs_meta_combiner_state_json: Path | None = None,
 ) -> str:
-    """Resolve effective target signal source ('stat_arb', 'spot_perp', 'xs_funding_shock', composite, or 'metamodel')."""
+    """Resolve effective target signal source ('stat_arb', 'spot_perp', 'xs_funding_shock', XS composite core, or 'metamodel')."""
+    _ = (micro_alpha_state_json, xs_meta_combiner_state_json)
     eff_src = (
         signal_source.strip().lower()
         if signal_source and signal_source.strip()
@@ -5509,8 +5675,17 @@ def resolve_effective_signal_source(
         return eff_src
     if stat_arb_state_json is not None and stat_arb_state_json.is_file():
         return "stat_arb"
+    if (
+        xs_funding_shock_state_json is not None
+        and xs_funding_shock_state_json.is_file()
+        and xs_funding_vr_state_json is not None
+        and xs_funding_vr_state_json.is_file()
+    ):
+        return DEFAULT_COMPOSITE_CORE_SIGNAL_SOURCE
     if xs_funding_shock_state_json is not None and xs_funding_shock_state_json.is_file():
         return "xs_funding_shock"
+    if xs_funding_vr_state_json is not None and xs_funding_vr_state_json.is_file():
+        return "xs_funding_vr"
     if (
         spot_perp_state_json is not None
         and spot_perp_state_json.is_file()
@@ -5528,8 +5703,20 @@ def resolve_executor_target_weights(
     stat_arb_state_json: Path | None = None,
     spot_perp_state_json: Path | None = None,
     xs_funding_shock_state_json: Path | None = None,
+    xs_funding_vr_state_json: Path | None = None,
+    micro_alpha_state_json: Path | None = None,
+    xs_meta_combiner_state_json: Path | None = None,
+    allowed_coins: Iterable[str] | None = None,
 ) -> dict[str, float]:
-    """Resolve per-coin executor target weights from explicit CLI override, Spot-Perp/Stat-Arb/XS-Funding-Shock, or Metamodel state."""
+    """Resolve per-coin executor target weights from explicit CLI override, XS composite core, Spot-Perp/Stat-Arb, or Metamodel state."""
+    def _filter_allowed(weights: dict[str, float]) -> dict[str, float]:
+        if allowed_coins is None:
+            return weights
+        allow_u = {str(c).strip().upper() for c in allowed_coins if str(c).strip()}
+        if not allow_u or "*" in allow_u or "ALL" in allow_u:
+            return weights
+        return {c: w for c, w in weights.items() if c.strip().upper() in allow_u}
+
     if targets_str:
         out: dict[str, float] = {}
         for part in targets_str.split(","):
@@ -5537,7 +5724,7 @@ def resolve_executor_target_weights(
                 continue
             coin, w = part.split("=", 1)
             out[coin.strip()] = float(w.strip())
-        return out
+        return _filter_allowed(out)
 
     eff_src = resolve_effective_signal_source(
         state_json,
@@ -5545,17 +5732,48 @@ def resolve_executor_target_weights(
         stat_arb_state_json=stat_arb_state_json,
         spot_perp_state_json=spot_perp_state_json,
         xs_funding_shock_state_json=xs_funding_shock_state_json,
+        xs_funding_vr_state_json=xs_funding_vr_state_json,
+        micro_alpha_state_json=micro_alpha_state_json,
+        xs_meta_combiner_state_json=xs_meta_combiner_state_json,
     )
 
     if eff_src == "stat_arb":
         if stat_arb_state_json is None:
             raise ValueError("stat_arb_state_json is required when signal_source='stat_arb'")
-        return stat_arb_state_to_target_weights(stat_arb_state_json)
+        return _filter_allowed(stat_arb_state_to_target_weights(stat_arb_state_json))
 
     if eff_src == "xs_funding_shock":
         if xs_funding_shock_state_json is None:
             raise ValueError("xs_funding_shock_state_json is required when signal_source='xs_funding_shock'")
-        return xs_funding_shock_state_to_target_weights(xs_funding_shock_state_json)
+        return _filter_allowed(xs_funding_shock_state_to_target_weights(xs_funding_shock_state_json))
+
+    if eff_src == "xs_funding_vr":
+        if xs_funding_vr_state_json is None:
+            raise ValueError("xs_funding_vr_state_json is required when signal_source='xs_funding_vr'")
+        return _filter_allowed(xs_funding_vr_state_to_target_weights(xs_funding_vr_state_json))
+
+    if eff_src == "micro_alpha":
+        if micro_alpha_state_json is None:
+            raise ValueError("micro_alpha_state_json is required when signal_source='micro_alpha'")
+        return _filter_allowed(micro_alpha_state_to_target_weights(micro_alpha_state_json))
+
+    if _is_xs_composite_source(eff_src):
+        if (
+            xs_funding_shock_state_json is None
+            and xs_funding_vr_state_json is None
+            and micro_alpha_state_json is None
+            and xs_meta_combiner_state_json is None
+        ):
+            raise ValueError(f"At least one XS/micro_alpha state path is required when signal_source={eff_src!r}")
+        eff_allowed = TOP15_LIQUID_TESTNET_WHITELIST if allowed_coins is None else allowed_coins
+        return xs_composite_core_to_target_weights(
+            signal_source=eff_src,
+            xs_funding_shock_state_json=xs_funding_shock_state_json,
+            xs_funding_vr_state_json=xs_funding_vr_state_json,
+            micro_alpha_state_json=micro_alpha_state_json,
+            xs_meta_combiner_state_json=xs_meta_combiner_state_json,
+            allowed_coins=eff_allowed,
+        )
 
     if eff_src in {"stat_arb+xs_funding_shock", "xs_funding_shock+stat_arb"}:
         if stat_arb_state_json is None and xs_funding_shock_state_json is None:
@@ -5567,12 +5785,12 @@ def resolve_executor_target_weights(
         if xs_funding_shock_state_json is not None:
             for c, w in xs_funding_shock_state_to_target_weights(xs_funding_shock_state_json).items():
                 combined_sa_xs[c] = combined_sa_xs.get(c, 0.0) + w
-        return {c: round(w, 6) for c, w in combined_sa_xs.items() if abs(w) >= 1e-4}
+        return _filter_allowed({c: round(w, 6) for c, w in combined_sa_xs.items() if abs(w) >= 1e-4})
 
     if eff_src == "spot_perp":
         if spot_perp_state_json is None:
             raise ValueError("spot_perp_state_json is required when signal_source='spot_perp'")
-        return spot_perp_state_to_target_weights(spot_perp_state_json)
+        return _filter_allowed(spot_perp_state_to_target_weights(spot_perp_state_json))
 
     if eff_src in {"spot_perp+stat_arb", "stat_arb+spot_perp"}:
         if spot_perp_state_json is None and stat_arb_state_json is None:
@@ -5584,7 +5802,7 @@ def resolve_executor_target_weights(
         if stat_arb_state_json is not None:
             for c, w in stat_arb_state_to_target_weights(stat_arb_state_json).items():
                 combined[c] = combined.get(c, 0.0) + w
-        return {c: round(w, 6) for c, w in combined.items() if abs(w) >= 1e-4}
+        return _filter_allowed({c: round(w, 6) for c, w in combined.items() if abs(w) >= 1e-4})
 
     if state_json is not None and state_json.is_file():
         try:
@@ -5603,7 +5821,7 @@ def resolve_executor_target_weights(
             w = _safe_finite_float(p.get("hl_weight"), 0.0)
             if abs(w) >= 1e-4:
                 out[coin] = w
-        return out
+        return _filter_allowed(out)
     raise ValueError(f"no target weights: {state_json} not found and --targets not given")
 
 

@@ -26,8 +26,13 @@ def main(
         ROOT / "data/paper",
         help="Root paper ledger directory containing the 5 XS sleeve folders",
     ),
-    force_rebalance: bool = typer.Option(False, help="Force an immediate rebalance across all 5 XS sleeves"),
+    force_rebalance: bool = typer.Option(False, help="Force an immediate rebalance across all XS sleeves"),
     exit_only: bool = typer.Option(False, help="Only accrue MTM & funding without new rebalance trades"),
+    include_promoted_pool: bool = typer.Option(
+        False,
+        "--include-promoted-pool/--no-include-promoted-pool",
+        help="Include promoted_alpha_pool_paper in the synchronous :05 netted XS batch",
+    ),
 ) -> None:
     with httpx.Client(timeout=15.0) as client:
         res = xsmc.run_xs_meta_combiner_tick(
@@ -35,6 +40,7 @@ def main(
             data_root=data_root,
             force_rebalance=force_rebalance,
             exit_only=exit_only,
+            include_promoted_pool=include_promoted_pool,
         )
     st = res["state"]
     typer.echo(

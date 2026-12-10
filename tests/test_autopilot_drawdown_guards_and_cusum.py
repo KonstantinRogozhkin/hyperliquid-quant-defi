@@ -30,11 +30,11 @@ def test_prod_autopilot_yaml_and_cli_roundtrip_cusum_idle_release_and_tight_caps
     bf = doc["bool_flags"]
 
     assert vf["min-xsec-alpha-weight"]["default"] == "0.0"
-    assert vf["max-xsec-alpha-weight"]["default"] == "0.12"
+    assert vf["max-xsec-alpha-weight"]["default"] == "0.0"
     assert vf["min-xs-funding-vr-weight"]["default"] == "0.06"
     assert vf["max-xs-funding-vr-weight"]["default"] == "0.20"
-    assert vf["max-xs-session-vol-weight"]["default"] == "0.05"
-    assert vf["max-xs-clv-pressure-weight"]["default"] == "0.04"
+    assert vf["max-xs-session-vol-weight"]["default"] == "0.0"
+    assert vf["max-xs-clv-pressure-weight"]["default"] == "0.0"
     assert vf["max-xs-cluster-weight"]["default"] == "0.32"
     assert vf["max-portable-alpha-overlay-weight"]["default"] == "0.12"
     assert vf["portable-alpha-target-port-vol-pct"]["default"] == "4.5"
@@ -60,9 +60,9 @@ def test_prod_autopilot_yaml_and_cli_roundtrip_cusum_idle_release_and_tight_caps
     assert cfg_prod.enable_cusum_alpha_brake is True
     assert cfg_prod.enable_dynamic_idle_floor_release is True
     assert cfg_prod.min_xsec_alpha_weight == pytest.approx(0.0)
-    assert cfg_prod.max_xsec_alpha_weight == pytest.approx(0.12)
-    assert cfg_prod.max_xs_session_vol_weight == pytest.approx(0.05)
-    assert cfg_prod.max_xs_clv_pressure_weight == pytest.approx(0.04)
+    assert cfg_prod.max_xsec_alpha_weight == pytest.approx(0.0)
+    assert cfg_prod.max_xs_session_vol_weight == pytest.approx(0.0)
+    assert cfg_prod.max_xs_clv_pressure_weight == pytest.approx(0.0)
     assert cfg_prod.max_xs_cluster_weight == pytest.approx(0.32)
     assert cfg_prod.max_portable_alpha_overlay_weight == pytest.approx(0.12)
     assert cfg_prod.portable_alpha_target_port_vol_pct == pytest.approx(4.5)
