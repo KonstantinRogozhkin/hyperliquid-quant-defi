@@ -1,0 +1,19 @@
+{
+  "code_sha256": "17f90fa52dcf34af704bbe6fb001b8b4529438a13a10c7c5a2e45122d453c835",
+  "direction": "xs_reversal",
+  "metrics": {
+    "btc_corr": 0.0253,
+    "fwd_1d_return": -0.0025,
+    "fwd_1d_sharpe": -10.5141,
+    "novelty_deg": 70.66,
+    "oou_stressed_sharpe": 2.3929,
+    "t0_lag1h_sharpe": 3.904,
+    "t0_stressed_sharpe": 3.9412
+  },
+  "name": "funding_carry_long_trend_ema96_v10",
+  "promoted_at_utc": "2026-12-10T20:49:00Z",
+  "public_id": "hl_a54a552f",
+  "stage_verified": "forward_1d_passed",
+  "tier": "shadow",
+  "venue_mode": "hl_single_venue"
+}
