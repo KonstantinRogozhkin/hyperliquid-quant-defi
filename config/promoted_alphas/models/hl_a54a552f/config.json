@@ -1,0 +1,8 @@
+{
+  "carry_window": 168,
+  "halflife": 96,
+  "max_weight": 0.1,
+  "target_gross": 0.85,
+  "trend_fast": 72,
+  "trend_slow": 336
+}
