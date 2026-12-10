@@ -308,6 +308,8 @@ class PromotedAlphaPoolSnapshot:
     registry_updated_at_utc: str | None
     model_summaries: list[dict[str, Any]]
     integrity_errors: list[str]
+    capital_eligible_models: int = 0
+    shadow_isolated_from_capital: bool = False
 
 
 def resolve_registry_dir(explicit: str | Path | None = None) -> Path:
@@ -790,18 +792,33 @@ def _update_model_tracker_entry(
     preserve_consec_errors: bool = False,
 ) -> dict[str, Any]:
     """Advance one model's persistent live paper tracking record and evaluate quarantine/promotion."""
-    prev_ms = int(_f(rec.get("last_tick_ms"), 0.0))
-    prev_weights = rec.get("last_weights") if isinstance(rec.get("last_weights"), dict) else {}
-    prev_prices = rec.get("last_prices") if isinstance(rec.get("last_prices"), dict) else {}
-    equity = max(1e-6, _f(rec.get("equity"), 1.0))
-    hwm = max(equity, _f(rec.get("hwm"), 1.0))
-    live_hours = max(0.0, _f(rec.get("live_hours"), 0.0))
-    max_dd_pct = min(0.0, _f(rec.get("live_max_dd_pct"), 0.0))
-    ret_hist = [float(x) for x in (rec.get("ret_hist") or []) if isinstance(x, (int, float)) and math.isfinite(x)]
-    btc_hist = [float(x) for x in (rec.get("btc_hist") or []) if isinstance(x, (int, float)) and math.isfinite(x)]
-    dt_hist = [float(x) for x in (rec.get("dt_hist") or []) if isinstance(x, (int, float)) and math.isfinite(x)]
     prev_sha = str(rec.get("code_sha256") or "").strip().lower()
-    consec_errs = 0 if (prev_sha and prev_sha != entry.code_sha256) else int(_f(rec.get("consecutive_runtime_errors"), 0.0))
+    code_changed = bool(prev_sha and prev_sha != entry.code_sha256)
+    if code_changed:
+        # New strategy source under the same public_id must earn its own live proof from scratch.
+        prev_ms = 0
+        prev_weights: dict[str, Any] = {}
+        prev_prices: dict[str, Any] = {}
+        equity = 1.0
+        hwm = 1.0
+        live_hours = 0.0
+        max_dd_pct = 0.0
+        ret_hist: list[float] = []
+        btc_hist: list[float] = []
+        dt_hist: list[float] = []
+        consec_errs = 0
+    else:
+        prev_ms = int(_f(rec.get("last_tick_ms"), 0.0))
+        prev_weights = rec.get("last_weights") if isinstance(rec.get("last_weights"), dict) else {}
+        prev_prices = rec.get("last_prices") if isinstance(rec.get("last_prices"), dict) else {}
+        equity = max(1e-6, _f(rec.get("equity"), 1.0))
+        hwm = max(equity, _f(rec.get("hwm"), 1.0))
+        live_hours = max(0.0, _f(rec.get("live_hours"), 0.0))
+        max_dd_pct = min(0.0, _f(rec.get("live_max_dd_pct"), 0.0))
+        ret_hist = [float(x) for x in (rec.get("ret_hist") or []) if isinstance(x, (int, float)) and math.isfinite(x)]
+        btc_hist = [float(x) for x in (rec.get("btc_hist") or []) if isinstance(x, (int, float)) and math.isfinite(x)]
+        dt_hist = [float(x) for x in (rec.get("dt_hist") or []) if isinstance(x, (int, float)) and math.isfinite(x)]
+        consec_errs = int(_f(rec.get("consecutive_runtime_errors"), 0.0))
 
     if runtime_error:
         consec_errs += 1
@@ -892,7 +909,10 @@ def _update_model_tracker_entry(
     ):
         quarantine_reason = f"live_btc_corr_drift:{live_btc_corr:.3f}"
 
-    effective_tier = entry.tier
+    # Live effective_tier is governed strictly by live production tracker proof (48h+ -> sandbox,
+    # 168h+ -> core) and automatically demotes back to shadow on live degradation, preventing an
+    # offline registry_tier from bypassing live capital gates.
+    effective_tier = "shadow"
     obs_count = len(ret_hist)
     min_sandbox_obs = max(24, int(policy.live_promote_sandbox_min_hours * 0.75))
     min_core_obs = max(min_sandbox_obs, int(policy.live_promote_core_min_hours * 0.75))
@@ -901,7 +921,7 @@ def _update_model_tracker_entry(
     btc_corr_finite = live_btc_corr is not None and math.isfinite(live_btc_corr)
     sharpe_finite = live_sharpe is not None and math.isfinite(live_sharpe)
 
-    if quarantine_reason is None and entry.tier in ("shadow", "sandbox"):
+    if quarantine_reason is None:
         core_ok = (
             eff_live_hours >= policy.live_promote_core_min_hours
             and obs_count >= min_core_obs
@@ -924,7 +944,7 @@ def _update_model_tracker_entry(
         )
         if core_ok:
             effective_tier = "core"
-        elif entry.tier == "shadow" and sandbox_ok:
+        elif sandbox_ok:
             effective_tier = "sandbox"
 
     return {
@@ -1052,9 +1072,11 @@ def evaluate_promoted_alpha_pool_snapshot(
     min_assets: int = 8,
     live_ctxs: Mapping[str, Mapping[str, Any]] | None = None,
     eval_budget_seconds: float | None = None,
+    graduation_policy: PromotedPoolGraduationPolicy | None = None,
 ) -> PromotedAlphaPoolSnapshot:
     """Evaluate all verified models in the promoted alpha registry on live HyperCore bars."""
     registry = load_promoted_alpha_registry(registry_dir)
+    grad_pol = graduation_policy if graduation_policy is not None else load_promoted_pool_graduation_policy()
     market = build_live_8feat_wide_market(
         candles_by_coin,
         funding_by_coin,
@@ -1112,6 +1134,7 @@ def evaluate_promoted_alpha_pool_snapshot(
     tier_counts: dict[str, int] = {"shadow": 0, "sandbox": 0, "core": 0}
     quarantined_count = 0
     unit_weights_by_model: dict[str, dict[str, float]] = {}
+    effective_tier_by_model: dict[str, str] = {}
     raw_model_scores: dict[str, float] = {}
     model_summaries: list[dict[str, Any]] = []
 
@@ -1236,6 +1259,7 @@ def evaluate_promoted_alpha_pool_snapshot(
             tier_counts[eff_tier] = tier_counts.get(eff_tier, 0) + 1
             if model_weights:
                 unit_weights_by_model[entry.public_id] = model_weights
+                effective_tier_by_model[entry.public_id] = eff_tier
                 t0_lag = _f(entry.metrics.get("t0_lag1h_sharpe"), _f(entry.metrics.get("lag1h_sharpe"), 1.0))
                 tier_mult = _TIER_WEIGHT_MULT.get(eff_tier, 1.0)
                 qual_mult = max(0.7, min(2.0, math.sqrt(max(t0_lag, 0.5))))
@@ -1243,7 +1267,21 @@ def evaluate_promoted_alpha_pool_snapshot(
 
         model_summaries.append(_build_model_summary(entry, updated_rec, active_signal=bool(model_weights)))
 
-    shares = _cap_and_normalize_shares(raw_model_scores, max_share=registry.policy.max_single_model_share)
+    # Capital-isolation invariant: once >= sandbox_min_models graduated (sandbox/core) models are live
+    # (the threshold that unlocks Autopilot Sandbox/Core capital), newly added shadow models continue
+    # to be evaluated and tracked in model_tracker.json but receive 0% ensemble share until they earn
+    # their own 48h+ live production proof. While < sandbox_min_models graduated models exist, the
+    # Autopilot cap is strictly 0% NAV and all active models participate in the paper proving ground.
+    graduated_signal_ids = [
+        pid for pid in raw_model_scores if effective_tier_by_model.get(pid) in ("sandbox", "core")
+    ]
+    shadow_isolated = len(graduated_signal_ids) >= grad_pol.sandbox_min_models
+    capital_scores = (
+        {pid: raw_model_scores[pid] for pid in graduated_signal_ids}
+        if shadow_isolated
+        else dict(raw_model_scores)
+    )
+    shares = _cap_and_normalize_shares(capital_scores, max_share=registry.policy.max_single_model_share)
     blended: dict[str, float] = {}
     for pid, share in shares.items():
         for coin, w in unit_weights_by_model.get(pid, {}).items():
@@ -1273,7 +1311,7 @@ def evaluate_promoted_alpha_pool_snapshot(
         weights=weights_out,
         alpha_bps_by_coin=alpha_bps,
         total_models=len(registry.models),
-        active_models=len(shares),
+        active_models=len(unit_weights_by_model),
         quarantined_models=quarantined_count,
         retired_models=retired_count,
         tier_counts=tier_counts,
@@ -1284,6 +1322,8 @@ def evaluate_promoted_alpha_pool_snapshot(
         registry_updated_at_utc=registry.updated_at_utc,
         model_summaries=model_summaries,
         integrity_errors=list(registry.integrity_errors),
+        capital_eligible_models=len(shares),
+        shadow_isolated_from_capital=shadow_isolated,
     )
 
     if summary_path is not None:
@@ -1296,6 +1336,8 @@ def evaluate_promoted_alpha_pool_snapshot(
                 "registry_updated_at_utc": snap.registry_updated_at_utc,
                 "total_models": snap.total_models,
                 "active_models": snap.active_models,
+                "capital_eligible_models": snap.capital_eligible_models,
+                "shadow_isolated_from_capital": snap.shadow_isolated_from_capital,
                 "quarantined_models": snap.quarantined_models,
                 "retired_models": snap.retired_models,
                 "tier_counts": snap.tier_counts,
@@ -1777,6 +1819,11 @@ def build_promoted_alphas_view(
 
     sleeve_equity_usd = sleeve_state.get("equity_usd") if sleeve_state else None
     sleeve_total_return_pct = sleeve_state.get("total_return_pct") if sleeve_state else None
+    if sleeve_total_return_pct is None and sleeve_state:
+        eq_v = _opt_finite_float(sleeve_state.get("equity_usd"))
+        start_v = _opt_finite_float(sleeve_state.get("starting_capital_usd"))
+        if eq_v is not None and start_v is not None and start_v > 0.0:
+            sleeve_total_return_pct = round((eq_v / start_v - 1.0) * 100.0, 4)
 
     reg = load_promoted_alpha_registry(registry_dir)
 
@@ -1827,7 +1874,7 @@ def build_promoted_alphas_view(
         prev = raw_prev if (raw_prev is not None and (not prev_sha or prev_sha == m.code_sha256[:12])) else None
         is_retired = m.status == "retired"
         is_quar = (not is_retired) and (m.status == "quarantined" or bool(prev and prev.get("quarantined")))
-        eff_tier = str(prev.get("effective_tier") or m.tier) if (prev and not is_retired) else m.tier
+        eff_tier = str(prev.get("effective_tier") or "shadow") if (prev and not is_retired) else "shadow"
         if is_retired:
             retired += 1
         elif is_quar:
@@ -1863,8 +1910,9 @@ def build_promoted_alphas_view(
             }
         )
 
-    # Active count strictly reflects models contributing live signals (matching worker `len(shares)` and Prometheus gauge).
+    # Active count strictly reflects models contributing live signals (matching worker and Prometheus gauge).
     active_live = sum(1 for row in models_out if bool(row["active_signal"]))
+    capital_eligible = sum(1 for row in models_out if float(_f(row.get("ensemble_share"), 0.0)) > 0.0)
     merged_doc: dict[str, Any] = {
         "schema": "hl_promoted_alpha_pool_summary_v1",
         "source": "registry_synced_pending_tick" if summary is not None else "registry_manifest",
@@ -1873,6 +1921,8 @@ def build_promoted_alphas_view(
         "registry_updated_at_utc": reg.updated_at_utc,
         "total_models": len(reg.models),
         "active_models": active_live,
+        "capital_eligible_models": capital_eligible,
+        "shadow_isolated_from_capital": bool(summary.get("shadow_isolated_from_capital")) if summary else False,
         "quarantined_models": quarantined,
         "retired_models": retired,
         "tier_counts": tier_counts,

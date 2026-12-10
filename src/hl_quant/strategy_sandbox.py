@@ -931,6 +931,17 @@ def evaluate_strategy_full(
     end_ms = int(eval_end_ms) if eval_end_ms is not None else int(market.hours[-1])
     eval_mask = (base_sim.index >= start_ms) & (base_sim.index <= end_ms)
 
+    # When evaluating an explicit OOS/forward window, also enforce neutrality and non-zero activity
+    # on the slice itself so a strategy that goes completely flat during OOS cannot pass on dev history.
+    if eval_start_ms is not None or eval_end_ms is not None:
+        slice_ok, slice_viols = check_neutrality_invariants(weights.loc[eval_mask], mode=active_mode, limits=limits)
+        if not slice_ok:
+            neutrality_ok = False
+            for viol in slice_viols:
+                tagged = f"eval_slice_{viol}"
+                if tagged not in neutrality_violations:
+                    neutrality_violations.append(tagged)
+
     base_ret = base_sim.loc[eval_mask, "ret"]
     stress_ret = stress_sim.loc[eval_mask, "ret"]
     lag1h_ret = lag1h_sim.loc[eval_mask, "ret"]

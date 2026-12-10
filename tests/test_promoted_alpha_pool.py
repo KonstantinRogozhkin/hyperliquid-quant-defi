@@ -274,8 +274,12 @@ def test_promoted_alpha_pool_paper_tick_end_to_end(tmp_path: Path) -> None:
 
     summary = json.loads((state_dir / "pool_summary.json").read_text(encoding="utf-8"))
     assert summary["active_models"] == 2
-    assert summary["tier_counts"]["shadow"] == 1
-    assert summary["tier_counts"]["sandbox"] == 1
+    # Offline registry_tier ("sandbox") cannot bypass 48h live proof: both models start at effective_tier="shadow".
+    assert summary["tier_counts"]["shadow"] == 2
+    assert summary["tier_counts"]["sandbox"] == 0
+    by_pid = {m["public_id"]: m for m in summary["models"]}
+    assert by_pid["hl_prm002"]["registry_tier"] == "sandbox"
+    assert by_pid["hl_prm002"]["effective_tier"] == "shadow"
     assert sum(m["ensemble_share"] for m in summary["models"]) == pytest.approx(1.0, abs=1e-3)
 
     # Advance 1 hour and confirm per-model live_hours increments cleanly
@@ -1360,3 +1364,143 @@ def test_autopilot_tick_graduation_demotion_scoped_remediation_and_metrics(tmp_p
     metrics_txt_after = client.get("/metrics").text
     assert "hl_promoted_alpha_pool_graduation_stage 0" in metrics_txt_after
     assert "hl_promoted_alpha_pool_autopilot_cap_pct 0" in metrics_txt_after
+
+
+def test_shadow_models_isolated_from_capital_when_graduated_and_telemetry_return_fallback(tmp_path: Path) -> None:
+    """Graduated sandbox/core models take 100% of ensemble weight while shadow newcomers stay isolated at 0% share."""
+    reg_dir = tmp_path / "promoted_alphas"
+    g1 = _write_model_bundle(
+        reg_dir,
+        public_id="hl_grad_a",
+        name="grad_a",
+        direction="intraday_structure",
+        source=CLV_8FEAT_STRATEGY,
+        tier="sandbox",
+        stage_verified="forward_7d_passed",
+    )
+    g2 = _write_model_bundle(
+        reg_dir,
+        public_id="hl_grad_b",
+        name="grad_b",
+        direction="basis_microstructure",
+        source=PREMIUM_8FEAT_STRATEGY,
+        tier="core",
+        stage_verified="forward_14d_passed",
+    )
+    sh = _write_model_bundle(
+        reg_dir,
+        public_id="hl_new_sh",
+        name="fresh_shadow_newcomer",
+        direction="funding_shock",
+        source=CLV_8FEAT_STRATEGY,
+        tier="core",  # Even if registry claims core, 0h live must NOT bypass 48h live proof!
+        stage_verified="forward_1d_passed",
+    )
+    (reg_dir / "registry.json").write_text(
+        json.dumps(
+            {
+                "schema": "hl_promoted_alpha_registry_v1",
+                "updated_at_utc": "2026-12-10T10:00:00Z",
+                "last_replenished_date_utc": "2026-12-10",
+                "models": [g1, g2, sh],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    now_ms, live_ctxs, candles, funding = _make_synthetic_live_inputs(hours=120)
+    state_dir = tmp_path / "hl_promoted_alpha_pool_paper"
+    state_dir.mkdir(parents=True, exist_ok=True)
+
+    # Seed g1 and g2 with 56h of clean profitable live history (earning live sandbox tier);
+    # seed sh with an outdated code_sha256 to prove code changes reset live history back to 0h shadow!
+    rng = np.random.default_rng(515)
+    btc_hist = rng.normal(0.0, 0.004, size=56).tolist()
+    ret_hist = (0.0012 + rng.normal(0.0, 0.0010, size=56)).tolist()
+    dt_hist = [1.0] * 56
+    prev_ts = now_ms - HOUR_MS
+    prev_px = {c: float(candles[c][-2]["c"]) for c in candles}
+    (state_dir / "model_tracker.json").write_text(
+        json.dumps(
+            {
+                "schema": "hl_promoted_alpha_tracker_v1",
+                "models": {
+                    "hl_grad_a": {
+                        "code_sha256": g1["code_sha256"],
+                        "equity": 1.06,
+                        "hwm": 1.06,
+                        "live_hours": 56.0,
+                        "live_max_dd_pct": -0.4,
+                        "last_tick_ms": prev_ts,
+                        "last_weights": {"BTC": 0.5, "ETH": -0.5},
+                        "last_prices": prev_px,
+                        "ret_hist": ret_hist,
+                        "btc_hist": btc_hist,
+                        "dt_hist": dt_hist,
+                    },
+                    "hl_grad_b": {
+                        "code_sha256": g2["code_sha256"],
+                        "equity": 1.07,
+                        "hwm": 1.07,
+                        "live_hours": 56.0,
+                        "live_max_dd_pct": -0.5,
+                        "last_tick_ms": prev_ts,
+                        "last_weights": {"SOL": 0.5, "ARB": -0.5},
+                        "last_prices": prev_px,
+                        "ret_hist": ret_hist,
+                        "btc_hist": btc_hist,
+                        "dt_hist": dt_hist,
+                    },
+                    "hl_new_sh": {
+                        "code_sha256": "f" * 64,  # stale hash -> must reset live proof on code change!
+                        "equity": 1.15,
+                        "hwm": 1.15,
+                        "live_hours": 200.0,
+                        "live_max_dd_pct": -0.3,
+                        "last_tick_ms": prev_ts,
+                        "last_weights": {"BTC": 0.5, "ETH": -0.5},
+                        "last_prices": prev_px,
+                        "ret_hist": ret_hist,
+                        "btc_hist": btc_hist,
+                        "dt_hist": dt_hist,
+                    },
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    snap = pool.evaluate_promoted_alpha_pool_snapshot(
+        candles,
+        funding,
+        eligible_coins=sorted(candles.keys()),
+        now_ms=now_ms,
+        registry_dir=reg_dir,
+        state_dir=state_dir,
+        live_ctxs=live_ctxs,
+    )
+    assert snap.shadow_isolated_from_capital is True
+    assert snap.active_models == 3
+    assert snap.capital_eligible_models == 2
+    by_id = {m["public_id"]: m for m in snap.model_summaries}
+    assert by_id["hl_grad_a"]["effective_tier"] == "sandbox"
+    assert by_id["hl_grad_b"]["effective_tier"] == "sandbox"
+    assert by_id["hl_new_sh"]["effective_tier"] == "shadow"
+    assert by_id["hl_new_sh"]["live_hours"] == 0.0
+    assert by_id["hl_new_sh"]["active_signal"] is True
+    # Shadow newcomer receives 0% of capital ensemble while graduated models split 100%
+    assert by_id["hl_new_sh"]["ensemble_share"] == 0.0
+    assert by_id["hl_grad_a"]["ensemble_share"] > 0.0
+    assert by_id["hl_grad_b"]["ensemble_share"] > 0.0
+    assert by_id["hl_grad_a"]["ensemble_share"] + by_id["hl_grad_b"]["ensemble_share"] == pytest.approx(1.0, abs=1e-3)
+
+    # Also verify build_promoted_alphas_view computes sleeve_total_return_pct when state.json omits total_return_pct
+    (state_dir / "state.json").write_text(
+        json.dumps({"starting_capital_usd": 50_000.0, "equity_usd": 49_657.1738}),
+        encoding="utf-8",
+    )
+    view = pool.build_promoted_alphas_view(tmp_path, registry_dir=reg_dir)
+    assert view["sleeve_total_return_pct"] == pytest.approx(-0.6857, abs=1e-3)
+    assert view["shadow_isolated_from_capital"] is True
+    assert view["capital_eligible_models"] == 2
+
