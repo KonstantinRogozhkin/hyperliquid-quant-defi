@@ -615,3 +615,94 @@ def test_shadow_cli_runner_security_rejection_and_rollback(tmp_path: Path) -> No
     )
     assert res_rb_fail.exit_code != 0
     assert "Rollback failed" in res_rb_fail.output
+
+
+def test_unified_portfolio_tick_survives_trailing_exited_and_rejected_cov_symbols(tmp_path: Path) -> None:
+    """Shadow unified tick must not fail with matmul shape mismatch when trailing cov symbols drop out.
+
+    Reproduces the live Dokploy unified_portfolio_shadow scenario where:
+    - previous shadow state holds trailing symbols (`ZRO`, `xyz:TSLA`) dropped by intent-envelope reconciliation
+    - an active intent references a trailing ineligible HIP-3 symbol (`xyz:NVDA`)
+    so surviving optimizer coins (`BTC`, `ETH`) form a strict leading prefix of `cov_coins`.
+    """
+    from hl_quant.instrument_registry import EligibilityPolicy, InstrumentRegistry
+
+    data_root = tmp_path / "paper"
+    data_root.mkdir(parents=True)
+    now_ms = 1_796_900_000_000
+
+    # Prior shadow state includes trailing symbols that sleeves have since exited
+    up_dir = data_root / "hl_unified_portfolio"
+    up_dir.mkdir(parents=True)
+    (up_dir / "state.json").write_text(
+        json.dumps(
+            {
+                "observed_at_ms": now_ms - 900_000,
+                "equity_usd": 100_000.0,
+                "target_notionals_usd": {
+                    "BTC": 5_000.0,
+                    "ETH": -5_000.0,
+                    "ZRO": 2_000.0,
+                    "xyz:TSLA": -2_000.0,
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    # Active sleeves only emit BTC, ETH, and an ineligible trailing HIP-3 symbol xyz:NVDA
+    xs_dir = data_root / "hl_xsec_alpha_paper"
+    xs_dir.mkdir(parents=True)
+    (xs_dir / "state.json").write_text(
+        json.dumps(
+            {
+                "equity_usd": 50_000.0,
+                "positions": {
+                    "BTC": {"side": "long", "notional_usd": 6_000.0},
+                    "ETH": {"side": "short", "notional_usd": 6_000.0},
+                    "xyz:NVDA": {"side": "long", "notional_usd": 3_000.0},
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    _publish_snapshot(data_root, ts_ms=now_ms, coins_bbo=[("BTC", 90_000.0, 90_005.0), ("ETH", 3_000.0, 3_000.5)])
+
+    reg = InstrumentRegistry()
+    reg.ingest_hypercore_ctxs(
+        {
+            "BTC": {"mark_px": 90_000.0, "oi_usd": 500e6, "day_vol_usd": 900e6, "impact_spread_bps": 1.2},
+            "ETH": {"mark_px": 3_000.0, "oi_usd": 200e6, "day_vol_usd": 400e6, "impact_spread_bps": 2.0},
+        }
+    )
+    reg.ingest_hip3_markets(
+        [
+            {
+                "coin": "xyz:NVDA",
+                "mark_px": 140.0,
+                "oi_usd": 50e6,
+                "day_vol_usd": 80e6,
+                "impact_spread_bps": None,
+            }
+        ]
+    )
+
+    state = unified_cli.run_unified_portfolio_tick(
+        data_root,
+        equity_usd=100_000.0,
+        now_ms=now_ms,
+        optimizer_cfg=PortfolioOptimizerConfig(
+            cap_to_intent_notional=True,
+            max_coin_weight=0.15,
+            max_gross_leverage=1.0,
+            max_net_dollar_frac=0.02,
+            max_net_beta=0.03,
+        ),
+        registry=reg,
+        eligibility_policy=EligibilityPolicy(),
+    )
+    assert state["converged"] is True
+    assert "xyz:NVDA" in state["rejected_intents"]
+    assert set(state["target_weights"].keys()) == {"BTC", "ETH"}
+    assert (up_dir / "state.json").is_file()
+

@@ -722,3 +722,124 @@ def test_optimizer_cap_to_intent_notional_and_consistent_netting_metrics() -> No
     assert res.pretrade_netting_efficiency_pct > 25.0
     assert res.estimated_fee_savings_usd > 0.0
 
+
+def test_optimizer_cov_symbols_prefix_subset_slices_leading_submatrix() -> None:
+    """When active coins form a strict leading prefix of cov_symbols, slice cov_matrix to (n, n).
+
+    Regression test for Dokploy unified_portfolio_shadow ValueError:
+    `matmul: Input operand 1 has a mismatch in its core dimension 0` triggered whenever
+    every dropped/rejected/unwound symbol sorted lexicographically after all surviving coins.
+    """
+    reg = InstrumentRegistry()
+    reg.ingest_hypercore_ctxs(
+        {
+            "BTC": {"mark_px": 90_000.0, "oi_usd": 500e6, "day_vol_usd": 900e6, "impact_spread_bps": 1.2},
+            "ETH": {"mark_px": 3_000.0, "oi_usd": 200e6, "day_vol_usd": 400e6, "impact_spread_bps": 2.0},
+            "WLFI": {"mark_px": 0.25, "oi_usd": 20e6, "day_vol_usd": 25e6, "impact_spread_bps": None},
+        }
+    )
+    ridge = 1e-4
+    cfg = PortfolioOptimizerConfig(
+        cov_ridge=ridge,
+        default_one_way_cost_bps=3.0,
+        max_coin_weight=0.15,
+        max_gross_leverage=1.0,
+    )
+    opt = UnifiedPortfolioOptimizer(cfg=cfg, registry=reg, eligibility_policy=EligibilityPolicy())
+
+    # 1. Direct _build_covariance check on strict leading prefixes (n=2 and n=1 from 4x4 matrix)
+    full_cov = np.array(
+        [
+            [0.010, 0.004, 0.002, 0.001],
+            [0.004, 0.020, 0.003, 0.002],
+            [0.002, 0.003, 0.030, 0.005],
+            [0.001, 0.002, 0.005, 0.040],
+        ],
+        dtype=np.float64,
+    )
+    full_cov_orig = full_cov.copy()
+    full_syms = ["BTC", "ETH", "SOL", "xyz:NVDA"]
+
+    sigma_2 = opt._build_covariance(
+        ["BTC", "ETH"],
+        betas=np.array([1.0, 1.2]),
+        horizon_hours_by_coin={"BTC": 24.0, "ETH": 24.0},
+        cov_matrix=full_cov,
+        cov_symbols=full_syms,
+    )
+    assert sigma_2.shape == (2, 2)
+    np.testing.assert_allclose(sigma_2, full_cov_orig[:2, :2] + ridge * np.eye(2), atol=1e-12)
+    np.testing.assert_array_equal(full_cov, full_cov_orig)
+
+    sigma_1 = opt._build_covariance(
+        ["BTC"],
+        betas=np.array([1.0]),
+        horizon_hours_by_coin={"BTC": 24.0},
+        cov_matrix=full_cov,
+        cov_symbols=full_syms,
+    )
+    assert sigma_1.shape == (1, 1)
+    np.testing.assert_allclose(sigma_1, np.array([[full_cov_orig[0, 0] + ridge]]), atol=1e-12)
+    np.testing.assert_array_equal(full_cov, full_cov_orig)
+
+    # 2. Full optimize() with trailing ineligible WLFI: feasible w_prev (KKT pre-check) & infeasible w_prev (FISTA)
+    cov_trailing = full_cov_orig[:3, :3].copy()
+    intents = [
+        _make_intent("xs", "BTC", "long", 40.0, 10_000.0),
+        _make_intent("xs", "ETH", "short", -40.0, -10_000.0),
+        _make_intent("xs", "WLFI", "long", 80.0, 10_000.0),
+    ]
+    res_trailing = opt.optimize(
+        intents,
+        equity_usd=100_000.0,
+        current_positions_usd={"BTC": 5_000.0, "ETH": -5_000.0},
+        cov_matrix=cov_trailing,
+        cov_symbols=["BTC", "ETH", "WLFI"],
+        betas_by_coin={"BTC": 1.0, "ETH": 1.0},
+    )
+    assert res_trailing.converged is True
+    assert res_trailing.rejected_intents["WLFI"] == "missing_impact_spread"
+    assert set(res_trailing.target_weights.keys()) == {"BTC", "ETH"}
+
+    # Exact parity with permuted cov_matrix where WLFI sits at index 0 (non-prefix subset)
+    perm = [2, 0, 1]
+    cov_leading = cov_trailing[np.ix_(perm, perm)]
+    res_leading = opt.optimize(
+        intents,
+        equity_usd=100_000.0,
+        current_positions_usd={"BTC": 5_000.0, "ETH": -5_000.0},
+        cov_matrix=cov_leading,
+        cov_symbols=["WLFI", "BTC", "ETH"],
+        betas_by_coin={"BTC": 1.0, "ETH": 1.0},
+    )
+    assert res_trailing.target_weights["BTC"] == pytest.approx(res_leading.target_weights["BTC"], abs=1e-10)
+    assert res_trailing.target_weights["ETH"] == pytest.approx(res_leading.target_weights["ETH"], abs=1e-10)
+    assert res_trailing.objective_value == pytest.approx(res_leading.objective_value, abs=1e-10)
+
+    # Infeasible w_prev path (forces power-iteration + FISTA matmul instead of KKT pre-check)
+    res_infeasible_prev = opt.optimize(
+        intents,
+        equity_usd=100_000.0,
+        current_positions_usd={"BTC": 30_000.0, "ETH": 0.0},
+        cov_matrix=cov_trailing,
+        cov_symbols=["BTC", "ETH", "WLFI"],
+        betas_by_coin={"BTC": 1.0, "ETH": 1.0},
+    )
+    assert res_infeasible_prev.converged is True
+    assert abs(res_infeasible_prev.net_dollar_frac) <= cfg.max_net_dollar_frac + 1e-6
+
+    # 3. Single surviving coin (n=1) as strict leading prefix of cov_symbols
+    res_single = opt.optimize(
+        [
+            _make_intent("xs", "BTC", "long", 40.0, 10_000.0),
+            _make_intent("xs", "WLFI", "short", -40.0, -10_000.0),
+        ],
+        equity_usd=100_000.0,
+        cov_matrix=cov_trailing,
+        cov_symbols=["BTC", "ETH", "WLFI"],
+        betas_by_coin={"BTC": 1.0},
+    )
+    assert res_single.converged is True
+    assert set(res_single.target_weights.keys()) == {"BTC"}
+
+

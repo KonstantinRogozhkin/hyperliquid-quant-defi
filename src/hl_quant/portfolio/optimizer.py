@@ -559,7 +559,7 @@ class UnifiedPortfolioOptimizer:
         present_pos = [(i, src) for i, coin in enumerate(coins) if (src := idx_map.get(coin)) is not None]
         if len(present_pos) == n:
             if all(d == s for d, s in present_pos):
-                sub = arr
+                sub = arr if arr.shape[0] == n else arr[:n, :n]
             else:
                 src_arr = np.fromiter((p[1] for p in present_pos), dtype=np.intp, count=n)
                 sub = arr[np.ix_(src_arr, src_arr)]
