@@ -4,11 +4,14 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   CHANGELOG_ENTRIES,
   CHANGELOG_ERAS,
+  CHANGELOG_HERO_METRICS,
+  DAILY_VELOCITY,
   LATEST_CHANGELOG_ID,
   REPO_BASE_URL,
   TOTAL_TRACKED_PRS,
 } from "../changelogData";
 import { ChangelogWorkspace } from "../components/ChangelogWorkspace";
+import { fmtInt } from "../helpers";
 import { LangProvider } from "../i18n";
 import { pathToRoute, routeToPath } from "../routes";
 
@@ -23,8 +26,8 @@ function renderChangelog(props?: {
         data={null}
         feBuild={
           props?.sha
-            ? { service: "hl-frontend", sha: props.sha, built_at: "2026-12-08T21:21:00Z" }
-            : { service: "hl-frontend", sha: "5be48e7", built_at: "2026-12-08T21:21:00Z" }
+            ? { service: "hl-frontend", sha: props.sha, built_at: "2026-12-10T02:47:53Z" }
+            : { service: "hl-frontend", sha: "dc3d278", built_at: "2026-12-10T02:47:53Z" }
         }
         onNavigate={props?.onNavigate}
       />
@@ -37,10 +40,10 @@ describe("ChangelogWorkspace & Release Timeline", () => {
     window.localStorage.clear();
   });
 
-  it("maintains unique chronological PR ledger across all eras", () => {
-    expect(CHANGELOG_ERAS.length).toBe(6);
-    expect(CHANGELOG_ENTRIES.length).toBeGreaterThanOrEqual(10);
-    expect(TOTAL_TRACKED_PRS).toBeGreaterThanOrEqual(150);
+  it("maintains unique chronological PR ledger across all eras including Dec 8-9 releases", () => {
+    expect(CHANGELOG_ERAS.length).toBeGreaterThanOrEqual(7);
+    expect(CHANGELOG_ENTRIES.length).toBeGreaterThanOrEqual(11);
+    expect(TOTAL_TRACKED_PRS).toBeGreaterThanOrEqual(172);
 
     const seenPrs = new Set<number>();
     for (const entry of CHANGELOG_ENTRIES) {
@@ -50,8 +53,12 @@ describe("ChangelogWorkspace & Release Timeline", () => {
       }
     }
     expect(seenPrs.has(1)).toBe(true);
-    expect(seenPrs.has(165)).toBe(true);
+    expect(seenPrs.has(166)).toBe(true);
+    for (let pr = 167; pr <= 176; pr += 1) {
+      expect(seenPrs.has(pr)).toBe(true);
+    }
     expect(LATEST_CHANGELOG_ID).toBe(CHANGELOG_ENTRIES[0].id);
+    expect(DAILY_VELOCITY.some((d) => d.date === "2026-12-09" && d.prs === 10)).toBe(true);
   });
 
   it("maps /whats-new and /changelog routes bidirectionally", () => {
@@ -61,15 +68,29 @@ describe("ChangelogWorkspace & Release Timeline", () => {
     expect(pathToRoute("/ops/changelog")).toEqual({ workspace: "changelog" });
   });
 
-  it("renders hero, velocity chart, running build SHA, and filters by category, era, and PR search", async () => {
+  it("renders hero, dynamic velocity chart, Dec 9 visualizations, and filters by category, era, and PR search", async () => {
     const user = userEvent.setup();
     const onNavigate = vi.fn();
-    renderChangelog({ sha: "5be48e7", onNavigate });
+    renderChangelog({ sha: "dc3d278", onNavigate });
 
     const root = screen.getByTestId("changelog-workspace");
-    expect(within(root).getByText(/АКТИВНЫЙ БИЛД · 5be48e7/i)).toBeInTheDocument();
+    expect(within(root).getByText(/АКТИВНЫЙ БИЛД · dc3d278/i)).toBeInTheDocument();
+    expect(
+      within(root).getByText(fmtInt(CHANGELOG_HERO_METRICS.automatedTests), {
+        normalizer: (text) => text.trim(),
+      }),
+    ).toBeInTheDocument();
     expect(screen.getByTestId("changelog-velocity-chart")).toBeInTheDocument();
+    expect(
+      within(screen.getByTestId("changelog-velocity-chart")).getByText(/ТЕМП РАЗРАБОТКИ ЗА \d+ ДН/i),
+    ).toBeInTheDocument();
     expect(screen.getByTestId(`changelog-entry-${LATEST_CHANGELOG_ID}`)).toBeInTheDocument();
+
+    // Dec 9 daily entry renders all 3 structured visualization blocks (breakdown, flow, comparison)
+    expect(screen.getByTestId("changelog-visuals-daily-2026-12-09")).toBeInTheDocument();
+    expect(screen.getByTestId("changelog-vis-breakdown-daily-2026-12-09")).toBeInTheDocument();
+    expect(screen.getByTestId("changelog-vis-flow-daily-2026-12-09")).toBeInTheDocument();
+    expect(screen.getByTestId("changelog-vis-comparison-daily-2026-12-09")).toBeInTheDocument();
 
     // Quick CTA navigation from Hero
     await user.click(within(root).getByRole("button", { name: /Открыть радар 17 бирж/i }));
@@ -84,12 +105,17 @@ describe("ChangelogWorkspace & Release Timeline", () => {
     await user.click(screen.getByTestId("era-rail-genesis"));
     expect(screen.getByTestId(`changelog-entry-${LATEST_CHANGELOG_ID}`)).toBeInTheDocument();
 
-    // Search by PR number (#164) auto-expands the PR ledger with clickable GitHub link
+    // Search by PR number (#176) auto-expands the PR ledger with clickable GitHub link
     const search = screen.getByTestId("changelog-search-input");
-    await user.type(search, "#164");
-    const prLink = screen.getByRole("link", { name: /#164/i });
-    expect(prLink).toHaveAttribute("href", `${REPO_BASE_URL}/pull/164`);
+    await user.type(search, "#176");
+    const prLink = screen.getByRole("link", { name: /#176/i });
+    expect(prLink).toHaveAttribute("href", `${REPO_BASE_URL}/pull/176`);
     expect(prLink).toHaveAttribute("target", "_blank");
+
+    // Search matches content inside per-entry visualizations (e.g. HLThinSep)
+    await user.clear(search);
+    await user.type(search, "HLThinSep");
+    expect(screen.getByTestId("changelog-entry-daily-2026-12-09")).toBeInTheDocument();
 
     // Unmatched query shows actionable empty state & reset restores full timeline
     await user.clear(search);
