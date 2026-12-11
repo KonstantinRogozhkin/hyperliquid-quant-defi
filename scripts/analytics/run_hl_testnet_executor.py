@@ -35,6 +35,7 @@ from hl_quant import hl_testnet_risk as risk  # noqa: E402
 from hl_quant import paper_tracker as pt  # noqa: E402
 from hl_quant.instrument_registry import EligibilityPolicy, InstrumentRegistry  # noqa: E402
 from hl_quant.order_ledger import OrderLedger, default_order_ledger_path  # noqa: E402
+from hl_quant.common.dotenv import load_dotenv as _load_dotenv  # noqa: E402
 
 app = typer.Typer(add_completion=False, help=__doc__)
 
@@ -48,32 +49,6 @@ def _redact_transfer_error(raw: str) -> str:
     s = _REDACT_HEX64_RE.sub("0x[REDACTED_KEY]", s)
     s = _REDACT_EVM40_RE.sub(lambda m: f"{m.group(0)[:6]}...{m.group(0)[-4:]}", s)
     return s[:400]
-
-
-def _strip_dotenv_value(raw_val: str) -> str:
-    val = raw_val.strip()
-    if len(val) >= 2 and val[0] == val[-1] and val[0] in {'"', "'"}:
-        return val[1:-1]
-    for idx, ch in enumerate(val):
-        if ch == "#" and (idx == 0 or val[idx - 1].isspace()):
-            val = val[:idx].strip()
-            break
-    return val.strip('"').strip("'")
-
-
-def _load_dotenv(path: Path) -> None:
-    if not path.is_file():
-        return
-    for raw in path.read_text(encoding="utf-8").splitlines():
-        line = raw.strip()
-        if not line or line.startswith("#") or "=" not in line:
-            continue
-        if line.startswith("export "):
-            line = line[len("export ") :].strip()
-        k, v = line.split("=", 1)
-        k = k.strip()
-        if k and not os.environ.get(k):
-            os.environ[k] = _strip_dotenv_value(v)
 
 
 def _env_float(name: str, fallback: float) -> float:

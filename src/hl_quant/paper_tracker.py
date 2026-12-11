@@ -26,6 +26,7 @@ import pandas as pd
 from hl_quant import alpha_families as af
 from hl_quant import hyperliquid as hl
 from hl_quant.alpha.markout import MarkoutConfig, compute_passive_markout_cost_bps
+from hl_quant.common.dotenv import dotenv_disabled
 from hl_quant.common.num import as_float, opt_finite_float
 
 # Legacy private aliases kept for backward-compatible external access
@@ -1301,6 +1302,7 @@ def load_telegram_credentials(env_paths: tuple[Path, ...] = ()) -> tuple[str, st
     """Read Telegram bot token, chat_id, and optional thread_id from env or fallback ``.env`` files.
 
     Accepts both legacy ``TELEGRAM_SIGNAL_*`` and standard ``TELEGRAM_*`` variable names.
+    The ``.env`` fallback is skipped entirely under ``HL_DISABLE_DOTENV`` (set for the test session).
     """
     vals = {
         "token": (
@@ -1324,7 +1326,7 @@ def load_telegram_credentials(env_paths: tuple[Path, ...] = ()) -> tuple[str, st
         "TELEGRAM_SIGNAL_THREAD_ID": "thread_id",
         "TELEGRAM_THREAD_ID": "thread_id",
     }
-    if not (vals["token"] and vals["chat_id"]):
+    if not (vals["token"] and vals["chat_id"]) and not dotenv_disabled():
         for path in env_paths:
             if not path.is_file():
                 continue
