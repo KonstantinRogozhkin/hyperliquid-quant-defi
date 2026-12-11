@@ -74,7 +74,7 @@ jobs:
           fi
           echo "Changed files:"
           printf '%s\n' "$CHANGED"
-          if printf '%s\n' "$CHANGED" | grep -Eq '^(src/|tests/|scripts/|config/|docs/grafana/|Makefile$|pyproject\.toml$|uv\.lock$|\.dockerignore$|docker/|docker-compose\.yml$|docker-compose\.dokploy\.yml$|\.github/workflows/(ci|release)\.yml$)'; then
+          if printf '%s\n' "$CHANGED" | grep -Eq '^(src/|tests/|scripts/|config/|docs/grafana/|frontend/src/types\.ts$|frontend/src/components/ApiWorkspace\.tsx$|Makefile$|pyproject\.toml$|uv\.lock$|\.dockerignore$|docker/|docker-compose\.yml$|docker-compose\.dokploy\.yml$|\.github/workflows/(ci|release)\.yml$)'; then
             echo "run_py=true" >> "$GITHUB_OUTPUT"
           else
             echo "run_py=false" >> "$GITHUB_OUTPUT"
