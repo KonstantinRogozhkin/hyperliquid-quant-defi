@@ -40,6 +40,8 @@ _ALL_PAPER_SLEEVE_FOLDERS: tuple[tuple[str, str], ...] = (
     ("xs_session_vol_paper", "hl_xs_session_vol_paper"),
     ("xs_clv_pressure_paper", "hl_xs_clv_pressure_paper"),
     ("xs_funding_vr_paper", "hl_xs_funding_vr_paper"),
+    ("listing_short_paper", "hl_listing_short_paper"),
+    ("promoted_alpha_pool_paper", "hl_promoted_alpha_pool_paper"),
 )
 
 _MARKET_NEUTRAL_SLEEVES: tuple[str, ...] = (
@@ -1849,6 +1851,14 @@ def evaluate_system_invariants(
                     0.0,
                     _f(p.get("margin_locked_usd"), _f(p.get("collateral_posted_usd"), _f(p.get("spot_notional_usd")) + _f(p.get("perp_margin_usd")))),
                 )
+                for p in st["positions"].values()
+                if isinstance(p, dict)
+            )
+        if locked <= 0.0 and isinstance(st.get("positions"), dict):
+            # Positions that report only notional (e.g. listing_short_paper) count their notional as
+            # deployed capital, matching the leaderboard's cash split in hl_analytics_risk.
+            locked = sum(
+                max(0.0, _f(p.get("notional_usd") or p.get("leg_notional_usd") or p.get("perp_notional_usd")))
                 for p in st["positions"].values()
                 if isinstance(p, dict)
             )
