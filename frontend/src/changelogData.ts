@@ -115,7 +115,7 @@ export const CHANGELOG_HERO_METRICS: ChangelogHeroMetrics = {
   activeSleeves: 14,
   venues: 17,
   invariants: 12,
-  automatedTests: 2827,
+  automatedTests: 2856,
 };
 
 export interface ChangelogEraMeta {
@@ -151,14 +151,14 @@ export const CHANGELOG_CATEGORIES: Array<{
 export const CHANGELOG_ERAS: ChangelogEraMeta[] = [
   {
     id: "alpha-pool-live",
-    range: { en: "Dec 09, 2026", ru: "9 дек 2026" },
+    range: { en: "Dec 09–10, 2026", ru: "9–10 дек 2026" },
     label: {
-      en: "New Strategies, Faster Platform & Clearer Reporting",
-      ru: "Новые стратегии, скорость работы и удобство отчётности",
+      en: "New Strategies, Smarter Risk Caps & Clearer Reporting",
+      ru: "Новые стратегии, умная защита капитала и ясная отчётность",
     },
     subtitle: {
-      en: "Daily onboarding of 10 new strategies, staged capital controls, instant dashboard loading & clear profit reporting",
-      ru: "Ежедневный отбор 10 новых стратегий, поэтапный допуск капитала, мгновенная загрузка и наглядная сводка прибыли",
+      en: "25 vetted models in the pool, zero-risk trial isolation, 14 portfolio yield upgrades, Strategy Pipeline & plain Telegram summaries",
+      ru: "25 проверенных моделей в пуле, изоляция новичков без риска для фонда, 14 улучшений доходности, Конвейер стратегий и понятные сводки в Telegram",
     },
     accent: "green",
   },
@@ -397,16 +397,297 @@ export const DAILY_VELOCITY: DailyVelocityPoint[] = [
       ru: "10 обновлений: 10 новых стратегий с поэтапным допуском капитала, панель прибыли, ускорение радара в 257× и чистые цифры",
     },
   },
+  {
+    date: "2026-12-10",
+    shortLabel: "10 Dec",
+    prs: 13,
+    devWaves: 0,
+    era: "alpha-pool-live",
+    note: {
+      en: "13 updates: drawdown brake, 14 yield & execution upgrades, 25-model pool, Strategy Pipeline & cleaner UI",
+      ru: "13 обновлений: тормоз при просадке, 14 улучшений доходности, пул из 25 моделей, Конвейер стратегий и чистый интерфейс",
+    },
+  },
 ];
 
 export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
+  {
+    id: "daily-2026-12-10",
+    era: "alpha-pool-live",
+    date: "2026-12-10",
+    versionTag: "2026-12-10 · 13 PRs",
+    categories: ["yield", "architecture", "ui", "safety"],
+    isFeatured: true,
+    title: {
+      en: "Drawdown Protection, 14 Yield Upgrades, 25-Model Pool & Clearer Strategy Pipeline",
+      ru: "Защита от просадок, 14 улучшений доходности, пул из 25 моделей и простой Конвейер стратегий",
+    },
+    summary: {
+      en: "Shipped 13 updates across capital protection, profitability, system stability, and executive reporting: activated automatic drawdown braking and blocked scaling into losing strategies, delivered 14 portfolio yield and execution upgrades, expanded the vetted strategy pool to its 25-model cap with strict 0% trial isolation, launched and streamlined the interactive Strategy Pipeline screen, and switched Telegram digests to concise plain-Russian takeaways.",
+      ru: "Внедрили 13 обновлений по защите капитала, доходности, надёжности и отчётности: включили автоматический тормоз при ухудшении результатов и запретили увеличивать долю убыточных стратегий, реализовали 14 резервов роста доходности и точности исполнения, расширили пул проверенных стратегий до лимита в 25 моделей с жёсткой изоляцией без риска для денег фонда, запустили и упростили экран «Конвейер стратегий», а также перевели уведомления в Telegram на краткие выводы простым языком без громоздких таблиц.",
+    },
+    highlights: [
+      {
+        en: "Automatic drawdown brake & tighter risk caps (PR #178, #183): activated live performance-decay braking, blocked adding capital to losing strategies, removed the forced 6% floor on weak short-term strategies (6% → 0%), lowered the yield-overlay cap from 35% to 12%, and enforced strict 0% capital isolation for newly added trial models until they prove 48h+ and 168h+ of live stability.",
+        ru: "Автоматический тормоз при просадке и строгие лимиты риска (PR #178, #183): включили защиту от деградации стратегий, запретили доливать капитал в убыточные направления, убрали обязательную 6%-ю долю у слабых краткосрочных стратегий (6% → 0%), снизили лимит на оверлей доходности с 35% до 12% и гарантировали новым моделям полную изоляцию (0% денег фонда), пока они не докажут стабильность за 48ч и 168ч.",
+        category: "safety",
+      },
+      {
+        en: "14 portfolio yield & execution-realism upgrades (PR #186, #188): enabled 100% idle-cash sweep, lowered cross-exchange round-trip fees to 0.037%, cut idle cross-exchange reserve floors from 18% to 4%, unlocked spot-futures carry over a 21-day cost horizon, synchronized hourly rebalancing with zero-fee internal crossing, prioritized higher-quality funding strategies (up to 20%), and added realistic fill-rate modeling to paper tests.",
+        ru: "14 улучшений доходности и реалистичности тестов (PR #186, #188): подключили автоматическое размещение всего свободного кэша, снизили издержки межбиржевых сделок до 0.037%, уменьшили обязательный остаток в арбитраже с 18% до 4%, разблокировали спот-фьючерсные сделки на 21-дневном горизонте окупаемости, синхронизировали часовую ребалансировку с взаимозачётом без лишних комиссий, повысили приоритет качественных фандинг-стратегий (до 20%) и приблизили бумажные тесты к реальному рынку.",
+        category: "yield",
+      },
+      {
+        en: "Strategy pool expanded to 25 active models with automatic rotation (PR #177, #189): vetted and onboarded 16 new market-neutral strategies across funding, momentum, and reversal styles, reaching the 25-model active cap while retiring 1 weaker candidate automatically.",
+        ru: "Пул проверенных стратегий вырос до 25 активных моделей (PR #177, #189): отобрали и добавили 16 новых рыночно-нейтральных моделей по разным рыночным сценариям, вышли на рабочий потолок пула в 25 моделей и автоматически вывели 1 более слабую модель.",
+        category: "yield",
+      },
+      {
+        en: "Smoother market-making, anti-overtrading & crash-free rebalancing (PR #181, #186): fixed a portfolio optimizer crash when exiting coins, restricted Testnet automation to the top 15 liquid assets (keeping live-money automation locked off), widened protective spreads by 2.5× at US market open, and required expected 7-day profit gains to be at least 2× trading costs before rebalancing.",
+        ru: "Надёжная ребалансировка, защита маркет-мейкинга и фильтр лишних сделок (PR #181, #186): устранили сбой расчёта портфеля при выходе из монет, ограничили тестовую автоматику 15 самыми ликвидными активами (автоторговля реальными деньгами по-прежнему отключена), расширили защитные спреды в 2.5× на открытии рынка США и ввели правило: сделка проводится, только если ожидаемая 7-дневная выгода минимум вдвое выше комиссий.",
+        category: "architecture",
+      },
+      {
+        en: "Visual Strategy Pipeline & distraction-free navigation (PR #184, #187): launched the interactive 0 → Live Capital showcase showing how strategies pass 7 validation stages, then distilled the screen down to 3 key executive metrics, a clean 4-column roster (instead of 9), and quiet sidebar/header indicators.",
+        ru: "Наглядный Конвейер стратегий и чистый интерфейс без шума (PR #184, #187): запустили интерактивный экран «0 → Капитал» с 7 этапами допуска стратегий, а затем убрали лишний визуальный шум — оставили 3 главных показателя на первом экране, компактную таблицу из 4 колонок вместо 9 и спокойные меню, подсвечивающие только реальные события.",
+        category: "ui",
+      },
+      {
+        en: "Plain-Russian Telegram digests & executive chronicle history (PR #179, #180, #182, #185): replaced technical Telegram tables with crisp plain-Russian summaries (grouping multi-coin alerts into single clear sentences) and upgraded the entire /whats-new timeline with animated executive charts.",
+        ru: "Понятные сводки в Telegram и обновлённая история платформы (PR #179, #180, #182, #185): убрали громоздкие таблицы из уведомлений в Telegram, заменив их краткими выводами на обычном русском языке, а весь раздел «Что нового» перевели на деловой язык с анимированными графиками.",
+        category: "ui",
+      },
+    ],
+    impacts: [
+      { label: { en: "Updates shipped", ru: "Обновлений за день" }, value: "13", tone: "violet" },
+      { label: { en: "Vetted model pool", ru: "Моделей в пуле" }, value: { en: "25 active", ru: "25 активных" }, tone: "ok" },
+      { label: { en: "Yield & safety upgrades", ru: "Улучшений доходности" }, value: "+14", tone: "info" },
+      { label: { en: "Weak-strategy floor", ru: "Мин. доля слабых" }, value: "6% → 0%", tone: "ok" },
+    ],
+    visuals: [
+      {
+        kind: "breakdown",
+        title: {
+          en: "Where Effort Went on Dec 10",
+          ru: "Куда направили усилия 10 декабря",
+        },
+        subtitle: {
+          en: "13 shipped updates across executive clarity, portfolio yield, capital protection, and stability",
+          ru: "13 внедрённых обновлений по 4 направлениям: удобство управления, доходность, защита и стабильность",
+        },
+        totalLabel: { en: "13 updates", ru: "13 обновлений" },
+        diffSummary: { en: "123 files updated", ru: "123 файла" },
+        segments: [
+          {
+            category: "ui",
+            count: 6,
+            detail: {
+              en: "Strategy Pipeline screen, 4-column simplified UI, plain-Russian Telegram digests & executive chronicle",
+              ru: "Экран «Конвейер стратегий», 4-колоночный интерфейс, понятный Telegram и деловая хроника",
+            },
+          },
+          {
+            category: "yield",
+            count: 4,
+            detail: {
+              en: "14 yield & execution upgrades, 16 new vetted models (25-model cap) & quality-weighted budget",
+              ru: "14 резервов доходности, 16 новых моделей (потолок 25) и приоритет по качеству",
+            },
+          },
+          {
+            category: "safety",
+            count: 2,
+            detail: {
+              en: "Automatic drawdown brake, block on scaling losing sleeves & strict 0% trial isolation",
+              ru: "Тормоз при спаде, запрет доливки в убыточные и жёсткая изоляция новичков (0%)",
+            },
+          },
+          {
+            category: "architecture",
+            count: 1,
+            detail: {
+              en: "Stability fix preventing portfolio optimizer crashes when exiting coins",
+              ru: "Защита расчёта портфеля от сбоя при полном выходе из монеты",
+            },
+          },
+        ],
+      },
+      {
+        kind: "flow",
+        title: {
+          en: "How Autopilot Protects Capital & Routes Yield",
+          ru: "Как Автопилот защищает капитал и перенаправляет доходность",
+        },
+        subtitle: {
+          en: "Automated 5-step safeguard from drawdown braking to proven yield allocation",
+          ru: "Автоматическая 5-шаговая защита: от остановки просадок к лучшим источникам дохода",
+        },
+        steps: [
+          {
+            label: { en: "Drawdown Brake", ru: "Тормоз при спаде" },
+            value: { en: "Auto-check", ru: "Автопроверка" },
+            detail: { en: "Blocks scaling losing strategies", ru: "Запрет доливки в убыточные" },
+            tone: "warn",
+          },
+          {
+            label: { en: "Trial Isolation", ru: "Изоляция новичков" },
+            value: { en: "0% risk", ru: "0% риска" },
+            detail: { en: "25 new models earn live proof first", ru: "25 моделей копятся без денег фонда" },
+            tone: "violet",
+          },
+          {
+            label: { en: "Clean Exit", ru: "Полный выход" },
+            value: { en: "To 0%", ru: "До 0%" },
+            detail: { en: "No stuck 1%–6% losing stubs", ru: "Без зависших остатков 1%–6%" },
+            tone: "info",
+          },
+          {
+            label: { en: "Reserve Yield", ru: "Резервный доход" },
+            value: { en: "100% sweep", ru: "100% кэша" },
+            detail: { en: "Zero idle cash left uninvested", ru: "Свободный кэш сразу работает" },
+            tone: "info",
+          },
+          {
+            label: { en: "Proven Earners", ru: "Лидеры роста" },
+            value: { en: "Up to 20%", ru: "До 20%" },
+            detail: { en: "Quality priority & gain ≥ 2× cost", ru: "Приоритет качества и выгода ≥ 2× издержек" },
+            tone: "ok",
+          },
+        ],
+      },
+      {
+        kind: "comparison",
+        title: {
+          en: "Risk Caps & Execution Efficiency (Before → After)",
+          ru: "Лимиты рисков и эффективность работы (До → После)",
+        },
+        subtitle: {
+          en: "Measured improvements in capital protection, strategy capacity, and interface simplicity",
+          ru: "Подтверждённое снижение лимитов риска, рост пула стратегий и упрощение экранов",
+        },
+        rows: [
+          {
+            label: { en: "Forced floor on weak strategies", ru: "Обязательная доля слабых стратегий" },
+            beforeLabel: "6%",
+            afterLabel: "0%",
+            beforePct: 100,
+            afterPct: 4,
+            deltaLabel: { en: "Zero forced risk", ru: "Убран риск" },
+            tone: "ok",
+          },
+          {
+            label: { en: "Yield-overlay max allocation", ru: "Лимит на оверлей доходности" },
+            beforeLabel: "35%",
+            afterLabel: "12%",
+            beforePct: 100,
+            afterPct: 34,
+            deltaLabel: { en: "−66% risk limit", ru: "−66% лимита" },
+            tone: "ok",
+          },
+          {
+            label: { en: "Cross-exchange idle floor", ru: "Обязательный остаток в арбитраже" },
+            beforeLabel: "18%",
+            afterLabel: "4%",
+            beforePct: 100,
+            afterPct: 22,
+            deltaLabel: { en: "4.5× more flexible", ru: "в 4.5× гибче" },
+            tone: "info",
+          },
+          {
+            label: { en: "Active vetted models in pool", ru: "Проверенные модели в пуле" },
+            beforeLabel: "10",
+            afterLabel: "25",
+            beforePct: 40,
+            afterPct: 100,
+            deltaLabel: { en: "2.5× larger pool", ru: "в 2.5× больше" },
+            tone: "violet",
+          },
+          {
+            label: { en: "Strategy table density", ru: "Колонок в списке стратегий" },
+            beforeLabel: { en: "9 cols", ru: "9 колонок" },
+            afterLabel: { en: "4 cols", ru: "4 колонки" },
+            beforePct: 100,
+            afterPct: 44,
+            deltaLabel: { en: "2× cleaner view", ru: "в 2× проще" },
+            tone: "info",
+          },
+        ],
+      },
+    ],
+    prs: [
+      {
+        number: 189,
+        title: "chore(alphas): ежедневное пополнение пула моделей (2026-12-10: +1/↑0/-1)",
+        date: "2026-12-10",
+      },
+      {
+        number: 188,
+        title: "feat(autopilot,carry,paper): аллокация по качеству XS, разгрузка stat_arb/cex_dex, калибровка spot_perp/фильтров и реалистичный ALO",
+        date: "2026-12-10",
+      },
+      {
+        number: 187,
+        title: "feat(ui): упростить конвейер стратегий, шапку и меню до главной сути без визуального шума",
+        date: "2026-12-10",
+      },
+      {
+        number: 186,
+        title: "feat(portfolio): реализовать 8 приоритетов доходности Autopilot, кэрри, MM и Testnet",
+        date: "2026-12-10",
+      },
+      {
+        number: 185,
+        title: "feat(telegram): concise human plain-Russian chat notifications without tables",
+        date: "2026-12-10",
+      },
+      {
+        number: 184,
+        title: "feat(ui): visual Strategy Pipeline page (0 → Live Capital) at /strategies/pipeline",
+        date: "2026-12-10",
+      },
+      {
+        number: 183,
+        title: "fix(alpha-pool,sandbox): shadow capital isolation, strict live tier proof, OOS slice neutrality & 14d horizon flag",
+        date: "2026-12-10",
+      },
+      {
+        number: 182,
+        title: "feat(whats-new): plain executive language across full history & clarity-focused visual animations",
+        date: "2026-12-10",
+      },
+      {
+        number: 181,
+        title: "fix(optimizer): slice leading covariance submatrix when active coins form prefix of cov_symbols",
+        date: "2026-12-10",
+      },
+      {
+        number: 180,
+        title: "feat(whats-new): executive business-friendly copy & lightweight animated visualizations",
+        date: "2026-12-10",
+      },
+      {
+        number: 179,
+        title: "feat(whats-new): Dec 9 entry, per-entry change visualizations & daily git/PR collector",
+        date: "2026-12-10",
+      },
+      {
+        number: 178,
+        title: "fix(autopilot): enable CUSUM brake, tighten XSec/Portable Alpha caps, and block bleeding scale-ups",
+        date: "2026-12-10",
+      },
+      {
+        number: 177,
+        title: "chore(alphas): ежедневное пополнение пула моделей (2026-12-10: +15/↑0/-0)",
+        date: "2026-12-10",
+      },
+    ],
+  },
   {
     id: "daily-2026-12-09",
     era: "alpha-pool-live",
     date: "2026-12-09",
     versionTag: "2026-12-09 · 10 PRs",
     categories: ["yield", "architecture", "ui", "safety"],
-    isFeatured: true,
     title: {
       en: "New Strategies with Staged Capital Controls, Live Profit Board & Instant Platform Speed",
       ru: "Новые стратегии с защищённым допуском к капиталу, панель прибыли в реальном времени и мгновенная загрузка",
