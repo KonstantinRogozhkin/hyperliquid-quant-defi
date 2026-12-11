@@ -65,7 +65,7 @@ flowchart LR
 ```bash
 uv sync --all-extras
 make lint           # ruff check src scripts tests (0 warnings)
-make test           # 1,999 pytest unit tests across 190 modules
-make frontend-test  # 104 Vitest checks (React 4-Workspace SPA)
+make test           # full pytest unit, invariant & security suite
+make frontend-test  # Vitest suite (React 4-Workspace SPA)
 make docker-up      # local Nginx + React SPA + FastAPI on http://localhost:8080
 ```
