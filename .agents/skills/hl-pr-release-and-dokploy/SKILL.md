@@ -75,7 +75,7 @@ On merge to `main`, `.github/workflows/release.yml` verifies tests, smoke-tests 
 
 ### Post-deploy verification checklist
 1. `GET /build-info.json` and `GET /api/v1/build-info.json` match `<40-char-git-sha>`.
-2. `GET /api/v1/scheduler/status` shows `worker_status.build_sha == <40-char-git-sha>` and fresh `heartbeat_utc` across the 21 UTC jobs.
+2. `GET /api/v1/scheduler/status` shows `worker_status.build_sha == <40-char-git-sha>` and fresh `heartbeat_utc` across the 33 UTC jobs.
 3. For migrating macOS local crons to the Dokploy worker:
    ```bash
    python3 scripts/ops/cutover_local_crons_to_dokploy.py --public-url https://<your-domain> --apply
