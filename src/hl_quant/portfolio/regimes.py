@@ -406,8 +406,8 @@ def extract_canonical_regime_features(
             doc = ap_doc if rel_path == "hl_autopilot/state.json" else _read_json_mapping_safe(root / rel_path)
             if doc is None:
                 continue
-            rt_sub = doc.get("risk_telemetry") if isinstance(doc.get("risk_telemetry"), Mapping) else {}
-            cta_sub = doc.get("cta_state") if isinstance(doc.get("cta_state"), Mapping) else {}
+            rt_sub = rt_raw if isinstance(rt_raw := doc.get("risk_telemetry"), Mapping) else {}
+            cta_sub = cta_raw if isinstance(cta_raw := doc.get("cta_state"), Mapping) else {}
             for cand in (doc.get("btc_dvol"), rt_sub.get("btc_dvol"), cta_sub.get("btc_dvol")):
                 v = _opt_finite(cand)
                 if v is not None and v > 0.0:
@@ -593,7 +593,7 @@ def extract_canonical_regime_features(
     liq_z: float | None = None
     liq_snap = _read_json_mapping_safe(root / "hl_liq_funding_alpha" / "snapshot.json")
     if liq_snap is not None:
-        summary_sub = liq_snap.get("summary") if isinstance(liq_snap.get("summary"), Mapping) else {}
+        summary_sub = summary_raw if isinstance(summary_raw := liq_snap.get("summary"), Mapping) else {}
         for cand in (
             liq_snap.get("liquidation_impulse_z"),
             liq_snap.get("liq_impulse_z"),

@@ -286,6 +286,8 @@ def ledoit_wolf_shrink_corr(
     if returns_df.empty and sleeve_names is None:
         return {}, 1.0
     numeric_df = returns_df.apply(pd.to_numeric, errors="coerce").replace([np.inf, -np.inf], np.nan)
+    if not isinstance(numeric_df, pd.DataFrame):  # pragma: no cover - column-wise to_numeric yields a DataFrame
+        return {}, 1.0
 
     if sleeve_names is not None:
         clusters_map = risk_clusters if risk_clusters is not None else SLEEVE_RISK_CLUSTERS

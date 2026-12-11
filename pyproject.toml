@@ -30,6 +30,7 @@ testnet = [
   "hyperliquid-python-sdk>=0.15.0",
 ]
 dev = [
+  "pyright>=1.1.400",
   "pytest>=8.4.0",
   "pytest-xdist>=3.8.0",
   "ruff>=0.14.0",
@@ -48,6 +49,19 @@ markers = [
 filterwarnings = [
   "ignore:.*starlette\\.testclient.*:Warning",
 ]
+
+[tool.pyright]
+include = [
+  "src/hl_quant/common",
+  "src/hl_quant/domain",
+  "src/hl_quant/portfolio",
+  "src/hl_quant/storage",
+  "src/hl_quant/treasury",
+]
+pythonVersion = "3.11"
+typeCheckingMode = "basic"
+venvPath = "."
+venv = ".venv"
 
 [tool.ruff]
 target-version = "py311"
