@@ -74,6 +74,39 @@ from hl_quant.autopilot.state import (
     _load_or_init_autopilot_state,
 )
 
+# Sleeves `_apply_symmetric_step_clamp` never clamps: Tier-0 absorbs the clamped residual instead.
+_STEP_CLAMP_EXEMPT_SLEEVES = frozenset({"tier0_lending_reserve", "hlp_savings_reserve", "hyperevm_yield_stack"})
+
+
+def _rebalance_step_limit_reason(
+    sleeve: str,
+    *,
+    pre_rebal_weight: float,
+    target_weight: float,
+    max_single_step_unwind_frac: float,
+    max_rebalance_step_weight: float,
+) -> str | None:
+    """Name the per-rebalance limit that kept ``sleeve`` above target on an executed rebalance.
+
+    Two limits can stop a decrease short of target: the fractional single-step unwind cap
+    (``max_single_step_unwind_frac < 1``) and the absolute symmetric step clamp
+    (``max_rebalance_step_weight > 0``, 0.06 in prod). When both apply, the one that allows the
+    smaller decrease is the binding one. Returns ``None`` when neither limit applies.
+    """
+    excess = max(0.0, pre_rebal_weight) - max(0.0, target_weight)
+    allowed_drops: list[tuple[float, str]] = []
+    if max_single_step_unwind_frac < 1.0:
+        allowed_drops.append(
+            (excess * max(0.0, max_single_step_unwind_frac), f"max_single_step_unwind_{int(round(max_single_step_unwind_frac * 100))}pct")
+        )
+    if max_rebalance_step_weight > 0.0 and sleeve not in _STEP_CLAMP_EXEMPT_SLEEVES:
+        step_cap = max(0.005, float(max_rebalance_step_weight))
+        if excess > step_cap + 1e-9:
+            allowed_drops.append((step_cap, f"max_rebalance_step_{int(round(step_cap * 100))}pct"))
+    if not allowed_drops:
+        return None
+    return min(allowed_drops, key=lambda drop: drop[0])[1]
+
 
 def run_autopilot_tick(
     client: httpx.Client | None = None,
@@ -3586,10 +3619,21 @@ def run_autopilot_tick(
         if abs(aw_wc - tw_wc) <= 0.002:
             continue
         if aw_wc > tw_wc:
+            step_limit_reason = (
+                _rebalance_step_limit_reason(
+                    k_wc,
+                    pre_rebal_weight=as_float(pre_rebal_actual_weights.get(k_wc)),
+                    target_weight=tw_wc,
+                    max_single_step_unwind_frac=cfg.max_single_step_unwind_frac,
+                    max_rebalance_step_weight=cfg.max_rebalance_step_weight,
+                )
+                if should_rebalance and not is_initial
+                else None
+            )
             if k_wc == "hlp_savings_reserve" and post_hlp_lockup_active:
                 c_reason = "hlp_96h_lockup_active"
-            elif should_rebalance and not is_initial and cfg.max_single_step_unwind_frac < 1.0:
-                c_reason = f"max_single_step_unwind_{int(round(cfg.max_single_step_unwind_frac * 100))}pct"
+            elif step_limit_reason:
+                c_reason = step_limit_reason
             elif rebalance_skip_reason:
                 c_reason = rebalance_skip_reason
             elif cb_halted:

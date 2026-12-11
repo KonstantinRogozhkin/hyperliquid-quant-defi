@@ -41,14 +41,14 @@
    "sleeve": "spot_perp_paper",
    "target_weight": 0.0,
    "actual_weight": 0.8,
-   "clamp_reason": "max_single_step_unwind_70pct",
+   "clamp_reason": "zero_target_unwind_in_progress",
    "blocked_destination_sleeve": null
   },
   {
    "sleeve": "crisis_cta",
    "target_weight": 0.0,
    "actual_weight": 0.2,
-   "clamp_reason": "max_single_step_unwind_70pct",
+   "clamp_reason": "zero_target_unwind_in_progress",
    "blocked_destination_sleeve": null
   }
  ],

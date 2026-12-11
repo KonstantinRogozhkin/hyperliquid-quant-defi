@@ -204,6 +204,8 @@ from hl_quant.autopilot.state import (
     _load_or_init_autopilot_state as _load_or_init_autopilot_state,
 )
 from hl_quant.autopilot.tick import (
+    _STEP_CLAMP_EXEMPT_SLEEVES as _STEP_CLAMP_EXEMPT_SLEEVES,
+    _rebalance_step_limit_reason as _rebalance_step_limit_reason,
     run_autopilot_tick as run_autopilot_tick,
 )
 from hl_quant.autopilot.report import (
