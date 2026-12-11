@@ -2,7 +2,7 @@
 
 Enforces the 7 hard structural rules documented in ADR-003:
 1. ``domain/`` has zero I/O or outer-layer imports.
-2. ``api/`` and ``metrics.py`` remain strictly read-only (no SQLite/storage/live execution).
+2. ``api/``, ``metrics.py`` and ``telemetry/`` remain strictly read-only (no SQLite/storage/live execution).
 3. ``src/hl_quant/**`` never imports ``scripts`` or ``research``.
 4. ``portfolio/`` and ``treasury/`` remain pure optimization/accounting (no I/O, storage, or adapters).
 5. ``execution/adapters/paper_l2.py`` is strictly offline; ``execution/adapters/hl_testnet.py``
@@ -149,11 +149,14 @@ def test_domain_has_no_io_or_outer_layer_imports() -> None:
 
 
 def test_api_and_metrics_remain_read_only_and_isolated() -> None:
-    """Rule 2: ``api/**`` and ``metrics.py`` never import SQLite, storage, or live execution."""
+    """Rule 2: ``api/**``, ``metrics.py`` and ``telemetry/**`` never import SQLite, storage, or live execution."""
     files = _iter_py_files(PKG_ROOT / "api")
     metrics_file = PKG_ROOT / "metrics.py"
     assert metrics_file.is_file(), f"Missing {metrics_file}"
     files.append(metrics_file)
+    telemetry_files = _iter_py_files(PKG_ROOT / "telemetry")
+    assert telemetry_files, f"Expected metrics collector modules under {PKG_ROOT / 'telemetry'}"
+    files.extend(telemetry_files)
     assert files
 
     forbidden = (

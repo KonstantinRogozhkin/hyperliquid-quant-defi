@@ -1,0 +1,64 @@
+{
+  "api_http_metrics": {
+    "errors_5xx_total": 1,
+    "latency_p95_ms": 3.0,
+    "metrics_latency_p95_ms": null,
+    "requests_total": 10
+  },
+  "data_root_files": {
+    "hl_low_latency_runner/state.json": {
+      "active_quotes_count": 9,
+      "cycle_latency_us": 120.0,
+      "halted": false,
+      "last_report": {
+        "halt_reason": null
+      },
+      "mm_quotes_refreshed": 4,
+      "observed_at_ms": 1795806000600,
+      "stale_quotes_cancelled": 0,
+      "status": "running"
+    },
+    "hl_market_data_bus/snapshot.json": {
+      "coins_count": 12,
+      "stale_coins_count": 1,
+      "ts_ms": 1795806000500,
+      "ws_connected": false
+    },
+    "hl_order_ledger/ledger.sqlite3": {
+      "__bytes__": 2048
+    },
+    "hl_order_ledger/summary.json": {
+      "last_reconciliation_breaches_count": 0,
+      "last_reconciliation_ok": true,
+      "net_positions_count": 2,
+      "open_orders_count": 7,
+      "total_events": 55
+    },
+    "hl_shadow/report.json": {
+      "active_config_sha256": "f00d",
+      "active_config_version": "v9",
+      "approved_count": 2,
+      "candidates_count": 6,
+      "decisions": [
+        {
+          "approved": true
+        },
+        "x"
+      ]
+    },
+    "hl_unified_portfolio/state.json": {
+      "converged": false,
+      "intents_count": 2,
+      "observed_at_ms": 1795806000700,
+      "optimization": {
+        "pretrade_netting_efficiency_pct": 44.0
+      },
+      "treasury": {
+        "hlp_weight": 0.09,
+        "unswept_cash_pct": 1.5
+      }
+    }
+  },
+  "description": "render_realtime_v2_metrics(None, data_root=...) читает v2-сводку и размер hl_order_ledger/ из файлов.",
+  "entrypoint": "render_realtime_v2_metrics"
+}

@@ -1,0 +1,88 @@
+{
+  "analytics": {
+    "leaderboard": "x",
+    "market_exposure": {}
+  },
+  "description": "build_openmetrics_text без data_root с мусорными типами во всех секциях (type-guard ветки).",
+  "diagnostics": {
+    "autopilot_attribution": "x",
+    "exec_orders_total": "x",
+    "gate_rejections": {},
+    "position_excess_roe_vs_tier0": null
+  },
+  "entrypoint": "build_openmetrics_text",
+  "now_utc": "2026-11-27T14:00:30+00:00",
+  "overview": {
+    "artifact_freshness": [
+      "x"
+    ],
+    "attribution": "x",
+    "autopilot": {
+      "risk_telemetry": null,
+      "sleeves": "x"
+    },
+    "boros": {
+      "markets": "x"
+    },
+    "build_info": "x",
+    "cex_dex_paper": {
+      "positions": null
+    },
+    "cross_dex_all": [],
+    "cross_dex_paper": {
+      "positions": "x"
+    },
+    "hip3_paper": {
+      "positions": [
+        "x"
+      ]
+    },
+    "hyperevm": {
+      "chain": "x",
+      "l1_read_oracles": "y"
+    },
+    "mm_calibration": [
+      "x"
+    ],
+    "mm_session": {
+      "equity_usd": "x"
+    },
+    "paper": {
+      "active_positions": 5,
+      "disabled": true
+    },
+    "payback": {
+      "strategies": "x"
+    },
+    "reconciliation": {
+      "ok": true,
+      "total_pos_drift_usd": "nan"
+    },
+    "settlement_last_attempt": {
+      "coins_requested": 0
+    },
+    "spot_perp_paper": {
+      "nav_guard_triggers": null,
+      "positions": "x",
+      "risk_telemetry": null
+    },
+    "spot_perp_scan": {
+      "opportunities": null
+    },
+    "stat_arb_paper": {
+      "positions": []
+    },
+    "testnet_audit_recent": [
+      "x",
+      1
+    ],
+    "testnet_risk": [],
+    "v2_architecture": "bad",
+    "worker_status": {
+      "jobs": "nope",
+      "planes": {
+        "a": "bad"
+      }
+    }
+  }
+}

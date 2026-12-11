@@ -1,0 +1,6 @@
+{
+  "description": "Пустой overview без analytics/diagnostics/data_root: только безусловные гейджи с дефолтами.",
+  "entrypoint": "render_prometheus_metrics",
+  "now_utc": "2026-11-27T14:00:30+00:00",
+  "overview": {}
+}

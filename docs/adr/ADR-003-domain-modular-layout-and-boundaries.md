@@ -39,7 +39,7 @@ Organize v2.x capabilities into cohesive, bounded subpackages under `src/hl_quan
 | `src/hl_quant/execution/` | Venue-agnostic `ExecutionCore`, `VenueAdapter` protocol, offline `adapters/paper_l2.py`, hard-pinned `adapters/hl_testnet.py` | `domain/`, `storage/`, venue SDK only inside `adapters/hl_testnet.py` |
 | `src/hl_quant/shadow/` | `ParameterBundle`, `ParameterStore`, parallel `ShadowRunner`, `ForwardJudgePromoter` | `domain/`, `execution/` (paper adapter), `numpy` |
 | `src/hl_quant/apps/` | Event-driven `LowLatencyExecutionRunner` and plane-isolated runtime orchestration | Composes `domain/`, `data/`, `execution/`, `portfolio/`, `treasury/`, `shadow/` |
-| `src/hl_quant/api/` & `metrics.py` | Strictly read-only FastAPI backend (`hl-data:/app/data:ro`) & OpenMetrics exporter | JSON/Parquet snapshots only (never `sqlite3`, `storage`, or live execution) |
+| `src/hl_quant/api/` & `metrics.py` (+ `telemetry/` collectors) | Strictly read-only FastAPI backend (`hl-data:/app/data:ro`) & OpenMetrics exporter (`metrics.py` facade over the ordered `telemetry/collectors` pipeline) | JSON/Parquet snapshots only (never `sqlite3`, `storage`, or live execution) |
 
 ### 2.2 Declarative Versioned `config/` Layer
 Introduce a secret-free, versioned YAML layer loaded exclusively through `hl_quant.common.config_loader`:
@@ -59,7 +59,7 @@ Introduce a secret-free, versioned YAML layer loaded exclusively through `hl_qua
 ### 2.3 Enforced AST Architecture Boundaries
 `tests/invariants/test_architecture_boundaries.py` (run via `make test-invariants` and `make test-v2`) statically parses Python ASTs (including resolved relative imports) and YAML configs to enforce 7 hard rules on every PR:
 1. `src/hl_quant/domain/**` never imports `httpx`, `websockets`, `sqlite3`, `fastapi`, `uvicorn`, `hl_quant.execution`, `hl_quant.storage`, `hl_quant.data`, `hl_quant.api`, `hl_quant.scheduler`, or `scripts`.
-2. `src/hl_quant/api/**` and `src/hl_quant/metrics.py` never import `sqlite3`, `hl_quant.storage`, `hl_quant.execution.adapters.hl_testnet`, `hl_quant.hl_testnet_executor`, or `hl_quant.cross_usdc_micro_execution`.
+2. `src/hl_quant/api/**`, `src/hl_quant/metrics.py` and `src/hl_quant/telemetry/**` never import `sqlite3`, `hl_quant.storage`, `hl_quant.execution.adapters.hl_testnet`, `hl_quant.hl_testnet_executor`, or `hl_quant.cross_usdc_micro_execution`.
 3. No file in `src/hl_quant/**` ever imports `scripts` or `research`.
 4. `src/hl_quant/portfolio/**` and `src/hl_quant/treasury/**` never import `httpx`, `websockets`, `sqlite3`, `hl_quant.execution.adapters`, or `hl_quant.storage`.
 5. `src/hl_quant/execution/adapters/paper_l2.py` never imports `hyperliquid`, `httpx`, or `websockets`; `src/hl_quant/execution/adapters/hl_testnet.py` has no `base_url` parameter and pins `TESTNET_API_URL`.
@@ -78,5 +78,5 @@ Large legacy flat modules (`hl_mm_avellaneda_stoikov.py`, `hl_autopilot.py`, `hl
 ## 3. Security & Compatibility Invariants Preserved
 
 1. **Testnet Hard-Pin & Default-Off:** `TESTNET_API_URL = "https://api.hyperliquid-testnet.xyz"` and `HL_ENABLE_TESTNET_EXECUTION=false` remain hard-pinned in code and untouchable from `config/`.
-2. **Read-Only Backend (`:ro`) & API Compatibility:** `api/**` and `metrics.py` remain isolated from SQLite and live execution; all `/api/v1/*` JSON schemas remain unchanged.
+2. **Read-Only Backend (`:ro`) & API Compatibility:** `api/**`, `metrics.py` and `telemetry/**` remain isolated from SQLite and live execution; all `/api/v1/*` JSON schemas remain unchanged.
 3. **Zero New Third-Party Dependencies:** Uses stdlib `ast`, `pathlib`, `re`, and existing `pyyaml` (`yaml.safe_load`) only.

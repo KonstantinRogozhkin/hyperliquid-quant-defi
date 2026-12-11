@@ -185,7 +185,9 @@ def test_listing_short_registered_in_scheduler_api_and_metrics() -> None:
     from hl_quant.api import app as api_app
 
     assert api_app.ARTIFACT_SLA_MINUTES["listing_short_paper"] == 180
-    assert "listing_short_paper" in Path(ROOT / "src/hl_quant/metrics.py").read_text()
+    # The exporter is split into hl_quant.metrics (facade) + hl_quant.telemetry collectors.
+    metrics_sources = [ROOT / "src/hl_quant/metrics.py", *sorted((ROOT / "src/hl_quant/telemetry").rglob("*.py"))]
+    assert any("listing_short_paper" in p.read_text() for p in metrics_sources)
 
 
 def test_funding_is_valued_at_settlement_price_not_tick_mark(tmp_path: Path) -> None:
