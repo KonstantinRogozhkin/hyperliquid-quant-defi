@@ -12,13 +12,13 @@ from dataclasses import dataclass
 import hashlib
 import json
 import math
-import os
 from pathlib import Path
-import threading
 from typing import Any, Iterable
 
 import numpy as np
 import pandas as pd
+
+from hl_quant.common.io import write_json_atomic
 
 DEFAULT_LOB_FEATURES: tuple[str, ...] = (
     "imbalance1",
@@ -795,18 +795,6 @@ class OnlineTKANEngine:
             self._last_decay_snap = restored_mon.snapshot()
 
 
-def _atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
-    """PID- and thread-safe atomic JSON persistence with guaranteed temp-file cleanup."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
-    try:
-        tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
-        tmp.replace(path)
-    finally:
-        if tmp.exists():
-            tmp.unlink(missing_ok=True)
-
-
 def save_tkan_models_atomic(
     path: Path,
     models: dict[str, TemporalKANSplineForecaster | dict[str, Any]],
@@ -841,7 +829,7 @@ def save_tkan_models_atomic(
                 doc["warmup_ic_pairs"] = [[round(float(p), 6), round(float(r), 6)] for p, r in wp_map[coin][-50:]]
             out[str(coin)] = doc
     if out:
-        _atomic_write_json(path, out)
+        write_json_atomic(path, out, json_default=None)
 
 
 def load_tkan_models(
@@ -911,7 +899,7 @@ def save_alpha_decay_monitors_atomic(
         elif isinstance(mon, dict) and isinstance(mon.get("pairs"), list):
             out[str(coin)] = dict(mon)
     if out:
-        _atomic_write_json(path, out)
+        write_json_atomic(path, out, json_default=None)
 
 
 def load_alpha_decay_monitors(path: Path) -> dict[str, RollingAlphaDecayMonitor]:

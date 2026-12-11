@@ -27,6 +27,7 @@ import pandas as pd
 from hl_quant import hl_boros_fixed_funding as boros_mod
 from hl_quant import hl_hip3_builder_arb as hip3_mod
 from hl_quant import hl_hyperevm_yield_stack as ys_mod
+from hl_quant.common.io import write_json_atomic
 
 DEFAULT_MAX_WORKERS = 6
 
@@ -56,20 +57,6 @@ def _append_parquet(path: Path, rows: list[dict[str, Any]]) -> pd.DataFrame:
         combined = new_df
     _write_parquet_atomic(path, combined)
     return combined
-
-
-def _write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f"{path.name}.tmp.{os.getpid()}.{threading.get_ident()}.json")
-    try:
-        tmp.write_text(json.dumps(payload, indent=2, default=str), encoding="utf-8")
-        tmp.replace(path)
-    finally:
-        if tmp.exists():
-            try:
-                tmp.unlink()
-            except OSError:
-                pass
 
 
 def _fetch_frontier_snapshots(
@@ -258,9 +245,9 @@ def run_frontier_persistence_tick(
     )
 
     # Refresh module snapshots used by HTML desk dashboard
-    _write_json_atomic(data_root / "hl_hip3_arb" / "snapshot.json", hip3_snap.to_dict())
-    _write_json_atomic(data_root / "hl_boros" / "snapshot.json", boros_snap.to_dict())
-    _write_json_atomic(data_root / "hl_hyperevm_yield_stack" / "snapshot.json", yield_snap.to_dict())
+    write_json_atomic(data_root / "hl_hip3_arb" / "snapshot.json", hip3_snap.to_dict())
+    write_json_atomic(data_root / "hl_boros" / "snapshot.json", boros_snap.to_dict())
+    write_json_atomic(data_root / "hl_hyperevm_yield_stack" / "snapshot.json", yield_snap.to_dict())
 
     hip3_rows = [
         {
@@ -343,7 +330,7 @@ def run_frontier_persistence_tick(
         ),
         "hlp_apr_pct": yield_snap.inputs.hlp_apr_pct,
     }
-    _write_json_atomic(hist_dir / "latest_summary.json", summary)
+    write_json_atomic(hist_dir / "latest_summary.json", summary)
     return summary
 
 

@@ -43,6 +43,11 @@ from hl_quant.instrument_registry import (
     compute_hip3_builder_fees_bps as compute_hip3_builder_fees_bps,
     is_hip3_underlying_off_hours as is_hip3_underlying_off_hours,
 )
+from hl_quant.common.num import as_float
+
+# Legacy private aliases kept for backward-compatible external access
+# (canonical implementations live in ``hl_quant.common``).
+_f = as_float
 
 HL_INFO_URL = "https://api.hyperliquid.xyz/info"
 HOURS_PER_YEAR = 8760.0
@@ -134,16 +139,6 @@ class Hip3ScannerSnapshot:
         }
 
 
-def _f(v: object, default: float = 0.0) -> float:
-    if isinstance(v, bool) or type(v).__name__ in ("bool", "bool_"):
-        return default
-    try:
-        x = float(v)  # type: ignore[arg-type]
-    except (TypeError, ValueError):
-        return default
-    return x if math.isfinite(x) else default
-
-
 def compute_growth_mode_lock_days_left(
     change_time_iso: str | None,
     *,
@@ -226,19 +221,19 @@ def fetch_hip3_builders_and_markets(
                 if not full_sym:
                     continue
                 base = full_sym.split(":", 1)[-1].upper()
-                mark = _f(x.get("markPx"))
-                ora = _f(x.get("oraclePx")) if _f(x.get("oraclePx")) > 0 else mark
+                mark = as_float(x.get("markPx"))
+                ora = as_float(x.get("oraclePx")) if as_float(x.get("oraclePx")) > 0 else mark
                 if mark <= 0:
                     continue
-                vol = _f(x.get("dayNtlVlm"))
+                vol = as_float(x.get("dayNtlVlm"))
                 if vol < min_day_vol_usd:
                     continue
-                oi = _f(x.get("openInterest")) * mark
-                fund_h = _f(x.get("funding"))
+                oi = as_float(x.get("openInterest")) * mark
+                fund_h = as_float(x.get("funding"))
                 basis_bps = ((mark - ora) / ora * 1e4) if ora > 0 else 0.0
                 only_iso = bool(u.get("onlyIsolated")) or str(u.get("marginMode") or "") in ("strictIsolated", "noCross")
                 is_growth = str(u.get("growthMode") or "").lower() == "enabled"
-                fee_scale = max(0.0, _f(u.get("deployerFeeScale"), 1.0))
+                fee_scale = max(0.0, as_float(u.get("deployerFeeScale"), 1.0))
                 last_gm_ts = u.get("lastGrowthModeChangeTime") or u.get("lastFeeScaleChangeTime")
                 gm_lock_left = compute_growth_mode_lock_days_left(str(last_gm_ts)) if (is_growth and last_gm_ts) else None
                 # HIP-3 fee schedule: scale_mult = (1 + s) for s <= 1 else 2*s; Growth Mode cuts base by 90%

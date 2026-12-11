@@ -17,6 +17,8 @@ from typing import Any
 
 import httpx
 
+from hl_quant.common.io import read_json_safe, write_json_atomic
+
 TESTNET_INFO_URL = "https://api.hyperliquid-testnet.xyz/info"
 
 
@@ -26,23 +28,6 @@ def _f(v: object, default: float = 0.0) -> float:
     except (TypeError, ValueError):
         return default
     return x if math.isfinite(x) else default
-
-
-def _read_json(path: Path) -> dict[str, Any] | None:
-    if not path.is_file():
-        return None
-    try:
-        obj = json.loads(path.read_text(encoding="utf-8"))
-        return obj if isinstance(obj, dict) else None
-    except Exception:
-        return None
-
-
-def _write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.{os.getpid()}.{time.time_ns()}.tmp")
-    tmp.write_text(json.dumps(payload, indent=2, default=str), encoding="utf-8")
-    tmp.replace(path)
 
 
 def reconcile_ledger_vs_exchange(
@@ -334,7 +319,7 @@ def run_reconciliation_tick(
 
     caller_supplied_local = local_positions is not None
     if local_positions is None or local_equity_usd is None:
-        risk = _read_json(data_root / "hl_testnet_risk" / "latest.json") or {}
+        risk = read_json_safe(data_root / "hl_testnet_risk" / "latest.json") or {}
         raw_loc_eq = _f(risk.get("equity_usd"))
         eq_mtm_adj = 0.0
         loc_p: dict[str, float] = {}
@@ -378,5 +363,5 @@ def run_reconciliation_tick(
             report["ok"] = len(report["breaches"]) == 0
     report["observed_at_ms"] = ts_ms
     report["observed_at_utc"] = obs_utc
-    _write_json_atomic(data_root / "hl_reconciliation" / "latest.json", report)
+    write_json_atomic(data_root / "hl_reconciliation" / "latest.json", report)
     return report

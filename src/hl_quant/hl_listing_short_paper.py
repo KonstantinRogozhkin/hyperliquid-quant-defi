@@ -43,6 +43,8 @@ from typing import Any
 import httpx
 import pandas as pd
 
+from hl_quant.common.io import write_json_atomic
+
 STRATEGY_ID = "listing_short_paper"
 HL_INFO_URL = "https://api.hyperliquid.xyz/info"
 DAY_MS = 86_400_000
@@ -772,13 +774,6 @@ def _fetch_funding_usd_per_unit(
     return funding_usd_per_unit(events, opens, fallback_px), max_ev_t
 
 
-def _write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp.json")
-    tmp.write_text(json.dumps(payload, indent=2, default=str), encoding="utf-8")
-    tmp.replace(path)
-
-
 def _append_parquet(path: Path, rows: list[dict[str, Any]]) -> None:
     if not rows:
         return
@@ -1395,5 +1390,5 @@ def run_listing_short_paper_tick(
     state_dir.mkdir(parents=True, exist_ok=True)
     _append_parquet(state_dir / "trades.parquet", trades_to_persist)
     _append_parquet(state_dir / "ticks.parquet", [tick_row])
-    _write_json_atomic(state_path, st)
+    write_json_atomic(state_path, st)
     return {"skipped": False, "summary": summary, "closed_trades": closed_trades_out}

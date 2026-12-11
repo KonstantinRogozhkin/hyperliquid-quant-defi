@@ -21,8 +21,9 @@ Also provides deterministic 3-regime (Bear / Base / Bull) and 4-stress-scenario
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
-import math
 from typing import Any
+
+from hl_quant.common.num import as_float
 
 HOURS_PER_YEAR = 8_760.0
 HARD_MAX_SUSDE_NAV_SHARE = 0.15  # Hard institutional ceiling on portfolio-wide sUSDe exposure (<= 15% NAV)
@@ -40,16 +41,6 @@ HYPERCORE_MARGIN_SLEEVES = frozenset(
     }
 )
 CEX_MARGIN_SLEEVES = frozenset({"cex_dex_paper"})
-
-
-def _f(v: object, default: float = 0.0) -> float:
-    if isinstance(v, bool) or type(v).__name__ in ("bool", "bool_"):
-        return default
-    try:
-        x = float(v)  # type: ignore[arg-type]
-    except (TypeError, ValueError):
-        return default
-    return x if math.isfinite(x) else default
 
 
 @dataclass(frozen=True, slots=True)
@@ -126,7 +117,7 @@ def compute_yield_collateral_layer(
     margin netting, so NO dollar ever earns both collateral yield and Tier-0 lending yield.
     """
     nav = max(
-        _f(portfolio_nav_usd, 0.0) if portfolio_nav_usd is not None else sum(max(0.0, _f(v)) for v in alloc_usd.values()),
+        as_float(portfolio_nav_usd, 0.0) if portfolio_nav_usd is not None else sum(max(0.0, as_float(v)) for v in alloc_usd.values()),
         1.0,
     )
 
@@ -136,36 +127,36 @@ def compute_yield_collateral_layer(
     est_gross_notional = 0.0
 
     for s_name, raw_alloc in alloc_usd.items():
-        s_alloc = max(0.0, _f(raw_alloc))
+        s_alloc = max(0.0, as_float(raw_alloc))
         if s_alloc <= 0.0:
             continue
         info = sleeves.get(s_name) or {}
         if s_name == "crisis_cta":
-            idle_sh = max(0.0, min(1.0, _f(cta_idle_collateral_share, 0.0)))
+            idle_sh = max(0.0, min(1.0, as_float(cta_idle_collateral_share, 0.0)))
             locked_u = s_alloc * max(0.0, 1.0 - idle_sh)
-            lev_u = max(0.0, _f(cta_gross_leverage, 0.0))
+            lev_u = max(0.0, as_float(cta_gross_leverage, 0.0))
             if locked_u > 0.0:
                 hc_locked_by_sleeve[s_name] = locked_u
                 all_locked_by_sleeve[s_name] = locked_u
             est_gross_notional += s_alloc * lev_u
         elif s_name in HYPERCORE_MARGIN_SLEEVES:
-            dep_f = max(0.0, min(1.0, _f(info.get("deployed_frac"), 0.0)))
+            dep_f = max(0.0, min(1.0, as_float(info.get("deployed_frac"), 0.0)))
             locked_u = s_alloc * dep_f
-            lev_u = max(dep_f, _f(info.get("leverage"), dep_f * 2.0))
+            lev_u = max(dep_f, as_float(info.get("leverage"), dep_f * 2.0))
             if locked_u > 0.0:
                 hc_locked_by_sleeve[s_name] = locked_u
                 all_locked_by_sleeve[s_name] = locked_u
             est_gross_notional += s_alloc * lev_u
         elif s_name in CEX_MARGIN_SLEEVES:
-            dep_f = max(0.0, min(1.0, _f(info.get("deployed_frac"), 0.0)))
+            dep_f = max(0.0, min(1.0, as_float(info.get("deployed_frac"), 0.0)))
             locked_u = s_alloc * dep_f
-            lev_u = max(dep_f, _f(info.get("leverage"), dep_f * 2.0))
+            lev_u = max(dep_f, as_float(info.get("leverage"), dep_f * 2.0))
             if locked_u > 0.0:
                 cex_locked_by_sleeve[s_name] = locked_u
                 all_locked_by_sleeve[s_name] = locked_u
             est_gross_notional += s_alloc * lev_u
         elif s_name not in ("tier0_lending_reserve", "hlp_savings_reserve", "hyperevm_yield_stack"):
-            dep_f = max(0.0, min(1.0, _f(info.get("deployed_frac"), 0.0)))
+            dep_f = max(0.0, min(1.0, as_float(info.get("deployed_frac"), 0.0)))
             locked_u = s_alloc * dep_f
             if locked_u > 0.0:
                 all_locked_by_sleeve[s_name] = locked_u
@@ -175,7 +166,7 @@ def compute_yield_collateral_layer(
     total_locked = sum(all_locked_by_sleeve.values())
     # Deduct standing cross-sleeve freed margin recycled into Tier-0 so no dollar earns both
     # perp-margin collateral yield AND Tier-0 lending yield.
-    recycled_hc = min(max(0.0, _f(freed_hc_margin_usd, 0.0)), 0.50 * hc_locked)
+    recycled_hc = min(max(0.0, as_float(freed_hc_margin_usd, 0.0)), 0.50 * hc_locked)
     net_hc_locked = max(0.0, hc_locked - recycled_hc)
     hc_retain_mult = (net_hc_locked / hc_locked) if hc_locked > 1e-9 else 0.0
     net_hc_locked_by_sleeve = {k: v * hc_retain_mult for k, v in hc_locked_by_sleeve.items()}
@@ -247,12 +238,12 @@ def compute_yield_collateral_layer(
     per_sleeve_inc_apr: dict[str, float] = {}
     total_annual_yield_usd = 0.0
     for s_name, locked_u in net_hc_locked_by_sleeve.items():
-        s_alloc = max(1e-6, _f(alloc_usd.get(s_name)))
+        s_alloc = max(1e-6, as_float(alloc_usd.get(s_name)))
         annual_u = locked_u * (hc_yield_apr / 100.0)
         total_annual_yield_usd += annual_u
         per_sleeve_inc_apr[s_name] = round((annual_u / s_alloc) * 100.0, 4)
     for s_name, locked_u in cex_locked_by_sleeve.items():
-        s_alloc = max(1e-6, _f(alloc_usd.get(s_name)))
+        s_alloc = max(1e-6, as_float(alloc_usd.get(s_name)))
         annual_u = locked_u * (cex_pool_apr / 100.0)
         total_annual_yield_usd += annual_u
         per_sleeve_inc_apr[s_name] = round((annual_u / s_alloc) * 100.0, 4)
@@ -322,10 +313,10 @@ def run_portfolio_regime_and_stress_audit(
     directional cap (``0.15x`` gross), ``<= 15%`` ``sUSDe`` cap, and Tier-0 alpha-only
     performance fee hurdle.
     """
-    nav = max(1.0, _f(nav_usd, 250_000.0))
-    hc = max(0.1, min(1.0, _f(live_alpha_haircut, 0.72)))
-    eff_susde_w = min(HARD_MAX_SUSDE_NAV_SHARE, max(0.0, _f(susde_nav_share)))
-    eff_usdh_w = max(0.0, _f(usdh_nav_share)) + max(0.0, _f(susde_nav_share) - eff_susde_w)
+    nav = max(1.0, as_float(nav_usd, 250_000.0))
+    hc = max(0.1, min(1.0, as_float(live_alpha_haircut, 0.72)))
+    eff_susde_w = min(HARD_MAX_SUSDE_NAV_SHARE, max(0.0, as_float(susde_nav_share)))
+    eff_usdh_w = max(0.0, as_float(usdh_nav_share)) + max(0.0, as_float(susde_nav_share) - eff_susde_w)
 
     # Regime assumptions: (base_rates, sleeve_gross_apr_before_haircut)
     regime_specs: dict[str, dict[str, Any]] = {

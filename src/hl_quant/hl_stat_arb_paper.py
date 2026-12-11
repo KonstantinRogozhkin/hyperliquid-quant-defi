@@ -45,6 +45,12 @@ from hl_quant.hl_xsec_alpha_paper import (
     _write_ts_cache_atomic,
     fetch_hypercore_candles_cached,
 )
+from hl_quant.common.io import write_json_atomic
+from hl_quant.common.num import as_float, as_int, opt_finite_float
+
+# Legacy private aliases kept for backward-compatible external access
+# (canonical implementations live in ``hl_quant.common``).
+_f = as_float
 
 HL_INFO_URL = "https://api.hyperliquid.xyz/info"
 NAV_GUARD_CONFIRM_MS = 3_600_000
@@ -406,7 +412,7 @@ class MeanReversionProbabilityModel:
         """Return calibrated mean-reversion probability ``P(revert | x)`` in ``(0, 1)``."""
         logit = float(self.bias)
         for name, mu, sd, w in zip(self.feature_names, self.means, self.stds, self.weights, strict=False):
-            raw = _f(features.get(name), mu)
+            raw = as_float(features.get(name), mu)
             std_val = (raw - mu) / max(sd, 1e-8)
             logit += w * std_val
         logit = max(-20.0, min(20.0, logit))
@@ -447,41 +453,6 @@ def compute_btc_vol_regime(btc_closes: list[float] | np.ndarray) -> float:
     return round(max(0.25, min(4.0, rv24 / rv336)), 4)
 
 
-def _f(v: object, default: float = 0.0) -> float:
-    if isinstance(v, bool) or type(v).__name__ in ("bool", "bool_"):
-        return default
-    try:
-        x = float(v)  # type: ignore[arg-type]
-    except (TypeError, ValueError):
-        return default
-    return x if math.isfinite(x) else default
-
-
-def _opt_f(v: object) -> float | None:
-    if v is None or isinstance(v, bool) or type(v).__name__ in ("bool", "bool_"):
-        return None
-    try:
-        x = float(v)  # type: ignore[arg-type]
-    except (TypeError, ValueError):
-        return None
-    return x if math.isfinite(x) else None
-
-
-def _int_safe(v: object, default: int = 0) -> int:
-    if v is None or isinstance(v, bool) or type(v).__name__ in ("bool", "bool_"):
-        return default
-    try:
-        x = float(v)  # type: ignore[arg-type]
-    except (TypeError, ValueError):
-        return default
-    if not math.isfinite(x):
-        return default
-    try:
-        return int(x)
-    except (TypeError, ValueError, OverflowError):
-        return default
-
-
 _LEDGER_LOCKS_GUARD = threading.Lock()
 _LEDGER_THREAD_LOCKS: dict[str, threading.Lock] = {}
 
@@ -518,17 +489,6 @@ def _stat_arb_ledger_lock(state_dir: Path) -> Iterator[None]:
         t_lock.release()
 
 
-def _write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
-    try:
-        tmp.write_text(json.dumps(payload, indent=2, default=str), encoding="utf-8")
-        tmp.replace(path)
-    finally:
-        if tmp.exists():
-            tmp.unlink(missing_ok=True)
-
-
 def _append_parquet(path: Path, rows: list[dict[str, Any]]) -> None:
     if not rows:
         return
@@ -550,8 +510,8 @@ def _append_parquet(path: Path, rows: list[dict[str, Any]]) -> None:
 
 def _sanitize_stat_arb_position(raw_pos: dict[str, Any], cfg: StatArbPaperConfig) -> dict[str, Any]:
     pos = dict(raw_pos)
-    pos["opened_ms"] = max(0, _int_safe(pos.get("opened_ms"), 0))
-    pos["last_accrual_ms"] = max(0, _int_safe(pos.get("last_accrual_ms"), 0))
+    pos["opened_ms"] = max(0, as_int(pos.get("opened_ms"), 0))
+    pos["last_accrual_ms"] = max(0, as_int(pos.get("last_accrual_ms"), 0))
     for opt_k in (
         "entry_hurst",
         "entry_adf_tstat",
@@ -565,7 +525,7 @@ def _sanitize_stat_arb_position(raw_pos: dict[str, Any], cfg: StatArbPaperConfig
         "partial_realized_cost_usd",
     ):
         if opt_k in pos:
-            pos[opt_k] = _opt_f(pos.get(opt_k))
+            pos[opt_k] = opt_finite_float(pos.get(opt_k))
     if "partial_tp_taken" in pos:
         pos["partial_tp_taken"] = bool(pos.get("partial_tp_taken", False))
     float_defaults: dict[str, float] = {
@@ -590,9 +550,9 @@ def _sanitize_stat_arb_position(raw_pos: dict[str, Any], cfg: StatArbPaperConfig
     }
     for fk, fdef in float_defaults.items():
         if fk in pos:
-            pos[fk] = _f(pos.get(fk), fdef)
+            pos[fk] = as_float(pos.get(fk), fdef)
     if "cum_price_pnl_usd" not in pos and "cum_pair_pnl_usd" in pos:
-        pos["cum_price_pnl_usd"] = round(_f(pos.get("cum_pair_pnl_usd")) - _f(pos.get("cum_funding_usd")), 4)
+        pos["cum_price_pnl_usd"] = round(as_float(pos.get("cum_pair_pnl_usd")) - as_float(pos.get("cum_funding_usd")), 4)
     for k, v in list(pos.items()):
         if isinstance(v, float) and not math.isfinite(v):
             pos[k] = 0.0
@@ -606,31 +566,31 @@ def _load_or_init_state(state_path: Path, cfg: StatArbPaperConfig) -> dict[str, 
         except (OSError, ValueError, TypeError):
             st = None
         if isinstance(st, dict):
-            start_cap = _f(st.get("starting_capital_usd"), cfg.starting_capital_usd)
+            start_cap = as_float(st.get("starting_capital_usd"), cfg.starting_capital_usd)
             if start_cap <= 0.0:
                 start_cap = cfg.starting_capital_usd
             st["starting_capital_usd"] = start_cap
-            st["equity_usd"] = _f(st.get("equity_usd"), start_cap)
-            st["free_cash_usd"] = _f(st.get("free_cash_usd"), st["equity_usd"])
+            st["equity_usd"] = as_float(st.get("equity_usd"), start_cap)
+            st["free_cash_usd"] = as_float(st.get("free_cash_usd"), st["equity_usd"])
             if st.get("swept_treasury_usd") is None:
                 legacy_swept = st.get("swept_to_treasury_usd")
                 if legacy_swept is None:
                     legacy_swept = st.get("pooled_treasury_usd")
-                st["swept_treasury_usd"] = max(0.0, _f(legacy_swept, 0.0))
+                st["swept_treasury_usd"] = max(0.0, as_float(legacy_swept, 0.0))
             else:
-                st["swept_treasury_usd"] = max(0.0, _f(st.get("swept_treasury_usd"), 0.0))
-            st["swept_to_treasury_usd"] = max(0.0, _f(st.get("swept_to_treasury_usd"), st["swept_treasury_usd"]))
-            st["pooled_treasury_usd"] = max(0.0, _f(st.get("pooled_treasury_usd"), st["swept_treasury_usd"]))
+                st["swept_treasury_usd"] = max(0.0, as_float(st.get("swept_treasury_usd"), 0.0))
+            st["swept_to_treasury_usd"] = max(0.0, as_float(st.get("swept_to_treasury_usd"), st["swept_treasury_usd"]))
+            st["pooled_treasury_usd"] = max(0.0, as_float(st.get("pooled_treasury_usd"), st["swept_treasury_usd"]))
             st.setdefault("in_centralized_treasury", False)
             st.setdefault("capital_pullback_on_signal", False)
-            st["capital_pulled_back_usd"] = _f(st.get("capital_pulled_back_usd"), 0.0)
-            st["cum_idle_yield_usd"] = _f(st.get("cum_idle_yield_usd"), 0.0)
-            st["cum_tier0_lending_yield_usd"] = _f(st.get("cum_tier0_lending_yield_usd"), st["cum_idle_yield_usd"])
-            st["reserve_yield_usd"] = _f(st.get("reserve_yield_usd"), st["cum_idle_yield_usd"])
-            st["idle_cash_yield_usd"] = _f(st.get("idle_cash_yield_usd"), st["cum_idle_yield_usd"])
-            st["tier0_reserve_usd"] = max(0.0, _f(st.get("tier0_reserve_usd"), st["swept_treasury_usd"]))
-            st["idle_cash_usd"] = max(0.0, _f(st.get("idle_cash_usd"), st["free_cash_usd"]))
-            st["reserve_apr_pct"] = max(0.0, _f(st.get("reserve_apr_pct"), _f(st.get("treasury_lending_apr_pct"), 0.0)))
+            st["capital_pulled_back_usd"] = as_float(st.get("capital_pulled_back_usd"), 0.0)
+            st["cum_idle_yield_usd"] = as_float(st.get("cum_idle_yield_usd"), 0.0)
+            st["cum_tier0_lending_yield_usd"] = as_float(st.get("cum_tier0_lending_yield_usd"), st["cum_idle_yield_usd"])
+            st["reserve_yield_usd"] = as_float(st.get("reserve_yield_usd"), st["cum_idle_yield_usd"])
+            st["idle_cash_yield_usd"] = as_float(st.get("idle_cash_yield_usd"), st["cum_idle_yield_usd"])
+            st["tier0_reserve_usd"] = max(0.0, as_float(st.get("tier0_reserve_usd"), st["swept_treasury_usd"]))
+            st["idle_cash_usd"] = max(0.0, as_float(st.get("idle_cash_usd"), st["free_cash_usd"]))
+            st["reserve_apr_pct"] = max(0.0, as_float(st.get("reserve_apr_pct"), as_float(st.get("treasury_lending_apr_pct"), 0.0)))
             raw_positions = st.get("positions")
             st["positions"] = (
                 {
@@ -644,32 +604,32 @@ def _load_or_init_state(state_path: Path, cfg: StatArbPaperConfig) -> dict[str, 
             raw_cd = st.get("pair_cooldowns_ms")
             st["pair_cooldowns_ms"] = (
                 {
-                    str(k): _int_safe(v, 0)
+                    str(k): as_int(v, 0)
                     for k, v in raw_cd.items()
-                    if _int_safe(v, 0) > 0
+                    if as_int(v, 0) > 0
                 }
                 if isinstance(raw_cd, dict)
                 else {}
             )
-            st["cum_pair_pnl_usd"] = _f(st.get("cum_pair_pnl_usd"), 0.0)
-            st["cum_funding_usd"] = _f(st.get("cum_funding_usd"), 0.0)
+            st["cum_pair_pnl_usd"] = as_float(st.get("cum_pair_pnl_usd"), 0.0)
+            st["cum_funding_usd"] = as_float(st.get("cum_funding_usd"), 0.0)
             st["cum_price_pnl_usd"] = round(
-                _f(st.get("cum_price_pnl_usd"), st["cum_pair_pnl_usd"] - st["cum_funding_usd"]),
+                as_float(st.get("cum_price_pnl_usd"), st["cum_pair_pnl_usd"] - st["cum_funding_usd"]),
                 4,
             )
-            st["cum_costs_usd"] = _f(st.get("cum_costs_usd"), 0.0)
-            st["cum_slippage_usd"] = _f(st.get("cum_slippage_usd"), 0.0)
+            st["cum_costs_usd"] = as_float(st.get("cum_costs_usd"), 0.0)
+            st["cum_slippage_usd"] = as_float(st.get("cum_slippage_usd"), 0.0)
             if "cum_netted_fee_savings_usd" in st:
-                st["cum_netted_fee_savings_usd"] = _f(st.get("cum_netted_fee_savings_usd"), 0.0)
-            st["closed_pairs_count"] = _int_safe(st.get("closed_pairs_count"), 0)
-            st["payback_achieved_count"] = _int_safe(st.get("payback_achieved_count"), 0)
-            st["nav_guard_triggers"] = _int_safe(st.get("nav_guard_triggers"), 0)
-            st["last_tick_ms"] = _int_safe(st.get("last_tick_ms"), 0)
-            st["last_clamped_ms"] = _int_safe(st.get("last_clamped_ms"), 0)
-            ng_pend = _int_safe(st.get("nav_guard_pending_ms"), 0)
+                st["cum_netted_fee_savings_usd"] = as_float(st.get("cum_netted_fee_savings_usd"), 0.0)
+            st["closed_pairs_count"] = as_int(st.get("closed_pairs_count"), 0)
+            st["payback_achieved_count"] = as_int(st.get("payback_achieved_count"), 0)
+            st["nav_guard_triggers"] = as_int(st.get("nav_guard_triggers"), 0)
+            st["last_tick_ms"] = as_int(st.get("last_tick_ms"), 0)
+            st["last_clamped_ms"] = as_int(st.get("last_clamped_ms"), 0)
+            ng_pend = as_int(st.get("nav_guard_pending_ms"), 0)
             st["nav_guard_pending_ms"] = ng_pend if ng_pend > 0 else None
             if st.get("nav_guard_pending_ret_pct") is not None:
-                ng_ret = _f(st.get("nav_guard_pending_ret_pct"), float("nan"))
+                ng_ret = as_float(st.get("nav_guard_pending_ret_pct"), float("nan"))
                 st["nav_guard_pending_ret_pct"] = ng_ret if math.isfinite(ng_ret) else None
             if not isinstance(st.get("gate_rejections"), dict):
                 st["gate_rejections"] = {}
@@ -827,8 +787,8 @@ def _fetch_hourly_closes_by_ts(
         for b in rows:
             if not isinstance(b, dict):
                 continue
-            t_val = int(_f(b.get("t"), -1.0))
-            c_val = _f(b.get("c"))
+            t_val = int(as_float(b.get("t"), -1.0))
+            c_val = as_float(b.get("c"))
             if 0 <= t_val < current_hour_ms and c_val > 0.0:
                 by_ts[t_val] = c_val
         if not by_ts:
@@ -1145,15 +1105,15 @@ def compute_spread_vol_jump_ratio(
     arr = arr[np.isfinite(arr)]
     w = max(3, int(short_window))
     if len(arr) < 2:
-        base = max(0.0, _f(baseline_diff_vol))
+        base = max(0.0, as_float(baseline_diff_vol))
         return 0.0, base, 1.0
     d_ratio = np.diff(arr)
     if len(d_ratio) < max(16, 2 * w):
-        base = max(0.0, _f(baseline_diff_vol))
+        base = max(0.0, as_float(baseline_diff_vol))
         return 0.0, base, 1.0
     recent_vol = float(np.std(d_ratio[-w:], ddof=1))
     hist_vol = float(np.std(d_ratio[:-w], ddof=1))
-    base_vol = max(hist_vol, max(0.0, _f(baseline_diff_vol)))
+    base_vol = max(hist_vol, max(0.0, as_float(baseline_diff_vol)))
     if not math.isfinite(recent_vol) or not math.isfinite(base_vol) or base_vol <= 1e-8:
         return 0.0, max(0.0, base_vol if math.isfinite(base_vol) else 0.0), 1.0
     ratio = recent_vol / base_vol
@@ -1441,8 +1401,8 @@ def _quote_alo_pair_legs(
         q_hl = hl_quotes.get(coin)
         bb: float | None = None
         ba: float | None = None
-        if book is None and q_hl is not None and _f(getattr(q_hl, "spread_bps", 0.0)) > 0.0 and px > 0.0:
-            half = px * (_f(q_hl.spread_bps) * 0.5e-4)
+        if book is None and q_hl is not None and as_float(getattr(q_hl, "spread_bps", 0.0)) > 0.0 and px > 0.0:
+            half = px * (as_float(q_hl.spread_bps) * 0.5e-4)
             bb = px - half
             ba = px + half
         if book is not None:
@@ -1655,10 +1615,10 @@ def _run_stat_arb_paper_tick_locked(
     snap_path = state_dir / "snapshot.json"
     state = _load_or_init_state(state_path, cfg)
 
-    prev_ms = _int_safe(state.get("last_tick_ms"), 0)
-    prev_risk_ms = _int_safe(state.get("last_risk_check_ms"), 0)
-    prev_idle_ms = max(prev_ms, prev_risk_ms, _int_safe(state.get("last_idle_accrual_ms"), 0))
-    last_clamped_ms = _int_safe(state.get("last_clamped_ms"), 0)
+    prev_ms = as_int(state.get("last_tick_ms"), 0)
+    prev_risk_ms = as_int(state.get("last_risk_check_ms"), 0)
+    prev_idle_ms = max(prev_ms, prev_risk_ms, as_int(state.get("last_idle_accrual_ms"), 0))
+    last_clamped_ms = as_int(state.get("last_clamped_ms"), 0)
     if exit_only:
         same_prev = (
             (prev_risk_ms > 0 and (ts_ms <= prev_risk_ms or (ts_ms - prev_risk_ms) < 600_000))
@@ -1679,7 +1639,7 @@ def _run_stat_arb_paper_tick_locked(
 
     eff_data_root = data_root if data_root is not None else state_dir.parent
     if cfg.idle_cash_lending_apr_pct is not None:
-        eff_tier0_apr = max(0.0, _f(cfg.idle_cash_lending_apr_pct, 0.0))
+        eff_tier0_apr = max(0.0, as_float(cfg.idle_cash_lending_apr_pct, 0.0))
     else:
         from hl_quant.hl_payback import resolve_live_reserve_benchmark_apr
 
@@ -1687,7 +1647,7 @@ def _run_stat_arb_paper_tick_locked(
             eff_data_root,
             default_tier0_apr_pct=5.5,
         )
-        eff_tier0_apr = max(0.0, round(_f(t0_apr_live, 5.5), 4))
+        eff_tier0_apr = max(0.0, round(as_float(t0_apr_live, 5.5), 4))
 
     # Preserve candle fetches and exit-signal computation (stop_z, mean_reverted,
     # cointegration_break, vol_jump_stop) for any open ledger pair retired from `pairs`
@@ -1759,7 +1719,7 @@ def _run_stat_arb_paper_tick_locked(
         else:
             closes_map = {str(k): list(v) for k, v in candle_closes.items()}
 
-        rates_h: dict[str, float] = {str(k): _f(v, 0.0) for k, v in (funding_rates_h or {}).items()}
+        rates_h: dict[str, float] = {str(k): as_float(v, 0.0) for k, v in (funding_rates_h or {}).items()}
         maker_fee_bps_by_coin: dict[str, float] = {}
         if live_marks is None:
             if not need_network_fetch:
@@ -1769,7 +1729,7 @@ def _run_stat_arb_paper_tick_locked(
                 hl_q = cds.fetch_hyperliquid_quotes(http_client, info_url=info_url)
                 marks = {c: q.mark_px for c, q in hl_q.items() if math.isfinite(q.mark_px) and q.mark_px > 0.0}
                 if funding_rates_h is None:
-                    rates_h = {c: _f(q.funding_rate_h, 0.0) for c, q in hl_q.items()}
+                    rates_h = {c: as_float(q.funding_rate_h, 0.0) for c, q in hl_q.items()}
                 builder_coins = {c for a, b in signal_pairs for c in (a, b) if ":" in c}
                 for _p in (state.get("positions") or {}).values():
                     if isinstance(_p, dict):
@@ -1795,11 +1755,11 @@ def _run_stat_arb_paper_tick_locked(
                         else:
                             maker_fee_bps_by_coin[bm.full_symbol] = max(float(cfg.maker_fee_bps), est_fee)
         else:
-            marks = {str(k): _f(v, 0.0) for k, v in live_marks.items() if _f(v, 0.0) > 0.0}
+            marks = {str(k): as_float(v, 0.0) for k, v in live_marks.items() if as_float(v, 0.0) > 0.0}
 
         for c, vals in closes_map.items():
             if c not in marks and vals:
-                last_c = _f(vals[-1], 0.0)
+                last_c = as_float(vals[-1], 0.0)
                 if last_c > 0.0:
                     marks[c] = last_c
 
@@ -1942,8 +1902,8 @@ def _run_stat_arb_paper_tick_locked(
             drift_divergence_z: float | None = None
             n_drift = min(len(sa_drift), len(sb_drift), 1440)
             if n_drift >= 24:
-                a0, a1 = _f(sa_drift[-n_drift]), _f(sa_drift[-1])
-                b0, b1 = _f(sb_drift[-n_drift]), _f(sb_drift[-1])
+                a0, a1 = as_float(sa_drift[-n_drift]), as_float(sa_drift[-1])
+                b0, b1 = as_float(sb_drift[-n_drift]), as_float(sb_drift[-1])
                 if a0 > 0.0 and a1 > 0.0 and b0 > 0.0 and b1 > 0.0:
                     bars_elapsed = max(1, n_drift - 1)
                     cum_diff = math.log(a1 / a0) - math.log(b1 / b0)
@@ -2000,19 +1960,19 @@ def _run_stat_arb_paper_tick_locked(
                 "vol_jump_ratio": vol_jump_ratio,
             }
 
-        prev_equity = _f(state.get("equity_usd"), cfg.starting_capital_usd)
+        prev_equity = as_float(state.get("equity_usd"), cfg.starting_capital_usd)
         prev_swept = max(
             0.0,
-            _f(
+            as_float(
                 state.get("swept_treasury_usd"),
-                _f(state.get("swept_to_treasury_usd"), _f(state.get("pooled_treasury_usd"), 0.0)),
+                as_float(state.get("swept_to_treasury_usd"), as_float(state.get("pooled_treasury_usd"), 0.0)),
             ),
         )
         # Pull back swept centralized Treasury cash into working free cash at tick start.
-        free_cash = _f(state.get("free_cash_usd"), prev_equity) + prev_swept
+        free_cash = as_float(state.get("free_cash_usd"), prev_equity) + prev_swept
         positions: dict[str, dict[str, Any]] = state.get("positions") or {}
         pair_cooldowns_ms: dict[str, int] = {
-            str(k): _int_safe(v, 0) for k, v in (state.get("pair_cooldowns_ms") or {}).items() if _int_safe(v, 0) > 0
+            str(k): as_int(v, 0) for k, v in (state.get("pair_cooldowns_ms") or {}).items() if as_int(v, 0) > 0
         }
         positions_backup = {k: dict(v) for k, v in positions.items()}
         dt_cap_h = 168.0 if state.get("nav_guard_pending_ms") else 24.0
@@ -2029,23 +1989,23 @@ def _run_stat_arb_paper_tick_locked(
         for pos in positions.values():
             ca = str(pos.get("coin_a") or "")
             cb_coin = str(pos.get("coin_b") or "")
-            px_a = _f(marks.get(ca), 0.0)
-            px_b = _f(marks.get(cb_coin), 0.0)
+            px_a = as_float(marks.get(ca), 0.0)
+            px_b = as_float(marks.get(cb_coin), 0.0)
             if px_a <= 0.0 or px_b <= 0.0:
                 continue
-            p0_a = _f(pos.get("last_px_a"), px_a)
-            p0_b = _f(pos.get("last_px_b"), px_b)
-            sign_a = _f(pos.get("sign_a"), 1.0)  # +1 = Long A / Short B; -1 = Short A / Long B
-            ntl_a = _f(pos.get("notional_a_usd"), cfg.slot_notional_usd)
-            ntl_b = _f(pos.get("notional_b_usd"), cfg.slot_notional_usd)
+            p0_a = as_float(pos.get("last_px_a"), px_a)
+            p0_b = as_float(pos.get("last_px_b"), px_b)
+            sign_a = as_float(pos.get("sign_a"), 1.0)  # +1 = Long A / Short B; -1 = Short A / Long B
+            ntl_a = as_float(pos.get("notional_a_usd"), cfg.slot_notional_usd)
+            ntl_b = as_float(pos.get("notional_b_usd"), cfg.slot_notional_usd)
             pnl_a = sign_a * ntl_a * ((px_a - p0_a) / p0_a) if p0_a > 0 else 0.0
             pnl_b = (-sign_a) * ntl_b * ((px_b - p0_b) / p0_b) if p0_b > 0 else 0.0
-            p_start = _int_safe(pos.get("last_accrual_ms"), prev_ms) or prev_ms
+            p_start = as_int(pos.get("last_accrual_ms"), prev_ms) or prev_ms
             pos_dt_h = max(0.0, min(dt_cap_h, (ts_ms - p_start) / 3_600_000.0)) if p_start > 0 else dt_hours
             fund_pnl = 0.0
             if cfg.accrue_funding and rates_h and pos_dt_h > 0.0:
-                fund_a = (-sign_a) * ntl_a * _f(rates_h.get(ca, 0.0), 0.0) * pos_dt_h
-                fund_b = sign_a * ntl_b * _f(rates_h.get(cb_coin, 0.0), 0.0) * pos_dt_h
+                fund_a = (-sign_a) * ntl_a * as_float(rates_h.get(ca, 0.0), 0.0) * pos_dt_h
+                fund_b = sign_a * ntl_b * as_float(rates_h.get(cb_coin, 0.0), 0.0) * pos_dt_h
                 fund_pnl = fund_a + fund_b
             pair_pnl = pnl_a + pnl_b + fund_pnl
             if not (math.isfinite(pair_pnl) and math.isfinite(fund_pnl)):
@@ -2056,22 +2016,22 @@ def _run_stat_arb_paper_tick_locked(
             pos["notional_a_usd"] = round(max(1.0, ntl_a * (px_a / p0_a)) if p0_a > 0 else ntl_a, 4)
             pos["notional_b_usd"] = round(max(1.0, ntl_b * (px_b / p0_b)) if p0_b > 0 else ntl_b, 4)
             # Preserve signed cross-margin equity contribution so negative pair MTM is never floored to 0.
-            pos["margin_locked_usd"] = round(_f(pos.get("margin_locked_usd")) + pair_pnl, 4)
-            pos["hours_held"] = round(_f(pos.get("hours_held")) + pos_dt_h, 2)
-            pos["cum_funding_usd"] = round(_f(pos.get("cum_funding_usd")) + fund_pnl, 4)
-            pos["cum_pair_pnl_usd"] = round(_f(pos.get("cum_pair_pnl_usd")) + pair_pnl, 4)
+            pos["margin_locked_usd"] = round(as_float(pos.get("margin_locked_usd")) + pair_pnl, 4)
+            pos["hours_held"] = round(as_float(pos.get("hours_held")) + pos_dt_h, 2)
+            pos["cum_funding_usd"] = round(as_float(pos.get("cum_funding_usd")) + fund_pnl, 4)
+            pos["cum_pair_pnl_usd"] = round(as_float(pos.get("cum_pair_pnl_usd")) + pair_pnl, 4)
             pos["cum_price_pnl_usd"] = round(pos["cum_pair_pnl_usd"] - pos["cum_funding_usd"], 4)
-            pos["net_pnl_usd"] = round(pos["cum_pair_pnl_usd"] - _f(pos.get("cum_cost_usd")), 4)
+            pos["net_pnl_usd"] = round(pos["cum_pair_pnl_usd"] - as_float(pos.get("cum_cost_usd")), 4)
             update_position_excursion(pos, notional_usd=0.5 * (pos["notional_a_usd"] + pos["notional_b_usd"]), pnl_usd=pos["net_pnl_usd"])
             tick_mtm_usd += pair_pnl
             tick_funding_usd += fund_pnl
 
         # 2. NAV Sanity Guard
         raw_ret_pct = (tick_mtm_usd / prev_equity * 100.0) if prev_equity > 0 else 0.0
-        pending_raw = _int_safe(state.get("nav_guard_pending_ms"), 0)
+        pending_raw = as_int(state.get("nav_guard_pending_ms"), 0)
         nav_guard_pending: int | None = pending_raw if pending_raw > 0 else None
         pending_ret_raw = state.get("nav_guard_pending_ret_pct")
-        pending_ret_f = _f(pending_ret_raw, float("nan")) if pending_ret_raw is not None else float("nan")
+        pending_ret_f = as_float(pending_ret_raw, float("nan")) if pending_ret_raw is not None else float("nan")
         nav_guard_pending_ret: float | None = pending_ret_f if math.isfinite(pending_ret_f) else None
         nav_guard_triggered = False
         nav_guard_reason = ""
@@ -2110,7 +2070,7 @@ def _run_stat_arb_paper_tick_locked(
                 if not math.isfinite(raw_ret_pct)
                 else f"Tick NAV jump {raw_ret_pct:+.2f}% exceeded +/-{cfg.max_tick_nav_jump_pct:.1f}% guard"
             )
-            state["nav_guard_triggers"] = _int_safe(state.get("nav_guard_triggers"), 0) + 1
+            state["nav_guard_triggers"] = as_int(state.get("nav_guard_triggers"), 0) + 1
             positions = positions_backup
             tick_mtm_usd = 0.0
             tick_funding_usd = 0.0
@@ -2130,20 +2090,20 @@ def _run_stat_arb_paper_tick_locked(
             # Settle any negative cross-margin locked shortfall against free_cash so locked_total >= 0.0
             # always holds and compute_treasury_auto_sweep preserves equity == free_cash + swept + locked.
             for p_settle in positions.values():
-                m_locked = _f(p_settle.get("margin_locked_usd"))
+                m_locked = as_float(p_settle.get("margin_locked_usd"))
                 if m_locked < 0.0:
                     free_cash = round(free_cash + m_locked, 4)
                     p_settle["margin_locked_usd"] = 0.0
-            post_mtm_eq = free_cash + sum(_f(p.get("margin_locked_usd")) for p in positions.values())
+            post_mtm_eq = free_cash + sum(as_float(p.get("margin_locked_usd")) for p in positions.values())
             net_coin_notional: dict[str, float] = {}
             for p in positions.values():
                 ca_n = str(p.get("coin_a") or "").strip()
                 cb_n = str(p.get("coin_b") or "").strip()
-                sgn_a = 1.0 if _f(p.get("sign_a"), 1.0) >= 0.0 else -1.0
+                sgn_a = 1.0 if as_float(p.get("sign_a"), 1.0) >= 0.0 else -1.0
                 if ca_n:
-                    net_coin_notional[ca_n] = net_coin_notional.get(ca_n, 0.0) + sgn_a * _f(p.get("notional_a_usd"))
+                    net_coin_notional[ca_n] = net_coin_notional.get(ca_n, 0.0) + sgn_a * as_float(p.get("notional_a_usd"))
                 if cb_n:
-                    net_coin_notional[cb_n] = net_coin_notional.get(cb_n, 0.0) - sgn_a * _f(p.get("notional_b_usd"))
+                    net_coin_notional[cb_n] = net_coin_notional.get(cb_n, 0.0) - sgn_a * as_float(p.get("notional_b_usd"))
             post_mtm_net_gross = sum(abs(v) for v in net_coin_notional.values())
             acct_liquidated = bool(positions) and post_mtm_net_gross > 0.0 and post_mtm_eq <= 0.025 * post_mtm_net_gross
             for pair_id in list(positions.keys()):
@@ -2151,14 +2111,14 @@ def _run_stat_arb_paper_tick_locked(
                 sig = sig_by_pair.get(pair_id) or {}
                 v_stats = vol_stats_by_pair.get(pair_id) or {}
                 z = sig.get("zscore")
-                sign_a = _f(pos.get("sign_a"), 1.0)
-                ntl_a = _f(pos.get("notional_a_usd"), cfg.slot_notional_usd)
-                ntl_b = _f(pos.get("notional_b_usd"), cfg.slot_notional_usd)
+                sign_a = as_float(pos.get("sign_a"), 1.0)
+                ntl_a = as_float(pos.get("notional_a_usd"), cfg.slot_notional_usd)
+                ntl_b = as_float(pos.get("notional_b_usd"), cfg.slot_notional_usd)
                 leg_ntl = 0.5 * (ntl_a + ntl_b)
                 exit_reason = ""
                 is_voluntary_tp = False
-                entry_hl = _f(pos.get("entry_half_life_hours"))
-                hours_held = _f(pos.get("hours_held"))
+                entry_hl = as_float(pos.get("entry_half_life_hours"))
+                hours_held = as_float(pos.get("hours_held"))
 
                 # Pre-compute ALO exit quote when enabled and live marks or L2 books exist
                 ca = str(pos.get("coin_a") or "")
@@ -2217,24 +2177,24 @@ def _run_stat_arb_paper_tick_locked(
                     alo_exit_slippage_usd = 0.0
 
                 avg_leg_ntl_chk = max(0.5 * (ntl_a + ntl_b), 1.0)
-                net_pnl_bps = (_f(pos.get("net_pnl_usd")) / avg_leg_ntl_chk) * 1e4
-                gross_pnl_bps = (_f(pos.get("cum_pair_pnl_usd")) / avg_leg_ntl_chk) * 1e4
+                net_pnl_bps = (as_float(pos.get("net_pnl_usd")) / avg_leg_ntl_chk) * 1e4
+                gross_pnl_bps = (as_float(pos.get("cum_pair_pnl_usd")) / avg_leg_ntl_chk) * 1e4
                 sigma_24h_bps_pos = max(
                     10.0,
-                    _f(sig.get("sigma_spread_24h"), _f(pos.get("entry_spread_vol"), 0.015) * math.sqrt(24.0)) * 1e4,
+                    as_float(sig.get("sigma_spread_24h"), as_float(pos.get("entry_spread_vol"), 0.015) * math.sqrt(24.0)) * 1e4,
                 )
                 if bool(pos.get("partial_tp_taken", False)) and cfg.mfe_trailing_stop_vol_mult > 0.0:
-                    mfe_tr_now = _opt_f(pos.get("mfe_bps"))
+                    mfe_tr_now = opt_finite_float(pos.get("mfe_bps"))
                     if mfe_tr_now is not None:
                         dyn_trail_bps = mfe_tr_now - float(cfg.mfe_trailing_stop_vol_mult) * sigma_24h_bps_pos
-                        cur_trail_bps = _f(pos.get("trailing_stop_bps"), cfg.mfe_breakeven_stop_bps)
+                        cur_trail_bps = as_float(pos.get("trailing_stop_bps"), cfg.mfe_breakeven_stop_bps)
                         pos["trailing_stop_bps"] = round(
                             max(cur_trail_bps, float(cfg.mfe_breakeven_stop_bps), dyn_trail_bps),
                             2,
                         )
                 eff_max_loss_bps = max(0.0, float(cfg.max_loss_bps))
                 if eff_max_loss_bps > 0.0 and float(cfg.max_loss_spread_vol_mult) > 0.0:
-                    ent_sv = _f(pos.get("entry_spread_vol"), 0.0)
+                    ent_sv = as_float(pos.get("entry_spread_vol"), 0.0)
                     if ent_sv > 1e-8:
                         vol_stop = float(cfg.max_loss_spread_vol_mult) * ent_sv * 1e4
                         eff_max_loss_bps = max(eff_max_loss_bps, vol_stop)
@@ -2250,14 +2210,14 @@ def _run_stat_arb_paper_tick_locked(
                     exit_reason = f"time_stop({hours_held:.1f}h>{cfg.time_stop_half_life_mult:.1f}x{entry_hl:.1f}h)"
                 elif z is not None and abs(float(z)) >= max(
                     cfg.stop_z,
-                    _f(pos.get("effective_stop_z"), cfg.stop_z),
-                    (abs(_f(pos.get("entry_z"), 0.0)) + float(cfg.min_stop_z_distance))
-                    if (float(cfg.min_stop_z_distance) > 0.0 and abs(_f(pos.get("entry_z"), 0.0)) > 0.0)
+                    as_float(pos.get("effective_stop_z"), cfg.stop_z),
+                    (abs(as_float(pos.get("entry_z"), 0.0)) + float(cfg.min_stop_z_distance))
+                    if (float(cfg.min_stop_z_distance) > 0.0 and abs(as_float(pos.get("entry_z"), 0.0)) > 0.0)
                     else 0.0,
                 ):
                     exit_reason = f"stop_z({z:+.2f})"
-                elif bool(pos.get("partial_tp_taken", False)) and net_pnl_bps <= _f(pos.get("trailing_stop_bps"), cfg.mfe_breakeven_stop_bps):
-                    be_bps = _f(pos.get("trailing_stop_bps"), cfg.mfe_breakeven_stop_bps)
+                elif bool(pos.get("partial_tp_taken", False)) and net_pnl_bps <= as_float(pos.get("trailing_stop_bps"), cfg.mfe_breakeven_stop_bps):
+                    be_bps = as_float(pos.get("trailing_stop_bps"), cfg.mfe_breakeven_stop_bps)
                     exit_reason = f"mfe_breakeven_stop({net_pnl_bps:+.1f}bps<={be_bps:+.1f}bps)"
                     is_voluntary_tp = net_pnl_bps > 0.0
                 elif z is not None:
@@ -2300,13 +2260,13 @@ def _run_stat_arb_paper_tick_locked(
                             is_voluntary_tp = True
                     elif in_tp_band and roe_ok:
                         if not (cfg.use_alo_maker and not alo_exit_safe):
-                            est_rt_cost = _f(pos.get("cum_cost_usd")) + alo_exit_cost
-                            gross_pnl_now = _f(pos.get("cum_pair_pnl_usd"))
+                            est_rt_cost = as_float(pos.get("cum_cost_usd")) + alo_exit_cost
+                            gross_pnl_now = as_float(pos.get("cum_pair_pnl_usd"))
                             if cfg.min_tp_cost_mult <= 0.0 or gross_pnl_now > cfg.min_tp_cost_mult * est_rt_cost:
                                 exit_reason = f"mean_reverted({z:+.2f})"
                                 is_voluntary_tp = True
 
-                if not exit_reason and cfg.enable_cointegration_break_exit and _f(sig.get("std_log_ratio")) > 1e-8:
+                if not exit_reason and cfg.enable_cointegration_break_exit and as_float(sig.get("std_log_ratio")) > 1e-8:
                     adf_cur = sig.get("adf_tstat")
                     hurst_cur = sig.get("hurst")
                     hl_cur = sig.get("half_life_hours")
@@ -2321,12 +2281,12 @@ def _run_stat_arb_paper_tick_locked(
                         exit_reason = f"cointegration_break(adf={float(adf_cur):.2f},hurst={float(hurst_cur):.2f})"
 
                 if not exit_reason and cfg.enable_vol_jump_exit:
-                    recent_dv = _f(v_stats.get("recent_diff_vol"))
-                    base_dv = max(_f(v_stats.get("base_diff_vol")), _f(pos.get("entry_diff_vol")))
+                    recent_dv = as_float(v_stats.get("recent_diff_vol"))
+                    base_dv = max(as_float(v_stats.get("base_diff_vol")), as_float(pos.get("entry_diff_vol")))
                     eff_vol_ratio = (
                         (recent_dv / base_dv)
                         if (base_dv > 1e-8 and recent_dv > 0.0)
-                        else _f(v_stats.get("vol_jump_ratio"), 1.0)
+                        else as_float(v_stats.get("vol_jump_ratio"), 1.0)
                     )
                     if eff_vol_ratio >= cfg.vol_jump_exit_mult:
                         exit_reason = f"vol_jump_stop(ratio={eff_vol_ratio:.2f}x)"
@@ -2379,31 +2339,31 @@ def _run_stat_arb_paper_tick_locked(
                                 trim_tif = "Ioc"
                             tick_costs_usd += trim_exit_cost
                             tick_slippage_usd += trim_exit_slippage
-                            realized_margin = _f(pos.get("margin_locked_usd")) * trim_frac
+                            realized_margin = as_float(pos.get("margin_locked_usd")) * trim_frac
                             free_cash = round(free_cash + realized_margin - trim_exit_cost, 4)
-                            trim_gross = _f(pos.get("cum_pair_pnl_usd")) * trim_frac
-                            trim_fund = _f(pos.get("cum_funding_usd")) * trim_frac
-                            trim_entry_cost = _f(pos.get("cum_cost_usd")) * trim_frac
-                            trim_entry_slip = _f(pos.get("cum_slippage_usd")) * trim_frac
+                            trim_gross = as_float(pos.get("cum_pair_pnl_usd")) * trim_frac
+                            trim_fund = as_float(pos.get("cum_funding_usd")) * trim_frac
+                            trim_entry_cost = as_float(pos.get("cum_cost_usd")) * trim_frac
+                            trim_entry_slip = as_float(pos.get("cum_slippage_usd")) * trim_frac
                             pos["notional_a_usd"] = round(ntl_a * keep_frac, 4)
                             pos["notional_b_usd"] = round(ntl_b * keep_frac, 4)
-                            pos["margin_locked_usd"] = round(_f(pos.get("margin_locked_usd")) - realized_margin, 4)
-                            pos["cum_pair_pnl_usd"] = round(_f(pos.get("cum_pair_pnl_usd")) - trim_gross, 4)
-                            pos["cum_funding_usd"] = round(_f(pos.get("cum_funding_usd")) - trim_fund, 4)
+                            pos["margin_locked_usd"] = round(as_float(pos.get("margin_locked_usd")) - realized_margin, 4)
+                            pos["cum_pair_pnl_usd"] = round(as_float(pos.get("cum_pair_pnl_usd")) - trim_gross, 4)
+                            pos["cum_funding_usd"] = round(as_float(pos.get("cum_funding_usd")) - trim_fund, 4)
                             pos["cum_price_pnl_usd"] = round(pos["cum_pair_pnl_usd"] - pos["cum_funding_usd"], 4)
-                            pos["cum_cost_usd"] = round(_f(pos.get("cum_cost_usd")) - trim_entry_cost, 4)
-                            pos["cum_slippage_usd"] = round(_f(pos.get("cum_slippage_usd")) - trim_entry_slip, 4)
+                            pos["cum_cost_usd"] = round(as_float(pos.get("cum_cost_usd")) - trim_entry_cost, 4)
+                            pos["cum_slippage_usd"] = round(as_float(pos.get("cum_slippage_usd")) - trim_entry_slip, 4)
                             pos["net_pnl_usd"] = round(pos["cum_pair_pnl_usd"] - pos["cum_cost_usd"], 4)
                             pos["partial_realized_gross_pnl_usd"] = round(
-                                _f(pos.get("partial_realized_gross_pnl_usd")) + trim_gross, 4
+                                as_float(pos.get("partial_realized_gross_pnl_usd")) + trim_gross, 4
                             )
                             pos["partial_realized_funding_usd"] = round(
-                                _f(pos.get("partial_realized_funding_usd")) + trim_fund, 4
+                                as_float(pos.get("partial_realized_funding_usd")) + trim_fund, 4
                             )
                             pos["partial_realized_cost_usd"] = round(
-                                _f(pos.get("partial_realized_cost_usd")) + trim_entry_cost + trim_exit_cost, 4
+                                as_float(pos.get("partial_realized_cost_usd")) + trim_entry_cost + trim_exit_cost, 4
                             )
-                            pos["vol_scale"] = round(_f(pos.get("vol_scale"), 1.0) * keep_frac, 4)
+                            pos["vol_scale"] = round(as_float(pos.get("vol_scale"), 1.0) * keep_frac, 4)
                             new_gross = pos["notional_a_usd"] + pos["notional_b_usd"]
                             cap_lbl = (
                                 f"${gross_ceiling:.0f}"
@@ -2420,7 +2380,7 @@ def _run_stat_arb_paper_tick_locked(
                                     "cost_usd": round(trim_exit_cost, 4),
                                     "slippage_usd": round(trim_exit_slippage, 4),
                                     "round_trip_cost_usd": round(trim_entry_cost + trim_exit_cost, 4),
-                                    "hours_held": round(_f(pos.get("hours_held")), 2),
+                                    "hours_held": round(as_float(pos.get("hours_held")), 2),
                                     "final_net_pnl_usd": round(trim_gross - trim_entry_cost - trim_exit_cost, 4),
                                     "funding_pnl_usd": round(trim_fund, 4),
                                     "mae_bps": pos.get("mae_bps"),
@@ -2441,8 +2401,8 @@ def _run_stat_arb_paper_tick_locked(
                     and cfg.enable_mfe_partial_tp
                     and not bool(pos.get("partial_tp_taken", False))
                 ):
-                    mfe_val = _opt_f(pos.get("mfe_bps"))
-                    entry_z_val = _f(pos.get("entry_z"))
+                    mfe_val = opt_finite_float(pos.get("mfe_bps"))
+                    entry_z_val = as_float(pos.get("entry_z"))
                     mfe_hit = cfg.mfe_partial_tp_bps > 0.0 and mfe_val is not None and mfe_val >= cfg.mfe_partial_tp_bps
                     min_retrace_pnl = (
                         max(float(cfg.mfe_partial_retrace_min_pnl_bps), float(cfg.mfe_breakeven_stop_bps) + 5.0)
@@ -2470,27 +2430,27 @@ def _run_stat_arb_paper_tick_locked(
                         partial_exit_slippage = (alo_exit_slippage_usd * frac) if cfg.use_alo_maker else 0.0
                         tick_costs_usd += partial_exit_cost
                         tick_slippage_usd += partial_exit_slippage
-                        realized_margin = _f(pos.get("margin_locked_usd")) * frac
+                        realized_margin = as_float(pos.get("margin_locked_usd")) * frac
                         free_cash = round(free_cash + realized_margin - partial_exit_cost, 4)
-                        partial_gross = _f(pos.get("cum_pair_pnl_usd")) * frac
-                        partial_fund = _f(pos.get("cum_funding_usd")) * frac
-                        partial_entry_cost = _f(pos.get("cum_cost_usd")) * frac
+                        partial_gross = as_float(pos.get("cum_pair_pnl_usd")) * frac
+                        partial_fund = as_float(pos.get("cum_funding_usd")) * frac
+                        partial_entry_cost = as_float(pos.get("cum_cost_usd")) * frac
                         pos["notional_a_usd"] = round(ntl_a * rem_frac, 4)
                         pos["notional_b_usd"] = round(ntl_b * rem_frac, 4)
-                        pos["margin_locked_usd"] = round(_f(pos.get("margin_locked_usd")) - realized_margin, 4)
-                        pos["cum_pair_pnl_usd"] = round(_f(pos.get("cum_pair_pnl_usd")) - partial_gross, 4)
-                        pos["cum_funding_usd"] = round(_f(pos.get("cum_funding_usd")) - partial_fund, 4)
+                        pos["margin_locked_usd"] = round(as_float(pos.get("margin_locked_usd")) - realized_margin, 4)
+                        pos["cum_pair_pnl_usd"] = round(as_float(pos.get("cum_pair_pnl_usd")) - partial_gross, 4)
+                        pos["cum_funding_usd"] = round(as_float(pos.get("cum_funding_usd")) - partial_fund, 4)
                         pos["cum_price_pnl_usd"] = round(pos["cum_pair_pnl_usd"] - pos["cum_funding_usd"], 4)
-                        pos["cum_cost_usd"] = round(_f(pos.get("cum_cost_usd")) - partial_entry_cost, 4)
+                        pos["cum_cost_usd"] = round(as_float(pos.get("cum_cost_usd")) - partial_entry_cost, 4)
                         pos["net_pnl_usd"] = round(pos["cum_pair_pnl_usd"] - pos["cum_cost_usd"], 4)
                         pos["partial_realized_gross_pnl_usd"] = round(
-                            _f(pos.get("partial_realized_gross_pnl_usd")) + partial_gross, 4
+                            as_float(pos.get("partial_realized_gross_pnl_usd")) + partial_gross, 4
                         )
                         pos["partial_realized_funding_usd"] = round(
-                            _f(pos.get("partial_realized_funding_usd")) + partial_fund, 4
+                            as_float(pos.get("partial_realized_funding_usd")) + partial_fund, 4
                         )
                         pos["partial_realized_cost_usd"] = round(
-                            _f(pos.get("partial_realized_cost_usd")) + partial_entry_cost + partial_exit_cost, 4
+                            as_float(pos.get("partial_realized_cost_usd")) + partial_entry_cost + partial_exit_cost, 4
                         )
                         pos["partial_tp_taken"] = True
                         init_trail_bps = float(cfg.mfe_breakeven_stop_bps)
@@ -2510,7 +2470,7 @@ def _run_stat_arb_paper_tick_locked(
                                 "cost_usd": round(partial_exit_cost, 4),
                                 "slippage_usd": round(partial_exit_slippage, 4),
                                 "round_trip_cost_usd": round(partial_entry_cost + partial_exit_cost, 4),
-                                "hours_held": round(_f(pos.get("hours_held")), 2),
+                                "hours_held": round(as_float(pos.get("hours_held")), 2),
                                 "final_net_pnl_usd": round(partial_gross - partial_entry_cost - partial_exit_cost, 4),
                                 "funding_pnl_usd": round(partial_fund, 4),
                                 "mae_bps": pos.get("mae_bps"),
@@ -2537,16 +2497,16 @@ def _run_stat_arb_paper_tick_locked(
                         exit_tif = "Alo" if cfg.use_alo_maker else "Ioc"
                     tick_costs_usd += exit_cost
                     tick_slippage_usd += exit_slippage_usd
-                    released = _f(pos.get("margin_locked_usd")) - exit_cost
+                    released = as_float(pos.get("margin_locked_usd")) - exit_cost
                     free_cash = round(free_cash + released, 4)
-                    tot_cost = _f(pos.get("cum_cost_usd")) + exit_cost
-                    gross_pnl = _f(pos.get("cum_pair_pnl_usd"))
+                    tot_cost = as_float(pos.get("cum_cost_usd")) + exit_cost
+                    gross_pnl = as_float(pos.get("cum_pair_pnl_usd"))
                     whole_cum_funding = round(
-                        _f(pos.get("cum_funding_usd")) + _f(pos.get("partial_realized_funding_usd")),
+                        as_float(pos.get("cum_funding_usd")) + as_float(pos.get("partial_realized_funding_usd")),
                         4,
                     )
-                    whole_gross_pnl = gross_pnl + _f(pos.get("partial_realized_gross_pnl_usd"))
-                    whole_tot_cost = tot_cost + _f(pos.get("partial_realized_cost_usd"))
+                    whole_gross_pnl = gross_pnl + as_float(pos.get("partial_realized_gross_pnl_usd"))
+                    whole_tot_cost = tot_cost + as_float(pos.get("partial_realized_cost_usd"))
                     whole_net_pnl = round(whole_gross_pnl - whole_tot_cost, 4)
                     paid_back = whole_gross_pnl >= whole_tot_cost
                     state["closed_pairs_count"] = int(state.get("closed_pairs_count", 0)) + 1
@@ -2562,9 +2522,9 @@ def _run_stat_arb_paper_tick_locked(
                             "cost_usd": round(exit_cost, 4),
                             "slippage_usd": round(exit_slippage_usd, 4),
                             "round_trip_cost_usd": round(tot_cost, 4),
-                            "hours_held": round(_f(pos.get("hours_held")), 2),
+                            "hours_held": round(as_float(pos.get("hours_held")), 2),
                             "final_net_pnl_usd": round(gross_pnl - tot_cost, 4),
-                            "funding_pnl_usd": round(_f(pos.get("cum_funding_usd")), 4),
+                            "funding_pnl_usd": round(as_float(pos.get("cum_funding_usd")), 4),
                             "mae_bps": pos.get("mae_bps"),
                             "mfe_bps": pos.get("mfe_bps"),
                             "paid_back": paid_back,
@@ -2582,7 +2542,7 @@ def _run_stat_arb_paper_tick_locked(
                         pos=pos,
                         ts_ms=ts_ms,
                         exit_reason=exit_reason or "mean_reverted",
-                        spot_1h_apr=_opt_f(pos.get("live_funding_apr_pct")),
+                        spot_1h_apr=opt_finite_float(pos.get("live_funding_apr_pct")),
                         cum_funding_usd=whole_cum_funding,
                         cum_fees_usd=round(whole_tot_cost, 4),
                         net_pnl_usd=whole_net_pnl,
@@ -2601,7 +2561,7 @@ def _run_stat_arb_paper_tick_locked(
             pair_cooldowns_ms = {k: v for k, v in pair_cooldowns_ms.items() if v > ts_ms}
 
             # 4. New Entries on |z| >= entry_z (skipped on intrahour exit_only risk/TP ticks)
-            cur_eq = free_cash + sum(_f(p.get("margin_locked_usd")) for p in positions.values())
+            cur_eq = free_cash + sum(as_float(p.get("margin_locked_usd")) for p in positions.values())
             min_free = cur_eq * cfg.min_cash_buffer_share
             blacklisted_set = {str(p).strip().upper() for p in cfg.blacklisted_pairs if str(p).strip()}
             valid_14d_vols = sorted(
@@ -2645,9 +2605,9 @@ def _run_stat_arb_paper_tick_locked(
                     qa_liq = hl_q.get(s["coin_a"])
                     qb_liq = hl_q.get(s["coin_b"])
                     if qa_liq is not None and qb_liq is not None:
-                        min_oi = min(_f(getattr(qa_liq, "oi_usd", 0.0)), _f(getattr(qb_liq, "oi_usd", 0.0)))
-                        sp_a = _opt_f(getattr(qa_liq, "spread_bps", None))
-                        sp_b = _opt_f(getattr(qb_liq, "spread_bps", None))
+                        min_oi = min(as_float(getattr(qa_liq, "oi_usd", 0.0)), as_float(getattr(qb_liq, "oi_usd", 0.0)))
+                        sp_a = opt_finite_float(getattr(qa_liq, "spread_bps", None))
+                        sp_b = opt_finite_float(getattr(qb_liq, "spread_bps", None))
                         max_sp = max(sp_a or 0.0, sp_b or 0.0) if (sp_a is not None or sp_b is not None) else 0.0
                         if cfg.min_pair_oi_usd > 0.0 and min_oi < cfg.min_pair_oi_usd:
                             record_gate_rejection(
@@ -2796,7 +2756,7 @@ def _run_stat_arb_paper_tick_locked(
                 z_hook_partial_probe = False
                 z_hook_probe_frac = 1.0
                 if cfg.require_z_hook_confirmation:
-                    prev_z_sig = _opt_f(s.get("prev_zscore"))
+                    prev_z_sig = opt_finite_float(s.get("prev_zscore"))
                     eff_probe_frac = max(0.0, min(0.90, float(cfg.partial_entry_on_unconfirmed_z_hook_fraction)))
                     eff_probe_min_z = max(float(eff_entry_z), float(cfg.partial_entry_min_abs_z))
                     can_partial_probe = (
@@ -2864,7 +2824,7 @@ def _run_stat_arb_paper_tick_locked(
                         continue
                 adf_val = s.get("adf_tstat")
                 hurst_v = s.get("hurst")
-                hedge_beta = max(0.5, min(2.0, _f(s.get("hedge_beta"), 1.0))) if cfg.use_beta_neutral_sizing else 1.0
+                hedge_beta = max(0.5, min(2.0, as_float(s.get("hedge_beta"), 1.0))) if cfg.use_beta_neutral_sizing else 1.0
                 # z < -entry_z -> A cheap vs B -> Long A / Short B (+1); z > +entry_z -> Short A / Long B (-1)
                 sign_a = 1.0 if z < 0.0 else -1.0
                 # Compute scale-invariant net funding APR before stationarity/sizing/margin check so prob overlay can use it causally
@@ -2877,7 +2837,7 @@ def _run_stat_arb_paper_tick_locked(
                 entry_reversion_prob: float | None = None
                 entry_conf_scale = 1.0
                 if cfg.enable_stationarity_filter or cfg.enable_reversion_prob_model:
-                    prev_z_m = _opt_f(s.get("prev_zscore"))
+                    prev_z_m = opt_finite_float(s.get("prev_zscore"))
                     z_acc_m = max(-3.0, min(3.0, abs(z) - abs(prev_z_m))) if prev_z_m is not None else 0.0
                     bza_m = float(s.get("breakout_z_a") or 0.0)
                     bzb_m = float(s.get("breakout_z_b") or 0.0)
@@ -2915,7 +2875,7 @@ def _run_stat_arb_paper_tick_locked(
                         continue
                 if s["px_a"] <= 0.0 or s["px_b"] <= 0.0:
                     continue
-                spread_vol = _f(s.get("std_log_ratio"))
+                spread_vol = as_float(s.get("std_log_ratio"))
                 est_rt_bps = 0.0
                 exp_gross_bps = max(0.0, abs(z) - cfg.exit_z) * spread_vol * 1e4 if spread_vol > 1e-8 else 0.0
                 if cfg.min_tp_cost_mult > 0.0 and spread_vol > 1e-8:
@@ -2948,7 +2908,7 @@ def _run_stat_arb_paper_tick_locked(
                     else cfg.slot_notional_usd
                 )
                 vol_for_sizing = (
-                    _f(s.get("spread_vol_14d"), spread_vol)
+                    as_float(s.get("spread_vol_14d"), spread_vol)
                     if cfg.enable_vol_parity_sizing
                     else spread_vol
                 )
@@ -2959,7 +2919,7 @@ def _run_stat_arb_paper_tick_locked(
                 )
                 # Fallback when 24h diff-vol is unavailable: ``spread_vol`` is ``std_log_ratio``
                 # (168h level std), NOT 1h diff std, so never scale it by sqrt(24).
-                eff_sigma_24h = _f(s.get("sigma_spread_24h"), 0.0)
+                eff_sigma_24h = as_float(s.get("sigma_spread_24h"), 0.0)
                 if eff_sigma_24h <= 1e-8:
                     eff_sigma_24h = spread_vol
                 eff_slot_ntl, vol_scale = compute_vol_parity_notional_usd(
@@ -3121,11 +3081,11 @@ def _run_stat_arb_paper_tick_locked(
                 for op in positions.values():
                     oa = str(op.get("coin_a") or "")
                     ob = str(op.get("coin_b") or "")
-                    osign = _f(op.get("sign_a"), 1.0)
+                    osign = as_float(op.get("sign_a"), 1.0)
                     if oa:
-                        net_by_coin[oa] = net_by_coin.get(oa, 0.0) + osign * abs(_f(op.get("notional_a_usd")))
+                        net_by_coin[oa] = net_by_coin.get(oa, 0.0) + osign * abs(as_float(op.get("notional_a_usd")))
                     if ob:
-                        net_by_coin[ob] = net_by_coin.get(ob, 0.0) - osign * abs(_f(op.get("notional_b_usd")))
+                        net_by_coin[ob] = net_by_coin.get(ob, 0.0) - osign * abs(as_float(op.get("notional_b_usd")))
                 offset_a = min(notional_a, max(0.0, -sign_a * net_by_coin.get(s["coin_a"], 0.0)))
                 offset_b = min(notional_b, max(0.0, sign_a * net_by_coin.get(s["coin_b"], 0.0)))
                 fee_savings = round(offset_a * (eff_bps_a / 1e4) + offset_b * (eff_bps_b / 1e4), 4)
@@ -3137,7 +3097,7 @@ def _run_stat_arb_paper_tick_locked(
                     else 0.0
                 )
                 if fee_savings > 0.0:
-                    state["cum_netted_fee_savings_usd"] = round(_f(state.get("cum_netted_fee_savings_usd")) + fee_savings, 4)
+                    state["cum_netted_fee_savings_usd"] = round(as_float(state.get("cum_netted_fee_savings_usd")) + fee_savings, 4)
                 tick_costs_usd += entry_cost
                 tick_slippage_usd += entry_slippage_usd
                 free_cash = round(free_cash - pair_margin - entry_cost, 4)
@@ -3153,7 +3113,7 @@ def _run_stat_arb_paper_tick_locked(
                     "notional_b_usd": notional_b,
                     "vol_scale": vol_scale,
                     "entry_spread_vol": round(spread_vol, 6),
-                    "entry_diff_vol": round(_f(v_stats_ent.get("entry_diff_vol")), 6),
+                    "entry_diff_vol": round(as_float(v_stats_ent.get("entry_diff_vol")), 6),
                     "entry_hedge_beta": round(hedge_beta, 4),
                     "entry_hurst": round(float(hurst_v), 4) if hurst_v is not None else None,
                     "entry_adf_tstat": round(float(adf_val), 4) if adf_val is not None else None,
@@ -3220,7 +3180,7 @@ def _run_stat_arb_paper_tick_locked(
         if own_client and http_client is not None:
             http_client.close()
 
-    locked_total = sum(_f(p.get("margin_locked_usd")) for p in positions.values())
+    locked_total = sum(as_float(p.get("margin_locked_usd")) for p in positions.values())
     if cfg.enable_treasury_auto_sweep:
         sig_triggered = bool(opened_this_tick and prev_swept > 0.0)
         if nav_guard_triggered:
@@ -3267,9 +3227,9 @@ def _run_stat_arb_paper_tick_locked(
         state["capital_pulled_back_usd"] = 0.0
         eff_reserve_apr = 0.0
 
-    swept_now_usd = round(max(0.0, _f(state.get("swept_treasury_usd"))), 2)
-    idle_cash_now_usd = round(max(0.0, _f(state.get("free_cash_usd"))), 2)
-    cum_reserve_yield_now = round(_f(state.get("cum_idle_yield_usd")), 4)
+    swept_now_usd = round(max(0.0, as_float(state.get("swept_treasury_usd"))), 2)
+    idle_cash_now_usd = round(max(0.0, as_float(state.get("free_cash_usd"))), 2)
+    cum_reserve_yield_now = round(as_float(state.get("cum_idle_yield_usd")), 4)
     blended_reserve_apr = round((swept_now_usd / max(equity_usd, 1.0)) * eff_reserve_apr, 2) if equity_usd > 0.0 else 0.0
     open_clusters_list = sorted(
         {
@@ -3279,9 +3239,9 @@ def _run_stat_arb_paper_tick_locked(
         }
     )
 
-    gross_ntl = sum(_f(p.get("notional_a_usd")) + _f(p.get("notional_b_usd")) for p in positions.values())
+    gross_ntl = sum(as_float(p.get("notional_a_usd")) + as_float(p.get("notional_b_usd")) for p in positions.values())
     net_ntl = sum(
-        _f(p.get("sign_a"), 1.0) * (_f(p.get("notional_a_usd")) - _f(p.get("notional_b_usd")))
+        as_float(p.get("sign_a"), 1.0) * (as_float(p.get("notional_a_usd")) - as_float(p.get("notional_b_usd")))
         for p in positions.values()
         if isinstance(p, dict)
     )
@@ -3289,7 +3249,7 @@ def _run_stat_arb_paper_tick_locked(
 
     ex_ante_beta_btc = 0.0
     if positions and equity_usd > 0.0:
-        btc_series = [float(x) for x in (closes_map.get("BTC") or []) if _f(x) > 0.0]
+        btc_series = [float(x) for x in (closes_map.get("BTC") or []) if as_float(x) > 0.0]
         if len(btc_series) >= 20:
             coin_net_ntl: dict[str, float] = {}
             for p in positions.values():
@@ -3297,18 +3257,18 @@ def _run_stat_arb_paper_tick_locked(
                     continue
                 ca = str(p.get("coin_a") or "")
                 cb = str(p.get("coin_b") or "")
-                sa_sgn = _f(p.get("sign_a"), 1.0)
+                sa_sgn = as_float(p.get("sign_a"), 1.0)
                 if ca:
-                    coin_net_ntl[ca] = coin_net_ntl.get(ca, 0.0) + sa_sgn * _f(p.get("notional_a_usd"))
+                    coin_net_ntl[ca] = coin_net_ntl.get(ca, 0.0) + sa_sgn * as_float(p.get("notional_a_usd"))
                 if cb:
-                    coin_net_ntl[cb] = coin_net_ntl.get(cb, 0.0) - sa_sgn * _f(p.get("notional_b_usd"))
+                    coin_net_ntl[cb] = coin_net_ntl.get(cb, 0.0) - sa_sgn * as_float(p.get("notional_b_usd"))
             for coin, c_ntl in coin_net_ntl.items():
                 if abs(c_ntl) <= 1e-6:
                     continue
                 if coin == "BTC":
                     beta_c = 1.0
                 else:
-                    c_series = [float(x) for x in (closes_map.get(coin) or []) if _f(x) > 0.0]
+                    c_series = [float(x) for x in (closes_map.get(coin) or []) if as_float(x) > 0.0]
                     n_c = min(len(c_series), len(btc_series), 168)
                     if n_c >= 20:
                         c_arr = np.asarray(c_series[-n_c:], dtype=float)
@@ -3327,13 +3287,13 @@ def _run_stat_arb_paper_tick_locked(
             ex_ante_beta_btc = round(ex_ante_beta_btc, 4)
 
     tick_price_pnl_usd = tick_mtm_usd - tick_funding_usd
-    new_cum_pair_pnl = round(_f(state.get("cum_pair_pnl_usd")) + tick_mtm_usd, 4)
-    new_cum_funding = round(_f(state.get("cum_funding_usd")) + tick_funding_usd, 4)
+    new_cum_pair_pnl = round(as_float(state.get("cum_pair_pnl_usd")) + tick_mtm_usd, 4)
+    new_cum_funding = round(as_float(state.get("cum_funding_usd")) + tick_funding_usd, 4)
     new_cum_price_pnl = round(new_cum_pair_pnl - new_cum_funding, 4)
-    new_cum_costs = round(_f(state.get("cum_costs_usd")) + tick_costs_usd, 4)
+    new_cum_costs = round(as_float(state.get("cum_costs_usd")) + tick_costs_usd, 4)
     new_last_tick_ms = prev_ms if (nav_guard_triggered or exit_only) else ts_ms
     new_last_risk_check_ms = (prev_risk_ms if nav_guard_triggered else ts_ms) if exit_only else prev_risk_ms
-    start_cap_s = max(_f(state.get("starting_capital_usd"), cfg.starting_capital_usd), 1.0)
+    start_cap_s = max(as_float(state.get("starting_capital_usd"), cfg.starting_capital_usd), 1.0)
     gross_lev_now = round(gross_ntl / max(equity_usd, 1.0), 3)
     state.update(
         {
@@ -3352,7 +3312,7 @@ def _run_stat_arb_paper_tick_locked(
             "cum_price_pnl_usd": new_cum_price_pnl,
             "cum_funding_usd": new_cum_funding,
             "cum_costs_usd": new_cum_costs,
-            "cum_slippage_usd": round(_f(state.get("cum_slippage_usd")) + tick_slippage_usd, 4),
+            "cum_slippage_usd": round(as_float(state.get("cum_slippage_usd")) + tick_slippage_usd, 4),
             "net_delta_pct": net_delta_pct,
             "ex_ante_beta_btc": ex_ante_beta_btc,
             "last_tick_ms": new_last_tick_ms,
@@ -3407,8 +3367,8 @@ def _run_stat_arb_paper_tick_locked(
                 "tick_ms": ts_ms,
                 "observed_at_utc": obs_utc,
                 "equity_usd": equity_usd,
-                "free_cash_usd": _f(state.get("free_cash_usd"), 0.0),
-                "swept_treasury_usd": _f(state.get("swept_treasury_usd"), 0.0),
+                "free_cash_usd": as_float(state.get("free_cash_usd"), 0.0),
+                "swept_treasury_usd": as_float(state.get("swept_treasury_usd"), 0.0),
                 "tick_idle_yield_usd": round(tick_idle_yield, 6),
                 "open_pairs": len(positions),
                 "tick_mtm_usd": round(tick_mtm_usd, 4),
@@ -3427,6 +3387,6 @@ def _run_stat_arb_paper_tick_locked(
     if trade_rows:
         _append_parquet(trades_path, trade_rows)
     if (not exit_only) or (not snap_path.is_file()):
-        _write_json_atomic(snap_path, {"observed_at_ms": ts_ms, "observed_at_utc": obs_utc, "signals": signals})
-    _write_json_atomic(state_path, state)
+        write_json_atomic(snap_path, {"observed_at_ms": ts_ms, "observed_at_utc": obs_utc, "signals": signals})
+    write_json_atomic(state_path, state)
     return {"status": "ok", "state": state, "trades_this_tick": trade_rows, "signals": signals, "exit_only": bool(exit_only)}

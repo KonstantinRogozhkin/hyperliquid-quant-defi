@@ -84,6 +84,12 @@ from hl_quant.portfolio.projection import (
     project_capped_simplex_weights as project_capped_simplex_weights,
     solve_erc_tilt_scores as solve_erc_tilt_scores,
 )
+from hl_quant.common.io import read_json_safe, write_json_atomic
+from hl_quant.common.num import as_float, as_int
+
+# Legacy private aliases kept for backward-compatible external access
+# (canonical implementations live in ``hl_quant.common``).
+_f = as_float
 
 logger = logging.getLogger(__name__)
 
@@ -150,48 +156,6 @@ SLEEVE_CATEGORY: dict[str, str] = {
 }
 
 
-def _f(v: object, default: float = 0.0) -> float:
-    if isinstance(v, bool) or type(v).__name__ in ("bool", "bool_"):
-        return default
-    try:
-        x = float(v)  # type: ignore[arg-type]
-    except (TypeError, ValueError):
-        return default
-    return x if math.isfinite(x) else default
-
-
-def _int_safe(v: object, default: int = 0) -> int:
-    if v is None or isinstance(v, bool) or type(v).__name__ in ("bool", "bool_"):
-        return default
-    try:
-        x = float(v)  # type: ignore[arg-type]
-    except (TypeError, ValueError):
-        return default
-    if not math.isfinite(x):
-        return default
-    try:
-        return int(x)
-    except (TypeError, ValueError, OverflowError):
-        return default
-
-
-def _read_json(path: Path) -> dict[str, Any] | None:
-    if not path.is_file():
-        return None
-    try:
-        obj = json.loads(path.read_text(encoding="utf-8"))
-        return obj if isinstance(obj, dict) else None
-    except Exception:
-        return None
-
-
-def _write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp.json")
-    tmp.write_text(json.dumps(payload, indent=2, default=str), encoding="utf-8")
-    tmp.replace(path)
-
-
 def _append_parquet(path: Path, rows: list[dict[str, Any]]) -> None:
     if not rows:
         return
@@ -214,8 +178,8 @@ def _load_boros_sandbox_yaml_defaults(config_root: Path | None = None) -> tuple[
         doc = load_strategy_config("autopilot", config_root=config_root)
         sec = doc.get("boros_sandbox") if isinstance(doc, dict) else None
         if isinstance(sec, dict):
-            cap = min(0.15, max(0.0, _f(sec.get("boros_sandbox_weight_cap"), 0.05)))
-            min_pos = max(0, int(_f(sec.get("boros_sandbox_min_open_positions"), 2)))
+            cap = min(0.15, max(0.0, as_float(sec.get("boros_sandbox_weight_cap"), 0.05)))
+            min_pos = max(0, int(as_float(sec.get("boros_sandbox_min_open_positions"), 2)))
             return cap, min_pos
     except (OSError, ValueError, TypeError, yaml.YAMLError) as exc:
         logger.warning(
@@ -515,7 +479,7 @@ def _aggregate_subblock_returns(
     for v, dt_v in zip(returns, dt_hours, strict=True):
         if isinstance(v, bool) or not math.isfinite(float(v)):
             continue
-        d_f = _f(dt_v, 0.0)
+        d_f = as_float(dt_v, 0.0)
         clean_dt.append(d_f if d_f > 0.0 else 1.0)
     if len(clean_dt) != len(clean_r):
         return clean_r
@@ -608,10 +572,10 @@ def _evaluate_sleeve_cusum_for_autopilot(
         z_rets = standardize_returns_for_cusum(raw_r, dt_hours=eff_dt)
     cs = evaluate_cusum_alpha_decay(sleeve_id, z_rets)
     if not explicit_z and cs.status == "quarantine":
-        base_eq = _sleeve_health_baseline_equity_usd(dict(info), _f(info.get("starting_capital_usd"), 0.0))
-        cur_eq = _f(info.get("equity_usd"), base_eq)
+        base_eq = _sleeve_health_baseline_equity_usd(dict(info), as_float(info.get("starting_capital_usd"), 0.0))
+        cur_eq = as_float(info.get("equity_usd"), base_eq)
         dd_warn = float(cfg.sleeve_dd_warn_pct) if cfg is not None else 2.0
-        dd_cur = max(0.0, _f(info.get("trailing_dd_pct"), 0.0))
+        dd_cur = max(0.0, as_float(info.get("trailing_dd_pct"), 0.0))
         if base_eq > 0.0 and cur_eq >= base_eq * 1.001 and dd_cur < dd_warn:
             return CusumDecayState(
                 sleeve_id=cs.sleeve_id,
@@ -641,16 +605,16 @@ def _compute_shrunk_sleeve_quality_scores(
         if not isinstance(raw_info, Mapping) or name.startswith("_"):
             continue
         info = dict(raw_info)
-        base_eq = _sleeve_health_baseline_equity_usd(info, _f(info.get("starting_capital_usd"), 0.0))
-        cur_eq = _f(info.get("equity_usd"), base_eq)
+        base_eq = _sleeve_health_baseline_equity_usd(info, as_float(info.get("starting_capital_usd"), 0.0))
+        cur_eq = as_float(info.get("equity_usd"), base_eq)
         rets = [float(v) for v in (info.get("returns") or []) if not isinstance(v, bool) and math.isfinite(float(v))]
         raw_dts = info.get("dt_hours")
         dts = (
-            [max(0.0, _f(d, 0.0)) for d in raw_dts]
+            [max(0.0, as_float(d, 0.0)) for d in raw_dts]
             if isinstance(raw_dts, (list, tuple)) and len(raw_dts) == len(rets)
             else []
         )
-        hist_days = (sum(dts) / 24.0) if dts else max(0.0, _f(info.get("days_tracked"), 0.0))
+        hist_days = (sum(dts) / 24.0) if dts else max(0.0, as_float(info.get("days_tracked"), 0.0))
         cum_ret = ((cur_eq / base_eq) - 1.0) if (base_eq > 0.0 and cur_eq > 0.0) else 0.0
         if hist_days <= 0.0 and abs(cum_ret) > 1e-6 and rets:
             hist_days = max(1.0, len(rets) / 6.0)
@@ -660,7 +624,7 @@ def _compute_shrunk_sleeve_quality_scores(
         w_rel = hist_days / (hist_days + tau_d)
         ann_ret = cum_ret * (365.0 / max(7.0, hist_days))
         raw_sh = _sleeve_sharpe_and_vol(rets, dt_hours=dts if dts else None)[0] if len(rets) >= 6 else 0.0
-        dd_pct = max(0.0, _f(info.get("trailing_dd_pct"), 0.0))
+        dd_pct = max(0.0, as_float(info.get("trailing_dd_pct"), 0.0))
         q_obs = (
             1.0
             + 1.8 * max(-0.40, min(0.50, ann_ret))
@@ -762,10 +726,10 @@ def _sleeve_health_baseline_equity_usd(s_info: dict[str, Any] | None, default: f
     """Return epoch-aware baseline equity for sleeve health checks (epoch start if upgraded, else starting_capital)."""
     if not isinstance(s_info, dict):
         return float(default)
-    ep_eq = _f(s_info.get("epoch_start_equity_usd"), 0.0)
+    ep_eq = as_float(s_info.get("epoch_start_equity_usd"), 0.0)
     if ep_eq > 0.0:
         return ep_eq
-    return _f(s_info.get("starting_capital_usd"), default)
+    return as_float(s_info.get("starting_capital_usd"), default)
 
 
 def _sleeve_graduation_baseline_equity_usd(s_info: dict[str, Any] | None, default: float = 1.0) -> float:
@@ -778,10 +742,10 @@ def _sleeve_graduation_baseline_equity_usd(s_info: dict[str, Any] | None, defaul
     """
     if not isinstance(s_info, dict):
         return float(default)
-    start_cap = _f(s_info.get("starting_capital_usd"), default)
-    ep_eq = _f(s_info.get("epoch_start_equity_usd"), 0.0)
+    start_cap = as_float(s_info.get("starting_capital_usd"), default)
+    ep_eq = as_float(s_info.get("epoch_start_equity_usd"), 0.0)
     if ep_eq > 0.0:
-        cur_eq = _f(s_info.get("equity_usd"), ep_eq)
+        cur_eq = as_float(s_info.get("equity_usd"), ep_eq)
         if start_cap > 0.0 and ep_eq > start_cap and cur_eq >= ep_eq * 0.99:
             return start_cap
         return ep_eq
@@ -794,10 +758,10 @@ def _is_flat_underwater_stat_arb(s_info: dict[str, Any] | None, *, cfg: Autopilo
         return False
     if not isinstance(s_info, dict):
         return False
-    pos_cnt = _int_safe(s_info.get("positions_count"), 0)
-    dep_f = max(0.0, min(1.0, _f(s_info.get("deployed_frac"), 0.0)))
-    eq_v = _f(s_info.get("equity_usd"), 0.0)
-    start_v = _f(s_info.get("starting_capital_usd"), 0.0)
+    pos_cnt = as_int(s_info.get("positions_count"), 0)
+    dep_f = max(0.0, min(1.0, as_float(s_info.get("deployed_frac"), 0.0)))
+    eq_v = as_float(s_info.get("equity_usd"), 0.0)
+    start_v = as_float(s_info.get("starting_capital_usd"), 0.0)
     return pos_cnt == 0 and dep_f <= 1e-6 and start_v > 0.0 and 0.0 < eq_v < start_v
 
 
@@ -825,18 +789,18 @@ def _clamp_bleeding_sleeve_increases(
     for k, tgt_v in list(out.items()):
         if k in non_alpha:
             continue
-        act_v = max(0.0, _f(actual_weights.get(k), 0.0))
-        tgt_f = max(0.0, _f(tgt_v, 0.0))
+        act_v = max(0.0, as_float(actual_weights.get(k), 0.0))
+        tgt_f = max(0.0, as_float(tgt_v, 0.0))
         if tgt_f <= act_v + 1e-6:
             continue
         reasons: list[str] = []
-        c_scale = _f(cusum_map.get(k), 1.0)
+        c_scale = as_float(cusum_map.get(k), 1.0)
         if k in cusum_map and c_scale < 1.0 - 1e-9:
             reasons.append(f"cusum(scale={c_scale:.2f})")
         if cfg.enable_sleeve_dd_brake:
             s_inf = sleeves.get(k) or {}
-            dd_v = _f(s_inf.get("trailing_dd_pct"), 0.0)
-            eq_v = _f(s_inf.get("equity_usd"), 0.0)
+            dd_v = as_float(s_inf.get("trailing_dd_pct"), 0.0)
+            eq_v = as_float(s_inf.get("equity_usd"), 0.0)
             base_v = _sleeve_health_baseline_equity_usd(s_inf, 0.0)
             if dd_v >= cfg.sleeve_dd_warn_pct and base_v > 0.0 and 0.0 < eq_v < base_v * 0.98:
                 reasons.append(f"underwater_dd(dd={dd_v:.2f}%,eq={eq_v:.0f}<{base_v * 0.98:.0f})")
@@ -854,7 +818,7 @@ def _clamp_bleeding_sleeve_increases(
     if freed_w <= 1e-6:
         return out, blocked
 
-    cur_t0 = max(0.0, _f(out.get("tier0_lending_reserve"), 0.0))
+    cur_t0 = max(0.0, as_float(out.get("tier0_lending_reserve"), 0.0))
     if cur_t0 < cfg.min_tier0_reserve_weight - 1e-6:
         t0_topup = min(freed_w, cfg.min_tier0_reserve_weight - cur_t0)
         out["tier0_lending_reserve"] = round(cur_t0 + t0_topup, 4)
@@ -862,7 +826,7 @@ def _clamp_bleeding_sleeve_increases(
 
     t0_info = sleeves.get("tier0_lending_reserve") or {}
     eff_ys_cap = _effective_yield_stack_cap(cfg, t0_info)
-    ys_cur = max(0.0, _f(out.get("hyperevm_yield_stack"), 0.0))
+    ys_cur = max(0.0, as_float(out.get("hyperevm_yield_stack"), 0.0))
     ys_blended, _ = _compute_yield_stack_blended_apr(cfg, t0_info, max(eff_ys_cap, ys_cur, 0.05))
     if (
         freed_w > 1e-6
@@ -876,15 +840,15 @@ def _clamp_bleeding_sleeve_increases(
             out["hyperevm_yield_stack"] = round(ys_cur + ys_add, 4)
             freed_w -= ys_add
     if freed_w > 1e-6:
-        out["tier0_lending_reserve"] = round(max(0.0, _f(out.get("tier0_lending_reserve"), 0.0)) + freed_w, 4)
+        out["tier0_lending_reserve"] = round(max(0.0, as_float(out.get("tier0_lending_reserve"), 0.0)) + freed_w, 4)
 
     diff = round(1.0 - sum(out.values()), 4)
     if abs(diff) > 0.0:
-        t0_adj = round(_f(out.get("tier0_lending_reserve"), 0.0) + diff, 4)
+        t0_adj = round(as_float(out.get("tier0_lending_reserve"), 0.0) + diff, 4)
         if t0_adj >= 0.0:
             out["tier0_lending_reserve"] = t0_adj
-        elif "hyperevm_yield_stack" in out and _f(out.get("hyperevm_yield_stack"), 0.0) + diff >= 0.0:
-            out["hyperevm_yield_stack"] = round(_f(out.get("hyperevm_yield_stack"), 0.0) + diff, 4)
+        elif "hyperevm_yield_stack" in out and as_float(out.get("hyperevm_yield_stack"), 0.0) + diff >= 0.0:
+            out["hyperevm_yield_stack"] = round(as_float(out.get("hyperevm_yield_stack"), 0.0) + diff, 4)
     return out, blocked
 
 
@@ -971,10 +935,10 @@ def accrue_treasury_yield(
     hours_per_year: float = HOURS_PER_YEAR,
 ) -> float:
     """Compute simple Tier-0 lending yield USD over ``dt_hours`` for ``capital_usd``."""
-    cap = max(0.0, _f(capital_usd))
-    apr = max(0.0, _f(lending_apr_pct))
-    dt = max(0.0, _f(dt_hours))
-    hpy = max(1.0, _f(hours_per_year, HOURS_PER_YEAR))
+    cap = max(0.0, as_float(capital_usd))
+    apr = max(0.0, as_float(lending_apr_pct))
+    dt = max(0.0, as_float(dt_hours))
+    hpy = max(1.0, as_float(hours_per_year, HOURS_PER_YEAR))
     if cap <= 0.0 or apr <= 0.0 or dt <= 0.0:
         return 0.0
     return cap * (apr / 100.0 / hpy) * dt
@@ -1004,13 +968,13 @@ def compute_treasury_auto_sweep(
     - Tracks ``capital_pulled_back_usd`` and ``capital_pullback_on_signal`` when capital returns
       from the centralized Treasury pool to fund an actionable entry signal / open position.
     """
-    eq = max(0.0, _f(equity_usd))
-    locked = max(0.0, _f(locked_capital_usd))
-    hlp = max(0.0, _f(hlp_reserve_usd))
-    prev_swept = max(0.0, _f(prev_swept_treasury_usd))
+    eq = max(0.0, as_float(equity_usd))
+    locked = max(0.0, as_float(locked_capital_usd))
+    hlp = max(0.0, as_float(hlp_reserve_usd))
+    prev_swept = max(0.0, as_float(prev_swept_treasury_usd))
     pos_cnt = max(0, int(open_positions_count))
     avail_cash = max(0.0, eq - locked - hlp)
-    eff_buf_share = min(0.10, max(0.0, _f(margin_buffer_share, 0.10)))
+    eff_buf_share = min(0.10, max(0.0, as_float(margin_buffer_share, 0.10)))
 
     if pos_cnt <= 0:
         margin_buffer_usd = 0.0
@@ -1048,7 +1012,7 @@ def compute_treasury_auto_sweep(
         capital_pullback_on_signal=capital_pullback_on_signal,
         capital_pulled_back_usd=round(capital_pulled_back_usd, 4),
         tick_idle_yield_usd=round(tick_idle_yield_usd, 6),
-        lending_apr_pct=round(max(0.0, _f(lending_apr_pct)), 4),
+        lending_apr_pct=round(max(0.0, as_float(lending_apr_pct)), 4),
     )
 
 
@@ -1061,9 +1025,9 @@ def apply_treasury_auto_sweep_to_state(
     """Persist centralized Treasury/Tier-0 auto-sweep keys onto a sleeve state dict."""
     yield_add = max(
         0.0,
-        _f(tick_idle_yield_usd if tick_idle_yield_usd is not None else sweep.tick_idle_yield_usd),
+        as_float(tick_idle_yield_usd if tick_idle_yield_usd is not None else sweep.tick_idle_yield_usd),
     )
-    prev_idle_yield = max(0.0, _f(state.get("cum_idle_yield_usd")))
+    prev_idle_yield = max(0.0, as_float(state.get("cum_idle_yield_usd")))
     new_idle_yield = round(prev_idle_yield + yield_add, 4)
     state["free_cash_usd"] = round(sweep.free_cash_usd, 2)
     state["margin_buffer_usd"] = round(sweep.margin_buffer_usd, 2)
@@ -1076,7 +1040,7 @@ def apply_treasury_auto_sweep_to_state(
     state["treasury_lending_apr_pct"] = round(sweep.lending_apr_pct, 2)
     state["cum_idle_yield_usd"] = new_idle_yield
     state["cum_tier0_lending_yield_usd"] = round(
-        max(new_idle_yield, _f(state.get("cum_tier0_lending_yield_usd"))), 4
+        max(new_idle_yield, as_float(state.get("cum_tier0_lending_yield_usd"))), 4
     )
     return state
 
@@ -1085,10 +1049,10 @@ def _metamodel_position_gross(pos: dict[str, Any]) -> float:
     """|HL| + sum |per-venue CEX legs| (``cex_weight`` is a signed net; legacy fallback only)."""
     legs = pos.get("cex_legs")
     if isinstance(legs, dict) and legs:
-        cex_gross = sum(abs(_f(w)) for w in legs.values())
+        cex_gross = sum(abs(as_float(w)) for w in legs.values())
     else:
-        cex_gross = abs(_f(pos.get("cex_weight")))
-    return abs(_f(pos.get("hl_weight"))) + cex_gross
+        cex_gross = abs(as_float(pos.get("cex_weight")))
+    return abs(as_float(pos.get("hl_weight"))) + cex_gross
 
 
 # --------------------------------------------------------------------------- Crisis-Alpha CTA Sleeve
@@ -1148,9 +1112,9 @@ def fetch_hypercore_daily_closes_with_dates(
             for b in bars:
                 if not isinstance(b, dict):
                     continue
-                c_px = _f(b.get("c"))
-                close_ms = int(_f(b.get("T"))) if b.get("T") is not None else 0
-                open_ms = int(_f(b.get("t")))
+                c_px = as_float(b.get("c"))
+                close_ms = int(as_float(b.get("T"))) if b.get("T") is not None else 0
+                open_ms = int(as_float(b.get("t")))
                 # Drop today's still-forming 1d candle (`T > end_ms`) so 20d vol & TSMOM use completed UTC days.
                 if close_ms > end_ms:
                     continue
@@ -1187,30 +1151,30 @@ def _load_local_funding_apr_map(data_root: Path | None) -> dict[str, float]:
     if data_root is None:
         return {}
     out: dict[str, float] = {}
-    sp_snap = _read_json(data_root / "hl_spot_perp_paper" / "snapshot.json") or {}
+    sp_snap = read_json_safe(data_root / "hl_spot_perp_paper" / "snapshot.json") or {}
     for row in (sp_snap.get("opportunities") or []):
         if isinstance(row, dict) and row.get("base_symbol") and "funding_apr_pct" in row:
-            out[str(row["base_symbol"]).upper()] = _f(row.get("funding_apr_pct"))
+            out[str(row["base_symbol"]).upper()] = as_float(row.get("funding_apr_pct"))
     hip3_snap = (
-        _read_json(data_root / "hl_hip3_arb" / "snapshot.json")
-        or _read_json(data_root / "hl_hip3" / "snapshot.json")
+        read_json_safe(data_root / "hl_hip3_arb" / "snapshot.json")
+        or read_json_safe(data_root / "hl_hip3" / "snapshot.json")
         or {}
     )
     for m in (hip3_snap.get("top_tradfi_markets") or []):
         if isinstance(m, dict):
             fs = str(m.get("full_symbol") or "")
             bs = str(m.get("base_symbol") or "").upper()
-            f_apr = _f(m.get("funding_apr_pct"))
+            f_apr = as_float(m.get("funding_apr_pct"))
             if fs:
                 out[fs] = f_apr
             if bs and bs not in out:
                 out[bs] = f_apr
-    oc_snap = _read_json(data_root / "hl_onchain_events" / "latest_snapshot.json") or {}
+    oc_snap = read_json_safe(data_root / "hl_onchain_events" / "latest_snapshot.json") or {}
     if isinstance(oc_snap.get("funding_rates_apr_pct"), dict):
         for c_k, v_apr in oc_snap["funding_rates_apr_pct"].items():
             ck_str = str(c_k)
             if ck_str and ck_str not in out:
-                out[ck_str] = _f(v_apr)
+                out[ck_str] = as_float(v_apr)
     return out
 
 
@@ -1238,7 +1202,7 @@ def _weighted_positions_carry_apr_pct(
         for ak in apr_keys:
             raw_v = p.get(ak)
             if raw_v is not None:
-                fv = _f(raw_v, float("nan"))
+                fv = as_float(raw_v, float("nan"))
                 if math.isfinite(fv):
                     apr_val = fv
                     break
@@ -1246,7 +1210,7 @@ def _weighted_positions_carry_apr_pct(
             continue
         ntl_val = 0.0
         for nk in notional_keys:
-            nv = abs(_f(p.get(nk), 0.0))
+            nv = abs(as_float(p.get(nk), 0.0))
             if nv > 0.0:
                 ntl_val = nv
                 break
@@ -1429,7 +1393,7 @@ def compute_liquidity_ladder(
     cta_gross_leverage: float = 1.0,
 ) -> dict[str, Any]:
     """Classify Autopilot NAV into T+0 instant, T+1h liquid, and T+4d locked liquidity buckets."""
-    total_usd = sum(max(0.0, _f(v)) for v in alloc_usd.values())
+    total_usd = sum(max(0.0, as_float(v)) for v in alloc_usd.values())
     if total_usd <= 0.0:
         return {
             "t0_instant_usd": 0.0,
@@ -1440,19 +1404,19 @@ def compute_liquidity_ladder(
             "t4d_locked_pct": 0.0,
             "total_usd": 0.0,
         }
-    t0_usd = max(0.0, _f(alloc_usd.get("tier0_lending_reserve")))
+    t0_usd = max(0.0, as_float(alloc_usd.get("tier0_lending_reserve")))
     for k, amt in alloc_usd.items():
-        val = max(0.0, _f(amt))
+        val = max(0.0, as_float(amt))
         if val <= 0.0 or k in ("tier0_lending_reserve", "hlp_savings_reserve"):
             continue
         if k == "crisis_cta":
             dep = min(1.0, max(0.0, float(cta_gross_leverage)))
         else:
-            dep = min(1.0, max(0.0, _f((sleeves.get(k) or {}).get("deployed_frac"), 1.0)))
+            dep = min(1.0, max(0.0, as_float((sleeves.get(k) or {}).get("deployed_frac"), 1.0)))
         t0_usd += val * (1.0 - dep)
-    hlp_usd = max(0.0, _f(alloc_usd.get("hlp_savings_reserve")))
-    sp_usd = max(0.0, _f(alloc_usd.get("spot_perp_paper")))
-    sp_internal_hlp_share = max(0.0, min(1.0, _f((sleeves.get("spot_perp_paper") or {}).get("internal_hlp_share"), 0.0)))
+    hlp_usd = max(0.0, as_float(alloc_usd.get("hlp_savings_reserve")))
+    sp_usd = max(0.0, as_float(alloc_usd.get("spot_perp_paper")))
+    sp_internal_hlp_share = max(0.0, min(1.0, as_float((sleeves.get("spot_perp_paper") or {}).get("internal_hlp_share"), 0.0)))
     t4d_usd = hlp_usd + sp_usd * sp_internal_hlp_share + min(max(0.0, float(boros_locked_usd)), sp_usd * (1.0 - sp_internal_hlp_share))
     t4d_usd = min(t4d_usd, max(0.0, total_usd - t0_usd))
     t1h_usd = max(0.0, total_usd - t0_usd - t4d_usd)
@@ -1480,43 +1444,43 @@ def collect_desk_sleeve_metrics(
     def _swept_usd(st_doc: dict[str, Any]) -> float:
         return max(
             0.0,
-            _f(st_doc.get("swept_treasury_usd"), 0.0),
-            _f(st_doc.get("swept_to_treasury_usd"), 0.0),
-            _f(st_doc.get("pooled_treasury_usd"), 0.0),
-            _f(st_doc.get("tier0_reserve_usd"), 0.0),
+            as_float(st_doc.get("swept_treasury_usd"), 0.0),
+            as_float(st_doc.get("swept_to_treasury_usd"), 0.0),
+            as_float(st_doc.get("pooled_treasury_usd"), 0.0),
+            as_float(st_doc.get("tier0_reserve_usd"), 0.0),
         )
 
     # 1. Spot + Perp (+ 10% HLP)
-    sp_st = _read_json(data_root / "hl_spot_perp_paper" / "state.json")
+    sp_st = read_json_safe(data_root / "hl_spot_perp_paper" / "state.json")
     sp_rets, sp_rets_dt = _read_sleeve_tick_returns_with_dt(data_root / "hl_spot_perp_paper" / "ticks.parquet")
     if sp_st:
         rt = sp_st.get("risk_telemetry") if isinstance(sp_st.get("risk_telemetry"), dict) else {}
         sp_pos = sp_st.get("positions") if isinstance(sp_st.get("positions"), dict) else {}
-        sp_eq = max(_f(sp_st.get("equity_usd"), 100_000.0), 1.0)
+        sp_eq = max(as_float(sp_st.get("equity_usd"), 100_000.0), 1.0)
         sp_swept = _swept_usd(sp_st)
-        sp_free = max(0.0, _f(sp_st.get("free_cash_usd"), sp_eq if (not sp_pos and sp_swept <= 0.0) else 0.0))
-        sp_hlp_usd = max(0.0, _f(sp_st.get("hlp_reserve_usd"), 0.0))
+        sp_free = max(0.0, as_float(sp_st.get("free_cash_usd"), sp_eq if (not sp_pos and sp_swept <= 0.0) else 0.0))
+        sp_hlp_usd = max(0.0, as_float(sp_st.get("hlp_reserve_usd"), 0.0))
         sp_unalloc = min(sp_eq, sp_free + sp_swept)
         sp_dep = 0.0 if (not sp_pos and sp_hlp_usd <= 0.0) else round(min(1.0, max(0.0, 1.0 - sp_unalloc / sp_eq)), 6)
         raw_sp_vb = rt.get("venue_breakdown_usd")
         out["spot_perp_paper"] = {
             "active": True,
             "equity_usd": sp_eq,
-            "starting_capital_usd": _f(sp_st.get("starting_capital_usd"), 100_000.0),
-            "apr_pct": _f(sp_st.get("blended_portfolio_apr_pct"), 0.0),
-            "leverage": _f(rt.get("gross_leverage"), 1.25),
-            "net_exposure_frac": _f(rt.get("net_delta_pct")) / 100.0,
+            "starting_capital_usd": as_float(sp_st.get("starting_capital_usd"), 100_000.0),
+            "apr_pct": as_float(sp_st.get("blended_portfolio_apr_pct"), 0.0),
+            "leverage": as_float(rt.get("gross_leverage"), 1.25),
+            "net_exposure_frac": as_float(rt.get("net_delta_pct")) / 100.0,
             "positions_count": len(sp_pos),
-            "closed_pairs_count": _int_safe(
+            "closed_pairs_count": as_int(
                 sp_st.get(
                     "closed_pairs_count",
                     sp_st.get("closed_positions_count", sp_st.get("closed_trades_count")),
                 ),
                 0,
             ),
-            "cum_funding_usd": _f(sp_st.get("cum_funding_usd"), 0.0),
-            "cum_basis_mtm_usd": _f(sp_st.get("cum_basis_mtm_usd", sp_st.get("cum_basis_usd")), 0.0),
-            "cum_costs_usd": _f(sp_st.get("cum_costs_usd", sp_st.get("cum_fees_usd")), 0.0),
+            "cum_funding_usd": as_float(sp_st.get("cum_funding_usd"), 0.0),
+            "cum_basis_mtm_usd": as_float(sp_st.get("cum_basis_mtm_usd", sp_st.get("cum_basis_usd")), 0.0),
+            "cum_costs_usd": as_float(sp_st.get("cum_costs_usd", sp_st.get("cum_fees_usd")), 0.0),
             "deployed_frac": sp_dep,
             "free_cash_usd": round(sp_free, 2),
             "swept_treasury_usd": round(sp_swept, 2),
@@ -1524,7 +1488,7 @@ def collect_desk_sleeve_metrics(
             "capital_pullback_on_signal": bool(sp_st.get("capital_pullback_on_signal", False)),
             "internal_hlp_share": round(min(1.0, max(0.0, sp_hlp_usd / sp_eq)), 6),
             "venue_breakdown_usd": (
-                {str(k): _f(v, 0.0) for k, v in raw_sp_vb.items()} if isinstance(raw_sp_vb, dict) else {}
+                {str(k): as_float(v, 0.0) for k, v in raw_sp_vb.items()} if isinstance(raw_sp_vb, dict) else {}
             ),
             "returns": sp_rets,
             "returns_dt_hours": sp_rets_dt,
@@ -1532,36 +1496,36 @@ def collect_desk_sleeve_metrics(
         }
 
     # 2. Cross-DEX Paper v2 (HL x Lighter x Extended)
-    cd_st = _read_json(data_root / "hl_cross_dex_paper" / "state.json")
+    cd_st = read_json_safe(data_root / "hl_cross_dex_paper" / "state.json")
     cd_rets, cd_rets_dt = _read_sleeve_tick_returns_with_dt(data_root / "hl_cross_dex_paper" / "ticks.parquet")
     if cd_st:
         cd_pos = cd_st.get("positions") if isinstance(cd_st.get("positions"), dict) else {}
-        cd_eq = max(_f(cd_st.get("equity_usd"), 50_000.0), 1.0)
+        cd_eq = max(as_float(cd_st.get("equity_usd"), 50_000.0), 1.0)
         cd_gross = sum(
             (
-                max(0.0, _f(p.get("hl_notional_usd"))) + max(0.0, _f(p.get("other_notional_usd")))
+                max(0.0, as_float(p.get("hl_notional_usd"))) + max(0.0, as_float(p.get("other_notional_usd")))
                 if p.get("hl_notional_usd") is not None and p.get("other_notional_usd") is not None
-                else 2.0 * max(0.0, _f(p.get("leg_notional_usd")))
+                else 2.0 * max(0.0, as_float(p.get("leg_notional_usd")))
             )
             for p in cd_pos.values()
             if isinstance(p, dict)
         )
         cd_locked = sum(
-            _f(p.get("margin_locked_usd"))
+            as_float(p.get("margin_locked_usd"))
             if p.get("margin_locked_usd") is not None
-            else (2.0 * _f(p.get("leg_notional_usd"))) / max(_f(p.get("per_leg_leverage"), 2.0), 1.0)
+            else (2.0 * as_float(p.get("leg_notional_usd"))) / max(as_float(p.get("per_leg_leverage"), 2.0), 1.0)
             for p in cd_pos.values()
             if isinstance(p, dict)
         )
         cd_net_usd = sum(
-            (1.0 if _f(p.get("hl_sign"), -1.0 if "short hl" in str(p.get("direction") or "").lower() else 1.0) > 0 else -1.0)
-            * (_f(p.get("hl_notional_usd")) - _f(p.get("other_notional_usd")))
+            (1.0 if as_float(p.get("hl_sign"), -1.0 if "short hl" in str(p.get("direction") or "").lower() else 1.0) > 0 else -1.0)
+            * (as_float(p.get("hl_notional_usd")) - as_float(p.get("other_notional_usd")))
             for p in cd_pos.values()
             if isinstance(p, dict) and p.get("hl_notional_usd") is not None and p.get("other_notional_usd") is not None
         )
         cd_swept = _swept_usd(cd_st)
-        cd_free = max(0.0, _f(cd_st.get("free_cash_usd"), max(0.0, cd_eq - cd_locked - cd_swept)))
-        cd_res_apr = max(0.0, _f(cd_st.get("reserve_apr_pct"), _f(cd_st.get("treasury_lending_apr_pct"), 0.0)))
+        cd_free = max(0.0, as_float(cd_st.get("free_cash_usd"), max(0.0, cd_eq - cd_locked - cd_swept)))
+        cd_res_apr = max(0.0, as_float(cd_st.get("reserve_apr_pct"), as_float(cd_st.get("treasury_lending_apr_pct"), 0.0)))
         cd_live_apr = _weighted_positions_carry_apr_pct(
             cd_pos,
             equity_usd=cd_eq,
@@ -1580,7 +1544,7 @@ def collect_desk_sleeve_metrics(
         out["cross_dex_paper"] = {
             "active": True,
             "equity_usd": cd_eq,
-            "starting_capital_usd": _f(cd_st.get("starting_capital_usd"), 50_000.0),
+            "starting_capital_usd": as_float(cd_st.get("starting_capital_usd"), 50_000.0),
             "leverage": round(cd_gross / cd_eq, 3),
             "net_exposure_frac": round(cd_net_usd / cd_eq, 6),
             "positions_count": len(cd_pos),
@@ -1597,18 +1561,18 @@ def collect_desk_sleeve_metrics(
             out["cross_dex_paper"]["apr_pct"] = cd_live_apr
 
     # 2b. CEX x DEX Multi-Venue Paper (HL x OKX/Bybit/Binance)
-    cxd_st = _read_json(data_root / "hl_cex_dex_paper" / "state.json")
+    cxd_st = read_json_safe(data_root / "hl_cex_dex_paper" / "state.json")
     cxd_rets, cxd_rets_dt = _read_sleeve_tick_returns_with_dt(data_root / "hl_cex_dex_paper" / "ticks.parquet")
     if cxd_st:
         cxd_rt = cxd_st.get("risk_telemetry") if isinstance(cxd_st.get("risk_telemetry"), dict) else {}
         cxd_pos = cxd_st.get("positions") if isinstance(cxd_st.get("positions"), dict) else {}
-        cxd_eq = max(_f(cxd_st.get("equity_usd"), 100_000.0), 1.0)
+        cxd_eq = max(as_float(cxd_st.get("equity_usd"), 100_000.0), 1.0)
         cxd_swept = _swept_usd(cxd_st)
-        cxd_free = max(0.0, _f(cxd_st.get("free_cash_usd"), cxd_eq if (not cxd_pos and cxd_swept <= 0.0) else 0.0))
+        cxd_free = max(0.0, as_float(cxd_st.get("free_cash_usd"), cxd_eq if (not cxd_pos and cxd_swept <= 0.0) else 0.0))
         cxd_unalloc = min(cxd_eq, cxd_free + cxd_swept)
         cxd_dep = 0.0 if len(cxd_pos) == 0 else round(min(1.0, max(0.0, 1.0 - cxd_unalloc / cxd_eq)), 6)
         raw_cxd_vb = cxd_rt.get("venue_breakdown_usd")
-        cxd_res_apr = max(0.0, _f(cxd_st.get("reserve_apr_pct"), _f(cxd_st.get("treasury_lending_apr_pct"), 0.0)))
+        cxd_res_apr = max(0.0, as_float(cxd_st.get("reserve_apr_pct"), as_float(cxd_st.get("treasury_lending_apr_pct"), 0.0)))
         cxd_live_apr = _weighted_positions_carry_apr_pct(
             cxd_pos,
             equity_usd=cxd_eq,
@@ -1627,8 +1591,8 @@ def collect_desk_sleeve_metrics(
         out["cex_dex_paper"] = {
             "active": True,
             "equity_usd": cxd_eq,
-            "starting_capital_usd": _f(cxd_st.get("starting_capital_usd"), 100_000.0),
-            "leverage": _f(cxd_rt.get("gross_leverage"), 1.0),
+            "starting_capital_usd": as_float(cxd_st.get("starting_capital_usd"), 100_000.0),
+            "leverage": as_float(cxd_rt.get("gross_leverage"), 1.0),
             "net_exposure_frac": 0.0,
             "positions_count": len(cxd_pos),
             "deployed_frac": cxd_dep,
@@ -1637,7 +1601,7 @@ def collect_desk_sleeve_metrics(
             "in_centralized_treasury": bool(cxd_st.get("in_centralized_treasury", len(cxd_pos) == 0 and cxd_swept > 0.0)),
             "capital_pullback_on_signal": bool(cxd_st.get("capital_pullback_on_signal", False)),
             "venue_breakdown_usd": (
-                {str(k): _f(v, 0.0) for k, v in raw_cxd_vb.items()} if isinstance(raw_cxd_vb, dict) else {}
+                {str(k): as_float(v, 0.0) for k, v in raw_cxd_vb.items()} if isinstance(raw_cxd_vb, dict) else {}
             ),
             "returns": cxd_rets,
             "returns_dt_hours": cxd_rets_dt,
@@ -1647,21 +1611,21 @@ def collect_desk_sleeve_metrics(
             out["cex_dex_paper"]["apr_pct"] = cxd_live_apr
 
     # 2c. Zero-Beta Stat-Arb Pairs Paper (HyperCore mean-reversion)
-    sa_st = _read_json(data_root / "hl_stat_arb_paper" / "state.json")
+    sa_st = read_json_safe(data_root / "hl_stat_arb_paper" / "state.json")
     sa_rets, sa_rets_dt = _read_sleeve_tick_returns_with_dt(data_root / "hl_stat_arb_paper" / "ticks.parquet")
     if sa_st:
         sa_rt = sa_st.get("risk_telemetry") if isinstance(sa_st.get("risk_telemetry"), dict) else {}
         sa_pos = sa_st.get("positions") if isinstance(sa_st.get("positions"), dict) else {}
-        sa_eq = max(_f(sa_st.get("equity_usd"), 100_000.0), 1.0)
+        sa_eq = max(as_float(sa_st.get("equity_usd"), 100_000.0), 1.0)
         sa_swept = _swept_usd(sa_st)
-        sa_free = max(0.0, _f(sa_st.get("free_cash_usd"), sa_eq if (not sa_pos and sa_swept <= 0.0) else 0.0))
+        sa_free = max(0.0, as_float(sa_st.get("free_cash_usd"), sa_eq if (not sa_pos and sa_swept <= 0.0) else 0.0))
         sa_unalloc = min(sa_eq, sa_free + sa_swept)
         sa_dep = 0.0 if len(sa_pos) == 0 else round(min(1.0, max(0.0, 1.0 - sa_unalloc / sa_eq)), 6)
         out["stat_arb_paper"] = {
             "active": True,
             "equity_usd": sa_eq,
-            "starting_capital_usd": _f(sa_st.get("starting_capital_usd"), 100_000.0),
-            "leverage": _f(sa_rt.get("gross_leverage"), 1.0),
+            "starting_capital_usd": as_float(sa_st.get("starting_capital_usd"), 100_000.0),
+            "leverage": as_float(sa_rt.get("gross_leverage"), 1.0),
             "net_exposure_frac": 0.0,
             "positions_count": len(sa_pos),
             "deployed_frac": sa_dep,
@@ -1675,29 +1639,29 @@ def collect_desk_sleeve_metrics(
         }
 
     # 3. HIP-3 Cross-Builder Split-Margin Paper
-    h3_st = _read_json(data_root / "hl_hip3_paper" / "state.json")
+    h3_st = read_json_safe(data_root / "hl_hip3_paper" / "state.json")
     h3_rets, h3_rets_dt = _read_sleeve_tick_returns_with_dt(data_root / "hl_hip3_paper" / "ticks.parquet")
     if h3_st:
         h3_pos = h3_st.get("positions") if isinstance(h3_st.get("positions"), dict) else {}
-        h3_eq = max(_f(h3_st.get("equity_usd"), 50_000.0), 1.0)
+        h3_eq = max(as_float(h3_st.get("equity_usd"), 50_000.0), 1.0)
         h3_gross = sum(
             (
-                max(0.0, _f(p.get("short_notional_usd"))) + max(0.0, _f(p.get("long_notional_usd")))
+                max(0.0, as_float(p.get("short_notional_usd"))) + max(0.0, as_float(p.get("long_notional_usd")))
                 if p.get("short_notional_usd") is not None and p.get("long_notional_usd") is not None
-                else 2.0 * max(0.0, _f(p.get("leg_notional_usd")))
+                else 2.0 * max(0.0, as_float(p.get("leg_notional_usd")))
             )
             for p in h3_pos.values()
             if isinstance(p, dict)
         )
-        h3_locked = sum(_f(p.get("margin_locked_usd")) for p in h3_pos.values() if isinstance(p, dict))
+        h3_locked = sum(as_float(p.get("margin_locked_usd")) for p in h3_pos.values() if isinstance(p, dict))
         h3_net_usd = sum(
-            _f(p.get("long_notional_usd")) - _f(p.get("short_notional_usd"))
+            as_float(p.get("long_notional_usd")) - as_float(p.get("short_notional_usd"))
             for p in h3_pos.values()
             if isinstance(p, dict) and (p.get("long_notional_usd") is not None or p.get("short_notional_usd") is not None)
         )
         h3_swept = _swept_usd(h3_st)
-        h3_free = max(0.0, _f(h3_st.get("free_cash_usd"), max(0.0, h3_eq - h3_locked - h3_swept)))
-        h3_res_apr = max(0.0, _f(h3_st.get("reserve_apr_pct"), _f(h3_st.get("treasury_lending_apr_pct"), 0.0)))
+        h3_free = max(0.0, as_float(h3_st.get("free_cash_usd"), max(0.0, h3_eq - h3_locked - h3_swept)))
+        h3_res_apr = max(0.0, as_float(h3_st.get("reserve_apr_pct"), as_float(h3_st.get("treasury_lending_apr_pct"), 0.0)))
         h3_live_apr = _weighted_positions_carry_apr_pct(
             h3_pos,
             equity_usd=h3_eq,
@@ -1716,7 +1680,7 @@ def collect_desk_sleeve_metrics(
         out["hip3_paper"] = {
             "active": True,
             "equity_usd": h3_eq,
-            "starting_capital_usd": _f(h3_st.get("starting_capital_usd"), 50_000.0),
+            "starting_capital_usd": as_float(h3_st.get("starting_capital_usd"), 50_000.0),
             "leverage": round(h3_gross / h3_eq, 3),
             "net_exposure_frac": round(h3_net_usd / h3_eq, 6),
             "positions_count": len(h3_pos),
@@ -1733,18 +1697,18 @@ def collect_desk_sleeve_metrics(
             out["hip3_paper"]["apr_pct"] = h3_live_apr
 
     # 4. Metamodel Paper (Observation-only unless positive live OOS Sharpe)
-    mm_st = _read_json(data_root / "hl_metamodel" / "state.json")
+    mm_st = read_json_safe(data_root / "hl_metamodel" / "state.json")
     mm_rets, mm_rets_dt = _read_sleeve_tick_returns_with_dt(data_root / "hl_metamodel" / "ticks.parquet")
     if mm_st:
         mm_pos = mm_st.get("positions") if isinstance(mm_st.get("positions"), dict) else {}
         mm_lev = sum(_metamodel_position_gross(p) for p in mm_pos.values() if isinstance(p, dict))
         out["metamodel_paper"] = {
             "active": True,
-            "equity_usd": _f(mm_st.get("equity_usd"), 100_000.0),
-            "starting_capital_usd": _f(mm_st.get("starting_capital_usd"), 100_000.0),
+            "equity_usd": as_float(mm_st.get("equity_usd"), 100_000.0),
+            "starting_capital_usd": as_float(mm_st.get("starting_capital_usd"), 100_000.0),
             "leverage": round(mm_lev, 3),
             "net_exposure_frac": round(
-                sum(_f(p.get("hl_weight")) + _f(p.get("cex_weight")) for p in mm_pos.values() if isinstance(p, dict)), 6
+                sum(as_float(p.get("hl_weight")) + as_float(p.get("cex_weight")) for p in mm_pos.values() if isinstance(p, dict)), 6
             ),
             "positions_count": len(mm_pos),
             "deployed_frac": round(min(1.0, max(0.0, mm_lev / 2.0)), 6),
@@ -1759,7 +1723,7 @@ def collect_desk_sleeve_metrics(
         if (data_root / "hl_mm_paper_queue" / "summary.json").is_file()
         else data_root / "hl_mm_testnet"
     )
-    mm_as_doc = _read_json(mm_as_dir / "summary.json")
+    mm_as_doc = read_json_safe(mm_as_dir / "summary.json")
     mm_as_rets, mm_as_rets_dt = _read_sleeve_tick_returns_with_dt(mm_as_dir / "ticks.parquet")
     if isinstance(mm_as_doc, dict) and isinstance(mm_as_doc.get("summaries"), dict):
         summaries = mm_as_doc["summaries"]
@@ -1776,7 +1740,7 @@ def collect_desk_sleeve_metrics(
             and (
                 active_univ_set is None
                 or str(v.get("coin") or k) in active_univ_set
-                or abs(_f(v.get("inventory_usd"), 0.0)) > 1e-6
+                or abs(as_float(v.get("inventory_usd"), 0.0)) > 1e-6
             )
         }
         tot_fills = 0
@@ -1785,22 +1749,22 @@ def collect_desk_sleeve_metrics(
         fills_60s = 0
         tot_pnl = 0.0
         for s_val in scoped_summaries.values():
-            f_cnt = int(_f(s_val.get("fills_count")))
+            f_cnt = int(as_float(s_val.get("fills_count")))
             tot_fills += f_cnt
-            markout_val = _f(
+            markout_val = as_float(
                 s_val.get("vw_markout_5s_bps", s_val.get("avg_markout_5s_bps", s_val.get("avg_markout_bps")))
             )
             w_markout += f_cnt * markout_val
             if s_val.get("vw_markout_60s_bps") is not None or s_val.get("avg_markout_60s_bps") is not None:
-                m60 = _f(s_val.get("vw_markout_60s_bps", s_val.get("avg_markout_60s_bps")), float("nan"))
+                m60 = as_float(s_val.get("vw_markout_60s_bps", s_val.get("avg_markout_60s_bps")), float("nan"))
                 if math.isfinite(m60) and f_cnt > 0:
                     w_markout_60s += f_cnt * m60
                     fills_60s += f_cnt
-            tot_pnl += _f(s_val.get("net_pnl_usd"))
+            tot_pnl += as_float(s_val.get("net_pnl_usd"))
         avg_markout = (w_markout / tot_fills) if tot_fills > 0 else 0.0
         avg_markout_60s = (w_markout_60s / fills_60s) if fills_60s > 0 else None
-        mm_base_cap = max(_f(mm_as_doc.get("starting_capital_usd"), 10_000.0), 1.0)
-        mm_eq = _f(mm_as_doc.get("equity_usd"), mm_base_cap + tot_pnl)
+        mm_base_cap = max(as_float(mm_as_doc.get("starting_capital_usd"), 10_000.0), 1.0)
+        mm_eq = as_float(mm_as_doc.get("equity_usd"), mm_base_cap + tot_pnl)
         out["mm_as_sleeve"] = {
             "active": True,
             "equity_usd": max(mm_eq, 1.0),
@@ -1819,15 +1783,15 @@ def collect_desk_sleeve_metrics(
         }
 
     # 4c. Pendle Boros YU Paper
-    boros_st = _read_json(data_root / "hl_boros_paper" / "state.json")
+    boros_st = read_json_safe(data_root / "hl_boros_paper" / "state.json")
     boros_rets, boros_rets_dt = _read_sleeve_tick_returns_with_dt(data_root / "hl_boros_paper" / "ticks.parquet")
     if boros_st:
         b_pos = boros_st.get("positions") if isinstance(boros_st.get("positions"), dict) else {}
-        b_eq = max(_f(boros_st.get("equity_usd"), 100_000.0), 1.0)
-        b_collat = _f(boros_st.get("collateral_used_usd"), 0.0)
+        b_eq = max(as_float(boros_st.get("equity_usd"), 100_000.0), 1.0)
+        b_collat = as_float(boros_st.get("collateral_used_usd"), 0.0)
         b_dep = round(min(1.0, max(0.0, b_collat / b_eq)), 6) if "collateral_used_usd" in boros_st else (1.0 if b_pos else 0.0)
         b_swept = _swept_usd(boros_st)
-        b_res_apr = max(0.0, _f(boros_st.get("reserve_apr_pct"), _f(boros_st.get("treasury_lending_apr_pct"), 0.0)))
+        b_res_apr = max(0.0, as_float(boros_st.get("reserve_apr_pct"), as_float(boros_st.get("treasury_lending_apr_pct"), 0.0)))
         b_live_apr = _weighted_positions_carry_apr_pct(
             b_pos,
             equity_usd=b_eq,
@@ -1842,17 +1806,17 @@ def collect_desk_sleeve_metrics(
         for _bp in b_pos.values():
             if not isinstance(_bp, dict):
                 continue
-            _roe_p = _f(
+            _roe_p = as_float(
                 _bp.get("gross_locked_roe_apr_pct"),
-                _f(_bp.get("live_spread_apr_pct"), _f(_bp.get("spread_apr_pct"), 0.0)),
+                as_float(_bp.get("live_spread_apr_pct"), as_float(_bp.get("spread_apr_pct"), 0.0)),
             )
             if _roe_p > 0.0:
                 b_locked_roe_cnt += 1
                 _w_p = max(
                     1.0,
-                    _f(
+                    as_float(
                         _bp.get("margin_locked_usd"),
-                        _f(_bp.get("collateral_posted_usd"), _f(_bp.get("notional_usd"), 1.0)),
+                        as_float(_bp.get("collateral_posted_usd"), as_float(_bp.get("notional_usd"), 1.0)),
                     ),
                 )
                 b_roe_num += _w_p * _roe_p
@@ -1861,13 +1825,13 @@ def collect_desk_sleeve_metrics(
         out["boros_paper"] = {
             "active": True,
             "equity_usd": b_eq,
-            "starting_capital_usd": _f(boros_st.get("starting_capital_usd"), 100_000.0),
-            "leverage": _f(boros_st.get("gross_leverage"), 1.0),
+            "starting_capital_usd": as_float(boros_st.get("starting_capital_usd"), 100_000.0),
+            "leverage": as_float(boros_st.get("gross_leverage"), 1.0),
             "net_exposure_frac": 0.0,
             "positions_count": len(b_pos),
             "locked_roe_positions_count": b_locked_roe_cnt,
             "expected_roe_pct": b_expected_roe,
-            "ticks": int(_f(boros_st.get("ticks_count", boros_st.get("ticks")), len(boros_rets))),
+            "ticks": int(as_float(boros_st.get("ticks_count", boros_st.get("ticks")), len(boros_rets))),
             "deployed_frac": b_dep,
             "returns": boros_rets,
             "returns_dt_hours": boros_rets_dt,
@@ -1877,44 +1841,44 @@ def collect_desk_sleeve_metrics(
             out["boros_paper"]["apr_pct"] = b_live_apr
 
     # 4d. Micro-Alpha (:00 + H2) Paper
-    ma_st = _read_json(data_root / "hl_micro_alpha_paper" / "state.json")
+    ma_st = read_json_safe(data_root / "hl_micro_alpha_paper" / "state.json")
     ma_rets, ma_rets_dt = _read_sleeve_tick_returns_with_dt(data_root / "hl_micro_alpha_paper" / "ticks.parquet")
     if ma_st:
         ma_pos = ma_st.get("positions") if isinstance(ma_st.get("positions"), dict) else {}
         ma_spos = ma_st.get("settlement_positions") if isinstance(ma_st.get("settlement_positions"), dict) else {}
-        ma_eq = max(_f(ma_st.get("equity_usd"), 100_000.0), 1.0)
-        ma_ntl = _f(ma_st.get("gross_notional_usd"), 0.0)
+        ma_eq = max(as_float(ma_st.get("equity_usd"), 100_000.0), 1.0)
+        ma_ntl = as_float(ma_st.get("gross_notional_usd"), 0.0)
         if ma_ntl <= 0.0 and (ma_pos or ma_spos):
             ma_ntl = sum(
-                max(0.0, _f(p.get("notional_usd")))
+                max(0.0, as_float(p.get("notional_usd")))
                 for p in ma_pos.values()
                 if isinstance(p, dict) and p.get("status") == "open"
             ) + sum(
-                max(0.0, _f(p.get("notional_usd")))
+                max(0.0, as_float(p.get("notional_usd")))
                 for p in ma_spos.values()
                 if isinstance(p, dict)
             )
         ma_dep = round(min(1.0, max(0.0, ma_ntl / ma_eq)), 6) if (ma_ntl > 0.0 or "gross_notional_usd" in ma_st) else (1.0 if (ma_pos or ma_spos) else 0.0)
         ma_signed_ntl = sum(
-            (1.0 if str(p.get("side") or "long").lower() == "long" else -1.0) * max(0.0, _f(p.get("notional_usd")))
+            (1.0 if str(p.get("side") or "long").lower() == "long" else -1.0) * max(0.0, as_float(p.get("notional_usd")))
             for p in ma_pos.values()
             if isinstance(p, dict) and p.get("status") == "open"
         ) + sum(
-            (1.0 if str(p.get("side") or "short").lower() == "long" else -1.0) * max(0.0, _f(p.get("notional_usd")))
+            (1.0 if str(p.get("side") or "short").lower() == "long" else -1.0) * max(0.0, as_float(p.get("notional_usd")))
             for p in ma_spos.values()
             if isinstance(p, dict)
         )
         out["micro_alpha_paper"] = {
             "active": True,
             "equity_usd": ma_eq,
-            "starting_capital_usd": _f(ma_st.get("starting_capital_usd"), 100_000.0),
-            "leverage": _f(ma_st.get("gross_leverage"), 1.0),
+            "starting_capital_usd": as_float(ma_st.get("starting_capital_usd"), 100_000.0),
+            "leverage": as_float(ma_st.get("gross_leverage"), 1.0),
             "net_exposure_frac": round(ma_signed_ntl / ma_eq, 6),
             "positions_count": len(ma_pos) + len(ma_spos),
-            "ticks": int(_f(ma_st.get("ticks_count", ma_st.get("ticks")), len(ma_rets))),
-            "last_tick_ms": _int_safe(ma_st.get("last_tick_ms", ma_st.get("observed_at_ms")), 0),
+            "ticks": int(as_float(ma_st.get("ticks_count", ma_st.get("ticks")), len(ma_rets))),
+            "last_tick_ms": as_int(ma_st.get("last_tick_ms", ma_st.get("observed_at_ms")), 0),
             "deployed_frac": ma_dep,
-            "closed_trades_count": _int_safe(ma_st.get("closed_trades_count", ma_st.get("closed_trades")), 0),
+            "closed_trades_count": as_int(ma_st.get("closed_trades_count", ma_st.get("closed_trades")), 0),
             "sharpe_ex_outliers": ma_st.get("sharpe_ex_outliers", ma_st.get("ex_outlier_sharpe")),
             "returns": ma_rets,
             "returns_dt_hours": ma_rets_dt,
@@ -1922,17 +1886,17 @@ def collect_desk_sleeve_metrics(
         }
 
     # 4e. Ultra-Liquid Cross-Sectional Alpha, Funding-Shock, US-Session/Vol-Surge, CLV-14 & Funding-VR Paper Sleeves
-    xs_st = _read_json(data_root / "hl_xsec_alpha_paper" / "state.json")
+    xs_st = read_json_safe(data_root / "hl_xsec_alpha_paper" / "state.json")
     xs_rets, xs_rets_dt = _read_sleeve_tick_returns_with_dt(data_root / "hl_xsec_alpha_paper" / "ticks.parquet")
-    xsfs_st = _read_json(data_root / "hl_xs_funding_shock_paper" / "state.json")
+    xsfs_st = read_json_safe(data_root / "hl_xs_funding_shock_paper" / "state.json")
     xsfs_rets, xsfs_rets_dt = _read_sleeve_tick_returns_with_dt(data_root / "hl_xs_funding_shock_paper" / "ticks.parquet")
-    xssv_st = _read_json(data_root / "hl_xs_session_vol_paper" / "state.json")
+    xssv_st = read_json_safe(data_root / "hl_xs_session_vol_paper" / "state.json")
     xssv_rets, xssv_rets_dt = _read_sleeve_tick_returns_with_dt(data_root / "hl_xs_session_vol_paper" / "ticks.parquet")
-    xsclv_st = _read_json(data_root / "hl_xs_clv_pressure_paper" / "state.json")
+    xsclv_st = read_json_safe(data_root / "hl_xs_clv_pressure_paper" / "state.json")
     xsclv_rets, xsclv_rets_dt = _read_sleeve_tick_returns_with_dt(data_root / "hl_xs_clv_pressure_paper" / "ticks.parquet")
-    xsfvr_st = _read_json(data_root / "hl_xs_funding_vr_paper" / "state.json")
+    xsfvr_st = read_json_safe(data_root / "hl_xs_funding_vr_paper" / "state.json")
     xsfvr_rets, xsfvr_rets_dt = _read_sleeve_tick_returns_with_dt(data_root / "hl_xs_funding_vr_paper" / "ticks.parquet")
-    pap_st = _read_json(data_root / "hl_promoted_alpha_pool_paper" / "state.json")
+    pap_st = read_json_safe(data_root / "hl_promoted_alpha_pool_paper" / "state.json")
     pap_ticks_path = data_root / "hl_promoted_alpha_pool_paper" / "ticks.parquet"
     pap_rets, pap_rets_dt = _read_sleeve_tick_returns_with_dt(pap_ticks_path)
     for xs_name, s_doc, s_rets, s_dts, venue_lbl in (
@@ -1945,28 +1909,28 @@ def collect_desk_sleeve_metrics(
     ):
         if s_doc:
             xs_pos = s_doc.get("positions") if isinstance(s_doc.get("positions"), dict) else {}
-            xs_eq = max(_f(s_doc.get("equity_usd"), 50_000.0), 1.0)
-            xs_locked = _f(s_doc.get("margin_locked_usd"), 0.0)
-            xs_ntl = _f(s_doc.get("gross_notional_usd"), 0.0)
+            xs_eq = max(as_float(s_doc.get("equity_usd"), 50_000.0), 1.0)
+            xs_locked = as_float(s_doc.get("margin_locked_usd"), 0.0)
+            xs_ntl = as_float(s_doc.get("gross_notional_usd"), 0.0)
             xs_dep = (
                 round(min(1.0, max(0.0, xs_locked / xs_eq)), 6)
                 if xs_locked > 0.0
                 else (round(min(1.0, max(0.0, (xs_ntl / 3.0) / xs_eq)), 6) if xs_ntl > 0.0 else 0.0)
             )
-            xs_swept = max(0.0, _f(s_doc.get("swept_treasury_usd"), 0.0))
+            xs_swept = max(0.0, as_float(s_doc.get("swept_treasury_usd"), 0.0))
             out[xs_name] = {
                 "active": True,
                 "equity_usd": xs_eq,
-                "starting_capital_usd": _f(s_doc.get("starting_capital_usd"), 50_000.0),
-                "leverage": _f(s_doc.get("gross_leverage"), 0.0),
-                "net_exposure_frac": round(_f(s_doc.get("net_dollar_exposure_usd"), 0.0) / xs_eq, 6),
-                "net_btc_beta": round(_f(s_doc.get("net_btc_beta"), 0.0), 4),
+                "starting_capital_usd": as_float(s_doc.get("starting_capital_usd"), 50_000.0),
+                "leverage": as_float(s_doc.get("gross_leverage"), 0.0),
+                "net_exposure_frac": round(as_float(s_doc.get("net_dollar_exposure_usd"), 0.0) / xs_eq, 6),
+                "net_btc_beta": round(as_float(s_doc.get("net_btc_beta"), 0.0), 4),
                 "positions_count": len(xs_pos),
                 "ticks": len(s_rets),
                 "deployed_frac": xs_dep,
                 "swept_share": round(min(1.0, max(0.0, xs_swept / xs_eq)), 6),
-                "reserve_apr_pct": round(_f(s_doc.get("reserve_apr_pct"), 0.0), 4),
-                "closed_trades_count": _int_safe(s_doc.get("closed_trades_count"), 0),
+                "reserve_apr_pct": round(as_float(s_doc.get("reserve_apr_pct"), 0.0), 4),
+                "closed_trades_count": as_int(s_doc.get("closed_trades_count"), 0),
                 "returns": s_rets,
                 "returns_dt_hours": s_dts,
                 "venue": venue_lbl,
@@ -1985,22 +1949,22 @@ def collect_desk_sleeve_metrics(
                 out[xs_name]["pool_integrity_errors"] = list(pool_view.get("integrity_errors") or [])
 
     # 5. Live HLP & Tier-0 Stable Lending Reserve benchmark APRs
-    ys = _read_json(data_root / "hl_hyperevm_yield_stack" / "snapshot.json")
+    ys = read_json_safe(data_root / "hl_hyperevm_yield_stack" / "snapshot.json")
     ys_inputs = (ys.get("inputs") or {}) if isinstance(ys, dict) else {}
 
     hlp_apr = default_hlp_apr_pct
-    if sp_st and _f(sp_st.get("hlp_apr_pct")) != 0.0:
-        hlp_apr = _f(sp_st.get("hlp_apr_pct"))
-    elif _f(ys_inputs.get("hlp_apr_pct")) != 0.0:
-        hlp_apr = _f(ys_inputs.get("hlp_apr_pct"))
+    if sp_st and as_float(sp_st.get("hlp_apr_pct")) != 0.0:
+        hlp_apr = as_float(sp_st.get("hlp_apr_pct"))
+    elif as_float(ys_inputs.get("hlp_apr_pct")) != 0.0:
+        hlp_apr = as_float(ys_inputs.get("hlp_apr_pct"))
     else:
-        fh = _read_json(data_root / "hl_frontier_history" / "latest_summary.json")
-        if fh and _f(fh.get("hlp_apr_pct")) != 0.0:
-            hlp_apr = _f(fh.get("hlp_apr_pct"))
+        fh = read_json_safe(data_root / "hl_frontier_history" / "latest_summary.json")
+        if fh and as_float(fh.get("hlp_apr_pct")) != 0.0:
+            hlp_apr = as_float(fh.get("hlp_apr_pct"))
         else:
-            oc = _read_json(data_root / "hl_onchain_events" / "latest_snapshot.json")
-            if oc and _f(oc.get("hlp_apr_pct")) != 0.0:
-                hlp_apr = _f(oc.get("hlp_apr_pct"))
+            oc = read_json_safe(data_root / "hl_onchain_events" / "latest_snapshot.json")
+            if oc and as_float(oc.get("hlp_apr_pct")) != 0.0:
+                hlp_apr = as_float(oc.get("hlp_apr_pct"))
 
     from hl_quant.hl_hyperevm_yield_stack import (
         is_allocatable_yield_stack_strategy,
@@ -2009,9 +1973,9 @@ def collect_desk_sleeve_metrics(
 
     tier0_candidates: list[float] = []
     cross_chain_tier0: list[float] = []
-    morpho_apy = _f(ys_inputs.get("morpho_feusd_apy_pct"))
+    morpho_apy = as_float(ys_inputs.get("morpho_feusd_apy_pct"))
     morpho_tvl = ys_inputs.get("morpho_feusd_tvl_usd")
-    if morpho_apy > 0.0 and (morpho_tvl is None or _f(morpho_tvl) >= tier0_lending_min_tvl_usd):
+    if morpho_apy > 0.0 and (morpho_tvl is None or as_float(morpho_tvl) >= tier0_lending_min_tvl_usd):
         tier0_candidates.append(min(25.0, morpho_apy))
     for apy_key, tvl_key in (
         ("hyperlend_usdc_apy_pct", "hyperlend_usdc_tvl_usd"),
@@ -2023,25 +1987,25 @@ def collect_desk_sleeve_metrics(
     ):
         if not is_tier0_lending_pool_eligible(ys_inputs, apy_key):
             continue
-        cand_apy = _f(ys_inputs.get(apy_key))
+        cand_apy = as_float(ys_inputs.get(apy_key))
         cand_tvl = ys_inputs.get(tvl_key)
-        if cand_apy > 0.0 and (cand_tvl is None or _f(cand_tvl) >= tier0_lending_min_tvl_usd):
+        if cand_apy > 0.0 and (cand_tvl is None or as_float(cand_tvl) >= tier0_lending_min_tvl_usd):
             tier0_candidates.append(min(25.0, cand_apy))
     for apy_key, tvl_key in (
         ("arb_morpho_gtusdgp_apy_pct", "arb_morpho_gtusdgp_tvl_usd"),
         ("eth_fluid_lite_usdc_apy_pct", "eth_fluid_lite_usdc_tvl_usd"),
     ):
-        cand_apy = _f(ys_inputs.get(apy_key))
+        cand_apy = as_float(ys_inputs.get(apy_key))
         cand_tvl = ys_inputs.get(tvl_key)
-        if cand_apy > 0.0 and (cand_tvl is None or _f(cand_tvl) >= max(tier0_lending_min_tvl_usd, 5_000_000.0)):
+        if cand_apy > 0.0 and (cand_tvl is None or as_float(cand_tvl) >= max(tier0_lending_min_tvl_usd, 5_000_000.0)):
             cross_chain_tier0.append(min(25.0, cand_apy))
 
     # HyperEVM Yield Stack health & net APR (gated by hl_hyperevm_defi peg & frontier_persistence LTV/health)
-    evm_snap = _read_json(data_root / "hl_hyperevm_defi" / "snapshot.json") or {}
+    evm_snap = read_json_safe(data_root / "hl_hyperevm_defi" / "snapshot.json") or {}
     if not tier0_candidates and evm_snap:
         # Fallback to hl_hyperevm_defi/snapshot.json (matching hl_payback.resolve_live_reserve_benchmark_apr)
         for key in ("tier0_lending_apr_pct", "tier0_apr_pct", "best_stable_lending_apr_pct", "stable_lending_apr_pct"):
-            val = _f(evm_snap.get(key))
+            val = as_float(evm_snap.get(key))
             if val > 0.0:
                 tier0_candidates.append(min(25.0, val))
         evm_inputs = evm_snap.get("inputs") if isinstance(evm_snap.get("inputs"), dict) else evm_snap
@@ -2055,9 +2019,9 @@ def collect_desk_sleeve_metrics(
         ):
             if not is_tier0_lending_pool_eligible(evm_inputs, apy_key):
                 continue
-            cand_apy = _f(evm_inputs.get(apy_key))
+            cand_apy = as_float(evm_inputs.get(apy_key))
             cand_tvl = evm_inputs.get(tvl_key)
-            if cand_apy > 0.0 and (cand_tvl is None or _f(cand_tvl) >= tier0_lending_min_tvl_usd):
+            if cand_apy > 0.0 and (cand_tvl is None or as_float(cand_tvl) >= tier0_lending_min_tvl_usd):
                 tier0_candidates.append(min(25.0, cand_apy))
     if cross_chain_tier0:
         # Diversified top-3 average across HyperEVM + vetted L2/Mainnet T+0 pools (50% HyperEVM / 50% cross-chain mix)
@@ -2066,9 +2030,9 @@ def collect_desk_sleeve_metrics(
         tier0_apr = sum(top_pools) / len(top_pools)
     else:
         tier0_apr = max(tier0_candidates) if tier0_candidates else default_tier0_lending_apr_pct
-    fh_snap = _read_json(data_root / "hl_frontier_history" / "latest_summary.json") or {}
+    fh_snap = read_json_safe(data_root / "hl_frontier_history" / "latest_summary.json") or {}
     evm_chain = (evm_snap.get("chain") or {}) if isinstance(evm_snap.get("chain"), dict) else evm_snap
-    peg_disc_bps = abs(_f(evm_chain.get("usdt0_peg_discount_bps"), 0.0))
+    peg_disc_bps = abs(as_float(evm_chain.get("usdt0_peg_discount_bps"), 0.0))
     peg_healthy = peg_disc_bps <= 50.0
     if evm_snap.get("peg_healthy") is False or fh_snap.get("peg_healthy") is False or fh_snap.get("evm_healthy") is False or fh_snap.get("ltv_breach") is True:
         peg_healthy = False
@@ -2076,14 +2040,14 @@ def collect_desk_sleeve_metrics(
         s for s in ((ys.get("strategies") or []) if isinstance(ys, dict) else [])
         if isinstance(s, dict)
         and is_allocatable_yield_stack_strategy(s)
-        and _f(s.get("net_deposit_apr_pct"), 0.0) > 0.0
-        and (s.get("liq_buffer_pct") is None or _f(s.get("liq_buffer_pct"), 0.0) >= 20.0)
+        and as_float(s.get("net_deposit_apr_pct"), 0.0) > 0.0
+        and (s.get("liq_buffer_pct") is None or as_float(s.get("liq_buffer_pct"), 0.0) >= 20.0)
     ]
-    ys_apr = max((_f(s.get("net_deposit_apr_pct")) for s in ys_strategies), default=0.0)
+    ys_apr = max((as_float(s.get("net_deposit_apr_pct")) for s in ys_strategies), default=0.0)
     ys_protocol_aprs: dict[str, float] = {}
     for _ys_row in ys_strategies:
         _ys_name = str(_ys_row.get("name") or "").strip().lower()
-        _ys_row_apr = _f(_ys_row.get("net_deposit_apr_pct"), 0.0)
+        _ys_row_apr = as_float(_ys_row.get("net_deposit_apr_pct"), 0.0)
         _explicit_group = str(_ys_row.get("issuer_group") or "").strip().lower()
         if _explicit_group:
             _proto_key = _explicit_group
@@ -2124,8 +2088,8 @@ def collect_desk_sleeve_metrics(
         "yield_stack_healthy": ys_healthy,
         "yield_stack_protocol_count": len(ys_protocol_aprs),
         "yield_stack_protocol_aprs": {k: round(v, 4) for k, v in ys_protocol_aprs.items()},
-        "live_hyperliquid_earn_usdc_apy_pct": round(_f(ys_inputs.get("hyperliquid_earn_usdc_apy_pct"), 0.0), 4),
-        "live_susde_apr_pct": round(_f(ys_inputs.get("susde_live_apr_pct"), 0.0), 4),
+        "live_hyperliquid_earn_usdc_apy_pct": round(as_float(ys_inputs.get("hyperliquid_earn_usdc_apy_pct"), 0.0), 4),
+        "live_susde_apr_pct": round(as_float(ys_inputs.get("susde_live_apr_pct"), 0.0), 4),
         "leverage": 1.0,
         "deployed_frac": 1.0,
         "returns": [],
@@ -2178,13 +2142,13 @@ def collect_desk_sleeve_metrics(
             continue
         tick_dd = _read_sleeve_trailing_dd_pct(t_path)
         s_doc = _state_docs_by_sleeve.get(s_name)
-        state_dd = _f(s_doc.get("trailing_dd_pct"), 0.0) if isinstance(s_doc, dict) else 0.0
-        out[s_name]["trailing_dd_pct"] = max(_f(out[s_name].get("trailing_dd_pct"), 0.0), tick_dd, state_dd)
+        state_dd = as_float(s_doc.get("trailing_dd_pct"), 0.0) if isinstance(s_doc, dict) else 0.0
+        out[s_name]["trailing_dd_pct"] = max(as_float(out[s_name].get("trailing_dd_pct"), 0.0), tick_dd, state_dd)
         epoch_eq = _read_sleeve_epoch_start_equity_usd(t_path)
         if epoch_eq is not None and epoch_eq > 0.0:
             out[s_name]["epoch_start_equity_usd"] = round(epoch_eq, 4)
         if isinstance(s_doc, dict):
-            s_eq_cur = max(_f(out[s_name].get("equity_usd"), _f(s_doc.get("equity_usd"), 0.0)), 0.0)
+            s_eq_cur = max(as_float(out[s_name].get("equity_usd"), as_float(s_doc.get("equity_usd"), 0.0)), 0.0)
             s_swept_cur = _swept_usd(s_doc)
             if "swept_treasury_usd" not in out[s_name]:
                 out[s_name]["swept_treasury_usd"] = round(s_swept_cur, 2)
@@ -2193,21 +2157,21 @@ def collect_desk_sleeve_metrics(
             )
             res_apr_s = max(
                 0.0,
-                _f(s_doc.get("reserve_apr_pct"), 0.0),
-                _f(s_doc.get("treasury_lending_apr_pct"), 0.0),
-                _f(s_doc.get("idle_cash_lending_apr_pct"), 0.0),
+                as_float(s_doc.get("reserve_apr_pct"), 0.0),
+                as_float(s_doc.get("treasury_lending_apr_pct"), 0.0),
+                as_float(s_doc.get("idle_cash_lending_apr_pct"), 0.0),
             )
             out[s_name]["reserve_apr_pct"] = round(res_apr_s, 4)
             out[s_name]["cum_idle_yield_usd"] = round(
                 max(
                     0.0,
-                    _f(s_doc.get("cum_idle_yield_usd"), 0.0),
-                    _f(s_doc.get("cum_tier0_lending_yield_usd"), 0.0),
-                    _f(s_doc.get("idle_cash_yield_usd"), 0.0),
+                    as_float(s_doc.get("cum_idle_yield_usd"), 0.0),
+                    as_float(s_doc.get("cum_tier0_lending_yield_usd"), 0.0),
+                    as_float(s_doc.get("idle_cash_yield_usd"), 0.0),
                 ),
                 6,
             )
-            out[s_name]["closed_pairs_count"] = _int_safe(
+            out[s_name]["closed_pairs_count"] = as_int(
                 s_doc.get(
                     "closed_pairs_count",
                     s_doc.get("closed_trades_count", s_doc.get("closed_positions_count")),
@@ -2216,7 +2180,7 @@ def collect_desk_sleeve_metrics(
             )
             raw_paid_cnt = s_doc.get("payback_achieved_count", s_doc.get("paid_back_count"))
             out[s_name]["payback_achieved_count"] = (
-                _int_safe(raw_paid_cnt, 0) if raw_paid_cnt is not None else None
+                as_int(raw_paid_cnt, 0) if raw_paid_cnt is not None else None
             )
         daily_rets, days_tracked, elapsed_days = _read_sleeve_daily_returns_and_days(t_path)
         out[s_name].setdefault("daily_returns", daily_rets)
@@ -2249,24 +2213,24 @@ def collect_desk_sleeve_metrics(
                             _pos_map = s_doc.get("positions") if isinstance(s_doc.get("positions"), dict) else {}
                             _open_post_t0 = 0.0
                             for _pv in _pos_map.values():
-                                if isinstance(_pv, dict) and _f(_pv.get("opened_ms"), 0.0) > _t0_ms:
-                                    _open_post_t0 += abs(_f(_pv.get("cum_cost_usd"), _f(_pv.get("entry_cost_usd"), 0.0)))
+                                if isinstance(_pv, dict) and as_float(_pv.get("opened_ms"), 0.0) > _t0_ms:
+                                    _open_post_t0 += abs(as_float(_pv.get("cum_cost_usd"), as_float(_pv.get("entry_cost_usd"), 0.0)))
                             _churn_costs = max(0.0, _post_costs - _open_post_t0)
                             _daily_fee_burn = _churn_costs / _el_d
                             _earned_carry = (
-                                max(0.0, _f(s_doc.get("cum_funding_usd"), 0.0))
+                                max(0.0, as_float(s_doc.get("cum_funding_usd"), 0.0))
                                 + max(
                                     0.0,
-                                    _f(s_doc.get("cum_idle_yield_usd"), 0.0),
-                                    _f(s_doc.get("cum_tier0_lending_yield_usd"), 0.0),
-                                    _f(s_doc.get("idle_cash_yield_usd"), 0.0),
+                                    as_float(s_doc.get("cum_idle_yield_usd"), 0.0),
+                                    as_float(s_doc.get("cum_tier0_lending_yield_usd"), 0.0),
+                                    as_float(s_doc.get("idle_cash_yield_usd"), 0.0),
                                 )
-                                + max(0.0, _f(s_doc.get("cum_hlp_yield_usd"), 0.0))
-                                + max(0.0, _f(s_doc.get("cum_collateral_yield_usd"), 0.0))
+                                + max(0.0, as_float(s_doc.get("cum_hlp_yield_usd"), 0.0))
+                                + max(0.0, as_float(s_doc.get("cum_collateral_yield_usd"), 0.0))
                             )
-                            _eq_basis = max(_f(out[s_name].get("equity_usd"), _f(s_doc.get("equity_usd"), 100_000.0)), 1.0)
+                            _eq_basis = max(as_float(out[s_name].get("equity_usd"), as_float(s_doc.get("equity_usd"), 100_000.0)), 1.0)
                             if out[s_name].get("apr_pct") is not None:
-                                _daily_carry = (max(0.0, _f(out[s_name].get("apr_pct"), 0.0)) / 100.0) * _eq_basis / 365.0
+                                _daily_carry = (max(0.0, as_float(out[s_name].get("apr_pct"), 0.0)) / 100.0) * _eq_basis / 365.0
                             else:
                                 _daily_carry = _earned_carry / _el_d
                             _churn_warn = _daily_fee_burn > max(0.05, _daily_carry)
@@ -2300,12 +2264,12 @@ def _is_14d_track_confirmed(
     """Return True if ``name`` has confirmed the 14-day track record / Mainnet Go-Live Gate."""
     if cfg.enforce_readiness_caps and str(info.get("readiness_tier") or "").strip().lower() == "observation":
         return False
-    if cfg.enable_sleeve_dd_brake and _f(info.get("trailing_dd_pct")) >= cfg.sleeve_dd_stop_pct:
+    if cfg.enable_sleeve_dd_brake and as_float(info.get("trailing_dd_pct")) >= cfg.sleeve_dd_stop_pct:
         return False
     if info.get("go_live_gate_passed") is not None:
         return bool(info["go_live_gate_passed"])
     has_explicit_days = info.get("days_tracked") is not None or info.get("confirmed_track_days") is not None
-    days = _f(info.get("days_tracked"), _f(info.get("confirmed_track_days"), 0.0))
+    days = as_float(info.get("days_tracked"), as_float(info.get("confirmed_track_days"), 0.0))
     gate = go_live_gate if isinstance(go_live_gate, dict) else info.get("go_live_gate")
     if isinstance(gate, dict):
         if gate.get("ready_for_mainnet") is False:
@@ -2326,9 +2290,9 @@ def _is_micro_alpha_statistically_proven(
     if not isinstance(info, dict) or not info:
         return False
     closed_trades = max(
-        _int_safe(info.get("closed_trades"), 0),
-        _int_safe(info.get("closed_trades_count"), 0),
-        _int_safe(info.get("closed_pairs_count"), 0),
+        as_int(info.get("closed_trades"), 0),
+        as_int(info.get("closed_trades_count"), 0),
+        as_int(info.get("closed_pairs_count"), 0),
     )
     if closed_trades < int(cfg.micro_alpha_min_closed_trades):
         return False
@@ -2336,10 +2300,10 @@ def _is_micro_alpha_statistically_proven(
     if raw_ex_sh is None:
         raw_ex_sh = info.get("ex_outlier_sharpe")
     if raw_ex_sh is not None:
-        ex_sh = _f(raw_ex_sh, float("nan"))
+        ex_sh = as_float(raw_ex_sh, float("nan"))
         return math.isfinite(ex_sh) and ex_sh >= float(cfg.micro_alpha_min_ex_outlier_sharpe)
     rets = [
-        _f(r, 0.0)
+        as_float(r, 0.0)
         for r in (info.get("returns") or [])
         if isinstance(r, (int, float)) and math.isfinite(float(r))
     ]
@@ -2361,11 +2325,11 @@ def _extract_readiness_meta(s_info: dict[str, Any]) -> tuple[float | None, str, 
     rd = s_info.get("readiness") if isinstance(s_info.get("readiness"), dict) else {}
     rc: float | None = None
     if rd.get("recommended_cap_weight_pct") is not None:
-        rc = max(0.0, _f(rd.get("recommended_cap_weight_pct"), 0.0) / 100.0)
+        rc = max(0.0, as_float(rd.get("recommended_cap_weight_pct"), 0.0) / 100.0)
     elif s_info.get("readiness_cap_weight") is not None:
-        rc = max(0.0, _f(s_info.get("readiness_cap_weight"), 0.0))
+        rc = max(0.0, as_float(s_info.get("readiness_cap_weight"), 0.0))
     elif s_info.get("recommended_cap_weight_pct") is not None:
-        rc = max(0.0, _f(s_info.get("recommended_cap_weight_pct"), 0.0) / 100.0)
+        rc = max(0.0, as_float(s_info.get("recommended_cap_weight_pct"), 0.0) / 100.0)
     tier_lc = str(rd.get("tier") or s_info.get("readiness_tier") or "").strip().lower()
     has_meta = (rc is not None) or bool(tier_lc)
     return rc, tier_lc, has_meta
@@ -2378,8 +2342,8 @@ def _is_negative_itd_observation_sleeve(s_info: dict[str, Any] | None) -> bool:
     rc_v, tier_lc, _has_rd = _extract_readiness_meta(s_info)
     if tier_lc != "observation" and not (rc_v is not None and float(rc_v) <= 0.0):
         return False
-    st_v = _sleeve_health_baseline_equity_usd(s_info, _f(s_info.get("starting_capital_usd"), 0.0))
-    eq_v = _f(s_info.get("equity_usd"), st_v)
+    st_v = _sleeve_health_baseline_equity_usd(s_info, as_float(s_info.get("starting_capital_usd"), 0.0))
+    eq_v = as_float(s_info.get("equity_usd"), st_v)
     return st_v > 0.0 and eq_v < st_v
 
 
@@ -2394,17 +2358,17 @@ def _is_boros_sandbox_eligible(info: dict[str, Any] | None, cfg: AutopilotConfig
         return False
     if cfg.boros_sandbox_weight_cap <= 0.0 or cfg.boros_sandbox_min_open_positions <= 0:
         return False
-    b_start = _sleeve_health_baseline_equity_usd(info, _f(info.get("starting_capital_usd"), 0.0))
-    b_eq = _f(info.get("equity_usd"), 0.0)
+    b_start = _sleeve_health_baseline_equity_usd(info, as_float(info.get("starting_capital_usd"), 0.0))
+    b_eq = as_float(info.get("equity_usd"), 0.0)
     if b_start > 0.0 and b_eq < b_start:
         return False
-    if _f(info.get("trailing_dd_pct"), 0.0) >= cfg.sleeve_dd_stop_pct:
+    if as_float(info.get("trailing_dd_pct"), 0.0) >= cfg.sleeve_dd_stop_pct:
         return False
-    pos_cnt = _int_safe(info.get("positions_count"), _int_safe(info.get("positions"), 0))
-    locked_cnt = _int_safe(info.get("locked_roe_positions_count"), pos_cnt)
+    pos_cnt = as_int(info.get("positions_count"), as_int(info.get("positions"), 0))
+    locked_cnt = as_int(info.get("locked_roe_positions_count"), pos_cnt)
     if min(pos_cnt, locked_cnt) < cfg.boros_sandbox_min_open_positions:
         return False
-    exp_roe = _f(info.get("expected_roe_pct"), _f(info.get("apr_pct"), 0.0))
+    exp_roe = as_float(info.get("expected_roe_pct"), as_float(info.get("apr_pct"), 0.0))
     return exp_roe > 0.0
 
 
@@ -2463,10 +2427,10 @@ def _compute_sleeve_hard_cap(
         base_cap = min(base_cap, cfg.max_mm_sleeve_weight)
     elif name == "boros_paper":
         b_info_cap = sleeves.get("boros_paper") or {}
-        b_closed_cap = _int_safe(b_info_cap.get("closed_pairs_count", b_info_cap.get("closed_trades_count")), 0)
-        b_eq_cap = _f(b_info_cap.get("equity_usd"), 0.0)
+        b_closed_cap = as_int(b_info_cap.get("closed_pairs_count", b_info_cap.get("closed_trades_count")), 0)
+        b_eq_cap = as_float(b_info_cap.get("equity_usd"), 0.0)
         b_start_cap = _sleeve_graduation_baseline_equity_usd(
-            b_info_cap, _f(b_info_cap.get("starting_capital_usd"), 0.0)
+            b_info_cap, as_float(b_info_cap.get("starting_capital_usd"), 0.0)
         )
         b_full_proven_cap = (
             cfg.boros_min_closed_trades <= 0
@@ -2522,7 +2486,7 @@ def _compute_sleeve_hard_cap(
                 and cfg.enforce_readiness_caps
                 and cfg.enable_go_live_gate_scaling
                 and not _is_negative_itd_observation_sleeve(s_info)
-                and (int(_f(s_info.get("positions_count"))) > 0 or _f(s_info.get("equity_usd")) > _f(s_info.get("starting_capital_usd"), 1e18))
+                and (int(as_float(s_info.get("positions_count"))) > 0 or as_float(s_info.get("equity_usd")) > as_float(s_info.get("starting_capital_usd"), 1e18))
             ):
                 if eff_rc <= 0.0:
                     # Do not zero out an active profitable Stat-Arb sleeve solely due to <7d age ("observation");
@@ -2534,7 +2498,7 @@ def _compute_sleeve_hard_cap(
                     )
                 elif (
                     cfg.stat_arb_pre_gate_cap_weight > eff_rc
-                    and _f(s_info.get("trailing_dd_pct")) < cfg.sleeve_dd_stop_pct
+                    and as_float(s_info.get("trailing_dd_pct")) < cfg.sleeve_dd_stop_pct
                 ):
                     # When production explicitly configures stat_arb_pre_gate_cap_weight above the generic 10%
                     # Sandbox cap (e.g. 20%), do not downgrade a profitable active Stat-Arb sleeve upon promotion
@@ -2561,8 +2525,8 @@ def _compute_sleeve_hard_cap(
                     name == "micro_alpha_paper"
                     and cfg.min_micro_alpha_weight > 0.0
                     and cfg.enable_go_live_gate_scaling
-                    and _f(s_info.get("trailing_dd_pct")) < cfg.sleeve_dd_stop_pct
-                    and _f(s_info.get("equity_usd"), 0.0) >= _sleeve_health_baseline_equity_usd(s_info, 1e18) * 0.98
+                    and as_float(s_info.get("trailing_dd_pct")) < cfg.sleeve_dd_stop_pct
+                    and as_float(s_info.get("equity_usd"), 0.0) >= _sleeve_health_baseline_equity_usd(s_info, 1e18) * 0.98
                 ):
                     target_ma_cap = cfg.micro_alpha_post_gate_cap_weight if ma_confirmed else max(
                         cfg.min_micro_alpha_weight, cfg.micro_alpha_pre_gate_cap_weight
@@ -2572,8 +2536,8 @@ def _compute_sleeve_hard_cap(
                 elif (
                     name == "cex_dex_paper"
                     and cfg.min_healthy_cex_dex_weight > 0.0
-                    and _f(s_info.get("trailing_dd_pct")) < cfg.sleeve_dd_stop_pct
-                    and _f(s_info.get("equity_usd"), 0.0) >= _sleeve_health_baseline_equity_usd(s_info, 1e18) * 0.99
+                    and as_float(s_info.get("trailing_dd_pct")) < cfg.sleeve_dd_stop_pct
+                    and as_float(s_info.get("equity_usd"), 0.0) >= _sleeve_health_baseline_equity_usd(s_info, 1e18) * 0.99
                 ):
                     target_cx_cap = min(cfg.min_healthy_cex_dex_weight, cfg.max_single_sleeve_weight)
                     if eff_rc < target_cx_cap:
@@ -2581,8 +2545,8 @@ def _compute_sleeve_hard_cap(
                 elif (
                     name == "cross_dex_paper"
                     and cfg.min_healthy_cross_dex_weight > 0.0
-                    and _f(s_info.get("trailing_dd_pct")) < cfg.sleeve_dd_stop_pct
-                    and _f(s_info.get("equity_usd"), 0.0) >= _sleeve_health_baseline_equity_usd(s_info, 1e18) * 0.99
+                    and as_float(s_info.get("trailing_dd_pct")) < cfg.sleeve_dd_stop_pct
+                    and as_float(s_info.get("equity_usd"), 0.0) >= _sleeve_health_baseline_equity_usd(s_info, 1e18) * 0.99
                 ):
                     target_cd_cap = min(cfg.min_healthy_cross_dex_weight, cfg.max_single_sleeve_weight)
                     if eff_rc < target_cd_cap:
@@ -2590,8 +2554,8 @@ def _compute_sleeve_hard_cap(
                 elif (
                     name == "xsec_alpha_paper"
                     and cfg.min_xsec_alpha_weight > 0.0
-                    and _f(s_info.get("trailing_dd_pct")) < cfg.sleeve_dd_stop_pct
-                    and _f(s_info.get("equity_usd"), 0.0) >= _sleeve_health_baseline_equity_usd(s_info, 1e18) * 0.98
+                    and as_float(s_info.get("trailing_dd_pct")) < cfg.sleeve_dd_stop_pct
+                    and as_float(s_info.get("equity_usd"), 0.0) >= _sleeve_health_baseline_equity_usd(s_info, 1e18) * 0.98
                 ):
                     target_xs_cap = min(cfg.min_xsec_alpha_weight, cfg.max_xsec_alpha_weight, cfg.max_single_sleeve_weight)
                     if eff_rc < target_xs_cap:
@@ -2599,8 +2563,8 @@ def _compute_sleeve_hard_cap(
                 elif (
                     name == "xs_funding_shock_paper"
                     and cfg.min_xs_funding_shock_weight > 0.0
-                    and _f(s_info.get("trailing_dd_pct")) < cfg.sleeve_dd_stop_pct
-                    and _f(s_info.get("equity_usd"), 0.0) >= _sleeve_health_baseline_equity_usd(s_info, 1e18) * 0.98
+                    and as_float(s_info.get("trailing_dd_pct")) < cfg.sleeve_dd_stop_pct
+                    and as_float(s_info.get("equity_usd"), 0.0) >= _sleeve_health_baseline_equity_usd(s_info, 1e18) * 0.98
                 ):
                     target_fs_cap = min(
                         cfg.min_xs_funding_shock_weight, cfg.max_xs_funding_shock_weight, cfg.max_single_sleeve_weight
@@ -2610,8 +2574,8 @@ def _compute_sleeve_hard_cap(
                 elif (
                     name == "xs_session_vol_paper"
                     and cfg.min_xs_session_vol_weight > 0.0
-                    and _f(s_info.get("trailing_dd_pct")) < cfg.sleeve_dd_stop_pct
-                    and _f(s_info.get("equity_usd"), 0.0) >= _sleeve_health_baseline_equity_usd(s_info, 1e18) * 0.98
+                    and as_float(s_info.get("trailing_dd_pct")) < cfg.sleeve_dd_stop_pct
+                    and as_float(s_info.get("equity_usd"), 0.0) >= _sleeve_health_baseline_equity_usd(s_info, 1e18) * 0.98
                 ):
                     target_sv_cap = min(
                         cfg.min_xs_session_vol_weight, cfg.max_xs_session_vol_weight, cfg.max_single_sleeve_weight
@@ -2621,8 +2585,8 @@ def _compute_sleeve_hard_cap(
                 elif (
                     name == "xs_clv_pressure_paper"
                     and cfg.min_xs_clv_pressure_weight > 0.0
-                    and _f(s_info.get("trailing_dd_pct")) < cfg.sleeve_dd_stop_pct
-                    and _f(s_info.get("equity_usd"), 0.0) >= _sleeve_health_baseline_equity_usd(s_info, 1e18) * 0.98
+                    and as_float(s_info.get("trailing_dd_pct")) < cfg.sleeve_dd_stop_pct
+                    and as_float(s_info.get("equity_usd"), 0.0) >= _sleeve_health_baseline_equity_usd(s_info, 1e18) * 0.98
                 ):
                     target_clv_cap = min(
                         cfg.min_xs_clv_pressure_weight, cfg.max_xs_clv_pressure_weight, cfg.max_single_sleeve_weight
@@ -2632,8 +2596,8 @@ def _compute_sleeve_hard_cap(
                 elif (
                     name == "xs_funding_vr_paper"
                     and cfg.min_xs_funding_vr_weight > 0.0
-                    and _f(s_info.get("trailing_dd_pct")) < cfg.sleeve_dd_stop_pct
-                    and _f(s_info.get("equity_usd"), 0.0) >= _sleeve_health_baseline_equity_usd(s_info, 1e18) * 0.98
+                    and as_float(s_info.get("trailing_dd_pct")) < cfg.sleeve_dd_stop_pct
+                    and as_float(s_info.get("equity_usd"), 0.0) >= _sleeve_health_baseline_equity_usd(s_info, 1e18) * 0.98
                 ):
                     target_fvr_cap = min(
                         cfg.min_xs_funding_vr_weight, cfg.max_xs_funding_vr_weight, cfg.max_single_sleeve_weight
@@ -2677,7 +2641,7 @@ def _compute_sleeve_hard_cap(
             ma_floor_ceiling = min(ma_floor_ceiling, readiness_cap_applied)
         base_cap = max(base_cap, min(eff_ma_floor, ma_floor_ceiling))
     if cfg.enable_sleeve_dd_brake:
-        dd = _f((sleeves.get(name) or {}).get("trailing_dd_pct"))
+        dd = as_float((sleeves.get(name) or {}).get("trailing_dd_pct"))
         if dd >= cfg.sleeve_dd_stop_pct:
             base_cap = 0.0
         elif dd >= cfg.sleeve_dd_warn_pct:
@@ -2705,12 +2669,12 @@ def _yield_stack_qualifying_protocols(cfg: AutopilotConfig, t0_info: dict[str, A
     proto_aprs = t0_info.get("yield_stack_protocol_aprs")
     if not isinstance(proto_aprs, dict) or not proto_aprs:
         return []
-    t0_apr = _f(t0_info.get("apr_pct"), cfg.default_tier0_lending_apr_pct)
+    t0_apr = as_float(t0_info.get("apr_pct"), cfg.default_tier0_lending_apr_pct)
     min_apr = max(float(cfg.yield_stack_min_apr_pct), t0_apr)
     qual = [
-        (str(proto), _f(apr_v, 0.0))
+        (str(proto), as_float(apr_v, 0.0))
         for proto, apr_v in proto_aprs.items()
-        if str(proto).strip() and _f(apr_v, 0.0) > min_apr
+        if str(proto).strip() and as_float(apr_v, 0.0) > min_apr
     ]
     qual.sort(key=lambda kv: (-kv[1], kv[0]))
     return qual
@@ -2745,7 +2709,7 @@ def _compute_yield_stack_blended_apr(
     ``<= 0.05`` for credit-backed buckets like ``usdai``), preventing 100% single-protocol
     concentration even when total Yield Stack weight is partially ramped.
     """
-    fallback_apr = _f(t0_info.get("yield_stack_apr_pct"), 0.0)
+    fallback_apr = as_float(t0_info.get("yield_stack_apr_pct"), 0.0)
     proto_aprs = t0_info.get("yield_stack_protocol_aprs")
     w_tot = max(0.0, float(alloc_weight))
     if not isinstance(proto_aprs, dict) or not proto_aprs or w_tot <= 1e-9:
@@ -2753,7 +2717,7 @@ def _compute_yield_stack_blended_apr(
     single_cap = max(0.0, min(float(cfg.max_yield_stack_weight), float(cfg.max_single_protocol_yield_stack_weight)))
     if single_cap <= 1e-9:
         return 0.0, {}
-    t0_apr = _f(t0_info.get("apr_pct"), cfg.default_tier0_lending_apr_pct)
+    t0_apr = as_float(t0_info.get("apr_pct"), cfg.default_tier0_lending_apr_pct)
     qual = _yield_stack_qualifying_protocols(cfg, t0_info)
     if not qual:
         return round(t0_apr, 4), {}
@@ -2811,7 +2775,7 @@ def _enforce_post_ewma_hard_caps(
     ma_confirmed = _is_14d_track_confirmed(
         "micro_alpha_paper", sleeves.get("micro_alpha_paper") or {}, cfg=cfg, go_live_gate=eff_gate
     )
-    out = {k: max(0.0, _f(v, 0.0)) for k, v in weights.items()}
+    out = {k: max(0.0, as_float(v, 0.0)) for k, v in weights.items()}
     reserve_excess = 0.0
     non_sleeve_keys = {
         "tier0_lending_reserve",
@@ -2823,9 +2787,9 @@ def _enforce_post_ewma_hard_caps(
     eff_cusum: dict[str, float] = {}
     if cusum_budget_scales is not None:
         eff_cusum = {
-            str(k): max(0.0, min(1.0, _f(v, 1.0)))
+            str(k): max(0.0, min(1.0, as_float(v, 1.0)))
             for k, v in cusum_budget_scales.items()
-            if _f(v, 1.0) < 1.0 - 1e-9
+            if as_float(v, 1.0) < 1.0 - 1e-9
         }
     elif _resolve_cusum_alpha_brake(cfg, None):
         for k in out:
@@ -2854,7 +2818,7 @@ def _enforce_post_ewma_hard_caps(
         for fk, fv in floors.items():
             if fk in non_sleeve_keys:
                 continue
-            fl_val = min(max(0.0, _f(fv, 0.0)), _eff_cap(fk))
+            fl_val = min(max(0.0, as_float(fv, 0.0)), _eff_cap(fk))
             if fl_val > 1e-9:
                 eff_floors[fk] = fl_val
 
@@ -2885,8 +2849,8 @@ def _enforce_post_ewma_hard_caps(
     if "hyperevm_yield_stack" in out:
         t0_info_ew = sleeves.get("tier0_lending_reserve") or {}
         ys_healthy_ew = bool(t0_info_ew.get("yield_stack_healthy", False))
-        ys_apr_ew = _f(t0_info_ew.get("yield_stack_apr_pct"), 0.0)
-        t0_apr_ew = _f(t0_info_ew.get("apr_pct"), cfg.default_tier0_lending_apr_pct)
+        ys_apr_ew = as_float(t0_info_ew.get("yield_stack_apr_pct"), 0.0)
+        t0_apr_ew = as_float(t0_info_ew.get("apr_pct"), cfg.default_tier0_lending_apr_pct)
         eff_ys_cap = (
             _effective_yield_stack_cap(cfg, t0_info_ew)
             if (not cfg.enable_dynamic_reserve_yield_floor or (ys_healthy_ew and ys_apr_ew > max(cfg.yield_stack_min_apr_pct, t0_apr_ew)))
@@ -2910,7 +2874,7 @@ def _enforce_post_ewma_hard_caps(
         t0_min_ew = max(0.0, float(cfg.min_tier0_reserve_weight))
         if cfg.min_lookthrough_tier0_weight > 0.0:
             child_sw = sum(
-                max(0.0, out.get(sk, 0.0)) * max(0.0, min(1.0, _f((sleeves.get(sk) or {}).get("swept_share"), 0.0)))
+                max(0.0, out.get(sk, 0.0)) * max(0.0, min(1.0, as_float((sleeves.get(sk) or {}).get("swept_share"), 0.0)))
                 for sk in out
                 if sk not in non_sleeve_keys
             )
@@ -3108,8 +3072,8 @@ def _compute_realized_portfolio_ann_vol_pct(
             ng_v = rec.get("nav_guard_triggered")
             if pd.notna(ng_v) and bool(ng_v):
                 continue
-        t_ms = _int_safe(rec.get("tick_ms"), 0)
-        eq_v = _f(rec.get("equity_usd"), 0.0)
+        t_ms = as_int(rec.get("tick_ms"), 0)
+        eq_v = as_float(rec.get("equity_usd"), 0.0)
         if cutoff_ms <= t_ms < int(now_ms) and eq_v > 0.0 and math.isfinite(eq_v):
             rows.append((t_ms, eq_v))
     rows.append((int(now_ms), float(cur_equity_usd)))
@@ -3195,7 +3159,7 @@ def _evaluate_portable_alpha_overlay_metrics(
         compute_yield_collateral_layer,
     )
 
-    nav = max(_f(portfolio_nav_usd, 0.0), 1.0)
+    nav = max(as_float(portfolio_nav_usd, 0.0), 1.0)
     yc_cfg = (
         yield_collat_cfg
         if isinstance(yield_collat_cfg, YieldCollateralConfig)
@@ -3207,20 +3171,20 @@ def _evaluate_portable_alpha_overlay_metrics(
         )
     )
     phys_w: dict[str, float] = {
-        str(k): max(0.0, _f(v)) / nav for k, v in alloc_usd.items() if _f(v) > 0.0
+        str(k): max(0.0, as_float(v)) / nav for k, v in alloc_usd.items() if as_float(v) > 0.0
     }
     ov_u: dict[str, float] = {
-        str(k): round(max(0.0, _f(v)), 2)
+        str(k): round(max(0.0, as_float(v)), 2)
         for k, v in (overlay_usd or {}).items()
-        if round(max(0.0, _f(v)), 2) > 0.0
+        if round(max(0.0, as_float(v)), 2) > 0.0
     }
     ov_w: dict[str, float] = {k: u / nav for k, u in ov_u.items()}
 
     def _sleeve_margin_frac(s_name: str, *, conservative_for_overlay: bool = False) -> float:
         info = sleeves.get(s_name) or {}
         if s_name == "crisis_cta":
-            return max(0.0, min(1.0, 1.0 - max(0.0, min(1.0, _f(cta_idle_collateral_share, 0.0)))))
-        dep_live = max(0.0, min(1.0, _f(info.get("deployed_frac"), 0.0)))
+            return max(0.0, min(1.0, 1.0 - max(0.0, min(1.0, as_float(cta_idle_collateral_share, 0.0)))))
+        dep_live = max(0.0, min(1.0, as_float(info.get("deployed_frac"), 0.0)))
         if conservative_for_overlay and s_name in PORTABLE_ALPHA_ELIGIBLE_SLEEVES:
             floor_m = 0.45 if s_name == "stat_arb_paper" else 0.50
             return max(dep_live, floor_m)
@@ -3295,13 +3259,13 @@ def _evaluate_portable_alpha_overlay_metrics(
             continue
         dep_k = _sleeve_margin_frac(k, conservative_for_overlay=False)
         if k == "crisis_cta":
-            sw_k = max(0.0, min(1.0 - dep_k, _f(cta_idle_collateral_share, 0.0)))
+            sw_k = max(0.0, min(1.0 - dep_k, as_float(cta_idle_collateral_share, 0.0)))
         else:
-            sw_k = max(0.0, min(1.0 - dep_k, _f((sleeves.get(k) or {}).get("swept_share"), 0.0)))
+            sw_k = max(0.0, min(1.0 - dep_k, as_float((sleeves.get(k) or {}).get("swept_share"), 0.0)))
         child_swept_t0 += wk * sw_k
         c_dead += wk * max(0.0, 1.0 - dep_k - sw_k)
     m_hc_raw = m_hc_phys + m_hc_ov
-    m_hc_freed = min(0.50 * m_hc_raw, max(0.0, _f(freed_hc_margin_usd, 0.0)) / nav)
+    m_hc_freed = min(0.50 * m_hc_raw, max(0.0, as_float(freed_hc_margin_usd, 0.0)) / nav)
     m_hc_net = max(0.0, m_hc_raw - m_hc_freed)
     t0_liq = w_t0_master + child_swept_t0 + m_hc_freed - m_hc_ov
     part_sum_pct = round((w_hlp + w_ys + m_hc_net + m_cex + m_other_locked + c_dead + t0_liq) * 100.0, 4)
@@ -3315,7 +3279,7 @@ def _evaluate_portable_alpha_overlay_metrics(
         ov_w.get(k, 0.0) * _sleeve_margin_frac(k, conservative_for_overlay=True)
         for k in ov_w
     )
-    eff_alloc_check = {k: max(0.0, _f(alloc_usd.get(k))) + ov_u.get(k, 0.0) for k in set(alloc_usd) | set(ov_u)}
+    eff_alloc_check = {k: max(0.0, as_float(alloc_usd.get(k))) + ov_u.get(k, 0.0) for k in set(alloc_usd) | set(ov_u)}
     ce_zero_net = compute_yield_collateral_layer(
         eff_alloc_check,
         sleeves,
@@ -3377,7 +3341,7 @@ def compute_portable_alpha_overlay(
         compute_yield_collateral_layer,
     )
 
-    nav = max(_f(portfolio_nav_usd, 0.0), 1.0)
+    nav = max(as_float(portfolio_nav_usd, 0.0), 1.0)
     yc_cfg = (
         yield_collat_cfg
         if isinstance(yield_collat_cfg, YieldCollateralConfig)
@@ -3389,14 +3353,14 @@ def compute_portable_alpha_overlay(
         )
     )
     phys_w: dict[str, float] = {
-        str(k): max(0.0, _f(v)) / nav for k, v in alloc_usd.items() if _f(v) > 0.0
+        str(k): max(0.0, as_float(v)) / nav for k, v in alloc_usd.items() if as_float(v) > 0.0
     }
 
     def _sleeve_margin_frac(s_name: str, *, conservative_for_overlay: bool = False) -> float:
         info = sleeves.get(s_name) or {}
         if s_name == "crisis_cta":
-            return max(0.0, min(1.0, 1.0 - max(0.0, min(1.0, _f(cta_idle_collateral_share, 0.0)))))
-        dep_live = max(0.0, min(1.0, _f(info.get("deployed_frac"), 0.0)))
+            return max(0.0, min(1.0, 1.0 - max(0.0, min(1.0, as_float(cta_idle_collateral_share, 0.0)))))
+        dep_live = max(0.0, min(1.0, as_float(info.get("deployed_frac"), 0.0)))
         if conservative_for_overlay and s_name in PORTABLE_ALPHA_ELIGIBLE_SLEEVES:
             floor_m = 0.45 if s_name == "stat_arb_paper" else 0.50
             return max(dep_live, floor_m)
@@ -3483,13 +3447,13 @@ def compute_portable_alpha_overlay(
                 continue
             dep_k = _sleeve_margin_frac(k, conservative_for_overlay=False)
             if k == "crisis_cta":
-                sw_k = max(0.0, min(1.0 - dep_k, _f(cta_idle_collateral_share, 0.0)))
+                sw_k = max(0.0, min(1.0 - dep_k, as_float(cta_idle_collateral_share, 0.0)))
             else:
-                sw_k = max(0.0, min(1.0 - dep_k, _f((sleeves.get(k) or {}).get("swept_share"), 0.0)))
+                sw_k = max(0.0, min(1.0 - dep_k, as_float((sleeves.get(k) or {}).get("swept_share"), 0.0)))
             child_swept_t0 += wk * sw_k
             c_dead += wk * max(0.0, 1.0 - dep_k - sw_k)
         m_hc_raw = m_hc_phys + m_hc_ov
-        m_hc_freed = min(0.50 * m_hc_raw, max(0.0, _f(freed_hc_margin_usd, 0.0)) / nav)
+        m_hc_freed = min(0.50 * m_hc_raw, max(0.0, as_float(freed_hc_margin_usd, 0.0)) / nav)
         m_hc_net = max(0.0, m_hc_raw - m_hc_freed)
         t0_liq = w_t0_master + child_swept_t0 + m_hc_freed - m_hc_ov
         part_sum_pct = round((w_hlp + w_ys + m_hc_net + m_cex + m_other_locked + c_dead + t0_liq) * 100.0, 4)
@@ -3504,7 +3468,7 @@ def compute_portable_alpha_overlay(
             ov_w.get(k, 0.0) * _sleeve_margin_frac(k, conservative_for_overlay=True)
             for k in ov_w
         )
-        eff_alloc_check = {k: max(0.0, _f(alloc_usd.get(k))) + ov_u.get(k, 0.0) for k in set(alloc_usd) | set(ov_u)}
+        eff_alloc_check = {k: max(0.0, as_float(alloc_usd.get(k))) + ov_u.get(k, 0.0) for k in set(alloc_usd) | set(ov_u)}
         ce_zero_net = compute_yield_collateral_layer(
             eff_alloc_check,
             sleeves,
@@ -3528,7 +3492,7 @@ def compute_portable_alpha_overlay(
             "dd_brake_mult": round(dd_mult, 4),
             "zero_netting_margin_mult": round(margin_mult, 4),
             "mmr_guard_mult": round(mmr_mult, 4),
-            "portfolio_dd_pct": round(max(0.0, _f(portfolio_dd_pct, 0.0)), 3),
+            "portfolio_dd_pct": round(max(0.0, as_float(portfolio_dd_pct, 0.0)), 3),
             "ex_ante_port_vol_pct": ex_ante_vol,
             "target_port_vol_pct": round(float(cfg.portable_alpha_target_port_vol_pct), 2),
             "zero_netting_margin_util_pct": round((zero_net_m_phys + zero_net_m_ov) * 100.0, 2),
@@ -3555,23 +3519,23 @@ def compute_portable_alpha_overlay(
         s_info = sleeves.get(s_name) or {}
         if not s_info.get("active", True):
             continue
-        dd_s = _f(s_info.get("trailing_dd_pct"), 0.0)
-        eq_s = _f(s_info.get("equity_usd"), 1.0)
-        st_s = _f(s_info.get("starting_capital_usd"), 1.0)
+        dd_s = as_float(s_info.get("trailing_dd_pct"), 0.0)
+        eq_s = as_float(s_info.get("equity_usd"), 1.0)
+        st_s = as_float(s_info.get("starting_capital_usd"), 1.0)
         _rc_s, tier_lc_s, _has_rd_s = _extract_readiness_meta(s_info)
         if dd_s >= cfg.sleeve_dd_warn_pct or (st_s > 0.0 and eq_s < st_s) or tier_lc_s == "observation":
             continue
-        if cusum_budget_scales is not None and _f(cusum_budget_scales.get(s_name), 1.0) < 0.75:
+        if cusum_budget_scales is not None and as_float(cusum_budget_scales.get(s_name), 1.0) < 0.75:
             continue
         closed_cnt_s = max(
-            _int_safe(s_info.get("closed_pairs_count"), 0),
-            _int_safe(s_info.get("closed_trades_count"), 0),
+            as_int(s_info.get("closed_pairs_count"), 0),
+            as_int(s_info.get("closed_trades_count"), 0),
         )
         est_obs_days_s = estimate_sleeve_obs_days_and_vol_pct(s_name, sleeves)[0]
-        obs_days_s = est_obs_days_s if est_obs_days_s > 0.0 else _f(s_info.get("obs_days"), 0.0)
+        obs_days_s = est_obs_days_s if est_obs_days_s > 0.0 else as_float(s_info.get("obs_days"), 0.0)
         if (
             obs_days_s < 1.0
-            and (closed_cnt_s < 5 or _f(s_info.get("epoch_start_equity_usd"), 0.0) > 0.0)
+            and (closed_cnt_s < 5 or as_float(s_info.get("epoch_start_equity_usd"), 0.0) > 0.0)
             and st_s > 0.0
             and eq_s < st_s * 0.99
         ):
@@ -3618,7 +3582,7 @@ def compute_portable_alpha_overlay(
                 raw_ov_w[s_name] += add_tot * (rm / tot_room)
 
     # Governor 1: Portfolio Drawdown Brake (linear 1 -> 0 over [dd_start, dd_zero])
-    dd_cur = max(0.0, _f(portfolio_dd_pct, 0.0))
+    dd_cur = max(0.0, as_float(portfolio_dd_pct, 0.0))
     dd_start = max(0.0, float(cfg.portable_alpha_dd_brake_start_pct))
     dd_zero = max(dd_start + 0.05, float(cfg.portable_alpha_dd_brake_zero_pct))
     if dd_cur <= dd_start:
@@ -3635,8 +3599,8 @@ def compute_portable_alpha_overlay(
         full_w_cand[k] = full_w_cand.get(k, 0.0) + w
     ex_full_vol = _port_ex_ante_vol_pct(full_w_cand)
     vol_scale_obs = (
-        max(1.0, _f(portfolio_ann_vol_pct, 0.0) / max(ex_base_vol, 1e-4))
-        if (portfolio_ann_vol_pct is not None and _f(portfolio_ann_vol_pct, 0.0) > ex_base_vol)
+        max(1.0, as_float(portfolio_ann_vol_pct, 0.0) / max(ex_base_vol, 1e-4))
+        if (portfolio_ann_vol_pct is not None and as_float(portfolio_ann_vol_pct, 0.0) > ex_base_vol)
         else 1.0
     )
     eff_base_vol = ex_base_vol * vol_scale_obs
@@ -3662,9 +3626,9 @@ def compute_portable_alpha_overlay(
     avail_t0_zero_net = phys_w.get("tier0_lending_reserve", 0.0) + sum(
         phys_w.get(k, 0.0)
         * (
-            max(0.0, min(1.0, _f(cta_idle_collateral_share, 0.0)))
+            max(0.0, min(1.0, as_float(cta_idle_collateral_share, 0.0)))
             if k == "crisis_cta"
-            else max(0.0, min(1.0, _f((sleeves.get(k) or {}).get("swept_share"), 0.0)))
+            else max(0.0, min(1.0, as_float((sleeves.get(k) or {}).get("swept_share"), 0.0)))
         )
         for k in phys_w
         if k not in ("tier0_lending_reserve", "hlp_savings_reserve", "hyperevm_yield_stack")
@@ -3680,7 +3644,7 @@ def compute_portable_alpha_overlay(
     def _mmr_ok(scale: float) -> bool:
         test_alloc = dict(alloc_usd)
         for k, w in raw_ov_w.items():
-            test_alloc[k] = max(0.0, _f(test_alloc.get(k))) + w * scale * nav
+            test_alloc[k] = max(0.0, as_float(test_alloc.get(k))) + w * scale * nav
         ce_t = compute_yield_collateral_layer(
             test_alloc,
             sleeves,
@@ -3754,9 +3718,9 @@ def estimate_sleeve_expected_apr_pct(
     if k_name == "crisis_cta":
         cta_info = sleeves.get("crisis_cta") or {}
         if cta_info.get("apr_pct") is not None:
-            return round(max(-25.0, _f(cta_info.get("apr_pct"))), 2)
+            return round(max(-25.0, as_float(cta_info.get("apr_pct"))), 2)
         idle_share_est = (
-            max(0.0, min(cfg.cta_max_idle_collateral_share, _f(cta_info.get("idle_collateral_swept_share"), cfg.cta_max_idle_collateral_share)))
+            max(0.0, min(cfg.cta_max_idle_collateral_share, as_float(cta_info.get("idle_collateral_swept_share"), cfg.cta_max_idle_collateral_share)))
             if cfg.enable_cta_collateral_yield
             else 0.0
         )
@@ -3772,7 +3736,7 @@ def estimate_sleeve_expected_apr_pct(
         cta_dts = cta_info.get("returns_dt_hours")
         if len(cta_rets) >= 3:
             if isinstance(cta_dts, list) and len(cta_dts) == len(cta_rets):
-                tot_h = sum(max(0.05, _f(d, 1.0)) for d in cta_dts)
+                tot_h = sum(max(0.05, as_float(d, 1.0)) for d in cta_dts)
             else:
                 tot_h = max(1.0, float(len(cta_rets)) * 4.0)
             if tot_h >= 6.0:
@@ -3787,15 +3751,15 @@ def estimate_sleeve_expected_apr_pct(
         return blended_ys
     s_info = sleeves.get(k_name) or {}
     if s_info.get("apr_pct") is not None:
-        raw_s_apr = _f(s_info.get("apr_pct"))
+        raw_s_apr = as_float(s_info.get("apr_pct"))
         if bool(s_info.get("fee_churn_warning", False)):
-            raw_s_apr -= max(0.0, _f(s_info.get("churn_fee_drag_apr_pct"), 0.0))
+            raw_s_apr -= max(0.0, as_float(s_info.get("churn_fee_drag_apr_pct"), 0.0))
         return round(max(-25.0, raw_s_apr), 3)
 
-    dep = max(0.0, min(1.0, _f(s_info.get("deployed_frac"), 0.0)))
-    pos_c = int(_f(s_info.get("positions_count"), 0.0))
-    swept_sh = max(0.0, min(1.0, _f(s_info.get("swept_share"), 0.0)))
-    raw_res_apr = _f(s_info.get("reserve_apr_pct"), 0.0)
+    dep = max(0.0, min(1.0, as_float(s_info.get("deployed_frac"), 0.0)))
+    pos_c = int(as_float(s_info.get("positions_count"), 0.0))
+    swept_sh = max(0.0, min(1.0, as_float(s_info.get("swept_share"), 0.0)))
+    raw_res_apr = as_float(s_info.get("reserve_apr_pct"), 0.0)
     res_apr = raw_res_apr if raw_res_apr > 0.0 else tier0_apr_pct
     idle_apr = swept_sh * res_apr if (swept_sh > 0.0 and res_apr > 0.0) else 0.0
 
@@ -3807,7 +3771,7 @@ def estimate_sleeve_expected_apr_pct(
     is_xsec_s = k_name in _XSEC_ALPHA_SLEEVES
     if len(rets) >= 3:
         if isinstance(dts_raw, list) and len(dts_raw) == len(rets):
-            tot_h = sum(max(0.05, _f(d, 1.0)) for d in dts_raw)
+            tot_h = sum(max(0.05, as_float(d, 1.0)) for d in dts_raw)
         else:
             tot_h = max(1.0, float(len(rets)) * 4.0)
         if tot_h >= 6.0:
@@ -3818,9 +3782,9 @@ def estimate_sleeve_expected_apr_pct(
             w_obs = min(0.85, tot_h / (tot_h + eff_hl_h))
             shrunk_realized_apr = w_obs * ann_realized + (1.0 - w_obs) * res_apr
     elif k_name in _EVENT_ALPHA_SLEEVES:
-        eq_v = _f(s_info.get("equity_usd"), 0.0)
-        st_v = _f(s_info.get("starting_capital_usd"), 0.0)
-        obs_ticks = max(0, int(_f(s_info.get("ticks"), 0.0)))
+        eq_v = as_float(s_info.get("equity_usd"), 0.0)
+        st_v = as_float(s_info.get("starting_capital_usd"), 0.0)
+        obs_ticks = max(0, int(as_float(s_info.get("ticks"), 0.0)))
         if eq_v > 0.0 and st_v > 0.0 and obs_ticks >= 3:
             est_h = max(24.0, float(obs_ticks) * 1.0)
             cum_ret_eq = (eq_v / st_v) - 1.0
@@ -3876,10 +3840,10 @@ def _select_payback_return_series(s_info: dict[str, Any]) -> tuple[list[float], 
             if isinstance(full_dts_raw, list) and len(full_dts_raw) == len(full_rets)
             else None
         )
-        ep_h = sum(max(0.05, _f(d, 1.0)) for d in dts) if dts is not None else float(len(rets)) * 4.0
-        full_h = sum(max(0.05, _f(d, 1.0)) for d in full_dts) if full_dts is not None else float(len(full_rets)) * 4.0
-        st_cap = _f(s_info.get("starting_capital_usd"), 0.0)
-        cur_eq = _f(s_info.get("equity_usd"), 0.0)
+        ep_h = sum(max(0.05, as_float(d, 1.0)) for d in dts) if dts is not None else float(len(rets)) * 4.0
+        full_h = sum(max(0.05, as_float(d, 1.0)) for d in full_dts) if full_dts is not None else float(len(full_rets)) * 4.0
+        st_cap = as_float(s_info.get("starting_capital_usd"), 0.0)
+        cur_eq = as_float(s_info.get("equity_usd"), 0.0)
         if (
             ep_h < 72.0
             and full_h >= ep_h + 12.0
@@ -3899,7 +3863,7 @@ def estimate_sleeve_obs_days_and_vol_pct(
     s_info = sleeves.get(k_name) or {}
     obs_candidates: list[float] = []
     for key in ("elapsed_days", "days_tracked", "confirmed_track_days"):
-        v = _f(s_info.get(key), -1.0)
+        v = as_float(s_info.get(key), -1.0)
         if v > 0.0:
             obs_candidates.append(v)
     dr = s_info.get("daily_returns")
@@ -3908,7 +3872,7 @@ def estimate_sleeve_obs_days_and_vol_pct(
     rets, dts = _select_payback_return_series(s_info)
     if rets:
         if dts is not None:
-            tot_h = sum(max(0.05, _f(d, 1.0)) for d in dts)
+            tot_h = sum(max(0.05, as_float(d, 1.0)) for d in dts)
             if tot_h > 0.0:
                 obs_candidates.append(tot_h / 24.0)
         else:
@@ -3917,7 +3881,7 @@ def estimate_sleeve_obs_days_and_vol_pct(
 
     explicit_vol = s_info.get("ann_vol_pct")
     if explicit_vol is not None:
-        v_exp = _f(explicit_vol, -1.0)
+        v_exp = as_float(explicit_vol, -1.0)
         if v_exp >= 0.0:
             return obs_days, min(200.0, v_exp)
 
@@ -3926,11 +3890,11 @@ def estimate_sleeve_obs_days_and_vol_pct(
         _, vol_dec = _sleeve_sharpe_and_vol(rets, dt_hours=dts)
         vol_pct = max(0.0, vol_dec * 100.0)
     elif isinstance(dr, dict) and len(dr) >= 2:
-        vals = np.asarray([_f(v) for v in dr.values()], dtype=float)
+        vals = np.asarray([as_float(v) for v in dr.values()], dtype=float)
         if len(vals) >= 2:
             vol_pct = float(np.std(vals, ddof=1)) * math.sqrt(365.0) * 100.0
     elif isinstance(dr, (list, tuple)) and len(dr) >= 2:
-        vals = np.asarray([_f(v) for v in dr], dtype=float)
+        vals = np.asarray([as_float(v) for v in dr], dtype=float)
         if len(vals) >= 2:
             vol_pct = float(np.std(vals, ddof=1)) * math.sqrt(365.0) * 100.0
 
@@ -4036,7 +4000,7 @@ def compute_rebalance_expected_daily_carry_usd(
     adjusted_delta_daily = 0.0
     adjustments: dict[str, dict[str, float]] = {}
     for k in all_keys:
-        dw = _f(planned_weights.get(k), 0.0) - _f(actual_weights.get(k), 0.0)
+        dw = as_float(planned_weights.get(k), 0.0) - as_float(actual_weights.get(k), 0.0)
         if abs(dw) <= 1e-12:
             continue
         point_apr = estimate_sleeve_expected_apr_pct(k, sleeves, cfg=cfg, tier0_apr_pct=tier0_apr_pct)
@@ -4118,13 +4082,13 @@ def compute_autopilot_target_weights(
                 else info.get("daily_returns")
             )
             if isinstance(dr_in, dict) and dr_in:
-                rets = [_f(v) for _, v in sorted(dr_in.items())]
+                rets = [as_float(v) for _, v in sorted(dr_in.items())]
                 dts = [24.0] * len(rets)
             elif isinstance(dr_in, pd.Series) and not dr_in.empty:
-                rets = [_f(v) for v in dr_in.dropna().tolist()]
+                rets = [as_float(v) for v in dr_in.dropna().tolist()]
                 dts = [24.0] * len(rets)
             elif isinstance(dr_in, (list, tuple)) and dr_in:
-                rets = [_f(v) for v in dr_in]
+                rets = [as_float(v) for v in dr_in]
                 dts = [24.0] * len(rets)
         rets_map[name] = rets
         dts_map[name] = dts
@@ -4137,13 +4101,13 @@ def compute_autopilot_target_weights(
                 continue
         if name == "mm_as_sleeve":
             m60_raw = info.get("avg_markout_60s_bps")
-            m60_bad = m60_raw is not None and _f(m60_raw, 0.0) <= 0.0
-            mm_eq_v = _f(info.get("equity_usd"), 0.0)
-            mm_st_v = _f(info.get("starting_capital_usd"), 0.0)
+            m60_bad = m60_raw is not None and as_float(m60_raw, 0.0) <= 0.0
+            mm_eq_v = as_float(info.get("equity_usd"), 0.0)
+            mm_st_v = as_float(info.get("starting_capital_usd"), 0.0)
             mm_unprofitable = mm_st_v > 0.0 and mm_eq_v < mm_st_v
             if (
-                int(_f(info.get("fills_count"))) < cfg.min_mm_fills_for_alloc
-                or _f(info.get("avg_markout_bps")) <= 0.0
+                int(as_float(info.get("fills_count"))) < cfg.min_mm_fills_for_alloc
+                or as_float(info.get("avg_markout_bps")) <= 0.0
                 or m60_bad
                 or mm_unprofitable
             ):
@@ -4155,36 +4119,36 @@ def compute_autopilot_target_weights(
             "hip3_paper",
             "boros_paper",
         ):
-            closed_cnt = _int_safe(info.get("closed_pairs_count"), 0)
+            closed_cnt = as_int(info.get("closed_pairs_count"), 0)
             raw_paid = info.get("payback_achieved_count")
-            paid_cnt = _int_safe(raw_paid, 0) if raw_paid is not None else None
-            s_eq_v = _f(info.get("equity_usd"), 0.0)
-            s_start_v = _f(info.get("starting_capital_usd"), 0.0)
+            paid_cnt = as_int(raw_paid, 0) if raw_paid is not None else None
+            s_eq_v = as_float(info.get("equity_usd"), 0.0)
+            s_start_v = as_float(info.get("starting_capital_usd"), 0.0)
             if closed_cnt >= 5 and paid_cnt is not None and paid_cnt == 0 and s_start_v > 0.0 and s_eq_v < s_start_v:
                 continue
         if cfg.exclude_negative_active_alpha_spot_perp and name == "spot_perp_paper":
-            sp_closed = _int_safe(info.get("closed_pairs_count", info.get("closed_trades_count")), 0)
+            sp_closed = as_int(info.get("closed_pairs_count", info.get("closed_trades_count")), 0)
             if info.get("active_net_pnl_usd") is not None:
-                sp_active_pnl = _f(info.get("active_net_pnl_usd"), 0.0)
+                sp_active_pnl = as_float(info.get("active_net_pnl_usd"), 0.0)
             else:
                 sp_active_pnl = (
-                    _f(info.get("cum_funding_usd"), 0.0)
-                    + _f(info.get("cum_basis_mtm_usd", info.get("cum_basis_usd")), 0.0)
-                    - _f(info.get("cum_costs_usd", info.get("cum_fees_usd")), 0.0)
+                    as_float(info.get("cum_funding_usd"), 0.0)
+                    + as_float(info.get("cum_basis_mtm_usd", info.get("cum_basis_usd")), 0.0)
+                    - as_float(info.get("cum_costs_usd", info.get("cum_fees_usd")), 0.0)
                 )
             if sp_closed >= 5 and sp_active_pnl < 0.0:
                 continue
         if name == "boros_paper" and cfg.boros_min_closed_trades > 0:
-            b_closed = _int_safe(info.get("closed_pairs_count", info.get("closed_trades_count")), 0)
-            b_eq_v = _f(info.get("equity_usd"), 0.0)
-            b_start_v = _sleeve_graduation_baseline_equity_usd(info, _f(info.get("starting_capital_usd"), 0.0))
+            b_closed = as_int(info.get("closed_pairs_count", info.get("closed_trades_count")), 0)
+            b_eq_v = as_float(info.get("equity_usd"), 0.0)
+            b_start_v = _sleeve_graduation_baseline_equity_usd(info, as_float(info.get("starting_capital_usd"), 0.0))
             b_full_proven = b_closed >= cfg.boros_min_closed_trades and (b_start_v <= 0.0 or b_eq_v > b_start_v)
             if not b_full_proven and not _is_boros_sandbox_eligible(info, cfg):
                 continue
         if name == "hip3_paper" and cfg.hip3_min_closed_trades > 0:
-            h3_closed = _int_safe(info.get("closed_pairs_count", info.get("closed_trades_count")), 0)
-            h3_eq_v = _f(info.get("equity_usd"), 0.0)
-            h3_start_v = _sleeve_graduation_baseline_equity_usd(info, _f(info.get("starting_capital_usd"), 0.0))
+            h3_closed = as_int(info.get("closed_pairs_count", info.get("closed_trades_count")), 0)
+            h3_eq_v = as_float(info.get("equity_usd"), 0.0)
+            h3_start_v = _sleeve_graduation_baseline_equity_usd(info, as_float(info.get("starting_capital_usd"), 0.0))
             if h3_closed < cfg.hip3_min_closed_trades or (h3_start_v > 0.0 and h3_eq_v <= h3_start_v):
                 continue
         if name == "promoted_alpha_pool_paper":
@@ -4193,9 +4157,9 @@ def compute_autopilot_target_weights(
                 continue
         rc_val, tier, has_rd_meta = _extract_readiness_meta(info)
         if cfg.enforce_readiness_caps or has_rd_meta:
-            pos_cnt = int(_f(info.get("positions_count"), 0.0))
+            pos_cnt = int(as_float(info.get("positions_count"), 0.0))
             if cfg.enforce_readiness_caps and name in ("boros_paper", "micro_alpha_paper"):
-                ticks_cnt = int(_f(info.get("ticks"), len(rets)))
+                ticks_cnt = int(as_float(info.get("ticks"), len(rets)))
                 if pos_cnt == 0 and ticks_cnt == 0:
                     continue
             is_obs = (
@@ -4213,16 +4177,16 @@ def compute_autopilot_target_weights(
                     name == "micro_alpha_paper"
                     and cfg.min_micro_alpha_weight > 0.0
                     and not _is_negative_itd_observation_sleeve(info)
-                    and _f(info.get("trailing_dd_pct")) < cfg.sleeve_dd_stop_pct
-                    and _f(info.get("equity_usd"), 0.0) >= _f(info.get("starting_capital_usd"), 1e18) * 0.98
+                    and as_float(info.get("trailing_dd_pct")) < cfg.sleeve_dd_stop_pct
+                    and as_float(info.get("equity_usd"), 0.0) >= as_float(info.get("starting_capital_usd"), 1e18) * 0.98
                 )
                 sa_healthy_obs = (
                     name == "stat_arb_paper"
                     and cfg.enforce_readiness_caps
                     and not _is_negative_itd_observation_sleeve(info)
                     and (cfg.min_stat_arb_weight > 0.0 or cfg.enable_go_live_gate_scaling)
-                    and (pos_cnt > 0 or _f(info.get("equity_usd")) > _f(info.get("starting_capital_usd"), 1e18))
-                    and _f(info.get("trailing_dd_pct")) < cfg.sleeve_dd_stop_pct
+                    and (pos_cnt > 0 or as_float(info.get("equity_usd")) > as_float(info.get("starting_capital_usd"), 1e18))
+                    and as_float(info.get("trailing_dd_pct")) < cfg.sleeve_dd_stop_pct
                 )
                 if not sa_healthy_obs and not ma_healthy_obs and not boros_sandbox_obs and not pap_grad_obs:
                     if pos_cnt == 0 or tier == "observation" or (rc_val is not None and float(rc_val) <= 0.0):
@@ -4238,10 +4202,10 @@ def compute_autopilot_target_weights(
     def _split_reserve(total_res_w: float, *, sp_w: float = 0.0, sp_hlp_share: float = 0.0) -> tuple[float, float, float]:
         res = max(0.0, total_res_w)
         t0_info_s = sleeves.get("tier0_lending_reserve") or {}
-        t0_apr_s = _f(t0_info_s.get("apr_pct"), cfg.default_tier0_lending_apr_pct)
-        hlp_apr_s = _f((sleeves.get("hlp_savings_reserve") or {}).get("apr_pct"), cfg.default_hlp_apr_pct)
+        t0_apr_s = as_float(t0_info_s.get("apr_pct"), cfg.default_tier0_lending_apr_pct)
+        hlp_apr_s = as_float((sleeves.get("hlp_savings_reserve") or {}).get("apr_pct"), cfg.default_hlp_apr_pct)
         ys_healthy_s = bool(t0_info_s.get("yield_stack_healthy", False))
-        ys_apr_s = _f(t0_info_s.get("yield_stack_apr_pct"), 0.0)
+        ys_apr_s = as_float(t0_info_s.get("yield_stack_apr_pct"), 0.0)
         ys_eligible = (
             cfg.max_yield_stack_weight > 0.0
             and ys_healthy_s
@@ -4336,10 +4300,10 @@ def compute_autopilot_target_weights(
     def _sleeve_prior(name: str) -> float:
         if name == "stat_arb_paper":
             sa_info = sleeves.get("stat_arb_paper") or {}
-            sa_pos = _int_safe(sa_info.get("positions_count"), 0)
-            sa_dep = max(0.0, _f(sa_info.get("deployed_frac"), 0.0))
-            sa_eq = _f(sa_info.get("equity_usd"), 0.0)
-            sa_start = _f(sa_info.get("starting_capital_usd"), 0.0)
+            sa_pos = as_int(sa_info.get("positions_count"), 0)
+            sa_dep = max(0.0, as_float(sa_info.get("deployed_frac"), 0.0))
+            sa_eq = as_float(sa_info.get("equity_usd"), 0.0)
+            sa_start = as_float(sa_info.get("starting_capital_usd"), 0.0)
             sa_rets = rets_map.get("stat_arb_paper") or []
             sa_neg_perf = (sa_start > 0.0 and sa_eq < sa_start) or (
                 len(sa_rets) >= 3 and sharpe_map.get("stat_arb_paper", 0.0) < 0.0
@@ -4416,7 +4380,7 @@ def compute_autopilot_target_weights(
                     for idx_w, n_w in enumerate(with_hist):
                         shrunk_vol_map[n_w] = float(raw_mv[idx_w])
         opt_sleeves = [n for n in eligible_mn if n in with_hist and int(sleeves[n].get("positions_count", 0) or 0) > 0]
-        tier0_ref_apr = max(0.0, _f((sleeves.get("tier0_lending_reserve") or {}).get("apr_pct"), 10.0))
+        tier0_ref_apr = max(0.0, as_float((sleeves.get("tier0_lending_reserve") or {}).get("apr_pct"), 10.0))
         tilts_map = {}
         for n in opt_sleeves:
             base_tilt = max(0.25, min(2.5, 1.0 + 0.25 * sharpe_map[n]))
@@ -4468,7 +4432,7 @@ def compute_autopilot_target_weights(
         for n in eligible_mn:
             raw[n] = _sleeve_prior(n)
 
-    internal_hlp_share = max(0.0, min(1.0, _f((sleeves.get("spot_perp_paper") or {}).get("internal_hlp_share"), 0.0)))
+    internal_hlp_share = max(0.0, min(1.0, as_float((sleeves.get("spot_perp_paper") or {}).get("internal_hlp_share"), 0.0)))
 
     # Opt-in CUSUM alpha-decay brake (default False): evaluates one-sided Page CUSUM per active sleeve
     # and smoothly scales down raw weight, cap, and floor by ``budget_scale`` on ``warn`` / ``quarantine``.
@@ -4582,8 +4546,8 @@ def compute_autopilot_target_weights(
         s_inf = sleeves.get(s_name) or {}
         if _is_negative_itd_observation_sleeve(s_inf):
             return False
-        return _f(s_inf.get("trailing_dd_pct")) < cfg.sleeve_dd_stop_pct and (
-            _f(s_inf.get("equity_usd"), 1.0) >= _sleeve_health_baseline_equity_usd(s_inf, 1.0) * eq_mult
+        return as_float(s_inf.get("trailing_dd_pct")) < cfg.sleeve_dd_stop_pct and (
+            as_float(s_inf.get("equity_usd"), 1.0) >= _sleeve_health_baseline_equity_usd(s_inf, 1.0) * eq_mult
         )
 
     eff_dynamic_idle_floor_release = _resolve_dynamic_idle_floor_release(
@@ -4678,7 +4642,7 @@ def compute_autopilot_target_weights(
             return False
         s_inf = sleeves.get(s_name) or {}
         if "last_tick_ms" in s_inf or "observed_at_ms" in s_inf:
-            lt_ms = _int_safe(s_inf.get("last_tick_ms", s_inf.get("observed_at_ms")), 0)
+            lt_ms = as_int(s_inf.get("last_tick_ms", s_inf.get("observed_at_ms")), 0)
             return lt_ms > 0 and (eff_now_ms_idle - lt_ms) <= grace_window_ms
         return True
 
@@ -4689,11 +4653,11 @@ def compute_autopilot_target_weights(
             if s_fl > 0.0 and _is_healthy_sleeve(s_name, eq_m) and not _is_event_driven_grace_exempt(s_name, eq_m)
         }
         dep_by_floor_sleeve = {
-            k: max(0.0, min(1.0, _f((sleeves.get(k) or {}).get("deployed_frac"), 0.0)))
+            k: max(0.0, min(1.0, as_float((sleeves.get(k) or {}).get("deployed_frac"), 0.0)))
             for k in raw_base_floors
         }
         pos_by_floor_sleeve = {
-            k: max(0, _int_safe((sleeves.get(k) or {}).get("positions_count"), 0))
+            k: max(0, as_int((sleeves.get(k) or {}).get("positions_count"), 0))
             for k in raw_base_floors
         }
         idle_rel = compute_dynamic_idle_floor_release(
@@ -4712,11 +4676,11 @@ def compute_autopilot_target_weights(
     total_res_now = final["tier0_lending_reserve"] + final["hlp_savings_reserve"] + final.get("hyperevm_yield_stack", 0.0)
     if idle_sweep_on and total_res_now < cfg.max_idle_reserve_weight:
         t0_info_sweep = sleeves.get("tier0_lending_reserve") or {}
-        t0_apr_sweep = _f(
+        t0_apr_sweep = as_float(
             t0_info_sweep.get("apr_pct"),
             cfg.default_tier0_lending_apr_pct,
         )
-        hlp_apr_sweep = _f(
+        hlp_apr_sweep = as_float(
             (sleeves.get("hlp_savings_reserve") or {}).get("apr_pct"),
             cfg.default_hlp_apr_pct,
         )
@@ -4735,12 +4699,12 @@ def compute_autopilot_target_weights(
         room = max(0.0, cfg.max_idle_reserve_weight - total_res_now)
         for n in sorted(
             mn_weights.keys(),
-            key=lambda k: max(0.0, min(1.0, _f(sleeves.get(k, {}).get("deployed_frac"), 1.0))),
+            key=lambda k: max(0.0, min(1.0, as_float(sleeves.get(k, {}).get("deployed_frac"), 1.0))),
         ):
             if room <= 1e-6:
                 break
-            dep_f = max(0.0, min(1.0, _f(sleeves.get(n, {}).get("deployed_frac"), 1.0)))
-            s_pos_cnt = int(_f(sleeves.get(n, {}).get("positions_count"), 0.0))
+            dep_f = max(0.0, min(1.0, as_float(sleeves.get(n, {}).get("deployed_frac"), 1.0)))
+            s_pos_cnt = int(as_float(sleeves.get(n, {}).get("positions_count"), 0.0))
             flat_carry_zero_ok = (
                 cfg.enable_yield_stack_priority_sweep
                 and s_pos_cnt == 0
@@ -4811,7 +4775,7 @@ def compute_autopilot_target_weights(
                         min_retained = max(min_retained, xs_fl_sw)
                     # Margin-leveraged XS baskets (1.5x gross at 3x per-leg) structurally hold ~50% equity
                     # as perp margin and ~50% as maintenance/Tier-0 collateral buffer; do not strip active XS sleeves.
-                    if int(_f(xs_info.get("positions_count"), 0.0)) > 0 and dep_f >= 0.35:
+                    if int(as_float(xs_info.get("positions_count"), 0.0)) > 0 and dep_f >= 0.35:
                         min_retained = max(min_retained, final[n])
             if (cfg.sweep_all_idle_cash or dep_f < cfg.idle_sleeve_max_deployed_frac or flat_carry_zero_ok) and final[n] > min_retained:
                 sweep_frac = 1.0 if (cfg.sweep_all_idle_cash or flat_carry_zero_ok) else cfg.idle_sleeve_sweep_fraction
@@ -4857,7 +4821,7 @@ def compute_autopilot_target_weights(
     eff_min_master_tier0 = float(cfg.min_tier0_reserve_weight)
     if cfg.min_lookthrough_tier0_weight > 0.0:
         child_swept_t0_est = sum(
-            max(0.0, final.get(sk, 0.0)) * max(0.0, min(1.0, _f((sleeves.get(sk) or {}).get("swept_share"), 0.0)))
+            max(0.0, final.get(sk, 0.0)) * max(0.0, min(1.0, as_float((sleeves.get(sk) or {}).get("swept_share"), 0.0)))
             for sk in eligible_mn
         )
         eff_min_master_tier0 = max(
@@ -4869,8 +4833,8 @@ def compute_autopilot_target_weights(
     if cfg.max_yield_stack_weight > 0.0:
         t0_info = sleeves.get("tier0_lending_reserve") or {}
         ys_healthy = bool(t0_info.get("yield_stack_healthy", False))
-        ys_apr = _f(t0_info.get("yield_stack_apr_pct"), 0.0)
-        t0_apr = _f(t0_info.get("apr_pct"), cfg.default_tier0_lending_apr_pct)
+        ys_apr = as_float(t0_info.get("yield_stack_apr_pct"), 0.0)
+        t0_apr = as_float(t0_info.get("apr_pct"), cfg.default_tier0_lending_apr_pct)
         eff_ys_cap_tr = _effective_yield_stack_cap(cfg, t0_info)
         if ys_healthy and ys_apr > max(cfg.yield_stack_min_apr_pct, t0_apr) and eff_ys_cap_tr > 0.0:
             idle_treasury = max(0.0, final["tier0_lending_reserve"] - eff_min_master_tier0)
@@ -4931,7 +4895,7 @@ def compute_autopilot_target_weights(
                                     cfg.enable_yield_stack_priority_sweep
                                     and (
                                         (
-                                            int(_f((sleeves.get(n) or {}).get("positions_count"), 0.0)) == 0
+                                            int(as_float((sleeves.get(n) or {}).get("positions_count"), 0.0)) == 0
                                             and n in ("spot_perp_paper", "hip3_paper", "cross_dex_paper", "boros_paper")
                                         )
                                         or (
@@ -4984,20 +4948,20 @@ def compute_autopilot_target_weights(
             rem_freed = freed_total
             _carry_pref = {"spot_perp_paper", "cross_dex_paper", "cex_dex_paper", "hip3_paper", "boros_paper"}
             t0_info_rel = sleeves.get("tier0_lending_reserve") or {}
-            t0_apr_rel = _f(t0_info_rel.get("apr_pct"), cfg.default_tier0_lending_apr_pct)
+            t0_apr_rel = as_float(t0_info_rel.get("apr_pct"), cfg.default_tier0_lending_apr_pct)
             active_recipients = [
                 n
                 for n in eligible_mn
                 if n not in idle_released_sleeves
                 and n not in cusum_scale_by_sleeve
                 and (
-                    _int_safe((sleeves.get(n) or {}).get("positions_count"), 0) > 0
-                    or _f((sleeves.get(n) or {}).get("deployed_frac"), 0.0) >= 0.05
+                    as_int((sleeves.get(n) or {}).get("positions_count"), 0) > 0
+                    or as_float((sleeves.get(n) or {}).get("deployed_frac"), 0.0) >= 0.05
                 )
             ]
             active_recipients.sort(
                 key=lambda n: (
-                    min(1.0, max(0.20, _f((sleeves.get(n) or {}).get("deployed_frac"), 0.0) * 1.35))
+                    min(1.0, max(0.20, as_float((sleeves.get(n) or {}).get("deployed_frac"), 0.0) * 1.35))
                     * max(0.0, estimate_sleeve_expected_apr_pct(n, sleeves, cfg=cfg, tier0_apr_pct=t0_apr_rel) - t0_apr_rel),
                     1 if n in _carry_pref else 0,
                     final.get(n, 0.0),
@@ -5008,7 +4972,7 @@ def compute_autopilot_target_weights(
                 if rem_freed <= 1e-6:
                     break
                 cap_n = _sleeve_cap(n)
-                dep_n = max(0.0, min(1.0, _f((sleeves.get(n) or {}).get("deployed_frac"), 0.0)))
+                dep_n = max(0.0, min(1.0, as_float((sleeves.get(n) or {}).get("deployed_frac"), 0.0)))
                 if cfg.sweep_all_idle_cash and n in _carry_pref and dep_n < 0.35:
                     cap_n = min(cap_n, max(final.get(n, 0.0), cap_n * min(1.0, max(0.15, dep_n * 1.35))))
                 room_n = max(0.0, cap_n - final.get(n, 0.0))
@@ -5025,7 +4989,7 @@ def compute_autopilot_target_weights(
                     rem_freed -= add_n
             if rem_freed > 1e-6 and cfg.max_yield_stack_weight > 0.0:
                 eff_ys_cap_rel = _effective_yield_stack_cap(cfg, t0_info_rel)
-                ys_apr_rel = _f(t0_info_rel.get("yield_stack_apr_pct"), 0.0)
+                ys_apr_rel = as_float(t0_info_rel.get("yield_stack_apr_pct"), 0.0)
                 if (
                     bool(t0_info_rel.get("yield_stack_healthy", False))
                     and ys_apr_rel > max(cfg.yield_stack_min_apr_pct, t0_apr_rel)
@@ -5044,7 +5008,7 @@ def compute_autopilot_target_weights(
     if cfg.min_lookthrough_tier0_weight > 0.0:
         for _ in range(3):
             child_swept_t0_post = sum(
-                max(0.0, final.get(sk, 0.0)) * max(0.0, min(1.0, _f((sleeves.get(sk) or {}).get("swept_share"), 0.0)))
+                max(0.0, final.get(sk, 0.0)) * max(0.0, min(1.0, as_float((sleeves.get(sk) or {}).get("swept_share"), 0.0)))
                 for sk in eligible_mn
             )
             eff_min_master_tier0 = max(
@@ -5072,7 +5036,7 @@ def compute_autopilot_target_weights(
                     (
                         n,
                         max(0.0, final.get(n, 0.0) - protected_floors.get(n, 0.0)),
-                        max(0.0, min(1.0, _f((sleeves.get(n) or {}).get("swept_share"), 0.0))),
+                        max(0.0, min(1.0, as_float((sleeves.get(n) or {}).get("swept_share"), 0.0))),
                     )
                     for n in eligible_mn
                 ]
@@ -5105,8 +5069,8 @@ def compute_autopilot_target_weights(
         excess_t0 = final["tier0_lending_reserve"] - eff_tier0_cap
         final["tier0_lending_reserve"] = eff_tier0_cap
         t0_info_cap = sleeves.get("tier0_lending_reserve") or {}
-        t0_apr_cap = _f(t0_info_cap.get("apr_pct"), cfg.default_tier0_lending_apr_pct)
-        hlp_apr_cap = _f((sleeves.get("hlp_savings_reserve") or {}).get("apr_pct"), cfg.default_hlp_apr_pct)
+        t0_apr_cap = as_float(t0_info_cap.get("apr_pct"), cfg.default_tier0_lending_apr_pct)
+        hlp_apr_cap = as_float((sleeves.get("hlp_savings_reserve") or {}).get("apr_pct"), cfg.default_hlp_apr_pct)
         hlp_inflow_cap = min(cfg.target_hlp_reserve_weight, direct_hlp_cap)
         hlp_room = max(0.0, hlp_inflow_cap - final["hlp_savings_reserve"])
         hlp_eligible_cap = (
@@ -5328,7 +5292,7 @@ def _build_projection_caps(
                 ma_confirmed=ma_confirmed,
             )
             if cusum_budget_scales and k in cusum_budget_scales:
-                cap_k *= max(0.0, min(1.0, _f(cusum_budget_scales[k], 1.0)))
+                cap_k *= max(0.0, min(1.0, as_float(cusum_budget_scales[k], 1.0)))
             caps[k] = cap_k
     if internal_hlp_share > 1e-6 and "spot_perp_paper" in weights:
         sp_hlp_cap = cfg.max_hlp_reserve_weight / max(internal_hlp_share, 1e-6)
@@ -5344,70 +5308,70 @@ def _fee_period_key(ts_ms: int, mode: str) -> str:
 
 
 def _load_or_init_autopilot_state(state_path: Path, cfg: AutopilotConfig) -> dict[str, Any]:
-    st = _read_json(state_path)
+    st = read_json_safe(state_path)
     if st is not None:
-        st["starting_capital_usd"] = _f(st.get("starting_capital_usd"), cfg.starting_capital_usd)
+        st["starting_capital_usd"] = as_float(st.get("starting_capital_usd"), cfg.starting_capital_usd)
         if st["starting_capital_usd"] <= 0.0:
             st["starting_capital_usd"] = cfg.starting_capital_usd
-        st["gross_equity_usd"] = _f(st.get("gross_equity_usd"), st["starting_capital_usd"])
-        st["net_equity_usd"] = _f(st.get("net_equity_usd"), st["gross_equity_usd"])
-        st["gross_share_price"] = _f(st.get("gross_share_price"), 1.0)
-        st["net_share_price"] = _f(st.get("net_share_price"), 1.0)
-        st["hwm_net_share_price"] = _f(st.get("hwm_net_share_price"), 1.0)
-        st["gross_return_pct"] = _f(st.get("gross_return_pct"), 0.0)
-        st["net_return_pct"] = _f(st.get("net_return_pct"), 0.0)
-        st["accrued_perf_fee_usd"] = _f(st.get("accrued_perf_fee_usd"), 0.0)
-        st["pre_perf_net_equity_usd"] = _f(
+        st["gross_equity_usd"] = as_float(st.get("gross_equity_usd"), st["starting_capital_usd"])
+        st["net_equity_usd"] = as_float(st.get("net_equity_usd"), st["gross_equity_usd"])
+        st["gross_share_price"] = as_float(st.get("gross_share_price"), 1.0)
+        st["net_share_price"] = as_float(st.get("net_share_price"), 1.0)
+        st["hwm_net_share_price"] = as_float(st.get("hwm_net_share_price"), 1.0)
+        st["gross_return_pct"] = as_float(st.get("gross_return_pct"), 0.0)
+        st["net_return_pct"] = as_float(st.get("net_return_pct"), 0.0)
+        st["accrued_perf_fee_usd"] = as_float(st.get("accrued_perf_fee_usd"), 0.0)
+        st["pre_perf_net_equity_usd"] = as_float(
             st.get("pre_perf_net_equity_usd"),
             st["net_equity_usd"] + st["accrued_perf_fee_usd"],
         )
-        st["last_tick_ms"] = _int_safe(st.get("last_tick_ms"), 0)
-        st["last_clamped_ms"] = _int_safe(st.get("last_clamped_ms"), 0)
-        lrm = max(_int_safe(st.get("last_rebalance_ms"), 0), _int_safe(st.get("last_rebalance_ts_ms"), 0))
+        st["last_tick_ms"] = as_int(st.get("last_tick_ms"), 0)
+        st["last_clamped_ms"] = as_int(st.get("last_clamped_ms"), 0)
+        lrm = max(as_int(st.get("last_rebalance_ms"), 0), as_int(st.get("last_rebalance_ts_ms"), 0))
         st["last_rebalance_ms"] = lrm
         st["last_rebalance_ts_ms"] = lrm
-        st["hlp_last_deposit_ts_ms"] = _int_safe(st.get("hlp_last_deposit_ts_ms"), 0)
+        st["hlp_last_deposit_ts_ms"] = as_int(st.get("hlp_last_deposit_ts_ms"), 0)
         raw_tranches = st.get("hlp_tranches")
         st["hlp_tranches"] = (
             [
-                {"ts_ms": _int_safe(t.get("ts_ms"), 0), "amount_usd": round(_f(t.get("amount_usd")), 4)}
+                {"ts_ms": as_int(t.get("ts_ms"), 0), "amount_usd": round(as_float(t.get("amount_usd")), 4)}
                 for t in raw_tranches
-                if isinstance(t, dict) and _int_safe(t.get("ts_ms"), 0) > 0 and _f(t.get("amount_usd")) > 1e-6
+                if isinstance(t, dict) and as_int(t.get("ts_ms"), 0) > 0 and as_float(t.get("amount_usd")) > 1e-6
             ]
             if isinstance(raw_tranches, list)
             else []
         )
-        st["cta_marks_ts_ms"] = _int_safe(st.get("cta_marks_ts_ms"), 0)
-        st["cum_mgmt_fee_usd"] = _f(st.get("cum_mgmt_fee_usd"), 0.0)
-        st["cum_perf_fee_usd"] = _f(st.get("cum_perf_fee_usd"), 0.0)
-        st["cum_rebalance_cost_usd"] = _f(st.get("cum_rebalance_cost_usd"), 0.0)
-        st["cum_tier0_lending_yield_usd"] = _f(st.get("cum_tier0_lending_yield_usd"), 0.0)
-        st["cum_hlp_savings_yield_usd"] = _f(st.get("cum_hlp_savings_yield_usd"), 0.0)
-        st["cum_fee_accrual_rounding_usd"] = _f(st.get("cum_fee_accrual_rounding_usd"), 0.0)
-        st["tier0_lending_first_ts_ms"] = _int_safe(st.get("tier0_lending_first_ts_ms"), 0)
-        st["rebalances_count"] = _int_safe(st.get("rebalances_count"), 0)
-        st["nav_guard_triggers"] = _int_safe(st.get("nav_guard_triggers"), 0)
-        st["nav_guard_deferred_hours"] = max(0.0, _f(st.get("nav_guard_deferred_hours"), 0.0))
-        st["cum_turnover_usd"] = _f(st.get("cum_turnover_usd"), 0.0)
-        ng_pend = _int_safe(st.get("nav_guard_pending_ms"), 0)
+        st["cta_marks_ts_ms"] = as_int(st.get("cta_marks_ts_ms"), 0)
+        st["cum_mgmt_fee_usd"] = as_float(st.get("cum_mgmt_fee_usd"), 0.0)
+        st["cum_perf_fee_usd"] = as_float(st.get("cum_perf_fee_usd"), 0.0)
+        st["cum_rebalance_cost_usd"] = as_float(st.get("cum_rebalance_cost_usd"), 0.0)
+        st["cum_tier0_lending_yield_usd"] = as_float(st.get("cum_tier0_lending_yield_usd"), 0.0)
+        st["cum_hlp_savings_yield_usd"] = as_float(st.get("cum_hlp_savings_yield_usd"), 0.0)
+        st["cum_fee_accrual_rounding_usd"] = as_float(st.get("cum_fee_accrual_rounding_usd"), 0.0)
+        st["tier0_lending_first_ts_ms"] = as_int(st.get("tier0_lending_first_ts_ms"), 0)
+        st["rebalances_count"] = as_int(st.get("rebalances_count"), 0)
+        st["nav_guard_triggers"] = as_int(st.get("nav_guard_triggers"), 0)
+        st["nav_guard_deferred_hours"] = max(0.0, as_float(st.get("nav_guard_deferred_hours"), 0.0))
+        st["cum_turnover_usd"] = as_float(st.get("cum_turnover_usd"), 0.0)
+        ng_pend = as_int(st.get("nav_guard_pending_ms"), 0)
         st["nav_guard_pending_ms"] = ng_pend if ng_pend > 0 else None
         if st.get("nav_guard_pending_ret_pct") is not None:
-            ng_ret = _f(st.get("nav_guard_pending_ret_pct"), float("nan"))
+            ng_ret = as_float(st.get("nav_guard_pending_ret_pct"), float("nan"))
             st["nav_guard_pending_ret_pct"] = ng_ret if math.isfinite(ng_ret) else None
         raw_alloc = st.get("sleeve_allocations_usd")
         st["sleeve_allocations_usd"] = (
-            {str(k): max(0.0, _f(v, 0.0)) for k, v in raw_alloc.items()} if isinstance(raw_alloc, dict) else {}
+            {str(k): max(0.0, as_float(v, 0.0)) for k, v in raw_alloc.items()} if isinstance(raw_alloc, dict) else {}
         )
         raw_last_eq = st.get("last_sleeve_equities")
         st["last_sleeve_equities"] = (
-            {str(k): _f(v, 0.0) for k, v in raw_last_eq.items()} if isinstance(raw_last_eq, dict) else {}
+            {str(k): as_float(v, 0.0) for k, v in raw_last_eq.items()} if isinstance(raw_last_eq, dict) else {}
         )
         def _clean_finite_float_map(raw_m: object, *, positive_only: bool = False) -> dict[str, float]:
             if not isinstance(raw_m, dict):
                 return {}
             out_m: dict[str, float] = {}
             for k, v in raw_m.items():
-                fv = _f(v, float("nan"))
+                fv = as_float(v, float("nan"))
                 if math.isfinite(fv) and (not positive_only or fv > 0.0):
                     out_m[str(k)] = fv
             return out_m
@@ -5425,7 +5389,7 @@ def _load_or_init_autopilot_state(state_path: Path, cfg: AutopilotConfig) -> dic
             if "leg_opened_ms" in raw_cta:
                 raw_lo = raw_cta.get("leg_opened_ms")
                 raw_cta["leg_opened_ms"] = (
-                    {str(k): _int_safe(v, 0) for k, v in raw_lo.items() if _int_safe(v, 0) > 0}
+                    {str(k): as_int(v, 0) for k, v in raw_lo.items() if as_int(v, 0) > 0}
                     if isinstance(raw_lo, dict)
                     else {}
                 )
@@ -5439,7 +5403,7 @@ def _load_or_init_autopilot_state(state_path: Path, cfg: AutopilotConfig) -> dic
                         ad = dict(av)
                         for nf_k in ("last_close", "mark_px", "tsmom_signal", "tsmom_zscore", "ann_vol_pct", "weight", "target_weight"):
                             if nf_k in ad:
-                                ad[nf_k] = _f(ad.get(nf_k), 0.0)
+                                ad[nf_k] = as_float(ad.get(nf_k), 0.0)
                         for kk, vv in list(ad.items()):
                             if isinstance(vv, float) and not math.isfinite(vv):
                                 ad[kk] = 0.0
@@ -5447,12 +5411,12 @@ def _load_or_init_autopilot_state(state_path: Path, cfg: AutopilotConfig) -> dic
                     raw_cta["assets"] = clean_assets
                 else:
                     raw_cta["assets"] = {}
-            raw_cta["cum_pnl_usd"] = _f(raw_cta.get("cum_pnl_usd"), 0.0)
-            raw_cta["cum_cost_usd"] = _f(raw_cta.get("cum_cost_usd"), 0.0)
+            raw_cta["cum_pnl_usd"] = as_float(raw_cta.get("cum_pnl_usd"), 0.0)
+            raw_cta["cum_cost_usd"] = as_float(raw_cta.get("cum_cost_usd"), 0.0)
             if "gross_leverage" in raw_cta:
-                raw_cta["gross_leverage"] = max(0.0, _f(raw_cta.get("gross_leverage"), 0.0))
+                raw_cta["gross_leverage"] = max(0.0, as_float(raw_cta.get("gross_leverage"), 0.0))
             if "net_exposure" in raw_cta:
-                raw_cta["net_exposure"] = _f(raw_cta.get("net_exposure"), 0.0)
+                raw_cta["net_exposure"] = as_float(raw_cta.get("net_exposure"), 0.0)
         else:
             st["cta_state"] = {"weights": {}, "last_closes": {}, "cum_pnl_usd": 0.0, "cum_cost_usd": 0.0}
         if "target_weights" in st:
@@ -5461,15 +5425,15 @@ def _load_or_init_autopilot_state(state_path: Path, cfg: AutopilotConfig) -> dic
             st["actual_weights"] = _clean_finite_float_map(st.get("actual_weights"))
         raw_scp = st.get("sleeve_cum_pnl_usd")
         st["sleeve_cum_pnl_usd"] = (
-            {str(k): _f(v, 0.0) for k, v in raw_scp.items()} if isinstance(raw_scp, dict) else {}
+            {str(k): as_float(v, 0.0) for k, v in raw_scp.items()} if isinstance(raw_scp, dict) else {}
         )
         raw_rr = st.get("rebalance_reasons")
         st["rebalance_reasons"] = (
-            {str(k): _int_safe(v, 0) for k, v in raw_rr.items()} if isinstance(raw_rr, dict) else {}
+            {str(k): as_int(v, 0) for k, v in raw_rr.items()} if isinstance(raw_rr, dict) else {}
         )
         raw_skips = st.get("rebalance_skip_counts")
         st["rebalance_skip_counts"] = (
-            {str(k): _int_safe(v, 0) for k, v in raw_skips.items()} if isinstance(raw_skips, dict) else {}
+            {str(k): as_int(v, 0) for k, v in raw_skips.items()} if isinstance(raw_skips, dict) else {}
         )
         alloc = st.get("sleeve_allocations_usd")
         if (
@@ -5477,10 +5441,10 @@ def _load_or_init_autopilot_state(state_path: Path, cfg: AutopilotConfig) -> dic
             and "hlp_savings_reserve" in alloc
             and "tier0_lending_reserve" not in alloc
         ):
-            old_hlp = max(0.0, _f(alloc.get("hlp_savings_reserve")))
-            tot = sum(max(0.0, _f(v)) for v in alloc.values())
+            old_hlp = max(0.0, as_float(alloc.get("hlp_savings_reserve")))
+            tot = sum(max(0.0, as_float(v)) for v in alloc.values())
             if tot <= 0.0:
-                tot = max(1.0, _f(st.get("gross_equity_usd"), cfg.starting_capital_usd))
+                tot = max(1.0, as_float(st.get("gross_equity_usd"), cfg.starting_capital_usd))
             hlp_cap_usd = round(tot * cfg.max_hlp_reserve_weight, 2)
             new_hlp = round(min(old_hlp, hlp_cap_usd), 2)
             new_tier0 = round(max(0.0, old_hlp - new_hlp), 2)
@@ -5546,14 +5510,14 @@ def _heal_legacy_single_period_perf_fee(
     if cryst_mode not in ("quarter", "month"):
         state["perf_fee_migrated_v2"] = True
         return
-    legacy_fee = max(0.0, _f(state.get("cum_perf_fee_usd")))
-    cur_hwm = _f(state.get("hwm_net_share_price"), 1.0)
+    legacy_fee = max(0.0, as_float(state.get("cum_perf_fee_usd")))
+    cur_hwm = as_float(state.get("hwm_net_share_price"), 1.0)
     if legacy_fee <= 0.0 and cur_hwm <= 1.0:
         state["perf_fee_migrated_v2"] = True
         return
 
     distinct_periods: set[str] = set()
-    last_ms = _int_safe(state.get("last_tick_ms"), 0)
+    last_ms = as_int(state.get("last_tick_ms"), 0)
     if last_ms > 0:
         distinct_periods.add(_fee_period_key(last_ms, cryst_mode))
     ticks_df: pd.DataFrame | None = None
@@ -5571,20 +5535,20 @@ def _heal_legacy_single_period_perf_fee(
     single_period_verified = (ticks_df is not None and len(distinct_periods) <= 1) or (
         ticks_df is None
         and len(distinct_periods) <= 1
-        and _f(state.get("gross_share_price"), 1.0) < 1.0
+        and as_float(state.get("gross_share_price"), 1.0) < 1.0
         and cur_hwm <= 1.005
     )
     if not single_period_verified:
         state["perf_fee_migrated_v2"] = True
         return
 
-    start_cap_m = max(1.0, _f(state.get("starting_capital_usd"), cfg.starting_capital_usd))
-    cur_accrued = max(0.0, _f(state.get("accrued_perf_fee_usd")))
-    cur_net = _f(state.get("net_equity_usd"), start_cap_m)
-    raw_pre_perf = _f(state.get("pre_perf_net_equity_usd"), cur_net + cur_accrued)
+    start_cap_m = max(1.0, as_float(state.get("starting_capital_usd"), cfg.starting_capital_usd))
+    cur_accrued = max(0.0, as_float(state.get("accrued_perf_fee_usd")))
+    cur_net = as_float(state.get("net_equity_usd"), start_cap_m)
+    raw_pre_perf = as_float(state.get("pre_perf_net_equity_usd"), cur_net + cur_accrued)
     healed_pre_perf = round(raw_pre_perf + legacy_fee, 4)
     hurdle_px_heal = (
-        max(1.0, _f(state.get("hwm_hurdle_share_price"), 1.0))
+        max(1.0, as_float(state.get("hwm_hurdle_share_price"), 1.0))
         if cfg.perf_fee_hurdle_tier0
         else 1.0
     )
@@ -5642,7 +5606,7 @@ def _heal_legacy_single_period_perf_fee(
             # Intentional broad catch: best-effort legacy ticks migration (pandas/pyarrow errors) must not abort the tick.
             logger.warning("autopilot_ticks_perf_fee_heal_failed path=%s: %s", ticks_path, safe_exc_summary(exc))
     if state_path.is_file():
-        _write_json_atomic(state_path, state)
+        write_json_atomic(state_path, state)
 
 
 def run_autopilot_tick(
@@ -5670,40 +5634,40 @@ def run_autopilot_tick(
     state = _load_or_init_autopilot_state(state_path, cfg)
     _heal_legacy_single_period_perf_fee(state, ticks_path=ticks_path, state_path=state_path, cfg=cfg)
     if rebal_path.is_file() and (
-        _f(state.get("cum_turnover_usd")) <= 0.0
-        or _int_safe(state.get("last_rebalance_ms"), 0) <= 0
+        as_float(state.get("cum_turnover_usd")) <= 0.0
+        or as_int(state.get("last_rebalance_ms"), 0) <= 0
         or (
-            _int_safe(state.get("hlp_last_deposit_ts_ms"), 0) <= 0
-            and _f((state.get("sleeve_allocations_usd") or {}).get("hlp_savings_reserve")) > 1.0
+            as_int(state.get("hlp_last_deposit_ts_ms"), 0) <= 0
+            and as_float((state.get("sleeve_allocations_usd") or {}).get("hlp_savings_reserve")) > 1.0
         )
     ):
         try:
             _rdf = pd.read_parquet(rebal_path)
             if not _rdf.empty:
                 _recs = _rdf.to_dict(orient="records")
-                if _f(state.get("cum_turnover_usd")) <= 0.0:
+                if as_float(state.get("cum_turnover_usd")) <= 0.0:
                     _t_sum = 0.0
                     for _rec in _recs:
                         _tu = _rec.get("turnover_usd")
-                        if _tu is not None and math.isfinite(_f(_tu, float("nan"))):
-                            _t_sum += max(0.0, _f(_tu))
+                        if _tu is not None and math.isfinite(as_float(_tu, float("nan"))):
+                            _t_sum += max(0.0, as_float(_tu))
                         else:
-                            _t_sum += max(0.0, (_f(_rec.get("turnover_pct")) / 100.0) * _f(_rec.get("gross_equity_usd")))
+                            _t_sum += max(0.0, (as_float(_rec.get("turnover_pct")) / 100.0) * as_float(_rec.get("gross_equity_usd")))
                     if _t_sum > 0.0:
                         state["cum_turnover_usd"] = round(_t_sum, 2)
-                if _int_safe(state.get("last_rebalance_ms"), 0) <= 0:
+                if as_int(state.get("last_rebalance_ms"), 0) <= 0:
                     _ts_col = next((c for c in ("tick_ms", "ts_ms") if c in _rdf.columns), None)
                     if _ts_col is not None:
-                        _max_reb_ts = _int_safe(pd.to_numeric(_rdf[_ts_col], errors="coerce").dropna().max(), 0)
+                        _max_reb_ts = as_int(pd.to_numeric(_rdf[_ts_col], errors="coerce").dropna().max(), 0)
                         if _max_reb_ts > 0:
                             state["last_rebalance_ms"] = _max_reb_ts
                             state["last_rebalance_ts_ms"] = _max_reb_ts
                 if (
-                    _int_safe(state.get("hlp_last_deposit_ts_ms"), 0) <= 0
-                    and _f((state.get("sleeve_allocations_usd") or {}).get("hlp_savings_reserve")) > 1.0
+                    as_int(state.get("hlp_last_deposit_ts_ms"), 0) <= 0
+                    and as_float((state.get("sleeve_allocations_usd") or {}).get("hlp_savings_reserve")) > 1.0
                 ):
                     for _rec in reversed(_recs):
-                        _rts = _int_safe(_rec.get("tick_ms", _rec.get("ts_ms")), 0)
+                        _rts = as_int(_rec.get("tick_ms", _rec.get("ts_ms")), 0)
                         _bw_raw = _rec.get("before_weights_json")
                         _aw_raw = _rec.get("after_weights_json")
                         if _rts <= 0 or not isinstance(_bw_raw, str) or not isinstance(_aw_raw, str):
@@ -5719,14 +5683,14 @@ def run_autopilot_tick(
                             )
                             continue
                         if isinstance(_bw_obj, dict) and isinstance(_aw_obj, dict):
-                            _hlp_delta = _f(_aw_obj.get("hlp_savings_reserve")) - _f(_bw_obj.get("hlp_savings_reserve"))
+                            _hlp_delta = as_float(_aw_obj.get("hlp_savings_reserve")) - as_float(_bw_obj.get("hlp_savings_reserve"))
                             if _hlp_delta >= cfg.hlp_deposit_min_delta_weight:
                                 state["hlp_last_deposit_ts_ms"] = _rts
                                 break
         except Exception as exc:
             # Intentional broad catch: best-effort legacy state backfill (pandas/pyarrow errors) must not abort the tick.
             logger.warning("autopilot_rebalance_state_backfill_failed path=%s: %s", rebal_path, safe_exc_summary(exc))
-    last_ms = _int_safe(state.get("last_tick_ms"), 0)
+    last_ms = as_int(state.get("last_tick_ms"), 0)
     if last_ms <= 0:
         state["sleeve_pnl_backfill_v1"] = True
         state["sleeve_pnl_backfill_v2"] = True
@@ -5741,13 +5705,13 @@ def run_autopilot_tick(
 
             _reb_df = pd.read_parquet(rebal_path) if rebal_path.is_file() else None
             _ap_ticks_df = pd.read_parquet(ticks_path) if ticks_path.is_file() else None
-            _sc_bf = _f(state.get("starting_capital_usd"), cfg.starting_capital_usd)
-            if _f(state.get("bootstrap_cost_usd")) <= 0.0 and _ap_ticks_df is not None and not _ap_ticks_df.empty:
+            _sc_bf = as_float(state.get("starting_capital_usd"), cfg.starting_capital_usd)
+            if as_float(state.get("bootstrap_cost_usd")) <= 0.0 and _ap_ticks_df is not None and not _ap_ticks_df.empty:
                 _det_boot = _detect_day0_bootstrap_cost_usd(_ap_ticks_df, _reb_df, starting_capital_usd=_sc_bf)
                 if _det_boot > 0.0:
                     state["bootstrap_cost_usd"] = round(_det_boot, 4)
 
-            _gross_eq_bf = _f(state.get("gross_equity_usd"), _f(state.get("equity_usd"), _sc_bf))
+            _gross_eq_bf = as_float(state.get("gross_equity_usd"), as_float(state.get("equity_usd"), _sc_bf))
             _reb_cost_col = (
                 "cost_usd"
                 if (_reb_df is not None and not _reb_df.empty and "cost_usd" in _reb_df.columns)
@@ -5762,8 +5726,8 @@ def run_autopilot_tick(
                 if (_reb_df is not None and _reb_cost_col is not None)
                 else 0.0
             )
-            _ap_cum_reb_bf = _f(state.get("cum_rebalance_cost_usd"))
-            _boot_bf = _f(state.get("bootstrap_cost_usd"))
+            _ap_cum_reb_bf = as_float(state.get("cum_rebalance_cost_usd"))
+            _boot_bf = as_float(state.get("bootstrap_cost_usd"))
             if _boot_bf > 0.0 and _ap_cum_reb_bf <= _rebal_sum_bf + _boot_bf * 0.5:
                 _eff_reb_bf = max(_ap_cum_reb_bf, _rebal_sum_bf) + _boot_bf
             else:
@@ -5775,22 +5739,22 @@ def run_autopilot_tick(
                 _hist_pnl = _reconstruct_historical_sleeve_pnl(data_root, state, _reb_df)
                 if not state.get("sleeve_pnl_backfill_v1"):
                     for _sk, _sv in _hist_pnl.items():
-                        if abs(_f(_cur_spnl.get(_sk))) < 1e-6 and abs(_sv) >= 1e-6:
+                        if abs(as_float(_cur_spnl.get(_sk))) < 1e-6 and abs(_sv) >= 1e-6:
                             _cur_spnl[_sk] = round(_sv, 4)
                 if _hist_pnl:
                     _merged_spnl = dict(_cur_spnl)
                     for _sk, _sv in _hist_pnl.items():
                         if _sk in _merged_spnl or abs(_sv) >= 0.01:
                             _merged_spnl[_sk] = round(_sv, 4)
-                    _cur_gap = abs(_target_gross_sleeve - sum(_f(v) for v in _cur_spnl.values()))
-                    _rec_gap = abs(_target_gross_sleeve - sum(_f(v) for v in _merged_spnl.values()))
+                    _cur_gap = abs(_target_gross_sleeve - sum(as_float(v) for v in _cur_spnl.values()))
+                    _rec_gap = abs(_target_gross_sleeve - sum(as_float(v) for v in _merged_spnl.values()))
                     if _rec_gap + 1e-6 < _cur_gap:
                         _cur_spnl = _merged_spnl
 
             # One-time honest migration for legacy states with early null-weight rebalances:
             # freeze the unlogged pre-schema external-sleeve remainder once instead of extrapolating
             # post-upgrade weights backward across 8+ unlogged rebalances.
-            _cur_gap_v3 = abs(_target_gross_sleeve - sum(_f(v) for v in _cur_spnl.values()))
+            _cur_gap_v3 = abs(_target_gross_sleeve - sum(as_float(v) for v in _cur_spnl.values()))
             if _cur_gap_v3 > 0.50:
                 _legacy_v3 = _reconstruct_legacy_null_weight_attribution(
                     data_root,
@@ -5799,10 +5763,10 @@ def run_autopilot_tick(
                     target_gross_sleeve_usd=_target_gross_sleeve,
                 )
                 if _legacy_v3:
-                    _v3_gap = abs(_target_gross_sleeve - sum(_f(v) for v in _legacy_v3.values()))
+                    _v3_gap = abs(_target_gross_sleeve - sum(as_float(v) for v in _legacy_v3.values()))
                     if _v3_gap + 1e-6 < _cur_gap_v3:
                         _cur_spnl = {
-                            _sk: round(_f(_legacy_v3.get(_sk), 0.0), 4)
+                            _sk: round(as_float(_legacy_v3.get(_sk), 0.0), 4)
                             for _sk in (set(_cur_spnl) | set(_legacy_v3))
                         }
 
@@ -5813,7 +5777,7 @@ def run_autopilot_tick(
         except Exception as exc:
             # Intentional broad catch: best-effort sleeve PnL backfill across telemetry helpers must not abort the tick.
             logger.warning("autopilot_sleeve_pnl_backfill_failed: %s", safe_exc_summary(exc))
-    last_clamped_ms = _int_safe(state.get("last_clamped_ms"), 0)
+    last_clamped_ms = as_int(state.get("last_clamped_ms"), 0)
     if last_ms > 0 and (
         ts_ms < last_ms
         or (cfg.min_tick_spacing_min > 0 and (ts_ms - last_ms) < cfg.min_tick_spacing_min * 60_000)
@@ -5872,14 +5836,14 @@ def run_autopilot_tick(
                 if sl_name and sl_name in sleeves and isinstance(rd, dict):
                     if rd.get("recommended_cap_weight_pct") is not None:
                         sleeves[sl_name]["readiness_cap_weight"] = max(
-                            0.0, _f(rd["recommended_cap_weight_pct"], 0.0) / 100.0
+                            0.0, as_float(rd["recommended_cap_weight_pct"], 0.0) / 100.0
                         )
                     if rd.get("tier") is not None:
                         sleeves[sl_name]["readiness_tier"] = str(rd["tier"])
                     if s_row.get("days_tracked") is not None:
                         sleeves[sl_name]["days_tracked"] = max(
-                            int(_f(sleeves[sl_name].get("days_tracked"), 0.0)),
-                            int(_f(s_row.get("days_tracked"), 0.0)),
+                            int(as_float(sleeves[sl_name].get("days_tracked"), 0.0)),
+                            int(as_float(s_row.get("days_tracked"), 0.0)),
                         )
         except Exception as exc:
             # Intentional broad catch: best-effort readiness overlay from the analytics builder must not abort the tick.
@@ -5896,8 +5860,8 @@ def run_autopilot_tick(
             cta_coins: list[str] = list(cfg.cta_universe or CTA_UNIVERSE)
             if cfg.enable_cta_hip3_equities and cfg.cta_hip3_equity_symbols:
                 h3_snap = (
-                    _read_json(data_root / "hl_hip3_arb" / "snapshot.json")
-                    or _read_json(data_root / "hl_hip3" / "snapshot.json")
+                    read_json_safe(data_root / "hl_hip3_arb" / "snapshot.json")
+                    or read_json_safe(data_root / "hl_hip3" / "snapshot.json")
                     or {}
                 )
                 h3_opps = (
@@ -5933,14 +5897,14 @@ def run_autopilot_tick(
             )
             if dated_bars:
                 bench_path = data_root / "hl_benchmarks" / "daily_closes.json"
-                existing_bench_doc = _read_json(bench_path) or {}
+                existing_bench_doc = read_json_safe(bench_path) or {}
                 existing_benchmarks = (
                     existing_bench_doc.get("benchmarks")
                     if isinstance(existing_bench_doc.get("benchmarks"), dict)
                     else {}
                 )
                 merged_benchmarks = {**existing_benchmarks, **dated_bars}
-                _write_json_atomic(
+                write_json_atomic(
                     bench_path,
                     {"updated_at_utc": obs_utc, "benchmarks": merged_benchmarks},
                 )
@@ -5950,14 +5914,14 @@ def run_autopilot_tick(
                 m_resp = _post_info_with_retry(http_client, info_url, {"type": "allMids"})
                 if m_resp is not None and m_resp.status_code == 200 and isinstance(m_resp.json(), dict):
                     for k, v in m_resp.json().items():
-                        px = _f(v)
+                        px = as_float(v)
                         if px > 0:
                             live_marks[str(k)] = px
                 for bdex in builder_dexes:
                     b_resp = _post_info_with_retry(http_client, info_url, {"type": "allMids", "dex": bdex})
                     if b_resp is not None and b_resp.status_code == 200 and isinstance(b_resp.json(), dict):
                         for k, v in b_resp.json().items():
-                            px = _f(v)
+                            px = as_float(v)
                             if px > 0:
                                 live_marks[str(k)] = px
             except Exception as exc:
@@ -5973,7 +5937,7 @@ def run_autopilot_tick(
                         for u_item, ctx_item in zip(mc_body[0].get("universe") or [], mc_body[1], strict=False):
                             if isinstance(u_item, dict) and isinstance(ctx_item, dict):
                                 cname = str(u_item.get("name") or "").strip().upper()
-                                f_hr = _f(ctx_item.get("funding"), float("nan"))
+                                f_hr = as_float(ctx_item.get("funding"), float("nan"))
                                 if cname and math.isfinite(f_hr):
                                     live_funding_map[cname] = f_hr * HOURS_PER_YEAR * 100.0
                 for bdex in builder_dexes:
@@ -5984,7 +5948,7 @@ def run_autopilot_tick(
                             for u_item, ctx_item in zip(bmc_body[0].get("universe") or [], bmc_body[1], strict=False):
                                 if isinstance(u_item, dict) and isinstance(ctx_item, dict):
                                     raw_cname = str(u_item.get("name") or "").strip()
-                                    f_hr = _f(ctx_item.get("funding"), float("nan"))
+                                    f_hr = as_float(ctx_item.get("funding"), float("nan"))
                                     if raw_cname and math.isfinite(f_hr):
                                         f_apr = f_hr * HOURS_PER_YEAR * 100.0
                                         full_cname = raw_cname if ":" in raw_cname else f"{bdex}:{raw_cname}"
@@ -6001,15 +5965,15 @@ def run_autopilot_tick(
         if own_client and http_client is not None:
             http_client.close()
 
-    prev_ms = _int_safe(state.get("last_tick_ms"), 0)
-    prior_deferred_hours = max(0.0, _f(state.get("nav_guard_deferred_hours")))
+    prev_ms = as_int(state.get("last_tick_ms"), 0)
+    prior_deferred_hours = max(0.0, as_float(state.get("nav_guard_deferred_hours")))
     dt_hours = max(0.0, min(cfg.max_accrual_hours, (ts_ms - prev_ms) / 3_600_000.0)) if prev_ms > 0 else 0.0
     # Time-based accruals (HLP reserve yield, CTA perp carry, mgmt fee) skipped by a NAV-guard clamp
     # are carried forward and applied on the next accepted tick instead of being lost.
     accrual_hours = min(cfg.max_accrual_hours, dt_hours + prior_deferred_hours)
-    prev_gross = _f(state.get("gross_equity_usd"), cfg.starting_capital_usd)
-    prev_net = _f(state.get("net_equity_usd"), cfg.starting_capital_usd)
-    start_cap = _f(state.get("starting_capital_usd"), cfg.starting_capital_usd)
+    prev_gross = as_float(state.get("gross_equity_usd"), cfg.starting_capital_usd)
+    prev_net = as_float(state.get("net_equity_usd"), cfg.starting_capital_usd)
+    start_cap = as_float(state.get("starting_capital_usd"), cfg.starting_capital_usd)
 
     from hl_quant.hl_circuit_breaker import is_entries_halted
     from hl_quant.hl_portfolio_netting import (
@@ -6025,9 +5989,9 @@ def run_autopilot_tick(
     raw_cta_w = cta_state.get("weights")
     prev_cta_w: dict[str, float] = (
         {
-            str(k): _f(v, float("nan"))
+            str(k): as_float(v, float("nan"))
             for k, v in raw_cta_w.items()
-            if math.isfinite(_f(v, float("nan")))
+            if math.isfinite(as_float(v, float("nan")))
         }
         if isinstance(raw_cta_w, dict)
         else {}
@@ -6035,9 +5999,9 @@ def run_autopilot_tick(
     raw_cta_px = cta_state.get("last_closes")
     prev_cta_px: dict[str, float] = (
         {
-            str(k): _f(v, float("nan"))
+            str(k): as_float(v, float("nan"))
             for k, v in raw_cta_px.items()
-            if math.isfinite(_f(v, float("nan"))) and _f(v, 0.0) > 0.0
+            if math.isfinite(as_float(v, float("nan"))) and as_float(v, 0.0) > 0.0
         }
         if isinstance(raw_cta_px, dict)
         else {}
@@ -6046,10 +6010,10 @@ def run_autopilot_tick(
     cta_state["last_closes"] = prev_cta_px
     raw_prev_qty = cta_state.get("positions_qty")
     prev_cta_qty: dict[str, float] = (
-        {str(k): _f(v) for k, v in raw_prev_qty.items()} if isinstance(raw_prev_qty, dict) else {}
+        {str(k): as_float(v) for k, v in raw_prev_qty.items()} if isinstance(raw_prev_qty, dict) else {}
     )
     alloc_map_prev = state.get("sleeve_allocations_usd")
-    cta_alloc_prev = max(0.0, _f((alloc_map_prev if isinstance(alloc_map_prev, dict) else {}).get("crisis_cta")))
+    cta_alloc_prev = max(0.0, as_float((alloc_map_prev if isinstance(alloc_map_prev, dict) else {}).get("crisis_cta")))
 
     # Mark with the live mid; if it is unavailable this tick, hold the previous mark (zero return)
     # instead of falling back to a daily close that differs from the live mark the last tick used
@@ -6059,17 +6023,17 @@ def run_autopilot_tick(
     for c, vals in closes_map.items():
         if not vals:
             continue
-        raw_last = _f(vals[-1], 0.0)
+        raw_last = as_float(vals[-1], 0.0)
         cand_px = (
             raw_last
             if offline_closes  # explicit closes supplied (simulation / backfill): mark with them
-            else (_f(live_marks.get(c)) or (_f(prev_cta_px.get(c)) if _f(prev_cta_px.get(c)) > 0 else raw_last))
+            else (as_float(live_marks.get(c)) or (as_float(prev_cta_px.get(c)) if as_float(prev_cta_px.get(c)) > 0 else raw_last))
         )
         if math.isfinite(cand_px) and cand_px > 0.0:
             cta_mark_map[c] = cand_px
     for coin in set(prev_cta_w) | set(prev_cta_qty):
         if coin not in cta_mark_map:
-            px_live = _f(live_marks.get(coin)) or _f(prev_cta_px.get(coin))
+            px_live = as_float(live_marks.get(coin)) or as_float(prev_cta_px.get(coin))
             if px_live > 0:
                 cta_mark_map[coin] = float(px_live)
 
@@ -6079,12 +6043,12 @@ def run_autopilot_tick(
     drifted_cta_w: dict[str, float] = {}
     if prev_ms > 0 and (prev_cta_w or prev_cta_qty):
         for coin in sorted(set(prev_cta_w) | set(prev_cta_qty)):
-            p0 = _f(prev_cta_px.get(coin))
-            p1 = _f(cta_mark_map.get(coin)) or p0
+            p0 = as_float(prev_cta_px.get(coin))
+            p1 = as_float(cta_mark_map.get(coin)) or p0
             if coin in prev_cta_qty:
                 q_c = prev_cta_qty[coin]
             elif cta_alloc_prev > 0 and p0 > 0:
-                q_c = (cta_alloc_prev * _f(prev_cta_w.get(coin))) / p0
+                q_c = (cta_alloc_prev * as_float(prev_cta_w.get(coin))) / p0
             else:
                 q_c = 0.0
             eff_prev_cta_qty[coin] = q_c
@@ -6094,24 +6058,24 @@ def run_autopilot_tick(
             cta_tick_ret = cta_px_pnl_usd / cta_alloc_prev
             cta_mtm_val = max(cta_alloc_prev + cta_px_pnl_usd, 1e-9)
             for coin, q_c in eff_prev_cta_qty.items():
-                p1 = _f(cta_mark_map.get(coin)) or _f(prev_cta_px.get(coin))
+                p1 = as_float(cta_mark_map.get(coin)) or as_float(prev_cta_px.get(coin))
                 if abs(q_c) > 1e-12 and p1 > 0:
                     drifted_cta_w[coin] = (q_c * p1) / cta_mtm_val
         else:
             for coin, w in prev_cta_w.items():
-                p1 = _f(cta_mark_map.get(coin), 0.0)
-                p0 = _f(prev_cta_px.get(coin))
+                p1 = as_float(cta_mark_map.get(coin), 0.0)
+                p0 = as_float(prev_cta_px.get(coin))
                 if p1 > 0 and p0 > 0:
-                    cta_tick_ret += _f(w, 0.0) * ((p1 - p0) / p0)
+                    cta_tick_ret += as_float(w, 0.0) * ((p1 - p0) / p0)
 
     cta_prev_ref = drifted_cta_w if (prev_ms > 0 and drifted_cta_w) else prev_cta_w
     cta_funding_map = {**_load_local_funding_apr_map(data_root), **live_funding_map}
     raw_short_troughs = cta_state.get("short_troughs")
     prev_short_troughs = (
         {
-            str(k): _f(v, float("nan"))
+            str(k): as_float(v, float("nan"))
             for k, v in raw_short_troughs.items()
-            if math.isfinite(_f(v, float("nan"))) and _f(v, 0.0) > 0.0
+            if math.isfinite(as_float(v, float("nan"))) and as_float(v, 0.0) > 0.0
         }
         if isinstance(raw_short_troughs, dict)
         else {}
@@ -6119,9 +6083,9 @@ def run_autopilot_tick(
     raw_long_peaks = cta_state.get("long_peaks")
     prev_long_peaks = (
         {
-            str(k): _f(v, float("nan"))
+            str(k): as_float(v, float("nan"))
             for k, v in raw_long_peaks.items()
-            if math.isfinite(_f(v, float("nan"))) and _f(v, 0.0) > 0.0
+            if math.isfinite(as_float(v, float("nan"))) and as_float(v, 0.0) > 0.0
         }
         if isinstance(raw_long_peaks, dict)
         else {}
@@ -6139,8 +6103,8 @@ def run_autopilot_tick(
         clamped_w: dict[str, float] = {}
         unchanged_cb = set(cta_snap.get("unchanged_coins") or [])
         for coin in sorted(set(cta_snap["weights"]) | set(cta_prev_ref)):
-            pw = _f(cta_prev_ref.get(coin), 0.0)
-            tw = _f(cta_snap["weights"].get(coin), 0.0)
+            pw = as_float(cta_prev_ref.get(coin), 0.0)
+            tw = as_float(cta_snap["weights"].get(coin), 0.0)
             if abs(pw) <= 1e-12:
                 nw = 0.0
             elif pw * tw < 0.0:
@@ -6154,9 +6118,9 @@ def run_autopilot_tick(
                 clamped_w[coin] = round(nw, 6)
         cta_snap["weights"] = clamped_w
         cb_per_coin_turn = {
-            c: round(abs(clamped_w.get(c, 0.0) - _f(cta_prev_ref.get(c), 0.0)), 6)
+            c: round(abs(clamped_w.get(c, 0.0) - as_float(cta_prev_ref.get(c), 0.0)), 6)
             for c in set(clamped_w) | set(cta_prev_ref)
-            if abs(clamped_w.get(c, 0.0) - _f(cta_prev_ref.get(c), 0.0)) > 1e-9
+            if abs(clamped_w.get(c, 0.0) - as_float(cta_prev_ref.get(c), 0.0)) > 1e-9
         }
         cta_snap["per_coin_turnover"] = cb_per_coin_turn
         cta_snap["turnover"] = round(sum(cb_per_coin_turn.values()), 6)
@@ -6169,7 +6133,7 @@ def run_autopilot_tick(
         for c_turn, dw_turn in per_coin_turn_map.items():
             is_gm = ":" in str(c_turn) and str(c_turn) not in CTA_HIP3_STANDARD_FEE_COINS
             bps_c = float(cfg.cta_hip3_growth_turnover_cost_bps) if is_gm else float(cfg.cta_turnover_cost_bps)
-            cta_turnover_cost_ret += max(0.0, _f(dw_turn)) * (bps_c / 1e4)
+            cta_turnover_cost_ret += max(0.0, as_float(dw_turn)) * (bps_c / 1e4)
     else:
         cta_turnover_cost_ret = cta_snap["turnover"] * (cfg.cta_turnover_cost_bps / 1e4)
     # Signed perp carry on the exposure held over the elapsed interval:
@@ -6179,10 +6143,10 @@ def run_autopilot_tick(
     signed_prev_w: dict[str, float] = {}
     if eff_prev_cta_qty and cta_alloc_prev > 0:
         for c, q in eff_prev_cta_qty.items():
-            signed_prev_w[c] = (q * _f(prev_cta_px.get(c))) / cta_alloc_prev
+            signed_prev_w[c] = (q * as_float(prev_cta_px.get(c))) / cta_alloc_prev
     else:
         for c, w in prev_cta_w.items():
-            signed_prev_w[c] = _f(w, 0.0)
+            signed_prev_w[c] = as_float(w, 0.0)
     cta_funding_ret = 0.0
     for c, sw in signed_prev_w.items():
         if abs(sw) <= 1e-12:
@@ -6194,11 +6158,11 @@ def run_autopilot_tick(
         else:
             f_apr_found = cta_funding_map.get(c, cta_funding_map.get(base_c))
         if f_apr_found is not None:
-            cta_funding_ret += sw * (_f(f_apr_found, 0.0) / 100.0 / HOURS_PER_YEAR) * accrual_hours
+            cta_funding_ret += sw * (as_float(f_apr_found, 0.0) / 100.0 / HOURS_PER_YEAR) * accrual_hours
         else:
             cta_funding_ret += abs(sw) * (cfg.cta_funding_cost_apr_pct / 100.0 / HOURS_PER_YEAR) * accrual_hours
     cta_cost_ret = cta_turnover_cost_ret + cta_funding_ret
-    tier0_apr_cta = _f(
+    tier0_apr_cta = as_float(
         (sleeves.get("tier0_lending_reserve") or {}).get("apr_pct"),
         cfg.default_tier0_lending_apr_pct,
     )
@@ -6217,17 +6181,17 @@ def run_autopilot_tick(
         for rec in cta_hist_raw:
             if not isinstance(rec, dict):
                 continue
-            r_v = _f(rec.get("ret"), float("nan"))
-            dt_v = _f(rec.get("dt_h"), float("nan"))
+            r_v = as_float(rec.get("ret"), float("nan"))
+            dt_v = as_float(rec.get("dt_h"), float("nan"))
             if math.isfinite(r_v) and math.isfinite(dt_v) and dt_v > 0.0:
                 cta_hist_rets.append(r_v)
                 cta_hist_dts.append(dt_v)
     eff_btc_dvol = btc_dvol
     if cfg.enable_cta_regime_gate and eff_btc_dvol is None:
-        mm_sum = _read_json(data_root / "hl_mm_paper_queue" / "summary.json") or {}
+        mm_sum = read_json_safe(data_root / "hl_mm_paper_queue" / "summary.json") or {}
         raw_dvol = mm_sum.get("btc_dvol")
         if raw_dvol is None:
-            xs_sv_st = _read_json(data_root / "hl_xs_session_vol_paper" / "state.json") or {}
+            xs_sv_st = read_json_safe(data_root / "hl_xs_session_vol_paper" / "state.json") or {}
             raw_dvol = xs_sv_st.get("btc_dvol") or xs_sv_st.get("last_btc_dvol")
         if raw_dvol is None and daily_closes is None:
             try:
@@ -6237,7 +6201,7 @@ def run_autopilot_tick(
             except Exception:
                 raw_dvol = None
         if raw_dvol is not None:
-            cand_dv = _f(raw_dvol, float("nan"))
+            cand_dv = as_float(raw_dvol, float("nan"))
             if math.isfinite(cand_dv) and cand_dv > 0.0:
                 eff_btc_dvol = cand_dv
     cta_regime_active = _is_cta_regime_active(closes_map, cfg=cfg, btc_dvol=eff_btc_dvol)
@@ -6251,27 +6215,27 @@ def run_autopilot_tick(
     cta_net_ret = cta_tick_ret - cta_cost_ret + cta_collateral_yield_ret
     new_last_closes = dict(cta_mark_map)
     for coin, w in prev_cta_w.items():
-        if abs(_f(w, 0.0)) > 1e-9 and coin not in new_last_closes:
-            preserved_px = _f(live_marks.get(coin)) or _f(prev_cta_px.get(coin))
+        if abs(as_float(w, 0.0)) > 1e-9 and coin not in new_last_closes:
+            preserved_px = as_float(live_marks.get(coin)) or as_float(prev_cta_px.get(coin))
             if preserved_px > 0:
                 new_last_closes[coin] = preserved_px
     for coin, a_det in cta_snap["assets"].items():
-        sig_close = _f(a_det.get("last_close")) or _f(prev_cta_px.get(coin)) or _f(new_last_closes.get(coin))
-        if _f(a_det.get("last_close")) <= 0 and sig_close > 0:
+        sig_close = as_float(a_det.get("last_close")) or as_float(prev_cta_px.get(coin)) or as_float(new_last_closes.get(coin))
+        if as_float(a_det.get("last_close")) <= 0 and sig_close > 0:
             a_det["last_close"] = round(sig_close, 6)
-        mark_val = _f(cta_mark_map.get(coin)) or _f(new_last_closes.get(coin)) or sig_close
+        mark_val = as_float(cta_mark_map.get(coin)) or as_float(new_last_closes.get(coin)) or sig_close
         a_det["mark_px"] = round(mark_val, 6)
 
     # 2. Compute target master weights (hedge-gate HLP cap > unhedged_hlp_reserve_cap via hl_hlp_hedge/snapshot.json)
     eff_max_hlp_weight = cfg.max_hlp_reserve_weight
     if eff_max_hlp_weight > cfg.unhedged_hlp_reserve_cap:
-        hlp_hedge_snap = _read_json(data_root / "hl_hlp_hedge" / "snapshot.json")
+        hlp_hedge_snap = read_json_safe(data_root / "hl_hlp_hedge" / "snapshot.json")
         nd_raw = (
             hlp_hedge_snap.get("hlp_net_directional_pct", hlp_hedge_snap.get("net_delta_pct"))
             if isinstance(hlp_hedge_snap, dict)
             else None
         )
-        if nd_raw is None or abs(_f(nd_raw, 999.0)) > 5.0:
+        if nd_raw is None or abs(as_float(nd_raw, 999.0)) > 5.0:
             eff_max_hlp_weight = cfg.unhedged_hlp_reserve_cap
     eff_cfg = (
         cfg
@@ -6279,11 +6243,11 @@ def run_autopilot_tick(
         else replace(cfg, max_hlp_reserve_weight=eff_max_hlp_weight)
     )
     prev_alloc_for_hlp = alloc_map_prev if isinstance(alloc_map_prev, dict) else {}
-    prev_alloc_tot_hlp = sum(max(0.0, _f(v)) for v in prev_alloc_for_hlp.values())
+    prev_alloc_tot_hlp = sum(max(0.0, as_float(v)) for v in prev_alloc_for_hlp.values())
     prev_hlp_w = (
-        max(0.0, _f(prev_alloc_for_hlp.get("hlp_savings_reserve"))) / prev_alloc_tot_hlp
+        max(0.0, as_float(prev_alloc_for_hlp.get("hlp_savings_reserve"))) / prev_alloc_tot_hlp
         if prev_alloc_tot_hlp > 0.0
-        else max(0.0, _f((state.get("actual_weights") or {}).get("hlp_savings_reserve")))
+        else max(0.0, as_float((state.get("actual_weights") or {}).get("hlp_savings_reserve")))
     )
     _pre_hlp_lockup_ms = int(round(max(0.0, cfg.hlp_lockup_hours) * 3_600_000.0))
     _pre_raw_tranches = state.get("hlp_tranches")
@@ -6292,16 +6256,16 @@ def run_autopilot_tick(
     if not _pre_is_initial and _pre_hlp_lockup_ms > 0 and prev_hlp_w > 1e-6:
         if isinstance(_pre_raw_tranches, list) and _pre_raw_tranches:
             _pre_locked_hlp_usd = sum(
-                max(0.0, _f(t.get("amount_usd")))
+                max(0.0, as_float(t.get("amount_usd")))
                 for t in _pre_raw_tranches
                 if isinstance(t, dict)
-                and _int_safe(t.get("ts_ms"), 0) > 0
-                and (ts_ms - _int_safe(t.get("ts_ms"), 0)) < _pre_hlp_lockup_ms
+                and as_int(t.get("ts_ms"), 0) > 0
+                and (ts_ms - as_int(t.get("ts_ms"), 0)) < _pre_hlp_lockup_ms
             )
-        elif _int_safe(state.get("hlp_last_deposit_ts_ms"), 0) > 0 and (
-            ts_ms - _int_safe(state.get("hlp_last_deposit_ts_ms"), 0)
+        elif as_int(state.get("hlp_last_deposit_ts_ms"), 0) > 0 and (
+            ts_ms - as_int(state.get("hlp_last_deposit_ts_ms"), 0)
         ) < _pre_hlp_lockup_ms:
-            _pre_locked_hlp_usd = max(0.0, _f(prev_alloc_for_hlp.get("hlp_savings_reserve")))
+            _pre_locked_hlp_usd = max(0.0, as_float(prev_alloc_for_hlp.get("hlp_savings_reserve")))
     _pre_locked_hlp_w = (
         round(min(prev_hlp_w, _pre_locked_hlp_usd / max(prev_alloc_tot_hlp, 1.0)), 4)
         if prev_alloc_tot_hlp > 0.0 and _pre_locked_hlp_usd > 1e-2
@@ -6344,22 +6308,22 @@ def run_autopilot_tick(
     )
     raw_last_dep = state.get("last_sleeve_deployed_fracs")
     last_sleeve_deployed_fracs: dict[str, float] = (
-        {str(k): max(0.0, min(1.0, _f(v))) for k, v in raw_last_dep.items()}
+        {str(k): max(0.0, min(1.0, as_float(v))) for k, v in raw_last_dep.items()}
         if isinstance(raw_last_dep, dict)
         else {}
     )
     raw_last_idle_yield = state.get("last_sleeve_idle_yield_usd")
     last_sleeve_idle_yield_usd: dict[str, float] = (
-        {str(k): max(0.0, _f(v)) for k, v in raw_last_idle_yield.items()}
+        {str(k): max(0.0, as_float(v)) for k, v in raw_last_idle_yield.items()}
         if isinstance(raw_last_idle_yield, dict)
         else {}
     )
     raw_prev_overlay = state.get("portable_alpha_overlay_usd")
     prev_overlay_usd: dict[str, float] = (
         {
-            str(k): max(0.0, _f(v))
+            str(k): max(0.0, as_float(v))
             for k, v in raw_prev_overlay.items()
-            if str(k) in PORTABLE_ALPHA_ELIGIBLE_SLEEVES and _f(v) > 1e-2
+            if str(k) in PORTABLE_ALPHA_ELIGIBLE_SLEEVES and as_float(v) > 1e-2
         }
         if isinstance(raw_prev_overlay, dict)
         else {}
@@ -6384,8 +6348,8 @@ def run_autopilot_tick(
     cta_locked_share_for_collat = min(1.0, cta_gross_lev_for_collat * max(0.05, cfg.cta_margin_requirement_ratio))
     eff_cta_idle_for_collat = max(cta_idle_share_live, 1.0 - cta_locked_share_for_collat)
     t0_info_collat = sleeves.get("tier0_lending_reserve") or {}
-    live_usdh_collat_apr = _f(t0_info_collat.get("live_hyperliquid_earn_usdc_apy_pct"), 0.0)
-    live_susde_collat_apr = _f(t0_info_collat.get("live_susde_apr_pct"), 0.0)
+    live_usdh_collat_apr = as_float(t0_info_collat.get("live_hyperliquid_earn_usdc_apy_pct"), 0.0)
+    live_susde_collat_apr = as_float(t0_info_collat.get("live_susde_apr_pct"), 0.0)
     yield_collat_cfg = YieldCollateralConfig(
         usdh_tbill_apr_pct=live_usdh_collat_apr if live_usdh_collat_apr > 0.0 else cfg.yield_collateral_usdh_apr_pct,
         susde_apr_pct=live_susde_collat_apr if live_susde_collat_apr > 0.0 else cfg.yield_collateral_susde_apr_pct,
@@ -6402,12 +6366,12 @@ def run_autopilot_tick(
         prior_sleeves_for_collat[s_k] = {**s_info, "deployed_frac": prior_dep}
     prev_rt_net = state.get("risk_telemetry") if isinstance(state.get("risk_telemetry"), dict) else {}
     prev_freed_margin_causal = (
-        max(0.0, _f(prev_rt_net.get("standing_freed_margin_usd"), 0.0))
+        max(0.0, as_float(prev_rt_net.get("standing_freed_margin_usd"), 0.0))
         if cfg.enable_standing_margin_netting_recycle
         else 0.0
     )
     effective_prev_alloc_usd: dict[str, float] = {
-        k: max(0.0, _f(alloc_usd.get(k))) + prev_overlay_usd.get(k, 0.0)
+        k: max(0.0, as_float(alloc_usd.get(k))) + prev_overlay_usd.get(k, 0.0)
         for k in (set(alloc_usd) | set(prev_overlay_usd))
     }
     cap_eff_pre = compute_yield_collateral_layer(
@@ -6433,17 +6397,17 @@ def run_autopilot_tick(
             cta_entry_cost = round(alloc_usd.get("crisis_cta", 0.0) * cta_turnover_cost_ret, 4)
             if cta_entry_cost > 0:
                 alloc_usd["crisis_cta"] = round(alloc_usd["crisis_cta"] - cta_entry_cost, 4)
-                cta_state["cum_cost_usd"] = round(_f(cta_state.get("cum_cost_usd"), 0.0) + cta_entry_cost, 4)
+                cta_state["cum_cost_usd"] = round(as_float(cta_state.get("cum_cost_usd"), 0.0) + cta_entry_cost, 4)
                 sleeve_tick_pnl["crisis_cta"] = round(-cta_entry_cost, 4)
         for name, info_s in sleeves.items():
             if name not in ("tier0_lending_reserve", "hlp_savings_reserve", "hyperevm_yield_stack", "crisis_cta") and "equity_usd" in info_s:
-                last_eq_map[name] = _f(info_s.get("equity_usd"), 0.0)
+                last_eq_map[name] = as_float(info_s.get("equity_usd"), 0.0)
                 if info_s.get("ledger_source"):
                     last_sleeve_sources[name] = str(info_s["ledger_source"])
             if isinstance(info_s, dict) and "deployed_frac" in info_s:
-                last_sleeve_deployed_fracs[name] = max(0.0, min(1.0, _f(info_s.get("deployed_frac"), 0.0)))
+                last_sleeve_deployed_fracs[name] = max(0.0, min(1.0, as_float(info_s.get("deployed_frac"), 0.0)))
             if isinstance(info_s, dict) and "cum_idle_yield_usd" in info_s:
-                last_sleeve_idle_yield_usd[name] = max(0.0, _f(info_s.get("cum_idle_yield_usd"), 0.0))
+                last_sleeve_idle_yield_usd[name] = max(0.0, as_float(info_s.get("cum_idle_yield_usd"), 0.0))
     else:
         # Accrue sleeve-level returns onto existing allocations
         raw_pnl_total = 0.0
@@ -6460,13 +6424,13 @@ def run_autopilot_tick(
             r_idle_sleeve = 0.0
             ov_eligible_step = False
             if name == "tier0_lending_reserve":
-                tier0_apr = _f(
+                tier0_apr = as_float(
                     (sleeves.get("tier0_lending_reserve") or {}).get("apr_pct"),
                     cfg.default_tier0_lending_apr_pct,
                 )
                 r = (tier0_apr / 100.0 / HOURS_PER_YEAR) * accrual_hours
             elif name == "hlp_savings_reserve":
-                hlp_apr = _f(sleeves["hlp_savings_reserve"].get("apr_pct"), cfg.default_hlp_apr_pct)
+                hlp_apr = as_float(sleeves["hlp_savings_reserve"].get("apr_pct"), cfg.default_hlp_apr_pct)
                 r = (hlp_apr / 100.0 / HOURS_PER_YEAR) * accrual_hours
             elif name == "hyperevm_yield_stack":
                 ys_alloc_w = cur_alloc / max(prev_gross, 1.0)
@@ -6479,11 +6443,11 @@ def run_autopilot_tick(
             elif name == "crisis_cta":
                 r = cta_net_ret
             elif name in sleeves:
-                prev_s_eq = _f(last_eq_map.get(name), 0.0)
-                cur_eq = _f(sleeves[name].get("equity_usd"), prev_s_eq)
+                prev_s_eq = as_float(last_eq_map.get(name), 0.0)
+                cur_eq = as_float(sleeves[name].get("equity_usd"), prev_s_eq)
                 cur_src = str(sleeves[name].get("ledger_source") or "").strip()
                 prev_src = str(last_sleeve_sources.get(name) or "").strip()
-                cur_idle_y = max(0.0, _f(sleeves[name].get("cum_idle_yield_usd"), 0.0))
+                cur_idle_y = max(0.0, as_float(sleeves[name].get("cum_idle_yield_usd"), 0.0))
                 prev_idle_y = last_sleeve_idle_yield_usd.get(name)
                 source_changed = bool(
                     cur_src
@@ -6506,7 +6470,7 @@ def run_autopilot_tick(
                         else:
                             # Conservative fallback when upgrading from state without last_sleeve_idle_yield_usd
                             prior_dep_fb = last_sleeve_deployed_fracs.get(name, 0.0)
-                            sw_fb = max(0.0, min(1.0, _f(sleeves[name].get("swept_share"), max(0.0, 1.0 - prior_dep_fb - 0.02))))
+                            sw_fb = max(0.0, min(1.0, as_float(sleeves[name].get("swept_share"), max(0.0, 1.0 - prior_dep_fb - 0.02))))
                             r_idle_sleeve = sw_fb * (tier0_apr_cta / 100.0 / HOURS_PER_YEAR) * accrual_hours
                 provisional_last_eq_map[name] = cur_eq
                 provisional_last_idle_yield[name] = cur_idle_y
@@ -6525,7 +6489,7 @@ def run_autopilot_tick(
                     tick_portable_alpha_net_pnl_usd += ov_net_step_u
                     tick_portable_alpha_opp_cost_usd += ov_opp_cost_u
             if cfg.enable_yield_bearing_margin_collateral and accrual_hours > 0.0:
-                inc_collat_apr = _f(cap_eff_pre.per_sleeve_incremental_apr_pct.get(name), 0.0)
+                inc_collat_apr = as_float(cap_eff_pre.per_sleeve_incremental_apr_pct.get(name), 0.0)
                 if inc_collat_apr > 0.0:
                     eff_collat_base = cur_alloc + (ov_prev_u if ov_eligible_step else 0.0)
                     collat_step_usd = eff_collat_base * (inc_collat_apr / 100.0 / HOURS_PER_YEAR) * accrual_hours
@@ -6539,16 +6503,16 @@ def run_autopilot_tick(
         # Causal standing cross-sleeve margin netting recycle: accrue Tier-0 yield ONLY on the exact
         # recycled_hc_margin_usd already deducted from cap_eff_pre so no dollar earns both yields.
         if cfg.enable_standing_margin_netting_recycle and accrual_hours > 0.0 and tier0_apr_cta > 0.0:
-            recycled_principal = max(0.0, _f(cap_eff_pre.recycled_hc_margin_usd, 0.0))
+            recycled_principal = max(0.0, as_float(cap_eff_pre.recycled_hc_margin_usd, 0.0))
             if recycled_principal > 1e-2:
                 netting_recycle_usd = recycled_principal * (tier0_apr_cta / 100.0 / HOURS_PER_YEAR) * accrual_hours
                 if math.isfinite(netting_recycle_usd) and netting_recycle_usd > 0.0:
                     tick_margin_netting_recycle_usd = netting_recycle_usd
                     sleeve_tick_pnl["tier0_lending_reserve"] = round(
-                        _f(sleeve_tick_pnl.get("tier0_lending_reserve"), 0.0) + netting_recycle_usd, 4
+                        as_float(sleeve_tick_pnl.get("tier0_lending_reserve"), 0.0) + netting_recycle_usd, 4
                     )
                     provisional_alloc["tier0_lending_reserve"] = (
-                        _f(provisional_alloc.get("tier0_lending_reserve"), 0.0) + netting_recycle_usd
+                        as_float(provisional_alloc.get("tier0_lending_reserve"), 0.0) + netting_recycle_usd
                     )
                     raw_pnl_total += netting_recycle_usd
 
@@ -6558,22 +6522,22 @@ def run_autopilot_tick(
             if (
                 name not in ("tier0_lending_reserve", "hlp_savings_reserve", "hyperevm_yield_stack", "crisis_cta")
                 and "equity_usd" in info_s
-                and _f(alloc_usd.get(name)) <= 0
+                and as_float(alloc_usd.get(name)) <= 0
             ):
-                eq_s_val = _f(info_s.get("equity_usd"), _f(provisional_last_eq_map.get(name), 0.0))
+                eq_s_val = as_float(info_s.get("equity_usd"), as_float(provisional_last_eq_map.get(name), 0.0))
                 if eq_s_val > 0.0:
                     provisional_last_eq_map[name] = eq_s_val
                 if "cum_idle_yield_usd" in info_s:
-                    provisional_last_idle_yield[name] = max(0.0, _f(info_s.get("cum_idle_yield_usd"), 0.0))
+                    provisional_last_idle_yield[name] = max(0.0, as_float(info_s.get("cum_idle_yield_usd"), 0.0))
                 if info_s.get("ledger_source"):
                     provisional_last_sources[name] = str(info_s["ledger_source"])
         # Bounded NAV Sanity Guard: clamp a jump once; if it persists on a tick >= 1h later, accept it.
         # Baselines (sleeve equities, CTA closes) are not advanced on a clamp, so the accepting tick
         # credits the full move; without confirmation a genuine jump froze NAV and rebalancing forever.
-        pending_raw = _int_safe(state.get("nav_guard_pending_ms"), 0)
+        pending_raw = as_int(state.get("nav_guard_pending_ms"), 0)
         nav_guard_pending: int | None = pending_raw if pending_raw > 0 else None
         pending_ret_raw = state.get("nav_guard_pending_ret_pct")
-        pending_ret_f = _f(pending_ret_raw, float("nan")) if pending_ret_raw is not None else float("nan")
+        pending_ret_f = as_float(pending_ret_raw, float("nan")) if pending_ret_raw is not None else float("nan")
         nav_guard_pending_ret: float | None = pending_ret_f if math.isfinite(pending_ret_f) else None
         raw_ret_pct = (raw_pnl_total / prev_gross * 100.0) if prev_gross > 0 else 0.0
         jump_exceeded = (
@@ -6625,7 +6589,7 @@ def run_autopilot_tick(
                     f"+/-{cfg.max_tick_nav_jump_pct:.1f}% guard; skipping MTM & rebalance"
                 )
             )
-            state["nav_guard_triggers"] = _int_safe(state.get("nav_guard_triggers"), 0) + 1
+            state["nav_guard_triggers"] = as_int(state.get("nav_guard_triggers"), 0) + 1
             sleeve_tick_pnl = {k: 0.0 for k in alloc_usd}
         else:
             alloc_usd = provisional_alloc
@@ -6633,12 +6597,12 @@ def run_autopilot_tick(
             last_sleeve_sources = provisional_last_sources
             last_sleeve_idle_yield_usd = provisional_last_idle_yield
             last_sleeve_deployed_fracs = {
-                str(sn): max(0.0, min(1.0, _f(si.get("deployed_frac"), 0.0)))
+                str(sn): max(0.0, min(1.0, as_float(si.get("deployed_frac"), 0.0)))
                 for sn, si in sleeves.items()
                 if isinstance(si, dict) and "deployed_frac" in si
             }
-            cta_state["cum_pnl_usd"] = round(_f(cta_state.get("cum_pnl_usd"), 0.0) + cta_alloc_prev * cta_tick_ret, 4)
-            cta_state["cum_cost_usd"] = round(_f(cta_state.get("cum_cost_usd"), 0.0) + cta_alloc_prev * cta_cost_ret, 4)
+            cta_state["cum_pnl_usd"] = round(as_float(cta_state.get("cum_pnl_usd"), 0.0) + cta_alloc_prev * cta_tick_ret, 4)
+            cta_state["cum_cost_usd"] = round(as_float(cta_state.get("cum_cost_usd"), 0.0) + cta_alloc_prev * cta_cost_ret, 4)
             if accrual_hours > 0.0 and math.isfinite(cta_net_ret):
                 hist_list = list(cta_state.get("return_history") or []) if isinstance(cta_state.get("return_history"), list) else []
                 hist_list.append({"dt_h": round(accrual_hours, 4), "ret": round(cta_net_ret, 8)})
@@ -6653,7 +6617,7 @@ def run_autopilot_tick(
     # Preserve any currently held non-zero sleeve in target_weights (with target 0.0) so actual_weights,
     # drift checks, turnover math, and <5% dust unwinds never silently drop retired sleeves.
     for held_k, held_v in alloc_usd.items():
-        if _f(held_v) > 1.0 and held_k not in target_weights:
+        if as_float(held_v) > 1.0 and held_k not in target_weights:
             target_weights[held_k] = 0.0
 
     actual_weights = {
@@ -6665,7 +6629,7 @@ def run_autopilot_tick(
         round(
             0.5
             * sum(
-                abs(actual_weights.get(k, 0.0) - _f(prev_actual_w_snap.get(k), 0.0))
+                abs(actual_weights.get(k, 0.0) - as_float(prev_actual_w_snap.get(k), 0.0))
                 for k in (set(actual_weights) | set(prev_actual_w_snap))
             )
             * 100.0,
@@ -6675,7 +6639,7 @@ def run_autopilot_tick(
         else 0.0
     )
 
-    internal_hlp_share = max(0.0, min(1.0, _f((sleeves.get("spot_perp_paper") or {}).get("internal_hlp_share"), 0.0)))
+    internal_hlp_share = max(0.0, min(1.0, as_float((sleeves.get("spot_perp_paper") or {}).get("internal_hlp_share"), 0.0)))
     total_res_w = (
         actual_weights.get("tier0_lending_reserve", 0.0)
         + actual_weights.get("hlp_savings_reserve", 0.0)
@@ -6687,16 +6651,16 @@ def run_autopilot_tick(
     )
 
     cta_active_now = any(abs(float(w)) > 1e-9 for w in cta_snap["weights"].values())
-    hlp_last_deposit_ts_ms = _int_safe(state.get("hlp_last_deposit_ts_ms"), 0)
+    hlp_last_deposit_ts_ms = as_int(state.get("hlp_last_deposit_ts_ms"), 0)
     pre_rebal_hlp_deposit_ts_ms = hlp_last_deposit_ts_ms
     hlp_lockup_ms = int(round(max(0.0, cfg.hlp_lockup_hours) * 3_600_000.0))
-    cur_hlp_usd_pre = max(0.0, _f(alloc_usd.get("hlp_savings_reserve"), 0.0))
+    cur_hlp_usd_pre = max(0.0, as_float(alloc_usd.get("hlp_savings_reserve"), 0.0))
     raw_tranches = state.get("hlp_tranches")
     hlp_tranches: list[dict[str, Any]] = (
         [
-            {"ts_ms": _int_safe(t.get("ts_ms"), 0), "amount_usd": round(_f(t.get("amount_usd")), 4)}
+            {"ts_ms": as_int(t.get("ts_ms"), 0), "amount_usd": round(as_float(t.get("amount_usd")), 4)}
             for t in raw_tranches
-            if isinstance(t, dict) and _int_safe(t.get("ts_ms"), 0) > 0 and _f(t.get("amount_usd")) > 1e-6
+            if isinstance(t, dict) and as_int(t.get("ts_ms"), 0) > 0 and as_float(t.get("amount_usd")) > 1e-6
         ]
         if isinstance(raw_tranches, list)
         else []
@@ -6756,7 +6720,7 @@ def run_autopilot_tick(
     )
     # Build expected-APR map & 0-position set for lockup priority waterfall and feasibility check
     t0_info_lock = sleeves.get("tier0_lending_reserve") or {}
-    t0_apr_lock = _f(t0_info_lock.get("apr_pct"), cfg.default_tier0_lending_apr_pct)
+    t0_apr_lock = as_float(t0_info_lock.get("apr_pct"), cfg.default_tier0_lending_apr_pct)
     lockup_expected_apr: dict[str, float] = {}
     lockup_zero_pos: set[str] = set()
     for sk in set(target_weights) | set(actual_weights):
@@ -6766,17 +6730,17 @@ def run_autopilot_tick(
             )
             lockup_expected_apr[sk] = ys_b_apr
         elif sk in ("tier0_lending_reserve", "hlp_savings_reserve"):
-            lockup_expected_apr[sk] = _f((sleeves.get(sk) or {}).get("apr_pct"), t0_apr_lock)
+            lockup_expected_apr[sk] = as_float((sleeves.get(sk) or {}).get("apr_pct"), t0_apr_lock)
         else:
             lockup_expected_apr[sk] = estimate_sleeve_expected_apr_pct(
                 sk, sleeves, cfg=eff_cfg, tier0_apr_pct=t0_apr_lock
             )
-            if sk != "crisis_cta" and int(_f((sleeves.get(sk) or {}).get("positions_count"), 0.0)) == 0:
+            if sk != "crisis_cta" and int(as_float((sleeves.get(sk) or {}).get("positions_count"), 0.0)) == 0:
                 lockup_zero_pos.add(sk)
     eff_min_master_t0_breach = float(eff_cfg.min_tier0_reserve_weight)
     if eff_cfg.min_lookthrough_tier0_weight > 0.0:
         child_swept_t0_act = sum(
-            max(0.0, actual_weights.get(sk, 0.0)) * max(0.0, min(1.0, _f((sleeves.get(sk) or {}).get("swept_share"), 0.0)))
+            max(0.0, actual_weights.get(sk, 0.0)) * max(0.0, min(1.0, as_float((sleeves.get(sk) or {}).get("swept_share"), 0.0)))
             for sk in actual_weights
             if sk not in ("tier0_lending_reserve", "hlp_savings_reserve", "hyperevm_yield_stack", "crisis_cta")
         )
@@ -6821,7 +6785,7 @@ def run_autopilot_tick(
     )
     hlp_cap_breach = (hlp_cap_excess > 0.0) and hlp_cap_reducible
     actual_xs_cluster_w = sum(
-        max(0.0, _f(actual_weights.get(k), 0.0))
+        max(0.0, as_float(actual_weights.get(k), 0.0))
         for k in actual_weights
         if SLEEVE_RISK_CLUSTERS.get(k) == "xs_momentum_cluster"
     )
@@ -6838,7 +6802,7 @@ def run_autopilot_tick(
         cfg.enable_sleeve_dd_brake
         and any(
             actual_weights.get(s_name, 0.0) > 0.005
-            and _f((sleeves.get(s_name) or {}).get("trailing_dd_pct")) >= cfg.sleeve_dd_stop_pct
+            and as_float((sleeves.get(s_name) or {}).get("trailing_dd_pct")) >= cfg.sleeve_dd_stop_pct
             for s_name in sleeves
             if s_name not in ("tier0_lending_reserve", "hlp_savings_reserve", "hyperevm_yield_stack")
         )
@@ -6857,7 +6821,7 @@ def run_autopilot_tick(
         quarantined_sleeves_set
         and any(
             actual_weights.get(sk, 0.0) > 0.005
-            and actual_weights.get(sk, 0.0) > max(0.0, _f(target_weights.get(sk), 0.0)) + 0.005
+            and actual_weights.get(sk, 0.0) > max(0.0, as_float(target_weights.get(sk), 0.0)) + 0.005
             for sk in quarantined_sleeves_set
         )
     )
@@ -6874,7 +6838,7 @@ def run_autopilot_tick(
         if sk not in ("tier0_lending_reserve", "hlp_savings_reserve", "hyperevm_yield_stack", "crisis_cta")
         and sk in sleeves
         and actual_weights.get(sk, 0.0) > 0.005
-        and _f(_tick_hard_caps.get(sk), 1.0) <= 1e-6
+        and as_float(_tick_hard_caps.get(sk), 1.0) <= 1e-6
     }
     readiness_zero_cap_breach = bool(zero_cap_breach_sleeves)
     cb_derisk_breach = bool(
@@ -6934,13 +6898,13 @@ def run_autopilot_tick(
     ):
         alpha = cfg.target_weight_ewma_alpha
         all_keys = list(dict.fromkeys([*target_weights.keys(), *prev_targets.keys()]))
-        hlp_apr_ewma = _f((sleeves.get("hlp_savings_reserve") or {}).get("apr_pct"), 0.0)
-        tier0_apr_ewma = _f((sleeves.get("tier0_lending_reserve") or {}).get("apr_pct"), 0.0)
+        hlp_apr_ewma = as_float((sleeves.get("hlp_savings_reserve") or {}).get("apr_pct"), 0.0)
+        tier0_apr_ewma = as_float((sleeves.get("tier0_lending_reserve") or {}).get("apr_pct"), 0.0)
         base_blended: dict[str, float] = {}
         accel_want: dict[str, float] = {}
         for k in all_keys:
-            tgt_v = _f(target_weights.get(k), 0.0)
-            prev_v = _f(prev_targets.get(k), 0.0)
+            tgt_v = as_float(target_weights.get(k), 0.0)
+            prev_v = as_float(prev_targets.get(k), 0.0)
             if tgt_v <= 0.0:
                 base_blended[k] = 0.0
                 continue
@@ -6967,7 +6931,7 @@ def run_autopilot_tick(
                 cfg.enable_alpha_ewma_accelerator
                 and k == "hyperevm_yield_stack"
                 and tgt_v > prev_v + 1e-6
-                and _f((sleeves.get("tier0_lending_reserve") or {}).get("yield_stack_apr_pct"), 0.0) > tier0_apr_ewma + 0.50
+                and as_float((sleeves.get("tier0_lending_reserve") or {}).get("yield_stack_apr_pct"), 0.0) > tier0_apr_ewma + 0.50
             ):
                 eff_alpha = max(alpha, 0.75)
                 accel_want[k] = max(0.0, (eff_alpha * tgt_v + (1.0 - eff_alpha) * prev_v) - base_v)
@@ -6991,8 +6955,8 @@ def run_autopilot_tick(
                 and tgt_v > prev_v + 1e-6
             ):
                 s_info_ew = sleeves.get(k) or {}
-                s_healthy_ew = _f(s_info_ew.get("trailing_dd_pct")) < cfg.sleeve_dd_stop_pct and (
-                    _f(s_info_ew.get("equity_usd"), 1.0) >= _f(s_info_ew.get("starting_capital_usd"), 1.0) * 0.98
+                s_healthy_ew = as_float(s_info_ew.get("trailing_dd_pct")) < cfg.sleeve_dd_stop_pct and (
+                    as_float(s_info_ew.get("equity_usd"), 1.0) >= as_float(s_info_ew.get("starting_capital_usd"), 1.0) * 0.98
                 )
                 if s_healthy_ew:
                     eff_alpha = max(alpha, 0.75)
@@ -7012,7 +6976,7 @@ def run_autopilot_tick(
             for dk, dv in blended.items():
                 if dk == "tier0_lending_reserve" or dk in accel_want:
                     continue
-                tgt_d = _f(target_weights.get(dk), 0.0)
+                tgt_d = as_float(target_weights.get(dk), 0.0)
                 if dv > tgt_d + 1e-9:
                     down_rooms[dk] = dv - tgt_d
             tot_down_room = sum(down_rooms.values())
@@ -7069,7 +7033,7 @@ def run_autopilot_tick(
                 cusum_budget_scales=cusum_budget_scales_tick,
             )
             for held_k, held_v in alloc_usd.items():
-                if _f(held_v) > 1.0 and held_k not in target_weights:
+                if as_float(held_v) > 1.0 and held_k not in target_weights:
                     target_weights[held_k] = 0.0
             actual_weights = {
                 k: round(alloc_usd.get(k, 0.0) / max(gross_before_rebal, 1.0), 4) for k in target_weights
@@ -7096,7 +7060,7 @@ def run_autopilot_tick(
         round(
             0.5
             * sum(
-                abs(target_weights.get(k, 0.0) - _f(prev_targets.get(k), 0.0))
+                abs(target_weights.get(k, 0.0) - as_float(prev_targets.get(k), 0.0))
                 for k in (set(target_weights) | set(prev_targets))
             )
             * 100.0,
@@ -7164,7 +7128,7 @@ def run_autopilot_tick(
         if SLEEVE_CATEGORY.get(k) != "ED"
         and not (
             exec_target_weights.get(k, 0.0) <= 1e-6
-            and int(_f((sleeves.get(k) or {}).get("positions_count"), 0.0)) == 0
+            and int(as_float((sleeves.get(k) or {}).get("positions_count"), 0.0)) == 0
         )
     )
     _t0_deadband_w = (
@@ -7205,7 +7169,7 @@ def run_autopilot_tick(
     deadband_triggered = (max_drift_pct >= eff_deadband_pct) or (
         eff_l1_deadband_pct > 0.0 and l1_drift_pct >= eff_l1_deadband_pct
     )
-    last_rebal_ms = max(_int_safe(state.get("last_rebalance_ms"), 0), _int_safe(state.get("last_rebalance_ts_ms"), 0))
+    last_rebal_ms = max(as_int(state.get("last_rebalance_ms"), 0), as_int(state.get("last_rebalance_ts_ms"), 0))
     hours_since_last_rebal = (
         round(max(0.0, (ts_ms - last_rebal_ms) / 3_600_000.0), 2) if last_rebal_ms > 0 else None
     )
@@ -7249,8 +7213,8 @@ def run_autopilot_tick(
                 continue
             if k_st in skip_keys:
                 continue
-            act_st = max(0.0, _f(actual_weights.get(k_st), 0.0))
-            tgt_st = max(0.0, _f(clamped.get(k_st), 0.0))
+            act_st = max(0.0, as_float(actual_weights.get(k_st), 0.0))
+            tgt_st = max(0.0, as_float(clamped.get(k_st), 0.0))
             if k_st in exempt_decrease_keys and tgt_st < act_st:
                 continue
             if abs(tgt_st - act_st) > step_cap + 1e-9:
@@ -7273,7 +7237,7 @@ def run_autopilot_tick(
                 rem_def -= take_ys_st
                 if rem_def > 1e-9:
                     inc_st = {
-                        k_i: max(0.0, clamped[k_i] - _f(actual_weights.get(k_i), 0.0))
+                        k_i: max(0.0, clamped[k_i] - as_float(actual_weights.get(k_i), 0.0))
                         for k_i in clamped
                         if k_i not in ("tier0_lending_reserve", "hlp_savings_reserve", "hyperevm_yield_stack")
                     }
@@ -7324,7 +7288,7 @@ def run_autopilot_tick(
                 for s_name in sleeves
                 if s_name not in ("tier0_lending_reserve", "hlp_savings_reserve", "hyperevm_yield_stack")
                 and actual_weights.get(s_name, 0.0) > 0.005
-                and _f((sleeves.get(s_name) or {}).get("trailing_dd_pct")) >= cfg.sleeve_dd_stop_pct
+                and as_float((sleeves.get(s_name) or {}).get("trailing_dd_pct")) >= cfg.sleeve_dd_stop_pct
             }
             if dd_stop_breach
             else set()
@@ -7335,7 +7299,7 @@ def run_autopilot_tick(
                 for sk in quarantined_sleeves_set
                 if sk not in ("tier0_lending_reserve", "hlp_savings_reserve", "hyperevm_yield_stack")
                 and actual_weights.get(sk, 0.0) > 0.005
-                and actual_weights.get(sk, 0.0) > max(0.0, _f(target_weights.get(sk), 0.0)) + 0.005
+                and actual_weights.get(sk, 0.0) > max(0.0, as_float(target_weights.get(sk), 0.0)) + 0.005
             }
             if cusum_quarantine_breach
             else set()
@@ -7407,7 +7371,7 @@ def run_autopilot_tick(
     _min_cost_dep = max(0.0, min(1.0, float(cfg.min_rebalance_cost_deployed_frac)))
 
     def _eff_traded_dep_frac(k_name: str, tgt_v: float, act_v: float) -> float:
-        dep_raw = max(0.0, min(1.0, _f((sleeves.get(k_name) or {}).get("deployed_frac"), 1.0)))
+        dep_raw = max(0.0, min(1.0, as_float((sleeves.get(k_name) or {}).get("deployed_frac"), 1.0)))
         if cfg.sweep_all_idle_cash and tgt_v < act_v - 1e-9:
             return dep_raw
         return max(_min_cost_dep, dep_raw)
@@ -7426,11 +7390,11 @@ def run_autopilot_tick(
         residual unnetted orders remain. Scaling the cap by ``part_cost_usd * (netted_offset / gross_flow)``
         guarantees partial netting leaves proportional fees on residual trades.
         """
-        raw_savings = max(0.0, _f(netting_doc.get("estimated_fee_savings_usd")))
+        raw_savings = max(0.0, as_float(netting_doc.get("estimated_fee_savings_usd")))
         if naive_cost_usd <= 0.0 or raw_savings <= 0.0:
             return 0.0
-        gross_flow = max(0.0, _f(netting_doc.get("gross_flow_notional_usd")))
-        netted_offset = max(0.0, _f(netting_doc.get("netted_offset_usd")))
+        gross_flow = max(0.0, as_float(netting_doc.get("gross_flow_notional_usd")))
+        netted_offset = max(0.0, as_float(netting_doc.get("netted_offset_usd")))
         if gross_flow <= 1e-6 or netted_offset <= 1e-6:
             return 0.0
         eff_frac = max(0.0, min(1.0, netted_offset / gross_flow))
@@ -7497,7 +7461,7 @@ def run_autopilot_tick(
 
     rebal_payback_ok = True
     policy_floor_cold_start_payback_override = False
-    point_delta_expected_daily_net_carry_usd = _f(
+    point_delta_expected_daily_net_carry_usd = as_float(
         payback_uncertainty_diag.get("point_delta_daily_usd"),
         delta_expected_daily_net_carry_usd,
     )
@@ -7555,10 +7519,10 @@ def run_autopilot_tick(
                     and actual_weights.get(k, 0.0) < 0.5 * post_ewma_floors.get(k, 0.0)
                     and planned_exec_weights.get(k, 0.0) >= 0.03
                     and k not in quarantined_sleeves_set
-                    and _f(cusum_budget_scales_tick.get(k), 1.0) >= 0.75
-                    and int(_f((sleeves.get(k) or {}).get("positions_count"), 0.0)) > 0
-                    and _f((sleeves.get(k) or {}).get("trailing_dd_pct"), 0.0) < cfg.sleeve_dd_stop_pct
-                    and _f((sleeves.get(k) or {}).get("equity_usd"), 0.0)
+                    and as_float(cusum_budget_scales_tick.get(k), 1.0) >= 0.75
+                    and int(as_float((sleeves.get(k) or {}).get("positions_count"), 0.0)) > 0
+                    and as_float((sleeves.get(k) or {}).get("trailing_dd_pct"), 0.0) < cfg.sleeve_dd_stop_pct
+                    and as_float((sleeves.get(k) or {}).get("equity_usd"), 0.0)
                     >= _sleeve_health_baseline_equity_usd(sleeves.get(k) or {}, 0.0) * 0.995
                     for k in _alpha_sleeve_keys
                 )
@@ -7640,7 +7604,7 @@ def run_autopilot_tick(
                         _aw = json.loads(str(_last_rb.get("after_weights_json") or "{}"))
                         if isinstance(_bw, dict) and isinstance(_aw, dict):
                             prev_deltas = {
-                                k: _f(_aw.get(k), 0.0) - _f(_bw.get(k), 0.0)
+                                k: as_float(_aw.get(k), 0.0) - as_float(_bw.get(k), 0.0)
                                 for k in (set(_bw) | set(_aw))
                             }
                 except Exception:
@@ -7649,7 +7613,7 @@ def run_autopilot_tick(
         if hours_since_last_rebal is not None and hours_since_last_rebal < 12.0 and prev_deltas:
             for dk in set(exec_target_weights) | set(actual_weights):
                 cur_d = exec_target_weights.get(dk, 0.0) - actual_weights.get(dk, 0.0)
-                prev_d = _f(prev_deltas.get(dk), 0.0)
+                prev_d = as_float(prev_deltas.get(dk), 0.0)
                 if abs(cur_d) >= 0.005 and abs(prev_d) >= 0.005 and (cur_d * prev_d) < 0.0:
                     reverses_recent = True
                     break
@@ -7689,7 +7653,7 @@ def run_autopilot_tick(
                     _aw_g = json.loads(str(_last_rb_g.get("after_weights_json") or "{}"))
                     if isinstance(_bw_g, dict) and isinstance(_aw_g, dict):
                         _prev_deltas_guard = {
-                            k: _f(_aw_g.get(k), 0.0) - _f(_bw_g.get(k), 0.0)
+                            k: as_float(_aw_g.get(k), 0.0) - as_float(_bw_g.get(k), 0.0)
                             for k in (set(_bw_g) | set(_aw_g))
                         }
             except Exception:
@@ -7698,7 +7662,7 @@ def run_autopilot_tick(
     if not is_initial and hours_since_last_rebal is not None and hours_since_last_rebal < 6.0 and _prev_deltas_guard:
         for dk in set(planned_exec_weights) | set(actual_weights):
             cur_d = planned_exec_weights.get(dk, 0.0) - actual_weights.get(dk, 0.0)
-            prev_d = _f(_prev_deltas_guard.get(dk), 0.0)
+            prev_d = as_float(_prev_deltas_guard.get(dk), 0.0)
             if abs(cur_d) >= 0.005 and abs(prev_d) >= 0.005 and (cur_d * prev_d) < 0.0:
                 reverses_within_6h = True
                 break
@@ -7727,31 +7691,31 @@ def run_autopilot_tick(
         )
         has_fee_churn_donor = any(
             bool((sleeves.get(sk) or {}).get("fee_churn_warning", False))
-            and max(0.0, _f(actual_weights.get(sk), 0.0)) > max(0.0, _f(planned_exec_weights.get(sk), 0.0)) + 0.005
+            and max(0.0, as_float(actual_weights.get(sk), 0.0)) > max(0.0, as_float(planned_exec_weights.get(sk), 0.0)) + 0.005
             for sk in _alpha_sleeve_keys
         )
         if has_blocked_alpha_dest or has_fee_churn_donor:
             for sk in _alpha_sleeve_keys:
-                act_sk = max(0.0, _f(actual_weights.get(sk), 0.0))
-                tgt_sk = max(0.0, _f(planned_exec_weights.get(sk), 0.0))
+                act_sk = max(0.0, as_float(actual_weights.get(sk), 0.0))
+                tgt_sk = max(0.0, as_float(planned_exec_weights.get(sk), 0.0))
                 if act_sk <= tgt_sk + 0.005 or sk not in sleeves:
                     continue
                 s_inf_dr = sleeves.get(sk) or {}
                 base_eq_dr = _sleeve_health_baseline_equity_usd(
-                    s_inf_dr, _f(s_inf_dr.get("starting_capital_usd"), 0.0)
+                    s_inf_dr, as_float(s_inf_dr.get("starting_capital_usd"), 0.0)
                 )
-                eq_dr = _f(s_inf_dr.get("equity_usd"), base_eq_dr)
+                eq_dr = as_float(s_inf_dr.get("equity_usd"), base_eq_dr)
                 underwater_dr = base_eq_dr > 0.0 and eq_dr < base_eq_dr * 0.999
                 flat_idle_dr = (
-                    _int_safe(s_inf_dr.get("positions_count"), 0) == 0
-                    and _f(s_inf_dr.get("deployed_frac"), 0.0) <= 1e-6
+                    as_int(s_inf_dr.get("positions_count"), 0) == 0
+                    and as_float(s_inf_dr.get("deployed_frac"), 0.0) <= 1e-6
                 )
                 fee_churn_dr = bool(s_inf_dr.get("fee_churn_warning", False))
                 is_degraded_donor = (
                     tgt_sk <= 1e-6
-                    or _f(_tick_hard_caps.get(sk), 1.0) <= 1e-6
+                    or as_float(_tick_hard_caps.get(sk), 1.0) <= 1e-6
                     or sk in quarantined_sleeves_set
-                    or _f(cusum_budget_scales_tick.get(sk), 1.0) < 1.0 - 1e-6
+                    or as_float(cusum_budget_scales_tick.get(sk), 1.0) < 1.0 - 1e-6
                     or sk in bleeding_scaleup_blocks
                     or underwater_dr
                     or flat_idle_dr
@@ -7782,7 +7746,7 @@ def run_autopilot_tick(
             rebalance_skip_reason = "payback_hurdle_failed"
     if rebalance_skip_reason:
         skip_counts_map = dict(state.get("rebalance_skip_counts") or {})
-        skip_counts_map[rebalance_skip_reason] = _int_safe(skip_counts_map.get(rebalance_skip_reason), 0) + 1
+        skip_counts_map[rebalance_skip_reason] = as_int(skip_counts_map.get(rebalance_skip_reason), 0) + 1
         state["rebalance_skip_counts"] = skip_counts_map
 
     rebal_cost_usd = 0.0
@@ -7799,7 +7763,7 @@ def run_autopilot_tick(
             scoped_cap_remediation_only = True
             # Scope non-emergency single-sleeve cap excesses or decoupled de-risking trims strictly
             # to the breaching/degraded sleeve(s) instead of snapping unrelated alpha sleeves.
-            scoped = {k: max(0.0, _f(actual_weights.get(k), 0.0)) for k in set(exec_target_weights) | set(actual_weights)}
+            scoped = {k: max(0.0, as_float(actual_weights.get(k), 0.0)) for k in set(exec_target_weights) | set(actual_weights)}
             freed_w = 0.0
             if cta_cap_breach and scoped.get("crisis_cta", 0.0) > eff_cfg.max_directional_weight:
                 cta_cut = scoped["crisis_cta"] - eff_cfg.max_directional_weight
@@ -7828,7 +7792,7 @@ def run_autopilot_tick(
                 )
                 freed_w += xs_cut
             if promoted_pool_cap_breach:
-                cur_pap = max(0.0, _f(scoped.get("promoted_alpha_pool_paper"), 0.0))
+                cur_pap = max(0.0, as_float(scoped.get("promoted_alpha_pool_paper"), 0.0))
                 if cur_pap > pap_grad_cap_tick + 1e-6:
                     scoped["promoted_alpha_pool_paper"] = pap_grad_cap_tick
                     freed_w += cur_pap - pap_grad_cap_tick
@@ -7836,9 +7800,9 @@ def run_autopilot_tick(
                 for sk in list(scoped.keys()):
                     if sk in ("tier0_lending_reserve", "hlp_savings_reserve", "hyperevm_yield_stack"):
                         continue
-                    cur_sk = max(0.0, _f(scoped.get(sk), 0.0))
-                    if cur_sk > 0.005 and _f((sleeves.get(sk) or {}).get("trailing_dd_pct")) >= cfg.sleeve_dd_stop_pct:
-                        tgt_sk = min(cur_sk, max(0.0, _f(exec_target_weights.get(sk), 0.0)))
+                    cur_sk = max(0.0, as_float(scoped.get(sk), 0.0))
+                    if cur_sk > 0.005 and as_float((sleeves.get(sk) or {}).get("trailing_dd_pct")) >= cfg.sleeve_dd_stop_pct:
+                        tgt_sk = min(cur_sk, max(0.0, as_float(exec_target_weights.get(sk), 0.0)))
                         if cur_sk > tgt_sk + 1e-6:
                             scoped[sk] = tgt_sk
                             freed_w += cur_sk - tgt_sk
@@ -7846,21 +7810,21 @@ def run_autopilot_tick(
                 for sk in sorted(quarantined_sleeves_set):
                     if sk in ("tier0_lending_reserve", "hlp_savings_reserve", "hyperevm_yield_stack"):
                         continue
-                    cur_sk = max(0.0, _f(scoped.get(sk), 0.0))
-                    tgt_sk = min(cur_sk, max(0.0, _f(exec_target_weights.get(sk), 0.0)))
+                    cur_sk = max(0.0, as_float(scoped.get(sk), 0.0))
+                    tgt_sk = min(cur_sk, max(0.0, as_float(exec_target_weights.get(sk), 0.0)))
                     if cur_sk > 0.005 and cur_sk > tgt_sk + 0.005:
                         scoped[sk] = tgt_sk
                         freed_w += cur_sk - tgt_sk
             if readiness_zero_cap_breach:
                 for sk in sorted(zero_cap_breach_sleeves):
-                    cur_sk = max(0.0, _f(scoped.get(sk), 0.0))
+                    cur_sk = max(0.0, as_float(scoped.get(sk), 0.0))
                     if cur_sk > 1e-6:
                         scoped[sk] = 0.0
                         freed_w += cur_sk
             if derisk_blocked_payback_only:
                 for sk in sorted(derisk_blocked_payback_donors):
-                    cur_sk = max(0.0, _f(scoped.get(sk), 0.0))
-                    tgt_sk = min(cur_sk, max(0.0, _f(planned_exec_weights.get(sk), 0.0)))
+                    cur_sk = max(0.0, as_float(scoped.get(sk), 0.0))
+                    tgt_sk = min(cur_sk, max(0.0, as_float(planned_exec_weights.get(sk), 0.0)))
                     if cur_sk > tgt_sk + 1e-6:
                         scoped[sk] = tgt_sk
                         freed_w += cur_sk - tgt_sk
@@ -7890,8 +7854,8 @@ def run_autopilot_tick(
                 for qk in quarantined_sleeves_set:
                     if qk not in ("tier0_lending_reserve", "hlp_savings_reserve", "hyperevm_yield_stack"):
                         sc_caps[qk] = min(
-                            max(0.0, _f(scoped.get(qk), 0.0)),
-                            max(0.0, _f(exec_target_weights.get(qk), 0.0)),
+                            max(0.0, as_float(scoped.get(qk), 0.0)),
+                            max(0.0, as_float(exec_target_weights.get(qk), 0.0)),
                         )
             if readiness_zero_cap_breach:
                 for zk in zero_cap_breach_sleeves:
@@ -7899,8 +7863,8 @@ def run_autopilot_tick(
             if derisk_blocked_payback_only:
                 for dk in derisk_blocked_payback_donors:
                     sc_caps[dk] = min(
-                        max(0.0, _f(scoped.get(dk), 0.0)),
-                        max(0.0, _f(planned_exec_weights.get(dk), 0.0)),
+                        max(0.0, as_float(scoped.get(dk), 0.0)),
+                        max(0.0, as_float(planned_exec_weights.get(dk), 0.0)),
                     )
             sc_floors = {"hlp_savings_reserve": locked_hlp_weight} if hlp_lockup_active else None
             eff_target_weights = _project_capped_simplex_weights(
@@ -7957,7 +7921,7 @@ def run_autopilot_tick(
                             or (SLEEVE_RISK_CLUSTERS.get(sk) == "xs_momentum_cluster" and xs_cluster_cap_breach)
                             or (
                                 cfg.enable_sleeve_dd_brake
-                                and _f((sleeves.get(sk) or {}).get("trailing_dd_pct")) >= cfg.sleeve_dd_stop_pct
+                                and as_float((sleeves.get(sk) or {}).get("trailing_dd_pct")) >= cfg.sleeve_dd_stop_pct
                             )
                             or (cusum_quarantine_breach and sk in quarantined_sleeves_set)
                             or (readiness_zero_cap_breach and sk in zero_cap_breach_sleeves)
@@ -7969,10 +7933,10 @@ def run_autopilot_tick(
                         skip_keys=set(dust_unwound_sleeves),
                     )
             # Cap any single-step HLP inflow strictly to <= target_hlp_reserve_weight and 24h rolling inflow cap
-            cur_hlp_w_rebal = max(0.0, _f(actual_weights.get("hlp_savings_reserve"), 0.0))
-            tgt_hlp_w_rebal = max(0.0, _f(eff_target_weights.get("hlp_savings_reserve"), 0.0))
+            cur_hlp_w_rebal = max(0.0, as_float(actual_weights.get("hlp_savings_reserve"), 0.0))
+            tgt_hlp_w_rebal = max(0.0, as_float(eff_target_weights.get("hlp_savings_reserve"), 0.0))
             if tgt_hlp_w_rebal > cur_hlp_w_rebal + 1e-9:
-                sp_hlp_used = max(0.0, _f(eff_target_weights.get("spot_perp_paper"), 0.0)) * internal_hlp_share
+                sp_hlp_used = max(0.0, as_float(eff_target_weights.get("spot_perp_paper"), 0.0)) * internal_hlp_share
                 max_hlp_target_inflow = max(
                     cur_hlp_w_rebal,
                     min(
@@ -7983,11 +7947,11 @@ def run_autopilot_tick(
                 daily_capped_hlp_w = tgt_hlp_w_rebal
                 if eff_cfg.max_daily_hlp_inflow_weight > 0.0:
                     recent_24h_hlp_usd = sum(
-                        max(0.0, _f(t.get("amount_usd")))
+                        max(0.0, as_float(t.get("amount_usd")))
                         for t in hlp_tranches
                         if isinstance(t, dict)
-                        and _int_safe(t.get("ts_ms"), 0) > 0
-                        and (ts_ms - _int_safe(t.get("ts_ms"), 0)) < 86_400_000
+                        and as_int(t.get("ts_ms"), 0) > 0
+                        and (ts_ms - as_int(t.get("ts_ms"), 0)) < 86_400_000
                     )
                     rem_daily_hlp_usd = max(
                         0.0,
@@ -8007,7 +7971,7 @@ def run_autopilot_tick(
                         eff_target_weights.get("tier0_lending_reserve", 0.0) + hlp_overflow_w, 4
                     )
         elif eff_cfg.max_daily_hlp_inflow_weight > 0.0:
-            init_hlp_w = max(0.0, _f(eff_target_weights.get("hlp_savings_reserve"), 0.0))
+            init_hlp_w = max(0.0, as_float(eff_target_weights.get("hlp_savings_reserve"), 0.0))
             if init_hlp_w > eff_cfg.max_daily_hlp_inflow_weight + 1e-9:
                 init_cap_w = round(eff_cfg.max_daily_hlp_inflow_weight, 4)
                 eff_target_weights["hlp_savings_reserve"] = init_cap_w
@@ -8023,7 +7987,7 @@ def run_autopilot_tick(
                 prev_gross
                 * w
                 * (
-                    max(_min_cost_dep, min(1.0, _f((sleeves.get(k) or {}).get("deployed_frac"), 1.0)))
+                    max(_min_cost_dep, min(1.0, as_float((sleeves.get(k) or {}).get("deployed_frac"), 1.0)))
                     if cfg.scale_bootstrap_by_deployed_frac
                     else 1.0
                 )
@@ -8063,14 +8027,14 @@ def run_autopilot_tick(
                 netting_doc=actual_flow_netting,
             )
             rebal_cost_usd = round(max(0.0, raw_rebal_cost - rebal_flow_netting_savings_usd), 4)
-        prev_hlp_usd_before_rebal = _f(alloc_usd.get("hlp_savings_reserve"))
+        prev_hlp_usd_before_rebal = as_float(alloc_usd.get("hlp_savings_reserve"))
         if is_initial:
             base_eq = max(prev_gross - rebal_cost_usd, 1.0)
             alloc_usd = _allocate_exact_usd(base_eq, eff_target_weights)
             if cta_entry_cost > 0 and "crisis_cta" in alloc_usd:
                 alloc_usd["crisis_cta"] = round(max(0.0, alloc_usd["crisis_cta"] - cta_entry_cost), 4)
             post_eq = sum(alloc_usd.values())
-            hlp_dep_init = _f(alloc_usd.get("hlp_savings_reserve"))
+            hlp_dep_init = as_float(alloc_usd.get("hlp_savings_reserve"))
             if hlp_dep_init > 1e-6:
                 hlp_last_deposit_ts_ms = ts_ms
                 hlp_tranches = [{"ts_ms": ts_ms, "amount_usd": round(hlp_dep_init, 4)}]
@@ -8105,7 +8069,7 @@ def run_autopilot_tick(
 
             if (
                 hlp_lockup_active
-                and _f(target_weights.get("hlp_savings_reserve")) < actual_weights.get("hlp_savings_reserve", 0.0)
+                and as_float(target_weights.get("hlp_savings_reserve")) < actual_weights.get("hlp_savings_reserve", 0.0)
                 and locked_hlp_usd >= prev_hlp_usd_before_rebal - 1e-2
             ):
                 # Hold locked HLP at its exact pre-rebalance USD balance so 4dp weight rounding
@@ -8116,7 +8080,7 @@ def run_autopilot_tick(
                 alloc_usd = _allocate_exact_usd(post_eq, eff_target_weights)
                 if hlp_lockup_active and locked_hlp_usd > 0.0:
                     locked_floor_usd = min(post_eq, locked_hlp_usd)
-                    if _f(alloc_usd.get("hlp_savings_reserve")) < locked_floor_usd - 1e-4:
+                    if as_float(alloc_usd.get("hlp_savings_reserve")) < locked_floor_usd - 1e-4:
                         pinned_hlp_usd = round(min(post_eq, max(locked_floor_usd, 0.0)), 2)
                         alloc_usd, eff_target_weights = _allocate_with_pinned_hlp(pinned_hlp_usd)
         before_weights_snap = dict(actual_weights)
@@ -8128,7 +8092,7 @@ def run_autopilot_tick(
         state["last_target_weights"] = {k: round(float(v), 6) for k, v in actual_weights.items()}
         state["last_post_rebal_weights"] = {k: round(float(v), 6) for k, v in actual_weights.items()}
         if not is_initial:
-            new_hlp_usd = _f(alloc_usd.get("hlp_savings_reserve"))
+            new_hlp_usd = as_float(alloc_usd.get("hlp_savings_reserve"))
             if new_hlp_usd > prev_hlp_usd_before_rebal + hlp_dust_usd:
                 added_hlp_usd = round(new_hlp_usd - prev_hlp_usd_before_rebal, 4)
                 hlp_tranches.append({"ts_ms": ts_ms, "amount_usd": added_hlp_usd})
@@ -8157,7 +8121,7 @@ def run_autopilot_tick(
                 hlp_tranches = [t for t in hlp_tranches if t["amount_usd"] > 1e-4]
                 if not hlp_tranches:
                     hlp_last_deposit_ts_ms = 0
-            state["rebalances_count"] = _int_safe(state.get("rebalances_count"), 0) + 1
+            state["rebalances_count"] = as_int(state.get("rebalances_count"), 0) + 1
             # A scoped single-sleeve cap cut (e.g. CUSUM quarantine) leaves all unrelated sleeves
             # untouched, so preserve the existing portfolio-wide cooldown clock instead of locking
             # out normal portfolio rebalances for another cooldown window.
@@ -8176,24 +8140,24 @@ def run_autopilot_tick(
                 rebal_reason = f"deadband_l1_drift({l1_drift_pct:.2f}%)"
             canon_rebal_reason = "cap_breach" if hard_breach else "weight_drift"
             rebal_reasons_map = dict(state.get("rebalance_reasons") or {})
-            rebal_reasons_map[canon_rebal_reason] = _int_safe(rebal_reasons_map.get(canon_rebal_reason), 0) + 1
+            rebal_reasons_map[canon_rebal_reason] = as_int(rebal_reasons_map.get(canon_rebal_reason), 0) + 1
             state["rebalance_reasons"] = rebal_reasons_map
             turnover_usd = round(gross_before_rebal * rebal_turnover, 2)
-            state["cum_turnover_usd"] = round(_f(state.get("cum_turnover_usd")) + turnover_usd, 2)
+            state["cum_turnover_usd"] = round(as_float(state.get("cum_turnover_usd")) + turnover_usd, 2)
 
             all_w_keys = set(before_weights_snap) | set(eff_target_weights)
             rebal_market_nav_drift_pct: float | None = market_nav_drift_pct
             if prev_post_rebal_snap:
                 mk_keys = all_w_keys | set(prev_post_rebal_snap)
                 rebal_market_nav_drift_pct = round(
-                    0.5 * sum(abs(before_weights_snap.get(k, 0.0) - _f(prev_post_rebal_snap.get(k))) for k in mk_keys) * 100.0,
+                    0.5 * sum(abs(before_weights_snap.get(k, 0.0) - as_float(prev_post_rebal_snap.get(k))) for k in mk_keys) * 100.0,
                     2,
                 )
             rebal_optimizer_target_jump_pct: float | None = optimizer_target_jump_pct
             if prev_target_snap:
                 tj_keys = all_w_keys | set(prev_target_snap)
                 rebal_optimizer_target_jump_pct = round(
-                    0.5 * sum(abs(eff_target_weights.get(k, 0.0) - _f(prev_target_snap.get(k))) for k in tj_keys) * 100.0,
+                    0.5 * sum(abs(eff_target_weights.get(k, 0.0) - as_float(prev_target_snap.get(k))) for k in tj_keys) * 100.0,
                     2,
                 )
             rebal_delta_daily_exp, _ = compute_rebalance_expected_daily_carry_usd(
@@ -8258,18 +8222,18 @@ def run_autopilot_tick(
         # that was recently bought or sits at >2.5% weight during a skipped/cooldown tick.
         dust_keys: list[tuple[str, float]] = []
         for dk, dv in list(alloc_usd.items()):
-            dv_f = max(0.0, _f(dv))
+            dv_f = max(0.0, as_float(dv))
             if dv_f <= 1.0 or dk == "tier0_lending_reserve":
                 continue
             if dk == "hlp_savings_reserve" and hlp_lockup_active:
                 continue
-            tgt_d = _f(target_weights.get(dk), 0.0)
+            tgt_d = as_float(target_weights.get(dk), 0.0)
             act_d = dv_f / max(gross_before_rebal, 1.0)
             if tgt_d > 1e-6 or act_d <= 0.001:
                 continue
             s_inf_dk = sleeves.get(dk) or {}
             is_zero_capped_dk = (
-                _f(_tick_hard_caps.get(dk), 1.0) <= 1e-6
+                as_float(_tick_hard_caps.get(dk), 1.0) <= 1e-6
                 or dk in quarantined_sleeves_set
                 or dk in zero_cap_breach_sleeves
             )
@@ -8277,14 +8241,14 @@ def run_autopilot_tick(
                 not is_zero_capped_dk
                 and hours_since_last_rebal is not None
                 and hours_since_last_rebal < 12.0
-                and _f(_prev_deltas_guard.get(dk), 0.0) >= 0.005
+                and as_float(_prev_deltas_guard.get(dk), 0.0) >= 0.005
             ):
                 continue
             base_eq_dk = _sleeve_health_baseline_equity_usd(
-                s_inf_dk, _f(s_inf_dk.get("starting_capital_usd"), 0.0)
+                s_inf_dk, as_float(s_inf_dk.get("starting_capital_usd"), 0.0)
             )
-            underwater_dk = base_eq_dk > 0.0 and _f(s_inf_dk.get("equity_usd"), base_eq_dk) < base_eq_dk * 0.999
-            flat_dk = _int_safe(s_inf_dk.get("positions_count"), 0) == 0
+            underwater_dk = base_eq_dk > 0.0 and as_float(s_inf_dk.get("equity_usd"), base_eq_dk) < base_eq_dk * 0.999
+            flat_dk = as_int(s_inf_dk.get("positions_count"), 0) == 0
             eff_offcycle_dust_thresh = (
                 eff_dust_unwind_threshold
                 if (is_zero_capped_dk or underwater_dk or flat_dk)
@@ -8293,7 +8257,7 @@ def run_autopilot_tick(
             if act_d < eff_offcycle_dust_thresh:
                 dust_keys.append((dk, dv_f))
         if dust_keys:
-            hlp_apr_t = _f((sleeves.get("hlp_savings_reserve") or {}).get("apr_pct"), cfg.default_hlp_apr_pct)
+            hlp_apr_t = as_float((sleeves.get("hlp_savings_reserve") or {}).get("apr_pct"), cfg.default_hlp_apr_pct)
             direct_hlp_cap_t = min(
                 eff_cfg.target_hlp_reserve_weight,
                 max(
@@ -8309,7 +8273,7 @@ def run_autopilot_tick(
             dust_exit_cost_usd = 0.0
             for dk, dv_f in dust_keys:
                 if dk not in _reserve_leg_keys:
-                    dep_d = max(_min_cost_dep, min(1.0, _f((sleeves.get(dk) or {}).get("deployed_frac"), 1.0)))
+                    dep_d = max(_min_cost_dep, min(1.0, as_float((sleeves.get(dk) or {}).get("deployed_frac"), 1.0)))
                     exit_cost_d = round(dv_f * dep_d * (_sleeve_rebal_bps(dk) / 1e4), 4)
                 else:
                     exit_cost_d = 0.0
@@ -8344,11 +8308,11 @@ def run_autopilot_tick(
             # or when Yield Stack priority sweep is enabled with Yield Stack out-yielding HLP.
             if eff_cfg.max_daily_hlp_inflow_weight > 0.0:
                 recent_24h_tail_usd = sum(
-                    max(0.0, _f(t.get("amount_usd")))
+                    max(0.0, as_float(t.get("amount_usd")))
                     for t in hlp_tranches
                     if isinstance(t, dict)
-                    and _int_safe(t.get("ts_ms"), 0) > 0
-                    and (ts_ms - _int_safe(t.get("ts_ms"), 0)) < 86_400_000
+                    and as_int(t.get("ts_ms"), 0) > 0
+                    and (ts_ms - as_int(t.get("ts_ms"), 0)) < 86_400_000
                 )
                 rem_daily_tail_usd = max(
                     0.0,
@@ -8370,17 +8334,17 @@ def run_autopilot_tick(
                     rem_sweep_usd -= to_hlp
             to_tier0 = max(0.0, rem_sweep_usd)
             if to_ys_tail > 1e-6:
-                alloc_usd["hyperevm_yield_stack"] = round(_f(alloc_usd.get("hyperevm_yield_stack")) + to_ys_tail, 2)
+                alloc_usd["hyperevm_yield_stack"] = round(as_float(alloc_usd.get("hyperevm_yield_stack")) + to_ys_tail, 2)
             if to_hlp > 1e-6:
-                alloc_usd["hlp_savings_reserve"] = round(_f(alloc_usd.get("hlp_savings_reserve")) + to_hlp, 2)
+                alloc_usd["hlp_savings_reserve"] = round(as_float(alloc_usd.get("hlp_savings_reserve")) + to_hlp, 2)
                 hlp_tranches.append({"ts_ms": ts_ms, "amount_usd": round(to_hlp, 4)})
                 hlp_last_deposit_ts_ms = ts_ms
             if to_tier0 > 0.0:
-                alloc_usd["tier0_lending_reserve"] = round(_f(alloc_usd.get("tier0_lending_reserve")) + to_tier0, 2)
-            tot_after_tail = sum(max(0.0, _f(v)) for v in alloc_usd.values())
+                alloc_usd["tier0_lending_reserve"] = round(as_float(alloc_usd.get("tier0_lending_reserve")) + to_tier0, 2)
+            tot_after_tail = sum(max(0.0, as_float(v)) for v in alloc_usd.values())
             if tot_after_tail > 0.0:
                 actual_weights = {
-                    k: round(max(0.0, _f(v)) / tot_after_tail, 4) for k, v in alloc_usd.items()
+                    k: round(max(0.0, as_float(v)) / tot_after_tail, 4) for k, v in alloc_usd.items()
                 }
             tail_sweep_usd = round(swept_total_usd, 2)
             rebal_reason = "zero_target_tail_sweep"
@@ -8390,12 +8354,12 @@ def run_autopilot_tick(
     pre_ov_gross = max(sum(alloc_usd.values()), 1.0)
     pa_cta_gross_lev = float(cta_snap["gross_leverage"])
     pa_cta_idle_share = max(
-        _f(cta_state.get("idle_collateral_swept_share"), 0.0),
+        as_float(cta_state.get("idle_collateral_swept_share"), 0.0),
         1.0 - min(1.0, pa_cta_gross_lev * max(0.05, cfg.cta_margin_requirement_ratio)),
     )
     pre_ov_gross_share = (pre_ov_gross / start_cap) if start_cap > 0 else 1.0
-    hwm_gross_share_pa = max(_f(state.get("hwm_gross_share_price"), 1.0), pre_ov_gross_share)
-    hwm_net_share_pa = _f(state.get("hwm_net_share_price"), 1.0)
+    hwm_gross_share_pa = max(as_float(state.get("hwm_gross_share_price"), 1.0), pre_ov_gross_share)
+    hwm_net_share_pa = as_float(state.get("hwm_net_share_price"), 1.0)
     est_net_share_pa = (
         (prev_net * (pre_ov_gross / prev_gross) / start_cap)
         if (prev_gross > 0 and start_cap > 0)
@@ -8451,28 +8415,28 @@ def run_autopilot_tick(
         # while NEVER suppressing any safety-driven reduction (CB halt, forced exit, or tightening of
         # vol / DD / zero-netting margin / stressed-MMR governors).
         _any_gov_tight = min(
-            _f(pa_telemetry.get("vol_governor_mult"), 1.0),
-            _f(pa_telemetry.get("dd_brake_mult"), 1.0),
-            _f(pa_telemetry.get("zero_netting_margin_mult"), 1.0),
-            _f(pa_telemetry.get("mmr_guard_mult"), 1.0),
+            as_float(pa_telemetry.get("vol_governor_mult"), 1.0),
+            as_float(pa_telemetry.get("dd_brake_mult"), 1.0),
+            as_float(pa_telemetry.get("zero_netting_margin_mult"), 1.0),
+            as_float(pa_telemetry.get("mmr_guard_mult"), 1.0),
         ) < (1.0 - 1e-9)
         _has_safety_reduction = _any_gov_tight and (
             sum(pa_post_overlay_usd.values()) < sum(prev_overlay_usd.values()) - 1e-2
             or any(
-                _f(pa_post_overlay_usd.get(k_p)) < _f(prev_overlay_usd.get(k_p)) - 1e-2
+                as_float(pa_post_overlay_usd.get(k_p)) < as_float(prev_overlay_usd.get(k_p)) - 1e-2
                 for k_p in prev_overlay_usd
             )
         )
-        _prev_ov_tot = sum(_f(v) for v in prev_overlay_usd.values())
+        _prev_ov_tot = sum(as_float(v) for v in prev_overlay_usd.values())
         _max_ov_cap_eff = min(0.35, max(0.0, float(eff_cfg.max_portable_alpha_overlay_weight)))
         _max_single_ov_eff = max(0.01, min(0.20, float(eff_cfg.portable_alpha_max_single_sleeve_weight)))
         _max_phys_ratio_eff = max(0.10, min(1.0, float(eff_cfg.portable_alpha_max_phys_ratio)))
         _prev_exceeds_cap = _prev_ov_tot > (_max_ov_cap_eff * max(pre_ov_gross, 1.0) + 1e-2)
         _prev_exceeds_per_sleeve_cap = any(
-            _f(prev_overlay_usd.get(k_p))
-            > min(_max_phys_ratio_eff * max(0.0, _f(alloc_usd.get(k_p))), _max_single_ov_eff * max(pre_ov_gross, 1.0)) + 1e-2
+            as_float(prev_overlay_usd.get(k_p))
+            > min(_max_phys_ratio_eff * max(0.0, as_float(alloc_usd.get(k_p))), _max_single_ov_eff * max(pre_ov_gross, 1.0)) + 1e-2
             for k_p in prev_overlay_usd
-            if _f(prev_overlay_usd.get(k_p)) > 1.0
+            if as_float(prev_overlay_usd.get(k_p)) > 1.0
         )
         if (
             cfg.portable_alpha_rebal_deadband_pct > 0.0
@@ -8483,12 +8447,12 @@ def run_autopilot_tick(
             and not _prev_exceeds_cap
             and not _prev_exceeds_per_sleeve_cap
             and not any(
-                _f(prev_overlay_usd.get(k_p)) > 1.0 and _f(pa_post_overlay_usd.get(k_p)) <= 1.0
+                as_float(prev_overlay_usd.get(k_p)) > 1.0 and as_float(pa_post_overlay_usd.get(k_p)) <= 1.0
                 for k_p in prev_overlay_usd
             )
         ):
             ov_l1_usd = sum(
-                abs(_f(pa_post_overlay_usd.get(k_d)) - _f(prev_overlay_usd.get(k_d)))
+                abs(as_float(pa_post_overlay_usd.get(k_d)) - as_float(prev_overlay_usd.get(k_d)))
                 for k_d in (set(pa_post_overlay_usd) | set(prev_overlay_usd))
             )
             ov_l1_pct = (ov_l1_usd / max(pre_ov_gross, 1.0)) * 100.0
@@ -8523,8 +8487,8 @@ def run_autopilot_tick(
                 if abs(d_ov) <= 1e-2:
                     continue
                 s_info_ov = sleeves.get(k_ov) if isinstance(sleeves.get(k_ov), dict) else {}
-                dep_ov = max(0.0, min(1.0, _f(s_info_ov.get("deployed_frac"), 0.0)))
-                lev_ov = max(dep_ov, _f(s_info_ov.get("leverage"), dep_ov)) if dep_ov > 0.0 else 0.0
+                dep_ov = max(0.0, min(1.0, as_float(s_info_ov.get("deployed_frac"), 0.0)))
+                lev_ov = max(dep_ov, as_float(s_info_ov.get("leverage"), dep_ov)) if dep_ov > 0.0 else 0.0
                 exec_n_ov = abs(d_ov) * lev_ov
                 naive_ov_notional += exec_n_ov
                 naive_ov_cost += exec_n_ov * (_sleeve_rebal_bps(k_ov) / 1e4)
@@ -8538,8 +8502,8 @@ def run_autopilot_tick(
                 )
             except Exception:
                 ov_flow_net = {}
-            gross_ov_flow = max(0.0, _f(ov_flow_net.get("gross_flow_notional_usd"), 0.0))
-            net_ov_flow = max(0.0, _f(ov_flow_net.get("net_flow_notional_usd"), 0.0))
+            gross_ov_flow = max(0.0, as_float(ov_flow_net.get("gross_flow_notional_usd"), 0.0))
+            net_ov_flow = max(0.0, as_float(ov_flow_net.get("net_flow_notional_usd"), 0.0))
             if gross_ov_flow > 1e-2:
                 part_ov = [k_ov for k_ov, d_ov in ov_deltas.items() if abs(d_ov) > 1e-2]
                 wt_bps_num = sum(abs(ov_deltas[k_ov]) * _sleeve_rebal_bps(k_ov) for k_ov in part_ov)
@@ -8554,13 +8518,13 @@ def run_autopilot_tick(
     physical_rebal_cost_usd = rebal_cost_usd
     if overlay_rebal_cost_usd > 0.0:
         rebal_cost_usd = round(rebal_cost_usd + overlay_rebal_cost_usd, 4)
-        state["cum_turnover_usd"] = round(_f(state.get("cum_turnover_usd")) + overlay_turnover_usd, 2)
+        state["cum_turnover_usd"] = round(as_float(state.get("cum_turnover_usd")) + overlay_turnover_usd, 2)
         lock_hlp_floor = locked_hlp_usd if hlp_lockup_active else 0.0
         headroom_map = {
             k_a: (
-                max(0.0, _f(v_a) - lock_hlp_floor)
+                max(0.0, as_float(v_a) - lock_hlp_floor)
                 if k_a == "hlp_savings_reserve"
-                else max(0.0, _f(v_a))
+                else max(0.0, as_float(v_a))
             )
             for k_a, v_a in alloc_usd.items()
         }
@@ -8572,17 +8536,17 @@ def run_autopilot_tick(
                 if hr_a <= 0.0 or k_a == top_k:
                     continue
                 cut_a = round(overlay_rebal_cost_usd * (hr_a / tot_headroom), 4)
-                alloc_usd[k_a] = round(max(0.0, _f(alloc_usd.get(k_a)) - cut_a), 4)
+                alloc_usd[k_a] = round(max(0.0, as_float(alloc_usd.get(k_a)) - cut_a), 4)
                 ded_rem -= cut_a
-            alloc_usd[top_k] = round(max(0.0, _f(alloc_usd.get(top_k)) - ded_rem), 4)
+            alloc_usd[top_k] = round(max(0.0, as_float(alloc_usd.get(top_k)) - ded_rem), 4)
         else:
-            tot_pos = sum(max(0.0, _f(v_a)) for v_a in alloc_usd.values())
+            tot_pos = sum(max(0.0, as_float(v_a)) for v_a in alloc_usd.values())
             if tot_pos > 1.0:
                 scale_ov = max(1.0, tot_pos - overlay_rebal_cost_usd) / tot_pos
-                alloc_usd = {k_a: round(max(0.0, _f(v_a)) * scale_ov, 4) for k_a, v_a in alloc_usd.items()}
-        tot_after_ov = sum(max(0.0, _f(v_a)) for v_a in alloc_usd.values())
+                alloc_usd = {k_a: round(max(0.0, as_float(v_a)) * scale_ov, 4) for k_a, v_a in alloc_usd.items()}
+        tot_after_ov = sum(max(0.0, as_float(v_a)) for v_a in alloc_usd.values())
         if tot_after_ov > 0.0:
-            actual_weights = {k_a: round(max(0.0, _f(v_a)) / tot_after_ov, 4) for k_a, v_a in alloc_usd.items()}
+            actual_weights = {k_a: round(max(0.0, as_float(v_a)) / tot_after_ov, 4) for k_a, v_a in alloc_usd.items()}
 
     gross_equity = round(sum(alloc_usd.values()), 2)
     gross_share = round(gross_equity / start_cap, 6) if start_cap > 0 else 1.0
@@ -8609,10 +8573,10 @@ def run_autopilot_tick(
     # only at the first tick of a new fee period. If the prior tick was NAV-guard clamped
     # (``prior_deferred_hours > 0``), apply the confirmed ``tick_gross_ret`` BEFORE crystallizing!
     tick_gross_ret = (gross_equity / prev_gross - 1.0) if prev_gross > 0 else 0.0
-    hwm_share = _f(state.get("hwm_net_share_price"), 1.0)
-    hwm_hurdle_share = max(hwm_share, _f(state.get("hwm_hurdle_share_price"), hwm_share))
-    prev_accrued = _f(state.get("accrued_perf_fee_usd"), 0.0)
-    prev_pre_perf = _f(state.get("pre_perf_net_equity_usd"), prev_net + prev_accrued)
+    hwm_share = as_float(state.get("hwm_net_share_price"), 1.0)
+    hwm_hurdle_share = max(hwm_share, as_float(state.get("hwm_hurdle_share_price"), hwm_share))
+    prev_accrued = as_float(state.get("accrued_perf_fee_usd"), 0.0)
+    prev_pre_perf = as_float(state.get("pre_perf_net_equity_usd"), prev_net + prev_accrued)
     period_key = _fee_period_key(ts_ms, cfg.perf_fee_crystallization)
     prev_period = str(state.get("perf_fee_period") or period_key)
     eff_period_key = prev_period if nav_guard_triggered else period_key
@@ -8624,19 +8588,19 @@ def run_autopilot_tick(
         else 1.0
     )
     def _child_idle_reserve_frac(s_info: dict[str, Any]) -> float:
-        s_eq_f = _f(s_info.get("equity_usd"), 0.0)
+        s_eq_f = as_float(s_info.get("equity_usd"), 0.0)
         # Operational margin buffer (free_cash_usd) on an active sleeve with open positions is active risk capital;
         # unswept free_cash_usd on a completely flat sleeve (positions_count == 0) is idle passive cash.
-        is_flat_sleeve = int(_f(s_info.get("positions_count"), 0.0)) == 0
+        is_flat_sleeve = int(as_float(s_info.get("positions_count"), 0.0)) == 0
         free_f = (
-            (max(0.0, _f(s_info.get("free_cash_usd"), 0.0)) / s_eq_f)
+            (max(0.0, as_float(s_info.get("free_cash_usd"), 0.0)) / s_eq_f)
             if (is_flat_sleeve and s_eq_f > 0.0 and s_info.get("free_cash_usd") is not None)
             else 0.0
         )
         return min(
             1.0,
-            max(0.0, _f(s_info.get("swept_share"), 0.0))
-            + max(0.0, _f(s_info.get("internal_hlp_share"), 0.0))
+            max(0.0, as_float(s_info.get("swept_share"), 0.0))
+            + max(0.0, as_float(s_info.get("internal_hlp_share"), 0.0))
             + free_f,
         )
 
@@ -8768,20 +8732,20 @@ def run_autopilot_tick(
     )
     tick_fee_accrual_rounding = (tick_net_delta_actual - tick_net_delta_additive) if not nav_guard_triggered else 0.0
     cum_fee_accrual_rounding = round(
-        _f(state.get("cum_fee_accrual_rounding_usd")) + tick_fee_accrual_rounding,
+        as_float(state.get("cum_fee_accrual_rounding_usd")) + tick_fee_accrual_rounding,
         4,
     )
 
     # Update live CTA coin quantities & drifted MTM weights when not clamped
     unchanged_cta_set = set(cta_snap.get("unchanged_coins") or [])
-    final_cta_usd = max(0.0, _f(alloc_usd.get("crisis_cta")))
+    final_cta_usd = max(0.0, as_float(alloc_usd.get("crisis_cta")))
     live_cta_gross_lev = float(cta_snap["gross_leverage"])
     live_cta_net_exp = float(cta_snap["net_exposure"])
     if not nav_guard_triggered:
         new_cta_qty: dict[str, float] = {}
         new_cta_weights: dict[str, float] = {}
         for coin, fw in cta_snap["weights"].items():
-            px_c = _f(new_last_closes.get(coin)) or _f(prev_cta_px.get(coin))
+            px_c = as_float(new_last_closes.get(coin)) or as_float(prev_cta_px.get(coin))
             if abs(float(fw)) <= 1e-12 or px_c <= 0 or final_cta_usd <= 0:
                 continue
             if not is_initial and not should_rebalance and coin in unchanged_cta_set and coin in eff_prev_cta_qty:
@@ -8792,12 +8756,12 @@ def run_autopilot_tick(
             new_cta_weights[coin] = round((q_c * px_c) / final_cta_usd, 6)
         if final_cta_usd > 0 and new_cta_qty:
             live_cta_gross_lev = round(
-                sum(abs(q * (_f(new_last_closes.get(c)) or _f(prev_cta_px.get(c)))) for c, q in new_cta_qty.items())
+                sum(abs(q * (as_float(new_last_closes.get(c)) or as_float(prev_cta_px.get(c)))) for c, q in new_cta_qty.items())
                 / final_cta_usd,
                 4,
             )
             live_cta_net_exp = round(
-                sum(q * (_f(new_last_closes.get(c)) or _f(prev_cta_px.get(c))) for c, q in new_cta_qty.items())
+                sum(q * (as_float(new_last_closes.get(c)) or as_float(prev_cta_px.get(c))) for c, q in new_cta_qty.items())
                 / final_cta_usd,
                 4,
             )
@@ -8809,11 +8773,11 @@ def run_autopilot_tick(
         for coin, new_w in new_cta_weights.items():
             if abs(new_w) < 1e-4:
                 continue
-            old_w = _f(prev_cta_w.get(coin), 0.0)
+            old_w = as_float(prev_cta_w.get(coin), 0.0)
             if abs(old_w) < 1e-4 or (old_w * new_w < 0):
                 new_leg_opened[coin] = ts_ms
-            elif coin in prev_leg_opened and _int_safe(prev_leg_opened[coin], 0) > 0:
-                new_leg_opened[coin] = _int_safe(prev_leg_opened[coin], ts_ms)
+            elif coin in prev_leg_opened and as_int(prev_leg_opened[coin], 0) > 0:
+                new_leg_opened[coin] = as_int(prev_leg_opened[coin], ts_ms)
             else:
                 new_leg_opened[coin] = ts_ms
         cta_state["positions_qty"] = {c: round(q, 10) for c, q in new_cta_qty.items()}
@@ -8827,10 +8791,10 @@ def run_autopilot_tick(
         cta_state["cov_vol_target_applied"] = bool(cta_snap.get("cov_vol_target_applied", False))
         cta_state["ex_ante_port_ann_vol_pct"] = cta_snap.get("ex_ante_port_ann_vol_pct")
         cta_state["funding_apr_by_coin"] = {
-            c: round(_f(f_val), 4)
+            c: round(as_float(f_val), 4)
             for c in sorted(set(new_cta_weights.keys()) | set((cta_snap.get("assets") or {}).keys()))
             for f_val in [cta_funding_map.get(c, cta_funding_map.get(c.split(":", 1)[-1].upper()))]
-            if f_val is not None and math.isfinite(_f(f_val, float("nan")))
+            if f_val is not None and math.isfinite(as_float(f_val, float("nan")))
         }
         cta_state["funding_cost_fallback_apr_pct"] = round(float(cfg.cta_funding_cost_apr_pct), 4)
         cta_state["assets"] = cta_snap["assets"]
@@ -8843,7 +8807,7 @@ def run_autopilot_tick(
         )
         if not is_initial and cta_alloc_prev > 0.0 and cta_collateral_yield_ret > 0.0:
             cta_state["cum_collateral_yield_usd"] = round(
-                _f(cta_state.get("cum_collateral_yield_usd"), 0.0) + cta_alloc_prev * cta_collateral_yield_ret,
+                as_float(cta_state.get("cum_collateral_yield_usd"), 0.0) + cta_alloc_prev * cta_collateral_yield_ret,
                 4,
             )
 
@@ -8852,16 +8816,16 @@ def run_autopilot_tick(
 
     prev_rt = state.get("risk_telemetry") if isinstance(state.get("risk_telemetry"), dict) else None
     if nav_guard_triggered and prev_rt:
-        weighted_lev = round(_f(prev_rt.get("gross_leverage")), 3)
+        weighted_lev = round(as_float(prev_rt.get("gross_leverage")), 3)
         raw_prev_vb = prev_rt.get("venue_breakdown_usd")
         venue_breakdown = {
-            str(k): round(_f(v), 2)
+            str(k): round(as_float(v), 2)
             for k, v in (raw_prev_vb.items() if isinstance(raw_prev_vb, dict) else ())
-            if _f(v) > 0
+            if as_float(v) > 0
         }
         lev_30d_avg, lev_30d_max = spa._compute_30d_leverage_stats(ticks_path, weighted_lev, ts_ms)
-        cta_dir_pct = round(_f(prev_rt.get("cta_directional_exposure_pct")), 3)
-        net_dir_pct = round(_f(prev_rt.get("net_directional_exposure_pct")), 3)
+        cta_dir_pct = round(as_float(prev_rt.get("cta_directional_exposure_pct")), 3)
+        net_dir_pct = round(as_float(prev_rt.get("net_directional_exposure_pct")), 3)
     else:
         weighted_lev = 0.0
         venue_breakdown = {}
@@ -8887,11 +8851,11 @@ def run_autopilot_tick(
                 continue
             w = usd / max(gross_equity, 1.0)
             if k == "crisis_cta":
-                lev_k = _f(cta_state.get("gross_leverage"), live_cta_gross_lev)
+                lev_k = as_float(cta_state.get("gross_leverage"), live_cta_gross_lev)
                 dep_frac = min(1.0, max(0.0, lev_k))
                 _add_venue("HyperCore Perp (CTA)", usd * dep_frac)
                 rem_frac_cta = max(0.0, 1.0 - dep_frac)
-                cta_swept_sh = min(rem_frac_cta, max(0.0, _f(cta_state.get("idle_collateral_swept_share"), 0.0)))
+                cta_swept_sh = min(rem_frac_cta, max(0.0, as_float(cta_state.get("idle_collateral_swept_share"), 0.0)))
                 _add_venue(tier0_lending_venue, usd * cta_swept_sh)
                 _add_venue("Cash / USDC", usd * max(0.0, rem_frac_cta - cta_swept_sh))
             elif k == "hyperevm_yield_stack":
@@ -8899,15 +8863,15 @@ def run_autopilot_tick(
                 _add_venue("HyperEVM Yield Stack", usd)
             elif k in sleeves:
                 s_info = sleeves[k] if isinstance(sleeves[k], dict) else {}
-                lev_k = _f(s_info.get("leverage"), 1.0)
+                lev_k = as_float(s_info.get("leverage"), 1.0)
                 venue_k = str(s_info.get("venue", "HyperCore"))
                 sub_venues = s_info.get("venue_breakdown_usd")
-                s_eq = _f(s_info.get("equity_usd"))
+                s_eq = as_float(s_info.get("equity_usd"))
                 if k in ("spot_perp_paper", "cex_dex_paper") and isinstance(sub_venues, dict) and sub_venues and s_eq > 0:
                     pos_items = [
-                        (str(sv_lbl), max(0.0, _f(sv_amt)))
+                        (str(sv_lbl), max(0.0, as_float(sv_amt)))
                         for sv_lbl, sv_amt in sub_venues.items()
-                        if _f(sv_amt) > 0.0
+                        if as_float(sv_amt) > 0.0
                     ]
                     pos_sum = sum(amt for _, amt in pos_items)
                     scale = usd / max(s_eq, pos_sum)
@@ -8922,17 +8886,17 @@ def run_autopilot_tick(
                     rem_sub = max(0.0, usd - used)
                     if rem_sub > 0.0:
                         if not sub_has_lending:
-                            sw_sub = min(rem_sub, usd * max(0.0, min(1.0, _f(s_info.get("swept_share"), 0.0))))
+                            sw_sub = min(rem_sub, usd * max(0.0, min(1.0, as_float(s_info.get("swept_share"), 0.0))))
                             _add_venue(tier0_lending_venue, sw_sub)
                             _add_venue("Cash / USDC", max(0.0, rem_sub - sw_sub))
                         else:
                             _add_venue("Cash / USDC", rem_sub)
                 else:
-                    dep_frac = min(1.0, max(0.0, _f(s_info.get("deployed_frac"), 1.0)))
+                    dep_frac = min(1.0, max(0.0, as_float(s_info.get("deployed_frac"), 1.0)))
                     _add_venue(venue_k, usd * dep_frac)
                     rem_frac = max(0.0, 1.0 - dep_frac)
                     if rem_frac > 0.0:
-                        sw_sh = min(rem_frac, max(0.0, _f(s_info.get("swept_share"), 0.0)))
+                        sw_sh = min(rem_frac, max(0.0, as_float(s_info.get("swept_share"), 0.0)))
                         _add_venue(tier0_lending_venue, usd * sw_sh)
                         _add_venue("Cash / USDC", usd * max(0.0, rem_frac - sw_sh))
             else:
@@ -8942,11 +8906,11 @@ def run_autopilot_tick(
 
         weighted_lev = round(weighted_lev, 3)
         lev_30d_avg, lev_30d_max = spa._compute_30d_leverage_stats(ticks_path, weighted_lev, ts_ms)
-        cta_net_for_dir = _f(cta_state.get("net_exposure"), live_cta_net_exp)
+        cta_net_for_dir = as_float(cta_state.get("net_exposure"), live_cta_net_exp)
         cta_dir_pct = round(actual_weights.get("crisis_cta", 0.0) * cta_net_for_dir * 100.0, 3)
         # Residual delta of the "neutral" sleeves (e.g. spot_perp spot-vs-perp drift) is directional too.
         sleeve_dir_pct = sum(
-            actual_weights.get(k, 0.0) * _f(sleeves[k].get("net_exposure_frac"))
+            actual_weights.get(k, 0.0) * as_float(sleeves[k].get("net_exposure_frac"))
             for k in sleeves
             if k not in ("crisis_cta", "tier0_lending_reserve", "hlp_savings_reserve", "hyperevm_yield_stack")
         ) * 100.0
@@ -8971,22 +8935,22 @@ def run_autopilot_tick(
             }
         )
 
-    cum_tier0_yield = _f(state.get("cum_tier0_lending_yield_usd"))
-    cum_hlp_yield = _f(state.get("cum_hlp_savings_yield_usd"))
+    cum_tier0_yield = as_float(state.get("cum_tier0_lending_yield_usd"))
+    cum_hlp_yield = as_float(state.get("cum_hlp_savings_yield_usd"))
     if (not is_initial) and (not nav_guard_triggered):
-        cum_tier0_yield = round(cum_tier0_yield + max(0.0, _f(sleeve_tick_pnl.get("tier0_lending_reserve"))), 4)
-        cum_hlp_yield = round(cum_hlp_yield + max(0.0, _f(sleeve_tick_pnl.get("hlp_savings_reserve"))), 4)
-    tier0_first_ms = _int_safe(state.get("tier0_lending_first_ts_ms"), 0)
-    if tier0_first_ms <= 0 and _f(alloc_usd.get("tier0_lending_reserve")) > 0.0:
+        cum_tier0_yield = round(cum_tier0_yield + max(0.0, as_float(sleeve_tick_pnl.get("tier0_lending_reserve"))), 4)
+        cum_hlp_yield = round(cum_hlp_yield + max(0.0, as_float(sleeve_tick_pnl.get("hlp_savings_reserve"))), 4)
+    tier0_first_ms = as_int(state.get("tier0_lending_first_ts_ms"), 0)
+    if tier0_first_ms <= 0 and as_float(alloc_usd.get("tier0_lending_reserve")) > 0.0:
         tier0_first_ms = ts_ms
 
-    sp_state_for_ll = _read_json(data_root / "hl_spot_perp_paper" / "state.json") or {}
-    sp_eq_for_ll = max(_f(sp_state_for_ll.get("equity_usd"), 100_000.0), 1.0)
-    sp_alloc_scale = max(0.0, _f(alloc_usd.get("spot_perp_paper"))) / sp_eq_for_ll
+    sp_state_for_ll = read_json_safe(data_root / "hl_spot_perp_paper" / "state.json") or {}
+    sp_eq_for_ll = max(as_float(sp_state_for_ll.get("equity_usd"), 100_000.0), 1.0)
+    sp_alloc_scale = max(0.0, as_float(alloc_usd.get("spot_perp_paper"))) / sp_eq_for_ll
     sp_positions_ll = sp_state_for_ll.get("positions")
     boros_locked_usd = (
         sum(
-            max(0.0, _f(p.get("boros_margin_usd")))
+            max(0.0, as_float(p.get("boros_margin_usd")))
             for p in (sp_positions_ll.values() if isinstance(sp_positions_ll, dict) else ())
             if isinstance(p, dict) and (p.get("rate_mode") == "boros_fixed" or p.get("boros_locked"))
         )
@@ -8996,14 +8960,14 @@ def run_autopilot_tick(
         alloc_usd,
         sleeves,
         boros_locked_usd=boros_locked_usd,
-        cta_gross_leverage=_f(cta_state.get("gross_leverage"), live_cta_gross_lev),
+        cta_gross_leverage=as_float(cta_state.get("gross_leverage"), live_cta_gross_lev),
     )
     dd_brake_actions: dict[str, str] = {}
     if cfg.enable_sleeve_dd_brake:
         for s_name, s_info in sleeves.items():
             if s_name in ("tier0_lending_reserve", "hlp_savings_reserve"):
                 continue
-            dd_val = _f(s_info.get("trailing_dd_pct"))
+            dd_val = as_float(s_info.get("trailing_dd_pct"))
             if dd_val >= cfg.sleeve_dd_stop_pct:
                 dd_brake_actions[s_name] = f"stop({dd_val:.2f}%>={cfg.sleeve_dd_stop_pct:.1f}%)"
             elif dd_val >= cfg.sleeve_dd_warn_pct:
@@ -9020,15 +8984,15 @@ def run_autopilot_tick(
     _ys_blended_apr, _ys_proto_weights = _compute_yield_stack_blended_apr(eff_cfg, _ys_t0_info, _ys_ref_w)
     yield_stack_apr_pct = round(_ys_blended_apr, 2)
     cta_alloc_swept_usd = 0.0
-    cta_alloc_cur = max(0.0, _f(alloc_usd.get("crisis_cta")))
+    cta_alloc_cur = max(0.0, as_float(alloc_usd.get("crisis_cta")))
     if cta_alloc_cur > 0.0:
-        cta_lev_cur = _f(cta_state.get("gross_leverage"), live_cta_gross_lev)
+        cta_lev_cur = as_float(cta_state.get("gross_leverage"), live_cta_gross_lev)
         cta_rem_frac = max(0.0, 1.0 - min(1.0, max(0.0, cta_lev_cur)))
-        cta_swept_sh_cur = min(cta_rem_frac, max(0.0, _f(cta_state.get("idle_collateral_swept_share"), 0.0)))
+        cta_swept_sh_cur = min(cta_rem_frac, max(0.0, as_float(cta_state.get("idle_collateral_swept_share"), 0.0)))
         cta_alloc_swept_usd = cta_alloc_cur * cta_swept_sh_cur
     scaled_sleeve_swept_usd = (
         sum(
-            max(0.0, _f(alloc_usd.get(k))) * max(0.0, min(1.0, _f(s.get("swept_share"), 0.0)))
+            max(0.0, as_float(alloc_usd.get(k))) * max(0.0, min(1.0, as_float(s.get("swept_share"), 0.0)))
             for k, s in sleeves.items()
             if isinstance(s, dict)
             and k not in ("tier0_lending_reserve", "hlp_savings_reserve", "hyperevm_yield_stack", "crisis_cta")
@@ -9036,12 +9000,12 @@ def run_autopilot_tick(
         + cta_alloc_swept_usd
     )
     standalone_sleeves_swept_usd = sum(
-        max(0.0, _f(s.get("swept_treasury_usd"), 0.0))
+        max(0.0, as_float(s.get("swept_treasury_usd"), 0.0))
         for s in sleeves.values()
         if isinstance(s, dict)
     )
     treasury_pool_summary = {
-        "master_tier0_reserve_usd": round(_f(alloc_usd.get("tier0_lending_reserve")), 2),
+        "master_tier0_reserve_usd": round(as_float(alloc_usd.get("tier0_lending_reserve")), 2),
         "sleeve_swept_treasury_usd": round(scaled_sleeve_swept_usd, 2),
         "standalone_sleeves_swept_usd": round(standalone_sleeves_swept_usd, 2),
         "sleeve_in_centralized_treasury": sorted(
@@ -9062,10 +9026,10 @@ def run_autopilot_tick(
             hist_rebal_sum = 0.0
     tick_overlay_rebal_cost = 0.0 if nav_guard_triggered else overlay_rebal_cost_usd
     eff_cum_pa_rebal_cost = round(
-        _f(state.get("cum_portable_alpha_rebal_cost_usd"), 0.0) + tick_overlay_rebal_cost,
+        as_float(state.get("cum_portable_alpha_rebal_cost_usd"), 0.0) + tick_overlay_rebal_cost,
         4,
     )
-    hist_bootstrap_cost = _f(state.get("bootstrap_cost_usd"), 0.0)
+    hist_bootstrap_cost = as_float(state.get("bootstrap_cost_usd"), 0.0)
     if is_initial:
         hist_bootstrap_cost = round(physical_rebal_cost_usd, 4)
     elif hist_bootstrap_cost <= 0.0 and ticks_path.is_file():
@@ -9073,13 +9037,13 @@ def run_autopilot_tick(
             _tdf = pd.read_parquet(ticks_path)
             if not _tdf.empty:
                 r0 = _tdf.iloc[0]
-                r0_reb = abs(_f(r0.get("rebalance_cost_usd"), 0.0)) if "rebalance_cost_usd" in _tdf.columns else 0.0
-                r0_ov = abs(_f(r0.get("overlay_rebal_cost_usd"), 0.0)) if "overlay_rebal_cost_usd" in _tdf.columns else 0.0
+                r0_reb = abs(as_float(r0.get("rebalance_cost_usd"), 0.0)) if "rebalance_cost_usd" in _tdf.columns else 0.0
+                r0_ov = abs(as_float(r0.get("overlay_rebal_cost_usd"), 0.0)) if "overlay_rebal_cost_usd" in _tdf.columns else 0.0
                 r0_phys = max(0.0, r0_reb - r0_ov)
                 if r0_phys > 0.0 and not bool(r0.get("rebalanced", False)):
                     hist_bootstrap_cost = round(r0_phys, 4)
                 elif "equity_usd" in _tdf.columns and not bool(r0.get("rebalanced", False)):
-                    gap0 = start_cap - _f(r0.get("equity_usd"), start_cap) - r0_ov
+                    gap0 = start_cap - as_float(r0.get("equity_usd"), start_cap) - r0_ov
                     if 0.0 < gap0 <= start_cap * 0.002:
                         hist_bootstrap_cost = round(gap0, 4)
         except Exception as exc:
@@ -9087,7 +9051,7 @@ def run_autopilot_tick(
             logger.warning("autopilot_bootstrap_cost_detect_failed path=%s: %s", ticks_path, safe_exc_summary(exc))
     tick_nav_rebal_cost = 0.0 if nav_guard_triggered else rebal_cost_usd
     nav_deducted_cum_rebal_cost = round(
-        _f(state.get("cum_rebalance_cost_usd"), 0.0) + tick_nav_rebal_cost,
+        as_float(state.get("cum_rebalance_cost_usd"), 0.0) + tick_nav_rebal_cost,
         4,
     )
     hist_tail_sweep_cost = 0.0
@@ -9119,7 +9083,7 @@ def run_autopilot_tick(
     )
     eff_cum_rebal_cost = nav_deducted_cum_rebal_cost
 
-    eff_last_rebal_ms = max(_int_safe(state.get("last_rebalance_ms"), 0), _int_safe(state.get("last_rebalance_ts_ms"), 0))
+    eff_last_rebal_ms = max(as_int(state.get("last_rebalance_ms"), 0), as_int(state.get("last_rebalance_ts_ms"), 0))
     post_locked_tranches = [
         t for t in hlp_tranches if hlp_lockup_ms > 0 and (ts_ms - t["ts_ms"]) < hlp_lockup_ms and t["amount_usd"] > 1e-4
     ]
@@ -9144,15 +9108,15 @@ def run_autopilot_tick(
     weight_constraints_active: list[dict[str, Any]] = []
     all_wc_keys = sorted(set(target_weights) | set(actual_weights))
     deficits = [
-        (k_d, _f(target_weights.get(k_d)) - _f(actual_weights.get(k_d)))
+        (k_d, as_float(target_weights.get(k_d)) - as_float(actual_weights.get(k_d)))
         for k_d in all_wc_keys
-        if _f(target_weights.get(k_d)) - _f(actual_weights.get(k_d)) > 0.002
+        if as_float(target_weights.get(k_d)) - as_float(actual_weights.get(k_d)) > 0.002
     ]
     deficits.sort(key=lambda kv: -kv[1])
     top_blocked_dest = deficits[0][0] if deficits else None
     for k_wc in all_wc_keys:
-        tw_wc = round(_f(target_weights.get(k_wc)), 4)
-        aw_wc = round(_f(actual_weights.get(k_wc)), 4)
+        tw_wc = round(as_float(target_weights.get(k_wc)), 4)
+        aw_wc = round(as_float(actual_weights.get(k_wc)), 4)
         if abs(aw_wc - tw_wc) <= 0.002:
             continue
         if aw_wc > tw_wc:
@@ -9192,11 +9156,11 @@ def run_autopilot_tick(
             "perf_fee_crystallization": cfg.perf_fee_crystallization,
             "gross_return_pct": gross_ret_pct,
             "net_return_pct": net_ret_pct,
-            "cum_mgmt_fee_usd": round(_f(state.get("cum_mgmt_fee_usd"), 0.0) + mgmt_fee_usd, 4),
+            "cum_mgmt_fee_usd": round(as_float(state.get("cum_mgmt_fee_usd"), 0.0) + mgmt_fee_usd, 4),
             "cum_mgmt_fee_on_passive_reserves_usd": round(
-                _f(state.get("cum_mgmt_fee_on_passive_reserves_usd"), 0.0) + tick_mgmt_fee_passive_usd, 4
+                as_float(state.get("cum_mgmt_fee_on_passive_reserves_usd"), 0.0) + tick_mgmt_fee_passive_usd, 4
             ),
-            "cum_perf_fee_usd": round(_f(state.get("cum_perf_fee_usd"), 0.0) + perf_fee_usd, 4),
+            "cum_perf_fee_usd": round(as_float(state.get("cum_perf_fee_usd"), 0.0) + perf_fee_usd, 4),
             "weight_constraints_active": weight_constraints_active,
             "cum_rebalance_cost_usd": eff_cum_rebal_cost,
             "reconstructed_cum_rebalance_cost_usd": reconstructed_cum_rebal_cost,
@@ -9205,22 +9169,22 @@ def run_autopilot_tick(
             "cum_tier0_lending_yield_usd": cum_tier0_yield,
             "cum_hlp_savings_yield_usd": cum_hlp_yield,
             "cum_yield_collateral_usd": round(
-                _f(state.get("cum_yield_collateral_usd"), 0.0)
+                as_float(state.get("cum_yield_collateral_usd"), 0.0)
                 + (0.0 if nav_guard_triggered else tick_yield_collateral_usd),
                 4,
             ),
             "cum_margin_netting_recycle_usd": round(
-                _f(state.get("cum_margin_netting_recycle_usd"), 0.0)
+                as_float(state.get("cum_margin_netting_recycle_usd"), 0.0)
                 + (0.0 if nav_guard_triggered else tick_margin_netting_recycle_usd),
                 4,
             ),
             "cum_portable_alpha_net_pnl_usd": round(
-                _f(state.get("cum_portable_alpha_net_pnl_usd"), 0.0)
+                as_float(state.get("cum_portable_alpha_net_pnl_usd"), 0.0)
                 + (0.0 if nav_guard_triggered else tick_portable_alpha_net_pnl_usd),
                 4,
             ),
             "cum_portable_alpha_opp_cost_usd": round(
-                _f(state.get("cum_portable_alpha_opp_cost_usd"), 0.0)
+                as_float(state.get("cum_portable_alpha_opp_cost_usd"), 0.0)
                 + (0.0 if nav_guard_triggered else tick_portable_alpha_opp_cost_usd),
                 4,
             ),
@@ -9235,7 +9199,7 @@ def run_autopilot_tick(
             "last_rebalance_ts_ms": eff_last_rebal_ms,
             "hlp_last_deposit_ts_ms": hlp_last_deposit_ts_ms,
             "hlp_tranches": hlp_tranches,
-            "cta_marks_ts_ms": (_int_safe(state.get("cta_marks_ts_ms"), 0) or prev_ms) if nav_guard_triggered else ts_ms,
+            "cta_marks_ts_ms": (as_int(state.get("cta_marks_ts_ms"), 0) or prev_ms) if nav_guard_triggered else ts_ms,
             "observed_at_utc": obs_utc,
             "target_weights": target_weights,
             "actual_weights": actual_weights,
@@ -9250,7 +9214,7 @@ def run_autopilot_tick(
             "last_sleeve_deployed_fracs": last_sleeve_deployed_fracs,
             "last_sleeve_idle_yield_usd": last_sleeve_idle_yield_usd,
             "sleeve_cum_pnl_usd": {
-                k: round(_f((state.get("sleeve_cum_pnl_usd") or {}).get(k)) + _f(sleeve_tick_pnl.get(k)), 4)
+                k: round(as_float((state.get("sleeve_cum_pnl_usd") or {}).get(k)) + as_float(sleeve_tick_pnl.get(k)), 4)
                 for k in (set(state.get("sleeve_cum_pnl_usd") or {}) | set(sleeve_tick_pnl) | set(alloc_usd))
             },
             "sleeve_pnl_backfill_v1": True,
@@ -9258,7 +9222,7 @@ def run_autopilot_tick(
             "sleeve_pnl_backfill_v3": True,
             "rebalance_reasons": dict(state.get("rebalance_reasons") or {}),
             "rebalance_skip_counts": dict(state.get("rebalance_skip_counts") or {}),
-            "cum_turnover_usd": round(_f(state.get("cum_turnover_usd")), 2),
+            "cum_turnover_usd": round(as_float(state.get("cum_turnover_usd")), 2),
             "sleeves": sleeve_summary,
             "cta_state": cta_state,
             "risk_telemetry": {
@@ -9284,11 +9248,11 @@ def run_autopilot_tick(
                     2,
                 ),
                 "tier0_lending_apr_pct": round(
-                    _f((sleeves.get("tier0_lending_reserve") or {}).get("apr_pct"), cfg.default_tier0_lending_apr_pct),
+                    as_float((sleeves.get("tier0_lending_reserve") or {}).get("apr_pct"), cfg.default_tier0_lending_apr_pct),
                     2,
                 ),
                 "hlp_reserve_apr_pct": round(
-                    _f((sleeves.get("hlp_savings_reserve") or {}).get("apr_pct"), cfg.default_hlp_apr_pct),
+                    as_float((sleeves.get("hlp_savings_reserve") or {}).get("apr_pct"), cfg.default_hlp_apr_pct),
                     2,
                 ),
                 "max_weight_drift_pct": post_drift_pct,
@@ -9305,7 +9269,7 @@ def run_autopilot_tick(
                 "est_rebalance_cost_before_netting_usd": round(est_naive_cost_usd, 4),
                 "delta_expected_daily_net_carry_usd": round(delta_expected_daily_net_carry_usd, 4),
                 "point_delta_expected_daily_net_carry_usd": round(
-                    _f(payback_uncertainty_diag.get("point_delta_daily_usd"), delta_expected_daily_net_carry_usd), 4
+                    as_float(payback_uncertainty_diag.get("point_delta_daily_usd"), delta_expected_daily_net_carry_usd), 4
                 ),
                 "uncertainty_adjusted_payback_active": bool(cfg.enable_uncertainty_adjusted_payback),
                 "expected_7d_yield_uplift_usd": expected_7d_yield_uplift_usd,
@@ -9337,15 +9301,15 @@ def run_autopilot_tick(
 
     # Persist post-tick Portable Alpha Overlay (computed & cost-deducted above before NAV/fees)
     cta_idle_post_for_pa = max(
-        _f(cta_state.get("idle_collateral_swept_share"), 0.0),
+        as_float(cta_state.get("idle_collateral_swept_share"), 0.0),
         1.0 - min(1.0, live_cta_gross_lev * max(0.05, cfg.cta_margin_requirement_ratio)),
     )
-    hwm_gross_share_pa = max(_f(state.get("hwm_gross_share_price"), 1.0), gross_share)
+    hwm_gross_share_pa = max(as_float(state.get("hwm_gross_share_price"), 1.0), gross_share)
     state["hwm_gross_share_price"] = round(hwm_gross_share_pa, 6)
     state["portable_alpha_overlay_usd"] = pa_post_overlay_usd
     if pa_post_overlay_usd and not nav_guard_triggered:
         ov_extra_lev = sum(
-            (ov_u / max(gross_equity, 1.0)) * _f((sleeves.get(ov_k) or {}).get("leverage"), 1.5)
+            (ov_u / max(gross_equity, 1.0)) * as_float((sleeves.get(ov_k) or {}).get("leverage"), 1.5)
             for ov_k, ov_u in pa_post_overlay_usd.items()
         )
         weighted_lev = round(weighted_lev + ov_extra_lev, 3)
@@ -9365,12 +9329,12 @@ def run_autopilot_tick(
         # Defense-in-depth when a sleeve state.json on disk has malformed non-dict positions
         netting_report = {}
     post_freed_margin = (
-        max(0.0, _f(netting_report.get("standing_freed_margin_usd"), 0.0))
+        max(0.0, as_float(netting_report.get("standing_freed_margin_usd"), 0.0))
         if cfg.enable_standing_margin_netting_recycle
         else 0.0
     )
     effective_post_alloc_usd = {
-        k: max(0.0, _f(alloc_usd.get(k))) + pa_post_overlay_usd.get(k, 0.0)
+        k: max(0.0, as_float(alloc_usd.get(k))) + pa_post_overlay_usd.get(k, 0.0)
         for k in (set(alloc_usd) | set(pa_post_overlay_usd))
     }
     cap_eff_post = compute_yield_collateral_layer(
@@ -9392,9 +9356,9 @@ def run_autopilot_tick(
     pa_telemetry["tick_overlay_rebal_cost_usd"] = round(0.0 if nav_guard_triggered else overlay_rebal_cost_usd, 4)
     pa_telemetry["tick_overlay_turnover_usd"] = round(0.0 if nav_guard_triggered else overlay_turnover_usd, 2)
     pa_telemetry["tick_overlay_exec_notional_usd"] = round(0.0 if nav_guard_triggered else overlay_exec_notional_usd, 2)
-    pa_telemetry["cum_overlay_net_pnl_usd"] = round(_f(state.get("cum_portable_alpha_net_pnl_usd"), 0.0), 4)
-    pa_telemetry["cum_overlay_opp_cost_usd"] = round(_f(state.get("cum_portable_alpha_opp_cost_usd"), 0.0), 4)
-    pa_telemetry["cum_overlay_rebal_cost_usd"] = round(_f(state.get("cum_portable_alpha_rebal_cost_usd"), 0.0), 4)
+    pa_telemetry["cum_overlay_net_pnl_usd"] = round(as_float(state.get("cum_portable_alpha_net_pnl_usd"), 0.0), 4)
+    pa_telemetry["cum_overlay_opp_cost_usd"] = round(as_float(state.get("cum_portable_alpha_opp_cost_usd"), 0.0), 4)
+    pa_telemetry["cum_overlay_rebal_cost_usd"] = round(as_float(state.get("cum_portable_alpha_rebal_cost_usd"), 0.0), 4)
     state["risk_telemetry"]["portable_alpha"] = pa_telemetry
     state["risk_telemetry"]["promoted_alpha_pool_graduation"] = {
         **pap_grad_tick,
@@ -9418,15 +9382,15 @@ def run_autopilot_tick(
     state["risk_telemetry"]["standing_freed_margin_usd"] = netting_report.get("standing_freed_margin_usd", 0.0)
     state["risk_telemetry"]["standing_margin_recycle_apr_pct"] = netting_report.get("standing_margin_recycle_apr_pct", 0.0)
     state["risk_telemetry"]["rebalance_flow_netting_efficiency_pct"] = round(
-        _f(active_flow_netting.get("netting_efficiency_pct")), 2
+        as_float(active_flow_netting.get("netting_efficiency_pct")), 2
     )
     state["risk_telemetry"]["rebalance_flow_netted_notional_usd"] = round(
-        _f(active_flow_netting.get("netted_notional_usd")), 2
+        as_float(active_flow_netting.get("netted_notional_usd")), 2
     )
     state["risk_telemetry"]["rebalance_flow_matched_internal_volume_usd"] = round(
-        _f(
+        as_float(
             active_flow_netting.get("matched_internal_volume_usd"),
-            _f(active_flow_netting.get("matched_one_way_notional_usd")),
+            as_float(active_flow_netting.get("matched_one_way_notional_usd")),
         ),
         2,
     )
@@ -9473,7 +9437,7 @@ def run_autopilot_tick(
             }
         ],
     )
-    _write_json_atomic(state_path, state)
+    write_json_atomic(state_path, state)
     return {"state": state}
 
 
