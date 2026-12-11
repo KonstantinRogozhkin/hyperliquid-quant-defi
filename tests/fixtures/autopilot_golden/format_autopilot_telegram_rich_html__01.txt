@@ -1,0 +1,3 @@
+{
+ "result": "<h1>🧭 Neutral Autopilot Master · 2026-12-11 22:15 UTC</h1><p>Gross: <b>$249,936.05</b> (-0.026%) · Net HWM: <b>$249,936.05</b> (-0.026%)</p><p>Lev: <b>1.05x</b> · CTA: <b>5.0%</b> (dir +4.23%) · Reserve: <b>48.1%</b> · Drift: 0.00%</p>"
+}

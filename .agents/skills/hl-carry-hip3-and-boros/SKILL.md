@@ -5,7 +5,8 @@ description: >-
   HIP-3 cross-builder split-margin arbitrage, Pendle Boros TTM fixed-rate locks, bounded
   [0, 1] logit outcome MM, and Autopilot / Capital & Payback allocation. Use when working
   on hl_spot_perp_arb.py, hl_cross_dex_paper.py, hl_cex_dex_paper.py, hl_stat_arb_paper.py,
-  hl_hip3_builder_arb.py, hl_hip3_paper.py, hl_boros_fixed_funding.py, hl_autopilot.py, or hl_payback.py.
+  hl_hip3_builder_arb.py, hl_hip3_paper.py, hl_boros_fixed_funding.py, hl_autopilot.py (facade over
+  src/hl_quant/autopilot/*.py), or hl_payback.py.
 ---
 
 # Delta-Neutral Carry, HIP-3, Pendle Boros & Autopilot Allocation
@@ -31,7 +32,7 @@ description: >-
    - Keep `metamodel_paper` isolated in the **Sandbox** (`0%` Autopilot allocation while Sharpe `< 0.50` at measured `5.0 bps` HL cost).
    - In `CEX × DEX` (`hl_cex_dex_paper.py`), enforce `max_single_cex_venue_share <= 0.25` and model passive HyperCore pick-off drag via `maker_subslot_lvr_bps` (`estimate_subslot_maker_lvr_bps` in `execution_stress.py`).
    - In `universe_selection.py`, compute `compute_volume_decay_ratio` strictly on `hour_ms < split_hour_ms` (zero test leakage).
-6. **Epoch-Aware Health & Carry Churn Guard (`hl_autopilot.py`, `bayes_cusum.py`, `run_hl_unified_portfolio_tick.py`):**
+6. **Epoch-Aware Health & Carry Churn Guard (`hl_autopilot.py` / `autopilot/sleeve_quality.py`, `bayes_cusum.py`, `run_hl_unified_portfolio_tick.py`):**
    - When a sleeve upgrades its logic (`config_hash` change), slice health baseline (`epoch_start_equity_usd`), trailing DD, CUSUM, Empirical-Bayes Sharpe, and `trades.parquet` fallbacks to the active `config_hash` epoch so legacy pre-upgrade losses do not block the upgraded strategy's allocation floor.
    - **Carry Churn Guard:** Sleeves that hash dynamic live borrow/FX rates into `config_hash` every tick (`cex_dex_paper`, `cross_dex_paper`, `spot_perp_paper`, `stat_arb_paper`) must skip epoch slicing when recent transition rate is `>= 0.45`, preserving full tick history.
    - Keep `spot_perp_paper` zero-position idle sweeping active (`flat_carry_zero_ok`) even when internal `hlp_reserve_usd > 0`, and never reset Autopilot's global rebalance cooldown on a single-sleeve `scoped_cap_remediation_only` tick.

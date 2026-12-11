@@ -1,0 +1,54 @@
+{
+ "result": {
+  "boros_paper": {
+   "active": true,
+   "apr_pct": 10.18,
+   "closed_pairs_count": 0,
+   "cum_idle_yield_usd": 0.0,
+   "cusum_z_from_ticks": true,
+   "cusum_z_returns": [],
+   "daily_returns": {},
+   "days_tracked": 0,
+   "deployed_frac": 1.0,
+   "elapsed_days": 0.0,
+   "equity_usd": 50120.0,
+   "expected_roe_pct": 17.0,
+   "leverage": 1.0,
+   "locked_roe_positions_count": 2,
+   "net_exposure_frac": 0.0,
+   "payback_achieved_count": null,
+   "positions_count": 2,
+   "reserve_apr_pct": 0.0,
+   "returns": [],
+   "returns_dt_hours": [],
+   "starting_capital_usd": 50000.0,
+   "swept_share": 0.0,
+   "swept_treasury_usd": 0.0,
+   "ticks": 0,
+   "trailing_dd_pct": 0.0,
+   "venue": "Pendle Boros"
+  },
+  "hlp_savings_reserve": {
+   "active": true,
+   "apr_pct": 12.0,
+   "deployed_frac": 1.0,
+   "leverage": 1.0,
+   "returns": [],
+   "venue": "HyperCore HLP Vault"
+  },
+  "tier0_lending_reserve": {
+   "active": true,
+   "apr_pct": 5.0,
+   "deployed_frac": 1.0,
+   "leverage": 1.0,
+   "live_hyperliquid_earn_usdc_apy_pct": 0.0,
+   "live_susde_apr_pct": 0.0,
+   "returns": [],
+   "venue": "HyperEVM + Multi-Chain Lending (Morpho/Fluid)",
+   "yield_stack_apr_pct": 0.0,
+   "yield_stack_healthy": false,
+   "yield_stack_protocol_aprs": {},
+   "yield_stack_protocol_count": 0
+  }
+ }
+}

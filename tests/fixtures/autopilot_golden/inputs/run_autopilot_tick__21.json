@@ -1,0 +1,843 @@
+{
+ "call": "run_autopilot_tick",
+ "recorded_from": "tests/test_overnight_autopilot_hip3_spotperp_fixes.py::test_derisk_blocked_payback_trims_positive_equity_fee_churn_donor",
+ "now_ms": 1797027342360,
+ "env": {},
+ "snapshot_files": true,
+ "args": [],
+ "kwargs": {
+  "cfg": {
+   "__autopilot_config__": {
+    "boros_min_closed_trades": 0,
+    "boros_sandbox_min_open_positions": 2,
+    "boros_sandbox_weight_cap": 0.05,
+    "carry_tilt_strength": 0.0,
+    "charge_mgmt_fee_on_passive_reserves": false,
+    "cta_bucket_split_mode": "notional",
+    "cta_carry_tilt_mode": "asymmetric",
+    "cta_chandelier_atr_mult": 0.0,
+    "cta_disable_alt_longs": false,
+    "cta_donchian_entry_days": 7,
+    "cta_donchian_exit_days": 3,
+    "cta_funding_cost_apr_pct": 10.0,
+    "cta_hip3_equity_symbols": {
+     "__tuple__": [
+      "NVDA",
+      "MU"
+     ]
+    },
+    "cta_hip3_growth_turnover_cost_bps": 0.3,
+    "cta_hip3_macro_bucket_share": 0.0,
+    "cta_hip3_tsmom_horizons": {
+     "__tuple__": [
+      10,
+      20,
+      40,
+      60
+     ]
+    },
+    "cta_low_vol_short_exempt_coins": {
+     "__tuple__": [
+      "PAXG"
+     ]
+    },
+    "cta_margin_requirement_ratio": 0.2,
+    "cta_max_asset_weight": 0.45,
+    "cta_max_idle_collateral_share": 0.9,
+    "cta_max_leverage": 1.5,
+    "cta_min_open_weight": 0.02,
+    "cta_oversold_30d_ret_threshold": -0.2,
+    "cta_oversold_short_scale": 0.5,
+    "cta_rebound_vol_mult": 1.5,
+    "cta_regime_ema_days": 20,
+    "cta_regime_min_btc_dvol": 75.0,
+    "cta_short_confirm_z": 0.0,
+    "cta_short_min_ann_vol": 0.0,
+    "cta_short_trailing_stop_pct": 0.0,
+    "cta_squeeze_funding_apr_threshold": -25.0,
+    "cta_squeeze_short_haircut": 0.5,
+    "cta_squeeze_z_threshold": -3.0,
+    "cta_target_ann_vol": 0.15,
+    "cta_tsmom_horizons": {
+     "__tuple__": [
+      10,
+      20,
+      40
+     ]
+    },
+    "cta_turnover_cost_bps": 5.0,
+    "cta_universe": {
+     "__tuple__": [
+      "BTC",
+      "ETH",
+      "SOL",
+      "HYPE",
+      "PAXG"
+     ]
+    },
+    "cta_weight_deadband": 0.04,
+    "default_hlp_apr_pct": 12.0,
+    "default_tier0_lending_apr_pct": 5.0,
+    "dust_unwind_full_threshold_weight": 0.05,
+    "enable_alpha_ewma_accelerator": true,
+    "enable_cta_collateral_yield": false,
+    "enable_cta_cov_vol_target": false,
+    "enable_cta_donchian_blend": false,
+    "enable_cta_funding_carry_tilt": false,
+    "enable_cta_hip3_equities": true,
+    "enable_cta_regime_gate": false,
+    "enable_cta_squeeze_guard": true,
+    "enable_cusum_alpha_brake": false,
+    "enable_dynamic_idle_floor_release": false,
+    "enable_dynamic_reserve_yield_floor": true,
+    "enable_go_live_gate_scaling": true,
+    "enable_idle_sleeve_hlp_sweep": false,
+    "enable_idle_sleeve_lending_sweep": false,
+    "enable_policy_floor_fast_path": false,
+    "enable_portable_alpha_overlay": false,
+    "enable_scoped_cap_remediation": false,
+    "enable_sleeve_dd_brake": true,
+    "enable_standing_margin_netting_recycle": false,
+    "enable_uncertainty_adjusted_payback": false,
+    "enable_yield_bearing_margin_collateral": false,
+    "enable_yield_stack_priority_sweep": false,
+    "enforce_readiness_caps": false,
+    "event_sleeve_shrinkage_half_life_days": 7.0,
+    "exclude_negative_active_alpha_spot_perp": false,
+    "exclude_zero_payback_underwater_sleeves": false,
+    "go_live_gate_min_days": 14,
+    "hip3_min_closed_trades": 0,
+    "hlp_deposit_min_delta_weight": 0.005,
+    "hlp_lockup_hours": 96.0,
+    "hlp_yield_floor_exit_hysteresis_pct": 1.0,
+    "idle_sleeve_max_deployed_frac": 0.5,
+    "idle_sleeve_sweep_fraction": 0.5,
+    "max_accrual_hours": 168.0,
+    "max_daily_hlp_inflow_weight": 0.0,
+    "max_directional_weight": 0.0,
+    "max_hip3_weight": 1.0,
+    "max_hlp_reserve_weight": 0.0,
+    "max_idle_reserve_weight": 0.65,
+    "max_mm_sleeve_weight": 0.1,
+    "max_portable_alpha_overlay_weight": 0.22,
+    "max_rebalance_payback_days": 0.01,
+    "max_rebalance_step_weight": 0.06,
+    "max_single_protocol_yield_stack_weight": 1.0,
+    "max_single_sleeve_weight": 0.4,
+    "max_single_step_unwind_frac": 1.0,
+    "max_tick_nav_jump_pct": 4.0,
+    "max_tier0_reserve_weight": 1.0,
+    "max_xs_cluster_weight": 0.0,
+    "max_xs_clv_pressure_weight": 0.25,
+    "max_xs_funding_shock_weight": 0.25,
+    "max_xs_funding_vr_weight": 0.25,
+    "max_xs_session_vol_weight": 0.25,
+    "max_xsec_alpha_weight": 0.25,
+    "max_yield_stack_weight": 0.0,
+    "mgmt_fee_annual_pct": 1.0,
+    "micro_alpha_min_closed_trades": 100,
+    "micro_alpha_min_ex_outlier_sharpe": 0.5,
+    "micro_alpha_post_gate_cap_weight": 0.05,
+    "micro_alpha_post_gate_target_weight": 0.04,
+    "micro_alpha_pre_gate_cap_weight": 0.02,
+    "micro_alpha_unproven_cap_weight": 1.0,
+    "min_crisis_cta_floor_weight": 0.0,
+    "min_healthy_cex_dex_weight": 0.04,
+    "min_healthy_cross_dex_weight": 0.0,
+    "min_history_ticks_for_opt": 6,
+    "min_lookthrough_tier0_weight": 0.0,
+    "min_metamodel_sharpe": 0.5,
+    "min_micro_alpha_weight": 0.0,
+    "min_mm_fills_for_alloc": 10,
+    "min_rebalance_cost_deployed_frac": 0.0,
+    "min_rebalance_gain_to_cost_ratio": 500.0,
+    "min_rebalance_interval_hours": 12.0,
+    "min_reserve_weight": 0.1,
+    "min_risk_parity_days": 0.0,
+    "min_stat_arb_weight": 0.0,
+    "min_tick_spacing_min": 10.0,
+    "min_tier0_lockup_floor_weight": 0.0,
+    "min_tier0_reserve_weight": 0.1,
+    "min_xs_clv_pressure_weight": 0.0,
+    "min_xs_funding_shock_weight": 0.0,
+    "min_xs_funding_vr_weight": 0.0,
+    "min_xs_session_vol_weight": 0.0,
+    "min_xsec_alpha_weight": 0.0,
+    "payback_min_eff_days": 14.0,
+    "payback_uncertainty_z": 1.0,
+    "perf_fee_crystallization": "quarter",
+    "perf_fee_hurdle_tier0": false,
+    "perf_fee_pct": 10.0,
+    "portable_alpha_dd_brake_start_pct": 1.5,
+    "portable_alpha_dd_brake_zero_pct": 2.5,
+    "portable_alpha_max_phys_ratio": 0.5,
+    "portable_alpha_max_single_sleeve_weight": 0.06,
+    "portable_alpha_min_stressed_mmr_x": 8.0,
+    "portable_alpha_rebal_deadband_pct": 0.0,
+    "portable_alpha_target_port_vol_pct": 4.5,
+    "portable_alpha_zero_netting_margin_cap": 0.45,
+    "promoted_pool_core_max_abs_btc_beta": 0.15,
+    "promoted_pool_core_max_dd_pct": 3.5,
+    "promoted_pool_core_min_hours": 168.0,
+    "promoted_pool_core_min_models": 3,
+    "promoted_pool_core_min_sharpe": 1.0,
+    "promoted_pool_core_weight_cap": 0.15,
+    "promoted_pool_min_active_models": 3,
+    "promoted_pool_sandbox_max_abs_btc_beta": 0.2,
+    "promoted_pool_sandbox_max_dd_pct": 4.0,
+    "promoted_pool_sandbox_min_hours": 48.0,
+    "promoted_pool_sandbox_min_models": 2,
+    "promoted_pool_sandbox_min_sharpe": 0.5,
+    "promoted_pool_sandbox_weight_cap": 0.06,
+    "rebalance_cooldown_jitter_minutes": 5.0,
+    "rebalance_cost_bps": 5.0,
+    "rebalance_deadband_pct": 5.0,
+    "rebalance_gain_horizon_days": 7.0,
+    "rebalance_l1_deadband_pct": 8.0,
+    "reserve_to_alpha_cooldown_hours": 0.0,
+    "reserve_to_alpha_deadband_pct": 0.0,
+    "reserve_to_alpha_gain_horizon_days": 0.0,
+    "scale_bootstrap_by_deployed_frac": false,
+    "sleeve_dd_stop_pct": 4.0,
+    "sleeve_dd_warn_pct": 2.0,
+    "starting_capital_usd": 250000.0,
+    "stat_arb_post_gate_cap_weight": 0.18,
+    "stat_arb_post_gate_target_weight": 0.16,
+    "stat_arb_pre_gate_cap_weight": 0.08,
+    "sweep_all_idle_cash": false,
+    "target_hlp_reserve_weight": 0.09,
+    "target_reserve_weight": 0.75,
+    "target_weight_ewma_alpha": 1.0,
+    "tier0_lending_min_tvl_usd": 1000000.0,
+    "unhedged_hlp_reserve_cap": 0.1,
+    "use_ledoit_wolf_shrinkage": false,
+    "use_sleeve_maker_rebalance_costs": false,
+    "yield_collateral_cex_margin_apr_pct": 7.0,
+    "yield_collateral_max_susde_nav_share": 0.15,
+    "yield_collateral_susde_apr_pct": 5.14,
+    "yield_collateral_usdh_apr_pct": 2.55,
+    "yield_stack_max_peg_discount_bps": 50.0,
+    "yield_stack_min_apr_pct": 5.8,
+    "yield_stack_min_liq_buffer_pct": 20.0,
+    "zero_cost_rebalance_deadband_pct": 0.0,
+    "zero_cost_rebalance_min_interval_hours": 0.0
+   }
+  },
+  "daily_closes": {
+   "BTC": [
+    50000.0,
+    50000.0,
+    50000.0,
+    50000.0,
+    50000.0,
+    50000.0,
+    50000.0,
+    50000.0,
+    50000.0,
+    50000.0,
+    50000.0,
+    50000.0,
+    50000.0,
+    50000.0,
+    50000.0,
+    50000.0,
+    50000.0,
+    50000.0,
+    50000.0,
+    50000.0,
+    50000.0,
+    50000.0,
+    50000.0,
+    50000.0,
+    50000.0,
+    50000.0,
+    50000.0,
+    50000.0,
+    50000.0,
+    50000.0,
+    50000.0,
+    50000.0,
+    50000.0,
+    50000.0,
+    50000.0,
+    50000.0,
+    50000.0,
+    50000.0,
+    50000.0,
+    50000.0,
+    50000.0,
+    50000.0,
+    50000.0,
+    50000.0,
+    50000.0
+   ],
+   "ETH": [
+    3000.0,
+    3000.0,
+    3000.0,
+    3000.0,
+    3000.0,
+    3000.0,
+    3000.0,
+    3000.0,
+    3000.0,
+    3000.0,
+    3000.0,
+    3000.0,
+    3000.0,
+    3000.0,
+    3000.0,
+    3000.0,
+    3000.0,
+    3000.0,
+    3000.0,
+    3000.0,
+    3000.0,
+    3000.0,
+    3000.0,
+    3000.0,
+    3000.0,
+    3000.0,
+    3000.0,
+    3000.0,
+    3000.0,
+    3000.0,
+    3000.0,
+    3000.0,
+    3000.0,
+    3000.0,
+    3000.0,
+    3000.0,
+    3000.0,
+    3000.0,
+    3000.0,
+    3000.0,
+    3000.0,
+    3000.0,
+    3000.0,
+    3000.0,
+    3000.0
+   ]
+  },
+  "data_root": {
+   "__path__": "."
+  },
+  "now_ms": 1796045600000,
+  "state_dir": {
+   "__path__": "hl_autopilot"
+  }
+ },
+ "files": {
+  "hl_autopilot/state.json": {
+   "__text__": "{\"starting_capital_usd\": 250000.0, \"gross_equity_usd\": 250000.0, \"net_equity_usd\": 250000.0, \"pre_perf_net_equity_usd\": 250000.0, \"hwm_net_share_price\": 1.0, \"last_tick_ms\": 1796031200000, \"last_rebalance_ms\": 1795959200000, \"rebalances_count\": 1, \"sleeve_allocations_usd\": {\"cex_dex_paper\": 40000.0, \"xs_funding_shock_paper\": 12500.0, \"xs_funding_vr_paper\": 12500.0, \"hip3_paper\": 0.0, \"tier0_lending_reserve\": 185000.0}, \"actual_weights\": {\"cex_dex_paper\": 0.16, \"xs_funding_shock_paper\": 0.05, \"xs_funding_vr_paper\": 0.05, \"hip3_paper\": 0.0, \"tier0_lending_reserve\": 0.74}, \"target_weights\": {\"cex_dex_paper\": 0.0528, \"xs_funding_shock_paper\": 0.0704, \"xs_funding_vr_paper\": 0.0563, \"hip3_paper\": 0.0704, \"tier0_lending_reserve\": 0.7501}, \"cta_state\": {}}"
+  },
+  "hl_cex_dex_paper/state.json": {
+   "__text__": "{\"starting_capital_usd\": 100000.0, \"equity_usd\": 100300.0, \"free_cash_usd\": 20000.0, \"swept_treasury_usd\": 55000.0, \"reserve_apr_pct\": 6.78, \"cum_funding_usd\": 15.0, \"cum_idle_yield_usd\": 10.0, \"positions\": {\"SOL\": {\"hl_notional_usd\": 25000.0, \"live_net_spread_apr_pct\": 7.5}}}"
+  },
+  "hl_cex_dex_paper/ticks.parquet": {
+   "__parquet__": {
+    "columns": [
+     "tick_ms",
+     "equity_usd",
+     "tick_costs_usd"
+    ],
+    "data": [
+     [
+      1795700000000,
+      100300.0,
+      0.0
+     ],
+     [
+      1795703600000,
+      100300.0,
+      2.0
+     ],
+     [
+      1795707200000,
+      100300.0,
+      2.0
+     ],
+     [
+      1795710800000,
+      100300.0,
+      2.0
+     ],
+     [
+      1795714400000,
+      100300.0,
+      2.0
+     ],
+     [
+      1795718000000,
+      100300.0,
+      2.0
+     ],
+     [
+      1795721600000,
+      100300.0,
+      2.0
+     ],
+     [
+      1795725200000,
+      100300.0,
+      2.0
+     ],
+     [
+      1795728800000,
+      100300.0,
+      2.0
+     ],
+     [
+      1795732400000,
+      100300.0,
+      2.0
+     ],
+     [
+      1795736000000,
+      100300.0,
+      2.0
+     ],
+     [
+      1795739600000,
+      100300.0,
+      2.0
+     ],
+     [
+      1795743200000,
+      100300.0,
+      2.0
+     ],
+     [
+      1795746800000,
+      100300.0,
+      2.0
+     ],
+     [
+      1795750400000,
+      100300.0,
+      2.0
+     ],
+     [
+      1795754000000,
+      100300.0,
+      2.0
+     ],
+     [
+      1795757600000,
+      100300.0,
+      2.0
+     ],
+     [
+      1795761200000,
+      100300.0,
+      2.0
+     ],
+     [
+      1795764800000,
+      100300.0,
+      2.0
+     ],
+     [
+      1795768400000,
+      100300.0,
+      2.0
+     ],
+     [
+      1795772000000,
+      100300.0,
+      2.0
+     ],
+     [
+      1795775600000,
+      100300.0,
+      2.0
+     ],
+     [
+      1795779200000,
+      100300.0,
+      2.0
+     ],
+     [
+      1795782800000,
+      100300.0,
+      2.0
+     ],
+     [
+      1795786400000,
+      100300.0,
+      2.0
+     ],
+     [
+      1795790000000,
+      100300.0,
+      2.0
+     ],
+     [
+      1795793600000,
+      100300.0,
+      2.0
+     ],
+     [
+      1795797200000,
+      100300.0,
+      2.0
+     ],
+     [
+      1795800800000,
+      100300.0,
+      2.0
+     ],
+     [
+      1795804400000,
+      100300.0,
+      2.0
+     ],
+     [
+      1795808000000,
+      100300.0,
+      2.0
+     ],
+     [
+      1795811600000,
+      100300.0,
+      2.0
+     ],
+     [
+      1795815200000,
+      100300.0,
+      2.0
+     ],
+     [
+      1795818800000,
+      100300.0,
+      2.0
+     ],
+     [
+      1795822400000,
+      100300.0,
+      2.0
+     ],
+     [
+      1795826000000,
+      100300.0,
+      2.0
+     ],
+     [
+      1795829600000,
+      100300.0,
+      2.0
+     ],
+     [
+      1795833200000,
+      100300.0,
+      2.0
+     ],
+     [
+      1795836800000,
+      100300.0,
+      2.0
+     ],
+     [
+      1795840400000,
+      100300.0,
+      2.0
+     ],
+     [
+      1795844000000,
+      100300.0,
+      2.0
+     ],
+     [
+      1795847600000,
+      100300.0,
+      2.0
+     ],
+     [
+      1795851200000,
+      100300.0,
+      2.0
+     ],
+     [
+      1795854800000,
+      100300.0,
+      2.0
+     ],
+     [
+      1795858400000,
+      100300.0,
+      2.0
+     ],
+     [
+      1795862000000,
+      100300.0,
+      2.0
+     ],
+     [
+      1795865600000,
+      100300.0,
+      2.0
+     ],
+     [
+      1795869200000,
+      100300.0,
+      2.0
+     ],
+     [
+      1795872800000,
+      100300.0,
+      2.0
+     ],
+     [
+      1795876400000,
+      100300.0,
+      2.0
+     ],
+     [
+      1795880000000,
+      100300.0,
+      2.0
+     ],
+     [
+      1795883600000,
+      100300.0,
+      2.0
+     ],
+     [
+      1795887200000,
+      100300.0,
+      2.0
+     ],
+     [
+      1795890800000,
+      100300.0,
+      2.0
+     ],
+     [
+      1795894400000,
+      100300.0,
+      2.0
+     ],
+     [
+      1795898000000,
+      100300.0,
+      2.0
+     ],
+     [
+      1795901600000,
+      100300.0,
+      2.0
+     ],
+     [
+      1795905200000,
+      100300.0,
+      2.0
+     ],
+     [
+      1795908800000,
+      100300.0,
+      2.0
+     ],
+     [
+      1795912400000,
+      100300.0,
+      2.0
+     ],
+     [
+      1795916000000,
+      100300.0,
+      2.0
+     ],
+     [
+      1795919600000,
+      100300.0,
+      2.0
+     ],
+     [
+      1795923200000,
+      100300.0,
+      2.0
+     ],
+     [
+      1795926800000,
+      100300.0,
+      2.0
+     ],
+     [
+      1795930400000,
+      100300.0,
+      2.0
+     ],
+     [
+      1795934000000,
+      100300.0,
+      2.0
+     ],
+     [
+      1795937600000,
+      100300.0,
+      2.0
+     ],
+     [
+      1795941200000,
+      100300.0,
+      2.0
+     ],
+     [
+      1795944800000,
+      100300.0,
+      2.0
+     ],
+     [
+      1795948400000,
+      100300.0,
+      2.0
+     ],
+     [
+      1795952000000,
+      100300.0,
+      2.0
+     ],
+     [
+      1795955600000,
+      100300.0,
+      2.0
+     ],
+     [
+      1795959200000,
+      100300.0,
+      2.0
+     ],
+     [
+      1795962800000,
+      100300.0,
+      2.0
+     ],
+     [
+      1795966400000,
+      100300.0,
+      2.0
+     ],
+     [
+      1795970000000,
+      100300.0,
+      2.0
+     ],
+     [
+      1795973600000,
+      100300.0,
+      2.0
+     ],
+     [
+      1795977200000,
+      100300.0,
+      2.0
+     ],
+     [
+      1795980800000,
+      100300.0,
+      2.0
+     ],
+     [
+      1795984400000,
+      100300.0,
+      2.0
+     ],
+     [
+      1795988000000,
+      100300.0,
+      2.0
+     ],
+     [
+      1795991600000,
+      100300.0,
+      2.0
+     ],
+     [
+      1795995200000,
+      100300.0,
+      2.0
+     ],
+     [
+      1795998800000,
+      100300.0,
+      2.0
+     ],
+     [
+      1796002400000,
+      100300.0,
+      2.0
+     ],
+     [
+      1796006000000,
+      100300.0,
+      2.0
+     ],
+     [
+      1796009600000,
+      100300.0,
+      2.0
+     ],
+     [
+      1796013200000,
+      100300.0,
+      2.0
+     ],
+     [
+      1796016800000,
+      100300.0,
+      2.0
+     ],
+     [
+      1796020400000,
+      100300.0,
+      2.0
+     ],
+     [
+      1796024000000,
+      100300.0,
+      2.0
+     ],
+     [
+      1796027600000,
+      100300.0,
+      2.0
+     ],
+     [
+      1796031200000,
+      100300.0,
+      2.0
+     ],
+     [
+      1796034800000,
+      100300.0,
+      2.0
+     ],
+     [
+      1796038400000,
+      100300.0,
+      2.0
+     ],
+     [
+      1796042000000,
+      100300.0,
+      2.0
+     ]
+    ],
+    "dtypes": {
+     "equity_usd": "float64",
+     "tick_costs_usd": "float64",
+     "tick_ms": "int64"
+    }
+   }
+  },
+  "hl_hip3_paper/state.json": {
+   "__text__": "{\"starting_capital_usd\": 50000.0, \"equity_usd\": 52000.0, \"margin_locked_usd\": 20000.0, \"positions\": {\"BTC\": {\"notional_usd\": 5000.0, \"margin_locked_usd\": 20000.0}}}"
+  },
+  "hl_xs_funding_shock_paper/state.json": {
+   "__text__": "{\"starting_capital_usd\": 50000.0, \"equity_usd\": 52000.0, \"margin_locked_usd\": 20000.0, \"positions\": {\"BTC\": {\"notional_usd\": 5000.0, \"margin_locked_usd\": 20000.0}}}"
+  },
+  "hl_xs_funding_vr_paper/state.json": {
+   "__text__": "{\"starting_capital_usd\": 50000.0, \"equity_usd\": 52000.0, \"margin_locked_usd\": 20000.0, \"positions\": {\"BTC\": {\"notional_usd\": 5000.0, \"margin_locked_usd\": 20000.0}}}"
+  }
+ }
+}

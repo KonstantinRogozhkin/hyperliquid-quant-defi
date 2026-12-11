@@ -1,0 +1,3100 @@
+{
+ "files_after": {
+  "hl_autopilot/netting_snapshot.json": {
+   "json": {
+    "estimated_fee_savings_usd": 0.0,
+    "gross_order_notional_usd": 19609.53,
+    "matched_internal_volume_usd": 0.0,
+    "multi_sleeve_coins_count": 0,
+    "net_delta_vector": {
+     "BTC": -19609.53
+    },
+    "net_order_notional_usd": 19609.53,
+    "netted_notional_usd": 0.0,
+    "netted_offset_usd": 0.0,
+    "netting_efficiency_pct": 0.0,
+    "observed_at_ms": 1796658800000,
+    "observed_at_utc": "2026-12-07 15:53 UTC",
+    "opposite_sign_overlap_coins": [],
+    "per_coin": [
+     {
+      "coin": "BTC",
+      "gross_notional_usd": 19609.53,
+      "net_notional_usd": -19609.53,
+      "netted_offset_usd": 0.0,
+      "sleeves": {
+       "spot_perp_paper": -19609.53
+      }
+     }
+    ],
+    "pretrade_estimated_fee_savings_usd": 0.0,
+    "pretrade_net_deltas": {
+     "estimated_fee_savings_usd": 0.0,
+     "gross_target_notional_usd": 0.0,
+     "net_target_notional_usd": 0.0,
+     "net_targets_by_coin": {},
+     "netted_notional_usd": 0.0,
+     "netted_offset_usd": 0.0,
+     "netted_orders": [],
+     "netting_cost_savings_bps": 0.0,
+     "netting_efficiency_pct": 0.0,
+     "total_net_order_usd": 0.0
+    },
+    "pretrade_netting_efficiency_pct": 0.0,
+    "rebalance_flow_matched_internal_volume_usd": 0.0,
+    "rebalance_flow_netting": {
+     "estimated_fee_savings_usd": 0.0,
+     "gross_fee_savings_usd": 0.0,
+     "gross_flow_notional_usd": 0.13,
+     "matched_internal_volume_usd": 0.0,
+     "matched_one_way_notional_usd": 0.0,
+     "net_delta_vector": {
+      "BTC": -0.13
+     },
+     "net_flow_notional_usd": 0.13,
+     "netted_notional_usd": 0.0,
+     "netted_offset_usd": 0.0,
+     "netting_efficiency_pct": 0.0,
+     "participating_sleeves": [
+      "spot_perp_paper"
+     ],
+     "per_coin": [
+      {
+       "coin": "BTC",
+       "gross_notional_usd": 0.13,
+       "net_notional_usd": -0.13,
+       "netted_offset_usd": 0.0,
+       "sleeves": {
+        "spot_perp_paper": -0.13
+       }
+      }
+     ]
+    },
+    "same_sign_overlap_coins": [],
+    "sleeve_targets_usd": {
+     "spot_perp_paper": {
+      "BTC": -19609.53
+     }
+    },
+    "standing_freed_margin_usd": 0.0,
+    "standing_margin_recycle_apr_pct": 0.0,
+    "standing_margin_recycle_apr_usd_yr": 0.0
+   }
+  },
+  "hl_autopilot/rebalances.parquet": {
+   "dtypes": {
+    "after_weights_json": "str",
+    "before_weights_json": "str",
+    "build_sha": "str",
+    "config_hash": "str",
+    "cost_usd": "float64",
+    "delta_expected_daily_net_carry_usd": "float64",
+    "expected_7d_yield_uplift_usd": "float64",
+    "gross_equity_usd": "float64",
+    "hlp_locked_weight_before": "float64",
+    "hlp_lockup_remaining_hours": "float64",
+    "market_nav_drift_pct": "float64",
+    "max_drift_pct": "float64",
+    "netting_fee_savings_usd": "float64",
+    "observed_at_utc": "str",
+    "optimizer_target_jump_pct": "float64",
+    "policy_floor_cold_start_payback_override": "bool",
+    "reason": "str",
+    "rebalance_payback_days_est": "object",
+    "tick_ms": "int64",
+    "trigger_reason": "str",
+    "turnover_pct": "float64",
+    "turnover_usd": "float64"
+   },
+   "rows": [
+    [
+     1796658800000,
+     "2026-12-07 15:53 UTC",
+     "hard_limit_breach",
+     "hard_limit_breach",
+     15.0,
+     0.0,
+     15.0,
+     -359.4925,
+     -50.8768,
+     null,
+     false,
+     94.0,
+     0.09,
+     0.0,
+     15.0,
+     37489.93,
+     4.4734,
+     249928.42,
+     "dev",
+     "e6acad092942",
+     "{\"boros_paper\": 0.0, \"cex_dex_paper\": 0.0, \"crisis_cta\": 0.0, \"cross_dex_paper\": 0.0, \"hip3_paper\": 0.0, \"hlp_savings_reserve\": 0.09, \"metamodel_paper\": 0.0, \"micro_alpha_paper\": 0.0, \"mm_as_sleeve\": 0.0, \"promoted_alpha_pool_paper\": 0.15, \"spot_perp_paper\": 0.4, \"stat_arb_paper\": 0.0, \"tier0_lending_reserve\": 0.36, \"xs_clv_pressure_paper\": 0.0, \"xs_funding_shock_paper\": 0.0, \"xs_funding_vr_paper\": 0.0, \"xs_session_vol_paper\": 0.0, \"xsec_alpha_paper\": 0.0}",
+     "{\"boros_paper\": 0.0, \"cex_dex_paper\": 0.0, \"crisis_cta\": 0.0, \"cross_dex_paper\": 0.0, \"hip3_paper\": 0.0, \"hlp_savings_reserve\": 0.09, \"metamodel_paper\": 0.0, \"micro_alpha_paper\": 0.0, \"mm_as_sleeve\": 0.0, \"promoted_alpha_pool_paper\": 0.0, \"spot_perp_paper\": 0.4, \"stat_arb_paper\": 0.0, \"tier0_lending_reserve\": 0.51, \"xs_clv_pressure_paper\": 0.0, \"xs_funding_shock_paper\": 0.0, \"xs_funding_vr_paper\": 0.0, \"xs_session_vol_paper\": 0.0, \"xsec_alpha_paper\": 0.0}"
+    ]
+   ]
+  },
+  "hl_autopilot/state.json": {
+   "json": {
+    "accrued_perf_fee_usd": 0.0,
+    "actual_weights": {
+     "boros_paper": 0.0,
+     "cex_dex_paper": 0.0,
+     "crisis_cta": 0.0,
+     "cross_dex_paper": 0.0,
+     "hip3_paper": 0.0,
+     "hlp_savings_reserve": 0.09,
+     "metamodel_paper": 0.0,
+     "micro_alpha_paper": 0.0,
+     "mm_as_sleeve": 0.0,
+     "promoted_alpha_pool_paper": 0.0,
+     "spot_perp_paper": 0.4,
+     "stat_arb_paper": 0.0,
+     "tier0_lending_reserve": 0.51,
+     "xs_clv_pressure_paper": 0.0,
+     "xs_funding_shock_paper": 0.0,
+     "xs_funding_vr_paper": 0.0,
+     "xs_session_vol_paper": 0.0,
+     "xsec_alpha_paper": 0.0
+    },
+    "bootstrap_cost_usd": 68.75,
+    "build_sha": "dev",
+    "config_hash": "e6acad092942",
+    "cta_marks_ts_ms": 1796658800000,
+    "cta_state": {
+     "assets": {},
+     "collateral_yield_enabled": false,
+     "cov_vol_target_applied": false,
+     "cum_cost_usd": 0.0,
+     "cum_pnl_usd": 0.0,
+     "ex_ante_port_ann_vol_pct": null,
+     "funding_apr_by_coin": {},
+     "funding_cost_fallback_apr_pct": 10.0,
+     "gross_leverage": 0.0,
+     "idle_collateral_swept_share": 0.0,
+     "last_closes": {},
+     "leg_opened_ms": {},
+     "long_peaks": {},
+     "net_exposure": 0.0,
+     "positions_qty": {},
+     "return_history": [
+      {
+       "dt_h": 2.0,
+       "ret": 0.0
+      }
+     ],
+     "short_troughs": {},
+     "weights": {}
+    },
+    "cum_fee_accrual_rounding_usd": 0.0038,
+    "cum_hlp_savings_yield_usd": 0.6163,
+    "cum_margin_netting_recycle_usd": 0.0,
+    "cum_mgmt_fee_on_passive_reserves_usd": 0.0,
+    "cum_mgmt_fee_usd": 0.3138,
+    "cum_perf_fee_usd": 0.0,
+    "cum_portable_alpha_net_pnl_usd": 0.0,
+    "cum_portable_alpha_opp_cost_usd": 0.0,
+    "cum_portable_alpha_rebal_cost_usd": 0.0,
+    "cum_rebalance_cost_usd": 73.2234,
+    "cum_tier0_lending_yield_usd": 1.0271,
+    "cum_turnover_usd": 37489.93,
+    "cum_yield_collateral_usd": 0.0,
+    "equity_usd": 249928.42,
+    "gross_equity_usd": 249928.42,
+    "gross_return_pct": -0.0286,
+    "gross_share_price": 0.999714,
+    "hlp_last_deposit_ts_ms": 1796651600000,
+    "hlp_tranches": [
+     {
+      "amount_usd": 22494.4263,
+      "ts_ms": 1796651600000
+     }
+    ],
+    "hwm_gross_share_price": 1.0,
+    "hwm_hurdle_share_price": 1.0,
+    "hwm_net_share_price": 1.0,
+    "last_clamped_ms": 0,
+    "last_post_rebal_weights": {
+     "boros_paper": 0.0,
+     "cex_dex_paper": 0.0,
+     "crisis_cta": 0.0,
+     "cross_dex_paper": 0.0,
+     "hip3_paper": 0.0,
+     "hlp_savings_reserve": 0.09,
+     "metamodel_paper": 0.0,
+     "micro_alpha_paper": 0.0,
+     "mm_as_sleeve": 0.0,
+     "promoted_alpha_pool_paper": 0.0,
+     "spot_perp_paper": 0.4,
+     "stat_arb_paper": 0.0,
+     "tier0_lending_reserve": 0.51,
+     "xs_clv_pressure_paper": 0.0,
+     "xs_funding_shock_paper": 0.0,
+     "xs_funding_vr_paper": 0.0,
+     "xs_session_vol_paper": 0.0,
+     "xsec_alpha_paper": 0.0
+    },
+    "last_rebalance_deltas": {
+     "boros_paper": 0.0,
+     "cex_dex_paper": 0.0,
+     "crisis_cta": 0.0,
+     "cross_dex_paper": 0.0,
+     "hip3_paper": 0.0,
+     "hlp_savings_reserve": 0.0,
+     "metamodel_paper": 0.0,
+     "micro_alpha_paper": 0.0,
+     "mm_as_sleeve": 0.0,
+     "promoted_alpha_pool_paper": -0.15,
+     "spot_perp_paper": 0.0,
+     "stat_arb_paper": 0.0,
+     "tier0_lending_reserve": 0.15,
+     "xs_clv_pressure_paper": 0.0,
+     "xs_funding_shock_paper": 0.0,
+     "xs_funding_vr_paper": 0.0,
+     "xs_session_vol_paper": 0.0,
+     "xsec_alpha_paper": 0.0
+    },
+    "last_rebalance_ms": 1796658800000,
+    "last_rebalance_ts_ms": 1796658800000,
+    "last_sleeve_deployed_fracs": {
+     "hlp_savings_reserve": 1.0,
+     "promoted_alpha_pool_paper": 0.477291,
+     "spot_perp_paper": 1.0,
+     "tier0_lending_reserve": 1.0
+    },
+    "last_sleeve_equities": {
+     "promoted_alpha_pool_paper": 58664.361903140874,
+     "spot_perp_paper": 101961.62180072276
+    },
+    "last_sleeve_idle_yield_usd": {
+     "promoted_alpha_pool_paper": 0.0,
+     "spot_perp_paper": 0.0
+    },
+    "last_sleeve_sources": {},
+    "last_target_weights": {
+     "boros_paper": 0.0,
+     "cex_dex_paper": 0.0,
+     "crisis_cta": 0.0,
+     "cross_dex_paper": 0.0,
+     "hip3_paper": 0.0,
+     "hlp_savings_reserve": 0.09,
+     "metamodel_paper": 0.0,
+     "micro_alpha_paper": 0.0,
+     "mm_as_sleeve": 0.0,
+     "promoted_alpha_pool_paper": 0.0,
+     "spot_perp_paper": 0.4,
+     "stat_arb_paper": 0.0,
+     "tier0_lending_reserve": 0.51,
+     "xs_clv_pressure_paper": 0.0,
+     "xs_funding_shock_paper": 0.0,
+     "xs_funding_vr_paper": 0.0,
+     "xs_session_vol_paper": 0.0,
+     "xsec_alpha_paper": 0.0
+    },
+    "last_tick_ms": 1796658800000,
+    "look_through_hlp_weight_pct": 9.0,
+    "nav_guard_deferred_hours": 0.0,
+    "nav_guard_pending_ms": null,
+    "nav_guard_pending_ret_pct": null,
+    "nav_guard_triggers": 0,
+    "net_equity_usd": 249928.11,
+    "net_return_pct": -0.0288,
+    "net_share_price": 0.999712,
+    "observed_at_utc": "2026-12-07 15:53 UTC",
+    "perf_fee_crystallization": "quarter",
+    "perf_fee_hurdle_tier0": false,
+    "perf_fee_migrated_v2": true,
+    "perf_fee_period": "2026-Q4",
+    "portable_alpha_overlay_usd": {},
+    "pre_perf_net_equity_usd": 249928.1062,
+    "rebalance_cost_reconciliation_adj_usd": 0.0,
+    "rebalance_reasons": {
+     "cap_breach": 1
+    },
+    "rebalance_skip_counts": {},
+    "rebalances_count": 1,
+    "reconstructed_cum_rebalance_cost_usd": 73.2234,
+    "risk_telemetry": {
+     "bleeding_scaleup_blocks": {},
+     "capital_efficiency": {
+      "blended_margin_yield_apr_pct": 0.0,
+      "cex_locked_margin_usd": 0,
+      "cex_yield_margin_usd": 0.0,
+      "effective_haircut_pct": 0.0,
+      "est_gross_notional_usd": 0.0,
+      "hard_margin_cap_breached": false,
+      "hc_locked_margin_usd": 0,
+      "liquidation_guard_active": false,
+      "maintenance_margin_usd": 0.0,
+      "margin_utilization_pct": 40.0,
+      "net_hc_collateral_margin_usd": 0.0,
+      "per_sleeve_incremental_apr_pct": {},
+      "per_sleeve_locked_margin_usd": {
+       "spot_perp_paper": 99970.98
+      },
+      "portfolio_incremental_apr_pct": 0.0,
+      "portfolio_nav_usd": 249928.42,
+      "post_haircut_margin_credit_usd": 37489.36,
+      "raw_collateral_usd": 0.0,
+      "recycled_hc_margin_usd": 0.0,
+      "standing_margin_netting_recycle_enabled": false,
+      "stressed_margin_credit_usd": 32990.67,
+      "stressed_mmr_coverage_x": 99.0,
+      "susde_usd": 0.0,
+      "tick_margin_netting_recycle_usd": 0.0,
+      "tick_yield_collateral_usd": 0.0,
+      "total_locked_margin_usd": 99970.98,
+      "usdh_tbill_usd": 0.0,
+      "yield_bearing_margin_enabled": false
+     },
+     "circuit_breaker_halted": false,
+     "circuit_breaker_reason": "",
+     "cta_directional_exposure_pct": 0.0,
+     "cta_net_ret_pct": 0.0,
+     "cusum_decay_brake": {
+      "braked_sleeves": [],
+      "budget_scales": {},
+      "enabled": false,
+      "quarantined_sleeves": [],
+      "sleeves": {},
+      "warn_sleeves": []
+     },
+     "dd_brake_actions": {},
+     "delta_expected_daily_net_carry_usd": -50.8768,
+     "directional_sleeve_pct": 0.0,
+     "dust_unwound_sleeves": [],
+     "dynamic_idle_floor_release": {
+      "adjusted_floors": {},
+      "enabled": false,
+      "reallocated_weight": 0.0,
+      "released_by_sleeve": {},
+      "released_total_weight": 0.0
+     },
+     "emergency_breach_triggers": [
+      "promoted_pool_cap",
+      "readiness_zero_cap"
+     ],
+     "est_rebalance_cost_before_netting_usd": 4.4734,
+     "est_rebalance_cost_usd": 4.4734,
+     "expected_7d_yield_uplift_usd": -356.1373,
+     "gross_leverage": 1.1,
+     "hlp_lockup_active": true,
+     "hlp_lockup_blocked_weight_pct": 0.0,
+     "hlp_lockup_remaining_hours": 94.0,
+     "hlp_reserve_apr_pct": 12.0,
+     "hlp_reserve_pct": 9.0,
+     "hours_since_last_rebalance": null,
+     "hwm_hurdle_share_price": 1.0,
+     "l1_weight_drift_pct": 2.0,
+     "leverage_30d_avg": 1.138,
+     "leverage_30d_max": 1.175,
+     "liquidity_ladder": {
+      "t0_instant_pct": 51.0,
+      "t0_instant_usd": 127463.01,
+      "t1h_liquid_pct": 40.0,
+      "t1h_liquid_usd": 99970.98,
+      "t4d_locked_pct": 9.0,
+      "t4d_locked_usd": 22494.43,
+      "total_usd": 249928.42
+     },
+     "look_through_hlp_weight_pct": 9.0,
+     "matched_internal_volume_usd": 0.0,
+     "max_weight_drift_pct": 1.0,
+     "mgmt_fee_base_mult": 0.55,
+     "min_rebalance_interval_hours": 72.0,
+     "nav_guard_reason": "",
+     "nav_guard_triggered": false,
+     "net_delta_vector": {
+      "BTC": -19609.53
+     },
+     "net_directional_exposure_pct": 0.0,
+     "netted_notional_usd": 0.0,
+     "netting_efficiency_pct": 0.0,
+     "netting_fee_savings_usd": 0.0,
+     "perf_fee_hurdle_tier0": false,
+     "point_delta_expected_daily_net_carry_usd": -50.8768,
+     "policy_floor_cold_start_payback_override": false,
+     "portable_alpha": {
+      "active": false,
+      "cum_overlay_net_pnl_usd": 0.0,
+      "cum_overlay_opp_cost_usd": 0.0,
+      "cum_overlay_rebal_cost_usd": 0.0,
+      "dd_brake_mult": 0.0,
+      "enabled": false,
+      "ex_ante_port_vol_pct": 0.77,
+      "governor_mult": 0.0,
+      "liquid_tier0_share_pct": 51.0,
+      "mmr_guard_mult": 0.0,
+      "overlay_total_usd": 0,
+      "overlay_total_weight_pct": 0.0,
+      "overlay_usd": {},
+      "overlay_weights": {},
+      "partition_check_sum_pct": 100.0,
+      "per_sleeve_overlay_margin_usd": {},
+      "portfolio_dd_pct": 0.029,
+      "realized_port_vol_pct": null,
+      "reason": "disabled",
+      "target_port_vol_pct": 4.5,
+      "tick_overlay_exec_notional_usd": 0.0,
+      "tick_overlay_net_pnl_usd": 0.0,
+      "tick_overlay_opp_cost_usd": 0.0,
+      "tick_overlay_rebal_cost_usd": 0.0,
+      "tick_overlay_turnover_usd": 0.0,
+      "vol_governor_mult": 0.0,
+      "zero_netting_margin_mult": 0.0,
+      "zero_netting_margin_util_pct": 40.0,
+      "zero_netting_stressed_mmr_x": 99.0
+     },
+     "pre_rebalance_l1_drift_pct": 30.0,
+     "pre_rebalance_max_drift_pct": 15.0,
+     "pretrade_estimated_fee_savings_usd": 0.0,
+     "pretrade_netting_efficiency_pct": 0.0,
+     "promoted_alpha_pool_graduation": {
+      "active_models": 0,
+      "autopilot_actual_weight_pct": 0.0,
+      "autopilot_target_weight_pct": 0.0,
+      "blocking_reasons": [
+       "active_models:0<3",
+       "sandbox_models:0<2"
+      ],
+      "cap_weight": 0.0,
+      "cap_weight_pct": 0.0,
+      "core_active_models": 0,
+      "core_thresholds": {
+       "cap_weight_pct": 15.0,
+       "max_abs_btc_beta": 0.15,
+       "max_dd_pct": 3.5,
+       "min_active_models": 3,
+       "min_hours": 168.0,
+       "min_models": 3,
+       "min_sharpe": 1.0
+      },
+      "equity_usd": 58664.36,
+      "net_btc_beta": 0.02,
+      "next_stage": "sandbox",
+      "next_stage_cap_weight_pct": 6.0,
+      "positions_count": 2,
+      "progress_pct": 99.0,
+      "quarantined_models": 4,
+      "sandbox_or_core_active_models": 0,
+      "sandbox_thresholds": {
+       "cap_weight_pct": 6.0,
+       "max_abs_btc_beta": 0.2,
+       "max_dd_pct": 4.0,
+       "min_active_models": 3,
+       "min_hours": 48.0,
+       "min_models": 2,
+       "min_sharpe": 0.5
+      },
+      "sleeve_live_hours": 180.0,
+      "sleeve_sharpe": 96.2202,
+      "stage": "shadow",
+      "stage_code": 0,
+      "starting_capital_usd": 50000.0,
+      "trailing_dd_pct": 0.1619
+     },
+     "rebalance_flow_matched_internal_volume_usd": 0.0,
+     "rebalance_flow_netted_notional_usd": 0.0,
+     "rebalance_flow_netting_efficiency_pct": 0.0,
+     "rebalance_flow_netting_fee_savings_usd": 0.0,
+     "rebalance_payback_days_est": null,
+     "rebalance_payback_ok": true,
+     "rebalance_reason": "hard_limit_breach",
+     "rebalance_skip_reason": "",
+     "rebalanced_this_tick": true,
+     "reserve_sleeve_pct": 60.0,
+     "smart_autopilot": {
+      "features": {
+       "btc_dvol": 55.0,
+       "cross_sectional_vol_pct": 45.0,
+       "funding_dispersion_apr_pct": 12.0,
+       "liquidation_impulse_z": 0.0,
+       "median_funding_apr_pct": 8.0
+      },
+      "regime": {
+       "cov_stress_multiplier": 1.1476082861762036,
+       "dominant_regime": "calm_positive_carry",
+       "probabilities": {
+        "calm_positive_carry": 0.6610326318660146,
+        "low_vol_chop": 0.20059806031318028,
+        "negative_funding_squeeze": 0.05922259883089369,
+        "vol_shock_deleveraging": 0.07914670898991152
+       },
+       "sleeve_alpha_multipliers": {
+        "carry": 1.004560943996129,
+        "crisis_cta": 0.7819025580837662,
+        "mm": 1.0137133170765356,
+        "xs": 0.9203078260471872,
+        "yield_reserve": 1.0206309898627968
+       }
+      }
+     },
+     "standing_freed_margin_usd": 0.0,
+     "standing_margin_recycle_apr_pct": 0.0,
+     "tail_sweep_usd": 0.0,
+     "tier0_lending_apr_pct": 5.0,
+     "tier0_reserve_pct": 51.0,
+     "uncertainty_adjusted_payback_active": false,
+     "venue_breakdown_usd": {
+      "HyperCore": 99970.98,
+      "HyperCore HLP Vault": 22494.43,
+      "HyperEVM + Multi-Chain Lending (Morpho/Fluid)": 127463.01
+     },
+     "yield_stack_apr_pct": 0.0,
+     "yield_stack_weight": 0.0
+    },
+    "sleeve_allocations_usd": {
+     "boros_paper": 0.0,
+     "cex_dex_paper": 0.0,
+     "crisis_cta": 0.0,
+     "cross_dex_paper": 0.0,
+     "hip3_paper": 0.0,
+     "hlp_savings_reserve": 22494.43,
+     "metamodel_paper": 0.0,
+     "micro_alpha_paper": 0.0,
+     "mm_as_sleeve": 0.0,
+     "promoted_alpha_pool_paper": 0.0,
+     "spot_perp_paper": 99970.98,
+     "stat_arb_paper": 0.0,
+     "tier0_lending_reserve": 127463.01,
+     "xs_clv_pressure_paper": 0.0,
+     "xs_funding_shock_paper": 0.0,
+     "xs_funding_vr_paper": 0.0,
+     "xs_session_vol_paper": 0.0,
+     "xsec_alpha_paper": 0.0
+    },
+    "sleeve_cum_pnl_usd": {
+     "boros_paper": 0.0,
+     "cex_dex_paper": 0.0,
+     "crisis_cta": 0.0,
+     "cross_dex_paper": 0.0,
+     "hip3_paper": 0.0,
+     "hlp_savings_reserve": 0.6163,
+     "metamodel_paper": 0.0,
+     "micro_alpha_paper": 0.0,
+     "mm_as_sleeve": 0.0,
+     "promoted_alpha_pool_paper": 0.0,
+     "spot_perp_paper": 0.0,
+     "stat_arb_paper": 0.0,
+     "tier0_lending_reserve": 1.0271,
+     "xs_clv_pressure_paper": 0.0,
+     "xs_funding_shock_paper": 0.0,
+     "xs_funding_vr_paper": 0.0,
+     "xs_session_vol_paper": 0.0,
+     "xsec_alpha_paper": 0.0
+    },
+    "sleeve_pnl_backfill_v1": true,
+    "sleeve_pnl_backfill_v2": true,
+    "sleeve_pnl_backfill_v3": true,
+    "sleeves": [
+     {
+      "actual_weight_pct": 40.0,
+      "allocation_usd": 99970.98,
+      "category": "Market Neutral",
+      "drift_pct": 0.0,
+      "name": "spot_perp_paper",
+      "target_weight_pct": 40.0,
+      "tick_pnl_usd": 0.0
+     },
+     {
+      "actual_weight_pct": 0.0,
+      "allocation_usd": 0.0,
+      "category": "Market Neutral",
+      "drift_pct": 0.0,
+      "name": "cross_dex_paper",
+      "target_weight_pct": 0.0,
+      "tick_pnl_usd": 0.0
+     },
+     {
+      "actual_weight_pct": 0.0,
+      "allocation_usd": 0.0,
+      "category": "Market Neutral (CEXxDEX)",
+      "drift_pct": 0.0,
+      "name": "cex_dex_paper",
+      "target_weight_pct": 0.0,
+      "tick_pnl_usd": 0.0
+     },
+     {
+      "actual_weight_pct": 0.0,
+      "allocation_usd": 0.0,
+      "category": "Market Neutral (Stat-Arb)",
+      "drift_pct": 0.0,
+      "name": "stat_arb_paper",
+      "target_weight_pct": 0.0,
+      "tick_pnl_usd": 0.0
+     },
+     {
+      "actual_weight_pct": 0.0,
+      "allocation_usd": 0.0,
+      "category": "Market Neutral",
+      "drift_pct": 0.0,
+      "name": "hip3_paper",
+      "target_weight_pct": 0.0,
+      "tick_pnl_usd": 0.0
+     },
+     {
+      "actual_weight_pct": 0.0,
+      "allocation_usd": 0.0,
+      "category": "MN",
+      "drift_pct": 0.0,
+      "name": "boros_paper",
+      "target_weight_pct": 0.0,
+      "tick_pnl_usd": 0.0
+     },
+     {
+      "actual_weight_pct": 0.0,
+      "allocation_usd": 0.0,
+      "category": "ED",
+      "drift_pct": 0.0,
+      "name": "micro_alpha_paper",
+      "target_weight_pct": 0.0,
+      "tick_pnl_usd": 0.0
+     },
+     {
+      "actual_weight_pct": 0.0,
+      "allocation_usd": 0.0,
+      "category": "Market Neutral (XSec)",
+      "drift_pct": 0.0,
+      "name": "xsec_alpha_paper",
+      "target_weight_pct": 0.0,
+      "tick_pnl_usd": 0.0
+     },
+     {
+      "actual_weight_pct": 0.0,
+      "allocation_usd": 0.0,
+      "category": "Market Neutral (XS-FS)",
+      "drift_pct": 0.0,
+      "name": "xs_funding_shock_paper",
+      "target_weight_pct": 0.0,
+      "tick_pnl_usd": 0.0
+     },
+     {
+      "actual_weight_pct": 0.0,
+      "allocation_usd": 0.0,
+      "category": "Market Neutral (XS-SV)",
+      "drift_pct": 0.0,
+      "name": "xs_session_vol_paper",
+      "target_weight_pct": 0.0,
+      "tick_pnl_usd": 0.0
+     },
+     {
+      "actual_weight_pct": 0.0,
+      "allocation_usd": 0.0,
+      "category": "Market Neutral (XS-CLV)",
+      "drift_pct": 0.0,
+      "name": "xs_clv_pressure_paper",
+      "target_weight_pct": 0.0,
+      "tick_pnl_usd": 0.0
+     },
+     {
+      "actual_weight_pct": 0.0,
+      "allocation_usd": 0.0,
+      "category": "Market Neutral (XS-FVR)",
+      "drift_pct": 0.0,
+      "name": "xs_funding_vr_paper",
+      "target_weight_pct": 0.0,
+      "tick_pnl_usd": 0.0
+     },
+     {
+      "actual_weight_pct": 0.0,
+      "allocation_usd": 0.0,
+      "category": "Market Neutral (Promoted Pool)",
+      "drift_pct": 0.0,
+      "name": "promoted_alpha_pool_paper",
+      "target_weight_pct": 0.0,
+      "tick_pnl_usd": 0.0
+     },
+     {
+      "actual_weight_pct": 0.0,
+      "allocation_usd": 0.0,
+      "category": "Market Making (AS)",
+      "drift_pct": 0.0,
+      "name": "mm_as_sleeve",
+      "target_weight_pct": 0.0,
+      "tick_pnl_usd": 0.0
+     },
+     {
+      "actual_weight_pct": 0.0,
+      "allocation_usd": 0.0,
+      "category": "Market Neutral (Obs)",
+      "drift_pct": 0.0,
+      "name": "metamodel_paper",
+      "target_weight_pct": 0.0,
+      "tick_pnl_usd": 0.0
+     },
+     {
+      "actual_weight_pct": 51.0,
+      "allocation_usd": 127463.01,
+      "category": "Savings / Tier-0 Lending",
+      "drift_pct": 1.0,
+      "name": "tier0_lending_reserve",
+      "target_weight_pct": 50.0,
+      "tick_pnl_usd": 1.0271
+     },
+     {
+      "actual_weight_pct": 9.0,
+      "allocation_usd": 22494.43,
+      "category": "HLP Reserve (<=20%)",
+      "drift_pct": -1.0,
+      "name": "hlp_savings_reserve",
+      "target_weight_pct": 10.0,
+      "tick_pnl_usd": 0.6163
+     },
+     {
+      "actual_weight_pct": 0.0,
+      "allocation_usd": 0.0,
+      "category": "Directional CTA",
+      "drift_pct": 0.0,
+      "name": "crisis_cta",
+      "target_weight_pct": 0.0,
+      "tick_pnl_usd": 0.0
+     }
+    ],
+    "starting_capital_usd": 250000.0,
+    "target_weights": {
+     "boros_paper": 0.0,
+     "cex_dex_paper": 0.0,
+     "crisis_cta": 0.0,
+     "cross_dex_paper": 0.0,
+     "hip3_paper": 0.0,
+     "hlp_savings_reserve": 0.1,
+     "metamodel_paper": 0.0,
+     "micro_alpha_paper": 0.0,
+     "mm_as_sleeve": 0.0,
+     "promoted_alpha_pool_paper": 0.0,
+     "spot_perp_paper": 0.4,
+     "stat_arb_paper": 0.0,
+     "tier0_lending_reserve": 0.5,
+     "xs_clv_pressure_paper": 0.0,
+     "xs_funding_shock_paper": 0.0,
+     "xs_funding_vr_paper": 0.0,
+     "xs_session_vol_paper": 0.0,
+     "xsec_alpha_paper": 0.0
+    },
+    "tier0_lending_first_ts_ms": 1796651600000,
+    "treasury_pool": {
+     "master_tier0_reserve_usd": 127463.01,
+     "pullback_active_sleeves": [],
+     "sleeve_in_centralized_treasury": [],
+     "sleeve_swept_treasury_usd": 0.0,
+     "standalone_sleeves_swept_usd": 0.0
+    },
+    "unattributed_pnl_breakdown_usd": {
+     "fee_accrual_rounding_usd": 0.0
+    },
+    "weight_constraints_active": [
+     {
+      "actual_weight": 0.51,
+      "blocked_destination_sleeve": "hlp_savings_reserve",
+      "clamp_reason": "deadband_or_step_constraint",
+      "sleeve": "tier0_lending_reserve",
+      "target_weight": 0.5
+     }
+    ],
+    "yield_stack_apr_pct": 0.0,
+    "yield_stack_protocol_weights": {},
+    "yield_stack_weight": 0.0
+   }
+  },
+  "hl_autopilot/ticks.parquet": {
+   "dtypes": {
+    "build_sha": "str",
+    "config_hash": "str",
+    "cta_directional_exposure_pct": "float64",
+    "cta_net_ret_pct": "float64",
+    "equity_usd": "float64",
+    "gross_leverage": "float64",
+    "gross_return_pct": "float64",
+    "gross_share_price": "float64",
+    "max_weight_drift_pct": "float64",
+    "nav_guard_triggered": "bool",
+    "net_directional_exposure_pct": "float64",
+    "net_equity_usd": "float64",
+    "net_return_pct": "float64",
+    "net_share_price": "float64",
+    "observed_at_utc": "str",
+    "overlay_rebal_cost_usd": "float64",
+    "pre_rebalance_max_drift_pct": "float64",
+    "rebalance_cost_usd": "float64",
+    "rebalanced": "bool",
+    "tick_ms": "int64",
+    "tier0_lending_apr_pct": "float64"
+   },
+   "rows": [
+    [
+     1796651600000,
+     "2026-12-07 13:53 UTC",
+     249931.25,
+     249931.25,
+     0.999725,
+     0.999725,
+     -0.0275,
+     -0.0275,
+     1.175,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     false,
+     68.75,
+     0.0,
+     5.0,
+     false,
+     "dev",
+     "e6acad092942"
+    ],
+    [
+     1796658800000,
+     "2026-12-07 15:53 UTC",
+     249928.42,
+     249928.11,
+     0.999714,
+     0.999712,
+     -0.0286,
+     -0.0288,
+     1.1,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     15.0,
+     true,
+     4.4734,
+     0.0,
+     5.0,
+     false,
+     "dev",
+     "e6acad092942"
+    ]
+   ]
+  },
+  "hl_promoted_alpha_pool_paper/pool_summary.json": {
+   "json": {
+    "active_models": 0,
+    "internal_netting_pct": 0.0,
+    "last_replenished_date_utc": "2026-12-09",
+    "models": [
+     {
+      "active_signal": false,
+      "direction": "funding_shock",
+      "effective_tier": "core",
+      "ensemble_share": 0.25,
+      "live_hours": 180.0,
+      "name": "core_alpha_0",
+      "public_id": "hl_core_0",
+      "quarantined": true,
+      "registry_tier": "shadow",
+      "stage_verified": "forward_7d_passed",
+      "status": "quarantined"
+     },
+     {
+      "active_signal": false,
+      "direction": "funding_shock",
+      "effective_tier": "core",
+      "ensemble_share": 0.25,
+      "live_hours": 180.0,
+      "name": "core_alpha_1",
+      "public_id": "hl_core_1",
+      "quarantined": true,
+      "registry_tier": "shadow",
+      "stage_verified": "forward_7d_passed",
+      "status": "quarantined"
+     },
+     {
+      "active_signal": false,
+      "direction": "funding_shock",
+      "effective_tier": "core",
+      "ensemble_share": 0.25,
+      "live_hours": 180.0,
+      "name": "core_alpha_2",
+      "public_id": "hl_core_2",
+      "quarantined": true,
+      "registry_tier": "shadow",
+      "stage_verified": "forward_7d_passed",
+      "status": "quarantined"
+     },
+     {
+      "active_signal": false,
+      "direction": "funding_shock",
+      "effective_tier": "core",
+      "ensemble_share": 0.25,
+      "live_hours": 180.0,
+      "name": "core_alpha_3",
+      "public_id": "hl_core_3",
+      "quarantined": true,
+      "registry_tier": "shadow",
+      "stage_verified": "forward_7d_passed",
+      "status": "quarantined"
+     }
+    ],
+    "quarantined_models": 4,
+    "retired_models": 0,
+    "schema": "hl_promoted_alpha_pool_summary_v1",
+    "tier_counts": {
+     "core": 0,
+     "sandbox": 0,
+     "shadow": 0
+    },
+    "total_models": 4,
+    "updated_at_utc": "2026-12-10T00:12:00Z"
+   }
+  },
+  "hl_promoted_alpha_pool_paper/state.json": {
+   "json": {
+    "equity_usd": 58664.361903140874,
+    "gross_leverage": 1.5,
+    "gross_notional_usd": 75000.0,
+    "margin_locked_usd": 28000.0,
+    "net_btc_beta": 0.02,
+    "positions": {
+     "BTC": {
+      "notional_usd": 10000.0
+     },
+     "ETH": {
+      "notional_usd": -10000.0
+     }
+    },
+    "starting_capital_usd": 50000.0,
+    "total_return_pct": 17.3287
+   }
+  },
+  "hl_promoted_alpha_pool_paper/ticks.parquet": {
+   "dtypes": {
+    "equity_usd": "float64",
+    "tick_ms": "int64"
+   },
+   "rows": [
+    [
+     1796000000000,
+     50000.0
+    ],
+    [
+     1796003600000,
+     50008.92795223764
+    ],
+    [
+     1796007200000,
+     49995.16193672959
+    ],
+    [
+     1796010800000,
+     50045.30875135737
+    ],
+    [
+     1796014400000,
+     50036.941405845406
+    ],
+    [
+     1796018000000,
+     50038.67735602872
+    ],
+    [
+     1796021600000,
+     50087.786006416754
+    ],
+    [
+     1796025200000,
+     50099.90985501556
+    ],
+    [
+     1796028800000,
+     50109.343571805475
+    ],
+    [
+     1796032400000,
+     50172.71814655741
+    ],
+    [
+     1796036000000,
+     50262.44265096575
+    ],
+    [
+     1796039600000,
+     50337.07591678629
+    ],
+    [
+     1796043200000,
+     50418.55381331408
+    ],
+    [
+     1796046800000,
+     50404.10681748134
+    ],
+    [
+     1796050400000,
+     50475.84450582611
+    ],
+    [
+     1796054000000,
+     50520.746560380416
+    ],
+    [
+     1796057600000,
+     50537.24283066266
+    ],
+    [
+     1796061200000,
+     50570.527423268104
+    ],
+    [
+     1796064800000,
+     50600.563824936115
+    ],
+    [
+     1796068400000,
+     50603.64071435623
+    ],
+    [
+     1796072000000,
+     50570.24942417803
+    ],
+    [
+     1796075600000,
+     50630.74854119369
+    ],
+    [
+     1796079200000,
+     50686.6823305907
+    ],
+    [
+     1796082800000,
+     50786.21658344634
+    ],
+    [
+     1796086400000,
+     50878.22065466057
+    ],
+    [
+     1796090000000,
+     50931.538498233494
+    ],
+    [
+     1796093600000,
+     51012.04918368314
+    ],
+    [
+     1796097200000,
+     51120.756853667335
+    ],
+    [
+     1796100800000,
+     51138.35098532876
+    ],
+    [
+     1796104400000,
+     51173.63875044888
+    ],
+    [
+     1796108000000,
+     51230.7415941507
+    ],
+    [
+     1796111600000,
+     51221.18197557329
+    ],
+    [
+     1796115200000,
+     51222.85799019489
+    ],
+    [
+     1796118800000,
+     51296.05550648516
+    ],
+    [
+     1796122400000,
+     51324.5400841338
+    ],
+    [
+     1796126000000,
+     51389.340196834644
+    ],
+    [
+     1796129600000,
+     51430.8788060139
+    ],
+    [
+     1796133200000,
+     51527.94368263515
+    ],
+    [
+     1796136800000,
+     51585.63482933305
+    ],
+    [
+     1796140400000,
+     51637.558727612944
+    ],
+    [
+     1796144000000,
+     51672.59120592205
+    ],
+    [
+     1796147600000,
+     51676.75145503751
+    ],
+    [
+     1796151200000,
+     51659.27370240031
+    ],
+    [
+     1796154800000,
+     51816.0013816623
+    ],
+    [
+     1796158400000,
+     51875.69951128465
+    ],
+    [
+     1796162000000,
+     51965.12800839808
+    ],
+    [
+     1796165600000,
+     51975.13899575837
+    ],
+    [
+     1796169200000,
+     52041.46438772466
+    ],
+    [
+     1796172800000,
+     52104.19927169745
+    ],
+    [
+     1796176400000,
+     52115.07355497513
+    ],
+    [
+     1796180000000,
+     52246.11395525695
+    ],
+    [
+     1796183600000,
+     52355.51213870254
+    ],
+    [
+     1796187200000,
+     52395.90834680906
+    ],
+    [
+     1796190800000,
+     52489.90707182158
+    ],
+    [
+     1796194400000,
+     52586.96290609428
+    ],
+    [
+     1796198000000,
+     52659.1567778601
+    ],
+    [
+     1796201600000,
+     52729.34886760647
+    ],
+    [
+     1796205200000,
+     52782.958725069075
+    ],
+    [
+     1796208800000,
+     52830.92363905047
+    ],
+    [
+     1796212400000,
+     52817.84817618763
+    ],
+    [
+     1796216000000,
+     52847.42581630924
+    ],
+    [
+     1796219600000,
+     52914.68691013993
+    ],
+    [
+     1796223200000,
+     52951.84279981028
+    ],
+    [
+     1796226800000,
+     53046.34204411084
+    ],
+    [
+     1796230400000,
+     53098.3578803785
+    ],
+    [
+     1796234000000,
+     53110.679875194
+    ],
+    [
+     1796237600000,
+     53105.422073038666
+    ],
+    [
+     1796241200000,
+     53113.9189193156
+    ],
+    [
+     1796244800000,
+     53160.2426778366
+    ],
+    [
+     1796248400000,
+     53199.01514239624
+    ],
+    [
+     1796252000000,
+     53131.15312452431
+    ],
+    [
+     1796255600000,
+     53202.032341671584
+    ],
+    [
+     1796259200000,
+     53317.70743555152
+    ],
+    [
+     1796262800000,
+     53336.09478812069
+    ],
+    [
+     1796266400000,
+     53403.94159026009
+    ],
+    [
+     1796270000000,
+     53419.03094893289
+    ],
+    [
+     1796273600000,
+     53522.75547080869
+    ],
+    [
+     1796277200000,
+     53536.76886115235
+    ],
+    [
+     1796280800000,
+     53577.28722493142
+    ],
+    [
+     1796284400000,
+     53687.20260774943
+    ],
+    [
+     1796288000000,
+     53775.73338281945
+    ],
+    [
+     1796291600000,
+     53810.5650032894
+    ],
+    [
+     1796295200000,
+     53912.215429088894
+    ],
+    [
+     1796298800000,
+     53988.35133225917
+    ],
+    [
+     1796302400000,
+     54082.92005868205
+    ],
+    [
+     1796306000000,
+     54198.07136296949
+    ],
+    [
+     1796309600000,
+     54317.68025983742
+    ],
+    [
+     1796313200000,
+     54327.97473891057
+    ],
+    [
+     1796316800000,
+     54340.67665030357
+    ],
+    [
+     1796320400000,
+     54412.59669420953
+    ],
+    [
+     1796324000000,
+     54448.54562140654
+    ],
+    [
+     1796327600000,
+     54360.39021098368
+    ],
+    [
+     1796331200000,
+     54451.76020545428
+    ],
+    [
+     1796334800000,
+     54445.669832748994
+    ],
+    [
+     1796338400000,
+     54481.80014028179
+    ],
+    [
+     1796342000000,
+     54501.05843342723
+    ],
+    [
+     1796345600000,
+     54534.86337645294
+    ],
+    [
+     1796349200000,
+     54611.207159306636
+    ],
+    [
+     1796352800000,
+     54581.306321227625
+    ],
+    [
+     1796356400000,
+     54616.6949369406
+    ],
+    [
+     1796360000000,
+     54598.72228649728
+    ],
+    [
+     1796363600000,
+     54633.23749999626
+    ],
+    [
+     1796367200000,
+     54693.94804400199
+    ],
+    [
+     1796370800000,
+     54785.60272802498
+    ],
+    [
+     1796374400000,
+     54824.29325532342
+    ],
+    [
+     1796378000000,
+     54982.47494026053
+    ],
+    [
+     1796381600000,
+     55072.917882965594
+    ],
+    [
+     1796385200000,
+     55176.939350079854
+    ],
+    [
+     1796388800000,
+     55259.22454731239
+    ],
+    [
+     1796392400000,
+     55297.562546296234
+    ],
+    [
+     1796396000000,
+     55326.234365033764
+    ],
+    [
+     1796399600000,
+     55335.58332815893
+    ],
+    [
+     1796403200000,
+     55386.79589685741
+    ],
+    [
+     1796406800000,
+     55301.79512233007
+    ],
+    [
+     1796410400000,
+     55330.03751753373
+    ],
+    [
+     1796414000000,
+     55378.41579611446
+    ],
+    [
+     1796417600000,
+     55366.38756318285
+    ],
+    [
+     1796421200000,
+     55368.70052289485
+    ],
+    [
+     1796424800000,
+     55436.43608744602
+    ],
+    [
+     1796428400000,
+     55513.196707668256
+    ],
+    [
+     1796432000000,
+     55576.97343643391
+    ],
+    [
+     1796435600000,
+     55525.87236955587
+    ],
+    [
+     1796439200000,
+     55658.35668234446
+    ],
+    [
+     1796442800000,
+     55698.05276322715
+    ],
+    [
+     1796446400000,
+     55882.385440909784
+    ],
+    [
+     1796450000000,
+     55930.71227722915
+    ],
+    [
+     1796453600000,
+     56005.133626381044
+    ],
+    [
+     1796457200000,
+     56035.427949431876
+    ],
+    [
+     1796460800000,
+     56114.32661174964
+    ],
+    [
+     1796464400000,
+     56241.928804734474
+    ],
+    [
+     1796468000000,
+     56314.485233011816
+    ],
+    [
+     1796471600000,
+     56410.79581461572
+    ],
+    [
+     1796475200000,
+     56491.74478333642
+    ],
+    [
+     1796478800000,
+     56467.62560882894
+    ],
+    [
+     1796482400000,
+     56547.14311206526
+    ],
+    [
+     1796486000000,
+     56566.97354284262
+    ],
+    [
+     1796489600000,
+     56640.36216833992
+    ],
+    [
+     1796493200000,
+     56646.70683513655
+    ],
+    [
+     1796496800000,
+     56758.58904920208
+    ],
+    [
+     1796500400000,
+     56784.71303983973
+    ],
+    [
+     1796504000000,
+     56931.232724226065
+    ],
+    [
+     1796507600000,
+     56966.50094586179
+    ],
+    [
+     1796511200000,
+     57057.528820463165
+    ],
+    [
+     1796514800000,
+     57049.187960960415
+    ],
+    [
+     1796518400000,
+     57109.114792801694
+    ],
+    [
+     1796522000000,
+     57126.73460193708
+    ],
+    [
+     1796525600000,
+     57205.348929509666
+    ],
+    [
+     1796529200000,
+     57324.056678244895
+    ],
+    [
+     1796532800000,
+     57427.39992892612
+    ],
+    [
+     1796536400000,
+     57451.100724196214
+    ],
+    [
+     1796540000000,
+     57448.288004584996
+    ],
+    [
+     1796543600000,
+     57483.43413626643
+    ],
+    [
+     1796547200000,
+     57486.62537495914
+    ],
+    [
+     1796550800000,
+     57586.14867965594
+    ],
+    [
+     1796554400000,
+     57653.86986902981
+    ],
+    [
+     1796558000000,
+     57732.90018121815
+    ],
+    [
+     1796561600000,
+     57718.00481607551
+    ],
+    [
+     1796565200000,
+     57724.87542233505
+    ],
+    [
+     1796568800000,
+     57732.12108463519
+    ],
+    [
+     1796572400000,
+     57798.96461002747
+    ],
+    [
+     1796576000000,
+     57867.481415555485
+    ],
+    [
+     1796579600000,
+     57817.07911312892
+    ],
+    [
+     1796583200000,
+     57927.64487273434
+    ],
+    [
+     1796586800000,
+     58069.86823720952
+    ],
+    [
+     1796590400000,
+     58038.17211423615
+    ],
+    [
+     1796594000000,
+     58049.10735397593
+    ],
+    [
+     1796597600000,
+     58136.23410883702
+    ],
+    [
+     1796601200000,
+     58152.63304419097
+    ],
+    [
+     1796604800000,
+     58187.68169454693
+    ],
+    [
+     1796608400000,
+     58230.26523636608
+    ],
+    [
+     1796612000000,
+     58197.580996433215
+    ],
+    [
+     1796615600000,
+     58223.26473414535
+    ],
+    [
+     1796619200000,
+     58217.813202079495
+    ],
+    [
+     1796622800000,
+     58252.36835661078
+    ],
+    [
+     1796626400000,
+     58304.81745091397
+    ],
+    [
+     1796630000000,
+     58369.48400224585
+    ],
+    [
+     1796633600000,
+     58425.59951516277
+    ],
+    [
+     1796637200000,
+     58443.2129175581
+    ],
+    [
+     1796640800000,
+     58505.205118893165
+    ],
+    [
+     1796644400000,
+     58652.54601039575
+    ],
+    [
+     1796648000000,
+     58664.361903140874
+    ]
+   ]
+  },
+  "hl_spot_perp_paper/state.json": {
+   "json": {
+    "equity_usd": 101961.62180072276,
+    "hlp_reserve_usd": 0.0,
+    "positions": {
+     "BTC": {
+      "notional_usd": 20000.0
+     }
+    },
+    "starting_capital_usd": 100000.0
+   }
+  },
+  "hl_spot_perp_paper/ticks.parquet": {
+   "dtypes": {
+    "equity_usd": "float64",
+    "tick_ms": "int64"
+   },
+   "rows": [
+    [
+     1796000000000,
+     100000.0
+    ],
+    [
+     1796003600000,
+     100011.64988608567
+    ],
+    [
+     1796007200000,
+     100012.36160069087
+    ],
+    [
+     1796010800000,
+     100023.37326299984
+    ],
+    [
+     1796014400000,
+     100047.10342461044
+    ],
+    [
+     1796018000000,
+     100021.9557746715
+    ],
+    [
+     1796021600000,
+     100065.6539988719
+    ],
+    [
+     1796025200000,
+     100066.49769564385
+    ],
+    [
+     1796028800000,
+     100064.5680114089
+    ],
+    [
+     1796032400000,
+     100053.6215968417
+    ],
+    [
+     1796036000000,
+     100082.27279229251
+    ],
+    [
+     1796039600000,
+     100105.79173574915
+    ],
+    [
+     1796043200000,
+     100140.71746927772
+    ],
+    [
+     1796046800000,
+     100168.6184240695
+    ],
+    [
+     1796050400000,
+     100183.90425425777
+    ],
+    [
+     1796054000000,
+     100200.50508482016
+    ],
+    [
+     1796057600000,
+     100229.26751343338
+    ],
+    [
+     1796061200000,
+     100221.69793869095
+    ],
+    [
+     1796064800000,
+     100230.80015170347
+    ],
+    [
+     1796068400000,
+     100248.47829373345
+    ],
+    [
+     1796072000000,
+     100249.42987285327
+    ],
+    [
+     1796075600000,
+     100273.92411442856
+    ],
+    [
+     1796079200000,
+     100276.88894548487
+    ],
+    [
+     1796082800000,
+     100300.40983288235
+    ],
+    [
+     1796086400000,
+     100313.26078867432
+    ],
+    [
+     1796090000000,
+     100332.57230883827
+    ],
+    [
+     1796093600000,
+     100312.15156190844
+    ],
+    [
+     1796097200000,
+     100304.9231174753
+    ],
+    [
+     1796100800000,
+     100341.92698331604
+    ],
+    [
+     1796104400000,
+     100355.53508093482
+    ],
+    [
+     1796108000000,
+     100363.93848642566
+    ],
+    [
+     1796111600000,
+     100393.3190407031
+    ],
+    [
+     1796115200000,
+     100418.43521854993
+    ],
+    [
+     1796118800000,
+     100427.53797686932
+    ],
+    [
+     1796122400000,
+     100424.66412456601
+    ],
+    [
+     1796126000000,
+     100474.09183525741
+    ],
+    [
+     1796129600000,
+     100498.01914647032
+    ],
+    [
+     1796133200000,
+     100476.47126344923
+    ],
+    [
+     1796136800000,
+     100503.38821618234
+    ],
+    [
+     1796140400000,
+     100528.8854838112
+    ],
+    [
+     1796144000000,
+     100555.3028223508
+    ],
+    [
+     1796147600000,
+     100557.23559878758
+    ],
+    [
+     1796151200000,
+     100596.88192296759
+    ],
+    [
+     1796154800000,
+     100591.89232940867
+    ],
+    [
+     1796158400000,
+     100626.31760434307
+    ],
+    [
+     1796162000000,
+     100642.26861576445
+    ],
+    [
+     1796165600000,
+     100686.49765004669
+    ],
+    [
+     1796169200000,
+     100688.74070706445
+    ],
+    [
+     1796172800000,
+     100712.83399148277
+    ],
+    [
+     1796176400000,
+     100739.92235115793
+    ],
+    [
+     1796180000000,
+     100743.47321830425
+    ],
+    [
+     1796183600000,
+     100753.77428301843
+    ],
+    [
+     1796187200000,
+     100755.49510082541
+    ],
+    [
+     1796190800000,
+     100775.20777813604
+    ],
+    [
+     1796194400000,
+     100799.16294732608
+    ],
+    [
+     1796198000000,
+     100803.36312743415
+    ],
+    [
+     1796201600000,
+     100820.41775803744
+    ],
+    [
+     1796205200000,
+     100818.76661559516
+    ],
+    [
+     1796208800000,
+     100818.3411833643
+    ],
+    [
+     1796212400000,
+     100789.65661396213
+    ],
+    [
+     1796216000000,
+     100776.06931670592
+    ],
+    [
+     1796219600000,
+     100772.56364538276
+    ],
+    [
+     1796223200000,
+     100784.8212725103
+    ],
+    [
+     1796226800000,
+     100825.54499195384
+    ],
+    [
+     1796230400000,
+     100841.05279865212
+    ],
+    [
+     1796234000000,
+     100852.97949113157
+    ],
+    [
+     1796237600000,
+     100870.08216119875
+    ],
+    [
+     1796241200000,
+     100851.89551876283
+    ],
+    [
+     1796244800000,
+     100862.95655244016
+    ],
+    [
+     1796248400000,
+     100855.53073932658
+    ],
+    [
+     1796252000000,
+     100854.04371367722
+    ],
+    [
+     1796255600000,
+     100905.20295843104
+    ],
+    [
+     1796259200000,
+     100952.57538412615
+    ],
+    [
+     1796262800000,
+     100982.3998498165
+    ],
+    [
+     1796266400000,
+     101003.4649285043
+    ],
+    [
+     1796270000000,
+     101023.7383162013
+    ],
+    [
+     1796273600000,
+     101014.34070695507
+    ],
+    [
+     1796277200000,
+     100999.07843255141
+    ],
+    [
+     1796280800000,
+     101015.93962133158
+    ],
+    [
+     1796284400000,
+     101017.00648616771
+    ],
+    [
+     1796288000000,
+     101011.4158062845
+    ],
+    [
+     1796291600000,
+     101019.89425201116
+    ],
+    [
+     1796295200000,
+     101028.5319964747
+    ],
+    [
+     1796298800000,
+     101042.45824098791
+    ],
+    [
+     1796302400000,
+     101037.616292884
+    ],
+    [
+     1796306000000,
+     101048.06980450143
+    ],
+    [
+     1796309600000,
+     101033.12868396456
+    ],
+    [
+     1796313200000,
+     101068.02213777625
+    ],
+    [
+     1796316800000,
+     101108.83752223162
+    ],
+    [
+     1796320400000,
+     101096.61550657518
+    ],
+    [
+     1796324000000,
+     101115.36503277729
+    ],
+    [
+     1796327600000,
+     101121.00778742824
+    ],
+    [
+     1796331200000,
+     101133.4196918971
+    ],
+    [
+     1796334800000,
+     101144.8043303746
+    ],
+    [
+     1796338400000,
+     101179.05374544678
+    ],
+    [
+     1796342000000,
+     101200.36755142076
+    ],
+    [
+     1796345600000,
+     101192.908732359
+    ],
+    [
+     1796349200000,
+     101204.6507830515
+    ],
+    [
+     1796352800000,
+     101214.41576456308
+    ],
+    [
+     1796356400000,
+     101208.37874765108
+    ],
+    [
+     1796360000000,
+     101222.63573145318
+    ],
+    [
+     1796363600000,
+     101232.29663556856
+    ],
+    [
+     1796367200000,
+     101269.94035126119
+    ],
+    [
+     1796370800000,
+     101276.2621798118
+    ],
+    [
+     1796374400000,
+     101295.32222870052
+    ],
+    [
+     1796378000000,
+     101259.91201076834
+    ],
+    [
+     1796381600000,
+     101236.06305999919
+    ],
+    [
+     1796385200000,
+     101252.81217083844
+    ],
+    [
+     1796388800000,
+     101265.5507683991
+    ],
+    [
+     1796392400000,
+     101294.08373865992
+    ],
+    [
+     1796396000000,
+     101280.87007556927
+    ],
+    [
+     1796399600000,
+     101285.228814164
+    ],
+    [
+     1796403200000,
+     101244.86913120977
+    ],
+    [
+     1796406800000,
+     101238.05338527275
+    ],
+    [
+     1796410400000,
+     101239.40315911888
+    ],
+    [
+     1796414000000,
+     101247.5650550235
+    ],
+    [
+     1796417600000,
+     101246.45574839153
+    ],
+    [
+     1796421200000,
+     101275.90032488685
+    ],
+    [
+     1796424800000,
+     101256.70213977036
+    ],
+    [
+     1796428400000,
+     101240.8433755904
+    ],
+    [
+     1796432000000,
+     101260.28884559331
+    ],
+    [
+     1796435600000,
+     101262.73709542469
+    ],
+    [
+     1796439200000,
+     101299.93193640035
+    ],
+    [
+     1796442800000,
+     101324.02353449637
+    ],
+    [
+     1796446400000,
+     101340.89732373561
+    ],
+    [
+     1796450000000,
+     101316.29001211614
+    ],
+    [
+     1796453600000,
+     101313.90685378748
+    ],
+    [
+     1796457200000,
+     101329.46838155226
+    ],
+    [
+     1796460800000,
+     101326.55323099632
+    ],
+    [
+     1796464400000,
+     101342.40363452869
+    ],
+    [
+     1796468000000,
+     101358.60405875614
+    ],
+    [
+     1796471600000,
+     101351.88899566358
+    ],
+    [
+     1796475200000,
+     101339.4487008546
+    ],
+    [
+     1796478800000,
+     101369.19174012335
+    ],
+    [
+     1796482400000,
+     101380.30842684054
+    ],
+    [
+     1796486000000,
+     101391.56127435013
+    ],
+    [
+     1796489600000,
+     101421.19675980066
+    ],
+    [
+     1796493200000,
+     101466.49565444773
+    ],
+    [
+     1796496800000,
+     101419.63129627286
+    ],
+    [
+     1796500400000,
+     101459.27821392474
+    ],
+    [
+     1796504000000,
+     101489.67852891276
+    ],
+    [
+     1796507600000,
+     101493.82399992911
+    ],
+    [
+     1796511200000,
+     101527.91881613647
+    ],
+    [
+     1796514800000,
+     101536.37613158303
+    ],
+    [
+     1796518400000,
+     101578.96285742041
+    ],
+    [
+     1796522000000,
+     101612.26663359354
+    ],
+    [
+     1796525600000,
+     101630.81010922928
+    ],
+    [
+     1796529200000,
+     101628.31964440086
+    ],
+    [
+     1796532800000,
+     101640.25841768204
+    ],
+    [
+     1796536400000,
+     101632.62497836843
+    ],
+    [
+     1796540000000,
+     101628.51921140766
+    ],
+    [
+     1796543600000,
+     101642.33640722833
+    ],
+    [
+     1796547200000,
+     101649.89657269458
+    ],
+    [
+     1796550800000,
+     101646.49656842607
+    ],
+    [
+     1796554400000,
+     101690.18596215
+    ],
+    [
+     1796558000000,
+     101689.10253121104
+    ],
+    [
+     1796561600000,
+     101698.68076019411
+    ],
+    [
+     1796565200000,
+     101708.79935153016
+    ],
+    [
+     1796568800000,
+     101674.40876085873
+    ],
+    [
+     1796572400000,
+     101737.77971676688
+    ],
+    [
+     1796576000000,
+     101736.23254733169
+    ],
+    [
+     1796579600000,
+     101761.42975810626
+    ],
+    [
+     1796583200000,
+     101727.83899071893
+    ],
+    [
+     1796586800000,
+     101734.59805130937
+    ],
+    [
+     1796590400000,
+     101711.42638320966
+    ],
+    [
+     1796594000000,
+     101711.27034804437
+    ],
+    [
+     1796597600000,
+     101747.18461853918
+    ],
+    [
+     1796601200000,
+     101773.25559277037
+    ],
+    [
+     1796604800000,
+     101796.05196075146
+    ],
+    [
+     1796608400000,
+     101816.42607222784
+    ],
+    [
+     1796612000000,
+     101790.86761056229
+    ],
+    [
+     1796615600000,
+     101777.8483030362
+    ],
+    [
+     1796619200000,
+     101799.14028396599
+    ],
+    [
+     1796622800000,
+     101837.00006676115
+    ],
+    [
+     1796626400000,
+     101856.44329529122
+    ],
+    [
+     1796630000000,
+     101878.22213882863
+    ],
+    [
+     1796633600000,
+     101899.51713565482
+    ],
+    [
+     1796637200000,
+     101923.94300530931
+    ],
+    [
+     1796640800000,
+     101943.93849772846
+    ],
+    [
+     1796644400000,
+     101931.59673185764
+    ],
+    [
+     1796648000000,
+     101961.62180072276
+    ]
+   ]
+  }
+ },
+ "result": {
+  "state": {
+   "accrued_perf_fee_usd": 0.0,
+   "actual_weights": {
+    "boros_paper": 0.0,
+    "cex_dex_paper": 0.0,
+    "crisis_cta": 0.0,
+    "cross_dex_paper": 0.0,
+    "hip3_paper": 0.0,
+    "hlp_savings_reserve": 0.09,
+    "metamodel_paper": 0.0,
+    "micro_alpha_paper": 0.0,
+    "mm_as_sleeve": 0.0,
+    "promoted_alpha_pool_paper": 0.0,
+    "spot_perp_paper": 0.4,
+    "stat_arb_paper": 0.0,
+    "tier0_lending_reserve": 0.51,
+    "xs_clv_pressure_paper": 0.0,
+    "xs_funding_shock_paper": 0.0,
+    "xs_funding_vr_paper": 0.0,
+    "xs_session_vol_paper": 0.0,
+    "xsec_alpha_paper": 0.0
+   },
+   "bootstrap_cost_usd": 68.75,
+   "build_sha": "dev",
+   "config_hash": "e6acad092942",
+   "cta_marks_ts_ms": 1796658800000,
+   "cta_state": {
+    "assets": {},
+    "collateral_yield_enabled": false,
+    "cov_vol_target_applied": false,
+    "cum_cost_usd": 0.0,
+    "cum_pnl_usd": 0.0,
+    "ex_ante_port_ann_vol_pct": null,
+    "funding_apr_by_coin": {},
+    "funding_cost_fallback_apr_pct": 10.0,
+    "gross_leverage": 0.0,
+    "idle_collateral_swept_share": 0.0,
+    "last_closes": {},
+    "leg_opened_ms": {},
+    "long_peaks": {},
+    "net_exposure": 0.0,
+    "positions_qty": {},
+    "return_history": [
+     {
+      "dt_h": 2.0,
+      "ret": 0.0
+     }
+    ],
+    "short_troughs": {},
+    "weights": {}
+   },
+   "cum_fee_accrual_rounding_usd": 0.0038,
+   "cum_hlp_savings_yield_usd": 0.6163,
+   "cum_margin_netting_recycle_usd": 0.0,
+   "cum_mgmt_fee_on_passive_reserves_usd": 0.0,
+   "cum_mgmt_fee_usd": 0.3138,
+   "cum_perf_fee_usd": 0.0,
+   "cum_portable_alpha_net_pnl_usd": 0.0,
+   "cum_portable_alpha_opp_cost_usd": 0.0,
+   "cum_portable_alpha_rebal_cost_usd": 0.0,
+   "cum_rebalance_cost_usd": 73.2234,
+   "cum_tier0_lending_yield_usd": 1.0271,
+   "cum_turnover_usd": 37489.93,
+   "cum_yield_collateral_usd": 0.0,
+   "equity_usd": 249928.42,
+   "gross_equity_usd": 249928.42,
+   "gross_return_pct": -0.0286,
+   "gross_share_price": 0.999714,
+   "hlp_last_deposit_ts_ms": 1796651600000,
+   "hlp_tranches": [
+    {
+     "amount_usd": 22494.4263,
+     "ts_ms": 1796651600000
+    }
+   ],
+   "hwm_gross_share_price": 1.0,
+   "hwm_hurdle_share_price": 1.0,
+   "hwm_net_share_price": 1.0,
+   "last_clamped_ms": 0,
+   "last_post_rebal_weights": {
+    "boros_paper": 0.0,
+    "cex_dex_paper": 0.0,
+    "crisis_cta": 0.0,
+    "cross_dex_paper": 0.0,
+    "hip3_paper": 0.0,
+    "hlp_savings_reserve": 0.09,
+    "metamodel_paper": 0.0,
+    "micro_alpha_paper": 0.0,
+    "mm_as_sleeve": 0.0,
+    "promoted_alpha_pool_paper": 0.0,
+    "spot_perp_paper": 0.4,
+    "stat_arb_paper": 0.0,
+    "tier0_lending_reserve": 0.51,
+    "xs_clv_pressure_paper": 0.0,
+    "xs_funding_shock_paper": 0.0,
+    "xs_funding_vr_paper": 0.0,
+    "xs_session_vol_paper": 0.0,
+    "xsec_alpha_paper": 0.0
+   },
+   "last_rebalance_deltas": {
+    "boros_paper": 0.0,
+    "cex_dex_paper": 0.0,
+    "crisis_cta": 0.0,
+    "cross_dex_paper": 0.0,
+    "hip3_paper": 0.0,
+    "hlp_savings_reserve": 0.0,
+    "metamodel_paper": 0.0,
+    "micro_alpha_paper": 0.0,
+    "mm_as_sleeve": 0.0,
+    "promoted_alpha_pool_paper": -0.15,
+    "spot_perp_paper": 0.0,
+    "stat_arb_paper": 0.0,
+    "tier0_lending_reserve": 0.15,
+    "xs_clv_pressure_paper": 0.0,
+    "xs_funding_shock_paper": 0.0,
+    "xs_funding_vr_paper": 0.0,
+    "xs_session_vol_paper": 0.0,
+    "xsec_alpha_paper": 0.0
+   },
+   "last_rebalance_ms": 1796658800000,
+   "last_rebalance_ts_ms": 1796658800000,
+   "last_sleeve_deployed_fracs": {
+    "hlp_savings_reserve": 1.0,
+    "promoted_alpha_pool_paper": 0.477291,
+    "spot_perp_paper": 1.0,
+    "tier0_lending_reserve": 1.0
+   },
+   "last_sleeve_equities": {
+    "promoted_alpha_pool_paper": 58664.361903140874,
+    "spot_perp_paper": 101961.62180072276
+   },
+   "last_sleeve_idle_yield_usd": {
+    "promoted_alpha_pool_paper": 0.0,
+    "spot_perp_paper": 0.0
+   },
+   "last_sleeve_sources": {},
+   "last_target_weights": {
+    "boros_paper": 0.0,
+    "cex_dex_paper": 0.0,
+    "crisis_cta": 0.0,
+    "cross_dex_paper": 0.0,
+    "hip3_paper": 0.0,
+    "hlp_savings_reserve": 0.09,
+    "metamodel_paper": 0.0,
+    "micro_alpha_paper": 0.0,
+    "mm_as_sleeve": 0.0,
+    "promoted_alpha_pool_paper": 0.0,
+    "spot_perp_paper": 0.4,
+    "stat_arb_paper": 0.0,
+    "tier0_lending_reserve": 0.51,
+    "xs_clv_pressure_paper": 0.0,
+    "xs_funding_shock_paper": 0.0,
+    "xs_funding_vr_paper": 0.0,
+    "xs_session_vol_paper": 0.0,
+    "xsec_alpha_paper": 0.0
+   },
+   "last_tick_ms": 1796658800000,
+   "look_through_hlp_weight_pct": 9.0,
+   "nav_guard_deferred_hours": 0.0,
+   "nav_guard_pending_ms": null,
+   "nav_guard_pending_ret_pct": null,
+   "nav_guard_triggers": 0,
+   "net_equity_usd": 249928.11,
+   "net_return_pct": -0.0288,
+   "net_share_price": 0.999712,
+   "observed_at_utc": "2026-12-07 15:53 UTC",
+   "perf_fee_crystallization": "quarter",
+   "perf_fee_hurdle_tier0": false,
+   "perf_fee_migrated_v2": true,
+   "perf_fee_period": "2026-Q4",
+   "portable_alpha_overlay_usd": {},
+   "pre_perf_net_equity_usd": 249928.1062,
+   "rebalance_cost_reconciliation_adj_usd": 0.0,
+   "rebalance_reasons": {
+    "cap_breach": 1
+   },
+   "rebalance_skip_counts": {},
+   "rebalances_count": 1,
+   "reconstructed_cum_rebalance_cost_usd": 73.2234,
+   "risk_telemetry": {
+    "bleeding_scaleup_blocks": {},
+    "capital_efficiency": {
+     "blended_margin_yield_apr_pct": 0.0,
+     "cex_locked_margin_usd": 0,
+     "cex_yield_margin_usd": 0.0,
+     "effective_haircut_pct": 0.0,
+     "est_gross_notional_usd": 0.0,
+     "hard_margin_cap_breached": false,
+     "hc_locked_margin_usd": 0,
+     "liquidation_guard_active": false,
+     "maintenance_margin_usd": 0.0,
+     "margin_utilization_pct": 40.0,
+     "net_hc_collateral_margin_usd": 0.0,
+     "per_sleeve_incremental_apr_pct": {},
+     "per_sleeve_locked_margin_usd": {
+      "spot_perp_paper": 99970.98
+     },
+     "portfolio_incremental_apr_pct": 0.0,
+     "portfolio_nav_usd": 249928.42,
+     "post_haircut_margin_credit_usd": 37489.36,
+     "raw_collateral_usd": 0.0,
+     "recycled_hc_margin_usd": 0.0,
+     "standing_margin_netting_recycle_enabled": false,
+     "stressed_margin_credit_usd": 32990.67,
+     "stressed_mmr_coverage_x": 99.0,
+     "susde_usd": 0.0,
+     "tick_margin_netting_recycle_usd": 0.0,
+     "tick_yield_collateral_usd": 0.0,
+     "total_locked_margin_usd": 99970.98,
+     "usdh_tbill_usd": 0.0,
+     "yield_bearing_margin_enabled": false
+    },
+    "circuit_breaker_halted": false,
+    "circuit_breaker_reason": "",
+    "cta_directional_exposure_pct": 0.0,
+    "cta_net_ret_pct": 0.0,
+    "cusum_decay_brake": {
+     "braked_sleeves": [],
+     "budget_scales": {},
+     "enabled": false,
+     "quarantined_sleeves": [],
+     "sleeves": {},
+     "warn_sleeves": []
+    },
+    "dd_brake_actions": {},
+    "delta_expected_daily_net_carry_usd": -50.8768,
+    "directional_sleeve_pct": 0.0,
+    "dust_unwound_sleeves": [],
+    "dynamic_idle_floor_release": {
+     "adjusted_floors": {},
+     "enabled": false,
+     "reallocated_weight": 0.0,
+     "released_by_sleeve": {},
+     "released_total_weight": 0.0
+    },
+    "emergency_breach_triggers": [
+     "promoted_pool_cap",
+     "readiness_zero_cap"
+    ],
+    "est_rebalance_cost_before_netting_usd": 4.4734,
+    "est_rebalance_cost_usd": 4.4734,
+    "expected_7d_yield_uplift_usd": -356.1373,
+    "gross_leverage": 1.1,
+    "hlp_lockup_active": true,
+    "hlp_lockup_blocked_weight_pct": 0.0,
+    "hlp_lockup_remaining_hours": 94.0,
+    "hlp_reserve_apr_pct": 12.0,
+    "hlp_reserve_pct": 9.0,
+    "hours_since_last_rebalance": null,
+    "hwm_hurdle_share_price": 1.0,
+    "l1_weight_drift_pct": 2.0,
+    "leverage_30d_avg": 1.138,
+    "leverage_30d_max": 1.175,
+    "liquidity_ladder": {
+     "t0_instant_pct": 51.0,
+     "t0_instant_usd": 127463.01,
+     "t1h_liquid_pct": 40.0,
+     "t1h_liquid_usd": 99970.98,
+     "t4d_locked_pct": 9.0,
+     "t4d_locked_usd": 22494.43,
+     "total_usd": 249928.42
+    },
+    "look_through_hlp_weight_pct": 9.0,
+    "matched_internal_volume_usd": 0.0,
+    "max_weight_drift_pct": 1.0,
+    "mgmt_fee_base_mult": 0.55,
+    "min_rebalance_interval_hours": 72.0,
+    "nav_guard_reason": "",
+    "nav_guard_triggered": false,
+    "net_delta_vector": {
+     "BTC": -19609.53
+    },
+    "net_directional_exposure_pct": 0.0,
+    "netted_notional_usd": 0.0,
+    "netting_efficiency_pct": 0.0,
+    "netting_fee_savings_usd": 0.0,
+    "perf_fee_hurdle_tier0": false,
+    "point_delta_expected_daily_net_carry_usd": -50.8768,
+    "policy_floor_cold_start_payback_override": false,
+    "portable_alpha": {
+     "active": false,
+     "cum_overlay_net_pnl_usd": 0.0,
+     "cum_overlay_opp_cost_usd": 0.0,
+     "cum_overlay_rebal_cost_usd": 0.0,
+     "dd_brake_mult": 0.0,
+     "enabled": false,
+     "ex_ante_port_vol_pct": 0.77,
+     "governor_mult": 0.0,
+     "liquid_tier0_share_pct": 51.0,
+     "mmr_guard_mult": 0.0,
+     "overlay_total_usd": 0,
+     "overlay_total_weight_pct": 0.0,
+     "overlay_usd": {},
+     "overlay_weights": {},
+     "partition_check_sum_pct": 100.0,
+     "per_sleeve_overlay_margin_usd": {},
+     "portfolio_dd_pct": 0.029,
+     "realized_port_vol_pct": null,
+     "reason": "disabled",
+     "target_port_vol_pct": 4.5,
+     "tick_overlay_exec_notional_usd": 0.0,
+     "tick_overlay_net_pnl_usd": 0.0,
+     "tick_overlay_opp_cost_usd": 0.0,
+     "tick_overlay_rebal_cost_usd": 0.0,
+     "tick_overlay_turnover_usd": 0.0,
+     "vol_governor_mult": 0.0,
+     "zero_netting_margin_mult": 0.0,
+     "zero_netting_margin_util_pct": 40.0,
+     "zero_netting_stressed_mmr_x": 99.0
+    },
+    "pre_rebalance_l1_drift_pct": 30.0,
+    "pre_rebalance_max_drift_pct": 15.0,
+    "pretrade_estimated_fee_savings_usd": 0.0,
+    "pretrade_netting_efficiency_pct": 0.0,
+    "promoted_alpha_pool_graduation": {
+     "active_models": 0,
+     "autopilot_actual_weight_pct": 0.0,
+     "autopilot_target_weight_pct": 0.0,
+     "blocking_reasons": [
+      "active_models:0<3",
+      "sandbox_models:0<2"
+     ],
+     "cap_weight": 0.0,
+     "cap_weight_pct": 0.0,
+     "core_active_models": 0,
+     "core_thresholds": {
+      "cap_weight_pct": 15.0,
+      "max_abs_btc_beta": 0.15,
+      "max_dd_pct": 3.5,
+      "min_active_models": 3,
+      "min_hours": 168.0,
+      "min_models": 3,
+      "min_sharpe": 1.0
+     },
+     "equity_usd": 58664.36,
+     "net_btc_beta": 0.02,
+     "next_stage": "sandbox",
+     "next_stage_cap_weight_pct": 6.0,
+     "positions_count": 2,
+     "progress_pct": 99.0,
+     "quarantined_models": 4,
+     "sandbox_or_core_active_models": 0,
+     "sandbox_thresholds": {
+      "cap_weight_pct": 6.0,
+      "max_abs_btc_beta": 0.2,
+      "max_dd_pct": 4.0,
+      "min_active_models": 3,
+      "min_hours": 48.0,
+      "min_models": 2,
+      "min_sharpe": 0.5
+     },
+     "sleeve_live_hours": 180.0,
+     "sleeve_sharpe": 96.2202,
+     "stage": "shadow",
+     "stage_code": 0,
+     "starting_capital_usd": 50000.0,
+     "trailing_dd_pct": 0.1619
+    },
+    "rebalance_flow_matched_internal_volume_usd": 0.0,
+    "rebalance_flow_netted_notional_usd": 0.0,
+    "rebalance_flow_netting_efficiency_pct": 0.0,
+    "rebalance_flow_netting_fee_savings_usd": 0.0,
+    "rebalance_payback_days_est": null,
+    "rebalance_payback_ok": true,
+    "rebalance_reason": "hard_limit_breach",
+    "rebalance_skip_reason": "",
+    "rebalanced_this_tick": true,
+    "reserve_sleeve_pct": 60.0,
+    "smart_autopilot": {
+     "features": {
+      "btc_dvol": 55.0,
+      "cross_sectional_vol_pct": 45.0,
+      "funding_dispersion_apr_pct": 12.0,
+      "liquidation_impulse_z": 0.0,
+      "median_funding_apr_pct": 8.0
+     },
+     "regime": {
+      "cov_stress_multiplier": 1.1476082861762036,
+      "dominant_regime": "calm_positive_carry",
+      "probabilities": {
+       "calm_positive_carry": 0.6610326318660146,
+       "low_vol_chop": 0.20059806031318028,
+       "negative_funding_squeeze": 0.05922259883089369,
+       "vol_shock_deleveraging": 0.07914670898991152
+      },
+      "sleeve_alpha_multipliers": {
+       "carry": 1.004560943996129,
+       "crisis_cta": 0.7819025580837662,
+       "mm": 1.0137133170765356,
+       "xs": 0.9203078260471872,
+       "yield_reserve": 1.0206309898627968
+      }
+     }
+    },
+    "standing_freed_margin_usd": 0.0,
+    "standing_margin_recycle_apr_pct": 0.0,
+    "tail_sweep_usd": 0.0,
+    "tier0_lending_apr_pct": 5.0,
+    "tier0_reserve_pct": 51.0,
+    "uncertainty_adjusted_payback_active": false,
+    "venue_breakdown_usd": {
+     "HyperCore": 99970.98,
+     "HyperCore HLP Vault": 22494.43,
+     "HyperEVM + Multi-Chain Lending (Morpho/Fluid)": 127463.01
+    },
+    "yield_stack_apr_pct": 0.0,
+    "yield_stack_weight": 0.0
+   },
+   "sleeve_allocations_usd": {
+    "boros_paper": 0.0,
+    "cex_dex_paper": 0.0,
+    "crisis_cta": 0.0,
+    "cross_dex_paper": 0.0,
+    "hip3_paper": 0.0,
+    "hlp_savings_reserve": 22494.43,
+    "metamodel_paper": 0.0,
+    "micro_alpha_paper": 0.0,
+    "mm_as_sleeve": 0.0,
+    "promoted_alpha_pool_paper": 0.0,
+    "spot_perp_paper": 99970.98,
+    "stat_arb_paper": 0.0,
+    "tier0_lending_reserve": 127463.01,
+    "xs_clv_pressure_paper": 0.0,
+    "xs_funding_shock_paper": 0.0,
+    "xs_funding_vr_paper": 0.0,
+    "xs_session_vol_paper": 0.0,
+    "xsec_alpha_paper": 0.0
+   },
+   "sleeve_cum_pnl_usd": {
+    "boros_paper": 0.0,
+    "cex_dex_paper": 0.0,
+    "crisis_cta": 0.0,
+    "cross_dex_paper": 0.0,
+    "hip3_paper": 0.0,
+    "hlp_savings_reserve": 0.6163,
+    "metamodel_paper": 0.0,
+    "micro_alpha_paper": 0.0,
+    "mm_as_sleeve": 0.0,
+    "promoted_alpha_pool_paper": 0.0,
+    "spot_perp_paper": 0.0,
+    "stat_arb_paper": 0.0,
+    "tier0_lending_reserve": 1.0271,
+    "xs_clv_pressure_paper": 0.0,
+    "xs_funding_shock_paper": 0.0,
+    "xs_funding_vr_paper": 0.0,
+    "xs_session_vol_paper": 0.0,
+    "xsec_alpha_paper": 0.0
+   },
+   "sleeve_pnl_backfill_v1": true,
+   "sleeve_pnl_backfill_v2": true,
+   "sleeve_pnl_backfill_v3": true,
+   "sleeves": [
+    {
+     "actual_weight_pct": 40.0,
+     "allocation_usd": 99970.98,
+     "category": "Market Neutral",
+     "drift_pct": 0.0,
+     "name": "spot_perp_paper",
+     "target_weight_pct": 40.0,
+     "tick_pnl_usd": 0.0
+    },
+    {
+     "actual_weight_pct": 0.0,
+     "allocation_usd": 0.0,
+     "category": "Market Neutral",
+     "drift_pct": 0.0,
+     "name": "cross_dex_paper",
+     "target_weight_pct": 0.0,
+     "tick_pnl_usd": 0.0
+    },
+    {
+     "actual_weight_pct": 0.0,
+     "allocation_usd": 0.0,
+     "category": "Market Neutral (CEXxDEX)",
+     "drift_pct": 0.0,
+     "name": "cex_dex_paper",
+     "target_weight_pct": 0.0,
+     "tick_pnl_usd": 0.0
+    },
+    {
+     "actual_weight_pct": 0.0,
+     "allocation_usd": 0.0,
+     "category": "Market Neutral (Stat-Arb)",
+     "drift_pct": 0.0,
+     "name": "stat_arb_paper",
+     "target_weight_pct": 0.0,
+     "tick_pnl_usd": 0.0
+    },
+    {
+     "actual_weight_pct": 0.0,
+     "allocation_usd": 0.0,
+     "category": "Market Neutral",
+     "drift_pct": 0.0,
+     "name": "hip3_paper",
+     "target_weight_pct": 0.0,
+     "tick_pnl_usd": 0.0
+    },
+    {
+     "actual_weight_pct": 0.0,
+     "allocation_usd": 0.0,
+     "category": "MN",
+     "drift_pct": 0.0,
+     "name": "boros_paper",
+     "target_weight_pct": 0.0,
+     "tick_pnl_usd": 0.0
+    },
+    {
+     "actual_weight_pct": 0.0,
+     "allocation_usd": 0.0,
+     "category": "ED",
+     "drift_pct": 0.0,
+     "name": "micro_alpha_paper",
+     "target_weight_pct": 0.0,
+     "tick_pnl_usd": 0.0
+    },
+    {
+     "actual_weight_pct": 0.0,
+     "allocation_usd": 0.0,
+     "category": "Market Neutral (XSec)",
+     "drift_pct": 0.0,
+     "name": "xsec_alpha_paper",
+     "target_weight_pct": 0.0,
+     "tick_pnl_usd": 0.0
+    },
+    {
+     "actual_weight_pct": 0.0,
+     "allocation_usd": 0.0,
+     "category": "Market Neutral (XS-FS)",
+     "drift_pct": 0.0,
+     "name": "xs_funding_shock_paper",
+     "target_weight_pct": 0.0,
+     "tick_pnl_usd": 0.0
+    },
+    {
+     "actual_weight_pct": 0.0,
+     "allocation_usd": 0.0,
+     "category": "Market Neutral (XS-SV)",
+     "drift_pct": 0.0,
+     "name": "xs_session_vol_paper",
+     "target_weight_pct": 0.0,
+     "tick_pnl_usd": 0.0
+    },
+    {
+     "actual_weight_pct": 0.0,
+     "allocation_usd": 0.0,
+     "category": "Market Neutral (XS-CLV)",
+     "drift_pct": 0.0,
+     "name": "xs_clv_pressure_paper",
+     "target_weight_pct": 0.0,
+     "tick_pnl_usd": 0.0
+    },
+    {
+     "actual_weight_pct": 0.0,
+     "allocation_usd": 0.0,
+     "category": "Market Neutral (XS-FVR)",
+     "drift_pct": 0.0,
+     "name": "xs_funding_vr_paper",
+     "target_weight_pct": 0.0,
+     "tick_pnl_usd": 0.0
+    },
+    {
+     "actual_weight_pct": 0.0,
+     "allocation_usd": 0.0,
+     "category": "Market Neutral (Promoted Pool)",
+     "drift_pct": 0.0,
+     "name": "promoted_alpha_pool_paper",
+     "target_weight_pct": 0.0,
+     "tick_pnl_usd": 0.0
+    },
+    {
+     "actual_weight_pct": 0.0,
+     "allocation_usd": 0.0,
+     "category": "Market Making (AS)",
+     "drift_pct": 0.0,
+     "name": "mm_as_sleeve",
+     "target_weight_pct": 0.0,
+     "tick_pnl_usd": 0.0
+    },
+    {
+     "actual_weight_pct": 0.0,
+     "allocation_usd": 0.0,
+     "category": "Market Neutral (Obs)",
+     "drift_pct": 0.0,
+     "name": "metamodel_paper",
+     "target_weight_pct": 0.0,
+     "tick_pnl_usd": 0.0
+    },
+    {
+     "actual_weight_pct": 51.0,
+     "allocation_usd": 127463.01,
+     "category": "Savings / Tier-0 Lending",
+     "drift_pct": 1.0,
+     "name": "tier0_lending_reserve",
+     "target_weight_pct": 50.0,
+     "tick_pnl_usd": 1.0271
+    },
+    {
+     "actual_weight_pct": 9.0,
+     "allocation_usd": 22494.43,
+     "category": "HLP Reserve (<=20%)",
+     "drift_pct": -1.0,
+     "name": "hlp_savings_reserve",
+     "target_weight_pct": 10.0,
+     "tick_pnl_usd": 0.6163
+    },
+    {
+     "actual_weight_pct": 0.0,
+     "allocation_usd": 0.0,
+     "category": "Directional CTA",
+     "drift_pct": 0.0,
+     "name": "crisis_cta",
+     "target_weight_pct": 0.0,
+     "tick_pnl_usd": 0.0
+    }
+   ],
+   "starting_capital_usd": 250000.0,
+   "target_weights": {
+    "boros_paper": 0.0,
+    "cex_dex_paper": 0.0,
+    "crisis_cta": 0.0,
+    "cross_dex_paper": 0.0,
+    "hip3_paper": 0.0,
+    "hlp_savings_reserve": 0.1,
+    "metamodel_paper": 0.0,
+    "micro_alpha_paper": 0.0,
+    "mm_as_sleeve": 0.0,
+    "promoted_alpha_pool_paper": 0.0,
+    "spot_perp_paper": 0.4,
+    "stat_arb_paper": 0.0,
+    "tier0_lending_reserve": 0.5,
+    "xs_clv_pressure_paper": 0.0,
+    "xs_funding_shock_paper": 0.0,
+    "xs_funding_vr_paper": 0.0,
+    "xs_session_vol_paper": 0.0,
+    "xsec_alpha_paper": 0.0
+   },
+   "tier0_lending_first_ts_ms": 1796651600000,
+   "treasury_pool": {
+    "master_tier0_reserve_usd": 127463.01,
+    "pullback_active_sleeves": [],
+    "sleeve_in_centralized_treasury": [],
+    "sleeve_swept_treasury_usd": 0.0,
+    "standalone_sleeves_swept_usd": 0.0
+   },
+   "unattributed_pnl_breakdown_usd": {
+    "fee_accrual_rounding_usd": 0.0
+   },
+   "weight_constraints_active": [
+    {
+     "actual_weight": 0.51,
+     "blocked_destination_sleeve": "hlp_savings_reserve",
+     "clamp_reason": "deadband_or_step_constraint",
+     "sleeve": "tier0_lending_reserve",
+     "target_weight": 0.5
+    }
+   ],
+   "yield_stack_apr_pct": 0.0,
+   "yield_stack_protocol_weights": {},
+   "yield_stack_weight": 0.0
+  }
+ }
+}

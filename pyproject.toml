@@ -80,6 +80,7 @@ extend-immutable-calls = [
   "hl_quant.risk.violations.RiskLimits",
   "hl_quant.hl_testnet_executor.RiskLimits",
   "hl_quant.funding_arb.Costs",
+  "hl_quant.autopilot.config.AutopilotConfig",
 ]
 
 [tool.ruff.lint.per-file-ignores]

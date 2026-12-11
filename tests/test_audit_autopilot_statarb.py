@@ -8,6 +8,7 @@ import sys
 import pytest
 
 from hl_quant import hl_autopilot as ap
+from tests.autopilot_patching import patch_autopilot
 from hl_quant import hl_portfolio_netting as pn
 from hl_quant import hl_stat_arb_paper as sa
 
@@ -185,7 +186,7 @@ def test_pretrade_net_deltas_and_autopilot_cost_discount(tmp_path: Path, monkeyp
         "tier0_lending_reserve": {"active": True, "apr_pct": 5.0},
         "hlp_savings_reserve": {"active": True, "apr_pct": 12.0},
     }
-    monkeypatch.setattr(ap, "collect_desk_sleeve_metrics", lambda data_root, default_hlp_apr_pct=12.0, **kw: sleeves)
+    patch_autopilot(monkeypatch, "collect_desk_sleeve_metrics", lambda data_root, default_hlp_apr_pct=12.0, **kw: sleeves)
 
     def _run_once(eff_pct: float, sub: str) -> float:
         out_dir = tmp_path / sub
