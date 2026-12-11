@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import re
 
 from fastapi.testclient import TestClient
 import pytest
+import yaml
 
 from hl_quant.api.app import create_app
 from hl_quant.shadow.promotion_gate import evaluate_unified_portfolio_promotion_gate
@@ -138,3 +140,26 @@ def test_v2_architecture_surfaces_promotion_gate_when_present(tmp_path: Path) ->
     assert r_null.status_code == 200
     assert "promotion_gate" in r_null.json()["unified_portfolio"]
     assert r_null.json()["unified_portfolio"]["promotion_gate"] is None
+
+
+def test_ci_python_job_runs_contract_check_on_frontend_contract_file_changes() -> None:
+    """A PR touching only the TS side of the contract must still trigger the pytest job that verifies it."""
+    repo_root = Path(__file__).resolve().parents[2]
+    ci_wf = yaml.safe_load((repo_root / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
+    step = next(s for s in ci_wf["jobs"]["tests"]["steps"] if s.get("id") == "changes")
+    run_py_line = next(
+        line for line in step["run"].splitlines() if "grep -Eq" in line and "src/" in line and "tests/" in line
+    )
+    pattern = re.search(r"grep -Eq '([^']+)'", run_py_line)
+    assert pattern is not None
+    run_py_re = re.compile(pattern.group(1))
+    for changed in (
+        "frontend/src/types.ts",
+        "frontend/src/components/ApiWorkspace.tsx",
+        "src/hl_quant/api/app.py",
+        "scripts/ops/check_openapi_ts_contract.py",
+    ):
+        assert run_py_re.search(changed), changed
+    # Unrelated frontend-only edits keep skipping the Python job.
+    assert not run_py_re.search("frontend/src/components/OverviewTab.tsx")
+    assert not run_py_re.search("frontend/src/types.ts.bak")
