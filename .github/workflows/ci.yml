@@ -123,6 +123,7 @@ jobs:
         if: steps.changes.outputs.run_py == 'true'
         run: |
           .venv/bin/ruff check src scripts tests
+          .venv/bin/pyright
           .venv/bin/pytest -q --tb=short -p no:cacheprovider
 
       - name: PR Docker build & Compose smoke test
