@@ -508,18 +508,10 @@ def test_every_strategy_artifact_is_exposed_by_api() -> None:
             assert api_app.ARTIFACT_FILES[spec.artifact_key] == spec.artifact_file
 
 
-# Known, intentionally preserved drift between legacy alias maps (see PR notes): the telemetry
-# alias ``promoted_alpha_pool`` is absent from ``CANONICAL_STRATEGY_MAP``.
-_KNOWN_CANONICAL_MAP_GAPS: frozenset[str] = frozenset({"promoted_alpha_pool"})
-
-
 def test_registry_aliases_agree_with_canonical_strategy_id() -> None:
     for spec in _all_specs():
         assert standards.canonical_strategy_id(spec.id) == spec.id
         for alias in spec.aliases:
-            if alias in _KNOWN_CANONICAL_MAP_GAPS:
-                assert standards.canonical_strategy_id(alias) == alias
-                continue
             assert standards.canonical_strategy_id(alias) == spec.id, alias
 
 
