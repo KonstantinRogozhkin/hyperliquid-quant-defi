@@ -40,10 +40,10 @@ describe("ChangelogWorkspace & Release Timeline", () => {
     window.localStorage.clear();
   });
 
-  it("maintains unique chronological PR ledger across all eras including Dec 8-9 releases", () => {
+  it("maintains unique chronological PR ledger across all eras including Dec 8-10 releases", () => {
     expect(CHANGELOG_ERAS.length).toBeGreaterThanOrEqual(7);
-    expect(CHANGELOG_ENTRIES.length).toBeGreaterThanOrEqual(11);
-    expect(TOTAL_TRACKED_PRS).toBeGreaterThanOrEqual(172);
+    expect(CHANGELOG_ENTRIES.length).toBeGreaterThanOrEqual(12);
+    expect(TOTAL_TRACKED_PRS).toBeGreaterThanOrEqual(185);
 
     const seenPrs = new Set<number>();
     for (const entry of CHANGELOG_ENTRIES) {
@@ -54,11 +54,12 @@ describe("ChangelogWorkspace & Release Timeline", () => {
     }
     expect(seenPrs.has(1)).toBe(true);
     expect(seenPrs.has(166)).toBe(true);
-    for (let pr = 167; pr <= 176; pr += 1) {
+    for (let pr = 167; pr <= 189; pr += 1) {
       expect(seenPrs.has(pr)).toBe(true);
     }
     expect(LATEST_CHANGELOG_ID).toBe(CHANGELOG_ENTRIES[0].id);
     expect(DAILY_VELOCITY.some((d) => d.date === "2026-12-09" && d.prs === 10)).toBe(true);
+    expect(DAILY_VELOCITY.some((d) => d.date === "2026-12-10" && d.prs === 13)).toBe(true);
   });
 
   it("maps /whats-new and /changelog routes bidirectionally", () => {
@@ -85,6 +86,18 @@ describe("ChangelogWorkspace & Release Timeline", () => {
       within(screen.getByTestId("changelog-velocity-chart")).getByText(/ТЕМП РАЗРАБОТКИ ЗА \d+ ДН/i),
     ).toBeInTheDocument();
     expect(screen.getByTestId(`changelog-entry-${LATEST_CHANGELOG_ID}`)).toBeInTheDocument();
+
+    // Dec 10 daily entry renders all 3 animated business-friendly visualization blocks
+    expect(screen.getByTestId("changelog-visuals-daily-2026-12-10")).toBeInTheDocument();
+    const dec10Breakdown = screen.getByTestId("changelog-vis-breakdown-daily-2026-12-10");
+    expect(dec10Breakdown).toBeInTheDocument();
+    const dec10Flow = screen.getByTestId("changelog-vis-flow-daily-2026-12-10");
+    expect(dec10Flow).toBeInTheDocument();
+    expect(within(dec10Flow).getByText("До 20%")).toBeInTheDocument();
+    const dec10Comp = screen.getByTestId("changelog-vis-comparison-daily-2026-12-10");
+    expect(dec10Comp).toBeInTheDocument();
+    expect(within(dec10Comp).getAllByText("Было").length).toBeGreaterThanOrEqual(5);
+    expect(within(dec10Comp).getAllByText("Стало").length).toBeGreaterThanOrEqual(5);
 
     // Dec 9 daily entry renders all 3 animated business-friendly visualization blocks
     expect(screen.getByTestId("changelog-visuals-daily-2026-12-09")).toBeInTheDocument();
@@ -133,6 +146,10 @@ describe("ChangelogWorkspace & Release Timeline", () => {
     expect(prLink).toHaveAttribute("target", "_blank");
 
     // Search matches plain-language content inside per-entry visualizations
+    await user.clear(search);
+    await user.type(search, "Лидеры роста");
+    expect(screen.getByTestId("changelog-entry-daily-2026-12-10")).toBeInTheDocument();
+
     await user.clear(search);
     await user.type(search, "Основной пул");
     expect(screen.getByTestId("changelog-entry-daily-2026-12-09")).toBeInTheDocument();
