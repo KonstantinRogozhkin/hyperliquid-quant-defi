@@ -1285,7 +1285,7 @@ def main(
 
             def _scale_valid_sa_pair(pair_w: dict[str, float]) -> dict[str, float] | None:
                 blocked_legs: list[str] = []
-                for c, w in pair_w.items():
+                for c in pair_w:
                     if c not in meta or (meta[c].only_isolated and not allow_only_isolated):
                         return None
                     if c in foreign_coin_set:

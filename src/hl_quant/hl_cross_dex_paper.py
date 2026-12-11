@@ -1346,7 +1346,7 @@ def run_cross_dex_paper_tick(
             for _, p_v, _, _ in pairs_v
         )
         oth_capital_budget = realized_sleeve_eq * max(0.0, 1.0 - cfg.venue_margin_share)
-        for v_name, pairs_v in oth_by_venue.items():
+        for pairs_v in oth_by_venue.values():
             v_entry_sum = sum(float(p_v.get("leg_notional_usd", 0.0) or 0.0) for _, p_v, _, _ in pairs_v)
             v_share = (v_entry_sum / oth_total_entry) if oth_total_entry > 0.0 else 0.0
             v_pool_base = oth_capital_budget * v_share

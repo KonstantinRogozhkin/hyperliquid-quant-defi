@@ -520,7 +520,7 @@ class LowLatencyExecutionRunner:
         # Prune filled resting order references from active quote tracking
         if total_fills > 0:
             live_oids = adapter._resting_orders
-            for coin, st in list(self._active_quotes.items()):
+            for st in list(self._active_quotes.values()):
                 if st.resting_orders:
                     st.resting_orders = [(oid, cloid) for oid, cloid in st.resting_orders if oid in live_oids]
         return total_fills

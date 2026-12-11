@@ -405,7 +405,7 @@ class MeanReversionProbabilityModel:
     def predict_probability(self, features: dict[str, float]) -> float:
         """Return calibrated mean-reversion probability ``P(revert | x)`` in ``(0, 1)``."""
         logit = float(self.bias)
-        for name, mu, sd, w in zip(self.feature_names, self.means, self.stds, self.weights):
+        for name, mu, sd, w in zip(self.feature_names, self.means, self.stds, self.weights, strict=False):
             raw = _f(features.get(name), mu)
             std_val = (raw - mu) / max(sd, 1e-8)
             logit += w * std_val
@@ -2026,7 +2026,7 @@ def _run_stat_arb_paper_tick_locked(
         tick_slippage_usd = 0.0
         trade_rows: list[dict[str, Any]] = []
         l2_cache: dict[str, Any] = {}
-        for pair_id, pos in positions.items():
+        for pos in positions.values():
             ca = str(pos.get("coin_a") or "")
             cb_coin = str(pos.get("coin_b") or "")
             px_a = _f(marks.get(ca), 0.0)

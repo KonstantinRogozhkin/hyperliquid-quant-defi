@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass
+from itertools import pairwise
 import math
 from typing import Any
 
@@ -238,7 +239,7 @@ def interpolate_depth_toxicity_bps(
         return pts[0][1]
     if depth_bps >= pts[-1][0]:
         return pts[-1][1]
-    for (d0, v0), (d1, v1) in zip(pts[:-1], pts[1:]):
+    for (d0, v0), (d1, v1) in pairwise(pts):
         if d0 <= depth_bps <= d1:
             if d1 - d0 <= 1e-12:
                 return v0

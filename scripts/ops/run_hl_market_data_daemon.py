@@ -172,7 +172,7 @@ async def _run_daemon_async(
 @app.command()
 def main(
     data_root: Path = typer.Option(
-        Path(os.environ.get("HL_DATA_DIR", str(ROOT / "data"))) / "paper",
+        Path(os.environ.get("HL_DATA_DIR", str(ROOT / "data"))) / "paper",  # noqa: B008 - env read once at CLI start
         "--data-root",
         help="Data root directory (writes hl_market_data_bus/snapshot.json underneath)",
     ),

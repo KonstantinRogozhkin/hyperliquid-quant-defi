@@ -1490,7 +1490,7 @@ def run_micro_alpha_paper_tick(
                             sl_h_fund_bps = _f(spos.get("hedge_funding_hourly_bps"), 0.0)
                         else:
                             sl_h_fund_bps = _f(snap_funding_bps_by_coin.get(sl_h_coin), 0.0)
-                        sl_hedge_fund_usd = (-(-sl_side_sgn)) * sl_h_ntl * (sl_h_fund_bps * 1e-4)
+                        sl_hedge_fund_usd = sl_side_sgn * sl_h_ntl * (sl_h_fund_bps * 1e-4)
                 cur_net_bps = ((sl_fund_usd + sl_hedge_fund_usd + sl_price_pnl + sl_hedge_pnl - sl_entry_fee - sl_exit_fee) / sl_ntl) * 1e4
                 rvol_pos = _opt_f(spos.get("residual_vol_18m_bps"))
                 rvol_sl = (

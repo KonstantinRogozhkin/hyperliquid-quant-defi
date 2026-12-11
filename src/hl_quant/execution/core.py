@@ -337,7 +337,7 @@ class _CycleCloidAdapterProxy:
         self.mode: str = core.adapter.mode
         self.is_agent_wallet: bool | None = core.adapter.is_agent_wallet
         if hasattr(core.adapter, "api_url"):
-            self.api_url = getattr(core.adapter, "api_url")
+            self.api_url = core.adapter.api_url
 
     def _stamp(self, order: PlannedOrder) -> PlannedOrder:
         if order.cloid is not None:
@@ -670,9 +670,9 @@ class ExecutionCore:
             eff_targets = derisk_targets
 
         if "fetch_account_fn" not in call_kwargs and hasattr(self.adapter, "fetch_account"):
-            call_kwargs["fetch_account_fn"] = getattr(self.adapter, "fetch_account")
+            call_kwargs["fetch_account_fn"] = self.adapter.fetch_account
         if "fetch_bbo_fn" not in call_kwargs and hasattr(self.adapter, "fetch_bbo"):
-            call_kwargs["fetch_bbo_fn"] = getattr(self.adapter, "fetch_bbo")
+            call_kwargs["fetch_bbo_fn"] = self.adapter.fetch_bbo
 
         exec_adapter: Any = (
             self.adapter

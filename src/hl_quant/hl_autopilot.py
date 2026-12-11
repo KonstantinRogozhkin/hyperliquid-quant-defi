@@ -504,7 +504,7 @@ def _aggregate_subblock_returns(
     if not clean_r or not dt_hours or len(dt_hours) != len(returns) or len(clean_r) < 24:
         return clean_r
     clean_dt: list[float] = []
-    for v, dt_v in zip(returns, dt_hours):
+    for v, dt_v in zip(returns, dt_hours, strict=True):
         if isinstance(v, bool) or not math.isfinite(float(v)):
             continue
         d_f = _f(dt_v, 0.0)
@@ -519,7 +519,7 @@ def _aggregate_subblock_returns(
     blocks: list[float] = []
     acc_r = 0.0
     acc_h = 0.0
-    for r_v, d_v in zip(clean_r, clean_dt):
+    for r_v, d_v in zip(clean_r, clean_dt, strict=True):
         acc_r += r_v
         acc_h += d_v
         if acc_h >= tgt_h - 1e-6:
@@ -4898,7 +4898,7 @@ def compute_autopilot_target_weights(
         or cfg.min_xs_funding_vr_weight > 0.0
         or cfg.min_xsec_alpha_weight > 0.0
     )
-    for s_name, s_floor, eq_m in floor_specs:
+    for s_name, s_floor, _eq_m in floor_specs:
         if s_name not in protected_floors:
             continue
         if final.get(s_name, 0.0) < s_floor - 1e-6:
@@ -5949,7 +5949,7 @@ def run_autopilot_tick(
                 if mc_resp is not None and mc_resp.status_code == 200:
                     mc_body = mc_resp.json()
                     if isinstance(mc_body, list) and len(mc_body) >= 2 and isinstance(mc_body[0], dict) and isinstance(mc_body[1], list):
-                        for u_item, ctx_item in zip(mc_body[0].get("universe") or [], mc_body[1]):
+                        for u_item, ctx_item in zip(mc_body[0].get("universe") or [], mc_body[1], strict=False):
                             if isinstance(u_item, dict) and isinstance(ctx_item, dict):
                                 cname = str(u_item.get("name") or "").strip().upper()
                                 f_hr = _f(ctx_item.get("funding"), float("nan"))
@@ -5960,7 +5960,7 @@ def run_autopilot_tick(
                     if bmc_resp is not None and bmc_resp.status_code == 200:
                         bmc_body = bmc_resp.json()
                         if isinstance(bmc_body, list) and len(bmc_body) >= 2 and isinstance(bmc_body[0], dict) and isinstance(bmc_body[1], list):
-                            for u_item, ctx_item in zip(bmc_body[0].get("universe") or [], bmc_body[1]):
+                            for u_item, ctx_item in zip(bmc_body[0].get("universe") or [], bmc_body[1], strict=False):
                                 if isinstance(u_item, dict) and isinstance(ctx_item, dict):
                                     raw_cname = str(u_item.get("name") or "").strip()
                                     f_hr = _f(ctx_item.get("funding"), float("nan"))

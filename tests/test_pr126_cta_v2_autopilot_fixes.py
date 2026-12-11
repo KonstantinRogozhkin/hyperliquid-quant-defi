@@ -89,7 +89,7 @@ def test_cta_v2_cov_vol_target_donchian_chandelier_and_paxg_exemption() -> None:
     # 2. Covariance-adjusted vol-targeting on correlated multi-coin downtrend
     common_sh = rng.normal(-0.008, 0.025, size=n)
     closes_multi: dict[str, list[float]] = {}
-    for idx, coin in enumerate(("BTC", "ETH", "SOL", "HYPE", "LINK", "AAVE")):
+    for _idx, coin in enumerate(("BTC", "ETH", "SOL", "HYPE", "LINK", "AAVE")):
         idio = rng.normal(0.0, 0.008, size=n)
         rets = common_sh + idio
         closes_multi[coin] = list(100.0 * np.exp(np.cumsum(rets)))

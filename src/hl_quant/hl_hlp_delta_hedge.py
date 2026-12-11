@@ -194,7 +194,7 @@ def fetch_perp_funding_rates_hourly(client: httpx.Client, *, info_url: str = HL_
         payload = resp.json()
         meta, ctxs = payload[0], payload[1]
         out: dict[str, float] = {}
-        for asset, ctx in zip(meta.get("universe") or [], ctxs or []):
+        for asset, ctx in zip(meta.get("universe") or [], ctxs or [], strict=False):
             name = str((asset or {}).get("name") or "").strip()
             rate = _f((ctx or {}).get("funding"), float("nan"))
             if name and math.isfinite(rate):

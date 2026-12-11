@@ -186,7 +186,7 @@ def discover_common_coins(
 
     candidates: list[CoinCandidate] = []
     delisted: list[CoinCandidate] = []
-    for asset, ctx in zip(universe, ctxs):
+    for asset, ctx in zip(universe, ctxs, strict=False):
         coin = str(asset.get("name") or "").strip()
         if not coin:
             continue

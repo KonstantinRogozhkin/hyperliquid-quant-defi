@@ -16,6 +16,7 @@ Covers:
 
 from __future__ import annotations
 
+from itertools import pairwise
 import math
 
 import numpy as np
@@ -288,7 +289,7 @@ class TestEmpiricalBayesAndCusum:
             evaluate_cusum_alpha_decay("s1", [-step] * 10, config=cfg).budget_scale
             for step in np.linspace(0.0, 1.2, 25)
         ]
-        for prev_s, next_s in zip(scales, scales[1:]):
+        for prev_s, next_s in pairwise(scales):
             assert next_s <= prev_s + 1e-12
             # No cliff jumps: smooth step-to-step change.
             assert prev_s - next_s < 0.25

@@ -211,7 +211,7 @@ class TemporalKANSplineForecaster:
         n_knots_m1_int = self._n_knots_m1_int
         acc = self._bias
         tanh = math.tanh
-        for val, (c, inv_s, wj) in zip(seq, specs):
+        for val, (c, inv_s, wj) in zip(seq, specs, strict=False):
             if val != val:
                 return 0.0
             xn = tanh((val - c) * inv_s)
