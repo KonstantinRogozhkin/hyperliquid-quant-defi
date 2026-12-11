@@ -15,6 +15,8 @@ import math
 from pathlib import Path
 from typing import Any
 
+from hl_quant.common.io import read_json_safe
+
 _JOB_SPECS_CACHE: dict[str, Any] | None = None
 
 _CARRY_SLEEVE_FOLDERS: tuple[tuple[str, str], ...] = (
@@ -121,16 +123,6 @@ def _opt_f(value: Any) -> float | None:
     except (TypeError, ValueError):
         return None
     return x if math.isfinite(x) else None
-
-
-def _read_json(path: Path) -> dict[str, Any] | None:
-    if not path.is_file():
-        return None
-    try:
-        obj = json.loads(path.read_text(encoding="utf-8"))
-        return obj if isinstance(obj, dict) else None
-    except Exception:
-        return None
 
 
 def _parse_utc_dt(raw: Any) -> datetime | None:
@@ -403,22 +395,22 @@ def build_testnet_alo_diagnostics(
     attr = (
         ov.get("attribution")
         if isinstance(ov.get("attribution"), dict)
-        else (_read_json(data_root / "hl_testnet_attribution" / "attribution.json") or {})
+        else (read_json_safe(data_root / "hl_testnet_attribution" / "attribution.json") or {})
     )
     tn_risk = (
         ov.get("testnet_risk")
         if isinstance(ov.get("testnet_risk"), dict)
-        else (_read_json(data_root / "hl_testnet_risk" / "latest.json") or {})
+        else (read_json_safe(data_root / "hl_testnet_risk" / "latest.json") or {})
     )
     ws = (
         ov.get("worker_status")
         if isinstance(ov.get("worker_status"), dict)
-        else (_read_json(data_root / "hl_worker_status.json") or {})
+        else (read_json_safe(data_root / "hl_worker_status.json") or {})
     )
     cb = (
         ov.get("circuit_breaker")
         if isinstance(ov.get("circuit_breaker"), dict)
-        else (_read_json(data_root / "circuit_breaker.json") or {})
+        else (read_json_safe(data_root / "circuit_breaker.json") or {})
     )
 
     eff_now_ms = int(now_ms if now_ms and now_ms > 0 else datetime.now(tz=timezone.utc).timestamp() * 1000.0)
@@ -930,7 +922,7 @@ def evaluate_system_invariants(
     ap_state = (
         ov.get("autopilot")
         if isinstance(ov.get("autopilot"), dict)
-        else (_read_json(data_root / "hl_autopilot" / "state.json") or {})
+        else (read_json_safe(data_root / "hl_autopilot" / "state.json") or {})
     )
     has_ap = bool(ap_state)
 
@@ -1279,7 +1271,7 @@ def evaluate_system_invariants(
     # Expiry positions (Boros): min_payback_h <= 0.6 * ttm_h
     boros_ttm_breaches: list[dict[str, Any]] = []
     boros_legacy_breaches_excluded = 0
-    boros_st = ov.get("boros_paper") if isinstance(ov.get("boros_paper"), dict) else (_read_json(data_root / "hl_boros_paper" / "state.json") or {})
+    boros_st = ov.get("boros_paper") if isinstance(ov.get("boros_paper"), dict) else (read_json_safe(data_root / "hl_boros_paper" / "state.json") or {})
     for mid, pos in ((boros_st.get("positions") or {}).items() if isinstance(boros_st.get("positions"), dict) else ()):
         if not isinstance(pos, dict):
             continue
@@ -1505,7 +1497,7 @@ def evaluate_system_invariants(
             seen_ma_open.add(str(t.get("pair") or ""))
         if lag < -300.0 or lag > -5.0:
             ma_phase_bad.append({"pair": t.get("pair"), "opened_lag_sec": lag})
-    ma_st_inv7 = ov.get("micro_alpha_paper") if isinstance(ov.get("micro_alpha_paper"), dict) else (_read_json(data_root / "hl_micro_alpha_paper" / "state.json") or {})
+    ma_st_inv7 = ov.get("micro_alpha_paper") if isinstance(ov.get("micro_alpha_paper"), dict) else (read_json_safe(data_root / "hl_micro_alpha_paper" / "state.json") or {})
     for sp_k, sp_pos in ((ma_st_inv7.get("settlement_positions") or {}).items() if isinstance(ma_st_inv7.get("settlement_positions"), dict) else ()):
         if not isinstance(sp_pos, dict):
             continue
@@ -1654,7 +1646,7 @@ def evaluate_system_invariants(
         lb_row = lb_by_sid.get(sid)
         na = lb_row.get("neutrality_audit") if isinstance(lb_row, dict) and isinstance(lb_row.get("neutrality_audit"), dict) else None
         folder = folder_map.get(sid)
-        st = (ov.get(sid) if isinstance(ov.get(sid), dict) else (_read_json(data_root / folder / "state.json") if folder else None)) or {}
+        st = (ov.get(sid) if isinstance(ov.get(sid), dict) else (read_json_safe(data_root / folder / "state.json") if folder else None)) or {}
         win_peak = _windowed_neutrality_peak(sid, st, folder, cutoff_ms) if (norm_window == "since_deploy" and cutoff_ms > 0) else None
         if win_peak is not None:
             max_dir_pct, max_dir_usd = win_peak
@@ -1733,14 +1725,14 @@ def evaluate_system_invariants(
             ov.get("mm_session")
             if isinstance(ov.get("mm_session"), dict)
             else (
-                _read_json(data_root / "hl_mm_paper_queue" / "summary.json")
-                or _read_json(data_root / "hl_mm_testnet" / "summary.json")
+                read_json_safe(data_root / "hl_mm_paper_queue" / "summary.json")
+                or read_json_safe(data_root / "hl_mm_testnet" / "summary.json")
                 or {}
             )
         )
     )
     cal_path = data_root / "hl_mm_calibration" / "calibration.json"
-    cal_doc = ov.get("mm_calibration") if isinstance(ov.get("mm_calibration"), dict) else (_read_json(cal_path) or {})
+    cal_doc = ov.get("mm_calibration") if isinstance(ov.get("mm_calibration"), dict) else (read_json_safe(cal_path) or {})
     cal_mtime_ms: int | None = None
     try:
         if cal_path.is_file():
@@ -1846,7 +1838,7 @@ def evaluate_system_invariants(
     tot_unswept_usd = 0.0
     unswept_sleeves: list[dict[str, Any]] = []
     for sid, folder in _ALL_PAPER_SLEEVE_FOLDERS:
-        st = ov.get(sid) if isinstance(ov.get(sid), dict) else (_read_json(data_root / folder / "state.json") or {})
+        st = ov.get(sid) if isinstance(ov.get(sid), dict) else (read_json_safe(data_root / folder / "state.json") or {})
         eq_s = max(0.0, _f(st.get("equity_usd")))
         if eq_s <= 0.0:
             continue

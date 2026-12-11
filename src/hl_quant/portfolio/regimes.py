@@ -25,6 +25,8 @@ from typing import Any
 
 import numpy as np
 
+from hl_quant.common.num import as_float
+
 __all__ = [
     "REGIME_NAMES",
     "SLEEVE_FAMILIES",
@@ -100,16 +102,6 @@ _REGIME_FAMILY_MULTIPLIERS: dict[str, dict[str, float]] = {
 }
 
 
-def _finite(val: object, default: float) -> float:
-    if isinstance(val, bool) or type(val).__name__ in ("bool", "bool_"):
-        return default
-    try:
-        x = float(val)  # type: ignore[arg-type]
-    except (TypeError, ValueError):
-        return default
-    return x if math.isfinite(x) else default
-
-
 @dataclass(frozen=True, slots=True)
 class RegimeFeatures:
     """Observable market volatility, funding, and liquidation features."""
@@ -152,11 +144,11 @@ class RegimePosterior:
 
 def _compute_regime_logits(features: RegimeFeatures) -> np.ndarray:
     """Compute interpretable z-score logits ordered by :data:`REGIME_NAMES`."""
-    dvol = max(0.0, _finite(features.btc_dvol, 55.0))
-    funding = _finite(features.median_funding_apr_pct, 8.0)
-    disp = max(0.0, _finite(features.funding_dispersion_apr_pct, 12.0))
-    xvol = max(0.0, _finite(features.cross_sectional_vol_pct, 45.0))
-    liq_z = max(-4.0, min(8.0, _finite(features.liquidation_impulse_z, 0.0)))
+    dvol = max(0.0, as_float(features.btc_dvol, 55.0))
+    funding = as_float(features.median_funding_apr_pct, 8.0)
+    disp = max(0.0, as_float(features.funding_dispersion_apr_pct, 12.0))
+    xvol = max(0.0, as_float(features.cross_sectional_vol_pct, 45.0))
+    liq_z = max(-4.0, min(8.0, as_float(features.liquidation_impulse_z, 0.0)))
 
     dvol_z = (dvol - 55.0) / 15.0
     fund_z = (funding - 6.0) / 10.0
@@ -214,7 +206,7 @@ def classify_market_regime(
     temperature: float = 1.0,
 ) -> RegimePosterior:
     """Classify market state into a smooth 4-regime probability posterior."""
-    temp = max(1e-6, _finite(temperature, 1.0))
+    temp = max(1e-6, as_float(temperature, 1.0))
     logits = _compute_regime_logits(features) / temp
     shifted = logits - float(np.max(logits))
     exp_vals = np.exp(shifted)
@@ -234,8 +226,8 @@ def classify_market_regime(
     if residual != 0.0:
         probabilities[dominant_regime] = max(0.0, min(1.0, probabilities[dominant_regime] + residual))
 
-    funding_v = _finite(features.median_funding_apr_pct, 8.0)
-    liq_z_v = max(-4.0, min(8.0, _finite(features.liquidation_impulse_z, 0.0)))
+    funding_v = as_float(features.median_funding_apr_pct, 8.0)
+    liq_z_v = max(-4.0, min(8.0, as_float(features.liquidation_impulse_z, 0.0)))
     healthy_carry_relief = (
         max(0.0, min(1.0, (funding_v - 3.0) / 4.0))
         * max(0.0, min(1.0, 1.0 - max(0.0, liq_z_v)))
@@ -271,7 +263,7 @@ def classify_market_regime(
 
 
 def _normalized_posterior_weights(posterior: RegimePosterior) -> dict[str, float]:
-    raw = {r: max(0.0, _finite(posterior.probabilities.get(r, 0.0), 0.0)) for r in REGIME_NAMES}
+    raw = {r: max(0.0, as_float(posterior.probabilities.get(r, 0.0), 0.0)) for r in REGIME_NAMES}
     total = sum(raw.values())
     if total <= 0.0:
         u = 1.0 / len(REGIME_NAMES)
@@ -343,8 +335,8 @@ def blend_regime_alpha(
     blended: dict[str, float] = {}
     for family, alpha in base_alpha_by_family.items():
         key = str(family)
-        a_val = _finite(alpha, 0.0)
-        mult = _finite(mults.get(key, mults.get(key.lower(), 1.0)), 1.0)
+        a_val = as_float(alpha, 0.0)
+        mult = as_float(mults.get(key, mults.get(key.lower(), 1.0)), 1.0)
         blended[key] = float(a_val * mult)
     return blended
 
@@ -572,7 +564,7 @@ def extract_canonical_regime_features(
         all_cl: list[float] = []
         for sym, pts in closes_map.items():
             if isinstance(pts, list) and len(pts) >= 10:
-                arr = np.asarray([_finite(x, 0.0) for x in pts[-21:]], dtype=float)
+                arr = np.asarray([as_float(x, 0.0) for x in pts[-21:]], dtype=float)
                 arr = arr[arr > 0.0]
                 if len(arr) >= 10:
                     rets = np.diff(np.log(arr))

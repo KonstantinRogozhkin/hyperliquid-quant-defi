@@ -22,6 +22,7 @@ from typing import Any, Protocol
 
 import numpy as np
 
+from hl_quant.common.num import as_float
 from hl_quant.domain.instruments import (
     KNOWN_HIP3_STANDARD_FEE_MARKETS,
     canonicalize_coin,
@@ -87,16 +88,6 @@ CTA_HIP3_STANDARD_FEE_COINS: frozenset[str] = frozenset(
 )
 
 CTA_ALT_COINS: frozenset[str] = frozenset({"DOGE", "LINK", "AAVE", "SUI", "AVAX", "TAO", "BNB", "XRP"})
-
-
-def _f(v: object, default: float = 0.0) -> float:
-    if isinstance(v, bool) or type(v).__name__ in ("bool", "bool_"):
-        return default
-    try:
-        x = float(v)  # type: ignore[arg-type]
-    except (TypeError, ValueError):
-        return default
-    return x if math.isfinite(x) else default
 
 
 # --------------------------------------------------------------------------- Config Contracts
@@ -264,7 +255,7 @@ def _is_cta_regime_active(
     if btc_dvol is not None and math.isfinite(float(btc_dvol)) and float(btc_dvol) > cfg.cta_regime_min_btc_dvol:
         return True
     btc_closes = (daily_closes or {}).get("BTC") or []
-    arr = [float(x) for x in btc_closes if math.isfinite(_f(x, float("nan"))) and float(x) > 0.0]
+    arr = [float(x) for x in btc_closes if math.isfinite(as_float(x, float("nan"))) and float(x) > 0.0]
     span = max(2, int(cfg.cta_regime_ema_days))
     if len(arr) >= span:
         alpha = 2.0 / (span + 1.0)
@@ -294,7 +285,7 @@ def compute_crisis_cta_weights(
 ) -> dict[str, Any]:
     """Compute volatility-targeted low-turnover TSMOM (+ optional Donchian & Cov-VT) CTA weights."""
     prev = (
-        {str(k): _f(v, 0.0) for k, v in prev_weights.items()}
+        {str(k): as_float(v, 0.0) for k, v in prev_weights.items()}
         if isinstance(prev_weights, dict)
         else {}
     )
@@ -330,7 +321,7 @@ def compute_crisis_cta_weights(
         )
         tsmom_sig, ann_vol, mean_z = compute_tsmom_signal_with_zscore(closes, horizons=coin_horizons)
         ann_vols[coin] = max(float(ann_vol), 0.05)
-        prev_w_c = _f(prev.get(coin), 0.0)
+        prev_w_c = as_float(prev.get(coin), 0.0)
         donch_sig = (
             _compute_donchian_signal(
                 arr,
@@ -343,7 +334,7 @@ def compute_crisis_cta_weights(
         )
         sig = round(0.5 * tsmom_sig + 0.5 * donch_sig, 4) if cfg.enable_cta_donchian_blend else tsmom_sig
         daily_vol = max(ann_vol / math.sqrt(365.0), 0.005)
-        live_px = _f(marks_map.get(coin))
+        live_px = as_float(marks_map.get(coin))
         cur_px = live_px if live_px > 0.0 else float(arr[-1])
         cur_px_map[coin] = cur_px
         ret_30d = ((float(arr[-1]) / float(arr[-31])) - 1.0) if len(arr) > 30 else 0.0
@@ -371,7 +362,7 @@ def compute_crisis_cta_weights(
             f_apr_raw = fund_map.get(coin, fund_map.get(f"{dex_pref}:{base_coin}"))
         else:
             f_apr_raw = fund_map.get(coin, fund_map.get(base_coin))
-        f_apr_val = _f(f_apr_raw, float("nan"))
+        f_apr_val = as_float(f_apr_raw, float("nan"))
         carry_tilt_mult = 1.0
         if cfg.enable_cta_funding_carry_tilt and f_apr_raw is not None and math.isfinite(f_apr_val):
             if raw_w < 0.0 and f_apr_val > 15.0:
@@ -401,9 +392,9 @@ def compute_crisis_cta_weights(
             and len(arr) > 3
             and ret_3d > cfg.cta_rebound_vol_mult * daily_vol * math.sqrt(3.0)
         )
-        prev_trough = _f(troughs_in.get(coin))
+        prev_trough = as_float(troughs_in.get(coin))
         trough_px = min(prev_trough, cur_px) if prev_trough > 0.0 else cur_px
-        prev_peak = _f(peaks_in.get(coin))
+        prev_peak = as_float(peaks_in.get(coin))
         peak_px = max(prev_peak, cur_px) if prev_peak > 0.0 else cur_px
         trailing_stop_active = bool(
             prev_w_c < -1e-9
@@ -449,7 +440,7 @@ def compute_crisis_cta_weights(
         n_valid += 1
 
     # Preserve any currently held CTA coin whose daily bars transiently failed to fetch
-    held_missing = sorted(c for c, pw in prev.items() if abs(_f(pw, 0.0)) > 1e-9 and c not in raw_weights)
+    held_missing = sorted(c for c, pw in prev.items() if abs(as_float(pw, 0.0)) > 1e-9 and c not in raw_weights)
     n_valid_eff = max(n_valid, len(set(raw_weights) | set(held_missing)))
 
     if n_valid_eff == 0:
@@ -571,9 +562,9 @@ def compute_crisis_cta_weights(
                         ex_ante_port_ann_vol_pct = round(post_vol * 100.0, 2)
                         cov_vol_target_applied = True
 
-    gross = sum(abs(w) for w in target_w.values()) + sum(abs(_f(prev.get(c), 0.0)) for c in held_missing)
+    gross = sum(abs(w) for w in target_w.values()) + sum(abs(as_float(prev.get(c), 0.0)) for c in held_missing)
     if gross > cfg.cta_max_leverage and gross > 0 and target_w:
-        avail_gross = max(0.0, cfg.cta_max_leverage - sum(abs(_f(prev.get(c), 0.0)) for c in held_missing))
+        avail_gross = max(0.0, cfg.cta_max_leverage - sum(abs(as_float(prev.get(c), 0.0)) for c in held_missing))
         cur_tw_gross = sum(abs(w) for w in target_w.values())
         if cur_tw_gross > avail_gross and cur_tw_gross > 0:
             f = avail_gross / cur_tw_gross
@@ -584,7 +575,7 @@ def compute_crisis_cta_weights(
     unchanged_coins: set[str] = set()
     turnover = 0.0
     for coin, tw in target_w.items():
-        pw = _f(prev.get(coin), 0.0)
+        pw = as_float(prev.get(coin), 0.0)
         opens_flat = abs(pw) < 1e-9 and abs(tw) >= cfg.cta_min_open_weight
         closes_flat = abs(pw) >= 1e-9 and abs(tw) < cfg.cta_min_open_weight
         flips_sign = pw * tw < 0.0
@@ -600,7 +591,7 @@ def compute_crisis_cta_weights(
             unchanged_coins.discard(coin)
 
     for coin in held_missing:
-        pw = _f(prev.get(coin), 0.0)
+        pw = as_float(prev.get(coin), 0.0)
         final_w[coin] = pw
         unchanged_coins.add(coin)
         target_w[coin] = round(pw, 4)
@@ -620,7 +611,7 @@ def compute_crisis_cta_weights(
 
     per_coin_turnover: dict[str, float] = {}
     for coin, fw in final_w.items():
-        pw = _f(prev.get(coin), 0.0)
+        pw = as_float(prev.get(coin), 0.0)
         if coin not in unchanged_coins:
             dw = abs(fw - pw)
             turnover += dw
@@ -632,21 +623,21 @@ def compute_crisis_cta_weights(
     out_weights = {
         c: (pw if c in unchanged_coins else fw)
         for c, fw in final_w.items()
-        for pw in [_f(prev.get(c), 0.0)]
+        for pw in [as_float(prev.get(c), 0.0)]
         if abs(pw if c in unchanged_coins else fw) > 1e-9
     }
     updated_troughs: dict[str, float] = {}
     updated_peaks: dict[str, float] = {}
     for c, w_out in out_weights.items():
-        c_px = cur_px_map.get(c) or _f(marks_map.get(c))
+        c_px = cur_px_map.get(c) or as_float(marks_map.get(c))
         if w_out < -1e-9:
-            prev_t = _f(troughs_in.get(c))
+            prev_t = as_float(troughs_in.get(c))
             if c_px > 0.0:
                 updated_troughs[c] = round(min(prev_t, c_px) if prev_t > 0.0 else c_px, 6)
             elif prev_t > 0.0:
                 updated_troughs[c] = prev_t
         elif w_out > 1e-9:
-            prev_p = _f(peaks_in.get(c))
+            prev_p = as_float(peaks_in.get(c))
             if c_px > 0.0:
                 updated_peaks[c] = round(max(prev_p, c_px) if prev_p > 0.0 else c_px, 6)
             elif prev_p > 0.0:

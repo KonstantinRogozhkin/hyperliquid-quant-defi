@@ -23,6 +23,8 @@ import math
 from pathlib import Path
 from typing import Any
 
+from hl_quant.common.num import as_float
+
 __all__ = [
     "EmpiricalBayesConfig",
     "EmpiricalBayesEstimate",
@@ -33,16 +35,6 @@ __all__ = [
     "CusumDecayState",
     "evaluate_cusum_alpha_decay",
 ]
-
-
-def _finite(val: object, default: float) -> float:
-    if isinstance(val, bool) or type(val).__name__ in ("bool", "bool_"):
-        return default
-    try:
-        x = float(val)  # type: ignore[arg-type]
-    except (TypeError, ValueError):
-        return default
-    return x if math.isfinite(x) else default
 
 
 def _is_finite_number(val: object) -> bool:
@@ -96,13 +88,13 @@ def compute_empirical_bayes_sharpe(
 ) -> EmpiricalBayesEstimate:
     """Shrink raw sleeve Sharpe toward the prior by effective sample size."""
     cfg = config or EmpiricalBayesConfig()
-    prior = _finite(cfg.prior_sharpe, 0.6)
-    n0 = max(1e-9, _finite(cfg.prior_strength_n_eff, 20.0))
-    lo = _finite(cfg.min_shrunk_sharpe, -2.0)
-    hi = max(lo, _finite(cfg.max_shrunk_sharpe, 4.0))
+    prior = as_float(cfg.prior_sharpe, 0.6)
+    n0 = max(1e-9, as_float(cfg.prior_strength_n_eff, 20.0))
+    lo = as_float(cfg.min_shrunk_sharpe, -2.0)
+    hi = max(lo, as_float(cfg.max_shrunk_sharpe, 4.0))
 
-    raw = _finite(raw_sharpe, prior)
-    n_eff = max(0.0, _finite(n_eff_trades, 0.0))
+    raw = as_float(raw_sharpe, prior)
+    n_eff = max(0.0, as_float(n_eff_trades, 0.0))
 
     weight = n_eff / (n_eff + n0)
     posterior_raw = weight * raw + (1.0 - weight) * prior
@@ -136,14 +128,14 @@ def _compute_annualized_sharpe_from_returns(
     mean_r = sum(clean) / n
     var_r = sum((r - mean_r) ** 2 for r in clean) / (n - 1)
     std_r = math.sqrt(max(0.0, var_r))
-    dt_h = max(1.0 / 60.0, min(168.0, _finite(dt_hours, 1.0)))
-    ann_h = max(1.0, _finite(annualization_hours, 8760.0))
-    v_floor = max(1e-9, _finite(vol_floor_hourly, 0.001)) * math.sqrt(dt_h)
+    dt_h = max(1.0 / 60.0, min(168.0, as_float(dt_hours, 1.0)))
+    ann_h = max(1.0, as_float(annualization_hours, 8760.0))
+    v_floor = max(1e-9, as_float(vol_floor_hourly, 0.001)) * math.sqrt(dt_h)
     eff_std = max(std_r, v_floor)
     sharpe = (mean_r / eff_std) * math.sqrt(ann_h / dt_h)
     if not math.isfinite(sharpe):
         return None
-    cap = max(0.5, _finite(clip_abs, 6.0))
+    cap = max(0.5, as_float(clip_abs, 6.0))
     return max(-cap, min(cap, float(sharpe)))
 
 
@@ -194,9 +186,9 @@ def extract_ticks_parquet_sharpe_stats(
     sleeve_dir = path.parent
     eff_max = max(2, int(max_obs))
     eff_min = max(2, int(min_obs))
-    eff_ann = max(1.0, _finite(annualization_hours, 8760.0))
-    eff_vf = max(1e-9, _finite(vol_floor, 0.001))
-    eff_clip = max(0.5, _finite(clip_abs, 6.0))
+    eff_ann = max(1.0, as_float(annualization_hours, 8760.0))
+    eff_vf = max(1e-9, as_float(vol_floor, 0.001))
+    eff_clip = max(0.5, as_float(clip_abs, 6.0))
     observed_span_h = 0.0
     epoch_truncated = False
     epoch_cur_hash = ""
@@ -342,12 +334,12 @@ def extract_ticks_parquet_sharpe_stats(
                 pnl_col = next((c for c in ("net_pnl_usd", "realized_pnl_usd", "pnl_usd") if c in tdf.columns), None)
                 if pnl_col is not None:
                     base_cap = (
-                        _finite(state_doc.get("starting_capital_usd"), 0.0)
+                        as_float(state_doc.get("starting_capital_usd"), 0.0)
                         if state_doc is not None
                         else 0.0
                     )
                     if base_cap <= 0.0 and state_doc is not None:
-                        base_cap = _finite(state_doc.get("equity_usd"), 0.0)
+                        base_cap = as_float(state_doc.get("equity_usd"), 0.0)
                     ntl_col = next((c for c in ("notional_usd", "entry_notional_usd", "capital_usd") if c in tdf.columns), None)
                     sub_t = tdf.tail(eff_max)
                     pnls = pd.to_numeric(sub_t[pnl_col], errors="coerce").tolist()
@@ -377,11 +369,11 @@ def extract_ticks_parquet_sharpe_stats(
 
     # 3. Fallback: sibling state.json cumulative return vs starting_capital_usd (epoch-aware, shrunk conservatively)
     if state_doc is not None:
-        eq_val = _finite(state_doc.get("equity_usd"), 0.0)
+        eq_val = as_float(state_doc.get("equity_usd"), 0.0)
         start_val = (
             epoch_start_eq
             if (epoch_truncated and epoch_start_eq is not None and epoch_start_eq > 0.0)
-            else _finite(state_doc.get("starting_capital_usd"), 0.0)
+            else as_float(state_doc.get("starting_capital_usd"), 0.0)
         )
         if epoch_truncated and observed_span_h < 1.0:
             return None, 0.0
@@ -389,8 +381,8 @@ def extract_ticks_parquet_sharpe_stats(
             ret = (eq_val / start_val) - 1.0
             elapsed_h = observed_span_h
             if elapsed_h <= 0.0:
-                end_ms = _finite(state_doc.get("last_tick_ms") or state_doc.get("ts_ms"), 0.0)
-                start_ms = _finite(state_doc.get("started_at_ms") or state_doc.get("created_at_ms"), 0.0)
+                end_ms = as_float(state_doc.get("last_tick_ms") or state_doc.get("ts_ms"), 0.0)
+                start_ms = as_float(state_doc.get("started_at_ms") or state_doc.get("created_at_ms"), 0.0)
                 if end_ms > start_ms > 0.0:
                     elapsed_h = (end_ms - start_ms) / 3_600_000.0
             if elapsed_h <= 0.0:
@@ -472,13 +464,13 @@ def evaluate_cusum_alpha_decay(
       ``quarantine_required = True`` (requires ``ShadowRunner`` clearance).
     """
     cfg = config or CusumDecayConfig()
-    k_drift = max(0.0, _finite(cfg.reference_drift_k, 0.25))
-    h_warn = max(1e-6, _finite(cfg.warn_threshold_h, 2.5))
-    h_quar = max(h_warn + 1e-6, _finite(cfg.quarantine_threshold_h, 4.5))
-    warn_scale = max(0.0, min(1.0, _finite(cfg.warn_cap_scale, 0.50)))
-    quar_scale = max(0.0, min(warn_scale, _finite(cfg.quarantine_cap_scale, 0.10)))
+    k_drift = max(0.0, as_float(cfg.reference_drift_k, 0.25))
+    h_warn = max(1e-6, as_float(cfg.warn_threshold_h, 2.5))
+    h_quar = max(h_warn + 1e-6, as_float(cfg.quarantine_threshold_h, 4.5))
+    warn_scale = max(0.0, min(1.0, as_float(cfg.warn_cap_scale, 0.50)))
+    quar_scale = max(0.0, min(warn_scale, as_float(cfg.quarantine_cap_scale, 0.10)))
     min_obs = max(1, int(cfg.min_observations))
-    mu_z = _finite(expected_z, 0.0)
+    mu_z = as_float(expected_z, 0.0)
 
     clean_z = [float(v) for v in standardized_returns if _is_finite_number(v)]
     observations = len(clean_z)

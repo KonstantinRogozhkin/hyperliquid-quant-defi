@@ -22,6 +22,8 @@ import math
 import numpy as np
 import pandas as pd
 
+from hl_quant.common.num import as_float
+
 __all__ = [
     "XS_MOMENTUM_CLUSTER_SLEEVES",
     "SLEEVE_RISK_CLUSTERS",
@@ -83,16 +85,6 @@ SLEEVE_RISK_CLUSTERS: dict[str, str] = {
 }
 
 
-def _f(v: object, default: float = 0.0) -> float:
-    if isinstance(v, bool) or type(v).__name__ in ("bool", "bool_"):
-        return default
-    try:
-        x = float(v)  # type: ignore[arg-type]
-    except (TypeError, ValueError):
-        return default
-    return x if math.isfinite(x) else default
-
-
 def _solve_erc_tilt_scores(
     corr_matrix: np.ndarray,
     tilts: np.ndarray,
@@ -152,7 +144,7 @@ def _enforce_xs_cluster_cap_on_weights(
         return 0.0
     excess = xs_sum - cap
     if quality_scores:
-        q_map = {k: max(0.05, _f(quality_scores.get(k), 1.0)) for k in xs_keys}
+        q_map = {k: max(0.05, as_float(quality_scores.get(k), 1.0)) for k in xs_keys}
         q_vals = list(q_map.values())
         if max(q_vals) - min(q_vals) > 1e-9:
             lo = 0.0
@@ -194,7 +186,7 @@ def _trim_rounded_xs_cluster_overflow(
     trimmed = 0.0
     if overflow > 0.0:
         if quality_scores:
-            ordered_keys = sorted(xs_keys, key=lambda x: (_f(quality_scores.get(x), 1.0), -rounded[x]))
+            ordered_keys = sorted(xs_keys, key=lambda x: (as_float(quality_scores.get(x), 1.0), -rounded[x]))
         else:
             ordered_keys = sorted(xs_keys, key=lambda x: rounded[x], reverse=True)
         for k in ordered_keys:
@@ -467,11 +459,11 @@ def _project_capped_simplex_weights(
     xs_quality_scores: Mapping[str, float] | None = None,
 ) -> dict[str, float]:
     """Project weights onto the capped simplex ``sum == 1.0`` honoring floors and hard caps."""
-    out = {k: max(0.0, _f(v, 0.0)) for k, v in weights.items()}
+    out = {k: max(0.0, as_float(v, 0.0)) for k, v in weights.items()}
     if "tier0_lending_reserve" not in out:
         out["tier0_lending_reserve"] = 0.0
-    floor_map = {k: max(0.0, _f(v, 0.0)) for k, v in (floors or {}).items()}
-    cap_map = {k: max(0.0, _f(v, 0.0)) for k, v in (caps or {}).items()}
+    floor_map = {k: max(0.0, as_float(v, 0.0)) for k, v in (floors or {}).items()}
+    cap_map = {k: max(0.0, as_float(v, 0.0)) for k, v in (caps or {}).items()}
     fixed = set(fixed_keys or ())
 
     for k, fl in floor_map.items():
@@ -606,12 +598,12 @@ def _apply_hlp_lockup_constraint(
     HLP never breaches ``max_hlp_reserve_weight`` while direct HLP is locked.
     Returns ``(constrained_weights, blocked_reduction_weight)``.
     """
-    out = {k: max(0.0, _f(v, 0.0)) for k, v in target_weights.items()}
+    out = {k: max(0.0, as_float(v, 0.0)) for k, v in target_weights.items()}
     if not hlp_lockup_active:
         return out, 0.0
-    cur_hlp = max(0.0, _f(actual_weights.get("hlp_savings_reserve"), 0.0))
-    min_hlp_w = cur_hlp if locked_hlp_weight is None else min(cur_hlp, max(0.0, _f(locked_hlp_weight, 0.0)))
-    tgt_hlp = max(0.0, _f(out.get("hlp_savings_reserve"), 0.0))
+    cur_hlp = max(0.0, as_float(actual_weights.get("hlp_savings_reserve"), 0.0))
+    min_hlp_w = cur_hlp if locked_hlp_weight is None else min(cur_hlp, max(0.0, as_float(locked_hlp_weight, 0.0)))
+    tgt_hlp = max(0.0, as_float(out.get("hlp_savings_reserve"), 0.0))
     if min_hlp_w <= tgt_hlp + 1e-9:
         return out, 0.0
 
@@ -626,7 +618,7 @@ def _apply_hlp_lockup_constraint(
             out["spot_perp_paper"] = sp_cap_locked
             out["tier0_lending_reserve"] = out.get("tier0_lending_reserve", 0.0) + sp_excess
 
-    t0_floor_prot = max(0.0, min(_f(min_tier0_floor_under_lockup, 0.0), out.get("tier0_lending_reserve", 0.0)))
+    t0_floor_prot = max(0.0, min(as_float(min_tier0_floor_under_lockup, 0.0), out.get("tier0_lending_reserve", 0.0)))
     t0_avail = max(0.0, out.get("tier0_lending_reserve", 0.0) - t0_floor_prot)
     take_t0 = min(need, t0_avail)
     if take_t0 > 0.0:
@@ -642,30 +634,30 @@ def _apply_hlp_lockup_constraint(
 
     def _waterfall_priority(k: str) -> tuple[int, float, str]:
         if k in zero_pos_set:
-            return (0, _f((sleeve_expected_apr or {}).get(k), 0.0), k)
+            return (0, as_float((sleeve_expected_apr or {}).get(k), 0.0), k)
         if k == "hyperevm_yield_stack":
-            return (1, _f((sleeve_expected_apr or {}).get(k), 0.0), k)
-        return (2, _f((sleeve_expected_apr or {}).get(k), 0.0), k)
+            return (1, as_float((sleeve_expected_apr or {}).get(k), 0.0), k)
+        return (2, as_float((sleeve_expected_apr or {}).get(k), 0.0), k)
 
     if need > 1e-9:
         inc_avail: dict[str, float] = {}
         for k in out:
             if k in ("hlp_savings_reserve", "tier0_lending_reserve"):
                 continue
-            act_k = max(0.0, _f(actual_weights.get(k), 0.0))
+            act_k = max(0.0, as_float(actual_weights.get(k), 0.0))
             if out[k] <= act_k + 1e-9:
                 continue
             avail_k = out[k] - max(act_k, cta_floor) if k == "crisis_cta" else (out[k] - act_k)
             if avail_k > 1e-9:
                 inc_avail[k] = avail_k
         if isinstance(sleeve_expected_apr, dict):
-            ys_exp_apr = _f(sleeve_expected_apr.get("hyperevm_yield_stack"), 0.0)
+            ys_exp_apr = as_float(sleeve_expected_apr.get("hyperevm_yield_stack"), 0.0)
             # 1) Never drain a live Yield Stack to fund 0-position or lower-APR planned increases
             pre_ys_keys = [
                 k
                 for k in inc_avail
                 if k != "hyperevm_yield_stack"
-                and (k in zero_pos_set or _f(sleeve_expected_apr.get(k), 0.0) < ys_exp_apr)
+                and (k in zero_pos_set or as_float(sleeve_expected_apr.get(k), 0.0) < ys_exp_apr)
             ]
             for k in sorted(pre_ys_keys, key=_waterfall_priority):
                 if need <= 1e-9:
@@ -710,7 +702,7 @@ def _apply_hlp_lockup_constraint(
             def _rem_priority(k: str) -> tuple[int, float, str]:
                 if k == "tier0_lending_reserve":
                     return (0, 0.0, k)
-                return (1 + _waterfall_priority(k)[0], _f(sleeve_expected_apr.get(k), 0.0), k)
+                return (1 + _waterfall_priority(k)[0], as_float(sleeve_expected_apr.get(k), 0.0), k)
 
             for k in sorted(rem_avail.keys(), key=_rem_priority):
                 if need <= 1e-9:
@@ -773,16 +765,16 @@ def _apply_single_step_unwind_cap(
     allocation capacity immediately. Locked sleeves (e.g. ``hlp_savings_reserve`` during 96h
     lockup) are strictly pinned at or above their locked floor through renormalization and rounding.
     """
-    out = {k: max(0.0, _f(v, 0.0)) for k, v in target_weights.items()}
+    out = {k: max(0.0, as_float(v, 0.0)) for k, v in target_weights.items()}
     dust_full_unwinds: list[str] = []
-    cap_frac = _f(max_single_step_unwind_frac, 1.0)
-    dust_thresh = max(0.0, _f(dust_unwind_full_threshold_weight, 0.05))
+    cap_frac = as_float(max_single_step_unwind_frac, 1.0)
+    dust_thresh = max(0.0, as_float(dust_unwind_full_threshold_weight, 0.05))
 
     locked_floors: dict[str, float] = {
-        str(k): max(0.0, _f(v, 0.0)) for k, v in (locked_floor_weights or {}).items() if _f(v, 0.0) > 1e-9
+        str(k): max(0.0, as_float(v, 0.0)) for k, v in (locked_floor_weights or {}).items() if as_float(v, 0.0) > 1e-9
     }
     if hlp_lockup_active and "hlp_savings_reserve" not in (locked_floor_weights or {}):
-        cur_hlp_floor = max(0.0, _f(actual_weights.get("hlp_savings_reserve"), 0.0))
+        cur_hlp_floor = max(0.0, as_float(actual_weights.get("hlp_savings_reserve"), 0.0))
         if cur_hlp_floor > 1e-9:
             locked_floors["hlp_savings_reserve"] = max(locked_floors.get("hlp_savings_reserve", 0.0), cur_hlp_floor)
     for lk, lv in locked_floors.items():
@@ -790,8 +782,8 @@ def _apply_single_step_unwind_cap(
             out[lk] = max(out[lk], lv)
 
     for k in list(out.keys()):
-        cur_w = max(0.0, _f(actual_weights.get(k), 0.0))
-        tgt_w = max(0.0, _f(out.get(k), 0.0))
+        cur_w = max(0.0, as_float(actual_weights.get(k), 0.0))
+        tgt_w = max(0.0, as_float(out.get(k), 0.0))
         if cur_w <= tgt_w + 1e-9:
             continue
         if k in locked_floors:
@@ -818,7 +810,7 @@ def _apply_single_step_unwind_cap(
         if excess > 0.0:
             t0_w = out.get("tier0_lending_reserve", 0.0)
             t0_floor = locked_floors.get("tier0_lending_reserve", 0.0)
-            t0_cur = max(t0_floor, _f(actual_weights.get("tier0_lending_reserve"), 0.0))
+            t0_cur = max(t0_floor, as_float(actual_weights.get("tier0_lending_reserve"), 0.0))
             t0_inc = max(0.0, t0_w - t0_cur)
             take = min(excess, t0_inc)
             if take > 0.0:
@@ -829,15 +821,15 @@ def _apply_single_step_unwind_cap(
                     k
                     for k in out
                     if k != "tier0_lending_reserve"
-                    and out[k] > max(locked_floors.get(k, 0.0), _f(actual_weights.get(k), 0.0)) + 1e-9
+                    and out[k] > max(locked_floors.get(k, 0.0), as_float(actual_weights.get(k), 0.0)) + 1e-9
                 ]
                 inc_tot = sum(
-                    out[k] - max(locked_floors.get(k, 0.0), _f(actual_weights.get(k), 0.0)) for k in inc_keys
+                    out[k] - max(locked_floors.get(k, 0.0), as_float(actual_weights.get(k), 0.0)) for k in inc_keys
                 )
                 if inc_tot > 1e-9:
                     scale = min(1.0, excess / inc_tot)
                     for k in inc_keys:
-                        floor_k = max(locked_floors.get(k, 0.0), _f(actual_weights.get(k), 0.0))
+                        floor_k = max(locked_floors.get(k, 0.0), as_float(actual_weights.get(k), 0.0))
                         delta_k = (out[k] - floor_k) * scale
                         out[k] = max(floor_k, out[k] - delta_k)
                         excess -= delta_k
@@ -888,8 +880,8 @@ def _apply_single_step_unwind_cap(
 
 def _allocate_exact_usd(total_usd: float, weights: dict[str, float]) -> dict[str, float]:
     """Allocate ``total_usd`` across ``weights`` so rounded cents sum exactly to ``round(total_usd, 2)``."""
-    target_cents = int(round(max(0.0, _f(total_usd)) * 100.0))
-    clean_w = {str(k): max(0.0, _f(v, 0.0)) for k, v in weights.items()}
+    target_cents = int(round(max(0.0, as_float(total_usd)) * 100.0))
+    clean_w = {str(k): max(0.0, as_float(v, 0.0)) for k, v in weights.items()}
     w_sum = sum(clean_w.values())
     if target_cents <= 0 or w_sum <= 1e-12:
         return {k: 0.0 for k in clean_w}

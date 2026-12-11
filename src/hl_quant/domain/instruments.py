@@ -24,6 +24,16 @@ import time
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from hl_quant.common.io import write_json_atomic
+from hl_quant.common.num import as_float, as_int, opt_finite_float
+
+# Legacy private aliases kept for backward-compatible re-exports
+# (canonical implementations live in ``hl_quant.common``).
+_f = as_float
+_opt_f = opt_finite_float
+_int_safe = as_int
+_atomic_write_json = write_json_atomic
+
 __all__ = [
     "MS_PER_HOUR",
     "HIP3_GROWTH_MAKER_FEE_BPS",
@@ -187,48 +197,6 @@ VARIATIONAL_RWA_BASE_ALIASES: dict[str, str] = {
 
 
 # --------------------------------------------------------------------------- Safe Parsing Helpers
-
-
-def _f(val: object, default: float = 0.0) -> float:
-    if isinstance(val, bool) or type(val).__name__ in ("bool", "bool_"):
-        return default
-    try:
-        x = float(val)  # type: ignore[arg-type]
-    except (TypeError, ValueError):
-        return default
-    return x if math.isfinite(x) else default
-
-
-def _opt_f(val: object) -> float | None:
-    if val is None or isinstance(val, bool) or type(val).__name__ in ("bool", "bool_"):
-        return None
-    try:
-        x = float(val)  # type: ignore[arg-type]
-    except (TypeError, ValueError):
-        return None
-    return x if math.isfinite(x) else None
-
-
-def _int_safe(val: object, default: int = 0) -> int:
-    if val is None or isinstance(val, bool) or type(val).__name__ in ("bool", "bool_"):
-        return default
-    try:
-        x = float(val)  # type: ignore[arg-type]
-    except (TypeError, ValueError):
-        return default
-    if not math.isfinite(x):
-        return default
-    try:
-        return int(x)
-    except (TypeError, ValueError, OverflowError):
-        return default
-
-
-def _atomic_write_json(path: Path, payload: Mapping[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(json.dumps(payload, indent=2, default=str), encoding="utf-8")
-    tmp.replace(path)
 
 
 # --------------------------------------------------------------------------- O(1) Classification & Fee Helpers
@@ -491,15 +459,15 @@ class InstrumentSpec:
                 raw["is_us_equity"] if "is_us_equity" in raw else is_hip3_us_equity(sym)
             ),
             growth_mode=bool(raw.get("growth_mode", False)),
-            deployer_fee_scale=_f(raw.get("deployer_fee_scale"), 0.0),
-            maker_fee_bps=_f(raw.get("maker_fee_bps"), DEFAULT_HYPERCORE_MAKER_FEE_BPS),
-            taker_fee_bps=_f(raw.get("taker_fee_bps"), DEFAULT_HYPERCORE_TAKER_FEE_BPS),
+            deployer_fee_scale=as_float(raw.get("deployer_fee_scale"), 0.0),
+            maker_fee_bps=as_float(raw.get("maker_fee_bps"), DEFAULT_HYPERCORE_MAKER_FEE_BPS),
+            taker_fee_bps=as_float(raw.get("taker_fee_bps"), DEFAULT_HYPERCORE_TAKER_FEE_BPS),
             only_isolated=bool(raw.get("only_isolated", False)),
-            sz_decimals=max(0, _int_safe(raw.get("sz_decimals"), 4)),
-            max_leverage=max(1, _int_safe(raw.get("max_leverage"), 20)),
-            oi_usd=max(0.0, _f(raw.get("oi_usd"), 0.0)),
-            day_vol_usd=max(0.0, _f(raw.get("day_vol_usd"), 0.0)),
-            impact_spread_bps=_opt_f(raw.get("impact_spread_bps")),
+            sz_decimals=max(0, as_int(raw.get("sz_decimals"), 4)),
+            max_leverage=max(1, as_int(raw.get("max_leverage"), 20)),
+            oi_usd=max(0.0, as_float(raw.get("oi_usd"), 0.0)),
+            day_vol_usd=max(0.0, as_float(raw.get("day_vol_usd"), 0.0)),
+            impact_spread_bps=opt_finite_float(raw.get("impact_spread_bps")),
             is_delisted=bool(raw.get("is_delisted", False)),
             is_eligible=bool(raw.get("is_eligible", True)),
             ineligible_reason=str(raw["ineligible_reason"]) if raw.get("ineligible_reason") else None,
@@ -509,11 +477,11 @@ class InstrumentSpec:
 def _extract_impact_spread_bps(ctx: Mapping[str, Any], *, mark_px: float | None = None) -> float | None:
     """Extract impact spread in bps from a context mapping; NEVER coerce missing values to 0.0."""
     if "impact_spread_bps" in ctx:
-        return _opt_f(ctx.get("impact_spread_bps"))
+        return opt_finite_float(ctx.get("impact_spread_bps"))
     imp = ctx.get("impactPxs")
     if isinstance(imp, Sequence) and not isinstance(imp, (str, bytes)) and len(imp) >= 2:
-        bid = _opt_f(imp[0])
-        ask = _opt_f(imp[1])
+        bid = opt_finite_float(imp[0])
+        ask = opt_finite_float(imp[1])
         if bid is not None and ask is not None and bid > 0.0 and ask >= bid:
             ref = mark_px if (mark_px is not None and mark_px > 0.0) else 0.5 * (bid + ask)
             if ref > 0.0:
@@ -689,15 +657,15 @@ class InstrumentRegistry:
             canon = canonicalize_coin(raw_sym)
             if not canon:
                 continue
-            mark_px = _opt_f(ctx.get("mark_px") if "mark_px" in ctx else ctx.get("markPx"))
+            mark_px = opt_finite_float(ctx.get("mark_px") if "mark_px" in ctx else ctx.get("markPx"))
             if "oi_usd" in ctx:
-                oi_usd = max(0.0, _f(ctx.get("oi_usd"), 0.0))
+                oi_usd = max(0.0, as_float(ctx.get("oi_usd"), 0.0))
             else:
-                oi_coins = max(0.0, _f(ctx.get("openInterest"), 0.0))
+                oi_coins = max(0.0, as_float(ctx.get("openInterest"), 0.0))
                 oi_usd = oi_coins * (mark_px if mark_px is not None and mark_px > 0.0 else 0.0)
             day_vol_usd = max(
                 0.0,
-                _f(ctx.get("day_vol_usd") if "day_vol_usd" in ctx else ctx.get("dayNtlVlm"), 0.0),
+                as_float(ctx.get("day_vol_usd") if "day_vol_usd" in ctx else ctx.get("dayNtlVlm"), 0.0),
             )
             imp_bps = _extract_impact_spread_bps(ctx, mark_px=mark_px)
 
@@ -706,14 +674,14 @@ class InstrumentRegistry:
             only_isolated = bool(meta_src.get("onlyIsolated") or ctx.get("only_isolated") or (":" in canon))
             sz_decimals = max(
                 0,
-                _int_safe(
+                as_int(
                     meta_src.get("szDecimals") if "szDecimals" in meta_src else ctx.get("sz_decimals"),
                     4,
                 ),
             )
             max_leverage = max(
                 1,
-                _int_safe(
+                as_int(
                     meta_src.get("maxLeverage") if "maxLeverage" in meta_src else ctx.get("max_leverage"),
                     20,
                 ),
@@ -725,7 +693,7 @@ class InstrumentRegistry:
                     gm_opt = raw_gm.strip().lower() == "enabled"
                 else:
                     gm_opt = bool(raw_gm)
-            fs_opt = _opt_f(
+            fs_opt = opt_finite_float(
                 meta_src.get("deployerFeeScale")
                 if "deployerFeeScale" in meta_src
                 else ctx.get("deployer_fee_scale")
@@ -774,15 +742,15 @@ class InstrumentRegistry:
 
             gm_raw = get_v("growth_mode")
             gm_opt = bool(gm_raw) if gm_raw is not None else None
-            fs_val = _opt_f(get_v("deployer_fee_scale"))
+            fs_val = opt_finite_float(get_v("deployer_fee_scale"))
             base_spec = _synthesize_spec(canon, growth_mode=gm_opt, deployer_fee_scale=fs_val)
 
-            est_maker = _opt_f(get_v("est_maker_fee_bps"))
+            est_maker = opt_finite_float(get_v("est_maker_fee_bps"))
             if est_maker is None:
-                est_maker = _opt_f(get_v("maker_fee_bps"))
-            est_taker = _opt_f(get_v("est_taker_fee_bps"))
+                est_maker = opt_finite_float(get_v("maker_fee_bps"))
+            est_taker = opt_finite_float(get_v("est_taker_fee_bps"))
             if est_taker is None:
-                est_taker = _opt_f(get_v("taker_fee_bps"))
+                est_taker = opt_finite_float(get_v("taker_fee_bps"))
 
             spec = replace(
                 base_spec,
@@ -791,11 +759,11 @@ class InstrumentRegistry:
                 maker_fee_bps=est_maker if est_maker is not None else base_spec.maker_fee_bps,
                 taker_fee_bps=est_taker if est_taker is not None else base_spec.taker_fee_bps,
                 only_isolated=bool(get_v("only_isolated", True)),
-                sz_decimals=max(0, _int_safe(get_v("sz_decimals"), base_spec.sz_decimals)),
-                max_leverage=max(1, _int_safe(get_v("max_leverage"), base_spec.max_leverage)),
-                oi_usd=max(0.0, _f(get_v("oi_usd"), 0.0)),
-                day_vol_usd=max(0.0, _f(get_v("day_vol_usd"), 0.0)),
-                impact_spread_bps=_opt_f(get_v("impact_spread_bps")),
+                sz_decimals=max(0, as_int(get_v("sz_decimals"), base_spec.sz_decimals)),
+                max_leverage=max(1, as_int(get_v("max_leverage"), base_spec.max_leverage)),
+                oi_usd=max(0.0, as_float(get_v("oi_usd"), 0.0)),
+                day_vol_usd=max(0.0, as_float(get_v("day_vol_usd"), 0.0)),
+                impact_spread_bps=opt_finite_float(get_v("impact_spread_bps")),
                 is_delisted=bool(get_v("is_delisted", False)),
             )
             ok, reason = self._evaluate_spec_eligibility(spec, policy=pol, ts_ms=ts_ms)
@@ -875,7 +843,7 @@ class InstrumentRegistry:
         return reg
 
     def save_json(self, path: Path) -> None:
-        _atomic_write_json(Path(path), self.to_snapshot_dict())
+        write_json_atomic(Path(path), self.to_snapshot_dict())
 
     @classmethod
     def load_json(cls, path: Path) -> InstrumentRegistry:

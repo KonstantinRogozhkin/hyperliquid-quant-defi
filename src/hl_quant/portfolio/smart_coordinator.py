@@ -8,11 +8,11 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
-import math
 from typing import Any
 
 import numpy as np
 
+from hl_quant.common.num import as_float
 from hl_quant.domain.contracts import TargetIntent
 from hl_quant.portfolio.bayes_cusum import (
     CusumDecayConfig,
@@ -49,16 +49,6 @@ __all__ = [
 ]
 
 
-def _finite(val: object, default: float) -> float:
-    if isinstance(val, bool) or type(val).__name__ in ("bool", "bool_"):
-        return default
-    try:
-        x = float(val)  # type: ignore[arg-type]
-    except (TypeError, ValueError):
-        return default
-    return x if math.isfinite(x) else default
-
-
 def _clamp_f(
     mapping: Mapping[str, Any],
     key: str,
@@ -66,7 +56,7 @@ def _clamp_f(
     lo: float | None = None,
     hi: float | None = None,
 ) -> float:
-    x = _finite(mapping.get(key), default)
+    x = as_float(mapping.get(key), default)
     if lo is not None:
         x = max(lo, x)
     if hi is not None:
@@ -304,8 +294,8 @@ def transform_intents_with_smart_autopilot(
             m = sleeve_metrics[raw_sleeve_id]
             if not isinstance(m, Mapping):
                 continue
-            raw_sharpe = _finite(m.get("raw_sharpe"), cfg.empirical_bayes.prior_sharpe)
-            n_eff = max(0.0, _finite(m.get("n_eff_trades"), 0.0))
+            raw_sharpe = as_float(m.get("raw_sharpe"), cfg.empirical_bayes.prior_sharpe)
+            n_eff = max(0.0, as_float(m.get("n_eff_trades"), 0.0))
             eb_by_sleeve[sleeve_id] = compute_empirical_bayes_sharpe(
                 sleeve_id,
                 raw_sharpe,
@@ -318,7 +308,7 @@ def transform_intents_with_smart_autopilot(
                 z_stream = m.get("z_returns")
             if not isinstance(z_stream, Sequence) or isinstance(z_stream, (str, bytes)):
                 z_stream = ()
-            expected_z = _finite(m.get("expected_z"), 0.0)
+            expected_z = as_float(m.get("expected_z"), 0.0)
             c_state = evaluate_cusum_alpha_decay(
                 sleeve_id,
                 z_stream,
@@ -348,9 +338,9 @@ def transform_intents_with_smart_autopilot(
         strat_id = str(intent.strategy_id)
         family = map_strategy_to_sleeve_family(strat_id)
 
-        alpha = _finite(intent.alpha_bps, 0.0)
-        risk_budget = max(0.0, _finite(intent.risk_budget_usd, 0.0))
-        target_ntl = _finite(intent.target_signed_notional_usd, 0.0)
+        alpha = as_float(intent.alpha_bps, 0.0)
+        risk_budget = max(0.0, as_float(intent.risk_budget_usd, 0.0))
+        target_ntl = as_float(intent.target_signed_notional_usd, 0.0)
 
         # (a) Smooth regime alpha multiplier.
         # Two-sided cross-venue carry sleeves (CEXxDEX, Cross-DEX, HIP-3, Boros) earn funding
@@ -396,7 +386,7 @@ def transform_intents_with_smart_autopilot(
                 m_entry = _lookup_sleeve_entry(sleeve_metrics, strat_id)
                 if isinstance(m_entry, Mapping):
                     sf_raw = m_entry.get("measured_shortfall_bps", m_entry.get("shortfall_bps"))
-            sf_bps = max(0.0, _finite(sf_raw, 0.0))
+            sf_bps = max(0.0, as_float(sf_raw, 0.0))
             if sf_bps > 0.0:
                 alpha_before = alpha
                 alpha = apply_shortfall_haircut_bps(
@@ -420,7 +410,7 @@ def transform_intents_with_smart_autopilot(
                 rosm_iso_count += 1
             alpha = compute_rosm_hurdle_adjusted_alpha_bps(
                 alpha,
-                horizon_hours=max(0.0, _finite(intent.horizon_hours, 24.0)),
+                horizon_hours=max(0.0, as_float(intent.horizon_hours, 24.0)),
                 leverage=cfg.default_leverage,
                 only_isolated=only_isolated,
                 idle_collateral_apr_pct=cfg.idle_collateral_apr_pct,
@@ -459,7 +449,7 @@ def transform_intents_with_smart_autopilot(
         for k, raw_v in raw_floors_map.items():
             sk = str(k)
             if sk in exempt_floor_keys:
-                adj_fl[sk] = float(max(0.0, _finite(raw_v, 0.0)))
+                adj_fl[sk] = float(max(0.0, as_float(raw_v, 0.0)))
                 rel_fl[sk] = 0.0
         idle_floor_release = {
             **idle_floor_release,

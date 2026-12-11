@@ -23,6 +23,7 @@ import math
 from pathlib import Path
 import time
 
+from hl_quant.common.num import as_float
 from hl_quant.domain.instruments import InstrumentRegistry, canonicalize_coin
 from hl_quant.hl_payback import resolve_live_reserve_benchmark_apr
 from hl_quant.portfolio.projection import _project_capped_simplex_weights
@@ -48,10 +49,6 @@ def _is_finite_number(val: object) -> bool:
     except (TypeError, ValueError):
         return False
     return math.isfinite(x)
-
-
-def _safe_float(val: object, default: float = 0.0) -> float:
-    return float(val) if _is_finite_number(val) else default  # type: ignore[arg-type]
 
 
 def _resolve_live_yield_stack_from_snapshots(
@@ -85,8 +82,8 @@ def _resolve_live_yield_stack_from_snapshots(
                 continue
             if not bool(strat.get("allocatable", False)):
                 continue
-            apr = _safe_float(strat.get("net_deposit_apr_pct"), 0.0)
-            liq = _safe_float(strat.get("liq_buffer_pct"), 0.0)
+            apr = as_float(strat.get("net_deposit_apr_pct"), 0.0)
+            liq = as_float(strat.get("liq_buffer_pct"), 0.0)
             if apr <= 0.0 or liq < min_liq_buffer_pct:
                 continue
             if best_apr is None or apr > best_apr:
@@ -266,7 +263,7 @@ class CentralTreasuryEngine:
         eff_tier0_apr = float(cfg.default_tier0_apr_pct)
         eff_hlp_apr = float(cfg.default_hlp_apr_pct)
         eff_ys_apr = 0.0
-        eff_ys_liq_buf = max(0.0, _safe_float(yield_stack_liq_buffer_pct, 0.0))
+        eff_ys_liq_buf = max(0.0, as_float(yield_stack_liq_buffer_pct, 0.0))
 
         if data_root is not None:
             pb_t0, pb_hlp, _ = resolve_live_reserve_benchmark_apr(
@@ -287,11 +284,11 @@ class CentralTreasuryEngine:
                         eff_ys_liq_buf = snap_ys_liq
 
         if tier0_apr_pct is not None:
-            eff_tier0_apr = max(0.0, _safe_float(tier0_apr_pct, cfg.default_tier0_apr_pct))
+            eff_tier0_apr = max(0.0, as_float(tier0_apr_pct, cfg.default_tier0_apr_pct))
         if hlp_apr_pct is not None:
-            eff_hlp_apr = max(0.0, _safe_float(hlp_apr_pct, cfg.default_hlp_apr_pct))
+            eff_hlp_apr = max(0.0, as_float(hlp_apr_pct, cfg.default_hlp_apr_pct))
         if yield_stack_apr_pct is not None:
-            eff_ys_apr = max(0.0, _safe_float(yield_stack_apr_pct, 0.0))
+            eff_ys_apr = max(0.0, as_float(yield_stack_apr_pct, 0.0))
 
         # 3. Compute HLP constraints (locked floor, hard <= 5% cap, daily inflow cap)
         cur_hlp_usd = max(0.0, float(current_hlp_usd))
