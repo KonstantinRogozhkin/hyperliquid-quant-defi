@@ -137,13 +137,21 @@ def main(
     alo_urgency: float = typer.Option(1.0, help="Passive ALO urgency [0.0 patient .. 1.0 join BBO]"),
     require_capital_adjusted_hurdle: bool = typer.Option(True, help="Enforce capital-adjusted hurdle vs max(Tier-0, HLP, Yield Stack) + amortized RT cost"),
     use_24h_ewma_roe_hurdle: bool = typer.Option(True, "--use-24h-ewma-roe-hurdle/--no-use-24h-ewma-roe-hurdle", help="Enforce exact 24h EWMA Locked Capital ROE hurdle: (max(Tier0,HLP) + RT_cost*365/7 + 2%) * cap_lock_mult"),
-    locked_roe_buffer_apr_pct: float = typer.Option(1.5, help="Required Locked ROE excess buffer (%) above max(Tier0, HLP) + amortized RT cost"),
+    locked_roe_buffer_apr_pct: float = typer.Option(
+        0.75,
+        envvar="HL_SPOT_PERP_LOCKED_ROE_BUFFER_APR",
+        help="Required Locked ROE excess buffer (%) above max(Tier0, HLP) + amortized RT cost",
+    ),
     enable_passive_underwater_roe_exit: bool = typer.Option(True, help="Unwind underwater-ROE positions (locked ROE < Tier-0) via passive Maker ALO exit only"),
     enable_khype_collateral_loop: bool = typer.Option(True, "--khype-collateral-loop/--no-khype-collateral-loop", help="Enable P1 #7 kHYPE/HyperLend composite collateral loop (~1.10x cap lock instead of 1.43x)"),
     khype_loop_max_ltv: float = typer.Option(0.60, help="Safe HyperLend/Felix LTV ceiling (0.55-0.65) for kHYPE composite collateral"),
     khype_loop_own_margin_floor: float = typer.Option(0.10, help="Minimum own-cash perp margin floor as share of notional for kHYPE loop"),
     default_yield_stack_apr_pct: float = typer.Option(0.0, help="Fallback HyperEVM Yield Stack benchmark APR (%)"),
-    hurdle_amortization_days: float = typer.Option(21.0, help="Round-trip cost amortization horizon (days; 14-30d) for Locked Capital ROE hurdle"),
+    hurdle_amortization_days: float = typer.Option(
+        30.0,
+        envvar="HL_SPOT_PERP_HURDLE_AMORT_DAYS",
+        help="Round-trip cost amortization horizon (days; 14-30d) for Locked Capital ROE hurdle",
+    ),
     liquid_pair_perp_leverage: float = typer.Option(3.75, help="Target perp leverage (3.5x-4.0x) on liquid majors (BTC, ETH, SOL, HYPE)"),
     liquid_pair_max_perp_leverage: float = typer.Option(5.0, help="Max perp leverage ceiling before auto-top-up on liquid pairs"),
     liquid_pair_min_liq_distance_pct: float = typer.Option(18.0, help="Safe liquidation-distance floor (%) for 3.5x-4.0x liquid pairs"),
@@ -167,6 +175,12 @@ def main(
         True,
         "--realistic-alo-fill/--no-realistic-alo-fill",
         help="Model <100% passive ALO fill rate and missed-quote pickoff slippage on Spot+Perp entries",
+    ),
+    allow_baseline_floor_carry: bool = typer.Option(
+        True,
+        "--allow-baseline-floor-carry/--no-allow-baseline-floor-carry",
+        envvar="HL_SPOT_PERP_ALLOW_BASELINE_CARRY",
+        help="Enable structural baseline floor carry override for liquid majors at HyperCore's 10.95% floor",
     ),
     exit_only: bool = typer.Option(False, "--exit-only", help="Run MTM, funding accrual, liq protection, and exits without opening new pairs"),
     telegram: bool = typer.Option(False, help="Send Rich HTML summary to Telegram"),
@@ -254,6 +268,7 @@ def main(
         enable_carry_amortized_basis_gate=enable_carry_amortized_basis_gate,
         enable_24h_regime_shift_persistence_starter=enable_24h_regime_shift_persistence_starter,
         enable_realistic_alo_fill_model=enable_realistic_alo_fill_model,
+        allow_baseline_floor_carry=allow_baseline_floor_carry,
     )
     liq_signals = _load_json_safe(ROOT / "data/paper/hl_liq_funding/latest.json")
     boros_rates = _load_boros_rates(ROOT)

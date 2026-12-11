@@ -125,7 +125,9 @@ def build_carry_sleeve_cmd(
             "--min-payback-hold-mult",
             os.environ.get("HL_SPOT_PERP_MIN_PAYBACK_HOLD_MULT", "1.5"),
             "--hurdle-amortization-days",
-            os.environ.get("HL_SPOT_PERP_HURDLE_AMORT_DAYS", "21.0"),
+            os.environ.get("HL_SPOT_PERP_HURDLE_AMORT_DAYS", "30.0"),
+            "--locked-roe-buffer-apr-pct",
+            os.environ.get("HL_SPOT_PERP_LOCKED_ROE_BUFFER_APR", "0.75"),
             "--max-payback-hours",
             os.environ.get("HL_SPOT_PERP_MAX_PAYBACK_HOURS", "360.0"),
             "--default-ueth-collateral-apr-pct",
@@ -147,6 +149,10 @@ def build_carry_sleeve_cmd(
             cmd.extend(["--idle-sweep-max-hlp-share", sp_idle_hlp])
         if _env_flag("HL_SPOT_PERP_PORTFOLIO_MARGIN", True):
             cmd.append("--enable-portfolio-margin")
+        if _env_flag("HL_SPOT_PERP_ALLOW_BASELINE_CARRY", True):
+            cmd.append("--allow-baseline-floor-carry")
+        else:
+            cmd.append("--no-allow-baseline-floor-carry")
         if telegram:
             cmd.append("--telegram")
     elif sleeve_name == "cross_dex_paper":
