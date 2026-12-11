@@ -262,6 +262,26 @@
       "venue_mode": "hl_single_venue"
     },
     {
+      "code_sha256": "ac52c4f75db319381bd05fd946b99c26a4f68f33a5050fbf467055ec59aa6171",
+      "direction": "xs_reversal",
+      "metrics": {
+        "btc_corr": 0.0011,
+        "fwd_1d_return": -0.0018,
+        "fwd_1d_sharpe": -6.4316,
+        "novelty_deg": 61.28,
+        "oou_stressed_sharpe": 1.7224,
+        "t0_lag1h_sharpe": 2.1154,
+        "t0_stressed_sharpe": 2.1272
+      },
+      "name": "xs_res_reversal_trade_flow_clv_ema24_v1",
+      "promoted_at_utc": "2026-12-11T21:00:52Z",
+      "public_id": "hl_9f13482d",
+      "stage_verified": "forward_1d_passed",
+      "status": "active",
+      "tier": "shadow",
+      "venue_mode": "hl_single_venue"
+    },
+    {
       "code_sha256": "19c2d02b822eaf7fc38689f6cf5cef385e06037558f327a24f97c37a7b2ef9fa",
       "direction": "xs_reversal",
       "metrics": {
@@ -497,7 +517,7 @@
       "promoted_at_utc": "2026-12-09T20:57:00Z",
       "public_id": "hl_0d98c29f",
       "stage_verified": "forward_1d_passed",
-      "status": "active",
+      "status": "retired",
       "tier": "shadow",
       "venue_mode": "hl_single_venue"
     },
@@ -562,5 +582,5 @@
     "total_eval_budget_seconds": 180.0
   },
   "schema": "hl_promoted_alpha_registry_v1",
-  "updated_at_utc": "2026-12-11T09:15:11Z"
+  "updated_at_utc": "2026-12-11T21:15:25Z"
 }
