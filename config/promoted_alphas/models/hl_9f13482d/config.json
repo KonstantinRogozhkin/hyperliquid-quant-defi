@@ -1,0 +1,6 @@
+{
+  "long_horizon": 120,
+  "max_single_coin_weight": 0.12,
+  "short_horizon": 24,
+  "smooth_span": 24
+}
