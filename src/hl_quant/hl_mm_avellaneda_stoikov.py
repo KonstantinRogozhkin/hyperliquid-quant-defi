@@ -20,6 +20,7 @@ from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
 import html
 import json
+import logging
 import math
 import os
 from pathlib import Path
@@ -32,6 +33,7 @@ import httpx
 import numpy as np
 import pandas as pd
 
+from hl_quant.log_safety import safe_exc_summary
 from hl_quant.hl_lob_tkan import (
     OnlineTKANEngine,
     RollingAlphaDecayMonitor,
@@ -117,6 +119,8 @@ DEFAULT_MM_RETARGET_COINS: tuple[str, ...] = (
 )
 _DEFAULT_COMPRESSED_HIP3_INDICES: tuple[str, ...] = ("SP500", "XYZ100", "USTECH", "US500")
 
+
+logger = logging.getLogger(__name__)
 
 DERIBIT_BTC_DVOL_URL = "https://www.deribit.com/api/v2/public/get_volatility_index_data"
 _DVOL_CACHE_LOCK = threading.Lock()
@@ -425,8 +429,9 @@ def discover_mm_target_coins(
                                     m.full_symbol,
                                 )
                             )
-        except Exception:
-            pass
+        except Exception as exc:
+            # Intentional broad catch: best-effort universe discovery must not abort the MM tick.
+            logger.warning("mm_universe_hip3_discovery_failed: %s", safe_exc_summary(exc))
 
     if include_mid_liq_alts:
         try:
@@ -465,8 +470,9 @@ def discover_mm_target_coins(
             for _, _, raw_sym in scored_alts:
                 if raw_sym not in alt_candidates:
                     alt_candidates.append(raw_sym)
-        except Exception:
-            pass
+        except Exception as exc:
+            # Intentional broad catch: best-effort universe discovery must not abort the MM tick.
+            logger.warning("mm_universe_alt_discovery_failed: %s", safe_exc_summary(exc))
 
     if use_alpha_scoring and scored_pool:
         scored_pool.sort(key=lambda item: item[0], reverse=True)
@@ -876,8 +882,13 @@ def fetch_clearinghouse_state_checked(
                 payload = resp.json()
                 if isinstance(payload, dict) and isinstance(payload.get("assetPositions"), list):
                     return payload
-        except Exception:
-            pass
+        except (httpx.HTTPError, ValueError) as exc:
+            logger.warning(
+                "mm_clearinghouse_fetch_failed attempt=%d/%d: %s",
+                attempt + 1,
+                attempts,
+                safe_exc_summary(exc),
+            )
         if attempt + 1 < attempts and backoff_sec > 0:
             time.sleep(backoff_sec)
     return None
@@ -1679,8 +1690,9 @@ def run_live_mm_session(
                 # Ensure safe cross leverage (<=3x) before quoting
                 try:
                     adapter.set_leverage(coin, max(1, min(3, spec.max_leverage)), is_cross=True)
-                except Exception:
-                    pass
+                except Exception as exc:
+                    # Intentional broad catch: exchange SDK may raise arbitrary errors; leverage setup is best-effort.
+                    logger.warning("mm_set_leverage_failed coin=%s: %s", coin, safe_exc_summary(exc))
 
         vol_est = EWMAVolatilityEstimator(
             horizon_sec=params.horizon_sec,
@@ -1986,8 +1998,9 @@ def run_live_mm_session(
                 c_resps_fin = adapter.cancel_all_open_orders(cancel_list)
                 if (not execute_live) or _cancel_response_ok(c_resps_fin):
                     cleanup_cancelled = len(cancel_list)
-            except Exception:
-                pass
+            except Exception as exc:
+                # Intentional broad catch: exchange SDK may raise arbitrary errors; cleanup_cancelled stays 0 on failure.
+                logger.warning("mm_cleanup_cancel_failed count=%d: %s", len(cancel_list), safe_exc_summary(exc))
 
         mm_orders_cleared = True
         if execute_live and account_address:
@@ -2010,8 +2023,9 @@ def run_live_mm_session(
                     break
                 try:
                     adapter.cancel_all_open_orders(leftovers)
-                except Exception:
-                    pass
+                except Exception as exc:
+                    # Intentional broad catch: exchange SDK may raise arbitrary errors during leftover cleanup.
+                    logger.warning("mm_leftover_cancel_failed count=%d: %s", len(leftovers), safe_exc_summary(exc))
 
         final_fills_synced = True
         if execute_live and account_address and ledger is not None and (all_mm_oids or ambiguous_subs):
@@ -2107,16 +2121,22 @@ def run_live_mm_session(
                                 )
                                 + "\n"
                             )
-                except Exception:
-                    pass
+                except Exception as exc:
+                    # Intentional broad catch: exchange SDK may raise arbitrary errors; shutdown must continue to schedule_cancel.
+                    logger.warning(
+                        "mm_rest_flatten_ioc_failed coin=%s; inventory may remain open: %s",
+                        coin,
+                        safe_exc_summary(exc),
+                    )
 
         if dead_man_armed and not mm_orders_cleared:
             dms_left_armed = True
         if dead_man_armed and mm_orders_cleared and hasattr(adapter, "schedule_cancel"):
             try:
                 adapter.schedule_cancel(None)
-            except Exception:
-                pass
+            except Exception as exc:
+                # Intentional broad catch: exchange SDK may raise arbitrary errors on dead-man switch reset.
+                logger.warning("mm_schedule_cancel_clear_failed: %s", safe_exc_summary(exc))
         if owns_client:
             http.close()
 
@@ -3145,8 +3165,11 @@ async def run_multi_coin_mm_ws_session(
                             mempool_priority_ok = False
                             for c in coin_list:
                                 stats[c]["halt_events"].append(f"mempool_priority_disabled:{ua_mode}")
-                except Exception:
-                    pass
+                except (httpx.HTTPError, ValueError) as exc:
+                    logger.warning(
+                        "mm_user_abstraction_fetch_failed; mempool priority not re-verified this run: %s",
+                        safe_exc_summary(exc),
+                    )
             ch = fetch_clearinghouse_state_checked(http, account_address) if account_address else None
             if ch is None:
                 ws_live_init_ok = False
@@ -3165,8 +3188,9 @@ async def run_multi_coin_mm_ws_session(
                     )
                     try:
                         await asyncio.to_thread(adapter.set_leverage, c, max(1, min(3, specs[c].max_leverage)), is_cross=True)
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        # Intentional broad catch: exchange SDK may raise arbitrary errors; leverage setup is best-effort.
+                        logger.warning("mm_set_leverage_failed coin=%s: %s", c, safe_exc_summary(exc))
 
         async def _refresh_dead_man(now_ms: int) -> None:
             nonlocal dead_man_refreshes, dead_man_armed
@@ -3607,8 +3631,11 @@ async def run_multi_coin_mm_ws_session(
                                 pt_task.cancel()
                                 try:
                                     await pt_task
-                                except (asyncio.CancelledError, Exception):
+                                except asyncio.CancelledError:
                                     pass
+                                except Exception as exc:
+                                    # Intentional broad catch: drain cancelled ws task; errors resurface on next recv.
+                                    logger.warning("mm_pending_ws_task_failed: %s", safe_exc_summary(exc))
                             if not done_tasks:
                                 continue
                             if wake_task in done_tasks and recv_task not in done_tasks:
@@ -3723,8 +3750,11 @@ async def run_multi_coin_mm_ws_session(
             lead_task.cancel()
             try:
                 await lead_task
-            except (asyncio.CancelledError, Exception):
+            except asyncio.CancelledError:
                 pass
+            except Exception as exc:
+                # Intentional broad catch: shutdown must proceed to the cancel-all cleanup below.
+                logger.warning("mm_lead_task_failed: %s", safe_exc_summary(exc))
 
         # 1. Cancel all resting MM orders across all coins atomically
         cancel_all: list[dict[str, Any]] = []
@@ -3758,8 +3788,9 @@ async def run_multi_coin_mm_ws_session(
                 if (not execute_live) or _cancel_response_ok(c_resps_all):
                     for c_name, c_cnt in cancel_counts_by_coin.items():
                         stats[c_name]["cleanup_cancelled"] += c_cnt
-            except Exception:
-                pass
+            except Exception as exc:
+                # Intentional broad catch: exchange SDK may raise arbitrary errors; cleanup_cancelled stays 0 on failure.
+                logger.warning("mm_cleanup_cancel_failed count=%d: %s", len(cancel_all), safe_exc_summary(exc))
 
         # 1b. Verify nothing of ours is still resting before the exchange-side Dead Man's Switch is
         # disarmed; if a cancel failed (timeout / 429) or verification is impossible, keep the DMS
@@ -3788,8 +3819,9 @@ async def run_multi_coin_mm_ws_session(
                     break
                 try:
                     await asyncio.to_thread(adapter.cancel_all_open_orders, leftovers)
-                except Exception:
-                    pass
+                except Exception as exc:
+                    # Intentional broad catch: exchange SDK may raise arbitrary errors during leftover cleanup.
+                    logger.warning("mm_leftover_cancel_failed count=%d: %s", len(leftovers), safe_exc_summary(exc))
 
         # 1c. Final post-cancel REST fill reconciliation BEFORE flatten_on_exit computes unwind_sz
         if execute_live and account_address and (any(all_mm_oids.values()) or any(ambiguous_by_coin.values())):
@@ -3899,8 +3931,13 @@ async def run_multi_coin_mm_ws_session(
                                     )
                                     + "\n"
                                 )
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        # Intentional broad catch: exchange SDK may raise arbitrary errors; shutdown must continue for remaining coins.
+                        logger.warning(
+                            "mm_ws_flatten_ioc_failed coin=%s; inventory may remain open: %s",
+                            c_name,
+                            safe_exc_summary(exc),
+                        )
 
         # 3. Disarm Dead Man's Switch so it never consumes a daily trigger on clean shutdown —
         # only once every MM order is confirmed gone (see 1b).
@@ -3910,8 +3947,9 @@ async def run_multi_coin_mm_ws_session(
         if dead_man_armed and mm_orders_cleared and hasattr(adapter, "schedule_cancel"):
             try:
                 await asyncio.to_thread(adapter.schedule_cancel, None)
-            except Exception:
-                pass
+            except Exception as exc:
+                # Intentional broad catch: exchange SDK may raise arbitrary errors on dead-man switch reset.
+                logger.warning("mm_schedule_cancel_clear_failed: %s", safe_exc_summary(exc))
 
         if owns_client:
             http.close()
@@ -5204,8 +5242,8 @@ def _build_historical_60s_price_lookup(
                                     bus_trades_cache[str(c_k)] = _extract_price_points_from_records(tr_list)
                         elif isinstance(trades_map.get(coin), list):
                             cached_pts = _extract_price_points_from_records(trades_map[coin])
-                except Exception:
-                    pass
+                except (OSError, ValueError, TypeError, AttributeError) as exc:
+                    logger.warning("mm_bus_snapshot_trades_read_failed path=%s: %s", snap_path, safe_exc_summary(exc))
             if bus_trades_cache is not None:
                 bus_trades_cache["__loaded__"] = []
                 cached_pts = bus_trades_cache.get(coin)
@@ -5240,8 +5278,8 @@ def _build_historical_60s_price_lookup(
                         lookup = _make_historical_price_lookup_from_points(
                             pts, max_forward_slack_ms=max_forward_slack_ms
                         )
-            except Exception:
-                pass
+            except (httpx.HTTPError, ValueError, TypeError) as exc:
+                logger.warning("mm_candle_snapshot_fetch_failed coin=%s: %s", coin, safe_exc_summary(exc))
 
     return lookup
 
@@ -5521,8 +5559,8 @@ def _write_mm_universe_atomic(target_path: Path, payload: Mapping[str, Any]) -> 
         finally:
             if tmp_u.exists():
                 tmp_u.unlink(missing_ok=True)
-    except Exception:
-        pass
+    except (OSError, TypeError, ValueError) as exc:
+        logger.warning("mm_universe_atomic_write_failed path=%s: %s", target_path, safe_exc_summary(exc))
 
 
 def resolve_mm_universe(
@@ -5579,7 +5617,8 @@ def resolve_mm_universe(
                         eff_summaries = {str(k): v for k, v in sdoc["summaries"].items() if isinstance(v, dict)}
                     if eff_summaries or active_universe_doc:
                         break
-            except Exception:
+            except (OSError, ValueError) as exc:
+                logger.warning("mm_summary_doc_read_failed path=%s: %s", sp, safe_exc_summary(exc))
                 continue
 
     def _is_eligible(coin_name: str) -> bool:
@@ -6032,7 +6071,12 @@ def run_mm_paper_queue_tick(
                                 for lv in (fb_levels[1] or [])[:5]
                                 if float(lv.get("px", 0)) > 0
                             ]
-                        except Exception:
+                        except (httpx.HTTPError, ValueError, TypeError, KeyError, IndexError, AttributeError) as exc:
+                            logger.warning(
+                                "mm_fallback_l2book_fetch_failed coin=%s: %s",
+                                fb_coin,
+                                safe_exc_summary(exc),
+                            )
                             continue
                     if not fb_bids or not fb_asks:
                         continue

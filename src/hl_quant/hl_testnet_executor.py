@@ -27,6 +27,7 @@ from typing import Any, Callable, Iterable, Iterator, Protocol, Sequence
 
 import httpx
 
+from hl_quant.log_safety import safe_exc_summary
 from hl_quant.risk.precision import (
     _POW10 as _POW10,
     _collared_reduce_only_px as _collared_reduce_only_px,
@@ -454,8 +455,11 @@ def fetch_testnet_account(client: httpx.Client, account_address: str) -> Account
                         m_px = float(s_ctx.get("midPx") or s_ctx.get("markPx") or 0.0)
                         if b_name and math.isfinite(m_px) and m_px > 0:
                             spot_px_by_coin[b_name] = m_px
-        except Exception:
-            pass
+        except (httpx.HTTPError, ValueError, TypeError, KeyError) as exc:
+            _logger.warning(
+                "testnet_spot_meta_fetch_failed; non-USDC spot balances fall back to stable=1/other=0 pricing: %s",
+                safe_exc_summary(exc),
+            )
     non_usdc_spot_usd = 0.0
     for bal in spot_balances:
         if not isinstance(bal, dict):
@@ -1334,8 +1338,12 @@ class PairExecutionController:
                 raw = json.loads(path.read_text(encoding="utf-8"))
                 if isinstance(raw, dict):
                     return cls.from_dict(raw)
-            except Exception:
-                pass
+            except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
+                _logger.warning(
+                    "pair_execution_state_load_failed path=%s; starting from an empty controller: %s",
+                    path,
+                    safe_exc_summary(exc),
+                )
         return cls(
             default_unhedged_ttl_s=default_unhedged_ttl_s,
             default_max_residual_usd=default_max_residual_usd,
@@ -3990,8 +3998,13 @@ def _execute_two_leg_sequential(
                 if resting_b:
                     try:
                         adapter.cancel_all_open_orders(resting_b, fast=True)
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        # Intentional broad catch: best-effort cancel; the account is re-fetched right after to verify resting leg-B orders.
+                        _logger.warning(
+                            "pair_leg_b_cancel_failed count=%d; re-fetching account to verify resting orders: %s",
+                            len(resting_b),
+                            safe_exc_summary(exc),
+                        )
                     cur_acct = fetch_account_fn()
                     unhedged_delta_usd = _post_trade_imbalance_usd(cur_acct)
                     still_resting_b = [
@@ -5932,8 +5945,13 @@ def reconcile_unhedged_leg_imbalance(
         if unconf_open:
             try:
                 adapter.cancel_all_open_orders(unconf_open, fast=True)
-            except Exception:
-                pass
+            except Exception as exc:
+                # Intentional broad catch: best-effort cancel; the account is re-fetched right after and unconfirmed legs stay flagged.
+                _logger.warning(
+                    "retry_cancel_unconfirmed_first_leg_failed count=%d; re-fetching account to verify: %s",
+                    len(unconf_open),
+                    safe_exc_summary(exc),
+                )
             actions.append({"action": "retry_cancel_unconfirmed_first_leg", "count": len(unconf_open)})
             acct = fetch_account_fn()
             unconfirmed_still_resting = any(
@@ -5967,8 +5985,9 @@ def reconcile_unhedged_leg_imbalance(
                     for c_m, q_m in init_bbo.items():
                         if isinstance(q_m, (tuple, list)) and len(q_m) >= 2 and q_m[0] > 0.0 and q_m[1] > 0.0:
                             ref_mids[c_m] = 0.5 * (float(q_m[0]) + float(q_m[1]))
-            except Exception:
-                pass
+            except Exception as exc:
+                # Intentional broad catch: injected BBO callable; a failed snapshot only disables the mid-shift early exit.
+                _logger.warning("leg_chase_initial_bbo_fetch_failed: %s", safe_exc_summary(exc))
         sleep_fn(min(max(0.05, poll_interval_s), max(0.0, leg_chase_timeout_s - elapsed)))
         acct = fetch_account_fn()
         if eff_mid_shift_bps > 0.0 and ref_mids and managed_coins:
@@ -5987,8 +6006,9 @@ def reconcile_unhedged_leg_imbalance(
                     if mid_shifted:
                         imbalance_usd, perp_eq = _compute_imbalance(acct, bbo_snap)
                         break
-            except Exception:
-                pass
+            except Exception as exc:
+                # Intentional broad catch: injected BBO callable; a failed poll keeps chasing until the leg timeout.
+                _logger.warning("leg_chase_bbo_poll_failed: %s", safe_exc_summary(exc))
         imbalance_usd, perp_eq = _compute_imbalance(acct, bbo_snap)
 
     if abs(imbalance_usd) <= _eff_max_imbalance(perp_eq):
