@@ -357,7 +357,7 @@ def test_autopilot_cex_dex_floor_cut_and_spot_perp_21d_amortization_unlocks_mid_
 
     jobs = {j.name: j for j in build_job_specs()}
     sp_cmd = jobs["spot_perp_paper"].build_command(Path("."), tmp_path, False)
-    assert sp_cmd[sp_cmd.index("--hurdle-amortization-days") + 1] == "21.0"
+    assert sp_cmd[sp_cmd.index("--hurdle-amortization-days") + 1] == "30.0"
     assert sp_cmd[sp_cmd.index("--max-payback-hours") + 1] == "360.0"
 
     # At 7d amortization + unsaturated HLP cap (5% swept vs 25% max), 16.5% APR BTC carry is blocked (~24-28% hurdle);

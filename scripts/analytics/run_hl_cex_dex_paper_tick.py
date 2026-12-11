@@ -106,7 +106,7 @@ def main(
     target_dir = state_dir
     if dry_run:
         target_dir = ROOT / "data/paper/.dry_run_cex_dex"
-    live_tier0_apr, _, live_reserve_bench = resolve_live_reserve_benchmark_apr(
+    live_tier0_apr, _, _live_reserve_bench = resolve_live_reserve_benchmark_apr(
         target_dir.parent,
         default_tier0_apr_pct=idle_cash_lending_apr_pct,
     )
@@ -177,7 +177,7 @@ def main(
         exit_cost_bleed_ratio=exit_cost_bleed_ratio,
         hysteresis_bleed_exit_cost_ratio=exit_cost_bleed_ratio,
         min_roe_excess_over_reserve_apr_pct=min_roe_excess_over_reserve_apr_pct,
-        reserve_benchmark_apr_pct=live_reserve_bench,
+        reserve_benchmark_apr_pct=live_tier0_apr,
         idle_cash_lending_apr_pct=live_tier0_apr,
         min_streak_spacing_hours=min_streak_spacing_hours,
         use_streak_decay_hysteresis=use_streak_decay_hysteresis,

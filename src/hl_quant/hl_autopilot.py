@@ -657,7 +657,10 @@ def _compute_shrunk_sleeve_quality_scores(
             + 0.15 * max(-2.0, min(2.5, raw_sh))
             - 0.12 * dd_pct
         )
-        scores[name] = round(max(0.25, min(1.85, (1.0 - w_rel) * 1.0 + w_rel * q_obs)), 6)
+        blended_q = (1.0 - w_rel) * 1.0 + w_rel * q_obs
+        if bool(info.get("fee_churn_warning", False)):
+            blended_q *= 0.50
+        scores[name] = round(max(0.25, min(1.85, blended_q)), 6)
     return scores
 
 
@@ -753,6 +756,26 @@ def _sleeve_health_baseline_equity_usd(s_info: dict[str, Any] | None, default: f
     if ep_eq > 0.0:
         return ep_eq
     return _f(s_info.get("starting_capital_usd"), default)
+
+
+def _sleeve_graduation_baseline_equity_usd(s_info: dict[str, Any] | None, default: float = 1.0) -> float:
+    """Baseline equity for closed-trade graduation gates (``hip3_min_closed_trades`` / ``boros_min_closed_trades``).
+
+    When a sleeve had legacy pre-upgrade losses (``ep_eq <= start_cap``), uses ``ep_eq`` so the upgraded
+    epoch is judged fairly from its upgrade baseline. When the sleeve was ALREADY profitable before a
+    minor config deploy (``ep_eq > start_cap``), keeps ``start_cap`` as long as the new epoch has not
+    drawn down >=1%, preventing a 1-bp post-deploy MTM wiggle from revoking graduation.
+    """
+    if not isinstance(s_info, dict):
+        return float(default)
+    start_cap = _f(s_info.get("starting_capital_usd"), default)
+    ep_eq = _f(s_info.get("epoch_start_equity_usd"), 0.0)
+    if ep_eq > 0.0:
+        cur_eq = _f(s_info.get("equity_usd"), ep_eq)
+        if start_cap > 0.0 and ep_eq > start_cap and cur_eq >= ep_eq * 0.99:
+            return start_cap
+        return ep_eq
+    return start_cap
 
 
 def _is_flat_underwater_stat_arb(s_info: dict[str, Any] | None, *, cfg: AutopilotConfig) -> bool:
@@ -1231,7 +1254,12 @@ def _read_sleeve_tick_returns(ticks_path: Path, eq_col: str = "equity_usd") -> l
     return _read_sleeve_tick_returns_with_dt(ticks_path, eq_col)[0]
 
 
-def _read_sleeve_tick_returns_with_dt(ticks_path: Path, eq_col: str = "equity_usd") -> tuple[list[float], list[float]]:
+def _read_sleeve_tick_returns_with_dt(
+    ticks_path: Path,
+    eq_col: str = "equity_usd",
+    *,
+    slice_epoch: bool = True,
+) -> tuple[list[float], list[float]]:
     """``(returns, interval_hours)`` per tick; intervals are ``[]`` when the ticks carry no timestamp.
 
     Raw returns are kept together with their interval so the optimizer can normalize drift by
@@ -1252,7 +1280,8 @@ def _read_sleeve_tick_returns_with_dt(ticks_path: Path, eq_col: str = "equity_us
                 work = work.loc[ts_num_dd.notna()].copy()
                 work["_dd_ts"] = ts_num_dd.loc[ts_num_dd.notna()].astype("int64")
                 work = work.sort_values("_dd_ts").drop_duplicates(subset=["_dd_ts"], keep="last")
-        work = _slice_current_config_epoch(work, ticks_path.parent, min_epoch_ticks=4)
+        if slice_epoch:
+            work = _slice_current_config_epoch(work, ticks_path.parent, min_epoch_ticks=4)
         if "nav_guard_triggered" in work.columns:
             clamped = work["nav_guard_triggered"].fillna(False).astype(bool)
             work = work[~clamped]
@@ -2181,6 +2210,64 @@ def collect_desk_sleeve_metrics(
         out[s_name].setdefault("daily_returns", daily_rets)
         out[s_name].setdefault("days_tracked", days_tracked)
         out[s_name].setdefault("elapsed_days", round(elapsed_days, 3))
+        full_rets, full_dts = _read_sleeve_tick_returns_with_dt(t_path, slice_epoch=False)
+        if full_rets:
+            out[s_name].setdefault("full_returns", full_rets)
+            out[s_name].setdefault("full_returns_dt_hours", full_dts)
+        if (
+            s_name in ("spot_perp_paper", "cross_dex_paper", "cex_dex_paper", "hip3_paper")
+            and isinstance(s_doc, dict)
+            and t_path.is_file()
+        ):
+            try:
+                _cdf = pd.read_parquet(t_path)
+                _cts_col = next((c for c in ("ts_ms", "tick_ms", "timestamp_ms") if c in _cdf.columns), None)
+                if _cts_col is not None and "tick_costs_usd" in _cdf.columns and len(_cdf) >= 6:
+                    _cord = _cdf.copy()
+                    _cord["_cts"] = pd.to_numeric(_cord[_cts_col], errors="coerce")
+                    _cord = _cord.dropna(subset=["_cts"]).sort_values("_cts").drop_duplicates(subset=["_cts"], keep="last")
+                    if len(_cord) >= 6:
+                        _t0_ms = float(_cord["_cts"].iloc[0])
+                        _t1_ms = float(_cord["_cts"].iloc[-1])
+                        _el_d = (_t1_ms - _t0_ms) / 86_400_000.0
+                        if _el_d >= 2.0:
+                            _post_costs = float(
+                                pd.to_numeric(_cord["tick_costs_usd"].iloc[1:], errors="coerce").fillna(0.0).abs().sum()
+                            )
+                            _pos_map = s_doc.get("positions") if isinstance(s_doc.get("positions"), dict) else {}
+                            _open_post_t0 = 0.0
+                            for _pv in _pos_map.values():
+                                if isinstance(_pv, dict) and _f(_pv.get("opened_ms"), 0.0) > _t0_ms:
+                                    _open_post_t0 += abs(_f(_pv.get("cum_cost_usd"), _f(_pv.get("entry_cost_usd"), 0.0)))
+                            _churn_costs = max(0.0, _post_costs - _open_post_t0)
+                            _daily_fee_burn = _churn_costs / _el_d
+                            _earned_carry = (
+                                max(0.0, _f(s_doc.get("cum_funding_usd"), 0.0))
+                                + max(
+                                    0.0,
+                                    _f(s_doc.get("cum_idle_yield_usd"), 0.0),
+                                    _f(s_doc.get("cum_tier0_lending_yield_usd"), 0.0),
+                                    _f(s_doc.get("idle_cash_yield_usd"), 0.0),
+                                )
+                                + max(0.0, _f(s_doc.get("cum_hlp_yield_usd"), 0.0))
+                                + max(0.0, _f(s_doc.get("cum_collateral_yield_usd"), 0.0))
+                            )
+                            _daily_carry = _earned_carry / _el_d
+                            _eq_basis = max(_f(out[s_name].get("equity_usd"), _f(s_doc.get("equity_usd"), 100_000.0)), 1.0)
+                            _churn_warn = _daily_fee_burn > max(0.05, _daily_carry)
+                            out[s_name].setdefault("daily_carry_usd", round(_daily_carry, 4))
+                            out[s_name].setdefault("daily_fee_burn_usd", round(_daily_fee_burn, 4))
+                            out[s_name].setdefault(
+                                "fee_to_carry_ratio",
+                                round(_daily_fee_burn / max(_daily_carry, 0.01), 4) if _daily_carry > 0.01 else None,
+                            )
+                            out[s_name].setdefault("fee_churn_warning", bool(_churn_warn))
+                            out[s_name].setdefault(
+                                "churn_fee_drag_apr_pct",
+                                round((_daily_fee_burn * 365.0 / _eq_basis) * 100.0, 4),
+                            )
+            except Exception:
+                pass
         if "cusum_z_returns" not in out[s_name]:
             out[s_name]["cusum_z_returns"] = extract_ticks_parquet_z_returns(t_path)
     return out
@@ -2361,7 +2448,7 @@ def _compute_sleeve_hard_cap(
         b_info_cap = sleeves.get("boros_paper") or {}
         b_closed_cap = _int_safe(b_info_cap.get("closed_pairs_count", b_info_cap.get("closed_trades_count")), 0)
         b_eq_cap = _f(b_info_cap.get("equity_usd"), 0.0)
-        b_start_cap = _sleeve_health_baseline_equity_usd(
+        b_start_cap = _sleeve_graduation_baseline_equity_usd(
             b_info_cap, _f(b_info_cap.get("starting_capital_usd"), 0.0)
         )
         b_full_proven_cap = (
@@ -3683,7 +3770,10 @@ def estimate_sleeve_expected_apr_pct(
         return blended_ys
     s_info = sleeves.get(k_name) or {}
     if s_info.get("apr_pct") is not None:
-        return max(-25.0, _f(s_info.get("apr_pct")))
+        raw_s_apr = _f(s_info.get("apr_pct"))
+        if bool(s_info.get("fee_churn_warning", False)):
+            raw_s_apr -= max(0.0, _f(s_info.get("churn_fee_drag_apr_pct"), 0.0))
+        return round(max(-25.0, raw_s_apr), 3)
 
     dep = max(0.0, min(1.0, _f(s_info.get("deployed_frac"), 0.0)))
     pos_c = int(_f(s_info.get("positions_count"), 0.0))
@@ -3695,8 +3785,7 @@ def estimate_sleeve_expected_apr_pct(
     # Bayesian-shrunk realized APR from tick history (XSec sleeves with >=24h positive alpha
     # use a 3-day shrinkage half-life and +75% cap so proven high-Sharpe sleeves outrank passive reserves)
     shrunk_realized_apr: float | None = None
-    rets = [float(r) for r in (s_info.get("returns") or []) if isinstance(r, (int, float)) and math.isfinite(float(r))]
-    dts_raw = s_info.get("returns_dt_hours")
+    rets, dts_raw = _select_payback_return_series(s_info)
     half_life_h = max(24.0, float(cfg.event_sleeve_shrinkage_half_life_days) * 24.0)
     is_xsec_s = k_name in _XSEC_ALPHA_SLEEVES
     if len(rets) >= 3:
@@ -3751,6 +3840,40 @@ _PAYBACK_EXEMPT_RESERVE_SLEEVES: frozenset[str] = frozenset(
 )
 
 
+def _select_payback_return_series(s_info: dict[str, Any]) -> tuple[list[float], list[float] | None]:
+    """Select return series for payback APR & maturity estimation without post-deploy amnesia on profitable sleeves.
+
+    Epoch slicing protects upgraded sleeves from legacy pre-upgrade losses, but when an ALREADY-profitable
+    sleeve (``equity_usd >= starting_capital_usd * 1.001``) gets a minor config deploy, its brand-new
+    epoch (<72h) would otherwise collapse ``obs_days`` to <1d and discount its LCB APR down to Tier-0.
+    """
+    rets = [float(r) for r in (s_info.get("returns") or []) if isinstance(r, (int, float)) and math.isfinite(float(r))]
+    raw_dts = s_info.get("returns_dt_hours")
+    dts = [float(d) for d in raw_dts] if isinstance(raw_dts, list) and len(raw_dts) == len(rets) else None
+    full_raw = s_info.get("full_returns")
+    if isinstance(full_raw, list) and len(full_raw) > len(rets):
+        full_rets = [float(r) for r in full_raw if isinstance(r, (int, float)) and math.isfinite(float(r))]
+        full_dts_raw = s_info.get("full_returns_dt_hours")
+        full_dts = (
+            [float(d) for d in full_dts_raw]
+            if isinstance(full_dts_raw, list) and len(full_dts_raw) == len(full_rets)
+            else None
+        )
+        ep_h = sum(max(0.05, _f(d, 1.0)) for d in dts) if dts is not None else float(len(rets)) * 4.0
+        full_h = sum(max(0.05, _f(d, 1.0)) for d in full_dts) if full_dts is not None else float(len(full_rets)) * 4.0
+        st_cap = _f(s_info.get("starting_capital_usd"), 0.0)
+        cur_eq = _f(s_info.get("equity_usd"), 0.0)
+        if (
+            ep_h < 72.0
+            and full_h >= ep_h + 12.0
+            and st_cap > 0.0
+            and cur_eq >= st_cap * 1.001
+            and sum(rets) >= -0.005
+        ):
+            return full_rets, full_dts
+    return rets, dts
+
+
 def estimate_sleeve_obs_days_and_vol_pct(
     k_name: str,
     sleeves: dict[str, dict[str, Any]],
@@ -3765,13 +3888,7 @@ def estimate_sleeve_obs_days_and_vol_pct(
     dr = s_info.get("daily_returns")
     if isinstance(dr, (dict, list, tuple)) and len(dr) > 0:
         obs_candidates.append(float(len(dr)))
-    rets = [
-        float(r)
-        for r in (s_info.get("returns") or [])
-        if isinstance(r, (int, float)) and math.isfinite(float(r))
-    ]
-    dts_raw = s_info.get("returns_dt_hours")
-    dts = list(dts_raw) if isinstance(dts_raw, list) and len(dts_raw) == len(rets) else None
+    rets, dts = _select_payback_return_series(s_info)
     if rets:
         if dts is not None:
             tot_h = sum(max(0.05, _f(d, 1.0)) for d in dts)
@@ -4043,14 +4160,14 @@ def compute_autopilot_target_weights(
         if name == "boros_paper" and cfg.boros_min_closed_trades > 0:
             b_closed = _int_safe(info.get("closed_pairs_count", info.get("closed_trades_count")), 0)
             b_eq_v = _f(info.get("equity_usd"), 0.0)
-            b_start_v = _sleeve_health_baseline_equity_usd(info, _f(info.get("starting_capital_usd"), 0.0))
+            b_start_v = _sleeve_graduation_baseline_equity_usd(info, _f(info.get("starting_capital_usd"), 0.0))
             b_full_proven = b_closed >= cfg.boros_min_closed_trades and (b_start_v <= 0.0 or b_eq_v > b_start_v)
             if not b_full_proven and not _is_boros_sandbox_eligible(info, cfg):
                 continue
         if name == "hip3_paper" and cfg.hip3_min_closed_trades > 0:
             h3_closed = _int_safe(info.get("closed_pairs_count", info.get("closed_trades_count")), 0)
             h3_eq_v = _f(info.get("equity_usd"), 0.0)
-            h3_start_v = _sleeve_health_baseline_equity_usd(info, _f(info.get("starting_capital_usd"), 0.0))
+            h3_start_v = _sleeve_graduation_baseline_equity_usd(info, _f(info.get("starting_capital_usd"), 0.0))
             if h3_closed < cfg.hip3_min_closed_trades or (h3_start_v > 0.0 and h3_eq_v <= h3_start_v):
                 continue
         if name == "promoted_alpha_pool_paper":
@@ -7579,7 +7696,12 @@ def run_autopilot_tick(
             planned_exec_weights.get(dk, 0.0) > actual_weights.get(dk, 0.0) + 0.005
             for dk in _alpha_sleeve_keys
         )
-        if has_blocked_alpha_dest:
+        has_fee_churn_donor = any(
+            bool((sleeves.get(sk) or {}).get("fee_churn_warning", False))
+            and max(0.0, _f(actual_weights.get(sk), 0.0)) > max(0.0, _f(planned_exec_weights.get(sk), 0.0)) + 0.005
+            for sk in _alpha_sleeve_keys
+        )
+        if has_blocked_alpha_dest or has_fee_churn_donor:
             for sk in _alpha_sleeve_keys:
                 act_sk = max(0.0, _f(actual_weights.get(sk), 0.0))
                 tgt_sk = max(0.0, _f(planned_exec_weights.get(sk), 0.0))
@@ -7595,6 +7717,7 @@ def run_autopilot_tick(
                     _int_safe(s_inf_dr.get("positions_count"), 0) == 0
                     and _f(s_inf_dr.get("deployed_frac"), 0.0) <= 1e-6
                 )
+                fee_churn_dr = bool(s_inf_dr.get("fee_churn_warning", False))
                 is_degraded_donor = (
                     tgt_sk <= 1e-6
                     or _f(_tick_hard_caps.get(sk), 1.0) <= 1e-6
@@ -7603,6 +7726,7 @@ def run_autopilot_tick(
                     or sk in bleeding_scaleup_blocks
                     or underwater_dr
                     or flat_idle_dr
+                    or fee_churn_dr
                 )
                 if is_degraded_donor:
                     derisk_blocked_payback_donors.add(sk)
@@ -8100,9 +8224,9 @@ def run_autopilot_tick(
                 ],
             )
     elif not nav_guard_triggered and not is_initial:
-        # Unwind any zero-target residual dust sleeves (including 6% step-clamped residuals when dust threshold >= 7.5%)
-        # in a single step, bypassing deadband/cooldown/partial-unwind caps while respecting 96h HLP lockup.
-        dust_thresh = eff_dust_unwind_threshold
+        # Unwind genuine zero-target residual dust sleeves (including <=8% zero-capped/underwater/flat residuals)
+        # in a single step while NEVER ping-pong liquidating a healthy active sleeve with open positions (e.g. hip3)
+        # that was recently bought or sits at >2.5% weight during a skipped/cooldown tick.
         dust_keys: list[tuple[str, float]] = []
         for dk, dv in list(alloc_usd.items()):
             dv_f = max(0.0, _f(dv))
@@ -8112,7 +8236,32 @@ def run_autopilot_tick(
                 continue
             tgt_d = _f(target_weights.get(dk), 0.0)
             act_d = dv_f / max(gross_before_rebal, 1.0)
-            if tgt_d <= 1e-6 and 0.001 < act_d < dust_thresh:
+            if tgt_d > 1e-6 or act_d <= 0.001:
+                continue
+            s_inf_dk = sleeves.get(dk) or {}
+            is_zero_capped_dk = (
+                _f(_tick_hard_caps.get(dk), 1.0) <= 1e-6
+                or dk in quarantined_sleeves_set
+                or dk in zero_cap_breach_sleeves
+            )
+            if (
+                not is_zero_capped_dk
+                and hours_since_last_rebal is not None
+                and hours_since_last_rebal < 12.0
+                and _f(_prev_deltas_guard.get(dk), 0.0) >= 0.005
+            ):
+                continue
+            base_eq_dk = _sleeve_health_baseline_equity_usd(
+                s_inf_dk, _f(s_inf_dk.get("starting_capital_usd"), 0.0)
+            )
+            underwater_dk = base_eq_dk > 0.0 and _f(s_inf_dk.get("equity_usd"), base_eq_dk) < base_eq_dk * 0.999
+            flat_dk = _int_safe(s_inf_dk.get("positions_count"), 0) == 0
+            eff_offcycle_dust_thresh = (
+                eff_dust_unwind_threshold
+                if (is_zero_capped_dk or underwater_dk or flat_dk)
+                else min(eff_dust_unwind_threshold, 0.025)
+            )
+            if act_d < eff_offcycle_dust_thresh:
                 dust_keys.append((dk, dv_f))
         if dust_keys:
             hlp_apr_t = _f((sleeves.get("hlp_savings_reserve") or {}).get("apr_pct"), cfg.default_hlp_apr_pct)
@@ -8911,8 +9060,27 @@ def run_autopilot_tick(
         _f(state.get("cum_rebalance_cost_usd"), 0.0) + tick_nav_rebal_cost,
         4,
     )
+    hist_tail_sweep_cost = 0.0
+    if ticks_path.is_file():
+        try:
+            _tdf_ts = pd.read_parquet(ticks_path)
+            if len(_tdf_ts) >= 2 and "rebalance_cost_usd" in _tdf_ts.columns and "rebalanced" in _tdf_ts.columns:
+                _sub_ts = _tdf_ts.iloc[1:]
+                _reb_mask = _sub_ts["rebalanced"].fillna(False).astype(bool)
+                _non_reb = _sub_ts[~_reb_mask]
+                if not _non_reb.empty:
+                    _nr_reb = pd.to_numeric(_non_reb["rebalance_cost_usd"], errors="coerce").fillna(0.0).abs()
+                    _nr_ov = (
+                        pd.to_numeric(_non_reb["overlay_rebal_cost_usd"], errors="coerce").fillna(0.0).abs()
+                        if "overlay_rebal_cost_usd" in _non_reb.columns
+                        else 0.0
+                    )
+                    hist_tail_sweep_cost = float(np.maximum(0.0, _nr_reb - _nr_ov).sum())
+        except Exception:
+            hist_tail_sweep_cost = 0.0
+    cur_tail_sweep_cost = tick_nav_rebal_cost if (not is_initial and not should_rebalance) else 0.0
     reconstructed_cum_rebal_cost = round(
-        hist_bootstrap_cost + hist_rebal_sum + eff_cum_pa_rebal_cost,
+        hist_bootstrap_cost + hist_rebal_sum + eff_cum_pa_rebal_cost + hist_tail_sweep_cost + cur_tail_sweep_cost,
         4,
     )
     rebal_cost_reconciliation_adj_usd = round(
