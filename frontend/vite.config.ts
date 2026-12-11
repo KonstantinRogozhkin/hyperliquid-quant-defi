@@ -25,8 +25,13 @@ export default defineConfig({
           if (id.includes("/src/strategyGuides.ts")) {
             return "strategy-guides";
           }
-          if (id.includes("/src/glossary.ts")) {
-            return "glossary";
+          // Only the long tooltip texts are split out (fetched lazily per language by i18n.tsx); the small
+          // label map in glossary.ts stays in the entry chunk because first-screen headings need it.
+          if (id.includes("/src/glossaryTipsEn.ts")) {
+            return "glossary-tips-en";
+          }
+          if (id.includes("/src/glossaryTipsRu.ts")) {
+            return "glossary-tips-ru";
           }
           return undefined;
         },

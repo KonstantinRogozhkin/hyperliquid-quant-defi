@@ -3271,3 +3271,79 @@ describe("Wave 4 UI-01..UI-04 regressions", () => {
     );
   });
 });
+
+describe("P0.4 scoped data loading", () => {
+  type FetchSpy = { mock: { calls: unknown[][] } };
+  const fetchedUrls = (spy: FetchSpy): string[] =>
+    spy.mock.calls.map(([input]) => {
+      const req = input as RequestInfo | URL;
+      return typeof req === "string" ? req : req instanceof URL ? req.toString() : req.url;
+    });
+  const overviewCalls = (spy: FetchSpy) => fetchedUrls(spy).filter((u) => u.startsWith("/api/v1/overview"));
+  const analyticsCalls = (spy: FetchSpy) => fetchedUrls(spy).filter((u) => u.startsWith("/api/v1/analytics"));
+
+  it("loads the Home ?include= subset, skips /api/v1/analytics on workspaces that never render it, and refetches on demand", async () => {
+    const fetchSpy = mockFetch(makeOverview());
+    const user = userEvent.setup();
+    render(<App />);
+    expect(await screen.findByTestId("home-workspace")).toBeInTheDocument();
+
+    await waitFor(() => expect(analyticsCalls(fetchSpy)).toHaveLength(1));
+    const homeCalls = overviewCalls(fetchSpy);
+    expect(homeCalls).toHaveLength(1);
+    expect(homeCalls[0]).toMatch(/^\/api\/v1\/overview\?include=/);
+    expect(homeCalls[0]).toContain("payback");
+    expect(homeCalls[0]).toContain("worker_status");
+
+    // Market Radar needs the full overview (fetched right away) but no analytics.
+    await openRadarSpreads(user);
+    expect(await screen.findByTestId("market-radar-workspace")).toBeInTheDocument();
+    await waitFor(() => expect(overviewCalls(fetchSpy)).toContain("/api/v1/overview"));
+    await user.click(screen.getByRole("button", { name: "Refresh" }));
+    await waitFor(() => expect(overviewCalls(fetchSpy).filter((u) => u === "/api/v1/overview")).toHaveLength(2));
+    expect(analyticsCalls(fetchSpy)).toHaveLength(1);
+
+    // Opening an analytics workspace refreshes analytics immediately instead of waiting for the next poll.
+    await openFund(user);
+    expect(await screen.findByTestId("portfolio-workspace")).toBeInTheDocument();
+    await waitFor(() => expect(analyticsCalls(fetchSpy)).toHaveLength(2));
+  });
+
+  it("deep-linking to a non-analytics workspace fetches only the full overview", async () => {
+    window.history.replaceState(null, "", "/strategies/pipeline");
+    const fetchSpy = mockFetch(makeOverview());
+    render(<App />);
+    await screen.findByText("Hyperliquid Quant DeFi · Live Desk");
+    await waitFor(() => expect(overviewCalls(fetchSpy)).toEqual(["/api/v1/overview"]));
+    expect(analyticsCalls(fetchSpy)).toHaveLength(0);
+  });
+
+  it("never renders a non-Home workspace with the Home subset while the full overview is in flight", async () => {
+    let resolveFull!: (res: Response) => void;
+    const fullDeferred = new Promise<Response>((resolve) => {
+      resolveFull = resolve;
+    });
+    const json = (body: unknown) =>
+      new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
+    vi.spyOn(globalThis, "fetch").mockImplementation((input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url === "/api/v1/overview") return fullDeferred;
+      if (url.startsWith("/api/v1/overview?include=")) return Promise.resolve(json(makeOverview()));
+      if (url.includes("/api/v1/analytics")) return Promise.resolve(json({ leaderboard: [], curves: {} }));
+      return Promise.resolve(json({ service: "hl-frontend", sha: BASE_SHA, built_at: "" }));
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    expect(await screen.findByTestId("home-workspace")).toBeInTheDocument();
+
+    await openFund(user);
+    expect(screen.getByTestId("boot-skeleton")).toBeInTheDocument();
+    expect(screen.queryByTestId("portfolio-workspace")).not.toBeInTheDocument();
+
+    await act(async () => {
+      resolveFull(json(makeOverview()));
+    });
+    expect(await screen.findByTestId("portfolio-workspace")).toBeInTheDocument();
+    expect(screen.queryByTestId("boot-skeleton")).not.toBeInTheDocument();
+  });
+});
