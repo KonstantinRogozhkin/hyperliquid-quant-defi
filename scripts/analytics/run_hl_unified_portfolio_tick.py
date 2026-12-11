@@ -1541,7 +1541,7 @@ def _extract_counterfactual_series(
             if isinstance(cf_row, Mapping):
                 vals = [_opt_finite_float(cf_row.get(k)) for k in keys]
                 if all(v is not None for v in vals):
-                    for k, v in zip(keys, vals):
+                    for k, v in zip(keys, vals, strict=True):
                         assert v is not None
                         out[k].append(v)
         if min(len(v) for v in out.values()) > 0:

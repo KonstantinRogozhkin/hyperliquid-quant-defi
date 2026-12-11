@@ -367,7 +367,7 @@ def test_tier4_s2_go_live_gate_14d_progression_and_hard_breach_bypass(
     sa_hist: list[float] = []
     ma_hist: list[float] = []
     cur_t = t_gate
-    for step in range(6):
+    for _step in range(6):
         res_step = ap.run_autopilot_tick(
             data_root=e2e_data_root,
             cfg=cfg,

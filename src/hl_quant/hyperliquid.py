@@ -438,7 +438,7 @@ def collect_snapshot(
     if len(universe) != len(ctxs):
         raise HyperliquidError("metaAndAssetCtxs universe/context length mismatch")
     wanted = set(coin_list)
-    for asset, ctx in zip(universe, ctxs):
+    for asset, ctx in zip(universe, ctxs, strict=True):
         if asset.get("name") not in wanted:
             continue
         impact_bid, impact_ask = _impact_pxs(ctx.get("impactPxs"))
@@ -501,7 +501,7 @@ def collect_snapshot(
             raise HyperliquidError(f"l2Book returned coin {book['coin']!r} for {coin!r}")
         if not isinstance(book["levels"], list) or len(book["levels"]) != 2:
             raise HyperliquidError(f"l2Book levels shape changed for {coin!r}")
-        for side_name, levels in zip(("bid", "ask"), book["levels"]):
+        for side_name, levels in zip(("bid", "ask"), book["levels"], strict=True):
             for depth, level in enumerate(levels):
                 _require_keys(level, {"px", "sz", "n"}, "l2Book.level")
                 tables["l2"].append(

@@ -46,7 +46,7 @@ def pytest_runtest_makereport(item: pytest.Item, call: pytest.CallInfo[Any]) -> 
     outcome = yield
     rep = outcome.get_result()
     if rep.when == "call":
-        setattr(item, "_call_failed", rep.failed)
+        item._call_failed = rep.failed
 
 
 @pytest.fixture(scope="session", autouse=True)

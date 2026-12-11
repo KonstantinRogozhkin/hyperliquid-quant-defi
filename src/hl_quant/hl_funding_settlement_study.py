@@ -1195,6 +1195,7 @@ def format_settlement_study_markdown(stats_df: pd.DataFrame, meta: dict[str, Any
             zip(
                 common_idx,
                 benjamini_hochberg([conservative_holdout_p_value(hld.loc[k]) for k in common_idx], SETTLEMENT_FDR_Q),
+                strict=True,
             )
         )
     for b_name, strat in common_idx:
@@ -1275,6 +1276,7 @@ def format_settlement_study_telegram_rich_html(stats_df: pd.DataFrame, meta: dic
                 zip(
                     common_idx,
                     benjamini_hochberg([conservative_holdout_p_value(hld.loc[k]) for k in common_idx], SETTLEMENT_FDR_Q),
+                    strict=True,
                 )
             )
         top_h = hld.sort_values("mean_gross_bps", ascending=False).head(6)

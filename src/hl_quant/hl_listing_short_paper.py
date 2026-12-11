@@ -592,7 +592,7 @@ def _fetch_universe_and_marks(client: httpx.Client, info_url: str) -> tuple[list
     meta, ctxs = payload[0], payload[1]
     universe = list(meta.get("universe") or [])
     marks: dict[str, float] = {}
-    for asset, ctx in zip(universe, ctxs or []):
+    for asset, ctx in zip(universe, ctxs or [], strict=False):
         px = _f((ctx or {}).get("markPx"))
         if px > 0.0:
             marks[str(asset.get("name"))] = px

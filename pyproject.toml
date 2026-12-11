@@ -55,7 +55,28 @@ line-length = 120
 extend-exclude = [".neira", "data", "frontend", "docs"]
 
 [tool.ruff.lint]
-select = ["E9", "E402", "F401", "F811", "F821", "F841"]
+select = ["E9", "E402", "F401", "F811", "F821", "F841", "B"]
+
+[tool.ruff.lint.flake8-bugbear]
+# CLI option factories and frozen (immutable) dataclasses are safe as argument defaults.
+extend-immutable-calls = [
+  "typer.Option",
+  "typer.Argument",
+  "hl_quant.alpha.mm.quoting.ASParams",
+  "hl_quant.risk.violations.RiskLimits",
+  "hl_quant.hl_testnet_executor.RiskLimits",
+  "hl_quant.funding_arb.Costs",
+]
 
 [tool.ruff.lint.per-file-ignores]
 "tests/*.py" = ["E402"]
+# B023: every closure flagged in these legacy monoliths was audited (2026-12-11) and is invoked
+# synchronously inside the same loop iteration (min(key=...), local helpers), so late binding
+# cannot leak a stale loop value. Keep B023 active everywhere else; remove entries as modules split.
+"src/hl_quant/hl_cex_dex_paper.py" = ["B023"]
+"src/hl_quant/hl_cross_dex_paper.py" = ["B023"]
+"src/hl_quant/hl_hip3_paper.py" = ["B023"]
+"src/hl_quant/hl_hyperevm_defi.py" = ["B023"]
+"src/hl_quant/hl_mm_avellaneda_stoikov.py" = ["B023"]
+"src/hl_quant/hl_telemetry_diagnostics.py" = ["B023"]
+"src/hl_quant/hl_testnet_executor.py" = ["B023"]

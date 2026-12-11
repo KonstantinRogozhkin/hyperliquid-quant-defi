@@ -279,7 +279,7 @@ def fetch_mm_funding_apr_by_coin(
                 if isinstance(body, list) and len(body) >= 2 and isinstance(body[0], dict) and isinstance(body[1], list):
                     universe = body[0].get("universe") or []
                     ctxs = body[1]
-                    for u_row, ctx in zip(universe, ctxs):
+                    for u_row, ctx in zip(universe, ctxs, strict=False):
                         if not isinstance(u_row, dict) or not isinstance(ctx, dict):
                             continue
                         name = str(u_row.get("name") or "").strip()

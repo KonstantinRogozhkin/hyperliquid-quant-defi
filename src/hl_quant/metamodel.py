@@ -205,7 +205,7 @@ def build_metamodel(
 
     weight_vecs = fit_combiner_weights(dev_sel)
     weights_by_method = {
-        method: {name: float(w) for name, w in zip(selected, vec)}
+        method: {name: float(w) for name, w in zip(selected, vec, strict=True)}
         for method, vec in weight_vecs.items()
     }
 

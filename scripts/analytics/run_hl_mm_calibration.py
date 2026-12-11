@@ -213,7 +213,7 @@ def _fit_coin_tkan_model(l2_c: pd.DataFrame, coin: str = "") -> dict | None:
         else:
             warmup_pairs = [
                 [round(float(p), 6), round(float(r), 6)]
-                for p, r in zip(ho_preds[-50:], ho_real[-50:])
+                for p, r in zip(ho_preds[-50:], ho_real[-50:], strict=False)
                 if np.isfinite(p) and np.isfinite(r)
             ]
     meta = fc.fit(X, y_fwd, feature_names=names)

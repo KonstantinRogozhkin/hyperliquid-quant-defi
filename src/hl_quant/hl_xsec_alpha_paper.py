@@ -1655,7 +1655,7 @@ def _parse_meta_and_asset_ctxs(body: Any) -> dict[str, dict[str, Any]]:
     universe = body[0].get("universe") or []
     ctxs = body[1]
     live_ctxs: dict[str, dict[str, Any]] = {}
-    for u_row, ctx in zip(universe, ctxs):
+    for u_row, ctx in zip(universe, ctxs, strict=False):
         if not isinstance(u_row, dict) or not isinstance(ctx, dict):
             continue
         if u_row.get("isDelisted"):

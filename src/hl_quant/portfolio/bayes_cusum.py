@@ -353,7 +353,7 @@ def extract_ticks_parquet_sharpe_stats(
                     pnls = pd.to_numeric(sub_t[pnl_col], errors="coerce").tolist()
                     ntls = pd.to_numeric(sub_t[ntl_col], errors="coerce").tolist() if ntl_col else [base_cap] * len(pnls)
                     cand_r: list[float] = []
-                    for p_v, d_v in zip(pnls, ntls):
+                    for p_v, d_v in zip(pnls, ntls, strict=True):
                         denom = float(d_v) if (_is_finite_number(d_v) and float(d_v) > 0.0) else base_cap
                         if _is_finite_number(p_v) and denom > 0.0:
                             cand_r.append(float(p_v) / denom)

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from itertools import pairwise
 import json
 import math
 from pathlib import Path
@@ -67,14 +68,14 @@ def test_survival_curve_monotonicity_and_bounds(history: list[float]) -> None:
     probs = [res.survival_by_horizon_h[h] for h in HORIZONS_H]
     for p in probs:
         assert 0.0 <= p <= 1.0
-    for earlier, later in zip(probs, probs[1:]):
+    for earlier, later in pairwise(probs):
         assert earlier >= later - 1e-12
 
     # Continuous survival_at() must also remain monotonically non-increasing across sub-steps & tails
     probe_hours = [0.0, 0.5, 1.0, 2.5, 4.0, 8.0, 16.0, 24.0, 48.0, 72.0, 120.0, 240.0]
     probe_vals = [res.survival_at(h) for h in probe_hours]
     assert probe_vals[0] == pytest.approx(1.0)
-    for a, b in zip(probe_vals, probe_vals[1:]):
+    for a, b in pairwise(probe_vals):
         assert 0.0 <= b <= a + 1e-12
 
     # Serialization round-trip sanity
@@ -677,7 +678,7 @@ def test_oos_gate_ablation_sequential_multi_gate_no_double_counting() -> None:
     # - 25 baseline passed signals (+10 bps)
     # - 20 signals blocked ONLY by `gate_a` (-14 bps -> gate_a is genuinely VALUABLE!)
     # - 35 signals blocked by BOTH `gate_a` AND `gate_b` (+40 bps -> relaxing either alone does NOT admit them!)
-    for i in range(40):
+    for _ in range(40):
         ts = base_ts + idx * 3_600_000
         records.append(_make_synthetic_record(idx, ts_ms=ts, passed=True, failed_gates=[], pnl_24h_bps=10.0))
         idx += 1
@@ -694,7 +695,7 @@ def test_oos_gate_ablation_sequential_multi_gate_no_double_counting() -> None:
             _make_synthetic_record(idx, ts_ms=ts, passed=False, failed_gates=["gate_a"], pnl_24h_bps=-14.0 - (i % 3))
         )
         idx += 1
-    for i in range(35):
+    for _ in range(35):
         ts = base_ts + idx * 3_600_000
         records.append(
             _make_synthetic_record(

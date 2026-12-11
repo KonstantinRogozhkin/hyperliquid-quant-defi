@@ -786,7 +786,7 @@ def _walk_boros_l2_side(
         return None
     filled = 0.0
     weighted = 0.0
-    for ia_raw, sz_raw in zip(ia_list, sz_list):
+    for ia_raw, sz_raw in zip(ia_list, sz_list, strict=False):
         ia_v = _f(ia_raw, math.nan)
         sz_v = _f(sz_raw, math.nan)
         if not (math.isfinite(ia_v) and math.isfinite(sz_v)) or sz_v <= 0.0:
