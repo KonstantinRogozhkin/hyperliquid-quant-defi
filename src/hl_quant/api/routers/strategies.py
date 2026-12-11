@@ -1,0 +1,126 @@
+"""Strategy detail, CSV export, updates feed and activity log.
+
+``/api/v1/strategies/{strategy_id}`` (+ ``/export.csv``), ``/updates``, ``/activity``.
+
+Part of the ``create_app()`` split; see ``hl_quant.api.routers`` for the shared conventions.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+from typing import Any
+
+from fastapi import APIRouter, HTTPException, Query, Response
+
+from hl_quant.api.context import ApiContext
+
+
+def register_strategies_routes(router: APIRouter, ctx: ApiContext) -> None:
+    """Register the ``strategies`` routes on ``router`` (handlers moved verbatim from ``create_app``)."""
+    api = ctx.api
+    _cached_subroute = ctx.cached_subroute
+    build_payload = ctx.build_payload
+    resolved_data_root = ctx.data_root
+
+    @router.get("/api/v1/strategies/{strategy_id}")
+    def strategy_detail(strategy_id: str, response: Response) -> dict[str, Any]:
+        from hl_quant.hl_strategy_updates import (
+            STRATEGY_ID_ALIASES,
+            STRATEGY_MANDATES,
+            build_strategy_detail_payload,
+        )
+
+        api._no_store(response)
+        if len(strategy_id) > 64:
+            raise HTTPException(status_code=404, detail=f"Unknown strategy: {strategy_id}")
+        resolved_id = api._resolve_strategy_route_id(strategy_id, STRATEGY_ID_ALIASES)
+        if resolved_id not in api.STRATEGY_NAMES and resolved_id not in STRATEGY_MANDATES:
+            raise HTTPException(status_code=404, detail=f"Unknown strategy: {strategy_id}")
+        payload = _cached_subroute(
+            f"strategy_detail:{resolved_id}",
+            lambda: build_strategy_detail_payload(resolved_data_root, resolved_id),
+        )
+        if payload is None:
+            raise HTTPException(status_code=404, detail=f"Unknown strategy: {strategy_id}")
+        return payload
+
+    @router.get("/api/v1/strategies/{strategy_id}/export.csv")
+    def strategy_export_csv(strategy_id: str) -> Response:
+        from hl_quant.hl_strategy_updates import (
+            STRATEGY_ID_ALIASES,
+            STRATEGY_MANDATES,
+            render_strategy_csv,
+        )
+
+        if len(strategy_id) > 64:
+            raise HTTPException(status_code=404, detail=f"Unknown strategy: {strategy_id}")
+        resolved_id = api._resolve_strategy_route_id(strategy_id, STRATEGY_ID_ALIASES)
+        if resolved_id not in api.STRATEGY_NAMES and resolved_id not in STRATEGY_MANDATES:
+            raise HTTPException(status_code=404, detail=f"Unknown strategy: {strategy_id}")
+        csv_res = _cached_subroute(
+            f"strategy_csv:{resolved_id}",
+            lambda: render_strategy_csv(resolved_data_root, resolved_id),
+        )
+        if csv_res is None:
+            raise HTTPException(status_code=404, detail=f"Unknown strategy: {strategy_id}")
+        safe_fname = re.sub(r"[^A-Za-z0-9_.-]", "_", resolved_id)
+        return Response(
+            content=str(csv_res),
+            media_type="text/csv; charset=utf-8",
+            headers={
+                "Content-Disposition": f'attachment; filename="{safe_fname}.csv"',
+                "Cache-Control": "no-store",
+            },
+        )
+
+    @router.get("/api/v1/updates")
+    def strategy_updates(
+        response: Response,
+        strategy_id: str | None = None,
+        limit: int = Query(default=50, ge=1),
+    ) -> dict[str, Any]:
+        from hl_quant.hl_strategy_updates import (
+            STRATEGY_ID_ALIASES,
+            STRATEGY_MANDATES,
+            build_strategy_updates_feed,
+        )
+
+        api._no_store(response)
+        eff_lim = min(int(limit), 200)
+        raw_sid = (strategy_id or "").strip()[:64] or None
+        if raw_sid is not None:
+            resolved_sid = api._resolve_strategy_route_id(raw_sid, STRATEGY_ID_ALIASES)
+            eff_sid = resolved_sid if (resolved_sid in api.STRATEGY_NAMES or resolved_sid in STRATEGY_MANDATES) else "__unknown__"
+        else:
+            eff_sid = None
+        return _cached_subroute(
+            f"updates:{eff_sid or 'all'}:{eff_lim}",
+            lambda: {"updates": build_strategy_updates_feed(resolved_data_root, strategy_id=eff_sid, limit=eff_lim)},
+        )
+
+    @router.get("/api/v1/activity")
+    def activity_log(response: Response, limit: int = Query(default=500, ge=1)) -> dict[str, Any]:
+        """Unified chronological feed of every recorded system action (Live Desk "Activity Log")."""
+        from hl_quant.hl_activity_log import MAX_LIMIT, build_activity_log_payload
+
+        api._no_store(response)
+        eff_lim = min(int(limit), MAX_LIMIT)
+        expose_addr = os.environ.get("HL_EXPOSE_ACCOUNT_ADDRESS", "").strip().lower() in {"1", "true", "yes", "on"}
+
+        def _build_activity() -> dict[str, Any]:
+            payload = build_activity_log_payload(
+                resolved_data_root,
+                tail_fn=lambda path, n: api._tail_jsonl_lines(path, max_lines=n),
+                limit=eff_lim,
+                build_info=dict(build_payload),
+            )
+            # Titles/details may quote raw exchange or job errors: apply the same error-text redaction
+            # (bot tokens, 64-hex keys, EVM addresses) that ``sanitize_json`` applies to error keys.
+            for ev in payload["events"]:
+                for key in ("title_en", "title_ru", "detail_en", "detail_ru"):
+                    if isinstance(ev.get(key), str):
+                        ev[key] = api._redact_error_text(ev[key], expose_addr=expose_addr)
+            return payload
+
+        return _cached_subroute(f"activity:{eff_lim}", _build_activity)
