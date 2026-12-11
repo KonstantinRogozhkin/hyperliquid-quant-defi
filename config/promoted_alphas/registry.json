@@ -1,5 +1,5 @@
 {
-  "last_replenished_date_utc": "2026-12-10",
+  "last_replenished_date_utc": "2026-12-11",
   "models": [
     {
       "code_sha256": "002b9bc98e3d55fd0ad141d84224e95dcffd02115f1340e8dff3cae603320514",
@@ -16,6 +16,26 @@
       "name": "resmom_trend_pullback_continuation_v3",
       "promoted_at_utc": "2026-12-10T02:32:50Z",
       "public_id": "hl_dad9f373",
+      "stage_verified": "forward_1d_passed",
+      "status": "active",
+      "tier": "shadow",
+      "venue_mode": "hl_single_venue"
+    },
+    {
+      "code_sha256": "db4d5eb9fa0fb225bf4f02c0ce066e42cde93ccebeff3e6e5df6348c2ebffe07",
+      "direction": "basis_microstructure",
+      "metrics": {
+        "btc_corr": 0.0317,
+        "fwd_1d_return": 0.0031,
+        "fwd_1d_sharpe": 19.2756,
+        "novelty_deg": 64.51,
+        "oou_stressed_sharpe": 3.5968,
+        "t0_lag1h_sharpe": 2.5649,
+        "t0_stressed_sharpe": 2.4627
+      },
+      "name": "zscore_mean_reversion_parkinson_ema72_v8",
+      "promoted_at_utc": "2026-12-11T02:50:29Z",
+      "public_id": "hl_a39ecdf6",
       "stage_verified": "forward_1d_passed",
       "status": "active",
       "tier": "shadow",
@@ -497,7 +517,7 @@
       "promoted_at_utc": "2026-12-10T08:39:20Z",
       "public_id": "hl_8da6ee74",
       "stage_verified": "forward_1d_passed",
-      "status": "active",
+      "status": "retired",
       "tier": "shadow",
       "venue_mode": "hl_single_venue"
     },
@@ -542,5 +562,5 @@
     "total_eval_budget_seconds": 180.0
   },
   "schema": "hl_promoted_alpha_registry_v1",
-  "updated_at_utc": "2026-12-10T21:15:11Z"
+  "updated_at_utc": "2026-12-11T09:15:11Z"
 }
