@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import json
-import os
 from pathlib import Path
 import sys
 
@@ -17,21 +16,9 @@ if str(SRC) not in sys.path:
 
 from hl_quant import hl_boros_paper as bp  # noqa: E402
 from hl_quant import paper_tracker as pt  # noqa: E402
+from hl_quant.common.dotenv import load_dotenv as _load_dotenv  # noqa: E402
 
 app = typer.Typer(add_completion=False, help=__doc__)
-
-
-def _load_dotenv(path: Path) -> None:
-    if not path.is_file():
-        return
-    for raw in path.read_text().splitlines():
-        line = raw.strip()
-        if not line or line.startswith("#") or "=" not in line:
-            continue
-        k, v = line.split("=", 1)
-        k = k.strip()
-        if k and not os.environ.get(k):
-            os.environ[k] = v.strip().strip('"').strip("'")
 
 
 def _write_text_atomic(path: Path, text: str) -> None:

@@ -19,6 +19,8 @@ from typing import Any
 
 import httpx
 
+from hl_quant.common.dotenv import dotenv_disabled
+
 _TAG_RE = re.compile(r"<[^>]+>")
 _H1_RE = re.compile(r"<h1[^>]*>(.*?)</h1>", re.IGNORECASE | re.DOTALL)
 _P_RE = re.compile(r"<p[^>]*>(.*?)</p>", re.IGNORECASE | re.DOTALL)
@@ -312,7 +314,8 @@ def parse_rich_html_report(rich_html: str) -> ParsedRichReport:
 
 def _read_env_map(env_paths: tuple[Path, ...] = ()) -> dict[str, str]:
     merged: dict[str, str] = {}
-    candidates = list(env_paths) + [Path.cwd() / ".env"]
+    # HL_DISABLE_DOTENV (set for the pytest session) skips every ``.env`` file, cwd fallback included.
+    candidates = [] if dotenv_disabled() else list(env_paths) + [Path.cwd() / ".env"]
     for p in candidates:
         if not p.is_file():
             continue

@@ -28,35 +28,9 @@ if str(SRC) not in sys.path:
 from hl_quant import hl_post_trade_attribution as pta  # noqa: E402
 from hl_quant import hl_testnet_executor as ex  # noqa: E402
 from hl_quant import hl_testnet_risk as risk  # noqa: E402
+from hl_quant.common.dotenv import load_dotenv as _load_dotenv  # noqa: E402
 
 app = typer.Typer(add_completion=False, help=__doc__)
-
-
-def _strip_inline_comment(val: str) -> str:
-    s = val.strip()
-    if len(s) >= 2 and s[0] == s[-1] and s[0] in {'"', "'"}:
-        return s[1:-1]
-    for i, ch in enumerate(s):
-        if ch == "#" and (i == 0 or s[i - 1].isspace()):
-            return s[:i].strip()
-    return s
-
-
-def _load_dotenv(path: Path) -> None:
-    if not path.is_file():
-        return
-    for raw in path.read_text(encoding="utf-8").splitlines():
-        line = raw.strip()
-        if not line or line.startswith("#"):
-            continue
-        if line.startswith("export ") or line.startswith("export\t"):
-            line = line[6:].strip()
-        if "=" not in line:
-            continue
-        k, v = line.split("=", 1)
-        k = k.strip()
-        if k and not os.environ.get(k):
-            os.environ[k] = _strip_inline_comment(v)
 
 
 @app.command()

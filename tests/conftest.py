@@ -1,4 +1,4 @@
-"""Root pytest configuration: prevent accidental external network I/O in unit tests."""
+"""Root pytest configuration: block external network I/O and local `.env` loading in unit tests."""
 
 from __future__ import annotations
 
@@ -16,6 +16,14 @@ for _blas_var in (
     "VECLIB_MAXIMUM_THREADS",
 ):
     os.environ.setdefault(_blas_var, "1")
+
+# Never read a developer's local ``.env`` (Testnet private key included) during tests: the CLI
+# entrypoints call ``hl_quant.common.dotenv.load_dotenv(ROOT / ".env")`` from ``main()``, which would
+# otherwise copy every value into this worker's ``os.environ`` for the rest of the run. Forced (not
+# ``setdefault``) so a stray ``HL_DISABLE_DOTENV=0`` in the shell cannot re-enable it; set before any
+# ``hl_quant`` / ``scripts`` import. Keep the literal in sync with ``DOTENV_DISABLE_ENV``.
+_DOTENV_DISABLE_ENV = "HL_DISABLE_DOTENV"
+os.environ[_DOTENV_DISABLE_ENV] = "1"
 
 import pytest
 
@@ -47,6 +55,15 @@ def pytest_runtest_makereport(item: pytest.Item, call: pytest.CallInfo[Any]) -> 
     rep = outcome.get_result()
     if rep.when == "call":
         item._call_failed = rep.failed
+
+
+@pytest.fixture(autouse=True)
+def _forbid_local_dotenv(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Re-assert ``HL_DISABLE_DOTENV=1`` per test so an earlier test's env edits cannot drop the guard.
+
+    A test that exercises the loader itself may ``monkeypatch.delenv`` it; teardown restores ``1``.
+    """
+    monkeypatch.setenv(_DOTENV_DISABLE_ENV, "1")
 
 
 @pytest.fixture(scope="session", autouse=True)
