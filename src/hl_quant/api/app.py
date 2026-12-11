@@ -41,6 +41,7 @@ from hl_quant.diagnostics.doctor import (
     build_testnet_alo_diagnostics,
     compute_job_phase_sla,
 )
+from hl_quant.domain.strategy_registry import api_route_aliases, artifact_file_entry
 from hl_quant.hl_analytics_risk import (
     STRATEGY_NAMES,
     _read_parquet_cached,
@@ -91,49 +92,53 @@ from hl_quant.metrics import PROMETHEUS_CONTENT_TYPE, read_v2_architecture_summa
 
 logger = logging.getLogger(__name__)
 
-ARTIFACT_FILES: dict[str, str] = {
-    "frontier_history": "hl_frontier_history/latest_summary.json",
-    "hip3": "hl_hip3_arb/snapshot.json",
-    "hip3_paper": "hl_hip3_paper/state.json",
-    "spot_perp_paper": "hl_spot_perp_paper/state.json",
-    "spot_perp_scan": "hl_spot_perp_paper/snapshot.json",
-    "autopilot": "hl_autopilot/state.json",
-    "benchmarks": "hl_benchmarks/daily_closes.json",
-    "boros": "hl_boros/snapshot.json",
-    "yield_stack": "hl_hyperevm_yield_stack/snapshot.json",
-    "onchain_events": "hl_onchain_events/latest_snapshot.json",
-    "liq_funding_alpha": "hl_liq_funding_alpha/snapshot.json",
-    "metamodel_paper": "hl_metamodel/state.json",
-    "cross_dex_paper": "hl_cross_dex_paper/state.json",
-    "cex_dex_paper": "hl_cex_dex_paper/state.json",
-    "stat_arb_paper": "hl_stat_arb_paper/state.json",
-    "mm_paper_queue": "hl_mm_paper_queue/summary.json",
-    "hlp_hedge": "hl_hlp_hedge/snapshot.json",
-    "reconciliation": "hl_reconciliation/latest.json",
-    "cross_dex_scan": "hl_cross_dex_v2/opportunities.parquet",
-    "hyperevm_defi": "hl_hyperevm_defi/snapshot.json",
-    "mm_calibration": "hl_mm_calibration/calibration.json",
-    "settlement_study": "hl_funding_settlement_study/stats.parquet",
-    "testnet_attribution": "hl_testnet_attribution/attribution.json",
-    "testnet_audit": "hl_testnet_audit.jsonl",
-    "testnet_risk": "hl_testnet_risk/latest.json",
-    "circuit_breaker": "circuit_breaker.json",
-    "portfolio_netting": "hl_autopilot/netting_snapshot.json",
-    "worker_status": "hl_worker_status.json",
-    "boros_paper": "hl_boros_paper/state.json",
-    "micro_alpha_paper": "hl_micro_alpha_paper/state.json",
-    "xsec_alpha_paper": "hl_xsec_alpha_paper/state.json",
-    "xs_funding_shock_paper": "hl_xs_funding_shock_paper/state.json",
-    "xs_session_vol_paper": "hl_xs_session_vol_paper/state.json",
-    "xs_clv_pressure_paper": "hl_xs_clv_pressure_paper/state.json",
-    "xs_funding_vr_paper": "hl_xs_funding_vr_paper/state.json",
-    "listing_short_paper": "hl_listing_short_paper/state.json",
-    "promoted_alpha_pool_paper": "hl_promoted_alpha_pool_paper/state.json",
-    "xs_meta_combiner": "hl_xs_meta_combiner/state.json",
-    "unified_portfolio_shadow": "hl_unified_portfolio/state.json",
-    "shadow_runner_eval": "hl_shadow/report.json",
-    "carry_risk_monitor": "hl_carry_risk_monitor/latest.json",
-}
+# Strategy entries are derived from the strategy registry (``hl_quant.domain.strategy_registry``);
+# non-strategy scanner / telemetry artifacts stay literal. Key order is part of the API contract.
+ARTIFACT_FILES: dict[str, str] = dict(
+    [
+        ("frontier_history", "hl_frontier_history/latest_summary.json"),
+        ("hip3", "hl_hip3_arb/snapshot.json"),
+        artifact_file_entry("hip3_paper"),
+        artifact_file_entry("spot_perp_paper"),
+        ("spot_perp_scan", "hl_spot_perp_paper/snapshot.json"),
+        artifact_file_entry("autopilot"),
+        ("benchmarks", "hl_benchmarks/daily_closes.json"),
+        ("boros", "hl_boros/snapshot.json"),
+        ("yield_stack", "hl_hyperevm_yield_stack/snapshot.json"),
+        ("onchain_events", "hl_onchain_events/latest_snapshot.json"),
+        ("liq_funding_alpha", "hl_liq_funding_alpha/snapshot.json"),
+        artifact_file_entry("metamodel"),
+        artifact_file_entry("cross_dex_paper"),
+        artifact_file_entry("cex_dex_paper"),
+        artifact_file_entry("stat_arb_paper"),
+        artifact_file_entry("mm_as"),
+        ("hlp_hedge", "hl_hlp_hedge/snapshot.json"),
+        ("reconciliation", "hl_reconciliation/latest.json"),
+        ("cross_dex_scan", "hl_cross_dex_v2/opportunities.parquet"),
+        ("hyperevm_defi", "hl_hyperevm_defi/snapshot.json"),
+        ("mm_calibration", "hl_mm_calibration/calibration.json"),
+        ("settlement_study", "hl_funding_settlement_study/stats.parquet"),
+        ("testnet_attribution", "hl_testnet_attribution/attribution.json"),
+        ("testnet_audit", "hl_testnet_audit.jsonl"),
+        ("testnet_risk", "hl_testnet_risk/latest.json"),
+        ("circuit_breaker", "circuit_breaker.json"),
+        ("portfolio_netting", "hl_autopilot/netting_snapshot.json"),
+        ("worker_status", "hl_worker_status.json"),
+        artifact_file_entry("boros_paper"),
+        artifact_file_entry("micro_alpha_paper"),
+        artifact_file_entry("xsec_alpha_paper"),
+        artifact_file_entry("xs_funding_shock_paper"),
+        artifact_file_entry("xs_session_vol_paper"),
+        artifact_file_entry("xs_clv_pressure_paper"),
+        artifact_file_entry("xs_funding_vr_paper"),
+        artifact_file_entry("listing_short_paper"),
+        artifact_file_entry("promoted_alpha_pool_paper"),
+        artifact_file_entry("xs_meta_combiner"),
+        ("unified_portfolio_shadow", "hl_unified_portfolio/state.json"),
+        ("shadow_runner_eval", "hl_shadow/report.json"),
+        ("carry_risk_monitor", "hl_carry_risk_monitor/latest.json"),
+    ]
+)
 
 
 _BOT_TOKEN_RE = re.compile(r"bot\d+:[A-Za-z0-9_-]{20,}")
@@ -748,13 +753,7 @@ def _no_store(response: Response) -> None:
 
 _ALLOWED_WINDOWS: frozenset[str] = frozenset({"itd", "7d", "24h", "since_deploy"})
 _EPOCH_ID_RE = re.compile(r"^[a-zA-Z0-9._-]{1,64}$")
-_STRATEGY_ROUTE_ALIASES: dict[str, str] = {
-    "mm_as": "mm_paper_queue",
-    "mm_as_sleeve": "mm_paper_queue",
-    "spot_perp_paper": "spot_perp",
-    "cross_dex_paper": "cross_dex",
-    "metamodel_paper": "metamodel",
-}
+_STRATEGY_ROUTE_ALIASES: dict[str, str] = api_route_aliases()
 
 
 def _validate_window(window: str | None, *, default: str) -> str:
