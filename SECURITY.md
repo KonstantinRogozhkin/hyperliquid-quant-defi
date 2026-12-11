@@ -60,7 +60,7 @@ Reviewers (automated and human) must verify that changes do **not** violate any 
   - `Issued At`, `Not Before`, and `Expiration Time` bounds;
   - Constant-time (`hmac.compare_digest`) verification of HMAC-signed stateless nonces;
   - Single-use replay rejection via bounded `_used_nonces` (returning HTTP 429 on saturation instead of unbounded memory growth or evicting unconsumed entries).
-- **Session cookie & CSRF controls (`src/hl_quant/api/app.py`):**
+- **Session cookie & CSRF controls (`src/hl_quant/api/routers/auth.py`, helpers in `src/hl_quant/api/app.py`):**
   - `hl_desk_session` cookie must remain `HttpOnly`, `SameSite=Strict`, `Path=/api/v1`, `Secure` when HTTPS, and signed/verified with `hmac.compare_digest`.
   - `POST /api/v1/auth/verify` and `POST /api/v1/auth/logout` must enforce `_enforce_same_origin`.
   - If `HL_CORS_ORIGINS` is enabled, keep `allow_credentials=False` and `allow_methods=["GET"]` unless a deliberate CSRF/CORS redesign is reviewed.
@@ -127,6 +127,8 @@ Changes to the following paths require heightened scrutiny (recommended path-bas
   - `scripts/analytics/run_hl_mm_testnet.py`
 - **API, SIWE auth & edge proxy:**
   - `src/hl_quant/api/app.py`
+  - `src/hl_quant/api/context.py`
+  - `src/hl_quant/api/routers/*.py` (`auth.py`, `live.py`, `metrics.py`)
   - `src/hl_quant/live_desk.py`
   - `frontend/src/components/LiveAccountTab.tsx`
   - `docker/nginx.conf`

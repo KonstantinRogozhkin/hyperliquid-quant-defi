@@ -1,0 +1,1770 @@
+{
+  "default": {
+    "exception_handlers": {
+      "500": "_internal_server_error_handler",
+      "fastapi.exceptions.RequestValidationError": "request_validation_exception_handler",
+      "fastapi.exceptions.WebSocketRequestValidationError": "websocket_request_validation_exception_handler",
+      "starlette.exceptions.HTTPException": "http_exception_handler"
+    },
+    "middleware": [
+      {
+        "args": [],
+        "cls": "_ApiHttpTelemetryMiddleware",
+        "kwargs": {
+          "telemetry": "<_ApiHttpTelemetry>"
+        }
+      },
+      {
+        "args": [],
+        "cls": "_DefaultNoStoreMiddleware",
+        "kwargs": {}
+      }
+    ],
+    "routes": [
+      {
+        "dependencies": 0,
+        "endpoint": "healthz",
+        "endpoint_params": [
+          "response"
+        ],
+        "include_in_schema": true,
+        "kind": "APIRoute",
+        "methods": [
+          "GET"
+        ],
+        "name": "healthz",
+        "operation_id": "healthz_api_v1_healthz_get",
+        "path": "/api/v1/healthz",
+        "response_class": "JSONResponse",
+        "response_model": "dict[str, typing.Any]",
+        "status_code": null
+      },
+      {
+        "dependencies": 0,
+        "endpoint": "healthz",
+        "endpoint_params": [
+          "response"
+        ],
+        "include_in_schema": true,
+        "kind": "APIRoute",
+        "methods": [
+          "GET"
+        ],
+        "name": "healthz",
+        "operation_id": "healthz_healthz_get",
+        "path": "/healthz",
+        "response_class": "JSONResponse",
+        "response_model": "dict[str, typing.Any]",
+        "status_code": null
+      },
+      {
+        "dependencies": 0,
+        "endpoint": "build_info",
+        "endpoint_params": [
+          "response"
+        ],
+        "include_in_schema": true,
+        "kind": "APIRoute",
+        "methods": [
+          "GET"
+        ],
+        "name": "build_info",
+        "operation_id": "build_info_api_v1_build_info_json_get",
+        "path": "/api/v1/build-info.json",
+        "response_class": "JSONResponse",
+        "response_model": "dict[str, typing.Any]",
+        "status_code": null
+      },
+      {
+        "dependencies": 0,
+        "endpoint": "build_info",
+        "endpoint_params": [
+          "response"
+        ],
+        "include_in_schema": true,
+        "kind": "APIRoute",
+        "methods": [
+          "GET"
+        ],
+        "name": "build_info",
+        "operation_id": "build_info_build_info_json_get",
+        "path": "/build-info.json",
+        "response_class": "JSONResponse",
+        "response_model": "dict[str, typing.Any]",
+        "status_code": null
+      },
+      {
+        "dependencies": 0,
+        "endpoint": "prometheus_metrics",
+        "endpoint_params": [
+          "request"
+        ],
+        "include_in_schema": true,
+        "kind": "APIRoute",
+        "methods": [
+          "GET"
+        ],
+        "name": "prometheus_metrics",
+        "operation_id": "prometheus_metrics_api_v1_metrics_get",
+        "path": "/api/v1/metrics",
+        "response_class": "JSONResponse",
+        "response_model": null,
+        "status_code": null
+      },
+      {
+        "dependencies": 0,
+        "endpoint": "prometheus_metrics",
+        "endpoint_params": [
+          "request"
+        ],
+        "include_in_schema": true,
+        "kind": "APIRoute",
+        "methods": [
+          "GET"
+        ],
+        "name": "prometheus_metrics",
+        "operation_id": "prometheus_metrics_metrics_get",
+        "path": "/metrics",
+        "response_class": "JSONResponse",
+        "response_model": null,
+        "status_code": null
+      },
+      {
+        "dependencies": 0,
+        "endpoint": "overview",
+        "endpoint_params": [
+          "request",
+          "response",
+          "include"
+        ],
+        "include_in_schema": true,
+        "kind": "APIRoute",
+        "methods": [
+          "GET"
+        ],
+        "name": "overview",
+        "operation_id": "overview_api_v1_overview_get",
+        "path": "/api/v1/overview",
+        "response_class": "JSONResponse",
+        "response_model": "Any",
+        "status_code": null
+      },
+      {
+        "dependencies": 0,
+        "endpoint": "v2_architecture",
+        "endpoint_params": [
+          "response"
+        ],
+        "include_in_schema": true,
+        "kind": "APIRoute",
+        "methods": [
+          "GET"
+        ],
+        "name": "v2_architecture",
+        "operation_id": "v2_architecture_api_v1_v2_architecture_get",
+        "path": "/api/v1/v2/architecture",
+        "response_class": "JSONResponse",
+        "response_model": "dict[str, typing.Any]",
+        "status_code": null
+      },
+      {
+        "dependencies": 0,
+        "endpoint": "metamodel_positions",
+        "endpoint_params": [
+          "response"
+        ],
+        "include_in_schema": true,
+        "kind": "APIRoute",
+        "methods": [
+          "GET"
+        ],
+        "name": "metamodel_positions",
+        "operation_id": "metamodel_positions_api_v1_metamodel_positions_get",
+        "path": "/api/v1/metamodel/positions",
+        "response_class": "JSONResponse",
+        "response_model": "dict[str, typing.Any]",
+        "status_code": null
+      },
+      {
+        "dependencies": 0,
+        "endpoint": "hip3_persistence",
+        "endpoint_params": [
+          "response"
+        ],
+        "include_in_schema": true,
+        "kind": "APIRoute",
+        "methods": [
+          "GET"
+        ],
+        "name": "hip3_persistence",
+        "operation_id": "hip3_persistence_api_v1_hip3_persistence_get",
+        "path": "/api/v1/hip3/persistence",
+        "response_class": "JSONResponse",
+        "response_model": "dict[str, typing.Any]",
+        "status_code": null
+      },
+      {
+        "dependencies": 0,
+        "endpoint": "spot_perp",
+        "endpoint_params": [
+          "response"
+        ],
+        "include_in_schema": true,
+        "kind": "APIRoute",
+        "methods": [
+          "GET"
+        ],
+        "name": "spot_perp",
+        "operation_id": "spot_perp_api_v1_spot_perp_get",
+        "path": "/api/v1/spot-perp",
+        "response_class": "JSONResponse",
+        "response_model": "dict[str, typing.Any]",
+        "status_code": null
+      },
+      {
+        "dependencies": 0,
+        "endpoint": "autopilot",
+        "endpoint_params": [
+          "response"
+        ],
+        "include_in_schema": true,
+        "kind": "APIRoute",
+        "methods": [
+          "GET"
+        ],
+        "name": "autopilot",
+        "operation_id": "autopilot_api_v1_autopilot_get",
+        "path": "/api/v1/autopilot",
+        "response_class": "JSONResponse",
+        "response_model": "dict[str, typing.Any]",
+        "status_code": null
+      },
+      {
+        "dependencies": 0,
+        "endpoint": "analytics_risk",
+        "endpoint_params": [
+          "request",
+          "response",
+          "window",
+          "epoch_id"
+        ],
+        "include_in_schema": true,
+        "kind": "APIRoute",
+        "methods": [
+          "GET"
+        ],
+        "name": "analytics_risk",
+        "operation_id": "analytics_risk_api_v1_analytics_get",
+        "path": "/api/v1/analytics",
+        "response_class": "JSONResponse",
+        "response_model": "Any",
+        "status_code": null
+      },
+      {
+        "dependencies": 0,
+        "endpoint": "payback_telemetry",
+        "endpoint_params": [
+          "response"
+        ],
+        "include_in_schema": true,
+        "kind": "APIRoute",
+        "methods": [
+          "GET"
+        ],
+        "name": "payback_telemetry",
+        "operation_id": "payback_telemetry_api_v1_payback_get",
+        "path": "/api/v1/payback",
+        "response_class": "JSONResponse",
+        "response_model": "dict[str, typing.Any]",
+        "status_code": null
+      },
+      {
+        "dependencies": 0,
+        "endpoint": "events_latest",
+        "endpoint_params": [
+          "response"
+        ],
+        "include_in_schema": true,
+        "kind": "APIRoute",
+        "methods": [
+          "GET"
+        ],
+        "name": "events_latest",
+        "operation_id": "events_latest_api_v1_events_latest_get",
+        "path": "/api/v1/events/latest",
+        "response_class": "JSONResponse",
+        "response_model": "dict[str, typing.Any]",
+        "status_code": null
+      },
+      {
+        "dependencies": 0,
+        "endpoint": "attribution",
+        "endpoint_params": [
+          "response"
+        ],
+        "include_in_schema": true,
+        "kind": "APIRoute",
+        "methods": [
+          "GET"
+        ],
+        "name": "attribution",
+        "operation_id": "attribution_api_v1_attribution_get",
+        "path": "/api/v1/attribution",
+        "response_class": "JSONResponse",
+        "response_model": "dict[str, typing.Any]",
+        "status_code": null
+      },
+      {
+        "dependencies": 0,
+        "endpoint": "scheduler_status",
+        "endpoint_params": [
+          "response"
+        ],
+        "include_in_schema": true,
+        "kind": "APIRoute",
+        "methods": [
+          "GET"
+        ],
+        "name": "scheduler_status",
+        "operation_id": "scheduler_status_api_v1_scheduler_status_get",
+        "path": "/api/v1/scheduler/status",
+        "response_class": "JSONResponse",
+        "response_model": "dict[str, typing.Any]",
+        "status_code": null
+      },
+      {
+        "dependencies": 0,
+        "endpoint": "trade_timeline",
+        "endpoint_params": [
+          "trade_id",
+          "response"
+        ],
+        "include_in_schema": true,
+        "kind": "APIRoute",
+        "methods": [
+          "GET"
+        ],
+        "name": "trade_timeline",
+        "operation_id": "trade_timeline_api_v1_trades__trade_id__timeline_get",
+        "path": "/api/v1/trades/{trade_id:path}/timeline",
+        "response_class": "JSONResponse",
+        "response_model": "TradeTimelineResponse",
+        "status_code": null
+      },
+      {
+        "dependencies": 0,
+        "endpoint": "position_spread_history",
+        "endpoint_params": [
+          "response",
+          "strategy_id",
+          "symbol"
+        ],
+        "include_in_schema": true,
+        "kind": "APIRoute",
+        "methods": [
+          "GET"
+        ],
+        "name": "position_spread_history",
+        "operation_id": "position_spread_history_api_v1_positions_spread_history_get",
+        "path": "/api/v1/positions/spread-history",
+        "response_class": "JSONResponse",
+        "response_model": "dict[str, typing.Any]",
+        "status_code": null
+      },
+      {
+        "dependencies": 0,
+        "endpoint": "scanner_pair_history",
+        "endpoint_params": [
+          "response",
+          "kind",
+          "base",
+          "short",
+          "long",
+          "source"
+        ],
+        "include_in_schema": true,
+        "kind": "APIRoute",
+        "methods": [
+          "GET"
+        ],
+        "name": "scanner_pair_history",
+        "operation_id": "scanner_pair_history_api_v1_scanner_pair_history_get",
+        "path": "/api/v1/scanner/pair-history",
+        "response_class": "JSONResponse",
+        "response_model": "dict[str, typing.Any]",
+        "status_code": null
+      },
+      {
+        "dependencies": 0,
+        "endpoint": "trades_journal",
+        "endpoint_params": [
+          "response",
+          "strategy",
+          "status",
+          "limit",
+          "window",
+          "epoch_id"
+        ],
+        "include_in_schema": true,
+        "kind": "APIRoute",
+        "methods": [
+          "GET"
+        ],
+        "name": "trades_journal",
+        "operation_id": "trades_journal_api_v1_trades_get",
+        "path": "/api/v1/trades",
+        "response_class": "JSONResponse",
+        "response_model": "dict[str, typing.Any]",
+        "status_code": null
+      },
+      {
+        "dependencies": 0,
+        "endpoint": "diagnostics_gates",
+        "endpoint_params": [
+          "response",
+          "window",
+          "limit",
+          "epoch_id"
+        ],
+        "include_in_schema": true,
+        "kind": "APIRoute",
+        "methods": [
+          "GET"
+        ],
+        "name": "diagnostics_gates",
+        "operation_id": "diagnostics_gates_api_v1_diagnostics_gates_get",
+        "path": "/api/v1/diagnostics/gates",
+        "response_class": "JSONResponse",
+        "response_model": "dict[str, typing.Any]",
+        "status_code": null
+      },
+      {
+        "dependencies": 0,
+        "endpoint": "autopilot_attribution",
+        "endpoint_params": [
+          "request",
+          "response",
+          "window",
+          "epoch_id"
+        ],
+        "include_in_schema": true,
+        "kind": "APIRoute",
+        "methods": [
+          "GET"
+        ],
+        "name": "autopilot_attribution",
+        "operation_id": "autopilot_attribution_api_v1_autopilot_attribution_get",
+        "path": "/api/v1/autopilot/attribution",
+        "response_class": "JSONResponse",
+        "response_model": "Any",
+        "status_code": null
+      },
+      {
+        "dependencies": 0,
+        "endpoint": "diagnostics_doctor",
+        "endpoint_params": [
+          "request",
+          "response",
+          "window",
+          "epoch_id"
+        ],
+        "include_in_schema": true,
+        "kind": "APIRoute",
+        "methods": [
+          "GET"
+        ],
+        "name": "diagnostics_doctor",
+        "operation_id": "diagnostics_doctor_api_v1_diagnostics_doctor_get",
+        "path": "/api/v1/diagnostics/doctor",
+        "response_class": "JSONResponse",
+        "response_model": "DoctorDiagnosticsResponse",
+        "status_code": null
+      },
+      {
+        "dependencies": 0,
+        "endpoint": "live_reconciliation_bridge",
+        "endpoint_params": [
+          "response",
+          "window",
+          "epoch_id"
+        ],
+        "include_in_schema": true,
+        "kind": "APIRoute",
+        "methods": [
+          "GET"
+        ],
+        "name": "live_reconciliation_bridge",
+        "operation_id": "live_reconciliation_bridge_api_v1_live_reconciliation_bridge_get",
+        "path": "/api/v1/live/reconciliation-bridge",
+        "response_class": "JSONResponse",
+        "response_model": "ReconciliationBridgeResponse",
+        "status_code": null
+      },
+      {
+        "dependencies": 0,
+        "endpoint": "mm_diagnostics",
+        "endpoint_params": [
+          "response"
+        ],
+        "include_in_schema": true,
+        "kind": "APIRoute",
+        "methods": [
+          "GET"
+        ],
+        "name": "mm_diagnostics",
+        "operation_id": "mm_diagnostics_api_v1_mm_diagnostics_get",
+        "path": "/api/v1/mm/diagnostics",
+        "response_class": "JSONResponse",
+        "response_model": "MmDiagnosticsResponse",
+        "status_code": null
+      },
+      {
+        "dependencies": 0,
+        "endpoint": "risk_stress",
+        "endpoint_params": [
+          "response"
+        ],
+        "include_in_schema": true,
+        "kind": "APIRoute",
+        "methods": [
+          "GET"
+        ],
+        "name": "risk_stress",
+        "operation_id": "risk_stress_api_v1_risk_stress_get",
+        "path": "/api/v1/risk/stress",
+        "response_class": "JSONResponse",
+        "response_model": "dict[str, typing.Any]",
+        "status_code": null
+      },
+      {
+        "dependencies": 0,
+        "endpoint": "strategy_detail",
+        "endpoint_params": [
+          "strategy_id",
+          "response"
+        ],
+        "include_in_schema": true,
+        "kind": "APIRoute",
+        "methods": [
+          "GET"
+        ],
+        "name": "strategy_detail",
+        "operation_id": "strategy_detail_api_v1_strategies__strategy_id__get",
+        "path": "/api/v1/strategies/{strategy_id}",
+        "response_class": "JSONResponse",
+        "response_model": "dict[str, typing.Any]",
+        "status_code": null
+      },
+      {
+        "dependencies": 0,
+        "endpoint": "strategy_export_csv",
+        "endpoint_params": [
+          "strategy_id"
+        ],
+        "include_in_schema": true,
+        "kind": "APIRoute",
+        "methods": [
+          "GET"
+        ],
+        "name": "strategy_export_csv",
+        "operation_id": "strategy_export_csv_api_v1_strategies__strategy_id__export_csv_get",
+        "path": "/api/v1/strategies/{strategy_id}/export.csv",
+        "response_class": "JSONResponse",
+        "response_model": null,
+        "status_code": null
+      },
+      {
+        "dependencies": 0,
+        "endpoint": "strategy_updates",
+        "endpoint_params": [
+          "response",
+          "strategy_id",
+          "limit"
+        ],
+        "include_in_schema": true,
+        "kind": "APIRoute",
+        "methods": [
+          "GET"
+        ],
+        "name": "strategy_updates",
+        "operation_id": "strategy_updates_api_v1_updates_get",
+        "path": "/api/v1/updates",
+        "response_class": "JSONResponse",
+        "response_model": "dict[str, typing.Any]",
+        "status_code": null
+      },
+      {
+        "dependencies": 0,
+        "endpoint": "activity_log",
+        "endpoint_params": [
+          "response",
+          "limit"
+        ],
+        "include_in_schema": true,
+        "kind": "APIRoute",
+        "methods": [
+          "GET"
+        ],
+        "name": "activity_log",
+        "operation_id": "activity_log_api_v1_activity_get",
+        "path": "/api/v1/activity",
+        "response_class": "JSONResponse",
+        "response_model": "dict[str, typing.Any]",
+        "status_code": null
+      },
+      {
+        "dependencies": 0,
+        "endpoint": "auth_nonce",
+        "endpoint_params": [
+          "request",
+          "response",
+          "chain_id"
+        ],
+        "include_in_schema": true,
+        "kind": "APIRoute",
+        "methods": [
+          "GET"
+        ],
+        "name": "auth_nonce",
+        "operation_id": "auth_nonce_api_v1_auth_nonce_get",
+        "path": "/api/v1/auth/nonce",
+        "response_class": "JSONResponse",
+        "response_model": "dict[str, typing.Any]",
+        "status_code": null
+      },
+      {
+        "dependencies": 0,
+        "endpoint": "auth_verify",
+        "endpoint_params": [
+          "body",
+          "request",
+          "response"
+        ],
+        "include_in_schema": true,
+        "kind": "APIRoute",
+        "methods": [
+          "POST"
+        ],
+        "name": "auth_verify",
+        "operation_id": "auth_verify_api_v1_auth_verify_post",
+        "path": "/api/v1/auth/verify",
+        "response_class": "JSONResponse",
+        "response_model": "dict[str, typing.Any]",
+        "status_code": null
+      },
+      {
+        "dependencies": 0,
+        "endpoint": "auth_session",
+        "endpoint_params": [
+          "request",
+          "response"
+        ],
+        "include_in_schema": true,
+        "kind": "APIRoute",
+        "methods": [
+          "GET"
+        ],
+        "name": "auth_session",
+        "operation_id": "auth_session_api_v1_auth_session_get",
+        "path": "/api/v1/auth/session",
+        "response_class": "JSONResponse",
+        "response_model": "dict[str, typing.Any]",
+        "status_code": null
+      },
+      {
+        "dependencies": 0,
+        "endpoint": "auth_mint_api_token",
+        "endpoint_params": [
+          "request",
+          "response",
+          "body"
+        ],
+        "include_in_schema": true,
+        "kind": "APIRoute",
+        "methods": [
+          "POST"
+        ],
+        "name": "auth_mint_api_token",
+        "operation_id": "auth_mint_api_token_api_v1_auth_api_token_post",
+        "path": "/api/v1/auth/api-token",
+        "response_class": "JSONResponse",
+        "response_model": "dict[str, typing.Any]",
+        "status_code": null
+      },
+      {
+        "dependencies": 0,
+        "endpoint": "auth_current_api_token",
+        "endpoint_params": [
+          "request",
+          "response"
+        ],
+        "include_in_schema": true,
+        "kind": "APIRoute",
+        "methods": [
+          "GET"
+        ],
+        "name": "auth_current_api_token",
+        "operation_id": "auth_current_api_token_api_v1_auth_api_token_current_get",
+        "path": "/api/v1/auth/api-token/current",
+        "response_class": "JSONResponse",
+        "response_model": "dict[str, typing.Any]",
+        "status_code": null
+      },
+      {
+        "dependencies": 0,
+        "endpoint": "auth_verify_api_token",
+        "endpoint_params": [
+          "request",
+          "response"
+        ],
+        "include_in_schema": true,
+        "kind": "APIRoute",
+        "methods": [
+          "GET"
+        ],
+        "name": "auth_verify_api_token",
+        "operation_id": "auth_verify_api_token_api_v1_auth_api_token_verify_get",
+        "path": "/api/v1/auth/api-token/verify",
+        "response_class": "JSONResponse",
+        "response_model": "dict[str, typing.Any]",
+        "status_code": null
+      },
+      {
+        "dependencies": 0,
+        "endpoint": "auth_logout",
+        "endpoint_params": [
+          "request",
+          "response"
+        ],
+        "include_in_schema": true,
+        "kind": "APIRoute",
+        "methods": [
+          "POST"
+        ],
+        "name": "auth_logout",
+        "operation_id": "auth_logout_api_v1_auth_logout_post",
+        "path": "/api/v1/auth/logout",
+        "response_class": "JSONResponse",
+        "response_model": "dict[str, typing.Any]",
+        "status_code": null
+      },
+      {
+        "dependencies": 0,
+        "endpoint": "live_account",
+        "endpoint_params": [
+          "request",
+          "response",
+          "network",
+          "address",
+          "force"
+        ],
+        "include_in_schema": true,
+        "kind": "APIRoute",
+        "methods": [
+          "GET"
+        ],
+        "name": "live_account",
+        "operation_id": "live_account_api_v1_live_account_get",
+        "path": "/api/v1/live/account",
+        "response_class": "JSONResponse",
+        "response_model": "dict[str, typing.Any]",
+        "status_code": null
+      },
+      {
+        "dependencies": 0,
+        "endpoint": "live_arb_spreads",
+        "endpoint_params": [
+          "request",
+          "response",
+          "min_day_vol_usd",
+          "min_oi_usd",
+          "limit",
+          "include_cross_venue",
+          "force"
+        ],
+        "include_in_schema": true,
+        "kind": "APIRoute",
+        "methods": [
+          "GET"
+        ],
+        "name": "live_arb_spreads",
+        "operation_id": "live_arb_spreads_api_v1_live_arb_spreads_get",
+        "path": "/api/v1/live/arb-spreads",
+        "response_class": "JSONResponse",
+        "response_model": "dict[str, typing.Any]",
+        "status_code": null
+      },
+      {
+        "dependencies": 0,
+        "endpoint": "live_arb_depth",
+        "endpoint_params": [
+          "request",
+          "response",
+          "coin",
+          "venue",
+          "clip_usd",
+          "short_hl",
+          "force"
+        ],
+        "include_in_schema": true,
+        "kind": "APIRoute",
+        "methods": [
+          "GET"
+        ],
+        "name": "live_arb_depth",
+        "operation_id": "live_arb_depth_api_v1_live_arb_depth_get",
+        "path": "/api/v1/live/arb-depth",
+        "response_class": "JSONResponse",
+        "response_model": "dict[str, typing.Any]",
+        "status_code": null
+      },
+      {
+        "dependencies": 0,
+        "endpoint": "live_arb_history",
+        "endpoint_params": [
+          "request",
+          "response",
+          "coin",
+          "venue",
+          "short_hl",
+          "force"
+        ],
+        "include_in_schema": true,
+        "kind": "APIRoute",
+        "methods": [
+          "GET"
+        ],
+        "name": "live_arb_history",
+        "operation_id": "live_arb_history_api_v1_live_arb_history_get",
+        "path": "/api/v1/live/arb-history",
+        "response_class": "JSONResponse",
+        "response_model": "dict[str, typing.Any]",
+        "status_code": null
+      },
+      {
+        "dependencies": 0,
+        "endpoint": "promoted_alphas",
+        "endpoint_params": [
+          "response"
+        ],
+        "include_in_schema": true,
+        "kind": "APIRoute",
+        "methods": [
+          "GET"
+        ],
+        "name": "promoted_alphas",
+        "operation_id": "promoted_alphas_api_v1_promoted_alphas_get",
+        "path": "/api/v1/promoted-alphas",
+        "response_class": "JSONResponse",
+        "response_model": "dict[str, typing.Any]",
+        "status_code": null
+      }
+    ]
+  },
+  "docs_and_cors_enabled": {
+    "exception_handlers": {
+      "500": "_internal_server_error_handler",
+      "fastapi.exceptions.RequestValidationError": "request_validation_exception_handler",
+      "fastapi.exceptions.WebSocketRequestValidationError": "websocket_request_validation_exception_handler",
+      "starlette.exceptions.HTTPException": "http_exception_handler"
+    },
+    "middleware": [
+      {
+        "args": [],
+        "cls": "_ApiHttpTelemetryMiddleware",
+        "kwargs": {
+          "telemetry": "<_ApiHttpTelemetry>"
+        }
+      },
+      {
+        "args": [],
+        "cls": "_DefaultNoStoreMiddleware",
+        "kwargs": {}
+      },
+      {
+        "args": [],
+        "cls": "CORSMiddleware",
+        "kwargs": {
+          "allow_credentials": false,
+          "allow_headers": [
+            "*"
+          ],
+          "allow_methods": [
+            "GET"
+          ],
+          "allow_origins": [
+            "https://desk.example.test",
+            "https://grafana.example.test"
+          ]
+        }
+      }
+    ],
+    "routes": [
+      {
+        "kind": "Route",
+        "methods": [
+          "GET",
+          "HEAD"
+        ],
+        "name": "openapi",
+        "path": "/api/openapi.json"
+      },
+      {
+        "kind": "Route",
+        "methods": [
+          "GET",
+          "HEAD"
+        ],
+        "name": "swagger_ui_html",
+        "path": "/api/docs"
+      },
+      {
+        "kind": "Route",
+        "methods": [
+          "GET",
+          "HEAD"
+        ],
+        "name": "swagger_ui_redirect",
+        "path": "/api/docs/oauth2-redirect"
+      },
+      {
+        "dependencies": 0,
+        "endpoint": "healthz",
+        "endpoint_params": [
+          "response"
+        ],
+        "include_in_schema": true,
+        "kind": "APIRoute",
+        "methods": [
+          "GET"
+        ],
+        "name": "healthz",
+        "operation_id": "healthz_api_v1_healthz_get",
+        "path": "/api/v1/healthz",
+        "response_class": "JSONResponse",
+        "response_model": "dict[str, typing.Any]",
+        "status_code": null
+      },
+      {
+        "dependencies": 0,
+        "endpoint": "healthz",
+        "endpoint_params": [
+          "response"
+        ],
+        "include_in_schema": true,
+        "kind": "APIRoute",
+        "methods": [
+          "GET"
+        ],
+        "name": "healthz",
+        "operation_id": "healthz_healthz_get",
+        "path": "/healthz",
+        "response_class": "JSONResponse",
+        "response_model": "dict[str, typing.Any]",
+        "status_code": null
+      },
+      {
+        "dependencies": 0,
+        "endpoint": "build_info",
+        "endpoint_params": [
+          "response"
+        ],
+        "include_in_schema": true,
+        "kind": "APIRoute",
+        "methods": [
+          "GET"
+        ],
+        "name": "build_info",
+        "operation_id": "build_info_api_v1_build_info_json_get",
+        "path": "/api/v1/build-info.json",
+        "response_class": "JSONResponse",
+        "response_model": "dict[str, typing.Any]",
+        "status_code": null
+      },
+      {
+        "dependencies": 0,
+        "endpoint": "build_info",
+        "endpoint_params": [
+          "response"
+        ],
+        "include_in_schema": true,
+        "kind": "APIRoute",
+        "methods": [
+          "GET"
+        ],
+        "name": "build_info",
+        "operation_id": "build_info_build_info_json_get",
+        "path": "/build-info.json",
+        "response_class": "JSONResponse",
+        "response_model": "dict[str, typing.Any]",
+        "status_code": null
+      },
+      {
+        "dependencies": 0,
+        "endpoint": "prometheus_metrics",
+        "endpoint_params": [
+          "request"
+        ],
+        "include_in_schema": true,
+        "kind": "APIRoute",
+        "methods": [
+          "GET"
+        ],
+        "name": "prometheus_metrics",
+        "operation_id": "prometheus_metrics_api_v1_metrics_get",
+        "path": "/api/v1/metrics",
+        "response_class": "JSONResponse",
+        "response_model": null,
+        "status_code": null
+      },
+      {
+        "dependencies": 0,
+        "endpoint": "prometheus_metrics",
+        "endpoint_params": [
+          "request"
+        ],
+        "include_in_schema": true,
+        "kind": "APIRoute",
+        "methods": [
+          "GET"
+        ],
+        "name": "prometheus_metrics",
+        "operation_id": "prometheus_metrics_metrics_get",
+        "path": "/metrics",
+        "response_class": "JSONResponse",
+        "response_model": null,
+        "status_code": null
+      },
+      {
+        "dependencies": 0,
+        "endpoint": "overview",
+        "endpoint_params": [
+          "request",
+          "response",
+          "include"
+        ],
+        "include_in_schema": true,
+        "kind": "APIRoute",
+        "methods": [
+          "GET"
+        ],
+        "name": "overview",
+        "operation_id": "overview_api_v1_overview_get",
+        "path": "/api/v1/overview",
+        "response_class": "JSONResponse",
+        "response_model": "Any",
+        "status_code": null
+      },
+      {
+        "dependencies": 0,
+        "endpoint": "v2_architecture",
+        "endpoint_params": [
+          "response"
+        ],
+        "include_in_schema": true,
+        "kind": "APIRoute",
+        "methods": [
+          "GET"
+        ],
+        "name": "v2_architecture",
+        "operation_id": "v2_architecture_api_v1_v2_architecture_get",
+        "path": "/api/v1/v2/architecture",
+        "response_class": "JSONResponse",
+        "response_model": "dict[str, typing.Any]",
+        "status_code": null
+      },
+      {
+        "dependencies": 0,
+        "endpoint": "metamodel_positions",
+        "endpoint_params": [
+          "response"
+        ],
+        "include_in_schema": true,
+        "kind": "APIRoute",
+        "methods": [
+          "GET"
+        ],
+        "name": "metamodel_positions",
+        "operation_id": "metamodel_positions_api_v1_metamodel_positions_get",
+        "path": "/api/v1/metamodel/positions",
+        "response_class": "JSONResponse",
+        "response_model": "dict[str, typing.Any]",
+        "status_code": null
+      },
+      {
+        "dependencies": 0,
+        "endpoint": "hip3_persistence",
+        "endpoint_params": [
+          "response"
+        ],
+        "include_in_schema": true,
+        "kind": "APIRoute",
+        "methods": [
+          "GET"
+        ],
+        "name": "hip3_persistence",
+        "operation_id": "hip3_persistence_api_v1_hip3_persistence_get",
+        "path": "/api/v1/hip3/persistence",
+        "response_class": "JSONResponse",
+        "response_model": "dict[str, typing.Any]",
+        "status_code": null
+      },
+      {
+        "dependencies": 0,
+        "endpoint": "spot_perp",
+        "endpoint_params": [
+          "response"
+        ],
+        "include_in_schema": true,
+        "kind": "APIRoute",
+        "methods": [
+          "GET"
+        ],
+        "name": "spot_perp",
+        "operation_id": "spot_perp_api_v1_spot_perp_get",
+        "path": "/api/v1/spot-perp",
+        "response_class": "JSONResponse",
+        "response_model": "dict[str, typing.Any]",
+        "status_code": null
+      },
+      {
+        "dependencies": 0,
+        "endpoint": "autopilot",
+        "endpoint_params": [
+          "response"
+        ],
+        "include_in_schema": true,
+        "kind": "APIRoute",
+        "methods": [
+          "GET"
+        ],
+        "name": "autopilot",
+        "operation_id": "autopilot_api_v1_autopilot_get",
+        "path": "/api/v1/autopilot",
+        "response_class": "JSONResponse",
+        "response_model": "dict[str, typing.Any]",
+        "status_code": null
+      },
+      {
+        "dependencies": 0,
+        "endpoint": "analytics_risk",
+        "endpoint_params": [
+          "request",
+          "response",
+          "window",
+          "epoch_id"
+        ],
+        "include_in_schema": true,
+        "kind": "APIRoute",
+        "methods": [
+          "GET"
+        ],
+        "name": "analytics_risk",
+        "operation_id": "analytics_risk_api_v1_analytics_get",
+        "path": "/api/v1/analytics",
+        "response_class": "JSONResponse",
+        "response_model": "Any",
+        "status_code": null
+      },
+      {
+        "dependencies": 0,
+        "endpoint": "payback_telemetry",
+        "endpoint_params": [
+          "response"
+        ],
+        "include_in_schema": true,
+        "kind": "APIRoute",
+        "methods": [
+          "GET"
+        ],
+        "name": "payback_telemetry",
+        "operation_id": "payback_telemetry_api_v1_payback_get",
+        "path": "/api/v1/payback",
+        "response_class": "JSONResponse",
+        "response_model": "dict[str, typing.Any]",
+        "status_code": null
+      },
+      {
+        "dependencies": 0,
+        "endpoint": "events_latest",
+        "endpoint_params": [
+          "response"
+        ],
+        "include_in_schema": true,
+        "kind": "APIRoute",
+        "methods": [
+          "GET"
+        ],
+        "name": "events_latest",
+        "operation_id": "events_latest_api_v1_events_latest_get",
+        "path": "/api/v1/events/latest",
+        "response_class": "JSONResponse",
+        "response_model": "dict[str, typing.Any]",
+        "status_code": null
+      },
+      {
+        "dependencies": 0,
+        "endpoint": "attribution",
+        "endpoint_params": [
+          "response"
+        ],
+        "include_in_schema": true,
+        "kind": "APIRoute",
+        "methods": [
+          "GET"
+        ],
+        "name": "attribution",
+        "operation_id": "attribution_api_v1_attribution_get",
+        "path": "/api/v1/attribution",
+        "response_class": "JSONResponse",
+        "response_model": "dict[str, typing.Any]",
+        "status_code": null
+      },
+      {
+        "dependencies": 0,
+        "endpoint": "scheduler_status",
+        "endpoint_params": [
+          "response"
+        ],
+        "include_in_schema": true,
+        "kind": "APIRoute",
+        "methods": [
+          "GET"
+        ],
+        "name": "scheduler_status",
+        "operation_id": "scheduler_status_api_v1_scheduler_status_get",
+        "path": "/api/v1/scheduler/status",
+        "response_class": "JSONResponse",
+        "response_model": "dict[str, typing.Any]",
+        "status_code": null
+      },
+      {
+        "dependencies": 0,
+        "endpoint": "trade_timeline",
+        "endpoint_params": [
+          "trade_id",
+          "response"
+        ],
+        "include_in_schema": true,
+        "kind": "APIRoute",
+        "methods": [
+          "GET"
+        ],
+        "name": "trade_timeline",
+        "operation_id": "trade_timeline_api_v1_trades__trade_id__timeline_get",
+        "path": "/api/v1/trades/{trade_id:path}/timeline",
+        "response_class": "JSONResponse",
+        "response_model": "TradeTimelineResponse",
+        "status_code": null
+      },
+      {
+        "dependencies": 0,
+        "endpoint": "position_spread_history",
+        "endpoint_params": [
+          "response",
+          "strategy_id",
+          "symbol"
+        ],
+        "include_in_schema": true,
+        "kind": "APIRoute",
+        "methods": [
+          "GET"
+        ],
+        "name": "position_spread_history",
+        "operation_id": "position_spread_history_api_v1_positions_spread_history_get",
+        "path": "/api/v1/positions/spread-history",
+        "response_class": "JSONResponse",
+        "response_model": "dict[str, typing.Any]",
+        "status_code": null
+      },
+      {
+        "dependencies": 0,
+        "endpoint": "scanner_pair_history",
+        "endpoint_params": [
+          "response",
+          "kind",
+          "base",
+          "short",
+          "long",
+          "source"
+        ],
+        "include_in_schema": true,
+        "kind": "APIRoute",
+        "methods": [
+          "GET"
+        ],
+        "name": "scanner_pair_history",
+        "operation_id": "scanner_pair_history_api_v1_scanner_pair_history_get",
+        "path": "/api/v1/scanner/pair-history",
+        "response_class": "JSONResponse",
+        "response_model": "dict[str, typing.Any]",
+        "status_code": null
+      },
+      {
+        "dependencies": 0,
+        "endpoint": "trades_journal",
+        "endpoint_params": [
+          "response",
+          "strategy",
+          "status",
+          "limit",
+          "window",
+          "epoch_id"
+        ],
+        "include_in_schema": true,
+        "kind": "APIRoute",
+        "methods": [
+          "GET"
+        ],
+        "name": "trades_journal",
+        "operation_id": "trades_journal_api_v1_trades_get",
+        "path": "/api/v1/trades",
+        "response_class": "JSONResponse",
+        "response_model": "dict[str, typing.Any]",
+        "status_code": null
+      },
+      {
+        "dependencies": 0,
+        "endpoint": "diagnostics_gates",
+        "endpoint_params": [
+          "response",
+          "window",
+          "limit",
+          "epoch_id"
+        ],
+        "include_in_schema": true,
+        "kind": "APIRoute",
+        "methods": [
+          "GET"
+        ],
+        "name": "diagnostics_gates",
+        "operation_id": "diagnostics_gates_api_v1_diagnostics_gates_get",
+        "path": "/api/v1/diagnostics/gates",
+        "response_class": "JSONResponse",
+        "response_model": "dict[str, typing.Any]",
+        "status_code": null
+      },
+      {
+        "dependencies": 0,
+        "endpoint": "autopilot_attribution",
+        "endpoint_params": [
+          "request",
+          "response",
+          "window",
+          "epoch_id"
+        ],
+        "include_in_schema": true,
+        "kind": "APIRoute",
+        "methods": [
+          "GET"
+        ],
+        "name": "autopilot_attribution",
+        "operation_id": "autopilot_attribution_api_v1_autopilot_attribution_get",
+        "path": "/api/v1/autopilot/attribution",
+        "response_class": "JSONResponse",
+        "response_model": "Any",
+        "status_code": null
+      },
+      {
+        "dependencies": 0,
+        "endpoint": "diagnostics_doctor",
+        "endpoint_params": [
+          "request",
+          "response",
+          "window",
+          "epoch_id"
+        ],
+        "include_in_schema": true,
+        "kind": "APIRoute",
+        "methods": [
+          "GET"
+        ],
+        "name": "diagnostics_doctor",
+        "operation_id": "diagnostics_doctor_api_v1_diagnostics_doctor_get",
+        "path": "/api/v1/diagnostics/doctor",
+        "response_class": "JSONResponse",
+        "response_model": "DoctorDiagnosticsResponse",
+        "status_code": null
+      },
+      {
+        "dependencies": 0,
+        "endpoint": "live_reconciliation_bridge",
+        "endpoint_params": [
+          "response",
+          "window",
+          "epoch_id"
+        ],
+        "include_in_schema": true,
+        "kind": "APIRoute",
+        "methods": [
+          "GET"
+        ],
+        "name": "live_reconciliation_bridge",
+        "operation_id": "live_reconciliation_bridge_api_v1_live_reconciliation_bridge_get",
+        "path": "/api/v1/live/reconciliation-bridge",
+        "response_class": "JSONResponse",
+        "response_model": "ReconciliationBridgeResponse",
+        "status_code": null
+      },
+      {
+        "dependencies": 0,
+        "endpoint": "mm_diagnostics",
+        "endpoint_params": [
+          "response"
+        ],
+        "include_in_schema": true,
+        "kind": "APIRoute",
+        "methods": [
+          "GET"
+        ],
+        "name": "mm_diagnostics",
+        "operation_id": "mm_diagnostics_api_v1_mm_diagnostics_get",
+        "path": "/api/v1/mm/diagnostics",
+        "response_class": "JSONResponse",
+        "response_model": "MmDiagnosticsResponse",
+        "status_code": null
+      },
+      {
+        "dependencies": 0,
+        "endpoint": "risk_stress",
+        "endpoint_params": [
+          "response"
+        ],
+        "include_in_schema": true,
+        "kind": "APIRoute",
+        "methods": [
+          "GET"
+        ],
+        "name": "risk_stress",
+        "operation_id": "risk_stress_api_v1_risk_stress_get",
+        "path": "/api/v1/risk/stress",
+        "response_class": "JSONResponse",
+        "response_model": "dict[str, typing.Any]",
+        "status_code": null
+      },
+      {
+        "dependencies": 0,
+        "endpoint": "strategy_detail",
+        "endpoint_params": [
+          "strategy_id",
+          "response"
+        ],
+        "include_in_schema": true,
+        "kind": "APIRoute",
+        "methods": [
+          "GET"
+        ],
+        "name": "strategy_detail",
+        "operation_id": "strategy_detail_api_v1_strategies__strategy_id__get",
+        "path": "/api/v1/strategies/{strategy_id}",
+        "response_class": "JSONResponse",
+        "response_model": "dict[str, typing.Any]",
+        "status_code": null
+      },
+      {
+        "dependencies": 0,
+        "endpoint": "strategy_export_csv",
+        "endpoint_params": [
+          "strategy_id"
+        ],
+        "include_in_schema": true,
+        "kind": "APIRoute",
+        "methods": [
+          "GET"
+        ],
+        "name": "strategy_export_csv",
+        "operation_id": "strategy_export_csv_api_v1_strategies__strategy_id__export_csv_get",
+        "path": "/api/v1/strategies/{strategy_id}/export.csv",
+        "response_class": "JSONResponse",
+        "response_model": null,
+        "status_code": null
+      },
+      {
+        "dependencies": 0,
+        "endpoint": "strategy_updates",
+        "endpoint_params": [
+          "response",
+          "strategy_id",
+          "limit"
+        ],
+        "include_in_schema": true,
+        "kind": "APIRoute",
+        "methods": [
+          "GET"
+        ],
+        "name": "strategy_updates",
+        "operation_id": "strategy_updates_api_v1_updates_get",
+        "path": "/api/v1/updates",
+        "response_class": "JSONResponse",
+        "response_model": "dict[str, typing.Any]",
+        "status_code": null
+      },
+      {
+        "dependencies": 0,
+        "endpoint": "activity_log",
+        "endpoint_params": [
+          "response",
+          "limit"
+        ],
+        "include_in_schema": true,
+        "kind": "APIRoute",
+        "methods": [
+          "GET"
+        ],
+        "name": "activity_log",
+        "operation_id": "activity_log_api_v1_activity_get",
+        "path": "/api/v1/activity",
+        "response_class": "JSONResponse",
+        "response_model": "dict[str, typing.Any]",
+        "status_code": null
+      },
+      {
+        "dependencies": 0,
+        "endpoint": "auth_nonce",
+        "endpoint_params": [
+          "request",
+          "response",
+          "chain_id"
+        ],
+        "include_in_schema": true,
+        "kind": "APIRoute",
+        "methods": [
+          "GET"
+        ],
+        "name": "auth_nonce",
+        "operation_id": "auth_nonce_api_v1_auth_nonce_get",
+        "path": "/api/v1/auth/nonce",
+        "response_class": "JSONResponse",
+        "response_model": "dict[str, typing.Any]",
+        "status_code": null
+      },
+      {
+        "dependencies": 0,
+        "endpoint": "auth_verify",
+        "endpoint_params": [
+          "body",
+          "request",
+          "response"
+        ],
+        "include_in_schema": true,
+        "kind": "APIRoute",
+        "methods": [
+          "POST"
+        ],
+        "name": "auth_verify",
+        "operation_id": "auth_verify_api_v1_auth_verify_post",
+        "path": "/api/v1/auth/verify",
+        "response_class": "JSONResponse",
+        "response_model": "dict[str, typing.Any]",
+        "status_code": null
+      },
+      {
+        "dependencies": 0,
+        "endpoint": "auth_session",
+        "endpoint_params": [
+          "request",
+          "response"
+        ],
+        "include_in_schema": true,
+        "kind": "APIRoute",
+        "methods": [
+          "GET"
+        ],
+        "name": "auth_session",
+        "operation_id": "auth_session_api_v1_auth_session_get",
+        "path": "/api/v1/auth/session",
+        "response_class": "JSONResponse",
+        "response_model": "dict[str, typing.Any]",
+        "status_code": null
+      },
+      {
+        "dependencies": 0,
+        "endpoint": "auth_mint_api_token",
+        "endpoint_params": [
+          "request",
+          "response",
+          "body"
+        ],
+        "include_in_schema": true,
+        "kind": "APIRoute",
+        "methods": [
+          "POST"
+        ],
+        "name": "auth_mint_api_token",
+        "operation_id": "auth_mint_api_token_api_v1_auth_api_token_post",
+        "path": "/api/v1/auth/api-token",
+        "response_class": "JSONResponse",
+        "response_model": "dict[str, typing.Any]",
+        "status_code": null
+      },
+      {
+        "dependencies": 0,
+        "endpoint": "auth_current_api_token",
+        "endpoint_params": [
+          "request",
+          "response"
+        ],
+        "include_in_schema": true,
+        "kind": "APIRoute",
+        "methods": [
+          "GET"
+        ],
+        "name": "auth_current_api_token",
+        "operation_id": "auth_current_api_token_api_v1_auth_api_token_current_get",
+        "path": "/api/v1/auth/api-token/current",
+        "response_class": "JSONResponse",
+        "response_model": "dict[str, typing.Any]",
+        "status_code": null
+      },
+      {
+        "dependencies": 0,
+        "endpoint": "auth_verify_api_token",
+        "endpoint_params": [
+          "request",
+          "response"
+        ],
+        "include_in_schema": true,
+        "kind": "APIRoute",
+        "methods": [
+          "GET"
+        ],
+        "name": "auth_verify_api_token",
+        "operation_id": "auth_verify_api_token_api_v1_auth_api_token_verify_get",
+        "path": "/api/v1/auth/api-token/verify",
+        "response_class": "JSONResponse",
+        "response_model": "dict[str, typing.Any]",
+        "status_code": null
+      },
+      {
+        "dependencies": 0,
+        "endpoint": "auth_logout",
+        "endpoint_params": [
+          "request",
+          "response"
+        ],
+        "include_in_schema": true,
+        "kind": "APIRoute",
+        "methods": [
+          "POST"
+        ],
+        "name": "auth_logout",
+        "operation_id": "auth_logout_api_v1_auth_logout_post",
+        "path": "/api/v1/auth/logout",
+        "response_class": "JSONResponse",
+        "response_model": "dict[str, typing.Any]",
+        "status_code": null
+      },
+      {
+        "dependencies": 0,
+        "endpoint": "live_account",
+        "endpoint_params": [
+          "request",
+          "response",
+          "network",
+          "address",
+          "force"
+        ],
+        "include_in_schema": true,
+        "kind": "APIRoute",
+        "methods": [
+          "GET"
+        ],
+        "name": "live_account",
+        "operation_id": "live_account_api_v1_live_account_get",
+        "path": "/api/v1/live/account",
+        "response_class": "JSONResponse",
+        "response_model": "dict[str, typing.Any]",
+        "status_code": null
+      },
+      {
+        "dependencies": 0,
+        "endpoint": "live_arb_spreads",
+        "endpoint_params": [
+          "request",
+          "response",
+          "min_day_vol_usd",
+          "min_oi_usd",
+          "limit",
+          "include_cross_venue",
+          "force"
+        ],
+        "include_in_schema": true,
+        "kind": "APIRoute",
+        "methods": [
+          "GET"
+        ],
+        "name": "live_arb_spreads",
+        "operation_id": "live_arb_spreads_api_v1_live_arb_spreads_get",
+        "path": "/api/v1/live/arb-spreads",
+        "response_class": "JSONResponse",
+        "response_model": "dict[str, typing.Any]",
+        "status_code": null
+      },
+      {
+        "dependencies": 0,
+        "endpoint": "live_arb_depth",
+        "endpoint_params": [
+          "request",
+          "response",
+          "coin",
+          "venue",
+          "clip_usd",
+          "short_hl",
+          "force"
+        ],
+        "include_in_schema": true,
+        "kind": "APIRoute",
+        "methods": [
+          "GET"
+        ],
+        "name": "live_arb_depth",
+        "operation_id": "live_arb_depth_api_v1_live_arb_depth_get",
+        "path": "/api/v1/live/arb-depth",
+        "response_class": "JSONResponse",
+        "response_model": "dict[str, typing.Any]",
+        "status_code": null
+      },
+      {
+        "dependencies": 0,
+        "endpoint": "live_arb_history",
+        "endpoint_params": [
+          "request",
+          "response",
+          "coin",
+          "venue",
+          "short_hl",
+          "force"
+        ],
+        "include_in_schema": true,
+        "kind": "APIRoute",
+        "methods": [
+          "GET"
+        ],
+        "name": "live_arb_history",
+        "operation_id": "live_arb_history_api_v1_live_arb_history_get",
+        "path": "/api/v1/live/arb-history",
+        "response_class": "JSONResponse",
+        "response_model": "dict[str, typing.Any]",
+        "status_code": null
+      },
+      {
+        "dependencies": 0,
+        "endpoint": "promoted_alphas",
+        "endpoint_params": [
+          "response"
+        ],
+        "include_in_schema": true,
+        "kind": "APIRoute",
+        "methods": [
+          "GET"
+        ],
+        "name": "promoted_alphas",
+        "operation_id": "promoted_alphas_api_v1_promoted_alphas_get",
+        "path": "/api/v1/promoted-alphas",
+        "response_class": "JSONResponse",
+        "response_model": "dict[str, typing.Any]",
+        "status_code": null
+      }
+    ]
+  }
+}

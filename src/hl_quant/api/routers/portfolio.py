@@ -1,0 +1,93 @@
+"""Read-only portfolio snapshots.
+
+``/api/v1/v2/architecture``, ``/metamodel/positions``, ``/hip3/persistence``, ``/spot-perp``,
+``/autopilot``.
+
+Part of the ``create_app()`` split; see ``hl_quant.api.routers`` for the shared conventions.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from fastapi import APIRouter, Response
+
+from hl_quant.api.context import ApiContext
+
+
+def register_portfolio_routes(router: APIRouter, ctx: ApiContext) -> None:
+    """Register the ``portfolio`` routes on ``router`` (handlers moved verbatim from ``create_app``)."""
+    api = ctx.api
+    _cached_subroute = ctx.cached_subroute
+    resolved_data_root = ctx.data_root
+
+    @router.get("/api/v1/v2/architecture")
+    def v2_architecture(response: Response) -> dict[str, Any]:
+        api._no_store(response)
+        return _cached_subroute(
+            "v2_architecture",
+            lambda: api.build_v2_architecture_payload(resolved_data_root),
+            include_realtime_v2=True,
+        )
+
+    @router.get("/api/v1/metamodel/positions")
+    def metamodel_positions(response: Response) -> dict[str, Any]:
+        api._no_store(response)
+
+        def _build() -> dict[str, Any]:
+            positions = api._read_metamodel_positions(resolved_data_root)
+            return {"count": len(positions), "positions": positions}
+
+        return _cached_subroute("metamodel_positions", _build)
+
+    @router.get("/api/v1/hip3/persistence")
+    def hip3_persistence(response: Response) -> dict[str, Any]:
+        api._no_store(response)
+        return _cached_subroute(
+            "hip3_persistence",
+            lambda: {
+                "frontier_history": api._read_json(resolved_data_root / "hl_frontier_history" / "latest_summary.json"),
+                "hip3": api._read_json(resolved_data_root / "hl_hip3_arb" / "snapshot.json"),
+                "hip3_paper": api._read_json(resolved_data_root / "hl_hip3_paper" / "state.json"),
+                "hip3_paper_ticks": api._read_parquet_tail(
+                    resolved_data_root / "hl_hip3_paper" / "ticks.parquet", limit=100
+                ),
+                "boros": api._read_json(resolved_data_root / "hl_boros" / "snapshot.json"),
+                "yield_stack": api._read_json(resolved_data_root / "hl_hyperevm_yield_stack" / "snapshot.json"),
+                "history_tail": api._read_parquet_tail(
+                    resolved_data_root / "hl_frontier_history" / "hip3_history.parquet", limit=100
+                ),
+            },
+        )
+
+    @router.get("/api/v1/spot-perp")
+    def spot_perp(response: Response) -> dict[str, Any]:
+        api._no_store(response)
+
+        def _build() -> dict[str, Any]:
+            scan = api._read_json(resolved_data_root / "hl_spot_perp_paper" / "snapshot.json") or api._read_json(
+                resolved_data_root / "hl_spot_perp_arb" / "snapshot.json"
+            )
+            return {
+                "state": api._read_json(resolved_data_root / "hl_spot_perp_paper" / "state.json"),
+                "scan": scan,
+                "ticks": api._read_parquet_tail(resolved_data_root / "hl_spot_perp_paper" / "ticks.parquet", limit=200),
+                "trades": api._read_parquet_tail(resolved_data_root / "hl_spot_perp_paper" / "trades.parquet", limit=100),
+            }
+
+        return _cached_subroute("spot_perp", _build)
+
+    @router.get("/api/v1/autopilot")
+    def autopilot(response: Response) -> dict[str, Any]:
+        api._no_store(response)
+        return _cached_subroute(
+            "autopilot",
+            lambda: {
+                "state": api.normalize_autopilot_state(
+                    api._read_json(resolved_data_root / "hl_autopilot" / "state.json"),
+                    ticks_path=resolved_data_root / "hl_autopilot" / "ticks.parquet",
+                ),
+                "ticks": api._read_parquet_tail(resolved_data_root / "hl_autopilot" / "ticks.parquet", limit=200),
+                "rebalances": api._read_parquet_tail(resolved_data_root / "hl_autopilot" / "rebalances.parquet", limit=100),
+            },
+        )

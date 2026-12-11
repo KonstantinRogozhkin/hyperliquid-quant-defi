@@ -87,7 +87,7 @@ flowchart LR
 
 ## 3. Entry Points & Attack Surface
 
-### A. HTTP Endpoints (`docker/nginx.conf` -> `src/hl_quant/api/app.py`)
+### A. HTTP Endpoints (`docker/nginx.conf` -> `src/hl_quant/api/app.py` + `src/hl_quant/api/routers/*.py`)
 | Route(s) | Method | Auth | Untrusted Inputs | Key Controls |
 | --- | --- | --- | --- | --- |
 | `/`, `/index.html`, `/assets/*`, `/build-info.json`, `/nginx-health` | `GET` | Public | Path, headers | Static Nginx serving, strict CSP, `nosniff`, `SAMEORIGIN`. |
@@ -122,7 +122,7 @@ flowchart LR
 
 ### Trust Boundaries
 1. **TB1 — Internet -> Dokploy Traefik / Nginx (`frontend`):** Untrusted HTTP clients enter TLS-terminated edge proxy. Traefik/Nginx normalize `Host`, `X-Forwarded-Proto`, `X-Forwarded-For`, apply rate limiting, and inject security headers.
-2. **TB2 — `frontend` -> `backend` (`api/app.py`):** Internal Docker bridge only. `backend` validates SIWE tokens, same-origin headers, query bounds, and authorization (`can_access_address`).
+2. **TB2 — `frontend` -> `backend` (`api/app.py`, `api/routers/*`):** Internal Docker bridge only. `backend` validates SIWE tokens, same-origin headers, query bounds, and authorization (`can_access_address`).
 3. **TB3 — `backend` (`:ro`) <-> `hl-data` <-> `worker` (`:rw`):** Shared volume isolates read-only web traffic from privileged worker state and credentials.
 4. **TB4 — `worker` / `backend` -> External Exchanges, RPC & LLM APIs:** External responses are untrusted data (can contain malformed values, NaN/Inf, spoofed HTML, prompt injections, or oversized payloads).
 5. **TB5 — Pull Request -> Protected `main` -> Release / Dokploy:** Untrusted code or instruction-file changes must be blocked by PR review + required CI (`tests`, `frontend`) before touching `release.yml` secrets.
@@ -143,17 +143,17 @@ flowchart LR
 - **Reviewer focus:** Flag any refactor that makes `TESTNET_API_URL` configurable from env/args, flips default execution flags to `true`, skips kill-switch/circuit-breaker checks, allows non-finite (`NaN`/`Inf`) prices/sizes to pass validation, or permits dual concurrent executors.
 
 ### T2 — Credential, Key, or Private Address Exfiltration
-- **Affected paths:** `docker-compose.dokploy.yml`, `src/hl_quant/api/app.py`, `src/hl_quant/scheduler.py`, `src/hl_quant/telegram_ai_explainer.py`, `src/hl_quant/cross_usdc_micro_execution.py`, `scripts/ops/deploy_dokploy.py`, `.github/workflows/release.yml`.
+- **Affected paths:** `docker-compose.dokploy.yml`, `src/hl_quant/api/app.py`, `src/hl_quant/api/routers/metrics.py`, `src/hl_quant/scheduler.py`, `src/hl_quant/telegram_ai_explainer.py`, `src/hl_quant/cross_usdc_micro_execution.py`, `scripts/ops/deploy_dokploy.py`, `.github/workflows/release.yml`.
 - **Existing controls:** `backend` has zero trading/Telegram/LLM/Dokploy env vars; `sanitize_json` / `_redact_error_text` / `_redact_worker_error` / `_redact_ai_error` / `_redact_snippet` scrub 64-hex keys, Telegram tokens, API keys, and mask EVM addresses; `FORBIDDEN_ARTIFACT_KEYS` strips private fields from micro-execution evidence.
 - **Reviewer focus:** Flag any secret added to `backend`/`frontend` compose env, any raw exception/stderr returned to HTTP responses or logs without redaction, any new dict field holding wallet addresses not covered by `_ADDRESS_KEYS`, or any CI step printing env vars.
 
 ### T3 — SIWE Authentication Bypass, Replay, CSRF, or IDOR
-- **Affected paths:** `src/hl_quant/live_desk.py`, `src/hl_quant/api/app.py`, `frontend/src/components/LiveAccountTab.tsx`, `docker/nginx.conf`.
+- **Affected paths:** `src/hl_quant/live_desk.py`, `src/hl_quant/api/app.py`, `src/hl_quant/api/routers/auth.py`, `src/hl_quant/api/routers/live.py`, `frontend/src/components/LiveAccountTab.tsx`, `docker/nginx.conf`.
 - **Existing controls:** EIP-191 signer recovery, exact domain + URI host check, timestamp windows, HMAC-signed stateless nonces, bounded `_used_nonces` replay table (429 on saturation), `HttpOnly; SameSite=Strict; Path=/api/v1; Secure` cookie, `_enforce_same_origin` on `POST /auth/verify` and `/auth/logout`, `can_access_address` IDOR check, `HL_ADMIN_WALLETS` enforced on both mint and verify, and `X-Forwarded-Host $http_host` in Nginx.
 - **Reviewer focus:** Flag relaxed domain/URI comparison, non-constant-time MAC comparisons, unbounded nonce/replay dicts, cookies missing `HttpOnly`/`SameSite=Strict`/`Secure`, bypassing `can_access_address`, or trusting client-supplied `X-Forwarded-Host`.
 
 ### T4 — Public Endpoint DoS, Path Traversal, Header/CSV Injection & SSRF
-- **Affected paths:** `src/hl_quant/api/app.py`, `src/hl_quant/hl_strategy_updates.py`, `src/hl_quant/live_desk.py`, `docker/nginx.conf`.
+- **Affected paths:** `src/hl_quant/api/app.py`, `src/hl_quant/api/routers/*.py`, `src/hl_quant/hl_strategy_updates.py`, `src/hl_quant/live_desk.py`, `docker/nginx.conf`.
 - **Existing controls:** Nginx `limit_req` (`10r/s`, burst 30), bounded `subroute_cache` (128 entries, skips `None`) and `LiveDeskService._cache` (128 entries), clamped query limits, allowlisted `strategy_id`, sanitized `Content-Disposition` filename, fixed upstream venue URLs, explicit `httpx` timeouts.
 - **Reviewer focus:** Flag new user-controlled path/query parameters used in file paths, cache keys, outbound HTTP URLs, or response headers; flag unescaped external strings written to CSV exports.
 
