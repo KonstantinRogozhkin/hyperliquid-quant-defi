@@ -92,5 +92,5 @@ extend-immutable-calls = [
 "src/hl_quant/hl_hip3_paper.py" = ["B023"]
 "src/hl_quant/hl_hyperevm_defi.py" = ["B023"]
 "src/hl_quant/hl_mm_avellaneda_stoikov.py" = ["B023"]
-"src/hl_quant/hl_telemetry_diagnostics.py" = ["B023"]
+"src/hl_quant/diagnostics/telemetry/gates.py" = ["B023"]
 "src/hl_quant/hl_testnet_executor.py" = ["B023"]
