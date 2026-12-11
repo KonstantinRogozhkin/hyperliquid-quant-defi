@@ -41,21 +41,21 @@
    "sleeve": "spot_perp_paper",
    "target_weight": 0.0,
    "actual_weight": 0.1996,
-   "clamp_reason": "max_single_step_unwind_70pct",
+   "clamp_reason": "zero_target_unwind_in_progress",
    "blocked_destination_sleeve": null
   },
   {
    "sleeve": "hyperevm_yield_stack",
    "target_weight": 0.0,
    "actual_weight": 0.1996,
-   "clamp_reason": "max_single_step_unwind_70pct",
+   "clamp_reason": "zero_target_unwind_in_progress",
    "blocked_destination_sleeve": null
   },
   {
    "sleeve": "tier0_lending_reserve",
    "target_weight": 0.0,
    "actual_weight": 0.6008,
-   "clamp_reason": "max_single_step_unwind_70pct",
+   "clamp_reason": "zero_target_unwind_in_progress",
    "blocked_destination_sleeve": null
   }
  ],

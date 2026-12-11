@@ -803,7 +803,9 @@ def build_autopilot_attribution_payload(
                 elif skip_rsn:
                     cl_rsn = skip_rsn
                 elif tw_f <= 1e-6 and aw_f > 0.002:
-                    cl_rsn = "max_single_step_unwind_70pct"
+                    # Legacy state without ``weight_constraints_active`` carries no unwind/step config,
+                    # so name the observed condition instead of guessing a cap percentage.
+                    cl_rsn = "zero_target_unwind_in_progress"
                 else:
                     cl_rsn = "deadband_or_step_constraint"
                 weight_constraints_active.append(

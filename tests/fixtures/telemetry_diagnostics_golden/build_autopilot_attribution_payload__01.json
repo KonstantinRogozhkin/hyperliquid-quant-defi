@@ -41,7 +41,7 @@
    "sleeve": "tier0_lending_reserve",
    "target_weight": 0.0,
    "actual_weight": 1.0,
-   "clamp_reason": "max_single_step_unwind_70pct",
+   "clamp_reason": "zero_target_unwind_in_progress",
    "blocked_destination_sleeve": null
   }
  ],

@@ -895,7 +895,7 @@
      {
       "actual_weight": 0.1,
       "blocked_destination_sleeve": "hip3_paper",
-      "clamp_reason": "deadband_or_step_constraint",
+      "clamp_reason": "max_rebalance_step_6pct",
       "sleeve": "cex_dex_paper",
       "target_weight": 0.0528
      },
@@ -2218,7 +2218,7 @@
     {
      "actual_weight": 0.1,
      "blocked_destination_sleeve": "hip3_paper",
-     "clamp_reason": "deadband_or_step_constraint",
+     "clamp_reason": "max_rebalance_step_6pct",
      "sleeve": "cex_dex_paper",
      "target_weight": 0.0528
     },
