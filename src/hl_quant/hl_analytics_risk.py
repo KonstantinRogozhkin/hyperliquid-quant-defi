@@ -26,6 +26,8 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from hl_quant.domain.strategy_registry import experimental_analytics_ids, strategy_display_names
+
 TRADING_DAYS_PER_YEAR = 365.0
 MS_PER_DAY = 86_400_000
 # Never annualize a return measured over fewer than this many elapsed days: compounding a few hours
@@ -45,32 +47,11 @@ def _f(v: object, default: float = 0.0) -> float:
     return x if math.isfinite(x) else default
 
 
-# Single source of truth for strategy display names (leaderboard rows and risk-exposure leverage rows).
-STRATEGY_NAMES: dict[str, str] = {
-    "autopilot": "Neutral Autopilot",
-    "spot_perp": "HyperCore Spot+Perp (+HLP Sweep)",
-    "cross_dex": "Cross-DEX (HL×Lighter×Ext)",
-    "cex_dex_paper": "CEX×DEX Multi-Venue (HL×OKX/Bybit/Bin)",
-    "stat_arb_paper": "Stat-Arb Pairs (Zero-Beta)",
-    "hip3_paper": "HIP-3 Growth Split-Margin",
-    "boros_paper": "Pendle Boros YU Paper",
-    "micro_alpha_paper": "Micro-Alpha (:00 + H2)",
-    "xsec_alpha_paper": "Cross-Sectional 24h Reversal (HyperCore)",
-    "xs_funding_shock_paper": "Cross-Sectional Funding-Shock (LIQ30)",
-    "xs_session_vol_paper": "Cross-Sectional US-Session + Vol-Surge (LIQ30)",
-    "xs_clv_pressure_paper": "Cross-Sectional CLV-14 Bar-Pressure (LIQ30)",
-    "xs_funding_vr_paper": "Cross-Sectional Funding-Vol + VarRatio (LIQ30)",
-    "listing_short_paper": "New-Listing Short (BTC-beta hedged)",
-    "promoted_alpha_pool_paper": "Promoted Neutral Alpha Pool (Sandbox)",
-    "crisis_cta": "Crisis-Alpha CTA (TSMOM)",
-    "metamodel": "6-Family Metamodel (Obs)",
-    "testnet_alo_live": "Live Testnet ALO",
-    "mm_paper_queue": "Paper MM Queue (AS)",
-}
+# Strategy display names (leaderboard rows and risk-exposure leverage rows), derived from the
+# strategy registry SSOT (``hl_quant.domain.strategy_registry``).
+STRATEGY_NAMES: dict[str, str] = strategy_display_names()
 
-EXPERIMENTAL_ANALYTICS_IDS: frozenset[str] = frozenset(
-    {"metamodel", "testnet_alo_live", "mm_paper_queue", "listing_short_paper", "promoted_alpha_pool_paper"}
-)
+EXPERIMENTAL_ANALYTICS_IDS: frozenset[str] = experimental_analytics_ids()
 
 
 def _read_json(path: Path) -> dict[str, Any] | None:

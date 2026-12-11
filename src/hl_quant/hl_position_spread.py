@@ -29,6 +29,7 @@ from urllib.parse import quote
 import httpx
 
 from hl_quant.domain.instruments import cex_symbol
+from hl_quant.domain.strategy_registry import position_spread_state_files
 
 HOUR_MS = 3_600_000
 MAX_LOOKBACK_MS = 14 * 24 * HOUR_MS
@@ -51,14 +52,7 @@ PHEMEX_KLINES_URL = "https://api.phemex.com/exchange/public/md/v2/kline/last"
 DYDX_CANDLES_URL = "https://indexer.dydx.trade/v4/candles/perpetualMarkets"
 DERIBIT_CHART_URL = "https://www.deribit.com/api/v2/public/get_tradingview_chart_data"
 
-STRATEGY_STATE_FILES: dict[str, str] = {
-    "hip3_paper": "hl_hip3_paper/state.json",
-    "cex_dex_paper": "hl_cex_dex_paper/state.json",
-    "cross_dex_paper": "hl_cross_dex_paper/state.json",
-    "stat_arb_paper": "hl_stat_arb_paper/state.json",
-    "spot_perp_paper": "hl_spot_perp_paper/state.json",
-    "autopilot": "hl_autopilot/state.json",
-}
+STRATEGY_STATE_FILES: dict[str, str] = position_spread_state_files()
 
 _NON_FETCHABLE_DEX_PREFIXES = frozenset({"extended", "paradex"})
 

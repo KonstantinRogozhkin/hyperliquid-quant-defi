@@ -37,6 +37,7 @@ from hl_quant.common.config_loader import (
     build_autopilot_cli_args_from_config,
     load_env_config,
 )
+from hl_quant.domain.strategy_registry import carry_sleeve_ids
 
 ROOT_DIR = Path(__file__).resolve().parents[2]
 
@@ -90,12 +91,7 @@ def _env_flag(name: str, default: bool = False) -> bool:
     return raw.strip().lower() in {"1", "true", "yes", "on"}
 
 
-CARRY_SLEEVE_NAMES: tuple[str, ...] = (
-    "spot_perp_paper",
-    "cross_dex_paper",
-    "hip3_paper",
-    "cex_dex_paper",
-)
+CARRY_SLEEVE_NAMES: tuple[str, ...] = carry_sleeve_ids()
 
 
 def build_carry_sleeve_cmd(

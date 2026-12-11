@@ -13,6 +13,7 @@ import re
 from typing import Any
 
 from hl_quant.common.io import read_json_safe
+from hl_quant.domain.strategy_registry import strategy_mode_overrides
 
 # Legacy private aliases kept for backward-compatible re-exports
 # (canonical implementations live in ``hl_quant.common``).
@@ -67,11 +68,8 @@ CANONICAL_STRATEGY_MAP: dict[str, str] = {
     "hyperevm_yield_stack": "hyperevm_yield_stack",
 }
 
-STRATEGY_MODE_MAP: dict[str, str] = {
-    "testnet_alo": "testnet",
-    "mm_testnet": "testnet",
-    "mainnet": "mainnet",
-}
+# Strategy modes come from the strategy registry; ``mainnet`` is a raw pseudo-key, not a strategy.
+STRATEGY_MODE_MAP: dict[str, str] = {**strategy_mode_overrides(), "mainnet": "mainnet"}
 
 
 def canonical_strategy_id(raw: str | None) -> str:

@@ -18,6 +18,7 @@ from typing import Any
 
 import pandas as pd
 
+from hl_quant.domain.strategy_registry import telemetry_sleeve_folders
 from hl_quant.hl_analytics_risk import _read_parquet_cached, extract_sleeve_cash_and_sweep
 from hl_quant.hl_boros_fixed_funding import (
     DEFAULT_PERP_ROUND_TRIP_COST_BPS,
@@ -38,22 +39,7 @@ from hl_quant.hl_diagnostics_doctor import (
 )
 from hl_quant.hl_portfolio_dashboard import normalize_autopilot_state
 
-_STRATEGY_FOLDERS: dict[str, str] = {
-    "spot_perp_paper": "hl_spot_perp_paper",
-    "cross_dex_paper": "hl_cross_dex_paper",
-    "cex_dex_paper": "hl_cex_dex_paper",
-    "hip3_paper": "hl_hip3_paper",
-    "stat_arb_paper": "hl_stat_arb_paper",
-    "boros_paper": "hl_boros_paper",
-    "micro_alpha_paper": "hl_micro_alpha_paper",
-    "xsec_alpha_paper": "hl_xsec_alpha_paper",
-    "xs_funding_shock_paper": "hl_xs_funding_shock_paper",
-    "xs_session_vol_paper": "hl_xs_session_vol_paper",
-    "xs_clv_pressure_paper": "hl_xs_clv_pressure_paper",
-    "xs_funding_vr_paper": "hl_xs_funding_vr_paper",
-    "listing_short_paper": "hl_listing_short_paper",
-    "promoted_alpha_pool_paper": "hl_promoted_alpha_pool_paper",
-}
+_STRATEGY_FOLDERS: dict[str, str] = telemetry_sleeve_folders()
 
 _STRATEGY_ALIASES: dict[str, str] = {
     "spot_perp": "spot_perp_paper",

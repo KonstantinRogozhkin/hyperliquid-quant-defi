@@ -1,0 +1,742 @@
+"""Single Source of Truth (SSOT) for strategy / sleeve metadata.
+
+Pure domain module (stdlib only, zero I/O). Before this registry existed, strategy metadata
+was spread across a dozen hand-maintained module dictionaries (display names, mandates,
+artifact folders, state files, carry-sleeve lists, execution modes, API route aliases).
+Those legacy constants remain importable under their old names, but their values are now
+*derived* from :data:`STRATEGY_REGISTRY` through the view builders at the bottom of this
+module.
+
+Strategy ids live in several historical namespaces; :class:`StrategySpec` records each of
+them explicitly instead of guessing:
+
+- ``id`` — canonical diagnostics id (target of ``diagnostics.standards.canonical_strategy_id``),
+  also the key of ``_STRATEGY_FOLDERS`` / ``STRATEGY_STATE_FILES`` / ``CARRY_SLEEVE_NAMES``;
+- ``analytics_id`` — leaderboard / ``/api/v1/strategies/{id}`` id (keys of ``STRATEGY_NAMES``
+  and ``STRATEGY_MANDATES``), e.g. ``spot_perp`` for ``spot_perp_paper``;
+- ``artifact_key`` — key of the API ``ARTIFACT_FILES`` map, e.g. ``metamodel_paper``.
+
+Legacy views keep their exact historical key order (``/api/v1/*`` JSON payloads, the
+frontend and tests depend on it): each order-sensitive view has a frozen ``_LEGACY_*_ORDER``
+tuple; members missing from it (newly registered strategies) are appended in registry order.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable, Iterator
+from dataclasses import dataclass, fields
+from typing import Any, Literal, TypeVar
+
+__all__ = [
+    "StrategyMode",
+    "StrategyMandate",
+    "StrategySpec",
+    "StrategyRegistry",
+    "STRATEGY_REGISTRY",
+    "strategy_display_names",
+    "strategy_mandates",
+    "experimental_analytics_ids",
+    "telemetry_sleeve_folders",
+    "position_spread_state_files",
+    "carry_sleeve_ids",
+    "strategy_mode_overrides",
+    "api_route_aliases",
+    "updates_route_aliases",
+    "artifact_file_entry",
+]
+
+StrategyMode = Literal["paper", "testnet", "mainnet"]
+_V = TypeVar("_V")
+_VALID_MODES: frozenset[str] = frozenset({"paper", "testnet", "mainnet"})
+
+
+@dataclass(frozen=True, slots=True)
+class StrategyMandate:
+    """Investor-facing mandate card (``/api/v1/strategies/{id}`` ``mandate`` block)."""
+
+    max_leverage: str
+    max_dd_pct: str
+    venue_caps: str
+    redemption_window_en: str
+    redemption_window_ru: str
+    fee_structure: str
+
+    def as_dict(self) -> dict[str, Any]:
+        """Return a fresh dict in the canonical (field-declaration) key order."""
+        return {f.name: getattr(self, f.name) for f in fields(self)}
+
+
+@dataclass(frozen=True, slots=True)
+class StrategySpec:
+    """Immutable metadata for one strategy / sleeve."""
+
+    id: str
+    display_name: str | None = None
+    analytics_id: str | None = None
+    # Legacy ids that canonicalize to ``id`` (diagnostics / telemetry alias maps).
+    aliases: tuple[str, ...] = ()
+    # Legacy ids that ``/api/v1/strategies/{id}`` routes resolve to ``analytics_id``.
+    route_aliases: tuple[str, ...] = ()
+    mode: StrategyMode = "paper"
+    # Per-alias execution-mode overrides (e.g. ``mm_testnet`` -> ``testnet``).
+    alias_modes: tuple[tuple[str, StrategyMode], ...] = ()
+    # Data-root-relative artifact folder (e.g. ``hl_hip3_paper``).
+    artifact_dir: str | None = None
+    artifact_key: str | None = None
+    artifact_filename: str = "state.json"
+    mandate: StrategyMandate | None = None
+    carry_sleeve: bool = False
+    telemetry_sleeve: bool = False
+    tracks_position_spread: bool = False
+    experimental: bool = False
+
+    @property
+    def state_file(self) -> str | None:
+        """Data-root-relative ``state.json`` path, or ``None`` without an artifact folder."""
+        return f"{self.artifact_dir}/state.json" if self.artifact_dir else None
+
+    @property
+    def artifact_file(self) -> str | None:
+        """Data-root-relative primary artifact path read by the API."""
+        return f"{self.artifact_dir}/{self.artifact_filename}" if self.artifact_dir else None
+
+
+def _is_safe_relative_path(path: str) -> bool:
+    if not path or path.startswith(("/", "\\", "~")) or "\\" in path or ":" in path:
+        return False
+    return all(part not in ("", ".", "..") for part in path.split("/"))
+
+
+class StrategyRegistry:
+    """Immutable, validated, ordered collection of :class:`StrategySpec`."""
+
+    __slots__ = ("_specs", "_by_id", "_by_alias", "_by_analytics_id")
+
+    def __init__(self, specs: Iterable[StrategySpec]) -> None:
+        self._specs: tuple[StrategySpec, ...] = tuple(specs)
+        self._by_id: dict[str, StrategySpec] = {}
+        self._by_alias: dict[str, StrategySpec] = {}
+        self._by_analytics_id: dict[str, StrategySpec] = {}
+        self._validate_and_index()
+
+    def _validate_and_index(self) -> None:
+        errors: list[str] = []
+        artifact_keys: set[str] = set()
+        route_aliases: set[str] = set()
+        for spec in self._specs:
+            if not spec.id or spec.id != spec.id.strip().lower():
+                errors.append(f"invalid strategy id {spec.id!r}")
+            if spec.id in self._by_id:
+                errors.append(f"duplicate strategy id {spec.id!r}")
+            self._by_id[spec.id] = spec
+            if spec.mode not in _VALID_MODES:
+                errors.append(f"{spec.id}: invalid mode {spec.mode!r}")
+            for alias in spec.aliases:
+                if alias in self._by_alias:
+                    errors.append(f"{spec.id}: duplicate alias {alias!r}")
+                self._by_alias[alias] = spec
+            for alias, mode in spec.alias_modes:
+                if alias not in spec.aliases:
+                    errors.append(f"{spec.id}: alias_modes key {alias!r} is not an alias")
+                if mode not in _VALID_MODES:
+                    errors.append(f"{spec.id}: invalid alias mode {mode!r}")
+            if spec.analytics_id is not None:
+                if spec.analytics_id in self._by_analytics_id:
+                    errors.append(f"duplicate analytics id {spec.analytics_id!r}")
+                self._by_analytics_id[spec.analytics_id] = spec
+                if not spec.display_name:
+                    errors.append(f"{spec.id}: analytics_id requires display_name")
+            elif spec.display_name is not None or spec.mandate is not None or spec.route_aliases:
+                errors.append(f"{spec.id}: display_name/mandate/route_aliases require analytics_id")
+            for alias in spec.route_aliases:
+                if alias in route_aliases:
+                    errors.append(f"{spec.id}: duplicate route alias {alias!r}")
+                route_aliases.add(alias)
+            if spec.artifact_key is not None:
+                if spec.artifact_key in artifact_keys:
+                    errors.append(f"duplicate artifact key {spec.artifact_key!r}")
+                artifact_keys.add(spec.artifact_key)
+            if spec.artifact_dir is None:
+                if spec.artifact_key or spec.telemetry_sleeve or spec.tracks_position_spread:
+                    errors.append(f"{spec.id}: artifact_key/telemetry/position-spread require artifact_dir")
+            else:
+                for path in (spec.artifact_dir, spec.artifact_file or ""):
+                    if not _is_safe_relative_path(path):
+                        errors.append(f"{spec.id}: unsafe artifact path {path!r}")
+        if spec_alias_clash := sorted(set(self._by_alias) & set(self._by_id)):
+            errors.append(f"aliases collide with strategy ids: {spec_alias_clash}")
+        if route_clash := sorted(route_aliases & set(self._by_analytics_id)):
+            errors.append(f"route aliases collide with analytics ids: {route_clash}")
+        if errors:
+            raise ValueError("Invalid strategy registry:\n" + "\n".join(errors))
+
+    # ------------------------------------------------------------------ lookups
+
+    def __iter__(self) -> Iterator[StrategySpec]:
+        return iter(self._specs)
+
+    def __len__(self) -> int:
+        return len(self._specs)
+
+    def __contains__(self, strategy_id: object) -> bool:
+        return isinstance(strategy_id, str) and strategy_id in self._by_id
+
+    @property
+    def ids(self) -> tuple[str, ...]:
+        return tuple(spec.id for spec in self._specs)
+
+    def get(self, strategy_id: str) -> StrategySpec:
+        """Return the spec for a canonical id (``KeyError`` if unknown)."""
+        return self._by_id[strategy_id]
+
+    def find(self, strategy_id: str) -> StrategySpec | None:
+        """Return the spec for a canonical id, or ``None``."""
+        return self._by_id.get(strategy_id)
+
+    def by_alias(self, alias: str) -> StrategySpec | None:
+        """Return the spec owning a legacy alias, or ``None``."""
+        return self._by_alias.get(alias)
+
+    def by_analytics_id(self, analytics_id: str) -> StrategySpec | None:
+        """Return the spec for a leaderboard / analytics id, or ``None``."""
+        return self._by_analytics_id.get(analytics_id)
+
+    def resolve(self, raw: str | None) -> StrategySpec | None:
+        """Resolve a raw id (canonical id or alias, case/whitespace-insensitive)."""
+        key = str(raw or "").strip().lower()
+        if not key:
+            return None
+        return self._by_id.get(key) or self._by_alias.get(key)
+
+
+# --------------------------------------------------------------------------- Registry data
+#
+# Declaration order == ``STRATEGY_NAMES`` order (leaderboard order); specs without an
+# analytics id are appended at the end.
+
+STRATEGY_REGISTRY = StrategyRegistry(
+    (
+        StrategySpec(
+            id="autopilot",
+            display_name="Neutral Autopilot",
+            analytics_id="autopilot",
+            aliases=("autopilot_allocator",),
+            artifact_dir="hl_autopilot",
+            artifact_key="autopilot",
+            tracks_position_spread=True,
+            mandate=StrategyMandate(
+                max_leverage="1.5x (weighted)",
+                max_dd_pct="5.0% (global circuit breaker)",
+                venue_caps="Tier-0 Lending >=10% · HLP <=10% · Crisis CTA <=10% · Single Sleeve <=40%",
+                redemption_window_en="T+0 (Tier-0 + cash) / T+1h (perps) / T+4d (HLP + Boros)",
+                redemption_window_ru="T+0 (Tier-0 + кэш) / T+1ч (перпы) / T+4д (HLP + Boros)",
+                fee_structure="1% annual mgmt + 10% HWM perf fee (quarterly)",
+            ),
+        ),
+        StrategySpec(
+            id="spot_perp_paper",
+            display_name="HyperCore Spot+Perp (+HLP Sweep)",
+            analytics_id="spot_perp",
+            aliases=("spot_perp", "spot_perp_hlp"),
+            route_aliases=("spot_perp_paper",),
+            artifact_dir="hl_spot_perp_paper",
+            artifact_key="spot_perp_paper",
+            carry_sleeve=True,
+            telemetry_sleeve=True,
+            tracks_position_spread=True,
+            mandate=StrategyMandate(
+                max_leverage="2.0x Large / 1.5x Mid / 1.25x Small",
+                max_dd_pct="5.0%",
+                venue_caps="HyperCore Spot + Perp + 10% HLP + Boros Fixed Lock",
+                redemption_window_en="T+1h (or T+4d if Boros fixed-rate locked)",
+                redemption_window_ru="T+1ч (или T+4д при активном локе Boros)",
+                fee_structure="1% mgmt + 20% perf",
+            ),
+        ),
+        StrategySpec(
+            id="cross_dex_paper",
+            display_name="Cross-DEX (HL×Lighter×Ext)",
+            analytics_id="cross_dex",
+            aliases=("cross_dex",),
+            route_aliases=("cross_dex_paper",),
+            artifact_dir="hl_cross_dex_paper",
+            artifact_key="cross_dex_paper",
+            carry_sleeve=True,
+            telemetry_sleeve=True,
+            tracks_position_spread=True,
+            mandate=StrategyMandate(
+                max_leverage="2.0x per leg",
+                max_dd_pct="5.0%",
+                venue_caps="Hyperliquid x Lighter x Extended (L2 <=5 bps)",
+                redemption_window_en="T+1h liquid unwind",
+                redemption_window_ru="T+1ч ликвидное закрытие",
+                fee_structure="1% mgmt + 20% perf",
+            ),
+        ),
+        StrategySpec(
+            id="cex_dex_paper",
+            display_name="CEX×DEX Multi-Venue (HL×OKX/Bybit/Bin)",
+            analytics_id="cex_dex_paper",
+            aliases=("cex_dex",),
+            artifact_dir="hl_cex_dex_paper",
+            artifact_key="cex_dex_paper",
+            carry_sleeve=True,
+            telemetry_sleeve=True,
+            tracks_position_spread=True,
+            mandate=StrategyMandate(
+                max_leverage="3.0x per leg",
+                max_dd_pct="5.0%",
+                venue_caps="<=25% margin per single CEX (OKX / Bybit / Binance)",
+                redemption_window_en="T+1h multi-venue unwind",
+                redemption_window_ru="T+1ч мультибиржевое закрытие",
+                fee_structure="1% mgmt + 20% perf",
+            ),
+        ),
+        StrategySpec(
+            id="stat_arb_paper",
+            display_name="Stat-Arb Pairs (Zero-Beta)",
+            analytics_id="stat_arb_paper",
+            aliases=("stat_arb", "stat_arb_exit_monitor"),
+            artifact_dir="hl_stat_arb_paper",
+            artifact_key="stat_arb_paper",
+            telemetry_sleeve=True,
+            tracks_position_spread=True,
+            mandate=StrategyMandate(
+                max_leverage="2.0x per leg",
+                max_dd_pct="5.0%",
+                venue_caps="Zero-beta HyperCore pairs (<=4 concurrent pairs)",
+                redemption_window_en="T+1h pair unwind",
+                redemption_window_ru="T+1ч закрытие пар",
+                fee_structure="1% mgmt + 20% perf",
+            ),
+        ),
+        StrategySpec(
+            id="hip3_paper",
+            display_name="HIP-3 Growth Split-Margin",
+            analytics_id="hip3_paper",
+            aliases=("hip3", "hip3_carry"),
+            artifact_dir="hl_hip3_paper",
+            artifact_key="hip3_paper",
+            carry_sleeve=True,
+            telemetry_sleeve=True,
+            tracks_position_spread=True,
+            mandate=StrategyMandate(
+                max_leverage="2.0x split-margin",
+                max_dd_pct="5.0%",
+                venue_caps="Clean HIP-3 cross-builder pairs (<=35 bps oracle div exit)",
+                redemption_window_en="T+1h builder unwind",
+                redemption_window_ru="T+1ч закрытие HIP-3",
+                fee_structure="1% mgmt + 20% perf",
+            ),
+        ),
+        StrategySpec(
+            id="boros_paper",
+            display_name="Pendle Boros YU Paper",
+            analytics_id="boros_paper",
+            aliases=("boros", "boros_yu"),
+            artifact_dir="hl_boros_paper",
+            artifact_key="boros_paper",
+            telemetry_sleeve=True,
+            mandate=StrategyMandate(
+                max_leverage="4.0x YU notional (25% margin lock)",
+                max_dd_pct="5.0%",
+                venue_caps="Pendle Boros fixed-rate YU x HyperCore / CEX perps (OI >= $100k, 24h Vol >= $10k)",
+                redemption_window_en="T+1h liquid close (or hold to TTM maturity)",
+                redemption_window_ru="T+1ч ликвидное закрытие (или до экспирации TTM)",
+                fee_structure="1% mgmt + 20% perf",
+            ),
+        ),
+        StrategySpec(
+            id="micro_alpha_paper",
+            display_name="Micro-Alpha (:00 + H2)",
+            analytics_id="micro_alpha_paper",
+            aliases=("micro_alpha",),
+            artifact_dir="hl_micro_alpha_paper",
+            artifact_key="micro_alpha_paper",
+            telemetry_sleeve=True,
+            mandate=StrategyMandate(
+                max_leverage="1.5x gross (4.0x margin)",
+                max_dd_pct="5.0%",
+                venue_caps="HyperCore :00 funding settlement capture + H2 liquidation bounce (BTC-beta hedged)",
+                redemption_window_en="T+1h intraday unwind",
+                redemption_window_ru="T+1ч внутридневное закрытие",
+                fee_structure="1% mgmt + 20% perf",
+            ),
+        ),
+        StrategySpec(
+            id="xsec_alpha_paper",
+            display_name="Cross-Sectional 24h Reversal (HyperCore)",
+            analytics_id="xsec_alpha_paper",
+            aliases=("xsec_alpha",),
+            artifact_dir="hl_xsec_alpha_paper",
+            artifact_key="xsec_alpha_paper",
+            telemetry_sleeve=True,
+            mandate=StrategyMandate(
+                max_leverage="1.5x gross (2.0x hard cap)",
+                max_dd_pct="6.0% half-lev / 12.0% halt",
+                venue_caps="Ultra-liquid HyperCore perps (OI>=$10M, Vol>=$10M, <=1% OI/coin, BTC-beta neutral)",
+                redemption_window_en="T+1h liquid basket unwind",
+                redemption_window_ru="T+1ч ликвидное закрытие корзины",
+                fee_structure="1% mgmt + 20% perf",
+            ),
+        ),
+        StrategySpec(
+            id="xs_funding_shock_paper",
+            display_name="Cross-Sectional Funding-Shock (LIQ30)",
+            analytics_id="xs_funding_shock_paper",
+            aliases=("xs_funding_shock",),
+            artifact_dir="hl_xs_funding_shock_paper",
+            artifact_key="xs_funding_shock_paper",
+            telemetry_sleeve=True,
+            mandate=StrategyMandate(
+                max_leverage="1.5x gross (2.0x hard cap)",
+                max_dd_pct="8.0% half-lev / 12.0% halt",
+                venue_caps=(
+                    "Liquid HyperCore LIQ30 perps (OI>=$6M, Vol>=$5M, <=1% OI/coin, hourly zero-phase EMA, "
+                    "BTC-beta neutral)"
+                ),
+                redemption_window_en="T+1h liquid basket unwind",
+                redemption_window_ru="T+1ч ликвидное закрытие корзины",
+                fee_structure="1% mgmt + 20% perf",
+            ),
+        ),
+        StrategySpec(
+            id="xs_session_vol_paper",
+            display_name="Cross-Sectional US-Session + Vol-Surge (LIQ30)",
+            analytics_id="xs_session_vol_paper",
+            aliases=("xs_session_vol",),
+            artifact_dir="hl_xs_session_vol_paper",
+            artifact_key="xs_session_vol_paper",
+            telemetry_sleeve=True,
+            mandate=StrategyMandate(
+                max_leverage="1.5x gross (2.0x hard cap)",
+                max_dd_pct="8.0% half-lev / 12.0% halt",
+                venue_caps=(
+                    "Liquid HyperCore LIQ30 perps (50% 14d US 13-21 UTC BTC-resid + 50% 12h/168h Vol-Surge, "
+                    "Deribit DVOL spike guard, <=1% OI/coin, BTC-beta neutral)"
+                ),
+                redemption_window_en="T+1h liquid basket unwind",
+                redemption_window_ru="T+1ч ликвидное закрытие корзины",
+                fee_structure="1% mgmt + 20% perf",
+            ),
+        ),
+        StrategySpec(
+            id="xs_clv_pressure_paper",
+            display_name="Cross-Sectional CLV-14 Bar-Pressure (LIQ30)",
+            analytics_id="xs_clv_pressure_paper",
+            aliases=("xs_clv_pressure",),
+            artifact_dir="hl_xs_clv_pressure_paper",
+            artifact_key="xs_clv_pressure_paper",
+            telemetry_sleeve=True,
+            mandate=StrategyMandate(
+                max_leverage="1.25x gross (2.0x hard cap)",
+                max_dd_pct="8.0% half-lev / 12.0% halt",
+                venue_caps=(
+                    "Liquid HyperCore LIQ30 perps (14d unweighted CLV rank [-1,+1], <=1% OI/coin, BTC-beta neutral)"
+                ),
+                redemption_window_en="T+1h liquid basket unwind",
+                redemption_window_ru="T+1ч ликвидное закрытие корзины",
+                fee_structure="1% mgmt + 20% perf",
+            ),
+        ),
+        StrategySpec(
+            id="xs_funding_vr_paper",
+            display_name="Cross-Sectional Funding-Vol + VarRatio (LIQ30)",
+            analytics_id="xs_funding_vr_paper",
+            aliases=("xs_funding_vr",),
+            artifact_dir="hl_xs_funding_vr_paper",
+            artifact_key="xs_funding_vr_paper",
+            telemetry_sleeve=True,
+            mandate=StrategyMandate(
+                max_leverage="1.5x gross (2.0x hard cap)",
+                max_dd_pct="8.0% half-lev / 12.0% halt",
+                venue_caps=(
+                    "Liquid HyperCore LIQ30 perps (50% 30d Spot-vs-Perp Funding Decoupling + 50% 14d "
+                    "Multi-Horizon Variance Ratio, <=1% OI/coin, BTC-beta neutral)"
+                ),
+                redemption_window_en="T+1h liquid basket unwind",
+                redemption_window_ru="T+1ч ликвидное закрытие корзины",
+                fee_structure="1% mgmt + 20% perf",
+            ),
+        ),
+        StrategySpec(
+            id="listing_short_paper",
+            display_name="New-Listing Short (BTC-beta hedged)",
+            analytics_id="listing_short_paper",
+            aliases=("listing_short",),
+            artifact_dir="hl_listing_short_paper",
+            artifact_key="listing_short_paper",
+            telemetry_sleeve=True,
+            experimental=True,
+            mandate=StrategyMandate(
+                max_leverage="1.5x gross (6 slots x [10% short + 15% BTC hedge])",
+                max_dd_pct="25.0% entry halt / +100% per-position catastrophe stop",
+                venue_caps=(
+                    "New HyperCore main-dex perps with day 0-1 volume >= $20M, 30d hold, beta=1.5 BTC hedge "
+                    "(0% Autopilot allocation until 6+ closed paper trades)"
+                ),
+                redemption_window_en="T+1h liquid unwind (Observation)",
+                redemption_window_ru="T+1ч ликвидное закрытие (Наблюдение)",
+                fee_structure="1% mgmt + 20% perf",
+            ),
+        ),
+        StrategySpec(
+            id="promoted_alpha_pool_paper",
+            display_name="Promoted Neutral Alpha Pool (Sandbox)",
+            analytics_id="promoted_alpha_pool_paper",
+            aliases=("promoted_alpha_pool",),
+            artifact_dir="hl_promoted_alpha_pool_paper",
+            artifact_key="promoted_alpha_pool_paper",
+            telemetry_sleeve=True,
+            experimental=True,
+            mandate=StrategyMandate(
+                max_leverage="1.5x gross (0.75x long + 0.75x short, BTC-beta neutral)",
+                max_dd_pct="8.0% half-lev / 12.0% halt (per-model auto-quarantine at -6.0% DD)",
+                venue_caps=(
+                    "Daily-replenished orthogonal neutral alpha pool (8-feature isolated sandbox, <=12% coin cap, "
+                    "<=1% OI/coin; 0% Sandbox observation until Forward Judge)"
+                ),
+                redemption_window_en="T+1h liquid basket unwind (Sandbox Pool)",
+                redemption_window_ru="T+1ч ликвидное закрытие корзины (Пул Полигона)",
+                fee_structure="1% mgmt + 20% perf",
+            ),
+        ),
+        StrategySpec(
+            id="crisis_cta",
+            display_name="Crisis-Alpha CTA (TSMOM)",
+            analytics_id="crisis_cta",
+            mandate=StrategyMandate(
+                max_leverage="1.5x gross (<=10% of Autopilot NAV)",
+                max_dd_pct="10.0% (trailing stop + -3.0σ squeeze guard)",
+                venue_caps="HyperCore TSMOM trend-following (BTC · ETH · SOL · HYPE · PAXG · HIP-3 RWA)",
+                redemption_window_en="T+1h liquid perp unwind",
+                redemption_window_ru="T+1ч ликвидное закрытие перпов",
+                fee_structure="Internal Autopilot Sleeve (0% standalone fee)",
+            ),
+        ),
+        StrategySpec(
+            id="metamodel",
+            display_name="6-Family Metamodel (Obs)",
+            analytics_id="metamodel",
+            aliases=("metamodel_paper",),
+            route_aliases=("metamodel_paper",),
+            artifact_dir="hl_metamodel",
+            artifact_key="metamodel_paper",
+            experimental=True,
+            mandate=StrategyMandate(
+                max_leverage="2.0x",
+                max_dd_pct="5.0% (Observation-only unless Sharpe >= 0.50)",
+                venue_caps="Hyperliquid x CEX shadow ledger (5 bps BBO drag)",
+                redemption_window_en="T+1h (Observation)",
+                redemption_window_ru="T+1ч (Наблюдение)",
+                fee_structure="1% mgmt + 20% perf",
+            ),
+        ),
+        StrategySpec(
+            id="testnet_alo",
+            display_name="Live Testnet ALO",
+            analytics_id="testnet_alo_live",
+            aliases=("testnet_alo_live", "testnet_executor"),
+            mode="testnet",
+            experimental=True,
+            mandate=StrategyMandate(
+                max_leverage="1.5x",
+                max_dd_pct="5.0% kill-switch / 10.0% capital floor",
+                venue_caps="Hyperliquid Testnet ALO post-only (hard-pinned)",
+                redemption_window_en="T+1h Testnet flatten",
+                redemption_window_ru="T+1ч закрытие Testnet",
+                fee_structure="Live Testnet ALO (0% fees)",
+            ),
+        ),
+        StrategySpec(
+            id="mm_as",
+            display_name="Paper MM Queue (AS)",
+            analytics_id="mm_paper_queue",
+            aliases=("mm_as_sleeve", "mm_paper_queue", "mm_testnet"),
+            route_aliases=("mm_as", "mm_as_sleeve"),
+            alias_modes=(("mm_testnet", "testnet"),),
+            artifact_dir="hl_mm_paper_queue",
+            artifact_key="mm_paper_queue",
+            artifact_filename="summary.json",
+            experimental=True,
+            mandate=StrategyMandate(
+                max_leverage="1.0x ($100 max inventory / coin)",
+                max_dd_pct="5.0% (high-volatility & wide-spread circuit breakers)",
+                venue_caps="HyperCore L2 ALO Queue (BTC · ETH · SOL · HYPE, non-adverse κ)",
+                redemption_window_en="T+15m passive queue flatten",
+                redemption_window_ru="T+15м закрытие котировок MM",
+                fee_structure="Paper MM Queue (1.5 bps maker fee + calibrated adverse selection)",
+            ),
+        ),
+        StrategySpec(
+            id="xs_meta_combiner",
+            artifact_dir="hl_xs_meta_combiner",
+            artifact_key="xs_meta_combiner",
+        ),
+    )
+)
+
+
+# --------------------------------------------------------------------------- Legacy view orders
+#
+# Frozen historical key orders of the legacy constants (canonical strategy ids, or alias keys
+# for the route-alias views). Never reorder: JSON payload key order depends on them.
+
+_LEGACY_MANDATE_ORDER: tuple[str, ...] = (
+    "autopilot",
+    "spot_perp_paper",
+    "cross_dex_paper",
+    "cex_dex_paper",
+    "stat_arb_paper",
+    "xsec_alpha_paper",
+    "xs_funding_shock_paper",
+    "xs_session_vol_paper",
+    "xs_clv_pressure_paper",
+    "xs_funding_vr_paper",
+    "listing_short_paper",
+    "promoted_alpha_pool_paper",
+    "hip3_paper",
+    "boros_paper",
+    "micro_alpha_paper",
+    "crisis_cta",
+    "metamodel",
+    "testnet_alo",
+    "mm_as",
+)
+_LEGACY_TELEMETRY_FOLDER_ORDER: tuple[str, ...] = (
+    "spot_perp_paper",
+    "cross_dex_paper",
+    "cex_dex_paper",
+    "hip3_paper",
+    "stat_arb_paper",
+    "boros_paper",
+    "micro_alpha_paper",
+    "xsec_alpha_paper",
+    "xs_funding_shock_paper",
+    "xs_session_vol_paper",
+    "xs_clv_pressure_paper",
+    "xs_funding_vr_paper",
+    "listing_short_paper",
+    "promoted_alpha_pool_paper",
+)
+_LEGACY_POSITION_SPREAD_ORDER: tuple[str, ...] = (
+    "hip3_paper",
+    "cex_dex_paper",
+    "cross_dex_paper",
+    "stat_arb_paper",
+    "spot_perp_paper",
+    "autopilot",
+)
+_LEGACY_CARRY_SLEEVE_ORDER: tuple[str, ...] = (
+    "spot_perp_paper",
+    "cross_dex_paper",
+    "hip3_paper",
+    "cex_dex_paper",
+)
+_LEGACY_API_ROUTE_ALIAS_ORDER: tuple[str, ...] = (
+    "mm_as",
+    "mm_as_sleeve",
+    "spot_perp_paper",
+    "cross_dex_paper",
+    "metamodel_paper",
+)
+_LEGACY_UPDATES_ROUTE_ALIAS_ORDER: tuple[str, ...] = (
+    "spot_perp_paper",
+    "cross_dex_paper",
+    "metamodel_paper",
+    "mm_as_sleeve",
+    "mm_as",
+)
+
+
+def _apply_legacy_order(items: list[tuple[str, _V]], legacy_order: tuple[str, ...]) -> list[tuple[str, _V]]:
+    """Order ``(key, value)`` pairs by ``legacy_order``; unlisted keys follow in registry order."""
+    by_key = dict(items)
+    unknown = [key for key in legacy_order if key not in by_key]
+    if unknown or len(set(legacy_order)) != len(legacy_order):
+        raise ValueError(f"legacy order lists non-member or duplicate keys: {unknown or legacy_order}")
+    listed = set(legacy_order)
+    return [(key, by_key[key]) for key in legacy_order] + [(k, v) for k, v in items if k not in listed]
+
+
+def _route_alias_pairs(registry: StrategyRegistry) -> list[tuple[str, str]]:
+    return [
+        (alias, analytics_id)
+        for spec in registry
+        if (analytics_id := spec.analytics_id) is not None
+        for alias in spec.route_aliases
+    ]
+
+
+# --------------------------------------------------------------------------- Legacy views
+
+
+def strategy_display_names(registry: StrategyRegistry = STRATEGY_REGISTRY) -> dict[str, str]:
+    """``hl_analytics_risk.STRATEGY_NAMES``: analytics id -> display name (registry order)."""
+    return {
+        spec.analytics_id: spec.display_name
+        for spec in registry
+        if spec.analytics_id is not None and spec.display_name is not None
+    }
+
+
+def strategy_mandates(registry: StrategyRegistry = STRATEGY_REGISTRY) -> dict[str, dict[str, Any]]:
+    """``hl_strategy_updates.STRATEGY_MANDATES``: analytics id -> mandate dict."""
+    pairs = [
+        (spec.id, (spec.analytics_id, spec.mandate))
+        for spec in registry
+        if spec.mandate is not None and spec.analytics_id is not None
+    ]
+    return {aid: mandate.as_dict() for _, (aid, mandate) in _apply_legacy_order(pairs, _LEGACY_MANDATE_ORDER)}
+
+
+def experimental_analytics_ids(registry: StrategyRegistry = STRATEGY_REGISTRY) -> frozenset[str]:
+    """``hl_analytics_risk.EXPERIMENTAL_ANALYTICS_IDS``: observation-only analytics ids."""
+    return frozenset(spec.analytics_id for spec in registry if spec.experimental and spec.analytics_id is not None)
+
+
+def telemetry_sleeve_folders(registry: StrategyRegistry = STRATEGY_REGISTRY) -> dict[str, str]:
+    """``hl_telemetry_diagnostics._STRATEGY_FOLDERS``: canonical id -> artifact folder."""
+    pairs = [(spec.id, spec.artifact_dir) for spec in registry if spec.telemetry_sleeve and spec.artifact_dir]
+    return dict(_apply_legacy_order(pairs, _LEGACY_TELEMETRY_FOLDER_ORDER))
+
+
+def position_spread_state_files(registry: StrategyRegistry = STRATEGY_REGISTRY) -> dict[str, str]:
+    """``hl_position_spread.STRATEGY_STATE_FILES``: canonical id -> ``state.json`` path."""
+    pairs = [(spec.id, spec.state_file) for spec in registry if spec.tracks_position_spread and spec.state_file]
+    return dict(_apply_legacy_order(pairs, _LEGACY_POSITION_SPREAD_ORDER))
+
+
+def carry_sleeve_ids(registry: StrategyRegistry = STRATEGY_REGISTRY) -> tuple[str, ...]:
+    """``scheduler.CARRY_SLEEVE_NAMES``: canonical ids of the paper carry sleeves."""
+    pairs = [(spec.id, None) for spec in registry if spec.carry_sleeve]
+    return tuple(key for key, _ in _apply_legacy_order(pairs, _LEGACY_CARRY_SLEEVE_ORDER))
+
+
+def strategy_mode_overrides(registry: StrategyRegistry = STRATEGY_REGISTRY) -> dict[str, str]:
+    """Non-paper execution modes keyed by canonical id or alias (``STRATEGY_MODE_MAP`` core)."""
+    out: dict[str, str] = {}
+    for spec in registry:
+        if spec.mode != "paper":
+            out[spec.id] = spec.mode
+        for alias, mode in spec.alias_modes:
+            out[alias] = mode
+    return out
+
+
+def api_route_aliases(registry: StrategyRegistry = STRATEGY_REGISTRY) -> dict[str, str]:
+    """``api.app._STRATEGY_ROUTE_ALIASES``: legacy route id -> analytics id."""
+    return dict(_apply_legacy_order(_route_alias_pairs(registry), _LEGACY_API_ROUTE_ALIAS_ORDER))
+
+
+def updates_route_aliases(registry: StrategyRegistry = STRATEGY_REGISTRY) -> dict[str, str]:
+    """``hl_strategy_updates.STRATEGY_ID_ALIASES``: legacy route id -> analytics id."""
+    return dict(_apply_legacy_order(_route_alias_pairs(registry), _LEGACY_UPDATES_ROUTE_ALIAS_ORDER))
+
+
+def artifact_file_entry(strategy_id: str, registry: StrategyRegistry = STRATEGY_REGISTRY) -> tuple[str, str]:
+    """``(artifact_key, artifact_file)`` pair of a strategy for ``api.app.ARTIFACT_FILES``."""
+    spec = registry.get(strategy_id)
+    if spec.artifact_key is None or spec.artifact_file is None:
+        raise KeyError(f"strategy {strategy_id!r} has no API artifact")
+    return spec.artifact_key, spec.artifact_file
