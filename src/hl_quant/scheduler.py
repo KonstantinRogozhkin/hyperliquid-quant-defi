@@ -36,6 +36,7 @@ from hl_quant.apps.inprocess_worker import InProcessLoopRunner
 from hl_quant.common.config_loader import (
     build_autopilot_cli_args_from_config,
     load_env_config,
+    load_scheduler_param_defaults,
 )
 from hl_quant.domain.strategy_registry import carry_sleeve_ids
 
@@ -452,9 +453,47 @@ def _testnet_attr_enabled() -> tuple[bool, str]:
     return True, "active"
 
 
+def _env_toggle(name: str, default: bool, on_flag: str, off_flag: str | None = None) -> list[str]:
+    """``[on_flag]`` when the boolean env toggle is on, else ``[off_flag]`` (or nothing)."""
+    if _env_flag(name, default):
+        return [on_flag]
+    return [off_flag] if off_flag else []
+
+
+def _env_optional(flag: str, name: str) -> list[str]:
+    """``[flag, value]`` only when the env var is set to a non-blank value (no default)."""
+    raw = os.environ.get(name, "").strip()
+    return [flag, raw] if raw else []
+
+
 def build_job_specs() -> list[JobSpec]:
-    """Return the canonical ordered list of scheduled Hyperliquid container jobs."""
+    """Return the canonical ordered list of scheduled Hyperliquid container jobs.
+
+    Value-parameter defaults live in ``config/strategies/scheduler_defaults.yaml`` and are
+    resolved by :func:`_param` as ``os.environ.get(name, yaml_default)``: an explicitly set
+    env var always wins. Execution-plane (``HL_TESTNET_*``) parameters, boolean toggles and
+    env-dependent defaults stay in code.
+    """
     py = sys.executable
+    param_defaults = load_scheduler_param_defaults()
+
+    def _param(name: str) -> str:
+        try:
+            default = param_defaults[name]
+        except KeyError:
+            raise KeyError(f"scheduler_param_default_missing:{name}") from None
+        return os.environ.get(name, default)
+
+    def _param_nonblank(name: str) -> str:
+        """Like :func:`_param`, but a blank env value also falls back to the YAML default."""
+        return _param(name).strip() or param_defaults[name]
+
+    def _param_flags(*pairs: tuple[str, str]) -> list[str]:
+        """Flatten ``(cli_flag, env_name)`` pairs into ``[flag, value, ...]`` in order."""
+        out: list[str] = []
+        for flag, env_name in pairs:
+            out.extend((flag, _param(env_name)))
+        return out
 
     def _onchain_cmd(root: Path, data_dir: Path, tg: bool) -> list[str]:
         cmd = [
@@ -468,16 +507,12 @@ def build_job_specs() -> list[JobSpec]:
         return cmd
 
     def _snapshot_cmd(root: Path, data_dir: Path, _tg: bool) -> list[str]:
-        coins = os.environ.get(
-            "HL_SNAPSHOT_COINS",
-            "BTC,ETH,SOL,HYPE,DOGE,XRP,SUI,ENA,WIF,kPEPE,AVAX,LINK,TAO",
-        )
         return [
             py,
             str(root / "scripts/analytics/collect_hyperliquid_market_data.py"),
             "snapshot",
             "--coins",
-            coins,
+            _param("HL_SNAPSHOT_COINS"),
             "--no-trades",
             "--output-root",
             str(data_dir / "raw/hyperliquid"),
@@ -492,24 +527,31 @@ def build_job_specs() -> list[JobSpec]:
             "--attribution-json",
             str(data_dir / "paper/hl_testnet_attribution/attribution.json"),
             "--max-coins",
-            os.environ.get("HL_PAPER_MAX_COINS", "35"),
+            _param("HL_PAPER_MAX_COINS"),
         ]
         if tg:
             cmd.append("--telegram")
         return cmd
 
+    # Execution plane: HL_TESTNET_* defaults are deliberately kept in code (never YAML).
     default_testnet_src = "xs_funding_shock+xs_funding_vr+micro_alpha"
     default_top15_allow = "BTC,ETH,SOL,HYPE,XRP,DOGE,SUI,LINK,AVAX,BNB,AAVE,TAO,ADA,ARB,UNI"
 
-    def _testnet_exec_cmd(root: Path, data_dir: Path, tg: bool) -> list[str]:
-        signal_source = (
+    def _testnet_signal_source() -> str:
+        return (
             os.environ.get("HL_TESTNET_SIGNAL_SOURCE", default_testnet_src).strip().lower()
             or default_testnet_src
         )
+
+    def _testnet_allow_coins(signal_source: str) -> str:
         allow_coins = os.environ.get("HL_TESTNET_ALLOW_COINS", "").strip()
         if not allow_coins and ("xs_funding" in signal_source or "micro_alpha" in signal_source or signal_source == "xs_core"):
             allow_coins = default_top15_allow
-        cmd = [
+        return allow_coins
+
+    def _testnet_executor_base(root: Path, data_dir: Path, signal_source: str) -> list[str]:
+        """Shared argv prefix of the testnet executor and its orphan watchdog."""
+        return [
             py,
             str(root / "scripts/analytics/run_hl_testnet_executor.py"),
             "--state-json",
@@ -537,12 +579,24 @@ def build_job_specs() -> list[JobSpec]:
             "--onchain-events-json",
             str(data_dir / "paper/hl_onchain_events/latest_snapshot.json"),
             "--execute-testnet",
+        ]
+
+    def _testnet_risk_limit_args() -> list[str]:
+        return [
             "--max-child-usd",
             os.environ.get("HL_TESTNET_MAX_CHILD_USD", "250"),
             "--max-entry-spread-bps",
             os.environ.get("HL_TESTNET_MAX_ENTRY_SPREAD_BPS", "15.0"),
             "--max-major-oracle-dev-pct",
             os.environ.get("HL_TESTNET_MAX_MAJOR_ORACLE_DEV_PCT", "0.35"),
+        ]
+
+    def _testnet_exec_cmd(root: Path, data_dir: Path, tg: bool) -> list[str]:
+        signal_source = _testnet_signal_source()
+        allow_coins = _testnet_allow_coins(signal_source)
+        cmd = [
+            *_testnet_executor_base(root, data_dir, signal_source),
+            *_testnet_risk_limit_args(),
             "--leg-chase-timeout-s",
             "20.0",
             "--two-leg-second-leg-timeout-s",
@@ -553,67 +607,24 @@ def build_job_specs() -> list[JobSpec]:
         ]
         if allow_coins:
             cmd.extend(["--allow-coins", allow_coins])
-        if _env_flag("HL_TESTNET_TWO_LEG_SEQUENTIAL", True):
-            cmd.append("--two-leg-sequential")
-        else:
-            cmd.append("--no-two-leg-sequential")
-        cap_loss = os.environ.get("HL_TESTNET_MAX_CAPITAL_LOSS_PCT", "").strip()
-        if cap_loss:
-            cmd.extend(["--max-capital-loss-pct", cap_loss])
+        cmd += _env_toggle("HL_TESTNET_TWO_LEG_SEQUENTIAL", True, "--two-leg-sequential", "--no-two-leg-sequential")
+        cmd += _env_optional("--max-capital-loss-pct", "HL_TESTNET_MAX_CAPITAL_LOSS_PCT")
         if tg:
             cmd.append("--telegram")
         return cmd
 
     def _testnet_watchdog_cmd(root: Path, data_dir: Path, _tg: bool) -> list[str]:
-        signal_source = (
-            os.environ.get("HL_TESTNET_SIGNAL_SOURCE", default_testnet_src).strip().lower()
-            or default_testnet_src
-        )
-        allow_coins = os.environ.get("HL_TESTNET_ALLOW_COINS", "").strip()
-        if not allow_coins and ("xs_funding" in signal_source or "micro_alpha" in signal_source or signal_source == "xs_core"):
-            allow_coins = default_top15_allow
+        signal_source = _testnet_signal_source()
+        allow_coins = _testnet_allow_coins(signal_source)
         cmd = [
-            py,
-            str(root / "scripts/analytics/run_hl_testnet_executor.py"),
-            "--state-json",
-            str(data_dir / "paper/hl_metamodel/state.json"),
-            "--signal-source",
-            signal_source,
-            "--stat-arb-state-json",
-            str(data_dir / "paper/hl_stat_arb_paper/state.json"),
-            "--spot-perp-state-json",
-            str(data_dir / "paper/hl_spot_perp_paper/state.json"),
-            "--xs-funding-shock-state-json",
-            str(data_dir / "paper/hl_xs_funding_shock_paper/state.json"),
-            "--xs-funding-vr-state-json",
-            str(data_dir / "paper/hl_xs_funding_vr_paper/state.json"),
-            "--micro-alpha-state-json",
-            str(data_dir / "paper/hl_micro_alpha_paper/state.json"),
-            "--xs-meta-combiner-state-json",
-            str(data_dir / "paper/hl_xs_meta_combiner/state.json"),
-            "--audit-log",
-            str(data_dir / "paper/hl_testnet_audit.jsonl"),
-            "--hwm-state",
-            str(data_dir / "paper/hl_testnet_hwm.json"),
-            "--mm-audit-log",
-            str(data_dir / "paper/hl_mm_testnet/mm_audit.jsonl"),
-            "--onchain-events-json",
-            str(data_dir / "paper/hl_onchain_events/latest_snapshot.json"),
-            "--execute-testnet",
+            *_testnet_executor_base(root, data_dir, signal_source),
             "--watchdog-only",
-            "--max-child-usd",
-            os.environ.get("HL_TESTNET_MAX_CHILD_USD", "250"),
-            "--max-entry-spread-bps",
-            os.environ.get("HL_TESTNET_MAX_ENTRY_SPREAD_BPS", "15.0"),
-            "--max-major-oracle-dev-pct",
-            os.environ.get("HL_TESTNET_MAX_MAJOR_ORACLE_DEV_PCT", "0.35"),
+            *_testnet_risk_limit_args(),
             "--neutralize-net",
         ]
         if allow_coins:
             cmd.extend(["--allow-coins", allow_coins])
-        cap_loss = os.environ.get("HL_TESTNET_MAX_CAPITAL_LOSS_PCT", "").strip()
-        if cap_loss:
-            cmd.extend(["--max-capital-loss-pct", cap_loss])
+        cmd += _env_optional("--max-capital-loss-pct", "HL_TESTNET_MAX_CAPITAL_LOSS_PCT")
         return cmd
 
     def _cross_dex_paper_cmd(root: Path, data_dir: Path, tg: bool) -> list[str]:
@@ -679,10 +690,10 @@ def build_job_specs() -> list[JobSpec]:
         return [
             py,
             str(root / "scripts/analytics/run_hl_liquidation_and_funding_alpha.py"),
-            "--top-whales",
-            os.environ.get("HL_LIQ_TOP_WHALES", "60"),
-            "--top-funding-coins",
-            os.environ.get("HL_LIQ_TOP_FUNDING_COINS", "8"),
+            *_param_flags(
+                ("--top-whales", "HL_LIQ_TOP_WHALES"),
+                ("--top-funding-coins", "HL_LIQ_TOP_FUNDING_COINS"),
+            ),
             "--lookback-hours",
             "6",
             "--output-dir",
@@ -690,45 +701,36 @@ def build_job_specs() -> list[JobSpec]:
         ]
 
     def _mm_calibration_cmd(root: Path, data_dir: Path, _tg: bool) -> list[str]:
-        cal_coins = os.environ.get("HL_MM_CALIBRATION_COINS", "").strip() or "AUTO"
-        cmd = [
+        return [
             py,
             str(root / "scripts/analytics/run_hl_mm_calibration.py"),
             "--coins",
-            cal_coins,
-            "--duration-sec",
-            # >= 300s: 45s gave ~9 independent 5s windows per side, too few for a stable kappa fit.
-            os.environ.get("HL_MM_CALIBRATION_SEC", "300"),
-            "--horizon-sec",
-            os.environ.get("HL_MM_CALIBRATION_HORIZON_SEC", "5.0"),
-            "--adverse-horizon-sec",
-            os.environ.get("HL_MM_CALIBRATION_ADVERSE_HORIZON_SEC", "30.0"),
+            _param_nonblank("HL_MM_CALIBRATION_COINS"),
+            *_param_flags(
+                ("--duration-sec", "HL_MM_CALIBRATION_SEC"),
+                ("--horizon-sec", "HL_MM_CALIBRATION_HORIZON_SEC"),
+                ("--adverse-horizon-sec", "HL_MM_CALIBRATION_ADVERSE_HORIZON_SEC"),
+            ),
             "--ws-network",
             "mainnet",
-            "--min-book-spread-bps",
-            os.environ.get("HL_MM_MIN_BOOK_SPREAD_BPS", "1.2"),
+            *_param_flags(("--min-book-spread-bps", "HL_MM_MIN_BOOK_SPREAD_BPS")),
             "--capture-dir",
             str(data_dir / "paper/hl_mm_calibration"),
+            *_env_toggle("HL_MM_HIP3_GROWTH_MODE", True, "--hip3-growth-mode", "--no-hip3-growth-mode"),
+            *_env_toggle(
+                "HL_MM_CALIBRATION_SYNC_PAPER_UNIVERSE", True, "--sync-paper-universe", "--no-sync-paper-universe"
+            ),
         ]
-        if _env_flag("HL_MM_HIP3_GROWTH_MODE", True):
-            cmd.append("--hip3-growth-mode")
-        else:
-            cmd.append("--no-hip3-growth-mode")
-        if _env_flag("HL_MM_CALIBRATION_SYNC_PAPER_UNIVERSE", True):
-            cmd.append("--sync-paper-universe")
-        else:
-            cmd.append("--no-sync-paper-universe")
-        return cmd
 
     def _settlement_study_cmd(root: Path, data_dir: Path, _tg: bool) -> list[str]:
         out_dir = data_dir / "paper/hl_funding_settlement_study"
         return [
             py,
             str(root / "scripts/analytics/run_hl_funding_settlement_study.py"),
-            "--interval",
-            os.environ.get("HL_SETTLEMENT_INTERVAL", "15m"),
-            "--max-coins",
-            os.environ.get("HL_SETTLEMENT_MAX_COINS", "35"),
+            *_param_flags(
+                ("--interval", "HL_SETTLEMENT_INTERVAL"),
+                ("--max-coins", "HL_SETTLEMENT_MAX_COINS"),
+            ),
             "--output-dir",
             str(out_dir),
             "--report-path",
@@ -736,10 +738,7 @@ def build_job_specs() -> list[JobSpec]:
         ]
 
     def _attribution_cmd(root: Path, data_dir: Path, tg: bool) -> list[str]:
-        signal_source = (
-            os.environ.get("HL_TESTNET_SIGNAL_SOURCE", default_testnet_src).strip().lower()
-            or default_testnet_src
-        )
+        signal_source = _testnet_signal_source()
         if signal_source == "xs_funding_vr":
             paper_subdir = "paper/hl_xs_funding_vr_paper"
         elif signal_source == "micro_alpha":
@@ -767,106 +766,75 @@ def build_job_specs() -> list[JobSpec]:
         return cmd
 
     def _stat_arb_paper_cmd(root: Path, data_dir: Path, _tg: bool) -> list[str]:
-        cmd = [
+        return [
             py,
             str(root / "scripts/analytics/run_hl_stat_arb_paper_tick.py"),
             "--state-dir",
             str(data_dir / "paper/hl_stat_arb_paper"),
-            "--entry-z",
-            os.environ.get("HL_STAT_ARB_ENTRY_Z", "2.2"),
-            "--stop-z",
-            os.environ.get("HL_STAT_ARB_STOP_Z", "4.0"),
-            "--min-stop-z-distance",
-            os.environ.get("HL_STAT_ARB_MIN_STOP_Z_DISTANCE", "1.8"),
-            "--max-slots",
-            os.environ.get("HL_STAT_ARB_MAX_SLOTS", "14"),
-            "--max-pairs-per-cluster",
-            os.environ.get("HL_STAT_ARB_MAX_PAIRS_PER_CLUSTER", "4"),
-            "--max-pairs-per-coin",
-            os.environ.get("HL_STAT_ARB_MAX_PAIRS_PER_COIN", "4"),
-            "--per-leg-leverage",
-            os.environ.get("HL_STAT_ARB_PER_LEG_LEVERAGE", "3.0"),
-            "--slot-equity-frac",
-            os.environ.get("HL_STAT_ARB_SLOT_EQUITY_FRAC", "0.24"),
-            "--max-vol-scale",
-            os.environ.get("HL_STAT_ARB_MAX_VOL_SCALE", "2.0"),
-            "--time-stop-half-life-mult",
-            os.environ.get("HL_STAT_ARB_TIME_STOP_HL_MULT", "3.5"),
-            "--blacklisted-pairs",
-            os.environ.get(
-                "HL_STAT_ARB_BLACKLISTED_PAIRS",
-                "TON/SUI,AAVE/MKR,DYDX/ARB,PENDLE/ENA,HYPE/SOL,HYPE/ETH,SOL/SUI,AAVE/CRV,LTC/BCH,INJ/TIA,WLD/FET",
+            *_param_flags(
+                ("--entry-z", "HL_STAT_ARB_ENTRY_Z"),
+                ("--stop-z", "HL_STAT_ARB_STOP_Z"),
+                ("--min-stop-z-distance", "HL_STAT_ARB_MIN_STOP_Z_DISTANCE"),
+                ("--max-slots", "HL_STAT_ARB_MAX_SLOTS"),
+                ("--max-pairs-per-cluster", "HL_STAT_ARB_MAX_PAIRS_PER_CLUSTER"),
+                ("--max-pairs-per-coin", "HL_STAT_ARB_MAX_PAIRS_PER_COIN"),
+                ("--per-leg-leverage", "HL_STAT_ARB_PER_LEG_LEVERAGE"),
+                ("--slot-equity-frac", "HL_STAT_ARB_SLOT_EQUITY_FRAC"),
+                ("--max-vol-scale", "HL_STAT_ARB_MAX_VOL_SCALE"),
+                ("--time-stop-half-life-mult", "HL_STAT_ARB_TIME_STOP_HL_MULT"),
+                ("--blacklisted-pairs", "HL_STAT_ARB_BLACKLISTED_PAIRS"),
+                ("--extra-pairs", "HL_STAT_ARB_EXTRA_PAIRS"),
             ),
-            "--extra-pairs",
-            os.environ.get("HL_STAT_ARB_EXTRA_PAIRS", ""),
             "--enable-vol-normalized-drift-filter",
-            "--max-drift-divergence-z",
-            os.environ.get("HL_STAT_ARB_MAX_DRIFT_Z", "1.5"),
-            "--mfe-trailing-stop-vol-mult",
-            os.environ.get("HL_STAT_ARB_MFE_TRAIL_VOL_MULT", "0.0"),
-            "--pos-funding-apr-thresh",
-            os.environ.get("HL_STAT_ARB_POS_FUNDING_APR_THRESH", "15.0"),
-            "--pos-funding-exit-z",
-            os.environ.get("HL_STAT_ARB_POS_FUNDING_EXIT_Z", "-0.15"),
-            "--min-pair-oi-usd",
-            os.environ.get("HL_STAT_ARB_MIN_PAIR_OI_USD", "3500000"),
-            "--max-pair-impact-spread-bps",
-            os.environ.get("HL_STAT_ARB_MAX_PAIR_IMPACT_SPREAD_BPS", "15.0"),
+            *_param_flags(
+                ("--max-drift-divergence-z", "HL_STAT_ARB_MAX_DRIFT_Z"),
+                ("--mfe-trailing-stop-vol-mult", "HL_STAT_ARB_MFE_TRAIL_VOL_MULT"),
+                ("--pos-funding-apr-thresh", "HL_STAT_ARB_POS_FUNDING_APR_THRESH"),
+                ("--pos-funding-exit-z", "HL_STAT_ARB_POS_FUNDING_EXIT_Z"),
+                ("--min-pair-oi-usd", "HL_STAT_ARB_MIN_PAIR_OI_USD"),
+                ("--max-pair-impact-spread-bps", "HL_STAT_ARB_MAX_PAIR_IMPACT_SPREAD_BPS"),
+            ),
             "--enable-realistic-alo-slippage",
-            "--max-entry-z-accel",
-            os.environ.get("HL_STAT_ARB_MAX_ENTRY_Z_ACCEL", "0.05"),
-            "--max-adverse-funding-apr-pct",
-            os.environ.get("HL_STAT_ARB_MAX_ADVERSE_FUNDING_APR_PCT", "15.0"),
-            "--stationarity-lookback-bars",
-            os.environ.get("HL_STAT_ARB_STATIONARITY_LOOKBACK_BARS", "168"),
-            "--target-risk-usd",
-            os.environ.get("HL_STAT_ARB_TARGET_RISK_USD", "1900"),
-            "--treasury-margin-buffer-share",
-            os.environ.get("HL_STAT_ARB_TREASURY_MARGIN_BUFFER_SHARE", "0.02"),
-            "--min-cash-buffer-share",
-            os.environ.get("HL_STAT_ARB_MIN_CASH_BUFFER_SHARE", "0.02"),
+            *_param_flags(
+                ("--max-entry-z-accel", "HL_STAT_ARB_MAX_ENTRY_Z_ACCEL"),
+                ("--max-adverse-funding-apr-pct", "HL_STAT_ARB_MAX_ADVERSE_FUNDING_APR_PCT"),
+                ("--stationarity-lookback-bars", "HL_STAT_ARB_STATIONARITY_LOOKBACK_BARS"),
+                ("--target-risk-usd", "HL_STAT_ARB_TARGET_RISK_USD"),
+                ("--treasury-margin-buffer-share", "HL_STAT_ARB_TREASURY_MARGIN_BUFFER_SHARE"),
+                ("--min-cash-buffer-share", "HL_STAT_ARB_MIN_CASH_BUFFER_SHARE"),
+            ),
+            *_env_optional("--stationarity-min-reversion-prob", "HL_STAT_ARB_STATIONARITY_MIN_REV_PROB"),
+            *_env_optional("--max-loss-bps", "HL_STAT_ARB_MAX_LOSS_BPS"),
+            *_env_optional("--max-loss-spread-vol-mult", "HL_STAT_ARB_MAX_LOSS_VOL_MULT"),
+            *_env_optional("--max-loss-vol-cap-bps", "HL_STAT_ARB_MAX_LOSS_VOL_CAP_BPS"),
+            *_env_toggle(
+                "HL_STAT_ARB_VOL_ADAPTIVE_ENTRY_Z",
+                True,
+                "--enable-vol-adaptive-entry-z",
+                "--no-enable-vol-adaptive-entry-z",
+            ),
+            *_env_toggle(
+                "HL_STAT_ARB_ENABLE_ADAPTIVE_HL_EXIT", True, "--enable-adaptive-hl-exit", "--no-enable-adaptive-hl-exit"
+            ),
+            *_env_toggle(
+                "HL_STAT_ARB_USE_V3_UNIVERSE", True, "--use-v3-ultra-liq-universe", "--no-use-v3-ultra-liq-universe"
+            ),
+            *_env_toggle(
+                "HL_STAT_ARB_ENABLE_MFE_PARTIAL_TP", False, "--enable-mfe-partial-tp", "--no-enable-mfe-partial-tp"
+            ),
+            *_env_toggle(
+                "HL_STAT_ARB_ENABLE_PROB_MODEL",
+                True,
+                "--enable-reversion-prob-model",
+                "--no-enable-reversion-prob-model",
+            ),
+            *_env_toggle(
+                "HL_STAT_ARB_ENABLE_HIP3_GROWTH", False, "--enable-hip3-growth-pairs", "--no-enable-hip3-growth-pairs"
+            ),
+            *_env_toggle(
+                "HL_STAT_ARB_REQUIRE_NON_NEG_FUNDING", False, "--require-non-negative-funding", "--allow-negative-funding"
+            ),
         ]
-        rev_prob_env = os.environ.get("HL_STAT_ARB_STATIONARITY_MIN_REV_PROB", "").strip()
-        if rev_prob_env:
-            cmd.extend(["--stationarity-min-reversion-prob", rev_prob_env])
-        max_loss_env = os.environ.get("HL_STAT_ARB_MAX_LOSS_BPS", "").strip()
-        if max_loss_env:
-            cmd.extend(["--max-loss-bps", max_loss_env])
-        max_loss_vol_mult_env = os.environ.get("HL_STAT_ARB_MAX_LOSS_VOL_MULT", "").strip()
-        if max_loss_vol_mult_env:
-            cmd.extend(["--max-loss-spread-vol-mult", max_loss_vol_mult_env])
-        max_loss_vol_cap_env = os.environ.get("HL_STAT_ARB_MAX_LOSS_VOL_CAP_BPS", "").strip()
-        if max_loss_vol_cap_env:
-            cmd.extend(["--max-loss-vol-cap-bps", max_loss_vol_cap_env])
-        if _env_flag("HL_STAT_ARB_VOL_ADAPTIVE_ENTRY_Z", True):
-            cmd.append("--enable-vol-adaptive-entry-z")
-        else:
-            cmd.append("--no-enable-vol-adaptive-entry-z")
-        if _env_flag("HL_STAT_ARB_ENABLE_ADAPTIVE_HL_EXIT", True):
-            cmd.append("--enable-adaptive-hl-exit")
-        else:
-            cmd.append("--no-enable-adaptive-hl-exit")
-        if _env_flag("HL_STAT_ARB_USE_V3_UNIVERSE", True):
-            cmd.append("--use-v3-ultra-liq-universe")
-        else:
-            cmd.append("--no-use-v3-ultra-liq-universe")
-        if _env_flag("HL_STAT_ARB_ENABLE_MFE_PARTIAL_TP", False):
-            cmd.append("--enable-mfe-partial-tp")
-        else:
-            cmd.append("--no-enable-mfe-partial-tp")
-        if _env_flag("HL_STAT_ARB_ENABLE_PROB_MODEL", True):
-            cmd.append("--enable-reversion-prob-model")
-        else:
-            cmd.append("--no-enable-reversion-prob-model")
-        if _env_flag("HL_STAT_ARB_ENABLE_HIP3_GROWTH", False):
-            cmd.append("--enable-hip3-growth-pairs")
-        else:
-            cmd.append("--no-enable-hip3-growth-pairs")
-        if _env_flag("HL_STAT_ARB_REQUIRE_NON_NEG_FUNDING", False):
-            cmd.append("--require-non-negative-funding")
-        else:
-            cmd.append("--allow-negative-funding")
-        return cmd
 
     def _stat_arb_exit_monitor_cmd(root: Path, data_dir: Path, tg: bool) -> list[str]:
         return _stat_arb_paper_cmd(root, data_dir, tg) + ["--exit-only"]
@@ -888,50 +856,35 @@ def build_job_specs() -> list[JobSpec]:
         ]
 
     def _mm_paper_queue_cmd(root: Path, data_dir: Path, _tg: bool) -> list[str]:
-        cmd = [
+        return [
             py,
             str(root / "scripts/analytics/run_hl_mm_paper_tick.py"),
             "--data-root",
             str(data_dir / "paper"),
-            "--min-book-spread-bps",
-            os.environ.get("HL_MM_MIN_BOOK_SPREAD_BPS", "1.2"),
-            "--asset-vol-warn-sigma-1s-bps",
-            os.environ.get("HL_MM_ASSET_VOL_WARN_SIGMA_1S_BPS", "10.0"),
-            "--asset-vol-halt-sigma-1s-bps",
-            os.environ.get("HL_MM_ASSET_VOL_HALT_SIGMA_1S_BPS", "18.0"),
-            "--asia-toxicity-mult",
-            os.environ.get("HL_MM_ASIA_TOXICITY_MULT", "1.5"),
-            "--us-open-toxicity-mult",
-            os.environ.get("HL_MM_US_OPEN_TOXICITY_MULT", "2.5"),
-            "--gamma",
-            os.environ.get("HL_MM_GAMMA", "0.14"),
-            "--fast-scratch-age-sec",
-            os.environ.get("HL_MM_FAST_SCRATCH_AGE_SEC", "12.0"),
-            "--max-quote-age-sec",
-            os.environ.get("HL_MM_MAX_QUOTE_AGE_SEC", "2.0"),
+            *_param_flags(
+                ("--min-book-spread-bps", "HL_MM_MIN_BOOK_SPREAD_BPS"),
+                ("--asset-vol-warn-sigma-1s-bps", "HL_MM_ASSET_VOL_WARN_SIGMA_1S_BPS"),
+                ("--asset-vol-halt-sigma-1s-bps", "HL_MM_ASSET_VOL_HALT_SIGMA_1S_BPS"),
+                ("--asia-toxicity-mult", "HL_MM_ASIA_TOXICITY_MULT"),
+                ("--us-open-toxicity-mult", "HL_MM_US_OPEN_TOXICITY_MULT"),
+                ("--gamma", "HL_MM_GAMMA"),
+                ("--fast-scratch-age-sec", "HL_MM_FAST_SCRATCH_AGE_SEC"),
+                ("--max-quote-age-sec", "HL_MM_MAX_QUOTE_AGE_SEC"),
+            ),
+            *_env_optional("--coins", "HL_MM_COINS"),
+            *_env_toggle("HL_MM_HIP3_GROWTH_MODE", True, "--hip3-growth-mode", "--no-hip3-growth-mode"),
+            *_env_toggle("HL_MM_V31_HIP3_GROWTH", True, "--mm-v31-hip3-growth", "--no-mm-v31-hip3-growth"),
+            *_env_toggle(
+                "HL_MM_PAUSE_US_OPEN_EQUITIES", True, "--pause-on-us-open-equities", "--no-pause-on-us-open-equities"
+            ),
+            *_env_toggle("HL_MM_PAUSE_WEEKEND_EQUITIES", False, "--pause-on-weekend-equities"),
+            *_env_toggle(
+                "HL_MM_REQUIRE_BOOK_HALF_GE_CAL",
+                False,
+                "--require-book-half-spread-ge-calibrated",
+                "--no-require-book-half-spread-ge-calibrated",
+            ),
         ]
-        mm_coins = os.environ.get("HL_MM_COINS", "").strip()
-        if mm_coins:
-            cmd.extend(["--coins", mm_coins])
-        if _env_flag("HL_MM_HIP3_GROWTH_MODE", True):
-            cmd.append("--hip3-growth-mode")
-        else:
-            cmd.append("--no-hip3-growth-mode")
-        if _env_flag("HL_MM_V31_HIP3_GROWTH", True):
-            cmd.append("--mm-v31-hip3-growth")
-        else:
-            cmd.append("--no-mm-v31-hip3-growth")
-        if _env_flag("HL_MM_PAUSE_US_OPEN_EQUITIES", True):
-            cmd.append("--pause-on-us-open-equities")
-        else:
-            cmd.append("--no-pause-on-us-open-equities")
-        if _env_flag("HL_MM_PAUSE_WEEKEND_EQUITIES", False):
-            cmd.append("--pause-on-weekend-equities")
-        if _env_flag("HL_MM_REQUIRE_BOOK_HALF_GE_CAL", False):
-            cmd.append("--require-book-half-spread-ge-calibrated")
-        else:
-            cmd.append("--no-require-book-half-spread-ge-calibrated")
-        return cmd
 
     def _boros_paper_cmd(root: Path, data_dir: Path, _tg: bool) -> list[str]:
         return [
@@ -941,38 +894,24 @@ def build_job_specs() -> list[JobSpec]:
             str(data_dir / "paper/hl_boros_paper"),
             "--snapshot-path",
             str(data_dir / "paper/hl_boros/snapshot.json"),
-            "--max-slots",
-            os.environ.get("HL_BOROS_MAX_SLOTS", "4"),
-            "--max-hl-slots",
-            os.environ.get("HL_BOROS_MAX_HL_SLOTS", "2"),
-            "--max-cex-slots",
-            os.environ.get("HL_BOROS_MAX_CEX_SLOTS", "2"),
-            "--slot-notional-usd",
-            os.environ.get("HL_BOROS_SLOT_NOTIONAL_USD", "25000"),
-            "--hype-max-slot-notional-usd",
-            os.environ.get("HL_BOROS_HYPE_MAX_SLOT_USD", "10000"),
-            "--min-days-to-maturity",
-            os.environ.get("HL_BOROS_MIN_DAYS_TO_MATURITY", "10.0"),
-            "--max-days-to-maturity",
-            os.environ.get("HL_BOROS_MAX_DAYS_TO_MATURITY", "60.0"),
-            "--min-payback-hold-mult",
-            os.environ.get("HL_BOROS_MIN_PAYBACK_HOLD_MULT", "1.5"),
-            "--min-entry-edge-apr-pct",
-            os.environ.get("HL_BOROS_MIN_ENTRY_EDGE_APR_PCT", "6.0"),
-            "--cex-min-entry-edge-apr-pct",
-            os.environ.get("HL_BOROS_CEX_MIN_ENTRY_EDGE_APR_PCT", "5.0"),
-            "--min-spread-apr-pct",
-            os.environ.get("HL_BOROS_MIN_SPREAD_APR_PCT", "1.0"),
-            "--max-payback-ttm-share",
-            os.environ.get("HL_BOROS_MAX_PAYBACK_TTM_SHARE", "0.35"),
+            *_param_flags(
+                ("--max-slots", "HL_BOROS_MAX_SLOTS"),
+                ("--max-hl-slots", "HL_BOROS_MAX_HL_SLOTS"),
+                ("--max-cex-slots", "HL_BOROS_MAX_CEX_SLOTS"),
+                ("--slot-notional-usd", "HL_BOROS_SLOT_NOTIONAL_USD"),
+                ("--hype-max-slot-notional-usd", "HL_BOROS_HYPE_MAX_SLOT_USD"),
+                ("--min-days-to-maturity", "HL_BOROS_MIN_DAYS_TO_MATURITY"),
+                ("--max-days-to-maturity", "HL_BOROS_MAX_DAYS_TO_MATURITY"),
+                ("--min-payback-hold-mult", "HL_BOROS_MIN_PAYBACK_HOLD_MULT"),
+                ("--min-entry-edge-apr-pct", "HL_BOROS_MIN_ENTRY_EDGE_APR_PCT"),
+                ("--cex-min-entry-edge-apr-pct", "HL_BOROS_CEX_MIN_ENTRY_EDGE_APR_PCT"),
+                ("--min-spread-apr-pct", "HL_BOROS_MIN_SPREAD_APR_PCT"),
+                ("--max-payback-ttm-share", "HL_BOROS_MAX_PAYBACK_TTM_SHARE"),
+            ),
             "--hold-to-maturity",
             "--no-roll-down-exit",
             "--no-underwater-legacy-exit",
-            (
-                "--allow-spread-markets"
-                if _env_flag("HL_BOROS_ALLOW_SPREAD_MARKETS", False)
-                else "--no-allow-spread-markets"
-            ),
+            *_env_toggle("HL_BOROS_ALLOW_SPREAD_MARKETS", False, "--allow-spread-markets", "--no-allow-spread-markets"),
             "--block-cex-long-yu",
             "--prefer-ewma-14d",
             "--use-market-cost-model",
@@ -980,110 +919,85 @@ def build_job_specs() -> list[JobSpec]:
             "--use-maker-entry-order",
             "--underwater-require-nonpositive-edge",
             "--use-market-margin-ratio",
-            "--child-clip-usd",
-            os.environ.get("HL_BOROS_CHILD_CLIP_USD", "5000"),
+            *_param_flags(("--child-clip-usd", "HL_BOROS_CHILD_CLIP_USD")),
             "--limit-exit",
         ]
 
     def _micro_alpha_paper_cmd(root: Path, data_dir: Path, _tg: bool) -> list[str]:
-        cmd = [
+        return [
             py,
             str(root / "scripts/analytics/run_hl_micro_alpha_paper_tick.py"),
             "--state-dir",
             str(data_dir / "paper/hl_micro_alpha_paper"),
             "--snapshot-path",
             str(data_dir / "paper/hl_liq_funding_alpha/snapshot.json"),
-            "--settlement-slot-notional-usd",
-            os.environ.get("HL_MICRO_ALPHA_SLOT_USD", "6000"),
-            "--settlement-target-residual-vol-18m-bps",
-            os.environ.get("HL_MICRO_ALPHA_TARGET_RVOL_BPS", "50.0"),
-            "--settlement-tier2-slot-scale",
-            os.environ.get("HL_MICRO_ALPHA_TIER2_SCALE", "0.60"),
-            "--settlement-alo-rt-cost-bps",
-            os.environ.get("HL_MICRO_ALPHA_ALO_RT_COST_BPS", "3.0"),
-            "--settlement-min-pos-apr-pct",
-            os.environ.get("HL_MICRO_ALPHA_MIN_POS_APR_PCT", "50.0"),
-            "--settlement-min-net-funding-bps",
-            os.environ.get("HL_MICRO_ALPHA_MIN_NET_FUNDING_BPS", "0.5"),
-            "--settlement-stop-loss-rvol-mult",
-            os.environ.get("HL_MICRO_ALPHA_STOP_LOSS_RVOL_MULT", "2.0"),
-            "--settlement-min-post-hour-close-minutes",
-            os.environ.get("HL_MICRO_ALPHA_MIN_POST_HOUR_CLOSE_MIN", "5.0"),
-            "--settlement-max-spread-bps",
-            os.environ.get("HL_MICRO_ALPHA_MAX_SPREAD_BPS", "25.0"),
-            "--settlement-spread-ev-mult",
-            os.environ.get("HL_MICRO_ALPHA_SPREAD_EV_MULT", "2.0"),
-            "--h2-min-wall-usd",
-            os.environ.get("HL_MICRO_ALPHA_H2_MIN_WALL_USD", "3000000"),
-            "--h2-max-wall-dist-pct",
-            os.environ.get("HL_MICRO_ALPHA_H2_MAX_WALL_DIST_PCT", "5.0"),
+            *_param_flags(
+                ("--settlement-slot-notional-usd", "HL_MICRO_ALPHA_SLOT_USD"),
+                ("--settlement-target-residual-vol-18m-bps", "HL_MICRO_ALPHA_TARGET_RVOL_BPS"),
+                ("--settlement-tier2-slot-scale", "HL_MICRO_ALPHA_TIER2_SCALE"),
+                ("--settlement-alo-rt-cost-bps", "HL_MICRO_ALPHA_ALO_RT_COST_BPS"),
+                ("--settlement-min-pos-apr-pct", "HL_MICRO_ALPHA_MIN_POS_APR_PCT"),
+                ("--settlement-min-net-funding-bps", "HL_MICRO_ALPHA_MIN_NET_FUNDING_BPS"),
+                ("--settlement-stop-loss-rvol-mult", "HL_MICRO_ALPHA_STOP_LOSS_RVOL_MULT"),
+                ("--settlement-min-post-hour-close-minutes", "HL_MICRO_ALPHA_MIN_POST_HOUR_CLOSE_MIN"),
+                ("--settlement-max-spread-bps", "HL_MICRO_ALPHA_MAX_SPREAD_BPS"),
+                ("--settlement-spread-ev-mult", "HL_MICRO_ALPHA_SPREAD_EV_MULT"),
+                ("--h2-min-wall-usd", "HL_MICRO_ALPHA_H2_MIN_WALL_USD"),
+                ("--h2-max-wall-dist-pct", "HL_MICRO_ALPHA_H2_MAX_WALL_DIST_PCT"),
+            ),
             "--onchain-snapshot-path",
             str(data_dir / "paper/hl_onchain_events/latest_snapshot.json"),
             "--enforce-entry-window",
+            *_env_toggle(
+                "HL_MICRO_ALPHA_OI_SCALED_CLIP_GATE", True, "--oi-scaled-clip-gate", "--no-oi-scaled-clip-gate"
+            ),
+            *_env_toggle("HL_MICRO_ALPHA_ADAPTIVE_L2_CLIP", True, "--adaptive-l2-clip", "--no-adaptive-l2-clip"),
+            *_param_flags(
+                ("--min-adaptive-clip-usd", "HL_MICRO_ALPHA_MIN_ADAPTIVE_CLIP_USD"),
+                ("--min-adaptive-clip-scale", "HL_MICRO_ALPHA_MIN_ADAPTIVE_CLIP_SCALE"),
+            ),
+            "--maker-alo",
+            *_env_toggle(
+                "HL_MICRO_ALPHA_ECONOMIC_SPREAD_GATE", True, "--economic-spread-gate", "--no-economic-spread-gate"
+            ),
+            *_env_toggle(
+                "HL_MICRO_ALPHA_POSITIVE_ONLY",
+                False,
+                "--settlement-short-positive-funding-only",
+                "--allow-negative-funding-settlement",
+            ),
+            *_env_toggle("HL_MICRO_ALPHA_H2_BOUNCE_ENABLED", False, "--h2-bounce-enabled", "--no-h2-bounce-enabled"),
         ]
-        if _env_flag("HL_MICRO_ALPHA_OI_SCALED_CLIP_GATE", True):
-            cmd.append("--oi-scaled-clip-gate")
-        else:
-            cmd.append("--no-oi-scaled-clip-gate")
-        if _env_flag("HL_MICRO_ALPHA_ADAPTIVE_L2_CLIP", True):
-            cmd.append("--adaptive-l2-clip")
-        else:
-            cmd.append("--no-adaptive-l2-clip")
-        cmd.extend(
-            [
-                "--min-adaptive-clip-usd",
-                os.environ.get("HL_MICRO_ALPHA_MIN_ADAPTIVE_CLIP_USD", "500"),
-                "--min-adaptive-clip-scale",
-                os.environ.get("HL_MICRO_ALPHA_MIN_ADAPTIVE_CLIP_SCALE", "0.08"),
-                "--maker-alo",
-            ]
-        )
-        if _env_flag("HL_MICRO_ALPHA_ECONOMIC_SPREAD_GATE", True):
-            cmd.append("--economic-spread-gate")
-        else:
-            cmd.append("--no-economic-spread-gate")
-        if _env_flag("HL_MICRO_ALPHA_POSITIVE_ONLY", False):
-            cmd.append("--settlement-short-positive-funding-only")
-        else:
-            cmd.append("--allow-negative-funding-settlement")
-        if _env_flag("HL_MICRO_ALPHA_H2_BOUNCE_ENABLED", False):
-            cmd.append("--h2-bounce-enabled")
-        else:
-            cmd.append("--no-h2-bounce-enabled")
-        return cmd
 
     def _xsec_alpha_paper_cmd(root: Path, data_dir: Path, _tg: bool) -> list[str]:
+        # The liquidity-gate defaults depend on HL_XSEC_USE_RL_ENSEMBLE, so they stay in code.
         use_rl = _env_flag("HL_XSEC_USE_RL_ENSEMBLE", True)
-        cmd = [
+        return [
             py,
             str(root / "scripts/analytics/run_hl_xsec_alpha_paper_tick.py"),
             "--state-dir",
             str(data_dir / "paper/hl_xsec_alpha_paper"),
             "--report-path",
             str(data_dir / "paper/hl_xsec_alpha_paper/report.md"),
-            "--target-gross-leverage",
-            os.environ.get("HL_XSEC_ALPHA_GROSS_LEV", "1.8"),
-            "--per-leg-margin-leverage",
-            os.environ.get("HL_XSEC_ALPHA_MARGIN_LEV", "3.0"),
+            *_param_flags(
+                ("--target-gross-leverage", "HL_XSEC_ALPHA_GROSS_LEV"),
+                ("--per-leg-margin-leverage", "HL_XSEC_ALPHA_MARGIN_LEV"),
+            ),
             "--min-oi-usd",
             os.environ.get("HL_XSEC_ALPHA_MIN_OI_USD", "5000000" if use_rl else "10000000"),
             "--min-day-vol-usd",
             os.environ.get("HL_XSEC_ALPHA_MIN_VOL_USD", "5000000" if use_rl else "10000000"),
             "--max-impact-spread-bps",
             os.environ.get("HL_XSEC_ALPHA_MAX_IMPACT_BPS", "15.0" if use_rl else "12.0"),
-            "--rebalance-interval-hours",
-            os.environ.get("HL_XSEC_ALPHA_REBAL_HOURS", "2.0"),
-            "--funding-shock-weight",
-            os.environ.get("HL_XSEC_ALPHA_FSHOCK_WEIGHT", "0.0"),
-            "--premium-disloc-weight",
-            os.environ.get("HL_XSEC_ALPHA_PDISLOC_WEIGHT", "0.0"),
-            "--margin-buffer-share",
-            os.environ.get("HL_XS_MARGIN_BUFFER_SHARE", "0.02"),
+            *_param_flags(
+                ("--rebalance-interval-hours", "HL_XSEC_ALPHA_REBAL_HOURS"),
+                ("--funding-shock-weight", "HL_XSEC_ALPHA_FSHOCK_WEIGHT"),
+                ("--premium-disloc-weight", "HL_XSEC_ALPHA_PDISLOC_WEIGHT"),
+                ("--margin-buffer-share", "HL_XS_MARGIN_BUFFER_SHARE"),
+            ),
             "--maker-alo",
+            *(["--rl-ensemble"] if use_rl else []),
         ]
-        if use_rl:
-            cmd.append("--rl-ensemble")
-        return cmd
 
     def _xs_funding_shock_paper_cmd(root: Path, data_dir: Path, _tg: bool) -> list[str]:
         return [
@@ -1093,24 +1007,17 @@ def build_job_specs() -> list[JobSpec]:
             str(data_dir / "paper/hl_xs_funding_shock_paper"),
             "--report-path",
             str(data_dir / "paper/hl_xs_funding_shock_paper/report.md"),
-            "--target-gross-leverage",
-            os.environ.get("HL_XS_FSHOCK_GROSS_LEV", "1.5"),
-            "--per-leg-margin-leverage",
-            os.environ.get("HL_XS_FSHOCK_MARGIN_LEV", "3.0"),
-            "--min-oi-usd",
-            os.environ.get("HL_XS_FSHOCK_MIN_OI_USD", "6000000"),
-            "--min-day-vol-usd",
-            os.environ.get("HL_XS_FSHOCK_MIN_VOL_USD", "5000000"),
-            "--max-impact-spread-bps",
-            os.environ.get("HL_XS_FSHOCK_MAX_IMPACT_BPS", "12.0"),
-            "--rebalance-interval-hours",
-            os.environ.get("HL_XS_FSHOCK_REBAL_HOURS", "1.0"),
-            "--weight-ema-alpha",
-            os.environ.get("HL_XS_FSHOCK_EMA_ALPHA", "0.08"),
-            "--rebalance-deadband-frac",
-            os.environ.get("HL_XS_FSHOCK_DEADBAND_FRAC", "0.03"),
-            "--margin-buffer-share",
-            os.environ.get("HL_XS_MARGIN_BUFFER_SHARE", "0.02"),
+            *_param_flags(
+                ("--target-gross-leverage", "HL_XS_FSHOCK_GROSS_LEV"),
+                ("--per-leg-margin-leverage", "HL_XS_FSHOCK_MARGIN_LEV"),
+                ("--min-oi-usd", "HL_XS_FSHOCK_MIN_OI_USD"),
+                ("--min-day-vol-usd", "HL_XS_FSHOCK_MIN_VOL_USD"),
+                ("--max-impact-spread-bps", "HL_XS_FSHOCK_MAX_IMPACT_BPS"),
+                ("--rebalance-interval-hours", "HL_XS_FSHOCK_REBAL_HOURS"),
+                ("--weight-ema-alpha", "HL_XS_FSHOCK_EMA_ALPHA"),
+                ("--rebalance-deadband-frac", "HL_XS_FSHOCK_DEADBAND_FRAC"),
+                ("--margin-buffer-share", "HL_XS_MARGIN_BUFFER_SHARE"),
+            ),
             "--maker-alo",
         ]
 
@@ -1122,24 +1029,17 @@ def build_job_specs() -> list[JobSpec]:
             str(data_dir / "paper/hl_xs_session_vol_paper"),
             "--report-path",
             str(data_dir / "paper/hl_xs_session_vol_paper/report.md"),
-            "--target-gross-leverage",
-            os.environ.get("HL_XS_SVOL_GROSS_LEV", "1.5"),
-            "--per-leg-margin-leverage",
-            os.environ.get("HL_XS_SVOL_MARGIN_LEV", "3.0"),
-            "--min-oi-usd",
-            os.environ.get("HL_XS_SVOL_MIN_OI_USD", "6000000"),
-            "--min-day-vol-usd",
-            os.environ.get("HL_XS_SVOL_MIN_VOL_USD", "5000000"),
-            "--max-impact-spread-bps",
-            os.environ.get("HL_XS_SVOL_MAX_IMPACT_BPS", "12.0"),
-            "--rebalance-interval-hours",
-            os.environ.get("HL_XS_SVOL_REBAL_HOURS", "4.0"),
-            "--weight-ema-alpha",
-            os.environ.get("HL_XS_SVOL_EMA_ALPHA", "0.08"),
-            "--rebalance-deadband-frac",
-            os.environ.get("HL_XS_SVOL_DEADBAND_FRAC", "0.05"),
-            "--margin-buffer-share",
-            os.environ.get("HL_XS_MARGIN_BUFFER_SHARE", "0.02"),
+            *_param_flags(
+                ("--target-gross-leverage", "HL_XS_SVOL_GROSS_LEV"),
+                ("--per-leg-margin-leverage", "HL_XS_SVOL_MARGIN_LEV"),
+                ("--min-oi-usd", "HL_XS_SVOL_MIN_OI_USD"),
+                ("--min-day-vol-usd", "HL_XS_SVOL_MIN_VOL_USD"),
+                ("--max-impact-spread-bps", "HL_XS_SVOL_MAX_IMPACT_BPS"),
+                ("--rebalance-interval-hours", "HL_XS_SVOL_REBAL_HOURS"),
+                ("--weight-ema-alpha", "HL_XS_SVOL_EMA_ALPHA"),
+                ("--rebalance-deadband-frac", "HL_XS_SVOL_DEADBAND_FRAC"),
+                ("--margin-buffer-share", "HL_XS_MARGIN_BUFFER_SHARE"),
+            ),
             "--maker-alo",
             "--dvol-spike-guard",
         ]
@@ -1152,24 +1052,17 @@ def build_job_specs() -> list[JobSpec]:
             str(data_dir / "paper/hl_xs_clv_pressure_paper"),
             "--report-path",
             str(data_dir / "paper/hl_xs_clv_pressure_paper/report.md"),
-            "--target-gross-leverage",
-            os.environ.get("HL_XS_CLV_GROSS_LEV", "1.25"),
-            "--per-leg-margin-leverage",
-            os.environ.get("HL_XS_CLV_MARGIN_LEV", "3.0"),
-            "--min-oi-usd",
-            os.environ.get("HL_XS_CLV_MIN_OI_USD", "6000000"),
-            "--min-day-vol-usd",
-            os.environ.get("HL_XS_CLV_MIN_VOL_USD", "5000000"),
-            "--max-impact-spread-bps",
-            os.environ.get("HL_XS_CLV_MAX_IMPACT_BPS", "12.0"),
-            "--rebalance-interval-hours",
-            os.environ.get("HL_XS_CLV_REBAL_HOURS", "1.0"),
-            "--weight-ema-alpha",
-            os.environ.get("HL_XS_CLV_EMA_ALPHA", "0.03"),
-            "--rebalance-deadband-frac",
-            os.environ.get("HL_XS_CLV_DEADBAND_FRAC", "0.06"),
-            "--margin-buffer-share",
-            os.environ.get("HL_XS_MARGIN_BUFFER_SHARE", "0.02"),
+            *_param_flags(
+                ("--target-gross-leverage", "HL_XS_CLV_GROSS_LEV"),
+                ("--per-leg-margin-leverage", "HL_XS_CLV_MARGIN_LEV"),
+                ("--min-oi-usd", "HL_XS_CLV_MIN_OI_USD"),
+                ("--min-day-vol-usd", "HL_XS_CLV_MIN_VOL_USD"),
+                ("--max-impact-spread-bps", "HL_XS_CLV_MAX_IMPACT_BPS"),
+                ("--rebalance-interval-hours", "HL_XS_CLV_REBAL_HOURS"),
+                ("--weight-ema-alpha", "HL_XS_CLV_EMA_ALPHA"),
+                ("--rebalance-deadband-frac", "HL_XS_CLV_DEADBAND_FRAC"),
+                ("--margin-buffer-share", "HL_XS_MARGIN_BUFFER_SHARE"),
+            ),
             "--maker-alo",
         ]
 
@@ -1181,80 +1074,61 @@ def build_job_specs() -> list[JobSpec]:
             str(data_dir / "paper/hl_xs_funding_vr_paper"),
             "--report-path",
             str(data_dir / "paper/hl_xs_funding_vr_paper/report.md"),
-            "--target-gross-leverage",
-            os.environ.get("HL_XS_FVR_GROSS_LEV", "1.5"),
-            "--per-leg-margin-leverage",
-            os.environ.get("HL_XS_FVR_MARGIN_LEV", "3.0"),
-            "--min-oi-usd",
-            os.environ.get("HL_XS_FVR_MIN_OI_USD", "6000000"),
-            "--min-day-vol-usd",
-            os.environ.get("HL_XS_FVR_MIN_VOL_USD", "5000000"),
-            "--max-impact-spread-bps",
-            os.environ.get("HL_XS_FVR_MAX_IMPACT_BPS", "12.0"),
-            "--rebalance-interval-hours",
-            os.environ.get("HL_XS_FVR_REBAL_HOURS", "1.0"),
-            "--weight-ema-alpha",
-            os.environ.get("HL_XS_FVR_EMA_ALPHA", "0.025"),
-            "--rebalance-deadband-frac",
-            os.environ.get("HL_XS_FVR_DEADBAND_FRAC", "0.03"),
-            "--margin-buffer-share",
-            os.environ.get("HL_XS_MARGIN_BUFFER_SHARE", "0.02"),
+            *_param_flags(
+                ("--target-gross-leverage", "HL_XS_FVR_GROSS_LEV"),
+                ("--per-leg-margin-leverage", "HL_XS_FVR_MARGIN_LEV"),
+                ("--min-oi-usd", "HL_XS_FVR_MIN_OI_USD"),
+                ("--min-day-vol-usd", "HL_XS_FVR_MIN_VOL_USD"),
+                ("--max-impact-spread-bps", "HL_XS_FVR_MAX_IMPACT_BPS"),
+                ("--rebalance-interval-hours", "HL_XS_FVR_REBAL_HOURS"),
+                ("--weight-ema-alpha", "HL_XS_FVR_EMA_ALPHA"),
+                ("--rebalance-deadband-frac", "HL_XS_FVR_DEADBAND_FRAC"),
+                ("--margin-buffer-share", "HL_XS_MARGIN_BUFFER_SHARE"),
+            ),
             "--maker-alo",
         ]
 
     def _listing_short_paper_cmd(root: Path, data_dir: Path, _tg: bool) -> list[str]:
-        cmd = [
+        return [
             py,
             str(root / "scripts/analytics/run_hl_listing_short_paper_tick.py"),
             "--state-dir",
             str(data_dir / "paper/hl_listing_short_paper"),
             "--report-path",
             str(data_dir / "paper/hl_listing_short_paper/report.md"),
-            "--slot-notional-frac",
-            os.environ.get("HL_LISTING_SHORT_SLOT_FRAC", "0.10"),
-            "--max-slots",
-            os.environ.get("HL_LISTING_SHORT_MAX_SLOTS", "6"),
-            "--btc-hedge-beta",
-            os.environ.get("HL_LISTING_SHORT_BTC_BETA", "1.5"),
-            "--min-first-days-volume-usd",
-            os.environ.get("HL_LISTING_SHORT_MIN_VOL_USD", "20000000"),
-            "--stop-slippage-bps",
-            os.environ.get("HL_LISTING_SHORT_STOP_SLIPPAGE_BPS", "50.0"),
-            "--intrahour-candle-interval",
-            os.environ.get("HL_LISTING_SHORT_STOP_INTERVAL", "15m"),
-            "--max-missing-ticks",
-            os.environ.get("HL_LISTING_SHORT_MAX_MISSING_TICKS", "3"),
-            "--missing-market-adverse-haircut-pct",
-            os.environ.get("HL_LISTING_SHORT_MISSING_HAIRCUT_PCT", "10.0"),
+            *_param_flags(
+                ("--slot-notional-frac", "HL_LISTING_SHORT_SLOT_FRAC"),
+                ("--max-slots", "HL_LISTING_SHORT_MAX_SLOTS"),
+                ("--btc-hedge-beta", "HL_LISTING_SHORT_BTC_BETA"),
+                ("--min-first-days-volume-usd", "HL_LISTING_SHORT_MIN_VOL_USD"),
+                ("--stop-slippage-bps", "HL_LISTING_SHORT_STOP_SLIPPAGE_BPS"),
+                ("--intrahour-candle-interval", "HL_LISTING_SHORT_STOP_INTERVAL"),
+                ("--max-missing-ticks", "HL_LISTING_SHORT_MAX_MISSING_TICKS"),
+                ("--missing-market-adverse-haircut-pct", "HL_LISTING_SHORT_MISSING_HAIRCUT_PCT"),
+            ),
+            *_env_toggle(
+                "HL_LISTING_SHORT_INTRAHOUR_HIGH_STOP", True, "--use-intrahour-high-stop", "--no-intrahour-high-stop"
+            ),
+            *_env_toggle("HL_LISTING_SHORT_IDLE_SWEEP", False, "--enable-idle-cash-sweep"),
         ]
-        if _env_flag("HL_LISTING_SHORT_INTRAHOUR_HIGH_STOP", True):
-            cmd.append("--use-intrahour-high-stop")
-        else:
-            cmd.append("--no-intrahour-high-stop")
-        if _env_flag("HL_LISTING_SHORT_IDLE_SWEEP", False):
-            cmd.append("--enable-idle-cash-sweep")
-        return cmd
 
     def _promoted_alpha_pool_paper_cmd(root: Path, data_dir: Path, _tg: bool) -> list[str]:
-        cmd = [
+        return [
             py,
             str(root / "scripts/analytics/run_hl_promoted_alpha_pool_tick.py"),
             "--state-dir",
             str(data_dir / "paper/hl_promoted_alpha_pool_paper"),
             "--report-out",
             str(data_dir / "paper/hl_promoted_alpha_pool_paper/report.md"),
-            "--target-gross-leverage",
-            os.environ.get("HL_PROMOTED_POOL_GROSS_LEV", "1.50"),
-            "--rebalance-interval-hours",
-            os.environ.get("HL_PROMOTED_POOL_REBAL_HOURS", "1.0"),
+            *_param_flags(
+                ("--target-gross-leverage", "HL_PROMOTED_POOL_GROSS_LEV"),
+                ("--rebalance-interval-hours", "HL_PROMOTED_POOL_REBAL_HOURS"),
+            ),
+            *_env_optional("--registry-dir", "HL_PROMOTED_ALPHAS_DIR"),
         ]
-        reg_dir = os.environ.get("HL_PROMOTED_ALPHAS_DIR", "").strip()
-        if reg_dir:
-            cmd.extend(["--registry-dir", reg_dir])
-        return cmd
 
     def _risk_probe_cmd(root: Path, data_dir: Path, _tg: bool) -> list[str]:
-        cmd = [
+        return [
             py,
             str(root / "scripts/analytics/run_hl_testnet_risk_probe.py"),
             "--hwm-state",
@@ -1263,18 +1137,19 @@ def build_job_specs() -> list[JobSpec]:
             str(data_dir / "paper/hl_metamodel/state.json"),
             "--output-json",
             str(data_dir / "paper/hl_testnet_risk/latest.json"),
+            *_env_optional("--max-capital-loss-pct", "HL_TESTNET_MAX_CAPITAL_LOSS_PCT"),
         ]
-        cap_loss = os.environ.get("HL_TESTNET_MAX_CAPITAL_LOSS_PCT", "").strip()
-        if cap_loss:
-            cmd.extend(["--max-capital-loss-pct", cap_loss])
-        return cmd
 
-    try:
-        cal_sec = int(float(os.environ.get("HL_MM_CALIBRATION_SEC", "300").strip() or "300"))
-    except ValueError:
-        cal_sec = 300
+    # The calibration duration also sizes the job timeout; an unparsable env value falls back
+    # to the YAML default (originally a hard-coded 300).
+    cal_sec = 300
+    for raw_cal in (_param("HL_MM_CALIBRATION_SEC").strip(), param_defaults["HL_MM_CALIBRATION_SEC"]):
+        try:
+            cal_sec = int(float(raw_cal))
+            break
+        except ValueError:
+            continue
     mm_cal_timeout_s = max(480, cal_sec + 180)
-
     four_hour = (0, 4, 8, 12, 16, 20)
     two_hour = (0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22)
     ap_hourly = _env_flag("HL_AUTOPILOT_HOURLY", False)
