@@ -8,8 +8,10 @@ Each scenario in ``tests/fixtures/autopilot_golden/inputs/<name>.json`` holds th
 tagged arguments (``AutopilotConfig``, tuples, ``data_root`` / ``state_dir`` placeholders), the
 ``HL_*`` environment at call time, a fixed ``now_ms`` and the input files. Scenarios were recorded
 from the inputs the regular test suite feeds these functions and picked greedily for line coverage.
-The serialized result is compared byte-for-byte with ``tests/fixtures/autopilot_golden/<name>.txt``,
-so a structural refactoring of the allocator must keep every snapshot identical. Dict keys are
+The serialized result is compared with ``tests/fixtures/autopilot_golden/<name>.txt``: byte-for-byte
+first, then structurally with numbers within a 1e-9 relative tolerance (``first_mismatch``), because
+Linux and macOS libm differ in the last ulp of ``exp``/``log``. A structural refactoring of the
+allocator must keep every snapshot identical. Dict keys are
 sorted and JSON artifacts are parsed before rendering: several Autopilot dicts are built by
 iterating sets of sleeve names, so their key order depends on ``PYTHONHASHSEED`` and is not a
 contract (values are).
@@ -248,6 +250,39 @@ def render_scenario(scenario: dict[str, Any], root: Path) -> str:
     return text.replace(str(root), ROOT_TOKEN)
 
 
+REL_TOL = 1e-9
+ABS_TOL = 1e-9
+
+
+def first_mismatch(expected: Any, actual: Any, path: str = "$") -> str | None:
+    """Structural comparison: keys, strings, bools and nulls exact; numbers within ``REL_TOL``.
+
+    Linux and macOS libm/BLAS differ in the last ulp of transcendental results (``exp``/``log``),
+    so byte equality only holds on one platform. Any real drift moves values far beyond 1e-9.
+    """
+    if isinstance(expected, bool) or isinstance(actual, bool) or expected is None or actual is None:
+        return None if (expected is actual or (type(expected) is type(actual) and expected == actual)) else f"{path}: {expected!r} != {actual!r}"
+    if isinstance(expected, (int, float)) and isinstance(actual, (int, float)):
+        return None if math.isclose(expected, actual, rel_tol=REL_TOL, abs_tol=ABS_TOL) else f"{path}: {expected!r} != {actual!r}"
+    if isinstance(expected, dict) and isinstance(actual, dict):
+        if list(expected) != list(actual):
+            return f"{path}: keys {sorted(set(expected) ^ set(actual))} differ"
+        for k in expected:
+            found = first_mismatch(expected[k], actual[k], f"{path}.{k}")
+            if found:
+                return found
+        return None
+    if isinstance(expected, list) and isinstance(actual, list):
+        if len(expected) != len(actual):
+            return f"{path}: length {len(expected)} != {len(actual)}"
+        for i, (e, a) in enumerate(zip(expected, actual, strict=True)):
+            found = first_mismatch(e, a, f"{path}[{i}]")
+            if found:
+                return found
+        return None
+    return None if (type(expected) is type(actual) and expected == actual) else f"{path}: {expected!r} != {actual!r}"
+
+
 def _scenario_names() -> list[str]:
     return sorted(p.stem for p in INPUTS_DIR.glob("*.json"))
 
@@ -288,7 +323,9 @@ def test_autopilot_golden(name: str, tmp_path: Path) -> None:
         golden_path.write_text(actual, encoding="utf-8")
         return
     expected = golden_path.read_text(encoding="utf-8")
-    assert actual == expected, f"{name}: Autopilot output drifted from golden snapshot"
+    if actual != expected:
+        mismatch = first_mismatch(json.loads(expected), json.loads(actual))
+        assert mismatch is None, f"{name}: Autopilot output drifted from golden snapshot at {mismatch}"
 
 
 @pytest.mark.parametrize("name", [n for n in _scenario_names() if n.startswith("run_autopilot_tick")][:2])
