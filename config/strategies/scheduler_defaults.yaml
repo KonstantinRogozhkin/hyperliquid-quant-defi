@@ -1,0 +1,178 @@
+# Default CLI parameter values for scheduler jobs (hl_quant.scheduler.build_job_specs).
+# Versioned declarative configuration — ZERO secrets, ZERO execution toggles.
+#
+# Precedence (unchanged): an explicitly set env var ALWAYS wins, even when it is set to an
+# empty string (``os.environ.get(name, default)`` semantics); the value here is used only
+# when the env var is absent.
+#
+# Rules enforced by hl_quant.common.config_loader.load_scheduler_param_defaults:
+# - keys are env var names (^HL_[A-Z0-9_]+$), each defined exactly once across all sections;
+# - values MUST be quoted strings: they are passed to the CLI verbatim, so "0.10" must not
+#   be coerced to 0.1 by YAML;
+# - env names touching execution opt-in, testnet/mainnet routing, kill-switch / circuit
+#   breaker / capital-loss stops, credentials or worker infrastructure are rejected
+#   (SECURITY_PROTECTED_CONFIG_KEYS + SCHEDULER_DEFAULTS_DENIED_ENV_TOKENS). The whole
+#   HL_TESTNET_* surface (testnet executor / watchdog / attribution) stays in code + env;
+# - every key must be consumed by the scheduler (tests/test_scheduler_param_defaults.py).
+#
+# Defaults that depend on other env vars (HL_XSEC_ALPHA_MIN_OI_USD / _MIN_VOL_USD /
+# _MAX_IMPACT_BPS switch with HL_XSEC_USE_RL_ENSEMBLE), boolean behaviour toggles, and the
+# carry-sleeve parameters of build_carry_sleeve_cmd intentionally remain in code.
+version: "1.0.0"
+strategy_id: "scheduler_defaults"
+
+jobs:
+  # Parameters read by more than one job.
+  shared:
+    HL_MM_MIN_BOOK_SPREAD_BPS: "1.2"   # mm_calibration + mm_paper_queue
+    HL_XS_MARGIN_BUFFER_SHARE: "0.02"  # xsec_alpha + 4 xs_* dispersion sleeves
+
+  market_snapshot:
+    HL_SNAPSHOT_COINS: "BTC,ETH,SOL,HYPE,DOGE,XRP,SUI,ENA,WIF,kPEPE,AVAX,LINK,TAO"
+
+  metamodel_paper:
+    HL_PAPER_MAX_COINS: "35"
+
+  liq_funding_alpha:
+    HL_LIQ_TOP_WHALES: "60"
+    HL_LIQ_TOP_FUNDING_COINS: "8"
+
+  mm_calibration:
+    # A blank value also falls back to this default (``.strip() or default``).
+    HL_MM_CALIBRATION_COINS: "AUTO"
+    # >= 300s: 45s gave ~9 independent 5s windows per side, too few for a stable kappa fit.
+    # Also drives the job timeout: max(480, sec + 180).
+    HL_MM_CALIBRATION_SEC: "300"
+    HL_MM_CALIBRATION_HORIZON_SEC: "5.0"
+    HL_MM_CALIBRATION_ADVERSE_HORIZON_SEC: "30.0"
+
+  settlement_study:
+    HL_SETTLEMENT_INTERVAL: "15m"
+    HL_SETTLEMENT_MAX_COINS: "35"
+
+  stat_arb_paper:  # also stat_arb_exit_monitor (same argv + --exit-only)
+    HL_STAT_ARB_ENTRY_Z: "2.2"
+    HL_STAT_ARB_STOP_Z: "4.0"
+    HL_STAT_ARB_MIN_STOP_Z_DISTANCE: "1.8"
+    HL_STAT_ARB_MAX_SLOTS: "14"
+    HL_STAT_ARB_MAX_PAIRS_PER_CLUSTER: "4"
+    HL_STAT_ARB_MAX_PAIRS_PER_COIN: "4"
+    HL_STAT_ARB_PER_LEG_LEVERAGE: "3.0"
+    HL_STAT_ARB_SLOT_EQUITY_FRAC: "0.24"
+    HL_STAT_ARB_MAX_VOL_SCALE: "2.0"
+    HL_STAT_ARB_TIME_STOP_HL_MULT: "3.5"
+    HL_STAT_ARB_BLACKLISTED_PAIRS: "TON/SUI,AAVE/MKR,DYDX/ARB,PENDLE/ENA,HYPE/SOL,HYPE/ETH,SOL/SUI,AAVE/CRV,LTC/BCH,INJ/TIA,WLD/FET"
+    HL_STAT_ARB_EXTRA_PAIRS: ""
+    HL_STAT_ARB_MAX_DRIFT_Z: "1.5"
+    HL_STAT_ARB_MFE_TRAIL_VOL_MULT: "0.0"
+    HL_STAT_ARB_POS_FUNDING_APR_THRESH: "15.0"
+    HL_STAT_ARB_POS_FUNDING_EXIT_Z: "-0.15"
+    HL_STAT_ARB_MIN_PAIR_OI_USD: "3500000"
+    HL_STAT_ARB_MAX_PAIR_IMPACT_SPREAD_BPS: "15.0"
+    HL_STAT_ARB_MAX_ENTRY_Z_ACCEL: "0.05"
+    HL_STAT_ARB_MAX_ADVERSE_FUNDING_APR_PCT: "15.0"
+    HL_STAT_ARB_STATIONARITY_LOOKBACK_BARS: "168"
+    HL_STAT_ARB_TARGET_RISK_USD: "1900"
+    HL_STAT_ARB_TREASURY_MARGIN_BUFFER_SHARE: "0.02"
+    HL_STAT_ARB_MIN_CASH_BUFFER_SHARE: "0.02"
+
+  mm_paper_queue:
+    HL_MM_ASSET_VOL_WARN_SIGMA_1S_BPS: "10.0"
+    HL_MM_ASSET_VOL_HALT_SIGMA_1S_BPS: "18.0"
+    HL_MM_ASIA_TOXICITY_MULT: "1.5"
+    HL_MM_US_OPEN_TOXICITY_MULT: "2.5"
+    HL_MM_GAMMA: "0.14"
+    HL_MM_FAST_SCRATCH_AGE_SEC: "12.0"
+    HL_MM_MAX_QUOTE_AGE_SEC: "2.0"
+
+  boros_paper:
+    HL_BOROS_MAX_SLOTS: "4"
+    HL_BOROS_MAX_HL_SLOTS: "2"
+    HL_BOROS_MAX_CEX_SLOTS: "2"
+    HL_BOROS_SLOT_NOTIONAL_USD: "25000"
+    HL_BOROS_HYPE_MAX_SLOT_USD: "10000"
+    HL_BOROS_MIN_DAYS_TO_MATURITY: "10.0"
+    HL_BOROS_MAX_DAYS_TO_MATURITY: "60.0"
+    HL_BOROS_MIN_PAYBACK_HOLD_MULT: "1.5"
+    HL_BOROS_MIN_ENTRY_EDGE_APR_PCT: "6.0"
+    HL_BOROS_CEX_MIN_ENTRY_EDGE_APR_PCT: "5.0"
+    HL_BOROS_MIN_SPREAD_APR_PCT: "1.0"
+    HL_BOROS_MAX_PAYBACK_TTM_SHARE: "0.35"
+    HL_BOROS_CHILD_CLIP_USD: "5000"
+
+  micro_alpha_paper:
+    HL_MICRO_ALPHA_SLOT_USD: "6000"
+    HL_MICRO_ALPHA_TARGET_RVOL_BPS: "50.0"
+    HL_MICRO_ALPHA_TIER2_SCALE: "0.60"
+    HL_MICRO_ALPHA_ALO_RT_COST_BPS: "3.0"
+    HL_MICRO_ALPHA_MIN_POS_APR_PCT: "50.0"
+    HL_MICRO_ALPHA_MIN_NET_FUNDING_BPS: "0.5"
+    HL_MICRO_ALPHA_STOP_LOSS_RVOL_MULT: "2.0"
+    HL_MICRO_ALPHA_MIN_POST_HOUR_CLOSE_MIN: "5.0"
+    HL_MICRO_ALPHA_MAX_SPREAD_BPS: "25.0"
+    HL_MICRO_ALPHA_SPREAD_EV_MULT: "2.0"
+    HL_MICRO_ALPHA_H2_MIN_WALL_USD: "3000000"
+    HL_MICRO_ALPHA_H2_MAX_WALL_DIST_PCT: "5.0"
+    HL_MICRO_ALPHA_MIN_ADAPTIVE_CLIP_USD: "500"
+    HL_MICRO_ALPHA_MIN_ADAPTIVE_CLIP_SCALE: "0.08"
+
+  xsec_alpha_paper:
+    HL_XSEC_ALPHA_GROSS_LEV: "1.8"
+    HL_XSEC_ALPHA_MARGIN_LEV: "3.0"
+    HL_XSEC_ALPHA_REBAL_HOURS: "2.0"
+    HL_XSEC_ALPHA_FSHOCK_WEIGHT: "0.0"
+    HL_XSEC_ALPHA_PDISLOC_WEIGHT: "0.0"
+
+  xs_funding_shock_paper:
+    HL_XS_FSHOCK_GROSS_LEV: "1.5"
+    HL_XS_FSHOCK_MARGIN_LEV: "3.0"
+    HL_XS_FSHOCK_MIN_OI_USD: "6000000"
+    HL_XS_FSHOCK_MIN_VOL_USD: "5000000"
+    HL_XS_FSHOCK_MAX_IMPACT_BPS: "12.0"
+    HL_XS_FSHOCK_REBAL_HOURS: "1.0"
+    HL_XS_FSHOCK_EMA_ALPHA: "0.08"
+    HL_XS_FSHOCK_DEADBAND_FRAC: "0.03"
+
+  xs_session_vol_paper:
+    HL_XS_SVOL_GROSS_LEV: "1.5"
+    HL_XS_SVOL_MARGIN_LEV: "3.0"
+    HL_XS_SVOL_MIN_OI_USD: "6000000"
+    HL_XS_SVOL_MIN_VOL_USD: "5000000"
+    HL_XS_SVOL_MAX_IMPACT_BPS: "12.0"
+    HL_XS_SVOL_REBAL_HOURS: "4.0"
+    HL_XS_SVOL_EMA_ALPHA: "0.08"
+    HL_XS_SVOL_DEADBAND_FRAC: "0.05"
+
+  xs_clv_pressure_paper:
+    HL_XS_CLV_GROSS_LEV: "1.25"
+    HL_XS_CLV_MARGIN_LEV: "3.0"
+    HL_XS_CLV_MIN_OI_USD: "6000000"
+    HL_XS_CLV_MIN_VOL_USD: "5000000"
+    HL_XS_CLV_MAX_IMPACT_BPS: "12.0"
+    HL_XS_CLV_REBAL_HOURS: "1.0"
+    HL_XS_CLV_EMA_ALPHA: "0.03"
+    HL_XS_CLV_DEADBAND_FRAC: "0.06"
+
+  xs_funding_vr_paper:
+    HL_XS_FVR_GROSS_LEV: "1.5"
+    HL_XS_FVR_MARGIN_LEV: "3.0"
+    HL_XS_FVR_MIN_OI_USD: "6000000"
+    HL_XS_FVR_MIN_VOL_USD: "5000000"
+    HL_XS_FVR_MAX_IMPACT_BPS: "12.0"
+    HL_XS_FVR_REBAL_HOURS: "1.0"
+    HL_XS_FVR_EMA_ALPHA: "0.025"
+    HL_XS_FVR_DEADBAND_FRAC: "0.03"
+
+  listing_short_paper:
+    HL_LISTING_SHORT_SLOT_FRAC: "0.10"
+    HL_LISTING_SHORT_MAX_SLOTS: "6"
+    HL_LISTING_SHORT_BTC_BETA: "1.5"
+    HL_LISTING_SHORT_MIN_VOL_USD: "20000000"
+    HL_LISTING_SHORT_STOP_SLIPPAGE_BPS: "50.0"
+    HL_LISTING_SHORT_STOP_INTERVAL: "15m"
+    HL_LISTING_SHORT_MAX_MISSING_TICKS: "3"
+    HL_LISTING_SHORT_MISSING_HAIRCUT_PCT: "10.0"
+
+  promoted_alpha_pool_paper:
+    HL_PROMOTED_POOL_GROSS_LEV: "1.50"
+    HL_PROMOTED_POOL_REBAL_HOURS: "1.0"

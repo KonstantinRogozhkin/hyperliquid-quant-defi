@@ -47,6 +47,7 @@ Introduce a secret-free, versioned YAML layer loaded exclusively through `hl_qua
 - `config/strategies/mm_hip3.yaml`: low-latency HIP-3 Growth Mode MM parameters (`max_quote_age_ms`, `max_feed_stale_ms`, `hip3_growth_only`, `hip3_growth_maker_fee_bps`, `btc_dvol_warn`, `btc_dvol_halt`).
 - `config/strategies/unified_portfolio.yaml`: `optimizer` and `treasury` sections mapping to `PortfolioOptimizerConfig` and `CentralTreasuryConfig`.
 - `config/strategies/shadow_promotion.yaml`: `promotion_policy` section mapping to `PromotionPolicy`.
+- `config/strategies/scheduler_defaults.yaml`: `jobs.<job>.HL_*` string defaults for scheduler job CLI parameters, resolved in `build_job_specs()` as `os.environ.get(name, default)` (explicit env always wins). Loaded by `load_scheduler_param_defaults()`, which additionally rejects any env name matching `SCHEDULER_DEFAULTS_DENIED_ENV_TOKENS` (execution opt-in / job gates, the whole `HL_TESTNET_*` surface, mainnet, kill-switch / circuit breaker / capital-loss, credentials, worker infrastructure), non-string values and duplicates.
 - `config/envs/{paper,testnet,mainnet}.yaml`: environment profiles with `mode`, `equity_usd`, `max_child_usd`, `worker_plane`, and mandatory `enable_testnet_execution: false` / `enable_mainnet_execution: false` (`mainnet.yaml` additionally mandates `read_only: true`).
 
 `src/hl_quant/common/config_loader.py` enforces:

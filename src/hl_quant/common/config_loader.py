@@ -33,6 +33,7 @@ __all__ = [
     "ALLOWED_ENV_CONFIGS",
     "ALLOWED_STRATEGY_CONFIGS",
     "EXECUTION_TOGGLE_KEYS",
+    "SCHEDULER_DEFAULTS_DENIED_ENV_TOKENS",
     "SECURITY_PROTECTED_CONFIG_KEYS",
     "ConfigSecurityError",
     "default_config_root",
@@ -40,6 +41,7 @@ __all__ = [
     "load_instruments_config",
     "load_strategy_config",
     "load_env_config",
+    "load_scheduler_param_defaults",
     "build_eligibility_policy_from_config",
     "build_optimizer_config_from_config",
     "build_treasury_config_from_config",
@@ -75,13 +77,50 @@ SECURITY_PROTECTED_CONFIG_KEYS: frozenset[str] = frozenset(
 EXECUTION_TOGGLE_KEYS: frozenset[str] = frozenset(
     {"enable_testnet_execution", "enable_mainnet_execution"}
 )
+# Env-var name fragments (matched case-insensitively as substrings) that may NEVER receive a
+# default from ``config/strategies/scheduler_defaults.yaml``: execution opt-in and job gates,
+# testnet/mainnet routing, kill-switch / circuit-breaker / capital-loss stops, credentials and
+# worker infrastructure. Applied on top of :data:`SECURITY_PROTECTED_CONFIG_KEYS`.
+SCHEDULER_DEFAULTS_DENIED_ENV_TOKENS: frozenset[str] = frozenset(
+    {
+        "hl_enable_",
+        "hl_use_",
+        "hl_allow_",
+        "testnet",
+        "mainnet",
+        "execution",
+        "kill",
+        "circuit",
+        "breaker",
+        "capital_loss",
+        "drawdown",
+        "private",
+        "secret",
+        "token",
+        "password",
+        "mnemonic",
+        "api_key",
+        "auth",
+        "wallet",
+        "address",
+        "url",
+        "endpoint",
+        "admin",
+        "telegram",
+        "hl_data_dir",
+        "hl_worker_",
+        "hl_env_profile",
+    }
+)
 ALLOWED_STRATEGY_CONFIGS: frozenset[str] = frozenset(
-    {"autopilot", "mm_hip3", "unified_portfolio", "shadow_promotion"}
+    {"autopilot", "mm_hip3", "unified_portfolio", "shadow_promotion", "scheduler_defaults"}
 )
 ALLOWED_ENV_CONFIGS: frozenset[str] = frozenset({"paper", "testnet", "mainnet"})
 
 _VALID_WORKER_PLANES: frozenset[str] = frozenset({"all", "execution", "batch"})
 _SAFE_NAME_RE = re.compile(r"^[a-z][a-z0-9_]*$")
+_SCHEDULER_ENV_NAME_RE = re.compile(r"^HL_[A-Z0-9_]+$")
+_SCHEDULER_DEFAULTS_TOP_KEYS: frozenset[str] = frozenset({"version", "strategy_id", "jobs"})
 _HEX_SECRET_RE = re.compile(r"(?<![0-9a-fA-F])(?:0x)?[0-9a-fA-F]{64}(?![0-9a-fA-F])")
 _BOT_TOKEN_RE = re.compile(r"\b\d{8,12}:[A-Za-z0-9_-]{30,}\b")
 
@@ -240,6 +279,50 @@ def load_env_config(env_name: str, config_root: Path | None = None) -> dict[str,
     if safe_env == "mainnet" and doc.get("read_only") is not True:
         raise ConfigSecurityError("mainnet_env_config_requires_read_only_true")
     return doc
+
+
+def load_scheduler_param_defaults(config_root: Path | None = None) -> dict[str, str]:
+    """Load the flat ``{ENV_NAME: default}`` map from ``config/strategies/scheduler_defaults.yaml``.
+
+    The scheduler resolves each parameter as ``os.environ.get(ENV_NAME, default)``, so an
+    explicitly set env var (even an empty one) always wins over this file. Guards on top of
+    :func:`load_yaml_config` (which already rejects :data:`SECURITY_PROTECTED_CONFIG_KEYS`,
+    non-``False`` execution toggles and secret-like values):
+
+    - only the ``version`` / ``strategy_id`` / ``jobs`` top-level keys are accepted;
+    - keys must be ``HL_*`` env names and must not contain any
+      :data:`SCHEDULER_DEFAULTS_DENIED_ENV_TOKENS` fragment (``ConfigSecurityError``);
+    - values must be strings (passed verbatim to the CLI; no YAML float coercion);
+    - each env name may be defined only once across all sections.
+    """
+    doc = load_strategy_config("scheduler_defaults", config_root=config_root)
+    unknown_top = sorted(set(doc) - _SCHEDULER_DEFAULTS_TOP_KEYS)
+    if unknown_top:
+        raise ValueError(f"unknown_scheduler_defaults_keys:{unknown_top}")
+    if doc.get("strategy_id") != "scheduler_defaults":
+        raise ValueError(f"scheduler_defaults_strategy_id_mismatch:{doc.get('strategy_id')!r}")
+    sections = _req_mapping(doc, "jobs")
+    out: dict[str, str] = {}
+    for section_name, params in sections.items():
+        if not _SAFE_NAME_RE.match(str(section_name)):
+            raise ValueError(f"invalid_scheduler_defaults_section:{section_name!r}")
+        if not isinstance(params, Mapping):
+            raise ValueError(f"invalid_scheduler_defaults_section_body:{section_name}")
+        for env_name, default in params.items():
+            where = f"jobs.{section_name}.{env_name}"
+            if not isinstance(env_name, str) or not _SCHEDULER_ENV_NAME_RE.match(env_name):
+                raise ValueError(f"invalid_scheduler_env_name:{where}")
+            norm = env_name.lower()
+            if _matches_any(norm, SECURITY_PROTECTED_CONFIG_KEYS) or _matches_any(
+                norm, SCHEDULER_DEFAULTS_DENIED_ENV_TOKENS
+            ):
+                raise ConfigSecurityError(f"scheduler_default_for_protected_env:{where}")
+            if not isinstance(default, str):
+                raise ValueError(f"scheduler_default_must_be_string:{where}={default!r}")
+            if env_name in out:
+                raise ValueError(f"duplicate_scheduler_default:{where}")
+            out[env_name] = default
+    return out
 
 
 # --------------------------------------------------------------------------- Typed Builders
