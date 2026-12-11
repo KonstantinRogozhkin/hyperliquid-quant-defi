@@ -12,6 +12,12 @@ from pathlib import Path
 import re
 from typing import Any
 
+from hl_quant.common.io import read_json_safe
+
+# Legacy private aliases kept for backward-compatible re-exports
+# (canonical implementations live in ``hl_quant.common``).
+_read_json = read_json_safe
+
 CANONICAL_STRATEGY_MAP: dict[str, str] = {
     "spot_perp": "spot_perp_paper",
     "spot_perp_hlp": "spot_perp_paper",
@@ -119,16 +125,6 @@ def _opt_f(value: Any) -> float | None:
     except (TypeError, ValueError):
         return None
     return x if math.isfinite(x) else None
-
-
-def _read_json(path: Path) -> dict[str, Any] | None:
-    if not path.is_file():
-        return None
-    try:
-        obj = json.loads(path.read_text(encoding="utf-8"))
-        return obj if isinstance(obj, dict) else None
-    except Exception:
-        return None
 
 
 def _parse_utc_to_ms(raw: Any) -> int:
@@ -250,7 +246,7 @@ def ensure_deploy_epoch_file(
     eff_now = int(now_ms if now_ms and now_ms > 0 else datetime.now(tz=timezone.utc).timestamp() * 1000.0)
     eff_epoch_id = str(epoch_id or eff_sha).strip() or eff_sha
     path = data_root / "deploy_epoch.json"
-    existing = _read_json(path) or {}
+    existing = read_json_safe(path) or {}
     history = [h for h in (existing.get("history") or []) if isinstance(h, dict)]
 
     same_sha = str(existing.get("build_sha") or "").strip() == eff_sha
@@ -311,8 +307,8 @@ def resolve_deploy_epoch(
     epoch_id: str | None = None,
 ) -> dict[str, Any]:
     """Resolve current or historical deploy epoch metadata and cutoff timestamp (ms)."""
-    epoch_doc = _read_json(data_root / "deploy_epoch.json") or {}
-    worker_doc = _read_json(data_root / "hl_worker_status.json") or {}
+    epoch_doc = read_json_safe(data_root / "deploy_epoch.json") or {}
+    worker_doc = read_json_safe(data_root / "hl_worker_status.json") or {}
 
     resolved_sha = str(
         epoch_doc.get("build_sha")
@@ -402,13 +398,13 @@ def resolve_window_cutoff_ms(
 def resolve_tier0_benchmark_apr(data_root: Path, overview: dict[str, Any] | None = None) -> float:
     """Resolve current Tier-0 Lending benchmark APR (%) for capital-efficiency comparisons."""
     ov = overview or {}
-    ap = ov.get("autopilot") if isinstance(ov.get("autopilot"), dict) else _read_json(data_root / "hl_autopilot" / "state.json")
+    ap = ov.get("autopilot") if isinstance(ov.get("autopilot"), dict) else read_json_safe(data_root / "hl_autopilot" / "state.json")
     if isinstance(ap, dict):
         rt = ap.get("risk_telemetry") if isinstance(ap.get("risk_telemetry"), dict) else {}
         t0 = _opt_f(rt.get("tier0_lending_apr_pct"))
         if t0 is not None and t0 > 0.0:
             return round(t0, 2)
-    ys = ov.get("yield_stack") if isinstance(ov.get("yield_stack"), dict) else _read_json(data_root / "hl_hyperevm_yield_stack" / "snapshot.json")
+    ys = ov.get("yield_stack") if isinstance(ov.get("yield_stack"), dict) else read_json_safe(data_root / "hl_hyperevm_yield_stack" / "snapshot.json")
     if isinstance(ys, dict):
         from hl_quant.hl_hyperevm_yield_stack import is_allocatable_yield_stack_strategy
 

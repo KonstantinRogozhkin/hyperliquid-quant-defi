@@ -22,6 +22,7 @@ import threading
 import time
 from typing import Any
 
+from hl_quant.common.io import write_json_atomic
 from hl_quant.data.market_data_bus import default_market_snapshot_path, load_fresh_bus_snapshot
 
 __all__ = [
@@ -66,17 +67,6 @@ def _release_file_lock(fd: int | None) -> None:
             os.close(fd)
         except OSError:
             pass
-
-
-def _write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.{time.time_ns()}.tmp")
-    try:
-        tmp.write_text(json.dumps(payload, indent=2, default=str), encoding="utf-8")
-        tmp.replace(path)
-    finally:
-        if tmp.exists():
-            tmp.unlink(missing_ok=True)
 
 
 @dataclass(frozen=True, slots=True)
@@ -454,7 +444,7 @@ class InProcessLoopRunner:
                     "jobs": merged_jobs,
                     "planes": planes_meta,
                 }
-                _write_json_atomic(self.status_path, payload)
+                write_json_atomic(self.status_path, payload)
             finally:
                 _release_file_lock(lock_fd)
 

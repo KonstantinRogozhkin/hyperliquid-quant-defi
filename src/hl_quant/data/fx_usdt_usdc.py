@@ -18,6 +18,8 @@ from typing import Any
 
 import httpx
 
+from hl_quant.common.num import opt_finite_float
+
 BINANCE_USDCUSDT_URL = "https://api.binance.com/api/v3/ticker/bookTicker"
 OKX_USDCUSDT_URL = "https://www.okx.com/api/v5/market/ticker"
 BYBIT_USDCUSDT_URL = "https://api.bybit.com/v5/market/tickers"
@@ -59,16 +61,6 @@ def clear_fx_cache() -> None:
     _FX_CACHE.clear()
 
 
-def _opt_float(val: object) -> float | None:
-    if val is None or isinstance(val, bool) or type(val).__name__ in ("bool", "bool_"):
-        return None
-    try:
-        x = float(val)  # type: ignore[arg-type]
-    except (TypeError, ValueError):
-        return None
-    return x if math.isfinite(x) else None
-
-
 def _valid_fx(rate: float | None) -> float | None:
     if rate is None or not math.isfinite(rate):
         return None
@@ -80,11 +72,11 @@ def _valid_fx(rate: float | None) -> float | None:
 def _parse_binance_usdcusdt(payload: Any) -> float | None:
     if not isinstance(payload, dict):
         return None
-    bid = _opt_float(payload.get("bidPrice"))
-    ask = _opt_float(payload.get("askPrice"))
+    bid = opt_finite_float(payload.get("bidPrice"))
+    ask = opt_finite_float(payload.get("askPrice"))
     if bid is not None and ask is not None and bid > 0.0 and ask > 0.0:
         return _valid_fx(0.5 * (bid + ask))
-    return _valid_fx(_opt_float(payload.get("price") or payload.get("lastPrice")))
+    return _valid_fx(opt_finite_float(payload.get("price") or payload.get("lastPrice")))
 
 
 def _parse_okx_usdcusdt(payload: Any) -> float | None:
@@ -94,11 +86,11 @@ def _parse_okx_usdcusdt(payload: Any) -> float | None:
     if not isinstance(rows, list) or not rows or not isinstance(rows[0], dict):
         return None
     row = rows[0]
-    bid = _opt_float(row.get("bidPx"))
-    ask = _opt_float(row.get("askPx"))
+    bid = opt_finite_float(row.get("bidPx"))
+    ask = opt_finite_float(row.get("askPx"))
     if bid is not None and ask is not None and bid > 0.0 and ask > 0.0:
         return _valid_fx(0.5 * (bid + ask))
-    return _valid_fx(_opt_float(row.get("last")))
+    return _valid_fx(opt_finite_float(row.get("last")))
 
 
 def _parse_bybit_usdcusdt(payload: Any) -> float | None:
@@ -109,11 +101,11 @@ def _parse_bybit_usdcusdt(payload: Any) -> float | None:
     if not isinstance(rows, list) or not rows or not isinstance(rows[0], dict):
         return None
     row = rows[0]
-    bid = _opt_float(row.get("bid1Price"))
-    ask = _opt_float(row.get("ask1Price"))
+    bid = opt_finite_float(row.get("bid1Price"))
+    ask = opt_finite_float(row.get("ask1Price"))
     if bid is not None and ask is not None and bid > 0.0 and ask > 0.0:
         return _valid_fx(0.5 * (bid + ask))
-    return _valid_fx(_opt_float(row.get("lastPrice")))
+    return _valid_fx(opt_finite_float(row.get("lastPrice")))
 
 
 def build_fx_quote_from_sources(
@@ -125,7 +117,7 @@ def build_fx_quote_from_sources(
     now_ts = int(ts_ms if ts_ms is not None else time.time() * 1000)
     clean: dict[str, float] = {}
     for venue, val in raw_sources.items():
-        v = _valid_fx(_opt_float(val))
+        v = _valid_fx(opt_finite_float(val))
         if v is not None:
             clean[str(venue).strip().lower()] = round(v, 8)
     if not clean:
@@ -208,10 +200,10 @@ def resolve_usdt_per_usdc(fx: UsdtUsdcFxQuote | float | None) -> float:
     if isinstance(fx, UsdtUsdcFxQuote):
         val = _valid_fx(fx.usdt_per_usdc)
         return val if val is not None else 1.0
-    val = _valid_fx(_opt_float(fx))
+    val = _valid_fx(opt_finite_float(fx))
     if val is not None:
         return val
-    raw = _opt_float(fx)
+    raw = opt_finite_float(fx)
     if raw is not None and raw > 0.0:
         return raw
     return 1.0
@@ -222,7 +214,7 @@ def normalize_usdt_price_to_usdc(
     fx: UsdtUsdcFxQuote | float,
 ) -> float:
     """Convert a USDT-quoted price to USDC using ``price_usdc = price_usdt / usdt_per_usdc``."""
-    px = _opt_float(price_usdt)
+    px = opt_finite_float(price_usdt)
     if px is None or px <= 0.0:
         return float(price_usdt)
     rate = resolve_usdt_per_usdc(fx)
@@ -243,7 +235,7 @@ def compute_fx_adjusted_basis_bps(
     * ``short_hl=True`` (short HL / long CEX): ``(hl_usdc - cex_usdc) / cex_usdc * 1e4``.
     * ``short_hl=False`` (long HL / short CEX): ``(cex_usdc - hl_usdc) / hl_usdc * 1e4``.
     """
-    hl_px = _opt_float(hl_usdc_price)
+    hl_px = opt_finite_float(hl_usdc_price)
     cex_usdc = normalize_usdt_price_to_usdc(cex_usdt_price, fx)
     if hl_px is None or hl_px <= 0.0 or not math.isfinite(cex_usdc) or cex_usdc <= 0.0:
         return 0.0
@@ -266,8 +258,8 @@ def normalize_cex_l2_book_to_usdc(
         out: list[tuple[float, float]] = []
         for lv in levels:
             if isinstance(lv, (list, tuple)) and len(lv) >= 2:
-                px = _opt_float(lv[0])
-                sz = _opt_float(lv[1])
+                px = opt_finite_float(lv[0])
+                sz = opt_finite_float(lv[1])
                 if px is not None and sz is not None and px > 0.0 and sz >= 0.0:
                     out.append((px / rate if abs(rate - 1.0) > 1e-12 else px, sz))
         return out

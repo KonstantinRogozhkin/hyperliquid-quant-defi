@@ -17,6 +17,8 @@ from typing import Any
 
 import httpx
 
+from hl_quant.common.num import opt_finite_float
+
 HL_INFO_URL = "https://api.hyperliquid.xyz/info"
 DEFILLAMA_BORROW_POOLS_URL = "https://yields.llama.fi/poolsBorrow"
 DEFILLAMA_POOLS_URL = "https://yields.llama.fi/pools"
@@ -50,17 +52,17 @@ class BorrowReserveState:
     @classmethod
     def from_dict(cls, raw: Mapping[str, Any]) -> BorrowReserveState | None:
         coin = str(raw.get("coin") or "").strip().upper()
-        borrow_apr = _opt_float(raw.get("borrow_apr_pct"))
-        util_pct = _opt_float(raw.get("utilization_pct"))
-        avail_usd = _opt_float(raw.get("available_liquidity_usd"))
+        borrow_apr = opt_finite_float(raw.get("borrow_apr_pct"))
+        util_pct = opt_finite_float(raw.get("utilization_pct"))
+        avail_usd = opt_finite_float(raw.get("available_liquidity_usd"))
         ts_val = _opt_int(raw.get("ts_ms"))
         if not coin or borrow_apr is None or util_pct is None or avail_usd is None or ts_val is None:
             return None
         return cls(
-            coin=coin, borrow_apr_pct=borrow_apr, supply_apr_pct=_opt_float(raw.get("supply_apr_pct")) or 0.0,
+            coin=coin, borrow_apr_pct=borrow_apr, supply_apr_pct=opt_finite_float(raw.get("supply_apr_pct")) or 0.0,
             utilization_pct=util_pct, available_liquidity_usd=avail_usd,
-            total_borrowed_usd=_opt_float(raw.get("total_borrowed_usd")) or 0.0,
-            total_supplied_usd=_opt_float(raw.get("total_supplied_usd")) or 0.0,
+            total_borrowed_usd=opt_finite_float(raw.get("total_borrowed_usd")) or 0.0,
+            total_supplied_usd=opt_finite_float(raw.get("total_supplied_usd")) or 0.0,
             source=str(raw.get("source") or "unknown"), ts_ms=ts_val,
         )
 
@@ -86,18 +88,8 @@ def clear_borrow_cache() -> None:
     _MEMORY_CACHE.clear()
 
 
-def _opt_float(val: object) -> float | None:
-    if val is None or isinstance(val, bool) or type(val).__name__ in ("bool", "bool_"):
-        return None
-    try:
-        x = float(val)  # type: ignore[arg-type]
-    except (TypeError, ValueError):
-        return None
-    return x if math.isfinite(x) else None
-
-
 def _opt_int(val: object) -> int | None:
-    if (f := _opt_float(val)) is None:
+    if (f := opt_finite_float(val)) is None:
         return None
     try:
         return int(f)
@@ -106,7 +98,7 @@ def _opt_int(val: object) -> int | None:
 
 
 def _first_float(mapping: Mapping[str, Any], keys: tuple[str, ...]) -> float | None:
-    return next((v for k in keys if k in mapping and (v := _opt_float(mapping.get(k))) is not None), None)
+    return next((v for k in keys if k in mapping and (v := opt_finite_float(mapping.get(k))) is not None), None)
 
 
 def _extract_rate_pct(
@@ -176,7 +168,7 @@ def _parse_single_reserve(
     px = _first_float(entry, ("oraclePx", "oracle_px", "markPx", "priceUsd", "price_usd", "price"))
     if (px is None or px <= 0.0) and token_prices:
         alias = BRIDGE_TOKEN_ALIASES.get(coin)
-        px = _opt_float(token_prices.get(coin)) or (_opt_float(token_prices.get(alias)) if alias else None)
+        px = opt_finite_float(token_prices.get(coin)) or (opt_finite_float(token_prices.get(alias)) if alias else None)
     px = px if (px is not None and px > 0.0) else 1.0
 
     def _usd_or_tok(usd_keys: tuple[str, ...], tok_keys: tuple[str, ...]) -> float | None:
@@ -436,16 +428,16 @@ def fetch_defillama_borrow_rates(
                 continue
             proj = str(pool.get("project") or "").strip().lower()
             symbol = str(pool.get("symbol") or "").strip().upper()
-            borrow_apr = _opt_float(pool.get("apyBaseBorrow"))
+            borrow_apr = opt_finite_float(pool.get("apyBaseBorrow"))
             if (proj_set and proj not in proj_set) or not symbol or "-" in symbol or "/" in symbol or borrow_apr is None or borrow_apr < 0.0:
                 continue
-            supplied_usd = max(0.0, _opt_float(pool.get("totalSupplyUsd")) or _opt_float(pool.get("tvlUsd")) or 0.0)
-            borrowed_usd = max(0.0, _opt_float(pool.get("totalBorrowUsd")) or 0.0)
+            supplied_usd = max(0.0, opt_finite_float(pool.get("totalSupplyUsd")) or opt_finite_float(pool.get("tvlUsd")) or 0.0)
+            borrowed_usd = max(0.0, opt_finite_float(pool.get("totalBorrowUsd")) or 0.0)
             avail_usd = max(0.0, supplied_usd - borrowed_usd)
             util_pct = (borrowed_usd / supplied_usd * 100.0) if supplied_usd > 1e-9 else 0.0
             cand = BorrowReserveState(
                 coin=symbol, borrow_apr_pct=round(borrow_apr, 4),
-                supply_apr_pct=round(max(0.0, _opt_float(pool.get("apyBase")) or 0.0), 4),
+                supply_apr_pct=round(max(0.0, opt_finite_float(pool.get("apyBase")) or 0.0), 4),
                 utilization_pct=round(min(100.0, max(0.0, util_pct)), 4),
                 available_liquidity_usd=round(avail_usd, 2), total_borrowed_usd=round(borrowed_usd, 2),
                 total_supplied_usd=round(supplied_usd, 2), source=f"defillama:{proj}" if proj else "defillama",

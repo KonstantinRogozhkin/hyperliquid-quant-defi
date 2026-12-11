@@ -13,10 +13,10 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass, replace
 import json
-import math
 from pathlib import Path
 from typing import Any
 
+from hl_quant.common.num import as_float
 from hl_quant.domain.contracts import TargetIntent
 from hl_quant.domain.instruments import canonicalize_coin
 
@@ -40,19 +40,9 @@ _MIN_LST_NET_BPS, _MIN_LST_TVL_USD = 3.0, 500_000.0
 _DEFI_PER_OPP_W, _DEFI_TOTAL_W, _DEFI_MAX_ALPHA_BPS = 0.025, 0.05, 25.0
 
 
-def _finite(val: object, default: float = 0.0) -> float:
-    if isinstance(val, bool) or type(val).__name__ in ("bool", "bool_"):
-        return default
-    try:
-        x = float(val)  # type: ignore[arg-type]
-    except (TypeError, ValueError):
-        return default
-    return x if math.isfinite(x) else default
-
-
 def _int_safe(val: object, default: int = 0) -> int:
     try:
-        return int(_finite(val, float(default)))
+        return int(as_float(val, float(default)))
     except (TypeError, ValueError, OverflowError):
         return default
 
@@ -165,8 +155,8 @@ def _extract_funding_micro_intents(
             continue
         coin = canonicalize_coin(str(row.get("coin") or ""))
         settlements = _int_safe(row.get("settlements_measured"), 0)
-        oi_usd = _finite(row.get("open_interest_usd"), 0.0)
-        net_5m = _finite(row.get("net_capture_5m_bps"), 0.0)
+        oi_usd = as_float(row.get("open_interest_usd"), 0.0)
+        net_5m = as_float(row.get("net_capture_5m_bps"), 0.0)
         side = str(row.get("receiver_side") or "").strip().lower()
         if (
             not coin
@@ -204,8 +194,8 @@ def _extract_cluster_intents(
         if not isinstance(row, Mapping):
             continue
         coin = canonicalize_coin(str(row.get("coin") or ""))
-        short_liq = max(0.0, _finite(row.get("short_liq_0_2_usd"), 0.0))
-        long_liq = max(0.0, _finite(row.get("long_liq_0_2_usd"), 0.0))
+        short_liq = max(0.0, as_float(row.get("short_liq_0_2_usd"), 0.0))
+        long_liq = max(0.0, as_float(row.get("long_liq_0_2_usd"), 0.0))
         if (
             not coin
             or _is_blacklisted_coin(coin, blacklist)
@@ -242,9 +232,9 @@ def _extract_defi_arb_intents(
     for row in defi_snap.get("stable_peg_arb") or []:
         if not isinstance(row, Mapping):
             continue
-        slip_5k = _finite(row.get("slippage_5k_bps"), 9999.0)
-        net_edge = _finite(row.get("net_peg_arb_bps"), 0.0) - slip_5k
-        v_depth = _finite(row.get("virtual_depth_usd"), 0.0)
+        slip_5k = as_float(row.get("slippage_5k_bps"), 9999.0)
+        net_edge = as_float(row.get("net_peg_arb_bps"), 0.0) - slip_5k
+        v_depth = as_float(row.get("virtual_depth_usd"), 0.0)
         if net_edge < _MIN_STABLE_NET_BPS or v_depth < _MIN_STABLE_DEPTH_USD:
             continue
         symbol, side = _parse_stable_symbol_side(row)
@@ -261,9 +251,9 @@ def _extract_defi_arb_intents(
     for row in defi_snap.get("lst_depeg_arb") or []:
         if not isinstance(row, Mapping):
             continue
-        slip_25k = _finite(row.get("slippage_25k_bps"), 9999.0)
-        net_edge = _finite(row.get("nav_discount_bps"), 0.0) - _finite(row.get("pool_fee_bps"), 0.0) - slip_25k
-        tvl_usd = _finite(row.get("onchain_tvl_usd"), 0.0)
+        slip_25k = as_float(row.get("slippage_25k_bps"), 9999.0)
+        net_edge = as_float(row.get("nav_discount_bps"), 0.0) - as_float(row.get("pool_fee_bps"), 0.0) - slip_25k
+        tvl_usd = as_float(row.get("onchain_tvl_usd"), 0.0)
         symbol = canonicalize_coin(str(row.get("base_symbol") or "KHYPE"))
         if not symbol or _is_blacklisted_coin(symbol, blacklist) or net_edge < _MIN_LST_NET_BPS or tvl_usd < _MIN_LST_TVL_USD:
             continue
@@ -324,7 +314,7 @@ def build_stress_alpha_intents_from_snapshots(
     max_future_skew_ms: int = DEFAULT_MAX_FUTURE_SKEW_MS,
 ) -> StressAlphaIntentBundle:
     """Translate in-memory read-only snapshots into strictly risk-capped stress-alpha intents."""
-    eq, total_w = max(0.0, _finite(equity_usd, 0.0)), max(0.0, _finite(max_total_weight, 0.0))
+    eq, total_w = max(0.0, as_float(equity_usd, 0.0)), max(0.0, as_float(max_total_weight, 0.0))
     if eq <= 0.0 or total_w <= 0.0:
         return StressAlphaIntentBundle([], 0, 0, 0.0, 0.0)
 

@@ -16,14 +16,12 @@ from typing import Any
 
 import numpy as np
 
+from hl_quant.common.io import write_json_atomic
+from hl_quant.common.num import as_float, as_int, opt_finite_float
 from hl_quant.domain.instruments import (
     MS_PER_HOUR,
-    _atomic_write_json,
     _extract_impact_spread_bps,
-    _f,
-    _int_safe,
     _iter_hypercore_ctx_items,
-    _opt_f,
     canonicalize_coin,
 )
 
@@ -45,9 +43,9 @@ def _extract_closed_hourly_closes(
     for bar in candles:
         if not isinstance(bar, Mapping):
             continue
-        t_open = _int_safe(bar.get("t") if "t" in bar else bar.get("ts_ms"), 0)
-        t_close = _int_safe(bar.get("T"), t_open + MS_PER_HOUR - 1)
-        px = _f(bar.get("c") if "c" in bar else bar.get("close"), 0.0)
+        t_open = as_int(bar.get("t") if "t" in bar else bar.get("ts_ms"), 0)
+        t_close = as_int(bar.get("T"), t_open + MS_PER_HOUR - 1)
+        px = as_float(bar.get("c") if "c" in bar else bar.get("close"), 0.0)
         if t_open <= 0 or px <= 0.0:
             continue
         if t_open >= cur_hour_floor and t_close > now_ms:
@@ -135,16 +133,16 @@ class FactorSnapshot:
         sym = canonicalize_coin(str(raw.get("symbol") or ""))
         return cls(
             symbol=sym,
-            ts_ms=max(0, _int_safe(raw.get("ts_ms"), 0)),
-            rolling_beta_btc=_opt_f(raw.get("rolling_beta_btc")),
-            sigma_1s_bps=_opt_f(raw.get("sigma_1s_bps")),
-            impact_spread_bps=_opt_f(raw.get("impact_spread_bps")),
-            bbo_spread_bps=_opt_f(raw.get("bbo_spread_bps")),
-            top5_depth_usd=_opt_f(raw.get("top5_depth_usd")),
+            ts_ms=max(0, as_int(raw.get("ts_ms"), 0)),
+            rolling_beta_btc=opt_finite_float(raw.get("rolling_beta_btc")),
+            sigma_1s_bps=opt_finite_float(raw.get("sigma_1s_bps")),
+            impact_spread_bps=opt_finite_float(raw.get("impact_spread_bps")),
+            bbo_spread_bps=opt_finite_float(raw.get("bbo_spread_bps")),
+            top5_depth_usd=opt_finite_float(raw.get("top5_depth_usd")),
             depth_5k_ok=bool(raw["depth_5k_ok"]) if raw.get("depth_5k_ok") is not None else None,
             depth_25k_ok=bool(raw["depth_25k_ok"]) if raw.get("depth_25k_ok") is not None else None,
-            l2_slip_5k_bps=_opt_f(raw.get("l2_slip_5k_bps")),
-            l2_slip_25k_bps=_opt_f(raw.get("l2_slip_25k_bps")),
+            l2_slip_5k_bps=opt_finite_float(raw.get("l2_slip_5k_bps")),
+            l2_slip_25k_bps=opt_finite_float(raw.get("l2_slip_25k_bps")),
             source=str(raw.get("source") or ""),
         )
 
@@ -197,12 +195,12 @@ class FactorStore:
         for k, v in fields.items():
             if k == "ts_ms":
                 if v is not None:
-                    patch["ts_ms"] = max(0, _int_safe(v, prev.ts_ms))
+                    patch["ts_ms"] = max(0, as_int(v, prev.ts_ms))
             elif k == "source":
                 if v is not None:
                     patch["source"] = str(v)
             elif k in _FACTOR_FLOAT_FIELDS:
-                patch[k] = _opt_f(v)
+                patch[k] = opt_finite_float(v)
             elif k in _FACTOR_BOOL_FIELDS:
                 patch[k] = None if v is None else bool(v)
             else:
@@ -254,7 +252,7 @@ class FactorStore:
             canon = canonicalize_coin(raw_sym)
             if not canon:
                 continue
-            mark_px = _opt_f(ctx.get("mark_px") if "mark_px" in ctx else ctx.get("markPx"))
+            mark_px = opt_finite_float(ctx.get("mark_px") if "mark_px" in ctx else ctx.get("markPx"))
             imp_bps = _extract_impact_spread_bps(ctx, mark_px=mark_px)
             fields: dict[str, Any] = {
                 "ts_ms": now_ms,
@@ -262,19 +260,19 @@ class FactorStore:
                 "source": "hypercore_ctxs",
             }
             if "bbo_spread_bps" in ctx or "spread_bps" in ctx:
-                fields["bbo_spread_bps"] = _opt_f(
+                fields["bbo_spread_bps"] = opt_finite_float(
                     ctx.get("bbo_spread_bps") if "bbo_spread_bps" in ctx else ctx.get("spread_bps")
                 )
             if "top5_depth_usd" in ctx:
-                fields["top5_depth_usd"] = _opt_f(ctx.get("top5_depth_usd"))
+                fields["top5_depth_usd"] = opt_finite_float(ctx.get("top5_depth_usd"))
             if "depth_5k_ok" in ctx:
                 fields["depth_5k_ok"] = None if ctx.get("depth_5k_ok") is None else bool(ctx.get("depth_5k_ok"))
             if "depth_25k_ok" in ctx:
                 fields["depth_25k_ok"] = None if ctx.get("depth_25k_ok") is None else bool(ctx.get("depth_25k_ok"))
             if "l2_slip_5k_bps" in ctx:
-                fields["l2_slip_5k_bps"] = _opt_f(ctx.get("l2_slip_5k_bps"))
+                fields["l2_slip_5k_bps"] = opt_finite_float(ctx.get("l2_slip_5k_bps"))
             if "l2_slip_25k_bps" in ctx:
-                fields["l2_slip_25k_bps"] = _opt_f(ctx.get("l2_slip_25k_bps"))
+                fields["l2_slip_25k_bps"] = opt_finite_float(ctx.get("l2_slip_25k_bps"))
             self.update(canon, **fields)
             count += 1
         return count
@@ -297,7 +295,7 @@ class FactorStore:
             canon = canonicalize_coin(str(entry.get("coin") or raw_sym))
             if not canon:
                 continue
-            sig_1s = _opt_f(
+            sig_1s = opt_finite_float(
                 entry.get("empirical_sigma_1s_bps")
                 if "empirical_sigma_1s_bps" in entry
                 else (
@@ -306,12 +304,12 @@ class FactorStore:
                     else entry.get("sigma_1s_bps")
                 )
             )
-            bbo_sp = _opt_f(
+            bbo_sp = opt_finite_float(
                 entry.get("median_book_spread_bps")
                 if "median_book_spread_bps" in entry
                 else entry.get("bbo_spread_bps")
             )
-            top5_d = _opt_f(
+            top5_d = opt_finite_float(
                 entry.get("top5_depth_usd")
                 if "top5_depth_usd" in entry
                 else entry.get("median_top5_depth_usd")
@@ -321,7 +319,7 @@ class FactorStore:
             eff_ts = (
                 int(now_ms)
                 if now_ms is not None
-                else max(0, _int_safe(entry.get("observed_at_ms"), 0))
+                else max(0, as_int(entry.get("observed_at_ms"), 0))
             )
             patch: dict[str, Any] = {"ts_ms": eff_ts, "source": "mm_calibration"}
             if sig_1s is not None:
@@ -358,7 +356,7 @@ class FactorStore:
         return store
 
     def save_json(self, path: Path) -> None:
-        _atomic_write_json(Path(path), self.to_snapshot_dict())
+        write_json_atomic(Path(path), self.to_snapshot_dict())
 
     @classmethod
     def load_json(cls, path: Path) -> FactorStore:

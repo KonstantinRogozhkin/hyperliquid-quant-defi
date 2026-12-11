@@ -21,6 +21,8 @@ from dataclasses import dataclass
 import math
 from typing import Any
 
+from hl_quant.common.num import as_float
+
 __all__ = [
     "CapacityShortfallConfig",
     "compute_marginal_capacity_apr_pct",
@@ -30,16 +32,6 @@ __all__ = [
 ]
 
 _HOURS_PER_YEAR: float = 8760.0
-
-
-def _finite(val: object, default: float) -> float:
-    if isinstance(val, bool) or type(val).__name__ in ("bool", "bool_"):
-        return default
-    try:
-        x = float(val)  # type: ignore[arg-type]
-    except (TypeError, ValueError):
-        return default
-    return x if math.isfinite(x) else default
 
 
 @dataclass(frozen=True, slots=True)
@@ -74,11 +66,11 @@ def compute_marginal_capacity_apr_pct(
     scales its cost term as :math:`C^{3/2}`, the marginal APR cost is exactly
     :math:`\\frac{3}{2} c_{\\text{avg}}(C)`.
     """
-    base_apr = _finite(base_apr_pct, 0.0)
-    cap = max(0.0, _finite(capital_usd, 0.0))
-    adv = max(1e-9, _finite(adv_usd, 1.0))
-    turnover = max(0.0, _finite(turnover_per_year, 24.0))
-    k_bps = max(0.0, _finite(impact_coeff_k_bps, 25.0))
+    base_apr = as_float(base_apr_pct, 0.0)
+    cap = max(0.0, as_float(capital_usd, 0.0))
+    adv = max(1e-9, as_float(adv_usd, 1.0))
+    turnover = max(0.0, as_float(turnover_per_year, 24.0))
+    k_bps = max(0.0, as_float(impact_coeff_k_bps, 25.0))
 
     if cap <= 0.0 or turnover <= 0.0 or k_bps <= 0.0:
         return (float(base_apr), float(base_apr))
@@ -101,10 +93,10 @@ def apply_shortfall_haircut_bps(
     Never flips the sign of ``expected_alpha_bps`` and never inflates alpha when
     ``measured_shortfall_bps <= 0``.
     """
-    alpha = _finite(expected_alpha_bps, 0.0)
-    shortfall = max(0.0, _finite(measured_shortfall_bps, 0.0))
-    w = max(0.0, _finite(weight, 1.0))
-    cap = max(0.0, _finite(max_haircut_bps, 50.0))
+    alpha = as_float(expected_alpha_bps, 0.0)
+    shortfall = max(0.0, as_float(measured_shortfall_bps, 0.0))
+    w = max(0.0, as_float(weight, 1.0))
+    cap = max(0.0, as_float(max_haircut_bps, 50.0))
 
     haircut = min(cap, w * shortfall)
     if alpha > 0.0:
@@ -130,11 +122,11 @@ def compute_rosm_hurdle_adjusted_alpha_bps(
     if only_isolated else 1.0)`` and shrinks ``alpha_bps`` toward zero without flipping
     its sign.
     """
-    alpha = _finite(alpha_bps, 0.0)
-    hours = max(0.0, _finite(horizon_hours, 24.0))
-    lev = max(1e-6, _finite(leverage, 3.0))
-    idle_apr = max(0.0, _finite(idle_collateral_apr_pct, 5.0))
-    iso_mult = max(1.0, _finite(isolated_margin_multiplier, 2.0)) if only_isolated else 1.0
+    alpha = as_float(alpha_bps, 0.0)
+    hours = max(0.0, as_float(horizon_hours, 24.0))
+    lev = max(1e-6, as_float(leverage, 3.0))
+    idle_apr = max(0.0, as_float(idle_collateral_apr_pct, 5.0))
+    iso_mult = max(1.0, as_float(isolated_margin_multiplier, 2.0)) if only_isolated else 1.0
 
     period_collateral_yield_bps = (idle_apr * 100.0) * (hours / _HOURS_PER_YEAR)
     stressed_margin_frac = (1.0 / lev) * iso_mult
@@ -165,19 +157,19 @@ def compute_dynamic_idle_floor_release(
       to cover active deployment plus safety headroom.
     """
     cfg = config or CapacityShortfallConfig()
-    threshold = max(1e-9, _finite(cfg.idle_floor_release_threshold_deployed_frac, 0.05))
-    min_retained = max(0.0, min(1.0, _finite(cfg.min_retained_floor_frac, 0.15)))
-    partial_threshold = max(0.0, min(1.0, _finite(cfg.partial_idle_release_threshold_deployed_frac, 0.35)))
-    safety_buffer = max(0.0, min(1.0, _finite(cfg.partial_idle_safety_buffer_frac, 0.15)))
+    threshold = max(1e-9, as_float(cfg.idle_floor_release_threshold_deployed_frac, 0.05))
+    min_retained = max(0.0, min(1.0, as_float(cfg.min_retained_floor_frac, 0.15)))
+    partial_threshold = max(0.0, min(1.0, as_float(cfg.partial_idle_release_threshold_deployed_frac, 0.35)))
+    safety_buffer = max(0.0, min(1.0, as_float(cfg.partial_idle_safety_buffer_frac, 0.15)))
 
     adjusted_floors: dict[str, float] = {}
     released_by_sleeve: dict[str, float] = {}
 
     for sleeve_id, raw_floor in base_floors.items():
         key = str(sleeve_id)
-        base_floor = max(0.0, _finite(raw_floor, 0.0))
-        positions = max(0, int(_finite(open_positions_by_sleeve.get(key, 0), 0.0)))
-        deployed = max(0.0, min(1.0, _finite(deployed_frac_by_sleeve.get(key, 0.0), 0.0)))
+        base_floor = max(0.0, as_float(raw_floor, 0.0))
+        positions = max(0, int(as_float(open_positions_by_sleeve.get(key, 0), 0.0)))
+        deployed = max(0.0, min(1.0, as_float(deployed_frac_by_sleeve.get(key, 0.0), 0.0)))
 
         if base_floor <= 0.0:
             adjusted = 0.0

@@ -12,8 +12,9 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass
-import math
 from typing import Any
+
+from hl_quant.common.num import as_float
 
 __all__ = [
     "YieldTargetConfig",
@@ -32,16 +33,6 @@ _YIELD_RESERVE_TOKENS: tuple[str, ...] = (
 )
 
 
-def _finite(val: object, default: float = 0.0) -> float:
-    if isinstance(val, bool) or type(val).__name__ in ("bool", "bool_"):
-        return default
-    try:
-        x = float(val)  # type: ignore[arg-type]
-    except (TypeError, ValueError):
-        return default
-    return x if math.isfinite(x) else default
-
-
 def _is_yield_reserve_sleeve(sleeve_id: str) -> bool:
     low = str(sleeve_id or "").strip().lower()
     return any(tok in low for tok in _YIELD_RESERVE_TOKENS)
@@ -52,12 +43,12 @@ def _extract_stress_metrics(bundle: object) -> tuple[float, float]:
         return 0.0, 0.0
     if isinstance(bundle, Mapping):
         return (
-            max(0.0, _finite(bundle.get("total_notional_usd"), 0.0)),
-            max(0.0, _finite(bundle.get("expected_weighted_alpha_bps"), 0.0)),
+            max(0.0, as_float(bundle.get("total_notional_usd"), 0.0)),
+            max(0.0, as_float(bundle.get("expected_weighted_alpha_bps"), 0.0)),
         )
     return (
-        max(0.0, _finite(getattr(bundle, "total_notional_usd", 0.0), 0.0)),
-        max(0.0, _finite(getattr(bundle, "expected_weighted_alpha_bps", 0.0), 0.0)),
+        max(0.0, as_float(getattr(bundle, "total_notional_usd", 0.0), 0.0)),
+        max(0.0, as_float(getattr(bundle, "expected_weighted_alpha_bps", 0.0), 0.0)),
     )
 
 
@@ -112,11 +103,11 @@ def evaluate_portfolio_yield_target(
 ) -> YieldTargetBreakdown:
     """Compute an honest, strictly additive net-APY bridge and gap to target APY."""
     cfg = config or YieldTargetConfig()
-    target_apy = max(0.0, _finite(cfg.target_net_apy_pct, 20.0))
-    max_gross = max(0.0, _finite(cfg.max_gross_leverage, 2.0))
-    rebal_yr = max(0.0, _finite(cfg.assumed_rebalances_per_year, 365.0))
-    cost_bps = max(0.0, _finite(cfg.one_way_cost_bps, 3.0))
-    eq = max(0.0, _finite(equity_usd, 0.0))
+    target_apy = max(0.0, as_float(cfg.target_net_apy_pct, 20.0))
+    max_gross = max(0.0, as_float(cfg.max_gross_leverage, 2.0))
+    rebal_yr = max(0.0, as_float(cfg.assumed_rebalances_per_year, 365.0))
+    cost_bps = max(0.0, as_float(cfg.one_way_cost_bps, 3.0))
+    eq = max(0.0, as_float(equity_usd, 0.0))
 
     if eq <= 0.0:
         return YieldTargetBreakdown(
@@ -127,10 +118,10 @@ def evaluate_portfolio_yield_target(
     active_w, baseline_raw, reserve_w, reserve_raw = 0.0, 0.0, 0.0, 0.0
     for raw_id, raw_w in weights.items():
         sid = str(raw_id)
-        w = max(0.0, _finite(raw_w, 0.0))
+        w = max(0.0, as_float(raw_w, 0.0))
         if w <= 0.0:
             continue
-        apr = _finite(aprs.get(sid, 0.0), 0.0)
+        apr = as_float(aprs.get(sid, 0.0), 0.0)
         if _is_yield_reserve_sleeve(sid):
             if yield_stack_weight is None:
                 reserve_w += w
@@ -140,21 +131,21 @@ def evaluate_portfolio_yield_target(
             baseline_raw += w * apr
 
     if yield_stack_weight is not None:
-        reserve_w = max(0.0, _finite(yield_stack_weight, 0.0))
-        reserve_raw = reserve_w * _finite(yield_stack_apr_pct, 0.0)
+        reserve_w = max(0.0, as_float(yield_stack_weight, 0.0))
+        reserve_raw = reserve_w * as_float(yield_stack_apr_pct, 0.0)
 
     bundle_ntl, bundle_bps = _extract_stress_metrics(stress_alpha_bundle)
     eff_stress_ntl = (
-        max(0.0, _finite(stress_alpha_notional_usd, 0.0))
+        max(0.0, as_float(stress_alpha_notional_usd, 0.0))
         if stress_alpha_notional_usd is not None
         else bundle_ntl
     )
     eff_stress_bps = (
-        max(0.0, _finite(stress_alpha_expected_bps, 0.0))
+        max(0.0, as_float(stress_alpha_expected_bps, 0.0))
         if stress_alpha_expected_bps is not None
         else bundle_bps
     )
-    eff_events = max(0.0, _finite(stress_events_per_year, 52.0))
+    eff_events = max(0.0, as_float(stress_events_per_year, 52.0))
     stress_w = eff_stress_ntl / eq
     stress_raw = stress_w * (eff_stress_bps / 100.0) * eff_events
 
@@ -165,21 +156,21 @@ def evaluate_portfolio_yield_target(
     yield_stack_apy = round(reserve_raw * lev_scale, 4)
     stress_apy = round(stress_raw * lev_scale, 4)
 
-    if freed_idle_capital_usd is not None and _finite(freed_idle_weight, 0.0) <= 0.0:
-        eff_freed_w = max(0.0, min(1.0, _finite(freed_idle_capital_usd, 0.0) / eq))
+    if freed_idle_capital_usd is not None and as_float(freed_idle_weight, 0.0) <= 0.0:
+        eff_freed_w = max(0.0, min(1.0, as_float(freed_idle_capital_usd, 0.0) / eq))
     else:
-        eff_freed_w = max(0.0, min(1.0, _finite(freed_idle_weight, 0.0)))
-    base_idle_apr = max(0.0, _finite(idle_base_apr_pct, 0.0))
+        eff_freed_w = max(0.0, min(1.0, as_float(freed_idle_weight, 0.0)))
+    base_idle_apr = max(0.0, as_float(idle_base_apr_pct, 0.0))
     realloc_apr = (
-        max(0.0, _finite(reallocation_target_apr_pct, 0.0))
+        max(0.0, as_float(reallocation_target_apr_pct, 0.0))
         if reallocation_target_apr_pct is not None
-        else max(0.0, _finite(yield_stack_apr_pct, 0.0))
+        else max(0.0, as_float(yield_stack_apr_pct, 0.0))
     )
     uplift_apr = max(0.0, realloc_apr - base_idle_apr)
     idle_gain_apy = round(eff_freed_w * uplift_apr, 4)
 
-    opp_flow = max(0.0, _finite(opposing_sleeve_flow_usd, 0.0))
-    turnover_ratio = max(0.0, _finite(netting_turnover_ratio, 1.0))
+    opp_flow = max(0.0, as_float(opposing_sleeve_flow_usd, 0.0))
+    turnover_ratio = max(0.0, as_float(netting_turnover_ratio, 1.0))
     eff_opp_flow = opp_flow * turnover_ratio
     netting_savings_apy = round(((eff_opp_flow * (cost_bps * 1e-4) * rebal_yr) / eq) * 100.0, 4)
 

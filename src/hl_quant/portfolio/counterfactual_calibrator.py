@@ -18,21 +18,13 @@ from dataclasses import dataclass
 import math
 from typing import Any
 
+from hl_quant.common.num import as_float
+
 __all__ = [
     "CounterfactualCalibratorConfig",
     "CounterfactualReport",
     "evaluate_counterfactual_calibration",
 ]
-
-
-def _finite(val: object, default: float) -> float:
-    if isinstance(val, bool) or type(val).__name__ in ("bool", "bool_"):
-        return default
-    try:
-        x = float(val)  # type: ignore[arg-type]
-    except (TypeError, ValueError):
-        return default
-    return x if math.isfinite(x) else default
 
 
 def _is_finite_number(val: object) -> bool:
@@ -119,21 +111,21 @@ def evaluate_counterfactual_calibration(
     """
     cfg = config or CounterfactualCalibratorConfig()
     min_periods = max(1, int(cfg.min_window_periods))
-    min_gamma = max(0.0, _finite(cfg.min_tc_aversion_gamma, 0.5))
-    max_gamma = max(min_gamma, _finite(cfg.max_tc_aversion_gamma, 4.0))
-    step_up = max(0.0, _finite(cfg.gamma_step_up, 0.25))
-    step_down = max(0.0, _finite(cfg.gamma_step_down, 0.10))
-    base_deadband = max(0.0, _finite(cfg.base_rebalance_deadband_pct, 8.0))
-    max_deadband = max(base_deadband, _finite(cfg.max_rebalance_deadband_pct, 18.0))
-    tol_bps = max(0.0, _finite(cfg.underperformance_tolerance_bps, 5.0))
+    min_gamma = max(0.0, as_float(cfg.min_tc_aversion_gamma, 0.5))
+    max_gamma = max(min_gamma, as_float(cfg.max_tc_aversion_gamma, 4.0))
+    step_up = max(0.0, as_float(cfg.gamma_step_up, 0.25))
+    step_down = max(0.0, as_float(cfg.gamma_step_down, 0.10))
+    base_deadband = max(0.0, as_float(cfg.base_rebalance_deadband_pct, 8.0))
+    max_deadband = max(base_deadband, as_float(cfg.max_rebalance_deadband_pct, 18.0))
+    tol_bps = max(0.0, as_float(cfg.underperformance_tolerance_bps, 5.0))
 
     cur_gamma = max(
         min_gamma,
-        min(max_gamma, _finite(current_gamma, cfg.base_tc_aversion_gamma)),
+        min(max_gamma, as_float(current_gamma, cfg.base_tc_aversion_gamma)),
     )
     cur_deadband = max(
         base_deadband,
-        min(max_deadband, _finite(current_deadband_pct, base_deadband)),
+        min(max_deadband, as_float(current_deadband_pct, base_deadband)),
     )
 
     n_aligned = min(
