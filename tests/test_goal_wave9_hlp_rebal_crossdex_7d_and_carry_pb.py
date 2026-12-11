@@ -10,6 +10,7 @@ import pytest
 
 from hl_quant import cross_dex_scanner as cds
 from hl_quant import hl_autopilot as ap
+from tests.autopilot_patching import patch_autopilot
 from hl_quant import hl_cross_dex_paper as cdp
 from hl_quant import hl_payback as pb
 from hl_quant import hl_spot_perp_arb as spa
@@ -24,7 +25,7 @@ def test_autopilot_charges_zero_rebalance_cost_on_idle_hlp_sweep(tmp_path: Path,
         "hip3_paper": {"active": True, "equity_usd": 50_000.0, "deployed_frac": 0.0, "positions_count": 0, "returns": [0.0] * 5},
         "hlp_savings_reserve": {"active": True, "apr_pct": 14.0, "deployed_frac": 1.0, "returns": []},
     }
-    monkeypatch.setattr(ap, "collect_desk_sleeve_metrics", lambda data_root, default_hlp_apr_pct=12.0: sleeves)
+    patch_autopilot(monkeypatch, "collect_desk_sleeve_metrics", lambda data_root, default_hlp_apr_pct=12.0: sleeves)
 
     cfg = ap.AutopilotConfig(
         starting_capital_usd=250_000.0,

@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from hl_quant import hl_autopilot as ap
+from tests.autopilot_patching import patch_autopilot
 from hl_quant import hl_diagnostics_doctor as doc_legacy
 from hl_quant import hl_payback as pb
 from hl_quant import hl_xsec_alpha_paper as xsec
@@ -211,8 +212,8 @@ def test_autopilot_dd_stop_breach_scoped_cooldown_and_normal_rebal_exempt(
         )
         return data_root, state_dir
 
-    monkeypatch.setattr(
-        ap,
+    patch_autopilot(
+        monkeypatch,
         "estimate_sleeve_expected_apr_pct",
         lambda k_name, *_a, **_kw: {
             "xsec_alpha_paper": 0.0,
@@ -220,8 +221,8 @@ def test_autopilot_dd_stop_breach_scoped_cooldown_and_normal_rebal_exempt(
             "tier0_lending_reserve": 7.0,
         }.get(k_name, 7.0),
     )
-    monkeypatch.setattr(
-        ap,
+    patch_autopilot(
+        monkeypatch,
         "compute_autopilot_target_weights",
         lambda *_a, **_kw: {
             "xsec_alpha_paper": 0.0,

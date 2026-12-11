@@ -10,6 +10,7 @@ import pytest
 
 from hl_quant import hl_analytics_risk as ar
 from hl_quant import hl_autopilot as ap
+from tests.autopilot_patching import patch_autopilot
 from hl_quant import hl_spot_perp_arb as spa
 
 
@@ -202,8 +203,8 @@ def test_cta_hip3_equities_fallback_reads_hl_hip3_snapshot_and_top_tradfi(tmp_pa
         seen_coins.extend(coins)
         return {c: [{"date": f"2026-11-{d:02d}", "close": 100.0 + d} for d in range(1, 25)] for c in coins}
 
-    monkeypatch.setattr(ap, "fetch_hypercore_daily_closes_with_dates", _fake_fetch)
-    monkeypatch.setattr(ap, "_post_info_with_retry", lambda *_a, **_kw: None)
+    patch_autopilot(monkeypatch, "fetch_hypercore_daily_closes_with_dates", _fake_fetch)
+    patch_autopilot(monkeypatch, "_post_info_with_retry", lambda *_a, **_kw: None)
 
     ap.run_autopilot_tick(
         None,

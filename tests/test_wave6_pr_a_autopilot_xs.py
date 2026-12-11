@@ -11,6 +11,7 @@ import pandas as pd
 import pytest
 
 from hl_quant import hl_autopilot as ap
+from tests.autopilot_patching import patch_autopilot
 from hl_quant import hl_xsec_alpha_paper as xsec
 from hl_quant import scheduler
 
@@ -851,8 +852,8 @@ def test_autopilot_balanced_step_clamp_applied_when_residuals_cancel(tmp_path: P
         },
     )
     # Balanced rotation: stat_arb 20% -> 40% (+20%), cex_dex 40% -> 20% (-20%), residuals cancel to 0!
-    monkeypatch.setattr(
-        ap,
+    patch_autopilot(
+        monkeypatch,
         "compute_autopilot_target_weights",
         lambda *_a, **_kw: {
             "stat_arb_paper": 0.40,
@@ -926,8 +927,8 @@ def test_portable_alpha_deadband_never_blocks_safety_governor_reduction(
         },
     )
     # Governor tightens zero_netting_margin_mult < 1.0 requiring a 1% reduction ($6k -> $5k < 1.5% deadband)
-    monkeypatch.setattr(
-        ap,
+    patch_autopilot(
+        monkeypatch,
         "compute_portable_alpha_overlay",
         lambda *_a, **_kw: {
             "enabled": True,
@@ -1077,8 +1078,8 @@ def test_autopilot_payback_gate_rechecks_after_step_clamp(
             "cta_state": {},
         },
     )
-    monkeypatch.setattr(
-        ap,
+    patch_autopilot(
+        monkeypatch,
         "estimate_sleeve_expected_apr_pct",
         lambda k_name, *_a, **_kw: {
             "stat_arb_paper": 25.0,
@@ -1086,8 +1087,8 @@ def test_autopilot_payback_gate_rechecks_after_step_clamp(
             "tier0_lending_reserve": 7.0,
         }.get(k_name, 7.0),
     )
-    monkeypatch.setattr(
-        ap,
+    patch_autopilot(
+        monkeypatch,
         "compute_autopilot_target_weights",
         lambda *_a, **_kw: {
             "stat_arb_paper": 0.40,
@@ -1286,8 +1287,8 @@ def test_scoped_cap_remediation_still_runs_when_post_cooldown_payback_fails(
             "cta_state": {},
         },
     )
-    monkeypatch.setattr(
-        ap,
+    patch_autopilot(
+        monkeypatch,
         "estimate_sleeve_expected_apr_pct",
         lambda k_name, *_a, **_kw: {
             "crisis_cta": 10.0,
@@ -1297,8 +1298,8 @@ def test_scoped_cap_remediation_still_runs_when_post_cooldown_payback_fails(
         }.get(k_name, 7.0),
     )
     # Model wants to slash high-APR cex_dex (40%) into low-APR stat_arb (10%) -> negative carry!
-    monkeypatch.setattr(
-        ap,
+    patch_autopilot(
+        monkeypatch,
         "compute_autopilot_target_weights",
         lambda *_a, **_kw: {
             "crisis_cta": 0.10,
@@ -1377,8 +1378,8 @@ def test_cap_breach_exempt_from_partial_unwind_limiter(
             "cta_state": {},
         },
     )
-    monkeypatch.setattr(
-        ap,
+    patch_autopilot(
+        monkeypatch,
         "estimate_sleeve_expected_apr_pct",
         lambda k_name, *_a, **_kw: {
             "crisis_cta": 10.0,
@@ -1386,8 +1387,8 @@ def test_cap_breach_exempt_from_partial_unwind_limiter(
             "tier0_lending_reserve": 7.0,
         }.get(k_name, 7.0),
     )
-    monkeypatch.setattr(
-        ap,
+    patch_autopilot(
+        monkeypatch,
         "compute_autopilot_target_weights",
         lambda *_a, **_kw: {
             "crisis_cta": 0.10,
@@ -1466,8 +1467,8 @@ def test_portable_alpha_deadband_checks_per_sleeve_50pct_physical_cap(
             "cta_state": {},
         },
     )
-    monkeypatch.setattr(
-        ap,
+    patch_autopilot(
+        monkeypatch,
         "compute_portable_alpha_overlay",
         lambda *_a, **_kw: {
             "enabled": True,

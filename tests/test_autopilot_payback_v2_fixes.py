@@ -13,6 +13,7 @@ import pandas as pd
 import pytest
 
 from hl_quant import hl_autopilot as ap
+from tests.autopilot_patching import patch_autopilot
 from hl_quant import hl_payback as pb
 from hl_quant.data.market_data_bus import BookSnapshot, MarketDataSnapshot
 from hl_quant.execution_core import L2TopBook
@@ -219,8 +220,8 @@ def test_c3_deadband_held_recomputes_portable_alpha_telemetry_for_held_overlay(
 
     # Candidate proposes a small L1 drift (<2.0% deadband) with an extra third sleeve key
     # and deliberately stale/mismatched telemetry numbers to verify deadband_held recomputes them!
-    monkeypatch.setattr(
-        ap,
+    patch_autopilot(
+        monkeypatch,
         "compute_portable_alpha_overlay",
         lambda *_a, **_kw: {
             "enabled": True,

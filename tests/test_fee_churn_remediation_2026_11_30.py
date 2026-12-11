@@ -13,6 +13,7 @@ import pytest
 from hl_quant import alpha_families as af
 from hl_quant import cross_dex_scanner as cds
 from hl_quant import hl_autopilot as ap
+from tests.autopilot_patching import patch_autopilot
 from hl_quant import hl_cex_dex_paper as cxdp
 from hl_quant import hl_cross_dex_paper as cdp
 from hl_quant import hl_hip3_builder_arb as hip3
@@ -312,7 +313,7 @@ def test_autopilot_idle_hlp_sweep_fills_10pct_cap_and_payback_gates_rebalance(tm
     assert w["hlp_savings_reserve"] == pytest.approx(0.10, abs=1e-4)  # Filled up to 10% cap before 5.2% lending!
 
     # Payback gate skips a fee-charging rebalance whose carry uplift takes >7d to recover cost
-    monkeypatch.setattr(ap, "collect_desk_sleeve_metrics", lambda data_root, default_hlp_apr_pct=12.0: sleeves)
+    patch_autopilot(monkeypatch, "collect_desk_sleeve_metrics", lambda data_root, default_hlp_apr_pct=12.0: sleeves)
     cfg_pb = ap.AutopilotConfig(
         rebalance_deadband_pct=3.0,
         rebalance_cost_bps=50.0,

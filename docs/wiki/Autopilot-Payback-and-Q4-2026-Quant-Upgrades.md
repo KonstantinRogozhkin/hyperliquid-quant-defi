@@ -6,6 +6,8 @@
 
 ## 1. Мульти-стратегийный аллокатор `Autopilot` (`hl_autopilot.py`)
 
+> Код аллокатора лежит в пакете `src/hl_quant/autopilot/` (`config`, `sleeve_metrics`, `caps`, `weights`, `tick` и др.); `hl_autopilot.py` остаётся публичной точкой входа и реэкспортирует его.
+
 Вдохновлён институциональной архитектурой *Neutral Autopilot*:
 - **Рыночно-нейтральное ядро (`80–85%`):** объединяет проверенные рукава `spot_perp_paper`, `cross_dex_paper`, `cex_dex_paper`, `stat_arb_paper`, `hip3_paper` и `mm_as_sleeve` через shrinkage inverse-volatility risk-parity с капом `<= 40%` на один рукав. Экспериментальные высокооборотные контуры (`metamodel_paper`) изолированы в UI **Sandbox** (`0%` веса при `Sharpe < 0.50`).
 - **Двухуровневый резерв ликвидности (`>= 10–15%`) и `Idle HLP Auto-Sweep`:** горячий буфер `Tier-0 Lending / USDC` + доходный резерв `HLP` (`<= 10%` базово, с авто-переливом временно простаивающего кэша до `65%` потолка при сохранении мгновенной маржи под новые входы).

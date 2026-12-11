@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from hl_quant import hl_autopilot as ap
+from tests.autopilot_patching import patch_autopilot
 from hl_quant import hl_payback as pb
 from hl_quant import hl_spot_perp_arb as sp
 
@@ -290,15 +291,15 @@ def test_cta_regime_gate_reads_snapshot_btc_dvol_when_arg_is_none(tmp_path: Path
     state_dir = data_root / "hl_autopilot"
     (data_root / "hl_mm_paper_queue").mkdir(parents=True, exist_ok=True)
     (data_root / "hl_mm_paper_queue" / "summary.json").write_text(json.dumps({"btc_dvol": 82.0}), encoding="utf-8")
-    monkeypatch.setattr(
-        ap,
+    patch_autopilot(
+        monkeypatch,
         "collect_desk_sleeve_metrics",
         lambda *_a, **_kw: {
             "tier0_lending_reserve": {"active": True, "apr_pct": 6.8, "deployed_frac": 1.0, "returns": []},
         },
     )
-    monkeypatch.setattr(
-        ap,
+    patch_autopilot(
+        monkeypatch,
         "compute_crisis_cta_weights",
         lambda *_a, **_kw: {"weights": {"BTC": 0.5}, "assets": {"BTC": {"last_close": 114.5, "mark_px": 114.5}}, "turnover": 0.0, "gross_leverage": 0.5, "net_exposure": 0.5, "carry_tilt_active": False, "vol_regime": "normal"},
     )
