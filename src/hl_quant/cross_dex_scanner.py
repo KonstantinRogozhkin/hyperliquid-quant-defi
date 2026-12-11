@@ -23,6 +23,8 @@ from typing import Any, Iterable
 import httpx
 import pandas as pd
 
+from hl_quant.common.num import as_float
+
 HL_INFO_URL = "https://api.hyperliquid.xyz/info"
 DYDX_MARKETS_URL = "https://indexer.dydx.trade/v4/perpetualMarkets"
 DYDX_BOOK_URL = "https://indexer.dydx.trade/v4/orderbooks/perpetualMarket"
@@ -95,16 +97,6 @@ def is_mark_price_parity_ok(
     return float(min_ratio) <= ratio <= float(max_ratio)
 
 
-def _f(val: object, default: float = 0.0) -> float:
-    if isinstance(val, bool) or type(val).__name__ in ("bool", "bool_"):
-        return default
-    try:
-        x = float(val)  # type: ignore[arg-type]
-    except (TypeError, ValueError):
-        return default
-    return x if math.isfinite(x) else default
-
-
 K_PREFIX_BASES: frozenset[str] = frozenset({"PEPE", "BONK", "SHIB", "FLOKI", "DOGS", "NEIRO", "LUNC"})
 
 DEFAULT_VENUE_RT_FEE_BPS: dict[str, float] = {
@@ -160,16 +152,16 @@ def fetch_hyperliquid_quotes(
         if not raw_coin:
             continue
         coin = _normalize_coin(raw_coin)
-        mark = _f(ctx.get("markPx"))
+        mark = as_float(ctx.get("markPx"))
         if mark <= 0:
             continue
-        rate_h = _f(ctx.get("funding"))
-        oi_usd = _f(ctx.get("openInterest")) * mark
-        vol_usd = _f(ctx.get("dayNtlVlm"))
+        rate_h = as_float(ctx.get("funding"))
+        oi_usd = as_float(ctx.get("openInterest")) * mark
+        vol_usd = as_float(ctx.get("dayNtlVlm"))
         imp = ctx.get("impactPxs")
         sp_bps = None
         if isinstance(imp, list) and len(imp) == 2:
-            b, a = _f(imp[0]), _f(imp[1])
+            b, a = as_float(imp[0]), as_float(imp[1])
             if b > 0 and a >= b:
                 sp_bps = (a - b) / (0.5 * (a + b)) * 1e4
         out[coin] = DexMarketQuote(
@@ -182,7 +174,7 @@ def fetch_hyperliquid_quotes(
             day_vol_usd=vol_usd,
             oi_usd=oi_usd,
             spread_bps=sp_bps,
-            oracle_px=_f(ctx.get("oraclePx")) or None,
+            oracle_px=as_float(ctx.get("oraclePx")) or None,
             funding_interval_h=1.0,
             next_funding_ms=((int(time.time()) // 3600) + 1) * 3_600_000,
         )
@@ -200,12 +192,12 @@ def fetch_dydx_quotes(client: httpx.Client) -> dict[str, DexMarketQuote]:
         if not str(ticker).endswith("-USD"):
             continue
         coin = _normalize_coin(str(ticker).split("-")[0])
-        px = _f(item.get("oraclePrice"))
+        px = as_float(item.get("oraclePrice"))
         if px <= 0:
             continue
-        rate_h = _f(item.get("nextFundingRate"))
-        vol_usd = _f(item.get("volume24H"))
-        oi_usd = _f(item.get("openInterest")) * px
+        rate_h = as_float(item.get("nextFundingRate"))
+        vol_usd = as_float(item.get("volume24H"))
+        oi_usd = as_float(item.get("openInterest")) * px
         out[coin] = DexMarketQuote(
             dex="dydx",
             coin=coin,
@@ -233,16 +225,16 @@ def fetch_paradex_quotes(client: httpx.Client) -> dict[str, DexMarketQuote]:
         if not sym.endswith("-USD-PERP"):
             continue
         coin = _normalize_coin(sym.split("-")[0])
-        px = _f(item.get("mark_price"))
+        px = as_float(item.get("mark_price"))
         if px <= 0:
             continue
-        raw_iv = _f(item.get("funding_interval_minutes"), default=480.0)
+        raw_iv = as_float(item.get("funding_interval_minutes"), default=480.0)
         interval_min = raw_iv if raw_iv > 0 else 480.0
         interval_h = max(1.0, interval_min / 60.0)
-        rate_h = _f(item.get("funding_rate")) / interval_h
-        vol_usd = _f(item.get("volume_24h"))
-        oi_usd = _f(item.get("open_interest")) * px
-        bid, ask = _f(item.get("bid")), _f(item.get("ask"))
+        rate_h = as_float(item.get("funding_rate")) / interval_h
+        vol_usd = as_float(item.get("volume_24h"))
+        oi_usd = as_float(item.get("open_interest")) * px
+        bid, ask = as_float(item.get("bid")), as_float(item.get("ask"))
         sp_bps = (ask - bid) / (0.5 * (ask + bid)) * 1e4 if bid > 0 and ask >= bid else None
         out[coin] = DexMarketQuote(
             dex="paradex",
@@ -270,7 +262,7 @@ def fetch_lighter_quotes(client: httpx.Client) -> dict[str, DexMarketQuote]:
     for item in (fr_r.json() or {}).get("funding_rates") or []:
         if str(item.get("exchange")) == "lighter" and item.get("market_id") is not None:
             # Verified against HL/Binance in the same endpoint: rates are 8-hour funding fractions.
-            fund_by_mid[int(item["market_id"])] = _f(item.get("rate")) / 8.0
+            fund_by_mid[int(item["market_id"])] = as_float(item.get("rate")) / 8.0
 
     out: dict[str, DexMarketQuote] = {}
     for item in (ob_r.json() or {}).get("order_book_details") or []:
@@ -281,16 +273,16 @@ def fetch_lighter_quotes(client: httpx.Client) -> dict[str, DexMarketQuote]:
         if not sym or mid is None or int(mid) not in fund_by_mid:
             continue
         bid = next(
-            (v for v in (_f(item.get(k)) for k in ("best_bid_price", "best_bid", "bid_price", "bid")) if v > 0),
+            (v for v in (as_float(item.get(k)) for k in ("best_bid_price", "best_bid", "bid_price", "bid")) if v > 0),
             0.0,
         )
         ask = next(
-            (v for v in (_f(item.get(k)) for k in ("best_ask_price", "best_ask", "ask_price", "ask")) if v > 0),
+            (v for v in (as_float(item.get(k)) for k in ("best_ask_price", "best_ask", "ask_price", "ask")) if v > 0),
             0.0,
         )
-        mark_cand = _f(item.get("mark_price"))
+        mark_cand = as_float(item.get("mark_price"))
         index_px = next(
-            (v for v in (_f(item.get(k)) for k in ("index_price", "oracle_price")) if v > 0),
+            (v for v in (as_float(item.get(k)) for k in ("index_price", "oracle_price")) if v > 0),
             0.0,
         )
         oracle_px = index_px if index_px > 0 else None
@@ -303,13 +295,13 @@ def fetch_lighter_quotes(client: httpx.Client) -> dict[str, DexMarketQuote]:
         elif index_px > 0:
             px = index_px
         else:
-            px = _f(item.get("last_trade_price"))
+            px = as_float(item.get("last_trade_price"))
         if px <= 0:
             continue
         coin = _normalize_coin(sym)
         rate_h = fund_by_mid[int(mid)]
-        vol_usd = _f(item.get("daily_quote_token_volume"))
-        oi_usd = _f(item.get("open_interest")) * px
+        vol_usd = as_float(item.get("daily_quote_token_volume"))
+        oi_usd = as_float(item.get("open_interest")) * px
         out[coin] = DexMarketQuote(
             dex="lighter",
             coin=coin,
@@ -341,14 +333,14 @@ def fetch_extended_quotes(client: httpx.Client) -> dict[str, DexMarketQuote]:
         if not name.endswith("-USD"):
             continue
         st = item.get("marketStats") or {}
-        px = _f(st.get("markPrice")) if _f(st.get("markPrice")) > 0 else _f(st.get("lastPrice"))
+        px = as_float(st.get("markPrice")) if as_float(st.get("markPrice")) > 0 else as_float(st.get("lastPrice"))
         if px <= 0:
             continue
         coin = _normalize_coin(name.split("-")[0])
-        rate_h = _f(st.get("fundingRate"))
-        vol_usd = _f(st.get("dailyVolume"))
-        oi_usd = _f(st.get("openInterest"))
-        bid, ask = _f(st.get("bidPrice")), _f(st.get("askPrice"))
+        rate_h = as_float(st.get("fundingRate"))
+        vol_usd = as_float(st.get("dailyVolume"))
+        oi_usd = as_float(st.get("openInterest"))
+        bid, ask = as_float(st.get("bidPrice")), as_float(st.get("askPrice"))
         sp_bps = (ask - bid) / (0.5 * (ask + bid)) * 1e4 if bid > 0 and ask >= bid else None
         out[coin] = DexMarketQuote(
             dex="extended",
@@ -395,7 +387,7 @@ def fetch_aster_quotes(
                 fresh_map: dict[str, float] = {}
                 for row in fi_r.json():
                     if isinstance(row, dict) and row.get("symbol"):
-                        iv = _f(row.get("fundingIntervalHours"), 0.0)
+                        iv = as_float(row.get("fundingIntervalHours"), 0.0)
                         if iv > 0.0:
                             fresh_map[str(row["symbol"])] = iv
                 if fresh_map:
@@ -415,7 +407,7 @@ def fetch_aster_quotes(
             vol_ok = True
             for row in t24_r.json():
                 if isinstance(row, dict) and row.get("symbol"):
-                    vol_map[str(row["symbol"])] = max(0.0, _f(row.get("quoteVolume"), 0.0))
+                    vol_map[str(row["symbol"])] = max(0.0, as_float(row.get("quoteVolume"), 0.0))
     except Exception:
         pass
 
@@ -425,8 +417,8 @@ def fetch_aster_quotes(
         if bt_r.status_code == 200 and isinstance(bt_r.json(), list):
             for row in bt_r.json():
                 if isinstance(row, dict) and row.get("symbol"):
-                    bid = _f(row.get("bidPrice"), 0.0)
-                    ask = _f(row.get("askPrice"), 0.0)
+                    bid = as_float(row.get("bidPrice"), 0.0)
+                    ask = as_float(row.get("askPrice"), 0.0)
                     if bid > 0.0 and ask >= bid:
                         bbo_map[str(row["symbol"])] = (ask - bid) / (0.5 * (ask + bid)) * 1e4
     except Exception:
@@ -442,17 +434,17 @@ def fetch_aster_quotes(
         coin = _normalize_coin(raw_sym[:-4])
         if not coin:
             continue
-        mark = _f(item.get("markPrice"), 0.0)
+        mark = as_float(item.get("markPrice"), 0.0)
         if mark <= 0.0:
             continue
         interval_h = max(
             1.0,
-            interval_map.get(raw_sym) or _f(item.get("fundingIntervalHours"), 0.0) or 8.0,
+            interval_map.get(raw_sym) or as_float(item.get("fundingIntervalHours"), 0.0) or 8.0,
         )
-        rate_raw = _f(item.get("lastFundingRate"), 0.0)
+        rate_raw = as_float(item.get("lastFundingRate"), 0.0)
         rate_h = rate_raw / interval_h
-        next_ms = int(_f(item.get("nextFundingTime"), 0.0)) or None
-        oracle_px = _f(item.get("indexPrice"), 0.0) or None
+        next_ms = int(as_float(item.get("nextFundingTime"), 0.0)) or None
+        oracle_px = as_float(item.get("indexPrice"), 0.0) or None
         out[coin] = DexMarketQuote(
             dex="aster",
             coin=coin,
@@ -475,7 +467,7 @@ def fetch_aster_quotes(
         hl_apr_by_upper: dict[str, float] = {}
         if hl_quotes:
             for hc, hq in hl_quotes.items():
-                hl_apr_by_upper[str(hc).strip().upper()] = _f(getattr(hq, "funding_apr_pct", 0.0), 0.0)
+                hl_apr_by_upper[str(hc).strip().upper()] = as_float(getattr(hq, "funding_apr_pct", 0.0), 0.0)
         hl_coin_set: set[str] | None = None
         if hl_coins is not None:
             hl_coin_set = {str(c).strip().upper() for c in hl_coins if str(c).strip()}
@@ -546,7 +538,7 @@ def fetch_aster_quotes(
                 except TypeError:
                     oi_r = client.get(f"{ASTER_FAPI}/fapi/v1/openInterest", params={"symbol": q_item.raw_symbol})
                 if oi_r.status_code == 200 and isinstance(oi_r.json(), dict):
-                    oi_qty = max(0.0, _f(oi_r.json().get("openInterest"), 0.0))
+                    oi_qty = max(0.0, as_float(oi_r.json().get("openInterest"), 0.0))
                     if oi_qty > 0.0 and q_item.mark_px > 0.0:
                         return q_item, round(oi_qty * q_item.mark_px, 2)
             except Exception:
@@ -619,8 +611,8 @@ def estimate_variational_rfq_spread_bps(
         t_obj = quotes_obj.get(tier_key)
         if not isinstance(t_obj, dict):
             return None
-        b = _f(t_obj.get("bid"), 0.0)
-        a = _f(t_obj.get("ask"), 0.0)
+        b = as_float(t_obj.get("bid"), 0.0)
+        a = as_float(t_obj.get("ask"), 0.0)
         if b > 0.0 and a >= b:
             return (a - b) / (0.5 * (a + b)) * 1e4
         return None
@@ -660,8 +652,8 @@ def _build_variational_rfq_book(
         t_obj = quotes_obj.get(tier_key)
         if not isinstance(t_obj, dict):
             return None
-        b = _f(t_obj.get("bid"), 0.0)
-        a = _f(t_obj.get("ask"), 0.0)
+        b = as_float(t_obj.get("bid"), 0.0)
+        a = as_float(t_obj.get("ask"), 0.0)
         if b > 0.0 and a >= b:
             return b, a
         return None
@@ -747,22 +739,22 @@ def fetch_variational_quotes(
         coin = _normalize_coin(base_raw)
         if not coin:
             continue
-        mark = _f(item.get("mark_price"), 0.0)
+        mark = as_float(item.get("mark_price"), 0.0)
         if mark <= 0.0:
             continue
-        vol_usd = max(0.0, _f(item.get("volume_24h"), 0.0))
+        vol_usd = max(0.0, as_float(item.get("volume_24h"), 0.0))
         oi_obj = item.get("open_interest")
         if isinstance(oi_obj, dict):
-            long_oi = max(0.0, _f(oi_obj.get("long_open_interest"), 0.0))
-            short_oi = max(0.0, _f(oi_obj.get("short_open_interest"), 0.0))
+            long_oi = max(0.0, as_float(oi_obj.get("long_open_interest"), 0.0))
+            short_oi = max(0.0, as_float(oi_obj.get("short_open_interest"), 0.0))
             oi_usd = round(0.5 * (long_oi + short_oi), 2) if (long_oi > 0.0 and short_oi > 0.0) else round(max(long_oi, short_oi), 2)
         else:
-            oi_usd = round(max(0.0, _f(oi_obj, 0.0)), 2)
+            oi_usd = round(max(0.0, as_float(oi_obj, 0.0)), 2)
 
         f_obj = item.get("funding") if isinstance(item.get("funding"), dict) else {}
-        iv_sec = _f(f_obj.get("interval_seconds"), 28_800.0)
+        iv_sec = as_float(f_obj.get("interval_seconds"), 28_800.0)
         interval_h = max(1.0, iv_sec / 3600.0) if iv_sec > 0.0 else 8.0
-        next_ts_s = _f(f_obj.get("next_timestamp"), 0.0)
+        next_ts_s = as_float(f_obj.get("next_timestamp"), 0.0)
         next_ms = int(next_ts_s * 1000.0) if next_ts_s > 1e9 else (int(next_ts_s) if next_ts_s > 0.0 else None)
         next_f = f_obj.get("next") if isinstance(f_obj.get("next"), dict) else {}
         last_f = f_obj.get("last") if isinstance(f_obj.get("last"), dict) else {}
@@ -770,15 +762,15 @@ def fetch_variational_quotes(
         if ann_dec is None:
             ann_dec = last_f.get("annualized_rate")
         if ann_dec is not None:
-            ann_rate_pct = _f(ann_dec, 0.0) * 100.0
+            ann_rate_pct = as_float(ann_dec, 0.0) * 100.0
             rate_h = (ann_rate_pct / 100.0) / HOURS_PER_YEAR
         else:
-            iv_rate = _f(next_f.get("interval_rate"), _f(last_f.get("interval_rate"), 0.0))
+            iv_rate = as_float(next_f.get("interval_rate"), as_float(last_f.get("interval_rate"), 0.0))
             rate_h = iv_rate / interval_h
             ann_rate_pct = rate_h * HOURS_PER_YEAR * 100.0
 
         quotes_obj = item.get("quotes") if isinstance(item.get("quotes"), dict) else None
-        base_sp_fallback = _f(item.get("base_spread_bps"), 0.0) or None
+        base_sp_fallback = as_float(item.get("base_spread_bps"), 0.0) or None
         sp_10k = estimate_variational_rfq_spread_bps(
             quotes_obj, clip_usd=10_000.0, fallback_base_spread_bps=base_sp_fallback
         )
@@ -825,12 +817,12 @@ def fetch_grvt_l2_book(
     asks: list[tuple[float, float]] = []
     for row in res.get("bids") or []:
         if isinstance(row, dict):
-            px, sz = _f(row.get("price"), 0.0), _f(row.get("size"), 0.0)
+            px, sz = as_float(row.get("price"), 0.0), as_float(row.get("size"), 0.0)
             if px > 0.0 and sz > 0.0:
                 bids.append((px, sz))
     for row in res.get("asks") or []:
         if isinstance(row, dict):
-            px, sz = _f(row.get("price"), 0.0), _f(row.get("size"), 0.0)
+            px, sz = as_float(row.get("price"), 0.0), as_float(row.get("size"), 0.0)
             if px > 0.0 and sz > 0.0:
                 asks.append((px, sz))
     bids.sort(key=lambda t: -t[0])
@@ -887,7 +879,7 @@ def fetch_grvt_quotes(
             coin = _normalize_coin(base_raw)
             if not coin:
                 continue
-            iv_h = max(1.0, _f(item.get("funding_interval_hours"), 8.0))
+            iv_h = max(1.0, as_float(item.get("funding_interval_hours"), 8.0))
             fresh_inst[inst_name] = (coin, iv_h)
         if fresh_inst:
             inst_meta = fresh_inst
@@ -928,27 +920,27 @@ def fetch_grvt_quotes(
             res = (rt.json() or {}).get("result")
             if not isinstance(res, dict):
                 return None
-            mark = _f(res.get("mark_price"), 0.0) or _f(res.get("mid_price"), 0.0) or _f(res.get("last_price"), 0.0)
+            mark = as_float(res.get("mark_price"), 0.0) or as_float(res.get("mid_price"), 0.0) or as_float(res.get("last_price"), 0.0)
             if mark <= 0.0:
                 return None
-            oracle_px = _f(res.get("index_price"), 0.0) or None
+            oracle_px = as_float(res.get("index_price"), 0.0) or None
             # funding_rate_8h_curr is in percentage points per 8h: 0.01 -> 0.01% per 8h = 10.95% APR
             raw_pct_8h = res.get("funding_rate_8h_curr")
             if raw_pct_8h is None:
                 raw_pct_8h = res.get("funding_rate")
-            pct_8h = _f(raw_pct_8h, 0.0)
+            pct_8h = as_float(raw_pct_8h, 0.0)
             rate_h = (pct_8h / 100.0) / 8.0
             apr_pct = pct_8h * 1095.0
-            vol_q = max(0.0, _f(res.get("buy_volume_24h_q"), 0.0)) + max(0.0, _f(res.get("sell_volume_24h_q"), 0.0))
+            vol_q = max(0.0, as_float(res.get("buy_volume_24h_q"), 0.0)) + max(0.0, as_float(res.get("sell_volume_24h_q"), 0.0))
             if vol_q <= 0.0:
-                vol_b = max(0.0, _f(res.get("buy_volume_24h_b"), 0.0)) + max(0.0, _f(res.get("sell_volume_24h_b"), 0.0))
+                vol_b = max(0.0, as_float(res.get("buy_volume_24h_b"), 0.0)) + max(0.0, as_float(res.get("sell_volume_24h_b"), 0.0))
                 vol_q = vol_b * mark
-            oi_base = max(0.0, _f(res.get("open_interest"), 0.0))
+            oi_base = max(0.0, as_float(res.get("open_interest"), 0.0))
             oi_usd = round(oi_base * mark, 2)
-            bid = _f(res.get("best_bid_price"), 0.0)
-            ask = _f(res.get("best_ask_price"), 0.0)
+            bid = as_float(res.get("best_bid_price"), 0.0)
+            ask = as_float(res.get("best_ask_price"), 0.0)
             sp_bps = ((ask - bid) / (0.5 * (ask + bid)) * 1e4) if (bid > 0.0 and ask >= bid) else None
-            nxt_raw = _f(res.get("next_funding_time"), 0.0)
+            nxt_raw = as_float(res.get("next_funding_time"), 0.0)
             next_ms: int | None = None
             if nxt_raw > 1e15:
                 next_ms = int(nxt_raw / 1_000_000.0)
@@ -1066,47 +1058,47 @@ def fetch_dex_l2_book(
             r = client.post(info_url, json={"type": "l2Book", "coin": raw_symbol})
             r.raise_for_status()
             lv = (r.json() or {}).get("levels") or [[], []]
-            bids = sorted([(_f(x["px"]), _f(x["sz"])) for x in lv[0]], key=lambda t: -t[0])
-            asks = sorted([(_f(x["px"]), _f(x["sz"])) for x in lv[1]], key=lambda t: t[0])
+            bids = sorted([(as_float(x["px"]), as_float(x["sz"])) for x in lv[0]], key=lambda t: -t[0])
+            asks = sorted([(as_float(x["px"]), as_float(x["sz"])) for x in lv[1]], key=lambda t: t[0])
             return bids, asks
         if dex == "lighter":
             r = client.get(f"{LIGHTER_BASE_URL}/orderBookOrders", params={"market_id": raw_symbol, "limit": 50})
             r.raise_for_status()
             body = r.json() or {}
-            bids = sorted([(_f(x["price"]), _f(x["remaining_base_amount"])) for x in (body.get("bids") or [])], key=lambda t: -t[0])
-            asks = sorted([(_f(x["price"]), _f(x["remaining_base_amount"])) for x in (body.get("asks") or [])], key=lambda t: t[0])
+            bids = sorted([(as_float(x["price"]), as_float(x["remaining_base_amount"])) for x in (body.get("bids") or [])], key=lambda t: -t[0])
+            asks = sorted([(as_float(x["price"]), as_float(x["remaining_base_amount"])) for x in (body.get("asks") or [])], key=lambda t: t[0])
             return bids, asks
         if dex == "extended":
             r = client.get(f"{EXTENDED_MARKETS_URL}/{raw_symbol}/orderbook")
             r.raise_for_status()
             data = (r.json() or {}).get("data") or {}
-            bids = sorted([(_f(x["price"]), _f(x["qty"])) for x in (data.get("bid") or [])], key=lambda t: -t[0])
-            asks = sorted([(_f(x["price"]), _f(x["qty"])) for x in (data.get("ask") or [])], key=lambda t: t[0])
+            bids = sorted([(as_float(x["price"]), as_float(x["qty"])) for x in (data.get("bid") or [])], key=lambda t: -t[0])
+            asks = sorted([(as_float(x["price"]), as_float(x["qty"])) for x in (data.get("ask") or [])], key=lambda t: t[0])
             return bids, asks
         if dex == "dydx":
             r = client.get(f"{DYDX_BOOK_URL}/{raw_symbol}")
             r.raise_for_status()
             body = r.json() or {}
-            bids = sorted([(_f(x["price"]), _f(x["size"])) for x in (body.get("bids") or [])], key=lambda t: -t[0])
-            asks = sorted([(_f(x["price"]), _f(x["size"])) for x in (body.get("asks") or [])], key=lambda t: t[0])
+            bids = sorted([(as_float(x["price"]), as_float(x["size"])) for x in (body.get("bids") or [])], key=lambda t: -t[0])
+            asks = sorted([(as_float(x["price"]), as_float(x["size"])) for x in (body.get("asks") or [])], key=lambda t: t[0])
             return bids, asks
         if dex == "paradex":
             r = client.get(f"{PARADEX_BOOK_URL}/{raw_symbol}")
             r.raise_for_status()
             body = r.json() or {}
-            bids = sorted([(_f(x[0]), _f(x[1])) for x in (body.get("bids") or []) if len(x) >= 2], key=lambda t: -t[0])
-            asks = sorted([(_f(x[0]), _f(x[1])) for x in (body.get("asks") or []) if len(x) >= 2], key=lambda t: t[0])
+            bids = sorted([(as_float(x[0]), as_float(x[1])) for x in (body.get("bids") or []) if len(x) >= 2], key=lambda t: -t[0])
+            asks = sorted([(as_float(x[0]), as_float(x[1])) for x in (body.get("asks") or []) if len(x) >= 2], key=lambda t: t[0])
             return bids, asks
         if dex == "aster":
             r = client.get(f"{ASTER_FAPI}/fapi/v1/depth", params={"symbol": raw_symbol, "limit": 20})
             r.raise_for_status()
             body = r.json() or {}
             bids = sorted(
-                [(_f(x[0]), _f(x[1])) for x in (body.get("bids") or []) if len(x) >= 2 and _f(x[0]) > 0 and _f(x[1]) > 0],
+                [(as_float(x[0]), as_float(x[1])) for x in (body.get("bids") or []) if len(x) >= 2 and as_float(x[0]) > 0 and as_float(x[1]) > 0],
                 key=lambda t: -t[0],
             )
             asks = sorted(
-                [(_f(x[0]), _f(x[1])) for x in (body.get("asks") or []) if len(x) >= 2 and _f(x[0]) > 0 and _f(x[1]) > 0],
+                [(as_float(x[0]), as_float(x[1])) for x in (body.get("asks") or []) if len(x) >= 2 and as_float(x[0]) > 0 and as_float(x[1]) > 0],
                 key=lambda t: t[0],
             )
             return bids, asks

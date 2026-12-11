@@ -13,7 +13,6 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 import html
-import json
 from pathlib import Path
 import threading
 import time
@@ -23,6 +22,7 @@ import pandas as pd
 
 from hl_quant import hl_mm_avellaneda_stoikov as mm
 from hl_quant.hl_analytics_risk import _read_parquet_cached as _shared_read_parquet_cached
+from hl_quant.common.io import read_json_safe
 
 _LATENCY_TTL_S = 300.0
 _latency_lock = threading.Lock()
@@ -39,16 +39,6 @@ def _cached_latency_bench() -> dict[str, float]:
         return dict(_latency_cache[1])
 
 
-def _read_json(path: Path) -> dict[str, Any] | None:
-    if not path.is_file():
-        return None
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-        return data if isinstance(data, dict) else None
-    except Exception:
-        return None
-
-
 def _read_parquet_cached(path: Path) -> pd.DataFrame:
     df = _shared_read_parquet_cached(path)
     return df if df is not None else pd.DataFrame()
@@ -56,12 +46,12 @@ def _read_parquet_cached(path: Path) -> pd.DataFrame:
 
 def collect_tear_sheet_data(data_root: Path) -> dict[str, Any]:
     """Load all available live JSON/Parquet outputs under ``data_root`` (e.g. ``data/paper``)."""
-    attr = _read_json(data_root / "hl_testnet_attribution" / "attribution.json")
-    mm_sum = _read_json(data_root / "hl_mm_testnet" / "summary.json") or _read_json(
+    attr = read_json_safe(data_root / "hl_testnet_attribution" / "attribution.json")
+    mm_sum = read_json_safe(data_root / "hl_mm_testnet" / "summary.json") or read_json_safe(
         data_root / "hl_mm_paper_queue" / "summary.json"
     )
-    mm_cal = _read_json(data_root / "hl_mm_calibration" / "calibration.json")
-    evm = _read_json(data_root / "hl_hyperevm_defi" / "snapshot.json")
+    mm_cal = read_json_safe(data_root / "hl_mm_calibration" / "calibration.json")
+    evm = read_json_safe(data_root / "hl_hyperevm_defi" / "snapshot.json")
     if isinstance(evm, dict) and not evm.get("observed_at_utc") and evm.get("observed_at_ms"):
         evm = {
             **evm,
@@ -69,14 +59,14 @@ def collect_tear_sheet_data(data_root: Path) -> dict[str, Any]:
                 int(evm["observed_at_ms"]) / 1000.0, tz=timezone.utc
             ).strftime("%Y-%m-%d %H:%M UTC"),
         }
-    liq = _read_json(data_root / "hl_liq_funding_alpha" / "snapshot.json")
+    liq = read_json_safe(data_root / "hl_liq_funding_alpha" / "snapshot.json")
 
     paper_info: dict[str, Any] | None = None
     ticks_p = data_root / "hl_metamodel" / "ticks.parquet"
     state_p = data_root / "hl_metamodel" / "state.json"
     if ticks_p.is_file() and state_p.is_file():
         ticks = _read_parquet_cached(ticks_p)
-        st = _read_json(state_p) or {}
+        st = read_json_safe(state_p) or {}
         if not ticks.empty and "equity_usd" in ticks.columns:
             start_cap = float(st.get("starting_capital_usd") or 100_000.0)
             last_eq = float(ticks["equity_usd"].iloc[-1])

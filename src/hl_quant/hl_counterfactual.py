@@ -13,7 +13,6 @@ Pure-local, zero-HTTP evaluator running from persisted worker snapshots and trad
 from __future__ import annotations
 
 from datetime import datetime, timezone
-import json
 import math
 from pathlib import Path
 from typing import Any
@@ -28,6 +27,7 @@ from hl_quant.hl_telemetry_diagnostics import (
     _resolve_event_gate_reason,
     _trade_counterfactual_key,
 )
+from hl_quant.common.io import read_json_safe, write_json_atomic
 
 FOUR_HOURS_MS = 4 * 3_600_000
 SIX_HOURS_MS = 6 * 3_600_000
@@ -187,23 +187,6 @@ def _first_opt_f(*values: Any) -> float | None:
     return None
 
 
-def _read_json(path: Path) -> dict[str, Any] | None:
-    if not path.is_file():
-        return None
-    try:
-        obj = json.loads(path.read_text(encoding="utf-8"))
-        return obj if isinstance(obj, dict) else None
-    except Exception:
-        return None
-
-
-def _write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
-    tmp.replace(path)
-
-
 def _obs_key(strategy_id: str, symbol: str, venue: str = "", *, dir_tag: str = "") -> str:
     s_norm = canonical_strategy_id(strategy_id)
     sym_u = str(symbol or "").strip().upper()
@@ -264,7 +247,7 @@ def _harvest_current_rates(data_root: Path, *, min_keep_ms: int) -> list[tuple[s
     sp_path = data_root / "hl_spot_perp_paper" / "snapshot.json"
     if not sp_path.is_file():
         sp_path = data_root / "hl_spot_perp_arb" / "snapshot.json"
-    sp_snap = _read_json(sp_path)
+    sp_snap = read_json_safe(sp_path)
     if isinstance(sp_snap, dict):
         ts = _snapshot_ts_ms(sp_snap, sp_path)
         for opp in sp_snap.get("opportunities") or []:
@@ -279,7 +262,7 @@ def _harvest_current_rates(data_root: Path, *, min_keep_ms: int) -> list[tuple[s
 
     # 2. CEXxDEX snapshot (preserve signed short_hl vs long_hl spread; never credit free flips)
     cx_path = data_root / "hl_cex_dex_paper" / "snapshot.json"
-    cx_snap = _read_json(cx_path)
+    cx_snap = read_json_safe(cx_path)
     if isinstance(cx_snap, dict):
         ts = _snapshot_ts_ms(cx_snap, cx_path)
         seen_cx_obs: set[tuple[str, str]] = set()
@@ -341,7 +324,7 @@ def _harvest_current_rates(data_root: Path, *, min_keep_ms: int) -> list[tuple[s
     cd_path = data_root / "hl_cross_dex_paper" / "snapshot.json"
     if not cd_path.is_file():
         cd_path = data_root / "hl_cross_dex" / "snapshot.json"
-    cd_snap = _read_json(cd_path)
+    cd_snap = read_json_safe(cd_path)
     if isinstance(cd_snap, dict):
         ts = _snapshot_ts_ms(cd_snap, cd_path)
         rows = cd_snap.get("opportunities") or cd_snap.get("all_opportunities") or cd_snap.get("candidates") or []
@@ -374,7 +357,7 @@ def _harvest_current_rates(data_root: Path, *, min_keep_ms: int) -> list[tuple[s
             out.append((_obs_key("hip3_paper", sym, dir_tag=f"{l_sym}/{s_sym}"), ts, -apr))
 
     hip3_path = data_root / "hl_hip3_arb" / "snapshot.json"
-    hip3_snap = _read_json(hip3_path)
+    hip3_snap = read_json_safe(hip3_path)
     if isinstance(hip3_snap, dict):
         ts = _snapshot_ts_ms(hip3_snap, hip3_path)
         for opp in hip3_snap.get("cross_builder_opps") or []:
@@ -398,7 +381,7 @@ def _harvest_current_rates(data_root: Path, *, min_keep_ms: int) -> list[tuple[s
     #      accrue side_sign * (live_float - entry_fixed_apr_pct) using the closed position's locked rate.
     #    - Also harvest entry-edge quotes (short_yu / long_yu) for rejected-signal shadow PnL.
     bo_path = data_root / "hl_boros" / "snapshot.json"
-    bo_snap = _read_json(bo_path)
+    bo_snap = read_json_safe(bo_path)
     if isinstance(bo_snap, dict):
         ts = _snapshot_ts_ms(bo_snap, bo_path)
         for mkt in bo_snap.get("markets") or []:
@@ -599,7 +582,7 @@ def evaluate_counterfactuals(
     obs_path = out_dir / "rate_observations.json"
     latest_path = out_dir / "latest.json"
 
-    obs_doc = _read_json(obs_path) or {}
+    obs_doc = read_json_safe(obs_path) or {}
     obs_store: dict[str, list[list[float]]] = {}
     raw_obs = obs_doc.get("series") if isinstance(obs_doc.get("series"), dict) else {}
     min_keep_ms = eff_now - MAX_OBSERVATION_AGE_MS
@@ -631,7 +614,7 @@ def evaluate_counterfactuals(
                 del ser[: len(ser) - 200]
 
     # Load previous evaluated entries and durable pending rejected-signal queue
-    prev_latest = _read_json(latest_path) or {}
+    prev_latest = read_json_safe(latest_path) or {}
     post_exit_trades: dict[str, dict[str, Any]] = dict(prev_latest.get("post_exit_trades") or {})
     rejected_gates: dict[str, dict[str, Any]] = dict(prev_latest.get("rejected_gates") or {})
     pending_gates: dict[str, dict[str, Any]] = {
@@ -730,7 +713,7 @@ def evaluate_counterfactuals(
 
     # 2a. Persist newly observed top tunable rejected signals into durable pending_gates before source ring rotates
     for strat, folder in _STRATEGY_FOLDERS.items():
-        st = _read_json(data_root / folder / "state.json") or {}
+        st = read_json_safe(data_root / folder / "state.json") or {}
         raw_rej = [
             e
             for e in (st.get("recent_gate_rejections") or [])
@@ -928,13 +911,14 @@ def evaluate_counterfactuals(
         rejected_gates = dict(keep_g)
 
     obs_utc = datetime.fromtimestamp(eff_now / 1000.0, tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
-    _write_json_atomic(
+    write_json_atomic(
         obs_path,
         {
             "observed_at_ms": eff_now,
             "observed_at_utc": obs_utc,
             "series": obs_store,
         },
+        json_default=None,
     )
     latest_payload = {
         "observed_at_ms": eff_now,
@@ -946,5 +930,5 @@ def evaluate_counterfactuals(
         "rejected_gates": rejected_gates,
         "pending_gates": pending_gates,
     }
-    _write_json_atomic(latest_path, latest_payload)
+    write_json_atomic(latest_path, latest_payload, json_default=None)
     return latest_payload

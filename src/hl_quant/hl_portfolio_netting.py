@@ -10,10 +10,11 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
-import json
 import math
 from pathlib import Path
 from typing import Any
+
+from hl_quant.common.io import read_json_safe, write_json_atomic
 
 EXTERNAL_NON_HL_PREFIXES = ("lighter:", "extended:", "paradex:", "dydx:")
 
@@ -172,23 +173,6 @@ def _f(v: object, default: float = 0.0) -> float:
     except (TypeError, ValueError):
         return default
     return x if math.isfinite(x) else default
-
-
-def _read_json(path: Path) -> dict[str, Any] | None:
-    if not path.is_file():
-        return None
-    try:
-        obj = json.loads(path.read_text(encoding="utf-8"))
-        return obj if isinstance(obj, dict) else None
-    except Exception:
-        return None
-
-
-def _write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp.json")
-    tmp.write_text(json.dumps(payload, indent=2, default=str), encoding="utf-8")
-    tmp.replace(path)
 
 
 def compute_netted_portfolio_targets(
@@ -396,7 +380,7 @@ def extract_sleeve_exposures_per_usd(
             net_per_usd["crisis_cta"] = cta_clean
 
     # 2. Spot+Perp perp legs on HyperCore (forward carry = short perp, reverse carry = long perp)
-    sp_st = _read_json(data_root / "hl_spot_perp_paper" / "state.json")
+    sp_st = read_json_safe(data_root / "hl_spot_perp_paper" / "state.json")
     if isinstance(sp_st, dict) and _f(sp_st.get("equity_usd")) > 0.0:
         inv_eq = 1.0 / _f(sp_st.get("equity_usd"))
         sp_map: dict[str, float] = {}
@@ -416,7 +400,7 @@ def extract_sleeve_exposures_per_usd(
             net_per_usd["spot_perp_paper"] = sp_map
 
     # 3. Cross-DEX HL legs
-    cd_st = _read_json(data_root / "hl_cross_dex_paper" / "state.json")
+    cd_st = read_json_safe(data_root / "hl_cross_dex_paper" / "state.json")
     if isinstance(cd_st, dict) and _f(cd_st.get("equity_usd")) > 0.0:
         inv_eq = 1.0 / _f(cd_st.get("equity_usd"))
         cd_map: dict[str, float] = {}
@@ -432,7 +416,7 @@ def extract_sleeve_exposures_per_usd(
             net_per_usd["cross_dex_paper"] = cd_map
 
     # 4. CEX x DEX HL legs
-    cxd_st = _read_json(data_root / "hl_cex_dex_paper" / "state.json")
+    cxd_st = read_json_safe(data_root / "hl_cex_dex_paper" / "state.json")
     if isinstance(cxd_st, dict) and _f(cxd_st.get("equity_usd")) > 0.0:
         inv_eq = 1.0 / _f(cxd_st.get("equity_usd"))
         cxd_map: dict[str, float] = {}
@@ -448,7 +432,7 @@ def extract_sleeve_exposures_per_usd(
             net_per_usd["cex_dex_paper"] = cxd_map
 
     # 5. Stat-Arb Pairs (both legs on HyperCore; track intra-sleeve offsets)
-    sa_st = _read_json(data_root / "hl_stat_arb_paper" / "state.json")
+    sa_st = read_json_safe(data_root / "hl_stat_arb_paper" / "state.json")
     if isinstance(sa_st, dict) and _f(sa_st.get("equity_usd")) > 0.0:
         inv_eq = 1.0 / _f(sa_st.get("equity_usd"))
         sa_raw: dict[str, float] = {}
@@ -475,7 +459,7 @@ def extract_sleeve_exposures_per_usd(
             net_per_usd["stat_arb_paper"] = sa_clean
 
     # 6. Micro-Alpha Paper (filled active positions + settlement positions; skip resting unfilled ALO limits)
-    ma_st = _read_json(data_root / "hl_micro_alpha_paper" / "state.json")
+    ma_st = read_json_safe(data_root / "hl_micro_alpha_paper" / "state.json")
     if isinstance(ma_st, dict) and _f(ma_st.get("equity_usd")) > 0.0:
         inv_eq = 1.0 / _f(ma_st.get("equity_usd"))
         ma_raw: dict[str, float] = {}
@@ -511,7 +495,7 @@ def extract_sleeve_exposures_per_usd(
             net_per_usd["micro_alpha_paper"] = ma_clean
 
     # 7. HIP-3 Cross-Builder Paper (signed legs per builder contract, e.g. xyz:NVDA / flx:NVDA)
-    h3_st = _read_json(data_root / "hl_hip3_paper" / "state.json")
+    h3_st = read_json_safe(data_root / "hl_hip3_paper" / "state.json")
     if isinstance(h3_st, dict) and _f(h3_st.get("equity_usd")) > 0.0:
         inv_eq = 1.0 / _f(h3_st.get("equity_usd"))
         h3_raw: dict[str, float] = {}
@@ -541,7 +525,7 @@ def extract_sleeve_exposures_per_usd(
         ("xs_clv_pressure_paper", "hl_xs_clv_pressure_paper"),
         ("xs_funding_vr_paper", "hl_xs_funding_vr_paper"),
     ):
-        xs_st = _read_json(data_root / xs_folder / "state.json")
+        xs_st = read_json_safe(data_root / xs_folder / "state.json")
         if isinstance(xs_st, dict) and _f(xs_st.get("equity_usd")) > 0.0:
             inv_eq = 1.0 / _f(xs_st.get("equity_usd"))
             xs_raw: dict[str, float] = {}
@@ -664,7 +648,7 @@ def build_autopilot_netting_snapshot(
 ) -> dict[str, Any]:
     """Extract live signed perp exposures across Autopilot sleeves and persist ``netting_snapshot.json``."""
     snap_path = data_root / "hl_autopilot" / "netting_snapshot.json"
-    prev_snap = _read_json(snap_path) or {}
+    prev_snap = read_json_safe(snap_path) or {}
     prev_sleeve_targets_raw = (
         prev_snap.get("sleeve_targets_usd") if isinstance(prev_snap.get("sleeve_targets_usd"), dict) else {}
     )
@@ -750,7 +734,7 @@ def build_autopilot_netting_snapshot(
     report["pretrade_net_deltas"] = pretrade_plan
     report["pretrade_netting_efficiency_pct"] = pretrade_plan["netting_efficiency_pct"]
     report["pretrade_estimated_fee_savings_usd"] = pretrade_plan["estimated_fee_savings_usd"]
-    xs_mc_st = _read_json(data_root / "hl_xs_meta_combiner" / "state.json")
+    xs_mc_st = read_json_safe(data_root / "hl_xs_meta_combiner" / "state.json")
     if isinstance(xs_mc_st, dict) and _f(xs_mc_st.get("ts_ms")) > 0.0:
         mc_ts_ms = int(_f(xs_mc_st.get("ts_ms")))
         is_fresh_mc = now_ms is None or abs(int(now_ms) - mc_ts_ms) <= 24 * 3_600_000
@@ -815,7 +799,7 @@ def build_autopilot_netting_snapshot(
     if now_ms is not None:
         report["observed_at_ms"] = int(now_ms)
         report["observed_at_utc"] = datetime.fromtimestamp(now_ms / 1000.0, tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
-    _write_json_atomic(data_root / "hl_autopilot" / "netting_snapshot.json", report)
+    write_json_atomic(data_root / "hl_autopilot" / "netting_snapshot.json", report)
     return report
 
 

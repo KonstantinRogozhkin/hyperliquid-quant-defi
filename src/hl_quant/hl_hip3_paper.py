@@ -50,6 +50,8 @@ from hl_quant.hl_telemetry_diagnostics import (
     update_position_excursion,
 )
 from hl_quant.persistence_clock import streak_count, update_streak_map
+from hl_quant.common.io import write_json_atomic
+from hl_quant.common.num import as_float, as_int, opt_finite_float
 
 
 NAV_GUARD_CONFIRM_MS = 3_600_000
@@ -184,26 +186,6 @@ def _soft_persistence_env_enabled() -> bool:
     }
 
 
-def _f(v: object, default: float = 0.0) -> float:
-    if isinstance(v, bool) or type(v).__name__ in ("bool", "bool_"):
-        return default
-    try:
-        x = float(v)  # type: ignore[arg-type]
-    except (TypeError, ValueError):
-        return default
-    return x if math.isfinite(x) else default
-
-
-def _opt_f(v: object) -> float | None:
-    if v is None or isinstance(v, bool) or type(v).__name__ in ("bool", "bool_"):
-        return None
-    try:
-        x = float(v)  # type: ignore[arg-type]
-    except (TypeError, ValueError):
-        return None
-    return x if math.isfinite(x) else None
-
-
 def _book_half_spread_bps(raw_book: Any) -> float:
     """Extract BBO half-spread (bps) from raw ``(bids, asks)`` L2 book; returns ``0.0`` if unavailable."""
     if not (isinstance(raw_book, (tuple, list)) and len(raw_book) == 2):
@@ -281,43 +263,28 @@ def _leg_rfq_vwap_slip_bps(raw_book: Any, *, side: str, clip_usd: float) -> floa
     return round(max(0.0, _book_half_spread_bps(raw_book)), 4)
 
 
-def _int_safe(v: object, default: int = 0) -> int:
-    if v is None or isinstance(v, bool) or type(v).__name__ in ("bool", "bool_"):
-        return default
-    try:
-        x = float(v)  # type: ignore[arg-type]
-    except (TypeError, ValueError):
-        return default
-    if not math.isfinite(x):
-        return default
-    try:
-        return int(x)
-    except (TypeError, ValueError, OverflowError):
-        return default
-
-
 def _sanitize_streak_val(raw_s: object) -> Any:
     if isinstance(raw_s, dict):
         return {
-            "n": max(0, _int_safe(raw_s.get("n"), 0)),
-            "first_ms": max(0, _int_safe(raw_s.get("first_ms"), 0)),
-            "last_inc_ms": max(0, _int_safe(raw_s.get("last_inc_ms"), 0)),
+            "n": max(0, as_int(raw_s.get("n"), 0)),
+            "first_ms": max(0, as_int(raw_s.get("first_ms"), 0)),
+            "last_inc_ms": max(0, as_int(raw_s.get("last_inc_ms"), 0)),
         }
-    return max(0, _int_safe(raw_s, 0))
+    return max(0, as_int(raw_s, 0))
 
 
 def _sanitize_hip3_position(raw_pos: dict[str, Any], cfg: Hip3PaperConfig) -> dict[str, Any]:
     pos = dict(raw_pos)
-    pos["opened_ms"] = max(0, _int_safe(pos.get("opened_ms"), 0))
-    pos["last_accrual_ms"] = max(0, _int_safe(pos.get("last_accrual_ms"), 0))
-    pos["clean_streak"] = max(0, _int_safe(pos.get("clean_streak"), 0))
-    pos["missing_quote_ticks"] = max(0, _int_safe(pos.get("missing_quote_ticks"), 0))
+    pos["opened_ms"] = max(0, as_int(pos.get("opened_ms"), 0))
+    pos["last_accrual_ms"] = max(0, as_int(pos.get("last_accrual_ms"), 0))
+    pos["clean_streak"] = max(0, as_int(pos.get("clean_streak"), 0))
+    pos["missing_quote_ticks"] = max(0, as_int(pos.get("missing_quote_ticks"), 0))
     for streak_k in ("missing_streak", "oracle_div_streak", "hard_flip_streak", "ewma_exit_streak", "low_apr_streak"):
         if streak_k in pos:
             pos[streak_k] = _sanitize_streak_val(pos.get(streak_k))
     for opt_k in ("limit_px", "entry_short_limit_px", "entry_long_limit_px", "entry_alo_fill_prob", "mae_bps", "mfe_bps"):
         if opt_k in pos:
-            pos[opt_k] = _opt_f(pos.get(opt_k))
+            pos[opt_k] = opt_finite_float(pos.get(opt_k))
     float_defaults: dict[str, float] = {
         "leg_notional_usd": cfg.slot_notional_usd,
         "short_qty": 0.0,
@@ -362,7 +329,7 @@ def _sanitize_hip3_position(raw_pos: dict[str, Any], cfg: Hip3PaperConfig) -> di
     }
     for fk, fdef in float_defaults.items():
         if fk in pos:
-            pos[fk] = _f(pos.get(fk), fdef)
+            pos[fk] = as_float(pos.get(fk), fdef)
     for k, v in list(pos.items()):
         if isinstance(v, float) and not math.isfinite(v):
             pos[k] = 0.0
@@ -376,19 +343,19 @@ def _load_or_init_state(state_path: Path, cfg: Hip3PaperConfig) -> dict[str, Any
         except (OSError, ValueError, TypeError):
             st = None
         if isinstance(st, dict):
-            start_cap = _f(st.get("starting_capital_usd"), cfg.starting_capital_usd)
+            start_cap = as_float(st.get("starting_capital_usd"), cfg.starting_capital_usd)
             if start_cap <= 0.0:
                 start_cap = cfg.starting_capital_usd
             st["starting_capital_usd"] = start_cap
-            st["equity_usd"] = _f(st.get("equity_usd"), start_cap)
+            st["equity_usd"] = as_float(st.get("equity_usd"), start_cap)
             if not isinstance(st.get("clean_streaks"), dict):
                 st["clean_streaks"] = {}
             raw_ewma = st.get("ewma_apr_by_key")
             st["ewma_apr_by_key"] = (
                 {
-                    str(k): _f(v, float("nan"))
+                    str(k): as_float(v, float("nan"))
                     for k, v in raw_ewma.items()
-                    if math.isfinite(_f(v, float("nan")))
+                    if math.isfinite(as_float(v, float("nan")))
                 }
                 if isinstance(raw_ewma, dict)
                 else {}
@@ -396,7 +363,7 @@ def _load_or_init_state(state_path: Path, cfg: Hip3PaperConfig) -> dict[str, Any
             raw_ora_h = st.get("oracle_div_history_by_key")
             st["oracle_div_history_by_key"] = (
                 {
-                    str(k): [_f(x, float("nan")) for x in v if math.isfinite(_f(x, float("nan")))]
+                    str(k): [as_float(x, float("nan")) for x in v if math.isfinite(as_float(x, float("nan")))]
                     for k, v in raw_ora_h.items()
                     if isinstance(v, list)
                 }
@@ -406,9 +373,9 @@ def _load_or_init_state(state_path: Path, cfg: Hip3PaperConfig) -> dict[str, Any
             raw_med_ora = st.get("median_oracle_div_bps_by_key")
             st["median_oracle_div_bps_by_key"] = (
                 {
-                    str(k): _f(v, float("nan"))
+                    str(k): as_float(v, float("nan"))
                     for k, v in raw_med_ora.items()
-                    if math.isfinite(_f(v, float("nan")))
+                    if math.isfinite(as_float(v, float("nan")))
                 }
                 if isinstance(raw_med_ora, dict)
                 else {}
@@ -420,7 +387,7 @@ def _load_or_init_state(state_path: Path, cfg: Hip3PaperConfig) -> dict[str, Any
                         [float(t_f), float(a_f)]
                         for row in v
                         if isinstance(row, (list, tuple)) and len(row) >= 2
-                        for t_f, a_f in [(_f(row[0], float("nan")), _f(row[1], float("nan")))]
+                        for t_f, a_f in [(as_float(row[0], float("nan")), as_float(row[1], float("nan")))]
                         if math.isfinite(t_f) and math.isfinite(a_f)
                     ]
                     for k, v in raw_apr_h.items()
@@ -439,38 +406,38 @@ def _load_or_init_state(state_path: Path, cfg: Hip3PaperConfig) -> dict[str, Any
                 if isinstance(raw_positions, dict)
                 else {}
             )
-            st["cum_funding_usd"] = _f(st.get("cum_funding_usd"), 0.0)
-            st["cum_basis_mtm_usd"] = _f(st.get("cum_basis_mtm_usd"), 0.0)
-            st["cum_costs_usd"] = _f(st.get("cum_costs_usd"), 0.0)
-            st["closed_pairs_count"] = _int_safe(st.get("closed_pairs_count"), 0)
-            st["payback_achieved_count"] = _int_safe(st.get("payback_achieved_count"), 0)
-            st["nav_guard_triggers"] = _int_safe(st.get("nav_guard_triggers"), 0)
+            st["cum_funding_usd"] = as_float(st.get("cum_funding_usd"), 0.0)
+            st["cum_basis_mtm_usd"] = as_float(st.get("cum_basis_mtm_usd"), 0.0)
+            st["cum_costs_usd"] = as_float(st.get("cum_costs_usd"), 0.0)
+            st["closed_pairs_count"] = as_int(st.get("closed_pairs_count"), 0)
+            st["payback_achieved_count"] = as_int(st.get("payback_achieved_count"), 0)
+            st["nav_guard_triggers"] = as_int(st.get("nav_guard_triggers"), 0)
             st["nav_guard_triggered"] = bool(st.get("nav_guard_triggered", False))
             st["nav_guard_reason"] = str(st.get("nav_guard_reason") or "")
-            ng_pend = _int_safe(st.get("nav_guard_pending_ms"), 0)
+            ng_pend = as_int(st.get("nav_guard_pending_ms"), 0)
             st["nav_guard_pending_ms"] = ng_pend if ng_pend > 0 else None
             if st.get("nav_guard_pending_ret_pct") is not None:
-                ng_ret = _f(st.get("nav_guard_pending_ret_pct"), float("nan"))
+                ng_ret = as_float(st.get("nav_guard_pending_ret_pct"), float("nan"))
                 st["nav_guard_pending_ret_pct"] = ng_ret if math.isfinite(ng_ret) else None
-            st["last_tick_ms"] = _int_safe(st.get("last_tick_ms"), 0)
-            st["last_clamped_ms"] = _int_safe(st.get("last_clamped_ms"), 0)
-            st["last_risk_check_ms"] = _int_safe(st.get("last_risk_check_ms"), 0)
+            st["last_tick_ms"] = as_int(st.get("last_tick_ms"), 0)
+            st["last_clamped_ms"] = as_int(st.get("last_clamped_ms"), 0)
+            st["last_risk_check_ms"] = as_int(st.get("last_risk_check_ms"), 0)
             if not isinstance(st.get("gate_rejections"), dict):
                 st["gate_rejections"] = {}
             if not isinstance(st.get("recent_gate_rejections"), list):
                 st["recent_gate_rejections"] = []
-            st["last_idle_accrual_ms"] = _int_safe(st.get("last_idle_accrual_ms"), st["last_tick_ms"])
-            st["cum_idle_yield_usd"] = _f(st.get("cum_idle_yield_usd"), 0.0)
-            st["cum_tier0_lending_yield_usd"] = _f(st.get("cum_tier0_lending_yield_usd"), st["cum_idle_yield_usd"])
-            st["free_cash_usd"] = _f(st.get("free_cash_usd"), st["equity_usd"])
-            st["margin_buffer_usd"] = _f(st.get("margin_buffer_usd"), 0.0)
-            st["swept_treasury_usd"] = _f(st.get("swept_treasury_usd"), 0.0)
-            st["swept_to_treasury_usd"] = _f(st.get("swept_to_treasury_usd"), 0.0)
-            st["pooled_treasury_usd"] = _f(st.get("pooled_treasury_usd"), 0.0)
+            st["last_idle_accrual_ms"] = as_int(st.get("last_idle_accrual_ms"), st["last_tick_ms"])
+            st["cum_idle_yield_usd"] = as_float(st.get("cum_idle_yield_usd"), 0.0)
+            st["cum_tier0_lending_yield_usd"] = as_float(st.get("cum_tier0_lending_yield_usd"), st["cum_idle_yield_usd"])
+            st["free_cash_usd"] = as_float(st.get("free_cash_usd"), st["equity_usd"])
+            st["margin_buffer_usd"] = as_float(st.get("margin_buffer_usd"), 0.0)
+            st["swept_treasury_usd"] = as_float(st.get("swept_treasury_usd"), 0.0)
+            st["swept_to_treasury_usd"] = as_float(st.get("swept_to_treasury_usd"), 0.0)
+            st["pooled_treasury_usd"] = as_float(st.get("pooled_treasury_usd"), 0.0)
             st.setdefault("in_centralized_treasury", False)
             st.setdefault("capital_pullback_on_signal", False)
-            st["capital_pulled_back_usd"] = _f(st.get("capital_pulled_back_usd"), 0.0)
-            st["treasury_lending_apr_pct"] = _f(
+            st["capital_pulled_back_usd"] = as_float(st.get("capital_pulled_back_usd"), 0.0)
+            st["treasury_lending_apr_pct"] = as_float(
                 st.get("treasury_lending_apr_pct"), float(cfg.idle_cash_lending_apr_pct or 0.0)
             )
             return st
@@ -670,13 +637,6 @@ def _append_parquet(path: Path, rows: list[dict[str, Any]]) -> None:
     tmp.replace(path)
 
 
-def _write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp.json")
-    tmp.write_text(json.dumps(payload, indent=2, default=str), encoding="utf-8")
-    tmp.replace(path)
-
-
 def _load_external_clean_streaks(frontier_summary_path: Path | None) -> dict[str, int]:
     """Read verified zero-flip active clean streaks from ``hl_frontier_history/latest_summary.json``."""
     if frontier_summary_path is None or not frontier_summary_path.is_file():
@@ -713,11 +673,11 @@ def _leg_fee_bps(mkt: hip3.Hip3BuilderMarket, *, use_taker: bool) -> float:
 
 
 def _pair_gross_notional_usd(pos: dict[str, Any]) -> float:
-    s_n = _opt_f(pos.get("short_notional_usd"))
-    l_n = _opt_f(pos.get("long_notional_usd"))
+    s_n = opt_finite_float(pos.get("short_notional_usd"))
+    l_n = opt_finite_float(pos.get("long_notional_usd"))
     if s_n is not None and l_n is not None:
         return max(0.0, s_n) + max(0.0, l_n)
-    return 2.0 * max(0.0, _f(pos.get("leg_notional_usd"), 0.0))
+    return 2.0 * max(0.0, as_float(pos.get("leg_notional_usd"), 0.0))
 
 
 def settled_funding_by_position(
@@ -812,9 +772,9 @@ def run_hip3_paper_tick(
     state_path = state_dir / "state.json"
     state = _load_or_init_state(state_path, cfg)
 
-    prev_ms = _int_safe(state.get("last_tick_ms"), 0)
-    prev_risk_ms = _int_safe(state.get("last_risk_check_ms"), 0)
-    last_clamped_ms = _int_safe(state.get("last_clamped_ms"), 0)
+    prev_ms = as_int(state.get("last_tick_ms"), 0)
+    prev_risk_ms = as_int(state.get("last_risk_check_ms"), 0)
+    last_clamped_ms = as_int(state.get("last_clamped_ms"), 0)
     if exit_only:
         same_prev_hour = prev_risk_ms > 0 and (ts_ms <= prev_risk_ms or (ts_ms - prev_risk_ms) < 600_000)
         same_clamped_hour = (
@@ -840,7 +800,7 @@ def run_hip3_paper_tick(
     if same_prev_hour or same_clamped_hour:
         pos_snap = state.get("positions") or {}
         gross_snap = round(sum(_pair_gross_notional_usd(p) for p in pos_snap.values()), 2)
-        eq_snap = max(_f(state.get("equity_usd"), cfg.starting_capital_usd), 1.0)
+        eq_snap = max(as_float(state.get("equity_usd"), cfg.starting_capital_usd), 1.0)
         return {
             "status": "duplicate_hour_skipped",
             "tick": {
@@ -937,9 +897,9 @@ def run_hip3_paper_tick(
 
         positions: dict[str, dict[str, Any]] = state.get("positions") or {}
         positions_backup = {k: dict(v) for k, v in positions.items()}
-        prev_equity_start = _f(state.get("equity_usd"), cfg.starting_capital_usd)
-        locked_margin_start = sum(_f(p.get("margin_locked_usd"), 0.0) for p in positions.values())
-        prev_swept = _f(state.get("swept_treasury_usd"), _f(state.get("swept_to_treasury_usd"), 0.0))
+        prev_equity_start = as_float(state.get("equity_usd"), cfg.starting_capital_usd)
+        locked_margin_start = sum(as_float(p.get("margin_locked_usd"), 0.0) for p in positions.values())
+        prev_swept = as_float(state.get("swept_treasury_usd"), as_float(state.get("swept_to_treasury_usd"), 0.0))
         eff_hip3_data_root = _resolve_hip3_data_root(state_dir)
         idle_accrual = accrue_idle_cash_reserve_yield(
             state,
@@ -991,9 +951,9 @@ def run_hip3_paper_tick(
                     else:
                         pos["hours_held"] = round(float(pos.get("hours_held", 0.0)) + dt_hours, 2)
                 continue
-            notional = _f(pos.get("leg_notional_usd"), cfg.slot_notional_usd)
-            prev_s = _f(pos.get("last_short_px"), 0.0)
-            prev_l = _f(pos.get("last_long_px"), 0.0)
+            notional = as_float(pos.get("leg_notional_usd"), cfg.slot_notional_usd)
+            prev_s = as_float(pos.get("last_short_px"), 0.0)
+            prev_l = as_float(pos.get("last_long_px"), 0.0)
             cur_s_px = s_mkt.mark_px if (math.isfinite(s_mkt.mark_px) and s_mkt.mark_px > 0.0) else prev_s
             cur_l_px = l_mkt.mark_px if (math.isfinite(l_mkt.mark_px) and l_mkt.mark_px > 0.0) else prev_l
             if cur_s_px <= 0.0 or cur_l_px <= 0.0:
@@ -1002,10 +962,10 @@ def run_hip3_paper_tick(
                 prev_s = cur_s_px
             if prev_l <= 0.0:
                 prev_l = cur_l_px
-            entry_s = _f(pos.get("entry_short_px"), prev_s) or prev_s
-            entry_l = _f(pos.get("entry_long_px"), prev_l) or prev_l
-            short_qty = _f(pos.get("short_qty"), 0.0) or (notional / entry_s if entry_s > 0 else 0.0)
-            long_qty = _f(pos.get("long_qty"), 0.0) or (notional / entry_l if entry_l > 0 else 0.0)
+            entry_s = as_float(pos.get("entry_short_px"), prev_s) or prev_s
+            entry_l = as_float(pos.get("entry_long_px"), prev_l) or prev_l
+            short_qty = as_float(pos.get("short_qty"), 0.0) or (notional / entry_s if entry_s > 0 else 0.0)
+            long_qty = as_float(pos.get("long_qty"), 0.0) or (notional / entry_l if entry_l > 0 else 0.0)
             # Short leg (-short_qty) profits when price drops; long leg (+long_qty) profits when price rises.
             basis_pnl = -short_qty * (cur_s_px - prev_s) + long_qty * (cur_l_px - prev_l)
             s_notional = short_qty * cur_s_px
@@ -1018,8 +978,8 @@ def run_hip3_paper_tick(
             pos["last_accrual_ms"] = ts_ms
             # Short receives positive funding (+s_mkt.funding_rate_h); long pays positive funding (-l_mkt.funding_rate_h).
             s_sym, l_sym = str(pos["short_symbol"]), str(pos["long_symbol"])
-            s_rate_h = _f(s_mkt.funding_rate_h, 0.0)
-            l_rate_h = _f(l_mkt.funding_rate_h, 0.0)
+            s_rate_h = as_float(s_mkt.funding_rate_h, 0.0)
+            l_rate_h = as_float(l_mkt.funding_rate_h, 0.0)
 
             def _leg_funding_rate_sum(
                 leg_sym: str,
@@ -1030,7 +990,7 @@ def run_hip3_paper_tick(
                 settled_val = settled.get((eff_start, leg_sym), settled.get(leg_sym))
                 if settled_val is not None:
                     pos[f"last_{prefix}_funding_rate_h"] = leg_rate_h
-                    return _f(settled_val, 0.0)
+                    return as_float(settled_val, 0.0)
                 is_var_leg = _is_rfq_venue_market(leg_mkt) or leg_sym.startswith("variational:")
                 iv_h = float(
                     getattr(leg_mkt, "funding_interval_h", None)
@@ -1041,13 +1001,13 @@ def run_hip3_paper_tick(
                 pos[f"{prefix}_funding_interval_hours"] = iv_h
                 if next_ms > 0:
                     pos[f"{prefix}_next_funding_ms"] = next_ms
-                pre_rate_h = _f(pos.get(f"last_{prefix}_funding_rate_h"), leg_rate_h)
+                pre_rate_h = as_float(pos.get(f"last_{prefix}_funding_rate_h"), leg_rate_h)
                 pos[f"last_{prefix}_funding_rate_h"] = leg_rate_h
                 use_discrete = bool(pos.get(f"discrete_{prefix}_settlement", is_var_leg or iv_h > 1.0)) and iv_h > 1.0
                 if use_discrete and pos_prev_ms > 0:
                     from hl_quant.hl_cex_dex_paper import _count_discrete_settlements
 
-                    anchor_ms = next_ms or _int_safe(pos.get(f"{prefix}_next_funding_ms"), 0)
+                    anchor_ms = next_ms or as_int(pos.get(f"{prefix}_next_funding_ms"), 0)
                     crossings = _count_discrete_settlements(
                         eff_start,
                         ts_ms,
@@ -1065,10 +1025,10 @@ def run_hip3_paper_tick(
             fund_pnl = short_fund_pnl + long_fund_pnl
             if not (math.isfinite(basis_pnl) and math.isfinite(fund_pnl)):
                 continue
-            cum_short_fund = _f(pos.get("cum_short_funding_usd"), 0.0) + short_fund_pnl
-            cum_long_fund = _f(pos.get("cum_long_funding_usd"), 0.0) + long_fund_pnl
+            cum_short_fund = as_float(pos.get("cum_short_funding_usd"), 0.0) + short_fund_pnl
+            cum_long_fund = as_float(pos.get("cum_long_funding_usd"), 0.0) + long_fund_pnl
 
-            prev_live_apr = _f(pos.get("live_spread_apr_pct"), 0.0)
+            prev_live_apr = as_float(pos.get("live_spread_apr_pct"), 0.0)
             live_spread_apr = (
                 round(s_mkt.funding_apr_pct - l_mkt.funding_apr_pct, 2)
                 if (math.isfinite(s_mkt.funding_apr_pct) and math.isfinite(l_mkt.funding_apr_pct))
@@ -1078,12 +1038,12 @@ def run_hip3_paper_tick(
             s_ora = s_mkt.oracle_px if (math.isfinite(s_mkt.oracle_px) and s_mkt.oracle_px > 0.0) else cur_s_px
             l_ora = l_mkt.oracle_px if (math.isfinite(l_mkt.oracle_px) and l_mkt.oracle_px > 0.0) else cur_l_px
             live_ora_div = round(abs(s_ora - l_ora) / l_ora * 1e4, 2) if l_ora > 0 else 0.0
-            lev_p = max(_f(pos.get("per_leg_leverage"), cfg.per_leg_leverage), 1.0)
+            lev_p = max(as_float(pos.get("per_leg_leverage"), cfg.per_leg_leverage), 1.0)
             init_leg_m = notional / lev_p
             short_upnl = -short_qty * (cur_s_px - entry_s)
             long_upnl = long_qty * (cur_l_px - entry_l)
-            s_mmr = 0.5 / max(1.0, _f(s_mkt.max_leverage, 10.0))
-            l_mmr = 0.5 / max(1.0, _f(l_mkt.max_leverage, 10.0))
+            s_mmr = 0.5 / max(1.0, as_float(s_mkt.max_leverage, 10.0))
+            l_mmr = 0.5 / max(1.0, as_float(l_mkt.max_leverage, 10.0))
             leg_liquidated = (
                 (init_leg_m + short_upnl + cum_short_fund) <= s_notional * s_mmr
                 or (init_leg_m + long_upnl + cum_long_fund) <= l_notional * l_mmr
@@ -1102,13 +1062,13 @@ def run_hip3_paper_tick(
             pos["split_margin_leg_liquidated"] = bool(leg_liquidated)
             pos["last_short_px"] = cur_s_px
             pos["last_long_px"] = cur_l_px
-            pos["hours_held"] = round(_f(pos.get("hours_held"), 0.0) + pos_dt_hours, 2)
-            pos["cum_funding_usd"] = round(_f(pos.get("cum_funding_usd"), 0.0) + fund_pnl, 4)
+            pos["hours_held"] = round(as_float(pos.get("hours_held"), 0.0) + pos_dt_hours, 2)
+            pos["cum_funding_usd"] = round(as_float(pos.get("cum_funding_usd"), 0.0) + fund_pnl, 4)
             pos["cum_short_funding_usd"] = round(cum_short_fund, 4)
             pos["cum_long_funding_usd"] = round(cum_long_fund, 4)
-            pos["cum_basis_mtm_usd"] = round(_f(pos.get("cum_basis_mtm_usd"), 0.0) + basis_pnl, 4)
+            pos["cum_basis_mtm_usd"] = round(as_float(pos.get("cum_basis_mtm_usd"), 0.0) + basis_pnl, 4)
             pos["live_spread_apr_pct"] = live_spread_apr
-            prev_ewma_pos = _f(pos.get("ewma_spread_apr_pct"), _f(pos.get("entry_spread_apr_pct"), live_spread_apr))
+            prev_ewma_pos = as_float(pos.get("ewma_spread_apr_pct"), as_float(pos.get("entry_spread_apr_pct"), live_spread_apr))
             if pos_dt_hours > 0.0 and cfg.exit_ewma_half_life_hours > 0.0:
                 w_alpha = 1.0 - math.exp(-math.log(2.0) * pos_dt_hours / cfg.exit_ewma_half_life_hours)
                 w_alpha = max(0.05, min(0.95, w_alpha))
@@ -1120,13 +1080,13 @@ def run_hip3_paper_tick(
             pos["live_oracle_div_bps"] = live_ora_div
             pos["both_growth_mode"] = bool(s_mkt.growth_mode and l_mkt.growth_mode)
             pos["net_pnl_usd"] = round(
-                pos["cum_funding_usd"] + pos["cum_basis_mtm_usd"] - _f(pos.get("cum_cost_usd"), 0.0),
+                pos["cum_funding_usd"] + pos["cum_basis_mtm_usd"] - as_float(pos.get("cum_cost_usd"), 0.0),
                 4,
             )
             cur_leg_ntl = 0.5 * (s_notional + l_notional)
             use_alo_now = cfg.use_alo_maker_active
             alo_exit_adv_now = (
-                _f(pos.get("entry_alo_adverse_bps"), 0.0)
+                as_float(pos.get("entry_alo_adverse_bps"), 0.0)
                 if (cfg.alo_adverse_selection_half_spread_mult > 0.0 or _pos_has_rfq_leg(pos))
                 else 0.0
             )
@@ -1136,7 +1096,7 @@ def run_hip3_paper_tick(
                 else (
                     _leg_fee_bps(s_mkt, use_taker=True)
                     + _leg_fee_bps(l_mkt, use_taker=True)
-                    + _f(pos.get("entry_l2_slip_bps"), 2.0)
+                    + as_float(pos.get("entry_l2_slip_bps"), 2.0)
                 )
             )
             pos["est_exit_cost_usd"] = round(cur_leg_ntl * est_exit_bps_now * 1e-4, 4)
@@ -1146,19 +1106,19 @@ def run_hip3_paper_tick(
                 if cfg.payback_funding_only
                 else (pos["cum_funding_usd"] + pos["cum_basis_mtm_usd"])
             )
-            pos["payback_achieved"] = bool(payback_basis_usd >= _f(pos.get("entry_cost_usd"), 0.0) * 2.0)
+            pos["payback_achieved"] = bool(payback_basis_usd >= as_float(pos.get("entry_cost_usd"), 0.0) * 2.0)
 
             tick_funding_usd += fund_pnl
             tick_basis_mtm_usd += basis_pnl
 
         # 1b. Bounded NAV Sanity Guard (clamp anomalous single-tick MTM jump until >= 1h confirmation)
-        prev_equity = _f(state.get("equity_usd"), cfg.starting_capital_usd)
+        prev_equity = as_float(state.get("equity_usd"), cfg.starting_capital_usd)
         raw_tick_pnl = tick_funding_usd + tick_basis_mtm_usd + tick_idle_yield_usd
         raw_ret_pct = (raw_tick_pnl / prev_equity * 100.0) if prev_equity > 0 else 0.0
-        pending_raw = _int_safe(state.get("nav_guard_pending_ms"), 0)
+        pending_raw = as_int(state.get("nav_guard_pending_ms"), 0)
         nav_guard_pending: int | None = pending_raw if pending_raw > 0 else None
         pending_ret_raw = state.get("nav_guard_pending_ret_pct")
-        pending_ret_f = _f(pending_ret_raw, float("nan")) if pending_ret_raw is not None else float("nan")
+        pending_ret_f = as_float(pending_ret_raw, float("nan")) if pending_ret_raw is not None else float("nan")
         nav_guard_pending_ret: float | None = pending_ret_f if math.isfinite(pending_ret_f) else None
         jump_exceeded = (
             prev_ms > 0
@@ -1207,7 +1167,7 @@ def run_hip3_paper_tick(
                     f"+/-{cfg.max_tick_nav_jump_pct:.1f}% guard; clamping MTM & freezing rebalance"
                 )
             )
-            state["nav_guard_triggers"] = _int_safe(state.get("nav_guard_triggers"), 0) + 1
+            state["nav_guard_triggers"] = as_int(state.get("nav_guard_triggers"), 0) + 1
             positions = positions_backup
             tick_funding_usd = 0.0
             tick_basis_mtm_usd = 0.0
@@ -1349,7 +1309,7 @@ def run_hip3_paper_tick(
                     exit_short_limit_px = float(c_pos.get("last_short_px") or 0.0) or None
                     exit_long_limit_px = float(c_pos.get("last_long_px") or 0.0) or None
                     exec_slip = (
-                        _f(c_pos.get("entry_alo_adverse_bps"), 0.0)
+                        as_float(c_pos.get("entry_alo_adverse_bps"), 0.0)
                         if (cfg.alo_adverse_selection_half_spread_mult > 0.0 or _pos_has_rfq_leg(c_pos))
                         else 0.0
                     )
@@ -1435,7 +1395,7 @@ def run_hip3_paper_tick(
                 ts_ms=ts_ms,
                 exit_reason=reason or "apr_decay",
                 spot_1h_apr=float(c_pos.get("live_spread_apr_pct", 0.0)),
-                ewma_24h_apr=_opt_f(c_pos.get("ewma_spread_apr_pct")),
+                ewma_24h_apr=opt_finite_float(c_pos.get("ewma_spread_apr_pct")),
                 cum_funding_usd=float(c_pos.get("cum_funding_usd", 0.0)),
                 cum_fees_usd=float(c_pos.get("cum_cost_usd", 0.0)),
                 net_pnl_usd=final_net,
@@ -1499,7 +1459,7 @@ def run_hip3_paper_tick(
                 if pos.get("_last_hyst_ms"):
                     hyst_dt_h = max(0.0, min(dt_cap_h, (ts_ms - int(pos["_last_hyst_ms"])) / 3_600_000.0))
                 else:
-                    opened_ms_h = _int_safe(pos.get("opened_ms"), 0)
+                    opened_ms_h = as_int(pos.get("opened_ms"), 0)
                     hyst_dt_h = (
                         max(0.0, min(dt_cap_h, (ts_ms - opened_ms_h) / 3_600_000.0))
                         if opened_ms_h > 0 and ts_ms > opened_ms_h
@@ -1662,10 +1622,10 @@ def run_hip3_paper_tick(
                             pos.pop("low_apr_streak", None)
 
                 if not exit_reason and cfg.enable_underwater_roe_exit and hours_held >= cfg.underwater_roe_min_hold_hours and paid_back_now:
-                    margin_locked_pos = max(_f(pos.get("margin_locked_usd"), 0.0), 1.0)
-                    leg_ntl_pos = max(_f(pos.get("leg_notional_usd"), cfg.slot_notional_usd), 1.0)
+                    margin_locked_pos = max(as_float(pos.get("margin_locked_usd"), 0.0), 1.0)
+                    leg_ntl_pos = max(as_float(pos.get("leg_notional_usd"), cfg.slot_notional_usd), 1.0)
                     locked_roe_12h = ewma_12h * (leg_ntl_pos / margin_locked_pos)
-                    tier0_ref = max(eff_idle_apr_pct, _f(cfg.reserve_benchmark_apr_pct, 0.0))
+                    tier0_ref = max(eff_idle_apr_pct, as_float(cfg.reserve_benchmark_apr_pct, 0.0))
                     shortfall_usd = (
                         margin_locked_pos
                         * max(0.0, (tier0_ref - locked_roe_12h) / 100.0)
@@ -1887,8 +1847,8 @@ def run_hip3_paper_tick(
                 for pt in reversed(wk_hist):
                     if not isinstance(pt, (list, tuple)) or len(pt) < 2:
                         continue
-                    pt_ms = int(_f(pt[0], 0.0))
-                    pt_apr = _f(pt[1], 0.0)
+                    pt_ms = int(as_float(pt[0], 0.0))
+                    pt_apr = as_float(pt[1], 0.0)
                     if pt_apr > float(cfg.weekend_min_persistent_spread_apr_pct):
                         wk_run_cnt += 1
                         if pt_ms > 0:
@@ -2522,8 +2482,8 @@ def run_hip3_paper_tick(
                 "discrete_long_settlement": bool(
                     _is_rfq_venue_market(l_mkt) or float(getattr(l_mkt, "funding_interval_h", 1.0) or 1.0) > 1.0
                 ),
-                "last_short_funding_rate_h": _f(s_mkt.funding_rate_h, 0.0),
-                "last_long_funding_rate_h": _f(l_mkt.funding_rate_h, 0.0),
+                "last_short_funding_rate_h": as_float(s_mkt.funding_rate_h, 0.0),
+                "last_long_funding_rate_h": as_float(l_mkt.funding_rate_h, 0.0),
                 "both_growth_mode": bool(opp.both_growth_mode),
                 "any_only_isolated": bool(opp.any_only_isolated),
                 "margin_mode": "isolated" if opp.any_only_isolated else "cross",
@@ -2609,44 +2569,44 @@ def run_hip3_paper_tick(
 
         # 5. Update portfolio equity, exit-cost liquidation NAV, split-margin utilization, and persist atomically
         for p in positions.values():
-            s_q = _f(p.get("short_qty"), 0.0)
-            l_q = _f(p.get("long_qty"), 0.0)
-            s_px = _f(p.get("last_short_px"), 0.0)
-            l_px = _f(p.get("last_long_px"), 0.0)
+            s_q = as_float(p.get("short_qty"), 0.0)
+            l_q = as_float(p.get("long_qty"), 0.0)
+            s_px = as_float(p.get("last_short_px"), 0.0)
+            l_px = as_float(p.get("last_long_px"), 0.0)
             cur_leg_ntl = (
                 0.5 * (s_q * s_px + l_q * l_px)
                 if (s_q > 0 and l_q > 0 and s_px > 0 and l_px > 0)
-                else _f(p.get("leg_notional_usd"), 0.0)
+                else as_float(p.get("leg_notional_usd"), 0.0)
             )
             alo_exit_adv_final = (
-                _f(p.get("entry_alo_adverse_bps"), 0.0)
+                as_float(p.get("entry_alo_adverse_bps"), 0.0)
                 if (cfg.alo_adverse_selection_half_spread_mult > 0.0 or _pos_has_rfq_leg(p))
                 else 0.0
             )
             est_exit_bps = (
-                (_f(p.get("entry_fee_bps"), 0.6) + alo_exit_adv_final)
+                (as_float(p.get("entry_fee_bps"), 0.6) + alo_exit_adv_final)
                 if cfg.use_alo_maker_active
                 else (
                     max(
-                        _f(p.get("entry_fee_bps"), 1.8),
+                        as_float(p.get("entry_fee_bps"), 1.8),
                         1.8 if p.get("both_growth_mode", True) else 9.0,
                     )
-                    + _f(p.get("entry_l2_slip_bps"), 2.0)
+                    + as_float(p.get("entry_l2_slip_bps"), 2.0)
                 )
             )
             est_exit_usd = round(cur_leg_ntl * est_exit_bps * 1e-4, 4)
             p["est_exit_cost_usd"] = est_exit_usd
-            p["liquidation_net_pnl_usd"] = round(_f(p.get("net_pnl_usd"), 0.0) - est_exit_usd, 4)
+            p["liquidation_net_pnl_usd"] = round(as_float(p.get("net_pnl_usd"), 0.0) - est_exit_usd, 4)
 
         tick_net_pnl = tick_funding_usd + tick_basis_mtm_usd + tick_idle_yield_usd - tick_costs_usd
-        raw_new_equity = _f(state.get("equity_usd"), cfg.starting_capital_usd) + tick_net_pnl
-        new_equity = round(raw_new_equity, 4) if math.isfinite(raw_new_equity) else round(_f(state.get("equity_usd"), cfg.starting_capital_usd), 4)
-        est_exit_costs_usd = round(sum(_f(p.get("est_exit_cost_usd"), 0.0) for p in positions.values()), 4)
+        raw_new_equity = as_float(state.get("equity_usd"), cfg.starting_capital_usd) + tick_net_pnl
+        new_equity = round(raw_new_equity, 4) if math.isfinite(raw_new_equity) else round(as_float(state.get("equity_usd"), cfg.starting_capital_usd), 4)
+        est_exit_costs_usd = round(sum(as_float(p.get("est_exit_cost_usd"), 0.0) for p in positions.values()), 4)
         liquidation_equity_usd = round(new_equity - est_exit_costs_usd, 4)
-        start_cap = _f(state.get("starting_capital_usd"), cfg.starting_capital_usd)
-        margin_locked = round(sum(_f(p.get("margin_locked_usd"), 0.0) for p in positions.values()), 2)
+        start_cap = as_float(state.get("starting_capital_usd"), cfg.starting_capital_usd)
+        margin_locked = round(sum(as_float(p.get("margin_locked_usd"), 0.0) for p in positions.values()), 2)
         margin_util = round((margin_locked / new_equity) * 100.0, 2) if new_equity > 0 else 0.0
-        net_delta_total = round(sum(_f(p.get("net_delta_usd"), 0.0) for p in positions.values()), 2)
+        net_delta_total = round(sum(as_float(p.get("net_delta_usd"), 0.0) for p in positions.values()), 2)
 
         gross_notional_usd = round(sum(_pair_gross_notional_usd(p) for p in positions.values()), 2)
         gross_leverage = round(gross_notional_usd / max(new_equity, 1.0), 3)
@@ -2721,7 +2681,7 @@ def run_hip3_paper_tick(
         # Append Parquet ledgers BEFORE committing state.json so a mid-write SIGTERM/error retries cleanly.
         _append_parquet(state_dir / "ticks.parquet", [tick_row])
         _append_parquet(state_dir / "trades.parquet", trade_rows)
-        _write_json_atomic(state_path, state)
+        write_json_atomic(state_path, state)
 
         return {
             "status": "ok",

@@ -25,6 +25,7 @@ from hl_quant.hl_funding_survival import (
     estimate_funding_survival_curve as estimate_funding_survival_curve,
 )
 from hl_quant.hl_portfolio_dashboard import collect_dashboard_payload, normalize_autopilot_state
+from hl_quant.common.io import read_json_safe
 
 EXPERIMENTAL_STRATEGY_IDS: frozenset[str] = frozenset(
     {"metamodel_paper", "testnet_alo_live", "mm_paper_queue"}
@@ -59,16 +60,6 @@ def estimate_concave_impact_bps(
     eff_eta = min(0.85, max(0.35, _sf(eta, 0.5)))
     sig = max(0.0, _sf(sigma_bps, 15.0))
     return round(min(500.0, sig * ((q / d) ** eff_eta)), 3)
-
-
-def _read_json(path: Path) -> dict[str, Any] | None:
-    if not path.is_file():
-        return None
-    try:
-        obj = json.loads(path.read_text(encoding="utf-8"))
-        return obj if isinstance(obj, dict) else None
-    except Exception:
-        return None
 
 
 _HYPEREVM_TIER0_POOL_KEYS: tuple[tuple[str, str], ...] = (
@@ -155,8 +146,8 @@ def resolve_live_reserve_benchmark_apr(
         roots.append(paper_sub)
 
     for root in roots:
-        ys_doc = _read_json(root / "hl_hyperevm_yield_stack" / "snapshot.json")
-        evm_doc = _read_json(root / "hl_hyperevm_defi" / "snapshot.json")
+        ys_doc = read_json_safe(root / "hl_hyperevm_yield_stack" / "snapshot.json")
+        evm_doc = read_json_safe(root / "hl_hyperevm_defi" / "snapshot.json")
         resolved_t0 = compute_tier0_lending_apr_from_snapshots(
             ys_doc,
             evm_doc,
@@ -167,7 +158,7 @@ def resolve_live_reserve_benchmark_apr(
             break
 
     for root in roots:
-        oc_doc = _read_json(root / "hl_onchain_events" / "latest_snapshot.json")
+        oc_doc = read_json_safe(root / "hl_onchain_events" / "latest_snapshot.json")
         if oc_doc:
             mm_pnl = oc_doc.get("hlp_mm_pnl") if isinstance(oc_doc.get("hlp_mm_pnl"), dict) else {}
             for cand in (oc_doc.get("hlp_apr_pct"), oc_doc.get("hlp_apr"), mm_pnl.get("hlp_apr_pct")):
@@ -175,7 +166,7 @@ def resolve_live_reserve_benchmark_apr(
                 if val > 0.0:
                     hlp_apr = val
                     return tier0_apr, hlp_apr, max(tier0_apr, hlp_apr)
-        evm_doc = _read_json(root / "hl_hyperevm_defi" / "snapshot.json")
+        evm_doc = read_json_safe(root / "hl_hyperevm_defi" / "snapshot.json")
         if evm_doc:
             val = _sf(evm_doc.get("hlp_apr_pct"), 0.0)
             if val > 0.0:
@@ -187,7 +178,7 @@ def resolve_live_reserve_benchmark_apr(
                     if v_apr > 0.0:
                         hlp_apr = v_apr
                         return tier0_apr, hlp_apr, max(tier0_apr, hlp_apr)
-        ys_doc = _read_json(root / "hl_hyperevm_yield_stack" / "snapshot.json")
+        ys_doc = read_json_safe(root / "hl_hyperevm_yield_stack" / "snapshot.json")
         if ys_doc:
             ys_in = ys_doc.get("inputs") if isinstance(ys_doc.get("inputs"), dict) else ys_doc
             val = _sf(ys_in.get("hlp_apr_pct"), 0.0)
@@ -1759,19 +1750,19 @@ def build_payback_payload(
     autopilot = ov.get("autopilot")
     if not isinstance(autopilot, dict):
         autopilot = normalize_autopilot_state(
-            _read_json(data_root / "hl_autopilot" / "state.json"),
+            read_json_safe(data_root / "hl_autopilot" / "state.json"),
             ticks_path=data_root / "hl_autopilot" / "ticks.parquet",
         )
-    sp_state = ov.get("spot_perp_paper") if isinstance(ov.get("spot_perp_paper"), dict) else _read_json(data_root / "hl_spot_perp_paper" / "state.json")
-    cd_state = ov.get("cross_dex_paper") if isinstance(ov.get("cross_dex_paper"), dict) else _read_json(data_root / "hl_cross_dex_paper" / "state.json")
-    h3_state = ov.get("hip3_paper") if isinstance(ov.get("hip3_paper"), dict) else _read_json(data_root / "hl_hip3_paper" / "state.json")
-    cx_state = ov.get("cex_dex_paper") if isinstance(ov.get("cex_dex_paper"), dict) else _read_json(data_root / "hl_cex_dex_paper" / "state.json")
-    sa_state = ov.get("stat_arb_paper") if isinstance(ov.get("stat_arb_paper"), dict) else _read_json(data_root / "hl_stat_arb_paper" / "state.json")
+    sp_state = ov.get("spot_perp_paper") if isinstance(ov.get("spot_perp_paper"), dict) else read_json_safe(data_root / "hl_spot_perp_paper" / "state.json")
+    cd_state = ov.get("cross_dex_paper") if isinstance(ov.get("cross_dex_paper"), dict) else read_json_safe(data_root / "hl_cross_dex_paper" / "state.json")
+    h3_state = ov.get("hip3_paper") if isinstance(ov.get("hip3_paper"), dict) else read_json_safe(data_root / "hl_hip3_paper" / "state.json")
+    cx_state = ov.get("cex_dex_paper") if isinstance(ov.get("cex_dex_paper"), dict) else read_json_safe(data_root / "hl_cex_dex_paper" / "state.json")
+    sa_state = ov.get("stat_arb_paper") if isinstance(ov.get("stat_arb_paper"), dict) else read_json_safe(data_root / "hl_stat_arb_paper" / "state.json")
     mm_paper = ov.get("paper") if isinstance(ov.get("paper"), dict) else None
-    mm_state = _read_json(data_root / "hl_metamodel" / "state.json") or {}
-    tn_attr = ov.get("attribution") if isinstance(ov.get("attribution"), dict) else _read_json(data_root / "hl_testnet_attribution" / "attribution.json")
-    tn_risk = ov.get("testnet_risk") if isinstance(ov.get("testnet_risk"), dict) else _read_json(data_root / "hl_testnet_risk" / "latest.json")
-    tn_hwm = _read_json(data_root / "hl_testnet_hwm.json") or {}
+    mm_state = read_json_safe(data_root / "hl_metamodel" / "state.json") or {}
+    tn_attr = ov.get("attribution") if isinstance(ov.get("attribution"), dict) else read_json_safe(data_root / "hl_testnet_attribution" / "attribution.json")
+    tn_risk = ov.get("testnet_risk") if isinstance(ov.get("testnet_risk"), dict) else read_json_safe(data_root / "hl_testnet_risk" / "latest.json")
+    tn_hwm = read_json_safe(data_root / "hl_testnet_hwm.json") or {}
     tn_audit_recent = ov.get("testnet_audit_recent") if isinstance(ov.get("testnet_audit_recent"), list) else []
 
     ap_ticks_df = _read_parquet_cached(data_root / "hl_autopilot" / "ticks.parquet")
@@ -2512,7 +2503,7 @@ def build_payback_payload(
         sleeve_alpha_price_pnl["stat_arb_paper"] = sa_pair_pnl
     _fallback_t0_apr_pb = resolve_live_reserve_benchmark_apr(data_root)[0]
     for _es_id, _es_folder, _es_default_start, _es_exit_rate in _extra_sleeve_specs:
-        _es_state = _read_json(data_root / _es_folder / "state.json")
+        _es_state = read_json_safe(data_root / _es_folder / "state.json")
         if not isinstance(_es_state, dict) or not _es_state:
             continue
         _es_ticks_df = _read_parquet_cached(data_root / _es_folder / "ticks.parquet")
@@ -3121,9 +3112,9 @@ def build_payback_payload(
     mm_sess: dict[str, Any] | None = None
     for cand in (
         ov.get("mm_paper_queue"),
-        _read_json(data_root / "hl_mm_paper_queue" / "summary.json"),
+        read_json_safe(data_root / "hl_mm_paper_queue" / "summary.json"),
         ov.get("mm_session"),
-        _read_json(data_root / "hl_mm_testnet" / "summary.json"),
+        read_json_safe(data_root / "hl_mm_testnet" / "summary.json"),
     ):
         if isinstance(cand, dict) and isinstance(cand.get("summaries"), dict) and cand["summaries"]:
             mm_sess = cand
@@ -3651,7 +3642,7 @@ def build_payback_payload(
     # Dynamically graduate any experimental sleeve into Core if Autopilot actually allocates >$1 (>0.01%) to it
     allocated_sleeves: set[str] = set()
     zero_target_sleeves: set[str] = set()
-    raw_ap_state = _read_json(data_root / "hl_autopilot" / "state.json") or {}
+    raw_ap_state = read_json_safe(data_root / "hl_autopilot" / "state.json") or {}
     for alloc_map in (
         (autopilot.get("sleeve_allocations_usd") if isinstance(autopilot, dict) else None),
         raw_ap_state.get("sleeve_allocations_usd"),

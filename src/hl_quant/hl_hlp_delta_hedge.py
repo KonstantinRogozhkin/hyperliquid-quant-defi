@@ -8,13 +8,14 @@ directional delta per coin and outputs recommended perp hedge notionals for Auto
 from __future__ import annotations
 
 from datetime import datetime, timezone
-import json
 import math
 from pathlib import Path
 import time
 from typing import Any
 
 import httpx
+
+from hl_quant.common.io import read_json_safe, write_json_atomic
 
 HL_INFO_URL = "https://api.hyperliquid.xyz/info"
 HLP_VAULT_ADDRESS = "0xdfc24b077bc1425ad1dea75bcb6f8158e10df303"
@@ -26,23 +27,6 @@ def _f(v: object, default: float = 0.0) -> float:
     except (TypeError, ValueError):
         return default
     return x if math.isfinite(x) else default
-
-
-def _read_json(path: Path) -> dict[str, Any] | None:
-    if not path.is_file():
-        return None
-    try:
-        obj = json.loads(path.read_text(encoding="utf-8"))
-        return obj if isinstance(obj, dict) else None
-    except Exception:
-        return None
-
-
-def _write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp.json")
-    tmp.write_text(json.dumps(payload, indent=2, default=str), encoding="utf-8")
-    tmp.replace(path)
 
 
 def analyze_hlp_vault_delta(
@@ -259,7 +243,7 @@ def run_hlp_delta_hedge_tick(
     """Fetch public HLP vault + child strategy vaults and persist ``data_root / hl_hlp_hedge / snapshot.json``."""
     ts_ms = int(now_ms if now_ms is not None else time.time() * 1000)
     obs_utc = datetime.fromtimestamp(ts_ms / 1000.0, tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
-    ap_st = _read_json(data_root / "hl_autopilot" / "state.json") or {}
+    ap_st = read_json_safe(data_root / "hl_autopilot" / "state.json") or {}
     direct_hlp_alloc = _f((ap_st.get("sleeve_allocations_usd") or {}).get("hlp_savings_reserve"))
     consolidated_hlp_alloc = _f(((ap_st.get("risk_telemetry") or {}).get("venue_breakdown_usd") or {}).get("HyperCore HLP Vault"))
     hlp_alloc = max(direct_hlp_alloc, consolidated_hlp_alloc)
@@ -297,5 +281,5 @@ def run_hlp_delta_hedge_tick(
     report["child_vaults_count"] = len(child_addrs)
     report["observed_at_ms"] = ts_ms
     report["observed_at_utc"] = obs_utc
-    _write_json_atomic(data_root / "hl_hlp_hedge" / "snapshot.json", report)
+    write_json_atomic(data_root / "hl_hlp_hedge" / "snapshot.json", report)
     return report

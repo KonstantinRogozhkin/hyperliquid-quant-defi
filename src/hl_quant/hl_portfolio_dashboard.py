@@ -10,7 +10,6 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 import html
-import json
 import math
 import os
 from pathlib import Path
@@ -22,16 +21,7 @@ from hl_quant import hl_funding_settlement_study as fss
 from hl_quant import hl_tear_sheet as ts
 from hl_quant.hl_analytics_risk import _read_parquet_cached
 from hl_quant.hl_liquidation_and_funding_alpha import cascade_bias_label
-
-
-def _read_json(path: Path) -> dict[str, Any] | None:
-    if not path.is_file():
-        return None
-    try:
-        obj = json.loads(path.read_text(encoding="utf-8"))
-        return obj if isinstance(obj, dict) else None
-    except Exception:
-        return None
+from hl_quant.common.io import read_json_safe
 
 
 def _read_parquet_records(path: Path, limit: int | None = None, *, head: bool = False) -> list[dict[str, Any]]:
@@ -151,16 +141,16 @@ def normalize_autopilot_state(
 def collect_dashboard_payload(data_root: Path) -> dict[str, Any]:
     """Collect all live JSON/Parquet outputs under ``data_root`` for dashboard rendering."""
     base = ts.collect_tear_sheet_data(data_root)
-    cross_paper_state = _read_json(data_root / "hl_cross_dex_paper" / "state.json")
-    cex_dex_paper_state = _read_json(data_root / "hl_cex_dex_paper" / "state.json")
-    stat_arb_paper_state = _read_json(data_root / "hl_stat_arb_paper" / "state.json")
-    hlp_hedge_snap = _read_json(data_root / "hl_hlp_hedge" / "snapshot.json")
+    cross_paper_state = read_json_safe(data_root / "hl_cross_dex_paper" / "state.json")
+    cex_dex_paper_state = read_json_safe(data_root / "hl_cex_dex_paper" / "state.json")
+    stat_arb_paper_state = read_json_safe(data_root / "hl_stat_arb_paper" / "state.json")
+    hlp_hedge_snap = read_json_safe(data_root / "hl_hlp_hedge" / "snapshot.json")
     paper_ticks_path = data_root / "hl_metamodel" / "ticks.parquet"
     paper_ticks_df = _read_parquet_cached(paper_ticks_path)
     paper_ticks = _read_parquet_records(paper_ticks_path, limit=720)
     paper_info = base.get("paper")
     if isinstance(paper_info, dict):
-        mm_state = _read_json(data_root / "hl_metamodel" / "state.json") or {}
+        mm_state = read_json_safe(data_root / "hl_metamodel" / "state.json") or {}
         paper_info = dict(paper_info)
         if "nav_guard_triggers" in mm_state:
             paper_info["nav_guard_triggers"] = int(mm_state.get("nav_guard_triggers", 0) or 0)
@@ -212,29 +202,29 @@ def collect_dashboard_payload(data_root: Path) -> dict[str, Any]:
     else:
         study_dir = live_study_dir
     settlement_stats = _ensure_settlement_fdr_pass(_read_parquet_records(study_dir / "stats.parquet"))
-    settlement_meta = _read_json(study_dir / "meta.json")
-    settlement_last_attempt = _read_json(study_dir / "last_attempt.json")
-    onchain_events = _read_json(data_root / "hl_onchain_events" / "latest_snapshot.json")
+    settlement_meta = read_json_safe(study_dir / "meta.json")
+    settlement_last_attempt = read_json_safe(study_dir / "last_attempt.json")
+    onchain_events = read_json_safe(data_root / "hl_onchain_events" / "latest_snapshot.json")
     cross_dex_all = _read_parquet_records(data_root / "hl_cross_dex_v2" / "opportunities.parquet", limit=15, head=True)
-    hip3_snap = _read_json(data_root / "hl_hip3_arb" / "snapshot.json")
-    hip3_paper = _read_json(data_root / "hl_hip3_paper" / "state.json")
+    hip3_snap = read_json_safe(data_root / "hl_hip3_arb" / "snapshot.json")
+    hip3_paper = read_json_safe(data_root / "hl_hip3_paper" / "state.json")
     hip3_paper_ticks = _read_parquet_records(data_root / "hl_hip3_paper" / "ticks.parquet", limit=720)
-    spot_perp_paper = _read_json(data_root / "hl_spot_perp_paper" / "state.json")
+    spot_perp_paper = read_json_safe(data_root / "hl_spot_perp_paper" / "state.json")
     spot_perp_paper_ticks = _read_parquet_records(data_root / "hl_spot_perp_paper" / "ticks.parquet", limit=720)
-    spot_perp_scan = _read_json(data_root / "hl_spot_perp_paper" / "snapshot.json") or _read_json(
+    spot_perp_scan = read_json_safe(data_root / "hl_spot_perp_paper" / "snapshot.json") or read_json_safe(
         data_root / "hl_spot_perp_arb" / "snapshot.json"
     )
     autopilot = normalize_autopilot_state(
-        _read_json(data_root / "hl_autopilot" / "state.json"),
+        read_json_safe(data_root / "hl_autopilot" / "state.json"),
         ticks_path=data_root / "hl_autopilot" / "ticks.parquet",
     )
     autopilot_ticks = _read_parquet_records(data_root / "hl_autopilot" / "ticks.parquet", limit=720)
-    boros_snap = _read_json(data_root / "hl_boros" / "snapshot.json")
-    yield_snap = _read_json(data_root / "hl_hyperevm_yield_stack" / "snapshot.json")
-    frontier_hist = _read_json(data_root / "hl_frontier_history" / "latest_summary.json")
-    circuit_breaker = _read_json(data_root / "circuit_breaker.json")
-    reconciliation = _read_json(data_root / "hl_reconciliation" / "latest.json")
-    portfolio_netting = _read_json(data_root / "hl_autopilot" / "netting_snapshot.json")
+    boros_snap = read_json_safe(data_root / "hl_boros" / "snapshot.json")
+    yield_snap = read_json_safe(data_root / "hl_hyperevm_yield_stack" / "snapshot.json")
+    frontier_hist = read_json_safe(data_root / "hl_frontier_history" / "latest_summary.json")
+    circuit_breaker = read_json_safe(data_root / "circuit_breaker.json")
+    reconciliation = read_json_safe(data_root / "hl_reconciliation" / "latest.json")
+    portfolio_netting = read_json_safe(data_root / "hl_autopilot" / "netting_snapshot.json")
 
     return {
         **base,

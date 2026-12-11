@@ -32,6 +32,8 @@ from urllib.parse import urlparse
 
 import httpx
 
+from hl_quant.common.num import as_float
+
 HYPEREVM_RPC_URL = "https://rpc.hyperliquid.xyz/evm"
 DEFAULT_HYPEREVM_RPC_CANDIDATES: tuple[str, ...] = (
     "https://rpc.hyperliquid.xyz/evm",
@@ -923,16 +925,6 @@ def read_v3_pool_price(client: httpx.Client, pool: PoolSpec, *, rpc_url: str = H
 # --------------------------------------------------------------------------- HyperCore + Cross-Layer Scans
 
 
-def _f(v: object, default: float = 0.0) -> float:
-    if isinstance(v, bool) or type(v).__name__ in ("bool", "bool_"):
-        return default
-    try:
-        x = float(v)  # type: ignore[arg-type]
-    except (TypeError, ValueError):
-        return default
-    return x if math.isfinite(x) else default
-
-
 def fetch_hypercore_markets(client: httpx.Client, *, info_url: str = HYPERCORE_INFO_URL) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
     """Fetch HyperCore perpetuals (``metaAndAssetCtxs``) and USDC spot markets (``spotMetaAndAssetCtxs``)."""
     def _post_info(req_type: str) -> Any:
@@ -957,10 +949,10 @@ def fetch_hypercore_markets(client: httpx.Client, *, info_url: str = HYPERCORE_I
         coin = str(u.get("name") or "").strip()
         if not coin:
             continue
-        mark = _f(ctx.get("markPx"))
-        mid = _f(ctx.get("midPx")) if _f(ctx.get("midPx")) > 0 else mark
-        oracle = _f(ctx.get("oraclePx")) if _f(ctx.get("oraclePx")) > 0 else mark
-        oi = _f(ctx.get("openInterest")) * mark
+        mark = as_float(ctx.get("markPx"))
+        mid = as_float(ctx.get("midPx")) if as_float(ctx.get("midPx")) > 0 else mark
+        oracle = as_float(ctx.get("oraclePx")) if as_float(ctx.get("oraclePx")) > 0 else mark
+        oi = as_float(ctx.get("openInterest")) * mark
         perps[coin] = {
             "coin": coin,
             "asset_index": idx,
@@ -968,10 +960,10 @@ def fetch_hypercore_markets(client: httpx.Client, *, info_url: str = HYPERCORE_I
             "mark_px": mark,
             "mid_px": mid,
             "oracle_px": oracle,
-            "funding_hourly": _f(ctx.get("funding")),
-            "premium": _f(ctx.get("premium")),
+            "funding_hourly": as_float(ctx.get("funding")),
+            "premium": as_float(ctx.get("premium")),
             "oi_usd": oi,
-            "day_vol_usd": _f(ctx.get("dayNtlVlm")),
+            "day_vol_usd": as_float(ctx.get("dayNtlVlm")),
         }
 
     tok_by_idx = {int(t["index"]): t for t in (s_meta.get("tokens") or [])}
@@ -988,8 +980,8 @@ def fetch_hypercore_markets(client: httpx.Client, *, info_url: str = HYPERCORE_I
         if str(t1.get("name")) != "USDC":
             continue
         sym = str(t0.get("name") or "").strip()
-        mid = _f(ctx.get("midPx")) if _f(ctx.get("midPx")) > 0 else _f(ctx.get("markPx"))
-        vol = _f(ctx.get("dayNtlVlm"))
+        mid = as_float(ctx.get("midPx")) if as_float(ctx.get("midPx")) > 0 else as_float(ctx.get("markPx"))
+        vol = as_float(ctx.get("dayNtlVlm"))
         if sym and mid > 0 and (sym not in spots or vol > spots[sym]["day_vol_usd"]):
             spots[sym] = {"token": sym, "pair": str(u.get("name")), "mid_px": mid, "day_vol_usd": vol}
     return perps, spots
@@ -1237,7 +1229,7 @@ def fetch_hl_vault_intelligence(
             if p_name == "allTime":
                 hist = (p_data or {}).get("accountValueHistory") or []
                 if hist:
-                    return _f(hist[-1][1])
+                    return as_float(hist[-1][1])
         return 0.0
 
     def _fetch_ch_stats(addr: str) -> tuple[int, float, float]:
@@ -1246,10 +1238,10 @@ def fetch_hl_vault_intelligence(
             return 0, 0.0, 0.0
         ch = cr.json() or {}
         ms = ch.get("marginSummary") or {}
-        eq = _f(ms.get("accountValue"))
-        ntl = _f(ms.get("totalNtlPos"))
-        m_used = _f(ms.get("totalMarginUsed"))
-        pos_cnt = sum(1 for a in (ch.get("assetPositions") or []) if abs(_f((a.get("position") or {}).get("szi"))) > 1e-12)
+        eq = as_float(ms.get("accountValue"))
+        ntl = as_float(ms.get("totalNtlPos"))
+        m_used = as_float(ms.get("totalMarginUsed"))
+        pos_cnt = sum(1 for a in (ch.get("assetPositions") or []) if abs(as_float((a.get("position") or {}).get("szi"))) > 1e-12)
         util = (m_used / eq * 100.0) if eq > 0 else 0.0
         return pos_cnt, ntl, util
 
@@ -1267,7 +1259,7 @@ def fetch_hl_vault_intelligence(
                 name=str(cd.get("name") or c_addr[:10]),
                 address=str(c_addr),
                 tvl_usd=round(_extract_tvl(cd), 2),
-                apr_pct=round(_f(cd.get("apr")) * 100.0, 2),
+                apr_pct=round(as_float(cd.get("apr")) * 100.0, 2),
                 open_positions_count=c_pos,
                 total_notional_usd=round(c_ntl, 2),
                 margin_utilization_pct=round(c_util, 2),
@@ -1290,7 +1282,7 @@ def fetch_hl_vault_intelligence(
             name=str(vd.get("name")),
             address=vault_address,
             tvl_usd=round(_extract_tvl(vd), 2),
-            apr_pct=round(_f(vd.get("apr")) * 100.0, 2),
+            apr_pct=round(as_float(vd.get("apr")) * 100.0, 2),
             open_positions_count=pos_cnt,
             total_notional_usd=round(ntl, 2),
             margin_utilization_pct=round(util, 2),

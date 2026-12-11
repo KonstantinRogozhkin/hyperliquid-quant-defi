@@ -247,3 +247,37 @@ def test_legacy_private_aliases_preserve_identity() -> None:
     assert instruments._atomic_write_json is write_json_atomic
     assert instrument_registry._f is as_float
     assert standards._read_json is read_json_safe
+
+
+def test_root_module_private_aliases_preserve_identity() -> None:
+    from hl_quant import (
+        hl_autopilot,
+        hl_boros_paper,
+        hl_cex_dex_paper,
+        hl_hip3_builder_arb,
+        hl_micro_alpha_paper,
+        hl_spot_perp_arb,
+        hl_spot_perp_backtest,
+        hl_stat_arb_paper,
+        paper_tracker,
+    )
+
+    for mod in (
+        hl_autopilot,
+        hl_boros_paper,
+        hl_cex_dex_paper,
+        hl_hip3_builder_arb,
+        hl_spot_perp_arb,
+        hl_stat_arb_paper,
+    ):
+        assert mod._f is as_float
+    assert hl_spot_perp_backtest._f is as_float
+    assert hl_boros_paper._opt_f is opt_finite_float
+    for mod in (hl_micro_alpha_paper, paper_tracker):
+        assert mod._f is as_float
+        assert mod._opt_f is opt_finite_float
+        # These copies short-circuit plain ``int`` (no float round-trip, no OverflowError),
+        # so they intentionally stay local and differ from ``as_int``.
+        assert mod._int_safe is not as_int
+        assert mod._int_safe(2**53 + 1) == 2**53 + 1
+        assert mod._int_safe(10**400) == 10**400

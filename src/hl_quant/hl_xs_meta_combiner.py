@@ -35,6 +35,8 @@ from hl_quant import hl_xsec_alpha_paper as xsec
 from hl_quant.hl_diagnostics_doctor import current_build_sha
 from hl_quant.instrument_registry import FactorStore
 from hl_quant.order_ledger import OrderEventType, OrderLedger, default_order_ledger_path, generate_cloid
+from hl_quant.common.io import write_json_atomic
+from hl_quant.common.num import opt_finite_float
 
 STRATEGY_ID = "xs_meta_combiner"
 
@@ -110,13 +112,6 @@ def _load_json(path: Path) -> dict[str, Any]:
         return obj if isinstance(obj, dict) else {}
     except Exception:
         return {}
-
-
-def _atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(json.dumps(payload, indent=2, default=str), encoding="utf-8")
-    tmp.replace(path)
 
 
 def _resolve_active_sleeve_specs(
@@ -212,7 +207,7 @@ def _allocate_netted_costs(
     for (sid, coin), d_usd in intent_deltas.items():
         cfg_s = cfgs[sid]
         c_ctx = ctxs.get(coin) or {}
-        imp_opt = xsec._opt_f(c_ctx.get("impact_spread_bps"))
+        imp_opt = opt_finite_float(c_ctx.get("impact_spread_bps"))
         imp_bps = imp_opt if (imp_opt is not None and imp_opt >= 0.0) else cfg_s.max_impact_spread_bps
         _, _, one_way_bps = xsec._compute_one_way_cost_bps(cfg_s, imp_bps)
         naive_cost_usd += abs(d_usd) * (one_way_bps * 1e-4)
@@ -231,7 +226,7 @@ def _allocate_netted_costs(
         per_sleeve = alloc.get("per_sleeve_fills") or {}
 
         c_ctx = ctxs.get(coin) or {}
-        imp_opt = xsec._opt_f(c_ctx.get("impact_spread_bps"))
+        imp_opt = opt_finite_float(c_ctx.get("impact_spread_bps"))
         ref_cfg = default_cfg
         for sid in per_sleeve:
             if sid in cfgs:
@@ -616,7 +611,7 @@ def run_xs_meta_combiner_tick(
             "factor_store_betas_count": len(shared_betas),
             "build_sha": current_build_sha(),
         }
-        _atomic_write_json(meta_state_path, meta_state)
+        write_json_atomic(meta_state_path, meta_state)
     return {
         "state": meta_state,
         "batch": batch_res,
