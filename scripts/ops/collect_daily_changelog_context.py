@@ -223,7 +223,9 @@ def classify_change(subject: str, files: list[str]) -> tuple[list[str], str]:
             "docs/threat-model.md",
         ):
             file_scores["safety"] += 2
-        elif path.startswith(("src/hl_quant/api/", "src/hl_quant/common/", "docker/", "scripts/ops/", ".github/")) or path in (
+        elif path.startswith(
+            ("src/hl_quant/api/", "src/hl_quant/common/", "src/hl_quant/telemetry/", "docker/", "scripts/ops/", ".github/")
+        ) or path in (
             "src/hl_quant/metrics.py",
             "src/hl_quant/scheduler.py",
             "docker-compose.dokploy.yml",
