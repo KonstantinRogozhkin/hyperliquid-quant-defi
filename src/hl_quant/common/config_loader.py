@@ -341,8 +341,8 @@ def build_promotion_policy_from_config(config_root: Path | None = None) -> Promo
 def build_yield_target_config_from_config(config_root: Path | None = None) -> YieldTargetConfig:
     """Build :class:`YieldTargetConfig` from ``config/strategies/unified_portfolio.yaml``."""
     doc = load_strategy_config("unified_portfolio", config_root=config_root)
-    opt_sec = doc.get("optimizer") if isinstance(doc.get("optimizer"), Mapping) else {}
-    yt_sec = doc.get("yield_target") if isinstance(doc.get("yield_target"), Mapping) else {}
+    opt_sec = opt_raw if isinstance(opt_raw := doc.get("optimizer"), Mapping) else {}
+    yt_sec = yt_raw if isinstance(yt_raw := doc.get("yield_target"), Mapping) else {}
     d = YieldTargetConfig()
     return YieldTargetConfig(
         target_net_apy_pct=_req_float(yt_sec, "target_net_apy_pct", d.target_net_apy_pct),

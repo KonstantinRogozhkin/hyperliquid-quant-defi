@@ -21,7 +21,10 @@ from dataclasses import dataclass
 import json
 import math
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    import pandas as pd
 
 from hl_quant.common.num import as_float
 
@@ -153,6 +156,16 @@ def _median_positive_diff_hours(ts_ms: Sequence[float]) -> tuple[float, float]:
     return max(1.0 / 60.0, min(168.0, med_ms / 3_600_000.0)), span_h
 
 
+def _to_numeric_series(values: Any) -> pd.Series:
+    """``pd.to_numeric(values, errors="coerce")`` narrowed to ``Series`` (inputs are DataFrame columns)."""
+    import pandas as pd
+
+    out = pd.to_numeric(values, errors="coerce")
+    if not isinstance(out, pd.Series):
+        out = pd.Series(out)
+    return out
+
+
 def _read_state_json_mapping(path: Path) -> dict[str, Any] | None:
     if not path.is_file():
         return None
@@ -208,7 +221,7 @@ def extract_ticks_parquet_sharpe_stats(
             ts_col = next((c for c in ("ts_ms", "tick_ms", "timestamp_ms") if c in work.columns), None)
             if ts_col is not None:
                 try:
-                    ts_num = pd.to_numeric(work[ts_col], errors="coerce")
+                    ts_num = _to_numeric_series(work[ts_col])
                     valid_ts = ts_num.notna()
                     if valid_ts.any():
                         work = work.loc[valid_ts].copy()
@@ -243,13 +256,13 @@ def extract_ticks_parquet_sharpe_stats(
                             epoch_truncated = True
                             epoch_cur_hash = cur_cfg_h
                             if ts_col is not None and ts_col in work.columns:
-                                ts_ep = pd.to_numeric(work[ts_col], errors="coerce").dropna()
+                                ts_ep = _to_numeric_series(work[ts_col]).dropna()
                                 if len(ts_ep) >= 1 and _is_finite_number(ts_ep.iloc[0]):
                                     epoch_start_ts_ms = float(ts_ep.iloc[0])
                             for eq_c in ("equity_usd", "net_equity_usd"):
                                 if eq_c in work.columns:
-                                    eq_ep = pd.to_numeric(work[eq_c], errors="coerce").dropna()
-                                    eq_ep = eq_ep[eq_ep > 0.0]
+                                    eq_ep = _to_numeric_series(work[eq_c]).dropna()
+                                    eq_ep = eq_ep.loc[eq_ep > 0.0]
                                     if len(eq_ep) >= 1 and _is_finite_number(eq_ep.iloc[0]):
                                         epoch_start_eq = float(eq_ep.iloc[0])
                                         break
@@ -257,14 +270,14 @@ def extract_ticks_parquet_sharpe_stats(
             for val_col in ("share_price_net", "net_share_price", "share_price", "equity_usd", "net_equity_usd"):
                 if val_col not in work.columns:
                     continue
-                vals_s = pd.to_numeric(work[val_col], errors="coerce")
+                vals_s = _to_numeric_series(work[val_col])
                 valid_mask = vals_s.notna() & (vals_s > 0.0)
                 if int(valid_mask.sum()) < 2:
                     continue
                 sub = work.loc[valid_mask].tail(eff_max + 1)
-                vals = [float(v) for v in pd.to_numeric(sub[val_col], errors="coerce").tolist() if _is_finite_number(v) and float(v) > 0.0]
+                vals = [float(v) for v in _to_numeric_series(sub[val_col]).tolist() if _is_finite_number(v) and float(v) > 0.0]
                 ts_list = (
-                    [float(t) for t in pd.to_numeric(sub[ts_col], errors="coerce").tolist() if _is_finite_number(t)]
+                    [float(t) for t in _to_numeric_series(sub[ts_col]).tolist() if _is_finite_number(t)]
                     if ts_col is not None and ts_col in sub.columns
                     else []
                 )
@@ -309,7 +322,7 @@ def extract_ticks_parquet_sharpe_stats(
                     None,
                 )
                 if ts_tc is not None:
-                    ts_tv = pd.to_numeric(tdf[ts_tc], errors="coerce")
+                    ts_tv = _to_numeric_series(tdf[ts_tc])
                     tdf = tdf.loc[ts_tv.notna() & (ts_tv >= epoch_start_ts_ms)]
                 else:
                     tdf = None
@@ -326,7 +339,7 @@ def extract_ticks_parquet_sharpe_stats(
                 ("net_return_bps", 1e-4),
             ):
                 if rcol in tdf.columns:
-                    raw_s = pd.to_numeric(tdf[rcol], errors="coerce").dropna().tail(eff_max).tolist()
+                    raw_s = _to_numeric_series(tdf[rcol]).dropna().tail(eff_max).tolist()
                     t_rets = [float(v) * scale for v in raw_s if _is_finite_number(v)]
                     if len(t_rets) >= eff_min:
                         break
@@ -342,8 +355,8 @@ def extract_ticks_parquet_sharpe_stats(
                         base_cap = as_float(state_doc.get("equity_usd"), 0.0)
                     ntl_col = next((c for c in ("notional_usd", "entry_notional_usd", "capital_usd") if c in tdf.columns), None)
                     sub_t = tdf.tail(eff_max)
-                    pnls = pd.to_numeric(sub_t[pnl_col], errors="coerce").tolist()
-                    ntls = pd.to_numeric(sub_t[ntl_col], errors="coerce").tolist() if ntl_col else [base_cap] * len(pnls)
+                    pnls = _to_numeric_series(sub_t[pnl_col]).tolist()
+                    ntls = _to_numeric_series(sub_t[ntl_col]).tolist() if ntl_col else [base_cap] * len(pnls)
                     cand_r: list[float] = []
                     for p_v, d_v in zip(pnls, ntls, strict=True):
                         denom = float(d_v) if (_is_finite_number(d_v) and float(d_v) > 0.0) else base_cap
@@ -355,7 +368,7 @@ def extract_ticks_parquet_sharpe_stats(
                 ts_c = next((c for c in ("ts_ms", "close_ts_ms", "exit_ts_ms", "timestamp_ms") if c in tdf.columns), None)
                 dt_h = 24.0
                 if ts_c is not None:
-                    ts_vals = pd.to_numeric(tdf[ts_c], errors="coerce").dropna().tail(eff_max).tolist()
+                    ts_vals = _to_numeric_series(tdf[ts_c]).dropna().tail(eff_max).tolist()
                     dt_h, _ = _median_positive_diff_hours(sorted(float(v) for v in ts_vals if _is_finite_number(v)))
                 sharpe = _compute_annualized_sharpe_from_returns(
                     t_rets,

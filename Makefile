@@ -1,12 +1,16 @@
-.PHONY: lint test test-invariants test-v2 check-api-types api frontend-dev frontend-test frontend-build docker-up dashboard scan-hip3 scan-spot-perp run-autopilot scan-boros scan-evm bench-mm
+.PHONY: lint typecheck test test-invariants test-v2 check-api-types api frontend-dev frontend-test frontend-build docker-up dashboard scan-hip3 scan-spot-perp run-autopilot scan-boros scan-evm bench-mm
 
 PYTHON := .venv/bin/python
 PYTEST := .venv/bin/pytest
 RUFF := .venv/bin/ruff
+PYRIGHT := .venv/bin/pyright
 UVICORN := .venv/bin/uvicorn
 
 lint:
 	$(RUFF) check src scripts tests
+
+typecheck:
+	$(PYRIGHT)
 
 test:
 	$(PYTEST) -q

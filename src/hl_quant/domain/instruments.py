@@ -725,11 +725,12 @@ class InstrumentRegistry:
         pol = policy or self._default_policy
         count = 0
         for item in markets:
-            if isinstance(item, Mapping):
-                get_v = item.get
-            else:
-                def get_v(key: str, default: Any = None, _obj: Any = item) -> Any:
-                    return getattr(_obj, key, default)
+            mapping_item = item if isinstance(item, Mapping) else None
+
+            def get_v(
+                key: str, default: Any = None, _m: Mapping[str, Any] | None = mapping_item, _obj: Any = item
+            ) -> Any:
+                return _m.get(key, default) if _m is not None else getattr(_obj, key, default)
 
             raw_sym = str(get_v("full_symbol") or get_v("symbol") or "").strip()
             dex_raw = str(get_v("dex") or "").strip().lower()
