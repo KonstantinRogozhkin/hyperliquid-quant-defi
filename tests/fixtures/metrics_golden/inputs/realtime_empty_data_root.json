@@ -1,0 +1,6 @@
+{
+  "api_http_metrics": "not-a-dict",
+  "data_root_files": {},
+  "description": "render_realtime_v2_metrics(None, data_root=<пустой каталог>): все v2-артефакты отсутствуют.",
+  "entrypoint": "render_realtime_v2_metrics"
+}

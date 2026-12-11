@@ -1,0 +1,290 @@
+# HELP hl_build_info Build metadata for hl-backend
+# TYPE hl_build_info gauge
+hl_build_info{service="hl-backend",sha="dev"} 1
+# HELP hl_worker_build_info Build metadata for hl-worker plane
+# TYPE hl_worker_build_info gauge
+hl_worker_build_info{plane="all",sha="dev"} 1
+# HELP hl_worker_up 1 if hl-worker heartbeat <= 300s
+# TYPE hl_worker_up gauge
+hl_worker_up 0
+# HELP hl_worker_plane_up 1 if hl-worker plane heartbeat <= 300s
+# TYPE hl_worker_plane_up gauge
+hl_worker_plane_up{plane="all"} 0
+# HELP hl_worker_telegram_enabled 1 if worker Telegram alerts enabled
+# TYPE hl_worker_telegram_enabled gauge
+hl_worker_telegram_enabled 0
+# HELP hl_worker_testnet_execution_enabled 1 if live Testnet ALO execution enabled in worker
+# TYPE hl_worker_testnet_execution_enabled gauge
+hl_worker_testnet_execution_enabled 1
+# HELP hl_worker_jobs_configured Configured scheduled worker jobs
+# TYPE hl_worker_jobs_configured gauge
+hl_worker_jobs_configured 1
+# HELP hl_scheduler_flock_skips_total Cumulative scheduler job skips caused by busy cross-process flock locks
+# TYPE hl_scheduler_flock_skips_total counter
+hl_scheduler_flock_skips_total 0
+# HELP hl_worker_jobs_healthy_ratio Fraction of enabled worker jobs not in failed or interrupted state
+# TYPE hl_worker_jobs_healthy_ratio gauge
+hl_worker_jobs_healthy_ratio 1
+# HELP hl_worker_job_enabled 1 if job is enabled
+# TYPE hl_worker_job_enabled gauge
+hl_worker_job_enabled{worker_job="testnet_risk_probe"} 1
+# HELP hl_worker_job_ok 1 if job last state is ok
+# TYPE hl_worker_job_ok gauge
+hl_worker_job_ok{worker_job="testnet_risk_probe"} 0
+# HELP hl_worker_job_failed 1 if job last state is failed
+# TYPE hl_worker_job_failed gauge
+hl_worker_job_failed{worker_job="testnet_risk_probe"} 0
+# HELP hl_worker_job_interrupted 1 if job last state is interrupted
+# TYPE hl_worker_job_interrupted gauge
+hl_worker_job_interrupted{worker_job="testnet_risk_probe"} 0
+# HELP hl_testnet_equity_usd Live Testnet Unified Account equity USD
+# TYPE hl_testnet_equity_usd gauge
+hl_testnet_equity_usd 1040
+# HELP hl_testnet_net_pnl_usd Net attributed Testnet PnL USD
+# TYPE hl_testnet_net_pnl_usd gauge
+hl_testnet_net_pnl_usd 40
+# HELP hl_testnet_liq_warnings Active liquidation warnings
+# TYPE hl_testnet_liq_warnings gauge
+hl_testnet_liq_warnings 0
+# HELP hl_testnet_adl_warnings Active ADL rank warnings
+# TYPE hl_testnet_adl_warnings gauge
+hl_testnet_adl_warnings 0
+# HELP hl_testnet_hwm_usd Testnet equity high-water mark USD
+# TYPE hl_testnet_hwm_usd gauge
+hl_testnet_hwm_usd 1050
+# HELP hl_testnet_last_cycle_ok 1 if latest Testnet rebalance cycle succeeded
+# TYPE hl_testnet_last_cycle_ok gauge
+hl_testnet_last_cycle_ok 1
+# HELP hl_testnet_last_cycle_placed ALO orders placed in latest cycle
+# TYPE hl_testnet_last_cycle_placed gauge
+hl_testnet_last_cycle_placed 1
+# HELP hl_testnet_last_cycle_skipped_unquoted Unquoted Testnet coins skipped in latest cycle
+# TYPE hl_testnet_last_cycle_skipped_unquoted gauge
+hl_testnet_last_cycle_skipped_unquoted 0
+# HELP hl_testnet_live_equity_usd Live Testnet equity USD from 15m risk probe
+# TYPE hl_testnet_live_equity_usd gauge
+hl_testnet_live_equity_usd 1040
+# HELP hl_testnet_drawdown_pct Live Testnet drawdown below equity HWM, percent
+# TYPE hl_testnet_drawdown_pct gauge
+hl_testnet_drawdown_pct 0.5
+# HELP hl_testnet_gross_leverage Live Testnet gross notional / equity
+# TYPE hl_testnet_gross_leverage gauge
+hl_testnet_gross_leverage 0
+# HELP hl_testnet_risk_observed_ts_seconds Unix time of the latest Testnet risk probe
+# TYPE hl_testnet_risk_observed_ts_seconds gauge
+hl_testnet_risk_observed_ts_seconds 1795806081.453
+# HELP hl_reconciliation_ok 1 if local ledger matches exchange clearinghouse within tolerance else 0
+# TYPE hl_reconciliation_ok gauge
+hl_reconciliation_ok 1
+# HELP hl_reconciliation_drift_usd Total absolute position drift USD vs exchange
+# TYPE hl_reconciliation_drift_usd gauge
+hl_reconciliation_drift_usd 0
+# HELP hl_metamodel_paper_equity_usd Metamodel observation paper equity USD (5 bps)
+# TYPE hl_metamodel_paper_equity_usd gauge
+hl_metamodel_paper_equity_usd 101000
+# HELP hl_metamodel_paper_active_positions Active metamodel paper positions
+# TYPE hl_metamodel_paper_active_positions gauge
+hl_metamodel_paper_active_positions 2
+# HELP hl_hlp_tvl_usd HLP Vault TVL USD
+# TYPE hl_hlp_tvl_usd gauge
+hl_hlp_tvl_usd 100000000
+# HELP hl_global_circuit_breaker_tripped 1 if Global Emergency Circuit Breaker is tripped, 0 otherwise
+# TYPE hl_global_circuit_breaker_tripped gauge
+hl_global_circuit_breaker_tripped 0
+# HELP hl_autopilot_gross_equity_usd Neutral Autopilot master gross equity USD
+# TYPE hl_autopilot_gross_equity_usd gauge
+hl_autopilot_gross_equity_usd 260000
+# HELP hl_autopilot_nav_guard_triggers_total Neutral Autopilot bounded NAV guard triggers
+# TYPE hl_autopilot_nav_guard_triggers_total counter
+hl_autopilot_nav_guard_triggers_total 0
+# HELP hl_autopilot_liquidity_t0_pct Autopilot T+0 instant liquidity share (% of gross equity)
+# TYPE hl_autopilot_liquidity_t0_pct gauge
+hl_autopilot_liquidity_t0_pct 0
+# HELP hl_autopilot_liquidity_t4d_pct Autopilot T+4d locked liquidity share (% of gross equity)
+# TYPE hl_autopilot_liquidity_t4d_pct gauge
+hl_autopilot_liquidity_t4d_pct 0
+# HELP hl_strategy_status_ok 1 if strategy is healthy, 0 on kill-switch/guard
+# TYPE hl_strategy_status_ok gauge
+hl_strategy_status_ok{strategy="neutral_autopilot",category="Master Vault",mode="paper"} 1
+hl_strategy_status_ok{strategy="metamodel_5bps",category="Observation",mode="paper"} 1
+hl_strategy_status_ok{strategy="testnet_alo_live",category="Live Testnet",mode="testnet"} 1
+hl_strategy_status_ok{strategy="hlp_benchmark",category="Benchmark",mode="mainnet"} 1
+hl_strategy_status_ok{strategy="crisis_cta",category="Directional CTA",mode="paper"} 1
+# HELP hl_strategy_equity_usd Current strategy equity USD
+# TYPE hl_strategy_equity_usd gauge
+hl_strategy_equity_usd{strategy="neutral_autopilot",category="Master Vault",mode="paper"} 260000
+hl_strategy_equity_usd{strategy="metamodel_5bps",category="Observation",mode="paper"} 101000
+hl_strategy_equity_usd{strategy="testnet_alo_live",category="Live Testnet",mode="testnet"} 1040
+hl_strategy_equity_usd{strategy="hlp_benchmark",category="Benchmark",mode="mainnet"} 100000000
+hl_strategy_equity_usd{strategy="crisis_cta",category="Directional CTA",mode="paper"} 15
+# HELP hl_strategy_starting_capital_usd Initial strategy capital USD
+# TYPE hl_strategy_starting_capital_usd gauge
+hl_strategy_starting_capital_usd{strategy="neutral_autopilot",category="Master Vault",mode="paper"} 250000
+hl_strategy_starting_capital_usd{strategy="metamodel_5bps",category="Observation",mode="paper"} 100000
+hl_strategy_starting_capital_usd{strategy="testnet_alo_live",category="Live Testnet",mode="testnet"} 1000
+hl_strategy_starting_capital_usd{strategy="hlp_benchmark",category="Benchmark",mode="mainnet"} 100000000
+hl_strategy_starting_capital_usd{strategy="crisis_cta",category="Directional CTA",mode="paper"} 15
+# HELP hl_strategy_return_pct Cumulative gross return %
+# TYPE hl_strategy_return_pct gauge
+hl_strategy_return_pct{strategy="neutral_autopilot",category="Master Vault",mode="paper"} 0
+hl_strategy_return_pct{strategy="metamodel_5bps",category="Observation",mode="paper"} 0
+hl_strategy_return_pct{strategy="testnet_alo_live",category="Live Testnet",mode="testnet"} 4
+hl_strategy_return_pct{strategy="hlp_benchmark",category="Benchmark",mode="mainnet"} 0
+hl_strategy_return_pct{strategy="crisis_cta",category="Directional CTA",mode="paper"} 0
+# HELP hl_strategy_net_return_pct Cumulative net HWM return %
+# TYPE hl_strategy_net_return_pct gauge
+hl_strategy_net_return_pct{strategy="neutral_autopilot",category="Master Vault",mode="paper"} 0
+hl_strategy_net_return_pct{strategy="metamodel_5bps",category="Observation",mode="paper"} 0
+hl_strategy_net_return_pct{strategy="testnet_alo_live",category="Live Testnet",mode="testnet"} 4
+hl_strategy_net_return_pct{strategy="hlp_benchmark",category="Benchmark",mode="mainnet"} 0
+hl_strategy_net_return_pct{strategy="crisis_cta",category="Directional CTA",mode="paper"} 0
+# HELP hl_strategy_net_pnl_usd Cumulative net PnL USD
+# TYPE hl_strategy_net_pnl_usd gauge
+hl_strategy_net_pnl_usd{strategy="neutral_autopilot",category="Master Vault",mode="paper"} 10000
+hl_strategy_net_pnl_usd{strategy="metamodel_5bps",category="Observation",mode="paper"} 1000
+hl_strategy_net_pnl_usd{strategy="testnet_alo_live",category="Live Testnet",mode="testnet"} 40
+hl_strategy_net_pnl_usd{strategy="hlp_benchmark",category="Benchmark",mode="mainnet"} 0
+hl_strategy_net_pnl_usd{strategy="crisis_cta",category="Directional CTA",mode="paper"} 15
+# HELP hl_strategy_funding_pnl_usd Cumulative funding / yield PnL USD
+# TYPE hl_strategy_funding_pnl_usd gauge
+hl_strategy_funding_pnl_usd{strategy="neutral_autopilot",category="Master Vault",mode="paper"} 0
+hl_strategy_funding_pnl_usd{strategy="metamodel_5bps",category="Observation",mode="paper"} 0
+hl_strategy_funding_pnl_usd{strategy="testnet_alo_live",category="Live Testnet",mode="testnet"} 0
+hl_strategy_funding_pnl_usd{strategy="hlp_benchmark",category="Benchmark",mode="mainnet"} 0
+hl_strategy_funding_pnl_usd{strategy="crisis_cta",category="Directional CTA",mode="paper"} 0
+# HELP hl_strategy_costs_usd Cumulative trading fees and slippage USD
+# TYPE hl_strategy_costs_usd gauge
+hl_strategy_costs_usd{strategy="neutral_autopilot",category="Master Vault",mode="paper"} 0
+hl_strategy_costs_usd{strategy="metamodel_5bps",category="Observation",mode="paper"} 0
+hl_strategy_costs_usd{strategy="testnet_alo_live",category="Live Testnet",mode="testnet"} 0
+hl_strategy_costs_usd{strategy="hlp_benchmark",category="Benchmark",mode="mainnet"} 0
+hl_strategy_costs_usd{strategy="crisis_cta",category="Directional CTA",mode="paper"} 0
+# HELP hl_strategy_live_apr_pct Live weighted portfolio carry/yield APR %
+# TYPE hl_strategy_live_apr_pct gauge
+hl_strategy_live_apr_pct{strategy="neutral_autopilot",category="Master Vault",mode="paper"} 0
+hl_strategy_live_apr_pct{strategy="metamodel_5bps",category="Observation",mode="paper"} 0
+hl_strategy_live_apr_pct{strategy="testnet_alo_live",category="Live Testnet",mode="testnet"} 0
+hl_strategy_live_apr_pct{strategy="hlp_benchmark",category="Benchmark",mode="mainnet"} 0
+hl_strategy_live_apr_pct{strategy="crisis_cta",category="Directional CTA",mode="paper"} 0
+# HELP hl_strategy_open_positions Currently open positions or pairs
+# TYPE hl_strategy_open_positions gauge
+hl_strategy_open_positions{strategy="neutral_autopilot",category="Master Vault",mode="paper"} 0
+hl_strategy_open_positions{strategy="metamodel_5bps",category="Observation",mode="paper"} 2
+hl_strategy_open_positions{strategy="testnet_alo_live",category="Live Testnet",mode="testnet"} 0
+hl_strategy_open_positions{strategy="hlp_benchmark",category="Benchmark",mode="mainnet"} 1
+hl_strategy_open_positions{strategy="crisis_cta",category="Directional CTA",mode="paper"} 0
+# HELP hl_strategy_leverage Current gross leverage multiple
+# TYPE hl_strategy_leverage gauge
+hl_strategy_leverage{strategy="neutral_autopilot",category="Master Vault",mode="paper"} 0
+hl_strategy_leverage{strategy="metamodel_5bps",category="Observation",mode="paper"} 0.8
+hl_strategy_leverage{strategy="testnet_alo_live",category="Live Testnet",mode="testnet"} 0
+hl_strategy_leverage{strategy="hlp_benchmark",category="Benchmark",mode="mainnet"} 1
+hl_strategy_leverage{strategy="crisis_cta",category="Directional CTA",mode="paper"} 0
+# HELP hl_strategy_max_dd_pct Maximum historical drawdown %
+# TYPE hl_strategy_max_dd_pct gauge
+hl_strategy_max_dd_pct{strategy="neutral_autopilot",category="Master Vault",mode="paper"} 0
+hl_strategy_max_dd_pct{strategy="metamodel_5bps",category="Observation",mode="paper"} 0
+hl_strategy_max_dd_pct{strategy="testnet_alo_live",category="Live Testnet",mode="testnet"} 0.5
+hl_strategy_max_dd_pct{strategy="hlp_benchmark",category="Benchmark",mode="mainnet"} 0
+hl_strategy_max_dd_pct{strategy="crisis_cta",category="Directional CTA",mode="paper"} 0
+# HELP hl_strategy_share_price Normalized NAV share price ($1.00 inception)
+# TYPE hl_strategy_share_price gauge
+hl_strategy_share_price{strategy="neutral_autopilot",category="Master Vault",mode="paper"} 1.04
+hl_strategy_share_price{strategy="metamodel_5bps",category="Observation",mode="paper"} 1.01
+hl_strategy_share_price{strategy="testnet_alo_live",category="Live Testnet",mode="testnet"} 1.04
+hl_strategy_share_price{strategy="hlp_benchmark",category="Benchmark",mode="mainnet"} 1
+hl_strategy_share_price{strategy="crisis_cta",category="Directional CTA",mode="paper"} 1
+# HELP hl_strategy_current_dd_pct Current drawdown below the running share-price peak % (0 at a high-water mark)
+# TYPE hl_strategy_current_dd_pct gauge
+hl_strategy_current_dd_pct{strategy="testnet_alo_live",category="Live Testnet",mode="testnet"} 0.5
+# HELP hl_desk_total_paper_equity_usd Sum of standalone paper sleeve equities USD (excludes Master Vault wrapper)
+# TYPE hl_desk_total_paper_equity_usd gauge
+hl_desk_total_paper_equity_usd 101000
+# HELP hl_desk_total_open_positions Total open positions across core portfolio strategies (excludes 0%-weight experiments)
+# TYPE hl_desk_total_open_positions gauge
+hl_desk_total_open_positions 2
+# HELP hl_desk_experimental_open_positions Total open positions across experimental / sandbox strategies (metamodel, testnet, mm_paper_queue)
+# TYPE hl_desk_experimental_open_positions gauge
+hl_desk_experimental_open_positions 0
+# HELP hl_desk_nav_guard_active 1 if any desk strategy ledger currently has Bounded NAV Sanity Guard active
+# TYPE hl_desk_nav_guard_active gauge
+hl_desk_nav_guard_active 0
+# HELP hl_desk_nav_guard_triggers_total Total Bounded NAV Sanity Guard triggers across desk ledgers
+# TYPE hl_desk_nav_guard_triggers_total counter
+hl_desk_nav_guard_triggers_total 0
+# HELP hl_micro_alpha_avg_pre_slip_bps Micro-alpha :00 settlement average pre-settlement slippage bps
+# TYPE hl_micro_alpha_avg_pre_slip_bps gauge
+hl_micro_alpha_avg_pre_slip_bps 2
+# HELP hl_micro_alpha_avg_net_capture_bps Micro-alpha :00 settlement net capture bps
+# TYPE hl_micro_alpha_avg_net_capture_bps gauge
+hl_micro_alpha_avg_net_capture_bps{horizon="1m"} 2
+hl_micro_alpha_avg_net_capture_bps{horizon="5m"} 4
+# HELP hl_exec_order_ack_latency_p95_ms Order acknowledgement p95 latency ms
+# TYPE hl_exec_order_ack_latency_p95_ms gauge
+hl_exec_order_ack_latency_p95_ms{venue="hl_testnet"} 15
+# HELP hl_hyperevm_rpc_latency_p95_ms HyperEVM RPC p95 latency ms
+# TYPE hl_hyperevm_rpc_latency_p95_ms gauge
+hl_hyperevm_rpc_latency_p95_ms 55
+# HELP hl_anomaly_invariants_failed_total Count of failed quantitative system invariants (INV-01..INV-12) by severity
+# TYPE hl_anomaly_invariants_failed_total gauge
+hl_anomaly_invariants_failed_total{severity="critical"} 1
+hl_anomaly_invariants_failed_total{severity="warning"} 2
+# HELP hl_autopilot_max_sleeve_nav_move_24h_pct Maximum 24h sleeve NAV percentage move used to gate Autopilot target-jump churn alerts
+# TYPE hl_autopilot_max_sleeve_nav_move_24h_pct gauge
+hl_autopilot_max_sleeve_nav_move_24h_pct 0
+# HELP hl_autopilot_unattributed_pnl_threshold_usd Dynamic Doctor INV-01 tolerance threshold (0.02 * |gross_sleeve_pnl| + $5) for Autopilot unattributed PnL USD
+# TYPE hl_autopilot_unattributed_pnl_threshold_usd gauge
+hl_autopilot_unattributed_pnl_threshold_usd 205
+# HELP hl_quant_paper_vs_live_shortfall_bps Paper-vs-Live implementation shortfall gap in bps (signed; alert on abs > 15 bps)
+# TYPE hl_quant_paper_vs_live_shortfall_bps gauge
+hl_quant_paper_vs_live_shortfall_bps -0.5
+# HELP hl_quant_execution_signal_to_ack_ms Execution signal-to-exchange-ACK latency in milliseconds (p50, p95, latest)
+# TYPE hl_quant_execution_signal_to_ack_ms gauge
+hl_quant_execution_signal_to_ack_ms{stat="p50"} 15
+hl_quant_execution_signal_to_ack_ms{stat="p95"} 15
+hl_quant_execution_signal_to_ack_ms{stat="latest"} 15
+# HELP hl_quant_alo_reject_cancel_ratio Ratio [0, 1] of rejected ALO post-only orders across execution telemetry (excludes routine MM quote cancels)
+# TYPE hl_quant_alo_reject_cancel_ratio gauge
+hl_quant_alo_reject_cancel_ratio 0
+# HELP hl_quant_mm_quote_cancel_ratio Ratio [0, 1] of routine MM quote cancellations/refreshes across execution telemetry
+# TYPE hl_quant_mm_quote_cancel_ratio gauge
+hl_quant_mm_quote_cancel_ratio 0
+# HELP hl_quant_unified_portfolio_promotion_ready 1 if unified portfolio shadow promotion_gate.eligible_for_cutover is true else 0
+# TYPE hl_quant_unified_portfolio_promotion_ready gauge
+hl_quant_unified_portfolio_promotion_ready 0
+# HELP hl_rl_ensemble_active_components Number of active orthogonal RL alpha components in xsec_alpha_paper (target 4)
+# TYPE hl_rl_ensemble_active_components gauge
+hl_rl_ensemble_active_components 0
+# HELP hl_rl_ensemble_internal_netting_pct Internal cross-component netting efficiency (%) inside the 4-champion RL alpha ensemble
+# TYPE hl_rl_ensemble_internal_netting_pct gauge
+hl_rl_ensemble_internal_netting_pct 0
+# HELP hl_rl_ensemble_coins_active Number of active coin positions held by the RL alpha ensemble sleeve
+# TYPE hl_rl_ensemble_coins_active gauge
+hl_rl_ensemble_coins_active 0
+# HELP hl_promoted_alpha_pool_models_count Total verified participant neutral alpha models registered in the promoted alpha pool
+# TYPE hl_promoted_alpha_pool_models_count gauge
+hl_promoted_alpha_pool_models_count 0
+# HELP hl_promoted_alpha_pool_active_models Number of active non-quarantined promoted alpha models contributing live signals
+# TYPE hl_promoted_alpha_pool_active_models gauge
+hl_promoted_alpha_pool_active_models 0
+# HELP hl_promoted_alpha_pool_quarantined_models Number of promoted alpha models currently quarantined by live drawdown/Sharpe/beta guards
+# TYPE hl_promoted_alpha_pool_quarantined_models gauge
+hl_promoted_alpha_pool_quarantined_models 0
+# HELP hl_promoted_alpha_pool_internal_netting_pct Internal cross-model netting efficiency (%) inside the promoted neutral alpha pool
+# TYPE hl_promoted_alpha_pool_internal_netting_pct gauge
+hl_promoted_alpha_pool_internal_netting_pct 0
+# HELP hl_promoted_alpha_pool_graduation_stage Autopilot graduation stage of promoted_alpha_pool_paper (0=shadow, 1=sandbox, 2=core)
+# TYPE hl_promoted_alpha_pool_graduation_stage gauge
+hl_promoted_alpha_pool_graduation_stage 0
+# HELP hl_promoted_alpha_pool_autopilot_cap_pct Effective Autopilot capital allocation cap (%) unlocked for promoted_alpha_pool_paper
+# TYPE hl_promoted_alpha_pool_autopilot_cap_pct gauge
+hl_promoted_alpha_pool_autopilot_cap_pct 0
+# HELP hl_mm_fresh_calibrated_coins Count of freshly calibrated non-toxic MM coins in hl_mm_universe.json
+# TYPE hl_mm_fresh_calibrated_coins gauge
+hl_mm_fresh_calibrated_coins 0
+# HELP hl_autopilot_idle_capital_weight Fraction of Autopilot NAV sitting in trading sleeves with zero active deployment
+# TYPE hl_autopilot_idle_capital_weight gauge
+hl_autopilot_idle_capital_weight 0
+# HELP hl_order_ledger_db_size_mb Current SQLite OrderLedger database file size in megabytes
+# TYPE hl_order_ledger_db_size_mb gauge
+hl_order_ledger_db_size_mb 0

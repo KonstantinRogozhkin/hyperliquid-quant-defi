@@ -1,0 +1,126 @@
+{
+  "description": "Kill-switch flatten с HWM re-anchor, include_v2_architecture=False, план без heartbeat, fallback-ветки SLO.",
+  "diagnostics": {
+    "ack_latency_p95_ms": {
+      "hl_testnet": 15.0
+    }
+  },
+  "entrypoint": "render_prometheus_metrics",
+  "include_v2_architecture": false,
+  "now_utc": "2026-11-27T14:00:30+00:00",
+  "overview": {
+    "active_anomalies": [
+      {
+        "severity": "Critical"
+      },
+      {
+        "severity": "warning"
+      },
+      {
+        "severity": "warning"
+      },
+      "x"
+    ],
+    "attribution": {
+      "account_return_pct": 4.0,
+      "equity_usd": 1040.0,
+      "net_attributed_pnl_usd": 40.0,
+      "testnet_return_pct": null,
+      "tracking_error_components_bps": {
+        "fees": -1.0,
+        "funding": 0.5
+      }
+    },
+    "autopilot": {
+      "cta_state": {
+        "cum_pnl_usd": 15.0
+      },
+      "gross_equity_usd": 260000.0,
+      "sleeve_allocations_usd": {
+        "crisis_cta": 0.0,
+        "metamodel_paper": 2.0
+      },
+      "sleeves": [],
+      "starting_capital_usd": 250000.0
+    },
+    "frontier_history": {
+      "best_yield_strategy": "x"
+    },
+    "hyperevm_defi": {
+      "rpc_latency_p95_ms": 55.0
+    },
+    "liq_funding": {
+      "funding_micro": [
+        {
+          "net_capture_1m_bps": 2.0,
+          "net_capture_5m_bps": null,
+          "pre_slip_bps": 1.0
+        },
+        {
+          "avg_pre_5m_bps": 3.0,
+          "net_capture_5m_bps": 4.0
+        },
+        "x"
+      ]
+    },
+    "micro_alpha_paper": {
+      "avg_pre_slip_bps": 2.0
+    },
+    "onchain_events": {
+      "hlp_tvl_usd": 100000000.0
+    },
+    "paper": {
+      "active_positions": 2,
+      "equity_usd": 101000.0
+    },
+    "paper_positions": [
+      {
+        "cex_legs": {
+          "binance": -0.2,
+          "okx": 0.1
+        },
+        "hl_weight": 0.3
+      },
+      {
+        "cex_weight": 0.1,
+        "hl_weight": -0.1
+      }
+    ],
+    "testnet_audit_recent": [
+      {
+        "derisk_mode": "flatten",
+        "high_water_mark_usd": 1100.0,
+        "placed_count": 1,
+        "status": "kill_switch_triggered",
+        "ts_ms": 1795806000000,
+        "violations": [
+          "drawdown"
+        ]
+      }
+    ],
+    "testnet_risk": {
+      "drawdown_pct": 0.5,
+      "equity_usd": 1040.0,
+      "gross_leverage": 0.0,
+      "high_water_mark_usd": 1050.0,
+      "hwm_reanchored_at_ms": 0,
+      "observed_at_ms": 1795806081453,
+      "unmanaged_orphan_positions": 0
+    },
+    "unified_portfolio_shadow": {
+      "promotion_gate": {
+        "eligible_for_cutover": false
+      }
+    },
+    "worker_status": {
+      "jobs": [
+        {
+          "enabled": true,
+          "name": "testnet_risk_probe"
+        }
+      ],
+      "plane": "",
+      "testnet_execution_enabled": true
+    }
+  }
+}

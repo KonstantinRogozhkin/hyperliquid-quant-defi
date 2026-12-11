@@ -1,0 +1,4 @@
+{
+  "description": "render_realtime_v2_metrics(None) без data_root: v2-гейджи с безопасными нулями.",
+  "entrypoint": "render_realtime_v2_metrics"
+}

@@ -1,0 +1,246 @@
+{
+  "api_http_metrics": {
+    "requests_total": 5
+  },
+  "data_root_files": {
+    "hl_autopilot/state.json": {
+      "actual_weights": {
+        "boros_paper": 0.05,
+        "cross_dex_paper": 0.2,
+        "promoted_alpha_pool_paper": 0.04,
+        "spot_perp_paper": 0.3,
+        "tier0_lending_reserve": 0.1,
+        "zero": 0.0
+      },
+      "last_sleeve_deployed_fracs": {
+        "cross_dex_paper": 0.0,
+        "spot_perp_paper": 0.9
+      },
+      "target_weights": {
+        "promoted_alpha_pool_paper": 0.05
+      }
+    },
+    "hl_hyperevm_defi/snapshot.json": {
+      "chain": {
+        "rpc_latency_p95_ms": 48.0
+      }
+    },
+    "hl_liq_funding_alpha/snapshot.json": {
+      "hourly_funding_micro": [
+        {
+          "net_capture_1m_bps": 1.5,
+          "net_capture_5m_bps": 2.5,
+          "pre_slip_bps": -0.5
+        }
+      ]
+    },
+    "hl_live_reconciliation/bridge.json": {
+      "note": "no numbers here"
+    },
+    "hl_low_latency_runner/state.json": {
+      "active_quotes": {
+        "BTC": {},
+        "ETH": {}
+      },
+      "last_tick": {
+        "cycle_latency_us": 640.0,
+        "halt_reason": "feed_stale",
+        "halted": true,
+        "mm_quotes_refreshed": 12,
+        "signal_to_ack_p95_ms": 33.0,
+        "stale_quotes_cancelled": 3,
+        "ts_ms": 1795806001000
+      }
+    },
+    "hl_market_data_bus/snapshot.json": {
+      "bbo_by_coin": {
+        "SOL": {}
+      },
+      "books_by_coin": {
+        "BTC": {},
+        "ETH": {}
+      },
+      "dropped_messages": 4,
+      "observed_at_ms": 1795806000000,
+      "reconnect_count": 1,
+      "seq": 99,
+      "stale_coins": [
+        "SOL",
+        null
+      ],
+      "ws_connected": true
+    },
+    "hl_mm_paper_queue/summary.json": {
+      "summaries": {
+        "BTC": {
+          "canceled_stale": 12,
+          "filled_count": 4,
+          "quotes_placed": 20
+        },
+        "ETH": {
+          "status_counts": {
+            "cancelled": 3,
+            "filled": 2,
+            "rejected": 1
+          }
+        }
+      }
+    },
+    "hl_mm_universe.json": {
+      "fresh_calibrated_coins": [
+        "BTC",
+        "ETH"
+      ]
+    },
+    "hl_order_ledger/archive/old.sqlite3.gz": {
+      "__bytes__": 1500
+    },
+    "hl_order_ledger/order_ledger.sqlite3": {
+      "__bytes__": 4096
+    },
+    "hl_order_ledger/summary.json": {
+      "alo_cancelled_count": 5,
+      "alo_rejected_count": 2,
+      "alo_submitted_count": 40,
+      "filled_count": 30,
+      "last_reconciliation": {
+        "breaches": [
+          "a",
+          "b"
+        ],
+        "ok": false
+      },
+      "net_positions": {
+        "BTC": 0.1
+      },
+      "observed_at_ms": 1795806000000,
+      "open_orders": [
+        {
+          "oid": 1
+        },
+        {
+          "oid": 2
+        }
+      ],
+      "signal_to_ack_ms": [
+        12.0,
+        18.0,
+        25.0
+      ],
+      "total_events": 210
+    },
+    "hl_promoted_alpha_pool_paper/pool_summary.json": {
+      "active_models": 3,
+      "internal_netting_pct": 22.0,
+      "quarantined_models": 1,
+      "registry_updated_at_utc": "9999-12-31T00:00:00Z",
+      "total_models": 5
+    },
+    "hl_promoted_alpha_pool_paper/state.json": {
+      "equity_usd": 20100.0,
+      "starting_capital_usd": 20000.0
+    },
+    "hl_reconciliation/bridge.json": {
+      "implementation_shortfall_bps": 4.4
+    },
+    "hl_shadow/report.json": {
+      "build_sha": "cafe",
+      "control_variant_id": "ctl",
+      "decisions": {
+        "cand_a": {
+          "approved": true
+        },
+        "cand_b": {
+          "verdict": "promote"
+        },
+        "cand_c": {
+          "verdict": "reject"
+        }
+      },
+      "observed_at_ms": 1795806003000,
+      "strategy_id": "mm_hip3",
+      "variants": {
+        "ctl": {
+          "config_sha256": "abc123",
+          "config_version": "v7"
+        }
+      }
+    },
+    "hl_testnet_attribution/attribution.json": {
+      "fills_count": 9,
+      "tracking_error_components_bps": {
+        "fees": -1.5,
+        "missed_fills": -3.0
+      }
+    },
+    "hl_testnet_audit.jsonl": "{\"ack_latency_ms\": 40.0, \"cancelled_count\": 2, \"filled_count\": 3, \"placed_count\": 6, \"rejected_count\": 1, \"status\": \"ok\", \"time_to_fill_ms\": 900.0}\n{\"canceled_count\": 1, \"placed_count\": 2, \"rejected_count\": 0, \"signal_to_ack_ms\": 77.0, \"status\": \"error\"}\n\n",
+    "hl_testnet_exec/summary.json": {
+      "ack_latencies_ms": [
+        44.0,
+        51.0
+      ],
+      "order_status_counts": {
+        "canceled": 2,
+        "filled": 3,
+        "rejected": 1,
+        "submitted": 4
+      }
+    },
+    "hl_unified_portfolio/state.json": {
+      "intents": [
+        {},
+        {},
+        {}
+      ],
+      "optimizer": {
+        "converged": true,
+        "equity_usd": 250000.0,
+        "estimated_fee_savings_usd": 12.0,
+        "gross_leverage": 1.4,
+        "net_btc_beta": 0.02,
+        "net_dollar_frac": 0.01,
+        "netting_efficiency_pct": 31.0,
+        "solve_ms": 0.8
+      },
+      "promotion_gate": {
+        "eligible_for_cutover": true
+      },
+      "treasury_plan": {
+        "blended_idle_apr_pct": 6.0,
+        "free_collateral_usd": 30000.0,
+        "unswept_cash_pct": 2.5,
+        "weights": {
+          "hlp_vault": 0.07
+        }
+      },
+      "ts_ms": 1795806002000
+    },
+    "hl_xsec_alpha_paper/state.json": {
+      "last_meta": {
+        "rl_ensemble_active_components": 4,
+        "rl_ensemble_internal_netting_pct": 18.5
+      },
+      "positions": {
+        "BTC": {},
+        "ETH": {},
+        "SOL": {}
+      }
+    }
+  },
+  "description": "build_openmetrics_text с временным data_root: все read-only JSON/JSONL артефакты, v2-сводка из файлов, fallback'и.",
+  "diagnostics": {},
+  "entrypoint": "build_openmetrics_text",
+  "now_utc": "2026-11-27T14:00:30+00:00",
+  "overview": {
+    "spot_perp_paper": {
+      "equity_usd": 100000.0,
+      "positions": {
+        "BTC": {
+          "entry_ts_ms": 1795700000000,
+          "live_funding_apr_pct": 11.0,
+          "perp_notional_usd": 5000.0
+        }
+      }
+    }
+  }
+}
