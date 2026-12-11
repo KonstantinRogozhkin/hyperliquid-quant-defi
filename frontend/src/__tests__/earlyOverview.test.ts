@@ -28,4 +28,25 @@ describe("earlyOverview", () => {
     expect(capturedSignal?.aborted).toBe(true);
     await expect(pending!).rejects.toMatchObject({ name: "AbortError" });
   });
+
+  it("prefetches the scoped URL and discards it when the first load needs a different scope", () => {
+    const signals: (AbortSignal | null | undefined)[] = [];
+    const urls: string[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
+      urls.push(String(input));
+      signals.push(init?.signal);
+      return new Promise<Response>(() => undefined);
+    });
+
+    startEarlyOverviewFetch("/api/v1/overview?include=payback");
+    expect(urls).toEqual(["/api/v1/overview?include=payback"]);
+    expect(consumeEarlyOverviewFetch(undefined, "/api/v1/overview")).toBeNull();
+    expect(signals[0]?.aborted).toBe(true);
+    // Consumed (and aborted) once — later loads fetch on their own.
+    expect(consumeEarlyOverviewFetch(undefined, "/api/v1/overview")).toBeNull();
+
+    startEarlyOverviewFetch("/api/v1/overview?include=payback");
+    expect(consumeEarlyOverviewFetch(undefined, "/api/v1/overview?include=payback")).not.toBeNull();
+    expect(signals[1]?.aborted).toBe(false);
+  });
 });

@@ -1,0 +1,48 @@
+import type { WorkspaceId } from "./types";
+
+/**
+ * Which slice of `/api/v1/overview` and whether `/api/v1/analytics` a workspace needs.
+ *
+ * The full overview carries every scanner / paper-sleeve state for all workspaces; the Home screen and the
+ * always-visible shell (header pills, circuit-breaker banner, notification center, ⌘K palette) read only the
+ * top-level keys below, so Home asks the backend for that subset via `?include=`. The backend always adds
+ * `build_info`, `system_health_flags` and (for `anomalies`) `active_anomalies`; unknown keys are ignored.
+ *
+ * Keep this list in sync when Home / LivePnlBoard / NotificationCenter / CommandPalette / the App shell start
+ * reading a new top-level overview field (`dataScope.test.ts` scans those files and fails on drift).
+ */
+export const HOME_OVERVIEW_INCLUDE = [
+  "generated_at_utc",
+  "worker_status",
+  "circuit_breaker",
+  "reconciliation",
+  "onchain_events",
+  "autopilot",
+  "payback",
+  "frontier_history",
+  "cross_dex_all",
+  "boros",
+] as const;
+
+export type OverviewScope = "home" | "full";
+
+export function overviewScopeFor(workspace: WorkspaceId): OverviewScope {
+  return workspace === "home" ? "home" : "full";
+}
+
+export function overviewUrl(scope: OverviewScope): string {
+  return scope === "home" ? `/api/v1/overview?include=${HOME_OVERVIEW_INCLUDE.join(",")}` : "/api/v1/overview";
+}
+
+/** Workspaces that render `/api/v1/analytics` data (curves, leaderboard, risk). Others never fetch it. */
+const ANALYTICS_WORKSPACES: ReadonlySet<WorkspaceId> = new Set<WorkspaceId>([
+  "home",
+  "portfolio",
+  "strategies",
+  "analytics",
+  "lab",
+]);
+
+export function workspaceNeedsAnalytics(workspace: WorkspaceId): boolean {
+  return ANALYTICS_WORKSPACES.has(workspace);
+}

@@ -7,6 +7,12 @@ import {
   NotificationCenter,
 } from "./components/NotificationCenter";
 import { Tip } from "./components/Tooltip";
+import {
+  overviewScopeFor,
+  overviewUrl,
+  workspaceNeedsAnalytics,
+  type OverviewScope,
+} from "./dataScope";
 import { consumeEarlyOverviewFetch } from "./earlyOverview";
 import { FETCH_TIMEOUT_MS, shortSha, workerLiveness } from "./helpers";
 import { LangProvider, LangToggle, useLang } from "./i18n";
@@ -222,6 +228,8 @@ function Desk() {
   const [walletSession, setWalletSession] = useState<AuthSessionPayload | null>(null);
 
   const [data, setData] = useState<OverviewPayload | null>(null);
+  // Which `/api/v1/overview` slice `data` holds: Home fetches a `?include=` subset, every other workspace the full doc.
+  const [dataScope, setDataScope] = useState<OverviewScope | null>(null);
   const [analytics, setAnalytics] = useState<AnalyticsPayload | null>(null);
   const [analyticsError, setAnalyticsError] = useState<string | null>(null);
   const [feBuild, setFeBuild] = useState<BuildInfo | null>(null);
@@ -235,12 +243,23 @@ function Desk() {
   langRef.current = lang;
   // In-memory ETag + body refs so polling sends If-None-Match and reuses cached JSON on HTTP 304
   // without persisting API responses to browser HTTP cache (preserves Cache-Control: no-store).
-  const overviewEtagRef = useRef<string | null>(null);
-  const overviewBodyRef = useRef<OverviewPayload | null>(null);
+  // Kept per overview scope: the Home subset and the full doc have different ETags and bodies.
+  const overviewCacheRef = useRef<Record<OverviewScope, { etag: string; body: OverviewPayload } | null>>({
+    home: null,
+    full: null,
+  });
   const analyticsEtagRef = useRef<string | null>(null);
   const analyticsBodyRef = useRef<AnalyticsPayload | null>(null);
 
   const workspace = route.workspace;
+  const overviewScope = overviewScopeFor(workspace);
+  const needAnalytics = workspaceNeedsAnalytics(workspace);
+  // Read by the stable `loadAll` (polling, refresh button, visibility) so it always fetches what the current
+  // workspace needs: `/api/v1/analytics` only for workspaces that render it.
+  const overviewScopeRef = useRef(overviewScope);
+  overviewScopeRef.current = overviewScope;
+  const needAnalyticsRef = useRef(needAnalytics);
+  needAnalyticsRef.current = needAnalytics;
 
   const navigate = useCallback((ws: WorkspaceId, sub?: string) => {
     const next: DeskRoute = { workspace: ws, sub };
@@ -320,24 +339,28 @@ function Desk() {
       controller.abort();
     }, FETCH_TIMEOUT_MS);
 
+    const scope = overviewScopeRef.current;
+    const wantAnalytics = needAnalyticsRef.current;
+    const ovUrl = overviewUrl(scope);
+    const ovCached = overviewCacheRef.current[scope];
     const ovFetchInit: RequestInit = { cache: "no-store", signal };
-    if (overviewEtagRef.current && overviewBodyRef.current) {
-      ovFetchInit.headers = { "If-None-Match": overviewEtagRef.current };
+    if (ovCached) {
+      ovFetchInit.headers = { "If-None-Match": ovCached.etag };
     }
     const anFetchInit: RequestInit = { cache: "no-store", signal };
     if (analyticsEtagRef.current && analyticsBodyRef.current) {
       anFetchInit.headers = { "If-None-Match": analyticsEtagRef.current };
     }
 
-    const earlyOv = !overviewEtagRef.current ? consumeEarlyOverviewFetch(signal) : null;
-    const ovPromise = (earlyOv ?? fetch("/api/v1/overview", ovFetchInit))
+    const earlyOv = !ovCached ? consumeEarlyOverviewFetch(signal, ovUrl) : null;
+    const ovPromise = (earlyOv ?? fetch(ovUrl, ovFetchInit))
       .then(async (ovRes) => {
         if (seq !== reqSeqRef.current || signal.aborted) return;
         let ovJson: OverviewPayload;
-        if (ovRes.status === 304 && overviewBodyRef.current) {
+        if (ovRes.status === 304 && ovCached) {
           const nextTag = ovRes.headers?.get?.("etag");
-          if (nextTag) overviewEtagRef.current = nextTag;
-          ovJson = overviewBodyRef.current;
+          if (nextTag) overviewCacheRef.current[scope] = { etag: nextTag, body: ovCached.body };
+          ovJson = ovCached.body;
         } else {
           if (!ovRes.ok) {
             throw new Error(
@@ -349,12 +372,12 @@ function Desk() {
           ovJson = (await ovRes.json()) as OverviewPayload;
           const nextTag = ovRes.headers?.get?.("etag");
           if (nextTag) {
-            overviewEtagRef.current = nextTag;
-            overviewBodyRef.current = ovJson;
+            overviewCacheRef.current[scope] = { etag: nextTag, body: ovJson };
           }
         }
         if (seq !== reqSeqRef.current || signal.aborted) return;
         setData(ovJson);
+        setDataScope(scope);
         setError(null);
         setLoading(false);
       })
@@ -385,57 +408,62 @@ function Desk() {
         // non-fatal
       });
 
-    const anPromise = fetch("/api/v1/analytics", anFetchInit)
-      .then(async (res) => {
-        if (res.status === 304 && analyticsBodyRef.current) {
+    const fetchAnalytics = () =>
+      fetch("/api/v1/analytics", anFetchInit)
+        .then(async (res) => {
+          if (res.status === 304 && analyticsBodyRef.current) {
+            const nextTag = res.headers?.get?.("etag");
+            if (nextTag) analyticsEtagRef.current = nextTag;
+            return { ok: true as const, body: analyticsBodyRef.current };
+          }
+          if (!res.ok) {
+            return {
+              ok: false as const,
+              msg:
+                langRef.current === "ru"
+                  ? `Бэкенд /api/v1/analytics вернул HTTP ${res.status}`
+                  : `Backend /api/v1/analytics returned HTTP ${res.status}`,
+            };
+          }
+          const parsedAn = (await res.json()) as AnalyticsPayload;
           const nextTag = res.headers?.get?.("etag");
-          if (nextTag) analyticsEtagRef.current = nextTag;
-          return { ok: true as const, body: analyticsBodyRef.current };
-        }
-        if (!res.ok) {
+          if (nextTag) {
+            analyticsEtagRef.current = nextTag;
+            analyticsBodyRef.current = parsedAn;
+          }
+          return { ok: true as const, body: parsedAn };
+        })
+        .catch((e: unknown) => {
+          if (timedOut) {
+            return {
+              ok: false as const,
+              msg:
+                langRef.current === "ru"
+                  ? `Превышено время ожидания ответа (${FETCH_TIMEOUT_MS / 1000} с)`
+                  : `Request timed out after ${FETCH_TIMEOUT_MS / 1000} s`,
+            };
+          }
+          if (signal.aborted || (e instanceof DOMException && e.name === "AbortError")) {
+            return { ok: false as const, aborted: true as const, msg: "" };
+          }
           return {
             ok: false as const,
-            msg:
-              langRef.current === "ru"
-                ? `Бэкенд /api/v1/analytics вернул HTTP ${res.status}`
-                : `Backend /api/v1/analytics returned HTTP ${res.status}`,
+            msg: e instanceof Error ? e.message : String(e),
           };
-        }
-        const parsedAn = (await res.json()) as AnalyticsPayload;
-        const nextTag = res.headers?.get?.("etag");
-        if (nextTag) {
-          analyticsEtagRef.current = nextTag;
-          analyticsBodyRef.current = parsedAn;
-        }
-        return { ok: true as const, body: parsedAn };
-      })
-      .catch((e: unknown) => {
-        if (timedOut) {
-          return {
-            ok: false as const,
-            msg:
-              langRef.current === "ru"
-                ? `Превышено время ожидания ответа (${FETCH_TIMEOUT_MS / 1000} с)`
-                : `Request timed out after ${FETCH_TIMEOUT_MS / 1000} s`,
-          };
-        }
-        if (signal.aborted || (e instanceof DOMException && e.name === "AbortError")) {
-          return { ok: false as const, aborted: true as const, msg: "" };
-        }
-        return {
-          ok: false as const,
-          msg: e instanceof Error ? e.message : String(e),
-        };
-      })
-      .then((anOutcome) => {
-        if (seq !== reqSeqRef.current || (signal.aborted && !timedOut)) return;
-        if (anOutcome.ok) {
-          setAnalytics(anOutcome.body);
-          setAnalyticsError(null);
-        } else if (!("aborted" in anOutcome && anOutcome.aborted)) {
-          setAnalyticsError(anOutcome.msg);
-        }
-      });
+        })
+        .then((anOutcome) => {
+          if (seq !== reqSeqRef.current || (signal.aborted && !timedOut)) return;
+          if (anOutcome.ok) {
+            setAnalytics(anOutcome.body);
+            setAnalyticsError(null);
+          } else if (!("aborted" in anOutcome && anOutcome.aborted)) {
+            setAnalyticsError(anOutcome.msg);
+          }
+        });
+
+    // Workspaces that never render analytics skip the heavy `/api/v1/analytics` request entirely; the last
+    // payload stays in state and is refreshed as soon as an analytics workspace is opened (see effect below).
+    const anPromise = wantAnalytics ? fetchAnalytics() : Promise.resolve();
 
     try {
       await Promise.allSettled([ovPromise, fePromise, anPromise]);
@@ -469,6 +497,21 @@ function Desk() {
       document.removeEventListener("visibilitychange", onVisibility);
     };
   }, [refreshSec, loadAll]);
+
+  // Navigating to a workspace that needs more than the last load fetched (full overview after Home, or
+  // analytics after a non-analytics workspace) refreshes immediately instead of waiting for the next poll.
+  const prevNeedsRef = useRef({ scope: overviewScope, analytics: needAnalytics });
+  useEffect(() => {
+    const prev = prevNeedsRef.current;
+    prevNeedsRef.current = { scope: overviewScope, analytics: needAnalytics };
+    const grew = (overviewScope === "full" && prev.scope !== "full") || (needAnalytics && !prev.analytics);
+    if (grew) void loadAll();
+  }, [overviewScope, needAnalytics, loadAll]);
+
+  // Non-Home workspaces never see the Home `?include=` subset: until the full overview lands they get `null`
+  // (their regular loading state) rather than a payload with most sections missing.
+  const viewData = overviewScope === "home" || dataScope === "full" ? data : null;
+  const awaitingFullOverview = data !== null && viewData === null && !error;
 
   const beSha = data?.build_info?.sha ?? "dev";
   const feSha = feBuild?.sha ?? "dev";
@@ -763,7 +806,7 @@ function Desk() {
             </div>
           )}
 
-          {loading && !data && !bypassLoadingGate ? (
+          {((loading && !data) || awaitingFullOverview) && !bypassLoadingGate ? (
             <div className="boot-skeleton" role="status" aria-live="polite" data-testid="boot-skeleton">
               <div className="boot-skeleton-bar muted">
                 <span className="boot-skeleton-dot" aria-hidden="true" />
@@ -847,7 +890,7 @@ function Desk() {
 
               {workspace === "portfolio" && (
                 <PortfolioWorkspace
-                  data={data}
+                  data={viewData}
                   analytics={analytics}
                   proMode={proMode}
                   accountScope="demo"
@@ -866,7 +909,7 @@ function Desk() {
 
               {workspace === "radar" && (
                 <MarketRadarWorkspace
-                  data={data}
+                  data={viewData}
                   proMode={proMode}
                   activeView={marketSub}
                   onViewChange={(next) => navigate("radar", next)}
@@ -875,7 +918,7 @@ function Desk() {
 
               {workspace === "strategies" && (
                 <StrategiesWorkspace
-                  data={data}
+                  data={viewData}
                   analytics={analytics}
                   analyticsError={analyticsError}
                   proMode={proMode}
@@ -892,7 +935,7 @@ function Desk() {
 
               {workspace === "pipeline" && (
                 <StrategyPipelineWorkspace
-                  data={data}
+                  data={viewData}
                   proMode={proMode}
                   onNavigate={navigate}
                 />
@@ -902,7 +945,7 @@ function Desk() {
                 <div className="stack" data-testid="analytics-workspace">
                   <AnalyticsRiskTab
                     analytics={analytics}
-                    overview={data}
+                    overview={viewData}
                     analyticsError={analyticsError}
                   />
                 </div>
@@ -910,7 +953,7 @@ function Desk() {
 
               {workspace === "lab" && (
                 <StrategiesWorkspace
-                  data={data}
+                  data={viewData}
                   analytics={analytics}
                   analyticsError={analyticsError}
                   proMode={proMode}
@@ -924,7 +967,7 @@ function Desk() {
               )}
 
               {workspace === "changelog" && (
-                <ChangelogWorkspace data={data} feBuild={feBuild} onNavigate={navigate} />
+                <ChangelogWorkspace data={viewData} feBuild={feBuild} onNavigate={navigate} />
               )}
 
               {workspace === "activity" && <ActivityWorkspace />}
@@ -935,7 +978,7 @@ function Desk() {
 
               {workspace === "system" && (
                 <SystemWorkspace
-                  data={data}
+                  data={viewData}
                   feBuild={feBuild}
                   refreshSec={refreshSec}
                   onRefreshSecChange={setRefreshSec}
