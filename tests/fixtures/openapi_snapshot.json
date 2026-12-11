@@ -1,0 +1,6356 @@
+{
+  "default": {
+    "components": {
+      "schemas": {
+        "ActiveAnomalyModel": {
+          "additionalProperties": true,
+          "properties": {
+            "code": {
+              "title": "Code",
+              "type": "string"
+            },
+            "component": {
+              "title": "Component",
+              "type": "string"
+            },
+            "id": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Id"
+            },
+            "message": {
+              "title": "Message",
+              "type": "string"
+            },
+            "metric_value": {
+              "title": "Metric Value"
+            },
+            "severity": {
+              "title": "Severity",
+              "type": "string"
+            },
+            "threshold": {
+              "title": "Threshold"
+            }
+          },
+          "required": [
+            "code",
+            "severity",
+            "component",
+            "message"
+          ],
+          "title": "ActiveAnomalyModel",
+          "type": "object"
+        },
+        "ApiTokenCreateBody": {
+          "properties": {
+            "ttl_days": {
+              "default": 30,
+              "title": "Ttl Days",
+              "type": "integer"
+            }
+          },
+          "title": "ApiTokenCreateBody",
+          "type": "object"
+        },
+        "BridgeComponentsModel": {
+          "additionalProperties": true,
+          "properties": {
+            "adverse_markout_vs_paper_fill_bps": {
+              "title": "Adverse Markout Vs Paper Fill Bps",
+              "type": "number"
+            },
+            "fee_and_rebate_diff_bps": {
+              "title": "Fee And Rebate Diff Bps",
+              "type": "number"
+            },
+            "funding_timing_diff_bps": {
+              "title": "Funding Timing Diff Bps",
+              "type": "number"
+            },
+            "orphan_or_illiquid_book_gaps_bps": {
+              "title": "Orphan Or Illiquid Book Gaps Bps",
+              "type": "number"
+            },
+            "partial_alo_unhedged_delta_bps": {
+              "title": "Partial Alo Unhedged Delta Bps",
+              "type": "number"
+            },
+            "universe_mismatch_bps": {
+              "title": "Universe Mismatch Bps",
+              "type": "number"
+            }
+          },
+          "required": [
+            "universe_mismatch_bps",
+            "partial_alo_unhedged_delta_bps",
+            "adverse_markout_vs_paper_fill_bps",
+            "orphan_or_illiquid_book_gaps_bps",
+            "fee_and_rebate_diff_bps",
+            "funding_timing_diff_bps"
+          ],
+          "title": "BridgeComponentsModel",
+          "type": "object"
+        },
+        "BridgeOffenderModel": {
+          "additionalProperties": true,
+          "properties": {
+            "coin": {
+              "title": "Coin",
+              "type": "string"
+            },
+            "impact_bps": {
+              "title": "Impact Bps",
+              "type": "number"
+            },
+            "net_pnl_usd": {
+              "title": "Net Pnl Usd",
+              "type": "number"
+            },
+            "root_cause": {
+              "title": "Root Cause",
+              "type": "string"
+            }
+          },
+          "required": [
+            "coin",
+            "impact_bps",
+            "net_pnl_usd",
+            "root_cause"
+          ],
+          "title": "BridgeOffenderModel",
+          "type": "object"
+        },
+        "DeployEpochModel": {
+          "additionalProperties": true,
+          "properties": {
+            "build_sha": {
+              "title": "Build Sha",
+              "type": "string"
+            },
+            "cutoff_ms": {
+              "default": 0,
+              "title": "Cutoff Ms",
+              "type": "integer"
+            },
+            "epoch_id": {
+              "title": "Epoch Id",
+              "type": "string"
+            },
+            "source": {
+              "default": "none",
+              "title": "Source",
+              "type": "string"
+            },
+            "started_at_utc": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Started At Utc"
+            }
+          },
+          "required": [
+            "build_sha",
+            "epoch_id"
+          ],
+          "title": "DeployEpochModel",
+          "type": "object"
+        },
+        "DeployEpochSegmentModel": {
+          "additionalProperties": true,
+          "properties": {
+            "build_sha": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Build Sha"
+            },
+            "config_hash": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Config Hash"
+            },
+            "duration_hours": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Duration Hours"
+            },
+            "end_ms": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "End Ms"
+            },
+            "ended_at_utc": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Ended At Utc"
+            },
+            "epoch_id": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Epoch Id"
+            },
+            "fees_usd": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Fees Usd"
+            },
+            "max_dd_pct": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Max Dd Pct"
+            },
+            "meets_min_duration": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Meets Min Duration"
+            },
+            "net_pnl_usd": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Net Pnl Usd"
+            },
+            "return_pct": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Return Pct"
+            },
+            "sharpe": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Sharpe"
+            },
+            "start_ms": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Start Ms"
+            },
+            "started_at_utc": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Started At Utc"
+            },
+            "ticks_count": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Ticks Count"
+            },
+            "trades_count": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Trades Count"
+            }
+          },
+          "title": "DeployEpochSegmentModel",
+          "type": "object"
+        },
+        "DeployEpochsComparisonModel": {
+          "additionalProperties": true,
+          "properties": {
+            "api_build_sha": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Api Build Sha"
+            },
+            "autopilot": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/SleeveDeployEpochSummaryModel"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "current_build_sha": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Current Build Sha"
+            },
+            "current_epoch_hours": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Current Epoch Hours"
+            },
+            "current_epoch_net_pnl_usd": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Current Epoch Net Pnl Usd"
+            },
+            "is_clean_post_deploy_sample": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Is Clean Post Deploy Sample"
+            },
+            "min_epoch_hours": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Min Epoch Hours"
+            },
+            "portfolio_summary": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/DeployEpochsPortfolioSummaryModel"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "prior_epochs_net_pnl_usd": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Prior Epochs Net Pnl Usd"
+            },
+            "sleeves": {
+              "additionalProperties": {
+                "$ref": "#/components/schemas/SleeveDeployEpochSummaryModel"
+              },
+              "title": "Sleeves",
+              "type": "object"
+            }
+          },
+          "title": "DeployEpochsComparisonModel",
+          "type": "object"
+        },
+        "DeployEpochsPortfolioSummaryModel": {
+          "additionalProperties": true,
+          "properties": {
+            "active_sleeves_in_current_epoch": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Active Sleeves In Current Epoch"
+            },
+            "api_build_sha": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Api Build Sha"
+            },
+            "current_build_sha": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Current Build Sha"
+            },
+            "current_epoch_fees_usd": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Current Epoch Fees Usd"
+            },
+            "current_epoch_hours": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Current Epoch Hours"
+            },
+            "current_epoch_net_pnl_usd": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Current Epoch Net Pnl Usd"
+            },
+            "current_epoch_trades_count": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Current Epoch Trades Count"
+            },
+            "excluded_experimental_sleeves": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Excluded Experimental Sleeves"
+            },
+            "is_clean_post_deploy_sample": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Is Clean Post Deploy Sample"
+            },
+            "prior_epochs_fees_usd": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Prior Epochs Fees Usd"
+            },
+            "prior_epochs_net_pnl_usd": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Prior Epochs Net Pnl Usd"
+            },
+            "prior_epochs_trades_count": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Prior Epochs Trades Count"
+            },
+            "sleeves_with_prior_epochs": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Sleeves With Prior Epochs"
+            }
+          },
+          "title": "DeployEpochsPortfolioSummaryModel",
+          "type": "object"
+        },
+        "DoctorCheckModel": {
+          "additionalProperties": true,
+          "properties": {
+            "affected_strategies": {
+              "items": {
+                "type": "string"
+              },
+              "title": "Affected Strategies",
+              "type": "array"
+            },
+            "category": {
+              "title": "Category",
+              "type": "string"
+            },
+            "check_id": {
+              "title": "Check Id",
+              "type": "string"
+            },
+            "evidence": {
+              "additionalProperties": true,
+              "title": "Evidence",
+              "type": "object"
+            },
+            "hint": {
+              "default": "",
+              "title": "Hint",
+              "type": "string"
+            },
+            "metric_value": {
+              "title": "Metric Value"
+            },
+            "status": {
+              "title": "Status",
+              "type": "string"
+            },
+            "summary": {
+              "title": "Summary",
+              "type": "string"
+            },
+            "threshold": {
+              "title": "Threshold"
+            }
+          },
+          "required": [
+            "check_id",
+            "category",
+            "status",
+            "summary"
+          ],
+          "title": "DoctorCheckModel",
+          "type": "object"
+        },
+        "DoctorDiagnosticsResponse": {
+          "additionalProperties": true,
+          "properties": {
+            "active_anomalies": {
+              "items": {
+                "$ref": "#/components/schemas/ActiveAnomalyModel"
+              },
+              "title": "Active Anomalies",
+              "type": "array"
+            },
+            "checks": {
+              "items": {
+                "$ref": "#/components/schemas/DoctorCheckModel"
+              },
+              "title": "Checks",
+              "type": "array"
+            },
+            "deploy_epoch": {
+              "$ref": "#/components/schemas/DeployEpochModel"
+            },
+            "deploy_epochs": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/DeployEpochsComparisonModel"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "generated_at_utc": {
+              "title": "Generated At Utc",
+              "type": "string"
+            },
+            "invariants": {
+              "items": {
+                "$ref": "#/components/schemas/SystemInvariantModel"
+              },
+              "title": "Invariants",
+              "type": "array"
+            },
+            "invariants_summary": {
+              "additionalProperties": true,
+              "title": "Invariants Summary",
+              "type": "object"
+            },
+            "overall_status": {
+              "title": "Overall Status",
+              "type": "string"
+            },
+            "summary": {
+              "$ref": "#/components/schemas/DoctorSummaryModel"
+            },
+            "unattributed_pnl_threshold_usd": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Unattributed Pnl Threshold Usd"
+            },
+            "window": {
+              "title": "Window",
+              "type": "string"
+            }
+          },
+          "required": [
+            "generated_at_utc",
+            "window",
+            "deploy_epoch",
+            "overall_status",
+            "summary"
+          ],
+          "title": "DoctorDiagnosticsResponse",
+          "type": "object"
+        },
+        "DoctorSummaryModel": {
+          "additionalProperties": true,
+          "properties": {
+            "crit": {
+              "title": "Crit",
+              "type": "integer"
+            },
+            "ok": {
+              "title": "Ok",
+              "type": "integer"
+            },
+            "total_checks": {
+              "title": "Total Checks",
+              "type": "integer"
+            },
+            "warn": {
+              "title": "Warn",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "total_checks",
+            "ok",
+            "warn",
+            "crit"
+          ],
+          "title": "DoctorSummaryModel",
+          "type": "object"
+        },
+        "HTTPValidationError": {
+          "properties": {
+            "detail": {
+              "items": {
+                "$ref": "#/components/schemas/ValidationError"
+              },
+              "title": "Detail",
+              "type": "array"
+            }
+          },
+          "title": "HTTPValidationError",
+          "type": "object"
+        },
+        "HorizonCalibrationAuditModel": {
+          "additionalProperties": true,
+          "properties": {
+            "calibration_window_sec": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Calibration Window Sec"
+            },
+            "horizon_to_calib_ratio": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Horizon To Calib Ratio"
+            },
+            "quote_lifetime_p50_sec": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Quote Lifetime P50 Sec"
+            },
+            "status": {
+              "title": "Status",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status"
+          ],
+          "title": "HorizonCalibrationAuditModel",
+          "type": "object"
+        },
+        "MmDiagnosticsResponse": {
+          "additionalProperties": true,
+          "properties": {
+            "active_coins_count": {
+              "title": "Active Coins Count",
+              "type": "integer"
+            },
+            "active_quoting_ratio": {
+              "title": "Active Quoting Ratio",
+              "type": "number"
+            },
+            "dominant_pause_reason": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Dominant Pause Reason"
+            },
+            "feature_health": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Feature Health"
+            },
+            "fill_toxicity_matrix": {
+              "additionalProperties": true,
+              "title": "Fill Toxicity Matrix",
+              "type": "object"
+            },
+            "horizon_calibration_audit": {
+              "$ref": "#/components/schemas/HorizonCalibrationAuditModel"
+            },
+            "mode": {
+              "title": "Mode",
+              "type": "string"
+            },
+            "pause_reasons_breakdown": {
+              "additionalProperties": {
+                "type": "integer"
+              },
+              "title": "Pause Reasons Breakdown",
+              "type": "object"
+            },
+            "paused_coins_count": {
+              "title": "Paused Coins Count",
+              "type": "integer"
+            },
+            "strategy_id": {
+              "title": "Strategy Id",
+              "type": "string"
+            },
+            "tkan_health": {
+              "$ref": "#/components/schemas/TkanHealthModel"
+            },
+            "total_coins": {
+              "title": "Total Coins",
+              "type": "integer"
+            },
+            "universe_coins_count": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Universe Coins Count"
+            },
+            "universe_selector_audit": {
+              "items": {
+                "$ref": "#/components/schemas/UniverseSelectorAuditItem"
+              },
+              "title": "Universe Selector Audit",
+              "type": "array"
+            },
+            "venue_fee_viability": {
+              "additionalProperties": true,
+              "title": "Venue Fee Viability",
+              "type": "object"
+            }
+          },
+          "required": [
+            "strategy_id",
+            "mode",
+            "total_coins",
+            "active_coins_count",
+            "paused_coins_count",
+            "active_quoting_ratio",
+            "tkan_health",
+            "horizon_calibration_audit"
+          ],
+          "title": "MmDiagnosticsResponse",
+          "type": "object"
+        },
+        "ReconciliationBridgeResponse": {
+          "additionalProperties": true,
+          "properties": {
+            "bridge_components_bps": {
+              "$ref": "#/components/schemas/BridgeComponentsModel"
+            },
+            "data_completeness": {
+              "additionalProperties": {
+                "type": "boolean"
+              },
+              "title": "Data Completeness",
+              "type": "object"
+            },
+            "deploy_epoch": {
+              "$ref": "#/components/schemas/DeployEpochModel"
+            },
+            "effective_window": {
+              "title": "Effective Window",
+              "type": "string"
+            },
+            "live_return_bps": {
+              "title": "Live Return Bps",
+              "type": "number"
+            },
+            "mode": {
+              "title": "Mode",
+              "type": "string"
+            },
+            "paper_return_bps": {
+              "title": "Paper Return Bps",
+              "type": "number"
+            },
+            "paper_source": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Paper Source"
+            },
+            "requested_window": {
+              "title": "Requested Window",
+              "type": "string"
+            },
+            "strategy_id": {
+              "title": "Strategy Id",
+              "type": "string"
+            },
+            "total_tracking_diff_bps": {
+              "title": "Total Tracking Diff Bps",
+              "type": "number"
+            },
+            "window": {
+              "title": "Window",
+              "type": "string"
+            },
+            "window_applied": {
+              "title": "Window Applied",
+              "type": "boolean"
+            },
+            "window_note": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Window Note"
+            },
+            "worst_offenders": {
+              "items": {
+                "$ref": "#/components/schemas/BridgeOffenderModel"
+              },
+              "title": "Worst Offenders",
+              "type": "array"
+            }
+          },
+          "required": [
+            "window",
+            "requested_window",
+            "effective_window",
+            "window_applied",
+            "deploy_epoch",
+            "strategy_id",
+            "mode",
+            "paper_return_bps",
+            "live_return_bps",
+            "total_tracking_diff_bps",
+            "bridge_components_bps"
+          ],
+          "title": "ReconciliationBridgeResponse",
+          "type": "object"
+        },
+        "SiweVerifyBody": {
+          "properties": {
+            "address": {
+              "title": "Address",
+              "type": "string"
+            },
+            "message": {
+              "title": "Message",
+              "type": "string"
+            },
+            "signature": {
+              "title": "Signature",
+              "type": "string"
+            }
+          },
+          "required": [
+            "address",
+            "message",
+            "signature"
+          ],
+          "title": "SiweVerifyBody",
+          "type": "object"
+        },
+        "SleeveDeployEpochSummaryModel": {
+          "additionalProperties": true,
+          "properties": {
+            "current_epoch": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/DeployEpochSegmentModel"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "epoch_delta_vs_prior": {
+              "additionalProperties": true,
+              "title": "Epoch Delta Vs Prior",
+              "type": "object"
+            },
+            "filtered_short_epochs_count": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Filtered Short Epochs Count"
+            },
+            "prior_epochs": {
+              "items": {
+                "$ref": "#/components/schemas/DeployEpochSegmentModel"
+              },
+              "title": "Prior Epochs",
+              "type": "array"
+            },
+            "strategy_id": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Strategy Id"
+            }
+          },
+          "title": "SleeveDeployEpochSummaryModel",
+          "type": "object"
+        },
+        "SystemInvariantModel": {
+          "additionalProperties": true,
+          "properties": {
+            "code": {
+              "title": "Code",
+              "type": "string"
+            },
+            "component": {
+              "title": "Component",
+              "type": "string"
+            },
+            "evidence": {
+              "additionalProperties": true,
+              "title": "Evidence",
+              "type": "object"
+            },
+            "formula": {
+              "title": "Formula",
+              "type": "string"
+            },
+            "id": {
+              "title": "Id",
+              "type": "string"
+            },
+            "message": {
+              "title": "Message",
+              "type": "string"
+            },
+            "metric_value": {
+              "title": "Metric Value"
+            },
+            "severity": {
+              "title": "Severity",
+              "type": "string"
+            },
+            "status": {
+              "title": "Status",
+              "type": "string"
+            },
+            "threshold": {
+              "title": "Threshold"
+            }
+          },
+          "required": [
+            "id",
+            "code",
+            "status",
+            "severity",
+            "component",
+            "formula",
+            "message"
+          ],
+          "title": "SystemInvariantModel",
+          "type": "object"
+        },
+        "TkanHealthModel": {
+          "additionalProperties": true,
+          "properties": {
+            "active_tilt_p90_bps": {
+              "title": "Active Tilt P90 Bps",
+              "type": "number"
+            },
+            "ic_by_coin": {
+              "additionalProperties": {
+                "type": "number"
+              },
+              "title": "Ic By Coin",
+              "type": "object"
+            },
+            "inference_p99_us": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Inference P99 Us"
+            },
+            "rolling_ic_1s": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Rolling Ic 1S"
+            },
+            "rolling_ic_5s": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Rolling Ic 5S"
+            },
+            "tilt_std_bps": {
+              "title": "Tilt Std Bps",
+              "type": "number"
+            },
+            "warmup_progress_pct": {
+              "title": "Warmup Progress Pct",
+              "type": "number"
+            },
+            "weights_artifact_loaded": {
+              "title": "Weights Artifact Loaded",
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "weights_artifact_loaded",
+            "warmup_progress_pct",
+            "active_tilt_p90_bps",
+            "tilt_std_bps"
+          ],
+          "title": "TkanHealthModel",
+          "type": "object"
+        },
+        "TradeTimelineResponse": {
+          "additionalProperties": true,
+          "properties": {
+            "pair": {
+              "title": "Pair",
+              "type": "string"
+            },
+            "snapshots": {
+              "items": {
+                "$ref": "#/components/schemas/TradeTimelineSnapshotModel"
+              },
+              "title": "Snapshots",
+              "type": "array"
+            },
+            "source": {
+              "default": "ring_buffer",
+              "title": "Source",
+              "type": "string"
+            },
+            "status": {
+              "title": "Status",
+              "type": "string"
+            },
+            "strategy_id": {
+              "title": "Strategy Id",
+              "type": "string"
+            },
+            "trade_id": {
+              "title": "Trade Id",
+              "type": "string"
+            }
+          },
+          "required": [
+            "trade_id",
+            "strategy_id",
+            "pair",
+            "status"
+          ],
+          "title": "TradeTimelineResponse",
+          "type": "object"
+        },
+        "TradeTimelineSnapshotModel": {
+          "additionalProperties": true,
+          "properties": {
+            "cum_fees_usd": {
+              "default": 0.0,
+              "title": "Cum Fees Usd",
+              "type": "number"
+            },
+            "cum_funding_usd": {
+              "default": 0.0,
+              "title": "Cum Funding Usd",
+              "type": "number"
+            },
+            "event": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Event"
+            },
+            "ewma_24h_apr": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Ewma 24H Apr"
+            },
+            "fixed_yu_apr": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Fixed Yu Apr"
+            },
+            "net_pnl_usd": {
+              "default": 0.0,
+              "title": "Net Pnl Usd",
+              "type": "number"
+            },
+            "observed_at_utc": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Observed At Utc"
+            },
+            "px_long": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Px Long"
+            },
+            "px_short": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Px Short"
+            },
+            "spot_1h_apr": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Spot 1H Apr"
+            },
+            "t_plus_h": {
+              "title": "T Plus H",
+              "type": "number"
+            },
+            "ts_ms": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Ts Ms"
+            }
+          },
+          "required": [
+            "t_plus_h"
+          ],
+          "title": "TradeTimelineSnapshotModel",
+          "type": "object"
+        },
+        "UniverseSelectorAuditItem": {
+          "additionalProperties": true,
+          "properties": {
+            "active_quoting_uptime_pct": {
+              "title": "Active Quoting Uptime Pct",
+              "type": "number"
+            },
+            "avg_half_spread_bps": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Avg Half Spread Bps"
+            },
+            "calibration_ok": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Calibration Ok"
+            },
+            "coin": {
+              "title": "Coin",
+              "type": "string"
+            },
+            "median_book_spread_bps": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Median Book Spread Bps"
+            },
+            "pause_reason": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Pause Reason"
+            },
+            "paused": {
+              "title": "Paused",
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "coin",
+            "paused",
+            "active_quoting_uptime_pct"
+          ],
+          "title": "UniverseSelectorAuditItem",
+          "type": "object"
+        },
+        "ValidationError": {
+          "properties": {
+            "ctx": {
+              "title": "Context",
+              "type": "object"
+            },
+            "input": {
+              "title": "Input"
+            },
+            "loc": {
+              "items": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "integer"
+                  }
+                ]
+              },
+              "title": "Location",
+              "type": "array"
+            },
+            "msg": {
+              "title": "Message",
+              "type": "string"
+            },
+            "type": {
+              "title": "Error Type",
+              "type": "string"
+            }
+          },
+          "required": [
+            "loc",
+            "msg",
+            "type"
+          ],
+          "title": "ValidationError",
+          "type": "object"
+        }
+      }
+    },
+    "info": {
+      "title": "Hyperliquid Quant DeFi API",
+      "version": "0.1.0"
+    },
+    "openapi": "3.1.0",
+    "paths": {
+      "/api/v1/activity": {
+        "get": {
+          "description": "Unified chronological feed of every recorded system action (Live Desk \"Activity Log\").",
+          "operationId": "activity_log_api_v1_activity_get",
+          "parameters": [
+            {
+              "in": "query",
+              "name": "limit",
+              "required": false,
+              "schema": {
+                "default": 500,
+                "minimum": 1,
+                "title": "Limit",
+                "type": "integer"
+              }
+            }
+          ],
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Activity Log Api V1 Activity Get",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          },
+          "summary": "Activity Log"
+        }
+      },
+      "/api/v1/analytics": {
+        "get": {
+          "operationId": "analytics_risk_api_v1_analytics_get",
+          "parameters": [
+            {
+              "in": "query",
+              "name": "window",
+              "required": false,
+              "schema": {
+                "default": "itd",
+                "title": "Window",
+                "type": "string"
+              }
+            },
+            {
+              "in": "query",
+              "name": "epoch_id",
+              "required": false,
+              "schema": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Epoch Id"
+              }
+            }
+          ],
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "title": "Response Analytics Risk Api V1 Analytics Get"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          },
+          "summary": "Analytics Risk"
+        }
+      },
+      "/api/v1/attribution": {
+        "get": {
+          "operationId": "attribution_api_v1_attribution_get",
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Attribution Api V1 Attribution Get",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            }
+          },
+          "summary": "Attribution"
+        }
+      },
+      "/api/v1/auth/api-token": {
+        "post": {
+          "operationId": "auth_mint_api_token_api_v1_auth_api_token_post",
+          "requestBody": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ApiTokenCreateBody"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "title": "Body"
+                }
+              }
+            }
+          },
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Auth Mint Api Token Api V1 Auth Api Token Post",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          },
+          "summary": "Auth Mint Api Token"
+        }
+      },
+      "/api/v1/auth/api-token/current": {
+        "get": {
+          "description": "Return the last minted token from its HttpOnly cookie, only to a SIWE session of the same wallet.",
+          "operationId": "auth_current_api_token_api_v1_auth_api_token_current_get",
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Auth Current Api Token Api V1 Auth Api Token Current Get",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            }
+          },
+          "summary": "Auth Current Api Token"
+        }
+      },
+      "/api/v1/auth/api-token/verify": {
+        "get": {
+          "operationId": "auth_verify_api_token_api_v1_auth_api_token_verify_get",
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Auth Verify Api Token Api V1 Auth Api Token Verify Get",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            }
+          },
+          "summary": "Auth Verify Api Token"
+        }
+      },
+      "/api/v1/auth/logout": {
+        "post": {
+          "operationId": "auth_logout_api_v1_auth_logout_post",
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Auth Logout Api V1 Auth Logout Post",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            }
+          },
+          "summary": "Auth Logout"
+        }
+      },
+      "/api/v1/auth/nonce": {
+        "get": {
+          "operationId": "auth_nonce_api_v1_auth_nonce_get",
+          "parameters": [
+            {
+              "in": "query",
+              "name": "chain_id",
+              "required": false,
+              "schema": {
+                "default": 1,
+                "minimum": 1,
+                "title": "Chain Id",
+                "type": "integer"
+              }
+            }
+          ],
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Auth Nonce Api V1 Auth Nonce Get",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          },
+          "summary": "Auth Nonce"
+        }
+      },
+      "/api/v1/auth/session": {
+        "get": {
+          "operationId": "auth_session_api_v1_auth_session_get",
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Auth Session Api V1 Auth Session Get",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            }
+          },
+          "summary": "Auth Session"
+        }
+      },
+      "/api/v1/auth/verify": {
+        "post": {
+          "operationId": "auth_verify_api_v1_auth_verify_post",
+          "requestBody": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SiweVerifyBody"
+                }
+              }
+            },
+            "required": true
+          },
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Auth Verify Api V1 Auth Verify Post",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          },
+          "summary": "Auth Verify"
+        }
+      },
+      "/api/v1/autopilot": {
+        "get": {
+          "operationId": "autopilot_api_v1_autopilot_get",
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Autopilot Api V1 Autopilot Get",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            }
+          },
+          "summary": "Autopilot"
+        }
+      },
+      "/api/v1/autopilot/attribution": {
+        "get": {
+          "operationId": "autopilot_attribution_api_v1_autopilot_attribution_get",
+          "parameters": [
+            {
+              "in": "query",
+              "name": "window",
+              "required": false,
+              "schema": {
+                "default": "itd",
+                "title": "Window",
+                "type": "string"
+              }
+            },
+            {
+              "in": "query",
+              "name": "epoch_id",
+              "required": false,
+              "schema": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Epoch Id"
+              }
+            }
+          ],
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "title": "Response Autopilot Attribution Api V1 Autopilot Attribution Get"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          },
+          "summary": "Autopilot Attribution"
+        }
+      },
+      "/api/v1/build-info.json": {
+        "get": {
+          "operationId": "build_info_api_v1_build_info_json_get",
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Build Info Api V1 Build Info Json Get",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            }
+          },
+          "summary": "Build Info"
+        }
+      },
+      "/api/v1/diagnostics/doctor": {
+        "get": {
+          "operationId": "diagnostics_doctor_api_v1_diagnostics_doctor_get",
+          "parameters": [
+            {
+              "in": "query",
+              "name": "window",
+              "required": false,
+              "schema": {
+                "default": "24h",
+                "title": "Window",
+                "type": "string"
+              }
+            },
+            {
+              "in": "query",
+              "name": "epoch_id",
+              "required": false,
+              "schema": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Epoch Id"
+              }
+            }
+          ],
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/DoctorDiagnosticsResponse"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          },
+          "summary": "Diagnostics Doctor"
+        }
+      },
+      "/api/v1/diagnostics/gates": {
+        "get": {
+          "operationId": "diagnostics_gates_api_v1_diagnostics_gates_get",
+          "parameters": [
+            {
+              "in": "query",
+              "name": "window",
+              "required": false,
+              "schema": {
+                "default": "24h",
+                "title": "Window",
+                "type": "string"
+              }
+            },
+            {
+              "in": "query",
+              "name": "limit",
+              "required": false,
+              "schema": {
+                "default": 10,
+                "minimum": 1,
+                "title": "Limit",
+                "type": "integer"
+              }
+            },
+            {
+              "in": "query",
+              "name": "epoch_id",
+              "required": false,
+              "schema": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Epoch Id"
+              }
+            }
+          ],
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Diagnostics Gates Api V1 Diagnostics Gates Get",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          },
+          "summary": "Diagnostics Gates"
+        }
+      },
+      "/api/v1/events/latest": {
+        "get": {
+          "operationId": "events_latest_api_v1_events_latest_get",
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Events Latest Api V1 Events Latest Get",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            }
+          },
+          "summary": "Events Latest"
+        }
+      },
+      "/api/v1/healthz": {
+        "get": {
+          "operationId": "healthz_api_v1_healthz_get",
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Healthz Api V1 Healthz Get",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            }
+          },
+          "summary": "Healthz"
+        }
+      },
+      "/api/v1/hip3/persistence": {
+        "get": {
+          "operationId": "hip3_persistence_api_v1_hip3_persistence_get",
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Hip3 Persistence Api V1 Hip3 Persistence Get",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            }
+          },
+          "summary": "Hip3 Persistence"
+        }
+      },
+      "/api/v1/live/account": {
+        "get": {
+          "operationId": "live_account_api_v1_live_account_get",
+          "parameters": [
+            {
+              "in": "query",
+              "name": "network",
+              "required": false,
+              "schema": {
+                "default": "mainnet",
+                "title": "Network",
+                "type": "string"
+              }
+            },
+            {
+              "in": "query",
+              "name": "address",
+              "required": false,
+              "schema": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Address"
+              }
+            },
+            {
+              "in": "query",
+              "name": "force",
+              "required": false,
+              "schema": {
+                "default": false,
+                "title": "Force",
+                "type": "boolean"
+              }
+            }
+          ],
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Live Account Api V1 Live Account Get",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          },
+          "summary": "Live Account"
+        }
+      },
+      "/api/v1/live/arb-depth": {
+        "get": {
+          "operationId": "live_arb_depth_api_v1_live_arb_depth_get",
+          "parameters": [
+            {
+              "in": "query",
+              "name": "coin",
+              "required": true,
+              "schema": {
+                "title": "Coin",
+                "type": "string"
+              }
+            },
+            {
+              "in": "query",
+              "name": "venue",
+              "required": true,
+              "schema": {
+                "title": "Venue",
+                "type": "string"
+              }
+            },
+            {
+              "in": "query",
+              "name": "clip_usd",
+              "required": false,
+              "schema": {
+                "default": 10000.0,
+                "title": "Clip Usd",
+                "type": "number"
+              }
+            },
+            {
+              "in": "query",
+              "name": "short_hl",
+              "required": false,
+              "schema": {
+                "default": true,
+                "title": "Short Hl",
+                "type": "boolean"
+              }
+            },
+            {
+              "in": "query",
+              "name": "force",
+              "required": false,
+              "schema": {
+                "default": false,
+                "title": "Force",
+                "type": "boolean"
+              }
+            }
+          ],
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Live Arb Depth Api V1 Live Arb Depth Get",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          },
+          "summary": "Live Arb Depth"
+        }
+      },
+      "/api/v1/live/arb-history": {
+        "get": {
+          "operationId": "live_arb_history_api_v1_live_arb_history_get",
+          "parameters": [
+            {
+              "in": "query",
+              "name": "coin",
+              "required": true,
+              "schema": {
+                "title": "Coin",
+                "type": "string"
+              }
+            },
+            {
+              "in": "query",
+              "name": "venue",
+              "required": true,
+              "schema": {
+                "title": "Venue",
+                "type": "string"
+              }
+            },
+            {
+              "in": "query",
+              "name": "short_hl",
+              "required": false,
+              "schema": {
+                "default": true,
+                "title": "Short Hl",
+                "type": "boolean"
+              }
+            },
+            {
+              "in": "query",
+              "name": "force",
+              "required": false,
+              "schema": {
+                "default": false,
+                "title": "Force",
+                "type": "boolean"
+              }
+            }
+          ],
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Live Arb History Api V1 Live Arb History Get",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          },
+          "summary": "Live Arb History"
+        }
+      },
+      "/api/v1/live/arb-spreads": {
+        "get": {
+          "operationId": "live_arb_spreads_api_v1_live_arb_spreads_get",
+          "parameters": [
+            {
+              "in": "query",
+              "name": "min_day_vol_usd",
+              "required": false,
+              "schema": {
+                "default": 250000.0,
+                "title": "Min Day Vol Usd",
+                "type": "number"
+              }
+            },
+            {
+              "in": "query",
+              "name": "min_oi_usd",
+              "required": false,
+              "schema": {
+                "default": 0.0,
+                "title": "Min Oi Usd",
+                "type": "number"
+              }
+            },
+            {
+              "in": "query",
+              "name": "limit",
+              "required": false,
+              "schema": {
+                "default": 80,
+                "minimum": 1,
+                "title": "Limit",
+                "type": "integer"
+              }
+            },
+            {
+              "in": "query",
+              "name": "include_cross_venue",
+              "required": false,
+              "schema": {
+                "default": false,
+                "title": "Include Cross Venue",
+                "type": "boolean"
+              }
+            },
+            {
+              "in": "query",
+              "name": "force",
+              "required": false,
+              "schema": {
+                "default": false,
+                "title": "Force",
+                "type": "boolean"
+              }
+            }
+          ],
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Live Arb Spreads Api V1 Live Arb Spreads Get",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          },
+          "summary": "Live Arb Spreads"
+        }
+      },
+      "/api/v1/live/reconciliation-bridge": {
+        "get": {
+          "operationId": "live_reconciliation_bridge_api_v1_live_reconciliation_bridge_get",
+          "parameters": [
+            {
+              "in": "query",
+              "name": "window",
+              "required": false,
+              "schema": {
+                "default": "7d",
+                "title": "Window",
+                "type": "string"
+              }
+            },
+            {
+              "in": "query",
+              "name": "epoch_id",
+              "required": false,
+              "schema": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Epoch Id"
+              }
+            }
+          ],
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/ReconciliationBridgeResponse"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          },
+          "summary": "Live Reconciliation Bridge"
+        }
+      },
+      "/api/v1/metamodel/positions": {
+        "get": {
+          "operationId": "metamodel_positions_api_v1_metamodel_positions_get",
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Metamodel Positions Api V1 Metamodel Positions Get",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            }
+          },
+          "summary": "Metamodel Positions"
+        }
+      },
+      "/api/v1/metrics": {
+        "get": {
+          "operationId": "prometheus_metrics_api_v1_metrics_get",
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {}
+                }
+              },
+              "description": "Successful Response"
+            }
+          },
+          "summary": "Prometheus Metrics"
+        }
+      },
+      "/api/v1/mm/diagnostics": {
+        "get": {
+          "operationId": "mm_diagnostics_api_v1_mm_diagnostics_get",
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/MmDiagnosticsResponse"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            }
+          },
+          "summary": "Mm Diagnostics"
+        }
+      },
+      "/api/v1/overview": {
+        "get": {
+          "operationId": "overview_api_v1_overview_get",
+          "parameters": [
+            {
+              "in": "query",
+              "name": "include",
+              "required": false,
+              "schema": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Include"
+              }
+            }
+          ],
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "title": "Response Overview Api V1 Overview Get"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          },
+          "summary": "Overview"
+        }
+      },
+      "/api/v1/payback": {
+        "get": {
+          "operationId": "payback_telemetry_api_v1_payback_get",
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Payback Telemetry Api V1 Payback Get",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            }
+          },
+          "summary": "Payback Telemetry"
+        }
+      },
+      "/api/v1/positions/spread-history": {
+        "get": {
+          "operationId": "position_spread_history_api_v1_positions_spread_history_get",
+          "parameters": [
+            {
+              "in": "query",
+              "name": "strategy_id",
+              "required": true,
+              "schema": {
+                "title": "Strategy Id",
+                "type": "string"
+              }
+            },
+            {
+              "in": "query",
+              "name": "symbol",
+              "required": true,
+              "schema": {
+                "title": "Symbol",
+                "type": "string"
+              }
+            }
+          ],
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Position Spread History Api V1 Positions Spread History Get",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          },
+          "summary": "Position Spread History"
+        }
+      },
+      "/api/v1/promoted-alphas": {
+        "get": {
+          "description": "Read-only promoted neutral alpha registry and live pool tracker status.",
+          "operationId": "promoted_alphas_api_v1_promoted_alphas_get",
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Promoted Alphas Api V1 Promoted Alphas Get",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            }
+          },
+          "summary": "Promoted Alphas"
+        }
+      },
+      "/api/v1/risk/stress": {
+        "get": {
+          "operationId": "risk_stress_api_v1_risk_stress_get",
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Risk Stress Api V1 Risk Stress Get",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            }
+          },
+          "summary": "Risk Stress"
+        }
+      },
+      "/api/v1/scanner/pair-history": {
+        "get": {
+          "operationId": "scanner_pair_history_api_v1_scanner_pair_history_get",
+          "parameters": [
+            {
+              "in": "query",
+              "name": "kind",
+              "required": true,
+              "schema": {
+                "title": "Kind",
+                "type": "string"
+              }
+            },
+            {
+              "in": "query",
+              "name": "base",
+              "required": true,
+              "schema": {
+                "title": "Base",
+                "type": "string"
+              }
+            },
+            {
+              "in": "query",
+              "name": "short",
+              "required": false,
+              "schema": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Short"
+              }
+            },
+            {
+              "in": "query",
+              "name": "long",
+              "required": false,
+              "schema": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Long"
+              }
+            },
+            {
+              "in": "query",
+              "name": "source",
+              "required": false,
+              "schema": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Source"
+              }
+            }
+          ],
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Scanner Pair History Api V1 Scanner Pair History Get",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          },
+          "summary": "Scanner Pair History"
+        }
+      },
+      "/api/v1/scheduler/status": {
+        "get": {
+          "operationId": "scheduler_status_api_v1_scheduler_status_get",
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Scheduler Status Api V1 Scheduler Status Get",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            }
+          },
+          "summary": "Scheduler Status"
+        }
+      },
+      "/api/v1/spot-perp": {
+        "get": {
+          "operationId": "spot_perp_api_v1_spot_perp_get",
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Spot Perp Api V1 Spot Perp Get",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            }
+          },
+          "summary": "Spot Perp"
+        }
+      },
+      "/api/v1/strategies/{strategy_id}": {
+        "get": {
+          "operationId": "strategy_detail_api_v1_strategies__strategy_id__get",
+          "parameters": [
+            {
+              "in": "path",
+              "name": "strategy_id",
+              "required": true,
+              "schema": {
+                "title": "Strategy Id",
+                "type": "string"
+              }
+            }
+          ],
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Strategy Detail Api V1 Strategies  Strategy Id  Get",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          },
+          "summary": "Strategy Detail"
+        }
+      },
+      "/api/v1/strategies/{strategy_id}/export.csv": {
+        "get": {
+          "operationId": "strategy_export_csv_api_v1_strategies__strategy_id__export_csv_get",
+          "parameters": [
+            {
+              "in": "path",
+              "name": "strategy_id",
+              "required": true,
+              "schema": {
+                "title": "Strategy Id",
+                "type": "string"
+              }
+            }
+          ],
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {}
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          },
+          "summary": "Strategy Export Csv"
+        }
+      },
+      "/api/v1/trades": {
+        "get": {
+          "operationId": "trades_journal_api_v1_trades_get",
+          "parameters": [
+            {
+              "in": "query",
+              "name": "strategy",
+              "required": false,
+              "schema": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Strategy"
+              }
+            },
+            {
+              "in": "query",
+              "name": "status",
+              "required": false,
+              "schema": {
+                "default": "closed",
+                "title": "Status",
+                "type": "string"
+              }
+            },
+            {
+              "in": "query",
+              "name": "limit",
+              "required": false,
+              "schema": {
+                "default": 100,
+                "minimum": 1,
+                "title": "Limit",
+                "type": "integer"
+              }
+            },
+            {
+              "in": "query",
+              "name": "window",
+              "required": false,
+              "schema": {
+                "default": "itd",
+                "title": "Window",
+                "type": "string"
+              }
+            },
+            {
+              "in": "query",
+              "name": "epoch_id",
+              "required": false,
+              "schema": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Epoch Id"
+              }
+            }
+          ],
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Trades Journal Api V1 Trades Get",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          },
+          "summary": "Trades Journal"
+        }
+      },
+      "/api/v1/trades/{trade_id}/timeline": {
+        "get": {
+          "operationId": "trade_timeline_api_v1_trades__trade_id__timeline_get",
+          "parameters": [
+            {
+              "in": "path",
+              "name": "trade_id",
+              "required": true,
+              "schema": {
+                "title": "Trade Id",
+                "type": "string"
+              }
+            }
+          ],
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/TradeTimelineResponse"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          },
+          "summary": "Trade Timeline"
+        }
+      },
+      "/api/v1/updates": {
+        "get": {
+          "operationId": "strategy_updates_api_v1_updates_get",
+          "parameters": [
+            {
+              "in": "query",
+              "name": "strategy_id",
+              "required": false,
+              "schema": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Strategy Id"
+              }
+            },
+            {
+              "in": "query",
+              "name": "limit",
+              "required": false,
+              "schema": {
+                "default": 50,
+                "minimum": 1,
+                "title": "Limit",
+                "type": "integer"
+              }
+            }
+          ],
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Strategy Updates Api V1 Updates Get",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          },
+          "summary": "Strategy Updates"
+        }
+      },
+      "/api/v1/v2/architecture": {
+        "get": {
+          "operationId": "v2_architecture_api_v1_v2_architecture_get",
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response V2 Architecture Api V1 V2 Architecture Get",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            }
+          },
+          "summary": "V2 Architecture"
+        }
+      },
+      "/build-info.json": {
+        "get": {
+          "operationId": "build_info_build_info_json_get",
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Build Info Build Info Json Get",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            }
+          },
+          "summary": "Build Info"
+        }
+      },
+      "/healthz": {
+        "get": {
+          "operationId": "healthz_healthz_get",
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Healthz Healthz Get",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            }
+          },
+          "summary": "Healthz"
+        }
+      },
+      "/metrics": {
+        "get": {
+          "operationId": "prometheus_metrics_metrics_get",
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {}
+                }
+              },
+              "description": "Successful Response"
+            }
+          },
+          "summary": "Prometheus Metrics"
+        }
+      }
+    }
+  },
+  "docs_and_cors_enabled": {
+    "components": {
+      "schemas": {
+        "ActiveAnomalyModel": {
+          "additionalProperties": true,
+          "properties": {
+            "code": {
+              "title": "Code",
+              "type": "string"
+            },
+            "component": {
+              "title": "Component",
+              "type": "string"
+            },
+            "id": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Id"
+            },
+            "message": {
+              "title": "Message",
+              "type": "string"
+            },
+            "metric_value": {
+              "title": "Metric Value"
+            },
+            "severity": {
+              "title": "Severity",
+              "type": "string"
+            },
+            "threshold": {
+              "title": "Threshold"
+            }
+          },
+          "required": [
+            "code",
+            "severity",
+            "component",
+            "message"
+          ],
+          "title": "ActiveAnomalyModel",
+          "type": "object"
+        },
+        "ApiTokenCreateBody": {
+          "properties": {
+            "ttl_days": {
+              "default": 30,
+              "title": "Ttl Days",
+              "type": "integer"
+            }
+          },
+          "title": "ApiTokenCreateBody",
+          "type": "object"
+        },
+        "BridgeComponentsModel": {
+          "additionalProperties": true,
+          "properties": {
+            "adverse_markout_vs_paper_fill_bps": {
+              "title": "Adverse Markout Vs Paper Fill Bps",
+              "type": "number"
+            },
+            "fee_and_rebate_diff_bps": {
+              "title": "Fee And Rebate Diff Bps",
+              "type": "number"
+            },
+            "funding_timing_diff_bps": {
+              "title": "Funding Timing Diff Bps",
+              "type": "number"
+            },
+            "orphan_or_illiquid_book_gaps_bps": {
+              "title": "Orphan Or Illiquid Book Gaps Bps",
+              "type": "number"
+            },
+            "partial_alo_unhedged_delta_bps": {
+              "title": "Partial Alo Unhedged Delta Bps",
+              "type": "number"
+            },
+            "universe_mismatch_bps": {
+              "title": "Universe Mismatch Bps",
+              "type": "number"
+            }
+          },
+          "required": [
+            "universe_mismatch_bps",
+            "partial_alo_unhedged_delta_bps",
+            "adverse_markout_vs_paper_fill_bps",
+            "orphan_or_illiquid_book_gaps_bps",
+            "fee_and_rebate_diff_bps",
+            "funding_timing_diff_bps"
+          ],
+          "title": "BridgeComponentsModel",
+          "type": "object"
+        },
+        "BridgeOffenderModel": {
+          "additionalProperties": true,
+          "properties": {
+            "coin": {
+              "title": "Coin",
+              "type": "string"
+            },
+            "impact_bps": {
+              "title": "Impact Bps",
+              "type": "number"
+            },
+            "net_pnl_usd": {
+              "title": "Net Pnl Usd",
+              "type": "number"
+            },
+            "root_cause": {
+              "title": "Root Cause",
+              "type": "string"
+            }
+          },
+          "required": [
+            "coin",
+            "impact_bps",
+            "net_pnl_usd",
+            "root_cause"
+          ],
+          "title": "BridgeOffenderModel",
+          "type": "object"
+        },
+        "DeployEpochModel": {
+          "additionalProperties": true,
+          "properties": {
+            "build_sha": {
+              "title": "Build Sha",
+              "type": "string"
+            },
+            "cutoff_ms": {
+              "default": 0,
+              "title": "Cutoff Ms",
+              "type": "integer"
+            },
+            "epoch_id": {
+              "title": "Epoch Id",
+              "type": "string"
+            },
+            "source": {
+              "default": "none",
+              "title": "Source",
+              "type": "string"
+            },
+            "started_at_utc": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Started At Utc"
+            }
+          },
+          "required": [
+            "build_sha",
+            "epoch_id"
+          ],
+          "title": "DeployEpochModel",
+          "type": "object"
+        },
+        "DeployEpochSegmentModel": {
+          "additionalProperties": true,
+          "properties": {
+            "build_sha": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Build Sha"
+            },
+            "config_hash": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Config Hash"
+            },
+            "duration_hours": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Duration Hours"
+            },
+            "end_ms": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "End Ms"
+            },
+            "ended_at_utc": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Ended At Utc"
+            },
+            "epoch_id": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Epoch Id"
+            },
+            "fees_usd": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Fees Usd"
+            },
+            "max_dd_pct": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Max Dd Pct"
+            },
+            "meets_min_duration": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Meets Min Duration"
+            },
+            "net_pnl_usd": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Net Pnl Usd"
+            },
+            "return_pct": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Return Pct"
+            },
+            "sharpe": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Sharpe"
+            },
+            "start_ms": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Start Ms"
+            },
+            "started_at_utc": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Started At Utc"
+            },
+            "ticks_count": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Ticks Count"
+            },
+            "trades_count": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Trades Count"
+            }
+          },
+          "title": "DeployEpochSegmentModel",
+          "type": "object"
+        },
+        "DeployEpochsComparisonModel": {
+          "additionalProperties": true,
+          "properties": {
+            "api_build_sha": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Api Build Sha"
+            },
+            "autopilot": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/SleeveDeployEpochSummaryModel"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "current_build_sha": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Current Build Sha"
+            },
+            "current_epoch_hours": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Current Epoch Hours"
+            },
+            "current_epoch_net_pnl_usd": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Current Epoch Net Pnl Usd"
+            },
+            "is_clean_post_deploy_sample": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Is Clean Post Deploy Sample"
+            },
+            "min_epoch_hours": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Min Epoch Hours"
+            },
+            "portfolio_summary": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/DeployEpochsPortfolioSummaryModel"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "prior_epochs_net_pnl_usd": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Prior Epochs Net Pnl Usd"
+            },
+            "sleeves": {
+              "additionalProperties": {
+                "$ref": "#/components/schemas/SleeveDeployEpochSummaryModel"
+              },
+              "title": "Sleeves",
+              "type": "object"
+            }
+          },
+          "title": "DeployEpochsComparisonModel",
+          "type": "object"
+        },
+        "DeployEpochsPortfolioSummaryModel": {
+          "additionalProperties": true,
+          "properties": {
+            "active_sleeves_in_current_epoch": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Active Sleeves In Current Epoch"
+            },
+            "api_build_sha": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Api Build Sha"
+            },
+            "current_build_sha": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Current Build Sha"
+            },
+            "current_epoch_fees_usd": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Current Epoch Fees Usd"
+            },
+            "current_epoch_hours": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Current Epoch Hours"
+            },
+            "current_epoch_net_pnl_usd": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Current Epoch Net Pnl Usd"
+            },
+            "current_epoch_trades_count": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Current Epoch Trades Count"
+            },
+            "excluded_experimental_sleeves": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Excluded Experimental Sleeves"
+            },
+            "is_clean_post_deploy_sample": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Is Clean Post Deploy Sample"
+            },
+            "prior_epochs_fees_usd": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Prior Epochs Fees Usd"
+            },
+            "prior_epochs_net_pnl_usd": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Prior Epochs Net Pnl Usd"
+            },
+            "prior_epochs_trades_count": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Prior Epochs Trades Count"
+            },
+            "sleeves_with_prior_epochs": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Sleeves With Prior Epochs"
+            }
+          },
+          "title": "DeployEpochsPortfolioSummaryModel",
+          "type": "object"
+        },
+        "DoctorCheckModel": {
+          "additionalProperties": true,
+          "properties": {
+            "affected_strategies": {
+              "items": {
+                "type": "string"
+              },
+              "title": "Affected Strategies",
+              "type": "array"
+            },
+            "category": {
+              "title": "Category",
+              "type": "string"
+            },
+            "check_id": {
+              "title": "Check Id",
+              "type": "string"
+            },
+            "evidence": {
+              "additionalProperties": true,
+              "title": "Evidence",
+              "type": "object"
+            },
+            "hint": {
+              "default": "",
+              "title": "Hint",
+              "type": "string"
+            },
+            "metric_value": {
+              "title": "Metric Value"
+            },
+            "status": {
+              "title": "Status",
+              "type": "string"
+            },
+            "summary": {
+              "title": "Summary",
+              "type": "string"
+            },
+            "threshold": {
+              "title": "Threshold"
+            }
+          },
+          "required": [
+            "check_id",
+            "category",
+            "status",
+            "summary"
+          ],
+          "title": "DoctorCheckModel",
+          "type": "object"
+        },
+        "DoctorDiagnosticsResponse": {
+          "additionalProperties": true,
+          "properties": {
+            "active_anomalies": {
+              "items": {
+                "$ref": "#/components/schemas/ActiveAnomalyModel"
+              },
+              "title": "Active Anomalies",
+              "type": "array"
+            },
+            "checks": {
+              "items": {
+                "$ref": "#/components/schemas/DoctorCheckModel"
+              },
+              "title": "Checks",
+              "type": "array"
+            },
+            "deploy_epoch": {
+              "$ref": "#/components/schemas/DeployEpochModel"
+            },
+            "deploy_epochs": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/DeployEpochsComparisonModel"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "generated_at_utc": {
+              "title": "Generated At Utc",
+              "type": "string"
+            },
+            "invariants": {
+              "items": {
+                "$ref": "#/components/schemas/SystemInvariantModel"
+              },
+              "title": "Invariants",
+              "type": "array"
+            },
+            "invariants_summary": {
+              "additionalProperties": true,
+              "title": "Invariants Summary",
+              "type": "object"
+            },
+            "overall_status": {
+              "title": "Overall Status",
+              "type": "string"
+            },
+            "summary": {
+              "$ref": "#/components/schemas/DoctorSummaryModel"
+            },
+            "unattributed_pnl_threshold_usd": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Unattributed Pnl Threshold Usd"
+            },
+            "window": {
+              "title": "Window",
+              "type": "string"
+            }
+          },
+          "required": [
+            "generated_at_utc",
+            "window",
+            "deploy_epoch",
+            "overall_status",
+            "summary"
+          ],
+          "title": "DoctorDiagnosticsResponse",
+          "type": "object"
+        },
+        "DoctorSummaryModel": {
+          "additionalProperties": true,
+          "properties": {
+            "crit": {
+              "title": "Crit",
+              "type": "integer"
+            },
+            "ok": {
+              "title": "Ok",
+              "type": "integer"
+            },
+            "total_checks": {
+              "title": "Total Checks",
+              "type": "integer"
+            },
+            "warn": {
+              "title": "Warn",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "total_checks",
+            "ok",
+            "warn",
+            "crit"
+          ],
+          "title": "DoctorSummaryModel",
+          "type": "object"
+        },
+        "HTTPValidationError": {
+          "properties": {
+            "detail": {
+              "items": {
+                "$ref": "#/components/schemas/ValidationError"
+              },
+              "title": "Detail",
+              "type": "array"
+            }
+          },
+          "title": "HTTPValidationError",
+          "type": "object"
+        },
+        "HorizonCalibrationAuditModel": {
+          "additionalProperties": true,
+          "properties": {
+            "calibration_window_sec": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Calibration Window Sec"
+            },
+            "horizon_to_calib_ratio": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Horizon To Calib Ratio"
+            },
+            "quote_lifetime_p50_sec": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Quote Lifetime P50 Sec"
+            },
+            "status": {
+              "title": "Status",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status"
+          ],
+          "title": "HorizonCalibrationAuditModel",
+          "type": "object"
+        },
+        "MmDiagnosticsResponse": {
+          "additionalProperties": true,
+          "properties": {
+            "active_coins_count": {
+              "title": "Active Coins Count",
+              "type": "integer"
+            },
+            "active_quoting_ratio": {
+              "title": "Active Quoting Ratio",
+              "type": "number"
+            },
+            "dominant_pause_reason": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Dominant Pause Reason"
+            },
+            "feature_health": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Feature Health"
+            },
+            "fill_toxicity_matrix": {
+              "additionalProperties": true,
+              "title": "Fill Toxicity Matrix",
+              "type": "object"
+            },
+            "horizon_calibration_audit": {
+              "$ref": "#/components/schemas/HorizonCalibrationAuditModel"
+            },
+            "mode": {
+              "title": "Mode",
+              "type": "string"
+            },
+            "pause_reasons_breakdown": {
+              "additionalProperties": {
+                "type": "integer"
+              },
+              "title": "Pause Reasons Breakdown",
+              "type": "object"
+            },
+            "paused_coins_count": {
+              "title": "Paused Coins Count",
+              "type": "integer"
+            },
+            "strategy_id": {
+              "title": "Strategy Id",
+              "type": "string"
+            },
+            "tkan_health": {
+              "$ref": "#/components/schemas/TkanHealthModel"
+            },
+            "total_coins": {
+              "title": "Total Coins",
+              "type": "integer"
+            },
+            "universe_coins_count": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Universe Coins Count"
+            },
+            "universe_selector_audit": {
+              "items": {
+                "$ref": "#/components/schemas/UniverseSelectorAuditItem"
+              },
+              "title": "Universe Selector Audit",
+              "type": "array"
+            },
+            "venue_fee_viability": {
+              "additionalProperties": true,
+              "title": "Venue Fee Viability",
+              "type": "object"
+            }
+          },
+          "required": [
+            "strategy_id",
+            "mode",
+            "total_coins",
+            "active_coins_count",
+            "paused_coins_count",
+            "active_quoting_ratio",
+            "tkan_health",
+            "horizon_calibration_audit"
+          ],
+          "title": "MmDiagnosticsResponse",
+          "type": "object"
+        },
+        "ReconciliationBridgeResponse": {
+          "additionalProperties": true,
+          "properties": {
+            "bridge_components_bps": {
+              "$ref": "#/components/schemas/BridgeComponentsModel"
+            },
+            "data_completeness": {
+              "additionalProperties": {
+                "type": "boolean"
+              },
+              "title": "Data Completeness",
+              "type": "object"
+            },
+            "deploy_epoch": {
+              "$ref": "#/components/schemas/DeployEpochModel"
+            },
+            "effective_window": {
+              "title": "Effective Window",
+              "type": "string"
+            },
+            "live_return_bps": {
+              "title": "Live Return Bps",
+              "type": "number"
+            },
+            "mode": {
+              "title": "Mode",
+              "type": "string"
+            },
+            "paper_return_bps": {
+              "title": "Paper Return Bps",
+              "type": "number"
+            },
+            "paper_source": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Paper Source"
+            },
+            "requested_window": {
+              "title": "Requested Window",
+              "type": "string"
+            },
+            "strategy_id": {
+              "title": "Strategy Id",
+              "type": "string"
+            },
+            "total_tracking_diff_bps": {
+              "title": "Total Tracking Diff Bps",
+              "type": "number"
+            },
+            "window": {
+              "title": "Window",
+              "type": "string"
+            },
+            "window_applied": {
+              "title": "Window Applied",
+              "type": "boolean"
+            },
+            "window_note": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Window Note"
+            },
+            "worst_offenders": {
+              "items": {
+                "$ref": "#/components/schemas/BridgeOffenderModel"
+              },
+              "title": "Worst Offenders",
+              "type": "array"
+            }
+          },
+          "required": [
+            "window",
+            "requested_window",
+            "effective_window",
+            "window_applied",
+            "deploy_epoch",
+            "strategy_id",
+            "mode",
+            "paper_return_bps",
+            "live_return_bps",
+            "total_tracking_diff_bps",
+            "bridge_components_bps"
+          ],
+          "title": "ReconciliationBridgeResponse",
+          "type": "object"
+        },
+        "SiweVerifyBody": {
+          "properties": {
+            "address": {
+              "title": "Address",
+              "type": "string"
+            },
+            "message": {
+              "title": "Message",
+              "type": "string"
+            },
+            "signature": {
+              "title": "Signature",
+              "type": "string"
+            }
+          },
+          "required": [
+            "address",
+            "message",
+            "signature"
+          ],
+          "title": "SiweVerifyBody",
+          "type": "object"
+        },
+        "SleeveDeployEpochSummaryModel": {
+          "additionalProperties": true,
+          "properties": {
+            "current_epoch": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/DeployEpochSegmentModel"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "epoch_delta_vs_prior": {
+              "additionalProperties": true,
+              "title": "Epoch Delta Vs Prior",
+              "type": "object"
+            },
+            "filtered_short_epochs_count": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Filtered Short Epochs Count"
+            },
+            "prior_epochs": {
+              "items": {
+                "$ref": "#/components/schemas/DeployEpochSegmentModel"
+              },
+              "title": "Prior Epochs",
+              "type": "array"
+            },
+            "strategy_id": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Strategy Id"
+            }
+          },
+          "title": "SleeveDeployEpochSummaryModel",
+          "type": "object"
+        },
+        "SystemInvariantModel": {
+          "additionalProperties": true,
+          "properties": {
+            "code": {
+              "title": "Code",
+              "type": "string"
+            },
+            "component": {
+              "title": "Component",
+              "type": "string"
+            },
+            "evidence": {
+              "additionalProperties": true,
+              "title": "Evidence",
+              "type": "object"
+            },
+            "formula": {
+              "title": "Formula",
+              "type": "string"
+            },
+            "id": {
+              "title": "Id",
+              "type": "string"
+            },
+            "message": {
+              "title": "Message",
+              "type": "string"
+            },
+            "metric_value": {
+              "title": "Metric Value"
+            },
+            "severity": {
+              "title": "Severity",
+              "type": "string"
+            },
+            "status": {
+              "title": "Status",
+              "type": "string"
+            },
+            "threshold": {
+              "title": "Threshold"
+            }
+          },
+          "required": [
+            "id",
+            "code",
+            "status",
+            "severity",
+            "component",
+            "formula",
+            "message"
+          ],
+          "title": "SystemInvariantModel",
+          "type": "object"
+        },
+        "TkanHealthModel": {
+          "additionalProperties": true,
+          "properties": {
+            "active_tilt_p90_bps": {
+              "title": "Active Tilt P90 Bps",
+              "type": "number"
+            },
+            "ic_by_coin": {
+              "additionalProperties": {
+                "type": "number"
+              },
+              "title": "Ic By Coin",
+              "type": "object"
+            },
+            "inference_p99_us": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Inference P99 Us"
+            },
+            "rolling_ic_1s": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Rolling Ic 1S"
+            },
+            "rolling_ic_5s": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Rolling Ic 5S"
+            },
+            "tilt_std_bps": {
+              "title": "Tilt Std Bps",
+              "type": "number"
+            },
+            "warmup_progress_pct": {
+              "title": "Warmup Progress Pct",
+              "type": "number"
+            },
+            "weights_artifact_loaded": {
+              "title": "Weights Artifact Loaded",
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "weights_artifact_loaded",
+            "warmup_progress_pct",
+            "active_tilt_p90_bps",
+            "tilt_std_bps"
+          ],
+          "title": "TkanHealthModel",
+          "type": "object"
+        },
+        "TradeTimelineResponse": {
+          "additionalProperties": true,
+          "properties": {
+            "pair": {
+              "title": "Pair",
+              "type": "string"
+            },
+            "snapshots": {
+              "items": {
+                "$ref": "#/components/schemas/TradeTimelineSnapshotModel"
+              },
+              "title": "Snapshots",
+              "type": "array"
+            },
+            "source": {
+              "default": "ring_buffer",
+              "title": "Source",
+              "type": "string"
+            },
+            "status": {
+              "title": "Status",
+              "type": "string"
+            },
+            "strategy_id": {
+              "title": "Strategy Id",
+              "type": "string"
+            },
+            "trade_id": {
+              "title": "Trade Id",
+              "type": "string"
+            }
+          },
+          "required": [
+            "trade_id",
+            "strategy_id",
+            "pair",
+            "status"
+          ],
+          "title": "TradeTimelineResponse",
+          "type": "object"
+        },
+        "TradeTimelineSnapshotModel": {
+          "additionalProperties": true,
+          "properties": {
+            "cum_fees_usd": {
+              "default": 0.0,
+              "title": "Cum Fees Usd",
+              "type": "number"
+            },
+            "cum_funding_usd": {
+              "default": 0.0,
+              "title": "Cum Funding Usd",
+              "type": "number"
+            },
+            "event": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Event"
+            },
+            "ewma_24h_apr": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Ewma 24H Apr"
+            },
+            "fixed_yu_apr": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Fixed Yu Apr"
+            },
+            "net_pnl_usd": {
+              "default": 0.0,
+              "title": "Net Pnl Usd",
+              "type": "number"
+            },
+            "observed_at_utc": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Observed At Utc"
+            },
+            "px_long": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Px Long"
+            },
+            "px_short": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Px Short"
+            },
+            "spot_1h_apr": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Spot 1H Apr"
+            },
+            "t_plus_h": {
+              "title": "T Plus H",
+              "type": "number"
+            },
+            "ts_ms": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Ts Ms"
+            }
+          },
+          "required": [
+            "t_plus_h"
+          ],
+          "title": "TradeTimelineSnapshotModel",
+          "type": "object"
+        },
+        "UniverseSelectorAuditItem": {
+          "additionalProperties": true,
+          "properties": {
+            "active_quoting_uptime_pct": {
+              "title": "Active Quoting Uptime Pct",
+              "type": "number"
+            },
+            "avg_half_spread_bps": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Avg Half Spread Bps"
+            },
+            "calibration_ok": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Calibration Ok"
+            },
+            "coin": {
+              "title": "Coin",
+              "type": "string"
+            },
+            "median_book_spread_bps": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Median Book Spread Bps"
+            },
+            "pause_reason": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Pause Reason"
+            },
+            "paused": {
+              "title": "Paused",
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "coin",
+            "paused",
+            "active_quoting_uptime_pct"
+          ],
+          "title": "UniverseSelectorAuditItem",
+          "type": "object"
+        },
+        "ValidationError": {
+          "properties": {
+            "ctx": {
+              "title": "Context",
+              "type": "object"
+            },
+            "input": {
+              "title": "Input"
+            },
+            "loc": {
+              "items": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "integer"
+                  }
+                ]
+              },
+              "title": "Location",
+              "type": "array"
+            },
+            "msg": {
+              "title": "Message",
+              "type": "string"
+            },
+            "type": {
+              "title": "Error Type",
+              "type": "string"
+            }
+          },
+          "required": [
+            "loc",
+            "msg",
+            "type"
+          ],
+          "title": "ValidationError",
+          "type": "object"
+        }
+      }
+    },
+    "info": {
+      "title": "Hyperliquid Quant DeFi API",
+      "version": "0.1.0"
+    },
+    "openapi": "3.1.0",
+    "paths": {
+      "/api/v1/activity": {
+        "get": {
+          "description": "Unified chronological feed of every recorded system action (Live Desk \"Activity Log\").",
+          "operationId": "activity_log_api_v1_activity_get",
+          "parameters": [
+            {
+              "in": "query",
+              "name": "limit",
+              "required": false,
+              "schema": {
+                "default": 500,
+                "minimum": 1,
+                "title": "Limit",
+                "type": "integer"
+              }
+            }
+          ],
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Activity Log Api V1 Activity Get",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          },
+          "summary": "Activity Log"
+        }
+      },
+      "/api/v1/analytics": {
+        "get": {
+          "operationId": "analytics_risk_api_v1_analytics_get",
+          "parameters": [
+            {
+              "in": "query",
+              "name": "window",
+              "required": false,
+              "schema": {
+                "default": "itd",
+                "title": "Window",
+                "type": "string"
+              }
+            },
+            {
+              "in": "query",
+              "name": "epoch_id",
+              "required": false,
+              "schema": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Epoch Id"
+              }
+            }
+          ],
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "title": "Response Analytics Risk Api V1 Analytics Get"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          },
+          "summary": "Analytics Risk"
+        }
+      },
+      "/api/v1/attribution": {
+        "get": {
+          "operationId": "attribution_api_v1_attribution_get",
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Attribution Api V1 Attribution Get",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            }
+          },
+          "summary": "Attribution"
+        }
+      },
+      "/api/v1/auth/api-token": {
+        "post": {
+          "operationId": "auth_mint_api_token_api_v1_auth_api_token_post",
+          "requestBody": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ApiTokenCreateBody"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "title": "Body"
+                }
+              }
+            }
+          },
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Auth Mint Api Token Api V1 Auth Api Token Post",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          },
+          "summary": "Auth Mint Api Token"
+        }
+      },
+      "/api/v1/auth/api-token/current": {
+        "get": {
+          "description": "Return the last minted token from its HttpOnly cookie, only to a SIWE session of the same wallet.",
+          "operationId": "auth_current_api_token_api_v1_auth_api_token_current_get",
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Auth Current Api Token Api V1 Auth Api Token Current Get",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            }
+          },
+          "summary": "Auth Current Api Token"
+        }
+      },
+      "/api/v1/auth/api-token/verify": {
+        "get": {
+          "operationId": "auth_verify_api_token_api_v1_auth_api_token_verify_get",
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Auth Verify Api Token Api V1 Auth Api Token Verify Get",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            }
+          },
+          "summary": "Auth Verify Api Token"
+        }
+      },
+      "/api/v1/auth/logout": {
+        "post": {
+          "operationId": "auth_logout_api_v1_auth_logout_post",
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Auth Logout Api V1 Auth Logout Post",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            }
+          },
+          "summary": "Auth Logout"
+        }
+      },
+      "/api/v1/auth/nonce": {
+        "get": {
+          "operationId": "auth_nonce_api_v1_auth_nonce_get",
+          "parameters": [
+            {
+              "in": "query",
+              "name": "chain_id",
+              "required": false,
+              "schema": {
+                "default": 1,
+                "minimum": 1,
+                "title": "Chain Id",
+                "type": "integer"
+              }
+            }
+          ],
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Auth Nonce Api V1 Auth Nonce Get",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          },
+          "summary": "Auth Nonce"
+        }
+      },
+      "/api/v1/auth/session": {
+        "get": {
+          "operationId": "auth_session_api_v1_auth_session_get",
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Auth Session Api V1 Auth Session Get",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            }
+          },
+          "summary": "Auth Session"
+        }
+      },
+      "/api/v1/auth/verify": {
+        "post": {
+          "operationId": "auth_verify_api_v1_auth_verify_post",
+          "requestBody": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SiweVerifyBody"
+                }
+              }
+            },
+            "required": true
+          },
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Auth Verify Api V1 Auth Verify Post",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          },
+          "summary": "Auth Verify"
+        }
+      },
+      "/api/v1/autopilot": {
+        "get": {
+          "operationId": "autopilot_api_v1_autopilot_get",
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Autopilot Api V1 Autopilot Get",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            }
+          },
+          "summary": "Autopilot"
+        }
+      },
+      "/api/v1/autopilot/attribution": {
+        "get": {
+          "operationId": "autopilot_attribution_api_v1_autopilot_attribution_get",
+          "parameters": [
+            {
+              "in": "query",
+              "name": "window",
+              "required": false,
+              "schema": {
+                "default": "itd",
+                "title": "Window",
+                "type": "string"
+              }
+            },
+            {
+              "in": "query",
+              "name": "epoch_id",
+              "required": false,
+              "schema": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Epoch Id"
+              }
+            }
+          ],
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "title": "Response Autopilot Attribution Api V1 Autopilot Attribution Get"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          },
+          "summary": "Autopilot Attribution"
+        }
+      },
+      "/api/v1/build-info.json": {
+        "get": {
+          "operationId": "build_info_api_v1_build_info_json_get",
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Build Info Api V1 Build Info Json Get",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            }
+          },
+          "summary": "Build Info"
+        }
+      },
+      "/api/v1/diagnostics/doctor": {
+        "get": {
+          "operationId": "diagnostics_doctor_api_v1_diagnostics_doctor_get",
+          "parameters": [
+            {
+              "in": "query",
+              "name": "window",
+              "required": false,
+              "schema": {
+                "default": "24h",
+                "title": "Window",
+                "type": "string"
+              }
+            },
+            {
+              "in": "query",
+              "name": "epoch_id",
+              "required": false,
+              "schema": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Epoch Id"
+              }
+            }
+          ],
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/DoctorDiagnosticsResponse"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          },
+          "summary": "Diagnostics Doctor"
+        }
+      },
+      "/api/v1/diagnostics/gates": {
+        "get": {
+          "operationId": "diagnostics_gates_api_v1_diagnostics_gates_get",
+          "parameters": [
+            {
+              "in": "query",
+              "name": "window",
+              "required": false,
+              "schema": {
+                "default": "24h",
+                "title": "Window",
+                "type": "string"
+              }
+            },
+            {
+              "in": "query",
+              "name": "limit",
+              "required": false,
+              "schema": {
+                "default": 10,
+                "minimum": 1,
+                "title": "Limit",
+                "type": "integer"
+              }
+            },
+            {
+              "in": "query",
+              "name": "epoch_id",
+              "required": false,
+              "schema": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Epoch Id"
+              }
+            }
+          ],
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Diagnostics Gates Api V1 Diagnostics Gates Get",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          },
+          "summary": "Diagnostics Gates"
+        }
+      },
+      "/api/v1/events/latest": {
+        "get": {
+          "operationId": "events_latest_api_v1_events_latest_get",
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Events Latest Api V1 Events Latest Get",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            }
+          },
+          "summary": "Events Latest"
+        }
+      },
+      "/api/v1/healthz": {
+        "get": {
+          "operationId": "healthz_api_v1_healthz_get",
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Healthz Api V1 Healthz Get",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            }
+          },
+          "summary": "Healthz"
+        }
+      },
+      "/api/v1/hip3/persistence": {
+        "get": {
+          "operationId": "hip3_persistence_api_v1_hip3_persistence_get",
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Hip3 Persistence Api V1 Hip3 Persistence Get",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            }
+          },
+          "summary": "Hip3 Persistence"
+        }
+      },
+      "/api/v1/live/account": {
+        "get": {
+          "operationId": "live_account_api_v1_live_account_get",
+          "parameters": [
+            {
+              "in": "query",
+              "name": "network",
+              "required": false,
+              "schema": {
+                "default": "mainnet",
+                "title": "Network",
+                "type": "string"
+              }
+            },
+            {
+              "in": "query",
+              "name": "address",
+              "required": false,
+              "schema": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Address"
+              }
+            },
+            {
+              "in": "query",
+              "name": "force",
+              "required": false,
+              "schema": {
+                "default": false,
+                "title": "Force",
+                "type": "boolean"
+              }
+            }
+          ],
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Live Account Api V1 Live Account Get",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          },
+          "summary": "Live Account"
+        }
+      },
+      "/api/v1/live/arb-depth": {
+        "get": {
+          "operationId": "live_arb_depth_api_v1_live_arb_depth_get",
+          "parameters": [
+            {
+              "in": "query",
+              "name": "coin",
+              "required": true,
+              "schema": {
+                "title": "Coin",
+                "type": "string"
+              }
+            },
+            {
+              "in": "query",
+              "name": "venue",
+              "required": true,
+              "schema": {
+                "title": "Venue",
+                "type": "string"
+              }
+            },
+            {
+              "in": "query",
+              "name": "clip_usd",
+              "required": false,
+              "schema": {
+                "default": 10000.0,
+                "title": "Clip Usd",
+                "type": "number"
+              }
+            },
+            {
+              "in": "query",
+              "name": "short_hl",
+              "required": false,
+              "schema": {
+                "default": true,
+                "title": "Short Hl",
+                "type": "boolean"
+              }
+            },
+            {
+              "in": "query",
+              "name": "force",
+              "required": false,
+              "schema": {
+                "default": false,
+                "title": "Force",
+                "type": "boolean"
+              }
+            }
+          ],
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Live Arb Depth Api V1 Live Arb Depth Get",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          },
+          "summary": "Live Arb Depth"
+        }
+      },
+      "/api/v1/live/arb-history": {
+        "get": {
+          "operationId": "live_arb_history_api_v1_live_arb_history_get",
+          "parameters": [
+            {
+              "in": "query",
+              "name": "coin",
+              "required": true,
+              "schema": {
+                "title": "Coin",
+                "type": "string"
+              }
+            },
+            {
+              "in": "query",
+              "name": "venue",
+              "required": true,
+              "schema": {
+                "title": "Venue",
+                "type": "string"
+              }
+            },
+            {
+              "in": "query",
+              "name": "short_hl",
+              "required": false,
+              "schema": {
+                "default": true,
+                "title": "Short Hl",
+                "type": "boolean"
+              }
+            },
+            {
+              "in": "query",
+              "name": "force",
+              "required": false,
+              "schema": {
+                "default": false,
+                "title": "Force",
+                "type": "boolean"
+              }
+            }
+          ],
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Live Arb History Api V1 Live Arb History Get",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          },
+          "summary": "Live Arb History"
+        }
+      },
+      "/api/v1/live/arb-spreads": {
+        "get": {
+          "operationId": "live_arb_spreads_api_v1_live_arb_spreads_get",
+          "parameters": [
+            {
+              "in": "query",
+              "name": "min_day_vol_usd",
+              "required": false,
+              "schema": {
+                "default": 250000.0,
+                "title": "Min Day Vol Usd",
+                "type": "number"
+              }
+            },
+            {
+              "in": "query",
+              "name": "min_oi_usd",
+              "required": false,
+              "schema": {
+                "default": 0.0,
+                "title": "Min Oi Usd",
+                "type": "number"
+              }
+            },
+            {
+              "in": "query",
+              "name": "limit",
+              "required": false,
+              "schema": {
+                "default": 80,
+                "minimum": 1,
+                "title": "Limit",
+                "type": "integer"
+              }
+            },
+            {
+              "in": "query",
+              "name": "include_cross_venue",
+              "required": false,
+              "schema": {
+                "default": false,
+                "title": "Include Cross Venue",
+                "type": "boolean"
+              }
+            },
+            {
+              "in": "query",
+              "name": "force",
+              "required": false,
+              "schema": {
+                "default": false,
+                "title": "Force",
+                "type": "boolean"
+              }
+            }
+          ],
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Live Arb Spreads Api V1 Live Arb Spreads Get",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          },
+          "summary": "Live Arb Spreads"
+        }
+      },
+      "/api/v1/live/reconciliation-bridge": {
+        "get": {
+          "operationId": "live_reconciliation_bridge_api_v1_live_reconciliation_bridge_get",
+          "parameters": [
+            {
+              "in": "query",
+              "name": "window",
+              "required": false,
+              "schema": {
+                "default": "7d",
+                "title": "Window",
+                "type": "string"
+              }
+            },
+            {
+              "in": "query",
+              "name": "epoch_id",
+              "required": false,
+              "schema": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Epoch Id"
+              }
+            }
+          ],
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/ReconciliationBridgeResponse"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          },
+          "summary": "Live Reconciliation Bridge"
+        }
+      },
+      "/api/v1/metamodel/positions": {
+        "get": {
+          "operationId": "metamodel_positions_api_v1_metamodel_positions_get",
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Metamodel Positions Api V1 Metamodel Positions Get",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            }
+          },
+          "summary": "Metamodel Positions"
+        }
+      },
+      "/api/v1/metrics": {
+        "get": {
+          "operationId": "prometheus_metrics_api_v1_metrics_get",
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {}
+                }
+              },
+              "description": "Successful Response"
+            }
+          },
+          "summary": "Prometheus Metrics"
+        }
+      },
+      "/api/v1/mm/diagnostics": {
+        "get": {
+          "operationId": "mm_diagnostics_api_v1_mm_diagnostics_get",
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/MmDiagnosticsResponse"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            }
+          },
+          "summary": "Mm Diagnostics"
+        }
+      },
+      "/api/v1/overview": {
+        "get": {
+          "operationId": "overview_api_v1_overview_get",
+          "parameters": [
+            {
+              "in": "query",
+              "name": "include",
+              "required": false,
+              "schema": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Include"
+              }
+            }
+          ],
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "title": "Response Overview Api V1 Overview Get"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          },
+          "summary": "Overview"
+        }
+      },
+      "/api/v1/payback": {
+        "get": {
+          "operationId": "payback_telemetry_api_v1_payback_get",
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Payback Telemetry Api V1 Payback Get",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            }
+          },
+          "summary": "Payback Telemetry"
+        }
+      },
+      "/api/v1/positions/spread-history": {
+        "get": {
+          "operationId": "position_spread_history_api_v1_positions_spread_history_get",
+          "parameters": [
+            {
+              "in": "query",
+              "name": "strategy_id",
+              "required": true,
+              "schema": {
+                "title": "Strategy Id",
+                "type": "string"
+              }
+            },
+            {
+              "in": "query",
+              "name": "symbol",
+              "required": true,
+              "schema": {
+                "title": "Symbol",
+                "type": "string"
+              }
+            }
+          ],
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Position Spread History Api V1 Positions Spread History Get",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          },
+          "summary": "Position Spread History"
+        }
+      },
+      "/api/v1/promoted-alphas": {
+        "get": {
+          "description": "Read-only promoted neutral alpha registry and live pool tracker status.",
+          "operationId": "promoted_alphas_api_v1_promoted_alphas_get",
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Promoted Alphas Api V1 Promoted Alphas Get",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            }
+          },
+          "summary": "Promoted Alphas"
+        }
+      },
+      "/api/v1/risk/stress": {
+        "get": {
+          "operationId": "risk_stress_api_v1_risk_stress_get",
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Risk Stress Api V1 Risk Stress Get",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            }
+          },
+          "summary": "Risk Stress"
+        }
+      },
+      "/api/v1/scanner/pair-history": {
+        "get": {
+          "operationId": "scanner_pair_history_api_v1_scanner_pair_history_get",
+          "parameters": [
+            {
+              "in": "query",
+              "name": "kind",
+              "required": true,
+              "schema": {
+                "title": "Kind",
+                "type": "string"
+              }
+            },
+            {
+              "in": "query",
+              "name": "base",
+              "required": true,
+              "schema": {
+                "title": "Base",
+                "type": "string"
+              }
+            },
+            {
+              "in": "query",
+              "name": "short",
+              "required": false,
+              "schema": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Short"
+              }
+            },
+            {
+              "in": "query",
+              "name": "long",
+              "required": false,
+              "schema": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Long"
+              }
+            },
+            {
+              "in": "query",
+              "name": "source",
+              "required": false,
+              "schema": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Source"
+              }
+            }
+          ],
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Scanner Pair History Api V1 Scanner Pair History Get",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          },
+          "summary": "Scanner Pair History"
+        }
+      },
+      "/api/v1/scheduler/status": {
+        "get": {
+          "operationId": "scheduler_status_api_v1_scheduler_status_get",
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Scheduler Status Api V1 Scheduler Status Get",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            }
+          },
+          "summary": "Scheduler Status"
+        }
+      },
+      "/api/v1/spot-perp": {
+        "get": {
+          "operationId": "spot_perp_api_v1_spot_perp_get",
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Spot Perp Api V1 Spot Perp Get",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            }
+          },
+          "summary": "Spot Perp"
+        }
+      },
+      "/api/v1/strategies/{strategy_id}": {
+        "get": {
+          "operationId": "strategy_detail_api_v1_strategies__strategy_id__get",
+          "parameters": [
+            {
+              "in": "path",
+              "name": "strategy_id",
+              "required": true,
+              "schema": {
+                "title": "Strategy Id",
+                "type": "string"
+              }
+            }
+          ],
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Strategy Detail Api V1 Strategies  Strategy Id  Get",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          },
+          "summary": "Strategy Detail"
+        }
+      },
+      "/api/v1/strategies/{strategy_id}/export.csv": {
+        "get": {
+          "operationId": "strategy_export_csv_api_v1_strategies__strategy_id__export_csv_get",
+          "parameters": [
+            {
+              "in": "path",
+              "name": "strategy_id",
+              "required": true,
+              "schema": {
+                "title": "Strategy Id",
+                "type": "string"
+              }
+            }
+          ],
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {}
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          },
+          "summary": "Strategy Export Csv"
+        }
+      },
+      "/api/v1/trades": {
+        "get": {
+          "operationId": "trades_journal_api_v1_trades_get",
+          "parameters": [
+            {
+              "in": "query",
+              "name": "strategy",
+              "required": false,
+              "schema": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Strategy"
+              }
+            },
+            {
+              "in": "query",
+              "name": "status",
+              "required": false,
+              "schema": {
+                "default": "closed",
+                "title": "Status",
+                "type": "string"
+              }
+            },
+            {
+              "in": "query",
+              "name": "limit",
+              "required": false,
+              "schema": {
+                "default": 100,
+                "minimum": 1,
+                "title": "Limit",
+                "type": "integer"
+              }
+            },
+            {
+              "in": "query",
+              "name": "window",
+              "required": false,
+              "schema": {
+                "default": "itd",
+                "title": "Window",
+                "type": "string"
+              }
+            },
+            {
+              "in": "query",
+              "name": "epoch_id",
+              "required": false,
+              "schema": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Epoch Id"
+              }
+            }
+          ],
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Trades Journal Api V1 Trades Get",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          },
+          "summary": "Trades Journal"
+        }
+      },
+      "/api/v1/trades/{trade_id}/timeline": {
+        "get": {
+          "operationId": "trade_timeline_api_v1_trades__trade_id__timeline_get",
+          "parameters": [
+            {
+              "in": "path",
+              "name": "trade_id",
+              "required": true,
+              "schema": {
+                "title": "Trade Id",
+                "type": "string"
+              }
+            }
+          ],
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/TradeTimelineResponse"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          },
+          "summary": "Trade Timeline"
+        }
+      },
+      "/api/v1/updates": {
+        "get": {
+          "operationId": "strategy_updates_api_v1_updates_get",
+          "parameters": [
+            {
+              "in": "query",
+              "name": "strategy_id",
+              "required": false,
+              "schema": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Strategy Id"
+              }
+            },
+            {
+              "in": "query",
+              "name": "limit",
+              "required": false,
+              "schema": {
+                "default": 50,
+                "minimum": 1,
+                "title": "Limit",
+                "type": "integer"
+              }
+            }
+          ],
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Strategy Updates Api V1 Updates Get",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          },
+          "summary": "Strategy Updates"
+        }
+      },
+      "/api/v1/v2/architecture": {
+        "get": {
+          "operationId": "v2_architecture_api_v1_v2_architecture_get",
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response V2 Architecture Api V1 V2 Architecture Get",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            }
+          },
+          "summary": "V2 Architecture"
+        }
+      },
+      "/build-info.json": {
+        "get": {
+          "operationId": "build_info_build_info_json_get",
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Build Info Build Info Json Get",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            }
+          },
+          "summary": "Build Info"
+        }
+      },
+      "/healthz": {
+        "get": {
+          "operationId": "healthz_healthz_get",
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Healthz Healthz Get",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            }
+          },
+          "summary": "Healthz"
+        }
+      },
+      "/metrics": {
+        "get": {
+          "operationId": "prometheus_metrics_metrics_get",
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {}
+                }
+              },
+              "description": "Successful Response"
+            }
+          },
+          "summary": "Prometheus Metrics"
+        }
+      }
+    }
+  }
+}
