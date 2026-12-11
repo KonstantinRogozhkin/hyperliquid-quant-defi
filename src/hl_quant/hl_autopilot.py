@@ -587,13 +587,15 @@ def _evaluate_sleeve_cusum_for_autopilot(
     preserving full ``0.10x`` quarantine for underwater/bleeding sleeves and explicit synthetic z-series.
     """
     info = s_inf or {}
-    z_src = info.get("standardized_returns") or info.get("cusum_z_returns")
+    z_src = info.get("standardized_returns") or (
+        None if bool(info.get("cusum_z_from_ticks", False)) else info.get("cusum_z_returns")
+    )
     explicit_z = isinstance(z_src, (list, tuple)) and len(z_src) > 0
     if explicit_z:
         z_rets = [float(v) for v in z_src if not isinstance(v, bool) and math.isfinite(float(v))]  # type: ignore[union-attr]
     else:
         raw_r = returns if returns is not None else (info.get("returns") or [])
-        raw_dt = dt_hours if dt_hours is not None else info.get("dt_hours")
+        raw_dt = dt_hours if dt_hours is not None else (info.get("dt_hours") or info.get("returns_dt_hours"))
         eff_dt = list(raw_dt) if isinstance(raw_dt, (list, tuple)) else None
         z_rets = standardize_returns_for_cusum(raw_r, dt_hours=eff_dt)
     cs = evaluate_cusum_alpha_decay(sleeve_id, z_rets)
@@ -2252,8 +2254,11 @@ def collect_desk_sleeve_metrics(
                                 + max(0.0, _f(s_doc.get("cum_hlp_yield_usd"), 0.0))
                                 + max(0.0, _f(s_doc.get("cum_collateral_yield_usd"), 0.0))
                             )
-                            _daily_carry = _earned_carry / _el_d
                             _eq_basis = max(_f(out[s_name].get("equity_usd"), _f(s_doc.get("equity_usd"), 100_000.0)), 1.0)
+                            if out[s_name].get("apr_pct") is not None:
+                                _daily_carry = (max(0.0, _f(out[s_name].get("apr_pct"), 0.0)) / 100.0) * _eq_basis / 365.0
+                            else:
+                                _daily_carry = _earned_carry / _el_d
                             _churn_warn = _daily_fee_burn > max(0.05, _daily_carry)
                             out[s_name].setdefault("daily_carry_usd", round(_daily_carry, 4))
                             out[s_name].setdefault("daily_fee_burn_usd", round(_daily_fee_burn, 4))
@@ -2270,6 +2275,7 @@ def collect_desk_sleeve_metrics(
                 pass
         if "cusum_z_returns" not in out[s_name]:
             out[s_name]["cusum_z_returns"] = extract_ticks_parquet_z_returns(t_path)
+            out[s_name]["cusum_z_from_ticks"] = True
     return out
 
 

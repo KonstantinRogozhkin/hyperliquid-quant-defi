@@ -59,14 +59,14 @@ def test_fee_churn_cex_dex_and_post_deploy_xs_continuity_pass_payback_gate(tmp_p
             "free_cash_usd": 1_000.0,
             "swept_treasury_usd": 75_000.0,
             "reserve_apr_pct": 6.78,
-            "cum_funding_usd": 92.0,
+            "cum_funding_usd": 366.56,  # High week-1 historical carry must NOT mask current $11.4/d live carry < $17.8/d fees!
             "cum_idle_yield_usd": 44.68,
             "cum_costs_usd": 228.72,
             "config_hash": "dyn_3",
             "positions": {
                 "DOGE": {
                     "hl_notional_usd": 16_000.0,
-                    "live_net_spread_apr_pct": 14.0,
+                    "live_net_spread_apr_pct": 4.5,
                     "opened_ms": t0 + 270 * hour_ms,
                     "entry_cost_usd": 3.0,
                 }
@@ -114,6 +114,10 @@ def test_fee_churn_cex_dex_and_post_deploy_xs_continuity_pass_payback_gate(tmp_p
     sleeves = ap.collect_desk_sleeve_metrics(data_root, default_tier0_lending_apr_pct=6.78)
     assert sleeves["cex_dex_paper"]["fee_churn_warning"] is True
     assert sleeves["cex_dex_paper"]["daily_fee_burn_usd"] > sleeves["cex_dex_paper"]["daily_carry_usd"]
+    assert sleeves["xs_funding_vr_paper"]["cusum_z_from_ticks"] is True
+    cs_vr = ap._evaluate_sleeve_cusum_for_autopilot("xs_funding_vr_paper", sleeves["xs_funding_vr_paper"])
+    assert cs_vr.status == "healthy"
+    assert cs_vr.budget_scale == pytest.approx(1.0)
 
     obs_fs, _ = ap.estimate_sleeve_obs_days_and_vol_pct("xs_funding_shock_paper", sleeves)
     obs_vr, _ = ap.estimate_sleeve_obs_days_and_vol_pct("xs_funding_vr_paper", sleeves)
