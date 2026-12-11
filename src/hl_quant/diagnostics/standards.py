@@ -60,6 +60,8 @@ CANONICAL_STRATEGY_MAP: dict[str, str] = {
     "metamodel_paper": "metamodel",
     "listing_short": "listing_short_paper",
     "listing_short_paper": "listing_short_paper",
+    "promoted_alpha_pool": "promoted_alpha_pool_paper",
+    "promoted_alpha_pool_paper": "promoted_alpha_pool_paper",
     "crisis_cta": "crisis_cta",
     "autopilot": "autopilot",
     "autopilot_allocator": "autopilot",
