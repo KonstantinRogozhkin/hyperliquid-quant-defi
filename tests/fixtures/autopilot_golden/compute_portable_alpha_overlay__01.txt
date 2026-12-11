@@ -1,0 +1,33 @@
+{
+ "result": {
+  "active": true,
+  "dd_brake_mult": 1.0,
+  "enabled": true,
+  "ex_ante_port_vol_pct": 4.014,
+  "governor_mult": 0.5952,
+  "liquid_tier0_share_pct": 13.75,
+  "mmr_guard_mult": 1.0,
+  "overlay_total_usd": 17857.14,
+  "overlay_total_weight_pct": 7.14,
+  "overlay_usd": {
+   "xs_funding_shock_paper": 8928.57,
+   "xs_funding_vr_paper": 8928.57
+  },
+  "overlay_weights": {
+   "xs_funding_shock_paper": 0.035714,
+   "xs_funding_vr_paper": 0.035714
+  },
+  "partition_check_sum_pct": 100.0,
+  "per_sleeve_overlay_margin_usd": {
+   "xs_funding_shock_paper": 7589.28,
+   "xs_funding_vr_paper": 8035.71
+  },
+  "portfolio_dd_pct": 0.0,
+  "reason": "zero_netting_margin_cap",
+  "target_port_vol_pct": 4.5,
+  "vol_governor_mult": 1.0,
+  "zero_netting_margin_mult": 0.5952,
+  "zero_netting_margin_util_pct": 45.0,
+  "zero_netting_stressed_mmr_x": 23.34
+ }
+}

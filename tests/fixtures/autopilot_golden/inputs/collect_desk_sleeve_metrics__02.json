@@ -1,0 +1,18 @@
+{
+ "call": "collect_desk_sleeve_metrics",
+ "recorded_from": "tests/test_wave2_autopilot_unified_shadow_payback.py::test_7_boros_intermediate_sandbox_allocation_and_full_scale_gate",
+ "now_ms": 1797027337545,
+ "env": {},
+ "snapshot_files": false,
+ "args": [
+  {
+   "__path__": "."
+  }
+ ],
+ "kwargs": {},
+ "files": {
+  "hl_boros_paper/state.json": {
+   "__text__": "{\n  \"starting_capital_usd\": 50000.0,\n  \"equity_usd\": 50120.0,\n  \"closed_trades\": 0,\n  \"deployed_notional_usd\": 30000.0,\n  \"positions\": {\n    \"ETH-HL-17D\": {\n      \"notional_usd\": 15000.0,\n      \"gross_locked_roe_apr_pct\": 14.5,\n      \"live_spread_apr_pct\": 14.5\n    },\n    \"BTC-HL-51D\": {\n      \"notional_usd\": 15000.0,\n      \"gross_locked_roe_apr_pct\": 19.5,\n      \"live_spread_apr_pct\": 19.5\n    }\n  }\n}"
+  }
+ }
+}
