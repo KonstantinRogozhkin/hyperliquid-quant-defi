@@ -183,7 +183,7 @@ def _sanitize_json_inner(value: Any, expose_addr: bool) -> Any:
         try:
             if pd.isna(value):
                 return None
-        except Exception:
+        except (TypeError, ValueError):  # type probe: fall through to isoformat()
             pass
         return value.isoformat()
     if isinstance(value, dict):
@@ -212,17 +212,17 @@ def _sanitize_json_inner(value: Any, expose_addr: bool) -> Any:
             if pd.isna(value):
                 return None
             return value.isoformat()
-        except Exception:
+        except (TypeError, ValueError, AttributeError, OverflowError):  # type probe: try .item() / str() next
             pass
     if hasattr(value, "item") and callable(value.item):
         try:
             return _sanitize_json_inner(value.item(), expose_addr)
-        except Exception:
+        except (TypeError, ValueError, AttributeError, OverflowError):  # e.g. multi-element ndarray.item()
             pass
     try:
         if pd.isna(value):
             return None
-    except Exception:
+    except (TypeError, ValueError):  # array-like isna() is ambiguous in a bool context
         pass
     return str(value)
 

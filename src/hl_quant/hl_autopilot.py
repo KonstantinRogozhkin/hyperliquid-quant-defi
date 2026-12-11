@@ -26,6 +26,7 @@ from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
 import html
 import json
+import logging
 import math
 import os
 from pathlib import Path
@@ -35,7 +36,9 @@ from typing import Any
 import httpx
 import numpy as np
 import pandas as pd
+import yaml
 
+from hl_quant.log_safety import safe_exc_summary
 from hl_quant.alpha.cta.crisis_cta import (
     CTA_ALT_COINS as CTA_ALT_COINS,
     CTA_HIP3_GROWTH_MACRO_UNIVERSE as CTA_HIP3_GROWTH_MACRO_UNIVERSE,
@@ -81,6 +84,8 @@ from hl_quant.portfolio.projection import (
     project_capped_simplex_weights as project_capped_simplex_weights,
     solve_erc_tilt_scores as solve_erc_tilt_scores,
 )
+
+logger = logging.getLogger(__name__)
 
 HL_INFO_URL = "https://api.hyperliquid.xyz/info"
 NAV_GUARD_CONFIRM_MS = 3_600_000
@@ -212,8 +217,11 @@ def _load_boros_sandbox_yaml_defaults(config_root: Path | None = None) -> tuple[
             cap = min(0.15, max(0.0, _f(sec.get("boros_sandbox_weight_cap"), 0.05)))
             min_pos = max(0, int(_f(sec.get("boros_sandbox_min_open_positions"), 2)))
             return cap, min_pos
-    except Exception:
-        pass
+    except (OSError, ValueError, TypeError, yaml.YAMLError) as exc:
+        logger.warning(
+            "autopilot_boros_sandbox_config_load_failed; using defaults cap=0.05 min_open=2: %s",
+            safe_exc_summary(exc),
+        )
     return 0.05, 2
 
 
@@ -735,8 +743,8 @@ def _read_sleeve_epoch_start_equity_usd(ticks_path: Path) -> float | None:
                 work = work.loc[valid_ts].copy()
                 work["_ep_ts"] = ts_series.loc[valid_ts].astype("int64")
                 work = work.sort_values("_ep_ts").drop_duplicates(subset=["_ep_ts"], keep="last")
-        except Exception:
-            pass
+        except (KeyError, TypeError, ValueError, OverflowError) as exc:
+            logger.warning("autopilot_epoch_ts_normalize_failed path=%s: %s", path, safe_exc_summary(exc))
     sliced = _slice_current_config_epoch(work, path.parent, min_epoch_ticks=4)
     if sliced is None or sliced.empty or len(sliced) >= len(work):
         return None
@@ -907,8 +915,8 @@ def extract_ticks_parquet_z_returns(
                 work = work.loc[valid_ts].copy()
                 work["_cusum_ts"] = ts_series.loc[valid_ts].astype("int64")
                 work = work.sort_values("_cusum_ts").drop_duplicates(subset=["_cusum_ts"], keep="last")
-        except Exception:
-            pass
+        except (KeyError, TypeError, ValueError, OverflowError) as exc:
+            logger.warning("autopilot_cusum_ts_normalize_failed path=%s: %s", path, safe_exc_summary(exc))
     work_full = work
     work = _slice_current_config_epoch(work_full, path.parent, min_epoch_ticks=4)
 
@@ -1152,7 +1160,9 @@ def fetch_hypercore_daily_closes_with_dates(
                     pts.append({"date": d_str, "close": c_px})
             if pts:
                 out[coin] = pts[-lookback_days:]
-        except Exception:
+        except Exception as exc:
+            # Intentional broad catch: best-effort paper-tick enrichment; an injected httpx client/transport may raise anything.
+            logger.warning("autopilot_daily_candles_fetch_failed coin=%s: %s", coin, safe_exc_summary(exc))
             continue
     return out
 
@@ -2271,8 +2281,9 @@ def collect_desk_sleeve_metrics(
                                 "churn_fee_drag_apr_pct",
                                 round((_daily_fee_burn * 365.0 / _eq_basis) * 100.0, 4),
                             )
-            except Exception:
-                pass
+            except Exception as exc:
+                # Intentional broad catch: best-effort diagnostics over arbitrary parquet content must not abort the tick.
+                logger.warning("autopilot_fee_churn_metrics_failed strategy=%s: %s", s_name, safe_exc_summary(exc))
         if "cusum_z_returns" not in out[s_name]:
             out[s_name]["cusum_z_returns"] = extract_ticks_parquet_z_returns(t_path)
             out[s_name]["cusum_z_from_ticks"] = True
@@ -5627,8 +5638,9 @@ def _heal_legacy_single_period_perf_fee(
             tmp_tp = ticks_path.with_name(f".{ticks_path.name}.{os.getpid()}.{time.time_ns()}.tmp.parquet")
             fixed_df.to_parquet(tmp_tp, index=False)
             tmp_tp.replace(ticks_path)
-        except Exception:
-            pass
+        except Exception as exc:
+            # Intentional broad catch: best-effort legacy ticks migration (pandas/pyarrow errors) must not abort the tick.
+            logger.warning("autopilot_ticks_perf_fee_heal_failed path=%s: %s", ticks_path, safe_exc_summary(exc))
     if state_path.is_file():
         _write_json_atomic(state_path, state)
 
@@ -5699,15 +5711,21 @@ def run_autopilot_tick(
                         try:
                             _bw_obj = json.loads(_bw_raw)
                             _aw_obj = json.loads(_aw_raw)
-                        except Exception:
+                        except (TypeError, ValueError) as exc:
+                            logger.warning(
+                                "autopilot_rebalance_weights_json_invalid tick_ms=%d: %s",
+                                _rts,
+                                safe_exc_summary(exc),
+                            )
                             continue
                         if isinstance(_bw_obj, dict) and isinstance(_aw_obj, dict):
                             _hlp_delta = _f(_aw_obj.get("hlp_savings_reserve")) - _f(_bw_obj.get("hlp_savings_reserve"))
                             if _hlp_delta >= cfg.hlp_deposit_min_delta_weight:
                                 state["hlp_last_deposit_ts_ms"] = _rts
                                 break
-        except Exception:
-            pass
+        except Exception as exc:
+            # Intentional broad catch: best-effort legacy state backfill (pandas/pyarrow errors) must not abort the tick.
+            logger.warning("autopilot_rebalance_state_backfill_failed path=%s: %s", rebal_path, safe_exc_summary(exc))
     last_ms = _int_safe(state.get("last_tick_ms"), 0)
     if last_ms <= 0:
         state["sleeve_pnl_backfill_v1"] = True
@@ -5792,8 +5810,9 @@ def run_autopilot_tick(
             state["sleeve_pnl_backfill_v1"] = True
             state["sleeve_pnl_backfill_v2"] = True
             state["sleeve_pnl_backfill_v3"] = True
-        except Exception:
-            pass
+        except Exception as exc:
+            # Intentional broad catch: best-effort sleeve PnL backfill across telemetry helpers must not abort the tick.
+            logger.warning("autopilot_sleeve_pnl_backfill_failed: %s", safe_exc_summary(exc))
     last_clamped_ms = _int_safe(state.get("last_clamped_ms"), 0)
     if last_ms > 0 and (
         ts_ms < last_ms
@@ -5862,8 +5881,9 @@ def run_autopilot_tick(
                             int(_f(sleeves[sl_name].get("days_tracked"), 0.0)),
                             int(_f(s_row.get("days_tracked"), 0.0)),
                         )
-        except Exception:
-            pass
+        except Exception as exc:
+            # Intentional broad catch: best-effort readiness overlay from the analytics builder must not abort the tick.
+            logger.warning("autopilot_readiness_overlay_failed: %s", safe_exc_summary(exc))
 
     own_client = client is None and daily_closes is None
     http_client = client or (httpx.Client(timeout=20.0) if own_client else None)
@@ -5940,8 +5960,9 @@ def run_autopilot_tick(
                             px = _f(v)
                             if px > 0:
                                 live_marks[str(k)] = px
-            except Exception:
-                pass
+            except Exception as exc:
+                # Intentional broad catch: best-effort paper-tick enrichment; an injected httpx client/transport may raise anything.
+                logger.warning("autopilot_live_marks_fetch_failed: %s", safe_exc_summary(exc))
             # Fetch live HyperCore + HIP-3 builder perp funding rates so CTA shorts/longs accrue exact signed funding
             live_funding_map: dict[str, float] = {}
             try:
@@ -5970,8 +5991,9 @@ def run_autopilot_tick(
                                         live_funding_map[full_cname] = f_apr
                                         base_part = full_cname.split(":", 1)[-1].upper()
                                         live_funding_map[f"{bdex.lower()}:{base_part}"] = f_apr
-            except Exception:
-                pass
+            except Exception as exc:
+                # Intentional broad catch: best-effort paper-tick enrichment; an injected httpx client/transport may raise anything.
+                logger.warning("autopilot_live_funding_fetch_failed: %s", safe_exc_summary(exc))
         else:
             closes_map = dict(daily_closes)
             live_funding_map = {}
@@ -7372,8 +7394,9 @@ def run_autopilot_tick(
                 prev_cta_state=cta_state,
                 est_fee_bps=cfg.rebalance_cost_bps,
             )
-        except Exception:
-            pass
+        except Exception as exc:
+            # Intentional broad catch: flow netting is an optional cost optimization; the un-netted plan stays in force.
+            logger.warning("autopilot_rebalance_flow_netting_failed: %s", safe_exc_summary(exc))
 
     def _sleeve_rebal_bps(k_name: str) -> float:
         if cfg.use_sleeve_maker_rebalance_costs:
@@ -9059,8 +9082,9 @@ def run_autopilot_tick(
                     gap0 = start_cap - _f(r0.get("equity_usd"), start_cap) - r0_ov
                     if 0.0 < gap0 <= start_cap * 0.002:
                         hist_bootstrap_cost = round(gap0, 4)
-        except Exception:
-            pass
+        except Exception as exc:
+            # Intentional broad catch: best-effort historical bootstrap-cost detection (pandas/pyarrow errors).
+            logger.warning("autopilot_bootstrap_cost_detect_failed path=%s: %s", ticks_path, safe_exc_summary(exc))
     tick_nav_rebal_cost = 0.0 if nav_guard_triggered else rebal_cost_usd
     nav_deducted_cum_rebal_cost = round(
         _f(state.get("cum_rebalance_cost_usd"), 0.0) + tick_nav_rebal_cost,
