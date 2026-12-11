@@ -1,0 +1,15 @@
+{
+ "exec_orders_total": {
+  "hl_shadow_ledger": {
+   "submitted": 130,
+   "alo_rejected_cross": 0,
+   "canceled_stale": 0,
+   "filled_full": 0
+  }
+ },
+ "fill_latencies_ms": {},
+ "ack_latency_p95_ms": {},
+ "tracking_error_components_bps": {
+  "missed_fills": 0.0
+ }
+}

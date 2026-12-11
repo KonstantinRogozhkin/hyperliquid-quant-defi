@@ -1,0 +1,27 @@
+{
+ "trade_id": "micro_alpha_paper:SOL~settlement_00:1764860000",
+ "strategy_id": "micro_alpha_paper",
+ "pair": "SOL",
+ "status": "closed",
+ "source": "ring_buffer",
+ "snapshots": [
+  {
+   "t_plus_h": 0.0,
+   "ts_ms": 1764860000000,
+   "net_pnl_usd": 0.0,
+   "event": "open"
+  },
+  {
+   "t_plus_h": 0.25,
+   "ts_ms": 1764860900000,
+   "observed_at_utc": "2025-12-04T15:08:20Z",
+   "spot_1h_apr": null,
+   "ewma_24h_apr": null,
+   "fixed_yu_apr": null,
+   "cum_funding_usd": 0.0,
+   "cum_fees_usd": -0.0,
+   "net_pnl_usd": 5.0,
+   "event": "exit:settlement_exit"
+  }
+ ]
+}

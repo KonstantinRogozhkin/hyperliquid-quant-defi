@@ -1,0 +1,33 @@
+{
+ "trade_id": "stat_arb_paper:ETH/BTC:1797004800",
+ "strategy_id": "stat_arb_paper",
+ "pair": "ETH/BTC",
+ "status": "closed",
+ "source": "reconstructed",
+ "snapshots": [
+  {
+   "t_plus_h": 0.0,
+   "ts_ms": 1797004800000,
+   "observed_at_utc": "2026-12-11T16:00:00Z",
+   "spot_1h_apr": null,
+   "ewma_24h_apr": null,
+   "fixed_yu_apr": null,
+   "cum_funding_usd": 0.0,
+   "cum_fees_usd": -2.0,
+   "net_pnl_usd": -2.0,
+   "event": "open"
+  },
+  {
+   "t_plus_h": 3.0,
+   "ts_ms": 1797015600000,
+   "observed_at_utc": "2026-12-11T19:00:00Z",
+   "spot_1h_apr": null,
+   "ewma_24h_apr": null,
+   "fixed_yu_apr": null,
+   "cum_funding_usd": 0.4,
+   "cum_fees_usd": -4.0,
+   "net_pnl_usd": 18.0,
+   "event": "exit:mean_reverted"
+  }
+ ]
+}

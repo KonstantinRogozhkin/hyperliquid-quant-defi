@@ -1,0 +1,167 @@
+{
+ "call": "compute_deploy_epoch_comparison",
+ "recorded_from": "tests/test_wave7_pair_controller_and_epochs.py::test_deploy_epoch_prefers_epoch_local_cum_costs_and_parses_metamodel_schema",
+ "now_ms": 1797026085578,
+ "args": [],
+ "kwargs": {
+  "min_epoch_hours": 1.0
+ },
+ "files": {
+  "hl_listing_short_paper/ticks.parquet": {
+   "__parquet__": {
+    "columns": [
+     "ts_ms",
+     "equity_usd",
+     "costs_usd",
+     "build_sha",
+     "config_hash"
+    ],
+    "data": [
+     [
+      1796000000000,
+      50000.0,
+      0.0,
+      "sha_v1",
+      "l1"
+     ],
+     [
+      1796007200000,
+      49990.0,
+      10.0,
+      "sha_v1",
+      "l1"
+     ],
+     [
+      1796014400000,
+      50075.0,
+      25.0,
+      "sha_v2",
+      "l2"
+     ]
+    ],
+    "dtypes": {
+     "build_sha": "str",
+     "config_hash": "str",
+     "costs_usd": "float64",
+     "equity_usd": "float64",
+     "ts_ms": "int64"
+    }
+   }
+  },
+  "hl_listing_short_paper/trades.parquet": {
+   "__parquet__": {
+    "columns": [
+     "ts_ms",
+     "action",
+     "coin",
+     "costs_usd",
+     "net_pnl_usd",
+     "build_sha",
+     "config_hash"
+    ],
+    "data": [
+     [
+      1796014400000,
+      "CLOSE_SHORT",
+      "NEW",
+      25.0,
+      75.0,
+      "sha_v2",
+      "l2"
+     ]
+    ],
+    "dtypes": {
+     "action": "str",
+     "build_sha": "str",
+     "coin": "str",
+     "config_hash": "str",
+     "costs_usd": "float64",
+     "net_pnl_usd": "float64",
+     "ts_ms": "int64"
+    }
+   }
+  },
+  "hl_metamodel/ticks.parquet": {
+   "__parquet__": {
+    "columns": [
+     "tick_hour_ms",
+     "equity_usd",
+     "cost_pnl_usd",
+     "build_sha",
+     "config_hash"
+    ],
+    "data": [
+     [
+      1796000000000,
+      10000.0,
+      -2.5,
+      "sha_v1",
+      "m1"
+     ],
+     [
+      1796007200000,
+      10020.0,
+      -1.5,
+      "sha_v1",
+      "m1"
+     ],
+     [
+      1796010800000,
+      10050.0,
+      -4.0,
+      "sha_v2",
+      "m2"
+     ],
+     [
+      1796021600000,
+      10110.0,
+      -6.0,
+      "sha_v2",
+      "m2"
+     ]
+    ],
+    "dtypes": {
+     "build_sha": "str",
+     "config_hash": "str",
+     "cost_pnl_usd": "float64",
+     "equity_usd": "float64",
+     "tick_hour_ms": "int64"
+    }
+   }
+  },
+  "hl_metamodel/trades.parquet": {
+   "__parquet__": {
+    "columns": [
+     "tick_hour_ms",
+     "coin",
+     "trade_cost_usd",
+     "build_sha",
+     "config_hash"
+    ],
+    "data": [
+     [
+      1796010800000,
+      "ETH",
+      4.0,
+      "sha_v2",
+      "m2"
+     ],
+     [
+      1796021600000,
+      "SOL",
+      6.0,
+      "sha_v2",
+      "m2"
+     ]
+    ],
+    "dtypes": {
+     "build_sha": "str",
+     "coin": "str",
+     "config_hash": "str",
+     "tick_hour_ms": "int64",
+     "trade_cost_usd": "float64"
+    }
+   }
+  }
+ }
+}

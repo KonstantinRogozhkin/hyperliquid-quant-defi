@@ -1,0 +1,20 @@
+{
+ "call": "build_risk_stress_payload",
+ "recorded_from": "tests/test_diagnostics_stress_doctor_gates_fixes.py::test_c1_stress_scenarios_hyperevm_carry_notional_tradfi_filter_and_ex_ante_beta",
+ "now_ms": 1797026086291,
+ "args": [],
+ "kwargs": {
+  "analytics": null
+ },
+ "files": {
+  "hl_autopilot/state.json": {
+   "__text__": "{\n  \"starting_capital_usd\": 200000.0,\n  \"gross_equity_usd\": 200000.0,\n  \"net_equity_usd\": 200000.0,\n  \"last_tick_ms\": 1796000000000,\n  \"sleeve_allocations_usd\": {\n    \"tier0_lending_reserve\": 50000.0,\n    \"hyperevm_yield_stack\": 30000.0,\n    \"spot_perp_paper\": 40000.0,\n    \"xsec_alpha_paper\": 60000.0,\n    \"crisis_cta\": 20000.0\n  },\n  \"cta_state\": {\n    \"weights\": {\n      \"ETH\": 0.5,\n      \"xyz:NVDA\": 0.4,\n      \"PAXG\": 0.3,\n      \"XAU\": 0.2,\n      \"EUR\": 0.2,\n      \"CL\": 0.2,\n      \"SP500\": 0.2,\n      \"SILVER\": 0.2,\n      \"NATGAS\": 0.2\n    },\n    \"cum_pnl_usd\": 0.0,\n    \"cum_cost_usd\": 0.0\n  }\n}"
+  },
+  "hl_spot_perp_paper/state.json": {
+   "__text__": "{\n  \"equity_usd\": 80000.0,\n  \"positions\": {\n    \"HYPE\": {\n      \"spot_notional_usd\": 40000.0,\n      \"perp_notional_usd\": 40000.0,\n      \"perp_margin_usd\": 10000.0\n    }\n  }\n}"
+  },
+  "hl_xsec_alpha_paper/state.json": {
+   "__text__": "{\n  \"equity_usd\": 60000.0,\n  \"net_btc_beta\": 0.2,\n  \"positions\": {}\n}"
+  }
+ }
+}

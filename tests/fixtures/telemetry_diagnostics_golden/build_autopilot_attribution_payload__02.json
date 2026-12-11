@@ -1,0 +1,159 @@
+{
+ "window": "since_deploy",
+ "deploy_epoch": {
+  "build_sha": "sha_ap",
+  "epoch_id": "sha_ap",
+  "started_at_utc": "2026-12-08 10:00:00 UTC",
+  "cutoff_ms": 1796724000000,
+  "source": "deploy_epoch",
+  "epoch_found": true
+ },
+ "master_net_pnl_itd_usd": 1800.0,
+ "window_pnl_usd": 800.0,
+ "window_turnover_usd": 10000.0,
+ "window_rebalance_cost_usd": 5.0,
+ "cum_rebalance_cost_usd": 17.5,
+ "bootstrap_cost_usd": 0.0,
+ "ongoing_rebalance_cost_usd": 17.5,
+ "cum_fees_usd": 0.0,
+ "unattributed_pnl_usd": 611.59,
+ "unattributed_pnl_breakdown_usd": {
+  "timestamp_sync_skew_usd": null,
+  "unallocated_cash_lag_usd": null,
+  "fee_accrual_rounding_usd": null,
+  "unexplained_residual_usd": 611.59
+ },
+ "reconciliation": {
+  "sum_sleeve_pnl_usd": 1205.91,
+  "rebalance_costs_usd": -17.5,
+  "mgmt_fee_usd": 0.0,
+  "mgmt_fee_on_passive_reserves_usd": 0.0,
+  "perf_fee_usd": 0.0,
+  "unattributed_pnl_usd": 611.59,
+  "unattributed_causes": {
+   "sleeve_epoch_reset_skew_usd": 611.59,
+   "tick_timestamp_asynchronicity_usd": 0.0,
+   "rounding_dust_usd": 0.0
+  }
+ },
+ "weight_constraints_active": [
+  {
+   "sleeve": "spot_perp_paper",
+   "target_weight": 0.0,
+   "actual_weight": 0.8,
+   "clamp_reason": "max_single_step_unwind_70pct",
+   "blocked_destination_sleeve": null
+  },
+  {
+   "sleeve": "crisis_cta",
+   "target_weight": 0.0,
+   "actual_weight": 0.2,
+   "clamp_reason": "max_single_step_unwind_70pct",
+   "blocked_destination_sleeve": null
+  }
+ ],
+ "cum_turnover_usd": 10000.0,
+ "target_jump_turnover_24h_pct": 22.0,
+ "max_sleeve_nav_move_24h_pct": 1.5,
+ "rebalance_reasons": {
+  "weight_drift": 1
+ },
+ "residual_dust_sleeves": [
+  {
+   "sleeve": "spot_perp_paper",
+   "strategy_id": "spot_perp_paper",
+   "target_weight_pct": 0.0,
+   "actual_weight_pct": 80.0,
+   "allocation_usd": 80000.0
+  },
+  {
+   "sleeve": "crisis_cta",
+   "strategy_id": "crisis_cta",
+   "target_weight_pct": 0.0,
+   "actual_weight_pct": 20.0,
+   "allocation_usd": 20000.0
+  }
+ ],
+ "sleeves": [
+  {
+   "sleeve": "spot_perp_paper",
+   "strategy_id": "spot_perp_paper",
+   "mode": "paper",
+   "label": "spot_perp_paper",
+   "target_weight_pct": 0.0,
+   "actual_weight_pct": 80.0,
+   "allocation_usd": 80000.0,
+   "pnl_itd_usd": 1205.91
+  },
+  {
+   "sleeve": "crisis_cta",
+   "strategy_id": "crisis_cta",
+   "mode": "paper",
+   "label": "crisis_cta",
+   "target_weight_pct": 0.0,
+   "actual_weight_pct": 20.0,
+   "allocation_usd": 20000.0,
+   "pnl_itd_usd": 0.0
+  }
+ ],
+ "rebalances": [
+  {
+   "ts_ms": 1796727600000,
+   "date": "2026-12-08T11:00:00Z",
+   "reason": "weight_drift",
+   "reason_raw": "weight_drift",
+   "trigger_reason": "drift_band_breach",
+   "before_weights": null,
+   "after_weights": null,
+   "turnover_usd": 10000.0,
+   "cost_usd": 5.0,
+   "expected_daily_carry_uplift_usd": null,
+   "estimated_rebalance_payback_days": null,
+   "reverses_previous_rebalance_within_6h": false,
+   "hlp_lockup_remaining_hours": 0.0,
+   "counterfactual_no_rebal_delta_usd": 5.0,
+   "drift_breakdown": {
+    "market_nav_drift_pct": null,
+    "optimizer_target_jump_pct": 4.0,
+    "expected_7d_yield_uplift_usd": null,
+    "rebalance_cost_usd": 5.0,
+    "rebalance_payback_days": null,
+    "residual_dust_sleeves": [
+     "spot_perp_paper",
+     "crisis_cta"
+    ]
+   }
+  }
+ ],
+ "netting_diagnostics": {
+  "sum_abs_sleeve_deltas_usd": 0.0,
+  "net_portfolio_deltas_usd": 0.0,
+  "matched_internal_volume_usd": 0.0,
+  "netting_efficiency_pct": 0.0,
+  "pretrade_netting_efficiency_pct": 0.0,
+  "pretrade_estimated_fee_savings_usd": 0.0,
+  "standing_freed_margin_usd": 0.0,
+  "standing_margin_recycle_apr_pct": 0.0,
+  "why_zero_reason": "no_overlapping_coin_exposures_across_sleeves"
+ },
+ "lookthrough": {
+  "lookthrough_idle_cash_pct": 43.14,
+  "lookthrough_hlp_pct": 0.0,
+  "lookthrough_tier0_pct": 0.0,
+  "lookthrough_hyperevm_pct": 0.0,
+  "expected_blended_net_apr_pct": -1.0,
+  "net_btc_beta": 0.0
+ },
+ "lookthrough_idle_cash": {
+  "total_idle_cash_usd": 44000.0,
+  "total_idle_cash_pct": 43.14,
+  "by_sleeve_usd": {
+   "spot_perp_paper": 24000.0,
+   "crisis_cta": 20000.0
+  },
+  "benchmark_tier0_apr_pct": 5.0,
+  "foregone_tier0_yield_usd_per_day": 6.0274
+ },
+ "correlation_matrix": {},
+ "correlation_shrinkage_delta": null
+}

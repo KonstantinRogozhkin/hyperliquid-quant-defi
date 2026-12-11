@@ -1,0 +1,15 @@
+{
+ "call": "build_metrics_diagnostics_bundle",
+ "recorded_from": "tests/test_audit_0ded5a8_micro_alpha_scheduler.py::test_telemetry_diagnostics_surfaces_boros_gate_rejections_not_100pct_pass",
+ "now_ms": 1797026086215,
+ "args": [],
+ "kwargs": {},
+ "files": {
+  "hl_boros/snapshot.json": {
+   "__text__": "{\"observed_at_ms\": 1797026086214, \"markets\": [{\"market_id\": \"101\", \"symbol\": \"HL-ETH-40D\", \"is_actionable\": true, \"days_to_maturity\": 40.0, \"best_ask_apr_pct\": 5.0, \"floating_apr_pct\": 15.0}, {\"market_id\": \"102\", \"symbol\": \"HL-TINY-30D\", \"is_actionable\": false, \"days_to_maturity\": 30.0, \"best_ask_apr_pct\": 2.0, \"floating_apr_pct\": 15.0}, {\"market_id\": \"103\", \"symbol\": \"HL-BTC-3D\", \"is_actionable\": true, \"days_to_maturity\": 3.0, \"best_ask_apr_pct\": 4.0, \"floating_apr_pct\": 20.0}, {\"market_id\": \"104\", \"symbol\": \"HL-SOL-30D\", \"is_actionable\": true, \"days_to_maturity\": 30.0, \"best_bid_apr_pct\": 10.0, \"best_ask_apr_pct\": 11.0, \"floating_apr_pct\": 10.5}]}"
+  },
+  "hl_boros_paper/state.json": {
+   "__text__": "{\"equity_usd\": 25000.0, \"last_tick_ms\": 1797026086214, \"positions\": {\"101\": {\"market_id\": \"101\", \"symbol\": \"HL-ETH-40D\", \"notional_usd\": 5000.0}}}"
+  }
+ }
+}

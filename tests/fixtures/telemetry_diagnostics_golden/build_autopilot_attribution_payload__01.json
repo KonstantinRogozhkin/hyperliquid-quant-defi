@@ -1,0 +1,179 @@
+{
+ "window": "24h",
+ "deploy_epoch": {
+  "build_sha": "dev",
+  "epoch_id": "dev",
+  "started_at_utc": null,
+  "cutoff_ms": 0,
+  "source": "none",
+  "epoch_found": true
+ },
+ "master_net_pnl_itd_usd": 0.0,
+ "window_pnl_usd": 0.0,
+ "window_turnover_usd": 50000.0,
+ "window_rebalance_cost_usd": 5.0,
+ "cum_rebalance_cost_usd": 5.0,
+ "bootstrap_cost_usd": 0.0,
+ "ongoing_rebalance_cost_usd": 5.0,
+ "cum_fees_usd": 0.0,
+ "unattributed_pnl_usd": -17.07,
+ "unattributed_pnl_breakdown_usd": {
+  "timestamp_sync_skew_usd": null,
+  "unallocated_cash_lag_usd": null,
+  "fee_accrual_rounding_usd": null,
+  "unexplained_residual_usd": -17.07
+ },
+ "reconciliation": {
+  "sum_sleeve_pnl_usd": 22.07,
+  "rebalance_costs_usd": -5.0,
+  "mgmt_fee_usd": 0.0,
+  "mgmt_fee_on_passive_reserves_usd": 0.0,
+  "perf_fee_usd": 0.0,
+  "unattributed_pnl_usd": -17.07,
+  "unattributed_causes": {
+   "sleeve_epoch_reset_skew_usd": 0.0,
+   "tick_timestamp_asynchronicity_usd": -17.07,
+   "rounding_dust_usd": 0.0
+  }
+ },
+ "weight_constraints_active": [
+  {
+   "sleeve": "tier0_lending_reserve",
+   "target_weight": 0.0,
+   "actual_weight": 1.0,
+   "clamp_reason": "max_single_step_unwind_70pct",
+   "blocked_destination_sleeve": null
+  }
+ ],
+ "cum_turnover_usd": 50000.0,
+ "target_jump_turnover_24h_pct": null,
+ "max_sleeve_nav_move_24h_pct": 0.0,
+ "rebalance_reasons": {
+  "weight_drift": 2
+ },
+ "residual_dust_sleeves": [
+  {
+   "sleeve": "tier0_lending_reserve",
+   "strategy_id": "tier0_lending_reserve",
+   "target_weight_pct": 0.0,
+   "actual_weight_pct": 100.0,
+   "allocation_usd": 249998.23
+  }
+ ],
+ "sleeves": [
+  {
+   "sleeve": "tier0_lending_reserve",
+   "strategy_id": "tier0_lending_reserve",
+   "mode": "paper",
+   "label": "tier0_lending_reserve",
+   "target_weight_pct": 0.0,
+   "actual_weight_pct": 100.0,
+   "allocation_usd": 249998.23,
+   "pnl_itd_usd": 18.93
+  },
+  {
+   "sleeve": "hlp_savings_reserve",
+   "strategy_id": "hlp_savings_reserve",
+   "mode": "paper",
+   "label": "hlp_savings_reserve",
+   "target_weight_pct": 0.0,
+   "actual_weight_pct": 0.0,
+   "allocation_usd": 1.77,
+   "pnl_itd_usd": 3.14
+  }
+ ],
+ "rebalances": [
+  {
+   "ts_ms": 1796756800000,
+   "date": "2026-12-08 16:40 UTC",
+   "reason": "weight_drift",
+   "reason_raw": "deadband_drift(10.00%)",
+   "trigger_reason": "drift_band_breach",
+   "before_weights": {
+    "hlp_savings_reserve": 0.0,
+    "tier0_lending_reserve": 1.0
+   },
+   "after_weights": {
+    "hlp_savings_reserve": 0.1,
+    "tier0_lending_reserve": 0.9
+   },
+   "turnover_usd": 25000.0,
+   "cost_usd": 2.5,
+   "expected_daily_carry_uplift_usd": null,
+   "estimated_rebalance_payback_days": null,
+   "reverses_previous_rebalance_within_6h": false,
+   "hlp_lockup_remaining_hours": 0.0,
+   "counterfactual_no_rebal_delta_usd": 2.5,
+   "drift_breakdown": {
+    "market_nav_drift_pct": null,
+    "optimizer_target_jump_pct": null,
+    "expected_7d_yield_uplift_usd": null,
+    "rebalance_cost_usd": 2.5,
+    "rebalance_payback_days": null,
+    "residual_dust_sleeves": [
+     "tier0_lending_reserve"
+    ]
+   }
+  },
+  {
+   "ts_ms": 1796796400000,
+   "date": "2026-12-09 04:40 UTC",
+   "reason": "weight_drift",
+   "reason_raw": "deadband_drift(10.00%)",
+   "trigger_reason": "drift_band_breach",
+   "before_weights": {
+    "hlp_savings_reserve": 0.1,
+    "tier0_lending_reserve": 0.9
+   },
+   "after_weights": {
+    "hlp_savings_reserve": 0.0,
+    "tier0_lending_reserve": 1.0
+   },
+   "turnover_usd": 25000.0,
+   "cost_usd": 2.5,
+   "expected_daily_carry_uplift_usd": null,
+   "estimated_rebalance_payback_days": null,
+   "reverses_previous_rebalance_within_6h": false,
+   "hlp_lockup_remaining_hours": 85.0,
+   "counterfactual_no_rebal_delta_usd": 2.5,
+   "drift_breakdown": {
+    "market_nav_drift_pct": null,
+    "optimizer_target_jump_pct": null,
+    "expected_7d_yield_uplift_usd": null,
+    "rebalance_cost_usd": 2.5,
+    "rebalance_payback_days": null,
+    "residual_dust_sleeves": [
+     "tier0_lending_reserve"
+    ]
+   }
+  }
+ ],
+ "netting_diagnostics": {
+  "sum_abs_sleeve_deltas_usd": 0.0,
+  "net_portfolio_deltas_usd": 0.0,
+  "matched_internal_volume_usd": 0.0,
+  "netting_efficiency_pct": 0.0,
+  "pretrade_netting_efficiency_pct": 0.0,
+  "pretrade_estimated_fee_savings_usd": 0.0,
+  "standing_freed_margin_usd": 0.0,
+  "standing_margin_recycle_apr_pct": 0.0,
+  "why_zero_reason": "no_overlapping_coin_exposures_across_sleeves"
+ },
+ "lookthrough": {
+  "lookthrough_idle_cash_pct": 0.0,
+  "lookthrough_hlp_pct": 0.0,
+  "lookthrough_tier0_pct": 100.0,
+  "lookthrough_hyperevm_pct": 0.0,
+  "expected_blended_net_apr_pct": 6.7,
+  "net_btc_beta": 0.0
+ },
+ "lookthrough_idle_cash": {
+  "total_idle_cash_usd": 0,
+  "total_idle_cash_pct": 0.0,
+  "by_sleeve_usd": {},
+  "benchmark_tier0_apr_pct": 6.7,
+  "foregone_tier0_yield_usd_per_day": 0.0
+ },
+ "correlation_matrix": {},
+ "correlation_shrinkage_delta": null
+}

@@ -1,0 +1,483 @@
+{
+ "call": "build_trades_payload",
+ "recorded_from": "tests/test_diagnostics_stress_doctor_gates_fixes.py::test_h11_inv06_bounded_windows_and_no_truncation",
+ "now_ms": 1797026086390,
+ "args": [],
+ "kwargs": {
+  "limit": 1000,
+  "status": "all",
+  "window": "itd"
+ },
+ "files": {
+  "hl_boros_paper/trades.parquet": {
+   "__parquet__": {
+    "columns": [
+     "action",
+     "ts_ms",
+     "symbol",
+     "notional_usd",
+     "hours_held",
+     "round_trip_cost_usd",
+     "funding_pnl_usd",
+     "final_net_pnl_usd",
+     "exit_reason"
+    ],
+    "data": [
+     [
+      "CLOSE",
+      1796327200000,
+      "C0",
+      5000.0,
+      0.2,
+      8.0,
+      -2.0,
+      -10.0,
+      "below_exit_threshold"
+     ],
+     [
+      "CLOSE",
+      1796327140000,
+      "C1",
+      5000.0,
+      0.2,
+      8.0,
+      -2.0,
+      -10.0,
+      "below_exit_threshold"
+     ],
+     [
+      "CLOSE",
+      1796327080000,
+      "C2",
+      5000.0,
+      0.2,
+      8.0,
+      -2.0,
+      -10.0,
+      "below_exit_threshold"
+     ],
+     [
+      "CLOSE",
+      1796327020000,
+      "C3",
+      5000.0,
+      0.2,
+      8.0,
+      -2.0,
+      -10.0,
+      "below_exit_threshold"
+     ],
+     [
+      "CLOSE",
+      1796326960000,
+      "C4",
+      5000.0,
+      0.2,
+      8.0,
+      -2.0,
+      -10.0,
+      "below_exit_threshold"
+     ],
+     [
+      "CLOSE",
+      1796326900000,
+      "C5",
+      5000.0,
+      0.2,
+      8.0,
+      -2.0,
+      -10.0,
+      "below_exit_threshold"
+     ]
+    ],
+    "dtypes": {
+     "action": "str",
+     "exit_reason": "str",
+     "final_net_pnl_usd": "float64",
+     "funding_pnl_usd": "float64",
+     "hours_held": "float64",
+     "notional_usd": "float64",
+     "round_trip_cost_usd": "float64",
+     "symbol": "str",
+     "ts_ms": "int64"
+    }
+   }
+  },
+  "hl_cex_dex_paper/trades.parquet": {
+   "__parquet__": {
+    "columns": [
+     "action",
+     "ts_ms",
+     "symbol",
+     "notional_usd",
+     "hours_held",
+     "round_trip_cost_usd",
+     "funding_pnl_usd",
+     "final_net_pnl_usd",
+     "exit_reason"
+    ],
+    "data": [
+     [
+      "CLOSE",
+      1796327200000,
+      "C0",
+      5000.0,
+      0.2,
+      8.0,
+      -2.0,
+      -10.0,
+      "below_exit_threshold"
+     ],
+     [
+      "CLOSE",
+      1796327140000,
+      "C1",
+      5000.0,
+      0.2,
+      8.0,
+      -2.0,
+      -10.0,
+      "below_exit_threshold"
+     ],
+     [
+      "CLOSE",
+      1796327080000,
+      "C2",
+      5000.0,
+      0.2,
+      8.0,
+      -2.0,
+      -10.0,
+      "below_exit_threshold"
+     ],
+     [
+      "CLOSE",
+      1796327020000,
+      "C3",
+      5000.0,
+      0.2,
+      8.0,
+      -2.0,
+      -10.0,
+      "below_exit_threshold"
+     ],
+     [
+      "CLOSE",
+      1796326960000,
+      "C4",
+      5000.0,
+      0.2,
+      8.0,
+      -2.0,
+      -10.0,
+      "below_exit_threshold"
+     ],
+     [
+      "CLOSE",
+      1796326900000,
+      "C5",
+      5000.0,
+      0.2,
+      8.0,
+      -2.0,
+      -10.0,
+      "below_exit_threshold"
+     ]
+    ],
+    "dtypes": {
+     "action": "str",
+     "exit_reason": "str",
+     "final_net_pnl_usd": "float64",
+     "funding_pnl_usd": "float64",
+     "hours_held": "float64",
+     "notional_usd": "float64",
+     "round_trip_cost_usd": "float64",
+     "symbol": "str",
+     "ts_ms": "int64"
+    }
+   }
+  },
+  "hl_cross_dex_paper/trades.parquet": {
+   "__parquet__": {
+    "columns": [
+     "action",
+     "ts_ms",
+     "symbol",
+     "notional_usd",
+     "hours_held",
+     "round_trip_cost_usd",
+     "funding_pnl_usd",
+     "final_net_pnl_usd",
+     "exit_reason"
+    ],
+    "data": [
+     [
+      "CLOSE",
+      1796327200000,
+      "C0",
+      5000.0,
+      0.2,
+      8.0,
+      -2.0,
+      -10.0,
+      "below_exit_threshold"
+     ],
+     [
+      "CLOSE",
+      1796327140000,
+      "C1",
+      5000.0,
+      0.2,
+      8.0,
+      -2.0,
+      -10.0,
+      "below_exit_threshold"
+     ],
+     [
+      "CLOSE",
+      1796327080000,
+      "C2",
+      5000.0,
+      0.2,
+      8.0,
+      -2.0,
+      -10.0,
+      "below_exit_threshold"
+     ],
+     [
+      "CLOSE",
+      1796327020000,
+      "C3",
+      5000.0,
+      0.2,
+      8.0,
+      -2.0,
+      -10.0,
+      "below_exit_threshold"
+     ],
+     [
+      "CLOSE",
+      1796326960000,
+      "C4",
+      5000.0,
+      0.2,
+      8.0,
+      -2.0,
+      -10.0,
+      "below_exit_threshold"
+     ],
+     [
+      "CLOSE",
+      1796326900000,
+      "C5",
+      5000.0,
+      0.2,
+      8.0,
+      -2.0,
+      -10.0,
+      "below_exit_threshold"
+     ]
+    ],
+    "dtypes": {
+     "action": "str",
+     "exit_reason": "str",
+     "final_net_pnl_usd": "float64",
+     "funding_pnl_usd": "float64",
+     "hours_held": "float64",
+     "notional_usd": "float64",
+     "round_trip_cost_usd": "float64",
+     "symbol": "str",
+     "ts_ms": "int64"
+    }
+   }
+  },
+  "hl_hip3_paper/trades.parquet": {
+   "__parquet__": {
+    "columns": [
+     "action",
+     "ts_ms",
+     "symbol",
+     "notional_usd",
+     "hours_held",
+     "round_trip_cost_usd",
+     "funding_pnl_usd",
+     "final_net_pnl_usd",
+     "exit_reason"
+    ],
+    "data": [
+     [
+      "CLOSE",
+      1796327200000,
+      "C0",
+      5000.0,
+      0.2,
+      8.0,
+      -2.0,
+      -10.0,
+      "below_exit_threshold"
+     ],
+     [
+      "CLOSE",
+      1796327140000,
+      "C1",
+      5000.0,
+      0.2,
+      8.0,
+      -2.0,
+      -10.0,
+      "below_exit_threshold"
+     ],
+     [
+      "CLOSE",
+      1796327080000,
+      "C2",
+      5000.0,
+      0.2,
+      8.0,
+      -2.0,
+      -10.0,
+      "below_exit_threshold"
+     ],
+     [
+      "CLOSE",
+      1796327020000,
+      "C3",
+      5000.0,
+      0.2,
+      8.0,
+      -2.0,
+      -10.0,
+      "below_exit_threshold"
+     ],
+     [
+      "CLOSE",
+      1796326960000,
+      "C4",
+      5000.0,
+      0.2,
+      8.0,
+      -2.0,
+      -10.0,
+      "below_exit_threshold"
+     ],
+     [
+      "CLOSE",
+      1796326900000,
+      "C5",
+      5000.0,
+      0.2,
+      8.0,
+      -2.0,
+      -10.0,
+      "below_exit_threshold"
+     ]
+    ],
+    "dtypes": {
+     "action": "str",
+     "exit_reason": "str",
+     "final_net_pnl_usd": "float64",
+     "funding_pnl_usd": "float64",
+     "hours_held": "float64",
+     "notional_usd": "float64",
+     "round_trip_cost_usd": "float64",
+     "symbol": "str",
+     "ts_ms": "int64"
+    }
+   }
+  },
+  "hl_spot_perp_paper/trades.parquet": {
+   "__parquet__": {
+    "columns": [
+     "action",
+     "ts_ms",
+     "symbol",
+     "notional_usd",
+     "hours_held",
+     "round_trip_cost_usd",
+     "funding_pnl_usd",
+     "final_net_pnl_usd",
+     "exit_reason"
+    ],
+    "data": [
+     [
+      "CLOSE",
+      1796327200000,
+      "C0",
+      5000.0,
+      0.2,
+      8.0,
+      -2.0,
+      -10.0,
+      "below_exit_threshold"
+     ],
+     [
+      "CLOSE",
+      1796327140000,
+      "C1",
+      5000.0,
+      0.2,
+      8.0,
+      -2.0,
+      -10.0,
+      "below_exit_threshold"
+     ],
+     [
+      "CLOSE",
+      1796327080000,
+      "C2",
+      5000.0,
+      0.2,
+      8.0,
+      -2.0,
+      -10.0,
+      "below_exit_threshold"
+     ],
+     [
+      "CLOSE",
+      1796327020000,
+      "C3",
+      5000.0,
+      0.2,
+      8.0,
+      -2.0,
+      -10.0,
+      "below_exit_threshold"
+     ],
+     [
+      "CLOSE",
+      1796326960000,
+      "C4",
+      5000.0,
+      0.2,
+      8.0,
+      -2.0,
+      -10.0,
+      "below_exit_threshold"
+     ],
+     [
+      "CLOSE",
+      1796326900000,
+      "C5",
+      5000.0,
+      0.2,
+      8.0,
+      -2.0,
+      -10.0,
+      "below_exit_threshold"
+     ]
+    ],
+    "dtypes": {
+     "action": "str",
+     "exit_reason": "str",
+     "final_net_pnl_usd": "float64",
+     "funding_pnl_usd": "float64",
+     "hours_held": "float64",
+     "notional_usd": "float64",
+     "round_trip_cost_usd": "float64",
+     "symbol": "str",
+     "ts_ms": "int64"
+    }
+   }
+  }
+ }
+}

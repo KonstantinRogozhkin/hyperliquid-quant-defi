@@ -1,0 +1,23 @@
+{
+ "exec_orders_total": {
+  "hl_testnet": {
+   "submitted": 8,
+   "alo_rejected_cross": 1,
+   "canceled_stale": 2,
+   "filled_full": 3,
+   "error": 1
+  }
+ },
+ "fill_latencies_ms": {
+  "hl_testnet": [
+   900.0
+  ]
+ },
+ "ack_latency_p95_ms": {
+  "hl_testnet": 40.0
+ },
+ "tracking_error_components_bps": {
+  "missed_fills": -3.0,
+  "fees": -1.5
+ }
+}

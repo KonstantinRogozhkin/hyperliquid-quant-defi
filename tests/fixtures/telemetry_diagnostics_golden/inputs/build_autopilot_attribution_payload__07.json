@@ -1,0 +1,98 @@
+{
+ "call": "build_autopilot_attribution_payload",
+ "recorded_from": "tests/test_telemetry_blindspots.py::test_quick_wins_1_and_3_autopilot_backfill_and_nan_exit_reason",
+ "now_ms": 1797026089558,
+ "args": [],
+ "kwargs": {},
+ "files": {
+  "hl_autopilot/rebalances.parquet": {
+   "__parquet__": {
+    "columns": [
+     "tick_ms",
+     "reason",
+     "gross_equity_usd",
+     "turnover_usd",
+     "cost_usd",
+     "before_weights_json",
+     "after_weights_json"
+    ],
+    "data": [
+     [
+      1796043200000,
+      "weight_drift",
+      250000.0,
+      125000.0,
+      12.5,
+      "{\"stat_arb_paper\": 0.2, \"hyperevm_yield_stack\": 0.12}",
+      "{\"stat_arb_paper\": 0.2, \"hyperevm_yield_stack\": 0.12}"
+     ],
+     [
+      1796082800000,
+      "weight_drift",
+      250200.0,
+      139414.58,
+      12.5,
+      "{\"stat_arb_paper\": 0.2, \"hyperevm_yield_stack\": 0.12}",
+      "{\"stat_arb_paper\": 0.2, \"hyperevm_yield_stack\": 0.12}"
+     ]
+    ],
+    "dtypes": {
+     "after_weights_json": "str",
+     "before_weights_json": "str",
+     "cost_usd": "float64",
+     "gross_equity_usd": "float64",
+     "reason": "str",
+     "tick_ms": "int64",
+     "turnover_usd": "float64"
+    }
+   }
+  },
+  "hl_autopilot/state.json": {
+   "__text__": "{\n  \"starting_capital_usd\": 250000.0,\n  \"gross_equity_usd\": 250500.0,\n  \"net_equity_usd\": 250400.0,\n  \"cum_rebalance_cost_usd\": 25.0,\n  \"cum_mgmt_fee_usd\": 50.0,\n  \"cum_perf_fee_usd\": 25.0,\n  \"cum_turnover_usd\": 0.0,\n  \"last_tick_ms\": 1796086400000,\n  \"sleeve_cum_pnl_usd\": {},\n  \"sleeves\": [\n    {\n      \"name\": \"stat_arb_paper\",\n      \"label\": \"Stat-Arb\",\n      \"target_weight_pct\": 20.0,\n      \"actual_weight_pct\": 20.0,\n      \"allocation_usd\": 50000.0\n    },\n    {\n      \"name\": \"hyperevm_yield_stack\",\n      \"label\": \"HyperEVM Yield\",\n      \"target_weight_pct\": 12.0,\n      \"actual_weight_pct\": 12.0,\n      \"allocation_usd\": 30000.0\n    }\n  ],\n  \"risk_telemetry\": {\n    \"yield_stack_apr_pct\": 10.0\n  }\n}"
+  },
+  "hl_autopilot/ticks.parquet": {
+   "__parquet__": {
+    "columns": [
+     "tick_ms",
+     "equity_usd"
+    ],
+    "data": [
+     [
+      1796000000000,
+      250000.0
+     ],
+     [
+      1796086400000,
+      250500.0
+     ]
+    ],
+    "dtypes": {
+     "equity_usd": "float64",
+     "tick_ms": "int64"
+    }
+   }
+  },
+  "hl_stat_arb_paper/ticks.parquet": {
+   "__parquet__": {
+    "columns": [
+     "tick_ms",
+     "equity_usd"
+    ],
+    "data": [
+     [
+      1796000000000,
+      100000.0
+     ],
+     [
+      1796086400000,
+      101000.0
+     ]
+    ],
+    "dtypes": {
+     "equity_usd": "float64",
+     "tick_ms": "int64"
+    }
+   }
+  }
+ }
+}

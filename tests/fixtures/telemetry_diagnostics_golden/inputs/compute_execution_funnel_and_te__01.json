@@ -1,0 +1,20 @@
+{
+ "call": "compute_execution_funnel_and_te",
+ "recorded_from": "tests/test_track_c_slo_and_diagnostics.py::test_slo_metrics_populated_artifacts_values_and_cutover_toggle",
+ "now_ms": 1797026091741,
+ "args": [],
+ "kwargs": {
+  "overview": {}
+ },
+ "files": {
+  "hl_order_ledger/summary.json": {
+   "__text__": "{\n  \"observed_at_ms\": 1796200000000,\n  \"total_events\": 40,\n  \"open_orders_count\": 2,\n  \"signal_to_ack_latencies_ms\": [\n    100.0,\n    200.0,\n    300.0,\n    400.0,\n    620.0\n  ],\n  \"alo_submitted_count\": 20,\n  \"alo_rejected_count\": 5,\n  \"alo_cancelled_count\": 3,\n  \"filled_count\": 12\n}"
+  },
+  "hl_testnet_attribution/attribution.json": {
+   "__text__": "{\n  \"equity_usd\": 10000.0,\n  \"paper_comparison\": {\n    \"paper_return_pct\": 1.05,\n    \"testnet_return_pct\": 0.82\n  }\n}"
+  },
+  "hl_unified_portfolio_shadow/latest.json": {
+   "__text__": "{\n  \"promotion_gate\": {\n    \"eligible_for_cutover\": false\n  }\n}"
+  }
+ }
+}

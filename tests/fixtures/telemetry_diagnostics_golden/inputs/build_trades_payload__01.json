@@ -1,0 +1,120 @@
+{
+ "call": "build_trades_payload",
+ "recorded_from": "tests/test_wave2_diagnostics_doctor_stress.py::test_h7_open_xsec_position_folds_partial_trims_zero_drift",
+ "now_ms": 1797026086570,
+ "args": [],
+ "kwargs": {
+  "limit": 50,
+  "status": "all",
+  "strategy": "xsec_alpha_paper"
+ },
+ "files": {
+  "hl_xsec_alpha_paper/state.json": {
+   "__text__": "{\n  \"starting_capital_usd\": 25000.0,\n  \"equity_usd\": 25175.0,\n  \"last_tick_ms\": 1796043200000,\n  \"positions\": {\n    \"HYPE\": {\n      \"coin\": \"HYPE\",\n      \"side\": \"long\",\n      \"notional_usd\": 5000.0,\n      \"signed_notional_usd\": 5000.0,\n      \"opened_ms\": 1796000000000,\n      \"hours_held\": 12.0,\n      \"cum_price_pnl_usd\": 45.0,\n      \"cum_funding_usd\": 0.67,\n      \"cum_cost_usd\": 4.0,\n      \"net_pnl_usd\": 41.67\n    }\n  }\n}"
+  },
+  "hl_xsec_alpha_paper/trades.parquet": {
+   "__parquet__": {
+    "columns": [
+     "ts_ms",
+     "action",
+     "coin",
+     "side",
+     "notional_usd",
+     "cost_usd",
+     "round_trip_cost_usd",
+     "funding_pnl_usd",
+     "basis_pnl_usd",
+     "final_net_pnl_usd",
+     "hours_held",
+     "exit_reason"
+    ],
+    "data": [
+     [
+      1796000000000,
+      "OPEN",
+      "HYPE",
+      "long",
+      10000.0,
+      8.0,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null
+     ],
+     [
+      1796014400000,
+      "PARTIAL_CLOSE",
+      "HYPE",
+      "long",
+      3000.0,
+      1.5,
+      3.0,
+      0.83,
+      67.17,
+      65.0,
+      null,
+      null
+     ],
+     [
+      1796028800000,
+      "PARTIAL_CLOSE",
+      "HYPE",
+      "long",
+      2000.0,
+      1.0,
+      2.0,
+      0.5,
+      44.83,
+      43.33,
+      null,
+      null
+     ],
+     [
+      1796000000000,
+      "OPEN",
+      "SOL",
+      "short",
+      4000.0,
+      2.0,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null
+     ],
+     [
+      1796021600000,
+      "CLOSE",
+      "SOL",
+      "short",
+      4000.0,
+      2.0,
+      4.0,
+      1.0,
+      28.0,
+      25.0,
+      6.0,
+      "signal_flip"
+     ]
+    ],
+    "dtypes": {
+     "action": "str",
+     "basis_pnl_usd": "float64",
+     "coin": "str",
+     "cost_usd": "float64",
+     "exit_reason": "str",
+     "final_net_pnl_usd": "float64",
+     "funding_pnl_usd": "float64",
+     "hours_held": "float64",
+     "notional_usd": "float64",
+     "round_trip_cost_usd": "float64",
+     "side": "str",
+     "ts_ms": "int64"
+    }
+   }
+  }
+ }
+}

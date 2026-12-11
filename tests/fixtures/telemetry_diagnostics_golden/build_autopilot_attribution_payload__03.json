@@ -1,0 +1,125 @@
+{
+ "window": "itd",
+ "deploy_epoch": {
+  "build_sha": "dev",
+  "epoch_id": "dev",
+  "started_at_utc": null,
+  "cutoff_ms": 0,
+  "source": "none",
+  "epoch_found": true
+ },
+ "master_net_pnl_itd_usd": 50.0,
+ "window_pnl_usd": 50.0,
+ "window_turnover_usd": 0.0,
+ "window_rebalance_cost_usd": 0.0,
+ "cum_rebalance_cost_usd": 0.0,
+ "bootstrap_cost_usd": 0.0,
+ "ongoing_rebalance_cost_usd": 0.0,
+ "cum_fees_usd": 0.0,
+ "unattributed_pnl_usd": -424.98,
+ "unattributed_pnl_breakdown_usd": {
+  "timestamp_sync_skew_usd": null,
+  "unallocated_cash_lag_usd": null,
+  "fee_accrual_rounding_usd": null,
+  "unexplained_residual_usd": -424.98
+ },
+ "reconciliation": {
+  "sum_sleeve_pnl_usd": 474.98,
+  "rebalance_costs_usd": 0.0,
+  "mgmt_fee_usd": 0.0,
+  "mgmt_fee_on_passive_reserves_usd": 0.0,
+  "perf_fee_usd": 0.0,
+  "unattributed_pnl_usd": -424.98,
+  "unattributed_causes": {
+   "sleeve_epoch_reset_skew_usd": 0.0,
+   "tick_timestamp_asynchronicity_usd": -424.98,
+   "rounding_dust_usd": 0.0
+  }
+ },
+ "weight_constraints_active": [
+  {
+   "sleeve": "crisis_cta",
+   "target_weight": 0.0,
+   "actual_weight": 0.0503,
+   "clamp_reason": "max_single_step_unwind_70pct",
+   "blocked_destination_sleeve": null
+  }
+ ],
+ "cum_turnover_usd": 0.0,
+ "target_jump_turnover_24h_pct": null,
+ "max_sleeve_nav_move_24h_pct": 0.0,
+ "rebalance_reasons": {},
+ "residual_dust_sleeves": [
+  {
+   "sleeve": "crisis_cta",
+   "strategy_id": "crisis_cta",
+   "target_weight_pct": 0.0,
+   "actual_weight_pct": 5.03,
+   "allocation_usd": 12590.0
+  }
+ ],
+ "sleeves": [
+  {
+   "sleeve": "tier0_lending_reserve",
+   "strategy_id": "tier0_lending_reserve",
+   "mode": "paper",
+   "label": "tier0_lending_reserve",
+   "target_weight_pct": 85.0,
+   "actual_weight_pct": 84.97,
+   "allocation_usd": 212500.0,
+   "pnl_itd_usd": 442.36
+  },
+  {
+   "sleeve": "spot_perp_paper",
+   "strategy_id": "spot_perp_paper",
+   "mode": "paper",
+   "label": "spot_perp_paper",
+   "target_weight_pct": 10.0,
+   "actual_weight_pct": 10.0,
+   "allocation_usd": 25000.0,
+   "pnl_itd_usd": 0.0
+  },
+  {
+   "sleeve": "crisis_cta",
+   "strategy_id": "crisis_cta",
+   "mode": "paper",
+   "label": "crisis_cta",
+   "target_weight_pct": 0.0,
+   "actual_weight_pct": 5.03,
+   "allocation_usd": 12590.0,
+   "pnl_itd_usd": 32.62
+  }
+ ],
+ "rebalances": [],
+ "netting_diagnostics": {
+  "sum_abs_sleeve_deltas_usd": 0.0,
+  "net_portfolio_deltas_usd": 0.0,
+  "matched_internal_volume_usd": 0.0,
+  "netting_efficiency_pct": 0.0,
+  "pretrade_netting_efficiency_pct": 0.0,
+  "pretrade_estimated_fee_savings_usd": 0.0,
+  "standing_freed_margin_usd": 0.0,
+  "standing_margin_recycle_apr_pct": 0.0,
+  "why_zero_reason": "no_overlapping_coin_exposures_across_sleeves"
+ },
+ "lookthrough": {
+  "lookthrough_idle_cash_pct": 0.9,
+  "lookthrough_hlp_pct": 2.5,
+  "lookthrough_tier0_pct": 96.6,
+  "lookthrough_hyperevm_pct": 0.0,
+  "expected_blended_net_apr_pct": 12.25,
+  "net_btc_beta": 0.0
+ },
+ "lookthrough_idle_cash": {
+  "total_idle_cash_usd": 2259.0,
+  "total_idle_cash_pct": 0.9,
+  "by_sleeve_usd": {
+   "spot_perp_paper": 1000.0,
+   "crisis_cta": 1259.0
+  },
+  "benchmark_tier0_apr_pct": 12.69,
+  "foregone_tier0_yield_usd_per_day": 0.7854
+ },
+ "correlation_matrix": {},
+ "correlation_shrinkage_delta": null
+}

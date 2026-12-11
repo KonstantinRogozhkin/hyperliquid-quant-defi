@@ -1,0 +1,66 @@
+{
+ "call": "build_autopilot_attribution_payload",
+ "recorded_from": "tests/test_pr1_audit_p0_p1_invariants.py::test_crisis_cta_collateral_yield_lookthrough_readiness_and_dust_unwind",
+ "now_ms": 1797026091645,
+ "args": [],
+ "kwargs": {},
+ "files": {
+  "hl_autopilot/state.json": {
+   "__text__": "{\n  \"starting_capital_usd\": 250000.0,\n  \"gross_equity_usd\": 250090.0,\n  \"net_equity_usd\": 250050.0,\n  \"last_tick_ms\": 1796299200000,\n  \"sleeve_allocations_usd\": {\n    \"tier0_lending_reserve\": 212500.0,\n    \"spot_perp_paper\": 25000.0,\n    \"crisis_cta\": 12590.0\n  },\n  \"sleeves\": [\n    {\n      \"name\": \"tier0_lending_reserve\",\n      \"actual_weight_pct\": 84.97,\n      \"target_weight_pct\": 85.0,\n      \"allocation_usd\": 212500.0\n    },\n    {\n      \"name\": \"spot_perp_paper\",\n      \"actual_weight_pct\": 10.0,\n      \"target_weight_pct\": 10.0,\n      \"allocation_usd\": 25000.0\n    },\n    {\n      \"name\": \"crisis_cta\",\n      \"actual_weight_pct\": 5.03,\n      \"target_weight_pct\": 0.0,\n      \"allocation_usd\": 12590.0\n    }\n  ],\n  \"cta_state\": {\n    \"weights\": {},\n    \"cum_pnl_usd\": 37.63,\n    \"cum_cost_usd\": 8.35,\n    \"cum_collateral_yield_usd\": 3.34,\n    \"collateral_yield_enabled\": true,\n    \"idle_collateral_swept_share\": 0.9\n  },\n  \"risk_telemetry\": {\n    \"tier0_lending_apr_pct\": 12.69,\n    \"hlp_reserve_apr_pct\": 11.73\n  }\n}"
+  },
+  "hl_autopilot/ticks.parquet": {
+   "__parquet__": {
+    "columns": [
+     "tick_ms",
+     "gross_equity_usd",
+     "equity_usd"
+    ],
+    "data": [
+     [
+      1795780800000,
+      250000.0,
+      250000.0
+     ],
+     [
+      1795867200000,
+      250015.0,
+      250015.0
+     ],
+     [
+      1795953600000,
+      250030.0,
+      250030.0
+     ],
+     [
+      1796040000000,
+      250045.0,
+      250045.0
+     ],
+     [
+      1796126400000,
+      250060.0,
+      250060.0
+     ],
+     [
+      1796212800000,
+      250075.0,
+      250075.0
+     ],
+     [
+      1796299200000,
+      250090.0,
+      250090.0
+     ]
+    ],
+    "dtypes": {
+     "equity_usd": "float64",
+     "gross_equity_usd": "float64",
+     "tick_ms": "int64"
+    }
+   }
+  },
+  "hl_spot_perp_paper/state.json": {
+   "__text__": "{\n  \"starting_capital_usd\": 100000.0,\n  \"equity_usd\": 100000.0,\n  \"free_cash_usd\": 4000.0,\n  \"hlp_reserve_usd\": 25000.0,\n  \"swept_treasury_usd\": 71000.0,\n  \"positions\": {}\n}"
+  }
+ }
+}

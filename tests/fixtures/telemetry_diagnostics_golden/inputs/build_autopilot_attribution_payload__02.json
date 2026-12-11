@@ -1,0 +1,111 @@
+{
+ "call": "build_autopilot_attribution_payload",
+ "recorded_from": "tests/test_diagnostics_stress_doctor_gates_fixes.py::test_h9_h10_m5_autopilot_attribution_windowing_intraday_nav_move_and_idle_cash_sum",
+ "now_ms": 1797026086325,
+ "args": [],
+ "kwargs": {
+  "window": "since_deploy"
+ },
+ "files": {
+  "deploy_epoch.json": {
+   "__text__": "{\n  \"build_sha\": \"sha_ap\",\n  \"epoch_id\": \"sha_ap\",\n  \"cutoff_ms\": 1796724000000,\n  \"started_at_utc\": \"2026-12-08 10:00:00 UTC\",\n  \"last_seen_ms\": 1796724000000,\n  \"last_seen_utc\": \"2026-12-08 10:00:00 UTC\",\n  \"history\": []\n}"
+  },
+  "hl_autopilot/rebalances.parquet": {
+   "__parquet__": {
+    "columns": [
+     "ts_ms",
+     "reason",
+     "turnover_usd",
+     "cost_usd",
+     "optimizer_target_jump_pct",
+     "gross_equity_usd"
+    ],
+    "data": [
+     [
+      1796713200000,
+      "cap_breach",
+      25000.0,
+      12.5,
+      18.0,
+      101000.0
+     ],
+     [
+      1796727600000,
+      "weight_drift",
+      10000.0,
+      5.0,
+      4.0,
+      101500.0
+     ]
+    ],
+    "dtypes": {
+     "cost_usd": "float64",
+     "gross_equity_usd": "float64",
+     "optimizer_target_jump_pct": "float64",
+     "reason": "str",
+     "ts_ms": "int64",
+     "turnover_usd": "float64"
+    }
+   }
+  },
+  "hl_autopilot/state.json": {
+   "__text__": "{\n  \"starting_capital_usd\": 100000.0,\n  \"gross_equity_usd\": 102000.0,\n  \"net_equity_usd\": 101800.0,\n  \"last_tick_ms\": 1796731200000,\n  \"rebalance_reasons\": {\n    \"weight_drift\": 99,\n    \"cap_breach\": 15\n  },\n  \"sleeve_allocations_usd\": {\n    \"spot_perp_paper\": 80000.0,\n    \"crisis_cta\": 20000.0\n  },\n  \"cta_state\": {\n    \"weights\": {\n      \"BTC\": 0.0\n    }\n  },\n  \"sleeves\": [\n    {\n      \"name\": \"spot_perp_paper\",\n      \"actual_weight_pct\": 80.0,\n      \"allocation_usd\": 80000.0\n    },\n    {\n      \"name\": \"crisis_cta\",\n      \"actual_weight_pct\": 20.0,\n      \"allocation_usd\": 20000.0\n    }\n  ]\n}"
+  },
+  "hl_autopilot/ticks.parquet": {
+   "__parquet__": {
+    "columns": [
+     "tick_ms",
+     "net_equity_usd",
+     "gross_equity_usd"
+    ],
+    "data": [
+     [
+      1796695200000,
+      100000.0,
+      100000.0
+     ],
+     [
+      1796723940000,
+      101000.0,
+      101100.0
+     ],
+     [
+      1796731200000,
+      101800.0,
+      102000.0
+     ]
+    ],
+    "dtypes": {
+     "gross_equity_usd": "float64",
+     "net_equity_usd": "float64",
+     "tick_ms": "int64"
+    }
+   }
+  },
+  "hl_spot_perp_paper/state.json": {
+   "__text__": "{\n  \"equity_usd\": 100000.0,\n  \"positions\": {\n    \"BTC\": {\n      \"spot_notional_usd\": 50000.0,\n      \"perp_margin_usd\": 20000.0\n    }\n  }\n}"
+  },
+  "hl_spot_perp_paper/ticks.parquet": {
+   "__parquet__": {
+    "columns": [
+     "tick_ms",
+     "equity_usd"
+    ],
+    "data": [
+     [
+      1796727600000,
+      100000.0
+     ],
+     [
+      1796731200000,
+      101500.0
+     ]
+    ],
+    "dtypes": {
+     "equity_usd": "float64",
+     "tick_ms": "int64"
+    }
+   }
+  }
+ }
+}

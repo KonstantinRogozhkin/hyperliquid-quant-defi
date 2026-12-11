@@ -1,0 +1,14 @@
+{
+ "call": "build_risk_stress_payload",
+ "recorded_from": "tests/test_wave2_diagnostics_doctor_stress.py::test_m1_crisis_cta_net_btc_short_feeds_ex_ante_beta",
+ "now_ms": 1797026086794,
+ "args": [],
+ "kwargs": {
+  "analytics": null
+ },
+ "files": {
+  "hl_autopilot/state.json": {
+   "__text__": "{\n  \"starting_capital_usd\": 250000.0,\n  \"gross_equity_usd\": 250000.0,\n  \"net_equity_usd\": 250000.0,\n  \"sleeve_allocations_usd\": {\n    \"tier0_lending_reserve\": 225000.0,\n    \"crisis_cta\": 25000.0\n  },\n  \"cta_state\": {\n    \"positions_qty\": {\n      \"BTC\": -0.036\n    },\n    \"last_closes\": {\n      \"BTC\": 67833.33333333333\n    },\n    \"weights\": {}\n  }\n}"
+  }
+ }
+}

@@ -1,0 +1,20 @@
+{
+ "call": "build_risk_stress_payload",
+ "recorded_from": "tests/test_wave2_diagnostics_doctor_stress.py::test_m1_xsec_statarb_dispersion_shock_scenario",
+ "now_ms": 1797026086797,
+ "args": [],
+ "kwargs": {
+  "analytics": null
+ },
+ "files": {
+  "hl_autopilot/state.json": {
+   "__text__": "{\n  \"starting_capital_usd\": 200000.0,\n  \"gross_equity_usd\": 200000.0,\n  \"net_equity_usd\": 200000.0,\n  \"sleeve_allocations_usd\": {\n    \"xsec_alpha_paper\": 50000.0,\n    \"stat_arb_paper\": 30000.0,\n    \"tier0_lending_reserve\": 120000.0\n  }\n}"
+  },
+  "hl_stat_arb_paper/state.json": {
+   "__text__": "{\n  \"equity_usd\": 60000.0,\n  \"positions\": {\n    \"ETH-SOL\": {\n      \"pair\": \"ETH-SOL\",\n      \"leg_notional_usd\": 20000.0\n    }\n  }\n}"
+  },
+  "hl_xsec_alpha_paper/state.json": {
+   "__text__": "{\n  \"equity_usd\": 50000.0,\n  \"positions\": {\n    \"SOL\": {\n      \"coin\": \"SOL\",\n      \"signed_notional_usd\": 30000.0,\n      \"notional_usd\": 30000.0\n    },\n    \"DOGE\": {\n      \"coin\": \"DOGE\",\n      \"signed_notional_usd\": -30000.0,\n      \"notional_usd\": 30000.0\n    }\n  }\n}"
+  }
+ }
+}

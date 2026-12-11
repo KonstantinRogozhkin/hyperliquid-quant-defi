@@ -1,0 +1,112 @@
+{
+ "window": "itd",
+ "deploy_epoch": {
+  "build_sha": "dev",
+  "epoch_id": "dev",
+  "started_at_utc": null,
+  "cutoff_ms": 0,
+  "source": "none",
+  "epoch_found": true
+ },
+ "status": "closed",
+ "strategy": "xsec_alpha_paper",
+ "count": 1,
+ "total_available": 1,
+ "duplicate_trade_ids_disambiguated": 0,
+ "summary_by_strategy": {
+  "xsec_alpha_paper": {
+   "strategy_id": "xsec_alpha_paper",
+   "mode": "paper",
+   "closed_count": 1,
+   "open_count": 0,
+   "payback_rate_pct": 100.0,
+   "premature_exits_count": 0,
+   "avg_hold_hours": 3.0,
+   "realized_net_pnl_usd": 20.5,
+   "missing_net_pnl_count": 0
+  }
+ },
+ "trades": [
+  {
+   "trade_id": "xsec_alpha_paper:ETH:1796000000",
+   "strategy": "xsec_alpha_paper",
+   "strategy_id": "xsec_alpha_paper",
+   "mode": "paper",
+   "build_sha": null,
+   "config_hash": null,
+   "status": "closed",
+   "pair": "ETH",
+   "symbol": "ETH",
+   "venue": "hyperliquid",
+   "legs": [
+    "ETH"
+   ],
+   "direction": "long",
+   "opened_at": "2026-11-30T00:53:20Z",
+   "opened_at_ms": 1796000000000,
+   "closed_at": "2026-11-30T03:53:20Z",
+   "closed_at_ms": 1796010800000,
+   "hold_hours": 3.0,
+   "notional_usd": 1500.0,
+   "entry_spread_apr": null,
+   "avg_realized_spread_apr": null,
+   "exit_spread_apr": null,
+   "entry_cost_bps": 3.33,
+   "exit_cost_bps": 5.0,
+   "rebalance_cost_bps": 1.67,
+   "round_trip_cost_usd": 1.5,
+   "gross_alpha_usd": 22.0,
+   "funding_pnl_usd": 2.0,
+   "basis_pnl_usd": 20.0,
+   "basis_or_pair_pnl_usd": 20.0,
+   "settlement_capture_usd": 0.0,
+   "costs_breakdown_usd": {
+    "entry_fee": 0.35,
+    "exit_fee": 0.525,
+    "entry_slippage": 0.15,
+    "exit_slippage": 0.225,
+    "rebalance_or_other_fee": 0.25
+   },
+   "slippage_audit_bps": {
+    "modeled_rt_bps": null,
+    "realized_rt_bps": 10.0
+   },
+   "net_pnl_usd": 20.5,
+   "payback_achieved": true,
+   "exit_reason": "other",
+   "exit_reason_raw": "signal_exit",
+   "entry_decision_audit": {
+    "signal_source": "xsec_24h_btc_resid_rev",
+    "spot_apr_at_entry": null,
+    "ewma_24h_apr_at_entry": null,
+    "ewma_7d_apr_at_entry": null,
+    "capital_lock_multiplier": 1.0,
+    "locked_roe_at_entry_pct": null,
+    "benchmark_tier0_apr_at_entry": 5.0,
+    "excess_roe_at_entry_pct": null,
+    "hours_to_maturity_at_entry": null,
+    "payback_exceeds_maturity": false
+   },
+   "exit_diagnostics": {
+    "min_payback_hours_at_entry": null,
+    "hold_to_payback_ratio": null,
+    "premature_exit_flag": false,
+    "entry_signal_ewma_apr": null,
+    "exit_spot_apr": null,
+    "exit_ewma_24h_apr": null,
+    "exit_cost_vs_24h_bleed_ratio": null
+   },
+   "event_timing": {
+    "target_event_ts": null,
+    "opened_lag_sec": null,
+    "avg_unhedged_beta_usd": null
+   },
+   "post_exit_counterfactual": {
+    "would_have_earned_4h_usd": null,
+    "would_have_earned_24h_usd": null
+   },
+   "max_adverse_excursion_bps": null,
+   "max_favorable_excursion_bps": null
+  }
+ ]
+}

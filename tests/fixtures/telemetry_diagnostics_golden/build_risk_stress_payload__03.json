@@ -1,0 +1,68 @@
+{
+ "master_equity_usd": 200000.0,
+ "venue_margin_headroom_pct": {
+  "hyperliquid": 100.0
+ },
+ "lookthrough": {
+  "lookthrough_idle_cash_pct": 40.0,
+  "lookthrough_hlp_pct": 0.0,
+  "lookthrough_tier0_pct": 60.0,
+  "lookthrough_hyperevm_pct": 0.0,
+  "expected_blended_net_apr_pct": 2.6,
+  "net_btc_beta": 0.0
+ },
+ "scenarios": [
+  {
+   "scenario": "btc_down_20",
+   "label": "BTC -20% Spot Shock",
+   "portfolio_pnl_usd": -0.0,
+   "notes": "Portfolio BTC beta MTM + estimated 3% HLP inventory adverse drawdown",
+   "portfolio_pnl_pct": -0.0
+  },
+  {
+   "scenario": "btc_up_20",
+   "label": "BTC +20% Spot Shock",
+   "portfolio_pnl_usd": 0.0,
+   "notes": "Portfolio BTC beta MTM + estimated 2% HLP short-squeeze inventory impact",
+   "portfolio_pnl_pct": 0.0
+  },
+  {
+   "scenario": "alts_down_35",
+   "label": "Alts -35% De-risking",
+   "portfolio_pnl_usd": -0.0,
+   "notes": "CTA crypto-alt exposure (excluding TradFi/FX/commodities/equities) + HLP tail inventory shock",
+   "portfolio_pnl_pct": -0.0
+  },
+  {
+   "scenario": "funding_inversion_neg50",
+   "label": "Funding Inversion (-50% APR for 7d)",
+   "portfolio_pnl_usd": -0.0,
+   "carry_notional_usd": 0.0,
+   "notes": "7-day negative carry bleed on Autopilot-scaled open carry notional before persistence exits flatten inverted pairs",
+   "portfolio_pnl_pct": -0.0
+  },
+  {
+   "scenario": "hlp_4d_lockup_squeeze",
+   "label": "HLP 4-Day Lockup Liquidity Squeeze",
+   "portfolio_pnl_usd": -0.0,
+   "immediate_illiquid_usd": 0.0,
+   "notes": "HLP redemptions gated for 4 days; immediate liquidity depends on Tier-0 + idle cash",
+   "portfolio_pnl_pct": -0.0
+  },
+  {
+   "scenario": "usdt0_depeg_neg1",
+   "label": "USDT0 / Stable Depeg (-1%)",
+   "portfolio_pnl_usd": -1200.0,
+   "notes": "1% haircut on Tier-0 lending + HyperEVM yield stack stablecoin reserves",
+   "portfolio_pnl_pct": -0.6
+  },
+  {
+   "scenario": "xsec_statarb_dispersion_shock",
+   "label": "XSec & Stat-Arb Dispersion Shock (-5% Gross)",
+   "portfolio_pnl_usd": -4000.0,
+   "dispersion_gross_notional_usd": 80000.0,
+   "notes": "Simultaneous idiosyncratic dispersion / correlation breakdown hurting XSec & Stat-Arb long/short legs (-5% of Autopilot-scaled gross notional)",
+   "portfolio_pnl_pct": -2.0
+  }
+ ]
+}

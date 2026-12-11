@@ -1,0 +1,252 @@
+{
+ "window": "itd",
+ "deploy_epoch": {
+  "build_sha": "dev",
+  "epoch_id": "dev",
+  "started_at_utc": null,
+  "cutoff_ms": 0,
+  "source": "none",
+  "epoch_found": true
+ },
+ "status": "all",
+ "strategy": "stat_arb_paper",
+ "count": 3,
+ "total_available": 3,
+ "duplicate_trade_ids_disambiguated": 0,
+ "summary_by_strategy": {
+  "stat_arb_paper": {
+   "strategy_id": "stat_arb_paper",
+   "mode": "paper",
+   "closed_count": 2,
+   "open_count": 1,
+   "payback_rate_pct": 100.0,
+   "premature_exits_count": 0,
+   "avg_hold_hours": 2.0,
+   "realized_net_pnl_usd": 200.0,
+   "missing_net_pnl_count": 0
+  }
+ },
+ "trades": [
+  {
+   "trade_id": "stat_arb_paper:ARB/OP:1764800010",
+   "strategy": "stat_arb_paper",
+   "strategy_id": "stat_arb_paper",
+   "mode": "paper",
+   "build_sha": null,
+   "config_hash": null,
+   "status": "closed",
+   "pair": "ARB/OP",
+   "symbol": "ARB/OP",
+   "venue": "hyperliquid",
+   "legs": [
+    "ARB",
+    "OP"
+   ],
+   "opened_at": "2025-12-03T22:13:30Z",
+   "opened_at_ms": 1764800010000,
+   "closed_at": "2025-12-04T00:13:30Z",
+   "closed_at_ms": 1764807210000,
+   "hold_hours": 2.0,
+   "notional_usd": 10000.0,
+   "entry_spread_apr": null,
+   "avg_realized_spread_apr": null,
+   "exit_spread_apr": null,
+   "entry_cost_bps": 4.0,
+   "exit_cost_bps": 4.0,
+   "rebalance_cost_bps": 0.0,
+   "round_trip_cost_usd": 8.0,
+   "gross_alpha_usd": 108.0,
+   "funding_pnl_usd": -2.5,
+   "basis_pnl_usd": 110.5,
+   "basis_or_pair_pnl_usd": 110.5,
+   "settlement_capture_usd": 0.0,
+   "costs_breakdown_usd": {
+    "entry_fee": 4.0,
+    "exit_fee": 3.0,
+    "entry_slippage": 0.0,
+    "exit_slippage": 1.0
+   },
+   "slippage_audit_bps": {
+    "modeled_rt_bps": null,
+    "realized_rt_bps": 8.0
+   },
+   "net_pnl_usd": 100.0,
+   "payback_achieved": true,
+   "exit_reason": "other",
+   "exit_reason_raw": "exit",
+   "entry_decision_audit": {
+    "signal_source": "zscore_pairs",
+    "spot_apr_at_entry": null,
+    "ewma_24h_apr_at_entry": null,
+    "ewma_7d_apr_at_entry": null,
+    "capital_lock_multiplier": 1.0,
+    "locked_roe_at_entry_pct": null,
+    "benchmark_tier0_apr_at_entry": 5.0,
+    "excess_roe_at_entry_pct": null,
+    "hours_to_maturity_at_entry": null,
+    "payback_exceeds_maturity": false
+   },
+   "exit_diagnostics": {
+    "min_payback_hours_at_entry": null,
+    "hold_to_payback_ratio": null,
+    "premature_exit_flag": false,
+    "entry_signal_ewma_apr": null,
+    "exit_spot_apr": null,
+    "exit_ewma_24h_apr": null,
+    "exit_cost_vs_24h_bleed_ratio": null
+   },
+   "event_timing": {
+    "target_event_ts": null,
+    "opened_lag_sec": null,
+    "avg_unhedged_beta_usd": null
+   },
+   "post_exit_counterfactual": {
+    "would_have_earned_4h_usd": null,
+    "would_have_earned_24h_usd": null
+   },
+   "max_adverse_excursion_bps": null,
+   "max_favorable_excursion_bps": null
+  },
+  {
+   "trade_id": "stat_arb_paper:AAVE/UNI:1764800000",
+   "strategy": "stat_arb_paper",
+   "strategy_id": "stat_arb_paper",
+   "mode": "paper",
+   "build_sha": null,
+   "config_hash": null,
+   "status": "closed",
+   "pair": "AAVE/UNI",
+   "symbol": "AAVE/UNI",
+   "venue": "hyperliquid",
+   "legs": [
+    "AAVE",
+    "UNI"
+   ],
+   "opened_at": "2025-12-03T22:13:20Z",
+   "opened_at_ms": 1764800000000,
+   "closed_at": "2025-12-04T00:13:20Z",
+   "closed_at_ms": 1764807200000,
+   "hold_hours": 2.0,
+   "notional_usd": 10000.0,
+   "entry_spread_apr": null,
+   "avg_realized_spread_apr": null,
+   "exit_spread_apr": null,
+   "entry_cost_bps": 4.0,
+   "exit_cost_bps": 4.0,
+   "rebalance_cost_bps": 0.0,
+   "round_trip_cost_usd": 8.0,
+   "gross_alpha_usd": 108.0,
+   "funding_pnl_usd": 0.0,
+   "basis_pnl_usd": 108.0,
+   "basis_or_pair_pnl_usd": 108.0,
+   "settlement_capture_usd": 0.0,
+   "costs_breakdown_usd": {
+    "entry_fee": 4.0,
+    "exit_fee": 4.0,
+    "entry_slippage": 0.0,
+    "exit_slippage": 0.0
+   },
+   "slippage_audit_bps": {
+    "modeled_rt_bps": null,
+    "realized_rt_bps": 8.0
+   },
+   "net_pnl_usd": 100.0,
+   "payback_achieved": true,
+   "exit_reason": "other",
+   "exit_reason_raw": "exit",
+   "entry_decision_audit": {
+    "signal_source": "zscore_pairs",
+    "spot_apr_at_entry": null,
+    "ewma_24h_apr_at_entry": null,
+    "ewma_7d_apr_at_entry": null,
+    "capital_lock_multiplier": 1.0,
+    "locked_roe_at_entry_pct": null,
+    "benchmark_tier0_apr_at_entry": 5.0,
+    "excess_roe_at_entry_pct": null,
+    "hours_to_maturity_at_entry": null,
+    "payback_exceeds_maturity": false
+   },
+   "exit_diagnostics": {
+    "min_payback_hours_at_entry": null,
+    "hold_to_payback_ratio": null,
+    "premature_exit_flag": false,
+    "entry_signal_ewma_apr": null,
+    "exit_spot_apr": null,
+    "exit_ewma_24h_apr": null,
+    "exit_cost_vs_24h_bleed_ratio": null
+   },
+   "event_timing": {
+    "target_event_ts": null,
+    "opened_lag_sec": null,
+    "avg_unhedged_beta_usd": null
+   },
+   "post_exit_counterfactual": {
+    "would_have_earned_4h_usd": null,
+    "would_have_earned_24h_usd": null
+   },
+   "max_adverse_excursion_bps": null,
+   "max_favorable_excursion_bps": null
+  },
+  {
+   "trade_id": "stat_arb_paper:ETH/SOL:1764800000",
+   "strategy": "stat_arb_paper",
+   "strategy_id": "stat_arb_paper",
+   "mode": "paper",
+   "build_sha": null,
+   "config_hash": null,
+   "status": "open",
+   "pair": "ETH/SOL",
+   "symbol": "ETH/SOL",
+   "venue": "hyperliquid",
+   "legs": [
+    "ETH/SOL"
+   ],
+   "opened_at": "2025-12-03T22:13:20Z",
+   "opened_at_ms": 1764800000000,
+   "closed_at": null,
+   "closed_at_ms": null,
+   "hold_hours": 0.0,
+   "notional_usd": 6000.0,
+   "entry_spread_apr": null,
+   "avg_realized_spread_apr": null,
+   "exit_spread_apr": null,
+   "entry_cost_bps": null,
+   "exit_cost_bps": null,
+   "round_trip_cost_usd": 5.0,
+   "gross_alpha_usd": 120.0,
+   "funding_pnl_usd": -2.5,
+   "basis_pnl_usd": 122.5,
+   "basis_or_pair_pnl_usd": 122.5,
+   "settlement_capture_usd": 0.0,
+   "net_pnl_usd": 115.0,
+   "payback_achieved": false,
+   "exit_reason": null,
+   "exit_reason_raw": null,
+   "capital_efficiency": null,
+   "entry_decision_audit": {
+    "signal_source": "zscore_pairs",
+    "spot_apr_at_entry": null,
+    "ewma_24h_apr_at_entry": null,
+    "ewma_7d_apr_at_entry": null,
+    "capital_lock_multiplier": 1.0,
+    "locked_roe_at_entry_pct": null,
+    "benchmark_tier0_apr_at_entry": 5.0,
+    "excess_roe_at_entry_pct": null,
+    "hours_to_maturity_at_entry": null,
+    "payback_exceeds_maturity": false
+   },
+   "live_health": {
+    "current_spread_spot_apr": null,
+    "current_spread_ewma_24h_apr": null,
+    "live_locked_roe_pct": null,
+    "live_excess_vs_tier0_pct": null,
+    "payback_progress_pct": 100.0,
+    "eta_to_breakeven_hours": 0.0,
+    "distance_to_exit_trigger_apr": null,
+    "nearest_exit_rule": null
+   },
+   "max_adverse_excursion_bps": null,
+   "max_favorable_excursion_bps": null
+  }
+ ]
+}

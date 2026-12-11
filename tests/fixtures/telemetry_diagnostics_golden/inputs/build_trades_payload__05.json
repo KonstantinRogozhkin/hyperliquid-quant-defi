@@ -1,0 +1,124 @@
+{
+ "call": "build_trades_payload",
+ "recorded_from": "tests/test_diagnostics_stress_doctor_gates_fixes.py::test_h7_xsec_rebalance_trims_addons_and_cost_breakdown_identity",
+ "now_ms": 1797026086297,
+ "args": [],
+ "kwargs": {
+  "limit": 10,
+  "status": "closed",
+  "strategy": "xsec_alpha_paper"
+ },
+ "files": {
+  "hl_xsec_alpha_paper/state.json": {
+   "__text__": "{\n  \"equity_usd\": 50020.5,\n  \"positions\": {}\n}"
+  },
+  "hl_xsec_alpha_paper/trades.parquet": {
+   "__parquet__": {
+    "columns": [
+     "ts_ms",
+     "action",
+     "coin",
+     "side",
+     "notional_usd",
+     "cost_usd",
+     "entry_fee_usd",
+     "entry_slippage_usd",
+     "exit_fee_usd",
+     "exit_slippage_usd",
+     "round_trip_cost_usd",
+     "funding_pnl_usd",
+     "basis_pnl_usd",
+     "final_net_pnl_usd",
+     "exit_reason"
+    ],
+    "data": [
+     [
+      1796000000000,
+      "OPEN",
+      "ETH",
+      "long",
+      1000.0,
+      0.5,
+      0.35,
+      0.15,
+      0.0,
+      0.0,
+      null,
+      null,
+      null,
+      null,
+      null
+     ],
+     [
+      1796003600000,
+      "REBALANCE",
+      "ETH",
+      "long",
+      400.0,
+      0.2,
+      0.0,
+      0.0,
+      0.14,
+      0.06,
+      0.4,
+      0.8,
+      8.0,
+      8.4,
+      null
+     ],
+     [
+      1796007200000,
+      "REBALANCE",
+      "ETH",
+      "long",
+      500.0,
+      0.25,
+      0.175,
+      0.075,
+      0.0,
+      0.0,
+      null,
+      null,
+      null,
+      null,
+      null
+     ],
+     [
+      1796010800000,
+      "CLOSE",
+      "ETH",
+      "long",
+      1100.0,
+      0.55,
+      0.21,
+      0.09,
+      0.385,
+      0.165,
+      1.1,
+      1.2,
+      12.0,
+      12.1,
+      "signal_exit"
+     ]
+    ],
+    "dtypes": {
+     "action": "str",
+     "basis_pnl_usd": "float64",
+     "coin": "str",
+     "cost_usd": "float64",
+     "entry_fee_usd": "float64",
+     "entry_slippage_usd": "float64",
+     "exit_fee_usd": "float64",
+     "exit_reason": "str",
+     "exit_slippage_usd": "float64",
+     "final_net_pnl_usd": "float64",
+     "funding_pnl_usd": "float64",
+     "notional_usd": "float64",
+     "round_trip_cost_usd": "float64",
+     "side": "str",
+     "ts_ms": "int64"
+    }
+   }
+  }
+ }
+}
