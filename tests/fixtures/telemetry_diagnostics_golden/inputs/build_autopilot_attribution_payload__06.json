@@ -1,0 +1,18 @@
+{
+ "call": "build_autopilot_attribution_payload",
+ "recorded_from": "tests/test_wave4_pr1_autopilot_yield_cta_statarb.py::test_payback_spot_perp_treasury_and_disjoint_collateral_netting_yield",
+ "now_ms": 1797026085946,
+ "args": [],
+ "kwargs": {},
+ "files": {
+  "hl_autopilot/state.json": {
+   "__text__": "{\"starting_capital_usd\": 250000.0, \"gross_equity_usd\": 250500.0, \"net_equity_usd\": 250500.0, \"yield_stack_apr_pct\": 11.4, \"cum_yield_collateral_usd\": 12.5, \"cum_margin_netting_recycle_usd\": 5.25, \"sleeve_allocations_usd\": {\"spot_perp_paper\": 50000.0, \"hyperevm_yield_stack\": 50000.0, \"tier0_lending_reserve\": 150500.0}, \"sleeves\": [{\"name\": \"spot_perp_paper\", \"allocation_usd\": 50000.0, \"actual_weight_pct\": 19.96}, {\"name\": \"hyperevm_yield_stack\", \"allocation_usd\": 50000.0, \"actual_weight_pct\": 19.96}, {\"name\": \"tier0_lending_reserve\", \"allocation_usd\": 150500.0, \"actual_weight_pct\": 60.08}], \"risk_telemetry\": {\"tier0_lending_apr_pct\": 6.55, \"mgmt_fee_base_mult\": 0.0, \"standing_margin_recycle_apr_pct\": 0.4, \"capital_efficiency\": {\"yield_bearing_margin_enabled\": true, \"standing_margin_netting_recycle_enabled\": true, \"portfolio_incremental_apr_pct\": 0.6}}}"
+  },
+  "hl_hyperevm_yield_stack/snapshot.json": {
+   "__text__": "{\"inputs\": {\"morpho_feusd_apy_pct\": 6.55, \"morpho_feusd_tvl_usd\": 12500000.0, \"hlp_apr_pct\": 9.07}, \"strategies\": [{\"name\": \"Liminal Basis (LIMUSD, Unlevered)\", \"rate_type\": \"Floating\", \"net_deposit_apr_pct\": 10.48, \"liq_buffer_pct\": 100.0, \"allocatable\": true}]}"
+  },
+  "hl_spot_perp_paper/state.json": {
+   "__text__": "{\"starting_capital_usd\": 100000.0, \"equity_usd\": 100002.24, \"hlp_reserve_usd\": 25007.62, \"hlp_apr_pct\": 9.07, \"swept_treasury_usd\": 74994.61, \"treasury_lending_apr_pct\": 6.55, \"cum_funding_usd\": 28.62, \"cum_hlp_yield_usd\": 71.45, \"cum_collateral_yield_usd\": 1.04, \"cum_tier0_lending_yield_usd\": 47.2, \"cum_basis_mtm_usd\": 3.79, \"cum_costs_usd\": 149.88, \"positions\": {}}"
+  }
+ }
+}

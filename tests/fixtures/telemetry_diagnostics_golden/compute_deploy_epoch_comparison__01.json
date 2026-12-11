@@ -1,0 +1,42 @@
+{
+ "current_build_sha": "dev",
+ "api_build_sha": null,
+ "min_epoch_hours": 1.0,
+ "current_epoch_hours": 0.0,
+ "current_epoch_net_pnl_usd": 0.0,
+ "prior_epochs_net_pnl_usd": 0.0,
+ "is_clean_post_deploy_sample": false,
+ "portfolio_summary": {
+  "current_build_sha": "dev",
+  "api_build_sha": null,
+  "current_epoch_hours": 0.0,
+  "current_epoch_net_pnl_usd": 0.0,
+  "prior_epochs_net_pnl_usd": 0.0,
+  "current_epoch_fees_usd": 0.0,
+  "prior_epochs_fees_usd": 0.0,
+  "current_epoch_trades_count": 0,
+  "prior_epochs_trades_count": 0,
+  "active_sleeves_in_current_epoch": 0,
+  "sleeves_with_prior_epochs": 0,
+  "excluded_experimental_sleeves": [],
+  "is_clean_post_deploy_sample": false
+ },
+ "sleeves": {
+  "xs_funding_vr_paper": {
+   "strategy_id": "xs_funding_vr_paper",
+   "current_epoch": null,
+   "prior_epochs": [],
+   "filtered_short_epochs_count": 1,
+   "epoch_delta_vs_prior": {
+    "apr_delta_pct": null,
+    "dd_delta_pct": null,
+    "fee_ratio_delta": null,
+    "net_pnl_delta_usd": null,
+    "return_delta_pct": null,
+    "sharpe_delta": null,
+    "prior_build_sha": null,
+    "prior_config_hash": null
+   }
+  }
+ }
+}

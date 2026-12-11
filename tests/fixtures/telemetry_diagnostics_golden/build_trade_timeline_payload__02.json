@@ -1,0 +1,32 @@
+{
+ "trade_id": "xsec_alpha_paper:kPEPE:1796000000",
+ "strategy_id": "xsec_alpha_paper",
+ "pair": "kPEPE",
+ "status": "closed",
+ "source": "ring_buffer",
+ "snapshots": [
+  {
+   "t_plus_h": 0.0,
+   "ts_ms": 1796000000000,
+   "cum_funding_usd": 0.0,
+   "cum_fees_usd": -3.0,
+   "net_pnl_usd": -3.0,
+   "event": "open"
+  },
+  {
+   "t_plus_h": 6.0,
+   "ts_ms": 1796021600000,
+   "cum_funding_usd": 2.1,
+   "cum_fees_usd": -4.3,
+   "net_pnl_usd": 174.86
+  },
+  {
+   "t_plus_h": 10.0,
+   "ts_ms": 1796036000000,
+   "cum_funding_usd": 3.0,
+   "cum_fees_usd": -6.0,
+   "net_pnl_usd": 222.4,
+   "event": "exit:signal_flip"
+  }
+ ]
+}

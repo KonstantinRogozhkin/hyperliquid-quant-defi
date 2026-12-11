@@ -1,0 +1,26 @@
+{
+ "call": "compute_execution_funnel_and_te",
+ "recorded_from": "tests/test_v2_2_api_and_metrics.py::test_v2_metrics_defaults_when_absent_and_exact_values_when_present",
+ "now_ms": 1797026091249,
+ "args": [],
+ "kwargs": {
+  "overview": {}
+ },
+ "files": {
+  "hl_low_latency_runner/state.json": {
+   "__text__": "{\"observed_at_ms\": 1796100002000, \"status\": \"running\", \"halted\": false, \"halt_reason\": null, \"mm_quotes_refreshed\": 19, \"stale_quotes_cancelled\": 3, \"cycle_latency_us\": 14.25, \"active_quotes_count\": 6}"
+  },
+  "hl_market_data_bus/snapshot.json": {
+   "__text__": "{\"schema_version\": 1, \"seq\": 9876, \"ts_ms\": 1796100001000, \"bbo_by_coin\": {\"BTC\": [99995.0, 100005.0, 1796100001000], \"ETH\": [2999.0, 3001.0, 1796100001000], \"SOL\": [199.5, 200.5, 1796100001000]}, \"books_by_coin\": {\"BTC\": {\"coin\": \"BTC\", \"best_bid\": 99995.0, \"best_ask\": 100005.0}, \"ETH\": {\"coin\": \"ETH\", \"best_bid\": 2999.0, \"best_ask\": 3001.0}}, \"recent_trades_by_coin\": {\"BTC\": [{\"px\": 100000.0, \"sz\": 0.5, \"side\": \"B\", \"ts_ms\": 1796100000500}, {\"px\": 100000.0, \"sz\": 0.5, \"side\": \"B\", \"ts_ms\": 1796100000500}, {\"px\": 100000.0, \"sz\": 0.5, \"side\": \"B\", \"ts_ms\": 1796100000500}, {\"px\": 100000.0, \"sz\": 0.5, \"side\": \"B\", \"ts_ms\": 1796100000500}, {\"px\": 100000.0, \"sz\": 0.5, \"side\": \"B\", \"ts_ms\": 1796100000500}, {\"px\": 100000.0, \"sz\": 0.5, \"side\": \"B\", \"ts_ms\": 1796100000500}, {\"px\": 100000.0, \"sz\": 0.5, \"side\": \"B\", \"ts_ms\": 1796100000500}, {\"px\": 100000.0, \"sz\": 0.5, \"side\": \"B\", \"ts_ms\": 1796100000500}, {\"px\": 100000.0, \"sz\": 0.5, \"side\": \"B\", \"ts_ms\": 1796100000500}, {\"px\": 100000.0, \"sz\": 0.5, \"side\": \"B\", \"ts_ms\": 1796100000500}, {\"px\": 100000.0, \"sz\": 0.5, \"side\": \"B\", \"ts_ms\": 1796100000500}, {\"px\": 100000.0, \"sz\": 0.5, \"side\": \"B\", \"ts_ms\": 1796100000500}, {\"px\": 100000.0, \"sz\": 0.5, \"side\": \"B\", \"ts_ms\": 1796100000500}, {\"px\": 100000.0, \"sz\": 0.5, \"side\": \"B\", \"ts_ms\": 1796100000500}, {\"px\": 100000.0, \"sz\": 0.5, \"side\": \"B\", \"ts_ms\": 1796100000500}, {\"px\": 100000.0, \"sz\": 0.5, \"side\": \"B\", \"ts_ms\": 1796100000500}, {\"px\": 100000.0, \"sz\": 0.5, \"side\": \"B\", \"ts_ms\": 1796100000500}, {\"px\": 100000.0, \"sz\": 0.5, \"side\": \"B\", \"ts_ms\": 1796100000500}, {\"px\": 100000.0, \"sz\": 0.5, \"side\": \"B\", \"ts_ms\": 1796100000500}, {\"px\": 100000.0, \"sz\": 0.5, \"side\": \"B\", \"ts_ms\": 1796100000500}, {\"px\": 100000.0, \"sz\": 0.5, \"side\": \"B\", \"ts_ms\": 1796100000500}, {\"px\": 100000.0, \"sz\": 0.5, \"side\": \"B\", \"ts_ms\": 1796100000500}, {\"px\": 100000.0, \"sz\": 0.5, \"side\": \"B\", \"ts_ms\": 1796100000500}, {\"px\": 100000.0, \"sz\": 0.5, \"side\": \"B\", \"ts_ms\": 1796100000500}, {\"px\": 100000.0, \"sz\": 0.5, \"side\": \"B\", \"ts_ms\": 1796100000500}]}, \"stale_coins\": [\"SOL\"], \"ws_connected\": true, \"reconnect_count\": 2, \"dropped_messages\": 5}"
+  },
+  "hl_order_ledger/summary.json": {
+   "__text__": "{\"observed_at_ms\": 1796100010000, \"total_events\": 130, \"open_orders_count\": 2, \"net_positions\": {\"BTC\": 0.1}, \"last_reconciliation\": {\"ok\": false, \"breaches\": [\"position_drift:BTC:150.0\"]}}"
+  },
+  "hl_shadow/report.json": {
+   "__text__": "{\"observed_at_ms\": 1796100004000, \"strategy_id\": \"mm_as\", \"active_config_version\": \"v2.2.1\", \"active_config_sha256\": \"0123456789abcdef\", \"build_sha\": \"d9a77f6abcde\", \"candidates_count\": 3, \"approved_count\": 1, \"decisions\": [{\"candidate_id\": \"cand_fast_skew\", \"verdict\": \"PROMOTE\", \"approved\": true, \"reasons\": [\"all_gates_passed\"], \"paired_tstat\": 2.31, \"sharpe_delta\": 0.42}, {\"candidate_id\": \"cand_wide_spread\", \"verdict\": \"HOLD\", \"approved\": false, \"reasons\": [\"insufficient_clean_hours:36.00<72.00\"], \"paired_tstat\": 0.85, \"sharpe_delta\": 0.09}]}"
+  },
+  "hl_unified_portfolio/state.json": {
+   "__text__": "{\"observed_at_ms\": 1796100003000, \"equity_usd\": 250000.0, \"intents_count\": 11, \"pretrade_netting_efficiency_pct\": 42.5, \"estimated_fee_savings_usd\": 18.75, \"net_dollar_frac\": 0.004, \"net_btc_beta\": 0.012, \"gross_leverage\": 1.35, \"solve_ms\": 6.4, \"converged\": true, \"treasury\": {\"hlp_weight\": 0.045, \"unswept_cash_pct\": 0.25, \"blended_idle_apr_pct\": 8.65, \"free_collateral_usd\": 175000.0}}"
+  }
+ }
+}

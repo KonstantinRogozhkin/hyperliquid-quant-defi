@@ -1,0 +1,65 @@
+{
+ "call": "compute_deploy_epoch_comparison",
+ "recorded_from": "tests/test_wave7_pair_controller_and_epochs.py::test_deploy_epoch_consumes_mm_cum_maker_fees_and_fills_count",
+ "now_ms": 1797026085644,
+ "args": [],
+ "kwargs": {
+  "min_epoch_hours": 1.0
+ },
+ "files": {
+  "hl_mm_paper_queue/ticks.parquet": {
+   "__parquet__": {
+    "columns": [
+     "tick_ms",
+     "equity_usd",
+     "cum_maker_fees_usd",
+     "fills_count",
+     "build_sha",
+     "config_hash"
+    ],
+    "data": [
+     [
+      1796000000000,
+      10000.0,
+      0.0,
+      0,
+      "sha_v1",
+      "q1"
+     ],
+     [
+      1796007200000,
+      10040.0,
+      12.0,
+      20,
+      "sha_v1",
+      "q1"
+     ],
+     [
+      1796010800000,
+      10070.0,
+      20.0,
+      35,
+      "sha_v2",
+      "q2"
+     ],
+     [
+      1796018000000,
+      10120.0,
+      30.0,
+      55,
+      "sha_v2",
+      "q2"
+     ]
+    ],
+    "dtypes": {
+     "build_sha": "str",
+     "config_hash": "str",
+     "cum_maker_fees_usd": "float64",
+     "equity_usd": "float64",
+     "fills_count": "int64",
+     "tick_ms": "int64"
+    }
+   }
+  }
+ }
+}

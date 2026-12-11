@@ -1,0 +1,169 @@
+{
+ "call": "build_metrics_diagnostics_bundle",
+ "recorded_from": "tests/test_telemetry_blindspots.py::test_review_regression_fixes",
+ "now_ms": 1797026089477,
+ "args": [],
+ "kwargs": {
+  "analytics": {
+   "market_exposure": {
+    "BTC": {
+     "rows": [
+      {
+       "beta": 0.25,
+       "id": "spot_perp"
+      }
+     ]
+    }
+   }
+  }
+ },
+ "files": {
+  "hl_autopilot/state.json": {
+   "__text__": "{\n  \"starting_capital_usd\": 100000.0,\n  \"gross_equity_usd\": 100000.0,\n  \"net_equity_usd\": 100000.0,\n  \"last_tick_ms\": 1796000000000,\n  \"sleeve_allocations_usd\": {\n    \"spot_perp_paper\": 89000.0,\n    \"crisis_cta\": 11000.0,\n    \"cex_dex_paper\": 100000.0\n  },\n  \"cta_state\": {\n    \"weights\": {\n      \"BTC\": 0.0\n    },\n    \"cum_pnl_usd\": 1000.0,\n    \"cum_cost_usd\": 10.0\n  },\n  \"sleeves\": [\n    {\n      \"name\": \"spot_perp_paper\",\n      \"actual_weight_pct\": 89.0,\n      \"allocation_usd\": 89000.0\n    },\n    {\n      \"name\": \"crisis_cta\",\n      \"actual_weight_pct\": 11.0,\n      \"allocation_usd\": 11000.0\n    }\n  ]\n}"
+  },
+  "hl_boros_paper/trades.parquet": {
+   "__parquet__": {
+    "columns": [
+     "ts_ms",
+     "action",
+     "market_id",
+     "symbol",
+     "side",
+     "notional_usd",
+     "entry_fixed_apr_pct",
+     "cost_usd",
+     "final_net_pnl_usd",
+     "hours_held"
+    ],
+    "data": [
+     [
+      1796000000000,
+      "OPEN",
+      "mkt-1",
+      "HYPE",
+      "long",
+      5000.0,
+      12.0,
+      5.0,
+      null,
+      null
+     ],
+     [
+      1796000001000,
+      "OPEN",
+      "mkt-2",
+      "HYPE",
+      "short",
+      5000.0,
+      18.0,
+      5.0,
+      null,
+      null
+     ],
+     [
+      1796003600000,
+      "CLOSE",
+      "mkt-1",
+      "HYPE",
+      "long",
+      5000.0,
+      null,
+      5.0,
+      15.0,
+      1.0
+     ]
+    ],
+    "dtypes": {
+     "action": "str",
+     "cost_usd": "float64",
+     "entry_fixed_apr_pct": "float64",
+     "final_net_pnl_usd": "float64",
+     "hours_held": "float64",
+     "market_id": "str",
+     "notional_usd": "float64",
+     "side": "str",
+     "symbol": "str",
+     "ts_ms": "int64"
+    }
+   }
+  },
+  "hl_cex_dex_paper/state.json": {
+   "__text__": "{\n  \"equity_usd\": 100000.0,\n  \"positions\": {\n    \"BTC\": {\n      \"cex_venue\": \"bybit\",\n      \"margin_locked_usd\": 20000.0\n    },\n    \"ETH\": {\n      \"cex_venue\": \"bybit\",\n      \"margin_locked_usd\": 20000.0\n    }\n  }\n}"
+  },
+  "hl_hlp_hedge/snapshot.json": {
+   "__text__": "{\n  \"hlp_equity_usd\": 100000000.0,\n  \"hlp_net_delta_usd\": -2000000.0,\n  \"autopilot_hlp_alloc_usd\": 50000.0,\n  \"est_hedge_funding_drag_apr_pct\": 10.0,\n  \"recommended_hedges\": [\n    {\n      \"coin\": \"BTC\",\n      \"recommended_hedge_usd\": 800.0,\n      \"executable\": true\n    },\n    {\n      \"coin\": \"ETH\",\n      \"recommended_hedge_usd\": 100.0,\n      \"executable\": false\n    }\n  ]\n}"
+  },
+  "hl_micro_alpha_paper/state.json": {
+   "__text__": "{\n  \"equity_usd\": 25000.0,\n  \"positions\": {},\n  \"settlement_positions\": {\n    \"ETH\": {\n      \"coin\": \"ETH\",\n      \"notional_usd\": 4000.0,\n      \"settle_hour_ms\": 1796000000000\n    }\n  }\n}"
+  },
+  "hl_micro_alpha_paper/trades.parquet": {
+   "__parquet__": {
+    "columns": [
+     "ts_ms",
+     "sleeve",
+     "action",
+     "coin",
+     "notional_usd",
+     "cost_usd",
+     "net_pnl_usd"
+    ],
+    "data": [
+     [
+      1796000000000,
+      "h2_bounce",
+      "FILL",
+      "BTC",
+      3500.0,
+      0.5,
+      null
+     ],
+     [
+      1796000600000,
+      "settlement_00",
+      "SETTLEMENT_OPEN",
+      "BTC",
+      4000.0,
+      0.6,
+      null
+     ],
+     [
+      1796003600000,
+      "settlement_00",
+      "SETTLEMENT_CLOSE",
+      "BTC",
+      4000.0,
+      0.6,
+      3.0
+     ],
+     [
+      1796007200000,
+      "h2_bounce",
+      "CLOSE",
+      "BTC",
+      3500.0,
+      0.5,
+      12.0
+     ]
+    ],
+    "dtypes": {
+     "action": "str",
+     "coin": "str",
+     "cost_usd": "float64",
+     "net_pnl_usd": "float64",
+     "notional_usd": "float64",
+     "sleeve": "str",
+     "ts_ms": "int64"
+    }
+   }
+  },
+  "hl_spot_perp_paper/state.json": {
+   "__text__": "{\n  \"equity_usd\": 100000.0,\n  \"hlp_reserve_usd\": 10000.0,\n  \"free_cash_usd\": 10000.0,\n  \"positions\": {\n    \"BTC\": {\n      \"spot_notional_usd\": 60000.0,\n      \"perp_margin_usd\": 20000.0\n    }\n  }\n}"
+  },
+  "hl_stat_arb_paper/state.json": {
+   "__text__": "{\n  \"equity_usd\": 50975.0,\n  \"cum_pair_pnl_usd\": 1000.0,\n  \"cum_funding_usd\": 0.0,\n  \"cum_costs_usd\": 25.0\n}"
+  },
+  "hl_testnet_audit.jsonl": {
+   "__text__": "{\"ts_ms\": 1796000000000, \"status\": \"ok\", \"placed_count\": 5, \"rejected_count\": 1, \"cancelled_count\": 2}\n"
+  }
+ }
+}

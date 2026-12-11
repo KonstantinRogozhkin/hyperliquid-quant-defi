@@ -1,0 +1,22 @@
+{
+ "call": "build_gates_diagnostics_payload",
+ "recorded_from": "tests/test_wave12_audit_fixes.py::test_gates_24h_uses_windowed_testnet_fills_and_audit_blocks",
+ "now_ms": 1797026092186,
+ "args": [],
+ "kwargs": {
+  "build_sha": "test_sha",
+  "built_at": "2027-01-15T02:00:00Z",
+  "window": "since_deploy"
+ },
+ "files": {
+  "hl_testnet_attribution/attribution.json": {
+   "__text__": "{\n  \"observed_at_ms\": 1800000000000,\n  \"total_fills\": 282,\n  \"windowed_attribution\": {\n    \"24h\": {\n      \"fills_count\": 0\n    },\n    \"7d\": {\n      \"fills_count\": 12\n    }\n  }\n}"
+  },
+  "hl_testnet_audit.jsonl": {
+   "__text__": "{malformed_json_line\n{\"ts_ms\": 1799827200000, \"oracle_band_blocked_coins\": [\"OLD\"]}\n{\"ts_ms\": 1799992800000, \"mode\": \"dry_run\", \"oracle_band_blocked_coins\": [\"DRYRUN_COIN\"]}\n{\"ts_ms\": 1799992800000, \"mode\": \"testnet_alo\", \"oracle_band_blocked_coins\": [\"AVAX\"], \"allowlist_blocked_coins\": [\"AVAX\", \"TRUMP\", \"WLFI\"], \"thin_book_blocked_coins\": [\"INIT\", \"SEI\"], \"l2_liquidity_rejections\": {\"INIT\": [\"spread_bps=62.0 > 45.0\"], \"SEI\": [\"depth_usd=120.0 < 250.0\"]}}\n"
+  },
+  "hl_testnet_risk/latest.json": {
+   "__text__": "{\n  \"observed_at_ms\": 1800000000000,\n  \"equity_usd\": 937.55\n}"
+  }
+ }
+}

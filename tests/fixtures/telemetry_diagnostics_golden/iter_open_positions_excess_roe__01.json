@@ -1,0 +1,17 @@
+[
+ {
+  "strategy_id": "spot_perp_paper",
+  "strategy": "spot_perp_paper",
+  "pair": "BTC",
+  "coin": "BTC",
+  "excess_roe_pct": -5.0,
+  "notional_usd": 60000.0,
+  "locked_spot_usd": 60000.0,
+  "locked_margin_usd": 20000.0,
+  "total_locked_capital_usd": 80000.0,
+  "nominal_apr_pct": 0.0,
+  "gross_roe_on_locked_pct": 0.0,
+  "benchmark_tier0_apr_pct": 5.0,
+  "excess_roe_vs_tier0_pct": -5.0
+ }
+]

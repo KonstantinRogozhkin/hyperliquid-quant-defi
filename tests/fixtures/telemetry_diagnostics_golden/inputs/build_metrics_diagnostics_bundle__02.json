@@ -1,0 +1,20 @@
+{
+ "call": "build_metrics_diagnostics_bundle",
+ "recorded_from": "tests/test_diagnostics_stress_doctor_gates_fixes.py::test_h12_metrics_bundle_hyperevm_chain_latency_and_funding_micro",
+ "now_ms": 1797026086493,
+ "args": [],
+ "kwargs": {
+  "overview": {
+   "hyperevm": {
+    "chain": {
+     "rpc_latency_ms": 142.3
+    }
+   }
+  }
+ },
+ "files": {
+  "hl_liq_funding_alpha/snapshot.json": {
+   "__text__": "{\n  \"funding_micro\": [\n    {\n      \"coin\": \"BTC\",\n      \"avg_pre_5m_bps\": -1.5,\n      \"net_capture_1m_bps\": 4.0,\n      \"net_capture_5m_bps\": 7.5\n    },\n    {\n      \"coin\": \"ETH\",\n      \"avg_pre_5m_bps\": -0.5,\n      \"net_capture_1m_bps\": 2.0,\n      \"net_capture_5m_bps\": 4.5\n    }\n  ]\n}"
+  }
+ }
+}

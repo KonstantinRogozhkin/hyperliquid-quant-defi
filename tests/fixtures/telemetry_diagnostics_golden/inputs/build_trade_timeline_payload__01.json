@@ -1,0 +1,17 @@
+{
+ "call": "build_trade_timeline_payload",
+ "recorded_from": "tests/test_diagnostics_stress_doctor_gates_fixes.py::test_h8_l2_timelines_leg_marks_synthetic_open_and_reconstructed_ts",
+ "now_ms": 1797026086302,
+ "args": [
+  "spot_perp_paper:ETH:1796000000"
+ ],
+ "kwargs": {},
+ "files": {
+  "hl_hip3_paper/trade_timelines.json": {
+   "__text__": "{\n  \"trades\": {\n    \"hip3_paper:GOLD:1796000000\": {\n      \"trade_id\": \"hip3_paper:GOLD:1796000000\",\n      \"strategy_id\": \"hip3_paper\",\n      \"pair\": \"GOLD\",\n      \"status\": \"closed\",\n      \"saved_at_ms\": 1797026086301,\n      \"snapshots\": [\n        {\n          \"t_plus_h\": 4.0,\n          \"ts_ms\": 1796014400000,\n          \"observed_at_utc\": \"2026-11-30T04:53:20Z\",\n          \"spot_1h_apr\": 5.0,\n          \"ewma_24h_apr\": null,\n          \"fixed_yu_apr\": null,\n          \"cum_funding_usd\": 0.0,\n          \"cum_fees_usd\": -0.0,\n          \"net_pnl_usd\": 12.0,\n          \"px_long\": 101.25,\n          \"px_short\": 101.85,\n          \"event\": \"exit:mean_reverted\"\n        }\n      ]\n    }\n  }\n}"
+  },
+  "hl_spot_perp_paper/state.json": {
+   "__text__": "{\n  \"equity_usd\": 50000.0,\n  \"last_tick_ms\": 1796014400000,\n  \"positions\": {\n    \"ETH\": {\n      \"base_symbol\": \"ETH\",\n      \"opened_ms\": 1796000000000,\n      \"hours_held\": 4.0,\n      \"spot_notional_usd\": 10000.0,\n      \"perp_margin_usd\": 2500.0,\n      \"entry_spread_apr_pct\": 25.0,\n      \"live_spread_apr_pct\": 18.0,\n      \"cum_funding_usd\": 5.0,\n      \"cum_cost_usd\": 2.0,\n      \"net_pnl_usd\": 3.0\n    }\n  }\n}"
+  }
+ }
+}

@@ -1,0 +1,261 @@
+{
+ "gate_rejections": {},
+ "trade_exits": {
+  "boros_paper": {
+   "other": 1
+  },
+  "micro_alpha_paper": {
+   "other": 2
+  }
+ },
+ "hold_hours_by_strategy": {
+  "boros_paper": [
+   1.0
+  ],
+  "micro_alpha_paper": [
+   0.83,
+   2.0
+  ]
+ },
+ "strategy_ratios": {
+  "stat_arb_paper": {
+   "cost_to_alpha_ratio": 0.025
+  },
+  "boros_paper": {
+   "realized_payback_rate_pct": 100.0
+  },
+  "micro_alpha_paper": {
+   "realized_payback_rate_pct": 100.0
+  }
+ },
+ "sleeve_stats": {
+  "spot_perp_paper": {
+   "equity_usd": 100000.0,
+   "cum_costs_usd": 0.0,
+   "deployed_notional_usd": 0.0,
+   "idle_cash_usd": 10000.0,
+   "swept_tier0_usd": 0.0
+  },
+  "cex_dex_paper": {
+   "equity_usd": 100000.0,
+   "cum_costs_usd": 0.0,
+   "deployed_notional_usd": 40000.0,
+   "idle_cash_usd": 60000.0,
+   "swept_tier0_usd": 0.0
+  },
+  "stat_arb_paper": {
+   "equity_usd": 50975.0,
+   "cum_costs_usd": 25.0,
+   "deployed_notional_usd": 0,
+   "idle_cash_usd": 50975.0,
+   "swept_tier0_usd": 0.0
+  },
+  "boros_paper": {
+   "win_rate_pct": 100.0
+  },
+  "micro_alpha_paper": {
+   "equity_usd": 25000.0,
+   "cum_costs_usd": 0.0,
+   "deployed_notional_usd": 4000.0,
+   "idle_cash_usd": 21000.0,
+   "swept_tier0_usd": 0.0,
+   "win_rate_pct": 100.0
+  },
+  "crisis_cta": {
+   "equity_usd": 11000.0,
+   "cum_costs_usd": 10.0,
+   "deployed_notional_usd": 0.0,
+   "idle_cash_usd": 11000.0
+  }
+ },
+ "autopilot_attribution": {
+  "window": "itd",
+  "deploy_epoch": {
+   "build_sha": "dev",
+   "epoch_id": "dev",
+   "started_at_utc": null,
+   "cutoff_ms": 0,
+   "source": "none",
+   "epoch_found": true
+  },
+  "master_net_pnl_itd_usd": 0.0,
+  "window_pnl_usd": 0.0,
+  "window_turnover_usd": 0.0,
+  "window_rebalance_cost_usd": 0.0,
+  "cum_rebalance_cost_usd": 0.0,
+  "bootstrap_cost_usd": 0.0,
+  "ongoing_rebalance_cost_usd": 0.0,
+  "cum_fees_usd": 0.0,
+  "unattributed_pnl_usd": -1000.0,
+  "unattributed_pnl_breakdown_usd": {
+   "timestamp_sync_skew_usd": null,
+   "unallocated_cash_lag_usd": null,
+   "fee_accrual_rounding_usd": null,
+   "unexplained_residual_usd": -1000.0
+  },
+  "reconciliation": {
+   "sum_sleeve_pnl_usd": 1000.0,
+   "rebalance_costs_usd": 0.0,
+   "mgmt_fee_usd": 0.0,
+   "mgmt_fee_on_passive_reserves_usd": 0.0,
+   "perf_fee_usd": 0.0,
+   "unattributed_pnl_usd": -1000.0,
+   "unattributed_causes": {
+    "sleeve_epoch_reset_skew_usd": 0.0,
+    "tick_timestamp_asynchronicity_usd": -1000.0,
+    "rounding_dust_usd": 0.0
+   }
+  },
+  "weight_constraints_active": [
+   {
+    "sleeve": "spot_perp_paper",
+    "target_weight": 0.0,
+    "actual_weight": 0.89,
+    "clamp_reason": "max_single_step_unwind_70pct",
+    "blocked_destination_sleeve": null
+   },
+   {
+    "sleeve": "crisis_cta",
+    "target_weight": 0.0,
+    "actual_weight": 0.11,
+    "clamp_reason": "max_single_step_unwind_70pct",
+    "blocked_destination_sleeve": null
+   }
+  ],
+  "cum_turnover_usd": 0.0,
+  "target_jump_turnover_24h_pct": null,
+  "max_sleeve_nav_move_24h_pct": 0.0,
+  "rebalance_reasons": {},
+  "residual_dust_sleeves": [
+   {
+    "sleeve": "spot_perp_paper",
+    "strategy_id": "spot_perp_paper",
+    "target_weight_pct": 0.0,
+    "actual_weight_pct": 89.0,
+    "allocation_usd": 89000.0
+   },
+   {
+    "sleeve": "crisis_cta",
+    "strategy_id": "crisis_cta",
+    "target_weight_pct": 0.0,
+    "actual_weight_pct": 11.0,
+    "allocation_usd": 11000.0
+   }
+  ],
+  "sleeves": [
+   {
+    "sleeve": "spot_perp_paper",
+    "strategy_id": "spot_perp_paper",
+    "mode": "paper",
+    "label": "spot_perp_paper",
+    "target_weight_pct": 0.0,
+    "actual_weight_pct": 89.0,
+    "allocation_usd": 89000.0,
+    "pnl_itd_usd": 0.0
+   },
+   {
+    "sleeve": "crisis_cta",
+    "strategy_id": "crisis_cta",
+    "mode": "paper",
+    "label": "crisis_cta",
+    "target_weight_pct": 0.0,
+    "actual_weight_pct": 11.0,
+    "allocation_usd": 11000.0,
+    "pnl_itd_usd": 1000.0
+   }
+  ],
+  "rebalances": [],
+  "netting_diagnostics": {
+   "sum_abs_sleeve_deltas_usd": 0.0,
+   "net_portfolio_deltas_usd": 0.0,
+   "matched_internal_volume_usd": 0.0,
+   "netting_efficiency_pct": 0.0,
+   "pretrade_netting_efficiency_pct": 0.0,
+   "pretrade_estimated_fee_savings_usd": 0.0,
+   "standing_freed_margin_usd": 0.0,
+   "standing_margin_recycle_apr_pct": 0.0,
+   "why_zero_reason": "no_overlapping_coin_exposures_across_sleeves"
+  },
+  "lookthrough": {
+   "lookthrough_idle_cash_pct": 79.9,
+   "lookthrough_hlp_pct": 8.9,
+   "lookthrough_tier0_pct": 0.0,
+   "lookthrough_hyperevm_pct": 0.0,
+   "expected_blended_net_apr_pct": -0.91,
+   "net_btc_beta": 0.2225
+  },
+  "lookthrough_idle_cash": {
+   "total_idle_cash_usd": 79900.0,
+   "total_idle_cash_pct": 79.9,
+   "by_sleeve_usd": {
+    "spot_perp_paper": 8900.0,
+    "crisis_cta": 11000.0,
+    "cex_dex_paper": 60000.0
+   },
+   "benchmark_tier0_apr_pct": 5.0,
+   "foregone_tier0_yield_usd_per_day": 10.9452
+  },
+  "correlation_matrix": {},
+  "correlation_shrinkage_delta": null
+ },
+ "micro_alpha_metrics": {},
+ "hlp_hedge_metrics": {
+  "hedge_ratio_pct": 80.0,
+  "cum_cost_usd": 13.6986,
+  "residual_delta_usd": -200.0
+ },
+ "venue_margin_headroom_pct": {
+  "hyperliquid": 39.2,
+  "bybit": 60.0
+ },
+ "hyperevm_rpc_latency_p95_ms": null,
+ "doctor_summary": {
+  "total_checks": 10,
+  "ok": 9,
+  "warn": 1,
+  "crit": 0
+ },
+ "invariants_summary": {
+  "total": 12,
+  "pass": 8,
+  "warn": 1,
+  "fail": 3,
+  "critical": 2,
+  "warning": 2
+ },
+ "position_excess_roe_vs_tier0": [
+  {
+   "strategy": "spot_perp_paper",
+   "coin": "BTC",
+   "excess_roe_pct": -5.0
+  }
+ ],
+ "sleeve_idle_uninvested_cash_usd": {
+  "spot_perp_paper": 10000.0,
+  "cex_dex_paper": 60000.0,
+  "stat_arb_paper": 50975.0,
+  "boros_paper": 0.0,
+  "micro_alpha_paper": 21000.0,
+  "crisis_cta": 11000.0
+ },
+ "trade_premature_exits_24h": {},
+ "mm_diagnostics_metrics": {
+  "tkan_active_ic_by_coin": {},
+  "active_quoting_ratio": 1.0,
+  "horizon_to_calib_ratio": null
+ },
+ "autopilot_target_jump_turnover_24h_pct": null,
+ "autopilot_unattributed_pnl_abs_usd": 1000.0,
+ "live_unhedged_residual_delta_pct": {},
+ "gate_pass_rate_24h_pct": {},
+ "exec_orders_total": {
+  "hl_testnet": {
+   "submitted": 5,
+   "alo_rejected_cross": 1,
+   "canceled_stale": 2
+  }
+ },
+ "fill_latencies_ms": {},
+ "ack_latency_p95_ms": {},
+ "tracking_error_components_bps": {}
+}

@@ -1,0 +1,14 @@
+{
+ "call": "build_trade_timeline_payload",
+ "recorded_from": "tests/test_wave2_diagnostics_doctor_stress.py::test_h7_timeline_open_event_strict_120s_and_ring_buffer_t_plus_h_guard",
+ "now_ms": 1797026086616,
+ "args": [
+  "xsec_alpha_paper:DOGE:1796000000"
+ ],
+ "kwargs": {},
+ "files": {
+  "hl_xsec_alpha_paper/trade_timelines.json": {
+   "__text__": "{\n  \"trades\": {\n    \"xsec_alpha_paper:DOGE:1796000000\": {\n      \"trade_id\": \"xsec_alpha_paper:DOGE:1796000000\",\n      \"strategy_id\": \"xsec_alpha_paper\",\n      \"pair\": \"DOGE\",\n      \"status\": \"closed\",\n      \"saved_at_ms\": 1797026086615,\n      \"snapshots\": [\n        {\n          \"t_plus_h\": 8.0,\n          \"ts_ms\": 1796028800000,\n          \"cum_funding_usd\": 1.0,\n          \"cum_fees_usd\": -2.0,\n          \"net_pnl_usd\": 12.0,\n          \"event\": \"open\"\n        },\n        {\n          \"t_plus_h\": 12.0,\n          \"ts_ms\": 1796043200000,\n          \"cum_funding_usd\": 1.5,\n          \"cum_fees_usd\": -4.0,\n          \"net_pnl_usd\": 20.0,\n          \"event\": \"exit:signal_flip\"\n        }\n      ]\n    }\n  }\n}"
+  }
+ }
+}
