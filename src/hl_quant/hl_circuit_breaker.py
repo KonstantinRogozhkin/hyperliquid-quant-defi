@@ -12,10 +12,12 @@ from datetime import datetime, timezone
 import hashlib
 import json
 import math
-import os
 from pathlib import Path
 import time
 from typing import Any
+
+from hl_quant.common.io import read_json_safe as _read_json, write_json_atomic as _write_json_atomic
+from hl_quant.common.state_io import exclusive_directory, read_state
 
 
 def _f(v: object, default: float = 0.0) -> float:
@@ -26,21 +28,20 @@ def _f(v: object, default: float = 0.0) -> float:
     return x if math.isfinite(x) else default
 
 
-def _read_json(path: Path) -> dict[str, Any] | None:
-    if not path.is_file():
+def _read_latch(path: Path) -> dict[str, Any] | None:
+    state = read_state(path)
+    if state is None:
         return None
-    try:
-        obj = json.loads(path.read_text(encoding="utf-8"))
-        return obj if isinstance(obj, dict) else None
-    except Exception:
-        return None
-
-
-def _write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.{os.getpid()}.{time.time_ns()}.tmp")
-    tmp.write_text(json.dumps(payload, indent=2, default=str), encoding="utf-8")
-    tmp.replace(path)
+    tripped = state.get("tripped")
+    manual = state.get("manual_ack_required", False)
+    if (
+        not isinstance(tripped, bool)
+        or not isinstance(manual, bool)
+        or (not tripped and (manual or state.get("severity", "ok") != "ok"))
+        or not isinstance(state.get("reasons", []), list)
+    ):
+        raise ValueError("Inconsistent circuit breaker state")
+    return state
 
 
 @dataclass(frozen=True, slots=True)
@@ -66,10 +67,15 @@ def evaluate_global_circuit_breaker(
     now_ms: int | None = None,
 ) -> dict[str, Any]:
     """Evaluate desk-wide risk signals and persist atomic ``data_root / circuit_breaker.json``."""
+    with exclusive_directory(data_root):
+        return _evaluate_locked(data_root, cfg, now_ms)
+
+
+def _evaluate_locked(data_root: Path, cfg: CircuitBreakerConfig, now_ms: int | None) -> dict[str, Any]:
     ts_ms = int(now_ms if now_ms is not None else time.time() * 1000)
     obs_utc = datetime.fromtimestamp(ts_ms / 1000.0, tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
     cb_path = data_root / "circuit_breaker.json"
-    prev = _read_json(cb_path) or {}
+    prev = _read_latch(cb_path) or {}
 
     reasons: list[dict[str, str]] = []
     severity = "ok"
@@ -164,7 +170,7 @@ def evaluate_global_circuit_breaker(
             reasons.append({"source": "reconciliation", "code": "reconciliation_drift", "detail": breaches or "ledger drift"})
 
     # Latch manual-ack halts until explicitly cleared; honor degraded cooldown
-    if prev.get("manual_ack_required") and prev.get("tripped") and severity != "halted":
+    if prev.get("tripped") and (prev.get("manual_ack_required") or prev.get("severity") in ("halted", "halt")) and severity != "halted":
         severity = "halted"
         manual_ack_required = True
         if not reasons and isinstance(prev.get("reasons"), list):
@@ -245,13 +251,11 @@ def is_entries_halted(data_root: Path | None, *, now_ms: int | None = None) -> t
     if data_root is None:
         return False, ""
     cb_path = data_root / "circuit_breaker.json"
-    if not cb_path.is_file():
-        return False, ""
-    cb = _read_json(cb_path)
-    if cb is None:
-        # Fail-closed when circuit_breaker.json exists on disk but is corrupt/unreadable.
+    try:
+        cb = _read_latch(cb_path)
+    except (OSError, ValueError, RecursionError):
         return True, "corrupt_circuit_breaker_state"
-    if not cb.get("tripped"):
+    if cb is None or not cb["tripped"]:
         return False, ""
     reasons = cb.get("reasons") or []
     codes = ",".join(str(r.get("code") or "tripped") for r in reasons if isinstance(r, dict)) or str(cb.get("severity") or "halted")
@@ -280,5 +284,6 @@ def clear_circuit_breaker(
         "evaluated_at_utc": obs_utc,
         "config_hash": CircuitBreakerConfig().config_hash(),
     }
-    _write_json_atomic(cb_path, payload)
+    with exclusive_directory(data_root):
+        _write_json_atomic(cb_path, payload)
     return payload
