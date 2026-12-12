@@ -843,6 +843,8 @@ export function StrategiesWorkspace({
                           <td>
                             {m.status === "retired" ? (
                               <span className="badge">{t("Retired", "Снята")}</span>
+                            ) : m.capacity_excluded ? (
+                              <span className="badge">{t("Waiting for a slot", "Ждёт места")}</span>
                             ) : m.quarantined ? (
                               <span className="badge badge-warn" title={m.quarantine_reason ?? undefined}>
                                 {t("Quarantined", "Карантин")}

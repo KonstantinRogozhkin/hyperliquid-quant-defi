@@ -1297,7 +1297,14 @@ def compute_xsec_target_weights(
             live_ctxs=live_ctxs,
         )
         if not pool_snap.weights:
-            unavailable = any(row.get("deferred_reason") for row in pool_snap.model_summaries)
+            # A data outage alone preserves the basket. A risk exit must still remove
+            # quarantined exposure when a different model cannot run in this same tick.
+            unavailable = (
+                not pool_snap.quarantined_models
+                and not pool_snap.integrity_errors
+                and any(row.get("deferred_reason") for row in pool_snap.model_summaries)
+                and not any(row.get("runtime_failed") for row in pool_snap.model_summaries)
+            )
             return {}, {
                 "eligible_count": len(eligible_coins),
                 "alpha_count": len(alpha_coins),

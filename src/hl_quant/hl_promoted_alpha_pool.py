@@ -1160,6 +1160,11 @@ def evaluate_promoted_alpha_pool_snapshot(
             runnable_active_entries.append(entry)
 
     # Apply max_active_models strictly to runnable active entries so quarantined entries never starve healthy ones.
+    # Retain a hash-bearing row for every waiting model without spending a slot or fabricating proof.
+    for entry in runnable_active_entries[registry.policy.max_active_models:]:
+        row = _build_model_summary(entry, {}, active_signal=False)
+        row["capacity_excluded"] = True
+        model_summaries.append(row)
     runnable_active_entries = runnable_active_entries[: registry.policy.max_active_models]
 
     # Report and settle quarantined entries without launching subprocesses or consuming active slots.
@@ -1379,6 +1384,9 @@ def _read_sleeve_tick_metrics(ticks_path: Path) -> dict[str, Any]:
         return empty
     if df.empty:
         return empty
+    from hl_quant.autopilot.sleeve_quality import _epoch_start_equity_from_ticks
+
+    empty["epoch_start_equity_usd"] = _epoch_start_equity_from_ticks(df, ticks_path)
     ts_col = next((c for c in ("tick_ms", "ts_ms", "tick_hour_ms") if c in df.columns), None)
     eq_col = next((c for c in ("equity_usd", "net_equity_usd", "gross_equity_usd") if c in df.columns), None)
     if ts_col is None or eq_col is None:
@@ -1446,6 +1454,7 @@ def _read_sleeve_tick_metrics(ticks_path: Path) -> dict[str, Any]:
         "elapsed_hours": round(elapsed_hours, 2),
         "obs_count": len(step_rets),
         "latest_tick_ms": int(ts_arr[-1]),
+        "epoch_start_equity_usd": empty["epoch_start_equity_usd"],
         "sharpe": sharpe,
         "trailing_dd_pct": trailing_dd_pct,
     }
@@ -1491,6 +1500,7 @@ def evaluate_promoted_pool_graduation(
             for m in models_raw
             if isinstance(m, Mapping)
             and not bool(m.get("quarantined"))
+            and not bool(m.get("capacity_excluded"))
             and str(m.get("status") or "active").lower() not in ("retired", "quarantined")
             and bool(m.get("active_signal"))
         ]
@@ -1545,7 +1555,13 @@ def evaluate_promoted_pool_graduation(
     # 3. Sleeve equity, open positions, BTC beta, drawdown, clean live hours, and live Sharpe
     equity_usd = _opt_finite_float(s_info.get("equity_usd"))
     starting_capital_usd = _opt_finite_float(s_info.get("starting_capital_usd"))
-    epoch_start_eq = _opt_finite_float(s_info.get("epoch_start_equity_usd"))
+    epoch_start_eq = max(
+        (v for v in (
+            _opt_finite_float(s_info.get("epoch_start_equity_usd")),
+            _opt_finite_float((tick_metrics or {}).get("epoch_start_equity_usd")),
+        ) if v is not None and v > 0.0),
+        default=None,
+    )
 
     pos_raw = s_info.get("positions_count")
     if pos_raw is not None:

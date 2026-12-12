@@ -645,6 +645,7 @@ export interface PromotedAlphaPoolModel {
   ensemble_share: number;
   runtime_failed?: boolean;
   deferred_reason?: string;
+  capacity_excluded?: boolean;
   live_hours: number;
   live_total_return_pct: number;
   live_max_dd_pct: number;

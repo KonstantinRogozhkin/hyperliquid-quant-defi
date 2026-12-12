@@ -134,6 +134,7 @@ from hl_quant.autopilot.sleeve_quality import (
     _compute_shrunk_sleeve_quality_scores as _compute_shrunk_sleeve_quality_scores,
     _evaluate_sleeve_cusum_for_autopilot as _evaluate_sleeve_cusum_for_autopilot,
     _is_flat_underwater_stat_arb as _is_flat_underwater_stat_arb,
+    _epoch_start_equity_from_ticks as _epoch_start_equity_from_ticks,
     _read_sleeve_epoch_start_equity_usd as _read_sleeve_epoch_start_equity_usd,
     _resolve_cusum_alpha_brake as _resolve_cusum_alpha_brake,
     _resolve_dynamic_idle_floor_release as _resolve_dynamic_idle_floor_release,

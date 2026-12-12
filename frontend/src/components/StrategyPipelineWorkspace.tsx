@@ -19,7 +19,7 @@ type PipelineStageId =
   | "core"
   | "safety";
 
-type TierFilter = "all" | "shadow" | "sandbox" | "core" | "quarantined" | "retired";
+type TierFilter = "all" | "shadow" | "sandbox" | "core" | "quarantined" | "retired" | "waiting";
 
 interface StageGateItem {
   labelEn: string;
@@ -85,7 +85,10 @@ function oosStageShort(stageVerified: string, lang: "en" | "ru"): string {
   return stageVerified || "—";
 }
 
-function tierBadgeLabel(tier: string, quarantined: boolean, lang: "en" | "ru"): string {
+function modelStatus(model: PromotedAlphaPoolModel, lang: "en" | "ru"): string {
+  if (model.status === "retired") return lang === "ru" ? "Снята" : "Retired";
+  if (model.capacity_excluded) return lang === "ru" ? "Ждёт места" : "Waiting for a slot";
+  const { effective_tier: tier, quarantined } = model;
   if (quarantined) return lang === "ru" ? "Карантин" : "Quarantine";
   if (tier === "core") return "Core";
   if (tier === "sandbox") return "Sandbox";
@@ -123,6 +126,7 @@ export function StrategyPipelineWorkspace({
   const [showPassportTech, setShowPassportTech] = useState<boolean>(false);
 
   const counts = useMemo(() => {
+    let waiting = 0;
     let retired = 0;
     let shadow = 0;
     let sandbox = 0;
@@ -139,7 +143,9 @@ export function StrategyPipelineWorkspace({
         retired += 1;
         continue;
       }
-      if (m.quarantined) {
+      if (m.capacity_excluded) {
+        waiting += 1;
+      } else if (m.quarantined) {
         quarantined += 1;
       } else if (m.effective_tier === "core") {
         core += 1;
@@ -157,6 +163,7 @@ export function StrategyPipelineWorkspace({
     }
 
     return {
+      waiting,
       retired: pool?.retired_models ?? retired,
       total: pool?.total_models ?? models.length,
       active: pool?.active_models ?? activeSignals,
@@ -494,6 +501,8 @@ export function StrategyPipelineWorkspace({
     const q = searchQuery.trim().toLowerCase();
     return models
       .filter((m) => {
+        if (tierFilter === "waiting" && !m.capacity_excluded) return false;
+        if (m.capacity_excluded && tierFilter !== "waiting" && tierFilter !== "all") return false;
         if (tierFilter === "retired" && m.status !== "retired") return false;
         if (m.status === "retired" && tierFilter !== "retired" && tierFilter !== "all") return false;
         if (tierFilter === "quarantined" && !m.quarantined) return false;
@@ -885,8 +894,9 @@ export function StrategyPipelineWorkspace({
                   ["core", "Core", counts.core],
                   ["quarantined", t("Quarantine", "Карантин"), counts.quarantined],
                   ["retired", t("Retired", "Сняты"), counts.retired],
+                  ["waiting", t("Waiting for a slot", "Ждут места"), counts.waiting],
                 ] as const
-              ).map(([key, label, cnt]) => (
+              ).filter(([key, , cnt]) => key !== "waiting" || cnt > 0).map(([key, label, cnt]) => (
                 <button
                   key={key}
                   type="button"
@@ -929,7 +939,7 @@ export function StrategyPipelineWorkspace({
                             : ""
                     }`}
                   >
-                    {inspectedModel.status === "retired" ? t("Retired", "Снята") : tierBadgeLabel(inspectedModel.effective_tier, inspectedModel.quarantined, lang)}
+                    {modelStatus(inspectedModel, lang)}
                   </span>
                   <span className="badge">{oosStageShort(inspectedModel.stage_verified, lang)}</span>
                 </div>
@@ -1057,7 +1067,7 @@ export function StrategyPipelineWorkspace({
                 </div>
 
                 <div className="pipe-clean-cell mono muted">
-                  {m.status === "retired" ? "—" : m.deferred_reason ? t("Deferred", "Отложено")
+                  {m.status === "retired" || m.capacity_excluded ? "—" : m.deferred_reason ? t("Deferred", "Отложено")
                     : m.runtime_failed ? t("Failed", "Сбой")
                     : `${fx(liveH, 0, hSuffix)} / ${fx(targetH, 0, hSuffix)}`}
                 </div>
@@ -1068,7 +1078,7 @@ export function StrategyPipelineWorkspace({
 
                 <div className="pipe-clean-end">
                   <span className={`badge ${tierCls} mono`}>
-                    {m.status === "retired" ? t("Retired", "Снята") : tierBadgeLabel(m.effective_tier, m.quarantined, lang)}
+                    {modelStatus(m, lang)}
                   </span>
                   <span className="pipe-more-link">
                     {isSelected ? t("Hide", "Скрыть") : t("Details →", "Подробнее →")}

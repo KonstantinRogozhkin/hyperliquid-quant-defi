@@ -306,6 +306,11 @@ def _read_sleeve_epoch_start_equity_usd(ticks_path: Path) -> float | None:
         df = pd.read_parquet(path)
     except Exception:
         return None
+    return _epoch_start_equity_from_ticks(df, path)
+
+
+def _epoch_start_equity_from_ticks(df: pd.DataFrame, path: Path) -> float | None:
+    """Resolve the same configuration baseline from a snapshot already read by the pool."""
     if df is None or df.empty or "config_hash" not in df.columns:
         return None
     work = df
