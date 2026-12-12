@@ -188,14 +188,21 @@ from hl_quant.autopilot.portable_alpha import (
 )
 from hl_quant.autopilot.expected_returns import (
     _PAYBACK_EXEMPT_RESERVE_SLEEVES as _PAYBACK_EXEMPT_RESERVE_SLEEVES,
+    _XS_ROBUST_APR_CAP_PCT as _XS_ROBUST_APR_CAP_PCT,
+    _XS_ROBUST_APR_FLOOR_PCT as _XS_ROBUST_APR_FLOOR_PCT,
+    _XS_ROBUST_TRIM_BEST_FRAC as _XS_ROBUST_TRIM_BEST_FRAC,
+    _XS_ROBUST_WINSOR_K as _XS_ROBUST_WINSOR_K,
+    _bucket_returns_by_day as _bucket_returns_by_day,
     _select_payback_return_series as _select_payback_return_series,
     compute_rebalance_expected_daily_carry_usd as compute_rebalance_expected_daily_carry_usd,
     compute_uncertainty_adjusted_apr_pct as compute_uncertainty_adjusted_apr_pct,
     estimate_sleeve_expected_apr_pct as estimate_sleeve_expected_apr_pct,
     estimate_sleeve_obs_days_and_vol_pct as estimate_sleeve_obs_days_and_vol_pct,
+    robust_xs_expected_apr_pct as robust_xs_expected_apr_pct,
 )
 from hl_quant.autopilot.weights import (
     _build_projection_caps as _build_projection_caps,
+    _xs_lacks_robust_edge as _xs_lacks_robust_edge,
     compute_autopilot_target_weights as compute_autopilot_target_weights,
 )
 from hl_quant.autopilot.state import (

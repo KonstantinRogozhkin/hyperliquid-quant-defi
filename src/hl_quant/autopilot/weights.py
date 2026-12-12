@@ -25,7 +25,13 @@ from hl_quant.portfolio.projection import (
     ledoit_wolf_shrink_cov as ledoit_wolf_shrink_cov,
 )
 from hl_quant.common.num import as_float, as_int
-from hl_quant.autopilot.config import AutopilotConfig, DEFAULT_BASE_WEIGHTS, SLEEVE_CATEGORY, _EVENT_ALPHA_SLEEVES
+from hl_quant.autopilot.config import (
+    AutopilotConfig,
+    DEFAULT_BASE_WEIGHTS,
+    SLEEVE_CATEGORY,
+    _EVENT_ALPHA_SLEEVES,
+    _XSEC_ALPHA_SLEEVES,
+)
 from hl_quant.autopilot.sleeve_quality import (
     _compute_shrunk_sleeve_quality_scores,
     _evaluate_sleeve_cusum_for_autopilot,
@@ -45,6 +51,20 @@ from hl_quant.autopilot.caps import (
 )
 from hl_quant.autopilot.yield_stack import _compute_yield_stack_blended_apr, _effective_yield_stack_cap
 from hl_quant.autopilot.expected_returns import estimate_sleeve_expected_apr_pct
+
+
+def _xs_lacks_robust_edge(name: str, est_apr_pct: float, tier0_apr_pct: float, cfg: AutopilotConfig) -> bool:
+    """True when a robust-estimated xs sleeve shows no edge over Tier-0 and must not absorb overflow weight.
+
+    Event sleeves normally take Tier-0 overflow even at a sub-reserve estimate (they sit flat between
+    trades). With ``enable_robust_xs_expected_apr`` an xs estimate at or below Tier-0 already means
+    "no statistically supported edge", so overflow goes to reserves instead of the correlated cluster.
+    """
+    return (
+        bool(cfg.enable_robust_xs_expected_apr)
+        and name in _XSEC_ALPHA_SLEEVES
+        and est_apr_pct <= tier0_apr_pct + 1e-9
+    )
 
 
 def compute_autopilot_target_weights(
@@ -498,6 +518,21 @@ def compute_autopilot_target_weights(
     tot = sum(raw.values()) or 1.0
     mn_weights = {n: raw[n] / tot * mn_budget for n in eligible_mn}
     capped: set[str] = set()
+    # Robust xs sleeves without an edge over Tier-0 keep their own optimizer share but never absorb
+    # excess clipped from capped sleeves (that excess goes to the reserves instead).
+    xs_no_edge_mn: set[str] = set()
+    if cfg.enable_robust_xs_expected_apr:
+        t0_apr_wf = as_float(
+            (sleeves.get("tier0_lending_reserve") or {}).get("apr_pct"), cfg.default_tier0_lending_apr_pct
+        )
+        xs_no_edge_mn = {
+            n
+            for n in eligible_mn
+            if n in _XSEC_ALPHA_SLEEVES
+            and _xs_lacks_robust_edge(
+                n, estimate_sleeve_expected_apr_pct(n, sleeves, cfg=cfg, tier0_apr_pct=t0_apr_wf), t0_apr_wf, cfg
+            )
+        }
     for _ in range(12):
         # 1) Clip sleeves breaching their individual hard cap first (monotonic decrease only).
         over = [n for n, w in mn_weights.items() if n not in capped and w > _sleeve_cap(n) + 1e-9]
@@ -527,7 +562,7 @@ def compute_autopilot_target_weights(
         under = [
             n
             for n in mn_weights
-            if n not in capped and n not in cusum_scale_by_sleeve and raw.get(n, 0.0) > 0.0
+            if n not in capped and n not in cusum_scale_by_sleeve and n not in xs_no_edge_mn and raw.get(n, 0.0) > 0.0
         ]
         if not under:
             reserve_w += excess
@@ -996,6 +1031,10 @@ def compute_autopilot_target_weights(
             for n in active_recipients:
                 if rem_freed <= 1e-6:
                     break
+                if _xs_lacks_robust_edge(
+                    n, estimate_sleeve_expected_apr_pct(n, sleeves, cfg=cfg, tier0_apr_pct=t0_apr_rel), t0_apr_rel, cfg
+                ):
+                    continue
                 cap_n = _sleeve_cap(n)
                 dep_n = max(0.0, min(1.0, as_float((sleeves.get(n) or {}).get("deployed_frac"), 0.0)))
                 if cfg.sweep_all_idle_cash and n in _carry_pref and dep_n < 0.35:
@@ -1162,6 +1201,8 @@ def compute_autopilot_target_weights(
                 if n in idle_released_sleeves or n in cusum_scale_by_sleeve:
                     continue
                 if n not in _EVENT_ALPHA_SLEEVES and est_apr_by_mn[n] < t0_apr_cap:
+                    continue
+                if _xs_lacks_robust_edge(n, est_apr_by_mn[n], t0_apr_cap, cfg):
                     continue
                 cap_n = _sleeve_cap(n)
                 room_n = max(0.0, cap_n - final[n])

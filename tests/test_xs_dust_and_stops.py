@@ -527,7 +527,7 @@ def test_declarative_yaml_30_apy_levers_and_autopilot_yield_stack_budget() -> No
     assert vf["max-yield-stack-weight"]["default"] == "0.50"
     assert vf["max-single-protocol-yield-stack-weight"]["default"] == "0.10"
     assert vf["max-hip3-weight"]["default"] == "0.12"
-    assert vf["max-xs-cluster-weight"]["default"] == "0.32"
+    assert vf["max-xs-cluster-weight"]["default"] == "0.15"
     assert vf["min-lookthrough-tier0-weight"]["default"] == "0.15"
     assert vf["max-directional-weight"]["default"] == "0.05"
 

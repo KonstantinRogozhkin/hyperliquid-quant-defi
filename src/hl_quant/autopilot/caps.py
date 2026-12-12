@@ -14,7 +14,8 @@ from hl_quant.portfolio.projection import (
     _trim_rounded_xs_cluster_overflow as _trim_rounded_xs_cluster_overflow,
 )
 from hl_quant.common.num import as_float, as_int
-from hl_quant.autopilot.config import AutopilotConfig
+from hl_quant.autopilot.config import AutopilotConfig, _XSEC_ALPHA_SLEEVES
+from hl_quant.autopilot.expected_returns import estimate_sleeve_obs_days_and_vol_pct
 from hl_quant.autopilot.sleeve_quality import (
     _compute_shrunk_sleeve_quality_scores,
     _evaluate_sleeve_cusum_for_autopilot,
@@ -377,6 +378,12 @@ def _compute_sleeve_hard_cap(
                         eff_rc = target_fvr_cap
             readiness_cap_applied = eff_rc
             base_cap = min(base_cap, eff_rc)
+    if name in _XSEC_ALPHA_SLEEVES and cfg.xs_young_sleeve_min_days > 0.0:
+        # Fail-closed sandbox cap for young xs sleeves even when readiness metadata is missing or optimistic:
+        # a few lucky days on the shared LIQ30 universe are not a track record.
+        xs_obs_days, _ = estimate_sleeve_obs_days_and_vol_pct(name, sleeves)
+        if xs_obs_days < float(cfg.xs_young_sleeve_min_days):
+            base_cap = min(base_cap, max(0.0, float(cfg.xs_young_sleeve_weight_cap)))
     if name == "stat_arb_paper" and cfg.min_stat_arb_weight > 0.0:
         eff_sa_floor = (
             max(cfg.min_stat_arb_weight, cfg.stat_arb_post_gate_target_weight)
