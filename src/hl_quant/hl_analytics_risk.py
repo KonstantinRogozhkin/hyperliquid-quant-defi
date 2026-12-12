@@ -26,7 +26,14 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-from hl_quant.domain.strategy_registry import experimental_analytics_ids, strategy_display_names
+from hl_quant.domain.sleeve_pnl import IO_READ_ENGINES, read_sleeve_pnl, sleeve_cost_magnitude_usd
+from hl_quant.domain.strategy_registry import (
+    PAPER_SLEEVE_ENGINES,
+    analytics_artifact_dirs,
+    engine_of,
+    experimental_analytics_ids,
+    strategy_display_names,
+)
 
 TRADING_DAYS_PER_YEAR = 365.0
 MS_PER_DAY = 86_400_000
@@ -2785,21 +2792,13 @@ def compute_strategy_readiness_and_capacity(
         or (net_ret_all is not None and _f(net_ret_all) < -1e-6)
     )
 
+    # Registry-derived: allocator + carry / fixed-rate / pairs / event / xsec sleeves + metamodel
+    # (the listing sleeve keeps its own readiness path without a state.json read).
     state_map = {
-        "autopilot": data_root / "hl_autopilot" / "state.json",
-        "spot_perp": data_root / "hl_spot_perp_paper" / "state.json",
-        "cross_dex": data_root / "hl_cross_dex_paper" / "state.json",
-        "cex_dex_paper": data_root / "hl_cex_dex_paper" / "state.json",
-        "stat_arb_paper": data_root / "hl_stat_arb_paper" / "state.json",
-        "hip3_paper": data_root / "hl_hip3_paper" / "state.json",
-        "boros_paper": data_root / "hl_boros_paper" / "state.json",
-        "micro_alpha_paper": data_root / "hl_micro_alpha_paper" / "state.json",
-        "xsec_alpha_paper": data_root / "hl_xsec_alpha_paper" / "state.json",
-        "xs_funding_shock_paper": data_root / "hl_xs_funding_shock_paper" / "state.json",
-        "xs_session_vol_paper": data_root / "hl_xs_session_vol_paper" / "state.json",
-        "xs_clv_pressure_paper": data_root / "hl_xs_clv_pressure_paper" / "state.json",
-        "xs_funding_vr_paper": data_root / "hl_xs_funding_vr_paper" / "state.json",
-        "metamodel": data_root / "hl_metamodel" / "state.json",
+        aid: data_root / folder / "state.json"
+        for aid, folder in analytics_artifact_dirs(
+            "allocator", "carry", "fixed_rate", "pairs", "event", "xsec", "metamodel"
+        ).items()
     }
     st = _read_json(state_map[sid]) if sid in state_map else None
     if underwater_since_inception and sid in state_map and isinstance(st, dict):
@@ -2976,21 +2975,8 @@ def compute_strategy_readiness_and_capacity(
                 payback_score = 75.0
                 payback_is_fallback = True
                 payback_fallback_reason = "no_costs_recorded_share_price_gte_1"
-        elif sid in (
-            "xsec_alpha_paper",
-            "xs_funding_shock_paper",
-            "xs_session_vol_paper",
-            "xs_clv_pressure_paper",
-            "xs_funding_vr_paper",
-        ):
-            _xs_pb_formula_map = {
-                "xsec_alpha_paper": "xsec_alpha_gross_gain_over_costs",
-                "xs_funding_shock_paper": "xs_funding_shock_gross_gain_over_costs",
-                "xs_session_vol_paper": "xs_session_vol_gross_gain_over_costs",
-                "xs_clv_pressure_paper": "xs_clv_pressure_gross_gain_over_costs",
-                "xs_funding_vr_paper": "xs_funding_vr_gross_gain_over_costs",
-            }
-            payback_formula = _xs_pb_formula_map[sid]
+        elif _uses_xsec_engine(sid):
+            payback_formula = f"{sid.removesuffix('_paper')}_gross_gain_over_costs"
             gross_gain = (
                 _f(st.get("cum_price_pnl_usd"))
                 + _f(st.get("cum_funding_usd"))
@@ -3487,22 +3473,7 @@ def _compute_row_idle_cash_and_capital_eff(
     rid: str,
     tier0_apr: float,
 ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
-    folder_map = {
-        "spot_perp": "hl_spot_perp_paper",
-        "cross_dex": "hl_cross_dex_paper",
-        "cex_dex_paper": "hl_cex_dex_paper",
-        "hip3_paper": "hl_hip3_paper",
-        "stat_arb_paper": "hl_stat_arb_paper",
-        "boros_paper": "hl_boros_paper",
-        "micro_alpha_paper": "hl_micro_alpha_paper",
-        "xsec_alpha_paper": "hl_xsec_alpha_paper",
-        "xs_funding_shock_paper": "hl_xs_funding_shock_paper",
-        "xs_session_vol_paper": "hl_xs_session_vol_paper",
-        "xs_clv_pressure_paper": "hl_xs_clv_pressure_paper",
-        "xs_funding_vr_paper": "hl_xs_funding_vr_paper",
-        "listing_short_paper": "hl_listing_short_paper",
-        "promoted_alpha_pool_paper": "hl_promoted_alpha_pool_paper",
-    }
+    folder_map = analytics_artifact_dirs(*PAPER_SLEEVE_ENGINES)
     folder = folder_map.get(rid)
     if not folder:
         return None, None
@@ -3595,12 +3566,12 @@ def _compute_row_idle_cash_and_capital_eff(
 
 
 def _uses_xsec_engine(rid: str) -> bool:
-    """True for sleeves whose state.json is written by ``hl_xsec_alpha_paper`` (``cum_price_pnl_usd`` et al.).
+    """True for sleeves whose state.json is written by ``hl_xsec_alpha_paper`` (registry ``engine == "xsec"``).
 
-    ``promoted_alpha_pool_paper`` runs ``run_xsec_alpha_paper_tick`` under the hood, so without it here
-    its bridge fell through to the generic carry branch and reported 0 price P&L.
+    ``promoted_alpha_pool_paper`` runs ``run_xsec_alpha_paper_tick`` under the hood; a name-prefix check
+    missed it and its bridge fell through to the generic carry branch with 0 price P&L.
     """
-    return rid in ("xsec_alpha_paper", "promoted_alpha_pool_paper") or rid.startswith("xs_")
+    return engine_of(rid) == "xsec"
 
 
 def _compute_row_pnl_bridge(
@@ -3612,23 +3583,7 @@ def _compute_row_pnl_bridge(
     parquet_cache: dict[Path, pd.DataFrame] | None = None,
 ) -> dict[str, Any]:
     """Compute Gross-to-Net P&L Waterfall Bridge & ``cost_to_gross_alpha_ratio`` for a leaderboard row."""
-    folder_map = {
-        "spot_perp": "hl_spot_perp_paper",
-        "cross_dex": "hl_cross_dex_paper",
-        "cex_dex_paper": "hl_cex_dex_paper",
-        "hip3_paper": "hl_hip3_paper",
-        "stat_arb_paper": "hl_stat_arb_paper",
-        "boros_paper": "hl_boros_paper",
-        "micro_alpha_paper": "hl_micro_alpha_paper",
-        "xsec_alpha_paper": "hl_xsec_alpha_paper",
-        "xs_funding_shock_paper": "hl_xs_funding_shock_paper",
-        "xs_session_vol_paper": "hl_xs_session_vol_paper",
-        "xs_clv_pressure_paper": "hl_xs_clv_pressure_paper",
-        "xs_funding_vr_paper": "hl_xs_funding_vr_paper",
-        "listing_short_paper": "hl_listing_short_paper",
-        "promoted_alpha_pool_paper": "hl_promoted_alpha_pool_paper",
-        "metamodel": "hl_metamodel",
-    }
+    folder_map = analytics_artifact_dirs(*PAPER_SLEEVE_ENGINES, "metamodel")
     gross_funding = 0.0
     gross_basis_mtm = 0.0
     idle_reserve_yield = 0.0
@@ -3709,43 +3664,11 @@ def _compute_row_pnl_bridge(
         locked = max(0.0, _f(st.get("margin_locked_usd"), _f(st.get("collateral_used_usd"))))
         cash_info = extract_sleeve_cash_and_sweep(st, eq=eq, locked=locked, tier0_apr=tier0_apr)
 
-        gross_funding = _f(st.get("cum_funding_usd"))
-        if rid == "listing_short_paper":
-            summary = st.get("summary") if isinstance(st.get("summary"), dict) else {}
-            gross_funding = _f(st.get("funding_pnl_usd"), _f(summary.get("funding_pnl_usd")))
-            realized_price = _f(st.get("realized_pnl_usd"), _f(summary.get("realized_pnl_usd")))
-            if summary.get("unrealized_pnl_usd") is not None:
-                unrealized_price = _f(summary.get("unrealized_pnl_usd"))
-            elif sc > 0.0:
-                ls_costs = abs(_f(st.get("costs_usd"), _f(summary.get("costs_usd"))))
-                unrealized_price = (eq - sc) + ls_costs - realized_price - gross_funding
-            else:
-                unrealized_price = 0.0
-            gross_basis_mtm = realized_price + unrealized_price
-        elif rid == "micro_alpha_paper":
-            settle_cap = _f(st.get("cum_settlement_capture_usd"))
-            settle_price_pnl = _f(st.get("cum_settlement_price_pnl_usd"))
-            hedge_pnl = _f(st.get("cum_hedge_pnl_usd"))
-            bounce_pnl = _f(st.get("cum_bounce_pnl_usd"))
-            if settle_cap != 0.0 or hedge_pnl != 0.0 or settle_price_pnl != 0.0:
-                gross_basis_mtm = (gross_funding - settle_cap) + bounce_pnl + settle_price_pnl
-                gross_funding = settle_cap
-            else:
-                gross_basis_mtm = bounce_pnl
-        elif rid == "boros_paper":
-            gross_basis_mtm = _f(st.get("cum_mtm_usd"))
-        elif rid == "stat_arb_paper":
-            gross_basis_mtm = _f(st.get("cum_pair_pnl_usd")) - gross_funding
-        elif _uses_xsec_engine(rid):
-            if st.get("cum_price_pnl_usd") is not None:
-                gross_basis_mtm = _f(st.get("cum_price_pnl_usd"))
-            elif st.get("cum_dispersion_pnl_usd") is not None:
-                gross_basis_mtm = _f(st.get("cum_dispersion_pnl_usd"))
-            elif isinstance(st.get("summary"), dict) and st["summary"].get("price_pnl_usd") is not None:
-                gross_basis_mtm = _f(st["summary"].get("price_pnl_usd"))
-            else:
-                gross_basis_mtm = 0.0
-        elif rid == "metamodel":
+        engine = engine_of(rid) or "carry"
+        price_is_residual = False
+        if engine in IO_READ_ENGINES:
+            # metamodel: funding / costs are rebuilt from ticks.parquet when state.json lacks them.
+            gross_funding = _f(st.get("cum_funding_usd"))
             ticks_df = _read_parquet_cached(data_root / folder / "ticks.parquet", parquet_cache)
             if gross_funding == 0.0 and ticks_df is not None and not ticks_df.empty and "fund_pnl_usd" in ticks_df.columns:
                 gross_funding = float(pd.to_numeric(ticks_df["fund_pnl_usd"], errors="coerce").fillna(0.0).sum())
@@ -3755,7 +3678,10 @@ def _compute_row_pnl_bridge(
                     mm_costs = float(pd.to_numeric(ticks_df["cost_pnl_usd"], errors="coerce").fillna(0.0).abs().sum())
                 gross_basis_mtm = (eq - sc) + mm_costs - gross_funding
         else:
-            gross_basis_mtm = _f(st.get("cum_basis_mtm_usd")) + _f(st.get("cum_pair_pnl_usd")) + _f(st.get("cum_mtm_usd"))
+            sleeve_pnl = read_sleeve_pnl(engine, st, equity_usd=eq, starting_capital_usd=sc)
+            gross_funding = sleeve_pnl.funding_usd
+            price_is_residual = sleeve_pnl.price_usd is None
+            gross_basis_mtm = sleeve_pnl.price_usd or 0.0
 
         idle_reserve_yield = (
             max(0.0, _f(st.get("cum_hlp_yield_usd")))
@@ -3763,11 +3689,8 @@ def _compute_row_pnl_bridge(
             + max(0.0, float(cash_info.get("reserve_yield_usd") or 0.0))
         )
 
-        total_costs_abs = abs(_f(st.get("cum_costs_usd"), _f(st.get("cum_cost_usd")))) + abs(_f(st.get("cum_rebalance_cost_usd")))
-        if rid == "listing_short_paper" and total_costs_abs == 0.0:
-            summary = st.get("summary") if isinstance(st.get("summary"), dict) else {}
-            total_costs_abs = abs(_f(st.get("costs_usd"), _f(summary.get("costs_usd"))))
-        if rid == "metamodel" and total_costs_abs == 0.0:
+        total_costs_abs = sleeve_cost_magnitude_usd(engine, st)
+        if engine in IO_READ_ENGINES and total_costs_abs == 0.0:
             ticks_df = _read_parquet_cached(data_root / folder / "ticks.parquet", parquet_cache)
             if ticks_df is not None and not ticks_df.empty and "cost_pnl_usd" in ticks_df.columns:
                 total_costs_abs = float(pd.to_numeric(ticks_df["cost_pnl_usd"], errors="coerce").fillna(0.0).abs().sum())
@@ -3804,13 +3727,8 @@ def _compute_row_pnl_bridge(
                 slip_abs = 0.0
 
         total_costs_eff = fees_abs + slip_abs
-        if (
-            _uses_xsec_engine(rid)
-            and st.get("cum_price_pnl_usd") is None
-            and st.get("cum_dispersion_pnl_usd") is None
-            and not (isinstance(st.get("summary"), dict) and st["summary"].get("price_pnl_usd") is not None)
-            and sc > 0.0
-        ):
+        if price_is_residual and sc > 0.0:
+            # The ledger publishes no price P&L key: derive it from equity after funding, idle yield and costs.
             gross_basis_mtm = (eq - sc) + total_costs_eff - gross_funding - idle_reserve_yield
         if sc > 0.0:
             net_total_pnl = eq - sc
@@ -3858,24 +3776,7 @@ def _compute_row_neutrality_audit(
     parquet_cache: dict[Path, pd.DataFrame] | None = None,
 ) -> dict[str, Any]:
     """Compute honest market-neutrality audit (hedged structure, 24h peak directional USD/NAV%, BTC beta)."""
-    folder_map = {
-        "spot_perp": "hl_spot_perp_paper",
-        "cross_dex": "hl_cross_dex_paper",
-        "cex_dex_paper": "hl_cex_dex_paper",
-        "hip3_paper": "hl_hip3_paper",
-        "stat_arb_paper": "hl_stat_arb_paper",
-        "boros_paper": "hl_boros_paper",
-        "micro_alpha_paper": "hl_micro_alpha_paper",
-        "xsec_alpha_paper": "hl_xsec_alpha_paper",
-        "xs_funding_shock_paper": "hl_xs_funding_shock_paper",
-        "xs_session_vol_paper": "hl_xs_session_vol_paper",
-        "xs_clv_pressure_paper": "hl_xs_clv_pressure_paper",
-        "xs_funding_vr_paper": "hl_xs_funding_vr_paper",
-        "listing_short_paper": "hl_listing_short_paper",
-        "promoted_alpha_pool_paper": "hl_promoted_alpha_pool_paper",
-        "metamodel": "hl_metamodel",
-        "autopilot": "hl_autopilot",
-    }
+    folder_map = analytics_artifact_dirs(*PAPER_SLEEVE_ENGINES, "metamodel", "allocator")
     realized_beta: float | None = None
     if isinstance(btc_exposure, dict) and btc_exposure.get("beta") is not None:
         realized_beta = round(_f(btc_exposure.get("beta")), 4)

@@ -24,6 +24,7 @@ from hl_quant.diagnostics.telemetry._shared import (
     normalize_gate_reason,
 )
 from hl_quant.diagnostics.telemetry.trade_extraction import _trade_pair_and_legs
+from hl_quant.domain.strategy_registry import xsec_engine_ids
 
 
 def _increment_gate_hourly_bucket(
@@ -235,16 +236,7 @@ def append_trade_timeline_snapshot(
     return snap
 
 
-_XSEC_STRATEGIES: frozenset[str] = frozenset(
-    {
-        "xsec_alpha_paper",
-        "xs_funding_shock_paper",
-        "xs_session_vol_paper",
-        "xs_clv_pressure_paper",
-        "xs_funding_vr_paper",
-        "promoted_alpha_pool_paper",
-    }
-)
+_XSEC_STRATEGIES: frozenset[str] = frozenset(xsec_engine_ids())
 
 
 def _load_lifecycle_partial_trims(

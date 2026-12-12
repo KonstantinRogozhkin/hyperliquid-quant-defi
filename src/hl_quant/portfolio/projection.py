@@ -23,6 +23,7 @@ import numpy as np
 import pandas as pd
 
 from hl_quant.common.num import as_float
+from hl_quant.domain.strategy_registry import xsec_engine_ids
 
 __all__ = [
     "XS_MOMENTUM_CLUSTER_SLEEVES",
@@ -42,14 +43,7 @@ __all__ = [
     "_allocate_exact_usd",
 ]
 
-XS_MOMENTUM_CLUSTER_SLEEVES: tuple[str, ...] = (
-    "xsec_alpha_paper",
-    "xs_funding_shock_paper",
-    "xs_session_vol_paper",
-    "xs_clv_pressure_paper",
-    "xs_funding_vr_paper",
-    "promoted_alpha_pool_paper",
-)
+XS_MOMENTUM_CLUSTER_SLEEVES: tuple[str, ...] = xsec_engine_ids()
 
 SLEEVE_RISK_CLUSTERS: dict[str, str] = {
     # XS momentum / cross-sectional dispersion cluster

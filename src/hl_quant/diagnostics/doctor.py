@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from hl_quant.common.io import read_json_safe
+from hl_quant.domain.strategy_registry import directional_or_rv_ids, market_neutral_sleeve_ids
 
 _JOB_SPECS_CACHE: dict[str, Any] | None = None
 
@@ -44,34 +45,11 @@ _ALL_PAPER_SLEEVE_FOLDERS: tuple[tuple[str, str], ...] = (
     ("promoted_alpha_pool_paper", "hl_promoted_alpha_pool_paper"),
 )
 
-_MARKET_NEUTRAL_SLEEVES: tuple[str, ...] = (
-    "spot_perp_paper",
-    "cross_dex_paper",
-    "cex_dex_paper",
-    "hip3_paper",
-    "stat_arb_paper",
-    "boros_paper",
-    "micro_alpha_paper",
-    "xsec_alpha_paper",
-    "xs_funding_shock_paper",
-    "xs_session_vol_paper",
-    "xs_clv_pressure_paper",
-    "xs_funding_vr_paper",
-)
+# Derived from the strategy registry ``engine``: hedged books (carry / fixed-rate / pairs / event / xsec)
+# and directional or relative-value books (xsec / pairs / listing).
+_MARKET_NEUTRAL_SLEEVES: tuple[str, ...] = market_neutral_sleeve_ids()
 
-_DIRECTIONAL_OR_RV_SLEEVES: frozenset[str] = frozenset(
-    {
-        "xsec_alpha_paper",
-        "xs_funding_shock_paper",
-        "xs_session_vol_paper",
-        "xs_clv_pressure_paper",
-        "xs_funding_vr_paper",
-        "listing_short_paper",
-        "stat_arb_paper",
-        # Runs the xsec engine (dollar/BTC-beta neutral long/short basket), not a carry sleeve.
-        "promoted_alpha_pool_paper",
-    }
-)
+_DIRECTIONAL_OR_RV_SLEEVES: frozenset[str] = frozenset(directional_or_rv_ids())
 
 _JOB_ARTIFACT_KEY: dict[str, str] = {
     "onchain_events": "onchain_events",
