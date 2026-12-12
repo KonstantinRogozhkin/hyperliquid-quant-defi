@@ -1,0 +1,19 @@
+{
+  "code_sha256": "91785bd0af9468052993835f33a88aee88ad00370d8fe29217943f8eab9d4036",
+  "direction": "xs_reversal",
+  "metrics": {
+    "btc_corr": 0.0047,
+    "fwd_1d_return": -0.0028,
+    "fwd_1d_sharpe": -9.3767,
+    "novelty_deg": 52.54,
+    "oou_stressed_sharpe": 3.1652,
+    "t0_lag1h_sharpe": 4.2082,
+    "t0_stressed_sharpe": 4.3063
+  },
+  "name": "xs_trend_filtered_pullback_res_ema24_v1",
+  "promoted_at_utc": "2026-12-12T03:07:18Z",
+  "public_id": "hl_90aa6e2d",
+  "stage_verified": "forward_1d_passed",
+  "tier": "shadow",
+  "venue_mode": "hl_single_venue"
+}

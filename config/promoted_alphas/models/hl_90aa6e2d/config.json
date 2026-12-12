@@ -1,0 +1,11 @@
+{
+  "fast_h": 36,
+  "funding_h": 72,
+  "max_single_coin_weight": 0.12,
+  "slow_h": 168,
+  "smooth_halflife": 24,
+  "vol_h": 48,
+  "w_fast": 1,
+  "w_rate": 0.35,
+  "w_slow": 0.4
+}
