@@ -145,3 +145,59 @@ def test_xs_writer_cannot_bootstrap_over_a_traded_book(tmp_path, body):
         path.write_text(body)
     with pytest.raises(ValueError):
         _load_or_init_state(path, XSecAlphaConfig())
+
+
+@pytest.mark.parametrize("filename", ["ticks.parquet", "rebalances.parquet", "netting_snapshot.json", "state.json"])
+def test_publish_interruption_then_retry_commits_one_turnover(fund, monkeypatch, filename):
+    import os
+
+    replace = os.replace
+
+    def interrupt(src, dst, *args, **kwargs):
+        if Path(dst) == fund / filename:
+            raise OSError("interrupted publication")
+        return replace(src, dst, *args, **kwargs)
+
+    with monkeypatch.context() as m:
+        m.setattr(os, "replace", interrupt)
+        with pytest.raises(OSError, match="interrupted"):
+            advance(fund.parent, 61000, {"BTC": 88})
+    assert json.loads((fund / "state.json").read_text())["last_tick_ms"] == T0
+    retry = advance(fund.parent, 76000, {"BTC": 95})
+    assert retry.get("status") == "duplicate_tick_skipped"
+    state = json.loads((fund / "state.json").read_text())
+    assert state["last_tick_ms"] == T0 + 61000
+    assert state["net_equity_usd"] == pytest.approx(249400, abs=3)
+    rows = pd.read_parquet(fund / "rebalances.parquet")
+    ticks = pd.read_parquet(fund / "ticks.parquet")
+    assert len(ticks) == len(rows) == state["rebalances_count"] == 1
+    assert state["cum_turnover_usd"] == pytest.approx(rows.turnover_usd.sum())
+    assert state["cum_rebalance_cost_usd"] == pytest.approx(ticks.rebalance_cost_usd.sum(), abs=0.01)
+    assert (fund / "netting_snapshot.json").is_file()
+    assert not list(fund.glob(".*"))
+
+
+def test_failed_preparation_does_not_change_existing_ledger(fund, monkeypatch):
+    from hl_quant.autopilot import tick
+
+    advance(fund.parent, 61000, {"BTC": 88})
+    before = {p.name: p.read_bytes() for p in fund.iterdir()}
+
+    def fail(*args, **kwargs):
+        raise OSError("checkpoint unavailable")
+
+    with monkeypatch.context() as m:
+        m.setattr(tick, "write_json_atomic", fail)
+        with pytest.raises(OSError, match="checkpoint unavailable"):
+            advance(fund.parent, 3600000, {"BTC": 99})
+    assert {p.name: p.read_bytes() for p in fund.iterdir()} == before
+
+
+def test_concurrent_ticks_commit_only_once(fund):
+    from concurrent.futures import ThreadPoolExecutor
+
+    with ThreadPoolExecutor(2) as pool:
+        results = list(pool.map(lambda _: advance(fund.parent, 61000, {"BTC": 88}), range(2)))
+    assert sum(r.get("status") == "duplicate_tick_skipped" for r in results) == 1
+    assert len(pd.read_parquet(fund / "ticks.parquet")) == 1
+    assert len(pd.read_parquet(fund / "rebalances.parquet")) == 1

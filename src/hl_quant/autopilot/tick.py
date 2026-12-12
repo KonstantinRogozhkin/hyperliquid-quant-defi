@@ -33,6 +33,7 @@ from hl_quant.portfolio.projection import (
 )
 from hl_quant.common.io import read_json_safe, write_json_atomic
 from hl_quant.common.num import as_float, as_int
+from hl_quant.storage.fund_ledger import fund_tick
 from hl_quant.autopilot.risk_budget import (
     AllocationBudget, PaperRiskPolicy, _position_mark, coin_weights, loss_budget, marked_xs_book, opening_budget, read_watch,
 )
@@ -129,10 +130,34 @@ def run_autopilot_tick(
     market_snapshot: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Run one idempotent Neutral-Autopilot multi-strategy portfolio tick with deadband rebalancing."""
+    directory = state_dir or (data_root / "hl_autopilot")
+    with fund_tick(directory) as stage:
+        return _run_autopilot_tick_locked(
+            client, data_root=data_root, directory=directory, out_dir=stage, cfg=cfg, now_ms=now_ms,
+            daily_closes=daily_closes, info_url=info_url, btc_dvol=btc_dvol,
+            enable_dynamic_idle_floor_release=enable_dynamic_idle_floor_release,
+            enable_cusum_alpha_brake=enable_cusum_alpha_brake, risk_policy=risk_policy, market_snapshot=market_snapshot,
+        )
+
+
+def _run_autopilot_tick_locked(
+    client: httpx.Client | None,
+    *,
+    data_root: Path,
+    directory: Path,
+    out_dir: Path,
+    cfg: AutopilotConfig,
+    now_ms: int | None,
+    daily_closes: dict[str, list[float]] | None,
+    info_url: str,
+    btc_dvol: float | None,
+    enable_dynamic_idle_floor_release: bool | None,
+    enable_cusum_alpha_brake: bool | None,
+    risk_policy: PaperRiskPolicy | None,
+    market_snapshot: dict[str, Any] | None,
+) -> dict[str, Any]:
     ts_ms = int(now_ms if now_ms is not None else time.time() * 1000)
     obs_utc = datetime.fromtimestamp(ts_ms / 1000.0, tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
-    out_dir = state_dir or (data_root / "hl_autopilot")
-    out_dir.mkdir(parents=True, exist_ok=True)
     state_path = out_dir / "state.json"
     ticks_path = out_dir / "ticks.parquet"
     rebal_path = out_dir / "rebalances.parquet"
@@ -140,7 +165,7 @@ def run_autopilot_tick(
     if risk_policy:
         cfg = risk_policy.configure(cfg)
     epoch_config = {**cfg.to_dict(), "paper_risk": vars(risk_policy)} if risk_policy else cfg
-    state = _load_or_init_autopilot_state(state_path, cfg, offline=daily_closes is not None)
+    state = _load_or_init_autopilot_state(directory / "state.json", cfg, offline=daily_closes is not None)
     _heal_legacy_single_period_perf_fee(state, ticks_path=ticks_path, state_path=state_path, cfg=cfg)
     if rebal_path.is_file() and (
         as_float(state.get("cum_turnover_usd")) <= 0.0
@@ -287,7 +312,7 @@ def run_autopilot_tick(
             # Intentional broad catch: best-effort sleeve PnL backfill across telemetry helpers must not abort the tick.
             logger.warning("autopilot_sleeve_pnl_backfill_failed: %s", safe_exc_summary(exc))
     previous_budget = (state.get("risk_telemetry") or {}).get("loss_budget") or {}
-    watch = read_watch(out_dir, last_ms, ts_ms) if risk_policy else {}
+    watch = read_watch(directory, last_ms, ts_ms) if risk_policy else {}
     if watch:
         previous_budget = watch["budget"]
     elif risk_policy and not previous_budget and last_ms:
@@ -4035,8 +4060,7 @@ def run_autopilot_tick(
     if not isinstance(state.get("last_post_rebal_weights"), dict):
         state["last_post_rebal_weights"] = {k: round(float(v), 6) for k, v in actual_weights.items()}
 
-    # Append the tick row BEFORE persisting state: if anything fails in between, the retry re-runs
-    # the same interval from the old state instead of leaving state ahead of ticks.parquet.
+    # Both the journal and the checkpoint remain private until the fund commit.
     _append_parquet(
         ticks_path,
         [
