@@ -145,7 +145,7 @@ class XSecAlphaConfig:
     exit_impact_spread_mult: float = 1.75  # entry/exit spread hysteresis so transient widening doesn't force-close open legs
     min_position_notional_usd: float = 250.0
     min_rebalance_notional_usd: float = 50.0  # suppress dust same-side resize deltas < $50 unless closing/flipping or required for neutrality
-    per_coin_stop_loss_bps: float = 1200.0  # close single coin immediately when BTC-residual MTM loss breaches -1200 bps (or hard ceiling)
+    per_coin_stop_loss_bps: float = 1200.0  # hard ceiling: close a coin once BTC-residual MTM loss breaches -1200 bps; the vol-scaled stop can only tighten it
     per_coin_stop_cooldown_hours: float = 6.0  # cooldown before re-entering a coin closed by per-coin stop-loss
     use_vol_scaled_soft_trim: bool = True  # Vol-scaled 50% soft trim at -soft_trim_sigma*sigma and full stop at -hard_stop_sigma*sigma
     soft_trim_sigma: float = 3.0  # Horizon volatility multiple triggering 50% soft trim (PARTIAL_CLOSE / per_coin_soft_trim)
@@ -154,7 +154,7 @@ class XSecAlphaConfig:
     soft_trim_min_bps: float = 350.0  # Sensible lower floor (bps) for vol-scaled soft trim
     soft_trim_max_bps: float = 1600.0  # Sensible upper cap (bps) for vol-scaled soft trim
     hard_stop_min_bps: float = 500.0  # Sensible lower floor (bps) for vol-scaled hard stop
-    hard_stop_max_bps: float = 2400.0  # Sensible upper cap (bps) for vol-scaled hard stop
+    hard_stop_max_bps: float = 2400.0  # Upper cap (bps) for vol-scaled hard stop (per_coin_stop_loss_bps still binds first)
     maker_fee_bps: float = 1.5
     taker_fee_bps: float = 4.5
     min_slippage_bps: float = 1.5
@@ -2557,7 +2557,6 @@ def plan_xsec_alpha_tick_intents(
         stop_thresh_bps = float(cfg.per_coin_stop_loss_bps)
         cd_ms = int(max(0.0, float(cfg.per_coin_stop_cooldown_hours)) * MS_PER_HOUR)
         prior_sig_meta = state.get("last_signal_meta") if isinstance(state.get("last_signal_meta"), dict) else None
-        has_custom_hard_cap = abs(stop_thresh_bps - 1200.0) > 1e-6
         for coin_sl, pos_sl in positions.items():
             # Never stop-loss or cooldown BTC when it serves as the portfolio's beta hedge leg.
             if cfg.btc_beta_neutralize and str(coin_sl).strip().upper() == "BTC":
@@ -2622,14 +2621,12 @@ def plan_xsec_alpha_tick_intents(
                         max(vol_soft + 50.0, float(cfg.hard_stop_min_bps)),
                         min(float(cfg.hard_stop_max_bps), float(cfg.hard_stop_sigma) * coin_sigma_bps),
                     )
-                    if has_custom_hard_cap:
-                        # Honor explicit tighter/custom per_coin_stop_loss_bps overrides cleanly
-                        eff_hard_thresh_bps = min(vol_hard, stop_thresh_bps)
-                        ratio_sh = float(cfg.soft_trim_sigma) / max(float(cfg.hard_stop_sigma), 1e-6)
-                        eff_soft_thresh_bps = min(vol_soft, eff_hard_thresh_bps * ratio_sh)
-                    else:
-                        eff_hard_thresh_bps = vol_hard
-                        eff_soft_thresh_bps = vol_soft
+                    # per_coin_stop_loss_bps is always a hard ceiling: the vol-scaled stop may only
+                    # tighten it, never loosen it (the default 1200 bps used to defer to vol_hard
+                    # up to hard_stop_max_bps = 2400 bps). The soft trim keeps its sigma ratio below it.
+                    eff_hard_thresh_bps = min(vol_hard, stop_thresh_bps)
+                    ratio_sh = float(cfg.soft_trim_sigma) / max(float(cfg.hard_stop_sigma), 1e-6)
+                    eff_soft_thresh_bps = min(vol_soft, eff_hard_thresh_bps * ratio_sh)
 
             if math.isfinite(live_mtm_ret_bps) and live_mtm_ret_bps <= -eff_hard_thresh_bps:
                 stopped_coins[coin_sl] = round(live_mtm_ret_bps, 2)

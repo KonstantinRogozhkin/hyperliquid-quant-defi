@@ -453,6 +453,86 @@ def test_xsec_vol_scaled_soft_trim_at_3sigma_hard_stop_at_45sigma_and_neutrality
     assert abs(r3["state"]["net_delta_pct"]) <= 2.0
 
 
+def _high_vol_four_coin_book(t0: int) -> dict[str, dict[str, Any]]:
+    def _leg(coin: str, qty: float, px: float) -> dict[str, Any]:
+        signed = qty * px
+        return {
+            "coin": coin, "side": "long" if qty > 0 else "short", "qty": qty, "entry_px": px, "last_mark_px": px,
+            "entry_btc_px": 90_000.0, "last_btc_px": 90_000.0,
+            "notional_usd": abs(signed), "signed_notional_usd": signed, "btc_beta": 1.0,
+            "opened_ms": t0, "last_accrual_ms": t0, "cum_price_pnl_usd": 0.0, "cum_funding_usd": 0.0,
+            "cum_cost_usd": 2.4, "net_pnl_usd": -2.4,
+        }
+
+    return {
+        "SOL": _leg("SOL", 80.0, 100.0),
+        "ETH": _leg("ETH", 8_000.0 / 3_000.0, 3_000.0),
+        "AVAX": _leg("AVAX", -200.0, 40.0),
+        "LINK": _leg("LINK", -400.0, 20.0),
+    }
+
+
+@pytest.mark.parametrize(
+    "base_cfg",
+    [
+        pytest.param(xsec.XSecAlphaConfig(rebalance_interval_hours=12.0), id="xsec_default"),
+        pytest.param(xsec.default_rl_alpha_ensemble_config(), id="xsec_rl_ensemble"),
+    ],
+)
+def test_xsec_default_1200bps_stop_is_hard_ceiling_for_high_vol_coins(
+    tmp_path: Path, base_cfg: xsec.XSecAlphaConfig
+) -> None:
+    """Default per_coin_stop_loss_bps=1200 must cap the vol-scaled stop, not defer to hard_stop_max_bps=2400.
+
+    Regression: with the default 1200 bps the vol-scaled hard stop (4.5*sigma, capped at 2400 bps) replaced the
+    1200 bps ceiling, so high-vol coins rode -1300..-2000 bps losses before closing (Dec 2026 live paper stops).
+    """
+    import dataclasses
+
+    t0 = _ts_utc(2026, 12, 8, 0, 0, 0)
+    t1 = t0 + xsec.MS_PER_HOUR
+    # hourly vol 2% -> 12h sigma ~= 693 bps -> vol soft trim = 1600 bps (cap), vol hard stop = 2400 bps (cap)
+    candles = {
+        "BTC": _make_candles_with_vol(t1, base_px=90_000.0, hourly_vol=0.0001, n_hours=120, seed=1),
+        "SOL": _make_candles_with_vol(t1, base_px=100.0, hourly_vol=0.02, n_hours=120, seed=2),
+        "ETH": _make_candles_with_vol(t1, base_px=3_000.0, hourly_vol=0.02, n_hours=120, seed=3),
+        "AVAX": _make_candles_with_vol(t1, base_px=40.0, hourly_vol=0.02, n_hours=120, seed=4),
+        "LINK": _make_candles_with_vol(t1, base_px=20.0, hourly_vol=0.02, n_hours=120, seed=5),
+    }
+    ctxs = {
+        "BTC": {"mark_px": 90_000.0, "oi_usd": 5e8, "day_vol_usd": 5e8, "impact_spread_bps": 1.0},
+        "SOL": {"mark_px": 86.5, "oi_usd": 1e8, "day_vol_usd": 1e8, "impact_spread_bps": 2.0},
+        "ETH": {"mark_px": 3_000.0, "oi_usd": 2e8, "day_vol_usd": 2e8, "impact_spread_bps": 1.5},
+        "AVAX": {"mark_px": 40.0, "oi_usd": 8e7, "day_vol_usd": 8e7, "impact_spread_bps": 2.0},
+        "LINK": {"mark_px": 20.0, "oi_usd": 8e7, "day_vol_usd": 8e7, "impact_spread_bps": 2.0},
+    }
+    state_dir = tmp_path / "xs_stop_ceiling"
+    _seed_xsec_state(state_dir, t0=t0, positions=_high_vol_four_coin_book(t0), equity_usd=50_000.0)
+    assert base_cfg.per_coin_stop_loss_bps == pytest.approx(1200.0)
+    assert base_cfg.hard_stop_max_bps > base_cfg.per_coin_stop_loss_bps
+    cfg = dataclasses.replace(base_cfg, max_tick_nav_jump_pct=50.0, idle_cash_lending_apr_pct=0.0)
+
+    # SOL -13.5% (-1350 bps residual): beyond the 1200 bps ceiling, well inside the 1600/2400 bps vol-scaled band.
+    r1 = xsec.run_xsec_alpha_paper_tick(
+        state_dir=state_dir,
+        cfg=cfg,
+        now_ms=t1,
+        live_ctxs=ctxs,
+        candles_by_coin=candles,
+        funding_by_coin={},
+        exit_only=True,
+    )
+    st = r1["state"]
+    assert "SOL" not in st["positions"]
+    assert st["stop_loss_triggers_count"] == 1
+    assert "SOL" in st["stop_loss_cooldowns"]
+    assert any(
+        tr["coin"] == "SOL" and tr["action"] == "CLOSE" and tr["exit_reason"] == "per_coin_stop_loss"
+        for tr in r1["trades"]
+    )
+    assert abs(st["net_delta_pct"]) <= 2.0
+
+
 def test_xsec_relative_dvol_guard_ratio_panic_and_missing_baseline_fallback(tmp_path: Path) -> None:
     now_ms = _ts_utc(2026, 12, 8, 12, 0, 0)
     coins = ["BTC", "ETH", "SOL", "AVAX", "LINK", "ARB", "OP", "SUI", "DOGE", "NEAR"]
