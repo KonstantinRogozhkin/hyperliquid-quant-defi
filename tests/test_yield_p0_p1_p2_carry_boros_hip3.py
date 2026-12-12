@@ -1114,7 +1114,7 @@ def test_corrupt_state_json_and_boros_nan_timestamps_recover_cleanly(tmp_path: P
     assert res_b["status"] == "ok"
     assert res_b["state"]["snapshot_observed_at_ms"] == 0
 
-    # Cross-DEX, CEX-DEX, HIP-3, and Autopilot loaders recover on corrupt & non-dict JSON
+    # Cold child ledgers can recover. The master must preserve a damaged checkpoint.
     for name, payload in (("corrupt", "{bad"), ("nondict", "[]")):
         xd_dir = tmp_path / f"xd_{name}"
         xd_dir.mkdir(parents=True, exist_ok=True)
@@ -1160,9 +1160,9 @@ def test_corrupt_state_json_and_boros_nan_timestamps_recover_cleanly(tmp_path: P
         ap_dir = tmp_path / f"ap_{name}"
         ap_dir.mkdir(parents=True, exist_ok=True)
         (ap_dir / "state.json").write_text(payload, encoding="utf-8")
-        ap_st = ap._load_or_init_autopilot_state(ap_dir / "state.json", ap.AutopilotConfig())
-        assert isinstance(ap_st, dict)
-        assert ap_st["gross_equity_usd"] == pytest.approx(ap.AutopilotConfig().starting_capital_usd)
+        with pytest.raises(ValueError):
+            ap._load_or_init_autopilot_state(ap_dir / "state.json", ap.AutopilotConfig())
+        assert (ap_dir / "state.json").read_text(encoding="utf-8") == payload
 
 
 def test_f11_crossed_l2_book_blocks_all_four_carry_alo_consumers(tmp_path: Path) -> None:

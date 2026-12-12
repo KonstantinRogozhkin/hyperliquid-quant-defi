@@ -140,7 +140,7 @@ def run_autopilot_tick(
     if risk_policy:
         cfg = risk_policy.configure(cfg)
     epoch_config = {**cfg.to_dict(), "paper_risk": vars(risk_policy)} if risk_policy else cfg
-    state = _load_or_init_autopilot_state(state_path, cfg)
+    state = _load_or_init_autopilot_state(state_path, cfg, offline=daily_closes is not None)
     _heal_legacy_single_period_perf_fee(state, ticks_path=ticks_path, state_path=state_path, cfg=cfg)
     if rebal_path.is_file() and (
         as_float(state.get("cum_turnover_usd")) <= 0.0
