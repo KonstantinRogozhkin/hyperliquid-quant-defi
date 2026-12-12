@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass
+import functools
 from datetime import datetime, timezone
 import json
 import math
@@ -24,6 +25,7 @@ import pandas as pd
 
 from hl_quant import cex_perp_public as cex
 from hl_quant import cross_dex_scanner as cds
+from hl_quant.alpha.carry import lifecycle as lc
 from hl_quant.common.config_loader import (
     build_eligibility_policy_from_config,
     load_instruments_config,
@@ -70,6 +72,8 @@ from hl_quant.common.num import as_float, as_int, opt_finite_float
 # (canonical implementations live in ``hl_quant.common``).
 _f = as_float
 
+# Exit-rule divergences of this sleeve, see ``hl_quant.alpha.carry.lifecycle``.
+EXIT_PROFILE = lc.CEX_DEX_EXIT
 NAV_GUARD_CONFIRM_MS = 3_600_000
 DEFAULT_TOXIC_BLACKLIST: frozenset[str] = frozenset(
     {"WLFI", "TRUMP", "FARTCOIN", "PUMP", "MELANIA", "LIT"}
@@ -1234,6 +1238,23 @@ def fetch_hyperliquid_quotes_with_bus(
     return cds.fetch_hyperliquid_quotes(client)
 
 
+
+def _rotation_excess_carry_usd(
+    item: tuple[str, dict[str, Any], bool], *, cfg: CexDexPaperConfig, disc: float, idle_apr_frac: float
+) -> float:
+    """Rotation key of a ``(coin, position, is_underwater)`` slot: lowest excess carry rotates out first."""
+    pos_d = item[1]
+    p_ntl = max(1.0, as_float(pos_d.get("leg_notional_usd"), cfg.slot_notional_usd))
+    p_lev = max(as_float(pos_d.get("per_leg_leverage"), cfg.per_leg_leverage), 1.0)
+    return lc.rotation_excess_carry_usd(
+        notional_usd=p_ntl,
+        carry_apr_pct=as_float(pos_d.get("live_spread_apr_pct")),
+        carry_discount=disc,
+        locked_capital_usd=as_float(pos_d.get("margin_locked_usd"), 2.0 * p_ntl / p_lev),
+        idle_apr_frac=idle_apr_frac,
+    )
+
+
 def run_cex_dex_paper_tick(
     client: httpx.Client | None = None,
     *,
@@ -2160,185 +2181,134 @@ def run_cex_dex_paper_tick(
                     leg_ntl_chk = 0.5 * (as_float(pos.get("hl_notional_usd")) + as_float(pos.get("cex_notional_usd")))
                     est_exit_chk = as_float(pos.get("est_exit_cost_usd")) or (leg_ntl_chk * (cfg.one_way_total_bps_for(v) + 1.0) / 1e4)
                     paid_back_now = bool(pos.get("payback_achieved"))
-                    bleed_8h_usd = leg_ntl_chk * (abs(min(0.0, live_apr)) / 100.0) * (8.0 / cds.HOURS_PER_YEAR)
-                    expected_holding_loss_usd = (
-                        leg_ntl_chk
-                        * (max(0.0, -live_apr) / 100.0)
-                        * (max(1.0, float(cfg.exit_review_window_hours)) / cds.HOURS_PER_YEAR)
+                    econ = lc.soft_exit_economics_for(
+                        cfg, notional_usd=leg_ntl_chk, live_apr_pct=live_apr, est_exit_cost_usd=est_exit_chk, paid_back=paid_back_now
                     )
-                    cost_justified = expected_holding_loss_usd > max(0.0, float(cfg.exit_cost_bleed_ratio)) * est_exit_chk
-                    payback_lock_ok = paid_back_now or cfg.payback_bleed_exit_cost_ratio <= 0.0
-                    bleed_override = (
-                        cfg.payback_bleed_exit_cost_ratio > 0.0
-                        and live_apr < 0.0
-                        and bleed_8h_usd > cfg.payback_bleed_exit_cost_ratio * est_exit_chk
+                    hyst_dt_h = lc.hysteresis_step_hours(
+                        now_ms=ts_ms,
+                        last_step_ms=int(pos.get("_last_hyst_ms") or 0),
+                        opened_ms=int(pos.get("opened_ms") or 0),
+                        dt_hours=dt_hours,
+                        dt_cap_hours=dt_cap_h,
+                        profile=EXIT_PROFILE,
                     )
-                    last_hyst_ms = int(pos.get("_last_hyst_ms") or 0)
-                    opened_hyst_ms = int(pos.get("opened_ms") or 0)
-                    if last_hyst_ms > 0:
-                        hyst_dt_h = max(0.0, min(dt_cap_h, (ts_ms - last_hyst_ms) / 3_600_000.0))
-                    elif opened_hyst_ms > 0 and ts_ms >= opened_hyst_ms:
-                        hyst_dt_h = max(0.0, min(dt_cap_h, (ts_ms - opened_hyst_ms) / 3_600_000.0))
-                    elif dt_hours > 0.0:
-                        hyst_dt_h = min(dt_cap_h, float(dt_hours))
-                    else:
-                        hyst_dt_h = 1.0
                     pos["_last_hyst_ms"] = ts_ms
-                    alpha_12 = (
-                        1.0 - math.exp(-hyst_dt_h / max(cfg.exit_ewma_half_life_hours, 1.0))
-                        if hyst_dt_h > 0.0
-                        else 0.0
+                    ewma_12h = lc.ewma_update(
+                        float(pos.get("ewma_12h_apr_pct", live_apr)),
+                        live_apr,
+                        step_hours=hyst_dt_h,
+                        half_life_hours=cfg.exit_ewma_half_life_hours,
                     )
-                    prev_ewma_12 = float(pos.get("ewma_12h_apr_pct", live_apr))
-                    ewma_12h = alpha_12 * live_apr + (1.0 - alpha_12) * prev_ewma_12
                     pos["ewma_12h_apr_pct"] = round(ewma_12h, 4)
-                    if live_apr < 0.0:
-                        step_h = hyst_dt_h
-                        pos["neg_carry_streak_hours"] = float(pos.get("neg_carry_streak_hours", 0.0)) + step_h
-                        pos["neg_carry_cum_bleed_usd"] = (
-                            float(pos.get("neg_carry_cum_bleed_usd", 0.0))
-                            + leg_ntl_chk * (abs(live_apr) / 100.0) * (step_h / cds.HOURS_PER_YEAR)
-                        )
+                    pos["neg_carry_streak_hours"], pos["neg_carry_cum_bleed_usd"] = lc.accumulate_negative_carry(
+                        streak_hours=float(pos.get("neg_carry_streak_hours", 0.0)),
+                        cum_bleed_usd=float(pos.get("neg_carry_cum_bleed_usd", 0.0)),
+                        live_apr_pct=live_apr,
+                        notional_usd=leg_ntl_chk,
+                        step_hours=hyst_dt_h,
+                    )
+                    exit_clock = lc.StreakClock(now_ms=ts_ms, min_spacing_hours=cfg.min_streak_spacing_hours)
+                    flip_reason = f"hard_flip({live_apr:+.1f}%)"
+                    in_hysteresis = cfg.enable_two_tier_exit_hysteresis and live_apr <= 0.0
+                    if lc.is_emergency_flip(live_apr, cfg.emergency_flip_apr_pct):
+                        exit_reason = flip_reason
+                    elif in_hysteresis and lc.two_tier_hysteresis_hit(
+                        lc.hysteresis_inputs(
+                            cfg,
+                            live_apr_pct=live_apr,
+                            ewma_12h_apr_pct=ewma_12h,
+                            hours_held=hours_held,
+                            soft_min_hold_hours=cfg.min_hold_hours_before_soft_exit,
+                            neg_carry_hours=float(pos.get("neg_carry_streak_hours", 0.0)),
+                            neg_carry_bleed_usd=float(pos.get("neg_carry_cum_bleed_usd", 0.0)),
+                            est_exit_cost_usd=est_exit_chk,
+                            paid_back=paid_back_now,
+                            economics=econ,
+                        ),
+                        profile=EXIT_PROFILE,
+                    ):
+                        exit_reason = flip_reason
                     else:
-                        pos["neg_carry_streak_hours"] = 0.0
-                        pos["neg_carry_cum_bleed_usd"] = 0.0
-                    if live_apr <= cfg.emergency_flip_apr_pct:
-                        exit_reason = f"hard_flip({live_apr:+.1f}%)"
-                    elif cfg.enable_two_tier_exit_hysteresis and live_apr <= 0.0:
-                        strict_24h_guard = (
-                            cfg.min_hold_hours_before_soft_exit >= 24.0
-                            or cfg.exit_ewma_half_life_hours >= 24.0
+                        # Hard-flip confirmation; outside the hysteresis regime the soft APR decay follows.
+                        flip = lc.evaluate_hard_flip(
+                            live_apr,
+                            pos.get("hard_flip_streak"),
+                            hard_flip_apr_pct=cfg.hard_flip_apr_pct,
+                            confirm_ticks=cfg.hard_flip_confirm_ticks,
+                            clock=exit_clock,
+                            reason=flip_reason,
                         )
-                        hold_window_ok = (not strict_24h_guard) or (hours_held >= cfg.min_hold_hours_before_soft_exit)
-                        ewma_inverted_ok = ewma_12h < cfg.exit_ewma_apr_threshold
-                        hyst_bleed_hit = (
-                            hold_window_ok
-                            and ((not strict_24h_guard) or ewma_inverted_ok)
-                            and float(pos.get("neg_carry_streak_hours", 0.0)) >= float(cfg.hysteresis_min_neg_hours)
-                            and float(pos.get("neg_carry_cum_bleed_usd", 0.0))
-                            >= cfg.hysteresis_bleed_exit_cost_ratio * max(est_exit_chk, 0.01)
-                        )
-                        hyst_ewma_hit = (
-                            hold_window_ok
-                            and ewma_inverted_ok
-                            and float(pos.get("neg_carry_streak_hours", 0.0)) >= float(cfg.hysteresis_min_neg_hours)
-                        )
-                        if hyst_bleed_hit or hyst_ewma_hit:
-                            exit_reason = f"hard_flip({live_apr:+.1f}%)"
-                        elif live_apr <= cfg.hard_flip_apr_pct:
-                            pos["hard_flip_streak"] = advance_streak(
-                                pos.get("hard_flip_streak"),
-                                qualifies=True,
-                                now_ms=ts_ms,
-                                min_spacing_hours=cfg.min_streak_spacing_hours,
+                        lc.apply_streaks(pos, flip.streaks)
+                        if flip.exit:
+                            exit_reason = flip.reason
+                        if not exit_reason and not in_hysteresis:
+                            decay = lc.evaluate_soft_decay(
+                                lc.soft_decay_inputs(
+                                    cfg,
+                                    live_apr_pct=live_apr,
+                                    ewma_apr_pct=pos_ewma,
+                                    hours_held=hours_held,
+                                    min_hold_hours=cfg.min_hold_hours_before_soft_exit,
+                                    economics=econ,
+                                ),
+                                prev_ewma_streak=pos.get("ewma_exit_streak"),
+                                prev_low_streak=pos.get("low_apr_streak"),
+                                clock=exit_clock,
+                                profile=EXIT_PROFILE,
+                                reason=f"carry_decay({live_apr:+.1f}%)",
+                                defer=eff_defer_soft_cex_exit,
                             )
-                            if streak_count(pos["hard_flip_streak"]) >= max(1, cfg.hard_flip_confirm_ticks):
-                                exit_reason = f"hard_flip({live_apr:+.1f}%)"
-                        else:
-                            pos.pop("hard_flip_streak", None)
-                    else:
-                        if live_apr <= cfg.hard_flip_apr_pct:
-                            pos["hard_flip_streak"] = advance_streak(
-                                pos.get("hard_flip_streak"),
-                                qualifies=True,
-                                now_ms=ts_ms,
-                                min_spacing_hours=cfg.min_streak_spacing_hours,
-                            )
-                            if streak_count(pos["hard_flip_streak"]) >= max(1, cfg.hard_flip_confirm_ticks):
-                                exit_reason = f"hard_flip({live_apr:+.1f}%)"
-                        else:
-                            pos.pop("hard_flip_streak", None)
-
-                        if not exit_reason:
-                            if pos_ewma <= cfg.ewma_exit_apr_pct:
-                                if not eff_defer_soft_cex_exit:
-                                    pos["ewma_exit_streak"] = advance_streak(
-                                        pos.get("ewma_exit_streak"),
-                                        qualifies=True,
-                                        now_ms=ts_ms,
-                                        min_spacing_hours=cfg.min_streak_spacing_hours,
-                                    )
-                                    if (
-                                        streak_count(pos["ewma_exit_streak"]) >= max(1, cfg.exit_confirm_ticks)
-                                        and hours_held >= cfg.min_hold_hours_before_soft_exit
-                                    ):
-                                        exit_reason = f"carry_decay({live_apr:+.1f}%)"
-                            elif live_apr < cfg.exit_apr_pct:
-                                pos.pop("ewma_exit_streak", None)
-                                if not eff_defer_soft_cex_exit:
-                                    pos["low_apr_streak"] = advance_streak(
-                                        pos.get("low_apr_streak"),
-                                        qualifies=True,
-                                        now_ms=ts_ms,
-                                        min_spacing_hours=cfg.min_streak_spacing_hours,
-                                    )
-                                    req_low_ticks = (
-                                        max(1, cfg.exit_confirm_ticks, cfg.min_negative_exit_ticks)
-                                        if cfg.exit_apr_pct <= 0.0
-                                        else max(1, cfg.exit_confirm_ticks)
-                                    )
-                                    confirm_ok = streak_count(pos["low_apr_streak"]) >= req_low_ticks
-                                    if cfg.require_cost_or_ewma_for_soft_exit:
-                                        if confirm_ok and cost_justified and (
-                                            (payback_lock_ok and hours_held >= cfg.min_hold_hours_before_soft_exit)
-                                            or bleed_override
-                                        ):
-                                            exit_reason = f"carry_decay({live_apr:+.1f}%)"
-                                    else:
-                                        if confirm_ok and (
-                                            (payback_lock_ok and hours_held >= cfg.min_hold_hours_before_soft_exit)
-                                            or bleed_override
-                                        ):
-                                            exit_reason = f"carry_decay({live_apr:+.1f}%)"
-                            else:
-                                pos.pop("ewma_exit_streak", None)
-                                pos.pop("low_apr_streak", None)
+                            lc.apply_streaks(pos, decay.streaks)
+                            if decay.exit:
+                                exit_reason = decay.reason
 
                     # Passive underwater ROE exit (evaluated uniformly across live_apr regimes; always resets streak on nonqualifying ticks)
                     if not exit_reason and cfg.enable_underwater_roe_exit:
                         locked_cap_uw = max(1.0, as_float(pos.get("margin_locked_usd"), 2.0 * leg_ntl_chk / max(cfg.per_leg_leverage, 1.0)))
-                        ewma_roe_uw = (pos_ewma * leg_ntl_chk) / locked_cap_uw
-                        inst_roe_uw = (live_apr * leg_ntl_chk) / locked_cap_uw
-                        live_roe_uw = (
-                            min(ewma_roe_uw, inst_roe_uw)
-                            if hours_held >= max(24.0, float(cfg.underwater_roe_exit_min_hold_hours))
-                            else ewma_roe_uw
+                        live_roe_uw = lc.locked_roe_apr_pct(
+                            lc.underwater_carry_apr_pct(
+                                profile=EXIT_PROFILE,
+                                ewma_apr_pct=pos_ewma,
+                                live_apr_pct=live_apr,
+                                ewma_12h_apr_pct=ewma_12h,
+                                hours_held=hours_held,
+                                min_hold_hours=cfg.underwater_roe_exit_min_hold_hours,
+                            ),
+                            notional_usd=leg_ntl_chk,
+                            locked_capital_usd=locked_cap_uw,
                         )
-                        t0_bench_uw = (
-                            float(cfg.reserve_benchmark_apr_pct)
-                            if cfg.reserve_benchmark_apr_pct > 0.0
-                            else (
-                                float(cfg.idle_cash_lending_apr_pct)
-                                if cfg.idle_cash_lending_apr_pct is not None and cfg.idle_cash_lending_apr_pct > 0.0
-                                else 10.42
-                            )
+                        t0_bench_uw = lc.tier0_benchmark_apr_pct(
+                            profile=EXIT_PROFILE,
+                            reserve_benchmark_apr_pct=cfg.reserve_benchmark_apr_pct,
+                            idle_cash_apr_pct=cfg.idle_cash_lending_apr_pct,
                         )
-                        shortfall_14d_uw = (
-                            max(0.0, t0_bench_uw - live_roe_uw)
-                            / 100.0
-                            * (14.0 / 365.0)
-                            * locked_cap_uw
+                        uw = lc.evaluate_underwater_roe(
+                            qualifies=lc.underwater_roe_qualifies(
+                                roe_apr_pct=live_roe_uw,
+                                tier0_apr_pct=t0_bench_uw,
+                                gap_apr_pct=cfg.underwater_roe_exit_gap_apr_pct,
+                                hours_held=hours_held,
+                                min_hold_hours=max(1.0, float(cfg.underwater_roe_exit_min_hold_hours)),
+                                shortfall_usd=lc.underwater_shortfall_usd(
+                                    tier0_apr_pct=t0_bench_uw,
+                                    roe_apr_pct=live_roe_uw,
+                                    locked_capital_usd=locked_cap_uw,
+                                    horizon_days=14.0,
+                                ),
+                                est_exit_cost_usd=est_exit_chk,
+                                cost_mult=cfg.underwater_roe_exit_cost_mult,
+                                paid_back=paid_back_now,
+                                profile=EXIT_PROFILE,
+                            ),
+                            prev_streak=pos.get("underwater_roe_streak"),
+                            clock=exit_clock,
+                            confirm_ticks=cfg.exit_confirm_ticks,
+                            reason=f"underwater_roe_exit({live_roe_uw:+.1f}%<{t0_bench_uw:.1f}%)",
+                            defer=eff_defer_soft_cex_exit,
                         )
-                        uw_cost_ok = paid_back_now or (
-                            shortfall_14d_uw > max(1.0, float(cfg.underwater_roe_exit_cost_mult)) * max(est_exit_chk, 0.01)
-                        )
-                        uw_base_qualifies = (
-                            hours_held >= max(1.0, float(cfg.underwater_roe_exit_min_hold_hours))
-                            and live_roe_uw < (t0_bench_uw - float(cfg.underwater_roe_exit_gap_apr_pct))
-                            and uw_cost_ok
-                        )
-                        if uw_base_qualifies:
-                            if not eff_defer_soft_cex_exit:
-                                pos["underwater_roe_streak"] = advance_streak(
-                                    pos.get("underwater_roe_streak"),
-                                    qualifies=True,
-                                    now_ms=ts_ms,
-                                    min_spacing_hours=cfg.min_streak_spacing_hours,
-                                )
-                                if streak_count(pos["underwater_roe_streak"]) >= max(1, cfg.exit_confirm_ticks):
-                                    exit_reason = f"underwater_roe_exit({live_roe_uw:+.1f}%<{t0_bench_uw:.1f}%)"
-                        else:
-                            pos.pop("underwater_roe_streak", None)
+                        lc.apply_streaks(pos, uw.streaks)
+                        if uw.exit:
+                            exit_reason = uw.reason
                     elif exit_reason:
                         pos.pop("underwater_roe_streak", None)
 
@@ -2346,7 +2316,7 @@ def run_cex_dex_paper_tick(
                     if (
                         cfg.enable_settlement_timing_overlay
                         and hl_q is not None
-                        and not str(exit_reason).startswith(("hard_", "split_margin_", "missing_", "basis_stop_guard"))
+                        and lc.settlement_overlay_may_defer(exit_reason, extra_exempt_prefixes=("basis_stop_guard",))
                     ):
                         defer_ex, _defer_ex_rsn = evaluate_settlement_timing_overlay(
                             ts_ms,
@@ -2523,11 +2493,13 @@ def run_cex_dex_paper_tick(
                 if as_float(pos_d.get("hours_held"), 0.0) < max(0.0, float(cfg.underwater_rotate_min_hold_hours)):
                     return False
                 p_ntl = max(1.0, as_float(pos_d.get("leg_notional_usd"), cfg.slot_notional_usd))
-                p_apr = as_float(pos_d.get("live_spread_apr_pct"), 0.0)
                 p_lev = max(as_float(pos_d.get("per_leg_leverage"), cfg.per_leg_leverage), 1.0)
-                p_margin = max(1.0, as_float(pos_d.get("margin_locked_usd"), 2.0 * p_ntl / p_lev))
-                p_live_roe = (p_apr * p_ntl) / p_margin
-                return bool((p_live_roe - tier0_bench_rot) < 0.0 or p_apr <= tier0_bench_rot)
+                return lc.slot_underwater_vs_tier0(
+                    carry_apr_pct=as_float(pos_d.get("live_spread_apr_pct"), 0.0),
+                    notional_usd=p_ntl,
+                    locked_capital_usd=max(1.0, as_float(pos_d.get("margin_locked_usd"), 2.0 * p_ntl / p_lev)),
+                    tier0_apr_pct=tier0_bench_rot,
+                )
 
             def _has_rotatable_cex_slot() -> bool:
                 if defer_soft_cex_exit:
@@ -3782,15 +3754,11 @@ def run_cex_dex_paper_tick(
                         continue
                     idle_apr_frac_sw = max(0.0, float(eff_idle_apr_pct)) / 100.0
 
-                    def _cex_pos_excess_carry_usd(pos_d: dict[str, Any]) -> float:
-                        p_ntl = max(1.0, as_float(pos_d.get("leg_notional_usd"), cfg.slot_notional_usd))
-                        p_apr = as_float(pos_d.get("live_spread_apr_pct"))
-                        p_lev = max(as_float(pos_d.get("per_leg_leverage"), cfg.per_leg_leverage), 1.0)
-                        p_margin = as_float(pos_d.get("margin_locked_usd"), 2.0 * p_ntl / p_lev)
-                        return p_ntl * (p_apr * (1.0 - disc) / 100.0) - p_margin * idle_apr_frac_sw
-
                     worst_coin, worst_pos, worst_is_underwater = min(
-                        rotatable_cands, key=lambda item: _cex_pos_excess_carry_usd(item[1])
+                        rotatable_cands,
+                        key=functools.partial(
+                            _rotation_excess_carry_usd, cfg=cfg, disc=disc, idle_apr_frac=idle_apr_frac_sw
+                        ),
                     )
                     worst_v = str(worst_pos.get("cex_venue") or "")
                     old_leg_ntl = max(1.0, as_float(worst_pos.get("leg_notional_usd"), cfg.slot_notional_usd))
@@ -3806,10 +3774,8 @@ def run_cex_dex_paper_tick(
                     switch_cost_usd = old_leg_ntl * (cfg.one_way_total_bps_for(worst_v) / 1e4) + eff_clip_usd * (
                         (eff_one_way_fee_bps + exec_slip_bps + 2.0) / 1e4
                     )
-                    switch_be_h = (
-                        (switch_cost_usd / (net_annual_uplift_usd / cds.HOURS_PER_YEAR))
-                        if net_annual_uplift_usd > 1e-9
-                        else float("inf")
+                    switch_be_h = lc.switch_payback_hours(
+                        switch_cost_usd=switch_cost_usd, net_annual_uplift_usd=net_annual_uplift_usd
                     )
                     use_underwater_rot = bool(worst_is_underwater and cand_streak_confirmed)
                     if use_underwater_rot:

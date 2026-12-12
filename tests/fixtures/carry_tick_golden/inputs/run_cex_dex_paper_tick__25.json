@@ -1,0 +1,35 @@
+{
+ "args": [
+  null
+ ],
+ "call": "run_cex_dex_paper_tick",
+ "env": {
+  "HL_DATA_ROOT": "<ROOT>",
+  "HL_DISABLE_DOTENV": "1",
+  "HL_MARKET_DATA_BUS_ENABLED": "true"
+ },
+ "files": {
+  "hl_market_data_bus/snapshot.json": {
+   "__text__": "{\"schema_version\": 1, \"seq\": 42, \"ts_ms\": 1749999997000, \"ws_connected\": true, \"bbo_by_coin\": {\"BTC\": [99995.0, 100005.0, 1749999997000], \"ETH\": [3499.0, 3501.0, 1749999997000]}, \"books_by_coin\": {\"BTC\": {\"coin\": \"BTC\", \"best_bid\": 99995.0, \"best_ask\": 100005.0, \"bid_sz1\": 5.0, \"ask_sz1\": 5.0, \"bid_usd1\": 499975.0, \"ask_usd1\": 500025.0, \"top5_depth_usd\": 2500000.0, \"mid_px\": 100000.0, \"spread_bps\": 1.0, \"imbalance5\": 0.02, \"ts_ms\": 1749999997000}}, \"oracle_by_coin\": {\"BTC\": 99998.0, \"ETH\": 3500.0}, \"funding_by_coin\": {\"BTC\": 5e-05, \"ETH\": 8e-05}, \"ctxs_by_coin\": {\"BTC\": {\"markPx\": \"100000.0\", \"oraclePx\": \"99998.0\", \"funding\": \"0.00005\", \"openInterest\": \"2500.0\", \"dayNtlVlm\": \"1200000000.0\", \"max_leverage\": 40}, \"ETH\": {\"mark_px\": 3500.0, \"oracle_px\": 3499.5, \"funding_rate_h\": 8e-05, \"oi_usd\": 80000000.0, \"day_vol_usd\": 450000000.0, \"max_leverage\": 25}}}"
+  }
+ },
+ "kwargs": {
+  "book_fetcher": {
+   "__fetcher__": []
+  },
+  "bus_data_root": {
+   "__path__": "."
+  },
+  "cex_quotes_by_venue": {
+   "binance": {},
+   "bybit": {},
+   "okx": {}
+  },
+  "now_ms": 1750000000000,
+  "state_dir": {
+   "__path__": "hl_cex_dex_paper"
+  }
+ },
+ "now_ms": 1750000000000,
+ "test": "tests/test_track_c_bus_and_inprocess.py::test_cross_dex_and_cex_dex_use_fresh_bus_and_fallback_on_stale_or_incomplete"
+}

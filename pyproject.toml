@@ -52,6 +52,7 @@ filterwarnings = [
 
 [tool.pyright]
 include = [
+  "src/hl_quant/alpha/carry",
   "src/hl_quant/common",
   "src/hl_quant/domain",
   "src/hl_quant/portfolio",
@@ -88,8 +89,6 @@ extend-immutable-calls = [
 # B023: every closure flagged in these legacy monoliths was audited (2026-12-11) and is invoked
 # synchronously inside the same loop iteration (min(key=...), local helpers), so late binding
 # cannot leak a stale loop value. Keep B023 active everywhere else; remove entries as modules split.
-"src/hl_quant/hl_cex_dex_paper.py" = ["B023"]
-"src/hl_quant/hl_cross_dex_paper.py" = ["B023"]
 "src/hl_quant/hl_hip3_paper.py" = ["B023"]
 "src/hl_quant/hl_hyperevm_defi.py" = ["B023"]
 "src/hl_quant/hl_mm_avellaneda_stoikov.py" = ["B023"]

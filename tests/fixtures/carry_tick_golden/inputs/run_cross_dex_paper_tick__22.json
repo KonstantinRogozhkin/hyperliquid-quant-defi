@@ -1,0 +1,28 @@
+{
+ "args": [
+  null
+ ],
+ "call": "run_cross_dex_paper_tick",
+ "env": {
+  "HL_DISABLE_DOTENV": "1"
+ },
+ "files": {
+  "cross_dex/state.json": {
+   "__text__": "{\"starting_capital_usd\": 50000.0, \"equity_usd\": \"bad\", \"last_tick_ms\": NaN, \"last_clamped_ms\": NaN, \"nav_guard_pending_ms\": NaN, \"nav_guard_pending_ret_pct\": NaN, \"positions\": {}, \"free_cash_usd\": NaN, \"cum_idle_yield_usd\": \"bad\", \"last_risk_check_ms\": \"bad\", \"last_idle_accrual_ms\": NaN}"
+  }
+ },
+ "kwargs": {
+  "book_fetcher": {
+   "__fetcher__": []
+  },
+  "extended_quotes": {},
+  "hl_quotes": {},
+  "lighter_quotes": {},
+  "now_ms": 1796000000000,
+  "state_dir": {
+   "__path__": "cross_dex"
+  }
+ },
+ "now_ms": 1796000000000,
+ "test": "tests/e2e_yield/test_tier5_adversarial.py::test_tier5_corrupt_state_fields_recover_cleanly[nan-cross_dex]"
+}

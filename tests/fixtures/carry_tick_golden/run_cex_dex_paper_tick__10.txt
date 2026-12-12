@@ -1,0 +1,301 @@
+{
+ "files_after": {
+  "snapshot.json": {
+   "json": {
+    "all_spread_rates": [],
+    "candidates": [
+     {
+      "cex_apr_pct": 0.0,
+      "cex_funding_interval_hours": 1.0,
+      "cex_mark_px": 2000.2,
+      "cex_next_funding_ms": 0,
+      "cex_raw_symbol": "ETH-USDT-SWAP",
+      "cex_venue": "okx",
+      "cex_vol_usd": 10000000.0,
+      "coin": "ETH",
+      "direction": "Long OKX / Short HL",
+      "fx_peg_deviation_bps": 0.0,
+      "hl_apr_pct": 125.0,
+      "hl_mark_px": 2000.2,
+      "hl_sign": -1.0,
+      "hl_vol_usd": 10000000.0,
+      "other_oi_usd": 20000000.0,
+      "short_hl": true,
+      "spread_apr_pct": 125.0,
+      "usdt_usdc_fx_rate": 1.0
+     }
+    ],
+    "fx_peg_deviation_bps": 0.0,
+    "observed_at_ms": 1796000000000,
+    "observed_at_utc": "2026-11-30 00:53 UTC",
+    "usdt_usdc_fx_is_fallback": true,
+    "usdt_usdc_fx_rate": 1.0,
+    "usdt_usdc_fx_sources": {}
+   }
+  },
+  "state.json": {
+   "json": {
+    "build_sha": "dev",
+    "capital_pullback_on_signal": false,
+    "capital_pulled_back_usd": 0.0,
+    "closed_pairs_count": 0,
+    "config_hash": "5d6726a6e0b4",
+    "cum_basis_mtm_usd": 0.0,
+    "cum_costs_usd": 0.0,
+    "cum_funding_usd": 0.0,
+    "cum_idle_yield_usd": 0.0,
+    "cum_tier0_lending_yield_usd": 0.0,
+    "equity_usd": 100000.0,
+    "ewma_apr_by_key": {
+     "ETH@okx:short_hl": 125.0
+    },
+    "free_cash_usd": 0.0,
+    "fx_peg_deviation_bps": 0.0,
+    "gate_breakdown": {
+     "l2_slippage": {
+      "failed_total": 1,
+      "sole_blocker_count": 1
+     }
+    },
+    "gate_hourly_buckets": {
+     "498888": {
+      "passed": 0,
+      "rejected": 1
+     }
+    },
+    "gate_hourly_buckets_since_ms": 1,
+    "gate_rejections": {
+     "l2_slippage": 1
+    },
+    "idle_cash_usd": 100000.0,
+    "idle_cash_yield_usd": 0.0,
+    "in_centralized_treasury": true,
+    "last_clamped_ms": 0,
+    "last_idle_accrual_ms": 1796000000000,
+    "last_risk_check_ms": 0,
+    "last_tick_ms": 1796000000000,
+    "margin_buffer_usd": 0.0,
+    "nav_guard_pending_ms": null,
+    "nav_guard_pending_ret_pct": null,
+    "nav_guard_reason": "",
+    "nav_guard_triggered": false,
+    "nav_guard_triggers": 0,
+    "observed_at_utc": "2026-11-30 00:53 UTC",
+    "payback_achieved_count": 0,
+    "pooled_treasury_usd": 100000.0,
+    "positions": {},
+    "recent_gate_rejections": [
+     {
+      "apr_pct": 125.0,
+      "detail": "l2_slip=None",
+      "direction": "short_hl",
+      "failed_gates": [
+       "l2_slippage"
+      ],
+      "reason": "l2_slippage",
+      "reason_raw": "l2_slippage",
+      "short_hl": true,
+      "symbol": "ETH",
+      "ts_ms": 1796000000000,
+      "venue": "okx"
+     }
+    ],
+    "reserve_apr_pct": 10.42,
+    "reserve_yield_usd": 0.0,
+    "return_pct": 0.0,
+    "risk_telemetry": {
+     "active_pairs": 0,
+     "fx_peg_deviation_bps": 0.0,
+     "gross_leverage": 0.0,
+     "leverage_30d_avg": 0.0,
+     "leverage_30d_max": 0.0,
+     "nav_guard_triggered": false,
+     "usdt_usdc_fx_rate": 1.0,
+     "venue_breakdown_usd": {
+      "HyperEVM Lending (Morpho/Felix)": 100000.0
+     }
+    },
+    "share_price": 1.0,
+    "spread_history_by_key": {
+     "ETH@okx:short_hl": [
+      [
+       1796000000000.0,
+       125.0
+      ]
+     ]
+    },
+    "spread_streaks": {
+     "ETH@okx:short_hl": {
+      "first_ms": 1796000000000,
+      "last_inc_ms": 1796000000000,
+      "n": 1
+     }
+    },
+    "starting_capital_usd": 100000.0,
+    "swept_to_treasury_usd": 100000.0,
+    "swept_treasury_usd": 100000.0,
+    "tick_idle_yield_usd": 0.0,
+    "tick_reserve_yield_usd": 0.0,
+    "treasury_lending_apr_pct": 10.42,
+    "usdt_usdc_fx_is_fallback": true,
+    "usdt_usdc_fx_rate": 1.0
+   }
+  },
+  "ticks.parquet": {
+   "dtypes": {
+    "active_pairs": "int64",
+    "build_sha": "str",
+    "config_hash": "str",
+    "equity_usd": "float64",
+    "fx_peg_deviation_bps": "float64",
+    "gross_leverage": "float64",
+    "gross_notional_usd": "int64",
+    "idle_cash_usd": "float64",
+    "nav_guard_triggered": "bool",
+    "observed_at_utc": "str",
+    "return_pct": "float64",
+    "swept_treasury_usd": "float64",
+    "tick_basis_mtm_usd": "float64",
+    "tick_costs_usd": "float64",
+    "tick_funding_usd": "float64",
+    "tick_idle_yield_usd": "float64",
+    "tick_ms": "int64",
+    "tick_reserve_yield_usd": "float64",
+    "usdt_usdc_fx_rate": "float64"
+   },
+   "rows": [
+    [
+     1796000000000,
+     "2026-11-30 00:53 UTC",
+     100000.0,
+     0.0,
+     0.0,
+     0,
+     0,
+     100000.0,
+     100000.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     false,
+     1.0,
+     0.0,
+     "dev",
+     "5d6726a6e0b4"
+    ]
+   ]
+  }
+ },
+ "result": {
+  "state": {
+   "build_sha": "dev",
+   "capital_pullback_on_signal": false,
+   "capital_pulled_back_usd": 0.0,
+   "closed_pairs_count": 0,
+   "config_hash": "5d6726a6e0b4",
+   "cum_basis_mtm_usd": 0.0,
+   "cum_costs_usd": 0.0,
+   "cum_funding_usd": 0.0,
+   "cum_idle_yield_usd": 0.0,
+   "cum_tier0_lending_yield_usd": 0.0,
+   "equity_usd": 100000.0,
+   "ewma_apr_by_key": {
+    "ETH@okx:short_hl": 125.0
+   },
+   "free_cash_usd": 0.0,
+   "fx_peg_deviation_bps": 0.0,
+   "gate_breakdown": {
+    "l2_slippage": {
+     "failed_total": 1,
+     "sole_blocker_count": 1
+    }
+   },
+   "gate_hourly_buckets": {
+    "498888": {
+     "passed": 0,
+     "rejected": 1
+    }
+   },
+   "gate_hourly_buckets_since_ms": 1,
+   "gate_rejections": {
+    "l2_slippage": 1
+   },
+   "idle_cash_usd": 100000.0,
+   "idle_cash_yield_usd": 0.0,
+   "in_centralized_treasury": true,
+   "last_clamped_ms": 0,
+   "last_idle_accrual_ms": 1796000000000,
+   "last_risk_check_ms": 0,
+   "last_tick_ms": 1796000000000,
+   "margin_buffer_usd": 0.0,
+   "nav_guard_pending_ms": null,
+   "nav_guard_pending_ret_pct": null,
+   "nav_guard_reason": "",
+   "nav_guard_triggered": false,
+   "nav_guard_triggers": 0,
+   "observed_at_utc": "2026-11-30 00:53 UTC",
+   "payback_achieved_count": 0,
+   "pooled_treasury_usd": 100000.0,
+   "positions": {},
+   "recent_gate_rejections": [
+    {
+     "apr_pct": 125.0,
+     "detail": "l2_slip=None",
+     "direction": "short_hl",
+     "failed_gates": [
+      "l2_slippage"
+     ],
+     "reason": "l2_slippage",
+     "reason_raw": "l2_slippage",
+     "short_hl": true,
+     "symbol": "ETH",
+     "ts_ms": 1796000000000,
+     "venue": "okx"
+    }
+   ],
+   "reserve_apr_pct": 10.42,
+   "reserve_yield_usd": 0.0,
+   "return_pct": 0.0,
+   "risk_telemetry": {
+    "active_pairs": 0,
+    "fx_peg_deviation_bps": 0.0,
+    "gross_leverage": 0.0,
+    "leverage_30d_avg": 0.0,
+    "leverage_30d_max": 0.0,
+    "nav_guard_triggered": false,
+    "usdt_usdc_fx_rate": 1.0,
+    "venue_breakdown_usd": {
+     "HyperEVM Lending (Morpho/Felix)": 100000.0
+    }
+   },
+   "share_price": 1.0,
+   "spread_history_by_key": {
+    "ETH@okx:short_hl": [
+     [
+      1796000000000.0,
+      125.0
+     ]
+    ]
+   },
+   "spread_streaks": {
+    "ETH@okx:short_hl": {
+     "first_ms": 1796000000000,
+     "last_inc_ms": 1796000000000,
+     "n": 1
+    }
+   },
+   "starting_capital_usd": 100000.0,
+   "swept_to_treasury_usd": 100000.0,
+   "swept_treasury_usd": 100000.0,
+   "tick_idle_yield_usd": 0.0,
+   "tick_reserve_yield_usd": 0.0,
+   "treasury_lending_apr_pct": 10.42,
+   "usdt_usdc_fx_is_fallback": true,
+   "usdt_usdc_fx_rate": 1.0
+  },
+  "status": "ok",
+  "trades_this_tick": []
+ }
+}
