@@ -282,7 +282,8 @@ def test_promoted_alpha_pool_paper_tick_end_to_end(tmp_path: Path) -> None:
     assert by_pid["hl_prm002"]["effective_tier"] == "shadow"
     assert sum(m["ensemble_share"] for m in summary["models"]) == pytest.approx(1.0, abs=1e-3)
 
-    # Advance 1 hour and confirm per-model live_hours increments cleanly
+    # Advance 1 hour with a newly closed bar and confirm live_hours increments cleanly.
+    _, ctxs, candles, funding = _make_synthetic_live_inputs(hours=241)
     res2 = pap.run_promoted_alpha_pool_paper_tick(
         state_dir=state_dir,
         cfg=cfg,
@@ -553,12 +554,15 @@ def test_quarantined_registry_entries_do_not_consume_max_active_slots(tmp_path: 
     a2 = _write_model_bundle(
         reg_dir, public_id="hl_actv02", name="a2", direction="basis_microstructure", source=PREMIUM_8FEAT_STRATEGY, status="active"
     )
+    waiting = _write_model_bundle(
+        reg_dir, public_id="hl_wait01", name="waiting", direction="basis_microstructure", source=PREMIUM_8FEAT_STRATEGY
+    )
     (reg_dir / "registry.json").write_text(
         json.dumps(
             {
                 "schema": "hl_promoted_alpha_registry_v1",
                 "policy": {"max_active_models": 2},
-                "models": [q1, q2, q3, a1, a2],
+                "models": [q1, q2, q3, a1, a2, waiting],
             }
         ),
         encoding="utf-8",
@@ -571,7 +575,7 @@ def test_quarantined_registry_entries_do_not_consume_max_active_slots(tmp_path: 
         eligible_coins=sorted(candles.keys()),
         now_ms=now_ms,
         registry_dir=reg_dir,
-        state_dir=tmp_path / "state",
+        state_dir=tmp_path / "hl_promoted_alpha_pool_paper",
     )
     assert snap.quarantined_models == 3
     assert snap.active_models == 2
@@ -580,6 +584,13 @@ def test_quarantined_registry_entries_do_not_consume_max_active_slots(tmp_path: 
     assert by_id["hl_actv01"]["active_signal"] is True
     assert by_id["hl_actv02"]["active_signal"] is True
     assert by_id["hl_quar01"]["quarantined"] is True
+    assert by_id["hl_wait01"]["capacity_excluded"] is True
+    assert by_id["hl_wait01"]["active_signal"] is False
+    view = pool.build_promoted_alphas_view(tmp_path, registry_dir=reg_dir)
+    assert view["source"] == "live_pool_summary"
+    assert "registry_pending_tick" not in view["integrity_errors"]
+    assert "evaluation_incomplete" not in view["integrity_errors"]
+    assert len(view["models"]) == 6
 
 
 def test_eval_budget_checkpoints_errors_and_skips_runtime_quarantined(
@@ -644,6 +655,7 @@ def test_eval_budget_checkpoints_errors_and_skips_runtime_quarantined(
     assert tracker1["models"]["hl_slow01"]["consecutive_runtime_errors"] == 1
 
     # Tick 2: bad fails a 2nd time -> hits quarantine_max_runtime_errors == 2 and is checkpointed
+    _, _, candles, funding = _make_synthetic_live_inputs(hours=61)
     snap2 = pool.evaluate_promoted_alpha_pool_snapshot(
         candles,
         funding,
@@ -660,6 +672,7 @@ def test_eval_budget_checkpoints_errors_and_skips_runtime_quarantined(
 
     # Tick 3: bad is ALREADY runtime-quarantined on the same code SHA -> skipped (0s budget!) so good runs cleanly!
     calls.clear()
+    _, _, candles, funding = _make_synthetic_live_inputs(hours=62)
     snap3 = pool.evaluate_promoted_alpha_pool_snapshot(
         candles,
         funding,
@@ -1208,13 +1221,26 @@ def test_autopilot_tiered_graduation_shadow_zero_sandbox_6pct_core_15pct_and_fai
     assert sum(w_cluster[k] for k in ap.XS_MOMENTUM_CLUSTER_SLEEVES) <= 0.10 + 1e-6
 
 
-def test_autopilot_tick_graduation_demotion_scoped_remediation_and_metrics(tmp_path: Path) -> None:
+def test_autopilot_tick_graduation_demotion_scoped_remediation_and_metrics(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """End-to-end Autopilot tick allocates graduated pool, demotes immediately on breach inside cooldown, and emits metrics."""
     from hl_quant import hl_autopilot as ap
 
     rng = np.random.default_rng(99)
-    base_ms = 1_796_000_000_000
     n_ticks = 180
+    now = int(pool.time.time() * 1000)
+    base_ms = now - (n_ticks + 1) * HOUR_MS
+    reg_dir = tmp_path / "registry"
+    monkeypatch.setattr(pool, "DEFAULT_REGISTRY_DIR", reg_dir)
+    registry_rows = [
+        _write_model_bundle(
+            reg_dir, public_id=f"hl_core_{i}", name=f"core_alpha_{i}", direction="funding_shock",
+            source=CLV_8FEAT_STRATEGY + f"\n# {i}", stage_verified="forward_7d_passed",
+        )
+        for i in range(4)
+    ]
+    (reg_dir / "registry.json").write_text(json.dumps({"models": registry_rows}))
 
     # Seed spot_perp_paper + promoted_alpha_pool_paper on disk
     sp_dir = tmp_path / "hl_spot_perp_paper"
@@ -1263,6 +1289,7 @@ def test_autopilot_tick_graduation_demotion_scoped_remediation_and_metrics(tmp_p
     core_models = [
         {
             "public_id": f"hl_core_{i}",
+            "code_sha256": registry_rows[i]["code_sha256"][:12],
             "name": f"core_alpha_{i}",
             "direction": "funding_shock",
             "registry_tier": "shadow",
@@ -1280,7 +1307,7 @@ def test_autopilot_tick_graduation_demotion_scoped_remediation_and_metrics(tmp_p
         json.dumps(
             {
                 "schema": "hl_promoted_alpha_pool_summary_v1",
-                "updated_at_utc": "2026-12-09T22:12:00Z",
+                "updated_at_utc": pool._fmt_iso_utc(now - HOUR_MS),
                 "last_replenished_date_utc": "2026-12-09",
                 "total_models": 4,
                 "active_models": 4,
@@ -1337,7 +1364,7 @@ def test_autopilot_tick_graduation_demotion_scoped_remediation_and_metrics(tmp_p
         json.dumps(
             {
                 "schema": "hl_promoted_alpha_pool_summary_v1",
-                "updated_at_utc": "2026-12-10T00:12:00Z",
+                "updated_at_utc": pool._fmt_iso_utc(now),
                 "last_replenished_date_utc": "2026-12-09",
                 "total_models": 4,
                 "active_models": 0,
@@ -1504,3 +1531,169 @@ def test_shadow_models_isolated_from_capital_when_graduated_and_telemetry_return
     assert view["shadow_isolated_from_capital"] is True
     assert view["capital_eligible_models"] == 2
 
+
+
+def test_pool_checks_are_authoritative_and_fail_closed() -> None:
+    def check(n: int = 4, limit: float = 0.25, **changes: Any) -> dict[str, Any]:
+        doc = {
+            "policy": {"max_single_model_share": limit},
+            "models": [
+                {"active_signal": True, "effective_tier": "sandbox", "ensemble_share": round(1 / n, 4)}
+                for _ in range(n)
+            ],
+        }
+        state = dict(
+            equity_usd=50_100, starting_capital_usd=50_000, net_btc_beta=0.1, positions_count=10,
+            sleeve_obs_count=80, sleeve_live_hours=80, sleeve_sharpe=1.5, trailing_dd_pct=1.0,
+        )
+        return pool.evaluate_promoted_pool_graduation(doc, {**state, **changes})
+
+    assert check()["stage"] == "sandbox"
+    assert check(6, 1 / 6)["stage"] == "sandbox"  # Legacy 0.1667 persisted for every share.
+    assert check(6, 0.1666)["stage"] == "shadow"  # One serialized increment above the cap.
+    assert check(4, 0.2499)["stage"] == "shadow"
+    for gate, result in [
+        ("concentration", check(3)),
+        ("equity", check(epoch_start_equity_usd=50_200)),
+        ("clean_obs", check(sleeve_obs_count=None)),
+        ("btc_beta", check(net_btc_beta=None)),
+        ("positions", check(positions_count=0)),
+        ("drawdown", check(trailing_dd_pct=4.0)),
+        ("drawdown", check(trailing_dd_pct=None)),
+    ]:
+        assert result["stage"] == "shadow"
+        assert result["cap_weight"] == 0
+        checks = result["gate_results"]
+        assert not checks[gate]
+        assert result["progress_pct"] == round(100 * sum(checks.values()) / len(checks), 1) < 99
+
+
+def test_market_gap_keeps_prior_tracker_and_blocks_reused_proof(tmp_path: Path) -> None:
+    reg_dir = tmp_path / "reg"
+    model = _write_model_bundle(
+        reg_dir, public_id="hl_test", name="test", direction="funding_shock", source=CLV_8FEAT_STRATEGY, tier="core"
+    )
+    retired = _write_model_bundle(
+        reg_dir, public_id="hl_old", name="old", direction="funding_shock",
+        source=PREMIUM_8FEAT_STRATEGY, status="retired",
+    )
+    model["metrics"]["fwd_1d_return"] = -0.0125
+    (reg_dir / "registry.json").write_text(json.dumps({"models": [model, retired]}))
+    state = tmp_path / "hl_promoted_alpha_pool_paper"
+    state.mkdir()
+    now, _, c, f = _make_synthetic_live_inputs(hours=60)
+    previous = {"code_sha256": model["code_sha256"], "last_weights": {"BTC": 0.2}, "live_hours": 15.0}
+    path = state / "model_tracker.json"
+    path.write_text(json.dumps({"models": {"hl_test": previous}}))
+    snap = pool.evaluate_promoted_alpha_pool_snapshot(
+        c, f, eligible_coins=list(c)[:6], now_ms=now, registry_dir=reg_dir, state_dir=state, min_assets=8,
+    )
+    assert snap.weights == {}
+    assert snap.model_summaries[0]["deferred_reason"] == "market"
+    assert snap.model_summaries[0]["effective_tier"] == "shadow"
+    assert json.loads(path.read_text())["models"]["hl_test"] == previous
+    view = pool.build_promoted_alphas_view(tmp_path, registry_dir=reg_dir)
+    assert len(view["models"]) == view["total_models"] == 2
+    assert view["models"][-1]["status"] == "retired"
+    assert view["models"][-1]["forward_1d_return_pct"] is None
+    assert view["models"][0]["forward_1d_return_pct"] == -1.25
+    assert "evaluation_incomplete" in view["integrity_errors"]
+    assert "pool_ticks_stale" in view["integrity_errors"]
+    assert not view["graduation"]["gate_results"]["integrity"]
+    stale = pool.evaluate_promoted_alpha_pool_snapshot(
+        c, f, eligible_coins=list(c), now_ms=now + HOUR_MS, registry_dir=reg_dir, state_dir=state,
+    )
+    assert stale.model_summaries[0]["deferred_reason"] == "market"
+    assert json.loads(path.read_text())["models"]["hl_test"] == previous
+    # Replacing the source without moving the timestamp must not inherit the previous live proof.
+    model = _write_model_bundle(
+        reg_dir, public_id="hl_test", name="test", direction="funding_shock", source=CLV_8FEAT_STRATEGY + "\n# v2"
+    )
+    (reg_dir / "registry.json").write_text(json.dumps({"models": [model, retired]}))
+    pending = pool.build_promoted_alphas_view(tmp_path, registry_dir=reg_dir)
+    assert "registry_pending_tick" in pending["integrity_errors"]
+    assert pending["models"][0]["live_hours"] == 0.0
+
+
+def test_parallel_sandbox_preserves_order_and_limits_fanout(monkeypatch: pytest.MonkeyPatch) -> None:
+    import threading
+
+    now, _, c, f = _make_synthetic_live_inputs(hours=60)
+    market = pool.build_live_8feat_wide_market(c, f, eligible_coins=list(c), now_ms=now)
+    assert market is not None
+    entries = [m for m in pool.load_promoted_alpha_registry().models if m.status == "active"][:4]
+    barrier = threading.Barrier(2, timeout=3)
+    threads = set()
+
+    def run(source: str, market: Any, **kwargs: Any) -> Any:
+        threads.add(threading.get_ident())
+        barrier.wait()
+        df = market.hl_close.copy()
+        df.iloc[-1, :] = 0
+        idx = next(i for i, entry in enumerate(entries) if entry.source == source)
+        df.iloc[-1, idx] = 1
+        return df, "hl_single_venue"
+
+    monkeypatch.setattr(ss, "run_strategy_on_wide_market", run)
+    results = list(pool.evaluate_signals(
+        entries, market, {coin: 1.0 for coin in c}, min_assets=8, timeout=10, budget=60,
+    ))
+    assert len(threads) == 2
+    assert [max(r.weights, key=r.weights.__getitem__) for r in results] == list(market.coins[:4])
+    assert all(abs(sum(r.weights.values())) < 1e-9 for r in results)
+
+
+def test_pool_epoch_equity_is_shared_and_cannot_be_cleared(tmp_path: Path) -> None:
+    from hl_quant.autopilot.caps import _evaluate_promoted_pool_for_autopilot
+    from hl_quant.autopilot.config import AutopilotConfig
+
+    (tmp_path / "state.json").write_text(json.dumps({"config_hash": "current"}))
+    path = tmp_path / "ticks.parquet"
+    pd.DataFrame({
+        "tick_ms": np.arange(11) * HOUR_MS,
+        "config_hash": ["old"] * 6 + ["current"] * 5,
+        "equity_usd": [50_000] * 6 + [52_000, 52_100, 51_500, 51_600, 51_000],
+    }).to_parquet(path)
+    metrics = pool._read_sleeve_tick_metrics(path)
+    assert metrics["epoch_start_equity_usd"] == 52_000
+    metrics.update(clean_live_hours=180, obs_count=180, sharpe=1.5)
+    summary = {
+        "models": [{"active_signal": True, "effective_tier": "core"} for _ in range(4)],
+        "graduation": {"epoch_start_equity_usd": None},
+    }
+    state = {"starting_capital_usd": 50_000, "equity_usd": 51_000, "net_btc_beta": 0.0, "positions_count": 6}
+    decision = pool.evaluate_promoted_pool_graduation(summary, state, tick_metrics=metrics)
+    assert decision["blocking_reasons"] == ["equity_not_above_epoch_start"]
+    info = {**state, "pool_summary": summary, "pool_tick_metrics": metrics, "epoch_start_equity_usd": 52_000}
+    metrics["epoch_start_equity_usd"] = None
+    result = _evaluate_promoted_pool_for_autopilot(info, AutopilotConfig())
+    assert result["stage"] == "shadow"
+    assert result["blocking_reasons"] == ["equity_not_above_epoch_start"]
+    info.update(equity_usd=53_000, pool_state_evidence={"net_btc_beta": None})
+    assert "btc_beta_unavailable" in _evaluate_promoted_pool_for_autopilot(info, AutopilotConfig())["blocking_reasons"]
+
+
+@pytest.mark.parametrize("quarantine", [True, False])
+def test_pool_data_gap_cannot_suppress_quarantine_exit(tmp_path: Path, quarantine: bool) -> None:
+    from hl_quant.hl_xsec_alpha_paper import compute_xsec_target_weights
+
+    reg_dir = tmp_path / "reg"
+    active = _write_model_bundle(
+        reg_dir, public_id="hl_active", name="active", direction="funding_shock", source=CLV_8FEAT_STRATEGY,
+    )
+    models = [active]
+    if quarantine:
+        models.append(_write_model_bundle(
+            reg_dir, public_id="hl_bad", name="bad", direction="funding_shock",
+            source=PREMIUM_8FEAT_STRATEGY, status="quarantined",
+        ))
+    (reg_dir / "registry.json").write_text(json.dumps({"models": models}))
+    now, ctx, c, f = _make_synthetic_live_inputs(hours=240)
+    weights, meta = compute_xsec_target_weights(
+        live_ctxs=ctx, candles_by_coin=c, funding_by_coin=f, now_ms=now + HOUR_MS,
+        cfg=pap.default_promoted_alpha_pool_config(registry_dir=str(reg_dir)),
+        prev_weights={"ETH": 0.5, "SOL": -0.5}, state_dir=tmp_path / "state",
+    )
+    assert not weights
+    assert meta["intentional_flatten"] is quarantine
+    assert meta["promoted_pool_quarantined_models"] == int(quarantine)

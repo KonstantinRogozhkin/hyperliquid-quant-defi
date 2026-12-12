@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import pipelineSrc from "../components/StrategyPipelineWorkspace.tsx?raw";
 import appSrc from "../App.tsx?raw";
 import commandPaletteSrc from "../components/CommandPalette.tsx?raw";
 import homeSrc from "../components/HomeWorkspace.tsx?raw";
@@ -17,13 +18,22 @@ function topLevelOverviewKeys(src: string): Set<string> {
 }
 
 describe("dataScope", () => {
-  it("scopes only Home to the ?include= subset", () => {
+  it("scopes Home to the ?include= subset", () => {
     expect(overviewScopeFor("home")).toBe("home");
     for (const ws of ["portfolio", "radar", "analytics", "system", "wallet"] as WorkspaceId[]) {
       expect(overviewScopeFor(ws)).toBe("full");
     }
     expect(overviewUrl("full")).toBe("/api/v1/overview");
     expect(overviewUrl("home")).toBe(`/api/v1/overview?include=${HOME_OVERVIEW_INCLUDE.join(",")}`);
+  });
+
+  it("covers the pipeline and shared shell without unrelated strategy snapshots", () => {
+    const fields = overviewUrl(overviewScopeFor("pipeline")).split("?include=")[1].split(",");
+    const allowed = new Set([...fields, ...ALWAYS_INCLUDED]);
+    for (const src of [appSrc, pipelineSrc, commandPaletteSrc, notificationSrc]) {
+      expect([...topLevelOverviewKeys(src)].filter((key) => !allowed.has(key))).toEqual([]);
+    }
+    expect(allowed.has("spot_perp_paper")).toBe(false);
   });
 
   it("fetches analytics only for workspaces that render it", () => {

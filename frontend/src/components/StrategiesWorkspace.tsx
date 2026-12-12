@@ -745,7 +745,7 @@ export function StrategiesWorkspace({
                       return (
                         <span className={`badge ${badgeCls}`} data-testid="promoted-pool-graduation-badge">
                           {t("Autopilot", "Автопилот")}: {stageLabel} ({capTxt}
-                          {liveAp !== null && liveAp >= 0.05 ? ` · ${t("now", "сейчас")} ${fx(liveAp, 1, "%")}` : ""})
+                          {liveAp !== null ? ` · ${t("now", "сейчас")} ${fx(liveAp, 1, "%")}` : ""})
                         </span>
                       );
                     })()}
@@ -802,6 +802,9 @@ export function StrategiesWorkspace({
                         {fx(coreReq?.min_hours ?? 168, 0, hSuffix)}+, {t("up to", "до")}{" "}
                         {fx(coreReq?.cap_weight_pct ?? 15, 0, "%")})
                       </span>
+                      {pool.fund_policy_blocked && (
+                        <span>{t("Risk policy excludes this pool", "Политика риска исключает пул")}</span>
+                      )}
                       {nextLabel && (
                         <span>
                           {t("Next", "Далее")} {nextLabel}: {fx(g.sleeve_live_hours, 0, hSuffix)}/{fx(targetH, 0, hSuffix)} ·{" "}
@@ -838,7 +841,11 @@ export function StrategiesWorkspace({
                           </td>
                           <td className="mono">{m.direction}</td>
                           <td>
-                            {m.quarantined ? (
+                            {m.status === "retired" ? (
+                              <span className="badge">{t("Retired", "Снята")}</span>
+                            ) : m.capacity_excluded ? (
+                              <span className="badge">{t("Waiting for a slot", "Ждёт места")}</span>
+                            ) : m.quarantined ? (
                               <span className="badge badge-warn" title={m.quarantine_reason ?? undefined}>
                                 {t("Quarantined", "Карантин")}
                               </span>

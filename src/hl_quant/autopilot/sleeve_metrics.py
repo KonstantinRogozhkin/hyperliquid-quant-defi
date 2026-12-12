@@ -784,8 +784,11 @@ def collect_desk_sleeve_metrics(
                     build_promoted_alphas_view,
                 )
 
-                pool_view = build_promoted_alphas_view(data_root)
                 pap_tm = _read_sleeve_tick_metrics(pap_ticks_path)
+                pool_view = build_promoted_alphas_view(data_root, tick_metrics=pap_tm)
+                out[xs_name]["pool_state_evidence"] = {
+                    key: s_doc.get(key) for key in ("net_btc_beta", "starting_capital_usd", "equity_usd")
+                }
                 out[xs_name]["pool_summary"] = pool_view
                 out[xs_name]["pool_tick_metrics"] = pap_tm
                 out[xs_name]["sleeve_live_hours"] = pap_tm.get("clean_live_hours", 0.0)
@@ -987,7 +990,11 @@ def collect_desk_sleeve_metrics(
         s_doc = _state_docs_by_sleeve.get(s_name)
         state_dd = as_float(s_doc.get("trailing_dd_pct"), 0.0) if isinstance(s_doc, dict) else 0.0
         out[s_name]["trailing_dd_pct"] = max(as_float(out[s_name].get("trailing_dd_pct"), 0.0), tick_dd, state_dd)
-        epoch_eq = _read_sleeve_epoch_start_equity_usd(t_path)
+        epoch_eq = (
+            out[s_name]["pool_tick_metrics"].get("epoch_start_equity_usd")
+            if s_name == "promoted_alpha_pool_paper" and "pool_tick_metrics" in out[s_name]
+            else _read_sleeve_epoch_start_equity_usd(t_path)
+        )
         if epoch_eq is not None and epoch_eq > 0.0:
             out[s_name]["epoch_start_equity_usd"] = round(epoch_eq, 4)
         if isinstance(s_doc, dict):

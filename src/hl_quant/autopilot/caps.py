@@ -177,6 +177,11 @@ def _evaluate_promoted_pool_for_autopilot(
     s_info = info if isinstance(info, dict) else {}
     p_summary = s_info.get("pool_summary") if isinstance(s_info.get("pool_summary"), dict) else None
     t_metrics = s_info.get("pool_tick_metrics") if isinstance(s_info.get("pool_tick_metrics"), dict) else None
+    # Generic portfolio metrics use display defaults for missing values. Never use those
+    # to authorize admission. Retain the independently computed epoch baseline and DD.
+    evidence = s_info.get("pool_state_evidence")
+    if isinstance(evidence, dict):
+        s_info = {**s_info, **evidence}
     return evaluate_promoted_pool_graduation(
         p_summary,
         s_info,

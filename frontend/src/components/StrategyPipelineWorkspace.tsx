@@ -1,9 +1,10 @@
 import { useMemo, useState } from "react";
 import { fmtBeta, fmtInt, fmtPct, fmtUsd, fx, num, signCls } from "../helpers";
+import { buildReadinessRows } from "../pipelineReadiness";
+import { FundGoal } from "./FundPace";
 import { useLang } from "../i18n";
 import type {
   OverviewPayload,
-  PromotedAlphaPoolGraduation,
   PromotedAlphaPoolModel,
   WorkspaceId,
 } from "../types";
@@ -18,7 +19,7 @@ type PipelineStageId =
   | "core"
   | "safety";
 
-type TierFilter = "all" | "shadow" | "sandbox" | "core" | "quarantined";
+type TierFilter = "all" | "shadow" | "sandbox" | "core" | "quarantined" | "retired" | "waiting";
 
 interface StageGateItem {
   labelEn: string;
@@ -46,18 +47,8 @@ interface StageSpec {
   gates: StageGateItem[];
 }
 
-interface ReadinessRow {
-  id: string;
-  labelEn: string;
-  labelRu: string;
-  currentText: string;
-  targetText: string;
-  progressPct: number;
-  passed: boolean;
-  code?: string;
-}
-
 const DIRECTION_LABELS: Record<string, { en: string; ru: string }> = {
+  basis_microstructure: { en: "Basis Microstructure", ru: "Микроструктура базиса" },
   residual_momentum: { en: "Residual Momentum", ru: "Остаточный импульс" },
   xs_reversal: { en: "Price Reversal", ru: "Возврат цены" },
   funding_shock: { en: "Funding Shock", ru: "Шок фандинга" },
@@ -94,130 +85,14 @@ function oosStageShort(stageVerified: string, lang: "en" | "ru"): string {
   return stageVerified || "—";
 }
 
-function tierBadgeLabel(tier: string, quarantined: boolean, lang: "en" | "ru"): string {
+function modelStatus(model: PromotedAlphaPoolModel, lang: "en" | "ru"): string {
+  if (model.status === "retired") return lang === "ru" ? "Снята" : "Retired";
+  if (model.capacity_excluded) return lang === "ru" ? "Ждёт места" : "Waiting for a slot";
+  const { effective_tier: tier, quarantined } = model;
   if (quarantined) return lang === "ru" ? "Карантин" : "Quarantine";
   if (tier === "core") return "Core";
   if (tier === "sandbox") return "Sandbox";
   return "Shadow";
-}
-
-function clampPct(v: number): number {
-  if (!Number.isFinite(v)) return 0;
-  return Math.max(0, Math.min(100, v));
-}
-
-function buildReadinessRows(
-  grad: PromotedAlphaPoolGraduation | null | undefined,
-  lang: "en" | "ru",
-): ReadinessRow[] {
-  const hUnit = lang === "ru" ? "ч" : "h";
-  const stage = grad?.stage ?? "shadow";
-  const targetingCore = stage === "sandbox" || stage === "core";
-  const req = targetingCore ? grad?.core_thresholds : grad?.sandbox_thresholds;
-  const minHours = req?.min_hours ?? (targetingCore ? 168 : 48);
-  const minModels = req?.min_models ?? (targetingCore ? 3 : 2);
-  const minActive = req?.min_active_models ?? 3;
-  const minSharpe = req?.min_sharpe ?? (targetingCore ? 1.0 : 0.5);
-  const maxDd = req?.max_dd_pct ?? (targetingCore ? 3.5 : 4.0);
-  const maxBeta = req?.max_abs_btc_beta ?? (targetingCore ? 0.15 : 0.2);
-
-  const blockers = new Set(grad?.blocking_reasons ?? []);
-  const hasBlockerPrefix = (prefix: string) =>
-    Array.from(blockers).some((b) => b === prefix || b.startsWith(`${prefix}:`));
-
-  const liveH = num(grad?.sleeve_live_hours) ?? 0;
-  const tierReady = targetingCore
-    ? (grad?.core_active_models ?? 0)
-    : (grad?.sandbox_or_core_active_models ?? 0);
-  const activeCount = grad?.active_models ?? 0;
-  const eq = num(grad?.equity_usd);
-  const startEq = num(grad?.starting_capital_usd) ?? 50_000;
-  const sharpe = num(grad?.sleeve_sharpe);
-  const dd = num(grad?.trailing_dd_pct);
-  const beta = num(grad?.net_btc_beta);
-
-  const equityPassed = !hasBlockerPrefix("equity_not_above_start") && eq !== null && eq > startEq;
-  const hoursPassed = !hasBlockerPrefix("live_hours") && !hasBlockerPrefix("clean_obs") && liveH >= minHours;
-  const tierModelsPassed =
-    !hasBlockerPrefix("sandbox_models") && !hasBlockerPrefix("core_models") && tierReady >= minModels;
-  const activePassed = !hasBlockerPrefix("active_models") && activeCount >= minActive;
-  const sharpePassed =
-    !hasBlockerPrefix("sharpe_unavailable") && !hasBlockerPrefix("sharpe") && sharpe !== null && sharpe >= minSharpe;
-  const ddPassed = !hasBlockerPrefix("trailing_dd") && (dd === null || dd <= maxDd);
-  const betaPassed = !hasBlockerPrefix("btc_beta") && (beta === null || Math.abs(beta) <= maxBeta);
-
-  return [
-    {
-      id: "live_hours",
-      labelEn: targetingCore ? "Live track record (7 days)" : "Live track record (48 hours)",
-      labelRu: targetingCore ? "Время живой проверки (7 дней)" : "Время живой проверки (48 часов)",
-      currentText: fx(liveH, 0, hUnit),
-      targetText: `${fx(minHours, 0, hUnit)}`,
-      progressPct: clampPct((liveH / Math.max(1, minHours)) * 100),
-      passed: hoursPassed,
-      code: Array.from(blockers).find((b) => b.startsWith("live_hours") || b.startsWith("clean_obs")),
-    },
-    {
-      id: "tier_models",
-      labelEn: targetingCore ? "Proven models (168h+)" : "Proven models (48h+)",
-      labelRu: targetingCore ? "Модели, прошедшие 168ч" : "Модели, прошедшие 48ч",
-      currentText: `${fmtInt(tierReady)}`,
-      targetText: `${fmtInt(minModels)}`,
-      progressPct: clampPct((tierReady / Math.max(1, minModels)) * 100),
-      passed: tierModelsPassed,
-      code: Array.from(blockers).find((b) => b.startsWith("sandbox_models") || b.startsWith("core_models")),
-    },
-    {
-      id: "active_models",
-      labelEn: "Independent active models",
-      labelRu: "Активных независимых моделей",
-      currentText: `${fmtInt(activeCount)}`,
-      targetText: `${fmtInt(minActive)}`,
-      progressPct: clampPct((activeCount / Math.max(1, minActive)) * 100),
-      passed: activePassed,
-      code: Array.from(blockers).find((b) => b.startsWith("active_models")),
-    },
-    {
-      id: "equity",
-      labelEn: "Paper account in profit",
-      labelRu: "Бумажный счёт в плюсе",
-      currentText: eq !== null ? fmtUsd(eq) : "—",
-      targetText: `>${fmtUsd(startEq)}`,
-      progressPct: eq !== null && startEq > 0 ? clampPct((eq / startEq) * 100) : 0,
-      passed: equityPassed,
-      code: hasBlockerPrefix("equity_not_above_start") ? "equity_not_above_start" : undefined,
-    },
-    {
-      id: "sharpe",
-      labelEn: "Return stability (Sharpe)",
-      labelRu: "Стабильность дохода (Sharpe)",
-      currentText: sharpe !== null ? fx(sharpe, 2) : lang === "ru" ? "копится" : "accumulating",
-      targetText: `≥${fx(minSharpe, 1)}`,
-      progressPct: sharpe !== null ? clampPct((sharpe / Math.max(0.1, minSharpe)) * 100) : 0,
-      passed: sharpePassed,
-      code: Array.from(blockers).find((b) => b.startsWith("sharpe")),
-    },
-    {
-      id: "drawdown",
-      labelEn: "Drawdown within limit",
-      labelRu: "Просадка в норме",
-      currentText: dd !== null ? fmtPct(-Math.abs(dd), 2) : "0%",
-      targetText: `≤${fx(maxDd, 1, "%")}`,
-      progressPct: dd !== null ? clampPct(100 - (dd / Math.max(0.1, maxDd)) * 100) : 100,
-      passed: ddPassed,
-      code: Array.from(blockers).find((b) => b.startsWith("trailing_dd")),
-    },
-    {
-      id: "btc_beta",
-      labelEn: "Market neutrality to BTC",
-      labelRu: "Независимость от курса BTC",
-      currentText: fmtBeta(beta),
-      targetText: `≤${fx(maxBeta, 2)}`,
-      progressPct: beta !== null ? clampPct(100 - (Math.abs(beta) / Math.max(0.01, maxBeta)) * 100) : 100,
-      passed: betaPassed,
-      code: Array.from(blockers).find((b) => b.startsWith("btc_beta")),
-    },
-  ];
 }
 
 export function StrategyPipelineWorkspace({
@@ -234,6 +109,9 @@ export function StrategyPipelineWorkspace({
   const poolSleeve = data?.promoted_alpha_pool_paper ?? null;
   const grad = pool?.graduation ?? null;
   const models = pool?.models ?? [];
+  const fund = data?.payback?.strategies?.find((row) => row.strategy_id === "autopilot");
+  const capacity = pool?.policy?.max_active_models ?? 25;
+  const risk = pool?.policy;
 
   const currentStageId: PipelineStageId =
     grad?.stage === "core" ? "core" : grad?.stage === "sandbox" ? "sandbox" : "shadow";
@@ -248,18 +126,28 @@ export function StrategyPipelineWorkspace({
   const [showPassportTech, setShowPassportTech] = useState<boolean>(false);
 
   const counts = useMemo(() => {
+    let waiting = 0;
+    let retired = 0;
     let shadow = 0;
     let sandbox = 0;
     let core = 0;
     let quarantined = 0;
     let activeSignals = 0;
+    let firstDayMeasured = 0;
+    let firstDayLosses = 0;
     let oos1d = 0;
     let oos7d = 0;
     let oos14d = 0;
     const dirs = new Set<string>();
 
     for (const m of models) {
-      if (m.quarantined) {
+      if (m.status === "retired") {
+        retired += 1;
+        continue;
+      }
+      if (m.capacity_excluded) {
+        waiting += 1;
+      } else if (m.quarantined) {
         quarantined += 1;
       } else if (m.effective_tier === "core") {
         core += 1;
@@ -268,7 +156,14 @@ export function StrategyPipelineWorkspace({
       } else {
         shadow += 1;
       }
-      if (m.active_signal) activeSignals += 1;
+      if (m.active_signal) {
+        activeSignals += 1;
+        const day = num(m.forward_1d_return_pct);
+        if (day != null) {
+          firstDayMeasured += 1;
+          if (day < 0) firstDayLosses += 1;
+        }
+      }
       const rank = oosStageRank(m.stage_verified);
       if (rank >= 1) oos1d += 1;
       if (rank >= 2) oos7d += 1;
@@ -277,8 +172,12 @@ export function StrategyPipelineWorkspace({
     }
 
     return {
+      waiting,
+      retired: pool?.retired_models ?? retired,
       total: pool?.total_models ?? models.length,
       active: pool?.active_models ?? activeSignals,
+      firstDayMeasured,
+      firstDayLosses,
       shadow,
       sandbox,
       core,
@@ -305,7 +204,8 @@ export function StrategyPipelineWorkspace({
   );
 
   const stages = useMemo<StageSpec[]>(() => {
-    const integrityOk = (pool?.integrity_errors?.length ?? 0) === 0;
+    const integrityOk = pool != null && (pool.integrity_errors?.length ?? 0) === 0;
+    const occupied = counts.shadow + counts.sandbox + counts.core;
     return [
       {
         id: "discovery",
@@ -314,7 +214,7 @@ export function StrategyPipelineWorkspace({
         tone: "indigo",
         titleEn: "Idea Generation",
         titleRu: "Поиск идей",
-        statusText: t(`${counts.directionsCount || 6} families`, `${counts.directionsCount || 6} направлений`),
+        statusText: t(`${counts.directionsCount} families`, `${counts.directionsCount} направлений`),
         summaryEn:
           "Autonomous search generates market-neutral long/short ideas on Hyperliquid hourly data without looking ahead.",
         summaryRu:
@@ -325,11 +225,11 @@ export function StrategyPipelineWorkspace({
         failOutcomeRu: "Слабые идеи отбрасываются сразу.",
         gates: [
           {
-            labelEn: "6 Independent Directions",
-            labelRu: "6 независимых направлений",
-            ruleEn: "Momentum, reversal, funding, open interest, intraday flow, volatility",
-            ruleRu: "Импульс, возврат, фандинг, баланс позиций, дневной поток, волатильность",
-            liveValue: `${fmtInt(counts.directionsCount || 6)} / 6`,
+            labelEn: "Model families in the pool",
+            labelRu: "Направления в пуле",
+            ruleEn: "The research queue is tracked separately in ResearchLAB Compute.",
+            ruleRu: "Очередь поиска отслеживается отдельно в ResearchLAB Compute.",
+            liveValue: fmtInt(counts.directionsCount),
             state: "spec",
           },
           {
@@ -337,7 +237,7 @@ export function StrategyPipelineWorkspace({
             labelRu: "Нейтральная корзина",
             ruleEn: "Balanced long/short exposure · ≤12% per coin",
             ruleRu: "Сбалансированный лонг и шорт · не более 12% на монету",
-            state: "pass",
+            state: "spec",
           },
         ],
       },
@@ -386,8 +286,8 @@ export function StrategyPipelineWorkspace({
           "After code freeze, the strategy is judged only on genuinely new future market hours: 1 day, then 7 days, then 14 days.",
         summaryRu:
           "Код модели замораживается, и она сдаёт экзамен на реальных новых данных рынка: через 1 день, 7 дней и 14 дней.",
-        passOutcomeEn: "1-day pass admits model to Shadow (0% capital); 7d and 14d confirm durability.",
-        passOutcomeRu: "После 1 дня модель попадает в Shadow (0% денег); 7 и 14 дней подтверждают устойчивость.",
+        passOutcomeEn: "After the one-day check, admission depends on the next sync and available slots.",
+        passOutcomeRu: "После суточной проверки для входа в Shadow нужны синхронизация и свободное место.",
         failOutcomeEn: "Model is automatically retired on the next daily sync.",
         failOutcomeRu: "Модель автоматически списывается при следующем обновлении.",
         gates: [
@@ -443,12 +343,12 @@ export function StrategyPipelineWorkspace({
             state: integrityOk ? "pass" : "warn",
           },
           {
-            labelEn: "Pool Limit 25 (Leaders Protected)",
-            labelRu: "Лимит 25 моделей",
+            labelEn: "Active slots",
+            labelRu: "Занято мест в пуле",
             ruleEn: "Quarantined models evicted first; live leaders protected",
             ruleRu: "Слабые модели уходят первыми, рабочие лидеры защищены",
-            liveValue: `${fmtInt(counts.total)} / 25`,
-            state: "pass",
+            liveValue: `${fmtInt(occupied)} / ${fmtInt(capacity)}`,
+            state: occupied <= capacity ? "pass" : "warn",
           },
         ],
       },
@@ -461,13 +361,13 @@ export function StrategyPipelineWorkspace({
         titleRu: "Shadow · 0%",
         statusText: `${fmtInt(counts.shadow)} ${t("models", "моделей")}`,
         summaryEn:
-          "0% of fund money is used. Every hour models trade on a paper account to prove 48 hours of real profit risk-free.",
+          "Models run hourly on a paper account. The fund has no allocation to the pool during Shadow.",
         summaryRu:
-          "Реальные деньги фонда не задействованы (0%). Модели торгуют на бумажном счёте и копят 48 часов живой прибыли.",
-        passOutcomeEn: `48h+ live profit across ≥${fmtInt(sbReq?.min_models ?? 2)} models unlocks Sandbox (up to ${fx(sbCap, 0, "%")}).`,
-        passOutcomeRu: `После ${fx(sbHours, 0, hSuffix)} стабильной прибыли минимум у ${fmtInt(sbReq?.min_models ?? 2)} моделей открывается Sandbox (до ${fx(sbCap, 0, "%")}).`,
-        failOutcomeEn: "Capital stays at 0%; losing models move to Quarantine.",
-        failOutcomeRu: "Капитал фонда остаётся на 0%, убыточные модели уходят в карантин.",
+          "Модели каждый час проходят проверку на бумажном счёте. В режиме Shadow доля пула в демофонде равна нулю.",
+        passOutcomeEn: "Sandbox requires all pool checks to pass.",
+        passOutcomeRu: "Для перехода в Sandbox нужны все проверки пула.",
+        failOutcomeEn: "The pool stays in Shadow.",
+        failOutcomeRu: "Пул остаётся в Shadow.",
         gates: [
           {
             labelEn: "Zero Fund Risk",
@@ -495,12 +395,12 @@ export function StrategyPipelineWorkspace({
         titleEn: "Sandbox Stage",
         titleRu: `Sandbox · до ${fx(sbCap, 0, "%")}`,
         statusText: `${fmtInt(counts.sandbox)} ${t("models", "моделей")}`,
-        summaryEn: `Starter real allocation up to ${fx(sbCap, 0, "%")} of the fund for models that proved 48+ hours of live profit. New unverified models stay isolated at 0%.`,
-        summaryRu: `Ограниченный стартовый допуск до ${fx(sbCap, 0, "%")} фонда только для моделей, доказавших прибыль за 48+ часов. Новички остаются на 0%.`,
-        passOutcomeEn: `7 full days (168h) of clean live performance unlocks Core (up to ${fx(coreCap, 0, "%")}).`,
-        passOutcomeRu: `Неделя (${fx(coreHours, 0, hSuffix)}) стабильной работы открывает полный допуск Core (до ${fx(coreCap, 0, "%")}).`,
-        failOutcomeEn: "Any breach immediately resets capital limit back to 0%.",
-        failOutcomeRu: "При превышении просадки лимит сразу сбрасывается обратно в 0%.",
+        summaryEn: `The model limit is ${fx(sbCap, 0, "%")} of the demo fund. Its risk policy may keep allocation at zero.`,
+        summaryRu: `Лимит этапа составляет ${fx(sbCap, 0, "%")} демофонда. Политика риска может оставить долю нулевой.`,
+        passOutcomeEn: "Core requires all additional checks to pass.",
+        passOutcomeRu: "Для Core нужно пройти все дополнительные проверки.",
+        failOutcomeEn: "The limit returns to zero on a failed Sandbox check.",
+        failOutcomeRu: "При нарушении условия Sandbox лимит возвращается к нулю.",
         gates: [
           {
             labelEn: "Proven Models (48h+)",
@@ -513,9 +413,9 @@ export function StrategyPipelineWorkspace({
           {
             labelEn: "Drawdown Limit",
             labelRu: "Лимит просадки пула",
-            ruleEn: `Drawdown ≤${fx(sbReq?.max_dd_pct ?? 4, 1, "%")} · positive equity`,
-            ruleRu: `Просадка не более ${fx(sbReq?.max_dd_pct ?? 4, 1, "%")} и общий плюс`,
-            liveValue: fmtPct(-(num(grad?.trailing_dd_pct) ?? 0), 2),
+            ruleEn: `Drawdown <${fx(sbReq?.max_dd_pct ?? 4, 1, "%")} · positive equity`,
+            ruleRu: `Просадка ниже ${fx(sbReq?.max_dd_pct ?? 4, 1, "%")} и общий плюс`,
+            liveValue: grad?.trailing_dd_pct == null ? "—" : fmtPct(-grad.trailing_dd_pct, 2),
             state: (grad?.stage ?? "shadow") !== "shadow" ? "pass" : "pending",
           },
         ],
@@ -528,12 +428,12 @@ export function StrategyPipelineWorkspace({
         titleEn: "Core Production",
         titleRu: `Core · до ${fx(coreCap, 0, "%")}`,
         statusText: `${fmtInt(counts.core)} ${t("models", "моделей")}`,
-        summaryEn: `Full production status (up to ${fx(coreCap, 0, "%")} of the fund) after a full week (168h) of profitable, low-drawdown live trading across 3+ models.`,
-        summaryRu: `Полный рабочий режим (до ${fx(coreCap, 0, "%")} фонда) после целой недели (${fx(coreHours, 0, hSuffix)}) стабильной прибыли минимум на 3 моделях.`,
-        passOutcomeEn: `Works inside Autopilot up to ${fx(coreCap, 0, "%")} under hourly risk guard.`,
-        passOutcomeRu: `Работает в Автопилот-фонде с долей до ${fx(coreCap, 0, "%")} под часовым контролем риска.`,
-        failOutcomeEn: `Drawdown >${fx(coreReq?.max_dd_pct ?? 3.5, 1, "%")} steps limit down to ${fx(sbCap, 0, "%")} or 0%.`,
-        failOutcomeRu: `При просадке выше ${fx(coreReq?.max_dd_pct ?? 3.5, 1, "%")} лимит автоматически снижается до ${fx(sbCap, 0, "%")} или 0%.`,
+        summaryEn: `The Core limit is ${fx(coreCap, 0, "%")} of the demo fund, subject to its risk policy.`,
+        summaryRu: `Лимит Core составляет ${fx(coreCap, 0, "%")} демофонда с учётом ограничений по риску.`,
+        passOutcomeEn: "The pool keeps its research tier while all checks pass.",
+        passOutcomeRu: "Пул сохраняет уровень при выполнении всех условий.",
+        failOutcomeEn: "The next evaluation can lower the limit.",
+        failOutcomeRu: "Следующая проверка может снизить лимит.",
         gates: [
           {
             labelEn: "Core Models (168h+)",
@@ -555,35 +455,37 @@ export function StrategyPipelineWorkspace({
         statusText:
           counts.quarantined > 0
             ? `${fmtInt(counts.quarantined)} ${t("quarantined", "в карантине")}`
-            : t("All clean", "Всё в норме"),
+            : t("None quarantined", "Нет моделей в карантине"),
         summaryEn:
-          "Every hour each model is checked automatically: if a model loses >6% or starts following BTC, its weight drops to 0% immediately.",
+          "The hourly check uses drawdown, BTC correlation, Sharpe and consecutive execution errors.",
         summaryRu:
-          "Каждый час система проверяет все модели: если стратегия проседает на 6% или начинает зависеть от курса BTC, она мгновенно отключается (0%).",
+          "Часовая проверка учитывает просадку, корреляцию с BTC, Sharpe и повторные ошибки расчёта.",
         passOutcomeEn: "Healthy models keep running.",
-        passOutcomeRu: "Здоровые модели спокойно продолжают работу.",
-        failOutcomeEn: "Broken model is set to 0% and replaced on the next daily update.",
-        failOutcomeRu: "Сломавшаяся модель обнуляется и заменяется новой при следующем обновлении.",
+        passOutcomeRu: "Модели в пределах лимитов продолжают работу.",
+        failOutcomeEn: "Quarantined models receive zero weight.",
+        failOutcomeRu: "Вес модели в карантине равен нулю.",
         gates: [
           {
-            labelEn: "Live Max DD ≥ 6%",
-            labelRu: "Просадка модели ≥ 6%",
-            ruleEn: "Instant quarantine (0% weight)",
-            ruleRu: "Мгновенный перевод в карантин (вес 0%)",
+            labelEn: `Live Max DD ≥ ${fx(risk?.quarantine_max_dd_pct ?? 6, 1, "%")}`,
+            labelRu: `Просадка модели ≥ ${fx(risk?.quarantine_max_dd_pct ?? 6, 1, "%")}`,
+            ruleEn: `Drawdown and BTC checks start after ${fx(risk?.quarantine_min_hours_dd ?? 72, 0, "h")}`,
+            ruleRu: `Проверка просадки и связи с BTC после ${fx(risk?.quarantine_min_hours_dd ?? 72, 0, "ч")}`,
             liveValue: `${fmtInt(counts.quarantined)} ${t("triggered", "сработало")}`,
             state: counts.quarantined > 0 ? "warn" : "pass",
           },
           {
-            labelEn: "BTC Correlation > 0.28 or Sharpe < -0.5",
-            labelRu: "Зависимость от BTC > 0.28 или убыточный тренд",
-            ruleEn: "Model isolated; pool drawdown steps 15% → 6% → 0%",
-            ruleRu: "Модель отключается; при просадке пула лимит снижается 15% → 6% → 0%",
-            state: "pass",
+            labelEn: "Rolling Sharpe",
+            labelRu: "Скользящий Sharpe",
+            ruleEn: `Below ${fx(risk?.quarantine_min_rolling_sharpe ?? -0.5, 2)} after ${fx(risk?.quarantine_min_hours_sharpe ?? 168, 0, "h")}`,
+            ruleRu: `Ниже ${fx(risk?.quarantine_min_rolling_sharpe ?? -0.5, 2)} после ${fx(risk?.quarantine_min_hours_sharpe ?? 168, 0, "ч")}`,
+            state: "spec",
           },
         ],
       },
     ];
   }, [
+    capacity,
+    risk,
     counts,
     coreCap,
     coreHours,
@@ -610,6 +512,10 @@ export function StrategyPipelineWorkspace({
     const q = searchQuery.trim().toLowerCase();
     return models
       .filter((m) => {
+        if (tierFilter === "waiting" && !m.capacity_excluded) return false;
+        if (m.capacity_excluded && tierFilter !== "waiting" && tierFilter !== "all") return false;
+        if (tierFilter === "retired" && m.status !== "retired") return false;
+        if (m.status === "retired" && tierFilter !== "retired" && tierFilter !== "all") return false;
         if (tierFilter === "quarantined" && !m.quarantined) return false;
         if (tierFilter === "core" && (m.quarantined || m.effective_tier !== "core")) return false;
         if (tierFilter === "sandbox" && (m.quarantined || m.effective_tier !== "sandbox")) return false;
@@ -649,9 +555,11 @@ export function StrategyPipelineWorkspace({
     grad?.stage === "core" ? "Core" : grad?.stage === "sandbox" ? "Sandbox" : "Shadow";
   const stageToneCls =
     grad?.stage === "core" ? "pipe-pill-ok" : grad?.stage === "sandbox" ? "pipe-pill-cyan" : "pipe-pill-amber";
-  const targetHours = grad?.stage === "sandbox" ? coreHours : sbHours;
+  const targetHours = grad?.stage === "shadow" ? sbHours : coreHours;
   const liveHours = num(grad?.sleeve_live_hours) ?? 0;
-  const progressPct = clampPct(grad?.progress_pct ?? 0);
+  const progressPct = grad?.gate_results && readinessRows.length
+    ? (100 * passedReadinessCount) / readinessRows.length
+    : (grad?.progress_pct ?? 0);
   const nextStageHuman =
     grad?.stage === "core"
       ? t("Max stage active", "Макс. уровень открыт")
@@ -691,8 +599,8 @@ export function StrategyPipelineWorkspace({
             </h2>
             <p className="pipe-clean-lead">
               {t(
-                "New models first prove profit on a risk-free paper account and receive real fund capital (6% → 15%) only after passing live checks.",
-                "Новые модели сначала торгуют на бумажном счёте без риска для фонда и получают реальный капитал (до 6% → 15%) только после живой проверки.",
+                "The registry lists promoted models only. Stage limits apply to simulations. Demo fund allocations also depend on risk policy.",
+                "В реестре видны модели, прошедшие отбор. Лимит этапа действует в симуляции. Долю в демофонде дополнительно ограничивает политика риска.",
               )}
             </p>
           </div>
@@ -700,14 +608,14 @@ export function StrategyPipelineWorkspace({
           {/* Only 3 Essential Numbers */}
           <div className="pipe-kpi-trio" data-testid="pipeline-hero-metrics">
             <div className="pipe-kpi-box">
-              <div className="pipe-kpi-label">{t("Fund Money at Risk", "Риск для денег фонда")}</div>
-              <div className={`pipe-kpi-val mono ${capPct > 0 ? "pos" : "pipe-val-amber"}`}>
-                {capPct > 0 ? `≤${fx(capPct, 0, "%")}` : "0%"}
+              <div className="pipe-kpi-label">{t("Demo fund allocation", "Доля в демофонде")}</div>
+              <div className="pipe-kpi-val mono">
+                {actualApPct === null ? "—" : fmtPct(actualApPct, 2, false)}
               </div>
               <div className="pipe-kpi-sub">
-                {actualApPct !== null && actualApPct >= 0.05
-                  ? `${t("Allocated", "Выделено")}: ${fx(actualApPct, 1, "%")}`
-                  : t("Fund capital protected", "Деньги фонда защищены")}
+                {pool?.fund_policy_blocked
+                  ? t("Risk policy excludes this pool", "Политика риска исключает пул")
+                  : t("Actual allocation", "Фактическая доля")}
               </div>
             </div>
 
@@ -715,27 +623,53 @@ export function StrategyPipelineWorkspace({
               <div className="pipe-kpi-label">{t("Paper Test Account", "Бумажный счёт теста")}</div>
               <div className="pipe-kpi-val mono">{sleeveEq !== null ? fmtUsd(sleeveEq) : "—"}</div>
               <div className="pipe-kpi-sub">
-                <span className={signCls(sleeveRet)}>{sleeveRet !== null ? fmtPct(sleeveRet, 2) : "0%"}</span>
+                <span className={signCls(sleeveRet)}>{sleeveRet !== null ? fmtPct(sleeveRet, 2) : "—"}</span>
                 {" · "}
                 {t("since start", "с начала теста")}
               </div>
             </div>
 
             <div className="pipe-kpi-box">
-              <div className="pipe-kpi-label">{t("Time to Capital", "До допуска капитала")}</div>
+              <div className="pipe-kpi-label">{t("Observation period", "Время наблюдения")}</div>
               <div className="pipe-kpi-val mono">
                 {fx(liveHours, 0, hSuffix)} / {fx(targetHours, 0, hSuffix)}
               </div>
               <div className="pipe-kpi-sub">
+                {grad?.gate_results && t("Checks passed ", "Проверки пройдены на ")}
                 {fx(progressPct, 0, "%")} · {nextStageHuman}
               </div>
               <div className="pipe-kpi-bar" aria-hidden="true">
-                <div className="pipe-kpi-bar-fill" style={{ width: `${Math.max(4, progressPct)}%` }} />
+                <div className="pipe-kpi-bar-fill" style={{ width: `${Math.min(100, Math.max(0, progressPct))}%` }} />
               </div>
             </div>
           </div>
         </div>
 
+        {fund && <div className="pipe-clean-lead"><FundGoal row={fund} /></div>}
+        {counts.firstDayMeasured > 0 && (
+          <div className="pipe-clean-lead" data-testid="pipeline-forward-outcomes">
+            {t("First day on new data", "Первые сутки на новых данных")} ·{" "}
+            <strong className={counts.firstDayLosses ? "neg" : ""}>
+              {fmtInt(counts.firstDayLosses)} {t("of", "из")} {fmtInt(counts.firstDayMeasured)}
+            </strong>{" "}
+            {t(
+              "active signals with data lost money. The first check allows a loss smaller than 2.5%.",
+              "активных моделей с данными дали убыток. Первая проверка допускает потерю менее 2,5%.",
+            )}
+          </div>
+        )}
+        {pool?.evaluation_ms != null && (
+          <div className="pipe-quiet-count">
+            {t("Pool evaluation", "Расчёт пула")} {fx(pool.evaluation_ms / 1000, 2, t("s", "с"))}
+            {" · "}{t("Deferred", "Отложено")} {fmtInt(pool.deferred_models ?? 0)}
+          </div>
+        )}
+        {pool?.integrity_errors?.length ? (
+          <div role="alert" className="pipe-passport-alert">
+            {t("Admission suspended. Check inputs and registry.", "Допуск приостановлен. Проверьте данные и реестр.")}{" "}
+            <code>{pool.integrity_errors.join(" · ")}</code>
+          </div>
+        ) : null}
         <div className="pipe-clean-actions">
           <button
             type="button"
@@ -872,8 +806,8 @@ export function StrategyPipelineWorkspace({
             </strong>{" "}
             <span className="muted">
               {t(
-                "any losing or drifting model is immediately switched off to 0%",
-                "любая просевшая модель сразу отключается на 0% без участия человека",
+                "models that breach the quarantine rules receive zero weight",
+                "вес модели обнуляется при срабатывании условий карантина",
               )}
             </span>
           </span>
@@ -982,8 +916,10 @@ export function StrategyPipelineWorkspace({
                   ["sandbox", "Sandbox", counts.sandbox],
                   ["core", "Core", counts.core],
                   ["quarantined", t("Quarantine", "Карантин"), counts.quarantined],
+                  ["retired", t("Retired", "Сняты"), counts.retired],
+                  ["waiting", t("Waiting for a slot", "Ждут места"), counts.waiting],
                 ] as const
-              ).map(([key, label, cnt]) => (
+              ).filter(([key, , cnt]) => key !== "waiting" || cnt > 0).map(([key, label, cnt]) => (
                 <button
                   key={key}
                   type="button"
@@ -1026,9 +962,14 @@ export function StrategyPipelineWorkspace({
                             : ""
                     }`}
                   >
-                    {tierBadgeLabel(inspectedModel.effective_tier, inspectedModel.quarantined, lang)}
+                    {modelStatus(inspectedModel, lang)}
                   </span>
                   <span className="badge">{oosStageShort(inspectedModel.stage_verified, lang)}</span>
+                  {inspectedModel.forward_1d_return_pct != null && (
+                    <span className={signCls(inspectedModel.forward_1d_return_pct)}>
+                      {t("First day", "Первые сутки")} {fmtPct(inspectedModel.forward_1d_return_pct)}
+                    </span>
+                  )}
                 </div>
                 <h4 className="pipe-passport-name">
                   {humanizeModelName(inspectedModel.name)}{" "}
@@ -1110,7 +1051,7 @@ export function StrategyPipelineWorkspace({
                   {inspectedModel.novelty_deg != null ? `${fx(inspectedModel.novelty_deg, 0)}°` : "—"}
                 </span>
                 <span>
-                  BTC β: {inspectedModel.live_btc_corr != null ? fmtBeta(inspectedModel.live_btc_corr) : "—"}
+                  BTC ρ: {inspectedModel.live_btc_corr != null ? fmtBeta(inspectedModel.live_btc_corr) : "—"}
                 </span>
                 {inspectedModel.code_sha256 && <span>SHA: {inspectedModel.code_sha256}</span>}
               </div>
@@ -1122,7 +1063,7 @@ export function StrategyPipelineWorkspace({
           {filteredModels.map((m) => {
             const isSelected = inspectedModel?.public_id === m.public_id;
             const liveH = num(m.live_hours) ?? 0;
-            const targetH = m.effective_tier === "sandbox" ? coreHours : sbHours;
+            const targetH = m.effective_tier === "shadow" ? sbHours : coreHours;
             const tierCls = m.quarantined
               ? "badge-warn"
               : m.effective_tier === "core"
@@ -1154,7 +1095,9 @@ export function StrategyPipelineWorkspace({
                 </div>
 
                 <div className="pipe-clean-cell mono muted">
-                  {fx(liveH, 0, hSuffix)} / {fx(targetH, 0, hSuffix)}
+                  {m.status === "retired" || m.capacity_excluded ? "—" : m.deferred_reason ? t("Deferred", "Отложено")
+                    : m.runtime_failed ? t("Failed", "Сбой")
+                    : `${fx(liveH, 0, hSuffix)} / ${fx(targetH, 0, hSuffix)}`}
                 </div>
 
                 <div className={`pipe-clean-cell pipe-clean-ret mono ${liveH > 0 ? signCls(m.live_total_return_pct) : "muted"}`}>
@@ -1163,7 +1106,7 @@ export function StrategyPipelineWorkspace({
 
                 <div className="pipe-clean-end">
                   <span className={`badge ${tierCls} mono`}>
-                    {tierBadgeLabel(m.effective_tier, m.quarantined, lang)}
+                    {modelStatus(m, lang)}
                   </span>
                   <span className="pipe-more-link">
                     {isSelected ? t("Hide", "Скрыть") : t("Details →", "Подробнее →")}

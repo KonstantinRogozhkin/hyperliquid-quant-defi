@@ -246,6 +246,7 @@ function Desk() {
   // Kept per overview scope: the Home subset and the full doc have different ETags and bodies.
   const overviewCacheRef = useRef<Record<OverviewScope, { etag: string; body: OverviewPayload } | null>>({
     home: null,
+    pipeline: null,
     full: null,
   });
   const analyticsEtagRef = useRef<string | null>(null);
@@ -504,13 +505,12 @@ function Desk() {
   useEffect(() => {
     const prev = prevNeedsRef.current;
     prevNeedsRef.current = { scope: overviewScope, analytics: needAnalytics };
-    const grew = (overviewScope === "full" && prev.scope !== "full") || (needAnalytics && !prev.analytics);
+    const grew = (prev.scope !== overviewScope && prev.scope !== "full") || (needAnalytics && !prev.analytics);
     if (grew) void loadAll();
   }, [overviewScope, needAnalytics, loadAll]);
 
-  // Non-Home workspaces never see the Home `?include=` subset: until the full overview lands they get `null`
-  // (their regular loading state) rather than a payload with most sections missing.
-  const viewData = overviewScope === "home" || dataScope === "full" ? data : null;
+  // A full snapshot covers all routes. Partial payloads are only valid for the requesting route.
+  const viewData = overviewScope === dataScope || dataScope === "full" ? data : null;
   const awaitingFullOverview = data !== null && viewData === null && !error;
 
   const beSha = data?.build_info?.sha ?? "dev";
