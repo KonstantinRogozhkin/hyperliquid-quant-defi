@@ -1534,9 +1534,9 @@ def test_shadow_models_isolated_from_capital_when_graduated_and_telemetry_return
 
 
 def test_pool_checks_are_authoritative_and_fail_closed() -> None:
-    def check(n: int = 4, **changes: Any) -> dict[str, Any]:
+    def check(n: int = 4, limit: float = 0.25, **changes: Any) -> dict[str, Any]:
         doc = {
-            "policy": {"max_single_model_share": 0.25},
+            "policy": {"max_single_model_share": limit},
             "models": [
                 {"active_signal": True, "effective_tier": "sandbox", "ensemble_share": round(1 / n, 4)}
                 for _ in range(n)
@@ -1549,6 +1549,9 @@ def test_pool_checks_are_authoritative_and_fail_closed() -> None:
         return pool.evaluate_promoted_pool_graduation(doc, {**state, **changes})
 
     assert check()["stage"] == "sandbox"
+    assert check(6, 1 / 6)["stage"] == "sandbox"  # Legacy 0.1667 persisted for every share.
+    assert check(6, 0.1666)["stage"] == "shadow"  # One serialized increment above the cap.
+    assert check(4, 0.2499)["stage"] == "shadow"
     for gate, result in [
         ("concentration", check(3)),
         ("equity", check(epoch_start_equity_usd=50_200)),

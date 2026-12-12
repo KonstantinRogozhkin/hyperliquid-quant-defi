@@ -1284,7 +1284,7 @@ def evaluate_promoted_alpha_pool_snapshot(
 
     for item in model_summaries:
         pid = str(item["public_id"])
-        item["ensemble_share"] = round(float(shares.get(pid, 0.0)), 4)
+        item["ensemble_share"] = float(shares.get(pid, 0.0))
 
     net_gross = sum(abs(v) for v in blended.values())
     indiv_gross = sum(shares.values())  # each model vector has unit gross 1.0
@@ -1515,11 +1515,13 @@ def evaluate_promoted_pool_graduation(
             shares = [_opt_finite_float(m.get("ensemble_share")) for m in live_models]
             valid_shares = [v for v in shares if v is not None and v >= 0]
             max_share = max(valid_shares, default=0.0)
-            # Shares in v1 summaries are rounded to four decimals by the worker.
+            # Legacy summaries persisted shares rounded to four decimals. Accept only
+            # the exact serialized boundary (e.g. 1/6 -> 0.1667), not a wider risk limit.
+            at_or_below_limit = max_share <= share_limit + _EPS or max_share == round(share_limit, 4)
             allocation_ok = (
                 len(valid_shares) == len(live_models)
                 and abs(sum(valid_shares) - 1.0) <= 0.00005 * len(valid_shares) + _EPS
-                and max_share <= share_limit + _EPS
+                and at_or_below_limit
                 and all(
                     not v or row.get("effective_tier") in ("sandbox", "core")
                     for row, v in zip(live_models, shares, strict=True)
