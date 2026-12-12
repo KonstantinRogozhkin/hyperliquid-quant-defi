@@ -1293,16 +1293,17 @@ def compute_xsec_target_weights(
             now_ms=now_ms,
             registry_dir=cfg.promoted_alpha_registry_dir,
             state_dir=state_dir,
-            min_assets=max(4, min(int(cfg.min_active_coins), n_elig)),
+            min_assets=max(4, int(cfg.min_active_coins)),
             live_ctxs=live_ctxs,
         )
         if not pool_snap.weights:
+            unavailable = any(row.get("deferred_reason") for row in pool_snap.model_summaries)
             return {}, {
                 "eligible_count": len(eligible_coins),
                 "alpha_count": len(alpha_coins),
                 "rejected": rejected,
-                "reason": "promoted_pool_empty",
-                "intentional_flatten": True,
+                "reason": "promoted_pool_unavailable" if unavailable else "promoted_pool_empty",
+                "intentional_flatten": not unavailable,
                 "used_promoted_alpha_pool": True,
                 "promoted_pool_models_total": int(pool_snap.total_models),
                 "promoted_pool_active_models": int(pool_snap.active_models),

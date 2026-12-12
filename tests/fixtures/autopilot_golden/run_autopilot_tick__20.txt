@@ -453,8 +453,10 @@
       "autopilot_actual_weight_pct": 0.0,
       "autopilot_target_weight_pct": 0.0,
       "blocking_reasons": [
+       "integrity_errors:3",
        "active_models:0<3",
-       "sandbox_models:0<2"
+       "sandbox_models:0<2",
+       "invalid_model_allocation"
       ],
       "cap_weight": 0.0,
       "cap_weight_pct": 0.0,
@@ -466,15 +468,33 @@
        "min_active_models": 3,
        "min_hours": 168.0,
        "min_models": 3,
+       "min_observations": 126,
        "min_sharpe": 1.0
       },
+      "epoch_start_equity_usd": null,
       "equity_usd": 58664.36,
+      "gate_results": {
+       "active_models": false,
+       "btc_beta": true,
+       "clean_obs": true,
+       "concentration": false,
+       "drawdown": true,
+       "equity": true,
+       "integrity": false,
+       "live_hours": true,
+       "positions": true,
+       "sharpe": true,
+       "tier_models": false
+      },
+      "max_model_share": 0.0,
+      "max_single_model_share": 0.25,
       "net_btc_beta": 0.02,
       "next_stage": "sandbox",
       "next_stage_cap_weight_pct": 6.0,
+      "obs_count": 180,
       "positions_count": 2,
-      "progress_pct": 99.0,
-      "quarantined_models": 4,
+      "progress_pct": 63.6,
+      "quarantined_models": 0,
       "sandbox_or_core_active_models": 0,
       "sandbox_thresholds": {
        "cap_weight_pct": 6.0,
@@ -483,6 +503,7 @@
        "min_active_models": 3,
        "min_hours": 48.0,
        "min_models": 2,
+       "min_observations": 36,
        "min_sharpe": 0.5
       },
       "sleeve_live_hours": 180.0,
@@ -2755,8 +2776,10 @@
      "autopilot_actual_weight_pct": 0.0,
      "autopilot_target_weight_pct": 0.0,
      "blocking_reasons": [
+      "integrity_errors:3",
       "active_models:0<3",
-      "sandbox_models:0<2"
+      "sandbox_models:0<2",
+      "invalid_model_allocation"
      ],
      "cap_weight": 0.0,
      "cap_weight_pct": 0.0,
@@ -2768,15 +2791,33 @@
       "min_active_models": 3,
       "min_hours": 168.0,
       "min_models": 3,
+      "min_observations": 126,
       "min_sharpe": 1.0
      },
+     "epoch_start_equity_usd": null,
      "equity_usd": 58664.36,
+     "gate_results": {
+      "active_models": false,
+      "btc_beta": true,
+      "clean_obs": true,
+      "concentration": false,
+      "drawdown": true,
+      "equity": true,
+      "integrity": false,
+      "live_hours": true,
+      "positions": true,
+      "sharpe": true,
+      "tier_models": false
+     },
+     "max_model_share": 0.0,
+     "max_single_model_share": 0.25,
      "net_btc_beta": 0.02,
      "next_stage": "sandbox",
      "next_stage_cap_weight_pct": 6.0,
+     "obs_count": 180,
      "positions_count": 2,
-     "progress_pct": 99.0,
-     "quarantined_models": 4,
+     "progress_pct": 63.6,
+     "quarantined_models": 0,
      "sandbox_or_core_active_models": 0,
      "sandbox_thresholds": {
       "cap_weight_pct": 6.0,
@@ -2785,6 +2826,7 @@
       "min_active_models": 3,
       "min_hours": 48.0,
       "min_models": 2,
+      "min_observations": 36,
       "min_sharpe": 0.5
      },
      "sleeve_live_hours": 180.0,

@@ -279,3 +279,28 @@ describe("StrategyPipelineWorkspace", () => {
     expect(screen.getByText(/3-ступенчатая защита капитала/i)).toBeInTheDocument();
   });
 });
+
+it("separates fund policy, stage cap, retirement and actual admission checks", async () => {
+  window.localStorage.setItem("hl_desk_lang", "en");
+  const user = userEvent.setup();
+  const summary = makePoolSummary({ fund_policy_blocked: true, retired_models: 1, total_models: 4 });
+  summary.models.push({ ...summary.models[0], public_id: "retired_one", status: "retired", active_signal: false });
+  Object.assign(summary.graduation!, {
+    progress_pct: 99, sleeve_live_hours: 100, trailing_dd_pct: null, net_btc_beta: null,
+    max_single_model_share: 0.25, max_model_share: 0.3333, obs_count: 55, gate_results: {
+      integrity: true, clean_obs: true, positions: true, live_hours: true, active_models: false,
+      tier_models: false, concentration: false, equity: false, sharpe: false, drawdown: false, btc_beta: false,
+    },
+  });
+  render(<LangProvider><StrategyPipelineWorkspace data={makeOverview(summary)} proMode /></LangProvider>);
+  const metrics = screen.getByTestId("pipeline-hero-metrics");
+  expect(metrics).toHaveTextContent("Risk policy excludes this pool");
+  expect(metrics).toHaveTextContent("36%");
+  await user.click(screen.getByTestId("pipeline-toggle-readiness"));
+  const list = screen.getByTestId("pipeline-readiness-checklist");
+  expect(list.querySelectorAll(".pipe-ready-pass")).toHaveLength(4);
+  expect(list).toHaveTextContent("Largest model share");
+  await user.click(screen.getByRole("button", { name: /Retired/ }));
+  expect(screen.getAllByRole("option")).toHaveLength(1);
+  expect(screen.getByTestId("pipeline-model-row-retired_one")).toHaveTextContent("Retired");
+});

@@ -1,6 +1,7 @@
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
+import { overviewUrl } from "../dataScope";
 import App, {
   FETCH_TIMEOUT_MS,
   fmtBeta,
@@ -3309,12 +3310,12 @@ describe("P0.4 scoped data loading", () => {
     await waitFor(() => expect(analyticsCalls(fetchSpy)).toHaveLength(2));
   });
 
-  it("deep-linking to a non-analytics workspace fetches only the full overview", async () => {
+  it("deep-linking to the pipeline fetches only its own overview", async () => {
     window.history.replaceState(null, "", "/strategies/pipeline");
     const fetchSpy = mockFetch(makeOverview());
     render(<App />);
     await screen.findByText("Hyperliquid Quant DeFi · Live Desk");
-    await waitFor(() => expect(overviewCalls(fetchSpy)).toEqual(["/api/v1/overview"]));
+    await waitFor(() => expect(overviewCalls(fetchSpy)).toEqual([overviewUrl("pipeline")]));
     expect(analyticsCalls(fetchSpy)).toHaveLength(0);
   });
 

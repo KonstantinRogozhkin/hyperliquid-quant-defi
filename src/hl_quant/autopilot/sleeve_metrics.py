@@ -784,8 +784,8 @@ def collect_desk_sleeve_metrics(
                     build_promoted_alphas_view,
                 )
 
-                pool_view = build_promoted_alphas_view(data_root)
                 pap_tm = _read_sleeve_tick_metrics(pap_ticks_path)
+                pool_view = build_promoted_alphas_view(data_root, tick_metrics=pap_tm)
                 out[xs_name]["pool_summary"] = pool_view
                 out[xs_name]["pool_tick_metrics"] = pap_tm
                 out[xs_name]["sleeve_live_hours"] = pap_tm.get("clean_live_hours", 0.0)

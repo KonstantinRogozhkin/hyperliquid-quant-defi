@@ -177,6 +177,15 @@ def _evaluate_promoted_pool_for_autopilot(
     s_info = info if isinstance(info, dict) else {}
     p_summary = s_info.get("pool_summary") if isinstance(s_info.get("pool_summary"), dict) else None
     t_metrics = s_info.get("pool_tick_metrics") if isinstance(s_info.get("pool_tick_metrics"), dict) else None
+    if p_summary and isinstance(p_summary.get("graduation"), dict):
+        # Restore raw evidence from the same snapshot. Generic portfolio metrics use display
+        # defaults (zero beta and starting equity) that must never authorize admission.
+        evidence = p_summary["graduation"]
+        s_info = {**s_info, **{
+            key: evidence[key] for key in (
+                "net_btc_beta", "epoch_start_equity_usd", "trailing_dd_pct", "positions_count",
+            ) if key in evidence
+        }}
     return evaluate_promoted_pool_graduation(
         p_summary,
         s_info,

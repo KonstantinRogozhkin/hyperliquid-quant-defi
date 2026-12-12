@@ -24,14 +24,27 @@ export const HOME_OVERVIEW_INCLUDE = [
   "boros",
 ] as const;
 
-export type OverviewScope = "home" | "full";
+export const PIPELINE_OVERVIEW_INCLUDE = [
+  "generated_at_utc",
+  "worker_status",
+  "circuit_breaker",
+  "reconciliation",
+  "onchain_events",
+  "payback",
+  "promoted_alpha_pool_summary",
+  "promoted_alpha_pool_paper",
+] as const;
+
+export type OverviewScope = "home" | "pipeline" | "full";
 
 export function overviewScopeFor(workspace: WorkspaceId): OverviewScope {
-  return workspace === "home" ? "home" : "full";
+  return workspace === "home" || workspace === "pipeline" ? workspace : "full";
 }
 
 export function overviewUrl(scope: OverviewScope): string {
-  return scope === "home" ? `/api/v1/overview?include=${HOME_OVERVIEW_INCLUDE.join(",")}` : "/api/v1/overview";
+  if (scope === "full") return "/api/v1/overview";
+  const fields = scope === "home" ? HOME_OVERVIEW_INCLUDE : PIPELINE_OVERVIEW_INCLUDE;
+  return `/api/v1/overview?include=${fields.join(",")}`;
 }
 
 /** Workspaces that render `/api/v1/analytics` data (curves, leaderboard, risk). Others never fetch it. */

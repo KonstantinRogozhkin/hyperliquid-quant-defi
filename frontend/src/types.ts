@@ -643,6 +643,8 @@ export interface PromotedAlphaPoolModel {
   quarantine_reason?: string | null;
   active_signal: boolean;
   ensemble_share: number;
+  runtime_failed?: boolean;
+  deferred_reason?: string;
   live_hours: number;
   live_total_return_pct: number;
   live_max_dd_pct: number;
@@ -676,10 +678,16 @@ export interface PromotedAlphaPoolGraduation {
   next_stage_cap_weight_pct?: number | null;
   progress_pct: number;
   blocking_reasons: string[];
+  gate_results?: Record<string, boolean>;
+  obs_count?: number | null;
+  epoch_start_equity_usd?: number | null;
+  max_model_share?: number | null;
+  max_single_model_share?: number | null;
   sandbox_thresholds?: {
     cap_weight_pct: number;
     min_active_models: number;
     min_models: number;
+    min_observations?: number;
     min_hours: number;
     min_sharpe: number;
     max_dd_pct: number;
@@ -689,6 +697,7 @@ export interface PromotedAlphaPoolGraduation {
     cap_weight_pct: number;
     min_active_models: number;
     min_models: number;
+    min_observations?: number;
     min_hours: number;
     min_sharpe: number;
     max_dd_pct: number;
@@ -697,6 +706,17 @@ export interface PromotedAlphaPoolGraduation {
 }
 
 export interface PromotedAlphaPoolSummary {
+  evaluation_ms?: number;
+  deferred_models?: number;
+  fund_policy_blocked?: boolean;
+  policy?: {
+    max_active_models?: number;
+    quarantine_min_hours_dd?: number;
+    quarantine_min_hours_sharpe?: number;
+    quarantine_max_dd_pct?: number;
+    quarantine_max_abs_btc_corr?: number;
+    quarantine_min_rolling_sharpe?: number;
+  };
   schema?: string;
   source?: string;
   updated_at_utc?: string | null;
@@ -733,6 +753,7 @@ export interface PaybackForecastPoint {
 }
 
 export interface PaybackStrategyRow {
+  net_equity_usd?: number | null;
   strategy_id: string;
   label_en: string;
   label_ru: string;

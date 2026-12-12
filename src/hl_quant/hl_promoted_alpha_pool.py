@@ -35,6 +35,7 @@ import pandas as pd
 from hl_quant import alpha_families as af
 from hl_quant import persistence_clock as pc
 from hl_quant import strategy_sandbox as ss
+from hl_quant.promoted_evaluation import evaluate_signals
 
 __all__ = [
     "DEFAULT_REGISTRY_DIR",
@@ -872,7 +873,10 @@ def _update_model_tracker_entry(
         hwm = max(hwm, equity)
         cur_dd_pct = (equity / hwm - 1.0) * 100.0
         max_dd_pct = min(max_dd_pct, cur_dd_pct)
-        live_hours += elapsed_h
+        # Keep actual returns (including exit costs) in the risk series. Failed evaluations
+        # and missing benchmark marks must not earn time toward a promotion.
+        if not runtime_error and btc_p0 > 0.0 and btc_p1 > 0.0:
+            live_hours += min(elapsed_h, 2.0)
         ret_hist = (ret_hist + [round(net_ret, 8)])[-_MAX_TRACKER_RETURNS:]
         btc_hist = (btc_hist + [round(btc_ret, 8)])[-_MAX_TRACKER_RETURNS:]
         dt_hist = (dt_hist + [round(elapsed_h, 4)])[-_MAX_TRACKER_RETURNS:]
@@ -921,7 +925,7 @@ def _update_model_tracker_entry(
     btc_corr_finite = live_btc_corr is not None and math.isfinite(live_btc_corr)
     sharpe_finite = live_sharpe is not None and math.isfinite(live_sharpe)
 
-    if quarantine_reason is None:
+    if quarantine_reason is None and not runtime_error:
         core_ok = (
             eff_live_hours >= policy.live_promote_core_min_hours
             and obs_count >= min_core_obs
@@ -1030,7 +1034,7 @@ def _build_model_summary(
     active_signal: bool,
     budget_deferred: bool = False,
 ) -> dict[str, Any]:
-    eff_tier = str(rec.get("effective_tier") or entry.tier)
+    eff_tier = str(rec.get("effective_tier") or "shadow")
     is_quar = bool(rec.get("quarantined"))
     summary: dict[str, Any] = {
         "public_id": entry.public_id,
@@ -1044,6 +1048,7 @@ def _build_model_summary(
         "status": str(rec.get("status") or ("quarantined" if is_quar else entry.status)),
         "quarantined": is_quar,
         "quarantine_reason": rec.get("quarantine_reason"),
+        "runtime_failed": bool(rec.get("last_runtime_error")),
         "active_signal": bool(active_signal and not is_quar),
         "ensemble_share": 0.0,
         "live_hours": _f(rec.get("live_hours"), 0.0),
@@ -1178,63 +1183,41 @@ def evaluate_promoted_alpha_pool_snapshot(
         quarantined_count += 1
         model_summaries.append(_build_model_summary(entry, updated_rec, active_signal=False))
 
-    can_eval = market is not None and coins_used >= max(4, min(min_assets, coins_used)) and bars_used >= 24
+    eval_started = time.monotonic()
     eff_budget = (
         max(1.0, float(eval_budget_seconds))
         if eval_budget_seconds is not None
         else float(registry.policy.total_eval_budget_seconds)
     )
-    eval_deadline = time.monotonic() + eff_budget
-
-    for entry in runnable_active_entries:
+    # A replay of yesterday's bars must never earn a new hour of live track record.
+    current_market = market if market is not None and market.hours[-1] == now_ms // MS_PER_HOUR * MS_PER_HOUR else None
+    signals = evaluate_signals(
+        runnable_active_entries, current_market, eligible_prices, min_assets=min_assets,
+        timeout=registry.policy.per_model_timeout_seconds, budget=eff_budget,
+    )
+    for entry, signal in zip(runnable_active_entries, signals, strict=True):
         prev_rec = tracker_models.get(entry.public_id)
-        if not isinstance(prev_rec, dict):
+        if not isinstance(prev_rec, dict) or (prev_rec.get("code_sha256") and prev_rec["code_sha256"] != entry.code_sha256):
             prev_rec = {}
 
-        remaining = eval_deadline - time.monotonic()
-        if can_eval and remaining < 1.0:
-            # Evaluation budget exhausted: preserve prior tracker state without fabricating runtime errors
-            # so already-recorded timeout counts persist cleanly before the outer scheduler deadline.
-            eff_tier = str(prev_rec.get("effective_tier") or entry.tier)
-            if bool(prev_rec.get("quarantined")):
+        missing_marks = any(
+            latest_prices.get(c, 0.0) <= 0.0 for c in (prev_rec.get("last_weights") or {})
+        )
+        if signal.deferred or missing_marks:
+            # Avoid recording a fake exit, zero return or successful execution on incomplete data.
+            row = _build_model_summary(
+                entry, prev_rec, active_signal=False, budget_deferred=signal.deferred == "budget"
+            )
+            row["deferred_reason"] = signal.deferred or "marks"
+            if row["quarantined"]:
                 quarantined_count += 1
             else:
-                tier_counts[eff_tier] = tier_counts.get(eff_tier, 0) + 1
-            model_summaries.append(_build_model_summary(entry, prev_rec, active_signal=False, budget_deferred=True))
+                key = row["effective_tier"]
+                tier_counts[key] = tier_counts.get(key, 0) + 1
+            model_summaries.append(row)
             continue
 
-        model_weights: dict[str, float] = {}
-        runtime_error: str | None = None
-        if can_eval and market is not None:
-            per_call_timeout = min(registry.policy.per_model_timeout_seconds, max(1.0, remaining))
-            try:
-                w_df, _ = ss.run_strategy_on_wide_market(
-                    entry.source,
-                    market,
-                    config=entry.config,
-                    timeout_seconds=per_call_timeout,
-                )
-                aligned = (
-                    w_df.reindex(index=market.hours, columns=market.coins)
-                    .replace([np.inf, -np.inf], np.nan)
-                    .fillna(0.0)
-                )
-                latest_row = aligned.iloc[-1]
-                # Enforce dollar-neutrality + finite bounds defensively on live eligible bar
-                vals = latest_row.to_numpy(dtype=float, copy=True)
-                valid_c = np.array([eligible_prices.get(c, 0.0) > 0.0 for c in market.coins], dtype=bool)
-                vals[~valid_c] = 0.0
-                if int(valid_c.sum()) >= 4:
-                    vals[valid_c] -= float(vals[valid_c].mean())
-                    gross = float(np.sum(np.abs(vals)))
-                    if gross > 1e-6:
-                        unit = vals / gross
-                        for c, u in zip(market.coins, unit, strict=True):
-                            if abs(float(u)) > 1e-6:
-                                model_weights[str(c)] = float(u)
-            except (ss.StrategySandboxError, ValueError, KeyError, IndexError) as exc:
-                runtime_error = f"{type(exc).__name__}:{exc}"
-
+        model_weights, runtime_error = signal.weights, signal.error
         updated_rec = _update_model_tracker_entry(
             prev_rec,
             entry=entry,
@@ -1345,6 +1328,8 @@ def evaluate_promoted_alpha_pool_snapshot(
                 "bars_used": snap.bars_used,
                 "coins_used": snap.coins_used,
                 "policy": asdict(registry.policy),
+                "evaluation_ms": round((time.monotonic() - eval_started) * 1000),
+                "deferred_models": sum(bool(row.get("deferred_reason")) for row in model_summaries),
                 "integrity_errors": snap.integrity_errors,
                 "models": snap.model_summaries,
             },
@@ -1384,7 +1369,7 @@ def _read_sleeve_tick_metrics(ticks_path: Path) -> dict[str, Any]:
         "elapsed_hours": 0.0,
         "obs_count": 0,
         "sharpe": None,
-        "trailing_dd_pct": 0.0,
+        "trailing_dd_pct": None,
     }
     if not ticks_path.is_file():
         return empty
@@ -1405,7 +1390,8 @@ def _read_sleeve_tick_metrics(ticks_path: Path) -> dict[str, Any]:
     work["_ts"] = pd.to_numeric(work[ts_col], errors="coerce")
     work["_eq"] = pd.to_numeric(work[eq_col], errors="coerce")
     work = work.dropna(subset=["_ts", "_eq"])
-    work = work[work["_eq"] > 0.0].sort_values("_ts", kind="stable")
+    work = work[np.isfinite(work["_ts"]) & np.isfinite(work["_eq"]) & (work["_eq"] > 0.0)]
+    work = work.sort_values("_ts", kind="stable")
     work = work.drop_duplicates(subset=["_ts"], keep="last")
     # Trim leading idle 0-model ticks prior to first active traded bar so pre-promotion empty ticks
     # cannot inflate live hours or dilute realized Sharpe with zero-exposure bars.
@@ -1437,10 +1423,10 @@ def _read_sleeve_tick_metrics(ticks_path: Path) -> dict[str, Any]:
         dt_h = (ts_arr[idx] - ts_arr[idx - 1]) / float(MS_PER_HOUR)
         if not math.isfinite(dt_h) or dt_h <= 0.0:
             continue
-        clean_live_hours += min(dt_h, 2.0)
         if dt_h >= 0.45 and eq_arr[idx - 1] > _EPS:
             ret = (eq_arr[idx] / eq_arr[idx - 1]) - 1.0
             if math.isfinite(ret):
+                clean_live_hours += min(dt_h, 2.0)
                 step_rets.append(float(ret))
                 step_dts.append(min(dt_h, 24.0))
 
@@ -1459,6 +1445,7 @@ def _read_sleeve_tick_metrics(ticks_path: Path) -> dict[str, Any]:
         "clean_live_hours": round(min(elapsed_hours, clean_live_hours), 2),
         "elapsed_hours": round(elapsed_hours, 2),
         "obs_count": len(step_rets),
+        "latest_tick_ms": int(ts_arr[-1]),
         "sharpe": sharpe,
         "trailing_dd_pct": trailing_dd_pct,
     }
@@ -1494,6 +1481,10 @@ def evaluate_promoted_pool_graduation(
 
     # 2. Active non-quarantined live-signal models by effective tier
     models_raw = p_doc.get("models")
+    policy_raw = p_doc.get("policy")
+    share_limit = _opt_finite_float(policy_raw.get("max_single_model_share")) if isinstance(policy_raw, Mapping) else None
+    max_share: float | None = None
+    allocation_ok = True
     if isinstance(models_raw, list) and len(models_raw) > 0:
         live_models = [
             m
@@ -1503,6 +1494,20 @@ def evaluate_promoted_pool_graduation(
             and str(m.get("status") or "active").lower() not in ("retired", "quarantined")
             and bool(m.get("active_signal"))
         ]
+        if share_limit is not None:
+            shares = [_opt_finite_float(m.get("ensemble_share")) for m in live_models]
+            valid_shares = [v for v in shares if v is not None and v >= 0]
+            max_share = max(valid_shares, default=0.0)
+            # Shares in v1 summaries are rounded to four decimals by the worker.
+            allocation_ok = (
+                len(valid_shares) == len(live_models)
+                and abs(sum(valid_shares) - 1.0) <= 0.00005 * len(valid_shares) + _EPS
+                and max_share <= share_limit + _EPS
+                and all(
+                    not v or row.get("effective_tier") in ("sandbox", "core")
+                    for row, v in zip(live_models, shares, strict=True)
+                )
+            )
         active_models = len(live_models)
         sandbox_or_core_models = sum(
             1 for m in live_models if str(m.get("effective_tier") or "shadow").lower() in ("sandbox", "core")
@@ -1577,8 +1582,9 @@ def evaluate_promoted_pool_graduation(
                 eq_curve *= max(1e-6, 1.0 + rv_f)
                 peak_curve = max(peak_curve, eq_curve)
                 ret_dd_max = max(ret_dd_max, (1.0 - eq_curve / peak_curve) * 100.0)
-            dd_candidates.append(ret_dd_max)
-        trailing_dd_pct = round(max(dd_candidates), 4) if dd_candidates else 0.0
+            if all(_opt_finite_float(r) is not None for r in rets_for_dd):
+                dd_candidates.append(ret_dd_max)
+        trailing_dd_pct = max(dd_candidates) if dd_candidates else None
 
     # Clean live hours & observation count
     obs_count: int | None = None
@@ -1595,7 +1601,13 @@ def evaluate_promoted_pool_graduation(
             clean_rets = [float(x) for x in rets_raw if _opt_finite_float(x) is not None]
             obs_count = len(clean_rets)
             if isinstance(dts_raw, (list, tuple)) and len(dts_raw) == len(rets_raw):
-                clean_dts = [max(0.0, _f(d, 0.0)) for d in dts_raw]
+                clean_pairs = [
+                    (float(r), float(d)) for r, d in zip(rets_raw, dts_raw, strict=True)
+                    if _opt_finite_float(r) is not None and _f(d, 0.0) >= 0.45
+                ]
+                clean_dts = [d for _, d in clean_pairs]
+                clean_rets = [r for r, _ in clean_pairs]
+                obs_count = len(clean_rets)
                 sleeve_live_hours = round(sum(min(d, 2.0) for d in clean_dts if d > 0.0), 2)
                 elapsed_days_v = _opt_finite_float(s_info.get("elapsed_days"))
                 if elapsed_days_v is not None and elapsed_days_v > 0.0:
@@ -1631,7 +1643,7 @@ def evaluate_promoted_pool_graduation(
             if explicit_obs is not None:
                 obs_count = max(0, int(_f(explicit_obs, 0.0)))
 
-    if sleeve_sharpe is None:
+    if sleeve_sharpe is None and not tick_metrics:
         sleeve_sharpe = _opt_finite_float(s_info.get("sleeve_sharpe"))
 
     # 4. Evaluate Sandbox (48h+) and Core (168h+) gates strictly fail-closed
@@ -1644,42 +1656,41 @@ def evaluate_promoted_pool_graduation(
         min_sharpe: float,
         max_dd_pct: float,
         max_abs_beta: float,
-    ) -> list[str]:
-        reasons: list[str] = []
-        if integrity_errors:
-            reasons.append(f"integrity_errors:{len(integrity_errors)}")
-        if active_models < pol.min_active_models:
-            reasons.append(f"active_models:{active_models}<{pol.min_active_models}")
-        if models_at_tier < min_models_tier:
-            reasons.append(f"{tier_label}_models:{models_at_tier}<{min_models_tier}")
-        if positions_count <= 0:
-            reasons.append("no_open_positions")
+    ) -> dict[str, str | None]:
+        # A single result per check drives both the allocation decision and the public breakdown.
+        gates: dict[str, str | None] = {}
+        gates["integrity"] = f"integrity_errors:{len(integrity_errors)}" if integrity_errors else None
+        gates["active_models"] = (
+            f"active_models:{active_models}<{pol.min_active_models}" if active_models < pol.min_active_models else None
+        )
+        gates["tier_models"] = (
+            f"{tier_label}_models:{models_at_tier}<{min_models_tier}" if models_at_tier < min_models_tier else None
+        )
+        if share_limit is not None:
+            gates["concentration"] = None if allocation_ok and max_share is not None else "invalid_model_allocation"
+        gates["positions"] = "no_open_positions" if positions_count <= 0 else None
+        gates["equity"] = None
         if equity_usd is None or starting_capital_usd is None or starting_capital_usd <= 0.0:
-            reasons.append("missing_sleeve_equity")
+            gates["equity"] = "missing_sleeve_equity"
         elif equity_usd <= starting_capital_usd:
-            reasons.append("equity_not_above_start")
-        elif epoch_start_eq is not None and epoch_start_eq > 0.0 and equity_usd <= epoch_start_eq:
-            reasons.append("equity_not_above_epoch_start")
-        if sleeve_live_hours < min_hours:
-            reasons.append(f"live_hours:{sleeve_live_hours:.1f}h<{min_hours:.0f}h")
+            gates["equity"] = "equity_not_above_start"
+        elif epoch_start_eq is not None and equity_usd <= epoch_start_eq:
+            gates["equity"] = "equity_not_above_epoch_start"
+        gates["live_hours"] = f"live_hours:{sleeve_live_hours:.1f}h<{min_hours:.0f}h" if sleeve_live_hours < min_hours else None
         min_obs_req = max(24, int(min_hours * 0.75))
-        if obs_count is not None and obs_count < min_obs_req:
-            reasons.append(f"clean_obs:{obs_count}<{min_obs_req}")
-        if sleeve_sharpe is None:
-            reasons.append("sharpe_unavailable")
-        elif sleeve_sharpe < min_sharpe:
-            reasons.append(f"sharpe:{sleeve_sharpe:.2f}<{min_sharpe:.2f}")
-        if trailing_dd_pct is None:
-            reasons.append("dd_unavailable")
-        elif trailing_dd_pct >= max_dd_pct:
-            reasons.append(f"dd:{trailing_dd_pct:.2f}%>={max_dd_pct:.1f}%")
-        if net_btc_beta is None:
-            reasons.append("btc_beta_unavailable")
-        elif abs(net_btc_beta) > max_abs_beta:
-            reasons.append(f"btc_beta:|{net_btc_beta:.2f}|>{max_abs_beta:.2f}")
-        return reasons
+        gates["clean_obs"] = f"clean_obs:{obs_count or 0}<{min_obs_req}" if (obs_count or 0) < min_obs_req else None
+        gates["sharpe"] = "sharpe_unavailable" if sleeve_sharpe is None else (
+            f"sharpe:{sleeve_sharpe:.2f}<{min_sharpe:.2f}" if sleeve_sharpe < min_sharpe else None
+        )
+        gates["drawdown"] = "dd_unavailable" if trailing_dd_pct is None else (
+            f"dd:{trailing_dd_pct:.2f}%>={max_dd_pct:.1f}%" if trailing_dd_pct >= max_dd_pct else None
+        )
+        gates["btc_beta"] = "btc_beta_unavailable" if net_btc_beta is None else (
+            f"btc_beta:|{net_btc_beta:.2f}|>{max_abs_beta:.2f}" if abs(net_btc_beta) > max_abs_beta else None
+        )
+        return gates
 
-    sandbox_reasons = _check_gates(
+    sandbox_checks = _check_gates(
         min_models_tier=pol.sandbox_min_models,
         models_at_tier=sandbox_or_core_models,
         tier_label="sandbox",
@@ -1688,7 +1699,7 @@ def evaluate_promoted_pool_graduation(
         max_dd_pct=pol.sandbox_max_dd_pct,
         max_abs_beta=pol.sandbox_max_abs_btc_beta,
     )
-    core_reasons = _check_gates(
+    core_checks = _check_gates(
         min_models_tier=pol.core_min_models,
         models_at_tier=core_models,
         tier_label="core",
@@ -1698,6 +1709,8 @@ def evaluate_promoted_pool_graduation(
         max_abs_beta=pol.core_max_abs_btc_beta,
     )
 
+    sandbox_reasons = [r for r in sandbox_checks.values() if r]
+    core_reasons = [r for r in core_checks.values() if r]
     if pol.sandbox_weight_cap <= 0.0 and pol.core_weight_cap <= 0.0:
         stage = "shadow"
         stage_code = 0
@@ -1720,9 +1733,7 @@ def evaluate_promoted_pool_graduation(
         cap_weight = pol.sandbox_weight_cap
         next_stage = "core" if pol.core_weight_cap > pol.sandbox_weight_cap else None
         next_cap_pct = round(pol.core_weight_cap * 100.0, 2) if next_stage else None
-        blocking_reasons = core_reasons
-        raw_prog = (sleeve_live_hours / max(pol.core_min_hours, 1.0)) * 100.0
-        progress_pct = round(min(99.0, max(0.0, raw_prog)), 1)
+        blocking_reasons = core_reasons if next_stage else []
     else:
         stage = "shadow"
         stage_code = 0
@@ -1730,10 +1741,28 @@ def evaluate_promoted_pool_graduation(
         next_stage = "sandbox" if pol.sandbox_weight_cap > 0.0 else None
         next_cap_pct = round(pol.sandbox_weight_cap * 100.0, 2) if next_stage else None
         blocking_reasons = sandbox_reasons
-        raw_prog = (sleeve_live_hours / max(pol.sandbox_min_hours, 1.0)) * 100.0
-        progress_pct = round(min(99.0, max(0.0, raw_prog)), 1)
 
+    checks = core_checks if stage == "core" or next_stage == "core" else sandbox_checks
+    if blocking_reasons == ["graduation_disabled"]:
+        checks = {**checks, "disabled": "graduation_disabled"}
+    else:
+        progress_pct = round(100.0 * sum(v is None for v in checks.values()) / len(checks), 1)
+    # Preserve the compact v1 telemetry for funds without a registered pool sleeve.
+    # No observations exist in that state and allocation is always zero.
+    has_pool = bool(p_doc or s_info or tick_metrics)
+    if not has_pool:
+        progress_pct = 0.0
+        trailing_dd_pct = 0.0
+        blocking_reasons = [r for r in blocking_reasons if not r.startswith(("dd_unavailable", "clean_obs:"))]
+    details = {
+        "gate_results": {key: value is None for key, value in checks.items()},
+        "obs_count": obs_count,
+        "epoch_start_equity_usd": epoch_start_eq,
+        "max_model_share": max_share,
+        "max_single_model_share": share_limit,
+    }
     return {
+        **(details if has_pool else {}),
         "stage": stage,
         "stage_code": stage_code,
         "cap_weight": round(cap_weight, 4),
@@ -1750,7 +1779,7 @@ def evaluate_promoted_pool_graduation(
         "quarantined_models": quarantined_models,
         "sleeve_live_hours": round(sleeve_live_hours, 2),
         "sleeve_sharpe": sleeve_sharpe,
-        "trailing_dd_pct": trailing_dd_pct,
+        "trailing_dd_pct": round(trailing_dd_pct, 4) if trailing_dd_pct is not None else None,
         "net_btc_beta": net_btc_beta,
         "equity_usd": round(equity_usd, 2) if equity_usd is not None else None,
         "starting_capital_usd": round(starting_capital_usd, 2) if starting_capital_usd is not None else None,
@@ -1764,6 +1793,7 @@ def evaluate_promoted_pool_graduation(
             "min_active_models": pol.min_active_models,
             "min_models": pol.sandbox_min_models,
             "min_hours": pol.sandbox_min_hours,
+            **({"min_observations": max(24, int(pol.sandbox_min_hours * 0.75))} if has_pool else {}),
             "min_sharpe": pol.sandbox_min_sharpe,
             "max_dd_pct": pol.sandbox_max_dd_pct,
             "max_abs_btc_beta": pol.sandbox_max_abs_btc_beta,
@@ -1773,6 +1803,7 @@ def evaluate_promoted_pool_graduation(
             "min_active_models": pol.min_active_models,
             "min_models": pol.core_min_models,
             "min_hours": pol.core_min_hours,
+            **({"min_observations": max(24, int(pol.core_min_hours * 0.75))} if has_pool else {}),
             "min_sharpe": pol.core_min_sharpe,
             "max_dd_pct": pol.core_max_dd_pct,
             "max_abs_btc_beta": pol.core_max_abs_btc_beta,
@@ -1780,11 +1811,18 @@ def evaluate_promoted_pool_graduation(
     }
 
 
-def _read_autopilot_pool_weights(data_root: Path) -> tuple[float, float]:
+def _read_autopilot_pool_weights(data_root: Path) -> tuple[float | None, float | None, bool]:
     """Read current Autopilot actual & target weight (%) for ``promoted_alpha_pool_paper``."""
     ap_raw = _read_json_dict(data_root / "hl_autopilot" / "state.json")
     if not ap_raw:
-        return 0.0, 0.0
+        return None, None, False
+    from hl_quant.autopilot.risk_budget import QUARANTINE
+
+    telemetry = ap_raw.get("risk_telemetry")
+    blocked = bool(
+        isinstance(telemetry, Mapping) and telemetry.get("loss_budget")
+        and "promoted_alpha_pool_paper" in QUARANTINE
+    )
     act_map = ap_raw.get("actual_weights") if isinstance(ap_raw.get("actual_weights"), Mapping) else {}
     tgt_map = ap_raw.get("target_weights") if isinstance(ap_raw.get("target_weights"), Mapping) else {}
     act_pct = _f(act_map.get("promoted_alpha_pool_paper"), 0.0) * 100.0
@@ -1795,13 +1833,14 @@ def _read_autopilot_pool_weights(data_root: Path) -> tuple[float, float]:
                 act_pct = _f(row.get("actual_weight_pct"), act_pct)
                 tgt_pct = _f(row.get("target_weight_pct"), tgt_pct)
                 break
-    return round(max(0.0, act_pct), 2), round(max(0.0, tgt_pct), 2)
+    return round(max(0.0, act_pct), 2), round(max(0.0, tgt_pct), 2), blocked
 
 
 def build_promoted_alphas_view(
     data_root: Path,
     *,
     registry_dir: str | Path | None = None,
+    tick_metrics: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Build the unified read-only payload for `/api/v1/promoted-alphas`, `/api/v1/overview`, and metrics.
 
@@ -1814,8 +1853,9 @@ def build_promoted_alphas_view(
     summary: dict[str, Any] | None = summary_raw if summary_raw else None
     sleeve_raw = _read_json_dict(sleeve_dir / "state.json")
     sleeve_state: dict[str, Any] | None = sleeve_raw if sleeve_raw else None
-    tick_metrics = _read_sleeve_tick_metrics(sleeve_dir / "ticks.parquet")
-    ap_act_pct, ap_tgt_pct = _read_autopilot_pool_weights(data_root)
+    if tick_metrics is None:
+        tick_metrics = _read_sleeve_tick_metrics(sleeve_dir / "ticks.parquet")
+    ap_act_pct, ap_tgt_pct, policy_blocked = _read_autopilot_pool_weights(data_root)
 
     sleeve_equity_usd = sleeve_state.get("equity_usd") if sleeve_state else None
     sleeve_total_return_pct = sleeve_state.get("total_return_pct") if sleeve_state else None
@@ -1827,21 +1867,52 @@ def build_promoted_alphas_view(
 
     reg = load_promoted_alpha_registry(registry_dir)
 
-    summary_is_stale = False
-    if summary is not None:
-        summary_total = int(_f(summary.get("total_models"), 0.0))
-        summary_reg_ts = str(summary.get("registry_updated_at_utc") or "").strip()
-        if summary_total == 0 and bool(reg.models):
-            summary_is_stale = True
-        elif summary_reg_ts and reg.updated_at_utc:
-            reg_dt = _parse_iso_utc(reg.updated_at_utc)
-            sum_dt = _parse_iso_utc(summary_reg_ts)
-            if reg_dt is not None and sum_dt is not None:
-                summary_is_stale = reg_dt > sum_dt
-            else:
-                summary_is_stale = reg.updated_at_utc > summary_reg_ts
+    prior_by_id: dict[str, Mapping[str, Any]] = {}
+    rows = summary_raw.get("models")
+    if isinstance(rows, list):
+        prior_by_id = {str(r["public_id"]): r for r in rows if isinstance(r, Mapping) and r.get("public_id")}
+    reg_stamp = _parse_iso_utc(reg.updated_at_utc)
+    worker_stamp = _parse_iso_utc(summary_raw.get("registry_updated_at_utc"))
+    expected = {m.public_id: m.code_sha256[:12] for m in reg.models if m.status != "retired"}
+    actual = {k: str(v.get("code_sha256") or "")[:12] for k, v in prior_by_id.items()}
+    # An old result must never certify a new model under a reused public ID.
+    registry_matches = (
+        reg_stamp == worker_stamp and actual == expected and len(reg.models) == summary_raw.get("total_models")
+        and isinstance(rows, list) and len(rows) == len(actual)
+    )
+    errors = list(reg.integrity_errors)
+    prior_errors = summary_raw.get("integrity_errors")
+    if isinstance(prior_errors, list):
+        errors.extend(str(e) for e in prior_errors if e not in errors)
+    now_ms = time.time() * 1000.0
+    updated = _parse_iso_utc(summary_raw.get("updated_at_utc"))
+    latest = _f(tick_metrics.get("latest_tick_ms"))
+    if not updated or not -60_000 <= now_ms - updated.timestamp() * 1000 <= 3 * MS_PER_HOUR:
+        errors.append("pool_summary_stale")
+    if not latest or not -60_000 <= now_ms - latest <= 3 * MS_PER_HOUR:
+        errors.append("pool_ticks_stale")
+    if not registry_matches:
+        errors.append("registry_pending_tick")
+    elif updated and latest and abs(updated.timestamp() * 1000 - latest) > 15 * 60_000:
+        errors.append("pool_tick_mismatch")
+    if any(
+        r.get("deferred_reason") or r.get("budget_deferred") or (r.get("runtime_failed") and not r.get("quarantined"))
+        for r in prior_by_id.values()
+    ):
+        errors.append("evaluation_incomplete")
 
-    if summary is not None and not summary_is_stale:
+    # Legacy aggregate-only snapshots can still be displayed, never used for admission.
+    aggregate_only = not rows and summary_raw.get("total_models") and (
+        not worker_stamp or not reg_stamp or worker_stamp >= reg_stamp
+    )
+    if summary is not None and (registry_matches or aggregate_only):
+        summary["integrity_errors"] = errors
+        summary["policy"] = asdict(reg.policy)
+        summary["fund_policy_blocked"] = policy_blocked
+        summary["models"] = [
+            *prior_by_id.values(),
+            *(_build_model_summary(m, {}, active_signal=False) for m in reg.models if registry_matches and m.status == "retired"),
+        ]
         grad = evaluate_promoted_pool_graduation(
             summary,
             sleeve_state,
@@ -1857,13 +1928,7 @@ def build_promoted_alphas_view(
             "graduation": grad,
         }
 
-    # Merge any existing live model tracker rows (for unchanged code hashes) onto the live registry.
-    prior_by_id: dict[str, Mapping[str, Any]] = {}
-    if summary is not None and isinstance(summary.get("models"), list):
-        for row in summary["models"]:
-            if isinstance(row, Mapping) and row.get("public_id"):
-                prior_by_id[str(row["public_id"])] = row
-
+    # Keep compatible rows for display while waiting for a tick on the new registry.
     tier_counts: dict[str, int] = {"shadow": 0, "sandbox": 0, "core": 0}
     quarantined = 0
     retired = 0
@@ -1871,7 +1936,7 @@ def build_promoted_alphas_view(
     for m in reg.models:
         raw_prev = prior_by_id.get(m.public_id)
         prev_sha = str(raw_prev.get("code_sha256") or "").strip() if raw_prev else ""
-        prev = raw_prev if (raw_prev is not None and (not prev_sha or prev_sha == m.code_sha256[:12])) else None
+        prev = raw_prev if (raw_prev is not None and prev_sha[:12] == m.code_sha256[:12]) else None
         is_retired = m.status == "retired"
         is_quar = (not is_retired) and (m.status == "quarantined" or bool(prev and prev.get("quarantined")))
         eff_tier = str(prev.get("effective_tier") or "shadow") if (prev and not is_retired) else "shadow"
@@ -1931,7 +1996,9 @@ def build_promoted_alphas_view(
         ),
         "bars_used": int(_f(summary.get("bars_used"), 0.0)) if summary else 0,
         "coins_used": int(_f(summary.get("coins_used"), 0.0)) if summary else 0,
-        "integrity_errors": list(reg.integrity_errors),
+        "integrity_errors": errors,
+        "fund_policy_blocked": policy_blocked,
+        "policy": asdict(reg.policy),
         "models": models_out,
         "sleeve_equity_usd": sleeve_equity_usd,
         "sleeve_total_return_pct": sleeve_total_return_pct,
