@@ -12,7 +12,7 @@ from hl_quant.autopilot.config import AutopilotConfig
 from hl_quant.common.io import read_json_safe, write_json_atomic
 from hl_quant.domain.strategy_registry import strategy_ids_by_engine, telemetry_sleeve_folders, xsec_engine_ids
 from hl_quant.common.num import as_float, as_int
-from hl_quant.hl_portfolio_netting import _canon_hl_coin, extract_sleeve_exposures_per_usd
+from hl_quant.hl_portfolio_netting import extract_sleeve_exposures_per_usd, risk_underlying
 
 DAY_MS = 86_400_000
 RESERVE = "tier0_lending_reserve"
@@ -198,7 +198,7 @@ def marked_xs_book(
             if not isinstance(pos, dict):
                 continue
             symbol = pos.get("coin") or key
-            coin = _canon_hl_coin(symbol)
+            coin = risk_underlying(symbol)
             mid = as_float(mids.get(symbol))
             last = as_float(pos.get("last_mark_px"))
             qty = as_float(pos.get("qty"))
@@ -207,11 +207,11 @@ def marked_xs_book(
             if qty and last > 0:
                 # Reuse only marks for this exact child position. A fresh child
                 # ledger already contains the move since its previous price.
-                checkpoint = prior.get(coin) or {}
+                checkpoint = prior.get(symbol) or {}
                 identity = [child_ms, as_int(pos.get("opened_ms")), last, qty]
                 fallback = as_float(checkpoint.get("price"), last) if checkpoint.get("identity") == identity else last
                 price = mid if mid > 0 else fallback
-                prices[coin] = {"price": price, "identity": identity}
+                prices[symbol] = {"price": price, "identity": identity}
                 equity += qty * (price - last)
                 nominal = qty * price
             legs[coin] = legs.get(coin, 0.0) + nominal

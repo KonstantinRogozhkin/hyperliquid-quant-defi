@@ -361,3 +361,82 @@ def test_trial_cost_baseline_survives_skips_and_funding_is_not_doubled():
     observed = _observe_profile(skipped, state, 250000, {XS[0]: 150})
     assert observed["rotation_usd"] == 150
     assert observed["double_cost_excess_usd"] == -110
+
+
+@pytest.mark.parametrize(("equity", "mode"), [(49300, "freeze"), (48800, "defensive")])
+def test_scheduled_breach_blocks_new_cta_orders_before_turnover(tmp_path, monkeypatch, equity, mode):
+    from hl_quant.autopilot import tick
+
+    original = tick.compute_crisis_cta_weights
+
+    def signal(*args, **kwargs):
+        result = original(*args, **kwargs)
+        result.update(
+            weights={"BTC": 0.2, "SOL": 0.1},
+            per_coin_turnover={"BTC": 0.1, "SOL": 0.1},
+            turnover=0.2,
+            gross_leverage=0.3,
+            net_exposure=0.3,
+            unchanged_coins=[],
+        )
+        return result
+
+    monkeypatch.setattr(tick, "compute_crisis_cta_weights", signal)
+    write_json_atomic(tmp_path / f"hl_{XS[0]}/state.json", {"equity_usd": equity, "positions": {}})
+    write_json_atomic(
+        tmp_path / "hl_autopilot/state.json",
+        {
+            "starting_capital_usd": 250000,
+            "net_equity_usd": 250000,
+            "gross_equity_usd": 250000,
+            "last_tick_ms": T0,
+            "last_rebalance_ms": T0,
+            "sleeve_allocations_usd": {XS[0]: 25000, "crisis_cta": 10000, RESERVE: 215000},
+            "last_sleeve_equities": {XS[0]: 50000},
+            "cta_state": {"weights": {"BTC": 0.1}, "positions_qty": {"BTC": 10}, "last_closes": {"BTC": 100}},
+        },
+    )
+    state = run_autopilot_tick(
+        data_root=tmp_path,
+        cfg=AutopilotConfig(cta_funding_cost_apr_pct=0.0, min_rebalance_interval_hours=48),
+        now_ms=T0 + 3600000,
+        risk_policy=PaperRiskPolicy(),
+        market_snapshot={
+            "closes": {"BTC": [100.0] * 75, "SOL": [10.0] * 75},
+            "mids": {"BTC": 100.0, "SOL": 10.0},
+            "funding": {},
+        },
+    )["state"]
+    assert state["risk_telemetry"]["loss_budget"]["mode"] == mode
+    cta = state["cta_state"]
+    assert set(cta["positions_qty"]) == {"BTC"}
+    assert 0 < cta["positions_qty"]["BTC"] <= 10
+    assert cta["cum_turnover_cost_usd"] == 0.0
+
+
+def test_risk_combines_builders_but_execution_preserves_contracts(tmp_path):
+    from hl_quant.hl_portfolio_netting import extract_sleeve_exposures_per_usd
+
+    write_json_atomic(
+        tmp_path / "hl_hip3_paper/state.json",
+        {
+            "equity_usd": 100000,
+            "positions": {
+                "NVDA": {
+                    "short_symbol": "flx:NVDA",
+                    "long_symbol": "xyz:NVDA",
+                    "short_notional_usd": 10000,
+                    "long_notional_usd": 10300,
+                }
+            },
+        },
+    )
+    cta = {"weights": {"xyz:NVDA": 0.245}}
+    held = {"crisis_cta": 0.04, "hip3_paper": 0.1, RESERVE: 0.86}
+    budget = AllocationBudget.from_book(PaperRiskPolicy(), tmp_path, cta, "normal", 1)
+    assert coin_weights(held, budget.exposures) == pytest.approx({"NVDA": 0.0101})
+    assert budget.needs_reduction(held)
+    assert coin_weights(budget.limit(held, held), budget.exposures)["NVDA"] <= 0.01
+    execution, _ = extract_sleeve_exposures_per_usd(tmp_path, cta_state=cta)
+    assert execution["crisis_cta"] == cta["weights"]
+    assert execution["hip3_paper"] == pytest.approx({"flx:NVDA": -0.1, "xyz:NVDA": 0.103})

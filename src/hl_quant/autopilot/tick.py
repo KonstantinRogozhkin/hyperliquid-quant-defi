@@ -628,10 +628,8 @@ def run_autopilot_tick(
         short_troughs=prev_short_troughs,
         long_peaks=prev_long_peaks,
     )
-    if cb_halted or (
-        risk_policy and previous_budget.get("mode", "normal") != "normal"
-        and previous_budget.get("day_utc") == ts_ms // 86_400_000
-    ):
+
+    def _restrict_cta_to_reductions() -> None:
         clamped_w: dict[str, float] = {}
         unchanged_cb = set(cta_snap.get("unchanged_coins") or [])
         for coin in sorted(set(cta_snap["weights"]) | set(cta_prev_ref)):
@@ -659,15 +657,25 @@ def run_autopilot_tick(
         cta_snap["gross_leverage"] = round(sum(abs(v) for v in clamped_w.values()), 6)
         cta_snap["net_exposure"] = round(sum(clamped_w.values()), 6)
         cta_snap["unchanged_coins"] = sorted(unchanged_cb)
-    per_coin_turn_map = cta_snap.get("per_coin_turnover")
-    if cfg.use_sleeve_maker_rebalance_costs and isinstance(per_coin_turn_map, dict) and per_coin_turn_map:
-        cta_turnover_cost_ret = 0.0
-        for c_turn, dw_turn in per_coin_turn_map.items():
-            is_gm = ":" in str(c_turn) and str(c_turn) not in CTA_HIP3_STANDARD_FEE_COINS
-            bps_c = float(cfg.cta_hip3_growth_turnover_cost_bps) if is_gm else float(cfg.cta_turnover_cost_bps)
-            cta_turnover_cost_ret += max(0.0, as_float(dw_turn)) * (bps_c / 1e4)
-    else:
-        cta_turnover_cost_ret = cta_snap["turnover"] * (cfg.cta_turnover_cost_bps / 1e4)
+
+    def _cta_turnover_rate() -> float:
+        per_coin_turn_map = cta_snap.get("per_coin_turnover")
+        if cfg.use_sleeve_maker_rebalance_costs and isinstance(per_coin_turn_map, dict) and per_coin_turn_map:
+            rate = 0.0
+            for c_turn, dw_turn in per_coin_turn_map.items():
+                is_gm = ":" in str(c_turn) and str(c_turn) not in CTA_HIP3_STANDARD_FEE_COINS
+                bps_c = float(cfg.cta_hip3_growth_turnover_cost_bps) if is_gm else float(cfg.cta_turnover_cost_bps)
+                rate += max(0.0, as_float(dw_turn)) * (bps_c / 1e4)
+            return rate
+        return cta_snap["turnover"] * (cfg.cta_turnover_cost_bps / 1e4)
+
+    cta_reduce_only = cb_halted or (
+        risk_policy is not None and previous_budget.get("mode", "normal") != "normal"
+        and previous_budget.get("day_utc") == ts_ms // 86_400_000
+    )
+    if cta_reduce_only:
+        _restrict_cta_to_reductions()
+    cta_turnover_cost_ret = _cta_turnover_rate()
     # Signed perp carry on the exposure held over the elapsed interval:
     # on Hyperliquid, a long (w > 0) pays positive funding (+w * apr), while a short (w < 0) receives
     # positive funding (+w * apr < 0 cost = positive carry). Fall back to conservative gross cost only
@@ -1050,6 +1058,25 @@ def run_autopilot_tick(
                         as_float(provisional_alloc.get("tier0_lending_reserve"), 0.0) + netting_recycle_usd
                     )
                     raw_pnl_total += netting_recycle_usd
+
+        # The scheduler can see a loss before the minute watcher. Check the
+        # marked fund before committing CTA turnover, quantities or history.
+        if risk_policy and not cta_reduce_only and cta_alloc_prev > 0:
+            proposed_nav = prev_net * sum(provisional_alloc.values()) / max(prev_gross, 1.0)
+            decision = loss_budget(previous_budget, now_ms=ts_ms, prev_net=prev_net, marked_net=proposed_nav)
+            if decision["mode"] != "normal":
+                cta_reduce_only = True
+                _restrict_cta_to_reductions()
+                sleeves["crisis_cta"]["active"] = bool(cta_snap["weights"]) and cta_regime_active
+                reduced_rate = _cta_turnover_rate()
+                # Undo the estimated cost of orders which will no longer execute.
+                saved_fees = (cta_turnover_cost_ret - reduced_rate) * cta_alloc_prev
+                cta_turnover_cost_ret = reduced_rate
+                cta_cost_ret = reduced_rate + cta_funding_ret
+                cta_net_ret = cta_tick_ret - cta_cost_ret + cta_collateral_yield_ret
+                provisional_alloc["crisis_cta"] = max(0.0, provisional_alloc["crisis_cta"] + saved_fees)
+                sleeve_tick_pnl["crisis_cta"] = round(sleeve_tick_pnl["crisis_cta"] + saved_fees, 4)
+                raw_pnl_total += saved_fees
 
         # Keep equity baselines fresh for zero-allocated sleeves too, so a later allocation
         # into them does not credit Autopilot with returns earned before it held the sleeve.
@@ -3314,6 +3341,12 @@ def run_autopilot_tick(
                 q_c = eff_prev_cta_qty[coin]
             else:
                 q_c = (final_cta_usd * float(fw)) / px_c
+            if cta_reduce_only and risk_policy:
+                old_qty = eff_prev_cta_qty.get(coin, 0.0)
+                if q_c * old_qty <= 0.0:
+                    continue
+                if abs(q_c) > abs(old_qty):
+                    q_c = old_qty
             new_cta_qty[coin] = q_c
             new_cta_weights[coin] = round((q_c * px_c) / final_cta_usd, 6)
         if final_cta_usd > 0 and new_cta_qty:
