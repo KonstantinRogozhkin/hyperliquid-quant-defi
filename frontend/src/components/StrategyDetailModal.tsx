@@ -187,12 +187,22 @@ function ScoreBar({ k, value }: { k: GlossaryKey; value: number }) {
 
 function PnlWaterfall({ b }: { b: PnlBridge }) {
   const { t, g } = useLang();
+  // Autopilot bundles fund-level mgmt/perf fees into entry_exit_fees_usd; show them as separate rows.
+  const fundFees = Math.abs(num(b.mgmt_fee_usd) ?? 0) + Math.abs(num(b.perf_fee_usd) ?? 0);
+  const rebalanceCost = num(b.rebalance_cost_usd);
+  const feeRows: Array<{ label: string; v: number; kind: "out" }> =
+    rebalanceCost !== null || fundFees > 0
+      ? [
+          { label: t("Rebalance costs", "Затраты на ребалансы"), v: -Math.abs(rebalanceCost ?? 0), kind: "out" },
+          { label: t("Management / performance fees", "Комиссии за управление / успех"), v: -fundFees, kind: "out" },
+        ]
+      : [{ label: t("Entry / exit fees", "Комиссии входа / выхода"), v: -Math.abs(b.entry_exit_fees_usd), kind: "out" }];
   const rows: Array<{ label: string; v: number; kind: "in" | "out" | "sub" | "total" }> = [
     { label: t("Funding collected", "Собранный фандинг"), v: b.gross_funding_usd, kind: "in" },
     { label: t("Spread / pair price PnL", "Ценовой PnL спреда / пары"), v: b.gross_basis_or_pair_mtm_usd, kind: "in" },
     { label: t("Idle reserve yield (HLP, lending)", "Доход резервов (HLP, лендинг)"), v: b.idle_reserve_yield_usd, kind: "in" },
     { label: t("Gross income", "Валовый доход"), v: b.total_gross_income_usd, kind: "sub" },
-    { label: t("Entry / exit fees", "Комиссии входа / выхода"), v: -Math.abs(b.entry_exit_fees_usd), kind: "out" },
+    ...feeRows,
     { label: t("Slippage", "Проскальзывание"), v: -Math.abs(b.slippage_impact_usd), kind: "out" },
     { label: t("Net profit", "Чистая прибыль"), v: b.net_total_pnl_usd, kind: "total" },
   ];

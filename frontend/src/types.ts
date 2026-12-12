@@ -1721,6 +1721,10 @@ export interface PnlBridge {
   total_execution_costs_usd: number;
   net_total_pnl_usd: number;
   cost_to_gross_alpha_ratio: number | null;
+  // Autopilot only: breakdown of entry_exit_fees_usd (rebalance cost + fund-level fees).
+  mgmt_fee_usd?: number;
+  perf_fee_usd?: number;
+  rebalance_cost_usd?: number;
 }
 
 export interface NeutralityAudit {
