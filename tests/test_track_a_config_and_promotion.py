@@ -39,8 +39,8 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 def test_autopilot_yaml_cli_args_exactness_and_env_overrides(monkeypatch: pytest.MonkeyPatch) -> None:
     assert "autopilot" in ALLOWED_STRATEGY_CONFIGS
     doc = load_strategy_config("autopilot")
-    assert len(doc["value_flags"]) == 74
-    assert len(doc["bool_flags"]) == 23
+    assert len(doc["value_flags"]) == 78
+    assert len(doc["bool_flags"]) == 24
 
     # Baseline (clean env)
     base_args = build_autopilot_cli_args_from_config(environ={})

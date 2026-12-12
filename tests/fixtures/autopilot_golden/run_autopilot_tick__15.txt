@@ -207,7 +207,7 @@
      5.001,
      284145.14,
      "dev",
-     "b0a90312e2e3",
+     "e0847864dbd0",
      "{\"boros_paper\": 0.0, \"cex_dex_paper\": 0.0, \"crisis_cta\": 0.0, \"cross_dex_paper\": 0.0, \"hip3_paper\": 0.0, \"hlp_savings_reserve\": 0.09, \"metamodel_paper\": 0.0, \"micro_alpha_paper\": 0.0, \"mm_as_sleeve\": 0.0, \"promoted_alpha_pool_paper\": 0.0, \"spot_perp_paper\": 0.5408, \"stat_arb_paper\": 0.0, \"tier0_lending_reserve\": 0.3692, \"xs_clv_pressure_paper\": 0.0, \"xs_funding_shock_paper\": 0.0, \"xs_funding_vr_paper\": 0.0, \"xs_session_vol_paper\": 0.0, \"xsec_alpha_paper\": 0.0}",
      "{\"boros_paper\": 0.0, \"cex_dex_paper\": 0.0, \"crisis_cta\": 0.0, \"cross_dex_paper\": 0.0, \"hip3_paper\": 0.0, \"hlp_savings_reserve\": 0.09, \"metamodel_paper\": 0.0, \"micro_alpha_paper\": 0.0, \"mm_as_sleeve\": 0.0, \"promoted_alpha_pool_paper\": 0.0, \"spot_perp_paper\": 0.4, \"stat_arb_paper\": 0.0, \"tier0_lending_reserve\": 0.51, \"xs_clv_pressure_paper\": 0.0, \"xs_funding_shock_paper\": 0.0, \"xs_funding_vr_paper\": 0.0, \"xs_session_vol_paper\": 0.0, \"xsec_alpha_paper\": 0.0}"
     ]
@@ -238,7 +238,7 @@
     },
     "bootstrap_cost_usd": 60.0,
     "build_sha": "dev",
-    "config_hash": "b0a90312e2e3",
+    "config_hash": "e0847864dbd0",
     "cta_marks_ts_ms": 1796043200000,
     "cta_state": {
      "assets": {
@@ -1184,7 +1184,7 @@
      8.0,
      false,
      "dev",
-     "b0a90312e2e3"
+     "e0847864dbd0"
     ]
    ]
   },
@@ -1276,7 +1276,7 @@
    },
    "bootstrap_cost_usd": 60.0,
    "build_sha": "dev",
-   "config_hash": "b0a90312e2e3",
+   "config_hash": "e0847864dbd0",
    "cta_marks_ts_ms": 1796043200000,
    "cta_state": {
     "assets": {

@@ -283,6 +283,13 @@ class AutopilotConfig:
     max_xs_clv_pressure_weight: float = 0.25  # HyperCore LIQ30 14d CLV Bar-Pressure dispersion cap
     max_xs_funding_vr_weight: float = 0.25  # HyperCore LIQ30 30d Funding-Vol + 14d Variance-Ratio cap
     max_xs_cluster_weight: float = 0.0  # > 0 (e.g. 0.25) caps combined weight across all xs_momentum_cluster sleeves
+    # Outlier-robust expected APR for cross-sectional (xs_momentum_cluster) sleeves: daily buckets,
+    # MAD winsorization, best-day trimming and a t-stat lower bound instead of annualizing cum return.
+    enable_robust_xs_expected_apr: bool = False
+    xs_expected_apr_z: float = 1.0  # lower-bound z on the daily mean excess over the reserve APR
+    xs_expected_apr_half_life_days: float = 14.0  # >= 14d shrinkage toward the reserve APR
+    xs_young_sleeve_min_days: float = 0.0  # > 0 (e.g. 14) caps xs sleeves younger than N days at xs_young_sleeve_weight_cap
+    xs_young_sleeve_weight_cap: float = 0.10  # sandbox cap for young xs sleeves
     # Fail-closed 3-stage Autopilot graduation for promoted_alpha_pool_paper: Shadow (0%) -> Sandbox (48h+) -> Core (168h+)
     promoted_pool_sandbox_weight_cap: float = field(default_factory=lambda: float(_default_promoted_pool_grad_field("sandbox_weight_cap")))
     promoted_pool_core_weight_cap: float = field(default_factory=lambda: float(_default_promoted_pool_grad_field("core_weight_cap")))

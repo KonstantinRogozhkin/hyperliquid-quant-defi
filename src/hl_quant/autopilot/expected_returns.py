@@ -21,6 +21,86 @@ from hl_quant.autopilot.config import (
 from hl_quant.autopilot.yield_stack import _compute_yield_stack_blended_apr, _effective_yield_stack_cap
 
 
+_XS_ROBUST_WINSOR_K = 3.0  # clip daily returns at median +/- 3 robust sigmas
+_XS_ROBUST_TRIM_BEST_FRAC = 0.10  # drop the best ceil(10%) days (at least one) before the mean
+_XS_ROBUST_APR_CAP_PCT = 45.0
+_XS_ROBUST_APR_FLOOR_PCT = -25.0
+
+
+def _bucket_returns_by_day(rets: list[float], dts: list[float] | None) -> list[float]:
+    """Sum per-tick returns into consecutive 24h buckets of elapsed time (4h per tick without intervals)."""
+    buckets: dict[int, float] = {}
+    elapsed_h = 0.0
+    for i, r in enumerate(rets):
+        dt_h = max(0.05, as_float(dts[i], 1.0)) if dts is not None else 4.0
+        elapsed_h += dt_h
+        day_idx = int(max(0.0, elapsed_h - 1e-9) // 24.0)
+        buckets[day_idx] = buckets.get(day_idx, 0.0) + float(r)
+    return [buckets[k] for k in sorted(buckets)]
+
+
+def robust_xs_expected_apr_pct(
+    k_name: str,
+    rets: list[float],
+    dts: list[float] | None,
+    *,
+    res_apr: float,
+    cfg: AutopilotConfig,
+) -> tuple[float, dict[str, float]] | None:
+    """Outlier-robust expected APR (%) for a cross-sectional sleeve, or ``None`` below one day of history.
+
+    Annualizing the cumulative return lets one lucky day (a single +15% coin) dominate the estimate
+    for weeks. Instead: per-tick returns are summed into daily buckets, each day is winsorized at
+    ``median +/- 3 * max(1.4826 * MAD, vol floor)``, the best ``ceil(10%)`` days are dropped, and only
+    the part of the mean daily excess over ``res_apr`` that survives ``xs_expected_apr_z`` standard
+    errors counts (capped at 45% APR). That lower bound is shrunk toward ``res_apr`` with a >= 14 day
+    half-life (weight <= 0.85). Realized under-performance (untrimmed winsorized mean below
+    ``res_apr``, floored at -25% APR) is shrunk the same way but not discounted, so losing sleeves
+    still rank below the reserve; a positive but statistically indistinguishable mean earns ``res_apr``.
+    """
+    tot_h = sum(max(0.05, as_float(d, 1.0)) for d in dts) if dts is not None else float(len(rets)) * 4.0
+    if len(rets) < 3 or tot_h < 24.0:
+        return None
+    daily = np.asarray(_bucket_returns_by_day(rets, dts), dtype=float)
+    if daily.size < 2:
+        return None
+    vol_floor_pct = _PORTABLE_ALPHA_VOL_FLOOR_PCT.get(k_name, 5.0)
+    floor_daily = vol_floor_pct / 100.0 / math.sqrt(365.0)
+    med = float(np.median(daily))
+    mad_sigma = 1.4826 * float(np.median(np.abs(daily - med)))
+    scale = max(mad_sigma, floor_daily)
+    clipped = np.clip(daily, med - _XS_ROBUST_WINSOR_K * scale, med + _XS_ROBUST_WINSOR_K * scale)
+    n_trim = max(1, math.ceil(_XS_ROBUST_TRIM_BEST_FRAC * clipped.size)) if clipped.size >= 3 else 0
+    kept = np.sort(clipped)[: clipped.size - n_trim] if n_trim else clipped
+    trimmed_mean_apr = float(np.mean(kept)) * 365.0 * 100.0
+    full_mean_apr = float(np.mean(clipped)) * 365.0 * 100.0
+    sd_d = max(float(np.std(kept, ddof=1)) if kept.size >= 2 else 0.0, floor_daily)
+    se_apr = sd_d / math.sqrt(float(kept.size)) * 365.0 * 100.0
+    z_mult = max(0.0, float(cfg.xs_expected_apr_z))
+    lcb_excess = trimmed_mean_apr - res_apr - z_mult * se_apr
+    if lcb_excess > 0.0:
+        # Gains count only beyond z standard errors of the best-day-trimmed winsorized mean.
+        evidence_excess = min(lcb_excess, _XS_ROBUST_APR_CAP_PCT - res_apr)
+    elif full_mean_apr < res_apr:
+        # Losses use the untrimmed winsorized mean (trimming the best days would overstate them).
+        evidence_excess = max(full_mean_apr - res_apr, _XS_ROBUST_APR_FLOOR_PCT - res_apr)
+    else:
+        evidence_excess = 0.0
+    half_life_h = max(14.0, float(cfg.xs_expected_apr_half_life_days)) * 24.0
+    w_obs = min(0.85, tot_h / (tot_h + half_life_h))
+    est = res_apr + w_obs * evidence_excess
+    return est, {
+        "days": float(daily.size),
+        "clipped_days": float(int(np.sum(np.abs(clipped - daily) > 1e-12))),
+        "trimmed_days": float(n_trim),
+        "mean_apr_pct": round(full_mean_apr, 3),
+        "trimmed_mean_apr_pct": round(trimmed_mean_apr, 3),
+        "se_apr_pct": round(se_apr, 3),
+        "w_obs": round(w_obs, 4),
+        "expected_apr_pct": round(est, 3),
+    }
+
+
 def estimate_sleeve_expected_apr_pct(
     k_name: str,
     sleeves: dict[str, dict[str, Any]],
@@ -91,7 +171,26 @@ def estimate_sleeve_expected_apr_pct(
     rets, dts_raw = _select_payback_return_series(s_info)
     half_life_h = max(24.0, float(cfg.event_sleeve_shrinkage_half_life_days) * 24.0)
     is_xsec_s = k_name in _XSEC_ALPHA_SLEEVES
-    if len(rets) >= 3:
+    robust_xs = is_xsec_s and bool(cfg.enable_robust_xs_expected_apr)
+    if robust_xs:
+        # No 75% cap / 72h half-life boost: xs sleeves share one LIQ30 universe, so a single lucky day
+        # must not lift them to the ceiling weight.
+        robust_est = robust_xs_expected_apr_pct(k_name, rets, dts_raw, res_apr=res_apr, cfg=cfg)
+        if robust_est is not None:
+            shrunk_realized_apr = robust_est[0]
+        elif len(rets) < 3 and k_name in _EVENT_ALPHA_SLEEVES:
+            eq_v = as_float(s_info.get("equity_usd"), 0.0)
+            st_v = as_float(s_info.get("starting_capital_usd"), 0.0)
+            obs_ticks = max(0, int(as_float(s_info.get("ticks"), 0.0)))
+            if eq_v > 0.0 and st_v > 0.0 and obs_ticks >= 3:
+                est_h = max(24.0, float(obs_ticks) * 1.0)
+                ann_realized = max(-25.0, min(45.0, ((eq_v / st_v) - 1.0) * (HOURS_PER_YEAR / est_h) * 100.0))
+                hl_h = max(14.0, float(cfg.xs_expected_apr_half_life_days)) * 24.0
+                w_obs = min(0.85, est_h / (est_h + hl_h))
+                # Without a return series there is no dispersion estimate: trust only losses fully.
+                ann_ev = ann_realized if ann_realized < res_apr else res_apr + 0.5 * (ann_realized - res_apr)
+                shrunk_realized_apr = w_obs * ann_ev + (1.0 - w_obs) * res_apr
+    elif len(rets) >= 3:
         if isinstance(dts_raw, list) and len(dts_raw) == len(rets):
             tot_h = sum(max(0.05, as_float(d, 1.0)) for d in dts_raw)
         else:
