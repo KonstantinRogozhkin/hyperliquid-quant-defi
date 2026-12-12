@@ -127,14 +127,28 @@ def test_minute_watch_triggers_inside_spacing_without_rebooking_loss(tmp_path):
 
 def test_trial_separates_ledgers_and_never_overwrites_main(tmp_path):
     out = tmp_path / "hl_autopilot"
+    main = {"sleeve_targets_usd": {"crisis_cta": {"ETH": 1000}}}
+    write_json_atomic(out / "netting_snapshot.json", main)
     market = {"closes": {"BTC": [100.0] * 75}, "mids": {"BTC": 100.0}, "funding": {}}
     record_trial(tmp_path, out, AutopilotConfig(), market, T0)
     summary = read_json_safe(out / "forward_trial/summary.json")
     assert not summary["complete"]
     assert set(summary["profiles"]) == {"A", "B", "C"}
     assert not (out / "state.json").exists()
-    for key in ("A", "B", "C"):
-        assert (out / "forward_trial" / key / "ticks.parquet").exists()
+    trial_dir = out / "forward_trial"
+    assert read_json_safe(out / "netting_snapshot.json") == main
+    targets = {"A": 100, "B": -50, "C": 250}
+    for key, value in targets.items():
+        assert (trial_dir / key / "ticks.parquet").exists()
+        path = trial_dir / key / "netting_snapshot.json"
+        assert read_json_safe(path)["pretrade_net_deltas"]["net_targets_by_coin"] == {}
+        write_json_atomic(path, {"sleeve_targets_usd": {"crisis_cta": {"SOL": value}}})
+
+    record_trial(tmp_path, out, AutopilotConfig(), market, T0 + 3_600_000)
+    for key, value in targets.items():
+        snapshot = read_json_safe(trial_dir / key / "netting_snapshot.json")
+        assert snapshot["pretrade_net_deltas"]["net_targets_by_coin"] == {"SOL": -value}
+    assert read_json_safe(out / "netting_snapshot.json") == main
 
 
 def test_venue_limit_distinct_from_margin_and_checked_before_switch(tmp_path):

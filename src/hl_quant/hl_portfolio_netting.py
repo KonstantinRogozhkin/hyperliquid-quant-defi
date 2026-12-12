@@ -654,6 +654,7 @@ def build_autopilot_netting_snapshot(
     data_root: Path,
     autopilot_state: dict[str, Any],
     *,
+    state_dir: Path | None = None,
     now_ms: int | None = None,
     est_fee_bps: float = 5.0,
     rebalance_flow_netting: dict[str, Any] | None = None,
@@ -661,8 +662,8 @@ def build_autopilot_netting_snapshot(
     avg_perp_leverage: float = 2.5,
     overlay_alloc_usd: dict[str, float] | None = None,
 ) -> dict[str, Any]:
-    """Extract live signed perp exposures across Autopilot sleeves and persist ``netting_snapshot.json``."""
-    snap_path = data_root / "hl_autopilot" / "netting_snapshot.json"
+    """Share sleeve inputs, but read and publish targets only in the portfolio's own ledger."""
+    snap_path = (state_dir or data_root / "hl_autopilot") / "netting_snapshot.json"
     prev_snap = read_json_safe(snap_path) or {}
     prev_sleeve_targets_raw = (
         prev_snap.get("sleeve_targets_usd") if isinstance(prev_snap.get("sleeve_targets_usd"), dict) else {}
@@ -814,7 +815,7 @@ def build_autopilot_netting_snapshot(
     if now_ms is not None:
         report["observed_at_ms"] = int(now_ms)
         report["observed_at_utc"] = datetime.fromtimestamp(now_ms / 1000.0, tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
-    write_json_atomic(data_root / "hl_autopilot" / "netting_snapshot.json", report)
+    write_json_atomic(snap_path, report)
     return report
 
 

@@ -14,8 +14,8 @@
     "netted_notional_usd": 59405.94,
     "netted_offset_usd": 59405.94,
     "netting_efficiency_pct": 54.3,
-    "observed_at_ms": 1798891200000,
-    "observed_at_utc": "2027-01-02 12:00 UTC",
+    "observed_at_ms": 1798718400000,
+    "observed_at_utc": "2026-12-31 12:00 UTC",
     "opposite_sign_overlap_coins": [
      "ETH"
     ],
@@ -54,6 +54,136 @@
      "total_net_order_usd": 0.0
     },
     "pretrade_netting_efficiency_pct": 0.0,
+    "rebalance_flow_matched_internal_volume_usd": 0.0,
+    "rebalance_flow_netting": {
+     "estimated_fee_savings_usd": 0.0,
+     "gross_fee_savings_usd": 0.0,
+     "gross_flow_notional_usd": 2696.6,
+     "matched_internal_volume_usd": 0.0,
+     "matched_one_way_notional_usd": 0.0,
+     "net_delta_vector": {
+      "BTC": 845.56,
+      "ETH": -1851.04
+     },
+     "net_flow_notional_usd": 2696.6,
+     "netted_notional_usd": 0.0,
+     "netted_offset_usd": 0.0,
+     "netting_efficiency_pct": 0.0,
+     "participating_sleeves": [
+      "spot_perp_paper",
+      "stat_arb_paper"
+     ],
+     "per_coin": [
+      {
+       "coin": "ETH",
+       "gross_notional_usd": 1851.04,
+       "net_notional_usd": -1851.04,
+       "netted_offset_usd": 0.0,
+       "sleeves": {
+        "spot_perp_paper": -1005.48,
+        "stat_arb_paper": -845.56
+       }
+      },
+      {
+       "coin": "BTC",
+       "gross_notional_usd": 845.56,
+       "net_notional_usd": 845.56,
+       "netted_offset_usd": 0.0,
+       "sleeves": {
+        "stat_arb_paper": 845.56
+       }
+      }
+     ]
+    },
+    "same_sign_overlap_coins": [],
+    "sleeve_targets_usd": {
+     "spot_perp_paper": {
+      "ETH": -50000.0
+     },
+     "stat_arb_paper": {
+      "BTC": -29702.97,
+      "ETH": 29702.97
+     }
+    },
+    "standing_freed_margin_usd": 23762.38,
+    "standing_margin_recycle_apr_pct": 0.9318,
+    "standing_margin_recycle_apr_usd_yr": 2376.24
+   }
+  },
+  "hl_autopilot_q_loss_clamp/netting_snapshot.json": {
+   "json": {
+    "estimated_fee_savings_usd": 0.0,
+    "gross_order_notional_usd": 109405.94,
+    "matched_internal_volume_usd": 29702.97,
+    "multi_sleeve_coins_count": 1,
+    "net_delta_vector": {
+     "BTC": -29702.97,
+     "ETH": -20297.03
+    },
+    "net_order_notional_usd": 50000.0,
+    "netted_notional_usd": 59405.94,
+    "netted_offset_usd": 59405.94,
+    "netting_efficiency_pct": 54.3,
+    "observed_at_ms": 1798891200000,
+    "observed_at_utc": "2027-01-02 12:00 UTC",
+    "opposite_sign_overlap_coins": [
+     "ETH"
+    ],
+    "per_coin": [
+     {
+      "coin": "ETH",
+      "gross_notional_usd": 79702.97,
+      "net_notional_usd": -20297.03,
+      "netted_offset_usd": 59405.94,
+      "sleeves": {
+       "spot_perp_paper": -50000.0,
+       "stat_arb_paper": 29702.97
+      }
+     },
+     {
+      "coin": "BTC",
+      "gross_notional_usd": 29702.97,
+      "net_notional_usd": -29702.97,
+      "netted_offset_usd": 0.0,
+      "sleeves": {
+       "stat_arb_paper": -29702.97
+      }
+     }
+    ],
+    "pretrade_estimated_fee_savings_usd": 0.0,
+    "pretrade_net_deltas": {
+     "estimated_fee_savings_usd": 0.0,
+     "gross_target_notional_usd": 109405.94,
+     "net_target_notional_usd": 50000.0,
+     "net_targets_by_coin": {
+      "BTC": -29702.97,
+      "ETH": -20297.03
+     },
+     "netted_notional_usd": 59405.94,
+     "netted_offset_usd": 59405.94,
+     "netted_orders": [
+      {
+       "abs_delta_usd": 29702.97,
+       "coin": "BTC",
+       "current_usd": 0.0,
+       "delta_usd": -29702.97,
+       "side": "SELL",
+       "target_net_usd": -29702.97
+      },
+      {
+       "abs_delta_usd": 20297.03,
+       "coin": "ETH",
+       "current_usd": 0.0,
+       "delta_usd": -20297.03,
+       "side": "SELL",
+       "target_net_usd": -20297.03
+      }
+     ],
+     "netting_cost_savings_bps": 0.0,
+     "netting_efficiency_pct": 54.3,
+     "total_net_order_usd": 50000.0
+    },
+    "pretrade_netting_efficiency_pct": 54.3,
     "rebalance_flow_matched_internal_volume_usd": 0.0,
     "rebalance_flow_netting": {
      "estimated_fee_savings_usd": 0.0,
@@ -514,7 +644,7 @@
      "pre_rebalance_l1_drift_pct": 1.6,
      "pre_rebalance_max_drift_pct": 0.8,
      "pretrade_estimated_fee_savings_usd": 0.0,
-     "pretrade_netting_efficiency_pct": 0.0,
+     "pretrade_netting_efficiency_pct": 54.3,
      "promoted_alpha_pool_graduation": {
       "active_models": 0,
       "autopilot_actual_weight_pct": 0.0,
@@ -1418,7 +1548,7 @@
     "pre_rebalance_l1_drift_pct": 1.6,
     "pre_rebalance_max_drift_pct": 0.8,
     "pretrade_estimated_fee_savings_usd": 0.0,
-    "pretrade_netting_efficiency_pct": 0.0,
+    "pretrade_netting_efficiency_pct": 54.3,
     "promoted_alpha_pool_graduation": {
      "active_models": 0,
      "autopilot_actual_weight_pct": 0.0,

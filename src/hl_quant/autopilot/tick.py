@@ -3925,6 +3925,7 @@ def run_autopilot_tick(
         netting_report = build_autopilot_netting_snapshot(
             data_root,
             state,
+            state_dir=out_dir,
             now_ms=ts_ms,
             est_fee_bps=cfg.rebalance_cost_bps,
             rebalance_flow_netting=active_flow_netting,
