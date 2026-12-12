@@ -147,6 +147,12 @@ class XSecAlphaConfig:
     min_rebalance_notional_usd: float = 50.0  # suppress dust same-side resize deltas < $50 unless closing/flipping or required for neutrality
     per_coin_stop_loss_bps: float = 1200.0  # hard ceiling: close a coin once BTC-residual MTM loss breaches -1200 bps; the vol-scaled stop can only tighten it
     per_coin_stop_cooldown_hours: float = 6.0  # cooldown before re-entering a coin closed by per-coin stop-loss
+    # Stale-loser time stop: once a leg has been held >= stale_loser_hours, its hard stop tightens to
+    # stale_loser_stop_bps (it can only tighten per_coin_stop_loss_bps, never loosen it). Legs that keep
+    # bleeding for days (ZEC -1318 USD after 144h on 2026-12-11) are cut near -600 bps instead of -1200 bps.
+    # stale_loser_hours <= 0 or stale_loser_stop_bps <= 0 disables it.
+    stale_loser_hours: float = 48.0
+    stale_loser_stop_bps: float = 600.0
     use_vol_scaled_soft_trim: bool = True  # Vol-scaled 50% soft trim at -soft_trim_sigma*sigma and full stop at -hard_stop_sigma*sigma
     soft_trim_sigma: float = 3.0  # Horizon volatility multiple triggering 50% soft trim (PARTIAL_CLOSE / per_coin_soft_trim)
     hard_stop_sigma: float = 4.5  # Horizon volatility multiple triggering 100% hard stop-loss (per_coin_stop_loss)
@@ -2729,6 +2735,7 @@ def plan_xsec_alpha_tick_intents(
         }
     )
     stopped_coins: dict[str, float] = {}
+    stale_stopped_coins: dict[str, float] = {}
     soft_trimmed_coins: dict[str, dict[str, float]] = {}
     stop_neutrality_trimmed_coins: set[str] = set()
     if (not nav_guard_triggered) and cfg.per_coin_stop_loss_bps > 0.0 and positions:
@@ -2806,7 +2813,23 @@ def plan_xsec_alpha_tick_intents(
                     ratio_sh = float(cfg.soft_trim_sigma) / max(float(cfg.hard_stop_sigma), 1e-6)
                     eff_soft_thresh_bps = min(vol_soft, eff_hard_thresh_bps * ratio_sh)
 
+            stale_tightened = False
+            if float(cfg.stale_loser_hours) > 0.0 and float(cfg.stale_loser_stop_bps) > 0.0:
+                opened_ms_sl = _int_safe(pos_sl.get("opened_ms"), 0)
+                age_h_sl = (
+                    max(0.0, (ts_ms - opened_ms_sl) / MS_PER_HOUR)
+                    if opened_ms_sl > 0
+                    else as_float(pos_sl.get("hours_held"))
+                )
+                if age_h_sl >= float(cfg.stale_loser_hours) and float(cfg.stale_loser_stop_bps) < eff_hard_thresh_bps:
+                    eff_hard_thresh_bps = float(cfg.stale_loser_stop_bps)
+                    stale_tightened = True
+                    if eff_soft_thresh_bps is not None:
+                        eff_soft_thresh_bps = min(eff_soft_thresh_bps, eff_hard_thresh_bps)
+
             if math.isfinite(live_mtm_ret_bps) and live_mtm_ret_bps <= -eff_hard_thresh_bps:
+                if stale_tightened:
+                    stale_stopped_coins[coin_sl] = round(live_mtm_ret_bps, 2)
                 stopped_coins[coin_sl] = round(live_mtm_ret_bps, 2)
                 if cd_ms > 0:
                     stop_loss_cooldowns[coin_sl] = ts_ms + cd_ms
@@ -2835,6 +2858,9 @@ def plan_xsec_alpha_tick_intents(
                     "trim_frac": round(eff_trim_frac, 4),
                 }
     state["stop_loss_cooldowns"] = stop_loss_cooldowns
+    if stale_stopped_coins:
+        state["stale_loser_stops_count"] = _int_safe(state.get("stale_loser_stops_count"), 0) + len(stale_stopped_coins)
+        state["last_stale_loser_stops"] = {"ts_ms": ts_ms, "coins": dict(stale_stopped_coins)}
     active_stop_excluded = set(stopped_coins.keys()) | set(stop_loss_cooldowns.keys())
 
     # 4. Scheduled Cross-Sectional Rebalance (every rebalance_interval_hours, initial open, or immediate DD halt)
