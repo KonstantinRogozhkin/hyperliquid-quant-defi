@@ -1,0 +1,513 @@
+{
+ "args": [],
+ "call": "run_hip3_paper_tick",
+ "env": {
+  "HL_DATA_DIR": "<ROOT>/data",
+  "HL_DATA_ROOT": "<ROOT>/data/paper",
+  "HL_DISABLE_DOTENV": "1",
+  "HL_ENABLE_TESTNET_EXECUTION": "false"
+ },
+ "files": {
+  "data/paper/hl_hip3_paper/maker/state.json": {
+   "__text__": "{\"starting_capital_usd\": 50000.0, \"equity_usd\": 49999.85, \"return_pct\": -0.0003, \"margin_locked_usd\": 2500.0, \"margin_utilization_pct\": 5.0, \"net_delta_usd\": 0.0, \"free_cash_usd\": 4999.985, \"margin_buffer_usd\": 4999.985, \"swept_treasury_usd\": 42499.865, \"swept_to_treasury_usd\": 42499.865, \"pooled_treasury_usd\": 42499.865, \"in_centralized_treasury\": false, \"capital_pullback_on_signal\": true, \"capital_pulled_back_usd\": 7500.135, \"treasury_lending_apr_pct\": 10.42, \"cum_funding_usd\": 0.0, \"cum_basis_mtm_usd\": 0.0, \"cum_costs_usd\": 0.15, \"cum_idle_yield_usd\": 0.0, \"cum_tier0_lending_yield_usd\": 0.0, \"last_tick_ms\": 1700000100000, \"last_risk_check_ms\": 0, \"last_clamped_ms\": 0, \"last_idle_accrual_ms\": 1700000100000, \"ny_session\": \"US_AFTERHOURS\", \"positions\": {\"NVDA\": {\"base_symbol\": \"NVDA\", \"short_symbol\": \"xyz:NVDA\", \"long_symbol\": \"io:NVDA\", \"direction\": \"Short xyz:NVDA / Long io:NVDA\", \"short_dex\": \"xyz\", \"long_dex\": \"io\", \"short_funding_interval_hours\": 1.0, \"long_funding_interval_hours\": 1.0, \"short_next_funding_ms\": null, \"long_next_funding_ms\": null, \"discrete_short_settlement\": false, \"discrete_long_settlement\": false, \"last_short_funding_rate_h\": 5.7077625570776254e-05, \"last_long_funding_rate_h\": 5.707762557077626e-06, \"both_growth_mode\": true, \"any_only_isolated\": true, \"margin_mode\": \"isolated\", \"entry_mode\": \"standard\", \"slot_scale\": 0.5, \"execution_tif\": \"Alo\", \"limit_px\": 120.02755857592452, \"entry_short_limit_px\": 120.02755857592452, \"entry_long_limit_px\": 119.97244238408153, \"post_only_safe\": true, \"entry_alo_fill_prob\": 0.9915, \"leg_notional_usd\": 2500.0, \"short_qty\": 20.83333333, \"long_qty\": 20.83333333, \"short_notional_usd\": 2500.0, \"long_notional_usd\": 2500.0, \"net_delta_usd\": 0.0, \"margin_locked_usd\": 2500.0, \"per_leg_leverage\": 2.0, \"opened_ms\": 1700093700000, \"last_accrual_ms\": 1700000100000, \"hours_held\": 3.0, \"entry_short_px\": 120.0, \"entry_long_px\": 120.0, \"last_short_px\": 120.0, \"last_long_px\": 120.0, \"entry_spread_apr_pct\": 45.0, \"live_spread_apr_pct\": 45.0, \"ewma_24h_apr_at_entry\": 45.0, \"ewma_spread_apr_pct\": 45.0, \"net_apr_split_margin_pct\": 45.0, \"entry_oracle_div_bps\": 1.0, \"live_oracle_div_bps\": 1.0, \"entry_fee_bps\": 0.6, \"entry_alo_adverse_bps\": 0.0, \"entry_l2_slip_bps\": 2.0, \"entry_exec_basis_bps\": -2.0, \"entry_credited_basis_bps\": -2.0, \"live_mark_basis_bps\": 0.0, \"entry_payback_hours\": 6.2, \"entry_expected_half_life_hours\": 72.0, \"entry_hl_to_breakeven_ratio\": 11.558, \"entry_cost_usd\": 0.15, \"cum_cost_usd\": 0.15, \"cum_funding_usd\": 0.0, \"cum_short_funding_usd\": 0.0, \"cum_long_funding_usd\": 0.0, \"cum_basis_mtm_usd\": 0.0, \"net_pnl_usd\": -0.15, \"payback_achieved\": false, \"clean_streak\": 1, \"missing_quote_ticks\": 0, \"est_exit_cost_usd\": 0.15, \"liquidation_net_pnl_usd\": -0.3, \"build_sha\": \"dev\", \"config_hash\": \"273e7bbc0a5a\", \"timeline_snapshots\": [{\"t_plus_h\": 0.0, \"ts_ms\": 1700000100000, \"observed_at_utc\": \"2023-11-14T22:15:00Z\", \"spot_1h_apr\": 45.0, \"ewma_24h_apr\": 45.0, \"fixed_yu_apr\": null, \"cum_funding_usd\": 0.0, \"cum_fees_usd\": -0.15, \"net_pnl_usd\": -0.15, \"px_long\": 120.0, \"px_short\": 120.0, \"event\": \"open\"}], \"neg_carry_streak_hours\": 1.0, \"sustained_neg_streak\": {\"n\": 0, \"first_ms\": 1700018100000, \"last_inc_ms\": 1700090100000}, \"missing_streak\": {\"n\": 3, \"first_ms\": 1700018100000, \"last_inc_ms\": 1700090100000}, \"_last_hyst_ms\": 1700090100000}}, \"clean_streaks\": {\"NVDA:xyz:NVDA->io:NVDA\": {\"n\": 1, \"first_ms\": 1700000100000, \"last_inc_ms\": 1700000100000}}, \"ewma_apr_by_key\": {\"NVDA:xyz:NVDA->io:NVDA\": 45.0}, \"oracle_div_history_by_key\": {\"NVDA:xyz:NVDA->io:NVDA\": [1.0]}, \"median_oracle_div_bps_by_key\": {\"NVDA:xyz:NVDA->io:NVDA\": 1.0}, \"apr_history_by_key\": {\"NVDA:xyz:NVDA->io:NVDA\": [[1700000100000.0, 45.0]]}, \"closed_pairs_count\": 0, \"payback_achieved_count\": 0, \"nav_guard_triggers\": 0, \"nav_guard_triggered\": false, \"nav_guard_reason\": \"\", \"nav_guard_pending_ms\": null, \"nav_guard_pending_ret_pct\": null, \"gate_rejections\": {}, \"recent_gate_rejections\": [], \"est_exit_costs_usd\": 0.15, \"liquidation_equity_usd\": 49999.7, \"gross_notional_usd\": 5000.0, \"gross_leverage\": 0.1, \"idle_cash_usd\": 42499.865, \"reserve_apr_pct\": 10.42, \"tick_reserve_yield_usd\": 0.0, \"tick_idle_yield_usd\": 0.0, \"reserve_yield_usd\": 0.0, \"idle_cash_yield_usd\": 0.0, \"observed_at_utc\": \"2023-11-14 22:15 UTC\", \"build_sha\": \"dev\", \"config_hash\": \"273e7bbc0a5a\", \"gate_hourly_buckets_since_ms\": 1, \"signals_passed_count\": 1, \"gate_hourly_buckets\": {\"472222\": {\"rejected\": 0, \"passed\": 1}}, \"recent_gate_passes\": [{\"ts_ms\": 1700000100000, \"symbol\": \"NVDA\", \"venue\": \"\", \"apr_pct\": 45.0}]}"
+  },
+  "data/paper/hl_hip3_paper/maker/ticks.parquet": {
+   "__parquet__": {
+    "columns": [
+     "ts_ms",
+     "ny_session",
+     "dt_hours",
+     "equity_usd",
+     "liquidation_equity_usd",
+     "active_pairs",
+     "gross_notional_usd",
+     "gross_leverage",
+     "margin_locked_usd",
+     "margin_utilization_pct",
+     "net_delta_usd",
+     "idle_cash_usd",
+     "swept_treasury_usd",
+     "tick_funding_usd",
+     "tick_basis_mtm_usd",
+     "tick_costs_usd",
+     "tick_reserve_yield_usd",
+     "tick_idle_yield_usd",
+     "tick_net_pnl_usd",
+     "opened_count",
+     "closed_count",
+     "nav_guard_triggered",
+     "build_sha",
+     "config_hash"
+    ],
+    "data": [
+     [
+      1700000100000,
+      "US_AFTERHOURS",
+      0.0,
+      49999.85,
+      49999.7,
+      1,
+      5000.0,
+      0.1,
+      2500.0,
+      5.0,
+      0.0,
+      42499.865,
+      42499.865,
+      0.0,
+      0.0,
+      0.15,
+      0.0,
+      0.0,
+      -0.15,
+      1,
+      0,
+      false,
+      "dev",
+      "273e7bbc0a5a"
+     ]
+    ],
+    "dtypes": {
+     "active_pairs": "int64",
+     "build_sha": "str",
+     "closed_count": "int64",
+     "config_hash": "str",
+     "dt_hours": "float64",
+     "equity_usd": "float64",
+     "gross_leverage": "float64",
+     "gross_notional_usd": "float64",
+     "idle_cash_usd": "float64",
+     "liquidation_equity_usd": "float64",
+     "margin_locked_usd": "float64",
+     "margin_utilization_pct": "float64",
+     "nav_guard_triggered": "bool",
+     "net_delta_usd": "float64",
+     "ny_session": "str",
+     "opened_count": "int64",
+     "swept_treasury_usd": "float64",
+     "tick_basis_mtm_usd": "float64",
+     "tick_costs_usd": "float64",
+     "tick_funding_usd": "float64",
+     "tick_idle_yield_usd": "float64",
+     "tick_net_pnl_usd": "float64",
+     "tick_reserve_yield_usd": "float64",
+     "ts_ms": "int64"
+    }
+   }
+  },
+  "data/paper/hl_hip3_paper/maker/trades.parquet": {
+   "__parquet__": {
+    "columns": [
+     "ts_ms",
+     "action",
+     "exit_reason",
+     "base_symbol",
+     "short_symbol",
+     "long_symbol",
+     "any_only_isolated",
+     "both_growth_mode",
+     "entry_mode",
+     "slot_scale",
+     "execution_tif",
+     "limit_px",
+     "entry_short_limit_px",
+     "entry_long_limit_px",
+     "post_only_safe",
+     "leg_notional_usd",
+     "margin_locked_usd",
+     "spread_apr_pct",
+     "oracle_div_bps",
+     "l2_slip_bps",
+     "cost_usd",
+     "hours_held",
+     "final_net_pnl_usd",
+     "build_sha",
+     "config_hash"
+    ],
+    "data": [
+     [
+      1700000100000,
+      "OPEN",
+      "",
+      "NVDA",
+      "xyz:NVDA",
+      "io:NVDA",
+      true,
+      true,
+      "standard",
+      0.5,
+      "Alo",
+      120.02755857592452,
+      120.02755857592452,
+      119.97244238408153,
+      true,
+      2500.0,
+      2500.0,
+      45.0,
+      1.0,
+      2.0,
+      0.15,
+      0.0,
+      -0.15,
+      "dev",
+      "273e7bbc0a5a"
+     ]
+    ],
+    "dtypes": {
+     "action": "str",
+     "any_only_isolated": "bool",
+     "base_symbol": "str",
+     "both_growth_mode": "bool",
+     "build_sha": "str",
+     "config_hash": "str",
+     "cost_usd": "float64",
+     "entry_long_limit_px": "float64",
+     "entry_mode": "str",
+     "entry_short_limit_px": "float64",
+     "execution_tif": "str",
+     "exit_reason": "str",
+     "final_net_pnl_usd": "float64",
+     "hours_held": "float64",
+     "l2_slip_bps": "float64",
+     "leg_notional_usd": "float64",
+     "limit_px": "float64",
+     "long_symbol": "str",
+     "margin_locked_usd": "float64",
+     "oracle_div_bps": "float64",
+     "post_only_safe": "bool",
+     "short_symbol": "str",
+     "slot_scale": "float64",
+     "spread_apr_pct": "float64",
+     "ts_ms": "int64"
+    }
+   }
+  }
+ },
+ "kwargs": {
+  "book_fetcher": {
+   "__fetcher__": [
+    [
+     "[[\"xyz:NVDA\"], {}]",
+     {
+      "__tuple__": [
+       [
+        {
+         "__tuple__": [
+          119.988,
+          208.354169
+         ]
+        },
+        {
+         "__tuple__": [
+          119.964,
+          208.395852
+         ]
+        },
+        {
+         "__tuple__": [
+          119.94,
+          208.437552
+         ]
+        },
+        {
+         "__tuple__": [
+          119.916,
+          208.479269
+         ]
+        },
+        {
+         "__tuple__": [
+          119.892,
+          208.521002
+         ]
+        }
+       ],
+       [
+        {
+         "__tuple__": [
+          120.012,
+          208.312502
+         ]
+        },
+        {
+         "__tuple__": [
+          120.036,
+          208.270852
+         ]
+        },
+        {
+         "__tuple__": [
+          120.06,
+          208.229219
+         ]
+        },
+        {
+         "__tuple__": [
+          120.084,
+          208.187602
+         ]
+        },
+        {
+         "__tuple__": [
+          120.108,
+          208.146002
+         ]
+        }
+       ]
+      ]
+     }
+    ],
+    [
+     "[[\"io:NVDA\"], {}]",
+     {
+      "__tuple__": [
+       [
+        {
+         "__tuple__": [
+          119.988,
+          208.354169
+         ]
+        },
+        {
+         "__tuple__": [
+          119.964,
+          208.395852
+         ]
+        },
+        {
+         "__tuple__": [
+          119.94,
+          208.437552
+         ]
+        },
+        {
+         "__tuple__": [
+          119.916,
+          208.479269
+         ]
+        },
+        {
+         "__tuple__": [
+          119.892,
+          208.521002
+         ]
+        }
+       ],
+       [
+        {
+         "__tuple__": [
+          120.012,
+          208.312502
+         ]
+        },
+        {
+         "__tuple__": [
+          120.036,
+          208.270852
+         ]
+        },
+        {
+         "__tuple__": [
+          120.06,
+          208.229219
+         ]
+        },
+        {
+         "__tuple__": [
+          120.084,
+          208.187602
+         ]
+        },
+        {
+         "__tuple__": [
+          120.108,
+          208.146002
+         ]
+        }
+       ]
+      ]
+     }
+    ]
+   ]
+  },
+  "cfg": {
+   "__dc__": "hl_quant.hl_hip3_paper:Hip3PaperConfig",
+   "f": {
+    "allow_liquid_us_overnight_entries": false,
+    "allow_only_isolated": true,
+    "allow_weekend_extreme_carry_entries": false,
+    "allowed_dexes": {
+     "__tuple__": []
+    },
+    "alo_adverse_selection_half_spread_mult": 0.0,
+    "alo_soft_starter_min_apr_pct": 20.0,
+    "alo_soft_starter_scale": 0.35,
+    "apr_history_window": 48,
+    "basis_mean_reversion_weight": 0.0,
+    "block_off_hours_entries": false,
+    "child_clip_usd": 0.0,
+    "concave_impact_eta": 0.55,
+    "credit_entry_basis_in_breakeven": true,
+    "crowded_short_convexity_bonus_apr_pct": 3.0,
+    "crowded_short_funding_apr_threshold": -25.0,
+    "default_expected_half_life_hours": 72.0,
+    "defer_off_hours_soft_exits": true,
+    "emergency_flip_apr_pct": -50.0,
+    "enable_alo_soft_starter": true,
+    "enable_concave_child_slicing": false,
+    "enable_lighter_rwa": false,
+    "enable_soft_persistence_entry": null,
+    "enable_two_tier_exit_hysteresis": false,
+    "enable_underwater_roe_exit": false,
+    "enable_variational_rwa": false,
+    "entry_apr_pct": 30.0,
+    "equity_carry_oracle_div_cap_bps": 15.0,
+    "equity_carry_oracle_div_min_apr_pct": 25.0,
+    "ewma_alpha": 0.35,
+    "ewma_exit_apr_pct": -18.0,
+    "exit_apr_pct": -5.0,
+    "exit_confirm_ticks": 1,
+    "exit_cost_bleed_ratio": 1.0,
+    "exit_ewma_apr_threshold": -10.0,
+    "exit_ewma_half_life_hours": 12.0,
+    "exit_oracle_div_bps": -35.0,
+    "exit_review_window_hours": 8.0,
+    "extreme_oracle_div_mult": 2.5,
+    "funding_mean_reversion_discount": 0.0,
+    "half_life_min_samples": 6,
+    "hard_flip_apr_pct": -20.0,
+    "hard_flip_confirm_ticks": 3,
+    "hysteresis_bleed_exit_cost_ratio": 1.0,
+    "hysteresis_min_neg_hours": 2,
+    "idle_cash_lending_apr_pct": null,
+    "isolated_slot_scale": 0.5,
+    "liquid_us_overnight_max_oracle_div_bps": 10.0,
+    "liquid_us_overnight_min_spread_apr_pct": 50.0,
+    "margin_buffer_share": 0.1,
+    "max_book_mark_divergence_bps": 15.0,
+    "max_l2_slip_bps": 6.0,
+    "max_leg_oi_share": 0.0,
+    "max_margin_utilization": 0.8,
+    "max_median_oracle_div_bps": 5.0,
+    "max_missing_ticks": 3,
+    "max_oracle_div_bps": 15.0,
+    "max_payback_hours": 72.0,
+    "max_slice_exec_sec": 180.0,
+    "max_slots": 5,
+    "max_tick_nav_jump_pct": 8.0,
+    "min_clean_streak": 1,
+    "min_exec_basis_bps": -5.0,
+    "min_half_life_to_breakeven_ratio": 2.5,
+    "min_hold_hours_before_soft_exit": 8.0,
+    "min_leg_oi_usd": 0.0,
+    "min_leg_vol_usd": 200000.0,
+    "min_negative_exit_ticks": 2,
+    "min_oi_scaled_notional_usd": 500.0,
+    "min_roe_excess_over_reserve_apr_pct": 0.0,
+    "min_streak_spacing_hours": 1.75,
+    "min_tick_interval_ms": 0,
+    "oracle_div_allowlist": {
+     "__tuple__": [
+      "SKHX",
+      "AAOI",
+      "UNITREE",
+      "TTWO"
+     ]
+    },
+    "oracle_div_confirm_ticks": 0,
+    "oracle_div_history_window": 24,
+    "passive_horizon_sec": 30.0,
+    "passive_urgency": 0.0,
+    "payback_bleed_exit_cost_ratio": 0.0,
+    "payback_funding_only": false,
+    "per_leg_leverage": 2.0,
+    "premium_contradiction_bps": 25.0,
+    "replenishment_half_life_sec": 15.0,
+    "require_cost_or_ewma_for_soft_exit": true,
+    "require_growth_mode": true,
+    "reserve_benchmark_apr_pct": 24.0,
+    "roe_hurdle_amort_days": 14.0,
+    "shrink_short_half_life": false,
+    "slot_notional_usd": 5000.0,
+    "soft_persistence_hurdle_mult": 1.25,
+    "soft_persistence_starter_scale": 0.35,
+    "starting_capital_usd": 50000.0,
+    "switch_max_payback_hours": 48.0,
+    "switch_uplift_apr_pct": 25.0,
+    "underwater_off_hours_bypass_hours": 48.0,
+    "underwater_roe_confirm_ticks": 3,
+    "underwater_roe_exit_cost_mult": 6.5,
+    "underwater_roe_gap_apr_pct": 3.0,
+    "underwater_roe_horizon_days": 7.0,
+    "underwater_roe_min_hold_hours": 24.0,
+    "use_ewma_entry_gate": true,
+    "use_passive_alo": false,
+    "use_taker_fees": false,
+    "weekend_max_oracle_div_bps": 8.0,
+    "weekend_min_persistence_hours": 6.0,
+    "weekend_min_persistent_spread_apr_pct": 120.0,
+    "weekend_slot_scale": 0.35
+   }
+  },
+  "markets": [
+   {
+    "__dc__": "hl_quant.hl_hip3_builder_arb:Hip3BuilderMarket",
+    "f": {
+     "base_symbol": "NVDA",
+     "basis_vs_oracle_bps": -1.0,
+     "day_vol_usd": 2500000.0,
+     "deployer_fee_scale": 1.0,
+     "dex": "xyz",
+     "dex_full_name": "xyz Builder",
+     "est_maker_fee_bps": 0.3,
+     "est_taker_fee_bps": 0.45,
+     "full_symbol": "xyz:NVDA",
+     "funding_apr_pct": 35.0,
+     "funding_interval_h": 1.0,
+     "funding_rate_h": 3.995433789954338e-05,
+     "growth_mode": true,
+     "growth_mode_lock_days_left": null,
+     "last_growth_change_time": null,
+     "mark_px": 120.0,
+     "max_leverage": 10,
+     "next_funding_ms": null,
+     "oi_usd": 5000000.0,
+     "only_isolated": true,
+     "oracle_px": 120.012
+    }
+   },
+   {
+    "__dc__": "hl_quant.hl_hip3_builder_arb:Hip3BuilderMarket",
+    "f": {
+     "base_symbol": "NVDA",
+     "basis_vs_oracle_bps": 0.0,
+     "day_vol_usd": 2500000.0,
+     "deployer_fee_scale": 1.0,
+     "dex": "io",
+     "dex_full_name": "io Builder",
+     "est_maker_fee_bps": 0.3,
+     "est_taker_fee_bps": 0.45,
+     "full_symbol": "io:NVDA",
+     "funding_apr_pct": 5.0,
+     "funding_interval_h": 1.0,
+     "funding_rate_h": 5.707762557077626e-06,
+     "growth_mode": true,
+     "growth_mode_lock_days_left": null,
+     "last_growth_change_time": null,
+     "mark_px": 120.0,
+     "max_leverage": 10,
+     "next_funding_ms": null,
+     "oi_usd": 5000000.0,
+     "only_isolated": true,
+     "oracle_px": 120.0
+    }
+   }
+  ],
+  "now_ms": 1700104500000,
+  "state_dir": {
+   "__path__": "data/paper/hl_hip3_paper/maker"
+  }
+ },
+ "now_ms": 1700104500000,
+ "test": "mutation of a recorded scenario (exit-rule coverage)"
+}

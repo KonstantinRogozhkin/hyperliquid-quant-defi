@@ -1,0 +1,630 @@
+{
+ "files_after": {
+  "xdex/state.json": {
+   "json": {
+    "build_sha": "dev",
+    "capital_pullback_on_signal": true,
+    "capital_pulled_back_usd": 8500.4725,
+    "closed_pairs_count": 0,
+    "combo_streaks": {},
+    "config_hash": "059bff7c1df8",
+    "cum_basis_mtm_usd": 0.0,
+    "cum_costs_usd": 0.525,
+    "cum_funding_usd": 0.0,
+    "cum_idle_yield_usd": 0.0,
+    "cum_tier0_lending_yield_usd": 0.0,
+    "equity_usd": 49999.475,
+    "est_exit_costs_usd": 0.2625,
+    "ewma_apr_by_key": {
+     "ETH@lighter:Short HL / Long lighter": 44.0,
+     "STRK@lighter:Short HL / Long lighter": 6.34,
+     "WLD@lighter:Short HL / Long lighter": 6.34
+    },
+    "free_cash_usd": 4999.9475,
+    "gate_breakdown": {
+     "roe_hurdle": {
+      "failed_total": 2,
+      "sole_blocker_count": 2
+     }
+    },
+    "gate_hourly_buckets": {
+     "498805": {
+      "passed": 1,
+      "rejected": 2
+     }
+    },
+    "gate_hourly_buckets_since_ms": 1,
+    "gate_rejections": {
+     "roe_hurdle": 2
+    },
+    "gross_leverage": 0.07,
+    "gross_notional_usd": 3500.0,
+    "idle_cash_usd": 41499.5275,
+    "idle_cash_yield_usd": 0.0,
+    "in_centralized_treasury": false,
+    "last_clamped_ms": 0,
+    "last_idle_accrual_ms": 1795700000000,
+    "last_risk_check_ms": 0,
+    "last_tick_ms": 1795700000000,
+    "liquidation_equity_usd": 49999.2125,
+    "margin_buffer_usd": 4999.9475,
+    "margin_locked_usd": 3500.0,
+    "nav_guard_pending_ms": null,
+    "nav_guard_pending_ret_pct": null,
+    "nav_guard_reason": "",
+    "nav_guard_triggered": false,
+    "nav_guard_triggers": 0,
+    "payback_achieved_count": 0,
+    "pooled_treasury_usd": 41499.5275,
+    "positions": {
+     "ETH": {
+      "build_sha": "dev",
+      "coin": "ETH",
+      "combo_persistence_streak": 0,
+      "concave_child_clip_usd": 1750.0,
+      "concave_exec_sec": 0.0,
+      "concave_slice_count": 1,
+      "config_hash": "059bff7c1df8",
+      "cum_basis_mtm_usd": 0.0,
+      "cum_cost_usd": 0.525,
+      "cum_funding_usd": 0.0,
+      "direction": "Short HL / Long lighter",
+      "discrete_other_settlement": false,
+      "entry_alo_fill_prob": 0.9915,
+      "entry_book_mid_basis_bps": 0.0,
+      "entry_breakeven_hours": 12.9,
+      "entry_cost_usd": 0.525,
+      "entry_credited_basis_bps": -2.0,
+      "entry_exec_basis_bps": -2.0,
+      "entry_exec_slip_bps": 0.0,
+      "entry_expected_half_life_hours": 72.0,
+      "entry_hl_limit_px": 2000.4592855885126,
+      "entry_hl_px": 2000.0,
+      "entry_hl_to_breakeven_ratio": 5.564,
+      "entry_l2_slip_bps": 2.0,
+      "entry_lt_px": 2000.0,
+      "entry_mode": "soft_persistence_starter",
+      "entry_one_way_fee_bps": 1.5,
+      "entry_other_limit_px": 1999.5406824114875,
+      "entry_other_px": 2000.0,
+      "entry_spread_apr_pct": 44.0,
+      "entry_type": "carry_persistent",
+      "est_exit_cost_usd": 0.2625,
+      "ewma_24h_apr_at_entry": 44.0,
+      "ewma_spread_apr_pct": 44.0,
+      "execution_tif": "Alo",
+      "hl_notional_usd": 1750.0,
+      "hl_qty": 0.875,
+      "hl_sign": -1.0,
+      "hours_held": 0.0,
+      "last_accrual_ms": 1795700000000,
+      "last_hl_px": 2000.0,
+      "last_lt_px": 2000.0,
+      "last_other_funding_rate_h": 0.0,
+      "last_other_px": 2000.0,
+      "leg_notional_usd": 1750.0,
+      "limit_px": 2000.4592855885126,
+      "liquidation_net_pnl_usd": -0.7875,
+      "live_mark_basis_bps": 0.0,
+      "live_spread_apr_pct": 44.0,
+      "maker_first_leg": "",
+      "margin_locked_usd": 3500.0,
+      "net_pnl_usd": -0.525,
+      "opened_ms": 1795700000000,
+      "other_dex": "lighter",
+      "other_funding_interval_hours": 1.0,
+      "other_next_funding_ms": 0,
+      "other_notional_usd": 1750.0,
+      "other_qty": 0.875,
+      "payback_achieved": false,
+      "per_leg_leverage": 1.0,
+      "persistence_streak": 1,
+      "post_only_safe": true,
+      "raw_hl_symbol": "ETH",
+      "raw_other_symbol": "ETH",
+      "slot_scale": 0.35,
+      "timeline_snapshots": [
+       {
+        "cum_fees_usd": -0.525,
+        "cum_funding_usd": 0.0,
+        "event": "open",
+        "ewma_24h_apr": 44.0,
+        "fixed_yu_apr": null,
+        "net_pnl_usd": -0.525,
+        "observed_at_utc": "2026-11-26T13:33:20Z",
+        "px_long": 2000.0,
+        "px_short": 2000.0,
+        "spot_1h_apr": 44.0,
+        "t_plus_h": 0.0,
+        "ts_ms": 1795700000000
+       }
+      ]
+     }
+    },
+    "recent_gate_passes": [
+     {
+      "apr_pct": 44.0,
+      "symbol": "ETH",
+      "ts_ms": 1795700000000,
+      "venue": "lighter"
+     }
+    ],
+    "recent_gate_rejections": [
+     {
+      "apr_pct": 3.17,
+      "detail": "soft_persistence_below_tier0_roe(3.17%<7.00%)",
+      "direction": "Short HL / Long lighter",
+      "failed_gates": [
+       "roe_hurdle"
+      ],
+      "reason": "roe_hurdle",
+      "reason_raw": "roe_hurdle",
+      "short_hl": true,
+      "symbol": "STRK",
+      "ts_ms": 1795700000000,
+      "venue": "lighter"
+     },
+     {
+      "apr_pct": 3.17,
+      "detail": "soft_persistence_below_tier0_roe(3.17%<7.00%)",
+      "direction": "Short HL / Long lighter",
+      "failed_gates": [
+       "roe_hurdle"
+      ],
+      "reason": "roe_hurdle",
+      "reason_raw": "roe_hurdle",
+      "short_hl": true,
+      "symbol": "WLD",
+      "ts_ms": 1795700000000,
+      "venue": "lighter"
+     }
+    ],
+    "reserve_apr_pct": 6.89,
+    "reserve_yield_usd": 0.0,
+    "signals_passed_count": 1,
+    "spread_history_by_key": {
+     "ETH@lighter:Short HL / Long lighter": [
+      [
+       1795700000000.0,
+       44.0
+      ]
+     ],
+     "STRK@lighter:Short HL / Long lighter": [
+      [
+       1795700000000.0,
+       6.34
+      ]
+     ],
+     "WLD@lighter:Short HL / Long lighter": [
+      [
+       1795700000000.0,
+       6.34
+      ]
+     ]
+    },
+    "spread_streaks": {
+     "ETH@lighter:Short HL / Long lighter": {
+      "first_ms": 1795700000000,
+      "last_inc_ms": 1795700000000,
+      "n": 1
+     },
+     "STRK@lighter:Short HL / Long lighter": {
+      "first_ms": 1795700000000,
+      "last_inc_ms": 1795700000000,
+      "n": 1
+     },
+     "WLD@lighter:Short HL / Long lighter": {
+      "first_ms": 1795700000000,
+      "last_inc_ms": 1795700000000,
+      "n": 1
+     }
+    },
+    "starting_capital_usd": 50000.0,
+    "swept_to_treasury_usd": 41499.5275,
+    "swept_treasury_usd": 41499.5275,
+    "tick_idle_yield_usd": 0.0,
+    "tick_reserve_yield_usd": 0.0,
+    "treasury_lending_apr_pct": 6.89
+   }
+  },
+  "xdex/ticks.parquet": {
+   "dtypes": {
+    "active_pairs": "int64",
+    "build_sha": "str",
+    "closed_count": "int64",
+    "config_hash": "str",
+    "dt_hours": "float64",
+    "equity_usd": "float64",
+    "gross_leverage": "float64",
+    "gross_notional_usd": "float64",
+    "idle_cash_usd": "float64",
+    "liquidation_equity_usd": "float64",
+    "nav_guard_triggered": "bool",
+    "opened_count": "int64",
+    "swept_treasury_usd": "float64",
+    "tick_basis_mtm_usd": "float64",
+    "tick_costs_usd": "float64",
+    "tick_funding_usd": "float64",
+    "tick_idle_yield_usd": "float64",
+    "tick_net_pnl_usd": "float64",
+    "tick_reserve_yield_usd": "float64",
+    "ts_ms": "int64"
+   },
+   "rows": [
+    [
+     1795700000000,
+     0.0,
+     49999.475,
+     49999.2125,
+     1,
+     3500.0,
+     0.07,
+     41499.5275,
+     41499.5275,
+     0.0,
+     0.0,
+     0.525,
+     0.0,
+     0.0,
+     -0.525,
+     1,
+     0,
+     false,
+     "dev",
+     "059bff7c1df8"
+    ]
+   ]
+  },
+  "xdex/trades.parquet": {
+   "dtypes": {
+    "action": "str",
+    "build_sha": "str",
+    "coin": "str",
+    "config_hash": "str",
+    "cost_usd": "float64",
+    "direction": "str",
+    "entry_hl_limit_px": "float64",
+    "entry_mode": "str",
+    "entry_other_limit_px": "float64",
+    "entry_type": "str",
+    "execution_tif": "str",
+    "final_net_pnl_usd": "float64",
+    "hours_held": "float64",
+    "l2_slip_bps": "float64",
+    "leg_notional_usd": "float64",
+    "limit_px": "float64",
+    "other_dex": "str",
+    "post_only_safe": "bool",
+    "short_hl": "bool",
+    "slot_scale": "float64",
+    "spread_apr_pct": "float64",
+    "ts_ms": "int64"
+   },
+   "rows": [
+    [
+     1795700000000,
+     "OPEN",
+     "ETH",
+     "lighter",
+     "carry_persistent",
+     "soft_persistence_starter",
+     0.35,
+     "Alo",
+     2000.4592855885126,
+     2000.4592855885126,
+     1999.5406824114875,
+     true,
+     "Short HL / Long lighter",
+     true,
+     1750.0,
+     44.0,
+     2.0,
+     0.525,
+     0.0,
+     -0.525,
+     "dev",
+     "059bff7c1df8"
+    ]
+   ]
+  }
+ },
+ "result": {
+  "gated_stats": {
+   "skipped_7d_stability": 0,
+   "skipped_alo_safety": 0,
+   "skipped_basis": 0,
+   "skipped_basis_source": 0,
+   "skipped_breakeven": 0,
+   "skipped_ewma": 0,
+   "skipped_half_life": 0,
+   "skipped_l2_slip": 0,
+   "skipped_oi": 0,
+   "skipped_persistence": 2,
+   "skipped_premium_contradiction": 0
+  },
+  "markets_scanned": {
+   "aster": 0,
+   "dydx": 0,
+   "extended": 0,
+   "grvt": 0,
+   "hyperliquid": 3,
+   "lighter": 3,
+   "paradex": 0,
+   "variational": 0
+  },
+  "state": {
+   "build_sha": "dev",
+   "capital_pullback_on_signal": true,
+   "capital_pulled_back_usd": 8500.4725,
+   "closed_pairs_count": 0,
+   "combo_streaks": {},
+   "config_hash": "059bff7c1df8",
+   "cum_basis_mtm_usd": 0.0,
+   "cum_costs_usd": 0.525,
+   "cum_funding_usd": 0.0,
+   "cum_idle_yield_usd": 0.0,
+   "cum_tier0_lending_yield_usd": 0.0,
+   "equity_usd": 49999.475,
+   "est_exit_costs_usd": 0.2625,
+   "ewma_apr_by_key": {
+    "ETH@lighter:Short HL / Long lighter": 44.0,
+    "STRK@lighter:Short HL / Long lighter": 6.34,
+    "WLD@lighter:Short HL / Long lighter": 6.34
+   },
+   "free_cash_usd": 4999.9475,
+   "gate_breakdown": {
+    "roe_hurdle": {
+     "failed_total": 2,
+     "sole_blocker_count": 2
+    }
+   },
+   "gate_hourly_buckets": {
+    "498805": {
+     "passed": 1,
+     "rejected": 2
+    }
+   },
+   "gate_hourly_buckets_since_ms": 1,
+   "gate_rejections": {
+    "roe_hurdle": 2
+   },
+   "gross_leverage": 0.07,
+   "gross_notional_usd": 3500.0,
+   "idle_cash_usd": 41499.5275,
+   "idle_cash_yield_usd": 0.0,
+   "in_centralized_treasury": false,
+   "last_clamped_ms": 0,
+   "last_idle_accrual_ms": 1795700000000,
+   "last_risk_check_ms": 0,
+   "last_tick_ms": 1795700000000,
+   "liquidation_equity_usd": 49999.2125,
+   "margin_buffer_usd": 4999.9475,
+   "margin_locked_usd": 3500.0,
+   "nav_guard_pending_ms": null,
+   "nav_guard_pending_ret_pct": null,
+   "nav_guard_reason": "",
+   "nav_guard_triggered": false,
+   "nav_guard_triggers": 0,
+   "payback_achieved_count": 0,
+   "pooled_treasury_usd": 41499.5275,
+   "positions": {
+    "ETH": {
+     "build_sha": "dev",
+     "coin": "ETH",
+     "combo_persistence_streak": 0,
+     "concave_child_clip_usd": 1750.0,
+     "concave_exec_sec": 0.0,
+     "concave_slice_count": 1,
+     "config_hash": "059bff7c1df8",
+     "cum_basis_mtm_usd": 0.0,
+     "cum_cost_usd": 0.525,
+     "cum_funding_usd": 0.0,
+     "direction": "Short HL / Long lighter",
+     "discrete_other_settlement": false,
+     "entry_alo_fill_prob": 0.9915,
+     "entry_book_mid_basis_bps": 0.0,
+     "entry_breakeven_hours": 12.9,
+     "entry_cost_usd": 0.525,
+     "entry_credited_basis_bps": -2.0,
+     "entry_exec_basis_bps": -2.0,
+     "entry_exec_slip_bps": 0.0,
+     "entry_expected_half_life_hours": 72.0,
+     "entry_hl_limit_px": 2000.4592855885126,
+     "entry_hl_px": 2000.0,
+     "entry_hl_to_breakeven_ratio": 5.564,
+     "entry_l2_slip_bps": 2.0,
+     "entry_lt_px": 2000.0,
+     "entry_mode": "soft_persistence_starter",
+     "entry_one_way_fee_bps": 1.5,
+     "entry_other_limit_px": 1999.5406824114875,
+     "entry_other_px": 2000.0,
+     "entry_spread_apr_pct": 44.0,
+     "entry_type": "carry_persistent",
+     "est_exit_cost_usd": 0.2625,
+     "ewma_24h_apr_at_entry": 44.0,
+     "ewma_spread_apr_pct": 44.0,
+     "execution_tif": "Alo",
+     "hl_notional_usd": 1750.0,
+     "hl_qty": 0.875,
+     "hl_sign": -1.0,
+     "hours_held": 0.0,
+     "last_accrual_ms": 1795700000000,
+     "last_hl_px": 2000.0,
+     "last_lt_px": 2000.0,
+     "last_other_funding_rate_h": 0.0,
+     "last_other_px": 2000.0,
+     "leg_notional_usd": 1750.0,
+     "limit_px": 2000.4592855885126,
+     "liquidation_net_pnl_usd": -0.7875,
+     "live_mark_basis_bps": 0.0,
+     "live_spread_apr_pct": 44.0,
+     "maker_first_leg": "",
+     "margin_locked_usd": 3500.0,
+     "net_pnl_usd": -0.525,
+     "opened_ms": 1795700000000,
+     "other_dex": "lighter",
+     "other_funding_interval_hours": 1.0,
+     "other_next_funding_ms": 0,
+     "other_notional_usd": 1750.0,
+     "other_qty": 0.875,
+     "payback_achieved": false,
+     "per_leg_leverage": 1.0,
+     "persistence_streak": 1,
+     "post_only_safe": true,
+     "raw_hl_symbol": "ETH",
+     "raw_other_symbol": "ETH",
+     "slot_scale": 0.35,
+     "timeline_snapshots": [
+      {
+       "cum_fees_usd": -0.525,
+       "cum_funding_usd": 0.0,
+       "event": "open",
+       "ewma_24h_apr": 44.0,
+       "fixed_yu_apr": null,
+       "net_pnl_usd": -0.525,
+       "observed_at_utc": "2026-11-26T13:33:20Z",
+       "px_long": 2000.0,
+       "px_short": 2000.0,
+       "spot_1h_apr": 44.0,
+       "t_plus_h": 0.0,
+       "ts_ms": 1795700000000
+      }
+     ]
+    }
+   },
+   "recent_gate_passes": [
+    {
+     "apr_pct": 44.0,
+     "symbol": "ETH",
+     "ts_ms": 1795700000000,
+     "venue": "lighter"
+    }
+   ],
+   "recent_gate_rejections": [
+    {
+     "apr_pct": 3.17,
+     "detail": "soft_persistence_below_tier0_roe(3.17%<7.00%)",
+     "direction": "Short HL / Long lighter",
+     "failed_gates": [
+      "roe_hurdle"
+     ],
+     "reason": "roe_hurdle",
+     "reason_raw": "roe_hurdle",
+     "short_hl": true,
+     "symbol": "STRK",
+     "ts_ms": 1795700000000,
+     "venue": "lighter"
+    },
+    {
+     "apr_pct": 3.17,
+     "detail": "soft_persistence_below_tier0_roe(3.17%<7.00%)",
+     "direction": "Short HL / Long lighter",
+     "failed_gates": [
+      "roe_hurdle"
+     ],
+     "reason": "roe_hurdle",
+     "reason_raw": "roe_hurdle",
+     "short_hl": true,
+     "symbol": "WLD",
+     "ts_ms": 1795700000000,
+     "venue": "lighter"
+    }
+   ],
+   "reserve_apr_pct": 6.89,
+   "reserve_yield_usd": 0.0,
+   "signals_passed_count": 1,
+   "spread_history_by_key": {
+    "ETH@lighter:Short HL / Long lighter": [
+     [
+      1795700000000.0,
+      44.0
+     ]
+    ],
+    "STRK@lighter:Short HL / Long lighter": [
+     [
+      1795700000000.0,
+      6.34
+     ]
+    ],
+    "WLD@lighter:Short HL / Long lighter": [
+     [
+      1795700000000.0,
+      6.34
+     ]
+    ]
+   },
+   "spread_streaks": {
+    "ETH@lighter:Short HL / Long lighter": {
+     "first_ms": 1795700000000,
+     "last_inc_ms": 1795700000000,
+     "n": 1
+    },
+    "STRK@lighter:Short HL / Long lighter": {
+     "first_ms": 1795700000000,
+     "last_inc_ms": 1795700000000,
+     "n": 1
+    },
+    "WLD@lighter:Short HL / Long lighter": {
+     "first_ms": 1795700000000,
+     "last_inc_ms": 1795700000000,
+     "n": 1
+    }
+   },
+   "starting_capital_usd": 50000.0,
+   "swept_to_treasury_usd": 41499.5275,
+   "swept_treasury_usd": 41499.5275,
+   "tick_idle_yield_usd": 0.0,
+   "tick_reserve_yield_usd": 0.0,
+   "treasury_lending_apr_pct": 6.89
+  },
+  "status": "ok",
+  "tick": {
+   "active_pairs": 1,
+   "build_sha": "dev",
+   "closed_count": 0,
+   "config_hash": "059bff7c1df8",
+   "dt_hours": 0.0,
+   "equity_usd": 49999.475,
+   "gross_leverage": 0.07,
+   "gross_notional_usd": 3500.0,
+   "idle_cash_usd": 41499.5275,
+   "liquidation_equity_usd": 49999.2125,
+   "nav_guard_triggered": false,
+   "opened_count": 1,
+   "swept_treasury_usd": 41499.5275,
+   "tick_basis_mtm_usd": 0.0,
+   "tick_costs_usd": 0.525,
+   "tick_funding_usd": 0.0,
+   "tick_idle_yield_usd": 0.0,
+   "tick_net_pnl_usd": -0.525,
+   "tick_reserve_yield_usd": 0.0,
+   "ts_ms": 1795700000000
+  },
+  "trades": [
+   {
+    "action": "OPEN",
+    "build_sha": "dev",
+    "coin": "ETH",
+    "config_hash": "059bff7c1df8",
+    "cost_usd": 0.525,
+    "direction": "Short HL / Long lighter",
+    "entry_hl_limit_px": 2000.4592855885126,
+    "entry_mode": "soft_persistence_starter",
+    "entry_other_limit_px": 1999.5406824114875,
+    "entry_type": "carry_persistent",
+    "execution_tif": "Alo",
+    "final_net_pnl_usd": -0.525,
+    "hours_held": 0.0,
+    "l2_slip_bps": 2.0,
+    "leg_notional_usd": 1750.0,
+    "limit_px": 2000.4592855885126,
+    "other_dex": "lighter",
+    "post_only_safe": true,
+    "short_hl": true,
+    "slot_scale": 0.35,
+    "spread_apr_pct": 44.0,
+    "ts_ms": 1795700000000
+   }
+  ]
+ }
+}

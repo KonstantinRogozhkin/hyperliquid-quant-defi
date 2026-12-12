@@ -1,0 +1,244 @@
+{
+ "args": [],
+ "call": "run_spot_perp_paper_tick",
+ "env": {
+  "HL_DISABLE_DOTENV": "1"
+ },
+ "files": {},
+ "kwargs": {
+  "book_fetcher": {
+   "__fetcher__": [
+    [
+     "[[\"@142\"], {}]",
+     {
+      "__tuple__": [
+       [
+        {
+         "__tuple__": [
+          59997.0,
+          3.3333333333333335
+         ]
+        }
+       ],
+       [
+        {
+         "__tuple__": [
+          60003.0,
+          3.3333333333333335
+         ]
+        }
+       ]
+      ]
+     }
+    ],
+    [
+     "[[\"BTC\"], {}]",
+     {
+      "__tuple__": [
+       [
+        {
+         "__tuple__": [
+          59997.0,
+          3.3333333333333335
+         ]
+        }
+       ],
+       [
+        {
+         "__tuple__": [
+          60003.0,
+          3.3333333333333335
+         ]
+        }
+       ]
+      ]
+     }
+    ]
+   ]
+  },
+  "cfg": {
+   "__dc__": "hl_quant.hl_spot_perp_arb:SpotPerpPaperConfig",
+   "f": {
+    "allow_baseline_floor_carry": false,
+    "allow_only_isolated": false,
+    "allow_proxy_hedges": true,
+    "alo_urgency": 1.0,
+    "auto_top_up_margin": true,
+    "blacklisted_coins": {
+     "__tuple__": []
+    },
+    "bluechip_soft_starter_scale": 0.5,
+    "boros_fee_drag_bps": 10.0,
+    "boros_lock_min_edge_apr_pct": 2.0,
+    "boros_margin_share": 0.1,
+    "borrow_fail_closed_on_missing": false,
+    "default_hlp_apr_pct": 12.0,
+    "default_khype_borrow_apr_pct": 4.5,
+    "default_khype_staking_apr_pct": 3.0,
+    "default_lst_collateral_apr_pct": 2.5,
+    "default_spot_borrow_apr_pct": 5.0,
+    "default_ubtc_collateral_apr_pct": 1.0,
+    "default_ueth_collateral_apr_pct": 3.0,
+    "default_yield_stack_apr_pct": 0.0,
+    "emergency_flip_apr_pct": -50.0,
+    "enable_24h_regime_shift_persistence_starter": false,
+    "enable_bluechip_soft_starter": true,
+    "enable_boros_fixed_lock": true,
+    "enable_carry_amortized_basis_gate": false,
+    "enable_idle_hlp_sweep": false,
+    "enable_khype_collateral_loop": true,
+    "enable_passive_underwater_roe_exit": true,
+    "enable_portfolio_margin": false,
+    "enable_realistic_alo_fill_model": false,
+    "enable_reverse_carry": false,
+    "enable_treasury_auto_sweep": true,
+    "enable_two_tier_exit_hysteresis": false,
+    "enable_yield_bearing_collateral": false,
+    "enforce_alo_maker_fee_floor": false,
+    "enforce_half_life_gate": true,
+    "enforce_pre_settlement_ewma_filter": true,
+    "enforce_settlement_window": false,
+    "entry_apr_pct": 8.0,
+    "ewma_entry_tau_hours": 5.0,
+    "ewma_exit_apr_pct": -20.0,
+    "ewma_exit_tau_hours": 8.0,
+    "exit_apr_pct": -5.0,
+    "exit_confirm_ticks": 2,
+    "exit_ewma_apr_threshold": -5.0,
+    "exit_ewma_half_life_hours": 12.0,
+    "exit_review_window_hours": 24.0,
+    "fast_payback_hours": 36.0,
+    "gold_rwa_perp_leverage": 2.0,
+    "hard_flip_apr_pct": -20.0,
+    "hard_flip_confirm_ticks": 2,
+    "high_conviction_slot_scale": 1.0,
+    "hlp_hurdle_mult": 1.0,
+    "hlp_reserve_share": 0.1,
+    "hurdle_amortization_days": 30.0,
+    "hysteresis_bleed_exit_cost_ratio": 0.35,
+    "hysteresis_min_cum_bleed_bps": 0.0,
+    "hysteresis_min_neg_hours": 3,
+    "idle_sweep_hot_cash_share": 0.25,
+    "idle_sweep_max_hlp_share": 0.45,
+    "include_hlp_in_capital_hurdle": false,
+    "isolated_slot_scale": 0.5,
+    "khype_loop_assets": {
+     "__tuple__": [
+      "HYPE",
+      "KHYPE",
+      "STHYPE"
+     ]
+    },
+    "khype_loop_liq_ltv": 0.8,
+    "khype_loop_max_ltv": 0.6,
+    "khype_loop_own_margin_floor": 0.1,
+    "khype_loop_repay_ltv": 0.65,
+    "large_cap_perp_leverage": 2.0,
+    "liquid_pair_max_perp_leverage": 5.0,
+    "liquid_pair_min_liq_distance_pct": 18.0,
+    "liquid_pair_perp_leverage": 3.75,
+    "liquid_pairs": {
+     "__tuple__": [
+      "BTC",
+      "ETH",
+      "SOL",
+      "HYPE"
+     ]
+    },
+    "locked_roe_buffer_apr_pct": 2.0,
+    "max_book_mark_divergence_bps": 15.0,
+    "max_borrow_quote_age_ms": 300000,
+    "max_borrow_utilization_pct": 85.0,
+    "max_hlp_reserve_share": 0.15,
+    "max_l2_slip_bps": 10.0,
+    "max_missing_ticks": 3,
+    "max_payback_hours": 168.0,
+    "max_perp_leverage": 3.5,
+    "max_proxy_basis_bps": 120.0,
+    "max_reserve_switch_payback_hours": 72.0,
+    "max_slots": 6,
+    "max_spot_leg_rt_slip_bps": 0.0,
+    "max_tick_nav_jump_pct": 5.0,
+    "mid_cap_perp_leverage": 1.5,
+    "min_7d_median_apr_pct": 3.0,
+    "min_7d_positive_share_pct": 60.0,
+    "min_borrow_available_usd": 50000.0,
+    "min_cash_buffer_share": 0.05,
+    "min_clean_streak": 2,
+    "min_ewma_entry_samples": 2,
+    "min_exec_basis_bps": -12.0,
+    "min_half_life_breakeven_ratio": 2.5,
+    "min_hold_hours_before_passive_uw_exit": 24.0,
+    "min_hold_hours_before_soft_exit": 16.0,
+    "min_liq_distance_pct": 40.0,
+    "min_net_apr_pct": 7.5,
+    "min_payback_hold_mult": 0.0,
+    "min_perp_vol_usd": 1000000.0,
+    "min_roe_excess_over_reserve_apr_pct": 0.0,
+    "min_spot_vol_usd": 200000.0,
+    "min_streak_spacing_hours": 0.4,
+    "min_tick_interval_ms": 1200000,
+    "payback_bleed_exit_cost_ratio": 0.0,
+    "perp_maker_fee_bps": 1.5,
+    "perp_taker_fee_bps": 4.5,
+    "portfolio_margin_buffer_share": 0.1,
+    "portfolio_margin_collateral_haircut": 0.15,
+    "positive_basis_fast_track_cover_ratio": 0.0,
+    "pre_settlement_block_minutes": 45,
+    "proxy_apr_discount_pct": 5.0,
+    "proxy_slot_scale": 0.5,
+    "require_7d_funding_stability": false,
+    "require_alo_post_only_safe": true,
+    "require_capital_adjusted_hurdle": true,
+    "require_hlp_hurdle": false,
+    "require_verified_live_borrow": false,
+    "slot_equity_usd": 20000.0,
+    "slow_payback_slot_scale": 1.0,
+    "small_meme_perp_leverage": 1.25,
+    "spot_maker_fee_bps": 4.0,
+    "spot_taker_fee_bps": 7.0,
+    "starting_capital_usd": 100000.0,
+    "strict_half_life_history_required": false,
+    "target_perp_leverage": 2.0,
+    "tier0_lending_apr_pct": 5.79,
+    "treasury_margin_buffer_share": 0.1,
+    "use_24h_ewma_roe_hurdle": false,
+    "use_alo_maker_execution": true,
+    "use_dynamic_boros_ttm_hurdle": false,
+    "use_live_borrow_rates": false,
+    "use_maker_fees": true,
+    "use_tier_based_leverage": false
+   }
+  },
+  "hlp_summary": {
+   "__tuple__": [
+    12.0,
+    150000000.0
+   ]
+  },
+  "markets": [
+   {
+    "base_symbol": "BTC",
+    "funding_rate_h": 2.2831050228310503e-05,
+    "is_proxy_hedge": false,
+    "max_leverage": 40,
+    "only_isolated": false,
+    "perp_day_vol_usd": 2000000000.0,
+    "perp_mark_px": 60020.0,
+    "perp_oi_usd": 500000000.0,
+    "perp_oracle_px": 60000.0,
+    "quote_token": "USDC",
+    "spot_day_vol_usd": 25000000.0,
+    "spot_mid_px": 60000.0,
+    "spot_pair": "@142",
+    "spot_token": "UBTC"
+   }
+  ],
+  "now_ms": 1795700000000,
+  "state_dir": {
+   "__path__": "."
+  }
+ },
+ "now_ms": 1795700000000,
+ "test": "tests/test_hl_spot_perp_arb.py::test_persistence_clock_subhourly_gap_and_risk_monitor_non_starvation"
+}

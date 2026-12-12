@@ -1,0 +1,609 @@
+{
+ "files_after": {
+  "cex_dex/snapshot.json": {
+   "json": {
+    "all_spread_rates": [],
+    "candidates": [
+     {
+      "cex_apr_pct": 0.0,
+      "cex_funding_interval_hours": 8.0,
+      "cex_mark_px": 0.999,
+      "cex_next_funding_ms": 0,
+      "cex_raw_symbol": "MEMEUSDT",
+      "cex_venue": "binance",
+      "cex_vol_usd": 20000000.0,
+      "coin": "MEME",
+      "direction": "Long BINANCE / Short HL",
+      "fx_peg_deviation_bps": 0.0,
+      "hl_apr_pct": 100.0,
+      "hl_mark_px": 1.0,
+      "hl_sign": -1.0,
+      "hl_vol_usd": 20000000.0,
+      "other_oi_usd": 20000000.0,
+      "short_hl": true,
+      "spread_apr_pct": 100.0,
+      "usdt_usdc_fx_rate": 1.0
+     },
+     {
+      "cex_apr_pct": 0.0,
+      "cex_funding_interval_hours": 8.0,
+      "cex_mark_px": 2999.0,
+      "cex_next_funding_ms": 0,
+      "cex_raw_symbol": "ETHUSDT",
+      "cex_venue": "binance",
+      "cex_vol_usd": 80000000.0,
+      "coin": "ETH",
+      "direction": "Long BINANCE / Short HL",
+      "fx_peg_deviation_bps": 0.0,
+      "hl_apr_pct": 80.0,
+      "hl_mark_px": 3000.0,
+      "hl_sign": -1.0,
+      "hl_vol_usd": 50000000.0,
+      "other_oi_usd": 80000000.0,
+      "short_hl": true,
+      "spread_apr_pct": 80.0,
+      "usdt_usdc_fx_rate": 1.0
+     }
+    ],
+    "fx_peg_deviation_bps": 0.0,
+    "observed_at_ms": 1796119200000,
+    "observed_at_utc": "2026-12-01 10:00 UTC",
+    "usdt_usdc_fx_is_fallback": true,
+    "usdt_usdc_fx_rate": 1.0,
+    "usdt_usdc_fx_sources": {}
+   }
+  },
+  "cex_dex/state.json": {
+   "json": {
+    "build_sha": "dev",
+    "capital_pullback_on_signal": false,
+    "capital_pulled_back_usd": 0.0,
+    "closed_pairs_count": 0,
+    "config_hash": "231d48a97aa8",
+    "cum_basis_mtm_usd": 0.0,
+    "cum_costs_usd": 10.0,
+    "cum_funding_usd": 0.0,
+    "cum_idle_yield_usd": 1.1895,
+    "cum_tier0_lending_yield_usd": 1.1895,
+    "equity_usd": 99991.1895,
+    "ewma_apr_by_key": {
+     "ETH@binance:short_hl": 76.75,
+     "MEME@binance:short_hl": 41.5
+    },
+    "free_cash_usd": 9999.119,
+    "fx_peg_deviation_bps": 0.0,
+    "gate_breakdown": {
+     "ewma_gate": {
+      "failed_total": 1,
+      "sole_blocker_count": 1
+     }
+    },
+    "gate_hourly_buckets": {
+     "498922": {
+      "passed": 1,
+      "rejected": 1
+     }
+    },
+    "gate_hourly_buckets_since_ms": 1,
+    "gate_rejections": {
+     "ewma_gate": 1
+    },
+    "hwm_equity_usd": 100000.0,
+    "idle_cash_usd": 81992.0705,
+    "idle_cash_yield_usd": 1.1895,
+    "in_centralized_treasury": false,
+    "last_clamped_ms": 0,
+    "last_idle_accrual_ms": 1796119200000,
+    "last_risk_check_ms": 0,
+    "last_tick_ms": 1796119200000,
+    "margin_buffer_usd": 9999.119,
+    "nav_guard_pending_ms": null,
+    "nav_guard_pending_ret_pct": null,
+    "nav_guard_reason": "",
+    "nav_guard_triggered": false,
+    "nav_guard_triggers": 0,
+    "observed_at_utc": "2026-12-01 10:00 UTC",
+    "payback_achieved_count": 0,
+    "pooled_treasury_usd": 81992.0705,
+    "positions": {
+     "ETH": {
+      "basis_stop_guard_bps": null,
+      "build_sha": "dev",
+      "cex_funding_interval_hours": 8.0,
+      "cex_margin_usd": 4000.0,
+      "cex_next_funding_ms": 0,
+      "cex_notional_usd": 8000.0,
+      "cex_px_currency": "usdc",
+      "cex_raw_symbol": "ETHUSDT",
+      "cex_venue": "binance",
+      "coin": "ETH",
+      "concave_child_clip_usd": 8000.0,
+      "concave_exec_sec": 0.0,
+      "concave_slice_count": 1,
+      "config_hash": "231d48a97aa8",
+      "cum_basis_mtm_usd": 0.0,
+      "cum_cost_usd": 10.0,
+      "cum_funding_usd": 0.0,
+      "direction": "Long BINANCE / Short HL",
+      "discrete_settlement_accrual": false,
+      "entry_alo_fill_prob": null,
+      "entry_breakeven_hours": 42.1,
+      "entry_cex_limit_px": null,
+      "entry_cex_mark_px": 2999.0,
+      "entry_exec_basis_bps": 1.33,
+      "entry_exec_slip_bps": 2.0,
+      "entry_expected_half_life_hours": 72.0,
+      "entry_hl_limit_px": null,
+      "entry_hl_mark_px": 3000.0,
+      "entry_hl_to_breakeven_ratio": 1.71,
+      "entry_l2_slip_bps": 2.0,
+      "entry_mode": "standard",
+      "entry_one_way_fee_bps": 10.5,
+      "entry_signed_spread_bps": -3.3344,
+      "entry_spread_apr_pct": 80.0,
+      "ewma_24h_apr_at_entry": 76.75,
+      "ewma_spread_apr_pct": 76.75,
+      "execution_tif": "Ioc",
+      "hl_margin_usd": 4000.0,
+      "hl_notional_usd": 8000.0,
+      "hl_sign": -1.0,
+      "hours_held": 0.0,
+      "interval_mismatch_aligned": false,
+      "last_accrual_ms": 1796119200000,
+      "last_cex_funding_rate_h": 0.0,
+      "last_cex_px": 2999.0,
+      "last_hl_funding_rate_h": 9.132420091324201e-05,
+      "last_hl_px": 3000.0,
+      "leg_notional_usd": 8000.0,
+      "limit_px": null,
+      "live_spread_apr_pct": 80.0,
+      "maker_first_leg": "",
+      "margin_locked_usd": 8000.0,
+      "net_pnl_usd": -10.0,
+      "opened_at_utc": "2026-12-01 10:00 UTC",
+      "opened_ms": 1796119200000,
+      "per_leg_leverage": 2.0,
+      "post_only_safe": false,
+      "short_hl": true,
+      "signal_source": "ewma_24h_funding",
+      "slot_scale": 1.0,
+      "timeline_snapshots": [
+       {
+        "cum_fees_usd": -10.0,
+        "cum_funding_usd": 0.0,
+        "event": "open",
+        "ewma_24h_apr": 76.75,
+        "fixed_yu_apr": null,
+        "net_pnl_usd": -10.0,
+        "observed_at_utc": "2026-12-01T10:00:00Z",
+        "px_long": 2999.0,
+        "px_short": 3000.0,
+        "spot_1h_apr": 80.0,
+        "t_plus_h": 0.0,
+        "ts_ms": 1796119200000
+       }
+      ]
+     }
+    },
+    "recent_gate_passes": [
+     {
+      "apr_pct": 0.0,
+      "symbol": "ETH",
+      "ts_ms": 1796119200000,
+      "venue": "binance"
+     }
+    ],
+    "recent_gate_rejections": [
+     {
+      "apr_pct": 100.0,
+      "detail": "ewma_spot_ratio=0.41<0.70",
+      "direction": "short_hl",
+      "failed_gates": [
+       "ewma_gate"
+      ],
+      "reason": "ewma_gate",
+      "reason_raw": "ewma_gate",
+      "short_hl": true,
+      "symbol": "MEME",
+      "ts_ms": 1796119200000,
+      "venue": "binance"
+     }
+    ],
+    "reserve_apr_pct": 10.42,
+    "reserve_yield_usd": 1.1895,
+    "return_pct": -0.0088,
+    "risk_telemetry": {
+     "active_pairs": 1,
+     "fx_peg_deviation_bps": 0.0,
+     "gross_leverage": 0.16,
+     "leverage_30d_avg": 0.16,
+     "leverage_30d_max": 0.16,
+     "nav_guard_triggered": false,
+     "usdt_usdc_fx_rate": 1.0,
+     "venue_breakdown_usd": {
+      "Binance": 4000.0,
+      "Cash / USDC": 9999.12,
+      "HyperEVM Lending (Morpho/Felix)": 81992.07,
+      "Hyperliquid": 4000.0
+     }
+    },
+    "share_price": 0.999912,
+    "signals_passed_count": 1,
+    "spread_history_by_key": {
+     "ETH@binance:short_hl": [
+      [
+       1796119200000.0,
+       80.0
+      ]
+     ],
+     "MEME@binance:short_hl": [
+      [
+       1796119200000.0,
+       100.0
+      ]
+     ]
+    },
+    "spread_streaks": {
+     "ETH@binance:short_hl": {
+      "first_ms": 1796104800000,
+      "last_inc_ms": 1796115600000,
+      "n": 3
+     },
+     "MEME@binance:short_hl": {
+      "first_ms": 1796104800000,
+      "last_inc_ms": 1796115600000,
+      "n": 3
+     }
+    },
+    "starting_capital_usd": 100000.0,
+    "swept_to_treasury_usd": 81992.0705,
+    "swept_treasury_usd": 81992.0705,
+    "tick_idle_yield_usd": 1.1895,
+    "tick_reserve_yield_usd": 1.1895,
+    "treasury_lending_apr_pct": 10.42,
+    "usdt_usdc_fx_is_fallback": true,
+    "usdt_usdc_fx_rate": 1.0
+   }
+  },
+  "cex_dex/ticks.parquet": {
+   "dtypes": {
+    "active_pairs": "int64",
+    "build_sha": "str",
+    "config_hash": "str",
+    "equity_usd": "float64",
+    "fx_peg_deviation_bps": "float64",
+    "gross_leverage": "float64",
+    "gross_notional_usd": "float64",
+    "idle_cash_usd": "float64",
+    "nav_guard_triggered": "bool",
+    "observed_at_utc": "str",
+    "return_pct": "float64",
+    "swept_treasury_usd": "float64",
+    "tick_basis_mtm_usd": "float64",
+    "tick_costs_usd": "float64",
+    "tick_funding_usd": "float64",
+    "tick_idle_yield_usd": "float64",
+    "tick_ms": "int64",
+    "tick_reserve_yield_usd": "float64",
+    "usdt_usdc_fx_rate": "float64"
+   },
+   "rows": [
+    [
+     1796119200000,
+     "2026-12-01 10:00 UTC",
+     99991.1895,
+     -0.0088,
+     0.16,
+     16000.0,
+     1,
+     81992.0705,
+     81992.0705,
+     0.0,
+     0.0,
+     10.0,
+     1.1895,
+     1.1895,
+     false,
+     1.0,
+     0.0,
+     "dev",
+     "231d48a97aa8"
+    ]
+   ]
+  },
+  "cex_dex/trades.parquet": {
+   "dtypes": {
+    "action": "str",
+    "build_sha": "str",
+    "cex_venue": "str",
+    "coin": "str",
+    "config_hash": "str",
+    "cost_usd": "float64",
+    "direction": "str",
+    "entry_cex_limit_px": "object",
+    "entry_hl_limit_px": "object",
+    "entry_mode": "str",
+    "ewma_24h_apr_at_entry": "float64",
+    "execution_tif": "str",
+    "final_net_pnl_usd": "float64",
+    "limit_px": "object",
+    "notional_usd": "float64",
+    "observed_at_utc": "str",
+    "paid_back": "bool",
+    "post_only_safe": "bool",
+    "reason": "str",
+    "short_hl": "bool",
+    "signal_source": "str",
+    "slot_scale": "float64",
+    "tick_ms": "int64"
+   },
+   "rows": [
+    [
+     1796119200000,
+     "2026-12-01 10:00 UTC",
+     "OPEN",
+     "ETH",
+     "binance",
+     "Long BINANCE / Short HL",
+     true,
+     "standard",
+     1.0,
+     "Ioc",
+     null,
+     null,
+     null,
+     false,
+     8000.0,
+     76.75,
+     "ewma_24h_funding",
+     10.0,
+     -10.0,
+     false,
+     "streak=3",
+     "dev",
+     "231d48a97aa8"
+    ]
+   ]
+  }
+ },
+ "result": {
+  "state": {
+   "build_sha": "dev",
+   "capital_pullback_on_signal": false,
+   "capital_pulled_back_usd": 0.0,
+   "closed_pairs_count": 0,
+   "config_hash": "231d48a97aa8",
+   "cum_basis_mtm_usd": 0.0,
+   "cum_costs_usd": 10.0,
+   "cum_funding_usd": 0.0,
+   "cum_idle_yield_usd": 1.1895,
+   "cum_tier0_lending_yield_usd": 1.1895,
+   "equity_usd": 99991.1895,
+   "ewma_apr_by_key": {
+    "ETH@binance:short_hl": 76.75,
+    "MEME@binance:short_hl": 41.5
+   },
+   "free_cash_usd": 9999.119,
+   "fx_peg_deviation_bps": 0.0,
+   "gate_breakdown": {
+    "ewma_gate": {
+     "failed_total": 1,
+     "sole_blocker_count": 1
+    }
+   },
+   "gate_hourly_buckets": {
+    "498922": {
+     "passed": 1,
+     "rejected": 1
+    }
+   },
+   "gate_hourly_buckets_since_ms": 1,
+   "gate_rejections": {
+    "ewma_gate": 1
+   },
+   "hwm_equity_usd": 100000.0,
+   "idle_cash_usd": 81992.0705,
+   "idle_cash_yield_usd": 1.1895,
+   "in_centralized_treasury": false,
+   "last_clamped_ms": 0,
+   "last_idle_accrual_ms": 1796119200000,
+   "last_risk_check_ms": 0,
+   "last_tick_ms": 1796119200000,
+   "margin_buffer_usd": 9999.119,
+   "nav_guard_pending_ms": null,
+   "nav_guard_pending_ret_pct": null,
+   "nav_guard_reason": "",
+   "nav_guard_triggered": false,
+   "nav_guard_triggers": 0,
+   "observed_at_utc": "2026-12-01 10:00 UTC",
+   "payback_achieved_count": 0,
+   "pooled_treasury_usd": 81992.0705,
+   "positions": {
+    "ETH": {
+     "basis_stop_guard_bps": null,
+     "build_sha": "dev",
+     "cex_funding_interval_hours": 8.0,
+     "cex_margin_usd": 4000.0,
+     "cex_next_funding_ms": 0,
+     "cex_notional_usd": 8000.0,
+     "cex_px_currency": "usdc",
+     "cex_raw_symbol": "ETHUSDT",
+     "cex_venue": "binance",
+     "coin": "ETH",
+     "concave_child_clip_usd": 8000.0,
+     "concave_exec_sec": 0.0,
+     "concave_slice_count": 1,
+     "config_hash": "231d48a97aa8",
+     "cum_basis_mtm_usd": 0.0,
+     "cum_cost_usd": 10.0,
+     "cum_funding_usd": 0.0,
+     "direction": "Long BINANCE / Short HL",
+     "discrete_settlement_accrual": false,
+     "entry_alo_fill_prob": null,
+     "entry_breakeven_hours": 42.1,
+     "entry_cex_limit_px": null,
+     "entry_cex_mark_px": 2999.0,
+     "entry_exec_basis_bps": 1.33,
+     "entry_exec_slip_bps": 2.0,
+     "entry_expected_half_life_hours": 72.0,
+     "entry_hl_limit_px": null,
+     "entry_hl_mark_px": 3000.0,
+     "entry_hl_to_breakeven_ratio": 1.71,
+     "entry_l2_slip_bps": 2.0,
+     "entry_mode": "standard",
+     "entry_one_way_fee_bps": 10.5,
+     "entry_signed_spread_bps": -3.3344,
+     "entry_spread_apr_pct": 80.0,
+     "ewma_24h_apr_at_entry": 76.75,
+     "ewma_spread_apr_pct": 76.75,
+     "execution_tif": "Ioc",
+     "hl_margin_usd": 4000.0,
+     "hl_notional_usd": 8000.0,
+     "hl_sign": -1.0,
+     "hours_held": 0.0,
+     "interval_mismatch_aligned": false,
+     "last_accrual_ms": 1796119200000,
+     "last_cex_funding_rate_h": 0.0,
+     "last_cex_px": 2999.0,
+     "last_hl_funding_rate_h": 9.132420091324201e-05,
+     "last_hl_px": 3000.0,
+     "leg_notional_usd": 8000.0,
+     "limit_px": null,
+     "live_spread_apr_pct": 80.0,
+     "maker_first_leg": "",
+     "margin_locked_usd": 8000.0,
+     "net_pnl_usd": -10.0,
+     "opened_at_utc": "2026-12-01 10:00 UTC",
+     "opened_ms": 1796119200000,
+     "per_leg_leverage": 2.0,
+     "post_only_safe": false,
+     "short_hl": true,
+     "signal_source": "ewma_24h_funding",
+     "slot_scale": 1.0,
+     "timeline_snapshots": [
+      {
+       "cum_fees_usd": -10.0,
+       "cum_funding_usd": 0.0,
+       "event": "open",
+       "ewma_24h_apr": 76.75,
+       "fixed_yu_apr": null,
+       "net_pnl_usd": -10.0,
+       "observed_at_utc": "2026-12-01T10:00:00Z",
+       "px_long": 2999.0,
+       "px_short": 3000.0,
+       "spot_1h_apr": 80.0,
+       "t_plus_h": 0.0,
+       "ts_ms": 1796119200000
+      }
+     ]
+    }
+   },
+   "recent_gate_passes": [
+    {
+     "apr_pct": 0.0,
+     "symbol": "ETH",
+     "ts_ms": 1796119200000,
+     "venue": "binance"
+    }
+   ],
+   "recent_gate_rejections": [
+    {
+     "apr_pct": 100.0,
+     "detail": "ewma_spot_ratio=0.41<0.70",
+     "direction": "short_hl",
+     "failed_gates": [
+      "ewma_gate"
+     ],
+     "reason": "ewma_gate",
+     "reason_raw": "ewma_gate",
+     "short_hl": true,
+     "symbol": "MEME",
+     "ts_ms": 1796119200000,
+     "venue": "binance"
+    }
+   ],
+   "reserve_apr_pct": 10.42,
+   "reserve_yield_usd": 1.1895,
+   "return_pct": -0.0088,
+   "risk_telemetry": {
+    "active_pairs": 1,
+    "fx_peg_deviation_bps": 0.0,
+    "gross_leverage": 0.16,
+    "leverage_30d_avg": 0.16,
+    "leverage_30d_max": 0.16,
+    "nav_guard_triggered": false,
+    "usdt_usdc_fx_rate": 1.0,
+    "venue_breakdown_usd": {
+     "Binance": 4000.0,
+     "Cash / USDC": 9999.12,
+     "HyperEVM Lending (Morpho/Felix)": 81992.07,
+     "Hyperliquid": 4000.0
+    }
+   },
+   "share_price": 0.999912,
+   "signals_passed_count": 1,
+   "spread_history_by_key": {
+    "ETH@binance:short_hl": [
+     [
+      1796119200000.0,
+      80.0
+     ]
+    ],
+    "MEME@binance:short_hl": [
+     [
+      1796119200000.0,
+      100.0
+     ]
+    ]
+   },
+   "spread_streaks": {
+    "ETH@binance:short_hl": {
+     "first_ms": 1796104800000,
+     "last_inc_ms": 1796115600000,
+     "n": 3
+    },
+    "MEME@binance:short_hl": {
+     "first_ms": 1796104800000,
+     "last_inc_ms": 1796115600000,
+     "n": 3
+    }
+   },
+   "starting_capital_usd": 100000.0,
+   "swept_to_treasury_usd": 81992.0705,
+   "swept_treasury_usd": 81992.0705,
+   "tick_idle_yield_usd": 1.1895,
+   "tick_reserve_yield_usd": 1.1895,
+   "treasury_lending_apr_pct": 10.42,
+   "usdt_usdc_fx_is_fallback": true,
+   "usdt_usdc_fx_rate": 1.0
+  },
+  "status": "ok",
+  "trades_this_tick": [
+   {
+    "action": "OPEN",
+    "build_sha": "dev",
+    "cex_venue": "binance",
+    "coin": "ETH",
+    "config_hash": "231d48a97aa8",
+    "cost_usd": 10.0,
+    "direction": "Long BINANCE / Short HL",
+    "entry_cex_limit_px": null,
+    "entry_hl_limit_px": null,
+    "entry_mode": "standard",
+    "ewma_24h_apr_at_entry": 76.75,
+    "execution_tif": "Ioc",
+    "final_net_pnl_usd": -10.0,
+    "limit_px": null,
+    "notional_usd": 8000.0,
+    "observed_at_utc": "2026-12-01 10:00 UTC",
+    "paid_back": false,
+    "post_only_safe": false,
+    "reason": "streak=3",
+    "short_hl": true,
+    "signal_source": "ewma_24h_funding",
+    "slot_scale": 1.0,
+    "tick_ms": 1796119200000
+   }
+  ]
+ }
+}

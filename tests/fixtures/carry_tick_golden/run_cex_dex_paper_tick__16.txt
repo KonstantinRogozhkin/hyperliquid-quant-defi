@@ -1,0 +1,401 @@
+{
+ "files_after": {
+  "cex/snapshot.json": {
+   "json": {
+    "all_spread_rates": [],
+    "candidates": [
+     {
+      "cex_apr_pct": 0.0,
+      "cex_funding_interval_hours": 8.0,
+      "cex_mark_px": 100.0,
+      "cex_next_funding_ms": 0,
+      "cex_raw_symbol": "SOL-USDT-SWAP",
+      "cex_venue": "okx",
+      "cex_vol_usd": 20000000.0,
+      "coin": "SOL",
+      "direction": "Long OKX / Short HL",
+      "fx_peg_deviation_bps": 0.0,
+      "hl_apr_pct": 240.0,
+      "hl_mark_px": 100.0,
+      "hl_sign": -1.0,
+      "hl_vol_usd": 20000000.0,
+      "other_oi_usd": 50000000.0,
+      "short_hl": true,
+      "spread_apr_pct": 240.0,
+      "usdt_usdc_fx_rate": 1.0
+     },
+     {
+      "cex_apr_pct": 0.0,
+      "cex_funding_interval_hours": 8.0,
+      "cex_mark_px": 100.0,
+      "cex_next_funding_ms": 0,
+      "cex_raw_symbol": "BTC-USDT-SWAP",
+      "cex_venue": "okx",
+      "cex_vol_usd": 20000000.0,
+      "coin": "BTC",
+      "direction": "Long OKX / Short HL",
+      "fx_peg_deviation_bps": 0.0,
+      "hl_apr_pct": 80.0,
+      "hl_mark_px": 100.0,
+      "hl_sign": -1.0,
+      "hl_vol_usd": 20000000.0,
+      "other_oi_usd": 50000000.0,
+      "short_hl": true,
+      "spread_apr_pct": 80.0,
+      "usdt_usdc_fx_rate": 1.0
+     }
+    ],
+    "fx_peg_deviation_bps": 0.0,
+    "observed_at_ms": 1760003600000,
+    "observed_at_utc": "2025-10-09 09:53 UTC",
+    "usdt_usdc_fx_is_fallback": true,
+    "usdt_usdc_fx_rate": 1.0,
+    "usdt_usdc_fx_sources": {}
+   }
+  },
+  "cex/state.json": {
+   "json": {
+    "build_sha": "dev",
+    "capital_pullback_on_signal": false,
+    "capital_pulled_back_usd": 0.0,
+    "closed_pairs_count": 0,
+    "config_hash": "dbf1c2bc04c3",
+    "cum_basis_mtm_usd": 0.0,
+    "cum_costs_usd": 0.0,
+    "cum_funding_usd": 0.7306,
+    "cum_idle_yield_usd": 0.5148,
+    "cum_tier0_lending_yield_usd": 0.5148,
+    "equity_usd": 100001.2454,
+    "ewma_apr_by_key": {
+     "BTC@okx:short_hl": 80.0,
+     "SOL@okx:short_hl": 240.0
+    },
+    "free_cash_usd": 10000.1245,
+    "fx_peg_deviation_bps": 0.0,
+    "gate_rejections": {},
+    "idle_cash_usd": 82000.3903,
+    "idle_cash_yield_usd": 0.5148,
+    "in_centralized_treasury": false,
+    "last_clamped_ms": 0,
+    "last_idle_accrual_ms": 1760003600000,
+    "last_risk_check_ms": 0,
+    "last_tick_ms": 1760003600000,
+    "margin_buffer_usd": 10000.1245,
+    "nav_guard_pending_ms": null,
+    "nav_guard_pending_ret_pct": null,
+    "nav_guard_reason": "",
+    "nav_guard_triggered": false,
+    "nav_guard_triggers": 0,
+    "observed_at_utc": "2025-10-09 09:53 UTC",
+    "payback_achieved_count": 1,
+    "pooled_treasury_usd": 82000.3903,
+    "positions": {
+     "BTC": {
+      "_last_hyst_ms": 1760003600000,
+      "build_sha": "dev",
+      "cex_funding_interval_hours": 8.0,
+      "cex_margin_usd": 4000.0,
+      "cex_notional_usd": 8000.0,
+      "cex_px_currency": "usdc",
+      "cex_raw_symbol": "BTC-USDT-SWAP",
+      "cex_venue": "okx",
+      "coin": "BTC",
+      "config_hash": "dbf1c2bc04c3",
+      "cum_basis_mtm_usd": 0.0,
+      "cum_funding_usd": 0.7306,
+      "direction": "Short HL / Long okx",
+      "est_exit_cost_usd": 6.8,
+      "ewma_12h_apr_pct": 80.0,
+      "ewma_spread_apr_pct": 80.0,
+      "hl_margin_usd": 4000.7306,
+      "hl_notional_usd": 8000.0,
+      "hl_sign": -1.0,
+      "hours_held": 31.0,
+      "last_accrual_ms": 1760003600000,
+      "last_cex_funding_rate_h": 0.0,
+      "last_cex_px": 100.0,
+      "last_hl_funding_rate_h": 9.132420091324201e-05,
+      "last_hl_px": 100.0,
+      "leg_notional_usd": 8000.0,
+      "live_spread_apr_pct": 80.0,
+      "mae_bps": 0.0,
+      "margin_locked_usd": 8000.7306,
+      "mfe_bps": 0.91,
+      "missing_quote_ticks": 0,
+      "neg_carry_cum_bleed_usd": 0.0,
+      "neg_carry_streak_hours": 0.0,
+      "net_pnl_usd": 0.7306,
+      "opened_ms": 0,
+      "payback_achieved": false,
+      "split_margin_leg_liquidated": false,
+      "timeline_snapshots": [
+       {
+        "cum_fees_usd": -0.0,
+        "cum_funding_usd": 0.7306,
+        "ewma_24h_apr": 80.0,
+        "fixed_yu_apr": null,
+        "net_pnl_usd": 0.7306,
+        "observed_at_utc": "2025-10-09T09:53:20Z",
+        "px_long": 100.0,
+        "px_short": 100.0,
+        "spot_1h_apr": 80.0,
+        "t_plus_h": 0.0,
+        "ts_ms": 1760003600000
+       }
+      ]
+     }
+    },
+    "recent_gate_rejections": [],
+    "reserve_apr_pct": 5.5,
+    "reserve_yield_usd": 0.5148,
+    "return_pct": 0.0012,
+    "risk_telemetry": {
+     "active_pairs": 1,
+     "fx_peg_deviation_bps": 0.0,
+     "gross_leverage": 0.16,
+     "leverage_30d_avg": 0.16,
+     "leverage_30d_max": 0.16,
+     "nav_guard_triggered": false,
+     "usdt_usdc_fx_rate": 1.0,
+     "venue_breakdown_usd": {
+      "Cash / USDC": 10000.12,
+      "HyperEVM Lending (Morpho/Felix)": 82000.39,
+      "Hyperliquid": 4000.73,
+      "OKX": 4000.0
+     }
+    },
+    "share_price": 1.000012,
+    "spread_history_by_key": {
+     "BTC@okx:short_hl": [
+      [
+       1760003600000.0,
+       80.0
+      ]
+     ],
+     "SOL@okx:short_hl": [
+      [
+       1760003600000.0,
+       240.0
+      ]
+     ]
+    },
+    "spread_streaks": {
+     "BTC@okx:short_hl": {
+      "first_ms": 1760003600000,
+      "last_inc_ms": 1760003600000,
+      "n": 1
+     },
+     "SOL@okx:short_hl": {
+      "first_ms": 1760003600000,
+      "last_inc_ms": 1760003600000,
+      "n": 1
+     }
+    },
+    "starting_capital_usd": 100000.0,
+    "swept_to_treasury_usd": 82000.3903,
+    "swept_treasury_usd": 82000.3903,
+    "tick_idle_yield_usd": 0.5148,
+    "tick_reserve_yield_usd": 0.5148,
+    "treasury_lending_apr_pct": 5.5,
+    "usdt_usdc_fx_is_fallback": true,
+    "usdt_usdc_fx_rate": 1.0
+   }
+  },
+  "cex/ticks.parquet": {
+   "dtypes": {
+    "active_pairs": "int64",
+    "build_sha": "str",
+    "config_hash": "str",
+    "equity_usd": "float64",
+    "fx_peg_deviation_bps": "float64",
+    "gross_leverage": "float64",
+    "gross_notional_usd": "float64",
+    "idle_cash_usd": "float64",
+    "nav_guard_triggered": "bool",
+    "observed_at_utc": "str",
+    "return_pct": "float64",
+    "swept_treasury_usd": "float64",
+    "tick_basis_mtm_usd": "float64",
+    "tick_costs_usd": "float64",
+    "tick_funding_usd": "float64",
+    "tick_idle_yield_usd": "float64",
+    "tick_ms": "int64",
+    "tick_reserve_yield_usd": "float64",
+    "usdt_usdc_fx_rate": "float64"
+   },
+   "rows": [
+    [
+     1760003600000,
+     "2025-10-09 09:53 UTC",
+     100001.2454,
+     0.0012,
+     0.16,
+     16000.0,
+     1,
+     82000.3903,
+     82000.3903,
+     0.7306,
+     0.0,
+     0.0,
+     0.5148,
+     0.5148,
+     false,
+     1.0,
+     0.0,
+     "dev",
+     "dbf1c2bc04c3"
+    ]
+   ]
+  }
+ },
+ "result": {
+  "state": {
+   "build_sha": "dev",
+   "capital_pullback_on_signal": false,
+   "capital_pulled_back_usd": 0.0,
+   "closed_pairs_count": 0,
+   "config_hash": "dbf1c2bc04c3",
+   "cum_basis_mtm_usd": 0.0,
+   "cum_costs_usd": 0.0,
+   "cum_funding_usd": 0.7306,
+   "cum_idle_yield_usd": 0.5148,
+   "cum_tier0_lending_yield_usd": 0.5148,
+   "equity_usd": 100001.2454,
+   "ewma_apr_by_key": {
+    "BTC@okx:short_hl": 80.0,
+    "SOL@okx:short_hl": 240.0
+   },
+   "free_cash_usd": 10000.1245,
+   "fx_peg_deviation_bps": 0.0,
+   "gate_rejections": {},
+   "idle_cash_usd": 82000.3903,
+   "idle_cash_yield_usd": 0.5148,
+   "in_centralized_treasury": false,
+   "last_clamped_ms": 0,
+   "last_idle_accrual_ms": 1760003600000,
+   "last_risk_check_ms": 0,
+   "last_tick_ms": 1760003600000,
+   "margin_buffer_usd": 10000.1245,
+   "nav_guard_pending_ms": null,
+   "nav_guard_pending_ret_pct": null,
+   "nav_guard_reason": "",
+   "nav_guard_triggered": false,
+   "nav_guard_triggers": 0,
+   "observed_at_utc": "2025-10-09 09:53 UTC",
+   "payback_achieved_count": 1,
+   "pooled_treasury_usd": 82000.3903,
+   "positions": {
+    "BTC": {
+     "_last_hyst_ms": 1760003600000,
+     "build_sha": "dev",
+     "cex_funding_interval_hours": 8.0,
+     "cex_margin_usd": 4000.0,
+     "cex_notional_usd": 8000.0,
+     "cex_px_currency": "usdc",
+     "cex_raw_symbol": "BTC-USDT-SWAP",
+     "cex_venue": "okx",
+     "coin": "BTC",
+     "config_hash": "dbf1c2bc04c3",
+     "cum_basis_mtm_usd": 0.0,
+     "cum_funding_usd": 0.7306,
+     "direction": "Short HL / Long okx",
+     "est_exit_cost_usd": 6.8,
+     "ewma_12h_apr_pct": 80.0,
+     "ewma_spread_apr_pct": 80.0,
+     "hl_margin_usd": 4000.7306,
+     "hl_notional_usd": 8000.0,
+     "hl_sign": -1.0,
+     "hours_held": 31.0,
+     "last_accrual_ms": 1760003600000,
+     "last_cex_funding_rate_h": 0.0,
+     "last_cex_px": 100.0,
+     "last_hl_funding_rate_h": 9.132420091324201e-05,
+     "last_hl_px": 100.0,
+     "leg_notional_usd": 8000.0,
+     "live_spread_apr_pct": 80.0,
+     "mae_bps": 0.0,
+     "margin_locked_usd": 8000.7306,
+     "mfe_bps": 0.91,
+     "missing_quote_ticks": 0,
+     "neg_carry_cum_bleed_usd": 0.0,
+     "neg_carry_streak_hours": 0.0,
+     "net_pnl_usd": 0.7306,
+     "opened_ms": 0,
+     "payback_achieved": false,
+     "split_margin_leg_liquidated": false,
+     "timeline_snapshots": [
+      {
+       "cum_fees_usd": -0.0,
+       "cum_funding_usd": 0.7306,
+       "ewma_24h_apr": 80.0,
+       "fixed_yu_apr": null,
+       "net_pnl_usd": 0.7306,
+       "observed_at_utc": "2025-10-09T09:53:20Z",
+       "px_long": 100.0,
+       "px_short": 100.0,
+       "spot_1h_apr": 80.0,
+       "t_plus_h": 0.0,
+       "ts_ms": 1760003600000
+      }
+     ]
+    }
+   },
+   "recent_gate_rejections": [],
+   "reserve_apr_pct": 5.5,
+   "reserve_yield_usd": 0.5148,
+   "return_pct": 0.0012,
+   "risk_telemetry": {
+    "active_pairs": 1,
+    "fx_peg_deviation_bps": 0.0,
+    "gross_leverage": 0.16,
+    "leverage_30d_avg": 0.16,
+    "leverage_30d_max": 0.16,
+    "nav_guard_triggered": false,
+    "usdt_usdc_fx_rate": 1.0,
+    "venue_breakdown_usd": {
+     "Cash / USDC": 10000.12,
+     "HyperEVM Lending (Morpho/Felix)": 82000.39,
+     "Hyperliquid": 4000.73,
+     "OKX": 4000.0
+    }
+   },
+   "share_price": 1.000012,
+   "spread_history_by_key": {
+    "BTC@okx:short_hl": [
+     [
+      1760003600000.0,
+      80.0
+     ]
+    ],
+    "SOL@okx:short_hl": [
+     [
+      1760003600000.0,
+      240.0
+     ]
+    ]
+   },
+   "spread_streaks": {
+    "BTC@okx:short_hl": {
+     "first_ms": 1760003600000,
+     "last_inc_ms": 1760003600000,
+     "n": 1
+    },
+    "SOL@okx:short_hl": {
+     "first_ms": 1760003600000,
+     "last_inc_ms": 1760003600000,
+     "n": 1
+    }
+   },
+   "starting_capital_usd": 100000.0,
+   "swept_to_treasury_usd": 82000.3903,
+   "swept_treasury_usd": 82000.3903,
+   "tick_idle_yield_usd": 0.5148,
+   "tick_reserve_yield_usd": 0.5148,
+   "treasury_lending_apr_pct": 5.5,
+   "usdt_usdc_fx_is_fallback": true,
+   "usdt_usdc_fx_rate": 1.0
+  },
+  "status": "ok",
+  "trades_this_tick": []
+ }
+}

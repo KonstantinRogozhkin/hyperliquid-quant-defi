@@ -1,0 +1,460 @@
+{
+ "files_after": {
+  "size_rej/snapshot.json": {
+   "json": {
+    "clip_usd": 9333.33,
+    "hlp_apr_pct": 8.0,
+    "hlp_tvl_usd": 100000000.0,
+    "observed_at_ms": 1783684800000,
+    "observed_at_utc": "2026-07-10 12:00 UTC",
+    "opportunities": [
+     {
+      "alo_effective_cost_bps": null,
+      "alo_payback_hours": null,
+      "alo_perp_limit_px": null,
+      "alo_post_only_safe": null,
+      "alo_spot_limit_px": null,
+      "alo_used_l2_fallback": null,
+      "asset_tier": "Crypto - Large Cap",
+      "base_symbol": "BTC",
+      "baseline_floor_carry_override": false,
+      "boros_fixed_apr_pct": null,
+      "borrow_apr_pct": 5.0,
+      "borrow_available_usd": 10000.0,
+      "borrow_rate_source": "cheap_small",
+      "borrow_utilization_pct": null,
+      "borrow_venue": "cheap_small",
+      "borrow_verified": true,
+      "capital_efficiency_pct": 78.9,
+      "direction": "reverse",
+      "eligible": true,
+      "entry_l2_slip_bps": 2.0,
+      "exec_basis_bps": -2.0,
+      "execution_mode": "TAKER",
+      "expected_half_life_hours": null,
+      "funding_apr_pct": -36.0,
+      "funding_rate_h": -4.1095890410958905e-05,
+      "half_life_breakeven_ratio": null,
+      "is_proxy_hedge": false,
+      "l2_full_fill_ok": true,
+      "mark_basis_bps": 0.0,
+      "max_leverage": 40,
+      "net_deposit_apr_pct": 24.47,
+      "one_way_fee_bps": 11.5,
+      "only_isolated": false,
+      "payback_hours": 76.3,
+      "perp_day_vol_usd": 200000000.0,
+      "perp_mark_px": 100000.0,
+      "perp_oi_usd": 100000000.0,
+      "perp_oracle_px": 100000.0,
+      "quote_token": "USDC",
+      "reject_reason": "",
+      "spot_day_vol_usd": 50000000.0,
+      "spot_mid_px": 100000.0,
+      "spot_pair": "UBTC/USDC",
+      "spot_token": "UBTC"
+     }
+    ],
+    "target_perp_leverage": 2.0,
+    "use_maker_fees": false
+   }
+  },
+  "size_rej/state.json": {
+   "json": {
+    "blended_portfolio_apr_pct": 6.01,
+    "build_sha": "dev",
+    "capital_pullback_on_signal": false,
+    "capital_pulled_back_usd": 0.0,
+    "clean_streaks": {
+     "BTC": {
+      "direction": "reverse",
+      "first_ms": 1783684800000,
+      "last_inc_ms": 1783684800000,
+      "n": 1
+     }
+    },
+    "closed_positions_count": 0,
+    "config_hash": "63d8666b1e6a",
+    "cum_basis_mtm_usd": 0.0,
+    "cum_collateral_yield_usd": 0.0,
+    "cum_costs_usd": 0.0,
+    "cum_funding_usd": 0.0,
+    "cum_hlp_yield_usd": 0.0,
+    "cum_idle_yield_usd": 0.0,
+    "cum_khype_borrow_cost_usd": 0.0,
+    "cum_tier0_lending_yield_usd": 0.0,
+    "equity_usd": 100000.0,
+    "est_exit_costs_usd": 0,
+    "ewma_24h_apr_by_symbol": {
+     "BTC": {
+      "last_ms": 1783684800000,
+      "samples": 1,
+      "val": -36.0
+     }
+    },
+    "ewma_entry_apr_by_symbol": {
+     "BTC": {
+      "last_ms": 1783684800000,
+      "samples": 1,
+      "val": -36.0
+     }
+    },
+    "ewma_exit_apr_by_symbol": {
+     "BTC": {
+      "last_ms": 1783684800000,
+      "samples": 1,
+      "val": -36.0
+     }
+    },
+    "free_cash_usd": 0.0,
+    "funding_history_by_symbol": {
+     "BTC": [
+      {
+       "r": -4.1095890410958905e-05,
+       "t": 1783684800000
+      }
+     ]
+    },
+    "gate_breakdown": {
+     "roe_hurdle": {
+      "failed_total": 1,
+      "sole_blocker_count": 1
+     }
+    },
+    "gate_hourly_buckets": {
+     "495468": {
+      "passed": 0,
+      "rejected": 1
+     }
+    },
+    "gate_hourly_buckets_since_ms": 1,
+    "gate_rejections": {
+     "roe_hurdle": 1
+    },
+    "hlp_apr_pct": 8.0,
+    "hlp_reserve_share_pct": 10.0,
+    "hlp_reserve_usd": 10000.0,
+    "hlp_tvl_usd": 100000000.0,
+    "idle_cash_usd": 90000.0,
+    "idle_cash_yield_usd": 0.0,
+    "in_centralized_treasury": true,
+    "last_clamped_ms": 0,
+    "last_hlp_accrual_ms": 1783684800000,
+    "last_idle_accrual_ms": 1783684800000,
+    "last_risk_check_ms": 0,
+    "last_tick_ms": 1783684800000,
+    "liquidation_equity_usd": 100000.0,
+    "low_apr_streaks": {},
+    "margin_buffer_usd": 0.0,
+    "nav_guard_pending_ms": null,
+    "nav_guard_pending_ret_pct": null,
+    "nav_guard_triggers": 0,
+    "observed_at_utc": "2026-07-10 12:00 UTC",
+    "pooled_treasury_usd": 90000.0,
+    "positions": {},
+    "rebalances_count": 0,
+    "recent_gate_rejections": [
+     {
+      "apr_pct": -7.09,
+      "borrow_apr_pct": 45.0,
+      "detail": "size_borrow_apr=45.00%>scanned=5.00%,net_apr=-9.00%<8.0%",
+      "direction": "reverse",
+      "failed_gates": [
+       "roe_hurdle"
+      ],
+      "reason": "roe_hurdle",
+      "reason_raw": "roe_hurdle",
+      "symbol": "BTC",
+      "ts_ms": 1783684800000,
+      "venue": "hyperliquid"
+     }
+    ],
+    "reserve_apr_pct": 5.79,
+    "reserve_yield_usd": 0.0,
+    "return_pct": 0.0,
+    "risk_telemetry": {
+     "active_assets": 0,
+     "asset_tier_breakdown_usd": {
+      "HLP Vault Reserve": 10000.0,
+      "Stablecoin Lending (Tier-0)": 90000.0
+     },
+     "gross_leverage": 0.1,
+     "khype_cdp_debt_usd": 0,
+     "leverage_30d_avg": 0.1,
+     "leverage_30d_max": 0.1,
+     "min_perp_liq_distance_pct": 100.0,
+     "nav_guard_reason": "",
+     "nav_guard_triggered": false,
+     "net_delta_pct": 0.0,
+     "net_delta_usd": 0,
+     "venue_breakdown_usd": {
+      "Free USDC Reserve": 0.0,
+      "HyperCore HLP Vault": 10000.0,
+      "HyperCore Perp Margin": 0.0,
+      "HyperCore Spot": 0.0,
+      "HyperEVM Lending (Morpho/Felix)": 90000.0
+     },
+     "venues_count": 1
+    },
+    "share_price": 1.0,
+    "starting_capital_usd": 100000.0,
+    "swept_to_treasury_usd": 90000.0,
+    "swept_treasury_usd": 90000.0,
+    "tick_idle_yield_usd": 0.0,
+    "tick_reserve_yield_usd": 0.0,
+    "treasury_lending_apr_pct": 5.79
+   }
+  },
+  "size_rej/ticks.parquet": {
+   "dtypes": {
+    "active_assets": "int64",
+    "blended_portfolio_apr_pct": "float64",
+    "build_sha": "str",
+    "config_hash": "str",
+    "equity_usd": "float64",
+    "gross_leverage": "float64",
+    "hlp_reserve_usd": "float64",
+    "nav_guard_triggered": "bool",
+    "net_delta_pct": "float64",
+    "observed_at_utc": "str",
+    "return_pct": "float64",
+    "share_price": "float64",
+    "swept_treasury_usd": "float64",
+    "tick_basis_mtm_usd": "float64",
+    "tick_costs_usd": "float64",
+    "tick_funding_usd": "float64",
+    "tick_hlp_usd": "float64",
+    "tick_idle_yield_usd": "float64",
+    "tick_ms": "int64"
+   },
+   "rows": [
+    [
+     1783684800000,
+     "2026-07-10 12:00 UTC",
+     100000.0,
+     1.0,
+     0.0,
+     0.1,
+     0.0,
+     0,
+     10000.0,
+     90000.0,
+     6.01,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     false,
+     "dev",
+     "63d8666b1e6a"
+    ]
+   ]
+  }
+ },
+ "result": {
+  "scan": {
+   "clip_usd": 9333.33,
+   "hlp_apr_pct": 8.0,
+   "hlp_tvl_usd": 100000000.0,
+   "observed_at_ms": 1783684800000,
+   "observed_at_utc": "2026-07-10 12:00 UTC",
+   "opportunities": [
+    {
+     "alo_effective_cost_bps": null,
+     "alo_payback_hours": null,
+     "alo_perp_limit_px": null,
+     "alo_post_only_safe": null,
+     "alo_spot_limit_px": null,
+     "alo_used_l2_fallback": null,
+     "asset_tier": "Crypto - Large Cap",
+     "base_symbol": "BTC",
+     "baseline_floor_carry_override": false,
+     "boros_fixed_apr_pct": null,
+     "borrow_apr_pct": 5.0,
+     "borrow_available_usd": 10000.0,
+     "borrow_rate_source": "cheap_small",
+     "borrow_utilization_pct": null,
+     "borrow_venue": "cheap_small",
+     "borrow_verified": true,
+     "capital_efficiency_pct": 78.9,
+     "direction": "reverse",
+     "eligible": true,
+     "entry_l2_slip_bps": 2.0,
+     "exec_basis_bps": -2.0,
+     "execution_mode": "TAKER",
+     "expected_half_life_hours": null,
+     "funding_apr_pct": -36.0,
+     "funding_rate_h": -4.1095890410958905e-05,
+     "half_life_breakeven_ratio": null,
+     "is_proxy_hedge": false,
+     "l2_full_fill_ok": true,
+     "mark_basis_bps": 0.0,
+     "max_leverage": 40,
+     "net_deposit_apr_pct": 24.47,
+     "one_way_fee_bps": 11.5,
+     "only_isolated": false,
+     "payback_hours": 76.3,
+     "perp_day_vol_usd": 200000000.0,
+     "perp_mark_px": 100000.0,
+     "perp_oi_usd": 100000000.0,
+     "perp_oracle_px": 100000.0,
+     "quote_token": "USDC",
+     "reject_reason": "",
+     "spot_day_vol_usd": 50000000.0,
+     "spot_mid_px": 100000.0,
+     "spot_pair": "UBTC/USDC",
+     "spot_token": "UBTC"
+    }
+   ],
+   "target_perp_leverage": 2.0,
+   "use_maker_fees": false
+  },
+  "state": {
+   "blended_portfolio_apr_pct": 6.01,
+   "build_sha": "dev",
+   "capital_pullback_on_signal": false,
+   "capital_pulled_back_usd": 0.0,
+   "clean_streaks": {
+    "BTC": {
+     "direction": "reverse",
+     "first_ms": 1783684800000,
+     "last_inc_ms": 1783684800000,
+     "n": 1
+    }
+   },
+   "closed_positions_count": 0,
+   "config_hash": "63d8666b1e6a",
+   "cum_basis_mtm_usd": 0.0,
+   "cum_collateral_yield_usd": 0.0,
+   "cum_costs_usd": 0.0,
+   "cum_funding_usd": 0.0,
+   "cum_hlp_yield_usd": 0.0,
+   "cum_idle_yield_usd": 0.0,
+   "cum_khype_borrow_cost_usd": 0.0,
+   "cum_tier0_lending_yield_usd": 0.0,
+   "equity_usd": 100000.0,
+   "est_exit_costs_usd": 0,
+   "ewma_24h_apr_by_symbol": {
+    "BTC": {
+     "last_ms": 1783684800000,
+     "samples": 1,
+     "val": -36.0
+    }
+   },
+   "ewma_entry_apr_by_symbol": {
+    "BTC": {
+     "last_ms": 1783684800000,
+     "samples": 1,
+     "val": -36.0
+    }
+   },
+   "ewma_exit_apr_by_symbol": {
+    "BTC": {
+     "last_ms": 1783684800000,
+     "samples": 1,
+     "val": -36.0
+    }
+   },
+   "free_cash_usd": 0.0,
+   "funding_history_by_symbol": {
+    "BTC": [
+     {
+      "r": -4.1095890410958905e-05,
+      "t": 1783684800000
+     }
+    ]
+   },
+   "gate_breakdown": {
+    "roe_hurdle": {
+     "failed_total": 1,
+     "sole_blocker_count": 1
+    }
+   },
+   "gate_hourly_buckets": {
+    "495468": {
+     "passed": 0,
+     "rejected": 1
+    }
+   },
+   "gate_hourly_buckets_since_ms": 1,
+   "gate_rejections": {
+    "roe_hurdle": 1
+   },
+   "hlp_apr_pct": 8.0,
+   "hlp_reserve_share_pct": 10.0,
+   "hlp_reserve_usd": 10000.0,
+   "hlp_tvl_usd": 100000000.0,
+   "idle_cash_usd": 90000.0,
+   "idle_cash_yield_usd": 0.0,
+   "in_centralized_treasury": true,
+   "last_clamped_ms": 0,
+   "last_hlp_accrual_ms": 1783684800000,
+   "last_idle_accrual_ms": 1783684800000,
+   "last_risk_check_ms": 0,
+   "last_tick_ms": 1783684800000,
+   "liquidation_equity_usd": 100000.0,
+   "low_apr_streaks": {},
+   "margin_buffer_usd": 0.0,
+   "nav_guard_pending_ms": null,
+   "nav_guard_pending_ret_pct": null,
+   "nav_guard_triggers": 0,
+   "observed_at_utc": "2026-07-10 12:00 UTC",
+   "pooled_treasury_usd": 90000.0,
+   "positions": {},
+   "rebalances_count": 0,
+   "recent_gate_rejections": [
+    {
+     "apr_pct": -7.09,
+     "borrow_apr_pct": 45.0,
+     "detail": "size_borrow_apr=45.00%>scanned=5.00%,net_apr=-9.00%<8.0%",
+     "direction": "reverse",
+     "failed_gates": [
+      "roe_hurdle"
+     ],
+     "reason": "roe_hurdle",
+     "reason_raw": "roe_hurdle",
+     "symbol": "BTC",
+     "ts_ms": 1783684800000,
+     "venue": "hyperliquid"
+    }
+   ],
+   "reserve_apr_pct": 5.79,
+   "reserve_yield_usd": 0.0,
+   "return_pct": 0.0,
+   "risk_telemetry": {
+    "active_assets": 0,
+    "asset_tier_breakdown_usd": {
+     "HLP Vault Reserve": 10000.0,
+     "Stablecoin Lending (Tier-0)": 90000.0
+    },
+    "gross_leverage": 0.1,
+    "khype_cdp_debt_usd": 0,
+    "leverage_30d_avg": 0.1,
+    "leverage_30d_max": 0.1,
+    "min_perp_liq_distance_pct": 100.0,
+    "nav_guard_reason": "",
+    "nav_guard_triggered": false,
+    "net_delta_pct": 0.0,
+    "net_delta_usd": 0,
+    "venue_breakdown_usd": {
+     "Free USDC Reserve": 0.0,
+     "HyperCore HLP Vault": 10000.0,
+     "HyperCore Perp Margin": 0.0,
+     "HyperCore Spot": 0.0,
+     "HyperEVM Lending (Morpho/Felix)": 90000.0
+    },
+    "venues_count": 1
+   },
+   "share_price": 1.0,
+   "starting_capital_usd": 100000.0,
+   "swept_to_treasury_usd": 90000.0,
+   "swept_treasury_usd": 90000.0,
+   "tick_idle_yield_usd": 0.0,
+   "tick_reserve_yield_usd": 0.0,
+   "treasury_lending_apr_pct": 5.79
+  },
+  "status": "ok",
+  "trades_this_tick": []
+ }
+}

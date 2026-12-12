@@ -1,0 +1,507 @@
+{
+ "files_after": {
+  "hl_spot_perp_paper/snapshot.json": {
+   "json": {
+    "clip_usd": 9333.33,
+    "hlp_apr_pct": 12.0,
+    "hlp_tvl_usd": 150000000.0,
+    "observed_at_ms": 1796296000000,
+    "observed_at_utc": "2026-12-03 11:06 UTC",
+    "opportunities": [
+     {
+      "alo_effective_cost_bps": 3.3948,
+      "alo_payback_hours": null,
+      "alo_perp_limit_px": 950.1,
+      "alo_post_only_safe": true,
+      "alo_spot_limit_px": 949.9,
+      "alo_used_l2_fallback": false,
+      "asset_tier": "Crypto - Mid Cap",
+      "base_symbol": "ZEC",
+      "baseline_floor_carry_override": false,
+      "boros_fixed_apr_pct": null,
+      "borrow_apr_pct": 0.0,
+      "borrow_available_usd": null,
+      "borrow_rate_source": null,
+      "borrow_utilization_pct": null,
+      "borrow_venue": null,
+      "borrow_verified": null,
+      "capital_efficiency_pct": 66.7,
+      "direction": "forward",
+      "eligible": false,
+      "entry_l2_slip_bps": 2.11,
+      "exec_basis_bps": -2.11,
+      "execution_mode": "ALO",
+      "expected_half_life_hours": null,
+      "funding_apr_pct": -6.5,
+      "funding_rate_h": -7.4200913242009134e-06,
+      "half_life_breakeven_ratio": null,
+      "is_proxy_hedge": false,
+      "l2_full_fill_ok": true,
+      "mark_basis_bps": 5.26,
+      "max_leverage": 10,
+      "net_deposit_apr_pct": 0.0,
+      "one_way_fee_bps": 5.5,
+      "only_isolated": false,
+      "payback_hours": null,
+      "perp_day_vol_usd": 20000000.0,
+      "perp_mark_px": 950.5,
+      "perp_oi_usd": 50000000.0,
+      "perp_oracle_px": 950.5,
+      "quote_token": "USDC",
+      "reject_reason": "apr<8.0%, payback>168h",
+      "spot_day_vol_usd": 2000000.0,
+      "spot_mid_px": 950.0,
+      "spot_pair": "@272",
+      "spot_token": "UZEC"
+     }
+    ],
+    "target_perp_leverage": 2.0,
+    "use_maker_fees": true
+   }
+  },
+  "hl_spot_perp_paper/state.json": {
+   "json": {
+    "blended_portfolio_apr_pct": 11.29,
+    "build_sha": "dev",
+    "capital_pullback_on_signal": false,
+    "capital_pulled_back_usd": 0.0,
+    "clean_streaks": {},
+    "closed_positions_count": 1,
+    "config_hash": "3b36473f59f0",
+    "cum_basis_mtm_usd": 3.25,
+    "cum_collateral_yield_usd": 0.0,
+    "cum_costs_usd": 2.0974,
+    "cum_funding_usd": -0.0458,
+    "cum_hlp_yield_usd": 0.274,
+    "cum_idle_yield_usd": 0.8407,
+    "cum_khype_borrow_cost_usd": 0.0,
+    "cum_tier0_lending_yield_usd": 0.8407,
+    "equity_usd": 99877.22,
+    "est_exit_costs_usd": 0,
+    "ewma_24h_apr_by_symbol": {
+     "ZEC": {
+      "last_ms": 1796296000000,
+      "samples": 1,
+      "val": -6.5
+     }
+    },
+    "ewma_entry_apr_by_symbol": {
+     "ZEC": {
+      "last_ms": 1796296000000,
+      "samples": 1,
+      "val": -6.5
+     }
+    },
+    "ewma_exit_apr_by_symbol": {
+     "ZEC": {
+      "last_ms": 1796296000000,
+      "samples": 1,
+      "val": -6.5
+     }
+    },
+    "free_cash_usd": 0.0,
+    "funding_history_by_symbol": {
+     "ZEC": [
+      {
+       "r": -7.4200913242009134e-06,
+       "t": 1796296000000
+      }
+     ]
+    },
+    "gate_rejections": {},
+    "hlp_apr_pct": 12.0,
+    "hlp_reserve_share_pct": 10.0,
+    "hlp_reserve_usd": 9987.722,
+    "hlp_tvl_usd": 150000000.0,
+    "idle_cash_usd": 89889.4996,
+    "idle_cash_yield_usd": 0.8407,
+    "in_centralized_treasury": true,
+    "last_clamped_ms": 0,
+    "last_hlp_accrual_ms": 1796296000000,
+    "last_idle_accrual_ms": 1796296000000,
+    "last_risk_check_ms": 1796296000000,
+    "last_tick_ms": 1796292400000,
+    "liquidation_equity_usd": 99877.22,
+    "low_apr_streaks": {},
+    "margin_buffer_usd": 0.0,
+    "nav_guard_pending_ms": null,
+    "nav_guard_pending_ret_pct": null,
+    "nav_guard_triggers": 0,
+    "observed_at_utc": "2026-12-03 11:06 UTC",
+    "payback_achieved_count": 1,
+    "pooled_treasury_usd": 89889.4996,
+    "positions": {},
+    "rebalances_count": 0,
+    "recent_gate_rejections": [],
+    "reserve_apr_pct": 11.21,
+    "reserve_yield_usd": 0.8407,
+    "return_pct": -0.1228,
+    "risk_telemetry": {
+     "active_assets": 0,
+     "asset_tier_breakdown_usd": {
+      "HLP Vault Reserve": 9987.72,
+      "Stablecoin Lending (Tier-0)": 89889.5
+     },
+     "gross_leverage": 0.1,
+     "khype_cdp_debt_usd": 0,
+     "leverage_30d_avg": 0.1,
+     "leverage_30d_max": 0.1,
+     "min_perp_liq_distance_pct": 100.0,
+     "nav_guard_reason": "",
+     "nav_guard_triggered": false,
+     "net_delta_pct": 0.0,
+     "net_delta_usd": 0,
+     "venue_breakdown_usd": {
+      "Free USDC Reserve": 0.0,
+      "HyperCore HLP Vault": 9987.72,
+      "HyperCore Perp Margin": 0.0,
+      "HyperCore Spot": 0.0,
+      "HyperEVM Lending (Morpho/Felix)": 89889.5
+     },
+     "venues_count": 1
+    },
+    "share_price": 0.998772,
+    "starting_capital_usd": 100000.0,
+    "swept_to_treasury_usd": 89889.4996,
+    "swept_treasury_usd": 89889.4996,
+    "tick_idle_yield_usd": 0.8407,
+    "tick_reserve_yield_usd": 0.8407,
+    "treasury_lending_apr_pct": 11.21
+   }
+  },
+  "hl_spot_perp_paper/ticks.parquet": {
+   "dtypes": {
+    "active_assets": "int64",
+    "blended_portfolio_apr_pct": "float64",
+    "build_sha": "str",
+    "config_hash": "str",
+    "equity_usd": "float64",
+    "gross_leverage": "float64",
+    "hlp_reserve_usd": "float64",
+    "nav_guard_triggered": "bool",
+    "net_delta_pct": "float64",
+    "observed_at_utc": "str",
+    "return_pct": "float64",
+    "share_price": "float64",
+    "swept_treasury_usd": "float64",
+    "tick_basis_mtm_usd": "float64",
+    "tick_costs_usd": "float64",
+    "tick_funding_usd": "float64",
+    "tick_hlp_usd": "float64",
+    "tick_idle_yield_usd": "float64",
+    "tick_ms": "int64"
+   },
+   "rows": [
+    [
+     1796296000000,
+     "2026-12-03 11:06 UTC",
+     99877.22,
+     0.998772,
+     -0.1228,
+     0.1,
+     0.0,
+     0,
+     9987.72,
+     89889.5,
+     11.29,
+     -0.0458,
+     0.274,
+     0.8407,
+     3.25,
+     2.0974,
+     false,
+     "dev",
+     "3b36473f59f0"
+    ]
+   ]
+  },
+  "hl_spot_perp_paper/trade_timelines.json": {
+   "json": {
+    "trades": {
+     "spot_perp_paper:ZEC:1796260000": {
+      "pair": "ZEC",
+      "saved_at_ms": 1796296000000,
+      "snapshots": [
+       {
+        "cum_fees_usd": -4.5974,
+        "cum_funding_usd": 7.9542,
+        "event": "exit:underwater_roe_passive_exit(-3.95%<Tier0 +11.21%)",
+        "ewma_24h_apr": -6.5,
+        "fixed_yu_apr": null,
+        "net_pnl_usd": 10.9068,
+        "observed_at_utc": "2026-12-03T11:06:40Z",
+        "spot_1h_apr": -6.5,
+        "t_plus_h": 10.0,
+        "ts_ms": 1796296000000
+       }
+      ],
+      "status": "closed",
+      "strategy_id": "spot_perp_paper",
+      "trade_id": "spot_perp_paper:ZEC:1796260000"
+     }
+    }
+   }
+  },
+  "hl_spot_perp_paper/trades.parquet": {
+   "dtypes": {
+    "action": "str",
+    "alo_post_only_safe": "bool",
+    "base_symbol": "str",
+    "basis_pnl_usd": "float64",
+    "borrow_apr_pct": "float64",
+    "build_sha": "str",
+    "config_hash": "str",
+    "cost_usd": "float64",
+    "direction": "str",
+    "entry_spread_apr_pct": "float64",
+    "execution_mode": "str",
+    "final_net_pnl_usd": "float64",
+    "funding_apr_pct": "float64",
+    "funding_pnl_usd": "float64",
+    "hours_held": "float64",
+    "mae_bps": "float64",
+    "mfe_bps": "float64",
+    "notional_usd": "float64",
+    "observed_at_utc": "str",
+    "paid_back": "bool",
+    "perp_limit_px": "float64",
+    "reason": "str",
+    "round_trip_cost_usd": "float64",
+    "spot_limit_px": "float64",
+    "spot_pair": "str",
+    "tick_ms": "int64",
+    "tif": "str"
+   },
+   "rows": [
+    [
+     1796296000000,
+     "2026-12-03 11:06 UTC",
+     "CLOSE",
+     "ZEC",
+     "@272",
+     "forward",
+     0.0,
+     6178.25,
+     -6.5,
+     2.0974,
+     4.5974,
+     10.0,
+     10.9068,
+     7.9542,
+     7.55,
+     10.95,
+     0.0,
+     21.05,
+     true,
+     "underwater_roe_passive_exit(-3.95%<Tier0 +11.21%)",
+     "ALO",
+     "Alo",
+     950.1,
+     949.9,
+     true,
+     "dev",
+     "3b36473f59f0"
+    ]
+   ]
+  }
+ },
+ "result": {
+  "scan": {
+   "clip_usd": 9333.33,
+   "hlp_apr_pct": 12.0,
+   "hlp_tvl_usd": 150000000.0,
+   "observed_at_ms": 1796296000000,
+   "observed_at_utc": "2026-12-03 11:06 UTC",
+   "opportunities": [
+    {
+     "alo_effective_cost_bps": 3.3948,
+     "alo_payback_hours": null,
+     "alo_perp_limit_px": 950.1,
+     "alo_post_only_safe": true,
+     "alo_spot_limit_px": 949.9,
+     "alo_used_l2_fallback": false,
+     "asset_tier": "Crypto - Mid Cap",
+     "base_symbol": "ZEC",
+     "baseline_floor_carry_override": false,
+     "boros_fixed_apr_pct": null,
+     "borrow_apr_pct": 0.0,
+     "borrow_available_usd": null,
+     "borrow_rate_source": null,
+     "borrow_utilization_pct": null,
+     "borrow_venue": null,
+     "borrow_verified": null,
+     "capital_efficiency_pct": 66.7,
+     "direction": "forward",
+     "eligible": false,
+     "entry_l2_slip_bps": 2.11,
+     "exec_basis_bps": -2.11,
+     "execution_mode": "ALO",
+     "expected_half_life_hours": null,
+     "funding_apr_pct": -6.5,
+     "funding_rate_h": -7.4200913242009134e-06,
+     "half_life_breakeven_ratio": null,
+     "is_proxy_hedge": false,
+     "l2_full_fill_ok": true,
+     "mark_basis_bps": 5.26,
+     "max_leverage": 10,
+     "net_deposit_apr_pct": 0.0,
+     "one_way_fee_bps": 5.5,
+     "only_isolated": false,
+     "payback_hours": null,
+     "perp_day_vol_usd": 20000000.0,
+     "perp_mark_px": 950.5,
+     "perp_oi_usd": 50000000.0,
+     "perp_oracle_px": 950.5,
+     "quote_token": "USDC",
+     "reject_reason": "apr<8.0%, payback>168h",
+     "spot_day_vol_usd": 2000000.0,
+     "spot_mid_px": 950.0,
+     "spot_pair": "@272",
+     "spot_token": "UZEC"
+    }
+   ],
+   "target_perp_leverage": 2.0,
+   "use_maker_fees": true
+  },
+  "state": {
+   "blended_portfolio_apr_pct": 11.29,
+   "build_sha": "dev",
+   "capital_pullback_on_signal": false,
+   "capital_pulled_back_usd": 0.0,
+   "clean_streaks": {},
+   "closed_positions_count": 1,
+   "config_hash": "3b36473f59f0",
+   "cum_basis_mtm_usd": 3.25,
+   "cum_collateral_yield_usd": 0.0,
+   "cum_costs_usd": 2.0974,
+   "cum_funding_usd": -0.0458,
+   "cum_hlp_yield_usd": 0.274,
+   "cum_idle_yield_usd": 0.8407,
+   "cum_khype_borrow_cost_usd": 0.0,
+   "cum_tier0_lending_yield_usd": 0.8407,
+   "equity_usd": 99877.22,
+   "est_exit_costs_usd": 0,
+   "ewma_24h_apr_by_symbol": {
+    "ZEC": {
+     "last_ms": 1796296000000,
+     "samples": 1,
+     "val": -6.5
+    }
+   },
+   "ewma_entry_apr_by_symbol": {
+    "ZEC": {
+     "last_ms": 1796296000000,
+     "samples": 1,
+     "val": -6.5
+    }
+   },
+   "ewma_exit_apr_by_symbol": {
+    "ZEC": {
+     "last_ms": 1796296000000,
+     "samples": 1,
+     "val": -6.5
+    }
+   },
+   "free_cash_usd": 0.0,
+   "funding_history_by_symbol": {
+    "ZEC": [
+     {
+      "r": -7.4200913242009134e-06,
+      "t": 1796296000000
+     }
+    ]
+   },
+   "gate_rejections": {},
+   "hlp_apr_pct": 12.0,
+   "hlp_reserve_share_pct": 10.0,
+   "hlp_reserve_usd": 9987.722,
+   "hlp_tvl_usd": 150000000.0,
+   "idle_cash_usd": 89889.4996,
+   "idle_cash_yield_usd": 0.8407,
+   "in_centralized_treasury": true,
+   "last_clamped_ms": 0,
+   "last_hlp_accrual_ms": 1796296000000,
+   "last_idle_accrual_ms": 1796296000000,
+   "last_risk_check_ms": 1796296000000,
+   "last_tick_ms": 1796292400000,
+   "liquidation_equity_usd": 99877.22,
+   "low_apr_streaks": {},
+   "margin_buffer_usd": 0.0,
+   "nav_guard_pending_ms": null,
+   "nav_guard_pending_ret_pct": null,
+   "nav_guard_triggers": 0,
+   "observed_at_utc": "2026-12-03 11:06 UTC",
+   "payback_achieved_count": 1,
+   "pooled_treasury_usd": 89889.4996,
+   "positions": {},
+   "rebalances_count": 0,
+   "recent_gate_rejections": [],
+   "reserve_apr_pct": 11.21,
+   "reserve_yield_usd": 0.8407,
+   "return_pct": -0.1228,
+   "risk_telemetry": {
+    "active_assets": 0,
+    "asset_tier_breakdown_usd": {
+     "HLP Vault Reserve": 9987.72,
+     "Stablecoin Lending (Tier-0)": 89889.5
+    },
+    "gross_leverage": 0.1,
+    "khype_cdp_debt_usd": 0,
+    "leverage_30d_avg": 0.1,
+    "leverage_30d_max": 0.1,
+    "min_perp_liq_distance_pct": 100.0,
+    "nav_guard_reason": "",
+    "nav_guard_triggered": false,
+    "net_delta_pct": 0.0,
+    "net_delta_usd": 0,
+    "venue_breakdown_usd": {
+     "Free USDC Reserve": 0.0,
+     "HyperCore HLP Vault": 9987.72,
+     "HyperCore Perp Margin": 0.0,
+     "HyperCore Spot": 0.0,
+     "HyperEVM Lending (Morpho/Felix)": 89889.5
+    },
+    "venues_count": 1
+   },
+   "share_price": 0.998772,
+   "starting_capital_usd": 100000.0,
+   "swept_to_treasury_usd": 89889.4996,
+   "swept_treasury_usd": 89889.4996,
+   "tick_idle_yield_usd": 0.8407,
+   "tick_reserve_yield_usd": 0.8407,
+   "treasury_lending_apr_pct": 11.21
+  },
+  "status": "ok",
+  "trades_this_tick": [
+   {
+    "action": "CLOSE",
+    "alo_post_only_safe": true,
+    "base_symbol": "ZEC",
+    "basis_pnl_usd": 7.55,
+    "borrow_apr_pct": 0.0,
+    "build_sha": "dev",
+    "config_hash": "3b36473f59f0",
+    "cost_usd": 2.0974,
+    "direction": "forward",
+    "entry_spread_apr_pct": 10.95,
+    "execution_mode": "ALO",
+    "final_net_pnl_usd": 10.9068,
+    "funding_apr_pct": -6.5,
+    "funding_pnl_usd": 7.9542,
+    "hours_held": 10.0,
+    "mae_bps": 0.0,
+    "mfe_bps": 21.05,
+    "notional_usd": 6178.25,
+    "observed_at_utc": "2026-12-03 11:06 UTC",
+    "paid_back": true,
+    "perp_limit_px": 949.9,
+    "reason": "underwater_roe_passive_exit(-3.95%<Tier0 +11.21%)",
+    "round_trip_cost_usd": 4.5974,
+    "spot_limit_px": 950.1,
+    "spot_pair": "@272",
+    "tick_ms": 1796296000000,
+    "tif": "Alo"
+   }
+  ]
+ }
+}

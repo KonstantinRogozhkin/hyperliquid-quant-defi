@@ -1,0 +1,1776 @@
+{
+ "files_after": {
+  "paper/hl_cex_dex_paper/snapshot.json": {
+   "json": {
+    "all_spread_rates": [
+     {
+      "cex_apr_pct": 0.0,
+      "cex_venue": "okx",
+      "coin": "C40",
+      "hl_apr_pct": 60.0,
+      "short_hl": true,
+      "spread_apr_pct": 60.0
+     },
+     {
+      "cex_apr_pct": 0.0,
+      "cex_venue": "okx",
+      "coin": "C41",
+      "hl_apr_pct": 59.0,
+      "short_hl": true,
+      "spread_apr_pct": 59.0
+     },
+     {
+      "cex_apr_pct": 0.0,
+      "cex_venue": "okx",
+      "coin": "C42",
+      "hl_apr_pct": 58.0,
+      "short_hl": true,
+      "spread_apr_pct": 58.0
+     },
+     {
+      "cex_apr_pct": 0.0,
+      "cex_venue": "okx",
+      "coin": "C43",
+      "hl_apr_pct": 57.0,
+      "short_hl": true,
+      "spread_apr_pct": 57.0
+     },
+     {
+      "cex_apr_pct": 0.0,
+      "cex_venue": "okx",
+      "coin": "C44",
+      "hl_apr_pct": 56.0,
+      "short_hl": true,
+      "spread_apr_pct": 56.0
+     },
+     {
+      "cex_apr_pct": 0.0,
+      "cex_venue": "okx",
+      "coin": "C45",
+      "hl_apr_pct": 55.0,
+      "short_hl": true,
+      "spread_apr_pct": 55.0
+     },
+     {
+      "cex_apr_pct": 0.0,
+      "cex_venue": "okx",
+      "coin": "C46",
+      "hl_apr_pct": 54.0,
+      "short_hl": true,
+      "spread_apr_pct": 54.0
+     },
+     {
+      "cex_apr_pct": 0.0,
+      "cex_venue": "okx",
+      "coin": "C47",
+      "hl_apr_pct": 53.0,
+      "short_hl": true,
+      "spread_apr_pct": 53.0
+     },
+     {
+      "cex_apr_pct": 0.0,
+      "cex_venue": "okx",
+      "coin": "C48",
+      "hl_apr_pct": 52.0,
+      "short_hl": true,
+      "spread_apr_pct": 52.0
+     },
+     {
+      "cex_apr_pct": 0.0,
+      "cex_venue": "okx",
+      "coin": "C49",
+      "hl_apr_pct": 51.0,
+      "short_hl": true,
+      "spread_apr_pct": 51.0
+     }
+    ],
+    "candidates": [
+     {
+      "cex_apr_pct": 0.0,
+      "cex_funding_interval_hours": 8.0,
+      "cex_mark_px": 100.0,
+      "cex_next_funding_ms": 0,
+      "cex_raw_symbol": "C00-USDT-SWAP",
+      "cex_venue": "okx",
+      "cex_vol_usd": 30000000.0,
+      "coin": "C00",
+      "direction": "Long OKX / Short HL",
+      "fx_peg_deviation_bps": 0.0,
+      "hl_apr_pct": 100.0,
+      "hl_mark_px": 100.0,
+      "hl_sign": -1.0,
+      "hl_vol_usd": 30000000.0,
+      "other_oi_usd": 15000000.0,
+      "short_hl": true,
+      "spread_apr_pct": 100.0,
+      "usdt_usdc_fx_rate": 1.0
+     },
+     {
+      "cex_apr_pct": 0.0,
+      "cex_funding_interval_hours": 8.0,
+      "cex_mark_px": 100.0,
+      "cex_next_funding_ms": 0,
+      "cex_raw_symbol": "C01-USDT-SWAP",
+      "cex_venue": "okx",
+      "cex_vol_usd": 30000000.0,
+      "coin": "C01",
+      "direction": "Long OKX / Short HL",
+      "fx_peg_deviation_bps": 0.0,
+      "hl_apr_pct": 99.0,
+      "hl_mark_px": 100.0,
+      "hl_sign": -1.0,
+      "hl_vol_usd": 30000000.0,
+      "other_oi_usd": 15000000.0,
+      "short_hl": true,
+      "spread_apr_pct": 99.0,
+      "usdt_usdc_fx_rate": 1.0
+     },
+     {
+      "cex_apr_pct": 0.0,
+      "cex_funding_interval_hours": 8.0,
+      "cex_mark_px": 100.0,
+      "cex_next_funding_ms": 0,
+      "cex_raw_symbol": "C02-USDT-SWAP",
+      "cex_venue": "okx",
+      "cex_vol_usd": 30000000.0,
+      "coin": "C02",
+      "direction": "Long OKX / Short HL",
+      "fx_peg_deviation_bps": 0.0,
+      "hl_apr_pct": 98.0,
+      "hl_mark_px": 100.0,
+      "hl_sign": -1.0,
+      "hl_vol_usd": 30000000.0,
+      "other_oi_usd": 15000000.0,
+      "short_hl": true,
+      "spread_apr_pct": 98.0,
+      "usdt_usdc_fx_rate": 1.0
+     },
+     {
+      "cex_apr_pct": 0.0,
+      "cex_funding_interval_hours": 8.0,
+      "cex_mark_px": 100.0,
+      "cex_next_funding_ms": 0,
+      "cex_raw_symbol": "C03-USDT-SWAP",
+      "cex_venue": "okx",
+      "cex_vol_usd": 30000000.0,
+      "coin": "C03",
+      "direction": "Long OKX / Short HL",
+      "fx_peg_deviation_bps": 0.0,
+      "hl_apr_pct": 97.0,
+      "hl_mark_px": 100.0,
+      "hl_sign": -1.0,
+      "hl_vol_usd": 30000000.0,
+      "other_oi_usd": 15000000.0,
+      "short_hl": true,
+      "spread_apr_pct": 97.0,
+      "usdt_usdc_fx_rate": 1.0
+     },
+     {
+      "cex_apr_pct": 0.0,
+      "cex_funding_interval_hours": 8.0,
+      "cex_mark_px": 100.0,
+      "cex_next_funding_ms": 0,
+      "cex_raw_symbol": "C04-USDT-SWAP",
+      "cex_venue": "okx",
+      "cex_vol_usd": 30000000.0,
+      "coin": "C04",
+      "direction": "Long OKX / Short HL",
+      "fx_peg_deviation_bps": 0.0,
+      "hl_apr_pct": 96.0,
+      "hl_mark_px": 100.0,
+      "hl_sign": -1.0,
+      "hl_vol_usd": 30000000.0,
+      "other_oi_usd": 15000000.0,
+      "short_hl": true,
+      "spread_apr_pct": 96.0,
+      "usdt_usdc_fx_rate": 1.0
+     },
+     {
+      "cex_apr_pct": 0.0,
+      "cex_funding_interval_hours": 8.0,
+      "cex_mark_px": 100.0,
+      "cex_next_funding_ms": 0,
+      "cex_raw_symbol": "C05-USDT-SWAP",
+      "cex_venue": "okx",
+      "cex_vol_usd": 30000000.0,
+      "coin": "C05",
+      "direction": "Long OKX / Short HL",
+      "fx_peg_deviation_bps": 0.0,
+      "hl_apr_pct": 95.0,
+      "hl_mark_px": 100.0,
+      "hl_sign": -1.0,
+      "hl_vol_usd": 30000000.0,
+      "other_oi_usd": 15000000.0,
+      "short_hl": true,
+      "spread_apr_pct": 95.0,
+      "usdt_usdc_fx_rate": 1.0
+     },
+     {
+      "cex_apr_pct": 0.0,
+      "cex_funding_interval_hours": 8.0,
+      "cex_mark_px": 100.0,
+      "cex_next_funding_ms": 0,
+      "cex_raw_symbol": "C06-USDT-SWAP",
+      "cex_venue": "okx",
+      "cex_vol_usd": 30000000.0,
+      "coin": "C06",
+      "direction": "Long OKX / Short HL",
+      "fx_peg_deviation_bps": 0.0,
+      "hl_apr_pct": 94.0,
+      "hl_mark_px": 100.0,
+      "hl_sign": -1.0,
+      "hl_vol_usd": 30000000.0,
+      "other_oi_usd": 15000000.0,
+      "short_hl": true,
+      "spread_apr_pct": 94.0,
+      "usdt_usdc_fx_rate": 1.0
+     },
+     {
+      "cex_apr_pct": 0.0,
+      "cex_funding_interval_hours": 8.0,
+      "cex_mark_px": 100.0,
+      "cex_next_funding_ms": 0,
+      "cex_raw_symbol": "C07-USDT-SWAP",
+      "cex_venue": "okx",
+      "cex_vol_usd": 30000000.0,
+      "coin": "C07",
+      "direction": "Long OKX / Short HL",
+      "fx_peg_deviation_bps": 0.0,
+      "hl_apr_pct": 93.0,
+      "hl_mark_px": 100.0,
+      "hl_sign": -1.0,
+      "hl_vol_usd": 30000000.0,
+      "other_oi_usd": 15000000.0,
+      "short_hl": true,
+      "spread_apr_pct": 93.0,
+      "usdt_usdc_fx_rate": 1.0
+     },
+     {
+      "cex_apr_pct": 0.0,
+      "cex_funding_interval_hours": 8.0,
+      "cex_mark_px": 100.0,
+      "cex_next_funding_ms": 0,
+      "cex_raw_symbol": "C08-USDT-SWAP",
+      "cex_venue": "okx",
+      "cex_vol_usd": 30000000.0,
+      "coin": "C08",
+      "direction": "Long OKX / Short HL",
+      "fx_peg_deviation_bps": 0.0,
+      "hl_apr_pct": 92.0,
+      "hl_mark_px": 100.0,
+      "hl_sign": -1.0,
+      "hl_vol_usd": 30000000.0,
+      "other_oi_usd": 15000000.0,
+      "short_hl": true,
+      "spread_apr_pct": 92.0,
+      "usdt_usdc_fx_rate": 1.0
+     },
+     {
+      "cex_apr_pct": 0.0,
+      "cex_funding_interval_hours": 8.0,
+      "cex_mark_px": 100.0,
+      "cex_next_funding_ms": 0,
+      "cex_raw_symbol": "C09-USDT-SWAP",
+      "cex_venue": "okx",
+      "cex_vol_usd": 30000000.0,
+      "coin": "C09",
+      "direction": "Long OKX / Short HL",
+      "fx_peg_deviation_bps": 0.0,
+      "hl_apr_pct": 91.0,
+      "hl_mark_px": 100.0,
+      "hl_sign": -1.0,
+      "hl_vol_usd": 30000000.0,
+      "other_oi_usd": 15000000.0,
+      "short_hl": true,
+      "spread_apr_pct": 91.0,
+      "usdt_usdc_fx_rate": 1.0
+     },
+     {
+      "cex_apr_pct": 0.0,
+      "cex_funding_interval_hours": 8.0,
+      "cex_mark_px": 100.0,
+      "cex_next_funding_ms": 0,
+      "cex_raw_symbol": "C10-USDT-SWAP",
+      "cex_venue": "okx",
+      "cex_vol_usd": 30000000.0,
+      "coin": "C10",
+      "direction": "Long OKX / Short HL",
+      "fx_peg_deviation_bps": 0.0,
+      "hl_apr_pct": 90.0,
+      "hl_mark_px": 100.0,
+      "hl_sign": -1.0,
+      "hl_vol_usd": 30000000.0,
+      "other_oi_usd": 15000000.0,
+      "short_hl": true,
+      "spread_apr_pct": 90.0,
+      "usdt_usdc_fx_rate": 1.0
+     },
+     {
+      "cex_apr_pct": 0.0,
+      "cex_funding_interval_hours": 8.0,
+      "cex_mark_px": 100.0,
+      "cex_next_funding_ms": 0,
+      "cex_raw_symbol": "C11-USDT-SWAP",
+      "cex_venue": "okx",
+      "cex_vol_usd": 30000000.0,
+      "coin": "C11",
+      "direction": "Long OKX / Short HL",
+      "fx_peg_deviation_bps": 0.0,
+      "hl_apr_pct": 89.0,
+      "hl_mark_px": 100.0,
+      "hl_sign": -1.0,
+      "hl_vol_usd": 30000000.0,
+      "other_oi_usd": 15000000.0,
+      "short_hl": true,
+      "spread_apr_pct": 89.0,
+      "usdt_usdc_fx_rate": 1.0
+     },
+     {
+      "cex_apr_pct": 0.0,
+      "cex_funding_interval_hours": 8.0,
+      "cex_mark_px": 100.0,
+      "cex_next_funding_ms": 0,
+      "cex_raw_symbol": "C12-USDT-SWAP",
+      "cex_venue": "okx",
+      "cex_vol_usd": 30000000.0,
+      "coin": "C12",
+      "direction": "Long OKX / Short HL",
+      "fx_peg_deviation_bps": 0.0,
+      "hl_apr_pct": 88.0,
+      "hl_mark_px": 100.0,
+      "hl_sign": -1.0,
+      "hl_vol_usd": 30000000.0,
+      "other_oi_usd": 15000000.0,
+      "short_hl": true,
+      "spread_apr_pct": 88.0,
+      "usdt_usdc_fx_rate": 1.0
+     },
+     {
+      "cex_apr_pct": 0.0,
+      "cex_funding_interval_hours": 8.0,
+      "cex_mark_px": 100.0,
+      "cex_next_funding_ms": 0,
+      "cex_raw_symbol": "C13-USDT-SWAP",
+      "cex_venue": "okx",
+      "cex_vol_usd": 30000000.0,
+      "coin": "C13",
+      "direction": "Long OKX / Short HL",
+      "fx_peg_deviation_bps": 0.0,
+      "hl_apr_pct": 87.0,
+      "hl_mark_px": 100.0,
+      "hl_sign": -1.0,
+      "hl_vol_usd": 30000000.0,
+      "other_oi_usd": 15000000.0,
+      "short_hl": true,
+      "spread_apr_pct": 87.0,
+      "usdt_usdc_fx_rate": 1.0
+     },
+     {
+      "cex_apr_pct": 0.0,
+      "cex_funding_interval_hours": 8.0,
+      "cex_mark_px": 100.0,
+      "cex_next_funding_ms": 0,
+      "cex_raw_symbol": "C14-USDT-SWAP",
+      "cex_venue": "okx",
+      "cex_vol_usd": 30000000.0,
+      "coin": "C14",
+      "direction": "Long OKX / Short HL",
+      "fx_peg_deviation_bps": 0.0,
+      "hl_apr_pct": 86.0,
+      "hl_mark_px": 100.0,
+      "hl_sign": -1.0,
+      "hl_vol_usd": 30000000.0,
+      "other_oi_usd": 15000000.0,
+      "short_hl": true,
+      "spread_apr_pct": 86.0,
+      "usdt_usdc_fx_rate": 1.0
+     },
+     {
+      "cex_apr_pct": 0.0,
+      "cex_funding_interval_hours": 8.0,
+      "cex_mark_px": 100.0,
+      "cex_next_funding_ms": 0,
+      "cex_raw_symbol": "C15-USDT-SWAP",
+      "cex_venue": "okx",
+      "cex_vol_usd": 30000000.0,
+      "coin": "C15",
+      "direction": "Long OKX / Short HL",
+      "fx_peg_deviation_bps": 0.0,
+      "hl_apr_pct": 85.0,
+      "hl_mark_px": 100.0,
+      "hl_sign": -1.0,
+      "hl_vol_usd": 30000000.0,
+      "other_oi_usd": 15000000.0,
+      "short_hl": true,
+      "spread_apr_pct": 85.0,
+      "usdt_usdc_fx_rate": 1.0
+     },
+     {
+      "cex_apr_pct": 0.0,
+      "cex_funding_interval_hours": 8.0,
+      "cex_mark_px": 100.0,
+      "cex_next_funding_ms": 0,
+      "cex_raw_symbol": "C16-USDT-SWAP",
+      "cex_venue": "okx",
+      "cex_vol_usd": 30000000.0,
+      "coin": "C16",
+      "direction": "Long OKX / Short HL",
+      "fx_peg_deviation_bps": 0.0,
+      "hl_apr_pct": 84.0,
+      "hl_mark_px": 100.0,
+      "hl_sign": -1.0,
+      "hl_vol_usd": 30000000.0,
+      "other_oi_usd": 15000000.0,
+      "short_hl": true,
+      "spread_apr_pct": 84.0,
+      "usdt_usdc_fx_rate": 1.0
+     },
+     {
+      "cex_apr_pct": 0.0,
+      "cex_funding_interval_hours": 8.0,
+      "cex_mark_px": 100.0,
+      "cex_next_funding_ms": 0,
+      "cex_raw_symbol": "C17-USDT-SWAP",
+      "cex_venue": "okx",
+      "cex_vol_usd": 30000000.0,
+      "coin": "C17",
+      "direction": "Long OKX / Short HL",
+      "fx_peg_deviation_bps": 0.0,
+      "hl_apr_pct": 83.0,
+      "hl_mark_px": 100.0,
+      "hl_sign": -1.0,
+      "hl_vol_usd": 30000000.0,
+      "other_oi_usd": 15000000.0,
+      "short_hl": true,
+      "spread_apr_pct": 83.0,
+      "usdt_usdc_fx_rate": 1.0
+     },
+     {
+      "cex_apr_pct": 0.0,
+      "cex_funding_interval_hours": 8.0,
+      "cex_mark_px": 100.0,
+      "cex_next_funding_ms": 0,
+      "cex_raw_symbol": "C18-USDT-SWAP",
+      "cex_venue": "okx",
+      "cex_vol_usd": 30000000.0,
+      "coin": "C18",
+      "direction": "Long OKX / Short HL",
+      "fx_peg_deviation_bps": 0.0,
+      "hl_apr_pct": 82.0,
+      "hl_mark_px": 100.0,
+      "hl_sign": -1.0,
+      "hl_vol_usd": 30000000.0,
+      "other_oi_usd": 15000000.0,
+      "short_hl": true,
+      "spread_apr_pct": 82.0,
+      "usdt_usdc_fx_rate": 1.0
+     },
+     {
+      "cex_apr_pct": 0.0,
+      "cex_funding_interval_hours": 8.0,
+      "cex_mark_px": 100.0,
+      "cex_next_funding_ms": 0,
+      "cex_raw_symbol": "C19-USDT-SWAP",
+      "cex_venue": "okx",
+      "cex_vol_usd": 30000000.0,
+      "coin": "C19",
+      "direction": "Long OKX / Short HL",
+      "fx_peg_deviation_bps": 0.0,
+      "hl_apr_pct": 81.0,
+      "hl_mark_px": 100.0,
+      "hl_sign": -1.0,
+      "hl_vol_usd": 30000000.0,
+      "other_oi_usd": 15000000.0,
+      "short_hl": true,
+      "spread_apr_pct": 81.0,
+      "usdt_usdc_fx_rate": 1.0
+     },
+     {
+      "cex_apr_pct": 0.0,
+      "cex_funding_interval_hours": 8.0,
+      "cex_mark_px": 100.0,
+      "cex_next_funding_ms": 0,
+      "cex_raw_symbol": "C20-USDT-SWAP",
+      "cex_venue": "okx",
+      "cex_vol_usd": 30000000.0,
+      "coin": "C20",
+      "direction": "Long OKX / Short HL",
+      "fx_peg_deviation_bps": 0.0,
+      "hl_apr_pct": 80.0,
+      "hl_mark_px": 100.0,
+      "hl_sign": -1.0,
+      "hl_vol_usd": 30000000.0,
+      "other_oi_usd": 15000000.0,
+      "short_hl": true,
+      "spread_apr_pct": 80.0,
+      "usdt_usdc_fx_rate": 1.0
+     },
+     {
+      "cex_apr_pct": 0.0,
+      "cex_funding_interval_hours": 8.0,
+      "cex_mark_px": 100.0,
+      "cex_next_funding_ms": 0,
+      "cex_raw_symbol": "C21-USDT-SWAP",
+      "cex_venue": "okx",
+      "cex_vol_usd": 30000000.0,
+      "coin": "C21",
+      "direction": "Long OKX / Short HL",
+      "fx_peg_deviation_bps": 0.0,
+      "hl_apr_pct": 79.0,
+      "hl_mark_px": 100.0,
+      "hl_sign": -1.0,
+      "hl_vol_usd": 30000000.0,
+      "other_oi_usd": 15000000.0,
+      "short_hl": true,
+      "spread_apr_pct": 79.0,
+      "usdt_usdc_fx_rate": 1.0
+     },
+     {
+      "cex_apr_pct": 0.0,
+      "cex_funding_interval_hours": 8.0,
+      "cex_mark_px": 100.0,
+      "cex_next_funding_ms": 0,
+      "cex_raw_symbol": "C22-USDT-SWAP",
+      "cex_venue": "okx",
+      "cex_vol_usd": 30000000.0,
+      "coin": "C22",
+      "direction": "Long OKX / Short HL",
+      "fx_peg_deviation_bps": 0.0,
+      "hl_apr_pct": 78.0,
+      "hl_mark_px": 100.0,
+      "hl_sign": -1.0,
+      "hl_vol_usd": 30000000.0,
+      "other_oi_usd": 15000000.0,
+      "short_hl": true,
+      "spread_apr_pct": 78.0,
+      "usdt_usdc_fx_rate": 1.0
+     },
+     {
+      "cex_apr_pct": 0.0,
+      "cex_funding_interval_hours": 8.0,
+      "cex_mark_px": 100.0,
+      "cex_next_funding_ms": 0,
+      "cex_raw_symbol": "C23-USDT-SWAP",
+      "cex_venue": "okx",
+      "cex_vol_usd": 30000000.0,
+      "coin": "C23",
+      "direction": "Long OKX / Short HL",
+      "fx_peg_deviation_bps": 0.0,
+      "hl_apr_pct": 77.0,
+      "hl_mark_px": 100.0,
+      "hl_sign": -1.0,
+      "hl_vol_usd": 30000000.0,
+      "other_oi_usd": 15000000.0,
+      "short_hl": true,
+      "spread_apr_pct": 77.0,
+      "usdt_usdc_fx_rate": 1.0
+     },
+     {
+      "cex_apr_pct": 0.0,
+      "cex_funding_interval_hours": 8.0,
+      "cex_mark_px": 100.0,
+      "cex_next_funding_ms": 0,
+      "cex_raw_symbol": "C24-USDT-SWAP",
+      "cex_venue": "okx",
+      "cex_vol_usd": 30000000.0,
+      "coin": "C24",
+      "direction": "Long OKX / Short HL",
+      "fx_peg_deviation_bps": 0.0,
+      "hl_apr_pct": 76.0,
+      "hl_mark_px": 100.0,
+      "hl_sign": -1.0,
+      "hl_vol_usd": 30000000.0,
+      "other_oi_usd": 15000000.0,
+      "short_hl": true,
+      "spread_apr_pct": 76.0,
+      "usdt_usdc_fx_rate": 1.0
+     },
+     {
+      "cex_apr_pct": 0.0,
+      "cex_funding_interval_hours": 8.0,
+      "cex_mark_px": 100.0,
+      "cex_next_funding_ms": 0,
+      "cex_raw_symbol": "C25-USDT-SWAP",
+      "cex_venue": "okx",
+      "cex_vol_usd": 30000000.0,
+      "coin": "C25",
+      "direction": "Long OKX / Short HL",
+      "fx_peg_deviation_bps": 0.0,
+      "hl_apr_pct": 75.0,
+      "hl_mark_px": 100.0,
+      "hl_sign": -1.0,
+      "hl_vol_usd": 30000000.0,
+      "other_oi_usd": 15000000.0,
+      "short_hl": true,
+      "spread_apr_pct": 75.0,
+      "usdt_usdc_fx_rate": 1.0
+     },
+     {
+      "cex_apr_pct": 0.0,
+      "cex_funding_interval_hours": 8.0,
+      "cex_mark_px": 100.0,
+      "cex_next_funding_ms": 0,
+      "cex_raw_symbol": "C26-USDT-SWAP",
+      "cex_venue": "okx",
+      "cex_vol_usd": 30000000.0,
+      "coin": "C26",
+      "direction": "Long OKX / Short HL",
+      "fx_peg_deviation_bps": 0.0,
+      "hl_apr_pct": 74.0,
+      "hl_mark_px": 100.0,
+      "hl_sign": -1.0,
+      "hl_vol_usd": 30000000.0,
+      "other_oi_usd": 15000000.0,
+      "short_hl": true,
+      "spread_apr_pct": 74.0,
+      "usdt_usdc_fx_rate": 1.0
+     },
+     {
+      "cex_apr_pct": 0.0,
+      "cex_funding_interval_hours": 8.0,
+      "cex_mark_px": 100.0,
+      "cex_next_funding_ms": 0,
+      "cex_raw_symbol": "C27-USDT-SWAP",
+      "cex_venue": "okx",
+      "cex_vol_usd": 30000000.0,
+      "coin": "C27",
+      "direction": "Long OKX / Short HL",
+      "fx_peg_deviation_bps": 0.0,
+      "hl_apr_pct": 73.0,
+      "hl_mark_px": 100.0,
+      "hl_sign": -1.0,
+      "hl_vol_usd": 30000000.0,
+      "other_oi_usd": 15000000.0,
+      "short_hl": true,
+      "spread_apr_pct": 73.0,
+      "usdt_usdc_fx_rate": 1.0
+     },
+     {
+      "cex_apr_pct": 0.0,
+      "cex_funding_interval_hours": 8.0,
+      "cex_mark_px": 100.0,
+      "cex_next_funding_ms": 0,
+      "cex_raw_symbol": "C28-USDT-SWAP",
+      "cex_venue": "okx",
+      "cex_vol_usd": 30000000.0,
+      "coin": "C28",
+      "direction": "Long OKX / Short HL",
+      "fx_peg_deviation_bps": 0.0,
+      "hl_apr_pct": 72.0,
+      "hl_mark_px": 100.0,
+      "hl_sign": -1.0,
+      "hl_vol_usd": 30000000.0,
+      "other_oi_usd": 15000000.0,
+      "short_hl": true,
+      "spread_apr_pct": 72.0,
+      "usdt_usdc_fx_rate": 1.0
+     },
+     {
+      "cex_apr_pct": 0.0,
+      "cex_funding_interval_hours": 8.0,
+      "cex_mark_px": 100.0,
+      "cex_next_funding_ms": 0,
+      "cex_raw_symbol": "C29-USDT-SWAP",
+      "cex_venue": "okx",
+      "cex_vol_usd": 30000000.0,
+      "coin": "C29",
+      "direction": "Long OKX / Short HL",
+      "fx_peg_deviation_bps": 0.0,
+      "hl_apr_pct": 71.0,
+      "hl_mark_px": 100.0,
+      "hl_sign": -1.0,
+      "hl_vol_usd": 30000000.0,
+      "other_oi_usd": 15000000.0,
+      "short_hl": true,
+      "spread_apr_pct": 71.0,
+      "usdt_usdc_fx_rate": 1.0
+     },
+     {
+      "cex_apr_pct": 0.0,
+      "cex_funding_interval_hours": 8.0,
+      "cex_mark_px": 100.0,
+      "cex_next_funding_ms": 0,
+      "cex_raw_symbol": "C30-USDT-SWAP",
+      "cex_venue": "okx",
+      "cex_vol_usd": 30000000.0,
+      "coin": "C30",
+      "direction": "Long OKX / Short HL",
+      "fx_peg_deviation_bps": 0.0,
+      "hl_apr_pct": 70.0,
+      "hl_mark_px": 100.0,
+      "hl_sign": -1.0,
+      "hl_vol_usd": 30000000.0,
+      "other_oi_usd": 15000000.0,
+      "short_hl": true,
+      "spread_apr_pct": 70.0,
+      "usdt_usdc_fx_rate": 1.0
+     },
+     {
+      "cex_apr_pct": 0.0,
+      "cex_funding_interval_hours": 8.0,
+      "cex_mark_px": 100.0,
+      "cex_next_funding_ms": 0,
+      "cex_raw_symbol": "C31-USDT-SWAP",
+      "cex_venue": "okx",
+      "cex_vol_usd": 30000000.0,
+      "coin": "C31",
+      "direction": "Long OKX / Short HL",
+      "fx_peg_deviation_bps": 0.0,
+      "hl_apr_pct": 69.0,
+      "hl_mark_px": 100.0,
+      "hl_sign": -1.0,
+      "hl_vol_usd": 30000000.0,
+      "other_oi_usd": 15000000.0,
+      "short_hl": true,
+      "spread_apr_pct": 69.0,
+      "usdt_usdc_fx_rate": 1.0
+     },
+     {
+      "cex_apr_pct": 0.0,
+      "cex_funding_interval_hours": 8.0,
+      "cex_mark_px": 100.0,
+      "cex_next_funding_ms": 0,
+      "cex_raw_symbol": "C32-USDT-SWAP",
+      "cex_venue": "okx",
+      "cex_vol_usd": 30000000.0,
+      "coin": "C32",
+      "direction": "Long OKX / Short HL",
+      "fx_peg_deviation_bps": 0.0,
+      "hl_apr_pct": 68.0,
+      "hl_mark_px": 100.0,
+      "hl_sign": -1.0,
+      "hl_vol_usd": 30000000.0,
+      "other_oi_usd": 15000000.0,
+      "short_hl": true,
+      "spread_apr_pct": 68.0,
+      "usdt_usdc_fx_rate": 1.0
+     },
+     {
+      "cex_apr_pct": 0.0,
+      "cex_funding_interval_hours": 8.0,
+      "cex_mark_px": 100.0,
+      "cex_next_funding_ms": 0,
+      "cex_raw_symbol": "C33-USDT-SWAP",
+      "cex_venue": "okx",
+      "cex_vol_usd": 30000000.0,
+      "coin": "C33",
+      "direction": "Long OKX / Short HL",
+      "fx_peg_deviation_bps": 0.0,
+      "hl_apr_pct": 67.0,
+      "hl_mark_px": 100.0,
+      "hl_sign": -1.0,
+      "hl_vol_usd": 30000000.0,
+      "other_oi_usd": 15000000.0,
+      "short_hl": true,
+      "spread_apr_pct": 67.0,
+      "usdt_usdc_fx_rate": 1.0
+     },
+     {
+      "cex_apr_pct": 0.0,
+      "cex_funding_interval_hours": 8.0,
+      "cex_mark_px": 100.0,
+      "cex_next_funding_ms": 0,
+      "cex_raw_symbol": "C34-USDT-SWAP",
+      "cex_venue": "okx",
+      "cex_vol_usd": 30000000.0,
+      "coin": "C34",
+      "direction": "Long OKX / Short HL",
+      "fx_peg_deviation_bps": 0.0,
+      "hl_apr_pct": 66.0,
+      "hl_mark_px": 100.0,
+      "hl_sign": -1.0,
+      "hl_vol_usd": 30000000.0,
+      "other_oi_usd": 15000000.0,
+      "short_hl": true,
+      "spread_apr_pct": 66.0,
+      "usdt_usdc_fx_rate": 1.0
+     },
+     {
+      "cex_apr_pct": 0.0,
+      "cex_funding_interval_hours": 8.0,
+      "cex_mark_px": 100.0,
+      "cex_next_funding_ms": 0,
+      "cex_raw_symbol": "C35-USDT-SWAP",
+      "cex_venue": "okx",
+      "cex_vol_usd": 30000000.0,
+      "coin": "C35",
+      "direction": "Long OKX / Short HL",
+      "fx_peg_deviation_bps": 0.0,
+      "hl_apr_pct": 65.0,
+      "hl_mark_px": 100.0,
+      "hl_sign": -1.0,
+      "hl_vol_usd": 30000000.0,
+      "other_oi_usd": 15000000.0,
+      "short_hl": true,
+      "spread_apr_pct": 65.0,
+      "usdt_usdc_fx_rate": 1.0
+     },
+     {
+      "cex_apr_pct": 0.0,
+      "cex_funding_interval_hours": 8.0,
+      "cex_mark_px": 100.0,
+      "cex_next_funding_ms": 0,
+      "cex_raw_symbol": "C36-USDT-SWAP",
+      "cex_venue": "okx",
+      "cex_vol_usd": 30000000.0,
+      "coin": "C36",
+      "direction": "Long OKX / Short HL",
+      "fx_peg_deviation_bps": 0.0,
+      "hl_apr_pct": 64.0,
+      "hl_mark_px": 100.0,
+      "hl_sign": -1.0,
+      "hl_vol_usd": 30000000.0,
+      "other_oi_usd": 15000000.0,
+      "short_hl": true,
+      "spread_apr_pct": 64.0,
+      "usdt_usdc_fx_rate": 1.0
+     },
+     {
+      "cex_apr_pct": 0.0,
+      "cex_funding_interval_hours": 8.0,
+      "cex_mark_px": 100.0,
+      "cex_next_funding_ms": 0,
+      "cex_raw_symbol": "C37-USDT-SWAP",
+      "cex_venue": "okx",
+      "cex_vol_usd": 30000000.0,
+      "coin": "C37",
+      "direction": "Long OKX / Short HL",
+      "fx_peg_deviation_bps": 0.0,
+      "hl_apr_pct": 63.0,
+      "hl_mark_px": 100.0,
+      "hl_sign": -1.0,
+      "hl_vol_usd": 30000000.0,
+      "other_oi_usd": 15000000.0,
+      "short_hl": true,
+      "spread_apr_pct": 63.0,
+      "usdt_usdc_fx_rate": 1.0
+     },
+     {
+      "cex_apr_pct": 0.0,
+      "cex_funding_interval_hours": 8.0,
+      "cex_mark_px": 100.0,
+      "cex_next_funding_ms": 0,
+      "cex_raw_symbol": "C38-USDT-SWAP",
+      "cex_venue": "okx",
+      "cex_vol_usd": 30000000.0,
+      "coin": "C38",
+      "direction": "Long OKX / Short HL",
+      "fx_peg_deviation_bps": 0.0,
+      "hl_apr_pct": 62.0,
+      "hl_mark_px": 100.0,
+      "hl_sign": -1.0,
+      "hl_vol_usd": 30000000.0,
+      "other_oi_usd": 15000000.0,
+      "short_hl": true,
+      "spread_apr_pct": 62.0,
+      "usdt_usdc_fx_rate": 1.0
+     },
+     {
+      "cex_apr_pct": 0.0,
+      "cex_funding_interval_hours": 8.0,
+      "cex_mark_px": 100.0,
+      "cex_next_funding_ms": 0,
+      "cex_raw_symbol": "C39-USDT-SWAP",
+      "cex_venue": "okx",
+      "cex_vol_usd": 30000000.0,
+      "coin": "C39",
+      "direction": "Long OKX / Short HL",
+      "fx_peg_deviation_bps": 0.0,
+      "hl_apr_pct": 61.0,
+      "hl_mark_px": 100.0,
+      "hl_sign": -1.0,
+      "hl_vol_usd": 30000000.0,
+      "other_oi_usd": 15000000.0,
+      "short_hl": true,
+      "spread_apr_pct": 61.0,
+      "usdt_usdc_fx_rate": 1.0
+     }
+    ],
+    "fx_peg_deviation_bps": 0.0,
+    "observed_at_ms": 1796378400000,
+    "observed_at_utc": "2026-12-04 10:00 UTC",
+    "usdt_usdc_fx_is_fallback": true,
+    "usdt_usdc_fx_rate": 1.0,
+    "usdt_usdc_fx_sources": {}
+   }
+  },
+  "paper/hl_cex_dex_paper/state.json": {
+   "json": {
+    "build_sha": "dev",
+    "capital_pullback_on_signal": false,
+    "capital_pulled_back_usd": 0.0,
+    "closed_pairs_count": 0,
+    "config_hash": "83de29a6ccdc",
+    "cum_basis_mtm_usd": 0.0,
+    "cum_costs_usd": 0.0,
+    "cum_funding_usd": 0.0,
+    "cum_idle_yield_usd": 0.0,
+    "cum_tier0_lending_yield_usd": 0.0,
+    "equity_usd": 100000.0,
+    "ewma_apr_by_key": {
+     "C00@okx:short_hl": 100.0,
+     "C01@okx:short_hl": 99.0,
+     "C02@okx:short_hl": 98.0,
+     "C03@okx:short_hl": 97.0,
+     "C04@okx:short_hl": 96.0,
+     "C05@okx:short_hl": 95.0,
+     "C06@okx:short_hl": 94.0,
+     "C07@okx:short_hl": 93.0,
+     "C08@okx:short_hl": 92.0,
+     "C09@okx:short_hl": 91.0,
+     "C10@okx:short_hl": 90.0,
+     "C11@okx:short_hl": 89.0,
+     "C12@okx:short_hl": 88.0,
+     "C13@okx:short_hl": 87.0,
+     "C14@okx:short_hl": 86.0,
+     "C15@okx:short_hl": 85.0,
+     "C16@okx:short_hl": 84.0,
+     "C17@okx:short_hl": 83.0,
+     "C18@okx:short_hl": 82.0,
+     "C19@okx:short_hl": 81.0,
+     "C20@okx:short_hl": 80.0,
+     "C21@okx:short_hl": 79.0,
+     "C22@okx:short_hl": 78.0,
+     "C23@okx:short_hl": 77.0,
+     "C24@okx:short_hl": 76.0,
+     "C25@okx:short_hl": 75.0,
+     "C26@okx:short_hl": 74.0,
+     "C27@okx:short_hl": 73.0,
+     "C28@okx:short_hl": 72.0,
+     "C29@okx:short_hl": 71.0,
+     "C30@okx:short_hl": 70.0,
+     "C31@okx:short_hl": 69.0,
+     "C32@okx:short_hl": 68.0,
+     "C33@okx:short_hl": 67.0,
+     "C34@okx:short_hl": 66.0,
+     "C35@okx:short_hl": 65.0,
+     "C36@okx:short_hl": 64.0,
+     "C37@okx:short_hl": 63.0,
+     "C38@okx:short_hl": 62.0,
+     "C39@okx:short_hl": 61.0,
+     "C40@okx:short_hl": 60.0,
+     "C41@okx:short_hl": 59.0,
+     "C42@okx:short_hl": 58.0,
+     "C43@okx:short_hl": 57.0,
+     "C44@okx:short_hl": 56.0,
+     "C45@okx:short_hl": 55.0,
+     "C46@okx:short_hl": 54.0,
+     "C47@okx:short_hl": 53.0,
+     "C48@okx:short_hl": 52.0,
+     "C49@okx:short_hl": 51.0
+    },
+    "free_cash_usd": 0.0,
+    "fx_peg_deviation_bps": 0.0,
+    "gate_rejections": {},
+    "idle_cash_usd": 100000.0,
+    "idle_cash_yield_usd": 0.0,
+    "in_centralized_treasury": true,
+    "last_clamped_ms": 0,
+    "last_idle_accrual_ms": 1796378400000,
+    "last_risk_check_ms": 0,
+    "last_tick_ms": 1796378400000,
+    "margin_buffer_usd": 0.0,
+    "nav_guard_pending_ms": null,
+    "nav_guard_pending_ret_pct": null,
+    "nav_guard_reason": "",
+    "nav_guard_triggered": false,
+    "nav_guard_triggers": 0,
+    "observed_at_utc": "2026-12-04 10:00 UTC",
+    "payback_achieved_count": 0,
+    "pooled_treasury_usd": 100000.0,
+    "positions": {},
+    "recent_gate_rejections": [],
+    "reserve_apr_pct": 10.42,
+    "reserve_yield_usd": 0.0,
+    "return_pct": 0.0,
+    "risk_telemetry": {
+     "active_pairs": 0,
+     "fx_peg_deviation_bps": 0.0,
+     "gross_leverage": 0.0,
+     "leverage_30d_avg": 0.0,
+     "leverage_30d_max": 0.0,
+     "nav_guard_triggered": false,
+     "usdt_usdc_fx_rate": 1.0,
+     "venue_breakdown_usd": {
+      "HyperEVM Lending (Morpho/Felix)": 100000.0
+     }
+    },
+    "share_price": 1.0,
+    "spread_history_by_key": {
+     "C00@okx:short_hl": [
+      [
+       1796378400000.0,
+       100.0
+      ]
+     ],
+     "C01@okx:short_hl": [
+      [
+       1796378400000.0,
+       99.0
+      ]
+     ],
+     "C02@okx:short_hl": [
+      [
+       1796378400000.0,
+       98.0
+      ]
+     ],
+     "C03@okx:short_hl": [
+      [
+       1796378400000.0,
+       97.0
+      ]
+     ],
+     "C04@okx:short_hl": [
+      [
+       1796378400000.0,
+       96.0
+      ]
+     ],
+     "C05@okx:short_hl": [
+      [
+       1796378400000.0,
+       95.0
+      ]
+     ],
+     "C06@okx:short_hl": [
+      [
+       1796378400000.0,
+       94.0
+      ]
+     ],
+     "C07@okx:short_hl": [
+      [
+       1796378400000.0,
+       93.0
+      ]
+     ],
+     "C08@okx:short_hl": [
+      [
+       1796378400000.0,
+       92.0
+      ]
+     ],
+     "C09@okx:short_hl": [
+      [
+       1796378400000.0,
+       91.0
+      ]
+     ],
+     "C10@okx:short_hl": [
+      [
+       1796378400000.0,
+       90.0
+      ]
+     ],
+     "C11@okx:short_hl": [
+      [
+       1796378400000.0,
+       89.0
+      ]
+     ],
+     "C12@okx:short_hl": [
+      [
+       1796378400000.0,
+       88.0
+      ]
+     ],
+     "C13@okx:short_hl": [
+      [
+       1796378400000.0,
+       87.0
+      ]
+     ],
+     "C14@okx:short_hl": [
+      [
+       1796378400000.0,
+       86.0
+      ]
+     ],
+     "C15@okx:short_hl": [
+      [
+       1796378400000.0,
+       85.0
+      ]
+     ],
+     "C16@okx:short_hl": [
+      [
+       1796378400000.0,
+       84.0
+      ]
+     ],
+     "C17@okx:short_hl": [
+      [
+       1796378400000.0,
+       83.0
+      ]
+     ],
+     "C18@okx:short_hl": [
+      [
+       1796378400000.0,
+       82.0
+      ]
+     ],
+     "C19@okx:short_hl": [
+      [
+       1796378400000.0,
+       81.0
+      ]
+     ],
+     "C20@okx:short_hl": [
+      [
+       1796378400000.0,
+       80.0
+      ]
+     ],
+     "C21@okx:short_hl": [
+      [
+       1796378400000.0,
+       79.0
+      ]
+     ],
+     "C22@okx:short_hl": [
+      [
+       1796378400000.0,
+       78.0
+      ]
+     ],
+     "C23@okx:short_hl": [
+      [
+       1796378400000.0,
+       77.0
+      ]
+     ],
+     "C24@okx:short_hl": [
+      [
+       1796378400000.0,
+       76.0
+      ]
+     ],
+     "C25@okx:short_hl": [
+      [
+       1796378400000.0,
+       75.0
+      ]
+     ],
+     "C26@okx:short_hl": [
+      [
+       1796378400000.0,
+       74.0
+      ]
+     ],
+     "C27@okx:short_hl": [
+      [
+       1796378400000.0,
+       73.0
+      ]
+     ],
+     "C28@okx:short_hl": [
+      [
+       1796378400000.0,
+       72.0
+      ]
+     ],
+     "C29@okx:short_hl": [
+      [
+       1796378400000.0,
+       71.0
+      ]
+     ],
+     "C30@okx:short_hl": [
+      [
+       1796378400000.0,
+       70.0
+      ]
+     ],
+     "C31@okx:short_hl": [
+      [
+       1796378400000.0,
+       69.0
+      ]
+     ],
+     "C32@okx:short_hl": [
+      [
+       1796378400000.0,
+       68.0
+      ]
+     ],
+     "C33@okx:short_hl": [
+      [
+       1796378400000.0,
+       67.0
+      ]
+     ],
+     "C34@okx:short_hl": [
+      [
+       1796378400000.0,
+       66.0
+      ]
+     ],
+     "C35@okx:short_hl": [
+      [
+       1796378400000.0,
+       65.0
+      ]
+     ],
+     "C36@okx:short_hl": [
+      [
+       1796378400000.0,
+       64.0
+      ]
+     ],
+     "C37@okx:short_hl": [
+      [
+       1796378400000.0,
+       63.0
+      ]
+     ],
+     "C38@okx:short_hl": [
+      [
+       1796378400000.0,
+       62.0
+      ]
+     ],
+     "C39@okx:short_hl": [
+      [
+       1796378400000.0,
+       61.0
+      ]
+     ],
+     "C40@okx:short_hl": [
+      [
+       1796378400000.0,
+       60.0
+      ]
+     ],
+     "C41@okx:short_hl": [
+      [
+       1796378400000.0,
+       59.0
+      ]
+     ],
+     "C42@okx:short_hl": [
+      [
+       1796378400000.0,
+       58.0
+      ]
+     ],
+     "C43@okx:short_hl": [
+      [
+       1796378400000.0,
+       57.0
+      ]
+     ],
+     "C44@okx:short_hl": [
+      [
+       1796378400000.0,
+       56.0
+      ]
+     ],
+     "C45@okx:short_hl": [
+      [
+       1796378400000.0,
+       55.0
+      ]
+     ],
+     "C46@okx:short_hl": [
+      [
+       1796378400000.0,
+       54.0
+      ]
+     ],
+     "C47@okx:short_hl": [
+      [
+       1796378400000.0,
+       53.0
+      ]
+     ],
+     "C48@okx:short_hl": [
+      [
+       1796378400000.0,
+       52.0
+      ]
+     ],
+     "C49@okx:short_hl": [
+      [
+       1796378400000.0,
+       51.0
+      ]
+     ]
+    },
+    "spread_streaks": {},
+    "starting_capital_usd": 100000.0,
+    "swept_to_treasury_usd": 100000.0,
+    "swept_treasury_usd": 100000.0,
+    "tick_idle_yield_usd": 0.0,
+    "tick_reserve_yield_usd": 0.0,
+    "treasury_lending_apr_pct": 10.42,
+    "usdt_usdc_fx_is_fallback": true,
+    "usdt_usdc_fx_rate": 1.0
+   }
+  },
+  "paper/hl_cex_dex_paper/ticks.parquet": {
+   "dtypes": {
+    "active_pairs": "int64",
+    "build_sha": "str",
+    "config_hash": "str",
+    "equity_usd": "float64",
+    "fx_peg_deviation_bps": "float64",
+    "gross_leverage": "float64",
+    "gross_notional_usd": "int64",
+    "idle_cash_usd": "float64",
+    "nav_guard_triggered": "bool",
+    "observed_at_utc": "str",
+    "return_pct": "float64",
+    "swept_treasury_usd": "float64",
+    "tick_basis_mtm_usd": "float64",
+    "tick_costs_usd": "float64",
+    "tick_funding_usd": "float64",
+    "tick_idle_yield_usd": "float64",
+    "tick_ms": "int64",
+    "tick_reserve_yield_usd": "float64",
+    "usdt_usdc_fx_rate": "float64"
+   },
+   "rows": [
+    [
+     1796378400000,
+     "2026-12-04 10:00 UTC",
+     100000.0,
+     0.0,
+     0.0,
+     0,
+     0,
+     100000.0,
+     100000.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     false,
+     1.0,
+     0.0,
+     "dev",
+     "83de29a6ccdc"
+    ]
+   ]
+  }
+ },
+ "result": {
+  "state": {
+   "build_sha": "dev",
+   "capital_pullback_on_signal": false,
+   "capital_pulled_back_usd": 0.0,
+   "closed_pairs_count": 0,
+   "config_hash": "83de29a6ccdc",
+   "cum_basis_mtm_usd": 0.0,
+   "cum_costs_usd": 0.0,
+   "cum_funding_usd": 0.0,
+   "cum_idle_yield_usd": 0.0,
+   "cum_tier0_lending_yield_usd": 0.0,
+   "equity_usd": 100000.0,
+   "ewma_apr_by_key": {
+    "C00@okx:short_hl": 100.0,
+    "C01@okx:short_hl": 99.0,
+    "C02@okx:short_hl": 98.0,
+    "C03@okx:short_hl": 97.0,
+    "C04@okx:short_hl": 96.0,
+    "C05@okx:short_hl": 95.0,
+    "C06@okx:short_hl": 94.0,
+    "C07@okx:short_hl": 93.0,
+    "C08@okx:short_hl": 92.0,
+    "C09@okx:short_hl": 91.0,
+    "C10@okx:short_hl": 90.0,
+    "C11@okx:short_hl": 89.0,
+    "C12@okx:short_hl": 88.0,
+    "C13@okx:short_hl": 87.0,
+    "C14@okx:short_hl": 86.0,
+    "C15@okx:short_hl": 85.0,
+    "C16@okx:short_hl": 84.0,
+    "C17@okx:short_hl": 83.0,
+    "C18@okx:short_hl": 82.0,
+    "C19@okx:short_hl": 81.0,
+    "C20@okx:short_hl": 80.0,
+    "C21@okx:short_hl": 79.0,
+    "C22@okx:short_hl": 78.0,
+    "C23@okx:short_hl": 77.0,
+    "C24@okx:short_hl": 76.0,
+    "C25@okx:short_hl": 75.0,
+    "C26@okx:short_hl": 74.0,
+    "C27@okx:short_hl": 73.0,
+    "C28@okx:short_hl": 72.0,
+    "C29@okx:short_hl": 71.0,
+    "C30@okx:short_hl": 70.0,
+    "C31@okx:short_hl": 69.0,
+    "C32@okx:short_hl": 68.0,
+    "C33@okx:short_hl": 67.0,
+    "C34@okx:short_hl": 66.0,
+    "C35@okx:short_hl": 65.0,
+    "C36@okx:short_hl": 64.0,
+    "C37@okx:short_hl": 63.0,
+    "C38@okx:short_hl": 62.0,
+    "C39@okx:short_hl": 61.0,
+    "C40@okx:short_hl": 60.0,
+    "C41@okx:short_hl": 59.0,
+    "C42@okx:short_hl": 58.0,
+    "C43@okx:short_hl": 57.0,
+    "C44@okx:short_hl": 56.0,
+    "C45@okx:short_hl": 55.0,
+    "C46@okx:short_hl": 54.0,
+    "C47@okx:short_hl": 53.0,
+    "C48@okx:short_hl": 52.0,
+    "C49@okx:short_hl": 51.0
+   },
+   "free_cash_usd": 0.0,
+   "fx_peg_deviation_bps": 0.0,
+   "gate_rejections": {},
+   "idle_cash_usd": 100000.0,
+   "idle_cash_yield_usd": 0.0,
+   "in_centralized_treasury": true,
+   "last_clamped_ms": 0,
+   "last_idle_accrual_ms": 1796378400000,
+   "last_risk_check_ms": 0,
+   "last_tick_ms": 1796378400000,
+   "margin_buffer_usd": 0.0,
+   "nav_guard_pending_ms": null,
+   "nav_guard_pending_ret_pct": null,
+   "nav_guard_reason": "",
+   "nav_guard_triggered": false,
+   "nav_guard_triggers": 0,
+   "observed_at_utc": "2026-12-04 10:00 UTC",
+   "payback_achieved_count": 0,
+   "pooled_treasury_usd": 100000.0,
+   "positions": {},
+   "recent_gate_rejections": [],
+   "reserve_apr_pct": 10.42,
+   "reserve_yield_usd": 0.0,
+   "return_pct": 0.0,
+   "risk_telemetry": {
+    "active_pairs": 0,
+    "fx_peg_deviation_bps": 0.0,
+    "gross_leverage": 0.0,
+    "leverage_30d_avg": 0.0,
+    "leverage_30d_max": 0.0,
+    "nav_guard_triggered": false,
+    "usdt_usdc_fx_rate": 1.0,
+    "venue_breakdown_usd": {
+     "HyperEVM Lending (Morpho/Felix)": 100000.0
+    }
+   },
+   "share_price": 1.0,
+   "spread_history_by_key": {
+    "C00@okx:short_hl": [
+     [
+      1796378400000.0,
+      100.0
+     ]
+    ],
+    "C01@okx:short_hl": [
+     [
+      1796378400000.0,
+      99.0
+     ]
+    ],
+    "C02@okx:short_hl": [
+     [
+      1796378400000.0,
+      98.0
+     ]
+    ],
+    "C03@okx:short_hl": [
+     [
+      1796378400000.0,
+      97.0
+     ]
+    ],
+    "C04@okx:short_hl": [
+     [
+      1796378400000.0,
+      96.0
+     ]
+    ],
+    "C05@okx:short_hl": [
+     [
+      1796378400000.0,
+      95.0
+     ]
+    ],
+    "C06@okx:short_hl": [
+     [
+      1796378400000.0,
+      94.0
+     ]
+    ],
+    "C07@okx:short_hl": [
+     [
+      1796378400000.0,
+      93.0
+     ]
+    ],
+    "C08@okx:short_hl": [
+     [
+      1796378400000.0,
+      92.0
+     ]
+    ],
+    "C09@okx:short_hl": [
+     [
+      1796378400000.0,
+      91.0
+     ]
+    ],
+    "C10@okx:short_hl": [
+     [
+      1796378400000.0,
+      90.0
+     ]
+    ],
+    "C11@okx:short_hl": [
+     [
+      1796378400000.0,
+      89.0
+     ]
+    ],
+    "C12@okx:short_hl": [
+     [
+      1796378400000.0,
+      88.0
+     ]
+    ],
+    "C13@okx:short_hl": [
+     [
+      1796378400000.0,
+      87.0
+     ]
+    ],
+    "C14@okx:short_hl": [
+     [
+      1796378400000.0,
+      86.0
+     ]
+    ],
+    "C15@okx:short_hl": [
+     [
+      1796378400000.0,
+      85.0
+     ]
+    ],
+    "C16@okx:short_hl": [
+     [
+      1796378400000.0,
+      84.0
+     ]
+    ],
+    "C17@okx:short_hl": [
+     [
+      1796378400000.0,
+      83.0
+     ]
+    ],
+    "C18@okx:short_hl": [
+     [
+      1796378400000.0,
+      82.0
+     ]
+    ],
+    "C19@okx:short_hl": [
+     [
+      1796378400000.0,
+      81.0
+     ]
+    ],
+    "C20@okx:short_hl": [
+     [
+      1796378400000.0,
+      80.0
+     ]
+    ],
+    "C21@okx:short_hl": [
+     [
+      1796378400000.0,
+      79.0
+     ]
+    ],
+    "C22@okx:short_hl": [
+     [
+      1796378400000.0,
+      78.0
+     ]
+    ],
+    "C23@okx:short_hl": [
+     [
+      1796378400000.0,
+      77.0
+     ]
+    ],
+    "C24@okx:short_hl": [
+     [
+      1796378400000.0,
+      76.0
+     ]
+    ],
+    "C25@okx:short_hl": [
+     [
+      1796378400000.0,
+      75.0
+     ]
+    ],
+    "C26@okx:short_hl": [
+     [
+      1796378400000.0,
+      74.0
+     ]
+    ],
+    "C27@okx:short_hl": [
+     [
+      1796378400000.0,
+      73.0
+     ]
+    ],
+    "C28@okx:short_hl": [
+     [
+      1796378400000.0,
+      72.0
+     ]
+    ],
+    "C29@okx:short_hl": [
+     [
+      1796378400000.0,
+      71.0
+     ]
+    ],
+    "C30@okx:short_hl": [
+     [
+      1796378400000.0,
+      70.0
+     ]
+    ],
+    "C31@okx:short_hl": [
+     [
+      1796378400000.0,
+      69.0
+     ]
+    ],
+    "C32@okx:short_hl": [
+     [
+      1796378400000.0,
+      68.0
+     ]
+    ],
+    "C33@okx:short_hl": [
+     [
+      1796378400000.0,
+      67.0
+     ]
+    ],
+    "C34@okx:short_hl": [
+     [
+      1796378400000.0,
+      66.0
+     ]
+    ],
+    "C35@okx:short_hl": [
+     [
+      1796378400000.0,
+      65.0
+     ]
+    ],
+    "C36@okx:short_hl": [
+     [
+      1796378400000.0,
+      64.0
+     ]
+    ],
+    "C37@okx:short_hl": [
+     [
+      1796378400000.0,
+      63.0
+     ]
+    ],
+    "C38@okx:short_hl": [
+     [
+      1796378400000.0,
+      62.0
+     ]
+    ],
+    "C39@okx:short_hl": [
+     [
+      1796378400000.0,
+      61.0
+     ]
+    ],
+    "C40@okx:short_hl": [
+     [
+      1796378400000.0,
+      60.0
+     ]
+    ],
+    "C41@okx:short_hl": [
+     [
+      1796378400000.0,
+      59.0
+     ]
+    ],
+    "C42@okx:short_hl": [
+     [
+      1796378400000.0,
+      58.0
+     ]
+    ],
+    "C43@okx:short_hl": [
+     [
+      1796378400000.0,
+      57.0
+     ]
+    ],
+    "C44@okx:short_hl": [
+     [
+      1796378400000.0,
+      56.0
+     ]
+    ],
+    "C45@okx:short_hl": [
+     [
+      1796378400000.0,
+      55.0
+     ]
+    ],
+    "C46@okx:short_hl": [
+     [
+      1796378400000.0,
+      54.0
+     ]
+    ],
+    "C47@okx:short_hl": [
+     [
+      1796378400000.0,
+      53.0
+     ]
+    ],
+    "C48@okx:short_hl": [
+     [
+      1796378400000.0,
+      52.0
+     ]
+    ],
+    "C49@okx:short_hl": [
+     [
+      1796378400000.0,
+      51.0
+     ]
+    ]
+   },
+   "spread_streaks": {},
+   "starting_capital_usd": 100000.0,
+   "swept_to_treasury_usd": 100000.0,
+   "swept_treasury_usd": 100000.0,
+   "tick_idle_yield_usd": 0.0,
+   "tick_reserve_yield_usd": 0.0,
+   "treasury_lending_apr_pct": 10.42,
+   "usdt_usdc_fx_is_fallback": true,
+   "usdt_usdc_fx_rate": 1.0
+  },
+  "status": "ok",
+  "trades_this_tick": []
+ }
+}
