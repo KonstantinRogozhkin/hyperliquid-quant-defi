@@ -1,4 +1,5 @@
 import { FundPace } from "./FundPace";
+import { FundRiskWatch } from "./FundRiskWatch";
 import { useMemo } from "react";
 import { fmtPct, fmtSignedUsd, fmtUsd, fx, num, signCls } from "../helpers";
 import { useLang } from "../i18n";
@@ -246,6 +247,14 @@ export function HomeWorkspace({
         </button>
       </section>
 
+      {data?.autopilot && (
+        <FundRiskWatch
+          fund={data.autopilot}
+          watch={data.autopilot_watch}
+          sleeveName={(name) => humanSleeveName(name, lang)}
+        />
+      )}
+
       {/* Two Clear Money Pillars: Demo Autopilot Fund vs Personal Wallet */}
       <div className="home-pillars">
         {/* Pillar 1: Autopilot Fund ($250k Demo) */}
@@ -265,7 +274,10 @@ export function HomeWorkspace({
 
           <div className="home-pillar-metrics">
             <div>
-              <div className="kpi-label">{t("Fund Equity", "Капитал фонда")}</div>
+              <div className="kpi-label">
+                {t("Fund Equity", "Капитал фонда")}
+                {data?.autopilot?.observed_at_utc && ` · ${data.autopilot.observed_at_utc}`}
+              </div>
               <div className="kpi-value" style={{ fontSize: 28 }}>
                 {fmtUsd(demoEquity)}
               </div>

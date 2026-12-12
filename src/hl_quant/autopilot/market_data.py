@@ -4,6 +4,7 @@ Extracted verbatim from ``hl_quant.hl_autopilot`` (now a re-export facade)."""
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from datetime import datetime, timezone
 from pathlib import Path
 import time
@@ -51,6 +52,38 @@ def _post_info_with_retry(
         if attempt + 1 < max_attempts:
             time.sleep(base_delay_s * (attempt + 1))
     return last_resp
+
+
+def builder_venues(symbols: Iterable[str]) -> list[str]:
+    return sorted({symbol.partition(":")[0] for symbol in symbols if ":" in symbol and not symbol.startswith(":")})
+
+
+def fetch_mid_prices(
+    client: httpx.Client, info_url: str, venues: Iterable[str], *, max_attempts: int = 3
+) -> dict[str, float]:
+    """An allMids response covers one DEX. Keep other venues usable on partial failure."""
+    prices: dict[str, float] = {}
+    for venue in ("", *venues):
+        request = {"type": "allMids"}
+        if venue:
+            request["dex"] = venue
+        try:
+            response = _post_info_with_retry(client, info_url, request, max_attempts=max_attempts)
+            if response is None or response.status_code != 200:
+                continue
+            payload = response.json()
+            if not isinstance(payload, dict):
+                continue
+            for key, value in payload.items():
+                if not isinstance(key, str) or (key.partition(":")[0] if ":" in key else "") != venue:
+                    continue
+                price = as_float(value)
+                if price > 0:
+                    prices[key] = price
+        except Exception as exc:
+            # Per-venue enrichment is best effort, including for injected transports.
+            logger.warning("autopilot_live_marks_fetch_failed: %s", safe_exc_summary(exc))
+    return prices
 
 
 def fetch_hypercore_daily_closes_with_dates(

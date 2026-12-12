@@ -260,10 +260,15 @@ def test_scheduler_watch_only_runs_paper_allocator_without_notifications(tmp_pat
     allocator = next(j for j in build_job_specs() if j.name == "autopilot_allocator")
     scheduler = WorkerScheduler(data_dir=tmp_path, jobs=[allocator], telegram_enabled=True)
     calls = []
+    write_json_atomic(scheduler.paper_dir / "hl_autopilot/state.json", {
+        "cta_state": {"positions_qty": {"xyz:CL": 1, "xyz:EUR": -3, "io:IDLE": 0}},
+    })
+    requests = []
 
     def fake_post(self, url, **kwargs):
-        assert kwargs == {"json": {"type": "allMids"}}
-        return httpx.Response(200, json={"BTC": "88"}, request=httpx.Request("POST", url))
+        requests.append(kwargs["json"])
+        result = {"xyz:CL": "67", "BTC": "1"} if kwargs["json"].get("dex") else {"BTC": "88"}
+        return httpx.Response(200, json=result, request=httpx.Request("POST", url))
 
     def record(job, **kwargs):
         calls.append((job.name, kwargs))
@@ -271,10 +276,18 @@ def test_scheduler_watch_only_runs_paper_allocator_without_notifications(tmp_pat
         scheduler._risk_wakeup.set()
 
     monkeypatch.setattr(httpx.Client, "post", fake_post)
-    monkeypatch.setattr(risk_budget, "check_paper_book", lambda root, *, now_ms, mids: mids.get("BTC") == "88")
+    received = []
+
+    def check(root, *, now_ms, mids):
+        received.append(mids)
+        return True
+
+    monkeypatch.setattr(risk_budget, "check_paper_book", check)
     monkeypatch.setattr(scheduler, "run_job", record)
     scheduler._watch_paper_risk(allocator)
     assert calls == [("autopilot_allocator", {"quiet": True})]
+    assert requests == [{"type": "allMids"}, {"type": "allMids", "dex": "xyz"}]
+    assert received == [{"BTC": 88, "xyz:CL": 67}]
 
 
 def test_favorable_price_move_can_breach_coin_limit_before_child_tick(tmp_path):
@@ -498,3 +511,72 @@ def test_legacy_cta_cost_survives_upgrade_without_counting_new_funding_as_fees(t
         assert cta["cum_cost_usd"] == pytest.approx(historical_net_cost + 0.60)
         assert payback_cost(cta) == initial + 0.50
         assert cta["legacy_net_cost_usd"] == historical_net_cost
+
+
+def test_watch_keeps_venue_prices_when_core_fails():
+    import httpx
+    from hl_quant.autopilot.market_data import fetch_mid_prices
+
+    def respond(request):
+        import json
+
+        dex = json.loads(request.content).get("dex")
+        if not dex:
+            raise httpx.TimeoutException("simulated")
+        if dex == "io":
+            return httpx.Response(200, text="invalid")
+        return httpx.Response(200, json={"xyz:CL": "61", "BTC": "9", "xyz:X": "NaN", "xyz:Y": -5})
+
+    with httpx.Client(transport=httpx.MockTransport(respond)) as client:
+        mids = fetch_mid_prices(client, "https://example.org/info", ["io", "xyz"], max_attempts=1)
+    assert mids == {"xyz:CL": 61}
+
+
+def test_minute_watch_carries_missing_prices_only_for_the_same_book(tmp_path):
+    from hl_quant.metrics import render_prometheus_metrics
+
+    directory = tmp_path / "hl_autopilot"
+    path = tmp_path / f"hl_{XS[0]}/state.json"
+    child = {"last_tick_ms": T0, "equity_usd": 50000, "positions": {"BTC": {"qty": 20, "last_mark_px": 100}}}
+    state = {
+        "last_tick_ms": T0, "net_equity_usd": 250000, "gross_equity_usd": 250000,
+        "last_sleeve_equities": {XS[0]: 50000},
+        "sleeve_allocations_usd": {XS[0]: 25000, "crisis_cta": 5000, RESERVE: 220000},
+        "cta_state": {"positions_qty": {"xyz:CL": -10, "BTC": 1}, "last_closes": {"xyz:CL": 100, "BTC": 100}},
+        "risk_telemetry": {"loss_budget": {"mode": "normal"}},
+    }
+    write_json_atomic(directory / "state.json", state)
+    write_json_atomic(path, child)
+
+    def observe(minute, mids):
+        stamp = T0 + minute * 60000
+        check_paper_book(tmp_path, now_ms=stamp, mids=mids)
+        return read_watch(directory, state["last_tick_ms"], stamp)
+
+    first = observe(1, {"BTC": 90, "xyz:CL": 115})
+    assert first["quotes_received"] == first["quotes_required"] == 2
+    assert first["since_tick_usd"] == {XS[0]: -100, "crisis_cta": -160}
+    assert first["budget"]["mode"] == "freeze"
+    assert first["next_loss_buffer_usd"] == 240
+    second = observe(2, {"ETH": 35})
+    assert second["estimated_net_usd"] == first["estimated_net_usd"] == 249740
+    assert second["quotes_received"] == 0
+    assert second["urgent"]
+    assert "hl_autopilot_watch_quotes_received 0" in render_prometheus_metrics({}, data_root=tmp_path)
+    assert read_json_safe(directory / "state.json") == state
+    child["last_tick_ms"] += 1
+    write_json_atomic(path, child)
+    third = observe(3, {})
+    assert third["since_tick_usd"] == {XS[0]: 0, "crisis_cta": -160}
+    state["last_tick_ms"] += 190000
+    write_json_atomic(directory / "state.json", state)
+    assert observe(4, {})["estimated_net_usd"] == 250000
+
+
+def test_drawdown_can_bind_before_the_daily_limit():
+    from hl_quant.autopilot.risk_budget import next_loss_buffer
+
+    budget = loss_budget({"peak_net_usd": 251200}, now_ms=T0, prev_net=250000, marked_net=250000)
+    assert next_loss_buffer(budget, 250000) == 56
+    defensive = loss_budget(budget, now_ms=T0 + 1, prev_net=250000, marked_net=249940)
+    assert next_loss_buffer(defensive, 249940) is None

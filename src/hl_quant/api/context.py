@@ -194,10 +194,12 @@ def build_api_context(
     ) -> tuple[Any, ...]:
         dir_exists = resolved_data_root.is_dir()
         stats: list[tuple[Any, ...]] = []
-        ws_rel_fp = api.ARTIFACT_FILES.get("worker_status", "hl_worker_status.json")
+        # Apply minute marks and heartbeats after the expensive portfolio build.
+        # The full response ETag still changes whenever either snapshot changes.
+        volatile = {api.ARTIFACT_FILES["worker_status"], api.ARTIFACT_FILES["autopilot_watch"]}
         if dir_exists:
             for rel in dict.fromkeys((*api.ARTIFACT_FILES.values(), *api._BATCH_EXTRA_CACHE_PATHS)):
-                if (not include_worker_status) and rel == ws_rel_fp:
+                if not include_worker_status and rel in volatile:
                     continue
                 target = resolved_data_root / rel
                 try:
@@ -332,6 +334,7 @@ def build_api_context(
     def _apply_overview_overlay(base_payload: dict[str, Any], worker_doc: dict[str, Any] | None) -> dict[str, Any]:
         payload = dict(base_payload)
         payload["worker_status"] = worker_doc
+        payload["autopilot_watch"] = api._public_risk_watch(resolved_data_root)
         payload["artifact_freshness"] = api.collect_artifact_freshness(resolved_data_root)
 
         mm_job = next(

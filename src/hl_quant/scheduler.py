@@ -3207,7 +3207,9 @@ class WorkerScheduler:
         import httpx
 
         from hl_quant.autopilot.config import HL_INFO_URL
-        from hl_quant.autopilot.risk_budget import check_paper_book
+        from hl_quant.autopilot.market_data import builder_venues, fetch_mid_prices
+        from hl_quant.autopilot.risk_budget import check_paper_book, held_cta_symbols
+        from hl_quant.common.io import read_json_safe
 
         with httpx.Client(timeout=5.0) as client:
             while not self._stop_event.is_set():
@@ -3215,15 +3217,9 @@ class WorkerScheduler:
                 started = time.monotonic()
                 try:
                     if allocator.is_enabled()[0] and not self._is_job_running(allocator.name):
-                        mids = {}
-                        try:
-                            response = client.post(HL_INFO_URL, json={"type": "allMids"})
-                            response.raise_for_status()
-                            payload = response.json()
-                            if isinstance(payload, dict):
-                                mids = payload
-                        except (httpx.HTTPError, ValueError):
-                            pass  # Child equity snapshots remain usable even if mids are unavailable.
+                        state = read_json_safe(self.paper_dir / "hl_autopilot" / "state.json") or {}
+                        venues = builder_venues(held_cta_symbols(state))
+                        mids = fetch_mid_prices(client, HL_INFO_URL, venues, max_attempts=1)
                         if check_paper_book(self.paper_dir, now_ms=int(time.time() * 1000), mids=mids):
                             if not self._stop_event.is_set():
                                 self.run_job(allocator, quiet=True)

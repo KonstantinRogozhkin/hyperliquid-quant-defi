@@ -56,6 +56,8 @@ from hl_quant.autopilot.sleeve_quality import (
 from hl_quant.autopilot.market_data import (
     _load_local_funding_apr_map,
     _post_info_with_retry,
+    builder_venues,
+    fetch_mid_prices,
     fetch_hypercore_daily_closes_with_dates,
 )
 from hl_quant.autopilot.sleeve_metrics import collect_desk_sleeve_metrics, compute_liquidity_ladder
@@ -427,24 +429,8 @@ def run_autopilot_tick(
                     {"updated_at_utc": obs_utc, "benchmarks": merged_benchmarks},
                 )
             closes_map = {c: [float(p["close"]) for p in pts[-75:]] for c, pts in dated_bars.items() if pts}
-            builder_dexes = sorted({c.split(":", 1)[0] for c in cta_coins if ":" in c})
-            try:
-                m_resp = _post_info_with_retry(http_client, info_url, {"type": "allMids"})
-                if m_resp is not None and m_resp.status_code == 200 and isinstance(m_resp.json(), dict):
-                    for k, v in m_resp.json().items():
-                        px = as_float(v)
-                        if px > 0:
-                            live_marks[str(k)] = px
-                for bdex in builder_dexes:
-                    b_resp = _post_info_with_retry(http_client, info_url, {"type": "allMids", "dex": bdex})
-                    if b_resp is not None and b_resp.status_code == 200 and isinstance(b_resp.json(), dict):
-                        for k, v in b_resp.json().items():
-                            px = as_float(v)
-                            if px > 0:
-                                live_marks[str(k)] = px
-            except Exception as exc:
-                # Intentional broad catch: best-effort paper-tick enrichment; an injected httpx client/transport may raise anything.
-                logger.warning("autopilot_live_marks_fetch_failed: %s", safe_exc_summary(exc))
+            builder_dexes = builder_venues(cta_coins)
+            live_marks = fetch_mid_prices(http_client, info_url, builder_dexes)
             # Fetch live HyperCore + HIP-3 builder perp funding rates so CTA shorts/longs accrue exact signed funding
             live_funding_map: dict[str, float] = {}
             try:
