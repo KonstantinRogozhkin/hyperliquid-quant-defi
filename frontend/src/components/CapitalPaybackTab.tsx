@@ -398,6 +398,11 @@ export function CapitalPaybackTab({
         {/* Card 2: Current Carry Velocity */}
         <div className="card">
           <KpiLabel k="kpiCarryVelocity" />
+          {s.observed_net_pnl_per_day_usd != null && (
+            <div className="kpi-sub">
+              {t("Average net P&L since start", "Средний результат с запуска")} {fmtSignedUsd(s.observed_net_pnl_per_day_usd)}/{t("d", "д")}
+            </div>
+          )}
           <div className={`kpi-value ${signCls(s.net_carry_per_day_usd)}`}>
             {fmtSignedUsd(s.net_carry_per_day_usd)}/{t("day", "день")}
           </div>

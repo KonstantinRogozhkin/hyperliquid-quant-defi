@@ -358,9 +358,11 @@ def extract_sleeve_exposures_per_usd(
     data_root: Path,
     *,
     cta_state: dict[str, Any] | None = None,
+    include_hedges: bool = False,
 ) -> tuple[dict[str, dict[str, float]], dict[str, dict[str, float]]]:
     """Extract signed per-coin USD exposure per $1 of sleeve equity + intra-sleeve offset ratios.
 
+    With include_hedges, measure directional risk after matching external and spot legs.
     Returns ``(net_per_usd_by_sleeve, intra_offset_per_usd_by_sleeve)`` across all active HyperCore sleeves.
     """
     net_per_usd: dict[str, dict[str, float]] = {}
@@ -394,7 +396,9 @@ def extract_sleeve_exposures_per_usd(
                 ) * inv_eq
                 perp_sign = 1.0 if str(p.get("direction") or "").strip().lower() == "reverse" else -1.0
                 cn = _canon_hl_coin(p.get("base_symbol") or p.get("coin") or base)
-                if ntl > 1e-9 and cn:
+                if include_hedges:
+                    ntl -= abs(_f(p.get("spot_notional_usd"), ntl / inv_eq)) * inv_eq
+                if abs(ntl) > 1e-9 and cn:
                     sp_map[cn] = sp_map.get(cn, 0.0) + perp_sign * ntl
         if sp_map:
             net_per_usd["spot_perp_paper"] = sp_map
@@ -410,7 +414,9 @@ def extract_sleeve_exposures_per_usd(
                 hl_sign = _f(p.get("hl_sign"), 1.0 if "long hl" in dir_low else -1.0)
                 ntl = abs(_f(p.get("hl_notional_usd"), _f(p.get("leg_notional_usd")))) * inv_eq
                 cn = _canon_hl_coin(p.get("coin") or p.get("base_symbol") or coin)
-                if ntl > 1e-9 and cn:
+                if include_hedges:
+                    ntl -= abs(_f(p.get("other_notional_usd"), ntl / inv_eq)) * inv_eq
+                if abs(ntl) > 1e-9 and cn:
                     cd_map[cn] = cd_map.get(cn, 0.0) + hl_sign * ntl
         if cd_map:
             net_per_usd["cross_dex_paper"] = cd_map
@@ -426,7 +432,9 @@ def extract_sleeve_exposures_per_usd(
                 hl_sign = _f(p.get("hl_sign"), 1.0 if "long hl" in dir_low else -1.0)
                 ntl = abs(_f(p.get("hl_notional_usd"), _f(p.get("leg_notional_usd")))) * inv_eq
                 cn = _canon_hl_coin(p.get("coin") or p.get("base_symbol") or coin)
-                if ntl > 1e-9 and cn:
+                if include_hedges:
+                    ntl -= abs(_f(p.get("cex_notional_usd"), ntl / inv_eq)) * inv_eq
+                if abs(ntl) > 1e-9 and cn:
                     cxd_map[cn] = cxd_map.get(cn, 0.0) + hl_sign * ntl
         if cxd_map:
             net_per_usd["cex_dex_paper"] = cxd_map
@@ -509,6 +517,9 @@ def extract_sleeve_exposures_per_usd(
             l_sym = "" if raw_l_sym.lower().startswith(EXTERNAL_NON_HL_PREFIXES) else _canon_hl_coin(raw_l_sym)
             s_ntl = abs(_f(p.get("short_notional_usd"), _f(p.get("leg_notional_usd"), _f(p.get("notional_usd"))))) * inv_eq
             l_ntl = abs(_f(p.get("long_notional_usd"), _f(p.get("leg_notional_usd"), _f(p.get("notional_usd"))))) * inv_eq
+            if include_hedges:
+                s_sym = _canon_hl_coin(raw_s_sym.split(":")[-1])
+                l_sym = _canon_hl_coin(raw_l_sym.split(":")[-1])
             if s_sym and s_ntl > 1e-9:
                 h3_raw[s_sym] = h3_raw.get(s_sym, 0.0) - s_ntl
             if l_sym and l_ntl > 1e-9:

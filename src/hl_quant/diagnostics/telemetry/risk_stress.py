@@ -64,10 +64,11 @@ def _compute_venue_margin_headroom(data_root: Path, overview: dict[str, Any] | N
                 if not isinstance(p, dict):
                     continue
                 v = str(p.get("cex_venue") or p.get("other_dex") or "").strip().lower()
-                leg_m = max(0.0, _f(p.get("margin_locked_usd"), _f(p.get("perp_margin_usd")))) * 0.5 * scale
-                hl_l += leg_m
+                leg_m = max(0.0, _f(p.get("margin_locked_usd"), _f(p.get("perp_margin_usd")))) * 0.5
+                hl_l += max(0.0, _f(p.get("hl_margin_usd"), leg_m)) * scale
                 if v:
-                    ext_locked[v] = ext_locked.get(v, 0.0) + leg_m
+                    external_margin = _f(p.get("cex_margin_usd"), _f(p.get("other_margin_usd"), leg_m))
+                    ext_locked[v] = ext_locked.get(v, 0.0) + max(0.0, external_margin) * scale
                     if v not in seen_ext:
                         seen_ext.append(v)
             venue_locked["hyperliquid"] = venue_locked.get("hyperliquid", 0.0) + hl_l

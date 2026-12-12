@@ -299,7 +299,7 @@ def test_stat_arb_v3_live_liquidity_floor_and_scheduler_cli_roundtrip(tmp_path: 
     assert "--no-enable-mfe-partial-tp" in sa_cmd
     assert "--enable-reversion-prob-model" in sa_cmd
     assert "--max-slots" in sa_cmd and "14" in sa_cmd
-    assert "--target-risk-usd" in sa_cmd and "1900" in sa_cmd
+    assert "--target-risk-usd" in sa_cmd and "950" in sa_cmd
     assert "--pos-funding-apr-thresh" in sa_cmd and "15.0" in sa_cmd
     assert "--min-pair-oi-usd" in sa_cmd and "3500000" in sa_cmd
 
@@ -319,8 +319,11 @@ def test_stat_arb_v3_live_liquidity_floor_and_scheduler_cli_roundtrip(tmp_path: 
     assert pcfg.enable_reversion_prob_model is True
     assert pcfg.max_slots == 14
     assert pcfg.max_pairs_per_cluster == 4
-    assert pcfg.max_pairs_per_coin == 4
-    assert pcfg.target_risk_usd == pytest.approx(1900.0)
+    assert pcfg.max_pairs_per_coin == 2
+    assert pcfg.target_risk_usd == pytest.approx(950.0)
+    assert pcfg.slot_equity_frac == pytest.approx(0.12)
+    assert pcfg.max_vol_scale == pytest.approx(1.25)
+    assert pcfg.stop_cooldown_hours == 48.0
     assert pcfg.enable_adaptive_hl_exit is True
     assert pcfg.time_stop_half_life_mult == pytest.approx(3.5)
     assert pcfg.require_non_negative_funding is False

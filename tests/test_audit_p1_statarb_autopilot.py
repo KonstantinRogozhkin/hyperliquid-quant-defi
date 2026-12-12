@@ -125,6 +125,7 @@ def test_stat_arb_carry_hurdle_and_time_stop(tmp_path: Path) -> None:
         stop_z=5.0,
         exit_z=0.1,
         time_stop_half_life_mult=2.5,
+        stop_cooldown_hours=48.0,
     )
     t0 = 1_700_000_000_000
     res_open = sa.run_stat_arb_paper_tick(
@@ -156,6 +157,7 @@ def test_stat_arb_carry_hurdle_and_time_stop(tmp_path: Path) -> None:
     )
     assert res_close["state"]["positions"] == {}
     assert any(tr["reason"].startswith("time_stop(") for tr in res_close["trades_this_tick"])
+    assert res_close["state"]["pair_cooldowns_ms"]["HYPE/SOL"] == t0 + 49 * 3_600_000
 
 
 def test_autopilot_min_risk_parity_days_and_lookthrough_hlp_cap() -> None:

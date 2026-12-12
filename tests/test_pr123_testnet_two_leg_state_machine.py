@@ -492,6 +492,10 @@ def test_pr123_go_live_gate_fails_on_testnet_drawdown_or_orphans_preserving_9_ga
         "testnet_audit": [{"mode": "testnet_live", "is_agent_wallet": True}],
         "circuit_breaker": {"tripped": False, "severity": "ok"},
         "reconciliation": {"ok": True, "total_pos_drift_usd": 0.0},
+        "reconciliation_bridge": {
+            "window_applied": True, "total_tracking_diff_bps": 5,
+            "data_completeness": {"has_paper_comparison": True, "comparable_sources": True, "has_window_fills": True},
+        },
     }
 
     # Testnet DD 6.24% -> Gate #5 fails, total_count stays 9!

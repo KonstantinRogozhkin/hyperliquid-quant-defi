@@ -42,7 +42,7 @@ def main(
         envvar="HL_STAT_ARB_MIN_STOP_Z_DISTANCE",
         help="Minimum |z| stop breathing room above |entry_z| before stop_z triggers",
     ),
-    stop_cooldown_hours: float = typer.Option(24.0, help="Cooldown hours blocking same-pair re-entry after stop_z"),
+    stop_cooldown_hours: float = typer.Option(48.0, help="Cooldown hours blocking same-pair re-entry after protective exits"),
     min_half_life_hours: float = typer.Option(3.5, help="Minimum OU AR(1) mean-reversion half-life (hours)"),
     max_half_life_hours: float = typer.Option(72.0, help="Maximum OU AR(1) mean-reversion half-life (hours)"),
     use_beta_neutral_sizing: bool = typer.Option(True, help="Use Kalman hedge ratio beta in [0.5, 2.0] for spread & leg sizing"),

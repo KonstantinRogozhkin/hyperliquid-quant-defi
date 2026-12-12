@@ -1942,6 +1942,7 @@ class WorkerScheduler:
         self._runner = runner or self._subprocess_runner
         self.started_at_utc = datetime.now(tz=timezone.utc)
         self._stop_event = threading.Event()
+        self._risk_wakeup = threading.Event()
         self._status_lock = threading.Lock()
         self._runs_log_lock = threading.Lock()
         self._procs_lock = threading.Lock()
@@ -2633,7 +2634,7 @@ class WorkerScheduler:
             self._release_process_lock(cf_fd)
             self._counterfactual_lock.release()
 
-    def run_job(self, job: JobSpec, *, force: bool = False) -> int:
+    def run_job(self, job: JobSpec, *, force: bool = False, quiet: bool = False) -> int:
         enabled, reason = job.is_enabled()
         if not enabled:
             if not force:
@@ -2691,7 +2692,7 @@ class WorkerScheduler:
                 self._last_started_dt[job.name] = start_dt
             self.publish_status(start_dt)
 
-            cmd = job.build_command(self.root_dir, self.data_dir, self.telegram_enabled)
+            cmd = job.build_command(self.root_dir, self.data_dir, self.telegram_enabled and not quiet)
             env = dict(os.environ)
             src_path = str(self.root_dir / "src")
             env["PYTHONPATH"] = f"{src_path}:{env['PYTHONPATH']}" if env.get("PYTHONPATH") else src_path
@@ -2795,6 +2796,8 @@ class WorkerScheduler:
             lock.release()
         if run_post_counterfactual:
             self._maybe_run_batch_counterfactual_eval(job)
+        if rc_out == 0 and (job.ledger_lock_name or job.name.endswith("_paper")):
+            self._risk_wakeup.set()
         return rc_out
 
     def _acquire_ledger_lock(self, ledger_name: str, *, timeout_s: float = 120.0) -> tuple[threading.Lock, int] | None:
@@ -3199,6 +3202,35 @@ class WorkerScheduler:
         self.publish_status(now_utc)
         return ran
 
+    def _watch_paper_risk(self, allocator: JobSpec) -> None:
+        """Wake after a child ledger update or after one minute, whichever comes first."""
+        import httpx
+
+        from hl_quant.autopilot.config import HL_INFO_URL
+        from hl_quant.autopilot.risk_budget import check_paper_book
+
+        with httpx.Client(timeout=5.0) as client:
+            while not self._stop_event.is_set():
+                self._risk_wakeup.clear()
+                started = time.monotonic()
+                try:
+                    if allocator.is_enabled()[0] and not self._is_job_running(allocator.name):
+                        mids = {}
+                        try:
+                            response = client.post(HL_INFO_URL, json={"type": "allMids"})
+                            response.raise_for_status()
+                            payload = response.json()
+                            if isinstance(payload, dict):
+                                mids = payload
+                        except (httpx.HTTPError, ValueError):
+                            pass  # Child equity snapshots remain usable even if mids are unavailable.
+                        if check_paper_book(self.paper_dir, now_ms=int(time.time() * 1000), mids=mids):
+                            if not self._stop_event.is_set():
+                                self.run_job(allocator, quiet=True)
+                except Exception as exc:
+                    print(f"[hl-worker] paper risk watch failed ({type(exc).__name__})", file=sys.stderr, flush=True)
+                self._risk_wakeup.wait(max(1.0, 60.0 - (time.monotonic() - started)))
+
     def run_forever(self, *, bootstrap: bool = True, poll_seconds: float = 15.0) -> None:
         def _handle_stop(signum: int, _frame: Any) -> None:
             print(f"[hl-worker] received signal {signum}; forwarding SIGTERM to children...", flush=True)
@@ -3208,6 +3240,11 @@ class WorkerScheduler:
         signal.signal(signal.SIGINT, _handle_stop)
 
         self.publish_status()
+        allocator = next((job for job in self.jobs if job.name == "autopilot_allocator"), None)
+        if allocator is not None:
+            threading.Thread(
+                target=self._watch_paper_risk, args=(allocator,), name="hl-paper-risk", daemon=True
+            ).start()
         bootstrap_thread: threading.Thread | None = None
         if bootstrap:
             bootstrap_thread = threading.Thread(

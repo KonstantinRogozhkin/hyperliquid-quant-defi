@@ -21,6 +21,7 @@ SRC = ROOT / "src"
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
+from hl_quant.hl_testnet_executor import DEFAULT_COMPOSITE_CORE_SIGNAL_SOURCE  # noqa: E402
 from hl_quant import hl_post_trade_attribution as pta  # noqa: E402
 from hl_quant import paper_tracker as pt  # noqa: E402
 from hl_quant.common.dotenv import load_dotenv as _load_dotenv  # noqa: E402
@@ -86,7 +87,9 @@ def main(
     if output_dir is not None:
         output_dir.mkdir(parents=True, exist_ok=True)
         _atomic_write_text(output_dir / "report.md", md)
-        _atomic_write_text(output_dir / "attribution.json", json.dumps(attr.to_dict(), indent=2))
+        payload = attr.to_dict()
+        payload["signal_source"] = os.environ.get("HL_TESTNET_SIGNAL_SOURCE", "").strip().lower() or DEFAULT_COMPOSITE_CORE_SIGNAL_SOURCE
+        _atomic_write_text(output_dir / "attribution.json", json.dumps(payload, indent=2))
         if attr.observed_at_ms > 0 and attr.equity_usd > 0.0 and eq_hist_path is not None:
             new_eh = pd.DataFrame(
                 [

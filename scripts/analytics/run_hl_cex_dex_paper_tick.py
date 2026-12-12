@@ -115,6 +115,8 @@ def main(
         slot_notional_usd=slot_notional_usd,
         per_leg_leverage=max(1.0, min(3.0, float(per_leg_leverage))),
         max_single_cex_venue_share=max_single_cex_venue_share,
+        max_venue_notional_to_equity=0.35,
+        stress_round_trip_mult=2.0,
         min_cash_buffer_share=margin_buffer_share,
         entry_apr_pct=entry_apr_pct,
         exit_apr_pct=exit_apr_pct,

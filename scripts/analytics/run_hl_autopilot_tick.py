@@ -354,8 +354,17 @@ def main(
         enable_cusum_alpha_brake=enable_cusum_alpha_brake,
     )
     out_dir = state_dir or (data_root / "hl_autopilot")
+    market = {}
     with httpx.Client(timeout=25.0) as client:
-        res = ap.run_autopilot_tick(client, data_root=data_root, state_dir=out_dir, cfg=cfg)
+        res = ap.run_autopilot_tick(
+            client, data_root=data_root, state_dir=out_dir, cfg=cfg, risk_policy=ap.PROFILES["B"], market_snapshot=market,
+        )
+    if market and not res["state"].get("nav_guard_pending_ms"):
+        try:
+            ap.record_trial(data_root, out_dir, cfg, market, res["state"]["last_tick_ms"])
+        except Exception as exc:
+            # A failed research run cannot invalidate a committed fund tick.
+            typer.echo(f"forward_trial_failed ({type(exc).__name__})", err=True)
     if res.get("status") == "duplicate_tick_skipped":
         # A retry / manual re-run inside the spacing window: nothing new to report or alert.
         typer.echo(json.dumps({"status": "duplicate_tick_skipped", "last_tick_ms": res["state"].get("last_tick_ms")}))

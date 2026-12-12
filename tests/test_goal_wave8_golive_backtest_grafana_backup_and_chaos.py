@@ -117,6 +117,10 @@ def test_go_live_gate_incomplete_and_ready_states(tmp_path: Path):
         "testnet_audit": [{"mode": "testnet_live", "is_agent_wallet": True}],
         "circuit_breaker": {"tripped": False, "severity": "ok"},
         "reconciliation": {"ok": True, "total_pos_drift_usd": 0.0},
+        "reconciliation_bridge": {
+            "window_applied": True, "total_tracking_diff_bps": 5,
+            "data_completeness": {"has_paper_comparison": True, "comparable_sources": True, "has_window_fills": True},
+        },
         "testnet_risk": {"drawdown_from_peak_pct": 0.5, "capital_loss_pct": 0.0, "unmanaged_orphan_positions": 0},
     }
     p_ready = pb.build_payback_payload(tmp_path, overview=ov_ready, now_utc=datetime(2026, 11, 29, 9, 0, tzinfo=timezone.utc))

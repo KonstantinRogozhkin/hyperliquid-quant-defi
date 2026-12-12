@@ -1,3 +1,4 @@
+import { FundPace } from "./FundPace";
 import { useEffect, useMemo, useState } from "react";
 import { fmtInt, fmtPct, fmtUsd, fx, num, signCls } from "../helpers";
 import { useLang } from "../i18n";
@@ -372,7 +373,7 @@ export function PortfolioWorkspace({
                   )}
                 </span>
                 <span className={`mono ${signCls(primaryPayback.net_carry_per_day_usd)}`}>
-                  {t("Pace", "Скорость")}:{" "}
+                  {t("Estimated net carry", "Прогноз чистого кэрри")}:{" "}
                   {(num(primaryPayback.net_carry_per_day_usd) ?? 0) >= 0 ? "+" : ""}
                   {fmtUsd(primaryPayback.net_carry_per_day_usd)}/{t("d", "д")} (
                   {fmtPct(primaryPayback.current_net_apr_pct, 1)} APR)
@@ -407,19 +408,9 @@ export function PortfolioWorkspace({
             </div>
 
             <div className="card">
-              <div className="kpi-label">{t("Current Yield Pace", "Текущий доход и темп")}</div>
-              <div className={`kpi-value ${signCls(primaryPayback?.net_carry_per_day_usd)}`}>
-                {primaryPayback
-                  ? `${(num(primaryPayback.net_carry_per_day_usd) ?? 0) >= 0 ? "+" : ""}${fmtUsd(primaryPayback.net_carry_per_day_usd)}/${t("d", "д")}`
-                  : fmtPct(data?.spot_perp_paper?.blended_portfolio_apr_pct ?? data?.frontier_history?.hlp_apr_pct)}
-              </div>
-              <div className="kpi-sub">
-                {primaryPayback
-                  ? `${fmtPct(primaryPayback.current_net_apr_pct, 1)} APR · HLP ${fmtPct(data?.frontier_history?.hlp_apr_pct, 1)}`
-                  : `HLP Vault: ${fmtPct(data?.frontier_history?.hlp_apr_pct, 2)}`}
-              </div>
+              <FundPace row={primaryPayback} />
+              <div className="kpi-sub">HLP {fmtPct(data?.frontier_history?.hlp_apr_pct, 1)}</div>
             </div>
-
             {standaloneFundMode ? (
               <div className="card">
                 <div className="kpi-label">{t("Active Deals & Reserve", "Сделки и резерв")}</div>

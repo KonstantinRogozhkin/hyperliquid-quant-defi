@@ -219,3 +219,26 @@ from hl_quant.autopilot.report import (
     format_autopilot_markdown as format_autopilot_markdown,
     format_autopilot_telegram_rich_html as format_autopilot_telegram_rich_html,
 )
+
+from hl_quant.autopilot.risk_budget import (
+    AllocationBudget as AllocationBudget,
+    DAY_MS as DAY_MS,
+    MODES as MODES,
+    PaperRiskPolicy as PaperRiskPolicy,
+    QUARANTINE as QUARANTINE,
+    RESERVE as RESERVE,
+    RISK_ON as RISK_ON,
+    XS as XS,
+    check_paper_book as check_paper_book,
+    coin_weights as coin_weights,
+    loss_budget as loss_budget,
+    marked_xs_equity as marked_xs_equity,
+    opening_budget as opening_budget,
+    read_watch as read_watch,
+)
+from hl_quant.autopilot.trial import (
+    PROFILES as PROFILES,
+    _observe_profile as _observe_profile,
+    record_trial as record_trial,
+    score_trial as score_trial,
+)

@@ -752,6 +752,9 @@ export interface PaybackStrategyRow {
   earned_carry_usd: number;
   basis_mtm_usd: number;
   alpha_price_pnl_usd?: number | null;
+  observed_net_pnl_per_day_usd?: number | null;
+  sleeve_rotation_per_day_usd?: number;
+  reference_tier0_apr_pct?: number | null;
   alpha_price_pnl_by_sleeve_usd?: Record<string, number> | null;
   fees_recovered_pct: number;
   raw_fees_recovered_pct: number;
@@ -1897,6 +1900,7 @@ export interface ReconciliationBridgePayload {
   bridge_components_bps: {
     universe_mismatch_bps: number;
     partial_alo_unhedged_delta_bps: number;
+    unattributed_bps?: number;
     adverse_markout_vs_paper_fill_bps: number;
     orphan_or_illiquid_book_gaps_bps: number;
     fee_and_rebate_diff_bps: number;
@@ -1913,6 +1917,8 @@ export interface ReconciliationBridgePayload {
     has_paper_comparison: boolean;
     has_testnet_risk: boolean;
     windowed_paper_components_available?: boolean;
+    comparable_sources?: boolean;
+    has_window_fills?: boolean;
   };
 }
 

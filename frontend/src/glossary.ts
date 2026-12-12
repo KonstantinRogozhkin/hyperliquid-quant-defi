@@ -257,7 +257,7 @@ export const GLOSSARY = {
 
   /* ───────────────────────────── Capital & Payback («Окупаемость и капитал») ───────────────────────────── */
   kpiPaybackGap: { en: "Breakeven Distance / Surplus", ru: "Дистанция до безубытка / плюс" },
-  kpiCarryVelocity: { en: "Current Carry Velocity", ru: "Текущая скорость заработка" },
+  kpiCarryVelocity: { en: "Estimated net carry", ru: "Прогноз чистого кэрри" },
   kpiBreakevenEta: { en: "Estimated Breakeven ETA", ru: "Расчётный срок выхода в ноль" },
   kpiFeeRecovery: { en: "Sunk & Exit Fees Recovered", ru: "Шкала «Отбито стартовых комиссий»" },
   secPaybackFan: { en: "Capital Trajectory & 30 / 90D Forecast Fan", ru: "Кривая капитала + веер прогноза на 30 / 90 дней" },

@@ -297,6 +297,23 @@ class CexDexPaperConfig:
     enable_underwater_slot_rotation: bool = True  # Rotate underwater slots (ROE/APR <= Tier-0) when streak>=2 replacement pays back
     underwater_rotate_min_hold_hours: float = 4.0  # Min hold hours before rotating an underwater slot
 
+    # Additional limits for new entries. Existing hedges retain their normal exit rules.
+    max_venue_notional_to_equity: float = 0.0
+    stress_round_trip_mult: float = 1.0
+
+    def within_venue_budget(
+        self, positions: dict[str, dict[str, Any]], venue: str, clip_usd: float,
+        equity_usd: float, *, replacing: str | None = None,
+    ) -> bool:
+        if self.max_venue_notional_to_equity <= 0:
+            return True
+        existing = sum(
+            abs(as_float(pos.get("cex_notional_usd"), as_float(pos.get("leg_notional_usd"))))
+            for key, pos in positions.items()
+            if key != replacing and str(pos.get("cex_venue") or "").lower() == venue.lower()
+        )
+        return existing + clip_usd <= equity_usd * self.max_venue_notional_to_equity
+
     @property
     def use_alo_maker_active(self) -> bool:
         if str(self.entry_mode).lower() == "taker":
@@ -3625,14 +3642,25 @@ def run_cex_dex_paper_tick(
                         )
                         continue
 
+                expected_hl_h = estimate_carry_half_life_hours(
+                    spread_hist_by_key.get(s_key) or [],
+                    spread_apr=apr_cand,
+                    ewma_apr=ewma_apr,
+                    default_half_life_hours=cfg.default_expected_half_life_hours,
+                    explicit_half_life_hours=r.get("expected_half_life_hours"),
+                    entry_apr_pct=venue_entry_apr,
+                )
                 if cfg.min_roe_excess_over_reserve_apr_pct > 0.0:
                     total_locked_capital_usd = 2.0 * (eff_clip_usd / max(cfg.per_leg_leverage, 1.0))
                     expected_net_roe_apr = compute_carry_net_roe_apr(
-                        spread_apr_pct=apr_cand,
+                        spread_apr_pct=eff_spread_apr if cfg.stress_round_trip_mult > 1 else apr_cand,
                         leg_notional_usd=eff_clip_usd,
                         total_locked_capital_usd=total_locked_capital_usd,
-                        rt_cost_bps=net_rt_bps,
-                        amort_days=cfg.roe_hurdle_amort_days,
+                        rt_cost_bps=net_rt_bps * max(1.0, cfg.stress_round_trip_mult),
+                        amort_days=(
+                            min(cfg.roe_hurdle_amort_days, max(1.0, expected_hl_h) / 24.0)
+                            if cfg.stress_round_trip_mult > 1 else cfg.roe_hurdle_amort_days
+                        ),
                     )
                     reserve_bench = (
                         float(cfg.reserve_benchmark_apr_pct)
@@ -3663,14 +3691,6 @@ def run_cex_dex_paper_tick(
                         )
                         continue
 
-                expected_hl_h = estimate_carry_half_life_hours(
-                    spread_hist_by_key.get(s_key) or [],
-                    spread_apr=apr_cand,
-                    ewma_apr=ewma_apr,
-                    default_half_life_hours=cfg.default_expected_half_life_hours,
-                    explicit_half_life_hours=r.get("expected_half_life_hours"),
-                    entry_apr_pct=venue_entry_apr,
-                )
                 hl_to_be_ratio = expected_hl_h / max(est_payback_h, 1e-6)
                 if cfg.min_half_life_to_breakeven_ratio > 0.0 and hl_to_be_ratio < cfg.min_half_life_to_breakeven_ratio and not fast_track_ok:
                     record_gate_rejection(
@@ -3727,6 +3747,15 @@ def run_cex_dex_paper_tick(
                                     record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=v, apr_pct=apr_cand, reason="persistence", detail="7d_stability_hist", direction=cand_dir, short_hl=cand_short_hl)
                                     continue
 
+                projected_cost = eff_clip_usd * (eff_one_way_fee_bps + exec_slip_bps) / 1e4
+                if not need_switch and not cfg.within_venue_budget(
+                    positions, v, eff_clip_usd, cur_eq_live - projected_cost,
+                ):
+                    record_gate_rejection(
+                        state, ts_ms=ts_ms, symbol=coin, venue=v, apr_pct=apr_cand,
+                        reason="margin_cap", detail="venue_notional_cap", direction=cand_dir, short_hl=cand_short_hl,
+                    )
+                    continue
                 if need_switch:
                     def _in_post_settle_blackout_pos(c_p: dict[str, Any]) -> bool:
                         if cfg.cex_soft_exit_blackout_min <= 0.0:
@@ -3805,7 +3834,10 @@ def run_cex_dex_paper_tick(
                         per_cex_locked.get(v, 0.0) - (worst_cex_m if worst_v == v else 0.0),
                     )
                     if (
-                        proj_free_cash - pair_margin < min_free_cash
+                        not cfg.within_venue_budget(
+                            positions, v, eff_clip_usd, proj_eq_live - projected_cost, replacing=worst_coin,
+                        )
+                        or proj_free_cash - pair_margin < min_free_cash
                         or proj_cex_locked_v + leg_margin > proj_eq_live * cfg.max_venue_share_for(v) * 0.995
                     ):
                         record_gate_rejection(
@@ -3836,7 +3868,7 @@ def run_cex_dex_paper_tick(
                     ):
                         continue
 
-                entry_cost = eff_clip_usd * (eff_one_way_fee_bps + exec_slip_bps) / 1e4
+                entry_cost = projected_cost
                 tick_costs_usd += entry_cost
                 free_cash = round(free_cash - pair_margin - entry_cost, 4)
                 per_cex_locked[v] = per_cex_locked.get(v, 0.0) + leg_margin
@@ -4068,7 +4100,13 @@ def run_cex_dex_paper_tick(
         }
         from hl_quant.hl_telemetry_diagnostics import stamp_strategy_tick_artifacts
 
-        stamp_strategy_tick_artifacts(state, trade_rows, cfg=cfg, ts_ms=ts_ms, tick_rows=[tick_row])
+        # Leave historical config epochs intact when replaying without the new entry gates.
+        epoch_cfg = cfg.to_dict()
+        if not cfg.max_venue_notional_to_equity:
+            epoch_cfg.pop("max_venue_notional_to_equity")
+        if cfg.stress_round_trip_mult == 1.0:
+            epoch_cfg.pop("stress_round_trip_mult")
+        stamp_strategy_tick_artifacts(state, trade_rows, cfg=epoch_cfg, ts_ms=ts_ms, tick_rows=[tick_row])
         _append_parquet(ticks_path, [tick_row])
         _append_parquet(trades_path, trade_rows)
         all_spread_rates = [

@@ -15,7 +15,7 @@ from hl_quant import metrics as m
 from hl_quant.api.app import ARTIFACT_FILES, create_app
 
 
-def test_payback_dampens_short_window_stat_arb_mtm(tmp_path: Path) -> None:
+def test_payback_excludes_short_window_stat_arb_mtm(tmp_path: Path) -> None:
     """4.2h of unrealized stat_arb MTM must not extrapolate into 36%+ APR."""
     now = datetime(2026, 11, 29, 23, 0, tzinfo=timezone.utc)
     now_ms = int(now.timestamp() * 1000)
@@ -41,9 +41,9 @@ def test_payback_dampens_short_window_stat_arb_mtm(tmp_path: Path) -> None:
     }
     res = pb.build_payback_payload(tmp_path, overview=ov, now_utc=now)
     sa = next(s for s in res["strategies"] if s["strategy_id"] == "stat_arb_paper")
-    # 98.98 / 7.0 ~= 14.14 USD/day -> ~5.16% APR (well below the 25% short-window cap)
-    assert 0.0 < sa["net_carry_per_day_usd"] <= 15.0
-    assert sa["current_net_apr_pct"] <= 6.0
+    assert sa["alpha_price_pnl_usd"] == 98.98
+    assert sa["net_carry_per_day_usd"] == 0.0
+    assert sa["current_net_apr_pct"] == 0.0
 
 
 def test_portfolio_netting_includes_stat_arb_pairs(tmp_path: Path) -> None:

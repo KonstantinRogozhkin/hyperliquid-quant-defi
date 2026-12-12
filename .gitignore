@@ -15,3 +15,6 @@ docs/reports/*/*
 !docs/reports/*/*.html
 frontend/node_modules/
 frontend/dist/
+
+/.agents/logs/runs/
+/.agents/temp/

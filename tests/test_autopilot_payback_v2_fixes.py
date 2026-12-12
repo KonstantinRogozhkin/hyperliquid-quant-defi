@@ -723,7 +723,7 @@ def test_h10_l2_payback_carry_separation_span_churn_equities_dd_cta_and_statarb(
     assert cd_churn["daily_fee_burn_usd"] == pytest.approx(12.5, abs=0.1)
 
     # 6. Stat-Arb churn_detector includes sa_res_daily ($73k * 5% / 365 = $10/d) and _post_bootstrap_cost_usd ($10 - $8 = $2 / 2d = $1/d)
-    assert sa_churn["daily_carry_usd"] > 20.0
+    assert sa_churn["daily_carry_usd"] == pytest.approx(10.0)
     assert sa_churn["daily_fee_burn_usd"] == pytest.approx(1.0, abs=0.1)
 
     # 7. ap_dd_pct includes starting_capital_usd ($250k -> $247,975 = 0.81% parity with /analytics)

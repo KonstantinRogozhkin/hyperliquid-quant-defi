@@ -7,6 +7,7 @@ import math
 from pathlib import Path
 from typing import Any
 
+from hl_quant.domain.strategy_registry import telemetry_sleeve_folders
 from hl_quant.diagnostics.mm import build_mm_diagnostics_payload
 from hl_quant.diagnostics.standards import (
     _f,
@@ -37,10 +38,17 @@ def build_live_reconciliation_bridge_payload(
 
     attr = _read_json(data_root / "hl_testnet_attribution" / "attribution.json") or {}
     tn_risk = _read_json(data_root / "hl_testnet_risk" / "latest.json") or {}
-    mm_state = _read_json(data_root / "hl_metamodel" / "state.json") or {}
-    sa_state = _read_json(data_root / "hl_stat_arb_paper" / "state.json") or {}
-
     pc = attr.get("paper_comparison") if isinstance(attr.get("paper_comparison"), dict) else {}
+    # Only resolve registry paths. Older reports omit the source and cannot certify a match.
+    folders = {**telemetry_sleeve_folders(), "metamodel": "hl_metamodel"}
+    raw_source = str(pc.get("paper_source") or attr.get("paper_source") or "").strip().lower()
+    source = next((k for k, folder in folders.items() if raw_source in {k, folder}), None)
+    signal = str(attr.get("signal_source") or "").strip().lower()
+    comparable = source is not None and signal in {source, source.removesuffix("_paper")}
+    if source is None and not raw_source:
+        source = "stat_arb_paper" if (data_root / "hl_stat_arb_paper" / "state.json").is_file() else "metamodel"
+    p_folder = folders.get(source or "")
+    paper_state = (_read_json(data_root / p_folder / "state.json") or {}) if p_folder else {}
     win_slices = attr.get("windowed_attribution") if isinstance(attr.get("windowed_attribution"), dict) else {}
     raw_win_slice = (
         win_slices.get(norm_window)
@@ -107,10 +115,8 @@ def build_live_reconciliation_bridge_payload(
             denom_live = start_eq_live + 0.5 * net_flow_win
             if flows_known and start_eq_live > 0.0 and denom_live > 0.0:
                 live_ret_w = ((end_eq_live - start_eq_live - net_flow_win) / denom_live) * 100.0
-                raw_ps = str(pc.get("paper_source") or attr.get("paper_source") or "").strip().lower()
-                p_folder = "hl_metamodel" if "metamodel" in raw_ps else ("hl_stat_arb_paper" if (data_root / "hl_stat_arb_paper" / "ticks.parquet").is_file() else "hl_metamodel")
-                p_ticks_path = data_root / p_folder / "ticks.parquet"
-                if p_ticks_path.is_file():
+                p_ticks_path = data_root / p_folder / "ticks.parquet" if p_folder else None
+                if p_ticks_path is not None and p_ticks_path.is_file():
                     try:
                         from hl_quant.hl_analytics_risk import _read_parquet_cached
 
@@ -205,26 +211,20 @@ def build_live_reconciliation_bridge_payload(
                 pass
         return coins_out
 
-    mm_pos = mm_state.get("positions") if isinstance(mm_state.get("positions"), dict) else {}
-    mm_coins = {str(k).upper() for k in mm_pos.keys()}
-    raw_paper_src = str(pc.get("paper_source") or attr.get("paper_source") or "").strip().lower()
-    if "stat_arb" in raw_paper_src:
-        paper_coins = _stat_arb_coins(sa_state)
-        paper_source_used = "stat_arb_paper"
-    elif "metamodel" in raw_paper_src:
-        paper_coins = mm_coins
-        paper_source_used = "metamodel"
+    if source == "stat_arb_paper":
+        paper_coins = _stat_arb_coins(paper_state)
     else:
-        sa_coins = _stat_arb_coins(sa_state)
-        if mm_coins and not (sa_state.get("positions")):
-            paper_coins = mm_coins
-            paper_source_used = "metamodel"
-        elif sa_coins:
-            paper_coins = sa_coins
-            paper_source_used = "stat_arb_paper"
-        else:
-            paper_coins = mm_coins
-            paper_source_used = "metamodel"
+        paper_coins = set()
+        for book in ("positions", "settlement_positions"):
+            positions = paper_state.get(book)
+            if isinstance(positions, dict):
+                for key, pos in positions.items():
+                    coin = (pos.get("coin") or pos.get("symbol")) if isinstance(pos, dict) else None
+                    paper_coins.add(str(coin or key).strip().upper())
+    if signal and not comparable:
+        # Composite execution against a single reference is indicative only.
+        paper_coins.clear()
+    fills = _f(win_slice.get("fills_count")) if win_slice is not None else _f(attr.get("total_fills"))
 
     orphans = tn_risk.get("orphan_positions") if isinstance(tn_risk.get("orphan_positions"), dict) else {}
     orphan_coins = {str(k).upper() for k in orphans.keys()}
@@ -267,8 +267,8 @@ def build_live_reconciliation_bridge_payload(
     te = attr.get("tracking_error_components_bps") if isinstance(attr.get("tracking_error_components_bps"), dict) else {}
     windowed_paper_components_available = False
     if win_slice is not None:
-        dmk_w = _opt_f(win_slice.get("vw_deconfounded_markout_bps") or win_slice.get("vw_markout_bps"))
-        adverse_bps = round(min(0.0, dmk_w), 2) if dmk_w is not None else 0.0
+        # Volume-weighted markout is not a return on account equity.
+        adverse_bps = round(_f(win_slice.get("price_slippage_bps")), 2)
         # Only report windowed fee/funding differentials when aligned paper component bps exist;
         # never emit raw live-only fees/funding as a diff (which fabricates offsetting residual delta).
         paper_fee_bps_w = _opt_f(win_slice.get("paper_fees_bps"))
@@ -283,13 +283,7 @@ def build_live_reconciliation_bridge_payload(
             fee_diff_bps = 0.0
             funding_diff_bps = 0.0
     else:
-        adverse_bps = _opt_f(te.get("price_slippage"))
-        if adverse_bps is None:
-            dmk = _opt_f(attr.get("vw_deconfounded_markout_bps") or attr.get("vw_markout_bps"))
-            adverse_bps = round(min(0.0, dmk), 2) if dmk is not None else 0.0
-        else:
-            adverse_bps = round(adverse_bps, 2)
-
+        adverse_bps = round(_f(te.get("price_slippage")), 2)
         fee_diff_bps = round(_f(te.get("fees")), 2)
         funding_diff_bps = round(_f(te.get("funding")), 2)
 
@@ -301,9 +295,10 @@ def build_live_reconciliation_bridge_payload(
             mismatch_pnl += _f(c.get("net_pnl_usd"))
     universe_mismatch_bps = round((mismatch_pnl / eq) * 1e4, 2)
 
-    # Residual goes to partial ALO unhedged delta so waterfall sums identically to total_tracking_diff_bps
+    components = te if win_slice is None else win_slice
+    partial_alo_bps = round(_f(components.get("partial_alo_unhedged_delta_bps")), 2) if fills > 0 else 0.0
     explicit_sum = universe_mismatch_bps + adverse_bps + orphan_bps + fee_diff_bps + funding_diff_bps
-    partial_alo_bps = round(total_diff_bps - explicit_sum, 2)
+    unattributed_bps = round(total_diff_bps - explicit_sum - partial_alo_bps, 2)
 
     offenders: list[dict[str, Any]] = []
     for c in per_coin:
@@ -316,7 +311,7 @@ def build_live_reconciliation_bridge_payload(
             elif paper_coins and cname not in paper_coins:
                 cause = "universe_mismatch"
             else:
-                cause = "partial_alo_or_adverse_fill"
+                cause = "unattributed"
             offenders.append(
                 {
                     "coin": cname,
@@ -333,7 +328,7 @@ def build_live_reconciliation_bridge_payload(
         "effective_window": eff_window,
         "window_applied": window_applied,
         "window_note": None if window_applied else "Cumulative ITD attribution returned; period-bounded bridge requires windowed snapshots.",
-        "paper_source": paper_source_used,
+        "paper_source": source or "unknown",
         "deploy_epoch": deploy_epoch,
         "strategy_id": "testnet_alo",
         "mode": "testnet",
@@ -343,6 +338,7 @@ def build_live_reconciliation_bridge_payload(
         "bridge_components_bps": {
             "universe_mismatch_bps": universe_mismatch_bps,
             "partial_alo_unhedged_delta_bps": partial_alo_bps,
+            "unattributed_bps": unattributed_bps,
             "adverse_markout_vs_paper_fill_bps": adverse_bps,
             "orphan_or_illiquid_book_gaps_bps": orphan_bps,
             "fee_and_rebate_diff_bps": fee_diff_bps,
@@ -351,7 +347,9 @@ def build_live_reconciliation_bridge_payload(
         "worst_offenders": offenders[:10],
         "data_completeness": {
             "has_attribution": bool(attr),
-            "has_paper_comparison": bool(pc),
+            "has_paper_comparison": paper_ret_bps is not None and live_ret_bps is not None,
+            "comparable_sources": comparable,
+            "has_window_fills": fills > 0,
             "has_testnet_risk": bool(tn_risk),
             "windowed_paper_components_available": windowed_paper_components_available,
         },
