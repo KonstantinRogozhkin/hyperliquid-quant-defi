@@ -454,3 +454,47 @@ def test_risk_combines_builders_but_execution_preserves_contracts(tmp_path):
     execution, _ = extract_sleeve_exposures_per_usd(tmp_path, cta_state=cta)
     assert execution["crisis_cta"] == cta["weights"]
     assert execution["hip3_paper"] == pytest.approx({"flx:NVDA": -0.1, "xyz:NVDA": 0.103})
+
+
+@pytest.mark.parametrize("historical_net_cost", [100.0, -25.0])
+def test_legacy_cta_cost_survives_upgrade_without_counting_new_funding_as_fees(tmp_path, historical_net_cost):
+    previous = {
+        "weights": {"BTC": 0.1},
+        "positions_qty": {"BTC": 10},
+        "last_closes": {"BTC": 100},
+        "cum_cost_usd": historical_net_cost,
+    }
+    write_json_atomic(
+        tmp_path / "hl_autopilot/state.json",
+        {
+            "starting_capital_usd": 250000,
+            "net_equity_usd": 250000,
+            "gross_equity_usd": 250000,
+            "last_tick_ms": T0,
+            "last_rebalance_ms": T0,
+            "sleeve_allocations_usd": {"crisis_cta": 10000, RESERVE: 240000},
+            "cta_state": previous,
+        },
+    )
+
+    def payback_cost(cta):
+        ap = {"cta_state": cta, "starting_capital_usd": 250000, "net_equity_usd": 250000}
+        rows = build_payback_payload(tmp_path, overview={"autopilot": ap})["strategies"]
+        return next(row["sunk_entry_fees_usd"] for row in rows if row["strategy_id"] == "autopilot")
+
+    initial = payback_cost(previous)
+    assert initial == max(0.0, historical_net_cost)
+    for hour in (1, 2):
+        state = run_autopilot_tick(
+            data_root=tmp_path,
+            cfg=AutopilotConfig(cta_turnover_cost_bps=5.0),
+            now_ms=T0 + hour * 3600000,
+            risk_policy=PaperRiskPolicy(),
+            market_snapshot={"closes": {"BTC": [100.0] * 75}, "mids": {"BTC": 100.0}, "funding": {"BTC": 87.6}},
+        )["state"]
+        # Close a $1,000 leg once at 5 bps after $0.10 of funding.
+        cta = state["cta_state"]
+        assert cta["cum_turnover_cost_usd"] == pytest.approx(0.50)
+        assert cta["cum_cost_usd"] == pytest.approx(historical_net_cost + 0.60)
+        assert payback_cost(cta) == initial + 0.50
+        assert cta["legacy_net_cost_usd"] == historical_net_cost

@@ -515,6 +515,7 @@ def run_autopilot_tick(
     # 1. Update Crisis-Alpha CTA sleeve MTM & target weights
     raw_cta_st = state.get("cta_state")
     cta_state = dict(raw_cta_st) if isinstance(raw_cta_st, dict) else {}
+    prior_cta_net_cost = as_float(cta_state.get("cum_cost_usd"))
     raw_cta_w = cta_state.get("weights")
     prev_cta_w: dict[str, float] = (
         {
@@ -3969,8 +3970,10 @@ def run_autopilot_tick(
     # Persist live valuation checkpoints only for the guarded fund and forward trials.
     if not nav_guard_triggered and xs_marks is not None:
         state["xs_valuation_marks"] = xs_marks
-        # The legacy cum_cost_usd includes signed funding. Only turnover
-        # should be doubled in the execution-cost stress scenario.
+        # The earlier ledger blended fees and signed funding. Freeze that
+        # balance before the first accepted tick, outside the turnover stress.
+        if "cum_turnover_cost_usd" not in cta_state:
+            cta_state["legacy_net_cost_usd"] = prior_cta_net_cost
         turnover_fee = cta_entry_cost if is_initial else cta_alloc_prev * cta_turnover_cost_ret
         cta_state["cum_turnover_cost_usd"] = round(as_float(cta_state.get("cum_turnover_cost_usd")) + turnover_fee, 6)
     if risk_policy:
