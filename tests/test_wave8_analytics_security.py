@@ -150,6 +150,7 @@ def test_reconciliation_bridge_window_filtering_from_timestamped_records(tmp_pat
         {
             "equity_usd": 1050.0,
             "paper_comparison": {"paper_source": "hl_stat_arb_paper", "paper_return_pct": 1.0, "testnet_return_pct": 5.0},
+            "windowed_attribution": {"24h": {"fills_count": 4, "paper_return_pct": None}},
             "per_coin": [{"coin": "BTC", "net_pnl_usd": 10.0}],
         },
     )
@@ -176,6 +177,7 @@ def test_reconciliation_bridge_window_filtering_from_timestamped_records(tmp_pat
     br_24h = build_live_reconciliation_bridge_payload(tmp_path, window="24h")
     assert br_24h["window_applied"] is True
     assert br_24h["effective_window"] == "24h"
+    assert br_24h["data_completeness"]["has_window_fills"] is True
     assert br_24h["paper_return_bps"] == pytest.approx(100.0, abs=0.5)
     assert br_24h["live_return_bps"] == pytest.approx(500.0, abs=0.5)
 

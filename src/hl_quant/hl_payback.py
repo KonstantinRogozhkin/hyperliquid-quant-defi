@@ -2623,7 +2623,7 @@ def build_payback_payload(
         else {}
     )
     cta_st = (autopilot or {}).get("cta_state") if isinstance((autopilot or {}).get("cta_state"), dict) else {}
-    cta_cum_cost = abs(_sf(cta_st.get("cum_cost_usd"), 0.0))
+    cta_cum_cost = max(0.0, _sf(cta_st.get("cum_turnover_cost_usd"), _sf(cta_st.get("cum_cost_usd"), 0.0)))
     ap_sunk_fees = ap_mgmt + ap_perf + ap_reb_cost + cta_cum_cost
     ap_rt_pb_top = (autopilot.get("risk_telemetry") or {}) if isinstance(autopilot, dict) else {}
     eff_tier0_apr_ap = max(0.0, _sf(ap_rt_pb_top.get("tier0_lending_apr_pct"), 5.0))

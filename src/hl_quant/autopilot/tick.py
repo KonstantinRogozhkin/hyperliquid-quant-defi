@@ -34,7 +34,7 @@ from hl_quant.portfolio.projection import (
 from hl_quant.common.io import read_json_safe, write_json_atomic
 from hl_quant.common.num import as_float, as_int
 from hl_quant.autopilot.risk_budget import (
-    AllocationBudget, PaperRiskPolicy, coin_weights, loss_budget, marked_xs_equity, opening_budget, read_watch,
+    AllocationBudget, PaperRiskPolicy, coin_weights, loss_budget, marked_xs_book, opening_budget, read_watch,
 )
 from hl_quant.autopilot.config import (
     AutopilotConfig,
@@ -485,10 +485,13 @@ def run_autopilot_tick(
 
     if market_snapshot is not None and not market_snapshot:
         market_snapshot.update(closes=closes_map, mids=live_marks, funding=live_funding_map)
-    if (risk_policy or market_snapshot is not None) and live_marks:
+    xs_exposures = None
+    xs_marks = None
+    if risk_policy or market_snapshot is not None:
         # Mark the same quantities used by the minute watch. Persist the adjusted
         # baseline so the next child ledger update cannot double-book this move.
-        for name, equity in marked_xs_equity(data_root, live_marks).items():
+        marked, xs_exposures, xs_marks = marked_xs_book(data_root, live_marks, state.get("xs_valuation_marks"))
+        for name, equity in marked.items():
             if name in sleeves:
                 sleeves[name]["equity_usd"] = equity
     prev_ms = as_int(state.get("last_tick_ms"), 0)
@@ -914,7 +917,7 @@ def run_autopilot_tick(
     )
 
     if is_initial and risk_policy:
-        initial_budget = AllocationBudget.from_book(risk_policy, data_root, cta_snap, "normal", 1.0)
+        initial_budget = AllocationBudget.from_book(risk_policy, data_root, cta_snap, "normal", 1.0, xs_exposures)
         target_weights = initial_budget.limit(target_weights, {})
     cta_entry_cost = 0.0
     if is_initial:
@@ -1595,7 +1598,7 @@ def run_autopilot_tick(
         marked_net = prev_net * gross_before_rebal / max(prev_gross, 1.0)
         budget_state = loss_budget(previous_budget, now_ms=ts_ms, prev_net=prev_net, marked_net=marked_net)
         budget = AllocationBudget.from_book(
-            risk_policy, data_root, cta_snap, budget_state["mode"], marked_net / max(1.0, gross_before_rebal)
+            risk_policy, data_root, cta_snap, budget_state["mode"], marked_net / max(1.0, gross_before_rebal), xs_exposures,
         )
         # Use exact weights for enforcement. Four-decimal UI weights can hide cap breaches.
         held = {k: as_float(alloc_usd.get(k)) / max(gross_before_rebal, 1.0) for k in target_weights}
@@ -3929,6 +3932,13 @@ def run_autopilot_tick(
     pa_telemetry["cum_overlay_net_pnl_usd"] = round(as_float(state.get("cum_portable_alpha_net_pnl_usd"), 0.0), 4)
     pa_telemetry["cum_overlay_opp_cost_usd"] = round(as_float(state.get("cum_portable_alpha_opp_cost_usd"), 0.0), 4)
     pa_telemetry["cum_overlay_rebal_cost_usd"] = round(as_float(state.get("cum_portable_alpha_rebal_cost_usd"), 0.0), 4)
+    # Persist live valuation checkpoints only for the guarded fund and forward trials.
+    if not nav_guard_triggered and xs_marks is not None:
+        state["xs_valuation_marks"] = xs_marks
+        # The legacy cum_cost_usd includes signed funding. Only turnover
+        # should be doubled in the execution-cost stress scenario.
+        turnover_fee = cta_entry_cost if is_initial else cta_alloc_prev * cta_turnover_cost_ret
+        cta_state["cum_turnover_cost_usd"] = round(as_float(cta_state.get("cum_turnover_cost_usd")) + turnover_fee, 6)
     if risk_policy:
         if budget:
             budget_state = loss_budget(budget_state, now_ms=ts_ms, prev_net=prev_net, marked_net=net_equity)

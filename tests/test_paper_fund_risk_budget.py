@@ -261,3 +261,103 @@ def test_scheduler_watch_only_runs_paper_allocator_without_notifications(tmp_pat
     monkeypatch.setattr(scheduler, "run_job", record)
     scheduler._watch_paper_risk(allocator)
     assert calls == [("autopilot_allocator", {"quiet": True})]
+
+
+def test_favorable_price_move_can_breach_coin_limit_before_child_tick(tmp_path):
+    from hl_quant.api.app import collect_artifact_freshness
+    from hl_quant.metrics import render_prometheus_metrics
+
+    write_json_atomic(
+        tmp_path / f"hl_{XS[0]}/state.json",
+        {
+            "equity_usd": 50000,
+            "positions": {"SOL": {"qty": 48, "last_mark_px": 100, "signed_notional_usd": 4800}},
+        },
+    )
+    write_json_atomic(
+        tmp_path / "hl_autopilot/state.json",
+        {
+            "last_tick_ms": T0,
+            "net_equity_usd": 250000,
+            "gross_equity_usd": 250000,
+            "risk_telemetry": {"loss_budget": {"mode": "normal"}},
+            "last_sleeve_equities": {XS[0]: 50000},
+            "sleeve_allocations_usd": {XS[0]: 25000, RESERVE: 225000},
+        },
+    )
+    assert not check_paper_book(tmp_path, now_ms=T0 + 60000, mids={"SOL": 100})
+    assert check_paper_book(tmp_path, now_ms=T0 + 120000, mids={"SOL": 110})
+    metrics = render_prometheus_metrics({}, data_root=tmp_path)
+    assert "hl_autopilot_daily_pnl_estimate_usd 240" in metrics
+    assert "hl_autopilot_watch_has_mids 1" in metrics
+    assert collect_artifact_freshness(tmp_path)["autopilot_watch"]["expected_sla_minutes"] == 5
+
+
+def test_missing_mid_preserves_accepted_xs_valuation_and_rebases_on_new_child(tmp_path):
+    directory = tmp_path / "hl_autopilot"
+    path = tmp_path / f"hl_{XS[0]}/state.json"
+    child = {
+        "equity_usd": 50000,
+        "last_tick_ms": T0,
+        "positions": {
+            "BTC": {"qty": 100, "last_mark_px": 100},
+            "SOL": {"qty": 10, "last_mark_px": 10},
+        },
+    }
+    write_json_atomic(path, child)
+    write_json_atomic(
+        directory / "state.json",
+        {
+            "starting_capital_usd": 250000,
+            "net_equity_usd": 250000,
+            "gross_equity_usd": 250000,
+            "last_tick_ms": T0,
+            "last_rebalance_ms": T0,
+            "last_sleeve_equities": {XS[0]: 50000},
+            "sleeve_allocations_usd": {XS[0]: 10000, RESERVE: 240000},
+        },
+    )
+
+    def advance(hour, mids):
+        market = {"closes": {"BTC": [100.0] * 75}, "mids": mids, "funding": {}}
+        return run_autopilot_tick(
+            data_root=tmp_path,
+            now_ms=T0 + hour * 3600000,
+            market_snapshot=market,
+            risk_policy=PaperRiskPolicy(),
+        )["state"]
+
+    first = advance(1, {"BTC": 99})
+    assert first["last_sleeve_equities"][XS[0]] == 49900
+    check_paper_book(tmp_path, now_ms=T0 + 3700000, mids={})
+    assert read_json_safe(directory / "risk_watch.json")["estimated_net_usd"] == pytest.approx(first["net_equity_usd"])
+    assert advance(2, {})["last_sleeve_equities"][XS[0]] == 49900
+    assert advance(3, {"SOL": 11})["last_sleeve_equities"][XS[0]] == 49910
+    child.update(equity_usd=49810, last_tick_ms=T0 + 4 * 3600000)
+    child["positions"]["BTC"]["last_mark_px"] = 98
+    child["positions"]["SOL"]["last_mark_px"] = 11
+    write_json_atomic(path, child)
+    assert advance(4, {})["last_sleeve_equities"][XS[0]] == 49810
+    assert advance(5, {"BTC": 98})["last_sleeve_equities"][XS[0]] == 49810
+
+
+def test_trial_cost_baseline_survives_skips_and_funding_is_not_doubled():
+    from hl_quant.autopilot.trial import _observe_profile
+
+    state = {
+        "last_tick_ms": T0,
+        "net_equity_usd": 250050,
+        "risk_telemetry": {},
+        "cta_state": {"cum_cost_usd": -50, "cum_turnover_cost_usd": 10},
+        "sleeve_allocations_usd": {XS[0]: 50000},
+        "last_sleeve_equities": {XS[0]: 50000},
+        "portable_alpha_overlay_usd": {},
+    }
+    first = _observe_profile({}, state, 250000, {XS[0]: 0})
+    assert first["double_cost_excess_usd"] == 40
+    skipped = _observe_profile(first, state, 250000, {XS[0]: 100})
+    assert skipped["child_costs"][XS[0]] == 0
+    state["last_tick_ms"] += 3600000
+    observed = _observe_profile(skipped, state, 250000, {XS[0]: 150})
+    assert observed["rotation_usd"] == 150
+    assert observed["double_cost_excess_usd"] == -110

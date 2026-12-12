@@ -58,6 +58,16 @@ def _emit_live_health_and_rl_metrics(
             promoted_grad_stage = float(_num(grad_doc.get("stage_code")) or 0.0)
             promoted_grad_cap_pct = float(_num(grad_doc.get("cap_weight_pct")) or 0.0)
 
+        watch = _read_optional_json(root / "hl_autopilot" / "risk_watch.json")
+        if isinstance(watch, dict) and isinstance(watch.get("budget"), dict):
+            b.emit("hl_autopilot_watch_timestamp_seconds", float(_num(watch.get("ts_ms")) or 0.0) / 1000,
+                   help_text="Last paper fund risk check in Unix seconds")
+            b.emit("hl_autopilot_watch_has_mids", int(bool(watch.get("has_mids"))),
+                   help_text="Fresh HyperCore marks available at the last paper fund risk check")
+            b.emit("hl_autopilot_daily_pnl_estimate_usd", watch["budget"].get("daily_pnl_usd"),
+                   help_text="Estimated fund PnL since the last UTC close in USD")
+            b.emit("hl_autopilot_loss_mode", {"normal": 0, "freeze": 1, "defensive": 2}.get(watch["budget"].get("mode")),
+                   help_text="Paper loss protection mode (0 normal, 1 frozen, 2 defensive)")
         ap_doc = _read_optional_json(root / "hl_autopilot" / "state.json")
         if isinstance(ap_doc, dict):
             act_w = ap_doc.get("actual_weights") if isinstance(ap_doc.get("actual_weights"), dict) else {}

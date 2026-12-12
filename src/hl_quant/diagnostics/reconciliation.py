@@ -147,7 +147,8 @@ def build_live_reconciliation_bridge_payload(
                                         win_slice = {
                                             "paper_return_pct": paper_ret_w,
                                             "testnet_return_pct": live_ret_w,
-                                            "per_coin": filtered_pc,
+                                            "per_coin": (raw_win_slice or {}).get("per_coin", filtered_pc),
+                                            "fills_count": (raw_win_slice or {}).get("fills_count"),
                                         }
                     except Exception:
                         pass

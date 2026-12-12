@@ -232,7 +232,7 @@ from hl_quant.autopilot.risk_budget import (
     check_paper_book as check_paper_book,
     coin_weights as coin_weights,
     loss_budget as loss_budget,
-    marked_xs_equity as marked_xs_equity,
+    marked_xs_book as marked_xs_book,
     opening_budget as opening_budget,
     read_watch as read_watch,
 )

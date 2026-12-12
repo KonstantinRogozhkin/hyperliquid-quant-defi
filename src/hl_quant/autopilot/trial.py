@@ -46,7 +46,6 @@ def _observe_profile(
     state: dict[str, Any],
     capital: float,
     child_costs: dict[str, float],
-    prior_costs: dict[str, float],
 ) -> dict[str, Any]:
     ts = state["last_tick_ms"]
     if ts <= previous.get("last_ms", 0):
@@ -66,9 +65,10 @@ def _observe_profile(
             "cum_perf_fee_usd",
             "accrued_perf_fee_usd",
         )
-    ) + as_float(state["cta_state"].get("cum_cost_usd"))
+    ) + as_float(state["cta_state"].get("cum_turnover_cost_usd"))
     # Fund returns already contain child costs. Charge one more copy at pre-move
     # allocations for the 2x stress test, never the full standalone ledger.
+    prior_costs = previous.get("child_costs", {})
     rotation = previous.get("rotation_usd", 0.0)
     coverage = previous.get("coverage", True) and elapsed <= 6 * 3_600_000
     for key, ratio in previous.get("child_units", {}).items():
@@ -103,6 +103,7 @@ def _observe_profile(
         "daily_excess_usd": daily,
         "rotation_usd": rotation,
         "child_units": units,
+        "child_costs": child_costs,
         "coverage": coverage,
         "double_cost_excess_usd": round(stressed, 4),
         "statistics": stats,
@@ -152,14 +153,16 @@ def record_trial(
             market_snapshot=market,
             risk_policy=policy,
         )
+        if result.get("status") == "duplicate_tick_skipped" or result["state"].get("nav_guard_pending_ms"):
+            continue
         trial["profiles"][key] = _observe_profile(
             trial["profiles"].get(key, {}),
             result["state"],
             cfg.starting_capital_usd,
             costs,
-            trial.get("child_costs", {}),
         )
-    trial["child_costs"] = costs
-    trial["complete"] = all(p["statistics"]["days"] >= 30 for p in trial["profiles"].values())
+    trial["complete"] = len(trial["profiles"]) == len(PROFILES) and all(
+        p["statistics"]["days"] >= 30 for p in trial["profiles"].values()
+    )
     trial["status"] = "review" if trial["complete"] else "collecting"
     write_json_atomic(summary_path, trial)

@@ -2796,7 +2796,7 @@ class WorkerScheduler:
             lock.release()
         if run_post_counterfactual:
             self._maybe_run_batch_counterfactual_eval(job)
-        if rc_out == 0 and (job.ledger_lock_name or job.name.endswith("_paper")):
+        if rc_out == 0 and (job.ledger_lock_name or job.name.endswith("_paper") or job.name == "carry_risk_monitor"):
             self._risk_wakeup.set()
         return rc_out
 

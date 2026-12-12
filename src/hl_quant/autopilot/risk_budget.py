@@ -12,7 +12,7 @@ from hl_quant.autopilot.config import AutopilotConfig
 from hl_quant.common.io import read_json_safe, write_json_atomic
 from hl_quant.domain.strategy_registry import strategy_ids_by_engine, telemetry_sleeve_folders, xsec_engine_ids
 from hl_quant.common.num import as_float, as_int
-from hl_quant.hl_portfolio_netting import extract_sleeve_exposures_per_usd
+from hl_quant.hl_portfolio_netting import _canon_hl_coin, extract_sleeve_exposures_per_usd
 
 DAY_MS = 86_400_000
 RESERVE = "tier0_lending_reserve"
@@ -123,9 +123,16 @@ class AllocationBudget:
 
     @classmethod
     def from_book(
-        cls, policy: PaperRiskPolicy, root: Path, cta: dict[str, Any], mode: str, nav_ratio: float
+        cls,
+        policy: PaperRiskPolicy,
+        root: Path,
+        cta: dict[str, Any],
+        mode: str,
+        nav_ratio: float,
+        xs_exposures: dict[str, dict[str, float]] | None = None,
     ) -> AllocationBudget:
         exposures, _ = extract_sleeve_exposures_per_usd(root, cta_state=cta, include_hedges=True)
+        exposures.update(xs_exposures or {})
         return cls(policy, exposures, mode, min(1.0, max(0.0, nav_ratio)))
 
     def limit(self, proposed: dict[str, float], held: dict[str, float]) -> dict[str, float]:
@@ -169,23 +176,49 @@ class AllocationBudget:
         return any(limited[k] < v - 1e-9 for k, v in held.items() if k != RESERVE)
 
 
-def marked_xs_equity(root: Path, mids: dict[str, float]) -> dict[str, float]:
-    """Revalue open quantities since the child mark without changing its ledger."""
+def marked_xs_book(
+    root: Path,
+    mids: dict[str, float],
+    accepted: dict[str, Any] | None = None,
+) -> tuple[dict[str, float], dict[str, dict[str, float]], dict[str, Any]]:
+    """One set of marks for both NAV and delta. Never overwrite child positions."""
     marked = {}
+    exposures = {}
+    checkpoints: dict[str, Any] = {}
     for name in XS:
         child = read_json_safe(root / f"hl_{name}" / "state.json") or {}
         equity = as_float(child.get("equity_usd"))
         if equity <= 0.0:
             continue
+        child_ms = as_int(child.get("last_tick_ms"))
+        prior = (accepted or {}).get(name) or {}
+        prices: dict[str, Any] = {}
+        legs: dict[str, float] = {}
         for key, pos in (child.get("positions") or {}).items():
             if not isinstance(pos, dict):
                 continue
-            mid = as_float(mids.get(pos.get("coin") or key))
+            symbol = pos.get("coin") or key
+            coin = _canon_hl_coin(symbol)
+            mid = as_float(mids.get(symbol))
             last = as_float(pos.get("last_mark_px"))
-            if mid > 0 and last > 0:
-                equity += as_float(pos.get("qty")) * (mid - last)
+            qty = as_float(pos.get("qty"))
+            sign = -1 if str(pos.get("side")).lower() in {"short", "sell", "s"} else 1
+            nominal = as_float(pos.get("signed_notional_usd"), sign * abs(as_float(pos.get("notional_usd"))))
+            if qty and last > 0:
+                # Reuse only marks for this exact child position. A fresh child
+                # ledger already contains the move since its previous price.
+                checkpoint = prior.get(coin) or {}
+                identity = [child_ms, as_int(pos.get("opened_ms")), last, qty]
+                fallback = as_float(checkpoint.get("price"), last) if checkpoint.get("identity") == identity else last
+                price = mid if mid > 0 else fallback
+                prices[coin] = {"price": price, "identity": identity}
+                equity += qty * (price - last)
+                nominal = qty * price
+            legs[coin] = legs.get(coin, 0.0) + nominal
+        checkpoints[name] = prices
         marked[name] = max(0.0, equity)
-    return marked
+        exposures[name] = {k: v / max(1.0, equity) for k, v in legs.items()}
+    return marked, exposures, checkpoints
 
 
 def read_watch(out_dir: Path, last_ms: int, now_ms: int) -> dict[str, Any]:
@@ -214,7 +247,8 @@ def check_paper_book(root: Path, *, now_ms: int, mids: dict[str, float]) -> bool
     watch = read_watch(out_dir, last_ms, now_ms)
     alloc = state.get("sleeve_allocations_usd") or {}
     baselines = state.get("last_sleeve_equities") or {}
-    marked = marked_xs_equity(root, mids)
+    marked, xs_exposures, _ = marked_xs_book(root, mids, state.get("xs_valuation_marks"))
+    marked_alloc = {key: as_float(v) for key, v in alloc.items()}
     change = 0.0
     for name, folder in telemetry_sleeve_folders().items():
         base = as_float(baselines.get(name))
@@ -226,18 +260,28 @@ def check_paper_book(root: Path, *, now_ms: int, mids: dict[str, float]) -> bool
         else:
             child = read_json_safe(root / folder / "state.json") or {}
             equity = as_float(child.get("equity_usd"), base)
-        change += size * (equity / base - 1.0)
+        marked_alloc[name] = size * equity / base
+        change += marked_alloc[name] - size
     cta = state.get("cta_state") or {}
+    cta_delta = 0.0
+    cta_legs = {}
     for coin, qty in (cta.get("positions_qty") or {}).items():
         last = as_float((cta.get("last_closes") or {}).get(coin))
         mid = as_float(mids.get(coin))
         if last > 0 and mid > 0:
-            change += as_float(qty) * (mid - last)
+            cta_delta += as_float(qty) * (mid - last)
+        if last > 0:
+            cta_legs[coin] = as_float(qty) * (mid if mid > 0 else last)
+    if cta_legs:
+        change += cta_delta
+        capital = max(1.0, marked_alloc.get("crisis_cta", 0.0) + cta_delta)
+        marked_alloc["crisis_cta"] = capital
+        cta = {"weights": {key: leg / capital for key, leg in cta_legs.items()}}
     estimate = net * (1.0 + change / gross)
     seed = watch.get("budget") or prior or opening_budget(out_dir, now_ms, net)
     budget = loss_budget(seed, now_ms=now_ms, prev_net=net, marked_net=estimate)
-    held = {k: as_float(v) / gross for k, v in alloc.items()}
-    limits = AllocationBudget.from_book(PaperRiskPolicy(), root, cta, budget["mode"], net / gross)
+    held = {k: v / max(1.0, gross + change) for k, v in marked_alloc.items()}
+    limits = AllocationBudget.from_book(PaperRiskPolicy(), root, cta, budget["mode"], net / gross, xs_exposures)
     urgent = (
         not prior
         or budget["mode"] != prior.get("mode")
