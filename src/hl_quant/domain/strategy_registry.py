@@ -29,6 +29,11 @@ from typing import Any, Literal, TypeVar
 
 __all__ = [
     "StrategyMode",
+    "StrategyEngine",
+    "PAPER_SLEEVE_ENGINES",
+    "MARKET_NEUTRAL_ENGINES",
+    "DIRECTIONAL_OR_RV_ENGINES",
+    "EVENT_ALPHA_ENGINES",
     "StrategyMandate",
     "StrategySpec",
     "StrategyRegistry",
@@ -43,11 +48,53 @@ __all__ = [
     "api_route_aliases",
     "updates_route_aliases",
     "artifact_file_entry",
+    "strategy_ids_by_engine",
+    "xsec_engine_ids",
+    "event_alpha_sleeve_ids",
+    "directional_or_rv_ids",
+    "carry_stress_ids",
+    "market_neutral_sleeve_ids",
+    "dispersion_stress_ids",
+    "analytics_artifact_dirs",
+    "engine_of",
 ]
 
 StrategyMode = Literal["paper", "testnet", "mainnet"]
 _V = TypeVar("_V")
 _VALID_MODES: frozenset[str] = frozenset({"paper", "testnet", "mainnet"})
+
+# Which engine writes the strategy's state (and therefore which ``state.json`` P&L keys it has):
+# - ``carry``: delta-neutral funding / basis carry (spot-perp, cross-dex, CEX-DEX, HIP-3);
+# - ``fixed_rate``: Boros fixed-rate funding locks;
+# - ``pairs``: zero-beta stat-arb pairs;
+# - ``event``: event / settlement micro-alpha;
+# - ``xsec``: dollar- and BTC-beta-neutral cross-sectional baskets run by ``hl_xsec_alpha_paper``
+#   (the ``xs_*`` sleeves and the promoted alpha pool);
+# - ``listing``: short-only new-listing sleeve;
+# - ``allocator`` / ``cta`` / ``metamodel`` / ``mm`` / ``execution`` / ``combiner``: everything else.
+StrategyEngine = Literal[
+    "allocator",
+    "carry",
+    "fixed_rate",
+    "pairs",
+    "event",
+    "xsec",
+    "listing",
+    "cta",
+    "metamodel",
+    "mm",
+    "execution",
+    "combiner",
+]
+_VALID_ENGINES: frozenset[str] = frozenset(StrategyEngine.__args__)  # type: ignore[attr-defined]
+# Paper trading sleeves whose ``state.json`` carries a P&L ledger (funding / price / costs).
+PAPER_SLEEVE_ENGINES: frozenset[str] = frozenset({"carry", "fixed_rate", "pairs", "event", "xsec", "listing"})
+# Sleeves that hold hedged (market-neutral) books.
+MARKET_NEUTRAL_ENGINES: frozenset[str] = frozenset({"carry", "fixed_rate", "pairs", "event", "xsec"})
+# Directional or relative-value books: a cheap losing day is price noise, not fee burn.
+DIRECTIONAL_OR_RV_ENGINES: frozenset[str] = frozenset({"xsec", "pairs", "listing"})
+# Sleeves that sit flat between trades (event / mean-reversion / cross-sectional alpha).
+EVENT_ALPHA_ENGINES: frozenset[str] = frozenset({"pairs", "event", "xsec"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -71,6 +118,7 @@ class StrategySpec:
     """Immutable metadata for one strategy / sleeve."""
 
     id: str
+    engine: StrategyEngine | None = None
     display_name: str | None = None
     analytics_id: str | None = None
     # Legacy ids that canonicalize to ``id`` (diagnostics / telemetry alias maps).
@@ -131,6 +179,10 @@ class StrategyRegistry:
             self._by_id[spec.id] = spec
             if spec.mode not in _VALID_MODES:
                 errors.append(f"{spec.id}: invalid mode {spec.mode!r}")
+            if spec.engine not in _VALID_ENGINES:
+                errors.append(f"{spec.id}: engine must be one of {sorted(_VALID_ENGINES)}, got {spec.engine!r}")
+            elif spec.engine in PAPER_SLEEVE_ENGINES and spec.artifact_dir is None:
+                errors.append(f"{spec.id}: paper sleeve engine {spec.engine!r} requires artifact_dir")
             for alias in spec.aliases:
                 if alias in self._by_alias:
                     errors.append(f"{spec.id}: duplicate alias {alias!r}")
@@ -218,6 +270,7 @@ STRATEGY_REGISTRY = StrategyRegistry(
     (
         StrategySpec(
             id="autopilot",
+            engine="allocator",
             display_name="Neutral Autopilot",
             analytics_id="autopilot",
             aliases=("autopilot_allocator",),
@@ -235,6 +288,7 @@ STRATEGY_REGISTRY = StrategyRegistry(
         ),
         StrategySpec(
             id="spot_perp_paper",
+            engine="carry",
             display_name="HyperCore Spot+Perp (+HLP Sweep)",
             analytics_id="spot_perp",
             aliases=("spot_perp", "spot_perp_hlp"),
@@ -255,6 +309,7 @@ STRATEGY_REGISTRY = StrategyRegistry(
         ),
         StrategySpec(
             id="cross_dex_paper",
+            engine="carry",
             display_name="Cross-DEX (HL×Lighter×Ext)",
             analytics_id="cross_dex",
             aliases=("cross_dex",),
@@ -275,6 +330,7 @@ STRATEGY_REGISTRY = StrategyRegistry(
         ),
         StrategySpec(
             id="cex_dex_paper",
+            engine="carry",
             display_name="CEX×DEX Multi-Venue (HL×OKX/Bybit/Bin)",
             analytics_id="cex_dex_paper",
             aliases=("cex_dex",),
@@ -294,6 +350,7 @@ STRATEGY_REGISTRY = StrategyRegistry(
         ),
         StrategySpec(
             id="stat_arb_paper",
+            engine="pairs",
             display_name="Stat-Arb Pairs (Zero-Beta)",
             analytics_id="stat_arb_paper",
             aliases=("stat_arb", "stat_arb_exit_monitor"),
@@ -312,6 +369,7 @@ STRATEGY_REGISTRY = StrategyRegistry(
         ),
         StrategySpec(
             id="hip3_paper",
+            engine="carry",
             display_name="HIP-3 Growth Split-Margin",
             analytics_id="hip3_paper",
             aliases=("hip3", "hip3_carry"),
@@ -331,6 +389,7 @@ STRATEGY_REGISTRY = StrategyRegistry(
         ),
         StrategySpec(
             id="boros_paper",
+            engine="fixed_rate",
             display_name="Pendle Boros YU Paper",
             analytics_id="boros_paper",
             aliases=("boros", "boros_yu"),
@@ -348,6 +407,7 @@ STRATEGY_REGISTRY = StrategyRegistry(
         ),
         StrategySpec(
             id="micro_alpha_paper",
+            engine="event",
             display_name="Micro-Alpha (:00 + H2)",
             analytics_id="micro_alpha_paper",
             aliases=("micro_alpha",),
@@ -365,6 +425,7 @@ STRATEGY_REGISTRY = StrategyRegistry(
         ),
         StrategySpec(
             id="xsec_alpha_paper",
+            engine="xsec",
             display_name="Cross-Sectional 24h Reversal (HyperCore)",
             analytics_id="xsec_alpha_paper",
             aliases=("xsec_alpha",),
@@ -382,6 +443,7 @@ STRATEGY_REGISTRY = StrategyRegistry(
         ),
         StrategySpec(
             id="xs_funding_shock_paper",
+            engine="xsec",
             display_name="Cross-Sectional Funding-Shock (LIQ30)",
             analytics_id="xs_funding_shock_paper",
             aliases=("xs_funding_shock",),
@@ -402,6 +464,7 @@ STRATEGY_REGISTRY = StrategyRegistry(
         ),
         StrategySpec(
             id="xs_session_vol_paper",
+            engine="xsec",
             display_name="Cross-Sectional US-Session + Vol-Surge (LIQ30)",
             analytics_id="xs_session_vol_paper",
             aliases=("xs_session_vol",),
@@ -422,6 +485,7 @@ STRATEGY_REGISTRY = StrategyRegistry(
         ),
         StrategySpec(
             id="xs_clv_pressure_paper",
+            engine="xsec",
             display_name="Cross-Sectional CLV-14 Bar-Pressure (LIQ30)",
             analytics_id="xs_clv_pressure_paper",
             aliases=("xs_clv_pressure",),
@@ -441,6 +505,7 @@ STRATEGY_REGISTRY = StrategyRegistry(
         ),
         StrategySpec(
             id="xs_funding_vr_paper",
+            engine="xsec",
             display_name="Cross-Sectional Funding-Vol + VarRatio (LIQ30)",
             analytics_id="xs_funding_vr_paper",
             aliases=("xs_funding_vr",),
@@ -461,6 +526,7 @@ STRATEGY_REGISTRY = StrategyRegistry(
         ),
         StrategySpec(
             id="listing_short_paper",
+            engine="listing",
             display_name="New-Listing Short (BTC-beta hedged)",
             analytics_id="listing_short_paper",
             aliases=("listing_short",),
@@ -482,6 +548,7 @@ STRATEGY_REGISTRY = StrategyRegistry(
         ),
         StrategySpec(
             id="promoted_alpha_pool_paper",
+            engine="xsec",
             display_name="Promoted Neutral Alpha Pool (Sandbox)",
             analytics_id="promoted_alpha_pool_paper",
             aliases=("promoted_alpha_pool",),
@@ -503,6 +570,7 @@ STRATEGY_REGISTRY = StrategyRegistry(
         ),
         StrategySpec(
             id="crisis_cta",
+            engine="cta",
             display_name="Crisis-Alpha CTA (TSMOM)",
             analytics_id="crisis_cta",
             mandate=StrategyMandate(
@@ -516,6 +584,7 @@ STRATEGY_REGISTRY = StrategyRegistry(
         ),
         StrategySpec(
             id="metamodel",
+            engine="metamodel",
             display_name="6-Family Metamodel (Obs)",
             analytics_id="metamodel",
             aliases=("metamodel_paper",),
@@ -534,6 +603,7 @@ STRATEGY_REGISTRY = StrategyRegistry(
         ),
         StrategySpec(
             id="testnet_alo",
+            engine="execution",
             display_name="Live Testnet ALO",
             analytics_id="testnet_alo_live",
             aliases=("testnet_alo_live", "testnet_executor"),
@@ -550,6 +620,7 @@ STRATEGY_REGISTRY = StrategyRegistry(
         ),
         StrategySpec(
             id="mm_as",
+            engine="mm",
             display_name="Paper MM Queue (AS)",
             analytics_id="mm_paper_queue",
             aliases=("mm_as_sleeve", "mm_paper_queue", "mm_testnet"),
@@ -570,6 +641,7 @@ STRATEGY_REGISTRY = StrategyRegistry(
         ),
         StrategySpec(
             id="xs_meta_combiner",
+            engine="combiner",
             artifact_dir="hl_xs_meta_combiner",
             artifact_key="xs_meta_combiner",
         ),
@@ -632,6 +704,29 @@ _LEGACY_CARRY_SLEEVE_ORDER: tuple[str, ...] = (
     "cross_dex_paper",
     "hip3_paper",
     "cex_dex_paper",
+)
+_LEGACY_MARKET_NEUTRAL_ORDER: tuple[str, ...] = (
+    "spot_perp_paper",
+    "cross_dex_paper",
+    "cex_dex_paper",
+    "hip3_paper",
+    "stat_arb_paper",
+    "boros_paper",
+    "micro_alpha_paper",
+    "xsec_alpha_paper",
+    "xs_funding_shock_paper",
+    "xs_session_vol_paper",
+    "xs_clv_pressure_paper",
+    "xs_funding_vr_paper",
+)
+_LEGACY_DISPERSION_STRESS_ORDER: tuple[str, ...] = (
+    "xsec_alpha_paper",
+    "xs_funding_shock_paper",
+    "xs_session_vol_paper",
+    "xs_clv_pressure_paper",
+    "xs_funding_vr_paper",
+    "stat_arb_paper",
+    "listing_short_paper",
 )
 _LEGACY_API_ROUTE_ALIAS_ORDER: tuple[str, ...] = (
     "mm_as",
@@ -740,3 +835,70 @@ def artifact_file_entry(strategy_id: str, registry: StrategyRegistry = STRATEGY_
     if spec.artifact_key is None or spec.artifact_file is None:
         raise KeyError(f"strategy {strategy_id!r} has no API artifact")
     return spec.artifact_key, spec.artifact_file
+
+
+# --------------------------------------------------------------------------- Engine views
+#
+# Strategy sets that used to be hand-maintained literals in analytics / diagnostics / autopilot.
+# Deriving them from ``engine`` means a newly registered sleeve lands in every set its engine
+# belongs to (the promoted alpha pool, an xsec-engine sleeve, was missing from several).
+
+
+def strategy_ids_by_engine(*engines: str, registry: StrategyRegistry = STRATEGY_REGISTRY) -> tuple[str, ...]:
+    """Canonical ids whose ``engine`` is one of ``engines`` (registry order)."""
+    wanted = set(engines)
+    unknown = wanted - _VALID_ENGINES
+    if unknown:
+        raise ValueError(f"unknown engines: {sorted(unknown)}")
+    return tuple(spec.id for spec in registry if spec.engine in wanted)
+
+
+def xsec_engine_ids(registry: StrategyRegistry = STRATEGY_REGISTRY) -> tuple[str, ...]:
+    """Sleeves run by ``hl_xsec_alpha_paper`` (``xs_*`` and the promoted alpha pool)."""
+    return strategy_ids_by_engine("xsec", registry=registry)
+
+
+def event_alpha_sleeve_ids(registry: StrategyRegistry = STRATEGY_REGISTRY) -> tuple[str, ...]:
+    """``autopilot.config._EVENT_ALPHA_SLEEVES``: sleeves that sit flat between trades."""
+    return strategy_ids_by_engine(*EVENT_ALPHA_ENGINES, registry=registry)
+
+
+def directional_or_rv_ids(registry: StrategyRegistry = STRATEGY_REGISTRY) -> tuple[str, ...]:
+    """``diagnostics.doctor._DIRECTIONAL_OR_RV_SLEEVES``: directional / relative-value books."""
+    return strategy_ids_by_engine(*DIRECTIONAL_OR_RV_ENGINES, registry=registry)
+
+
+def carry_stress_ids(registry: StrategyRegistry = STRATEGY_REGISTRY) -> tuple[str, ...]:
+    """Funding-carry sleeves (``lookthrough._CARRY_STRESS_SLEEVES`` / ``CARRY_EXCESS_ROE_SLEEVES``)."""
+    return strategy_ids_by_engine("carry", "fixed_rate", registry=registry)
+
+
+def market_neutral_sleeve_ids(registry: StrategyRegistry = STRATEGY_REGISTRY) -> tuple[str, ...]:
+    """``diagnostics.doctor._MARKET_NEUTRAL_SLEEVES``: hedged books audited for net delta."""
+    pairs = [(sid, None) for sid in strategy_ids_by_engine(*MARKET_NEUTRAL_ENGINES, registry=registry)]
+    return tuple(key for key, _ in _apply_legacy_order(pairs, _LEGACY_MARKET_NEUTRAL_ORDER))
+
+
+def dispersion_stress_ids(registry: StrategyRegistry = STRATEGY_REGISTRY) -> tuple[str, ...]:
+    """``lookthrough._DISPERSION_STRESS_SLEEVES``: books hit by a cross-sectional dispersion shock."""
+    pairs = [(sid, None) for sid in strategy_ids_by_engine(*DIRECTIONAL_OR_RV_ENGINES, registry=registry)]
+    return tuple(key for key, _ in _apply_legacy_order(pairs, _LEGACY_DISPERSION_STRESS_ORDER))
+
+
+def analytics_artifact_dirs(*engines: str, registry: StrategyRegistry = STRATEGY_REGISTRY) -> dict[str, str]:
+    """Leaderboard (analytics) id -> artifact folder for strategies of the given engines."""
+    wanted = set(engines)
+    unknown = wanted - _VALID_ENGINES
+    if unknown:
+        raise ValueError(f"unknown engines: {sorted(unknown)}")
+    return {
+        spec.analytics_id: spec.artifact_dir
+        for spec in registry
+        if spec.engine in wanted and spec.analytics_id is not None and spec.artifact_dir is not None
+    }
+
+
+def engine_of(strategy_or_analytics_id: str, registry: StrategyRegistry = STRATEGY_REGISTRY) -> str | None:
+    """Engine of a canonical id, alias or analytics id, or ``None`` if unknown."""
+    spec = registry.resolve(strategy_or_analytics_id) or registry.by_analytics_id(strategy_or_analytics_id)
+    return spec.engine if spec is not None else None

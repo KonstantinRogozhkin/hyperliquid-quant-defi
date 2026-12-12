@@ -573,6 +573,7 @@ def test_new_strategy_flows_into_views_without_touching_legacy_orders() -> None:
     mandate = StrategyMandate("1x", "5%", "venue", "T+1h", "T+1ч", "fee")
     extra = StrategySpec(
         id="new_paper",
+        engine="carry",
         display_name="New Paper",
         analytics_id="new_paper",
         artifact_dir="hl_new_paper",
@@ -587,3 +588,7 @@ def test_new_strategy_flows_into_views_without_touching_legacy_orders() -> None:
     assert sr.carry_sleeve_ids(reg)[-1] == "new_paper"
     assert sr.telemetry_sleeve_folders(reg)["new_paper"] == "hl_new_paper"
     assert sr.artifact_file_entry("new_paper", reg) == ("new_paper", "hl_new_paper/state.json")
+    # Engine-derived sets pick the new sleeve up without any hand-written list.
+    assert sr.carry_stress_ids(reg)[-1] == "new_paper"
+    assert sr.market_neutral_sleeve_ids(reg)[-1] == "new_paper"
+    assert sr.analytics_artifact_dirs("carry", registry=reg)["new_paper"] == "hl_new_paper"

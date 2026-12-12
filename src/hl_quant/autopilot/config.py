@@ -15,6 +15,7 @@ import pandas as pd
 from hl_quant.log_safety import safe_exc_summary
 from hl_quant.alpha.cta.crisis_cta import CTA_UNIVERSE as CTA_UNIVERSE
 from hl_quant.common.num import as_float
+from hl_quant.domain.strategy_registry import event_alpha_sleeve_ids, xsec_engine_ids
 
 
 # Legacy private aliases kept for backward-compatible external access
@@ -356,30 +357,11 @@ class AutopilotConfig:
         return asdict(self)
 
 
-_EVENT_ALPHA_SLEEVES: frozenset[str] = frozenset(
-    {
-        "stat_arb_paper",
-        "micro_alpha_paper",
-        "xsec_alpha_paper",
-        "xs_funding_shock_paper",
-        "xs_session_vol_paper",
-        "xs_clv_pressure_paper",
-        "xs_funding_vr_paper",
-        "promoted_alpha_pool_paper",
-    }
-)
+# Derived from the strategy registry ``engine`` (pairs / event / xsec sleeves sit flat between trades).
+_EVENT_ALPHA_SLEEVES: frozenset[str] = frozenset(event_alpha_sleeve_ids())
 
 
-_XSEC_ALPHA_SLEEVES: frozenset[str] = frozenset(
-    {
-        "xsec_alpha_paper",
-        "xs_funding_shock_paper",
-        "xs_session_vol_paper",
-        "xs_clv_pressure_paper",
-        "xs_funding_vr_paper",
-        "promoted_alpha_pool_paper",
-    }
-)
+_XSEC_ALPHA_SLEEVES: frozenset[str] = frozenset(xsec_engine_ids())
 
 
 PORTABLE_ALPHA_ELIGIBLE_SLEEVES: tuple[str, ...] = (

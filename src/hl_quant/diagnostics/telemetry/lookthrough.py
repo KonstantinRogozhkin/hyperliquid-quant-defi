@@ -12,33 +12,16 @@ import pandas as pd
 from hl_quant.hl_analytics_risk import _read_parquet_cached, extract_sleeve_cash_and_sweep
 from hl_quant.hl_portfolio_dashboard import normalize_autopilot_state
 from hl_quant.diagnostics.telemetry._shared import _STRATEGY_FOLDERS, _f, _opt_f, _read_json, _row_ts_ms
+from hl_quant.domain.strategy_registry import carry_stress_ids, dispersion_stress_ids, xsec_engine_ids
 
 
-_CARRY_STRESS_SLEEVES: tuple[str, ...] = (
-    "spot_perp_paper",
-    "cross_dex_paper",
-    "cex_dex_paper",
-    "hip3_paper",
-    "boros_paper",
-)
+# Derived from the strategy registry ``engine`` (carry + fixed-rate; xsec + pairs + listing).
+_CARRY_STRESS_SLEEVES: tuple[str, ...] = carry_stress_ids()
 
-CARRY_EXCESS_ROE_SLEEVES: tuple[str, ...] = (
-    "spot_perp_paper",
-    "cross_dex_paper",
-    "cex_dex_paper",
-    "hip3_paper",
-    "boros_paper",
-)
+CARRY_EXCESS_ROE_SLEEVES: tuple[str, ...] = carry_stress_ids()
 
-_DISPERSION_STRESS_SLEEVES: tuple[str, ...] = (
-    "xsec_alpha_paper",
-    "xs_funding_shock_paper",
-    "xs_session_vol_paper",
-    "xs_clv_pressure_paper",
-    "xs_funding_vr_paper",
-    "stat_arb_paper",
-    "listing_short_paper",
-)
+_DISPERSION_STRESS_SLEEVES: tuple[str, ...] = dispersion_stress_ids()
+_XSEC_ENGINE_SLEEVES: frozenset[str] = frozenset(xsec_engine_ids())
 
 _CEX_VENUE_CAP_WEIGHTS: dict[str, float] = {
     "binance": 0.25,
@@ -585,13 +568,7 @@ def _compute_lookthrough_metrics(
                     cum_ret = (s_eq / st_cap) - 1.0
                     tot_h = days_t * 24.0
             if cum_ret is not None and tot_h >= 6.0:
-                is_xsec_sleeve = sname in (
-                    "xsec_alpha_paper",
-                    "xs_funding_shock_paper",
-                    "xs_session_vol_paper",
-                    "xs_clv_pressure_paper",
-                    "xs_funding_vr_paper",
-                )
+                is_xsec_sleeve = sname in _XSEC_ENGINE_SLEEVES
                 ann_cap_hi = 75.0 if (is_xsec_sleeve and cum_ret > 0.0 and tot_h >= 24.0) else 45.0
                 shrink_h = 72.0 if (is_xsec_sleeve and tot_h >= 24.0) else 168.0
                 ann_realized = max(-25.0, min(ann_cap_hi, cum_ret * (8760.0 / tot_h) * 100.0))
