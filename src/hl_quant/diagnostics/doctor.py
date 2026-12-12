@@ -68,6 +68,8 @@ _DIRECTIONAL_OR_RV_SLEEVES: frozenset[str] = frozenset(
         "xs_funding_vr_paper",
         "listing_short_paper",
         "stat_arb_paper",
+        # Runs the xsec engine (dollar/BTC-beta neutral long/short basket), not a carry sleeve.
+        "promoted_alpha_pool_paper",
     }
 )
 

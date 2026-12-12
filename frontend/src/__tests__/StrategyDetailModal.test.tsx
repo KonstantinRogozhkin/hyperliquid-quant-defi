@@ -185,4 +185,23 @@ describe("StrategyDetailModal cost ratio", () => {
     const v = within(dialog).getByText("600%");
     expect(v.className).toContain("neg");
   });
+
+  it("splits Autopilot fees into rebalance costs and fund-level fees", async () => {
+    const d = detail();
+    d.summary.pnl_bridge = {
+      ...(d.summary.pnl_bridge as NonNullable<LeaderboardRow["pnl_bridge"]>),
+      entry_exit_fees_usd: -140,
+      rebalance_cost_usd: -84,
+      mgmt_fee_usd: -45,
+      perf_fee_usd: -11,
+    };
+    vi.stubGlobal("fetch", vi.fn(() => Promise.resolve(new Response(JSON.stringify(d), { status: 200 }))));
+    render(<StrategyDetailModal strategyId="stat_arb_paper" onClose={() => undefined} />);
+    const dialog = await screen.findByRole("dialog");
+    await within(dialog).findByText("Capital");
+    fireEvent.click(within(dialog).getByRole("tab", { name: "PnL breakdown" }));
+    expect(within(dialog).getByText("Rebalance costs")).toBeInTheDocument();
+    expect(within(dialog).getByText("Management / performance fees")).toBeInTheDocument();
+    expect(within(dialog).queryByText("Entry / exit fees")).not.toBeInTheDocument();
+  });
 });

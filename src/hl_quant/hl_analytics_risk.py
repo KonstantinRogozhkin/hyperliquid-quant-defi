@@ -3594,6 +3594,15 @@ def _compute_row_idle_cash_and_capital_eff(
     return idle_drag, cap_eff
 
 
+def _uses_xsec_engine(rid: str) -> bool:
+    """True for sleeves whose state.json is written by ``hl_xsec_alpha_paper`` (``cum_price_pnl_usd`` et al.).
+
+    ``promoted_alpha_pool_paper`` runs ``run_xsec_alpha_paper_tick`` under the hood, so without it here
+    its bridge fell through to the generic carry branch and reported 0 price P&L.
+    """
+    return rid in ("xsec_alpha_paper", "promoted_alpha_pool_paper") or rid.startswith("xs_")
+
+
 def _compute_row_pnl_bridge(
     data_root: Path,
     rid: str,
@@ -3727,13 +3736,7 @@ def _compute_row_pnl_bridge(
             gross_basis_mtm = _f(st.get("cum_mtm_usd"))
         elif rid == "stat_arb_paper":
             gross_basis_mtm = _f(st.get("cum_pair_pnl_usd")) - gross_funding
-        elif rid in (
-            "xsec_alpha_paper",
-            "xs_funding_shock_paper",
-            "xs_session_vol_paper",
-            "xs_clv_pressure_paper",
-            "xs_funding_vr_paper",
-        ) or rid.startswith("xs_"):
+        elif _uses_xsec_engine(rid):
             if st.get("cum_price_pnl_usd") is not None:
                 gross_basis_mtm = _f(st.get("cum_price_pnl_usd"))
             elif st.get("cum_dispersion_pnl_usd") is not None:
@@ -3802,7 +3805,7 @@ def _compute_row_pnl_bridge(
 
         total_costs_eff = fees_abs + slip_abs
         if (
-            (rid == "xsec_alpha_paper" or rid.startswith("xs_"))
+            _uses_xsec_engine(rid)
             and st.get("cum_price_pnl_usd") is None
             and st.get("cum_dispersion_pnl_usd") is None
             and not (isinstance(st.get("summary"), dict) and st["summary"].get("price_pnl_usd") is not None)
@@ -3817,10 +3820,13 @@ def _compute_row_pnl_bridge(
     total_gross_income = gross_funding + gross_basis_mtm + idle_reserve_yield
     total_costs_eff = fees_abs + slip_abs
     gross_alpha = gross_funding + gross_basis_mtm
-    if total_costs_eff <= 1e-9:
+    # Autopilot's execution costs bundle fund-level mgmt/perf fees (kept so gross + costs == net);
+    # the cost-to-alpha ratio measures trading friction only, so it uses rebalance cost alone.
+    ratio_costs = rebal_cost if rid == "autopilot" else total_costs_eff
+    if ratio_costs <= 1e-9:
         cost_ratio: float | None = 0.0
     elif gross_alpha > 1e-4:
-        cost_ratio = round(total_costs_eff / gross_alpha, 2)
+        cost_ratio = round(ratio_costs / gross_alpha, 2)
     else:
         cost_ratio = None
 
