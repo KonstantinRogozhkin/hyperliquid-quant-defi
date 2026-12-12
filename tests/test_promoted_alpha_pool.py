@@ -1574,6 +1574,7 @@ def test_market_gap_keeps_prior_tracker_and_blocks_reused_proof(tmp_path: Path) 
         reg_dir, public_id="hl_old", name="old", direction="funding_shock",
         source=PREMIUM_8FEAT_STRATEGY, status="retired",
     )
+    model["metrics"]["fwd_1d_return"] = -0.0125
     (reg_dir / "registry.json").write_text(json.dumps({"models": [model, retired]}))
     state = tmp_path / "hl_promoted_alpha_pool_paper"
     state.mkdir()
@@ -1591,6 +1592,8 @@ def test_market_gap_keeps_prior_tracker_and_blocks_reused_proof(tmp_path: Path) 
     view = pool.build_promoted_alphas_view(tmp_path, registry_dir=reg_dir)
     assert len(view["models"]) == view["total_models"] == 2
     assert view["models"][-1]["status"] == "retired"
+    assert view["models"][-1]["forward_1d_return_pct"] is None
+    assert view["models"][0]["forward_1d_return_pct"] == -1.25
     assert "evaluation_incomplete" in view["integrity_errors"]
     assert "pool_ticks_stale" in view["integrity_errors"]
     assert not view["graduation"]["gate_results"]["integrity"]

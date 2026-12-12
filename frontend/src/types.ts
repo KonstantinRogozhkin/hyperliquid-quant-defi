@@ -636,6 +636,7 @@ export interface PromotedAlphaPoolModel {
   registry_tier: "shadow" | "sandbox" | "core" | string;
   effective_tier: "shadow" | "sandbox" | "core" | string;
   stage_verified: string;
+  forward_1d_return_pct?: number | null;
   promoted_at_utc?: string;
   code_sha256?: string;
   status: string;

@@ -1027,6 +1027,12 @@ def _persist_tracker(tracker_path: Path | None, tracker_models: Mapping[str, Any
     )
 
 
+def _first_day_return_pct(entry: PromotedAlphaEntry) -> float | None:
+    """Research stores a fractional return. A passed drawdown guard can still have negative P&L."""
+    value = _opt_finite_float(entry.metrics.get("fwd_1d_return"))
+    return _opt_finite_float(value * 100.0) if value is not None else None
+
+
 def _build_model_summary(
     entry: PromotedAlphaEntry,
     rec: Mapping[str, Any],
@@ -1043,6 +1049,7 @@ def _build_model_summary(
         "registry_tier": entry.tier,
         "effective_tier": eff_tier,
         "stage_verified": entry.stage_verified,
+        "forward_1d_return_pct": _first_day_return_pct(entry),
         "promoted_at_utc": entry.promoted_at_utc,
         "code_sha256": entry.code_sha256[:12],
         "status": str(rec.get("status") or ("quarantined" if is_quar else entry.status)),
@@ -1925,8 +1932,13 @@ def build_promoted_alphas_view(
         summary["integrity_errors"] = errors
         summary["policy"] = asdict(reg.policy)
         summary["fund_policy_blocked"] = policy_blocked
+        # Source OOS metrics from the matching registry, including on the first read after an update.
+        by_id = {entry.public_id: entry for entry in reg.models}
         summary["models"] = [
-            *prior_by_id.values(),
+            *(
+                {**row, "forward_1d_return_pct": _first_day_return_pct(by_id[pid])}
+                for pid, row in prior_by_id.items()
+            ),
             *(_build_model_summary(m, {}, active_signal=False) for m in reg.models if registry_matches and m.status == "retired"),
         ]
         grad = evaluate_promoted_pool_graduation(
@@ -1970,6 +1982,7 @@ def build_promoted_alphas_view(
                 "registry_tier": m.tier,
                 "effective_tier": eff_tier,
                 "stage_verified": m.stage_verified,
+                "forward_1d_return_pct": _first_day_return_pct(m),
                 "promoted_at_utc": m.promoted_at_utc,
                 "code_sha256": m.code_sha256[:12],
                 "status": "retired" if is_retired else ("quarantined" if is_quar else m.status),

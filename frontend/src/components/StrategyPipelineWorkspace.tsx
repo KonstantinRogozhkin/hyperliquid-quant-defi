@@ -133,6 +133,8 @@ export function StrategyPipelineWorkspace({
     let core = 0;
     let quarantined = 0;
     let activeSignals = 0;
+    let firstDayMeasured = 0;
+    let firstDayLosses = 0;
     let oos1d = 0;
     let oos7d = 0;
     let oos14d = 0;
@@ -154,7 +156,14 @@ export function StrategyPipelineWorkspace({
       } else {
         shadow += 1;
       }
-      if (m.active_signal) activeSignals += 1;
+      if (m.active_signal) {
+        activeSignals += 1;
+        const day = num(m.forward_1d_return_pct);
+        if (day != null) {
+          firstDayMeasured += 1;
+          if (day < 0) firstDayLosses += 1;
+        }
+      }
       const rank = oosStageRank(m.stage_verified);
       if (rank >= 1) oos1d += 1;
       if (rank >= 2) oos7d += 1;
@@ -167,6 +176,8 @@ export function StrategyPipelineWorkspace({
       retired: pool?.retired_models ?? retired,
       total: pool?.total_models ?? models.length,
       active: pool?.active_models ?? activeSignals,
+      firstDayMeasured,
+      firstDayLosses,
       shadow,
       sandbox,
       core,
@@ -635,6 +646,18 @@ export function StrategyPipelineWorkspace({
         </div>
 
         {fund && <div className="pipe-clean-lead"><FundGoal row={fund} /></div>}
+        {counts.firstDayMeasured > 0 && (
+          <div className="pipe-clean-lead" data-testid="pipeline-forward-outcomes">
+            {t("First day on new data", "Первые сутки на новых данных")} ·{" "}
+            <strong className={counts.firstDayLosses ? "neg" : ""}>
+              {fmtInt(counts.firstDayLosses)} {t("of", "из")} {fmtInt(counts.firstDayMeasured)}
+            </strong>{" "}
+            {t(
+              "active signals with data lost money. The first check allows a loss smaller than 2.5%.",
+              "активных моделей с данными дали убыток. Первая проверка допускает потерю менее 2,5%.",
+            )}
+          </div>
+        )}
         {pool?.evaluation_ms != null && (
           <div className="pipe-quiet-count">
             {t("Pool evaluation", "Расчёт пула")} {fx(pool.evaluation_ms / 1000, 2, t("s", "с"))}
@@ -942,6 +965,11 @@ export function StrategyPipelineWorkspace({
                     {modelStatus(inspectedModel, lang)}
                   </span>
                   <span className="badge">{oosStageShort(inspectedModel.stage_verified, lang)}</span>
+                  {inspectedModel.forward_1d_return_pct != null && (
+                    <span className={signCls(inspectedModel.forward_1d_return_pct)}>
+                      {t("First day", "Первые сутки")} {fmtPct(inspectedModel.forward_1d_return_pct)}
+                    </span>
+                  )}
                 </div>
                 <h4 className="pipe-passport-name">
                   {humanizeModelName(inspectedModel.name)}{" "}

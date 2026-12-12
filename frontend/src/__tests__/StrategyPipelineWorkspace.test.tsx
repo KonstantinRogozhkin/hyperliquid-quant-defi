@@ -304,3 +304,15 @@ it("separates fund policy, stage cap, retirement and actual admission checks", a
   expect(screen.getAllByRole("option")).toHaveLength(1);
   expect(screen.getByTestId("pipeline-model-row-retired_one")).toHaveTextContent("Retired");
 });
+
+it("keeps a passed first-day risk check distinct from positive performance", async () => {
+  window.localStorage.setItem("hl_desk_lang", "en");
+  const summary = makePoolSummary();
+  summary.models[0].forward_1d_return_pct = -1.25;
+  summary.models[1].forward_1d_return_pct = null;
+  summary.models[2].forward_1d_return_pct = 0.5; // Inactive, excluded from the denominator.
+  render(<LangProvider><StrategyPipelineWorkspace data={makeOverview(summary)} proMode /></LangProvider>);
+  expect(screen.getByTestId("pipeline-forward-outcomes")).toHaveTextContent("1 of 1");
+  await userEvent.setup().click(screen.getByTestId("pipeline-model-row-hl_3c17009a"));
+  expect(screen.getByTestId("pipeline-model-passport")).toHaveTextContent("First day -1.3%");
+});
