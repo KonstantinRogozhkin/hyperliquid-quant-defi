@@ -2070,6 +2070,8 @@ class WorkerScheduler:
                 "last_failure_alert_utc": prev_alert_utc if isinstance(prev_alert_utc, str) else None,
                 "next_run_utc": _fmt_next_run_utc(job.next_run_utc(now)),
             }
+            if job.name == "autopilot_allocator" and prev.get("deferred_for"):
+                self._state[job.name]["deferred_for"] = prev["deferred_for"]
 
     @staticmethod
     def _signal_process_group(proc: subprocess.Popen[Any], sig: int) -> None:
@@ -2522,10 +2524,8 @@ class WorkerScheduler:
                 return True
             return str((self._state.get(dep_name) or {}).get("state") or "") == "running"
 
-    def _dependency_names_for(self, job_name: str) -> tuple[str, ...]:
+    def _dependency_spec(self, job_name: str) -> tuple[tuple[str, ...], float]:
         dep = self._job_dependencies.get(job_name)
-        if dep is None:
-            return ()
         if (
             isinstance(dep, tuple)
             and len(dep) == 2
@@ -2533,10 +2533,14 @@ class WorkerScheduler:
             and not isinstance(dep[1], bool)
         ):
             raw_names = dep[0]
-            return (raw_names,) if isinstance(raw_names, str) else tuple(str(x) for x in raw_names)
+            names = (raw_names,) if isinstance(raw_names, str) else tuple(str(x) for x in raw_names)
+            return names, float(dep[1])
         if isinstance(dep, (tuple, list)):
-            return tuple(str(x) for x in dep)
-        return ()
+            return tuple(str(x) for x in dep), 750.0
+        return (), 0.0
+
+    def _dependency_names_for(self, job_name: str) -> tuple[str, ...]:
+        return self._dependency_spec(job_name)[0]
 
     def _dependency_depth(self, job_name: str, _visiting: frozenset[str] = frozenset()) -> int:
         if job_name in _visiting:
@@ -2548,22 +2552,7 @@ class WorkerScheduler:
         return 1 + max(self._dependency_depth(d, nxt) for d in deps)
 
     def _wait_for_dependency(self, job_name: str) -> bool:
-        dep = self._job_dependencies.get(job_name)
-        if dep is None:
-            return False
-        if (
-            isinstance(dep, tuple)
-            and len(dep) == 2
-            and isinstance(dep[1], (int, float))
-            and not isinstance(dep[1], bool)
-        ):
-            raw_names, max_wait_s = dep[0], float(dep[1])
-            dep_names = (raw_names,) if isinstance(raw_names, str) else tuple(str(x) for x in raw_names)
-        elif isinstance(dep, (tuple, list)):
-            dep_names = tuple(str(x) for x in dep)
-            max_wait_s = 750.0
-        else:
-            return False
+        dep_names, max_wait_s = self._dependency_spec(job_name)
         if max_wait_s <= 0 or not dep_names:
             return False
         running = [d for d in dep_names if self._is_job_running(d)]
@@ -2578,7 +2567,18 @@ class WorkerScheduler:
             if not any(self._is_job_running(d) for d in dep_names):
                 return False
             self._stop_event.wait(timeout=min(self._dependency_poll_s, max(0.01, deadline - time.monotonic())))
-        return bool(self._stop_event.is_set() and any(self._is_job_running(d) for d in dep_names))
+        if self._stop_event.is_set():
+            return True
+        # Only the paper allocator has a minute watcher to retry a missed slot.
+        if job_name == "autopilot_allocator":
+            busy = [name for name in dep_names if self._is_job_running(name)]
+            if busy:
+                with self._status_lock:
+                    self._state[job_name]["deferred_for"] = busy
+                self.publish_status()
+                print(f"[hl-worker] deferred {job_name} until {', '.join(busy)} finish", flush=True)
+                return True
+        return False
 
     def _record_flock_skip(self, job_name: str) -> None:
         """Increment cross-process flock skip counter and persist to ``hl_worker_status.json``."""
@@ -2687,6 +2687,7 @@ class WorkerScheduler:
             with self._status_lock:
                 entry = self._state[job.name]
                 prev_failed = entry.get("state") == "failed"
+                entry.pop("deferred_for", None)
                 entry["state"] = "running"
                 entry["last_started_at_utc"] = start_dt.strftime("%Y-%m-%d %H:%M:%S UTC")
                 self._last_started_dt[job.name] = start_dt
@@ -2796,7 +2797,9 @@ class WorkerScheduler:
             lock.release()
         if run_post_counterfactual:
             self._maybe_run_batch_counterfactual_eval(job)
-        if rc_out == 0 and (job.ledger_lock_name or job.name.endswith("_paper") or job.name == "carry_risk_monitor"):
+        if rc_out == 0 and (
+            job.ledger_lock_name or job.name.endswith("_paper") or job.name in {"carry_risk_monitor", "xs_meta_combiner"}
+        ):
             self._risk_wakeup.set()
         return rc_out
 
@@ -3220,8 +3223,13 @@ class WorkerScheduler:
                         state = read_json_safe(self.paper_dir / "hl_autopilot" / "state.json") or {}
                         venues = builder_venues(held_cta_symbols(state))
                         mids = fetch_mid_prices(client, HL_INFO_URL, venues, max_attempts=1)
-                        if check_paper_book(self.paper_dir, now_ms=int(time.time() * 1000), mids=mids):
-                            if not self._stop_event.is_set():
+                        urgent = check_paper_book(self.paper_dir, now_ms=int(time.time() * 1000), mids=mids)
+                        with self._status_lock:
+                            deferred = bool(self._state[allocator.name].get("deferred_for"))
+                        if (urgent or deferred) and not self._stop_event.is_set():
+                            # Keep sampling once per minute instead of blocking the watcher behind an active writer.
+                            deps, wait_s = self._dependency_spec(allocator.name)
+                            if wait_s <= 0 or not any(self._is_job_running(name) for name in deps):
                                 self.run_job(allocator, quiet=True)
                 except Exception as exc:
                     print(f"[hl-worker] paper risk watch failed ({type(exc).__name__})", file=sys.stderr, flush=True)

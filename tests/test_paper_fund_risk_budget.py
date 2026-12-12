@@ -1,3 +1,5 @@
+from datetime import datetime, timezone
+
 import pandas as pd
 import pytest
 
@@ -314,7 +316,9 @@ def test_favorable_price_move_can_breach_coin_limit_before_child_tick(tmp_path):
     )
     assert not check_paper_book(tmp_path, now_ms=T0 + 60000, mids={"SOL": 100})
     assert check_paper_book(tmp_path, now_ms=T0 + 120000, mids={"SOL": 110})
-    metrics = render_prometheus_metrics({}, data_root=tmp_path)
+    metrics = render_prometheus_metrics(
+        {}, data_root=tmp_path, now_utc=datetime.fromtimestamp((T0 + 120000) / 1000, tz=timezone.utc),
+    )
     assert "hl_autopilot_daily_pnl_estimate_usd 240" in metrics
     assert "hl_autopilot_watch_has_mids 1" in metrics
     assert collect_artifact_freshness(tmp_path)["autopilot_watch"]["expected_sla_minutes"] == 5
@@ -562,7 +566,9 @@ def test_minute_watch_carries_missing_prices_only_for_the_same_book(tmp_path):
     assert second["estimated_net_usd"] == first["estimated_net_usd"] == 249740
     assert second["quotes_received"] == 0
     assert second["urgent"]
-    assert "hl_autopilot_watch_quotes_received 0" in render_prometheus_metrics({}, data_root=tmp_path)
+    assert "hl_autopilot_watch_quotes_received 0" in render_prometheus_metrics(
+        {}, data_root=tmp_path, now_utc=datetime.fromtimestamp((T0 + 120000) / 1000, tz=timezone.utc),
+    )
     assert read_json_safe(directory / "state.json") == state
     child["last_tick_ms"] += 1
     write_json_atomic(path, child)
