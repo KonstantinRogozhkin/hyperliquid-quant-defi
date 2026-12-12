@@ -298,6 +298,21 @@ def test_overview_heartbeat_only_update_reuses_base_cache_and_job_failure_invali
     assert r_hb.json()["worker_status"]["heartbeat_utc"] == "2026-12-05T20:01:00.123Z"
     assert dashboard_calls == 1
 
+    # A new minute mark must reach Home without rebuilding either heavy snapshot.
+    folder = data_root / "hl_autopilot"
+    folder.mkdir(exist_ok=True)
+    watch = folder / "risk_watch.json"
+    watch.write_text(json.dumps({"ts_ms": 1, "price_checkpoints": {"internal": 5}}))
+    first = client.get("/api/v1/overview?include=autopilot_watch")
+    assert first.json()["autopilot_watch"] == {"ts_ms": 1}
+    assert client.get("/api/v1/autopilot").json()["risk_watch"] == {"ts_ms": 1}
+    watch.write_text(json.dumps({"ts_ms": 123}))
+    refreshed = client.get("/api/v1/overview?include=autopilot_watch", headers={"If-None-Match": first.headers["etag"]})
+    assert refreshed.status_code == 200
+    assert refreshed.json()["autopilot_watch"]["ts_ms"] == 123
+    assert client.get("/api/v1/analytics").status_code == 200
+    assert dashboard_calls == analytics_calls == 1
+
     # Job state transition ("ok" -> "failed") MUST invalidate base cache so payback/status stay accurate
     _write_ws("2026-12-05T20:02:00Z", state="failed")
     r_fail = client.get("/api/v1/overview")

@@ -151,6 +151,8 @@ from hl_quant.autopilot.treasury import (
     extract_ticks_parquet_z_returns as extract_ticks_parquet_z_returns,
 )
 from hl_quant.autopilot.market_data import (
+    builder_venues as builder_venues,
+    fetch_mid_prices as fetch_mid_prices,
     _load_local_funding_apr_map as _load_local_funding_apr_map,
     _metamodel_position_gross as _metamodel_position_gross,
     _post_info_with_retry as _post_info_with_retry,
@@ -224,16 +226,22 @@ from hl_quant.autopilot.report import (
 from hl_quant.autopilot.risk_budget import (
     AllocationBudget as AllocationBudget,
     DAY_MS as DAY_MS,
+    DEFENSIVE_DRAWDOWN as DEFENSIVE_DRAWDOWN,
+    DEFENSIVE_LOSS as DEFENSIVE_LOSS,
+    FREEZE_LOSS as FREEZE_LOSS,
     MODES as MODES,
     PaperRiskPolicy as PaperRiskPolicy,
     QUARANTINE as QUARANTINE,
     RESERVE as RESERVE,
     RISK_ON as RISK_ON,
     XS as XS,
+    _watch_for_tick as _watch_for_tick,
     check_paper_book as check_paper_book,
     coin_weights as coin_weights,
+    held_cta_symbols as held_cta_symbols,
     loss_budget as loss_budget,
     marked_xs_book as marked_xs_book,
+    next_loss_buffer as next_loss_buffer,
     opening_budget as opening_budget,
     read_watch as read_watch,
 )

@@ -138,6 +138,7 @@ __all__ = [
     "_normalize_trades_status",
     "_normalize_trades_strategy",
     "_read_json",
+    "_public_risk_watch",
     "_read_metamodel_positions",
     "_read_parquet_tail",
     "_read_testnet_audit_tail",
@@ -325,6 +326,14 @@ def sanitize_json(value: Any) -> Any:
     """Recursively convert NaN/Inf, NaT, NumPy scalars, Timestamps, and Paths into strict JSON values."""
     expose_addr = os.environ.get("HL_EXPOSE_ACCOUNT_ADDRESS", "").strip().lower() in {"1", "true", "yes", "on"}
     return _sanitize_json_inner(value, expose_addr)
+
+
+def _public_risk_watch(root: Path) -> dict[str, Any] | None:
+    """Keep per-position fallback prices private to the paper worker."""
+    watch = _read_json(root / "hl_autopilot" / "risk_watch.json")
+    if watch is None:
+        return None
+    return {k: v for k, v in watch.items() if k != "price_checkpoints"}
 
 
 def _read_json(path: Path) -> dict[str, Any] | None:

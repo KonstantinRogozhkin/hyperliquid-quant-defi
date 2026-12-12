@@ -18,6 +18,7 @@ export const HOME_OVERVIEW_INCLUDE = [
   "reconciliation",
   "onchain_events",
   "autopilot",
+  "autopilot_watch",
   "payback",
   "frontier_history",
   "cross_dex_all",

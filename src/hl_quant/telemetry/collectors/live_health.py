@@ -64,6 +64,10 @@ def _emit_live_health_and_rl_metrics(
                    help_text="Last paper fund risk check in Unix seconds")
             b.emit("hl_autopilot_watch_has_mids", int(bool(watch.get("has_mids"))),
                    help_text="Fresh HyperCore marks available at the last paper fund risk check")
+            for field in ("quotes_received", "quotes_required"):
+                if field in watch:
+                    b.emit(f"hl_autopilot_watch_{field}", _num(watch[field]),
+                           help_text=f"Unique price symbols for funded XS and CTA positions ({field})")
             b.emit("hl_autopilot_daily_pnl_estimate_usd", watch["budget"].get("daily_pnl_usd"),
                    help_text="Estimated fund PnL since the last UTC close in USD")
             b.emit("hl_autopilot_loss_mode", {"normal": 0, "freeze": 1, "defensive": 2}.get(watch["budget"].get("mode")),

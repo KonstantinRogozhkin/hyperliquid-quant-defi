@@ -626,6 +626,7 @@ export interface OverviewPayload {
   spot_perp_paper?: SpotPerpPaperState | null;
   spot_perp_scan?: SpotPerpScanSnapshot | null;
   autopilot?: AutopilotState | null;
+  autopilot_watch?: PaperRiskWatch | null;
   payback?: PaybackPayload | null;
 }
 
@@ -1030,7 +1031,28 @@ export interface AutopilotTreasuryPool {
   pullback_active_sleeves?: string[];
 }
 
+export interface PaperRiskWatch {
+  base_tick_ms: number;
+  ts_ms: number;
+  estimated_net_usd: number;
+  urgent: boolean;
+  quotes_received?: number;
+  quotes_required?: number;
+  missing_books?: string[];
+  next_loss_buffer_usd?: number | null;
+  since_tick_usd?: Record<string, number>;
+  budget: {
+    day_utc: number;
+    mode: "normal" | "freeze" | "defensive";
+    daily_pnl_usd: number;
+    drawdown_pct: number;
+    opening_net_usd: number;
+  };
+}
+
 export interface AutopilotState {
+  last_tick_ms?: number;
+  nav_guard_pending_ms?: number | null;
   starting_capital_usd: number;
   gross_equity_usd: number;
   net_equity_usd: number;

@@ -1,0 +1,110 @@
+import { useEffect, useState } from "react";
+import { fmtInt, fmtPct, fmtSignedUsd, fmtUsd, num, signCls } from "../helpers";
+import { useLang } from "../i18n";
+import type { AutopilotState, PaperRiskWatch } from "../types";
+
+const DAY = 86_400_000;
+const WATCH_TTL = 300_000;
+
+type WatchedFund = Pick<AutopilotState, "last_tick_ms" | "nav_guard_pending_ms">;
+
+function usable(watch: PaperRiskWatch, fund: WatchedFund, now: number) {
+  const ts = num(watch.ts_ms);
+  const tick = num(fund.last_tick_ms);
+  return !fund.nav_guard_pending_ms && ts !== null && tick !== null && tick > 0 &&
+    tick === watch.base_tick_ms && tick < ts && ts <= now && now - ts < WATCH_TTL &&
+    Math.floor(now / DAY) === watch.budget?.day_utc && Math.floor(ts / DAY) === watch.budget.day_utc &&
+    ["normal", "freeze", "defensive"].includes(watch.budget.mode) &&
+    num(watch.budget.daily_pnl_usd) !== null && num(watch.estimated_net_usd) !== null;
+}
+
+export function FundRiskWatch({ fund, watch, sleeveName }: {
+  fund: WatchedFund;
+  watch?: PaperRiskWatch | null;
+  sleeveName: (key: string) => string;
+}) {
+  const { t } = useLang();
+  const [, refresh] = useState(0);
+  // Expire a displayed estimate even if automatic data refresh has been paused.
+  useEffect(() => {
+    if (!watch || !usable(watch, fund, Date.now())) return;
+    const expiry = Math.min(watch.ts_ms + WATCH_TTL, (watch.budget.day_utc + 1) * DAY);
+    const timer = window.setTimeout(() => refresh((n) => n + 1), Math.max(0, expiry - Date.now()));
+    return () => window.clearTimeout(timer);
+  }, [watch, fund]);
+
+  if (!watch && !fund.last_tick_ms) return null;
+  if (!watch || !usable(watch, fund, Date.now())) {
+    return (
+      <div className="card fund-watch warn" role="status">
+        {t("Demo fund · Waiting for a fresh risk check", "Демофонд · Ждём свежую оценку риска")}
+      </div>
+    );
+  }
+
+  const { mode, daily_pnl_usd: pnl } = watch.budget;
+  const received = num(watch.quotes_received);
+  const required = num(watch.quotes_required);
+  const complete = required !== null && received === required && required >= 0 && !watch.missing_books?.length;
+  const defensive = mode === "defensive";
+  const status = defensive ? t("Defensive mode", "Защитный режим")
+    : mode === "freeze" ? t("Risk increases frozen", "Наращивание риска остановлено")
+    : t("Normal mode", "Штатный режим");
+  const moves = Object.entries(watch.since_tick_usd ?? {})
+    .filter(([, value]) => num(value) !== null)
+    .sort((a, b) => Math.abs(b[1]) - Math.abs(a[1]));
+  const utc = (ts: number) => new Date(ts).toISOString().slice(11, 16) + " UTC";
+  return (
+    <section className="card fund-watch" data-testid="fund-risk-watch">
+      <div className="fund-watch-heading">
+        <strong>{t("Demo fund · Intraday risk", "Демофонд · Риск за день")}</strong>
+        <span className={`badge ${mode === "normal" && complete && !watch.urgent ? "badge-ok" : "badge-warn"}`}>
+          {status}
+        </span>
+        {watch.urgent && <span className="warn">{t("Recalculation requested", "Запрошен пересчёт")}</span>}
+        <span className="muted">{utc(watch.ts_ms)}</span>
+      </div>
+      <div className="fund-watch-values">
+        <div>
+          <span>{t("Today’s P&L · estimate", "За сегодня · оценка")}</span>
+          <b className={signCls(pnl)}>{fmtSignedUsd(pnl)}</b>
+        </div>
+        <div>
+          <span>{t("Estimated equity", "Оценка капитала")}</span>
+          <b>{fmtUsd(watch.estimated_net_usd)}</b>
+        </div>
+        <div>
+          <span>{defensive ? t("Drawdown from peak", "Просадка от пика")
+            : mode === "freeze" ? t("To defensive mode", "До защитного режима")
+            : t("To next risk limit", "До ограничения риска")}</span>
+          <b>{defensive ? fmtPct(watch.budget.drawdown_pct, 2, false)
+            : complete ? fmtUsd(watch.next_loss_buffer_usd) : "—"}</b>
+        </div>
+        <div>
+          <span>{t("Fresh quotes · XS and CTA", "Свежие цены · корзины и CTA")}</span>
+          <b className={complete ? "" : "warn"}>
+            {received === null || required === null ? "—" : `${fmtInt(received)} / ${fmtInt(required)}`}
+          </b>
+        </div>
+      </div>
+      {!complete && (
+        <div className="warn" role="status">
+          {t("Incomplete data. Estimates may use previous prices or balances.",
+            "Данные неполные. В оценке могут использоваться прежние цены или остатки.")}
+        </div>
+      )}
+      <details>
+        <summary>{t("Strategy changes since", "Вклад стратегий с расчёта в")} {utc(watch.base_tick_ms)}</summary>
+        <p className="muted">{t(
+          "Daily P&L uses the last close before midnight UTC. These changes cover only the period since the fund update. Risk restrictions stay in effect until at least midnight UTC.",
+          "Результат за день считаем от последнего расчёта до полуночи UTC. Ниже показаны только изменения после последнего расчёта фонда. Ограничения риска сохраняются как минимум до полуночи UTC.",
+        )}</p>
+        {moves.map(([key, value]) => (
+          <div className="fund-watch-move" key={key}>
+            <span>{sleeveName(key)}</span><b className={signCls(value)}>{fmtSignedUsd(value)}</b>
+          </div>
+        ))}
+      </details>
+    </section>
+  );
+}

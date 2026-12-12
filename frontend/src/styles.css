@@ -2654,6 +2654,65 @@ tr.deal-row:focus-visible .deal-chevron {
   box-shadow: 0 0 8px rgba(245, 158, 11, 0.55);
 }
 
+.fund-watch {
+  display: grid;
+  gap: 14px;
+  font-size: 13px;
+}
+
+.fund-watch-heading, .fund-watch-move {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+
+.fund-watch-heading strong {
+  font-size: 15px;
+}
+
+.fund-watch-heading .muted, .fund-watch-move b {
+  margin-left: auto;
+  font-family: var(--mono);
+}
+
+.fund-watch-values {
+  display: grid;
+  gap: 14px;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.fund-watch-values > div {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 5px;
+}
+
+.fund-watch-values span {
+  color: var(--muted);
+}
+
+.fund-watch-values b {
+  font: 650 clamp(17px, 1.5vw, 22px) var(--mono);
+}
+
+.fund-watch summary {
+  color: var(--cyan);
+  cursor: pointer;
+}
+
+.fund-watch-move {
+  padding: 7px 0;
+  border-top: 1px solid var(--border);
+}
+
+@media (max-width: 950px) {
+  .fund-watch-values {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
 .home-pillars {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(400px, 100%), 1fr));

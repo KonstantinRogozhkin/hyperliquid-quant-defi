@@ -30,6 +30,9 @@ QUARANTINE = (
 )
 RISK_ON = (*XS, *strategy_ids_by_engine("event", "listing"))
 MODES = ("normal", "freeze", "defensive")
+FREEZE_LOSS = 0.001
+DEFENSIVE_LOSS = 0.002
+DEFENSIVE_DRAWDOWN = 0.005
 
 
 @dataclass(frozen=True)
@@ -93,7 +96,7 @@ def loss_budget(
     peak = max(prev_net, marked_net, as_float(previous.get("peak_net_usd")))
     intraday = (opening - marked_net) / opening
     drawdown = (peak - marked_net) / max(peak, 1.0)
-    level = 2 if intraday >= 0.002 or drawdown >= 0.005 else int(intraday >= 0.001)
+    level = 2 if intraday >= DEFENSIVE_LOSS or drawdown >= DEFENSIVE_DRAWDOWN else int(intraday >= FREEZE_LOSS)
     if same_day and previous.get("mode") in MODES:
         level = max(level, MODES.index(previous["mode"]))
     return {
@@ -104,6 +107,23 @@ def loss_budget(
         "drawdown_pct": round(drawdown * 100, 5),
         "mode": MODES[level],
     }
+
+
+def next_loss_buffer(budget: dict[str, Any], estimate: float) -> float | None:
+    """Distance to the first applicable loss limit, including the peak drawdown guard."""
+    if budget["mode"] == "defensive":
+        return None
+    daily_limit = FREEZE_LOSS if budget["mode"] == "normal" else DEFENSIVE_LOSS
+    floor = max(
+        budget["opening_net_usd"] * (1 - daily_limit),
+        budget["peak_net_usd"] * (1 - DEFENSIVE_DRAWDOWN),
+    )
+    return round(max(0.0, estimate - floor), 4)
+
+
+def held_cta_symbols(state: dict[str, Any]) -> dict[str, float]:
+    positions = (state.get("cta_state") or {}).get("positions_qty") or {}
+    return {coin: qty for coin, value in positions.items() if (qty := as_float(value))}
 
 
 def coin_weights(weights: dict[str, float], exposures: dict[str, dict[str, float]]) -> dict[str, float]:
@@ -221,17 +241,21 @@ def marked_xs_book(
     return marked, exposures, checkpoints
 
 
-def read_watch(out_dir: Path, last_ms: int, now_ms: int) -> dict[str, Any]:
+def _watch_for_tick(out_dir: Path, last_ms: int, now_ms: int) -> dict[str, Any]:
     watch = read_json_safe(out_dir / "risk_watch.json") or {}
     ts = as_int(watch.get("ts_ms"))
     if (
         as_int(watch.get("base_tick_ms")) == last_ms
         and last_ms < ts <= now_ms
-        and ts // DAY_MS == now_ms // DAY_MS
         and isinstance(watch.get("budget"), dict)
     ):
         return watch
     return {}
+
+
+def read_watch(out_dir: Path, last_ms: int, now_ms: int) -> dict[str, Any]:
+    watch = _watch_for_tick(out_dir, last_ms, now_ms)
+    return watch if as_int(watch.get("ts_ms")) // DAY_MS == now_ms // DAY_MS else {}
 
 
 def check_paper_book(root: Path, *, now_ms: int, mids: dict[str, float]) -> bool:
@@ -244,39 +268,61 @@ def check_paper_book(root: Path, *, now_ms: int, mids: dict[str, float]) -> bool
     if net <= 0 or gross <= 0 or not 0 < last_ms < now_ms or state.get("nav_guard_pending_ms"):
         return False
     prior = (state.get("risk_telemetry") or {}).get("loss_budget") or {}
-    watch = read_watch(out_dir, last_ms, now_ms)
+    watch = _watch_for_tick(out_dir, last_ms, now_ms)
     alloc = state.get("sleeve_allocations_usd") or {}
     baselines = state.get("last_sleeve_equities") or {}
-    marked, xs_exposures, _ = marked_xs_book(root, mids, state.get("xs_valuation_marks"))
+    # Last minute's price is an estimate, never an accepted NAV. Reset the fallback on
+    # a new allocator tick. For XS the child timestamp, quantity and cost basis must also match.
+    previous_marks = watch.get("price_checkpoints") or {}
+    accepted = {**(state.get("xs_valuation_marks") or {}), **previous_marks}
+    marked, xs_exposures, checkpoints = marked_xs_book(root, mids, accepted)
     marked_alloc = {key: as_float(v) for key, v in alloc.items()}
-    change = 0.0
+    changes: dict[str, float] = {}
+    required: set[str] = set()
+    missing_books: list[str] = []
     for name, folder in telemetry_sleeve_folders().items():
         base = as_float(baselines.get(name))
         size = as_float(alloc.get(name))
-        if size <= 0 or base <= 0:
+        if size <= 0:
+            continue
+        if base <= 0:
+            missing_books.append(name)
             continue
         if name in marked:
             equity = marked[name]
+            required.update(checkpoints[name])
         else:
             child = read_json_safe(root / folder / "state.json") or {}
-            equity = as_float(child.get("equity_usd"), base)
+            equity = as_float(child.get("equity_usd"), -1.0)
+            if equity < 0:
+                missing_books.append(name)
+                continue
         marked_alloc[name] = size * equity / base
-        change += marked_alloc[name] - size
+        changes[name] = marked_alloc[name] - size
     cta = state.get("cta_state") or {}
     cta_delta = 0.0
     cta_legs = {}
-    for coin, qty in (cta.get("positions_qty") or {}).items():
+    cta_positions = held_cta_symbols(state)
+    required.update(cta_positions)
+    checkpoints["crisis_cta"] = {}
+    for coin, qty in cta_positions.items():
         last = as_float((cta.get("last_closes") or {}).get(coin))
+        if last <= 0:
+            if "crisis_cta" not in missing_books:
+                missing_books.append("crisis_cta")
+            continue
         mid = as_float(mids.get(coin))
-        if last > 0 and mid > 0:
-            cta_delta += as_float(qty) * (mid - last)
-        if last > 0:
-            cta_legs[coin] = as_float(qty) * (mid if mid > 0 else last)
+        fallback = as_float((previous_marks.get("crisis_cta") or {}).get(coin), last)
+        price = mid if mid > 0 else fallback
+        checkpoints["crisis_cta"][coin] = price
+        cta_delta += qty * (price - last)
+        cta_legs[coin] = qty * price
     if cta_legs:
-        change += cta_delta
+        changes["crisis_cta"] = cta_delta
         capital = max(1.0, marked_alloc.get("crisis_cta", 0.0) + cta_delta)
         marked_alloc["crisis_cta"] = capital
         cta = {"weights": {key: leg / capital for key, leg in cta_legs.items()}}
+    change = sum(changes.values())
     estimate = net * (1.0 + change / gross)
     seed = watch.get("budget") or prior or opening_budget(out_dir, now_ms, net)
     budget = loss_budget(seed, now_ms=now_ms, prev_net=net, marked_net=estimate)
@@ -297,6 +343,12 @@ def check_paper_book(root: Path, *, now_ms: int, mids: dict[str, float]) -> bool
             "urgent": urgent,
             "has_mids": bool(mids),
             "estimated_net_usd": round(estimate, 4),
+            "next_loss_buffer_usd": next_loss_buffer(budget, estimate),
+            "since_tick_usd": {name: round(delta * net / gross, 4) for name, delta in changes.items()},
+            "quotes_required": len(required),
+            "quotes_received": sum(as_float(mids.get(symbol)) > 0 for symbol in required),
+            "missing_books": missing_books,
+            "price_checkpoints": checkpoints,
         },
     )
     return urgent
