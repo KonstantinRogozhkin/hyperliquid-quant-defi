@@ -724,15 +724,18 @@ class LowLatencyExecutionRunner:
             return is_entries_halted(self.data_root, now_ms=ts_ms)
         cb_path = self.data_root / "circuit_breaker.json"
         try:
-            st = cb_path.stat()
+            st = cb_path.lstat()
             sig: tuple[int, int, int] | None = (st.st_mtime_ns, st.st_size, st.st_ino)
-        except OSError:
+        except FileNotFoundError:
             sig = None
+        except OSError:
+            return True, "corrupt_circuit_breaker_state"
         cached = self._cb_stat_cache
         if cached is not None and cached[0] == sig:
             return cached[1]
-        res = (False, "") if sig is None else is_entries_halted(self.data_root, now_ms=ts_ms)
-        self._cb_stat_cache = (sig, res)
+        res = is_entries_halted(self.data_root, now_ms=ts_ms)
+        if res[1] != "corrupt_circuit_breaker_state":
+            self._cb_stat_cache = (sig, res)
         return res
 
     def on_snapshot(

@@ -10,11 +10,13 @@ import pandas as pd
 
 from hl_quant.autopilot.config import AutopilotConfig
 from hl_quant.common.io import read_json_safe, write_json_atomic
+from hl_quant.common.state_io import read_state
 from hl_quant.domain.strategy_registry import strategy_ids_by_engine, telemetry_sleeve_folders, xsec_engine_ids
 from hl_quant.common.num import as_float, as_int
 from hl_quant.hl_portfolio_netting import extract_sleeve_exposures_per_usd, risk_underlying
 
 DAY_MS = 86_400_000
+WATCH_PRICE_TTL_MS = 300_000
 RESERVE = "tier0_lending_reserve"
 XS = ("xs_funding_shock_paper", "xs_funding_vr_paper")
 # Admit only the two reviewed baskets. Newly registered XS sleeves start in research.
@@ -196,18 +198,50 @@ class AllocationBudget:
         return any(limited[k] < v - 1e-9 for k, v in held.items() if k != RESERVE)
 
 
+def _position_mark(
+    mid: float, fallback: float, identity: list[float], previous: Any,
+    *, now_ms: int, monitoring: bool,
+) -> dict[str, Any]:
+    """Carry the original observation time, never the time of a retry without a quote."""
+    mark: dict[str, Any] = {"identity": identity, "price": fallback}
+    if mid > 0:
+        mark["price"] = mid
+        if monitoring:
+            mark["observed_ms"] = now_ms
+    elif isinstance(previous, dict) and previous.get("identity") == identity:
+        observed = as_int(previous.get("observed_ms"))
+        price = as_float(previous.get("price"))
+        if observed > 0 and price > 0:
+            if monitoring:
+                mark["observed_ms"] = observed
+            elif price != fallback and not 0 <= now_ms - observed <= WATCH_PRICE_TTL_MS:
+                raise ValueError("Risk watch price expired, waiting for a fresh quote")
+            mark["price"] = price
+    return mark
+
+
 def marked_xs_book(
     root: Path,
     mids: dict[str, float],
     accepted: dict[str, Any] | None = None,
+    *,
+    watch_marks: dict[str, Any] | None = None,
+    now_ms: int = 0,
+    monitoring: bool = False,
+    allocations: dict[str, float] | None = None,
 ) -> tuple[dict[str, float], dict[str, dict[str, float]], dict[str, Any]]:
     """One set of marks for both NAV and delta. Never overwrite child positions."""
     marked = {}
     exposures = {}
     checkpoints: dict[str, Any] = {}
     for name in XS:
-        child = read_json_safe(root / f"hl_{name}" / "state.json") or {}
+        path = root / f"hl_{name}" / "state.json"
+        funded = as_float((allocations or {}).get(name)) > 0
+        child = (read_state(path) if funded else read_json_safe(path)) or {}
         equity = as_float(child.get("equity_usd"))
+        if funded and equity <= 0:
+            raise ValueError(f"Unusable funded basket checkpoint for {name}")
+        observed = ((watch_marks or {}).get(name) or {}) if monitoring or funded else {}
         if equity <= 0.0:
             continue
         child_ms = as_int(child.get("last_tick_ms"))
@@ -230,8 +264,10 @@ def marked_xs_book(
                 checkpoint = prior.get(symbol) or {}
                 identity = [child_ms, as_int(pos.get("opened_ms")), last, qty]
                 fallback = as_float(checkpoint.get("price"), last) if checkpoint.get("identity") == identity else last
-                price = mid if mid > 0 else fallback
-                prices[symbol] = {"price": price, "identity": identity}
+                prices[symbol] = _position_mark(
+                    mid, fallback, identity, observed.get(symbol), now_ms=now_ms, monitoring=monitoring,
+                )
+                price = prices[symbol]["price"]
                 equity += qty * (price - last)
                 nominal = qty * price
             legs[coin] = legs.get(coin, 0.0) + nominal
@@ -274,8 +310,9 @@ def check_paper_book(root: Path, *, now_ms: int, mids: dict[str, float]) -> bool
     # Last minute's price is an estimate, never an accepted NAV. Reset the fallback on
     # a new allocator tick. For XS the child timestamp, quantity and cost basis must also match.
     previous_marks = watch.get("price_checkpoints") or {}
-    accepted = {**(state.get("xs_valuation_marks") or {}), **previous_marks}
-    marked, xs_exposures, checkpoints = marked_xs_book(root, mids, accepted)
+    marked, xs_exposures, checkpoints = marked_xs_book(
+        root, mids, state.get("xs_valuation_marks"), watch_marks=previous_marks, now_ms=now_ms, monitoring=True,
+    )
     marked_alloc = {key: as_float(v) for key, v in alloc.items()}
     changes: dict[str, float] = {}
     required: set[str] = set()
@@ -312,9 +349,12 @@ def check_paper_book(root: Path, *, now_ms: int, mids: dict[str, float]) -> bool
                 missing_books.append("crisis_cta")
             continue
         mid = as_float(mids.get(coin))
-        fallback = as_float((previous_marks.get("crisis_cta") or {}).get(coin), last)
-        price = mid if mid > 0 else fallback
-        checkpoints["crisis_cta"][coin] = price
+        mark = _position_mark(
+            mid, last, [last_ms, last, qty], (previous_marks.get("crisis_cta") or {}).get(coin),
+            now_ms=now_ms, monitoring=True,
+        )
+        checkpoints["crisis_cta"][coin] = mark
+        price = mark["price"]
         cta_delta += qty * (price - last)
         cta_legs[coin] = qty * price
     if cta_legs:

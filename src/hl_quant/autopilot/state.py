@@ -15,7 +15,8 @@ import numpy as np
 import pandas as pd
 
 from hl_quant.log_safety import safe_exc_summary
-from hl_quant.common.io import read_json_safe, write_json_atomic
+from hl_quant.common.io import write_json_atomic
+from hl_quant.common.state_io import read_state
 from hl_quant.common.num import as_float, as_int
 from hl_quant.autopilot.config import AutopilotConfig, logger
 
@@ -27,8 +28,35 @@ def _fee_period_key(ts_ms: int, mode: str) -> str:
     return f"{d.year}-Q{(d.month - 1) // 3 + 1}"
 
 
-def _load_or_init_autopilot_state(state_path: Path, cfg: AutopilotConfig) -> dict[str, Any]:
-    st = read_json_safe(state_path)
+def _load_or_init_autopilot_state(
+    state_path: Path, cfg: AutopilotConfig, *, offline: bool = False,
+) -> dict[str, Any]:
+    st = read_state(state_path)
+    # Optional analytics may fall back to defaults. A funded account must never
+    # be rebased to its starting capital when the ledger cannot be recovered.
+    ticks = state_path.parent / "ticks.parquet"
+    rebalances = state_path.parent / "rebalances.parquet"
+    history = rebalances.exists() or ticks.exists()
+    if offline and st is None and ticks.exists() and not rebalances.exists():
+        # Offline simulations can seed volatility from a return series without a fund ledger.
+        import pyarrow.parquet as pq
+
+        history = not set(pq.read_schema(ticks).names) <= {"tick_ms", "equity_usd", "nav_guard_triggered"}
+    active = st and (as_int(st.get("last_tick_ms")) > 0 or st.get("sleeve_allocations_usd"))
+    if history or active or (st and not offline):
+        if st is None or as_int(st.get("last_tick_ms")) <= 0:
+            raise ValueError("Missing Autopilot checkpoint for existing ledger")
+        allocations = st.get("sleeve_allocations_usd")
+        if offline and "sleeve_allocations_usd" not in st and isinstance(st.get("sleeves"), list):
+            # Historical backfills can predate the allocation map.
+            allocations = {item["name"]: item["allocation_usd"] for item in st["sleeves"]}
+            st["sleeve_allocations_usd"] = allocations
+        if not isinstance(allocations, dict) or not allocations or any(
+            as_float(value, -1.0) < 0 for value in allocations.values()
+        ):
+            raise ValueError("Invalid Autopilot allocations")
+        if any(as_float(st.get(field)) <= 0 for field in ("gross_equity_usd", "net_equity_usd")):
+            raise ValueError("Invalid Autopilot equity")
     if st is not None:
         st["starting_capital_usd"] = as_float(st.get("starting_capital_usd"), cfg.starting_capital_usd)
         if st["starting_capital_usd"] <= 0.0:

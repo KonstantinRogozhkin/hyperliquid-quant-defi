@@ -216,6 +216,7 @@ from hl_quant.autopilot.state import (
 from hl_quant.autopilot.tick import (
     _STEP_CLAMP_EXEMPT_SLEEVES as _STEP_CLAMP_EXEMPT_SLEEVES,
     _rebalance_step_limit_reason as _rebalance_step_limit_reason,
+    _run_autopilot_tick_locked as _run_autopilot_tick_locked,
     run_autopilot_tick as run_autopilot_tick,
 )
 from hl_quant.autopilot.report import (
@@ -234,7 +235,9 @@ from hl_quant.autopilot.risk_budget import (
     QUARANTINE as QUARANTINE,
     RESERVE as RESERVE,
     RISK_ON as RISK_ON,
+    WATCH_PRICE_TTL_MS as WATCH_PRICE_TTL_MS,
     XS as XS,
+    _position_mark as _position_mark,
     _watch_for_tick as _watch_for_tick,
     check_paper_book as check_paper_book,
     coin_weights as coin_weights,
