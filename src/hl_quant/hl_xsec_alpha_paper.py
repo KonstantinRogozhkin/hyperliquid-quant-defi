@@ -60,6 +60,7 @@ from hl_quant.hl_telemetry_diagnostics import (
 )
 from hl_quant.instrument_registry import compute_rolling_btc_betas
 from hl_quant.common.io import write_json_atomic
+from hl_quant.common.state_io import read_state
 from hl_quant.common.num import as_float, opt_finite_float
 
 HL_INFO_URL = "https://api.hyperliquid.xyz/info"
@@ -1448,45 +1449,44 @@ def compute_xsec_target_weights(
 
 
 def _load_or_init_state(state_path: Path, cfg: XSecAlphaConfig) -> dict[str, Any]:
-    if state_path.is_file():
-        try:
-            st = json.loads(state_path.read_text(encoding="utf-8"))
-        except (OSError, ValueError, TypeError):
-            st = None
-        if isinstance(st, dict):
-            start_cap = as_float(st.get("starting_capital_usd"), cfg.starting_capital_usd)
-            if start_cap <= 0.0:
-                start_cap = cfg.starting_capital_usd
-            st["starting_capital_usd"] = start_cap
-            st["equity_usd"] = as_float(st.get("equity_usd"), start_cap)
-            st["hwm_equity_usd"] = max(start_cap, as_float(st.get("hwm_equity_usd"), st["equity_usd"]), st["equity_usd"])
-            st["max_dd_pct"] = max(0.0, as_float(st.get("max_dd_pct"), 0.0))
-            st["current_dd_pct"] = max(0.0, as_float(st.get("current_dd_pct"), 0.0))
-            st["cum_funding_usd"] = as_float(st.get("cum_funding_usd"), 0.0)
-            st["cum_price_pnl_usd"] = as_float(st.get("cum_price_pnl_usd"), 0.0)
-            st["cum_costs_usd"] = as_float(st.get("cum_costs_usd"), 0.0)
-            st["cum_idle_yield_usd"] = max(0.0, as_float(st.get("cum_idle_yield_usd"), 0.0))
-            st["cum_tier0_lending_yield_usd"] = max(0.0, as_float(st.get("cum_tier0_lending_yield_usd"), st["cum_idle_yield_usd"]))
-            st["rebalance_count"] = max(0, _int_safe(st.get("rebalance_count"), 0))
-            st["closed_trades_count"] = max(0, _int_safe(st.get("closed_trades_count"), 0))
-            st["last_tick_ms"] = max(0, _int_safe(st.get("last_tick_ms"), 0))
-            st["last_rebalance_ms"] = max(0, _int_safe(st.get("last_rebalance_ms"), 0))
-            if not isinstance(st.get("positions"), dict):
-                st["positions"] = {}
-            if not isinstance(st.get("closed_trade_returns_bps"), list):
-                st["closed_trade_returns_bps"] = []
-            raw_cd = st.get("stop_loss_cooldowns")
-            st["stop_loss_cooldowns"] = (
-                {
-                    str(k): _int_safe(v, 0)
-                    for k, v in raw_cd.items()
-                    if str(k).strip() and _int_safe(v, 0) > 0
-                }
-                if isinstance(raw_cd, dict)
-                else {}
-            )
-            st["stop_loss_triggers_count"] = max(0, _int_safe(st.get("stop_loss_triggers_count"), 0))
-            return st
+    st = read_state(state_path)
+    if (state_path.parent / "ticks.parquet").exists() or (state_path.parent / "trades.parquet").exists():
+        if st is None or as_float(st.get("equity_usd"), -1) < 0 or not isinstance(st.get("positions"), dict):
+            raise ValueError("Invalid XS checkpoint for existing ledger")
+    if st is not None:
+        start_cap = as_float(st.get("starting_capital_usd"), cfg.starting_capital_usd)
+        if start_cap <= 0.0:
+            start_cap = cfg.starting_capital_usd
+        st["starting_capital_usd"] = start_cap
+        st["equity_usd"] = as_float(st.get("equity_usd"), start_cap)
+        st["hwm_equity_usd"] = max(start_cap, as_float(st.get("hwm_equity_usd"), st["equity_usd"]), st["equity_usd"])
+        st["max_dd_pct"] = max(0.0, as_float(st.get("max_dd_pct"), 0.0))
+        st["current_dd_pct"] = max(0.0, as_float(st.get("current_dd_pct"), 0.0))
+        st["cum_funding_usd"] = as_float(st.get("cum_funding_usd"), 0.0)
+        st["cum_price_pnl_usd"] = as_float(st.get("cum_price_pnl_usd"), 0.0)
+        st["cum_costs_usd"] = as_float(st.get("cum_costs_usd"), 0.0)
+        st["cum_idle_yield_usd"] = max(0.0, as_float(st.get("cum_idle_yield_usd"), 0.0))
+        st["cum_tier0_lending_yield_usd"] = max(0.0, as_float(st.get("cum_tier0_lending_yield_usd"), st["cum_idle_yield_usd"]))
+        st["rebalance_count"] = max(0, _int_safe(st.get("rebalance_count"), 0))
+        st["closed_trades_count"] = max(0, _int_safe(st.get("closed_trades_count"), 0))
+        st["last_tick_ms"] = max(0, _int_safe(st.get("last_tick_ms"), 0))
+        st["last_rebalance_ms"] = max(0, _int_safe(st.get("last_rebalance_ms"), 0))
+        if not isinstance(st.get("positions"), dict):
+            st["positions"] = {}
+        if not isinstance(st.get("closed_trade_returns_bps"), list):
+            st["closed_trade_returns_bps"] = []
+        raw_cd = st.get("stop_loss_cooldowns")
+        st["stop_loss_cooldowns"] = (
+            {
+                str(k): _int_safe(v, 0)
+                for k, v in raw_cd.items()
+                if str(k).strip() and _int_safe(v, 0) > 0
+            }
+            if isinstance(raw_cd, dict)
+            else {}
+        )
+        st["stop_loss_triggers_count"] = max(0, _int_safe(st.get("stop_loss_triggers_count"), 0))
+        return st
     return {
         "schema_version": 1,
         "strategy": cfg.strategy_id,

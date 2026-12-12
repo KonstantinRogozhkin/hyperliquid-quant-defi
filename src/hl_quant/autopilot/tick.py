@@ -34,7 +34,7 @@ from hl_quant.portfolio.projection import (
 from hl_quant.common.io import read_json_safe, write_json_atomic
 from hl_quant.common.num import as_float, as_int
 from hl_quant.autopilot.risk_budget import (
-    AllocationBudget, PaperRiskPolicy, coin_weights, loss_budget, marked_xs_book, opening_budget, read_watch,
+    AllocationBudget, PaperRiskPolicy, _position_mark, coin_weights, loss_budget, marked_xs_book, opening_budget, read_watch,
 )
 from hl_quant.autopilot.config import (
     AutopilotConfig,
@@ -471,12 +471,17 @@ def run_autopilot_tick(
 
     if market_snapshot is not None and not market_snapshot:
         market_snapshot.update(closes=closes_map, mids=live_marks, funding=live_funding_map)
+    watch_marks = watch.get("price_checkpoints") or {}
     xs_exposures = None
     xs_marks = None
     if risk_policy or market_snapshot is not None:
         # Mark the same quantities used by the minute watch. Persist the adjusted
         # baseline so the next child ledger update cannot double-book this move.
-        marked, xs_exposures, xs_marks = marked_xs_book(data_root, live_marks, state.get("xs_valuation_marks"))
+        marked, xs_exposures, xs_marks = marked_xs_book(
+            data_root, live_marks, state.get("xs_valuation_marks"),
+            watch_marks=watch_marks, now_ms=ts_ms,
+            allocations=state.get("sleeve_allocations_usd") if risk_policy else None,
+        )
         for name, equity in marked.items():
             if name in sleeves:
                 sleeves[name]["equity_usd"] = equity
@@ -535,6 +540,16 @@ def run_autopilot_tick(
     # instead of falling back to a daily close that differs from the live mark the last tick used
     # (which booked a phantom PnL that reversed on the next tick).
     offline_closes = daily_closes is not None
+    # A watch belongs to this portfolio only. Keep shared trial inputs and trading signals untouched.
+    cta_quotes = dict(live_marks)
+    if not offline_closes:
+        for coin, qty in prev_cta_qty.items():
+            last = prev_cta_px.get(coin, 0.0)
+            if qty and last > 0:
+                cta_quotes[coin] = _position_mark(
+                    as_float(live_marks.get(coin)), last, [last_ms, last, qty],
+                    (watch_marks.get("crisis_cta") or {}).get(coin), now_ms=ts_ms, monitoring=False,
+                )["price"]
     cta_mark_map: dict[str, float] = {}
     for c, vals in closes_map.items():
         if not vals:
@@ -543,13 +558,13 @@ def run_autopilot_tick(
         cand_px = (
             raw_last
             if offline_closes  # explicit closes supplied (simulation / backfill): mark with them
-            else (as_float(live_marks.get(c)) or (as_float(prev_cta_px.get(c)) if as_float(prev_cta_px.get(c)) > 0 else raw_last))
+            else (as_float(cta_quotes.get(c)) or (as_float(prev_cta_px.get(c)) if as_float(prev_cta_px.get(c)) > 0 else raw_last))
         )
         if math.isfinite(cand_px) and cand_px > 0.0:
             cta_mark_map[c] = cand_px
     for coin in set(prev_cta_w) | set(prev_cta_qty):
         if coin not in cta_mark_map:
-            px_live = as_float(live_marks.get(coin)) or as_float(prev_cta_px.get(coin))
+            px_live = as_float(cta_quotes.get(coin)) or as_float(prev_cta_px.get(coin))
             if px_live > 0:
                 cta_mark_map[coin] = float(px_live)
 
