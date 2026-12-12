@@ -2554,6 +2554,8 @@ def _run_stat_arb_paper_tick_locked(
                         or exit_reason.startswith("stop_loss_bps")
                         or exit_reason.startswith("cointegration_break")
                         or exit_reason.startswith("vol_jump_stop")
+                        or exit_reason.startswith(("time_stop", "cross_margin_liquidation", "mfe_breakeven_stop"))
+                        or (exit_reason == "max_hold" and whole_net_pnl < 0)
                     ) and cfg.stop_cooldown_hours > 0.0:
                         pair_cooldowns_ms[pair_id] = ts_ms + int(cfg.stop_cooldown_hours * 3_600_000)
 

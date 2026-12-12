@@ -87,6 +87,8 @@ def register_portfolio_routes(router: APIRouter, ctx: ApiContext) -> None:
                     api._read_json(resolved_data_root / "hl_autopilot" / "state.json"),
                     ticks_path=resolved_data_root / "hl_autopilot" / "ticks.parquet",
                 ),
+                "risk_watch": api._read_json(resolved_data_root / "hl_autopilot" / "risk_watch.json"),
+                "forward_trial": api._read_json(resolved_data_root / "hl_autopilot" / "forward_trial" / "summary.json"),
                 "ticks": api._read_parquet_tail(resolved_data_root / "hl_autopilot" / "ticks.parquet", limit=200),
                 "rebalances": api._read_parquet_tail(resolved_data_root / "hl_autopilot" / "rebalances.parquet", limit=100),
             },

@@ -33,6 +33,9 @@ from hl_quant.portfolio.projection import (
 )
 from hl_quant.common.io import read_json_safe, write_json_atomic
 from hl_quant.common.num import as_float, as_int
+from hl_quant.autopilot.risk_budget import (
+    AllocationBudget, PaperRiskPolicy, coin_weights, loss_budget, marked_xs_book, opening_budget, read_watch,
+)
 from hl_quant.autopilot.config import (
     AutopilotConfig,
     HL_INFO_URL,
@@ -120,6 +123,8 @@ def run_autopilot_tick(
     btc_dvol: float | None = None,
     enable_dynamic_idle_floor_release: bool | None = None,
     enable_cusum_alpha_brake: bool | None = None,
+    risk_policy: PaperRiskPolicy | None = None,
+    market_snapshot: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Run one idempotent Neutral-Autopilot multi-strategy portfolio tick with deadband rebalancing."""
     ts_ms = int(now_ms if now_ms is not None else time.time() * 1000)
@@ -130,6 +135,9 @@ def run_autopilot_tick(
     ticks_path = out_dir / "ticks.parquet"
     rebal_path = out_dir / "rebalances.parquet"
 
+    if risk_policy:
+        cfg = risk_policy.configure(cfg)
+    epoch_config = {**cfg.to_dict(), "paper_risk": vars(risk_policy)} if risk_policy else cfg
     state = _load_or_init_autopilot_state(state_path, cfg)
     _heal_legacy_single_period_perf_fee(state, ticks_path=ticks_path, state_path=state_path, cfg=cfg)
     if rebal_path.is_file() and (
@@ -276,10 +284,17 @@ def run_autopilot_tick(
         except Exception as exc:
             # Intentional broad catch: best-effort sleeve PnL backfill across telemetry helpers must not abort the tick.
             logger.warning("autopilot_sleeve_pnl_backfill_failed: %s", safe_exc_summary(exc))
+    previous_budget = (state.get("risk_telemetry") or {}).get("loss_budget") or {}
+    watch = read_watch(out_dir, last_ms, ts_ms) if risk_policy else {}
+    if watch:
+        previous_budget = watch["budget"]
+    elif risk_policy and not previous_budget and last_ms:
+        previous_budget = opening_budget(out_dir, ts_ms, as_float(state.get("net_equity_usd")))
+    urgent = bool(watch.get("urgent"))
     last_clamped_ms = as_int(state.get("last_clamped_ms"), 0)
     if last_ms > 0 and (
-        ts_ms < last_ms
-        or (cfg.min_tick_spacing_min > 0 and (ts_ms - last_ms) < cfg.min_tick_spacing_min * 60_000)
+        ts_ms <= last_ms
+        or (not urgent and cfg.min_tick_spacing_min > 0 and (ts_ms - last_ms) < cfg.min_tick_spacing_min * 60_000)
     ):
         return {"state": state, "status": "duplicate_tick_skipped"}
     if (
@@ -352,7 +367,11 @@ def run_autopilot_tick(
     http_client = client or (httpx.Client(timeout=20.0) if own_client else None)
     live_marks: dict[str, float] = {}
     try:
-        if daily_closes is None:
+        if market_snapshot and daily_closes is None:
+            closes_map = market_snapshot["closes"]
+            live_marks = market_snapshot["mids"]
+            live_funding_map = market_snapshot["funding"]
+        elif daily_closes is None:
             assert http_client is not None
             # Fetch >=370 completed UTC days so `hl_benchmarks/daily_closes.json` covers full YTD & 1Y,
             # while CTA TSMOM slices the trailing 60 completed daily closes below.
@@ -464,6 +483,17 @@ def run_autopilot_tick(
         if own_client and http_client is not None:
             http_client.close()
 
+    if market_snapshot is not None and not market_snapshot:
+        market_snapshot.update(closes=closes_map, mids=live_marks, funding=live_funding_map)
+    xs_exposures = None
+    xs_marks = None
+    if risk_policy or market_snapshot is not None:
+        # Mark the same quantities used by the minute watch. Persist the adjusted
+        # baseline so the next child ledger update cannot double-book this move.
+        marked, xs_exposures, xs_marks = marked_xs_book(data_root, live_marks, state.get("xs_valuation_marks"))
+        for name, equity in marked.items():
+            if name in sleeves:
+                sleeves[name]["equity_usd"] = equity
     prev_ms = as_int(state.get("last_tick_ms"), 0)
     prior_deferred_hours = max(0.0, as_float(state.get("nav_guard_deferred_hours")))
     dt_hours = max(0.0, min(cfg.max_accrual_hours, (ts_ms - prev_ms) / 3_600_000.0)) if prev_ms > 0 else 0.0
@@ -485,6 +515,7 @@ def run_autopilot_tick(
     # 1. Update Crisis-Alpha CTA sleeve MTM & target weights
     raw_cta_st = state.get("cta_state")
     cta_state = dict(raw_cta_st) if isinstance(raw_cta_st, dict) else {}
+    prior_cta_net_cost = as_float(cta_state.get("cum_cost_usd"))
     raw_cta_w = cta_state.get("weights")
     prev_cta_w: dict[str, float] = (
         {
@@ -598,7 +629,8 @@ def run_autopilot_tick(
         short_troughs=prev_short_troughs,
         long_peaks=prev_long_peaks,
     )
-    if cb_halted:
+
+    def _restrict_cta_to_reductions() -> None:
         clamped_w: dict[str, float] = {}
         unchanged_cb = set(cta_snap.get("unchanged_coins") or [])
         for coin in sorted(set(cta_snap["weights"]) | set(cta_prev_ref)):
@@ -626,15 +658,25 @@ def run_autopilot_tick(
         cta_snap["gross_leverage"] = round(sum(abs(v) for v in clamped_w.values()), 6)
         cta_snap["net_exposure"] = round(sum(clamped_w.values()), 6)
         cta_snap["unchanged_coins"] = sorted(unchanged_cb)
-    per_coin_turn_map = cta_snap.get("per_coin_turnover")
-    if cfg.use_sleeve_maker_rebalance_costs and isinstance(per_coin_turn_map, dict) and per_coin_turn_map:
-        cta_turnover_cost_ret = 0.0
-        for c_turn, dw_turn in per_coin_turn_map.items():
-            is_gm = ":" in str(c_turn) and str(c_turn) not in CTA_HIP3_STANDARD_FEE_COINS
-            bps_c = float(cfg.cta_hip3_growth_turnover_cost_bps) if is_gm else float(cfg.cta_turnover_cost_bps)
-            cta_turnover_cost_ret += max(0.0, as_float(dw_turn)) * (bps_c / 1e4)
-    else:
-        cta_turnover_cost_ret = cta_snap["turnover"] * (cfg.cta_turnover_cost_bps / 1e4)
+
+    def _cta_turnover_rate() -> float:
+        per_coin_turn_map = cta_snap.get("per_coin_turnover")
+        if cfg.use_sleeve_maker_rebalance_costs and isinstance(per_coin_turn_map, dict) and per_coin_turn_map:
+            rate = 0.0
+            for c_turn, dw_turn in per_coin_turn_map.items():
+                is_gm = ":" in str(c_turn) and str(c_turn) not in CTA_HIP3_STANDARD_FEE_COINS
+                bps_c = float(cfg.cta_hip3_growth_turnover_cost_bps) if is_gm else float(cfg.cta_turnover_cost_bps)
+                rate += max(0.0, as_float(dw_turn)) * (bps_c / 1e4)
+            return rate
+        return cta_snap["turnover"] * (cfg.cta_turnover_cost_bps / 1e4)
+
+    cta_reduce_only = cb_halted or (
+        risk_policy is not None and previous_budget.get("mode", "normal") != "normal"
+        and previous_budget.get("day_utc") == ts_ms // 86_400_000
+    )
+    if cta_reduce_only:
+        _restrict_cta_to_reductions()
+    cta_turnover_cost_ret = _cta_turnover_rate()
     # Signed perp carry on the exposure held over the elapsed interval:
     # on Hyperliquid, a long (w > 0) pays positive funding (+w * apr), while a short (w < 0) receives
     # positive funding (+w * apr < 0 cost = positive carry). Fall back to conservative gross cost only
@@ -883,6 +925,9 @@ def run_autopilot_tick(
         cfg=yield_collat_cfg,
     )
 
+    if is_initial and risk_policy:
+        initial_budget = AllocationBudget.from_book(risk_policy, data_root, cta_snap, "normal", 1.0, xs_exposures)
+        target_weights = initial_budget.limit(target_weights, {})
     cta_entry_cost = 0.0
     if is_initial:
         if cb_halted:
@@ -1014,6 +1059,25 @@ def run_autopilot_tick(
                         as_float(provisional_alloc.get("tier0_lending_reserve"), 0.0) + netting_recycle_usd
                     )
                     raw_pnl_total += netting_recycle_usd
+
+        # The scheduler can see a loss before the minute watcher. Check the
+        # marked fund before committing CTA turnover, quantities or history.
+        if risk_policy and not cta_reduce_only and cta_alloc_prev > 0:
+            proposed_nav = prev_net * sum(provisional_alloc.values()) / max(prev_gross, 1.0)
+            decision = loss_budget(previous_budget, now_ms=ts_ms, prev_net=prev_net, marked_net=proposed_nav)
+            if decision["mode"] != "normal":
+                cta_reduce_only = True
+                _restrict_cta_to_reductions()
+                sleeves["crisis_cta"]["active"] = bool(cta_snap["weights"]) and cta_regime_active
+                reduced_rate = _cta_turnover_rate()
+                # Undo the estimated cost of orders which will no longer execute.
+                saved_fees = (cta_turnover_cost_ret - reduced_rate) * cta_alloc_prev
+                cta_turnover_cost_ret = reduced_rate
+                cta_cost_ret = reduced_rate + cta_funding_ret
+                cta_net_ret = cta_tick_ret - cta_cost_ret + cta_collateral_yield_ret
+                provisional_alloc["crisis_cta"] = max(0.0, provisional_alloc["crisis_cta"] + saved_fees)
+                sleeve_tick_pnl["crisis_cta"] = round(sleeve_tick_pnl["crisis_cta"] + saved_fees, 4)
+                raw_pnl_total += saved_fees
 
         # Keep equity baselines fresh for zero-allocated sleeves too, so a later allocation
         # into them does not credit Autopilot with returns earned before it held the sleeve.
@@ -1555,6 +1619,20 @@ def run_autopilot_tick(
                     actual_weights[k_bl] = round(alloc_usd.get(k_bl, 0.0) / max(gross_before_rebal, 1.0), 4)
             pre_rebal_actual_weights = dict(actual_weights)
 
+    budget = None
+    budget_state = previous_budget
+    budget_breach = False
+    if risk_policy and not nav_guard_triggered:
+        marked_net = prev_net * gross_before_rebal / max(prev_gross, 1.0)
+        budget_state = loss_budget(previous_budget, now_ms=ts_ms, prev_net=prev_net, marked_net=marked_net)
+        budget = AllocationBudget.from_book(
+            risk_policy, data_root, cta_snap, budget_state["mode"], marked_net / max(1.0, gross_before_rebal), xs_exposures,
+        )
+        # Use exact weights for enforcement. Four-decimal UI weights can hide cap breaches.
+        held = {k: as_float(alloc_usd.get(k)) / max(gross_before_rebal, 1.0) for k in target_weights}
+        budget_breach = not is_initial and budget.needs_reduction(held)
+        target_weights = budget.limit(target_weights, held)
+
     optimizer_target_jump_pct = (
         round(
             0.5
@@ -1584,6 +1662,8 @@ def run_autopilot_tick(
         min_tier0_floor_under_lockup=lockup_t0_floor,
     )
 
+    if budget:
+        exec_target_weights = budget.limit(exec_target_weights, held)
     model_max_drift_pct = round(
         max((abs(actual_weights.get(k, 0.0) - target_weights[k]) * 100.0 for k in target_weights), default=0.0), 3
     )
@@ -2229,6 +2309,7 @@ def run_autopilot_tick(
         or normal_rebal_due
         or hard_breach
         or derisk_blocked_payback_only
+        or budget_breach
     )
 
     rebalance_skip_reason = ""
@@ -2477,6 +2558,12 @@ def run_autopilot_tick(
                 eff_target_weights["tier0_lending_reserve"] = round(
                     eff_target_weights.get("tier0_lending_reserve", 0.0) + (init_hlp_w - init_cap_w), 4
                 )
+        if budget:
+            # An emergency cut alone must never finance unrelated buys.
+            if budget_breach and not (normal_rebal_due or hard_breach or derisk_blocked_payback_only):
+                eff_target_weights = dict(held)
+                dust_unwound_sleeves = []
+            eff_target_weights = budget.limit(eff_target_weights, held)
         rebal_turnover = 0.5 * sum(abs(eff_target_weights[k] - actual_weights.get(k, 0.0)) for k in eff_target_weights)
         if is_initial:
             # Bootstrap turnover into trading sleeves (sized off full initial gross capital; optionally
@@ -2556,6 +2643,8 @@ def run_autopilot_tick(
                     fixed_keys={"hlp_savings_reserve"},
                     max_xs_cluster_weight=eff_cfg.max_xs_cluster_weight,
                 )
+                if budget:
+                    proj_w = budget.limit(proj_w, {**held, "hlp_savings_reserve": pinned_w})
                 other_w = {k: max(0.0, float(v)) for k, v in proj_w.items() if k != "hlp_savings_reserve"}
                 other_sum = sum(other_w.values())
                 if rem_eq > 0.0 and other_sum > 0.0:
@@ -2631,13 +2720,15 @@ def run_autopilot_tick(
                 k: round(eff_target_weights.get(k, 0.0) - before_weights_snap.get(k, 0.0), 6)
                 for k in (set(eff_target_weights) | set(before_weights_snap))
             }
-            if hard_breach:
+            if budget_breach:
+                rebal_reason = "paper_risk_budget"
+            elif hard_breach:
                 rebal_reason = "hard_limit_breach"
             elif max_drift_pct >= cfg.rebalance_deadband_pct:
                 rebal_reason = f"deadband_drift({max_drift_pct:.2f}%)"
             else:
                 rebal_reason = f"deadband_l1_drift({l1_drift_pct:.2f}%)"
-            canon_rebal_reason = "cap_breach" if hard_breach else "weight_drift"
+            canon_rebal_reason = "cap_breach" if hard_breach or budget_breach else "weight_drift"
             rebal_reasons_map = dict(state.get("rebalance_reasons") or {})
             rebal_reasons_map[canon_rebal_reason] = as_int(rebal_reasons_map.get(canon_rebal_reason), 0) + 1
             state["rebalance_reasons"] = rebal_reasons_map
@@ -2672,7 +2763,7 @@ def run_autopilot_tick(
             from hl_quant.hl_diagnostics_doctor import compute_config_hash, current_build_sha
 
             ap_sha = current_build_sha()
-            ap_cfg_hash = compute_config_hash(cfg)
+            ap_cfg_hash = compute_config_hash(epoch_config)
             if hard_breach:
                 rebal_trigger_reason = "hard_limit_breach"
             elif (
@@ -2715,7 +2806,7 @@ def run_autopilot_tick(
                     }
                 ],
             )
-    elif not nav_guard_triggered and not is_initial:
+    elif not nav_guard_triggered and not is_initial and (not budget or budget.mode == "normal"):
         # Unwind genuine zero-target residual dust sleeves (including <=8% zero-capped/underwater/flat residuals)
         # in a single step while NEVER ping-pong liquidating a healthy active sleeve with open positions (e.g. hip3)
         # that was recently bought or sits at >2.5% weight during a skipped/cooldown tick.
@@ -3251,6 +3342,12 @@ def run_autopilot_tick(
                 q_c = eff_prev_cta_qty[coin]
             else:
                 q_c = (final_cta_usd * float(fw)) / px_c
+            if cta_reduce_only and risk_policy:
+                old_qty = eff_prev_cta_qty.get(coin, 0.0)
+                if q_c * old_qty <= 0.0:
+                    continue
+                if abs(q_c) > abs(old_qty):
+                    q_c = old_qty
             new_cta_qty[coin] = q_c
             new_cta_weights[coin] = round((q_c * px_c) / final_cta_usd, 6)
         if final_cta_usd > 0 and new_cta_qty:
@@ -3829,6 +3926,7 @@ def run_autopilot_tick(
         netting_report = build_autopilot_netting_snapshot(
             data_root,
             state,
+            state_dir=out_dir,
             now_ms=ts_ms,
             est_fee_bps=cfg.rebalance_cost_bps,
             rebalance_flow_netting=active_flow_netting,
@@ -3869,6 +3967,25 @@ def run_autopilot_tick(
     pa_telemetry["cum_overlay_net_pnl_usd"] = round(as_float(state.get("cum_portable_alpha_net_pnl_usd"), 0.0), 4)
     pa_telemetry["cum_overlay_opp_cost_usd"] = round(as_float(state.get("cum_portable_alpha_opp_cost_usd"), 0.0), 4)
     pa_telemetry["cum_overlay_rebal_cost_usd"] = round(as_float(state.get("cum_portable_alpha_rebal_cost_usd"), 0.0), 4)
+    # Persist live valuation checkpoints only for the guarded fund and forward trials.
+    if not nav_guard_triggered and xs_marks is not None:
+        state["xs_valuation_marks"] = xs_marks
+        # The earlier ledger blended fees and signed funding. Freeze that
+        # balance before the first accepted tick, outside the turnover stress.
+        if "cum_turnover_cost_usd" not in cta_state:
+            cta_state["legacy_net_cost_usd"] = prior_cta_net_cost
+        turnover_fee = cta_entry_cost if is_initial else cta_alloc_prev * cta_turnover_cost_ret
+        cta_state["cum_turnover_cost_usd"] = round(as_float(cta_state.get("cum_turnover_cost_usd")) + turnover_fee, 6)
+    if risk_policy:
+        if budget:
+            budget_state = loss_budget(budget_state, now_ms=ts_ms, prev_net=prev_net, marked_net=net_equity)
+            final_weights = {key: usd / max(net_equity, 1.0) for key, usd in alloc_usd.items()}
+            net_coins = coin_weights(final_weights, budget.exposures)
+            budget_state["max_coin_pct"] = round(100 * max(map(abs, net_coins.values()), default=0.0), 6)
+            budget_state["forced_reduction"] = budget_breach
+            budget_state["coin_limit_pct"] = 100 * risk_policy.coin_cap
+            budget_state["xs_limit_pct"] = 100 * risk_policy.xs_cap
+        state["risk_telemetry"]["loss_budget"] = budget_state
     state["risk_telemetry"]["portable_alpha"] = pa_telemetry
     state["risk_telemetry"]["promoted_alpha_pool_graduation"] = {
         **pap_grad_tick,
@@ -3909,7 +4026,7 @@ def run_autopilot_tick(
     from hl_quant.hl_diagnostics_doctor import compute_config_hash, current_build_sha
 
     state["build_sha"] = current_build_sha()
-    state["config_hash"] = compute_config_hash(cfg)
+    state["config_hash"] = compute_config_hash(epoch_config)
     # Retain last_target_weights baseline across deferred ticks until a rebalance executes;
     # only initialize once for legacy states that lack the baseline.
     if not isinstance(state.get("last_target_weights"), dict):

@@ -182,6 +182,7 @@ class TradeTimelineResponse(_FlexibleModel):
 class BridgeComponentsModel(_FlexibleModel):
     universe_mismatch_bps: float
     partial_alo_unhedged_delta_bps: float
+    unattributed_bps: float = 0.0
     adverse_markout_vs_paper_fill_bps: float
     orphan_or_illiquid_book_gaps_bps: float
     fee_and_rebate_diff_bps: float

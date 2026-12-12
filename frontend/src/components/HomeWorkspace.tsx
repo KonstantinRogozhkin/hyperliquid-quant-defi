@@ -1,3 +1,4 @@
+import { FundPace } from "./FundPace";
 import { useMemo } from "react";
 import { fmtPct, fmtSignedUsd, fmtUsd, fx, num, signCls } from "../helpers";
 import { useLang } from "../i18n";
@@ -275,17 +276,8 @@ export function HomeWorkspace({
               </div>
             </div>
             <div style={{ textAlign: "right" }}>
-              <div className="kpi-label">{t("Daily Yield Pace", "Темп дохода")}</div>
-              <div className={`kpi-value ${signCls(primaryPayback?.net_carry_per_day_usd)}`} style={{ fontSize: 20 }}>
-                {primaryPayback
-                  ? `${(num(primaryPayback.net_carry_per_day_usd) ?? 0) >= 0 ? "+" : ""}${fmtUsd(primaryPayback.net_carry_per_day_usd)}/${t("d", "д")}`
-                  : "—"}
-              </div>
-              <div className="kpi-sub">
-                {primaryPayback
-                  ? `${fmtPct(primaryPayback.current_net_apr_pct, 1)} APR · ${openDealsCount} ${t("active deals", "акт. сделок")}`
-                  : `${openDealsCount} ${t("active deals", "акт. сделок")}`}
-              </div>
+              <FundPace row={primaryPayback} />
+              <div className="kpi-sub">{openDealsCount} {t("active deals", "акт. сделок")}</div>
             </div>
           </div>
 

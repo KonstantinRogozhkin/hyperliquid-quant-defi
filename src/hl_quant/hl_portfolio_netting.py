@@ -354,15 +354,24 @@ def _canon_hl_coin(raw: object) -> str:
     return f"{dex_prefix}:{base}" if dex_prefix else base
 
 
+def risk_underlying(raw: object) -> str:
+    return _canon_hl_coin(str(raw or "").rsplit(":", 1)[-1])
+
+
 def extract_sleeve_exposures_per_usd(
     data_root: Path,
     *,
     cta_state: dict[str, Any] | None = None,
+    include_hedges: bool = False,
 ) -> tuple[dict[str, dict[str, float]], dict[str, dict[str, float]]]:
     """Extract signed per-coin USD exposure per $1 of sleeve equity + intra-sleeve offset ratios.
 
+    With include_hedges, measure directional risk after matching external and spot legs.
     Returns ``(net_per_usd_by_sleeve, intra_offset_per_usd_by_sleeve)`` across all active HyperCore sleeves.
     """
+    # Directional budgets aggregate the underlying across builders. Execution
+    # netting must retain the exact venue-qualified contract on every leg.
+    symbol = risk_underlying if include_hedges else _canon_hl_coin
     net_per_usd: dict[str, dict[str, float]] = {}
     intra_per_usd: dict[str, dict[str, float]] = {}
 
@@ -371,7 +380,7 @@ def extract_sleeve_exposures_per_usd(
     if isinstance(cta_w, dict):
         cta_map: dict[str, float] = {}
         for c, w in cta_w.items():
-            cn = _canon_hl_coin(c)
+            cn = symbol(c)
             wv = _f(w)
             if abs(wv) > 1e-6 and cn:
                 cta_map[cn] = cta_map.get(cn, 0.0) + wv
@@ -393,8 +402,10 @@ def extract_sleeve_exposures_per_usd(
                     )
                 ) * inv_eq
                 perp_sign = 1.0 if str(p.get("direction") or "").strip().lower() == "reverse" else -1.0
-                cn = _canon_hl_coin(p.get("base_symbol") or p.get("coin") or base)
-                if ntl > 1e-9 and cn:
+                cn = symbol(p.get("base_symbol") or p.get("coin") or base)
+                if include_hedges:
+                    ntl -= abs(_f(p.get("spot_notional_usd"), ntl / inv_eq)) * inv_eq
+                if abs(ntl) > 1e-9 and cn:
                     sp_map[cn] = sp_map.get(cn, 0.0) + perp_sign * ntl
         if sp_map:
             net_per_usd["spot_perp_paper"] = sp_map
@@ -409,8 +420,10 @@ def extract_sleeve_exposures_per_usd(
                 dir_low = str(p.get("direction") or "").lower().replace("_", " ")
                 hl_sign = _f(p.get("hl_sign"), 1.0 if "long hl" in dir_low else -1.0)
                 ntl = abs(_f(p.get("hl_notional_usd"), _f(p.get("leg_notional_usd")))) * inv_eq
-                cn = _canon_hl_coin(p.get("coin") or p.get("base_symbol") or coin)
-                if ntl > 1e-9 and cn:
+                cn = symbol(p.get("coin") or p.get("base_symbol") or coin)
+                if include_hedges:
+                    ntl -= abs(_f(p.get("other_notional_usd"), ntl / inv_eq)) * inv_eq
+                if abs(ntl) > 1e-9 and cn:
                     cd_map[cn] = cd_map.get(cn, 0.0) + hl_sign * ntl
         if cd_map:
             net_per_usd["cross_dex_paper"] = cd_map
@@ -425,8 +438,10 @@ def extract_sleeve_exposures_per_usd(
                 dir_low = str(p.get("direction") or "").lower().replace("_", " ")
                 hl_sign = _f(p.get("hl_sign"), 1.0 if "long hl" in dir_low else -1.0)
                 ntl = abs(_f(p.get("hl_notional_usd"), _f(p.get("leg_notional_usd")))) * inv_eq
-                cn = _canon_hl_coin(p.get("coin") or p.get("base_symbol") or coin)
-                if ntl > 1e-9 and cn:
+                cn = symbol(p.get("coin") or p.get("base_symbol") or coin)
+                if include_hedges:
+                    ntl -= abs(_f(p.get("cex_notional_usd"), ntl / inv_eq)) * inv_eq
+                if abs(ntl) > 1e-9 and cn:
                     cxd_map[cn] = cxd_map.get(cn, 0.0) + hl_sign * ntl
         if cxd_map:
             net_per_usd["cex_dex_paper"] = cxd_map
@@ -440,8 +455,8 @@ def extract_sleeve_exposures_per_usd(
         for p in (sa_st.get("positions") or {}).values():
             if not isinstance(p, dict):
                 continue
-            coin_a = _canon_hl_coin(p.get("coin_a"))
-            coin_b = _canon_hl_coin(p.get("coin_b"))
+            coin_a = symbol(p.get("coin_a"))
+            coin_b = symbol(p.get("coin_b"))
             sign_a = _f(p.get("sign_a"), 1.0)
             ntl_a = abs(_f(p.get("notional_a_usd"))) * inv_eq
             ntl_b = abs(_f(p.get("notional_b_usd"))) * inv_eq
@@ -473,7 +488,7 @@ def extract_sleeve_exposures_per_usd(
                     continue
                 if str(p.get("status") or "").strip().lower() == "resting_alo":
                     continue
-                cn = _canon_hl_coin(p.get("coin") or p.get("symbol") or key)
+                cn = symbol(p.get("coin") or p.get("symbol") or key)
                 ntl = abs(_f(p.get("notional_usd"))) * inv_eq
                 if not cn or ntl <= 1e-9:
                     continue
@@ -482,7 +497,7 @@ def extract_sleeve_exposures_per_usd(
                 ma_raw[cn] = ma_raw.get(cn, 0.0) + sgn * ntl
                 ma_gross[cn] = ma_gross.get(cn, 0.0) + ntl
                 if bool(p.get("beta_hedged", False)):
-                    h_cn = _canon_hl_coin(p.get("hedge_coin") or ("ETH" if cn == "BTC" else "BTC"))
+                    h_cn = symbol(p.get("hedge_coin") or ("ETH" if cn == "BTC" else "BTC"))
                     h_ntl = abs(_f(p.get("hedge_notional_usd"))) * inv_eq
                     if h_cn and h_ntl > 1e-9:
                         ma_raw[h_cn] = ma_raw.get(h_cn, 0.0) - sgn * h_ntl
@@ -505,8 +520,8 @@ def extract_sleeve_exposures_per_usd(
             raw_s_sym = str(p.get("short_symbol") or "").strip()
             raw_l_sym = str(p.get("long_symbol") or "").strip()
             # Exclude external non-HyperCore DEX legs from HyperCore internal netting exposure
-            s_sym = "" if raw_s_sym.lower().startswith(EXTERNAL_NON_HL_PREFIXES) else _canon_hl_coin(raw_s_sym)
-            l_sym = "" if raw_l_sym.lower().startswith(EXTERNAL_NON_HL_PREFIXES) else _canon_hl_coin(raw_l_sym)
+            s_sym = "" if not include_hedges and raw_s_sym.lower().startswith(EXTERNAL_NON_HL_PREFIXES) else symbol(raw_s_sym)
+            l_sym = "" if not include_hedges and raw_l_sym.lower().startswith(EXTERNAL_NON_HL_PREFIXES) else symbol(raw_l_sym)
             s_ntl = abs(_f(p.get("short_notional_usd"), _f(p.get("leg_notional_usd"), _f(p.get("notional_usd"))))) * inv_eq
             l_ntl = abs(_f(p.get("long_notional_usd"), _f(p.get("leg_notional_usd"), _f(p.get("notional_usd"))))) * inv_eq
             if s_sym and s_ntl > 1e-9:
@@ -532,7 +547,7 @@ def extract_sleeve_exposures_per_usd(
             for key, p in (xs_st.get("positions") or {}).items():
                 if not isinstance(p, dict):
                     continue
-                cn = _canon_hl_coin(p.get("coin") or key)
+                cn = symbol(p.get("coin") or key)
                 if not cn:
                     continue
                 if p.get("signed_notional_usd") is not None:
@@ -639,6 +654,7 @@ def build_autopilot_netting_snapshot(
     data_root: Path,
     autopilot_state: dict[str, Any],
     *,
+    state_dir: Path | None = None,
     now_ms: int | None = None,
     est_fee_bps: float = 5.0,
     rebalance_flow_netting: dict[str, Any] | None = None,
@@ -646,8 +662,8 @@ def build_autopilot_netting_snapshot(
     avg_perp_leverage: float = 2.5,
     overlay_alloc_usd: dict[str, float] | None = None,
 ) -> dict[str, Any]:
-    """Extract live signed perp exposures across Autopilot sleeves and persist ``netting_snapshot.json``."""
-    snap_path = data_root / "hl_autopilot" / "netting_snapshot.json"
+    """Share sleeve inputs, but read and publish targets only in the portfolio's own ledger."""
+    snap_path = (state_dir or data_root / "hl_autopilot") / "netting_snapshot.json"
     prev_snap = read_json_safe(snap_path) or {}
     prev_sleeve_targets_raw = (
         prev_snap.get("sleeve_targets_usd") if isinstance(prev_snap.get("sleeve_targets_usd"), dict) else {}
@@ -799,7 +815,7 @@ def build_autopilot_netting_snapshot(
     if now_ms is not None:
         report["observed_at_ms"] = int(now_ms)
         report["observed_at_utc"] = datetime.fromtimestamp(now_ms / 1000.0, tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
-    write_json_atomic(data_root / "hl_autopilot" / "netting_snapshot.json", report)
+    write_json_atomic(snap_path, report)
     return report
 
 

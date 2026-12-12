@@ -1,0 +1,500 @@
+import pandas as pd
+import pytest
+
+from hl_quant.autopilot.config import AutopilotConfig
+from hl_quant.autopilot.risk_budget import (
+    DAY_MS,
+    QUARANTINE,
+    RESERVE,
+    XS,
+    AllocationBudget,
+    PaperRiskPolicy,
+    check_paper_book,
+    coin_weights,
+    loss_budget,
+    read_watch,
+)
+from hl_quant.autopilot.tick import run_autopilot_tick
+from hl_quant.autopilot.trial import record_trial
+from hl_quant.common.io import read_json_safe, write_json_atomic
+from hl_quant.diagnostics.reconciliation import build_live_reconciliation_bridge_payload
+from hl_quant.diagnostics.telemetry.risk_stress import _compute_venue_margin_headroom
+from hl_quant.hl_cex_dex_paper import CexDexPaperConfig
+from hl_quant.hl_payback import _build_go_live_gate, build_payback_payload
+
+T0 = 20500 * DAY_MS + 3_600_000
+
+
+def test_loss_latch_uses_utc_open_not_high_of_day():
+    def mark(previous, net, at=T0):
+        return loss_budget(previous, now_ms=at, prev_net=250000.0, marked_net=net)
+
+    watch = mark({}, 249750.0)
+    assert watch["mode"] == "freeze"
+    assert mark(watch, 250010.0)["mode"] == "freeze"
+    watch = mark(watch, 249500.0)
+    assert watch["mode"] == "defensive"
+    assert mark(watch, 250000.0)["mode"] == "defensive"
+    assert mark(watch, 250000.0, T0 + DAY_MS)["mode"] == "normal"
+    assert mark(mark({}, 251500.0), 250000.0, T0 + DAY_MS)["mode"] == "defensive"
+
+
+def test_budget_protects_paired_hedges_and_limits_net_coin(tmp_path):
+    write_json_atomic(
+        tmp_path / "hl_cex_dex_paper/state.json",
+        {
+            "equity_usd": 100000,
+            "positions": {
+                "BTC": {
+                    "hl_notional_usd": 80000,
+                    "cex_notional_usd": 80000,
+                    "hl_sign": -1,
+                }
+            },
+        },
+    )
+    for name, sign in zip(XS, (1, -1), strict=True):
+        write_json_atomic(
+            tmp_path / f"hl_{name}/state.json",
+            {
+                "equity_usd": 50000,
+                "positions": {"BTC": {"signed_notional_usd": sign * 20000}},
+            },
+        )
+    budget = AllocationBudget.from_book(PaperRiskPolicy(), tmp_path, {"weights": {"ETH": 0.4}}, "normal", 0.99)
+    w = {XS[0]: 0.17, XS[1]: 0.03, "crisis_cta": 0.10, "cex_dex_paper": 0.30, "stat_arb_paper": 0.20, RESERVE: 0.20}
+    result = budget.limit(w, w)
+    assert result["cex_dex_paper"] == 0.30
+    assert result["stat_arb_paper"] == 0
+    assert sum(result.values()) == pytest.approx(1.0)
+    assert sum(result[k] for k in XS) <= 0.15
+    assert max(map(abs, coin_weights(result, budget.exposures).values())) <= 0.0099
+    assert not budget.needs_reduction(result)
+    assert budget.limit({XS[0]: 0.05, XS[1]: 0.05}, {})[XS[0]] == 0.05
+
+
+def test_freeze_disallows_growth_and_defensive_is_idempotent():
+    proposed = {**dict.fromkeys(QUARANTINE, 0.01), XS[1]: 0.14, "crisis_cta": 0.05, "cex_dex_paper": 0.30}
+    held = {XS[1]: 0.10, "crisis_cta": 0.025, "cex_dex_paper": 0.20, RESERVE: 0.675}
+    freeze = AllocationBudget(PaperRiskPolicy(), {}, "freeze", 1)
+    defensive = AllocationBudget(PaperRiskPolicy(), {}, "defensive", 1)
+    capped = freeze.limit(proposed, held)
+    assert all(capped[k] == 0 for k in QUARANTINE)
+    assert capped[XS[1]] == 0.10
+    reduced = defensive.limit(proposed, held)
+    assert reduced[XS[1]] == 0
+    assert reduced["crisis_cta"] == 0.025
+    assert reduced["cex_dex_paper"] == 0.20
+    assert reduced == defensive.limit(reduced, reduced)
+
+
+def test_minute_watch_triggers_inside_spacing_without_rebooking_loss(tmp_path):
+    directory = tmp_path / "hl_autopilot"
+    child = {"equity_usd": 50000, "positions": {"BTC": {"qty": 100, "last_mark_px": 100}}}
+    write_json_atomic(tmp_path / f"hl_{XS[0]}/state.json", child)
+    write_json_atomic(
+        directory / "state.json",
+        {
+            "starting_capital_usd": 250000,
+            "net_equity_usd": 250000,
+            "gross_equity_usd": 250000,
+            "last_tick_ms": T0,
+            "last_rebalance_ms": T0,
+            "last_sleeve_equities": {XS[0]: 50000},
+            "sleeve_allocations_usd": {XS[0]: 25000, RESERVE: 225000},
+        },
+    )
+    assert check_paper_book(tmp_path, now_ms=T0 + 60_000, mids={"BTC": 88})
+    watch = read_watch(directory, T0, T0 + 60_001)
+    assert watch["estimated_net_usd"] == 249400
+    assert watch["budget"]["mode"] == "defensive"
+    assert not read_watch(directory, T0 + 1, T0 + 60_001)
+    assert not read_watch(directory, T0, T0 + DAY_MS)
+    args = dict(data_root=tmp_path, risk_policy=PaperRiskPolicy(), cfg=AutopilotConfig(min_tick_spacing_min=10))
+    market = {"closes": {"BTC": [100.0] * 75}, "mids": {"BTC": 88.0}, "funding": {}}
+    result = run_autopilot_tick(**args, now_ms=T0 + 61_000, market_snapshot=market)
+    state = result["state"]
+    assert state["last_tick_ms"] == T0 + 61_000
+    assert state["risk_telemetry"]["loss_budget"]["mode"] == "defensive"
+    assert state["sleeve_allocations_usd"][XS[0]] == 0.0
+    assert state["net_equity_usd"] == pytest.approx(249400, abs=25)
+    assert run_autopilot_tick(**args, now_ms=T0 + 62_000)["status"] == "duplicate_tick_skipped"
+    child.update(equity_usd=48800, positions={})
+    write_json_atomic(tmp_path / f"hl_{XS[0]}/state.json", child)
+    again = run_autopilot_tick(**args, now_ms=T0 + 3_600_000, market_snapshot=market)["state"]
+    assert again["net_equity_usd"] == pytest.approx(249400, abs=30)
+
+
+def test_trial_separates_ledgers_and_never_overwrites_main(tmp_path):
+    out = tmp_path / "hl_autopilot"
+    main = {"sleeve_targets_usd": {"crisis_cta": {"ETH": 1000}}}
+    write_json_atomic(out / "netting_snapshot.json", main)
+    market = {"closes": {"BTC": [100.0] * 75}, "mids": {"BTC": 100.0}, "funding": {}}
+    record_trial(tmp_path, out, AutopilotConfig(), market, T0)
+    summary = read_json_safe(out / "forward_trial/summary.json")
+    assert not summary["complete"]
+    assert set(summary["profiles"]) == {"A", "B", "C"}
+    assert not (out / "state.json").exists()
+    trial_dir = out / "forward_trial"
+    assert read_json_safe(out / "netting_snapshot.json") == main
+    targets = {"A": 100, "B": -50, "C": 250}
+    for key, value in targets.items():
+        assert (trial_dir / key / "ticks.parquet").exists()
+        path = trial_dir / key / "netting_snapshot.json"
+        assert read_json_safe(path)["pretrade_net_deltas"]["net_targets_by_coin"] == {}
+        write_json_atomic(path, {"sleeve_targets_usd": {"crisis_cta": {"SOL": value}}})
+
+    record_trial(tmp_path, out, AutopilotConfig(), market, T0 + 3_600_000)
+    for key, value in targets.items():
+        snapshot = read_json_safe(trial_dir / key / "netting_snapshot.json")
+        assert snapshot["pretrade_net_deltas"]["net_targets_by_coin"] == {"SOL": -value}
+    assert read_json_safe(out / "netting_snapshot.json") == main
+
+
+def test_venue_limit_distinct_from_margin_and_checked_before_switch(tmp_path):
+    cfg = CexDexPaperConfig(max_venue_notional_to_equity=0.35)
+    positions = {
+        "BTC": {
+            "cex_venue": "Bybit",
+            "cex_notional_usd": 30000,
+            "margin_locked_usd": 20000,
+            "hl_margin_usd": 8000,
+            "cex_margin_usd": 12000,
+        }
+    }
+    assert not cfg.within_venue_budget(positions, "bybit", 8000, 100000)
+    assert cfg.within_venue_budget(positions, "bybit", 8000, 100000, replacing="BTC")
+    assert cfg.within_venue_budget(positions, "okx", 8000, 100000)
+    write_json_atomic(tmp_path / "hl_cex_dex_paper/state.json", {"equity_usd": 100000, "positions": positions})
+    margins = _compute_venue_margin_headroom(tmp_path, {})
+    assert margins["bybit"] == 76
+    assert margins["hyperliquid"] == 84
+
+
+def test_bridge_tracks_real_source_and_does_not_invent_alo_fills(tmp_path):
+    paper = f"hl_{XS[0]}"
+    write_json_atomic(tmp_path / paper / "state.json", {"positions": {"SOL": {}}})
+    write_json_atomic(tmp_path / "hl_metamodel/state.json", {"positions": {"BTC": {}}})
+    report = {
+        "signal_source": "xs_funding_shock",
+        "equity_usd": 10000,
+        "paper_comparison": {"paper_source": paper, "paper_return_pct": 1, "testnet_return_pct": 0.5},
+        "total_fills": 0,
+        "per_coin": [{"coin": "SOL", "net_pnl_usd": -50}],
+        "vw_markout_bps": -100,
+    }
+    for signal, fills, passes in [("xs_funding_shock", 0, False), ("xs_core", 4, False), ("xs_funding_shock", 4, True)]:
+        report.update(signal_source=signal, total_fills=fills)
+        write_json_atomic(tmp_path / "hl_testnet_attribution/attribution.json", report)
+        bridge = build_live_reconciliation_bridge_payload(tmp_path, window="itd")
+        components = bridge["bridge_components_bps"]
+        assert bridge["paper_source"] == XS[0]
+        assert components["universe_mismatch_bps"] == components["partial_alo_unhedged_delta_bps"] == 0
+        assert components["unattributed_bps"] == sum(components.values()) == -50
+        gate = _build_go_live_gate([], [], [], {"reconciliation": {"ok": True}}, reconciliation_bridge=bridge)
+        assert next(c for c in gate["criteria"] if c["id"] == "reconciliation_clean")["passed"] is passes
+
+
+def test_negative_funding_and_turnover_are_not_hidden_by_price_gains(tmp_path):
+    ap = {
+        "starting_capital_usd": 250000,
+        "net_equity_usd": 249800,
+        "gross_equity_usd": 249800,
+        "sleeves": [{"name": XS[0], "allocation_usd": 50000, "actual_weight_pct": 20}],
+    }
+    child = tmp_path / f"hl_{XS[0]}"
+    write_json_atomic(
+        child / "state.json",
+        {
+            "equity_usd": 50000,
+            "cum_price_pnl_usd": 9000,
+            "cum_funding_usd": -70,
+            "cum_costs_usd": 120,
+        },
+    )
+    directory = tmp_path / "hl_autopilot"
+    directory.mkdir()
+    for folder in (directory, child):
+        pd.DataFrame({"tick_ms": [T0, T0 + 2 * DAY_MS], "tick_costs_usd": [100, 20]}).to_parquet(
+            folder / "ticks.parquet"
+        )
+    payload = build_payback_payload(tmp_path, overview={"autopilot": ap})
+    row = next(r for r in payload["strategies"] if r["strategy_id"] == "autopilot")
+    assert row["gross_carry_per_day_usd"] == -10
+    assert row["sleeve_rotation_per_day_usd"] == 10
+    assert row["observed_net_pnl_per_day_usd"] == -100
+    assert row["net_carry_per_day_usd"] == pytest.approx(-20 - row["mgmt_fee_per_day_usd"], abs=0.01)
+
+
+def test_midday_deploy_keeps_prior_intraday_breach(tmp_path):
+    from hl_quant.autopilot.risk_budget import opening_budget
+
+    pd.DataFrame(
+        {
+            "tick_ms": [T0 - DAY_MS, T0 - 1800000, T0 - 900000],
+            "net_equity_usd": [250000, 249400, 250005],
+        }
+    ).to_parquet(tmp_path / "ticks.parquet")
+    watch = opening_budget(tmp_path, T0, 250005)
+    assert watch["mode"] == "defensive"
+    assert watch["opening_net_usd"] == 250000
+    assert watch["daily_pnl_usd"] == 5
+
+
+def test_forward_gate_requires_a_month_and_positive_stress():
+    from hl_quant.autopilot.trial import score_trial
+
+    args = dict(max_drawdown_pct=0.45, stressed_excess=10)
+    assert not score_trial([5] * 29, **args)["evidence_sufficient"]
+    assert not score_trial([-1] * 29 + [500], **args)["evidence_sufficient"]
+    assert not score_trial([5] * 30, max_drawdown_pct=0.8, stressed_excess=1)["evidence_sufficient"]
+    assert not score_trial([5] * 30, max_drawdown_pct=0.2, stressed_excess=-1)["evidence_sufficient"]
+    assert score_trial([5] * 30, **args)["evidence_sufficient"]
+
+
+def test_scheduler_watch_only_runs_paper_allocator_without_notifications(tmp_path, monkeypatch):
+    import httpx
+    from hl_quant.autopilot import risk_budget
+    from hl_quant.scheduler import WorkerScheduler, build_job_specs
+
+    allocator = next(j for j in build_job_specs() if j.name == "autopilot_allocator")
+    scheduler = WorkerScheduler(data_dir=tmp_path, jobs=[allocator], telegram_enabled=True)
+    calls = []
+
+    def fake_post(self, url, **kwargs):
+        assert kwargs == {"json": {"type": "allMids"}}
+        return httpx.Response(200, json={"BTC": "88"}, request=httpx.Request("POST", url))
+
+    def record(job, **kwargs):
+        calls.append((job.name, kwargs))
+        scheduler._stop_event.set()
+        scheduler._risk_wakeup.set()
+
+    monkeypatch.setattr(httpx.Client, "post", fake_post)
+    monkeypatch.setattr(risk_budget, "check_paper_book", lambda root, *, now_ms, mids: mids.get("BTC") == "88")
+    monkeypatch.setattr(scheduler, "run_job", record)
+    scheduler._watch_paper_risk(allocator)
+    assert calls == [("autopilot_allocator", {"quiet": True})]
+
+
+def test_favorable_price_move_can_breach_coin_limit_before_child_tick(tmp_path):
+    from hl_quant.api.app import collect_artifact_freshness
+    from hl_quant.metrics import render_prometheus_metrics
+
+    write_json_atomic(
+        tmp_path / f"hl_{XS[0]}/state.json",
+        {
+            "equity_usd": 50000,
+            "positions": {"SOL": {"qty": 48, "last_mark_px": 100, "signed_notional_usd": 4800}},
+        },
+    )
+    write_json_atomic(
+        tmp_path / "hl_autopilot/state.json",
+        {
+            "last_tick_ms": T0,
+            "net_equity_usd": 250000,
+            "gross_equity_usd": 250000,
+            "risk_telemetry": {"loss_budget": {"mode": "normal"}},
+            "last_sleeve_equities": {XS[0]: 50000},
+            "sleeve_allocations_usd": {XS[0]: 25000, RESERVE: 225000},
+        },
+    )
+    assert not check_paper_book(tmp_path, now_ms=T0 + 60000, mids={"SOL": 100})
+    assert check_paper_book(tmp_path, now_ms=T0 + 120000, mids={"SOL": 110})
+    metrics = render_prometheus_metrics({}, data_root=tmp_path)
+    assert "hl_autopilot_daily_pnl_estimate_usd 240" in metrics
+    assert "hl_autopilot_watch_has_mids 1" in metrics
+    assert collect_artifact_freshness(tmp_path)["autopilot_watch"]["expected_sla_minutes"] == 5
+
+
+def test_missing_mid_preserves_accepted_xs_valuation_and_rebases_on_new_child(tmp_path):
+    directory = tmp_path / "hl_autopilot"
+    path = tmp_path / f"hl_{XS[0]}/state.json"
+    child = {
+        "equity_usd": 50000,
+        "last_tick_ms": T0,
+        "positions": {
+            "BTC": {"qty": 100, "last_mark_px": 100},
+            "SOL": {"qty": 10, "last_mark_px": 10},
+        },
+    }
+    write_json_atomic(path, child)
+    write_json_atomic(
+        directory / "state.json",
+        {
+            "starting_capital_usd": 250000,
+            "net_equity_usd": 250000,
+            "gross_equity_usd": 250000,
+            "last_tick_ms": T0,
+            "last_rebalance_ms": T0,
+            "last_sleeve_equities": {XS[0]: 50000},
+            "sleeve_allocations_usd": {XS[0]: 10000, RESERVE: 240000},
+        },
+    )
+
+    def advance(hour, mids):
+        market = {"closes": {"BTC": [100.0] * 75}, "mids": mids, "funding": {}}
+        return run_autopilot_tick(
+            data_root=tmp_path,
+            now_ms=T0 + hour * 3600000,
+            market_snapshot=market,
+            risk_policy=PaperRiskPolicy(),
+        )["state"]
+
+    first = advance(1, {"BTC": 99})
+    assert first["last_sleeve_equities"][XS[0]] == 49900
+    check_paper_book(tmp_path, now_ms=T0 + 3700000, mids={})
+    assert read_json_safe(directory / "risk_watch.json")["estimated_net_usd"] == pytest.approx(first["net_equity_usd"])
+    assert advance(2, {})["last_sleeve_equities"][XS[0]] == 49900
+    assert advance(3, {"SOL": 11})["last_sleeve_equities"][XS[0]] == 49910
+    child.update(equity_usd=49810, last_tick_ms=T0 + 4 * 3600000)
+    child["positions"]["BTC"]["last_mark_px"] = 98
+    child["positions"]["SOL"]["last_mark_px"] = 11
+    write_json_atomic(path, child)
+    assert advance(4, {})["last_sleeve_equities"][XS[0]] == 49810
+    assert advance(5, {"BTC": 98})["last_sleeve_equities"][XS[0]] == 49810
+
+
+def test_trial_cost_baseline_survives_skips_and_funding_is_not_doubled():
+    from hl_quant.autopilot.trial import _observe_profile
+
+    state = {
+        "last_tick_ms": T0,
+        "net_equity_usd": 250050,
+        "risk_telemetry": {},
+        "cta_state": {"cum_cost_usd": -50, "cum_turnover_cost_usd": 10},
+        "sleeve_allocations_usd": {XS[0]: 50000},
+        "last_sleeve_equities": {XS[0]: 50000},
+        "portable_alpha_overlay_usd": {},
+    }
+    first = _observe_profile({}, state, 250000, {XS[0]: 0})
+    assert first["double_cost_excess_usd"] == 40
+    skipped = _observe_profile(first, state, 250000, {XS[0]: 100})
+    assert skipped["child_costs"][XS[0]] == 0
+    state["last_tick_ms"] += 3600000
+    observed = _observe_profile(skipped, state, 250000, {XS[0]: 150})
+    assert observed["rotation_usd"] == 150
+    assert observed["double_cost_excess_usd"] == -110
+
+
+@pytest.mark.parametrize(("equity", "mode"), [(49300, "freeze"), (48800, "defensive")])
+def test_scheduled_breach_blocks_new_cta_orders_before_turnover(tmp_path, monkeypatch, equity, mode):
+    from hl_quant.autopilot import tick
+
+    original = tick.compute_crisis_cta_weights
+
+    def signal(*args, **kwargs):
+        result = original(*args, **kwargs)
+        result.update(
+            weights={"BTC": 0.2, "SOL": 0.1},
+            per_coin_turnover={"BTC": 0.1, "SOL": 0.1},
+            turnover=0.2,
+            gross_leverage=0.3,
+            net_exposure=0.3,
+            unchanged_coins=[],
+        )
+        return result
+
+    monkeypatch.setattr(tick, "compute_crisis_cta_weights", signal)
+    write_json_atomic(tmp_path / f"hl_{XS[0]}/state.json", {"equity_usd": equity, "positions": {}})
+    write_json_atomic(
+        tmp_path / "hl_autopilot/state.json",
+        {
+            "starting_capital_usd": 250000,
+            "net_equity_usd": 250000,
+            "gross_equity_usd": 250000,
+            "last_tick_ms": T0,
+            "last_rebalance_ms": T0,
+            "sleeve_allocations_usd": {XS[0]: 25000, "crisis_cta": 10000, RESERVE: 215000},
+            "last_sleeve_equities": {XS[0]: 50000},
+            "cta_state": {"weights": {"BTC": 0.1}, "positions_qty": {"BTC": 10}, "last_closes": {"BTC": 100}},
+        },
+    )
+    state = run_autopilot_tick(
+        data_root=tmp_path,
+        cfg=AutopilotConfig(cta_funding_cost_apr_pct=0.0, min_rebalance_interval_hours=48),
+        now_ms=T0 + 3600000,
+        risk_policy=PaperRiskPolicy(),
+        market_snapshot={
+            "closes": {"BTC": [100.0] * 75, "SOL": [10.0] * 75},
+            "mids": {"BTC": 100.0, "SOL": 10.0},
+            "funding": {},
+        },
+    )["state"]
+    assert state["risk_telemetry"]["loss_budget"]["mode"] == mode
+    cta = state["cta_state"]
+    assert set(cta["positions_qty"]) == {"BTC"}
+    assert 0 < cta["positions_qty"]["BTC"] <= 10
+    assert cta["cum_turnover_cost_usd"] == 0.0
+
+
+def test_risk_combines_builders_but_execution_preserves_contracts(tmp_path):
+    from hl_quant.hl_portfolio_netting import extract_sleeve_exposures_per_usd
+
+    write_json_atomic(
+        tmp_path / "hl_hip3_paper/state.json",
+        {
+            "equity_usd": 100000,
+            "positions": {
+                "NVDA": {
+                    "short_symbol": "flx:NVDA",
+                    "long_symbol": "xyz:NVDA",
+                    "short_notional_usd": 10000,
+                    "long_notional_usd": 10300,
+                }
+            },
+        },
+    )
+    cta = {"weights": {"xyz:NVDA": 0.245}}
+    held = {"crisis_cta": 0.04, "hip3_paper": 0.1, RESERVE: 0.86}
+    budget = AllocationBudget.from_book(PaperRiskPolicy(), tmp_path, cta, "normal", 1)
+    assert coin_weights(held, budget.exposures) == pytest.approx({"NVDA": 0.0101})
+    assert budget.needs_reduction(held)
+    assert coin_weights(budget.limit(held, held), budget.exposures)["NVDA"] <= 0.01
+    execution, _ = extract_sleeve_exposures_per_usd(tmp_path, cta_state=cta)
+    assert execution["crisis_cta"] == cta["weights"]
+    assert execution["hip3_paper"] == pytest.approx({"flx:NVDA": -0.1, "xyz:NVDA": 0.103})
+
+
+@pytest.mark.parametrize("historical_net_cost", [100.0, -25.0])
+def test_legacy_cta_cost_survives_upgrade_without_counting_new_funding_as_fees(tmp_path, historical_net_cost):
+    previous = {
+        "weights": {"BTC": 0.1},
+        "positions_qty": {"BTC": 10},
+        "last_closes": {"BTC": 100},
+        "cum_cost_usd": historical_net_cost,
+    }
+    write_json_atomic(
+        tmp_path / "hl_autopilot/state.json",
+        {
+            "starting_capital_usd": 250000,
+            "net_equity_usd": 250000,
+            "gross_equity_usd": 250000,
+            "last_tick_ms": T0,
+            "last_rebalance_ms": T0,
+            "sleeve_allocations_usd": {"crisis_cta": 10000, RESERVE: 240000},
+            "cta_state": previous,
+        },
+    )
+
+    def payback_cost(cta):
+        ap = {"cta_state": cta, "starting_capital_usd": 250000, "net_equity_usd": 250000}
+        rows = build_payback_payload(tmp_path, overview={"autopilot": ap})["strategies"]
+        return next(row["sunk_entry_fees_usd"] for row in rows if row["strategy_id"] == "autopilot")
+
+    initial = payback_cost(previous)
+    assert initial == max(0.0, historical_net_cost)
+    for hour in (1, 2):
+        state = run_autopilot_tick(
+            data_root=tmp_path,
+            cfg=AutopilotConfig(cta_turnover_cost_bps=5.0),
+            now_ms=T0 + hour * 3600000,
+            risk_policy=PaperRiskPolicy(),
+            market_snapshot={"closes": {"BTC": [100.0] * 75}, "mids": {"BTC": 100.0}, "funding": {"BTC": 87.6}},
+        )["state"]
+        # Close a $1,000 leg once at 5 bps after $0.10 of funding.
+        cta = state["cta_state"]
+        assert cta["cum_turnover_cost_usd"] == pytest.approx(0.50)
+        assert cta["cum_cost_usd"] == pytest.approx(historical_net_cost + 0.60)
+        assert payback_cost(cta) == initial + 0.50
+        assert cta["legacy_net_cost_usd"] == historical_net_cost

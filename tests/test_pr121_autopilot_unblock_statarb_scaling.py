@@ -108,7 +108,8 @@ def test_scheduler_explicitly_passes_no_enforce_readiness_caps_and_new_flags(
     # Verify Typer actually parses --no-enforce-readiness-caps and --perf-fee-hurdle-tier0 into AutopilotConfig
     captured: dict[str, Any] = {}
 
-    def fake_run(_client: Any, *, data_root: Path, state_dir: Path, cfg: ap.AutopilotConfig) -> dict[str, Any]:
+    def fake_run(_client: Any, *, data_root: Path, state_dir: Path, cfg: ap.AutopilotConfig, **kwargs: Any) -> dict[str, Any]:
+        assert kwargs["risk_policy"] == ap.PaperRiskPolicy()
         captured["cfg"] = cfg
         return {"status": "duplicate_tick_skipped", "state": {"last_tick_ms": 1}}
 

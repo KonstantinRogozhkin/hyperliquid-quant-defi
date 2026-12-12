@@ -82,6 +82,11 @@
               "title": "Partial Alo Unhedged Delta Bps",
               "type": "number"
             },
+            "unattributed_bps": {
+              "default": 0.0,
+              "title": "Unattributed Bps",
+              "type": "number"
+            },
             "universe_mismatch_bps": {
               "title": "Universe Mismatch Bps",
               "type": "number"
@@ -3257,6 +3262,11 @@
             },
             "partial_alo_unhedged_delta_bps": {
               "title": "Partial Alo Unhedged Delta Bps",
+              "type": "number"
+            },
+            "unattributed_bps": {
+              "default": 0.0,
+              "title": "Unattributed Bps",
               "type": "number"
             },
             "universe_mismatch_bps": {

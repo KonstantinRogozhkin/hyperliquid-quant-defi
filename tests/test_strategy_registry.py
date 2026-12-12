@@ -38,6 +38,7 @@ GOLDEN_ARTIFACT_FILES: list[tuple[str, str]] = [
     ("spot_perp_paper", "hl_spot_perp_paper/state.json"),
     ("spot_perp_scan", "hl_spot_perp_paper/snapshot.json"),
     ("autopilot", "hl_autopilot/state.json"),
+    ("autopilot_watch", "hl_autopilot/risk_watch.json"),
     ("benchmarks", "hl_benchmarks/daily_closes.json"),
     ("boros", "hl_boros/snapshot.json"),
     ("yield_stack", "hl_hyperevm_yield_stack/snapshot.json"),

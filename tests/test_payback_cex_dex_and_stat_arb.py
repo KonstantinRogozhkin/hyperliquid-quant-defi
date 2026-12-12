@@ -70,7 +70,8 @@ def test_payback_wires_cex_dex_and_stat_arb_and_preserves_legacy_six_when_absent
     sa_row = next(s for s in p_full["strategies"] if s["strategy_id"] == "stat_arb_paper")
     assert sa_row["current_equity_usd"] == pytest.approx(100_054.36, abs=0.01)
     assert sa_row["open_positions_count"] == 1
-    assert sa_row["net_carry_per_day_usd"] > 0.0
+    assert sa_row["net_carry_per_day_usd"] == 0.0
+    assert sa_row["alpha_price_pnl_usd"] == 78.36
 
     hype_sol = next(d for d in p_full["open_positions"] if d["strategy_id"] == "stat_arb_paper" and d["symbol"] == "HYPE/SOL")
     assert hype_sol["payback_pct"] == 100.0
