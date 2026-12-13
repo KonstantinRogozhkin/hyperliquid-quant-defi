@@ -1116,6 +1116,10 @@ def evaluate_system_invariants(
             last_hlp_inc_ms = r_ts
             full_material_hlp_inc_ms.append(r_ts)
         elif a_hlp < b_hlp - 0.005:
+            # Metrics reuse ITD attribution. Keep earlier deposits for the 96h
+            # lock calculation, but only count withdrawals in the requested window.
+            if 0 < r_ts < cutoff_ms:
+                continue
             lock_rem = rem_h
             if lock_rem is None and last_hlp_inc_ms > 0 and r_ts > last_hlp_inc_ms:
                 lock_rem = max(0.0, 96.0 - (r_ts - last_hlp_inc_ms) / 3_600_000.0)
