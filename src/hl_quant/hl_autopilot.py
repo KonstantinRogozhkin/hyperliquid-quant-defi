@@ -350,4 +350,5 @@ from hl_quant.autopilot.tick_inputs import (
     _backfill_tick_history as _backfill_tick_history,
     _load_tick_market as _load_tick_market,
     _read_tick_sleeves as _read_tick_sleeves,
+    _resolve_tick_dvol as _resolve_tick_dvol,
 )

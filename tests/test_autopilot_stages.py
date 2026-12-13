@@ -15,36 +15,140 @@ from hl_quant.autopilot.tick_inputs import (
 def test_registry_preserves_original_rebalance_order_and_readiness_aliases():
     # A new registry member must not silently change the baskets or summation order.
     alpha = (
-        "spot_perp_paper", "cross_dex_paper", "cex_dex_paper", "stat_arb_paper", "hip3_paper",
-        "boros_paper", "micro_alpha_paper", "xsec_alpha_paper", "xs_funding_shock_paper",
-        "xs_session_vol_paper", "xs_clv_pressure_paper", "xs_funding_vr_paper",
-        "promoted_alpha_pool_paper", "mm_as_sleeve", "metamodel_paper",
+        "spot_perp_paper",
+        "cross_dex_paper",
+        "cex_dex_paper",
+        "stat_arb_paper",
+        "hip3_paper",
+        "boros_paper",
+        "micro_alpha_paper",
+        "xsec_alpha_paper",
+        "xs_funding_shock_paper",
+        "xs_session_vol_paper",
+        "xs_clv_pressure_paper",
+        "xs_funding_vr_paper",
+        "promoted_alpha_pool_paper",
+        "mm_as_sleeve",
+        "metamodel_paper",
     )
     assert _ALPHA_SLEEVES == alpha
     assert _TRADING_SLEEVES == (*alpha, "crisis_cta")
     assert _ACCELERATED_SLEEVES == {
-        "cross_dex_paper", "stat_arb_paper", "micro_alpha_paper", "xsec_alpha_paper",
-        "xs_funding_shock_paper", "xs_session_vol_paper", "xs_clv_pressure_paper",
-        "xs_funding_vr_paper", "promoted_alpha_pool_paper",
+        "cross_dex_paper",
+        "stat_arb_paper",
+        "micro_alpha_paper",
+        "xsec_alpha_paper",
+        "xs_funding_shock_paper",
+        "xs_session_vol_paper",
+        "xs_clv_pressure_paper",
+        "xs_funding_vr_paper",
+        "promoted_alpha_pool_paper",
     }
     assert _READINESS_SLEEVES == {
         **{key: key for key in alpha[2:-2]},
-        "spot_perp": "spot_perp_paper", "cross_dex": "cross_dex_paper", "metamodel": "metamodel_paper",
+        "spot_perp": "spot_perp_paper",
+        "cross_dex": "cross_dex_paper",
+        "metamodel": "metamodel_paper",
     }
 
 
 def test_netting_only_credits_participating_trades_at_their_deployed_fraction():
     model = RebalanceCosts(
-        AutopilotConfig(use_sleeve_maker_rebalance_costs=False, rebalance_cost_bps=10, min_rebalance_cost_deployed_frac=0),
-        {"a": {"deployed_frac": 0.5}, "b": {"deployed_frac": 1.0}}, 100_000,
+        AutopilotConfig(
+            use_sleeve_maker_rebalance_costs=False, rebalance_cost_bps=10, min_rebalance_cost_deployed_frac=0
+        ),
+        {"a": {"deployed_frac": 0.5}, "b": {"deployed_frac": 1.0}},
+        100_000,
     )
     # Only half of the 20% rotation in a is deployed. Gross flow offsets 30% of this cost.
     savings = model.netting_savings(
         naive_cost_usd=15,
-        act_w={"a": 0.1, "b": 0.3}, tgt_w={"a": 0.3, "b": 0.1},
+        act_w={"a": 0.1, "b": 0.3},
+        tgt_w={"a": 0.3, "b": 0.1},
         netting_doc={
-            "estimated_fee_savings_usd": 100, "gross_flow_notional_usd": 10000,
-            "netted_offset_usd": 3000, "participating_sleeves": ["a"],
+            "estimated_fee_savings_usd": 100,
+            "gross_flow_notional_usd": 10000,
+            "netted_offset_usd": 3000,
+            "participating_sleeves": ["a"],
         },
     )
     assert savings == pytest.approx(1.5)
+
+
+def test_live_dvol_is_fetched_once_and_frozen_for_replays(tmp_path, monkeypatch):
+    import httpx
+
+    from hl_quant.autopilot import tick_inputs
+    from hl_quant.autopilot.tick import run_autopilot_tick
+    from hl_quant.common.io import write_json_atomic
+
+    now = 1_796_000_000_000
+    requests = []
+
+    def deribit(request):
+        requests.append(request)
+        return httpx.Response(
+            200,
+            json={
+                "result": {
+                    "data": [
+                        [now - 86_400_000, 0, 0, 0, 40.0],
+                        [now, 0, 0, 0, 82.5],
+                    ]
+                }
+            },
+        )
+
+    monkeypatch.setattr(tick_inputs, "fetch_hypercore_daily_closes_with_dates", lambda *a, **kw: {})
+    monkeypatch.setattr(tick_inputs, "fetch_mid_prices", lambda *a, **kw: {})
+    monkeypatch.setattr(tick_inputs, "_post_info_with_retry", lambda *a, **kw: None)
+    snapshot = {}
+    cfg = AutopilotConfig(enable_cta_regime_gate=True, enforce_readiness_caps=False)
+    kwargs = dict(data_root=tmp_path, now_ms=now, cfg=cfg, market_snapshot=snapshot)
+    with httpx.Client(transport=httpx.MockTransport(deribit)) as client:
+        run_autopilot_tick(client, **kwargs)
+        assert not client.is_closed
+        assert len(requests) == 1
+        assert requests[0].url.params["end_timestamp"] == str(now)
+        assert snapshot["btc_dvol"] == 82.5
+        write_json_atomic(tmp_path / "hl_mm_paper_queue/summary.json", {"btc_dvol": 20.0})
+        replay = tick_inputs._load_tick_market(
+            client,
+            cfg=cfg,
+            data_root=tmp_path,
+            info_url="",
+            daily_closes=None,
+            market_snapshot=snapshot,
+            obs_utc="",
+            ts_ms=now,
+            state={},
+            risk_policy=None,
+            watch_marks={},
+            sleeves={},
+            btc_dvol=None,
+        )
+        assert replay.btc_dvol == 82.5
+        assert len(requests) == 1
+
+
+def test_dvol_fallback_prefers_valid_local_levels_and_handles_unavailability(tmp_path):
+    import httpx
+
+    from hl_quant.autopilot.tick_inputs import _resolve_tick_dvol
+    from hl_quant.common.io import write_json_atomic
+
+    calls = []
+
+    def unavailable(request):
+        calls.append(request)
+        raise httpx.ReadTimeout("no data")
+
+    with httpx.Client(transport=httpx.MockTransport(unavailable)) as client:
+        assert _resolve_tick_dvol(tmp_path, client=None, now_ms=1000) is None
+        assert _resolve_tick_dvol(tmp_path, client=client, now_ms=1000) is None
+        write_json_atomic(tmp_path / "hl_mm_paper_queue/summary.json", {"btc_dvol": "nan"})
+        write_json_atomic(tmp_path / "hl_xs_session_vol_paper/state.json", {"last_btc_dvol": 65})
+        assert _resolve_tick_dvol(tmp_path, client=client, now_ms=2000) == 65
+        write_json_atomic(tmp_path / "hl_mm_paper_queue/summary.json", {"btc_dvol": 70})
+        assert _resolve_tick_dvol(tmp_path, client=client, now_ms=3000) == 70
+        assert len(calls) == 1

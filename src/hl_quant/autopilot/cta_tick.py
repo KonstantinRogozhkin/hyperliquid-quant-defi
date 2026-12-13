@@ -18,7 +18,6 @@ from hl_quant.autopilot.config import (
 from hl_quant.autopilot.market_data import _load_local_funding_apr_map
 from hl_quant.autopilot.risk_budget import _position_mark
 from hl_quant.autopilot.tick_inputs import TickContext, TickMarket
-from hl_quant.common.io import read_json_safe
 from hl_quant.common.num import as_float
 
 
@@ -100,7 +99,6 @@ def _mark_cta(
     ctx: TickContext,
     offline_closes: bool,
     watch_marks: dict[str, Any],
-    btc_dvol: float | None,
 ) -> CtaValuation:
     cfg = ctx.cfg
     # 1. Update Crisis-Alpha CTA sleeve MTM & target weights
@@ -292,24 +290,7 @@ def _mark_cta(
             if math.isfinite(r_v) and math.isfinite(dt_v) and dt_v > 0.0:
                 cta_hist_rets.append(r_v)
                 cta_hist_dts.append(dt_v)
-    eff_btc_dvol = btc_dvol
-    if cfg.enable_cta_regime_gate and eff_btc_dvol is None:
-        mm_sum = read_json_safe(ctx.data_root / "hl_mm_paper_queue" / "summary.json") or {}
-        raw_dvol = mm_sum.get("btc_dvol")
-        if raw_dvol is None:
-            xs_sv_st = read_json_safe(ctx.data_root / "hl_xs_session_vol_paper" / "state.json") or {}
-            raw_dvol = xs_sv_st.get("btc_dvol") or xs_sv_st.get("last_btc_dvol")
-        if raw_dvol is None and not offline_closes:
-            try:
-                from hl_quant.hl_mm_avellaneda_stoikov import fetch_deribit_btc_dvol
-
-                raw_dvol = fetch_deribit_btc_dvol(timeout_s=3.0)
-            except Exception:
-                raw_dvol = None
-        if raw_dvol is not None:
-            cand_dv = as_float(raw_dvol, float("nan"))
-            if math.isfinite(cand_dv) and cand_dv > 0.0:
-                eff_btc_dvol = cand_dv
+    eff_btc_dvol = market.btc_dvol
     cta_regime_active = _is_cta_regime_active(market.closes_map, cfg=cfg, btc_dvol=eff_btc_dvol)
     cta_active_tick = any(abs(float(w)) > 1e-9 for w in cta_snap["weights"].values()) and cta_regime_active
     ctx.sleeves["crisis_cta"] = {

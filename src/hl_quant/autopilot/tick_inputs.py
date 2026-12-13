@@ -258,6 +258,32 @@ def _read_tick_sleeves(
     return sleeves
 
 
+def _resolve_tick_dvol(
+    data_root: Path,
+    *,
+    client: httpx.Client | None,
+    now_ms: int,
+) -> float | None:
+    """Prefer a valid local level. The network fallback only runs for a live price collection."""
+    for path, fields in (
+        ("hl_mm_paper_queue/summary.json", ("btc_dvol",)),
+        ("hl_xs_session_vol_paper/state.json", ("btc_dvol", "last_btc_dvol")),
+    ):
+        snapshot = read_json_safe(data_root / path) or {}
+        for field in fields:
+            level = as_float(snapshot.get(field))
+            if level > 0:
+                return level
+    if client is None:
+        return None
+    from hl_quant.hl_mm_avellaneda_stoikov import fetch_deribit_btc_dvol
+
+    # One shared market snapshot covers all trial profiles. Never reuse a cached
+    # value from another clock (for example a historical run in the same worker).
+    level, _ratio = fetch_deribit_btc_dvol(client, now_ms=now_ms, cache_ttl_s=0.0, timeout_s=3.0)
+    return level if level is not None and math.isfinite(level) and level > 0 else None
+
+
 @dataclass(frozen=True, slots=True)
 class TickMarket:
     """Price inputs shared by trials and identity-checked marks for the funded book."""
@@ -265,12 +291,14 @@ class TickMarket:
     closes_map: dict[str, list[float]]
     live_marks: dict[str, float]
     live_funding_map: dict[str, float]
+    btc_dvol: float | None
     xs_exposures: dict[str, dict[str, float]] | None
     xs_marks: dict[str, Any] | None
 
 
 def _load_tick_market(
     client: httpx.Client | None,
+    *,
     cfg: AutopilotConfig,
     data_root: Path,
     info_url: str,
@@ -282,8 +310,10 @@ def _load_tick_market(
     risk_policy: PaperRiskPolicy | None,
     watch_marks: dict[str, Any],
     sleeves: dict[str, dict[str, Any]],
+    btc_dvol: float | None,
 ) -> TickMarket:
-    own_client = client is None and daily_closes is None
+    live = daily_closes is None and not market_snapshot
+    own_client = client is None and live
     http_client = client or (httpx.Client(timeout=20.0) if own_client else None)
     live_marks: dict[str, float] = {}
     try:
@@ -393,12 +423,21 @@ def _load_tick_market(
         else:
             closes_map = dict(daily_closes)
             live_funding_map = {}
+        if cfg.enable_cta_regime_gate and btc_dvol is None:
+            if daily_closes is None and market_snapshot and "btc_dvol" in market_snapshot:
+                # A missing level is also a replay result. Do not fetch a newer one.
+                supplied = as_float(market_snapshot["btc_dvol"])
+                btc_dvol = supplied if supplied > 0 else None
+            else:
+                btc_dvol = _resolve_tick_dvol(data_root, client=http_client if live else None, now_ms=ts_ms)
     finally:
         if own_client and http_client is not None:
             http_client.close()
 
     if market_snapshot is not None and not market_snapshot:
         market_snapshot.update(closes=closes_map, mids=live_marks, funding=live_funding_map)
+        if cfg.enable_cta_regime_gate or btc_dvol is not None:
+            market_snapshot["btc_dvol"] = btc_dvol
     xs_exposures = None
     xs_marks = None
     if risk_policy or market_snapshot is not None:
@@ -419,6 +458,7 @@ def _load_tick_market(
         closes_map=closes_map,
         live_marks=live_marks,
         live_funding_map=live_funding_map,
+        btc_dvol=btc_dvol,
         xs_exposures=xs_exposures,
         xs_marks=xs_marks,
     )

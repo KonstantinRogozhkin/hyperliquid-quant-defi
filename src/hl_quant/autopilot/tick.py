@@ -131,17 +131,18 @@ def _run_autopilot_tick_locked(
     offline_closes = daily_closes is not None
     market = _load_tick_market(
         client,
-        cfg,
-        data_root,
-        info_url,
-        daily_closes,
-        market_snapshot,
-        obs_utc,
-        ts_ms,
-        state,
-        risk_policy,
-        watch_marks,
-        sleeves,
+        cfg=cfg,
+        data_root=data_root,
+        info_url=info_url,
+        daily_closes=daily_closes,
+        market_snapshot=market_snapshot,
+        obs_utc=obs_utc,
+        ts_ms=ts_ms,
+        state=state,
+        risk_policy=risk_policy,
+        watch_marks=watch_marks,
+        sleeves=sleeves,
+        btc_dvol=btc_dvol,
     )
     prev_ms = as_int(state.get("last_tick_ms"), 0)
     prior_deferred_hours = max(0.0, as_float(state.get("nav_guard_deferred_hours")))
@@ -180,7 +181,7 @@ def _run_autopilot_tick_locked(
         cb_halt_reason=cb_halt_reason,
     )
 
-    cta = _mark_cta(market, ctx, offline_closes, watch_marks, btc_dvol)
+    cta = _mark_cta(market, ctx, offline_closes, watch_marks)
     model = _model_targets(market, ctx, cta, enable_dynamic_idle_floor_release, enable_cusum_alpha_brake)
     book = _mark_portfolio(market, ctx, cta, model)
     holdings = _measure_holdings(ctx, cta, model, book)
