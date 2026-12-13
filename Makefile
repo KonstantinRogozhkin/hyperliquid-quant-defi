@@ -1,4 +1,4 @@
-.PHONY: lint typecheck test test-invariants test-v2 check-api-types api frontend-dev frontend-test frontend-build docker-up dashboard scan-hip3 scan-spot-perp run-autopilot scan-boros scan-evm bench-mm
+.PHONY: lint typecheck test check-portfolio test-invariants test-v2 check-api-types api frontend-dev frontend-test frontend-build docker-up dashboard scan-hip3 scan-spot-perp run-autopilot scan-boros scan-evm bench-mm
 
 PYTHON := .venv/bin/python
 PYTEST := .venv/bin/pytest
@@ -14,6 +14,9 @@ typecheck:
 
 test:
 	$(PYTEST) -q
+
+check-portfolio:
+	HL_DISABLE_DOTENV=1 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 $(PYTEST) -n 0 -q -s -p no:cacheprovider tests/invariants/portfolio_replay.py tests/test_autopilot_recovery.py tests/test_paper_ledger_recovery.py
 
 test-invariants:
 	$(PYTEST) -q tests/invariants

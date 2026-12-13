@@ -1,0 +1,348 @@
+[
+  {
+    "account": {
+      "equity_usd": 49978.9154,
+      "margin_locked_usd": 24757.27,
+      "rebalance_turnover_usd": 74271.82,
+      "tick_costs_usd": 21.0846,
+      "tick_funding_usd": 0.0,
+      "tick_net_pnl_usd": -21.0846,
+      "tick_price_pnl_usd": 0.0,
+      "tick_reserve_yield_usd": 0.0
+    },
+    "actions": {
+      "OPEN": 14
+    },
+    "fund_nav": 249990.18,
+    "positions": {
+      "APT": 3960.72,
+      "ARB": 3668.5,
+      "AVAX": 5950.6,
+      "BTC": -4359.26,
+      "DOGE": -5972.41,
+      "ETH": 5952.51,
+      "INJ": 5953.5,
+      "LINK": 5957.02,
+      "NEAR": 5693.04,
+      "OP": -6000.0,
+      "SEI": -5977.13,
+      "SOL": -2886.51,
+      "SUI": -5972.09,
+      "TIA": -5968.52
+    }
+  },
+  {
+    "account": {
+      "equity_usd": 49942.3579,
+      "margin_locked_usd": 24790.59,
+      "rebalance_turnover_usd": 0.0,
+      "tick_costs_usd": 0.0,
+      "tick_funding_usd": 5.8672,
+      "tick_net_pnl_usd": -36.5575,
+      "tick_price_pnl_usd": -42.695,
+      "tick_reserve_yield_usd": 0.270286
+    },
+    "actions": {},
+    "fund_nav": 249976.4,
+    "positions": {
+      "APT": 3988.81,
+      "ARB": 3683.88,
+      "AVAX": 5972.18,
+      "BTC": -4370.96,
+      "DOGE": -5988.67,
+      "ETH": 5925.42,
+      "INJ": 5936.83,
+      "LINK": 5983.24,
+      "NEAR": 5674.17,
+      "OP": -6028.79,
+      "SEI": -5935.47,
+      "SOL": -2885.04,
+      "SUI": -6010.11,
+      "TIA": -5988.19
+    }
+  },
+  {
+    "account": {
+      "equity_usd": 49919.6235,
+      "margin_locked_usd": 24821.75,
+      "rebalance_turnover_usd": 0.0,
+      "tick_costs_usd": 0.0,
+      "tick_funding_usd": 5.8638,
+      "tick_net_pnl_usd": -22.7344,
+      "tick_price_pnl_usd": -28.8677,
+      "tick_reserve_yield_usd": 0.269477
+    },
+    "actions": {},
+    "fund_nav": 249968.32,
+    "positions": {
+      "APT": 4011.56,
+      "ARB": 3700.94,
+      "AVAX": 5991.98,
+      "BTC": -4381.76,
+      "DOGE": -6004.49,
+      "ETH": 5897.99,
+      "INJ": 5909.63,
+      "LINK": 6010.88,
+      "NEAR": 5673.86,
+      "OP": -6057.72,
+      "SEI": -5898.18,
+      "SOL": -2885.04,
+      "SUI": -6047.61,
+      "TIA": -5993.6
+    }
+  },
+  {
+    "account": {
+      "equity_usd": 49910.2158,
+      "margin_locked_usd": 24887.94,
+      "rebalance_turnover_usd": 3073.49,
+      "tick_costs_usd": 0.8425,
+      "tick_funding_usd": 5.8649,
+      "tick_net_pnl_usd": -9.4077,
+      "tick_price_pnl_usd": -14.6989,
+      "tick_reserve_yield_usd": 0.268849
+    },
+    "actions": {
+      "PARTIAL_CLOSE": 1,
+      "REBALANCE": 1
+    },
+    "fund_nav": 249965.7,
+    "positions": {
+      "APT": 4027.53,
+      "ARB": 3719.23,
+      "AVAX": 6009.33,
+      "BTC": -5981.45,
+      "DOGE": -6019.42,
+      "ETH": 5870.52,
+      "INJ": 5876.32,
+      "LINK": 6038.84,
+      "NEAR": 5693.64,
+      "OP": -6085.87,
+      "SEI": -5870.89,
+      "SOL": -1403.08,
+      "SUI": -6082.41,
+      "TIA": -5985.28
+    }
+  },
+  {
+    "account": {
+      "equity_usd": 49912.9077,
+      "margin_locked_usd": 24919.48,
+      "rebalance_turnover_usd": 0.0,
+      "tick_costs_usd": 0.0,
+      "tick_funding_usd": 5.8809,
+      "tick_net_pnl_usd": 2.6919,
+      "tick_price_pnl_usd": -3.4569,
+      "tick_reserve_yield_usd": 0.267955
+    },
+    "actions": {},
+    "fund_nav": 249968.09,
+    "positions": {
+      "APT": 4035.76,
+      "ARB": 3738.23,
+      "AVAX": 6023.65,
+      "BTC": -5992.45,
+      "DOGE": -6033.02,
+      "ETH": 5843.33,
+      "INJ": 5841.79,
+      "LINK": 6065.89,
+      "NEAR": 5732.35,
+      "OP": -6112.27,
+      "SEI": -5857.8,
+      "SOL": -1404.43,
+      "SUI": -6112.45,
+      "TIA": -5965.03
+    }
+  },
+  {
+    "account": {
+      "equity_usd": 49924.6322,
+      "margin_locked_usd": 23867.43,
+      "rebalance_turnover_usd": 7391.19,
+      "tick_costs_usd": 1.934,
+      "tick_funding_usd": 5.9013,
+      "tick_net_pnl_usd": 11.7245,
+      "tick_price_pnl_usd": 7.4896,
+      "tick_reserve_yield_usd": 0.267611
+    },
+    "actions": {
+      "CLOSE": 2,
+      "PARTIAL_CLOSE": 1,
+      "REBALANCE": 2
+    },
+    "fund_nav": 249974.15,
+    "positions": {
+      "APT": 5945.41,
+      "AVAX": 6034.44,
+      "BTC": -6001.06,
+      "DOGE": -6044.84,
+      "ETH": 5816.73,
+      "INJ": 5810.76,
+      "LINK": 6090.77,
+      "NEAR": 5946.76,
+      "OP": -6136.01,
+      "SEI": -5861.31,
+      "SUI": -5978.52,
+      "TIA": -5935.68
+    }
+  },
+  {
+    "account": {
+      "equity_usd": 49926.2068,
+      "margin_locked_usd": 24704.25,
+      "rebalance_turnover_usd": 2441.28,
+      "tick_costs_usd": 0.67,
+      "tick_funding_usd": 5.6309,
+      "tick_net_pnl_usd": 1.5746,
+      "tick_price_pnl_usd": -3.6665,
+      "tick_reserve_yield_usd": 0.280257
+    },
+    "actions": {
+      "OPEN": 2
+    },
+    "fund_nav": 249976.07,
+    "positions": {
+      "APT": 5934.24,
+      "ARB": -1247.09,
+      "AVAX": 6041.35,
+      "BTC": -6007.03,
+      "DOGE": -6054.48,
+      "ETH": 5791.06,
+      "INJ": 5787.29,
+      "LINK": 6112.25,
+      "NEAR": 6011.42,
+      "OP": -6156.28,
+      "SEI": -5881.72,
+      "SOL": 1194.19,
+      "SUI": -5993.57,
+      "TIA": -5900.77
+    }
+  },
+  {
+    "account": {
+      "equity_usd": 49924.1801,
+      "margin_locked_usd": 24582.34,
+      "rebalance_turnover_usd": 432.7,
+      "tick_costs_usd": 0.1082,
+      "tick_funding_usd": 5.4492,
+      "tick_net_pnl_usd": -2.0267,
+      "tick_price_pnl_usd": -7.6381,
+      "tick_reserve_yield_usd": 0.270321
+    },
+    "actions": {
+      "PARTIAL_CLOSE": 1
+    },
+    "fund_nav": 249976.56,
+    "positions": {
+      "APT": 5912.95,
+      "ARB": -1252.98,
+      "AVAX": 6044.15,
+      "BTC": -5577.48,
+      "DOGE": -6061.57,
+      "ETH": 5766.68,
+      "INJ": 5774.36,
+      "LINK": 6129.2,
+      "NEAR": 6077.42,
+      "OP": -6172.33,
+      "SEI": -5917.2,
+      "SOL": 1196.72,
+      "SUI": -5999.88,
+      "TIA": -5864.11
+    }
+  },
+  {
+    "account": {
+      "equity_usd": 49917.2116,
+      "margin_locked_usd": 25809.3,
+      "rebalance_turnover_usd": 3631.72,
+      "tick_costs_usd": 0.9929,
+      "tick_funding_usd": 5.4422,
+      "tick_net_pnl_usd": -6.9685,
+      "tick_price_pnl_usd": -11.6895,
+      "tick_reserve_yield_usd": 0.271748
+    },
+    "actions": {
+      "REBALANCE": 2
+    },
+    "fund_nav": 249975.05,
+    "positions": {
+      "APT": 5883.59,
+      "ARB": -3190.67,
+      "AVAX": 6042.75,
+      "BTC": -5577.7,
+      "DOGE": -6065.83,
+      "ETH": 5743.95,
+      "INJ": 5773.58,
+      "LINK": 6140.66,
+      "NEAR": 6136.06,
+      "OP": -6183.58,
+      "SEI": -5963.93,
+      "SOL": 2899.06,
+      "SUI": -5997.11,
+      "TIA": -5829.43
+    }
+  },
+  {
+    "account": {
+      "equity_usd": 49900.7368,
+      "margin_locked_usd": 25820.79,
+      "rebalance_turnover_usd": 0.0,
+      "tick_costs_usd": 0.0,
+      "tick_funding_usd": 5.1713,
+      "tick_net_pnl_usd": -16.4748,
+      "tick_price_pnl_usd": -21.9031,
+      "tick_reserve_yield_usd": 0.257075
+    },
+    "actions": {},
+    "fund_nav": 249969.73,
+    "positions": {
+      "APT": 5848.72,
+      "ARB": -3202.72,
+      "AVAX": 6037.23,
+      "BTC": -5575.2,
+      "DOGE": -6067.01,
+      "ETH": 5723.22,
+      "INJ": 5785.05,
+      "LINK": 6145.88,
+      "NEAR": 6179.1,
+      "OP": -6189.59,
+      "SEI": -6016.46,
+      "SOL": 2906.75,
+      "SUI": -5985.46,
+      "TIA": -5799.99
+    }
+  },
+  {
+    "account": {
+      "equity_usd": 49874.3864,
+      "margin_locked_usd": 24770.21,
+      "rebalance_turnover_usd": 9914.92,
+      "tick_costs_usd": 2.696,
+      "tick_funding_usd": 5.2105,
+      "tick_net_pnl_usd": -26.3504,
+      "tick_price_pnl_usd": -29.1217,
+      "tick_reserve_yield_usd": 0.256752
+    },
+    "actions": {
+      "PARTIAL_CLOSE": 4,
+      "REBALANCE": 2
+    },
+    "fund_nav": 249960.44,
+    "positions": {
+      "APT": 5811.18,
+      "ARB": -5307.02,
+      "AVAX": 6027.8,
+      "BTC": -3964.3,
+      "DOGE": -4195.49,
+      "ETH": 2852.43,
+      "INJ": 5807.35,
+      "LINK": 6144.41,
+      "NEAR": 6200.03,
+      "OP": -5985.25,
+      "SEI": -6068.25,
+      "SOL": 4203.08,
+      "SUI": -5965.73,
+      "TIA": -5778.31
+    }
+  }
+]

@@ -124,6 +124,7 @@ jobs:
         run: |
           .venv/bin/ruff check src scripts tests
           .venv/bin/pyright
+          make check-portfolio
           .venv/bin/pytest -q --tb=short -p no:cacheprovider
 
       - name: PR Docker build & Compose smoke test
