@@ -26,7 +26,7 @@ from typing import Any
 
 import httpx as httpx
 
-from hl_quant.common.io import read_json_safe
+from hl_quant.apps.xsec.market import funding_fetch_requirements
 
 from hl_quant.alpha.xsec.config import DEFAULT_XS_BLACKLISTED_COINS as DEFAULT_XS_BLACKLISTED_COINS
 from hl_quant.alpha.xsec.config import DEFAULT_XSEC_CACHE_FRESH_TTL_MS as DEFAULT_XSEC_CACHE_FRESH_TTL_MS
@@ -133,17 +133,7 @@ def plan_xsec_alpha_tick_intents(
         }
 
     if live_ctxs is None or candles_by_coin is None:
-        pending_books = [state.get("pending_funding") or {}]
-        if cfg.use_promoted_alpha_pool:
-            tracker = read_json_safe(state_dir / "model_tracker.json") or {}
-            pending_books.extend(model.get("pending_funding") or {} for model in (tracker.get("models") or {}).values())
-        retries: dict[str, int] = {}
-        for book in pending_books:
-            for coin, unpaid in book.items():
-                if unpaid:
-                    oldest = min(int(row["hour"]) for row in unpaid) * MS_PER_HOUR
-                    retries[coin] = min(retries.get(coin, ts_ms), oldest - 300_000)
-        open_pos_coins = sorted(set(state.get("positions") or {}) | set(retries))
+        open_pos_coins, retries = funding_fetch_requirements(state, state_dir, cfg)
         req_lookback_h = 192
         if cfg.us_session_weight > 0.0:
             req_lookback_h = max(req_lookback_h, int(cfg.us_session_lookback_hours) + 48)

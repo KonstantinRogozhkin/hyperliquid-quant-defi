@@ -308,3 +308,64 @@ def test_apply_xsec_alpha_fills_prefers_fresh_betas_over_stale_sig_betas(tmp_pat
     assert positions["ETH"]["btc_beta"] == pytest.approx(1.37)
     assert positions["SOL"]["btc_beta"] == pytest.approx(1.64)
 
+
+
+def test_shared_fetch_retries_oldest_late_hour_after_close_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    h = 3_600_000
+    ts = 500000*h + 300_000
+    ctxs, candles, rates = _make_synthetic_market(ts, n_hours=800)
+    root = tmp_path / "paper"
+    paths = [root / spec[1] / "state.json" for spec in xsmc.XS_SLEEVE_SPECS[:2]]
+    for path, delay, notional in zip(paths, [6, 12], [200, -100], strict=True):
+        path.parent.mkdir(parents=True)
+        item = {"hour": ts//h-delay, "notional": notional, "opened_ms": ts-15*h, "estimate": 0.1}
+        path.write_text(json.dumps({"positions": {}, "pending_funding": {"CLOSED": [item]}}))
+
+    calls = []
+
+    def fake_fetch(*args: Any, **kwargs: Any):
+        calls.append(kwargs)
+        rows = [{"time": (ts//h-delay)*h, "fundingRate": 0.01} for delay in (6, 12)]
+        return ctxs, candles, {**rates, "CLOSED": rows}
+
+    monkeypatch.setattr(xsec, "fetch_xsec_live_inputs", fake_fetch)
+    for i in (0, 1):
+        xsmc.run_xs_meta_combiner_tick(data_root=root, now_ms=ts+i*h, btc_dvol_snap={"ok": False}, exit_only=True)
+        assert len(calls) == i + 1
+        for path, expected in zip(paths, [-2.0, 1.0], strict=True):
+            state = json.loads(path.read_text())
+            assert state["cum_late_closed_funding_usd"] == expected
+            assert not state["pending_funding"]
+    assert calls[0]["funding_retry_ms"] == {"CLOSED": (ts//h-12)*h-300_000}
+    assert "CLOSED" in calls[0]["extra_coins"]
+    assert "CLOSED" not in calls[1]["funding_retry_ms"]
+
+
+def test_delisted_pending_model_fetches_only_history_without_reentering_universe(tmp_path: Path):
+    import httpx
+    from hl_quant.apps.xsec.market import funding_fetch_requirements
+
+    now = 500000 * 3_600_000
+    model = {"pending_funding": {"OLD": [{"hour": 499994}]}}
+    (tmp_path / "model_tracker.json").write_text(json.dumps({"models": {"m": model}}))
+    cfg = xsec.XSecAlphaConfig(use_promoted_alpha_pool=True)
+    coins, starts = funding_fetch_requirements({}, tmp_path, cfg)
+    assert coins == ["OLD"]
+    calls = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        calls.append(body)
+        if body["type"] == "metaAndAssetCtxs":
+            return httpx.Response(200, json=[{"universe": [{"name": "TINY"}, {"name": "OLD", "isDelisted": True}]},
+                                             [{"markPx": "1"}, {"markPx": "2"}]])
+        return httpx.Response(200, json=[{"time": 499994 * 3_600_000, "fundingRate": "0.003"}])
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        ctxs, candles, history = xsec.fetch_xsec_live_inputs(
+            client, now_ms=now, cfg=cfg, extra_coins=coins, funding_retry_ms=starts,
+        )
+    assert [r["type"] for r in calls] == ["metaAndAssetCtxs", "fundingHistory"]
+    assert calls[1]["coin"] == "OLD"
+    assert "OLD" not in ctxs and "OLD" not in candles
+    assert history["OLD"][0]["fundingRate"] == "0.003"
