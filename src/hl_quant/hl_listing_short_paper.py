@@ -1100,12 +1100,31 @@ def run_listing_short_paper_tick(
     # Accrue Tier-0 lending yield on previously swept idle cash when enabled.
     idle_accrual: dict[str, Any] | None = None
     tick_idle_yield_usd = 0.0
-    if cfg.enable_idle_cash_sweep:
+    if cfg.enable_idle_cash_sweep or "swept_treasury_usd" in st:
+        from hl_quant.autopilot.reserve_guard import reserve_guard
         from hl_quant.hl_payback import (
+            resolve_live_reserve_benchmark_apr,
             accrue_idle_cash_reserve_yield,
             apply_idle_cash_reserve_sweep_to_state,
         )
 
+        # Fixed rates are for deterministic simulations. Scheduled runs require
+        # fresh protocol and peg observations and never earn a default rate.
+        rate = cfg.idle_cash_lending_apr_pct
+        if not cfg.enable_idle_cash_sweep:
+            rate, reason = 0.0, "disabled"
+        elif rate is None:
+            guard = reserve_guard(state_dir.parent, ts)
+            reason = guard.reason
+            rate = 0.0 if guard.blocked else resolve_live_reserve_benchmark_apr(
+                state_dir.parent, default_tier0_apr_pct=0.0
+            )[0]
+            if not guard.blocked and not rate > 0.0:
+                reason = "rate_unavailable"
+        else:
+            reason = "fixed_rate"
+        st["reserve_guard_reason"] = reason
+        st["reserve_sweep_enabled"] = rate > 0.0
         prev_equity = _f(st.get("equity_usd"), start_cap)
         gross_open_before = sum(p.size * _valuation_mark(c, p) + p.btc_size * btc_px for c, p in positions.items())
         locked_before = min(max(0.0, prev_equity), gross_open_before / 3.0)
@@ -1114,15 +1133,22 @@ def run_listing_short_paper_tick(
             now_ms=ts,
             locked_capital_usd=locked_before,
             equity_usd=prev_equity,
-            reserve_apr_pct=cfg.idle_cash_lending_apr_pct,
+            reserve_apr_pct=rate,
             data_root=state_dir.parent,
             has_open_positions=bool(positions),
             margin_buffer_share=cfg.margin_buffer_share,
             dt_cap_hours=24.0,
             prev_tick_ms=prev_tick_ms,
-            enabled=True,
+            enabled=rate > 0.0,
         )
-        tick_idle_yield_usd = float(idle_accrual["tick_reserve_yield_usd"])
+        # A fresh deposit or resumption after a guard must not earn retroactive yield.
+        last_sweep_ms = int(idle_accrual["last_idle_accrual_ms"])
+        if (
+            idle_accrual["prev_swept_usd"] > 0
+            and last_sweep_ms > 0
+            and (cfg.idle_cash_lending_apr_pct is not None or ts - last_sweep_ms <= 2 * 3_600_000)
+        ):
+            tick_idle_yield_usd = float(idle_accrual["tick_reserve_yield_usd"])
 
     def _equity() -> tuple[float, float]:
         unreal = sum(position_mtm(p, _valuation_mark(c, p), btc_px) for c, p in positions.items())
@@ -1279,10 +1305,11 @@ def run_listing_short_paper_tick(
             pos.timeline_snapshots = list(tl_tick_pos.get("timeline_snapshots") or [])
 
     equity, unreal = _equity()
-    if cfg.enable_idle_cash_sweep and idle_accrual is not None:
+    if idle_accrual is not None:
         # Lock conservative ~33% margin (3x perp) on open gross notional; sweep remaining idle USDC to Tier-0.
         gross_open_now = sum(p.size * _valuation_mark(c, p) + p.btc_size * btc_px for c, p in positions.items())
         locked_margin_usd = min(max(0.0, equity), gross_open_now / 3.0)
+        st["margin_locked_usd"] = round(locked_margin_usd, 4)
         apply_idle_cash_reserve_sweep_to_state(
             st,
             now_ms=ts,
@@ -1296,7 +1323,7 @@ def run_listing_short_paper_tick(
             prev_last_idle_ms=int(idle_accrual["last_idle_accrual_ms"]),
             signal_triggered=(opened_this_tick > 0),
             nav_guard_triggered=False,
-            enabled=True,
+            enabled=st["reserve_sweep_enabled"],
         )
     hwm = max(hwm, equity)
     cur_dd = (hwm - equity) / hwm * 100.0 if hwm > 0 else 0.0

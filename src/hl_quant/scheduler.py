@@ -1122,7 +1122,7 @@ def build_job_specs() -> list[JobSpec]:
             *_env_toggle(
                 "HL_LISTING_SHORT_INTRAHOUR_HIGH_STOP", True, "--use-intrahour-high-stop", "--no-intrahour-high-stop"
             ),
-            *_env_toggle("HL_LISTING_SHORT_IDLE_SWEEP", False, "--enable-idle-cash-sweep"),
+            *_env_toggle("HL_LISTING_SHORT_IDLE_SWEEP", True, "--enable-idle-cash-sweep"),
         ]
 
     def _promoted_alpha_pool_paper_cmd(root: Path, data_dir: Path, _tg: bool) -> list[str]:

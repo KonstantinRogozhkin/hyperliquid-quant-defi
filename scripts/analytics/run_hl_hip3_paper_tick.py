@@ -169,6 +169,7 @@ def main(
             client,
             state_dir=state_dir,
             cfg=cfg,
+            net_entry_guard=True,
             frontier_summary_path=frontier_summary,
             exit_only=exit_only,
         )

@@ -1676,6 +1676,7 @@ def evaluate_system_invariants(
     # Active sleeves unswept 0%-yield cash share < 20%
     tot_sleeve_eq = 0.0
     tot_unswept_usd = 0.0
+    protected_cash_usd = 0.0
     unswept_sleeves: list[dict[str, Any]] = []
     for sid, folder in _ALL_PAPER_SLEEVE_FOLDERS:
         st = ov[sid] if isinstance(ov.get(sid), dict) else (read_json_safe(data_root / folder / "state.json") or {})
@@ -1701,16 +1702,20 @@ def evaluate_system_invariants(
                 if isinstance(p, dict)
             )
         ci = extract_sleeve_cash_and_sweep(st, eq=eq_s, locked=locked, tier0_apr=tier0_apr)
-        unswept = float(ci["uninvested_cash_usd"])
+        residual = float(ci["uninvested_cash_usd"])
+        protected = min(residual, max(0.0, _f(st.get("margin_buffer_usd"))))
+        protected_cash_usd += protected
+        unswept = residual - protected
+        unswept_pct = unswept / eq_s * 100.0
         tot_sleeve_eq += eq_s
         tot_unswept_usd += unswept
-        if float(ci["uninvested_cash_pct"]) >= 20.0:
+        if unswept_pct >= 20.0:
             unswept_sleeves.append(
                 {
                     "strategy_id": sid,
                     "uninvested_cash_usd": unswept,
-                    "uninvested_cash_pct": float(ci["uninvested_cash_pct"]),
-                    "foregone_daily_usd": float(ci["foregone_tier0_yield_usd_per_day"]),
+                    "uninvested_cash_pct": round(unswept_pct, 4),
+                    "foregone_daily_usd": round(unswept * tier0_apr / 36_500, 4),
                 }
             )
     agg_unswept_pct = round((tot_unswept_usd / tot_sleeve_eq) * 100.0, 2) if tot_sleeve_eq > 0.0 else 0.0
@@ -1732,6 +1737,9 @@ def evaluate_system_invariants(
             metric_value=agg_unswept_pct,
             threshold=20.0,
             evidence={
+                **({"protected_margin_buffer_usd": round(protected_cash_usd, 2),
+                    "gross_unswept_cash_usd": round(tot_unswept_usd + protected_cash_usd, 2)}
+                    if protected_cash_usd else {}),
                 "total_unswept_cash_usd": round(tot_unswept_usd, 2),
                 "total_unswept_cash_pct": agg_unswept_pct,
                 "foregone_daily_usd": foregone_day,

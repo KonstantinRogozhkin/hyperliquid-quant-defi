@@ -128,6 +128,7 @@ def main(
     res = bp.run_boros_paper_tick(
         state_dir=state_dir,
         cfg=cfg,
+        net_entry_guard=True,
         snapshot_path=snapshot_path,
         exit_only=exit_only,
     )

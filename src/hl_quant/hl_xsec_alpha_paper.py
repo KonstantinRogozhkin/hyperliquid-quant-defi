@@ -263,6 +263,8 @@ def plan_xsec_alpha_tick_intents(
         "build_sha": build_sha,
         "cfg_hash": cfg_hash,
         "stopped_coins": stops.stopped_coins,
+        "stop_forward_funding": {item["coin"]: fund_hist.get(item["coin"], [])
+                                 for item in state.get("stop_forward_pending") or []},
         "soft_trimmed_coins": stops.soft_trimmed_coins,
         "stop_neutrality_trimmed_coins": sorted(stops.stop_neutrality_trimmed_coins),
         "btc_px_now": valuation.btc_px_now,

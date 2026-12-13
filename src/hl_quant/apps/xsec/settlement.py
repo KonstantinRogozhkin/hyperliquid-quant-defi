@@ -8,6 +8,7 @@ from hl_quant.alpha.xsec.config import XSecAlphaConfig, _fmt_iso_utc
 from hl_quant.apps.xsec.fills import ExecutionBatch, execute_targets
 from hl_quant.apps.xsec.factor_limits import record_fill_exposures
 from hl_quant.apps.xsec.state import build_summary
+from hl_quant.apps.xsec.stop_validation import record_stop_forward
 from hl_quant.common.num import as_float
 from hl_quant.hl_payback import apply_idle_cash_reserve_sweep_to_state
 from hl_quant.hl_telemetry_diagnostics import stamp_strategy_tick_artifacts
@@ -86,12 +87,17 @@ def apply_xsec_alpha_fills(
         build_sha=build_sha,
         cfg_hash=cfg_hash,
     )
+    stale = state.get("last_stale_loser_stops") or {}
+    stopped = {coin: dict(positions[coin]) for coin in stale.get("coins", {})
+               if stale.get("ts_ms") == ts_ms and coin in positions and coin in stopped_coins}
     tick_costs, rebal_turnover_usd = execute_targets(
         tick_costs=tick_costs,
         rebal_turnover_usd=rebal_turnover_usd,
         fee_override_by_coin=fee_override_by_coin,
         batch=batch,
     )
+
+    record_stop_forward(batch, stopped, plan.get("stop_forward_funding") or {}, guarded=nav_guard_triggered)
 
     # 5. Finalize equity, margin/sweep state, drawdown, and persist atomically
     tick_net_pnl = TickPnl(funding=tick_funding_pnl, mark=tick_price_pnl, reserve_yield=tick_idle_yield_usd).net(
