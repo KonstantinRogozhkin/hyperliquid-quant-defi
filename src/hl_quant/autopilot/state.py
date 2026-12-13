@@ -14,6 +14,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from hl_quant.autopilot.tick_history import _numeric_column
 from hl_quant.log_safety import safe_exc_summary
 from hl_quant.common.io import write_json_atomic
 from hl_quant.common.state_io import read_state
@@ -274,7 +275,7 @@ def _heal_legacy_single_period_perf_fee(
             ticks_df = pd.read_parquet(ticks_path)
             ts_col = next((c for c in ("tick_ms", "ts_ms") if c in ticks_df.columns), None)
             if ts_col is not None:
-                for raw_t in pd.to_numeric(ticks_df[ts_col], errors="coerce").dropna().tolist():
+                for raw_t in _numeric_column(ticks_df, ts_col).dropna().tolist():
                     if int(raw_t) > 0:
                         distinct_periods.add(_fee_period_key(int(raw_t), cryst_mode))
         except Exception:
@@ -324,12 +325,12 @@ def _heal_legacy_single_period_perf_fee(
     if ticks_df is not None and not ticks_df.empty and legacy_fee > 0.0 and "net_equity_usd" in ticks_df.columns:
         try:
             fixed_df = ticks_df.copy()
-            net_series = pd.to_numeric(fixed_df["net_equity_usd"], errors="coerce")
+            net_series = _numeric_column(fixed_df, "net_equity_usd")
             eq_col_name = "equity_usd" if "equity_usd" in fixed_df.columns else ("gross_equity_usd" if "gross_equity_usd" in fixed_df.columns else None)
-            eq_series = pd.to_numeric(fixed_df[eq_col_name], errors="coerce") if eq_col_name else net_series
+            eq_series = _numeric_column(fixed_df, eq_col_name) if eq_col_name else net_series
             perf_rate = max(0.0, float(cfg.perf_fee_pct) / 100.0)
             if "perf_fee_usd" in fixed_df.columns:
-                cum_deducted = pd.to_numeric(fixed_df["perf_fee_usd"], errors="coerce").fillna(0.0).clip(lower=0.0).cumsum()
+                cum_deducted = _numeric_column(fixed_df, "perf_fee_usd").fillna(0.0).clip(lower=0.0).cumsum()
                 fixed_df["perf_fee_usd"] = 0.0
             else:
                 fee_gap = (eq_series - net_series).clip(lower=0.0).fillna(0.0)

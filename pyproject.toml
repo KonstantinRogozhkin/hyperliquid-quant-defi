@@ -53,6 +53,9 @@ filterwarnings = [
 [tool.pyright]
 include = [
   "src/hl_quant/alpha/carry",
+  "src/hl_quant/alpha/cta",
+  "src/hl_quant/autopilot",
+  "src/hl_quant/hl_autopilot.py",
   "src/hl_quant/common",
   "src/hl_quant/domain",
   "src/hl_quant/portfolio",

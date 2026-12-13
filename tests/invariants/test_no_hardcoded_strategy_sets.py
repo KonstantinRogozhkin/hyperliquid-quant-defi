@@ -26,7 +26,6 @@ _BASELINE: dict[str, int] = {
     "autopilot/caps.py": 1,
     "autopilot/config.py": 5,
     "autopilot/sleeve_metrics.py": 3,
-    "autopilot/tick.py": 4,
     "autopilot/weights.py": 9,
     "diagnostics/doctor.py": 1,
     "diagnostics/standards.py": 1,

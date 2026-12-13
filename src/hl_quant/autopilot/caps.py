@@ -7,6 +7,7 @@ from __future__ import annotations
 import math
 from typing import Any
 
+from hl_quant.common.io import dict_or_empty
 from hl_quant.portfolio.projection import (
     SLEEVE_RISK_CLUSTERS as SLEEVE_RISK_CLUSTERS,
     _enforce_xs_cluster_cap_on_weights as _enforce_xs_cluster_cap_on_weights,
@@ -94,7 +95,7 @@ def _extract_readiness_meta(s_info: dict[str, Any]) -> tuple[float | None, str, 
     """Extract (readiness_cap_weight, readiness_tier_lc, has_metadata) from sleeve snapshot."""
     if not isinstance(s_info, dict) or not s_info:
         return None, "", False
-    rd = s_info.get("readiness") if isinstance(s_info.get("readiness"), dict) else {}
+    rd = dict_or_empty(s_info.get("readiness"))
     rc: float | None = None
     if rd.get("recommended_cap_weight_pct") is not None:
         rc = max(0.0, as_float(rd.get("recommended_cap_weight_pct"), 0.0) / 100.0)
