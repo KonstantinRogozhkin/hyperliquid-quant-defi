@@ -71,6 +71,8 @@ class RebalanceBands:
     hours_since_last_rebal: float | None
     eff_jitter_h: float
     rebal_cooldown_ok: bool
+    effective_deadband_pct: float
+    effective_l1_deadband_pct: float
 
 
 def _rebalance_bands(
@@ -202,6 +204,8 @@ def _rebalance_bands(
         hours_since_last_rebal=hours_since_last_rebal,
         eff_jitter_h=eff_jitter_h,
         rebal_cooldown_ok=rebal_cooldown_ok,
+        effective_deadband_pct=eff_deadband_pct,
+        effective_l1_deadband_pct=eff_l1_deadband_pct,
     )
 
 

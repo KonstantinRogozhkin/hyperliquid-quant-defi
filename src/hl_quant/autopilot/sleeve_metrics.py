@@ -980,6 +980,9 @@ def collect_desk_sleeve_metrics(
         if epoch_eq is not None and epoch_eq > 0.0:
             out[s_name]["epoch_start_equity_usd"] = round(epoch_eq, 4)
         if isinstance(s_doc, dict):
+            cumulative_cost = as_float(s_doc.get("cum_costs_usd"), math.nan)
+            if math.isfinite(cumulative_cost) and cumulative_cost >= 0:
+                out[s_name]["reported_costs_usd"] = cumulative_cost
             s_eq_cur = max(as_float(out[s_name].get("equity_usd"), as_float(s_doc.get("equity_usd"), 0.0)), 0.0)
             s_swept_cur = _swept_usd(s_doc)
             if "swept_treasury_usd" not in out[s_name]:

@@ -51,6 +51,9 @@ class MarkedPortfolio:
     cta_reduce_only: bool
     cta_turnover_cost_ret: float
     target_weights: dict[str, float]
+    cta_turnover_usd: float
+    attributed_cost_usd: float
+    incomplete_fee_sleeves: tuple[str, ...]
 
 
 def _mark_portfolio(
@@ -73,6 +76,14 @@ def _mark_portfolio(
     cta_state = cta.cta_state
     alloc_usd: dict[str, float] = dict(state.get("sleeve_allocations_usd") or {})
     last_eq_map: dict[str, float] = dict(state.get("last_sleeve_equities") or {})
+    # Child fees are already in each equity return. Track their contribution for reporting only.
+    old_costs = dict_or_empty(state.get("last_sleeve_costs_usd"))
+    costs = {
+        name: value for name, info in sleeves.items()
+        if math.isfinite(value := as_float(info.get("reported_costs_usd"), math.nan)) and value >= 0
+    }
+    attributed_cost = 0.0
+    incomplete_fees: set[str] = set()
     raw_last_sources = state.get("last_sleeve_sources")
     last_sleeve_sources: dict[str, str] = (
         {str(k): str(v) for k, v in raw_last_sources.items() if str(v).strip()}
@@ -245,6 +256,12 @@ def _mark_portfolio(
                         )
                     )
                 )
+                prior_cost = as_float(old_costs.get(name), math.nan)
+                if source_changed or prev_s_eq <= 0.0 or name not in costs or not 0 <= prior_cost <= costs[name]:
+                    incomplete_fees.add(name)
+                else:
+                    # Use the same entering capital and denominator as this interval's P&L.
+                    attributed_cost += (costs[name] - prior_cost) * (cur_alloc + ov_prev_u) / prev_s_eq
                 if source_changed or prev_s_eq <= 0.0:
                     # Rebase equity baseline on ledger source migration (e.g. hl_mm_testnet -> hl_mm_paper_queue)
                     # so cross-portfolio equity differences are never booked as phantom returns.
@@ -270,6 +287,8 @@ def _mark_portfolio(
                 provisional_last_idle_yield[name] = cur_idle_y
                 if cur_src:
                     provisional_last_sources[name] = cur_src
+            elif name != "uninvested_cash":
+                incomplete_fees.add(name)
             pnl = cur_alloc * r
             if ov_eligible_step and ov_prev_u > 0.0:
                 # Invariant 2: Unfunded overlay earns PURE excess trading alpha (r - r_idle) ONLY,
@@ -433,7 +452,14 @@ def _mark_portfolio(
                 cta.cta_hist_dts.append(round(accrual_hours, 4))
                 sleeves["crisis_cta"]["returns"] = cta.cta_hist_rets[-500:]
                 sleeves["crisis_cta"]["returns_dt_hours"] = cta.cta_hist_dts[-500:]
+    if not nav_guard_triggered:
+        state["last_sleeve_costs_usd"] = costs
     return MarkedPortfolio(
+        cta_turnover_usd=0.0 if nav_guard_triggered else (
+            cta_entry_cost if is_initial else cta.cta_alloc_prev * cta_turnover_cost_ret
+        ),
+        attributed_cost_usd=0.0 if nav_guard_triggered else round(attributed_cost, 6),
+        incomplete_fee_sleeves=tuple(sorted(incomplete_fees)),
         alloc_usd=alloc_usd,
         last_eq_map=last_eq_map,
         last_sleeve_sources=last_sleeve_sources,

@@ -479,6 +479,16 @@ def _post_bootstrap_cost_usd(df: pd.DataFrame | None, cost_col: str, fallback_to
     return float(vals.iloc[1:].sum())
 
 
+def _observed_rotation(ticks: pd.DataFrame | None, daily_cost: float) -> float:
+    """One cumulative snapshot cannot distinguish opening costs from recurring turnover."""
+    if ticks is None or len(ticks) < 2:
+        return 0.0
+    ts_col = next((key for key in _TS_COL_CANDIDATES if key in ticks.columns), None)
+    if ts_col is None or pd.to_numeric(ticks[ts_col], errors="coerce").nunique() < 2:
+        return 0.0
+    return daily_cost
+
+
 def _sleeve_churn_cost_usd(
     df: pd.DataFrame | None,
     cost_col: str,
@@ -824,6 +834,7 @@ def _finalize_strategy_row(
         "raw_fees_recovered_pct": round(raw_recovered_pct, 1),
         "gross_carry_per_day_usd": round(gross_carry_per_day_usd, 2),
         "mgmt_fee_per_day_usd": round(mgmt_fee_per_day_usd, 2),
+        "ongoing_fee_burn_per_day_usd": round(ongoing_fee_burn_per_day_usd, 2),
         "net_carry_per_day_usd": round(net_carry_per_day_usd, 2),
         "net_carry_per_month_usd": round(net_carry_per_month_usd, 2),
         "current_net_apr_pct": round(current_net_apr_pct, 2),
@@ -1917,6 +1928,15 @@ def build_payback_payload(
         )
     sp_gross_daily = sp_pair_daily + sp_hlp_daily + sp_t0_daily
     sp_tag = _fmt_cap_tag(sp_start)
+    sp_churn_costs = _sleeve_churn_cost_usd(
+        sp_ticks_df,
+        "tick_costs_usd",
+        total_costs_usd=sp_costs,
+        open_entry_costs_usd=sp_open_entry_costs,
+        open_positions=sp_pos_list,
+    )
+    sp_daily_fees = sp_churn_costs / max(sp_days, 1.0)
+    sp_rotation = _observed_rotation(sp_ticks_df, sp_daily_fees)
     sp_row = _finalize_strategy_row(
         strategy_id="spot_perp_paper",
         label_en=f"Spot + Perp + HLP ({sp_tag})",
@@ -1930,6 +1950,7 @@ def build_payback_payload(
         earned_carry_usd=sp_fund + sp_hlp_yield + sp_col_yield + sp_idle_yield,
         basis_mtm_usd=sp_basis,
         gross_carry_per_day_usd=sp_gross_daily,
+        ongoing_fee_burn_per_day_usd=sp_rotation,
         mgmt_fee_per_day_usd=0.0,
         open_positions_count=len(sp_pos_list),
         active_notional_usd=sp_active_ntl,
@@ -2016,6 +2037,15 @@ def build_payback_payload(
         _sf((cd_state or {}).get("reserve_apr_pct"), _sf((cd_state or {}).get("treasury_lending_apr_pct"), 0.0)),
     )
     cd_res_daily = cd_swept * (cd_res_apr / 100.0) / 365.0
+    cd_churn_costs = _sleeve_churn_cost_usd(
+        cd_ticks_df,
+        "tick_costs_usd",
+        total_costs_usd=cd_costs,
+        open_entry_costs_usd=cd_open_entry_costs,
+        open_positions=cd_pos_list,
+    )
+    cd_daily_fees = cd_churn_costs / max(cd_days, 1.0)
+    cd_rotation = _observed_rotation(cd_ticks_df, cd_daily_fees)
     cd_row = _finalize_strategy_row(
         strategy_id="cross_dex_paper",
         label_en=f"Cross-DEX HL×Lighter×Ext ({cd_tag})",
@@ -2029,6 +2059,7 @@ def build_payback_payload(
         earned_carry_usd=cd_fund + cd_idle_yield,
         basis_mtm_usd=cd_basis,
         gross_carry_per_day_usd=cd_daily + cd_res_daily,
+        ongoing_fee_burn_per_day_usd=cd_rotation,
         mgmt_fee_per_day_usd=0.0,
         open_positions_count=len(cd_pos_list),
         active_notional_usd=cd_active_ntl,
@@ -2123,6 +2154,15 @@ def build_payback_payload(
         _sf((h3_state or {}).get("reserve_apr_pct"), _sf((h3_state or {}).get("treasury_lending_apr_pct"), 0.0)),
     )
     h3_res_daily = h3_swept * (h3_res_apr / 100.0) / 365.0
+    h3_churn_costs = _sleeve_churn_cost_usd(
+        h3_ticks_df,
+        "tick_costs_usd",
+        total_costs_usd=h3_costs,
+        open_entry_costs_usd=h3_open_entry_costs,
+        open_positions=h3_pos_list,
+    )
+    h3_daily_fees = h3_churn_costs / max(h3_days, 1.0)
+    h3_rotation = _observed_rotation(h3_ticks_df, h3_daily_fees)
     h3_row = _finalize_strategy_row(
         strategy_id="hip3_paper",
         label_en=f"HIP-3 Cross-Builder ({h3_tag})",
@@ -2136,6 +2176,7 @@ def build_payback_payload(
         earned_carry_usd=h3_fund + h3_idle_yield,
         basis_mtm_usd=h3_basis,
         gross_carry_per_day_usd=h3_daily + h3_res_daily,
+        ongoing_fee_burn_per_day_usd=h3_rotation,
         mgmt_fee_per_day_usd=0.0,
         open_positions_count=len(h3_pos_list),
         active_notional_usd=h3_active_ntl,
@@ -2240,6 +2281,7 @@ def build_payback_payload(
             open_positions=cx_pos_list,
         )
         cx_daily_fees = cx_churn_costs / max(cx_days, 1.0)
+        cx_rotation = _observed_rotation(cx_ticks_df, cx_daily_fees)
         cx_row = _finalize_strategy_row(
             strategy_id="cex_dex_paper",
             label_en=f"CEX×DEX HL×OKX/Bybit/Bin ({cx_tag})",
@@ -2253,6 +2295,7 @@ def build_payback_payload(
             earned_carry_usd=cx_fund + cx_idle_yield,
             basis_mtm_usd=cx_basis,
             gross_carry_per_day_usd=cx_daily + cx_res_daily,
+            ongoing_fee_burn_per_day_usd=cx_rotation,
             mgmt_fee_per_day_usd=0.0,
             open_positions_count=len(cx_pos_list),
             active_notional_usd=cx_active_ntl,
@@ -2349,6 +2392,7 @@ def build_payback_payload(
             open_positions=sa_pos_list,
         )
         sa_daily_fees = sa_churn_costs / max(sa_days, 1.0)
+        sa_rotation = _observed_rotation(sa_ticks_df, sa_daily_fees)
         sa_row = _finalize_strategy_row(
             strategy_id="stat_arb_paper",
             label_en=f"Stat-Arb Pairs ({sa_tag})",
@@ -2362,6 +2406,7 @@ def build_payback_payload(
             earned_carry_usd=sa_idle_yield + sa_funding,
             basis_mtm_usd=0.0,
             gross_carry_per_day_usd=sa_daily + sa_res_daily,
+            ongoing_fee_burn_per_day_usd=sa_rotation,
             mgmt_fee_per_day_usd=0.0,
             open_positions_count=len(sa_pos_list),
             active_notional_usd=sa_active_ntl,
@@ -2498,44 +2543,16 @@ def build_payback_payload(
     cd_total_daily = cd_daily + cd_res_daily
     h3_total_daily = h3_daily + h3_res_daily
     cx_total_daily = cx_daily + cx_res_daily
-    sp_churn_costs = _sleeve_churn_cost_usd(
-        sp_ticks_df,
-        "tick_costs_usd",
-        total_costs_usd=sp_costs,
-        open_entry_costs_usd=sp_open_entry_costs,
-        open_positions=sp_pos_list,
-    )
-    sp_daily_fees = sp_churn_costs / max(sp_days, 1.0)
-    cd_churn_costs = _sleeve_churn_cost_usd(
-        cd_ticks_df,
-        "tick_costs_usd",
-        total_costs_usd=cd_costs,
-        open_entry_costs_usd=cd_open_entry_costs,
-        open_positions=cd_pos_list,
-    )
-    cd_daily_fees = cd_churn_costs / max(cd_days, 1.0)
-    h3_churn_costs = _sleeve_churn_cost_usd(
-        h3_ticks_df,
-        "tick_costs_usd",
-        total_costs_usd=h3_costs,
-        open_entry_costs_usd=h3_open_entry_costs,
-        open_positions=h3_pos_list,
-    )
-    h3_daily_fees = h3_churn_costs / max(h3_days, 1.0)
-    # A single cumulative fee snapshot cannot distinguish cold-start costs from daily churn.
-    def observed_rotation(ticks: pd.DataFrame | None, daily_cost: float) -> float:
-        return daily_cost if ticks is not None and len(ticks) > 1 else 0.0
-
     sleeve_by_name = {
-        "spot_perp_paper": (sp_eq, sp_days, sp_gross_daily, sp_fund + sp_hlp_yield + sp_col_yield + sp_idle_yield, sp_costs, sp_open_entry_costs, sp_exit_cost, sp_active_ntl, sp_hlp_usd + sp_swept, len(sp_pos_list), observed_rotation(sp_ticks_df, sp_daily_fees)),
-        "cross_dex_paper": (cd_eq, cd_days, cd_total_daily, cd_fund + cd_idle_yield, cd_costs, cd_open_entry_costs, cd_exit_cost, cd_active_ntl, cd_swept, len(cd_pos_list), observed_rotation(cd_ticks_df, cd_daily_fees)),
-        "hip3_paper": (h3_eq, h3_days, h3_total_daily, h3_fund + h3_idle_yield, h3_costs, h3_open_entry_costs, h3_exit_cost, h3_active_ntl, h3_swept, len(h3_pos_list), observed_rotation(h3_ticks_df, h3_daily_fees)),
-        "metamodel_paper": (mm_eq, mm_days, mm_daily_carry, mm_fund, mm_costs, 0.0, mm_exit_cost, mm_active_ntl, 0.0, mm_open_cnt, observed_rotation(mm_ticks_df, mm_daily_fee_burn)),
+        "spot_perp_paper": (sp_eq, sp_days, sp_gross_daily, sp_fund + sp_hlp_yield + sp_col_yield + sp_idle_yield, sp_costs, sp_open_entry_costs, sp_exit_cost, sp_active_ntl, sp_hlp_usd + sp_swept, len(sp_pos_list), sp_rotation),
+        "cross_dex_paper": (cd_eq, cd_days, cd_total_daily, cd_fund + cd_idle_yield, cd_costs, cd_open_entry_costs, cd_exit_cost, cd_active_ntl, cd_swept, len(cd_pos_list), cd_rotation),
+        "hip3_paper": (h3_eq, h3_days, h3_total_daily, h3_fund + h3_idle_yield, h3_costs, h3_open_entry_costs, h3_exit_cost, h3_active_ntl, h3_swept, len(h3_pos_list), h3_rotation),
+        "metamodel_paper": (mm_eq, mm_days, mm_daily_carry, mm_fund, mm_costs, 0.0, mm_exit_cost, mm_active_ntl, 0.0, mm_open_cnt, _observed_rotation(mm_ticks_df, mm_daily_fee_burn)),
     }
     if cx_row is not None:
-        sleeve_by_name["cex_dex_paper"] = (cx_eq, cx_days, cx_total_daily, cx_fund + cx_idle_yield, cx_costs, cx_open_entry_costs, cx_exit_cost, cx_active_ntl, cx_swept, len(cx_pos_list), observed_rotation(cx_ticks_df, cx_daily_fees))
+        sleeve_by_name["cex_dex_paper"] = (cx_eq, cx_days, cx_total_daily, cx_fund + cx_idle_yield, cx_costs, cx_open_entry_costs, cx_exit_cost, cx_active_ntl, cx_swept, len(cx_pos_list), cx_rotation)
     if sa_row is not None:
-        sleeve_by_name["stat_arb_paper"] = (sa_eq, sa_days, sa_daily + sa_res_daily, sa_idle_yield + sa_funding, sa_costs, sa_open_entry_costs, sa_exit_cost, sa_active_ntl, sa_swept, len(sa_pos_list), observed_rotation(sa_ticks_df, sa_daily_fees))
+        sleeve_by_name["stat_arb_paper"] = (sa_eq, sa_days, sa_daily + sa_res_daily, sa_idle_yield + sa_funding, sa_costs, sa_open_entry_costs, sa_exit_cost, sa_active_ntl, sa_swept, len(sa_pos_list), sa_rotation)
 
     # Additional active paper sleeves (xsec_alpha, xs_funding_shock, micro_alpha, boros) for complete Autopilot payback tracking
     _extra_sleeve_specs = (
@@ -2611,7 +2628,7 @@ def build_payback_payload(
             _es_active_ntl,
             _es_swept,
             len(_es_pos_list),
-            observed_rotation(_es_ticks_df, _es_rotation),
+            _observed_rotation(_es_ticks_df, _es_rotation),
         )
     ap_cx_ratio = 0.0
     ap_rotation_daily = 0.0

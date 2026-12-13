@@ -86,6 +86,8 @@ class ActiveAnomalyModel(_FlexibleModel):
 
 
 class DeployEpochSegmentModel(_FlexibleModel):
+    fees_coverage_complete: bool | None = None
+    attributed_sleeve_fees_usd: float | None = None
     epoch_id: str | None = None
     build_sha: str | None = None
     config_hash: str | None = None
@@ -119,6 +121,9 @@ class DeployEpochsPortfolioSummaryModel(_FlexibleModel):
     current_epoch_net_pnl_usd: float | None = None
     prior_epochs_net_pnl_usd: float | None = None
     current_epoch_fees_usd: float | None = None
+    current_epoch_fee_coverage: str | None = None
+    current_epoch_sleeves_fees_usd: float | None = None
+    current_epoch_attributed_sleeve_fees_usd: float | None = None
     prior_epochs_fees_usd: float | None = None
     current_epoch_trades_count: int | None = None
     prior_epochs_trades_count: int | None = None
@@ -269,6 +274,7 @@ class WorkerPlaneStatusModel(_FlexibleModel):
 
 
 class PaybackStrategyRowModel(_FlexibleModel):
+    ongoing_fee_burn_per_day_usd: float | None = None
     strategy_id: str
     alpha_price_pnl_usd: float | None = None
     alpha_price_pnl_by_sleeve_usd: dict[str, float] | None = None

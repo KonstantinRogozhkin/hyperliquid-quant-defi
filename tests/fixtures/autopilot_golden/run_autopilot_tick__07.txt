@@ -250,6 +250,7 @@
     },
     "last_rebalance_ms": 0,
     "last_rebalance_ts_ms": 0,
+    "last_sleeve_costs_usd": {},
     "last_sleeve_deployed_fracs": {
      "cross_dex_paper": 0.0,
      "hip3_paper": 0.0,
@@ -298,6 +299,7 @@
     "rebalances_count": 0,
     "reconstructed_cum_rebalance_cost_usd": 0.0,
     "risk_telemetry": {
+     "attributed_sleeve_fees_usd": 0.0,
      "bleeding_scaleup_blocks": {},
      "capital_efficiency": {
       "blended_margin_yield_apr_pct": 0.0,
@@ -365,6 +367,11 @@
      "hlp_reserve_pct": 10.0,
      "hours_since_last_rebalance": null,
      "hwm_hurdle_share_price": 1.0,
+     "incomplete_fee_sleeves": [
+      "cross_dex_paper",
+      "hip3_paper",
+      "spot_perp_paper"
+     ],
      "l1_weight_drift_pct": 26.28,
      "leverage_30d_avg": 0.737,
      "leverage_30d_max": 0.737,
@@ -476,10 +483,50 @@
       "starting_capital_usd": null,
       "trailing_dd_pct": 0.0
      },
+     "rebalance_contributions": {
+      "crisis_cta": {
+       "adjusted_apr_pct": -2.0,
+       "daily_delta_usd": 0.68493,
+       "net_apr_pct": -2.0,
+       "weight_delta_pct": -5.0
+      },
+      "cross_dex_paper": {
+       "adjusted_apr_pct": 0.0,
+       "daily_delta_usd": -0.0,
+       "net_apr_pct": 0.0,
+       "weight_delta_pct": -1.86
+      },
+      "hip3_paper": {
+       "adjusted_apr_pct": 0.0,
+       "daily_delta_usd": 0.0,
+       "net_apr_pct": 0.0,
+       "weight_delta_pct": 13.14
+      },
+      "hlp_savings_reserve": {
+       "adjusted_apr_pct": 14.5,
+       "daily_delta_usd": -0.993148,
+       "net_apr_pct": 14.5,
+       "weight_delta_pct": -1.0
+      },
+      "spot_perp_paper": {
+       "adjusted_apr_pct": 0.0,
+       "daily_delta_usd": -0.0,
+       "net_apr_pct": 0.0,
+       "weight_delta_pct": -0.29
+      },
+      "tier0_lending_reserve": {
+       "adjusted_apr_pct": 6.2,
+       "daily_delta_usd": -2.119035,
+       "net_apr_pct": 6.2,
+       "weight_delta_pct": -4.99
+      }
+     },
+     "rebalance_deadband_pct": 50.0,
      "rebalance_flow_matched_internal_volume_usd": 0.0,
      "rebalance_flow_netted_notional_usd": 0.0,
      "rebalance_flow_netting_efficiency_pct": 0.0,
      "rebalance_flow_netting_fee_savings_usd": 0.0,
+     "rebalance_l1_deadband_pct": 50.0,
      "rebalance_payback_days_est": null,
      "rebalance_payback_ok": true,
      "rebalance_reason": "zero_target_tail_sweep",
@@ -783,6 +830,11 @@
     "cta_directional_exposure_pct": "float64",
     "cta_net_ret_pct": "float64",
     "equity_usd": "float64",
+    "fund_crystallized_fee_usd": "float64",
+    "fund_cta_turnover_usd": "float64",
+    "fund_fee_coverage_complete": "bool",
+    "fund_mgmt_fee_usd": "float64",
+    "fund_sleeve_fees_usd": "float64",
     "gross_leverage": "float64",
     "gross_return_pct": "float64",
     "gross_share_price": "float64",
@@ -818,6 +870,11 @@
      13.14,
      false,
      0.0,
+     0.0571,
+     0.0,
+     3.125,
+     0.0,
+     false,
      0.0,
      6.2,
      false,
@@ -1043,6 +1100,7 @@
    },
    "last_rebalance_ms": 0,
    "last_rebalance_ts_ms": 0,
+   "last_sleeve_costs_usd": {},
    "last_sleeve_deployed_fracs": {
     "cross_dex_paper": 0.0,
     "hip3_paper": 0.0,
@@ -1091,6 +1149,7 @@
    "rebalances_count": 0,
    "reconstructed_cum_rebalance_cost_usd": 0.0,
    "risk_telemetry": {
+    "attributed_sleeve_fees_usd": 0.0,
     "bleeding_scaleup_blocks": {},
     "capital_efficiency": {
      "blended_margin_yield_apr_pct": 0.0,
@@ -1158,6 +1217,11 @@
     "hlp_reserve_pct": 10.0,
     "hours_since_last_rebalance": null,
     "hwm_hurdle_share_price": 1.0,
+    "incomplete_fee_sleeves": [
+     "cross_dex_paper",
+     "hip3_paper",
+     "spot_perp_paper"
+    ],
     "l1_weight_drift_pct": 26.28,
     "leverage_30d_avg": 0.737,
     "leverage_30d_max": 0.737,
@@ -1269,10 +1333,50 @@
      "starting_capital_usd": null,
      "trailing_dd_pct": 0.0
     },
+    "rebalance_contributions": {
+     "crisis_cta": {
+      "adjusted_apr_pct": -2.0,
+      "daily_delta_usd": 0.68493,
+      "net_apr_pct": -2.0,
+      "weight_delta_pct": -5.0
+     },
+     "cross_dex_paper": {
+      "adjusted_apr_pct": 0.0,
+      "daily_delta_usd": -0.0,
+      "net_apr_pct": 0.0,
+      "weight_delta_pct": -1.86
+     },
+     "hip3_paper": {
+      "adjusted_apr_pct": 0.0,
+      "daily_delta_usd": 0.0,
+      "net_apr_pct": 0.0,
+      "weight_delta_pct": 13.14
+     },
+     "hlp_savings_reserve": {
+      "adjusted_apr_pct": 14.5,
+      "daily_delta_usd": -0.993148,
+      "net_apr_pct": 14.5,
+      "weight_delta_pct": -1.0
+     },
+     "spot_perp_paper": {
+      "adjusted_apr_pct": 0.0,
+      "daily_delta_usd": -0.0,
+      "net_apr_pct": 0.0,
+      "weight_delta_pct": -0.29
+     },
+     "tier0_lending_reserve": {
+      "adjusted_apr_pct": 6.2,
+      "daily_delta_usd": -2.119035,
+      "net_apr_pct": 6.2,
+      "weight_delta_pct": -4.99
+     }
+    },
+    "rebalance_deadband_pct": 50.0,
     "rebalance_flow_matched_internal_volume_usd": 0.0,
     "rebalance_flow_netted_notional_usd": 0.0,
     "rebalance_flow_netting_efficiency_pct": 0.0,
     "rebalance_flow_netting_fee_savings_usd": 0.0,
+    "rebalance_l1_deadband_pct": 50.0,
     "rebalance_payback_days_est": null,
     "rebalance_payback_ok": true,
     "rebalance_reason": "zero_target_tail_sweep",

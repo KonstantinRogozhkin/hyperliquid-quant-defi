@@ -786,6 +786,7 @@
    "net_exposure_frac": 0.0,
    "payback_achieved_count": null,
    "positions_count": 1,
+   "reported_costs_usd": 228.72,
    "reserve_apr_pct": 6.78,
    "returns": [
     1.5798611111094942e-05,

@@ -100,6 +100,7 @@ class RotationQuote:
     rebal_payback_ok: bool
     policy_floor_cold_start_payback_override: bool
     point_delta_expected_daily_net_carry_usd: float
+    eff_deadband_pct: float
     eff_deadband_triggered: bool
     eff_rebal_cooldown_ok: bool
 
@@ -292,6 +293,7 @@ def _price_rotation(
         and cfg.zero_cost_rebalance_min_interval_hours > 0.0
     )
     eff_rebal_cooldown_ok = bands.rebal_cooldown_ok
+    eff_deadband_pct = bands.effective_deadband_pct
     eff_deadband_triggered = bands.deadband_triggered
     if is_zero_cost_carry_uplift:
         zc_eff_h = max(
@@ -303,6 +305,7 @@ def _price_rotation(
             bands.last_rebal_ms <= 0 or ((ctx.ts_ms - bands.last_rebal_ms) / 3_600_000.0) >= zc_eff_h
         )
         if cfg.zero_cost_rebalance_deadband_pct > 0.0:
+            eff_deadband_pct = min(eff_deadband_pct, cfg.zero_cost_rebalance_deadband_pct)
             eff_deadband_triggered = bands.deadband_triggered or (
                 bands.max_drift_pct >= cfg.zero_cost_rebalance_deadband_pct
             )
@@ -318,6 +321,7 @@ def _price_rotation(
         rebal_payback_ok=rebal_payback_ok,
         policy_floor_cold_start_payback_override=policy_floor_cold_start_payback_override,
         point_delta_expected_daily_net_carry_usd=point_delta_expected_daily_net_carry_usd,
+        eff_deadband_pct=eff_deadband_pct,
         eff_deadband_triggered=eff_deadband_triggered,
         eff_rebal_cooldown_ok=eff_rebal_cooldown_ok,
     )

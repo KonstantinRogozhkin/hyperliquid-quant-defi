@@ -13,6 +13,9 @@
   "current_epoch_net_pnl_usd": -42.5,
   "prior_epochs_net_pnl_usd": 0.0,
   "current_epoch_fees_usd": 6.25,
+  "current_epoch_fee_coverage": "partial",
+  "current_epoch_sleeves_fees_usd": 7.0,
+  "current_epoch_attributed_sleeve_fees_usd": 0.0,
   "prior_epochs_fees_usd": 0.0,
   "current_epoch_trades_count": 7,
   "prior_epochs_trades_count": 0,
@@ -152,6 +155,8 @@
    "max_dd_pct": 0.017,
    "trades_count": 0,
    "fees_usd": 6.25,
+   "fees_coverage_complete": false,
+   "attributed_sleeve_fees_usd": 0.0,
    "fee_to_gross_ratio": null
   },
   "prior_epochs": [],

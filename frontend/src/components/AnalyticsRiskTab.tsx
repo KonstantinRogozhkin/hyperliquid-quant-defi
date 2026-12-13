@@ -2,7 +2,8 @@ import { useMemo, useState } from "react";
 import { MultiSeriesChart, OlsScatterChart, type SeriesLine } from "./Charts";
 import { StrategyDetailModal } from "./StrategyDetailModal";
 import { KpiLabel, SectionTitle, Th } from "./Tooltip";
-import { fmtPct, fmtPriceUsd, fmtUsd, fx, signCls as sharedSignCls } from "../helpers";
+import { RebalanceSummary } from "./RebalanceSummary";
+import { fmtPct, fmtPriceUsd, fmtSignedUsd, fmtUsd, fx, signCls as sharedSignCls } from "../helpers";
 import { useLang } from "../i18n";
 import type { AnalyticsPayload, HorizonMetrics, LeaderboardRow, OverviewPayload } from "../types";
 
@@ -1187,12 +1188,7 @@ export function AnalyticsRiskTab({
           <div className="section-header">
             <div>
               <SectionTitle k="secSleeves" />
-              <div className="section-sub">
-                {t(
-                  "Deadband 3.0% rebalance · Hard ≤5% directional sleeve cap",
-                  "Ребаланс при отклонении 3,0% · жёсткий лимит направленного рукава ≤5%",
-                )}
-              </div>
+              <RebalanceSummary risk={autopilot?.risk_telemetry} />
             </div>
           </div>
           <div className="table-wrap" style={{ marginBottom: 14 }}>
@@ -1205,6 +1201,9 @@ export function AnalyticsRiskTab({
                   <Th k="colActual" num />
                   <Th k="colDriftPct" num />
                   <Th k="colAllocation" num />
+                  <th className="num" title={t("Marginal daily carry from the proposed transfer", "Вклад планируемого изменения веса в дневной доход")}>
+                    {t("Plan Δ/day", "План Δ/день")}
+                  </th>
                 </tr>
               </thead>
               <tbody>
@@ -1216,15 +1215,16 @@ export function AnalyticsRiskTab({
                     <td>{catLabel(s.category)}</td>
                     <td className="num">{fmtNum(s.target_weight_pct, 1, "%")}</td>
                     <td className="num">{fmtNum(s.actual_weight_pct, 1, "%")}</td>
-                    <td className={`num ${Math.abs(s.drift_pct) >= 3 ? "warn" : ""}`}>
+                    <td className={`num ${Math.abs(s.drift_pct) >= (autopilot?.risk_telemetry?.rebalance_deadband_pct ?? Infinity) ? "warn" : ""}`}>
                       {fmtNum(s.drift_pct, 2, "%", true)}
                     </td>
                     <td className="num">{fmtUsd(s.allocation_usd, 0)}</td>
+                    <td className="num">{fmtSignedUsd(autopilot?.risk_telemetry?.rebalance_contributions?.[s.name]?.daily_delta_usd)}</td>
                   </tr>
                 ))}
                 {(autopilot?.sleeves ?? []).length === 0 && (
                   <tr>
-                    <td colSpan={6} className="muted">
+                    <td colSpan={7} className="muted">
                       {t("Awaiting first Autopilot tick.", "Ожидание первого тика Autopilot.")}
                     </td>
                   </tr>
