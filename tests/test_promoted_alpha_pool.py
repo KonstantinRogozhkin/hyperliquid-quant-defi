@@ -175,9 +175,13 @@ def _make_synthetic_live_inputs(
     return now_ms, live_ctxs, candles_by_coin, funding_by_coin
 
 
-def test_repo_promoted_alpha_registry_passes_integrity_causality_and_neutrality() -> None:
+@pytest.mark.parametrize("directory", list(dict.fromkeys((pool.DEFAULT_REGISTRY_DIR, pool.resolve_registry_dir()))),
+                         ids=lambda path: path.name)
+def test_repo_promoted_alpha_registry_passes_integrity_causality_and_neutrality(directory: Path) -> None:
     """CI Gate: every promoted model committed under config/promoted_alphas/ must pass SHA256, AST, causality & neutrality."""
-    reg = pool.load_promoted_alpha_registry(pool.DEFAULT_REGISTRY_DIR)
+    # A staged promotion may use an interpreter installed in another checkout.
+    assert (directory / "registry.json").is_file()
+    reg = pool.load_promoted_alpha_registry(directory)
     assert reg.integrity_errors == (), f"Registry integrity errors: {reg.integrity_errors}"
 
     if not reg.models:
@@ -1232,7 +1236,8 @@ def test_autopilot_tick_graduation_demotion_scoped_remediation_and_metrics(
     now = int(pool.time.time() * 1000)
     base_ms = now - (n_ticks + 1) * HOUR_MS
     reg_dir = tmp_path / "registry"
-    monkeypatch.setattr(pool, "DEFAULT_REGISTRY_DIR", reg_dir)
+    # Synthetic graduation must see its own four models even inside a promotion job.
+    monkeypatch.setenv("HL_PROMOTED_ALPHAS_DIR", str(reg_dir))
     registry_rows = [
         _write_model_bundle(
             reg_dir, public_id=f"hl_core_{i}", name=f"core_alpha_{i}", direction="funding_shock",
