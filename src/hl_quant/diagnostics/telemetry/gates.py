@@ -990,7 +990,7 @@ def build_gates_diagnostics_payload(
         ven_s = _clean_str(ev.get("venue"), default="")
         fg_list = ev["failed_gates"] if isinstance(ev.get("failed_gates"), list) and ev["failed_gates"] else [canon_reason]
         gate_cls = _classify_gate_class(canon_reason, raw_reason, fg_list, detail_s)
-        shadow_bps = _opt_f(ev.get("shadow_net_pnl_24h_bps") or ev.get("counterfactual_24h_bps"))
+        shadow_bps = _first_opt_f(ev.get("shadow_net_pnl_24h_bps"), ev.get("counterfactual_24h_bps"))
         cf_g = cf_gates.get(_gate_counterfactual_key(str(ev.get("strategy_id") or ""), sym_s, ven_s, ev_ts)) if ev_ts > 0 else None
         if shadow_bps is None and isinstance(cf_g, dict):
             shadow_bps = _opt_f(cf_g.get("shadow_net_pnl_24h_bps"))
@@ -1017,20 +1017,8 @@ def build_gates_diagnostics_payload(
 
     window_events.sort(key=lambda r: (-_f(r.get("apr_pct")), -int(r.get("ts_ms") or 0)))
     top_rejected = window_events[:eff_limit]
-    shadow_items: list[dict[str, Any]] = []
-    seen_shadow_triples: set[tuple[str, str, str]] = set()
-    for e in top_rejected:
-        if e.get("shadow_net_pnl_24h_bps") is None:
-            continue
-        triple = (
-            canonical_strategy_id(str(e.get("strategy_id") or e.get("strategy") or "")),
-            str(e.get("symbol") or "").strip().upper(),
-            str(e.get("venue") or "").strip().lower(),
-        )
-        if triple in seen_shadow_triples:
-            continue
-        seen_shadow_triples.add(triple)
-        shadow_items.append(e)
+    # Table pagination and the ordering of advertised APRs must not define the evaluation sample.
+    shadow_items = [e for e in window_events if e.get("shadow_net_pnl_24h_bps") is not None]
     seen_shadow_keys = {
         _gate_counterfactual_key(
             str(e.get("strategy_id") or ""),
@@ -1046,8 +1034,6 @@ def build_gates_diagnostics_payload(
         key=lambda kv: int(_f((kv[1] or {}).get("evaluated_at_ms") or (kv[1] or {}).get("ts_ms"))),
         reverse=True,
     ):
-        if len(shadow_items) >= eff_limit:
-            break
         if cf_k in seen_shadow_keys or not isinstance(cf_v, dict):
             continue
         sh_bps = _opt_f(cf_v.get("shadow_net_pnl_24h_bps"))
@@ -1058,14 +1044,6 @@ def build_gates_diagnostics_payload(
         if cutoff_ms > 0 and eval_ts > 0 and eval_ts < cutoff_ms and ev_ts < cutoff_ms:
             continue
         sid_cf = str(cf_v.get("strategy_id") or "")
-        cf_triple = (
-            canonical_strategy_id(sid_cf),
-            str(cf_v.get("symbol") or "").strip().upper(),
-            str(cf_v.get("venue") or "").strip().lower(),
-        )
-        if cf_triple in seen_shadow_triples:
-            continue
-        seen_shadow_triples.add(cf_triple)
         orig_ev = recent_by_cf_key.get(cf_k) or {}
         orig_reason_raw = _clean_str(
             cf_v.get("reason_raw"),
@@ -1117,6 +1095,18 @@ def build_gates_diagnostics_payload(
             }
         )
         seen_shadow_keys.add(cf_k)
+    # A repeated scanner hit is not an independent observation. Keep one latest matured
+    # outcome per strategy, instrument and venue, including results outside the ring buffer.
+    latest: dict[tuple[str, str, str], dict[str, Any]] = {}
+    for event in shadow_items:
+        triple = (
+            canonical_strategy_id(str(event.get("strategy_id") or event.get("strategy") or "")),
+            str(event.get("symbol") or "").strip().upper(),
+            str(event.get("venue") or "").strip().lower(),
+        )
+        if triple not in latest or _f(event.get("ts_ms")) > _f(latest[triple].get("ts_ms")):
+            latest[triple] = event
+    shadow_items = sorted(latest.values(), key=lambda e: -_f(e.get("ts_ms")))
     false_rej = sum(1 for e in shadow_items if _f(e.get("shadow_net_pnl_24h_bps")) > 0.0)
     saved_cnt = max(0, len(shadow_items) - false_rej)
     saved_loss_bps = round(sum(abs(_f(e.get("shadow_net_pnl_24h_bps"))) for e in shadow_items if _f(e.get("shadow_net_pnl_24h_bps")) < 0.0), 2)
@@ -1162,7 +1152,7 @@ def build_gates_diagnostics_payload(
         "top_rejected": top_rejected,
         "top_missed_opportunities": top_missed,
         "rejected_counterfactual_24h": {
-            "items": shadow_items,
+            "items": shadow_items[:eff_limit],
             "evaluated_count": len(shadow_items),
             "false_rejection_rate_pct": round((false_rej / len(shadow_items)) * 100.0, 1) if shadow_items else None,
             "gate_precision_pct": round((saved_cnt / len(shadow_items)) * 100.0, 1) if shadow_items else None,

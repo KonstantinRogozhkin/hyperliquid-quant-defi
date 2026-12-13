@@ -171,7 +171,14 @@ def _record_portfolio(
                 "pre_rebalance_l1_drift_pct": gross.pre_rebalance_l1_drift_pct,
                 "rebalanced_this_tick": bool(rotation.decision.should_rebalance and not book.is_initial),
                 "rebalance_reason": trade.rebal_reason,
+                "tick_rebalance_cost_usd": gross.rebal_cost_usd,
+                "rebalance_derisk_donors": sorted(rotation.decision.derisk_blocked_payback_donors),
                 "rebalance_skip_reason": rotation.decision.rebalance_skip_reason,
+                "rebalance_deadband_pct": quote.eff_deadband_pct,
+                "rebalance_l1_deadband_pct": rotation.bands.effective_l1_deadband_pct,
+                "rebalance_contributions": quote.payback_uncertainty_diag.get("contributions", {}),
+                "incomplete_fee_sleeves": list(book.incomplete_fee_sleeves),
+                "attributed_sleeve_fees_usd": book.attributed_cost_usd,
                 "emergency_breach_triggers": allocation.breaches.emergency_breach_triggers,
                 "hours_since_last_rebalance": rotation.bands.hours_since_last_rebal,
                 "min_rebalance_interval_hours": cfg.min_rebalance_interval_hours,
@@ -308,7 +315,7 @@ def _record_netting(
         # balance before the first accepted tick, outside the turnover stress.
         if "cum_turnover_cost_usd" not in cta_state:
             cta_state["legacy_net_cost_usd"] = cta.prior_cta_net_cost
-        turnover_fee = book.cta_entry_cost if book.is_initial else cta.cta_alloc_prev * book.cta_turnover_cost_ret
+        turnover_fee = book.cta_turnover_usd
         cta_state["cum_turnover_cost_usd"] = round(as_float(cta_state.get("cum_turnover_cost_usd")) + turnover_fee, 6)
     if ctx.risk_policy:
         if limits.budget:
@@ -416,6 +423,11 @@ def _append_tick_row(
                 "pre_rebalance_max_drift_pct": gross.pre_rebalance_drift_pct,
                 "rebalanced": bool(rotation.decision.should_rebalance and not book.is_initial),
                 "rebalance_cost_usd": gross.rebal_cost_usd,
+                "fund_mgmt_fee_usd": round(fees.mgmt_fee_usd, 6),
+                "fund_crystallized_fee_usd": round(fees.perf_fee_usd, 6),
+                "fund_cta_turnover_usd": round(book.cta_turnover_usd, 6),
+                "fund_sleeve_fees_usd": book.attributed_cost_usd,
+                "fund_fee_coverage_complete": not book.nav_guard_triggered and not book.incomplete_fee_sleeves,
                 "overlay_rebal_cost_usd": round(closing.ledger.tick_overlay_rebal_cost, 4),
                 "tier0_lending_apr_pct": round(allocation.cta.tier0_apr_cta, 4),
                 "nav_guard_triggered": book.nav_guard_triggered,

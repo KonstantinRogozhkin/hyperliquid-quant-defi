@@ -106,6 +106,13 @@ def _compute_epoch_curve_metrics(
     return net_pnl, ret_pct, sharpe, max_dd
 
 
+# Incremental expenses only. Overlay rebalances are included in rebalance_cost_usd.
+# The reversible performance fee accrual is not another cash charge.
+_FUND_FEE_FIELDS = (
+    "fund_mgmt_fee_usd", "fund_crystallized_fee_usd", "fund_cta_turnover_usd", "fund_sleeve_fees_usd",
+)
+
+
 def _compute_sleeve_deploy_epochs(
     data_root: Path,
     folder: str,
@@ -138,6 +145,16 @@ def _compute_sleeve_deploy_epochs(
                     if fv is not None:
                         tick_fee = abs(fv)
                         break
+                fund_costs = {}
+                if strategy_id == "autopilot":
+                    components = [_opt_f(rec.get(field)) for field in _FUND_FEE_FIELDS]
+                    tick_fee += sum(max(0.0, cost) for cost in components if cost is not None)
+                    fund_costs = {
+                        "fee_coverage": rec.get("fund_fee_coverage_complete") is True
+                        and _opt_f(rec.get("rebalance_cost_usd")) is not None
+                        and all(cost is not None and cost >= 0 for cost in components),
+                        "fund_sleeve_fees_usd": max(0.0, _f(rec.get("fund_sleeve_fees_usd"))),
+                    }
                 tick_closed = max(0, int(_f(rec.get("closed_count"))))
                 cum_costs = _first_opt_f(rec.get("costs_usd"), rec.get("cum_maker_fees_usd"))
                 cum_fills_raw = _opt_f(rec.get("fills_count"))
@@ -150,6 +167,7 @@ def _compute_sleeve_deploy_epochs(
                         "build_sha": sha,
                         "config_hash": cfg_h,
                         "tick_fee_usd": tick_fee,
+                        **fund_costs,
                         "cum_costs_usd": abs(cum_costs) if cum_costs is not None else None,
                         "cum_fills_count": max(0, int(cum_fills_raw)) if cum_fills_raw is not None else None,
                         "starting_capital_usd": start_cap_row,
@@ -337,7 +355,9 @@ def _compute_sleeve_deploy_epochs(
                 else:
                     anchor_cum_c = cum_vals[0]
                 cum_tick_fees = max(0.0, cum_vals[-1] - anchor_cum_c)
-            if has_epoch_local_cum_costs:
+            if strategy_id == "autopilot" and tick_fees > 0:
+                fees_usd = tick_fees
+            elif has_epoch_local_cum_costs:
                 # Prefer epoch-local cumulative tick-cost deltas (e.g. Listing Short ticks.costs_usd)
                 # over round-trip close-trade costs that include entry fees paid in a prior epoch.
                 fees_usd = cum_tick_fees
@@ -390,6 +410,12 @@ def _compute_sleeve_deploy_epochs(
         else:
             fee_to_gross = None
 
+        fund_fees = {}
+        if strategy_id == "autopilot":
+            fund_fees = {
+                "fees_coverage_complete": bool(seg_ticks) and all(t["fee_coverage"] for t in seg_ticks),
+                "attributed_sleeve_fees_usd": round(sum(t["fund_sleeve_fees_usd"] for t in seg_ticks), 4),
+            }
         evaluated_epochs.append(
             {
                 "epoch_index": seg_idx,
@@ -410,6 +436,7 @@ def _compute_sleeve_deploy_epochs(
                 "max_dd_pct": round(max_dd_pct, 4),
                 "trades_count": int(trades_count),
                 "fees_usd": round(fees_usd, 4),
+                **fund_fees,
                 "fee_to_gross_ratio": fee_to_gross,
             }
         )
@@ -585,6 +612,20 @@ def compute_deploy_epoch_comparison(
     cur_epoch_hours = round(max(cur_hours_list), 3) if cur_hours_list else 0.0
     is_clean = bool(cur_epoch_hours >= 24.0)
 
+    # A sleeve trades its own reference account. Its full fees are not a fund expense.
+    sleeve_fees = sum(
+        _f(epoch.get("fees_usd"))
+        for sleeve in eligible_sleeves_out
+        if isinstance(epoch := sleeve.get("current_epoch"), dict)
+    )
+    fund_epoch = (autopilot_ep or {}).get("current_epoch")
+    if autopilot_ep is None:
+        coverage = "sleeves_only"
+    elif not isinstance(fund_epoch, dict):
+        coverage = "pending_fund_tick"
+    else:
+        coverage = "complete" if fund_epoch.get("fees_coverage_complete") else "partial"
+
     portfolio_summary = {
         "current_build_sha": cur_sha,
         "api_build_sha": eff_api_sha,
@@ -592,6 +633,9 @@ def compute_deploy_epoch_comparison(
         "current_epoch_net_pnl_usd": round(cur_net_pnl, 4),
         "prior_epochs_net_pnl_usd": round(prior_net_pnl, 4),
         "current_epoch_fees_usd": round(cur_fees, 4),
+        "current_epoch_fee_coverage": coverage,
+        "current_epoch_sleeves_fees_usd": round(sleeve_fees, 4),
+        "current_epoch_attributed_sleeve_fees_usd": (fund_epoch or {}).get("attributed_sleeve_fees_usd"),
         "prior_epochs_fees_usd": round(prior_fees, 4),
         "current_epoch_trades_count": cur_trades,
         "prior_epochs_trades_count": prior_trades,

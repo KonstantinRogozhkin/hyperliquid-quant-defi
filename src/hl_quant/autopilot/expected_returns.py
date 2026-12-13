@@ -110,8 +110,8 @@ def estimate_sleeve_expected_apr_pct(
 ) -> float:
     """Estimate expected net APR (%) for rebalance payback & carry-tilted optimization.
 
-    For reserve sleeves and sleeves publishing an explicit ``apr_pct``, preserves the exact
-    reported yield. For event/mean-reversion sleeves (``stat_arb_paper``, ``micro_alpha_paper``)
+    Deduct observed rotation drag once from quoted carry. Preserve reserve yields
+    and already net realized returns. For event/mean-reversion sleeves (``stat_arb_paper``, ``micro_alpha_paper``)
     that frequently sit flat in Tier-0 between trades, blends Bayesian-shrunk realized tick
     return with the Tier-0 reserve floor instead of treating a temporarily flat timestamp as
     zero alpha (which previously blocked Autopilot from allocating capital into profitable
@@ -160,8 +160,8 @@ def estimate_sleeve_expected_apr_pct(
     s_info = sleeves.get(k_name) or {}
     if s_info.get("apr_pct") is not None:
         raw_s_apr = as_float(s_info.get("apr_pct"))
-        if bool(s_info.get("fee_churn_warning", False)):
-            raw_s_apr -= max(0.0, as_float(s_info.get("churn_fee_drag_apr_pct"), 0.0))
+        # The warning affects admission. Measured turnover costs apply before that threshold too.
+        raw_s_apr -= max(0.0, as_float(s_info.get("churn_fee_drag_apr_pct"), 0.0))
         return round(max(-25.0, raw_s_apr), 3)
 
     dep = max(0.0, min(1.0, as_float(s_info.get("deployed_frac"), 0.0)))
@@ -426,6 +426,7 @@ def compute_rebalance_expected_daily_carry_usd(
     point_delta_daily = 0.0
     adjusted_delta_daily = 0.0
     adjustments: dict[str, dict[str, float]] = {}
+    contributions: dict[str, dict[str, float]] = {}
     for k in all_keys:
         dw = as_float(planned_weights.get(k), 0.0) - as_float(actual_weights.get(k), 0.0)
         if abs(dw) <= 1e-12:
@@ -439,11 +440,19 @@ def compute_rebalance_expected_daily_carry_usd(
             adjustments[k] = diag
         else:
             eff_apr = point_apr
-        adjusted_delta_daily += gross_equity_usd * dw * (eff_apr / 100.0) / 365.0
+        contribution = gross_equity_usd * dw * eff_apr / 36_500.0
+        adjusted_delta_daily += contribution
+        contributions[k] = {
+            "weight_delta_pct": round(dw * 100, 4),
+            "net_apr_pct": round(point_apr, 4),
+            "adjusted_apr_pct": round(eff_apr, 4),
+            "daily_delta_usd": round(contribution, 6),
+        }
     eff_delta = adjusted_delta_daily if cfg.enable_uncertainty_adjusted_payback else point_delta_daily
     return eff_delta, {
         "enabled": bool(cfg.enable_uncertainty_adjusted_payback),
         "point_delta_daily_usd": round(point_delta_daily, 4),
         "adjusted_delta_daily_usd": round(adjusted_delta_daily, 4),
         "increased_sleeve_adjustments": adjustments,
+        "contributions": contributions,
     }

@@ -756,6 +756,7 @@ export interface PaybackForecastPoint {
 }
 
 export interface PaybackStrategyRow {
+  ongoing_fee_burn_per_day_usd?: number | null;
   net_equity_usd?: number | null;
   strategy_id: string;
   label_en: string;
@@ -1056,6 +1057,7 @@ export interface PaperRiskWatch {
 }
 
 export interface AutopilotState {
+  last_rebalance_deltas?: Record<string, number>;
   last_tick_ms?: number;
   nav_guard_pending_ms?: number | null;
   starting_capital_usd: number;
@@ -1090,6 +1092,24 @@ export interface AutopilotState {
     reserve_sleeve_pct: number;
     max_weight_drift_pct: number;
     rebalanced_this_tick: boolean;
+    rebalance_skip_reason?: string;
+    rebalance_payback_ok?: boolean;
+    tick_rebalance_cost_usd?: number;
+    rebalance_derisk_donors?: string[];
+    rebalance_deadband_pct?: number;
+    rebalance_l1_deadband_pct?: number;
+    pre_rebalance_max_drift_pct?: number;
+    pre_rebalance_l1_drift_pct?: number;
+    est_rebalance_cost_usd?: number;
+    delta_expected_daily_net_carry_usd?: number;
+    rebalance_contributions?: Record<string, {
+      weight_delta_pct: number;
+      net_apr_pct: number;
+      adjusted_apr_pct: number;
+      daily_delta_usd: number;
+    }>;
+    incomplete_fee_sleeves?: string[];
+    attributed_sleeve_fees_usd?: number;
     nav_guard_triggered?: boolean;
     policy_floor_cold_start_payback_override?: boolean | null;
     portable_alpha?: Record<string, unknown> | null;
@@ -1859,6 +1879,8 @@ export interface InvariantsSummary {
 }
 
 export interface DeployEpochSegment {
+  fees_coverage_complete?: boolean | null;
+  attributed_sleeve_fees_usd?: number | null;
   epoch_id?: string;
   build_sha?: string;
   config_hash?: string | null;
@@ -1893,6 +1915,9 @@ export interface DeployEpochsPortfolioSummary {
   current_epoch_net_pnl_usd?: number;
   prior_epochs_net_pnl_usd?: number;
   current_epoch_fees_usd?: number;
+  current_epoch_fee_coverage?: string | null;
+  current_epoch_sleeves_fees_usd?: number | null;
+  current_epoch_attributed_sleeve_fees_usd?: number | null;
   prior_epochs_fees_usd?: number;
   current_epoch_trades_count?: number;
   prior_epochs_trades_count?: number;

@@ -175,6 +175,17 @@
         "DeployEpochSegmentModel": {
           "additionalProperties": true,
           "properties": {
+            "attributed_sleeve_fees_usd": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Attributed Sleeve Fees Usd"
+            },
             "build_sha": {
               "anyOf": [
                 {
@@ -240,6 +251,17 @@
                 }
               ],
               "title": "Epoch Id"
+            },
+            "fees_coverage_complete": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Fees Coverage Complete"
             },
             "fees_usd": {
               "anyOf": [
@@ -502,6 +524,28 @@
               ],
               "title": "Current Build Sha"
             },
+            "current_epoch_attributed_sleeve_fees_usd": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Current Epoch Attributed Sleeve Fees Usd"
+            },
+            "current_epoch_fee_coverage": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Current Epoch Fee Coverage"
+            },
             "current_epoch_fees_usd": {
               "anyOf": [
                 {
@@ -534,6 +578,17 @@
                 }
               ],
               "title": "Current Epoch Net Pnl Usd"
+            },
+            "current_epoch_sleeves_fees_usd": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Current Epoch Sleeves Fees Usd"
             },
             "current_epoch_trades_count": {
               "anyOf": [
@@ -3357,6 +3412,17 @@
         "DeployEpochSegmentModel": {
           "additionalProperties": true,
           "properties": {
+            "attributed_sleeve_fees_usd": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Attributed Sleeve Fees Usd"
+            },
             "build_sha": {
               "anyOf": [
                 {
@@ -3422,6 +3488,17 @@
                 }
               ],
               "title": "Epoch Id"
+            },
+            "fees_coverage_complete": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Fees Coverage Complete"
             },
             "fees_usd": {
               "anyOf": [
@@ -3684,6 +3761,28 @@
               ],
               "title": "Current Build Sha"
             },
+            "current_epoch_attributed_sleeve_fees_usd": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Current Epoch Attributed Sleeve Fees Usd"
+            },
+            "current_epoch_fee_coverage": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Current Epoch Fee Coverage"
+            },
             "current_epoch_fees_usd": {
               "anyOf": [
                 {
@@ -3716,6 +3815,17 @@
                 }
               ],
               "title": "Current Epoch Net Pnl Usd"
+            },
+            "current_epoch_sleeves_fees_usd": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Current Epoch Sleeves Fees Usd"
             },
             "current_epoch_trades_count": {
               "anyOf": [

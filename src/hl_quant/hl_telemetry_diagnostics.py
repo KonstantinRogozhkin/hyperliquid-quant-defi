@@ -163,6 +163,7 @@ from hl_quant.diagnostics.telemetry.metrics_bundle import (
 )
 from hl_quant.diagnostics.telemetry.deploy_epochs import (
     _CLOSING_TRADE_ACTIONS as _CLOSING_TRADE_ACTIONS,
+    _FUND_FEE_FIELDS as _FUND_FEE_FIELDS,
     _EPOCH_EXTRA_SLEEVE_FOLDERS as _EPOCH_EXTRA_SLEEVE_FOLDERS,
     _OPENING_TRADE_ACTIONS as _OPENING_TRADE_ACTIONS,
     _compute_epoch_curve_metrics as _compute_epoch_curve_metrics,
@@ -260,6 +261,7 @@ __all__ = [
     "build_metrics_diagnostics_bundle",
     "_EPOCH_EXTRA_SLEEVE_FOLDERS",
     "_CLOSING_TRADE_ACTIONS",
+    "_FUND_FEE_FIELDS",
     "_OPENING_TRADE_ACTIONS",
     "_extract_trade_row_fee_usd",
     "_compute_epoch_curve_metrics",
