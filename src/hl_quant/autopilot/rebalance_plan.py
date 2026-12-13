@@ -20,7 +20,7 @@ from hl_quant.portfolio.projection import (
 )
 
 # Sleeves `_apply_symmetric_step_clamp` never clamps: Tier-0 absorbs the clamped residual instead.
-_STEP_CLAMP_EXEMPT_SLEEVES = frozenset({"tier0_lending_reserve", "hlp_savings_reserve", "hyperevm_yield_stack"})
+_STEP_CLAMP_EXEMPT_SLEEVES = frozenset({"tier0_lending_reserve", "hlp_savings_reserve", "hyperevm_yield_stack", "uninvested_cash"})
 
 
 def _rebalance_step_limit_reason(
@@ -223,7 +223,7 @@ def _apply_symmetric_step_clamp(
     step_delta_sum = 0.0
     any_step_clamped = False
     for k_st in list(clamped.keys()):
-        if k_st in ("tier0_lending_reserve", "hlp_savings_reserve", "hyperevm_yield_stack"):
+        if k_st in _STEP_CLAMP_EXEMPT_SLEEVES:
             continue
         if k_st in skip_keys:
             continue
@@ -253,7 +253,7 @@ def _apply_symmetric_step_clamp(
                 inc_st = {
                     k_i: max(0.0, clamped[k_i] - as_float(actual_weights.get(k_i), 0.0))
                     for k_i in clamped
-                    if k_i not in ("tier0_lending_reserve", "hlp_savings_reserve", "hyperevm_yield_stack")
+                    if k_i not in _STEP_CLAMP_EXEMPT_SLEEVES
                 }
                 inc_st_tot = sum(inc_st.values())
                 if inc_st_tot > 1e-9:

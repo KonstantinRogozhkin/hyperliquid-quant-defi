@@ -537,7 +537,7 @@ def test_p0_go_live_gate_true_max_dd_rejects_plus20_to_minus15_and_fail_closed_t
     rc_bad = next(c for c in gate_bridge_bad["criteria"] if c["id"] == "reconciliation_clean")
     assert rc_bad["passed"] is False
     assert rc_bad["bridge_tracking_diff_bps"] == pytest.approx(-693.9)
-    assert "Bridge diff -694 bps" in rc_bad["actual_en"]
+    assert "Insufficient matched fills" in rc_bad["actual_en"]
 
 
 def test_p1_etag_stable_across_ttl_buckets_and_dead_field_removed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

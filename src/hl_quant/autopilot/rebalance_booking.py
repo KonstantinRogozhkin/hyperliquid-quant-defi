@@ -379,7 +379,12 @@ def _book_residuals(
     dust_unwound_sleeves: list[str] = []
     actual_flow_netting: dict[str, Any] = rotation.quote.flow_netting
     rebal_flow_netting_savings_usd = rotation.quote.est_flow_netting_savings_usd
-    if not book.nav_guard_triggered and not book.is_initial and (not limits.budget or limits.budget.mode == "normal"):
+    if (
+        not ctx.reserve_blocked
+        and not book.nav_guard_triggered
+        and not book.is_initial
+        and (not limits.budget or limits.budget.mode == "normal")
+    ):
         # Unwind genuine zero-target residual dust sleeves (including <=8% zero-capped/underwater/flat residuals)
         # in a single step while NEVER ping-pong liquidating a healthy active sleeve with open positions (e.g. hip3)
         # that was recently bought or sits at >2.5% weight during a skipped/cooldown tick.

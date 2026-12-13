@@ -485,3 +485,4 @@ class TickContext:
     start_cap: float
     cb_halted: bool
     cb_halt_reason: str
+    reserve_blocked: bool = False

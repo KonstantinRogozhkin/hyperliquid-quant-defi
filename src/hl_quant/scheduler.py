@@ -3211,6 +3211,22 @@ class WorkerScheduler:
         self.publish_status(now_utc)
         return ran
 
+    def _watch_reserve_peg(self, allocator: JobSpec) -> None:
+        """Keep slow EVM RPC retries off the price watcher and allocator threads."""
+        import httpx
+
+        from hl_quant.autopilot.reserve_guard import sample_peg
+
+        with httpx.Client(timeout=5.0) as client:
+            while not self._stop_event.is_set():
+                started = time.monotonic()
+                try:
+                    if allocator.is_enabled()[0]:
+                        sample_peg(self.paper_dir, client, int(time.time() * 1000))
+                except Exception as exc:
+                    print(f"[hl-worker] reserve quote failed ({type(exc).__name__})", file=sys.stderr, flush=True)
+                self._stop_event.wait(max(1.0, 60.0 - (time.monotonic() - started)))
+
     def _watch_paper_risk(self, allocator: JobSpec) -> None:
         """Wake after a child ledger update or after one minute, whichever comes first."""
         import httpx
@@ -3252,6 +3268,9 @@ class WorkerScheduler:
         self.publish_status()
         allocator = next((job for job in self.jobs if job.name == "autopilot_allocator"), None)
         if allocator is not None:
+            threading.Thread(
+                target=self._watch_reserve_peg, args=(allocator,), name="hl-reserve-peg", daemon=True
+            ).start()
             threading.Thread(
                 target=self._watch_paper_risk, args=(allocator,), name="hl-paper-risk", daemon=True
             ).start()

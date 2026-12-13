@@ -70,3 +70,10 @@ it("keeps missing quotes visible and never presents an unreliable buffer as avai
   expect(screen.getByTestId("fund-risk-watch")).toHaveTextContent("Защитный режим");
   expect(screen.getByTestId("fund-risk-watch")).not.toHaveTextContent("$461");
 });
+
+it("shows reserve admission separately from the portfolio loss limit", () => {
+  render(view({ ...mark, reserve_guard: {
+    blocked: true, reason: "peg_deviation", observed_ms: stamp, usdt0_per_usdc_deviation_bps: 70,
+  } }));
+  expect(screen.getByTestId("fund-risk-watch")).toHaveTextContent("USDT0/USDC outside tolerance");
+});

@@ -28,6 +28,7 @@ from hl_quant.autopilot.rebalance_decision import RebalanceProposal, _decide_reb
 from hl_quant.autopilot.rebalance_plan import _STEP_CLAMP_EXEMPT_SLEEVES as _STEP_CLAMP_EXEMPT_SLEEVES
 from hl_quant.autopilot.rebalance_plan import _plan_transfers, _rebalance_bands
 from hl_quant.autopilot.rebalance_plan import _rebalance_step_limit_reason as _rebalance_step_limit_reason
+from hl_quant.autopilot.reserve_guard import reserve_guard
 from hl_quant.autopilot.risk_budget import (
     PaperRiskPolicy,
     opening_budget,
@@ -127,6 +128,11 @@ def _run_autopilot_tick_locked(
     ):
         return {"state": state, "status": "duplicate_tick_skipped"}
     sleeves = _read_tick_sleeves(data_root, cfg)
+    guard = reserve_guard(data_root, ts_ms) if risk_policy else None
+    if guard and guard.blocked:
+        sleeves.setdefault("tier0_lending_reserve", {}).update(
+            yield_stack_healthy=False, yield_stack_protocol_aprs={}, yield_stack_apr_pct=0.0
+        )
     watch_marks = watch.get("price_checkpoints") or {}
     offline_closes = daily_closes is not None
     market = _load_tick_market(
@@ -179,6 +185,7 @@ def _run_autopilot_tick_locked(
         start_cap=start_cap,
         cb_halted=cb_halted,
         cb_halt_reason=cb_halt_reason,
+        reserve_blocked=bool(guard and guard.blocked),
     )
 
     cta = _mark_cta(market, ctx, offline_closes, watch_marks)
@@ -219,6 +226,10 @@ def _run_autopilot_tick_locked(
     )
     _record_portfolio(ctx, allocation, rotation, closing)
     weighted_lev = _record_netting(market, ctx, allocation, closing)
+    if guard:
+        state["risk_telemetry"]["reserve_guard"] = {
+            **guard.public(), "cash_usd": round(gross.alloc_usd.get("uninvested_cash", 0.0), 2)
+        }
     _append_tick_row(ctx, allocation, rotation, closing, weighted_lev)
     write_json_atomic(state_path, state)
     return {"state": state}

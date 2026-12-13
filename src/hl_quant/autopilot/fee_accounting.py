@@ -113,6 +113,7 @@ def _settle_fees(
         min(
             1.0,
             pre_rebal_actual_weights.get("tier0_lending_reserve", 0.0)
+            + pre_rebal_actual_weights.get("uninvested_cash", 0.0)
             + pre_rebal_actual_weights.get("hlp_savings_reserve", 0.0)
             + pre_rebal_actual_weights.get("hyperevm_yield_stack", 0.0)
             + pre_rebal_actual_weights.get("crisis_cta", 0.0) * cta_idle_fee_share
