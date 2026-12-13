@@ -603,3 +603,25 @@ def test_docker_compose_v2_dev_enables_dynamic_idle_floor_release_safely() -> No
 
     backend_vols = services["backend"]["volumes"]
     assert any(str(v).endswith(":ro") for v in backend_vols)
+
+
+def test_unified_tick_counts_registry_isolation_without_venue_prefix(tmp_path: Path) -> None:
+    from hl_quant.domain.instruments import InstrumentRegistry, InstrumentSpec
+
+    registry = InstrumentRegistry()
+    registry.register(InstrumentSpec(symbol="SOL", only_isolated=True))
+    registry.register(InstrumentSpec(symbol="ETH", only_isolated=False))
+    _write_json(
+        tmp_path / "hl_xsec_alpha_paper" / "state.json",
+        {
+            "equity_usd": 80_000.0,
+            "positions": {
+                "ETH": {"coin": "ETH", "signed_notional_usd": 18_000.0, "alpha_bps": 24.0},
+                "SOL": {"coin": "SOL", "signed_notional_usd": -16_000.0, "alpha_bps": -22.0},
+            },
+        },
+    )
+    state = unified_cli.run_unified_portfolio_tick(
+        tmp_path, registry=registry, equity_usd=250_000.0, now_ms=1_796_700_000_000
+    )
+    assert state["smart_autopilot"]["rosm_isolated_penalty_applied_count"] == 1

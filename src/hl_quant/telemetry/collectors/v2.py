@@ -5,17 +5,18 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+from hl_quant.common.io import dict_or_empty
 from hl_quant.telemetry.core import _num, _PromBuilder
 
 
 def _emit_v2_architecture_metrics(b: _PromBuilder, v2_arch: dict[str, Any] | None) -> None:
     """Emit additive Architecture v2.1/v2.2 OpenMetrics gauges with safe finite defaults."""
     arch = v2_arch if isinstance(v2_arch, dict) else {}
-    ledger = arch.get("order_ledger") if isinstance(arch.get("order_ledger"), dict) else {}
-    md = arch.get("market_data_bus") if isinstance(arch.get("market_data_bus"), dict) else {}
-    up = arch.get("unified_portfolio") if isinstance(arch.get("unified_portfolio"), dict) else {}
-    tr = up.get("treasury") if isinstance(up.get("treasury"), dict) else {}
-    sh = arch.get("shadow_runner") if isinstance(arch.get("shadow_runner"), dict) else {}
+    ledger = dict_or_empty(arch.get("order_ledger"))
+    md = dict_or_empty(arch.get("market_data_bus"))
+    up = dict_or_empty(arch.get("unified_portfolio"))
+    tr = dict_or_empty(up.get("treasury"))
+    sh = dict_or_empty(arch.get("shadow_runner"))
 
     open_orders = _num(ledger.get("open_orders_count"))
     total_events = _num(ledger.get("total_events"))

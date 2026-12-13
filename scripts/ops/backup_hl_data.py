@@ -10,6 +10,7 @@ import tarfile
 import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import NotRequired, TypedDict
 
 DEFAULT_KEEP = 14
 _SQLITE_SUFFIXES = frozenset({".sqlite", ".sqlite3", ".db"})
@@ -83,6 +84,15 @@ def _hot_backup_sqlite(src: Path, dst: Path, *, timeout: float = 5.0) -> None:
         src_conn.close()
 
 
+class BackupResult(TypedDict):
+    status: str
+    archive_path: str
+    files_count: int
+    pruned: list[str]
+    bytes: NotRequired[int]
+    retained_count: NotRequired[int]
+
+
 def create_data_backup(
     data_root: Path,
     *,
@@ -90,7 +100,7 @@ def create_data_backup(
     keep: int = DEFAULT_KEEP,
     now_utc: datetime | None = None,
     dry_run: bool = False,
-) -> dict[str, object]:
+) -> BackupResult:
     """Create compressed ``hl_data_YYYYMMDD_HHMMSS.tar.gz`` snapshot and prune older archives."""
     root = Path(data_root)
     dest_dir = Path(backup_dir) if backup_dir is not None else (root / "backups")
@@ -169,7 +179,7 @@ def main() -> int:
     )
     print(
         f"[{res['status']}] archive={res['archive_path']} files={res['files_count']} "
-        f"bytes={res.get('bytes', 0)} pruned={len(res.get('pruned') or [])}"
+        f"bytes={res.get('bytes', 0)} pruned={len(res['pruned'])}"
     )
     return 0
 

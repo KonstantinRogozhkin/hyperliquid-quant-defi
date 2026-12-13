@@ -17,6 +17,7 @@ import math
 from pathlib import Path
 from typing import Any
 
+from hl_quant.common.frames import string_records
 from hl_quant.hl_diagnostics_doctor import _parse_utc_to_ms, canonical_strategy_id
 from hl_quant.hl_telemetry_diagnostics import (
     _STRATEGY_FOLDERS,
@@ -27,7 +28,7 @@ from hl_quant.hl_telemetry_diagnostics import (
     _resolve_event_gate_reason,
     _trade_counterfactual_key,
 )
-from hl_quant.common.io import read_json_safe, write_json_atomic
+from hl_quant.common.io import dict_or_empty, read_json_safe, write_json_atomic
 
 FOUR_HOURS_MS = 4 * 3_600_000
 SIX_HOURS_MS = 6 * 3_600_000
@@ -338,7 +339,7 @@ def _harvest_current_rates(data_root: Path, *, min_keep_ms: int) -> list[tuple[s
 
             df_cd = pd.read_parquet(cd_pq)
             pq_ts = int(cd_pq.stat().st_mtime * 1000.0)
-            for rec in df_cd.to_dict(orient="records"):
+            for rec in string_records(df_cd):
                 r_ts = int(_f(rec.get("observed_at_ms") or rec.get("ts_ms"), pq_ts))
                 _ingest_cross_dex_row(rec, r_ts)
         except Exception:
@@ -370,7 +371,7 @@ def _harvest_current_rates(data_root: Path, *, min_keep_ms: int) -> list[tuple[s
 
             df_h = pd.read_parquet(hip3_hist)
             if not df_h.empty:
-                for rec in df_h.tail(400).to_dict(orient="records"):
+                for rec in string_records(df_h.tail(400)):
                     r_ts = int(_f(rec.get("ts_ms") or rec.get("observed_at_ms")))
                     _ingest_hip3_row(rec, r_ts)
         except Exception:
@@ -434,7 +435,7 @@ def _trade_direction_tag(strategy_id: str, tr: dict[str, Any]) -> str:
             return "long_hl"
         return ""
     if sid == "hip3_paper":
-        legs = tr.get("legs") if isinstance(tr.get("legs"), list) else []
+        legs = tr["legs"] if isinstance(tr.get("legs"), list) else []
         if len(legs) >= 2 and legs[0] and legs[1]:
             return f"{str(legs[0]).strip().upper()}/{str(legs[1]).strip().upper()}"
         return ""
@@ -444,7 +445,7 @@ def _trade_direction_tag(strategy_id: str, tr: dict[str, Any]) -> str:
             return "short_yu"
         if "long_yu" in d_raw:
             return "long_yu"
-        legs = tr.get("legs") if isinstance(tr.get("legs"), list) else []
+        legs = tr["legs"] if isinstance(tr.get("legs"), list) else []
         for lg in legs:
             lg_l = str(lg or "").lower()
             if ":short_yu" in lg_l:
@@ -584,7 +585,7 @@ def evaluate_counterfactuals(
 
     obs_doc = read_json_safe(obs_path) or {}
     obs_store: dict[str, list[list[float]]] = {}
-    raw_obs = obs_doc.get("series") if isinstance(obs_doc.get("series"), dict) else {}
+    raw_obs = dict_or_empty(obs_doc.get("series"))
     min_keep_ms = eff_now - MAX_OBSERVATION_AGE_MS
     for k, pts in raw_obs.items():
         if not isinstance(pts, list):

@@ -333,7 +333,7 @@ def collect_extra_strategy_rows(b: _PromBuilder, ctx: MetricsContext) -> None:
     ):
         extra_st = overview.get(extra_key)
         if isinstance(extra_st, dict):
-            es = extra_st.get("summary") if isinstance(extra_st.get("summary"), dict) else extra_st
+            es = extra_st["summary"] if isinstance(extra_st.get("summary"), dict) else extra_st
             es_eq = _num(es.get("equity_usd"))
             if es_eq is None:
                 continue

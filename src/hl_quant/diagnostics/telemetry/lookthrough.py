@@ -9,6 +9,8 @@ from typing import Any
 
 import pandas as pd
 
+from hl_quant.common.frames import string_records
+from hl_quant.common.io import dict_or_empty
 from hl_quant.hl_analytics_risk import _read_parquet_cached, extract_sleeve_cash_and_sweep
 from hl_quant.hl_portfolio_dashboard import normalize_autopilot_state
 from hl_quant.diagnostics.telemetry._shared import _STRATEGY_FOLDERS, _f, _opt_f, _read_json, _row_ts_ms
@@ -200,7 +202,7 @@ def _extract_ex_ante_sleeve_btc_beta(sname: str, s_doc: dict[str, Any] | None) -
     """Derive ex-ante BTC beta / net BTC exposure from sleeve state when OLS beta is unavailable."""
     if not isinstance(s_doc, dict):
         return None
-    rt = s_doc.get("risk_telemetry") if isinstance(s_doc.get("risk_telemetry"), dict) else {}
+    rt = dict_or_empty(s_doc.get("risk_telemetry"))
     for cand in (
         s_doc.get("net_btc_beta"),
         s_doc.get("ex_ante_btc_beta"),
@@ -211,7 +213,7 @@ def _extract_ex_ante_sleeve_btc_beta(sname: str, s_doc: dict[str, Any] | None) -
         if v is not None:
             return v
     eq = _f(s_doc.get("equity_usd"))
-    positions = s_doc.get("positions") if isinstance(s_doc.get("positions"), dict) else {}
+    positions = dict_or_empty(s_doc.get("positions"))
     if eq > 0.0 and positions:
         if sname == "listing_short_paper":
             signed_beta_usd = 0.0
@@ -291,7 +293,7 @@ def _extract_cta_net_btc_usd(ap: dict[str, Any] | None, cta_alloc_usd: float) ->
     """
     if not isinstance(ap, dict):
         return 0.0
-    cta_st = ap.get("cta_state") if isinstance(ap.get("cta_state"), dict) else {}
+    cta_st = dict_or_empty(ap.get("cta_state"))
     if not cta_st:
         return 0.0
 
@@ -304,10 +306,10 @@ def _extract_cta_net_btc_usd(ap: dict[str, Any] | None, cta_alloc_usd: float) ->
                 k = k[: -len(suf)].strip("-_/")
         return k == "BTC"
 
-    pos_qty = cta_st.get("positions_qty") if isinstance(cta_st.get("positions_qty"), dict) else {}
-    last_closes = cta_st.get("last_closes") if isinstance(cta_st.get("last_closes"), dict) else {}
-    assets = cta_st.get("assets") if isinstance(cta_st.get("assets"), dict) else {}
-    weights = cta_st.get("weights") if isinstance(cta_st.get("weights"), dict) else {}
+    pos_qty = dict_or_empty(cta_st.get("positions_qty"))
+    last_closes = dict_or_empty(cta_st.get("last_closes"))
+    assets = dict_or_empty(cta_st.get("assets"))
+    weights = dict_or_empty(cta_st.get("weights"))
 
     # 1. Exact live quantity * mark price (already in Autopilot-allocated USD)
     qty_usd = 0.0
@@ -319,9 +321,9 @@ def _extract_cta_net_btc_usd(ap: dict[str, Any] | None, cta_alloc_usd: float) ->
         if abs(q) <= 1e-12:
             continue
         a_info = (
-            assets.get(k)
+            assets[k]
             if isinstance(assets.get(k), dict)
-            else (assets.get("BTC") if isinstance(assets.get("BTC"), dict) else {})
+            else dict_or_empty(assets.get("BTC"))
         )
         px = _f(
             last_closes.get(k),
@@ -445,22 +447,22 @@ def _compute_lookthrough_metrics(
 
     master_eq = max(_f(ap.get("gross_equity_usd")), 0.0)
     sleeves = [s for s in (ap.get("sleeves") or []) if isinstance(s, dict)]
-    alloc_map = ap.get("sleeve_allocations_usd") if isinstance(ap.get("sleeve_allocations_usd"), dict) else {}
+    alloc_map = dict_or_empty(ap.get("sleeve_allocations_usd"))
 
-    sp_st = ov.get("spot_perp_paper") if isinstance(ov.get("spot_perp_paper"), dict) else _read_json(data_root / "hl_spot_perp_paper" / "state.json")
-    cd_st = ov.get("cross_dex_paper") if isinstance(ov.get("cross_dex_paper"), dict) else _read_json(data_root / "hl_cross_dex_paper" / "state.json")
-    cx_st = ov.get("cex_dex_paper") if isinstance(ov.get("cex_dex_paper"), dict) else _read_json(data_root / "hl_cex_dex_paper" / "state.json")
-    hp_st = ov.get("hip3_paper") if isinstance(ov.get("hip3_paper"), dict) else _read_json(data_root / "hl_hip3_paper" / "state.json")
-    sa_st = ov.get("stat_arb_paper") if isinstance(ov.get("stat_arb_paper"), dict) else _read_json(data_root / "hl_stat_arb_paper" / "state.json")
-    bo_st = ov.get("boros_paper") if isinstance(ov.get("boros_paper"), dict) else _read_json(data_root / "hl_boros_paper" / "state.json")
-    ma_st = ov.get("micro_alpha_paper") if isinstance(ov.get("micro_alpha_paper"), dict) else _read_json(data_root / "hl_micro_alpha_paper" / "state.json")
-    xs_st = ov.get("xsec_alpha_paper") if isinstance(ov.get("xsec_alpha_paper"), dict) else _read_json(data_root / "hl_xsec_alpha_paper" / "state.json")
-    xsfs_st = ov.get("xs_funding_shock_paper") if isinstance(ov.get("xs_funding_shock_paper"), dict) else _read_json(data_root / "hl_xs_funding_shock_paper" / "state.json")
-    xssv_st = ov.get("xs_session_vol_paper") if isinstance(ov.get("xs_session_vol_paper"), dict) else _read_json(data_root / "hl_xs_session_vol_paper" / "state.json")
-    xsclv_st = ov.get("xs_clv_pressure_paper") if isinstance(ov.get("xs_clv_pressure_paper"), dict) else _read_json(data_root / "hl_xs_clv_pressure_paper" / "state.json")
-    xsfvr_st = ov.get("xs_funding_vr_paper") if isinstance(ov.get("xs_funding_vr_paper"), dict) else _read_json(data_root / "hl_xs_funding_vr_paper" / "state.json")
-    ls_st = ov.get("listing_short_paper") if isinstance(ov.get("listing_short_paper"), dict) else _read_json(data_root / "hl_listing_short_paper" / "state.json")
-    ys_snap = ov.get("yield_stack") if isinstance(ov.get("yield_stack"), dict) else _read_json(data_root / "hl_hyperevm_yield_stack" / "snapshot.json")
+    sp_st = ov["spot_perp_paper"] if isinstance(ov.get("spot_perp_paper"), dict) else _read_json(data_root / "hl_spot_perp_paper" / "state.json")
+    cd_st = ov["cross_dex_paper"] if isinstance(ov.get("cross_dex_paper"), dict) else _read_json(data_root / "hl_cross_dex_paper" / "state.json")
+    cx_st = ov["cex_dex_paper"] if isinstance(ov.get("cex_dex_paper"), dict) else _read_json(data_root / "hl_cex_dex_paper" / "state.json")
+    hp_st = ov["hip3_paper"] if isinstance(ov.get("hip3_paper"), dict) else _read_json(data_root / "hl_hip3_paper" / "state.json")
+    sa_st = ov["stat_arb_paper"] if isinstance(ov.get("stat_arb_paper"), dict) else _read_json(data_root / "hl_stat_arb_paper" / "state.json")
+    bo_st = ov["boros_paper"] if isinstance(ov.get("boros_paper"), dict) else _read_json(data_root / "hl_boros_paper" / "state.json")
+    ma_st = ov["micro_alpha_paper"] if isinstance(ov.get("micro_alpha_paper"), dict) else _read_json(data_root / "hl_micro_alpha_paper" / "state.json")
+    xs_st = ov["xsec_alpha_paper"] if isinstance(ov.get("xsec_alpha_paper"), dict) else _read_json(data_root / "hl_xsec_alpha_paper" / "state.json")
+    xsfs_st = ov["xs_funding_shock_paper"] if isinstance(ov.get("xs_funding_shock_paper"), dict) else _read_json(data_root / "hl_xs_funding_shock_paper" / "state.json")
+    xssv_st = ov["xs_session_vol_paper"] if isinstance(ov.get("xs_session_vol_paper"), dict) else _read_json(data_root / "hl_xs_session_vol_paper" / "state.json")
+    xsclv_st = ov["xs_clv_pressure_paper"] if isinstance(ov.get("xs_clv_pressure_paper"), dict) else _read_json(data_root / "hl_xs_clv_pressure_paper" / "state.json")
+    xsfvr_st = ov["xs_funding_vr_paper"] if isinstance(ov.get("xs_funding_vr_paper"), dict) else _read_json(data_root / "hl_xs_funding_vr_paper" / "state.json")
+    ls_st = ov["listing_short_paper"] if isinstance(ov.get("listing_short_paper"), dict) else _read_json(data_root / "hl_listing_short_paper" / "state.json")
+    ys_snap = ov["yield_stack"] if isinstance(ov.get("yield_stack"), dict) else _read_json(data_root / "hl_hyperevm_yield_stack" / "snapshot.json")
     hlp_apr = _f((ov.get("hlp_metrics") or {}).get("apr_pct"), _f((sp_st or {}).get("hlp_apr_pct"), 0.0))
     tier0_apr = _f((ap.get("risk_telemetry") or {}).get("tier0_lending_apr_pct"), 5.0)
 
@@ -689,7 +691,7 @@ def _compute_lookthrough_metrics(
 
     # Add disjoint yield-bearing margin collateral & standing cross-sleeve margin netting recycle APR
     ap_rt_lt = (ap.get("risk_telemetry") or {}) if isinstance(ap, dict) else {}
-    cap_eff_lt = ap_rt_lt.get("capital_efficiency") if isinstance(ap_rt_lt.get("capital_efficiency"), dict) else {}
+    cap_eff_lt = dict_or_empty(ap_rt_lt.get("capital_efficiency"))
     if cap_eff_lt.get("yield_bearing_margin_enabled"):
         weighted_apr_sum += max(0.0, _f(cap_eff_lt.get("portfolio_incremental_apr_pct"), 0.0))
     if cap_eff_lt.get("standing_margin_netting_recycle_enabled"):
@@ -706,12 +708,10 @@ def _compute_lookthrough_metrics(
 
     # Add gated Portable Alpha Overlay net excess APR (strictly excluding internal Tier-0 sweep yield
     # and deducting Tier-0 opportunity cost of incremental HyperCore margin — zero double-counting).
-    pa_lt = ap_rt_lt.get("portable_alpha") if isinstance(ap_rt_lt.get("portable_alpha"), dict) else {}
+    pa_lt = dict_or_empty(ap_rt_lt.get("portable_alpha"))
     if pa_lt.get("enabled") and isinstance(pa_lt.get("overlay_usd"), dict) and master_eq > 0.0:
         ov_margin_lt = (
-            pa_lt.get("per_sleeve_overlay_margin_usd")
-            if isinstance(pa_lt.get("per_sleeve_overlay_margin_usd"), dict)
-            else {}
+            dict_or_empty(pa_lt.get("per_sleeve_overlay_margin_usd"))
         )
         for ov_s, raw_ov_u in pa_lt["overlay_usd"].items():
             ov_u = max(0.0, _f(raw_ov_u, 0.0))
@@ -782,8 +782,8 @@ def _cta_idle_cash_and_swept_tier0(ap: dict[str, Any] | None, alloc_usd: float) 
     alloc = max(0.0, _f(alloc_usd))
     if alloc <= 0.0:
         return 0.0, 0.0
-    cta_st = ap.get("cta_state") if isinstance(ap, dict) and isinstance(ap.get("cta_state"), dict) else {}
-    cta_w = cta_st.get("weights") if isinstance(cta_st.get("weights"), dict) else {}
+    cta_st = ap["cta_state"] if isinstance(ap, dict) and isinstance(ap.get("cta_state"), dict) else {}
+    cta_w = dict_or_empty(cta_st.get("weights"))
     cta_gross = min(1.0, sum(abs(_f(w)) for w in cta_w.values()))
     uninvested_frac = max(0.0, 1.0 - cta_gross)
     if uninvested_frac <= 0.0:
@@ -810,10 +810,10 @@ def _detect_day0_bootstrap_cost_usd(
     if ap_ticks_df is None or ap_ticks_df.empty or starting_capital_usd <= 0.0:
         return 0.0
     row0 = ap_ticks_df.iloc[0]
-    row0_ts = _row_ts_ms(row0.to_dict())
+    row0_ts = _row_ts_ms({str(k): v for k, v in row0.items()})
     first_rebal_ts = 0
     if rebal_df is not None and not rebal_df.empty:
-        reb_ts_list = [_row_ts_ms(rec) for rec in rebal_df.to_dict(orient="records")]
+        reb_ts_list = [_row_ts_ms(rec) for rec in string_records(rebal_df)]
         pos_reb_ts = [t for t in reb_ts_list if t > 0]
         if pos_reb_ts:
             first_rebal_ts = min(pos_reb_ts)

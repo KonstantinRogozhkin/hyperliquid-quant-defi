@@ -41,6 +41,8 @@ def main(
     exit_only: bool = typer.Option(False, help="Emergency exit-only mode (close all open positions)"),
     json_out: bool = typer.Option(False, help="Print full JSON result instead of one-line summary"),
 ) -> None:
+    from hl_quant.common.io import dict_or_empty
+
     cfg = pap.default_promoted_alpha_pool_config(
         starting_capital_usd=starting_capital_usd,
         target_gross_leverage=target_gross_leverage,
@@ -55,9 +57,9 @@ def main(
             force_rebalance=force_rebalance,
             exit_only=exit_only,
         )
-    summary = res.get("summary") if isinstance(res.get("summary"), dict) else {}
-    state = res.get("state") if isinstance(res.get("state"), dict) else {}
-    sig_meta = state.get("last_signal_meta") if isinstance(state.get("last_signal_meta"), dict) else {}
+    summary = dict_or_empty(res.get("summary"))
+    state = dict_or_empty(res.get("state"))
+    sig_meta = dict_or_empty(state.get("last_signal_meta"))
 
     if report_out is not None:
         report_out.parent.mkdir(parents=True, exist_ok=True)

@@ -19,9 +19,10 @@ import pandas as pd
 
 from hl_quant import hl_funding_settlement_study as fss
 from hl_quant import hl_tear_sheet as ts
+from hl_quant.common.frames import string_records
 from hl_quant.hl_analytics_risk import _read_parquet_cached
 from hl_quant.hl_liquidation_and_funding_alpha import cascade_bias_label
-from hl_quant.common.io import read_json_safe
+from hl_quant.common.io import dict_or_empty, read_json_safe
 
 
 def _read_parquet_records(path: Path, limit: int | None = None, *, head: bool = False) -> list[dict[str, Any]]:
@@ -35,7 +36,7 @@ def _read_parquet_records(path: Path, limit: int | None = None, *, head: bool = 
     else:
         sub = df
     try:
-        return [dict(r) for r in sub.to_dict(orient="records")]
+        return string_records(sub)
     except Exception:
         return []
 
@@ -445,7 +446,7 @@ def render_portfolio_dashboard_html(d: dict[str, Any]) -> str:
     )
 
     # Top KPI computations — prefer fresher 15m testnet_risk equity over 4h attribution snapshot
-    tn_risk_doc = d.get("testnet_risk") if isinstance(d.get("testnet_risk"), dict) else {}
+    tn_risk_doc = dict_or_empty(d.get("testnet_risk"))
     tn_risk_ms = _ni(tn_risk_doc.get("observed_at_ms"), 0)
     tn_attr_ms = _ni(attr.get("observed_at_ms"), 0)
     if tn_risk_doc and tn_risk_ms >= tn_attr_ms and _nf(tn_risk_doc.get("equity_usd"), 0.0) > 0:

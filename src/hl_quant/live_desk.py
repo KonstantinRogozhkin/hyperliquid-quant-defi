@@ -37,12 +37,13 @@ from typing import Any, Callable
 
 from eth_account import Account
 from eth_account.messages import encode_defunct
-from eth_utils import to_checksum_address
+from eth_utils.address import to_checksum_address
 import httpx
 
 from hl_quant import cex_perp_public as cex
 from hl_quant import cross_dex_scanner as cds
 from hl_quant import hl_live_arb_history as arb_hist
+from hl_quant.common.io import dict_or_empty
 
 logger = logging.getLogger(__name__)
 
@@ -952,10 +953,10 @@ class LiveDeskService:
 
             upnl = _f(pos.get("unrealizedPnl"))
             roe_raw = _opt_f(pos.get("returnOnEquity"))
-            lev_obj = pos.get("leverage") if isinstance(pos.get("leverage"), dict) else {}
+            lev_obj = dict_or_empty(pos.get("leverage"))
             lev_type = str(lev_obj.get("type") or "cross")
             lev_val = _f(lev_obj.get("value"), 1.0)
-            cum_fund = pos.get("cumFunding") if isinstance(pos.get("cumFunding"), dict) else {}
+            cum_fund = dict_or_empty(pos.get("cumFunding"))
 
             total_upnl += upnl
             gross_ntl_calc += pos_val
@@ -1085,8 +1086,8 @@ class LiveDeskService:
                 if not isinstance(sa, dict):
                     continue
                 sa_addr = str(sa.get("subAccountUser") or "").strip()
-                sa_ch = sa.get("clearinghouseState") if isinstance(sa.get("clearinghouseState"), dict) else {}
-                sa_ms = sa_ch.get("marginSummary") if isinstance(sa_ch.get("marginSummary"), dict) else {}
+                sa_ch = dict_or_empty(sa.get("clearinghouseState"))
+                sa_ms = dict_or_empty(sa_ch.get("marginSummary"))
                 sa_eq = _f(sa_ms.get("accountValue"))
                 if sa_addr:
                     subaccounts.append(

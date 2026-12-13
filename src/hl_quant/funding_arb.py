@@ -30,6 +30,7 @@ from typing import Iterable
 
 import numpy as np
 import pandas as pd
+from hl_quant.common.num import strict_float
 
 HOUR_MS = 3_600_000
 HOURS_PER_YEAR = 8760.0
@@ -249,17 +250,23 @@ def portfolio(sims: dict[str, pd.DataFrame]) -> pd.DataFrame:
     common = None
     for sim in sims.values():
         common = sim.index if common is None else common.intersection(sim.index)
+    if common is None:
+        raise ValueError("Cannot average an empty portfolio")
     frames = [sim.loc[common] for sim in sims.values()]
     # Divide each hour by the count of coins actually listed/tradable at that hour when tracked,
     # avoiding constant-N return dilution before listing or after delisting.
     if frames and any("tradable" in f.columns for f in frames):
-        denom = sum(
+        denom = sum((
             (f["tradable"].astype(float) if "tradable" in f.columns else pd.Series(1.0, index=common))
             for f in frames
-        ).clip(lower=1.0)
+        ), start=pd.Series(0.0, index=common)).clip(lower=1.0)
     else:
         denom = float(max(len(frames), 1))
-    out = sum(f[["funding_pnl", "basis_pnl", "cost_pnl", "ret"]].div(denom, axis=0) for f in frames)
+    pnl_columns = ["funding_pnl", "basis_pnl", "cost_pnl", "ret"]
+    out = sum(
+        (f[pnl_columns].div(denom, axis=0) for f in frames),
+        start=pd.DataFrame(0.0, index=common, columns=pnl_columns),
+    )
     out["position"] = sum((f["position"] != 0).astype(float).div(denom, axis=0) for f in frames)
     out["turnover"] = sum(
         pd.Series(
@@ -343,7 +350,7 @@ def evaluate(
     # Highest train Sharpe; ties go to fewer position changes.
     order = sorted(
         range(len(grid)),
-        key=lambda i: (-train_grid.loc[i, "sharpe"], train_grid.loc[i, "position_changes"]),
+        key=lambda i: (-strict_float(train_grid.loc[i, "sharpe"]), train_grid.loc[i, "position_changes"]),
     )
     chosen = grid[order[0]]
     sims, pooled = sims_by_params[chosen]

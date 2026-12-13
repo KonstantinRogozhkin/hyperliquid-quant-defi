@@ -21,6 +21,7 @@ from typing import Any
 import pandas as pd
 
 from hl_quant import hl_mm_avellaneda_stoikov as mm
+from hl_quant.common.frames import string_records
 from hl_quant.hl_analytics_risk import _read_parquet_cached as _shared_read_parquet_cached
 from hl_quant.common.io import read_json_safe
 
@@ -131,7 +132,7 @@ def collect_tear_sheet_data(data_root: Path) -> dict[str, Any]:
     if cd_p.is_file():
         cdf = _read_parquet_cached(cd_p)
         if not cdf.empty:
-            cross_dex_top = cdf.head(5).to_dict(orient="records")
+            cross_dex_top = string_records(cdf.head(5))
 
     latency = _cached_latency_bench()
     return {

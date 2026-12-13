@@ -1,4 +1,4 @@
-"""Static type-check gate: pyright covers the v2 core packages and runs in the CI ``tests`` job."""
+"""Check all Python application and CLI modules on pull requests and releases."""
 
 from __future__ import annotations
 
@@ -8,45 +8,25 @@ import tomllib
 import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
-CORE_MODULES = {
-    "src/hl_quant/alpha/mm/quoting.py",
-    "src/hl_quant/apps/low_latency_runner.py",
-    "src/hl_quant/hl_autopilot.py",
-    "src/hl_quant/hl_circuit_breaker.py",
-    "src/hl_quant/hl_xsec_alpha_paper.py",
-    "src/hl_quant/metrics.py",
-    "src/hl_quant/scheduler.py",
-    "src/hl_quant/telemetry/collectors/live_health.py",
-    "src/hl_quant/telemetry/collectors/worker.py",
-    "src/hl_quant/telemetry/core.py",
-}
-V2_CORE = {
-    "src/hl_quant/alpha/carry",
-    "src/hl_quant/alpha/cta",
-    "src/hl_quant/autopilot",
-    "src/hl_quant/common",
-    "src/hl_quant/domain",
-    "src/hl_quant/portfolio",
-    "src/hl_quant/storage",
-    "src/hl_quant/treasury",
-}
 
 
-def test_pyright_config_covers_v2_core_packages() -> None:
+def test_pyright_covers_entire_backend() -> None:
     cfg = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["tool"]["pyright"]
-    assert V2_CORE <= set(cfg["include"])
-    assert CORE_MODULES <= set(cfg["include"])
-    for module in CORE_MODULES:
-        assert (ROOT / module).is_file(), module
+    assert {"src", "scripts"} <= set(cfg["include"])
+    assert not cfg.get("exclude")
+    assert not cfg.get("ignore")
     assert cfg["typeCheckingMode"] in {"basic", "standard", "strict"}
-    for pkg in V2_CORE:
-        assert (ROOT / pkg).is_dir(), pkg
+    assert not any(k.startswith("report") and v in (False, "none", "warning") for k, v in cfg.items())
 
 
-def test_ci_tests_job_runs_pyright_before_pytest() -> None:
-    ci_wf = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
-    run_step = next(s for s in ci_wf["jobs"]["tests"]["steps"] if s.get("name") == "Run checks and unit tests")
-    lines = [ln.strip() for ln in run_step["run"].splitlines() if ln.strip()]
-    assert ".venv/bin/pyright" in lines
-    pytest_idx = next(i for i, ln in enumerate(lines) if ln.startswith(".venv/bin/pytest"))
-    assert lines.index(".venv/bin/pyright") < pytest_idx
+def test_ci_and_release_run_pyright_before_pytest() -> None:
+    makefile = (ROOT / "Makefile").read_text(encoding="utf-8")
+    assert "PYRIGHT := .venv/bin/pyright" in makefile
+    assert "typecheck:\n\t$(PYRIGHT)" in makefile
+    for workflow, job in (("ci", "tests"), ("release", "verify-python")):
+        path = ROOT / ".github/workflows" / f"{workflow}.yml"
+        steps = yaml.safe_load(path.read_text(encoding="utf-8"))["jobs"][job]["steps"]
+        lines = [line.strip() for step in steps for line in step.get("run", "").splitlines()]
+        assert "make typecheck" in lines
+        pytest_idx = next(i for i, line in enumerate(lines) if line.startswith(".venv/bin/pytest"))
+        assert lines.index("make typecheck") < pytest_idx

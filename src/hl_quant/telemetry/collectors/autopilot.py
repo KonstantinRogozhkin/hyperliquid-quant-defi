@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from hl_quant.common.io import dict_or_empty
 from hl_quant.hl_portfolio_dashboard import normalize_autopilot_state
 from hl_quant.telemetry.collectors.leaderboard import leaderboard_lookups
 from hl_quant.telemetry.collectors.strategies import _emit_strategy_row
@@ -91,12 +92,12 @@ def collect_autopilot(b: _PromBuilder, ctx: MetricsContext) -> None:
     ap_ll_global = (ap_rt_global.get("liquidity_ladder") or {}) if isinstance(ap_rt_global, dict) else {}
     b.emit(
         "hl_autopilot_liquidity_t0_pct",
-        ap_ll_global.get("t0_instant_pct") if ap_ll_global.get("t0_instant_pct") is not None else 0.0,
+        ap_ll_global["t0_instant_pct"] if ap_ll_global.get("t0_instant_pct") is not None else 0.0,
         help_text="Autopilot T+0 instant liquidity share (% of gross equity)",
     )
     b.emit(
         "hl_autopilot_liquidity_t4d_pct",
-        ap_ll_global.get("t4d_locked_pct") if ap_ll_global.get("t4d_locked_pct") is not None else 0.0,
+        ap_ll_global["t4d_locked_pct"] if ap_ll_global.get("t4d_locked_pct") is not None else 0.0,
         help_text="Autopilot T+4d locked liquidity share (% of gross equity)",
     )
     ctx.ap_st = ap_st
@@ -140,7 +141,7 @@ def collect_autopilot_strategy_row(b: _PromBuilder, ctx: MetricsContext) -> None
             return_pct=ret,
             net_return_pct=net_r_st if net_r_st is not None else net_r,
             net_pnl_usd=round(
-                (_num(ap_st.get("net_equity_usd")) if _num(ap_st.get("net_equity_usd")) is not None else eq) - sc,
+                (net_eq if (net_eq := _num(ap_st.get("net_equity_usd"))) is not None else eq) - sc,
                 2,
             ),
             funding_pnl_usd=0.0,
@@ -167,7 +168,7 @@ def collect_autopilot_attribution(b: _PromBuilder, ctx: MetricsContext) -> None:
     """13b. Autopilot P&L bridge, rebalance reasons, turnover and look-through allocation."""
     diag = ctx.diag
     ap_st = ctx.ap_st
-    ap_attr = diag.get("autopilot_attribution") if isinstance(diag.get("autopilot_attribution"), dict) else {}
+    ap_attr = dict_or_empty(diag.get("autopilot_attribution"))
     for s_row in ap_attr.get("sleeves") or []:
         if not isinstance(s_row, dict) or not s_row.get("sleeve"):
             continue
@@ -193,7 +194,7 @@ def collect_autopilot_attribution(b: _PromBuilder, ctx: MetricsContext) -> None:
         )
     if ap_attr.get("cum_turnover_usd") is not None:
         b.emit("hl_autopilot_cum_turnover_usd", ap_attr.get("cum_turnover_usd"), help_text="Autopilot cumulative rebalance turnover USD")
-    lt = ap_attr.get("lookthrough") if isinstance(ap_attr.get("lookthrough"), dict) else {}
+    lt = dict_or_empty(ap_attr.get("lookthrough"))
     if lt.get("lookthrough_idle_cash_pct") is not None:
         b.emit("hl_portfolio_lookthrough_idle_cash_pct", lt.get("lookthrough_idle_cash_pct"), help_text="Look-through portfolio idle cash at 0% yield (%)")
     if lt.get("lookthrough_hlp_pct") is not None:
@@ -209,14 +210,14 @@ def collect_crisis_cta_row(b: _PromBuilder, ctx: MetricsContext) -> None:
     """13d. ``crisis_cta`` directional sleeve strategy row derived from the Autopilot CTA state."""
     ap_st = ctx.ap_st
     if isinstance(ap_st, dict):
-        cta_st = ap_st.get("cta_state") if isinstance(ap_st.get("cta_state"), dict) else {}
+        cta_st = dict_or_empty(ap_st.get("cta_state"))
         cta_alloc = _num((ap_st.get("sleeve_allocations_usd") or {}).get("crisis_cta")) or 0.0
         cta_pnl = _num(cta_st.get("cum_pnl_usd")) or 0.0
         if cta_alloc > 0.0 or cta_pnl != 0.0:
             cta_eq = round(cta_alloc, 2) if cta_alloc > 0.0 else round(max(0.0, cta_pnl), 2)
             cta_base = max(cta_alloc - cta_pnl, 1.0) if cta_alloc > 0.0 else max(cta_eq, 1.0)
             cta_ret = round((cta_pnl / cta_base) * 100.0, 4) if cta_alloc > 0.0 else 0.0
-            cta_w = cta_st.get("weights") if isinstance(cta_st.get("weights"), dict) else {}
+            cta_w = dict_or_empty(cta_st.get("weights"))
             _emit_strategy_row(
                 b,
                 strategy="crisis_cta",
@@ -252,7 +253,7 @@ def collect_autopilot_churn(b: _PromBuilder, ctx: MetricsContext) -> None:
     if ap_max_nav_move is None:
         ap_max_nav_move = _num(ap_attr.get("max_sleeve_nav_move_24h_pct"))
     if ap_max_nav_move is None and isinstance(ap_st, dict):
-        ap_rt_mv = ap_st.get("risk_telemetry") if isinstance(ap_st.get("risk_telemetry"), dict) else {}
+        ap_rt_mv = dict_or_empty(ap_st.get("risk_telemetry"))
         ap_max_nav_move = _num(ap_st.get("max_sleeve_nav_move_24h_pct"))
         if ap_max_nav_move is None:
             ap_max_nav_move = _num(ap_rt_mv.get("max_sleeve_nav_move_24h_pct"))
@@ -271,7 +272,7 @@ def collect_autopilot_churn(b: _PromBuilder, ctx: MetricsContext) -> None:
     if ap_unattr_thresh is None and (
         isinstance(ap_st, dict) or bool(ap_attr) or diag.get("autopilot_unattributed_pnl_abs_usd") is not None
     ):
-        ap_recon = ap_attr.get("reconciliation") if isinstance(ap_attr.get("reconciliation"), dict) else {}
+        ap_recon = dict_or_empty(ap_attr.get("reconciliation"))
         sum_sl_pnl = _num(ap_recon.get("sum_sleeve_pnl_usd"))
         if sum_sl_pnl is None and isinstance(ap_attr.get("sleeves"), list) and ap_attr["sleeves"]:
             sum_sl_pnl = sum(

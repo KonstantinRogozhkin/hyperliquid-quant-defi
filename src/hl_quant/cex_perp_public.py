@@ -26,6 +26,7 @@ import pandas as pd
 
 from hl_quant import cross_dex_scanner as cds
 
+from hl_quant.common.io import dict_or_empty
 from hl_quant.hyperliquid import (
     RETRYABLE_STATUS,
     STATUS_COMPLETE,
@@ -276,7 +277,7 @@ def collect_klines_1h(
     first_open = int(rows["open_time_ms"].iloc[0]) if not rows.empty else None
     if rows.empty:
         status = STATUS_EMPTY
-    elif first_open - start_ms >= HOUR_MS:
+    elif first_open is not None and first_open - start_ms >= HOUR_MS:
         status = STATUS_PARTIAL_HISTORY
     else:
         status = STATUS_COMPLETE
@@ -1274,7 +1275,7 @@ def fetch_bitget_live_quotes(
     t_resp = client.get(f"{BITGET_API}/tickers", params={"productType": "USDT-FUTURES"})
     t_resp.raise_for_status()
     t_body = t_resp.json() or {}
-    t_rows = t_body.get("data") if isinstance(t_body, dict) and isinstance(t_body.get("data"), list) else []
+    t_rows = t_body["data"] if isinstance(t_body, dict) and isinstance(t_body.get("data"), list) else []
 
     fund_map: dict[str, dict[str, Any]] = {}
     try:
@@ -1308,7 +1309,7 @@ def fetch_bitget_live_quotes(
         f_row = fund_map.get(raw_sym) or {}
         interval_h = max(1.0, _pos_float(f_row.get("fundingRateInterval")) or 8.0)
         try:
-            rate_raw = float(f_row.get("fundingRate") if f_row.get("fundingRate") is not None else (item.get("fundingRate") or 0.0))
+            rate_raw = float(f_row["fundingRate"] if f_row.get("fundingRate") is not None else (item.get("fundingRate") or 0.0))
         except (TypeError, ValueError):
             rate_raw = 0.0
         rate_h = rate_raw / interval_h
@@ -1349,7 +1350,7 @@ def fetch_bitget_l2_book(
     )
     resp.raise_for_status()
     body = resp.json() or {}
-    data = body.get("data") if isinstance(body, dict) and isinstance(body.get("data"), dict) else {}
+    data = body["data"] if isinstance(body, dict) and isinstance(body.get("data"), dict) else {}
     base_raw = raw_symbol[:-4] if raw_symbol.endswith("USDT") else raw_symbol
     is_1000_sym = base_raw.upper().startswith("1000")
     px_scale = 1_000.0 if (hl_coin and is_hl_kilo_coin(str(hl_coin)) and not is_1000_sym) else 1.0
@@ -1499,7 +1500,7 @@ def fetch_mexc_live_quotes(
         r_tk = client.get(f"{MEXC_API}/ticker")
     r_tk.raise_for_status()
     t_body = r_tk.json() or {}
-    t_rows = t_body.get("data") if isinstance(t_body, dict) and isinstance(t_body.get("data"), list) else []
+    t_rows = t_body["data"] if isinstance(t_body, dict) and isinstance(t_body.get("data"), list) else []
 
     want = {str(c) for c in coins} if coins is not None else None
     held = {str(c) for c in (held_coins or ())}
@@ -1682,7 +1683,7 @@ def fetch_mexc_l2_book(
     resp = client.get(f"{MEXC_API}/depth/{raw_symbol}", params={"limit": int(limit)})
     resp.raise_for_status()
     body = resp.json() or {}
-    data = body.get("data") if isinstance(body, dict) and isinstance(body.get("data"), dict) else {}
+    data = body["data"] if isinstance(body, dict) and isinstance(body.get("data"), dict) else {}
     eff_csz = _pos_float(contract_size) if contract_size is not None else 0.0
     transport = getattr(client, "_transport", None)
     cache_key: Any = "live" if isinstance(transport, httpx.HTTPTransport) else ("mock", id(transport or client))
@@ -1726,7 +1727,7 @@ def fetch_kraken_futures_live_quotes(
     resp = client.get(f"{KRAKEN_FUTURES_API}/v3/tickers")
     resp.raise_for_status()
     body = resp.json() or {}
-    tickers = body.get("tickers") if isinstance(body, dict) and isinstance(body.get("tickers"), list) else []
+    tickers = body["tickers"] if isinstance(body, dict) and isinstance(body.get("tickers"), list) else []
 
     want = {str(c) for c in coins} if coins is not None else None
     held = {str(c) for c in (held_coins or ())}
@@ -1801,7 +1802,7 @@ def fetch_kraken_futures_l2_book(
     resp = client.get(f"{KRAKEN_FUTURES_API}/v3/orderbook", params={"symbol": sym_u})
     resp.raise_for_status()
     body = resp.json() or {}
-    ob = body.get("orderBook") if isinstance(body, dict) and isinstance(body.get("orderBook"), dict) else {}
+    ob = body["orderBook"] if isinstance(body, dict) and isinstance(body.get("orderBook"), dict) else {}
     base_raw = sym_u[3:-3] if (sym_u.startswith("PF_") and sym_u.endswith("USD")) else sym_u
     is_1000_sym = base_raw.startswith("1000")
     px_scale = 1_000.0 if (hl_coin and is_hl_kilo_coin(str(hl_coin)) and not is_1000_sym) else 1.0
@@ -1830,7 +1831,7 @@ def fetch_deribit_usdc_live_quotes(
     )
     resp.raise_for_status()
     body = resp.json() or {}
-    rows = body.get("result") if isinstance(body, dict) and isinstance(body.get("result"), list) else []
+    rows = body["result"] if isinstance(body, dict) and isinstance(body.get("result"), list) else []
 
     want = {str(c) for c in coins} if coins is not None else None
     held = {str(c) for c in (held_coins or ())}
@@ -1910,7 +1911,7 @@ def fetch_deribit_usdc_l2_book(
     )
     resp.raise_for_status()
     body = resp.json() or {}
-    res = body.get("result") if isinstance(body, dict) and isinstance(body.get("result"), dict) else {}
+    res = body["result"] if isinstance(body, dict) and isinstance(body.get("result"), dict) else {}
     base_raw = raw_symbol[:-15] if raw_symbol.endswith("_USDC-PERPETUAL") else raw_symbol
     is_1000_sym = base_raw.upper().startswith("1000")
     px_scale = 1_000.0 if (hl_coin and is_hl_kilo_coin(str(hl_coin)) and not is_1000_sym) else 1.0
@@ -1929,7 +1930,7 @@ def fetch_phemex_live_quotes(
     resp = client.get(f"{PHEMEX_API}/md/v3/ticker/24hr/all")
     resp.raise_for_status()
     body = resp.json() or {}
-    rows = body.get("result") if isinstance(body, dict) and isinstance(body.get("result"), list) else []
+    rows = body["result"] if isinstance(body, dict) and isinstance(body.get("result"), list) else []
 
     want = {str(c) for c in coins} if coins is not None else None
     held = {str(c) for c in (held_coins or ())}
@@ -1992,8 +1993,8 @@ def fetch_phemex_l2_book(
     resp = client.get(f"{PHEMEX_API}/md/v2/orderbook", params={"symbol": raw_symbol})
     resp.raise_for_status()
     body = resp.json() or {}
-    res = body.get("result") if isinstance(body, dict) and isinstance(body.get("result"), dict) else {}
-    ob = res.get("orderbook_p") if isinstance(res.get("orderbook_p"), dict) else (res.get("book") if isinstance(res.get("book"), dict) else {})
+    res = body["result"] if isinstance(body, dict) and isinstance(body.get("result"), dict) else {}
+    ob = res["orderbook_p"] if isinstance(res.get("orderbook_p"), dict) else dict_or_empty(res.get("book"))
     base_raw = raw_symbol[:-4] if raw_symbol.endswith("USDT") else raw_symbol
     is_1000_sym = base_raw.upper().startswith("1000")
     px_scale = 1_000.0 if (hl_coin and is_hl_kilo_coin(str(hl_coin)) and not is_1000_sym) else 1.0

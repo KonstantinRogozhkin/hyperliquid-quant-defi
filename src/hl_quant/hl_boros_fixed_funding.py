@@ -24,6 +24,7 @@ from typing import Any
 import httpx
 
 from hl_quant import cross_dex_scanner as cds
+from hl_quant.common.io import dict_or_empty
 
 BOROS_MARKETS_URL = "https://api-boros.pendle.finance/apis/v1/markets"
 BOROS_ASSETS_URL = "https://api-boros.pendle.finance/apis/v1/assets"
@@ -844,8 +845,8 @@ def fetch_boros_orderbook_vwap(
             return None, None
         if not isinstance(doc, dict):
             return None, None
-        long_side = doc.get("long") if isinstance(doc.get("long"), dict) else {}
-        short_side = doc.get("short") if isinstance(doc.get("short"), dict) else {}
+        long_side = dict_or_empty(doc.get("long"))
+        short_side = dict_or_empty(doc.get("short"))
         b_vw = _walk_boros_l2_side(
             long_side.get("ia") or (),
             long_side.get("sz") or (),

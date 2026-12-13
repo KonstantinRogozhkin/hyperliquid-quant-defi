@@ -1441,7 +1441,7 @@ def _quote_alo_pair_legs(
             q = compute_passive_execution_quote(
                 coin,
                 side,
-                l2_book=book,
+                l2_book=(book[0], book[1]) if isinstance(book, list) else book,
                 best_bid=bb,
                 best_ask=ba,
                 mid_px=px if px > 0.0 else None,

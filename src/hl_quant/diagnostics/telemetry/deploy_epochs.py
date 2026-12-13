@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 from typing import Any
 
+from hl_quant.common.frames import string_records
 from hl_quant.hl_analytics_risk import _read_parquet_cached
 from hl_quant.hl_diagnostics_doctor import canonical_strategy_id
 from hl_quant.diagnostics.telemetry._shared import (
@@ -124,7 +125,7 @@ def _compute_sleeve_deploy_epochs(
         ts_col = next((c for c in ("ts_ms", "tick_ms", "tick_hour_ms", "time_ms") if c in ticks_df.columns), None)
         eq_col = next((c for c in ("net_equity_usd", "equity_usd", "gross_equity_usd") if c in ticks_df.columns), None)
         if ts_col is not None and eq_col is not None:
-            for row_idx, rec in enumerate(ticks_df.to_dict(orient="records")):
+            for row_idx, rec in enumerate(string_records(ticks_df)):
                 ts_v = _opt_f(rec.get(ts_col))
                 eq_v = _opt_f(rec.get(eq_col))
                 if ts_v is None or ts_v <= 0.0 or eq_v is None:
@@ -160,7 +161,7 @@ def _compute_sleeve_deploy_epochs(
 
     trade_records: list[dict[str, Any]] = []
     if trades_df is not None and not trades_df.empty:
-        for row_idx, rec in enumerate(trades_df.to_dict(orient="records")):
+        for row_idx, rec in enumerate(string_records(trades_df)):
             ts_ms = _row_ts_ms(rec)
             if ts_ms <= 0:
                 continue

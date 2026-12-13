@@ -11,6 +11,7 @@ from typing import Any
 
 import pandas as pd
 
+from hl_quant.common.io import dict_or_empty
 from hl_quant.hl_analytics_risk import extract_sleeve_cash_and_sweep
 from hl_quant.hl_diagnostics_doctor import (
     build_doctor_diagnostics_payload,
@@ -86,7 +87,7 @@ def compute_execution_funnel_and_te(
 
     # 2. Tracking error decomposition from testnet_attribution
     te_components: dict[str, float] = {}
-    attr = ov.get("testnet_attribution") if isinstance(ov.get("testnet_attribution"), dict) else _read_json(data_root / "hl_testnet_attribution" / "attribution.json")
+    attr = ov["testnet_attribution"] if isinstance(ov.get("testnet_attribution"), dict) else _read_json(data_root / "hl_testnet_attribution" / "attribution.json")
     if isinstance(attr, dict):
         if not saw_filled_count:
             attr_fills = _opt_f(attr.get("fills_count") or attr.get("total_fills"))
@@ -117,18 +118,16 @@ def compute_execution_funnel_and_te(
     )
     if not has_testnet_orders:
         ledger_sum = (
-            ov.get("order_ledger_summary")
+            ov["order_ledger_summary"]
             if isinstance(ov.get("order_ledger_summary"), dict)
             else _read_json(data_root / "hl_order_ledger" / "summary.json")
         )
         if isinstance(ledger_sum, dict) and ledger_sum:
             st_counts = (
-                ledger_sum.get("order_status_counts")
+                ledger_sum["order_status_counts"]
                 if isinstance(ledger_sum.get("order_status_counts"), dict)
                 else (
-                    ledger_sum.get("status_counts")
-                    if isinstance(ledger_sum.get("status_counts"), dict)
-                    else {}
+                    dict_or_empty(ledger_sum.get("status_counts"))
                 )
             )
             st_upper = {str(k).strip().upper(): max(0, int(_f(v))) for k, v in st_counts.items()}
@@ -292,7 +291,7 @@ def iter_open_positions_excess_roe(
         sid = canonical_strategy_id(raw_sid) or str(raw_sid)
         folder = _STRATEGY_FOLDERS.get(sid)
         st_p = (
-            ov.get(sid)
+            ov[sid]
             if isinstance(ov.get(sid), dict)
             else (_read_json(data_root / folder / "state.json") if folder else None)
         )
@@ -338,7 +337,7 @@ def build_metrics_diagnostics_bundle(
 
     tier0_apr_bundle = resolve_tier0_benchmark_apr(data_root, overview=ov)
     for strat, folder in _STRATEGY_FOLDERS.items():
-        st = ov.get(strat) if isinstance(ov.get(strat), dict) else _read_json(data_root / folder / "state.json")
+        st = ov[strat] if isinstance(ov.get(strat), dict) else _read_json(data_root / folder / "state.json")
         if strat == "boros_paper" and isinstance(st, dict):
             st = _extract_boros_gate_state(data_root, st)
         if isinstance(st, dict):
@@ -422,14 +421,14 @@ def build_metrics_diagnostics_bundle(
             strategy_ratios.setdefault(strat, {})["realized_payback_rate_pct"] = round((paid / n_tr) * 100.0, 2)
 
     ap_attr = build_autopilot_attribution_payload(data_root, overview=ov, analytics=analytics)
-    ap_st = ov.get("autopilot") if isinstance(ov.get("autopilot"), dict) else _read_json(data_root / "hl_autopilot" / "state.json")
+    ap_st = ov["autopilot"] if isinstance(ov.get("autopilot"), dict) else _read_json(data_root / "hl_autopilot" / "state.json")
     if isinstance(ap_st, dict):
-        cta_st = ap_st.get("cta_state") if isinstance(ap_st.get("cta_state"), dict) else {}
+        cta_st = dict_or_empty(ap_st.get("cta_state"))
         cta_alloc = _f((ap_st.get("sleeve_allocations_usd") or {}).get("crisis_cta"))
         cta_pnl = _f(cta_st.get("cum_pnl_usd"))
         cta_eq = round(cta_alloc, 2) if cta_alloc > 0.0 else round(max(0.0, cta_pnl), 2)
         if cta_eq > 0 or cta_st:
-            cta_w = cta_st.get("weights") if isinstance(cta_st.get("weights"), dict) else {}
+            cta_w = dict_or_empty(cta_st.get("weights"))
             cta_deployed = round(cta_eq * sum(abs(_f(w)) for w in cta_w.values()), 2)
             sleeve_stats["crisis_cta"] = {
                 "equity_usd": cta_eq,
@@ -439,10 +438,10 @@ def build_metrics_diagnostics_bundle(
             }
 
     # micro_alpha_paper specific summary metrics
-    ma_st = ov.get("micro_alpha_paper") if isinstance(ov.get("micro_alpha_paper"), dict) else _read_json(data_root / "hl_micro_alpha_paper" / "state.json")
+    ma_st = ov["micro_alpha_paper"] if isinstance(ov.get("micro_alpha_paper"), dict) else _read_json(data_root / "hl_micro_alpha_paper" / "state.json")
     micro_alpha_metrics: dict[str, Any] = {}
     if isinstance(ma_st, dict):
-        msum = ma_st.get("summary") if isinstance(ma_st.get("summary"), dict) else ma_st
+        msum = ma_st["summary"] if isinstance(ma_st.get("summary"), dict) else ma_st
         if _opt_f(msum.get("avg_pre_slip_bps")) is not None:
             micro_alpha_metrics["avg_pre_slip_bps"] = _f(msum.get("avg_pre_slip_bps"))
         if _opt_f(msum.get("avg_net_capture_1m_bps")) is not None:
@@ -451,10 +450,10 @@ def build_metrics_diagnostics_bundle(
             micro_alpha_metrics["avg_net_capture_5m_bps"] = _f(msum.get("avg_net_capture_5m_bps"))
     if not micro_alpha_metrics:
         liq_snap = (
-            ov.get("liq_funding_alpha")
+            ov["liq_funding_alpha"]
             if isinstance(ov.get("liq_funding_alpha"), dict)
             else (
-                ov.get("liq_funding")
+                ov["liq_funding"]
                 if isinstance(ov.get("liq_funding"), dict)
                 else _read_json(data_root / "hl_liq_funding_alpha" / "snapshot.json")
             )
@@ -471,7 +470,7 @@ def build_metrics_diagnostics_bundle(
                 micro_alpha_metrics["avg_net_capture_5m_bps"] = round(sum(_f(r.get("net_capture_5m_bps")) for r in rows) / len(rows), 3)
 
     # hlp_delta_hedge metrics (supports both analyze_hlp_vault_delta() schema & direct summary overrides)
-    hlp_hedge_doc = ov.get("hlp_hedge") if isinstance(ov.get("hlp_hedge"), dict) else _read_json(data_root / "hl_hlp_hedge" / "snapshot.json")
+    hlp_hedge_doc = ov["hlp_hedge"] if isinstance(ov.get("hlp_hedge"), dict) else _read_json(data_root / "hl_hlp_hedge" / "snapshot.json")
     hlp_hedge_metrics: dict[str, float] = {}
     if isinstance(hlp_hedge_doc, dict):
         hlp_net_d = _opt_f(hlp_hedge_doc.get("hlp_net_delta_usd"))
@@ -518,15 +517,15 @@ def build_metrics_diagnostics_bundle(
     exec_te = _compute_execution_funnel_and_te(data_root, ov)
     venue_headroom = _compute_venue_margin_headroom(data_root, ov)
     evm_doc = (
-        ov.get("hyperevm")
+        ov["hyperevm"]
         if isinstance(ov.get("hyperevm"), dict)
         else (
-            ov.get("hyperevm_defi")
+            ov["hyperevm_defi"]
             if isinstance(ov.get("hyperevm_defi"), dict)
             else _read_json(data_root / "hl_hyperevm_defi" / "snapshot.json")
         )
     )
-    evm_chain = evm_doc.get("chain") if isinstance(evm_doc, dict) and isinstance(evm_doc.get("chain"), dict) else {}
+    evm_chain = evm_doc["chain"] if isinstance(evm_doc, dict) and isinstance(evm_doc.get("chain"), dict) else {}
     rpc_p95 = (
         _first_opt_f(
             evm_doc.get("rpc_latency_p95_ms"),
@@ -576,7 +575,7 @@ def build_metrics_diagnostics_bundle(
         if isinstance(sinfo, dict) and sinfo.get("pass_rate_pct") is not None:
             gate_pass_rate_24h[str(sinfo.get("strategy_id") or sk)] = _f(sinfo.get("pass_rate_pct"))
 
-    tn_risk_doc = ov.get("testnet_risk") if isinstance(ov.get("testnet_risk"), dict) else (_read_json(data_root / "hl_testnet_risk" / "latest.json") or {})
+    tn_risk_doc = ov["testnet_risk"] if isinstance(ov.get("testnet_risk"), dict) else (_read_json(data_root / "hl_testnet_risk" / "latest.json") or {})
     live_residual_delta_pct: dict[str, float] = {}
     if isinstance(tn_risk_doc, dict) and tn_risk_doc:
         nd_pct = extract_testnet_net_delta_pct(tn_risk_doc)

@@ -26,13 +26,15 @@ import os
 from pathlib import Path
 import threading
 import time
-from typing import Any, Callable, Iterable, Mapping, Sequence
+from typing import Any, Callable, Iterable, Mapping, Protocol, Sequence, TypeGuard
 from zoneinfo import ZoneInfo
 
 import httpx
 import numpy as np
 import pandas as pd
 
+from hl_quant.common.num import strict_float
+from hl_quant.common.io import dict_or_empty
 from hl_quant.log_safety import safe_exc_summary
 from hl_quant.hl_lob_tkan import (
     OnlineTKANEngine,
@@ -1234,7 +1236,7 @@ def simulate_avellaneda_stoikov_on_l2(
             bins = np.searchsorted(l2_ts, t_ts, side="left")
             for b_idx, row in zip(bins, tdf_sim.itertuples(index=False), strict=False):
                 if 0 <= int(b_idx) < len(df):
-                    trades_by_idx.setdefault(int(b_idx), []).append((str(row.side), float(row.px), float(row.sz)))
+                    trades_by_idx.setdefault(int(b_idx), []).append((str(row.side), strict_float(row.px), strict_float(row.sz)))
 
     half_spreads: list[float] = []
     sigmas: list[float] = []
@@ -1243,8 +1245,8 @@ def simulate_avellaneda_stoikov_on_l2(
 
     for idx, row in enumerate(df.itertuples(index=False)):
         ts_ms = int(getattr(row, ts_col))
-        bb = float(row.best_bid)
-        ba = float(row.best_ask)
+        bb = strict_float(row.best_bid)
+        ba = strict_float(row.best_ask)
         mid = 0.5 * (bb + ba)
         last_mid = mid
         _append_monotonic_mid(mids_series, ts_ms, mid)
@@ -1564,6 +1566,17 @@ def _extract_ioc_fill(
     return filled_sz, avg_px
 
 
+class _ScheduledCancel(Protocol):
+    """Optional venue support for scheduled cancellation."""
+
+    def schedule_cancel(self, trigger_time_ms: int | None) -> dict[str, Any]: ...
+
+
+def _supports_scheduled_cancel(adapter: ExchangeAdapter) -> TypeGuard[_ScheduledCancel]:
+    # Some adapters delegate venue methods dynamically through __getattr__.
+    return hasattr(adapter, "schedule_cancel")
+
+
 def run_live_mm_session(
     coin: str,
     adapter: ExchangeAdapter,
@@ -1607,7 +1620,7 @@ def run_live_mm_session(
 
     def _refresh_rest_dms(ts_ms: int) -> None:
         nonlocal dead_man_refreshes, dead_man_armed
-        if not (enable_dead_man_switch and hasattr(adapter, "schedule_cancel")):
+        if not (enable_dead_man_switch and _supports_scheduled_cancel(adapter)):
             return
         try:
             resp = adapter.schedule_cancel(ts_ms + max(6_000, dead_man_timeout_ms))
@@ -2131,7 +2144,7 @@ def run_live_mm_session(
 
         if dead_man_armed and not mm_orders_cleared:
             dms_left_armed = True
-        if dead_man_armed and mm_orders_cleared and hasattr(adapter, "schedule_cancel"):
+        if dead_man_armed and mm_orders_cleared and _supports_scheduled_cancel(adapter):
             try:
                 adapter.schedule_cancel(None)
             except Exception as exc:
@@ -2775,7 +2788,7 @@ async def _sync_coin_quotes_atomic(
             and cur_ord.get("oid") is not None
             and hasattr(adapter, "modify_bulk_alo_orders")
         )
-        if can_use_modify:
+        if can_use_modify and cur_ord is not None:
             to_modify.append((side_k, int(cur_ord["oid"]), order))
         else:
             if cur_ord is not None and cur_ord.get("oid") is not None:
@@ -3194,7 +3207,7 @@ async def run_multi_coin_mm_ws_session(
 
         async def _refresh_dead_man(now_ms: int) -> None:
             nonlocal dead_man_refreshes, dead_man_armed
-            if not (enable_dead_man_switch and hasattr(adapter, "schedule_cancel")):
+            if not (enable_dead_man_switch and _supports_scheduled_cancel(adapter)):
                 return
             try:
                 resp = await asyncio.to_thread(adapter.schedule_cancel, now_ms + max(6_000, dead_man_timeout_ms))
@@ -3944,7 +3957,7 @@ async def run_multi_coin_mm_ws_session(
         if dead_man_armed and not mm_orders_cleared:
             for c_name in coin_list:
                 stats[c_name]["dms_left_armed"] = True
-        if dead_man_armed and mm_orders_cleared and hasattr(adapter, "schedule_cancel"):
+        if dead_man_armed and mm_orders_cleared and _supports_scheduled_cancel(adapter):
             try:
                 await asyncio.to_thread(adapter.schedule_cancel, None)
             except Exception as exc:
@@ -4839,8 +4852,8 @@ def _flush_mm_paper_state_atomic(
     obs_utc: str,
     equity_usd: float,
     tick_pnl_total: float,
-    monitors_to_save: dict[str, RollingAlphaDecayMonitor | dict[str, Any]] | None = None,
-    models_to_save: dict[str, TemporalKANSplineForecaster | dict[str, Any]] | None = None,
+    monitors_to_save: Mapping[str, RollingAlphaDecayMonitor | dict[str, Any]] | None = None,
+    models_to_save: Mapping[str, TemporalKANSplineForecaster | dict[str, Any]] | None = None,
     warmup_map: dict[str, list[tuple[float, float]]] | None = None,
     write_parquet: bool = True,
     tick_rows: list[dict[str, Any]] | None = None,
@@ -4863,7 +4876,7 @@ def _flush_mm_paper_state_atomic(
     if write_parquet:
         p_sha = str(payload.get("build_sha") or "").strip()
         p_cfg = str(payload.get("config_hash") or "").strip()
-        p_summaries = payload.get("summaries") if isinstance(payload.get("summaries"), dict) else {}
+        p_summaries = dict_or_empty(payload.get("summaries"))
         p_tot_fees = round(
             sum(abs(float(s.get("cum_maker_fees_usd") or 0.0)) for s in p_summaries.values() if isinstance(s, dict)),
             4,
@@ -5448,7 +5461,7 @@ def _update_model_challengers(
     exact fill-to-current-mid sweep markout without double-crediting the spread, and accounts for
     explicit ``non_adverse_fills_delta`` net of bounded ``adverse_cost_bps``.
     """
-    prev_ch = prev_s.get("model_challengers") if isinstance(prev_s.get("model_challengers"), dict) else {}
+    prev_ch = dict_or_empty(prev_s.get("model_challengers"))
     linear_tilt = (
         max(-15.0, min(15.0, ((microprice_px - mid_px) / mid_px) * 1e4))
         if (mid_px > 0.0 and microprice_px > 0.0 and math.isfinite(mid_px) and math.isfinite(microprice_px))
@@ -5658,7 +5671,7 @@ def resolve_mm_universe(
             continue
         if max_age_min > 0.0 and age_min_c > max_age_min:
             continue
-        r2_v = float(cm.get("r2_fit") if cm.get("r2_fit") is not None else 0.0)
+        r2_v = float(cm["r2_fit"] if cm.get("r2_fit") is not None else 0.0)
         min_sp_v = float(cm.get("implied_min_half_spread_bps") or 0.0)
         fresh_candidates.append((-r2_v, min_sp_v, c_str))
     fresh_candidates.sort()
@@ -5936,7 +5949,7 @@ def run_mm_paper_queue_tick(
                     if isinstance(cm, dict) and is_calibration_entry_healthy(cm)
                 }
                 r2_fit_map = {
-                    c: float(cm.get("r2_fit") if cm.get("r2_fit") is not None else 0.0)
+                    c: float(cm["r2_fit"] if cm.get("r2_fit") is not None else 0.0)
                     for c, cm in cal_map.items()
                     if isinstance(cm, dict) and ("r2_fit" in cm or "calibration_ok" in cm)
                 }
@@ -5955,7 +5968,7 @@ def run_mm_paper_queue_tick(
                 )
             else:
                 r2_fit_map = {
-                    c: float(cm.get("r2_fit") if cm.get("r2_fit") is not None else 0.0)
+                    c: float(cm["r2_fit"] if cm.get("r2_fit") is not None else 0.0)
                     for c, cm in cal_map.items()
                     if isinstance(cm, dict) and ("r2_fit" in cm or "calibration_ok" in cm)
                 }
@@ -6150,9 +6163,9 @@ def run_mm_paper_queue_tick(
             if mid <= 0.0:
                 continue
             book_half_sp_bps = (best_ask - best_bid) / mid * 1e4 * 0.5
-            cal_coin = cal_map.get(coin) if isinstance(cal_map.get(coin), dict) else None
+            cal_coin = cal_map[coin] if isinstance(cal_map.get(coin), dict) else None
             cal_ok = bool(cal_coin and is_calibration_entry_healthy(cal_coin))
-            cal_min_half = float(cal_coin.get("implied_min_half_spread_bps") or 0.0) if cal_ok else 0.0
+            cal_min_half = float(cal_coin.get("implied_min_half_spread_bps") or 0.0) if cal_ok and cal_coin is not None else 0.0
             raw_cal_adv = float((cal_coin or {}).get("adverse_term_bps") or 0.0)
             cal_adverse_cap = raw_cal_adv if (cal_ok or (cal_coin is not None and raw_cal_adv > 0.0)) else 1.0
             cal_obs_ms = int((cal_coin or {}).get("observed_at_ms") or 0)
@@ -6169,7 +6182,7 @@ def run_mm_paper_queue_tick(
             lead_active = raw_cex_mid is not None and math.isfinite(float(raw_cex_mid)) and float(raw_cex_mid) > 0.0
             prev_basis_bps = prev_s.get("lead_basis_bps")
             prev_basis_ms = int(prev_s.get("lead_basis_updated_ms") or 0)
-            if lead_active:
+            if lead_active and raw_cex_mid is not None:
                 lead_est = LeadLagEstimator()
                 if prev_basis_bps is not None:
                     lead_est._basis_bps = float(prev_basis_bps)
@@ -6183,14 +6196,14 @@ def run_mm_paper_queue_tick(
             lead_pulled = bool(lead_active and params.lead_pull_bps > 0 and abs(lead_impulse_bps) >= params.lead_pull_bps)
 
             prev_fills_for_widen = int(prev_s.get("fills_count") or 0)
-            prev_mk_for_widen = float(prev_s.get("ewma_markout_bps") if prev_s.get("ewma_markout_bps") is not None else (prev_s.get("vw_markout_5s_bps") or 0.0))
+            prev_mk_for_widen = float(prev_s["ewma_markout_bps"] if prev_s.get("ewma_markout_bps") is not None else (prev_s.get("vw_markout_5s_bps") or 0.0))
             online_adverse_widen_bps = (
                 min(25.0, abs(prev_mk_for_widen) * min(1.0, (prev_fills_for_widen - 5) / 20.0))
                 if (prev_fills_for_widen >= 6 and prev_mk_for_widen < 0.0)
                 else 0.0
             )
             cal_recorded_fee = (
-                float(cal_coin.get("maker_fee_bps"))
+                float(cal_coin["maker_fee_bps"])
                 if (cal_coin is not None and cal_coin.get("maker_fee_bps") is not None)
                 else float(coin_params.maker_fee_bps)
             )
@@ -6682,7 +6695,7 @@ def run_mm_paper_queue_tick(
             markouts_collapsed = prev_fills > 0 and hist_adv_bps > 0.05 and (
                 prev_s.get("vw_markout_1s_bps") is None
                 or all(
-                    abs(float(prev_s.get(k) if prev_s.get(k) is not None else prev_mk) - prev_mk) < 1e-6
+                    abs(float(prev_s[k] if prev_s.get(k) is not None else prev_mk) - prev_mk) < 1e-6
                     for k in ("vw_markout_1s_bps", "vw_markout_15s_bps", "vw_markout_30s_bps", "vw_markout_60s_bps")
                 )
             )
@@ -6702,7 +6715,7 @@ def run_mm_paper_queue_tick(
                 if markouts_collapsed and fallback_base is not None:
                     pv = fallback_base
                 elif prev_fills > 0 and prev_s.get(key) is not None:
-                    pv = float(prev_s.get(key))
+                    pv = float(prev_s[key])
                 else:
                     pv = fallback_base if fallback_base is not None else prev_mk
                 return round(((pv * prev_fills) + (cur_v * fills_delta)) / new_fills, 3) if (fills_delta > 0 and new_fills > 0) else round(pv, 3)
@@ -6749,7 +6762,7 @@ def run_mm_paper_queue_tick(
                 else base_ewma_mk
             )
             cal_k = float((cal_coin or {}).get("kappa_per_bp") or params.kappa)
-            base_ewma_k = float(prev_s.get("ewma_kappa")) if prev_s.get("ewma_kappa") is not None else cal_k
+            base_ewma_k = float(prev_s["ewma_kappa"]) if prev_s.get("ewma_kappa") is not None else cal_k
             if fills_delta > 0:
                 obs_k = min(2.5, max(0.05, 1.0 / max(half_sp_bps + (adverse_cost_bps if adverse_fills_delta > 0 else 0.0), 0.5)))
                 new_ewma_k = min(2.5, max(0.05, (1.0 - alpha_ewma) * base_ewma_k + alpha_ewma * obs_k))
@@ -6866,9 +6879,9 @@ def run_mm_paper_queue_tick(
             )
             tkan_warmup_pct_c: float | None = tkan_warmup_pct
             if tkan_warmup_pct_c is None and isinstance(tkan_state_out, dict):
-                mon = tkan_state_out.get("monitor") if isinstance(tkan_state_out.get("monitor"), dict) else None
+                mon = tkan_state_out["monitor"] if isinstance(tkan_state_out.get("monitor"), dict) else None
                 if mon is not None:
-                    pairs_list = mon.get("pairs") if isinstance(mon.get("pairs"), list) else []
+                    pairs_list = mon["pairs"] if isinstance(mon.get("pairs"), list) else []
                     min_req = max(1, int(mon.get("min_samples") or 20))
                     tkan_warmup_pct_c = round(min(100.0, max(0.0, (len(pairs_list) / float(min_req)) * 100.0)), 1)
                 elif tkan_state_out.get("n_updates") is not None or tkan_state_out.get("obs_count") is not None:
@@ -7081,7 +7094,7 @@ def run_mm_paper_queue_tick(
     for coin_k, d_fills, tick_mk5, tick_mk30 in tick_fill_samples:
         if d_fills > 0:
             _upd_tox_bucket(tox_by_session, session_bucket, tick_mk5, tick_mk30, d_fills)
-            c_cal = cal_map.get(coin_k) if isinstance(cal_map.get(coin_k), dict) else {}
+            c_cal = dict_or_empty(cal_map.get(coin_k))
             sig_tau = float(c_cal.get("empirical_sigma_tau_bps") or params.default_sigma_bps)
             vol_key = "high_vol" if sig_tau >= 20.0 else ("normal_vol" if sig_tau >= 8.0 else "low_vol")
             _upd_tox_bucket(tox_by_vol, vol_key, tick_mk5, tick_mk30, d_fills)
@@ -7382,8 +7395,8 @@ async def run_mm_paper_ws_loop(
     ws_coins = eff_coins + held_dropped
 
     for coin in ws_coins:
-        prev_s = summaries.get(coin) if isinstance(summaries.get(coin), dict) else {}
-        cal_c = cal_map.get(coin) if isinstance(cal_map.get(coin), dict) else None
+        prev_s = dict_or_empty(summaries.get(coin))
+        cal_c = cal_map[coin] if isinstance(cal_map.get(coin), dict) else {}
         vols[coin] = EWMAVolatilityEstimator(
             horizon_sec=eff_params.horizon_sec,
             half_life_sec=eff_params.vol_half_life_sec,
@@ -7510,9 +7523,9 @@ async def run_mm_paper_ws_loop(
             else max(coin_params.min_half_spread_bps, eff_fee_floor)
         )
 
-        cal_coin = cal_map.get(coin) if isinstance(cal_map.get(coin), dict) else None
+        cal_coin = cal_map[coin] if isinstance(cal_map.get(coin), dict) else None
         cal_ok = bool(cal_coin and is_calibration_entry_healthy(cal_coin))
-        cal_min_half = float(cal_coin.get("implied_min_half_spread_bps") or 0.0) if cal_ok else 0.0
+        cal_min_half = float(cal_coin.get("implied_min_half_spread_bps") or 0.0) if cal_ok and cal_coin is not None else 0.0
         raw_cal_adv = float((cal_coin or {}).get("adverse_term_bps") or 0.0)
         cal_adverse_cap = raw_cal_adv if (cal_ok or (cal_coin is not None and raw_cal_adv > 0.0)) else 1.0
         cal_obs_ms = int((cal_coin or {}).get("observed_at_ms") or 0)
@@ -7549,7 +7562,7 @@ async def run_mm_paper_ws_loop(
             tkan_state_out = eng.to_dict()
 
         cal_recorded_fee = (
-            float(cal_coin.get("maker_fee_bps"))
+            float(cal_coin["maker_fee_bps"])
             if (cal_coin is not None and cal_coin.get("maker_fee_bps") is not None)
             else float(coin_params.maker_fee_bps)
         )
@@ -8156,7 +8169,7 @@ async def run_mm_paper_ws_loop(
             "calibrated_adverse_bps": round(cal_adverse_cap, 3),
             "depth_toxicity_bps": round(depth_tox_bps, 4),
             "lead_active": lead_active,
-            "lead_basis_bps": round(float(guard.basis_bps(coin)), 4) if guard.basis_bps(coin) is not None else None,
+            "lead_basis_bps": round(float(basis), 4) if (basis := guard.basis_bps(coin)) is not None else None,
             "lead_basis_updated_ms": obs_ms if lead_active else int(prev_s.get("lead_basis_updated_ms") or 0),
             "lead_impulse_bps": round(lead_impulse_bps, 4),
             "lead_pulls_count": new_pulls,

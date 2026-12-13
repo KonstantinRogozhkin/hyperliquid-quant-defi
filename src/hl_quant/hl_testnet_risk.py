@@ -23,6 +23,7 @@ from typing import Any
 import httpx
 
 from hl_quant import hl_testnet_executor as ex
+from hl_quant.common.num import strict_float
 
 
 @dataclass(frozen=True, slots=True)
@@ -173,7 +174,7 @@ def build_risk_snapshot(
         closes_dir = (szi_oo > 0 and oo_side in {"A", "S", "SELL"}) or (szi_oo < 0 and oo_side in {"B", "BUY"})
         has_explicit_sz = ("sz" in oo and oo["sz"] is not None) or ("origSz" in oo and oo["origSz"] is not None)
         if has_explicit_sz:
-            raw_sz_val = oo.get("sz") if oo.get("sz") is not None else oo.get("origSz")
+            raw_sz_val = oo["sz"] if oo.get("sz") is not None else oo.get("origSz")
             oo_sz = abs(float(raw_sz_val or 0.0))
         else:
             oo_sz = abs(szi_oo) if oo.get("reduceOnly") is True else 0.0
@@ -344,7 +345,7 @@ def max_audit_drawdown_pct(audit_log_path: Path | None) -> float:
             rec = json.loads(line)
             if not isinstance(rec, dict) or rec.get("mode") == "dry_run":
                 continue
-            val = float(rec.get("drawdown_pct"))
+            val = strict_float(rec.get("drawdown_pct"))
         except (ValueError, TypeError):
             continue
         if math.isfinite(val):
@@ -363,7 +364,7 @@ def load_drawdown_tracker(path: Path) -> dict[str, Any] | None:
     if not isinstance(raw, dict):
         return None
     try:
-        peak = float(raw.get("peak_equity_usd"))
+        peak = strict_float(raw.get("peak_equity_usd"))
     except (TypeError, ValueError):
         return None
     if not (math.isfinite(peak) and peak > 0):

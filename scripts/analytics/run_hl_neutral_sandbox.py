@@ -129,7 +129,7 @@ def _compute_cex_funding_columns(k_df: pd.DataFrame, f_df: pd.DataFrame, venue: 
 
     f_clean = f_df.copy()
     f_clean["hour_ms"] = (f_clean["time_ms"].astype("int64") // HOUR_MS) * HOUR_MS
-    f_clean = f_clean.groupby("hour_ms", as_index=False)["funding_rate"].last().sort_values("hour_ms")
+    f_clean = f_clean.groupby("hour_ms", as_index=False)[["funding_rate"]].last().sort_values("hour_ms")
 
     diffs_h = f_clean["hour_ms"].diff().dropna() / float(HOUR_MS)
     pos_diffs = diffs_h[diffs_h > 0]

@@ -491,7 +491,7 @@ def _restricted_import(
     return _py_builtins.__import__(name, globals_dict, locals_dict, fromlist, level)
 
 
-def load_strategy_callable(source: str) -> tuple[Callable[[WideMarketView, dict[str, Any]], pd.DataFrame], str]:
+def load_strategy_callable(source: str) -> tuple[Callable[[WideMarketView, dict[str, Any]], object], str]:
     """Validate and compile ``source`` in a restricted namespace, returning ``(generate_weights, mode)``."""
     validate_strategy_source(source)
     safe_builtins: dict[str, Any] = {name: getattr(_py_builtins, name) for name in SAFE_BUILTIN_NAMES}

@@ -12,7 +12,7 @@ from pathlib import Path
 import re
 from typing import Any
 
-from hl_quant.common.io import read_json_safe
+from hl_quant.common.io import dict_or_empty, read_json_safe
 from hl_quant.domain.strategy_registry import strategy_mode_overrides
 
 # Legacy private aliases kept for backward-compatible re-exports
@@ -329,7 +329,7 @@ def resolve_deploy_epoch(
         elif req_epoch in {canonical_current_epoch, resolved_sha}:
             epoch_found = True
         else:
-            history = epoch_doc.get("history") if isinstance(epoch_doc.get("history"), list) else []
+            history = epoch_doc["history"] if isinstance(epoch_doc.get("history"), list) else []
             for h in reversed(history):
                 if not isinstance(h, dict):
                     continue
@@ -398,13 +398,13 @@ def resolve_window_cutoff_ms(
 def resolve_tier0_benchmark_apr(data_root: Path, overview: dict[str, Any] | None = None) -> float:
     """Resolve current Tier-0 Lending benchmark APR (%) for capital-efficiency comparisons."""
     ov = overview or {}
-    ap = ov.get("autopilot") if isinstance(ov.get("autopilot"), dict) else read_json_safe(data_root / "hl_autopilot" / "state.json")
+    ap = ov["autopilot"] if isinstance(ov.get("autopilot"), dict) else read_json_safe(data_root / "hl_autopilot" / "state.json")
     if isinstance(ap, dict):
-        rt = ap.get("risk_telemetry") if isinstance(ap.get("risk_telemetry"), dict) else {}
+        rt = dict_or_empty(ap.get("risk_telemetry"))
         t0 = _opt_f(rt.get("tier0_lending_apr_pct"))
         if t0 is not None and t0 > 0.0:
             return round(t0, 2)
-    ys = ov.get("yield_stack") if isinstance(ov.get("yield_stack"), dict) else read_json_safe(data_root / "hl_hyperevm_yield_stack" / "snapshot.json")
+    ys = ov["yield_stack"] if isinstance(ov.get("yield_stack"), dict) else read_json_safe(data_root / "hl_hyperevm_yield_stack" / "snapshot.json")
     if isinstance(ys, dict):
         from hl_quant.hl_hyperevm_yield_stack import is_allocatable_yield_stack_strategy
 

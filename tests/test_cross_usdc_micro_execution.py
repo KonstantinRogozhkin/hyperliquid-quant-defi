@@ -422,3 +422,14 @@ def test_partial_fill_or_exit_failure_never_counts_as_evidence() -> None:
     )
     assert bundle["status"] == "micro_execution_evidence_incomplete"
     assert bundle["acceptance"]["completed_btc_eth_cycles"] is False
+
+
+def test_binance_distinguishes_trade_lists_from_account_objects() -> None:
+    def responder(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=[{"symbol": "ETHUSDC"}])
+
+    with httpx.Client(transport=httpx.MockTransport(responder)) as http:
+        client = BinanceClient("test", "test", client=http)
+        assert client.fills(symbol="ETHUSDC", start_ms=1, end_ms=2) == [{"symbol": "ETHUSDC"}]
+        with pytest.raises(MicroExecutionError, match="binance_private_response_invalid"):
+            client.account()

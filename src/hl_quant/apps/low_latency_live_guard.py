@@ -8,6 +8,7 @@ import math
 from pathlib import Path
 from typing import Any
 
+from hl_quant.common.num import opt_finite_float
 from hl_quant.execution_core import PaperL2QueueAdapter
 
 
@@ -163,7 +164,7 @@ def fetch_testnet_live_account_bundle(
                 for row in raw_positions or ():
                     if not isinstance(row, Mapping):
                         continue
-                    pos = row.get("position") if isinstance(row.get("position"), Mapping) else row
+                    pos = row["position"] if isinstance(row.get("position"), Mapping) else row
                     coin = str(pos.get("coin") or "").strip()
                     if not coin:
                         continue
@@ -223,7 +224,7 @@ def fetch_testnet_live_account_bundle(
                             pass
                     merged_oo.append(o_copy)
 
-                margin = payload.get("marginSummary") if isinstance(payload.get("marginSummary"), Mapping) else {}
+                margin = payload["marginSummary"] if isinstance(payload.get("marginSummary"), Mapping) else {}
                 try:
                     dex_eq = float(margin.get("accountValue", 0.0) or 0.0)
                     dex_used = float(margin.get("totalMarginUsed", 0.0) or 0.0)
@@ -345,7 +346,7 @@ def _fetch_live_net_external_flow(adapter: Any, *, timeout_s: float = 3.0) -> fl
         if callable(fn):
             try:
                 val = fn()
-                return float(val) if val is not None and math.isfinite(float(val)) else None
+                return opt_finite_float(val)
             except Exception:
                 return None
     addr = str(getattr(adapter, "account_address", None) or getattr(inner, "account_address", None) or "").strip()

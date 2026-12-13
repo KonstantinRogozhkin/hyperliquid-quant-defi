@@ -1,10 +1,10 @@
 from __future__ import annotations
 
-from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from collections.abc import Callable, Mapping
 from hl_quant.alpha.xsec.config import XSecAlphaConfig, _fmt_iso_utc, _fmt_utc, _int_safe
 from hl_quant.alpha.xsec.features import _compute_one_way_cost_bps, _pos_margin_locked_usd
 from hl_quant.common.io import dict_or_empty
@@ -395,7 +395,7 @@ def execute_targets(
     *,
     tick_costs: float,
     rebal_turnover_usd: float,
-    fee_override_by_coin: dict[str, float | dict[str, float]] | None,
+    fee_override_by_coin: Mapping[str, float | dict[str, float]] | None,
     batch: ExecutionBatch,
 ) -> tuple[float, float]:
     sig_betas = dict_or_empty(batch.sig_meta.get("betas"))

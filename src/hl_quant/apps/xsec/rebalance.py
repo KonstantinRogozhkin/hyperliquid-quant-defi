@@ -117,7 +117,7 @@ def plan_targets(
     ctxs: dict[str, dict[str, Any]],
     client: httpx.Client | None,
     cfg: XSecAlphaConfig,
-    btc_dvol_snap: dict[str, Any] | None,
+    btc_dvol_snap: dict[str, Any] | tuple[float | None, float | None] | None,
     live_ctxs: dict[str, dict[str, Any]] | None,
     candles: dict[str, list[dict[str, Any]]],
     fund_hist: dict[str, list[dict[str, Any]]],

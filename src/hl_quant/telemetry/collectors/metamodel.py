@@ -29,7 +29,7 @@ def collect_metamodel_paper(b: _PromBuilder, ctx: MetricsContext) -> None:
         (j for j in ((ws.get("jobs") or []) if isinstance(ws, dict) else []) if isinstance(j, dict) and str(j.get("name") or "") == "metamodel_paper"),
         None,
     )
-    mm_fresh = freshness.get("metamodel_paper") if isinstance(freshness, dict) and isinstance(freshness.get("metamodel_paper"), dict) else {}
+    mm_fresh = freshness["metamodel_paper"] if isinstance(freshness, dict) and isinstance(freshness.get("metamodel_paper"), dict) else {}
     metamodel_disabled = bool(
         (isinstance(paper, dict) and paper.get("disabled") is True)
         or (mm_fresh.get("disabled") is True)

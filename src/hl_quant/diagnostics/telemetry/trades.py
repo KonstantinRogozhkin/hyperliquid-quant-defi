@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from hl_quant.common.io import dict_or_empty
 from hl_quant.hl_diagnostics_doctor import (
     canonical_strategy_id,
     resolve_deploy_epoch,
@@ -208,11 +209,11 @@ def build_trade_timeline_payload(data_root: Path, trade_id: str) -> dict[str, An
                     tr_open = int(_f(cand_tr.get("opened_at_ms")))
                     if tr_open > 0:
                         open_ms_syn = tr_open
-                    cb = cand_tr.get("costs_breakdown_usd") if isinstance(cand_tr.get("costs_breakdown_usd"), dict) else {}
+                    cb = dict_or_empty(cand_tr.get("costs_breakdown_usd"))
                     ef_tr = abs(_f(cb.get("entry_fee")) + _f(cb.get("entry_slippage")))
                     if ef_tr > 0.0:
                         entry_fee_syn = ef_tr
-                    eda_tr = cand_tr.get("entry_decision_audit") if isinstance(cand_tr.get("entry_decision_audit"), dict) else {}
+                    eda_tr = dict_or_empty(cand_tr.get("entry_decision_audit"))
                     spot_syn = _first_opt_f(eda_tr.get("spot_apr_at_entry"), spot_syn)
                     ewma_syn = _first_opt_f(eda_tr.get("ewma_24h_apr_at_entry"), ewma_syn)
                     fixed_syn = _first_opt_f(cand_tr.get("entry_fixed_apr_pct"), fixed_syn)
@@ -355,7 +356,7 @@ def build_trade_timeline_payload(data_root: Path, trade_id: str) -> dict[str, An
                     fallback_ts_ms=int(_f(st.get("last_tick_ms"))),
                 )
                 if cand_id == req_id or legacy_id == req_id:
-                    snaps = pos.get("timeline_snapshots") if isinstance(pos.get("timeline_snapshots"), list) else []
+                    snaps = pos["timeline_snapshots"] if isinstance(pos.get("timeline_snapshots"), list) else []
                     if snaps:
                         matched_tr = _find_extracted_trade(strat)
                         snaps_out = _ensure_ring_buffer_open(
@@ -385,7 +386,7 @@ def build_trade_timeline_payload(data_root: Path, trade_id: str) -> dict[str, An
     # 3. Fallback reconstruction from extracted trade record + rate_observations.json (for historical trades)
     tier0_apr = resolve_tier0_benchmark_apr(data_root)
     obs_doc = _read_json(data_root / "hl_counterfactual" / "rate_observations.json") or {}
-    obs_series = obs_doc.get("series") if isinstance(obs_doc.get("series"), dict) else {}
+    obs_series = dict_or_empty(obs_doc.get("series"))
 
     for strat in _STRATEGY_FOLDERS:
         c_rows, o_rows = _extract_strategy_trades(data_root, strat, tier0_apr=tier0_apr)
@@ -395,8 +396,8 @@ def build_trade_timeline_payload(data_root: Path, trade_id: str) -> dict[str, An
             sid = str(tr.get("strategy_id") or strat)
             pair = str(tr.get("pair") or "")
             status_tr = str(tr.get("status") or "closed")
-            eda = tr.get("entry_decision_audit") if isinstance(tr.get("entry_decision_audit"), dict) else {}
-            costs_b = tr.get("costs_breakdown_usd") if isinstance(tr.get("costs_breakdown_usd"), dict) else {}
+            eda = dict_or_empty(tr.get("entry_decision_audit"))
+            costs_b = dict_or_empty(tr.get("costs_breakdown_usd"))
             entry_fees = abs(_f(costs_b.get("entry_fee")) + _f(costs_b.get("entry_slippage")))
             if entry_fees <= 0.0:
                 entry_fees = abs(_f(tr.get("round_trip_cost_usd"))) * (0.5 if status_tr == "closed" else 1.0)
@@ -458,14 +459,14 @@ def build_trade_timeline_payload(data_root: Path, trade_id: str) -> dict[str, An
                                 )
 
             if status_tr == "closed":
-                ed = tr.get("exit_diagnostics") if isinstance(tr.get("exit_diagnostics"), dict) else {}
+                ed = dict_or_empty(tr.get("exit_diagnostics"))
                 raw_er = _clean_str(tr.get("exit_reason_raw"), tr.get("exit_reason"), default="closed")
                 snapshots.append(
                     {
                         "t_plus_h": hold_h,
                         "ts_ms": close_ms if close_ms > 0 else None,
                         "observed_at_utc": tr.get("closed_at"),
-                        "spot_1h_apr": ed.get("exit_spot_apr") if ed.get("exit_spot_apr") is not None else tr.get("exit_spread_apr"),
+                        "spot_1h_apr": ed["exit_spot_apr"] if ed.get("exit_spot_apr") is not None else tr.get("exit_spread_apr"),
                         "ewma_24h_apr": ed.get("exit_ewma_24h_apr"),
                         "fixed_yu_apr": fixed_yu,
                         "cum_funding_usd": round(_f(tr.get("funding_pnl_usd")), 4),
@@ -475,7 +476,7 @@ def build_trade_timeline_payload(data_root: Path, trade_id: str) -> dict[str, An
                     }
                 )
             elif hold_h > 0.0:
-                lh = tr.get("live_health") if isinstance(tr.get("live_health"), dict) else {}
+                lh = dict_or_empty(tr.get("live_health"))
                 st_live = _read_json(data_root / _STRATEGY_FOLDERS[strat] / "state.json") or {}
                 live_ts_ms = int(_f(st_live.get("last_tick_ms") or st_live.get("observed_at_ms")))
                 if live_ts_ms <= 0 or (open_ms > 0 and live_ts_ms < open_ms):

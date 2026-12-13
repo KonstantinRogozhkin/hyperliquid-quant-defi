@@ -63,7 +63,7 @@ jobs:
     needs: gate
     if: needs.gate.outputs.ready == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 8
+    timeout-minutes: 12
     env:
       UV_NO_PROGRESS: "1"
       UV_COMPILE_BYTECODE: "1"
@@ -104,6 +104,7 @@ jobs:
             wait "$zsh_pid"
           fi
           .venv/bin/ruff check src scripts tests
+          make typecheck
           make check-portfolio
           .venv/bin/pytest -q --tb=short -p no:cacheprovider
 

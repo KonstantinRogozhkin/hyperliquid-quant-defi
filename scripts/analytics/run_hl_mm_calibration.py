@@ -990,7 +990,7 @@ def main(
             min_book_spread_bps=cal_min_book_sp,
         )
         cal_dict = cal.to_dict()
-        online_c = online_summaries.get(coin) if isinstance(online_summaries.get(coin), dict) else None
+        online_c = online_summaries[coin] if isinstance(online_summaries.get(coin), dict) else None
         if online_c:
             if online_c.get("ewma_kappa") is not None:
                 cal_dict["online_ewma_kappa"] = float(online_c["ewma_kappa"])
@@ -1036,7 +1036,7 @@ def main(
             "|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
         ]
         for r in sw.head(8).itertuples(index=False):
-            mk5 = f"{r.markout_5s_bps:+.2f} б.п." if pd.notna(r.markout_5s_bps) else "—"
+            mk5 = f"{r.markout_5s_bps:+.2f} б.п." if bool(pd.notna(r.markout_5s_bps)) else "—"
             sweep_blocks.append(
                 f"| {r.gamma:.2f} | {r.kappa:.3f} | {r.fills} ({r.buy_fills}/{r.sell_fills}) | ${r.volume_usd:,.0f} | "
                 f"{r.avg_half_spread_bps:.2f} б.п. | ${r.max_abs_inv_usd:,.0f} | {r.spread_pnl_usd:+.4f}$ | "

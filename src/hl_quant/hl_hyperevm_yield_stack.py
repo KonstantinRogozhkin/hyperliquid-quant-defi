@@ -255,7 +255,7 @@ def build_hyperevm_yield_strategies(
         if has_boros
         else 0.0
     )
-    net_boros_leg_apr = (float(inp.boros_hype_fixed_bid_apr_pct) - boros_fee_apr) if has_boros else None
+    net_boros_leg_apr = (float(inp.boros_hype_fixed_bid_apr_pct) - boros_fee_apr) if has_boros and inp.boros_hype_fixed_bid_apr_pct is not None else None
     boros_cap_eff = 1.0 / (1.0 + 1.0 / lev + max(0.0, float(boros_margin_share)))
 
     rows: list[YieldStackStrategyRow] = []
@@ -645,7 +645,7 @@ def parse_pendle_v2_pt_markets(
         # Reject any excluded trap protocol/asset before allowlist matching
         if any(ex in sym_up for ex in EXCLUDED_ASSETS):
             continue
-        details = m.get("details") if isinstance(m.get("details"), dict) else m
+        details = m["details"] if isinstance(m.get("details"), dict) else m
         raw_implied = _f(details.get("impliedApy"), _f(m.get("impliedApy"), 0.0))
         implied_pct = raw_implied * 100.0 if 0.0 < raw_implied <= 5.0 else raw_implied
         if not (0.5 <= implied_pct <= 45.0):

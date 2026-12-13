@@ -219,9 +219,7 @@ def discover_live_shadow_candidates(
             for r in up_hist
             if (v := _opt_finite_float(r.get("pretrade_netting_efficiency_pct"))) is not None
         ]
-        fee_savings = sum(
-            v for r in up_hist if (v := _opt_finite_float(r.get("estimated_fee_savings_usd"))) is not None
-        )
+        fee_savings = sum(_opt_finite_float(r.get("estimated_fee_savings_usd")) or 0.0 for r in up_hist)
         latest_up = up_state if up_state is not None else (up_hist[-1] if up_hist else {})
         up_stat: dict[str, Any] = {
             "source": "hl_unified_portfolio",
@@ -368,10 +366,10 @@ def _discover_live_control_weights(
                             if c and v is not None and abs(v) > 1e-6:
                                 signed_usd_by_coin[c] = signed_usd_by_coin.get(c, 0.0) + v
         if ap_state is not None:
-            cta_st = ap_state.get("cta_state") if isinstance(ap_state.get("cta_state"), Mapping) else {}
-            cta_w = cta_st.get("weights") if isinstance(cta_st.get("weights"), Mapping) else {}
+            cta_st = ap_state["cta_state"] if isinstance(ap_state.get("cta_state"), Mapping) else {}
+            cta_w = cta_st["weights"] if isinstance(cta_st.get("weights"), Mapping) else {}
             alloc_map = (
-                ap_state.get("sleeve_allocations_usd")
+                ap_state["sleeve_allocations_usd"]
                 if isinstance(ap_state.get("sleeve_allocations_usd"), Mapping)
                 else {}
             )

@@ -1763,6 +1763,8 @@ def main(
             "paper_universe": sorted(all_raw_target_coins) if targets is None else None,
             **extra_kwargs,
         }
+        if adapter is None:
+            raise RuntimeError("Missing execution adapter")
         if eff_use_execution_core:
             return run_executor_with_v2_core(
                 account=account,
@@ -1873,7 +1875,7 @@ def main(
                         c: _seq_depth_cache[c] for c in cs if c in _seq_depth_cache
                     }
                 result = _run_rebalance_cycle(exec_kwargs)
-        post_sl_targets = result.get("target_weights") if isinstance(result.get("target_weights"), dict) else valid_targets
+        post_sl_targets = result["target_weights"] if isinstance(result.get("target_weights"), dict) else valid_targets
         has_paired_targets = any(w > 1e-9 for w in post_sl_targets.values()) and any(
             w < -1e-9 for w in post_sl_targets.values()
         )

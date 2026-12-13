@@ -23,10 +23,12 @@ import os
 from pathlib import Path
 import threading
 import time
-from typing import Any, Callable, Iterable, Iterator, Protocol, Sequence
+from typing import TYPE_CHECKING, Any, Callable, Iterable, Iterator, Protocol, Sequence
 
 import httpx
 
+from hl_quant.common.num import strict_float
+from hl_quant.common.io import dict_or_empty
 from hl_quant.log_safety import safe_exc_summary
 from hl_quant.risk.precision import (
     _POW10 as _POW10,
@@ -126,10 +128,14 @@ class SubAccountRegistry:
         return self.sleeve_addresses.get(sleeve_id)
 
 
+if TYPE_CHECKING:
+    from hyperliquid.utils.signing import CancelRequest, ModifyRequest, OrderRequest
+
+
 class ExchangeAdapter(Protocol):
     def place_alo_order(self, order: PlannedOrder) -> dict[str, Any]: ...
     def place_ioc_order(self, order: PlannedOrder) -> dict[str, Any]: ...
-    def cancel_all_open_orders(self, open_orders: list[dict[str, Any]]) -> list[dict[str, Any]]: ...
+    def cancel_all_open_orders(self, open_orders: list[dict[str, Any]], *, fast: bool = False) -> list[dict[str, Any]]: ...
     def set_leverage(self, coin: str, leverage: int, *, is_cross: bool) -> dict[str, Any]: ...
 
 
@@ -214,7 +220,7 @@ def _level_px(side: Any) -> float | None:
     if not (isinstance(side, list) and side and isinstance(side[0], dict)):
         return None
     try:
-        px = float(side[0].get("px"))
+        px = strict_float(side[0].get("px"))
     except (TypeError, ValueError):
         return None
     return px if math.isfinite(px) and px > 0 else None
@@ -393,7 +399,7 @@ def fetch_testnet_account(client: httpx.Client, account_address: str) -> Account
             upnl = float(pos.get("unrealizedPnl", 0.0) or 0.0)
             if math.isfinite(upnl):
                 position_unrealized_pnl_usd[coin] = upnl
-            lev = pos.get("leverage") if isinstance(pos.get("leverage"), dict) else {}
+            lev = dict_or_empty(pos.get("leverage"))
             if lev:
                 position_leverage[coin] = (str(lev.get("type", "cross")), int(float(lev.get("value", 1))))
 
@@ -620,7 +626,7 @@ def _extract_mid_from_bbo_or_px(raw: Any) -> float | None:
             return 0.5 * (bid + ask)
         return None
     try:
-        px = float(raw)
+        px = strict_float(raw)
     except (TypeError, ValueError):
         return None
     return px if (math.isfinite(px) and px > 0.0) else None
@@ -1313,7 +1319,7 @@ class PairExecutionController:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "PairExecutionController":
-        raw_pairs = data.get("pairs") if isinstance(data.get("pairs"), dict) else {}
+        raw_pairs = dict_or_empty(data.get("pairs"))
         return cls(
             pairs={str(pid): PairExecutionState.from_dict(st) for pid, st in raw_pairs.items() if isinstance(st, dict)},
             default_unhedged_ttl_s=float(data.get("default_unhedged_ttl_s", DEFAULT_PAIR_UNHEDGED_TTL_S)),
@@ -1576,10 +1582,10 @@ def compute_execution_shortfall_breakdown(
         sgn = _normalize_trade_side_sign(fl.get("side"))
         if sgn == 0.0 and c in pos_map:
             sgn = 1.0 if pos_map[c] > 0.0 else -1.0
-        px = _extract_mid_from_bbo_or_px(fl.get("exec_px") if fl.get("exec_px") is not None else fl.get("px"))
+        px = _extract_mid_from_bbo_or_px(fl["exec_px"] if fl.get("exec_px") is not None else fl.get("px"))
         if px is None:
             px = exec_map.get(c)
-        mid = _extract_mid_from_bbo_or_px(fl.get("arrival_mid") if fl.get("arrival_mid") is not None else fl.get("pre_trade_mid"))
+        mid = _extract_mid_from_bbo_or_px(fl["arrival_mid"] if fl.get("arrival_mid") is not None else fl.get("pre_trade_mid"))
         if mid is None:
             mid = mids_pre.get(c)
         ntl = abs(_safe_finite_float(fl.get("notional_usd"), 0.0))
@@ -2681,7 +2687,7 @@ class HyperliquidTestnetSDKAdapter:
         return {"mode": "testnet_live", "order": {**order.to_dict(), "tif": "Ioc"}, "response": resp}
 
     def cancel_all_open_orders(self, open_orders: list[dict[str, Any]], *, fast: bool = False) -> list[dict[str, Any]]:
-        reqs = [
+        reqs: list[CancelRequest] = [
             {"coin": str(o.get("coin") or ""), "oid": int(o["oid"])}
             for o in open_orders
             if o.get("coin") and o.get("oid") is not None
@@ -2704,9 +2710,9 @@ class HyperliquidTestnetSDKAdapter:
             raise ValueError("place_bulk_alo_orders requires a pure ALO batch (mixing GTC/IOC forfeits HyperCore mempool priority)")
         if len(orders) == 1:
             return [self.place_alo_order(orders[0])]
-        reqs: list[dict[str, Any]] = []
+        reqs: list[OrderRequest] = []
         for o in orders:
-            req: dict[str, Any] = {
+            req: OrderRequest = {
                 "coin": o.coin,
                 "is_buy": o.side == "buy",
                 "sz": o.sz,
@@ -2733,7 +2739,7 @@ class HyperliquidTestnetSDKAdapter:
     def modify_bulk_alo_orders(self, modifications: list[tuple[int, PlannedOrder]]) -> list[dict[str, Any]]:
         if not modifications:
             return []
-        reqs = [
+        reqs: list[ModifyRequest] = [
             {
                 "oid": int(oid),
                 "order": {
@@ -3129,7 +3135,7 @@ def cancelled_orders_count(records: list[dict[str, Any]]) -> int:
     for rec in records:
         if not isinstance(rec, dict) or rec.get("error"):
             continue
-        reqs = rec.get("requests") if isinstance(rec.get("requests"), list) else None
+        reqs = rec["requests"] if isinstance(rec.get("requests"), list) else None
         if rec.get("mode") == "dry_run":
             total += len(reqs) if reqs is not None else 1
             continue
@@ -3163,7 +3169,7 @@ def cancel_failed_coins(records: list[dict[str, Any]], requested: list[dict[str,
         if rec.get("mode") == "dry_run":
             covered.add(str(rec.get("coin") or ""))
             continue
-        reqs = rec.get("requests") if isinstance(rec.get("requests"), list) else [{"coin": rec.get("coin"), "oid": rec.get("oid")}]
+        reqs = rec["requests"] if isinstance(rec.get("requests"), list) else [{"coin": rec.get("coin"), "oid": rec.get("oid")}]
         coins = [str((r or {}).get("coin") or "") for r in reqs]
         covered.update(coins)
         if rec.get("error"):
@@ -3349,7 +3355,7 @@ def _execute_two_leg_sequential(
     foreign_coins: set[str] | None = None,
     foreign_oids: set[int] | None = None,
     sibling_open_orders_by_subaccount: dict[str, list[dict[str, Any]]] | None = None,
-    own_subaccount: str = "",
+    own_subaccount: str | None = "",
     poll_interval_s: float = 1.0,
     sleep_fn: Callable[[float], None] = time.sleep,
     monotonic_fn: Callable[[], float] = time.monotonic,
@@ -5079,9 +5085,12 @@ def execute_rebalance_cycle(
                 return (ro_prio, float(b_d) + float(a_d))
             if book_tops and c_ord in book_tops:
                 top_entry = book_tops[c_ord]
-                top_mid = 0.5 * (float(top_entry[0]) + float(top_entry[1]))
-                if len(top_entry) >= 4 and top_mid > 0.0:
-                    return (ro_prio, (float(top_entry[2]) + float(top_entry[3])) * top_mid)
+                # A regular BookTop has a timestamp, not sizes. Only extended rows carry depth.
+                bid, ask = top_entry[:2]
+                if len(top_entry) >= 4 and bid is not None and ask is not None:
+                    top_mid = 0.5 * (float(bid) + float(ask))
+                    if top_mid > 0.0:
+                        return (ro_prio, (float(top_entry[2]) + float(top_entry[3])) * top_mid)
             if asset_ctxs and c_ord in asset_ctxs:
                 ctx_obj = asset_ctxs[c_ord]
                 day_vol = getattr(ctx_obj, "day_ntl_vlm", None)
@@ -5215,7 +5224,7 @@ def execute_rebalance_cycle(
             default=str,
         ).encode("utf-8")
     ).hexdigest()[:16]
-    stp_list = summary.get("stp_conflicts") if isinstance(summary.get("stp_conflicts"), list) else []
+    stp_list = summary["stp_conflicts"] if isinstance(summary.get("stp_conflicts"), list) else []
     summary["target_weights"] = {
         str(c): round(float(w), 6)
         for c, w in (eff_target_weights or {}).items()
@@ -6059,7 +6068,7 @@ def reconcile_unhedged_leg_imbalance(
         if balanced_pair_coins:
             preserved_pair_coins = set(balanced_pair_coins)
             managed_open = [o for o in managed_open if str(o.get("coin") or "") not in preserved_pair_coins]
-    cancel_unconfirmed_coins: set[str] = set()
+    pending_cancel_coins: set[str] = set()
     if managed_open:
         managed_open_coins = {
             str(o.get("coin") or "")
@@ -6068,12 +6077,12 @@ def reconcile_unhedged_leg_imbalance(
         }
         adapter.cancel_all_open_orders(managed_open, fast=True)
         acct = fetch_account_fn()
-        cancel_unconfirmed_coins = {
+        pending_cancel_coins = {
             str(o.get("coin") or "")
             for o in acct.open_orders
             if str(o.get("coin") or "") in managed_open_coins and not bool(o.get("reduceOnly"))
         }
-        if cancel_unconfirmed_coins:
+        if pending_cancel_coins:
             unconfirmed_still_resting = True
 
     bbo_coins = sorted(
@@ -6097,7 +6106,7 @@ def reconcile_unhedged_leg_imbalance(
             break
         if abs(imbalance_usd) <= _eff_max_imbalance(perp_eq):
             break
-        if c in foreign or c in preserved_pair_coins or c in cancel_unconfirmed_coins or c not in meta or c not in bbo_snap:
+        if c in foreign or c in preserved_pair_coins or c in pending_cancel_coins or c not in meta or c not in bbo_snap:
             continue
         bid, ask, _ = bbo_snap[c]
         mid = 0.5 * (bid + ask)

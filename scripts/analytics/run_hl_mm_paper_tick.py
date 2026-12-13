@@ -545,7 +545,7 @@ def _prioritize_calibrated_coins(
                     for k_c, s_c in summaries.items():
                         if not isinstance(s_c, dict):
                             continue
-                        ic_raw = s_c.get("tkan_alpha_ic") if s_c.get("tkan_alpha_ic") is not None else s_c.get("tkan_ic_5s")
+                        ic_raw = s_c["tkan_alpha_ic"] if s_c.get("tkan_alpha_ic") is not None else s_c.get("tkan_ic_5s")
                         if ic_raw is not None:
                             ic_by_coin[str(k_c)] = float(ic_raw)
         except Exception:
@@ -987,7 +987,7 @@ def main(
                     if isinstance(s_doc, dict) and isinstance(s_doc.get("summaries"), dict):
                         for sk, sv in s_doc["summaries"].items():
                             if isinstance(sv, dict):
-                                raw_ic = sv.get("tkan_alpha_ic") if sv.get("tkan_alpha_ic") is not None else sv.get("tkan_ic_5s")
+                                raw_ic = sv["tkan_alpha_ic"] if sv.get("tkan_alpha_ic") is not None else sv.get("tkan_ic_5s")
                                 if raw_ic is not None:
                                     cal_ic_map[str(sk)] = float(raw_ic)
                 except Exception:

@@ -16,6 +16,7 @@ from typing import Any
 
 import pandas as pd
 
+from hl_quant.common.num import strict_float
 from hl_quant.hl_analytics_risk import _read_parquet_cached, is_dry_run_audit_rec, metamodel_position_gross
 from hl_quant.hl_funding_survival import (
     HORIZONS_H as SURVIVAL_HORIZONS_H,
@@ -25,7 +26,7 @@ from hl_quant.hl_funding_survival import (
     estimate_funding_survival_curve as estimate_funding_survival_curve,
 )
 from hl_quant.hl_portfolio_dashboard import collect_dashboard_payload, normalize_autopilot_state
-from hl_quant.common.io import read_json_safe
+from hl_quant.common.io import dict_or_empty, read_json_safe
 
 EXPERIMENTAL_STRATEGY_IDS: frozenset[str] = frozenset(
     {"metamodel_paper", "testnet_alo_live", "mm_paper_queue"}
@@ -91,7 +92,7 @@ def compute_tier0_lending_apr_from_snapshots(
     tier0_candidates: list[float] = []
     cross_chain_tier0: list[float] = []
     if isinstance(ys_doc, dict):
-        ys_in = ys_doc.get("inputs") if isinstance(ys_doc.get("inputs"), dict) else ys_doc
+        ys_in = ys_doc["inputs"] if isinstance(ys_doc.get("inputs"), dict) else ys_doc
         for apy_key, tvl_key in _HYPEREVM_TIER0_POOL_KEYS:
             if not is_tier0_lending_pool_eligible(ys_in, apy_key):
                 continue
@@ -110,7 +111,7 @@ def compute_tier0_lending_apr_from_snapshots(
             val = _sf(evm_doc.get(key), 0.0)
             if val > 0.0:
                 tier0_candidates.append(min(25.0, val))
-        evm_in = evm_doc.get("inputs") if isinstance(evm_doc.get("inputs"), dict) else evm_doc
+        evm_in = evm_doc["inputs"] if isinstance(evm_doc.get("inputs"), dict) else evm_doc
         for apy_key, tvl_key in _HYPEREVM_TIER0_POOL_KEYS:
             if not is_tier0_lending_pool_eligible(evm_in, apy_key):
                 continue
@@ -160,7 +161,7 @@ def resolve_live_reserve_benchmark_apr(
     for root in roots:
         oc_doc = read_json_safe(root / "hl_onchain_events" / "latest_snapshot.json")
         if oc_doc:
-            mm_pnl = oc_doc.get("hlp_mm_pnl") if isinstance(oc_doc.get("hlp_mm_pnl"), dict) else {}
+            mm_pnl = dict_or_empty(oc_doc.get("hlp_mm_pnl"))
             for cand in (oc_doc.get("hlp_apr_pct"), oc_doc.get("hlp_apr"), mm_pnl.get("hlp_apr_pct")):
                 val = _sf(cand, 0.0)
                 if val > 0.0:
@@ -180,7 +181,7 @@ def resolve_live_reserve_benchmark_apr(
                         return tier0_apr, hlp_apr, max(tier0_apr, hlp_apr)
         ys_doc = read_json_safe(root / "hl_hyperevm_yield_stack" / "snapshot.json")
         if ys_doc:
-            ys_in = ys_doc.get("inputs") if isinstance(ys_doc.get("inputs"), dict) else ys_doc
+            ys_in = ys_doc["inputs"] if isinstance(ys_doc.get("inputs"), dict) else ys_doc
             val = _sf(ys_in.get("hlp_apr_pct"), 0.0)
             if val > 0.0:
                 hlp_apr = val
@@ -589,12 +590,12 @@ def _build_usd_history_from_ticks(
             {"date": today_str, "equity_usd": round(current_equity_usd, 2)},
         ]
     work["date"] = pd.to_datetime(work["ts"], unit="ms", utc=True).dt.strftime("%Y-%m-%d")
-    daily = work.groupby("date", as_index=False)["eq"].last().sort_values("date")
+    daily = work.groupby("date", as_index=False)[["eq"]].last().sort_values("date")
     first_dt = datetime.strptime(str(daily["date"].iloc[0]), "%Y-%m-%d").replace(tzinfo=timezone.utc)
     anchor_date = (first_dt - timedelta(days=1)).strftime("%Y-%m-%d")
     pts: list[dict[str, Any]] = [{"date": anchor_date, "equity_usd": round(starting_capital_usd, 2)}]
     for row in daily.itertuples(index=False):
-        pts.append({"date": str(row.date), "equity_usd": round(float(row.eq), 2)})
+        pts.append({"date": str(row.date), "equity_usd": round(strict_float(row.eq), 2)})
     if pts[-1]["date"] == today_str:
         pts[-1]["equity_usd"] = round(current_equity_usd, 2)
     else:
@@ -963,7 +964,7 @@ def _build_closed_deals_analytics(
     )
     if sp_has_row_net and not sp_has_missing_row_net:
         sp_real_pnl: float | None = round(sum(r["net_pnl_usd"] for r in sp_closed_rows if r["net_pnl_usd"] is not None), 2)
-    elif sp_closed_cnt > 0 and sp_state_has_cum:
+    elif sp_closed_cnt > 0 and sp_state_has_cum and sp_state is not None:
         sp_open_pos = _extract_positions_list(sp_state.get("positions"))
         open_f = sum(_sf(p.get("cum_funding_usd"), 0.0) for _, p in sp_open_pos)
         open_b = sum(_sf(p.get("cum_basis_mtm_usd"), 0.0) for _, p in sp_open_pos)
@@ -1165,8 +1166,8 @@ def _build_closed_deals_analytics(
 
 def _build_boros_locks(ov: dict[str, Any], sp_pos_list: list[tuple[str, dict[str, Any]]]) -> list[dict[str, Any]]:
     """Extract actionable Pendle Boros fixed-rate funding lock markets for HL carry underlyings."""
-    boros_doc = ov.get("boros") if isinstance(ov.get("boros"), dict) else {}
-    markets = boros_doc.get("markets") if isinstance(boros_doc.get("markets"), list) else []
+    boros_doc = dict_or_empty(ov.get("boros"))
+    markets = boros_doc["markets"] if isinstance(boros_doc.get("markets"), list) else []
     held_syms = {sym.upper() for sym, _ in sp_pos_list}
     locks: list[dict[str, Any]] = []
     for m in markets:
@@ -1248,7 +1249,7 @@ def _ticks_max_drawdown_pct(
                 break
     if series is None or len(series) < min_len or chosen_col is None:
         return None
-    if has_start_peak:
+    if has_start_peak and starting_capital_usd is not None:
         peak = float(starting_capital_usd) if chosen_col in ("net_equity_usd", "equity_usd", "gross_equity_usd") else 1.0
     else:
         peak = -1.0
@@ -1290,7 +1291,7 @@ def _build_go_live_gate(
     ap_net_pct = _sf(ap.get("net_delta_pct"), 0.0)
     # True peak-to-trough MaxDD including starting_capital_usd in the running peak (parity with /analytics)
     ap_dd_candidates: list[float] = [abs(min(0.0, ap_net_pct))]
-    ap_hist = ap.get("history") if isinstance(ap.get("history"), list) else []
+    ap_hist = ap["history"] if isinstance(ap.get("history"), list) else []
     if ap_hist and ap_start > 0.0:
         h_peak = float(ap_start)
         h_max_dd = 0.0
@@ -1310,7 +1311,7 @@ def _build_go_live_gate(
         ap_dd_candidates.append(max(0.0, float(autopilot_max_dd_pct)))
     if ap.get("max_drawdown_pct") is not None:
         ap_dd_candidates.append(max(0.0, _sf(ap.get("max_drawdown_pct"), 0.0)))
-    ap_ov_st = ov.get("autopilot") if isinstance(ov.get("autopilot"), dict) else {}
+    ap_ov_st = dict_or_empty(ov.get("autopilot"))
     hwm_sp = max(1.0, _sf(ap_ov_st.get("hwm_net_share_price"), 0.0))
     cur_sp = _sf(ap_ov_st.get("net_share_price"), 0.0)
     if cur_sp > 0.0 and hwm_sp > cur_sp:
@@ -1359,13 +1360,13 @@ def _build_go_live_gate(
     f2c = ap_churn.get("fee_to_carry_ratio")
     f2c_val = _sf(f2c, 9.99) if f2c is not None else None
 
-    attr = ov.get("attribution") if isinstance(ov.get("attribution"), dict) else {}
+    attr = dict_or_empty(ov.get("attribution"))
     alo_fill = _sf(attr.get("real_alo_fill_rate_pct"), 0.0)
     total_fills = int(_sf(attr.get("total_fills"), 0.0))
     tn_risk = (
         testnet_risk
         if isinstance(testnet_risk, dict)
-        else (ov.get("testnet_risk") if isinstance(ov.get("testnet_risk"), dict) else {})
+        else dict_or_empty(ov.get("testnet_risk"))
     )
     tn_risk_present = bool(
         isinstance(tn_risk, dict)
@@ -1388,23 +1389,23 @@ def _build_go_live_gate(
     tn_dd_breached = tn_risk_present and tn_worst_dd_pct >= tn_max_dd_gate
     tn_orphans_active = tn_risk_present and tn_unmanaged_orphans > 0
 
-    ws = ov.get("worker_status") if isinstance(ov.get("worker_status"), dict) else {}
+    ws = dict_or_empty(ov.get("worker_status"))
     jobs = [j for j in (ws.get("jobs") or []) if isinstance(j, dict)]
     failed_jobs = sum(1 for j in jobs if str(j.get("state") or "").lower() in ("failed", "error"))
 
     # Fail-closed Circuit Breaker & Exchange Reconciliation + Paper<->Live Bridge tracking diff
-    cb_doc = ov.get("circuit_breaker") if isinstance(ov.get("circuit_breaker"), dict) else None
+    cb_doc = ov["circuit_breaker"] if isinstance(ov.get("circuit_breaker"), dict) else None
     cb_present = cb_doc is not None and ("tripped" in cb_doc)
-    cb_tripped = bool(cb_doc.get("tripped")) if cb_present else False
+    cb_tripped = bool(cb_doc.get("tripped")) if cb_doc is not None and cb_present else False
     cb_pass = cb_present and (not cb_tripped)
 
-    recon_doc = ov.get("reconciliation") if isinstance(ov.get("reconciliation"), dict) else None
+    recon_doc = ov["reconciliation"] if isinstance(ov.get("reconciliation"), dict) else None
     recon_present = recon_doc is not None and isinstance(recon_doc.get("ok"), bool)
-    recon_ok = bool(recon_doc.get("ok")) if recon_present else False
+    recon_ok = bool(recon_doc.get("ok")) if recon_doc is not None and recon_present else False
     bridge_doc = (
         reconciliation_bridge
         if isinstance(reconciliation_bridge, dict)
-        else (ov.get("reconciliation_bridge") if isinstance(ov.get("reconciliation_bridge"), dict) else None)
+        else (ov["reconciliation_bridge"] if isinstance(ov.get("reconciliation_bridge"), dict) else None)
     )
     bridge_diff_bps: float | None = None
     bridge_univ_bps: float | None = None
@@ -1413,9 +1414,7 @@ def _build_go_live_gate(
         if raw_td is not None and math.isfinite(_sf(raw_td, float("nan"))):
             bridge_diff_bps = round(_sf(raw_td, 0.0), 2)
         bridge_comp = (
-            bridge_doc.get("bridge_components_bps")
-            if isinstance(bridge_doc.get("bridge_components_bps"), dict)
-            else {}
+            dict_or_empty(bridge_doc.get("bridge_components_bps"))
         )
         raw_um = bridge_doc.get("universe_mismatch_bps")
         if raw_um is None:
@@ -1760,17 +1759,17 @@ def build_payback_payload(
             read_json_safe(data_root / "hl_autopilot" / "state.json"),
             ticks_path=data_root / "hl_autopilot" / "ticks.parquet",
         )
-    sp_state = ov.get("spot_perp_paper") if isinstance(ov.get("spot_perp_paper"), dict) else read_json_safe(data_root / "hl_spot_perp_paper" / "state.json")
-    cd_state = ov.get("cross_dex_paper") if isinstance(ov.get("cross_dex_paper"), dict) else read_json_safe(data_root / "hl_cross_dex_paper" / "state.json")
-    h3_state = ov.get("hip3_paper") if isinstance(ov.get("hip3_paper"), dict) else read_json_safe(data_root / "hl_hip3_paper" / "state.json")
-    cx_state = ov.get("cex_dex_paper") if isinstance(ov.get("cex_dex_paper"), dict) else read_json_safe(data_root / "hl_cex_dex_paper" / "state.json")
-    sa_state = ov.get("stat_arb_paper") if isinstance(ov.get("stat_arb_paper"), dict) else read_json_safe(data_root / "hl_stat_arb_paper" / "state.json")
-    mm_paper = ov.get("paper") if isinstance(ov.get("paper"), dict) else None
+    sp_state = ov["spot_perp_paper"] if isinstance(ov.get("spot_perp_paper"), dict) else read_json_safe(data_root / "hl_spot_perp_paper" / "state.json")
+    cd_state = ov["cross_dex_paper"] if isinstance(ov.get("cross_dex_paper"), dict) else read_json_safe(data_root / "hl_cross_dex_paper" / "state.json")
+    h3_state = ov["hip3_paper"] if isinstance(ov.get("hip3_paper"), dict) else read_json_safe(data_root / "hl_hip3_paper" / "state.json")
+    cx_state = ov["cex_dex_paper"] if isinstance(ov.get("cex_dex_paper"), dict) else read_json_safe(data_root / "hl_cex_dex_paper" / "state.json")
+    sa_state = ov["stat_arb_paper"] if isinstance(ov.get("stat_arb_paper"), dict) else read_json_safe(data_root / "hl_stat_arb_paper" / "state.json")
+    mm_paper = ov["paper"] if isinstance(ov.get("paper"), dict) else None
     mm_state = read_json_safe(data_root / "hl_metamodel" / "state.json") or {}
-    tn_attr = ov.get("attribution") if isinstance(ov.get("attribution"), dict) else read_json_safe(data_root / "hl_testnet_attribution" / "attribution.json")
-    tn_risk = ov.get("testnet_risk") if isinstance(ov.get("testnet_risk"), dict) else read_json_safe(data_root / "hl_testnet_risk" / "latest.json")
+    tn_attr = ov["attribution"] if isinstance(ov.get("attribution"), dict) else read_json_safe(data_root / "hl_testnet_attribution" / "attribution.json")
+    tn_risk = ov["testnet_risk"] if isinstance(ov.get("testnet_risk"), dict) else read_json_safe(data_root / "hl_testnet_risk" / "latest.json")
     tn_hwm = read_json_safe(data_root / "hl_testnet_hwm.json") or {}
-    tn_audit_recent = ov.get("testnet_audit_recent") if isinstance(ov.get("testnet_audit_recent"), list) else []
+    tn_audit_recent = ov["testnet_audit_recent"] if isinstance(ov.get("testnet_audit_recent"), list) else []
 
     ap_ticks_df = _read_parquet_cached(data_root / "hl_autopilot" / "ticks.parquet")
     sp_ticks_df = _read_parquet_cached(data_root / "hl_spot_perp_paper" / "ticks.parquet")
@@ -2389,7 +2388,7 @@ def build_payback_payload(
             mm_costs = abs(float(pd.to_numeric(mm_ticks_df["cost_pnl_usd"], errors="coerce").fillna(0.0).sum()))
     mm_days = _ticks_observed_days(mm_ticks_df)
     mm_basis = (mm_eq - mm_start) - mm_fund + mm_costs
-    mm_pos_raw = mm_state.get("positions") if isinstance(mm_state.get("positions"), dict) else {}
+    mm_pos_raw = dict_or_empty(mm_state.get("positions"))
     mm_open_items = [
         (str(sym), v)
         for sym, v in mm_pos_raw.items()
@@ -2479,7 +2478,7 @@ def build_payback_payload(
     ap_mgmt = abs(_sf((autopilot or {}).get("cum_mgmt_fee_usd"), 0.0))
     ap_perf = abs(_sf((autopilot or {}).get("cum_perf_fee_usd"), 0.0)) + abs(_sf((autopilot or {}).get("accrued_perf_fee_usd"), 0.0))
     ap_reb_cost = abs(_sf((autopilot or {}).get("cum_rebalance_cost_usd"), 0.0))
-    ap_sleeves = (autopilot or {}).get("sleeves") if isinstance((autopilot or {}).get("sleeves"), list) else []
+    ap_sleeves = (autopilot or {})["sleeves"] if isinstance((autopilot or {}).get("sleeves"), list) else []
     ap_days = max(1.0 / 24.0, _ticks_observed_days(ap_ticks_df))
 
     eff_hlp_apr = sp_hlp_apr
@@ -2618,11 +2617,11 @@ def build_payback_payload(
     ap_reserve_ntl = 0.0
     ap_open_cnt = 0
     ap_sleeve_cum_pnl = (
-        autopilot.get("sleeve_cum_pnl_usd")
+        autopilot["sleeve_cum_pnl_usd"]
         if isinstance(autopilot, dict) and isinstance(autopilot.get("sleeve_cum_pnl_usd"), dict)
         else {}
     )
-    cta_st = (autopilot or {}).get("cta_state") if isinstance((autopilot or {}).get("cta_state"), dict) else {}
+    cta_st = (autopilot or {})["cta_state"] if isinstance((autopilot or {}).get("cta_state"), dict) else {}
     # Preserve the pre-split net expense once. Historical funding credits
     # must not cancel new, separately measured trading fees.
     if "cum_turnover_cost_usd" in cta_st:
@@ -2739,8 +2738,8 @@ def build_payback_payload(
                 if ys_blended_ap > 0.0:
                     ys_eff_apr = ys_blended_ap
                 else:
-                    ys_doc_pb = ov.get("yield_stack") if isinstance(ov.get("yield_stack"), dict) else {}
-                    ys_strats_pb = ys_doc_pb.get("strategies") if isinstance(ys_doc_pb.get("strategies"), list) else []
+                    ys_doc_pb = dict_or_empty(ov.get("yield_stack"))
+                    ys_strats_pb = ys_doc_pb["strategies"] if isinstance(ys_doc_pb.get("strategies"), list) else []
                     ys_eff_apr = max(
                         (
                             _sf(s.get("net_deposit_apr_pct"), 0.0)
@@ -2783,12 +2782,12 @@ def build_payback_payload(
                     cta_idle_sh = 0.0
                 cta_collat_daily = alloc_usd * cta_idle_sh * (eff_tier0_apr_ap / 100.0) / 365.0
                 persisted_cta_fund = (
-                    cta_st.get("funding_apr_by_coin") if isinstance(cta_st.get("funding_apr_by_coin"), dict) else {}
+                    dict_or_empty(cta_st.get("funding_apr_by_coin"))
                 )
                 cta_fund_map = {**_load_local_funding_apr_map(data_root), **persisted_cta_fund}
                 cta_fallback_cost_apr = abs(_sf(cta_st.get("funding_cost_fallback_apr_pct"), 10.0))
-                cta_weights = cta_st.get("weights") if isinstance(cta_st.get("weights"), dict) else {}
-                cta_opened_map = cta_st.get("leg_opened_ms") if isinstance(cta_st.get("leg_opened_ms"), dict) else {}
+                cta_weights = dict_or_empty(cta_st.get("weights"))
+                cta_opened_map = dict_or_empty(cta_st.get("leg_opened_ms"))
                 cta_active = [(str(k), _sf(w, 0.0)) for k, w in cta_weights.items() if abs(_sf(w, 0.0)) >= 1e-4]
                 cta_funding_daily = 0.0
                 ap_exit_cost += cta_exit
@@ -2846,9 +2845,7 @@ def build_payback_payload(
         # Add disjoint yield-bearing perp margin collateral + standing cross-sleeve margin netting recycle
         # (both strictly disjoint from Tier-0 idle sweep, as enforced in hl_capital_efficiency.py).
         ap_cap_eff_pb = (
-            ap_rt_pb_top.get("capital_efficiency")
-            if isinstance(ap_rt_pb_top.get("capital_efficiency"), dict)
-            else {}
+            dict_or_empty(ap_rt_pb_top.get("capital_efficiency"))
         )
         if ap_cap_eff_pb.get("yield_bearing_margin_enabled"):
             collat_inc_apr = max(0.0, _sf(ap_cap_eff_pb.get("portfolio_incremental_apr_pct"), 0.0))
@@ -2873,15 +2870,11 @@ def build_payback_payload(
         # Gated Portable Alpha Overlay: add strictly pure excess alpha minus Tier-0 opportunity cost
         # of incremental HyperCore margin (zero double-counting with Tier-0 sweep or collateral yield).
         ap_pa_pb = (
-            ap_rt_pb_top.get("portable_alpha")
-            if isinstance(ap_rt_pb_top.get("portable_alpha"), dict)
-            else {}
+            dict_or_empty(ap_rt_pb_top.get("portable_alpha"))
         )
         if ap_pa_pb.get("enabled") and isinstance(ap_pa_pb.get("overlay_usd"), dict):
             ov_margin_map = (
-                ap_pa_pb.get("per_sleeve_overlay_margin_usd")
-                if isinstance(ap_pa_pb.get("per_sleeve_overlay_margin_usd"), dict)
-                else {}
+                dict_or_empty(ap_pa_pb.get("per_sleeve_overlay_margin_usd"))
             )
             for ov_s, raw_ov_u in ap_pa_pb["overlay_usd"].items():
                 ov_u = max(0.0, _sf(raw_ov_u, 0.0))
@@ -3026,9 +3019,9 @@ def build_payback_payload(
     tn_fund = _sf((tn_attr or {}).get("funding_pnl_usd"), 0.0)
     tn_fees = abs(_sf((tn_attr or {}).get("fees_usd"), 0.0))
     tn_price_pnl = _sf((tn_attr or {}).get("realized_price_pnl_usd"), 0.0) + _sf((tn_attr or {}).get("unrealized_price_pnl_usd"), 0.0)
-    tn_per_coin = (tn_attr or {}).get("per_coin") if isinstance((tn_attr or {}).get("per_coin"), list) else []
+    tn_per_coin = (tn_attr or {})["per_coin"] if isinstance((tn_attr or {}).get("per_coin"), list) else []
     tn_attr_by_coin = {str(pc.get("coin")): pc for pc in tn_per_coin if isinstance(pc, dict) and pc.get("coin")}
-    tn_risk_per_coin = (tn_risk or {}).get("per_coin") if isinstance((tn_risk or {}).get("per_coin"), list) else []
+    tn_risk_per_coin = (tn_risk or {})["per_coin"] if isinstance((tn_risk or {}).get("per_coin"), list) else []
     tn_risk_by_coin = {str(rc.get("coin")): rc for rc in tn_risk_per_coin if isinstance(rc, dict) and rc.get("coin")}
     tn_lot_stats = _testnet_open_lot_stats(tn_fills_df, now_ms)
 
@@ -3693,7 +3686,7 @@ def build_payback_payload(
     excluded_for_hit_rate = (SANDBOX_PAPER_STRATEGY_IDS - allocated_sleeves) | (zero_target_sleeves - allocated_sleeves)
     ap_ticks_mdd = _ticks_max_drawdown_pct(ap_ticks_df, starting_capital_usd=ap_start)
     recon_bridge_for_gate: dict[str, Any] | None = (
-        ov.get("reconciliation_bridge") if isinstance(ov.get("reconciliation_bridge"), dict) else None
+        ov["reconciliation_bridge"] if isinstance(ov.get("reconciliation_bridge"), dict) else None
     )
     if recon_bridge_for_gate is None and (data_root / "hl_testnet_attribution" / "attribution.json").is_file():
         try:

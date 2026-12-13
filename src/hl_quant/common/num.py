@@ -26,8 +26,19 @@ This module is stdlib-only and import-cycle-free so that pure layers
 from __future__ import annotations
 
 import math
+from typing import SupportsFloat, SupportsIndex
 
-__all__ = ["as_float", "as_int", "opt_finite_float"]
+__all__ = ["as_float", "as_int", "opt_finite_float", "strict_float"]
+
+
+def strict_float(value: object) -> float:
+    """Parse a required scalar, preserving float's errors and non-finite values.
+
+    Unlike as_float, never turn a missing observation into a zero price or rate.
+    """
+    if isinstance(value, (float, int, str, bytes, bytearray, SupportsFloat, SupportsIndex)):
+        return float(value)
+    raise TypeError(f"Expected a numeric scalar, got {type(value).__name__}")
 
 
 def _is_bool_like(value: object) -> bool:

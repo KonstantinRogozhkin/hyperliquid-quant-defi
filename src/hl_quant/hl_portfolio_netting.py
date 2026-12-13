@@ -14,7 +14,7 @@ import math
 from pathlib import Path
 from typing import Any
 
-from hl_quant.common.io import read_json_safe, write_json_atomic
+from hl_quant.common.io import dict_or_empty, read_json_safe, write_json_atomic
 
 EXTERNAL_NON_HL_PREFIXES = ("lighter:", "extended:", "paradex:", "dydx:")
 
@@ -666,7 +666,7 @@ def build_autopilot_netting_snapshot(
     snap_path = (state_dir or data_root / "hl_autopilot") / "netting_snapshot.json"
     prev_snap = read_json_safe(snap_path) or {}
     prev_sleeve_targets_raw = (
-        prev_snap.get("sleeve_targets_usd") if isinstance(prev_snap.get("sleeve_targets_usd"), dict) else {}
+        dict_or_empty(prev_snap.get("sleeve_targets_usd"))
     )
     prev_sleeve_targets: dict[str, dict[str, float]] = {}
     for ps_name, ps_map in prev_sleeve_targets_raw.items():
@@ -678,7 +678,7 @@ def build_autopilot_netting_snapshot(
 
     alloc = autopilot_state.get("sleeve_allocations_usd") or {}
     overlay_map = overlay_alloc_usd if isinstance(overlay_alloc_usd, dict) else {}
-    cta_state = autopilot_state.get("cta_state") if isinstance(autopilot_state.get("cta_state"), dict) else {}
+    cta_state = dict_or_empty(autopilot_state.get("cta_state"))
     net_per_usd, intra_per_usd = extract_sleeve_exposures_per_usd(data_root, cta_state=cta_state)
 
     sleeve_targets: dict[str, dict[str, float]] = {}

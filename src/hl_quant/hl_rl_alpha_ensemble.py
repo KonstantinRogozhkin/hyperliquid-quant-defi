@@ -38,6 +38,7 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
+from hl_quant.common.frames import labelled_ufunc
 
 __all__ = [
     "RLAlphaEnsembleConfig",
@@ -174,7 +175,7 @@ def compute_crowded_shock_rev12_weights(
         return pd.DataFrame(0.0, index=c.index, columns=c.columns)
 
     price = c.where(c > 0.0)
-    ret = np.log(price).diff()
+    ret = labelled_ufunc(np.log, price).diff()
     btc = _benchmark_series(ret)
     bw = int(beta_window)
     btc_var = btc.rolling(bw, min_periods=min(bw, 72)).var()
@@ -186,7 +187,7 @@ def compute_crowded_shock_rev12_weights(
     move = residual.rolling(reversal_h, min_periods=reversal_h).sum()
     move = move.div(vol * math.sqrt(float(reversal_h)))
     move = move.sub(move.mean(axis=1), axis=0)
-    shock = np.sign(move) * (move.abs() - threshold).clip(lower=0.0, upper=2.5)
+    shock = labelled_ufunc(np.sign, move) * (move.abs() - threshold).clip(lower=0.0, upper=2.5)
 
     funding = r.rolling(funding_h, min_periods=funding_h).mean()
     funding_rank = funding.rank(axis=1, pct=True)
@@ -359,14 +360,14 @@ def compute_funding_factor_residual_weights(
     noise = residual.rolling(factor_window, min_periods=min_history).std().clip(lower=funding_floor)
     level = slow.div(noise)
     innovation = (fast - slow).div(noise)
-    score = -(1.0 - shock_mix) * np.tanh(level) - shock_mix * np.tanh(innovation)
+    score = -(1.0 - shock_mix) * labelled_ufunc(np.tanh, level) - shock_mix * labelled_ufunc(np.tanh, innovation)
 
     returns = c.pct_change(fill_method=None).replace([np.inf, -np.inf], np.nan)
     volatility = returns.rolling(168, min_periods=min_history).std().clip(lower=0.002)
     inv_vol = (1.0 / volatility).div((1.0 / volatility).median(axis=1), axis=0).clip(0.5, 2.0)
     liquidity = vol_usd.clip(lower=0.0).rolling(168, min_periods=min_history).mean()
     liq_ratio = liquidity.div(liquidity.median(axis=1).replace(0.0, np.nan), axis=0)
-    liq_w = np.sqrt(liq_ratio.clip(0.1, 4.0)).clip(0.4, 1.5)
+    liq_w = labelled_ufunc(np.sqrt, liq_ratio.clip(0.1, 4.0)).clip(0.4, 1.5)
     score = (score * inv_vol * liq_w).replace([np.inf, -np.inf], np.nan).fillna(0.0)
 
     btc = _benchmark_series(returns)
@@ -425,7 +426,7 @@ def compute_divergence_activity_staggered_weights(
     trend = residual.rolling(trend_h, min_periods=trend_h).sum().div(risk * math.sqrt(float(trend_h)))
     carry = r.rolling(carry_h, min_periods=carry_h).mean()
 
-    log_vol = np.log1p(vol_usd.clip(lower=0.0))
+    log_vol = labelled_ufunc(np.log1p, vol_usd.clip(lower=0.0))
     act_mean = log_vol.rolling(activity_h, min_periods=eff_risk_min).mean()
     act_std = log_vol.rolling(activity_h, min_periods=eff_risk_min).std()
     activity = log_vol.sub(act_mean).div(act_std.clip(lower=0.1))
@@ -561,7 +562,7 @@ def compute_rl_alpha_ensemble_weights(
 
     # Compute causal 168h OLS BTC beta for exact final dollar + BTC-beta orthogonal projection.
     price = c.where(c > 0.0)
-    ret = np.log(price).diff().replace([np.inf, -np.inf], np.nan)
+    ret = labelled_ufunc(np.log, price).diff().replace([np.inf, -np.inf], np.nan)
     btc = _benchmark_series(ret)
     bw = int(cfg.beta_window_hours)
     btc_var = btc.rolling(bw, min_periods=min(bw, 48)).var()

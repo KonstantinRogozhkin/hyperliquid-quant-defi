@@ -32,6 +32,8 @@ from zoneinfo import ZoneInfo
 
 import numpy as np
 import pandas as pd
+from hl_quant.common.num import strict_float
+from hl_quant.common.frames import string_records
 
 try:
     _US_EASTERN_TZ: ZoneInfo | None = ZoneInfo("America/New_York")
@@ -535,7 +537,7 @@ def fit_conditional_mm_calibration(
     )
 
     if isinstance(fills_records, pd.DataFrame):
-        rows: list[Mapping[str, Any]] = fills_records.to_dict("records")
+        rows = string_records(fills_records)
     else:
         rows = list(fills_records)
 
@@ -1216,7 +1218,7 @@ def compare_mm_model_variants(
             bins = np.searchsorted(l2_ts, t_ts, side="left")
             for b_idx, t_t, row in zip(bins, t_ts, tdf_sim.itertuples(index=False), strict=False):
                 if min_eval_ts <= int(t_t) <= max_eval_ts and 0 <= int(b_idx) < len(eval_df):
-                    trades_by_idx.setdefault(int(b_idx), []).append((str(row.side), float(row.px), float(row.sz)))
+                    trades_by_idx.setdefault(int(b_idx), []).append((str(row.side), strict_float(row.px), strict_float(row.sz)))
 
     eff_maker_fee = eff_params.effective_maker_fee_bps()
 
@@ -1247,8 +1249,8 @@ def compare_mm_model_variants(
 
         for idx, row in enumerate(eval_df.itertuples(index=False)):
             ts_ms = int(getattr(row, ts_col))
-            bb = float(row.best_bid)
-            ba = float(row.best_ask)
+            bb = strict_float(row.best_bid)
+            ba = strict_float(row.best_ask)
             mid = 0.5 * (bb + ba)
             last_mid = mid
             _append_monotonic_mid(mids_series, ts_ms, mid)

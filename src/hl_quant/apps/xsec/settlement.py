@@ -3,6 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+from collections.abc import Mapping
 from hl_quant.alpha.xsec.config import XSecAlphaConfig, _fmt_iso_utc
 from hl_quant.apps.xsec.fills import ExecutionBatch, execute_targets
 from hl_quant.apps.xsec.state import build_summary
@@ -16,7 +17,7 @@ from hl_quant.storage.paper_ledger import commit_paper_tick
 def apply_xsec_alpha_fills(
     plan: dict[str, Any],
     *,
-    fee_override_by_coin: dict[str, float | dict[str, float]] | None = None,
+    fee_override_by_coin: Mapping[str, float | dict[str, float]] | None = None,
 ) -> dict[str, Any]:
     """Commit planned cross-sectional fills (with optional pre-trade netted cost overrides) and persist ledgers."""
     if plan.get("skipped"):

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from hl_quant.common.io import dict_or_empty
 from hl_quant.telemetry.collectors.leaderboard import leaderboard_lookups
 from hl_quant.telemetry.collectors.strategies import _emit_strategy_row
 from hl_quant.telemetry.core import MetricsContext, _num, _PromBuilder
@@ -53,13 +54,13 @@ def collect_mm_paper_queue_strategy_row(b: _PromBuilder, ctx: MetricsContext) ->
     total_open_pos = ctx.total_open_pos
     exp_open_pos = ctx.exp_open_pos
     _lb_fields, _lb_current_dd, _ = leaderboard_lookups(ctx)
-    mm_sess_doc = overview.get("mm_paper_queue") if isinstance(overview.get("mm_paper_queue"), dict) else overview.get("mm_session")
+    mm_sess_doc = overview["mm_paper_queue"] if isinstance(overview.get("mm_paper_queue"), dict) else overview.get("mm_session")
     if isinstance(mm_sess_doc, dict) and _num(mm_sess_doc.get("equity_usd")) is not None:
         mm_q_eq = _num(mm_sess_doc.get("equity_usd")) or 0.0
         mm_q_sc = _num(mm_sess_doc.get("starting_capital_usd")) or 10_000.0
         mm_q_ret = round((mm_q_eq - mm_q_sc) / mm_q_sc * 100.0, 4) if mm_q_sc > 0 else 0.0
         mm_q_net_r, mm_q_dd, mm_q_sh, mm_q_beta = _lb_fields("mm_paper_queue", mm_q_ret)
-        mm_q_sums = mm_sess_doc.get("summaries") if isinstance(mm_sess_doc.get("summaries"), dict) else {}
+        mm_q_sums = dict_or_empty(mm_sess_doc.get("summaries"))
         mm_q_pos = sum(1 for v in mm_q_sums.values() if isinstance(v, dict) and abs(_num(v.get("inventory_usd")) or 0.0) > 0.01)
         mm_q_inv = sum(abs(_num(v.get("inventory_usd")) or 0.0) for v in mm_q_sums.values() if isinstance(v, dict))
         mm_q_allocated = False
@@ -157,7 +158,7 @@ def collect_mm_decomposition(b: _PromBuilder, ctx: MetricsContext) -> None:
 def collect_mm_diagnostics(b: _PromBuilder, ctx: MetricsContext) -> None:
     """13f. MM diagnostics: active T-KAN IC by coin, active quoting ratio, horizon-to-calibration ratio."""
     diag = ctx.diag
-    mm_dm = diag.get("mm_diagnostics_metrics") if isinstance(diag.get("mm_diagnostics_metrics"), dict) else {}
+    mm_dm = dict_or_empty(diag.get("mm_diagnostics_metrics"))
     for coin_k, ic_v in (mm_dm.get("tkan_active_ic_by_coin") or {}).items():
         b.emit("hl_mm_tkan_active_ic", ic_v, help_text="Active T-KAN microprice IC by coin", labels={"coin": str(coin_k)})
     if mm_dm.get("active_quoting_ratio") is not None:

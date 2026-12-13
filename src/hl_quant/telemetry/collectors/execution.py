@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from hl_quant.common.io import dict_or_empty
 from hl_quant.telemetry.core import MetricsContext, _num, _PromBuilder, _read_optional_json
 
 
@@ -12,12 +13,10 @@ def collect_execution_funnel(b: _PromBuilder, ctx: MetricsContext) -> None:
     overview = ctx.overview
     diag = ctx.diag
     data_root = ctx.data_root
-    exec_orders_map = diag.get("exec_orders_total") if isinstance(diag.get("exec_orders_total"), dict) else {}
-    ack_p95_map = diag.get("ack_latency_p95_ms") if isinstance(diag.get("ack_latency_p95_ms"), dict) else {}
+    exec_orders_map = dict_or_empty(diag.get("exec_orders_total"))
+    ack_p95_map = dict_or_empty(diag.get("ack_latency_p95_ms"))
     te_comp_map = (
-        diag.get("tracking_error_components_bps")
-        if isinstance(diag.get("tracking_error_components_bps"), dict)
-        else {}
+        dict_or_empty(diag.get("tracking_error_components_bps"))
     )
     if not exec_orders_map and data_root is not None:
         try:
@@ -65,7 +64,7 @@ def collect_execution_funnel(b: _PromBuilder, ctx: MetricsContext) -> None:
         b.emit("hl_venue_margin_headroom_pct", hr_pct, help_text="Available margin headroom % per venue", labels={"venue": venue_k})
     for venue_k, disc_cnt in (diag.get("venue_ws_disconnects_total") or {}).items():
         b.emit("hl_venue_ws_disconnects_total", disc_cnt, metric_type="counter", help_text="WebSocket disconnect count by venue", labels={"venue": venue_k})
-    evm_doc = overview.get("hyperevm") if isinstance(overview.get("hyperevm"), dict) else overview.get("hyperevm_defi")
+    evm_doc = overview["hyperevm"] if isinstance(overview.get("hyperevm"), dict) else overview.get("hyperevm_defi")
     if not isinstance(evm_doc, dict) and data_root is not None:
         evm_doc = _read_optional_json(Path(data_root) / "hl_hyperevm_defi" / "snapshot.json")
     rpc_p95 = _num(diag.get("hyperevm_rpc_latency_p95_ms"))

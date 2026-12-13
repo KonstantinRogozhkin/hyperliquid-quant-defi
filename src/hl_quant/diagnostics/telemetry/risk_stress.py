@@ -7,6 +7,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+from hl_quant.common.io import dict_or_empty
 from hl_quant.hl_portfolio_dashboard import normalize_autopilot_state
 from hl_quant.diagnostics.telemetry._shared import _STRATEGY_FOLDERS, _f, _opt_f, _read_json
 from hl_quant.diagnostics.telemetry.lookthrough import (
@@ -29,7 +30,7 @@ def _compute_venue_margin_headroom(data_root: Path, overview: dict[str, Any] | N
     venue_locked: dict[str, float] = {}
     venue_equity: dict[str, float] = {}
 
-    ap_raw = ov.get("autopilot") if isinstance(ov.get("autopilot"), dict) else _read_json(data_root / "hl_autopilot" / "state.json")
+    ap_raw = ov["autopilot"] if isinstance(ov.get("autopilot"), dict) else _read_json(data_root / "hl_autopilot" / "state.json")
     ap = (
         normalize_autopilot_state(ap_raw, ticks_path=data_root / "hl_autopilot" / "ticks.parquet")
         if isinstance(ap_raw, dict)
@@ -39,7 +40,7 @@ def _compute_venue_margin_headroom(data_root: Path, overview: dict[str, Any] | N
     has_autopilot = bool(alloc_map)
 
     for strat, folder in _STRATEGY_FOLDERS.items():
-        st = ov.get(strat) if isinstance(ov.get(strat), dict) else _read_json(data_root / folder / "state.json")
+        st = ov[strat] if isinstance(ov.get(strat), dict) else _read_json(data_root / folder / "state.json")
         if not isinstance(st, dict):
             continue
         eq = max(_f(st.get("equity_usd")), 0.0)
@@ -55,7 +56,7 @@ def _compute_venue_margin_headroom(data_root: Path, overview: dict[str, Any] | N
             scale = 1.0
             eff_eq = eq
 
-        positions = st.get("positions") if isinstance(st.get("positions"), dict) else {}
+        positions = dict_or_empty(st.get("positions"))
         if strat in {"cross_dex_paper", "cex_dex_paper"}:
             hl_l = 0.0
             ext_locked: dict[str, float] = {}
@@ -122,8 +123,8 @@ def _compute_venue_margin_headroom(data_root: Path, overview: dict[str, Any] | N
     if has_autopilot and isinstance(ap, dict):
         cta_alloc = alloc_map.get("crisis_cta", 0.0)
         if cta_alloc > 0.0:
-            cta_st = ap.get("cta_state") if isinstance(ap.get("cta_state"), dict) else {}
-            cta_w = cta_st.get("weights") if isinstance(cta_st.get("weights"), dict) else {}
+            cta_st = dict_or_empty(ap.get("cta_state"))
+            cta_w = dict_or_empty(cta_st.get("weights"))
             cta_gross = sum(abs(_f(w)) for w in cta_w.values()) if cta_w else max(0.0, _f(cta_st.get("gross_leverage")))
             cta_locked = min(cta_alloc, cta_alloc * min(1.0, cta_gross))
             venue_locked["hyperliquid"] = venue_locked.get("hyperliquid", 0.0) + cta_locked
@@ -144,7 +145,7 @@ def build_risk_stress_payload(
 ) -> dict[str, Any]:
     """Build ``GET /api/v1/risk/stress`` scenario & margin headroom report."""
     ov = overview or {}
-    ap = ov.get("autopilot") if isinstance(ov.get("autopilot"), dict) else _read_json(data_root / "hl_autopilot" / "state.json")
+    ap = ov["autopilot"] if isinstance(ov.get("autopilot"), dict) else _read_json(data_root / "hl_autopilot" / "state.json")
     ap_norm = normalize_autopilot_state(ap, ticks_path=data_root / "hl_autopilot" / "ticks.parquet") if isinstance(ap, dict) else {}
     raw_eq = _opt_f((ap_norm or {}).get("gross_equity_usd"))
     master_eq = raw_eq if (raw_eq is not None and raw_eq > 0.0) else 250_000.0
@@ -161,13 +162,13 @@ def build_risk_stress_payload(
             for sname, alloc_u in alloc_map.items():
                 if alloc_u <= 0.0 or sname not in _STRATEGY_FOLDERS:
                     continue
-                s_doc = ov.get(sname) if isinstance(ov.get(sname), dict) else _read_json(data_root / _STRATEGY_FOLDERS[sname] / "state.json")
+                s_doc = ov[sname] if isinstance(ov.get(sname), dict) else _read_json(data_root / _STRATEGY_FOLDERS[sname] / "state.json")
                 b_ex = _extract_ex_ante_sleeve_btc_beta(sname, s_doc)
                 if b_ex is not None:
                     ex_ante_beta_sum += (alloc_u / master_eq) * b_ex
         elif master_eq > 0.0:
             for sname, folder in _STRATEGY_FOLDERS.items():
-                s_doc = ov.get(sname) if isinstance(ov.get(sname), dict) else _read_json(data_root / folder / "state.json")
+                s_doc = ov[sname] if isinstance(ov.get(sname), dict) else _read_json(data_root / folder / "state.json")
                 if not isinstance(s_doc, dict):
                     continue
                 s_eq = _f(s_doc.get("equity_usd"))
@@ -205,7 +206,7 @@ def build_risk_stress_payload(
         folder = _STRATEGY_FOLDERS.get(c_strat)
         if not folder:
             continue
-        s_doc = ov.get(c_strat) if isinstance(ov.get(c_strat), dict) else _read_json(data_root / folder / "state.json")
+        s_doc = ov[c_strat] if isinstance(ov.get(c_strat), dict) else _read_json(data_root / folder / "state.json")
         if not isinstance(s_doc, dict):
             continue
         s_eq = _f(s_doc.get("equity_usd"))
@@ -216,7 +217,7 @@ def build_risk_stress_payload(
             c_scale = alloc_u / s_eq
         else:
             c_scale = 1.0
-        pos_map = s_doc.get("positions") if isinstance(s_doc.get("positions"), dict) else {}
+        pos_map = dict_or_empty(s_doc.get("positions"))
         sleeve_ntl = 0.0
         for p in pos_map.values():
             if not isinstance(p, dict):
@@ -241,7 +242,7 @@ def build_risk_stress_payload(
         folder = _STRATEGY_FOLDERS.get(d_strat)
         if not folder:
             continue
-        s_doc = ov.get(d_strat) if isinstance(ov.get(d_strat), dict) else _read_json(data_root / folder / "state.json")
+        s_doc = ov[d_strat] if isinstance(ov.get(d_strat), dict) else _read_json(data_root / folder / "state.json")
         if has_autopilot:
             alloc_u = alloc_map.get(d_strat, 0.0)
             if alloc_u <= 0.0:
@@ -260,7 +261,7 @@ def build_risk_stress_payload(
             if s_eq > 0.0:
                 xsec_statarb_alloc_usd += s_eq
             d_scale = 1.0
-        pos_map = s_doc.get("positions") if isinstance(s_doc.get("positions"), dict) else {}
+        pos_map = dict_or_empty(s_doc.get("positions"))
         sleeve_gross = 0.0
         for p in pos_map.values():
             if not isinstance(p, dict):

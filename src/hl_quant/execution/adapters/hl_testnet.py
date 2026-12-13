@@ -203,7 +203,7 @@ class TestnetExecutorVenueAdapter:
             if not isinstance(rec, dict) or rec.get("error"):
                 continue
             reqs = (
-                rec.get("requests")
+                rec["requests"]
                 if isinstance(rec.get("requests"), list)
                 else [{"coin": rec.get("coin"), "oid": rec.get("oid")}]
             )

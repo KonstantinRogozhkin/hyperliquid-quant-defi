@@ -31,6 +31,7 @@ from typing import Any
 import httpx
 import numpy as np
 import pandas as pd
+from hl_quant.common.num import strict_float
 
 HYPERCORE_INFO_URL = "https://api.hyperliquid.xyz/info"
 HOUR_MS = 3_600_000
@@ -291,7 +292,7 @@ def one_sided_p_value(t_stat: float, df: float | None = None) -> float:
 
 
 def _opt_finite_float(v: object) -> float | None:
-    if v is None or pd.isna(v):
+    if v is None or bool(pd.isna(v)):
         return None
     try:
         x = float(v)  # type: ignore[arg-type]
@@ -1204,7 +1205,7 @@ def format_settlement_study_markdown(stats_df: pd.DataFrame, meta: dict[str, Any
         ex_g = float(h.get("ex_top1_gross_bps", h["mean_gross_bps"]))
         ex_t = float(h.get("ex_top1_t_stat", h["t_stat"]))
         top_c = str(h.get("top1_coin", ""))
-        h_net_t = float(h.get("net_t_stat") if h.get("net_t_stat") is not None else h["t_stat"])
+        h_net_t = float(h["net_t_stat"] if h.get("net_t_stat") is not None else h["t_stat"])
         go = _is_go_maker(d, h, maker_rt=maker_rt, fdr_ok=fdr_pass.get((b_name, strat), False))
         verdict = (
             "🟢 **GO (Maker)**"
@@ -1236,12 +1237,12 @@ def format_settlement_study_markdown(stats_df: pd.DataFrame, meta: dict[str, Any
         )
     else:
         gross_winners = [
-            (b, s, float(hld.loc[(b, s), "mean_gross_bps"]), float(hld.loc[(b, s), "t_stat"]), int(hld.loc[(b, s), "events"]))
+            (b, s, strict_float(hld.loc[(b, s), "mean_gross_bps"]), strict_float(hld.loc[(b, s), "t_stat"]), int(strict_float(hld.loc[(b, s), "events"])))
             for b, s in common_idx
-            if float(dev.loc[(b, s), "mean_gross_bps"]) > 1.0
-            and float(dev.loc[(b, s), "t_stat"]) >= 2.0
-            and float(hld.loc[(b, s), "mean_gross_bps"]) > 1.0
-            and float(hld.loc[(b, s), "t_stat"]) >= 2.0
+            if strict_float(dev.loc[(b, s), "mean_gross_bps"]) > 1.0
+            and strict_float(dev.loc[(b, s), "t_stat"]) >= 2.0
+            and strict_float(hld.loc[(b, s), "mean_gross_bps"]) > 1.0
+            and strict_float(hld.loc[(b, s), "t_stat"]) >= 2.0
         ]
         if gross_winners:
             gw = sorted(gross_winners, key=lambda x: -x[2])[0]
@@ -1280,7 +1281,10 @@ def format_settlement_study_telegram_rich_html(stats_df: pd.DataFrame, meta: dic
                 )
             )
         top_h = hld.sort_values("mean_gross_bps", ascending=False).head(6)
-        for (b_name, strat), h in top_h.iterrows():
+        for bucket, h in top_h.iterrows():
+            if not isinstance(bucket, tuple) or len(bucket) != 2:
+                raise ValueError("Expected a bucket and strategy multi-index")
+            b_name, strat = bucket
             d_row = dev.loc[(b_name, strat)] if (not dev.empty and (b_name, strat) in dev.index) else None
             d_g = f"{d_row['mean_gross_bps']:+.2f}" if d_row is not None else "—"
             is_go = _is_go_maker(d_row, h, maker_rt=maker_rt, fdr_ok=fdr_ok.get((b_name, strat), False))

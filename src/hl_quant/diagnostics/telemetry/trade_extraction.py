@@ -9,6 +9,8 @@ from pathlib import Path
 import re
 from typing import Any
 
+from hl_quant.common.frames import string_records
+from hl_quant.common.io import dict_or_empty
 from hl_quant.hl_analytics_risk import _read_parquet_cached
 from hl_quant.hl_diagnostics_doctor import canonical_strategy_id, compute_capital_efficiency, strategy_mode
 from hl_quant.diagnostics.telemetry._shared import (
@@ -88,8 +90,8 @@ def _compute_min_payback_hours(notional: float, rt_cost_usd: float, entry_apr_pc
 def _load_counterfactual_lookup(data_root: Path) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
     """Load read-only persisted counterfactual evaluations (trade post-exit & gate shadow PnL)."""
     doc = _read_json(data_root / "hl_counterfactual" / "latest.json") or {}
-    tr_map = doc.get("post_exit_trades") if isinstance(doc.get("post_exit_trades"), dict) else {}
-    gate_map = doc.get("rejected_gates") if isinstance(doc.get("rejected_gates"), dict) else {}
+    tr_map = dict_or_empty(doc.get("post_exit_trades"))
+    gate_map = dict_or_empty(doc.get("rejected_gates"))
     return tr_map, gate_map
 
 
@@ -120,7 +122,7 @@ def _extract_strategy_trades(
     open_by_key: dict[str, dict[str, Any]] = {}
     partials_by_key: dict[str, dict[str, Any]] = {}
     if df is not None and not df.empty and ("action" in df.columns or strategy == "listing_short_paper"):
-        for rec in df.to_dict(orient="records"):
+        for rec in string_records(df):
             act = str(rec.get("action") or "").upper()
             if not act and strategy == "listing_short_paper" and _opt_f(rec.get("exit_ms")) is not None:
                 act = "CLOSE_SHORT"
@@ -159,7 +161,7 @@ def _extract_strategy_trades(
                     "hedge_notional_usd": _opt_f(rec.get("hedge_notional_usd")),
                     "avg_unhedged_beta_usd": _opt_f(rec.get("avg_unhedged_beta_usd")),
                     "direction": _clean_str(rec.get("direction"), rec.get("side"), default="") or None,
-                    "short_hl": rec.get("short_hl") if isinstance(rec.get("short_hl"), bool) else None,
+                    "short_hl": rec["short_hl"] if isinstance(rec.get("short_hl"), bool) else None,
                     "borrow_apr_pct": _opt_f(rec.get("borrow_apr_pct")),
                     "market_id": _clean_str(rec.get("market_id"), default="") or None,
                     "signal_source": _clean_str(rec.get("signal_source"), default="") or None,
@@ -171,7 +173,7 @@ def _extract_strategy_trades(
                     "benchmark_tier0_apr_at_entry": _opt_f(rec.get("benchmark_tier0_apr_at_entry")),
                     "hours_to_maturity_at_entry": _opt_f(rec.get("hours_to_maturity_at_entry"))
                     if _opt_f(rec.get("hours_to_maturity_at_entry")) is not None
-                    else (_opt_f(rec.get("days_to_maturity")) * 24.0 if _opt_f(rec.get("days_to_maturity")) is not None else None),
+                    else (days * 24.0 if (days := _opt_f(rec.get("days_to_maturity"))) is not None else None),
                     "min_payback_hours_at_entry": _opt_f(rec.get("min_payback_hours_at_entry")),
                     "spot_notional_usd": _opt_f(rec.get("spot_notional_usd")),
                     "margin_locked_usd": _first_opt_f(rec.get("margin_locked_usd"), rec.get("perp_margin_usd")),
@@ -419,12 +421,12 @@ def _extract_strategy_trades(
                 paid_back = bool(paid_back_raw)
 
             exit_apr = _opt_f(
-                rec.get("spread_apr_pct")
+                rec["spread_apr_pct"]
                 if rec.get("spread_apr_pct") is not None
                 else rec.get("exit_mark_apr_pct")
             )
             entry_fixed_apr = _opt_f(
-                rec.get("entry_fixed_apr_pct")
+                rec["entry_fixed_apr_pct"]
                 if rec.get("entry_fixed_apr_pct") is not None
                 else prev_open.get("entry_fixed_apr_pct")
             )
@@ -517,15 +519,15 @@ def _extract_strategy_trades(
 
             trade_dir = _clean_str(rec.get("direction"), rec.get("side"), prev_open.get("direction"), prev_open.get("side"), default="") or None
             trade_short_hl = (
-                rec.get("short_hl")
+                rec["short_hl"]
                 if isinstance(rec.get("short_hl"), bool)
-                else (prev_open.get("short_hl") if isinstance(prev_open.get("short_hl"), bool) else None)
+                else (prev_open["short_hl"] if isinstance(prev_open.get("short_hl"), bool) else None)
             )
             if trade_dir is None:
                 if trade_short_hl is not None:
                     trade_dir = "short_hl" if trade_short_hl else "long_hl"
                 elif strategy == "stat_arb_paper":
-                    _sgn_a = _opt_f(rec.get("sign_a") if rec.get("sign_a") is not None else prev_open.get("sign_a"))
+                    _sgn_a = _opt_f(rec["sign_a"] if rec.get("sign_a") is not None else prev_open.get("sign_a"))
                     if _sgn_a is not None and abs(_sgn_a) > 0.0:
                         trade_dir = "long_a_short_b" if _sgn_a > 0.0 else "short_a_long_b"
                 elif strategy == "hip3_paper":
@@ -567,7 +569,7 @@ def _extract_strategy_trades(
             trade_market_id = _clean_str(rec.get("market_id"), prev_open.get("market_id"), default="") or None
             trade_rem_days = _opt_f(rec.get("days_to_maturity"))
             trade_borrow_apr = _opt_f(
-                rec.get("borrow_apr_pct")
+                rec["borrow_apr_pct"]
                 if rec.get("borrow_apr_pct") is not None
                 else prev_open.get("borrow_apr_pct")
             )
@@ -1027,7 +1029,7 @@ def _extract_strategy_trades(
                 nearest_rule_out = None
             o_dir = _clean_str(pos.get("direction"), pos.get("side"), default="") or None
             if o_dir is None:
-                o_short_hl = pos.get("short_hl") if isinstance(pos.get("short_hl"), bool) else None
+                o_short_hl = pos["short_hl"] if isinstance(pos.get("short_hl"), bool) else None
                 if o_short_hl is not None:
                     o_dir = "short_hl" if o_short_hl else "long_hl"
                 elif strategy == "stat_arb_paper":
