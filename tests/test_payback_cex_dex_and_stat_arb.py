@@ -89,3 +89,48 @@ def test_payback_wires_cex_dex_and_stat_arb_and_preserves_legacy_six_when_absent
     cs_ids = [c["strategy_id"] for c in p_full["closed_summary"]]
     assert "cex_dex_paper" in cs_ids
     assert "stat_arb_paper" in cs_ids
+
+
+def test_forecast_bounds_spikes_and_keeps_losses_and_current_capital(tmp_path):
+    overview = {
+        "autopilot": {
+            "starting_capital_usd": 100000, "net_equity_usd": 110000,
+            "risk_telemetry": {"mgmt_fee_base_mult": 0},
+            "sleeves": [{"name": "cex_dex_paper", "allocation_usd": 50000}],
+        },
+        "cex_dex_paper": {
+            "starting_capital_usd": 100000, "equity_usd": 100000,
+            "positions": {
+                "XMR": {"leg_notional_usd": 36500, "live_spread_apr_pct": 200, "ewma_12h_apr_pct": 90},
+                "SOL": {"leg_notional_usd": 36500, "live_spread_apr_pct": -10, "ewma_12h_apr_pct": 20},
+            },
+        },
+    }
+    rows = {r["strategy_id"]: r for r in pb.build_payback_payload(tmp_path, overview=overview)["strategies"]}
+    ap = rows["autopilot"]
+    assert rows["cex_dex_paper"]["gross_carry_per_day_usd"] == 190
+    assert ap["spot_net_carry_per_day_usd"] == 95
+    assert ap["net_carry_per_day_usd"] == 40
+    assert ap["current_net_apr_pct"] == round(40 * 36500 / 110000, 2)
+    assert ap["largest_cex_dex_coin"] == "XMR"
+    assert ap["net_carry_without_top_cex_dex_per_day_usd"] == -5
+    assert ap["observed_net_apr_pct"] is None
+
+
+def test_paused_reserves_earn_no_direct_stack_or_recycled_yield(tmp_path):
+    ap = {
+        "starting_capital_usd": 100000, "net_equity_usd": 100000,
+        "risk_telemetry": {
+            "reserve_guard": {"blocked": True}, "tier0_lending_apr_pct": 12,
+            "capital_efficiency": {"standing_margin_netting_recycle_enabled": True, "recycled_hc_margin_usd": 10000},
+        },
+        "yield_stack_apr_pct": 15,
+        "sleeves": [
+            {"name": "tier0_lending_reserve", "allocation_usd": 40000},
+            {"name": "hyperevm_yield_stack", "allocation_usd": 50000},
+            {"name": "uninvested_cash", "allocation_usd": 10000},
+        ],
+    }
+    row = pb.build_payback_payload(tmp_path, overview={"autopilot": ap})["strategies"][0]
+    assert row["gross_carry_per_day_usd"] == row["net_carry_per_day_usd"] == 0
+    assert row["reference_tier0_apr_pct"] is None

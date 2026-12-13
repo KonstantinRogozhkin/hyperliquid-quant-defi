@@ -552,14 +552,14 @@ export function LivePnlBoard({
     };
   }, [apState, attribution, closedTrades, openTrades, data, showAllRows, sortKey, sortDir, lang]);
 
-  // Fallback expected APR from primary payback if lookthrough hasn't loaded yet
+  // The lookthrough model includes price assumptions beyond net carry.
   const primaryPb = useMemo(() => {
     const pb = data?.payback;
     if (!pb?.strategies?.length) return null;
     return pb.strategies.find((s) => s.strategy_id === pb.primary_strategy_id) ?? pb.strategies[0];
   }, [data]);
-  const expectedApr =
-    num(lookthrough?.expected_blended_net_apr_pct) ?? num(primaryPb?.current_net_apr_pct);
+  const carryApr = num(primaryPb?.current_net_apr_pct);
+  const expectedApr = carryApr ?? num(lookthrough?.expected_blended_net_apr_pct);
   const netBeta = num(lookthrough?.net_btc_beta);
   const idleCashPct = num(lookthrough?.lookthrough_idle_cash_pct);
   const apLbRow = useMemo(
@@ -686,7 +686,7 @@ export function LivePnlBoard({
 
         <div className="pnl-tile">
           <div className="pnl-tile-label">
-            {t("Expected Net APR", "Ожид. Net APR")}
+            {carryApr != null ? t("Net carry APR", "Чистый кэрри APR") : t("Model APR", "Модельный APR")}
           </div>
           <div className={`pnl-tile-val mono ${signCls(expectedApr)}`}>
             {expectedApr !== null ? fmtPct(expectedApr, 2) : "—"}

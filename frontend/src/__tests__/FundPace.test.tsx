@@ -26,3 +26,15 @@ it("uses current NAV and observed net P&L for the target gap, even when carry is
   render(<LangProvider><FundPace row={row} /></LangProvider>);
   expect(screen.getByTestId("fund-goal")).toHaveTextContent(/20% APR.*\$137.*\$23.*\$114/);
 });
+
+it("separates observed APR, spot rates and the largest spread scenario", () => {
+  const row = {
+    strategy_id: "autopilot", observed_net_apr_pct: 3.81,
+    net_carry_per_day_usd: 54, spot_net_carry_per_day_usd: 63, current_net_apr_pct: 7.9,
+    largest_cex_dex_coin: "XMR", net_carry_without_top_cex_dex_per_day_usd: 47,
+  } as PaybackStrategyRow;
+  render(<LangProvider><FundPace row={row} /></LangProvider>);
+  expect(screen.getByText(/3.8%/)).toBeTruthy();
+  expect(screen.getByText(/\+\$63\//)).toBeTruthy();
+  expect(screen.getByText(/XMR.*\+\$47\//)).toBeTruthy();
+});

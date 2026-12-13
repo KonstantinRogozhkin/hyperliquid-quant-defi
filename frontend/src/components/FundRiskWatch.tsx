@@ -87,6 +87,16 @@ export function FundRiskWatch({ fund, watch, sleeveName }: {
           </b>
         </div>
       </div>
+      {watch.reserve_guard?.blocked && (
+        <div className="warn" role="status">
+          {t("New reserve deposits and yield accrual paused.", "Новые вложения в резервы и начисление процентов приостановлены.")}{" "}
+          {watch.reserve_guard.reason === "peg_deviation"
+            ? t("USDT0/USDC outside tolerance.", "Курс USDT0/USDC вышел за пределы допуска.")
+            : watch.reserve_guard.reason === "protocol_alert"
+              ? t("Protocol risk alert.", "Сработала защита по риску протокола.")
+              : t("Waiting for fresh confirmation.", "Ожидаем подтверждения по свежим данным.")}
+        </div>
+      )}
       {!complete && (
         <div className="warn" role="status">
           {t("Incomplete data. Estimates may use previous prices or balances.",

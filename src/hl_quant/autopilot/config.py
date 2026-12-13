@@ -82,6 +82,7 @@ SLEEVE_CATEGORY: dict[str, str] = {
     "promoted_alpha_pool_paper": "Market Neutral (Promoted Pool)",
     "mm_as_sleeve": "Market Making (AS)",
     "metamodel_paper": "Market Neutral (Obs)",
+    "uninvested_cash": "Uninvested cash (no yield)",
     "tier0_lending_reserve": "Savings / Tier-0 Lending",
     "hlp_savings_reserve": "HLP Reserve (<=20%)",
     "hyperevm_yield_stack": "HyperEVM Yield Stack",

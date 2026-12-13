@@ -10,6 +10,7 @@ from typing import Any
 import pandas as pd
 
 from hl_quant.common.frames import string_records
+from hl_quant.portfolio.carry_forecast import projected_spread_apr
 from hl_quant.common.io import dict_or_empty
 from hl_quant.hl_analytics_risk import _read_parquet_cached, extract_sleeve_cash_and_sweep
 from hl_quant.hl_portfolio_dashboard import normalize_autopilot_state
@@ -464,7 +465,9 @@ def _compute_lookthrough_metrics(
     ls_st = ov["listing_short_paper"] if isinstance(ov.get("listing_short_paper"), dict) else _read_json(data_root / "hl_listing_short_paper" / "state.json")
     ys_snap = ov["yield_stack"] if isinstance(ov.get("yield_stack"), dict) else _read_json(data_root / "hl_hyperevm_yield_stack" / "snapshot.json")
     hlp_apr = _f((ov.get("hlp_metrics") or {}).get("apr_pct"), _f((sp_st or {}).get("hlp_apr_pct"), 0.0))
-    tier0_apr = _f((ap.get("risk_telemetry") or {}).get("tier0_lending_apr_pct"), 5.0)
+    ap_rt_lt = dict_or_empty(ap.get("risk_telemetry"))
+    reserve_blocked = dict_or_empty(ap_rt_lt.get("reserve_guard")).get("blocked") is True
+    tier0_apr = _f(ap_rt_lt.get("tier0_lending_apr_pct"), 5.0)
 
     ys_best_apr = _f(ap.get("yield_stack_apr_pct"), 0.0) if isinstance(ap, dict) else 0.0
     if ys_best_apr <= 0.0 and isinstance(ys_snap, dict):
@@ -579,6 +582,13 @@ def _compute_lookthrough_metrics(
                 return max(swept_reserve_apr, shrunk_apr) if shrunk_apr >= tier0_apr else shrunk_apr
             return swept_reserve_apr
 
+        if sname == "cex_dex_paper" and isinstance(s_doc.get("positions"), dict) and s_doc["positions"]:
+            projected = sum(
+                abs(_f(p.get("leg_notional_usd") or p.get("hl_notional_usd") or p.get("notional_usd")))
+                * projected_spread_apr(p, _f(p.get("live_spread_apr_pct"), _f(p.get("entry_spread_apr_pct"))))
+                for p in s_doc["positions"].values() if isinstance(p, dict)
+            )
+            return projected / s_eq + swept_reserve_apr
         explicit_apr_opt = _opt_f(s_doc.get("blended_portfolio_apr_pct"))
         if explicit_apr_opt is not None:
             return explicit_apr_opt
@@ -606,6 +616,7 @@ def _compute_lookthrough_metrics(
             a_v = max(0.0, _f(alloc))
             sleeve_iter.append((str(sname), a_v, a_v / master_eq if master_eq > 0 else 0.0))
 
+    master_cash_usd = 0.0
     active_risk_weight = 0.0
     cta_btc_counted = False
     sleeve_est_apr_map: dict[str, float] = {}
@@ -613,9 +624,14 @@ def _compute_lookthrough_metrics(
     for sname, alloc, wt in sleeve_iter:
         if alloc <= 0.0 and wt <= 0.0:
             continue
+        if sname == "uninvested_cash":
+            idle_cash_usd += alloc
+            master_cash_usd += alloc
+            continue
         if sname == "tier0_lending_reserve":
             tier0_usd += alloc
-            weighted_apr_sum += wt * tier0_apr
+            if not reserve_blocked:
+                weighted_apr_sum += wt * tier0_apr
             continue
         if sname == "hlp_savings_reserve":
             hlp_usd += alloc
@@ -623,7 +639,8 @@ def _compute_lookthrough_metrics(
             continue
         if sname == "hyperevm_yield_stack":
             ys_usd += alloc
-            weighted_apr_sum += wt * ys_best_apr
+            if not reserve_blocked:
+                weighted_apr_sum += wt * ys_best_apr
             continue
         if sname == "crisis_cta":
             active_risk_weight += wt
@@ -637,6 +654,9 @@ def _compute_lookthrough_metrics(
                 btc_w = _f(cta_w.get("BTC"))
                 net_beta_sum += wt * btc_w
             cta_swept_t0, cta_unswept_cash = _cta_idle_cash_and_swept_tier0(ap, alloc)
+            if reserve_blocked:
+                cta_unswept_cash += cta_swept_t0
+                cta_swept_t0 = 0.0
             tier0_usd += cta_swept_t0
             idle_cash_usd += cta_unswept_cash
             cta_idle_apr = ((cta_swept_t0 / alloc) * tier0_apr) if alloc > 0.0 else 0.0
@@ -690,11 +710,10 @@ def _compute_lookthrough_metrics(
             net_beta_sum += cta_btc_extra / master_eq
 
     # Add disjoint yield-bearing margin collateral & standing cross-sleeve margin netting recycle APR
-    ap_rt_lt = (ap.get("risk_telemetry") or {}) if isinstance(ap, dict) else {}
     cap_eff_lt = dict_or_empty(ap_rt_lt.get("capital_efficiency"))
     if cap_eff_lt.get("yield_bearing_margin_enabled"):
         weighted_apr_sum += max(0.0, _f(cap_eff_lt.get("portfolio_incremental_apr_pct"), 0.0))
-    if cap_eff_lt.get("standing_margin_netting_recycle_enabled"):
+    if cap_eff_lt.get("standing_margin_netting_recycle_enabled") and not reserve_blocked:
         raw_recycled_lt = cap_eff_lt.get("recycled_hc_margin_usd")
         if raw_recycled_lt is not None and master_eq > 0.0:
             recycled_principal_lt = max(0.0, _f(raw_recycled_lt, 0.0))
@@ -749,7 +768,7 @@ def _compute_lookthrough_metrics(
 
     if active_risk_weight > 0.0 and master_eq > 0.0:
         # Match hl_autopilot.py:5696: passive Tier-0, HLP, and Yield Stack reserves are exempt from 1% active mgmt fee
-        lookthrough_active_share = max(0.0, 1.0 - (tier0_usd + hlp_usd + ys_usd) / master_eq)
+        lookthrough_active_share = max(0.0, 1.0 - (tier0_usd + hlp_usd + ys_usd + master_cash_usd) / master_eq)
         weighted_apr_sum -= 1.0 * lookthrough_active_share
 
     if master_eq <= 0.0:

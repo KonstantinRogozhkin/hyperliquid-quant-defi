@@ -33,7 +33,7 @@ class RebalanceCosts:
             return min(self.cfg.rebalance_cost_bps, SLEEVE_REBALANCE_COST_BPS.get(k_name, self.cfg.rebalance_cost_bps))
         return self.cfg.rebalance_cost_bps
 
-    reserves = ("tier0_lending_reserve", "hlp_savings_reserve", "hyperevm_yield_stack", "crisis_cta")
+    reserves = ("uninvested_cash", "tier0_lending_reserve", "hlp_savings_reserve", "hyperevm_yield_stack", "crisis_cta")
 
     @property
     def min_deployed(self) -> float:

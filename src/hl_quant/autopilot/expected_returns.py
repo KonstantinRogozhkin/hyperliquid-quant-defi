@@ -117,6 +117,12 @@ def estimate_sleeve_expected_apr_pct(
     zero alpha (which previously blocked Autopilot from allocating capital into profitable
     mean-reversion sleeves).
     """
+    if k_name == "uninvested_cash":
+        return 0.0
+    if k_name in ("tier0_lending_reserve", "hyperevm_yield_stack") and (
+        sleeves.get("tier0_lending_reserve") or {}
+    ).get("reserve_blocked"):
+        return 0.0
     if k_name == "crisis_cta":
         cta_info = sleeves.get("crisis_cta") or {}
         if cta_info.get("apr_pct") is not None:

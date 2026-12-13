@@ -138,6 +138,7 @@ def _mark_portfolio(
         prior_dep = last_sleeve_deployed_fracs.get(s_k, 0.0)
         prior_sleeves_for_collat[s_k] = {**s_info, "deployed_frac": prior_dep}
     prev_rt_net = dict_or_empty(state.get("risk_telemetry"))
+    pause_reserve_accrual = ctx.pause_reserve_accrual
     prev_freed_margin_causal = (
         max(0.0, as_float(prev_rt_net.get("standing_freed_margin_usd"), 0.0))
         if cfg.enable_standing_margin_netting_recycle
@@ -159,13 +160,15 @@ def _mark_portfolio(
 
     if is_initial and ctx.risk_policy:
         initial_budget = AllocationBudget.from_book(
-            ctx.risk_policy, ctx.data_root, cta.cta_snap, "normal", 1.0, market.xs_exposures
+            ctx.risk_policy, ctx.data_root, cta.cta_snap, "normal", 1.0, market.xs_exposures,
+            reserve_blocked=ctx.reserve_blocked,
         )
         target_weights = initial_budget.limit(target_weights, {})
     cta_entry_cost = 0.0
     if is_initial:
         if ctx.cb_halted:
-            alloc_usd = {k: (round(prev_gross, 2) if k == "tier0_lending_reserve" else 0.0) for k in target_weights}
+            safe_key = "uninvested_cash" if ctx.reserve_blocked else "tier0_lending_reserve"
+            alloc_usd = {k: (round(prev_gross, 2) if k == safe_key else 0.0) for k in target_weights}
         else:
             alloc_usd = {k: round(prev_gross * w, 2) for k, w in target_weights.items()}
             # Opening the CTA book is not free: charge its entry turnover cost on the bootstrap tick.
@@ -201,7 +204,10 @@ def _mark_portfolio(
             r = 0.0
             r_idle_sleeve = 0.0
             ov_eligible_step = False
-            if name == "tier0_lending_reserve":
+            if pause_reserve_accrual and name in ("tier0_lending_reserve", "hyperevm_yield_stack"):
+                # Keep existing principal on the ledger. Do not invent a withdrawal or an unobserved yield.
+                r = 0.0
+            elif name == "tier0_lending_reserve":
                 tier0_apr = as_float(
                     (sleeves.get("tier0_lending_reserve") or {}).get("apr_pct"),
                     cfg.default_tier0_lending_apr_pct,
@@ -290,7 +296,12 @@ def _mark_portfolio(
 
         # Causal standing cross-sleeve margin netting recycle: accrue Tier-0 yield ONLY on the exact
         # recycled_hc_margin_usd already deducted from cap_eff_pre so no dollar earns both yields.
-        if cfg.enable_standing_margin_netting_recycle and accrual_hours > 0.0 and cta.tier0_apr_cta > 0.0:
+        if (
+            not pause_reserve_accrual
+            and cfg.enable_standing_margin_netting_recycle
+            and accrual_hours > 0.0
+            and cta.tier0_apr_cta > 0.0
+        ):
             recycled_principal = max(0.0, as_float(cap_eff_pre.recycled_hc_margin_usd, 0.0))
             if recycled_principal > 1e-2:
                 netting_recycle_usd = recycled_principal * (cta.tier0_apr_cta / 100.0 / HOURS_PER_YEAR) * accrual_hours
@@ -514,6 +525,7 @@ def _measure_holdings(
     )
     total_res_w = (
         actual_weights.get("tier0_lending_reserve", 0.0)
+        + actual_weights.get("uninvested_cash", 0.0)
         + actual_weights.get("hlp_savings_reserve", 0.0)
         + actual_weights.get("hyperevm_yield_stack", 0.0)
     )
@@ -622,7 +634,10 @@ def _measure_holdings(
         min_tier0_floor_under_lockup=lockup_t0_floor,
     )
     cta_cap_breach = actual_weights.get("crisis_cta", 0.0) > eff_cfg.max_directional_weight + 0.005
-    tier0_floor_shortfall = actual_weights.get("tier0_lending_reserve", 0.0) < eff_min_master_t0_breach - 0.02
+    liquid_weight = actual_weights.get("tier0_lending_reserve", 0.0)
+    if ctx.reserve_blocked:
+        liquid_weight += actual_weights.get("uninvested_cash", 0.0)
+    tier0_floor_shortfall = liquid_weight < eff_min_master_t0_breach - 0.02
     return FundHoldings(
         gross_before_rebal=gross_before_rebal,
         actual_weights=actual_weights,

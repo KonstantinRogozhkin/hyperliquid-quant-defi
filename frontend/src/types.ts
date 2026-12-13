@@ -777,6 +777,10 @@ export interface PaybackStrategyRow {
   basis_mtm_usd: number;
   alpha_price_pnl_usd?: number | null;
   observed_net_pnl_per_day_usd?: number | null;
+  observed_net_apr_pct?: number | null;
+  spot_net_carry_per_day_usd?: number;
+  largest_cex_dex_coin?: string;
+  net_carry_without_top_cex_dex_per_day_usd?: number;
   sleeve_rotation_per_day_usd?: number;
   reference_tier0_apr_pct?: number | null;
   alpha_price_pnl_by_sleeve_usd?: Record<string, number> | null;
@@ -1032,6 +1036,7 @@ export interface AutopilotTreasuryPool {
 }
 
 export interface PaperRiskWatch {
+  reserve_guard?: { blocked: boolean; reason: string; observed_ms: number; usdt0_per_usdc_deviation_bps: number | null };
   base_tick_ms: number;
   ts_ms: number;
   estimated_net_usd: number;

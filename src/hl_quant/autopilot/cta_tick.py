@@ -274,7 +274,7 @@ def _mark_cta(
         cta_gross_lev_prev = sum(abs(sw) for sw in signed_prev_w.values())
         cta_margin_used = cta_gross_lev_prev * max(0.0, cfg.cta_margin_requirement_ratio)
         cta_idle_share_live = max(0.0, min(cfg.cta_max_idle_collateral_share, 1.0 - cta_margin_used))
-        if ctx.accrual_hours > 0.0 and tier0_apr_cta > 0.0:
+        if not ctx.pause_reserve_accrual and ctx.accrual_hours > 0.0 and tier0_apr_cta > 0.0:
             cta_collateral_yield_ret = (
                 cta_idle_share_live * (tier0_apr_cta / 100.0 / HOURS_PER_YEAR) * ctx.accrual_hours
             )

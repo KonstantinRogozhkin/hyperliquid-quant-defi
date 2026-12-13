@@ -37,6 +37,20 @@ export function FundPace({ row }: { row?: PaybackStrategyRow | null }) {
         {t("Estimated net carry", "Прогноз чистого кэрри")}{" "}
         {row ? `${fmtSignedUsd(row.net_carry_per_day_usd)}/${day} · ${fmtPct(row.current_net_apr_pct, 1)} APR` : "—"}
       </div>
+      {row?.observed_net_apr_pct != null && (
+        <div className="kpi-sub">{t("Since start, annualized", "С запуска в годовом выражении")} {fmtPct(row.observed_net_apr_pct)}</div>
+      )}
+      {row?.spot_net_carry_per_day_usd != null && row.spot_net_carry_per_day_usd !== row.net_carry_per_day_usd && (
+        <div className="kpi-sub">
+          {t("At spot rates", "По текущим ставкам")} {fmtSignedUsd(row.spot_net_carry_per_day_usd)}/{day}
+        </div>
+      )}
+      {row?.largest_cex_dex_coin && row.net_carry_without_top_cex_dex_per_day_usd != null && (
+        <div className="kpi-sub">
+          {t("Estimate excluding", "Прогноз без")} {row.largest_cex_dex_coin} (CEX×DEX){" "}
+          {fmtSignedUsd(row.net_carry_without_top_cex_dex_per_day_usd)}/{day}
+        </div>
+      )}
       {row?.strategy_id === "autopilot" && <div className="kpi-sub"><FundGoal row={row} /></div>}
       {row?.reference_tier0_apr_pct != null && (
         <div className="kpi-sub">{t("Current Tier-0 rate", "Ставка резерва сейчас")} {fmtPct(row.reference_tier0_apr_pct)} APR</div>

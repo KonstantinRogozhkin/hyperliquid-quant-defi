@@ -485,3 +485,9 @@ class TickContext:
     start_cap: float
     cb_halted: bool
     cb_halt_reason: str
+    reserve_blocked: bool = False
+
+    @property
+    def pause_reserve_accrual(self) -> bool:
+        previous = dict_or_empty(self.state.get("risk_telemetry"))
+        return self.reserve_blocked or bool(dict_or_empty(previous.get("reserve_guard")).get("blocked"))

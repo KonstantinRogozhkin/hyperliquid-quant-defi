@@ -9,6 +9,7 @@ from typing import Any
 import pandas as pd
 
 from hl_quant.autopilot.config import AutopilotConfig
+from hl_quant.autopilot.reserve_guard import CASH, reserve_guard
 from hl_quant.common.io import read_json_safe, write_json_atomic
 from hl_quant.common.state_io import read_state
 from hl_quant.domain.strategy_registry import strategy_ids_by_engine, telemetry_sleeve_folders, xsec_engine_ids
@@ -142,6 +143,7 @@ class AllocationBudget:
     exposures: dict[str, dict[str, float]]
     mode: str
     nav_ratio: float
+    reserve_blocked: bool = False
 
     @classmethod
     def from_book(
@@ -152,13 +154,18 @@ class AllocationBudget:
         mode: str,
         nav_ratio: float,
         xs_exposures: dict[str, dict[str, float]] | None = None,
+        *,
+        reserve_blocked: bool = False,
     ) -> AllocationBudget:
         exposures, _ = extract_sleeve_exposures_per_usd(root, cta_state=cta, include_hedges=True)
         exposures.update(xs_exposures or {})
-        return cls(policy, exposures, mode, min(1.0, max(0.0, nav_ratio)))
+        return cls(policy, exposures, mode, min(1.0, max(0.0, nav_ratio)), reserve_blocked)
 
     def limit(self, proposed: dict[str, float], held: dict[str, float]) -> dict[str, float]:
         w = dict(proposed)
+        w.pop(CASH, None)
+        if self.reserve_blocked and "hyperevm_yield_stack" in w:
+            w["hyperevm_yield_stack"] = min(w["hyperevm_yield_stack"], held.get("hyperevm_yield_stack", 0.0))
         for key in w:
             if key in QUARANTINE or (self.mode == "defensive" and key in RISK_ON):
                 w[key] = 0.0
@@ -191,11 +198,18 @@ class AllocationBudget:
                 for key in self.exposures.keys() & w.keys():
                     w[key] *= 0.99 * cap / peak
         w[RESERVE] = max(0.0, 1.0 - sum(v for k, v in w.items() if k != RESERVE))
+        if self.reserve_blocked:
+            # A defensive sale must not become a new loan in an impaired reserve.
+            invested = min(w[RESERVE], held.get(RESERVE, 0.0))
+            w[CASH] = w[RESERVE] - invested
+            w[RESERVE] = invested
+        elif CASH in proposed or CASH in held:
+            w[CASH] = 0.0
         return w
 
     def needs_reduction(self, held: dict[str, float]) -> bool:
         limited = self.limit(held, held)
-        return any(limited[k] < v - 1e-9 for k, v in held.items() if k != RESERVE)
+        return any(limited[k] < v - 1e-9 for k, v in held.items() if k not in (RESERVE, CASH))
 
 
 def _position_mark(
@@ -367,9 +381,14 @@ def check_paper_book(root: Path, *, now_ms: int, mids: dict[str, float]) -> bool
     seed = watch.get("budget") or prior or opening_budget(out_dir, now_ms, net)
     budget = loss_budget(seed, now_ms=now_ms, prev_net=net, marked_net=estimate)
     held = {k: v / max(1.0, gross + change) for k, v in marked_alloc.items()}
-    limits = AllocationBudget.from_book(PaperRiskPolicy(), root, cta, budget["mode"], net / gross, xs_exposures)
+    guard = reserve_guard(root, now_ms)
+    last_guard = (state.get("risk_telemetry") or {}).get("reserve_guard") or {}
+    limits = AllocationBudget.from_book(
+        PaperRiskPolicy(), root, cta, budget["mode"], net / gross, xs_exposures, reserve_blocked=guard.blocked
+    )
     urgent = (
         not prior
+        or (bool(last_guard) and guard.blocked != last_guard.get("blocked"))
         or budget["mode"] != prior.get("mode")
         or limits.needs_reduction(held)
         or bool(state.get("portable_alpha_overlay_usd"))
@@ -380,6 +399,7 @@ def check_paper_book(root: Path, *, now_ms: int, mids: dict[str, float]) -> bool
             "base_tick_ms": last_ms,
             "ts_ms": now_ms,
             "budget": budget,
+            "reserve_guard": guard.public(),
             "urgent": urgent,
             "has_mids": bool(mids),
             "estimated_net_usd": round(estimate, 4),

@@ -885,7 +885,9 @@ def _allocate_exact_usd(total_usd: float, weights: dict[str, float]) -> dict[str
     alloc_cents = {k: int(round(c)) for k, c in raw_cents.items()}
     diff_cents = target_cents - sum(alloc_cents.values())
     if diff_cents != 0:
-        if "tier0_lending_reserve" in alloc_cents and alloc_cents["tier0_lending_reserve"] + diff_cents >= 0:
+        if clean_w.get("uninvested_cash", 0.0) > 0 and alloc_cents["uninvested_cash"] + diff_cents >= 0:
+            alloc_cents["uninvested_cash"] += diff_cents
+        elif "tier0_lending_reserve" in alloc_cents and alloc_cents["tier0_lending_reserve"] + diff_cents >= 0:
             alloc_cents["tier0_lending_reserve"] += diff_cents
         else:
             cand = [k for k in alloc_cents if alloc_cents[k] + diff_cents >= 0]

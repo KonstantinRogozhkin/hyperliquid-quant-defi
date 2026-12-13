@@ -691,6 +691,7 @@ def fetch_stable_peg_usdt0_per_usdc(
     client: httpx.Client,
     *,
     rpc_url: str = HYPEREVM_RPC_URL,
+    include_dislocated: bool = False,
 ) -> tuple[float, float, str]:
     """Read live on-chain ``USDT0 per 1 USDC`` rate from HyperEVM 1bp stable pools."""
     usdc_addr = HYPEREVM_TOKENS["USDC"][0].lower()
@@ -715,7 +716,7 @@ def fetch_stable_peg_usdt0_per_usdc(
             t0 = ("0x" + t0_h[-40:]).lower()
             invert = t0 != usdc_addr
             px = decode_v3_price_from_sqrt_x96(sq, dec0=6, dec1=6, invert=invert)
-            if 0.95 <= px <= 1.05:
+            if 0.95 <= px <= 1.05 or (include_dislocated and px > 0):
                 return px, fee_bps, name
         except Exception:
             continue

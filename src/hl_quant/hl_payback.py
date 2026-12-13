@@ -17,6 +17,7 @@ from typing import Any
 import pandas as pd
 
 from hl_quant.common.num import strict_float
+from hl_quant.portfolio.carry_forecast import projected_spread_apr
 from hl_quant.hl_analytics_risk import _read_parquet_cached, is_dry_run_audit_rec, metamodel_position_gross
 from hl_quant.hl_funding_survival import (
     HORIZONS_H as SURVIVAL_HORIZONS_H,
@@ -741,8 +742,9 @@ def _finalize_strategy_row(
 
     net_carry_per_day_usd = gross_carry_per_day_usd - mgmt_fee_per_day_usd - ongoing_fee_burn_per_day_usd
     net_carry_per_month_usd = net_carry_per_day_usd * 30.0
-    current_net_apr_pct = (net_carry_per_day_usd * 365.0 / start_cap) * 100.0
-    target_daily_usd = start_cap * (target_working_apr_pct / 100.0) / 365.0
+    capital_base = current_equity_usd if strategy_id == "autopilot" and current_equity_usd > 0 else start_cap
+    current_net_apr_pct = (net_carry_per_day_usd * 365.0 / capital_base) * 100.0
+    target_daily_usd = capital_base * (target_working_apr_pct / 100.0) / 365.0
 
     if total_fee_budget_usd <= 1e-6:
         raw_recovered_pct = 100.0 if net_delta_usd >= -1e-6 else 0.0
@@ -1632,7 +1634,7 @@ def _build_go_live_gate(
                     if not recon_ok
                     else (
                         f"Bridge diff {bridge_diff_bps:+.0f} bps"
-                        if (bridge_breached and bridge_diff_bps is not None)
+                        if (comparable and bridge_breached and bridge_diff_bps is not None)
                         else ("Clean" if comparable else "Insufficient matched fills or returns")
                     )
                 )
@@ -1645,7 +1647,7 @@ def _build_go_live_gate(
                     if not recon_ok
                     else (
                         f"Мост {bridge_diff_bps:+.0f} б.п."
-                        if (bridge_breached and bridge_diff_bps is not None)
+                        if (comparable and bridge_breached and bridge_diff_bps is not None)
                         else ("Чисто" if comparable else "Нет сопоставимых исполнений или доходностей")
                     )
                 )
@@ -2158,6 +2160,7 @@ def build_payback_payload(
     cx_eq = _sf((cx_state or {}).get("equity_usd"), 100_000.0)
     cx_days = max(1.0 / 24.0, _ticks_observed_days(cx_ticks_df))
     cx_daily = 0.0
+    cx_projected: dict[str, float] = {}
     cx_fund = _sf((cx_state or {}).get("cum_funding_usd"), 0.0)
     cx_costs = abs(_sf((cx_state or {}).get("cum_costs_usd"), 0.0))
     cx_open_entry_costs = 0.0
@@ -2187,6 +2190,9 @@ def build_payback_payload(
             net_p = _sf(p.get("net_pnl_usd"), earned_c + b_mtm - entry_c)
             d_carry = leg_ntl * (live_apr / 100.0) / 365.0
             cx_daily += d_carry
+            coin = str(p.get("coin") or sym).upper()
+            projected = leg_ntl * projected_spread_apr(p, live_apr) / 36_500.0
+            cx_projected[coin] = cx_projected.get(coin, 0.0) + projected
             cx_exit_cost += est_exit_c
             cx_active_ntl += 2.0 * leg_ntl
             rem_usd = max(0.0, tot_c - (earned_c + b_mtm))
@@ -2607,6 +2613,7 @@ def build_payback_payload(
             len(_es_pos_list),
             observed_rotation(_es_ticks_df, _es_rotation),
         )
+    ap_cx_ratio = 0.0
     ap_rotation_daily = 0.0
     ap_gross_daily = 0.0
     ap_earned_carry = 0.0
@@ -2633,6 +2640,7 @@ def build_payback_payload(
     ap_sunk_fees = ap_mgmt + ap_perf + ap_reb_cost + cta_cum_cost
     ap_rt_pb_top = (autopilot.get("risk_telemetry") or {}) if isinstance(autopilot, dict) else {}
     eff_tier0_apr_ap = max(0.0, _sf(ap_rt_pb_top.get("tier0_lending_apr_pct"), 5.0))
+    reserve_blocked = dict_or_empty(ap_rt_pb_top.get("reserve_guard")).get("blocked") is True
     if ap_sleeves:
         for sl in ap_sleeves:
             if not isinstance(sl, dict):
@@ -2645,6 +2653,8 @@ def build_payback_payload(
                 b_eq, b_days, b_daily, b_carry, b_costs, b_open_c, b_exit, b_act, b_res, b_cnt, b_rotation = sleeve_by_name[s_name]
                 live_ratio = alloc_usd / max(b_eq, 1.0)
                 hist_overlap = min(1.0, ap_days / max(b_days, 1e-6))
+                if s_name == "cex_dex_paper":
+                    ap_cx_ratio += live_ratio
                 ap_gross_daily += b_daily * live_ratio
                 ap_rotation_daily += b_rotation * live_ratio
                 ap_earned_carry += b_carry * live_ratio * hist_overlap
@@ -2659,9 +2669,10 @@ def build_payback_payload(
                 ap_active_ntl += b_act * live_ratio
                 ap_reserve_ntl += b_res * live_ratio
                 ap_open_cnt += b_cnt
+            elif s_name == "uninvested_cash":
+                ap_reserve_ntl += alloc_usd
             elif s_name == "tier0_lending_reserve":
-                ap_rt_pb = (autopilot.get("risk_telemetry") or {}) if isinstance(autopilot, dict) else {}
-                eff_tier0_apr = max(0.0, _sf(ap_rt_pb.get("tier0_lending_apr_pct"), 5.0))
+                eff_tier0_apr = 0.0 if reserve_blocked else eff_tier0_apr_ap
                 t0_dir_daily = alloc_usd * (eff_tier0_apr / 100.0) / 365.0
                 if isinstance(autopilot, dict) and "cum_tier0_lending_yield_usd" in autopilot:
                     t0_dir_earned = max(0.0, _sf(autopilot.get("cum_tier0_lending_yield_usd"), 0.0))
@@ -2735,7 +2746,9 @@ def build_payback_payload(
                 from hl_quant.hl_hyperevm_yield_stack import is_allocatable_yield_stack_strategy
 
                 ys_blended_ap = _sf((autopilot or {}).get("yield_stack_apr_pct"), 0.0)
-                if ys_blended_ap > 0.0:
+                if reserve_blocked:
+                    ys_eff_apr = 0.0
+                elif ys_blended_ap > 0.0:
                     ys_eff_apr = ys_blended_ap
                 else:
                     ys_doc_pb = dict_or_empty(ov.get("yield_stack"))
@@ -2780,7 +2793,7 @@ def build_payback_payload(
                         cta_idle_sh = min(cta_uninvested_frac, 0.90)
                 else:
                     cta_idle_sh = 0.0
-                cta_collat_daily = alloc_usd * cta_idle_sh * (eff_tier0_apr_ap / 100.0) / 365.0
+                cta_collat_daily = 0.0 if reserve_blocked else alloc_usd * cta_idle_sh * (eff_tier0_apr_ap / 100.0) / 365.0
                 persisted_cta_fund = (
                     dict_or_empty(cta_st.get("funding_apr_by_coin"))
                 )
@@ -2852,7 +2865,7 @@ def build_payback_payload(
             if collat_inc_apr > 0.0:
                 ap_gross_daily += ap_eq * (collat_inc_apr / 100.0) / 365.0
             ap_earned_carry += max(0.0, _sf((autopilot or {}).get("cum_yield_collateral_usd"), 0.0))
-        if ap_cap_eff_pb.get("standing_margin_netting_recycle_enabled"):
+        if ap_cap_eff_pb.get("standing_margin_netting_recycle_enabled") and not reserve_blocked:
             raw_recycled_u = ap_cap_eff_pb.get("recycled_hc_margin_usd")
             if raw_recycled_u is not None:
                 recycled_principal_u = max(0.0, _sf(raw_recycled_u, 0.0))
@@ -2866,6 +2879,7 @@ def build_payback_payload(
                     recycle_inc_apr = min(recycle_inc_apr, max_recycle_apr)
                 if recycle_inc_apr > 0.0:
                     ap_gross_daily += ap_eq * (recycle_inc_apr / 100.0) / 365.0
+        if ap_cap_eff_pb.get("standing_margin_netting_recycle_enabled"):
             ap_earned_carry += max(0.0, _sf((autopilot or {}).get("cum_margin_netting_recycle_usd"), 0.0))
         # Gated Portable Alpha Overlay: add strictly pure excess alpha minus Tier-0 opportunity cost
         # of incremental HyperCore margin (zero double-counting with Tier-0 sweep or collateral yield).
@@ -2883,6 +2897,8 @@ def build_payback_payload(
                 b_eq, _b_days, b_daily, _b_carry, _b_costs, _b_open_c, b_exit, b_act, b_res, _b_cnt, b_rotation = sleeve_by_name[ov_s]
                 ov_ratio = ov_u / max(b_eq, 1.0)
                 b_idle_daily = max(0.0, b_res) * (eff_tier0_apr_ap / 100.0) / 365.0
+                if ov_s == "cex_dex_paper":
+                    ap_cx_ratio += ov_ratio
                 ov_excess_daily = (b_daily - b_idle_daily) * ov_ratio
                 ov_m_u = (
                     max(0.0, _sf(ov_margin_map.get(ov_s), 0.0))
@@ -2931,6 +2947,8 @@ def build_payback_payload(
                 ap_rebal_span_d = max(min(ap_days, 14.0), span_d, 1.0)
     ap_rebal_daily = ap_post_reb / ap_rebal_span_d
     ap_daily_fee_burn = ap_mgmt_daily + ap_rebal_daily + ap_rotation_daily
+    spot_net_daily = ap_gross_daily - ap_daily_fee_burn
+    ap_gross_daily -= (cx_daily - sum(cx_projected.values())) * ap_cx_ratio
     ap_basis_mtm = (ap_eq - ap_start) - ap_earned_carry - ap_alpha_price_pnl + ap_sunk_fees
     ap_tag = _fmt_cap_tag(ap_start)
     ap_row = _finalize_strategy_row(
@@ -2963,17 +2981,29 @@ def build_payback_payload(
         now_utc=now,
         days_observed=ap_days,
     )
+    ap_row["spot_net_carry_per_day_usd"] = round(spot_net_daily, 2)
+    if ap_cx_ratio > 0 and cx_projected:
+        leader, contribution = max(cx_projected.items(), key=lambda entry: entry[1])
+        if contribution > 0:
+            ap_row["largest_cex_dex_coin"] = leader
+            ap_row["net_carry_without_top_cex_dex_per_day_usd"] = round(
+                ap_gross_daily - ap_daily_fee_burn - contribution * ap_cx_ratio, 2
+            )
     ap_row["gross_equity_usd"] = round(ap_gross_eq, 2)
     ap_row["net_equity_usd"] = round(ap_eq, 2)
-    ap_row["reference_tier0_apr_pct"] = ap_rt_pb_top.get("tier0_lending_apr_pct")
+    ap_row["reference_tier0_apr_pct"] = None if reserve_blocked else ap_rt_pb_top.get("tier0_lending_apr_pct")
     ap_row["sleeve_rotation_per_day_usd"] = round(ap_rotation_daily, 2)
+    ap_row["observed_net_apr_pct"] = None
     ap_row["observed_net_pnl_per_day_usd"] = None
     if ap_ticks_df is not None and "tick_ms" in ap_ticks_df:
         marks = pd.to_numeric(ap_ticks_df["tick_ms"], errors="coerce").dropna()
         marks = marks[marks > 0]
         if marks.nunique() >= 2:
             elapsed_days = (marks.max() - marks.min()) / 86_400_000.0
-            ap_row["observed_net_pnl_per_day_usd"] = round((ap_eq - ap_start) / elapsed_days, 2)
+            observed_daily = (ap_eq - ap_start) / elapsed_days
+            ap_row["observed_net_pnl_per_day_usd"] = round(observed_daily, 2)
+            if ap_start > 0:
+                ap_row["observed_net_apr_pct"] = round(observed_daily * 36_500 / ap_start, 2)
     ap_row["alpha_price_pnl_usd"] = round(ap_alpha_price_pnl, 2)
     ap_row["alpha_price_pnl_by_sleeve_usd"] = dict(sorted(ap_alpha_price_pnl_by_sleeve.items()))
 

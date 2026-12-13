@@ -12,6 +12,7 @@ from time import perf_counter_ns
 import pandas as pd
 import pytest
 
+from hl_quant.autopilot.reserve_guard import QUOTE_FILE
 from hl_quant.autopilot.risk_budget import DAY_MS, RESERVE, XS, PaperRiskPolicy, check_paper_book
 from hl_quant.autopilot.tick import run_autopilot_tick
 from hl_quant.hl_xsec_alpha_paper import run_xsec_alpha_paper_tick
@@ -57,6 +58,10 @@ def replay(root: Path, *, interrupt: bool = False) -> tuple[list[dict], dict[str
 
     for step in range(11):
         now = START + step * HOUR
+        # Replay the existing healthy-reserve baseline with fresh simulated inputs.
+        write_json_atomic(root / QUOTE_FILE, {"observed_ms": now, "deviation_bps": 0})
+        write_json_atomic(root / "hl_hyperevm_defi/snapshot.json", {"observed_at_ms": now})
+        write_json_atomic(root / "hl_hyperevm_yield_stack/snapshot.json", {"inputs": {"observed_at_ms": now}})
         ctx, candles, funding = make_synthetic_market(now, n_hours=300, seed_offset=step)
         mids = {k: v["mark_px"] for k, v in ctx.items()}
         started = perf_counter_ns()
