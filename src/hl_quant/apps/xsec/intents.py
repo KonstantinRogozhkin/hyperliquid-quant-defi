@@ -4,6 +4,7 @@ from typing import Any
 
 from hl_quant.alpha.xsec.config import XSecAlphaConfig
 from hl_quant.alpha.xsec.features import estimate_passive_alo_fill_probability
+from hl_quant.apps.xsec.factor_limits import enforce_final_targets
 from hl_quant.apps.xsec.rebalance import RebalancePlan
 from hl_quant.apps.xsec.valuation import Valuation
 from hl_quant.common.num import as_float
@@ -43,6 +44,7 @@ def build_intents(
                 damped_targets[c] = round(blended_c, 4)
             rebalance.exec_planned_targets = damped_targets
 
+    enforce_final_targets(cfg, valuation, rebalance)
     intents: list[SleeveOrderIntent] = []
     if rebalance.exec_planned_targets is not None:
         for coin in rebalance.exec_valid_coins:

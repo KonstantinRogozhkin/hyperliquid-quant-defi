@@ -589,6 +589,12 @@ def attach_fixed_horizon_outcomes(
                 default_single_leg_unwind_penalty_bps=default_single_leg_unwind_penalty_bps,
             )
             rec.outcomes_net_pnl_bps[h] = round(net_pnl_bps, 6)
+            # Late settlement or delayed observations can extend the nominal holding horizon.
+            detail["available_at_ms"] = max(
+                rec.ts_ms + math.ceil(h * 3_600_000),
+                int(_sf(obs.get("available_at_ms"), 0.0)),
+                int(_sf(obs.get("evaluated_at_ms"), 0.0)),
+            )
             rec.outcome_details[h] = detail
     return out_records
 
@@ -812,6 +818,8 @@ def _effective_failed_gates(rec: SignalAuditRecord) -> frozenset[str]:
 def _chronological_is_oos_split(
     records: list[SignalAuditRecord],
     train_frac: float,
+    *,
+    horizon_h: float = 24.0,
 ) -> tuple[list[SignalAuditRecord], list[SignalAuditRecord]]:
     """Split records strictly chronologically with zero timestamp-boundary lookahead leakage."""
     ordered = sorted(records, key=lambda r: (r.ts_ms, r.ts_bucket_ms or 0, r.signal_uid))
@@ -843,7 +851,17 @@ def _chronological_is_oos_split(
             best_err = err
             best_cut_ts = unique_ts[idx + 1]
 
-    is_recs = [r for r in ordered if r.ts_ms < best_cut_ts]
+    # Freeze the test set first. At the boundary, event ordering within the same
+    # millisecond is unknown, so a label must be fully available strictly before it.
+    def available_at(record: SignalAuditRecord) -> int:
+        details = record.outcome_details.get(horizon_h, {})
+        return max(
+            record.ts_ms + math.ceil(horizon_h * 3_600_000),
+            int(_sf(details.get("available_at_ms"), 0.0)),
+            int(_sf(details.get("evaluated_at_ms"), 0.0)),
+        )
+
+    is_recs = [r for r in ordered if r.ts_ms < best_cut_ts and available_at(r) < best_cut_ts]
     oos_recs = [r for r in ordered if r.ts_ms >= best_cut_ts]
     return is_recs, oos_recs
 
@@ -943,6 +961,7 @@ class GateAblationReport:
             "min_oos_samples": int(self.min_oos_samples),
             "total_records": int(self.total_records),
             "matured_records": int(self.matured_records),
+            "purged_count": self.matured_records - self.is_count - self.oos_count,
             "is_count": int(self.is_count),
             "oos_count": int(self.oos_count),
             "is_passed_count": int(self.is_passed_count),
@@ -982,6 +1001,8 @@ def run_oos_gate_ablation(
         deduped.append(rec)
 
     eff_horizon = float(horizon_h)
+    if not math.isfinite(eff_horizon) or eff_horizon <= 0:
+        raise ValueError("horizon_h must be positive and finite")
     matured = [r for r in deduped if eff_horizon in r.outcomes_net_pnl_bps]
     if not matured and deduped:
         # Fall back to largest available horizon if requested horizon was not attached
@@ -993,7 +1014,7 @@ def run_oos_gate_ablation(
     eff_train_frac = min(0.95, max(0.05, _sf(train_frac, 0.6)))
     eff_min_oos = max(1, int(min_oos_samples))
 
-    is_recs, oos_recs = _chronological_is_oos_split(matured, eff_train_frac)
+    is_recs, oos_recs = _chronological_is_oos_split(matured, eff_train_frac, horizon_h=eff_horizon)
     is_max_ts = max((r.ts_ms for r in is_recs), default=None)
     oos_min_ts = min((r.ts_ms for r in oos_recs), default=None)
 

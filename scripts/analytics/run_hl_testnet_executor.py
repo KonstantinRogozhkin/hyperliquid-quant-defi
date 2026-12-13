@@ -33,6 +33,7 @@ from hl_quant import hl_post_trade_attribution as pta  # noqa: E402
 from hl_quant import hl_testnet_executor as ex  # noqa: E402
 from hl_quant import hl_testnet_risk as risk  # noqa: E402
 from hl_quant import paper_tracker as pt  # noqa: E402
+from hl_quant.risk.xs_neutrality import check_account, load_constraints  # noqa: E402
 from hl_quant.instrument_registry import EligibilityPolicy, InstrumentRegistry  # noqa: E402
 from hl_quant.order_ledger import OrderLedger, default_order_ledger_path  # noqa: E402
 from hl_quant.common.dotenv import load_dotenv as _load_dotenv  # noqa: E402
@@ -1569,6 +1570,18 @@ def main(
             dropped_set = set(dropped_active_coins)
             sa_final_pairs = [pw for pw in sa_final_pairs if not any(c in dropped_set for c in pw)]
 
+    # Apply the same paper constraints after liquidity, allowlist and active-coin filters.
+    xs_constraints = None
+    if targets is None and (uses_xs_composite_core or eff_src in {"xs_funding_shock", "xs_funding_vr"}):
+        paths = {"xs_funding_shock": eff_xs_fshock_json, "xs_funding_vr": eff_xs_fvr_json,
+                 "micro_alpha": eff_micro_alpha_json}
+        sources = set(paths) if eff_src == "xs_core" else set(eff_src.split("+"))
+        xs_constraints = load_constraints([path for key, path in paths.items() if key in sources])
+        if xs_constraints is not None and valid_targets:
+            feasible = xs_constraints.trim(valid_targets, {}, 1.0, 1e-4)
+            if feasible is not None:
+                valid_targets = {coin: w for coin, w in feasible.items() if w}
+
     if adapter is None:
         if execute_testnet:
             if not (priv_key and account_addr):
@@ -1761,6 +1774,7 @@ def main(
                 eff_audit_log.with_name("pair_controller_state.json") if eff_audit_log is not None else None
             ),
             "paper_universe": sorted(all_raw_target_coins) if targets is None else None,
+            **({"xs_constraints": xs_constraints} if xs_constraints is not None else {}),
             **extra_kwargs,
         }
         if adapter is None:
@@ -1986,6 +2000,17 @@ def main(
                         fh.write(json.dumps(wd_rec, default=str) + "\n")
                 except OSError:
                     pass
+        if xs_constraints is not None and execute_testnet and account_addr:
+            try:
+                with httpx.Client(timeout=15.0) as observer:
+                    filled_account = ex.fetch_testnet_account(observer, account_addr)
+                measured = check_account(xs_constraints, filled_account, bbo, foreign_coin_set)
+                measured["observed_at_ms"] = filled_account.observed_at_ms
+            except (httpx.HTTPError, ValueError, RuntimeError, OSError):
+                measured = {"ok": False, "breaches": ["unconfirmed_fills"]}
+            result["post_fill_neutrality"] = measured
+            if not measured["ok"] and result.get("status") == "ok":
+                result["status"] = "neutrality_review"
     tg_resp = None
     if telegram:
         token, chat_id, thread_id = pt.load_telegram_credentials(

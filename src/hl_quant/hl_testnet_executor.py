@@ -30,6 +30,8 @@ import httpx
 from hl_quant.common.num import strict_float
 from hl_quant.common.io import dict_or_empty
 from hl_quant.log_safety import safe_exc_summary
+from hl_quant.portfolio.neutrality import Neutrality
+from hl_quant.risk.xs_neutrality import check_account
 from hl_quant.risk.precision import (
     _POW10 as _POW10,
     _collared_reduce_only_px as _collared_reduce_only_px,
@@ -4278,6 +4280,7 @@ def execute_rebalance_cycle(
     watchdog_reduce_only: bool = False,
     pair_controller: PairExecutionController | None = None,
     pair_controller_state_path: Path | None = None,
+    xs_constraints: Neutrality | None = None,
 ) -> dict[str, Any]:
     """Run one complete Testnet rebalance cycle: kill-switch -> cancel stale -> place sliced ALO orders.
 
@@ -5109,6 +5112,13 @@ def execute_rebalance_cycle(
             surviving = sorted(surviving, key=_order_liquidity_key)
         if watchdog_reduce_only:
             surviving = [o for o in surviving if o.reduce_only]
+        factor_report = None
+        if xs_constraints is not None:
+            factor_report = check_account(xs_constraints, account, bbo, foreign, surviving + orphan_unwinds)
+            if not factor_report["ok"]:
+                # A rounded or filtered basket is not the original hedge. Never block protective exits.
+                surviving = [o for o in surviving if o.reduce_only]
+                factor_report["entries_blocked"] = True
         executable = surviving + orphan_unwinds
         two_leg_meta: dict[str, Any] | None = None
         has_paired_entries = (
@@ -5191,6 +5201,7 @@ def execute_rebalance_cycle(
             "orphan_positions": orphan_positions,
             "foreign_coins": sorted(foreign),
             "stp_conflicts": stp_conflicts,
+            **({"pretrade_neutrality": factor_report} if factor_report is not None else {}),
             **({"two_leg_sequential": two_leg_meta} if two_leg_meta is not None else {}),
             **({"watchdog_reduce_only": True} if watchdog_reduce_only else {}),
             **account_fields,

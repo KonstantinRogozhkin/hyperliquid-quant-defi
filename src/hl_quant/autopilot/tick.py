@@ -58,6 +58,7 @@ def run_autopilot_tick(
     enable_cusum_alpha_brake: bool | None = None,
     risk_policy: PaperRiskPolicy | None = None,
     market_snapshot: dict[str, Any] | None = None,
+    sleeve_snapshot: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Run one idempotent Neutral-Autopilot multi-strategy portfolio tick with deadband rebalancing."""
     directory = state_dir or (data_root / "hl_autopilot")
@@ -76,6 +77,7 @@ def run_autopilot_tick(
             enable_cusum_alpha_brake=enable_cusum_alpha_brake,
             risk_policy=risk_policy,
             market_snapshot=market_snapshot,
+            sleeve_snapshot=sleeve_snapshot,
         )
 
 
@@ -94,6 +96,7 @@ def _run_autopilot_tick_locked(
     enable_cusum_alpha_brake: bool | None,
     risk_policy: PaperRiskPolicy | None,
     market_snapshot: dict[str, Any] | None,
+    sleeve_snapshot: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     ts_ms = int(now_ms if now_ms is not None else time.time() * 1000)
     obs_utc = datetime.fromtimestamp(ts_ms / 1000.0, tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
@@ -127,7 +130,7 @@ def _run_autopilot_tick_locked(
         and (ts_ms // 3_600_000) <= (last_clamped_ms // 3_600_000)
     ):
         return {"state": state, "status": "duplicate_tick_skipped"}
-    sleeves = _read_tick_sleeves(data_root, cfg)
+    sleeves = _read_tick_sleeves(data_root, cfg) if sleeve_snapshot is None else sleeve_snapshot
     guard = reserve_guard(data_root, ts_ms) if risk_policy else None
     if guard and guard.blocked:
         sleeves.setdefault("tier0_lending_reserve", {}).update(

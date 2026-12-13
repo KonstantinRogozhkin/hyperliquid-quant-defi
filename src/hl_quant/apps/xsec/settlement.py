@@ -6,6 +6,7 @@ from typing import Any
 from collections.abc import Mapping
 from hl_quant.alpha.xsec.config import XSecAlphaConfig, _fmt_iso_utc
 from hl_quant.apps.xsec.fills import ExecutionBatch, execute_targets
+from hl_quant.apps.xsec.factor_limits import record_fill_exposures
 from hl_quant.apps.xsec.state import build_summary
 from hl_quant.common.num import as_float
 from hl_quant.hl_payback import apply_idle_cash_reserve_sweep_to_state
@@ -124,6 +125,7 @@ def apply_xsec_alpha_fills(
     state["net_delta_pct"] = round((net_dollar / max(final_equity, 1.0)) * 100.0, 4)
     state["net_btc_beta"] = round(net_beta_usd / max(final_equity, 1.0), 4)
     state["ex_ante_beta_btc"] = state["net_btc_beta"]
+    record_fill_exposures(state, cfg, sig_meta, positions, final_equity)
 
     apply_idle_cash_reserve_sweep_to_state(
         state,
@@ -166,6 +168,9 @@ def apply_xsec_alpha_fills(
         "build_sha": build_sha,
         "config_hash": cfg_hash,
     }
+    if "pending_funding" in state:
+        tick_row["funding_unconfirmed_count"] = state["funding_unconfirmed_count"]
+        tick_row["funding_estimate_pending_usd"] = state["funding_estimate_pending_usd"]
     stamp_strategy_tick_artifacts(
         state,
         trade_rows,

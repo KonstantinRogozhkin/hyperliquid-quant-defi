@@ -9,7 +9,6 @@ from hl_quant import persistence_clock as pc
 from hl_quant.alpha.xsec.config import NAV_GUARD_CONFIRM_MS, XSecAlphaConfig, _int_safe
 from hl_quant.alpha.xsec.features import (
     _compute_coin_btc_betas,
-    _compute_realized_funding_rate_sum,
     _extract_closed_hourly_closes,
     _pos_margin_locked_usd,
 )
@@ -17,6 +16,7 @@ from hl_quant.common.num import as_float, opt_finite_float
 from hl_quant.hl_payback import accrue_idle_cash_reserve_yield
 from hl_quant.hl_telemetry_diagnostics import update_position_excursion
 from hl_quant.portfolio.accounting import TickPnl
+from hl_quant.portfolio.funding import settle_funding
 
 
 @dataclass(frozen=True, slots=True)
@@ -102,6 +102,17 @@ def mark_portfolio(
     trade_rows: list[dict[str, Any]] = []
     closed_returns_bps: list[float] = list(state.get("closed_trade_returns_bps") or [])
 
+    pending = dict(state.get("pending_funding") or {})
+    prior_funding = 0.0
+    # An already closed position can still have outstanding settlements.
+    for coin in pending.keys() - positions.keys():
+        _, prior, unpaid = settle_funding(
+            fund_hist.get(coin) or [], pending=pending[coin], start_ms=ts_ms, end_ms=ts_ms,
+            cap_hours=dt_cap_h, notional=0.0, indicative_rate=0.0, opened_ms=0,
+        )
+        prior_funding += prior
+        pending[coin] = unpaid
+
     for coin, pos in list(positions.items()):
         if as_float(pos.get("entry_btc_px"), 0.0) <= 0.0:
             backfill_btc = _resolve_btc_px_at_ms(_int_safe(pos.get("opened_ms"), 0))
@@ -130,15 +141,14 @@ def mark_portfolio(
             resid_price_d = price_d
         cur_signed_ntl = qty * cur_px
         fund_h = as_float(c_ctx.get("funding_hourly"), 0.0)
-        total_fund_rate, _settled_h = _compute_realized_funding_rate_sum(
-            fund_hist.get(coin) or [],
-            start_ms=p_start,
-            end_ms=ts_ms,
-            fallback_hourly_rate=fund_h,
-            cap_hours=dt_cap_h,
+        fund_d, prior, unpaid = settle_funding(
+            fund_hist.get(coin) or [], pending=pending.get(coin, []), start_ms=p_start,
+            end_ms=ts_ms, cap_hours=dt_cap_h, notional=cur_signed_ntl,
+            indicative_rate=fund_h, opened_ms=_int_safe(pos.get("opened_ms"), 0),
         )
-        # Positive funding rate: shorts (cur_signed_ntl < 0) receive; longs pay.
-        fund_d = (-cur_signed_ntl) * total_fund_rate
+        prior_funding += prior
+        if unpaid or coin in pending:
+            pending[coin] = unpaid
         if not (math.isfinite(price_d) and math.isfinite(fund_d)):
             continue
         tick_price_pnl += price_d
@@ -165,6 +175,7 @@ def mark_portfolio(
         update_position_excursion(pos, notional_usd=max(abs(cur_signed_ntl), 1.0), pnl_usd=pos["net_pnl_usd"])
 
     # 3. Two-Stage Bounded NAV Sanity Guard (before committing rebalance trades)
+    tick_funding_pnl += prior_funding
     raw_tick_pnl = TickPnl(funding=tick_funding_pnl, mark=tick_price_pnl, reserve_yield=tick_idle_yield_usd).gross
     raw_ret_pct = (raw_tick_pnl / max(prev_equity, 1.0)) * 100.0
     nav_guard_triggered = False
@@ -206,6 +217,16 @@ def mark_portfolio(
         tick_price_pnl = 0.0
         tick_funding_pnl = 0.0
         tick_idle_yield_usd = 0.0
+
+    elif pending or "pending_funding" in state:
+        state["pending_funding"] = {c: rows for c, rows in pending.items() if rows}
+        state["funding_unconfirmed_count"] = sum(len(rows) for rows in pending.values())
+        state["funding_estimate_pending_usd"] = round(sum(
+            item["estimate"] for rows in pending.values() for item in rows
+        ), 6)
+        state["cum_late_closed_funding_usd"] = round(
+            as_float(state.get("cum_late_closed_funding_usd")) + prior_funding, 6
+        )
 
     fresh_betas: dict[str, float] = {}
     if (not nav_guard_triggered) and positions and candles:

@@ -513,7 +513,7 @@
        "min_sharpe": 0.5
       },
       "sleeve_live_hours": 180.0,
-      "sleeve_sharpe": 96.2202,
+      "sleeve_sharpe": 86.5945,
       "stage": "shadow",
       "stage_code": 0,
       "starting_capital_usd": 50000.0,
@@ -2881,7 +2881,7 @@
       "min_sharpe": 0.5
      },
      "sleeve_live_hours": 180.0,
-     "sleeve_sharpe": 96.2202,
+     "sleeve_sharpe": 86.5945,
      "stage": "shadow",
      "stage_code": 0,
      "starting_capital_usd": 50000.0,
