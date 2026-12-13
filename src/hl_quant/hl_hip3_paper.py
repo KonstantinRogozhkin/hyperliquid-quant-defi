@@ -977,11 +977,11 @@ def run_hip3_paper_tick(
                 leg_mkt: hip3.Hip3BuilderMarket,
                 leg_rate_h: float,
                 prefix: str,
-            ) -> float:
+            ) -> tuple[float, bool]:
                 settled_val = settled.get((eff_start, leg_sym), settled.get(leg_sym))
                 if settled_val is not None:
                     pos[f"last_{prefix}_funding_rate_h"] = leg_rate_h
-                    return as_float(settled_val, 0.0)
+                    return as_float(settled_val, 0.0), True
                 is_var_leg = _is_rfq_venue_market(leg_mkt) or leg_sym.startswith("variational:")
                 iv_h = float(
                     getattr(leg_mkt, "funding_interval_h", None)
@@ -1006,18 +1006,20 @@ def run_hip3_paper_tick(
                         anchor_ms=anchor_ms,
                         max_count=max(1, int(math.ceil(dt_cap_h / max(1.0, iv_h)))),
                     )
-                    return (pre_rate_h * iv_h) * float(crossings)
-                return leg_rate_h * pos_settled_hours
+                    return (pre_rate_h * iv_h) * float(crossings), False
+                return leg_rate_h * pos_settled_hours, False
 
-            s_rate_sum = _leg_funding_rate_sum(s_sym, s_mkt, s_rate_h, "short")
-            l_rate_sum = _leg_funding_rate_sum(l_sym, l_mkt, l_rate_h, "long")
+            s_rate_sum, short_observed = _leg_funding_rate_sum(s_sym, s_mkt, s_rate_h, "short")
+            l_rate_sum, long_observed = _leg_funding_rate_sum(l_sym, l_mkt, l_rate_h, "long")
             short_fund_pnl = s_notional * s_rate_sum
             long_fund_pnl = -l_notional * l_rate_sum
             fund_pnl = short_fund_pnl + long_fund_pnl
             if not (math.isfinite(basis_pnl) and math.isfinite(fund_pnl)):
                 continue
-            if pos.get("carry_cohort") and (eff_start, s_sym) in settled and (eff_start, l_sym) in settled:
-                pos["history_funding_usd"] = round(as_float(pos.get("history_funding_usd")) + fund_pnl, 6)
+            if pos.get("carry_cohort"):
+                # External legs and failed history requests can coexist with a settled opposite leg.
+                observed = (short_fund_pnl if short_observed else 0.0) + (long_fund_pnl if long_observed else 0.0)
+                pos["history_funding_usd"] = round(as_float(pos.get("history_funding_usd")) + observed, 4)
             cum_short_fund = as_float(pos.get("cum_short_funding_usd"), 0.0) + short_fund_pnl
             cum_long_fund = as_float(pos.get("cum_long_funding_usd"), 0.0) + long_fund_pnl
 

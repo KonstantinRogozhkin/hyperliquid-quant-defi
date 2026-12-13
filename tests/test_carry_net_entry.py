@@ -21,7 +21,8 @@ def test_hip3_cost_on_both_margins_and_short_horizon():
     assert net_locked_roe(spread_apr_pct=100, cost_bps=10, horizon_hours=6, margin_fraction=0.5) < 0
 
 
-def test_hip3_loss_blocks_reentry_after_restart_but_not_emergency_exit(tmp_path):
+@pytest.mark.parametrize("history", [(), ("short",), ("long",), ("short", "long")])
+def test_hip3_loss_blocks_reentry_after_restart_but_not_emergency_exit(tmp_path, monkeypatch, history):
     cfg = hp.Hip3PaperConfig(
         min_clean_streak=1,
         min_hold_hours_before_soft_exit=24,
@@ -40,13 +41,19 @@ def test_hip3_loss_blocks_reentry_after_restart_but_not_emergency_exit(tmp_path)
             cfg=cfg,
             now_ms=T + h * HOUR,
             net_entry_guard=True,
-            markets=[_mkt("io", "NVDA", 150, -495 if flipped else 505), _mkt("xyz", "NVDA", 150, 5)],
+            markets=None if flipped else [_mkt("io", "NVDA", 150, 505), _mkt("xyz", "NVDA", 150, 5)],
             book_fetcher=lambda _: _tight_book(150),
         )
 
     first = tick(0)["state"]
     assert first["carry_forward"]["opened"] == 1
     assert first["config_hash"] == first["carry_forward"]["config_hash"]
+    pos = first["positions"]["NVDA"]
+    markets = [_mkt("io", "NVDA", 150, -495), _mkt("xyz", "NVDA", 150, 5)]
+    monkeypatch.setattr(hp.hip3, "fetch_hip3_builders_and_markets", lambda *args, **kwargs: ([], markets))
+    rates = {"short": -0.0002, "long": 0.0001}
+    observations = {(T, pos[f"{side}_symbol"]): rates[side] for side in history}
+    monkeypatch.setattr(hp, "settled_funding_by_position", lambda *args, **kwargs: observations)
     close = tick(1, True)
     assert close["trades"][0]["exit_reason"] == "apr_decay"
     assert close["state"]["carry_reentry_until_ms"]["NVDA"] == T + 25 * HOUR
@@ -54,6 +61,9 @@ def test_hip3_loss_blocks_reentry_after_restart_but_not_emergency_exit(tmp_path)
     assert not waiting["positions"]
     report = waiting["carry_forward"]
     assert report["closed"] == report["losses"] == report["cooldown_rejections"] == 1
+    expected = sum((1 if side == "short" else -1) * pos[f"{side}_qty"] * 150 * rates[side] for side in history)
+    assert report["history_funding_usd"] == pytest.approx(expected, abs=0.0001)
+    assert report["modeled_funding_usd"] == pytest.approx(report["funding_usd"] - expected, abs=0.0001)
     assert report["net_pnl_usd"] == close["trades"][0]["final_net_pnl_usd"]
     assert report["cost_usd"] == close["trades"][0]["round_trip_cost_usd"]
     detail = build_strategy_detail_payload(tmp_path, "hip3_paper", analytics={})
