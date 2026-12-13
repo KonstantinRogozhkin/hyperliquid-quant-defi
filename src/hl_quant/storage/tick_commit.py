@@ -6,6 +6,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 import hashlib
 import os
+import re
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -15,6 +16,9 @@ from hl_quant.common.io import write_json_atomic
 from hl_quant.common.state_io import read_state
 
 _MANIFEST = "commit.json"
+_SCRATCH_PREFIX = ".tmp-tick-"
+_OWNER = ".hl-tick-writer"
+_JSON_TEMP = re.compile(r"^\.(.+\.json)\.\d+\.\d+\.\d+\.tmp$")
 
 
 def append_frame(path: Path, new_df: pd.DataFrame, *, dedup_subset: list[str] | None = None) -> None:
@@ -74,8 +78,41 @@ def _publish(directory: Path, pending: Path, files: tuple[str, ...]) -> None:
     _sync(directory)
 
 
+def _discard_unpublished(directory: Path, files: tuple[str, ...]) -> None:
+    """Clean only marked scratch space from a killed writer under the same lock."""
+    known = {*files, _MANIFEST}
+    known.update(Path(name).with_suffix(".tmp.parquet").name for name in files if name.endswith(".parquet"))
+    for scratch in directory.glob(f"{_SCRATCH_PREFIX}*"):
+        owner = scratch / _OWNER
+        if scratch.is_symlink() or not scratch.is_dir() or owner.is_symlink() or not owner.is_file():
+            continue
+        if owner.read_bytes() != scratch.name.encode():
+            continue
+        stage = scratch / "files"
+        if stage.is_symlink() or any(p not in (stage, owner) for p in scratch.iterdir()):
+            continue
+        if stage.is_dir():
+            artifacts = list(stage.iterdir())
+            for path in artifacts:
+                temp = _JSON_TEMP.fullmatch(path.name)
+                if (
+                    path.is_symlink()
+                    or not path.is_file()
+                    or (path.name not in known and (temp is None or temp[1] not in known))
+                ):
+                    break
+            else:
+                for path in artifacts:
+                    path.unlink()
+                stage.rmdir()
+        if not stage.exists():
+            owner.unlink()
+            scratch.rmdir()
+
+
 def recover_tick(directory: Path, files: tuple[str, ...]) -> None:
     """Finish any committed transaction before loading the previous state."""
+    _discard_unpublished(directory, files)
     pending = directory / ".pending-tick"
     try:
         pending.lstat()
@@ -92,8 +129,11 @@ def stage_tick(directory: Path, files: tuple[str, ...]) -> Iterator[Path]:
     allow cheap access to history. Writers must replace files, never edit in place.
     """
     pending = directory / ".pending-tick"
-    with TemporaryDirectory(prefix=".tmp-tick-", dir=directory) as scratch:
-        stage = Path(scratch)
+    with TemporaryDirectory(prefix=_SCRATCH_PREFIX, dir=directory) as scratch:
+        workspace = Path(scratch)
+        (workspace / _OWNER).write_bytes(workspace.name.encode())
+        stage = workspace / "files"
+        stage.mkdir()
         for name in files:
             try:
                 os.link(directory / name, stage / name)
@@ -118,5 +158,6 @@ def stage_tick(directory: Path, files: tuple[str, ...]) -> Iterator[Path]:
         _sync(stage / _MANIFEST)
         _sync(stage)
         os.replace(stage, pending)
+        _sync(workspace)
         _sync(directory)
         _publish(directory, pending, files)

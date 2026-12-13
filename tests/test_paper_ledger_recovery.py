@@ -210,3 +210,34 @@ def test_corrupt_pending_trade_aborts_recovery_before_installing_any_file(tmp_pa
         run_boros(tmp_path, T0 + HOUR)
     assert {name: (tmp_path / name).read_bytes() for name in before} == before
     assert (tmp_path / ".pending-tick/commit.json").is_file()
+
+
+def test_process_exit_before_commit_reclaims_only_owned_stage(tmp_path):
+    import subprocess
+    import sys
+
+    commit(tmp_path, T0)
+    unrelated = tmp_path / ".tmp-tick-manual"
+    unrelated.mkdir()
+    (unrelated / "state.json").write_text("keep")
+    child = """
+import os, sys
+from pathlib import Path
+from hl_quant.storage.paper_ledger import commit_paper_tick
+directory = Path(sys.argv[1])
+replace = os.replace
+def kill_before_decision(source, target, *args, **kwargs):
+    if Path(target) == directory / ".pending-tick":
+        os._exit(77)
+    return replace(source, target, *args, **kwargs)
+os.replace = kill_before_decision
+commit_paper_tick(directory, {"equity_usd": 42, "positions": {}}, ticks=[{"ts": 99}], trades=[])
+"""
+    result = subprocess.run([sys.executable, "-c", child, str(tmp_path)], timeout=25)
+    assert result.returncode == 77
+    assert len(list(tmp_path.glob(".tmp-tick-*"))) == 2
+    with ledger.paper_ledger_lock(tmp_path):
+        assert json.loads((tmp_path / "state.json").read_text())["last_tick_ms"] == T0
+        assert pd.read_parquet(tmp_path / "ticks.parquet")["ts"].tolist() == [T0]
+    assert list(tmp_path.glob(".tmp-tick-*")) == [unrelated]
+    assert (unrelated / "state.json").read_text() == "keep"
