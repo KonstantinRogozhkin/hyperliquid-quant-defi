@@ -38,7 +38,7 @@ _BASELINE: dict[str, int] = {
     "hl_counterfactual.py": 2,
     "hl_payback.py": 2,
     "hl_portfolio_dashboard.py": 1,
-    "hl_strategy_updates.py": 2,
+    "hl_strategy_updates.py": 1,
     "portfolio/projection.py": 1,
     "scheduler.py": 4,
     "telegram_ai_explainer.py": 1,

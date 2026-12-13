@@ -37,9 +37,11 @@ def register_strategies_routes(router: APIRouter, ctx: ApiContext) -> None:
         resolved_id = api._resolve_strategy_route_id(strategy_id, STRATEGY_ID_ALIASES)
         if resolved_id not in api.STRATEGY_NAMES and resolved_id not in STRATEGY_MANDATES:
             raise HTTPException(status_code=404, detail=f"Unknown strategy: {strategy_id}")
+        snapshot = ctx.analytics_cache.get()
         payload = _cached_subroute(
             f"strategy_detail:{resolved_id}",
-            lambda: build_strategy_detail_payload(resolved_data_root, resolved_id),
+            lambda: build_strategy_detail_payload(resolved_data_root, resolved_id, analytics=snapshot.raw),
+            source_version=snapshot.version,
         )
         if payload is None:
             raise HTTPException(status_code=404, detail=f"Unknown strategy: {strategy_id}")
@@ -58,9 +60,11 @@ def register_strategies_routes(router: APIRouter, ctx: ApiContext) -> None:
         resolved_id = api._resolve_strategy_route_id(strategy_id, STRATEGY_ID_ALIASES)
         if resolved_id not in api.STRATEGY_NAMES and resolved_id not in STRATEGY_MANDATES:
             raise HTTPException(status_code=404, detail=f"Unknown strategy: {strategy_id}")
+        snapshot = ctx.analytics_cache.get()
         csv_res = _cached_subroute(
             f"strategy_csv:{resolved_id}",
-            lambda: render_strategy_csv(resolved_data_root, resolved_id),
+            lambda: render_strategy_csv(resolved_data_root, resolved_id, analytics=snapshot.raw),
+            source_version=snapshot.version,
         )
         if csv_res is None:
             raise HTTPException(status_code=404, detail=f"Unknown strategy: {strategy_id}")
@@ -97,6 +101,7 @@ def register_strategies_routes(router: APIRouter, ctx: ApiContext) -> None:
         return _cached_subroute(
             f"updates:{eff_sid or 'all'}:{eff_lim}",
             lambda: {"updates": build_strategy_updates_feed(resolved_data_root, strategy_id=eff_sid, limit=eff_lim)},
+            include_worker_status=False,
         )
 
     @router.get("/api/v1/activity")

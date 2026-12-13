@@ -10,11 +10,14 @@ import math
 from pathlib import Path
 from typing import Any
 
-import pandas as pd
-
 from hl_quant import hl_analytics_risk as ar
 from hl_quant.common.io import dict_or_empty
-from hl_quant.domain.strategy_registry import strategy_mandates, updates_route_aliases
+from hl_quant.domain.strategy_registry import (
+    PAPER_SLEEVE_ENGINES,
+    STRATEGY_REGISTRY,
+    strategy_mandates,
+    updates_route_aliases,
+)
 
 # Mandate cards and legacy route aliases are derived from the strategy registry SSOT
 # (``hl_quant.domain.strategy_registry``); names, contents and key order are unchanged.
@@ -86,7 +89,9 @@ def build_strategy_updates_feed(
     """Aggregate chronological bilingual updates from circuit breaker, rebalances, and trades."""
     events: list[dict[str, Any]] = []
 
-    cb = _read_json(data_root / "circuit_breaker.json")
+    selected = canonicalize_updates_strategy_id(strategy_id) if strategy_id else None
+    include_fund = selected in (None, "autopilot")
+    cb = _read_json(data_root / "circuit_breaker.json") if include_fund else None
     if isinstance(cb, dict) and cb.get("evaluated_at_ms"):
         tripped = bool(cb.get("tripped"))
         reasons = ", ".join(str(r.get("code") or "") for r in (cb.get("reasons") or []) if isinstance(r, dict))
@@ -102,10 +107,10 @@ def build_strategy_updates_feed(
         )
 
     rebal_p = data_root / "hl_autopilot" / "rebalances.parquet"
-    if rebal_p.is_file():
+    rebalances = ar._read_parquet_cached(rebal_p) if include_fund else None
+    if rebalances is not None:
         try:
-            df = pd.read_parquet(rebal_p).tail(30)
-            for _, r in df.iterrows():
+            for _, r in rebalances.tail(30).iterrows():
                 ts_ms = int(_f(r.get("tick_ms")))
                 reason = str(r.get("reason") or "rebalance")
                 turn = _f(r.get("turnover_pct"))
@@ -122,28 +127,17 @@ def build_strategy_updates_feed(
         except Exception:
             pass
 
-    trade_sources = [
-        ("spot_perp_paper", data_root / "hl_spot_perp_paper" / "trades.parquet"),
-        ("cross_dex_paper", data_root / "hl_cross_dex_paper" / "trades.parquet"),
-        ("cex_dex_paper", data_root / "hl_cex_dex_paper" / "trades.parquet"),
-        ("stat_arb_paper", data_root / "hl_stat_arb_paper" / "trades.parquet"),
-        ("hip3_paper", data_root / "hl_hip3_paper" / "trades.parquet"),
-        ("boros_paper", data_root / "hl_boros_paper" / "trades.parquet"),
-        ("micro_alpha_paper", data_root / "hl_micro_alpha_paper" / "trades.parquet"),
-        ("xsec_alpha_paper", data_root / "hl_xsec_alpha_paper" / "trades.parquet"),
-        ("xs_funding_shock_paper", data_root / "hl_xs_funding_shock_paper" / "trades.parquet"),
-        ("xs_session_vol_paper", data_root / "hl_xs_session_vol_paper" / "trades.parquet"),
-        ("xs_clv_pressure_paper", data_root / "hl_xs_clv_pressure_paper" / "trades.parquet"),
-        ("xs_funding_vr_paper", data_root / "hl_xs_funding_vr_paper" / "trades.parquet"),
-        ("listing_short_paper", data_root / "hl_listing_short_paper" / "trades.parquet"),
-        ("promoted_alpha_pool_paper", data_root / "hl_promoted_alpha_pool_paper" / "trades.parquet"),
-    ]
-    for sid, tpath in trade_sources:
-        if not tpath.is_file():
+    for spec in STRATEGY_REGISTRY:
+        if spec.engine not in PAPER_SLEEVE_ENGINES or not spec.artifact_dir:
+            continue
+        sid = spec.id
+        if selected is not None and selected != sid:
+            continue
+        trades = ar._read_parquet_cached(data_root / spec.artifact_dir / "trades.parquet")
+        if trades is None:
             continue
         try:
-            df = pd.read_parquet(tpath).tail(25)
-            for _, r in df.iterrows():
+            for _, r in trades.tail(25).iterrows():
                 ts_ms = int(_f(r.get("tick_ms")) or _f(r.get("ts_ms")))
                 act = str(r.get("action") or "TRADE")
                 sym = str(
@@ -169,9 +163,11 @@ def build_strategy_updates_feed(
         except Exception:
             continue
 
-    mm_pq = _read_json(data_root / "hl_mm_paper_queue" / "summary.json") or _read_json(
-        data_root / "hl_mm_testnet" / "summary.json"
-    )
+    mm_pq = None
+    if selected in (None, "mm_paper_queue"):
+        mm_pq = _read_json(data_root / "hl_mm_paper_queue" / "summary.json") or _read_json(
+            data_root / "hl_mm_testnet" / "summary.json"
+        )
     if isinstance(mm_pq, dict) and mm_pq.get("observed_at_ms"):
         mm_ts = int(_f(mm_pq.get("observed_at_ms")))
         mm_eq = _f(mm_pq.get("equity_usd"), 10_000.0)
@@ -191,7 +187,9 @@ def build_strategy_updates_feed(
             }
         )
 
-    risk = _read_json(data_root / "hl_testnet_risk" / "latest.json")
+    risk = None
+    if selected in (None, "testnet_alo_live"):
+        risk = _read_json(data_root / "hl_testnet_risk" / "latest.json")
     if isinstance(risk, dict) and risk.get("observed_at_ms"):
         ts_ms = int(_f(risk.get("observed_at_ms")))
         dd = _f(risk.get("drawdown_pct"))
@@ -206,32 +204,18 @@ def build_strategy_updates_feed(
             }
         )
 
-    for ev in events:
-        ev["strategy_id"] = canonicalize_updates_strategy_id(str(ev.get("strategy_id") or ""))
-
-    if strategy_id:
-        canon_filter = canonicalize_updates_strategy_id(strategy_id)
-        events = [e for e in events if e["strategy_id"] == canon_filter]
     events.sort(key=lambda e: -int(e.get("ts_ms") or 0))
     return events[: max(1, int(limit))]
 
 
-def build_strategy_detail_payload(data_root: Path, strategy_id: str) -> dict[str, Any] | None:
-    """Assemble Neutral-Trade-style detail payload for one strategy, or ``None`` if unknown."""
-    strategy_id = STRATEGY_ID_ALIASES.get(strategy_id, strategy_id)
-    if strategy_id not in ar.STRATEGY_NAMES:
-        return None
-    analytics = ar.build_desk_analytics_payload(data_root)
-    summary = next((r for r in (analytics.get("leaderboard") or []) if r.get("id") == strategy_id), None)
-    if summary is None:
-        summary = {"id": strategy_id, "name": ar.STRATEGY_NAMES[strategy_id], "category": "Strategy"}
-
+def _strategy_series(analytics: dict[str, Any], strategy_id: str) -> list[dict[str, Any]]:
+    """Project only the daily curve shared by the detail view and its CSV download."""
     curve = (analytics.get("curves") or {}).get(strategy_id) or {}
     dates = list(curve.get("dates") or [])
     gross_sp = list(curve.get("gross_shares") or curve.get("gross_share_price") or [])
     net_sp = list(curve.get("net_shares") or curve.get("net_share_price") or [])
     phase = "live" if strategy_id == "testnet_alo_live" else "paper"
-    series = [
+    return [
         {
             "date": d,
             "gross_share_price": gross_sp[i] if i < len(gross_sp) else None,
@@ -241,26 +225,23 @@ def build_strategy_detail_payload(data_root: Path, strategy_id: str) -> dict[str
         for i, d in enumerate(dates)
     ]
 
-    state_paths = {
-        "autopilot": data_root / "hl_autopilot" / "state.json",
-        "spot_perp": data_root / "hl_spot_perp_paper" / "state.json",
-        "cross_dex": data_root / "hl_cross_dex_paper" / "state.json",
-        "cex_dex_paper": data_root / "hl_cex_dex_paper" / "state.json",
-        "stat_arb_paper": data_root / "hl_stat_arb_paper" / "state.json",
-        "boros_paper": data_root / "hl_boros_paper" / "state.json",
-        "micro_alpha_paper": data_root / "hl_micro_alpha_paper" / "state.json",
-        "crisis_cta": data_root / "hl_autopilot" / "state.json",
-        "xsec_alpha_paper": data_root / "hl_xsec_alpha_paper" / "state.json",
-        "xs_funding_shock_paper": data_root / "hl_xs_funding_shock_paper" / "state.json",
-        "xs_session_vol_paper": data_root / "hl_xs_session_vol_paper" / "state.json",
-        "xs_clv_pressure_paper": data_root / "hl_xs_clv_pressure_paper" / "state.json",
-        "xs_funding_vr_paper": data_root / "hl_xs_funding_vr_paper" / "state.json",
-        "listing_short_paper": data_root / "hl_listing_short_paper" / "state.json",
-        "promoted_alpha_pool_paper": data_root / "hl_promoted_alpha_pool_paper" / "state.json",
-        "hip3_paper": data_root / "hl_hip3_paper" / "state.json",
-        "metamodel": data_root / "hl_metamodel" / "state.json",
-    }
-    st = _read_json(state_paths[strategy_id]) if strategy_id in state_paths else None
+
+def build_strategy_detail_payload(
+    data_root: Path, strategy_id: str, *, analytics: dict[str, Any] | None = None
+) -> dict[str, Any] | None:
+    """Assemble Neutral-Trade-style detail payload for one strategy, or ``None`` if unknown."""
+    strategy_id = STRATEGY_ID_ALIASES.get(strategy_id, strategy_id)
+    if strategy_id not in ar.STRATEGY_NAMES:
+        return None
+    if analytics is None:
+        analytics = ar.build_desk_analytics_payload(data_root)
+    summary = next((r for r in (analytics.get("leaderboard") or []) if r.get("id") == strategy_id), None)
+    if summary is None:
+        summary = {"id": strategy_id, "name": ar.STRATEGY_NAMES[strategy_id], "category": "Strategy"}
+
+    state_id = "autopilot" if strategy_id == "crisis_cta" else strategy_id
+    spec = STRATEGY_REGISTRY.by_analytics_id(state_id)
+    st = _read_json(data_root / spec.state_file) if spec and spec.state_file and spec.engine != "mm" else None
     positions: list[dict[str, Any]] = []
     liquidity_ladder: dict[str, Any] | None = None
     if strategy_id == "testnet_alo_live":
@@ -328,22 +309,26 @@ def build_strategy_detail_payload(data_root: Path, strategy_id: str) -> dict[str
         "name": ar.STRATEGY_NAMES[strategy_id],
         "summary": summary,
         "mandate": STRATEGY_MANDATES.get(strategy_id, {}),
-        "series": series,
+        "series": _strategy_series(analytics, strategy_id),
         "positions": positions,
         "liquidity_ladder": liquidity_ladder,
         "updates": build_strategy_updates_feed(data_root, strategy_id=strategy_id, limit=25),
     }
 
 
-def render_strategy_csv(data_root: Path, strategy_id: str) -> str | None:
+def render_strategy_csv(
+    data_root: Path, strategy_id: str, *, analytics: dict[str, Any] | None = None
+) -> str | None:
     """Render RFC-4180 CSV of daily share prices and returns for a strategy."""
-    detail = build_strategy_detail_payload(data_root, strategy_id)
-    if detail is None:
+    strategy_id = STRATEGY_ID_ALIASES.get(strategy_id, strategy_id)
+    if strategy_id not in ar.STRATEGY_NAMES:
         return None
+    if analytics is None:
+        analytics = ar.build_desk_analytics_payload(data_root)
     buf = io.StringIO()
     writer = csv.writer(buf, lineterminator="\r\n")
     writer.writerow(["date", "gross_share_price", "net_share_price", "gross_return_pct", "net_return_pct", "phase"])
-    for row in detail["series"]:
+    for row in _strategy_series(analytics, strategy_id):
         g_sp = row.get("gross_share_price")
         n_sp = row.get("net_share_price")
         g_ret = round((float(g_sp) - 1.0) * 100.0, 4) if isinstance(g_sp, (int, float)) else ""

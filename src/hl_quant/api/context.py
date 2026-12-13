@@ -29,6 +29,7 @@ from typing import Any
 
 from fastapi import FastAPI, Request, Response
 
+from hl_quant.api.analytics_cache import AnalyticsCache, AnalyticsVersion
 from hl_quant.live_desk import LiveDeskService, SiweAuthManager
 
 
@@ -49,7 +50,7 @@ class ApiContext:
     lifespan: Callable[[FastAPI], Any]
     cache_lock: threading.Lock
     overview_response_cache: dict[str, Any]
-    analytics_cache: dict[str, Any]
+    analytics_cache: AnalyticsCache
     artifact_fingerprint: Callable[..., tuple[Any, ...]]
     freshness_validator: Callable[..., tuple[Any, ...]]
     weak_etag: Callable[..., str]
@@ -109,23 +110,7 @@ def build_api_context(
                     ov_hot = overview_response_cache["etag"] == ov_etag_w and overview_response_cache["json_bytes"] is not None
                 if not ov_hot:
                     _build_overview_response_bytes(ov_etag_w)
-                an_etag_w = _weak_etag(
-                    "analytics:itd:",
-                    _artifact_fingerprint(
-                        id(api.build_desk_analytics_payload),
-                        ttl_seconds=300,
-                        include_worker_status=False,
-                        include_ttl_bucket=False,
-                    ),
-                    extra=int(time.time() // 300),
-                )
-                with cache_lock:
-                    an_hot = analytics_cache.get("etag") == an_etag_w and analytics_cache.get("json_bytes") is not None
-                if not an_hot:
-                    _build_analytics_cached(sanitized=True)
-                    with cache_lock:
-                        if analytics_cache.get("json_bytes") is not None:
-                            analytics_cache["etag"] = an_etag_w
+                analytics_cache.get()
 
             def _run_warmup_loop() -> None:
                 try:
@@ -154,16 +139,13 @@ def build_api_context(
     overview_base_build_lock = threading.Lock()
     overview_build_lock = threading.Lock()
     overview_response_build_lock = threading.Lock()
-    analytics_build_lock = threading.Lock()
 
     subroute_lock_stripes: tuple[threading.Lock, ...] = tuple(threading.Lock() for _ in range(64))
     overview_base_cache: dict[str, Any] = {"fp": None, "payload": None}
     overview_cache: dict[str, Any] = {"fp": None, "raw": None, "sanitized": None}
     overview_response_cache: dict[str, Any] = {"etag": None, "json_bytes": None, "built_mono": 0.0}
     overview_bg_refreshing: dict[str, bool] = {"active": False}
-    analytics_cache: dict[str, Any] = {"fp": None, "raw": None, "sanitized": None, "json_bytes": None, "built_mono": 0.0, "etag": None}
-
-    subroute_cache: dict[str, tuple[Any, dict[str, Any]]] = {}
+    subroute_cache: dict[str, tuple[Any, Any]] = {}
 
     def _get_subroute_lock(route_key: str) -> threading.Lock:
         idx = int.from_bytes(hashlib.blake2b(route_key.encode("utf-8"), digest_size=4).digest(), "big") % len(
@@ -204,9 +186,9 @@ def build_api_context(
                 target = resolved_data_root / rel
                 try:
                     st = target.stat()
-                    stats.append((rel, st.st_mtime_ns, st.st_size))
+                    stats.append((rel, st.st_mtime_ns, st.st_size, st.st_ino))
                 except OSError:
-                    stats.append((rel, -1, -1))
+                    stats.append((rel, -1, -1, -1))
             if include_realtime_v2:
                 stats.extend(_realtime_v2_stat_sig())
         expose_flag = os.environ.get("HL_EXPOSE_ACCOUNT_ADDRESS", "").strip().lower() in {"1", "true", "yes", "on"}
@@ -464,67 +446,23 @@ def build_api_context(
                 overview_cache["sanitized"] = clean
             return clean if sanitized and clean is not None else built
 
-    def _build_analytics_cached(*, sanitized: bool = False) -> dict[str, Any]:
-        fp: tuple[Any, ...] = (
-            _artifact_fingerprint(
-                id(api.build_desk_analytics_payload),
-                ttl_seconds=300,
-                include_worker_status=False,
-                include_ttl_bucket=False,
-            ),
-            int(time.time() // 300),
+    def _analytics_version(window: str, epoch_id: str | None) -> AnalyticsVersion:
+        fp = _artifact_fingerprint(
+            id(api.build_desk_analytics_payload), include_worker_status=False, include_ttl_bucket=False
         )
-        cached_raw: dict[str, Any] | None = None
-        with cache_lock:
-            if analytics_cache["fp"] == fp and analytics_cache["raw"] is not None:
-                if not sanitized:
-                    return analytics_cache["raw"]
-                if analytics_cache["sanitized"] is not None:
-                    return analytics_cache["sanitized"]
-                cached_raw = analytics_cache["raw"]
-        if cached_raw is not None:
-            clean_cached = api.sanitize_json(cached_raw)
-            json_bytes = json.dumps(clean_cached, allow_nan=False, separators=(",", ":")).encode("utf-8")
-            with cache_lock:
-                if analytics_cache["fp"] == fp:
-                    analytics_cache["sanitized"] = clean_cached
-                    analytics_cache["json_bytes"] = json_bytes
-                    analytics_cache["built_mono"] = time.monotonic()
-            return clean_cached
+        # resolve_deploy_epoch may use the worker's identity/start time even for a partial
+        # deploy_epoch.json. Heartbeats and job progress alone do not change any returns.
+        worker = api._read_json(resolved_data_root / api.ARTIFACT_FILES["worker_status"]) or {}
+        ttl = 300 if window == "itd" and epoch_id is None else 120
+        extra = (int(time.time() // ttl), worker.get("build_sha"), worker.get("started_at_utc"))
+        etag = _weak_etag(f"analytics:{window}:{epoch_id or ''}", fp, extra=extra)
+        return AnalyticsVersion(etag=etag, expose_addresses=fp[3])
 
-        with analytics_build_lock:
-            with cache_lock:
-                if analytics_cache["fp"] == fp and analytics_cache["raw"] is not None:
-                    if not sanitized:
-                        return analytics_cache["raw"]
-                    if analytics_cache["sanitized"] is not None:
-                        return analytics_cache["sanitized"]
-                    cached_raw = analytics_cache["raw"]
-            if cached_raw is not None:
-                clean_cached = api.sanitize_json(cached_raw)
-                json_bytes = json.dumps(clean_cached, allow_nan=False, separators=(",", ":")).encode("utf-8")
-                with cache_lock:
-                    if analytics_cache["fp"] == fp:
-                        analytics_cache["sanitized"] = clean_cached
-                        analytics_cache["json_bytes"] = json_bytes
-                return clean_cached
-
-            built = api.build_desk_analytics_payload(resolved_data_root)
-            clean = api.sanitize_json(built) if sanitized else None
-            json_bytes = (
-                json.dumps(clean, allow_nan=False, separators=(",", ":")).encode("utf-8")
-                if clean is not None
-                else None
-            )
-            with cache_lock:
-                analytics_cache["fp"] = fp
-                analytics_cache["raw"] = built
-                analytics_cache["sanitized"] = clean
-                analytics_cache["json_bytes"] = json_bytes
-                if json_bytes is not None:
-                    analytics_cache["built_mono"] = time.monotonic()
-            return clean if sanitized and clean is not None else built
-
+    analytics_cache = AnalyticsCache(
+        version=_analytics_version,
+        build=lambda: api.build_desk_analytics_payload(resolved_data_root),
+        sanitize=lambda raw: api.sanitize_json(raw),
+    )
 
     _OVERVIEW_INTERNAL_HISTORY_KEYS = frozenset(
         {
@@ -622,7 +560,7 @@ def build_api_context(
                     built_at=resolved_built_at,
                     epoch_id=None,
                     overview=full,
-                    analytics=_build_analytics_cached(sanitized=True),
+                    analytics=analytics_cache.payload(sanitized=True),
                 ),
                 include_freshness=True,
             )
@@ -674,17 +612,25 @@ def build_api_context(
         freshness_bucket_s: int = 120,
         ttl_seconds: int = 120,
         include_realtime_v2: bool = False,
+        source_version: AnalyticsVersion | None = None,
+        include_worker_status: bool = True,
     ) -> Any:
-        base_fp = _artifact_fingerprint(
-            hash(route_key),
-            include_ttl_bucket=False,
-            include_realtime_v2=include_realtime_v2,
-        )
-        fp: tuple[Any, ...] = (
-            (base_fp, _freshness_validator(base_fp, max_age_bucket_s=freshness_bucket_s))
-            if include_freshness
-            else (base_fp, int(time.time() // max(1, int(ttl_seconds))))
-        )
+        # A strategy projection inherits the exact input version of its parent snapshot.
+        # Re-statting the files here could tag an old curve with a newer tick's fingerprint.
+        if source_version is not None:
+            fp = (source_version, int(time.time() // max(1, ttl_seconds)))
+        else:
+            base_fp = _artifact_fingerprint(
+                hash(route_key),
+                include_ttl_bucket=False,
+                include_realtime_v2=include_realtime_v2,
+                include_worker_status=include_worker_status,
+            )
+            fp = (
+                (base_fp, _freshness_validator(base_fp, max_age_bucket_s=freshness_bucket_s))
+                if include_freshness
+                else (base_fp, int(time.time() // max(1, int(ttl_seconds))))
+            )
         with cache_lock:
             hit = subroute_cache.get(route_key)
             if hit is not None and hit[0] == fp:
@@ -726,7 +672,7 @@ def build_api_context(
         maybe_not_modified=_maybe_not_modified,
         realtime_v2_stat_sig=_realtime_v2_stat_sig,
         build_overview_payload=_build_overview_payload,
-        build_analytics_cached=_build_analytics_cached,
+        build_analytics_cached=analytics_cache.payload,
         build_overview_response_bytes=_build_overview_response_bytes,
         trigger_overview_bg_refresh=_trigger_overview_bg_refresh,
         strip_overview_internal_bloat=_strip_overview_internal_bloat,

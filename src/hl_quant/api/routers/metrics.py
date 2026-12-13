@@ -11,7 +11,6 @@ from __future__ import annotations
 import hmac
 import os
 import threading
-import time
 from typing import Any
 
 from fastapi import APIRouter, Request
@@ -67,15 +66,7 @@ def register_metrics_routes(router: APIRouter, ctx: ApiContext) -> None:
         sanitize_metrics_inputs = not bool(expected_token)
         ov_full_fp = _artifact_fingerprint(id(api.collect_dashboard_payload), include_ttl_bucket=False)
         overview_fp = (ov_full_fp, _freshness_validator(ov_full_fp, max_age_bucket_s=120))
-        analytics_fp = (
-            _artifact_fingerprint(
-                id(api.build_desk_analytics_payload),
-                ttl_seconds=300,
-                include_worker_status=False,
-                include_ttl_bucket=False,
-            ),
-            int(time.time() // 300),
-        )
+        analytics_fp = ctx.analytics_cache.version()
         realtime_stat_sig = _realtime_v2_stat_sig()
         split_ok, render_rt_fn = api._supports_split_metrics_render(api.render_prometheus_metrics)
 

@@ -27,6 +27,17 @@ import numpy as np
 import pandas as pd
 
 from hl_quant.common.io import dict_or_empty
+from hl_quant.common.num import as_float as _f
+from hl_quant.domain.share_history import (
+    TRADING_DAYS_PER_YEAR,
+    _inception_anchor_date_str,
+    _period_key as _period_key,
+    _quarter_key as _quarter_key,
+    _to_utc_dt,
+    calculate_share_history,
+    simulate_hwm_net_series as simulate_hwm_net_series,
+    simulate_net_series_from_inception,
+)
 from hl_quant.domain.sleeve_pnl import IO_READ_ENGINES, read_sleeve_pnl, sleeve_cost_magnitude_usd
 from hl_quant.domain.strategy_registry import (
     PAPER_SLEEVE_ENGINES,
@@ -36,23 +47,12 @@ from hl_quant.domain.strategy_registry import (
     strategy_display_names,
 )
 
-TRADING_DAYS_PER_YEAR = 365.0
 MS_PER_DAY = 86_400_000
 # Never annualize a return measured over fewer than this many elapsed days: compounding a few hours
 # (or a 7-day bounce) to 365 days produces meaningless four-digit APYs.
 MIN_APY_DAYS = 14.0
 # Require at least 14 elapsed calendar days before publishing Sharpe/Sortino ratios.
 MIN_SHARPE_DAYS = 14
-
-
-def _f(v: object, default: float = 0.0) -> float:
-    if isinstance(v, bool) or type(v).__name__ in ("bool", "bool_"):
-        return default
-    try:
-        x = float(v)  # type: ignore[arg-type]
-    except (TypeError, ValueError):
-        return default
-    return x if math.isfinite(x) else default
 
 
 # Strategy display names (leaderboard rows and risk-exposure leverage rows), derived from the
@@ -73,155 +73,6 @@ def _read_json(path: Path) -> dict[str, Any] | None:
 
 
 # --------------------------------------------------------------------------- Core Quant Math
-
-
-def _to_utc_dt(raw: str) -> datetime | None:
-    s = str(raw or "").strip()
-    if not s:
-        return None
-    if s.endswith(" UTC"):
-        s = s[:-4] + "+00:00"
-    elif s.endswith("Z"):
-        s = s[:-1] + "+00:00"
-    try:
-        dt = datetime.fromisoformat(s)
-    except ValueError:
-        return None
-    if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=timezone.utc)
-    return dt.astimezone(timezone.utc)
-
-
-def _quarter_key(dt: datetime | None) -> tuple[int, int] | None:
-    if dt is None:
-        return None
-    return (dt.year, (dt.month - 1) // 3)
-
-
-def _period_key(dt: datetime | None, mode: str) -> tuple[int, int] | None:
-    if dt is None:
-        return None
-    if mode == "month":
-        return (dt.year, dt.month)
-    return (dt.year, (dt.month - 1) // 3)
-
-
-def simulate_hwm_net_series(
-    dates: list[str],
-    gross_shares: list[float],
-    *,
-    mgmt_fee_annual_pct: float = 1.0,
-    perf_fee_pct: float = 20.0,
-    crystallization: str = "step",
-) -> list[float]:
-    """Convert a Gross NAV share-price series into an exact Net-of-Fee High-Water Mark series."""
-    if not gross_shares:
-        return []
-    if mgmt_fee_annual_pct <= 0.0 and perf_fee_pct <= 0.0:
-        return [round(float(x), 6) for x in gross_shares]
-
-    cryst_mode = str(crystallization or "step").strip().lower()
-    use_periodic = cryst_mode in ("quarter", "month")
-    net: list[float] = [float(gross_shares[0])]
-    pre_perf = float(gross_shares[0])
-    accrued_perf = 0.0
-    hwm = float(gross_shares[0])
-    prev_dt = _to_utc_dt(dates[0]) if dates else None
-    prev_q = _period_key(prev_dt, cryst_mode) if use_periodic else None
-
-    for i in range(1, len(gross_shares)):
-        prev_g = float(gross_shares[i - 1])
-        cur_g = float(gross_shares[i])
-        gross_r = (cur_g / prev_g - 1.0) if prev_g > 0 else 0.0
-        cur_dt = _to_utc_dt(dates[i]) if i < len(dates) else None
-        if prev_dt is not None and cur_dt is not None:
-            dt_days = max(0.0, (cur_dt - prev_dt).total_seconds() / 86_400.0)
-        else:
-            dt_days = 1.0
-
-        if use_periodic:
-            cur_q = _period_key(cur_dt, cryst_mode)
-            if prev_q is not None and cur_q is not None and cur_q != prev_q and accrued_perf > 0.0:
-                post_move_base = pre_perf * (1.0 + gross_r)
-                est_mgmt = post_move_base * (mgmt_fee_annual_pct / 100.0) * (dt_days / TRADING_DAYS_PER_YEAR)
-                post_move_net = max(post_move_base - est_mgmt, 1e-6)
-                max_cryst = max(0.0, (post_move_net - hwm) * (perf_fee_pct / 100.0))
-                cryst_fee = min(accrued_perf, max_cryst)
-                if cryst_fee > 0.0:
-                    if max_cryst < accrued_perf:
-                        pre_perf = max(post_move_net - cryst_fee, 1e-6)
-                        hwm = max(hwm, pre_perf)
-                        accrued_perf = max(0.0, (pre_perf - hwm) * (perf_fee_pct / 100.0)) if perf_fee_pct > 0.0 else 0.0
-                        net.append(round(max(pre_perf - accrued_perf, 1e-6), 6))
-                        prev_dt = cur_dt
-                        prev_q = cur_q
-                        continue
-                    pre_perf = max(pre_perf - cryst_fee, 1e-6)
-                    hwm = max(hwm, pre_perf)
-                accrued_perf = 0.0
-
-            pre_fee = pre_perf * (1.0 + gross_r)
-            mgmt = pre_fee * (mgmt_fee_annual_pct / 100.0) * (dt_days / TRADING_DAYS_PER_YEAR)
-            pre_perf = max(pre_fee - mgmt, 1e-6)
-            accrued_perf = max(0.0, (pre_perf - hwm) * (perf_fee_pct / 100.0)) if (perf_fee_pct > 0.0 and pre_perf > hwm) else 0.0
-            net.append(round(max(pre_perf - accrued_perf, 1e-6), 6))
-            prev_dt = cur_dt
-            if cur_q is not None:
-                prev_q = cur_q
-        else:
-            pre_fee = net[-1] * (1.0 + gross_r)
-            mgmt = pre_fee * (mgmt_fee_annual_pct / 100.0) * (dt_days / TRADING_DAYS_PER_YEAR)
-            after_mgmt = max(pre_fee - mgmt, 1e-6)
-            if after_mgmt > hwm and perf_fee_pct > 0.0:
-                perf = (after_mgmt - hwm) * (perf_fee_pct / 100.0)
-                after_all = max(after_mgmt - perf, 1e-6)
-                hwm = max(hwm, after_all)
-            else:
-                after_all = after_mgmt
-            net.append(round(after_all, 6))
-            prev_dt = cur_dt
-    return net
-
-
-def _inception_anchor_date_str(first_date: str) -> str:
-    """Stamp inception anchor 4h before an intraday ISO tick or 1d before a daily YYYY-MM-DD bar."""
-    first = str(first_date)
-    try:
-        if "T" in first:
-            dt = datetime.fromisoformat(first.replace("Z", "+00:00")) - pd.Timedelta(hours=4)
-            return dt.strftime("%Y-%m-%dT%H:%M:%SZ")
-        return (datetime.fromisoformat(first) - pd.Timedelta(days=1)).strftime("%Y-%m-%d")
-    except ValueError:
-        return first
-
-
-def simulate_net_series_from_inception(
-    dates: list[str],
-    gross_shares: list[float],
-    *,
-    inception_share: float | None,
-    mgmt_fee_annual_pct: float = 1.0,
-    perf_fee_pct: float = 20.0,
-    crystallization: str = "step",
-) -> list[float]:
-    """Net-of-fee HWM series whose HWM starts at the inception share (not the first persisted tick)."""
-    if inception_share is None or not gross_shares:
-        return simulate_hwm_net_series(
-            dates,
-            gross_shares,
-            mgmt_fee_annual_pct=mgmt_fee_annual_pct,
-            perf_fee_pct=perf_fee_pct,
-            crystallization=crystallization,
-        )
-    anchor_dt = _inception_anchor_date_str(dates[0]) if dates else ""
-    full = simulate_hwm_net_series(
-        [anchor_dt, *dates] if dates else [],
-        [float(inception_share), *gross_shares],
-        mgmt_fee_annual_pct=mgmt_fee_annual_pct,
-        perf_fee_pct=perf_fee_pct,
-        crystallization=crystallization,
-    )
-    return full[1:]
 
 
 def _clean_zero(x: float) -> float:
@@ -796,24 +647,27 @@ def compute_correlation_matrix(
         {sid: _consecutive_daily_log_returns(ser) for sid, ser in series_map.items()}
     ).sort_index()
 
+    # Align the dates once. A pair still uses only its own common observations.
+    values = log_rets.to_numpy(dtype=float).T
+    observed = ~np.isnan(values)
     matrix: list[list[float | None]] = []
     max_overlap = 0
-    for i, id_i in enumerate(ids):
+    for i in range(len(ids)):
         row: list[float | None] = []
-        for j, id_j in enumerate(ids):
+        for j in range(len(ids)):
             if i == j:
                 row.append(1.0)
             elif j > i:
                 row.append(None)  # Lower-triangular layout (Neutral Trade style)
             else:
-                pair = log_rets[[id_i, id_j]].dropna()
-                n = len(pair)
+                common = observed[i] & observed[j]
+                n = int(np.count_nonzero(common))
                 max_overlap = max(max_overlap, n)
                 if n < min_overlap:
                     row.append(None)
                 else:
-                    s1 = pair[id_i].to_numpy(dtype=float)
-                    s2 = pair[id_j].to_numpy(dtype=float)
+                    s1 = values[i, common]
+                    s2 = values[j, common]
                     if np.std(s1) <= 1e-12 or np.std(s2) <= 1e-12:
                         row.append(None)  # rho is undefined for a constant series (not "uncorrelated")
                     else:
@@ -1028,7 +882,7 @@ def compute_ols_market_exposure(
 # --------------------------------------------------------------------------- Artifact Loaders
 
 
-_GLOBAL_PARQUET_CACHE: dict[Path, tuple[int, int, pd.DataFrame]] = {}
+_GLOBAL_PARQUET_CACHE: dict[Path, tuple[tuple[int, int, int], pd.DataFrame]] = {}
 _GLOBAL_PARQUET_LOCK = threading.Lock()
 
 
@@ -1043,218 +897,24 @@ def _read_parquet_cached(
         return None
     try:
         st = path.stat()
+        version = (st.st_mtime_ns, st.st_size, st.st_ino)
         with _GLOBAL_PARQUET_LOCK:
             cached = _GLOBAL_PARQUET_CACHE.get(key)
-            if cached is not None and cached[0] == st.st_mtime_ns and cached[1] == st.st_size:
-                df = cached[2]
+            if cached is not None and cached[0] == version:
+                df = cached[1]
                 if parquet_cache is not None:
                     parquet_cache[key] = df
                 return df
         df = pd.read_parquet(path)
         with _GLOBAL_PARQUET_LOCK:
-            if len(_GLOBAL_PARQUET_CACHE) > 64:
-                _GLOBAL_PARQUET_CACHE.clear()
-            _GLOBAL_PARQUET_CACHE[key] = (st.st_mtime_ns, st.st_size, df)
+            if key not in _GLOBAL_PARQUET_CACHE and len(_GLOBAL_PARQUET_CACHE) >= 64:
+                _GLOBAL_PARQUET_CACHE.pop(next(iter(_GLOBAL_PARQUET_CACHE)))
+            _GLOBAL_PARQUET_CACHE[key] = (version, df)
     except Exception:
         return None
     if parquet_cache is not None:
         parquet_cache[key] = df
     return df
-
-
-def _load_daily_share_series_from_ticks(
-    ticks_path: Path,
-    state_path: Path,
-    *,
-    ts_col_candidates: tuple[str, ...] = ("tick_ms", "tick_hour_ms", "ts_ms"),
-    eq_col: str = "equity_usd",
-    net_col: str | None = None,
-    parquet_cache: dict[Path, pd.DataFrame] | None = None,
-) -> tuple[list[str], list[float], list[float] | None, float | None]:
-    """Load daily-closed share price series from a strategy's ``ticks.parquet`` + ``state.json``."""
-    st = _read_json(state_path) or {}
-    start_cap = _f(st.get("starting_capital_usd"), 0.0)
-    raw_eq = st["equity_usd"] if st.get("equity_usd") is not None else st.get("gross_equity_usd")
-    parsed_eq = _f(raw_eq, float("nan"))
-    cur_eq: float | None = None if math.isnan(parsed_eq) else parsed_eq
-
-    if not ticks_path.is_file():
-        if cur_eq is not None and start_cap > 0:  # share vs. inception capital
-            today = datetime.now(tz=timezone.utc).strftime("%Y-%m-%d")
-            sp = round(cur_eq / start_cap, 6)
-            return [today], [sp], None, cur_eq
-        return [], [], None, cur_eq
-
-    df = _read_parquet_cached(ticks_path, parquet_cache)
-    if df is None or df.empty or eq_col not in df.columns:
-        return [], [], None, cur_eq
-
-    ts_col = next((c for c in ts_col_candidates if c in df.columns), None)
-    if ts_col is None:
-        return [], [], None, cur_eq
-
-    work = df.copy()
-    if "nav_guard_triggered" in work.columns:
-        ng = work["nav_guard_triggered"].map(lambda v: bool(v) if pd.notna(v) else False)
-        if (~ng).any():
-            work = work[~ng]
-    work["_ts"] = pd.to_numeric(work[ts_col], errors="coerce")
-    work["_eq"] = pd.to_numeric(work[eq_col], errors="coerce")
-    work = work.dropna(subset=["_ts", "_eq"])
-    work = work[work["_eq"] > 0].sort_values("_ts")
-    if work.empty:
-        return [], [], None, cur_eq
-
-    base_cap = start_cap if start_cap > 0 else float(work["_eq"].iloc[0])
-    work["_date"] = pd.to_datetime(work["_ts"], unit="ms", utc=True).dt.strftime("%Y-%m-%d")
-
-    def _heal_autopilot_net_series_in_frame(frame: pd.DataFrame) -> pd.Series | None:
-        if not net_col or net_col not in frame.columns:
-            return None
-        net_vals = pd.to_numeric(frame[net_col], errors="coerce")
-        valid_net = net_vals.dropna()
-        if valid_net.empty or not (valid_net > 0).all():
-            return None
-        if (
-            state_path.parent.name == "hl_autopilot"
-            and not st.get("perf_fee_migrated_v2")
-            and _f(st.get("cum_perf_fee_usd")) > 0.0
-        ):
-            c_mode = str(st.get("perf_fee_crystallization") or "quarter").strip().lower()
-            q_set = {
-                _period_key(datetime.fromtimestamp(int(t) / 1000.0, tz=timezone.utc), c_mode)
-                for t in frame["_ts"].dropna().tolist()
-                if int(t) > 0
-            }
-            if len(q_set) <= 1:
-                leg_fee = _f(st.get("cum_perf_fee_usd"))
-                perf_rate = max(0.0, _f(st.get("perf_fee_pct"), 10.0) / 100.0)
-                eq_s = frame["_eq"]
-                if "perf_fee_usd" in frame.columns:
-                    cum_ded = pd.to_numeric(frame["perf_fee_usd"], errors="coerce").fillna(0.0).clip(lower=0.0).cumsum()
-                else:
-                    fee_gap = (eq_s - net_vals).clip(lower=0.0).fillna(0.0)
-                    run_max = eq_s.cummax().fillna(base_cap)
-                    est_pf = ((run_max - base_cap + 0.01).clip(lower=0.0) * perf_rate).where(run_max > base_cap, 0.0)
-                    raw_ded = np.minimum(leg_fee, np.minimum(fee_gap, est_pf))
-                    cum_ded = np.minimum(fee_gap, pd.Series(raw_ded, index=frame.index, dtype=float).cummax())
-                pre_p = net_vals + cum_ded
-                acc_c = ((pre_p - base_cap).clip(lower=0.0) * perf_rate) if perf_rate > 0.0 else 0.0
-                return pre_p - acc_c
-        return net_vals
-
-    healed_work_net = _heal_autopilot_net_series_in_frame(work)
-    if healed_work_net is not None:
-        work["_healed_net"] = healed_work_net
-
-    def _extract_net_shares(frame: pd.DataFrame, gross_ref: list[float]) -> list[float] | None:
-        if "_healed_net" not in frame.columns:
-            return None
-        out_net: list[float] = []
-        for nv, gv in zip(frame["_healed_net"].tolist(), gross_ref, strict=False):
-            if pd.notna(nv) and float(nv) > 0:
-                out_net.append(round(float(nv) / base_cap, 6))
-            else:
-                out_net.append(gv)
-        return out_net
-
-    # Group to UTC daily close; if all ticks fall on 1 calendar day, keep them indexed by ISO timestamp so charts still render!
-    if work["_date"].nunique() >= 2:
-        daily = work.groupby("_date", as_index=False).last().sort_values("_date")
-        dates = daily["_date"].astype(str).tolist()
-        gross_s = [round(float(x) / base_cap, 6) for x in daily["_eq"].tolist()]
-        net_s = _extract_net_shares(daily, gross_s)
-        last_eq = float(daily["_eq"].iloc[-1])
-        return dates, gross_s, net_s, last_eq
-
-    # Intraday-only bootstrap history (< 2 calendar days yet)
-    iso_ts = pd.to_datetime(work["_ts"], unit="ms", utc=True).dt.strftime("%Y-%m-%dT%H:%M:%SZ").tolist()
-    gross_s = [round(float(x) / base_cap, 6) for x in work["_eq"].tolist()]
-    net_s = _extract_net_shares(work, gross_s)
-    return iso_ts, gross_s, net_s, float(work["_eq"].iloc[-1])
-
-
-def _load_intraday_share_series(
-    ticks_path: Path,
-    state_path: Path,
-    *,
-    ts_col_candidates: tuple[str, ...] = ("tick_ms", "tick_hour_ms", "ts_ms"),
-    eq_col: str = "equity_usd",
-    net_col: str | None = None,
-    mgmt_fee_pct: float = 1.0,
-    perf_fee_pct: float = 20.0,
-    crystallization: str = "quarter",
-    parquet_cache: dict[Path, pd.DataFrame] | None = None,
-) -> tuple[list[str], list[float], list[float] | None]:
-    """Load full tick-level un-grouped share series for true intraday Max Drawdown & tick count."""
-    df = _read_parquet_cached(ticks_path, parquet_cache)
-    if df is None or df.empty or eq_col not in df.columns:
-        return [], [], None
-    ts_col = next((c for c in ts_col_candidates if c in df.columns), None)
-    if ts_col is None:
-        return [], [], None
-    st = _read_json(state_path) or {}
-    start_cap = _f(st.get("starting_capital_usd"), 0.0)
-    work = df.copy()
-    if "nav_guard_triggered" in work.columns:
-        ng = work["nav_guard_triggered"].map(lambda v: bool(v) if pd.notna(v) else False)
-        if (~ng).any():
-            work = work[~ng]
-    work["_ts"] = pd.to_numeric(work[ts_col], errors="coerce")
-    work["_eq"] = pd.to_numeric(work[eq_col], errors="coerce")
-    work = work.dropna(subset=["_ts", "_eq"])
-    work = work[work["_eq"] > 0].sort_values("_ts")
-    if work.empty:
-        return [], [], None
-    base_cap = start_cap if start_cap > 0 else float(work["_eq"].iloc[0])
-    iso_ts = pd.to_datetime(work["_ts"], unit="ms", utc=True).dt.strftime("%Y-%m-%dT%H:%M:%SZ").tolist()
-    gross_s = [round(float(x) / base_cap, 6) for x in work["_eq"].tolist()]
-    net_s: list[float] | None = None
-    if net_col and net_col in work.columns:
-        net_vals = pd.to_numeric(work[net_col], errors="coerce")
-        valid_net = net_vals.dropna()
-        if not valid_net.empty and (valid_net > 0).all():
-            healed_vals = net_vals
-            if (
-                state_path.parent.name == "hl_autopilot"
-                and not st.get("perf_fee_migrated_v2")
-                and _f(st.get("cum_perf_fee_usd")) > 0.0
-            ):
-                c_mode = str(st.get("perf_fee_crystallization") or crystallization or "quarter").strip().lower()
-                q_set = {
-                    _period_key(datetime.fromtimestamp(int(t) / 1000.0, tz=timezone.utc), c_mode)
-                    for t in work["_ts"].dropna().tolist()
-                    if int(t) > 0
-                }
-                if len(q_set) <= 1:
-                    leg_fee = _f(st.get("cum_perf_fee_usd"))
-                    perf_rate = max(0.0, _f(st.get("perf_fee_pct"), perf_fee_pct) / 100.0)
-                    eq_s = work["_eq"]
-                    if "perf_fee_usd" in work.columns:
-                        cum_ded = pd.to_numeric(work["perf_fee_usd"], errors="coerce").fillna(0.0).clip(lower=0.0).cumsum()
-                    else:
-                        fee_gap = (eq_s - net_vals).clip(lower=0.0).fillna(0.0)
-                        run_max = eq_s.cummax().fillna(base_cap)
-                        est_pf = ((run_max - base_cap + 0.01).clip(lower=0.0) * perf_rate).where(run_max > base_cap, 0.0)
-                        raw_ded = np.minimum(leg_fee, np.minimum(fee_gap, est_pf))
-                        cum_ded = np.minimum(fee_gap, pd.Series(raw_ded, index=work.index, dtype=float).cummax())
-                    pre_p = net_vals + cum_ded
-                    acc_c = ((pre_p - base_cap).clip(lower=0.0) * perf_rate) if perf_rate > 0.0 else 0.0
-                    healed_vals = pre_p - acc_c
-            net_s = [
-                round(float(nv) / base_cap, 6) if (pd.notna(nv) and float(nv) > 0) else gv
-                for nv, gv in zip(healed_vals.tolist(), gross_s, strict=False)
-            ]
-    if net_s is None:
-        net_s = simulate_net_series_from_inception(
-            iso_ts,
-            gross_s,
-            inception_share=1.0,
-            mgmt_fee_annual_pct=mgmt_fee_pct,
-            perf_fee_pct=perf_fee_pct,
-            crystallization=crystallization,
-        )
-    return iso_ts, gross_s, net_s
 
 
 def _live_cta_benchmark_price(ap_state: dict[str, Any] | None, sym: str) -> float:
@@ -4278,47 +3938,25 @@ def build_desk_analytics_payload(
     ols_strat_inputs: dict[str, tuple[str, pd.Series]] = {}
     parquet_cache: dict[Path, pd.DataFrame] = {}
 
+    today_utc = datetime.now(tz=timezone.utc).date().isoformat()
     for spec in strategy_specs:
         st_spec = _read_json(spec["state"]) or {}
-        cryst_mode = str(st_spec.get("perf_fee_crystallization") or "quarter").strip().lower()
-        if cryst_mode not in ("quarter", "month", "step"):
-            cryst_mode = "quarter"
-        dates, gross_s, net_s, cur_eq = _load_daily_share_series_from_ticks(
-            spec["ticks"], spec["state"], net_col=spec["net_col"], parquet_cache=parquet_cache
-        )
-        if not dates:
-            continue
-        intra_dates, intra_g, intra_n = _load_intraday_share_series(
-            spec["ticks"],
-            spec["state"],
+        ticks = _read_parquet_cached(spec["ticks"], parquet_cache)
+        if ticks is None and spec["ticks"].is_file():
+            continue  # An unreadable ledger is not an empty, newly launched strategy.
+        history = calculate_share_history(
+            ticks,
+            st_spec,
             net_col=spec["net_col"],
             mgmt_fee_pct=spec["mgmt"],
             perf_fee_pct=spec["perf"],
-            crystallization=cryst_mode,
-            parquet_cache=parquet_cache,
+            is_autopilot=spec["id"] == "autopilot",
+            today_utc=today_utc,
         )
-        # Loader divides by starting_capital_usd (or the first equity if absent) -> inception share 1.0.
-        # Derive daily net_s from exact intraday timestamps (periodic HWM + exact elapsed hours) when available
-        # so multi-day histories never overcharge a full 24h day-1 management fee before launch.
-        if net_s is None:
-            if intra_dates and intra_n and len(intra_dates) == len(intra_n):
-                if len(dates) == len(intra_dates) and dates == intra_dates:
-                    net_s = list(intra_n)
-                else:
-                    intra_by_day: dict[str, float] = {}
-                    for d_iso, nv in zip(intra_dates, intra_n, strict=False):
-                        intra_by_day[d_iso[:10]] = nv
-                    if all(d[:10] in intra_by_day for d in dates):
-                        net_s = [intra_by_day[d[:10]] for d in dates]
-            if net_s is None:
-                net_s = simulate_net_series_from_inception(
-                    dates,
-                    gross_s,
-                    inception_share=1.0,
-                    mgmt_fee_annual_pct=spec["mgmt"],
-                    perf_fee_pct=spec["perf"],
-                    crystallization=cryst_mode,
-                )
+        if history is None:
+            continue
+        dates, gross_s, net_s = history.dates, history.gross, history.net
+        intra_dates, intra_g, intra_n = history.tick_dates, history.tick_gross, history.tick_net
         row = compute_series_performance(
             strategy_id=spec["id"],
             name=spec["name"],
@@ -4326,7 +3964,7 @@ def build_desk_analytics_payload(
             dates=dates,
             gross_shares=gross_s,
             net_shares=net_s,
-            equity_usd=cur_eq,
+            equity_usd=history.equity_usd,
             mgmt_fee_pct=spec["mgmt"],
             perf_fee_pct=spec["perf"],
             is_benchmark=False,
