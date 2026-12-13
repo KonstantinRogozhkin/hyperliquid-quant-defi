@@ -4101,6 +4101,39 @@ tr.deal-row:focus-visible .deal-chevron {
   }
 }
 
+.cl-edition-date {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 9px;
+  color: #5eead4;
+  font-size: 12px;
+  letter-spacing: .08em;
+  text-transform: uppercase;
+}
+
+.cl-edition-date::before {
+  content: "";
+  width: 34px;
+  height: 14px;
+  background: currentColor;
+  clip-path: polygon(0 70%, 25% 70%, 40% 5%, 55% 78%, 71% 33%, 100% 33%, 100% 45%, 74% 45%, 54% 100%, 40% 30%, 28% 82%, 0 82%);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .cl-edition { animation: cl-edition-in .32s ease-out both; }
+  .cl-edition-date::before { animation: cl-trace .6s ease-out both; }
+}
+
+@keyframes cl-edition-in {
+  from { opacity: 0; transform: translateY(6px); }
+}
+
+@keyframes cl-trace {
+  from { transform: scaleX(0); transform-origin: left; }
+  to { transform: scaleX(1); transform-origin: left; }
+}
+
 .cl-hero-title {
   margin: 0;
   font-size: clamp(22px, 2.4vw, 30px);

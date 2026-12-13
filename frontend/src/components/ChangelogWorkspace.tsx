@@ -408,9 +408,11 @@ function EntryVisualDeck({ entryId, visuals }: { entryId: string; visuals: Chang
 
 function ReleaseVelocityChart({
   selectedEra,
+  selectedDate,
   onSelectDay,
 }: {
   selectedEra: ChangelogEraId | "all";
+  selectedDate?: string;
   onSelectDay: (pt: DailyVelocityPoint) => void;
 }) {
   const { lang, t } = useLang();
@@ -481,7 +483,7 @@ function ReleaseVelocityChart({
       <svg
         viewBox={`0 0 ${svgW} ${svgH}`}
         className="cl-velocity-svg"
-        role="img"
+        role="group"
         aria-label={t(
           `Daily release velocity from ${firstPoint?.shortLabel ?? ""} to ${lastPoint?.shortLabel ?? ""}`,
           `График релизов по дням с ${firstPoint ? formatReleaseDate(firstPoint.date, "ru") : ""} по ${lastPoint ? formatReleaseDate(lastPoint.date, "ru") : ""}`,
@@ -521,6 +523,7 @@ function ReleaseVelocityChart({
             <g
               key={pt.date}
               className="cl-vel-bar-group"
+              aria-pressed={selectedDate === pt.date}
               tabIndex={0}
               role="button"
               aria-label={`${pt.shortLabel}: ${pt.prs} PRs, ${pt.devWaves} dev waves — ${lang === "ru" ? pt.note.ru : pt.note.en}`}
@@ -544,7 +547,7 @@ function ReleaseVelocityChart({
                 y={padTop}
                 width={barW + 6}
                 height={chartH + padBottom}
-                fill={isHovered ? "rgba(56, 189, 248, 0.08)" : "transparent"}
+                fill={pt.date === selectedDate ? "rgba(94, 234, 212, 0.22)" : isHovered ? "rgba(56, 189, 248, 0.08)" : "transparent"}
                 rx="4"
               />
               {prH > 0 && (
@@ -595,6 +598,9 @@ function ReleaseVelocityChart({
         })}
       </svg>
 
+      <span className="cl-readout-note">
+        {t("Select a bar to open a daily issue or an earlier era.", "Выберите столбец, чтобы открыть выпуск дня или архив за период.")}
+      </span>
       {activePoint && (
         <div key={activePoint.date} className="cl-velocity-readout" aria-live="polite">
           <span className="mono cl-readout-date">{formatReleaseDate(activePoint.date, lang)}</span>
@@ -630,6 +636,9 @@ export function ChangelogWorkspace({
   const [expandedPrCards, setExpandedPrCards] = useState<Record<string, boolean>>({
     [CHANGELOG_ENTRIES[0]?.id ?? ""]: true,
   });
+
+  const issue = CHANGELOG_ENTRIES.find((entry) => entry.id === `daily-${query.trim()}`);
+  const headline = issue ?? CHANGELOG_ENTRIES[0];
 
   const runningSha = feBuild?.sha || data?.worker_status?.build_sha || "5be48e7";
 
@@ -668,12 +677,13 @@ export function ChangelogWorkspace({
     for (const entry of CHANGELOG_ENTRIES) {
       if (selectedCategory !== "all" && !entry.categories.includes(selectedCategory)) continue;
       if (selectedEra !== "all" && entry.era !== selectedEra) continue;
+      if (issue && entry !== issue) continue;
       const match = entryMatchesQuery(entry, query);
       if (!match.matched) continue;
       list.push({ entry, prMatched: match.prMatched });
     }
     return list;
-  }, [selectedCategory, selectedEra, query]);
+  }, [selectedCategory, selectedEra, query, issue]);
 
   const groupedByEra = useMemo(() => {
     const groups: Array<{
@@ -720,16 +730,15 @@ export function ChangelogWorkspace({
               </span>
             </div>
 
-            <h2 className="cl-hero-title">
-              {t("What's New in Hyperliquid Quant DeFi", "Что нового в Hyperliquid Quant DeFi")}
-            </h2>
-            <p className="cl-hero-lead">
-              {t(
-                "Daily progress summary written in plain business language with visual highlights — tracking profitability, risk protection, speed, and usability across 14 live strategies and 17 exchanges.",
-                "Ежедневная хронология развития платформы простым и понятным языком с наглядной визуализацией: рост доходности, защита капитала, скорость работы и удобство отчётности по 14 стратегиям и 17 биржам.",
-              )}
-            </p>
-
+            <div aria-live="polite" aria-atomic="true">
+              <div className="cl-edition" key={headline.id}>
+                <div className="cl-edition-date mono">
+                  {t("What’s new", "Что нового")} · <time dateTime={headline.date}>{formatReleaseDate(headline.date, lang)}</time>
+                </div>
+                <h2 className="cl-hero-title">{resolveBi(headline.title, lang)}</h2>
+                <p className="cl-hero-lead">{resolveBi(headline.summary, lang)}</p>
+              </div>
+            </div>
             <div className="cl-hero-stats">
               <div className="cl-stat-box">
                 <span className="cl-stat-value mono">{fmtInt(CHANGELOG_HERO_METRICS.activeSleeves)}</span>
@@ -778,7 +787,13 @@ export function ChangelogWorkspace({
 
           <ReleaseVelocityChart
             selectedEra={selectedEra}
-            onSelectDay={(pt) => setSelectedEra(pt.era)}
+            selectedDate={issue?.date}
+            onSelectDay={(pt) => {
+              const daily = CHANGELOG_ENTRIES.some((entry) => entry.id === `daily-${pt.date}`);
+              setSelectedCategory("all");
+              setSelectedEra(daily ? "all" : pt.era);
+              setQuery(daily && issue?.date !== pt.date ? pt.date : "");
+            }}
           />
         </div>
       </section>

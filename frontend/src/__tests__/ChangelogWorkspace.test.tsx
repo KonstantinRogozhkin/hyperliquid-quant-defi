@@ -57,6 +57,16 @@ describe("ChangelogWorkspace & Release Timeline", () => {
     for (let pr = 167; pr <= 189; pr += 1) {
       expect(seenPrs.has(pr)).toBe(true);
     }
+    expect(CHANGELOG_ENTRIES.filter((entry) => entry.isFeatured)).toEqual([CHANGELOG_ENTRIES[0]]);
+    for (const entry of CHANGELOG_ENTRIES.filter((item) => item.id.startsWith("daily-"))) {
+      expect(entry.id).toBe(`daily-${entry.date}`);
+      expect(DAILY_VELOCITY.filter((d) => d.date === entry.date)).toEqual([
+        expect.objectContaining({ prs: entry.prs.length, era: entry.era }),
+      ]);
+      const breakdown = entry.visuals?.find((v) => v.kind === "breakdown");
+      expect(breakdown?.segments.reduce((total, part) => total + part.count, 0)).toBe(entry.prs.length);
+      expect(entry.visuals?.some((v) => v.kind === "flow" || v.kind === "comparison")).toBe(true);
+    }
     expect(LATEST_CHANGELOG_ID).toBe(CHANGELOG_ENTRIES[0].id);
     expect(DAILY_VELOCITY.some((d) => d.date === "2026-12-09" && d.prs === 10)).toBe(true);
     expect(DAILY_VELOCITY.some((d) => d.date === "2026-12-10" && d.prs === 13)).toBe(true);
@@ -86,6 +96,13 @@ describe("ChangelogWorkspace & Release Timeline", () => {
       within(screen.getByTestId("changelog-velocity-chart")).getByText(/ТЕМП РАЗРАБОТКИ ЗА \d+ ДН/i),
     ).toBeInTheDocument();
     expect(screen.getByTestId(`changelog-entry-${LATEST_CHANGELOG_ID}`)).toBeInTheDocument();
+
+    const bar = screen.getByRole("button", { name: /^12 Dec:/ });
+    await user.click(bar);
+    expect(within(root).getByRole("heading", { level: 2, name: /Какой запас/ })).toBeVisible();
+    expect(screen.queryByTestId("changelog-entry-daily-2026-12-11")).toBeNull();
+    await user.keyboard("{Enter}");
+    expect(screen.getByTestId("changelog-entry-daily-2026-12-11")).toBeInTheDocument();
 
     // Dec 10 daily entry renders all 3 animated business-friendly visualization blocks
     expect(screen.getByTestId("changelog-visuals-daily-2026-12-10")).toBeInTheDocument();

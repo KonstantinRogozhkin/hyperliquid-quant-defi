@@ -115,7 +115,7 @@ export const CHANGELOG_HERO_METRICS: ChangelogHeroMetrics = {
   activeSleeves: 14,
   venues: 17,
   invariants: 12,
-  automatedTests: 2856,
+  automatedTests: 3567,
 };
 
 export interface ChangelogEraMeta {
@@ -151,14 +151,14 @@ export const CHANGELOG_CATEGORIES: Array<{
 export const CHANGELOG_ERAS: ChangelogEraMeta[] = [
   {
     id: "alpha-pool-live",
-    range: { en: "Dec 09–10, 2026", ru: "9–10 дек 2026" },
+    range: { en: "Dec 09–13, 2026", ru: "9–13 дек 2026" },
     label: {
       en: "New Strategies, Smarter Risk Caps & Clearer Reporting",
       ru: "Новые стратегии, умная защита капитала и ясная отчётность",
     },
     subtitle: {
-      en: "25 vetted models in the pool, zero-risk trial isolation, 14 portfolio yield upgrades, Strategy Pipeline & plain Telegram summaries",
-      ru: "25 проверенных моделей в пуле, изоляция новичков без риска для фонда, 14 улучшений доходности, Конвейер стратегий и понятные сводки в Telegram",
+      en: "Demo fund limits, trading costs and strategy results",
+      ru: "Лимиты демофонда, расходы на сделки и результаты стратегий",
     },
     accent: "green",
   },
@@ -408,16 +408,311 @@ export const DAILY_VELOCITY: DailyVelocityPoint[] = [
       ru: "13 обновлений: тормоз при просадке, 14 улучшений доходности, пул из 25 моделей, Конвейер стратегий и чистый интерфейс",
     },
   },
+  {
+    date: "2026-12-11",
+    shortLabel: "11 Dec",
+    prs: 25,
+    devWaves: 0,
+    era: "alpha-pool-live",
+    note: { en: "One strong day carries less weight", ru: "Один удачный день меньше влияет на прогноз" }
+  },
+  {
+    date: "2026-12-12",
+    shortLabel: "12 Dec",
+    prs: 17,
+    devWaves: 0,
+    era: "alpha-pool-live",
+    note: { en: "How close is the demo fund to its limit?", ru: "Какой запас остался до лимита риска?" }
+  },
+  {
+    date: "2026-12-13",
+    shortLabel: "13 Dec",
+    prs: 10,
+    devWaves: 0,
+    era: "alpha-pool-live",
+    note: { en: "What does a switch really cost?", ru: "Во сколько обходится смена позиции?" }
+  },
 ];
 
 export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
+  {
+    id: "daily-2026-12-13",
+    era: "alpha-pool-live",
+    date: "2026-12-13",
+    versionTag: "2026-12-13 · 10 PRs",
+    categories: [
+      "yield",
+      "architecture",
+      "safety",
+      "ui"
+    ],
+    isFeatured: true,
+    title: { en: "What does a switch really cost?", ru: "Во сколько обходится смена позиции?" },
+    summary: { en: "Before moving demo capital, Autopilot now accounts for even small trading fees. The report shows why a transfer was skipped and which positions contribute most to the income shortfall.", ru: "Прежде чем переместить средства демофонда, Автопилот учитывает даже небольшие комиссии. В отчёте видно, почему перевод пропущен и какие позиции больше всего снижают доход относительно резерва." },
+    highlights: [
+      {
+        category: "yield",
+        en: "HIP-3 uses the lower of the current and smoothed rates. Boros deducts costs over the full term of the contract.",
+        ru: "Для HIP-3 берём меньшую из текущей и сглаженной ставок. Для Boros вычитаем расходы за весь срок контракта."
+      },
+      {
+        category: "safety",
+        en: "If the USDT0 exchange rate cannot be confirmed, new funds stay idle. After a deviation, two readings must confirm recovery.",
+        ru: "Если курс USDT0 к USDC не подтверждён, новые средства остаются без процентов. После отклонения нужны два замера в пределах допуска."
+      },
+      {
+        category: "architecture",
+        en: "Strategy versions now share the same market snapshot for comparison. Only confirmed payments count towards results.",
+        ru: "Для сравнения версий стратегий используем один снимок рынка. В результат включаем только подтверждённые выплаты."
+      }
+    ],
+    impacts: [
+      {
+        label: { en: "Recovery check", ru: "Подтверждение курса" },
+        value: { en: "2 readings", ru: "2 замера" },
+        tone: "info"
+      }
+    ],
+    visuals: [
+      {
+        kind: "flow",
+        title: { en: "How the demo reserve resumes earning", ru: "Когда деморезерв снова начинает приносить проценты" },
+        steps: [
+          {
+            label: { en: "Rate outside limits", ru: "Курс вне допуска" },
+            value: { en: "Pause", ru: "Пауза" },
+            tone: "info"
+          },
+          {
+            label: { en: "Back in range", ru: "Возврат в диапазон" },
+            value: { en: "Two readings", ru: "Два замера" },
+            tone: "violet"
+          },
+          {
+            label: { en: "Checks passed", ru: "Проверки пройдены" },
+            value: { en: "Placement allowed", ru: "Можно размещать" },
+            tone: "ok"
+          }
+        ]
+      },
+      {
+        kind: "breakdown",
+        title: { en: "Updates by primary focus", ru: "Обновления по основной задаче" },
+        segments: [
+          { category: "yield", count: 4 },
+          { category: "architecture", count: 2 },
+          { category: "safety", count: 3 },
+          { category: "ui", count: 1 }
+        ]
+      }
+    ],
+    prs: [
+      { number: 245, title: "Укрепить границы подпакетов бэкенда и ускорить пакетный расчёт пула нейтральных моделей", date: "2026-12-13" },
+      { number: 244, title: "Взвешивать доходность по залогу и разделять расходы по времени открытия сделок", date: "2026-12-13" },
+      { number: 243, title: "Учитывать окупаемость HIP‑3 и Boros, размещать свободный резерв и проверять временные стопы XS", date: "2026-12-13" },
+      { number: 242, title: "Повторно загружать пропущенный funding в общем расчёте XS после закрытия позиций", date: "2026-12-13" },
+      { number: 241, title: "Изолировать версии стратегий, устранить утечку будущих данных и учитывать только подтверждённый funding", date: "2026-12-13" },
+      { number: 239, title: "Согласовать суточный счётчик критических нарушений в Prometheus и Live Desk", date: "2026-12-13" },
+      { number: 238, title: "Включить gzip для метрик и CSV и уточнить причины INV-06 у Boros и HIP-3", date: "2026-12-13" },
+      { number: 237, title: "Учесть расходы на ротацию в ребалансе и исправить диагностику комиссий и отказов", date: "2026-12-13" },
+      { number: 235, title: "Защитить резервы демофонда и разделить результат и прогноз доходности", date: "2026-12-13" },
+      { number: 234, title: "Ускорить сбор метрик Live Desk и расчёт расписания без потери свежести данных", date: "2026-12-13" }
+    ]
+  },
+  {
+    id: "daily-2026-12-12",
+    era: "alpha-pool-live",
+    date: "2026-12-12",
+    versionTag: "2026-12-12 · 17 PRs",
+    categories: [
+      "safety",
+      "yield",
+      "architecture",
+      "ui"
+    ],
+    title: { en: "How close is the demo fund to its limit?", ru: "Какой запас остался до лимита риска?" },
+    summary: { en: "The demo fund now includes HIP-3 prices in its minute-by-minute checks. You can see the remaining room for losses, and a restart preserves the daily stop.", ru: "Демофонд каждую минуту учитывает цены HIP-3. На экране виден запас до дневного лимита потерь. Если защита уже сработала, перезапуск её не отключит." },
+    highlights: [
+      {
+        category: "safety",
+        en: "Stale risk estimates disappear from the dashboard. A failed calculation no longer wipes out a recorded loss.",
+        ru: "Устаревшие оценки риска исчезают с экрана. Если расчёт прервался, зафиксированный убыток сохраняется."
+      },
+      {
+        category: "yield",
+        en: "For losing XS positions held for two days, the loss threshold tightens to 6% unless a stricter limit applies.",
+        ru: "Для убыточных позиций XS после двух суток порог потерь снижается до 6%, если уже не действует более строгий лимит."
+      },
+      {
+        category: "architecture",
+        en: "Strategy cards, charts and CSV downloads reuse a single portfolio calculation, speeding up navigation.",
+        ru: "Карточки стратегий, графики и выгрузка CSV используют общий расчёт портфеля. Переключаться между стратегиями стало быстрее."
+      }
+    ],
+    impacts: [
+      {
+        label: { en: "Risk check", ru: "Проверка риска" },
+        value: { en: "Every minute", ru: "Каждую минуту" },
+        tone: "info"
+      }
+    ],
+    visuals: [
+      {
+        kind: "flow",
+        title: { en: "What survives a restart", ru: "Как сохраняется дневная защита" },
+        steps: [
+          {
+            label: { en: "Loss limit reached", ru: "Лимит исчерпан" },
+            value: { en: "Stop", ru: "Остановка" },
+            tone: "info"
+          },
+          {
+            label: { en: "Before restart", ru: "До перезапуска" },
+            value: { en: "Loss saved", ru: "Убыток записан" },
+            tone: "violet"
+          },
+          {
+            label: { en: "After restart", ru: "После перезапуска" },
+            value: { en: "Stop remains", ru: "Защита активна" },
+            tone: "ok"
+          }
+        ]
+      },
+      {
+        kind: "breakdown",
+        title: { en: "Updates by primary focus", ru: "Обновления по основной задаче" },
+        segments: [
+          { category: "safety", count: 6 },
+          { category: "yield", count: 5 },
+          { category: "architecture", count: 5 },
+          { category: "ui", count: 1 }
+        ]
+      }
+    ],
+    prs: [
+      { number: 232, title: "Ускорить карточки стратегий и экспорт CSV в Live Desk", date: "2026-12-12" },
+      { number: 231, title: "Проверять типы всего бэкенда и учитывать изолированную маржу из реестра", date: "2026-12-12" },
+      { number: 230, title: "Разделить расчёт и исполнение пар Spot/Perp и CEX/DEX", date: "2026-12-12" },
+      { number: 229, title: "Разделить оценку, планирование и исполнение портфеля XS Alpha", date: "2026-12-12" },
+      { number: 228, title: "Проверять восстановление и скорость расчёта портфеля до выпуска", date: "2026-12-12" },
+      { number: 227, title: "Сохранять историю и позиции демостратегий с восстановлением после сбоя", date: "2026-12-12" },
+      { number: 226, title: "Проверять типы планировщика и стратегий и обрабатывать отсутствие истории финансирования XS", date: "2026-12-12" },
+      { number: 225, title: "Разделить расчёт Autopilot на этапы и восстановить резервную оценку BTC DVOL", date: "2026-12-12" },
+      { number: 224, title: "Повторять отложенный расчёт демофонда и скрывать устаревшие оценки риска", date: "2026-12-12" },
+      { number: 223, title: "Сохранить убыток и аварийную остановку при сбоях расчёта демофонда", date: "2026-12-12" },
+      { number: 222, title: "Учитывать цены HIP-3 при минутном контроле демофонда и показать запас до лимита", date: "2026-12-12" },
+      { number: 221, title: "Ускорить проверку нейтральных моделей и устранить ошибки допуска в демофонд", date: "2026-12-12" },
+      { number: 220, title: "Ограничить риск демофонда и отделить чистый результат от прогноза кэрри", date: "2026-12-12" },
+      { number: 217, title: "refactor(domain): engine в StrategyRegistry и контракт P&L сливов вместо ручных списков", date: "2026-12-12" },
+      { number: 216, title: "refactor(carry): правила выхода carry-сливов в alpha/carry/lifecycle.py + golden-снапшоты", date: "2026-12-12" },
+      { number: 219, title: "fix(xs): тайм-стоп залежавшихся лузеров — после 48ч стоп по монете сужается до 600 bps", date: "2026-12-12" },
+      { number: 218, title: "chore(alphas): ежедневное пополнение пула моделей (2026-12-12)", date: "2026-12-12" }
+    ]
+  },
+  {
+    id: "daily-2026-12-11",
+    era: "alpha-pool-live",
+    date: "2026-12-11",
+    versionTag: "2026-12-11 · 25 PRs",
+    categories: [
+      "yield",
+      "safety",
+      "ui",
+      "architecture"
+    ],
+    title: { en: "One strong day carries less weight", ru: "Один удачный день меньше влияет на прогноз" },
+    summary: { en: "Autopilot discounts exceptional days when estimating returns. The combined allocation limit for XS strategies fell from 32% to 15% of the portfolio.", ru: "Автопилот сглаживает влияние рекордных дней на оценку доходности. Общий лимит для группы стратегий XS снизился с 32% до 15% портфеля." },
+    highlights: [
+      {
+        category: "yield",
+        en: "The model pool report now includes price movements when explaining gains and losses.",
+        ru: "В отчёте по пулу моделей теперь видно, какую часть прибыли или убытка дало изменение цен."
+      },
+      {
+        category: "safety",
+        en: "The stop for an individual coin now caps losses allowed by the strategy rules even when volatility rises.",
+        ru: "При росте волатильности стратегия больше не может расширить стоп сверх заданного для монеты порога."
+      },
+      {
+        category: "ui",
+        en: "The glossary and analytics load when opened, reducing the work needed to show the first screen.",
+        ru: "Словарь и аналитика загружаются при открытии. Для показа первого экрана требуется меньше данных."
+      }
+    ],
+    impacts: [
+      {
+        label: { en: "XS allocation cap", ru: "Лимит группы XS" },
+        value: { en: "32% → 15%", ru: "32% → 15%" },
+        tone: "info"
+      }
+    ],
+    visuals: [
+      {
+        kind: "flow",
+        title: { en: "How Autopilot assesses XS strategies", ru: "Как Автопилот оценивает стратегии XS" },
+        steps: [
+          {
+            label: { en: "Daily returns", ru: "Результаты по дням" },
+            value: { en: "Trim extremes", ru: "Сгладить пики" },
+            tone: "info"
+          },
+          {
+            label: { en: "Estimated return", ru: "Прогноз" },
+            value: { en: "Compare to reserve", ru: "Сравнить с резервом" },
+            tone: "violet"
+          },
+          {
+            label: { en: "Group allocation", ru: "Доля группы" },
+            value: { en: "Up to 15%", ru: "До 15%" },
+            tone: "ok"
+          }
+        ]
+      },
+      {
+        kind: "breakdown",
+        title: { en: "Updates by primary focus", ru: "Обновления по основной задаче" },
+        segments: [
+          { category: "yield", count: 6 },
+          { category: "safety", count: 5 },
+          { category: "ui", count: 2 },
+          { category: "architecture", count: 12 }
+        ]
+      }
+    ],
+    prs: [
+      { number: 215, title: "feat(xs): опциональная alt-index нейтрализация, vol-parity ног и кап 24h-волатильности шортов", date: "2026-12-11" },
+      { number: 214, title: "fix(autopilot): устойчивая к выбросам оценка APR xs-сливов и кап xs-кластера 0.15", date: "2026-12-11" },
+      { number: 213, title: "fix(analytics): P&L-мост promoted pool, INV-06 для него и cost/alpha Autopilot", date: "2026-12-11" },
+      { number: 212, title: "fix(xs): per_coin_stop_loss_bps как жёсткий потолок стопа по монете", date: "2026-12-11" },
+      { number: 211, title: "fix(autopilot): называть ограничение шага ребаланса в clamp_reason", date: "2026-12-11" },
+      { number: 210, title: "chore(tests): никогда не загружать локальный .env в os.environ во время тестов", date: "2026-12-11" },
+      { number: 209, title: "refactor(autopilot): разбить hl_autopilot (9492 строки) на пакет hl_quant/autopilot", date: "2026-12-11" },
+      { number: 208, title: "refactor(diagnostics): разбить hl_telemetry_diagnostics (7012 строк) на пакет diagnostics/telemetry", date: "2026-12-11" },
+      { number: 207, title: "chore(alphas): ежедневное пополнение пула моделей (2026-12-11)", date: "2026-12-11" },
+      { number: 206, title: "refactor(metrics): разбить render_prometheus_metrics (2187 строк) на коллекторы hl_quant.telemetry", date: "2026-12-11" },
+      { number: 205, title: "Включить listing_short и promoted_alpha_pool в проверку INV-11 и дать promoted_alpha_pool канонический id", date: "2026-12-11" },
+      { number: 204, title: "refactor(api): разбить create_app() на api/context.py и 12 доменных модулей api/routers/*", date: "2026-12-11" },
+      { number: 202, title: "refactor(scheduler): дефолты параметров джобов в config/strategies/scheduler_defaults.yaml + golden-снапшот JobSpec", date: "2026-12-11" },
+      { number: 203, title: "Ввести единый реестр стратегий domain/strategy_registry и вывести из него разрозненные словари (P1.1)", date: "2026-12-11" },
+      { number: 201, title: "Перевести корневые модули hl_quant на канонические хелперы common.num/common.io (P1.2)", date: "2026-12-11" },
+      { number: 200, title: "chore(typecheck): pyright для v2-ядра (0 ошибок) + шаг в CI", date: "2026-12-11" },
+      { number: 199, title: "Синхронизировать цифры в README/AGENTS/wiki/skills с кодом и добавить тест от дрейфа документации", date: "2026-12-11" },
+      { number: 198, title: "Вынести канонические хелперы as_float/opt_finite_float/as_int и read_json_safe/write_json_atomic в hl_quant.common (P1.1)", date: "2026-12-11" },
+      { number: 195, title: "Запускать проверку контракта OpenAPI ↔ types.ts при изменении только TS-стороны контракта", date: "2026-12-11" },
+      { number: 194, title: "Включить ruff flake8-bugbear (B) и закрыть его находки без изменения поведения", date: "2026-12-11" },
+      { number: 197, title: "Сузить проглатываемые исключения и логировать их с редактированием секретов (P0.2)", date: "2026-12-11" },
+      { number: 196, title: "perf(frontend): ленивый глоссарий и загрузка /overview, /analytics по вкладке (P0.4)", date: "2026-12-11" },
+      { number: 193, title: "Синхронизировать детектор fee_churn_warning с текущим live-кэрри и 4ч-агрегацию CUSUM для дисковых тиков", date: "2026-12-11" },
+      { number: 192, title: "Устранить блокировку ребаланса payback_hurdle_failed, ложное обнуление hip3 и порог roe_hurdle в spot_perp", date: "2026-12-11" },
+      { number: 191, title: "chore(alphas): ежедневное пополнение пула моделей (2026-12-11)", date: "2026-12-11" }
+    ]
+  },
   {
     id: "daily-2026-12-10",
     era: "alpha-pool-live",
     date: "2026-12-10",
     versionTag: "2026-12-10 · 13 PRs",
     categories: ["yield", "architecture", "ui", "safety"],
-    isFeatured: true,
     title: {
       en: "Drawdown Protection, 14 Yield Upgrades, 25-Model Pool & Clearer Strategy Pipeline",
       ru: "Защита от просадок, 14 улучшений доходности, пул из 25 моделей и простой Конвейер стратегий",
