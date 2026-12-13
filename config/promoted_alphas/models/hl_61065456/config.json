@@ -1,0 +1,8 @@
+{
+  "carry_horizon": 72,
+  "ema_halflife": 24,
+  "max_single_weight": 0.11,
+  "prem_horizon": 48,
+  "pullback_horizon": 24,
+  "trend_horizon": 96
+}
