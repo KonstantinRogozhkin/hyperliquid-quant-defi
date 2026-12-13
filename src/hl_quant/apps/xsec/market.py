@@ -17,6 +17,7 @@ from hl_quant.alpha.xsec.config import (
     XSecAlphaConfig,
     _int_safe,
 )
+from hl_quant.common.io import read_json_safe
 from hl_quant.common.num import as_float
 
 
@@ -320,6 +321,25 @@ def _parse_meta_and_asset_ctxs(body: Any) -> dict[str, dict[str, Any]]:
     return live_ctxs
 
 
+def funding_fetch_requirements(
+    state: dict[str, Any], directory: Path, cfg: XSecAlphaConfig
+) -> tuple[list[str], dict[str, int]]:
+    """A late settlement needs the original hour even after the asset leaves the book."""
+    books = [state]
+    if cfg.use_promoted_alpha_pool:
+        tracker = read_json_safe(directory / "model_tracker.json") or {}
+        books.extend((tracker.get("models") or {}).values())
+    coins = set(state.get("positions") or {})
+    retries: dict[str, int] = {}
+    for book in books:
+        coins.update(book.get("last_weights") or {})
+        for coin, unpaid in (book.get("pending_funding") or {}).items():
+            if unpaid:
+                start = min(int(row["hour"]) for row in unpaid) * MS_PER_HOUR - 300_000
+                retries[coin] = min(retries.get(coin, start), start)
+    return sorted(coins | retries.keys()), retries
+
+
 def fetch_xsec_live_inputs(
     client: httpx.Client | None,
     *,
@@ -344,7 +364,7 @@ def fetch_xsec_live_inputs(
     start_ms = max(0, int(now_ms) - max(72, int(lookback_hours)) * MS_PER_HOUR)
 
     def _fetch_one_coin(http_client: httpx.Client, coin: str) -> tuple[str, list[dict[str, Any]], list[dict[str, Any]]]:
-        rows_c = fetch_hypercore_candles_cached(
+        rows_c = [] if coin not in live_ctxs else fetch_hypercore_candles_cached(
             http_client,
             coin,
             start_ms,
@@ -377,6 +397,8 @@ def fetch_xsec_live_inputs(
         for ec in sorted(extra_coins or ()):
             if ec in live_ctxs and ec not in cand_coins:
                 cand_coins.append(ec)
+        # Delisted symbols are eligible only for historical cash settlements.
+        cand_coins.extend(sorted(set(funding_retry_ms or {}) - set(cand_coins)))
         return cand_coins
 
     candles_by_coin: dict[str, list[dict[str, Any]]] = {}
