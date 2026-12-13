@@ -635,7 +635,9 @@
     "mae_bps": "float64",
     "margin_locked_usd": "float64",
     "mfe_bps": "float64",
+    "min_payback_hours_at_entry": "float64",
     "oracle_div_bps": "float64",
+    "paid_back": "object",
     "post_only_safe": "bool",
     "round_trip_cost_usd": "float64",
     "short_symbol": "str",
@@ -677,6 +679,8 @@
      null,
      null,
      null,
+     null,
+     null,
      null
     ],
     [
@@ -705,6 +709,8 @@
      -0.0525,
      "dev",
      "9e07ffaf2a35",
+     null,
+     null,
      null,
      null,
      null,
@@ -747,6 +753,8 @@
      null,
      null,
      null,
+     null,
+     null,
      null
     ],
     [
@@ -775,6 +783,8 @@
      -0.0525,
      "dev",
      "9e07ffaf2a35",
+     null,
+     null,
      null,
      null,
      null,
@@ -816,6 +826,8 @@
      0.3995,
      0.0,
      50.0,
+     5.6,
+     true,
      0.0,
      3.97
     ],
@@ -851,6 +863,8 @@
      0.3995,
      0.0,
      6.0,
+     5.6,
+     true,
      0.0,
      3.97
     ]
@@ -1372,7 +1386,9 @@
     "mae_bps": 0.0,
     "margin_locked_usd": 875.0,
     "mfe_bps": 3.97,
+    "min_payback_hours_at_entry": 5.6,
     "oracle_div_bps": 8.0,
+    "paid_back": true,
     "post_only_safe": true,
     "round_trip_cost_usd": 0.105,
     "short_symbol": "xyz:SKHX",
@@ -1403,7 +1419,9 @@
     "mae_bps": 0.0,
     "margin_locked_usd": 875.0,
     "mfe_bps": 3.97,
+    "min_payback_hours_at_entry": 5.6,
     "oracle_div_bps": 8.0,
+    "paid_back": true,
     "post_only_safe": true,
     "round_trip_cost_usd": 0.105,
     "short_symbol": "xyz:AAOI",

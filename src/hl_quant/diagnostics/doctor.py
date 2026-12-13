@@ -847,7 +847,7 @@ def _to_anomaly_entry(inv: dict[str, Any]) -> dict[str, Any]:
         "metric_value": inv["metric_value"],
         "threshold": inv["threshold"],
     }
-    for extra_k in ("uncalibrated_active", "calibrated_but_halted"):
+    for extra_k in ("uncalibrated_active", "calibrated_but_halted", "metric_name", "metric_unit", "sample_scope"):
         if extra_k in inv:
             out[extra_k] = inv[extra_k]
     return out
@@ -871,6 +871,7 @@ def evaluate_system_invariants(
 
     Returns ``(invariants, invariants_summary, active_anomalies)``.
     """
+    from hl_quant.diagnostics.churn import evaluate_churn
     from hl_quant.hl_analytics_risk import extract_sleeve_cash_and_sweep
     from hl_quant.hl_diagnostics_doctor import (
         canonical_strategy_id,
@@ -908,45 +909,25 @@ def evaluate_system_invariants(
     )
     has_ap = bool(ap_state)
 
-    # Load closed (ITD for INV-06 >=5 trade statistical check + window-scoped) & open trades
-    closed_trades_all: list[dict[str, Any]] = []
-    closed_trades: list[dict[str, Any]] = []
-    open_trades: list[dict[str, Any]] = []
-    if isinstance(trades_payload, dict) and isinstance(trades_payload.get("trades"), list):
-        for t in trades_payload["trades"]:
-            if not isinstance(t, dict):
-                continue
-            if str(t.get("status") or "closed").lower() == "open":
-                open_trades.append(t)
-            else:
-                closed_trades_all.append(t)
-                if cutoff_ms <= 0 or int(_f(t.get("closed_at_ms") or t.get("opened_at_ms"))) >= cutoff_ms:
-                    closed_trades.append(t)
-    else:
-        from hl_quant.hl_telemetry_diagnostics import build_trades_payload
+    if not isinstance(trades_payload, dict) or not isinstance(trades_payload.get("trades"), list):
+        from hl_quant.diagnostics.telemetry.trade_extraction import _diagnostic_trade_rows
 
-        tr_all_doc = build_trades_payload(data_root, status="all", limit=1000, window="itd")
-        for t in tr_all_doc.get("trades") or []:
-            if not isinstance(t, dict):
-                continue
-            if str(t.get("status") or "").lower() == "open":
-                open_trades.append(t)
-            else:
-                closed_trades_all.append(t)
-                if cutoff_ms <= 0 or int(_f(t.get("closed_at_ms") or t.get("opened_at_ms"))) >= cutoff_ms:
-                    closed_trades.append(t)
+        trades_payload = {"trades": _diagnostic_trade_rows(data_root, tier0_apr, ov)}
 
-    # Full ITD closed counts per strategy for INV-06 (>=5 closed trades check) and window-scoped map
     closed_by_strat: dict[str, list[dict[str, Any]]] = {}
-    for t in closed_trades:
-        sid = canonical_strategy_id(t.get("strategy_id") or t.get("strategy"))
-        if sid:
-            closed_by_strat.setdefault(sid, []).append(t)
     closed_by_strat_itd: dict[str, list[dict[str, Any]]] = {}
-    for t in closed_trades_all:
-        sid = canonical_strategy_id(t.get("strategy_id") or t.get("strategy"))
+    open_trades: list[dict[str, Any]] = []
+    for trade in trades_payload["trades"]:
+        if not isinstance(trade, dict):
+            continue
+        if str(trade.get("status", "closed")).lower() == "open":
+            open_trades.append(trade)
+            continue
+        sid = canonical_strategy_id(trade.get("strategy_id") or trade.get("strategy"))
         if sid:
-            closed_by_strat_itd.setdefault(sid, []).append(t)
+            closed_by_strat_itd.setdefault(sid, []).append(trade)
+            if cutoff_ms <= 0 or int(_f(trade.get("closed_at_ms") or trade.get("opened_at_ms"))) >= cutoff_ms:
+                closed_by_strat.setdefault(sid, []).append(trade)
 
     invariants: list[dict[str, Any]] = []
 
@@ -1324,144 +1305,10 @@ def evaluate_system_invariants(
     )
 
     # ------------------------------------------------------------------ INV-06
-    # When closed >= 5: premature_exit_rate < 40% and costs / gross_carry < 0.8
-    # When a bounded window (e.g. since_deploy / 24h / 7d) is requested, strictly evaluate window-scoped trades
-    # so pre-deploy legacy churn cannot taint post-deploy cohorts.
-    inv06_offenders: list[dict[str, Any]] = []
-    lb_by_sid: dict[str, dict[str, Any]] = {}
-    if isinstance(analytics, dict):
-        for r in analytics.get("leaderboard") or []:
-            if isinstance(r, dict):
-                cs = canonical_strategy_id(r.get("strategy_id") or r.get("id"))
-                if cs:
-                    lb_by_sid[cs] = r
-    inv06_use_window_only = norm_window == "since_deploy" and cutoff_ms > 0
-    for sid, rows_itd in closed_by_strat_itd.items():
-        if inv06_use_window_only:
-            rows = closed_by_strat.get(sid) or []
-            row_scope = norm_window
-        else:
-            win_rows = closed_by_strat.get(sid) or []
-            if len(win_rows) >= 5:
-                rows = win_rows
-                row_scope = norm_window
-            else:
-                rows = rows_itd
-                row_scope = "itd_fallback" if norm_window != "itd" else "itd"
-        if len(rows) < 5:
-            continue
-        prem_cnt = sum(1 for r in rows if (r.get("exit_diagnostics") or {}).get("premature_exit_flag") is True)
-        prem_rate = round((prem_cnt / len(rows)) * 100.0, 1)
-        bridge = (lb_by_sid.get(sid) or {}).get("pnl_bridge") if row_scope in ("itd", "itd_fallback") else None
-        if isinstance(bridge, dict) and "cost_to_gross_alpha_ratio" in bridge:
-            cost_ratio = _opt_f(bridge.get("cost_to_gross_alpha_ratio"))
-            costs_abs = abs(_f(bridge.get("total_execution_costs_usd")))
-            gross_a = _f(bridge.get("gross_funding_usd")) + _f(bridge.get("gross_basis_or_pair_mtm_usd"))
-        else:
-            costs_abs = sum(abs(_f(r.get("round_trip_cost_usd"))) for r in rows)
-            gross_a = sum(_f(r.get("gross_alpha_usd")) for r in rows)
-            cost_ratio = round(costs_abs / gross_a, 2) if gross_a > 1e-4 else (None if costs_abs > 0.0 else 0.0)
-        burn_breach = (costs_abs > 0.0 and gross_a <= 1e-4) or (cost_ratio is not None and cost_ratio >= 0.8)
-        total_notional = sum(abs(_f(r.get("notional_usd"))) for r in rows)
-        cost_to_notional_bps = round((costs_abs / total_notional) * 1e4, 2) if total_notional > 1e-6 else None
-        is_directional_zero_churn_low_cost = bool(
-            sid in _DIRECTIONAL_OR_RV_SLEEVES
-            and prem_rate == 0.0
-            and burn_breach
-            and (cost_to_notional_bps is None or cost_to_notional_bps < 30.0)
-        )
-        if prem_rate >= 40.0 or burn_breach:
-            off_row: dict[str, Any] = {
-                "strategy_id": sid,
-                "closed_count": len(rows),
-                "premature_exit_rate_pct": prem_rate,
-                "cost_to_gross_alpha_ratio": cost_ratio,
-                "window": row_scope,
-            }
-            if cost_to_notional_bps is not None:
-                off_row["cost_to_notional_bps"] = cost_to_notional_bps
-            if is_directional_zero_churn_low_cost:
-                off_row["soft_warning"] = True
-                off_row["downgraded_reason"] = "directional_zero_churn_low_cost"
-            inv06_offenders.append(off_row)
-    inv06_fail = bool(inv06_offenders)
-    inv06_legacy_only = bool(
-        inv06_offenders
-        and norm_window in ("24h", "7d")
-        and all(o.get("window") == "itd_fallback" for o in inv06_offenders)
-    )
-    inv06_directional_soft_only = bool(
-        inv06_offenders
-        and not inv06_legacy_only
-        and all(
-            bool(o.get("soft_warning")) or (norm_window in ("24h", "7d") and o.get("window") == "itd_fallback")
-            for o in inv06_offenders
-        )
-    )
-    worst_inv06 = max(inv06_offenders, key=lambda x: x["premature_exit_rate_pct"]) if inv06_offenders else None
-    inv06_details_str = ", ".join(
-        f"{o['strategy_id']} [{o['window']}] (premature {o['premature_exit_rate_pct']}%, cost/alpha "
-        + (
-            f"{o['cost_to_gross_alpha_ratio']}x"
-            if o["cost_to_gross_alpha_ratio"] is not None
-            else "∞ (gross<=0)"
-        )
-        + (
-            f", cost/notional {o['cost_to_notional_bps']} bps"
-            if (o.get("soft_warning") and o.get("cost_to_notional_bps") is not None)
-            else ""
-        )
-        + ")"
-        for o in inv06_offenders
-    )
-    if inv06_legacy_only:
-        inv06_status = "WARN"
-        inv06_severity = "warning"
-        inv06_code = "LEGACY_ITD_CHURN_OR_COST_BURN"
-        inv06_msg = (
-            f"{len(inv06_offenders)} sleeve(s) breach churn/cost-burn caps (legacy ITD fallback; 0 active breaches in {norm_window} window): "
-            + inv06_details_str
-        )
-    elif inv06_directional_soft_only:
-        inv06_status = "WARN"
-        inv06_severity = "warning"
-        inv06_code = "DIRECTIONAL_NEGATIVE_GROSS_LOW_COST"
-        inv06_msg = (
-            f"{len(inv06_offenders)} directional/RV sleeve(s) had negative/low short-term gross alpha with 0% premature exits and low execution cost (window={norm_window}): "
-            + inv06_details_str
-        )
-    elif inv06_fail:
-        inv06_status = "FAIL"
-        inv06_severity = "critical"
-        inv06_code = "EXCESSIVE_PREMATURE_EXIT_OR_COST_BURN"
-        inv06_msg = (
-            f"{len(inv06_offenders)} sleeve(s) breach churn/cost-burn caps (window={norm_window}): "
-            + inv06_details_str
-        )
-    else:
-        inv06_status = "PASS"
-        inv06_severity = "ok"
-        inv06_code = "EXCESSIVE_PREMATURE_EXIT_OR_COST_BURN"
-        inv06_msg = f"All sleeves with >=5 closed trades keep premature exits <40% and cost/alpha <0.8x (window={norm_window})"
-    invariants.append(
-        _make_invariant(
-            "INV-06",
-            code=inv06_code,
-            status=inv06_status,
-            severity=inv06_severity,
-            component=worst_inv06["strategy_id"] if worst_inv06 else "execution",
-            formula="closed >= 5 => premature_exit_rate < 40% and costs / gross_carry < 0.8",
-            message=inv06_msg,
-            metric_value=worst_inv06["premature_exit_rate_pct"] if worst_inv06 else 0.0,
-            threshold=40.0,
-            evidence={
-                "requested_window": norm_window,
-                "legacy_itd_fallback_only": inv06_legacy_only,
-                "directional_zero_churn_soft_only": inv06_directional_soft_only,
-                "offenders": inv06_offenders,
-            },
-        )
-    )
+    invariants.append(_make_invariant(
+        "INV-06",
+        **evaluate_churn(norm_window, closed_by_strat, closed_by_strat_itd, _DIRECTIONAL_OR_RV_SLEEVES),
+    ))
 
     # ------------------------------------------------------------------ INV-07
     # :00 event trades opened_lag_sec in [-300, -5]
@@ -1516,6 +1363,13 @@ def evaluate_system_invariants(
     )
 
     # ------------------------------------------------------------------ INV-08
+    lb_by_sid: dict[str, dict[str, Any]] = {}
+    if isinstance(analytics, dict):
+        for r in analytics.get("leaderboard") or []:
+            if isinstance(r, dict):
+                cs = canonical_strategy_id(r.get("strategy_id") or r.get("id"))
+                if cs:
+                    lb_by_sid[cs] = r
     # Market Neutral sleeves: max_net_directional_pct_nav < 5%
     def _windowed_neutrality_peak(
         sid: str,

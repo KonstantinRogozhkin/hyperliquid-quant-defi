@@ -298,6 +298,7 @@
     "limit_px": "float64",
     "long_symbol": "str",
     "margin_locked_usd": "float64",
+    "min_payback_hours_at_entry": "float64",
     "oracle_div_bps": "float64",
     "post_only_safe": "bool",
     "short_symbol": "str",
@@ -309,6 +310,7 @@
     [
      1764601200000,
      "OPEN",
+     10.8,
      "",
      "HIGH",
      "xyz:HIGH",
@@ -623,6 +625,7 @@
     "limit_px": 100.02296427942562,
     "long_symbol": "io:HIGH",
     "margin_locked_usd": 5000.0,
+    "min_payback_hours_at_entry": 10.8,
     "oracle_div_bps": 0.0,
     "post_only_safe": true,
     "short_symbol": "xyz:HIGH",

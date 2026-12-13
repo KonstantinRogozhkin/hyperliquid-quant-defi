@@ -76,6 +76,9 @@
      }
     ],
     "recent_gate_rejections": [],
+    "reentry_requires_confirmation": [
+     "SKHX"
+    ],
     "reserve_apr_pct": 10.42,
     "reserve_yield_usd": 2.0221,
     "return_pct": 0.003,
@@ -241,7 +244,9 @@
     "mae_bps": "float64",
     "margin_locked_usd": "float64",
     "mfe_bps": "float64",
+    "min_payback_hours_at_entry": "float64",
     "oracle_div_bps": "float64",
+    "paid_back": "object",
     "post_only_safe": "bool",
     "round_trip_cost_usd": "float64",
     "short_symbol": "str",
@@ -283,6 +288,8 @@
      null,
      null,
      null,
+     null,
+     null,
      null
     ],
     [
@@ -317,6 +324,8 @@
      -0.2112,
      0.0,
      45.0,
+     6.2,
+     false,
      -1.44,
      0.0
     ]
@@ -418,6 +427,9 @@
     }
    ],
    "recent_gate_rejections": [],
+   "reentry_requires_confirmation": [
+    "SKHX"
+   ],
    "reserve_apr_pct": 10.42,
    "reserve_yield_usd": 2.0221,
    "return_pct": 0.003,
@@ -481,7 +493,9 @@
     "mae_bps": -1.44,
     "margin_locked_usd": 2500.0,
     "mfe_bps": 0.0,
+    "min_payback_hours_at_entry": 6.2,
     "oracle_div_bps": 8.5,
+    "paid_back": false,
     "post_only_safe": true,
     "round_trip_cost_usd": 0.3,
     "short_symbol": "xyz:SKHX",

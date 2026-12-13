@@ -129,6 +129,8 @@ def test_implied_apr_mtm_decays_to_zero_at_maturity(tmp_path: Path) -> None:
     assert res1["state"]["positions"] == {}
     assert res1["summary"]["funding_pnl_usd"] > 0.0
     assert res1["trades"][-1]["reason"] == "maturity_settlement"
+    horizon = res0["trades"][0]["min_payback_hours_at_entry"]
+    assert horizon > 0 and res1["trades"][-1]["min_payback_hours_at_entry"] == horizon
 
 
 def test_idempotent_clock_and_disk_snapshot_loading(tmp_path: Path) -> None:

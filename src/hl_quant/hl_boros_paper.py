@@ -1482,6 +1482,7 @@ def run_boros_paper_tick(
                         "entry_fixed_apr_pct": entry_fixed,
                         "entry_edge_apr_pct": entry_edge_for_row,
                         "entry_spread_apr_pct": entry_edge_for_row,
+                        "min_payback_hours_at_entry": opt_finite_float(pos.get("min_payback_hours_at_entry")),
                         "exit_mark_apr_pct": as_float(pos.get("last_mark_apr_pct"), 0.0),
                         "days_to_maturity": rem_days,
                         "hours_to_maturity_at_entry": entry_ttm_h,

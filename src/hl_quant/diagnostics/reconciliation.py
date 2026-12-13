@@ -376,7 +376,8 @@ def build_doctor_diagnostics_payload(
 ) -> dict[str, Any]:
     """Build ``GET /api/v1/diagnostics/doctor`` automated invariant self-audit."""
     deploy_epoch = resolve_deploy_epoch(data_root, build_sha=build_sha, built_at=built_at, epoch_id=epoch_id)
-    norm_window, cutoff_ms = resolve_window_cutoff_ms(window, deploy_epoch=deploy_epoch)
+    now_ms = int(datetime.now(tz=timezone.utc).timestamp() * 1000)
+    norm_window, cutoff_ms = resolve_window_cutoff_ms(window, now_ms=now_ms, deploy_epoch=deploy_epoch)
     tier0_apr = resolve_tier0_benchmark_apr(data_root, overview=overview)
     ov = overview or {}
 
@@ -433,20 +434,18 @@ def build_doctor_diagnostics_payload(
         )
     )
 
-    # Load trades for checks 2, 3, 7, 10 — enforce consistent Doctor window cutoff even when supplied by metrics bundle
-    tr_list: list[dict[str, Any]] = []
-    if isinstance(trades_payload, dict) and isinstance(trades_payload.get("trades"), list):
-        tr_list = [
-            t
-            for t in trades_payload["trades"]
-            if isinstance(t, dict)
-            and (cutoff_ms <= 0 or int(_f(t.get("closed_at_ms") or t.get("opened_at_ms"))) >= cutoff_ms)
-        ]
-    else:
-        from hl_quant.hl_telemetry_diagnostics import build_trades_payload
+    # Only the checks use the filtered list. INV-06 also needs the complete
+    # closed-trade sample to identify historical fallback when a window is sparse.
+    if not isinstance(trades_payload, dict) or not isinstance(trades_payload.get("trades"), list):
+        from hl_quant.diagnostics.telemetry.trade_extraction import _diagnostic_trade_rows
 
-        tr_doc = build_trades_payload(data_root, status="closed", limit=500, window=norm_window, build_sha=build_sha, built_at=built_at, epoch_id=epoch_id)
-        tr_list = [t for t in (tr_doc.get("trades") or []) if isinstance(t, dict)]
+        trades_payload = {"trades": _diagnostic_trade_rows(data_root, tier0_apr, ov)}
+    tr_list = [
+        t for t in trades_payload["trades"]
+        if isinstance(t, dict) and str(t.get("status", "closed")).lower() != "open"
+        and (cutoff_ms <= 0 or int(_f(t.get("closed_at_ms") or t.get("opened_at_ms"))) >= cutoff_ms)
+    ]
+    tr_list.sort(key=lambda t: _f(t.get("closed_at_ms") or t.get("opened_at_ms")), reverse=True)
 
     # 2. PREMATURE_EXIT_CHURN
     premature_trades = [
@@ -817,7 +816,8 @@ def build_doctor_diagnostics_payload(
         epoch_id=epoch_id,
         overview=overview,
         analytics=analytics,
-        trades_payload={"trades": tr_list} if trades_payload is not None else None,
+        trades_payload=trades_payload,
+        now_ms=now_ms,
         autopilot_attr=ap_attr,
         mm_diag=mm_doc,
     )

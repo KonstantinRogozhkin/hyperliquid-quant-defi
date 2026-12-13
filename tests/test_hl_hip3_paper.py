@@ -270,3 +270,43 @@ def test_hip3_growth_mode_oi_floor_basis_ranking_and_pre_payback_lock(tmp_path: 
     ]
     r3 = hp.run_hip3_paper_tick(state_dir=d, cfg=cfg, now_ms=t0 + 5 * 3_600_000, markets=mkts_decay, book_fetcher=fake_book)
     assert "BASIS" in r3["state"]["positions"]
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_hip3_loss_on_apr_flip_requires_fresh_spaced_reentry(tmp_path: Path, reverse: bool):
+    cfg = hp.Hip3PaperConfig(
+        min_clean_streak=3, min_streak_spacing_hours=1.0, enable_soft_persistence_entry=True,
+        entry_apr_pct=20, use_taker_fees=True, use_passive_alo=False,
+        block_off_hours_entries=False, max_payback_hours=72,
+    )
+
+    def tick(hour: float, flipped: bool = False, *, exit_only: bool = False):
+        return hp.run_hip3_paper_tick(
+            state_dir=tmp_path, cfg=cfg, now_ms=1_795_800_000_000 + int(hour * 3_600_000), exit_only=exit_only,
+            markets=[_mkt("io", "NVDA", 150, -95 if flipped else 105), _mkt("xyz", "NVDA", 150, 5)],
+            book_fetcher=lambda _: _tight_book(150),
+        )
+
+    first = tick(0)
+    pos = first["state"]["positions"]["NVDA"]
+    assert pos["entry_mode"] == "soft_persistence_starter"
+    # An emergency exit must still happen before min_hold_hours_before_soft_exit.
+    exit_tick = tick(1, True, exit_only=reverse)
+    close = exit_tick["trades"][0]
+    assert close["exit_reason"] == "apr_decay"
+    assert close["final_net_pnl_usd"] < 0
+    assert close["paid_back"] is False
+    assert close["min_payback_hours_at_entry"] == first["trades"][0]["min_payback_hours_at_entry"]
+    assert exit_tick["state"]["reentry_requires_confirmation"] == ["NVDA"]
+    assert exit_tick["state"]["clean_streaks"] == {}
+
+    for hour in (2, 2.1, 3):
+        waiting = tick(hour, reverse)
+        assert waiting["state"]["positions"] == {}
+        if hour == 2.1:
+            assert waiting["status"] == "duplicate_hour_skipped"
+        else:
+            assert waiting["gated_stats"]["skipped_streak"] == 1
+    resumed = tick(4, reverse)["state"]
+    assert resumed["positions"]["NVDA"]["clean_streak"] == 3
+    assert "reentry_requires_confirmation" not in resumed
