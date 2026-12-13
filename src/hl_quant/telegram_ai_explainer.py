@@ -629,7 +629,7 @@ def _summarize_h2_group(rows: list[tuple[str, str]]) -> tuple[list[str], list[st
 
 
 def _summarize_h4_group(rows: list[tuple[str, str]]) -> str:
-    items: list[str] = []
+    items: list[tuple[str, str]] = []
     for obj_cell, metric_cell in rows:
         clean_metric = convert_bps_in_text(metric_cell)
         m_net = re.search(r"Net\s*([+-−]?\d+(?:\.\d+)?%)", clean_metric, re.IGNORECASE)

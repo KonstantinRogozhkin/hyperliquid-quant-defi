@@ -15,6 +15,7 @@ import os
 from pathlib import Path
 import signal
 import sys
+from typing import TypedDict
 
 import typer
 
@@ -38,9 +39,15 @@ from hl_quant.market_data_bus import (  # noqa: E402
 DEFAULT_DAEMON_COINS = "BTC,ETH,SOL,HYPE,xyz:NVDA,xyz:TSLA,xyz:SILVER,PENDLE,ENA,WIF"
 
 
+class MarketDataDefaults(TypedDict):
+    default_coins: str
+    max_stale_ms: int
+    blacklist: frozenset[str]
+
+
 def load_market_data_daemon_defaults(
     config_root: Path | None = None,
-) -> dict[str, object]:
+) -> MarketDataDefaults:
     """Load declarative defaults for the public WS MarketDataDaemon from ``config/``."""
     mm_cfg = load_strategy_config("mm_hip3", config_root=config_root)
     elig = build_eligibility_policy_from_config(config_root=config_root)
@@ -199,7 +206,7 @@ def main(
         help="Periodic atomic full snapshot.json flush interval in seconds",
     ),
     max_stale_ms: int = typer.Option(
-        int(_DAEMON_DEFAULTS["max_stale_ms"]),
+        _DAEMON_DEFAULTS["max_stale_ms"],
         "--max-stale-ms",
         min=100,
         help="Per-coin feed staleness threshold in milliseconds",

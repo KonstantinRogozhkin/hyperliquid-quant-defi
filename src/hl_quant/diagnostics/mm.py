@@ -6,6 +6,7 @@ import math
 from pathlib import Path
 from typing import Any
 
+from hl_quant.common.io import dict_or_empty
 from hl_quant.diagnostics.standards import _f, _opt_f, _read_json
 
 
@@ -17,7 +18,7 @@ def build_mm_diagnostics_payload(data_root: Path) -> dict[str, Any]:
     tkan_models_doc = _read_json(data_root / "hl_mm_calibration" / "tkan_models.json") or {}
 
     sess = mm_q if mm_q else mm_t
-    summaries = sess.get("summaries") if isinstance(sess.get("summaries"), dict) else {}
+    summaries = dict_or_empty(sess.get("summaries"))
     if isinstance(cal.get("coins"), dict):
         cal_coins = cal["coins"]
     else:
@@ -46,7 +47,7 @@ def build_mm_diagnostics_payload(data_root: Path) -> dict[str, Any]:
         c_name = str(csum.get("coin") or coin_k)
         if active_univ_set is not None and c_name not in active_univ_set and abs(_f(csum.get("inventory_usd"), 0.0)) <= 1e-6:
             continue
-        tkan_st = csum.get("tkan_state") if isinstance(csum.get("tkan_state"), dict) else None
+        tkan_st = csum["tkan_state"] if isinstance(csum.get("tkan_state"), dict) else None
         if csum.get("tkan_weights_loaded") is True or (tkan_st is not None and bool(tkan_st)):
             weights_loaded = True
         ic_1 = _opt_f(csum.get("tkan_ic_1s"))
@@ -74,9 +75,9 @@ def build_mm_diagnostics_payload(data_root: Path) -> dict[str, Any]:
             inf_us.append(_f(csum.get("tkan_inference_p99_us")))
         wu = _opt_f(csum.get("tkan_warmup_pct"))
         if wu is None and tkan_st is not None:
-            mon = tkan_st.get("monitor") if isinstance(tkan_st.get("monitor"), dict) else None
+            mon = tkan_st["monitor"] if isinstance(tkan_st.get("monitor"), dict) else None
             if mon is not None:
-                pairs_list = mon.get("pairs") if isinstance(mon.get("pairs"), list) else []
+                pairs_list = mon["pairs"] if isinstance(mon.get("pairs"), list) else []
                 min_wu = max(1.0, float(_opt_f(mon.get("min_samples")) or 20.0))
                 wu = min(100.0, max(0.0, (len(pairs_list) / min_wu) * 100.0))
             else:
@@ -130,7 +131,7 @@ def build_mm_diagnostics_payload(data_root: Path) -> dict[str, Any]:
         if not isinstance(csum, dict):
             continue
         c_name = str(csum.get("coin") or coin_k)
-        cal_c = cal_coins.get(c_name) if isinstance(cal_coins.get(c_name), dict) else {}
+        cal_c = dict_or_empty(cal_coins.get(c_name))
         pause_reason = str(csum.get("halt_reason") or csum.get("pause_reason") or "").strip()
         is_paused = bool(csum.get("paused") or pause_reason)
         inv_usd_abs = abs(_f(csum.get("inventory_usd"), 0.0))
@@ -329,8 +330,8 @@ def build_mm_diagnostics_payload(data_root: Path) -> dict[str, Any]:
             "vw_markout_30s_bps": round(sum(mk30_vals) / len(mk30_vals), 3) if mk30_vals else None,
             "coins_sampled": len(filled_summaries),
         },
-        "by_session": sess.get("toxicity_by_session") if isinstance(sess.get("toxicity_by_session"), dict) else {},
-        "by_btc_vol_regime": sess.get("toxicity_by_vol_regime") if isinstance(sess.get("toxicity_by_vol_regime"), dict) else {},
+        "by_session": dict_or_empty(sess.get("toxicity_by_session")),
+        "by_btc_vol_regime": dict_or_empty(sess.get("toxicity_by_vol_regime")),
     }
 
     from hl_quant.diagnostics.doctor import build_mm_feature_health

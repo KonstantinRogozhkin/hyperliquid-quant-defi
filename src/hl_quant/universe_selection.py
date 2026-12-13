@@ -17,6 +17,7 @@ import pandas as pd
 from hl_quant import cex_perp_public as cex
 from hl_quant import funding_arb as fa
 from hl_quant import hyperliquid as hl
+from hl_quant.common.frames import labelled_ufunc
 from hl_quant.instrument_registry import cex_symbol
 
 DAY_MS = 24 * fa.HOUR_MS
@@ -117,7 +118,7 @@ def _bybit_perp_symbol_sets(client: cex.PublicGetClient, *, include_inactive: bo
             payload = client.get("/v5/market/instruments-info", params)
             result = payload.get("result") if isinstance(payload, dict) else None
             rows = result.get("list") if isinstance(result, dict) else None
-            if not isinstance(rows, list):
+            if not isinstance(result, dict) or not isinstance(rows, list):
                 raise cex.CexDataError("bybit instruments-info missing result.list")
             for item in rows:
                 if not (isinstance(item, dict) and item.get("contractType") == "LinearPerpetual" and item.get("quoteCoin") == "USDT"):
@@ -301,7 +302,7 @@ def train_liquidity_stats(
     if min_med < min_train_daily_vol_usd:
         reasons.append(f"min_daily_vol<{min_train_daily_vol_usd:.0f}")
     if train_hours > 0 and max_price_log_diff > 0:
-        log_ratio = np.log(train.loc[valid_px, "hl_close"] / train.loc[valid_px, "cex_close"]).abs()
+        log_ratio = labelled_ufunc(np.log, train.loc[valid_px, "hl_close"] / train.loc[valid_px, "cex_close"]).abs()
         med_diff = float(log_ratio.median())
         if not math.isfinite(med_diff) or med_diff > max_price_log_diff:
             reasons.append(f"price_parity_mismatch:{med_diff:.3f}>{max_price_log_diff:.2f}")

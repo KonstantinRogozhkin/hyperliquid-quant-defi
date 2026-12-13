@@ -713,9 +713,10 @@ def compute_reversal_correlation_matrix(
     ``recommended_max_concurrent_coins``, and ``recommended_exposure_scale``.
     """
     series_by_coin: dict[str, np.ndarray] = {}
-    if hasattr(coin_returns_by_event, "columns") and hasattr(coin_returns_by_event, "to_numpy"):
+    columns = getattr(coin_returns_by_event, "columns", None)
+    if columns is not None and hasattr(coin_returns_by_event, "to_numpy"):
         # DataFrame-like object
-        for col in coin_returns_by_event.columns:
+        for col in columns:
             c_name = str(col).strip().upper()
             series_by_coin[c_name] = np.asarray(coin_returns_by_event[col], dtype=np.float64)
     elif isinstance(coin_returns_by_event, Mapping):

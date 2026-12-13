@@ -26,6 +26,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from hl_quant.common.io import dict_or_empty
 from hl_quant.domain.sleeve_pnl import IO_READ_ENGINES, read_sleeve_pnl, sleeve_cost_magnitude_usd
 from hl_quant.domain.strategy_registry import (
     PAPER_SLEEVE_ENGINES,
@@ -739,7 +740,7 @@ def compute_monthly_returns(
 
     rows_by_year: dict[int, dict[str, Any]] = {}
     has_anchor = inception_share is not None and inception_share > 0
-    prev_val = float(inception_share) if has_anchor else float(shares[0])
+    prev_val = float(inception_share) if has_anchor and inception_share is not None else float(shares[0])
     first_dt = dates_dt[0]
     # Year-start reference (unrounded): prior year-end close, or the inception anchor. Without an
     # anchor the first year's YTD is only defined if history starts on Jan 1 (mirrors _window_return).
@@ -1073,7 +1074,7 @@ def _load_daily_share_series_from_ticks(
     """Load daily-closed share price series from a strategy's ``ticks.parquet`` + ``state.json``."""
     st = _read_json(state_path) or {}
     start_cap = _f(st.get("starting_capital_usd"), 0.0)
-    raw_eq = st.get("equity_usd") if st.get("equity_usd") is not None else st.get("gross_equity_usd")
+    raw_eq = st["equity_usd"] if st.get("equity_usd") is not None else st.get("gross_equity_usd")
     parsed_eq = _f(raw_eq, float("nan"))
     cur_eq: float | None = None if math.isnan(parsed_eq) else parsed_eq
 
@@ -2360,7 +2361,7 @@ def build_consolidated_risk_exposure(
             xs_nav_guards = int(xs_st.get("nav_guard_triggers", 0) or 0)
             total_nav_guard_triggers += xs_nav_guards
             xs_eq = max(_f(xs_st.get("equity_usd"), 50_000.0), 1.0)
-            xs_pos = xs_st.get("positions") if isinstance(xs_st.get("positions"), dict) else {}
+            xs_pos = dict_or_empty(xs_st.get("positions"))
             xs_gross = _f(
                 xs_st.get("gross_notional_usd"),
                 sum(abs(_f(p.get("notional_usd"))) for p in xs_pos.values() if isinstance(p, dict)),
@@ -2782,8 +2783,8 @@ def compute_strategy_readiness_and_capacity(
     """Compute Neutral-style 6-axis Readiness Score (0-100%) and L2 Capacity Cap ($)."""
     sid = str(row.get("id") or "")
     days = int(_f(row.get("days_tracked")))
-    sh = row.get("sharpe_net") if row.get("sharpe_net") is not None else row.get("sharpe_gross")
-    dd = row.get("max_dd_net_pct") if row.get("max_dd_net_pct") is not None else row.get("max_dd_gross_pct")
+    sh = row["sharpe_net"] if row.get("sharpe_net") is not None else row.get("sharpe_gross")
+    dd = row["max_dd_net_pct"] if row.get("max_dd_net_pct") is not None else row.get("max_dd_gross_pct")
     net_share_raw = row.get("share_price_net")
     net_share = float(net_share_raw) if (net_share_raw is not None and math.isfinite(_f(net_share_raw, float("nan")))) else None
     net_ret_all = ((row.get("net_returns") or {}).get("all_time") if isinstance(row.get("net_returns"), dict) else None)
@@ -2858,11 +2859,11 @@ def compute_strategy_readiness_and_capacity(
         neutrality_is_fallback = True
         neutrality_fallback_reason = f"daily_bars_count({days}) < min_required(14)"
         raw_nd = row.get("net_delta_pct", row.get("net_exposure_pct"))
-        rt_nd = (st.get("risk_telemetry") if isinstance(st, dict) and isinstance(st.get("risk_telemetry"), dict) else {})
+        rt_nd = (st["risk_telemetry"] if isinstance(st, dict) and isinstance(st.get("risk_telemetry"), dict) else {})
         if raw_nd is None and isinstance(st, dict):
             raw_nd = st.get("net_delta_pct", rt_nd.get("net_delta_pct", rt_nd.get("net_directional_exposure_pct")))
         if raw_nd is None and sid == "stat_arb_paper" and isinstance(st, dict):
-            sa_positions = st.get("positions") if isinstance(st.get("positions"), dict) else {}
+            sa_positions = dict_or_empty(st.get("positions"))
             eq_usd = max(_f(st.get("equity_usd")), 1.0)
             net_ntl = sum(
                 _f(p.get("sign_a"), 1.0) * (_f(p.get("notional_a_usd")) - _f(p.get("notional_b_usd")))
@@ -2877,7 +2878,7 @@ def compute_strategy_readiness_and_capacity(
                 raw_nd = abs(_f(unhedged_beta)) / eq_usd * 100.0
         if raw_nd is not None and math.isfinite(_f(raw_nd, float("nan"))):
             live_net_delta_pct = round(float(raw_nd), 2)
-            na_row = row.get("neutrality_audit") if isinstance(row.get("neutrality_audit"), dict) else {}
+            na_row = dict_or_empty(row.get("neutrality_audit"))
             max_dir_24h = na_row.get("max_net_directional_pct_nav")
             eff_delta = (
                 max(abs(float(raw_nd)), abs(float(max_dir_24h)))
@@ -2912,7 +2913,7 @@ def compute_strategy_readiness_and_capacity(
 
     raw_td = row.get("tracking_diff_pct")
     if raw_td is None and attr_exec:
-        pc_exec = attr_exec.get("paper_comparison") if isinstance(attr_exec.get("paper_comparison"), dict) else {}
+        pc_exec = dict_or_empty(attr_exec.get("paper_comparison"))
         raw_td = attr_exec.get("tracking_diff_pct", pc_exec.get("tracking_diff_pct"))
     if raw_td is not None and math.isfinite(_f(raw_td, float("nan"))) and float(raw_td) < -0.5:
         exec_score = max(0.0, exec_score - min(40.0, (abs(float(raw_td)) - 0.5) * 10.0))
@@ -3058,7 +3059,7 @@ def compute_strategy_readiness_and_capacity(
     elif sid == "crisis_cta":
         payback_formula = "cta_pnl_over_cost"
         ap_st_cta = _read_json(data_root / "hl_autopilot" / "state.json") or {}
-        cta_st = ap_st_cta.get("cta_state") if isinstance(ap_st_cta.get("cta_state"), dict) else {}
+        cta_st = dict_or_empty(ap_st_cta.get("cta_state"))
         if cta_st:
             cta_pnl = _f(cta_st.get("cum_pnl_usd"))
             cta_collat_y = _f(cta_st.get("cum_collateral_yield_usd"))
@@ -3085,7 +3086,7 @@ def compute_strategy_readiness_and_capacity(
             or _read_json(data_root / "hl_mm_testnet" / "summary.json")
             or {}
         )
-        mm_sums = mm_doc.get("summaries") if isinstance(mm_doc.get("summaries"), dict) else {}
+        mm_sums = dict_or_empty(mm_doc.get("summaries"))
         if mm_sums:
             signed_fees = sum(_f(v.get("cum_maker_fees_usd")) for v in mm_sums.values() if isinstance(v, dict))
             mm_paid_fees = sum(max(0.0, -_f(v.get("cum_maker_fees_usd"))) for v in mm_sums.values() if isinstance(v, dict))
@@ -3252,7 +3253,7 @@ def compute_strategy_readiness_and_capacity(
     }
     deployed_ntl = 0.0
     if isinstance(st, dict):
-        rt_s = st.get("risk_telemetry") if isinstance(st.get("risk_telemetry"), dict) else {}
+        rt_s = dict_or_empty(st.get("risk_telemetry"))
         eq_s = _f(st.get("equity_usd"), _f(st.get("gross_equity_usd"), _f(row.get("equity_usd"))))
         lev_s = _f(st.get("gross_leverage"), _f(rt_s.get("gross_leverage")))
         if lev_s > 0.0 and eq_s > 0.0:
@@ -3277,9 +3278,9 @@ def compute_strategy_readiness_and_capacity(
                 deployed_ntl = eq_s * mm_lev
     elif sid == "crisis_cta":
         ap_st_cta = _read_json(data_root / "hl_autopilot" / "state.json") or {}
-        cta_st = ap_st_cta.get("cta_state") if isinstance(ap_st_cta.get("cta_state"), dict) else {}
+        cta_st = dict_or_empty(ap_st_cta.get("cta_state"))
         cta_alloc_u = _f((ap_st_cta.get("sleeve_allocations_usd") or {}).get("crisis_cta"), _f(row.get("equity_usd")))
-        cta_w = cta_st.get("weights") if isinstance(cta_st.get("weights"), dict) else {}
+        cta_w = dict_or_empty(cta_st.get("weights"))
         cta_gross_lev = sum(abs(_f(w)) for w in cta_w.values())
         deployed_ntl = max(0.0, cta_alloc_u * cta_gross_lev)
     elif sid == "mm_paper_queue":
@@ -3288,14 +3289,14 @@ def compute_strategy_readiness_and_capacity(
             or _read_json(data_root / "hl_mm_testnet" / "summary.json")
             or {}
         )
-        mm_sums_cap = mm_doc_cap.get("summaries") if isinstance(mm_doc_cap.get("summaries"), dict) else {}
+        mm_sums_cap = dict_or_empty(mm_doc_cap.get("summaries"))
         deployed_ntl = sum(abs(_f(v.get("inventory_usd"))) for v in mm_sums_cap.values() if isinstance(v, dict))
     elif sid == "testnet_alo_live":
         tn_risk = _read_json(data_root / "hl_testnet_risk" / "latest.json") or {}
         deployed_ntl = max(0.0, _f(tn_risk.get("gross_notional_usd")))
         if deployed_ntl <= 0.0:
             attr = _read_json(data_root / "hl_testnet_attribution" / "attribution.json") or {}
-            per_coin = attr.get("per_coin") if isinstance(attr.get("per_coin"), list) else []
+            per_coin = attr["per_coin"] if isinstance(attr.get("per_coin"), list) else []
             deployed_ntl = sum(abs(_f(c.get("position_usd"))) for c in per_coin if isinstance(c, dict))
     standalone_eq = _f(row.get("equity_usd"))
     cap_alloc_usd = standalone_eq
@@ -3482,9 +3483,9 @@ def _compute_row_idle_cash_and_capital_eff(
         return None, None
 
     eq = max(0.0, _f(st.get("equity_usd")))
-    positions = st.get("positions") if isinstance(st.get("positions"), dict) else {}
+    positions = dict_or_empty(st.get("positions"))
     settlement_positions = (
-        st.get("settlement_positions")
+        st["settlement_positions"]
         if rid == "micro_alpha_paper" and isinstance(st.get("settlement_positions"), dict)
         else {}
     )
@@ -3605,7 +3606,7 @@ def _compute_row_pnl_bridge(
         perf_fee_abs = abs(_f(st.get("cum_perf_fee_usd"))) + abs(_f(st.get("accrued_perf_fee_usd")))
         mgmt_perf = mgmt_fee_abs + perf_fee_abs
         fees_abs = rebal_cost + mgmt_perf
-        sleeve_cum_pnl = st.get("sleeve_cum_pnl_usd") if isinstance(st.get("sleeve_cum_pnl_usd"), dict) else {}
+        sleeve_cum_pnl = dict_or_empty(st.get("sleeve_cum_pnl_usd"))
         ys_yield = max(
             0.0,
             _f(st.get("cum_hyperevm_yield_stack_usd"), _f(sleeve_cum_pnl.get("hyperevm_yield_stack"))),
@@ -3636,7 +3637,7 @@ def _compute_row_pnl_bridge(
         net_total_pnl = net_eq - sc
     elif rid == "crisis_cta":
         ap_st = _read_json(data_root / "hl_autopilot" / "state.json") or {}
-        cta_st = ap_st.get("cta_state") if isinstance(ap_st.get("cta_state"), dict) else {}
+        cta_st = dict_or_empty(ap_st.get("cta_state"))
         fees_abs = abs(_f(cta_st.get("cum_cost_usd")))
         net_total_pnl = _f(cta_st.get("cum_pnl_usd"))
         gross_basis_mtm = net_total_pnl + fees_abs
@@ -3648,7 +3649,7 @@ def _compute_row_pnl_bridge(
         net_total_pnl = _f(attr.get("net_attributed_pnl_usd"), gross_funding + gross_basis_mtm - fees_abs)
     elif rid == "mm_paper_queue":
         mm_doc = _read_json(data_root / "hl_mm_paper_queue" / "summary.json") or _read_json(data_root / "hl_mm_testnet" / "summary.json") or {}
-        summaries = mm_doc.get("summaries") if isinstance(mm_doc.get("summaries"), dict) else {}
+        summaries = dict_or_empty(mm_doc.get("summaries"))
         for csum in summaries.values():
             if not isinstance(csum, dict):
                 continue
@@ -3858,8 +3859,8 @@ def _compute_row_neutrality_audit(
         is_hedged = not any_unhedged
     elif rid == "crisis_cta":
         ap_st = _read_json(data_root / "hl_autopilot" / "state.json") or {}
-        cta_st = ap_st.get("cta_state") if isinstance(ap_st.get("cta_state"), dict) else {}
-        cta_w = cta_st.get("weights") if isinstance(cta_st.get("weights"), dict) else {}
+        cta_st = dict_or_empty(ap_st.get("cta_state"))
+        cta_w = dict_or_empty(cta_st.get("weights"))
         cta_alloc = max(eq, _f((ap_st.get("sleeve_allocations_usd") or {}).get("crisis_cta")), 0.0)
         net_w = abs(sum(_f(w) for w in cta_w.values()))
         max_dir_usd = cta_alloc * net_w
@@ -3867,7 +3868,7 @@ def _compute_row_neutrality_audit(
         is_hedged = False
     elif rid == "mm_paper_queue":
         mm_doc = _read_json(data_root / "hl_mm_paper_queue" / "summary.json") or _read_json(data_root / "hl_mm_testnet" / "summary.json") or {}
-        summaries = mm_doc.get("summaries") if isinstance(mm_doc.get("summaries"), dict) else {}
+        summaries = dict_or_empty(mm_doc.get("summaries"))
         net_inv = abs(sum(_f(c.get("inventory_usd")) for c in summaries.values() if isinstance(c, dict)))
         eq = max(eq, _f(mm_doc.get("equity_usd"), _f(mm_doc.get("starting_capital_usd"), 10_000.0)), 1.0)
         max_dir_usd = net_inv
@@ -3887,7 +3888,7 @@ def _compute_row_neutrality_audit(
     else:
         folder = folder_map.get(rid)
         st = (_read_json(data_root / folder / "state.json") if folder else None) or {}
-        rt = st.get("risk_telemetry") if isinstance(st.get("risk_telemetry"), dict) else {}
+        rt = dict_or_empty(st.get("risk_telemetry"))
         if realized_beta is None:
             eb = st.get("ex_ante_beta_btc", st.get("net_btc_beta", rt.get("ex_ante_beta_btc")))
             if eb is not None and math.isfinite(_f(eb, float("nan"))):
@@ -3950,7 +3951,7 @@ def _compute_metrics_by_window(
     *,
     intraday: tuple[list[str], list[float]] | None = None,
 ) -> dict[str, Any]:
-    net_rets = row.get("net_returns") if isinstance(row.get("net_returns"), dict) else {}
+    net_rets = dict_or_empty(row.get("net_returns"))
 
     def _parse_series(raw_dates: list[Any], raw_shares: list[Any]) -> tuple[list[datetime], list[float]]:
         dts: list[datetime] = []
@@ -4360,10 +4361,10 @@ def build_desk_analytics_payload(
 
     ap_doc_cta = _read_json(data_root / "hl_autopilot" / "state.json")
     if isinstance(ap_doc_cta, dict):
-        cta_st = ap_doc_cta.get("cta_state") if isinstance(ap_doc_cta.get("cta_state"), dict) else {}
+        cta_st = dict_or_empty(ap_doc_cta.get("cta_state"))
         cta_alloc = _f((ap_doc_cta.get("sleeve_allocations_usd") or {}).get("crisis_cta"))
         cta_pnl = _f(cta_st.get("cum_pnl_usd"))
-        cta_weights = cta_st.get("weights") if isinstance(cta_st.get("weights"), dict) else {}
+        cta_weights = dict_or_empty(cta_st.get("weights"))
         if cta_alloc > 0.0 or cta_pnl != 0.0 or cta_weights:
             cta_eq = round(cta_alloc, 2) if cta_alloc > 0.0 else round(max(0.0, cta_pnl), 2)
             cta_base = max(cta_alloc - cta_pnl, 1.0) if cta_alloc > 0.0 else 1.0
@@ -4633,7 +4634,7 @@ def build_desk_analytics_payload(
         )
         if rid == "micro_alpha_paper":
             ma_st = _read_json(data_root / "hl_micro_alpha_paper" / "state.json") or {}
-            ma_sum = ma_st.get("summary") if isinstance(ma_st.get("summary"), dict) else {}
+            ma_sum = dict_or_empty(ma_st.get("summary"))
             raw_unh = max(0.0, _f(ma_st.get("avg_unhedged_beta_usd"), _f(ma_sum.get("avg_unhedged_beta_usd"), 0.0)))
             row["avg_unhedged_beta_usd"] = round(
                 raw_unh if raw_unh > 0.0 else float(neutrality_audit["max_net_directional_usd_24h"]),

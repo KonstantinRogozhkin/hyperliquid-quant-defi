@@ -35,6 +35,7 @@ import pandas as pd
 from hl_quant import alpha_families as af
 from hl_quant import persistence_clock as pc
 from hl_quant import strategy_sandbox as ss
+from hl_quant.common.io import dict_or_empty
 from hl_quant.promoted_evaluation import evaluate_signals
 
 __all__ = [
@@ -810,8 +811,8 @@ def _update_model_tracker_entry(
         consec_errs = 0
     else:
         prev_ms = int(_f(rec.get("last_tick_ms"), 0.0))
-        prev_weights = rec.get("last_weights") if isinstance(rec.get("last_weights"), dict) else {}
-        prev_prices = rec.get("last_prices") if isinstance(rec.get("last_prices"), dict) else {}
+        prev_weights = dict_or_empty(rec.get("last_weights"))
+        prev_prices = dict_or_empty(rec.get("last_prices"))
         equity = max(1e-6, _f(rec.get("equity"), 1.0))
         hwm = max(equity, _f(rec.get("hwm"), 1.0))
         live_hours = max(0.0, _f(rec.get("live_hours"), 0.0))
@@ -1848,8 +1849,8 @@ def _read_autopilot_pool_weights(data_root: Path) -> tuple[float | None, float |
         isinstance(telemetry, Mapping) and telemetry.get("loss_budget")
         and "promoted_alpha_pool_paper" in QUARANTINE
     )
-    act_map = ap_raw.get("actual_weights") if isinstance(ap_raw.get("actual_weights"), Mapping) else {}
-    tgt_map = ap_raw.get("target_weights") if isinstance(ap_raw.get("target_weights"), Mapping) else {}
+    act_map = ap_raw["actual_weights"] if isinstance(ap_raw.get("actual_weights"), Mapping) else {}
+    tgt_map = ap_raw["target_weights"] if isinstance(ap_raw.get("target_weights"), Mapping) else {}
     act_pct = _f(act_map.get("promoted_alpha_pool_paper"), 0.0) * 100.0
     tgt_pct = _f(tgt_map.get("promoted_alpha_pool_paper"), 0.0) * 100.0
     if act_pct <= 0.0 and tgt_pct <= 0.0 and isinstance(ap_raw.get("sleeves"), list):

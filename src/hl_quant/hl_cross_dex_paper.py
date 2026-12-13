@@ -65,7 +65,7 @@ from hl_quant.hl_telemetry_diagnostics import (
 )
 from hl_quant.instrument_registry import canonicalize_coin
 from hl_quant.persistence_clock import effective_spacing_ms, streak_count, update_streak_map
-from hl_quant.common.num import as_float, as_int, opt_finite_float
+from hl_quant.common.num import as_float, as_int, opt_finite_float, strict_float
 
 
 # Exit-rule divergences of this sleeve, see ``hl_quant.alpha.carry.lifecycle``.
@@ -686,7 +686,7 @@ def _compute_one_leg_slip_bps(
         return None
     mid = 0.5 * (bp + ap)
     levels = bids if is_sell else asks
-    vwap, filled = cds.compute_book_vwap(levels, clip_usd)
+    vwap, filled = cds.compute_book_vwap(list(levels), clip_usd)
     if vwap is None or filled < clip_usd * 0.98 or mid <= 0.0:
         return None
     raw = ((mid - vwap) / mid * 1e4) if is_sell else ((vwap - mid) / mid * 1e4)
@@ -1868,7 +1868,7 @@ def run_cross_dex_paper_tick(
         alpha = max(0.05, min(1.0, float(cfg.ewma_alpha)))
         for r in all_opps.itertuples(index=False):
             key = f"{r.coin}@{r.other_dex}:{r.direction}"
-            live_r_apr = float(r.spread_apr_pct)
+            live_r_apr = strict_float(r.spread_apr_pct)
             if not math.isfinite(live_r_apr):
                 continue
             if not nav_guard_triggered:
@@ -1903,7 +1903,7 @@ def run_cross_dex_paper_tick(
         combo_keys: list[str] = []
         if cfg.enable_basis_carry_combo and not all_opps.empty:
             for r in all_opps.itertuples(index=False):
-                if float(r.spread_apr_pct) >= cfg.combo_min_apr_pct:
+                if strict_float(r.spread_apr_pct) >= cfg.combo_min_apr_pct:
                     combo_keys.append(f"{r.coin}@{r.other_dex}:{r.direction}")
         combo_streaks = update_streak_map(
             state.get("combo_streaks") or {},
@@ -1977,7 +1977,7 @@ def run_cross_dex_paper_tick(
             other_dex = str(r.other_dex)
             direction = str(r.direction)
             short_hl = direction.startswith("Short HL")
-            spread_apr = float(r.spread_apr_pct)
+            spread_apr = strict_float(r.spread_apr_pct)
             if coin in positions or coin in closed_this_tick:
                 continue
             coin_upper = str(coin).strip().upper()

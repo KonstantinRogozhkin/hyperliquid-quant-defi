@@ -20,6 +20,7 @@ import numpy as np
 import pandas as pd
 
 from hl_quant import funding_arb as fa
+from hl_quant.common.frames import labelled_ufunc
 
 HOURS_PER_YEAR = 8760.0
 DAY_MS = 24 * fa.HOUR_MS
@@ -189,7 +190,7 @@ def causal_liquid_mask(
     if require_bybit:
         by_daily = market.bybit_notional.shift(1).rolling(win, min_periods=max(24, win // 2)).mean() * 24.0
         # Reject mismatched-asset/scale pairs (e.g. HL PURR vs unrelated Bybit PURRUSDT) strictly causally
-        log_ratio = np.log((market.hl_close.shift(1) / market.bybit_close.shift(1)).clip(lower=1e-9))
+        log_ratio = labelled_ufunc(np.log, (market.hl_close.shift(1) / market.bybit_close.shift(1)).clip(lower=1e-9))
         med_abs_diff = log_ratio.abs().rolling(72, min_periods=12).median()
         parity_ok = (med_abs_diff <= max_price_ratio_log_diff) & (log_ratio.abs() <= 0.15)
         ok = ok & (by_daily >= min_daily_vol_usd) & market.bybit_close.shift(1).notna() & parity_ok
@@ -457,8 +458,8 @@ def build_funding_carry_weights(market: WideMarket, params: dict[str, Any]) -> t
             ratio_k = hl_px[k_cols] / okx_k.replace(0.0, np.nan)
             unscaled_k = (ratio_k >= 500.0) & (ratio_k <= 2000.0)
             okx_px[k_cols] = okx_k.where(~unscaled_k, okx_k * 1000.0)
-        bn_parity = np.log((hl_px / bn_px).clip(lower=1e-9)).abs() <= 0.10
-        okx_parity = np.log((hl_px / okx_px).clip(lower=1e-9)).abs() <= 0.10
+        bn_parity = labelled_ufunc(np.log, (hl_px / bn_px).clip(lower=1e-9)).abs() <= 0.10
+        okx_parity = labelled_ufunc(np.log, (hl_px / okx_px).clip(lower=1e-9)).abs() <= 0.10
         bn_ok = bn_px.notna() & bn_spread.notna() & bn_parity
         okx_ok = okx_px.notna() & okx_spread.notna() & okx_parity
         vol_win = 30 * 24
@@ -520,7 +521,7 @@ def build_funding_carry_weights(market: WideMarket, params: dict[str, Any]) -> t
 
     basis_z_df = None
     if min_basis_z is not None:
-        raw_basis = np.log(market.hl_close.shift(1) / market.bybit_close.shift(1))
+        raw_basis = labelled_ufunc(np.log, market.hl_close.shift(1) / market.bybit_close.shift(1))
         b_mean = raw_basis.rolling(72, min_periods=24).mean()
         b_std = raw_basis.rolling(72, min_periods=24).std().replace(0.0, np.nan)
         basis_z_df = (raw_basis - b_mean) / b_std
@@ -552,7 +553,7 @@ def build_basis_mr_weights(market: WideMarket, params: dict[str, Any]) -> pd.Dat
 
     mask = causal_liquid_mask(market, min_daily_vol_usd=min_vol, require_bybit=True)
     # Strictly causal: basis known at h_t comes from close at h_{t-1}
-    basis = np.log(market.hl_close.shift(1) / market.bybit_close.shift(1))
+    basis = labelled_ufunc(np.log, market.hl_close.shift(1) / market.bybit_close.shift(1))
     mu = basis.rolling(lb, min_periods=max(12, lb // 2)).mean()
     sd = basis.rolling(lb, min_periods=max(12, lb // 2)).std().replace(0.0, np.nan)
     z = (basis - mu) / sd
@@ -675,7 +676,7 @@ def build_xs_price_weights(market: WideMarket, params: dict[str, Any]) -> pd.Dat
 
     mask = causal_liquid_mask(market, min_daily_vol_usd=min_vol, require_bybit=False)
     px_known = market.hl_close.shift(1)
-    past_ret = np.log(px_known / px_known.shift(lb))
+    past_ret = labelled_ufunc(np.log, px_known / px_known.shift(lb))
     vol = market.hl_close.pct_change(fill_method=None).shift(1).rolling(72, min_periods=24).std().replace(0.0, np.nan)
     score = sign * (past_ret / (vol * math.sqrt(lb)))
 
@@ -708,7 +709,7 @@ def build_xs_velocity_divergence_weights(market: WideMarket, params: dict[str, A
     elif variant == "vol_shock_funding":
         v_fast = market.hl_notional.shift(1).rolling(12, min_periods=6).mean()
         v_slow = market.hl_notional.shift(1).rolling(168, min_periods=48).mean().replace(0.0, np.nan)
-        v_ratio = np.log((v_fast / v_slow).clip(lower=1e-3))
+        v_ratio = labelled_ufunc(np.log, (v_fast / v_slow).clip(lower=1e-3))
         f24 = market.hl_rate_h.shift(1).rolling(24, min_periods=12).mean().where(mask)
         score = sign * (f24.rank(axis=1, pct=True) - 0.5) * v_ratio.clip(lower=0.0)
     else:
@@ -738,18 +739,18 @@ def build_ml_feature_panel(
     vol168 = r1.rolling(168, min_periods=48).std().replace(0.0, np.nan)
     hl_r = market.hl_rate_h.shift(1)
     by_r = market.bybit_rate_h.shift(1)
-    basis = np.log(px / market.bybit_close.shift(1))
+    basis = labelled_ufunc(np.log, px / market.bybit_close.shift(1))
     b_z = (basis - basis.rolling(72, min_periods=24).mean()) / basis.rolling(72, min_periods=24).std().replace(0.0, np.nan)
     v_fast = market.hl_notional.shift(1).rolling(12, min_periods=6).mean()
     v_slow = market.hl_notional.shift(1).rolling(168, min_periods=48).mean().replace(0.0, np.nan)
 
     raw_feats = {
-        "ret_4h": np.log(px / px.shift(4)) / (vol24 * 2.0),
-        "ret_12h": np.log(px / px.shift(12)) / (vol24 * math.sqrt(12)),
-        "ret_24h": np.log(px / px.shift(24)) / (vol24 * math.sqrt(24)),
-        "ret_72h": np.log(px / px.shift(72)) / (vol168 * math.sqrt(72)),
-        "ret_168h": np.log(px / px.shift(168)) / (vol168 * math.sqrt(168)),
-        "vol_ratio": np.log((vol24 / vol168).clip(lower=1e-3)),
+        "ret_4h": labelled_ufunc(np.log, px / px.shift(4)) / (vol24 * 2.0),
+        "ret_12h": labelled_ufunc(np.log, px / px.shift(12)) / (vol24 * math.sqrt(12)),
+        "ret_24h": labelled_ufunc(np.log, px / px.shift(24)) / (vol24 * math.sqrt(24)),
+        "ret_72h": labelled_ufunc(np.log, px / px.shift(72)) / (vol168 * math.sqrt(72)),
+        "ret_168h": labelled_ufunc(np.log, px / px.shift(168)) / (vol168 * math.sqrt(168)),
+        "vol_ratio": labelled_ufunc(np.log, (vol24 / vol168).clip(lower=1e-3)),
         "fund_8h": hl_r.rolling(8, min_periods=4).mean(),
         "fund_24h": hl_r.rolling(24, min_periods=12).mean(),
         "fund_168h": hl_r.rolling(168, min_periods=48).mean(),
@@ -757,7 +758,7 @@ def build_ml_feature_panel(
         "hl_bybit_sp24": (hl_r - by_r).rolling(24, min_periods=12).mean(),
         "hl_bybit_sp168": (hl_r - by_r).rolling(168, min_periods=48).mean(),
         "basis_z72": b_z,
-        "notional_ratio": np.log((v_fast / v_slow).clip(lower=1e-3)),
+        "notional_ratio": labelled_ufunc(np.log, (v_fast / v_slow).clip(lower=1e-3)),
     }
     # Mask illiquid coins before cross-sectional rank normalization to [-0.5, +0.5] per hour.
     return {k: df.where(mask).rank(axis=1, pct=True) - 0.5 for k, df in raw_feats.items()}
@@ -791,7 +792,7 @@ def build_ml_walkforward_weights(
     # Close of bar opening at h_t is price at h_{t+1}, so price at h_t is hl_close.shift(1)
     # and price at h_{t+horizon_h} is hl_close.shift(-(horizon_h - 1)).
     # Note: we purge the last `horizon_h` hours of every train window so the target NEVER touches test!
-    fwd_px = np.log(market.hl_close.shift(-(horizon_h - 1)) / market.hl_close.shift(1))
+    fwd_px = labelled_ufunc(np.log, market.hl_close.shift(-(horizon_h - 1)) / market.hl_close.shift(1))
     fwd_fund = -market.hl_fund_next.rolling(horizon_h).sum().shift(-(horizon_h - 1))
     fwd_total = fwd_px + fwd_fund
     # Cross-sectional demeaned target strictly across liquid universe

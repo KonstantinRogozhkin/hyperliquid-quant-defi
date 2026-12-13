@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from hl_quant.common.io import dict_or_empty
 from hl_quant.telemetry.core import _int_opt, _num, _read_optional_json
 
 
@@ -124,9 +125,9 @@ def read_v2_architecture_summary(
     ll_doc = reader(root / V2_ARCHITECTURE_ARTIFACT_PATHS["low_latency_runner"])
     if isinstance(ll_doc, dict):
         tick_doc = (
-            ll_doc.get("last_tick")
+            ll_doc["last_tick"]
             if isinstance(ll_doc.get("last_tick"), dict)
-            else (ll_doc.get("last_report") if isinstance(ll_doc.get("last_report"), dict) else {})
+            else dict_or_empty(ll_doc.get("last_report"))
         )
         ll_obs_ms = _int_opt(ll_doc.get("observed_at_ms"))
         if ll_obs_ms is None:
@@ -181,16 +182,16 @@ def read_v2_architecture_summary(
     up_doc = reader(root / V2_ARCHITECTURE_ARTIFACT_PATHS["unified_portfolio"])
     if isinstance(up_doc, dict):
         opt_doc = (
-            up_doc.get("optimization")
+            up_doc["optimization"]
             if isinstance(up_doc.get("optimization"), dict)
-            else (up_doc.get("optimizer") if isinstance(up_doc.get("optimizer"), dict) else {})
+            else dict_or_empty(up_doc.get("optimizer"))
         )
         tr_doc = (
-            up_doc.get("treasury")
+            up_doc["treasury"]
             if isinstance(up_doc.get("treasury"), dict)
-            else (up_doc.get("treasury_plan") if isinstance(up_doc.get("treasury_plan"), dict) else {})
+            else dict_or_empty(up_doc.get("treasury_plan"))
         )
-        tr_weights = tr_doc.get("weights") if isinstance(tr_doc.get("weights"), dict) else {}
+        tr_weights = dict_or_empty(tr_doc.get("weights"))
 
         def _first_num(*vals: Any) -> float | None:
             for v in vals:
@@ -278,10 +279,10 @@ def read_v2_architecture_summary(
     # 5. ShadowRunner & ForwardJudgePromoter report
     sh_doc = reader(root / V2_ARCHITECTURE_ARTIFACT_PATHS["shadow_runner"])
     if isinstance(sh_doc, dict):
-        active_bundle = sh_doc.get("active_bundle") if isinstance(sh_doc.get("active_bundle"), dict) else {}
-        variants_map = sh_doc.get("variants") if isinstance(sh_doc.get("variants"), dict) else {}
+        active_bundle = dict_or_empty(sh_doc.get("active_bundle"))
+        variants_map = dict_or_empty(sh_doc.get("variants"))
         ctrl_id = str(sh_doc.get("control_variant_id") or "control")
-        ctrl_var = variants_map.get(ctrl_id) if isinstance(variants_map.get(ctrl_id), dict) else {}
+        ctrl_var = dict_or_empty(variants_map.get(ctrl_id))
 
         active_ver = sh_doc.get("active_config_version")
         if active_ver is None:

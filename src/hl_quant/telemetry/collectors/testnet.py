@@ -76,8 +76,8 @@ def collect_testnet_attribution(b: _PromBuilder, ctx: MetricsContext) -> None:
                     and int(_num(risk_snap.get("unmanaged_orphan_positions")) or 0) == 0
                     and (_num(risk_snap.get("drawdown_pct")) or 0.0)
                     < (
-                        _num(risk_snap.get("kill_switch_drawdown_pct"))
-                        if _num(risk_snap.get("kill_switch_drawdown_pct")) is not None
+                        kill_dd
+                        if (kill_dd := _num(risk_snap.get("kill_switch_drawdown_pct"))) is not None
                         else 5.0
                     )
                 ):
@@ -94,8 +94,8 @@ def collect_testnet_attribution(b: _PromBuilder, ctx: MetricsContext) -> None:
                     and int(_num(risk_snap.get("unmanaged_orphan_positions")) or 0) == 0
                     and (_num(risk_snap.get("drawdown_pct")) or 0.0)
                     < (
-                        _num(risk_snap.get("kill_switch_drawdown_pct"))
-                        if _num(risk_snap.get("kill_switch_drawdown_pct")) is not None
+                        kill_dd
+                        if (kill_dd := _num(risk_snap.get("kill_switch_drawdown_pct"))) is not None
                         else 5.0
                     )
                     and (

@@ -10,6 +10,8 @@ import math
 from pathlib import Path
 from typing import Any
 
+from hl_quant.common.frames import string_records
+from hl_quant.common.io import dict_or_empty
 from hl_quant.hl_analytics_risk import _read_parquet_cached
 from hl_quant.hl_boros_fixed_funding import DEFAULT_PERP_ROUND_TRIP_COST_BPS, compute_boros_ttm_lock_hurdle_apr
 from hl_quant.hl_diagnostics_doctor import (
@@ -47,11 +49,11 @@ def _extract_boros_gate_state(data_root: Path, st: dict[str, Any] | None) -> dic
         return st
 
     snap = _read_json(data_root / "hl_boros" / "snapshot.json")
-    markets = snap.get("markets") if isinstance(snap, dict) and isinstance(snap.get("markets"), list) else None
-    if not markets:
+    markets = snap["markets"] if isinstance(snap, dict) and isinstance(snap.get("markets"), list) else None
+    if snap is None or not markets:
         return st
 
-    positions = st.get("positions") if isinstance(st.get("positions"), dict) else {}
+    positions = dict_or_empty(st.get("positions"))
     open_ids = {str(k) for k in positions.keys()}
     open_syms = {str(p.get("symbol") or "").strip().upper() for p in positions.values() if isinstance(p, dict) and p.get("symbol")}
     snap_obs_ms = int(_f(snap.get("observed_at_ms"), _f(st.get("last_tick_ms"))))
@@ -163,7 +165,7 @@ def _extract_boros_gate_state(data_root: Path, st: dict[str, Any] | None) -> dic
     merged = dict(st)
     merged["gate_rejections"] = synth_counts
     merged["gate_breakdown"] = synth_breakdown
-    existing_recent = st.get("recent_gate_rejections") if isinstance(st.get("recent_gate_rejections"), list) else []
+    existing_recent = st["recent_gate_rejections"] if isinstance(st.get("recent_gate_rejections"), list) else []
     merged["recent_gate_rejections"] = existing_recent if existing_recent else synth_recent[:100]
     merged["last_tick_ms"] = max(int(_f(st.get("last_tick_ms"))), snap_obs_ms)
     if merged.get("signals_passed_count") is None and merged.get("opened_count") is None:
@@ -325,7 +327,7 @@ def build_gates_diagnostics_payload(
     mm_doc = _read_json(data_root / "hl_mm_paper_queue" / "summary.json") or {}
     mm_synth: dict[str, Any] | None = None
     if mm_doc:
-        summaries = mm_doc.get("summaries") if isinstance(mm_doc.get("summaries"), dict) else {}
+        summaries = dict_or_empty(mm_doc.get("summaries"))
         raw_mm_univ = mm_doc.get("active_universe")
         mm_active_univ: set[str] | None = (
             {str(c).strip() for c in raw_mm_univ if str(c).strip()}
@@ -378,9 +380,9 @@ def build_gates_diagnostics_payload(
             from hl_quant.hl_analytics_risk import is_dry_run_audit_rec
 
             tn_wins = (
-                tn_attr.get("windowed_attribution")
+                tn_attr["windowed_attribution"]
                 if isinstance(tn_attr.get("windowed_attribution"), dict)
-                else (tn_attr.get("windows") if isinstance(tn_attr.get("windows"), dict) else {})
+                else dict_or_empty(tn_attr.get("windows"))
             )
             tn_win = tn_wins.get(norm_window) if (norm_window in {"24h", "7d"} and isinstance(tn_wins.get(norm_window), dict)) else None
             if norm_window == "since_deploy":
@@ -444,7 +446,7 @@ def build_gates_diagnostics_payload(
                         if raw_r not in rs:
                             rs.append(raw_r)
 
-                    l2_liq = rec.get("l2_liquidity_rejections") if isinstance(rec.get("l2_liquidity_rejections"), dict) else {}
+                    l2_liq = dict_or_empty(rec.get("l2_liquidity_rejections"))
                     for l2_coin, l2_reasons in l2_liq.items():
                         coin_s = str(l2_coin or "").strip()
                         if not coin_s:
@@ -538,7 +540,7 @@ def build_gates_diagnostics_payload(
         if df is None or df.empty or "action" not in df.columns:
             return None
         cnt = 0
-        for rec in df.to_dict(orient="records"):
+        for rec in string_records(df):
             act = str(rec.get("action") or "").upper()
             if act not in {"OPEN", "SETTLEMENT_OPEN", "FILL"}:
                 continue
@@ -1001,7 +1003,7 @@ def build_gates_diagnostics_payload(
         canon_reason, raw_reason, detail_s = _resolve_event_gate_reason(ev)
         sym_s = _clean_str(ev.get("symbol"), ev.get("coin"), ev.get("pair"), default="")
         ven_s = _clean_str(ev.get("venue"), default="")
-        fg_list = ev.get("failed_gates") if isinstance(ev.get("failed_gates"), list) and ev["failed_gates"] else [canon_reason]
+        fg_list = ev["failed_gates"] if isinstance(ev.get("failed_gates"), list) and ev["failed_gates"] else [canon_reason]
         gate_cls = _classify_gate_class(canon_reason, raw_reason, fg_list, detail_s)
         shadow_bps = _opt_f(ev.get("shadow_net_pnl_24h_bps") or ev.get("counterfactual_24h_bps"))
         cf_g = cf_gates.get(_gate_counterfactual_key(str(ev.get("strategy_id") or ""), sym_s, ven_s, ev_ts)) if ev_ts > 0 else None

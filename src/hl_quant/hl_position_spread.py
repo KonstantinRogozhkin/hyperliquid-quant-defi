@@ -28,6 +28,7 @@ from urllib.parse import quote
 
 import httpx
 
+from hl_quant.common.io import dict_or_empty
 from hl_quant.domain.instruments import cex_symbol
 from hl_quant.domain.strategy_registry import position_spread_state_files
 
@@ -258,8 +259,8 @@ def resolve_position(state: dict[str, Any], strategy_id: str, symbol: str) -> di
 
     if strategy_id == "autopilot":
         coin = symbol[: -len(" (CTA)")].strip() if symbol.endswith(" (CTA)") else ""
-        cta = state.get("cta_state") if isinstance(state.get("cta_state"), dict) else {}
-        weights = cta.get("weights") if isinstance(cta.get("weights"), dict) else {}
+        cta = dict_or_empty(state.get("cta_state"))
+        weights = dict_or_empty(cta.get("weights"))
         if not coin:
             if not _is_active_autopilot_reserve(state, symbol):
                 return None
@@ -267,8 +268,8 @@ def resolve_position(state: dict[str, Any], strategy_id: str, symbol: str) -> di
         w = _f(weights.get(coin), 0.0) or 0.0
         if abs(w) < 1e-4:
             return None
-        opened_map = cta.get("leg_opened_ms") if isinstance(cta.get("leg_opened_ms"), dict) else {}
-        last_closes = cta.get("last_closes") if isinstance(cta.get("last_closes"), dict) else {}
+        opened_map = dict_or_empty(cta.get("leg_opened_ms"))
+        last_closes = dict_or_empty(cta.get("last_closes"))
         side = "long" if w > 0 else "short"
         return {
             "kind": "single",

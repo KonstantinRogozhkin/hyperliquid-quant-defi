@@ -10,7 +10,7 @@ lint:
 	$(RUFF) check src scripts tests
 
 typecheck:
-	$(PYRIGHT)
+	$(PYRIGHT) --threads 3
 
 test:
 	$(PYTEST) -q

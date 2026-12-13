@@ -460,7 +460,7 @@ class BinanceClient:
         self.api_key, self.api_secret = api_key, api_secret
         self.client = client or httpx.Client(timeout=10.0)
 
-    def _signed(self, method: str, path: str, params: Mapping[str, Any] | None = None) -> dict[str, Any]:
+    def _signed(self, method: str, path: str, params: Mapping[str, Any] | None = None) -> dict[str, Any] | list[dict[str, Any]]:
         values = {key: str(value) for key, value in (params or {}).items() if value is not None}
         values["timestamp"] = str(int(time.time() * 1000))
         values["recvWindow"] = "5000"
@@ -478,14 +478,22 @@ class BinanceClient:
                 -1022: "binance_signature_rejected",
                 -2010: "binance_order_engine_rejected",
                 -2015: "binance_key_ip_or_permission_rejected",
-            }.get(code, "binance_private_request_rejected")
+            }.get(code if isinstance(code, int) else 0, "binance_private_request_rejected")
             raise MicroExecutionError(safe_code)
         if isinstance(payload, dict) and payload.get("code") not in (None, 0):
             raise MicroExecutionError("binance_private_request_rejected")
+        if not isinstance(payload, (dict, list)):
+            raise MicroExecutionError("binance_private_response_invalid")
+        return payload
+
+    def _signed_object(self, method: str, path: str, params: Mapping[str, Any] | None = None) -> dict[str, Any]:
+        payload = self._signed(method, path, params)
+        if not isinstance(payload, dict):
+            raise MicroExecutionError("binance_private_response_invalid")
         return payload
 
     def account(self) -> dict[str, Any]:
-        return self._signed("GET", "/api/v3/account")
+        return self._signed_object("GET", "/api/v3/account")
 
     def bnb_burn_status(self) -> dict[str, Any] | None:
         """Read-only check of Binance ``/sapi/v1/bnbBurn`` (returns ``None`` if SAPI scope is unavailable)."""
@@ -510,7 +518,7 @@ class BinanceClient:
 
     def create_ioc(self, *, symbol: str, side: str, quantity: Decimal, price: Decimal, client_id: str) -> dict[str, Any]:
         require_mainnet_execution_opt_in()
-        return self._signed(
+        return self._signed_object(
             "POST",
             "/api/v3/order",
             {

@@ -7,6 +7,8 @@ import math
 from pathlib import Path
 from typing import Any
 
+from hl_quant.common.frames import string_records
+from hl_quant.common.io import dict_or_empty
 from hl_quant.domain.strategy_registry import telemetry_sleeve_folders
 from hl_quant.diagnostics.mm import build_mm_diagnostics_payload
 from hl_quant.diagnostics.standards import (
@@ -38,7 +40,7 @@ def build_live_reconciliation_bridge_payload(
 
     attr = _read_json(data_root / "hl_testnet_attribution" / "attribution.json") or {}
     tn_risk = _read_json(data_root / "hl_testnet_risk" / "latest.json") or {}
-    pc = attr.get("paper_comparison") if isinstance(attr.get("paper_comparison"), dict) else {}
+    pc = dict_or_empty(attr.get("paper_comparison"))
     # Only resolve registry paths. Older reports omit the source and cannot certify a match.
     folders = {**telemetry_sleeve_folders(), "metamodel": "hl_metamodel"}
     raw_source = str(pc.get("paper_source") or attr.get("paper_source") or "").strip().lower()
@@ -49,7 +51,7 @@ def build_live_reconciliation_bridge_payload(
         source = "stat_arb_paper" if (data_root / "hl_stat_arb_paper" / "state.json").is_file() else "metamodel"
     p_folder = folders.get(source or "")
     paper_state = (_read_json(data_root / p_folder / "state.json") or {}) if p_folder else {}
-    win_slices = attr.get("windowed_attribution") if isinstance(attr.get("windowed_attribution"), dict) else {}
+    win_slices = dict_or_empty(attr.get("windowed_attribution"))
     raw_win_slice = (
         win_slices.get(norm_window)
         if (norm_window != "itd" and isinstance(win_slices.get(norm_window), dict))
@@ -96,7 +98,7 @@ def build_live_reconciliation_bridge_payload(
                 if eh_df is not None and not eh_df.empty and "equity_usd" in eh_df.columns:
                     ts_c = "ts_ms" if "ts_ms" in eh_df.columns else ("observed_at_ms" if "observed_at_ms" in eh_df.columns else None)
                     if ts_c:
-                        for er in eh_df.to_dict(orient="records"):
+                        for er in string_records(eh_df):
                             ts_e = int(_f(er.get(ts_c), 0.0))
                             val_e = _f(er.get("equity_usd"), 0.0)
                             if ts_e > 0 and val_e > 0.0:
@@ -172,7 +174,7 @@ def build_live_reconciliation_bridge_payload(
 
     def _stat_arb_coins(st_doc: dict[str, Any]) -> set[str]:
         coins_out: set[str] = set()
-        pos_d = st_doc.get("positions") if isinstance(st_doc.get("positions"), dict) else {}
+        pos_d = dict_or_empty(st_doc.get("positions"))
         for pkey, pval in pos_d.items():
             if isinstance(pval, dict):
                 ca = str(pval.get("coin_a") or "").strip().upper()
@@ -227,7 +229,7 @@ def build_live_reconciliation_bridge_payload(
         paper_coins.clear()
     fills = _f(win_slice.get("fills_count")) if win_slice is not None else _f(attr.get("total_fills"))
 
-    orphans = tn_risk.get("orphan_positions") if isinstance(tn_risk.get("orphan_positions"), dict) else {}
+    orphans = dict_or_empty(tn_risk.get("orphan_positions"))
     orphan_coins = {str(k).upper() for k in orphans.keys()}
 
     # Compute component buckets from real attribution + risk artifacts without double-counting orphans:
@@ -245,7 +247,7 @@ def build_live_reconciliation_bridge_payload(
         # unrealized P&L into bounded 24h/7d windows where it would fabricate offsetting residuals.
         uncovered_orphans = orphan_coins - covered_orphan_coins
         if uncovered_orphans:
-            risk_per_coin = tn_risk.get("per_coin") if isinstance(tn_risk.get("per_coin"), list) else []
+            risk_per_coin = tn_risk["per_coin"] if isinstance(tn_risk.get("per_coin"), list) else []
             risk_orphan_map: dict[str, float] = {}
             for rc in risk_per_coin:
                 if not isinstance(rc, dict):
@@ -265,7 +267,7 @@ def build_live_reconciliation_bridge_payload(
             orphan_pnl += _f(tn_risk.get("orphan_unrealized_pnl_usd"))
     orphan_bps = round((orphan_pnl / eq) * 1e4, 2)
 
-    te = attr.get("tracking_error_components_bps") if isinstance(attr.get("tracking_error_components_bps"), dict) else {}
+    te = dict_or_empty(attr.get("tracking_error_components_bps"))
     windowed_paper_components_available = False
     if win_slice is not None:
         # Volume-weighted markout is not a return on account equity.
@@ -384,8 +386,8 @@ def build_doctor_diagnostics_payload(
 
     neg_carry_items: list[dict[str, Any]] = []
     for sid, folder in _CARRY_SLEEVE_FOLDERS:
-        st = ov.get(sid) if isinstance(ov.get(sid), dict) else (_read_json(data_root / folder / "state.json") or {})
-        positions = st.get("positions") if isinstance(st.get("positions"), dict) else {}
+        st = ov[sid] if isinstance(ov.get(sid), dict) else (_read_json(data_root / folder / "state.json") or {})
+        positions = dict_or_empty(st.get("positions"))
         for pkey, pos in positions.items():
             if not isinstance(pos, dict):
                 continue
@@ -497,7 +499,7 @@ def build_doctor_diagnostics_payload(
 
     # Load MM diagnostics for checks 4, 5, 6
     mm_doc = mm_diag if isinstance(mm_diag, dict) else build_mm_diagnostics_payload(data_root)
-    tkan_h = mm_doc.get("tkan_health") if isinstance(mm_doc.get("tkan_health"), dict) else {}
+    tkan_h = dict_or_empty(mm_doc.get("tkan_health"))
     total_mm = int(_f(mm_doc.get("total_coins")))
     ic_1s = _opt_f(tkan_h.get("rolling_ic_1s"))
     ic_5s = _opt_f(tkan_h.get("rolling_ic_5s"))
@@ -527,7 +529,7 @@ def build_doctor_diagnostics_payload(
     )
 
     # 5. MM_HORIZON_MISMATCH
-    h_audit = mm_doc.get("horizon_calibration_audit") if isinstance(mm_doc.get("horizon_calibration_audit"), dict) else {}
+    h_audit = dict_or_empty(mm_doc.get("horizon_calibration_audit"))
     h_ratio = _opt_f(h_audit.get("horizon_to_calib_ratio"))
     h_bad = h_ratio is not None and h_ratio > 2.0
     checks.append(
@@ -551,7 +553,7 @@ def build_doctor_diagnostics_payload(
     # 6. MM_UNIVERSE_STARVATION
     paused_cnt = int(_f(mm_doc.get("paused_coins_count")))
     paused_ratio = (paused_cnt / total_mm) if total_mm > 0 else 0.0
-    vfv = mm_doc.get("venue_fee_viability") if isinstance(mm_doc.get("venue_fee_viability"), dict) else {}
+    vfv = dict_or_empty(mm_doc.get("venue_fee_viability"))
     hc_fee = vfv.get("hypercore", {}) if isinstance(vfv.get("hypercore"), dict) else {}
     hip3_fee = vfv.get("hip3_growth", {}) if isinstance(vfv.get("hip3_growth"), dict) else {}
     hc_u_cnt = int(_f(hc_fee.get("universe_coins_count"), _f(hc_fee.get("active_coins_count"))))
@@ -635,7 +637,7 @@ def build_doctor_diagnostics_payload(
     )
 
     # 8. ALO_ASYMMETRIC_LEG_DRIFT
-    tn_risk = ov.get("testnet_risk") if isinstance(ov.get("testnet_risk"), dict) else (_read_json(data_root / "hl_testnet_risk" / "latest.json") or {})
+    tn_risk = ov["testnet_risk"] if isinstance(ov.get("testnet_risk"), dict) else (_read_json(data_root / "hl_testnet_risk" / "latest.json") or {})
     raw_delta = extract_testnet_net_delta_pct(tn_risk)
     if not tn_risk or raw_delta is None:
         paper_only = not bool(tn_risk)
@@ -693,7 +695,7 @@ def build_doctor_diagnostics_payload(
         )
     if norm_window == "since_deploy" and cutoff_ms > 0:
         rebs_chk = [r for r in (ap_attr.get("rebalances") or []) if isinstance(r, dict)]
-        ap_st_chk = ov.get("autopilot") if isinstance(ov.get("autopilot"), dict) else (_read_json(data_root / "hl_autopilot" / "state.json") or {})
+        ap_st_chk = ov["autopilot"] if isinstance(ov.get("autopilot"), dict) else (_read_json(data_root / "hl_autopilot" / "state.json") or {})
         ap_lt_chk = int(_f(ap_st_chk.get("last_tick_ms") or ap_st_chk.get("observed_at_ms"), 0.0))
         max_r_ts = max((int(_f(r.get("ts_ms"))) for r in rebs_chk), default=0)
         now_ms_chk = int(datetime.now(tz=timezone.utc).timestamp() * 1000.0)
@@ -743,7 +745,7 @@ def build_doctor_diagnostics_payload(
             if not isinstance(r, dict):
                 continue
             sid = canonical_strategy_id(r.get("strategy_id") or r.get("id"))
-            axes_ex = r.get("axes_explain") if isinstance(r.get("axes_explain"), dict) else {}
+            axes_ex = dict_or_empty(r.get("axes_explain"))
             # Ignore expected <14d calendar warmup fallbacks on sharpe/neutrality; flag genuine structural/formula locks
             has_structural_lock = False
             for ax_name, ax in axes_ex.items():
@@ -772,7 +774,7 @@ def build_doctor_diagnostics_payload(
                 if mtm_net_pnl is None:
                     lb_row = lb_row_by_sid.get(sid)
                     if isinstance(lb_row, dict):
-                        pb = lb_row.get("pnl_bridge") if isinstance(lb_row.get("pnl_bridge"), dict) else None
+                        pb = lb_row["pnl_bridge"] if isinstance(lb_row.get("pnl_bridge"), dict) else None
                         if lb_row.get("equity_usd") is not None and _f(lb_row.get("starting_capital_usd")) > 0.0:
                             mtm_net_pnl = _f(lb_row.get("equity_usd")) - _f(lb_row.get("starting_capital_usd"))
                         elif lb_row.get("share_price_net") is not None:

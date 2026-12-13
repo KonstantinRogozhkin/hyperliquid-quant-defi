@@ -78,7 +78,9 @@ class VenueAdapter(Protocol):
     """Unified venue interface shared across paper L2 simulation and live Testnet execution."""
 
     mode: str
-    is_agent_wallet: bool | None
+
+    @property
+    def is_agent_wallet(self) -> bool | None: ...
 
     def place_alo_order(self, order: PlannedOrder) -> dict[str, Any]: ...
 
@@ -337,7 +339,7 @@ class _CycleCloidAdapterProxy:
         self.mode: str = core.adapter.mode
         self.is_agent_wallet: bool | None = core.adapter.is_agent_wallet
         if hasattr(core.adapter, "api_url"):
-            self.api_url = core.adapter.api_url
+            self.api_url = getattr(core.adapter, "api_url", None)
 
     def _stamp(self, order: PlannedOrder) -> PlannedOrder:
         if order.cloid is not None:
@@ -669,10 +671,10 @@ class ExecutionCore:
                     derisk_targets[coin] = 0.0
             eff_targets = derisk_targets
 
-        if "fetch_account_fn" not in call_kwargs and hasattr(self.adapter, "fetch_account"):
-            call_kwargs["fetch_account_fn"] = self.adapter.fetch_account
-        if "fetch_bbo_fn" not in call_kwargs and hasattr(self.adapter, "fetch_bbo"):
-            call_kwargs["fetch_bbo_fn"] = self.adapter.fetch_bbo
+        if "fetch_account_fn" not in call_kwargs and callable(fetch_account := getattr(self.adapter, "fetch_account", None)):
+            call_kwargs["fetch_account_fn"] = fetch_account
+        if "fetch_bbo_fn" not in call_kwargs and callable(fetch_bbo := getattr(self.adapter, "fetch_bbo", None)):
+            call_kwargs["fetch_bbo_fn"] = fetch_bbo
 
         exec_adapter: Any = (
             self.adapter

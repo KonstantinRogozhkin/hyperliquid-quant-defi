@@ -87,11 +87,11 @@ def main(
             "|---|---|---:|---:|---:|---:|---:|---|---:|---:|",
         ]
         for r in top_df.itertuples(index=False):
-            eb = f"{r.exec_basis_10k_bps:+.1f} б.п." if hasattr(r, "exec_basis_10k_bps") and pd.notna(r.exec_basis_10k_bps) else f"{r.favorable_basis_bps:+.1f}*"
-            s10 = f"{r.l2_slip_10k_bps:.1f}" if hasattr(r, "l2_slip_10k_bps") and pd.notna(r.l2_slip_10k_bps) else "—"
-            s50 = f"{r.l2_slip_50k_bps:.1f}" if hasattr(r, "l2_slip_50k_bps") and pd.notna(r.l2_slip_50k_bps) else "—"
+            eb = f"{r.exec_basis_10k_bps:+.1f} б.п." if hasattr(r, "exec_basis_10k_bps") and bool(pd.notna(r.exec_basis_10k_bps)) else f"{r.favorable_basis_bps:+.1f}*"
+            s10 = f"{r.l2_slip_10k_bps:.1f}" if hasattr(r, "l2_slip_10k_bps") and bool(pd.notna(r.l2_slip_10k_bps)) else "—"
+            s50 = f"{r.l2_slip_50k_bps:.1f}" if hasattr(r, "l2_slip_50k_bps") and bool(pd.notna(r.l2_slip_50k_bps)) else "—"
             ok50 = "🟢" if getattr(r, "depth_50k_ok", False) else "⚪"
-            beh = f"{r.depth_be_10k_h:.0f}ч" if hasattr(r, "depth_be_10k_h") and pd.notna(r.depth_be_10k_h) else f"{r.breakeven_hours:.0f}ч"
+            beh = f"{r.depth_be_10k_h:.0f}ч" if hasattr(r, "depth_be_10k_h") and bool(pd.notna(r.depth_be_10k_h)) else f"{r.breakeven_hours:.0f}ч"
             lines.append(
                 f"| **{r.coin}** | {r.direction} | {r.hl_apr_pct:+.1f}% | {r.other_apr_pct:+.1f}% | **{r.spread_apr_pct:.1f}%** | "
                 f"{eb} | {s10} / {s50} б.п. | {ok50} | {beh} | ${r.hl_vol_m:,.1f}M / ${r.other_vol_m:,.1f}M |"

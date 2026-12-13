@@ -27,6 +27,7 @@ from typing import Any
 
 import httpx
 import numpy as np
+from hl_quant.common.io import dict_or_empty
 
 HYPERCORE_INFO_URL = "https://api.hyperliquid.xyz/info"
 HYPERCORE_LEADERBOARD_URL = "https://stats-data.hyperliquid.xyz/Mainnet/leaderboard"
@@ -236,7 +237,7 @@ def extract_whale_liquidation_positions(
         # Sanity: long liq must be below mark, short liq above mark
         if (side == "long" and liq_px >= mark) or (side == "short" and liq_px <= mark):
             continue
-        lev = p.get("leverage") if isinstance(p.get("leverage"), dict) else {}
+        lev = dict_or_empty(p.get("leverage"))
         lev_mode = f"{lev.get('type', 'cross')}:{lev.get('value', '')}"
         out.append(
             WhaleLiqPosition(
@@ -617,7 +618,7 @@ async def run_liquidation_and_funding_alpha_scan(
                         c
                         for c in raw_candles
                         if isinstance(c, dict)
-                        and int(c.get("T") if c.get("T") is not None else (int(c.get("t", 0)) + 59_999)) < now_ms
+                        and int(c["T"] if c.get("T") is not None else (int(c.get("t", 0)) + 59_999)) < now_ms
                     ]
                     return compute_hourly_settlement_microstructure(
                         closed_candles,

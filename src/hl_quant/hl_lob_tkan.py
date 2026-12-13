@@ -13,12 +13,12 @@ import hashlib
 import json
 import math
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, Iterable, Mapping
 
 import numpy as np
 import pandas as pd
 
-from hl_quant.common.io import write_json_atomic
+from hl_quant.common.io import dict_or_empty, write_json_atomic
 
 DEFAULT_LOB_FEATURES: tuple[str, ...] = (
     "imbalance1",
@@ -576,8 +576,7 @@ class OnlineTKANEngine:
         mid_px: float | None = None,
     ) -> tuple[float, AlphaDecaySnapshot]:
         """Advance lag buffer, mature ``+horizon_ms`` realized outcomes, and return ``(tilt_bps, decay_snap)``."""
-        is_dict = type(book) is dict or isinstance(book, dict)
-        if is_dict:
+        if isinstance(book, dict):
             t_ms = int(book["observed_ms"]) if ts_ms is None else int(ts_ms)
             cur_mid = float(book["mid_px"]) if mid_px is None else float(mid_px)
             bid_sz1 = float(book.get("bid_sz1", 0.0) or 0.0)
@@ -797,7 +796,7 @@ class OnlineTKANEngine:
 
 def save_tkan_models_atomic(
     path: Path,
-    models: dict[str, TemporalKANSplineForecaster | dict[str, Any]],
+    models: Mapping[str, TemporalKANSplineForecaster | dict[str, Any]],
     *,
     warmup_pairs_by_coin: dict[str, list[tuple[float, float]]] | None = None,
 ) -> None:
@@ -817,7 +816,7 @@ def save_tkan_models_atomic(
             if not model.is_fitted:
                 continue
             doc = model.to_dict()
-            prev_coin = existing.get(coin) if isinstance(existing.get(coin), dict) else {}
+            prev_coin = dict_or_empty(existing.get(coin))
             if coin in wp_map and wp_map[coin]:
                 doc["warmup_ic_pairs"] = [[round(float(p), 6), round(float(r), 6)] for p, r in wp_map[coin][-50:]]
             elif isinstance(prev_coin.get("warmup_ic_pairs"), list):
@@ -881,7 +880,7 @@ def load_tkan_models(
 
 def save_alpha_decay_monitors_atomic(
     path: Path,
-    monitors: dict[str, RollingAlphaDecayMonitor | dict[str, Any]],
+    monitors: Mapping[str, RollingAlphaDecayMonitor | dict[str, Any]],
 ) -> None:
     """Persist per-coin ``RollingAlphaDecayMonitor`` observations atomically across ticks."""
     existing: dict[str, Any] = {}

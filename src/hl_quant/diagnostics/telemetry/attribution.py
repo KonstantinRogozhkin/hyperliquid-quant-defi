@@ -13,6 +13,7 @@ from typing import Any
 
 import pandas as pd
 
+from hl_quant.common.frames import string_records
 from hl_quant.hl_analytics_risk import _read_parquet_cached, extract_sleeve_cash_and_sweep
 from hl_quant.hl_diagnostics_doctor import (
     canonical_strategy_id,
@@ -90,7 +91,7 @@ def _reconstruct_historical_sleeve_pnl(
 
     rebal_recs: list[tuple[int, dict[str, Any]]] = []
     if rebal_df is not None and not rebal_df.empty:
-        for rec in rebal_df.to_dict(orient="records"):
+        for rec in string_records(rebal_df):
             rts = _row_ts_ms(rec)
             if rts > 0:
                 rebal_recs.append((rts, rec))
@@ -236,7 +237,7 @@ def _reconstruct_historical_sleeve_pnl(
                     hlp_pnl_rec += (eq_ref * w) * (r_int / (1.0 + r_int)) if is_closing else (eq_ref * w) * r_int
             reconstructed["hlp_savings_reserve"] = round(hlp_pnl_rec, 2)
 
-    cta_st_rec = ap.get("cta_state") if isinstance(ap.get("cta_state"), dict) else None
+    cta_st_rec = ap["cta_state"] if isinstance(ap.get("cta_state"), dict) else None
     if isinstance(cta_st_rec, dict):
         cta_raw_pnl = _f(cta_st_rec.get("cum_pnl_usd"))
         cta_raw_cost = _f(cta_st_rec.get("cum_cost_usd"))
@@ -268,7 +269,7 @@ def _reconstruct_legacy_null_weight_attribution(
     if rebal_df is None or rebal_df.empty or not math.isfinite(target_gross_sleeve_usd):
         return None
     rebal_recs: list[tuple[int, dict[str, Any]]] = []
-    for rec in rebal_df.to_dict(orient="records"):
+    for rec in string_records(rebal_df):
         rts = _row_ts_ms(rec)
         if rts > 0:
             rebal_recs.append((rts, rec))
@@ -316,7 +317,7 @@ def build_autopilot_attribution_payload(
     norm_window, cutoff_ms = resolve_window_cutoff_ms(window, now_ms=now_ms, deploy_epoch=deploy_epoch)
     tier0_apr = resolve_tier0_benchmark_apr(data_root, overview=overview)
 
-    ap_raw = (overview or {}).get("autopilot") if isinstance((overview or {}).get("autopilot"), dict) else _read_json(data_root / "hl_autopilot" / "state.json")
+    ap_raw = (overview or {})["autopilot"] if isinstance((overview or {}).get("autopilot"), dict) else _read_json(data_root / "hl_autopilot" / "state.json")
     ap = normalize_autopilot_state(ap_raw, ticks_path=data_root / "hl_autopilot" / "ticks.parquet")
     lookthrough = _compute_lookthrough_metrics(data_root, ap_st=ap, overview=overview, analytics=analytics)
 
@@ -423,7 +424,7 @@ def build_autopilot_attribution_payload(
         running_hlp_deposit_ms = ap_hlp_dep_st
 
     if rebal_df is not None and not rebal_df.empty:
-        rebal_recs_sorted = sorted(rebal_df.to_dict(orient="records"), key=_row_ts_ms)
+        rebal_recs_sorted = sorted(string_records(rebal_df), key=_row_ts_ms)
         for rec in rebal_recs_sorted:
             ts_ms = _row_ts_ms(rec)
             bw = rec.get("before_weights_json")
@@ -534,8 +535,8 @@ def build_autopilot_attribution_payload(
                     "reverses_previous_rebalance_within_6h": reverses_prev_6h,
                     "hlp_lockup_remaining_hours": round(hlp_lockup_rem_h, 2) if hlp_lockup_rem_h is not None else 0.0,
                     **(
-                        {"hlp_locked_weight_before": round(float(_opt_f(rec.get("hlp_locked_weight_before"))), 6)}
-                        if _opt_f(rec.get("hlp_locked_weight_before")) is not None
+                        {"hlp_locked_weight_before": round(locked_before, 6)}
+                        if (locked_before := _opt_f(rec.get("hlp_locked_weight_before"))) is not None
                         else {}
                     ),
                     "counterfactual_no_rebal_delta_usd": round(cost_u, 4),
@@ -693,7 +694,7 @@ def build_autopilot_attribution_payload(
                 unattributed_pnl = round(master_net_pnl - (attributed_sleeve_sum - eff_rebal_cost - cum_fees_usd), 2)
 
     # Preserve unknown reconciliation causes unless explicitly evidenced by autopilot state
-    ev_attr = (ap.get("unattributed_pnl_breakdown_usd") if isinstance(ap, dict) and isinstance(ap.get("unattributed_pnl_breakdown_usd"), dict) else {})
+    ev_attr = (ap["unattributed_pnl_breakdown_usd"] if isinstance(ap, dict) and isinstance(ap.get("unattributed_pnl_breakdown_usd"), dict) else {})
     sync_skew_usd = _opt_f(ev_attr.get("timestamp_sync_skew_usd"))
     cash_lag_usd = _opt_f(ev_attr.get("unallocated_cash_lag_usd"))
     fee_rounding_usd = _opt_f(ev_attr.get("fee_accrual_rounding_usd"))
@@ -706,7 +707,7 @@ def build_autopilot_attribution_payload(
         _f((ap or {}).get("cum_perf_fee_usd")) + _f((ap or {}).get("accrued_perf_fee_usd")),
         2,
     )
-    rt_ap = (ap or {}).get("risk_telemetry") if isinstance((ap or {}).get("risk_telemetry"), dict) else {}
+    rt_ap = (ap or {})["risk_telemetry"] if isinstance((ap or {}).get("risk_telemetry"), dict) else {}
     passive_mgmt_fee = _opt_f((ap or {}).get("cum_mgmt_fee_on_passive_reserves_usd"))
     if passive_mgmt_fee is None:
         fee_mult = _opt_f(rt_ap.get("mgmt_fee_base_mult"))

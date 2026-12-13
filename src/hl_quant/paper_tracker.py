@@ -25,6 +25,7 @@ import pandas as pd
 
 from hl_quant import alpha_families as af
 from hl_quant import hyperliquid as hl
+from hl_quant.common.io import dict_or_empty
 from hl_quant.storage.tick_commit import append_frame
 from hl_quant.storage.paper_ledger import (
     commit_paper_tick,
@@ -304,7 +305,8 @@ def compute_latest_target_positions(
             w_df, vc_df = af.build_funding_carry_weights(eval_market, spec.params)
             last_w = w_df.iloc[-1]
             last_vc = vc_df.iloc[-1] if vc_df is not None else None
-            for coin, raw_w in last_w.items():
+            for label, raw_w in last_w.items():
+                coin = str(label)
                 if not math.isfinite(raw_w) or abs(raw_w) < 1e-9:
                     continue
                 # In funding_carry_arb, raw_w > 0 means short HL / long CEX, capital = 2x notional -> scale 0.5
@@ -321,7 +323,8 @@ def compute_latest_target_positions(
         elif spec.family == "basis_mean_reversion":
             w_df = af.build_basis_mr_weights(eval_market, spec.params)
             last_w = w_df.iloc[-1]
-            for coin, raw_w in last_w.items():
+            for label, raw_w in last_w.items():
+                coin = str(label)
                 if not math.isfinite(raw_w) or abs(raw_w) < 1e-9:
                     continue
                 leg_w = float(raw_w) * sl.weight * 0.5
@@ -552,7 +555,7 @@ def run_paper_tick(
         and last_clamped_hour_raw == tick_hour_ms
         and state.get("nav_guard_pending_tick_hour_ms") is not None
     ):
-        prev_pos_cl = state.get("positions") if isinstance(state.get("positions"), dict) else {}
+        prev_pos_cl = dict_or_empty(state.get("positions"))
         gross_hl_cl = sum(abs(as_float(p.get("hl_weight"), 0.0)) for p in prev_pos_cl.values() if isinstance(p, dict))
         gross_cex_cl = sum(sum(abs(as_float(w, 0.0)) for w in _cex_legs(p).values()) for p in prev_pos_cl.values() if isinstance(p, dict))
         net_beta_cl = sum(as_float(p.get("hl_weight"), 0.0) + as_float(p.get("cex_weight"), 0.0) for p in prev_pos_cl.values() if isinstance(p, dict))
@@ -578,7 +581,7 @@ def run_paper_tick(
         }
 
     equity = as_float(state.get("equity_usd"), starting_capital_usd)
-    prev_pos_full: dict[str, dict[str, Any]] = state.get("positions") if isinstance(state.get("positions"), dict) else {}
+    prev_pos_full: dict[str, dict[str, Any]] = dict_or_empty(state.get("positions"))
     prev_pos: dict[str, dict[str, Any]] = {k: dict(v) for k, v in prev_pos_full.items() if isinstance(v, dict)}
     nav_guard_triggers = max(0, _int_safe(state.get("nav_guard_triggers"), 0))
 
@@ -660,7 +663,7 @@ def run_paper_tick(
             blocked = {}
         # Per-coin blocked tick hours: a coin that recovered drops out, and a coin that just lost its
         # feed starts from 1 — another coin's earlier outage never shortens its grace period.
-        prior = blocked.get("coins") if isinstance(blocked.get("coins"), dict) else {}
+        prior = dict_or_empty(blocked.get("coins"))
         per_coin: dict[str, list[int]] = {}
         for c in sorted(missing_held_set):
             hrs = [int(h) for h in (prior.get(c) or []) if isinstance(h, (int, float))]
@@ -778,7 +781,7 @@ def run_paper_tick(
                 hl_fund_base = (-hl_qty * prev_hl_px) if prev_hl_px > 0 else (equity * (-hw))
                 c_fn_pnl += hl_fund_base * hl_f_sum
 
-            raw_cex_qty_map = p.get("cex_qty_by_venue") if isinstance(p.get("cex_qty_by_venue"), dict) else {}
+            raw_cex_qty_map = dict_or_empty(p.get("cex_qty_by_venue"))
             held_cex_qty[coin] = {}
             for venue, cw in _cex_legs(p).items():
                 _, cex_fund_df = _cex_frames(market, venue)

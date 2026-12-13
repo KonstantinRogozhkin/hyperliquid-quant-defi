@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+from hl_quant.common.io import dict_or_empty
 from hl_quant.telemetry.core import (
     _first_num,
     _num,
@@ -18,7 +19,7 @@ from hl_quant.telemetry.core import (
 def _extract_shortfall_from_attribution(attr: dict[str, Any] | None) -> float | None:
     if not isinstance(attr, dict) or not attr:
         return None
-    pc = attr.get("paper_comparison") if isinstance(attr.get("paper_comparison"), dict) else {}
+    pc = dict_or_empty(attr.get("paper_comparison"))
     for key in ("shortfall_bps", "implementation_shortfall_bps", "tracking_error_bps", "total_tracking_diff_bps"):
         val = _num(pc.get(key))
         if val is not None:
@@ -157,7 +158,7 @@ def _emit_silent_degradation_slo_metrics(
     mm_q_doc = (
         _read_optional_json(root / "hl_mm_paper_queue" / "summary.json")
         if root is not None
-        else (overview.get("mm_paper_queue") if isinstance(overview.get("mm_paper_queue"), dict) else None)
+        else (overview["mm_paper_queue"] if isinstance(overview.get("mm_paper_queue"), dict) else None)
     )
     if mm_q_doc is None and isinstance(overview.get("mm_paper_queue"), dict):
         mm_q_doc = overview["mm_paper_queue"]
@@ -195,11 +196,11 @@ def _emit_silent_degradation_slo_metrics(
         )
     if shortfall_bps is None:
         shortfall_bps = _extract_shortfall_from_attribution(
-            overview.get("attribution") if isinstance(overview.get("attribution"), dict) else None
+            overview["attribution"] if isinstance(overview.get("attribution"), dict) else None
         )
     if shortfall_bps is None:
         shortfall_bps = _extract_shortfall_from_attribution(
-            overview.get("testnet_attribution") if isinstance(overview.get("testnet_attribution"), dict) else None
+            overview["testnet_attribution"] if isinstance(overview.get("testnet_attribution"), dict) else None
         )
     if shortfall_bps is None:
         diag_te = diagnostics.get("tracking_error_components_bps")
@@ -257,7 +258,7 @@ def _emit_silent_degradation_slo_metrics(
     else:
         # Optional last-resort fallback from low-latency runner cycle_latency_us -> ms
         ll_v2 = (
-            v2_architecture.get("low_latency_runner")
+            v2_architecture["low_latency_runner"]
             if isinstance(v2_architecture, dict) and isinstance(v2_architecture.get("low_latency_runner"), dict)
             else {}
         )
@@ -402,7 +403,7 @@ def _emit_silent_degradation_slo_metrics(
     if up_shadow_doc is None and isinstance(diagnostics.get("unified_portfolio_shadow"), dict):
         up_shadow_doc = diagnostics["unified_portfolio_shadow"]
     promo_gate = (
-        up_shadow_doc.get("promotion_gate")
+        up_shadow_doc["promotion_gate"]
         if isinstance(up_shadow_doc, dict) and isinstance(up_shadow_doc.get("promotion_gate"), dict)
         else {}
     )

@@ -236,7 +236,7 @@ def collect_funding(
     first_time = int(rows["time_ms"].iloc[0]) if not rows.empty else None
     if rows.empty:
         status = STATUS_EMPTY
-    elif first_time - start_ms >= FUNDING_STEP_MS:
+    elif first_time is not None and first_time - start_ms >= FUNDING_STEP_MS:
         status = STATUS_PARTIAL_HISTORY
     else:
         status = STATUS_COMPLETE
@@ -337,7 +337,7 @@ def collect_candles(
     first_open = int(rows["open_time_ms"].iloc[0]) if not rows.empty else None
     if rows.empty:
         status = STATUS_EMPTY
-    elif first_open - start_ms >= step:
+    elif first_open is not None and first_open - start_ms >= step:
         status = STATUS_PARTIAL_HISTORY
     else:
         status = STATUS_COMPLETE

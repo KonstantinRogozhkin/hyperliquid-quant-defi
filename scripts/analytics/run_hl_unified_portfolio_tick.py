@@ -258,8 +258,8 @@ def _extract_intents_for_strategy(
 ) -> list[TargetIntent]:
     intents: list[TargetIntent] = []
 
-    sig_meta = state_doc.get("last_signal_meta") if isinstance(state_doc.get("last_signal_meta"), Mapping) else {}
-    raw_alpha_map = sig_meta.get("alpha_bps_by_coin") if isinstance(sig_meta.get("alpha_bps_by_coin"), Mapping) else {}
+    sig_meta = state_doc["last_signal_meta"] if isinstance(state_doc.get("last_signal_meta"), Mapping) else {}
+    raw_alpha_map = sig_meta["alpha_bps_by_coin"] if isinstance(sig_meta.get("alpha_bps_by_coin"), Mapping) else {}
     signal_alpha_by_coin: dict[str, float] = {}
     for rk, rv in raw_alpha_map.items():
         fv = _opt_finite_float(rv)
@@ -477,15 +477,15 @@ def _scale_intents_by_autopilot_budget(
     if ap_doc is None:
         return list(intents), set()
 
-    ap_alloc = ap_doc.get("sleeve_allocations_usd") if isinstance(ap_doc.get("sleeve_allocations_usd"), Mapping) else {}
-    ap_tw = ap_doc.get("target_weights") if isinstance(ap_doc.get("target_weights"), Mapping) else {}
+    ap_alloc = ap_doc["sleeve_allocations_usd"] if isinstance(ap_doc.get("sleeve_allocations_usd"), Mapping) else {}
+    ap_tw = ap_doc["target_weights"] if isinstance(ap_doc.get("target_weights"), Mapping) else {}
     if not ap_alloc and not ap_tw:
         return list(intents), set()
 
     ap_eq = _opt_finite_float(ap_doc.get("equity_usd"))
     eff_ap_eq = ap_eq if (ap_eq is not None and ap_eq > 0.0) else max(1.0, float(equity_usd))
     eq_ratio = (float(equity_usd) / eff_ap_eq) if (equity_usd > 0.0 and eff_ap_eq > 0.0) else 1.0
-    last_eq_map = ap_doc.get("last_sleeve_equities") if isinstance(ap_doc.get("last_sleeve_equities"), Mapping) else {}
+    last_eq_map = ap_doc["last_sleeve_equities"] if isinstance(ap_doc.get("last_sleeve_equities"), Mapping) else {}
 
     sleeve_eq_cache: dict[str, float | None] = {}
     scaled_intents: list[TargetIntent] = []
@@ -1388,7 +1388,7 @@ def _extract_sleeve_smart_inputs(
         from hl_quant.common.config_loader import load_strategy_config
 
         ap_yaml = load_strategy_config("autopilot")
-        vflags = ap_yaml.get("value_flags") if isinstance(ap_yaml.get("value_flags"), Mapping) else {}
+        vflags = ap_yaml["value_flags"] if isinstance(ap_yaml.get("value_flags"), Mapping) else {}
         for folder, (_cfg_key, flag_key, _env_key) in floor_cfg_map.items():
             if folder not in open_positions_by_sleeve:
                 continue
@@ -1402,7 +1402,7 @@ def _extract_sleeve_smart_inputs(
 
     ap_doc = _read_json_mapping(root / "hl_autopilot" / "state.json")
     if ap_doc is not None:
-        ap_cfg = ap_doc.get("config") if isinstance(ap_doc.get("config"), Mapping) else {}
+        ap_cfg = ap_doc["config"] if isinstance(ap_doc.get("config"), Mapping) else {}
         for folder, (cfg_key, _flag_key, _env_key) in floor_cfg_map.items():
             fl_v = _opt_finite_float(ap_cfg.get(cfg_key))
             if fl_v is not None and fl_v > 0.0:
@@ -1552,8 +1552,8 @@ def _extract_counterfactual_series(
             recent = hist_rows[-61:]
             for idx in range(1, len(recent)):
                 prev_r, cur_r = recent[idx - 1], recent[idx]
-                prev_se = prev_r.get("shadow_execution") if isinstance(prev_r.get("shadow_execution"), Mapping) else {}
-                cur_se = cur_r.get("shadow_execution") if isinstance(cur_r.get("shadow_execution"), Mapping) else {}
+                prev_se = prev_r["shadow_execution"] if isinstance(prev_r.get("shadow_execution"), Mapping) else {}
+                cur_se = cur_r["shadow_execution"] if isinstance(cur_r.get("shadow_execution"), Mapping) else {}
                 prev_eq = _opt_finite_float(prev_se.get("equity_usd"))
                 if prev_eq is None or prev_eq <= 0.0:
                     prev_eq = _opt_finite_float(prev_r.get("equity_usd"))
@@ -1574,7 +1574,7 @@ def _extract_counterfactual_series(
                 cur_fee = max(0.0, _opt_finite_float(cur_se.get("fees_paid_usd")) or 0.0)
                 fee_bps = (max(0.0, cur_fee - prev_fee) / prev_eq) * 1e4
                 no_trade_bps = active_bps + fee_bps
-                tr_map = cur_r.get("treasury") if isinstance(cur_r.get("treasury"), Mapping) else {}
+                tr_map = cur_r["treasury"] if isinstance(cur_r.get("treasury"), Mapping) else {}
                 idle_apr = _opt_finite_float(tr_map.get("blended_idle_apr_pct"))
                 if idle_apr is None or idle_apr < 0.0:
                     idle_apr = 5.0
@@ -1735,8 +1735,8 @@ def _extract_autopilot_cusum_braked_sleeves(data_root: Path) -> frozenset[str]:
     scales = brake.get("budget_scales")
     if not isinstance(scales, Mapping):
         return frozenset()
-    ap_alloc = ap_doc.get("sleeve_allocations_usd") if isinstance(ap_doc.get("sleeve_allocations_usd"), Mapping) else {}
-    ap_tw = ap_doc.get("target_weights") if isinstance(ap_doc.get("target_weights"), Mapping) else {}
+    ap_alloc = ap_doc["sleeve_allocations_usd"] if isinstance(ap_doc.get("sleeve_allocations_usd"), Mapping) else {}
+    ap_tw = ap_doc["target_weights"] if isinstance(ap_doc.get("target_weights"), Mapping) else {}
     ap_eq = _opt_finite_float(ap_doc.get("equity_usd")) or 250_000.0
     braked: set[str] = set()
     for raw_k, raw_sc in scales.items():
@@ -1777,12 +1777,12 @@ def _load_autopilot_coin_weights(
     ap_eq = _opt_finite_float(ap_doc.get("equity_usd")) if ap_doc is not None else None
     eff_eq = ap_eq if (ap_eq is not None and ap_eq > 0.0) else max(1.0, float(equity_usd))
     ap_alloc = (
-        ap_doc.get("sleeve_allocations_usd")
+        ap_doc["sleeve_allocations_usd"]
         if (ap_doc is not None and isinstance(ap_doc.get("sleeve_allocations_usd"), Mapping))
         else {}
     )
     ap_tw = (
-        ap_doc.get("target_weights")
+        ap_doc["target_weights"]
         if (ap_doc is not None and isinstance(ap_doc.get("target_weights"), Mapping))
         else {}
     )
@@ -1884,7 +1884,7 @@ def _load_autopilot_coin_weights(
     if not ap_alloc and not ap_tw:
         return None
 
-    last_eq_map = ap_doc.get("last_sleeve_equities") if isinstance(ap_doc.get("last_sleeve_equities"), Mapping) else {}
+    last_eq_map = ap_doc["last_sleeve_equities"] if isinstance(ap_doc.get("last_sleeve_equities"), Mapping) else {}
     out_proj: dict[str, float] = {}
     for folder, coin_map in strategy_positions_usd.items():
         short = folder[3:] if folder.startswith("hl_") else folder
@@ -1957,7 +1957,7 @@ def _extract_yield_target_sleeve_inputs(
     ap_hlp_apr = 10.0
     ap_doc = _read_json_mapping(root / "hl_autopilot" / "state.json")
     if ap_doc is not None:
-        ap_rt_yt = ap_doc.get("risk_telemetry") if isinstance(ap_doc.get("risk_telemetry"), Mapping) else {}
+        ap_rt_yt = ap_doc["risk_telemetry"] if isinstance(ap_doc.get("risk_telemetry"), Mapping) else {}
         ap_tier0_apr = max(0.0, _safe_float(ap_rt_yt.get("tier0_lending_apr_pct"), 5.0))
         ap_hlp_apr = max(0.0, _safe_float(ap_rt_yt.get("hlp_reserve_apr_pct"), 10.0))
         raw_ap_sleeves = ap_doc.get("sleeves")
@@ -1980,7 +1980,7 @@ def _extract_yield_target_sleeve_inputs(
                     ap_aprs[canon] = v
                     break
 
-        ap_weights = ap_doc.get("target_weights") if isinstance(ap_doc.get("target_weights"), Mapping) else {}
+        ap_weights = ap_doc["target_weights"] if isinstance(ap_doc.get("target_weights"), Mapping) else {}
         for raw_name, raw_w in ap_weights.items():
             low = str(raw_name or "").strip().lower()
             if any(tok in low for tok in _YIELD_RESERVE_TOKENS):
@@ -2048,7 +2048,7 @@ def _extract_yield_target_sleeve_inputs(
                         ),
                     ),
                 )
-                s_rt_doc = doc.get("risk_telemetry") if isinstance(doc.get("risk_telemetry"), Mapping) else {}
+                s_rt_doc = doc["risk_telemetry"] if isinstance(doc.get("risk_telemetry"), Mapping) else {}
                 s_hlp_r = max(0.0, _safe_float(s_rt_doc.get("hlp_apr_pct"), ap_hlp_apr))
                 sleeve_internal_res_apr = s_swept_sh * s_res_r + s_hlp_sh * s_hlp_r
                 internal_res_apr_by_folder[folder] = sleeve_internal_res_apr
@@ -2145,9 +2145,9 @@ def _extract_yield_target_sleeve_inputs(
 
             signal_apr: float | None = None
             if explicit_apr is None and realized_apr is None and folder not in negative_realized_sleeves and has_open_pos:
-                sig_meta_doc = doc.get("last_signal_meta") if isinstance(doc.get("last_signal_meta"), Mapping) else {}
+                sig_meta_doc = doc["last_signal_meta"] if isinstance(doc.get("last_signal_meta"), Mapping) else {}
                 raw_ab_map = (
-                    sig_meta_doc.get("alpha_bps_by_coin")
+                    sig_meta_doc["alpha_bps_by_coin"]
                     if isinstance(sig_meta_doc.get("alpha_bps_by_coin"), Mapping)
                     else {}
                 )
@@ -2386,7 +2386,7 @@ def run_unified_portfolio_tick(
         cov_ridge=eff_opt_cfg.cov_ridge,
     )
     isolated_coins = frozenset(
-        spec.coin for spec in reg.all_specs() if getattr(spec, "only_isolated", False)
+        symbol for symbol, spec in reg.all_specs().items() if spec.only_isolated
     )
     adjusted_intents, blended_cov, smart_eval = transform_intents_with_smart_autopilot(
         intents,
@@ -2433,7 +2433,7 @@ def run_unified_portfolio_tick(
 
     # Recover persisted HLP holdings and active 96h lockup lots from previous unified state
     prev_state_doc = _read_json_mapping(state_path) or {}
-    prev_treasury = prev_state_doc.get("treasury") if isinstance(prev_state_doc.get("treasury"), Mapping) else {}
+    prev_treasury = prev_state_doc["treasury"] if isinstance(prev_state_doc.get("treasury"), Mapping) else {}
     lockup_ms = int(round(max(0.0, float(eff_treasury_cfg.hlp_lockup_hours)) * 3_600_000.0))
     hlp_lots: list[dict[str, Any]] = []
     raw_lots = prev_treasury.get("hlp_lots")

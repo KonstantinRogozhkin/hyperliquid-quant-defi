@@ -27,6 +27,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import PlainTextResponse
 import pandas as pd
 
+from hl_quant.common.frames import string_records
+from hl_quant.common.io import dict_or_empty
 from hl_quant.api.context import build_api_context
 from hl_quant.api.routers import register_routes
 from hl_quant.api.routers.auth import ApiTokenCreateBody, SiweVerifyBody
@@ -424,19 +426,19 @@ _EXTRA_CACHE_PATHS: tuple[str, ...] = (*_BATCH_EXTRA_CACHE_PATHS, *_REALTIME_V2_
 
 
 def _compact_smart_autopilot_summary(raw_sa: dict[str, Any]) -> dict[str, Any]:
-    regime = raw_sa.get("regime") if isinstance(raw_sa.get("regime"), dict) else {}
-    raw_probs = regime.get("probabilities") if isinstance(regime.get("probabilities"), dict) else {}
+    regime = dict_or_empty(raw_sa.get("regime"))
+    raw_probs = dict_or_empty(regime.get("probabilities"))
     probabilities = {
         str(k): round(fv, 6)
         for k, v in raw_probs.items()
         if (fv := _opt_float(v)) is not None
     }
-    idle_rel = raw_sa.get("idle_floor_release") if isinstance(raw_sa.get("idle_floor_release"), dict) else {}
-    cf = raw_sa.get("counterfactual") if isinstance(raw_sa.get("counterfactual"), dict) else {}
+    idle_rel = dict_or_empty(raw_sa.get("idle_floor_release"))
+    cf = dict_or_empty(raw_sa.get("counterfactual"))
     raw_quar = raw_sa.get("quarantined_sleeves")
     if not isinstance(raw_quar, list):
-        cusum = raw_sa.get("cusum_decay") if isinstance(raw_sa.get("cusum_decay"), dict) else {}
-        raw_quar = cusum.get("quarantined_sleeves") if isinstance(cusum.get("quarantined_sleeves"), list) else []
+        cusum = dict_or_empty(raw_sa.get("cusum_decay"))
+        raw_quar = cusum["quarantined_sleeves"] if isinstance(cusum.get("quarantined_sleeves"), list) else []
     dom = regime.get("dominant_regime")
     cf_act = cf.get("action")
     return {
@@ -532,7 +534,7 @@ def _read_parquet_tail(path: Path, limit: int = 100) -> list[dict[str, Any]]:
     try:
         if limit > 0 and len(df) > limit:
             df = df.tail(limit)
-        return df.to_dict(orient="records")
+        return string_records(df)
     except Exception:
         return []
 

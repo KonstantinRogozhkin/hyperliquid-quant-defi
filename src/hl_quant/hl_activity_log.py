@@ -24,6 +24,8 @@ import math
 from pathlib import Path
 from typing import Any
 
+from hl_quant.common.frames import string_records
+from hl_quant.common.io import dict_or_empty
 from hl_quant.hl_analytics_risk import _read_parquet_cached, is_dry_run_audit_rec
 from hl_quant.hl_diagnostics_doctor import CANONICAL_STRATEGY_MAP, canonical_strategy_id
 
@@ -328,7 +330,7 @@ def _mm_audit_events(data_root: Path, tail_fn: TailFn) -> list[dict[str, Any]]:
         status = status.strip()[:32] or "order"
         err_msg = err_msg.strip()[:200]
         # MM writers persist order attributes under ``rec["order"]`` (PlannedOrder.to_dict); keep flat fallback.
-        order = rec.get("order") if isinstance(rec.get("order"), dict) else {}
+        order = dict_or_empty(rec.get("order"))
         coin = str(rec.get("coin") or order.get("coin") or "?")[:24]
         low = status.lower()
         # Success only for definite acceptance / simulation (mirrors MM ``_is_ambiguous_order_status``):
@@ -593,7 +595,7 @@ def _rebalance_events(data_root: Path) -> list[dict[str, Any]]:
     if df is None or df.empty:
         return []
     events: list[dict[str, Any]] = []
-    for row in df.tail(_TRADES_TAIL).to_dict("records"):
+    for row in string_records(df.tail(_TRADES_TAIL)):
         ts_ms = _row_ts(row)
         if ts_ms <= 0:
             continue
@@ -624,7 +626,7 @@ def _trade_events(data_root: Path) -> list[dict[str, Any]]:
         df = _read_parquet_cached(data_root / rel)
         if df is None or df.empty:
             continue
-        for row in df.tail(_TRADES_TAIL).to_dict("records"):
+        for row in string_records(df.tail(_TRADES_TAIL)):
             ts_ms = _row_ts(row)
             if ts_ms <= 0:
                 continue

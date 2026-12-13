@@ -630,7 +630,7 @@ class MarketDataBus:
         return updated
 
     def _ingest_all_mids(self, data: Mapping[str, Any]) -> bool:
-        raw_mids = data.get("mids") if isinstance(data.get("mids"), Mapping) else data
+        raw_mids = data["mids"] if isinstance(data.get("mids"), Mapping) else data
         if not isinstance(raw_mids, Mapping):
             return False
         updated = False
@@ -647,7 +647,7 @@ class MarketDataBus:
 
     def _ingest_active_asset_ctx(self, data: Mapping[str, Any], recv_ms: int) -> bool:
         coin = str(data.get("coin") or "").strip()
-        ctx = data.get("ctx") if isinstance(data.get("ctx"), Mapping) else data
+        ctx = data["ctx"] if isinstance(data.get("ctx"), Mapping) else data
         if not coin or (self._subscribed_coins is not None and coin not in self._subscribed_coins) or not isinstance(ctx, Mapping):
             return False
         updated = False
@@ -1126,8 +1126,8 @@ def extract_mids_and_ctxs_from_bus(
     mids: dict[str, float] = {}
     ctxs: dict[str, dict[str, Any]] = {}
     for coin in coins:
-        bk = books.get(coin) if isinstance(books.get(coin), Mapping) else {}
-        rc = ctxs_raw.get(coin) if isinstance(ctxs_raw.get(coin), Mapping) else {}
+        bk = books[coin] if isinstance(books.get(coin), Mapping) else {}
+        rc = ctxs_raw[coin] if isinstance(ctxs_raw.get(coin), Mapping) else {}
         bbo_e = bbo.get(coin)
         best_bid, best_ask = _opt_pos_float(bk.get("best_bid")), _opt_pos_float(bk.get("best_ask"))
         coin_ts = max(0, _safe_int(bk.get("ts_ms"), 0))

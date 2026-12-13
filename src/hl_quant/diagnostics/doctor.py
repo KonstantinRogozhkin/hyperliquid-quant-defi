@@ -15,7 +15,7 @@ import math
 from pathlib import Path
 from typing import Any
 
-from hl_quant.common.io import read_json_safe
+from hl_quant.common.io import dict_or_empty, read_json_safe
 from hl_quant.domain.strategy_registry import directional_or_rv_ids, market_neutral_sleeve_ids
 
 _JOB_SPECS_CACHE: dict[str, Any] | None = None
@@ -157,7 +157,7 @@ def build_mm_feature_health(
     desynchronization, and fee-tier PnL breakdown (HIP-3 Growth 0.3 bps vs Core 1.5 bps).
     """
     sess = mm_session if isinstance(mm_session, dict) else {}
-    summaries = sess.get("summaries") if isinstance(sess.get("summaries"), dict) else {}
+    summaries = dict_or_empty(sess.get("summaries"))
     if not summaries and isinstance(sess.get("summary"), dict) and sess["summary"].get("coin"):
         summaries = {str(sess["summary"]["coin"]): sess["summary"]}
 
@@ -263,7 +263,7 @@ def build_mm_feature_health(
         # Calibration freshness per coin
         has_explicit_age = "calibration_age_min" in csum
         cal_age_min = _opt_f(csum.get("calibration_age_min"))
-        cal_entry = cal_coins.get(c_name) if isinstance(cal_coins.get(c_name), dict) else None
+        cal_entry = cal_coins[c_name] if isinstance(cal_coins.get(c_name), dict) else None
         norm_pause_reason = pause_reason.split(":", 1)[0].strip() if pause_reason else ""
         cal_ok_flag = (
             csum.get("calibration_ok") is not False
@@ -375,22 +375,22 @@ def build_testnet_alo_diagnostics(
     """Compute ``testnet_alo_live.diagnostics`` execution blockers and concentration risk."""
     ov = overview or {}
     attr = (
-        ov.get("attribution")
+        ov["attribution"]
         if isinstance(ov.get("attribution"), dict)
         else (read_json_safe(data_root / "hl_testnet_attribution" / "attribution.json") or {})
     )
     tn_risk = (
-        ov.get("testnet_risk")
+        ov["testnet_risk"]
         if isinstance(ov.get("testnet_risk"), dict)
         else (read_json_safe(data_root / "hl_testnet_risk" / "latest.json") or {})
     )
     ws = (
-        ov.get("worker_status")
+        ov["worker_status"]
         if isinstance(ov.get("worker_status"), dict)
         else (read_json_safe(data_root / "hl_worker_status.json") or {})
     )
     cb = (
-        ov.get("circuit_breaker")
+        ov["circuit_breaker"]
         if isinstance(ov.get("circuit_breaker"), dict)
         else (read_json_safe(data_root / "circuit_breaker.json") or {})
     )
@@ -507,7 +507,7 @@ def build_testnet_alo_diagnostics(
                 execution_blockers.append("no_orders_placed_24h")
         else:
             execution_blockers.append("no_orders_placed_24h")
-    orphans = tn_risk.get("orphan_positions") if isinstance(tn_risk.get("orphan_positions"), dict) else {}
+    orphans = dict_or_empty(tn_risk.get("orphan_positions"))
     if orphans:
         execution_blockers.append(f"orphan_positions:{','.join(sorted(orphans.keys())[:5])}")
 
@@ -902,7 +902,7 @@ def evaluate_system_invariants(
             epoch_id=epoch_id,
         )
     ap_state = (
-        ov.get("autopilot")
+        ov["autopilot"]
         if isinstance(ov.get("autopilot"), dict)
         else (read_json_safe(data_root / "hl_autopilot" / "state.json") or {})
     )
@@ -953,7 +953,7 @@ def evaluate_system_invariants(
     # ------------------------------------------------------------------ INV-01
     # |autopilot_unattributed_pnl| < 0.02 * |gross_pnl| + $5
     unattr_pnl = _f(ap_attr.get("unattributed_pnl_usd"))
-    recon = ap_attr.get("reconciliation") if isinstance(ap_attr.get("reconciliation"), dict) else {}
+    recon = dict_or_empty(ap_attr.get("reconciliation"))
     sum_sleeve_pnl = _f(
         recon.get("sum_sleeve_pnl_usd"),
         sum(_f(s.get("pnl_itd_usd")) for s in (ap_attr.get("sleeves") or []) if isinstance(s, dict)),
@@ -1123,8 +1123,8 @@ def evaluate_system_invariants(
     rebal_chrono = sorted(rebalances, key=lambda r: int(_f(r.get("ts_ms"))))
     for r in rebal_chrono:
         r_ts = int(_f(r.get("ts_ms")))
-        bw = r.get("before_weights") if isinstance(r.get("before_weights"), dict) else {}
-        aw = r.get("after_weights") if isinstance(r.get("after_weights"), dict) else {}
+        bw = dict_or_empty(r.get("before_weights"))
+        aw = dict_or_empty(r.get("after_weights"))
         if not bw or not aw:
             continue
         b_hlp = _f(bw.get("hlp_savings_reserve"))
@@ -1253,7 +1253,7 @@ def evaluate_system_invariants(
     # Expiry positions (Boros): min_payback_h <= 0.6 * ttm_h
     boros_ttm_breaches: list[dict[str, Any]] = []
     boros_legacy_breaches_excluded = 0
-    boros_st = ov.get("boros_paper") if isinstance(ov.get("boros_paper"), dict) else (read_json_safe(data_root / "hl_boros_paper" / "state.json") or {})
+    boros_st = ov["boros_paper"] if isinstance(ov.get("boros_paper"), dict) else (read_json_safe(data_root / "hl_boros_paper" / "state.json") or {})
     for mid, pos in ((boros_st.get("positions") or {}).items() if isinstance(boros_st.get("positions"), dict) else ()):
         if not isinstance(pos, dict):
             continue
@@ -1283,8 +1283,8 @@ def evaluate_system_invariants(
                 }
             )
     for t in closed_by_strat.get("boros_paper", []):
-        eda = t.get("entry_decision_audit") if isinstance(t.get("entry_decision_audit"), dict) else {}
-        ed = t.get("exit_diagnostics") if isinstance(t.get("exit_diagnostics"), dict) else {}
+        eda = dict_or_empty(t.get("entry_decision_audit"))
+        ed = dict_or_empty(t.get("exit_diagnostics"))
         ttm_h = _opt_f(eda.get("hours_to_maturity_at_entry"))
         if ttm_h is None and _opt_f(t.get("days_to_maturity")) is not None:
             ttm_h = _f(t.get("days_to_maturity")) * 24.0
@@ -1479,7 +1479,7 @@ def evaluate_system_invariants(
             seen_ma_open.add(str(t.get("pair") or ""))
         if lag < -300.0 or lag > -5.0:
             ma_phase_bad.append({"pair": t.get("pair"), "opened_lag_sec": lag})
-    ma_st_inv7 = ov.get("micro_alpha_paper") if isinstance(ov.get("micro_alpha_paper"), dict) else (read_json_safe(data_root / "hl_micro_alpha_paper" / "state.json") or {})
+    ma_st_inv7 = ov["micro_alpha_paper"] if isinstance(ov.get("micro_alpha_paper"), dict) else (read_json_safe(data_root / "hl_micro_alpha_paper" / "state.json") or {})
     for sp_k, sp_pos in ((ma_st_inv7.get("settlement_positions") or {}).items() if isinstance(ma_st_inv7.get("settlement_positions"), dict) else ()):
         if not isinstance(sp_pos, dict):
             continue
@@ -1564,7 +1564,7 @@ def evaluate_system_invariants(
         if last_ms >= min_ts_ms:
             found = True
             eq_s = max(_f(st_doc.get("equity_usd"), 25_000.0), 1.0)
-            rt_s = st_doc.get("risk_telemetry") if isinstance(st_doc.get("risk_telemetry"), dict) else {}
+            rt_s = dict_or_empty(st_doc.get("risk_telemetry"))
             state_nd_u = _opt_f(st_doc.get("net_dollar_exposure_usd"))
             state_nd_p = _opt_f(st_doc.get("net_delta_pct"))
             rt_nd_p = _opt_f(rt_s.get("net_delta_pct"))
@@ -1626,9 +1626,9 @@ def evaluate_system_invariants(
     folder_map = dict(_ALL_PAPER_SLEEVE_FOLDERS)
     for sid in _MARKET_NEUTRAL_SLEEVES:
         lb_row = lb_by_sid.get(sid)
-        na = lb_row.get("neutrality_audit") if isinstance(lb_row, dict) and isinstance(lb_row.get("neutrality_audit"), dict) else None
+        na = lb_row["neutrality_audit"] if isinstance(lb_row, dict) and isinstance(lb_row.get("neutrality_audit"), dict) else None
         folder = folder_map.get(sid)
-        st = (ov.get(sid) if isinstance(ov.get(sid), dict) else (read_json_safe(data_root / folder / "state.json") if folder else None)) or {}
+        st = (ov[sid] if isinstance(ov.get(sid), dict) else (read_json_safe(data_root / folder / "state.json") if folder else None)) or {}
         win_peak = _windowed_neutrality_peak(sid, st, folder, cutoff_ms) if (norm_window == "since_deploy" and cutoff_ms > 0) else None
         if win_peak is not None:
             max_dir_pct, max_dir_usd = win_peak
@@ -1664,7 +1664,7 @@ def evaluate_system_invariants(
                         hedged = False
                 max_dir_usd = max(unh_open, unh_24h, _f(st.get("avg_unhedged_beta_usd")))
             else:
-                rt_s = st.get("risk_telemetry") if isinstance(st.get("risk_telemetry"), dict) else {}
+                rt_s = dict_or_empty(st.get("risk_telemetry"))
                 nd_p = abs(_f(st.get("net_delta_pct"), _f(rt_s.get("net_delta_pct"), 0.0)))
                 max_dir_usd = eq_s * (nd_p / 100.0)
             max_dir_pct = round((max_dir_usd / eq_s) * 100.0, 2) if eq_s > 0.0 else 0.0
@@ -1701,10 +1701,10 @@ def evaluate_system_invariants(
 
     # ------------------------------------------------------------------ INV-09 & INV-10
     mm_sess = (
-        ov.get("mm_paper_queue")
+        ov["mm_paper_queue"]
         if isinstance(ov.get("mm_paper_queue"), dict)
         else (
-            ov.get("mm_session")
+            ov["mm_session"]
             if isinstance(ov.get("mm_session"), dict)
             else (
                 read_json_safe(data_root / "hl_mm_paper_queue" / "summary.json")
@@ -1714,7 +1714,7 @@ def evaluate_system_invariants(
         )
     )
     cal_path = data_root / "hl_mm_calibration" / "calibration.json"
-    cal_doc = ov.get("mm_calibration") if isinstance(ov.get("mm_calibration"), dict) else (read_json_safe(cal_path) or {})
+    cal_doc = ov["mm_calibration"] if isinstance(ov.get("mm_calibration"), dict) else (read_json_safe(cal_path) or {})
     cal_mtime_ms: int | None = None
     try:
         if cal_path.is_file():
@@ -1820,7 +1820,7 @@ def evaluate_system_invariants(
     tot_unswept_usd = 0.0
     unswept_sleeves: list[dict[str, Any]] = []
     for sid, folder in _ALL_PAPER_SLEEVE_FOLDERS:
-        st = ov.get(sid) if isinstance(ov.get(sid), dict) else (read_json_safe(data_root / folder / "state.json") or {})
+        st = ov[sid] if isinstance(ov.get(sid), dict) else (read_json_safe(data_root / folder / "state.json") or {})
         eq_s = max(0.0, _f(st.get("equity_usd")))
         if eq_s <= 0.0:
             continue

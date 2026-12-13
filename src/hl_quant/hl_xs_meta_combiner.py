@@ -94,7 +94,7 @@ def _build_sleeve_configs(
     out: dict[str, xsec.XSecAlphaConfig] = {}
     overrides = sleeve_configs or {}
     for sid, _folder, factory in specs:
-        cfg = overrides.get(sid) if sid in overrides else factory()
+        cfg = overrides[sid] if sid in overrides else factory()
         if cfg.strategy_id != sid:
             cfg = replace(cfg, strategy_id=sid)
         if realistic_alo_fill and sid not in overrides and not cfg.enable_realistic_alo_fill_model:

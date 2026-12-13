@@ -13,6 +13,7 @@ from typing import Any
 import pandas as pd
 
 from hl_quant import hl_analytics_risk as ar
+from hl_quant.common.io import dict_or_empty
 from hl_quant.domain.strategy_registry import strategy_mandates, updates_route_aliases
 
 # Mandate cards and legacy route aliases are derived from the strategy registry SSOT
@@ -280,16 +281,16 @@ def build_strategy_detail_payload(data_root: Path, strategy_id: str) -> dict[str
             positions = list(st.get("sleeves") or [])
             liquidity_ladder = (st.get("risk_telemetry") or {}).get("liquidity_ladder")
         elif strategy_id == "crisis_cta":
-            cta_st = st.get("cta_state") if isinstance(st.get("cta_state"), dict) else {}
+            cta_st = dict_or_empty(st.get("cta_state"))
             cta_alloc = max(0.0, _f((st.get("sleeve_allocations_usd") or {}).get("crisis_cta")))
-            pos_qty = cta_st.get("positions_qty") if isinstance(cta_st.get("positions_qty"), dict) else {}
-            weights = cta_st.get("weights") if isinstance(cta_st.get("weights"), dict) else {}
-            assets = cta_st.get("assets") if isinstance(cta_st.get("assets"), dict) else {}
-            last_closes = cta_st.get("last_closes") if isinstance(cta_st.get("last_closes"), dict) else {}
-            leg_opened = cta_st.get("leg_opened_ms") if isinstance(cta_st.get("leg_opened_ms"), dict) else {}
+            pos_qty = dict_or_empty(cta_st.get("positions_qty"))
+            weights = dict_or_empty(cta_st.get("weights"))
+            assets = dict_or_empty(cta_st.get("assets"))
+            last_closes = dict_or_empty(cta_st.get("last_closes"))
+            leg_opened = dict_or_empty(cta_st.get("leg_opened_ms"))
             for coin in sorted(set(pos_qty.keys()) | set(weights.keys()) | set(assets.keys())):
                 qty = _f(pos_qty.get(coin), 0.0)
-                a_info = assets.get(coin) if isinstance(assets.get(coin), dict) else {}
+                a_info = dict_or_empty(assets.get(coin))
                 w = _f(weights.get(coin), _f(a_info.get("weight"), 0.0))
                 if abs(qty) <= 1e-12 and abs(w) <= 1e-6:
                     continue

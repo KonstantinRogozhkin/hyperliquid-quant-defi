@@ -515,7 +515,7 @@ def _is_oracle_median_blocked(
 
 
 def _effective_hip3_oracle_caps(
-    opp: hip3.Hip3BuilderArbOpp,
+    opp: hip3.Hip3CrossBuilderOpp,
     cfg: Hip3PaperConfig,
 ) -> tuple[float, float]:
     """Resolve effective ``(max_oracle_div_bps, max_median_oracle_div_bps)`` never exceeding 15.0 bps."""
@@ -1248,14 +1248,14 @@ def run_hip3_paper_tick(
                         )
                     )
                     exit_fee_bps = (
-                        (_leg_fee_bps(cs_mkt, use_taker=True) if cs_is_rfq else float(cs_q.maker_fee_bps))
-                        + (_leg_fee_bps(cl_mkt, use_taker=True) if cl_is_rfq else float(cl_q.maker_fee_bps))
+                        (_leg_fee_bps(cs_mkt, use_taker=True) if cs_q is None else float(cs_q.maker_fee_bps))
+                        + (_leg_fee_bps(cl_mkt, use_taker=True) if cl_q is None else float(cl_q.maker_fee_bps))
                     )
-                    exit_short_limit_px = None if cs_is_rfq else cs_q.limit_px
-                    exit_long_limit_px = None if cl_is_rfq else cl_q.limit_px
+                    exit_short_limit_px = None if cs_q is None else cs_q.limit_px
+                    exit_long_limit_px = None if cl_q is None else cl_q.limit_px
                     exit_post_only_safe = bool(
-                        (cs_is_rfq or (cs_q.post_only_safe and cs_q.halt_reason is None))
-                        and (cl_is_rfq or (cl_q.post_only_safe and cl_q.halt_reason is None))
+                        (cs_is_rfq or (cs_q is not None and cs_q.post_only_safe and cs_q.halt_reason is None))
+                        and (cl_is_rfq or (cl_q is not None and cl_q.post_only_safe and cl_q.halt_reason is None))
                     )
                     if not exit_post_only_safe:
                         if not is_protective_exit:
@@ -2225,12 +2225,12 @@ def run_hip3_paper_tick(
                         )
                     )
                 )
-                s_ok = s_is_rfq or (s_q.post_only_safe and s_q.halt_reason is None)
-                l_ok = l_is_rfq or (l_q.post_only_safe and l_q.halt_reason is None)
+                s_ok = s_is_rfq or (s_q is not None and s_q.post_only_safe and s_q.halt_reason is None)
+                l_ok = l_is_rfq or (l_q is not None and l_q.post_only_safe and l_q.halt_reason is None)
                 if (not s_ok) or (not l_ok):
                     gated_stats["skipped_alo_safety"] += 1
-                    s_det = "rfq" if s_is_rfq else f"{s_q.post_only_safe}/{s_q.halt_reason}"
-                    l_det = "rfq" if l_is_rfq else f"{l_q.post_only_safe}/{l_q.halt_reason}"
+                    s_det = "rfq" if s_q is None else f"{s_q.post_only_safe}/{s_q.halt_reason}"
+                    l_det = "rfq" if l_q is None else f"{l_q.post_only_safe}/{l_q.halt_reason}"
                     record_gate_rejection(
                         state,
                         ts_ms=ts_ms,
@@ -2243,12 +2243,12 @@ def run_hip3_paper_tick(
                     )
                     continue
                 entry_fee_bps = (
-                    (_leg_fee_bps(s_mkt, use_taker=True) if s_is_rfq else float(s_q.maker_fee_bps))
-                    + (_leg_fee_bps(l_mkt, use_taker=True) if l_is_rfq else float(l_q.maker_fee_bps))
+                    (_leg_fee_bps(s_mkt, use_taker=True) if s_q is None else float(s_q.maker_fee_bps))
+                    + (_leg_fee_bps(l_mkt, use_taker=True) if l_q is None else float(l_q.maker_fee_bps))
                 )
                 s_entry_slip = (
                     _leg_rfq_vwap_slip_bps(raw_s_book, side="sell", clip_usd=l2_eval_clip)
-                    if s_is_rfq
+                    if s_q is None
                     else (
                         cfg.alo_adverse_selection_half_spread_mult * _book_half_spread_bps(raw_s_book)
                         if cfg.alo_adverse_selection_half_spread_mult > 0.0
@@ -2257,7 +2257,7 @@ def run_hip3_paper_tick(
                 )
                 l_entry_slip = (
                     _leg_rfq_vwap_slip_bps(raw_l_book, side="buy", clip_usd=l2_eval_clip)
-                    if l_is_rfq
+                    if l_q is None
                     else (
                         cfg.alo_adverse_selection_half_spread_mult * _book_half_spread_bps(raw_l_book)
                         if cfg.alo_adverse_selection_half_spread_mult > 0.0
@@ -2266,8 +2266,8 @@ def run_hip3_paper_tick(
                 )
                 exec_slip_bps = round(s_entry_slip + l_entry_slip, 4)
                 entry_tif = "Alo"
-                entry_short_limit_px = None if s_is_rfq else s_q.limit_px
-                entry_long_limit_px = None if l_is_rfq else l_q.limit_px
+                entry_short_limit_px = None if s_q is None else s_q.limit_px
+                entry_long_limit_px = None if l_q is None else l_q.limit_px
                 fill_probs = [
                     float(q.fill_prob_est) for q in (s_q, l_q) if q is not None
                 ]

@@ -224,10 +224,11 @@ def main(
                     fetch_fn=lambda s=sym: cex.collect_klines_1h(cex_client, venue, s, start_ms, candle_end_ms, now_ms=now),
                 )
                 dfs = [_load_rows(hl_f), _load_rows(cex_f), _load_rows(hl_b), _load_rows(cex_b)]
-                if any(df is None or df.empty for df in dfs):
+                valid = [df for df in dfs if df is not None and not df.empty]
+                if len(valid) != 4:
                     skipped[coin] = "empty provider dataset"
                     continue
-                panels[coin] = fa.build_panel(dfs[0], dfs[1], dfs[2], dfs[3])
+                panels[coin] = fa.build_panel(valid[0], valid[1], valid[2], valid[3])
             except Exception as exc:  # noqa: BLE001
                 skipped[coin] = f"{type(exc).__name__}: {exc}"
             if idx % 10 == 0 or idx == len(candidates):

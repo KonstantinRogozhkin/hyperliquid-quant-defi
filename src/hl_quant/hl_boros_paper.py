@@ -779,7 +779,7 @@ def _evaluate_candidate_full(
             if (is_cex_solo and cfg.cex_min_entry_edge_apr_pct is not None)
             else max(hurdle, min_edge_for_venue)
         )
-    if best_side is None or best_edge <= 0.0:
+    if best_side is None or entry_fixed_apr is None or best_edge <= 0.0:
         if short_blocked_by_baseline and raw_best_edge is not None:
             det_str = f"edge={raw_best_edge:+.2f}%(short_below_baseline)<hurdle={eff_hurdle:.2f}%"
         elif raw_best_edge is not None:

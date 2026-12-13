@@ -19,6 +19,7 @@ from typing import Any
 import httpx
 import pandas as pd
 
+from hl_quant.common.io import dict_or_empty
 from hl_quant.domain.instruments import canonicalize_coin, is_hip3_growth_market
 from hl_quant.hl_testnet_executor import extract_hl_order_statuses, load_logged_order_oids
 
@@ -504,7 +505,7 @@ def fetch_all_user_funding(
             if not isinstance(item, dict):
                 continue
             t = int(_f(item.get("time")))
-            delta = item.get("delta") if isinstance(item.get("delta"), dict) else {}
+            delta = dict_or_empty(item.get("delta"))
             dedup_key = (
                 t,
                 str(delta.get("coin") or item.get("coin") or ""),
@@ -556,7 +557,7 @@ def fetch_all_user_ledger_updates(
             if not isinstance(item, dict):
                 continue
             t = int(_f(item.get("time")))
-            delta = item.get("delta") if isinstance(item.get("delta"), dict) else {}
+            delta = dict_or_empty(item.get("delta"))
             dedup_key = (
                 t,
                 str(item.get("hash") or ""),
@@ -915,7 +916,7 @@ def _evaluate_audit_alo_fill_rate(
         for ord_rec in rec.get("orders") or []:
             if not isinstance(ord_rec, dict) or ord_rec.get("mode") == "dry_run":
                 continue
-            ord_info = ord_rec.get("order") if isinstance(ord_rec.get("order"), dict) else {}
+            ord_info = dict_or_empty(ord_rec.get("order"))
             ord_coin = str(ord_info.get("coin") or "")
             if ord_coin and (ord_coin in orphan_coins or ord_coin in skipped_unquoted) and bool(ord_info.get("reduce_only")):
                 continue
@@ -1004,7 +1005,7 @@ def compute_gross_deposited_capital_usd(
     for row in ledger_updates:
         if not isinstance(row, dict):
             continue
-        delta = row.get("delta") if isinstance(row.get("delta"), dict) else row
+        delta = row["delta"] if isinstance(row.get("delta"), dict) else row
         dtype = str(delta.get("type") or "").strip()
         if dtype == "deposit":
             amt = abs(_f(delta.get("usdc")))
@@ -1044,7 +1045,7 @@ def net_external_usdc_flow_usd(
     for row in ledger_updates:
         if not isinstance(row, dict):
             continue
-        delta = row.get("delta") if isinstance(row.get("delta"), dict) else row
+        delta = row["delta"] if isinstance(row.get("delta"), dict) else row
         dtype = str(delta.get("type") or "").strip()
         if dtype in {"", "accountClassTransfer"}:
             continue
@@ -1237,7 +1238,7 @@ def compute_post_trade_attribution(
     fill_by_oid_eff_vol: dict[int, float] = {}
     growth_filled_oids: set[int] = set()
     any_growth_fill = False
-    snap_gm_by_coin = snapshot.get("growth_mode_by_coin") if isinstance(snapshot.get("growth_mode_by_coin"), Mapping) else None
+    snap_gm_by_coin = snapshot["growth_mode_by_coin"] if isinstance(snapshot.get("growth_mode_by_coin"), Mapping) else None
     snap_gm_coins = snapshot.get("growth_mode_coins")
     eff_growth_mode_coins: Iterable[str] | Mapping[str, Any] | None = (
         growth_mode_coins if growth_mode_coins is not None else snap_gm_coins
@@ -1407,7 +1408,7 @@ def compute_post_trade_attribution(
         f_time = int(_f(item.get("time")))
         if audit_min_ts_ms is not None and snapshot.get("fills_complete") is False and 0 < f_time < audit_min_ts_ms:
             continue
-        delta = item.get("delta") if isinstance(item.get("delta"), dict) else item
+        delta = item["delta"] if isinstance(item.get("delta"), dict) else item
         coin = str(delta.get("coin") or "").strip()
         usdc = _f(delta.get("usdc"))
         if coin:
@@ -1445,7 +1446,7 @@ def compute_post_trade_attribution(
         pos_usd = abs(_f(p.get("positionValue")))
         unreal = _f(p.get("unrealizedPnl"))
         tot_unrealized += unreal
-        lev_info = p.get("leverage") if isinstance(p.get("leverage"), dict) else {}
+        lev_info = dict_or_empty(p.get("leverage"))
         lev_mode = f"{lev_info.get('type', 'none')}:{lev_info.get('value', '')}" if lev_info else "flat"
         liq_raw = p.get("liquidationPx")
         liq_px = _f(liq_raw) if liq_raw is not None and _f(liq_raw) > 0 else None
@@ -1768,7 +1769,7 @@ def compute_post_trade_attribution(
             ft_w = int(_f(item.get("time")))
             if ft_w > 0 and ft_w < w_cut:
                 continue
-            d_w = item.get("delta") if isinstance(item.get("delta"), dict) else item
+            d_w = item["delta"] if isinstance(item.get("delta"), dict) else item
             c_fw = str(d_w.get("coin") or "").strip()
             u_fw = _f(d_w.get("usdc"))
             w_fund_tot += u_fw

@@ -23,7 +23,8 @@ from typing import Any, Iterable
 import httpx
 import pandas as pd
 
-from hl_quant.common.num import as_float
+from hl_quant.common.io import dict_or_empty
+from hl_quant.common.num import as_float, strict_float
 
 HL_INFO_URL = "https://api.hyperliquid.xyz/info"
 DYDX_MARKETS_URL = "https://indexer.dydx.trade/v4/perpetualMarkets"
@@ -720,7 +721,7 @@ def fetch_variational_quotes(
     resp = client.get(stats_url)
     resp.raise_for_status()
     body = resp.json() or {}
-    listings = body.get("listings") if isinstance(body, dict) and isinstance(body.get("listings"), list) else []
+    listings = body["listings"] if isinstance(body, dict) and isinstance(body.get("listings"), list) else []
 
     transport = getattr(client, "_transport", None)
     cache_key: Any = "live" if isinstance(transport, httpx.HTTPTransport) else ("mock", id(transport or client))
@@ -751,13 +752,13 @@ def fetch_variational_quotes(
         else:
             oi_usd = round(max(0.0, as_float(oi_obj, 0.0)), 2)
 
-        f_obj = item.get("funding") if isinstance(item.get("funding"), dict) else {}
+        f_obj = dict_or_empty(item.get("funding"))
         iv_sec = as_float(f_obj.get("interval_seconds"), 28_800.0)
         interval_h = max(1.0, iv_sec / 3600.0) if iv_sec > 0.0 else 8.0
         next_ts_s = as_float(f_obj.get("next_timestamp"), 0.0)
         next_ms = int(next_ts_s * 1000.0) if next_ts_s > 1e9 else (int(next_ts_s) if next_ts_s > 0.0 else None)
-        next_f = f_obj.get("next") if isinstance(f_obj.get("next"), dict) else {}
-        last_f = f_obj.get("last") if isinstance(f_obj.get("last"), dict) else {}
+        next_f = dict_or_empty(f_obj.get("next"))
+        last_f = dict_or_empty(f_obj.get("last"))
         ann_dec = next_f.get("annualized_rate")
         if ann_dec is None:
             ann_dec = last_f.get("annualized_rate")
@@ -769,7 +770,7 @@ def fetch_variational_quotes(
             rate_h = iv_rate / interval_h
             ann_rate_pct = rate_h * HOURS_PER_YEAR * 100.0
 
-        quotes_obj = item.get("quotes") if isinstance(item.get("quotes"), dict) else None
+        quotes_obj = item["quotes"] if isinstance(item.get("quotes"), dict) else None
         base_sp_fallback = as_float(item.get("base_spread_bps"), 0.0) or None
         sp_10k = estimate_variational_rfq_spread_bps(
             quotes_obj, clip_usd=10_000.0, fallback_base_spread_bps=base_sp_fallback
@@ -1347,10 +1348,10 @@ def enrich_opportunities_with_l2_depth(
         _, sl50, ok50 = compute_executable_cross_dex_entry_bps(hb, ha, ob, oa, short_hl=short_hl, clip_usd=50_000.0)
         slip_50k.append(sl50 if ok50 else None)
         depth_ok_50k.append(ok50)
-        hourly_bps = float(r.spread_apr_pct) / (HOURS_PER_YEAR * 100.0) * 1e4
+        hourly_bps = strict_float(r.spread_apr_pct) / (HOURS_PER_YEAR * 100.0) * 1e4
         mid_b = compute_book_mid_basis_bps(hb, ha, ob, oa, short_hl=short_hl)
         book_mid.append(mid_b)
-        mark_b = float(r.favorable_basis_bps) if hasattr(r, "favorable_basis_bps") else None
+        mark_b = strict_float(r.favorable_basis_bps) if hasattr(r, "favorable_basis_bps") else None
         row_rt_bps = (
             float(round_trip_fee_bps)
             if round_trip_fee_bps is not None

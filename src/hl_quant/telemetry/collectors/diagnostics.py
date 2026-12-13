@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from hl_quant.common.io import dict_or_empty
 from hl_quant.telemetry.core import MetricsContext, _num, _PromBuilder, _read_optional_json
 
 
@@ -83,17 +84,17 @@ def collect_micro_alpha(b: _PromBuilder, ctx: MetricsContext) -> None:
     overview = ctx.overview
     diag = ctx.diag
     data_root = ctx.data_root
-    ma_m = dict(diag.get("micro_alpha_metrics")) if isinstance(diag.get("micro_alpha_metrics"), dict) else {}
+    ma_m = dict(diag["micro_alpha_metrics"]) if isinstance(diag.get("micro_alpha_metrics"), dict) else {}
     if any(ma_m.get(k) is None for k in ("avg_pre_slip_bps", "avg_net_capture_1m_bps", "avg_net_capture_5m_bps")):
-        ma_ov = overview.get("micro_alpha_paper") if isinstance(overview.get("micro_alpha_paper"), dict) else None
+        ma_ov = overview["micro_alpha_paper"] if isinstance(overview.get("micro_alpha_paper"), dict) else None
         if isinstance(ma_ov, dict):
-            msum = ma_ov.get("summary") if isinstance(ma_ov.get("summary"), dict) else ma_ov
+            msum = ma_ov["summary"] if isinstance(ma_ov.get("summary"), dict) else ma_ov
             for k in ("avg_pre_slip_bps", "avg_net_capture_1m_bps", "avg_net_capture_5m_bps"):
                 if ma_m.get(k) is None and _num(msum.get(k)) is not None:
                     ma_m[k] = _num(msum.get(k))
     if any(ma_m.get(k) is None for k in ("avg_pre_slip_bps", "avg_net_capture_1m_bps", "avg_net_capture_5m_bps")):
         liq_doc = (
-            overview.get("liq_funding")
+            overview["liq_funding"]
             if isinstance(overview.get("liq_funding"), dict)
             else overview.get("liq_funding_alpha")
         )
@@ -138,7 +139,7 @@ def collect_hlp_hedge_and_yield_stack(b: _PromBuilder, ctx: MetricsContext) -> N
     """13d. HLP delta-hedge metrics and HyperEVM yield-stack net deposit APRs."""
     overview = ctx.overview
     diag = ctx.diag
-    hh_m = diag.get("hlp_hedge_metrics") if isinstance(diag.get("hlp_hedge_metrics"), dict) else {}
+    hh_m = dict_or_empty(diag.get("hlp_hedge_metrics"))
     if hh_m.get("hedge_ratio_pct") is not None:
         b.emit("hl_hlp_hedge_ratio_pct", hh_m.get("hedge_ratio_pct"), help_text="HLP delta-hedge effective coverage ratio %")
     if hh_m.get("cum_cost_usd") is not None:
@@ -163,15 +164,15 @@ def collect_doctor_and_capital_efficiency(b: _PromBuilder, ctx: MetricsContext) 
     overview = ctx.overview
     diag = ctx.diag
     data_root = ctx.data_root
-    doc_sum = diag.get("doctor_summary") if isinstance(diag.get("doctor_summary"), dict) else {}
+    doc_sum = dict_or_empty(diag.get("doctor_summary"))
     if doc_sum:
         b.emit("hl_doctor_critical_checks_total", doc_sum.get("crit", 0), help_text="Number of CRITICAL invariant checks from /diagnostics/doctor")
         b.emit("hl_doctor_warning_checks_total", doc_sum.get("warn", 0), help_text="Number of WARNING invariant checks from /diagnostics/doctor")
 
-    inv_sum = diag.get("invariants_summary") if isinstance(diag.get("invariants_summary"), dict) else {}
+    inv_sum = dict_or_empty(diag.get("invariants_summary"))
     if inv_sum or isinstance(overview.get("active_anomalies"), list):
-        crit_inv = inv_sum.get("critical") if inv_sum.get("critical") is not None else inv_sum.get("critical_failed")
-        warn_inv = inv_sum.get("warning") if inv_sum.get("warning") is not None else inv_sum.get("warning_failed")
+        crit_inv = inv_sum["critical"] if inv_sum.get("critical") is not None else inv_sum.get("critical_failed")
+        warn_inv = inv_sum["warning"] if inv_sum.get("warning") is not None else inv_sum.get("warning_failed")
         if crit_inv is None or warn_inv is None:
             anoms = overview.get("active_anomalies") or []
             crit_inv = sum(

@@ -10,6 +10,8 @@ import math
 from pathlib import Path
 from typing import Any
 
+from hl_quant.common.frames import string_records
+from hl_quant.common.io import dict_or_empty
 from hl_quant.hl_analytics_risk import _read_parquet_cached
 from hl_quant.hl_diagnostics_doctor import canonical_strategy_id
 from hl_quant.diagnostics.telemetry._shared import (
@@ -78,7 +80,7 @@ def record_gate_rejection(
     ts_ms: int,
     symbol: str,
     venue: str = "",
-    apr_pct: float = 0.0,
+    apr_pct: float | None = 0.0,
     reason: str,
     detail: str = "",
     direction: str = "",
@@ -155,7 +157,7 @@ def record_gate_pass(
     ts_ms: int,
     symbol: str,
     venue: str = "",
-    apr_pct: float = 0.0,
+    apr_pct: float | None = 0.0,
     max_recent: int = 100,
 ) -> None:
     """Increment passed-signal counter, hourly bucket, and timestamped pass log for period-matched pass rates."""
@@ -255,7 +257,7 @@ def _load_lifecycle_partial_trims(
     if not key_norm:
         return []
     active_trims: list[dict[str, float]] = []
-    for rec in df.to_dict(orient="records"):
+    for rec in string_records(df):
         act = str(rec.get("action") or "").upper()
         if not act:
             continue
@@ -368,7 +370,7 @@ def persist_closed_trade_timeline(
         return
     path = state_dir / "trade_timelines.json"
     doc = _read_json(path) or {}
-    trades_map = doc.get("trades") if isinstance(doc.get("trades"), dict) else {}
+    trades_map = dict_or_empty(doc.get("trades"))
     trades_map = dict(trades_map)
     trades_map[str(trade_id)] = {
         "trade_id": str(trade_id),

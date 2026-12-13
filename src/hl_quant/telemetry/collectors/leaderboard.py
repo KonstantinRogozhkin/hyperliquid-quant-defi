@@ -6,6 +6,7 @@ from collections.abc import Callable
 import math
 from typing import Any
 
+from hl_quant.common.io import dict_or_empty
 from hl_quant.telemetry.core import MetricsContext, _num, _PromBuilder
 
 LbFields = Callable[[str, float], tuple[float, float, float | None, float | None]]
@@ -21,9 +22,9 @@ def _compute_boros_live_apr_and_utilization(
     """Compute equity-weighted live portfolio APR % and L2 capacity utilization % for ``boros_paper``."""
     if not isinstance(boros_st, dict):
         return 0.0, 0.0
-    es = boros_st.get("summary") if isinstance(boros_st.get("summary"), dict) else boros_st
+    es = boros_st["summary"] if isinstance(boros_st.get("summary"), dict) else boros_st
     eq = max(_num(es.get("equity_usd")) or _num(boros_st.get("equity_usd")) or 0.0, 1.0)
-    positions = boros_st.get("positions") if isinstance(boros_st.get("positions"), dict) else {}
+    positions = dict_or_empty(boros_st.get("positions"))
 
     annual_carry_pct_usd = 0.0
     gross_ntl = 0.0
@@ -157,7 +158,7 @@ def collect_leaderboard(b: _PromBuilder, ctx: MetricsContext) -> None:
                     cap_util_val = _num(cap.get("utilization_pct"))
                     if rid == "boros_paper" and (cap_util_val is None or cap_util_val <= 0.0):
                         _, boros_pos_util = _compute_boros_live_apr_and_utilization(
-                            overview.get("boros_paper") if isinstance(overview.get("boros_paper"), dict) else None,
+                            overview["boros_paper"] if isinstance(overview.get("boros_paper"), dict) else None,
                             capacity_cap_usd=_num(cap.get("capacity_cap_usd")),
                         )
                         if boros_pos_util > 0.0:
@@ -281,7 +282,7 @@ def collect_sleeve_live_aprs(b: _PromBuilder, ctx: MetricsContext) -> None:
         if t0_val is not None and t0_val > 0.0:
             tier0_live_apr = t0_val
     boros_live_apr, boros_util_pct = _compute_boros_live_apr_and_utilization(
-        overview.get("boros_paper") if isinstance(overview.get("boros_paper"), dict) else None,
+        overview["boros_paper"] if isinstance(overview.get("boros_paper"), dict) else None,
         capacity_cap_usd=_num(((lb_by_id.get("boros_paper") or {}).get("capacity") or {}).get("capacity_cap_usd")),
     )
     sleeve_apr_map = {
