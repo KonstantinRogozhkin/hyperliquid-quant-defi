@@ -24,6 +24,30 @@ def _exit_cause(row: dict[str, Any]) -> str:
     return normalize_exit_reason(reason)
 
 
+def _entry_periods(rows: list[dict[str, Any]], start_ms: int) -> dict[str, Any]:
+    """Split the exact INV-06 sample by opening time. Closing config may belong to a later release."""
+    periods: dict[str, list[dict[str, Any]]] = {"before_start": [], "since_start": [], "unknown": []}
+    for row in rows:
+        opened = as_float(row.get("opened_at_ms"))
+        closed = as_float(row.get("closed_at_ms"))
+        if not 0 < opened <= closed:
+            periods["unknown"].append(row)
+        else:
+            periods["before_start" if opened < start_ms else "since_start"].append(row)
+    return {
+        key: {
+            "closed_count": len(items),
+            "round_trip_cost_usd": round(fsum(abs(as_float(r.get("round_trip_cost_usd"))) for r in items), 4),
+            "net_pnl_usd": (
+                round(fsum(as_float(r["net_pnl_usd"]) for r in items), 4)
+                if items and all(r.get("net_pnl_usd") is not None for r in items)
+                else None
+            ),
+        }
+        for key, items in periods.items()
+    }
+
+
 def _breach(
     sid: str,
     rows: list[dict[str, Any]],
@@ -82,6 +106,9 @@ def _describe(row: dict[str, Any]) -> str:
     economics = f"gross ${row['gross_alpha_usd']}, costs ${row['round_trip_cost_usd']}"
     if ratio is not None:
         economics += f", cost/alpha {ratio}x"
+    periods = row.get("by_entry_time")
+    if periods:
+        economics += f", opened since policy start {periods['since_start']['closed_count']}/{row['closed_count']}"
     return (
         f"{row['strategy_id']} [{row['window']}] ({row['severity']}, "
         f"premature {row['premature_exit_count']}/{row['closed_count']}, {economics})"
@@ -93,6 +120,8 @@ def evaluate_churn(
     closed: dict[str, list[dict[str, Any]]],
     history: dict[str, list[dict[str, Any]]],
     directional_ids: frozenset[str],
+    *,
+    carry_starts: dict[str, int] | None = None,
 ) -> dict[str, Any]:
     """Build INV-06, ranking current critical breaches ahead of historical warnings."""
     offenders = []
@@ -110,6 +139,10 @@ def evaluate_churn(
             historical_warning=fallback and window in {"24h", "7d"},
         )
         if breach:
+            start = (carry_starts or {}).get(sid, 0)
+            if start > 0:
+                breach["policy_start_ms"] = start
+                breach["by_entry_time"] = _entry_periods(rows, start)
             breach["window_closed_count"] = len(current)
             offenders.append(breach)
 
