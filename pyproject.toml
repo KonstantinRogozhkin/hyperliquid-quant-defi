@@ -54,6 +54,8 @@ filterwarnings = [
 include = [
   "src/hl_quant/alpha/carry",
   "src/hl_quant/alpha/cta",
+  "src/hl_quant/alpha/xsec",
+  "src/hl_quant/apps/xsec",
   "src/hl_quant/autopilot",
   "src/hl_quant/common",
   "src/hl_quant/domain",
