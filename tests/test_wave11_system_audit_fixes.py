@@ -282,6 +282,12 @@ def test_xsec_and_xs_clv_defaults_tightened_against_inv06_and_inv08() -> None:
     assert clv_cfg.max_single_coin_weight == pytest.approx(0.15)
     assert clv_cfg.rebalance_deadband_frac == pytest.approx(0.06)
 
-    # Confirm 2.6% net-dollar drift triggers drift_recenter_needed in hl_xsec_alpha_paper
-    src = Path(xsec.__file__).read_text(encoding="utf-8")
-    assert "(abs(pre_net_dollar) / mid_equity) > 0.025" in src
+
+    from hl_quant.apps.xsec.rebalance import requires_drift_recenter
+
+    # Keep the absolute 2.5% ceiling even if a profile loosens the configurable trigger.
+    relaxed = xsec.XSecAlphaConfig(drift_recenter_net_delta_frac=0.10)
+    for exposure, expected in [(249, False), (250, False), (260, True), (-260, True)]:
+        assert requires_drift_recenter(
+            cfg=relaxed, mid_equity=10_000, pre_net_dollar=exposure, pre_net_beta_usd=0
+        ) is expected
