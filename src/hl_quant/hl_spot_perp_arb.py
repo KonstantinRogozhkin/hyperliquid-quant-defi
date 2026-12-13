@@ -29,6 +29,11 @@ from hl_quant import cross_dex_scanner as cds
 from hl_quant import hl_boros_fixed_funding as boros
 from hl_quant import hl_hyperevm_defi as evm
 from hl_quant import persistence_clock as pc
+from hl_quant.storage.paper_ledger import (
+    commit_paper_tick,
+    read_paper_state,
+    serialized_tick,
+)
 from hl_quant.alpha.carry import lifecycle as lc
 from hl_quant.data.borrow_rates_public import (
     BorrowGateDecision,
@@ -114,20 +119,6 @@ def classify_asset_tier(perp_coin: str) -> str:
     if c in MID_CAP_COINS:
         return "Crypto - Mid Cap"
     return "Crypto - Small/Meme"
-
-
-def _append_parquet(path: Path, rows: list[dict[str, Any]]) -> None:
-    if not rows:
-        return
-    new_df = pd.DataFrame(rows)
-    if path.is_file():
-        old = pd.read_parquet(path)
-        combined = pd.concat([old, new_df], ignore_index=True)
-    else:
-        combined = new_df
-    tmp = path.with_suffix(".tmp.parquet")
-    combined.to_parquet(tmp, index=False)
-    tmp.replace(path)
 
 
 @dataclass(frozen=True, slots=True)
@@ -2123,91 +2114,87 @@ def _sanitize_spot_perp_position(raw_pos: dict[str, Any], cfg: SpotPerpPaperConf
 
 
 def _load_or_init_state(state_path: Path, cfg: SpotPerpPaperConfig) -> dict[str, Any]:
-    if state_path.is_file():
-        try:
-            st = json.loads(state_path.read_text(encoding="utf-8"))
-        except (OSError, ValueError, TypeError):
-            st = None
-        if isinstance(st, dict):
-            start_cap = as_float(st.get("starting_capital_usd"), cfg.starting_capital_usd)
-            if start_cap <= 0.0:
-                start_cap = cfg.starting_capital_usd
-            st["starting_capital_usd"] = start_cap
-            st["equity_usd"] = as_float(st.get("equity_usd"), start_cap)
-            st["free_cash_usd"] = as_float(st.get("free_cash_usd"), st["equity_usd"])
-            st["hlp_reserve_usd"] = as_float(st.get("hlp_reserve_usd"), 0.0)
-            st["hlp_apr_pct"] = as_float(st.get("hlp_apr_pct"), cfg.default_hlp_apr_pct)
-            st["swept_treasury_usd"] = max(0.0, as_float(st.get("swept_treasury_usd"), 0.0))
-            st["pooled_treasury_usd"] = max(0.0, as_float(st.get("pooled_treasury_usd"), st["swept_treasury_usd"]))
-            st["cum_idle_yield_usd"] = as_float(st.get("cum_idle_yield_usd"), 0.0)
-            st["cum_tier0_lending_yield_usd"] = as_float(st.get("cum_tier0_lending_yield_usd"), st["cum_idle_yield_usd"])
-            st["cum_funding_usd"] = as_float(st.get("cum_funding_usd"), 0.0)
-            st["cum_hlp_yield_usd"] = as_float(st.get("cum_hlp_yield_usd"), 0.0)
-            st["cum_collateral_yield_usd"] = as_float(st.get("cum_collateral_yield_usd"), 0.0)
-            st["cum_khype_borrow_cost_usd"] = max(0.0, as_float(st.get("cum_khype_borrow_cost_usd"), 0.0))
-            st["cum_basis_mtm_usd"] = as_float(st.get("cum_basis_mtm_usd"), 0.0)
-            st["cum_costs_usd"] = as_float(st.get("cum_costs_usd"), 0.0)
-            st["last_tick_ms"] = as_int(st.get("last_tick_ms"), 0)
-            st["last_clamped_ms"] = as_int(st.get("last_clamped_ms"), 0)
-            st["last_hlp_accrual_ms"] = as_int(st.get("last_hlp_accrual_ms"), st["last_tick_ms"])
-            st["last_idle_accrual_ms"] = as_int(st.get("last_idle_accrual_ms"), st["last_tick_ms"])
-            raw_positions = st.get("positions")
-            st["positions"] = (
-                {
-                    str(b): _sanitize_spot_perp_position(p_v, cfg)
-                    for b, p_v in raw_positions.items()
-                    if isinstance(p_v, dict)
-                }
-                if isinstance(raw_positions, dict)
-                else {}
-            )
-            for map_k in ("clean_streaks", "low_apr_streaks", "gate_rejections"):
-                if not isinstance(st.get(map_k), dict):
-                    st[map_k] = {}
-            for ewma_k in ("ewma_exit_apr_by_symbol", "ewma_entry_apr_by_symbol", "ewma_24h_apr_by_symbol"):
-                raw_ew = st.get(ewma_k)
-                if isinstance(raw_ew, dict):
-                    clean_ew: dict[str, dict[str, Any]] = {}
-                    for sym_k, rec_v in raw_ew.items():
-                        if isinstance(rec_v, dict):
-                            val_f = as_float(rec_v.get("val"), float("nan"))
-                            if math.isfinite(val_f):
-                                clean_ew[str(sym_k)] = {
-                                    "val": val_f,
-                                    "last_ms": as_int(rec_v.get("last_ms"), 0),
-                                    "samples": max(0, as_int(rec_v.get("samples"), 1)),
-                                }
-                    st[ewma_k] = clean_ew
-                else:
-                    st[ewma_k] = {}
-            raw_fh = st.get("funding_history_by_symbol")
-            if isinstance(raw_fh, dict):
-                clean_fh: dict[str, list[dict[str, Any]]] = {}
-                for sym_k, rows_v in raw_fh.items():
-                    if isinstance(rows_v, list):
-                        clean_rows = []
-                        for item in rows_v:
-                            if isinstance(item, dict):
-                                t_i = as_int(item.get("t"), 0)
-                                r_f = as_float(item.get("r"), float("nan"))
-                                if t_i > 0 and math.isfinite(r_f):
-                                    clean_rows.append({"t": t_i, "r": r_f})
-                        clean_fh[str(sym_k)] = clean_rows
-                st["funding_history_by_symbol"] = clean_fh
+    st = read_paper_state(state_path)
+    if st is not None:
+        start_cap = as_float(st.get("starting_capital_usd"), cfg.starting_capital_usd)
+        if start_cap <= 0.0:
+            start_cap = cfg.starting_capital_usd
+        st["starting_capital_usd"] = start_cap
+        st["equity_usd"] = as_float(st.get("equity_usd"), start_cap)
+        st["free_cash_usd"] = as_float(st.get("free_cash_usd"), st["equity_usd"])
+        st["hlp_reserve_usd"] = as_float(st.get("hlp_reserve_usd"), 0.0)
+        st["hlp_apr_pct"] = as_float(st.get("hlp_apr_pct"), cfg.default_hlp_apr_pct)
+        st["swept_treasury_usd"] = max(0.0, as_float(st.get("swept_treasury_usd"), 0.0))
+        st["pooled_treasury_usd"] = max(0.0, as_float(st.get("pooled_treasury_usd"), st["swept_treasury_usd"]))
+        st["cum_idle_yield_usd"] = as_float(st.get("cum_idle_yield_usd"), 0.0)
+        st["cum_tier0_lending_yield_usd"] = as_float(st.get("cum_tier0_lending_yield_usd"), st["cum_idle_yield_usd"])
+        st["cum_funding_usd"] = as_float(st.get("cum_funding_usd"), 0.0)
+        st["cum_hlp_yield_usd"] = as_float(st.get("cum_hlp_yield_usd"), 0.0)
+        st["cum_collateral_yield_usd"] = as_float(st.get("cum_collateral_yield_usd"), 0.0)
+        st["cum_khype_borrow_cost_usd"] = max(0.0, as_float(st.get("cum_khype_borrow_cost_usd"), 0.0))
+        st["cum_basis_mtm_usd"] = as_float(st.get("cum_basis_mtm_usd"), 0.0)
+        st["cum_costs_usd"] = as_float(st.get("cum_costs_usd"), 0.0)
+        st["last_tick_ms"] = as_int(st.get("last_tick_ms"), 0)
+        st["last_clamped_ms"] = as_int(st.get("last_clamped_ms"), 0)
+        st["last_hlp_accrual_ms"] = as_int(st.get("last_hlp_accrual_ms"), st["last_tick_ms"])
+        st["last_idle_accrual_ms"] = as_int(st.get("last_idle_accrual_ms"), st["last_tick_ms"])
+        raw_positions = st.get("positions")
+        st["positions"] = (
+            {
+                str(b): _sanitize_spot_perp_position(p_v, cfg)
+                for b, p_v in raw_positions.items()
+                if isinstance(p_v, dict)
+            }
+            if isinstance(raw_positions, dict)
+            else {}
+        )
+        for map_k in ("clean_streaks", "low_apr_streaks", "gate_rejections"):
+            if not isinstance(st.get(map_k), dict):
+                st[map_k] = {}
+        for ewma_k in ("ewma_exit_apr_by_symbol", "ewma_entry_apr_by_symbol", "ewma_24h_apr_by_symbol"):
+            raw_ew = st.get(ewma_k)
+            if isinstance(raw_ew, dict):
+                clean_ew: dict[str, dict[str, Any]] = {}
+                for sym_k, rec_v in raw_ew.items():
+                    if isinstance(rec_v, dict):
+                        val_f = as_float(rec_v.get("val"), float("nan"))
+                        if math.isfinite(val_f):
+                            clean_ew[str(sym_k)] = {
+                                "val": val_f,
+                                "last_ms": as_int(rec_v.get("last_ms"), 0),
+                                "samples": max(0, as_int(rec_v.get("samples"), 1)),
+                            }
+                st[ewma_k] = clean_ew
             else:
-                st["funding_history_by_symbol"] = {}
-            st["closed_positions_count"] = as_int(st.get("closed_positions_count"), 0)
-            st["rebalances_count"] = as_int(st.get("rebalances_count"), 0)
-            st["nav_guard_triggers"] = as_int(st.get("nav_guard_triggers"), 0)
-            st["last_risk_check_ms"] = as_int(st.get("last_risk_check_ms"), 0)
-            ng_pend = as_int(st.get("nav_guard_pending_ms"), 0)
-            st["nav_guard_pending_ms"] = ng_pend if ng_pend > 0 else None
-            if st.get("nav_guard_pending_ret_pct") is not None:
-                ng_ret = as_float(st.get("nav_guard_pending_ret_pct"), float("nan"))
-                st["nav_guard_pending_ret_pct"] = ng_ret if math.isfinite(ng_ret) else None
-            if not isinstance(st.get("recent_gate_rejections"), list):
-                st["recent_gate_rejections"] = []
-            return st
+                st[ewma_k] = {}
+        raw_fh = st.get("funding_history_by_symbol")
+        if isinstance(raw_fh, dict):
+            clean_fh: dict[str, list[dict[str, Any]]] = {}
+            for sym_k, rows_v in raw_fh.items():
+                if isinstance(rows_v, list):
+                    clean_rows = []
+                    for item in rows_v:
+                        if isinstance(item, dict):
+                            t_i = as_int(item.get("t"), 0)
+                            r_f = as_float(item.get("r"), float("nan"))
+                            if t_i > 0 and math.isfinite(r_f):
+                                clean_rows.append({"t": t_i, "r": r_f})
+                    clean_fh[str(sym_k)] = clean_rows
+            st["funding_history_by_symbol"] = clean_fh
+        else:
+            st["funding_history_by_symbol"] = {}
+        st["closed_positions_count"] = as_int(st.get("closed_positions_count"), 0)
+        st["rebalances_count"] = as_int(st.get("rebalances_count"), 0)
+        st["nav_guard_triggers"] = as_int(st.get("nav_guard_triggers"), 0)
+        st["last_risk_check_ms"] = as_int(st.get("last_risk_check_ms"), 0)
+        ng_pend = as_int(st.get("nav_guard_pending_ms"), 0)
+        st["nav_guard_pending_ms"] = ng_pend if ng_pend > 0 else None
+        if st.get("nav_guard_pending_ret_pct") is not None:
+            ng_ret = as_float(st.get("nav_guard_pending_ret_pct"), float("nan"))
+            st["nav_guard_pending_ret_pct"] = ng_ret if math.isfinite(ng_ret) else None
+        if not isinstance(st.get("recent_gate_rejections"), list):
+            st["recent_gate_rejections"] = []
+        return st
     hlp_init = round(cfg.starting_capital_usd * min(cfg.hlp_reserve_share, cfg.max_hlp_reserve_share), 2)
     return {
         "starting_capital_usd": cfg.starting_capital_usd,
@@ -2480,6 +2467,7 @@ def _extract_upside_squeeze_coins(liq_signals: dict[str, Any] | None) -> set[str
     return out
 
 
+@serialized_tick
 def run_spot_perp_paper_tick(
     client: httpx.Client | None = None,
     *,
@@ -2508,7 +2496,6 @@ def run_spot_perp_paper_tick(
     state_dir.mkdir(parents=True, exist_ok=True)
     state_path = state_dir / "state.json"
     ticks_path = state_dir / "ticks.parquet"
-    trades_path = state_dir / "trades.parquet"
     state = _load_or_init_state(state_path, cfg)
 
     prev_ms = as_int(state.get("last_tick_ms"), 0)
@@ -5280,9 +5267,7 @@ def run_spot_perp_paper_tick(
         from hl_quant.hl_telemetry_diagnostics import stamp_strategy_tick_artifacts
 
         stamp_strategy_tick_artifacts(state, trade_rows, cfg=cfg, ts_ms=ts_ms, tick_rows=[tick_row])
-        _append_parquet(ticks_path, [tick_row])
-        _append_parquet(trades_path, trade_rows)
-        write_json_atomic(state_path, state)
+        commit_paper_tick(state_dir, state, ticks=[tick_row], trades=trade_rows)
 
         return {
             "status": "ok",

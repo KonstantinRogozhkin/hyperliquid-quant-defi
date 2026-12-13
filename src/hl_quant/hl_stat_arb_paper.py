@@ -7,24 +7,24 @@ completely independent of perp funding rates.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
-import json
 import math
-import os
 from pathlib import Path
-import threading
 import time
 from typing import Any
 
 import httpx
 import numpy as np
-import pandas as pd
 
 from hl_quant import cross_dex_scanner as cds
+from hl_quant.storage.paper_ledger import (
+    commit_paper_tick,
+    paper_ledger_lock,
+    read_paper_state,
+)
 from hl_quant.hl_autopilot import (
     accrue_treasury_yield,
     apply_treasury_auto_sweep_to_state,
@@ -453,61 +453,6 @@ def compute_btc_vol_regime(btc_closes: list[float] | np.ndarray) -> float:
     return round(max(0.25, min(4.0, rv24 / rv336)), 4)
 
 
-_LEDGER_LOCKS_GUARD = threading.Lock()
-_LEDGER_THREAD_LOCKS: dict[str, threading.Lock] = {}
-
-
-@contextmanager
-def _stat_arb_ledger_lock(state_dir: Path) -> Iterator[None]:
-    """Serialize in-process and cross-process Stat-Arb ledger ticks (hourly + 15m exit_only)."""
-    state_dir.mkdir(parents=True, exist_ok=True)
-    key = str(state_dir.resolve())
-    with _LEDGER_LOCKS_GUARD:
-        t_lock = _LEDGER_THREAD_LOCKS.setdefault(key, threading.Lock())
-    t_lock.acquire()
-    fd = -1
-    try:
-        try:
-            import fcntl
-
-            fd = os.open(state_dir / ".ledger.lock", os.O_RDWR | os.O_CREAT, 0o644)
-            fcntl.flock(fd, fcntl.LOCK_EX)
-        except (ImportError, OSError):
-            if fd >= 0:
-                try:
-                    os.close(fd)
-                except OSError:
-                    pass
-                fd = -1
-        yield
-    finally:
-        if fd >= 0:
-            try:
-                os.close(fd)
-            except OSError:
-                pass
-        t_lock.release()
-
-
-def _append_parquet(path: Path, rows: list[dict[str, Any]]) -> None:
-    if not rows:
-        return
-    path.parent.mkdir(parents=True, exist_ok=True)
-    new_df = pd.DataFrame(rows)
-    if path.is_file():
-        old = pd.read_parquet(path)
-        combined = pd.concat([old, new_df], ignore_index=True)
-    else:
-        combined = new_df
-    tmp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp.parquet")
-    try:
-        combined.to_parquet(tmp, index=False)
-        tmp.replace(path)
-    finally:
-        if tmp.exists():
-            tmp.unlink(missing_ok=True)
-
-
 def _sanitize_stat_arb_position(raw_pos: dict[str, Any], cfg: StatArbPaperConfig) -> dict[str, Any]:
     pos = dict(raw_pos)
     pos["opened_ms"] = max(0, as_int(pos.get("opened_ms"), 0))
@@ -560,82 +505,78 @@ def _sanitize_stat_arb_position(raw_pos: dict[str, Any], cfg: StatArbPaperConfig
 
 
 def _load_or_init_state(state_path: Path, cfg: StatArbPaperConfig) -> dict[str, Any]:
-    if state_path.is_file():
-        try:
-            st = json.loads(state_path.read_text(encoding="utf-8"))
-        except (OSError, ValueError, TypeError):
-            st = None
-        if isinstance(st, dict):
-            start_cap = as_float(st.get("starting_capital_usd"), cfg.starting_capital_usd)
-            if start_cap <= 0.0:
-                start_cap = cfg.starting_capital_usd
-            st["starting_capital_usd"] = start_cap
-            st["equity_usd"] = as_float(st.get("equity_usd"), start_cap)
-            st["free_cash_usd"] = as_float(st.get("free_cash_usd"), st["equity_usd"])
-            if st.get("swept_treasury_usd") is None:
-                legacy_swept = st.get("swept_to_treasury_usd")
-                if legacy_swept is None:
-                    legacy_swept = st.get("pooled_treasury_usd")
-                st["swept_treasury_usd"] = max(0.0, as_float(legacy_swept, 0.0))
-            else:
-                st["swept_treasury_usd"] = max(0.0, as_float(st.get("swept_treasury_usd"), 0.0))
-            st["swept_to_treasury_usd"] = max(0.0, as_float(st.get("swept_to_treasury_usd"), st["swept_treasury_usd"]))
-            st["pooled_treasury_usd"] = max(0.0, as_float(st.get("pooled_treasury_usd"), st["swept_treasury_usd"]))
-            st.setdefault("in_centralized_treasury", False)
-            st.setdefault("capital_pullback_on_signal", False)
-            st["capital_pulled_back_usd"] = as_float(st.get("capital_pulled_back_usd"), 0.0)
-            st["cum_idle_yield_usd"] = as_float(st.get("cum_idle_yield_usd"), 0.0)
-            st["cum_tier0_lending_yield_usd"] = as_float(st.get("cum_tier0_lending_yield_usd"), st["cum_idle_yield_usd"])
-            st["reserve_yield_usd"] = as_float(st.get("reserve_yield_usd"), st["cum_idle_yield_usd"])
-            st["idle_cash_yield_usd"] = as_float(st.get("idle_cash_yield_usd"), st["cum_idle_yield_usd"])
-            st["tier0_reserve_usd"] = max(0.0, as_float(st.get("tier0_reserve_usd"), st["swept_treasury_usd"]))
-            st["idle_cash_usd"] = max(0.0, as_float(st.get("idle_cash_usd"), st["free_cash_usd"]))
-            st["reserve_apr_pct"] = max(0.0, as_float(st.get("reserve_apr_pct"), as_float(st.get("treasury_lending_apr_pct"), 0.0)))
-            raw_positions = st.get("positions")
-            st["positions"] = (
-                {
-                    str(pid): _sanitize_stat_arb_position(p_v, cfg)
-                    for pid, p_v in raw_positions.items()
-                    if isinstance(p_v, dict)
-                }
-                if isinstance(raw_positions, dict)
-                else {}
-            )
-            raw_cd = st.get("pair_cooldowns_ms")
-            st["pair_cooldowns_ms"] = (
-                {
-                    str(k): as_int(v, 0)
-                    for k, v in raw_cd.items()
-                    if as_int(v, 0) > 0
-                }
-                if isinstance(raw_cd, dict)
-                else {}
-            )
-            st["cum_pair_pnl_usd"] = as_float(st.get("cum_pair_pnl_usd"), 0.0)
-            st["cum_funding_usd"] = as_float(st.get("cum_funding_usd"), 0.0)
-            st["cum_price_pnl_usd"] = round(
-                as_float(st.get("cum_price_pnl_usd"), st["cum_pair_pnl_usd"] - st["cum_funding_usd"]),
-                4,
-            )
-            st["cum_costs_usd"] = as_float(st.get("cum_costs_usd"), 0.0)
-            st["cum_slippage_usd"] = as_float(st.get("cum_slippage_usd"), 0.0)
-            if "cum_netted_fee_savings_usd" in st:
-                st["cum_netted_fee_savings_usd"] = as_float(st.get("cum_netted_fee_savings_usd"), 0.0)
-            st["closed_pairs_count"] = as_int(st.get("closed_pairs_count"), 0)
-            st["payback_achieved_count"] = as_int(st.get("payback_achieved_count"), 0)
-            st["nav_guard_triggers"] = as_int(st.get("nav_guard_triggers"), 0)
-            st["last_tick_ms"] = as_int(st.get("last_tick_ms"), 0)
-            st["last_clamped_ms"] = as_int(st.get("last_clamped_ms"), 0)
-            ng_pend = as_int(st.get("nav_guard_pending_ms"), 0)
-            st["nav_guard_pending_ms"] = ng_pend if ng_pend > 0 else None
-            if st.get("nav_guard_pending_ret_pct") is not None:
-                ng_ret = as_float(st.get("nav_guard_pending_ret_pct"), float("nan"))
-                st["nav_guard_pending_ret_pct"] = ng_ret if math.isfinite(ng_ret) else None
-            if not isinstance(st.get("gate_rejections"), dict):
-                st["gate_rejections"] = {}
-            if not isinstance(st.get("recent_gate_rejections"), list):
-                st["recent_gate_rejections"] = []
-            return st
+    st = read_paper_state(state_path)
+    if st is not None:
+        start_cap = as_float(st.get("starting_capital_usd"), cfg.starting_capital_usd)
+        if start_cap <= 0.0:
+            start_cap = cfg.starting_capital_usd
+        st["starting_capital_usd"] = start_cap
+        st["equity_usd"] = as_float(st.get("equity_usd"), start_cap)
+        st["free_cash_usd"] = as_float(st.get("free_cash_usd"), st["equity_usd"])
+        if st.get("swept_treasury_usd") is None:
+            legacy_swept = st.get("swept_to_treasury_usd")
+            if legacy_swept is None:
+                legacy_swept = st.get("pooled_treasury_usd")
+            st["swept_treasury_usd"] = max(0.0, as_float(legacy_swept, 0.0))
+        else:
+            st["swept_treasury_usd"] = max(0.0, as_float(st.get("swept_treasury_usd"), 0.0))
+        st["swept_to_treasury_usd"] = max(0.0, as_float(st.get("swept_to_treasury_usd"), st["swept_treasury_usd"]))
+        st["pooled_treasury_usd"] = max(0.0, as_float(st.get("pooled_treasury_usd"), st["swept_treasury_usd"]))
+        st.setdefault("in_centralized_treasury", False)
+        st.setdefault("capital_pullback_on_signal", False)
+        st["capital_pulled_back_usd"] = as_float(st.get("capital_pulled_back_usd"), 0.0)
+        st["cum_idle_yield_usd"] = as_float(st.get("cum_idle_yield_usd"), 0.0)
+        st["cum_tier0_lending_yield_usd"] = as_float(st.get("cum_tier0_lending_yield_usd"), st["cum_idle_yield_usd"])
+        st["reserve_yield_usd"] = as_float(st.get("reserve_yield_usd"), st["cum_idle_yield_usd"])
+        st["idle_cash_yield_usd"] = as_float(st.get("idle_cash_yield_usd"), st["cum_idle_yield_usd"])
+        st["tier0_reserve_usd"] = max(0.0, as_float(st.get("tier0_reserve_usd"), st["swept_treasury_usd"]))
+        st["idle_cash_usd"] = max(0.0, as_float(st.get("idle_cash_usd"), st["free_cash_usd"]))
+        st["reserve_apr_pct"] = max(0.0, as_float(st.get("reserve_apr_pct"), as_float(st.get("treasury_lending_apr_pct"), 0.0)))
+        raw_positions = st.get("positions")
+        st["positions"] = (
+            {
+                str(pid): _sanitize_stat_arb_position(p_v, cfg)
+                for pid, p_v in raw_positions.items()
+                if isinstance(p_v, dict)
+            }
+            if isinstance(raw_positions, dict)
+            else {}
+        )
+        raw_cd = st.get("pair_cooldowns_ms")
+        st["pair_cooldowns_ms"] = (
+            {
+                str(k): as_int(v, 0)
+                for k, v in raw_cd.items()
+                if as_int(v, 0) > 0
+            }
+            if isinstance(raw_cd, dict)
+            else {}
+        )
+        st["cum_pair_pnl_usd"] = as_float(st.get("cum_pair_pnl_usd"), 0.0)
+        st["cum_funding_usd"] = as_float(st.get("cum_funding_usd"), 0.0)
+        st["cum_price_pnl_usd"] = round(
+            as_float(st.get("cum_price_pnl_usd"), st["cum_pair_pnl_usd"] - st["cum_funding_usd"]),
+            4,
+        )
+        st["cum_costs_usd"] = as_float(st.get("cum_costs_usd"), 0.0)
+        st["cum_slippage_usd"] = as_float(st.get("cum_slippage_usd"), 0.0)
+        if "cum_netted_fee_savings_usd" in st:
+            st["cum_netted_fee_savings_usd"] = as_float(st.get("cum_netted_fee_savings_usd"), 0.0)
+        st["closed_pairs_count"] = as_int(st.get("closed_pairs_count"), 0)
+        st["payback_achieved_count"] = as_int(st.get("payback_achieved_count"), 0)
+        st["nav_guard_triggers"] = as_int(st.get("nav_guard_triggers"), 0)
+        st["last_tick_ms"] = as_int(st.get("last_tick_ms"), 0)
+        st["last_clamped_ms"] = as_int(st.get("last_clamped_ms"), 0)
+        ng_pend = as_int(st.get("nav_guard_pending_ms"), 0)
+        st["nav_guard_pending_ms"] = ng_pend if ng_pend > 0 else None
+        if st.get("nav_guard_pending_ret_pct") is not None:
+            ng_ret = as_float(st.get("nav_guard_pending_ret_pct"), float("nan"))
+            st["nav_guard_pending_ret_pct"] = ng_ret if math.isfinite(ng_ret) else None
+        if not isinstance(st.get("gate_rejections"), dict):
+            st["gate_rejections"] = {}
+        if not isinstance(st.get("recent_gate_rejections"), list):
+            st["recent_gate_rejections"] = []
+        return st
     return {
         "starting_capital_usd": cfg.starting_capital_usd,
         "equity_usd": cfg.starting_capital_usd,
@@ -1563,7 +1504,7 @@ def run_stat_arb_paper_tick(
     exit_only: bool = False,
 ) -> dict[str, Any]:
     """Run one idempotent hourly (or intrahour ``exit_only``) tick of the HyperCore Stat-Arb Pairs Paper sleeve."""
-    with _stat_arb_ledger_lock(state_dir):
+    with paper_ledger_lock(state_dir, legacy_lock=True):
         return _run_stat_arb_paper_tick_locked(
             client=client,
             state_dir=state_dir,
@@ -1610,8 +1551,6 @@ def _run_stat_arb_paper_tick_locked(
     obs_utc = datetime.fromtimestamp(ts_ms / 1000.0, tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
     state_dir.mkdir(parents=True, exist_ok=True)
     state_path = state_dir / "state.json"
-    ticks_path = state_dir / "ticks.parquet"
-    trades_path = state_dir / "trades.parquet"
     snap_path = state_dir / "snapshot.json"
     state = _load_or_init_state(state_path, cfg)
 
@@ -3384,11 +3323,7 @@ def _run_stat_arb_paper_tick_locked(
     from hl_quant.hl_telemetry_diagnostics import stamp_strategy_tick_artifacts
 
     stamp_strategy_tick_artifacts(state, trade_rows, cfg=cfg, ts_ms=ts_ms, tick_rows=tick_rows_out)
-    if tick_rows_out:
-        _append_parquet(ticks_path, tick_rows_out)
-    if trade_rows:
-        _append_parquet(trades_path, trade_rows)
     if (not exit_only) or (not snap_path.is_file()):
         write_json_atomic(snap_path, {"observed_at_ms": ts_ms, "observed_at_utc": obs_utc, "signals": signals})
-    write_json_atomic(state_path, state)
+    commit_paper_tick(state_dir, state, ticks=tick_rows_out, trades=trade_rows)
     return {"status": "ok", "state": state, "trades_this_tick": trade_rows, "signals": signals, "exit_only": bool(exit_only)}

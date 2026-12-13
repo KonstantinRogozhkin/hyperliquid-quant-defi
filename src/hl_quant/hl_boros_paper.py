@@ -23,8 +23,11 @@ from pathlib import Path
 import time
 from typing import Any
 
-import pandas as pd
-
+from hl_quant.storage.paper_ledger import (
+    commit_paper_tick,
+    read_paper_state,
+    serialized_tick,
+)
 from hl_quant.hl_boros_fixed_funding import (
     BorosActiveMarket,
     BorosScannerSnapshot,
@@ -41,7 +44,6 @@ from hl_quant.hl_payback import (
     resolve_live_reserve_benchmark_apr,
 )
 from hl_quant.hl_telemetry_diagnostics import record_gate_rejection
-from hl_quant.common.io import write_json_atomic
 from hl_quant.common.num import as_float, as_int, opt_finite_float
 
 # Legacy private aliases kept for backward-compatible external access
@@ -298,20 +300,6 @@ def _effective_boros_cost_bps(
     return rt_bps, entry_bps, exit_bps, eff_perp_rt, entry_boros + exit_boros + book_entry_bps + book_exit_bps
 
 
-def _append_parquet(path: Path, rows: list[dict[str, Any]]) -> None:
-    if not rows:
-        return
-    new_df = pd.DataFrame(rows)
-    if path.is_file():
-        old = pd.read_parquet(path)
-        combined = pd.concat([old, new_df], ignore_index=True)
-    else:
-        combined = new_df
-    tmp = path.with_suffix(".tmp.parquet")
-    combined.to_parquet(tmp, index=False)
-    tmp.replace(path)
-
-
 def _sanitize_boros_position(raw_pos: dict[str, Any], cfg: BorosPaperConfig) -> dict[str, Any]:
     pos = dict(raw_pos)
     pos["low_edge_streak"] = max(0, as_int(pos.get("low_edge_streak"), 0))
@@ -361,77 +349,73 @@ def _sanitize_boros_position(raw_pos: dict[str, Any], cfg: BorosPaperConfig) -> 
 
 
 def _load_or_init_state(state_path: Path, cfg: BorosPaperConfig) -> dict[str, Any]:
-    if state_path.is_file():
-        try:
-            st = json.loads(state_path.read_text(encoding="utf-8"))
-        except (OSError, ValueError, TypeError):
-            st = None
-        if isinstance(st, dict):
-            start_cap = as_float(st.get("starting_capital_usd"), cfg.starting_capital_usd)
-            if start_cap <= 0.0:
-                start_cap = cfg.starting_capital_usd
-            st["starting_capital_usd"] = start_cap
-            st["equity_usd"] = as_float(st.get("equity_usd"), start_cap)
-            st["hwm_equity_usd"] = max(start_cap, as_float(st.get("hwm_equity_usd"), st["equity_usd"]), st["equity_usd"])
-            st["max_dd_pct"] = max(0.0, as_float(st.get("max_dd_pct"), 0.0))
-            st["current_dd_pct"] = max(0.0, as_float(st.get("current_dd_pct"), 0.0))
-            st["cum_funding_usd"] = as_float(st.get("cum_funding_usd"), 0.0)
-            st["cum_mtm_usd"] = as_float(st.get("cum_mtm_usd"), 0.0)
-            st["cum_costs_usd"] = as_float(st.get("cum_costs_usd"), 0.0)
-            st["last_tick_ms"] = as_int(st.get("last_tick_ms"), 0)
-            st["last_clamped_ms"] = as_int(st.get("last_clamped_ms"), 0)
-            raw_positions = st.get("positions")
-            if isinstance(raw_positions, dict):
-                st["positions"] = {
-                    str(mid): _sanitize_boros_position(pos_v, cfg)
-                    for mid, pos_v in raw_positions.items()
-                    if isinstance(pos_v, dict)
-                }
-            else:
-                st["positions"] = {}
-            st["closed_trades_count"] = max(0, as_int(st.get("closed_trades_count"), 0))
-            st["nav_guard_triggers"] = max(0, as_int(st.get("nav_guard_triggers"), 0))
-            st["nav_guard_triggered"] = bool(st.get("nav_guard_triggered", False))
-            st["nav_guard_reason"] = str(st.get("nav_guard_reason") or "")
-            ng_pend = as_int(st.get("nav_guard_pending_ms"), 0)
-            st["nav_guard_pending_ms"] = ng_pend if ng_pend > 0 else None
-            st["nav_guard_pending_ret_pct"] = opt_finite_float(st.get("nav_guard_pending_ret_pct"))
-            st["free_collateral_usd"] = max(0.0, as_float(st.get("free_collateral_usd"), st["equity_usd"]))
-            st["cum_idle_yield_usd"] = max(0.0, as_float(st.get("cum_idle_yield_usd"), as_float(st.get("reserve_yield_usd"), 0.0)))
-            st["reserve_yield_usd"] = st["cum_idle_yield_usd"]
-            st["idle_cash_yield_usd"] = st["cum_idle_yield_usd"]
-            st["cum_tier0_lending_yield_usd"] = max(
-                st["cum_idle_yield_usd"], as_float(st.get("cum_tier0_lending_yield_usd"), 0.0)
-            )
-            st["last_idle_accrual_ms"] = max(0, as_int(st.get("last_idle_accrual_ms"), 0))
-            st["signals_passed_count"] = max(0, as_int(st.get("signals_passed_count"), 0))
-            st["total_evaluated"] = max(0, as_int(st.get("total_evaluated"), 0))
-            if not isinstance(st.get("gate_rejections"), dict):
-                st["gate_rejections"] = {}
-            if not isinstance(st.get("recent_gate_rejections"), list):
-                st["recent_gate_rejections"] = []
-            if not isinstance(st.get("boros_gate_rejections_detail"), dict):
-                st["boros_gate_rejections_detail"] = {}
-            raw_ewma = st.get("floating_ewma_by_market")
-            if isinstance(raw_ewma, dict):
-                clean_ewma: dict[str, dict[str, Any]] = {}
-                for mk_id, rec in raw_ewma.items():
-                    if isinstance(rec, dict):
-                        v_opt = opt_finite_float(rec.get("val"))
-                        if v_opt is not None:
-                            ew_entry: dict[str, Any] = {
-                                "val": round(v_opt, 4),
-                                "last_ms": max(0, as_int(rec.get("last_ms"), 0)),
-                                "samples": max(1, as_int(rec.get("samples"), 1)),
-                            }
-                            src_raw = str(rec.get("source") or "").strip().lower()
-                            if src_raw in {"external", "internal"}:
-                                ew_entry["source"] = src_raw
-                            clean_ewma[str(mk_id)] = ew_entry
-                st["floating_ewma_by_market"] = clean_ewma
-            else:
-                st["floating_ewma_by_market"] = {}
-            return st
+    st = read_paper_state(state_path)
+    if st is not None:
+        start_cap = as_float(st.get("starting_capital_usd"), cfg.starting_capital_usd)
+        if start_cap <= 0.0:
+            start_cap = cfg.starting_capital_usd
+        st["starting_capital_usd"] = start_cap
+        st["equity_usd"] = as_float(st.get("equity_usd"), start_cap)
+        st["hwm_equity_usd"] = max(start_cap, as_float(st.get("hwm_equity_usd"), st["equity_usd"]), st["equity_usd"])
+        st["max_dd_pct"] = max(0.0, as_float(st.get("max_dd_pct"), 0.0))
+        st["current_dd_pct"] = max(0.0, as_float(st.get("current_dd_pct"), 0.0))
+        st["cum_funding_usd"] = as_float(st.get("cum_funding_usd"), 0.0)
+        st["cum_mtm_usd"] = as_float(st.get("cum_mtm_usd"), 0.0)
+        st["cum_costs_usd"] = as_float(st.get("cum_costs_usd"), 0.0)
+        st["last_tick_ms"] = as_int(st.get("last_tick_ms"), 0)
+        st["last_clamped_ms"] = as_int(st.get("last_clamped_ms"), 0)
+        raw_positions = st.get("positions")
+        if isinstance(raw_positions, dict):
+            st["positions"] = {
+                str(mid): _sanitize_boros_position(pos_v, cfg)
+                for mid, pos_v in raw_positions.items()
+                if isinstance(pos_v, dict)
+            }
+        else:
+            st["positions"] = {}
+        st["closed_trades_count"] = max(0, as_int(st.get("closed_trades_count"), 0))
+        st["nav_guard_triggers"] = max(0, as_int(st.get("nav_guard_triggers"), 0))
+        st["nav_guard_triggered"] = bool(st.get("nav_guard_triggered", False))
+        st["nav_guard_reason"] = str(st.get("nav_guard_reason") or "")
+        ng_pend = as_int(st.get("nav_guard_pending_ms"), 0)
+        st["nav_guard_pending_ms"] = ng_pend if ng_pend > 0 else None
+        st["nav_guard_pending_ret_pct"] = opt_finite_float(st.get("nav_guard_pending_ret_pct"))
+        st["free_collateral_usd"] = max(0.0, as_float(st.get("free_collateral_usd"), st["equity_usd"]))
+        st["cum_idle_yield_usd"] = max(0.0, as_float(st.get("cum_idle_yield_usd"), as_float(st.get("reserve_yield_usd"), 0.0)))
+        st["reserve_yield_usd"] = st["cum_idle_yield_usd"]
+        st["idle_cash_yield_usd"] = st["cum_idle_yield_usd"]
+        st["cum_tier0_lending_yield_usd"] = max(
+            st["cum_idle_yield_usd"], as_float(st.get("cum_tier0_lending_yield_usd"), 0.0)
+        )
+        st["last_idle_accrual_ms"] = max(0, as_int(st.get("last_idle_accrual_ms"), 0))
+        st["signals_passed_count"] = max(0, as_int(st.get("signals_passed_count"), 0))
+        st["total_evaluated"] = max(0, as_int(st.get("total_evaluated"), 0))
+        if not isinstance(st.get("gate_rejections"), dict):
+            st["gate_rejections"] = {}
+        if not isinstance(st.get("recent_gate_rejections"), list):
+            st["recent_gate_rejections"] = []
+        if not isinstance(st.get("boros_gate_rejections_detail"), dict):
+            st["boros_gate_rejections_detail"] = {}
+        raw_ewma = st.get("floating_ewma_by_market")
+        if isinstance(raw_ewma, dict):
+            clean_ewma: dict[str, dict[str, Any]] = {}
+            for mk_id, rec in raw_ewma.items():
+                if isinstance(rec, dict):
+                    v_opt = opt_finite_float(rec.get("val"))
+                    if v_opt is not None:
+                        ew_entry: dict[str, Any] = {
+                            "val": round(v_opt, 4),
+                            "last_ms": max(0, as_int(rec.get("last_ms"), 0)),
+                            "samples": max(1, as_int(rec.get("samples"), 1)),
+                        }
+                        src_raw = str(rec.get("source") or "").strip().lower()
+                        if src_raw in {"external", "internal"}:
+                            ew_entry["source"] = src_raw
+                        clean_ewma[str(mk_id)] = ew_entry
+            st["floating_ewma_by_market"] = clean_ewma
+        else:
+            st["floating_ewma_by_market"] = {}
+        return st
     return {
         "starting_capital_usd": cfg.starting_capital_usd,
         "equity_usd": cfg.starting_capital_usd,
@@ -960,6 +944,7 @@ def _update_collateral_and_dd(state: dict[str, Any]) -> None:
     state["max_dd_pct"] = round(max(as_float(state.get("max_dd_pct")), cur_dd), 4)
 
 
+@serialized_tick
 def run_boros_paper_tick(
     *,
     state_dir: Path,
@@ -1882,9 +1867,7 @@ def run_boros_paper_tick(
     from hl_quant.hl_telemetry_diagnostics import stamp_strategy_tick_artifacts
 
     stamp_strategy_tick_artifacts(state, trade_rows, cfg=cfg, ts_ms=ts_ms, tick_rows=[tick_row])
-    _append_parquet(state_dir / "ticks.parquet", [tick_row])
-    _append_parquet(state_dir / "trades.parquet", trade_rows)
-    write_json_atomic(state_path, state, json_default=None)
+    commit_paper_tick(state_dir, state, ticks=[tick_row], trades=trade_rows, json_default=None)
 
     return {
         "status": "ok",

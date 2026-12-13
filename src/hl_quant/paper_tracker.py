@@ -25,9 +25,17 @@ import pandas as pd
 
 from hl_quant import alpha_families as af
 from hl_quant import hyperliquid as hl
+from hl_quant.storage.tick_commit import append_frame
+from hl_quant.storage.paper_ledger import (
+    commit_paper_tick,
+    read_paper_state,
+    serialized_tick,
+)
 from hl_quant.alpha.markout import MarkoutConfig, compute_passive_markout_cost_bps
 from hl_quant.common.dotenv import dotenv_disabled
 from hl_quant.common.num import as_float, opt_finite_float
+
+_append_parquet = append_frame
 
 # Legacy private aliases kept for backward-compatible external access
 # (canonical implementations live in ``hl_quant.common``).
@@ -406,62 +414,58 @@ def _sanitize_paper_position(raw_pos: dict[str, Any]) -> dict[str, Any]:
 
 
 def _load_or_init_paper_state(state_path: Path, starting_capital_usd: float) -> dict[str, Any]:
-    if state_path.exists():
-        try:
-            state = json.loads(state_path.read_text(encoding="utf-8"))
-        except (OSError, ValueError, TypeError):
-            state = None
-        if isinstance(state, dict):
-            start_cap = as_float(state.get("starting_capital_usd"), starting_capital_usd)
-            if start_cap <= 0.0:
-                start_cap = starting_capital_usd
-            state["starting_capital_usd"] = start_cap
-            state["equity_usd"] = as_float(state.get("equity_usd"), start_cap)
-            state["last_tick_hour_ms"] = _opt_int_safe(state.get("last_tick_hour_ms"))
-            state["last_clamped_tick_hour_ms"] = _opt_int_safe(state.get("last_clamped_tick_hour_ms"))
-            state["tick_count"] = max(0, _int_safe(state.get("tick_count"), 0))
-            state["nav_guard_triggers"] = max(0, _int_safe(state.get("nav_guard_triggers"), 0))
-            state["nav_guard_triggered"] = bool(state.get("nav_guard_triggered", False))
-            state["nav_guard_reason"] = str(state.get("nav_guard_reason") or "")
-            state["nav_guard_pending_tick_hour_ms"] = _opt_int_safe(state.get("nav_guard_pending_tick_hour_ms"))
-            state["nav_guard_pending_ret_pct"] = opt_finite_float(state.get("nav_guard_pending_ret_pct"))
-            for cum_k in ("cum_funding_usd", "cum_price_pnl_usd", "cum_costs_usd", "cum_adverse_markout_usd"):
-                if cum_k in state:
-                    state[cum_k] = as_float(state.get(cum_k), 0.0)
-            raw_positions = state.get("positions")
-            if isinstance(raw_positions, dict):
-                state["positions"] = {
-                    str(c): _sanitize_paper_position(p)
-                    for c, p in raw_positions.items()
-                    if isinstance(p, dict)
+    state = read_paper_state(state_path)
+    if state is not None:
+        start_cap = as_float(state.get("starting_capital_usd"), starting_capital_usd)
+        if start_cap <= 0.0:
+            start_cap = starting_capital_usd
+        state["starting_capital_usd"] = start_cap
+        state["equity_usd"] = as_float(state.get("equity_usd"), start_cap)
+        state["last_tick_hour_ms"] = _opt_int_safe(state.get("last_tick_hour_ms"))
+        state["last_clamped_tick_hour_ms"] = _opt_int_safe(state.get("last_clamped_tick_hour_ms"))
+        state["tick_count"] = max(0, _int_safe(state.get("tick_count"), 0))
+        state["nav_guard_triggers"] = max(0, _int_safe(state.get("nav_guard_triggers"), 0))
+        state["nav_guard_triggered"] = bool(state.get("nav_guard_triggered", False))
+        state["nav_guard_reason"] = str(state.get("nav_guard_reason") or "")
+        state["nav_guard_pending_tick_hour_ms"] = _opt_int_safe(state.get("nav_guard_pending_tick_hour_ms"))
+        state["nav_guard_pending_ret_pct"] = opt_finite_float(state.get("nav_guard_pending_ret_pct"))
+        for cum_k in ("cum_funding_usd", "cum_price_pnl_usd", "cum_costs_usd", "cum_adverse_markout_usd"):
+            if cum_k in state:
+                state[cum_k] = as_float(state.get(cum_k), 0.0)
+        raw_positions = state.get("positions")
+        if isinstance(raw_positions, dict):
+            state["positions"] = {
+                str(c): _sanitize_paper_position(p)
+                for c, p in raw_positions.items()
+                if isinstance(p, dict)
+            }
+        else:
+            state["positions"] = {}
+        raw_stale = state.get("stale_excluded_coins")
+        state["stale_excluded_coins"] = (
+            [str(c) for c in raw_stale] if isinstance(raw_stale, list) else []
+        )
+        raw_forced = state.get("last_forced_stale_exits")
+        state["last_forced_stale_exits"] = (
+            [str(c) for c in raw_forced] if isinstance(raw_forced, list) else []
+        )
+        raw_sleeve_hl = state.get("sleeve_hl_weights")
+        if isinstance(raw_sleeve_hl, dict):
+            state["sleeve_hl_weights"] = {
+                str(k): {
+                    str(c): as_float(w, 0.0)
+                    for c, w in v.items()
+                    if opt_finite_float(w) is not None
                 }
-            else:
-                state["positions"] = {}
-            raw_stale = state.get("stale_excluded_coins")
-            state["stale_excluded_coins"] = (
-                [str(c) for c in raw_stale] if isinstance(raw_stale, list) else []
-            )
-            raw_forced = state.get("last_forced_stale_exits")
-            state["last_forced_stale_exits"] = (
-                [str(c) for c in raw_forced] if isinstance(raw_forced, list) else []
-            )
-            raw_sleeve_hl = state.get("sleeve_hl_weights")
-            if isinstance(raw_sleeve_hl, dict):
-                state["sleeve_hl_weights"] = {
-                    str(k): {
-                        str(c): as_float(w, 0.0)
-                        for c, w in v.items()
-                        if opt_finite_float(w) is not None
-                    }
-                    for k, v in raw_sleeve_hl.items()
-                    if isinstance(v, dict)
-                }
-            else:
-                state["sleeve_hl_weights"] = {}
-            for k, v in list(state.items()):
-                if isinstance(v, float) and not math.isfinite(v):
-                    state[k] = 0.0
-            return state
+                for k, v in raw_sleeve_hl.items()
+                if isinstance(v, dict)
+            }
+        else:
+            state["sleeve_hl_weights"] = {}
+        for k, v in list(state.items()):
+            if isinstance(v, float) and not math.isfinite(v):
+                state[k] = 0.0
+        return state
     return {
         "starting_capital_usd": starting_capital_usd,
         "equity_usd": starting_capital_usd,
@@ -484,21 +488,6 @@ def _last_known(df: pd.DataFrame, coin: str, tick_hour_ms: int) -> float:
     return float(series.iloc[-1]) if not series.empty else float("nan")
 
 
-def _append_parquet(path: Path, new_df: pd.DataFrame, *, dedup_subset: list[str] | None = None) -> None:
-    if new_df.empty:
-        return
-    if path.exists():
-        old = pd.read_parquet(path)
-        combined = pd.concat([old, new_df], ignore_index=True)
-    else:
-        combined = new_df
-    if dedup_subset and all(col in combined.columns for col in dedup_subset):
-        combined = combined.drop_duplicates(subset=dedup_subset, keep="last").reset_index(drop=True)
-    tmp = path.with_suffix(".tmp.parquet")
-    combined.to_parquet(tmp, index=False)
-    tmp.replace(path)
-
-
 def _cex_frames(market: af.WideMarket, venue: str) -> tuple[pd.DataFrame, pd.DataFrame]:
     if venue == "binance":
         return market.binance_close, market.binance_fund_next
@@ -517,6 +506,7 @@ def funding_interval_hours(hours: np.ndarray, prev_hour_ms: int, tick_hour_ms: i
     return hours[(hours > int(prev_hour_ms)) & (hours <= int(tick_hour_ms))]
 
 
+@serialized_tick
 def run_paper_tick(
     market: af.WideMarket,
     quotes: dict[str, L2Quote],
@@ -546,7 +536,6 @@ def run_paper_tick(
     state_dir.mkdir(parents=True, exist_ok=True)
     state_path = state_dir / "state.json"
     ticks_path = state_dir / "ticks.parquet"
-    trades_path = state_dir / "trades.parquet"
 
     active_sleeves = sleeves if sleeves is not None else default_frozen_metamodel()
     tick_hour_ms = _int_safe(market.hours[-1], 0)
@@ -1250,10 +1239,6 @@ def run_paper_tick(
             tr_row["build_sha"] = build_sha
             tr_row["config_hash"] = cfg_hash
 
-    _append_parquet(ticks_path, pd.DataFrame([tick_row]), dedup_subset=["tick_hour_ms"])
-    if trade_rows:
-        _append_parquet(trades_path, pd.DataFrame(trade_rows), dedup_subset=["tick_hour_ms", "coin"])
-
     state_out = {
         "build_sha": build_sha,
         "config_hash": cfg_hash,
@@ -1289,9 +1274,15 @@ def run_paper_tick(
         "positions": new_positions,
         "sleeves": [{"name": s.spec.name, "weight": s.weight} for s in active_sleeves],
     }
-    tmp_state = state_path.with_suffix(".tmp.json")
-    tmp_state.write_text(json.dumps(state_out, indent=2))
-    tmp_state.replace(state_path)
+    commit_paper_tick(
+        state_dir,
+        state_out,
+        ticks=[tick_row],
+        trades=trade_rows,
+        tick_key=["tick_hour_ms"],
+        trade_key=["tick_hour_ms", "coin"],
+        json_default=None,
+    )
     if not nav_guard_triggered:
         (state_dir / "held_missing.json").unlink(missing_ok=True)
 

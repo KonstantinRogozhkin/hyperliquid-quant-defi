@@ -34,16 +34,18 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field, fields
 from datetime import datetime, timezone
-import json
 import math
 from pathlib import Path
 import time
 from typing import Any
 
 import httpx
-import pandas as pd
 
-from hl_quant.common.io import write_json_atomic
+from hl_quant.storage.paper_ledger import (
+    commit_paper_tick,
+    read_paper_state,
+    serialized_tick,
+)
 
 STRATEGY_ID = "listing_short_paper"
 HL_INFO_URL = "https://api.hyperliquid.xyz/info"
@@ -774,24 +776,10 @@ def _fetch_funding_usd_per_unit(
     return funding_usd_per_unit(events, opens, fallback_px), max_ev_t
 
 
-def _append_parquet(path: Path, rows: list[dict[str, Any]]) -> None:
-    if not rows:
-        return
-    new = pd.DataFrame(rows)
-    combined = pd.concat([pd.read_parquet(path), new], ignore_index=True) if path.is_file() else new
-    tmp = path.with_suffix(".tmp.parquet")
-    combined.to_parquet(tmp, index=False)
-    tmp.replace(path)
-
-
 def _load_state(path: Path, cfg: ListingShortConfig) -> dict[str, Any]:
-    if path.is_file():
-        try:
-            st = json.loads(path.read_text(encoding="utf-8"))
-            if isinstance(st, dict):
-                return st
-        except Exception:
-            pass
+    st = read_paper_state(path)
+    if st is not None:
+        return st
     return {
         "strategy_id": STRATEGY_ID,
         "starting_capital_usd": cfg.starting_capital_usd,
@@ -817,6 +805,7 @@ def _load_state(path: Path, cfg: ListingShortConfig) -> dict[str, Any]:
 # --------------------------------------------------------------------------------------------
 
 
+@serialized_tick
 def run_listing_short_paper_tick(
     client: httpx.Client,
     *,
@@ -1387,8 +1376,5 @@ def run_listing_short_paper_tick(
         "build_sha": build_sha,
         "config_hash": cfg_hash,
     }
-    state_dir.mkdir(parents=True, exist_ok=True)
-    _append_parquet(state_dir / "trades.parquet", trades_to_persist)
-    _append_parquet(state_dir / "ticks.parquet", [tick_row])
-    write_json_atomic(state_path, st)
+    commit_paper_tick(state_dir, st, ticks=[tick_row], trades=trades_to_persist)
     return {"skipped": False, "summary": summary, "closed_trades": closed_trades_out}

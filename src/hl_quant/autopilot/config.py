@@ -12,6 +12,7 @@ import yaml
 
 import pandas as pd
 
+from hl_quant.storage.tick_commit import append_frame
 from hl_quant.log_safety import safe_exc_summary
 from hl_quant.alpha.cta.crisis_cta import CTA_UNIVERSE as CTA_UNIVERSE
 from hl_quant.common.num import as_float
@@ -89,17 +90,8 @@ SLEEVE_CATEGORY: dict[str, str] = {
 
 
 def _append_parquet(path: Path, rows: list[dict[str, Any]]) -> None:
-    if not rows:
-        return
-    new_df = pd.DataFrame(rows)
-    if path.is_file():
-        old = pd.read_parquet(path)
-        combined = pd.concat([old, new_df], ignore_index=True)
-    else:
-        combined = new_df
-    tmp = path.with_suffix(".tmp.parquet")
-    combined.to_parquet(tmp, index=False)
-    tmp.replace(path)
+    if rows:
+        append_frame(path, pd.DataFrame(rows))
 
 
 def _load_boros_sandbox_yaml_defaults(config_root: Path | None = None) -> tuple[float, int]:

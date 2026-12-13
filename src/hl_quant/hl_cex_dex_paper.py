@@ -12,7 +12,6 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass
 import functools
 from datetime import datetime, timezone
-import json
 import math
 import os
 from pathlib import Path
@@ -25,6 +24,11 @@ import pandas as pd
 
 from hl_quant import cex_perp_public as cex
 from hl_quant import cross_dex_scanner as cds
+from hl_quant.storage.paper_ledger import (
+    commit_paper_tick,
+    read_paper_state,
+    serialized_tick,
+)
 from hl_quant.alpha.carry import lifecycle as lc
 from hl_quant.common.config_loader import (
     build_eligibility_policy_from_config,
@@ -129,20 +133,6 @@ def _resolve_soft_persistence_tier0_roe_floor_pct(
             )[0]
         )
     return max(tier0_apr, float(fallback_floor_pct))
-
-
-def _append_parquet(path: Path, rows: list[dict[str, Any]]) -> None:
-    if not rows:
-        return
-    new_df = pd.DataFrame(rows)
-    if path.is_file():
-        old = pd.read_parquet(path)
-        combined = pd.concat([old, new_df], ignore_index=True)
-    else:
-        combined = new_df
-    tmp = path.with_suffix(".tmp.parquet")
-    combined.to_parquet(tmp, index=False)
-    tmp.replace(path)
 
 
 @dataclass(frozen=True, slots=True)
@@ -558,90 +548,86 @@ def _sanitize_cex_dex_position(raw_pos: dict[str, Any], cfg: CexDexPaperConfig) 
 
 
 def _load_or_init_state(state_path: Path, cfg: CexDexPaperConfig) -> dict[str, Any]:
-    if state_path.is_file():
-        try:
-            st = json.loads(state_path.read_text(encoding="utf-8"))
-        except (OSError, ValueError, TypeError):
-            st = None
-        if isinstance(st, dict):
-            start_cap = as_float(st.get("starting_capital_usd"), cfg.starting_capital_usd)
-            if start_cap <= 0.0:
-                start_cap = cfg.starting_capital_usd
-            st["starting_capital_usd"] = start_cap
-            st["equity_usd"] = as_float(st.get("equity_usd"), start_cap)
-            raw_positions = st.get("positions")
-            st["positions"] = (
-                {
-                    str(c): _sanitize_cex_dex_position(p_v, cfg)
-                    for c, p_v in raw_positions.items()
-                    if isinstance(p_v, dict)
-                }
-                if isinstance(raw_positions, dict)
-                else {}
-            )
-            if not isinstance(st.get("spread_streaks"), dict):
-                st["spread_streaks"] = {}
-            raw_ewma = st.get("ewma_apr_by_key")
-            st["ewma_apr_by_key"] = (
-                {
-                    str(k): as_float(v, float("nan"))
-                    for k, v in raw_ewma.items()
-                    if math.isfinite(as_float(v, float("nan")))
-                }
-                if isinstance(raw_ewma, dict)
-                else {}
-            )
-            raw_sh = st.get("spread_history_by_key")
-            st["spread_history_by_key"] = (
-                {
-                    str(k): [
-                        [float(t_f), float(a_f)]
-                        for row in v
-                        if isinstance(row, (list, tuple)) and len(row) >= 2
-                        for t_f, a_f in [(as_float(row[0], float("nan")), as_float(row[1], float("nan")))]
-                        if math.isfinite(t_f) and math.isfinite(a_f)
-                    ]
-                    for k, v in raw_sh.items()
-                    if isinstance(v, list)
-                }
-                if isinstance(raw_sh, dict)
-                else {}
-            )
-            st["cum_funding_usd"] = as_float(st.get("cum_funding_usd"), 0.0)
-            st["cum_basis_mtm_usd"] = as_float(st.get("cum_basis_mtm_usd"), 0.0)
-            st["cum_costs_usd"] = as_float(st.get("cum_costs_usd"), 0.0)
-            st["closed_pairs_count"] = as_int(st.get("closed_pairs_count"), 0)
-            st["payback_achieved_count"] = as_int(st.get("payback_achieved_count"), 0)
-            st["nav_guard_triggers"] = as_int(st.get("nav_guard_triggers"), 0)
-            st["nav_guard_triggered"] = bool(st.get("nav_guard_triggered", False))
-            st["nav_guard_reason"] = str(st.get("nav_guard_reason") or "")
-            ng_pend = as_int(st.get("nav_guard_pending_ms"), 0)
-            st["nav_guard_pending_ms"] = ng_pend if ng_pend > 0 else None
-            if st.get("nav_guard_pending_ret_pct") is not None:
-                ng_ret = as_float(st.get("nav_guard_pending_ret_pct"), float("nan"))
-                st["nav_guard_pending_ret_pct"] = ng_ret if math.isfinite(ng_ret) else None
-            st["last_tick_ms"] = as_int(st.get("last_tick_ms"), 0)
-            st["last_clamped_ms"] = as_int(st.get("last_clamped_ms"), 0)
-            st["last_risk_check_ms"] = as_int(st.get("last_risk_check_ms"), 0)
-            st["last_idle_accrual_ms"] = as_int(st.get("last_idle_accrual_ms"), st["last_tick_ms"])
-            st["cum_idle_yield_usd"] = as_float(st.get("cum_idle_yield_usd"), 0.0)
-            st["cum_tier0_lending_yield_usd"] = as_float(st.get("cum_tier0_lending_yield_usd"), st["cum_idle_yield_usd"])
-            st["free_cash_usd"] = as_float(st.get("free_cash_usd"), st["equity_usd"])
-            st["margin_buffer_usd"] = as_float(st.get("margin_buffer_usd"), 0.0)
-            st["swept_treasury_usd"] = as_float(st.get("swept_treasury_usd"), 0.0)
-            st["swept_to_treasury_usd"] = as_float(st.get("swept_to_treasury_usd"), 0.0)
-            st["pooled_treasury_usd"] = as_float(st.get("pooled_treasury_usd"), 0.0)
-            st.setdefault("in_centralized_treasury", False)
-            st.setdefault("capital_pullback_on_signal", False)
-            st["capital_pulled_back_usd"] = as_float(st.get("capital_pulled_back_usd"), 0.0)
-            st["treasury_lending_apr_pct"] = as_float(
-                st.get("treasury_lending_apr_pct"), float(cfg.idle_cash_lending_apr_pct or 0.0)
-            )
-            if not isinstance(st.get("gate_rejections"), dict):
-                st["gate_rejections"] = {}
-            if not isinstance(st.get("recent_gate_rejections"), list):
-                st["recent_gate_rejections"] = []
-            return st
+    st = read_paper_state(state_path)
+    if st is not None:
+        start_cap = as_float(st.get("starting_capital_usd"), cfg.starting_capital_usd)
+        if start_cap <= 0.0:
+            start_cap = cfg.starting_capital_usd
+        st["starting_capital_usd"] = start_cap
+        st["equity_usd"] = as_float(st.get("equity_usd"), start_cap)
+        raw_positions = st.get("positions")
+        st["positions"] = (
+            {
+                str(c): _sanitize_cex_dex_position(p_v, cfg)
+                for c, p_v in raw_positions.items()
+                if isinstance(p_v, dict)
+            }
+            if isinstance(raw_positions, dict)
+            else {}
+        )
+        if not isinstance(st.get("spread_streaks"), dict):
+            st["spread_streaks"] = {}
+        raw_ewma = st.get("ewma_apr_by_key")
+        st["ewma_apr_by_key"] = (
+            {
+                str(k): as_float(v, float("nan"))
+                for k, v in raw_ewma.items()
+                if math.isfinite(as_float(v, float("nan")))
+            }
+            if isinstance(raw_ewma, dict)
+            else {}
+        )
+        raw_sh = st.get("spread_history_by_key")
+        st["spread_history_by_key"] = (
+            {
+                str(k): [
+                    [float(t_f), float(a_f)]
+                    for row in v
+                    if isinstance(row, (list, tuple)) and len(row) >= 2
+                    for t_f, a_f in [(as_float(row[0], float("nan")), as_float(row[1], float("nan")))]
+                    if math.isfinite(t_f) and math.isfinite(a_f)
+                ]
+                for k, v in raw_sh.items()
+                if isinstance(v, list)
+            }
+            if isinstance(raw_sh, dict)
+            else {}
+        )
+        st["cum_funding_usd"] = as_float(st.get("cum_funding_usd"), 0.0)
+        st["cum_basis_mtm_usd"] = as_float(st.get("cum_basis_mtm_usd"), 0.0)
+        st["cum_costs_usd"] = as_float(st.get("cum_costs_usd"), 0.0)
+        st["closed_pairs_count"] = as_int(st.get("closed_pairs_count"), 0)
+        st["payback_achieved_count"] = as_int(st.get("payback_achieved_count"), 0)
+        st["nav_guard_triggers"] = as_int(st.get("nav_guard_triggers"), 0)
+        st["nav_guard_triggered"] = bool(st.get("nav_guard_triggered", False))
+        st["nav_guard_reason"] = str(st.get("nav_guard_reason") or "")
+        ng_pend = as_int(st.get("nav_guard_pending_ms"), 0)
+        st["nav_guard_pending_ms"] = ng_pend if ng_pend > 0 else None
+        if st.get("nav_guard_pending_ret_pct") is not None:
+            ng_ret = as_float(st.get("nav_guard_pending_ret_pct"), float("nan"))
+            st["nav_guard_pending_ret_pct"] = ng_ret if math.isfinite(ng_ret) else None
+        st["last_tick_ms"] = as_int(st.get("last_tick_ms"), 0)
+        st["last_clamped_ms"] = as_int(st.get("last_clamped_ms"), 0)
+        st["last_risk_check_ms"] = as_int(st.get("last_risk_check_ms"), 0)
+        st["last_idle_accrual_ms"] = as_int(st.get("last_idle_accrual_ms"), st["last_tick_ms"])
+        st["cum_idle_yield_usd"] = as_float(st.get("cum_idle_yield_usd"), 0.0)
+        st["cum_tier0_lending_yield_usd"] = as_float(st.get("cum_tier0_lending_yield_usd"), st["cum_idle_yield_usd"])
+        st["free_cash_usd"] = as_float(st.get("free_cash_usd"), st["equity_usd"])
+        st["margin_buffer_usd"] = as_float(st.get("margin_buffer_usd"), 0.0)
+        st["swept_treasury_usd"] = as_float(st.get("swept_treasury_usd"), 0.0)
+        st["swept_to_treasury_usd"] = as_float(st.get("swept_to_treasury_usd"), 0.0)
+        st["pooled_treasury_usd"] = as_float(st.get("pooled_treasury_usd"), 0.0)
+        st.setdefault("in_centralized_treasury", False)
+        st.setdefault("capital_pullback_on_signal", False)
+        st["capital_pulled_back_usd"] = as_float(st.get("capital_pulled_back_usd"), 0.0)
+        st["treasury_lending_apr_pct"] = as_float(
+            st.get("treasury_lending_apr_pct"), float(cfg.idle_cash_lending_apr_pct or 0.0)
+        )
+        if not isinstance(st.get("gate_rejections"), dict):
+            st["gate_rejections"] = {}
+        if not isinstance(st.get("recent_gate_rejections"), list):
+            st["recent_gate_rejections"] = []
+        return st
     return {
         "starting_capital_usd": cfg.starting_capital_usd,
         "equity_usd": cfg.starting_capital_usd,
@@ -1272,6 +1258,7 @@ def _rotation_excess_carry_usd(
     )
 
 
+@serialized_tick
 def run_cex_dex_paper_tick(
     client: httpx.Client | None = None,
     *,
@@ -1325,7 +1312,6 @@ def run_cex_dex_paper_tick(
     state_dir.mkdir(parents=True, exist_ok=True)
     state_path = state_dir / "state.json"
     ticks_path = state_dir / "ticks.parquet"
-    trades_path = state_dir / "trades.parquet"
     snap_path = state_dir / "snapshot.json"
     state = _load_or_init_state(state_path, cfg)
 
@@ -4107,8 +4093,6 @@ def run_cex_dex_paper_tick(
         if cfg.stress_round_trip_mult == 1.0:
             epoch_cfg.pop("stress_round_trip_mult")
         stamp_strategy_tick_artifacts(state, trade_rows, cfg=epoch_cfg, ts_ms=ts_ms, tick_rows=[tick_row])
-        _append_parquet(ticks_path, [tick_row])
-        _append_parquet(trades_path, trade_rows)
         all_spread_rates = [
             {
                 "coin": r["coin"],
@@ -4133,7 +4117,7 @@ def run_cex_dex_paper_tick(
                 "all_spread_rates": all_spread_rates,
             },
         )
-        write_json_atomic(state_path, state)
+        commit_paper_tick(state_dir, state, ticks=[tick_row], trades=trade_rows)
         return {"status": "ok", "state": state, "trades_this_tick": trade_rows}
     finally:
         if own_client and http_client is not None:
