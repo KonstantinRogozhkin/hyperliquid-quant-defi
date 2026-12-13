@@ -1,3 +1,7 @@
+import { WaveSineIcon } from "@phosphor-icons/react/dist/csr/WaveSine";
+import { WalletIcon } from "@phosphor-icons/react/dist/csr/Wallet";
+import { CaretDownIcon } from "@phosphor-icons/react/dist/csr/CaretDown";
+import "./overview.css";
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { LATEST_CHANGELOG_ID } from "./changelogMeta";
 import { HomeWorkspace } from "./components/HomeWorkspace";
@@ -283,6 +287,7 @@ function Desk() {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
         setQuickStrategyId(null);
+        setMobileNavOpen(false);
         setPaletteOpen((v) => !v);
       }
     };
@@ -518,6 +523,7 @@ function Desk() {
   const shaAligned = (feSha === "dev" && beSha === "dev") || (feSha !== "dev" && beSha === feSha);
   const anyAlert = Boolean(data?.onchain_events?.any_alert);
   const proMode = uiMode === "pro";
+  const overview = !proMode && workspace === "home";
 
   const workerState = data?.worker_status
     ? workerLiveness(data.worker_status.heartbeat_utc ?? null, data.generated_at_utc)
@@ -549,8 +555,77 @@ function Desk() {
     workspace === "activity" ||
     workspace === "changelog";
 
+  const moreButton = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (!overview || !mobileNavOpen) return;
+    const trigger = moreButton.current;
+    document.querySelector<HTMLButtonElement>("#desk-menu .sidebar-close-btn")?.focus();
+    const close = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setMobileNavOpen(false);
+    };
+    document.addEventListener("keydown", close);
+    return () => {
+      document.removeEventListener("keydown", close);
+      trigger?.focus();
+    };
+  }, [overview, mobileNavOpen]);
+
+  const tools = (
+    <>
+      <button
+        type="button"
+        className="btn btn-sm cmdk-trigger"
+        data-testid="cmdk-trigger"
+        aria-label={t("Quick search (Cmd+K)", "Быстрый поиск (Cmd+K)")}
+        title={t("Quick search (Cmd+K)", "Быстрый поиск (Cmd+K)")}
+        onClick={() => { setMobileNavOpen(false); setPaletteOpen(true); }}
+      >
+        <span aria-hidden="true">🔍</span>
+        <kbd className="cmdk-kbd">⌘K</kbd>
+      </button>
+
+      {/* Simple vs PRO toggle */}
+      <div className="segmented" role="group" aria-label={t("Interface detail mode", "Режим детализации")}>
+        <button
+          type="button"
+          className={`btn btn-sm ${uiMode === "simple" ? "tab-active" : ""}`}
+          aria-pressed={uiMode === "simple"}
+          onClick={() => setUiMode("simple")}
+        >
+          {t("Simple", "Простой")}
+        </button>
+        <button
+          type="button"
+          className={`btn btn-sm ${uiMode === "pro" ? "tab-active" : ""}`}
+          aria-pressed={uiMode === "pro"}
+          onClick={() => { setMobileNavOpen(false); setUiMode("pro"); }}
+        >
+          PRO
+        </button>
+      </div>
+
+      <LangToggle />
+
+      <Tip
+        text={g("pillAlerts").tip}
+        className={`pill ${anyAlert ? "pill-warn" : "pill-ok pill-quiet-ok"}`}
+      >
+        <button
+          type="button"
+          className="pill-inner-btn"
+          onClick={() => navigate("radar", "signals")}
+        >
+          {anyAlert
+            ? t("⚡ On-Chain Alerts Active", "⚡ Активны on-chain алерты")
+            : t("● Calm Regime", "● Спокойный режим")}
+        </button>
+      </Tip>
+
+    </>
+  );
+
   return (
-    <div className="desk-layout">
+    <div className={overview ? "desk-layout overview" : "desk-layout"}>
       {mobileNavOpen && (
         <div
           className="sidebar-backdrop"
@@ -561,7 +636,8 @@ function Desk() {
 
       {/* Left Sidebar Navigation */}
       <aside
-        className={`desk-sidebar ${mobileNavOpen ? "desk-sidebar-open" : ""} ${sidebarCollapsed ? "desk-sidebar-collapsed" : ""}`}
+        id="desk-menu"
+        className={`desk-sidebar ${mobileNavOpen ? "desk-sidebar-open" : ""} ${sidebarCollapsed && !overview ? "desk-sidebar-collapsed" : ""}`}
         aria-label={t("Sidebar", "Боковое меню")}
       >
         <div className="sidebar-brand">
@@ -610,6 +686,7 @@ function Desk() {
           </div>
         </div>
 
+        {overview && <div className="controls overview-settings">{tools}</div>}
         <nav className="sidebar-nav" aria-label={t("Dashboard sections", "Разделы дашборда")}>
           {NAV_GROUPS.map((group) => (
             <div
@@ -669,8 +746,19 @@ function Desk() {
       </aside>
 
       {/* Main Content Area */}
-      <div className="desk-main">
+      <div className="desk-main" inert={overview && mobileNavOpen}>
         <header className="topbar desk-topbar">
+          {overview && (
+            <div className="overview-links">
+              <strong><WaveSineIcon size={36} weight="bold" />Live Desk</strong>
+              <span>Hyperliquid</span>
+              <button aria-current="page" onClick={() => window.scrollTo({ top: 0 })}>{t("Overview", "Обзор")}</button>
+              <button onClick={() => navigate("strategies")}>{t("Strategies", "Стратегии")}</button>
+              <button onClick={() => navigate("radar")}>{t("Markets", "Рынок")}</button>
+              <button ref={moreButton} aria-controls="desk-menu" aria-expanded={mobileNavOpen}
+                onClick={() => setMobileNavOpen(true)}>{t("More", "Ещё")} <CaretDownIcon /></button>
+            </div>
+          )}
           <div className="topbar-left">
             <button
               type="button"
@@ -694,55 +782,7 @@ function Desk() {
           </div>
 
           <div className="controls topbar-controls-clean">
-            <button
-              type="button"
-              className="btn btn-sm cmdk-trigger"
-              data-testid="cmdk-trigger"
-              aria-label={t("Quick search (Cmd+K)", "Быстрый поиск (Cmd+K)")}
-              title={t("Quick search (Cmd+K)", "Быстрый поиск (Cmd+K)")}
-              onClick={() => setPaletteOpen(true)}
-            >
-              <span aria-hidden="true">🔍</span>
-              <kbd className="cmdk-kbd">⌘K</kbd>
-            </button>
-
-            {/* Simple vs PRO toggle */}
-            <div className="segmented" role="group" aria-label={t("Interface detail mode", "Режим детализации")}>
-              <button
-                type="button"
-                className={`btn btn-sm ${uiMode === "simple" ? "tab-active" : ""}`}
-                aria-pressed={uiMode === "simple"}
-                onClick={() => setUiMode("simple")}
-              >
-                {t("Simple", "Простой")}
-              </button>
-              <button
-                type="button"
-                className={`btn btn-sm ${uiMode === "pro" ? "tab-active" : ""}`}
-                aria-pressed={uiMode === "pro"}
-                onClick={() => setUiMode("pro")}
-              >
-                PRO
-              </button>
-            </div>
-
-            <LangToggle />
-
-            <Tip
-              text={g("pillAlerts").tip}
-              className={`pill ${anyAlert ? "pill-warn" : "pill-ok pill-quiet-ok"}`}
-            >
-              <button
-                type="button"
-                className="pill-inner-btn"
-                onClick={() => navigate("radar", "signals")}
-              >
-                {anyAlert
-                  ? t("⚡ On-Chain Alerts Active", "⚡ Активны on-chain алерты")
-                  : t("● Calm Regime", "● Спокойный режим")}
-              </button>
-            </Tip>
-
+            {!overview && tools}
             {(!shaAligned || proMode) && (
               <Tip
                 text={`${g("pillSha").tip} (FE ${feSha} / BE ${beSha})`}
@@ -757,9 +797,10 @@ function Desk() {
               className={`btn btn-sm ${workspace === "wallet" ? "tab-active" : ""}`}
               onClick={() => navigate("wallet")}
             >
+              {overview && <WalletIcon size={20} />}
               {walletSession?.authenticated && walletSession.address
-                ? `🦊 ${shortWallet(walletSession.address)}`
-                : t("🦊 Wallet", "🦊 Кошелёк")}
+                ? (overview ? shortWallet(walletSession.address) : `🦊 ${shortWallet(walletSession.address)}`)
+                : overview ? t("My wallet", "Мой кошелёк") : t("🦊 Wallet", "🦊 Кошелёк")}
             </button>
 
             <button

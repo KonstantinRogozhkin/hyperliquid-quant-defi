@@ -118,9 +118,9 @@ function makeRichOverview(): OverviewPayload {
           status_en: "In profit (+$2,410)",
           status_ru: "В плюсе (+$2,410)",
           history: [
-            { ts_utc: "2026-12-06T00:00:00Z", equity_usd: 250_000, net_delta_usd: 0 },
-            { ts_utc: "2026-12-07T00:00:00Z", equity_usd: 251_200, net_delta_usd: 1_200 },
-            { ts_utc: "2026-12-08T00:00:00Z", equity_usd: 252_410, net_delta_usd: 2_410 },
+            { date: "2026-12-06", equity_usd: 250_000, net_delta_usd: 0 },
+            { date: "2026-12-07", equity_usd: 251_200, net_delta_usd: 1_200 },
+            { date: "2026-12-08", equity_usd: 252_410, net_delta_usd: 2_410 },
           ],
           forecast_30d: [],
           forecast_90d: [],
@@ -225,7 +225,16 @@ describe("Stage 2 UX: Command Palette, Home Sparkline & Engines, Interactive Por
     render(<App />);
     await screen.findByTestId("home-workspace");
 
-    // Home Overview renders equity sparkline, active fund engines, and human sleeve names (no raw snake_case)
+    const more = screen.getByRole("button", { name: "More" });
+    await user.click(more);
+    expect(more).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByRole("button", { name: "Close menu" })).toHaveFocus();
+    await user.keyboard("{Escape}");
+    expect(more).toHaveFocus();
+    expect(more).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByTestId("home-wallet-card")).toBeNull();
+
+    // Daily equity history and allocated strategies use readable labels.
     expect(screen.getByRole("img", { name: "Autopilot fund equity trend" })).toBeInTheDocument();
     const enginesSec = screen.getByTestId("home-active-engines");
     expect(within(enginesSec).getByText("Spot + Perp Cash-and-Carry")).toBeInTheDocument();
