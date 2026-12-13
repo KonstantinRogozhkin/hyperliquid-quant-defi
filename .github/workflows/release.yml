@@ -104,6 +104,7 @@ jobs:
             wait "$zsh_pid"
           fi
           .venv/bin/ruff check src scripts tests
+          make check-portfolio
           .venv/bin/pytest -q --tb=short -p no:cacheprovider
 
   verify-frontend:
