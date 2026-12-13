@@ -2575,11 +2575,14 @@ describe("Wave 4 UI-01..UI-04 regressions", () => {
     render(<App />);
     await screen.findByText("Hyperliquid Quant DeFi · Live Desk");
 
-    // Navigate to Autopilot Fund -> Compact Payback strip renders and opens Capital & Payback tab on click
+    // Navigate to Autopilot Fund -> Compare gross and estimated exit results, then open the forecast
     await openFund(user);
     const strip = await screen.findByTestId("overview-payback-strip");
     expect(strip).toHaveTextContent("$249 934");
-    await user.click(within(strip).getByRole("button", { name: /Capital & Payback/i }));
+    expect(strip).toHaveTextContent("-$66");
+    expect(strip).toHaveTextContent("-$12");
+    expect(strip).toHaveTextContent("-$78");
+    await user.click(screen.getByRole("button", { name: /30D \/ 90D Payback & Forecast/i }));
 
     const pbTab = await screen.findByTestId("capital-payback-tab");
     expect(within(pbTab).getByTestId("payback-breakeven-marker")).toBeInTheDocument();

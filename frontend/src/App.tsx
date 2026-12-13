@@ -523,7 +523,7 @@ function Desk() {
   const shaAligned = (feSha === "dev" && beSha === "dev") || (feSha !== "dev" && beSha === feSha);
   const anyAlert = Boolean(data?.onchain_events?.any_alert);
   const proMode = uiMode === "pro";
-  const overview = !proMode && workspace === "home";
+  const overview = !proMode && (workspace === "home" || workspace === "portfolio" || workspace === "strategies");
 
   const workerState = data?.worker_status
     ? workerLiveness(data.worker_status.heartbeat_utc ?? null, data.generated_at_utc)
@@ -752,9 +752,15 @@ function Desk() {
             <div className="overview-links">
               <strong><WaveSineIcon size={36} weight="bold" />Live Desk</strong>
               <span>Hyperliquid</span>
-              <button aria-current="page" onClick={() => window.scrollTo({ top: 0 })}>{t("Overview", "Обзор")}</button>
-              <button onClick={() => navigate("strategies")}>{t("Strategies", "Стратегии")}</button>
-              <button onClick={() => navigate("radar")}>{t("Markets", "Рынок")}</button>
+              {([
+                ["home", t("Overview", "Обзор")],
+                ["portfolio", t("Fund", "Фонд")],
+                ["strategies", t("Strategies", "Стратегии")],
+                ["radar", t("Markets", "Рынок")],
+              ] as const).map(([id, label]) => (
+                <button key={id} aria-current={workspace === id ? "page" : undefined}
+                  onClick={() => navigate(id)}>{label}</button>
+              ))}
               <button ref={moreButton} aria-controls="desk-menu" aria-expanded={mobileNavOpen}
                 onClick={() => setMobileNavOpen(true)}>{t("More", "Ещё")} <CaretDownIcon /></button>
             </div>
