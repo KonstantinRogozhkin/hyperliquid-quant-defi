@@ -38,6 +38,7 @@ from hl_quant.storage.paper_ledger import (
     read_paper_state,
     serialized_tick,
 )
+from hl_quant.alpha.carry.entry_economics import CarryAdmission, net_locked_roe
 from hl_quant.alpha.carry import lifecycle as lc
 from hl_quant.execution_stress import (
     compute_top5_book_depth_usd,
@@ -721,6 +722,7 @@ def run_hip3_paper_tick(
     book_fetcher: Any = None,
     frontier_summary_path: Path | None = None,
     exit_only: bool = False,
+    net_entry_guard: bool = False,
     info_url: str = hip3.HL_INFO_URL,
     enable_soft_persistence_entry: bool | None = None,
     soft_persistence_starter_scale: float | None = None,
@@ -975,11 +977,11 @@ def run_hip3_paper_tick(
                 leg_mkt: hip3.Hip3BuilderMarket,
                 leg_rate_h: float,
                 prefix: str,
-            ) -> float:
+            ) -> tuple[float, bool]:
                 settled_val = settled.get((eff_start, leg_sym), settled.get(leg_sym))
                 if settled_val is not None:
                     pos[f"last_{prefix}_funding_rate_h"] = leg_rate_h
-                    return as_float(settled_val, 0.0)
+                    return as_float(settled_val, 0.0), True
                 is_var_leg = _is_rfq_venue_market(leg_mkt) or leg_sym.startswith("variational:")
                 iv_h = float(
                     getattr(leg_mkt, "funding_interval_h", None)
@@ -1004,16 +1006,20 @@ def run_hip3_paper_tick(
                         anchor_ms=anchor_ms,
                         max_count=max(1, int(math.ceil(dt_cap_h / max(1.0, iv_h)))),
                     )
-                    return (pre_rate_h * iv_h) * float(crossings)
-                return leg_rate_h * pos_settled_hours
+                    return (pre_rate_h * iv_h) * float(crossings), False
+                return leg_rate_h * pos_settled_hours, False
 
-            s_rate_sum = _leg_funding_rate_sum(s_sym, s_mkt, s_rate_h, "short")
-            l_rate_sum = _leg_funding_rate_sum(l_sym, l_mkt, l_rate_h, "long")
+            s_rate_sum, short_observed = _leg_funding_rate_sum(s_sym, s_mkt, s_rate_h, "short")
+            l_rate_sum, long_observed = _leg_funding_rate_sum(l_sym, l_mkt, l_rate_h, "long")
             short_fund_pnl = s_notional * s_rate_sum
             long_fund_pnl = -l_notional * l_rate_sum
             fund_pnl = short_fund_pnl + long_fund_pnl
             if not (math.isfinite(basis_pnl) and math.isfinite(fund_pnl)):
                 continue
+            if pos.get("carry_cohort"):
+                # External legs and failed history requests can coexist with a settled opposite leg.
+                observed = (short_fund_pnl if short_observed else 0.0) + (long_fund_pnl if long_observed else 0.0)
+                pos["history_funding_usd"] = round(as_float(pos.get("history_funding_usd")) + observed, 4)
             cum_short_fund = as_float(pos.get("cum_short_funding_usd"), 0.0) + short_fund_pnl
             cum_long_fund = as_float(pos.get("cum_long_funding_usd"), 0.0) + long_fund_pnl
 
@@ -1164,6 +1170,7 @@ def run_hip3_paper_tick(
 
         # 2. Evaluate exits: split-margin leg liquidation, carry decay, oracle divergence spike, or delisted/missing legs
         hip3_online = bool(by_symbol)
+        admission = CarryAdmission(state, cfg.to_dict(), ts_ms) if net_entry_guard else None
         closed_this_tick: set[str] = set()
         # After an unprofitable funding reversal, even a reduced-size starter
         # must rebuild the local clean streak. Switching venues or sides cannot
@@ -1399,6 +1406,10 @@ def run_hip3_paper_tick(
                 cum_fees_usd=float(c_pos.get("cum_cost_usd", 0.0)),
                 net_pnl_usd=final_net,
             )
+            if admission:
+                admission.close(close_base, c_pos, trade_rows[-1], cooldown_hours=min(
+                    cfg.max_payback_hours, max(cfg.min_hold_hours_before_soft_exit, as_float(c_pos.get("entry_payback_hours")))
+                ))
             positions.pop(close_base, None)
             closed_this_tick.add(close_base)
             return True
@@ -1695,7 +1706,8 @@ def run_hip3_paper_tick(
                 else eff_med_base_c
             )
             if (
-                not (opp.base_symbol in closed_this_tick and opp.base_symbol in reentry_pending)
+                not (admission and opp.base_symbol in admission.until)
+                and not (opp.base_symbol in closed_this_tick and opp.base_symbol in reentry_pending)
                 and opp.spread_apr_pct >= cfg.entry_apr_pct
                 and eff_gate_apr >= cfg.entry_apr_pct
                 and not opp.oracle_risk_warning
@@ -1776,6 +1788,11 @@ def run_hip3_paper_tick(
                 continue
             key = f"{opp.base_symbol}:{opp.short_symbol}->{opp.long_symbol}"
             opp_dir = f"{opp.short_symbol}/{opp.long_symbol}"
+            if admission and opp.base_symbol in admission.until:
+                admission.report["cooldown_rejections"] += 1
+                record_gate_rejection(state, ts_ms=ts_ms, symbol=opp.base_symbol, venue="hip3", apr_pct=opp.spread_apr_pct,
+                                      reason="carry_cooldown", detail=f"until_ms={admission.until[opp.base_symbol]}", direction=opp_dir)
+                continue
             if cfg.require_growth_mode and not opp.both_growth_mode:
                 gated_stats["skipped_growth_mode"] += 1
                 record_gate_rejection(state, ts_ms=ts_ms, symbol=opp.base_symbol, venue="hip3", apr_pct=opp.spread_apr_pct, reason="growth_mode", detail="not_both_growth_mode", direction=opp_dir)
@@ -2310,13 +2327,24 @@ def run_hip3_paper_tick(
                 adverse_basis = min(0.0, float(credited_basis))
                 est_rt_cost_bps = max(1.0, rt_fee_bps + 2.0 * exec_slip_bps - max(-50.0, adverse_basis))
             disc = max(0.0, min(0.9, float(cfg.funding_mean_reversion_discount)))
-            eff_spread_apr = max(0.0, opp.spread_apr_pct * (1.0 - disc))
+            persistent_apr = min(opp.spread_apr_pct, ewma_apr) if admission else opp.spread_apr_pct
+            eff_spread_apr = max(0.0, persistent_apr * (1.0 - disc))
             hourly_bps = eff_spread_apr / (hip3.HOURS_PER_YEAR * 100.0) * 1e4
             be_hours = (est_rt_cost_bps / hourly_bps) if hourly_bps > 1e-9 else float("inf")
             if be_hours > cfg.max_payback_hours:
                 gated_stats["skipped_payback"] += 1
                 record_gate_rejection(state, ts_ms=ts_ms, symbol=opp.base_symbol, venue="hip3", apr_pct=opp.spread_apr_pct, reason="payback_gate", detail=f"be={be_hours:.1f}h", direction=opp_dir)
                 continue
+            expected_hl_h = estimate_carry_half_life_hours(
+                apr_hist_by_key.get(key) or [],
+                spread_apr=opp.spread_apr_pct,
+                ewma_apr=ewma_apr,
+                default_half_life_hours=cfg.default_expected_half_life_hours,
+                min_samples=cfg.half_life_min_samples,
+                explicit_half_life_hours=getattr(opp, "expected_half_life_hours", None),
+                shrink_short_samples=cfg.shrink_short_half_life,
+                entry_apr_pct=cfg.entry_apr_pct,
+            )
             if soft_persistence_starter_used:
                 starter_locked_cap = max(1.0, 2.0 * (leg_notional / max(cfg.per_leg_leverage, 1.0)))
                 starter_net_roe = compute_carry_net_roe_apr(
@@ -2341,13 +2369,20 @@ def run_hip3_paper_tick(
                     continue
             if cfg.min_roe_excess_over_reserve_apr_pct > 0.0:
                 total_locked_capital_usd = 2.0 * (leg_notional / max(cfg.per_leg_leverage, 1.0))
-                expected_net_roe_apr = compute_carry_net_roe_apr(
-                    spread_apr_pct=opp.spread_apr_pct,
-                    leg_notional_usd=leg_notional,
-                    total_locked_capital_usd=total_locked_capital_usd,
-                    rt_cost_bps=est_rt_cost_bps,
-                    amort_days=cfg.roe_hurdle_amort_days,
-                )
+                if admission:
+                    expected_net_roe_apr = net_locked_roe(
+                        spread_apr_pct=eff_spread_apr, cost_bps=est_rt_cost_bps,
+                        horizon_hours=min(expected_hl_h, cfg.max_payback_hours, cfg.roe_hurdle_amort_days * 24),
+                        margin_fraction=total_locked_capital_usd / max(leg_notional, 1e-9),
+                    )
+                else:
+                    expected_net_roe_apr = compute_carry_net_roe_apr(
+                        spread_apr_pct=opp.spread_apr_pct,
+                        leg_notional_usd=leg_notional,
+                        total_locked_capital_usd=total_locked_capital_usd,
+                        rt_cost_bps=est_rt_cost_bps,
+                        amort_days=cfg.roe_hurdle_amort_days,
+                    )
                 reserve_bench = (
                     float(cfg.reserve_benchmark_apr_pct)
                     if cfg.reserve_benchmark_apr_pct > 0.0
@@ -2373,16 +2408,6 @@ def run_hip3_paper_tick(
                         direction=opp_dir,
                     )
                     continue
-            expected_hl_h = estimate_carry_half_life_hours(
-                apr_hist_by_key.get(key) or [],
-                spread_apr=opp.spread_apr_pct,
-                ewma_apr=ewma_apr,
-                default_half_life_hours=cfg.default_expected_half_life_hours,
-                min_samples=cfg.half_life_min_samples,
-                explicit_half_life_hours=getattr(opp, "expected_half_life_hours", None),
-                shrink_short_samples=cfg.shrink_short_half_life,
-                entry_apr_pct=cfg.entry_apr_pct,
-            )
             hl_to_be_ratio = expected_hl_h / max(be_hours, 1e-6)
             if cfg.min_half_life_to_breakeven_ratio > 0.0 and hl_to_be_ratio < cfg.min_half_life_to_breakeven_ratio:
                 gated_stats["skipped_half_life"] += 1
@@ -2409,7 +2434,7 @@ def run_hip3_paper_tick(
                 worst_base, worst_pos = min(
                     paid_back_cands, key=lambda kv: float(kv[1].get("live_spread_apr_pct", 0.0))
                 )
-                uplift_apr = opp.spread_apr_pct - float(worst_pos.get("live_spread_apr_pct", 0.0))
+                uplift_apr = persistent_apr - float(worst_pos.get("live_spread_apr_pct", 0.0))
                 switch_slip = 0.0 if use_alo_entry else (l2_slip + 2.0)
                 switch_cost_bps = entry_fee_bps + float(worst_pos.get("entry_fee_bps", 0.6)) + switch_slip
                 switch_hourly_bps = max(0.0, uplift_apr * (1.0 - disc)) / (hip3.HOURS_PER_YEAR * 100.0) * 1e4
@@ -2435,6 +2460,7 @@ def run_hip3_paper_tick(
             used_margin += pair_margin
 
             positions[opp.base_symbol] = {
+                **(admission.open() if admission else {}),
                 "base_symbol": opp.base_symbol,
                 "short_symbol": opp.short_symbol,
                 "long_symbol": opp.long_symbol,
@@ -2652,7 +2678,7 @@ def run_hip3_paper_tick(
         }
         from hl_quant.hl_telemetry_diagnostics import stamp_strategy_tick_artifacts
 
-        stamp_strategy_tick_artifacts(state, trade_rows, cfg=cfg, ts_ms=ts_ms, tick_rows=[tick_row])
+        stamp_strategy_tick_artifacts(state, trade_rows, cfg=admission.config if admission else cfg, ts_ms=ts_ms, tick_rows=[tick_row])
         # Append Parquet ledgers BEFORE committing state.json so a mid-write SIGTERM/error retries cleanly.
         commit_paper_tick(state_dir, state, ticks=[tick_row], trades=trade_rows)
 

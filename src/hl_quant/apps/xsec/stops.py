@@ -120,7 +120,7 @@ def evaluate_stops(
                     ratio_sh = float(cfg.soft_trim_sigma) / max(float(cfg.hard_stop_sigma), 1e-6)
                     eff_soft_thresh_bps = min(vol_soft, eff_hard_thresh_bps * ratio_sh)
 
-            stale_tightened = False
+            original_hard_thresh_bps = eff_hard_thresh_bps
             if float(cfg.stale_loser_hours) > 0.0 and float(cfg.stale_loser_stop_bps) > 0.0:
                 opened_ms_sl = _int_safe(pos_sl.get("opened_ms"), 0)
                 age_h_sl = (
@@ -130,12 +130,12 @@ def evaluate_stops(
                 )
                 if age_h_sl >= float(cfg.stale_loser_hours) and float(cfg.stale_loser_stop_bps) < eff_hard_thresh_bps:
                     eff_hard_thresh_bps = float(cfg.stale_loser_stop_bps)
-                    stale_tightened = True
                     if eff_soft_thresh_bps is not None:
                         eff_soft_thresh_bps = min(eff_soft_thresh_bps, eff_hard_thresh_bps)
 
             if math.isfinite(live_mtm_ret_bps) and live_mtm_ret_bps <= -eff_hard_thresh_bps:
-                if stale_tightened:
+                # Count only closes that would not have hit the original (possibly vol-scaled) stop.
+                if live_mtm_ret_bps > -original_hard_thresh_bps:
                     stale_stopped_coins[coin_sl] = round(live_mtm_ret_bps, 2)
                 stopped_coins[coin_sl] = round(live_mtm_ret_bps, 2)
                 if cd_ms > 0:

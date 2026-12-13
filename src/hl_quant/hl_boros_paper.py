@@ -23,6 +23,7 @@ from pathlib import Path
 import time
 from typing import Any
 
+from hl_quant.alpha.carry.entry_economics import CarryAdmission, net_locked_roe
 from hl_quant.storage.paper_ledger import (
     commit_paper_tick,
     read_paper_state,
@@ -605,12 +606,20 @@ def _resolve_live_floating_apr(mkt: dict[str, Any], *, is_spread_mkt: bool) -> f
     return floating_apr
 
 
+def _settlement_apr(raw: Any, spread: bool, cfg: BorosPaperConfig) -> float:
+    if not cfg.enable_settle_fee_accrual:
+        return 0.0
+    value = opt_finite_float(raw)
+    return max(0.0, value) if value is not None else (0.20 if spread else 0.10)
+
+
 def _evaluate_candidate_full(
     mkt: dict[str, Any],
     cfg: BorosPaperConfig,
     *,
     ewma_floating_apr_pct: float | None = None,
     tier0_apr_pct: float = 10.42,
+    net_entry_guard: bool = False,
 ) -> tuple[dict[str, Any] | None, str | None, str, list[str]]:
     """Evaluate all entry gates without early return once quotes exist so co-failing masks are preserved."""
     if not bool(mkt.get("is_actionable", True)):
@@ -795,7 +804,10 @@ def _evaluate_candidate_full(
     )
 
     rt_cost_frac = rt_cost_bps / 1e4
-    expected_net_spread_apr_frac = best_edge / 100.0
+    carry_apr = best_edge
+    if net_entry_guard:
+        carry_apr = min(best_edge, live_inst_edge) - _settlement_apr(mkt.get("settle_fee_apr_pct"), is_spread_mkt, cfg)
+    expected_net_spread_apr_frac = carry_apr / 100.0
     min_payback_hours = (rt_cost_frac / expected_net_spread_apr_frac) * HOURS_PER_YEAR if expected_net_spread_apr_frac > 1e-9 else math.inf
     breakeven_days = min_payback_hours / 24.0
     gross_locked_roe_apr_pct = best_edge / max(eff_mr, 1e-6)
@@ -812,6 +824,8 @@ def _evaluate_candidate_full(
                 f"live_edge={live_inst_edge:+.2f}%<min={min_edge_for_venue:.2f}%",
             )
         )
+    if net_entry_guard and carry_apr <= 0.0:
+        failures.append(("nonpositive_net_carry", f"after_settlement_fee={carry_apr:.2f}%"))
     if cfg.max_payback_ttm_share > 0.0:
         req_mult = 1.0 / float(cfg.max_payback_ttm_share)
         term_expected_carry_frac = expected_net_spread_apr_frac * (hours_to_maturity / HOURS_PER_YEAR)
@@ -828,11 +842,14 @@ def _evaluate_candidate_full(
             )
     if cfg.min_locked_roe_excess_over_tier0_pct > 0.0:
         roe_hurdle_apr = float(tier0_apr_pct) + float(cfg.min_locked_roe_excess_over_tier0_pct)
-        if gross_locked_roe_apr_pct + 1e-9 < roe_hurdle_apr:
+        admission_roe = net_locked_roe(
+            spread_apr_pct=carry_apr, cost_bps=rt_cost_bps, horizon_hours=hours_to_maturity, margin_fraction=eff_mr
+        ) if net_entry_guard else gross_locked_roe_apr_pct
+        if admission_roe + 1e-9 < roe_hurdle_apr:
             failures.append(
                 (
                     "locked_roe_below_tier0_hurdle",
-                    f"roe={gross_locked_roe_apr_pct:.2f}%<tier0+{cfg.min_locked_roe_excess_over_tier0_pct:.1f}%({roe_hurdle_apr:.2f}%)",
+                    f"roe={admission_roe:.2f}%<tier0+{cfg.min_locked_roe_excess_over_tier0_pct:.1f}%({roe_hurdle_apr:.2f}%)",
                 )
             )
     if best_edge < eff_hurdle:
@@ -954,6 +971,7 @@ def run_boros_paper_tick(
     snapshot_path: Path | None = None,
     data_root: Path | None = None,
     exit_only: bool = False,
+    net_entry_guard: bool = False,
 ) -> dict[str, Any]:
     """Run one idempotent Pendle Boros YU paper tick and update the ledger."""
     now_f = opt_finite_float(now_ms)
@@ -1100,6 +1118,7 @@ def run_boros_paper_tick(
     tick_mtm_usd = 0.0
     tick_costs_usd = 0.0
     trade_rows: list[dict[str, Any]] = []
+    admission = CarryAdmission(state, cfg.to_dict(), ts_ms) if net_entry_guard else None
     closed_this_tick: set[str] = set()
     closed_symbols_this_tick: set[str] = set()
 
@@ -1142,14 +1161,8 @@ def run_boros_paper_tick(
 
         carry_apr = side_sign * (live_float - entry_fixed)
         fund_pnl = notional * (carry_apr / 100.0) * (accrual_hours / HOURS_PER_YEAR) if accrual_hours > 0 else 0.0
-        settle_fee_apr = opt_finite_float(pos.get("settle_fee_apr_pct"))
-        if settle_fee_apr is None and cfg.enable_settle_fee_accrual:
-            settle_fee_apr = 0.20 if bool(pos.get("is_spread_market", False)) else 0.10
-        settle_fee_step = (
-            notional * (max(0.0, float(settle_fee_apr)) / 100.0) * (accrual_hours / HOURS_PER_YEAR)
-            if (cfg.enable_settle_fee_accrual and settle_fee_apr is not None and settle_fee_apr > 0.0 and accrual_hours > 0.0)
-            else 0.0
-        )
+        settle_fee_apr = _settlement_apr(pos.get("settle_fee_apr_pct"), bool(pos.get("is_spread_market")), cfg)
+        settle_fee_step = notional * (settle_fee_apr / 100.0) * (max(0.0, accrual_hours) / HOURS_PER_YEAR)
         if settle_fee_step > 0.0:
             pos["cum_settle_fee_usd"] = round(as_float(pos.get("cum_settle_fee_usd")) + settle_fee_step, 4)
             pos["cum_cost_usd"] = round(as_float(pos.get("cum_cost_usd")) + settle_fee_step, 4)
@@ -1500,6 +1513,11 @@ def run_boros_paper_tick(
                 closed_sym_u = str(pos.get("symbol") or "").strip().upper()
                 if closed_sym_u:
                     closed_symbols_this_tick.add(closed_sym_u)
+                if admission:
+                    admission.close(
+                        closed_sym_u or mid, pos, trade_rows[-1],
+                        cooldown_hours=min(rem_days * 24, cfg.min_hold_hours_before_exit),
+                    )
                 positions.pop(mid, None)
                 closed_this_tick.add(mid)
 
@@ -1550,7 +1568,14 @@ def run_boros_paper_tick(
                     cfg,
                     ewma_floating_apr_pct=ew_val_c,
                     tier0_apr_pct=tier0_hurdle_apr_pct,
+                    net_entry_guard=net_entry_guard,
                 )
+                contract = str(mkt.get("symbol") or "").strip().upper() or mk_id
+                if admission and contract in admission.until:
+                    failed_gates.append("carry_cooldown")
+                    if cand is not None:
+                        admission.report["cooldown_rejections"] += 1
+                        cand, rej_reason, rej_detail = None, "carry_cooldown", f"until_ms={admission.until[contract]}"
                 if cand is not None:
                     cands.append(cand)
                 elif rej_reason is not None:
@@ -1693,6 +1718,7 @@ def run_boros_paper_tick(
                 qualifier=str(mid),
             )
             positions[mid] = {
+                **(admission.open() if admission else {}),
                 "market_id": mid,
                 "trade_id": open_trade_id,
                 "venue": cand_venue,
@@ -1867,7 +1893,7 @@ def run_boros_paper_tick(
     }
     from hl_quant.hl_telemetry_diagnostics import stamp_strategy_tick_artifacts
 
-    stamp_strategy_tick_artifacts(state, trade_rows, cfg=cfg, ts_ms=ts_ms, tick_rows=[tick_row])
+    stamp_strategy_tick_artifacts(state, trade_rows, cfg=admission.config if admission else cfg, ts_ms=ts_ms, tick_rows=[tick_row])
     commit_paper_tick(state_dir, state, ticks=[tick_row], trades=trade_rows, json_default=None)
 
     return {

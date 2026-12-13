@@ -5,6 +5,7 @@ import os
 import threading
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -321,10 +322,33 @@ def _parse_meta_and_asset_ctxs(body: Any) -> dict[str, dict[str, Any]]:
     return live_ctxs
 
 
+@dataclass
+class StopFunding:
+    """Shared diagnostic-only history, kept out of the tradable signal panel."""
+
+    now_ms: int
+    starts: dict[str, int] = field(default_factory=dict)
+    rows: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
+
+    def include(self, state: dict[str, Any]) -> None:
+        from hl_quant.apps.xsec.stop_validation import HORIZON
+
+        for item in state.get("stop_forward_pending") or []:
+            # Only the terminal observation needs rates. Retrieve the whole window
+            # once, even if the coin left the liquid universe immediately after exit.
+            hour = int(item["start_ms"]) // MS_PER_HOUR
+            if self.now_ms // MS_PER_HOUR - hour == HORIZON:
+                coin = str(item["coin"])
+                start = (hour + 1) * MS_PER_HOUR - 300_000
+                self.starts[coin] = min(self.starts.get(coin, start), start)
+
+
 def funding_fetch_requirements(
-    state: dict[str, Any], directory: Path, cfg: XSecAlphaConfig
+    state: dict[str, Any], directory: Path, cfg: XSecAlphaConfig, *, stop_funding: StopFunding | None = None
 ) -> tuple[list[str], dict[str, int]]:
     """A late settlement needs the original hour even after the asset leaves the book."""
+    if stop_funding is not None:
+        stop_funding.include(state)
     books = [state]
     if cfg.use_promoted_alpha_pool:
         tracker = read_json_safe(directory / "model_tracker.json") or {}
@@ -354,6 +378,7 @@ def fetch_xsec_live_inputs(
     fresh_ttl_ms: int = DEFAULT_XSEC_CACHE_FRESH_TTL_MS,
     max_workers: int = 6,
     funding_retry_ms: dict[str, int] | None = None,
+    stop_funding: StopFunding | None = None,
 ) -> tuple[dict[str, dict[str, Any]], dict[str, list[dict[str, Any]]], dict[str, list[dict[str, Any]]]]:
     """Fetch public read-only HyperCore meta, 1h candles, and 1h funding history.
 
@@ -363,8 +388,14 @@ def fetch_xsec_live_inputs(
     """
     start_ms = max(0, int(now_ms) - max(72, int(lookback_hours)) * MS_PER_HOUR)
 
+    history_only: set[str] = set()
+    retries = dict(funding_retry_ms or {})
+    if stop_funding:
+        for symbol, start in stop_funding.starts.items():
+            retries[symbol] = min(retries.get(symbol, start), start)
+
     def _fetch_one_coin(http_client: httpx.Client, coin: str) -> tuple[str, list[dict[str, Any]], list[dict[str, Any]]]:
-        rows_c = [] if coin not in live_ctxs else fetch_hypercore_candles_cached(
+        rows_c = [] if coin in history_only or coin not in live_ctxs else fetch_hypercore_candles_cached(
             http_client,
             coin,
             start_ms,
@@ -381,7 +412,7 @@ def fetch_xsec_live_inputs(
             info_url=info_url,
             cache_dir=funding_cache_dir,
             fresh_ttl_ms=fresh_ttl_ms,
-            retry_from_ms=(funding_retry_ms or {}).get(coin),
+            retry_from_ms=retries.get(coin),
         )
         return coin, rows_c, rows_f
 
@@ -399,7 +430,18 @@ def fetch_xsec_live_inputs(
                 cand_coins.append(ec)
         # Delisted symbols are eligible only for historical cash settlements.
         cand_coins.extend(sorted(set(funding_retry_ms or {}) - set(cand_coins)))
+        if stop_funding:
+            history_only.update(set(stop_funding.starts) - set(cand_coins))
+            cand_coins.extend(sorted(history_only))
         return cand_coins
+
+    def store_history(coin: str, rows: list[dict[str, Any]]) -> None:
+        if not rows:
+            return
+        if stop_funding and coin in history_only:
+            stop_funding.rows[coin] = rows
+        else:
+            funding_by_coin[coin] = rows
 
     candles_by_coin: dict[str, list[dict[str, Any]]] = {}
     funding_by_coin: dict[str, list[dict[str, Any]]] = {}
@@ -422,15 +464,13 @@ def fetch_xsec_live_inputs(
                         coin, rows_c, rows_f = fut.result()
                         if rows_c:
                             candles_by_coin[coin] = rows_c
-                        if rows_f:
-                            funding_by_coin[coin] = rows_f
+                        store_history(coin, rows_f)
             else:
                 for coin in cand_coins:
                     _, rows_c, rows_f = _fetch_one_coin(own_client, coin)
                     if rows_c:
                         candles_by_coin[coin] = rows_c
-                    if rows_f:
-                        funding_by_coin[coin] = rows_f
+                    store_history(coin, rows_f)
         return live_ctxs, candles_by_coin, funding_by_coin
 
     resp = client.post(info_url, json={"type": "metaAndAssetCtxs"}, timeout=10.0)
@@ -443,8 +483,7 @@ def fetch_xsec_live_inputs(
         _, rows_c, rows_f = _fetch_one_coin(client, coin)
         if rows_c:
             candles_by_coin[coin] = rows_c
-        if rows_f:
-            funding_by_coin[coin] = rows_f
+        store_history(coin, rows_f)
     return live_ctxs, candles_by_coin, funding_by_coin
 
 

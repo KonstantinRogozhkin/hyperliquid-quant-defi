@@ -23,7 +23,7 @@ from typing import Any
 
 import httpx
 
-from hl_quant.apps.xsec.market import funding_fetch_requirements
+from hl_quant.apps.xsec.market import StopFunding, funding_fetch_requirements
 from hl_quant.storage.paper_ledger import paper_ledger_lock, read_paper_state
 from hl_quant import hl_portfolio_netting as pn
 from hl_quant import hl_promoted_alpha_pool_paper as papp
@@ -108,6 +108,7 @@ def _shared_funding_requirements(
     data_root: Path,
     specs: tuple[tuple[str, str, Callable[[], xsec.XSecAlphaConfig]], ...],
     configs: dict[str, xsec.XSecAlphaConfig],
+    stop_funding: StopFunding,
 ) -> tuple[list[str], dict[str, int]]:
     """Combine open instruments and the earliest missing settlement across all ledgers."""
     coins: set[str] = set()
@@ -116,7 +117,7 @@ def _shared_funding_requirements(
         directory = data_root / folder
         with paper_ledger_lock(directory, legacy_lock=True):
             state = read_paper_state(directory / "state.json", strict=True) or {}
-            required, pending = funding_fetch_requirements(state, directory, configs[sid])
+            required, pending = funding_fetch_requirements(state, directory, configs[sid], stop_funding=stop_funding)
         coins.update(required)
         for coin, start in pending.items():
             retries[coin] = min(retries.get(coin, start), start)
@@ -317,9 +318,10 @@ def run_xs_meta_combiner_tick(
     cfgs = _build_sleeve_configs(sleeve_configs, specs=active_specs, realistic_alo_fill=realistic_alo_fill)
 
     # 1. Single shared HyperCore market fetch
+    stop_funding = StopFunding(ts_ms)
     if live_ctxs is None or candles_by_coin is None or funding_by_coin is None:
         union_cfg, req_lookback_h = _compute_shared_fetch_cfg(cfgs)
-        extra_coins, retries = _shared_funding_requirements(data_root, active_specs, cfgs)
+        extra_coins, retries = _shared_funding_requirements(data_root, active_specs, cfgs, stop_funding)
         f_cache_dir = data_root / "xsec_funding_cache"
         c_cache_dir = data_root / "xsec_candle_cache"
         f_ctxs, f_candles, f_fund = xsec.fetch_xsec_live_inputs(
@@ -330,6 +332,7 @@ def run_xs_meta_combiner_tick(
             lookback_hours=req_lookback_h,
             extra_coins=extra_coins,
             funding_retry_ms=retries,
+            stop_funding=stop_funding,
             funding_cache_dir=f_cache_dir,
             candle_cache_dir=c_cache_dir,
         )
@@ -403,6 +406,7 @@ def run_xs_meta_combiner_tick(
                 exit_only=exit_only,
                 info_url=info_url,
                 precomputed_betas=betas_by_lb[lb_s],
+                stop_funding=stop_funding,
             )
             plans[sid] = plan
             if not plan.get("skipped"):

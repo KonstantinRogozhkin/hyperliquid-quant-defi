@@ -312,6 +312,8 @@ def build_strategy_detail_payload(
         "series": _strategy_series(analytics, strategy_id),
         "positions": positions,
         "liquidity_ladder": liquidity_ladder,
+        **{key: st[key] for key in ("carry_forward", "stop_forward", "reserve_guard_reason")
+           if isinstance(st, dict) and key in st},
         "updates": build_strategy_updates_feed(data_root, strategy_id=strategy_id, limit=25),
     }
 

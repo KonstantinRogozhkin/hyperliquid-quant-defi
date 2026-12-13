@@ -26,7 +26,7 @@ from typing import Any
 
 import httpx as httpx
 
-from hl_quant.apps.xsec.market import funding_fetch_requirements
+from hl_quant.apps.xsec.market import StopFunding, funding_fetch_requirements
 
 from hl_quant.alpha.xsec.config import DEFAULT_XS_BLACKLISTED_COINS as DEFAULT_XS_BLACKLISTED_COINS
 from hl_quant.alpha.xsec.config import DEFAULT_XSEC_CACHE_FRESH_TTL_MS as DEFAULT_XSEC_CACHE_FRESH_TTL_MS
@@ -106,6 +106,7 @@ def plan_xsec_alpha_tick_intents(
     exit_only: bool = False,
     info_url: str = HL_INFO_URL,
     precomputed_betas: dict[str, float] | None = None,
+    stop_funding: StopFunding | None = None,
 ) -> dict[str, Any]:
     """Plan one idempotent HyperCore Cross-Sectional Alpha tick and return target intents."""
     ts_ms = int(now_ms if now_ms is not None else time.time() * 1000)
@@ -133,7 +134,8 @@ def plan_xsec_alpha_tick_intents(
         }
 
     if live_ctxs is None or candles_by_coin is None:
-        open_pos_coins, retries = funding_fetch_requirements(state, state_dir, cfg)
+        stop_funding = StopFunding(ts_ms)
+        open_pos_coins, retries = funding_fetch_requirements(state, state_dir, cfg, stop_funding=stop_funding)
         req_lookback_h = 192
         if cfg.us_session_weight > 0.0:
             req_lookback_h = max(req_lookback_h, int(cfg.us_session_lookback_hours) + 48)
@@ -155,6 +157,7 @@ def plan_xsec_alpha_tick_intents(
             lookback_hours=req_lookback_h,
             extra_coins=open_pos_coins,
             funding_retry_ms=retries,
+            stop_funding=stop_funding,
             funding_cache_dir=f_cache_dir,
             candle_cache_dir=c_cache_dir,
         )
@@ -263,6 +266,10 @@ def plan_xsec_alpha_tick_intents(
         "build_sha": build_sha,
         "cfg_hash": cfg_hash,
         "stopped_coins": stops.stopped_coins,
+        "stop_forward_funding": {
+            item["coin"]: fund_hist.get(item["coin"]) or (stop_funding.rows.get(item["coin"]) if stop_funding else [])
+            for item in state.get("stop_forward_pending") or []
+        },
         "soft_trimmed_coins": stops.soft_trimmed_coins,
         "stop_neutrality_trimmed_coins": sorted(stops.stop_neutrality_trimmed_coins),
         "btc_px_now": valuation.btc_px_now,

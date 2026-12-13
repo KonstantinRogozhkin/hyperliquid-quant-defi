@@ -145,3 +145,54 @@ def test_stale_loser_stop_never_loosens_a_tighter_per_coin_stop(tmp_path: Path) 
     st = res["state"]
     assert "ETH" not in st["positions"]
     assert st.get("stale_loser_stops_count", 0) == 0
+
+
+def test_ordinary_hard_stop_is_not_attributed_to_time_stop(tmp_path: Path) -> None:
+    result = _run(tmp_path, name="ordinary", age_hours=60, eth_loss_frac=0.14, cfg=_cfg())
+    assert "ETH" not in result["state"]["positions"]
+    assert result["state"].get("stale_loser_stops_count", 0) == 0
+
+
+@pytest.mark.parametrize("end_price,missing", [(1800, False), (1900, False), (1800, True)])
+def test_forward_paired_close_uses_only_new_legs_and_observed_funding(tmp_path, end_price, missing):
+    t0 = 500_000 * HOUR_MS + 300_000
+    positions = _eth_sol_positions(opened_ms=t0, eth_entry=2000, btc_entry=100_000)
+    _seed_xs_state(tmp_path, t0=t0 - HOUR_MS, positions=positions)
+    cfg = _cfg(use_vol_scaled_soft_trim=False, use_maker_alo=False)
+    ctxs, _, _ = _make_xs_market(now_ms=t0, n_hours=80, seed=23)
+    ctxs["BTC"]["mark_px"] = 100_000
+    ctxs["SOL"]["mark_px"] = 100
+    ctxs["ETH"]["impact_spread_bps"] = 2
+
+    def tick(h, price):
+        ctxs["ETH"]["mark_px"] = price
+        history = [{"time": t0 + i * HOUR_MS - 300_000, "fundingRate": 0.0001}
+                   for i in range(49, 74) if not missing or i != 60]
+        return xsec.run_xsec_alpha_paper_tick(
+            state_dir=tmp_path, cfg=cfg, now_ms=t0 + h * HOUR_MS, live_ctxs=ctxs,
+            candles_by_coin={}, funding_by_coin={"ETH": history}, exit_only=True,
+        )
+
+    tick(0, 2000)
+    stopped = tick(48, 1840)
+    assert stopped["state"]["stop_forward"]["pending"] == 1
+    assert stopped["state"]["stop_forward"]["completed"] == 0
+    initial = stopped["state"]["stop_forward_pending"][0]
+    for h in range(49, 72):
+        tick(h, 1840)
+    out = tick(72, end_price)
+    report = out["state"]["stop_forward"]
+    assert report["pending"] == 0
+    assert report["censored"] == int(missing)
+    assert report["completed"] == int(not missing)
+    assert "ETH" not in out["state"]["positions"]
+    if missing:
+        assert report["stop_minus_hold_usd"] == 0
+    else:
+        from hl_quant.alpha.xsec.features import _compute_one_way_cost_bps
+
+        terminal_cost = 5 * end_price * _compute_one_way_cost_bps(cfg, 2)[2] / 10_000
+        expected = 5 * (1840 - end_price) + 5 * (23 * 1840 + end_price) * 0.0001 + terminal_cost - initial["cost_usd"]
+        assert report["stop_minus_hold_usd"] == pytest.approx(expected)
+        assert report["helped"] == int(end_price < 1840)
+        assert report["hurt"] == int(end_price > 1840)

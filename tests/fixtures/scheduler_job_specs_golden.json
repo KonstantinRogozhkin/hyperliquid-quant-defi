@@ -546,7 +546,7 @@
     "plane": "batch",
     "is_enabled": [true, "active"],
     "has_required_credentials": [true, "active"],
-    "command": ["<PYTHON>", "<ROOT>/scripts/analytics/run_hl_listing_short_paper_tick.py", "--state-dir", "<DATA>/paper/hl_listing_short_paper", "--report-path", "<DATA>/paper/hl_listing_short_paper/report.md", "--slot-notional-frac", "0.10", "--max-slots", "6", "--btc-hedge-beta", "1.5", "--min-first-days-volume-usd", "20000000", "--stop-slippage-bps", "50.0", "--intrahour-candle-interval", "15m", "--max-missing-ticks", "3", "--missing-market-adverse-haircut-pct", "10.0", "--use-intrahour-high-stop"],
+    "command": ["<PYTHON>", "<ROOT>/scripts/analytics/run_hl_listing_short_paper_tick.py", "--state-dir", "<DATA>/paper/hl_listing_short_paper", "--report-path", "<DATA>/paper/hl_listing_short_paper/report.md", "--slot-notional-frac", "0.10", "--max-slots", "6", "--btc-hedge-beta", "1.5", "--min-first-days-volume-usd", "20000000", "--stop-slippage-bps", "50.0", "--intrahour-candle-interval", "15m", "--max-missing-ticks", "3", "--missing-market-adverse-haircut-pct", "10.0", "--use-intrahour-high-stop", "--enable-idle-cash-sweep"],
     "command_telegram": null
    },
    {
@@ -1662,7 +1662,7 @@
     "plane": "batch",
     "is_enabled": [true, "active"],
     "has_required_credentials": [true, "active"],
-    "command": ["<PYTHON>", "<ROOT>/scripts/analytics/run_hl_listing_short_paper_tick.py", "--state-dir", "<DATA>/paper/hl_listing_short_paper", "--report-path", "<DATA>/paper/hl_listing_short_paper/report.md", "--slot-notional-frac", "0.10", "--max-slots", "3", "--btc-hedge-beta", "1.5", "--min-first-days-volume-usd", "20000000", "--stop-slippage-bps", "50.0", "--intrahour-candle-interval", "15m", "--max-missing-ticks", "3", "--missing-market-adverse-haircut-pct", "10.0", "--use-intrahour-high-stop"],
+    "command": ["<PYTHON>", "<ROOT>/scripts/analytics/run_hl_listing_short_paper_tick.py", "--state-dir", "<DATA>/paper/hl_listing_short_paper", "--report-path", "<DATA>/paper/hl_listing_short_paper/report.md", "--slot-notional-frac", "0.10", "--max-slots", "3", "--btc-hedge-beta", "1.5", "--min-first-days-volume-usd", "20000000", "--stop-slippage-bps", "50.0", "--intrahour-candle-interval", "15m", "--max-missing-ticks", "3", "--missing-market-adverse-haircut-pct", "10.0", "--use-intrahour-high-stop", "--enable-idle-cash-sweep"],
     "command_telegram": null
    },
    {
