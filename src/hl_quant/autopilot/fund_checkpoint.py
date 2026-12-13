@@ -171,6 +171,8 @@ def _record_portfolio(
                 "pre_rebalance_l1_drift_pct": gross.pre_rebalance_l1_drift_pct,
                 "rebalanced_this_tick": bool(rotation.decision.should_rebalance and not book.is_initial),
                 "rebalance_reason": trade.rebal_reason,
+                "tick_rebalance_cost_usd": gross.rebal_cost_usd,
+                "rebalance_derisk_donors": sorted(rotation.decision.derisk_blocked_payback_donors),
                 "rebalance_skip_reason": rotation.decision.rebalance_skip_reason,
                 "rebalance_deadband_pct": quote.eff_deadband_pct,
                 "rebalance_l1_deadband_pct": rotation.bands.effective_l1_deadband_pct,

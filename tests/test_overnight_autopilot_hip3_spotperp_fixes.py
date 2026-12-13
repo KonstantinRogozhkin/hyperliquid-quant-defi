@@ -252,6 +252,8 @@ def test_derisk_blocked_payback_trims_positive_equity_fee_churn_donor(tmp_path: 
     )
     st = res["state"]
     assert st["risk_telemetry"]["rebalanced_this_tick"] is True
+    assert st["risk_telemetry"]["rebalance_payback_ok"] is False
+    assert "cex_dex_paper" in st["risk_telemetry"]["rebalance_derisk_donors"]
     assert st["actual_weights"]["cex_dex_paper"] <= 0.105
 
 

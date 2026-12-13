@@ -1201,6 +1201,9 @@ export function AnalyticsRiskTab({
                   <Th k="colActual" num />
                   <Th k="colDriftPct" num />
                   <Th k="colAllocation" num />
+                  {autopilot?.risk_telemetry?.rebalanced_this_tick && (
+                    <th className="num">{t("Executed Δ weight", "Изменение веса")}</th>
+                  )}
                   <th className="num" title={t("Marginal daily carry from the proposed transfer", "Вклад планируемого изменения веса в дневной доход")}>
                     {t("Plan Δ/day", "План Δ/день")}
                   </th>
@@ -1219,12 +1222,17 @@ export function AnalyticsRiskTab({
                       {fmtNum(s.drift_pct, 2, "%", true)}
                     </td>
                     <td className="num">{fmtUsd(s.allocation_usd, 0)}</td>
+                    {autopilot?.risk_telemetry?.rebalanced_this_tick && (
+                      <td className="num">
+                        {autopilot.last_rebalance_deltas?.[s.name] == null ? "—" : fmtPct(autopilot.last_rebalance_deltas[s.name] * 100)}
+                      </td>
+                    )}
                     <td className="num">{fmtSignedUsd(autopilot?.risk_telemetry?.rebalance_contributions?.[s.name]?.daily_delta_usd)}</td>
                   </tr>
                 ))}
                 {(autopilot?.sleeves ?? []).length === 0 && (
                   <tr>
-                    <td colSpan={7} className="muted">
+                    <td colSpan={autopilot?.risk_telemetry?.rebalanced_this_tick ? 8 : 7} className="muted">
                       {t("Awaiting first Autopilot tick.", "Ожидание первого тика Autopilot.")}
                     </td>
                   </tr>

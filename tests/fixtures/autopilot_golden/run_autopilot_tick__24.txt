@@ -721,6 +721,7 @@
       }
      },
      "rebalance_deadband_pct": 3.0,
+     "rebalance_derisk_donors": [],
      "rebalance_flow_matched_internal_volume_usd": 0.0,
      "rebalance_flow_netted_notional_usd": 0.0,
      "rebalance_flow_netting_efficiency_pct": 0.0,
@@ -761,6 +762,7 @@
      "standing_freed_margin_usd": 23762.38,
      "standing_margin_recycle_apr_pct": 0.9374,
      "tail_sweep_usd": 0.0,
+     "tick_rebalance_cost_usd": 0.0,
      "tier0_lending_apr_pct": 10.0,
      "tier0_reserve_pct": 19.75,
      "uncertainty_adjusted_payback_active": false,
@@ -1673,6 +1675,7 @@
      }
     },
     "rebalance_deadband_pct": 3.0,
+    "rebalance_derisk_donors": [],
     "rebalance_flow_matched_internal_volume_usd": 0.0,
     "rebalance_flow_netted_notional_usd": 0.0,
     "rebalance_flow_netting_efficiency_pct": 0.0,
@@ -1713,6 +1716,7 @@
     "standing_freed_margin_usd": 23762.38,
     "standing_margin_recycle_apr_pct": 0.9374,
     "tail_sweep_usd": 0.0,
+    "tick_rebalance_cost_usd": 0.0,
     "tier0_lending_apr_pct": 10.0,
     "tier0_reserve_pct": 19.75,
     "uncertainty_adjusted_payback_active": false,

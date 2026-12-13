@@ -19,8 +19,21 @@ it("explains a failed payback despite exceeding the total drift threshold", () =
   }} /></LangProvider>);
   expect(screen.getByText(/план не окупается/)).toBeInTheDocument();
   expect(screen.getByText(/Максимум/)).toHaveTextContent("2.5% / 5% · Сумма (L1) 11% / 10%");
-  expect(screen.getByText(/Прогноз/)).toHaveTextContent("-$0.85");
-  expect(screen.getByText(/Разовые затраты/)).toHaveTextContent("$0.37");
+  expect(screen.getByText(/прогноз/)).toHaveTextContent("-$0.85");
+  expect(screen.getByText(/Оценка разовых затрат/)).toHaveTextContent("$0.37");
+});
+
+it("separates actual defensive costs from a rejected full plan", () => {
+  localStorage.setItem("hl_desk_lang", "ru");
+  render(<LangProvider><RebalanceSummary risk={{
+    ...risk, rebalanced_this_tick: true, rebalance_payback_ok: false,
+    tick_rebalance_cost_usd: 0.2555, est_rebalance_cost_usd: 0.2798,
+    rebalance_derisk_donors: ["xs_funding_shock_paper"], delta_expected_daily_net_carry_usd: -2.6402,
+  }} /></LangProvider>);
+  expect(screen.getByText(/Риск снижен/)).toHaveTextContent("полный план не окупается");
+  expect(screen.getByText(/Сокращение позиций/)).toHaveTextContent("xs_funding_shock_paper");
+  expect(screen.getByText(/Фактические затраты/)).toHaveTextContent("$0.26");
+  expect(screen.getByText(/прогноз/)).toHaveTextContent("$0.28");
 });
 
 it("does not invent thresholds or expected returns for old fund ticks", () => {

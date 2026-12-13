@@ -1057,6 +1057,7 @@ export interface PaperRiskWatch {
 }
 
 export interface AutopilotState {
+  last_rebalance_deltas?: Record<string, number>;
   last_tick_ms?: number;
   nav_guard_pending_ms?: number | null;
   starting_capital_usd: number;
@@ -1092,6 +1093,9 @@ export interface AutopilotState {
     max_weight_drift_pct: number;
     rebalanced_this_tick: boolean;
     rebalance_skip_reason?: string;
+    rebalance_payback_ok?: boolean;
+    tick_rebalance_cost_usd?: number;
+    rebalance_derisk_donors?: string[];
     rebalance_deadband_pct?: number;
     rebalance_l1_deadband_pct?: number;
     pre_rebalance_max_drift_pct?: number;

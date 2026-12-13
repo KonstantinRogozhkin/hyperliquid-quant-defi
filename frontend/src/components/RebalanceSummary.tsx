@@ -14,9 +14,12 @@ export function RebalanceSummary({ risk }: { risk?: AutopilotState["risk_telemet
     nav_guard_triggered: t("NAV check failed", "Оценка активов не прошла проверку"),
   };
   const reason = risk.rebalance_skip_reason;
-  const status = risk.rebalanced_this_tick
-    ? t("Rebalanced", "Ребаланс выполнен")
-    : reason ? (reasons[reason] ?? reason) : t("No rebalance", "Без ребаланса");
+  let status = reason ? (reasons[reason] ?? reason) : t("No rebalance", "Без ребаланса");
+  if (risk.rebalanced_this_tick) {
+    status = risk.rebalance_payback_ok === false
+      ? t("Risk reduced · full plan failed payback", "Риск снижен · полный план не окупается")
+      : t("Rebalanced", "Ребаланс выполнен");
+  }
 
   function drift(value?: number, threshold?: number) {
     const measured = fmtPct(value, 2, false);
@@ -27,11 +30,19 @@ export function RebalanceSummary({ risk }: { risk?: AutopilotState["risk_telemet
   return (
     <div className="section-sub">
       <strong>{status}</strong>
-      {risk.delta_expected_daily_net_carry_usd != null && (
-        <> · {t("Projected change per day", "Прогноз изменения за день")} {fmtSignedUsd(risk.delta_expected_daily_net_carry_usd)}</>
+      {risk.rebalanced_this_tick && risk.tick_rebalance_cost_usd != null && (
+        <> · {t("Actual cost", "Фактические затраты")} {fmtUsd(risk.tick_rebalance_cost_usd)}</>
       )}
-      {risk.est_rebalance_cost_usd != null && (
-        <> · {t("One-time cost", "Разовые затраты")} {fmtUsd(risk.est_rebalance_cost_usd)}</>
+      {risk.rebalanced_this_tick && !!risk.rebalance_derisk_donors?.length && (
+        <div>{t("Risk reduction", "Сокращение позиций")} · {risk.rebalance_derisk_donors.join(", ")}</div>
+      )}
+      {risk.delta_expected_daily_net_carry_usd != null && (
+        <div>
+          {t("Full plan · projected change per day", "Полный план · прогноз изменения за день")} {fmtSignedUsd(risk.delta_expected_daily_net_carry_usd)}
+          {risk.est_rebalance_cost_usd != null && (
+            <> · {t("Estimated one-time cost", "Оценка разовых затрат")} {fmtUsd(risk.est_rebalance_cost_usd)}</>
+          )}
+        </div>
       )}
       <div>
         {t("Pre-trade drift", "Отклонение до сделки")}
