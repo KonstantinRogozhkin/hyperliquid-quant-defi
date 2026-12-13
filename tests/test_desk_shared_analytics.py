@@ -256,3 +256,47 @@ def test_partial_epoch_uses_worker_restart_but_ignores_heartbeat(tmp_path: Path,
                 == previous[path].json()["deploy_epoch"]["cutoff_ms"] + 86_400_000
             )
         assert calls == ["itd", "since_deploy"] * 2
+
+
+def test_real_heartbeat_updates_overview_without_expiring_epoch(tmp_path: Path, monkeypatch) -> None:
+    from datetime import datetime, timedelta, timezone
+    import json
+    from unittest.mock import Mock
+
+    from hl_quant.scheduler import WorkerScheduler
+
+    worker = WorkerScheduler(data_dir=tmp_path, telegram_enabled=False)
+    root = worker.paper_dir
+    epoch = root / "deploy_epoch.json"
+    now = datetime(2026, 12, 13, 12, tzinfo=timezone.utc)
+    monkeypatch.setattr(app.time, "time", now.timestamp)
+    collect = Mock(wraps=app.collect_dashboard_payload)
+    analytics = Mock(wraps=app.build_desk_analytics_payload)
+    monkeypatch.setattr(app, "collect_dashboard_payload", collect)
+    monkeypatch.setattr(app, "build_desk_analytics_payload", analytics)
+    worker.publish_status(now)
+    with TestClient(app.create_app(data_root=root, warmup=False)) as client:
+        first = client.get("/api/v1/overview").raise_for_status()
+        original = client.get("/api/v1/analytics").raise_for_status()
+        headers = {"If-None-Match": original.headers["etag"]}
+        second = worker.publish_status(now + timedelta(seconds=15))
+        latest = client.get("/api/v1/overview", headers={"If-None-Match": first.headers["etag"]})
+        assert latest.status_code == 200
+        assert latest.json()["worker_status"]["heartbeat_utc"] == second["heartbeat_utc"]
+        assert client.get("/api/v1/analytics", headers=headers).status_code == 304
+        assert collect.call_count == analytics.call_count == 1
+
+        # Even an in-place, equal-size correction to epoch history must expire returns.
+        doc = json.loads(epoch.read_text())
+        doc["history"] = [{"epoch_id": "prior", "cutoff_ms": 1780000000000}]
+        epoch.write_text(json.dumps(doc))
+        changed = client.get("/api/v1/analytics", headers=headers)
+        assert changed.status_code == 200
+        st = epoch.stat()
+        doc["cutoff_ms"] += 1000
+        epoch.write_text(json.dumps(doc))
+        os.utime(epoch, ns=(st.st_atime_ns, st.st_mtime_ns))
+        fresh = client.get("/api/v1/analytics", headers={"If-None-Match": changed.headers["etag"]})
+        assert fresh.status_code == 200
+        assert fresh.json()["deploy_epoch"]["cutoff_ms"] == doc["cutoff_ms"]
+        assert analytics.call_count == 3

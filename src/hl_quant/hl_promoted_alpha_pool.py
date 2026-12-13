@@ -36,6 +36,7 @@ from hl_quant import alpha_families as af
 from hl_quant import persistence_clock as pc
 from hl_quant import strategy_sandbox as ss
 from hl_quant.common.io import dict_or_empty
+from hl_quant.common.parquet import read_parquet_cached
 from hl_quant.promoted_evaluation import evaluate_signals
 
 __all__ = [
@@ -1384,13 +1385,8 @@ def _read_sleeve_tick_metrics(ticks_path: Path) -> dict[str, Any]:
         "sharpe": None,
         "trailing_dd_pct": None,
     }
-    if not ticks_path.is_file():
-        return empty
-    try:
-        df = pd.read_parquet(ticks_path)
-    except Exception:
-        return empty
-    if df.empty:
+    df = read_parquet_cached(ticks_path)
+    if df is None or df.empty:
         return empty
     from hl_quant.autopilot.sleeve_quality import _epoch_start_equity_from_ticks
 

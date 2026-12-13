@@ -30,7 +30,7 @@ from hl_quant.diagnostics.telemetry._shared import (
     _read_json,
     normalize_gate_reason,
 )
-from hl_quant.diagnostics.telemetry.trade_extraction import _extract_strategy_trades
+from hl_quant.diagnostics.telemetry.trade_extraction import _TradeHistory, _load_trade_history
 from hl_quant.diagnostics.telemetry.gates import _extract_boros_gate_state, build_gates_diagnostics_payload
 from hl_quant.diagnostics.telemetry.lookthrough import CARRY_EXCESS_ROE_SLEEVES
 from hl_quant.diagnostics.telemetry.attribution import build_autopilot_attribution_payload
@@ -335,7 +335,10 @@ def build_metrics_diagnostics_bundle(
     strategy_ratios: dict[str, dict[str, float]] = {}
     sleeve_stats: dict[str, dict[str, float]] = {}
 
-    tier0_apr_bundle = resolve_tier0_benchmark_apr(data_root, overview=ov)
+    tier0_apr = resolve_tier0_benchmark_apr(data_root, overview=ov)
+    cutoff_24h = int(datetime.now(tz=timezone.utc).timestamp() * 1000.0) - 86_400_000
+    premature_exits_24h: dict[str, int] = {}
+    histories: dict[str, _TradeHistory] = {}
     for strat, folder in _STRATEGY_FOLDERS.items():
         st = ov[strat] if isinstance(ov.get(strat), dict) else _read_json(data_root / folder / "state.json")
         if strat == "boros_paper" and isinstance(st, dict):
@@ -365,7 +368,7 @@ def build_metrics_diagnostics_bundle(
                     for p in pos_iter
                     if isinstance(p, dict)
                 )
-            cash_info = extract_sleeve_cash_and_sweep(st, eq=eq, locked=locked, tier0_apr=tier0_apr_bundle)
+            cash_info = extract_sleeve_cash_and_sweep(st, eq=eq, locked=locked, tier0_apr=tier0_apr)
             free_cash = float(cash_info["uninvested_cash_usd"])
             sleeve_stats[strat] = {
                 "equity_usd": round(eq, 2),
@@ -392,7 +395,9 @@ def build_metrics_diagnostics_bundle(
             if gross_alpha > 0.0:
                 strategy_ratios.setdefault(strat, {})["cost_to_alpha_ratio"] = round(costs / gross_alpha, 4)
 
-        closed_rows, _ = _extract_strategy_trades(data_root, strat)
+        history = _load_trade_history(data_root, strat, tier0_apr, state=st)
+        histories[strat] = history
+        closed_rows = history.closed_rows
         if closed_rows:
             exits_map: dict[str, int] = {}
             holds: list[float] = []
@@ -400,6 +405,7 @@ def build_metrics_diagnostics_bundle(
             gross_win = 0.0
             gross_loss = 0.0
             paid = 0
+            premature = 0
             for r in closed_rows:
                 er = str(r.get("exit_reason") or "other")
                 exits_map[er] = exits_map.get(er, 0) + 1
@@ -412,6 +418,13 @@ def build_metrics_diagnostics_bundle(
                     gross_loss += abs(pnl)
                 if r.get("payback_achieved"):
                     paid += 1
+                if (
+                    (r.get("exit_diagnostics") or {}).get("premature_exit_flag") is True
+                    and int(_f(r.get("closed_at_ms"))) >= cutoff_24h
+                ):
+                    premature += 1
+            if premature:
+                premature_exits_24h[canonical_strategy_id(strat)] = premature
             trade_exits[strat] = exits_map
             hold_hours_by_strategy[strat] = holds
             n_tr = len(closed_rows)
@@ -538,7 +551,6 @@ def build_metrics_diagnostics_bundle(
     )
 
     # 10 new Prometheus alert metrics inputs (canonical helper shared with Doctor INV-04)
-    tier0_apr = resolve_tier0_benchmark_apr(data_root, overview=ov)
     position_excess_roe = [
         {
             "strategy": item["strategy"],
@@ -552,24 +564,8 @@ def build_metrics_diagnostics_bundle(
         )
     ]
 
-    premature_exits_24h: dict[str, int] = {}
-    now_ms = int(datetime.now(tz=timezone.utc).timestamp() * 1000.0)
-    cutoff_24h = now_ms - 86_400_000
-    all_tr_for_doctor: list[dict[str, Any]] = []
-    for strat in _STRATEGY_FOLDERS:
-        c_rows, _ = _extract_strategy_trades(data_root, strat, tier0_apr=tier0_apr)
-        all_tr_for_doctor.extend(c_rows)
-        cnt_p = sum(
-            1
-            for r in c_rows
-            if (r.get("exit_diagnostics") or {}).get("premature_exit_flag") is True
-            and int(_f(r.get("closed_at_ms"))) >= cutoff_24h
-        )
-        if cnt_p > 0:
-            premature_exits_24h[canonical_strategy_id(strat)] = cnt_p
-
     mm_diag = build_mm_diagnostics_payload(data_root)
-    gates_doc = build_gates_diagnostics_payload(data_root, window="24h")
+    gates_doc = build_gates_diagnostics_payload(data_root, window="24h", histories=histories)
     gate_pass_rate_24h: dict[str, float] = {}
     for sk, sinfo in (gates_doc.get("by_strategy") or {}).items():
         if isinstance(sinfo, dict) and sinfo.get("pass_rate_pct") is not None:
@@ -587,9 +583,10 @@ def build_metrics_diagnostics_bundle(
         window="24h",
         overview=ov,
         analytics=analytics,
-        trades_payload={"trades": all_tr_for_doctor},
+        trades_payload={"trades": [row for journal in histories.values() for row in journal.closed_rows]},
         autopilot_attr=ap_attr,
         mm_diag=mm_diag,
+        include_deploy_epochs=False,
     )
 
     return {

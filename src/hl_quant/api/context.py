@@ -58,6 +58,8 @@ class ApiContext:
     realtime_v2_stat_sig: Callable[[], tuple[tuple[str, int, int, int], ...]]
     build_overview_payload: Callable[..., dict[str, Any]]
     build_analytics_cached: Callable[..., dict[str, Any]]
+    doctor_checks: Callable[..., dict[str, Any]]
+    overview_health: Callable[[dict[str, Any]], tuple[dict[str, Any], list[Any]]]
     build_overview_response_bytes: Callable[[str], bytes]
     trigger_overview_bg_refresh: Callable[[str], None]
     strip_overview_internal_bloat: Callable[[dict[str, Any]], dict[str, Any]]
@@ -184,6 +186,15 @@ def build_api_context(
                 if not include_worker_status and rel in volatile:
                     continue
                 target = resolved_data_root / rel
+                if not include_worker_status and rel == "deploy_epoch.json":
+                    # publish_status rewrites this file on each heartbeat. Keep epoch
+                    # cutoffs, history and config changes in the analytics version.
+                    epoch = api._read_json(target)
+                    if epoch is not None:
+                        stable = {k: v for k, v in epoch.items() if k not in {"last_seen_ms", "last_seen_utc"}}
+                        encoded = json.dumps(stable, sort_keys=True, separators=(",", ":")).encode()
+                        stats.append((rel, 0, len(encoded), hashlib.sha256(encoded).hexdigest()))
+                        continue
                 try:
                     st = target.stat()
                     stats.append((rel, st.st_mtime_ns, st.st_size, st.st_ino))
@@ -545,36 +556,46 @@ def build_api_context(
                 out[mm_key] = {**mm_val, "summaries": clean_sums}
         return out
 
+    def _doctor_checks(
+        window: str, epoch_id: str | None, overview: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        return _cached_subroute(
+            f"doctor:{window}:{epoch_id or ''}",
+            lambda: api.build_doctor_diagnostics_payload(
+                resolved_data_root,
+                window=window,
+                build_sha=resolved_sha,
+                built_at=resolved_built_at,
+                epoch_id=epoch_id,
+                overview=overview if overview is not None else _build_overview_payload(sanitized=True),
+                analytics=analytics_cache.payload(sanitized=True),
+                include_deploy_epochs=False,
+            ),
+            include_freshness=True,
+        )
+
+    def _overview_health(full: dict[str, Any]) -> tuple[dict[str, Any], list[Any]]:
+        doc_flags = _doctor_checks("24h", None, full)
+        health_flags = {
+            "overall_status": (doc_flags or {}).get("overall_status", "OK"),
+            "summary": (doc_flags or {}).get("summary", {"total_checks": 0, "ok": 0, "warn": 0, "crit": 0}),
+            "invariants_summary": (doc_flags or {}).get("invariants_summary") or {},
+            "active_alerts": [
+                {"check_id": c["check_id"], "status": c["status"], "summary": c["summary"]}
+                for c in ((doc_flags or {}).get("checks") or [])
+                if isinstance(c, dict) and c.get("status") != "OK"
+            ],
+        }
+        active_anomalies = list((doc_flags or {}).get("active_anomalies") or [])
+        return health_flags, active_anomalies
+
     def _build_overview_response_bytes(ov_etag: str) -> bytes:
         with overview_response_build_lock:
             with cache_lock:
                 if overview_response_cache["etag"] == ov_etag and overview_response_cache["json_bytes"] is not None:
                     return overview_response_cache["json_bytes"]
             full = _build_overview_payload(sanitized=True)
-            doc_flags = _cached_subroute(
-                "doctor:24h:",
-                lambda: api.build_doctor_diagnostics_payload(
-                    resolved_data_root,
-                    window="24h",
-                    build_sha=resolved_sha,
-                    built_at=resolved_built_at,
-                    epoch_id=None,
-                    overview=full,
-                    analytics=analytics_cache.payload(sanitized=True),
-                ),
-                include_freshness=True,
-            )
-            health_flags = {
-                "overall_status": (doc_flags or {}).get("overall_status", "OK"),
-                "summary": (doc_flags or {}).get("summary", {"total_checks": 0, "ok": 0, "warn": 0, "crit": 0}),
-                "invariants_summary": (doc_flags or {}).get("invariants_summary") or {},
-                "active_alerts": [
-                    {"check_id": c["check_id"], "status": c["status"], "summary": c["summary"]}
-                    for c in ((doc_flags or {}).get("checks") or [])
-                    if isinstance(c, dict) and c.get("status") != "OK"
-                ],
-            }
-            active_anomalies = list((doc_flags or {}).get("active_anomalies") or [])
+            health_flags, active_anomalies = _overview_health(full)
             combined = {
                 **_strip_overview_internal_bloat(full),
                 "system_health_flags": health_flags,
@@ -673,6 +694,8 @@ def build_api_context(
         realtime_v2_stat_sig=_realtime_v2_stat_sig,
         build_overview_payload=_build_overview_payload,
         build_analytics_cached=analytics_cache.payload,
+        doctor_checks=_doctor_checks,
+        overview_health=_overview_health,
         build_overview_response_bytes=_build_overview_response_bytes,
         trigger_overview_bg_refresh=_trigger_overview_bg_refresh,
         strip_overview_internal_bloat=_strip_overview_internal_bloat,

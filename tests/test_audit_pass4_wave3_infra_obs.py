@@ -484,7 +484,7 @@ def test_ops01_ops02_ops03_ops05_ops09_scheduler_hardening(tmp_path: Path, monke
     study_dir = tmp_path / "paper" / "hl_funding_settlement_study"
     study_dir.mkdir(parents=True, exist_ok=True)
     sentinel = study_dir / "stats.parquet"
-    sentinel.write_bytes(b"PAR1")
+    pd.DataFrame([{"net_t_stat_clustered": 1.0, "fdr_pass": True}]).to_parquet(sentinel, index=False)
     (study_dir / "meta.json").write_text(json.dumps({"degraded": False, "coins_requested": 35, "coins_collected": 35}), encoding="utf-8")
     assert sched._bootstrap_needs_refresh("settlement_study", sentinel) is False
     (study_dir / "last_attempt.json").write_text(json.dumps({"degraded": True, "coins_requested": 35, "coins_collected": 10}), encoding="utf-8")

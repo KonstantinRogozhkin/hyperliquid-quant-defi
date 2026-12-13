@@ -12,9 +12,11 @@ scanners (21 UTC jobs total) in isolated subprocesses with:
 
 from __future__ import annotations
 
+from bisect import bisect_right
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from functools import cached_property
 import html
 import json
 import math
@@ -396,15 +398,26 @@ class JobSpec:
             return False
         return dt_utc.second >= self.second_for_minute(dt_utc.minute)
 
+    @cached_property
+    def _daily_run_seconds(self) -> tuple[int, ...]:
+        offsets = [m * 60 + self.second_for_minute(m) for m in range(60) if m in self.minutes]
+        return tuple(
+            h * 3600 + offset
+            for h in range(24)
+            if self.hours is None or h in self.hours
+            for offset in offsets
+        )
+
     def next_run_utc(self, after_utc: datetime) -> datetime:
-        cursor = after_utc.replace(second=0, microsecond=0)
-        for _ in range(60 * 24 + 3):
-            if self.matches_minute_slot(cursor):
-                cand = cursor.replace(second=self.second_for_minute(cursor.minute), microsecond=0)
-                if cand > after_utc:
-                    return cand
-            cursor += timedelta(minutes=1)
-        return cursor
+        """Return the first strictly future UTC slot, wrapping at midnight."""
+        slots = self._daily_run_seconds
+        if not slots:
+            # Preserve the old scan horizon for empty/invalid custom schedules.
+            return after_utc.replace(second=0, microsecond=0) + timedelta(days=1, minutes=3)
+        elapsed = after_utc.hour * 3600 + after_utc.minute * 60 + after_utc.second
+        index = bisect_right(slots, elapsed)
+        target = slots[index] if index < len(slots) else 86400 + slots[0]
+        return after_utc.replace(microsecond=0) + timedelta(seconds=target - elapsed)
 
 
 ScheduledJob = JobSpec
@@ -3024,18 +3037,11 @@ class WorkerScheduler:
                 col = int(meta.get("coins_collected") or 0)
                 if req > 0 and col < int(math.ceil(0.8 * req)):
                     return True
-                try:
-                    import pandas as pd
+                from pyarrow.parquet import ParquetFile
 
-                    df_st = pd.read_parquet(sentinel)
-                except Exception:
-                    df_st = None
-                if df_st is not None and (
-                    df_st.empty
-                    or "net_t_stat_clustered" not in df_st.columns
-                    or "fdr_pass" not in df_st.columns
-                ):
-                    return True
+                with ParquetFile(sentinel) as stats:
+                    required = {"net_t_stat_clustered", "fdr_pass"}
+                    return stats.metadata.num_rows == 0 or not required.issubset(stats.schema_arrow.names)
             elif job_name == "testnet_attribution":
                 doc = json.loads(sentinel.read_text(encoding="utf-8"))
                 if (

@@ -10,9 +10,7 @@ import math
 from pathlib import Path
 from typing import Any
 
-from hl_quant.common.frames import string_records
 from hl_quant.common.io import dict_or_empty
-from hl_quant.hl_analytics_risk import _read_parquet_cached
 from hl_quant.hl_boros_fixed_funding import DEFAULT_PERP_ROUND_TRIP_COST_BPS, compute_boros_ttm_lock_hurdle_apr
 from hl_quant.hl_diagnostics_doctor import (
     canonical_strategy_id,
@@ -29,11 +27,11 @@ from hl_quant.diagnostics.telemetry._shared import (
     _fmt_utc,
     _opt_f,
     _read_json,
-    _row_ts_ms,
     normalize_gate_reason,
 )
 from hl_quant.diagnostics.telemetry.trade_extraction import (
-    _extract_strategy_trades,
+    _TradeHistory,
+    _load_trade_history,
     _gate_counterfactual_key,
     _load_counterfactual_lookup,
     _parse_window_ms,
@@ -269,6 +267,7 @@ def build_gates_diagnostics_payload(
     build_sha: str | None = None,
     built_at: str | None = None,
     epoch_id: str | None = None,
+    histories: dict[str, _TradeHistory] | None = None,
 ) -> dict[str, Any]:
     """Build ``GET /api/v1/diagnostics/gates`` opportunity-cost report across all 9 sleeves."""
     deploy_epoch = resolve_deploy_epoch(data_root, build_sha=build_sha, built_at=built_at, epoch_id=epoch_id)
@@ -532,24 +531,6 @@ def build_gates_diagnostics_payload(
     else:
         cutoff_ms = (latest_ts_ms - window_ms) if latest_ts_ms > 0 else abs_cutoff_ms
 
-    def _count_trade_opens(strat_key: str, *, min_ts_ms: int) -> int | None:
-        folder = _STRATEGY_FOLDERS.get(strat_key)
-        if not folder:
-            return None
-        df = _read_parquet_cached(data_root / folder / "trades.parquet")
-        if df is None or df.empty or "action" not in df.columns:
-            return None
-        cnt = 0
-        for rec in string_records(df):
-            act = str(rec.get("action") or "").upper()
-            if act not in {"OPEN", "SETTLEMENT_OPEN", "FILL"}:
-                continue
-            ev_ts = _row_ts_ms(rec)
-            if min_ts_ms > 0 and ev_ts > 0 and ev_ts < min_ts_ms:
-                continue
-            cnt += 1
-        return cnt
-
     recent_events: list[dict[str, Any]] = []
     counts_by_strategy_reason: dict[str, dict[str, int]] = {}
     by_strategy: dict[str, dict[str, Any]] = {}
@@ -558,7 +539,7 @@ def build_gates_diagnostics_payload(
     agg_breakdown: dict[str, dict[str, int]] = {}
     total_rejections = 0
     any_breakdown_truncated = False
-    tier0_apr_gates = resolve_tier0_benchmark_apr(data_root)
+    tier0_apr_gates: float | None = None
 
     for strat_key, st, is_snapshot in raw_sources:
         canon_sid = canonical_strategy_id(strat_key)
@@ -669,12 +650,16 @@ def build_gates_diagnostics_payload(
         # False-Positive Audit: trades that passed gates yet failed payback / exited prematurely
         passed_failed_pb_24h = 0
         gate_leakage_pct: float | None = None
+        history = histories.get(strat_key) if histories is not None else None
         if strat_key in _STRATEGY_FOLDERS:
-            closed_s, _ = _extract_strategy_trades(data_root, strat_key, tier0_apr=tier0_apr_gates)
+            if history is None:
+                if tier0_apr_gates is None:
+                    tier0_apr_gates = resolve_tier0_benchmark_apr(data_root)
+                history = _load_trade_history(data_root, strat_key, tier0_apr_gates, state=st)
             fp_cutoff = cutoff_ms if cutoff_ms > 0 else 0
             closed_in_win = [
                 r
-                for r in closed_s
+                for r in history.closed_rows
                 if fp_cutoff <= 0 or int(_f(r.get("closed_at_ms"))) <= 0 or int(_f(r.get("closed_at_ms"))) >= fp_cutoff
             ]
             if closed_in_win:
@@ -820,12 +805,12 @@ def build_gates_diagnostics_payload(
                     if raw_recent_pass:
                         win_pass_ring = sum(1 for ev in raw_recent_pass if int(_f(ev.get("ts_ms"))) >= cutoff_ms)
                         if incomplete_bucket_coverage:
-                            tr_opens = _count_trade_opens(strat_key, min_ts_ms=cutoff_ms)
+                            tr_opens = history.count_opens(cutoff_ms) if history is not None else None
                             win_pass_ev = max(win_pass_ring, tr_opens) if tr_opens is not None else win_pass_ring
                         else:
                             win_pass_ev = win_pass_ring
                     else:
-                        tr_opens = _count_trade_opens(strat_key, min_ts_ms=cutoff_ms)
+                        tr_opens = history.count_opens(cutoff_ms) if history is not None else None
                         if tr_opens is not None:
                             win_pass_ev = tr_opens
 
@@ -847,7 +832,7 @@ def build_gates_diagnostics_payload(
                 rej_for_rate = rej_lifetime
                 rate_scope = "itd"
             else:
-                tr_opens_itd = _count_trade_opens(strat_key, min_ts_ms=0)
+                tr_opens_itd = history.count_opens(0) if history is not None else None
                 if tr_opens_itd is not None:
                     passed_i = max(0, int(tr_opens_itd))
                     rej_for_rate = rej_lifetime
