@@ -304,6 +304,11 @@ def test_b_a3_cex_venue_cap_rebalance_uses_taker_fee_updates_cost_and_timeline(t
     assert tr["round_trip_cost_usd"] == pytest.approx(10.0 + expected_exit_cost, abs=1e-2)
     assert tr["funding_pnl_usd"] is not None
     assert tr["basis_pnl_usd"] is not None
+    assert tr["final_net_pnl_usd"] == pytest.approx(
+        tr["funding_pnl_usd"] + tr["basis_pnl_usd"] - tr["round_trip_cost_usd"], abs=2e-4
+    )
+    assert tr["execution_tif"] == "Ioc"
+    assert tr["post_only_safe"] is False
     assert tr["mae_bps"] == pytest.approx(-5.0)
     assert tr["mfe_bps"] == pytest.approx(20.0)
 
