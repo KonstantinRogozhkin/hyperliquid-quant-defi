@@ -49,7 +49,7 @@ def _compute_realized_portfolio_ann_vol_pct(
     for rec in df.to_dict(orient="records"):
         if has_ng:
             ng_v = rec.get("nav_guard_triggered")
-            if pd.notna(ng_v) and bool(ng_v):
+            if ng_v is not None and bool(pd.notna(ng_v)) and bool(ng_v):
                 continue
         t_ms = as_int(rec.get("tick_ms"), 0)
         eq_v = as_float(rec.get("equity_usd"), 0.0)

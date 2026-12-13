@@ -37,9 +37,14 @@ import threading
 import time
 from typing import Any, TypeVar
 
-__all__ = ["read_json_safe", "write_json_atomic"]
+__all__ = ["dict_or_empty", "read_json_safe", "write_json_atomic"]
 
 _T = TypeVar("_T")
+
+
+def dict_or_empty(value: object) -> dict[str, Any]:
+    """Read a nested, optional JSON object without copying its contents."""
+    return value if isinstance(value, dict) else {}
 
 
 def read_json_safe(path: str | os.PathLike[str], default: _T = None) -> dict[str, Any] | _T:  # type: ignore[assignment]

@@ -96,42 +96,103 @@ CTA_ALT_COINS: frozenset[str] = frozenset({"DOGE", "LINK", "AAVE", "SUI", "AVAX"
 class CrisisCtaRegimeConfigLike(Protocol):
     """Structural config protocol for :func:`is_cta_regime_active`."""
 
-    enable_cta_regime_gate: bool
-    cta_regime_min_btc_dvol: float
-    cta_regime_ema_days: int
+    @property
+    def enable_cta_regime_gate(self) -> bool: ...
+
+    @property
+    def cta_regime_min_btc_dvol(self) -> float: ...
+
+    @property
+    def cta_regime_ema_days(self) -> int: ...
+
 
 
 class CrisisCtaConfigLike(Protocol):
     """Structural config protocol satisfied by both :class:`CrisisCtaConfig` and ``AutopilotConfig``."""
 
-    cta_target_ann_vol: float
-    cta_max_leverage: float
-    cta_max_asset_weight: float
-    cta_weight_deadband: float
-    cta_min_open_weight: float
-    enable_cta_squeeze_guard: bool
-    cta_squeeze_z_threshold: float
-    cta_squeeze_funding_apr_threshold: float
-    cta_squeeze_short_haircut: float
-    cta_oversold_30d_ret_threshold: float
-    cta_oversold_short_scale: float
-    cta_rebound_vol_mult: float
-    cta_short_min_ann_vol: float
-    cta_short_confirm_z: float
-    cta_short_trailing_stop_pct: float
-    cta_tsmom_horizons: tuple[int, ...]
-    cta_hip3_tsmom_horizons: tuple[int, ...]
-    cta_hip3_macro_bucket_share: float
-    cta_bucket_split_mode: str
-    enable_cta_funding_carry_tilt: bool
-    cta_carry_tilt_mode: str
-    enable_cta_cov_vol_target: bool
-    enable_cta_donchian_blend: bool
-    cta_donchian_entry_days: int
-    cta_donchian_exit_days: int
-    cta_chandelier_atr_mult: float
-    cta_low_vol_short_exempt_coins: tuple[str, ...]
-    cta_disable_alt_longs: bool
+    @property
+    def cta_target_ann_vol(self) -> float: ...
+
+    @property
+    def cta_max_leverage(self) -> float: ...
+
+    @property
+    def cta_max_asset_weight(self) -> float: ...
+
+    @property
+    def cta_weight_deadband(self) -> float: ...
+
+    @property
+    def cta_min_open_weight(self) -> float: ...
+
+    @property
+    def enable_cta_squeeze_guard(self) -> bool: ...
+
+    @property
+    def cta_squeeze_z_threshold(self) -> float: ...
+
+    @property
+    def cta_squeeze_funding_apr_threshold(self) -> float: ...
+
+    @property
+    def cta_squeeze_short_haircut(self) -> float: ...
+
+    @property
+    def cta_oversold_30d_ret_threshold(self) -> float: ...
+
+    @property
+    def cta_oversold_short_scale(self) -> float: ...
+
+    @property
+    def cta_rebound_vol_mult(self) -> float: ...
+
+    @property
+    def cta_short_min_ann_vol(self) -> float: ...
+
+    @property
+    def cta_short_confirm_z(self) -> float: ...
+
+    @property
+    def cta_short_trailing_stop_pct(self) -> float: ...
+
+    @property
+    def cta_tsmom_horizons(self) -> tuple[int, ...]: ...
+
+    @property
+    def cta_hip3_tsmom_horizons(self) -> tuple[int, ...]: ...
+
+    @property
+    def cta_hip3_macro_bucket_share(self) -> float: ...
+
+    @property
+    def cta_bucket_split_mode(self) -> str: ...
+
+    @property
+    def enable_cta_funding_carry_tilt(self) -> bool: ...
+
+    @property
+    def cta_carry_tilt_mode(self) -> str: ...
+
+    @property
+    def enable_cta_cov_vol_target(self) -> bool: ...
+
+    @property
+    def enable_cta_donchian_blend(self) -> bool: ...
+
+    @property
+    def cta_donchian_entry_days(self) -> int: ...
+
+    @property
+    def cta_donchian_exit_days(self) -> int: ...
+
+    @property
+    def cta_chandelier_atr_mult(self) -> float: ...
+
+    @property
+    def cta_low_vol_short_exempt_coins(self) -> tuple[str, ...]: ...
+
+    @property
+    def cta_disable_alt_longs(self) -> bool: ...
 
 
 @dataclass(frozen=True, slots=True)

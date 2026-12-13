@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 
+from hl_quant.common.io import dict_or_empty
 from hl_quant.autopilot.cta_tick import CtaValuation
 from hl_quant.autopilot.fund_valuation import MarkedPortfolio
 from hl_quant.autopilot.overlay_settlement import GrossSettlement
@@ -80,7 +81,7 @@ def _settle_cta(
         elif final_cta_usd <= 0.0:
             live_cta_gross_lev = 0.0
             live_cta_net_exp = 0.0
-        prev_leg_opened = cta_state.get("leg_opened_ms") if isinstance(cta_state.get("leg_opened_ms"), dict) else {}
+        prev_leg_opened = dict_or_empty(cta_state.get("leg_opened_ms"))
         new_leg_opened: dict[str, int] = {}
         for coin, new_w in new_cta_weights.items():
             if abs(new_w) < 1e-4:

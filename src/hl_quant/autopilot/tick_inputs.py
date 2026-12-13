@@ -11,6 +11,7 @@ from typing import Any
 import httpx
 import pandas as pd
 
+from hl_quant.autopilot.tick_history import _numeric_column
 from hl_quant.alpha.cta.crisis_cta import CTA_UNIVERSE
 from hl_quant.autopilot.config import (
     HOURS_PER_YEAR,
@@ -28,7 +29,7 @@ from hl_quant.autopilot.risk_budget import (
     marked_xs_book,
 )
 from hl_quant.autopilot.sleeve_metrics import collect_desk_sleeve_metrics
-from hl_quant.common.io import read_json_safe, write_json_atomic
+from hl_quant.common.io import dict_or_empty, read_json_safe, write_json_atomic
 from hl_quant.common.num import as_float, as_int
 from hl_quant.domain.strategy_registry import STRATEGY_REGISTRY, strategy_ids_by_engine
 from hl_quant.log_safety import safe_exc_summary
@@ -84,7 +85,7 @@ def _backfill_tick_history(
                 if as_int(state.get("last_rebalance_ms"), 0) <= 0:
                     _ts_col = next((c for c in ("tick_ms", "ts_ms") if c in _rdf.columns), None)
                     if _ts_col is not None:
-                        _max_reb_ts = as_int(pd.to_numeric(_rdf[_ts_col], errors="coerce").dropna().max(), 0)
+                        _max_reb_ts = as_int(_numeric_column(_rdf, _ts_col).dropna().max(), 0)
                         if _max_reb_ts > 0:
                             state["last_rebalance_ms"] = _max_reb_ts
                             state["last_rebalance_ts_ms"] = _max_reb_ts
@@ -150,7 +151,7 @@ def _backfill_tick_history(
                 )
             )
             _rebal_sum_bf = (
-                float(_reb_df[_reb_cost_col].fillna(0.0).abs().sum())
+                float(_numeric_column(_reb_df, _reb_cost_col).fillna(0.0).abs().sum())
                 if (_reb_df is not None and _reb_cost_col is not None)
                 else 0.0
             )
@@ -366,11 +367,7 @@ def _load_tick_market(
             if dated_bars:
                 bench_path = data_root / "hl_benchmarks" / "daily_closes.json"
                 existing_bench_doc = read_json_safe(bench_path) or {}
-                existing_benchmarks = (
-                    existing_bench_doc.get("benchmarks")
-                    if isinstance(existing_bench_doc.get("benchmarks"), dict)
-                    else {}
-                )
+                existing_benchmarks = dict_or_empty(existing_bench_doc.get("benchmarks"))
                 merged_benchmarks = {**existing_benchmarks, **dated_bars}
                 write_json_atomic(
                     bench_path,

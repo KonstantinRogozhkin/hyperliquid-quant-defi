@@ -9,6 +9,8 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 V2_CORE = {
+    "src/hl_quant/alpha/cta",
+    "src/hl_quant/autopilot",
     "src/hl_quant/common",
     "src/hl_quant/domain",
     "src/hl_quant/portfolio",
@@ -20,6 +22,7 @@ V2_CORE = {
 def test_pyright_config_covers_v2_core_packages() -> None:
     cfg = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["tool"]["pyright"]
     assert V2_CORE <= set(cfg["include"])
+    assert "src/hl_quant/hl_autopilot.py" in cfg["include"]
     assert cfg["typeCheckingMode"] in {"basic", "standard", "strict"}
     for pkg in V2_CORE:
         assert (ROOT / pkg).is_dir(), pkg

@@ -12,8 +12,9 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from hl_quant.autopilot.tick_history import _accepted_ticks, _numeric_column, _ordered_ticks
 from hl_quant.log_safety import safe_exc_summary
-from hl_quant.common.io import read_json_safe
+from hl_quant.common.io import dict_or_empty, read_json_safe
 from hl_quant.common.num import as_float, as_int
 from hl_quant.autopilot.config import logger
 from hl_quant.autopilot.sleeve_quality import _read_sleeve_epoch_start_equity_usd, _slice_current_config_epoch
@@ -91,27 +92,18 @@ def _read_sleeve_tick_returns_with_dt(
         df = pd.read_parquet(ticks_path)
         if df.empty or eq_col not in df.columns:
             return [], []
-        work = df.copy()
-        ts_col_dd = next((c for c in ("ts_ms", "tick_ms", "timestamp_ms") if c in work.columns), None)
-        if ts_col_dd is not None:
-            ts_num_dd = pd.to_numeric(work[ts_col_dd], errors="coerce")
-            if ts_num_dd.notna().any():
-                work = work.loc[ts_num_dd.notna()].copy()
-                work["_dd_ts"] = ts_num_dd.loc[ts_num_dd.notna()].astype("int64")
-                work = work.sort_values("_dd_ts").drop_duplicates(subset=["_dd_ts"], keep="last")
+        work = _ordered_ticks(df).copy()
         if slice_epoch:
             work = _slice_current_config_epoch(work, ticks_path.parent, min_epoch_ticks=4)
-        if "nav_guard_triggered" in work.columns:
-            clamped = work["nav_guard_triggered"].fillna(False).astype(bool)
-            work = work[~clamped]
+        work = _accepted_ticks(work)
         ts_col = next((c for c in ("tick_ms", "ts_ms", "tick_hour_ms") if c in work.columns), None)
         if ts_col is not None:
-            work["_ts"] = pd.to_numeric(work[ts_col], errors="coerce")
+            work["_ts"] = _numeric_column(work, ts_col)
             work = work.dropna(subset=["_ts"]).sort_values("_ts", kind="stable")
             work = work.drop_duplicates(subset=["_ts"], keep="last")
-        work["_eq"] = pd.to_numeric(work[eq_col], errors="coerce")
+        work["_eq"] = _numeric_column(work, eq_col)
         work = work.dropna(subset=["_eq"])
-        work = work[work["_eq"] > 0]
+        work = work.loc[work["_eq"] > 0]
         if len(work) < 2:
             return [], []
         eq = work["_eq"].to_numpy(dtype=float)
@@ -137,21 +129,14 @@ def _read_sleeve_trailing_dd_pct(ticks_path: Path) -> float:
         eq_col = next((c for c in ("net_equity_usd", "equity_usd", "gross_equity_usd") if c in df.columns), None)
         if eq_col is None:
             return 0.0
-        work = df.copy()
-        ts_col_dd = next((c for c in ("ts_ms", "tick_ms", "timestamp_ms") if c in work.columns), None)
-        if ts_col_dd is not None:
-            ts_num_dd = pd.to_numeric(work[ts_col_dd], errors="coerce")
-            if ts_num_dd.notna().any():
-                work = work.loc[ts_num_dd.notna()].copy()
-                work["_dd_ts"] = ts_num_dd.loc[ts_num_dd.notna()].astype("int64")
-                work = work.sort_values("_dd_ts").drop_duplicates(subset=["_dd_ts"], keep="last")
+        work = _ordered_ticks(df).copy()
         work_full = work
         work = _slice_current_config_epoch(work_full, ticks_path.parent, min_epoch_ticks=4)
 
         def _clean_eq_series(frame: pd.DataFrame) -> pd.Series:
-            sub = frame[~frame["nav_guard_triggered"].fillna(False).astype(bool)] if "nav_guard_triggered" in frame.columns else frame
-            s_eq = pd.to_numeric(sub[eq_col], errors="coerce").dropna()
-            return s_eq[s_eq > 0]
+            sub = _accepted_ticks(frame)
+            s_eq = _numeric_column(sub, eq_col).dropna()
+            return s_eq.loc[s_eq > 0]
 
         eq = _clean_eq_series(work)
         if len(eq) < 4 and len(work) < len(work_full):
@@ -182,21 +167,13 @@ def _read_sleeve_daily_returns_and_days(
         ts_col = next((c for c in ("tick_ms", "ts_ms", "tick_hour_ms") if c in df.columns), None)
         if eff_eq_col is None or ts_col is None:
             return {}, 0, 0.0
-        work = df.copy()
-        ts_col_dd = next((c for c in ("ts_ms", "tick_ms", "timestamp_ms") if c in work.columns), None)
-        if ts_col_dd is not None:
-            ts_num_dd = pd.to_numeric(work[ts_col_dd], errors="coerce")
-            if ts_num_dd.notna().any():
-                work = work.loc[ts_num_dd.notna()].copy()
-                work["_dd_ts"] = ts_num_dd.loc[ts_num_dd.notna()].astype("int64")
-                work = work.sort_values("_dd_ts").drop_duplicates(subset=["_dd_ts"], keep="last")
+        work = _ordered_ticks(df).copy()
         work = _slice_current_config_epoch(work, ticks_path.parent, min_epoch_ticks=4)
-        if "nav_guard_triggered" in work.columns:
-            work = work[~work["nav_guard_triggered"].fillna(False).astype(bool)]
-        work["_ts"] = pd.to_numeric(work[ts_col], errors="coerce")
-        work["_eq"] = pd.to_numeric(work[eff_eq_col], errors="coerce")
+        work = _accepted_ticks(work)
+        work["_ts"] = _numeric_column(work, ts_col)
+        work["_eq"] = _numeric_column(work, eff_eq_col)
         work = work.dropna(subset=["_ts", "_eq"])
-        work = work[work["_eq"] > 0].sort_values("_ts", kind="stable")
+        work = work.loc[work["_eq"] > 0].sort_values("_ts", kind="stable")
         if work.empty:
             return {}, 0, 0.0
         work = work.drop_duplicates(subset=["_ts"], keep="last")
@@ -297,8 +274,8 @@ def collect_desk_sleeve_metrics(
     sp_st = read_json_safe(data_root / "hl_spot_perp_paper" / "state.json")
     sp_rets, sp_rets_dt = _read_sleeve_tick_returns_with_dt(data_root / "hl_spot_perp_paper" / "ticks.parquet")
     if sp_st:
-        rt = sp_st.get("risk_telemetry") if isinstance(sp_st.get("risk_telemetry"), dict) else {}
-        sp_pos = sp_st.get("positions") if isinstance(sp_st.get("positions"), dict) else {}
+        rt = dict_or_empty(sp_st.get("risk_telemetry"))
+        sp_pos = dict_or_empty(sp_st.get("positions"))
         sp_eq = max(as_float(sp_st.get("equity_usd"), 100_000.0), 1.0)
         sp_swept = _swept_usd(sp_st)
         sp_free = max(0.0, as_float(sp_st.get("free_cash_usd"), sp_eq if (not sp_pos and sp_swept <= 0.0) else 0.0))
@@ -342,7 +319,7 @@ def collect_desk_sleeve_metrics(
     cd_st = read_json_safe(data_root / "hl_cross_dex_paper" / "state.json")
     cd_rets, cd_rets_dt = _read_sleeve_tick_returns_with_dt(data_root / "hl_cross_dex_paper" / "ticks.parquet")
     if cd_st:
-        cd_pos = cd_st.get("positions") if isinstance(cd_st.get("positions"), dict) else {}
+        cd_pos = dict_or_empty(cd_st.get("positions"))
         cd_eq = max(as_float(cd_st.get("equity_usd"), 50_000.0), 1.0)
         cd_gross = sum(
             (
@@ -407,8 +384,8 @@ def collect_desk_sleeve_metrics(
     cxd_st = read_json_safe(data_root / "hl_cex_dex_paper" / "state.json")
     cxd_rets, cxd_rets_dt = _read_sleeve_tick_returns_with_dt(data_root / "hl_cex_dex_paper" / "ticks.parquet")
     if cxd_st:
-        cxd_rt = cxd_st.get("risk_telemetry") if isinstance(cxd_st.get("risk_telemetry"), dict) else {}
-        cxd_pos = cxd_st.get("positions") if isinstance(cxd_st.get("positions"), dict) else {}
+        cxd_rt = dict_or_empty(cxd_st.get("risk_telemetry"))
+        cxd_pos = dict_or_empty(cxd_st.get("positions"))
         cxd_eq = max(as_float(cxd_st.get("equity_usd"), 100_000.0), 1.0)
         cxd_swept = _swept_usd(cxd_st)
         cxd_free = max(0.0, as_float(cxd_st.get("free_cash_usd"), cxd_eq if (not cxd_pos and cxd_swept <= 0.0) else 0.0))
@@ -457,8 +434,8 @@ def collect_desk_sleeve_metrics(
     sa_st = read_json_safe(data_root / "hl_stat_arb_paper" / "state.json")
     sa_rets, sa_rets_dt = _read_sleeve_tick_returns_with_dt(data_root / "hl_stat_arb_paper" / "ticks.parquet")
     if sa_st:
-        sa_rt = sa_st.get("risk_telemetry") if isinstance(sa_st.get("risk_telemetry"), dict) else {}
-        sa_pos = sa_st.get("positions") if isinstance(sa_st.get("positions"), dict) else {}
+        sa_rt = dict_or_empty(sa_st.get("risk_telemetry"))
+        sa_pos = dict_or_empty(sa_st.get("positions"))
         sa_eq = max(as_float(sa_st.get("equity_usd"), 100_000.0), 1.0)
         sa_swept = _swept_usd(sa_st)
         sa_free = max(0.0, as_float(sa_st.get("free_cash_usd"), sa_eq if (not sa_pos and sa_swept <= 0.0) else 0.0))
@@ -485,7 +462,7 @@ def collect_desk_sleeve_metrics(
     h3_st = read_json_safe(data_root / "hl_hip3_paper" / "state.json")
     h3_rets, h3_rets_dt = _read_sleeve_tick_returns_with_dt(data_root / "hl_hip3_paper" / "ticks.parquet")
     if h3_st:
-        h3_pos = h3_st.get("positions") if isinstance(h3_st.get("positions"), dict) else {}
+        h3_pos = dict_or_empty(h3_st.get("positions"))
         h3_eq = max(as_float(h3_st.get("equity_usd"), 50_000.0), 1.0)
         h3_gross = sum(
             (
@@ -543,7 +520,7 @@ def collect_desk_sleeve_metrics(
     mm_st = read_json_safe(data_root / "hl_metamodel" / "state.json")
     mm_rets, mm_rets_dt = _read_sleeve_tick_returns_with_dt(data_root / "hl_metamodel" / "ticks.parquet")
     if mm_st:
-        mm_pos = mm_st.get("positions") if isinstance(mm_st.get("positions"), dict) else {}
+        mm_pos = dict_or_empty(mm_st.get("positions"))
         mm_lev = sum(_metamodel_position_gross(p) for p in mm_pos.values() if isinstance(p, dict))
         out["metamodel_paper"] = {
             "active": True,
@@ -629,7 +606,7 @@ def collect_desk_sleeve_metrics(
     boros_st = read_json_safe(data_root / "hl_boros_paper" / "state.json")
     boros_rets, boros_rets_dt = _read_sleeve_tick_returns_with_dt(data_root / "hl_boros_paper" / "ticks.parquet")
     if boros_st:
-        b_pos = boros_st.get("positions") if isinstance(boros_st.get("positions"), dict) else {}
+        b_pos = dict_or_empty(boros_st.get("positions"))
         b_eq = max(as_float(boros_st.get("equity_usd"), 100_000.0), 1.0)
         b_collat = as_float(boros_st.get("collateral_used_usd"), 0.0)
         b_dep = round(min(1.0, max(0.0, b_collat / b_eq)), 6) if "collateral_used_usd" in boros_st else (1.0 if b_pos else 0.0)
@@ -687,8 +664,8 @@ def collect_desk_sleeve_metrics(
     ma_st = read_json_safe(data_root / "hl_micro_alpha_paper" / "state.json")
     ma_rets, ma_rets_dt = _read_sleeve_tick_returns_with_dt(data_root / "hl_micro_alpha_paper" / "ticks.parquet")
     if ma_st:
-        ma_pos = ma_st.get("positions") if isinstance(ma_st.get("positions"), dict) else {}
-        ma_spos = ma_st.get("settlement_positions") if isinstance(ma_st.get("settlement_positions"), dict) else {}
+        ma_pos = dict_or_empty(ma_st.get("positions"))
+        ma_spos = dict_or_empty(ma_st.get("settlement_positions"))
         ma_eq = max(as_float(ma_st.get("equity_usd"), 100_000.0), 1.0)
         ma_ntl = as_float(ma_st.get("gross_notional_usd"), 0.0)
         if ma_ntl <= 0.0 and (ma_pos or ma_spos):
@@ -751,7 +728,7 @@ def collect_desk_sleeve_metrics(
         ("promoted_alpha_pool_paper", pap_st, pap_rets, pap_rets_dt, "HyperCore Promoted Neutral Alpha Pool"),
     ):
         if s_doc:
-            xs_pos = s_doc.get("positions") if isinstance(s_doc.get("positions"), dict) else {}
+            xs_pos = dict_or_empty(s_doc.get("positions"))
             xs_eq = max(as_float(s_doc.get("equity_usd"), 50_000.0), 1.0)
             xs_locked = as_float(s_doc.get("margin_locked_usd"), 0.0)
             xs_ntl = as_float(s_doc.get("gross_notional_usd"), 0.0)
@@ -854,7 +831,7 @@ def collect_desk_sleeve_metrics(
             val = as_float(evm_snap.get(key))
             if val > 0.0:
                 tier0_candidates.append(min(25.0, val))
-        evm_inputs = evm_snap.get("inputs") if isinstance(evm_snap.get("inputs"), dict) else evm_snap
+        evm_inputs = evm_snap["inputs"] if isinstance(evm_snap.get("inputs"), dict) else evm_snap
         for apy_key, tvl_key in (
             ("morpho_feusd_apy_pct", "morpho_feusd_tvl_usd"),
             ("hyperlend_usdc_apy_pct", "hyperlend_usdc_tvl_usd"),
@@ -1050,7 +1027,7 @@ def collect_desk_sleeve_metrics(
                 _cts_col = next((c for c in ("ts_ms", "tick_ms", "timestamp_ms") if c in _cdf.columns), None)
                 if _cts_col is not None and "tick_costs_usd" in _cdf.columns and len(_cdf) >= 6:
                     _cord = _cdf.copy()
-                    _cord["_cts"] = pd.to_numeric(_cord[_cts_col], errors="coerce")
+                    _cord["_cts"] = _numeric_column(_cord, _cts_col)
                     _cord = _cord.dropna(subset=["_cts"]).sort_values("_cts").drop_duplicates(subset=["_cts"], keep="last")
                     if len(_cord) >= 6:
                         _t0_ms = float(_cord["_cts"].iloc[0])
@@ -1058,9 +1035,9 @@ def collect_desk_sleeve_metrics(
                         _el_d = (_t1_ms - _t0_ms) / 86_400_000.0
                         if _el_d >= 2.0:
                             _post_costs = float(
-                                pd.to_numeric(_cord["tick_costs_usd"].iloc[1:], errors="coerce").fillna(0.0).abs().sum()
+                                _numeric_column(_cord, "tick_costs_usd").iloc[1:].fillna(0.0).abs().sum()
                             )
-                            _pos_map = s_doc.get("positions") if isinstance(s_doc.get("positions"), dict) else {}
+                            _pos_map = dict_or_empty(s_doc.get("positions"))
                             _open_post_t0 = 0.0
                             for _pv in _pos_map.values():
                                 if isinstance(_pv, dict) and as_float(_pv.get("opened_ms"), 0.0) > _t0_ms:

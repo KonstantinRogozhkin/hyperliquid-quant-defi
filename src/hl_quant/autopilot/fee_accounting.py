@@ -8,6 +8,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from hl_quant.autopilot.tick_history import _numeric_column
 from hl_quant.autopilot.allocation_limits import ConstrainedWeights
 from hl_quant.autopilot.config import (
     HOURS_PER_YEAR,
@@ -268,7 +269,7 @@ def _reconcile_costs(
         try:
             _rdf = pd.read_parquet(ctx.rebal_path)
             if not _rdf.empty and "cost_usd" in _rdf.columns:
-                hist_rebal_sum = float(_rdf["cost_usd"].fillna(0.0).abs().sum())
+                hist_rebal_sum = float(_numeric_column(_rdf, "cost_usd").fillna(0.0).abs().sum())
         except Exception:
             hist_rebal_sum = 0.0
     tick_overlay_rebal_cost = 0.0 if book.nav_guard_triggered else gross.overlay_rebal_cost_usd
@@ -316,9 +317,9 @@ def _reconcile_costs(
                 _reb_mask = _sub_ts["rebalanced"].fillna(False).astype(bool)
                 _non_reb = _sub_ts[~_reb_mask]
                 if not _non_reb.empty:
-                    _nr_reb = pd.to_numeric(_non_reb["rebalance_cost_usd"], errors="coerce").fillna(0.0).abs()
+                    _nr_reb = _numeric_column(_non_reb, "rebalance_cost_usd").fillna(0.0).abs()
                     _nr_ov = (
-                        pd.to_numeric(_non_reb["overlay_rebal_cost_usd"], errors="coerce").fillna(0.0).abs()
+                        _numeric_column(_non_reb, "overlay_rebal_cost_usd").fillna(0.0).abs()
                         if "overlay_rebal_cost_usd" in _non_reb.columns
                         else 0.0
                     )

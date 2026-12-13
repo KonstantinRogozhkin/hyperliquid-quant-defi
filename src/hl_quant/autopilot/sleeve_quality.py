@@ -14,6 +14,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from hl_quant.autopilot.tick_history import _numeric_column, _ordered_ticks
 from hl_quant.log_safety import safe_exc_summary
 from hl_quant.portfolio.bayes_cusum import (
     CusumDecayState as CusumDecayState,
@@ -313,25 +314,18 @@ def _epoch_start_equity_from_ticks(df: pd.DataFrame, path: Path) -> float | None
     """Resolve the same configuration baseline from a snapshot already read by the pool."""
     if df is None or df.empty or "config_hash" not in df.columns:
         return None
-    work = df
-    ts_col = next((c for c in ("ts_ms", "tick_ms", "timestamp_ms") if c in work.columns), None)
-    if ts_col is not None:
-        try:
-            ts_series = pd.to_numeric(work[ts_col], errors="coerce")
-            valid_ts = ts_series.notna()
-            if valid_ts.any():
-                work = work.loc[valid_ts].copy()
-                work["_ep_ts"] = ts_series.loc[valid_ts].astype("int64")
-                work = work.sort_values("_ep_ts").drop_duplicates(subset=["_ep_ts"], keep="last")
-        except (KeyError, TypeError, ValueError, OverflowError) as exc:
-            logger.warning("autopilot_epoch_ts_normalize_failed path=%s: %s", path, safe_exc_summary(exc))
+    try:
+        work = _ordered_ticks(df)
+    except (KeyError, TypeError, ValueError, OverflowError) as exc:
+        work = df
+        logger.warning("autopilot_epoch_ts_normalize_failed path=%s: %s", path, safe_exc_summary(exc))
     sliced = _slice_current_config_epoch(work, path.parent, min_epoch_ticks=4)
     if sliced is None or sliced.empty or len(sliced) >= len(work):
         return None
     for cand in ("equity_usd", "net_equity_usd"):
         if cand not in sliced.columns:
             continue
-        series = pd.to_numeric(sliced[cand], errors="coerce").dropna().to_numpy(dtype=np.float64)
+        series = _numeric_column(sliced, cand).dropna().to_numpy(dtype=np.float64)
         series = series[np.isfinite(series) & (series > 0.0)]
         if series.size >= 1:
             return float(series[0])

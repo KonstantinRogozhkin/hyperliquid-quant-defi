@@ -6,6 +6,7 @@ import math
 from dataclasses import dataclass
 from typing import Any
 
+from hl_quant.common.io import dict_or_empty
 from hl_quant.autopilot.allocation_targets import ModelTargets
 from hl_quant.autopilot.config import (
     HOURS_PER_YEAR,
@@ -136,7 +137,7 @@ def _mark_portfolio(
             continue
         prior_dep = last_sleeve_deployed_fracs.get(s_k, 0.0)
         prior_sleeves_for_collat[s_k] = {**s_info, "deployed_frac": prior_dep}
-    prev_rt_net = state.get("risk_telemetry") if isinstance(state.get("risk_telemetry"), dict) else {}
+    prev_rt_net = dict_or_empty(state.get("risk_telemetry"))
     prev_freed_margin_causal = (
         max(0.0, as_float(prev_rt_net.get("standing_freed_margin_usd"), 0.0))
         if cfg.enable_standing_margin_netting_recycle

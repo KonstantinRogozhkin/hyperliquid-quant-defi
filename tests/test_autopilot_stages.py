@@ -152,3 +152,36 @@ def test_dvol_fallback_prefers_valid_local_levels_and_handles_unavailability(tmp
         write_json_atomic(tmp_path / "hl_mm_paper_queue/summary.json", {"btc_dvol": 70})
         assert _resolve_tick_dvol(tmp_path, client=client, now_ms=3000) == 70
         assert len(calls) == 1
+
+
+def test_history_orders_and_deduplicates_before_excluding_clamps():
+    import pandas as pd
+
+    from hl_quant.autopilot.tick_history import _accepted_ticks, _numeric_column, _ordered_ticks
+
+    frame = pd.DataFrame(
+        {
+            "ts_ms": ["3000", "1000", "invalid", "2000", "2000", "3000"],
+            "equity_usd": [130, "100", 9999, 120, 115, "135"],
+            "nav_guard_triggered": [False, None, False, False, True, False],
+        },
+        index=[9, 9, 1, 2, 5, 8],
+    )
+    before = frame.copy(deep=True)
+    history = _ordered_ticks(frame)
+    assert history["ts_ms"].tolist() == ["1000", "2000", "3000"]
+    accepted = _accepted_ticks(history)
+    assert _numeric_column(accepted, "equity_usd").tolist() == [100, 135]
+    pd.testing.assert_frame_equal(before, frame)
+
+
+def test_undated_legacy_history_keeps_order_and_invalid_cells():
+    import pandas as pd
+
+    from hl_quant.autopilot.tick_history import _accepted_ticks, _numeric_column, _ordered_ticks
+
+    frame = pd.DataFrame({"equity_usd": [110, "bad", 105]}, index=[4, 1, 2])
+    series = _numeric_column(_accepted_ticks(_ordered_ticks(frame)), "equity_usd")
+    assert series.index.tolist() == [4, 1, 2]
+    assert pd.isna(series.loc[1])
+    assert series.dropna().tolist() == [110, 105]

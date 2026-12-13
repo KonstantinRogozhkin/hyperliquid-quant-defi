@@ -70,16 +70,16 @@ def opening_budget(directory: Path, now_ms: int, previous_net: float) -> dict[st
         rows = pd.read_parquet(ticks, columns=["tick_ms", "net_equity_usd"])
     except (OSError, ValueError, KeyError):
         return {}
-    rows = rows[(rows.tick_ms < now_ms) & (rows.net_equity_usd > 0)].sort_values("tick_ms")
+    rows = rows.loc[(rows["tick_ms"] < now_ms) & (rows["net_equity_usd"] > 0)].sort_values("tick_ms")
     start = (now_ms // DAY_MS) * DAY_MS
-    before = rows[rows.tick_ms < start]
-    today = rows[rows.tick_ms >= start]
+    before = rows.loc[rows["tick_ms"] < start]
+    today = rows.loc[rows["tick_ms"] >= start]
     if today.empty:
         return {}
     base = as_float(before.net_equity_usd.iloc[-1] if not before.empty else today.net_equity_usd.iloc[0], previous_net)
     budget: dict[str, Any] = {}
-    for row in today.itertuples():
-        budget = loss_budget(budget, now_ms=int(row.tick_ms), prev_net=base, marked_net=float(row.net_equity_usd))
+    for tick_ms, net in today[["tick_ms", "net_equity_usd"]].itertuples(index=False, name=None):
+        budget = loss_budget(budget, now_ms=int(tick_ms), prev_net=base, marked_net=float(net))
     return budget
 
 

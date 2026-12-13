@@ -11,6 +11,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from hl_quant.autopilot.tick_history import _numeric_column, _ordered_ticks
 from hl_quant.log_safety import safe_exc_summary
 from hl_quant.common.num import as_float
 from hl_quant.autopilot.config import HOURS_PER_YEAR, logger
@@ -34,18 +35,11 @@ def extract_ticks_parquet_z_returns(
     if df is None or df.empty:
         return []
 
-    work = df
-    ts_col = next((c for c in ("ts_ms", "tick_ms", "timestamp_ms") if c in work.columns), None)
-    if ts_col is not None:
-        try:
-            ts_series = pd.to_numeric(work[ts_col], errors="coerce")
-            valid_ts = ts_series.notna()
-            if valid_ts.any():
-                work = work.loc[valid_ts].copy()
-                work["_cusum_ts"] = ts_series.loc[valid_ts].astype("int64")
-                work = work.sort_values("_cusum_ts").drop_duplicates(subset=["_cusum_ts"], keep="last")
-        except (KeyError, TypeError, ValueError, OverflowError) as exc:
-            logger.warning("autopilot_cusum_ts_normalize_failed path=%s: %s", path, safe_exc_summary(exc))
+    try:
+        work = _ordered_ticks(df)
+    except (KeyError, TypeError, ValueError, OverflowError) as exc:
+        work = df
+        logger.warning("autopilot_cusum_ts_normalize_failed path=%s: %s", path, safe_exc_summary(exc))
     work_full = work
     work = _slice_current_config_epoch(work_full, path.parent, min_epoch_ticks=4)
 
@@ -53,7 +47,7 @@ def extract_ticks_parquet_z_returns(
         for cand in ("share_price_net", "net_share_price", "share_price", "equity_usd", "net_equity_usd"):
             if cand not in frame.columns:
                 continue
-            series = pd.to_numeric(frame[cand], errors="coerce").dropna().to_numpy(dtype=np.float64)
+            series = _numeric_column(frame, cand).dropna().to_numpy(dtype=np.float64)
             series = series[np.isfinite(series) & (series > 0.0)]
             if series.size >= 2:
                 return cand, series

@@ -7,6 +7,7 @@ from dataclasses import dataclass
 
 import pandas as pd
 
+from hl_quant.common.io import dict_or_empty
 from hl_quant.autopilot.allocation_limits import AllocationSnapshot
 from hl_quant.autopilot.rebalance_costs import RebalanceCosts, RotationQuote
 from hl_quant.autopilot.rebalance_plan import PlannedTransfers, RebalanceBands
@@ -72,7 +73,7 @@ def _decide_rebalance(
             and eff_fp_payback_d <= 1.0
             and (7.0 * eff_fp_uplift_d) >= (5.0 * quote.est_rebal_cost_usd)
         )
-        prev_deltas = state.get("last_rebalance_deltas") if isinstance(state.get("last_rebalance_deltas"), dict) else {}
+        prev_deltas = dict_or_empty(state.get("last_rebalance_deltas"))
         if not prev_deltas and hours_since_last_rebal is not None and hours_since_last_rebal < 12.0:
             rebal_pq_fp = ctx.rebal_path
             if rebal_pq_fp.is_file():
@@ -117,9 +118,7 @@ def _decide_rebalance(
             eff_rebal_cooldown_ok = True
 
     # Universal <6h anti-ping-pong reversal guard: never reverse a prior rebalance delta within 6h on weight_drift
-    _prev_deltas_guard = (
-        state.get("last_rebalance_deltas") if isinstance(state.get("last_rebalance_deltas"), dict) else {}
-    )
+    _prev_deltas_guard = dict_or_empty(state.get("last_rebalance_deltas"))
     if (
         not _prev_deltas_guard
         and not is_initial

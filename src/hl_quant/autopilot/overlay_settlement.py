@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
+from hl_quant.common.io import dict_or_empty
 from hl_quant.autopilot.allocation_limits import AllocationSnapshot
 from hl_quant.autopilot.portable_alpha import (
     _compute_realized_portfolio_ann_vol_pct,
@@ -198,7 +199,7 @@ def _settle_overlay(
             for k_ov, d_ov in ov_deltas.items():
                 if abs(d_ov) <= 1e-2:
                     continue
-                s_info_ov = sleeves.get(k_ov) if isinstance(sleeves.get(k_ov), dict) else {}
+                s_info_ov = dict_or_empty(sleeves.get(k_ov))
                 dep_ov = max(0.0, min(1.0, as_float(s_info_ov.get("deployed_frac"), 0.0)))
                 lev_ov = max(dep_ov, as_float(s_info_ov.get("leverage"), dep_ov)) if dep_ov > 0.0 else 0.0
                 exec_n_ov = abs(d_ov) * lev_ov
