@@ -30,7 +30,7 @@ from hl_quant.diagnostics.telemetry._shared import (
     _read_json,
     normalize_gate_reason,
 )
-from hl_quant.diagnostics.telemetry.trade_extraction import _TradeHistory, _load_trade_history
+from hl_quant.diagnostics.telemetry.trade_extraction import _TradeHistory, _diagnostic_trade_rows, _load_trade_history
 from hl_quant.diagnostics.telemetry.gates import _extract_boros_gate_state, build_gates_diagnostics_payload
 from hl_quant.diagnostics.telemetry.lookthrough import CARRY_EXCESS_ROE_SLEEVES
 from hl_quant.diagnostics.telemetry.attribution import build_autopilot_attribution_payload
@@ -583,7 +583,7 @@ def build_metrics_diagnostics_bundle(
         window="24h",
         overview=ov,
         analytics=analytics,
-        trades_payload={"trades": [row for journal in histories.values() for row in journal.closed_rows]},
+        trades_payload={"trades": _diagnostic_trade_rows(data_root, tier0_apr, ov, histories=histories)},
         autopilot_attr=ap_attr,
         mm_diag=mm_diag,
         include_deploy_epochs=False,

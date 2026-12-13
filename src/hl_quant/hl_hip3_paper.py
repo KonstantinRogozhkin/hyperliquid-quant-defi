@@ -1165,6 +1165,11 @@ def run_hip3_paper_tick(
         # 2. Evaluate exits: split-margin leg liquidation, carry decay, oracle divergence spike, or delisted/missing legs
         hip3_online = bool(by_symbol)
         closed_this_tick: set[str] = set()
+        # After an unprofitable funding reversal, even a reduced-size starter
+        # must rebuild the local clean streak. Switching venues or sides cannot
+        # reuse observations collected before the exit.
+        pending = state.get("reentry_requires_confirmation")
+        reentry_pending = {b for b in pending if isinstance(b, str)} if isinstance(pending, list) else set()
 
         def _close_hip3_position(close_base: str, reason: str) -> bool:
             nonlocal tick_costs_usd, tick_basis_mtm_usd
@@ -1337,13 +1342,16 @@ def run_hip3_paper_tick(
             tick_costs_usd += exit_cost_usd
             c_pos["cum_cost_usd"] = round(float(c_pos.get("cum_cost_usd", 0.0)) + exit_cost_usd, 4)
             final_net = round(c_pos["cum_funding_usd"] + c_pos["cum_basis_mtm_usd"] - c_pos["cum_cost_usd"], 4)
+            if reason == "apr_decay" and final_net < 0:
+                reentry_pending.add(close_base)
             state["closed_pairs_count"] = int(state.get("closed_pairs_count", 0)) + 1
             closed_payback_metric = (
                 c_pos["cum_funding_usd"]
                 if cfg.payback_funding_only
                 else (c_pos["cum_funding_usd"] + c_pos["cum_basis_mtm_usd"])
             )
-            if closed_payback_metric >= c_pos["cum_cost_usd"]:
+            paid_back = closed_payback_metric >= c_pos["cum_cost_usd"]
+            if paid_back:
                 state["payback_achieved_count"] = int(state.get("payback_achieved_count", 0)) + 1
             trade_rows.append(
                 {
@@ -1372,6 +1380,8 @@ def run_hip3_paper_tick(
                     "funding_pnl_usd": round(float(c_pos.get("cum_funding_usd", 0.0)), 4),
                     "basis_pnl_usd": round(float(c_pos.get("cum_basis_mtm_usd", 0.0)), 4),
                     "entry_spread_apr_pct": float(c_pos.get("entry_spread_apr_pct", 0.0)),
+                    "min_payback_hours_at_entry": opt_finite_float(c_pos.get("entry_payback_hours")),
+                    "paid_back": paid_back,
                     "mae_bps": c_pos.get("mae_bps"),
                     "mfe_bps": c_pos.get("mfe_bps"),
                 }
@@ -1685,7 +1695,8 @@ def run_hip3_paper_tick(
                 else eff_med_base_c
             )
             if (
-                opp.spread_apr_pct >= cfg.entry_apr_pct
+                not (opp.base_symbol in closed_this_tick and opp.base_symbol in reentry_pending)
+                and opp.spread_apr_pct >= cfg.entry_apr_pct
                 and eff_gate_apr >= cfg.entry_apr_pct
                 and not opp.oracle_risk_warning
                 and opp.oracle_divergence_bps <= eff_ora_cap_c
@@ -1858,6 +1869,14 @@ def run_hip3_paper_tick(
                 record_gate_rejection(state, ts_ms=ts_ms, symbol=opp.base_symbol, venue="hip3", apr_pct=opp.spread_apr_pct, reason="ewma_gate", detail=f"ewma={ewma_apr:.1f}%<{cfg.entry_apr_pct:.1f}%", direction=opp_dir)
                 continue
             local_streak = streak_count(new_streaks.get(key))
+            if opp.base_symbol in reentry_pending and local_streak < cfg.min_clean_streak:
+                gated_stats["skipped_streak"] += 1
+                record_gate_rejection(
+                    state, ts_ms=ts_ms, symbol=opp.base_symbol, venue="hip3",
+                    apr_pct=opp.spread_apr_pct, reason="persistence", direction=opp_dir,
+                    detail=f"after_loss_streak={local_streak}<{cfg.min_clean_streak}",
+                )
+                continue
             # The frontier tracker counts streaks at a looser oracle cap (25 bps) with no wall-clock
             # spacing. It may only bootstrap a cold ledger (first tick ever); once this ledger has its
             # own history, a pair dirty on earlier ticks must not open on its first clean tick just
@@ -2489,10 +2508,12 @@ def run_hip3_paper_tick(
                 "missing_quote_ticks": 0,
             }
             opened_symbols.append(opp.base_symbol)
+            reentry_pending.discard(opp.base_symbol)
             trade_rows.append(
                 {
                     "ts_ms": ts_ms,
                     "action": "OPEN",
+                    "min_payback_hours_at_entry": round(be_hours, 1),
                     "exit_reason": "",
                     "base_symbol": opp.base_symbol,
                     "short_symbol": opp.short_symbol,
@@ -2600,6 +2621,10 @@ def run_hip3_paper_tick(
         state["observed_at_utc"] = datetime.fromtimestamp(ts_ms / 1000.0, tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
         state["ny_session"] = ny_session
         state["positions"] = positions
+        if reentry_pending:
+            state["reentry_requires_confirmation"] = sorted(reentry_pending)
+        else:
+            state.pop("reentry_requires_confirmation", None)
 
         tick_row = {
             "ts_ms": ts_ms,

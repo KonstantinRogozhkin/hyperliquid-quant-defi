@@ -269,6 +269,7 @@
     "limit_px": "object",
     "long_symbol": "str",
     "margin_locked_usd": "float64",
+    "min_payback_hours_at_entry": "float64",
     "oracle_div_bps": "float64",
     "post_only_safe": "bool",
     "short_symbol": "str",
@@ -280,6 +281,7 @@
     [
      1796479200000,
      "OPEN",
+     3.8,
      "",
      "NVDA",
      "xyz:NVDA",
@@ -565,6 +567,7 @@
     "limit_px": null,
     "long_symbol": "io:NVDA",
     "margin_locked_usd": 3500.0,
+    "min_payback_hours_at_entry": 3.8,
     "oracle_div_bps": 4.0,
     "post_only_safe": false,
     "short_symbol": "xyz:NVDA",

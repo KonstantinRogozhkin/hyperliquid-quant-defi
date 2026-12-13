@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import math
 from pathlib import Path
+import shlex
 
 from fastapi.testclient import TestClient
 import pandas as pd
@@ -321,11 +322,19 @@ def test_overview_heartbeat_only_update_reuses_base_cache_and_job_failure_invali
     assert dashboard_calls == 2
 
 
-def test_nginx_conf_enables_gzip_for_proxied_api_responses():
+def test_nginx_conf_enables_gzip_for_proxied_api_responses(tmp_path: Path):
     nginx_conf = (Path(__file__).resolve().parents[1] / "docker" / "nginx.conf").read_text(encoding="utf-8")
     assert "gzip on;" in nginx_conf
     assert "gzip_proxied any;" in nginx_conf
     assert "gzip_vary on;" in nginx_conf
+    directive = next(line.strip() for line in nginx_conf.splitlines() if line.strip().startswith("gzip_types "))
+    types = shlex.split(directive.removesuffix(";"))[1:]
+    client = TestClient(create_app(data_root=tmp_path, warmup=False))
+    for path in ("/metrics", "/api/v1/metrics", "/api/v1/analytics", "/api/v1/strategies/hip3_paper/export.csv"):
+        response = client.get(path)
+        assert response.status_code == 200
+        assert response.headers["content-type"].partition("; charset=")[0] in types, path
+        assert response.headers["cache-control"] == "no-store"
 
 
 def test_scheduler_status_refreshes_freshness_when_wall_clock_advances_past_sla(tmp_path: Path, monkeypatch):

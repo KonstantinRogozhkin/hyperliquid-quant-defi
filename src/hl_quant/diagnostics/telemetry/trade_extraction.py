@@ -84,6 +84,11 @@ def _trade_pair_and_legs(strategy: str, row: dict[str, Any]) -> tuple[str, list[
     return sym, [sym] if sym else []
 
 
+def _entry_payback_hours(*values: Any) -> float | None:
+    # Missing horizons in legacy position snapshots may have been filled with zero.
+    return next((v for v in map(_opt_f, values) if v is not None and v > 0), None)
+
+
 def _compute_min_payback_hours(notional: float, rt_cost_usd: float, entry_apr_pct: float | None) -> float | None:
     if notional <= 0.0 or rt_cost_usd <= 0.0 or entry_apr_pct is None or entry_apr_pct <= 0.0:
         return None
@@ -231,7 +236,9 @@ def _build_trade_history(
                     "hours_to_maturity_at_entry": _opt_f(rec.get("hours_to_maturity_at_entry"))
                     if _opt_f(rec.get("hours_to_maturity_at_entry")) is not None
                     else (days * 24.0 if (days := _opt_f(rec.get("days_to_maturity"))) is not None else None),
-                    "min_payback_hours_at_entry": _opt_f(rec.get("min_payback_hours_at_entry")),
+                    "min_payback_hours_at_entry": _entry_payback_hours(
+                        rec.get("min_payback_hours_at_entry"), rec.get("entry_payback_hours")
+                    ),
                     "spot_notional_usd": _opt_f(rec.get("spot_notional_usd")),
                     "margin_locked_usd": _first_opt_f(rec.get("margin_locked_usd"), rec.get("perp_margin_usd")),
                     "mae_bps": _first_opt_f(rec.get("mae_bps"), rec.get("max_adverse_excursion_bps")),
@@ -499,10 +506,15 @@ def _build_trade_history(
             if avg_apr is None and entry_apr is not None and exit_apr is not None:
                 avg_apr = round(0.5 * (entry_apr + exit_apr), 2)
 
-            min_payback_h = _opt_f(rec.get("min_payback_hours_at_entry"))
+            # Use one entry-time horizon for the displayed payback, churn flag
+            # and maturity check. Actual exit costs are only a legacy fallback.
+            min_payback_h = _entry_payback_hours(
+                rec.get("min_payback_hours_at_entry"), rec.get("entry_payback_hours"),
+                prev_open.get("min_payback_hours_at_entry"),
+            )
             if min_payback_h is None:
                 min_payback_h = _compute_min_payback_hours(notional, rt_cost_usd, entry_apr)
-            hold_to_payback = round(hold_hours / min_payback_h, 4) if (min_payback_h is not None and min_payback_h > 0.0) else None
+            hold_to_payback = hold_hours / min_payback_h if (min_payback_h is not None and min_payback_h > 0.0) else None
             is_settlement_trade = act == "SETTLEMENT_CLOSE" or str(rec.get("sleeve") or "").strip().lower().startswith("settlement")
             is_scheduled_settlement_exit = bool(
                 strategy == "micro_alpha_paper"
@@ -633,8 +645,6 @@ def _build_trade_history(
                 fallback_ts_ms=ts_ms,
                 qualifier=trade_qualifier,
             )
-            if min_payback_h is None:
-                min_payback_h = _opt_f(prev_open.get("min_payback_hours_at_entry"))
             # Build entry_decision_audit for closed trade (use _first_opt_f to avoid truthy pandas NaN traps)
             eda_spot = _first_opt_f(rec.get("spot_apr_at_entry"), prev_open.get("spot_apr_at_entry"), entry_apr)
             eda_ewma24 = _first_opt_f(
@@ -709,7 +719,6 @@ def _build_trade_history(
             eda_ttm_h = _first_opt_f(rec.get("hours_to_maturity_at_entry"), prev_open.get("hours_to_maturity_at_entry"))
             if eda_ttm_h is None and strategy == "boros_paper" and trade_rem_days is not None:
                 eda_ttm_h = round(max(0.0, trade_rem_days * 24.0 + hold_hours), 2)
-            min_payback_h = _first_opt_f(rec.get("min_payback_hours_at_entry"), prev_open.get("min_payback_hours_at_entry"), min_payback_h)
             eda_pb_exceeds = bool(
                 eda_ttm_h is not None and eda_ttm_h > 0.0 and min_payback_h is not None and min_payback_h > eda_ttm_h
             )
@@ -781,7 +790,7 @@ def _build_trade_history(
                     },
                     "exit_diagnostics": {
                         "min_payback_hours_at_entry": min_payback_h,
-                        "hold_to_payback_ratio": hold_to_payback,
+                        "hold_to_payback_ratio": round(hold_to_payback, 4) if hold_to_payback is not None else None,
                         "premature_exit_flag": premature_flag,
                         "entry_signal_ewma_apr": _opt_f(rec.get("entry_ewma_apr_pct") or prev_open.get("entry_ewma_apr") or entry_apr),
                         "exit_spot_apr": round(exit_apr, 2) if exit_apr is not None else None,
@@ -825,12 +834,7 @@ def _extract_strategy_trades(
     folder = _STRATEGY_FOLDERS[strategy]
     st = _read_json(data_root / folder / "state.json") or {}
     canon_sid = canonical_strategy_id(strategy)
-    s_mode = strategy_mode(strategy)
-    st_sha = _clean_str(st.get("build_sha"), default="") or None
-    st_cfg_hash = _clean_str(st.get("config_hash"), default="") or None
-
     history = _load_trade_history(data_root, strategy, tier0_apr, state=st)
-    partials_by_key = history.partials_by_key
     # Public callers disambiguate IDs and may mutate nested diagnostics. Apply
     # independent counterfactual updates only to their own copy of the journal.
     closed_rows = deepcopy(history.closed_rows)
@@ -846,6 +850,45 @@ def _extract_strategy_trades(
                 for field in post_exit:
                     if post_exit[field] is None:
                         post_exit[field] = _opt_f(cf.get(field))
+
+    open_rows = _open_trade_rows(strategy, st, tier0_apr, history)
+    # Deterministically disambiguate any legacy colliding trade_ids per strategy in stable row order
+    # so both /api/v1/trades and /api/v1/trades/{trade_id}/timeline resolve identical IDs.
+    _disambiguate_trade_ids([*closed_rows, *open_rows])
+    return closed_rows, open_rows
+
+
+def _diagnostic_trade_rows(
+    data_root: Path,
+    tier0_apr: float,
+    overview: dict[str, Any],
+    *,
+    histories: dict[str, _TradeHistory] | None = None,
+) -> list[dict[str, Any]]:
+    """Read-only full ledger for health checks, independent of public API pagination."""
+    rows: list[dict[str, Any]] = []
+    for strategy, folder in _STRATEGY_FOLDERS.items():
+        st = overview.get(strategy)
+        if not isinstance(st, dict):
+            st = _read_json(data_root / folder / "state.json") or {}
+        history = histories.get(strategy) if histories is not None else None
+        if history is None:
+            history = _load_trade_history(data_root, strategy, tier0_apr, state=st)
+        rows.extend(history.closed_rows)
+        if strategy == "micro_alpha_paper":
+            # Only INV-07 uses open positions from the trade ledger.
+            rows.extend(_open_trade_rows(strategy, st, tier0_apr, history))
+    return rows
+
+
+def _open_trade_rows(
+    strategy: str, st: dict[str, Any], tier0_apr: float, history: _TradeHistory
+) -> list[dict[str, Any]]:
+    canon_sid = canonical_strategy_id(strategy)
+    partials_by_key = history.partials_by_key
+    s_mode = strategy_mode(strategy)
+    st_sha = _clean_str(st.get("build_sha"), default="") or None
+    st_cfg_hash = _clean_str(st.get("config_hash"), default="") or None
 
     open_rows: list[dict[str, Any]] = []
     pos_books: list[tuple[dict[str, Any] | None, str | None]] = [(st.get("positions"), None)]
@@ -909,10 +952,12 @@ def _extract_strategy_trades(
             if strategy == "micro_alpha_paper" and sleeve_tag.startswith("settlement"):
                 o_target = pos.get("target_event_ts") or _fmt_utc(int(_f(pos.get("settlement_hour_ms") or pos.get("settle_hour_ms"))))
                 o_lag = _opt_f(pos.get("opened_lag_sec"))
-                if o_lag is None and open_ms > 0:
+                # A settlement target can identify a legacy row but cannot prove its fill time.
+                observed_ms = int(_f(pos.get("opened_ms") or pos.get("entry_ms")))
+                if o_lag is None and observed_ms > 0:
                     s_h_ms = int(_f(pos.get("settlement_hour_ms") or pos.get("settle_hour_ms")))
                     if s_h_ms > 0:
-                        o_lag = round((open_ms - s_h_ms) / 1000.0, 1)
+                        o_lag = round((observed_ms - s_h_ms) / 1000.0, 1)
                 o_unhedged = _opt_f(pos.get("unhedged_beta_usd"))
                 if o_unhedged is None:
                     if bool(pos.get("beta_hedged", False)):
@@ -989,7 +1034,7 @@ def _extract_strategy_trades(
                     o_ttm_entry_h = round(_f(pos.get("entry_days_to_maturity")) * 24.0, 2)
                 elif _opt_f(pos.get("hours_to_maturity")) is not None:
                     o_ttm_entry_h = round(_f(pos.get("hours_to_maturity")) + _f(pos.get("hours_held")), 2)
-            o_min_pb_h = _opt_f(pos.get("min_payback_hours_at_entry"))
+            o_min_pb_h = _entry_payback_hours(pos.get("min_payback_hours_at_entry"), pos.get("entry_payback_hours"))
             if o_min_pb_h is None and notional > 0.0 and entry_spr is not None and entry_spr > 0.0:
                 est_rt_c = max(abs(_f(pos.get("cum_cost_usd"))) * 2.0, abs(_f(pos.get("est_rt_cost_usd"))))
                 o_min_pb_h = _compute_min_payback_hours(notional, est_rt_c, entry_spr)
@@ -1211,10 +1256,7 @@ def _extract_strategy_trades(
             if open_event_timing is not None:
                 open_row["event_timing"] = open_event_timing
             open_rows.append(open_row)
-    # Deterministically disambiguate any legacy colliding trade_ids per strategy in stable row order
-    # so both /api/v1/trades and /api/v1/trades/{trade_id}/timeline resolve identical IDs.
-    _disambiguate_trade_ids([*closed_rows, *open_rows])
-    return closed_rows, open_rows
+    return open_rows
 
 
 def _disambiguate_trade_ids(rows: list[dict[str, Any]]) -> int:
