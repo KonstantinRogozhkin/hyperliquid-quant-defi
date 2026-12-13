@@ -233,7 +233,10 @@ def kill_before_decision(source, target, *args, **kwargs):
 os.replace = kill_before_decision
 commit_paper_tick(directory, {"equity_usd": 42, "positions": {}}, ticks=[{"ts": 99}], trades=[])
 """
-    result = subprocess.run([sys.executable, "-c", child, str(tmp_path)], timeout=25)
+    # The CI environment installs dependencies only. A child interpreter does not
+    # inherit the src entry that pytest adds to the parent process's sys.path.
+    src = Path(__file__).resolve().parents[1] / "src"
+    result = subprocess.run([sys.executable, "-c", child, str(tmp_path)], cwd=src, timeout=25)
     assert result.returncode == 77
     assert len(list(tmp_path.glob(".tmp-tick-*"))) == 2
     with ledger.paper_ledger_lock(tmp_path):
