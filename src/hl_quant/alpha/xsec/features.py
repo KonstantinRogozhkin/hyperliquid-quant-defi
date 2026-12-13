@@ -6,7 +6,6 @@ from typing import Any
 
 import numpy as np
 
-from hl_quant import persistence_clock as pc
 from hl_quant.alpha.xsec.config import MS_PER_HOUR, XSecAlphaConfig, _int_safe
 from hl_quant.common.num import as_float, opt_finite_float
 from hl_quant.instrument_registry import compute_rolling_btc_betas
@@ -255,35 +254,12 @@ def _compute_realized_funding_rate_sum(
     fallback_hourly_rate: float,
     cap_hours: float,
 ) -> tuple[float, int]:
-    """Sum realized hourly funding rates over crossed ``:00`` settlements in ``(start_ms, end_ms]``.
+    """Compatibility adapter. Only confirmed settlements enter the sum and count."""
+    from hl_quant.portfolio.funding import hourly_settlements, settlement_hours
 
-    Uses realized ``fundingHistory`` rows when available for each crossed settlement hour,
-    falling back to ``fallback_hourly_rate`` only for crossed hours absent from ``rows``.
-    """
-    settled_h = int(pc.settled_hours_between(start_ms, end_ms, cap_hours=cap_hours))
-    if settled_h <= 0:
-        return 0.0, 0
-    end_hour = int(end_ms) // MS_PER_HOUR
-    start_hour = max(int(start_ms) // MS_PER_HOUR, end_hour - settled_h)
-    realized_by_hour: dict[int, float] = {}
-    for row in rows:
-        if not isinstance(row, dict):
-            continue
-        ts = _int_safe(row.get("time") if "time" in row else row.get("ts_ms"), 0)
-        if ts <= 0 or ts <= start_ms or ts > end_ms:
-            continue
-        fr = opt_finite_float(row.get("fundingRate") if "fundingRate" in row else row.get("funding_rate"))
-        if fr is None:
-            continue
-        # Hyperliquid hourly settlements land on :00:00 (with occasional millisecond jitter).
-        nearest_h = int(round(ts / MS_PER_HOUR))
-        bucket_h = nearest_h if abs(ts - nearest_h * MS_PER_HOUR) <= 300_000 else (ts // MS_PER_HOUR)
-        if start_hour < bucket_h <= end_hour:
-            realized_by_hour[bucket_h] = fr
-    total_rate = 0.0
-    for h_bucket in range(start_hour + 1, end_hour + 1):
-        total_rate += realized_by_hour.get(h_bucket, fallback_hourly_rate)
-    return total_rate, settled_h
+    rates = hourly_settlements(rows, end_ms)
+    confirmed = [rates[h] for h in settlement_hours(start_ms, end_ms, cap_hours) if h in rates]
+    return sum(confirmed), len(confirmed)
 
 
 def _pos_margin_locked_usd(notional_usd: float, leverage: float) -> float:

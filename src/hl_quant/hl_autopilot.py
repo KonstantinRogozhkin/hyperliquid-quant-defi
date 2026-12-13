@@ -267,8 +267,19 @@ from hl_quant.autopilot.risk_budget import (
 from hl_quant.autopilot.trial import (
     PROFILES as PROFILES,
     _observe_profile as _observe_profile,
+    _publish_trial as _publish_trial,
+    paired_comparison as paired_comparison,
     record_trial as record_trial,
     score_trial as score_trial,
+)
+from hl_quant.autopilot.trial_inputs import (
+    _FOLDERS as _FOLDERS,
+    _FILES as _FILES,
+    digest as digest,
+    _inventory as _inventory,
+    child_revisions as child_revisions,
+    freeze_inputs as freeze_inputs,
+    economic_revision as economic_revision,
 )
 
 from hl_quant.autopilot.allocation_limits import (

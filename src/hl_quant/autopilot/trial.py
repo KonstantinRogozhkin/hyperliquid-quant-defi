@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+from copy import deepcopy
 from dataclasses import asdict
+from tempfile import TemporaryDirectory
+import os
+import shutil
 from pathlib import Path
 from typing import Any
 
@@ -11,9 +15,12 @@ import numpy as np
 from hl_quant.autopilot.config import AutopilotConfig
 from hl_quant.autopilot.risk_budget import DAY_MS, PaperRiskPolicy
 from hl_quant.autopilot.tick import run_autopilot_tick
+from hl_quant.autopilot.trial_inputs import child_revisions, digest, economic_revision, freeze_inputs
+from hl_quant.autopilot.tick_inputs import _read_tick_sleeves
+from hl_quant.common.state_io import exclusive_directory
 from hl_quant.common.io import read_json_safe, write_json_atomic
 from hl_quant.common.num import as_float, as_int
-from hl_quant.diagnostics.standards import compute_config_hash
+from hl_quant.diagnostics.standards import compute_config_hash, current_build_sha
 from hl_quant.domain.strategy_registry import telemetry_sleeve_folders
 from hl_quant.hl_gate_counterfactual import _stationary_bootstrap_cluster_indices
 
@@ -83,12 +90,16 @@ def _observe_profile(
         )
         if size > 0:
             units[key] = size / max(1.0, as_float(state["last_sleeve_equities"].get(key)))
-    daily = previous.get("daily_excess_usd", [])
+    daily = list(previous.get("daily_excess_usd", []))
+    intervals = list(previous.get("daily_intervals", []))
+    anchor_ms = previous.get("day_open_ms")
     anchor = previous.get("day_open_excess_usd")
     if previous.get("last_ms", ts) // DAY_MS != ts // DAY_MS:
         if anchor is not None:
             daily.append(previous["excess_usd"] - anchor)
+            intervals.append([anchor_ms, previous["last_ms"]])
         anchor = previous["excess_usd"]
+        anchor_ms = previous["last_ms"]
     stressed = excess - costs - rotation
     stats = score_trial(daily, max_drawdown_pct=drawdown, stressed_excess=stressed)
     stats["evidence_sufficient"] &= coverage
@@ -101,6 +112,8 @@ def _observe_profile(
         "excess_usd": excess,
         "day_open_excess_usd": anchor,
         "daily_excess_usd": daily,
+        "daily_intervals": intervals,
+        "day_open_ms": anchor_ms,
         "rotation_usd": rotation,
         "child_units": units,
         "child_costs": child_costs,
@@ -110,6 +123,56 @@ def _observe_profile(
     }
 
 
+def paired_comparison(profiles: dict[str, Any]) -> dict[str, Any]:
+    """Simultaneous 95% family coverage for two pre-registered comparisons with A."""
+    base = profiles["A"]
+    dates = base["daily_intervals"]
+    n = len(dates)
+    aligned = all(
+        p["coverage"]
+        and p["last_ms"] == base["last_ms"]
+        and p["daily_intervals"] == dates
+        and len(p["daily_excess_usd"]) == n
+        for p in profiles.values()
+    ) and all(
+        0 < end - start and start // DAY_MS + 1 == end // DAY_MS and (not i or dates[i - 1][1] == start)
+        for i, (start, end) in enumerate(dates)
+    )
+    stats: dict[str, Any] = {"aligned": aligned, "days": n, "method": "stationary_bootstrap_bonferroni"}
+    if n < 30 or not aligned:
+        return stats
+    indices = _stationary_bootstrap_cluster_indices(n, n_bootstrap=4000, rng=np.random.default_rng(73))
+    for key in ("B", "C"):
+        candidate = profiles[key]
+        delta = np.subtract(candidate["daily_excess_usd"], base["daily_excess_usd"])
+        if not np.all(np.isfinite(delta)):
+            return {"aligned": False, "days": n}
+        low, high = np.quantile(delta[indices].mean(axis=1), [0.0125, 0.9875])
+        stats[f"{key}-A"] = {
+            "mean_daily_delta_usd": float(delta.mean()),
+            "simultaneous_ci95_usd": [float(low), float(high)],
+            "evidence_sufficient": bool(
+                candidate["statistics"]["evidence_sufficient"] and low > 0 and delta.sum() > delta.max()
+            ),
+        }
+    return stats
+
+
+def _publish_trial(directory: Path, trial: dict[str, Any], work: Path, ledger: Path) -> None:
+    # A crash during publication makes this cohort ineligible on restart. Never resume a split tick.
+    marker = directory / "publishing.json"
+    write_json_atomic(marker, {"cohort_id": trial["cohort_id"], "ts_ms": trial["last_ms"]})
+    for key in PROFILES:
+        dest = ledger / key
+        dest.mkdir(parents=True, exist_ok=True)
+        for file in (work / key).iterdir():
+            if file.is_file():
+                os.replace(file, dest / file.name)
+    write_json_atomic(ledger / "receipts" / f"{trial['last_ms']}.json", trial["receipt"])
+    write_json_atomic(directory / "summary.json", trial)
+    marker.unlink()
+
+
 def record_trial(
     root: Path,
     out_dir: Path,
@@ -117,52 +180,107 @@ def record_trial(
     market: dict[str, Any],
     now_ms: int,
 ) -> None:
+    if not market or not market.get("closes"):
+        raise ValueError("Trial requires a frozen market snapshot")
     directory = out_dir / "forward_trial"
-    summary_path = directory / "summary.json"
-    trial = read_json_safe(summary_path) or {}
-    fingerprint = compute_config_hash(
-        {
+    with exclusive_directory(directory), TemporaryDirectory(dir=directory) as tmp:
+        previous = read_json_safe(directory / "summary.json") or {}
+        if now_ms <= as_int(previous.get("last_ms")):
+            return
+        frozen = Path(tmp) / "inputs"
+        frozen.mkdir()
+        market = deepcopy(market)
+        input_hash = freeze_inputs(root, frozen, market)
+        # Includes live model readiness, reserve data and measured execution costs.
+        sleeves = _read_tick_sleeves(frozen, cfg)
+        # Map only builds observed by this worker. An unknown child build has its own identity.
+        versions_file = directory / "economic_revisions.json"
+        versions = read_json_safe(versions_file) or {}
+        build = current_build_sha()
+        if build != "dev" and build not in versions:
+            versions[build] = economic_revision()
+            write_json_atomic(versions_file, versions)
+        manifest = {
             "allocator": compute_config_hash(cfg),
             "profiles": {k: asdict(v) if v else None for k, v in PROFILES.items()},
+            "children": child_revisions(frozen, versions),
+            "economics": economic_revision(),
+            "benchmark": "tier0_compounded_365",
         }
-    )
-    costs = {}
-    closed_pairs = 0
-    for name, folder in telemetry_sleeve_folders().items():
-        child = read_json_safe(root / folder / "state.json") or {}
-        if name == "stat_arb_paper":
-            closed_pairs = as_int(child.get("closed_pairs_count"))
-        raw = child.get("cum_costs_usd", child.get("cum_cost_usd"))
-        if raw is not None:
-            costs[name] = abs(as_float(raw))
-    if not trial:
-        trial = {"start_ms": now_ms, "config_hash": fingerprint, "initial_pairs": closed_pairs, "profiles": {}}
-    if trial["config_hash"] != fingerprint:
-        trial["status"] = "configuration_changed"
-        write_json_atomic(summary_path, trial)
-        return
-    trial["new_pairs"] = max(0, closed_pairs - trial["initial_pairs"])
-    trial["stat_arb_sample_ready"] = trial["new_pairs"] >= 100
-    # The same timestamp and prices apply to all profiles. A is the pre-budget allocation policy.
-    for key, policy in PROFILES.items():
-        result = run_autopilot_tick(
-            data_root=root,
-            state_dir=directory / key,
-            cfg=cfg,
-            now_ms=now_ms,
-            market_snapshot=market,
-            risk_policy=policy,
+        fingerprint = digest(manifest)
+        costs = {}
+        closed_pairs = 0
+        for name, folder in telemetry_sleeve_folders().items():
+            child = read_json_safe(frozen / folder / "state.json") or {}
+            if name == "stat_arb_paper":
+                closed_pairs = as_int(child.get("closed_pairs_count"))
+            raw = child.get("cum_costs_usd", child.get("cum_cost_usd"))
+            if raw is not None:
+                costs[name] = abs(as_float(raw))
+        interrupted = (directory / "publishing.json").exists()
+        trial = previous
+        if interrupted or previous.get("config_hash") != fingerprint or previous.get("status") == "invalid_coverage":
+            if previous:
+                archive = directory / "archive" / f"{as_int(previous.get('start_ms'))}-{digest(previous)[:16]}"
+                write_json_atomic(archive / "summary.json", previous)
+            # Never reuse a directory from an interrupted first publication of a new version.
+            if interrupted and (directory / "cohorts" / f"{now_ms}-{fingerprint[:16]}").exists():
+                return
+            first = not previous and not interrupted and not any((directory / k).exists() for k in PROFILES)
+            trial = {
+                "start_ms": now_ms,
+                "config_hash": fingerprint,
+                "manifest": manifest,
+                "cohort_id": f"{now_ms}-{fingerprint[:16]}",
+                "initial_pairs": closed_pairs,
+                "profiles": {},
+                "root_ledger": first,
+            }
+        ledger = (
+            directory
+            if trial["root_ledger"]
+            else directory / "cohorts" / (f"{as_int(trial['start_ms'])}-{fingerprint[:16]}")
         )
-        if result.get("status") == "duplicate_tick_skipped" or result["state"].get("nav_guard_pending_ms"):
-            continue
-        trial["profiles"][key] = _observe_profile(
-            trial["profiles"].get(key, {}),
-            result["state"],
-            cfg.starting_capital_usd,
-            costs,
-        )
-    trial["complete"] = len(trial["profiles"]) == len(PROFILES) and all(
-        p["statistics"]["days"] >= 30 for p in trial["profiles"].values()
-    )
-    trial["status"] = "review" if trial["complete"] else "collecting"
-    write_json_atomic(summary_path, trial)
+        trial["new_pairs"] = max(0, closed_pairs - trial["initial_pairs"])
+        trial["stat_arb_sample_ready"] = trial["new_pairs"] >= 100
+        trial["receipt"] = {
+            "as_of_ms": now_ms,
+            "snapshot_hash": input_hash,
+            "sleeves_hash": digest(sleeves),
+            "config_hash": fingerprint,
+            "build_sha": current_build_sha(),
+        }
+        work = Path(tmp) / "ledgers"
+        for key, policy in PROFILES.items():
+            if key in trial["profiles"]:
+                checkpoint = read_json_safe(ledger / key / "state.json") or {}
+                if checkpoint.get("last_tick_ms") != trial["profiles"][key]["last_ms"]:
+                    previous["status"] = "invalid_coverage"
+                    previous["complete"] = False
+                    write_json_atomic(directory / "summary.json", previous)
+                    return
+            if (ledger / key).is_dir():
+                shutil.copytree(ledger / key, work / key)
+            result = run_autopilot_tick(
+                data_root=frozen,
+                state_dir=work / key,
+                cfg=cfg,
+                now_ms=now_ms,
+                market_snapshot=deepcopy(market),
+                sleeve_snapshot=deepcopy(sleeves),
+                risk_policy=policy,
+            )
+            state = result["state"]
+            if result.get("status") == "duplicate_tick_skipped" or state["last_tick_ms"] != now_ms:
+                return
+            observed = _observe_profile(trial["profiles"].get(key, {}), state, cfg.starting_capital_usd, costs)
+            if state.get("nav_guard_pending_ms"):
+                observed["coverage"] = False
+                observed["statistics"]["evidence_sufficient"] = False
+            trial["profiles"][key] = observed
+        trial["last_ms"] = now_ms
+        paired = paired_comparison(trial["profiles"])
+        trial["paired"] = paired
+        trial["complete"] = paired["aligned"] and paired["days"] >= 30
+        trial["status"] = "review" if trial["complete"] else "collecting" if paired["aligned"] else "invalid_coverage"
+        _publish_trial(directory, trial, work, ledger)

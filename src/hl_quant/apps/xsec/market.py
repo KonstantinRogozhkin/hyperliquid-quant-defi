@@ -104,11 +104,15 @@ def _fetch_paginated_funding_history(
     info_url: str = HL_INFO_URL,
     cache_dir: Path | None = None,
     fresh_ttl_ms: int = DEFAULT_XSEC_CACHE_FRESH_TTL_MS,
+    retry_from_ms: int | None = None,
 ) -> list[dict[str, Any]]:
     """Fetch HyperCore hourly fundingHistory across arbitrary windows with incremental 35d disk cache."""
     start_i = int(start_ms)
     end_i = int(end_ms)
     keep_min_ms = max(0, end_i - 35 * 24 * MS_PER_HOUR)
+    if retry_from_ms is not None:
+        start_i = min(start_i, max(keep_min_ms, retry_from_ms))
+        fresh_ttl_ms = 0
     cache_path: Path | None = None
     by_ts: dict[int, dict[str, Any]] = {}
     prev_start_ms = 0
@@ -133,6 +137,8 @@ def _fetch_paginated_funding_history(
     fetch_cursor = start_i
     if by_ts and covers_start and max_cached >= end_i - 48 * MS_PER_HOUR:
         fetch_cursor = max(start_i, max_cached - 2 * MS_PER_HOUR)
+        if retry_from_ms is not None:
+            fetch_cursor = max(start_i, min(fetch_cursor, retry_from_ms))
 
     fetched_ok = False
     for _ in range(3):
@@ -327,6 +333,7 @@ def fetch_xsec_live_inputs(
     candle_cache_dir: Path | None = None,
     fresh_ttl_ms: int = DEFAULT_XSEC_CACHE_FRESH_TTL_MS,
     max_workers: int = 6,
+    funding_retry_ms: dict[str, int] | None = None,
 ) -> tuple[dict[str, dict[str, Any]], dict[str, list[dict[str, Any]]], dict[str, list[dict[str, Any]]]]:
     """Fetch public read-only HyperCore meta, 1h candles, and 1h funding history.
 
@@ -354,6 +361,7 @@ def fetch_xsec_live_inputs(
             info_url=info_url,
             cache_dir=funding_cache_dir,
             fresh_ttl_ms=fresh_ttl_ms,
+            retry_from_ms=(funding_retry_ms or {}).get(coin),
         )
         return coin, rows_c, rows_f
 

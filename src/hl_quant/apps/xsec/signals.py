@@ -667,6 +667,8 @@ def compute_xsec_target_weights(
         },
         "rejected": rejected,
     }
+    if extra_neutral_loadings:
+        meta["extra_neutral_loadings"] = extra_neutral_loadings
     if cfg.alt_index_neutralize:
         meta["net_alt_index_beta"] = round(sum(w * float(alt_betas.get(c, 0.0)) for c, w in target_weights.items()), 6)
     if cfg.vol_parity_legs or cfg.max_short_coin_vol_24h_daily > 0.0:

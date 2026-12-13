@@ -33,7 +33,7 @@ import numpy as np
 import pandas as pd
 
 from hl_quant import alpha_families as af
-from hl_quant import persistence_clock as pc
+from hl_quant.portfolio.funding import settle_funding
 from hl_quant import strategy_sandbox as ss
 from hl_quant.common.io import dict_or_empty
 from hl_quant.common.parquet import read_parquet_cached
@@ -625,6 +625,18 @@ def build_live_8feat_wide_market(
     )
 
 
+def _risk_scale(r: np.ndarray) -> float:
+    """Newey-West with a sample variance floor so negative autocorrelation never boosts admission."""
+    centered = r - r.mean()
+    variance = float(np.var(r, ddof=1))
+    lags = min(len(r) - 1, max(1, int(4 * (len(r) / 100) ** (2 / 9))))
+    extra = sum(
+        2 * (1 - k / (lags + 1)) * float(centered[k:] @ centered[:-k]) / len(r)
+        for k in range(1, lags + 1)
+    )
+    return math.sqrt(variance + max(0.0, extra))
+
+
 def _rolling_sharpe_and_btc_corr(
     ret_hist: Sequence[float],
     btc_hist: Sequence[float],
@@ -642,7 +654,7 @@ def _rolling_sharpe_and_btc_corr(
         return None, None
     mean_dt = max(0.5, float(np.median(dt)))
     periods_per_year = 8760.0 / mean_dt
-    sd = float(np.std(r, ddof=1))
+    sd = _risk_scale(r)
     sharpe: float | None = None
     if sd > _EPS and math.isfinite(sd):
         sr = (float(np.mean(r)) / sd) * math.sqrt(periods_per_year)
@@ -735,50 +747,19 @@ def _is_runtime_quarantined_record(
 ) -> bool:
     """Return True when a tracked active model already tripped runtime-error quarantine on the same code SHA."""
     prev_sha = str(rec.get("code_sha256") or "").strip().lower()
-    if prev_sha and prev_sha != entry.code_sha256:
+    if (prev_sha and prev_sha != entry.code_sha256) or (rec.get('proof_hash') and rec['proof_hash'] != _proof_hash(entry, policy)):
         return False
     consec_errs = int(_f(rec.get("consecutive_runtime_errors"), 0.0))
     return consec_errs >= policy.quarantine_max_runtime_errors
 
 
-def _compute_realized_funding_rate_sum(
-    rows: Sequence[Mapping[str, Any]],
-    *,
-    start_ms: int,
-    end_ms: int,
-    fallback_hourly_rate: float,
-    cap_hours: float = 24.0,
-) -> tuple[float, int]:
-    """Sum realized hourly funding rates over crossed ``:00`` settlements in ``(start_ms, end_ms]``.
-
-    Mirrors :func:`hl_quant.hl_xsec_alpha_paper._compute_realized_funding_rate_sum`: sums actual
-    settlement rows inside the holding interval and falls back to ``fallback_hourly_rate`` only
-    for crossed settlement hours missing from ``rows``.
-    """
-    settled_h = max(0, int(pc.settled_hours_between(start_ms, end_ms, cap_hours=cap_hours)))
-    if settled_h <= 0:
-        return 0.0, 0
-    end_hour = int(end_ms) // MS_PER_HOUR
-    start_hour = max(int(start_ms) // MS_PER_HOUR, end_hour - settled_h)
-    realized_by_hour: dict[int, float] = {}
-    for row in rows:
-        if not isinstance(row, Mapping):
-            continue
-        try:
-            ts = int(float(row.get("time", row.get("ts_ms", row.get("time_ms", row.get("t", 0))))))
-            fr = float(row.get("fundingRate", row.get("funding_rate", row.get("rate", math.nan))))
-        except (TypeError, ValueError):
-            continue
-        if ts <= 0 or ts <= start_ms or ts > end_ms or not math.isfinite(fr):
-            continue
-        nearest_h = int(round(ts / MS_PER_HOUR))
-        bucket_h = nearest_h if abs(ts - nearest_h * MS_PER_HOUR) <= 300_000 else (ts // MS_PER_HOUR)
-        if start_hour < bucket_h <= end_hour:
-            realized_by_hour[bucket_h] = fr
-    total_rate = 0.0
-    for h_bucket in range(start_hour + 1, end_hour + 1):
-        total_rate += realized_by_hour.get(h_bucket, fallback_hourly_rate)
-    return total_rate, settled_h
+def _proof_hash(entry: PromotedAlphaEntry, policy: PromotedAlphaPolicy) -> str:
+    """Live evidence belongs to an economic specification, not a public ID."""
+    spec = {
+        "valuation": 2, "code": entry.code_sha256, "config": entry.config,
+        "venue": entry.venue_mode, "direction": entry.direction, "policy": asdict(policy),
+    }
+    return hashlib.sha256(json.dumps(spec, sort_keys=True, allow_nan=False).encode()).hexdigest()
 
 
 def _update_model_tracker_entry(
@@ -795,9 +776,10 @@ def _update_model_tracker_entry(
     preserve_consec_errors: bool = False,
 ) -> dict[str, Any]:
     """Advance one model's persistent live paper tracking record and evaluate quarantine/promotion."""
-    prev_sha = str(rec.get("code_sha256") or "").strip().lower()
-    code_changed = bool(prev_sha and prev_sha != entry.code_sha256)
-    if code_changed:
+    proof_hash = _proof_hash(entry, policy)
+    changed = rec.get("proof_hash") != proof_hash or rec.get("code_sha256") != entry.code_sha256
+    pending = {} if changed else dict(rec.get("pending_funding") or {})
+    if changed:
         # New strategy source under the same public_id must earn its own live proof from scratch.
         prev_ms = 0
         prev_weights: dict[str, Any] = {}
@@ -809,12 +791,12 @@ def _update_model_tracker_entry(
         ret_hist: list[float] = []
         btc_hist: list[float] = []
         dt_hist: list[float] = []
-        consec_errs = 0
+        consec_errs = int(_f(rec.get("consecutive_runtime_errors"), 0)) if preserve_consec_errors else 0
     else:
         prev_ms = int(_f(rec.get("last_tick_ms"), 0.0))
         prev_weights = dict_or_empty(rec.get("last_weights"))
         prev_prices = dict_or_empty(rec.get("last_prices"))
-        equity = max(1e-6, _f(rec.get("equity"), 1.0))
+        equity = _f(rec.get("equity"), 1.0)
         hwm = max(equity, _f(rec.get("hwm"), 1.0))
         live_hours = max(0.0, _f(rec.get("live_hours"), 0.0))
         max_dd_pct = min(0.0, _f(rec.get("live_max_dd_pct"), 0.0))
@@ -823,6 +805,8 @@ def _update_model_tracker_entry(
         dt_hist = [float(x) for x in (rec.get("dt_hist") or []) if isinstance(x, (int, float)) and math.isfinite(x)]
         consec_errs = int(_f(rec.get("consecutive_runtime_errors"), 0.0))
 
+    if prev_ms and now_ms <= prev_ms and not runtime_error and not preserve_consec_errors:
+        return rec
     if runtime_error:
         consec_errs += 1
     elif not preserve_consec_errors:
@@ -836,14 +820,16 @@ def _update_model_tracker_entry(
     turnover = sum(abs(_f(new_weights.get(c), 0.0) - _f(prev_weights.get(c), 0.0)) for c in all_coins)
     cost_pnl = -(turnover * (policy.tracker_turnover_cost_bps / 10_000.0))
 
-    has_holding_period = elapsed_h >= 0.45 and bool(prev_weights) and bool(prev_prices)
+    has_holding_period = elapsed_h > 0 and bool(prev_weights) and bool(prev_prices)
     is_post_quarantine_idle = (
         not prev_weights
         and not new_weights
         and (entry.status == "quarantined" or preserve_consec_errors)
     )
 
-    if elapsed_h >= 0.45 and bool(latest_prices) and not is_post_quarantine_idle:
+    if equity <= 0:
+        new_weights = {}
+    elif elapsed_h > 0 and latest_prices and (not is_post_quarantine_idle or pending):
         price_pnl = 0.0
         fund_pnl = 0.0
         if has_holding_period:
@@ -855,29 +841,32 @@ def _update_model_tracker_entry(
                 p1 = _f(latest_prices.get(coin), 0.0)
                 if p0 > 0.0 and p1 > 0.0:
                     price_pnl += w * (p1 / p0 - 1.0)
-                rate_sum, _ = _compute_realized_funding_rate_sum(
-                    (funding_by_coin or {}).get(coin) or (),
-                    start_ms=prev_ms,
-                    end_ms=now_ms,
-                    fallback_hourly_rate=_f(latest_rates.get(coin), 0.0),
-                    cap_hours=24.0,
-                )
-                if rate_sum != 0.0:
-                    fund_pnl += -w * rate_sum
 
-        net_ret = max(-0.25, min(0.25, price_pnl + fund_pnl + cost_pnl))
+        for coin in sorted(set(prev_weights) | set(pending)):
+            paid, late, missing = settle_funding(
+                (funding_by_coin or {}).get(coin) or (), pending=pending.get(coin, []),
+                start_ms=prev_ms, end_ms=now_ms, cap_hours=24.0,
+                notional=equity * _f(prev_weights.get(coin), 0.0),
+                indicative_rate=_f(latest_rates.get(coin), 0.0), opened_ms=0,
+            )
+            fund_pnl += (paid + late) / equity
+            if missing:
+                pending[coin] = missing
+            else:
+                pending.pop(coin, None)
+        net_ret = price_pnl + fund_pnl + cost_pnl
 
         btc_p0 = _f(prev_prices.get("BTC"), 0.0)
         btc_p1 = _f(latest_prices.get("BTC"), 0.0)
         btc_ret = (btc_p1 / btc_p0 - 1.0) if (btc_p0 > 0.0 and btc_p1 > 0.0) else 0.0
 
-        equity *= max(1e-6, 1.0 + net_ret)
+        equity *= 1.0 + net_ret
         hwm = max(hwm, equity)
         cur_dd_pct = (equity / hwm - 1.0) * 100.0
         max_dd_pct = min(max_dd_pct, cur_dd_pct)
         # Keep actual returns (including exit costs) in the risk series. Failed evaluations
         # and missing benchmark marks must not earn time toward a promotion.
-        if not runtime_error and btc_p0 > 0.0 and btc_p1 > 0.0:
+        if not runtime_error and not pending and elapsed_h >= 0.45 and btc_p0 > 0.0 and btc_p1 > 0.0:
             live_hours += min(elapsed_h, 2.0)
         ret_hist = (ret_hist + [round(net_ret, 8)])[-_MAX_TRACKER_RETURNS:]
         btc_hist = (btc_hist + [round(btc_ret, 8)])[-_MAX_TRACKER_RETURNS:]
@@ -885,8 +874,7 @@ def _update_model_tracker_entry(
     elif not prev_weights and turnover > _EPS:
         # Initial entry from flat (or intra-hour entry): charge entry turnover cost immediately
         # without distorting live_hours or adding a zero-duration observation to ret_hist.
-        entry_ret = max(-0.25, min(0.25, cost_pnl))
-        equity *= max(1e-6, 1.0 + entry_ret)
+        equity *= 1.0 + cost_pnl
         hwm = max(hwm, equity)
         cur_dd_pct = (equity / hwm - 1.0) * 100.0
         max_dd_pct = min(max_dd_pct, cur_dd_pct)
@@ -896,7 +884,9 @@ def _update_model_tracker_entry(
 
     # Evaluate automatic quarantine & live tier promotion
     quarantine_reason: str | None = None
-    if entry.status == "quarantined":
+    if equity <= 0:
+        quarantine_reason = "insolvent"
+    elif entry.status == "quarantined":
         quarantine_reason = "registry_quarantined"
     elif consec_errs >= policy.quarantine_max_runtime_errors:
         quarantine_reason = f"runtime_errors:{consec_errs}"
@@ -927,7 +917,7 @@ def _update_model_tracker_entry(
     btc_corr_finite = live_btc_corr is not None and math.isfinite(live_btc_corr)
     sharpe_finite = live_sharpe is not None and math.isfinite(live_sharpe)
 
-    if quarantine_reason is None and not runtime_error:
+    if quarantine_reason is None and not runtime_error and not pending:
         core_ok = (
             eff_live_hours >= policy.live_promote_core_min_hours
             and obs_count >= min_core_obs
@@ -958,6 +948,10 @@ def _update_model_tracker_entry(
         "name": entry.name,
         "direction": entry.direction,
         "code_sha256": entry.code_sha256,
+        "proof_hash": proof_hash,
+        "pending_funding": pending,
+        "funding_unconfirmed_count": sum(map(len, pending.values())),
+        "funding_estimate_pending": sum(item["estimate"] for rows in pending.values() for item in rows),
         "registry_tier": entry.tier,
         "effective_tier": effective_tier,
         "status": "quarantined" if quarantine_reason else entry.status,
@@ -1054,6 +1048,8 @@ def _build_model_summary(
         "forward_1d_return_pct": _first_day_return_pct(entry),
         "promoted_at_utc": entry.promoted_at_utc,
         "code_sha256": entry.code_sha256[:12],
+        "proof_hash": rec.get("proof_hash"),
+        "funding_unconfirmed_count": rec.get("funding_unconfirmed_count", 0),
         "status": str(rec.get("status") or ("quarantined" if is_quar else entry.status)),
         "quarantined": is_quar,
         "quarantine_reason": rec.get("quarantine_reason"),
@@ -1107,6 +1103,16 @@ def evaluate_promoted_alpha_pool_snapshot(
     tracker_models: dict[str, dict[str, Any]] = (
         dict(tracker_doc.get("models") or {}) if isinstance(tracker_doc.get("models"), dict) else {}
     )
+
+    if state_dir is not None:
+        for entry in registry.models:
+            old = tracker_models.get(entry.public_id)
+            if old and old.get("proof_hash") != _proof_hash(entry, registry.policy):
+                digest = hashlib.sha256(json.dumps(old, sort_keys=True).encode()).hexdigest()
+                archive = state_dir / "tracker_archive" / f"{digest}.json"
+                if not archive.exists():
+                    archive.parent.mkdir(exist_ok=True)
+                    _atomic_write_json(archive, {"public_id": entry.public_id, "record": old})
 
     eligible_prices: dict[str, float] = {}
     latest_prices: dict[str, float] = {}
@@ -1171,7 +1177,7 @@ def evaluate_promoted_alpha_pool_snapshot(
     # Apply max_active_models strictly to runnable active entries so quarantined entries never starve healthy ones.
     # Retain a hash-bearing row for every waiting model without spending a slot or fabricating proof.
     for entry in runnable_active_entries[registry.policy.max_active_models:]:
-        row = _build_model_summary(entry, {}, active_signal=False)
+        row = _build_model_summary(entry, {"proof_hash": _proof_hash(entry, registry.policy)}, active_signal=False)
         row["capacity_excluded"] = True
         model_summaries.append(row)
     runnable_active_entries = runnable_active_entries[: registry.policy.max_active_models]
@@ -1211,7 +1217,7 @@ def evaluate_promoted_alpha_pool_snapshot(
     )
     for entry, signal in zip(runnable_active_entries, signals, strict=True):
         prev_rec = tracker_models.get(entry.public_id)
-        if not isinstance(prev_rec, dict) or (prev_rec.get("code_sha256") and prev_rec["code_sha256"] != entry.code_sha256):
+        if not isinstance(prev_rec, dict) or prev_rec.get("proof_hash") != _proof_hash(entry, registry.policy):
             prev_rec = {}
 
         missing_marks = any(
@@ -1446,7 +1452,7 @@ def _read_sleeve_tick_metrics(ticks_path: Path) -> dict[str, Any]:
     if len(step_rets) >= 24:
         r_np = np.asarray(step_rets, dtype=float)
         dt_np = np.asarray(step_dts, dtype=float)
-        sd = float(np.std(r_np, ddof=1))
+        sd = _risk_scale(r_np)
         if sd > _EPS and math.isfinite(sd):
             med_dt = max(0.5, float(np.median(dt_np)))
             sr = (float(np.mean(r_np)) / sd) * math.sqrt(8760.0 / med_dt)
@@ -1637,7 +1643,7 @@ def evaluate_promoted_pool_graduation(
                 if len(clean_rets) >= 24:
                     r_np = np.asarray(clean_rets, dtype=float)
                     dt_pos = [d for d in clean_dts if d > 0.0]
-                    sd = float(np.std(r_np, ddof=1))
+                    sd = _risk_scale(r_np)
                     if sd > _EPS and math.isfinite(sd) and dt_pos:
                         med_dt = max(0.5, float(np.median(dt_pos)))
                         sr = (float(np.mean(r_np)) / sd) * math.sqrt(8760.0 / med_dt)
@@ -1652,7 +1658,7 @@ def evaluate_promoted_pool_graduation(
                     sleeve_live_hours = float(obs_count)
                 if len(clean_rets) >= 24:
                     r_np = np.asarray(clean_rets, dtype=float)
-                    sd = float(np.std(r_np, ddof=1))
+                    sd = _risk_scale(r_np)
                     if sd > _EPS and math.isfinite(sd):
                         sr = (float(np.mean(r_np)) / sd) * math.sqrt(8760.0)
                         if math.isfinite(sr):
@@ -1895,8 +1901,8 @@ def build_promoted_alphas_view(
         prior_by_id = {str(r["public_id"]): r for r in rows if isinstance(r, Mapping) and r.get("public_id")}
     reg_stamp = _parse_iso_utc(reg.updated_at_utc)
     worker_stamp = _parse_iso_utc(summary_raw.get("registry_updated_at_utc"))
-    expected = {m.public_id: m.code_sha256[:12] for m in reg.models if m.status != "retired"}
-    actual = {k: str(v.get("code_sha256") or "")[:12] for k, v in prior_by_id.items()}
+    expected = {m.public_id: _proof_hash(m, reg.policy) for m in reg.models if m.status != "retired"}
+    actual = {k: str(v.get("proof_hash") or "") for k, v in prior_by_id.items()}
     # An old result must never certify a new model under a reused public ID.
     registry_matches = (
         reg_stamp == worker_stamp and actual == expected and len(reg.models) == summary_raw.get("total_models")
@@ -1962,8 +1968,7 @@ def build_promoted_alphas_view(
     models_out: list[dict[str, Any]] = []
     for m in reg.models:
         raw_prev = prior_by_id.get(m.public_id)
-        prev_sha = str(raw_prev.get("code_sha256") or "").strip() if raw_prev else ""
-        prev = raw_prev if (raw_prev is not None and prev_sha[:12] == m.code_sha256[:12]) else None
+        prev = raw_prev if raw_prev and raw_prev.get("proof_hash") == _proof_hash(m, reg.policy) else None
         is_retired = m.status == "retired"
         is_quar = (not is_retired) and (m.status == "quarantined" or bool(prev and prev.get("quarantined")))
         eff_tier = str(prev.get("effective_tier") or "shadow") if (prev and not is_retired) else "shadow"

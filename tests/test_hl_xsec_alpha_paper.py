@@ -773,3 +773,64 @@ def test_nav_guard_rejects_opposite_direction_outlier_and_restarts_confirmation(
     assert r3["tick"]["nav_guard_triggered"] is False
     assert r3["state"]["equity_usd"] == pytest.approx(45_000.0, abs=1.0)
     assert "nav_guard_pending_ms" not in r3["state"]
+
+
+def test_late_funding_is_booked_once_at_original_notional_after_close(tmp_path):
+    from hl_quant.apps.xsec.valuation import mark_portfolio
+
+    h = 3600000
+    start = 500000 * h
+    state = {"equity_usd": 100000.0, "positions": {"ETH": {"entry_px": 100, "last_mark_px": 100,
+             "qty": 1, "opened_ms": start, "last_accrual_ms": start}}}
+    data = dict(state_dir=tmp_path, state=state, dt_cap_h=24, cfg=xsec.XSecAlphaConfig(), candles={},
+                precomputed_betas={}, ctxs={"ETH": {"mark_px": 100, "funding_hourly": .09}})
+    missing = mark_portfolio(ts_ms=start+h, prev_ms=start, fund_hist={}, **data)
+    assert missing.tick_funding_pnl == 0
+    assert state["funding_unconfirmed_count"] == 1
+    assert state["funding_estimate_pending_usd"] == -9
+    state["positions"] = {}
+    rows = [{"time": start+h, "fundingRate": .02}] * 2
+    for i, amount in [(2, -2), (3, 0)]:
+        tick = mark_portfolio(ts_ms=start+i*h, prev_ms=start+(i-1)*h, fund_hist={"ETH": rows}, **data)
+        assert tick.tick_funding_pnl == amount
+        assert state["funding_unconfirmed_count"] == 0
+        assert state["cum_late_closed_funding_usd"] == -2
+
+
+def test_final_projection_never_reopens_a_stopped_coin_and_checks_all_factors():
+    from hl_quant.apps.xsec.factor_limits import factor_limits, record_fill_exposures
+
+    cfg = xsec.XSecAlphaConfig(alt_index_neutralize=True, vol_parity_legs=True)
+    meta = {"extra_neutral_loadings": {"alt_index_beta": {"A": 1, "B": 1, "C": 2},
+                                        "leg_vol_parity": {"A": .01, "B": .01, "C": .02}}}
+    proposed = {"A": 12000, "B": -8000, "C": 0}
+    guard = factor_limits(cfg, meta, {}, {"A": 1, "B": 1, "C": 2}, set(proposed))
+    assert not guard.check(proposed, 100000)["ok"]
+    trimmed = guard.trim(proposed, {}, 100000, 20)
+    assert trimmed and trimmed["C"] == 0 and abs(trimmed["B"]) <= 8000
+    assert trimmed["A"] > 7900
+    assert guard.check(trimmed, 100000)["ok"]
+    filled = {"A": {"signed_notional_usd": trimmed["A"]}, "B": {"signed_notional_usd": -4000}}
+    state = {}
+    record_fill_exposures(state, cfg, meta, filled, 100000)
+    assert not state["post_fill_neutrality"]["ok"]
+    assert "leg_vol_parity" in state["post_fill_neutrality"]["breaches"]
+    assert guard.trim(proposed, {"UNKNOWN": 100}, 100000, 20) is None
+
+
+def test_nav_guard_does_not_consume_unconfirmed_funding(tmp_path):
+    from hl_quant.apps.xsec.valuation import mark_portfolio
+
+    h = 3_600_000
+    start = 500000 * h
+    state = {"equity_usd": 1000.0, "positions": {}, "pending_funding": {
+        "ETH": [{"hour": start // h, "notional": 10000, "estimate": -2, "opened_ms": start-h}]}}
+    args = dict(state_dir=tmp_path, state=state, dt_cap_h=24, cfg=xsec.XSecAlphaConfig(), candles={},
+                precomputed_betas={}, ctxs={}, fund_hist={"ETH": [{"time": start, "fundingRate": .01}]})
+    blocked = mark_portfolio(ts_ms=start+h, prev_ms=start, **args)
+    assert blocked.nav_guard_triggered and blocked.tick_funding_pnl == 0
+    assert state["pending_funding"]["ETH"]
+    confirmed = mark_portfolio(ts_ms=start+2*h, prev_ms=start+h, **args)
+    assert confirmed.tick_funding_pnl == -100
+    assert not state["pending_funding"]
+    assert mark_portfolio(ts_ms=start+3*h, prev_ms=start+2*h, **args).tick_funding_pnl == 0

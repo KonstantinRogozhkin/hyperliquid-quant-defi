@@ -102,6 +102,11 @@ def _write_model_bundle(
     }
 
 
+def _proof(reg_dir: Path, public_id: str) -> str:
+    reg = pool.load_promoted_alpha_registry(reg_dir)
+    return pool._proof_hash(next(m for m in reg.models if m.public_id == public_id), reg.policy)
+
+
 def _make_synthetic_live_inputs(
     *,
     hours: int = 240,
@@ -288,6 +293,8 @@ def test_promoted_alpha_pool_paper_tick_end_to_end(tmp_path: Path) -> None:
 
     # Advance 1 hour with a newly closed bar and confirm live_hours increments cleanly.
     _, ctxs, candles, funding = _make_synthetic_live_inputs(hours=241)
+    for rows in funding.values():
+        rows.append({"time": now_ms // HOUR_MS * HOUR_MS + HOUR_MS, "fundingRate": 0.0})
     res2 = pap.run_promoted_alpha_pool_paper_tick(
         state_dir=state_dir,
         cfg=cfg,
@@ -356,6 +363,8 @@ def test_registry_fail_closed_security_and_auto_quarantine(tmp_path: Path) -> No
             {
                 "models": {
                     "hl_good01": {
+                        "code_sha256": reg.models[0].code_sha256,
+                        "proof_hash": _proof(reg_dir, "hl_good01"),
                         "equity": 0.925,
                         "hwm": 1.0,
                         "live_hours": 80.0,
@@ -504,6 +513,7 @@ def test_ineligible_dropped_holding_is_marked_before_exit(tmp_path: Path) -> Non
             {
                 "models": {
                     "hl_drop01": {
+                        "proof_hash": _proof(reg_dir, "hl_drop01"),
                         "code_sha256": m1["code_sha256"],
                         "equity": 1.0,
                         "hwm": 1.0,
@@ -882,6 +892,7 @@ def test_promoted_alphas_view_immediately_supersedes_stale_empty_pool_summary(tm
                     {
                         "public_id": "hl_fresh1",
                         "code_sha256": m1["code_sha256"][:12],
+                        "proof_hash": _proof(reg_dir, m1["public_id"]),
                         "quarantined": False,
                         "active_signal": True,
                         "ensemble_share": 1.0,
@@ -923,6 +934,7 @@ def test_promoted_alphas_view_immediately_supersedes_stale_empty_pool_summary(tm
                     {
                         "public_id": "hl_fresh1",
                         "code_sha256": m1["code_sha256"][:12],
+                        "proof_hash": _proof(reg_dir, m1["public_id"]),
                         "quarantined": True,
                         "quarantine_reason": "dd",
                         "active_signal": True,
@@ -1016,6 +1028,7 @@ def test_per_model_tier_ladder_shadow_to_sandbox_48h_to_core_168h_fail_closed() 
                 new_weights=base_weights,
                 latest_prices={"BTC": px_btc, "ETH": px_eth},
                 latest_rates={"BTC": 0.0, "ETH": 0.0},
+                funding_by_coin={c: [{"time": ts // 3_600_000 * 3_600_000, "fundingRate": 0}] for c in base_weights},
                 now_ms=ts,
                 policy=pol,
                 runtime_error=None,
@@ -1295,6 +1308,7 @@ def test_autopilot_tick_graduation_demotion_scoped_remediation_and_metrics(
         {
             "public_id": f"hl_core_{i}",
             "code_sha256": registry_rows[i]["code_sha256"][:12],
+            "proof_hash": _proof(reg_dir, registry_rows[i]["public_id"]),
             "name": f"core_alpha_{i}",
             "direction": "funding_shock",
             "registry_tier": "shadow",
@@ -1444,6 +1458,8 @@ def test_shadow_models_isolated_from_capital_when_graduated_and_telemetry_return
     state_dir = tmp_path / "hl_promoted_alpha_pool_paper"
     state_dir.mkdir(parents=True, exist_ok=True)
 
+    for rows in funding.values():
+        rows.append({"time": now_ms // HOUR_MS * HOUR_MS, "fundingRate": 0.0})
     # Seed g1 and g2 with 56h of clean profitable live history (earning live sandbox tier);
     # seed sh with an outdated code_sha256 to prove code changes reset live history back to 0h shadow!
     rng = np.random.default_rng(515)
@@ -1459,6 +1475,7 @@ def test_shadow_models_isolated_from_capital_when_graduated_and_telemetry_return
                 "models": {
                     "hl_grad_a": {
                         "code_sha256": g1["code_sha256"],
+                        "proof_hash": _proof(reg_dir, g1["public_id"]),
                         "equity": 1.06,
                         "hwm": 1.06,
                         "live_hours": 56.0,
@@ -1472,6 +1489,7 @@ def test_shadow_models_isolated_from_capital_when_graduated_and_telemetry_return
                     },
                     "hl_grad_b": {
                         "code_sha256": g2["code_sha256"],
+                        "proof_hash": _proof(reg_dir, g2["public_id"]),
                         "equity": 1.07,
                         "hwm": 1.07,
                         "live_hours": 56.0,
@@ -1702,3 +1720,35 @@ def test_pool_data_gap_cannot_suppress_quarantine_exit(tmp_path: Path, quarantin
     assert not weights
     assert meta["intentional_flatten"] is quarantine
     assert meta["promoted_pool_quarantined_models"] == int(quarantine)
+
+
+def test_tracker_keeps_raw_tail_and_restarts_after_config_only_change() -> None:
+    from dataclasses import replace
+
+    entry = pool.PromotedAlphaEntry(
+        "same", "test", "dir", "hl_single_venue", "shadow", "active",
+        "a" * 64, "2026-12-12", "test", "dummy", config={"lookback": 1},
+    )
+    policy = pool.PromotedAlphaPolicy()
+    ts = 499000 * HOUR_MS
+    w = {"X": 0.5, "Y": -0.5}
+    rec = {"last_tick_ms": ts, "last_weights": w, "last_prices": {"X": 100, "Y": 100, "BTC": 100},
+           "live_hours": 36, "code_sha256": entry.code_sha256, "equity": 1.0,
+           "proof_hash": pool._proof_hash(entry, policy)}
+    args: dict[str, Any] = dict(new_weights=w, latest_prices={"X": 30, "Y": 100, "BTC": 100},
+        latest_rates={"X": -0.1}, now_ms=ts+HOUR_MS, policy=policy, runtime_error=None)
+    loss = pool._update_model_tracker_entry(rec, entry=entry, **args)
+    assert loss["equity"] == pytest.approx(0.65)
+    assert loss["ret_hist"] == [-0.35]
+    assert loss["live_max_dd_pct"] == -35
+    assert loss["funding_unconfirmed_count"] == 2
+    assert loss["live_hours"] == 36
+    gain = pool._update_model_tracker_entry(rec, entry=entry, **{**args,
+        "latest_prices":{"X": 170, "Y": 100, "BTC": 100}})
+    assert gain["ret_hist"] == [0.35]
+    changed = pool._update_model_tracker_entry(rec, entry=replace(entry, config={"lookback": 2}), **args)
+    assert changed["effective_tier"] == "shadow"
+    assert not changed["live_hours"] and not changed["ret_hist"]
+    assert changed["proof_hash"] != rec["proof_hash"]
+    clustered = np.repeat([0.02, -0.01], 24)
+    assert pool._risk_scale(clustered) > np.std(clustered, ddof=1)

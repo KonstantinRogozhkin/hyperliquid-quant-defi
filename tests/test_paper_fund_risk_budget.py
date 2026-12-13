@@ -586,3 +586,71 @@ def test_drawdown_can_bind_before_the_daily_limit():
     assert next_loss_buffer(budget, 250000) == 56
     defensive = loss_budget(budget, now_ms=T0 + 1, prev_net=250000, marked_net=249940)
     assert next_loss_buffer(defensive, 249940) is None
+
+
+def test_forward_freezes_children_and_archives_on_reconfiguration(tmp_path, monkeypatch):
+    from hl_quant.autopilot import trial
+
+    out = tmp_path / "hl_autopilot"
+    folder = out / "forward_trial"
+    child = tmp_path / "hl_stat_arb_paper/state.json"
+    original = {"config_hash": "v1", "closed_pairs_count": 5}
+    write_json_atomic(child, original)
+    market = {"closes": {"BTC": [100.0] * 75}, "mids": {"BTC": 100.0}, "funding": {}}
+    seen = []
+
+    def inspect_snapshot(**kwargs):
+        seen.append(read_json_safe(kwargs["data_root"] / "hl_stat_arb_paper/state.json"))
+        assert kwargs["market_snapshot"]["mids"]["BTC"] == 100
+        write_json_atomic(child, {"config_hash": "v2", "closed_pairs_count": 106})
+        result = run_autopilot_tick(**kwargs)
+        kwargs["market_snapshot"]["mids"]["BTC"] = 999
+        return result
+
+    monkeypatch.setattr(trial, "run_autopilot_tick", inspect_snapshot)
+    record_trial(tmp_path, out, AutopilotConfig(), market, T0)
+    old = read_json_safe(folder / "summary.json")
+    assert seen == [original] * 3
+    record_trial(tmp_path, out, AutopilotConfig(), market, T0)
+    assert len(seen) == 3
+    record_trial(tmp_path, out, AutopilotConfig(), market, T0 + 3600000)
+    new = read_json_safe(folder / "summary.json")
+    assert new["cohort_id"] != old["cohort_id"]
+    assert new["receipt"]["snapshot_hash"] != old["receipt"]["snapshot_hash"]
+    assert new["new_pairs"] == 0
+    assert not new["stat_arb_sample_ready"]
+    assert read_json_safe(next((folder / "archive").glob("*/summary.json"))) == old
+    assert read_json_safe(folder / "A/state.json")["last_tick_ms"] == T0
+    assert (folder / "cohorts" / new["cohort_id"] / "C/ticks.parquet").exists()
+
+    def fail_second(**kwargs):
+        if kwargs["state_dir"].name == "B":
+            raise RuntimeError("injected")
+        return run_autopilot_tick(**kwargs)
+
+    monkeypatch.setattr(trial, "run_autopilot_tick", fail_second)
+    with pytest.raises(RuntimeError, match="injected"):
+        record_trial(tmp_path, out, AutopilotConfig(), market, T0 + 7200000)
+    assert read_json_safe(folder / "summary.json") == new
+    assert read_json_safe(folder / "cohorts" / new["cohort_id"] / "A/state.json")["last_tick_ms"] == T0 + 3600000
+
+
+def test_paired_block_bootstrap_requires_synchronous_days_and_positive_delta():
+    from hl_quant.autopilot.trial import paired_comparison
+
+    profiles = {
+        key: dict(last_ms=31 * DAY_MS, daily_intervals=[[i * DAY_MS, (i+1) * DAY_MS] for i in range(30)],
+                  coverage=True, daily_excess_usd=[i+delta for i in range(30)],
+                  statistics={"evidence_sufficient": True})
+        for key, delta in {"A": 0, "B": 1, "C": -1}.items()
+    }
+    stats = paired_comparison(profiles)
+    assert stats["B-A"]["simultaneous_ci95_usd"] == [1, 1]
+    assert stats["B-A"]["evidence_sufficient"]
+    assert not stats["C-A"]["evidence_sufficient"]
+    profiles["C"]["daily_intervals"][10][1] += 1
+    assert not paired_comparison(profiles)["aligned"]
+    for row in profiles.values():
+        row["daily_intervals"] = row["daily_intervals"][:29]
+        row["daily_excess_usd"] = row["daily_excess_usd"][:29]
+    assert "B-A" not in paired_comparison(profiles)

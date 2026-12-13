@@ -362,3 +362,31 @@ def test_filter_unquoted_targets_skips_thin_testnet_books_and_fails_closed_on_ou
     pair_targets, pair_skipped = ex.filter_unquoted_targets({"BTC": 0.1, "ETH": -0.1}, {"BTC": (60_000.0, 60_002.0, now)}, max_missing_fraction=0.6)
     assert pair_skipped == []
     assert pair_targets == {"BTC": 0.1, "ETH": -0.1}
+
+
+def test_final_factor_check_blocks_rounded_basket_and_detects_partial_fill(tmp_path: Path):
+    from hl_quant.common.io import write_json_atomic
+    from hl_quant.risk.xs_neutrality import check_account, load_constraints
+
+    state = tmp_path / "state.json"
+    write_json_atomic(state, {"post_fill_neutrality": {"limits": {"dollar": 0.0075, "btc_beta": 0.05,
+                      "alt_index_beta": 0.000001}}, "positions": {
+        "BTC": {"btc_beta": 1, "alt_index_beta": 0}, "ETH": {"btc_beta": 1, "alt_index_beta": 1}}})
+    guard = load_constraints([state])
+    assert guard is not None
+    now = 1_700_000_000_000
+    account = ex.AccountSnapshot(20_000, 20_000, {}, [], now)
+    meta = {"BTC": ex.AssetSpec("BTC", 5, 40), "ETH": ex.AssetSpec("ETH", 4, 25)}
+    bbo = {"BTC": (60_000.0, 60_002.0, now), "ETH": (2_500.0, 2_501.0, now)}
+    adapter = ex.DryRunAdapter()
+    result = ex.execute_rebalance_cycle(account, {"BTC": .15, "ETH": -.15}, meta, bbo,
+                                        adapter, xs_constraints=guard, now_ms=now)
+    assert result["pretrade_neutrality"]["entries_blocked"]
+    assert result["placed_count"] == 0
+    assert not adapter.placed
+    half = ex.AccountSnapshot(20_000, 20_000, {"BTC": .05, "ETH": -.6}, [], now)
+    actual = check_account(guard, half, bbo, set())
+    assert not actual["ok"]
+    assert set(actual["breaches"]) == {"dollar", "btc_beta:0", "alt_index_beta:0"}
+    missing = ex.AccountSnapshot(20_000, 20_000, {"SOL": 5}, [], now)
+    assert check_account(guard, missing, bbo, set())["missing"] == ["SOL"]

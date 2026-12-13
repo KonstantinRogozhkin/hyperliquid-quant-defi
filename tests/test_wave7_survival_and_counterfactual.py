@@ -654,10 +654,11 @@ def test_oos_gate_ablation_chronological_split_and_zero_lookahead() -> None:
     rep_a = run_oos_gate_ablation(shuffled_a, train_frac=0.6, min_oos_samples=15)
     rep_b = run_oos_gate_ablation(shuffled_b, train_frac=0.6, min_oos_samples=15)
 
-    assert rep_a.is_count == 60
+    assert rep_a.is_count == 36
+    assert rep_a.to_dict()["purged_count"] == 24
     assert rep_a.oos_count == 40
     assert rep_a.is_max_ts_ms is not None and rep_a.oos_min_ts_ms is not None
-    assert rep_a.is_max_ts_ms < rep_a.oos_min_ts_ms
+    assert rep_a.is_max_ts_ms + 24 * 3_600_000 < rep_a.oos_min_ts_ms
 
     # OOS stats & verdict must be 100% invariant to IS perturbations (zero lookahead / leakage!)
     ga = rep_a.gates_by_name["overtight_gate"]
@@ -709,7 +710,7 @@ def test_oos_gate_ablation_sequential_multi_gate_no_double_counting() -> None:
         idx += 1
 
     report = run_oos_gate_ablation(records, train_frac=40 / 120, min_oos_samples=15)
-    assert report.is_count == 40
+    assert report.is_count == 16
     assert report.oos_count == 80
 
     ga = report.gates_by_name["gate_a"]
@@ -799,7 +800,7 @@ def test_oos_gate_ablation_all_non_safety_verdicts_and_bootstrap_bounds() -> Non
         idx += 1
 
     report = run_oos_gate_ablation(records, train_frac=120 / len(records), min_oos_samples=15, n_bootstrap=600, bootstrap_seed=7)
-    assert report.is_count == 120
+    assert report.is_count == 96
     assert report.oos_count == 114
 
     g_prot = report.gates_by_name["protective_gate"]
@@ -1027,3 +1028,14 @@ def test_counterfactual_honors_explicit_leg_signs_in_funding_accrual() -> None:
     # Long perp (leg2_sign=1) with -100% funding APR receives +100% APR * (24 / 8760) * 100 = +27.397 bps!
     assert details["realized_funding_bps"] == pytest.approx(100.0 * 100.0 / 8760.0 * 24.0, rel=1e-4)
     assert net_bps == pytest.approx(details["realized_funding_bps"], rel=1e-4)
+
+
+def test_split_purges_late_publication_and_exact_boundary_at_requested_horizon() -> None:
+    from hl_quant.hl_gate_counterfactual import SignalAuditRecord, _chronological_is_oos_split
+
+    h = 3_600_000
+    rows = [SignalAuditRecord("spot_perp", "X", "long", (500000+i)*h, True) for i in range(10)]
+    rows[0].outcome_details[1.0] = {"evaluated_at_ms": rows[7].ts_ms}
+    train, test = _chronological_is_oos_split(rows, 0.6, horizon_h=1)
+    assert train == rows[1:5]
+    assert test == rows[6:]
