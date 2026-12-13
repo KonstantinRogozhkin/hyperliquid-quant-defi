@@ -7,6 +7,7 @@ backward compatibility. Strictly read-only (JSON/JSONL only, never ``sqlite3``).
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import json
@@ -22,7 +23,7 @@ def _escape_label(value: object) -> str:
     return s.replace("\\", "\\\\").replace("\n", "\\n").replace('"', '\\"')
 
 
-def _fmt_labels(labels: dict[str, object] | None) -> str:
+def _fmt_labels(labels: Mapping[str, object] | None) -> str:
     if not labels:
         return ""
     inner = ",".join(f'{k}="{_escape_label(v)}"' for k, v in labels.items())
@@ -153,7 +154,7 @@ class _PromBuilder:
         *,
         metric_type: str = "gauge",
         help_text: str = "",
-        labels: dict[str, object] | None = None,
+        labels: Mapping[str, object] | None = None,
     ) -> None:
         num = float(value) if isinstance(value, bool) else _num(value)
         if num is None:
@@ -178,7 +179,7 @@ class _PromBuilder:
         buckets: tuple[float, ...],
         *,
         help_text: str = "",
-        labels: dict[str, object] | None = None,
+        labels: Mapping[str, object] | None = None,
     ) -> None:
         clean_vals = [float(v) for v in values if _num(v) is not None]
         if not clean_vals:

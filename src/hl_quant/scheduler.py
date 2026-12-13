@@ -360,7 +360,7 @@ class JobSpec:
     cron_expr: str
     minutes: tuple[int, ...]
     hours: tuple[int, ...] | None  # None = every hour
-    timeout_s: int
+    timeout_s: float
     readonly: bool
     bootstrap_eligible: bool
     build_command: Callable[[Path, Path, bool], list[str]]
@@ -1835,7 +1835,7 @@ class WorkerScheduler:
         data_dir: Path | None = None,
         jobs: list[JobSpec] | None = None,
         telegram_enabled: bool | None = None,
-        runner: Callable[[list[str], dict[str, str], int], int] | None = None,
+        runner: Callable[[list[str], dict[str, str], float], int] | None = None,
         max_workers: int = 8,
         readonly_retries: int = 1,
         readonly_retry_delay_s: float = 15.0,
@@ -2110,7 +2110,7 @@ class WorkerScheduler:
                 except subprocess.TimeoutExpired:
                     pass
 
-    def _subprocess_runner(self, cmd: list[str], env: dict[str, str], timeout_s: int) -> int:
+    def _subprocess_runner(self, cmd: list[str], env: dict[str, str], timeout_s: float) -> int:
         self._thread_local.last_stderr = None
         err_file = tempfile.TemporaryFile(mode="w+b")
         try:
@@ -3121,8 +3121,8 @@ class WorkerScheduler:
     def collect_due_jobs(self, now_utc: datetime, *, max_catchup_minutes: int = 60) -> list[tuple[JobSpec, str]]:
         """Return all ``(job, slot_key)`` pairs due between the last check and ``now_utc`` inclusive."""
         cur_min = now_utc.replace(second=0, microsecond=0)
-        startup_scan = self._last_checked_minute is None
-        if startup_scan:
+        last_checked = self._last_checked_minute
+        if last_checked is None:
             # First poll after (re)start: also look back ``startup_catchup_minutes`` for slots
             # missed while the worker was down. Jobs already started at/after a slot are skipped.
             minutes_to_scan = [cur_min - timedelta(minutes=k) for k in range(self.startup_catchup_minutes, -1, -1)]
@@ -3130,7 +3130,7 @@ class WorkerScheduler:
             # Include ``_last_checked_minute`` so sub-minute scheduled jobs (e.g. :56:30) that were
             # not yet due at :56:00 fire cleanly once ``now_utc >= :56:30`` without re-running jobs
             # whose ``_last_slot_run`` is already stamped for that minute.
-            start_min = max(self._last_checked_minute, cur_min - timedelta(minutes=max_catchup_minutes))
+            start_min = max(last_checked, cur_min - timedelta(minutes=max_catchup_minutes))
             minutes_to_scan = []
             cursor = start_min
             while cursor <= cur_min:
@@ -3166,7 +3166,7 @@ class WorkerScheduler:
                     # NEVER trigger late via startup catch-up or delayed poll!
                     continue
                 started = self._last_started_dt.get(job.name)
-                if startup_scan and slot_dt < cur_min and started is None:
+                if last_checked is None and slot_dt < cur_min and started is None:
                     # Restart catch-up only for jobs with run history; a fresh worker relies on
                     # bootstrap seeding instead of replaying the last minutes.
                     continue

@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from hl_quant.common.io import dict_or_empty
 from hl_quant.telemetry.core import _num, _read_optional_json
 
 
@@ -50,11 +51,9 @@ def _emit_live_health_and_rl_metrics(
     if root is not None:
         xs_doc = _read_optional_json(root / "hl_xsec_alpha_paper" / "state.json")
         if isinstance(xs_doc, dict):
-            xs_meta = (
-                xs_doc.get("last_signal_meta")
-                if isinstance(xs_doc.get("last_signal_meta"), dict)
-                else (xs_doc.get("last_meta") if isinstance(xs_doc.get("last_meta"), dict) else {})
-            )
+            xs_meta = xs_doc.get("last_signal_meta")
+            if not isinstance(xs_meta, dict):
+                xs_meta = dict_or_empty(xs_doc.get("last_meta"))
             rl_components = float(_num(xs_meta.get("rl_ensemble_active_components")) or 0.0)
             rl_netting_pct = float(_num(xs_meta.get("rl_ensemble_internal_netting_pct")) or 0.0)
             xs_pos = xs_doc.get("positions")
@@ -73,7 +72,7 @@ def _emit_live_health_and_rl_metrics(
             promoted_active = float(_num(pool_doc.get("active_models")) or 0.0)
             promoted_quarantined = float(_num(pool_doc.get("quarantined_models")) or 0.0)
             promoted_netting_pct = float(_num(pool_doc.get("internal_netting_pct")) or 0.0)
-            grad_doc = pool_doc.get("graduation") if isinstance(pool_doc.get("graduation"), dict) else {}
+            grad_doc = dict_or_empty(pool_doc.get("graduation"))
             promoted_grad_stage = float(_num(grad_doc.get("stage_code")) or 0.0)
             promoted_grad_cap_pct = float(_num(grad_doc.get("cap_weight_pct")) or 0.0)
 
@@ -95,12 +94,8 @@ def _emit_live_health_and_rl_metrics(
                 b.emit("hl_autopilot_loss_mode", {"normal": 0, "freeze": 1, "defensive": 2}.get(watch["budget"].get("mode")),
                        help_text="Paper loss protection mode (0 normal, 1 frozen, 2 defensive)")
         if isinstance(ap_doc, dict):
-            act_w = ap_doc.get("actual_weights") if isinstance(ap_doc.get("actual_weights"), dict) else {}
-            dep_f = (
-                ap_doc.get("last_sleeve_deployed_fracs")
-                if isinstance(ap_doc.get("last_sleeve_deployed_fracs"), dict)
-                else {}
-            )
+            act_w = dict_or_empty(ap_doc.get("actual_weights"))
+            dep_f = dict_or_empty(ap_doc.get("last_sleeve_deployed_fracs"))
             reserve_keys = {"tier0_lending_reserve", "hlp_savings_reserve", "hyperevm_yield_stack", "crisis_cta"}
             for s_key, w_val in act_w.items():
                 if str(s_key) in reserve_keys:

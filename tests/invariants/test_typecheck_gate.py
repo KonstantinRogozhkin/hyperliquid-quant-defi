@@ -8,7 +8,20 @@ import tomllib
 import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
+CORE_MODULES = {
+    "src/hl_quant/alpha/mm/quoting.py",
+    "src/hl_quant/apps/low_latency_runner.py",
+    "src/hl_quant/hl_autopilot.py",
+    "src/hl_quant/hl_circuit_breaker.py",
+    "src/hl_quant/hl_xsec_alpha_paper.py",
+    "src/hl_quant/metrics.py",
+    "src/hl_quant/scheduler.py",
+    "src/hl_quant/telemetry/collectors/live_health.py",
+    "src/hl_quant/telemetry/collectors/worker.py",
+    "src/hl_quant/telemetry/core.py",
+}
 V2_CORE = {
+    "src/hl_quant/alpha/carry",
     "src/hl_quant/alpha/cta",
     "src/hl_quant/autopilot",
     "src/hl_quant/common",
@@ -22,7 +35,9 @@ V2_CORE = {
 def test_pyright_config_covers_v2_core_packages() -> None:
     cfg = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["tool"]["pyright"]
     assert V2_CORE <= set(cfg["include"])
-    assert "src/hl_quant/hl_autopilot.py" in cfg["include"]
+    assert CORE_MODULES <= set(cfg["include"])
+    for module in CORE_MODULES:
+        assert (ROOT / module).is_file(), module
     assert cfg["typeCheckingMode"] in {"basic", "standard", "strict"}
     for pkg in V2_CORE:
         assert (ROOT / pkg).is_dir(), pkg

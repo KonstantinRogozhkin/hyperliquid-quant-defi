@@ -59,7 +59,7 @@ from hl_quant.hl_telemetry_diagnostics import (
     update_position_excursion,
 )
 from hl_quant.instrument_registry import compute_rolling_btc_betas
-from hl_quant.common.io import write_json_atomic
+from hl_quant.common.io import dict_or_empty, write_json_atomic
 from hl_quant.common.state_io import read_state
 from hl_quant.common.num import as_float, opt_finite_float
 
@@ -1332,7 +1332,7 @@ def compute_xsec_target_weights(
         )
         rl_snap = compute_rl_alpha_ensemble_snapshot(
             candles_by_coin,
-            funding_by_coin,
+            funding_by_coin or {},
             eligible_coins=eligible_coins,
             now_ms=now_ms,
             config=rl_cfg,
@@ -1528,7 +1528,7 @@ def build_summary(state: dict[str, Any]) -> dict[str, Any]:
     equity = as_float(state.get("equity_usd"), start_cap)
     net_pnl = equity - start_cap
     ret_pct = (net_pnl / start_cap) * 100.0
-    pos_map = state.get("positions") if isinstance(state.get("positions"), dict) else {}
+    pos_map = dict_or_empty(state.get("positions"))
     gross_ntl = sum(abs(as_float(p.get("notional_usd"))) for p in pos_map.values() if isinstance(p, dict))
     closed_bps = [
         as_float(x)
@@ -3199,14 +3199,14 @@ def plan_xsec_alpha_tick_intents(
                 cfg.max_post_deadband_net_delta_frac > 0.0
                 or (cfg.btc_beta_neutralize and cfg.max_post_deadband_net_beta > 0.0)
             ):
-                sig_betas = sig_meta.get("betas") if isinstance(sig_meta.get("betas"), dict) else {}
+                sig_betas = dict_or_empty(sig_meta.get("betas"))
                 proj_betas = {
                     c: as_float(sig_betas.get(c), as_float((positions.get(c) or {}).get("btc_beta"), 1.0))
                     for c in planned_targets_map
                 }
                 proj_coin_caps: dict[str, float] = {}
                 n_elig_p = _int_safe(sig_meta.get("eligible_count"), len(planned_targets_map))
-                sig_vols_24h = sig_meta.get("vols_24h_daily") if isinstance(sig_meta.get("vols_24h_daily"), dict) else {}
+                sig_vols_24h = dict_or_empty(sig_meta.get("vols_24h_daily"))
                 for c in planned_targets_map:
                     c_ctx_p = ctxs.get(c) or {}
                     cap_c_w_p = _compute_coin_liquidity_cap(
@@ -3250,7 +3250,7 @@ def plan_xsec_alpha_tick_intents(
                     frozen_net_dollar_usd=frozen_net_dollar_usd,
                     min_position_notional_usd=cfg.min_position_notional_usd,
                 )
-                sig_betas_dust = sig_meta.get("betas") if isinstance(sig_meta.get("betas"), dict) else {}
+                sig_betas_dust = dict_or_empty(sig_meta.get("betas"))
                 dust_betas = {
                     c: as_float(sig_betas_dust.get(c), as_float((positions.get(c) or {}).get("btc_beta"), 1.0))
                     for c in planned_targets_map
@@ -3622,9 +3622,13 @@ def apply_xsec_alpha_fills(
     soft_trimmed_coins: dict[str, dict[str, float]] = dict(plan.get("soft_trimmed_coins") or {})
     stop_neutrality_trimmed_coins: set[str] = set(plan.get("stop_neutrality_trimmed_coins") or ())
     btc_px_now: float = as_float(plan.get("btc_px_now"), as_float((ctxs.get("BTC") or {}).get("mark_px"), 0.0))
-    sig_betas = sig_meta.get("betas") if isinstance(sig_meta.get("betas"), dict) else {}
-    sig_vols = sig_meta.get("vols") if isinstance(sig_meta.get("vols"), dict) else {}
-    sig_alpha_bps = sig_meta.get("alpha_bps_by_coin") if isinstance(sig_meta.get("alpha_bps_by_coin"), dict) else {}
+    sig_betas = dict_or_empty(sig_meta.get("betas"))
+    sig_vols = dict_or_empty(sig_meta.get("vols"))
+    sig_alpha_bps = dict_or_empty(sig_meta.get("alpha_bps_by_coin"))
+
+    def position_beta(symbol: str, previous: float = 1.0) -> float:
+        signal_beta = as_float(sig_betas.get(symbol), previous)
+        return round(as_float(fresh_betas.get(symbol), signal_beta), 4)
 
     # Phase C: execute finalized planned orders (full rebalance OR neutrality-only drift re-center)
     if exec_planned_targets is not None:
@@ -3644,11 +3648,8 @@ def apply_xsec_alpha_fills(
 
             trade_ntl = abs(delta_ntl)
             if trade_ntl <= 1e-6:
-                if cur_pos is not None:
-                    if coin in fresh_betas:
-                        cur_pos["btc_beta"] = round(float(fresh_betas[coin]), 4)
-                    elif coin in sig_betas:
-                        cur_pos["btc_beta"] = round(float(sig_betas[coin]), 4)
+                if cur_pos is not None and (coin in fresh_betas or coin in sig_betas):
+                    cur_pos["btc_beta"] = position_beta(coin, as_float(cur_pos.get("btc_beta"), 1.0))
                 continue
 
             if fee_override_by_coin is not None and coin in fee_override_by_coin:
@@ -3801,7 +3802,7 @@ def apply_xsec_alpha_fills(
                         "partial_realized_cost_usd": 0.0,
                         "partial_realized_gross_pnl_usd": 0.0,
                         "net_pnl_usd": round(-open_fee, 4),
-                        "btc_beta": round(float(fresh_betas.get(coin, sig_betas.get(coin, 1.0))), 4),
+                        "btc_beta": position_beta(coin),
                         **({"hourly_vol": round(vol_f, 6)} if (vol_f is not None and vol_f > 0.0) else {}),
                         "alpha_bps": round(float(sig_alpha_bps.get(coin, 0.0)), 2),
                         "horizon_hours": 24.0,
@@ -3864,7 +3865,7 @@ def apply_xsec_alpha_fills(
                     "partial_realized_cost_usd": 0.0,
                     "partial_realized_gross_pnl_usd": 0.0,
                     "net_pnl_usd": round(-fee_usd, 4),
-                    "btc_beta": round(float(fresh_betas.get(coin, sig_betas.get(coin, 1.0))), 4),
+                    "btc_beta": position_beta(coin),
                     **({"hourly_vol": round(vol_n, 6)} if (vol_n is not None and vol_n > 0.0) else {}),
                     "alpha_bps": round(float(sig_alpha_bps.get(coin, 0.0)), 2),
                     "horizon_hours": 24.0,
@@ -4003,10 +4004,7 @@ def apply_xsec_alpha_fills(
                         as_float(cur_pos.get("cum_price_pnl_usd")) + as_float(cur_pos.get("cum_funding_usd")) - cur_pos["cum_cost_usd"],
                         4,
                     )
-                cur_pos["btc_beta"] = round(
-                    float(fresh_betas.get(coin, sig_betas.get(coin, cur_pos.get("btc_beta", 1.0)))),
-                    4,
-                )
+                cur_pos["btc_beta"] = position_beta(coin, as_float(cur_pos.get("btc_beta"), 1.0))
                 vol_r = opt_finite_float(sig_vols.get(coin))
                 if vol_r is not None and vol_r > 0.0:
                     cur_pos["hourly_vol"] = round(vol_r, 6)

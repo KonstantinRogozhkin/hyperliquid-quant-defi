@@ -188,6 +188,12 @@ def test_xsec_alpha_paper_and_meta_combiner_rl_ensemble_integration() -> None:
     assert abs(meta["net_dollar_exposure"]) < 1e-4
     assert abs(meta["net_btc_beta"]) < 0.02
 
+    # Missing funding history is supported by the public target-weight API.
+    optional = dict(live_ctxs=live_ctxs, candles_by_coin=candles_by_coin, now_ms=now_ms, cfg=cfg, equity_usd=50_000.0)
+    assert xsec.compute_xsec_target_weights(**optional, funding_by_coin=None) == xsec.compute_xsec_target_weights(
+        **optional, funding_by_coin={}
+    )
+
     # Meta-combiner uses RL ensemble for xsec_alpha_paper and requests >= 432h lookback
     cfgs = xmc._build_sleeve_configs(None)
     assert cfgs["xsec_alpha_paper"].use_rl_alpha_ensemble is True
