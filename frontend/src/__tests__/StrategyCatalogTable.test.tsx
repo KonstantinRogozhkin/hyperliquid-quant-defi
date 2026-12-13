@@ -458,6 +458,26 @@ afterEach(() => {
 });
 
 describe("StrategyCatalogTable", () => {
+  it("shows fund sleeves without counting the fund itself and restores the list after a search", () => {
+    window.localStorage.setItem("hl_desk_lang", "en");
+    render(
+      <LangProvider>
+        <StrategyCatalogTable compact data={makeOverview()} analytics={makeAnalytics()} proMode={false}
+          liveTnEquityUsd={null} onOpenModal={vi.fn()} onOpenGuide={vi.fn()} />
+      </LangProvider>,
+    );
+    const list = within(screen.getByTestId("strategy-catalog-table"));
+    expect(list.queryByTestId("catalog-row-autopilot")).toBeNull();
+    expect(list.queryByTestId("catalog-row-mm_paper_queue")).toBeNull();
+    const spot = list.getByTestId("catalog-row-spot_perp");
+    expect(spot).toHaveTextContent("8%");
+    expect(spot).toHaveTextContent("$20 080");
+    fireEvent.change(list.getByRole("searchbox"), { target: { value: "no-such-strategy" } });
+    expect(list.getByRole("status")).toHaveTextContent("No matching strategies");
+    fireEvent.click(list.getByRole("button", { name: "Reset" }));
+    expect(list.getByTestId("catalog-row-spot_perp")).toBeInTheDocument();
+  });
+
   it("unifies payback, leaderboard, and reserve sleeves while deduplicating aliases and isolating Sandbox", () => {
     window.localStorage.setItem("hl_desk_lang", "ru");
     const onOpenModal = vi.fn();

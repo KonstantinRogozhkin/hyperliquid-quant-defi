@@ -251,9 +251,14 @@ export function StrategiesWorkspace({
           </div>
         </section>
       ) : section === "catalog" ? (
-        <section className="card" style={{ padding: "12px 16px" }}>
-          <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
-            <div>
+        <section className={proMode ? "card" : "catalog-heading"} style={proMode ? { padding: "12px 16px" } : undefined}>
+          <div className={proMode ? undefined : "desk-heading"} style={proMode ? { display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 12 } : undefined}>
+            {!proMode ? (
+              <div>
+                <h2>{t("Strategy catalog", "Каталог стратегий")}</h2>
+                <p>{t("Select a strategy to see how it works and what can go wrong.", "Выберите стратегию, чтобы узнать, как она работает и чем рискует.")}</p>
+              </div>
+            ) : <div>
               <h2 className="section-title">
                 {t("🤖 Strategy Catalog & Plain-Language Guide", "🤖 Каталог стратегий и понятный гайд")}
               </h2>
@@ -263,7 +268,7 @@ export function StrategiesWorkspace({
                   "Живой APR, аллокация капитала, понятное объяснение механики, примеры сделок и защитные лимиты",
                 )}
               </div>
-            </div>
+            </div>}
             <div className="controls">
               <div className="subtabs" role="group" aria-label={t("Strategies sections", "Разделы стратегий")}>
                 <button
@@ -283,12 +288,12 @@ export function StrategiesWorkspace({
               </div>
               {onNavigateAnalytics && (
                 <button type="button" className="btn btn-sm" onClick={onNavigateAnalytics}>
-                  {t("📊 Performance & Risk →", "📊 Доходность и риски →")}
+                  {proMode ? t("📊 Performance & Risk →", "📊 Доходность и риски →") : t("Risk & return", "Доходность и риски")}
                 </button>
               )}
               {onNavigateLab && (
                 <button type="button" className="btn btn-sm" onClick={onNavigateLab}>
-                  {t("🧪 Sandbox (0%) →", "🧪 Полигон (0%) →")}
+                  {proMode ? t("🧪 Sandbox (0%) →", "🧪 Полигон (0%) →") : t("Sandbox", "Полигон")}
                 </button>
               )}
             </div>
@@ -337,6 +342,8 @@ export function StrategiesWorkspace({
       {/* 1. Strategy Catalog Table */}
       {subView === "showcase" && (
         <StrategyCatalogTable
+          key={proMode ? "pro" : "simple"}
+          compact={section === "catalog" && !proMode}
           data={data}
           analytics={analytics}
           proMode={proMode}

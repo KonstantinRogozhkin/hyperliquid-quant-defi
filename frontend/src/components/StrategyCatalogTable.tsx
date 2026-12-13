@@ -1,6 +1,7 @@
+import { CaretDownIcon } from "@phosphor-icons/react/dist/csr/CaretDown";
 import { Fragment, useMemo, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import type { GlossaryKey } from "../glossary";
-import { fmtPct, fmtSignedUsd, fmtUsd, fx, num, signCls } from "../helpers";
+import { fmtInt, fmtPct, fmtSignedUsd, fmtUsd, fx, num, signCls } from "../helpers";
 import { useLang } from "../i18n";
 import {
   getStrategyGuide,
@@ -803,6 +804,7 @@ function StrategyInlineDossier({
 }
 
 export function StrategyCatalogTable({
+  compact = false,
   data,
   analytics,
   proMode,
@@ -811,6 +813,7 @@ export function StrategyCatalogTable({
   onOpenGuide,
   onNavigateLab,
 }: {
+  compact?: boolean;
   data: OverviewPayload | null;
   analytics: AnalyticsPayload | null;
   proMode: boolean;
@@ -833,8 +836,8 @@ export function StrategyCatalogTable({
   const { coreAll, expAll } = useMemo(() => {
     const core = allItems.filter((item) => !item.isExperimental);
     const exp = allItems.filter((item) => item.isExperimental);
-    return { coreAll: core.length > 0 ? core : allItems, expAll: core.length > 0 ? exp : [] };
-  }, [allItems]);
+    return { coreAll: compact ? core.filter((item) => !item.isMaster) : core, expAll: exp };
+  }, [allItems, compact]);
 
   const catalogGroups = useMemo(
     () => STRATEGY_GUIDE_GROUPS.filter((g) => g.id !== "sandbox"),
@@ -930,6 +933,8 @@ export function StrategyCatalogTable({
       item.id,
       item.nameRu,
       item.nameEn,
+      item.guide?.title.ru ?? "",
+      item.guide?.title.en ?? "",
       item.guide?.tagline.ru ?? "",
       item.guide?.tagline.en ?? "",
       ...(item.guide?.howItEarns.ru ?? []),
@@ -1483,6 +1488,70 @@ export function StrategyCatalogTable({
 
   return (
     <div className="stack" data-testid="strategy-catalog-container">
+      {compact ? (
+        <section className="catalog-list" data-testid="strategy-catalog-table">
+          <div className="catalog-tools">
+            <input type="search" value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)}
+              aria-label={t("Search strategy catalog", "Поиск по каталогу стратегий")}
+              placeholder={t("Find a strategy", "Найти стратегию")} />
+            <select value={groupFilter} aria-label={t("Strategy type", "Тип стратегии")}
+              onChange={(e) => setGroupFilter(e.target.value as typeof groupFilter)}>
+              {catalogGroups.filter((g) => g.id === "all" || groupCounts[g.id]).map((g) => (
+                <option key={g.id} value={g.id}>{lang === "ru" ? g.ru : g.en}</option>
+              ))}
+            </select>
+            <button aria-pressed={allocatedOnly} onClick={() => setAllocatedOnly(!allocatedOnly)}>
+              {t("In the fund", "В фонде")} · {fmtInt(summary.allocatedCount)}
+            </button>
+            <button aria-pressed={activePosOnly} onClick={() => setActivePosOnly(!activePosOnly)}>
+              {t("With positions", "С позициями")}
+            </button>
+            {hasActiveFilters && <button onClick={() => {
+              setGroupFilter("all");
+              setSearchQuery("");
+              setAllocatedOnly(false);
+              setActivePosOnly(false);
+              setSortKey("smart");
+            }}>{t("Reset", "Сбросить")}</button>}
+          </div>
+          <div className="catalog-line catalog-labels">
+            <span>{t("Strategies", "Стратегии")} · {fmtInt(visibleCore.length)}</span>
+            <span>{t("Fund share", "Доля фонда")}</span>
+            <span>{t("Allocated", "Вложено")}</span>
+            <span>{t("Standalone return", "Доходность стратегии")}</span>
+          </div>
+          {!visibleCore.length && <p role="status">{t("No matching strategies", "Стратегии не найдены")}</p>}
+          {visibleCore.map((row) => {
+            const meta = GROUP_META[row.group];
+            const expanded = Boolean(expandedIds[row.id]);
+            return (
+              <Fragment key={row.id}>
+                <button data-testid={`catalog-row-${row.id}`} className="catalog-line catalog-entry" aria-expanded={expanded} onClick={() => toggleExpand(row.id)}>
+                  <span>
+                    <strong>{row.guide?.title[lang] || (lang === "ru" ? row.nameRu : row.nameEn)}</strong>
+                    <small>{lang === "ru" ? meta.shortRu : meta.shortEn} · <span className={row.statusCls}>{lang === "ru" ? row.statusRu : row.statusEn}</span></small>
+                  </span>
+                  <span>
+                    <small className="mobile-label">{t("Fund share", "Доля фонда")}</small>
+                    {fmtPct(row.actualWeightPct, 2, false)}
+                    <span className="weight-track"><i style={{ width: `${Math.min(100, Math.max(0, row.actualWeightPct ?? 0))}%` }} /></span>
+                  </span>
+                  <span><small className="mobile-label">{t("Allocated", "Вложено")}</small>{fmtUsd(row.allocationUsd)}</span>
+                  <span className={signCls(row.netReturnPct)}>
+                    <small className="mobile-label">{t("Standalone", "Отдельно")}</small>
+                    {fmtPct(row.netReturnPct, 2)}
+                  </span>
+                  <CaretDownIcon aria-hidden="true" />
+                </button>
+                {expanded && <StrategyInlineDossier row={row} onOpenModal={onOpenModal}
+                  onOpenGuide={onOpenGuide} onOpenLab={onNavigateLab} />}
+              </Fragment>
+            );
+          })}
+          <p>{t("Returns cover each strategy’s full history, independent of its weight in the demo fund.",
+            "Доходность показана за всю историю каждой стратегии без учёта её доли в демофонде.")}</p>
+        </section>
+      ) : <>
       {/* Compact Core KPI Summary Bar (never includes 0% Sandbox sleeves) */}
       <section className="sc-kpi-strip" aria-label={t("Strategy catalog summary", "Сводка каталога стратегий")}>
         <div className="card sc-kpi-card">
@@ -1739,6 +1808,7 @@ export function StrategyCatalogTable({
         </div>
       </section>
 
+      </>}
       {/* Isolated Experiments & R&D Sandbox Table Section */}
       {showSandboxSection && (
         <section

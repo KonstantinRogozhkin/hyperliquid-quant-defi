@@ -1,3 +1,4 @@
+import { FundSummary } from "./FundSummary";
 import { FundPace } from "./FundPace";
 import { useEffect, useMemo, useState } from "react";
 import { fmtInt, fmtPct, fmtUsd, fx, num, signCls } from "../helpers";
@@ -152,6 +153,7 @@ export function PortfolioWorkspace({
     onInitialDealConsumed?.();
   }, [initialDealKey, onInitialDealConsumed]);
 
+  const simpleFund = standaloneFundMode && !proMode && accountScope === "demo";
   const primaryPayback = useMemo(() => {
     const pb = data?.payback;
     if (!pb?.strategies?.length) return null;
@@ -271,9 +273,14 @@ export function PortfolioWorkspace({
   const feesRecoveredPct = Math.min(100, Math.max(0, num(primaryPayback?.fees_recovered_pct) ?? 0));
 
   return (
-    <div className="stack" data-testid="portfolio-workspace">
+    <div className={simpleFund ? "stack simple-fund" : "stack"} data-testid="portfolio-workspace">
       {/* Top Account Header: clean Fund header in standalone mode, or legacy Real/Demo switcher */}
-      {standaloneFundMode ? (
+      {simpleFund ? (
+        <FundSummary
+          fund={data?.payback?.strategies?.find((row) => row.strategy_id === "autopilot")}
+          timestamp={data?.payback?.generated_at_utc}
+        />
+      ) : standaloneFundMode ? (
         <section className="card" style={{ padding: "12px 16px" }}>
           <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
             <div>
@@ -349,7 +356,7 @@ export function PortfolioWorkspace({
         <LiveAccountTab viewMode="wallet" proMode={proMode} onSessionChange={onSessionChange} />
       ) : (
         <div className="stack">
-          {primaryPayback && (
+          {!simpleFund && primaryPayback && (
             <section className="payback-strip" data-testid="overview-payback-strip">
               <div className="payback-strip-metrics">
                 <span>
@@ -396,7 +403,7 @@ export function PortfolioWorkspace({
           )}
 
           {/* 4 Human-Centric Hero KPI Cards */}
-          <section className="kpi-grid">
+          {!simpleFund && <section className="kpi-grid">
             <div className="card">
               <div className="kpi-label">{t("Portfolio Value (Demo)", "Капитал демо-портфеля")}</div>
               <div className="kpi-value">{fmtUsd(demoEquity)}</div>
@@ -470,9 +477,38 @@ export function PortfolioWorkspace({
                 </div>
               </>
             )}
-          </section>
+          </section>}
 
-          {allocatedSleeves.length > 0 && (
+          {/* Clean Sub-Tabs inside Demo Portfolio */}
+          <div className="subtabs" role="group" aria-label={t("Demo portfolio sections", "Разделы демо-портфеля")}>
+            <button
+              type="button"
+              aria-pressed={demoSubTab === "summary"}
+              className={`subtab ${demoSubTab === "summary" ? "subtab-active" : ""}`}
+              onClick={() => setDemoSubTab("summary")}
+            >
+              {simpleFund ? t("Open positions", "Открытые сделки") : t("Active Deals & Allocation", "Открытые сделки и структура")} ({fmtInt(openDeals.length)})
+            </button>
+            <button
+              type="button"
+              aria-pressed={demoSubTab === "pnl"}
+              className={`subtab ${demoSubTab === "pnl" ? "subtab-active" : ""}`}
+              data-testid="fund-subtab-pnl"
+              onClick={() => setDemoSubTab("pnl")}
+            >
+              {simpleFund ? t("Results", "Результаты") : t("Live PnL & Trades", "PnL-таблица и сделки")}
+            </button>
+            <button
+              type="button"
+              aria-pressed={demoSubTab === "payback"}
+              className={`subtab ${demoSubTab === "payback" ? "subtab-active" : ""}`}
+              onClick={() => setDemoSubTab("payback")}
+            >
+              {t("30D / 90D Payback & Forecast", "Окупаемость и прогноз 30/90д")}
+            </button>
+          </div>
+
+          {allocatedSleeves.length > 0 && (!simpleFund || demoSubTab === "summary") && (
             <section className="card" style={{ padding: "12px 16px" }}>
               <div className="section-header" style={{ marginBottom: 8 }}>
                 <strong style={{ fontSize: 13 }}>
@@ -539,32 +575,6 @@ export function PortfolioWorkspace({
             </section>
           )}
 
-          {/* Clean Sub-Tabs inside Demo Portfolio */}
-          <div className="subtabs" role="group" aria-label={t("Demo portfolio sections", "Разделы демо-портфеля")}>
-            <button
-              type="button"
-              className={`subtab ${demoSubTab === "summary" ? "subtab-active" : ""}`}
-              onClick={() => setDemoSubTab("summary")}
-            >
-              {t("Active Deals & Allocation", "Открытые сделки и структура")} ({openDeals.length})
-            </button>
-            <button
-              type="button"
-              className={`subtab ${demoSubTab === "pnl" ? "subtab-active" : ""}`}
-              data-testid="fund-subtab-pnl"
-              onClick={() => setDemoSubTab("pnl")}
-            >
-              {t("Live PnL & Trades", "PnL-таблица и сделки")}
-            </button>
-            <button
-              type="button"
-              className={`subtab ${demoSubTab === "payback" ? "subtab-active" : ""}`}
-              onClick={() => setDemoSubTab("payback")}
-            >
-              {t("30D / 90D Payback & Forecast", "Окупаемость и прогноз 30/90д")}
-            </button>
-          </div>
-
           {demoSubTab === "payback" ? (
             <CapitalPaybackTab payback={data?.payback} overview={data} />
           ) : demoSubTab === "pnl" ? (
@@ -581,8 +591,8 @@ export function PortfolioWorkspace({
                   <SectionTitle k="secActiveDeals" suffix={` (${openDeals.length})`} />
                   <div className="section-sub">
                     {t(
-                      "Positions currently earning funding or spread across sandbox strategies · click a row for the leg & spread chart",
-                      "Позиции, которые прямо сейчас зарабатывают фандинг или межбиржевой спред · нажмите на строку, чтобы открыть график ног и спреда",
+                      "Select a position to see its legs and spread chart",
+                      "Выберите сделку, чтобы увидеть её состав и график спреда",
                     )}
                   </div>
                 </div>
@@ -702,7 +712,7 @@ export function PortfolioWorkspace({
               ) : (
                 <>
                   <div className="table-wrap">
-                    <table>
+                    <table className={simpleFund ? "fund-deals" : undefined}>
                       <thead>
                         <tr>
                           <Th k="colDealAsset" />
@@ -711,7 +721,7 @@ export function PortfolioWorkspace({
                           <Th k="colDealNotional" num />
                           <Th k="colDealCarryDay" num />
                           <Th k="colDealLiveApr" num />
-                          <Th k="colDealNetPnl" num />
+                          {simpleFund ? <th className="num">{t("Result", "Итог")}</th> : <Th k="colDealNetPnl" num />}
                           <Th k="colDealPayback" />
                           <th aria-hidden="true" />
                         </tr>
@@ -795,11 +805,12 @@ export function PortfolioWorkspace({
                       {filteredDeals.length > 1 && (
                         <tfoot>
                           <tr className="deals-total-row" data-testid="deals-total-row">
-                            <td colSpan={3}>
+                            <td colSpan={simpleFund ? 1 : 3}>
                               <strong>
                                 {t(`Total (${filteredDeals.length} deals)`, `Итого (${filteredDeals.length} сделок)`)}
                               </strong>
                             </td>
+                            {simpleFund && <td className="fund-total-spacer" />}
                             <td className="num">
                               <strong>{fmtUsd(filteredTotals.notional, 0)}</strong>
                             </td>
@@ -813,7 +824,7 @@ export function PortfolioWorkspace({
                             <td className={`num ${signCls(filteredTotals.netPnl)}`}>
                               <strong>{fmtUsd(filteredTotals.netPnl)}</strong>
                             </td>
-                            <td colSpan={2} />
+                            <td colSpan={simpleFund ? 1 : 2} />
                           </tr>
                         </tfoot>
                       )}
