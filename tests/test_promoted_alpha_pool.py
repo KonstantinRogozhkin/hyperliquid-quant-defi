@@ -1752,3 +1752,68 @@ def test_tracker_keeps_raw_tail_and_restarts_after_config_only_change() -> None:
     assert changed["proof_hash"] != rec["proof_hash"]
     clustered = np.repeat([0.02, -0.01], 24)
     assert pool._risk_scale(clustered) > np.std(clustered, ddof=1)
+
+
+def test_evaluate_signals_serializes_wide_market_npz_once_per_batch(monkeypatch: pytest.MonkeyPatch) -> None:
+    import stat
+
+    now, _, candles, funding = _make_synthetic_live_inputs(hours=60)
+    market = pool.build_live_8feat_wide_market(candles, funding, eligible_coins=sorted(candles), now_ms=now)
+    assert market is not None
+
+    entries = [
+        pool.PromotedAlphaEntry(
+            f"hl_m{i}",
+            f"model_{i}",
+            "rev",
+            "hl_single_venue",
+            "shadow",
+            "active",
+            "b" * 64,
+            "2026-12-13",
+            "test",
+            PREMIUM_8FEAT_STRATEGY if i % 2 == 0 else CLV_8FEAT_STRATEGY,
+            config={"lookback": 6 + i},
+        )
+        for i in range(3)
+    ]
+    prices = {coin: 100.0 for coin in candles}
+
+    # Unbatched reference weights (direct per-model sandbox runs)
+    ref_frames = [
+        ss.run_strategy_on_wide_market(entry.source, market, config=entry.config, timeout_seconds=15.0)[0]
+        for entry in entries
+    ]
+
+    write_calls: list[Path] = []
+    real_write = ss._write_wide_market_npz
+
+    def counted_write(target_npz: Path, mkt: Any) -> None:
+        write_calls.append(target_npz)
+        real_write(target_npz, mkt)
+
+    monkeypatch.setattr(ss, "_write_wide_market_npz", counted_write)
+
+    with ss.shared_wide_market_npz(market) as outer_npz:
+        assert outer_npz.is_file()
+        assert (outer_npz.stat().st_mode & 0o777) == stat.S_IRUSR | stat.S_IRGRP | stat.S_IROTH
+        # Nested batch reuses the exact same read-only archive without rewriting
+        results = list(
+            pool.evaluate_signals(entries, market, prices, min_assets=4, timeout=15.0, budget=45.0)
+        )
+        assert outer_npz.is_file()
+
+    assert not outer_npz.exists()
+    assert len(write_calls) == 1
+    assert len(results) == 3
+    for res, frame in zip(results, ref_frames, strict=True):
+        assert res.error is None and res.deferred is None
+        vals = frame.loc[market.hours[-1]].reindex(market.coins).to_numpy(dtype=float, copy=True)
+        vals -= float(vals.mean())
+        expected = {
+            str(c): float(w)
+            for c, w in zip(market.coins, vals / float(np.sum(np.abs(vals))), strict=True)
+            if abs(w) > 1e-6
+        }
+        assert res.weights == pytest.approx(expected)
+

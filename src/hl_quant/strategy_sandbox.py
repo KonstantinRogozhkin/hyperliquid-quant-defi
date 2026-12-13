@@ -7,14 +7,18 @@ from __future__ import annotations
 
 import ast
 import builtins as _py_builtins
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 import hashlib
 import json
 import math
+import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import threading
 from typing import Any, Callable
 
 import numpy as np
@@ -511,6 +515,128 @@ def load_strategy_callable(source: str) -> tuple[Callable[[WideMarketView, dict[
     return fn, mode
 
 
+_SHARED_MARKET_LOCK = threading.Lock()
+_SHARED_MARKET_NPZ: dict[int, tuple[af.WideMarket, Path, tempfile.TemporaryDirectory[str], int]] = {}
+
+
+def _write_wide_market_npz(target_npz: Path, market: af.WideMarket) -> None:
+    """Serialize all 26 ``WideMarket`` matrices to ``target_npz`` once (pickle-free)."""
+    zeros = pd.DataFrame(0.0, index=market.hl_close.index, columns=market.hl_close.columns, dtype=float)
+    hl_open = market.hl_open if market.hl_open is not None else market.hl_close
+    hl_high = market.hl_high if market.hl_high is not None else market.hl_close
+    hl_low = market.hl_low if market.hl_low is not None else market.hl_close
+    hl_trades = market.hl_trades if market.hl_trades is not None else zeros
+    hl_premium = market.hl_premium if market.hl_premium is not None else zeros
+
+    np.savez(
+        target_npz,
+        hours=np.asarray(market.hours, dtype=np.int64),
+        hl_close=market.hl_close.to_numpy(dtype=np.float64, copy=False),
+        hl_open=hl_open.to_numpy(dtype=np.float64, copy=False),
+        hl_high=hl_high.to_numpy(dtype=np.float64, copy=False),
+        hl_low=hl_low.to_numpy(dtype=np.float64, copy=False),
+        hl_ret_next=market.hl_ret_next.to_numpy(dtype=np.float64, copy=False),
+        hl_fund_next=market.hl_fund_next.to_numpy(dtype=np.float64, copy=False),
+        hl_rate_h=market.hl_rate_h.to_numpy(dtype=np.float64, copy=False),
+        hl_notional=market.hl_notional.to_numpy(dtype=np.float64, copy=False),
+        hl_trades=hl_trades.to_numpy(dtype=np.float64, copy=False),
+        hl_premium=hl_premium.to_numpy(dtype=np.float64, copy=False),
+        bybit_close=market.bybit_close.to_numpy(dtype=np.float64, copy=False),
+        bybit_ret_next=market.bybit_ret_next.to_numpy(dtype=np.float64, copy=False),
+        bybit_fund_next=market.bybit_fund_next.to_numpy(dtype=np.float64, copy=False),
+        bybit_rate_h=market.bybit_rate_h.to_numpy(dtype=np.float64, copy=False),
+        bybit_notional=market.bybit_notional.to_numpy(dtype=np.float64, copy=False),
+        binance_close=market.binance_close.to_numpy(dtype=np.float64, copy=False),
+        binance_ret_next=market.binance_ret_next.to_numpy(dtype=np.float64, copy=False),
+        binance_fund_next=market.binance_fund_next.to_numpy(dtype=np.float64, copy=False),
+        binance_rate_h=market.binance_rate_h.to_numpy(dtype=np.float64, copy=False),
+        binance_notional=market.binance_notional.to_numpy(dtype=np.float64, copy=False),
+        okx_close=market.okx_close.to_numpy(dtype=np.float64, copy=False),
+        okx_ret_next=market.okx_ret_next.to_numpy(dtype=np.float64, copy=False),
+        okx_fund_next=market.okx_fund_next.to_numpy(dtype=np.float64, copy=False),
+        okx_rate_h=market.okx_rate_h.to_numpy(dtype=np.float64, copy=False),
+        okx_notional=market.okx_notional.to_numpy(dtype=np.float64, copy=False),
+    )
+
+
+@contextmanager
+def shared_wide_market_npz(market: af.WideMarket) -> Iterator[Path]:
+    """Serialize ``market`` once to a read-only ``.npz`` shared across a batch of sandbox runs.
+
+    Each child ``python -I`` subprocess still executes in its own isolated temporary directory for
+    ``cwd``, source, config, and output artifacts, while reusing the read-only (``0o444``) input
+    tensor archive instead of rewriting 26 matrices per model.
+    """
+    key = id(market)
+    created_tmp: tempfile.TemporaryDirectory[str] | None = None
+    with _SHARED_MARKET_LOCK:
+        existing = _SHARED_MARKET_NPZ.get(key)
+        if existing is not None and existing[0] is market:
+            _, npz_path, tmp_holder, refcnt = existing
+            _SHARED_MARKET_NPZ[key] = (market, npz_path, tmp_holder, refcnt + 1)
+            shared_path: Path | None = npz_path
+        else:
+            shared_path = None
+
+    if shared_path is None:
+        created_tmp = tempfile.TemporaryDirectory(prefix="hl_market_batch_")
+        try:
+            npz_candidate = Path(created_tmp.name) / "market_in.npz"
+            _write_wide_market_npz(npz_candidate, market)
+            os.chmod(npz_candidate, 0o444)
+        except BaseException:
+            created_tmp.cleanup()
+            raise
+        with _SHARED_MARKET_LOCK:
+            existing = _SHARED_MARKET_NPZ.get(key)
+            if existing is not None and existing[0] is market:
+                _, npz_path, tmp_holder, refcnt = existing
+                _SHARED_MARKET_NPZ[key] = (market, npz_path, tmp_holder, refcnt + 1)
+                shared_path = npz_path
+                discard_tmp = created_tmp
+            else:
+                _SHARED_MARKET_NPZ[key] = (market, npz_candidate, created_tmp, 1)
+                shared_path = npz_candidate
+                discard_tmp = None
+        if discard_tmp is not None:
+            try:
+                os.chmod(Path(discard_tmp.name) / "market_in.npz", 0o600)
+            except OSError:
+                pass
+            discard_tmp.cleanup()
+
+    try:
+        yield shared_path
+    finally:
+        cleanup_holder: tempfile.TemporaryDirectory[str] | None = None
+        cleanup_npz: Path | None = None
+        with _SHARED_MARKET_LOCK:
+            cur = _SHARED_MARKET_NPZ.get(key)
+            if cur is not None and cur[0] is market:
+                _, cur_npz, cur_tmp, refcnt = cur
+                if refcnt <= 1:
+                    _SHARED_MARKET_NPZ.pop(key, None)
+                    cleanup_holder = cur_tmp
+                    cleanup_npz = cur_npz
+                else:
+                    _SHARED_MARKET_NPZ[key] = (market, cur_npz, cur_tmp, refcnt - 1)
+        if cleanup_holder is not None:
+            if cleanup_npz is not None:
+                try:
+                    os.chmod(cleanup_npz, 0o600)
+                except OSError:
+                    pass
+            cleanup_holder.cleanup()
+
+
+def _lookup_shared_market_npz(market: af.WideMarket) -> Path | None:
+    with _SHARED_MARKET_LOCK:
+        entry = _SHARED_MARKET_NPZ.get(id(market))
+        if entry is not None and entry[0] is market and entry[1].is_file():
+            return entry[1]
+    return None
+
+
 def _run_strategy_subprocess(
     source: str,
     market: af.WideMarket,
@@ -521,50 +647,19 @@ def _run_strategy_subprocess(
     """Execute untrusted strategy code in an isolated child Python process using pickle-free NPZ/JSON IPC."""
     validate_strategy_source(source)
     src_root = str(Path(__file__).resolve().parents[1])
-    zeros = pd.DataFrame(0.0, index=market.hl_close.index, columns=market.hl_close.columns, dtype=float)
-    hl_open = market.hl_open if market.hl_open is not None else market.hl_close
-    hl_high = market.hl_high if market.hl_high is not None else market.hl_close
-    hl_low = market.hl_low if market.hl_low is not None else market.hl_close
-    hl_trades = market.hl_trades if market.hl_trades is not None else zeros
-    hl_premium = market.hl_premium if market.hl_premium is not None else zeros
+    shared_in_npz = _lookup_shared_market_npz(market)
 
     with tempfile.TemporaryDirectory(prefix="hl_sandbox_") as tmp:
         tmp_dir = Path(tmp)
-        in_npz = tmp_dir / "market_in.npz"
+        if shared_in_npz is not None:
+            in_npz = shared_in_npz
+        else:
+            in_npz = tmp_dir / "market_in.npz"
+            _write_wide_market_npz(in_npz, market)
         in_meta = tmp_dir / "meta_in.json"
         src_py = tmp_dir / "strategy.py"
         out_npz = tmp_dir / "output.npz"
         out_meta = tmp_dir / "output_meta.json"
-
-        np.savez(
-            in_npz,
-            hours=np.asarray(market.hours, dtype=np.int64),
-            hl_close=market.hl_close.to_numpy(dtype=np.float64, copy=False),
-            hl_open=hl_open.to_numpy(dtype=np.float64, copy=False),
-            hl_high=hl_high.to_numpy(dtype=np.float64, copy=False),
-            hl_low=hl_low.to_numpy(dtype=np.float64, copy=False),
-            hl_ret_next=market.hl_ret_next.to_numpy(dtype=np.float64, copy=False),
-            hl_fund_next=market.hl_fund_next.to_numpy(dtype=np.float64, copy=False),
-            hl_rate_h=market.hl_rate_h.to_numpy(dtype=np.float64, copy=False),
-            hl_notional=market.hl_notional.to_numpy(dtype=np.float64, copy=False),
-            hl_trades=hl_trades.to_numpy(dtype=np.float64, copy=False),
-            hl_premium=hl_premium.to_numpy(dtype=np.float64, copy=False),
-            bybit_close=market.bybit_close.to_numpy(dtype=np.float64, copy=False),
-            bybit_ret_next=market.bybit_ret_next.to_numpy(dtype=np.float64, copy=False),
-            bybit_fund_next=market.bybit_fund_next.to_numpy(dtype=np.float64, copy=False),
-            bybit_rate_h=market.bybit_rate_h.to_numpy(dtype=np.float64, copy=False),
-            bybit_notional=market.bybit_notional.to_numpy(dtype=np.float64, copy=False),
-            binance_close=market.binance_close.to_numpy(dtype=np.float64, copy=False),
-            binance_ret_next=market.binance_ret_next.to_numpy(dtype=np.float64, copy=False),
-            binance_fund_next=market.binance_fund_next.to_numpy(dtype=np.float64, copy=False),
-            binance_rate_h=market.binance_rate_h.to_numpy(dtype=np.float64, copy=False),
-            binance_notional=market.binance_notional.to_numpy(dtype=np.float64, copy=False),
-            okx_close=market.okx_close.to_numpy(dtype=np.float64, copy=False),
-            okx_ret_next=market.okx_ret_next.to_numpy(dtype=np.float64, copy=False),
-            okx_fund_next=market.okx_fund_next.to_numpy(dtype=np.float64, copy=False),
-            okx_rate_h=market.okx_rate_h.to_numpy(dtype=np.float64, copy=False),
-            okx_notional=market.okx_notional.to_numpy(dtype=np.float64, copy=False),
-        )
         in_meta.write_text(
             json.dumps({"coins": list(market.coins), "config": dict(config or {})}),
             encoding="utf-8",

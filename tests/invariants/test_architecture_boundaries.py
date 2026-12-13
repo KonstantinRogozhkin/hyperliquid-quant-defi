@@ -40,6 +40,7 @@ V2_DOMAIN_PACKAGES: tuple[str, ...] = (
     "domain",
     "data",
     "alpha",
+    "autopilot",
     "portfolio",
     "treasury",
     "execution",
@@ -47,9 +48,35 @@ V2_DOMAIN_PACKAGES: tuple[str, ...] = (
     "storage",
     "shadow",
     "apps",
+    "diagnostics",
+    "api",
+    "telemetry",
     "common",
 )
 MAX_V2_MODULE_LINES = 1_200
+
+# Pre-existing promoted alpha bundles whose SHA256 manifests are pinned in live track records;
+# newly promoted models must pass ``ruff`` hygiene cleanly before manifest hashing.
+_GRANDFATHERED_PROMOTED_ALPHA_LINT_IDS: frozenset[str] = frozenset(
+    {
+        "hl_05181271",
+        "hl_34b3c513",
+        "hl_37293e0c",
+        "hl_4f9d9681",
+        "hl_711d72c0",
+        "hl_8da6ee74",
+        "hl_90aa6e2d",
+        "hl_972d00af",
+        "hl_9f13482d",
+        "hl_a39ecdf6",
+        "hl_a54a552f",
+        "hl_afb20776",
+        "hl_cd4b3dde",
+        "hl_e6e31dce",
+        "hl_f353e04a",
+        "hl_f7f2e479",
+    }
+)
 
 _HEX_64_RE = re.compile(r"(?<![0-9a-fA-F])(?:0x)?[0-9a-fA-F]{64}(?![0-9a-fA-F])")
 _BOT_TOKEN_RE = re.compile(r"\b\d{8,12}:[A-Za-z0-9_-]{30,}\b")
@@ -149,7 +176,7 @@ def test_domain_has_no_io_or_outer_layer_imports() -> None:
 
 
 def test_api_and_metrics_remain_read_only_and_isolated() -> None:
-    """Rule 2: ``api/**``, ``metrics.py`` and ``telemetry/**`` never import SQLite, storage, or live execution."""
+    """Rule 2: ``api/**``, ``metrics.py``, ``telemetry/**``, and ``diagnostics/**`` never import SQLite, storage, or live execution."""
     files = _iter_py_files(PKG_ROOT / "api")
     metrics_file = PKG_ROOT / "metrics.py"
     assert metrics_file.is_file(), f"Missing {metrics_file}"
@@ -157,6 +184,9 @@ def test_api_and_metrics_remain_read_only_and_isolated() -> None:
     telemetry_files = _iter_py_files(PKG_ROOT / "telemetry")
     assert telemetry_files, f"Expected metrics collector modules under {PKG_ROOT / 'telemetry'}"
     files.extend(telemetry_files)
+    diagnostics_files = _iter_py_files(PKG_ROOT / "diagnostics")
+    assert diagnostics_files, f"Expected diagnostics modules under {PKG_ROOT / 'diagnostics'}"
+    files.extend(diagnostics_files)
     assert files
 
     forbidden = (
@@ -330,7 +360,18 @@ def test_config_yaml_files_are_safe_secret_free_and_execution_disabled() -> None
 
 
 def test_v2_domain_modules_stay_under_line_budget() -> None:
-    """Rule 7: Every Python module inside v2 domain packages stays ``<= 1,200`` lines."""
+    """Rule 7: Every subpackage under ``src/hl_quant/`` is registered and every module stays ``<= 1,200`` lines."""
+    actual_subpackages = {
+        p.name
+        for p in PKG_ROOT.iterdir()
+        if p.is_dir() and not p.name.startswith("__") and any(p.rglob("*.py"))
+    }
+    unregistered = sorted(actual_subpackages - set(V2_DOMAIN_PACKAGES))
+    assert not unregistered, (
+        "Subpackages under src/hl_quant/ missing from V2_DOMAIN_PACKAGES line-budget gate: "
+        + ", ".join(unregistered)
+    )
+
     checked = 0
     oversized: list[str] = []
     for pkg in V2_DOMAIN_PACKAGES:
@@ -415,5 +456,68 @@ def test_source_packages_are_not_git_ignored() -> None:
             "Tracked source/config files must never be matched by .gitignore:\n"
             + "\n".join(ignored)
         )
+
+
+# --------------------------------------------------------------------------- Rule 10
+
+
+def test_autopilot_has_no_api_scheduler_or_live_adapter_imports() -> None:
+    """Rule 10: ``autopilot/**`` never imports FastAPI, scheduler, raw SQLite, or live execution adapters."""
+    autopilot_files = _iter_py_files(PKG_ROOT / "autopilot")
+    assert autopilot_files, f"Expected autopilot modules under {PKG_ROOT / 'autopilot'}"
+
+    forbidden = (
+        "fastapi",
+        "uvicorn",
+        "sqlite3",
+        "hl_quant.api",
+        "hl_quant.scheduler",
+        "hl_quant.execution.adapters.hl_testnet",
+        "hl_quant.hl_testnet_executor",
+        "hl_quant.cross_usdc_micro_execution",
+        "scripts",
+    )
+    violations = _collect_import_violations(autopilot_files, forbidden)
+    assert not violations, "Autopilot boundary violations:\n" + "\n".join(violations)
+
+
+# --------------------------------------------------------------------------- Rule 11
+
+
+def test_promoted_alphas_pass_lint_hygiene_ratchet() -> None:
+    """Rule 11: Newly promoted alpha bundles under ``config/promoted_alphas/models/`` must pass ruff lint hygiene."""
+    import shutil
+    import subprocess
+    import sys
+
+    models_dir = CONFIG_ROOT / "promoted_alphas" / "models"
+    if not models_dir.is_dir():
+        return
+    strategy_files = sorted(models_dir.glob("*/strategy.py"))
+    if not strategy_files:
+        return
+
+    ruff_bin = Path(sys.executable).with_name("ruff")
+    cmd_prefix = [str(ruff_bin)] if ruff_bin.is_file() else ([shutil.which("ruff") or "ruff"])
+
+    new_models = [p for p in strategy_files if p.parent.name not in _GRANDFATHERED_PROMOTED_ALPHA_LINT_IDS]
+    if new_models:
+        proc = subprocess.run(
+            [*cmd_prefix, "check", "--select", "E9,E402,F401,F811,F821,F841,B", *(str(p) for p in new_models)],
+            cwd=REPO_ROOT,
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        assert proc.returncode == 0, (
+            "Newly promoted alpha strategy.py files failed ruff hygiene (fix before hashing manifest):\n"
+            + (proc.stdout or proc.stderr)
+        )
+
+    present_ids = {p.parent.name for p in strategy_files}
+    stale_grandfathered = sorted(_GRANDFATHERED_PROMOTED_ALPHA_LINT_IDS - present_ids)
+    assert not stale_grandfathered, (
+        "Remove deleted models from _GRANDFATHERED_PROMOTED_ALPHA_LINT_IDS: " + ", ".join(stale_grandfathered)
+    )
 
 

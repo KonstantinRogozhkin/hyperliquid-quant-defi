@@ -209,6 +209,11 @@ from hl_quant.autopilot.expected_returns import (
     estimate_sleeve_obs_days_and_vol_pct as estimate_sleeve_obs_days_and_vol_pct,
     robust_xs_expected_apr_pct as robust_xs_expected_apr_pct,
 )
+from hl_quant.autopilot.weight_priors import (
+    _compute_raw_mn_optimizer_scores as _compute_raw_mn_optimizer_scores,
+    _select_eligible_mn_sleeves as _select_eligible_mn_sleeves,
+    _split_autopilot_reserve as _split_autopilot_reserve,
+)
 from hl_quant.autopilot.weights import (
     _build_projection_caps as _build_projection_caps,
     _xs_lacks_robust_edge as _xs_lacks_robust_edge,
