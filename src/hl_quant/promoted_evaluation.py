@@ -69,8 +69,12 @@ def evaluate_signals(
                 return SignalResult(deferred="budget")
             return SignalResult(error=f"{type(exc).__name__}:{exc}")
 
-    if len(entries) < 2 or budget < 2 * timeout:
-        yield from map(evaluate, entries)
-    else:
-        with ThreadPoolExecutor(max_workers=2, thread_name_prefix="pool-sandbox") as executor:
-            yield from executor.map(evaluate, entries)
+    if not entries:
+        return
+
+    with ss.shared_wide_market_npz(market):
+        if len(entries) < 2 or budget < 2 * timeout:
+            yield from map(evaluate, entries)
+        else:
+            with ThreadPoolExecutor(max_workers=2, thread_name_prefix="pool-sandbox") as executor:
+                yield from executor.map(evaluate, entries)

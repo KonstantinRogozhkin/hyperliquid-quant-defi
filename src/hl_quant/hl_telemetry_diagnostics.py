@@ -91,6 +91,11 @@ from hl_quant.diagnostics.telemetry.recording import (
     stamp_strategy_tick_artifacts as stamp_strategy_tick_artifacts,
     update_position_excursion as update_position_excursion,
 )
+from hl_quant.diagnostics.telemetry.open_trade_rows import (
+    _compute_min_payback_hours as _compute_min_payback_hours,
+    _entry_payback_hours as _entry_payback_hours,
+    _open_trade_rows as _open_trade_rows,
+)
 from hl_quant.diagnostics.telemetry.trade_extraction import (
     _TradeHistory as _TradeHistory,
     _HistoryEntry as _HistoryEntry,
@@ -99,11 +104,8 @@ from hl_quant.diagnostics.telemetry.trade_extraction import (
     _HISTORIES as _HISTORIES,
     _load_trade_history as _load_trade_history,
     _build_trade_history as _build_trade_history,
-    _compute_min_payback_hours as _compute_min_payback_hours,
-    _entry_payback_hours as _entry_payback_hours,
     _disambiguate_trade_ids as _disambiguate_trade_ids,
     _diagnostic_trade_rows as _diagnostic_trade_rows,
-    _open_trade_rows as _open_trade_rows,
     _extract_strategy_trades as _extract_strategy_trades,
     _gate_counterfactual_key as _gate_counterfactual_key,
     _load_counterfactual_lookup as _load_counterfactual_lookup,
