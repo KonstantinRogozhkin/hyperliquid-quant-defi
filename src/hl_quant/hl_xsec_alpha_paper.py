@@ -19,9 +19,8 @@ Design invariants:
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 import json
@@ -34,9 +33,15 @@ from typing import Any
 
 import httpx
 import numpy as np
-import pandas as pd
 
 from hl_quant import persistence_clock as pc
+from hl_quant.storage.paper_ledger import (
+    checkpoint_version,
+    commit_paper_tick,
+    paper_ledger_lock,
+    read_paper_state,
+    serialized_tick,
+)
 from hl_quant.hl_diagnostics_doctor import compute_config_hash, current_build_sha
 from hl_quant.hl_payback import (
     accrue_idle_cash_reserve_yield,
@@ -59,8 +64,7 @@ from hl_quant.hl_telemetry_diagnostics import (
     update_position_excursion,
 )
 from hl_quant.instrument_registry import compute_rolling_btc_betas
-from hl_quant.common.io import dict_or_empty, write_json_atomic
-from hl_quant.common.state_io import read_state
+from hl_quant.common.io import dict_or_empty
 from hl_quant.common.num import as_float, opt_finite_float
 
 HL_INFO_URL = "https://api.hyperliquid.xyz/info"
@@ -299,61 +303,6 @@ def _compute_coin_btc_betas(
         now_ms=now_ms,
         beta_lookback_hours=beta_lookback_hours,
     )
-
-
-_XSEC_LEDGER_LOCKS_GUARD = threading.Lock()
-_XSEC_LEDGER_THREAD_LOCKS: dict[str, threading.Lock] = {}
-
-
-@contextmanager
-def _xsec_ledger_lock(state_dir: Path) -> Iterator[None]:
-    """Serialize in-process and cross-process XS ledger ticks (hourly/15m + meta-combiner)."""
-    state_dir.mkdir(parents=True, exist_ok=True)
-    key = str(state_dir.resolve())
-    with _XSEC_LEDGER_LOCKS_GUARD:
-        t_lock = _XSEC_LEDGER_THREAD_LOCKS.setdefault(key, threading.Lock())
-    t_lock.acquire()
-    fd = -1
-    try:
-        try:
-            import fcntl
-
-            fd = os.open(state_dir / ".ledger.lock", os.O_RDWR | os.O_CREAT, 0o644)
-            fcntl.flock(fd, fcntl.LOCK_EX)
-        except (ImportError, OSError):
-            if fd >= 0:
-                try:
-                    os.close(fd)
-                except OSError:
-                    pass
-                fd = -1
-        yield
-    finally:
-        if fd >= 0:
-            try:
-                os.close(fd)
-            except OSError:
-                pass
-        t_lock.release()
-
-
-def _append_parquet_atomic(path: Path, rows: list[dict[str, Any]]) -> pd.DataFrame:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    if not rows:
-        return pd.read_parquet(path) if path.is_file() else pd.DataFrame()
-    new_df = pd.DataFrame(rows)
-    if path.is_file():
-        try:
-            old_df = pd.read_parquet(path)
-            out_df = pd.concat([old_df, new_df], ignore_index=True)
-        except Exception:
-            out_df = new_df
-    else:
-        out_df = new_df
-    tmp = path.with_suffix(".tmp.parquet")
-    out_df.to_parquet(tmp, index=False)
-    tmp.replace(path)
-    return out_df
 
 
 def _winsorized_zscores(values: dict[str, float], clip: float = 3.0) -> dict[str, float]:
@@ -1449,10 +1398,7 @@ def compute_xsec_target_weights(
 
 
 def _load_or_init_state(state_path: Path, cfg: XSecAlphaConfig) -> dict[str, Any]:
-    st = read_state(state_path)
-    if (state_path.parent / "ticks.parquet").exists() or (state_path.parent / "trades.parquet").exists():
-        if st is None or as_float(st.get("equity_usd"), -1) < 0 or not isinstance(st.get("positions"), dict):
-            raise ValueError("Invalid XS checkpoint for existing ledger")
+    st = read_paper_state(state_path, strict=True)
     if st is not None:
         start_cap = as_float(st.get("starting_capital_usd"), cfg.starting_capital_usd)
         if start_cap <= 0.0:
@@ -2464,6 +2410,7 @@ def _suppress_dust_resizes(
     return out
 
 
+@serialized_tick
 def plan_xsec_alpha_tick_intents(
     client: httpx.Client | None = None,
     *,
@@ -3535,6 +3482,7 @@ def plan_xsec_alpha_tick_intents(
         "ts_ms": ts_ms,
         "state_dir": state_dir,
         "state_path": state_path,
+        "checkpoint_version": checkpoint_version(state_dir),
         "ticks_path": ticks_path,
         "trades_path": trades_path,
         "cfg": cfg,
@@ -3589,9 +3537,6 @@ def apply_xsec_alpha_fills(
 
     ts_ms: int = int(plan["ts_ms"])
     state_dir: Path = plan["state_dir"]
-    state_path: Path = plan["state_path"]
-    ticks_path: Path = plan["ticks_path"]
-    trades_path: Path = plan["trades_path"]
     cfg: XSecAlphaConfig = plan["cfg"]
     state: dict[str, Any] = plan["state"]
     positions: dict[str, dict[str, Any]] = plan["positions"]
@@ -4120,10 +4065,14 @@ def apply_xsec_alpha_fills(
         ts_ms=ts_ms,
         tick_rows=[tick_row],
     )
-    write_json_atomic(state_path, state)
-    _append_parquet_atomic(ticks_path, [tick_row])
-    if trade_rows:
-        _append_parquet_atomic(trades_path, trade_rows)
+    commit_paper_tick(
+        state_dir,
+        state,
+        ticks=[tick_row],
+        trades=trade_rows,
+        expected_version=plan.get("checkpoint_version"),
+        require_nonnegative=True,
+    )
     return {
         "skipped": False,
         "state": state,
@@ -4149,7 +4098,7 @@ def run_xsec_alpha_paper_tick(
     precomputed_betas: dict[str, float] | None = None,
 ) -> dict[str, Any]:
     """Run one idempotent HyperCore Cross-Sectional Alpha paper tick."""
-    with _xsec_ledger_lock(state_dir):
+    with paper_ledger_lock(state_dir, legacy_lock=True):
         plan = plan_xsec_alpha_tick_intents(
             client,
             state_dir=state_dir,

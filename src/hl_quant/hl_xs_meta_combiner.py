@@ -11,20 +11,19 @@ and persists combined batch netting telemetry to ``data/paper/hl_xs_meta_combine
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator
-from contextlib import ExitStack, contextmanager
+from collections.abc import Callable
+from contextlib import ExitStack
 from dataclasses import replace
 from datetime import datetime, timezone
 import json
 import math
-import os
 from pathlib import Path
-import threading
 import time
 from typing import Any
 
 import httpx
 
+from hl_quant.storage.paper_ledger import paper_ledger_lock, read_paper_state
 from hl_quant import hl_portfolio_netting as pn
 from hl_quant import hl_promoted_alpha_pool_paper as papp
 from hl_quant import hl_xs_clv_pressure_paper as xclv
@@ -65,43 +64,6 @@ def _f(v: object, default: float = 0.0) -> float:
     except (TypeError, ValueError):
         return default
     return x if math.isfinite(x) else default
-
-
-_META_LOCKS_GUARD = threading.Lock()
-_META_THREAD_LOCKS: dict[str, threading.Lock] = {}
-
-
-@contextmanager
-def _xs_meta_ledger_lock(data_root: Path) -> Iterator[None]:
-    """Serialize in-process and cross-process XS Meta-Combiner state writes."""
-    lock_dir = data_root / "hl_xs_meta_combiner"
-    lock_dir.mkdir(parents=True, exist_ok=True)
-    key = str(lock_dir.resolve())
-    with _META_LOCKS_GUARD:
-        t_lock = _META_THREAD_LOCKS.setdefault(key, threading.Lock())
-    t_lock.acquire()
-    fd = -1
-    try:
-        try:
-            import fcntl
-
-            fd = os.open(lock_dir / ".ledger.lock", os.O_RDWR | os.O_CREAT, 0o644)
-            fcntl.flock(fd, fcntl.LOCK_EX)
-        except (ImportError, OSError):
-            if fd >= 0:
-                try:
-                    os.close(fd)
-                except OSError:
-                    pass
-                fd = -1
-        yield
-    finally:
-        if fd >= 0:
-            try:
-                os.close(fd)
-            except OSError:
-                pass
-        t_lock.release()
 
 
 def _load_json(path: Path) -> dict[str, Any]:
@@ -148,7 +110,9 @@ def _collect_open_coins(
 ) -> list[str]:
     coins: set[str] = set()
     for _sid, folder, _factory in specs:
-        st = _load_json(data_root / folder / "state.json")
+        directory = data_root / folder
+        with paper_ledger_lock(directory, legacy_lock=True):
+            st = read_paper_state(directory / "state.json", strict=True) or {}
         pos = st.get("positions")
         if isinstance(pos, dict):
             for c in pos.keys():
@@ -410,9 +374,9 @@ def run_xs_meta_combiner_tick(
     meta_state_path = data_root / "hl_xs_meta_combiner" / "state.json"
 
     with ExitStack() as lock_stack:
-        lock_stack.enter_context(_xs_meta_ledger_lock(data_root))
+        lock_stack.enter_context(paper_ledger_lock(meta_state_path.parent, legacy_lock=True))
         for _sid, folder, _factory in active_specs:
-            lock_stack.enter_context(xsec._xsec_ledger_lock(data_root / folder))
+            lock_stack.enter_context(paper_ledger_lock(data_root / folder, legacy_lock=True))
 
         # 2. Plan target intents for all active XS sleeves synchronously at ts_ms
         for sid, folder, _factory in active_specs:
