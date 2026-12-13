@@ -179,7 +179,8 @@ def _evaluate_locked(data_root: Path, cfg: CircuitBreakerConfig, now_ms: int | N
     tripped = severity in ("degraded", "halted")
     cooldown_ms = int(cfg.degraded_cooldown_minutes * 60_000)
     same_cfg = prev.get("config_hash") == cfg.config_hash()
-    prev_reasons = prev.get("reasons") if isinstance(prev.get("reasons"), list) else []
+    raw_reasons = prev.get("reasons")
+    prev_reasons = raw_reasons if isinstance(raw_reasons, list) else []
     only_recon_prev = bool(prev_reasons) and all(
         isinstance(r, dict) and r.get("code") == "reconciliation_drift" for r in prev_reasons
     )

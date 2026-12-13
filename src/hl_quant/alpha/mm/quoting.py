@@ -48,8 +48,11 @@ _POW10: tuple[float, ...] = (1.0, 10.0, 100.0, 1_000.0, 10_000.0, 100_000.0, 1_0
 class AssetSpecLike(Protocol):
     """Minimal structural contract satisfied by ``AssetSpec`` and ``InstrumentSpec``."""
 
-    sz_decimals: int
-    growth_mode: bool
+    @property
+    def sz_decimals(self) -> int: ...
+
+    @property
+    def growth_mode(self) -> bool: ...
 
 
 # --------------------------------------------------------------------------- Pure Hyperliquid precision helpers

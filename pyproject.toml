@@ -55,12 +55,21 @@ include = [
   "src/hl_quant/alpha/carry",
   "src/hl_quant/alpha/cta",
   "src/hl_quant/autopilot",
-  "src/hl_quant/hl_autopilot.py",
   "src/hl_quant/common",
   "src/hl_quant/domain",
   "src/hl_quant/portfolio",
   "src/hl_quant/storage",
   "src/hl_quant/treasury",
+  "src/hl_quant/alpha/mm/quoting.py",
+  "src/hl_quant/apps/low_latency_runner.py",
+  "src/hl_quant/hl_autopilot.py",
+  "src/hl_quant/hl_circuit_breaker.py",
+  "src/hl_quant/hl_xsec_alpha_paper.py",
+  "src/hl_quant/metrics.py",
+  "src/hl_quant/scheduler.py",
+  "src/hl_quant/telemetry/collectors/live_health.py",
+  "src/hl_quant/telemetry/collectors/worker.py",
+  "src/hl_quant/telemetry/core.py",
 ]
 pythonVersion = "3.11"
 typeCheckingMode = "basic"
