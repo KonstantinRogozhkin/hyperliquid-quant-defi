@@ -1,3 +1,4 @@
+import { ShieldCheckIcon } from "@phosphor-icons/react/dist/csr/ShieldCheck";
 import { useEffect, useState } from "react";
 import { fmtInt, fmtPct, fmtSignedUsd, fmtUsd, num, signCls } from "../helpers";
 import { useLang } from "../i18n";
@@ -18,12 +19,13 @@ function usable(watch: PaperRiskWatch, fund: WatchedFund, now: number) {
     num(watch.budget.daily_pnl_usd) !== null && num(watch.estimated_net_usd) !== null;
 }
 
-export function FundRiskWatch({ fund, watch, sleeveName }: {
+export function FundRiskWatch({ fund, watch, sleeveName, history }: {
+  history?: React.ReactNode;
   fund: WatchedFund;
   watch?: PaperRiskWatch | null;
   sleeveName: (key: string) => string;
 }) {
-  const { t } = useLang();
+  const { t, lang } = useLang();
   const [, refresh] = useState(0);
   // Expire a displayed estimate even if automatic data refresh has been paused.
   useEffect(() => {
@@ -33,12 +35,15 @@ export function FundRiskWatch({ fund, watch, sleeveName }: {
     return () => window.clearTimeout(timer);
   }, [watch, fund]);
 
-  if (!watch && !fund.last_tick_ms) return null;
+  if (!watch && !fund.last_tick_ms && !history) return null;
   if (!watch || !usable(watch, fund, Date.now())) {
     return (
+      <>
       <div className="card fund-watch warn" role="status">
         {t("Demo fund · Waiting for a fresh risk check", "Демофонд · Ждём свежую оценку риска")}
       </div>
+      {history}
+      </>
     );
   }
 
@@ -54,8 +59,39 @@ export function FundRiskWatch({ fund, watch, sleeveName }: {
     .filter(([, value]) => num(value) !== null)
     .sort((a, b) => Math.abs(b[1]) - Math.abs(a[1]));
   const utc = (ts: number) => new Date(ts).toISOString().slice(11, 16) + " UTC";
+  const limit = (
+    <>
+      <span>{defensive ? t("Drawdown from peak", "Просадка от пика")
+            : mode === "freeze" ? t("To defensive mode", "До защитного режима")
+            : t("To next risk limit", "До ограничения риска")}</span>
+      <b>{defensive ? fmtPct(watch.budget.drawdown_pct, 2, false)
+            : complete ? fmtUsd(watch.next_loss_buffer_usd) : "—"}</b>
+    </>
+  );
+  const peak = Math.max(1, ...moves.map(([, value]) => Math.abs(value)));
+  const healthy = mode === "normal" && complete && !watch.urgent && !watch.reserve_guard?.blocked;
   return (
-    <section className="card fund-watch" data-testid="fund-risk-watch">
+    <section className={history ? "overview-watch" : "card fund-watch"} data-testid="fund-risk-watch">
+      {history ? (
+        <div className="fund-strip">
+          <div>
+            <h2>{t("Demo fund", "Демофонд")}</h2>
+            <span>{new Date(watch.ts_ms).toLocaleDateString(lang, {
+              day: "numeric", month: "short", timeZone: "UTC",
+            })} · {utc(watch.ts_ms)}</span>
+          </div>
+          <div><span>{t("Estimated equity", "Оценка капитала")}</span><b>{fmtUsd(watch.estimated_net_usd)}</b></div>
+          <div><span>{t("Today · estimate", "Сегодня · оценка")}</span><b className={signCls(pnl)}>{fmtSignedUsd(pnl)}</b></div>
+          <div>
+            <strong className={healthy ? "pos" : "warn"}>
+              {healthy && <ShieldCheckIcon size={26} />}
+              {!complete && mode === "normal" ? t("Partial estimate", "Неполная оценка") : status}
+            </strong>
+            <div className="fund-limit">{limit}</div>
+            {watch.urgent && <span className="warn">{t("Recalculation requested", "Запрошен пересчёт")}</span>}
+          </div>
+        </div>
+      ) : <>
       <div className="fund-watch-heading">
         <strong>{t("Demo fund · Intraday risk", "Демофонд · Риск за день")}</strong>
         <span className={`badge ${mode === "normal" && complete && !watch.urgent ? "badge-ok" : "badge-warn"}`}>
@@ -74,11 +110,7 @@ export function FundRiskWatch({ fund, watch, sleeveName }: {
           <b>{fmtUsd(watch.estimated_net_usd)}</b>
         </div>
         <div>
-          <span>{defensive ? t("Drawdown from peak", "Просадка от пика")
-            : mode === "freeze" ? t("To defensive mode", "До защитного режима")
-            : t("To next risk limit", "До ограничения риска")}</span>
-          <b>{defensive ? fmtPct(watch.budget.drawdown_pct, 2, false)
-            : complete ? fmtUsd(watch.next_loss_buffer_usd) : "—"}</b>
+          {limit}
         </div>
         <div>
           <span>{t("Fresh quotes · XS and CTA", "Свежие цены · корзины и CTA")}</span>
@@ -87,6 +119,7 @@ export function FundRiskWatch({ fund, watch, sleeveName }: {
           </b>
         </div>
       </div>
+      </>}
       {watch.reserve_guard?.blocked && (
         <div className="warn" role="status">
           {t("New reserve deposits and yield accrual paused.", "Новые вложения в резервы и начисление процентов приостановлены.")}{" "}
@@ -103,15 +136,27 @@ export function FundRiskWatch({ fund, watch, sleeveName }: {
             "Данные неполные. В оценке могут использоваться прежние цены или остатки.")}
         </div>
       )}
-      <details>
-        <summary>{t("Strategy changes since", "Вклад стратегий с расчёта в")} {utc(watch.base_tick_ms)}</summary>
+      {history && !complete && received !== null && required !== null && (
+        <span className="quote-count">{t("Fresh quotes", "Свежие цены")} · {fmtInt(received)} / {fmtInt(required)}</span>
+      )}
+      {history}
+      <details open={history ? true : undefined}>
+        <summary>{history ? t("Strategy contributions", "Вклад стратегий") : t("Strategy changes since", "Вклад стратегий с расчёта в")} {history && <small>{t("since", "с")} </small>}<small>{utc(watch.base_tick_ms)}</small></summary>
         <p className="muted">{t(
           "Daily P&L uses the last close before midnight UTC. These changes cover only the period since the fund update. Risk restrictions stay in effect until at least midnight UTC.",
           "Результат за день считаем от последнего расчёта до полуночи UTC. Ниже показаны только изменения после последнего расчёта фонда. Ограничения риска сохраняются как минимум до полуночи UTC.",
         )}</p>
+        {history && !moves.length && <p>{t("No changes reported", "Нет данных об изменениях")}</p>}
         {moves.map(([key, value]) => (
           <div className="fund-watch-move" key={key}>
-            <span>{sleeveName(key)}</span><b className={signCls(value)}>{fmtSignedUsd(value)}</b>
+            <span>{sleeveName(key)}</span>
+            {history && <span className="move-track" aria-hidden="true">
+              <span className={signCls(value)} style={{
+                width: `${50 * Math.abs(value) / peak}%`,
+                [value < 0 ? "right" : "left"]: "50%",
+              }} />
+            </span>}
+            <b className={signCls(value)}>{fmtSignedUsd(value)}</b>
           </div>
         ))}
       </details>

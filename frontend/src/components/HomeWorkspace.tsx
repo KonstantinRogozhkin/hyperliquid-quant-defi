@@ -1,3 +1,4 @@
+import { FundHistory } from "./FundHistory";
 import { FundPace } from "./FundPace";
 import { FundRiskWatch } from "./FundRiskWatch";
 import { useMemo } from "react";
@@ -210,10 +211,15 @@ export function HomeWorkspace({
   const cbTripped = Boolean(data?.circuit_breaker?.tripped);
   const activeAlertsCount = (data?.onchain_events?.active_alert_keys ?? []).length;
 
+  const history = !proMode && (
+    <FundHistory history={data?.payback?.strategies?.find((s) => s.strategy_id === "autopilot")?.history ?? []}
+      onAnalyze={() => onNavigate("portfolio", "pnl")} />
+  );
+
   return (
     <div className="stack" data-testid="home-workspace">
       {/* Compact 1-line Market & Risk Pulse */}
-      <section className="home-pulse-bar">
+      {(proMode || cbTripped) && <section className="home-pulse-bar">
         <div className="home-pulse-items">
           <span className={`home-pulse-dot ${anyAlert ? "is-warn" : "is-ok"}`} aria-hidden="true" />
           <span className={anyAlert ? "warn" : "pos"} style={{ fontWeight: 600 }}>
@@ -245,18 +251,19 @@ export function HomeWorkspace({
         <button type="button" className="btn btn-sm" onClick={() => onNavigate("radar", "signals")}>
           {t("Market Signals & Whales →", "Сигналы рынка и киты →")}
         </button>
-      </section>
+      </section>}
 
-      {data?.autopilot && (
+      {data?.autopilot ? (
         <FundRiskWatch
+          history={history}
           fund={data.autopilot}
           watch={data.autopilot_watch}
           sleeveName={(name) => humanSleeveName(name, lang)}
         />
-      )}
+      ) : history}
 
       {/* Two Clear Money Pillars: Demo Autopilot Fund vs Personal Wallet */}
-      <div className="home-pillars">
+      {proMode && <div className="home-pillars">
         {/* Pillar 1: Autopilot Fund ($250k Demo) */}
         <section className="card home-pillar-card" data-testid="home-fund-card">
           <div className="home-pillar-head">
@@ -403,17 +410,17 @@ export function HomeWorkspace({
             </button>
           </div>
         </section>
-      </div>
+      </div>}
 
       {/* Live PnL & Autopilot Status Board (24h / 7d / Deploy / ITD) */}
-      <LivePnlBoard
+      {proMode && <LivePnlBoard
         data={data}
         analytics={analytics}
         proMode={proMode}
         compact
         onOpenStrategy={onOpenStrategy}
         onNavigateFundPnl={() => onNavigate("portfolio", "pnl")}
-      />
+      />}
 
       {/* Active Strategy Engines (Allocated in Autopilot) */}
       {activeEngines.length > 0 && (
@@ -476,6 +483,7 @@ export function HomeWorkspace({
         </section>
       )}
 
+      {proMode && <>
       {/* Top Live Market Opportunities Right Now */}
       <section className="card">
         <div className="section-header">
@@ -585,6 +593,7 @@ export function HomeWorkspace({
           </div>
         </button>
       </div>
+      </>}
     </div>
   );
 }
