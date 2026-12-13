@@ -1196,6 +1196,16 @@ def evaluate_system_invariants(
     # Uses canonical helper shared with Prometheus /metrics so both surfaces stay identical.
     from hl_quant.hl_telemetry_diagnostics import iter_open_positions_excess_roe
 
+    # Read each ledger once for both the open book and the entry-time boundary.
+    ov = dict(ov)
+    carry_starts: dict[str, int] = {}
+    for sid, folder in _CARRY_SLEEVE_FOLDERS:
+        if not isinstance(ov.get(sid), dict):
+            ov[sid] = read_json_safe(data_root / folder / "state.json") or {}
+        start = int(_f(dict_or_empty(ov[sid].get("carry_forward")).get("start_ms")))
+        if 0 < start <= eff_now_ms:
+            carry_starts[sid] = start
+
     neg_roe_positions: list[dict[str, Any]] = [
         item
         for item in iter_open_positions_excess_roe(
@@ -1208,13 +1218,28 @@ def evaluate_system_invariants(
     inv04_fail = bool(neg_roe_positions)
     worst_inv04 = min(neg_roe_positions, key=lambda x: x["excess_roe_vs_tier0_pct"]) if neg_roe_positions else None
     inv04_comp = worst_inv04["strategy_id"] if worst_inv04 else "carry"
+    # A rate gap estimates gross opportunity cost at today's rates, not realized PnL.
+    # Weight over ALL breaches before limiting the display to ten examples.
+    locked = math.fsum(x["total_locked_capital_usd"] for x in neg_roe_positions)
+    annual = math.fsum(x["total_locked_capital_usd"] * x["gross_roe_on_locked_pct"] for x in neg_roe_positions)
+    daily_gap = (locked * tier0_apr - annual) / 36_500
+    for item in neg_roe_positions:
+        item["estimated_tier0_gap_usd_per_day"] = round(
+            item["total_locked_capital_usd"] * (tier0_apr - item["gross_roe_on_locked_pct"]) / 36_500, 6
+        )
+    neg_roe_positions.sort(key=lambda item: -item["estimated_tier0_gap_usd_per_day"])
     inv04_pairs = ", ".join(x["pair"] for x in neg_roe_positions[:4])
-    avg_neg_roe = (
-        round(sum(x["gross_roe_on_locked_pct"] for x in neg_roe_positions) / len(neg_roe_positions), 2)
-        if neg_roe_positions
-        else tier0_apr
-    )
-    avg_neg_spread = round(avg_neg_roe - tier0_apr, 2) if neg_roe_positions else 0.0
+    evidence04: dict[str, Any] = {"positions": neg_roe_positions[:10]}
+    roe_text = "locked capital unavailable"
+    if locked > 0:
+        weighted = annual / locked
+        roe_text = f"{weighted:.2f}% capital-weighted gross ROE vs {tier0_apr:.2f}% Tier-0 (estimated gap ${daily_gap:.2f}/day)"
+        evidence04.update(
+            position_count=len(neg_roe_positions),
+            total_locked_capital_usd=round(locked, 2),
+            weighted_gross_roe_pct=round(weighted, 4),
+            estimated_tier0_gap_usd_per_day=round(daily_gap, 6),
+        )
     invariants.append(
         _make_invariant(
             "INV-04",
@@ -1224,13 +1249,13 @@ def evaluate_system_invariants(
             component=inv04_comp,
             formula="live_locked_roe_pct >= tier0_apr - 0.5%",
             message=(
-                f"{len(neg_roe_positions)} open position(s) ({inv04_pairs}) earn {avg_neg_roe:.2f}% locked ROE vs {tier0_apr:.2f}% Tier-0 ({avg_neg_spread:+.2f}% spread)"
+                f"{len(neg_roe_positions)} open position(s) below threshold ({inv04_pairs}), {roe_text}"
                 if inv04_fail
                 else f"All open carry positions earn within 0.5% of or above Tier-0 ({tier0_apr:.2f}%)"
             ),
             metric_value=worst_inv04["excess_roe_vs_tier0_pct"] if worst_inv04 else 0.0,
             threshold=-0.5,
-            evidence={"positions": neg_roe_positions[:10]},
+            evidence=evidence04,
         )
     )
 
@@ -1311,7 +1336,7 @@ def evaluate_system_invariants(
     # ------------------------------------------------------------------ INV-06
     invariants.append(_make_invariant(
         "INV-06",
-        **evaluate_churn(norm_window, closed_by_strat, closed_by_strat_itd, _DIRECTIONAL_OR_RV_SLEEVES),
+        **evaluate_churn(norm_window, closed_by_strat, closed_by_strat_itd, _DIRECTIONAL_OR_RV_SLEEVES, carry_starts=carry_starts),
     ))
 
     # ------------------------------------------------------------------ INV-07

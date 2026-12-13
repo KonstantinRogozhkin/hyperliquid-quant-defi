@@ -167,3 +167,53 @@ def test_doctor_and_metrics_only_infer_lag_from_observed_event_time(tmp_path: Pa
     assert event["status"] == status
     bundle = build_metrics_diagnostics_bundle(tmp_path, overview=overview)
     assert bundle["invariants_summary"] == doctor["invariants_summary"]
+
+
+def test_breach_weights_all_collateral_before_display_limit(tmp_path, monkeypatch):
+    monkeypatch.setattr("hl_quant.hl_diagnostics_doctor.resolve_tier0_benchmark_apr", lambda *a, **kw: 7.0)
+    positions = {
+        f"SMALL{i}": {"notional_usd": 100, "margin_locked_usd": 100, "live_spread_apr_pct": -10}
+        for i in range(10)
+    }
+    positions["LARGE"] = {"notional_usd": 9000, "margin_locked_usd": 9000, "live_spread_apr_pct": 5}
+    positions["HEALTHY"] = {"notional_usd": 50000, "margin_locked_usd": 50000, "live_spread_apr_pct": 8}
+    invs, _, _ = evaluate_system_invariants(
+        tmp_path, now_ms=_NOW, overview={"hip3_paper": {"positions": positions}},
+        trades_payload={"trades": []}, analytics={}, autopilot_attr={}, mm_diag={},
+    )
+    item = next(i for i in invs if i["id"] == "INV-04")
+    assert item["status"] == "FAIL"
+    assert item["metric_value"] == -17  # worst rate, independent of locked capital
+    evidence = item["evidence"]
+    assert evidence["position_count"] == 11
+    assert evidence["total_locked_capital_usd"] == 10_000
+    assert evidence["weighted_gross_roe_pct"] == pytest.approx(3.5)
+    assert evidence["estimated_tier0_gap_usd_per_day"] == pytest.approx(350 / 365)
+    assert len(evidence["positions"]) == 10
+    assert evidence["positions"][0]["pair"] == "LARGE"
+    assert evidence["positions"][0]["estimated_tier0_gap_usd_per_day"] == pytest.approx(180 / 365)
+
+
+@pytest.mark.parametrize("age,scope", [(1, "24h"), (48, "itd_fallback")])
+def test_cost_burn_separates_entry_times_without_diluting_warning(tmp_path, age, scope):
+    from hl_quant.common.io import write_json_atomic
+
+    start = _NOW - (age + 1) * _HOUR
+    folder = tmp_path / "hl_hip3_paper"
+    write_json_atomic(folder / "state.json", {"carry_forward": {"start_ms": start}})
+    opened = [start - 1, start, start + 10, None, _NOW + 1]
+    rows = [
+        dict(_closed("hip3_paper", age_h=age, cost=i, gross=1), opened_at_ms=stamp, config_hash="close-config")
+        for i, stamp in enumerate(opened, 1)
+    ]
+    rows[-1]["net_pnl_usd"] = None
+    inv = _inv06(_evaluate(tmp_path, rows)[0])
+    assert inv["status"] == ("FAIL" if age == 1 else "WARN")
+    row = inv["evidence"]["offenders"][0]
+    assert row["window"] == scope
+    assert row["policy_start_ms"] == start
+    groups = row["by_entry_time"]
+    assert groups["before_start"] == {"closed_count": 1, "round_trip_cost_usd": 1, "net_pnl_usd": 0}
+    assert groups["since_start"] == {"closed_count": 2, "round_trip_cost_usd": 5, "net_pnl_usd": -3}
+    assert groups["unknown"] == {"closed_count": 2, "round_trip_cost_usd": 9, "net_pnl_usd": None}
+    assert sum(x["round_trip_cost_usd"] for x in groups.values()) == row["round_trip_cost_usd"]
