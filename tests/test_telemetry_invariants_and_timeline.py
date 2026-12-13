@@ -1104,3 +1104,33 @@ def test_doctor_12_invariants_clean_passing_state(tmp_path: Path) -> None:
     assert 'hl_anomaly_invariants_failed_total{severity="critical"} 0' in metrics_txt
     assert 'hl_anomaly_invariants_failed_total{severity="warning"} 0' in metrics_txt
 
+
+def test_metrics_and_doctor_count_only_in_window_hlp_redemptions(tmp_path: Path) -> None:
+    from hl_quant.diagnostics.reconciliation import build_doctor_diagnostics_payload
+    from hl_quant.diagnostics.telemetry.metrics_bundle import build_metrics_diagnostics_bundle
+
+    now = int(datetime.now(timezone.utc).timestamp() * 1000)
+    folder = tmp_path / "hl_autopilot"
+    folder.mkdir()
+
+    def rebalance(hours_ago: int, before: float, after: float) -> dict:
+        return {
+            "tick_ms": now - hours_ago * 3_600_000,
+            "before_weights_json": json.dumps({"hlp_savings_reserve": before}),
+            "after_weights_json": json.dumps({"hlp_savings_reserve": after}),
+        }
+
+    # A pre-window deposit still constrains withdrawals inside the 96-hour lock.
+    rows = [rebalance(72, 0, 0.2), rebalance(48, 0.2, 0.1)]
+    for active in (False, True):
+        if active:
+            rows.append(rebalance(1, 0.1, 0))
+        pd.DataFrame(rows).to_parquet(folder / "rebalances.parquet", index=False)
+        metrics = build_metrics_diagnostics_bundle(tmp_path)
+        assert len(metrics["autopilot_attribution"]["rebalances"]) == len(rows)
+        for window, expected in (("24h", int(active)), ("7d", len(rows) - 1), ("itd", len(rows) - 1)):
+            doc = build_doctor_diagnostics_payload(tmp_path, window=window, include_deploy_epochs=False)
+            inv = next(x for x in doc["invariants"] if x["id"] == "INV-03")
+            assert inv["metric_value"] == expected
+            if window == "24h":
+                assert metrics["invariants_summary"] == doc["invariants_summary"]
