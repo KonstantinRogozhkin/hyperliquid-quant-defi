@@ -230,6 +230,16 @@ from hl_quant.autopilot.report import (
     format_autopilot_telegram_rich_html as format_autopilot_telegram_rich_html,
 )
 
+from hl_quant.autopilot.reserve_guard import (
+    CASH as CASH,
+    PEG_LIMIT_BPS as PEG_LIMIT_BPS,
+    PEG_TTL_MS as PEG_TTL_MS,
+    QUOTE_FILE as QUOTE_FILE,
+    SNAPSHOT_TTL_MS as SNAPSHOT_TTL_MS,
+    ReserveGuard as ReserveGuard,
+    reserve_guard as reserve_guard,
+    sample_peg as sample_peg,
+)
 from hl_quant.autopilot.risk_budget import (
     AllocationBudget as AllocationBudget,
     DAY_MS as DAY_MS,

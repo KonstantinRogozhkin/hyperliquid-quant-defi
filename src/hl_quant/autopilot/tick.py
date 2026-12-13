@@ -131,7 +131,7 @@ def _run_autopilot_tick_locked(
     guard = reserve_guard(data_root, ts_ms) if risk_policy else None
     if guard and guard.blocked:
         sleeves.setdefault("tier0_lending_reserve", {}).update(
-            yield_stack_healthy=False, yield_stack_protocol_aprs={}, yield_stack_apr_pct=0.0
+            reserve_blocked=True, yield_stack_healthy=False, yield_stack_protocol_aprs={}, yield_stack_apr_pct=0.0
         )
     watch_marks = watch.get("price_checkpoints") or {}
     offline_closes = daily_closes is not None

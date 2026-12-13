@@ -17,6 +17,7 @@ from typing import Any
 import pandas as pd
 
 from hl_quant.common.num import strict_float
+from hl_quant.portfolio.carry_forecast import projected_spread_apr
 from hl_quant.hl_analytics_risk import _read_parquet_cached, is_dry_run_audit_rec, metamodel_position_gross
 from hl_quant.hl_funding_survival import (
     HORIZONS_H as SURVIVAL_HORIZONS_H,
@@ -44,14 +45,6 @@ def _sf(raw: Any, default: float = 0.0) -> float:
     except (TypeError, ValueError, OverflowError):
         return default
     return val if math.isfinite(val) else default
-
-
-def _projected_spread_apr(position: dict[str, Any], live_apr: float) -> float:
-    """Limit upside to the direction-adjusted trailing spread. Never smooth away a loss."""
-    if live_apr <= 0:
-        return live_apr
-    trailing = _sf(position.get("ewma_12h_apr_pct"), _sf(position.get("ewma_spread_apr_pct"), live_apr))
-    return min(live_apr, max(0.0, trailing))
 
 
 def estimate_concave_impact_bps(
@@ -2198,7 +2191,7 @@ def build_payback_payload(
             d_carry = leg_ntl * (live_apr / 100.0) / 365.0
             cx_daily += d_carry
             coin = str(p.get("coin") or sym).upper()
-            projected = leg_ntl * _projected_spread_apr(p, live_apr) / 36_500.0
+            projected = leg_ntl * projected_spread_apr(p, live_apr) / 36_500.0
             cx_projected[coin] = cx_projected.get(coin, 0.0) + projected
             cx_exit_cost += est_exit_c
             cx_active_ntl += 2.0 * leg_ntl
@@ -2800,7 +2793,7 @@ def build_payback_payload(
                         cta_idle_sh = min(cta_uninvested_frac, 0.90)
                 else:
                     cta_idle_sh = 0.0
-                cta_collat_daily = alloc_usd * cta_idle_sh * (eff_tier0_apr_ap / 100.0) / 365.0
+                cta_collat_daily = 0.0 if reserve_blocked else alloc_usd * cta_idle_sh * (eff_tier0_apr_ap / 100.0) / 365.0
                 persisted_cta_fund = (
                     dict_or_empty(cta_st.get("funding_apr_by_coin"))
                 )

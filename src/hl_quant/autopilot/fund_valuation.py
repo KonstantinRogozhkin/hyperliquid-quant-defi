@@ -138,7 +138,7 @@ def _mark_portfolio(
         prior_dep = last_sleeve_deployed_fracs.get(s_k, 0.0)
         prior_sleeves_for_collat[s_k] = {**s_info, "deployed_frac": prior_dep}
     prev_rt_net = dict_or_empty(state.get("risk_telemetry"))
-    pause_reserve_accrual = ctx.reserve_blocked or bool(dict_or_empty(prev_rt_net.get("reserve_guard")).get("blocked"))
+    pause_reserve_accrual = ctx.pause_reserve_accrual
     prev_freed_margin_causal = (
         max(0.0, as_float(prev_rt_net.get("standing_freed_margin_usd"), 0.0))
         if cfg.enable_standing_margin_netting_recycle

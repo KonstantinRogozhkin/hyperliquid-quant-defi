@@ -6,6 +6,7 @@ from hl_quant.autopilot.config import AutopilotConfig
 from hl_quant.autopilot.risk_budget import RESERVE, XS, AllocationBudget, PaperRiskPolicy, check_paper_book
 from hl_quant.autopilot.tick import run_autopilot_tick
 from hl_quant.common.io import read_json_safe, write_json_atomic
+from hl_quant.portfolio.projection import _allocate_exact_usd
 from hl_quant.scheduler import WorkerScheduler, build_job_specs
 
 T = 1_797_159_600_000
@@ -61,6 +62,11 @@ def test_defensive_reduction_keeps_principal_and_uses_cash():
     assert not budget.needs_reduction(target)
 
 
+def test_cent_residual_does_not_reopen_tier_zero():
+    amounts = _allocate_exact_usd(100, {RESERVE: 0, "a": 1 / 3, "b": 1 / 3, guard.CASH: 1 / 3})
+    assert amounts[guard.CASH] == 33.34 and amounts[RESERVE] == 0
+
+
 def test_cash_ledger_and_recovery_do_not_backfill_interest(tmp_path):
     def tick(i):
         state = run_autopilot_tick(
@@ -102,3 +108,43 @@ def test_worker_samples_outside_allocator_and_handles_rpc_failure(tmp_path, monk
     monkeypatch.setattr(guard, "fetch_stable_peg_usdt0_per_usdc", missing)
     worker._watch_reserve_peg(allocator)
     assert read_json_safe(worker.paper_dir / guard.QUOTE_FILE) == {"observed_ms": 0}
+
+
+def test_lookthrough_excludes_cash_and_does_not_predict_blocked_reserve_interest(tmp_path):
+    from hl_quant.diagnostics.telemetry.lookthrough import _compute_lookthrough_metrics
+
+    state = {
+        "gross_equity_usd": 100000,
+        "net_equity_usd": 100000,
+        "yield_stack_apr_pct": 20,
+        "sleeve_allocations_usd": {guard.CASH: 30000, RESERVE: 40000, STACK: 30000},
+        "risk_telemetry": {"reserve_guard": {"blocked": True}, "tier0_lending_apr_pct": 10},
+    }
+    summary = _compute_lookthrough_metrics(tmp_path, ap_st=state, overview={}, analytics={})
+    assert summary["lookthrough_idle_cash_pct"] == 30
+    assert summary["lookthrough_tier0_pct"] == 40
+    assert summary["expected_blended_net_apr_pct"] == 0
+
+
+def test_allocator_and_desk_use_same_upside_cap_and_honor_losses(tmp_path):
+    from hl_quant.autopilot.sleeve_metrics import _weighted_positions_carry_apr_pct
+    from hl_quant.diagnostics.telemetry.lookthrough import _compute_lookthrough_metrics
+
+    positions = {
+        "XMR": {"hl_notional_usd": 10000, "live_spread_apr_pct": 200, "ewma_12h_apr_pct": 90},
+        "SOL": {"hl_notional_usd": 10000, "live_spread_apr_pct": -10, "ewma_12h_apr_pct": 20},
+    }
+    value = _weighted_positions_carry_apr_pct(
+        positions,
+        equity_usd=100000,
+        swept_usd=0,
+        reserve_apr_pct=0,
+        project_cex_spread=True,
+        notional_keys=("hl_notional_usd",),
+        apr_keys=("live_spread_apr_pct",),
+    )
+    assert value == 8
+    state = {"gross_equity_usd": 100000, "sleeve_allocations_usd": {"cex_dex_paper": 100000}}
+    ov = {"cex_dex_paper": {"equity_usd": 100000, "positions": positions}}
+    summary = _compute_lookthrough_metrics(tmp_path, ap_st=state, overview=ov, analytics={})
+    assert summary["expected_blended_net_apr_pct"] == 7  # 1% active management fee

@@ -17,6 +17,7 @@ from hl_quant.log_safety import safe_exc_summary
 from hl_quant.common.io import dict_or_empty, read_json_safe
 from hl_quant.common.num import as_float, as_int
 from hl_quant.autopilot.config import logger
+from hl_quant.portfolio.carry_forecast import projected_spread_apr
 from hl_quant.autopilot.sleeve_quality import _read_sleeve_epoch_start_equity_usd, _slice_current_config_epoch
 from hl_quant.autopilot.treasury import extract_ticks_parquet_z_returns
 from hl_quant.autopilot.market_data import _metamodel_position_gross
@@ -33,6 +34,7 @@ def _weighted_positions_carry_apr_pct(
     reserve_apr_pct: float,
     notional_keys: tuple[str, ...],
     apr_keys: tuple[str, ...],
+    project_cex_spread: bool = False,
 ) -> float | None:
     """Estimate honest capital-weighted live portfolio APR (%) from open carry positions + swept Tier-0."""
     if not positions or equity_usd <= 0.0:
@@ -60,6 +62,8 @@ def _weighted_positions_carry_apr_pct(
                 break
         if ntl_val <= 0.0:
             continue
+        if project_cex_spread:
+            apr_val = projected_spread_apr(p, apr_val)
         found_apr = True
         annual_carry_usd += ntl_val * (apr_val / 100.0)
     if not found_apr:
@@ -398,6 +402,7 @@ def collect_desk_sleeve_metrics(
             equity_usd=cxd_eq,
             swept_usd=cxd_swept,
             reserve_apr_pct=cxd_res_apr,
+            project_cex_spread=True,
             notional_keys=("hl_notional_usd", "leg_notional_usd", "notional_usd"),
             apr_keys=(
                 "live_net_spread_apr_pct",
