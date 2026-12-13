@@ -369,3 +369,48 @@ def test_delisted_pending_model_fetches_only_history_without_reentering_universe
     assert calls[1]["coin"] == "OLD"
     assert "OLD" not in ctxs and "OLD" not in candles
     assert history["OLD"][0]["fundingRate"] == "0.003"
+
+
+def test_pending_time_stop_fetches_history_outside_signal_panel_once(tmp_path: Path) -> None:
+    import httpx
+
+    from hl_quant.apps.xsec.market import StopFunding, funding_fetch_requirements
+
+    hour = 3_600_000
+    now = 500_000 * hour + 300_000
+    state = {"stop_forward_pending": [{"coin": "TINY", "start_ms": now - 24 * hour}]}
+    specs = xsmc.XS_SLEEVE_SPECS[:2]
+    configs = {sid: factory() for sid, _, factory in specs}
+    for _, folder, _ in specs:
+        (tmp_path / folder).mkdir(parents=True)
+        (tmp_path / folder / "state.json").write_text(json.dumps(state))
+    scheduled = StopFunding(now)
+    coins, retries = xsmc._shared_funding_requirements(tmp_path, specs, configs, scheduled)
+    assert not coins and not retries
+    assert scheduled.starts == {"TINY": (500_000 - 23) * hour - 300_000}
+    cfg = xsec.XSecAlphaConfig()
+    early = StopFunding(now - hour)
+    funding_fetch_requirements(state, tmp_path, cfg, stop_funding=early)
+    assert not early.starts
+    single = StopFunding(now)
+    funding_fetch_requirements(state, tmp_path, cfg, stop_funding=single)
+    assert single.starts == scheduled.starts
+    calls = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        calls.append(body)
+        if body["type"] == "metaAndAssetCtxs":
+            return httpx.Response(200, json=[{"universe": [{"name": "TINY"}]}, [{"markPx": "1"}]])
+        return httpx.Response(200, json=[
+            {"time": (500_000 - i) * hour, "fundingRate": "0.003"} for i in range(24)
+        ])
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        ctxs, candles, history = xsec.fetch_xsec_live_inputs(
+            client, now_ms=now, cfg=cfg, extra_coins=coins, funding_retry_ms=retries, stop_funding=scheduled,
+        )
+    assert [r["type"] for r in calls] == ["metaAndAssetCtxs", "fundingHistory"]
+    assert calls[1]["coin"] == "TINY"
+    assert "TINY" in ctxs and "TINY" not in candles and "TINY" not in history
+    assert len(scheduled.rows["TINY"]) == 24
