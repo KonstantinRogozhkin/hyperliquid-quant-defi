@@ -372,6 +372,7 @@ def build_doctor_diagnostics_payload(
     autopilot_attr: dict[str, Any] | None = None,
     mm_diag: dict[str, Any] | None = None,
     min_epoch_hours: float = 1.0,
+    include_deploy_epochs: bool = True,
 ) -> dict[str, Any]:
     """Build ``GET /api/v1/diagnostics/doctor`` automated invariant self-audit."""
     deploy_epoch = resolve_deploy_epoch(data_root, build_sha=build_sha, built_at=built_at, epoch_id=epoch_id)
@@ -821,13 +822,17 @@ def build_doctor_diagnostics_payload(
         mm_diag=mm_doc,
     )
 
-    from hl_quant.hl_telemetry_diagnostics import compute_deploy_epoch_comparison
+    # Health summaries consume the same checks and invariants but never display
+    # the independent, full-history report of performance across deployments.
+    deploy_epochs = None
+    if include_deploy_epochs:
+        from hl_quant.hl_telemetry_diagnostics import compute_deploy_epoch_comparison
 
-    deploy_epochs = compute_deploy_epoch_comparison(
-        data_root,
-        min_epoch_hours=min_epoch_hours,
-        build_sha=build_sha,
-    )
+        deploy_epochs = compute_deploy_epoch_comparison(
+            data_root,
+            min_epoch_hours=min_epoch_hours,
+            build_sha=build_sha,
+        )
 
     crit_cnt = sum(1 for c in checks if c["status"] == "CRIT")
     warn_cnt = sum(1 for c in checks if c["status"] == "WARN")

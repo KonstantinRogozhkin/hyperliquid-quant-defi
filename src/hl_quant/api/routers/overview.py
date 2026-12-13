@@ -19,10 +19,8 @@ def register_overview_routes(router: APIRouter, ctx: ApiContext) -> None:
     """Register the ``overview`` routes on ``router`` (handlers moved verbatim from ``create_app``)."""
     api = ctx.api
     _artifact_fingerprint = ctx.artifact_fingerprint
-    _build_analytics_cached = ctx.build_analytics_cached
     _build_overview_payload = ctx.build_overview_payload
     _build_overview_response_bytes = ctx.build_overview_response_bytes
-    _cached_subroute = ctx.cached_subroute
     _freshness_validator = ctx.freshness_validator
     _maybe_not_modified = ctx.maybe_not_modified
     _strip_overview_internal_bloat = ctx.strip_overview_internal_bloat
@@ -30,9 +28,6 @@ def register_overview_routes(router: APIRouter, ctx: ApiContext) -> None:
     _weak_etag = ctx.weak_etag
     cache_lock = ctx.cache_lock
     overview_response_cache = ctx.overview_response_cache
-    resolved_built_at = ctx.built_at
-    resolved_data_root = ctx.data_root
-    resolved_sha = ctx.build_sha
     should_warmup = ctx.should_warmup
 
     @router.get("/api/v1/overview")
@@ -78,30 +73,7 @@ def register_overview_routes(router: APIRouter, ctx: ApiContext) -> None:
                 headers={"Cache-Control": "no-store", "ETag": ov_etag},
             )
         full = _build_overview_payload(sanitized=True)
-        doc_flags = _cached_subroute(
-            "doctor:24h:",
-            lambda: api.build_doctor_diagnostics_payload(
-                resolved_data_root,
-                window="24h",
-                build_sha=resolved_sha,
-                built_at=resolved_built_at,
-                epoch_id=None,
-                overview=full,
-                analytics=_build_analytics_cached(sanitized=True),
-            ),
-            include_freshness=True,
-        )
-        health_flags = {
-            "overall_status": (doc_flags or {}).get("overall_status", "OK"),
-            "summary": (doc_flags or {}).get("summary", {"total_checks": 0, "ok": 0, "warn": 0, "crit": 0}),
-            "invariants_summary": (doc_flags or {}).get("invariants_summary") or {},
-            "active_alerts": [
-                {"check_id": c["check_id"], "status": c["status"], "summary": c["summary"]}
-                for c in ((doc_flags or {}).get("checks") or [])
-                if isinstance(c, dict) and c.get("status") != "OK"
-            ],
-        }
-        active_anomalies = list((doc_flags or {}).get("active_anomalies") or [])
+        health_flags, active_anomalies = ctx.overview_health(full)
         slim_full = _strip_overview_internal_bloat(full)
         requested = {part.strip() for part in inc_raw.split(",") if part.strip()}
         filtered: dict[str, Any] = {

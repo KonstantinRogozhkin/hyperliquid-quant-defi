@@ -4,14 +4,20 @@ Extracted verbatim from ``hl_quant.hl_telemetry_diagnostics`` (now a re-export f
 
 from __future__ import annotations
 
+from copy import deepcopy
+from dataclasses import dataclass
 import math
 from pathlib import Path
 import re
+import threading
 from typing import Any
+import weakref
+
+import pandas as pd
 
 from hl_quant.common.frames import string_records
 from hl_quant.common.io import dict_or_empty
-from hl_quant.hl_analytics_risk import _read_parquet_cached
+from hl_quant.common.parquet import read_parquet_cached
 from hl_quant.hl_diagnostics_doctor import canonical_strategy_id, compute_capital_efficiency, strategy_mode
 from hl_quant.diagnostics.telemetry._shared import (
     _STRATEGY_FOLDERS,
@@ -103,25 +109,74 @@ def _gate_counterfactual_key(strategy_id: str, symbol: str, venue: str, ts_ms: i
     return f"{strategy_id}|{symbol}|{venue}|{int(ts_ms)}"
 
 
-def _extract_strategy_trades(
+@dataclass(frozen=True)
+class _TradeHistory:
+    """Read-only journal data shared by gates, metrics and the trade API."""
+
+    closed_rows: list[dict[str, Any]]
+    partials_by_key: dict[str, dict[str, Any]]
+    opened_ms: list[int] | None
+
+    def count_opens(self, cutoff_ms: int) -> int | None:
+        if self.opened_ms is None:
+            return None
+        return sum(ts <= 0 or ts >= cutoff_ms for ts in self.opened_ms)
+
+
+@dataclass(frozen=True)
+class _HistoryEntry:
+    frame: weakref.ReferenceType[pd.DataFrame]
+    inputs: tuple[str | None, str | None, float]
+    history: _TradeHistory
+
+
+# One generation per registered sleeve. Do not pin a frame after Parquet cache
+# eviction, or retain an arbitrarily large journal between scrapes.
+_MAX_HISTORY_ROWS = 4096
+_HISTORY_LOCKS = {strategy: threading.Lock() for strategy in _STRATEGY_FOLDERS}
+_HISTORIES: dict[str, _HistoryEntry] = {}
+
+
+def _load_trade_history(
     data_root: Path,
     strategy: str,
+    tier0_apr: float,
     *,
-    tier0_apr: float = 5.0,
-    counterfactual_trades: dict[str, dict[str, Any]] | None = None,
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    folder = _STRATEGY_FOLDERS[strategy]
-    st = _read_json(data_root / folder / "state.json") or {}
-    df = _read_parquet_cached(data_root / folder / "trades.parquet")
+    state: dict[str, Any] | None,
+) -> _TradeHistory:
+    folder = data_root / _STRATEGY_FOLDERS[strategy]
+    state = state or {}
+    inputs = (
+        _clean_str(state.get("build_sha"), default="") or None,
+        _clean_str(state.get("config_hash"), default="") or None,
+        tier0_apr,
+    )
+    with _HISTORY_LOCKS[strategy]:
+        df = read_parquet_cached(folder / "trades.parquet")
+        if df is None or df.empty:
+            _HISTORIES.pop(strategy, None)
+            return _TradeHistory([], {}, None)
+        cached = _HISTORIES.get(strategy)
+        if cached is not None and cached.frame() is df and cached.inputs == inputs:
+            return cached.history
+        history = _build_trade_history(df, strategy, *inputs)
+        if len(df) <= _MAX_HISTORY_ROWS:
+            _HISTORIES[strategy] = _HistoryEntry(weakref.ref(df), inputs, history)
+        else:
+            _HISTORIES.pop(strategy, None)
+        return history
+
+
+def _build_trade_history(
+    df: pd.DataFrame, strategy: str, st_sha: str | None, st_cfg_hash: str | None, tier0_apr: float
+) -> _TradeHistory:
     canon_sid = canonical_strategy_id(strategy)
     s_mode = strategy_mode(strategy)
-    st_sha = _clean_str(st.get("build_sha"), default="") or None
-    st_cfg_hash = _clean_str(st.get("config_hash"), default="") or None
-
+    opened_ms: list[int] | None = [] if "action" in df.columns else None
     closed_rows: list[dict[str, Any]] = []
     open_by_key: dict[str, dict[str, Any]] = {}
     partials_by_key: dict[str, dict[str, Any]] = {}
-    if df is not None and not df.empty and ("action" in df.columns or strategy == "listing_short_paper"):
+    if opened_ms is not None or strategy == "listing_short_paper":
         for rec in string_records(df):
             act = str(rec.get("action") or "").upper()
             if not act and strategy == "listing_short_paper" and _opt_f(rec.get("exit_ms")) is not None:
@@ -135,6 +190,8 @@ def _extract_strategy_trades(
                 match_key = pair
             ts_ms = _row_ts_ms(rec)
             if act in {"OPEN", "SETTLEMENT_OPEN", "FILL"}:
+                if opened_ms is not None:
+                    opened_ms.append(ts_ms)
                 partials_by_key.pop(match_key, None)
                 open_by_key[match_key] = {
                     "ts_ms": ts_ms,
@@ -505,18 +562,6 @@ def _extract_strategy_trades(
                 else:
                     avg_unhedged_beta = round(notional, 2)
 
-            cf_tr = (
-                (counterfactual_trades or {}).get(_trade_counterfactual_key(canon_sid, pair, ts_ms))
-                if ts_ms > 0
-                else None
-            )
-            cf_4h = _opt_f(rec.get("would_have_earned_4h_usd"))
-            if cf_4h is None and isinstance(cf_tr, dict):
-                cf_4h = _opt_f(cf_tr.get("would_have_earned_4h_usd"))
-            cf_24h = _opt_f(rec.get("would_have_earned_24h_usd"))
-            if cf_24h is None and isinstance(cf_tr, dict):
-                cf_24h = _opt_f(cf_tr.get("would_have_earned_24h_usd"))
-
             trade_dir = _clean_str(rec.get("direction"), rec.get("side"), prev_open.get("direction"), prev_open.get("side"), default="") or None
             trade_short_hl = (
                 rec["short_hl"]
@@ -749,8 +794,8 @@ def _extract_strategy_trades(
                         "avg_unhedged_beta_usd": avg_unhedged_beta,
                     },
                     "post_exit_counterfactual": {
-                        "would_have_earned_4h_usd": cf_4h,
-                        "would_have_earned_24h_usd": cf_24h,
+                        "would_have_earned_4h_usd": _opt_f(rec.get("would_have_earned_4h_usd")),
+                        "would_have_earned_24h_usd": _opt_f(rec.get("would_have_earned_24h_usd")),
                     },
                     "max_adverse_excursion_bps": _first_opt_f(
                         rec.get("mae_bps"),
@@ -766,6 +811,41 @@ def _extract_strategy_trades(
                     ),
                 }
             )
+
+    return _TradeHistory(closed_rows, partials_by_key, opened_ms)
+
+
+def _extract_strategy_trades(
+    data_root: Path,
+    strategy: str,
+    *,
+    tier0_apr: float = 5.0,
+    counterfactual_trades: dict[str, dict[str, Any]] | None = None,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    folder = _STRATEGY_FOLDERS[strategy]
+    st = _read_json(data_root / folder / "state.json") or {}
+    canon_sid = canonical_strategy_id(strategy)
+    s_mode = strategy_mode(strategy)
+    st_sha = _clean_str(st.get("build_sha"), default="") or None
+    st_cfg_hash = _clean_str(st.get("config_hash"), default="") or None
+
+    history = _load_trade_history(data_root, strategy, tier0_apr, state=st)
+    partials_by_key = history.partials_by_key
+    # Public callers disambiguate IDs and may mutate nested diagnostics. Apply
+    # independent counterfactual updates only to their own copy of the journal.
+    closed_rows = deepcopy(history.closed_rows)
+    if counterfactual_trades:
+        for row in closed_rows:
+            closed_ms = row["closed_at_ms"]
+            if closed_ms <= 0:
+                continue
+            key = _trade_counterfactual_key(canon_sid, row["pair"], closed_ms)
+            cf = counterfactual_trades.get(key)
+            if isinstance(cf, dict):
+                post_exit = row["post_exit_counterfactual"]
+                for field in post_exit:
+                    if post_exit[field] is None:
+                        post_exit[field] = _opt_f(cf.get(field))
 
     open_rows: list[dict[str, Any]] = []
     pos_books: list[tuple[dict[str, Any] | None, str | None]] = [(st.get("positions"), None)]

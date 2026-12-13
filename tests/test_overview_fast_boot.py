@@ -97,14 +97,35 @@ def test_overview_and_doctor_share_cached_24h_payload(tmp_path: Path, monkeypatc
         calls += 1
         return orig(*args, **kwargs)
 
+    from hl_quant import hl_telemetry_diagnostics as telemetry
+
+    epoch_calls = 0
+    compare = telemetry.compute_deploy_epoch_comparison
+
+    def counting_comparison(*args, **kwargs):
+        nonlocal epoch_calls
+        epoch_calls += 1
+        return compare(*args, **kwargs)
+
+    monkeypatch.setattr(telemetry, "compute_deploy_epoch_comparison", counting_comparison)
     monkeypatch.setattr(api_app, "build_doctor_diagnostics_payload", counting_doctor)
     app = create_app(data_root=tmp_path, warmup=False)
     client = TestClient(app)
 
-    assert client.get("/api/v1/overview").status_code == 200
-    assert calls == 1
-    assert client.get("/api/v1/diagnostics/doctor").status_code == 200
-    assert calls == 1, "diagnostics/doctor?window=24h should reuse overview's cached doctor payload"
+    overview = client.get("/api/v1/overview").raise_for_status().json()
+    filtered = client.get("/api/v1/overview?include=scheduler").raise_for_status().json()
+    metrics = client.get("/api/v1/metrics").raise_for_status()
+    assert "hl_metrics_render_errors 0" in metrics.text
+    assert filtered["system_health_flags"] == overview["system_health_flags"]
+    assert (calls, epoch_calls) == (1, 0)
+
+    doctor = client.get("/api/v1/diagnostics/doctor").raise_for_status().json()
+    assert doctor["summary"] == overview["system_health_flags"]["summary"]
+    assert isinstance(doctor["deploy_epochs"], dict)
+    assert (calls, epoch_calls) == (1, 1)
+    other = client.get("/api/v1/diagnostics/doctor?window=7d").raise_for_status().json()
+    assert other["deploy_epochs"] == doctor["deploy_epochs"]
+    assert (calls, epoch_calls) == (2, 1)
 
 
 def test_yaml_config_cache_returns_isolated_copies_and_invalidates_on_change(tmp_path: Path) -> None:

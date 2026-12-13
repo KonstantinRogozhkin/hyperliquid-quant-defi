@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from dataclasses import replace
+from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
 import sys
@@ -9,6 +10,45 @@ import time
 from typer.testing import CliRunner
 
 from hl_quant.scheduler import WorkerScheduler, app, build_job_specs
+
+
+def test_next_run_strictly_follows_every_utc_slot() -> None:
+    midnight = datetime(2026, 12, 31, tzinfo=timezone.utc)
+    jobs = build_job_specs()
+    irregular = replace(
+        jobs[0], hours=(23, 0, 23), minutes=(59, 1, 1, 75), minute_seconds=((59, 80), (1, -1))
+    )
+    for job in [*jobs, irregular]:
+        slots = [
+            dt.replace(second=job.second_for_minute(dt.minute))
+            for i in range(1440)
+            if job.matches_minute_slot(dt := midnight + timedelta(minutes=i))
+        ]
+        for slot, following in zip(slots, [*slots[1:], slots[0] + timedelta(days=1)], strict=True):
+            assert job.next_run_utc(slot - timedelta(microseconds=1)) == slot
+            assert job.next_run_utc(slot) == following
+            assert job.next_run_utc(slot + timedelta(microseconds=1)) == following
+    empty = replace(irregular, hours=())
+    assert empty.next_run_utc(midnight) == midnight + timedelta(days=1, minutes=3)
+
+
+def test_settlement_bootstrap_uses_parquet_footer_only(tmp_path: Path, monkeypatch) -> None:
+    import pandas as pd
+    import pytest
+
+    worker = WorkerScheduler(data_dir=tmp_path, telegram_enabled=False)
+    path = tmp_path / "stats.parquet"
+    (tmp_path / "meta.json").write_text('{"coins_requested": 5, "coins_collected": 5}')
+    frame = pd.DataFrame([{"net_t_stat_clustered": 1.1, "fdr_pass": False}])
+    monkeypatch.setattr(pd, "read_parquet", lambda *a, **kw: pytest.fail("bootstrap scanned the table"))
+    frame.to_parquet(path, index=False)
+    assert not worker._bootstrap_needs_refresh("settlement_study", path)
+    frame.iloc[:0].to_parquet(path, index=False)
+    assert worker._bootstrap_needs_refresh("settlement_study", path)
+    frame.drop(columns="fdr_pass").to_parquet(path, index=False)
+    assert worker._bootstrap_needs_refresh("settlement_study", path)
+    path.write_bytes(b"incomplete")
+    assert worker._bootstrap_needs_refresh("settlement_study", path)
 
 
 def test_job_schedule_matching(tmp_path: Path):

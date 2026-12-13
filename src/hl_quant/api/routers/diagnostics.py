@@ -111,24 +111,17 @@ def register_diagnostics_routes(router: APIRouter, ctx: ApiContext) -> None:
         if not_mod is not None:
             return not_mod
 
-        def _build() -> dict[str, Any]:
-            ov = _build_overview_payload(sanitized=True)
-            an = _build_analytics_cached(sanitized=True)
-            return api.build_doctor_diagnostics_payload(
-                resolved_data_root,
-                window=w_clean,
-                build_sha=resolved_sha,
-                built_at=resolved_built_at,
-                epoch_id=e_clean,
-                overview=ov,
-                analytics=an,
-            )
+        from hl_quant.hl_telemetry_diagnostics import compute_deploy_epoch_comparison
 
-        return _cached_subroute(
-            f"doctor:{w_clean}:{e_clean or ''}",
-            _build,
+        checks = ctx.doctor_checks(w_clean, e_clean)
+        # Epoch comparison always spans the entire ledger, independent of the
+        # checks' window. Cache and sanitize it separately from the health summary.
+        epochs = _cached_subroute(
+            "doctor:deploy_epochs",
+            lambda: compute_deploy_epoch_comparison(resolved_data_root, build_sha=resolved_sha),
             include_freshness=True,
         )
+        return {**checks, "deploy_epochs": epochs}
 
     @router.get("/api/v1/live/reconciliation-bridge", response_model=ReconciliationBridgeResponse)
     def live_reconciliation_bridge(
