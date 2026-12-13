@@ -33,7 +33,13 @@ implementation lives in ``hl_quant.autopilot``:
 - ``expected_returns``: expected/uncertainty-adjusted APR and rebalance carry;
 - ``weights``: ``compute_autopilot_target_weights`` and projection caps;
 - ``state``: state load/init and legacy perf-fee healing;
-- ``tick``: ``run_autopilot_tick``;
+- ``tick``: serialized orchestration via ``run_autopilot_tick``;
+- ``tick_inputs``, ``cta_tick``, ``fund_valuation``: historical baselines and interval valuation;
+- ``allocation_targets``, ``allocation_limits``: model weights and risk constraints;
+- ``rebalance_plan``, ``rebalance_costs``, ``rebalance_decision``: feasibility and expected carry;
+- ``execution_targets``, ``rebalance_booking``: executed transfers and journal entries;
+- ``overlay_settlement``, ``fee_accounting``, ``cta_settlement``: closing quantities, fees and NAV;
+- ``fund_telemetry``, ``fund_checkpoint``: closing exposures, attribution and persistence;
 - ``report``: Markdown and Telegram reports.
 
 Output is frozen by ``tests/invariants/test_autopilot_golden.py``.
@@ -253,4 +259,95 @@ from hl_quant.autopilot.trial import (
     _observe_profile as _observe_profile,
     record_trial as record_trial,
     score_trial as score_trial,
+)
+
+from hl_quant.autopilot.allocation_limits import (
+    AllocationSnapshot as AllocationSnapshot,
+    ConstrainedWeights as ConstrainedWeights,
+    LimitBreaches as LimitBreaches,
+    _assess_breaches as _assess_breaches,
+    _constrain_weights as _constrain_weights,
+)
+from hl_quant.autopilot.allocation_targets import (
+    ModelTargets as ModelTargets,
+    _model_targets as _model_targets,
+)
+from hl_quant.autopilot.cta_settlement import (
+    CtaExposure as CtaExposure,
+    _settle_cta as _settle_cta,
+)
+from hl_quant.autopilot.cta_tick import (
+    CtaValuation as CtaValuation,
+    _cta_turnover_rate as _cta_turnover_rate,
+    _mark_cta as _mark_cta,
+    _restrict_cta_to_reductions as _restrict_cta_to_reductions,
+)
+from hl_quant.autopilot.execution_targets import (
+    ExecutableTransfers as ExecutableTransfers,
+    _execution_targets as _execution_targets,
+)
+from hl_quant.autopilot.fee_accounting import (
+    CostReconciliation as CostReconciliation,
+    FeeSettlement as FeeSettlement,
+    _reconcile_costs as _reconcile_costs,
+    _settle_fees as _settle_fees,
+)
+from hl_quant.autopilot.fund_checkpoint import (
+    _append_tick_row as _append_tick_row,
+    _record_netting as _record_netting,
+    _record_portfolio as _record_portfolio,
+)
+from hl_quant.autopilot.fund_telemetry import (
+    AccountClose as AccountClose,
+    ClosingConstraints as ClosingConstraints,
+    ClosingExposure as ClosingExposure,
+    SleeveSummary as SleeveSummary,
+    _closing_exposure as _closing_exposure,
+    _describe_constraints as _describe_constraints,
+    _describe_sleeves as _describe_sleeves,
+)
+from hl_quant.autopilot.fund_valuation import (
+    FundHoldings as FundHoldings,
+    MarkedPortfolio as MarkedPortfolio,
+    _mark_portfolio as _mark_portfolio,
+    _measure_holdings as _measure_holdings,
+)
+from hl_quant.autopilot.overlay_settlement import (
+    GrossSettlement as GrossSettlement,
+    _settle_overlay as _settle_overlay,
+)
+from hl_quant.autopilot.rebalance_booking import (
+    BookedTransfers as BookedTransfers,
+    ExecutionQuote as ExecutionQuote,
+    _book_rebalance as _book_rebalance,
+    _book_residuals as _book_residuals,
+    _price_execution as _price_execution,
+)
+from hl_quant.autopilot.rebalance_costs import (
+    RebalanceCosts as RebalanceCosts,
+    RotationQuote as RotationQuote,
+    _price_rotation as _price_rotation,
+)
+from hl_quant.autopilot.rebalance_decision import (
+    RebalanceDecision as RebalanceDecision,
+    RebalanceProposal as RebalanceProposal,
+    _decide_rebalance as _decide_rebalance,
+)
+from hl_quant.autopilot.rebalance_plan import (
+    PlannedTransfers as PlannedTransfers,
+    RebalanceBands as RebalanceBands,
+    _apply_symmetric_step_clamp as _apply_symmetric_step_clamp,
+    _plan_transfers as _plan_transfers,
+    _rebalance_bands as _rebalance_bands,
+)
+from hl_quant.autopilot.tick_inputs import (
+    TickContext as TickContext,
+    TickMarket as TickMarket,
+    _ACCELERATED_SLEEVES as _ACCELERATED_SLEEVES,
+    _ALPHA_SLEEVES as _ALPHA_SLEEVES,
+    _READINESS_SLEEVES as _READINESS_SLEEVES,
+    _TRADING_SLEEVES as _TRADING_SLEEVES,
+    _backfill_tick_history as _backfill_tick_history,
+    _load_tick_market as _load_tick_market,
+    _read_tick_sleeves as _read_tick_sleeves,
 )

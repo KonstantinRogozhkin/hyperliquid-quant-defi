@@ -396,9 +396,9 @@ def test_trial_cost_baseline_survives_skips_and_funding_is_not_doubled():
 
 @pytest.mark.parametrize(("equity", "mode"), [(49300, "freeze"), (48800, "defensive")])
 def test_scheduled_breach_blocks_new_cta_orders_before_turnover(tmp_path, monkeypatch, equity, mode):
-    from hl_quant.autopilot import tick
+    from hl_quant.autopilot import cta_tick
 
-    original = tick.compute_crisis_cta_weights
+    original = cta_tick.compute_crisis_cta_weights
 
     def signal(*args, **kwargs):
         result = original(*args, **kwargs)
@@ -412,7 +412,7 @@ def test_scheduled_breach_blocks_new_cta_orders_before_turnover(tmp_path, monkey
         )
         return result
 
-    monkeypatch.setattr(tick, "compute_crisis_cta_weights", signal)
+    monkeypatch.setattr(cta_tick, "compute_crisis_cta_weights", signal)
     write_json_atomic(tmp_path / f"hl_{XS[0]}/state.json", {"equity_usd": equity, "positions": {}})
     write_json_atomic(
         tmp_path / "hl_autopilot/state.json",
