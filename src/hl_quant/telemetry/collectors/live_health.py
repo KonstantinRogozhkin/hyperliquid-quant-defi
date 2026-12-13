@@ -2,16 +2,35 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 from hl_quant.telemetry.core import _num, _read_optional_json
 
 
+def _current_fund_watch(watch: dict[str, Any], state: Any, now_ms: int) -> bool:
+    """Match the Live Desk window. Never present the previous book as the current one."""
+    if not isinstance(state, dict) or state.get("nav_guard_pending_ms"):
+        return False
+    ts = _num(watch.get("ts_ms")) or 0
+    tick = _num(state.get("last_tick_ms")) or 0
+    budget = watch["budget"]
+    return (
+        0 < tick < ts and tick == _num(watch.get("base_tick_ms"))
+        and 0 <= now_ms - ts < 300_000
+        and ts // 86_400_000 == now_ms // 86_400_000 == _num(budget.get("day_utc"))
+        and budget.get("mode") in ("normal", "freeze", "defensive")
+        and _num(budget.get("daily_pnl_usd")) is not None
+        and _num(watch.get("estimated_net_usd")) is not None
+    )
+
+
 def _emit_live_health_and_rl_metrics(
     b: Any,
     *,
     data_root: Path | str | None = None,
+    now_utc: datetime | None = None,
 ) -> None:
     """Emit read-only gauges for RL ensemble status, fresh MM calibration, idle capital, and ledger size."""
     root = Path(data_root) if data_root is not None else None
@@ -58,21 +77,23 @@ def _emit_live_health_and_rl_metrics(
             promoted_grad_stage = float(_num(grad_doc.get("stage_code")) or 0.0)
             promoted_grad_cap_pct = float(_num(grad_doc.get("cap_weight_pct")) or 0.0)
 
+        ap_doc = _read_optional_json(root / "hl_autopilot" / "state.json")
         watch = _read_optional_json(root / "hl_autopilot" / "risk_watch.json")
         if isinstance(watch, dict) and isinstance(watch.get("budget"), dict):
             b.emit("hl_autopilot_watch_timestamp_seconds", float(_num(watch.get("ts_ms")) or 0.0) / 1000,
                    help_text="Last paper fund risk check in Unix seconds")
-            b.emit("hl_autopilot_watch_has_mids", int(bool(watch.get("has_mids"))),
-                   help_text="Fresh HyperCore marks available at the last paper fund risk check")
-            for field in ("quotes_received", "quotes_required"):
-                if field in watch:
-                    b.emit(f"hl_autopilot_watch_{field}", _num(watch[field]),
-                           help_text=f"Unique price symbols for funded XS and CTA positions ({field})")
-            b.emit("hl_autopilot_daily_pnl_estimate_usd", watch["budget"].get("daily_pnl_usd"),
-                   help_text="Estimated fund PnL since the last UTC close in USD")
-            b.emit("hl_autopilot_loss_mode", {"normal": 0, "freeze": 1, "defensive": 2}.get(watch["budget"].get("mode")),
-                   help_text="Paper loss protection mode (0 normal, 1 frozen, 2 defensive)")
-        ap_doc = _read_optional_json(root / "hl_autopilot" / "state.json")
+            now_ms = int((now_utc or datetime.now(tz=timezone.utc)).timestamp() * 1000)
+            if _current_fund_watch(watch, ap_doc, now_ms):
+                b.emit("hl_autopilot_watch_has_mids", int(bool(watch.get("has_mids"))),
+                       help_text="Fresh HyperCore marks available at the last paper fund risk check")
+                for field in ("quotes_received", "quotes_required"):
+                    if field in watch:
+                        b.emit(f"hl_autopilot_watch_{field}", _num(watch[field]),
+                               help_text=f"Unique price symbols for funded XS and CTA positions ({field})")
+                b.emit("hl_autopilot_daily_pnl_estimate_usd", watch["budget"].get("daily_pnl_usd"),
+                       help_text="Estimated fund PnL since the last UTC close in USD")
+                b.emit("hl_autopilot_loss_mode", {"normal": 0, "freeze": 1, "defensive": 2}.get(watch["budget"].get("mode")),
+                       help_text="Paper loss protection mode (0 normal, 1 frozen, 2 defensive)")
         if isinstance(ap_doc, dict):
             act_w = ap_doc.get("actual_weights") if isinstance(ap_doc.get("actual_weights"), dict) else {}
             dep_f = (

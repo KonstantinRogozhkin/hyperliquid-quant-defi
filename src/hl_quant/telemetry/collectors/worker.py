@@ -210,6 +210,7 @@ def collect_artifact_freshness(b: _PromBuilder, ctx: MetricsContext) -> None:
     job_enabled_map = ctx.job_enabled_map
     _artifact_producer_jobs: dict[str, tuple[str, ...]] = {
         "metamodel_paper": ("metamodel_paper",),
+        "autopilot_watch": ("autopilot_allocator",),
         "reconciliation": ("testnet_reconciliation",),
         "circuit_breaker": ("testnet_risk_probe", "testnet_reconciliation"),
         "testnet_risk": ("testnet_risk_probe",),

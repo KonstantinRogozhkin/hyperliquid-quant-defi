@@ -313,6 +313,34 @@ groups:
     folder: Hyperliquid Quant DeFi
     interval: 1m
     rules:
+      - uid: hl-warn-autopilot-watch-stale
+        title: "Paper Fund Risk Watch Stale or Missing"
+        condition: C
+        for: 1m
+        noDataState: OK
+        execErrState: Alerting
+        labels:
+          severity: warning
+          service: hyperliquid-quant-defi
+        annotations:
+          summary: "Paper fund risk watch missing or at least five minutes old"
+        data:
+          - refId: A
+            relativeTimeRange: { from: 300, to: 0 }
+            datasourceUid: prometheus
+            model:
+              expr: >-
+                (max((hl_artifact_age_minutes{artifact="autopilot_watch"} >= bool 5)
+                  and hl_artifact_enabled{artifact="autopilot_watch"} == 1) or vector(0))
+                +
+                (max((hl_artifact_exists{artifact="autopilot_watch"} == bool 0)
+                  and hl_artifact_enabled{artifact="autopilot_watch"} == 1) or vector(0))
+              instant: true
+              refId: A
+          - refId: C
+            datasourceUid: __expr__
+            model: { type: threshold, expression: A, conditions: [{ evaluator: { type: gt, params: [0] } }], refId: C }
+
       - uid: hl-warn-artifact-stale
         title: "WARNING: Telemetry Artifact Stale (> 6h) or Missing"
         condition: C
@@ -328,7 +356,7 @@ groups:
           - refId: A
             relativeTimeRange: { from: 300, to: 0 }
             datasourceUid: prometheus
-            model: { expr: "(max((hl_artifact_age_minutes{artifact!~\"mm_calibration|settlement_study|onchain_events|testnet_.*\"} > bool 360) and on(artifact) hl_artifact_enabled == 1) or vector(0)) + (max((hl_artifact_exists{artifact!~\"mm_calibration|settlement_study|onchain_events|testnet_.*\"} == bool 0) and on(artifact) hl_artifact_enabled == 1) or vector(0))", instant: true, refId: A }
+            model: { expr: "(max((hl_artifact_age_minutes{artifact!~\"autopilot_watch|mm_calibration|settlement_study|onchain_events|testnet_.*\"} > bool 360) and on(artifact) hl_artifact_enabled == 1) or vector(0)) + (max((hl_artifact_exists{artifact!~\"autopilot_watch|mm_calibration|settlement_study|onchain_events|testnet_.*\"} == bool 0) and on(artifact) hl_artifact_enabled == 1) or vector(0))", instant: true, refId: A }
           - refId: C
             datasourceUid: __expr__
             model: { type: threshold, expression: A, conditions: [{ evaluator: { type: gt, params: [0] } }], refId: C }

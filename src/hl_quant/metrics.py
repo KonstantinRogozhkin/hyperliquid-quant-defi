@@ -168,7 +168,7 @@ def render_prometheus_metrics(
     )
 
     # 16. RL Ensemble, MM Fresh Calibration, Autopilot Idle Capital & OrderLedger Size Gauges (read-only safe)
-    _emit_live_health_and_rl_metrics(b, data_root=data_root)
+    _emit_live_health_and_rl_metrics(b, data_root=data_root, now_utc=now)
 
     return b.render()
 
