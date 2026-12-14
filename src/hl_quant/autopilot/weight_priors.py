@@ -347,6 +347,7 @@ def _compute_raw_mn_optimizer_scores(
         opt_sleeves = [n for n in eligible_mn if n in with_hist and int(sleeves[n].get("positions_count", 0) or 0) > 0]
         tier0_ref_apr = max(0.0, as_float((sleeves.get("tier0_lending_reserve") or {}).get("apr_pct"), 10.0))
         tilts_map: dict[str, float] = {}
+        prior_mult_map: dict[str, float] = {}
         for n in opt_sleeves:
             # Tilt on Sharpe in excess of Tier-0: a sleeve accruing mostly its swept reserve has a tiny
             # vol and a large raw Sharpe even while it earns less than the reserve itself.
@@ -361,6 +362,10 @@ def _compute_raw_mn_optimizer_scores(
                 excess_apr_n = est_apr_n - tier0_ref_apr
                 carry_mult = max(0.35, min(2.25, 1.0 + float(cfg.carry_tilt_strength) * (excess_apr_n / 10.0)))
                 base_tilt = max(0.25, min(3.0, base_tilt * carry_mult))
+                # The fixed prior is half of the raw score and blind to returns: a sleeve expected to earn
+                # below Tier-0 keeps it only in proportion (fully gone at -10% / strength excess, -4% at 2.5),
+                # so a low-vol sub-reserve book (HIP-3 3.6% vs 7.25%) no longer holds a strategic 7% slot.
+                prior_mult_map[n] = max(0.0, min(1.0, 1.0 + float(cfg.carry_tilt_strength) * (excess_apr_n / 10.0)))
             tilts_map[n] = base_tilt
         erc_scores = dict(tilts_map)
         if not cfg.use_ledoit_wolf_shrinkage and len(opt_sleeves) >= 2:
@@ -390,7 +395,7 @@ def _compute_raw_mn_optimizer_scores(
                 erc_scores = {n: float(x_vec[idx]) for idx, n in enumerate(opt_sleeves)}
 
         for n in eligible_mn:
-            prior = _sleeve_prior(n)
+            prior = _sleeve_prior(n) * prior_mult_map.get(n, 1.0)
             if n in opt_sleeves:
                 if n in shrunk_vol_map:
                     raw[n] = 0.5 * prior + 0.5 * (shrunk_vol_map[n] * tilts_map[n])

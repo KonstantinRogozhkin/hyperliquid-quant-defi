@@ -27,6 +27,8 @@ class ExecutableTransfers:
     eff_target_weights: dict[str, float]
     scoped_cap_remediation_only: bool
     dust_unwound_sleeves: list[str]
+    # Paper risk-budget cut of held weights only (no planned rebalance rides along).
+    budget_trim_only: bool = False
 
 
 def _execution_targets(
@@ -289,6 +291,7 @@ def _execution_targets(
             eff_target_weights["tier0_lending_reserve"] = round(
                 eff_target_weights.get("tier0_lending_reserve", 0.0) + (init_hlp_w - init_cap_w), 4
             )
+    budget_trim_only = False
     if limits.budget:
         # An emergency cut alone must never finance unrelated buys.
         if limits.budget_breach and not (
@@ -296,9 +299,11 @@ def _execution_targets(
         ):
             eff_target_weights = dict(limits.held)
             dust_unwound_sleeves = []
+            budget_trim_only = True
         eff_target_weights = limits.budget.limit(eff_target_weights, limits.held)
     return ExecutableTransfers(
         eff_target_weights=eff_target_weights,
         scoped_cap_remediation_only=scoped_cap_remediation_only,
         dust_unwound_sleeves=dust_unwound_sleeves,
+        budget_trim_only=budget_trim_only,
     )

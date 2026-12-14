@@ -242,10 +242,11 @@ def _book_rebalance(
             if not hlp_tranches:
                 hlp_last_deposit_ts_ms = 0
         state["rebalances_count"] = as_int(state.get("rebalances_count"), 0) + 1
-        # A scoped single-sleeve cap cut (e.g. CUSUM quarantine) leaves all unrelated sleeves
-        # untouched, so preserve the existing portfolio-wide cooldown clock instead of locking
-        # out normal portfolio rebalances for another cooldown window.
-        if not (orders.scoped_cap_remediation_only and bands.last_rebal_ms > 0):
+        # A scoped single-sleeve cap cut (e.g. CUSUM quarantine) or a paper risk-budget trim of held
+        # weights leaves the planned targets unexecuted, so preserve the portfolio-wide cooldown clock
+        # instead of locking out the next planned rebalance for another window. Coin-limit trims fire
+        # every few hours as prices drift, which would otherwise starve planned rebalances indefinitely.
+        if not ((orders.scoped_cap_remediation_only or orders.budget_trim_only) and bands.last_rebal_ms > 0):
             state["last_rebalance_ms"] = ts_ms
             state["last_rebalance_ts_ms"] = ts_ms
         state["last_rebalance_deltas"] = {
