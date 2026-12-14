@@ -2017,6 +2017,7 @@ export interface MmDiagnosticsPayload {
     active_tilt_p90_bps: number;
     tilt_std_bps: number;
     ic_by_coin: Record<string, number>;
+    decayed_coins?: string[];
   };
   venue_fee_viability: Record<
     string,
