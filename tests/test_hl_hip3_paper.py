@@ -371,3 +371,17 @@ def test_hip3_basis_widen_counter_resets_and_needs_entry_reference():
     assert "basis_widen_ticks" not in pos
     assert hp._advance_basis_widen({"live_mark_basis_bps": 900.0}, cfg) is False  # legacy: no entry basis
     assert hp._advance_basis_widen({"entry_exec_basis_bps": 0.0, "live_mark_basis_bps": 900.0}, hp.Hip3PaperConfig(exit_basis_widen_bps=0.0)) is False
+
+
+def test_hip3_basis_blowout_is_not_shadowed_by_deferred_oracle_exit(tmp_path: Path):
+    from dataclasses import replace
+
+    t0 = 1_796_000_000_000
+    cfg = replace(_open_nvda_pair(tmp_path, t0), defer_off_hours_soft_exits=True)
+    now = t0 + 5 * 3_600_000
+    assert hip3.is_hip3_underlying_off_hours("NVDA", now)  # soft oracle exits are deferred
+    # 40 bps oracle divergence: above the 35 bps soft exit, below the 87.5 bps extreme cap.
+    mkts = [_mkt("io", "NVDA", 156.0, 40.0, oracle=150.6), _mkt("xyz", "NVDA", 150.0, 5.0, oracle=150.0)]
+    r = hp.run_hip3_paper_tick(state_dir=tmp_path, cfg=cfg, now_ms=now, markets=mkts, book_fetcher=lambda s: _tight_book(150.0))
+    assert r["state"]["positions"] == {}
+    assert r["trades"][0]["exit_reason"] == "basis_blowout"

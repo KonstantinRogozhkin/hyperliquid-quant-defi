@@ -1515,6 +1515,9 @@ def run_hip3_paper_tick(
                         pos["oracle_div_streak"] = exit_clock.advance(pos.get("oracle_div_streak"))
                         if streak_count(pos["oracle_div_streak"]) >= max(1, cfg.oracle_div_confirm_ticks):
                             exit_reason = "oracle_divergence"
+                    # A deferred or unconfirmed oracle exit must not shadow the protective basis stop.
+                    if not exit_reason and basis_blowout:
+                        exit_reason = "basis_blowout"
                 elif basis_blowout:
                     pos.pop("oracle_div_streak", None)
                     exit_reason = "basis_blowout"

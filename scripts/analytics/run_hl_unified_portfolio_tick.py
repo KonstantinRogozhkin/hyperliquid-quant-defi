@@ -1714,8 +1714,14 @@ def _resolve_idle_floor_exempt_sleeves(data_root: Path, *, now_ms: int) -> tuple
         start_eq = _opt_finite_float(doc.get("starting_capital_usd"))
         if eq is not None and start_eq is not None and start_eq > 0.0 and eq < start_eq * 0.98:
             continue
-        if any(isinstance(doc.get(k), Mapping) and doc.get(k) for k in ("positions", "settlement_positions")):
-            pass  # holding a position is activity by definition
+        positions = doc.get("positions")
+        settlement = doc.get("settlement_positions")
+        filled = (
+            isinstance(positions, Mapping)
+            and any(isinstance(p, Mapping) and p.get("status") == "open" for p in positions.values())
+        ) or (isinstance(settlement, Mapping) and bool(settlement))
+        if filled:
+            pass  # holding a filled position is activity; resting H2 ALO orders are not
         elif "last_trade_ms" in doc:
             trade_ms = _opt_finite_float(doc.get("last_trade_ms"))
             if trade_ms is None or trade_ms <= 0.0 or (float(now_ms) - trade_ms) > float(trade_grace_window_ms):

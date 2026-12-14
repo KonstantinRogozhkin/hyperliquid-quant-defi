@@ -382,7 +382,8 @@ def compute_autopilot_target_weights(
         if s_name not in event_driven_grace_sleeves or not _is_healthy_sleeve(s_name, eq_m):
             return False
         s_inf = sleeves.get(s_name) or {}
-        if int(as_float(s_inf.get("positions_count"), 0.0)) > 0:
+        # Unfilled H2 ALO orders count in positions_count; only filled positions prove the floor is used.
+        if int(as_float(s_inf.get("filled_positions_count", s_inf.get("positions_count")), 0.0)) > 0:
             return True
         if "last_trade_ms" in s_inf:
             lt_ms = as_int(s_inf.get("last_trade_ms"), 0)

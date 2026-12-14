@@ -100,9 +100,11 @@ def test_epoch_loss_tolerance_scales_with_pre_epoch_sigma() -> None:
     assert tol == pytest.approx(2.0 * sigma_h * math.sqrt(16.0))
 
 
-def _ma_weight(*, last_trade_ms: int | None, now_ms: int, positions: int = 0) -> float:
+def _ma_weight(*, last_trade_ms: int | None, now_ms: int, positions: int = 0, filled: int | None = None) -> float:
     sleeves = _make_sleeves(ma_last_tick_ms=now_ms - 10 * 60_000)  # cron ticked 10 min ago
     sleeves["micro_alpha_paper"]["positions_count"] = positions
+    if filled is not None:
+        sleeves["micro_alpha_paper"]["filled_positions_count"] = filled
     if last_trade_ms is not None:
         sleeves["micro_alpha_paper"]["last_trade_ms"] = last_trade_ms
     cfg = ap.AutopilotConfig(min_micro_alpha_weight=0.04, enable_dynamic_idle_floor_release=True, enable_go_live_gate_scaling=False)
@@ -119,6 +121,8 @@ def test_idle_micro_alpha_floor_is_released_despite_fresh_ticks() -> None:
     assert _ma_weight(last_trade_ms=0, now_ms=now) < 0.04 - 1e-4
     assert _ma_weight(last_trade_ms=now - 3 * 3_600_000, now_ms=now) >= 0.04 - 1e-4  # traded today
     assert _ma_weight(last_trade_ms=now - ten_days, now_ms=now, positions=1) >= 0.04 - 1e-4
+    # A resting, unfilled H2 ALO order is not activity.
+    assert _ma_weight(last_trade_ms=0, now_ms=now, positions=1, filled=0) < 0.04 - 1e-4
 
 
 @pytest.mark.parametrize(
@@ -128,6 +132,8 @@ def test_idle_micro_alpha_floor_is_released_despite_fresh_ticks() -> None:
         ({"last_trade_ms": -1}, False),
         ({"last_trade_ms": "recent"}, True),
         ({"last_trade_ms": 0, "settlement_positions": {"BTC": {"notional_usd": 6000.0}}}, True),
+        ({"last_trade_ms": 0, "positions": {"BTC": {"status": "resting_alo"}}}, False),
+        ({"last_trade_ms": 0, "positions": {"BTC": {"status": "open"}}}, True),
     ],
 )
 def test_unified_runner_exempts_micro_alpha_only_when_recently_active(tmp_path: Path, doc_extra: dict, exempt: bool) -> None:
