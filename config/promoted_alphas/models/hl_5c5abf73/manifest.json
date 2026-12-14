@@ -1,0 +1,19 @@
+{
+  "code_sha256": "ed5052a3d255fa7f480d00390000c2e285e709e2ee3fb233473d1e71d20c508d",
+  "direction": "intraday_structure",
+  "metrics": {
+    "btc_corr": 0.0171,
+    "fwd_1d_return": 0.0015,
+    "fwd_1d_sharpe": 4.571,
+    "novelty_deg": 51.43,
+    "oou_stressed_sharpe": 1.4667,
+    "t0_lag1h_sharpe": 2.2887,
+    "t0_stressed_sharpe": 1.9272
+  },
+  "name": "trend_resid_wick_pullback_invvol_v4",
+  "promoted_at_utc": "2026-12-12T21:21:05Z",
+  "public_id": "hl_5c5abf73",
+  "stage_verified": "forward_1d_passed",
+  "tier": "shadow",
+  "venue_mode": "hl_single_venue"
+}

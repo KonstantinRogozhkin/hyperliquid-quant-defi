@@ -1,0 +1,6 @@
+{
+  "channel_win": 48,
+  "max_w": 0.12,
+  "rebal_interval": 16,
+  "trend_win": 336
+}
