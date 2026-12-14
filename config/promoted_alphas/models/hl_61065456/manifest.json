@@ -1,0 +1,19 @@
+{
+  "code_sha256": "bd6dbfc6567f1aab2c2157413b67a0339da81c1edf02d77dded479a9acb29b54",
+  "direction": "xs_reversal",
+  "metrics": {
+    "btc_corr": 0.0334,
+    "fwd_1d_return": 0.0037,
+    "fwd_1d_sharpe": 12.5667,
+    "novelty_deg": 58.01,
+    "oou_stressed_sharpe": 2.0041,
+    "t0_lag1h_sharpe": 1.6258,
+    "t0_stressed_sharpe": 1.55
+  },
+  "name": "xs_trend_filtered_basis_whale_pullback_ema24_v1",
+  "promoted_at_utc": "2026-12-12T21:21:05Z",
+  "public_id": "hl_61065456",
+  "stage_verified": "forward_1d_passed",
+  "tier": "shadow",
+  "venue_mode": "hl_single_venue"
+}

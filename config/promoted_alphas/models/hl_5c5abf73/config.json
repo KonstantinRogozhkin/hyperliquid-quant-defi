@@ -1,0 +1,6 @@
+{
+  "ema_halflife": 18,
+  "max_single_coin_weight": 0.12,
+  "pullback_window": 12,
+  "trend_window": 72
+}
