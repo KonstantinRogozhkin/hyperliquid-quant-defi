@@ -66,6 +66,14 @@ def register_metrics_routes(router: APIRouter, ctx: ApiContext) -> None:
         sanitize_metrics_inputs = not bool(expected_token)
         ov_full_fp = _artifact_fingerprint(id(api.collect_dashboard_payload), include_ttl_bucket=False)
         overview_fp = (ov_full_fp, _freshness_validator(ov_full_fp, max_age_bucket_s=120))
+        # The diagnostics bundle reads only strategy/testnet artifacts (never the worker heartbeat or
+        # risk-watch snapshot), so the 15s heartbeat rewrite must not force a full trade-history rebuild.
+        diag_data_fp = _artifact_fingerprint(
+            id(api.build_metrics_diagnostics_bundle),
+            include_worker_status=False,
+            include_ttl_bucket=False,
+        )
+        diag_source_fp = (diag_data_fp, _freshness_validator(diag_data_fp, max_age_bucket_s=120))
         analytics_fp = ctx.analytics_cache.version()
         realtime_stat_sig = _realtime_v2_stat_sig()
         split_ok, render_rt_fn = api._supports_split_metrics_render(api.render_prometheus_metrics)
@@ -88,7 +96,7 @@ def register_metrics_routes(router: APIRouter, ctx: ApiContext) -> None:
                 errs += 1
             try:
                 diag_fp = (
-                    overview_fp,
+                    diag_source_fp,
                     analytics_fp,
                     sanitize_metrics_inputs,
                     id(api.build_metrics_diagnostics_bundle),
