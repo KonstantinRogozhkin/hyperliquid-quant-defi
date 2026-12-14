@@ -8,7 +8,7 @@
     "capital_pulled_back_usd": 0.0,
     "clean_streaks": {},
     "closed_pairs_count": 0,
-    "config_hash": "5e79f57e715b",
+    "config_hash": "06734988ef2d",
     "cum_basis_mtm_usd": 0.0,
     "cum_costs_usd": 0.0,
     "cum_funding_usd": 0.0,
@@ -55,7 +55,7 @@
       "base_symbol": "NVDA",
       "build_sha": "dev",
       "clean_streak": 0,
-      "config_hash": "5e79f57e715b",
+      "config_hash": "06734988ef2d",
       "direction": "Short io:NVDA / Long xyz:NVDA",
       "est_exit_cost_usd": 0.3,
       "hours_held": 80.0,
@@ -149,7 +149,7 @@
      0,
      false,
      "dev",
-     "5e79f57e715b"
+     "06734988ef2d"
     ]
    ]
   }
@@ -170,6 +170,7 @@
    "skipped_oracle_median": 0,
    "skipped_payback": 0,
    "skipped_premium_contradiction": 0,
+   "skipped_protective_cooldown": 0,
    "skipped_streak": 0
   },
   "markets_scanned": 0,
@@ -181,7 +182,7 @@
    "capital_pulled_back_usd": 0.0,
    "clean_streaks": {},
    "closed_pairs_count": 0,
-   "config_hash": "5e79f57e715b",
+   "config_hash": "06734988ef2d",
    "cum_basis_mtm_usd": 0.0,
    "cum_costs_usd": 0.0,
    "cum_funding_usd": 0.0,
@@ -228,7 +229,7 @@
      "base_symbol": "NVDA",
      "build_sha": "dev",
      "clean_streak": 0,
-     "config_hash": "5e79f57e715b",
+     "config_hash": "06734988ef2d",
      "direction": "Short io:NVDA / Long xyz:NVDA",
      "est_exit_cost_usd": 0.3,
      "hours_held": 80.0,
@@ -274,7 +275,7 @@
    "active_pairs": 1,
    "build_sha": "dev",
    "closed_count": 0,
-   "config_hash": "5e79f57e715b",
+   "config_hash": "06734988ef2d",
    "dt_hours": 1.0,
    "equity_usd": 50000.4758,
    "gross_leverage": 0.2,

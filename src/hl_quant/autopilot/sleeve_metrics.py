@@ -26,6 +26,12 @@ from hl_quant.autopilot.market_data import _metamodel_position_gross
 # --------------------------------------------------------------------------- Sleeve Readers & Weight Optimizer
 
 
+# A HIP-3 pair whose smoothed spread exceeds 10x the 20% entry hurdle is a dislocation, not carry
+# (EWY 2026-12-14: EWMA 1 724-2 490% while its basis ran 220 -> 590 bps); one such pair pinned the
+# whole sleeve quote at the 100% cap.
+HIP3_MAX_POSITION_QUOTE_APR_PCT = 200.0
+
+
 def _weighted_positions_carry_apr_pct(
     positions: dict[str, Any],
     *,
@@ -35,8 +41,12 @@ def _weighted_positions_carry_apr_pct(
     notional_keys: tuple[str, ...],
     apr_keys: tuple[str, ...],
     project_cex_spread: bool = False,
+    max_position_apr_pct: float | None = None,
 ) -> float | None:
-    """Estimate honest capital-weighted live portfolio APR (%) from open carry positions + swept Tier-0."""
+    """Estimate honest capital-weighted live portfolio APR (%) from open carry positions + swept Tier-0.
+
+    ``max_position_apr_pct`` clips each position's APR to ``[-cap, cap]`` before weighting.
+    """
     if not positions or equity_usd <= 0.0:
         return None
     annual_carry_usd = 0.0
@@ -64,6 +74,8 @@ def _weighted_positions_carry_apr_pct(
             continue
         if project_cex_spread:
             apr_val = projected_spread_apr(p, apr_val)
+        if max_position_apr_pct is not None:
+            apr_val = max(-max_position_apr_pct, min(max_position_apr_pct, apr_val))
         found_apr = True
         annual_carry_usd += ntl_val * (apr_val / 100.0)
     if not found_apr:
@@ -492,6 +504,7 @@ def collect_desk_sleeve_metrics(
             equity_usd=h3_eq,
             swept_usd=h3_swept,
             reserve_apr_pct=h3_res_apr,
+            max_position_apr_pct=HIP3_MAX_POSITION_QUOTE_APR_PCT,
             notional_keys=("short_notional_usd", "leg_notional_usd", "notional_usd"),
             apr_keys=(
                 "ewma_24h_apr_pct",
