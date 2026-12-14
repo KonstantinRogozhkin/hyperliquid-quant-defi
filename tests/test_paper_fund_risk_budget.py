@@ -588,7 +588,7 @@ def test_drawdown_can_bind_before_the_daily_limit():
     assert next_loss_buffer(defensive, 249940) is None
 
 
-def test_forward_freezes_children_and_archives_on_reconfiguration(tmp_path, monkeypatch):
+def test_forward_freezes_children_and_logs_shared_revisions_without_restarting(tmp_path, monkeypatch):
     from hl_quant.autopilot import trial
 
     out = tmp_path / "hl_autopilot"
@@ -613,15 +613,20 @@ def test_forward_freezes_children_and_archives_on_reconfiguration(tmp_path, monk
     assert seen == [original] * 3
     record_trial(tmp_path, out, AutopilotConfig(), market, T0)
     assert len(seen) == 3
+    # A new stat-arb version changes the shared environment of every profile: same cohort, logged.
     record_trial(tmp_path, out, AutopilotConfig(), market, T0 + 3600000)
     new = read_json_safe(folder / "summary.json")
-    assert new["cohort_id"] != old["cohort_id"]
+    assert new["cohort_id"] == old["cohort_id"]
     assert new["receipt"]["snapshot_hash"] != old["receipt"]["snapshot_hash"]
+    assert new["environment_revision_count"] == 1
+    assert new["environment_revisions"][0]["ts_ms"] == T0 + 3600000
+    assert "children:hl_stat_arb_paper" in new["environment_revisions"][0]["changed"]
+    assert new["profiles"]["A"]["last_ms"] == T0 + 3600000
+    # The stat-arb sample restarts with its own version: 101 pairs from v1 + v2 are not one sample.
     assert new["new_pairs"] == 0
     assert not new["stat_arb_sample_ready"]
-    assert read_json_safe(next((folder / "archive").glob("*/summary.json"))) == old
-    assert read_json_safe(folder / "A/state.json")["last_tick_ms"] == T0
-    assert (folder / "cohorts" / new["cohort_id"] / "C/ticks.parquet").exists()
+    assert not (folder / "archive").exists()
+    assert read_json_safe(folder / "A/state.json")["last_tick_ms"] == T0 + 3600000
 
     def fail_second(**kwargs):
         if kwargs["state_dir"].name == "B":
@@ -632,7 +637,30 @@ def test_forward_freezes_children_and_archives_on_reconfiguration(tmp_path, monk
     with pytest.raises(RuntimeError, match="injected"):
         record_trial(tmp_path, out, AutopilotConfig(), market, T0 + 7200000)
     assert read_json_safe(folder / "summary.json") == new
-    assert read_json_safe(folder / "cohorts" / new["cohort_id"] / "A/state.json")["last_tick_ms"] == T0 + 3600000
+    assert read_json_safe(folder / "A/state.json")["last_tick_ms"] == T0 + 3600000
+
+
+def test_forward_restarts_cohort_only_when_the_profiles_change(tmp_path, monkeypatch):
+    from hl_quant.autopilot import trial
+
+    out = tmp_path / "hl_autopilot"
+    folder = out / "forward_trial"
+    market = {"closes": {"BTC": [100.0] * 75}, "mids": {"BTC": 100.0}, "funding": {}}
+    record_trial(tmp_path, out, AutopilotConfig(), market, T0)
+    first = read_json_safe(folder / "summary.json")
+    # Allocator settings are shared by all profiles: logged, cohort kept.
+    record_trial(tmp_path, out, AutopilotConfig(min_rebalance_interval_hours=6.0), market, T0 + 3600000)
+    kept = read_json_safe(folder / "summary.json")
+    assert kept["cohort_id"] == first["cohort_id"]
+    assert kept["environment_revisions"][-1]["changed"] == ["allocator"]
+    # A different treatment is a different experiment.
+    monkeypatch.setitem(trial.PROFILES, "C", PaperRiskPolicy(xs_cap=0.10, cta_cap=0.025, coin_cap=0.005))
+    record_trial(tmp_path, out, AutopilotConfig(min_rebalance_interval_hours=6.0), market, T0 + 7200000)
+    restarted = read_json_safe(folder / "summary.json")
+    assert restarted["cohort_id"] != first["cohort_id"]
+    assert restarted["environment_revision_count"] == 0
+    assert read_json_safe(next((folder / "archive").glob("*/summary.json")))["cohort_id"] == first["cohort_id"]
+    assert (folder / "cohorts" / restarted["cohort_id"] / "C/ticks.parquet").exists()
 
 
 def test_paired_block_bootstrap_requires_synchronous_days_and_positive_delta():

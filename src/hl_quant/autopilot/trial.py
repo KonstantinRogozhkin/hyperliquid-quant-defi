@@ -29,6 +29,9 @@ PROFILES = {
     "B": PaperRiskPolicy(),
     "C": PaperRiskPolicy(xs_cap=0.10, cta_cap=0.025, coin_cap=0.0075),
 }
+BENCHMARK = "tier0_compounded_365"
+# Environment revisions kept in the summary; older ones only count.
+MAX_LOGGED_REVISIONS = 200
 
 
 def score_trial(excess: list[float], *, max_drawdown_pct: float, stressed_excess: float) -> dict[str, Any]:
@@ -173,6 +176,30 @@ def _publish_trial(directory: Path, trial: dict[str, Any], work: Path, ledger: P
     marker.unlink()
 
 
+def _log_environment_revision(
+    trial: dict[str, Any], environment: dict[str, Any], environment_hash: str, now_ms: int
+) -> dict[str, Any]:
+    """Keep the cohort; record which shared parts of the environment changed and when."""
+    before = trial.get("environment") or {}
+    changed = sorted(k for k in environment if digest(environment[k]) != digest(before.get(k)))
+    if "children" in changed and isinstance(before.get("children"), dict):
+        old_children, new_children = before["children"], environment["children"]
+        changed.extend(
+            f"children:{name}"
+            for name in sorted(set(old_children) | set(new_children))
+            if digest(old_children.get(name)) != digest(new_children.get(name))
+        )
+    log = list(trial.get("environment_revisions") or [])
+    log.append({"ts_ms": now_ms, "environment_hash": environment_hash, "changed": changed})
+    return {
+        **trial,
+        "environment": environment,
+        "environment_hash": environment_hash,
+        "environment_revisions": log[-MAX_LOGGED_REVISIONS:],
+        "environment_revision_count": as_int(trial.get("environment_revision_count"), 0) + 1,
+    }
+
+
 def record_trial(
     root: Path,
     out_dir: Path,
@@ -200,14 +227,22 @@ def record_trial(
         if build != "dev" and build not in versions:
             versions[build] = economic_revision()
             write_json_atomic(versions_file, versions)
+        # The experiment is the pre-registered set of profiles against one benchmark. The allocator,
+        # child sleeves and code are shared by every profile on the same frozen inputs, so a change
+        # there moves all arms together and the paired deltas stay valid: it is logged as an
+        # environment revision instead of restarting the 30-day cohort (11 cohorts were thrown away
+        # by routine PRs before any reached day 30).
         manifest = {
-            "allocator": compute_config_hash(cfg),
             "profiles": {k: asdict(v) if v else None for k, v in PROFILES.items()},
+            "benchmark": BENCHMARK,
+        }
+        environment = {
+            "allocator": compute_config_hash(cfg),
             "children": child_revisions(frozen, versions),
             "economics": economic_revision(),
-            "benchmark": "tier0_compounded_365",
         }
         fingerprint = digest(manifest)
+        environment_hash = digest(environment)
         costs = {}
         closed_pairs = 0
         for name, folder in telemetry_sleeve_folders().items():
@@ -235,7 +270,18 @@ def record_trial(
                 "initial_pairs": closed_pairs,
                 "profiles": {},
                 "root_ledger": first,
+                "environment": environment,
+                "environment_hash": environment_hash,
+                "environment_revisions": [],
+                "environment_revision_count": 0,
             }
+        elif previous.get("environment_hash") != environment_hash:
+            trial = _log_environment_revision(previous, environment, environment_hash, now_ms)
+        # The stat-arb sample counts closed pairs of one stat-arb version only.
+        stat_arb_revision = digest(environment["children"].get("hl_stat_arb_paper"))
+        if trial.get("stat_arb_revision") != stat_arb_revision:
+            trial["stat_arb_revision"] = stat_arb_revision
+            trial["initial_pairs"] = closed_pairs
         ledger = (
             directory
             if trial["root_ledger"]
@@ -248,6 +294,7 @@ def record_trial(
             "snapshot_hash": input_hash,
             "sleeves_hash": digest(sleeves),
             "config_hash": fingerprint,
+            "environment_hash": environment_hash,
             "build_sha": current_build_sha(),
         }
         work = Path(tmp) / "ledgers"
