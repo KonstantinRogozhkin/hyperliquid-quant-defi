@@ -537,6 +537,7 @@ def close_positions(
                     strategy_id="spot_perp_paper",
                     pair=base,
                     snapshots=list(pos.get("timeline_snapshots") or []),
+                    saved_at_ms=tick.ts_ms,
                 )
                 book.trade_rows.append(
                     {

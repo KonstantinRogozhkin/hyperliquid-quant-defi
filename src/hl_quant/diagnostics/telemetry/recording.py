@@ -364,10 +364,19 @@ def persist_closed_trade_timeline(
     snapshots: list[dict[str, Any]],
     max_trades: int = 200,
     partials_reconciled: bool = False,
+    saved_at_ms: int | None = None,
 ) -> None:
-    """Persist closed trade timeline ring buffer atomically into ``state_dir/trade_timelines.json``."""
+    """Persist closed trade timeline ring buffer atomically into ``state_dir/trade_timelines.json``.
+
+    ``saved_at_ms`` is the strategy tick that closed the trade, not the wall clock: replaying or
+    retrying the same tick must write the same bytes. Without it the last snapshot's ``ts_ms``
+    (the exit event) is used; the wall clock is only a last resort for snapshots without time.
+    """
     if not trade_id or not snapshots:
         return
+    if saved_at_ms is None:
+        stamps = (int(_f(snap.get("ts_ms"))) for snap in reversed(snapshots) if isinstance(snap, dict))
+        saved_at_ms = next((ts for ts in stamps if ts > 0), None) or int(datetime.now(tz=timezone.utc).timestamp() * 1000.0)
     path = state_dir / "trade_timelines.json"
     doc = _read_json(path) or {}
     trades_map = dict_or_empty(doc.get("trades"))
@@ -377,7 +386,7 @@ def persist_closed_trade_timeline(
         "strategy_id": canonical_strategy_id(strategy_id) or str(strategy_id),
         "pair": str(pair),
         "status": "closed",
-        "saved_at_ms": int(datetime.now(tz=timezone.utc).timestamp() * 1000.0),
+        "saved_at_ms": int(saved_at_ms),
         **({"partials_reconciled": True} if partials_reconciled else {}),
         "snapshots": list(snapshots)[-168:],
     }
@@ -469,6 +478,7 @@ def finalize_closed_position_timeline(
             pair=pair,
             snapshots=raw_snaps,
             partials_reconciled=reconciled_flag,
+            saved_at_ms=int(ts_ms),
         )
     except Exception:
         pass

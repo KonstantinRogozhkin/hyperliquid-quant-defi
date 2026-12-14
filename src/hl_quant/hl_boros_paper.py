@@ -1474,6 +1474,7 @@ def run_boros_paper_tick(
                     strategy_id="boros_paper",
                     pair=str(pos.get("symbol") or mid),
                     snapshots=list(pos.get("timeline_snapshots") or []),
+                    saved_at_ms=ts_ms,
                 )
                 entry_edge_for_row = opt_finite_float(pos.get("entry_edge_apr_pct"))
                 if entry_edge_for_row is None:
