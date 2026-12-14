@@ -131,6 +131,13 @@ from hl_quant.autopilot.config import (
     _f as _f,
     _load_boros_sandbox_yaml_defaults as _load_boros_sandbox_yaml_defaults,
     _load_promoted_pool_graduation_yaml_defaults as _load_promoted_pool_graduation_yaml_defaults,
+    _YAML_DEFAULTS_MEMO as _YAML_DEFAULTS_MEMO,
+    _YAML_DEFAULTS_MEMO_LOCK as _YAML_DEFAULTS_MEMO_LOCK,
+    _YAML_DEFAULTS_MEMO_MAX as _YAML_DEFAULTS_MEMO_MAX,
+    _autopilot_yaml_version as _autopilot_yaml_version,
+    _boros_sandbox_yaml_defaults as _boros_sandbox_yaml_defaults,
+    _memoized_yaml_defaults as _memoized_yaml_defaults,
+    _promoted_pool_graduation_yaml_defaults as _promoted_pool_graduation_yaml_defaults,
     logger as logger,
 )
 from hl_quant.autopilot.sleeve_quality import (

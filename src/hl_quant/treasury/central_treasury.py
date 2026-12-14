@@ -25,7 +25,6 @@ import time
 
 from hl_quant.common.num import as_float
 from hl_quant.domain.instruments import InstrumentRegistry, canonicalize_coin
-from hl_quant.hl_payback import resolve_live_reserve_benchmark_apr
 from hl_quant.portfolio.projection import _project_capped_simplex_weights
 
 __all__ = [
@@ -266,6 +265,10 @@ class CentralTreasuryEngine:
         eff_ys_liq_buf = max(0.0, as_float(yield_stack_liq_buffer_pct, 0.0))
 
         if data_root is not None:
+            # Imported lazily: ``hl_payback`` pulls the dashboard/tear-sheet stack, and this module sits on
+            # ``common.config_loader``'s import path, which every scheduler job loads.
+            from hl_quant.hl_payback import resolve_live_reserve_benchmark_apr
+
             pb_t0, pb_hlp, _ = resolve_live_reserve_benchmark_apr(
                 Path(data_root),
                 default_tier0_apr_pct=cfg.default_tier0_apr_pct,
