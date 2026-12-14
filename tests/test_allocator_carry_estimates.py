@@ -161,3 +161,43 @@ def test_quote_shrinkage_uses_whole_track_across_config_epochs() -> None:
     }
     est = er.estimate_sleeve_expected_apr_pct("hip3_paper", {"hip3_paper": sleeve}, cfg=cfg, tier0_apr_pct=7.23)
     assert est < 20.0
+
+
+def _raw_mn_scores(monkeypatch, *, hip3_apr: float, hip3_prior: float) -> dict[str, float]:
+    from hl_quant.autopilot import weight_priors as wp
+
+    monkeypatch.setitem(wp.DEFAULT_BASE_WEIGHTS, "hip3_paper", hip3_prior)
+    rets = [0.0002, -0.0001, 0.00015, 0.0001] * 12
+    dts = [4.0] * len(rets)
+    sleeves = {
+        name: {"active": True, "positions_count": 2, "apr_pct": apr, "returns": rets, "returns_dt_hours": dts}
+        for name, apr in (("hip3_paper", hip3_apr), ("cex_dex_paper", 20.0))
+    }
+    sleeves["tier0_lending_reserve"] = {"active": True, "apr_pct": 7.25}
+    names = ["hip3_paper", "cex_dex_paper"]
+    sharpe, vol = _sleeve_sharpe_and_vol(rets, dt_hours=dts)
+    return wp._compute_raw_mn_optimizer_scores(
+        names,
+        sleeves,
+        daily_returns=None,
+        cfg=ap.AutopilotConfig(carry_tilt_strength=2.5, carry_quote_realized_half_life_days=0.0),
+        rets_map={n: rets for n in names},
+        dts_map={n: dts for n in names},
+        sharpe_map={n: sharpe for n in names},
+        vol_map={n: vol for n in names},
+        shrunk_quality_scores={},
+        sa_confirmed=False,
+        ma_confirmed=False,
+    )
+
+
+def test_fixed_prior_is_dropped_for_sleeves_expected_below_tier0(monkeypatch) -> None:
+    # 1% expected vs 7.25% Tier-0 (excess -6.25% at strength 2.5): the prior no longer counts at all.
+    low = [_raw_mn_scores(monkeypatch, hip3_apr=1.0, hip3_prior=p)["hip3_paper"] for p in (0.2, 0.5)]
+    assert low[0] == pytest.approx(low[1])
+    # At or above Tier-0 the prior keeps its full say.
+    fair = [_raw_mn_scores(monkeypatch, hip3_apr=9.0, hip3_prior=p)["hip3_paper"] for p in (0.2, 0.5)]
+    assert fair[1] - fair[0] == pytest.approx(0.5 * 0.3)
+    # In between it is scaled linearly: excess -2% -> 1 + 2.5 * (-0.2) = 0.5 of the prior.
+    mid = [_raw_mn_scores(monkeypatch, hip3_apr=5.25, hip3_prior=p)["hip3_paper"] for p in (0.2, 0.5)]
+    assert mid[1] - mid[0] == pytest.approx(0.5 * 0.3 * 0.5)

@@ -654,3 +654,35 @@ def test_paired_block_bootstrap_requires_synchronous_days_and_positive_delta():
         row["daily_intervals"] = row["daily_intervals"][:29]
         row["daily_excess_usd"] = row["daily_excess_usd"][:29]
     assert "B-A" not in paired_comparison(profiles)
+
+
+def test_risk_budget_trim_does_not_restart_planned_rebalance_cooldown(tmp_path):
+    # A favorable SOL move pushes the XS basket past the 1% NAV coin limit between planned rebalances.
+    write_json_atomic(
+        tmp_path / f"hl_{XS[0]}/state.json",
+        {"equity_usd": 50000, "positions": {"SOL": {"qty": 48, "last_mark_px": 110, "signed_notional_usd": 5280}}},
+    )
+    write_json_atomic(
+        tmp_path / "hl_autopilot/state.json",
+        {
+            "starting_capital_usd": 250000,
+            "net_equity_usd": 250000,
+            "gross_equity_usd": 250000,
+            "last_tick_ms": T0,
+            "last_rebalance_ms": T0,
+            "last_rebalance_ts_ms": T0,
+            "last_sleeve_equities": {XS[0]: 50000},
+            "sleeve_allocations_usd": {XS[0]: 25000, RESERVE: 225000},
+        },
+    )
+    state = run_autopilot_tick(
+        data_root=tmp_path,
+        cfg=AutopilotConfig(min_rebalance_interval_hours=12),
+        now_ms=T0 + 3_600_000,
+        risk_policy=PaperRiskPolicy(),
+        market_snapshot={"closes": {"SOL": [110.0] * 75}, "mids": {"SOL": 110.0}, "funding": {}},
+    )["state"]
+    assert state["risk_telemetry"]["rebalance_reason"] == "paper_risk_budget"
+    assert state["sleeve_allocations_usd"][XS[0]] < 25000
+    assert state["last_rebalance_ms"] == T0
+    assert state["last_rebalance_ts_ms"] == T0
