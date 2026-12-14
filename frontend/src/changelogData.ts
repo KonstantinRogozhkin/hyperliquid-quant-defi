@@ -115,7 +115,7 @@ export const CHANGELOG_HERO_METRICS: ChangelogHeroMetrics = {
   activeSleeves: 14,
   venues: 17,
   invariants: 12,
-  automatedTests: 3567,
+  automatedTests: 3733, // 3,567 backend + 166 frontend
 };
 
 export interface ChangelogEraMeta {
@@ -157,8 +157,8 @@ export const CHANGELOG_ERAS: ChangelogEraMeta[] = [
       ru: "Новые стратегии, умная защита капитала и ясная отчётность",
     },
     subtitle: {
-      en: "Demo fund limits, trading costs and strategy results",
-      ru: "Лимиты демофонда, расходы на сделки и результаты стратегий",
+      en: "Live Desk in Simple mode, demo fund limits and trading costs",
+      ru: "Простой режим Live Desk, лимиты демофонда и расходы на сделки",
     },
     accent: "green",
   },
@@ -427,10 +427,10 @@ export const DAILY_VELOCITY: DailyVelocityPoint[] = [
   {
     date: "2026-12-13",
     shortLabel: "13 Dec",
-    prs: 10,
+    prs: 14,
     devWaves: 0,
     era: "alpha-pool-live",
-    note: { en: "What does a switch really cost?", ru: "Во сколько обходится смена позиции?" }
+    note: { en: "What would the demo fund earn after exit costs?", ru: "Сколько останется после закрытия сделок?" }
   },
 ];
 
@@ -439,7 +439,7 @@ export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
     id: "daily-2026-12-13",
     era: "alpha-pool-live",
     date: "2026-12-13",
-    versionTag: "2026-12-13 · 10 PRs",
+    versionTag: "2026-12-13 · 14 PRs",
     categories: [
       "yield",
       "architecture",
@@ -447,9 +447,32 @@ export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
       "ui"
     ],
     isFeatured: true,
-    title: { en: "What does a switch really cost?", ru: "Во сколько обходится смена позиции?" },
-    summary: { en: "Before moving demo capital, Autopilot now accounts for even small trading fees. The report shows why a transfer was skipped and which positions contribute most to the income shortfall.", ru: "Прежде чем переместить средства демофонда, Автопилот учитывает даже небольшие комиссии. В отчёте видно, почему перевод пропущен и какие позиции больше всего снижают доход относительно резерва." },
+    title: { en: "What would the demo fund earn after exit costs?", ru: "Сколько останется после закрытия сделок?" },
+    summary: {
+      en: "In Simple mode, the Fund page shows the change since launch, estimated exit costs and the result if positions closed at current prices. This is an estimate for the demo fund. Actual costs can change.",
+      ru: "В простом режиме откройте «Фонд». Рядом с результатом со старта видны расходы на выход и итог, если закрыть позиции по текущим ценам. Это оценка для демофонда. При закрытии расходы могут измениться."
+    },
     highlights: [
+      {
+        category: "ui",
+        en: "If you see the previous layout, switch from PRO to Simple at the top. Overview separates today’s estimate from recorded history. Strategies shows the amount invested alongside each strategy’s own return.",
+        ru: "Если видите прежний интерфейс, вверху переключитесь с PRO на «Простой». В «Обзоре» оценка за сегодня отделена от истории. В «Стратегиях» рядом с суммой вложений видна собственная доходность каждой стратегии."
+      },
+      {
+        category: "ui",
+        en: "Markets shows annualized funding gaps before costs. In Analytics, switch between net return and drawdown. The chart uses daily values, while the summary also captures intraday declines.",
+        ru: "«Рынок» показывает разницу ставок в годовом выражении до расходов. В «Аналитике» переключайте график между доходностью после комиссий и просадкой. На графике видны итоги дня, а в сводке учтены и снижения внутри дня."
+      },
+      {
+        category: "ui",
+        en: "Select a day on the What’s New chart to open its release. Select it again to return to the full timeline.",
+        ru: "Нажмите на день на графике «Что нового», чтобы открыть выпуск за эту дату. Повторное нажатие вернёт всю ленту."
+      },
+      {
+        category: "yield",
+        en: "Autopilot now includes small fees before moving demo capital. The report explains why a switch was skipped.",
+        ru: "Перед переводом средств демофонда Автопилот учитывает даже небольшие комиссии. В отчёте видно, почему он пропустил смену позиции."
+      },
       {
         category: "yield",
         en: "HIP-3 uses the lower of the current and smoothed rates. Boros deducts costs over the full term of the contract.",
@@ -467,6 +490,11 @@ export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
       }
     ],
     impacts: [
+      {
+        label: { en: "Simple mode", ru: "Простой режим" },
+        value: { en: "5 updated views", ru: "5 обновлённых разделов" },
+        tone: "ok"
+      },
       {
         label: { en: "Recovery check", ru: "Подтверждение курса" },
         value: { en: "2 readings", ru: "2 замера" },
@@ -502,11 +530,15 @@ export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
           { category: "yield", count: 4 },
           { category: "architecture", count: 2 },
           { category: "safety", count: 3 },
-          { category: "ui", count: 1 }
+          { category: "ui", count: 5 }
         ]
       }
     ],
     prs: [
+      { number: 250, title: "Упростить обзор рынка, доходности и рисков демофонда", date: "2026-12-13" },
+      { number: 249, title: "Упростить Автопилот-фонд и каталог стратегий в стиле главного экрана", date: "2026-12-13" },
+      { number: 248, title: "Упростить главную Live Desk и разделить оценку капитала, историю и вклад стратегий", date: "2026-12-13" },
+      { number: 247, title: "Показать выпуски за 11–13 декабря и открывать новости дня с графика", date: "2026-12-13" },
       { number: 245, title: "Укрепить границы подпакетов бэкенда и ускорить пакетный расчёт пула нейтральных моделей", date: "2026-12-13" },
       { number: 244, title: "Взвешивать доходность по залогу и разделять расходы по времени открытия сделок", date: "2026-12-13" },
       { number: 243, title: "Учитывать окупаемость HIP‑3 и Boros, размещать свободный резерв и проверять временные стопы XS", date: "2026-12-13" },

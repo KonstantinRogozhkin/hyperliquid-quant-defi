@@ -67,7 +67,9 @@ describe("ChangelogWorkspace & Release Timeline", () => {
       expect(breakdown?.segments.reduce((total, part) => total + part.count, 0)).toBe(entry.prs.length);
       expect(entry.visuals?.some((v) => v.kind === "flow" || v.kind === "comparison")).toBe(true);
     }
-    expect(LATEST_CHANGELOG_ID).toBe(CHANGELOG_ENTRIES[0].id);
+    const [entryId, revision] = LATEST_CHANGELOG_ID.split(":");
+    expect(entryId).toBe(CHANGELOG_ENTRIES[0].id);
+    if (revision) expect(Number(revision)).toBe(Math.max(...CHANGELOG_ENTRIES[0].prs.map((pr) => pr.number)));
     expect(DAILY_VELOCITY.some((d) => d.date === "2026-12-09" && d.prs === 10)).toBe(true);
     expect(DAILY_VELOCITY.some((d) => d.date === "2026-12-10" && d.prs === 13)).toBe(true);
   });
@@ -95,7 +97,7 @@ describe("ChangelogWorkspace & Release Timeline", () => {
     expect(
       within(screen.getByTestId("changelog-velocity-chart")).getByText(/ТЕМП РАЗРАБОТКИ ЗА \d+ ДН/i),
     ).toBeInTheDocument();
-    expect(screen.getByTestId(`changelog-entry-${LATEST_CHANGELOG_ID}`)).toBeInTheDocument();
+    expect(screen.getByTestId(`changelog-entry-${CHANGELOG_ENTRIES[0].id}`)).toBeInTheDocument();
 
     const bar = screen.getByRole("button", { name: /^12 Dec:/ });
     await user.click(bar);
@@ -149,11 +151,11 @@ describe("ChangelogWorkspace & Release Timeline", () => {
     // Filter by Era via left rail
     await user.click(screen.getByTestId("era-rail-genesis"));
     expect(screen.getByTestId("changelog-entry-genesis-core-platform")).toBeInTheDocument();
-    expect(screen.queryByTestId(`changelog-entry-${LATEST_CHANGELOG_ID}`)).not.toBeInTheDocument();
+    expect(screen.queryByTestId(`changelog-entry-${CHANGELOG_ENTRIES[0].id}`)).not.toBeInTheDocument();
 
     // Clicking active era again resets back to all
     await user.click(screen.getByTestId("era-rail-genesis"));
-    expect(screen.getByTestId(`changelog-entry-${LATEST_CHANGELOG_ID}`)).toBeInTheDocument();
+    expect(screen.getByTestId(`changelog-entry-${CHANGELOG_ENTRIES[0].id}`)).toBeInTheDocument();
 
     // Search by PR number (#176) auto-expands the PR ledger with clickable GitHub link
     const search = screen.getByTestId("changelog-search-input");
@@ -176,6 +178,6 @@ describe("ChangelogWorkspace & Release Timeline", () => {
     await user.type(search, "nonexistent-feature-xyz-999");
     expect(screen.getByText(/По этому фильтру релизов не найдено/i)).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: /Показать всю историю/i }));
-    expect(screen.getByTestId(`changelog-entry-${LATEST_CHANGELOG_ID}`)).toBeInTheDocument();
+    expect(screen.getByTestId(`changelog-entry-${CHANGELOG_ENTRIES[0].id}`)).toBeInTheDocument();
   });
 });
