@@ -373,12 +373,21 @@ def compute_autopilot_target_weights(
     idle_floor_reallocated_w = 0.0
     event_driven_grace_sleeves: tuple[str, ...] = ("micro_alpha_paper",)
     grace_window_ms = 2 * 3_600_000
+    # Event sleeves sit flat between trades, so a recent fill (not a recent tick: the cron ticks every 15 minutes
+    # even when every signal is gated) is what proves the floor is in use.
+    trade_grace_window_ms = 24 * 3_600_000
     eff_now_ms_idle = int(now_ms) if now_ms is not None else int(time.time() * 1000)
 
     def _is_event_driven_grace_exempt(s_name: str, eq_m: float) -> bool:
         if s_name not in event_driven_grace_sleeves or not _is_healthy_sleeve(s_name, eq_m):
             return False
         s_inf = sleeves.get(s_name) or {}
+        # Unfilled H2 ALO orders count in positions_count; only filled positions prove the floor is used.
+        if int(as_float(s_inf.get("filled_positions_count", s_inf.get("positions_count")), 0.0)) > 0:
+            return True
+        if "last_trade_ms" in s_inf:
+            lt_ms = as_int(s_inf.get("last_trade_ms"), 0)
+            return lt_ms > 0 and (eff_now_ms_idle - lt_ms) <= trade_grace_window_ms
         if "last_tick_ms" in s_inf or "observed_at_ms" in s_inf:
             lt_ms = as_int(s_inf.get("last_tick_ms", s_inf.get("observed_at_ms")), 0)
             return lt_ms > 0 and (eff_now_ms_idle - lt_ms) <= grace_window_ms

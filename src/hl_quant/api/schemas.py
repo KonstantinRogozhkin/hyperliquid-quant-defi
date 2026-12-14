@@ -228,6 +228,7 @@ class TkanHealthModel(_FlexibleModel):
     active_tilt_p90_bps: float
     tilt_std_bps: float
     ic_by_coin: dict[str, float] = Field(default_factory=dict)
+    decayed_coins: list[str] = Field(default_factory=list)
 
 
 class HorizonCalibrationAuditModel(_FlexibleModel):

@@ -259,6 +259,9 @@ class AutopilotConfig:
     dust_unwind_full_threshold_weight: float = 0.05  # Zero-target sleeves < 5% NAV unwind 100% in 1 step
     carry_tilt_strength: float = 0.0  # > 0 tilts Ledoit-Wolf / ERC weights by shrunk excess APR over Tier-0
     event_sleeve_shrinkage_half_life_days: float = 7.0  # Bayesian shrinkage prior half-life for stat_arb / micro_alpha APR
+    # Quoted carry sleeves (spot/perp, cross-DEX, CEXxDEX, HIP-3, Boros): blend the quoted book APR toward the
+    # realized sleeve track (net of basis MTM and fees) with this half-life; 0 trusts the quote alone.
+    carry_quote_realized_half_life_days: float = 3.0
     zero_cost_rebalance_min_interval_hours: float = 0.0  # > 0 allows faster zero-cost reserve/floor rebalances
     zero_cost_rebalance_deadband_pct: float = 0.0  # > 0 lowers drift deadband for zero-cost carry-improving transfers
     exclude_zero_payback_underwater_sleeves: bool = False  # Exclude carry sleeves with >=5 closed, 0 payback, equity<start

@@ -217,7 +217,13 @@ def build_mm_feature_health(
             t_ic = _opt_f(csum.get("tkan_ic_1s"))
         if t_ic is None:
             t_ic = _opt_f(csum.get("tkan_ic_5s"))
-        if (t_tilt is not None and abs(t_tilt) > 1e-9) or (t_ic is not None and abs(t_ic) > 1e-9):
+        tkan_decayed = csum.get("tkan_decayed") is True
+        if tkan_decayed:
+            # The decay monitor zeroed this coin's tilt; its stale IC is not a live signal.
+            any_weights_loaded = True
+        if (t_tilt is not None and abs(t_tilt) > 1e-9) or (
+            not tkan_decayed and t_ic is not None and abs(t_ic) > 1e-9
+        ):
             tkan_nonzero += 1
             any_weights_loaded = True
         if csum.get("tkan_weights_loaded") is True:

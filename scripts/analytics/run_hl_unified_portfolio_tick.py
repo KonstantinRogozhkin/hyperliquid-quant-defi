@@ -1694,10 +1694,15 @@ def _estimate_netting_turnover_ratio(
 
 
 def _resolve_idle_floor_exempt_sleeves(data_root: Path, *, now_ms: int) -> tuple[str, ...]:
-    """Return event-driven sleeves (e.g. ``hl_micro_alpha_paper``) that are healthy and recently ticked."""
+    """Return event-driven sleeves (e.g. ``hl_micro_alpha_paper``) that are healthy and recently active.
+
+    Activity is an open position or a fill within 24h (``last_trade_ms``); the tick clock alone is only
+    used for states written before fills were stamped, because the cron ticks even when every signal is gated.
+    """
     root = Path(data_root)
     exempt: list[str] = []
     grace_window_ms = 2 * 3_600_000
+    trade_grace_window_ms = 24 * 3_600_000
     for folder in ("hl_micro_alpha_paper",):
         doc = _read_json_mapping(root / folder / "state.json")
         if doc is None:
@@ -1709,13 +1714,26 @@ def _resolve_idle_floor_exempt_sleeves(data_root: Path, *, now_ms: int) -> tuple
         start_eq = _opt_finite_float(doc.get("starting_capital_usd"))
         if eq is not None and start_eq is not None and start_eq > 0.0 and eq < start_eq * 0.98:
             continue
-        raw_lt = doc.get("last_tick_ms")
-        if raw_lt is None:
-            raw_lt = doc.get("observed_at_ms")
-        if raw_lt is not None:
-            lt_ms = _opt_finite_float(raw_lt)
-            if lt_ms is None or lt_ms <= 0.0 or (float(now_ms) - lt_ms) > float(grace_window_ms):
+        positions = doc.get("positions")
+        settlement = doc.get("settlement_positions")
+        filled = (
+            isinstance(positions, Mapping)
+            and any(isinstance(p, Mapping) and p.get("status") == "open" for p in positions.values())
+        ) or (isinstance(settlement, Mapping) and bool(settlement))
+        if filled:
+            pass  # holding a filled position is activity; resting H2 ALO orders are not
+        elif "last_trade_ms" in doc:
+            trade_ms = _opt_finite_float(doc.get("last_trade_ms"))
+            if trade_ms is None or trade_ms <= 0.0 or (float(now_ms) - trade_ms) > float(trade_grace_window_ms):
                 continue
+        else:
+            raw_lt = doc.get("last_tick_ms")
+            if raw_lt is None:
+                raw_lt = doc.get("observed_at_ms")
+            if raw_lt is not None:
+                lt_ms = _opt_finite_float(raw_lt)
+                if lt_ms is None or lt_ms <= 0.0 or (float(now_ms) - lt_ms) > float(grace_window_ms):
+                    continue
         short = folder[3:] if folder.startswith("hl_") else folder
         exempt.extend((folder, short))
     return tuple(exempt)

@@ -21,7 +21,7 @@
      }
     },
     "closed_pairs_count": 0,
-    "config_hash": "094f8d496ace",
+    "config_hash": "10ccaae02bf3",
     "cum_basis_mtm_usd": 0.0,
     "cum_costs_usd": 0.0,
     "cum_funding_usd": 0.0,
@@ -130,7 +130,7 @@
      0,
      false,
      "dev",
-     "094f8d496ace"
+     "10ccaae02bf3"
     ]
    ]
   }
@@ -175,7 +175,7 @@
     }
    },
    "closed_pairs_count": 0,
-   "config_hash": "094f8d496ace",
+   "config_hash": "10ccaae02bf3",
    "cum_basis_mtm_usd": 0.0,
    "cum_costs_usd": 0.0,
    "cum_funding_usd": 0.0,
@@ -236,7 +236,7 @@
    "active_pairs": 0,
    "build_sha": "dev",
    "closed_count": 0,
-   "config_hash": "094f8d496ace",
+   "config_hash": "10ccaae02bf3",
    "dt_hours": 0.0,
    "equity_usd": 50000.0,
    "gross_leverage": 0.0,

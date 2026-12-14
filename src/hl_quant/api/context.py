@@ -59,11 +59,12 @@ class ApiContext:
     build_overview_payload: Callable[..., dict[str, Any]]
     build_analytics_cached: Callable[..., dict[str, Any]]
     doctor_checks: Callable[..., dict[str, Any]]
-    overview_health: Callable[[dict[str, Any]], tuple[dict[str, Any], list[Any]]]
+    overview_health: Callable[..., tuple[dict[str, Any], list[Any]]]
     build_overview_response_bytes: Callable[[str], bytes]
     trigger_overview_bg_refresh: Callable[[str], None]
     strip_overview_internal_bloat: Callable[[dict[str, Any]], dict[str, Any]]
     cached_subroute: Callable[..., Any]
+    worker_state_signature: Callable[[], tuple[Any, ...]]
 
 
 def build_api_context(
@@ -205,6 +206,47 @@ def build_api_context(
         expose_flag = os.environ.get("HL_EXPOSE_ACCOUNT_ADDRESS", "").strip().lower() in {"1", "true", "yes", "on"}
         bucket = int(time.monotonic() // max(1, int(ttl_seconds))) if include_ttl_bucket else 0
         return (dir_exists, bucket, extra_id, expose_flag, tuple(stats))
+
+    worker_state_sig_cache: dict[str, Any] = {"stat": None, "sig": ()}
+
+    def _worker_state_signature() -> tuple[Any, ...]:
+        """Heartbeat-free identity of the worker: job states, build and restart.
+
+        The worker rewrites its status file every 15s for the heartbeat alone. Derived routes
+        only change meaning when a job starts, finishes, fails or is toggled, or when the worker
+        restarts on another build, so they key on this instead of the file's mtime.
+        """
+        path = resolved_data_root / api.ARTIFACT_FILES["worker_status"]
+        try:
+            st = path.stat()
+        except OSError:
+            return ()
+        stat_key = (st.st_mtime_ns, st.st_size, st.st_ino)
+        with cache_lock:
+            if worker_state_sig_cache["stat"] == stat_key:
+                return worker_state_sig_cache["sig"]
+        doc = api._read_json(path)
+        sig: tuple[Any, ...] = (
+            (
+                api._worker_job_states_signature(doc),
+                doc.get("build_sha"),
+                doc.get("started_at_utc"),
+                doc.get("testnet_execution_enabled"),
+            )
+            if doc is not None
+            else ()
+        )
+        with cache_lock:
+            worker_state_sig_cache["stat"] = stat_key
+            worker_state_sig_cache["sig"] = sig
+        return sig
+
+    def _risk_watch_stat() -> tuple[int, int, int]:
+        try:
+            st = (resolved_data_root / api.ARTIFACT_FILES["autopilot_watch"]).stat()
+        except OSError:
+            return (-1, -1, -1)
+        return (st.st_mtime_ns, st.st_size, st.st_ino)
 
     def _freshness_validator(
         fp: tuple[Any, ...],
@@ -574,7 +616,8 @@ def build_api_context(
             include_freshness=True,
         )
 
-    def _overview_health(full: dict[str, Any]) -> tuple[dict[str, Any], list[Any]]:
+    def _overview_health(full: dict[str, Any] | None = None) -> tuple[dict[str, Any], list[Any]]:
+        # ``full`` must be the sanitized overview; ``None`` builds it only on a doctor cache miss.
         doc_flags = _doctor_checks("24h", None, full)
         health_flags = {
             "overall_status": (doc_flags or {}).get("overall_status", "OK"),
@@ -594,10 +637,13 @@ def build_api_context(
             with cache_lock:
                 if overview_response_cache["etag"] == ov_etag and overview_response_cache["json_bytes"] is not None:
                     return overview_response_cache["json_bytes"]
-            full = _build_overview_payload(sanitized=True)
-            health_flags, active_anomalies = _overview_health(full)
+            # Drop the engine ring buffers before the recursive redaction pass: they never leave
+            # the process, so scanning them first only burned CPU. Everything emitted is still
+            # sanitized below; the doctor keeps reading the full sanitized overview.
+            raw_full = _build_overview_payload(sanitized=False)
+            health_flags, active_anomalies = _overview_health()
             combined = {
-                **_strip_overview_internal_bloat(full),
+                **api.sanitize_json(_strip_overview_internal_bloat(raw_full)),
                 "system_health_flags": health_flags,
                 "active_anomalies": active_anomalies,
             }
@@ -634,8 +680,17 @@ def build_api_context(
         ttl_seconds: int = 120,
         include_realtime_v2: bool = False,
         source_version: AnalyticsVersion | None = None,
-        include_worker_status: bool = True,
+        include_worker_status: bool = False,
+        include_risk_watch: bool = False,
     ) -> Any:
+        """Cache a sanitized route payload until its input artifacts change or its time bucket rolls.
+
+        By default the worker heartbeat is not an input: the key follows the worker's job states,
+        build and restart instead (``_worker_state_signature``), and the time bucket bounds how
+        stale heartbeat-derived fields can get. Pass ``include_worker_status=True`` only for routes
+        that render the heartbeat itself. The paper risk watcher rewrites ``risk_watch.json`` about
+        once a minute apart from any job run, so routes that render it pass ``include_risk_watch=True``.
+        """
         # A strategy projection inherits the exact input version of its parent snapshot.
         # Re-statting the files here could tag an old curve with a newer tick's fingerprint.
         if source_version is not None:
@@ -647,10 +702,13 @@ def build_api_context(
                 include_realtime_v2=include_realtime_v2,
                 include_worker_status=include_worker_status,
             )
+            data_fp = base_fp if include_worker_status else (base_fp, _worker_state_signature())
+            if include_risk_watch and not include_worker_status:
+                data_fp = (data_fp, _risk_watch_stat())
             fp = (
-                (base_fp, _freshness_validator(base_fp, max_age_bucket_s=freshness_bucket_s))
+                (data_fp, _freshness_validator(base_fp, max_age_bucket_s=freshness_bucket_s))
                 if include_freshness
-                else (base_fp, int(time.time() // max(1, int(ttl_seconds))))
+                else (data_fp, int(time.time() // max(1, int(ttl_seconds))))
             )
         with cache_lock:
             hit = subroute_cache.get(route_key)
@@ -700,4 +758,5 @@ def build_api_context(
         trigger_overview_bg_refresh=_trigger_overview_bg_refresh,
         strip_overview_internal_bloat=_strip_overview_internal_bloat,
         cached_subroute=_cached_subroute,
+        worker_state_signature=_worker_state_signature,
     )

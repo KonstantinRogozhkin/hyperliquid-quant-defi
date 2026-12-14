@@ -11,6 +11,7 @@ import numpy as np
 
 from hl_quant.portfolio.projection import _sleeve_sharpe_and_vol as _sleeve_sharpe_and_vol
 from hl_quant.common.num import as_float
+from hl_quant.domain.strategy_registry import carry_stress_ids
 from hl_quant.autopilot.config import (
     AutopilotConfig,
     HOURS_PER_YEAR,
@@ -25,6 +26,13 @@ _XS_ROBUST_WINSOR_K = 3.0  # clip daily returns at median +/- 3 robust sigmas
 _XS_ROBUST_TRIM_BEST_FRAC = 0.10  # drop the best ceil(10%) days (at least one) before the mean
 _XS_ROBUST_APR_CAP_PCT = 45.0
 _XS_ROBUST_APR_FLOOR_PCT = -25.0
+# Quoted-APR carry sleeves whose book quote is blended toward the realized track.
+_QUOTED_CARRY_SLEEVES: frozenset[str] = frozenset(carry_stress_ids())
+_CARRY_REALIZED_MAX_WEIGHT = 0.9
+# A new config epoch may lose this many of the sleeve's own sigmas (over the epoch length) before
+# its pre-upgrade history stops counting.
+_EPOCH_LOSS_TOLERANCE_SIGMA = 2.0
+_EPOCH_LOSS_TOLERANCE_MIN = 0.005
 
 
 def _bucket_returns_by_day(rets: list[float], dts: list[float] | None) -> list[float]:
@@ -101,6 +109,35 @@ def robust_xs_expected_apr_pct(
     }
 
 
+def _blend_quote_with_realized_apr(quote_apr_pct: float, s_info: dict[str, Any], *, cfg: AutopilotConfig) -> float:
+    """Shrink a quoted carry book APR (%) toward the sleeve's realized APR, never above the quote.
+
+    The quote annualizes the current funding spread of open pairs; it ignores basis MTM, early exits
+    and fees, and one dislocated pair can pin it at the 100% cap (HIP-3 EWY: 97.5% quoted against a
+    1.7% realized track over 17 days). The realized track gets weight ``h / (h + half_life)`` (<= 0.9),
+    so a fresh sleeve still trusts its quote. A book quoting below its history keeps the lower quote.
+    """
+    half_life_h = max(0.0, float(cfg.carry_quote_realized_half_life_days)) * 24.0
+    if half_life_h <= 0.0:
+        return quote_apr_pct
+    # The whole track, not the current config epoch: a new exit rule does not make old quotes more honest.
+    full_raw = s_info.get("full_returns")
+    if isinstance(full_raw, list) and len(full_raw) >= 3:
+        rets = [float(r) for r in full_raw if isinstance(r, (int, float)) and math.isfinite(float(r))]
+        full_dts = s_info.get("full_returns_dt_hours")
+        dts = [float(d) for d in full_dts] if isinstance(full_dts, list) and len(full_dts) == len(rets) else None
+    else:
+        rets, dts = _select_payback_return_series(s_info)
+    if len(rets) < 3:
+        return quote_apr_pct
+    tot_h = sum(max(0.05, d) for d in dts) if dts is not None else float(len(rets)) * 4.0
+    if tot_h < 24.0:
+        return quote_apr_pct
+    realized_apr = max(-25.0, min(75.0, sum(rets) * (HOURS_PER_YEAR / tot_h) * 100.0))
+    w_obs = min(_CARRY_REALIZED_MAX_WEIGHT, tot_h / (tot_h + half_life_h))
+    return min(quote_apr_pct, w_obs * realized_apr + (1.0 - w_obs) * quote_apr_pct)
+
+
 def estimate_sleeve_expected_apr_pct(
     k_name: str,
     sleeves: dict[str, dict[str, Any]],
@@ -162,6 +199,8 @@ def estimate_sleeve_expected_apr_pct(
         raw_s_apr = as_float(s_info.get("apr_pct"))
         # The warning affects admission. Measured turnover costs apply before that threshold too.
         raw_s_apr -= max(0.0, as_float(s_info.get("churn_fee_drag_apr_pct"), 0.0))
+        if k_name in _QUOTED_CARRY_SLEEVES:
+            raw_s_apr = _blend_quote_with_realized_apr(raw_s_apr, s_info, cfg=cfg)
         return round(max(-25.0, raw_s_apr), 3)
 
     dep = max(0.0, min(1.0, as_float(s_info.get("deployed_frac"), 0.0)))
@@ -276,10 +315,32 @@ def _select_payback_return_series(s_info: dict[str, Any]) -> tuple[list[float], 
             and full_h >= ep_h + 12.0
             and st_cap > 0.0
             and cur_eq >= st_cap * 1.001
-            and sum(rets) >= -0.005
+            and sum(rets) >= -_epoch_loss_tolerance(full_rets, full_dts, n_epoch=len(rets), epoch_hours=ep_h)
         ):
             return full_rets, full_dts
     return rets, dts
+
+
+def _epoch_loss_tolerance(
+    full_rets: list[float], full_dts: list[float] | None, *, n_epoch: int, epoch_hours: float
+) -> float:
+    """Largest new-epoch loss (fraction) that still keeps the pre-upgrade track: >= 0.5%, else 2 sigma.
+
+    Sigma comes from the pre-epoch ticks (per sqrt-hour, scaled to the epoch length), so a volatile
+    basket's ordinary two-day drawdown does not erase a profitable history while a smooth carry sleeve
+    keeps the flat 0.5% bar.
+    """
+    n_pre = len(full_rets) - max(0, n_epoch)
+    if n_pre < 6:
+        return _EPOCH_LOSS_TOLERANCE_MIN
+    pre_rets = np.asarray(full_rets[:n_pre], dtype=float)
+    pre_dts = (
+        np.maximum(np.asarray(full_dts[:n_pre], dtype=float), 0.05) if full_dts is not None else np.full(n_pre, 4.0)
+    )
+    sigma_h = float(np.std(pre_rets / np.sqrt(pre_dts), ddof=1))
+    if not math.isfinite(sigma_h):
+        return _EPOCH_LOSS_TOLERANCE_MIN
+    return max(_EPOCH_LOSS_TOLERANCE_MIN, _EPOCH_LOSS_TOLERANCE_SIGMA * sigma_h * math.sqrt(max(epoch_hours, 1.0)))
 
 
 def estimate_sleeve_obs_days_and_vol_pct(

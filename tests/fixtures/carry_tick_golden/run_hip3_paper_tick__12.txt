@@ -32,7 +32,7 @@
      }
     },
     "closed_pairs_count": 0,
-    "config_hash": "5889efd0829d",
+    "config_hash": "a126af4da63c",
     "cum_basis_mtm_usd": 0.0,
     "cum_costs_usd": 1.15,
     "cum_funding_usd": 0.0,
@@ -103,7 +103,7 @@
       "both_growth_mode": true,
       "build_sha": "dev",
       "clean_streak": 1,
-      "config_hash": "5889efd0829d",
+      "config_hash": "a126af4da63c",
       "cum_basis_mtm_usd": 0.0,
       "cum_cost_usd": 1.15,
       "cum_funding_usd": 0.0,
@@ -273,7 +273,7 @@
      0,
      false,
      "dev",
-     "5889efd0829d"
+     "a126af4da63c"
     ]
    ]
   },
@@ -333,7 +333,7 @@
      0.0,
      -1.15,
      "dev",
-     "5889efd0829d"
+     "a126af4da63c"
     ]
    ]
   }
@@ -389,7 +389,7 @@
     }
    },
    "closed_pairs_count": 0,
-   "config_hash": "5889efd0829d",
+   "config_hash": "a126af4da63c",
    "cum_basis_mtm_usd": 0.0,
    "cum_costs_usd": 1.15,
    "cum_funding_usd": 0.0,
@@ -460,7 +460,7 @@
      "both_growth_mode": true,
      "build_sha": "dev",
      "clean_streak": 1,
-     "config_hash": "5889efd0829d",
+     "config_hash": "a126af4da63c",
      "cum_basis_mtm_usd": 0.0,
      "cum_cost_usd": 1.15,
      "cum_funding_usd": 0.0,
@@ -582,7 +582,7 @@
    "active_pairs": 1,
    "build_sha": "dev",
    "closed_count": 0,
-   "config_hash": "5889efd0829d",
+   "config_hash": "a126af4da63c",
    "dt_hours": 0.0,
    "equity_usd": 49998.85,
    "gross_leverage": 0.2,
@@ -611,7 +611,7 @@
     "base_symbol": "GOLD",
     "both_growth_mode": true,
     "build_sha": "dev",
-    "config_hash": "5889efd0829d",
+    "config_hash": "a126af4da63c",
     "cost_usd": 1.15,
     "entry_long_limit_px": null,
     "entry_mode": "standard",
