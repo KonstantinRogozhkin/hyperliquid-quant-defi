@@ -459,6 +459,42 @@
      "est_rebalance_cost_before_netting_usd": 4.9292,
      "est_rebalance_cost_usd": 4.9292,
      "expected_7d_yield_uplift_usd": 18.9668,
+     "expected_apr_breakdown": {
+      "cex_dex_paper": {
+       "blended_apr_pct": 34.951,
+       "capped_by_quote": true,
+       "churn_fee_drag_apr_pct": 0.0,
+       "expected_apr_pct": 18.82,
+       "quote_apr_pct": 18.82,
+       "quote_net_apr_pct": 18.82,
+       "realized_apr_pct": 75.0,
+       "realized_hours": 29.0,
+       "realized_weight": 0.2871,
+       "source": "quote"
+      },
+      "hlp_savings_reserve": {
+       "churn_fee_drag_apr_pct": 0.0,
+       "expected_apr_pct": 12.0,
+       "quote_apr_pct": 12.0,
+       "quote_net_apr_pct": 12.0,
+       "source": "quote"
+      },
+      "hyperevm_yield_stack": {
+       "expected_apr_pct": 12.5,
+       "source": "model"
+      },
+      "tier0_lending_reserve": {
+       "churn_fee_drag_apr_pct": 0.0,
+       "expected_apr_pct": 6.5,
+       "quote_apr_pct": 6.5,
+       "quote_net_apr_pct": 6.5,
+       "source": "quote"
+      },
+      "xsec_alpha_paper": {
+       "expected_apr_pct": 11.985,
+       "source": "model"
+      }
+     },
      "gross_leverage": 1.073,
      "hlp_lockup_active": true,
      "hlp_lockup_blocked_weight_pct": 0.0,
@@ -1498,6 +1534,42 @@
     "est_rebalance_cost_before_netting_usd": 4.9292,
     "est_rebalance_cost_usd": 4.9292,
     "expected_7d_yield_uplift_usd": 18.9668,
+    "expected_apr_breakdown": {
+     "cex_dex_paper": {
+      "blended_apr_pct": 34.951,
+      "capped_by_quote": true,
+      "churn_fee_drag_apr_pct": 0.0,
+      "expected_apr_pct": 18.82,
+      "quote_apr_pct": 18.82,
+      "quote_net_apr_pct": 18.82,
+      "realized_apr_pct": 75.0,
+      "realized_hours": 29.0,
+      "realized_weight": 0.2871,
+      "source": "quote"
+     },
+     "hlp_savings_reserve": {
+      "churn_fee_drag_apr_pct": 0.0,
+      "expected_apr_pct": 12.0,
+      "quote_apr_pct": 12.0,
+      "quote_net_apr_pct": 12.0,
+      "source": "quote"
+     },
+     "hyperevm_yield_stack": {
+      "expected_apr_pct": 12.5,
+      "source": "model"
+     },
+     "tier0_lending_reserve": {
+      "churn_fee_drag_apr_pct": 0.0,
+      "expected_apr_pct": 6.5,
+      "quote_apr_pct": 6.5,
+      "quote_net_apr_pct": 6.5,
+      "source": "quote"
+     },
+     "xsec_alpha_paper": {
+      "expected_apr_pct": 11.985,
+      "source": "model"
+     }
+    },
     "gross_leverage": 1.073,
     "hlp_lockup_active": true,
     "hlp_lockup_blocked_weight_pct": 0.0,

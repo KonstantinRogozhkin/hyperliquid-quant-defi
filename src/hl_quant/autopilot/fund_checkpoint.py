@@ -177,6 +177,7 @@ def _record_portfolio(
                 "rebalance_deadband_pct": quote.eff_deadband_pct,
                 "rebalance_l1_deadband_pct": rotation.bands.effective_l1_deadband_pct,
                 "rebalance_contributions": quote.payback_uncertainty_diag.get("contributions", {}),
+                "expected_apr_breakdown": quote.payback_uncertainty_diag.get("expected_apr_breakdown", {}),
                 "incomplete_fee_sleeves": list(book.incomplete_fee_sleeves),
                 "attributed_sleeve_fees_usd": book.attributed_cost_usd,
                 "emergency_breach_triggers": allocation.breaches.emergency_breach_triggers,

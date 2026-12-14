@@ -379,6 +379,34 @@
      "est_rebalance_cost_before_netting_usd": 7.378,
      "est_rebalance_cost_usd": 7.378,
      "expected_7d_yield_uplift_usd": 53.7016,
+     "expected_apr_breakdown": {
+      "crisis_cta": {
+       "expected_apr_pct": -2.0,
+       "source": "model"
+      },
+      "hlp_savings_reserve": {
+       "churn_fee_drag_apr_pct": 0.0,
+       "expected_apr_pct": 12.0,
+       "quote_apr_pct": 12.0,
+       "quote_net_apr_pct": 12.0,
+       "source": "quote"
+      },
+      "spot_perp_paper": {
+       "expected_apr_pct": 0.0,
+       "source": "model"
+      },
+      "stat_arb_paper": {
+       "expected_apr_pct": 0.0,
+       "source": "model"
+      },
+      "tier0_lending_reserve": {
+       "churn_fee_drag_apr_pct": 0.0,
+       "expected_apr_pct": 5.0,
+       "quote_apr_pct": 5.0,
+       "quote_net_apr_pct": 5.0,
+       "source": "quote"
+      }
+     },
      "gross_leverage": 1.0,
      "hlp_lockup_active": false,
      "hlp_lockup_blocked_weight_pct": 0.0,
@@ -1293,6 +1321,34 @@
     "est_rebalance_cost_before_netting_usd": 7.378,
     "est_rebalance_cost_usd": 7.378,
     "expected_7d_yield_uplift_usd": 53.7016,
+    "expected_apr_breakdown": {
+     "crisis_cta": {
+      "expected_apr_pct": -2.0,
+      "source": "model"
+     },
+     "hlp_savings_reserve": {
+      "churn_fee_drag_apr_pct": 0.0,
+      "expected_apr_pct": 12.0,
+      "quote_apr_pct": 12.0,
+      "quote_net_apr_pct": 12.0,
+      "source": "quote"
+     },
+     "spot_perp_paper": {
+      "expected_apr_pct": 0.0,
+      "source": "model"
+     },
+     "stat_arb_paper": {
+      "expected_apr_pct": 0.0,
+      "source": "model"
+     },
+     "tier0_lending_reserve": {
+      "churn_fee_drag_apr_pct": 0.0,
+      "expected_apr_pct": 5.0,
+      "quote_apr_pct": 5.0,
+      "quote_net_apr_pct": 5.0,
+      "source": "quote"
+     }
+    },
     "gross_leverage": 1.0,
     "hlp_lockup_active": false,
     "hlp_lockup_blocked_weight_pct": 0.0,

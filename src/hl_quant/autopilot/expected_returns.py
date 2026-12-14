@@ -117,9 +117,15 @@ def _blend_quote_with_realized_apr(quote_apr_pct: float, s_info: dict[str, Any],
     1.7% realized track over 17 days). The realized track gets weight ``h / (h + half_life)`` (<= 0.9),
     so a fresh sleeve still trusts its quote. A book quoting below its history keeps the lower quote.
     """
+    parts = _quote_realized_parts(quote_apr_pct, s_info, cfg=cfg)
+    return quote_apr_pct if parts is None else min(quote_apr_pct, parts["blended_apr_pct"])
+
+
+def _quote_realized_parts(quote_apr_pct: float, s_info: dict[str, Any], *, cfg: AutopilotConfig) -> dict[str, float] | None:
+    """Realized APR, its hours and weight, and the quote/realized blend; ``None`` when the quote is used alone."""
     half_life_h = max(0.0, float(cfg.carry_quote_realized_half_life_days)) * 24.0
     if half_life_h <= 0.0:
-        return quote_apr_pct
+        return None
     # The whole track, not the current config epoch: a new exit rule does not make old quotes more honest.
     full_raw = s_info.get("full_returns")
     if isinstance(full_raw, list) and len(full_raw) >= 3:
@@ -129,13 +135,64 @@ def _blend_quote_with_realized_apr(quote_apr_pct: float, s_info: dict[str, Any],
     else:
         rets, dts = _select_payback_return_series(s_info)
     if len(rets) < 3:
-        return quote_apr_pct
+        return None
     tot_h = sum(max(0.05, d) for d in dts) if dts is not None else float(len(rets)) * 4.0
     if tot_h < 24.0:
-        return quote_apr_pct
+        return None
     realized_apr = max(-25.0, min(75.0, sum(rets) * (HOURS_PER_YEAR / tot_h) * 100.0))
     w_obs = min(_CARRY_REALIZED_MAX_WEIGHT, tot_h / (tot_h + half_life_h))
-    return min(quote_apr_pct, w_obs * realized_apr + (1.0 - w_obs) * quote_apr_pct)
+    return {
+        "realized_apr_pct": realized_apr,
+        "realized_hours": tot_h,
+        "realized_weight": w_obs,
+        "blended_apr_pct": w_obs * realized_apr + (1.0 - w_obs) * quote_apr_pct,
+    }
+
+
+def explain_sleeve_expected_apr_pct(
+    k_name: str,
+    sleeves: dict[str, dict[str, Any]],
+    *,
+    cfg: AutopilotConfig,
+    tier0_apr_pct: float,
+) -> dict[str, Any]:
+    """Telemetry: how ``estimate_sleeve_expected_apr_pct`` reached a sleeve's expected APR (%).
+
+    ``source`` names the branch: ``quote`` (book quote, minus measured fee churn, blended toward the
+    realized track for carry sleeves), ``robust_xs`` (outlier-robust estimate of the realized track)
+    or ``model`` (reserves, Crisis-CTA, event sleeves, cold starts). Never feeds back into weights.
+    """
+    expected = estimate_sleeve_expected_apr_pct(k_name, sleeves, cfg=cfg, tier0_apr_pct=tier0_apr_pct)
+    out: dict[str, Any] = {"source": "model", "expected_apr_pct": round(expected, 3)}
+    s_info = sleeves.get(k_name) or {}
+    special = k_name in ("uninvested_cash", "crisis_cta", "hyperevm_yield_stack") or (
+        k_name == "tier0_lending_reserve" and (sleeves.get("tier0_lending_reserve") or {}).get("reserve_blocked")
+    )
+    if special:
+        return out
+    if s_info.get("apr_pct") is not None:
+        quote = as_float(s_info.get("apr_pct"))
+        drag = max(0.0, as_float(s_info.get("churn_fee_drag_apr_pct"), 0.0))
+        out.update(
+            source="quote",
+            quote_apr_pct=round(quote, 3),
+            churn_fee_drag_apr_pct=round(drag, 3),
+            quote_net_apr_pct=round(quote - drag, 3),
+        )
+        if k_name in _QUOTED_CARRY_SLEEVES:
+            parts = _quote_realized_parts(quote - drag, s_info, cfg=cfg)
+            if parts is not None:
+                out.update({k: round(v, 4 if k == "realized_weight" else 3) for k, v in parts.items()})
+                out["capped_by_quote"] = bool(parts["blended_apr_pct"] > quote - drag)
+        return out
+    if k_name in _XSEC_ALPHA_SLEEVES and bool(cfg.enable_robust_xs_expected_apr):
+        raw_res_apr = as_float(s_info.get("reserve_apr_pct"), 0.0)
+        res_apr = raw_res_apr if raw_res_apr > 0.0 else tier0_apr_pct
+        rets, dts = _select_payback_return_series(s_info)
+        robust = robust_xs_expected_apr_pct(k_name, rets, dts, res_apr=res_apr, cfg=cfg)
+        if robust is not None:
+            out.update(source="robust_xs", reserve_apr_pct=round(res_apr, 3), **robust[1])
+    return out
 
 
 def estimate_sleeve_expected_apr_pct(
@@ -488,7 +545,10 @@ def compute_rebalance_expected_daily_carry_usd(
     adjusted_delta_daily = 0.0
     adjustments: dict[str, dict[str, float]] = {}
     contributions: dict[str, dict[str, float]] = {}
+    breakdown: dict[str, dict[str, Any]] = {}
     for k in all_keys:
+        if max(as_float(planned_weights.get(k), 0.0), as_float(actual_weights.get(k), 0.0)) > 1e-6:
+            breakdown[k] = explain_sleeve_expected_apr_pct(k, sleeves, cfg=cfg, tier0_apr_pct=tier0_apr_pct)
         dw = as_float(planned_weights.get(k), 0.0) - as_float(actual_weights.get(k), 0.0)
         if abs(dw) <= 1e-12:
             continue
@@ -516,4 +576,5 @@ def compute_rebalance_expected_daily_carry_usd(
         "adjusted_delta_daily_usd": round(adjusted_delta_daily, 4),
         "increased_sleeve_adjustments": adjustments,
         "contributions": contributions,
+        "expected_apr_breakdown": breakdown,
     }

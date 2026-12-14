@@ -403,6 +403,37 @@
      "est_rebalance_cost_before_netting_usd": 18.7535,
      "est_rebalance_cost_usd": 18.7535,
      "expected_7d_yield_uplift_usd": 117.4071,
+     "expected_apr_breakdown": {
+      "cex_dex_paper": {
+       "churn_fee_drag_apr_pct": 0.0,
+       "expected_apr_pct": 11.57,
+       "quote_apr_pct": 11.57,
+       "quote_net_apr_pct": 11.57,
+       "source": "quote"
+      },
+      "hlp_savings_reserve": {
+       "churn_fee_drag_apr_pct": 0.0,
+       "expected_apr_pct": 7.19,
+       "quote_apr_pct": 7.19,
+       "quote_net_apr_pct": 7.19,
+       "source": "quote"
+      },
+      "hyperevm_yield_stack": {
+       "expected_apr_pct": 11.1,
+       "source": "model"
+      },
+      "stat_arb_paper": {
+       "expected_apr_pct": 0.0,
+       "source": "model"
+      },
+      "tier0_lending_reserve": {
+       "churn_fee_drag_apr_pct": 0.0,
+       "expected_apr_pct": 6.89,
+       "quote_apr_pct": 6.89,
+       "quote_net_apr_pct": 6.89,
+       "source": "quote"
+      }
+     },
      "gross_leverage": 1.0,
      "hlp_lockup_active": false,
      "hlp_lockup_blocked_weight_pct": 0.0,
@@ -1286,6 +1317,37 @@
     "est_rebalance_cost_before_netting_usd": 18.7535,
     "est_rebalance_cost_usd": 18.7535,
     "expected_7d_yield_uplift_usd": 117.4071,
+    "expected_apr_breakdown": {
+     "cex_dex_paper": {
+      "churn_fee_drag_apr_pct": 0.0,
+      "expected_apr_pct": 11.57,
+      "quote_apr_pct": 11.57,
+      "quote_net_apr_pct": 11.57,
+      "source": "quote"
+     },
+     "hlp_savings_reserve": {
+      "churn_fee_drag_apr_pct": 0.0,
+      "expected_apr_pct": 7.19,
+      "quote_apr_pct": 7.19,
+      "quote_net_apr_pct": 7.19,
+      "source": "quote"
+     },
+     "hyperevm_yield_stack": {
+      "expected_apr_pct": 11.1,
+      "source": "model"
+     },
+     "stat_arb_paper": {
+      "expected_apr_pct": 0.0,
+      "source": "model"
+     },
+     "tier0_lending_reserve": {
+      "churn_fee_drag_apr_pct": 0.0,
+      "expected_apr_pct": 6.89,
+      "quote_apr_pct": 6.89,
+      "quote_net_apr_pct": 6.89,
+      "source": "quote"
+     }
+    },
     "gross_leverage": 1.0,
     "hlp_lockup_active": false,
     "hlp_lockup_blocked_weight_pct": 0.0,

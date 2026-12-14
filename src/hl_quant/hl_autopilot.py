@@ -208,11 +208,13 @@ from hl_quant.autopilot.expected_returns import (
     _blend_quote_with_realized_apr as _blend_quote_with_realized_apr,
     _bucket_returns_by_day as _bucket_returns_by_day,
     _epoch_loss_tolerance as _epoch_loss_tolerance,
+    _quote_realized_parts as _quote_realized_parts,
     _select_payback_return_series as _select_payback_return_series,
     compute_rebalance_expected_daily_carry_usd as compute_rebalance_expected_daily_carry_usd,
     compute_uncertainty_adjusted_apr_pct as compute_uncertainty_adjusted_apr_pct,
     estimate_sleeve_expected_apr_pct as estimate_sleeve_expected_apr_pct,
     estimate_sleeve_obs_days_and_vol_pct as estimate_sleeve_obs_days_and_vol_pct,
+    explain_sleeve_expected_apr_pct as explain_sleeve_expected_apr_pct,
     robust_xs_expected_apr_pct as robust_xs_expected_apr_pct,
 )
 from hl_quant.autopilot.weight_priors import (

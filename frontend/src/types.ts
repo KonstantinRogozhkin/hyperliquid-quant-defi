@@ -1108,6 +1108,21 @@ export interface AutopilotState {
       adjusted_apr_pct: number;
       daily_delta_usd: number;
     }>;
+    /** How each held or targeted sleeve's expected APR (%) was formed; telemetry only. */
+    expected_apr_breakdown?: Record<string, {
+      source: 'quote' | 'robust_xs' | 'model';
+      expected_apr_pct: number;
+      quote_apr_pct?: number;
+      churn_fee_drag_apr_pct?: number;
+      quote_net_apr_pct?: number;
+      realized_apr_pct?: number;
+      realized_hours?: number;
+      realized_weight?: number;
+      blended_apr_pct?: number;
+      capped_by_quote?: boolean;
+      reserve_apr_pct?: number;
+      [key: string]: unknown;
+    }>;
     incomplete_fee_sleeves?: string[];
     attributed_sleeve_fees_usd?: number;
     nav_guard_triggered?: boolean;
