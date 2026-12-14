@@ -474,6 +474,8 @@ describe("Stage 2 UX: Command Palette, Home Sparkline & Engines, Interactive Por
     expect(await within(spreadsSec).findByText("MEME")).toBeInTheDocument();
 
     // Apply "⭐ Best Clean (1/coin)" preset -> hides ORACLE_DECOUPLING MEME trap, keeps clean SOL
+    await user.click(within(spreadsSec).getByRole("button", { name: /Filters/ }));
+    expect(within(spreadsSec).getByRole("option", { name: "Binance" })).toBeInTheDocument();
     const presets = within(spreadsSec).getByTestId("scanner-presets");
     await user.click(within(presets).getByRole("button", { name: /Best Clean/i }));
     expect(within(spreadsSec).queryByText("MEME")).not.toBeInTheDocument();

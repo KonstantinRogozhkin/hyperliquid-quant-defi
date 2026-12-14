@@ -523,7 +523,7 @@ function Desk() {
   const shaAligned = (feSha === "dev" && beSha === "dev") || (feSha !== "dev" && beSha === feSha);
   const anyAlert = Boolean(data?.onchain_events?.any_alert);
   const proMode = uiMode === "pro";
-  const overview = !proMode && (workspace === "home" || workspace === "portfolio" || workspace === "strategies");
+  const overview = !proMode && ["home", "portfolio", "strategies", "radar", "analytics"].includes(workspace);
 
   const workerState = data?.worker_status
     ? workerLiveness(data.worker_status.heartbeat_utc ?? null, data.generated_at_utc)
@@ -757,6 +757,7 @@ function Desk() {
                 ["portfolio", t("Fund", "Фонд")],
                 ["strategies", t("Strategies", "Стратегии")],
                 ["radar", t("Markets", "Рынок")],
+                ["analytics", t("Analytics", "Аналитика")],
               ] as const).map(([id, label]) => (
                 <button key={id} aria-current={workspace === id ? "page" : undefined}
                   onClick={() => navigate(id)}>{label}</button>
@@ -991,6 +992,7 @@ function Desk() {
               {workspace === "analytics" && (
                 <div className="stack" data-testid="analytics-workspace">
                   <AnalyticsRiskTab
+                    simple={!proMode}
                     analytics={analytics}
                     overview={viewData}
                     analyticsError={analyticsError}

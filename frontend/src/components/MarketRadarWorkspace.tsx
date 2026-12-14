@@ -784,9 +784,19 @@ export function MarketRadarWorkspace({
   );
 
   return (
-    <div className="stack" data-testid="market-radar-workspace">
-      <section className="card" style={{ padding: "12px 16px" }}>
-        <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
+    <div className={proMode ? "stack" : "stack simple-market"} data-testid="market-radar-workspace">
+      <section className={proMode ? "card" : "market-heading"}>
+        <div className={proMode ? "section-header" : "desk-heading"}>
+          {!proMode ? (
+            <div>
+              <h2>{t("Markets", "Рынок")}</h2>
+              <p>{radarView === "spreads"
+                ? t("Annualized funding gaps before costs. Rates can change.", "Разница ставок фандинга в годовом выражении до расходов. Ставки меняются.")
+                : radarView === "yield"
+                  ? t("Compare equity funding and fixed rates.", "Сравните ставки по акциям и фиксированные ставки.")
+                  : t("Large transfers and signs of market stress.", "Крупные переводы и признаки напряжённости на рынке.")}</p>
+            </div>
+          ) : (
           <div>
             <h2 className="section-title">
               {t("⚡ Market Radar & Live Opportunities", "⚡ Сканер рынка и живые возможности")}
@@ -798,27 +808,31 @@ export function MarketRadarWorkspace({
               )}
             </div>
           </div>
+          )}
           <div className="subtabs" role="group" aria-label={t("Market Radar views", "Разделы сканера рынка")}>
             <button
               type="button"
               className={`subtab ${radarView === "spreads" ? "subtab-active" : ""}`}
+              aria-pressed={radarView === "spreads"}
               onClick={() => setRadarView("spreads")}
             >
-              {t("Cross-Exchange Spreads (8 Venues Live)", "Межбиржевые спреды (8 бирж Live)")}
+              {proMode ? t("Cross-Exchange Spreads (8 Venues Live)", "Межбиржевые спреды (8 бирж Live)") : t("Cross-exchange spreads", "Межбиржевые спреды")}
             </button>
             <button
               type="button"
               className={`subtab ${radarView === "yield" ? "subtab-active" : ""}`}
+              aria-pressed={radarView === "yield"}
               onClick={() => setRadarView("yield")}
             >
-              {t("Equities & Fixed Yield (HIP-3 · Boros)", "Акции и фикс. ставки (HIP-3 · Boros)")}
+              {proMode ? t("Equities & Fixed Yield (HIP-3 · Boros)", "Акции и фикс. ставки (HIP-3 · Boros)") : t("Equities & fixed yield", "Акции и фикс. ставки")}
             </button>
             <button
               type="button"
               className={`subtab ${radarView === "signals" ? "subtab-active" : ""}`}
+              aria-pressed={radarView === "signals"}
               onClick={() => setRadarView("signals")}
             >
-              {t("Market Signals & Whales", "Сигналы рынка и киты")}
+              {proMode ? t("Market Signals & Whales", "Сигналы рынка и киты") : t("Market signals & whales", "Сигналы рынка")}
               {anyAlert ? " ⚡" : ""}
             </button>
           </div>
@@ -856,7 +870,7 @@ export function MarketRadarWorkspace({
             </div>
           )}
 
-          <section className="kpi-grid">
+          <section className="kpi-grid market-rates">
             <div className="card">
               <KpiLabel k="kpiHip3Leader" />
               <div className="kpi-value">
@@ -1464,7 +1478,7 @@ export function MarketRadarWorkspace({
             <div className="section-header">
               <div>
                 <h2 className="section-title">
-                  {t("Plain-Language Market & Whale Summary", "Понятная сводка рыночных сигналов и китов")}
+                  {proMode ? t("Plain-Language Market & Whale Summary", "Понятная сводка рыночных сигналов и китов") : t("Market events", "События на рынке")}
                 </h2>
                 <div className="section-sub">
                   {t(
@@ -1487,7 +1501,7 @@ export function MarketRadarWorkspace({
                 {humanSignals.map((sig) => (
                   <div key={sig.key} className="signal-card">
                     <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
-                      <strong style={{ fontSize: 13.5 }}>{sig.title}</strong>
+                      <strong style={{ fontSize: proMode ? 13.5 : 17 }}>{sig.title}</strong>
                       <span
                         className={`badge ${
                           sig.severity === "warn" ? "badge-warn" : sig.severity === "ok" ? "badge-ok" : "badge-cyan"
@@ -1496,7 +1510,7 @@ export function MarketRadarWorkspace({
                         {sig.tag}
                       </span>
                     </div>
-                    <div className="muted" style={{ fontSize: 12.5, marginTop: 6 }}>
+                    <div className="muted" style={{ fontSize: proMode ? 12.5 : 15, marginTop: 6 }}>
                       {sig.body}
                     </div>
                   </div>
