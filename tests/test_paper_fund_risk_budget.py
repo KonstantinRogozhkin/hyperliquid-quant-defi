@@ -653,13 +653,19 @@ def test_forward_restarts_cohort_only_when_the_profiles_change(tmp_path, monkeyp
     kept = read_json_safe(folder / "summary.json")
     assert kept["cohort_id"] == first["cohort_id"]
     assert kept["environment_revisions"][-1]["changed"] == ["allocator"]
+    # The ledgers and observed P&L are anchored to the starting capital: a new capital is a new cohort.
+    record_trial(tmp_path, out, AutopilotConfig(min_rebalance_interval_hours=6.0, starting_capital_usd=500_000.0), market, T0 + 5400000)
+    recapitalized = read_json_safe(folder / "summary.json")
+    assert recapitalized["cohort_id"] != first["cohort_id"]
+    assert recapitalized["profiles"]["A"]["net_pnl_usd"] == pytest.approx(0.0, abs=1.0)
     # A different treatment is a different experiment.
     monkeypatch.setitem(trial.PROFILES, "C", PaperRiskPolicy(xs_cap=0.10, cta_cap=0.025, coin_cap=0.005))
-    record_trial(tmp_path, out, AutopilotConfig(min_rebalance_interval_hours=6.0), market, T0 + 7200000)
+    record_trial(tmp_path, out, AutopilotConfig(min_rebalance_interval_hours=6.0, starting_capital_usd=500_000.0), market, T0 + 7200000)
     restarted = read_json_safe(folder / "summary.json")
-    assert restarted["cohort_id"] != first["cohort_id"]
+    assert restarted["cohort_id"] not in (first["cohort_id"], recapitalized["cohort_id"])
     assert restarted["environment_revision_count"] == 0
-    assert read_json_safe(next((folder / "archive").glob("*/summary.json")))["cohort_id"] == first["cohort_id"]
+    archived = {read_json_safe(p)["cohort_id"] for p in (folder / "archive").glob("*/summary.json")}
+    assert archived == {first["cohort_id"], recapitalized["cohort_id"]}
     assert (folder / "cohorts" / restarted["cohort_id"] / "C/ticks.parquet").exists()
 
 

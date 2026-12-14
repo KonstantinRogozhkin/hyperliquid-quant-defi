@@ -235,6 +235,8 @@ def record_trial(
         manifest = {
             "profiles": {k: asdict(v) if v else None for k, v in PROFILES.items()},
             "benchmark": BENCHMARK,
+            # Profile ledgers keep the capital they started with; P&L is observed against it.
+            "starting_capital_usd": float(cfg.starting_capital_usd),
         }
         environment = {
             "allocator": compute_config_hash(cfg),
