@@ -26,10 +26,14 @@ function parseDateMs(raw: string): number | null {
 }
 
 export function MultiSeriesChart({
+  label = "Multi-strategy cumulative performance chart",
+  width = 760,
   series,
   dates,
   height = 210,
 }: {
+  label?: string;
+  width?: number;
   series: SeriesLine[];
   dates: string[];
   height?: number;
@@ -48,7 +52,6 @@ export function MultiSeriesChart({
     );
   }
 
-  const width = 760;
   const pl = 48;
   const pr = 18;
   const pt = 14;
@@ -144,7 +147,7 @@ export function MultiSeriesChart({
         viewBox={`0 0 ${width} ${height}`}
         className="chart-svg chart-svg-hoverable"
         role="img"
-        aria-label="Multi-strategy cumulative performance chart"
+        aria-label={label}
         onMouseMove={(e) => setHoverSvgX(svgMouseX(e, width))}
         onMouseLeave={() => setHoverSvgX(null)}
       >

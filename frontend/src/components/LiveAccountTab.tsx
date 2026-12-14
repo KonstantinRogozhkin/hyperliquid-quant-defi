@@ -2,6 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   fmtBps as fmtBpsShared,
   fmtGrouped,
+  fmtInt,
+  fx,
   fmtPct,
   fmtPx,
   fmtSignedUsd,
@@ -147,6 +149,8 @@ export function LiveAccountTab({
 } = {}) {
   const { t } = useLang();
   const showWallet = viewMode === "full" || viewMode === "wallet";
+  const simpleMarket = viewMode === "spreads" && !proMode;
+  const [filtersOpen, setFiltersOpen] = useState(false);
   const showSpreads = viewMode === "full" || viewMode === "spreads";
 
   const [session, setSession] = useState<AuthSessionPayload | null>(null);
@@ -585,7 +589,25 @@ export function LiveAccountTab({
     sortDir,
   ]);
 
-  const visibleSpreads = useMemo(() => filteredSpreads.slice(0, 60), [filteredSpreads]);
+  const pageSize = 60;
+  const [spreadLimit, setSpreadLimit] = useState(pageSize);
+  const visibleSpreads = useMemo(
+    () => filteredSpreads.slice(0, simpleMarket ? spreadLimit : pageSize),
+    [filteredSpreads, simpleMarket, spreadLimit],
+  );
+  const venues = useMemo(() => {
+    const labels = new Map<string, string>();
+    if (venueFilter !== "ALL") labels.set(venueFilter, venueFilter);
+    for (const row of spreads?.rows ?? []) {
+      if (row.leg_a_venue && row.leg_b_venue) {
+        if (row.leg_a_venue !== "hyperliquid") labels.set(row.leg_a_venue, row.leg_a_label ?? row.leg_a_venue);
+        labels.set(row.leg_b_venue, row.leg_b_label ?? row.leg_b_venue);
+      } else {
+        labels.set(row.venue, row.venue_label);
+      }
+    }
+    return Array.from(labels).sort((a, b) => a[0].localeCompare(b[0]));
+  }, [spreads, venueFilter]);
 
   const selectedRowIndex = useMemo(() => {
     if (!selectedRow) return -1;
@@ -605,6 +627,17 @@ export function LiveAccountTab({
 
   const availableAccounts = session?.available_accounts ?? [];
   const summary = account?.summary;
+
+  const coinSearch = (
+    <input
+      type="search"
+      className="input"
+      aria-label={t("Search coin", "Поиск монеты")}
+      placeholder={t("Filter coin...", "Поиск монеты...")}
+      value={coinFilter}
+      onChange={(e) => setCoinFilter(e.target.value)}
+    />
+  );
 
   const pollControls = (
     <div className="controls">
@@ -1235,11 +1268,11 @@ export function LiveAccountTab({
       )}
 
       {showSpreads && (
-        <section className="card" data-testid="live-arb-spreads-section">
+        <section className={simpleMarket ? "market-quotes" : "card"} data-testid="live-arb-spreads-section">
           <div className="section-header">
             <div>
               <h2 className="section-title">
-                {t(
+                {simpleMarket ? t("Exchange data", "Данные бирж") : t(
                   "Live Cross-Exchange Arbitrage Spreads (8 Exchanges)",
                   "Живые межбиржевые арбитражные спреды (8 бирж)",
                 )}
@@ -1253,7 +1286,10 @@ export function LiveAccountTab({
                       return (
                         <div className="controls" style={{ gap: 6, marginTop: 2 }}>
                           <span>
-                            {t(
+                            {simpleMarket
+                              ? t(`Active feeds · ${fmtInt(venuesOk.length)} · ${spreads.observed_at_utc ?? "—"}`,
+                                  `Активных бирж · ${fmtInt(venuesOk.length)} · ${spreads.observed_at_utc ?? "—"}`)
+                              : t(
                               `Updated ${spreads.observed_at_utc ?? "—"} · ${venuesOk.length} live feeds (${venuesOk.join(", ")})`,
                               `Обновлено ${spreads.observed_at_utc ?? "—"} · активных бирж: ${venuesOk.length} (${venuesOk.join(", ")})`,
                             )}
@@ -1282,6 +1318,18 @@ export function LiveAccountTab({
             {viewMode === "spreads" && pollControls}
           </div>
 
+          {simpleMarket && (
+            <div className="catalog-tools">
+              {coinSearch}
+              <button type="button" aria-expanded={filtersOpen} onClick={() => setFiltersOpen(!filtersOpen)}>
+                {t("Filters", "Фильтры")} {filtersOpen ? "−" : "+"}
+              </button>
+              {spreads && <span className="market-count">
+                {t("APR from", "Ставка от")} {fmtPct(minSpreadApr, 1, false)} · {t("Pairs shown", "Показано пар")} · {fmtInt(visibleSpreads.length)} / {fmtInt(filteredSpreads.length)}
+              </span>}
+            </div>
+          )}
+          <div hidden={simpleMarket && !filtersOpen}>
           {/* One-click Smart Filter Presets */}
           <div className="scanner-presets" role="group" aria-label={t("Quick filter presets", "Быстрые пресеты фильтров")} data-testid="scanner-presets">
             <span className="section-sub">{t("Presets:", "Пресеты:")}</span>
@@ -1405,13 +1453,9 @@ export function LiveAccountTab({
               onChange={(e) => setVenueFilter(e.target.value)}
             >
               <option value="ALL">{t("All Venues", "Все площадки")}</option>
-              <option value="binance">Binance</option>
-              <option value="bybit">Bybit</option>
-              <option value="okx">OKX</option>
-              <option value="lighter">Lighter</option>
-              <option value="extended">Extended</option>
-              <option value="dydx">dYdX v4</option>
-              <option value="paradex">Paradex</option>
+              {venues.map(([id, label]) => (
+                <option key={id} value={id}>{label}</option>
+              ))}
             </select>
 
             <select
@@ -1439,14 +1483,7 @@ export function LiveAccountTab({
               <option value={10000000}>{t("Liq ≥ $10M", "Объём ≥ $10M")}</option>
             </select>
 
-            <input
-              type="search"
-              className="input"
-              style={{ minWidth: 140 }}
-              placeholder={t("Filter coin...", "Поиск монеты...")}
-              value={coinFilter}
-              onChange={(e) => setCoinFilter(e.target.value)}
-            />
+            {!simpleMarket && coinSearch}
 
             <label className="checkbox-label">
               <input type="checkbox" checked={hideTraps} onChange={(e) => setHideTraps(e.target.checked)} />
@@ -1459,6 +1496,7 @@ export function LiveAccountTab({
             </label>
           </div>
 
+          </div>
           {spreadsError && (
             <div className="error-box" role="alert" style={{ marginBottom: 12 }}>
               <strong>{t("Live Spreads:", "Живые спреды:")}</strong> {spreadsError}
@@ -1468,8 +1506,8 @@ export function LiveAccountTab({
           {spreadsLoading && !spreads ? (
             <div className="muted">
               {t(
-                "Loading live funding & basis spreads across 8 venues...",
-                "Загрузка живых спредов фандинга и базиса по 8 биржам...",
+                "Loading funding rates and price differences...",
+                "Загружаем ставки фандинга и разницу цен…",
               )}
             </div>
           ) : filteredSpreads.length === 0 ? (
@@ -1478,7 +1516,7 @@ export function LiveAccountTab({
             </div>
           ) : (
             <div className="table-wrap">
-              <table>
+              <table className={simpleMarket ? "market-table" : undefined}>
                 <thead>
                   <tr>
                     <th>{t("Coin", "Монета")}</th>
@@ -1493,7 +1531,7 @@ export function LiveAccountTab({
                       )}
                     </th>
                     <th>{t("Venue", "Площадка")}</th>
-                    <th>{t("Strategy Action", "Что делать")}</th>
+                    <th>{simpleMarket ? t("Direction", "Направление") : t("Strategy Action", "Что делать")}</th>
                     {proMode && <th className="num">{t("HL Mark", "HL Mark")}</th>}
                     {proMode && <th className="num">{t("Venue Mark", "Mark биржи")}</th>}
                     {proMode && (
@@ -1510,7 +1548,7 @@ export function LiveAccountTab({
                     {proMode && <th className="num">{t("HL APR", "HL APR")}</th>}
                     {proMode && <th className="num">{t("Venue APR", "APR биржи")}</th>}
                     <th className="num sortable-th" onClick={() => handleSort("spread_apr_pct")}>
-                      <span>{t("Gross Spread APR", "Валовый спред APR")}</span>
+                      <span>{t("Gross Spread APR", simpleMarket ? "Спред годовых" : "Валовый спред APR")}</span>
                       {sortField === "spread_apr_pct" && (
                         <span className="sort-arrow">{sortDir === "asc" ? " ▲" : " ▼"}</span>
                       )}
@@ -1681,13 +1719,15 @@ export function LiveAccountTab({
                           <td className={`num ${signCls(row.venue_apr_pct, 1)}`}>{fmtPct(row.venue_apr_pct, 1)}</td>
                         )}
                         <td className="num pos">
+                          {simpleMarket && <small>{t("Annualized gap", "Спред годовых")}</small>}
                           <strong>{fmtPct(row.spread_apr_pct, 1)}</strong>
                         </td>
                         <td className="num" title={paybackTitle}>
-                          {effPayback !== null ? `~${effPayback.toFixed(1)}${t("h", "ч")}` : "—"}
+                          {simpleMarket && <small>{t("Payback", "Окупаемость")}</small>}
+                          {effPayback != null ? `~${fx(effPayback, 1, t("h", "ч"))}` : "—"}
                         </td>
                         <td className="num muted">
-                          ${row.hl_vol_m.toFixed(1)}M / ${row.venue_vol_m.toFixed(1)}M
+                          {fmtUsd(row.hl_vol_m * 1e6)} / {fmtUsd(row.venue_vol_m * 1e6)}
                         </td>
                         {proMode && (
                           <td className="num muted">
@@ -1710,6 +1750,11 @@ export function LiveAccountTab({
             </div>
           )}
 
+          {simpleMarket && visibleSpreads.length < filteredSpreads.length && (
+            <button type="button" className="btn more-spreads" onClick={() => setSpreadLimit((n) => n + pageSize)}>
+              {t("Show more pairs", "Показать ещё пары")}
+            </button>
+          )}
           {activeModalRow && (
             <LiveArbSpreadModal
               row={activeModalRow}

@@ -1277,6 +1277,7 @@ describe("App", () => {
     await screen.findByText("Hyperliquid Quant DeFi · Live Desk");
 
     await openAnalytics(user);
+    await user.click(screen.getByRole("button", { name: "Detailed analysis" }));
     expect(screen.getByText("Performance vs Buy & Hold Leaderboard")).toBeInTheDocument();
     // Default Net mode uses net positive days (77%) and net streaks (11d / 3d)
     expect(screen.getByText("77%")).toBeInTheDocument();
@@ -1529,6 +1530,7 @@ describe("App", () => {
 
     // Analytics sub-view: 7D window omits stale_strat (2 polylines, not 3) and rebases BTC even if Rebase checkbox is unchecked
     await openAnalytics(user);
+    await user.click(screen.getByRole("button", { name: "Detailed analysis" }));
     await user.click(screen.getByRole("button", { name: "7D" }));
     await user.click(screen.getByLabelText("Rebase to window"));
     const chartSvg = screen.getByRole("img", { name: /Multi-strategy cumulative performance chart/i });
@@ -2060,6 +2062,7 @@ describe("Wave 4 UI-01..UI-04 regressions", () => {
     await screen.findByText("Hyperliquid Quant DeFi · Live Desk");
 
     await openAnalytics(user);
+    await user.click(screen.getByRole("button", { name: "Detailed analysis" }));
     // Period defaults to "All" (periodDays === 0); uncheck "Rebase to window"
     await user.click(screen.getByLabelText("Rebase to window"));
 
@@ -3091,6 +3094,9 @@ describe("Wave 4 UI-01..UI-04 regressions", () => {
     expect(showcaseExp).toHaveTextContent("Metamodel 5bps ($100k)");
 
     await openAnalytics(user);
+    expect(screen.queryByText("Live Testnet (Maker ALO)")).not.toBeInTheDocument();
+    expect(screen.queryByText("-5.69%")).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Detailed analysis" }));
     const anExpSec = await screen.findByTestId("analytics-experiments-section");
     expect(anExpSec).toHaveTextContent("Live Testnet (Maker ALO)");
 

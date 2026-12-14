@@ -1,9 +1,10 @@
+import { PerformanceOverview } from "./PerformanceOverview";
 import { useMemo, useState } from "react";
 import { MultiSeriesChart, OlsScatterChart, type SeriesLine } from "./Charts";
 import { StrategyDetailModal } from "./StrategyDetailModal";
 import { KpiLabel, SectionTitle, Th } from "./Tooltip";
 import { RebalanceSummary } from "./RebalanceSummary";
-import { fmtPct, fmtPriceUsd, fmtSignedUsd, fmtUsd, fx, signCls as sharedSignCls } from "../helpers";
+import { fmtInt, fmtPct, fmtPriceUsd, fmtSignedUsd, fmtUsd, fx, signCls as sharedSignCls } from "../helpers";
 import { useLang } from "../i18n";
 import type { AnalyticsPayload, HorizonMetrics, LeaderboardRow, OverviewPayload } from "../types";
 
@@ -79,15 +80,18 @@ function corrCellStyle(rho: number | null): { backgroundColor: string; color: st
 }
 
 export function AnalyticsRiskTab({
+  simple = false,
   analytics,
   overview,
   analyticsError = null,
 }: {
   analytics: AnalyticsPayload | null;
   overview: OverviewPayload | null;
+  simple?: boolean;
   analyticsError?: string | null;
 }) {
   const { lang, t, p } = useLang();
+  const [detailed, setDetailed] = useState(false);
   const [feeMode, setFeeMode] = useState<"gross" | "net">("net");
   const [showMode, setShowMode] = useState<"returns" | "apy">("returns");
   const [categoryFilter, setCategoryFilter] = useState<string>("ALL");
@@ -563,6 +567,32 @@ export function AnalyticsRiskTab({
         </div>
       )}
 
+      {simple && (
+        <div className="desk-heading">
+          <div>
+            <h2>{t("Performance & risk", "Доходность и риски")}</h2>
+            <p>{t("Demo fund", "Демофонд")}{analytics?.generated_at_utc && ` · ${analytics.generated_at_utc}`}</p>
+          </div>
+          <div className="history-tools">
+            <div role="group" aria-label={t("Analysis view", "Режим анализа")}>
+              <button aria-pressed={!detailed} onClick={() => setDetailed(false)}>{t("Summary", "Сводка")}</button>
+              <button aria-pressed={detailed} onClick={() => setDetailed(true)}>{t("Detailed analysis", "Подробный анализ")}</button>
+            </div>
+          </div>
+        </div>
+      )}
+      {simple && !detailed && (risk?.total_nav_guard_triggers ?? 0) > 0 && (
+        <div role="status" className="badge badge-warn">
+          {t("Protection triggers across all strategies", "Срабатывания защиты по всем стратегиям")} · {fmtInt(risk?.total_nav_guard_triggers)}
+        </div>
+      )}
+      {simple && !detailed ? (
+        <PerformanceOverview
+          rows={strategyRows.filter((r) => !isExpAnalytics(r.id, r.is_experimental, overview))}
+          curve={analytics?.curves?.autopilot}
+          onSelect={setDetailStrategyId}
+        />
+      ) : <>
       {/* 1. Master Portfolio & Spot+Perp Flagship KPI Strip */}
       <section className="kpi-grid">
         <div className="card">
@@ -1289,6 +1319,7 @@ export function AnalyticsRiskTab({
           )}
         </div>
       </section>
+      </>}
       {detailStrategyId && (
         <StrategyDetailModal
           strategyId={detailStrategyId}
