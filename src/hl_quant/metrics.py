@@ -32,6 +32,7 @@ from hl_quant.telemetry.collectors.slo import (
     _extract_shortfall_from_attribution,
 )
 from hl_quant.telemetry.collectors.strategies import _emit_strategy_row
+from hl_quant.telemetry.collectors.worker import collect_artifact_freshness, collect_worker_scheduler
 from hl_quant.telemetry.collectors.v2 import (
     _compute_order_ledger_dir_size_mb,
     _emit_realtime_v2_metrics,
@@ -62,6 +63,7 @@ __all__ = [
     "read_v2_architecture_summary",
     "render_prometheus_metrics",
     "render_realtime_v2_metrics",
+    "render_worker_health_metrics",
     # Backward-compatible re-exports of the former module-level helpers.
     "MetricsContext",
     "PROMETHEUS_PIPELINE",
@@ -113,6 +115,30 @@ def render_realtime_v2_metrics(
         data_root=data_root,
         api_http_metrics=api_http_metrics,
     )
+    return b.render()
+
+
+def render_worker_health_metrics(
+    worker_status: dict[str, Any] | None,
+    artifact_freshness: dict[str, Any] | None,
+    *,
+    now_utc: datetime | None = None,
+) -> str:
+    """Render only the worker heartbeat/job and artifact-age families (pipeline collectors 1-2).
+
+    ``/metrics`` caches the expensive full render across worker heartbeats and overlays this
+    block on every scrape, so ``hl_worker_up`` and the age gauges never lag the heartbeat.
+    """
+    b = _PromBuilder()
+    ctx = MetricsContext(
+        overview={"worker_status": worker_status, "artifact_freshness": artifact_freshness},
+        analytics=None,
+        diagnostics=None,
+        data_root=None,
+        now=now_utc or datetime.now(tz=timezone.utc),
+    )
+    collect_worker_scheduler(b, ctx)
+    collect_artifact_freshness(b, ctx)
     return b.render()
 
 

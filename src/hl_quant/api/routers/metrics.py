@@ -17,6 +17,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import PlainTextResponse
 
 from hl_quant.api.context import ApiContext
+from hl_quant.metrics import render_worker_health_metrics
 
 
 def register_metrics_routes(router: APIRouter, ctx: ApiContext) -> None:
@@ -66,6 +67,17 @@ def register_metrics_routes(router: APIRouter, ctx: ApiContext) -> None:
         sanitize_metrics_inputs = not bool(expected_token)
         ov_full_fp = _artifact_fingerprint(id(api.collect_dashboard_payload), include_ttl_bucket=False)
         overview_fp = (ov_full_fp, _freshness_validator(ov_full_fp, max_age_bucket_s=120))
+        # The split render keys its slow body on the worker's job states instead of the 15s status
+        # rewrite; the heartbeat and artifact-age families are re-rendered fresh on every scrape.
+        ov_data_fp = _artifact_fingerprint(
+            id(api.collect_dashboard_payload),
+            include_worker_status=False,
+            include_ttl_bucket=False,
+        )
+        slow_overview_fp = (
+            (ov_data_fp, ctx.worker_state_signature()),
+            _freshness_validator(ov_data_fp, max_age_bucket_s=120),
+        )
         # The diagnostics bundle reads only strategy/testnet artifacts (never the worker heartbeat or
         # risk-watch snapshot), so the 15s heartbeat rewrite must not force a full trade-history rebuild.
         diag_data_fp = _artifact_fingerprint(
@@ -130,7 +142,7 @@ def register_metrics_routes(router: APIRouter, ctx: ApiContext) -> None:
 
         if split_ok and render_rt_fn is not None:
             slow_metrics_fp = (
-                overview_fp,
+                slow_overview_fp,
                 analytics_fp,
                 sanitize_metrics_inputs,
                 id(api.build_metrics_diagnostics_bundle),
@@ -233,8 +245,28 @@ def register_metrics_routes(router: APIRouter, ctx: ApiContext) -> None:
                                 metrics_realtime_cache["fp"] = realtime_fp
                                 metrics_realtime_cache["body"] = realtime_body
 
-            total_render_errors = slow_render_errors + rt_render_errors
-            body = api._merge_prometheus_blocks(slow_body or "", slow_metric_names, realtime_body or "")
+            worker_render_errors = 0
+            try:
+                worker_doc = api._read_json(resolved_data_root / api.ARTIFACT_FILES["worker_status"])
+                freshness_now: Any = api.collect_artifact_freshness(resolved_data_root)
+                if sanitize_metrics_inputs:
+                    worker_doc = api.sanitize_json(worker_doc)
+                    freshness_now = api.sanitize_json(freshness_now)
+                worker_body = render_worker_health_metrics(worker_doc, freshness_now)
+            except Exception:
+                # The cached slow body still carries these families from its own build.
+                api.logger.exception("metrics: worker health render failed; keeping cached worker gauges")
+                worker_body = ""
+                worker_render_errors += 1
+            if worker_body and not worker_body.endswith("\n"):
+                worker_body += "\n"
+
+            total_render_errors = slow_render_errors + rt_render_errors + worker_render_errors
+            body = api._merge_prometheus_blocks(
+                slow_body or "",
+                slow_metric_names,
+                worker_body + (realtime_body or ""),
+            )
             if body and not body.endswith("\n"):
                 body += "\n"
             body += (

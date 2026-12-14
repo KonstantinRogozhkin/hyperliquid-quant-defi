@@ -134,4 +134,11 @@ def register_telemetry_routes(router: APIRouter, ctx: ApiContext) -> None:
                 "artifact_freshness": freshness,
             }
 
-        return _cached_subroute("scheduler_status", _build_sched, include_freshness=True, freshness_bucket_s=30)
+        # This route renders the heartbeat itself, so the 15s status rewrite is a real input here.
+        return _cached_subroute(
+            "scheduler_status",
+            _build_sched,
+            include_freshness=True,
+            freshness_bucket_s=30,
+            include_worker_status=True,
+        )
