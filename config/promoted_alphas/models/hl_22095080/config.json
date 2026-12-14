@@ -1,9 +1,0 @@
-{
-  "max_single_w": 0.12,
-  "rebal_hours": 8,
-  "rev_weight": 1.25,
-  "rev_window": 48,
-  "trend_weight": 1,
-  "trend_window": 240,
-  "vol_window": 72
-}
