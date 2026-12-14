@@ -348,7 +348,14 @@ def _compute_raw_mn_optimizer_scores(
         tier0_ref_apr = max(0.0, as_float((sleeves.get("tier0_lending_reserve") or {}).get("apr_pct"), 10.0))
         tilts_map: dict[str, float] = {}
         for n in opt_sleeves:
-            base_tilt = max(0.25, min(2.5, 1.0 + 0.25 * sharpe_map[n]))
+            # Tilt on Sharpe in excess of Tier-0: a sleeve accruing mostly its swept reserve has a tiny
+            # vol and a large raw Sharpe even while it earns less than the reserve itself.
+            excess_sharpe = (
+                _sleeve_sharpe_and_vol(rets_map[n], dt_hours=dts_map.get(n), rf_apr=tier0_ref_apr / 100.0)[0]
+                if n in rets_map
+                else sharpe_map[n]
+            )
+            base_tilt = max(0.25, min(2.5, 1.0 + 0.25 * excess_sharpe))
             if cfg.carry_tilt_strength > 0.0:
                 est_apr_n = estimate_sleeve_expected_apr_pct(n, sleeves, cfg=cfg, tier0_apr_pct=tier0_ref_apr)
                 excess_apr_n = est_apr_n - tier0_ref_apr

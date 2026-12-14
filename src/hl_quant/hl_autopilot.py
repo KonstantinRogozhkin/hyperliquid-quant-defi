@@ -196,12 +196,18 @@ from hl_quant.autopilot.portable_alpha import (
     compute_portable_alpha_overlay as compute_portable_alpha_overlay,
 )
 from hl_quant.autopilot.expected_returns import (
+    _CARRY_REALIZED_MAX_WEIGHT as _CARRY_REALIZED_MAX_WEIGHT,
+    _EPOCH_LOSS_TOLERANCE_MIN as _EPOCH_LOSS_TOLERANCE_MIN,
+    _EPOCH_LOSS_TOLERANCE_SIGMA as _EPOCH_LOSS_TOLERANCE_SIGMA,
     _PAYBACK_EXEMPT_RESERVE_SLEEVES as _PAYBACK_EXEMPT_RESERVE_SLEEVES,
+    _QUOTED_CARRY_SLEEVES as _QUOTED_CARRY_SLEEVES,
     _XS_ROBUST_APR_CAP_PCT as _XS_ROBUST_APR_CAP_PCT,
     _XS_ROBUST_APR_FLOOR_PCT as _XS_ROBUST_APR_FLOOR_PCT,
     _XS_ROBUST_TRIM_BEST_FRAC as _XS_ROBUST_TRIM_BEST_FRAC,
     _XS_ROBUST_WINSOR_K as _XS_ROBUST_WINSOR_K,
+    _blend_quote_with_realized_apr as _blend_quote_with_realized_apr,
     _bucket_returns_by_day as _bucket_returns_by_day,
+    _epoch_loss_tolerance as _epoch_loss_tolerance,
     _select_payback_return_series as _select_payback_return_series,
     compute_rebalance_expected_daily_carry_usd as compute_rebalance_expected_daily_carry_usd,
     compute_uncertainty_adjusted_apr_pct as compute_uncertainty_adjusted_apr_pct,

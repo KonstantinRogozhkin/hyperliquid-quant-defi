@@ -53,6 +53,8 @@ _f = as_float
 _opt_f = opt_finite_float
 
 NAV_GUARD_CONFIRM_MS = 3_600_000
+# Executions (not resting ALO orders or cancels) that mark the sleeve as recently active for Autopilot.
+FILL_ACTIONS = frozenset({"FILL", "CLOSE", "SETTLEMENT_OPEN", "SETTLEMENT_CLOSE"})
 HOURS_PER_YEAR = 8_760.0
 
 
@@ -432,6 +434,7 @@ def _load_or_init_state(state_path: Path, cfg: MicroAlphaPaperConfig) -> dict[st
         st["last_tick_ms"] = max(0, _int_safe(st.get("last_tick_ms"), 0))
         st["last_idle_accrual_ms"] = max(0, _int_safe(st.get("last_idle_accrual_ms"), st["last_tick_ms"]))
         st["last_clamped_ms"] = max(0, _int_safe(st.get("last_clamped_ms"), 0))
+        st["last_trade_ms"] = max(0, _int_safe(st.get("last_trade_ms"), 0))
         st["snapshot_observed_at_ms"] = max(0, _int_safe(st.get("snapshot_observed_at_ms"), 0))
         raw_rets = st.get("closed_trade_returns_bps")
         clean_rets = (
@@ -542,6 +545,7 @@ def _load_or_init_state(state_path: Path, cfg: MicroAlphaPaperConfig) -> dict[st
         "last_tick_ms": 0,
         "last_idle_accrual_ms": 0,
         "last_clamped_ms": 0,
+        "last_trade_ms": 0,
         "snapshot_observed_at_ms": 0,
         "positions": {},
         "settlement_positions": {},
@@ -2722,6 +2726,8 @@ def run_micro_alpha_paper_tick(
     }
     from hl_quant.hl_telemetry_diagnostics import stamp_strategy_tick_artifacts
 
+    if any(str(row.get("action")) in FILL_ACTIONS for row in trade_rows):
+        state["last_trade_ms"] = ts_ms
     stamp_strategy_tick_artifacts(state, trade_rows, cfg=cfg, ts_ms=ts_ms, tick_rows=[tick_row])
     commit_paper_tick(state_dir, state, ticks=[tick_row], trades=trade_rows, json_default=None)
 
