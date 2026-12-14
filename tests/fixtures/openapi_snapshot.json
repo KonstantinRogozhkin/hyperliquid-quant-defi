@@ -1233,6 +1233,13 @@
               "title": "Active Tilt P90 Bps",
               "type": "number"
             },
+            "decayed_coins": {
+              "items": {
+                "type": "string"
+              },
+              "title": "Decayed Coins",
+              "type": "array"
+            },
             "ic_by_coin": {
               "additionalProperties": {
                 "type": "number"
@@ -4469,6 +4476,13 @@
             "active_tilt_p90_bps": {
               "title": "Active Tilt P90 Bps",
               "type": "number"
+            },
+            "decayed_coins": {
+              "items": {
+                "type": "string"
+              },
+              "title": "Decayed Coins",
+              "type": "array"
             },
             "ic_by_coin": {
               "additionalProperties": {

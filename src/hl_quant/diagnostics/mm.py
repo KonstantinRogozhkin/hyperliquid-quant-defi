@@ -38,6 +38,12 @@ def build_mm_diagnostics_payload(data_root: Path) -> dict[str, Any]:
     inf_us: list[float] = []
     warmups: list[float] = []
     ic_by_coin: dict[str, float] = {}
+    # Coins whose RollingAlphaDecayMonitor gated the tilt to zero. Their IC stays visible in
+    # ``ic_by_coin`` but must not drag the live-signal aggregates (the quotes no longer use it).
+    decayed_coins: list[str] = []
+    decayed_ics_1s: list[float] = []
+    decayed_ics_5s: list[float] = []
+    decayed_tilts: list[float] = []
     explicit_weights_flag = sess.get("tkan_weights_loaded")
     weights_loaded = bool(explicit_weights_flag is True) or (explicit_weights_flag is None and bool(tkan_models_doc))
 
@@ -54,13 +60,16 @@ def build_mm_diagnostics_payload(data_root: Path) -> dict[str, Any]:
         ic_5 = _opt_f(csum.get("tkan_ic_5s"))
         if ic_5 is None:
             ic_5 = _opt_f(csum.get("tkan_alpha_ic"))
+        is_decayed = csum.get("tkan_decayed") is True
+        if is_decayed:
+            decayed_coins.append(c_name)
         if ic_1 is not None:
-            ics_1s.append(ic_1)
+            (decayed_ics_1s if is_decayed else ics_1s).append(ic_1)
             ic_by_coin[c_name] = round(ic_1, 4)
             if abs(ic_1) > 0.0:
                 weights_loaded = True
         if ic_5 is not None:
-            ics_5s.append(ic_5)
+            (decayed_ics_5s if is_decayed else ics_5s).append(ic_5)
             ic_by_coin.setdefault(c_name, round(ic_5, 4))
             if abs(ic_5) > 0.0:
                 weights_loaded = True
@@ -68,7 +77,7 @@ def build_mm_diagnostics_payload(data_root: Path) -> dict[str, Any]:
         if t_bps is None:
             t_bps = _opt_f(csum.get("tkan_tilt_p90_bps"))
         if t_bps is not None:
-            tilts.append(abs(t_bps))
+            (decayed_tilts if is_decayed else tilts).append(abs(t_bps))
             if abs(t_bps) > 0.0:
                 weights_loaded = True
         if _opt_f(csum.get("tkan_inference_p99_us")) is not None:
@@ -88,6 +97,9 @@ def build_mm_diagnostics_payload(data_root: Path) -> dict[str, Any]:
         if wu is not None:
             warmups.append(wu)
 
+    if not (ics_1s or ics_5s or tilts):
+        # Every coin is gated: report the gated signal so a negative IC still surfaces.
+        ics_1s, ics_5s, tilts = decayed_ics_1s, decayed_ics_5s, decayed_tilts
     tilt_p90 = round(sorted(tilts)[min(len(tilts) - 1, int(0.9 * len(tilts)))], 3) if tilts else 0.0
     tilt_std = 0.0
     if len(tilts) >= 2:
@@ -103,6 +115,7 @@ def build_mm_diagnostics_payload(data_root: Path) -> dict[str, Any]:
         "active_tilt_p90_bps": tilt_p90,
         "tilt_std_bps": tilt_std,
         "ic_by_coin": ic_by_coin,
+        "decayed_coins": sorted(decayed_coins),
     }
 
     # 2. Venue Fee Viability & 3. Universe Selector Audit
