@@ -174,3 +174,62 @@ def test_overview_response_redacts_without_scanning_ring_buffers(tmp_path: Path,
     summary = client.get("/api/v1/overview?include=summary")
     assert summary.status_code == 200
     assert _BOT_TOKEN not in summary.text
+
+
+def _write_risk_watch(root: Path, *, ts_ms: int, tick_ms: int, mode: str, daily_pnl: float) -> None:
+    _write_json(
+        root / "hl_autopilot" / "risk_watch.json",
+        {
+            "ts_ms": ts_ms,
+            "base_tick_ms": tick_ms,
+            "has_mids": True,
+            "estimated_net_usd": 250_000.0,
+            "budget": {"day_utc": ts_ms // 86_400_000, "mode": mode, "daily_pnl_usd": daily_pnl},
+        },
+    )
+
+
+def test_autopilot_route_follows_risk_watch_between_job_runs(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(api_app_mod.time, "time", lambda: _FROZEN_NOW)
+    _write_worker(tmp_path, datetime.now(tz=timezone.utc))
+    _write_risk_watch(tmp_path, ts_ms=1_000, tick_ms=500, mode="normal", daily_pnl=5.0)
+    client = TestClient(create_app(data_root=tmp_path, build_sha="hb", warmup=False))
+
+    assert client.get("/api/v1/autopilot").json()["risk_watch"]["budget"]["daily_pnl_usd"] == 5.0
+    # The risk watcher samples apart from any job run: no job state changes here.
+    _write_risk_watch(tmp_path, ts_ms=61_000, tick_ms=500, mode="freeze", daily_pnl=-42.0)
+    watch = client.get("/api/v1/autopilot").json()["risk_watch"]
+    assert watch["budget"] == {"day_utc": 0, "mode": "freeze", "daily_pnl_usd": -42.0}
+
+
+def test_metrics_render_risk_watch_gauges_fresh_without_slow_rebuild(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(api_app_mod.time, "time", lambda: _FROZEN_NOW)
+    now_ms = int(datetime.now(tz=timezone.utc).timestamp() * 1000)
+    tick_ms = now_ms - 120_000
+    _write_worker(tmp_path, datetime.now(tz=timezone.utc))
+    _write_json(tmp_path / "hl_autopilot" / "state.json", {"last_tick_ms": tick_ms})
+    _write_risk_watch(tmp_path, ts_ms=now_ms - 60_000, tick_ms=tick_ms, mode="normal", daily_pnl=10.0)
+    render_calls = _count_calls(monkeypatch, "render_prometheus_metrics")
+    client = TestClient(create_app(data_root=tmp_path, build_sha="hb", warmup=False))
+
+    first = client.get("/api/v1/metrics").text
+    assert render_calls[0] == 1
+    assert _gauge(first, "hl_autopilot_daily_pnl_estimate_usd") == 10.0
+    assert _gauge(first, "hl_autopilot_loss_mode") == 0.0
+
+    _write_risk_watch(tmp_path, ts_ms=now_ms - 1_000, tick_ms=tick_ms, mode="defensive", daily_pnl=-75.0)
+    second = client.get("/api/v1/metrics").text
+    assert render_calls[0] == 1
+    assert _gauge(second, "hl_autopilot_daily_pnl_estimate_usd") == -75.0
+    assert _gauge(second, "hl_autopilot_loss_mode") == 2.0
+    assert _gauge(second, "hl_autopilot_watch_timestamp_seconds") == (now_ms - 1_000) / 1000
+    type_lines = [line for line in second.splitlines() if line.startswith("# TYPE ")]
+    assert len(type_lines) == len(set(type_lines))
+
+    # A watch that is no longer current drops its gauges instead of keeping the cached ones.
+    _write_risk_watch(tmp_path, ts_ms=now_ms - 400_000, tick_ms=tick_ms, mode="normal", daily_pnl=1.0)
+    third = client.get("/api/v1/metrics").text
+    assert render_calls[0] == 1
+    assert "hl_autopilot_daily_pnl_estimate_usd" not in third
+    assert "hl_autopilot_loss_mode" not in third
+    assert "hl_autopilot_watch_timestamp_seconds" in third

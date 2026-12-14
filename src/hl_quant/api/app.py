@@ -159,6 +159,7 @@ __all__ = [
     "_extract_prometheus_metric_names",
     "_has_explicit_param",
     "_merge_prometheus_blocks",
+    "_strip_prometheus_families",
     "_no_store",
     "_normalize_trades_status",
     "_normalize_trades_strategy",

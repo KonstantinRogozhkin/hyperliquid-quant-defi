@@ -17,7 +17,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import PlainTextResponse
 
 from hl_quant.api.context import ApiContext
-from hl_quant.metrics import render_worker_health_metrics
+from hl_quant.metrics import AUTOPILOT_WATCH_METRIC_FAMILIES, render_worker_health_metrics
 
 
 def register_metrics_routes(router: APIRouter, ctx: ApiContext) -> None:
@@ -252,7 +252,9 @@ def register_metrics_routes(router: APIRouter, ctx: ApiContext) -> None:
                 if sanitize_metrics_inputs:
                     worker_doc = api.sanitize_json(worker_doc)
                     freshness_now = api.sanitize_json(freshness_now)
-                worker_body = render_worker_health_metrics(worker_doc, freshness_now)
+                worker_body = render_worker_health_metrics(
+                    worker_doc, freshness_now, data_root=resolved_data_root
+                )
             except Exception:
                 # The cached slow body still carries these families from its own build.
                 api.logger.exception("metrics: worker health render failed; keeping cached worker gauges")
@@ -260,6 +262,12 @@ def register_metrics_routes(router: APIRouter, ctx: ApiContext) -> None:
                 worker_render_errors += 1
             if worker_body and not worker_body.endswith("\n"):
                 worker_body += "\n"
+            if worker_body and slow_body:
+                # A risk-watch family the fresh block omits (watch no longer current) must not
+                # survive from the cached body either.
+                stale_watch = set(AUTOPILOT_WATCH_METRIC_FAMILIES & slow_metric_names)
+                if stale_watch:
+                    slow_body = api._strip_prometheus_families(slow_body, stale_watch)
 
             total_render_errors = slow_render_errors + rt_render_errors + worker_render_errors
             body = api._merge_prometheus_blocks(

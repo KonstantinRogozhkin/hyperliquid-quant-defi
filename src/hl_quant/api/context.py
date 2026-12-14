@@ -241,6 +241,13 @@ def build_api_context(
             worker_state_sig_cache["sig"] = sig
         return sig
 
+    def _risk_watch_stat() -> tuple[int, int, int]:
+        try:
+            st = (resolved_data_root / api.ARTIFACT_FILES["autopilot_watch"]).stat()
+        except OSError:
+            return (-1, -1, -1)
+        return (st.st_mtime_ns, st.st_size, st.st_ino)
+
     def _freshness_validator(
         fp: tuple[Any, ...],
         *,
@@ -674,13 +681,15 @@ def build_api_context(
         include_realtime_v2: bool = False,
         source_version: AnalyticsVersion | None = None,
         include_worker_status: bool = False,
+        include_risk_watch: bool = False,
     ) -> Any:
         """Cache a sanitized route payload until its input artifacts change or its time bucket rolls.
 
         By default the worker heartbeat is not an input: the key follows the worker's job states,
         build and restart instead (``_worker_state_signature``), and the time bucket bounds how
         stale heartbeat-derived fields can get. Pass ``include_worker_status=True`` only for routes
-        that render the heartbeat itself.
+        that render the heartbeat itself. The paper risk watcher rewrites ``risk_watch.json`` about
+        once a minute apart from any job run, so routes that render it pass ``include_risk_watch=True``.
         """
         # A strategy projection inherits the exact input version of its parent snapshot.
         # Re-statting the files here could tag an old curve with a newer tick's fingerprint.
@@ -694,6 +703,8 @@ def build_api_context(
                 include_worker_status=include_worker_status,
             )
             data_fp = base_fp if include_worker_status else (base_fp, _worker_state_signature())
+            if include_risk_watch and not include_worker_status:
+                data_fp = (data_fp, _risk_watch_stat())
             fp = (
                 (data_fp, _freshness_validator(base_fp, max_age_bucket_s=freshness_bucket_s))
                 if include_freshness

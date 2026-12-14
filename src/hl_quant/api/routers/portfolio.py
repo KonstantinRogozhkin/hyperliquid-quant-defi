@@ -92,4 +92,5 @@ def register_portfolio_routes(router: APIRouter, ctx: ApiContext) -> None:
                 "ticks": api._read_parquet_tail(resolved_data_root / "hl_autopilot" / "ticks.parquet", limit=200),
                 "rebalances": api._read_parquet_tail(resolved_data_root / "hl_autopilot" / "rebalances.parquet", limit=100),
             },
+            include_risk_watch=True,
         )
