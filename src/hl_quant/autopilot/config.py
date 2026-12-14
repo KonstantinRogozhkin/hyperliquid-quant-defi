@@ -4,9 +4,12 @@ Extracted verbatim from ``hl_quant.hl_autopilot`` (now a re-export facade)."""
 
 from __future__ import annotations
 
+from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass, field
 import logging
 from pathlib import Path
+import threading
+from types import MappingProxyType
 from typing import Any
 import yaml
 
@@ -114,24 +117,71 @@ def _load_boros_sandbox_yaml_defaults(config_root: Path | None = None) -> tuple[
     return 0.05, 2
 
 
-def _default_boros_sandbox_weight_cap() -> float:
-    return _load_boros_sandbox_yaml_defaults()[0]
-
-
-def _default_boros_sandbox_min_open_positions() -> int:
-    return _load_boros_sandbox_yaml_defaults()[1]
-
-
 def _load_promoted_pool_graduation_yaml_defaults(config_root: Path | None = None) -> dict[str, Any]:
     """Read declarative ``promoted_alpha_pool_graduation`` policy from ``config/strategies/autopilot.yaml``."""
-    from hl_quant.hl_promoted_alpha_pool import load_promoted_pool_graduation_policy
+    from hl_quant.promoted_pool_policy import load_promoted_pool_graduation_policy
 
     pol = load_promoted_pool_graduation_policy(config_root=config_root)
     return asdict(pol)
 
 
+# ``AutopilotConfig()`` resolves 15 field defaults from ``autopilot.yaml``; loading the document once per
+# field deep-copies the whole YAML tree 15 times per construction (and four constructions run at import
+# time as default arguments). Memoize the parsed defaults per file version instead: the key carries the
+# file's mtime and size, so an edited ``autopilot.yaml`` is still picked up on the next construction.
+_YAML_DEFAULTS_MEMO_LOCK = threading.Lock()
+_YAML_DEFAULTS_MEMO: dict[tuple[str, str, int, int], Any] = {}
+_YAML_DEFAULTS_MEMO_MAX = 32
+
+
+def _autopilot_yaml_version() -> tuple[str, int, int] | None:
+    from hl_quant.common.config_loader import default_config_root
+
+    path = default_config_root() / "strategies" / "autopilot.yaml"
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    return (str(path), st.st_mtime_ns, st.st_size)
+
+
+def _memoized_yaml_defaults(kind: str, compute: Callable[[], Any]) -> Any:
+    version = _autopilot_yaml_version()
+    if version is None:
+        return compute()
+    key = (kind, *version)
+    with _YAML_DEFAULTS_MEMO_LOCK:
+        if key in _YAML_DEFAULTS_MEMO:
+            return _YAML_DEFAULTS_MEMO[key]
+    value = compute()
+    with _YAML_DEFAULTS_MEMO_LOCK:
+        if len(_YAML_DEFAULTS_MEMO) >= _YAML_DEFAULTS_MEMO_MAX:
+            _YAML_DEFAULTS_MEMO.clear()
+        _YAML_DEFAULTS_MEMO[key] = value
+    return value
+
+
+def _boros_sandbox_yaml_defaults() -> tuple[float, int]:
+    return _memoized_yaml_defaults("boros_sandbox", _load_boros_sandbox_yaml_defaults)
+
+
+def _promoted_pool_graduation_yaml_defaults() -> Mapping[str, Any]:
+    return _memoized_yaml_defaults(
+        "promoted_alpha_pool_graduation",
+        lambda: MappingProxyType(_load_promoted_pool_graduation_yaml_defaults()),
+    )
+
+
+def _default_boros_sandbox_weight_cap() -> float:
+    return _boros_sandbox_yaml_defaults()[0]
+
+
+def _default_boros_sandbox_min_open_positions() -> int:
+    return _boros_sandbox_yaml_defaults()[1]
+
+
 def _default_promoted_pool_grad_field(field_name: str) -> Any:
-    return _load_promoted_pool_graduation_yaml_defaults()[field_name]
+    return _promoted_pool_graduation_yaml_defaults()[field_name]
 
 
 @dataclass(frozen=True, slots=True)

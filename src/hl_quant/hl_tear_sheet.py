@@ -20,7 +20,6 @@ from typing import Any
 
 import pandas as pd
 
-from hl_quant import hl_mm_avellaneda_stoikov as mm
 from hl_quant.common.frames import string_records
 from hl_quant.hl_analytics_risk import _read_parquet_cached as _shared_read_parquet_cached
 from hl_quant.common.io import read_json_safe
@@ -36,6 +35,10 @@ def _cached_latency_bench() -> dict[str, float]:
     with _latency_lock:
         now = time.monotonic()
         if _latency_cache is None or now - _latency_cache[0] > _LATENCY_TTL_S:
+            # Imported lazily: the MM model is ~8.5k lines plus the alpha stack, and the tear sheet is
+            # reachable from most scheduler jobs that never run this benchmark.
+            from hl_quant import hl_mm_avellaneda_stoikov as mm
+
             _latency_cache = (now, mm.benchmark_tick_to_quote_latency(3_000))
         return dict(_latency_cache[1])
 

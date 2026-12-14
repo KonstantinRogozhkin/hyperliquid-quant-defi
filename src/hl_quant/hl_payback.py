@@ -26,7 +26,6 @@ from hl_quant.hl_funding_survival import (
     compute_expected_lifetime_carry_ev as compute_expected_lifetime_carry_ev,
     estimate_funding_survival_curve as estimate_funding_survival_curve,
 )
-from hl_quant.hl_portfolio_dashboard import collect_dashboard_payload, normalize_autopilot_state
 from hl_quant.common.io import dict_or_empty, read_json_safe
 
 EXPERIMENTAL_STRATEGY_IDS: frozenset[str] = frozenset(
@@ -1762,6 +1761,10 @@ def build_payback_payload(
     now_utc: datetime | None = None,
 ) -> dict[str, Any]:
     """Build complete Capital & Payback payload for ``GET /api/v1/payback`` and ``overview.payback``."""
+    # Imported lazily: the dashboard stack (tear sheet, MM model) is only needed by the API payload,
+    # not by the scheduler jobs that import this module for the reserve-benchmark APR.
+    from hl_quant.hl_portfolio_dashboard import collect_dashboard_payload, normalize_autopilot_state
+
     now = now_utc or datetime.now(tz=timezone.utc)
     now_ms = int(now.timestamp() * 1000)
     ov = overview if overview is not None else collect_dashboard_payload(data_root)

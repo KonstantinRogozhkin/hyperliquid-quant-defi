@@ -201,66 +201,10 @@ class PromotedAlphaPolicy:
         )
 
 
-@dataclass(frozen=True, slots=True)
-class PromotedPoolGraduationPolicy:
-    """Fail-closed 3-stage Autopilot capital graduation policy: Shadow (0%) -> Sandbox (48h+) -> Core (168h+)."""
-
-    sandbox_weight_cap: float = 0.06
-    core_weight_cap: float = 0.15
-    min_active_models: int = 3
-    sandbox_min_models: int = 2
-    sandbox_min_hours: float = 48.0
-    sandbox_min_sharpe: float = 0.50
-    sandbox_max_dd_pct: float = 4.0
-    sandbox_max_abs_btc_beta: float = 0.20
-    core_min_models: int = 3
-    core_min_hours: float = 168.0
-    core_min_sharpe: float = 1.00
-    core_max_dd_pct: float = 3.5
-    core_max_abs_btc_beta: float = 0.15
-
-    @classmethod
-    def from_mapping(cls, raw: Mapping[str, Any] | None) -> PromotedPoolGraduationPolicy:
-        if not isinstance(raw, Mapping):
-            return cls()
-        defaults = cls()
-        sb_cap = min(0.25, max(0.0, _f(raw.get("sandbox_weight_cap"), defaults.sandbox_weight_cap)))
-        core_cap = min(0.35, max(sb_cap, _f(raw.get("core_weight_cap"), defaults.core_weight_cap)))
-        sb_h = max(24.0, _f(raw.get("sandbox_min_hours"), defaults.sandbox_min_hours))
-        core_h = max(sb_h, _f(raw.get("core_min_hours"), defaults.core_min_hours))
-        return cls(
-            sandbox_weight_cap=sb_cap,
-            core_weight_cap=core_cap,
-            min_active_models=max(1, int(_f(raw.get("min_active_models"), defaults.min_active_models))),
-            sandbox_min_models=max(1, int(_f(raw.get("sandbox_min_models"), defaults.sandbox_min_models))),
-            sandbox_min_hours=sb_h,
-            sandbox_min_sharpe=_f(raw.get("sandbox_min_sharpe"), defaults.sandbox_min_sharpe),
-            sandbox_max_dd_pct=max(0.5, min(20.0, _f(raw.get("sandbox_max_dd_pct"), defaults.sandbox_max_dd_pct))),
-            sandbox_max_abs_btc_beta=max(
-                0.05, min(0.50, _f(raw.get("sandbox_max_abs_btc_beta"), defaults.sandbox_max_abs_btc_beta))
-            ),
-            core_min_models=max(1, int(_f(raw.get("core_min_models"), defaults.core_min_models))),
-            core_min_hours=core_h,
-            core_min_sharpe=_f(raw.get("core_min_sharpe"), defaults.core_min_sharpe),
-            core_max_dd_pct=max(0.5, min(20.0, _f(raw.get("core_max_dd_pct"), defaults.core_max_dd_pct))),
-            core_max_abs_btc_beta=max(
-                0.05, min(0.50, _f(raw.get("core_max_abs_btc_beta"), defaults.core_max_abs_btc_beta))
-            ),
-        )
-
-
-def load_promoted_pool_graduation_policy(config_root: Path | None = None) -> PromotedPoolGraduationPolicy:
-    """Load declarative ``promoted_alpha_pool_graduation`` policy from ``config/strategies/autopilot.yaml``."""
-    try:
-        from hl_quant.common.config_loader import load_strategy_config
-
-        doc = load_strategy_config("autopilot", config_root=config_root)
-        sec = doc.get("promoted_alpha_pool_graduation") if isinstance(doc, dict) else None
-        if isinstance(sec, Mapping):
-            return PromotedPoolGraduationPolicy.from_mapping(sec)
-    except Exception:
-        pass
-    return PromotedPoolGraduationPolicy()
+from hl_quant.promoted_pool_policy import (  # noqa: E402  re-exported for backward compatibility
+    PromotedPoolGraduationPolicy as PromotedPoolGraduationPolicy,
+    load_promoted_pool_graduation_policy as load_promoted_pool_graduation_policy,
+)
 
 
 @dataclass(frozen=True, slots=True)
