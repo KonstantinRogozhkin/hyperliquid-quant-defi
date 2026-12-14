@@ -480,6 +480,39 @@
      "est_rebalance_cost_before_netting_usd": 3.0301,
      "est_rebalance_cost_usd": 3.0301,
      "expected_7d_yield_uplift_usd": 52.8628,
+     "expected_apr_breakdown": {
+      "cex_dex_paper": {
+       "blended_apr_pct": -5.121,
+       "capped_by_quote": true,
+       "churn_fee_drag_apr_pct": 17.468,
+       "expected_apr_pct": -11.878,
+       "quote_apr_pct": 5.59,
+       "quote_net_apr_pct": -11.878,
+       "realized_apr_pct": 0.0,
+       "realized_hours": 95.0,
+       "realized_weight": 0.5689,
+       "source": "quote"
+      },
+      "hip3_paper": {
+       "expected_apr_pct": 4.615,
+       "source": "model"
+      },
+      "tier0_lending_reserve": {
+       "churn_fee_drag_apr_pct": 0.0,
+       "expected_apr_pct": 5.0,
+       "quote_apr_pct": 5.0,
+       "quote_net_apr_pct": 5.0,
+       "source": "quote"
+      },
+      "xs_funding_shock_paper": {
+       "expected_apr_pct": 9.231,
+       "source": "model"
+      },
+      "xs_funding_vr_paper": {
+       "expected_apr_pct": 9.231,
+       "source": "model"
+      }
+     },
      "gross_leverage": 0.9,
      "hlp_lockup_active": false,
      "hlp_lockup_blocked_weight_pct": 0.0,
@@ -1858,6 +1891,39 @@
     "est_rebalance_cost_before_netting_usd": 3.0301,
     "est_rebalance_cost_usd": 3.0301,
     "expected_7d_yield_uplift_usd": 52.8628,
+    "expected_apr_breakdown": {
+     "cex_dex_paper": {
+      "blended_apr_pct": -5.121,
+      "capped_by_quote": true,
+      "churn_fee_drag_apr_pct": 17.468,
+      "expected_apr_pct": -11.878,
+      "quote_apr_pct": 5.59,
+      "quote_net_apr_pct": -11.878,
+      "realized_apr_pct": 0.0,
+      "realized_hours": 95.0,
+      "realized_weight": 0.5689,
+      "source": "quote"
+     },
+     "hip3_paper": {
+      "expected_apr_pct": 4.615,
+      "source": "model"
+     },
+     "tier0_lending_reserve": {
+      "churn_fee_drag_apr_pct": 0.0,
+      "expected_apr_pct": 5.0,
+      "quote_apr_pct": 5.0,
+      "quote_net_apr_pct": 5.0,
+      "source": "quote"
+     },
+     "xs_funding_shock_paper": {
+      "expected_apr_pct": 9.231,
+      "source": "model"
+     },
+     "xs_funding_vr_paper": {
+      "expected_apr_pct": 9.231,
+      "source": "model"
+     }
+    },
     "gross_leverage": 0.9,
     "hlp_lockup_active": false,
     "hlp_lockup_blocked_weight_pct": 0.0,

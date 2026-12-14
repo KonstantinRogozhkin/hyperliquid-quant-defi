@@ -430,6 +430,53 @@
      "est_rebalance_cost_before_netting_usd": 0.0,
      "est_rebalance_cost_usd": 0.0,
      "expected_7d_yield_uplift_usd": 19.8785,
+     "expected_apr_breakdown": {
+      "boros_paper": {
+       "expected_apr_pct": 0.0,
+       "source": "model"
+      },
+      "cex_dex_paper": {
+       "expected_apr_pct": 0.0,
+       "source": "model"
+      },
+      "cross_dex_paper": {
+       "expected_apr_pct": 0.0,
+       "source": "model"
+      },
+      "hip3_paper": {
+       "expected_apr_pct": 0.0,
+       "source": "model"
+      },
+      "hlp_savings_reserve": {
+       "churn_fee_drag_apr_pct": 0.0,
+       "expected_apr_pct": 14.0,
+       "quote_apr_pct": 14.0,
+       "quote_net_apr_pct": 14.0,
+       "source": "quote"
+      },
+      "micro_alpha_paper": {
+       "expected_apr_pct": 1.826,
+       "source": "model"
+      },
+      "spot_perp_paper": {
+       "churn_fee_drag_apr_pct": 0.0,
+       "expected_apr_pct": 0.0,
+       "quote_apr_pct": 0.0,
+       "quote_net_apr_pct": 0.0,
+       "source": "quote"
+      },
+      "stat_arb_paper": {
+       "expected_apr_pct": 0.0,
+       "source": "model"
+      },
+      "tier0_lending_reserve": {
+       "churn_fee_drag_apr_pct": 0.0,
+       "expected_apr_pct": 4.0,
+       "quote_apr_pct": 4.0,
+       "quote_net_apr_pct": 4.0,
+       "source": "quote"
+      }
+     },
      "gross_leverage": 0.825,
      "hlp_lockup_active": true,
      "hlp_lockup_blocked_weight_pct": 0.0,
@@ -1407,6 +1454,53 @@
     "est_rebalance_cost_before_netting_usd": 0.0,
     "est_rebalance_cost_usd": 0.0,
     "expected_7d_yield_uplift_usd": 19.8785,
+    "expected_apr_breakdown": {
+     "boros_paper": {
+      "expected_apr_pct": 0.0,
+      "source": "model"
+     },
+     "cex_dex_paper": {
+      "expected_apr_pct": 0.0,
+      "source": "model"
+     },
+     "cross_dex_paper": {
+      "expected_apr_pct": 0.0,
+      "source": "model"
+     },
+     "hip3_paper": {
+      "expected_apr_pct": 0.0,
+      "source": "model"
+     },
+     "hlp_savings_reserve": {
+      "churn_fee_drag_apr_pct": 0.0,
+      "expected_apr_pct": 14.0,
+      "quote_apr_pct": 14.0,
+      "quote_net_apr_pct": 14.0,
+      "source": "quote"
+     },
+     "micro_alpha_paper": {
+      "expected_apr_pct": 1.826,
+      "source": "model"
+     },
+     "spot_perp_paper": {
+      "churn_fee_drag_apr_pct": 0.0,
+      "expected_apr_pct": 0.0,
+      "quote_apr_pct": 0.0,
+      "quote_net_apr_pct": 0.0,
+      "source": "quote"
+     },
+     "stat_arb_paper": {
+      "expected_apr_pct": 0.0,
+      "source": "model"
+     },
+     "tier0_lending_reserve": {
+      "churn_fee_drag_apr_pct": 0.0,
+      "expected_apr_pct": 4.0,
+      "quote_apr_pct": 4.0,
+      "quote_net_apr_pct": 4.0,
+      "source": "quote"
+     }
+    },
     "gross_leverage": 0.825,
     "hlp_lockup_active": true,
     "hlp_lockup_blocked_weight_pct": 0.0,

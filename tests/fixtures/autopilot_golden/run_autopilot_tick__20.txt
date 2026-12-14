@@ -378,6 +378,38 @@
      "est_rebalance_cost_before_netting_usd": 4.4734,
      "est_rebalance_cost_usd": 4.4734,
      "expected_7d_yield_uplift_usd": -356.1373,
+     "expected_apr_breakdown": {
+      "hlp_savings_reserve": {
+       "churn_fee_drag_apr_pct": 0.0,
+       "expected_apr_pct": 12.0,
+       "quote_apr_pct": 12.0,
+       "quote_net_apr_pct": 12.0,
+       "source": "quote"
+      },
+      "promoted_alpha_pool_paper": {
+       "expected_apr_pct": 55.0,
+       "source": "model"
+      },
+      "spot_perp_paper": {
+       "blended_apr_pct": 53.571,
+       "capped_by_quote": true,
+       "churn_fee_drag_apr_pct": 0.0,
+       "expected_apr_pct": 0.0,
+       "quote_apr_pct": 0.0,
+       "quote_net_apr_pct": 0.0,
+       "realized_apr_pct": 75.0,
+       "realized_hours": 180.0,
+       "realized_weight": 0.7143,
+       "source": "quote"
+      },
+      "tier0_lending_reserve": {
+       "churn_fee_drag_apr_pct": 0.0,
+       "expected_apr_pct": 5.0,
+       "quote_apr_pct": 5.0,
+       "quote_net_apr_pct": 5.0,
+       "source": "quote"
+      }
+     },
      "gross_leverage": 1.1,
      "hlp_lockup_active": true,
      "hlp_lockup_blocked_weight_pct": 0.0,
@@ -2746,6 +2778,38 @@
     "est_rebalance_cost_before_netting_usd": 4.4734,
     "est_rebalance_cost_usd": 4.4734,
     "expected_7d_yield_uplift_usd": -356.1373,
+    "expected_apr_breakdown": {
+     "hlp_savings_reserve": {
+      "churn_fee_drag_apr_pct": 0.0,
+      "expected_apr_pct": 12.0,
+      "quote_apr_pct": 12.0,
+      "quote_net_apr_pct": 12.0,
+      "source": "quote"
+     },
+     "promoted_alpha_pool_paper": {
+      "expected_apr_pct": 55.0,
+      "source": "model"
+     },
+     "spot_perp_paper": {
+      "blended_apr_pct": 53.571,
+      "capped_by_quote": true,
+      "churn_fee_drag_apr_pct": 0.0,
+      "expected_apr_pct": 0.0,
+      "quote_apr_pct": 0.0,
+      "quote_net_apr_pct": 0.0,
+      "realized_apr_pct": 75.0,
+      "realized_hours": 180.0,
+      "realized_weight": 0.7143,
+      "source": "quote"
+     },
+     "tier0_lending_reserve": {
+      "churn_fee_drag_apr_pct": 0.0,
+      "expected_apr_pct": 5.0,
+      "quote_apr_pct": 5.0,
+      "quote_net_apr_pct": 5.0,
+      "source": "quote"
+     }
+    },
     "gross_leverage": 1.1,
     "hlp_lockup_active": true,
     "hlp_lockup_blocked_weight_pct": 0.0,

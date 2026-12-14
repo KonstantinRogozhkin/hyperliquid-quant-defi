@@ -201,3 +201,52 @@ def test_fixed_prior_is_dropped_for_sleeves_expected_below_tier0(monkeypatch) ->
     # In between it is scaled linearly: excess -2% -> 1 + 2.5 * (-0.2) = 0.5 of the prior.
     mid = [_raw_mn_scores(monkeypatch, hip3_apr=5.25, hip3_prior=p)["hip3_paper"] for p in (0.2, 0.5)]
     assert mid[1] - mid[0] == pytest.approx(0.5 * 0.3 * 0.5)
+
+
+def test_expected_apr_breakdown_explains_quote_churn_and_realized_blend() -> None:
+    cfg = ap.AutopilotConfig()
+    hours = 17 * 24
+    sleeve = _carry_sleeve(9.0, 0.0001, hours)  # quote 9%, realized ~0.13% APR
+    sleeve["churn_fee_drag_apr_pct"] = 4.0
+    sleeves = {"cex_dex_paper": sleeve, "tier0_lending_reserve": {"active": True, "apr_pct": 7.25}}
+    info = er.explain_sleeve_expected_apr_pct("cex_dex_paper", sleeves, cfg=cfg, tier0_apr_pct=7.25)
+    expected = er.estimate_sleeve_expected_apr_pct("cex_dex_paper", sleeves, cfg=cfg, tier0_apr_pct=7.25)
+    assert info["source"] == "quote"
+    assert info["expected_apr_pct"] == pytest.approx(expected, abs=1e-3)
+    assert info["quote_net_apr_pct"] == pytest.approx(5.0)
+    assert info["realized_hours"] == pytest.approx(hours)
+    assert info["blended_apr_pct"] == pytest.approx(expected, abs=1e-3)
+    assert info["capped_by_quote"] is False
+    assert er.explain_sleeve_expected_apr_pct("tier0_lending_reserve", sleeves, cfg=cfg, tier0_apr_pct=7.25)["source"] == "quote"
+    assert er.explain_sleeve_expected_apr_pct("crisis_cta", {"crisis_cta": {"apr_pct": 5.0}}, cfg=cfg, tier0_apr_pct=7.25) == {
+        "source": "model",
+        "expected_apr_pct": 5.0,
+    }
+
+
+def test_expected_apr_breakdown_reports_robust_xs_branch() -> None:
+    cfg = ap.AutopilotConfig(enable_robust_xs_expected_apr=True)
+    rets = [0.01, -0.004, 0.006, 0.002, -0.003, 0.004] * 8
+    sleeves = {"xs_funding_vr_paper": {"active": True, "returns": rets, "returns_dt_hours": [4.0] * len(rets), "reserve_apr_pct": 7.2}}
+    info = er.explain_sleeve_expected_apr_pct("xs_funding_vr_paper", sleeves, cfg=cfg, tier0_apr_pct=7.25)
+    assert info["source"] == "robust_xs"
+    assert info["reserve_apr_pct"] == pytest.approx(7.2)
+    assert {"days", "trimmed_mean_apr_pct", "se_apr_pct", "w_obs"} <= set(info)
+
+
+def test_rebalance_carry_diag_lists_breakdown_for_held_and_targeted_sleeves() -> None:
+    cfg = ap.AutopilotConfig()
+    sleeves = {
+        "hip3_paper": _carry_sleeve(97.5, 0.0008, 17 * 24),
+        "tier0_lending_reserve": {"active": True, "apr_pct": 7.25},
+    }
+    _, diag = er.compute_rebalance_expected_daily_carry_usd(
+        {"hip3_paper": 0.07, "tier0_lending_reserve": 0.93, "cross_dex_paper": 0.0},
+        {"hip3_paper": 0.03, "tier0_lending_reserve": 0.97, "cross_dex_paper": 0.0},
+        sleeves,
+        gross_equity_usd=250_000.0,
+        cfg=cfg,
+        tier0_apr_pct=7.25,
+    )
+    assert set(diag["expected_apr_breakdown"]) == {"hip3_paper", "tier0_lending_reserve"}
+    assert diag["expected_apr_breakdown"]["hip3_paper"]["quote_apr_pct"] == pytest.approx(97.5)
