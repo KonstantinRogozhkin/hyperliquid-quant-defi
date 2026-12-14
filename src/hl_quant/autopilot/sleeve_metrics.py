@@ -709,6 +709,8 @@ def collect_desk_sleeve_metrics(
             "returns_dt_hours": ma_rets_dt,
             "venue": "HyperCore Micro-Alpha",
         }
+        if "last_trade_ms" in ma_st:
+            out["micro_alpha_paper"]["last_trade_ms"] = as_int(ma_st.get("last_trade_ms"), 0)
 
     # 4e. Ultra-Liquid Cross-Sectional Alpha, Funding-Shock, US-Session/Vol-Surge, CLV-14 & Funding-VR Paper Sleeves
     xs_st = read_json_safe(data_root / "hl_xsec_alpha_paper" / "state.json")

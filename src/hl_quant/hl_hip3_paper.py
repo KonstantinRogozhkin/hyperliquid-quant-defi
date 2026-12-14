@@ -108,6 +108,12 @@ class Hip3PaperConfig:
     exit_ewma_apr_threshold: float = -10.0  # EWMA(12h) sustained negative carry threshold (%)
     oracle_div_confirm_ticks: int = 1  # consecutive oracle-divergence ticks required unless > extreme_oracle_div_mult
     extreme_oracle_div_mult: float = 2.5  # immediate 1-tick exit when live_ora > exit_oracle_div_bps * mult
+    # Cross-venue mark basis can blow out while builder oracles still agree (EWY 2026-12-14: +274 bps
+    # past entry, -$98 basis MTM against +$47 funding). Close when the basis widens this far beyond the
+    # executed entry basis; 0 disables. Confirm over consecutive ticks unless the move is extreme.
+    exit_basis_widen_bps: float = 150.0
+    basis_widen_confirm_ticks: int = 2
+    extreme_basis_widen_mult: float = 2.0
     defer_off_hours_soft_exits: bool = False  # avoid panic-closing into closed underlying cash sessions (KRX / US overnight)
     exit_confirm_ticks: int = 1  # consecutive low/mildly-negative APR ticks before soft exit
     max_tick_nav_jump_pct: float = 8.0  # Bounded NAV sanity guard
@@ -278,6 +284,23 @@ def _sanitize_streak_val(raw_s: object) -> Any:
             "last_inc_ms": max(0, as_int(raw_s.get("last_inc_ms"), 0)),
         }
     return max(0, as_int(raw_s, 0))
+
+
+def _advance_basis_widen(pos: dict[str, Any], cfg: Hip3PaperConfig) -> bool:
+    """Count consecutive ticks with the mark basis widened past entry; True when the stop fires.
+
+    The pair is short the rich leg, so it loses when ``short - long`` grows. Positions without an
+    executed entry basis have no reference and are never stopped here.
+    """
+    entry_raw = pos.get("entry_exec_basis_bps")
+    limit = float(cfg.exit_basis_widen_bps)
+    widen = as_float(pos.get("live_mark_basis_bps"), float("nan")) - as_float(entry_raw, float("nan"))
+    if entry_raw is None or limit <= 0.0 or not math.isfinite(widen) or widen <= limit:
+        pos.pop("basis_widen_ticks", None)
+        return False
+    ticks = max(0, as_int(pos.get("basis_widen_ticks"), 0)) + 1
+    pos["basis_widen_ticks"] = ticks
+    return widen > limit * max(1.0, float(cfg.extreme_basis_widen_mult)) or ticks >= max(1, int(cfg.basis_widen_confirm_ticks))
 
 
 def _sanitize_hip3_position(raw_pos: dict[str, Any], cfg: Hip3PaperConfig) -> dict[str, Any]:
@@ -1483,6 +1506,7 @@ def run_hip3_paper_tick(
                 pos["neg_carry_streak_hours"] = round(neg_h, 4)
                 pos["neg_carry_cum_bleed_usd"] = round(neg_bleed, 6)
                 exit_clock = lc.StreakClock(now_ms=ts_ms, min_spacing_hours=cfg.min_streak_spacing_hours)
+                basis_blowout = _advance_basis_widen(pos, cfg)
                 extreme_ora_cap = cfg.exit_oracle_div_bps * max(1.0, cfg.extreme_oracle_div_mult)
                 if live_ora > extreme_ora_cap:
                     exit_reason = "oracle_divergence"
@@ -1491,6 +1515,9 @@ def run_hip3_paper_tick(
                         pos["oracle_div_streak"] = exit_clock.advance(pos.get("oracle_div_streak"))
                         if streak_count(pos["oracle_div_streak"]) >= max(1, cfg.oracle_div_confirm_ticks):
                             exit_reason = "oracle_divergence"
+                elif basis_blowout:
+                    pos.pop("oracle_div_streak", None)
+                    exit_reason = "basis_blowout"
                 elif lc.is_emergency_flip(live_apr, cfg.emergency_flip_apr_pct):
                     pos.pop("oracle_div_streak", None)
                     exit_reason = "apr_decay"

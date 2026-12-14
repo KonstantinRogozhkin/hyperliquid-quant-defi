@@ -523,6 +523,7 @@ def _build_trade_history(
                 and (not paid_back)
                 and canon_exit not in {
                     "stop_loss",
+                    "basis_blowout",
                     "liquidation",
                     "missing_market",
                     "oracle_divergence",

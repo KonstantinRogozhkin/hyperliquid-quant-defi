@@ -418,12 +418,15 @@ def _sleeve_sharpe_and_vol(
     *,
     periods_per_year: float = 2190.0,
     dt_hours: list[float] | None = None,
+    rf_apr: float = 0.0,
 ) -> tuple[float, float]:
     """Annualized Sharpe and volatility from sleeve tick returns.
 
     With ``dt_hours`` (irregular ticks): drift = sum(r) / sum(dt) per hour and volatility =
     std(r / sqrt(dt)) per sqrt-hour, each annualized over 8760 h, so neither depends on tick
     cadence. Without it, returns are treated as regular 4h ticks (2190 = 365 * 6).
+    ``rf_apr`` (annual, decimal) is subtracted from the annualized drift: pass the Tier-0 rate
+    for a Sharpe in excess of the reserve a sleeve could hold instead.
     """
     if len(rets) < 3:
         return 0.0, 0.05
@@ -434,12 +437,12 @@ def _sleeve_sharpe_and_vol(
         mean_h = float(arr.sum() / dts.sum())
         resid = (arr - mean_h * dts) / np.sqrt(dts)
         vol = float(np.std(resid, ddof=1)) * math.sqrt(hours_per_year)
-        mean = mean_h * hours_per_year
+        mean = mean_h * hours_per_year - rf_apr
         if vol <= 1e-8:
             return 0.0, 0.05
         return mean / vol, max(vol, 0.01)
     vol = float(np.std(arr, ddof=1)) * math.sqrt(periods_per_year)
-    mean = float(np.mean(arr)) * periods_per_year
+    mean = float(np.mean(arr)) * periods_per_year - rf_apr
     if vol <= 1e-8:
         return 0.0, 0.05
     return mean / vol, max(vol, 0.01)

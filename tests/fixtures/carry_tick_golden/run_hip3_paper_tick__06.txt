@@ -38,7 +38,7 @@
      }
     },
     "closed_pairs_count": 0,
-    "config_hash": "f41be4ba1ac3",
+    "config_hash": "847492c4be07",
     "cum_basis_mtm_usd": 0.0,
     "cum_costs_usd": 3.0678,
     "cum_funding_usd": 0.0,
@@ -114,7 +114,7 @@
       "both_growth_mode": true,
       "build_sha": "dev",
       "clean_streak": 3,
-      "config_hash": "f41be4ba1ac3",
+      "config_hash": "847492c4be07",
       "cum_basis_mtm_usd": 0.0,
       "cum_cost_usd": 2.177,
       "cum_funding_usd": 0.0,
@@ -202,7 +202,7 @@
       "both_growth_mode": true,
       "build_sha": "dev",
       "clean_streak": 3,
-      "config_hash": "f41be4ba1ac3",
+      "config_hash": "847492c4be07",
       "cum_basis_mtm_usd": 0.0,
       "cum_cost_usd": 0.8908,
       "cum_funding_usd": 0.0,
@@ -383,7 +383,7 @@
      0,
      false,
      "dev",
-     "f41be4ba1ac3"
+     "847492c4be07"
     ]
    ]
   },
@@ -443,7 +443,7 @@
      0.0,
      -2.177,
      "dev",
-     "f41be4ba1ac3"
+     "847492c4be07"
     ],
     [
      1796314200000,
@@ -471,7 +471,7 @@
      0.0,
      -0.8908,
      "dev",
-     "f41be4ba1ac3"
+     "847492c4be07"
     ]
    ]
   }
@@ -533,7 +533,7 @@
     }
    },
    "closed_pairs_count": 0,
-   "config_hash": "f41be4ba1ac3",
+   "config_hash": "847492c4be07",
    "cum_basis_mtm_usd": 0.0,
    "cum_costs_usd": 3.0678,
    "cum_funding_usd": 0.0,
@@ -609,7 +609,7 @@
      "both_growth_mode": true,
      "build_sha": "dev",
      "clean_streak": 3,
-     "config_hash": "f41be4ba1ac3",
+     "config_hash": "847492c4be07",
      "cum_basis_mtm_usd": 0.0,
      "cum_cost_usd": 2.177,
      "cum_funding_usd": 0.0,
@@ -697,7 +697,7 @@
      "both_growth_mode": true,
      "build_sha": "dev",
      "clean_streak": 3,
-     "config_hash": "f41be4ba1ac3",
+     "config_hash": "847492c4be07",
      "cum_basis_mtm_usd": 0.0,
      "cum_cost_usd": 0.8908,
      "cum_funding_usd": 0.0,
@@ -830,7 +830,7 @@
    "active_pairs": 2,
    "build_sha": "dev",
    "closed_count": 0,
-   "config_hash": "f41be4ba1ac3",
+   "config_hash": "847492c4be07",
    "dt_hours": 0.5,
    "equity_usd": 24997.0809,
    "gross_leverage": 0.54,
@@ -859,7 +859,7 @@
     "base_symbol": "DEEP",
     "both_growth_mode": true,
     "build_sha": "dev",
-    "config_hash": "f41be4ba1ac3",
+    "config_hash": "847492c4be07",
     "cost_usd": 2.177,
     "entry_long_limit_px": null,
     "entry_mode": "standard",
@@ -887,7 +887,7 @@
     "base_symbol": "THIN",
     "both_growth_mode": true,
     "build_sha": "dev",
-    "config_hash": "f41be4ba1ac3",
+    "config_hash": "847492c4be07",
     "cost_usd": 0.8908,
     "entry_long_limit_px": null,
     "entry_mode": "standard",

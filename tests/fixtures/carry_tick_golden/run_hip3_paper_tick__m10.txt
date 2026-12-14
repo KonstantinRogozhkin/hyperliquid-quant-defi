@@ -27,7 +27,7 @@
      }
     },
     "closed_pairs_count": 1,
-    "config_hash": "54ed855138ea",
+    "config_hash": "82df23b9ad4d",
     "cum_basis_mtm_usd": 0.0,
     "cum_costs_usd": 1.7,
     "cum_funding_usd": -2720.0,
@@ -183,7 +183,7 @@
      1,
      false,
      "dev",
-     "54ed855138ea"
+     "82df23b9ad4d"
     ]
    ]
   },
@@ -331,7 +331,7 @@
      4.0,
      -2721.7,
      "dev",
-     "54ed855138ea",
+     "82df23b9ad4d",
      null,
      null,
      1.7,
@@ -392,7 +392,7 @@
     }
    },
    "closed_pairs_count": 1,
-   "config_hash": "54ed855138ea",
+   "config_hash": "82df23b9ad4d",
    "cum_basis_mtm_usd": 0.0,
    "cum_costs_usd": 1.7,
    "cum_funding_usd": -2720.0,
@@ -474,7 +474,7 @@
    "active_pairs": 0,
    "build_sha": "dev",
    "closed_count": 1,
-   "config_hash": "54ed855138ea",
+   "config_hash": "82df23b9ad4d",
    "dt_hours": 4.0,
    "equity_usd": 47280.2032,
    "gross_leverage": 0.0,
@@ -504,7 +504,7 @@
     "basis_pnl_usd": 0.0,
     "both_growth_mode": true,
     "build_sha": "dev",
-    "config_hash": "54ed855138ea",
+    "config_hash": "82df23b9ad4d",
     "cost_usd": 1.4,
     "entry_spread_apr_pct": 17520.0,
     "execution_tif": "Ioc",

@@ -310,3 +310,64 @@ def test_hip3_loss_on_apr_flip_requires_fresh_spaced_reentry(tmp_path: Path, rev
     resumed = tick(4, reverse)["state"]
     assert resumed["positions"]["NVDA"]["clean_streak"] == 3
     assert "reentry_requires_confirmation" not in resumed
+
+
+def _open_nvda_pair(tmp_path: Path, t0: int) -> hp.Hip3PaperConfig:
+    cfg = hp.Hip3PaperConfig(
+        starting_capital_usd=50_000.0,
+        slot_notional_usd=5_000.0,
+        min_clean_streak=2,
+        entry_apr_pct=20.0,
+        use_taker_fees=True,
+        use_passive_alo=False,
+        max_payback_hours=48.0,
+        block_off_hours_entries=False,
+    )
+    mkts = [_mkt("io", "NVDA", 150.0, 40.0), _mkt("xyz", "NVDA", 150.0, 5.0)]
+    for k in range(2):
+        hp.run_hip3_paper_tick(
+            state_dir=tmp_path, cfg=cfg, now_ms=t0 + 4 * k * 3_600_000, markets=mkts, book_fetcher=lambda s: _tight_book(150.0)
+        )
+    return cfg
+
+
+def _blown_basis_tick(tmp_path: Path, cfg: hp.Hip3PaperConfig, now_ms: int, short_mark: float) -> dict:
+    # Builder oracles still agree (0 bps divergence) while the short leg's mark runs away: only the basis stop can see it.
+    mkts = [_mkt("io", "NVDA", short_mark, 40.0, oracle=150.0), _mkt("xyz", "NVDA", 150.0, 5.0, oracle=150.0)]
+    return hp.run_hip3_paper_tick(
+        state_dir=tmp_path, cfg=cfg, now_ms=now_ms, markets=mkts, book_fetcher=lambda s: _tight_book(150.0)
+    )
+
+
+def test_hip3_basis_blowout_exits_after_confirm_ticks_with_agreeing_oracles(tmp_path: Path):
+    t0 = 1_796_000_000_000
+    cfg = _open_nvda_pair(tmp_path, t0)
+    hour = 3_600_000
+    r1 = _blown_basis_tick(tmp_path, cfg, t0 + 5 * hour, 152.5)  # +166 bps past a ~0 bps entry basis
+    pos = r1["state"]["positions"]["NVDA"]
+    assert pos["live_oracle_div_bps"] == pytest.approx(0.0)
+    assert pos["basis_widen_ticks"] == 1
+
+    r2 = _blown_basis_tick(tmp_path, cfg, t0 + 6 * hour, 152.5)
+    assert r2["state"]["positions"] == {}
+    assert r2["trades"][0]["exit_reason"] == "basis_blowout"
+
+
+def test_hip3_extreme_basis_blowout_exits_in_one_tick(tmp_path: Path):
+    t0 = 1_796_000_000_000
+    cfg = _open_nvda_pair(tmp_path, t0)
+    r = _blown_basis_tick(tmp_path, cfg, t0 + 5 * 3_600_000, 155.0)  # +333 bps > 2 x 150 bps
+    assert r["state"]["positions"] == {}
+    assert r["trades"][0]["exit_reason"] == "basis_blowout"
+
+
+def test_hip3_basis_widen_counter_resets_and_needs_entry_reference():
+    cfg = hp.Hip3PaperConfig()
+    pos = {"entry_exec_basis_bps": 220.0, "live_mark_basis_bps": 400.0}
+    assert hp._advance_basis_widen(pos, cfg) is False
+    assert pos["basis_widen_ticks"] == 1
+    pos["live_mark_basis_bps"] = 300.0  # back within 150 bps of entry
+    assert hp._advance_basis_widen(pos, cfg) is False
+    assert "basis_widen_ticks" not in pos
+    assert hp._advance_basis_widen({"live_mark_basis_bps": 900.0}, cfg) is False  # legacy: no entry basis
+    assert hp._advance_basis_widen({"entry_exec_basis_bps": 0.0, "live_mark_basis_bps": 900.0}, hp.Hip3PaperConfig(exit_basis_widen_bps=0.0)) is False
