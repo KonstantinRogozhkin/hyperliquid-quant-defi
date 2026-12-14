@@ -72,9 +72,8 @@ def register_overview_routes(router: APIRouter, ctx: ApiContext) -> None:
                 media_type="application/json",
                 headers={"Cache-Control": "no-store", "ETag": ov_etag},
             )
-        full = _build_overview_payload(sanitized=True)
-        health_flags, active_anomalies = ctx.overview_health(full)
-        slim_full = _strip_overview_internal_bloat(full)
+        health_flags, active_anomalies = ctx.overview_health()
+        slim_full = api.sanitize_json(_strip_overview_internal_bloat(_build_overview_payload(sanitized=False)))
         requested = {part.strip() for part in inc_raw.split(",") if part.strip()}
         filtered: dict[str, Any] = {
             "build_info": slim_full.get("build_info"),

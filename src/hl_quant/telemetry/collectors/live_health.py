@@ -27,6 +27,50 @@ def _current_fund_watch(watch: dict[str, Any], state: Any, now_ms: int) -> bool:
     )
 
 
+AUTOPILOT_WATCH_METRIC_FAMILIES: frozenset[str] = frozenset(
+    {
+        "hl_autopilot_watch_timestamp_seconds",
+        "hl_autopilot_watch_has_mids",
+        "hl_autopilot_watch_quotes_received",
+        "hl_autopilot_watch_quotes_required",
+        "hl_autopilot_daily_pnl_estimate_usd",
+        "hl_autopilot_loss_mode",
+    }
+)
+
+
+def emit_autopilot_watch_metrics(
+    b: Any,
+    root: Path,
+    *,
+    now_utc: datetime | None = None,
+    ap_doc: Any = None,
+) -> None:
+    """Emit the paper fund risk-watch gauges (``AUTOPILOT_WATCH_METRIC_FAMILIES``).
+
+    The worker's risk watcher rewrites ``risk_watch.json`` about once a minute, apart from any
+    scheduled job, so ``/metrics`` re-renders these families on every scrape.
+    """
+    if ap_doc is None:
+        ap_doc = _read_optional_json(root / "hl_autopilot" / "state.json")
+    watch = _read_optional_json(root / "hl_autopilot" / "risk_watch.json")
+    if isinstance(watch, dict) and isinstance(watch.get("budget"), dict):
+        b.emit("hl_autopilot_watch_timestamp_seconds", float(_num(watch.get("ts_ms")) or 0.0) / 1000,
+               help_text="Last paper fund risk check in Unix seconds")
+        now_ms = int((now_utc or datetime.now(tz=timezone.utc)).timestamp() * 1000)
+        if _current_fund_watch(watch, ap_doc, now_ms):
+            b.emit("hl_autopilot_watch_has_mids", int(bool(watch.get("has_mids"))),
+                   help_text="Fresh HyperCore marks available at the last paper fund risk check")
+            for field in ("quotes_received", "quotes_required"):
+                if field in watch:
+                    b.emit(f"hl_autopilot_watch_{field}", _num(watch[field]),
+                           help_text=f"Unique price symbols for funded XS and CTA positions ({field})")
+            b.emit("hl_autopilot_daily_pnl_estimate_usd", watch["budget"].get("daily_pnl_usd"),
+                   help_text="Estimated fund PnL since the last UTC close in USD")
+            b.emit("hl_autopilot_loss_mode", {"normal": 0, "freeze": 1, "defensive": 2}.get(watch["budget"].get("mode")),
+                   help_text="Paper loss protection mode (0 normal, 1 frozen, 2 defensive)")
+
+
 def _emit_live_health_and_rl_metrics(
     b: Any,
     *,
@@ -77,22 +121,7 @@ def _emit_live_health_and_rl_metrics(
             promoted_grad_cap_pct = float(_num(grad_doc.get("cap_weight_pct")) or 0.0)
 
         ap_doc = _read_optional_json(root / "hl_autopilot" / "state.json")
-        watch = _read_optional_json(root / "hl_autopilot" / "risk_watch.json")
-        if isinstance(watch, dict) and isinstance(watch.get("budget"), dict):
-            b.emit("hl_autopilot_watch_timestamp_seconds", float(_num(watch.get("ts_ms")) or 0.0) / 1000,
-                   help_text="Last paper fund risk check in Unix seconds")
-            now_ms = int((now_utc or datetime.now(tz=timezone.utc)).timestamp() * 1000)
-            if _current_fund_watch(watch, ap_doc, now_ms):
-                b.emit("hl_autopilot_watch_has_mids", int(bool(watch.get("has_mids"))),
-                       help_text="Fresh HyperCore marks available at the last paper fund risk check")
-                for field in ("quotes_received", "quotes_required"):
-                    if field in watch:
-                        b.emit(f"hl_autopilot_watch_{field}", _num(watch[field]),
-                               help_text=f"Unique price symbols for funded XS and CTA positions ({field})")
-                b.emit("hl_autopilot_daily_pnl_estimate_usd", watch["budget"].get("daily_pnl_usd"),
-                       help_text="Estimated fund PnL since the last UTC close in USD")
-                b.emit("hl_autopilot_loss_mode", {"normal": 0, "freeze": 1, "defensive": 2}.get(watch["budget"].get("mode")),
-                       help_text="Paper loss protection mode (0 normal, 1 frozen, 2 defensive)")
+        emit_autopilot_watch_metrics(b, root, now_utc=now_utc, ap_doc=ap_doc)
         if isinstance(ap_doc, dict):
             act_w = dict_or_empty(ap_doc.get("actual_weights"))
             dep_f = dict_or_empty(ap_doc.get("last_sleeve_deployed_fracs"))

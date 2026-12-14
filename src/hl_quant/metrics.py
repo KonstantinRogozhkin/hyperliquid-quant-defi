@@ -23,7 +23,11 @@ from typing import Any
 from hl_quant.hl_portfolio_dashboard import normalize_autopilot_state
 from hl_quant.telemetry.collectors import PROMETHEUS_PIPELINE
 from hl_quant.telemetry.collectors.leaderboard import _compute_boros_live_apr_and_utilization
-from hl_quant.telemetry.collectors.live_health import _emit_live_health_and_rl_metrics
+from hl_quant.telemetry.collectors.live_health import (
+    AUTOPILOT_WATCH_METRIC_FAMILIES,
+    _emit_live_health_and_rl_metrics,
+    emit_autopilot_watch_metrics,
+)
 from hl_quant.telemetry.collectors.metamodel import _metamodel_position_gross
 from hl_quant.telemetry.collectors.slo import (
     _accumulate_alo_counts_from_doc,
@@ -32,6 +36,7 @@ from hl_quant.telemetry.collectors.slo import (
     _extract_shortfall_from_attribution,
 )
 from hl_quant.telemetry.collectors.strategies import _emit_strategy_row
+from hl_quant.telemetry.collectors.worker import collect_artifact_freshness, collect_worker_scheduler
 from hl_quant.telemetry.collectors.v2 import (
     _compute_order_ledger_dir_size_mb,
     _emit_realtime_v2_metrics,
@@ -56,12 +61,14 @@ from hl_quant.telemetry.core import (
 from hl_quant.telemetry.v2_summary import V2_ARCHITECTURE_ARTIFACT_PATHS, read_v2_architecture_summary
 
 __all__ = [
+    "AUTOPILOT_WATCH_METRIC_FAMILIES",
     "PROMETHEUS_CONTENT_TYPE",
     "V2_ARCHITECTURE_ARTIFACT_PATHS",
     "build_openmetrics_text",
     "read_v2_architecture_summary",
     "render_prometheus_metrics",
     "render_realtime_v2_metrics",
+    "render_worker_health_metrics",
     # Backward-compatible re-exports of the former module-level helpers.
     "MetricsContext",
     "PROMETHEUS_PIPELINE",
@@ -113,6 +120,35 @@ def render_realtime_v2_metrics(
         data_root=data_root,
         api_http_metrics=api_http_metrics,
     )
+    return b.render()
+
+
+def render_worker_health_metrics(
+    worker_status: dict[str, Any] | None,
+    artifact_freshness: dict[str, Any] | None,
+    *,
+    data_root: Path | str | None = None,
+    now_utc: datetime | None = None,
+) -> str:
+    """Render the worker-owned families that move between job runs.
+
+    These are the heartbeat/job and artifact-age families (pipeline collectors 1-2) and, with
+    ``data_root``, the paper fund risk-watch gauges (``AUTOPILOT_WATCH_METRIC_FAMILIES``).
+    ``/metrics`` caches the expensive full render across worker heartbeats and overlays this
+    block on every scrape, so ``hl_worker_up`` and these gauges never lag the worker.
+    """
+    b = _PromBuilder()
+    ctx = MetricsContext(
+        overview={"worker_status": worker_status, "artifact_freshness": artifact_freshness},
+        analytics=None,
+        diagnostics=None,
+        data_root=None,
+        now=now_utc or datetime.now(tz=timezone.utc),
+    )
+    collect_worker_scheduler(b, ctx)
+    collect_artifact_freshness(b, ctx)
+    if data_root is not None:
+        emit_autopilot_watch_metrics(b, Path(data_root), now_utc=ctx.now)
     return b.render()
 
 
