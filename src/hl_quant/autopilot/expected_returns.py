@@ -35,15 +35,50 @@ _EPOCH_LOSS_TOLERANCE_SIGMA = 2.0
 _EPOCH_LOSS_TOLERANCE_MIN = 0.005
 
 
+def _compound_return(rets: list[float]) -> float:
+    """Cumulative return of a per-tick return series: ``prod(1 + r) - 1``.
+
+    Summing simple tick returns is an arithmetic drift, not growth: a book that gains 0.5% and then
+    gives it back (-0.4975%) ends flat yet sums to +0.0025% every two ticks (~10.9% APR hourly). A tick
+    at or below -100% counts as a full loss.
+    """
+    log_growth = 0.0
+    for r in rets:
+        log_growth += math.log1p(max(float(r), -0.999999))
+    return math.expm1(log_growth)
+
+
+def realized_track_apr_pct(s_info: dict[str, Any]) -> tuple[float, float] | None:
+    """``(APR %, days)`` of the sleeve's whole compounded live track, or ``None`` below one day.
+
+    Uses ``full_returns`` (config epochs are not cut) and annualizes the compounded return linearly
+    over elapsed hours, the same convention as the analytics leaderboard's simple APR.
+    """
+    full_raw = s_info.get("full_returns")
+    if isinstance(full_raw, list) and len(full_raw) >= 2:
+        rets = [float(r) for r in full_raw if isinstance(r, (int, float)) and math.isfinite(float(r))]
+        raw_dts = s_info.get("full_returns_dt_hours")
+        dts = [float(d) for d in raw_dts] if isinstance(raw_dts, list) and len(raw_dts) == len(rets) else None
+    else:
+        rets, dts = _select_payback_return_series(s_info)
+    if len(rets) < 2:
+        return None
+    tot_h = sum(max(0.05, d) for d in dts) if dts is not None else float(len(rets)) * 4.0
+    if tot_h < 24.0:
+        return None
+    return _compound_return(rets) * (HOURS_PER_YEAR / tot_h) * 100.0, tot_h / 24.0
+
+
 def _bucket_returns_by_day(rets: list[float], dts: list[float] | None) -> list[float]:
-    """Sum per-tick returns into consecutive 24h buckets of elapsed time (4h per tick without intervals)."""
+    """Compound per-tick returns into consecutive 24h buckets of elapsed time (4h per tick without intervals)."""
     buckets: dict[int, float] = {}
     elapsed_h = 0.0
     for i, r in enumerate(rets):
         dt_h = max(0.05, as_float(dts[i], 1.0)) if dts is not None else 4.0
         elapsed_h += dt_h
         day_idx = int(max(0.0, elapsed_h - 1e-9) // 24.0)
-        buckets[day_idx] = buckets.get(day_idx, 0.0) + float(r)
+        prev = buckets.get(day_idx, 0.0)
+        buckets[day_idx] = (1.0 + prev) * (1.0 + max(float(r), -0.999999)) - 1.0
     return [buckets[k] for k in sorted(buckets)]
 
 
@@ -109,16 +144,28 @@ def robust_xs_expected_apr_pct(
     }
 
 
-def _blend_quote_with_realized_apr(quote_apr_pct: float, s_info: dict[str, Any], *, cfg: AutopilotConfig) -> float:
-    """Shrink a quoted carry book APR (%) toward the sleeve's realized APR, never above the quote.
+def _blend_quote_with_realized_apr(
+    quote_apr_pct: float,
+    s_info: dict[str, Any],
+    *,
+    cfg: AutopilotConfig,
+    ceiling_apr_pct: float | None = None,
+) -> float:
+    """Shrink a quoted carry book APR (%) toward the sleeve's realized APR, never above the ceiling.
 
     The quote annualizes the current funding spread of open pairs; it ignores basis MTM, early exits
     and fees, and one dislocated pair can pin it at the 100% cap (HIP-3 EWY: 97.5% quoted against a
     1.7% realized track over 17 days). The realized track gets weight ``h / (h + half_life)`` (<= 0.9),
     so a fresh sleeve still trusts its quote. A book quoting below its history keeps the lower quote.
+
+    ``quote_apr_pct`` may already be net of measured fee churn. That churn is the cost of the rotation
+    which produced the realized track, and the realized track is already net of it, so the ceiling
+    (default: ``quote_apr_pct``) is the gross book quote: capping at the net quote charged the fees but
+    never credited the rotation they bought (CEXxDEX: -1.9% expected on a 13% realized track).
     """
     parts = _quote_realized_parts(quote_apr_pct, s_info, cfg=cfg)
-    return quote_apr_pct if parts is None else min(quote_apr_pct, parts["blended_apr_pct"])
+    ceiling = quote_apr_pct if ceiling_apr_pct is None else max(quote_apr_pct, ceiling_apr_pct)
+    return quote_apr_pct if parts is None else min(ceiling, parts["blended_apr_pct"])
 
 
 def _quote_realized_parts(quote_apr_pct: float, s_info: dict[str, Any], *, cfg: AutopilotConfig) -> dict[str, float] | None:
@@ -139,7 +186,7 @@ def _quote_realized_parts(quote_apr_pct: float, s_info: dict[str, Any], *, cfg: 
     tot_h = sum(max(0.05, d) for d in dts) if dts is not None else float(len(rets)) * 4.0
     if tot_h < 24.0:
         return None
-    realized_apr = max(-25.0, min(75.0, sum(rets) * (HOURS_PER_YEAR / tot_h) * 100.0))
+    realized_apr = max(-25.0, min(75.0, _compound_return(rets) * (HOURS_PER_YEAR / tot_h) * 100.0))
     w_obs = min(_CARRY_REALIZED_MAX_WEIGHT, tot_h / (tot_h + half_life_h))
     return {
         "realized_apr_pct": realized_apr,
@@ -183,7 +230,8 @@ def explain_sleeve_expected_apr_pct(
             parts = _quote_realized_parts(quote - drag, s_info, cfg=cfg)
             if parts is not None:
                 out.update({k: round(v, 4 if k == "realized_weight" else 3) for k, v in parts.items()})
-                out["capped_by_quote"] = bool(parts["blended_apr_pct"] > quote - drag)
+                out["capped_by_quote"] = bool(parts["blended_apr_pct"] > max(quote - drag, quote))
+        _add_track_calibration(out, s_info)
         return out
     if k_name in _XSEC_ALPHA_SLEEVES and bool(cfg.enable_robust_xs_expected_apr):
         raw_res_apr = as_float(s_info.get("reserve_apr_pct"), 0.0)
@@ -192,7 +240,19 @@ def explain_sleeve_expected_apr_pct(
         robust = robust_xs_expected_apr_pct(k_name, rets, dts, res_apr=res_apr, cfg=cfg)
         if robust is not None:
             out.update(source="robust_xs", reserve_apr_pct=round(res_apr, 3), **robust[1])
+    _add_track_calibration(out, s_info)
     return out
+
+
+def _add_track_calibration(out: dict[str, Any], s_info: dict[str, Any]) -> None:
+    """Put the compounded live-track APR beside the estimate so forecast error is visible per sleeve."""
+    track = realized_track_apr_pct(s_info)
+    if track is None:
+        return
+    track_apr, track_days = track
+    out["track_apr_pct"] = round(track_apr, 3)
+    out["track_days"] = round(track_days, 2)
+    out["expected_minus_track_pp"] = round(as_float(out.get("expected_apr_pct")) - track_apr, 3)
 
 
 def estimate_sleeve_expected_apr_pct(
@@ -242,7 +302,7 @@ def estimate_sleeve_expected_apr_pct(
             else:
                 tot_h = max(1.0, float(len(cta_rets)) * 4.0)
             if tot_h >= 6.0:
-                ann_realized = max(-15.0, min(35.0, sum(cta_rets) * (HOURS_PER_YEAR / tot_h) * 100.0))
+                ann_realized = max(-15.0, min(35.0, _compound_return(cta_rets) * (HOURS_PER_YEAR / tot_h) * 100.0))
                 w_obs = min(0.80, tot_h / (tot_h + 14.0 * 24.0))
                 return round(w_obs * ann_realized + (1.0 - w_obs) * prior_cta_apr, 2)
         return round(prior_cta_apr, 2)
@@ -253,11 +313,11 @@ def estimate_sleeve_expected_apr_pct(
         return blended_ys
     s_info = sleeves.get(k_name) or {}
     if s_info.get("apr_pct") is not None:
-        raw_s_apr = as_float(s_info.get("apr_pct"))
+        quote_gross_apr = as_float(s_info.get("apr_pct"))
         # The warning affects admission. Measured turnover costs apply before that threshold too.
-        raw_s_apr -= max(0.0, as_float(s_info.get("churn_fee_drag_apr_pct"), 0.0))
+        raw_s_apr = quote_gross_apr - max(0.0, as_float(s_info.get("churn_fee_drag_apr_pct"), 0.0))
         if k_name in _QUOTED_CARRY_SLEEVES:
-            raw_s_apr = _blend_quote_with_realized_apr(raw_s_apr, s_info, cfg=cfg)
+            raw_s_apr = _blend_quote_with_realized_apr(raw_s_apr, s_info, cfg=cfg, ceiling_apr_pct=quote_gross_apr)
         return round(max(-25.0, raw_s_apr), 3)
 
     dep = max(0.0, min(1.0, as_float(s_info.get("deployed_frac"), 0.0)))
@@ -298,7 +358,7 @@ def estimate_sleeve_expected_apr_pct(
         else:
             tot_h = max(1.0, float(len(rets)) * 4.0)
         if tot_h >= 6.0:
-            cum_ret = sum(rets)
+            cum_ret = _compound_return(rets)
             ann_cap_hi = 75.0 if (is_xsec_s and cum_ret > 0.0 and tot_h >= 24.0) else 45.0
             eff_hl_h = min(half_life_h, 72.0) if (is_xsec_s and tot_h >= 24.0) else half_life_h
             ann_realized = max(-25.0, min(ann_cap_hi, cum_ret * (HOURS_PER_YEAR / tot_h) * 100.0))
@@ -372,7 +432,7 @@ def _select_payback_return_series(s_info: dict[str, Any]) -> tuple[list[float], 
             and full_h >= ep_h + 12.0
             and st_cap > 0.0
             and cur_eq >= st_cap * 1.001
-            and sum(rets) >= -_epoch_loss_tolerance(full_rets, full_dts, n_epoch=len(rets), epoch_hours=ep_h)
+            and _compound_return(rets) >= -_epoch_loss_tolerance(full_rets, full_dts, n_epoch=len(rets), epoch_hours=ep_h)
         ):
             return full_rets, full_dts
     return rets, dts

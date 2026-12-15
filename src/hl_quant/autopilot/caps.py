@@ -16,7 +16,12 @@ from hl_quant.portfolio.projection import (
 )
 from hl_quant.common.num import as_float, as_int
 from hl_quant.autopilot.config import AutopilotConfig, _XSEC_ALPHA_SLEEVES
-from hl_quant.autopilot.expected_returns import estimate_sleeve_obs_days_and_vol_pct
+from hl_quant.autopilot.expected_returns import (
+    estimate_sleeve_expected_apr_pct,
+    estimate_sleeve_obs_days_and_vol_pct,
+    realized_track_apr_pct,
+)
+from hl_quant.domain.strategy_registry import carry_stress_ids
 from hl_quant.autopilot.sleeve_quality import (
     _compute_shrunk_sleeve_quality_scores,
     _evaluate_sleeve_cusum_for_autopilot,
@@ -189,6 +194,30 @@ def _evaluate_promoted_pool_for_autopilot(
         policy=_promoted_pool_graduation_policy(cfg),
         tick_metrics=t_metrics,
     )
+
+
+_CARRY_SLEEVES: frozenset[str] = frozenset(carry_stress_ids())
+
+
+def _below_reserve_carry_cap(name: str, sleeves: dict[str, dict[str, Any]], *, cfg: AutopilotConfig) -> float | None:
+    """Incubation cap for a carry sleeve that both expects and has earned less than Tier-0, else ``None``.
+
+    A low-volatility carry book earning below the reserve still drew a large inverse-volatility weight
+    (HIP-3: 5.1% NAV target on a 4.0% track, Cross-DEX: 4.7% on 2.2%, Tier-0 7.3%). Once the compounded
+    live track covers ``below_reserve_min_track_days`` and the forward estimate agrees, the sleeve keeps
+    only ``below_reserve_weight_cap``; the cap lifts by itself when either turns above the reserve.
+    """
+    if name not in _CARRY_SLEEVES or cfg.below_reserve_min_track_days <= 0.0:
+        return None
+    tier0_apr = as_float((sleeves.get("tier0_lending_reserve") or {}).get("apr_pct"), 0.0)
+    if tier0_apr <= 0.0:
+        return None
+    track = realized_track_apr_pct(sleeves.get(name) or {})
+    if track is None or track[1] < float(cfg.below_reserve_min_track_days) or track[0] >= tier0_apr:
+        return None
+    if estimate_sleeve_expected_apr_pct(name, sleeves, cfg=cfg, tier0_apr_pct=tier0_apr) >= tier0_apr:
+        return None
+    return max(0.0, float(cfg.below_reserve_weight_cap))
 
 
 def _compute_sleeve_hard_cap(
@@ -390,6 +419,9 @@ def _compute_sleeve_hard_cap(
         xs_obs_days, _ = estimate_sleeve_obs_days_and_vol_pct(name, sleeves)
         if xs_obs_days < float(cfg.xs_young_sleeve_min_days):
             base_cap = min(base_cap, max(0.0, float(cfg.xs_young_sleeve_weight_cap)))
+    below_reserve_cap = _below_reserve_carry_cap(name, sleeves, cfg=cfg)
+    if below_reserve_cap is not None:
+        base_cap = min(base_cap, below_reserve_cap)
     if name == "stat_arb_paper" and cfg.min_stat_arb_weight > 0.0:
         eff_sa_floor = (
             max(cfg.min_stat_arb_weight, cfg.stat_arb_post_gate_target_weight)

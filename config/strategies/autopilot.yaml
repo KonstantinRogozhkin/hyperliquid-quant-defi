@@ -77,6 +77,14 @@ value_flags:
   xs-young-sleeve-weight-cap:
     env: "HL_AP_XS_YOUNG_SLEEVE_WEIGHT_CAP"
     default: "0.10"
+  # Carry sleeves whose compounded live track over >= 10 days AND forward estimate both trail
+  # Tier-0 keep at most 1% NAV (lifts automatically once either recovers above the reserve).
+  below-reserve-min-track-days:
+    env: "HL_AP_BELOW_RESERVE_MIN_TRACK_DAYS"
+    default: "10.0"
+  below-reserve-weight-cap:
+    env: "HL_AP_BELOW_RESERVE_WEIGHT_CAP"
+    default: "0.01"
   max-tier0-reserve-weight:
     env: "HL_AP_MAX_TIER0_WEIGHT"
     default: "0.15"
@@ -363,6 +371,12 @@ bool_flags:
     default: true
     true_flag: "--enable-robust-xs-expected-apr"
     false_flag: "--no-robust-xs-expected-apr"
+  # A derisk-only rebalance also unwinds over-target sleeves expected below Tier-0 into the reserve.
+  derisk_below_reserve_donors:
+    env: "HL_AP_DERISK_BELOW_RESERVE_DONORS"
+    default: true
+    true_flag: "--derisk-below-reserve-donors"
+    false_flag: "--no-derisk-below-reserve-donors"
 
 boros_sandbox:
   # Intermediate 3%-5% sandbox cap while closed_trades < boros-min-closed-trades (15)

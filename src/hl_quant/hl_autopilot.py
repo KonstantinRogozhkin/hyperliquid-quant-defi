@@ -182,6 +182,8 @@ from hl_quant.autopilot.sleeve_metrics import (
     compute_liquidity_ladder as compute_liquidity_ladder,
 )
 from hl_quant.autopilot.caps import (
+    _CARRY_SLEEVES as _CARRY_SLEEVES,
+    _below_reserve_carry_cap as _below_reserve_carry_cap,
     _compute_sleeve_hard_cap as _compute_sleeve_hard_cap,
     _enforce_post_ewma_hard_caps as _enforce_post_ewma_hard_caps,
     _evaluate_promoted_pool_for_autopilot as _evaluate_promoted_pool_for_autopilot,
@@ -212,8 +214,10 @@ from hl_quant.autopilot.expected_returns import (
     _XS_ROBUST_APR_FLOOR_PCT as _XS_ROBUST_APR_FLOOR_PCT,
     _XS_ROBUST_TRIM_BEST_FRAC as _XS_ROBUST_TRIM_BEST_FRAC,
     _XS_ROBUST_WINSOR_K as _XS_ROBUST_WINSOR_K,
+    _add_track_calibration as _add_track_calibration,
     _blend_quote_with_realized_apr as _blend_quote_with_realized_apr,
     _bucket_returns_by_day as _bucket_returns_by_day,
+    _compound_return as _compound_return,
     _epoch_loss_tolerance as _epoch_loss_tolerance,
     _quote_realized_parts as _quote_realized_parts,
     _select_payback_return_series as _select_payback_return_series,
@@ -222,6 +226,7 @@ from hl_quant.autopilot.expected_returns import (
     estimate_sleeve_expected_apr_pct as estimate_sleeve_expected_apr_pct,
     estimate_sleeve_obs_days_and_vol_pct as estimate_sleeve_obs_days_and_vol_pct,
     explain_sleeve_expected_apr_pct as explain_sleeve_expected_apr_pct,
+    realized_track_apr_pct as realized_track_apr_pct,
     robust_xs_expected_apr_pct as robust_xs_expected_apr_pct,
 )
 from hl_quant.autopilot.weight_priors import (
@@ -375,6 +380,7 @@ from hl_quant.autopilot.rebalance_costs import (
 from hl_quant.autopilot.rebalance_decision import (
     RebalanceDecision as RebalanceDecision,
     RebalanceProposal as RebalanceProposal,
+    _below_reserve_donors as _below_reserve_donors,
     _decide_rebalance as _decide_rebalance,
 )
 from hl_quant.autopilot.rebalance_plan import (
