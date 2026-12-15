@@ -13,6 +13,7 @@ from typing import Any
 import numpy as np
 
 from hl_quant.autopilot.config import AutopilotConfig
+from hl_quant.autopilot.evidence_allocation import EvidencePolicy
 from hl_quant.autopilot.risk_budget import DAY_MS, PaperRiskPolicy
 from hl_quant.autopilot.tick import run_autopilot_tick
 from hl_quant.autopilot.trial_inputs import child_revisions, digest, economic_revision, freeze_inputs
@@ -28,7 +29,14 @@ PROFILES = {
     "A": None,
     "B": PaperRiskPolicy(),
     "C": PaperRiskPolicy(xs_cap=0.10, cta_cap=0.025, coin_cap=0.0075),
+    # B's risk limits, model targets replaced by live evidence of excess over Tier-0.
+    "D": EvidencePolicy(),
+    # B with a 1.5% NAV coin limit (the binding constraint on the XS baskets in production).
+    "E": PaperRiskPolicy(coin_cap=0.015),
 }
+# Pre-registered comparisons (candidate, baseline): risk limits against the unconstrained model,
+# then the allocation rule (D) and the coin limit (E) against production profile B.
+COMPARISONS = (("B", "A"), ("C", "A"), ("D", "B"), ("E", "B"))
 BENCHMARK = "tier0_compounded_365"
 # Environment revisions kept in the summary; older ones only count.
 MAX_LOGGED_REVISIONS = 200
@@ -127,7 +135,7 @@ def _observe_profile(
 
 
 def paired_comparison(profiles: dict[str, Any]) -> dict[str, Any]:
-    """Simultaneous 95% family coverage for two pre-registered comparisons with A."""
+    """Simultaneous 95% family coverage (Bonferroni) for the pre-registered ``COMPARISONS``."""
     base = profiles["A"]
     dates = base["daily_intervals"]
     n = len(dates)
@@ -145,13 +153,14 @@ def paired_comparison(profiles: dict[str, Any]) -> dict[str, Any]:
     if n < 30 or not aligned:
         return stats
     indices = _stationary_bootstrap_cluster_indices(n, n_bootstrap=4000, rng=np.random.default_rng(73))
-    for key in ("B", "C"):
+    tail = 0.025 / len(COMPARISONS)
+    for key, ref in COMPARISONS:
         candidate = profiles[key]
-        delta = np.subtract(candidate["daily_excess_usd"], base["daily_excess_usd"])
+        delta = np.subtract(candidate["daily_excess_usd"], profiles[ref]["daily_excess_usd"])
         if not np.all(np.isfinite(delta)):
             return {"aligned": False, "days": n}
-        low, high = np.quantile(delta[indices].mean(axis=1), [0.0125, 0.9875])
-        stats[f"{key}-A"] = {
+        low, high = np.quantile(delta[indices].mean(axis=1), [tail, 1.0 - tail])
+        stats[f"{key}-{ref}"] = {
             "mean_daily_delta_usd": float(delta.mean()),
             "simultaneous_ci95_usd": [float(low), float(high)],
             "evidence_sufficient": bool(

@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import Any
 
+from hl_quant.autopilot.caps import _enforce_post_ewma_hard_caps
 from hl_quant.autopilot.config import AutopilotConfig
 from hl_quant.autopilot.cta_tick import CtaValuation
 from hl_quant.autopilot.sleeve_quality import _build_autopilot_smart_regime_summary
@@ -24,6 +25,8 @@ class ModelTargets:
     cusum_decay_telemetry: dict[str, Any]
     post_ewma_floors: dict[str, float]
     target_weights: dict[str, float]
+    # Decision record of a profile that replaces the model targets (forward-trial profile D).
+    evidence_allocation: dict[str, Any] = field(default_factory=dict)
 
 
 def _model_targets(
@@ -108,6 +111,28 @@ def _model_targets(
         now_ms=ctx.ts_ms,
         protected_floors_out=post_ewma_floors,
     )
+    evidence_allocation: dict[str, Any] = {}
+    allocate = getattr(ctx.risk_policy, "allocate", None)
+    if allocate is not None:
+        tier0_apr = as_float(
+            (ctx.sleeves.get("tier0_lending_reserve") or {}).get("apr_pct"), cfg.default_tier0_lending_apr_pct
+        )
+        target_weights, evidence_allocation = allocate(
+            ctx.sleeves, target_weights, tier0_apr_pct=tier0_apr, min_tier0_weight=eff_cfg.min_tier0_reserve_weight
+        )
+        # The base model's protected floors belong to its own rule, not to this profile's; its hard
+        # sleeve caps are shared risk limits and bind before the first booking too.
+        post_ewma_floors = {}
+        target_weights = _enforce_post_ewma_hard_caps(
+            target_weights,
+            ctx.sleeves,
+            cfg=eff_cfg,
+            internal_hlp_share=max(
+                0.0, min(1.0, as_float((ctx.sleeves.get("spot_perp_paper") or {}).get("internal_hlp_share"), 0.0))
+            ),
+            floors={},
+            cusum_budget_scales=cusum_decay_telemetry.get("budget_scales") or None,
+        )
     return ModelTargets(
         eff_cfg=eff_cfg,
         smart_autopilot_regime_summary=smart_autopilot_regime_summary,
@@ -115,4 +140,5 @@ def _model_targets(
         cusum_decay_telemetry=cusum_decay_telemetry,
         post_ewma_floors=post_ewma_floors,
         target_weights=target_weights,
+        evidence_allocation=evidence_allocation,
     )

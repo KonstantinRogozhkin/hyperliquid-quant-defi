@@ -135,7 +135,9 @@ def test_trial_separates_ledgers_and_never_overwrites_main(tmp_path):
     record_trial(tmp_path, out, AutopilotConfig(), market, T0)
     summary = read_json_safe(out / "forward_trial/summary.json")
     assert not summary["complete"]
-    assert set(summary["profiles"]) == {"A", "B", "C"}
+    from hl_quant.autopilot.trial import PROFILES
+
+    assert set(summary["profiles"]) == set(PROFILES) == {"A", "B", "C", "D", "E"}
     assert not (out / "state.json").exists()
     trial_dir = out / "forward_trial"
     assert read_json_safe(out / "netting_snapshot.json") == main
@@ -610,9 +612,9 @@ def test_forward_freezes_children_and_logs_shared_revisions_without_restarting(t
     monkeypatch.setattr(trial, "run_autopilot_tick", inspect_snapshot)
     record_trial(tmp_path, out, AutopilotConfig(), market, T0)
     old = read_json_safe(folder / "summary.json")
-    assert seen == [original] * 3
+    assert seen == [original] * len(trial.PROFILES)
     record_trial(tmp_path, out, AutopilotConfig(), market, T0)
-    assert len(seen) == 3
+    assert len(seen) == len(trial.PROFILES)
     # A new stat-arb version changes the shared environment of every profile: same cohort, logged.
     record_trial(tmp_path, out, AutopilotConfig(), market, T0 + 3600000)
     new = read_json_safe(folder / "summary.json")
@@ -676,12 +678,17 @@ def test_paired_block_bootstrap_requires_synchronous_days_and_positive_delta():
         key: dict(last_ms=31 * DAY_MS, daily_intervals=[[i * DAY_MS, (i+1) * DAY_MS] for i in range(30)],
                   coverage=True, daily_excess_usd=[i+delta for i in range(30)],
                   statistics={"evidence_sufficient": True})
-        for key, delta in {"A": 0, "B": 1, "C": -1}.items()
+        for key, delta in {"A": 0, "B": 1, "C": -1, "D": 3, "E": 1}.items()
     }
     stats = paired_comparison(profiles)
     assert stats["B-A"]["simultaneous_ci95_usd"] == [1, 1]
     assert stats["B-A"]["evidence_sufficient"]
     assert not stats["C-A"]["evidence_sufficient"]
+    # The allocation rule and the coin limit are judged against production profile B.
+    assert stats["D-B"]["simultaneous_ci95_usd"] == [2, 2]
+    assert stats["D-B"]["evidence_sufficient"]
+    assert stats["E-B"]["mean_daily_delta_usd"] == 0
+    assert not stats["E-B"]["evidence_sufficient"]
     profiles["C"]["daily_intervals"][10][1] += 1
     assert not paired_comparison(profiles)["aligned"]
     for row in profiles.values():
