@@ -410,6 +410,7 @@ from hl_quant.autopilot.tick_inputs import (
     _READINESS_SLEEVES as _READINESS_SLEEVES,
     _TRADING_SLEEVES as _TRADING_SLEEVES,
     _backfill_tick_history as _backfill_tick_history,
+    _cta_universe_coins as _cta_universe_coins,
     _load_tick_market as _load_tick_market,
     _read_tick_sleeves as _read_tick_sleeves,
     _resolve_tick_dvol as _resolve_tick_dvol,

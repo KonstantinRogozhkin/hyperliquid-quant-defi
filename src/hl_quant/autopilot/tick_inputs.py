@@ -297,6 +297,46 @@ class TickMarket:
     xs_marks: dict[str, Any] | None
 
 
+def _cta_universe_coins(data_root: Path, cfg: AutopilotConfig) -> list[str]:
+    """The CTA symbols the tick collects daily closes for: the universe plus resolved HIP-3 equities."""
+    cta_coins: list[str] = list(cfg.cta_universe or CTA_UNIVERSE)
+    if cfg.enable_cta_hip3_equities and cfg.cta_hip3_equity_symbols:
+        h3_snap = (
+            read_json_safe(data_root / "hl_hip3_arb" / "snapshot.json")
+            or read_json_safe(data_root / "hl_hip3" / "snapshot.json")
+            or {}
+        )
+        h3_opps = (
+            (h3_snap.get("cross_builder_opps") or h3_snap.get("opportunities"))
+            if isinstance(h3_snap, dict)
+            else None
+        )
+        want_eq = {s.upper() for s in cfg.cta_hip3_equity_symbols}
+        found_eq: set[str] = set()
+        if isinstance(h3_opps, list):
+            for o in h3_opps:
+                if not isinstance(o, dict):
+                    continue
+                bs = str(o.get("base_symbol") or "").upper()
+                ss = str(o.get("short_symbol") or "")
+                if bs in want_eq and ss and ss not in cta_coins:
+                    cta_coins.append(ss)
+                    found_eq.add(bs)
+        missing_eq = want_eq - found_eq
+        if missing_eq and isinstance(h3_snap, dict):
+            top_tradfi = h3_snap.get("top_tradfi_markets")
+            if isinstance(top_tradfi, list):
+                for m in top_tradfi:
+                    if not isinstance(m, dict):
+                        continue
+                    bs = str(m.get("base_symbol") or "").upper()
+                    fs = str(m.get("full_symbol") or "")
+                    if bs in missing_eq and fs and fs not in cta_coins:
+                        cta_coins.append(fs)
+                        missing_eq.discard(bs)
+    return cta_coins
+
+
 def _load_tick_market(
     client: httpx.Client | None,
     *,
@@ -326,41 +366,7 @@ def _load_tick_market(
             assert http_client is not None
             # Fetch >=370 completed UTC days so `hl_benchmarks/daily_closes.json` covers full YTD & 1Y,
             # while CTA TSMOM slices the trailing 60 completed daily closes below.
-            cta_coins: list[str] = list(cfg.cta_universe or CTA_UNIVERSE)
-            if cfg.enable_cta_hip3_equities and cfg.cta_hip3_equity_symbols:
-                h3_snap = (
-                    read_json_safe(data_root / "hl_hip3_arb" / "snapshot.json")
-                    or read_json_safe(data_root / "hl_hip3" / "snapshot.json")
-                    or {}
-                )
-                h3_opps = (
-                    (h3_snap.get("cross_builder_opps") or h3_snap.get("opportunities"))
-                    if isinstance(h3_snap, dict)
-                    else None
-                )
-                want_eq = {s.upper() for s in cfg.cta_hip3_equity_symbols}
-                found_eq: set[str] = set()
-                if isinstance(h3_opps, list):
-                    for o in h3_opps:
-                        if not isinstance(o, dict):
-                            continue
-                        bs = str(o.get("base_symbol") or "").upper()
-                        ss = str(o.get("short_symbol") or "")
-                        if bs in want_eq and ss and ss not in cta_coins:
-                            cta_coins.append(ss)
-                            found_eq.add(bs)
-                missing_eq = want_eq - found_eq
-                if missing_eq and isinstance(h3_snap, dict):
-                    top_tradfi = h3_snap.get("top_tradfi_markets")
-                    if isinstance(top_tradfi, list):
-                        for m in top_tradfi:
-                            if not isinstance(m, dict):
-                                continue
-                            bs = str(m.get("base_symbol") or "").upper()
-                            fs = str(m.get("full_symbol") or "")
-                            if bs in missing_eq and fs and fs not in cta_coins:
-                                cta_coins.append(fs)
-                                missing_eq.discard(bs)
+            cta_coins = _cta_universe_coins(data_root, cfg)
             dated_bars = fetch_hypercore_daily_closes_with_dates(
                 http_client, tuple(cta_coins), lookback_days=370, now_ms=ts_ms, info_url=info_url
             )

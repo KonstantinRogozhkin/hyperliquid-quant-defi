@@ -39,12 +39,11 @@ from typing import Any
 
 import numpy as np
 
-from hl_quant.alpha.cta.crisis_cta import CTA_UNIVERSE
 from hl_quant.autopilot.config import _XSEC_ALPHA_SLEEVES, AutopilotConfig
 from hl_quant.autopilot.reserve_guard import QUOTE_FILE
 from hl_quant.autopilot.risk_budget import XS, PaperRiskPolicy
 from hl_quant.autopilot.tick import run_autopilot_tick
-from hl_quant.autopilot.tick_inputs import _read_tick_sleeves
+from hl_quant.autopilot.tick_inputs import _cta_universe_coins, _read_tick_sleeves
 from hl_quant.autopilot.trial_inputs import _inventory, freeze_inputs
 from hl_quant.common.io import dict_or_empty, read_json_safe, write_json_atomic
 from hl_quant.common.state_io import exclusive_directory
@@ -274,9 +273,9 @@ def config_sleeves(frozen: Path, state_dir: Path, cfg: AutopilotConfig) -> dict[
     return sleeves
 
 
-def cta_coins(cfg: AutopilotConfig) -> tuple[str, ...]:
-    """The CTA universe the live tick collects daily closes for."""
-    return tuple(cfg.cta_universe or CTA_UNIVERSE)
+def cta_coins(frozen: Path, cfg: AutopilotConfig) -> tuple[str, ...]:
+    """The CTA symbols the live tick collects daily closes for (universe plus resolved HIP-3 equities)."""
+    return tuple(_cta_universe_coins(frozen, cfg))
 
 
 def prepare_base(
@@ -301,7 +300,7 @@ def prepare_base(
     start_ms = as_int(state.get("last_tick_ms"), 0)
     if start_ms <= 0:
         raise ValueError("Autopilot state has no last_tick_ms: run at least one live tick first")
-    history, dates = _price_history(frozen, coins if coins is not None else cta_coins(cfg))
+    history, dates = _price_history(frozen, coins if coins is not None else cta_coins(frozen, cfg))
     sleeves = config_sleeves(frozen, state_dir, cfg)
     cta = dict_or_empty(state.get("cta_state"))
     marks = {str(c): as_float(v) for c, v in dict_or_empty(cta.get("last_closes")).items() if as_float(v) > 0}
@@ -352,6 +351,25 @@ def _track(info: dict[str, Any]) -> tuple[list[float], list[float] | None]:
     return [], None
 
 
+def sleeve_tracks(base: SimBase, step_h: float) -> tuple[dict[str, list[float]], list[str]]:
+    """Bootstrappable step-bucket tracks, and the funded sleeves with too little history (< 3 buckets).
+
+    Those sleeves are not frozen: they earn their simulated quote (``apr_pct``) plus any stress shift.
+    """
+    tracks: dict[str, list[float]] = {}
+    short: list[str] = []
+    for name in sorted(base.sleeves):
+        info = base.sleeves[name]
+        if name in NON_TRACK_SLEEVES or not isinstance(info, dict) or as_float(info.get("equity_usd")) <= 0:
+            continue
+        buckets = step_buckets(*_track(info), step_h)
+        if len(buckets) >= 3:
+            tracks[name] = buckets
+        else:
+            short.append(name)
+    return tracks, short
+
+
 def stationary_bootstrap(n_obs: int, length: int, mean_block: float, rng: np.random.Generator) -> np.ndarray:
     """Politis-Romano stationary bootstrap indices into ``range(n_obs)``."""
     p_new = 1.0 / max(1.0, mean_block)
@@ -398,12 +416,7 @@ def build_world(
     days = [(k + 1) * step_d for k in range(steps)]
 
     # Sleeve returns: joint stationary bootstrap of end-aligned step buckets.
-    tracks = {
-        name: step_buckets(*_track(info), step_h)
-        for name, info in base.sleeves.items()
-        if name not in NON_TRACK_SLEEVES and isinstance(info, dict) and as_float(info.get("equity_usd")) > 0
-    }
-    tracks = {k: v for k, v in tracks.items() if len(v) >= 3}
+    tracks, quote_driven = sleeve_tracks(base, step_h)
     width = max((len(v) for v in tracks.values()), default=0)
     sleeve_returns: dict[str, np.ndarray] = {}
     if width:
@@ -438,6 +451,16 @@ def build_world(
             mult = _group_value(stress.quote_mult, name, 1.0) if stress is not None and stress.active(days[k]) else 1.0
             path[k] = q0 * mult + z
         quotes[name] = path
+    # Sleeves too young to bootstrap earn their simulated quote, with the stress shift on top.
+    for name in quote_driven:
+        path = quotes.get(name)
+        out = np.empty(steps)
+        for k in range(steps):
+            r = (float(path[k]) if path is not None else 0.0) / 100.0 * step_h / HOURS_PER_YEAR
+            if stress is not None and stress.active(days[k]):
+                r += _group_value(stress.return_shift_apr_pp, name, 0.0) / 100.0 * step_h / HOURS_PER_YEAR
+            out[k] = max(-0.95, r)
+        sleeve_returns[name] = out
     t0 = as_float((base.sleeves.get("tier0_lending_reserve") or {}).get("apr_pct"), 0.0)
     z, tier0 = 0.0, np.empty(steps)
     for k in range(steps):
@@ -726,6 +749,7 @@ def run_path(
 ) -> dict[str, Any]:
     """One simulated future for ``cfg``; ``sleeves`` are its own starting records (default: the base's)."""
     world = build_world(base, settings, stress, seed)
+    universe = cta_coins(base.data_root, cfg)
     step_h = settings.step_hours
     step_ms = int(round(step_h * HOUR_MS))
     with tempfile.TemporaryDirectory(dir=work) as tmp:
@@ -746,7 +770,7 @@ def run_path(
             _advance_sleeves(sleeves, world, k, step_h, peaks)
             daily.update(sleeves, now_ms)
             _freshen_reserve_quotes(base.data_root, root, base.quote_anchor_ms or base.start_ms, now_ms)
-            market = _market(base, world, k, step_h, cta_coins(cfg))
+            market = _market(base, world, k, step_h, universe)
             _sync_xs_children(base.data_root, root, sleeves, market["mids"], now_ms)
             res = run_autopilot_tick(
                 data_root=root,
@@ -885,9 +909,12 @@ def run_scenarios(
     configs = {"baseline": cfg, **({"candidate": candidate} if candidate is not None else {})}
     with tempfile.TemporaryDirectory(prefix="hl_ap_scenarios_") as tmp:
         work = Path(tmp)
+        base = prepare_base(data_root, work / "base", cfg)
         # One set of futures for every config: prices for the union of their CTA universes.
-        coins = tuple(sorted({c for conf in configs.values() for c in cta_coins(conf)}))
-        base = prepare_base(data_root, work / "base", cfg, coins=coins)
+        coins = tuple(sorted({c for conf in configs.values() for c in cta_coins(base.data_root, conf)}))
+        if set(coins) != set(base.price_history):
+            history, dates = _price_history(base.data_root, coins)
+            base = replace(base, price_history=history, price_dates=dates)
         before = _inventory(base.data_root)
         # Config-dependent sleeve metadata (readiness caps, default reserve rates) per config.
         starts = {
@@ -948,6 +975,7 @@ def run_scenarios(
         "settings": {f.name: getattr(settings, f.name) for f in fields(SimSettings)},
         "risk_policy": "custom" if policy is not None else None,
         "candidate_changes": {k: list(v) if isinstance(v, tuple) else v for k, v in changed.items()},
+        "quote_driven_sleeves": sleeve_tracks(base, settings.step_hours)[1],
         "scenarios": scenarios,
     }
     write_json_atomic(out_dir / "summary.json", summary)
@@ -971,6 +999,12 @@ def format_report(summary: dict[str, Any]) -> str:
         "берутся из их собственной короткой истории, хвосты — из стресс-сценариев.",
         "",
     ]
+    if summary.get("quote_driven_sleeves"):
+        lines += [
+            "Мало истории для бутстрэпа (доходность = котировка APR + стресс): "
+            + ", ".join(f"`{n}`" for n in summary["quote_driven_sleeves"]),
+            "",
+        ]
     if summary.get("candidate_changes"):
         lines += ["Кандидат меняет: " + ", ".join(f"`{k}={v}`" for k, v in summary["candidate_changes"].items()), ""]
     for name, entry in summary["scenarios"].items():

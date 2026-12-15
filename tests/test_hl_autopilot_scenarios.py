@@ -478,25 +478,63 @@ def test_each_config_gets_signal_closes_for_its_own_cta_universe(tmp_path: Path,
     cfg = _build_paper_root(root)
     btc_only = replace(cfg, cta_universe=("BTC",))
     # Futures are simulated for the union of both universes, so the candidate's ETH has prices.
-    real_prepare = sc.prepare_base
-    seen: list[tuple[str, ...] | None] = []
+    real_run = sc.run_path
+    seen: set[tuple[str, ...]] = set()
 
-    def recording_prepare(*args: Any, **kwargs: Any) -> sc.SimBase:
-        seen.append(kwargs.get("coins"))
-        return real_prepare(*args, **kwargs)
+    def recording_run(base: sc.SimBase, *args: Any) -> dict[str, Any]:
+        seen.add(tuple(sorted(base.price_history)))
+        return real_run(base, *args)
 
-    monkeypatch.setattr(sc, "prepare_base", recording_prepare)
+    monkeypatch.setattr(sc, "run_path", recording_run)
     settings = replace(SMALL, paths=1, stress_paths=0)
     sc.run_scenarios(root, tmp_path / "out", cfg=btc_only, candidate=cfg, settings=settings)
-    assert seen == [("BTC", "ETH")]
+    assert seen == {("BTC", "ETH")}
     # Each config's CTA signal inputs are limited to its own universe; marks cover every symbol.
-    base = real_prepare(root, tmp_path / "work", cfg, coins=("BTC", "ETH"))
+    base = sc.prepare_base(root, tmp_path / "work", cfg, coins=("BTC", "ETH"))
     world = sc.build_world(base, SMALL, None, seed=5)
-    only = sc._market(base, world, 0, 4.0, sc.cta_coins(btc_only))
-    both = sc._market(base, world, 0, 4.0, sc.cta_coins(cfg))
+    only = sc._market(base, world, 0, 4.0, sc.cta_coins(base.data_root, btc_only))
+    both = sc._market(base, world, 0, 4.0, sc.cta_coins(base.data_root, cfg))
     assert set(only["closes"]) == {"BTC"} and set(both["closes"]) == {"BTC", "ETH"}
     assert set(only["mids"]) == set(both["mids"]) == {"BTC", "ETH"}
-    assert sc.cta_coins(replace(cfg, cta_universe=())) == ap.CTA_UNIVERSE
+    assert sc.cta_coins(base.data_root, replace(cfg, cta_universe=())) == ap.CTA_UNIVERSE
+
+
+def test_cta_universe_includes_resolved_hip3_equities_like_the_live_tick(tmp_path: Path) -> None:
+    _write_json(
+        tmp_path / "hl_hip3_arb" / "snapshot.json",
+        {
+            "cross_builder_opps": [{"base_symbol": "NVDA", "short_symbol": "xyz:NVDA"}],
+            "top_tradfi_markets": [{"base_symbol": "MU", "full_symbol": "km:MU"}],
+        },
+    )
+    cfg = ap.AutopilotConfig(
+        cta_universe=("BTC",), enable_cta_hip3_equities=True, cta_hip3_equity_symbols=("NVDA", "MU")
+    )
+    # One resolver for the live collector and the simulator.
+    assert sc.cta_coins(tmp_path, cfg) == ("BTC", "xyz:NVDA", "km:MU")
+    assert tuple(ap._cta_universe_coins(tmp_path, cfg)) == sc.cta_coins(tmp_path, cfg)
+    assert sc.cta_coins(tmp_path, replace(cfg, enable_cta_hip3_equities=False)) == ("BTC",)
+
+
+def test_young_sleeves_earn_their_quote_and_take_the_stress(tmp_path: Path) -> None:
+    cfg = _build_paper_root(tmp_path / "paper")
+    base = sc.prepare_base(tmp_path / "paper", tmp_path / "work", cfg)
+    young = deepcopy(base.sleeves)
+    young["hip3_paper"].update(returns=[0.001, 0.002], full_returns=[0.001, 0.002], apr_pct=12.0)
+    young["hip3_paper"].pop("returns_dt_hours", None)
+    young["hip3_paper"].pop("full_returns_dt_hours", None)
+    base = replace(base, sleeves=young)
+    tracks, short = sc.sleeve_tracks(base, 4.0)
+    assert "hip3_paper" in short and "hip3_paper" not in tracks
+    settings = replace(SMALL, horizon_days=6.0)
+    calm = sc.build_world(base, settings, None, seed=5)
+    # Not frozen: it earns the simulated quote each step.
+    assert calm.sleeve_returns["hip3_paper"] == pytest.approx(calm.quotes["hip3_paper"] / 100 * 4 / 8760)
+    reversal = next(s for s in sc.DEFAULT_STRESSES if s.name == "funding_reversal")
+    hit = sc.build_world(base, settings, reversal, seed=5)
+    days = np.arange(1, settings.steps + 1) * settings.step_hours / 24.0
+    active = (days >= reversal.start_day) & (days < reversal.start_day + reversal.duration_days)
+    assert (hit.sleeve_returns["hip3_paper"][active] < calm.sleeve_returns["hip3_paper"][active]).all()
 
 
 def test_each_config_starts_from_its_own_sleeve_metadata(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
