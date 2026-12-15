@@ -713,3 +713,10 @@ def test_cta_symbols_without_cached_closes_are_refused_unless_the_live_tick_lack
     _write_json(state_path, state)
     with pytest.raises(ValueError, match="SOL"):
         sc.run_scenarios(root, tmp_path / "c", cfg=candidate, settings=settings)
+    # A removed instrument still needs a mark until its position is closed.
+    with pytest.raises(ValueError, match="SOL"):
+        sc.run_scenarios(root, tmp_path / "d", cfg=cfg, settings=settings)
+    state["cta_state"] = {"weights": {"SOL": -0.2}}
+    _write_json(state_path, state)
+    with pytest.raises(ValueError, match="SOL"):
+        sc.run_scenarios(root, tmp_path / "e", cfg=cfg, settings=settings)

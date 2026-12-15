@@ -236,7 +236,17 @@ def _price_history(frozen: Path, coins: tuple[str, ...]) -> tuple[dict[str, list
     return history, dates
 
 
-def _check_price_coverage(base: SimBase, baseline_coins: tuple[str, ...], coins: tuple[str, ...]) -> list[str]:
+def _held_cta_symbols(base: SimBase) -> set[str]:
+    """Match the tick's quantity-first valuation, including legacy weight-only positions."""
+    state = read_json_safe(base.state_dir / "state.json") or {}
+    cta = dict_or_empty(state.get("cta_state"))
+    holdings = {**dict_or_empty(cta.get("weights")), **dict_or_empty(cta.get("positions_qty"))}
+    return {str(c) for c, amount in holdings.items() if abs(as_float(amount)) > 0}
+
+
+def _check_price_coverage(
+    base: SimBase, baseline_coins: tuple[str, ...], coins: tuple[str, ...], held: set[str]
+) -> list[str]:
     """Refuse a run whose futures would silently drop a CTA symbol; return the tolerated gaps.
 
     A symbol without cached daily closes gets neither signals nor simulated prices. That is refused
@@ -247,9 +257,6 @@ def _check_price_coverage(base: SimBase, baseline_coins: tuple[str, ...], coins:
     missing = sorted(set(coins) - set(base.price_history))
     if not missing:
         return []
-    state = read_json_safe(base.state_dir / "state.json") or {}
-    qty = dict_or_empty(dict_or_empty(state.get("cta_state")).get("positions_qty"))
-    held = {str(c) for c, q in qty.items() if abs(as_float(q)) > 0}
     blocking = [c for c in missing if c not in baseline_coins or c in held]
     if blocking:
         raise ValueError(
@@ -1032,11 +1039,12 @@ def run_scenarios(
         work = Path(tmp)
         base = prepare_base(data_root, work / "base", cfg, capture_ms=settings.capture_ms)
         # One set of futures for every config: prices for the union of their CTA universes.
-        coins = tuple(sorted({c for conf in configs.values() for c in cta_coins(base.data_root, conf)}))
+        held = _held_cta_symbols(base)
+        coins = tuple(sorted(held | {c for conf in configs.values() for c in cta_coins(base.data_root, conf)}))
         if set(coins) != set(base.price_history):
             history, dates = _price_history(base.data_root, coins)
             base = replace(base, price_history=history, price_dates=dates)
-        missing_prices = _check_price_coverage(base, cta_coins(base.data_root, cfg), coins)
+        missing_prices = _check_price_coverage(base, cta_coins(base.data_root, cfg), coins, held)
         before = _inventory(base.data_root)
         # Config-dependent sleeve metadata (readiness caps, default reserve rates) per config.
         starts = {
