@@ -3711,7 +3711,8 @@ def build_desk_analytics_payload(
     )
 
     deploy_epoch = resolve_deploy_epoch(data_root, build_sha=build_sha, built_at=built_at, epoch_id=epoch_id)
-    norm_window, window_cutoff_ms = resolve_window_cutoff_ms(window, deploy_epoch=deploy_epoch)
+    observed_ms = int(datetime.now(tz=timezone.utc).timestamp() * 1000)
+    norm_window, window_cutoff_ms = resolve_window_cutoff_ms(window, now_ms=observed_ms, deploy_epoch=deploy_epoch)
     deploy_cutoff_ms = int(_f(deploy_epoch.get("cutoff_ms")))
     tier0_apr = resolve_tier0_benchmark_apr(data_root)
     eff_exp_ids = _effective_experimental_analytics_ids(data_root)
@@ -3903,6 +3904,7 @@ def build_desk_analytics_payload(
     ols_strat_inputs: dict[str, tuple[str, pd.Series]] = {}
     parquet_cache: dict[Path, pd.DataFrame] = {}
 
+    fund = None
     today_utc = datetime.now(tz=timezone.utc).date().isoformat()
     for spec in strategy_specs:
         st_spec = _read_json(spec["state"]) or {}
@@ -3920,6 +3922,8 @@ def build_desk_analytics_payload(
         )
         if history is None:
             continue
+        if spec["id"] == "autopilot":
+            fund = history.fund
         dates, gross_s, net_s = history.dates, history.gross, history.net
         intra_dates, intra_g, intra_n = history.tick_dates, history.tick_gross, history.tick_net
         row = compute_series_performance(
@@ -4289,6 +4293,18 @@ def build_desk_analytics_payload(
             )
             # Compute historical compounding Tier-0 lending benchmark over Autopilot's observed tick span
             ap_ticks_df = _read_parquet_cached(data_root / "hl_autopilot" / "ticks.parquet", parquet_cache)
+            # Match the P&L board's inclusive, request-relative windows even between fund ticks.
+            for period in ("24h", "7d"):
+                _, cutoff = resolve_window_cutoff_ms(period, now_ms=observed_ms)
+                bounds = fund.bounds(cutoff, require_full=True) if fund else None
+                net_pct = (bounds[1] / bounds[0] - 1.0) * 100 if bounds and bounds[0] > 0 else None
+                row["metrics_by_window"][period]["return_pct"] = round(net_pct, 4) if net_pct is not None else None
+                if period == "7d":
+                    gross = fund.bounds(cutoff, gross=True, require_full=True) if fund else None
+                    row["net_returns"][period] = round(net_pct, 2) if net_pct is not None else None
+                    row["gross_returns"][period] = (
+                        round((gross[1] / gross[0] - 1.0) * 100, 2) if gross and gross[0] > 0 else None
+                    )
             ap_st_t0 = _read_json(data_root / "hl_autopilot" / "state.json") or {}
             ap_start_cap = max(_f(ap_st_t0.get("starting_capital_usd"), 250_000.0), 1.0)
             ap_net_eq = _f(ap_st_t0.get("net_equity_usd"), _f(row.get("equity_usd"), ap_start_cap))
