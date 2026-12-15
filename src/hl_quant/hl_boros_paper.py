@@ -191,6 +191,32 @@ def _effective_market_margin_ratio(mkt_or_pos: dict[str, Any] | None, cfg: Boros
     return base
 
 
+def _recycled_margin_ratio(
+    pos: dict[str, Any], fresh_market: dict[str, Any] | None, cfg: BorosPaperConfig,
+) -> float:
+    """Release collateral once per maturity change, subject to the entry buffer."""
+    floor = max(0.10, min(1.0, float(cfg.ttm_margin_floor_ratio)))
+    if cfg.use_market_margin_ratio:
+        # Scanner IM already uses remaining maturity. Only fresh margin data can release cash.
+        quoted = opt_finite_float((fresh_market or {}).get("safe_margin_ratio"))
+        if quoted is not None and quoted > 0.0:
+            required = _effective_market_margin_ratio(fresh_market, cfg)
+            pos["safe_margin_ratio"] = required
+        else:
+            posted = max(as_float(pos.get("collateral_posted_usd")), as_float(pos.get("margin_locked_usd")))
+            required = max(posted / pos["notional_usd"], _effective_market_margin_ratio(pos, cfg))
+        entry_ratio = as_float(pos.get("est_margin_ratio"), required)
+        return max(required, floor * entry_ratio)
+
+    # Fixed-margin simulations use a linear approximation relative to entry.
+    days = as_float(pos.get("days_to_maturity"))
+    entry_days = as_float(pos.get("entry_days_to_maturity"))
+    if entry_days <= 0.0:
+        entry_days = max(days + as_float(pos.get("hours_held")) / 24.0, cfg.min_days_to_maturity, 1.0)
+        pos["entry_days_to_maturity"] = round(entry_days, 3)
+    return _effective_market_margin_ratio(pos, cfg) * max(floor, min(1.0, days / entry_days))
+
+
 def _coin_margin_hedge_leg_bps(mkt_or_pos: dict[str, Any] | None, cfg: BorosPaperConfig) -> float:
     """Return one-way (4.5 bps of locked collateral) delta-hedge cost for coin-margined markets."""
     if not cfg.use_market_cost_model or not isinstance(mkt_or_pos, dict):
@@ -1197,17 +1223,9 @@ def run_boros_paper_tick(
         pos["cum_funding_usd"] = round(as_float(pos.get("cum_funding_usd")) + fund_pnl, 4)
         pos["net_pnl_usd"] = round(as_float(pos.get("cum_funding_usd")) + new_mtm - as_float(pos.get("cum_cost_usd")), 4)
 
-        # Dynamic TTM margin recycling: as remaining maturity decays toward 0, Boros maintenance
-        # margin shrinks proportionally, releasing idle collateral back into live Tier-0 sweep.
         if cfg.enable_ttm_margin_recycling and notional > 0.0:
-            base_collat = notional * _effective_market_margin_ratio(pos, cfg)
-            entry_ttm_d = as_float(pos.get("entry_days_to_maturity"), 0.0)
-            if entry_ttm_d <= 0.0:
-                entry_ttm_d = max(rem_days + as_float(pos.get("hours_held"), 0.0) / 24.0, cfg.min_days_to_maturity, 1.0)
-                pos["entry_days_to_maturity"] = round(entry_ttm_d, 3)
-            floor_ratio = max(0.10, min(1.0, float(cfg.ttm_margin_floor_ratio)))
-            ttm_scale = max(floor_ratio, min(1.0, rem_days / max(entry_ttm_d, 1e-6)))
-            recycled_collat = round(base_collat * ttm_scale, 4)
+            fresh_market = mkt if 0 < snap_obs_ms <= ts_ms and not snapshot_frozen else None
+            recycled_collat = round(notional * _recycled_margin_ratio(pos, fresh_market, cfg), 4)
             pos["collateral_posted_usd"] = recycled_collat
             pos["margin_locked_usd"] = recycled_collat
 

@@ -255,3 +255,35 @@ def test_fetch_boros_collateral_assets_skips_retry_on_404_and_retries_503(monkey
     assert calls_503 == 2
     assert sleeps == [0.2]
     assert assets[3] == ("USDT0", 1.0)
+
+
+def test_market_margin_recycling_requires_fresh_floor_before_releasing_cash(tmp_path: Path) -> None:
+    cfg = BorosPaperConfig(
+        use_market_margin_ratio=True, enable_ttm_margin_recycling=True,
+        idle_cash_lending_apr_pct=7.34, slot_notional_usd=25_000,
+    )
+    start = 1_790_000_000_000
+    market = _make_market(
+        market_id=1, symbol="HL-ETH", underlying="ETH", best_bid=28, best_ask=30, floating=10, mark=28,
+    ).to_dict()
+
+    def tick(hour: int, ratio: float | None, *, observed_hour: int | None = None) -> dict:
+        now = start + hour * 3_600_000
+        row = dict(market, days_to_maturity=30 if not hour else 10, safe_margin_ratio=ratio)
+        snap = {"observed_at_ms": now if observed_hour is None else start + observed_hour * 3_600_000, "markets": [row]}
+        return run_boros_paper_tick(state_dir=tmp_path, now_ms=now, cfg=cfg, snapshot=snap)["state"]
+
+    def check(state: dict, expected: float) -> None:
+        position = state["positions"]["1"]
+        assert position["margin_locked_usd"] == position["collateral_posted_usd"] == expected
+        assert state["collateral_used_usd"] == expected
+        available = state["equity_usd"] - expected - state["margin_buffer_usd"]
+        assert state["swept_treasury_usd"] == pytest.approx(available, abs=0.0002)
+
+    check(tick(0, 0.025), 625)
+    check(tick(1, 0.025), 625)
+    check(tick(2, 0.06), 1500)
+    check(tick(3, 0.025, observed_hour=2), 1500)
+    check(tick(4, None), 1500)
+    check(tick(5, 0.04), 1000)
+    check(tick(6, 0.012), 625)
