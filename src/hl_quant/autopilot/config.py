@@ -337,6 +337,13 @@ class AutopilotConfig:
     xs_expected_apr_half_life_days: float = 14.0  # >= 14d shrinkage toward the reserve APR
     xs_young_sleeve_min_days: float = 0.0  # > 0 (e.g. 14) caps xs sleeves younger than N days at xs_young_sleeve_weight_cap
     xs_young_sleeve_weight_cap: float = 0.10  # sandbox cap for young xs sleeves
+    # Carry sleeves (spot/perp, cross-DEX, CEXxDEX, HIP-3, Boros) whose compounded live track over >= N days
+    # AND forward estimate are both below Tier-0 keep at most below_reserve_weight_cap (0 = disabled).
+    below_reserve_min_track_days: float = 0.0
+    below_reserve_weight_cap: float = 0.01
+    # When a full rotation fails the payback hurdle, also unwind over-target alpha/carry donors whose expected
+    # APR is below Tier-0 into the reserve (moving capital to a higher-yield reserve always pays back).
+    derisk_below_reserve_donors: bool = False
     # Fail-closed 3-stage Autopilot graduation for promoted_alpha_pool_paper: Shadow (0%) -> Sandbox (48h+) -> Core (168h+)
     promoted_pool_sandbox_weight_cap: float = field(default_factory=lambda: float(_default_promoted_pool_grad_field("sandbox_weight_cap")))
     promoted_pool_core_weight_cap: float = field(default_factory=lambda: float(_default_promoted_pool_grad_field("core_weight_cap")))

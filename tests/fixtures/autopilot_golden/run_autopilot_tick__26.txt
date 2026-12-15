@@ -103,7 +103,7 @@
     },
     "bootstrap_cost_usd": 0.0,
     "build_sha": "dev",
-    "config_hash": "025efeb55523",
+    "config_hash": "d9a313196854",
     "cta_marks_ts_ms": 1796344800000,
     "cta_state": {
      "assets": {
@@ -397,7 +397,10 @@
       },
       "stat_arb_paper": {
        "expected_apr_pct": 0.0,
-       "source": "model"
+       "expected_minus_track_pp": -57.632,
+       "source": "model",
+       "track_apr_pct": 57.632,
+       "track_days": 3.17
       },
       "tier0_lending_reserve": {
        "churn_fee_drag_apr_pct": 0.0,
@@ -1001,7 +1004,7 @@
      5.0,
      false,
      "dev",
-     "025efeb55523"
+     "d9a313196854"
     ]
    ]
   },
@@ -1045,7 +1048,7 @@
    },
    "bootstrap_cost_usd": 0.0,
    "build_sha": "dev",
-   "config_hash": "025efeb55523",
+   "config_hash": "d9a313196854",
    "cta_marks_ts_ms": 1796344800000,
    "cta_state": {
     "assets": {
@@ -1339,7 +1342,10 @@
      },
      "stat_arb_paper": {
       "expected_apr_pct": 0.0,
-      "source": "model"
+      "expected_minus_track_pp": -57.632,
+      "source": "model",
+      "track_apr_pct": 57.632,
+      "track_days": 3.17
      },
      "tier0_lending_reserve": {
       "churn_fee_drag_apr_pct": 0.0,

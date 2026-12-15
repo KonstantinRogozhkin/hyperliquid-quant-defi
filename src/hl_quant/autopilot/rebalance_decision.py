@@ -9,6 +9,7 @@ import pandas as pd
 
 from hl_quant.common.io import dict_or_empty
 from hl_quant.autopilot.allocation_limits import AllocationSnapshot
+from hl_quant.autopilot.expected_returns import estimate_sleeve_expected_apr_pct
 from hl_quant.autopilot.rebalance_costs import RebalanceCosts, RotationQuote
 from hl_quant.autopilot.rebalance_plan import PlannedTransfers, RebalanceBands
 from hl_quant.autopilot.sleeve_quality import _sleeve_health_baseline_equity_usd
@@ -26,6 +27,37 @@ class RebalanceDecision:
     derisk_blocked_payback_only: bool
     should_rebalance: bool
     rebalance_skip_reason: str
+
+
+def _below_reserve_donors(
+    ctx: TickContext,
+    allocation: AllocationSnapshot,
+    actual_weights: dict[str, float],
+    planned_exec_weights: dict[str, float],
+) -> frozenset[str]:
+    """Over-target alpha/carry sleeves whose expected net APR is below the Tier-0 reserve yield.
+
+    A derisk-only rebalance moves such a donor's excess into the reserve, which earns more than the donor
+    is expected to, so it pays back even while the full rotation (into another destination) does not.
+    """
+    if not ctx.cfg.derisk_below_reserve_donors:
+        return frozenset()
+    if ctx.pause_reserve_accrual or (ctx.sleeves.get("tier0_lending_reserve") or {}).get("reserve_blocked"):
+        return frozenset()  # proceeds would sit in uninvested cash, not in a higher-yield reserve
+    tier0_apr = as_float(allocation.cta.tier0_apr_cta, 0.0)
+    if tier0_apr <= 0.0:
+        return frozenset()
+    out: set[str] = set()
+    for sk in _ALPHA_SLEEVES:
+        if sk not in ctx.sleeves:
+            continue
+        act_sk = max(0.0, as_float(actual_weights.get(sk), 0.0))
+        tgt_sk = max(0.0, as_float(planned_exec_weights.get(sk), 0.0))
+        if act_sk <= tgt_sk + 0.005:
+            continue
+        if estimate_sleeve_expected_apr_pct(sk, ctx.sleeves, cfg=ctx.cfg, tier0_apr_pct=tier0_apr) < tier0_apr:
+            out.add(sk)
+    return frozenset(out)
 
 
 def _decide_rebalance(
@@ -178,7 +210,8 @@ def _decide_rebalance(
             > max(0.0, as_float(planned_exec_weights.get(sk), 0.0)) + 0.005
             for sk in _ALPHA_SLEEVES
         )
-        if has_blocked_alpha_dest or has_fee_churn_donor:
+        below_reserve_donors = _below_reserve_donors(ctx, allocation, actual_weights, planned_exec_weights)
+        if has_blocked_alpha_dest or has_fee_churn_donor or below_reserve_donors:
             for sk in _ALPHA_SLEEVES:
                 act_sk = max(0.0, as_float(actual_weights.get(sk), 0.0))
                 tgt_sk = max(0.0, as_float(planned_exec_weights.get(sk), 0.0))
@@ -204,6 +237,7 @@ def _decide_rebalance(
                     or underwater_dr
                     or flat_idle_dr
                     or fee_churn_dr
+                    or sk in below_reserve_donors
                 )
                 if is_degraded_donor:
                     derisk_blocked_payback_donors.add(sk)

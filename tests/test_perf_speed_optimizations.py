@@ -7,13 +7,16 @@ from __future__ import annotations
 import asyncio
 import importlib.util
 import json
+import time
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 from fastapi.testclient import TestClient
 import pytest
 
 from hl_quant.api import app as api_app_mod
+from hl_quant.api import context as api_context_mod
 from hl_quant.api.app import (
     _BATCH_EXTRA_CACHE_PATHS,
     _EXTRA_CACHE_PATHS,
@@ -86,6 +89,19 @@ def test_realtime_v2_paths_separated_from_batch_cache_fingerprint() -> None:
         assert rel in _EXTRA_CACHE_PATHS
 
 
+@pytest.fixture
+def frozen_api_cache_clock(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Pin the API cache clocks so a request pair never straddles a 30/120/300s cache bucket.
+
+    The overview/doctor caches key on ``time.time() // 120`` and ``// 300`` (and ``time.monotonic() // 30``),
+    so on a slow runner two requests a second apart can land in different buckets and rebuild the
+    payload, which these call-count assertions would misread as a cache invalidation.
+    """
+    wall, mono = time.time(), time.monotonic()
+    monkeypatch.setattr(api_context_mod, "time", SimpleNamespace(time=lambda: wall, monotonic=lambda: mono))
+
+
+@pytest.mark.usefixtures("frozen_api_cache_clock")
 def test_bus_and_runner_mutations_do_not_invalidate_overview_analytics_or_doctor(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -177,6 +193,7 @@ def test_bus_and_runner_mutations_do_not_invalidate_overview_analytics_or_doctor
     assert v2_body["low_latency_runner"]["mm_quotes_refreshed"] == 15
 
 
+@pytest.mark.usefixtures("frozen_api_cache_clock")
 def test_metrics_caches_analytics_and_diagnostics_while_reflecting_bus_mutations_immediately(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
