@@ -176,3 +176,25 @@ def test_ticks_crossing_midnight_are_split_so_days_match_one_day_of_tier0():
     base = {"s": 0.02, "tier0_lending_reserve": 0.98}
     _, telemetry = evidence_target_weights({"s": sleeve}, base, policy=EvidencePolicy(), tier0_apr_pct=TIER0)
     assert telemetry["sleeves"]["s"]["decision"] == "inconclusive"
+
+
+def test_active_part_shrinks_to_keep_the_tier0_liquidity_floor():
+    base = {
+        "hyperevm_yield_stack": 0.50,
+        "hlp_savings_reserve": 0.09,
+        "crisis_cta": 0.05,
+        "tier0_lending_reserve": 0.20,
+        "a": 0.05,
+        "b": 0.05,
+        "c": 0.06,
+    }
+    sleeves = {k: _sleeve(0.01, 0.003, 14, seed=70 + i) for i, k in enumerate("abc")}
+    weights, telemetry = evidence_target_weights(
+        sleeves, base, policy=EvidencePolicy(), tier0_apr_pct=TIER0, min_tier0_weight=0.20
+    )
+    assert {v["decision"] for v in telemetry["sleeves"].values()} == {"proven"}
+    assert weights["tier0_lending_reserve"] == pytest.approx(0.20)
+    assert sum(weights[k] for k in "abc") == pytest.approx(0.16)  # 25% budget squeezed into 1 - 0.64 - 0.20
+    assert telemetry["active_scale"] == pytest.approx(0.16 / 0.25)
+    assert weights["hyperevm_yield_stack"] == pytest.approx(0.50)
+    assert sum(weights.values()) == pytest.approx(1.0)

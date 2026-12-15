@@ -13,7 +13,8 @@ profiles, so ``D - B`` in the forward trial measures the allocation rule itself:
 * a sleeve whose daily excess over Tier-0 has ``t <= max_loss_t_stat`` gets nothing;
 * sleeves with ``t >= min_t_stat`` share ``active_budget`` in proportion to ``t`` (signal to noise),
   capped per sleeve;
-* everything left goes to the Tier-0 reserve.
+* everything left goes to the Tier-0 reserve, which never drops below the shared
+  ``min_tier0_reserve_weight`` liquidity floor (the active part shrinks instead).
 """
 
 from __future__ import annotations
@@ -73,9 +74,16 @@ class EvidencePolicy(PaperRiskPolicy):
     max_incubation_total: float = 0.05
 
     def allocate(
-        self, sleeves: dict[str, dict[str, Any]], base: dict[str, float], *, tier0_apr_pct: float
+        self,
+        sleeves: dict[str, dict[str, Any]],
+        base: dict[str, float],
+        *,
+        tier0_apr_pct: float,
+        min_tier0_weight: float = 0.0,
     ) -> tuple[dict[str, float], dict[str, Any]]:
-        return evidence_target_weights(sleeves, base, policy=self, tier0_apr_pct=tier0_apr_pct)
+        return evidence_target_weights(
+            sleeves, base, policy=self, tier0_apr_pct=tier0_apr_pct, min_tier0_weight=min_tier0_weight
+        )
 
 
 def sleeve_evidence(s_info: dict[str, Any], *, tier0_apr_pct: float) -> dict[str, float]:
@@ -115,6 +123,7 @@ def evidence_target_weights(
     *,
     policy: EvidencePolicy,
     tier0_apr_pct: float,
+    min_tier0_weight: float = 0.0,
 ) -> tuple[dict[str, float], dict[str, Any]]:
     """Profile D weights (sum to 1) and a per-sleeve decision record for telemetry."""
     out = {k: max(0.0, as_float(base.get(k), 0.0)) for k in BASE_KEYS if k in base}
@@ -162,23 +171,26 @@ def evidence_target_weights(
             budget -= policy.max_sleeve_weight
             remaining.pop(k)
 
+    # The active part fits in what the passive core and the Tier-0 liquidity floor leave; it shrinks
+    # pro rata, never the core or the floor.
+    active_keys = [k for k in out if k not in BASE_KEYS and k != RESERVE]
+    active_total = sum(out[k] for k in active_keys)
+    room = max(0.0, 1.0 - max(0.0, min_tier0_weight) - sum(out[k] for k in BASE_KEYS if k in out))
+    active_scale = 1.0
+    if active_total > room + 1e-12:
+        active_scale = room / active_total if active_total > 1e-12 else 0.0
+        for k in active_keys:
+            out[k] *= active_scale
     for name in decisions:
         decisions[name]["weight"] = round(out.get(name, 0.0), 6)
     out[RESERVE] = max(0.0, 1.0 - sum(v for k, v in out.items() if k != RESERVE))
-    if sum(out.values()) > 1.0 + 1e-9:
-        # Base reserves + CTA + active > 1: shrink the active part, never the passive core.
-        active_keys = [k for k in out if k not in BASE_KEYS and k != RESERVE]
-        over = sum(out.values()) - 1.0
-        active_total = sum(out[k] for k in active_keys)
-        if active_total > 1e-12:
-            scale = max(0.0, (active_total - over) / active_total)
-            for k in active_keys:
-                out[k] *= scale
     telemetry = {
         "allocator": policy.allocator,
         "tier0_apr_pct": round(tier0_apr_pct, 4),
         "active_budget": policy.active_budget,
         "incubation_weight": round(incubation, 6),
+        "min_tier0_weight": round(max(0.0, min_tier0_weight), 6),
+        "active_scale": round(active_scale, 6),
         "sleeves": decisions,
     }
     return out, telemetry

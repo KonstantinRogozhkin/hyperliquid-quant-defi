@@ -117,7 +117,9 @@ def _model_targets(
         tier0_apr = as_float(
             (ctx.sleeves.get("tier0_lending_reserve") or {}).get("apr_pct"), cfg.default_tier0_lending_apr_pct
         )
-        target_weights, evidence_allocation = allocate(ctx.sleeves, target_weights, tier0_apr_pct=tier0_apr)
+        target_weights, evidence_allocation = allocate(
+            ctx.sleeves, target_weights, tier0_apr_pct=tier0_apr, min_tier0_weight=eff_cfg.min_tier0_reserve_weight
+        )
         # The base model's protected floors belong to its own rule, not to this profile's; its hard
         # sleeve caps are shared risk limits and bind before the first booking too.
         post_ewma_floors = {}
