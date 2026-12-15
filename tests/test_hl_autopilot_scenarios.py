@@ -473,6 +473,32 @@ def test_skipped_ticks_do_not_repeat_the_previous_rebalance(tmp_path: Path) -> N
     assert path["first_rebalance_hours"] != pytest.approx(0.1)
 
 
+def test_each_config_gets_signal_closes_for_its_own_cta_universe(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = tmp_path / "paper"
+    cfg = _build_paper_root(root)
+    btc_only = replace(cfg, cta_universe=("BTC",))
+    # Futures are simulated for the union of both universes, so the candidate's ETH has prices.
+    real_prepare = sc.prepare_base
+    seen: list[tuple[str, ...] | None] = []
+
+    def recording_prepare(*args: Any, **kwargs: Any) -> sc.SimBase:
+        seen.append(kwargs.get("coins"))
+        return real_prepare(*args, **kwargs)
+
+    monkeypatch.setattr(sc, "prepare_base", recording_prepare)
+    settings = replace(SMALL, paths=1, stress_paths=0)
+    sc.run_scenarios(root, tmp_path / "out", cfg=btc_only, candidate=cfg, settings=settings)
+    assert seen == [("BTC", "ETH")]
+    # Each config's CTA signal inputs are limited to its own universe; marks cover every symbol.
+    base = real_prepare(root, tmp_path / "work", cfg, coins=("BTC", "ETH"))
+    world = sc.build_world(base, SMALL, None, seed=5)
+    only = sc._market(base, world, 0, 4.0, sc.cta_coins(btc_only))
+    both = sc._market(base, world, 0, 4.0, sc.cta_coins(cfg))
+    assert set(only["closes"]) == {"BTC"} and set(both["closes"]) == {"BTC", "ETH"}
+    assert set(only["mids"]) == set(both["mids"]) == {"BTC", "ETH"}
+    assert sc.cta_coins(replace(cfg, cta_universe=())) == ap.CTA_UNIVERSE
+
+
 def test_scenarios_are_reproducible_and_worker_count_does_not_matter(tmp_path: Path) -> None:
     root = tmp_path / "paper"
     cfg = _build_paper_root(root)

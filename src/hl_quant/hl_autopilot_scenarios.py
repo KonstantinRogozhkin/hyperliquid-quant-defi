@@ -39,6 +39,7 @@ from typing import Any
 
 import numpy as np
 
+from hl_quant.alpha.cta.crisis_cta import CTA_UNIVERSE
 from hl_quant.autopilot.config import _XSEC_ALPHA_SLEEVES, AutopilotConfig
 from hl_quant.autopilot.reserve_guard import QUOTE_FILE
 from hl_quant.autopilot.risk_budget import XS, PaperRiskPolicy
@@ -257,10 +258,24 @@ def _snapshot(data_root: Path, frozen: Path, state_dir: Path, attempts: int = 5)
     raise RuntimeError("Live inputs kept changing while taking the scenario snapshot; retry later")
 
 
-def prepare_base(data_root: Path, work: Path, cfg: AutopilotConfig, *, capture_ms: int | None = None) -> SimBase:
+def cta_coins(cfg: AutopilotConfig) -> tuple[str, ...]:
+    """The CTA universe the live tick collects daily closes for."""
+    return tuple(cfg.cta_universe or CTA_UNIVERSE)
+
+
+def prepare_base(
+    data_root: Path,
+    work: Path,
+    cfg: AutopilotConfig,
+    *,
+    capture_ms: int | None = None,
+    coins: tuple[str, ...] | None = None,
+) -> SimBase:
     """Freeze the live inputs and fund state into ``work`` (the live directories are only read).
 
     ``capture_ms`` is the snapshot instant (wall clock by default): reserve quote ages are kept relative to it.
+    ``coins`` are the symbols to simulate prices for (default: ``cfg``'s CTA universe); pass the union of
+    every compared config's universe so all of them share the same futures.
     """
     frozen = work / "inputs"
     state_dir = work / "state"
@@ -270,7 +285,7 @@ def prepare_base(data_root: Path, work: Path, cfg: AutopilotConfig, *, capture_m
     start_ms = as_int(state.get("last_tick_ms"), 0)
     if start_ms <= 0:
         raise ValueError("Autopilot state has no last_tick_ms: run at least one live tick first")
-    history, dates = _price_history(frozen, tuple(cfg.cta_universe))
+    history, dates = _price_history(frozen, coins if coins is not None else cta_coins(cfg))
     sleeves = _read_tick_sleeves(frozen, cfg)
     # XS baskets are marked to market inside the tick; start them at the fund's accepted (marked)
     # valuation so the first simulated tick does not reverse that mark.
@@ -610,8 +625,14 @@ def _advance_sleeves(
         t0["apr_pct"] = round(float(world.tier0_apr[k]), 4)
 
 
-def _market(base: SimBase, world: _PathWorld, k: int, step_h: float) -> dict[str, Any]:
-    """Completed UTC daily candles (as the live collector admits them) plus the path's current marks."""
+def _market(
+    base: SimBase, world: _PathWorld, k: int, step_h: float, universe: tuple[str, ...] | None = None
+) -> dict[str, Any]:
+    """Completed UTC daily candles (as the live collector admits them) plus the path's current marks.
+
+    Like the live collector, daily closes (the CTA signal inputs) cover only the config's ``universe``;
+    marks cover every simulated symbol.
+    """
     n_done = world.completed_days[k] if k < len(world.completed_days) else 0
     # A partial candle for the start's UTC day in the history is superseded by its simulated close.
     start_day = _utc_day(base.start_ms)
@@ -623,8 +644,9 @@ def _market(base: SimBase, world: _PathWorld, k: int, step_h: float) -> dict[str
         if n_done and base.price_dates and base.price_dates[-1] == start_day:
             hist = hist[:-1]
         done = world.day_closes[coin][:n_done]
-        closes[coin] = [float(x) for x in [*hist, *done][-75:] if math.isfinite(x)]
         mids[coin] = float(world.price_paths[coin][k])
+        if universe is None or coin in universe:
+            closes[coin] = [float(x) for x in [*hist, *done][-75:] if math.isfinite(x)]
     return {"closes": closes, "mids": mids, "funding": {}}
 
 
@@ -712,7 +734,7 @@ def run_path(
             _advance_sleeves(sleeves, world, k, step_h, peaks)
             daily.update(sleeves, now_ms)
             _freshen_reserve_quotes(base.data_root, root, base.quote_anchor_ms or base.start_ms, now_ms)
-            market = _market(base, world, k, step_h)
+            market = _market(base, world, k, step_h, cta_coins(cfg))
             _sync_xs_children(base.data_root, root, sleeves, market["mids"], now_ms)
             res = run_autopilot_tick(
                 data_root=root,
@@ -851,7 +873,9 @@ def run_scenarios(
     configs = {"baseline": cfg, **({"candidate": candidate} if candidate is not None else {})}
     with tempfile.TemporaryDirectory(prefix="hl_ap_scenarios_") as tmp:
         work = Path(tmp)
-        base = prepare_base(data_root, work / "base", cfg)
+        # One set of futures for every config: prices for the union of their CTA universes.
+        coins = tuple(sorted({c for conf in configs.values() for c in cta_coins(conf)}))
+        base = prepare_base(data_root, work / "base", cfg, coins=coins)
         before = _inventory(base.data_root)
         seeds = np.random.SeedSequence(settings.seed)
         plan: list[tuple[str, StressScenario | None, int]] = [("bootstrap", None, settings.paths)]
