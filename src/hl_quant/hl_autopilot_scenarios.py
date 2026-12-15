@@ -440,9 +440,12 @@ def build_world(
             daily = logret[:, didx]
         else:
             daily = np.zeros((len(coins), n_days))
+        # A one-off jump at the stress start, applied only when that instant falls inside the horizon.
+        shock_t, shock_mult = math.inf, 1.0
         if stress is not None and stress.price_shock_pct:
-            shock_day = min(n_days - 1, max(0, int(stress.start_day)))
-            daily[:, shock_day] += math.log1p(stress.price_shock_pct / 100.0)
+            shock_t = base.start_ms + max(0.0, stress.start_day) * DAY_MS
+            if shock_t <= times[-1]:
+                shock_mult = 1.0 + stress.price_shock_pct / 100.0
         rest0 = 1.0 - (base.start_ms - day0 * DAY_MS) / DAY_MS  # share of the start day still ahead
         for ci, coin in enumerate(coins):
             last = base.start_marks.get(coin) or base.price_history[coin][-1]
@@ -459,8 +462,12 @@ def build_world(
                 start_t = base.start_ms if d == 0 else (day0 + d) * DAY_MS
                 start_px = last if d == 0 else day_end[d - 1]
                 marks[k] = start_px * math.exp(daily[ci, d] * (t - start_t) / DAY_MS)
+                if t >= shock_t:
+                    marks[k] *= shock_mult
             price_paths[coin] = marks
-            day_closes[coin] = [float(x) for x in day_end]
+            day_closes[coin] = [
+                float(x) * (shock_mult if (day0 + d + 1) * DAY_MS >= shock_t else 1.0) for d, x in enumerate(day_end)
+            ]
     return _PathWorld(sleeve_returns, quotes, tier0, price_paths, day_closes, completed)
 
 
@@ -558,7 +565,14 @@ def _advance_sleeves(
         if not isinstance(info, dict):
             continue
         r = float(rets[k])
-        info["equity_usd"] = as_float(info.get("equity_usd")) * (1.0 + r)
+        prev_eq = as_float(info.get("equity_usd"))
+        if "cum_idle_yield_usd" in info:
+            # The overlay deducts the observed idle-yield increment from the sleeve's return; book the
+            # treasury part of the simulated return explicitly so it is not counted as trading alpha.
+            apr = as_float(info.get("reserve_apr_pct")) or float(world.tier0_apr[k])
+            share = min(1.0, max(0.0, as_float(info.get("swept_share"))))
+            info["cum_idle_yield_usd"] = as_float(info["cum_idle_yield_usd"]) + max(0.0, prev_eq) * share * apr / 100.0 * step_h / HOURS_PER_YEAR
+        info["equity_usd"] = prev_eq * (1.0 + r)
         if peaks is not None and name in peaks:
             # The drawdown brake reads trailing_dd_pct; keep it in step with the simulated equity.
             peaks[name] = max(peaks[name], info["equity_usd"])

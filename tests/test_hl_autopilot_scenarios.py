@@ -178,6 +178,40 @@ def test_stress_shifts_returns_and_quotes_on_the_same_future(tmp_path: Path) -> 
     assert crashed.price_paths["BTC"][day3] < calm.price_paths["BTC"][day3] * 0.85
 
 
+def test_price_shock_is_a_jump_at_its_start_and_skipped_beyond_the_horizon(tmp_path: Path) -> None:
+    cfg = _build_paper_root(tmp_path / "paper")
+    base = sc.prepare_base(tmp_path / "paper", tmp_path / "work", cfg)
+    base = replace(base, start_ms=(base.start_ms // sc.DAY_MS) * sc.DAY_MS)  # a UTC midnight start
+    crash = next(s for s in sc.DEFAULT_STRESSES if s.name == "crypto_crash")  # -20% on day 2
+    # Half a day: the crash is beyond the horizon and must not touch prices.
+    short = replace(SMALL, horizon_days=0.5)
+    assert sc.build_world(base, short, crash, seed=5).price_paths["BTC"] == pytest.approx(
+        sc.build_world(base, short, None, seed=5).price_paths["BTC"]
+    )
+    # Four days: the full jump lands at day 2, on marks and on the completed daily closes.
+    long = replace(SMALL, horizon_days=4.0)
+    calm, hit = sc.build_world(base, long, None, seed=5), sc.build_world(base, long, crash, seed=5)
+    hours = np.arange(1, long.steps + 1) * long.step_hours
+    ratio = hit.price_paths["BTC"] / calm.price_paths["BTC"]
+    assert ratio[hours < 48] == pytest.approx(1.0)
+    assert ratio[hours >= 48] == pytest.approx(0.8)
+    assert np.array(hit.day_closes["BTC"]) / np.array(calm.day_closes["BTC"]) == pytest.approx([1.0, 0.8, 0.8, 0.8, 0.8])
+
+
+def test_idle_yield_counter_advances_with_the_simulated_return() -> None:
+    sleeves = {
+        "stat_arb_paper": {"equity_usd": 100.0, "swept_share": 0.5, "reserve_apr_pct": 8.76, "cum_idle_yield_usd": 1.0},
+        "xs_funding_shock_paper": {"equity_usd": 100.0, "swept_share": 1.0, "cum_idle_yield_usd": 0.0},
+    }
+    world = sc._PathWorld(
+        {"stat_arb_paper": np.array([0.001]), "xs_funding_shock_paper": np.array([0.0])}, {}, np.array([4.38]), {}, {}
+    )
+    sc._advance_sleeves(sleeves, world, 0, 4.0)
+    assert sleeves["stat_arb_paper"]["cum_idle_yield_usd"] == pytest.approx(1.0 + 100 * 0.5 * 0.0876 * 4 / 8760)
+    # Without a sleeve reserve rate the path's Tier-0 rate is used.
+    assert sleeves["xs_funding_shock_paper"]["cum_idle_yield_usd"] == pytest.approx(100 * 0.0438 * 4 / 8760)
+
+
 def test_price_paths_start_at_the_funds_accepted_cta_marks(tmp_path: Path) -> None:
     cfg = _build_paper_root(tmp_path / "paper")
     base = sc.prepare_base(tmp_path / "paper", tmp_path / "work", cfg)
