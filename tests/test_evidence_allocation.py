@@ -171,7 +171,7 @@ def test_ticks_crossing_midnight_are_split_so_days_match_one_day_of_tier0():
     sleeve = {"active": True, "full_returns": [per_tick] * 288, "full_returns_dt_hours": [dt] * 288}
     ev = sleeve_evidence(sleeve, tier0_apr_pct=TIER0)
     assert ev["n_days"] == 12
-    assert abs(ev["excess_apr_pct"]) < 1e-6
+    assert abs(ev["excess_apr_pct"]) < 0.01  # hourly compounding of a Tier-0 accrual: ~0.001% APR
     assert abs(ev["t_stat"]) < 2.0
     base = {"s": 0.02, "tier0_lending_reserve": 0.98}
     _, telemetry = evidence_target_weights({"s": sleeve}, base, policy=EvidencePolicy(), tier0_apr_pct=TIER0)
@@ -198,3 +198,15 @@ def test_active_part_shrinks_to_keep_the_tier0_liquidity_floor():
     assert telemetry["active_scale"] == pytest.approx(0.16 / 0.25)
     assert weights["hyperevm_yield_stack"] == pytest.approx(0.50)
     assert sum(weights.values()) == pytest.approx(1.0)
+
+
+def test_tick_returns_compound_so_volatility_is_not_credited_as_return():
+    # Alternating +0.5% / -0.5%/1.005 leaves equity unchanged: no excess, and below Tier-0.
+    hours = 24 * 12
+    rets = [0.005 if i % 2 == 0 else -0.005 / 1.005 for i in range(hours)]
+    flat = {"active": True, "full_returns": rets, "full_returns_dt_hours": [1.0] * hours}
+    ev = sleeve_evidence(flat, tier0_apr_pct=TIER0)
+    assert ev["excess_apr_pct"] == pytest.approx(-TIER0, abs=0.05)
+    base = {"flat": 0.02, "tier0_lending_reserve": 0.98}
+    _, telemetry = evidence_target_weights({"flat": flat}, base, policy=EvidencePolicy(), tier0_apr_pct=TIER0)
+    assert telemetry["sleeves"]["flat"]["decision"] == "losing"

@@ -34,30 +34,35 @@ BASE_KEYS = frozenset({"hyperevm_yield_stack", "hlp_savings_reserve", "crisis_ct
 NON_SLEEVE_KEYS = BASE_KEYS | {RESERVE, "uninvested_cash", "cash"}
 # Finite stand-in for a zero-variance record: its sign decides, its size passes any threshold.
 ZERO_VARIANCE_T_STAT = 50.0
+# Below this |excess| (APR %) a zero-variance record decides nothing: compounding a Tier-0 accrual
+# hourly already beats the simple daily benchmark by ~0.001% APR.
+ZERO_VARIANCE_MIN_EXCESS_APR_PCT = 0.1
 
 
 def _complete_daily_returns(rets: list[float], dts: list[float] | None) -> list[float]:
-    """Exact 24h buckets of elapsed time; an unfinished last bucket is dropped.
+    """Compounded returns over exact 24h buckets of elapsed time; an unfinished last bucket is dropped.
 
-    A tick interval that crosses midnight is split between the two days pro rata to time, so every
-    kept bucket spans exactly 24h and matches the one day of Tier-0 it is compared with. A partial
-    day would be charged a full day of Tier-0 and weigh as a full observation.
+    Tick returns are measured against the previous equity, so they compound: a day is the product of
+    its ``1 + r`` (summing would credit volatility as return). A tick interval that crosses midnight
+    is split between the two days geometrically, pro rata to time, so every kept bucket spans exactly
+    24h and matches the one day of Tier-0 it is compared with. A partial day would be charged a full
+    day of Tier-0 and weigh as a full observation.
     """
-    sums: dict[int, float] = {}
+    log_sums: dict[int, float] = {}
     hours: dict[int, float] = {}
     elapsed = 0.0
     for i, r in enumerate(rets):
         dt_h = max(0.05, float(dts[i])) if dts is not None else 4.0
+        log_growth = math.log1p(max(float(r), -0.999999))
         start, end = elapsed, elapsed + dt_h
         while end - start > 1e-9:
             day = int((start + 1e-9) // 24.0)
             seg_end = min(end, (day + 1) * 24.0)
-            share = (seg_end - start) / dt_h
-            sums[day] = sums.get(day, 0.0) + float(r) * share
+            log_sums[day] = log_sums.get(day, 0.0) + log_growth * (seg_end - start) / dt_h
             hours[day] = hours.get(day, 0.0) + (seg_end - start)
             start = seg_end
         elapsed = end
-    return [sums[d] for d in sorted(sums) if hours[d] >= 24.0 - 1e-6]
+    return [math.expm1(log_sums[d]) for d in sorted(log_sums) if hours[d] >= 24.0 - 1e-6]
 
 
 @dataclass(frozen=True)
@@ -108,7 +113,8 @@ def sleeve_evidence(s_info: dict[str, Any], *, tier0_apr_pct: float) -> dict[str
         t_stat = mean / (sd / math.sqrt(n))
     else:
         # A constant record is as conclusive as it gets: keep its direction.
-        t_stat = math.copysign(ZERO_VARIANCE_T_STAT, mean) if abs(mean) > 1e-12 else 0.0
+        material = abs(mean) * 365.0 * 100.0 >= ZERO_VARIANCE_MIN_EXCESS_APR_PCT
+        t_stat = math.copysign(ZERO_VARIANCE_T_STAT, mean) if material else 0.0
     return {
         "days": round(days, 2),
         "n_days": n,
