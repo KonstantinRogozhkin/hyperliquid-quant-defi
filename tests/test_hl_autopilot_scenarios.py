@@ -265,6 +265,43 @@ def test_snapshot_retries_when_a_live_input_changes_mid_copy(tmp_path: Path, mon
     assert frozen_child == json.loads(child.read_text())
 
 
+def _interrupt_publication(fund_dir: Path, **changes: Any) -> dict[str, Any]:
+    """Leave a decided but unpublished tick behind, as a worker killed inside ``stage_tick`` would."""
+    pending = fund_dir / sc.PENDING_TICK
+    pending.mkdir()
+    state = {**json.loads((fund_dir / "state.json").read_text()), **changes}
+    _write_json(pending / "state.json", state)
+    digest = hashlib.sha256((pending / "state.json").read_bytes()).hexdigest()
+    _write_json(pending / "commit.json", {"state.json": digest})
+    return state
+
+
+def test_snapshot_recovers_a_pending_tick_in_its_copy_only(tmp_path: Path) -> None:
+    root = tmp_path / "paper"
+    cfg = _build_paper_root(root)
+    fund = root / "hl_autopilot"
+    live_state = (fund / "state.json").read_bytes()
+    decided = _interrupt_publication(fund, net_equity_usd=123_456.0, last_tick_ms=T0 + 30 * HOUR_MS)
+    live = _tree_digest(fund)
+    base = sc.prepare_base(root, tmp_path / "work", cfg)
+    # The simulation starts from the decided checkpoint, as the next live tick would.
+    assert json.loads((base.state_dir / "state.json").read_text()) == decided
+    assert base.start_net_equity_usd == pytest.approx(123_456.0)
+    assert not (base.state_dir / sc.PENDING_TICK).exists()
+    # The live fund, pending commit included, is left for its own writer.
+    assert _tree_digest(fund) == live and (fund / "state.json").read_bytes() == live_state
+
+
+def test_snapshot_rejects_a_corrupt_pending_tick(tmp_path: Path) -> None:
+    root = tmp_path / "paper"
+    cfg = _build_paper_root(root)
+    fund = root / "hl_autopilot"
+    _interrupt_publication(fund, net_equity_usd=1.0)
+    _write_json(fund / sc.PENDING_TICK / "state.json", {"tampered": True})
+    with pytest.raises(ValueError, match="pending ledger"):
+        sc.prepare_base(root, tmp_path / "work", cfg)
+
+
 def test_a_latched_risk_watch_carries_into_the_simulated_fund(tmp_path: Path) -> None:
     root = tmp_path / "paper"
     cfg = _build_paper_root(root)
@@ -577,3 +614,23 @@ def test_scenarios_are_reproducible_and_worker_count_does_not_matter(tmp_path: P
     assert one["scenarios"] == two["scenarios"]
     other = sc.run_scenarios(root, tmp_path / "c", cfg=cfg, settings=replace(settings, seed=12))
     assert other["scenarios"] != one["scenarios"]
+
+
+def test_stresses_reshape_the_bootstrap_paths_own_futures(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = tmp_path / "paper"
+    cfg = _build_paper_root(root)
+    real_run = sc.run_path
+    seeds: dict[tuple[str, str], list[int]] = {}
+
+    def recording_run(base: sc.SimBase, conf: Any, policy: Any, settings: Any, stress: Any, seed: int, *rest: Any) -> Any:
+        key = (stress.name if stress else "bootstrap", "candidate" if conf is not cfg else "baseline")
+        seeds.setdefault(key, []).append(seed)
+        return real_run(base, conf, policy, settings, stress, seed, *rest)
+
+    monkeypatch.setattr(sc, "run_path", recording_run)
+    settings = replace(SMALL, paths=2, stress_paths=2)
+    sc.run_scenarios(root, tmp_path / "out", cfg=cfg, candidate=replace(cfg), settings=settings)
+    assert len(seeds) == 2 * (1 + len(sc.DEFAULT_STRESSES))
+    reference = seeds[("bootstrap", "baseline")]
+    assert len(set(reference)) == 2
+    assert all(found == reference for found in seeds.values())

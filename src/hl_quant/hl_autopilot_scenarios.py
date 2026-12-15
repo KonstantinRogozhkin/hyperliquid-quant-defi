@@ -15,7 +15,8 @@ fund over many simulated futures:
 It answers "how does the allocator behave" (when it rebalances, where capital goes, what it costs,
 how often the fund beats Tier-0), not "where will prices go": child strategies are not re-simulated,
 their returns are resampled from their short live history, so the tails come from the stress set.
-Paths of a baseline and a candidate config share their seeds, so their per-path deltas are paired.
+Path i has one seed in every scenario and for every config: a stress reshapes the bootstrap's own
+future from its start, and baseline-vs-candidate deltas are paired.
 
 The live data root and the live fund state are never written: every path runs in its own temporary
 directory and the frozen inputs are checked for changes after the run.
@@ -49,12 +50,15 @@ from hl_quant.common.io import dict_or_empty, read_json_safe, write_json_atomic
 from hl_quant.common.state_io import exclusive_directory
 from hl_quant.common.num import as_float, as_int
 from hl_quant.domain.strategy_registry import carry_stress_ids
+from hl_quant.storage.fund_ledger import _FILES as FUND_FILES
+from hl_quant.storage.tick_commit import recover_tick
 
 HOUR_MS = 3_600_000
 DAY_MS = 24 * HOUR_MS
 HOURS_PER_YEAR = 8760.0
 # risk_watch.json carries a loss budget the minute watch latched after the last accepted tick.
-STATE_FILES = ("state.json", "ticks.parquet", "rebalances.parquet", "risk_watch.json")
+STATE_FILES = ("state.json", "ticks.parquet", "rebalances.parquet", "netting_snapshot.json", "risk_watch.json")
+PENDING_TICK = ".pending-tick"
 # Accrue by rate or by marks, never by a resampled equity track.
 NON_TRACK_SLEEVES = frozenset(
     {"tier0_lending_reserve", "hlp_savings_reserve", "hyperevm_yield_stack", "crisis_cta", "uninvested_cash"}
@@ -243,10 +247,19 @@ def _snapshot(data_root: Path, frozen: Path, state_dir: Path, attempts: int = 5)
             shutil.rmtree(target, ignore_errors=True)
             target.mkdir(parents=True)
         before = _inventory(data_root)
+        pending = fund_dir / PENDING_TICK
         with exclusive_directory(fund_dir):
             for name in STATE_FILES:
                 if (fund_dir / name).is_file():
                     shutil.copy2(fund_dir / name, state_dir / name)
+            # An interrupted publication leaves its decided commit here; the next live tick would
+            # finish it before reading anything, so the copy carries it along too.
+            if pending.is_symlink() or (pending.exists() and not pending.is_dir()):
+                raise ValueError(f"Unexpected {PENDING_TICK} entry in {fund_dir}")
+            if pending.is_dir():
+                shutil.copytree(pending, state_dir / PENDING_TICK)
+        # Recover in the private copy only: the live fund stays untouched.
+        recover_tick(state_dir, FUND_FILES)
         try:
             # The forward_trial inventory: child ledgers, benchmarks, the circuit breaker and reserve quotes.
             freeze_inputs(data_root, frozen, {})
@@ -921,16 +934,17 @@ def run_scenarios(
             label: base.sleeves if label == "baseline" else config_sleeves(base.data_root, base.state_dir, conf)
             for label, conf in configs.items()
         }
-        seeds = np.random.SeedSequence(settings.seed)
+        # Path i draws the same random future in every scenario (the stresses only reshape it from
+        # their start) and for every config, so differences isolate the stress or config effect.
+        path_seeds = np.random.SeedSequence(settings.seed).generate_state(max(1, settings.paths, settings.stress_paths))
         plan: list[tuple[str, StressScenario | None, int]] = [("bootstrap", None, settings.paths)]
         plan += [(s.name, s, settings.stress_paths) for s in stresses if settings.stress_paths > 0]
         jobs = []
         for scen_name, stress, count in plan:
-            scen_seeds = seeds.spawn(1)[0].generate_state(max(1, count))
             for i in range(count):
                 for label, c in configs.items():
                     jobs.append(
-                        (label, scen_name, i, base, c, policy, settings, stress, int(scen_seeds[i]), work, starts[label])
+                        (label, scen_name, i, base, c, policy, settings, stress, int(path_seeds[i]), work, starts[label])
                     )
         workers = settings.workers or max(1, (os.cpu_count() or 2) - 1)
         results: dict[tuple[str, str], dict[int, dict[str, Any]]] = {}
