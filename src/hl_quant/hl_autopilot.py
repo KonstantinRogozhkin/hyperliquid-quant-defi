@@ -173,6 +173,7 @@ from hl_quant.autopilot.market_data import (
     fetch_hypercore_daily_closes_with_dates as fetch_hypercore_daily_closes_with_dates,
 )
 from hl_quant.autopilot.sleeve_metrics import (
+    HIP3_MAX_POSITION_QUOTE_APR_PCT as HIP3_MAX_POSITION_QUOTE_APR_PCT,
     _read_sleeve_daily_returns_and_days as _read_sleeve_daily_returns_and_days,
     _read_sleeve_tick_returns as _read_sleeve_tick_returns,
     _read_sleeve_tick_returns_with_dt as _read_sleeve_tick_returns_with_dt,

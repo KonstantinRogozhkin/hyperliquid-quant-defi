@@ -8,7 +8,7 @@
     "capital_pulled_back_usd": 0.0,
     "clean_streaks": {},
     "closed_pairs_count": 1,
-    "config_hash": "c3662d0b9c88",
+    "config_hash": "04f08efa2421",
     "cum_basis_mtm_usd": 0.0,
     "cum_costs_usd": 1.9,
     "cum_funding_usd": -0.0263,
@@ -109,7 +109,7 @@
      1,
      false,
      "dev",
-     "c3662d0b9c88"
+     "04f08efa2421"
     ]
    ]
   },
@@ -208,7 +208,7 @@
      0.0,
      5.55,
      "dev",
-     "c3662d0b9c88"
+     "04f08efa2421"
     ]
    ]
   }
@@ -229,6 +229,7 @@
    "skipped_oracle_median": 0,
    "skipped_payback": 0,
    "skipped_premium_contradiction": 0,
+   "skipped_protective_cooldown": 0,
    "skipped_streak": 0
   },
   "markets_scanned": 2,
@@ -240,7 +241,7 @@
    "capital_pulled_back_usd": 0.0,
    "clean_streaks": {},
    "closed_pairs_count": 1,
-   "config_hash": "c3662d0b9c88",
+   "config_hash": "04f08efa2421",
    "cum_basis_mtm_usd": 0.0,
    "cum_costs_usd": 1.9,
    "cum_funding_usd": -0.0263,
@@ -293,7 +294,7 @@
    "active_pairs": 0,
    "build_sha": "dev",
    "closed_count": 1,
-   "config_hash": "c3662d0b9c88",
+   "config_hash": "04f08efa2421",
    "dt_hours": 1.0,
    "equity_usd": 49998.5053,
    "gross_leverage": 0.0,
@@ -323,7 +324,7 @@
     "basis_pnl_usd": 0.0,
     "both_growth_mode": true,
     "build_sha": "dev",
-    "config_hash": "c3662d0b9c88",
+    "config_hash": "04f08efa2421",
     "cost_usd": 1.9,
     "entry_spread_apr_pct": 0.0,
     "execution_tif": "Ioc",

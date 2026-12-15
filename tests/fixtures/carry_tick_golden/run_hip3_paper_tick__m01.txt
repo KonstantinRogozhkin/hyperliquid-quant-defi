@@ -84,7 +84,7 @@
      }
     },
     "closed_pairs_count": 1,
-    "config_hash": "358838efc544",
+    "config_hash": "c1e4557c39e3",
     "cum_basis_mtm_usd": 0.0,
     "cum_costs_usd": 0.42,
     "cum_funding_usd": 0.1287,
@@ -587,7 +587,7 @@
      1,
      false,
      "dev",
-     "358838efc544"
+     "c1e4557c39e3"
     ]
    ]
   },
@@ -809,7 +809,7 @@
      88.0,
      0.4037,
      "dev",
-     "358838efc544",
+     "c1e4557c39e3",
      99.97703412057437,
      100.02296427942562,
      0.21,
@@ -840,6 +840,7 @@
    "skipped_oracle_median": 0,
    "skipped_payback": 0,
    "skipped_premium_contradiction": 0,
+   "skipped_protective_cooldown": 0,
    "skipped_streak": 1
   },
   "markets_scanned": 10,
@@ -927,7 +928,7 @@
     }
    },
    "closed_pairs_count": 1,
-   "config_hash": "358838efc544",
+   "config_hash": "c1e4557c39e3",
    "cum_basis_mtm_usd": 0.0,
    "cum_costs_usd": 0.42,
    "cum_funding_usd": 0.1287,
@@ -1356,7 +1357,7 @@
    "active_pairs": 2,
    "build_sha": "dev",
    "closed_count": 1,
-   "config_hash": "358838efc544",
+   "config_hash": "c1e4557c39e3",
    "dt_hours": 8.0,
    "equity_usd": 50003.4912,
    "gross_leverage": 0.14,
@@ -1386,7 +1387,7 @@
     "basis_pnl_usd": 0.0,
     "both_growth_mode": true,
     "build_sha": "dev",
-    "config_hash": "358838efc544",
+    "config_hash": "c1e4557c39e3",
     "cost_usd": 0.105,
     "entry_spread_apr_pct": 25.0,
     "execution_tif": "Alo",
