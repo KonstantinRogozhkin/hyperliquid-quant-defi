@@ -720,3 +720,16 @@ def test_cta_symbols_without_cached_closes_are_refused_unless_the_live_tick_lack
     _write_json(state_path, state)
     with pytest.raises(ValueError, match="SOL"):
         sc.run_scenarios(root, tmp_path / "e", cfg=cfg, settings=settings)
+
+
+def test_prices_draw_only_jointly_observed_returns(tmp_path: Path) -> None:
+    cfg = _build_paper_root(tmp_path / "paper")
+    base = sc.prepare_base(tmp_path / "paper", tmp_path / "work", cfg)
+    hist = {"BTC": [100.0] * 12, "ETH": [math.nan] * 8 + [1.0, 2.0, 4.0, math.nan]}
+    base = replace(base, price_history=hist, start_marks={}, start_ms=(base.start_ms // sc.DAY_MS) * sc.DAY_MS)
+    world = sc.build_world(base, replace(SMALL, horizon_days=4), None, seed=5)
+    assert world.day_closes["ETH"][:4] == pytest.approx([8.0, 16.0, 32.0, 64.0])
+    # Missing internal observations must not produce synthetic flat prices either.
+    hist["BTC"][9] = math.nan
+    with pytest.raises(ValueError, match="overlapping CTA history"):
+        sc.build_world(base, SMALL, None, seed=5)

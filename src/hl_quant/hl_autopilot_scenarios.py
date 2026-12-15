@@ -225,14 +225,8 @@ def _price_history(frozen: Path, coins: tuple[str, ...]) -> tuple[dict[str, list
         if len(series) >= 3:
             by_coin[coin] = series
     dates = sorted({d for s in by_coin.values() for d in s})
-    history: dict[str, list[float]] = {}
-    for coin, series in by_coin.items():
-        last = math.nan
-        filled: list[float] = []
-        for d in dates:
-            last = series.get(d, last)
-            filled.append(last)
-        history[coin] = filled
+    # Retain gaps so neither endpoint of a sampled return can be a fabricated close.
+    history = {coin: [series.get(d, math.nan) for d in dates] for coin, series in by_coin.items()}
     return history, dates
 
 
@@ -607,13 +601,11 @@ def build_world(
         mat = np.array([base.price_history[c] for c in coins], dtype=float)
         with np.errstate(divide="ignore", invalid="ignore"):
             logret = np.diff(np.log(mat), axis=1)
-        logret = np.nan_to_num(logret, nan=0.0, posinf=0.0, neginf=0.0)
-        n_obs = logret.shape[1]
-        if n_obs >= 2:
-            didx = stationary_bootstrap(n_obs, n_days, settings.block_days, rng)
-            daily = logret[:, didx]
-        else:
-            daily = np.zeros((len(coins), n_days))
+        # Sample the same observed intervals for all symbols, preserving cross-asset moves.
+        logret = logret[:, np.isfinite(logret).all(axis=0)]
+        if logret.shape[1] < 2:
+            raise ValueError("Insufficient overlapping CTA history: need at least two jointly observed returns")
+        daily = logret[:, stationary_bootstrap(logret.shape[1], n_days, settings.block_days, rng)]
         # A one-off jump at the stress start, applied only when that instant falls inside the horizon.
         shock_t, shock_mult = math.inf, 1.0
         if stress is not None and stress.price_shock_pct:
@@ -622,7 +614,7 @@ def build_world(
                 shock_mult = 1.0 + stress.price_shock_pct / 100.0
         rest0 = 1.0 - (base.start_ms - day0 * DAY_MS) / DAY_MS  # share of the start day still ahead
         for ci, coin in enumerate(coins):
-            last = base.start_marks.get(coin) or base.price_history[coin][-1]
+            last = base.start_marks.get(coin) or next(v for v in reversed(base.price_history[coin]) if math.isfinite(v))
             if not math.isfinite(last) or last <= 0:
                 continue
             day_end = np.empty(n_days)
@@ -740,7 +732,7 @@ def _sync_xs_children(frozen: Path, root: Path, sleeves: dict[str, dict[str, Any
         doc = {**child, "equity_usd": max(1e-6, as_float(info.get("equity_usd"))), "last_tick_ms": now_ms}
         if "positions" in child:
             doc["positions"] = positions
-        write_json_atomic(root / rel, doc)
+        write_json_atomic(root / rel, doc, indent=None)
 
 
 def _advance_sleeves(
