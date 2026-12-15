@@ -32,6 +32,7 @@ from collections import Counter
 from concurrent.futures import ProcessPoolExecutor
 from copy import deepcopy
 from dataclasses import dataclass, field, fields, replace
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -146,6 +147,8 @@ class SimBase:
     start_net_equity_usd: float
     # The fund's accepted CTA marks at the base tick: price paths start here, not at the last daily close.
     start_marks: dict[str, float] = field(default_factory=dict)
+    # When the frozen reserve quotes were captured: their ages are kept relative to this instant.
+    quote_anchor_ms: int = 0
 
 
 # --- config helpers --------------------------------------------------------------------------------------------
@@ -256,6 +259,7 @@ def prepare_base(data_root: Path, work: Path, cfg: AutopilotConfig) -> SimBase:
         start_ms=start_ms,
         start_net_equity_usd=as_float(state.get("net_equity_usd"), cfg.starting_capital_usd),
         start_marks=marks,
+        quote_anchor_ms=_quote_anchor_ms(frozen, start_ms),
     )
 
 
@@ -436,6 +440,29 @@ def _link_tree(src: Path, dst: Path) -> None:
     shutil.copytree(src, dst, copy_function=_link)
 
 
+_RESERVE_QUOTES: tuple[tuple[str, tuple[str, ...]], ...] = (
+    (QUOTE_FILE, ("observed_ms",)),
+    ("hl_hyperevm_defi/snapshot.json", ("observed_at_ms",)),
+    ("hl_hyperevm_yield_stack/snapshot.json", ("inputs", "observed_at_ms")),
+)
+
+
+def _quote_stamp(doc: Any, keys: tuple[str, ...]) -> int:
+    holder = doc if len(keys) == 1 else dict_or_empty(dict_or_empty(doc).get(keys[0]))
+    return as_int(dict_or_empty(holder).get(keys[-1]))
+
+
+def _quote_anchor_ms(frozen: Path, start_ms: int) -> int:
+    """The snapshot's capture instant: no earlier than the last fund tick or the newest reserve quote.
+
+    The peg watch refreshes its quote every minute between allocator ticks, so a frozen quote can be
+    newer than ``last_tick_ms``. Shifting by ``now - last_tick_ms`` would put it in the future, which
+    the reserve guard rejects.
+    """
+    stamps = [_quote_stamp(read_json_safe(frozen / rel), keys) for rel, keys in _RESERVE_QUOTES]
+    return max([start_ms, *stamps])
+
+
 def _freshen_reserve_quotes(frozen: Path, root: Path, base_ms: int, now_ms: int) -> None:
     """Keep the reserve guard's quote ages as they were at the base tick (it checks them against ``now_ms``).
 
@@ -443,11 +470,7 @@ def _freshen_reserve_quotes(frozen: Path, root: Path, base_ms: int, now_ms: int)
     replaces the hard link, so the frozen file never changes).
     """
     shift = now_ms - base_ms
-    for rel, keys in (
-        (QUOTE_FILE, ("observed_ms",)),
-        ("hl_hyperevm_defi/snapshot.json", ("observed_at_ms",)),
-        ("hl_hyperevm_yield_stack/snapshot.json", ("inputs", "observed_at_ms")),
-    ):
+    for rel, keys in _RESERVE_QUOTES:
         doc = read_json_safe(frozen / rel)
         if not isinstance(doc, dict):
             continue
@@ -530,6 +553,42 @@ def _market(base: SimBase, world: _PathWorld, k: int, step_h: float) -> dict[str
     return {"closes": closes, "mids": mids, "funding": {}}
 
 
+def _utc_day(ts_ms: int) -> str:
+    return datetime.fromtimestamp(ts_ms / 1000.0, tz=timezone.utc).strftime("%Y-%m-%d")
+
+
+class _DailyBook:
+    """Roll simulated equities into dated ``daily_returns`` (last equity per UTC day, as sleeve_metrics does).
+
+    The allocator's risk-parity correlations read ``daily_returns`` first, so they must see simulated days.
+    """
+
+    def __init__(self, sleeves: dict[str, dict[str, Any]], names: Any, start_ms: int) -> None:
+        day = _utc_day(start_ms)
+        # name -> [open day, its latest equity, previous day's closing equity]
+        self.open: dict[str, list[Any]] = {}
+        for name in names:
+            info = sleeves.get(name)
+            if not isinstance(info, dict) or not isinstance(info.get("daily_returns"), dict):
+                continue
+            eq = as_float(info.get("equity_usd"))
+            r0 = info["daily_returns"].get(day)
+            prev = eq / (1.0 + float(r0)) if isinstance(r0, (int, float)) and float(r0) > -1.0 else None
+            self.open[name] = [day, eq, prev]
+
+    def update(self, sleeves: dict[str, dict[str, Any]], now_ms: int) -> None:
+        day = _utc_day(now_ms)
+        for name, rec in self.open.items():
+            info = sleeves[name]
+            if day != rec[0]:
+                if rec[2] is not None and rec[2] > 0:
+                    info["daily_returns"] = {**info["daily_returns"], rec[0]: rec[1] / rec[2] - 1.0}
+                if "days_tracked" in info:
+                    info["days_tracked"] = as_int(info["days_tracked"]) + 1
+                rec[0], rec[2] = day, rec[1]
+            rec[1] = as_float(info.get("equity_usd"))
+
+
 def _start_peak(info: Any) -> float:
     """Peak equity implied by the sleeve's starting equity and trailing drawdown."""
     if not isinstance(info, dict):
@@ -567,6 +626,7 @@ def run_path(
         shutil.copytree(base.state_dir, state_dir)
         sleeves = deepcopy(base.sleeves)
         peaks = {name: _start_peak(sleeves.get(name)) for name in world.sleeve_returns}
+        daily = _DailyBook(sleeves, world.sleeve_returns, base.start_ms)
         start_state = read_json_safe(state_dir / "state.json") or {}
         cum_cost0 = as_float(start_state.get("cum_rebalance_cost_usd"))
         bench = base.start_net_equity_usd
@@ -574,7 +634,8 @@ def run_path(
         for k in range(settings.steps):
             now_ms = base.start_ms + (k + 1) * step_ms
             _advance_sleeves(sleeves, world, k, step_h, peaks)
-            _freshen_reserve_quotes(base.data_root, root, base.start_ms, now_ms)
+            daily.update(sleeves, now_ms)
+            _freshen_reserve_quotes(base.data_root, root, base.quote_anchor_ms or base.start_ms, now_ms)
             market = _market(base, world, k, step_h)
             _sync_xs_children(base.data_root, root, sleeves, market["mids"], now_ms)
             res = run_autopilot_tick(
@@ -587,18 +648,20 @@ def run_path(
                 risk_policy=policy,
             )
             st = res.get("state") or {}
-            rt = dict_or_empty(st.get("risk_telemetry"))
+            # A skipped tick returns the previous accepted state: its decision telemetry is not this step's.
+            accepted = res.get("status") != "duplicate_tick_skipped" and as_int(st.get("last_tick_ms")) == now_ms
+            rt = dict_or_empty(st.get("risk_telemetry")) if accepted else {}
             bench *= 1.0 + float(world.tier0_apr[k]) / 100.0 * step_h / HOURS_PER_YEAR
             ticks.append(
                 {
                     "step": k + 1,
                     "hours": (k + 1) * step_h,
-                    "status": res.get("status") or "ok",
+                    "status": (res.get("status") or "ok") if accepted else "duplicate_tick_skipped",
                     "net_equity_usd": as_float(st.get("net_equity_usd")),
                     "tier0_benchmark_usd": bench,
                     "tier0_apr_pct": float(world.tier0_apr[k]),
                     "rebalanced": bool(rt.get("rebalanced_this_tick")),
-                    "skip_reason": str(rt.get("rebalance_skip_reason") or ""),
+                    "skip_reason": str(rt.get("rebalance_skip_reason") or "") if accepted else "tick_skipped",
                     "derisk_donors": list(rt.get("rebalance_derisk_donors") or []),
                     "cum_rebalance_cost_usd": as_float(st.get("cum_rebalance_cost_usd")) - cum_cost0,
                     "weights": {

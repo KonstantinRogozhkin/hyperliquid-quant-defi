@@ -234,6 +234,38 @@ def test_freshened_reserve_quotes_keep_their_age_and_leave_the_frozen_copy(tmp_p
     assert _tree_digest(frozen) == before
 
 
+def test_reserve_quotes_newer_than_the_last_tick_stay_fresh(tmp_path: Path) -> None:
+    # The peg watch refreshed its quote two minutes after the last allocator tick.
+    frozen, root = tmp_path / "frozen", tmp_path / "root"
+    start_ms = T0
+    _write_json(frozen / QUOTE_FILE, {"observed_ms": start_ms + 120_000, "deviation_bps": 3.0})
+    _write_json(frozen / "hl_hyperevm_defi/snapshot.json", {"observed_at_ms": start_ms - 600_000})
+    _write_json(frozen / "hl_hyperevm_yield_stack/snapshot.json", {"inputs": {"observed_at_ms": start_ms - 600_000}})
+    sc._link_tree(frozen, root)
+    anchor = sc._quote_anchor_ms(frozen, start_ms)
+    assert anchor == start_ms + 120_000
+    now = start_ms + 4 * HOUR_MS
+    sc._freshen_reserve_quotes(frozen, root, start_ms, now)
+    assert reserve_guard(root, now).blocked  # anchored at the last tick, the quote lands in the future
+    sc._freshen_reserve_quotes(frozen, root, anchor, now)
+    assert json.loads((root / QUOTE_FILE).read_text())["observed_ms"] == now
+    assert not reserve_guard(root, now).blocked
+
+
+def test_daily_book_rolls_simulated_equity_into_dated_daily_returns() -> None:
+    day0 = 1_796_256_000_000  # a UTC midnight
+    d0, d1 = sc._utc_day(day0), sc._utc_day(day0 + 24 * HOUR_MS)
+    sleeves = {"cex_dex_paper": {"equity_usd": 100.0, "daily_returns": {d0: 0.01}, "days_tracked": 5}}
+    book = sc._DailyBook(sleeves, ["cex_dex_paper"], day0 + 20 * HOUR_MS)
+    for hours, eq in ((24, 102.0), (28, 103.0), (48, 104.0)):
+        sleeves["cex_dex_paper"]["equity_usd"] = eq
+        book.update(sleeves, day0 + hours * HOUR_MS)
+    rets = sleeves["cex_dex_paper"]["daily_returns"]
+    assert rets[d0] == pytest.approx(0.01)  # no simulated move left on the start day
+    assert rets[d1] == pytest.approx(103.0 / 100.0 - 1.0)  # last equity of each UTC day
+    assert sleeves["cex_dex_paper"]["days_tracked"] == 7
+
+
 # --- config ----------------------------------------------------------------------------------------------------------
 
 
@@ -291,6 +323,24 @@ def test_scenarios_run_the_real_allocator_without_touching_live_files(tmp_path: 
     # Every simulated tick was booked: the fund ledger moved with the simulated sleeves.
     assert len({t["net_equity_usd"] for t in ticks}) > 1
     assert "## bootstrap" in (tmp_path / "out" / "report.md").read_text()
+
+
+def test_skipped_ticks_do_not_repeat_the_previous_rebalance(tmp_path: Path) -> None:
+    root = tmp_path / "paper"
+    cfg = _build_paper_root(root)
+    base = sc.prepare_base(root, tmp_path / "work", cfg)
+    # The last live tick rebalanced; a skipped simulated tick returns that state unchanged.
+    start = json.loads((base.state_dir / "state.json").read_text())
+    start["risk_telemetry"]["rebalanced_this_tick"] = True
+    (base.state_dir / "state.json").write_text(json.dumps(start), encoding="utf-8")
+    # A 6-minute step is below min_tick_spacing_min (10): every other simulated tick is skipped.
+    settings = replace(SMALL, step_hours=0.1, horizon_days=0.3 / 24.0)
+    path = sc.run_path(base, cfg, None, settings, None, seed=3, work=tmp_path)
+    first, second = path["ticks"][0], path["ticks"][1]
+    assert first["status"] == "duplicate_tick_skipped"
+    assert not first["rebalanced"] and first["skip_reason"] == "tick_skipped"
+    assert second["status"] == "ok"
+    assert path["first_rebalance_hours"] != pytest.approx(0.1)
 
 
 def test_scenarios_are_reproducible_and_worker_count_does_not_matter(tmp_path: Path) -> None:
