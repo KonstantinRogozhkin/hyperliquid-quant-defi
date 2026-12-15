@@ -174,13 +174,16 @@ from hl_quant.autopilot.market_data import (
 )
 from hl_quant.autopilot.sleeve_metrics import (
     HIP3_MAX_POSITION_QUOTE_APR_PCT as HIP3_MAX_POSITION_QUOTE_APR_PCT,
+    _mm_as_dir as _mm_as_dir,
     _read_sleeve_daily_returns_and_days as _read_sleeve_daily_returns_and_days,
     _read_sleeve_tick_returns as _read_sleeve_tick_returns,
     _read_sleeve_tick_returns_with_dt as _read_sleeve_tick_returns_with_dt,
+    _read_sleeve_tick_track as _read_sleeve_tick_track,
     _read_sleeve_trailing_dd_pct as _read_sleeve_trailing_dd_pct,
     _weighted_positions_carry_apr_pct as _weighted_positions_carry_apr_pct,
     collect_desk_sleeve_metrics as collect_desk_sleeve_metrics,
     compute_liquidity_ladder as compute_liquidity_ladder,
+    sleeve_ticks_paths as sleeve_ticks_paths,
 )
 from hl_quant.autopilot.caps import (
     _CARRY_SLEEVES as _CARRY_SLEEVES,
@@ -410,6 +413,7 @@ from hl_quant.autopilot.tick_inputs import (
     _READINESS_SLEEVES as _READINESS_SLEEVES,
     _TRADING_SLEEVES as _TRADING_SLEEVES,
     _backfill_tick_history as _backfill_tick_history,
+    _cta_universe_coins as _cta_universe_coins,
     _load_tick_market as _load_tick_market,
     _read_tick_sleeves as _read_tick_sleeves,
     _resolve_tick_dvol as _resolve_tick_dvol,

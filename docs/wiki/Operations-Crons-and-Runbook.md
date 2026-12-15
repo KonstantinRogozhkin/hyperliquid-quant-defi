@@ -70,6 +70,11 @@ make dashboard
 # Исторический A/B бэктест Spot+Perp (Baseline vs 7d-фильтр + HLP Auto-Sweep) за 60 дней
 .venv/bin/python scripts/analytics/run_hl_spot_perp_backtest.py --coins BTC,ETH,SOL,HYPE,PAXG,ZEC --days 60
 
+# Монте-Карло симулятор Autopilot: 100 вариантов будущего × 14 дней + 4 стресс-сценария,
+# сравнение текущего конфига с кандидатом (read-only: живые data/ не меняются)
+.venv/bin/python scripts/analytics/run_hl_autopilot_scenarios.py --paths 100 --days 14 \
+  --candidate max_rebalance_step_weight=0.12
+
 # Ручная отправка утреннего Telegram-дайджеста окупаемости (в проде уходит автоматически >= 08:00 UTC)
 .venv/bin/python scripts/analytics/run_hl_payback_digest.py
 

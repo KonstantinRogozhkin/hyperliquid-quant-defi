@@ -223,6 +223,10 @@ def main(
         help="Enable one-sided Page CUSUM alpha-decay brake scaling down/quarantining bleeding sleeves",
     ),
     telegram: bool = typer.Option(False, help="Send Rich HTML summary to Telegram"),
+    dump_config_json: Path | None = typer.Option(
+        None,
+        help="Write the resolved AutopilotConfig as JSON and exit without running a tick (scenario research)",
+    ),
 ) -> None:
     parsed_cta_universe = tuple(
         c.strip() for c in str(cta_universe or "").split(",") if c.strip()
@@ -366,6 +370,9 @@ def main(
         enable_dynamic_idle_floor_release=enable_dynamic_idle_floor_release,
         enable_cusum_alpha_brake=enable_cusum_alpha_brake,
     )
+    if dump_config_json is not None:
+        dump_config_json.write_text(json.dumps(cfg.to_dict(), sort_keys=True), encoding="utf-8")
+        return
     out_dir = state_dir or (data_root / "hl_autopilot")
     market = {}
     with httpx.Client(timeout=25.0) as client:
