@@ -285,7 +285,10 @@ from hl_quant.autopilot.risk_budget import (
     read_watch as read_watch,
 )
 from hl_quant.autopilot.trial import (
+    BENCHMARK as BENCHMARK,
+    MAX_LOGGED_REVISIONS as MAX_LOGGED_REVISIONS,
     PROFILES as PROFILES,
+    _log_environment_revision as _log_environment_revision,
     _observe_profile as _observe_profile,
     _publish_trial as _publish_trial,
     paired_comparison as paired_comparison,
