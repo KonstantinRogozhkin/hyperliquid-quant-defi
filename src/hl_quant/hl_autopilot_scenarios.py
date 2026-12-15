@@ -28,6 +28,7 @@ import multiprocessing
 import os
 import shutil
 import tempfile
+import time
 from collections import Counter
 from concurrent.futures import ProcessPoolExecutor
 from copy import deepcopy
@@ -45,10 +46,12 @@ from hl_quant.autopilot.tick import run_autopilot_tick
 from hl_quant.autopilot.tick_inputs import _read_tick_sleeves
 from hl_quant.autopilot.trial_inputs import _inventory, freeze_inputs
 from hl_quant.common.io import dict_or_empty, read_json_safe, write_json_atomic
+from hl_quant.common.state_io import exclusive_directory
 from hl_quant.common.num import as_float, as_int
 from hl_quant.domain.strategy_registry import carry_stress_ids
 
 HOUR_MS = 3_600_000
+DAY_MS = 24 * HOUR_MS
 HOURS_PER_YEAR = 8760.0
 STATE_FILES = ("state.json", "ticks.parquet", "rebalances.parquet")
 # Accrue by rate or by marks, never by a resampled equity track.
@@ -224,18 +227,44 @@ def _price_history(frozen: Path, coins: tuple[str, ...]) -> tuple[dict[str, list
     return history, dates
 
 
-def prepare_base(data_root: Path, work: Path, cfg: AutopilotConfig) -> SimBase:
-    """Freeze the live inputs and fund state into ``work`` (the live directories are only read)."""
+def _snapshot(data_root: Path, frozen: Path, state_dir: Path, attempts: int = 5) -> None:
+    """Copy the fund checkpoint and its inputs as one consistent snapshot.
+
+    The checkpoint is copied under the per-fund writer lock (no half-published tick), and the whole
+    copy is retried if any live input changed meanwhile: a child update plus an allocator tick in
+    between would leave the fund's accepted sleeve baselines ahead of the frozen child ledgers.
+    """
+    fund_dir = data_root / "hl_autopilot"
+    if not fund_dir.is_dir():
+        raise ValueError(f"No Autopilot fund directory at {fund_dir}")
+    for _ in range(attempts):
+        for target in (frozen, state_dir):
+            shutil.rmtree(target, ignore_errors=True)
+            target.mkdir(parents=True)
+        before = _inventory(data_root)
+        with exclusive_directory(fund_dir):
+            for name in STATE_FILES:
+                if (fund_dir / name).is_file():
+                    shutil.copy2(fund_dir / name, state_dir / name)
+        try:
+            # The forward_trial inventory: child ledgers, benchmarks, the circuit breaker and reserve quotes.
+            freeze_inputs(data_root, frozen, {})
+        except RuntimeError:
+            continue
+        if _inventory(data_root) == before:
+            return
+    raise RuntimeError("Live inputs kept changing while taking the scenario snapshot; retry later")
+
+
+def prepare_base(data_root: Path, work: Path, cfg: AutopilotConfig, *, capture_ms: int | None = None) -> SimBase:
+    """Freeze the live inputs and fund state into ``work`` (the live directories are only read).
+
+    ``capture_ms`` is the snapshot instant (wall clock by default): reserve quote ages are kept relative to it.
+    """
     frozen = work / "inputs"
-    frozen.mkdir(parents=True, exist_ok=True)
-    # The forward_trial inventory: child ledgers, benchmarks, the circuit breaker and reserve-guard quotes.
-    freeze_inputs(data_root, frozen, {})
     state_dir = work / "state"
-    state_dir.mkdir(parents=True, exist_ok=True)
-    for name in STATE_FILES:
-        src = data_root / "hl_autopilot" / name
-        if src.is_file():
-            shutil.copy2(src, state_dir / name)
+    _snapshot(data_root, frozen, state_dir)
+    captured = int(time.time() * 1000) if capture_ms is None else int(capture_ms)
     state = read_json_safe(state_dir / "state.json") or {}
     start_ms = as_int(state.get("last_tick_ms"), 0)
     if start_ms <= 0:
@@ -259,7 +288,7 @@ def prepare_base(data_root: Path, work: Path, cfg: AutopilotConfig) -> SimBase:
         start_ms=start_ms,
         start_net_equity_usd=as_float(state.get("net_equity_usd"), cfg.starting_capital_usd),
         start_marks=marks,
-        quote_anchor_ms=_quote_anchor_ms(frozen, start_ms),
+        quote_anchor_ms=_quote_anchor_ms(frozen, start_ms, captured),
     )
 
 
@@ -327,7 +356,8 @@ class _PathWorld:
     quotes: dict[str, np.ndarray]
     tier0_apr: np.ndarray
     price_paths: dict[str, np.ndarray]  # per-step marks
-    day_closes: dict[str, list[list[float]]]  # completed daily closes appended per day index
+    day_closes: dict[str, list[float]]  # simulated close of each UTC day, the start's partial day first
+    completed_days: list[int] = field(default_factory=list)  # UTC days completed before each step
 
 
 def build_world(
@@ -389,11 +419,16 @@ def build_world(
         mult = stress.tier0_apr_mult if stress is not None and stress.active(days[k]) else 1.0
         tier0[k] = max(0.0, t0 * mult + z)
 
-    # CTA prices: joint bootstrap of daily log returns, linear within a day; a one-off shock on its start day.
+    # CTA prices: joint bootstrap of daily log returns over UTC days, linear within a day, starting
+    # from the fund's accepted marks partway through the start's UTC day; a one-off shock on its start day.
     price_paths: dict[str, np.ndarray] = {}
-    day_closes: dict[str, list[list[float]]] = {}
+    day_closes: dict[str, list[float]] = {}
+    step_ms = int(round(step_h * HOUR_MS))
+    times = [base.start_ms + (k + 1) * step_ms for k in range(steps)]
+    day0 = base.start_ms // DAY_MS
+    completed = [int(t // DAY_MS - day0) for t in times]
+    n_days = completed[-1] + 1
     coins = sorted(base.price_history)
-    n_days = int(math.ceil(settings.horizon_days)) + 1
     if coins:
         mat = np.array([base.price_history[c] for c in coins], dtype=float)
         with np.errstate(divide="ignore", invalid="ignore"):
@@ -408,21 +443,25 @@ def build_world(
         if stress is not None and stress.price_shock_pct:
             shock_day = min(n_days - 1, max(0, int(stress.start_day)))
             daily[:, shock_day] += math.log1p(stress.price_shock_pct / 100.0)
+        rest0 = 1.0 - (base.start_ms - day0 * DAY_MS) / DAY_MS  # share of the start day still ahead
         for ci, coin in enumerate(coins):
             last = base.start_marks.get(coin) or base.price_history[coin][-1]
             if not math.isfinite(last) or last <= 0:
                 continue
-            day_end = last * np.exp(np.cumsum(daily[ci]))
+            day_end = np.empty(n_days)
+            px = last
+            for d in range(n_days):
+                px *= math.exp(daily[ci, d] * (rest0 if d == 0 else 1.0))
+                day_end[d] = px
             marks = np.empty(steps)
-            for k in range(steps):
-                day_f = days[k]
-                d0 = int(day_f // 1)
-                frac = day_f - d0
-                start_px = last if d0 == 0 else day_end[d0 - 1]
-                marks[k] = start_px * math.exp(daily[ci, d0] * frac) if d0 < n_days else day_end[-1]
+            for k, t in enumerate(times):
+                d = completed[k]
+                start_t = base.start_ms if d == 0 else (day0 + d) * DAY_MS
+                start_px = last if d == 0 else day_end[d - 1]
+                marks[k] = start_px * math.exp(daily[ci, d] * (t - start_t) / DAY_MS)
             price_paths[coin] = marks
-            day_closes[coin] = [list(map(float, day_end[: d + 1])) for d in range(n_days)]
-    return _PathWorld(sleeve_returns, quotes, tier0, price_paths, day_closes)
+            day_closes[coin] = [float(x) for x in day_end]
+    return _PathWorld(sleeve_returns, quotes, tier0, price_paths, day_closes, completed)
 
 
 # --- one path --------------------------------------------------------------------------------------------------
@@ -452,15 +491,15 @@ def _quote_stamp(doc: Any, keys: tuple[str, ...]) -> int:
     return as_int(dict_or_empty(holder).get(keys[-1]))
 
 
-def _quote_anchor_ms(frozen: Path, start_ms: int) -> int:
-    """The snapshot's capture instant: no earlier than the last fund tick or the newest reserve quote.
+def _quote_anchor_ms(frozen: Path, start_ms: int, capture_ms: int) -> int:
+    """The instant reserve quote ages are measured from: the snapshot's capture time.
 
-    The peg watch refreshes its quote every minute between allocator ticks, so a frozen quote can be
-    newer than ``last_tick_ms``. Shifting by ``now - last_tick_ms`` would put it in the future, which
-    the reserve guard rejects.
+    Ages are kept as they were at capture, so a quote that was already stale stays stale, and one the
+    peg watch refreshed after ``last_tick_ms`` is not pushed into the future (which the reserve guard
+    rejects). Never earlier than the last fund tick or the newest quote, in case of clock skew.
     """
     stamps = [_quote_stamp(read_json_safe(frozen / rel), keys) for rel, keys in _RESERVE_QUOTES]
-    return max([start_ms, *stamps])
+    return max([start_ms, capture_ms, *stamps])
 
 
 def _freshen_reserve_quotes(frozen: Path, root: Path, base_ms: int, now_ms: int) -> None:
@@ -541,13 +580,18 @@ def _advance_sleeves(
 
 
 def _market(base: SimBase, world: _PathWorld, k: int, step_h: float) -> dict[str, Any]:
-    day_idx = int(((k + 1) * step_h / 24.0) // 1)
+    """Completed UTC daily candles (as the live collector admits them) plus the path's current marks."""
+    n_done = world.completed_days[k] if k < len(world.completed_days) else 0
+    # A partial candle for the start's UTC day in the history is superseded by its simulated close.
+    start_day = _utc_day(base.start_ms)
     closes: dict[str, list[float]] = {}
     mids: dict[str, float] = {}
     for coin, hist in base.price_history.items():
         if coin not in world.price_paths:
             continue
-        done = world.day_closes[coin][day_idx - 1] if day_idx > 0 else []
+        if n_done and base.price_dates and base.price_dates[-1] == start_day:
+            hist = hist[:-1]
+        done = world.day_closes[coin][:n_done]
         closes[coin] = [float(x) for x in [*hist, *done][-75:] if math.isfinite(x)]
         mids[coin] = float(world.price_paths[coin][k])
     return {"closes": closes, "mids": mids, "funding": {}}

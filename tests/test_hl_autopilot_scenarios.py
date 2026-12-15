@@ -190,6 +190,47 @@ def test_price_paths_start_at_the_funds_accepted_cta_marks(tmp_path: Path) -> No
     assert moved.price_paths["ETH"] == pytest.approx(plain.price_paths["ETH"])
 
 
+def test_daily_closes_follow_utc_candles_from_a_mid_day_start(tmp_path: Path) -> None:
+    cfg = _build_paper_root(tmp_path / "paper")
+    base = sc.prepare_base(tmp_path / "paper", tmp_path / "work", cfg)
+    start = (base.start_ms // sc.DAY_MS) * sc.DAY_MS + 20 * HOUR_MS  # 20:00 UTC
+    base = replace(base, start_ms=start)
+    settings = replace(SMALL, horizon_days=2.0)
+    world = sc.build_world(base, settings, None, seed=5)
+    # Steps at 00:00, 04:00, ... : the start day's candle completes at the first step.
+    assert world.completed_days[:7] == [1, 1, 1, 1, 1, 1, 2]
+    n_hist = len(base.price_history["BTC"])
+    first = sc._market(base, world, 0, settings.step_hours)
+    assert len(first["closes"]["BTC"]) == min(75, n_hist + 1)
+    # At midnight the mark equals the completed day's close; prices are continuous across the boundary.
+    assert first["mids"]["BTC"] == pytest.approx(world.day_closes["BTC"][0])
+    assert first["closes"]["BTC"][-1] == pytest.approx(world.day_closes["BTC"][0])
+    later = sc._market(base, world, 6, settings.step_hours)
+    assert later["closes"]["BTC"][-2:] == pytest.approx(world.day_closes["BTC"][:2])
+
+
+def test_snapshot_retries_when_a_live_input_changes_mid_copy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = tmp_path / "paper"
+    cfg = _build_paper_root(root)
+    child = root / "hl_cex_dex_paper" / "state.json"
+    real_freeze = sc.freeze_inputs
+    calls: list[int] = []
+
+    def racing_freeze(data_root: Path, frozen: Path, market: dict[str, Any]) -> str:
+        calls.append(1)
+        out = real_freeze(data_root, frozen, market)
+        if len(calls) == 1:  # a child ledger update lands after the fund checkpoint was copied
+            doc = json.loads(child.read_text())
+            _write_json(child, {**doc, "equity_usd": doc["equity_usd"] + 1_000.0})
+        return out
+
+    monkeypatch.setattr(sc, "freeze_inputs", racing_freeze)
+    base = sc.prepare_base(root, tmp_path / "work", cfg)
+    assert len(calls) == 2
+    frozen_child = json.loads((base.data_root / "hl_cex_dex_paper" / "state.json").read_text())
+    assert frozen_child == json.loads(child.read_text())
+
+
 def test_simulated_xs_equity_survives_the_ticks_mark_to_market(tmp_path: Path) -> None:
     cfg = _build_paper_root(tmp_path / "paper")
     base = sc.prepare_base(tmp_path / "paper", tmp_path / "work", cfg)
@@ -242,14 +283,30 @@ def test_reserve_quotes_newer_than_the_last_tick_stay_fresh(tmp_path: Path) -> N
     _write_json(frozen / "hl_hyperevm_defi/snapshot.json", {"observed_at_ms": start_ms - 600_000})
     _write_json(frozen / "hl_hyperevm_yield_stack/snapshot.json", {"inputs": {"observed_at_ms": start_ms - 600_000}})
     sc._link_tree(frozen, root)
-    anchor = sc._quote_anchor_ms(frozen, start_ms)
-    assert anchor == start_ms + 120_000
+    capture = start_ms + 150_000  # the snapshot is taken 30 s after that refresh
+    anchor = sc._quote_anchor_ms(frozen, start_ms, capture)
+    assert anchor == capture
     now = start_ms + 4 * HOUR_MS
     sc._freshen_reserve_quotes(frozen, root, start_ms, now)
     assert reserve_guard(root, now).blocked  # anchored at the last tick, the quote lands in the future
     sc._freshen_reserve_quotes(frozen, root, anchor, now)
-    assert json.loads((root / QUOTE_FILE).read_text())["observed_ms"] == now
+    assert json.loads((root / QUOTE_FILE).read_text())["observed_ms"] == now - 30_000
     assert not reserve_guard(root, now).blocked
+
+
+def test_reserve_quotes_that_were_stale_at_capture_stay_stale(tmp_path: Path) -> None:
+    # Tick at 12:00, last peg quote at 13:00, snapshot at 14:00: the live guard rejects the hour-old quote.
+    frozen, root = tmp_path / "frozen", tmp_path / "root"
+    start_ms = T0
+    _write_json(frozen / QUOTE_FILE, {"observed_ms": start_ms + HOUR_MS, "deviation_bps": 3.0})
+    _write_json(frozen / "hl_hyperevm_defi/snapshot.json", {"observed_at_ms": start_ms})
+    _write_json(frozen / "hl_hyperevm_yield_stack/snapshot.json", {"inputs": {"observed_at_ms": start_ms}})
+    sc._link_tree(frozen, root)
+    anchor = sc._quote_anchor_ms(frozen, start_ms, start_ms + 2 * HOUR_MS)
+    now = start_ms + 6 * HOUR_MS
+    sc._freshen_reserve_quotes(frozen, root, anchor, now)
+    assert json.loads((root / QUOTE_FILE).read_text())["observed_ms"] == now - HOUR_MS
+    assert reserve_guard(root, now).blocked
 
 
 def test_daily_book_rolls_simulated_equity_into_dated_daily_returns() -> None:
