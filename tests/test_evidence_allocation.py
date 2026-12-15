@@ -162,3 +162,17 @@ def test_profile_d_targets_respect_shared_hard_sleeve_caps(tmp_path):
     decision = state["risk_telemetry"]["evidence_allocation"]["sleeves"]["hip3_paper"]
     assert decision["decision"] == "proven" and decision["weight"] == pytest.approx(0.10)
     assert state["target_weights"]["hip3_paper"] <= 0.02 + 1e-9
+
+
+def test_ticks_crossing_midnight_are_split_so_days_match_one_day_of_tier0():
+    # 1.001h ticks never align with midnight; a sleeve earning exactly Tier-0 has no evidence either way.
+    dt = 1.001
+    per_tick = TIER0 / 100.0 / 365.0 / 24.0 * dt
+    sleeve = {"active": True, "full_returns": [per_tick] * 288, "full_returns_dt_hours": [dt] * 288}
+    ev = sleeve_evidence(sleeve, tier0_apr_pct=TIER0)
+    assert ev["n_days"] == 12
+    assert abs(ev["excess_apr_pct"]) < 1e-6
+    assert abs(ev["t_stat"]) < 2.0
+    base = {"s": 0.02, "tier0_lending_reserve": 0.98}
+    _, telemetry = evidence_target_weights({"s": sleeve}, base, policy=EvidencePolicy(), tier0_apr_pct=TIER0)
+    assert telemetry["sleeves"]["s"]["decision"] == "inconclusive"

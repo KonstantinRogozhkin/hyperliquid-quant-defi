@@ -36,20 +36,26 @@ ZERO_VARIANCE_T_STAT = 50.0
 
 
 def _complete_daily_returns(rets: list[float], dts: list[float] | None) -> list[float]:
-    """Sum returns into consecutive 24h buckets of elapsed time and drop an unfinished last bucket.
+    """Exact 24h buckets of elapsed time; an unfinished last bucket is dropped.
 
-    A partial day would be charged a full day of Tier-0 and weigh as a full observation, so a new
-    bucket starting could flip the statistic without any change in performance.
+    A tick interval that crosses midnight is split between the two days pro rata to time, so every
+    kept bucket spans exactly 24h and matches the one day of Tier-0 it is compared with. A partial
+    day would be charged a full day of Tier-0 and weigh as a full observation.
     """
     sums: dict[int, float] = {}
     hours: dict[int, float] = {}
     elapsed = 0.0
     for i, r in enumerate(rets):
         dt_h = max(0.05, float(dts[i])) if dts is not None else 4.0
-        day = int(max(0.0, elapsed + dt_h - 1e-9) // 24.0)
-        elapsed += dt_h
-        sums[day] = sums.get(day, 0.0) + float(r)
-        hours[day] = hours.get(day, 0.0) + dt_h
+        start, end = elapsed, elapsed + dt_h
+        while end - start > 1e-9:
+            day = int((start + 1e-9) // 24.0)
+            seg_end = min(end, (day + 1) * 24.0)
+            share = (seg_end - start) / dt_h
+            sums[day] = sums.get(day, 0.0) + float(r) * share
+            hours[day] = hours.get(day, 0.0) + (seg_end - start)
+            start = seg_end
+        elapsed = end
     return [sums[d] for d in sorted(sums) if hours[d] >= 24.0 - 1e-6]
 
 
