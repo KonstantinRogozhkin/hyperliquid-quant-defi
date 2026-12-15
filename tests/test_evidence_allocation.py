@@ -102,3 +102,63 @@ def test_inactive_sleeves_get_nothing():
     assert weights["x"] == 0.0
     assert weights["tier0_lending_reserve"] == pytest.approx(1.0)
     assert telemetry["sleeves"] == {}
+
+
+def test_zero_variance_record_keeps_its_direction():
+    hours = 24 * 12
+    idle = {"active": True, "full_returns": [0.0] * hours, "full_returns_dt_hours": [1.0] * hours}
+    ev = sleeve_evidence(idle, tier0_apr_pct=TIER0)  # earns nothing while Tier-0 pays 7.25%
+    assert ev["t_stat"] < -2.0
+    steady = TIER0 / 100.0 / 365.0 / 24.0 + 0.0005 / 24.0
+    rich = {"active": True, "full_returns": [steady] * hours, "full_returns_dt_hours": [1.0] * hours}
+    assert sleeve_evidence(rich, tier0_apr_pct=TIER0)["t_stat"] > 2.0
+    base = {"idle": 0.02, "rich": 0.02, "tier0_lending_reserve": 0.96}
+    _, telemetry = evidence_target_weights({"idle": idle, "rich": rich}, base, policy=EvidencePolicy(), tier0_apr_pct=TIER0)
+    assert telemetry["sleeves"]["idle"]["decision"] == "losing"
+    assert telemetry["sleeves"]["rich"]["decision"] == "proven"
+
+
+def test_unfinished_day_does_not_move_the_statistic():
+    sleeve = _sleeve(0.004, 0.003, 12, seed=50)
+    before = sleeve_evidence(sleeve, tier0_apr_pct=TIER0)
+    one_more_hour = {
+        "active": True,
+        "full_returns": [*sleeve["full_returns"], (TIER0 / 100.0 / 365.0 + 0.004) / 24.0],
+        "full_returns_dt_hours": [*sleeve["full_returns_dt_hours"], 1.0],
+    }
+    after = sleeve_evidence(one_more_hour, tier0_apr_pct=TIER0)
+    assert after["n_days"] == before["n_days"] == 12
+    assert after["t_stat"] == before["t_stat"]
+    assert after["days"] == pytest.approx(before["days"] + 1 / 24, abs=0.01)
+
+
+def test_profile_d_targets_respect_shared_hard_sleeve_caps(tmp_path):
+    from hl_quant.autopilot.config import AutopilotConfig
+    from hl_quant.autopilot.tick import run_autopilot_tick
+
+    proven = _sleeve(0.01, 0.003, 14, seed=60)
+    sleeves = {
+        "hip3_paper": {
+            **proven,
+            "returns": proven["full_returns"],
+            "returns_dt_hours": proven["full_returns_dt_hours"],
+            "equity_usd": 50_000.0,
+            "starting_capital_usd": 50_000.0,
+            "positions_count": 2,
+            "deployed_frac": 0.3,
+            "apr_pct": 25.0,
+        },
+        "tier0_lending_reserve": {"active": True, "apr_pct": TIER0},
+    }
+    market = {"closes": {"BTC": [100.0] * 75}, "mids": {"BTC": 100.0}, "funding": {}}
+    state = run_autopilot_tick(
+        data_root=tmp_path,
+        cfg=AutopilotConfig(max_hip3_weight=0.02),
+        now_ms=1_797_000_000_000,
+        market_snapshot=market,
+        sleeve_snapshot=sleeves,
+        risk_policy=EvidencePolicy(),
+    )["state"]
+    decision = state["risk_telemetry"]["evidence_allocation"]["sleeves"]["hip3_paper"]
+    assert decision["decision"] == "proven" and decision["weight"] == pytest.approx(0.10)
+    assert state["target_weights"]["hip3_paper"] <= 0.02 + 1e-9

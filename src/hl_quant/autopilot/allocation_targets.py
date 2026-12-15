@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field, replace
 from typing import Any
 
+from hl_quant.autopilot.caps import _enforce_post_ewma_hard_caps
 from hl_quant.autopilot.config import AutopilotConfig
 from hl_quant.autopilot.cta_tick import CtaValuation
 from hl_quant.autopilot.sleeve_quality import _build_autopilot_smart_regime_summary
@@ -117,8 +118,19 @@ def _model_targets(
             (ctx.sleeves.get("tier0_lending_reserve") or {}).get("apr_pct"), cfg.default_tier0_lending_apr_pct
         )
         target_weights, evidence_allocation = allocate(ctx.sleeves, target_weights, tier0_apr_pct=tier0_apr)
-        # The base model's protected floors belong to its own rule, not to this profile's.
+        # The base model's protected floors belong to its own rule, not to this profile's; its hard
+        # sleeve caps are shared risk limits and bind before the first booking too.
         post_ewma_floors = {}
+        target_weights = _enforce_post_ewma_hard_caps(
+            target_weights,
+            ctx.sleeves,
+            cfg=eff_cfg,
+            internal_hlp_share=max(
+                0.0, min(1.0, as_float((ctx.sleeves.get("spot_perp_paper") or {}).get("internal_hlp_share"), 0.0))
+            ),
+            floors={},
+            cusum_budget_scales=cusum_decay_telemetry.get("budget_scales") or None,
+        )
     return ModelTargets(
         eff_cfg=eff_cfg,
         smart_autopilot_regime_summary=smart_autopilot_regime_summary,

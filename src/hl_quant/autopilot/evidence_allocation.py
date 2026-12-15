@@ -24,13 +24,33 @@ from typing import Any
 
 import numpy as np
 
-from hl_quant.autopilot.expected_returns import _bucket_returns_by_day, _select_payback_return_series
+from hl_quant.autopilot.expected_returns import _select_payback_return_series
 from hl_quant.autopilot.risk_budget import RESERVE, PaperRiskPolicy
 from hl_quant.common.num import as_float
 
 # Kept at the base model weight: reserves, the passive yield core and the directional hedge.
 BASE_KEYS = frozenset({"hyperevm_yield_stack", "hlp_savings_reserve", "crisis_cta"})
 NON_SLEEVE_KEYS = BASE_KEYS | {RESERVE, "uninvested_cash", "cash"}
+# Finite stand-in for a zero-variance record: its sign decides, its size passes any threshold.
+ZERO_VARIANCE_T_STAT = 50.0
+
+
+def _complete_daily_returns(rets: list[float], dts: list[float] | None) -> list[float]:
+    """Sum returns into consecutive 24h buckets of elapsed time and drop an unfinished last bucket.
+
+    A partial day would be charged a full day of Tier-0 and weigh as a full observation, so a new
+    bucket starting could flip the statistic without any change in performance.
+    """
+    sums: dict[int, float] = {}
+    hours: dict[int, float] = {}
+    elapsed = 0.0
+    for i, r in enumerate(rets):
+        dt_h = max(0.05, float(dts[i])) if dts is not None else 4.0
+        day = int(max(0.0, elapsed + dt_h - 1e-9) // 24.0)
+        elapsed += dt_h
+        sums[day] = sums.get(day, 0.0) + float(r)
+        hours[day] = hours.get(day, 0.0) + dt_h
+    return [sums[d] for d in sorted(sums) if hours[d] >= 24.0 - 1e-6]
 
 
 @dataclass(frozen=True)
@@ -63,14 +83,18 @@ def sleeve_evidence(s_info: dict[str, Any], *, tier0_apr_pct: float) -> dict[str
         rets, dts = _select_payback_return_series(s_info)
     hours = sum(max(0.05, d) for d in dts) if dts is not None else float(len(rets)) * 4.0
     days = hours / 24.0
-    daily = np.asarray(_bucket_returns_by_day(rets, dts), dtype=float) if rets else np.asarray([])
+    daily = np.asarray(_complete_daily_returns(rets, dts), dtype=float)
     excess = daily - max(0.0, tier0_apr_pct) / 100.0 / 365.0
     n = int(excess.size)
     if n < 2:
         return {"days": round(days, 2), "n_days": n, "t_stat": 0.0, "excess_apr_pct": 0.0}
     sd = float(np.std(excess, ddof=1))
     mean = float(np.mean(excess))
-    t_stat = mean / (sd / math.sqrt(n)) if sd > 1e-12 else 0.0
+    if sd > 1e-12:
+        t_stat = mean / (sd / math.sqrt(n))
+    else:
+        # A constant record is as conclusive as it gets: keep its direction.
+        t_stat = math.copysign(ZERO_VARIANCE_T_STAT, mean) if abs(mean) > 1e-12 else 0.0
     return {
         "days": round(days, 2),
         "n_days": n,

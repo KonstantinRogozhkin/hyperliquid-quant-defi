@@ -287,7 +287,9 @@ from hl_quant.autopilot.risk_budget import (
 from hl_quant.autopilot.evidence_allocation import (
     BASE_KEYS as BASE_KEYS,
     NON_SLEEVE_KEYS as NON_SLEEVE_KEYS,
+    ZERO_VARIANCE_T_STAT as ZERO_VARIANCE_T_STAT,
     EvidencePolicy as EvidencePolicy,
+    _complete_daily_returns as _complete_daily_returns,
     evidence_target_weights as evidence_target_weights,
     sleeve_evidence as sleeve_evidence,
 )
