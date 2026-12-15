@@ -178,6 +178,7 @@ def _record_portfolio(
                 "rebalance_l1_deadband_pct": rotation.bands.effective_l1_deadband_pct,
                 "rebalance_contributions": quote.payback_uncertainty_diag.get("contributions", {}),
                 "expected_apr_breakdown": quote.payback_uncertainty_diag.get("expected_apr_breakdown", {}),
+                **({"evidence_allocation": model.evidence_allocation} if model.evidence_allocation else {}),
                 "incomplete_fee_sleeves": list(book.incomplete_fee_sleeves),
                 "attributed_sleeve_fees_usd": book.attributed_cost_usd,
                 "emergency_breach_triggers": allocation.breaches.emergency_breach_triggers,

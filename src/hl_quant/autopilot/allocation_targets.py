@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from hl_quant.autopilot.config import AutopilotConfig
@@ -24,6 +24,8 @@ class ModelTargets:
     cusum_decay_telemetry: dict[str, Any]
     post_ewma_floors: dict[str, float]
     target_weights: dict[str, float]
+    # Decision record of a profile that replaces the model targets (forward-trial profile D).
+    evidence_allocation: dict[str, Any] = field(default_factory=dict)
 
 
 def _model_targets(
@@ -108,6 +110,15 @@ def _model_targets(
         now_ms=ctx.ts_ms,
         protected_floors_out=post_ewma_floors,
     )
+    evidence_allocation: dict[str, Any] = {}
+    allocate = getattr(ctx.risk_policy, "allocate", None)
+    if allocate is not None:
+        tier0_apr = as_float(
+            (ctx.sleeves.get("tier0_lending_reserve") or {}).get("apr_pct"), cfg.default_tier0_lending_apr_pct
+        )
+        target_weights, evidence_allocation = allocate(ctx.sleeves, target_weights, tier0_apr_pct=tier0_apr)
+        # The base model's protected floors belong to its own rule, not to this profile's.
+        post_ewma_floors = {}
     return ModelTargets(
         eff_cfg=eff_cfg,
         smart_autopilot_regime_summary=smart_autopilot_regime_summary,
@@ -115,4 +126,5 @@ def _model_targets(
         cusum_decay_telemetry=cusum_decay_telemetry,
         post_ewma_floors=post_ewma_floors,
         target_weights=target_weights,
+        evidence_allocation=evidence_allocation,
     )

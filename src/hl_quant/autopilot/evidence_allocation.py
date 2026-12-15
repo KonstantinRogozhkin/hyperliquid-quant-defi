@@ -1,0 +1,154 @@
+"""Forward-trial profile D: allocate active capital only on live evidence of excess over Tier-0.
+
+The production allocator blends fixed priors, quote-based carry estimates, floors and tilts. Profile D
+replaces only the model targets of market-neutral sleeves with one explicit rule and keeps the rest of
+the risk machinery (EWMA, step limits, hard caps, coin and cluster limits) shared with the other
+profiles, so ``D - B`` in the forward trial measures the allocation rule itself:
+
+* passive core, Crisis-CTA and HLP keep the base model weights;
+* only sleeves the base model admits (weight > 0) are sized: admission gates (sandbox, readiness,
+  graduation, quarantine) stay with the shared machinery, profile D changes sizing only;
+* a sleeve with fewer than ``min_evidence_days`` of live history, or with an inconclusive record,
+  gets a fixed incubation weight (no backtest, prior or quoted carry);
+* a sleeve whose daily excess over Tier-0 has ``t <= max_loss_t_stat`` gets nothing;
+* sleeves with ``t >= min_t_stat`` share ``active_budget`` in proportion to ``t`` (signal to noise),
+  capped per sleeve;
+* everything left goes to the Tier-0 reserve.
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+from typing import Any
+
+import numpy as np
+
+from hl_quant.autopilot.expected_returns import _bucket_returns_by_day, _select_payback_return_series
+from hl_quant.autopilot.risk_budget import RESERVE, PaperRiskPolicy
+from hl_quant.common.num import as_float
+
+# Kept at the base model weight: reserves, the passive yield core and the directional hedge.
+BASE_KEYS = frozenset({"hyperevm_yield_stack", "hlp_savings_reserve", "crisis_cta"})
+NON_SLEEVE_KEYS = BASE_KEYS | {RESERVE, "uninvested_cash", "cash"}
+
+
+@dataclass(frozen=True)
+class EvidencePolicy(PaperRiskPolicy):
+    """Paper risk limits of profile B plus the evidence allocation rule."""
+
+    allocator: str = "evidence_v1"
+    min_evidence_days: float = 10.0
+    min_t_stat: float = 2.0
+    max_loss_t_stat: float = -1.0
+    active_budget: float = 0.25
+    max_sleeve_weight: float = 0.10
+    incubation_weight: float = 0.01
+    max_incubation_total: float = 0.05
+
+    def allocate(
+        self, sleeves: dict[str, dict[str, Any]], base: dict[str, float], *, tier0_apr_pct: float
+    ) -> tuple[dict[str, float], dict[str, Any]]:
+        return evidence_target_weights(sleeves, base, policy=self, tier0_apr_pct=tier0_apr_pct)
+
+
+def sleeve_evidence(s_info: dict[str, Any], *, tier0_apr_pct: float) -> dict[str, float]:
+    """Daily excess over Tier-0 on the sleeve's whole live track (config epochs are not cut)."""
+    full = s_info.get("full_returns")
+    if isinstance(full, list) and len(full) >= 2:
+        rets = [float(r) for r in full if isinstance(r, (int, float)) and math.isfinite(float(r))]
+        raw_dts = s_info.get("full_returns_dt_hours")
+        dts = [float(d) for d in raw_dts] if isinstance(raw_dts, list) and len(raw_dts) == len(rets) else None
+    else:
+        rets, dts = _select_payback_return_series(s_info)
+    hours = sum(max(0.05, d) for d in dts) if dts is not None else float(len(rets)) * 4.0
+    days = hours / 24.0
+    daily = np.asarray(_bucket_returns_by_day(rets, dts), dtype=float) if rets else np.asarray([])
+    excess = daily - max(0.0, tier0_apr_pct) / 100.0 / 365.0
+    n = int(excess.size)
+    if n < 2:
+        return {"days": round(days, 2), "n_days": n, "t_stat": 0.0, "excess_apr_pct": 0.0}
+    sd = float(np.std(excess, ddof=1))
+    mean = float(np.mean(excess))
+    t_stat = mean / (sd / math.sqrt(n)) if sd > 1e-12 else 0.0
+    return {
+        "days": round(days, 2),
+        "n_days": n,
+        "t_stat": round(t_stat, 3),
+        "excess_apr_pct": round(mean * 365.0 * 100.0, 3),
+    }
+
+
+def evidence_target_weights(
+    sleeves: dict[str, dict[str, Any]],
+    base: dict[str, float],
+    *,
+    policy: EvidencePolicy,
+    tier0_apr_pct: float,
+) -> tuple[dict[str, float], dict[str, Any]]:
+    """Profile D weights (sum to 1) and a per-sleeve decision record for telemetry."""
+    out = {k: max(0.0, as_float(base.get(k), 0.0)) for k in BASE_KEYS if k in base}
+    decisions: dict[str, dict[str, Any]] = {}
+    proven: dict[str, float] = {}
+    incubating: list[str] = []
+    for name in sorted(k for k in base if k not in NON_SLEEVE_KEYS):
+        info = sleeves.get(name) or {}
+        if not info.get("active") or as_float(base.get(name), 0.0) <= 1e-6:
+            out[name] = 0.0
+            continue
+        ev = sleeve_evidence(info, tier0_apr_pct=tier0_apr_pct)
+        if ev["days"] < policy.min_evidence_days:
+            decision = "incubating"
+            incubating.append(name)
+        elif ev["t_stat"] >= policy.min_t_stat:
+            decision = "proven"
+            proven[name] = ev["t_stat"]
+        elif ev["t_stat"] <= policy.max_loss_t_stat:
+            decision = "losing"
+            out[name] = 0.0
+        else:
+            decision = "inconclusive"
+            incubating.append(name)
+        decisions[name] = {**ev, "decision": decision}
+
+    incubation = policy.incubation_weight
+    if incubating and incubation * len(incubating) > policy.max_incubation_total:
+        incubation = policy.max_incubation_total / len(incubating)
+    for name in incubating:
+        out[name] = incubation
+
+    # Water-fill the active budget in proportion to t, never above the per-sleeve cap.
+    remaining = dict(proven)
+    budget = max(0.0, policy.active_budget)
+    while remaining and budget > 1e-9:
+        total_t = sum(remaining.values())
+        capped = {k for k, t in remaining.items() if budget * t / total_t >= policy.max_sleeve_weight}
+        if not capped:
+            for k, t in remaining.items():
+                out[k] = budget * t / total_t
+            break
+        for k in capped:
+            out[k] = policy.max_sleeve_weight
+            budget -= policy.max_sleeve_weight
+            remaining.pop(k)
+
+    for name in decisions:
+        decisions[name]["weight"] = round(out.get(name, 0.0), 6)
+    out[RESERVE] = max(0.0, 1.0 - sum(v for k, v in out.items() if k != RESERVE))
+    if sum(out.values()) > 1.0 + 1e-9:
+        # Base reserves + CTA + active > 1: shrink the active part, never the passive core.
+        active_keys = [k for k in out if k not in BASE_KEYS and k != RESERVE]
+        over = sum(out.values()) - 1.0
+        active_total = sum(out[k] for k in active_keys)
+        if active_total > 1e-12:
+            scale = max(0.0, (active_total - over) / active_total)
+            for k in active_keys:
+                out[k] *= scale
+    telemetry = {
+        "allocator": policy.allocator,
+        "tier0_apr_pct": round(tier0_apr_pct, 4),
+        "active_budget": policy.active_budget,
+        "incubation_weight": round(incubation, 6),
+        "sleeves": decisions,
+    }
+    return out, telemetry

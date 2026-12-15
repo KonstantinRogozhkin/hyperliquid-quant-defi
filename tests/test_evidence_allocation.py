@@ -1,0 +1,104 @@
+"""Forward-trial profile D: active capital only on live evidence of excess over Tier-0."""
+
+from __future__ import annotations
+
+import numpy as np
+import pytest
+
+from hl_quant.autopilot.evidence_allocation import EvidencePolicy, evidence_target_weights, sleeve_evidence
+
+TIER0 = 7.25
+
+
+def _sleeve(daily_excess_mean: float, daily_sd: float, days: int, seed: int) -> dict:
+    """Hourly ticks whose daily sums have the given excess over Tier-0 and dispersion."""
+    rng = np.random.default_rng(seed)
+    tier0_daily = TIER0 / 100.0 / 365.0
+    rets: list[float] = []
+    for _ in range(days):
+        day = tier0_daily + daily_excess_mean + rng.normal(0.0, daily_sd)
+        rets.extend([day / 24.0] * 24)
+    return {"active": True, "full_returns": rets, "full_returns_dt_hours": [1.0] * len(rets)}
+
+
+def test_sleeve_evidence_measures_excess_over_tier0_on_the_whole_track():
+    ev = sleeve_evidence(_sleeve(0.01, 0.01, 16, seed=1), tier0_apr_pct=TIER0)
+    assert ev["days"] == pytest.approx(16.0)
+    assert ev["n_days"] == 16
+    assert ev["t_stat"] > 2.0
+    assert ev["excess_apr_pct"] == pytest.approx(365.0, rel=0.35)
+    flat = sleeve_evidence(_sleeve(0.0, 1e-6, 16, seed=2), tier0_apr_pct=TIER0)
+    assert abs(flat["excess_apr_pct"]) < 0.5
+
+
+def test_evidence_rule_funds_proven_sleeves_and_starves_losers():
+    base = {
+        "hyperevm_yield_stack": 0.50,
+        "crisis_cta": 0.05,
+        "tier0_lending_reserve": 0.18,
+        "hip3_paper": 0.10,
+        "xs_funding_shock_paper": 0.04,
+        "xs_funding_vr_paper": 0.05,
+        "stat_arb_paper": 0.06,
+        "boros_paper": 0.02,
+    }
+    sleeves = {
+        "xs_funding_shock_paper": _sleeve(0.012, 0.006, 12, seed=3),  # proven
+        "xs_funding_vr_paper": _sleeve(0.004, 0.012, 12, seed=4),  # inconclusive
+        "hip3_paper": _sleeve(-0.0001, 0.0002, 18, seed=5),  # below Tier-0, clear
+        "stat_arb_paper": _sleeve(-0.006, 0.004, 12, seed=6),  # losing
+        "boros_paper": _sleeve(0.02, 0.001, 4, seed=7),  # too young: incubation, whatever its record
+    }
+    weights, telemetry = evidence_target_weights(sleeves, base, policy=EvidencePolicy(), tier0_apr_pct=TIER0)
+    decisions = {k: v["decision"] for k, v in telemetry["sleeves"].items()}
+    assert decisions == {
+        "boros_paper": "incubating",
+        "hip3_paper": "losing",
+        "stat_arb_paper": "losing",
+        "xs_funding_shock_paper": "proven",
+        "xs_funding_vr_paper": "inconclusive",
+    }
+    assert weights["xs_funding_shock_paper"] == pytest.approx(0.10)  # 25% budget, 10% per-sleeve cap
+    assert weights["xs_funding_vr_paper"] == pytest.approx(0.01)
+    assert weights["boros_paper"] == pytest.approx(0.01)
+    assert weights["hip3_paper"] == 0.0 and weights["stat_arb_paper"] == 0.0
+    # The passive core and the hedge keep the base model weights; the rest is Tier-0.
+    assert weights["hyperevm_yield_stack"] == pytest.approx(0.50)
+    assert weights["crisis_cta"] == pytest.approx(0.05)
+    assert sum(weights.values()) == pytest.approx(1.0)
+    assert weights["tier0_lending_reserve"] == pytest.approx(1.0 - 0.50 - 0.05 - 0.10 - 0.01 - 0.01)
+
+
+def test_active_budget_is_shared_by_t_stat_and_incubation_is_capped():
+    policy = EvidencePolicy(active_budget=0.12, max_sleeve_weight=0.10, max_incubation_total=0.02)
+    base = {"tier0_lending_reserve": 0.9, **{f"young_{i}": 0.01 for i in range(4)}, "a": 0.03, "b": 0.03}
+    sleeves = {f"young_{i}": _sleeve(0.0, 0.01, 3, seed=10 + i) for i in range(4)}
+    sleeves["a"] = _sleeve(0.012, 0.004, 14, seed=20)
+    sleeves["b"] = _sleeve(0.006, 0.004, 14, seed=21)
+    weights, telemetry = evidence_target_weights(sleeves, base, policy=policy, tier0_apr_pct=TIER0)
+    t_a = telemetry["sleeves"]["a"]["t_stat"]
+    t_b = telemetry["sleeves"]["b"]["t_stat"]
+    assert t_a > t_b > 2.0
+    assert weights["a"] + weights["b"] == pytest.approx(0.12)
+    assert weights["a"] <= 0.10 + 1e-12
+    assert all(weights[f"young_{i}"] == pytest.approx(0.005) for i in range(4))
+    assert sum(weights.values()) == pytest.approx(1.0)
+
+
+def test_sleeves_not_admitted_by_the_base_model_stay_at_zero():
+    # Sandbox / quarantine / graduation gates live in the base model: weight 0 there means not admitted.
+    sleeves = {"metamodel_paper": _sleeve(0.02, 0.002, 20, seed=40), "young": _sleeve(0.0, 0.01, 3, seed=41)}
+    base = {"metamodel_paper": 0.0, "young": 0.0, "tier0_lending_reserve": 1.0}
+    weights, telemetry = evidence_target_weights(sleeves, base, policy=EvidencePolicy(), tier0_apr_pct=TIER0)
+    assert weights["metamodel_paper"] == 0.0 and weights["young"] == 0.0
+    assert telemetry["sleeves"] == {}
+    assert weights["tier0_lending_reserve"] == pytest.approx(1.0)
+
+
+def test_inactive_sleeves_get_nothing():
+    weights, telemetry = evidence_target_weights(
+        {"x": {"active": False}}, {"x": 0.2, "tier0_lending_reserve": 0.8}, policy=EvidencePolicy(), tier0_apr_pct=TIER0
+    )
+    assert weights["x"] == 0.0
+    assert weights["tier0_lending_reserve"] == pytest.approx(1.0)
+    assert telemetry["sleeves"] == {}

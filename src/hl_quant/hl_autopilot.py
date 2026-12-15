@@ -284,8 +284,16 @@ from hl_quant.autopilot.risk_budget import (
     opening_budget as opening_budget,
     read_watch as read_watch,
 )
+from hl_quant.autopilot.evidence_allocation import (
+    BASE_KEYS as BASE_KEYS,
+    NON_SLEEVE_KEYS as NON_SLEEVE_KEYS,
+    EvidencePolicy as EvidencePolicy,
+    evidence_target_weights as evidence_target_weights,
+    sleeve_evidence as sleeve_evidence,
+)
 from hl_quant.autopilot.trial import (
     BENCHMARK as BENCHMARK,
+    COMPARISONS as COMPARISONS,
     MAX_LOGGED_REVISIONS as MAX_LOGGED_REVISIONS,
     PROFILES as PROFILES,
     _log_environment_revision as _log_environment_revision,
