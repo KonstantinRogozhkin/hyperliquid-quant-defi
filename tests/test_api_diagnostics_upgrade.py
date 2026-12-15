@@ -1473,3 +1473,27 @@ def test_pr102_third_round_codex_review_regressions(tmp_path: Path) -> None:
 
 
 
+
+
+def test_fund_window_return_matches_attribution_between_ticks(tmp_path: Path) -> None:
+    from hl_quant.diagnostics.telemetry.attribution import build_autopilot_attribution_payload
+    from hl_quant.hl_analytics_risk import build_desk_analytics_payload
+
+    now = int(datetime.now(timezone.utc).timestamp() * 1000)
+    fund = tmp_path / "hl_autopilot"
+    _write_json(fund / "state.json", {"starting_capital_usd": 100, "net_equity_usd": 110, "equity_usd": 112})
+    # The latest tick lags by two hours. Both the daily close and the tick-relative
+    # cutoff can select a different opening NAV than the time of the request.
+    pd.DataFrame({
+        "tick_ms": [now - h * 3_600_000 for h in (180, 169, 167, 27, 25, 23, 2)],
+        "net_equity_usd": [91, 100, 108, 104, 105, 109, 110],
+        "equity_usd": [93, 100, 110, 106, 108, 111, 112],
+    }).to_parquet(fund / "ticks.parquet", index=False)
+    analytics = build_desk_analytics_payload(tmp_path)
+    row = next(r for r in analytics["leaderboard"] if r["id"] == "autopilot")
+    for period, opening in (("24h", 105), ("7d", 100)):
+        attr = build_autopilot_attribution_payload(tmp_path, window=period, now_ms=now)
+        assert attr["window_pnl_usd"] == 110 - opening
+        assert row["metrics_by_window"][period]["return_pct"] == round(attr["window_pnl_usd"] * 100 / opening, 4)
+    assert row["net_returns"]["7d"] == 10
+    assert row["gross_returns"]["7d"] == 12

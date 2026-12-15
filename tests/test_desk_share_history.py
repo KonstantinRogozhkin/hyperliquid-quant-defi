@@ -96,3 +96,17 @@ def test_pairwise_correlation_uses_only_overlapping_consecutive_days() -> None:
     assert result["matrix"] == [[1.0, None, None], [1.0, 1.0, None], [None, None, 1.0]]
     assert compute_correlation_matrix(data, min_overlap=6)["matrix"][1][0] is None
     assert compute_correlation_matrix(data, min_overlap=2)["matrix"][2][0] is None
+
+
+def test_inclusive_fund_window_ignores_guarded_marks_and_preserves_short_history() -> None:
+    from hl_quant.domain.share_history import fund_window_equities
+
+    ticks = pd.DataFrame({
+        "tick_ms": [START + 2, START, START + 1, START + 3],
+        "net_equity_usd": [104, 100, 101, 999],
+        "nav_guard_triggered": [False, False, False, True],
+    })
+    assert fund_window_equities(ticks, START + 1) == (100, 104)
+    assert fund_window_equities(ticks, START + 3) is None
+    assert fund_window_equities(ticks, START - 1, require_full=True) is None
+    assert fund_window_equities(ticks, START - 1) == (100, 104)

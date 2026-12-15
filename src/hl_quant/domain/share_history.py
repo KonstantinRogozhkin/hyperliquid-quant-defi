@@ -302,3 +302,28 @@ def calculate_share_history(
         net_closes = {stamps[i][:10]: net[i] for i in np.flatnonzero(recorded.notna().to_numpy())}
         daily_net = [net_closes.get(day, prices[i]) for day, i in closes.items()]
     return ShareHistory(dates, gross, daily_net, last_equity, stamps, prices, net)
+
+
+def fund_window_equities(
+    ticks: pd.DataFrame | None, cutoff_ms: int, *, gross: bool = False, require_full: bool = False
+) -> tuple[float, float] | None:
+    """NAV immediately before the inclusive window and at its last tick.
+
+    An opening tick inside the window anchors a newly launched fund. No observation
+    inside the window means no measured return. Never mix gross and net within a pair.
+    """
+    if ticks is None or ticks.empty:
+        return None
+    ts = next((c for c in ("tick_ms", "ts_ms") if c in ticks), None)
+    columns = ("gross_equity_usd", "equity_usd") if gross else ("net_equity_usd", "equity_usd", "gross_equity_usd")
+    nav = next((c for c in columns if c in ticks), None)
+    if ts is None or nav is None:
+        return None
+    if "nav_guard_triggered" in ticks:
+        ticks = ticks.loc[~ticks["nav_guard_triggered"].fillna(False).astype(bool)]
+    frame = ticks[[ts, nav]].apply(pd.to_numeric, errors="coerce").replace([np.inf, -np.inf], np.nan).dropna()
+    frame = frame.sort_values(ts, kind="stable")
+    first = int(frame[ts].searchsorted(cutoff_ms))
+    if first == len(frame) or (require_full and frame[ts].iloc[0] > cutoff_ms):
+        return None
+    return float(frame[nav].iloc[max(0, first - 1)]), float(frame[nav].iloc[-1])
