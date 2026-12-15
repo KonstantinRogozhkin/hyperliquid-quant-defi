@@ -1,0 +1,768 @@
+"""Monte Carlo what-if runs of the Autopilot allocator on simulated futures (research only, no execution).
+
+Waiting hours for the next 4-hourly tick to see what the allocator does is slow. This module freezes
+the current inputs once (the same files forward_trial freezes), then runs the *real*
+``run_autopilot_tick`` (rebalance deadbands, payback, caps, derisk, fees) in isolated copies of the
+fund over many simulated futures:
+
+* sleeve returns: a joint stationary block bootstrap of each sleeve's own step-bucketed track, so
+  sleeves that lost together in the past lose together in a path;
+* carry quotes (``apr_pct``) and the Tier-0 rate: the current quote plus a mean-reverting deviation;
+* CTA prices: a joint block bootstrap of the daily closes in ``hl_benchmarks/daily_closes.json``;
+* stress scenarios: funding reversal, crypto crash, carry decay and a Tier-0 rate cut on top.
+
+It answers "how does the allocator behave" (when it rebalances, where capital goes, what it costs,
+how often the fund beats Tier-0), not "where will prices go": child strategies are not re-simulated,
+their returns are resampled from their short live history, so the tails come from the stress set.
+Paths of a baseline and a candidate config share their seeds, so their per-path deltas are paired.
+
+The live data root and the live fund state are never written: every path runs in its own temporary
+directory and the frozen inputs are checked for changes after the run.
+"""
+
+from __future__ import annotations
+
+import math
+import multiprocessing
+import os
+import shutil
+import tempfile
+from collections import Counter
+from concurrent.futures import ProcessPoolExecutor
+from copy import deepcopy
+from dataclasses import dataclass, field, fields, replace
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+from hl_quant.autopilot.config import _XSEC_ALPHA_SLEEVES, AutopilotConfig
+from hl_quant.autopilot.reserve_guard import QUOTE_FILE
+from hl_quant.autopilot.risk_budget import PaperRiskPolicy
+from hl_quant.autopilot.tick import run_autopilot_tick
+from hl_quant.autopilot.tick_inputs import _read_tick_sleeves
+from hl_quant.autopilot.trial_inputs import _inventory, freeze_inputs
+from hl_quant.common.io import dict_or_empty, read_json_safe, write_json_atomic
+from hl_quant.common.num import as_float, as_int
+from hl_quant.domain.strategy_registry import carry_stress_ids
+
+HOUR_MS = 3_600_000
+HOURS_PER_YEAR = 8760.0
+STATE_FILES = ("state.json", "ticks.parquet", "rebalances.parquet")
+# Accrue by rate or by marks, never by a resampled equity track.
+NON_TRACK_SLEEVES = frozenset(
+    {"tier0_lending_reserve", "hlp_savings_reserve", "hyperevm_yield_stack", "crisis_cta", "uninvested_cash"}
+)
+CARRY_SLEEVES = frozenset(carry_stress_ids())
+QUANTILES = (0.05, 0.25, 0.5, 0.75, 0.95)
+
+
+@dataclass(frozen=True)
+class StressScenario:
+    """A deterministic shock laid over the bootstrapped paths.
+
+    Keys of the per-sleeve maps are a sleeve id, ``"carry"`` (spot/perp, cross-DEX, CEXxDEX, HIP-3,
+    Boros), ``"xs"`` (cross-sectional sleeves) or ``"*"`` (every resampled sleeve).
+    """
+
+    name: str
+    description: str
+    start_day: float = 0.0
+    duration_days: float = math.inf
+    return_shift_apr_pp: dict[str, float] = field(default_factory=dict)
+    quote_mult: dict[str, float] = field(default_factory=dict)
+    return_vol_mult: dict[str, float] = field(default_factory=dict)
+    tier0_apr_mult: float = 1.0
+    price_shock_pct: float = 0.0
+
+    def active(self, day: float) -> bool:
+        return self.start_day <= day < self.start_day + self.duration_days
+
+
+DEFAULT_STRESSES: tuple[StressScenario, ...] = (
+    StressScenario(
+        name="funding_reversal",
+        description="Фандинг разворачивается на 5 дней: котировки carry ×−0.3, carry −12 п.п. APR, xs −20 п.п. APR",
+        start_day=1.0,
+        duration_days=5.0,
+        return_shift_apr_pp={"carry": -12.0, "xs": -20.0},
+        quote_mult={"carry": -0.3},
+    ),
+    StressScenario(
+        name="crypto_crash",
+        description="Крипта −20% на 2-й день, 3 дня волатильность xs ×3 и xs −30 п.п. APR",
+        start_day=2.0,
+        duration_days=3.0,
+        return_shift_apr_pp={"xs": -30.0},
+        return_vol_mult={"xs": 3.0, "carry": 2.0},
+        price_shock_pct=-20.0,
+    ),
+    StressScenario(
+        name="carry_decay",
+        description="Carry выдыхается на весь горизонт: котировки ×0.3, carry −4 п.п. APR",
+        return_shift_apr_pp={"carry": -4.0},
+        quote_mult={"carry": 0.3},
+    ),
+    StressScenario(
+        name="tier0_rate_cut",
+        description="Ставка Tier-0 падает вдвое со 2-го дня",
+        start_day=1.0,
+        tier0_apr_mult=0.5,
+    ),
+)
+
+
+@dataclass(frozen=True)
+class SimSettings:
+    paths: int = 100
+    horizon_days: float = 14.0
+    step_hours: float = 4.0
+    seed: int = 7
+    stress_paths: int = 20
+    # Mean block length of the stationary bootstrap, in days of sleeve returns / daily closes.
+    block_days: float = 2.0
+    # Daily volatility of a quote around its level, as a share of max(|quote|, 2%), and OU pull per day.
+    quote_vol_frac_daily: float = 0.10
+    tier0_vol_frac_daily: float = 0.03
+    quote_mean_reversion_daily: float = 0.15
+    workers: int = 0
+
+    @property
+    def steps(self) -> int:
+        return max(1, int(round(self.horizon_days * 24.0 / self.step_hours)))
+
+
+@dataclass(frozen=True)
+class SimBase:
+    """Frozen inputs shared read-only by every path."""
+
+    data_root: Path
+    state_dir: Path
+    sleeves: dict[str, dict[str, Any]]
+    price_history: dict[str, list[float]]
+    price_dates: list[str]
+    start_ms: int
+    start_net_equity_usd: float
+
+
+# --- config helpers --------------------------------------------------------------------------------------------
+
+
+def config_from_dict(raw: dict[str, Any]) -> AutopilotConfig:
+    """Rebuild an ``AutopilotConfig`` from ``to_dict()`` / JSON output (lists back to tuples)."""
+    kwargs: dict[str, Any] = {}
+    for f in fields(AutopilotConfig):
+        if f.name not in raw:
+            continue
+        val = raw[f.name]
+        if "tuple" in str(f.type) and isinstance(val, list):
+            val = tuple(val)
+        kwargs[f.name] = val
+    return AutopilotConfig(**kwargs)
+
+
+def apply_overrides(cfg: AutopilotConfig, overrides: list[str]) -> AutopilotConfig:
+    """``["field=value", ...]`` -> a copy of ``cfg``; values parse by the field's declared type."""
+    by_name = {f.name: f for f in fields(AutopilotConfig)}
+    changes: dict[str, Any] = {}
+    for item in overrides:
+        key, sep, text = item.partition("=")
+        key = key.strip().replace("-", "_")
+        if not sep or key not in by_name:
+            raise ValueError(f"unknown AutopilotConfig override: {item!r}")
+        kind = str(by_name[key].type)
+        text = text.strip()
+        if kind == "bool":
+            if text.lower() not in {"1", "0", "true", "false", "yes", "no", "on", "off"}:
+                raise ValueError(f"{key} expects a bool, got {text!r}")
+            changes[key] = text.lower() in {"1", "true", "yes", "on"}
+        elif kind == "int":
+            changes[key] = int(text)
+        elif kind == "float":
+            changes[key] = float(text)
+        elif "tuple" in kind:
+            parts = [p.strip() for p in text.split(",") if p.strip()]
+            changes[key] = tuple(int(p) for p in parts) if "int" in kind else tuple(parts)
+        else:
+            changes[key] = text
+    return replace(cfg, **changes)
+
+
+# --- base snapshot ---------------------------------------------------------------------------------------------
+
+
+def _price_history(frozen: Path, coins: tuple[str, ...]) -> tuple[dict[str, list[float]], list[str]]:
+    doc = read_json_safe(frozen / "hl_benchmarks" / "daily_closes.json") or {}
+    bench = dict_or_empty(doc.get("benchmarks"))
+    by_coin: dict[str, dict[str, float]] = {}
+    for coin in coins:
+        pts = bench.get(coin)
+        if not isinstance(pts, list):
+            continue
+        series = {
+            str(p["date"]): float(p["close"])
+            for p in pts
+            if isinstance(p, dict) and p.get("date") and as_float(p.get("close")) > 0
+        }
+        if len(series) >= 3:
+            by_coin[coin] = series
+    dates = sorted({d for s in by_coin.values() for d in s})
+    history: dict[str, list[float]] = {}
+    for coin, series in by_coin.items():
+        last = math.nan
+        filled: list[float] = []
+        for d in dates:
+            last = series.get(d, last)
+            filled.append(last)
+        history[coin] = filled
+    return history, dates
+
+
+def prepare_base(data_root: Path, work: Path, cfg: AutopilotConfig) -> SimBase:
+    """Freeze the live inputs and fund state into ``work`` (the live directories are only read)."""
+    frozen = work / "inputs"
+    frozen.mkdir(parents=True, exist_ok=True)
+    # The forward_trial inventory: child ledgers, benchmarks, the circuit breaker and reserve-guard quotes.
+    freeze_inputs(data_root, frozen, {})
+    state_dir = work / "state"
+    state_dir.mkdir(parents=True, exist_ok=True)
+    for name in STATE_FILES:
+        src = data_root / "hl_autopilot" / name
+        if src.is_file():
+            shutil.copy2(src, state_dir / name)
+    state = read_json_safe(state_dir / "state.json") or {}
+    start_ms = as_int(state.get("last_tick_ms"), 0)
+    if start_ms <= 0:
+        raise ValueError("Autopilot state has no last_tick_ms: run at least one live tick first")
+    history, dates = _price_history(frozen, tuple(cfg.cta_universe))
+    return SimBase(
+        data_root=frozen,
+        state_dir=state_dir,
+        sleeves=_read_tick_sleeves(frozen, cfg),
+        price_history=history,
+        price_dates=dates,
+        start_ms=start_ms,
+        start_net_equity_usd=as_float(state.get("net_equity_usd"), cfg.starting_capital_usd),
+    )
+
+
+# --- generators ------------------------------------------------------------------------------------------------
+
+
+def step_buckets(rets: list[float], dts: list[float] | None, step_hours: float) -> list[float]:
+    """Compound per-tick returns into ``step_hours`` buckets anchored at the latest tick (oldest partial dropped)."""
+    out: list[float] = []
+    growth, acc = 1.0, 0.0
+    n = len(rets)
+    for i in range(n - 1, -1, -1):
+        dt = max(0.05, as_float(dts[i], 1.0)) if dts is not None else 4.0
+        growth *= 1.0 + max(float(rets[i]), -0.999999)
+        acc += dt
+        if acc >= step_hours - 1e-9:
+            out.append(growth - 1.0)
+            growth, acc = 1.0, 0.0
+    out.reverse()
+    return out
+
+
+def _track(info: dict[str, Any]) -> tuple[list[float], list[float] | None]:
+    for rk, dk in (("full_returns", "full_returns_dt_hours"), ("returns", "returns_dt_hours")):
+        raw = info.get(rk)
+        if isinstance(raw, list) and len(raw) >= 2:
+            rets = [float(r) for r in raw if isinstance(r, (int, float)) and math.isfinite(float(r))]
+            dts_raw = info.get(dk)
+            dts = [float(d) for d in dts_raw] if isinstance(dts_raw, list) and len(dts_raw) == len(rets) else None
+            return rets, dts
+    return [], None
+
+
+def stationary_bootstrap(n_obs: int, length: int, mean_block: float, rng: np.random.Generator) -> np.ndarray:
+    """Politis-Romano stationary bootstrap indices into ``range(n_obs)``."""
+    p_new = 1.0 / max(1.0, mean_block)
+    idx = np.empty(length, dtype=np.int64)
+    cur = int(rng.integers(n_obs))
+    for t in range(length):
+        if t > 0:
+            cur = int(rng.integers(n_obs)) if rng.random() < p_new else (cur + 1) % n_obs
+        idx[t] = cur
+    return idx
+
+
+def _group_value(table: dict[str, float], sleeve: str, default: float) -> float:
+    if sleeve in table:
+        return table[sleeve]
+    if sleeve in CARRY_SLEEVES and "carry" in table:
+        return table["carry"]
+    if sleeve in _XSEC_ALPHA_SLEEVES and "xs" in table:
+        return table["xs"]
+    return table.get("*", default)
+
+
+@dataclass
+class _PathWorld:
+    """One simulated future: sleeve returns, quotes, Tier-0 rate and CTA prices for every step."""
+
+    sleeve_returns: dict[str, np.ndarray]
+    quotes: dict[str, np.ndarray]
+    tier0_apr: np.ndarray
+    price_paths: dict[str, np.ndarray]  # per-step marks
+    day_closes: dict[str, list[list[float]]]  # completed daily closes appended per day index
+
+
+def build_world(
+    base: SimBase,
+    settings: SimSettings,
+    stress: StressScenario | None,
+    seed: int,
+) -> _PathWorld:
+    rng = np.random.default_rng(seed)
+    steps, step_h = settings.steps, settings.step_hours
+    step_d = step_h / 24.0
+    days = [(k + 1) * step_d for k in range(steps)]
+
+    # Sleeve returns: joint stationary bootstrap of end-aligned step buckets.
+    tracks = {
+        name: step_buckets(*_track(info), step_h)
+        for name, info in base.sleeves.items()
+        if name not in NON_TRACK_SLEEVES and isinstance(info, dict) and as_float(info.get("equity_usd")) > 0
+    }
+    tracks = {k: v for k, v in tracks.items() if len(v) >= 3}
+    width = max((len(v) for v in tracks.values()), default=0)
+    sleeve_returns: dict[str, np.ndarray] = {}
+    if width:
+        idx = stationary_bootstrap(width, steps, settings.block_days / step_d, rng)
+        for name in sorted(tracks):
+            hist = np.asarray(tracks[name], dtype=float)
+            offset = width - len(hist)
+            mean = float(hist.mean())
+            out = np.empty(steps)
+            for k, i in enumerate(idx):
+                j = int(i) - offset
+                r = hist[j] if j >= 0 else hist[int(rng.integers(len(hist)))]
+                if stress is not None and stress.active(days[k]):
+                    vm = _group_value(stress.return_vol_mult, name, 1.0)
+                    r = mean + (r - mean) * vm
+                    r += _group_value(stress.return_shift_apr_pp, name, 0.0) / 100.0 * step_h / HOURS_PER_YEAR
+                out[k] = max(-0.95, r)
+            sleeve_returns[name] = out
+
+    # Quotes: target level (stress multiplier) plus an OU deviation.
+    k_rev = settings.quote_mean_reversion_daily
+    quotes: dict[str, np.ndarray] = {}
+    for name in sorted(base.sleeves):
+        info = base.sleeves[name]
+        if name in NON_TRACK_SLEEVES or not isinstance(info, dict) or info.get("apr_pct") is None:
+            continue
+        q0 = as_float(info.get("apr_pct"))
+        sigma = settings.quote_vol_frac_daily * max(abs(q0), 2.0)
+        z, path = 0.0, np.empty(steps)
+        for k in range(steps):
+            z += -k_rev * z * step_d + sigma * math.sqrt(step_d) * float(rng.standard_normal())
+            mult = _group_value(stress.quote_mult, name, 1.0) if stress is not None and stress.active(days[k]) else 1.0
+            path[k] = q0 * mult + z
+        quotes[name] = path
+    t0 = as_float((base.sleeves.get("tier0_lending_reserve") or {}).get("apr_pct"), 0.0)
+    z, tier0 = 0.0, np.empty(steps)
+    for k in range(steps):
+        z += -k_rev * z * step_d + settings.tier0_vol_frac_daily * max(t0, 1.0) * math.sqrt(step_d) * float(rng.standard_normal())
+        mult = stress.tier0_apr_mult if stress is not None and stress.active(days[k]) else 1.0
+        tier0[k] = max(0.0, t0 * mult + z)
+
+    # CTA prices: joint bootstrap of daily log returns, linear within a day; a one-off shock on its start day.
+    price_paths: dict[str, np.ndarray] = {}
+    day_closes: dict[str, list[list[float]]] = {}
+    coins = sorted(base.price_history)
+    n_days = int(math.ceil(settings.horizon_days)) + 1
+    if coins:
+        mat = np.array([base.price_history[c] for c in coins], dtype=float)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            logret = np.diff(np.log(mat), axis=1)
+        logret = np.nan_to_num(logret, nan=0.0, posinf=0.0, neginf=0.0)
+        n_obs = logret.shape[1]
+        if n_obs >= 2:
+            didx = stationary_bootstrap(n_obs, n_days, settings.block_days, rng)
+            daily = logret[:, didx]
+        else:
+            daily = np.zeros((len(coins), n_days))
+        if stress is not None and stress.price_shock_pct:
+            shock_day = min(n_days - 1, max(0, int(stress.start_day)))
+            daily[:, shock_day] += math.log1p(stress.price_shock_pct / 100.0)
+        for ci, coin in enumerate(coins):
+            last = base.price_history[coin][-1]
+            if not math.isfinite(last) or last <= 0:
+                continue
+            day_end = last * np.exp(np.cumsum(daily[ci]))
+            marks = np.empty(steps)
+            for k in range(steps):
+                day_f = days[k]
+                d0 = int(day_f // 1)
+                frac = day_f - d0
+                start_px = last if d0 == 0 else day_end[d0 - 1]
+                marks[k] = start_px * math.exp(daily[ci, d0] * frac) if d0 < n_days else day_end[-1]
+            price_paths[coin] = marks
+            day_closes[coin] = [list(map(float, day_end[: d + 1])) for d in range(n_days)]
+    return _PathWorld(sleeve_returns, quotes, tier0, price_paths, day_closes)
+
+
+# --- one path --------------------------------------------------------------------------------------------------
+
+
+def _link_tree(src: Path, dst: Path) -> None:
+    """Per-path data root: hard links (copies across filesystems); every write replaces, never edits."""
+
+    def _link(s: str, d: str) -> None:
+        try:
+            os.link(s, d)
+        except OSError:
+            shutil.copy2(s, d)
+
+    shutil.copytree(src, dst, copy_function=_link)
+
+
+def _freshen_reserve_quotes(frozen: Path, root: Path, base_ms: int, now_ms: int) -> None:
+    """Keep the reserve guard's quote ages as they were at the base tick (it checks them against ``now_ms``).
+
+    Reads the untouched frozen copy and writes shifted copies into the path's own data root (a write
+    replaces the hard link, so the frozen file never changes).
+    """
+    shift = now_ms - base_ms
+    for rel, keys in (
+        (QUOTE_FILE, ("observed_ms",)),
+        ("hl_hyperevm_defi/snapshot.json", ("observed_at_ms",)),
+        ("hl_hyperevm_yield_stack/snapshot.json", ("inputs", "observed_at_ms")),
+    ):
+        doc = read_json_safe(frozen / rel)
+        if not isinstance(doc, dict):
+            continue
+        holder = doc if len(keys) == 1 else dict_or_empty(doc.get(keys[0]))
+        stamp = as_int(holder.get(keys[-1]))
+        if stamp <= 0:
+            continue
+        shifted = {**holder, keys[-1]: stamp + shift}
+        write_json_atomic(root / rel, shifted if len(keys) == 1 else {**doc, keys[0]: shifted})
+
+
+def _advance_sleeves(sleeves: dict[str, dict[str, Any]], world: _PathWorld, k: int, step_h: float) -> None:
+    for name, rets in world.sleeve_returns.items():
+        info = sleeves.get(name)
+        if not isinstance(info, dict):
+            continue
+        r = float(rets[k])
+        info["equity_usd"] = as_float(info.get("equity_usd")) * (1.0 + r)
+        for rk, dk in (("returns", "returns_dt_hours"), ("full_returns", "full_returns_dt_hours")):
+            if isinstance(info.get(rk), list):
+                had_dts = isinstance(info.get(dk), list) and len(info[dk]) == len(info[rk])
+                info[rk] = [*info[rk], r]
+                if had_dts:
+                    info[dk] = [*info[dk], step_h]
+        if "elapsed_days" in info:
+            info["elapsed_days"] = as_float(info["elapsed_days"]) + step_h / 24.0
+    for name, path in world.quotes.items():
+        if isinstance(sleeves.get(name), dict):
+            sleeves[name]["apr_pct"] = round(float(path[k]), 4)
+    t0 = sleeves.get("tier0_lending_reserve")
+    if isinstance(t0, dict):
+        t0["apr_pct"] = round(float(world.tier0_apr[k]), 4)
+
+
+def _market(base: SimBase, world: _PathWorld, k: int, step_h: float) -> dict[str, Any]:
+    day_idx = int(((k + 1) * step_h / 24.0) // 1)
+    closes: dict[str, list[float]] = {}
+    mids: dict[str, float] = {}
+    for coin, hist in base.price_history.items():
+        if coin not in world.price_paths:
+            continue
+        done = world.day_closes[coin][day_idx - 1] if day_idx > 0 else []
+        closes[coin] = [float(x) for x in [*hist, *done][-75:] if math.isfinite(x)]
+        mids[coin] = float(world.price_paths[coin][k])
+    return {"closes": closes, "mids": mids, "funding": {}}
+
+
+def _max_drawdown_pct(series: list[float]) -> float:
+    peak, worst = -math.inf, 0.0
+    for v in series:
+        peak = max(peak, v)
+        if peak > 0:
+            worst = max(worst, (peak - v) / peak * 100.0)
+    return worst
+
+
+def run_path(
+    base: SimBase,
+    cfg: AutopilotConfig,
+    policy: PaperRiskPolicy | None,
+    settings: SimSettings,
+    stress: StressScenario | None,
+    seed: int,
+    work: Path,
+) -> dict[str, Any]:
+    world = build_world(base, settings, stress, seed)
+    step_h = settings.step_hours
+    step_ms = int(round(step_h * HOUR_MS))
+    with tempfile.TemporaryDirectory(dir=work) as tmp:
+        root = Path(tmp) / "data"
+        _link_tree(base.data_root, root)
+        state_dir = Path(tmp) / "state"
+        shutil.copytree(base.state_dir, state_dir)
+        sleeves = deepcopy(base.sleeves)
+        start_state = read_json_safe(state_dir / "state.json") or {}
+        cum_cost0 = as_float(start_state.get("cum_rebalance_cost_usd"))
+        bench = base.start_net_equity_usd
+        ticks: list[dict[str, Any]] = []
+        for k in range(settings.steps):
+            now_ms = base.start_ms + (k + 1) * step_ms
+            _advance_sleeves(sleeves, world, k, step_h)
+            _freshen_reserve_quotes(base.data_root, root, base.start_ms, now_ms)
+            res = run_autopilot_tick(
+                data_root=root,
+                state_dir=state_dir,
+                cfg=cfg,
+                now_ms=now_ms,
+                market_snapshot=_market(base, world, k, step_h),
+                sleeve_snapshot=deepcopy(sleeves),
+                risk_policy=policy,
+            )
+            st = res.get("state") or {}
+            rt = dict_or_empty(st.get("risk_telemetry"))
+            bench *= 1.0 + float(world.tier0_apr[k]) / 100.0 * step_h / HOURS_PER_YEAR
+            ticks.append(
+                {
+                    "step": k + 1,
+                    "hours": (k + 1) * step_h,
+                    "status": res.get("status") or "ok",
+                    "net_equity_usd": as_float(st.get("net_equity_usd")),
+                    "tier0_benchmark_usd": bench,
+                    "tier0_apr_pct": float(world.tier0_apr[k]),
+                    "rebalanced": bool(rt.get("rebalanced_this_tick")),
+                    "skip_reason": str(rt.get("rebalance_skip_reason") or ""),
+                    "derisk_donors": list(rt.get("rebalance_derisk_donors") or []),
+                    "cum_rebalance_cost_usd": as_float(st.get("cum_rebalance_cost_usd")) - cum_cost0,
+                    "weights": {
+                        str(n): round(as_float(w), 5)
+                        for n, w in dict_or_empty(st.get("actual_weights")).items()
+                        if as_float(w) > 1e-6
+                    },
+                }
+            )
+    return _summarize_path(ticks, base.start_net_equity_usd, settings, seed)
+
+
+def _summarize_path(ticks: list[dict[str, Any]], start_eq: float, settings: SimSettings, seed: int) -> dict[str, Any]:
+    days = settings.steps * settings.step_hours / 24.0
+    eq = [start_eq, *[t["net_equity_usd"] for t in ticks]]
+    final, bench = eq[-1], ticks[-1]["tier0_benchmark_usd"] if ticks else start_eq
+    rebal_hours = [t["hours"] for t in ticks if t["rebalanced"]]
+    mean_w: Counter[str] = Counter()
+    for t in ticks:
+        mean_w.update(t["weights"])
+    return {
+        "seed": seed,
+        "final_net_equity_usd": round(final, 2),
+        "net_return_pct": round((final / start_eq - 1.0) * 100.0, 4) if start_eq > 0 else 0.0,
+        "net_apr_pct": round((final / start_eq - 1.0) * 100.0 * 365.0 / days, 3) if start_eq > 0 else 0.0,
+        "excess_vs_tier0_usd": round(final - bench, 2),
+        "excess_vs_tier0_apr_pp": round((final - bench) / start_eq * 100.0 * 365.0 / days, 3) if start_eq > 0 else 0.0,
+        "max_drawdown_pct": round(_max_drawdown_pct(eq), 4),
+        "rebalances": len(rebal_hours),
+        "first_rebalance_hours": rebal_hours[0] if rebal_hours else None,
+        "rebalance_cost_usd": round(ticks[-1]["cum_rebalance_cost_usd"], 2) if ticks else 0.0,
+        "skip_reasons": dict(Counter(t["skip_reason"] for t in ticks if t["skip_reason"] and not t["rebalanced"])),
+        "derisk_donors": dict(Counter(d for t in ticks for d in t["derisk_donors"])),
+        "final_weights": ticks[-1]["weights"] if ticks else {},
+        "mean_weights": {k: round(v / max(1, len(ticks)), 5) for k, v in mean_w.items()},
+        "ticks": ticks,
+    }
+
+
+# --- orchestration ---------------------------------------------------------------------------------------------
+
+
+def _path_job(args: tuple[Any, ...]) -> tuple[str, str, int, dict[str, Any]]:
+    label, scenario, idx, base, cfg, policy, settings, stress, seed, work = args
+    return label, scenario, idx, run_path(base, cfg, policy, settings, stress, seed, work)
+
+
+def _quantiles(values: list[float]) -> dict[str, float]:
+    if not values:
+        return {}
+    arr = np.asarray(values, dtype=float)
+    return {f"p{int(q * 100)}": round(float(np.quantile(arr, q)), 3) for q in QUANTILES} | {
+        "mean": round(float(arr.mean()), 3)
+    }
+
+
+def summarize_runs(paths: list[dict[str, Any]], settings: SimSettings) -> dict[str, Any]:
+    first = [p["first_rebalance_hours"] for p in paths if p["first_rebalance_hours"] is not None]
+    skips: Counter[str] = Counter()
+    donors: Counter[str] = Counter()
+    final_w: Counter[str] = Counter()
+    mean_w: Counter[str] = Counter()
+    for p in paths:
+        skips.update(p["skip_reasons"])
+        donors.update(p["derisk_donors"])
+        final_w.update(p["final_weights"])
+        mean_w.update(p["mean_weights"])
+    n = max(1, len(paths))
+    return {
+        "paths": len(paths),
+        "net_apr_pct": _quantiles([p["net_apr_pct"] for p in paths]),
+        "excess_vs_tier0_usd": _quantiles([p["excess_vs_tier0_usd"] for p in paths]),
+        "excess_vs_tier0_apr_pp": _quantiles([p["excess_vs_tier0_apr_pp"] for p in paths]),
+        "prob_beats_tier0": round(sum(p["excess_vs_tier0_usd"] > 0 for p in paths) / n, 3),
+        "max_drawdown_pct": _quantiles([p["max_drawdown_pct"] for p in paths]),
+        "rebalances_per_path": _quantiles([float(p["rebalances"]) for p in paths]),
+        "rebalance_cost_usd": _quantiles([p["rebalance_cost_usd"] for p in paths]),
+        "share_paths_rebalanced": round(len(first) / n, 3),
+        "first_rebalance_hours": _quantiles([float(h) for h in first]),
+        "share_rebalanced_within_24h": round(sum(h <= 24.0 for h in first) / n, 3),
+        "skip_reasons": dict(skips.most_common()),
+        "derisk_donor_ticks": dict(donors.most_common()),
+        "final_weights_mean": {k: round(v / n, 4) for k, v in sorted(final_w.items(), key=lambda kv: -kv[1])},
+        "time_weights_mean": {k: round(v / n, 4) for k, v in sorted(mean_w.items(), key=lambda kv: -kv[1])},
+    }
+
+
+def paired_delta(base_paths: list[dict[str, Any]], cand_paths: list[dict[str, Any]]) -> dict[str, Any]:
+    """Candidate minus baseline on identical simulated futures."""
+    deltas = [c["excess_vs_tier0_usd"] - b["excess_vs_tier0_usd"] for b, c in zip(base_paths, cand_paths, strict=True)]
+    reb = [c["rebalances"] - b["rebalances"] for b, c in zip(base_paths, cand_paths, strict=True)]
+    return {
+        "delta_excess_usd": _quantiles(deltas),
+        "prob_candidate_better": round(sum(d > 0 for d in deltas) / max(1, len(deltas)), 3),
+        "delta_rebalances": _quantiles([float(r) for r in reb]),
+    }
+
+
+def run_scenarios(
+    data_root: Path,
+    out_dir: Path,
+    *,
+    cfg: AutopilotConfig,
+    candidate: AutopilotConfig | None = None,
+    policy: PaperRiskPolicy | None = None,
+    settings: SimSettings = SimSettings(),
+    stresses: tuple[StressScenario, ...] = DEFAULT_STRESSES,
+) -> dict[str, Any]:
+    """Run every scenario for the baseline (and candidate) config; write ``summary.json`` + ``paths.json``."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    configs = {"baseline": cfg, **({"candidate": candidate} if candidate is not None else {})}
+    with tempfile.TemporaryDirectory(prefix="hl_ap_scenarios_") as tmp:
+        work = Path(tmp)
+        base = prepare_base(data_root, work / "base", cfg)
+        before = _inventory(base.data_root)
+        seeds = np.random.SeedSequence(settings.seed)
+        plan: list[tuple[str, StressScenario | None, int]] = [("bootstrap", None, settings.paths)]
+        plan += [(s.name, s, settings.stress_paths) for s in stresses if settings.stress_paths > 0]
+        jobs = []
+        for scen_name, stress, count in plan:
+            scen_seeds = seeds.spawn(1)[0].generate_state(max(1, count))
+            for i in range(count):
+                for label, c in configs.items():
+                    jobs.append((label, scen_name, i, base, c, policy, settings, stress, int(scen_seeds[i]), work))
+        workers = settings.workers or max(1, (os.cpu_count() or 2) - 1)
+        results: dict[tuple[str, str], dict[int, dict[str, Any]]] = {}
+        if workers == 1:
+            outputs = [_path_job(j) for j in jobs]
+        else:
+            # spawn, not fork: the caller may hold threads (an HTTP client, pyarrow), and a forked child can deadlock.
+            with ProcessPoolExecutor(max_workers=workers, mp_context=multiprocessing.get_context("spawn")) as pool:
+                outputs = list(pool.map(_path_job, jobs, chunksize=1))
+        for label, scen_name, i, path in outputs:
+            results.setdefault((label, scen_name), {})[i] = path
+        if _inventory(base.data_root) != before:
+            raise RuntimeError("scenario run modified its frozen inputs")
+        start_ms = base.start_ms
+        start_eq = base.start_net_equity_usd
+        base_t0 = as_float((base.sleeves.get("tier0_lending_reserve") or {}).get("apr_pct"))
+
+    scenarios: dict[str, Any] = {}
+    all_paths: dict[str, Any] = {}
+    for scen_name, stress, _count in plan:
+        entry: dict[str, Any] = {
+            "description": stress.description if stress else "Будущее как прошлое: совместный блочный бутстрэп треков рукавов и цен",
+        }
+        ordered: dict[str, list[dict[str, Any]]] = {}
+        for label in configs:
+            paths = [results[(label, scen_name)][i] for i in sorted(results.get((label, scen_name), {}))]
+            ordered[label] = paths
+            entry[label] = summarize_runs(paths, settings)
+            all_paths[f"{scen_name}/{label}"] = paths
+        if candidate is not None:
+            entry["candidate_minus_baseline"] = paired_delta(ordered["baseline"], ordered["candidate"])
+        scenarios[scen_name] = entry
+    changed = (
+        {f.name: getattr(candidate, f.name) for f in fields(AutopilotConfig) if getattr(candidate, f.name) != getattr(cfg, f.name)}
+        if candidate is not None
+        else {}
+    )
+    summary = {
+        "start_ms": start_ms,
+        "start_net_equity_usd": round(start_eq, 2),
+        "tier0_apr_pct_at_start": base_t0,
+        "settings": {f.name: getattr(settings, f.name) for f in fields(SimSettings)},
+        "risk_policy": "custom" if policy is not None else None,
+        "candidate_changes": {k: list(v) if isinstance(v, tuple) else v for k, v in changed.items()},
+        "scenarios": scenarios,
+    }
+    write_json_atomic(out_dir / "summary.json", summary)
+    write_json_atomic(out_dir / "paths.json", all_paths)
+    (out_dir / "report.md").write_text(format_report(summary), encoding="utf-8")
+    return summary
+
+
+# --- report ----------------------------------------------------------------------------------------------------
+
+
+def format_report(summary: dict[str, Any]) -> str:
+    s = summary["settings"]
+    lines = [
+        "# Сценарии Autopilot",
+        "",
+        f"Старт: NAV ${summary['start_net_equity_usd']:,.0f}, Tier-0 {summary['tier0_apr_pct_at_start']:.2f}%. "
+        f"Горизонт {s['horizon_days']:g} дн., шаг {s['step_hours']:g} ч, seed {s['seed']}.",
+        "",
+        "Это проверка решений аллокатора на смоделированном будущем, а не прогноз цены: доходности рукавов "
+        "берутся из их собственной короткой истории, хвосты — из стресс-сценариев.",
+        "",
+    ]
+    if summary.get("candidate_changes"):
+        lines += ["Кандидат меняет: " + ", ".join(f"`{k}={v}`" for k, v in summary["candidate_changes"].items()), ""]
+    for name, entry in summary["scenarios"].items():
+        lines += [f"## {name}", "", entry["description"], ""]
+        labels = [lb for lb in ("baseline", "candidate") if lb in entry]
+        lines += [
+            "| Показатель | " + " | ".join(labels) + " |",
+            "|---|" + "---|" * len(labels),
+        ]
+
+        cols = [entry[lb] for lb in labels]
+
+        def row(title: str, fn: Any, cols: list[dict[str, Any]] = cols, out: list[str] = lines) -> None:
+            out.append(f"| {title} | " + " | ".join(fn(e) for e in cols) + " |")
+
+        row("Путей", lambda e: str(e["paths"]))
+        row("Превышение над Tier-0, $ (p5 / p50 / p95)", lambda e: "{} / {} / {}".format(*(f"{e['excess_vs_tier0_usd'].get(k, 0):+,.0f}" for k in ("p5", "p50", "p95"))))
+        row("Превышение над Tier-0, п.п. APR (p50)", lambda e: f"{e['excess_vs_tier0_apr_pp'].get('p50', 0):+.2f}")
+        row("Доля путей, где фонд обгоняет Tier-0", lambda e: f"{e['prob_beats_tier0'] * 100:.0f}%")
+        row("Net APR (p5 / p50 / p95)", lambda e: "{} / {} / {}".format(*(f"{e['net_apr_pct'].get(k, 0):.1f}%" for k in ("p5", "p50", "p95"))))
+        row("Макс. просадка p95", lambda e: f"{e['max_drawdown_pct'].get('p95', 0):.2f}%")
+        row("Ребалансов на путь (p50)", lambda e: f"{e['rebalances_per_path'].get('p50', 0):.0f}")
+        row("Первый ребаланс через, ч (p50)", lambda e: f"{e['first_rebalance_hours'].get('p50', 0):.0f}" if e["first_rebalance_hours"] else "нет")
+        row("Ребаланс в первые 24 ч", lambda e: f"{e['share_rebalanced_within_24h'] * 100:.0f}%")
+        row("Стоимость ребалансов, $ (p50)", lambda e: f"{e['rebalance_cost_usd'].get('p50', 0):,.0f}")
+        lines.append("")
+        for lb in labels:
+            top = list(entry[lb]["time_weights_mean"].items())[:8]
+            lines.append(f"Средние веса ({lb}): " + ", ".join(f"{k} {v * 100:.1f}%" for k, v in top))
+            skips = list(entry[lb]["skip_reasons"].items())[:4]
+            if skips:
+                lines.append(f"Причины пропуска ребаланса ({lb}): " + ", ".join(f"{k} ×{v}" for k, v in skips))
+        if "candidate_minus_baseline" in entry:
+            d = entry["candidate_minus_baseline"]
+            lines.append(
+                "Кандидат минус база на тех же путях: превышение p5/p50/p95 "
+                + " / ".join(f"{d['delta_excess_usd'].get(k, 0):+,.0f}$" for k in ("p5", "p50", "p95"))
+                + f", кандидат лучше в {d['prob_candidate_better'] * 100:.0f}% путей"
+            )
+        lines.append("")
+    return "\n".join(lines) + "\n"

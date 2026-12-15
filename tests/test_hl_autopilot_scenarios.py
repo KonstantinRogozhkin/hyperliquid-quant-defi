@@ -1,0 +1,239 @@
+"""Monte Carlo what-if runner for the Autopilot allocator (``hl_quant.hl_autopilot_scenarios``).
+
+It must run the real allocator on simulated futures without touching the live data root or fund state,
+be reproducible from its seed, and pair baseline and candidate configs on identical futures.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import importlib.util
+import json
+import math
+from dataclasses import replace
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from hl_quant import hl_autopilot as ap
+from hl_quant import hl_autopilot_scenarios as sc
+from hl_quant.autopilot.reserve_guard import QUOTE_FILE, reserve_guard
+
+REPO = Path(__file__).resolve().parents[1]
+HOUR_MS = 3_600_000
+T0 = 1_795_700_000_000
+N_HOURS = 240
+
+
+def _write_json(path: Path, payload: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(payload), encoding="utf-8")
+
+
+def _ticks(folder: Path, start_eq: float, drift: float, vol: float, seed: int) -> float:
+    rng = np.random.default_rng(seed)
+    eq, rows = start_eq, []
+    for i in range(N_HOURS):
+        if i:
+            eq *= 1.0 + drift + vol * float(rng.standard_normal())
+        rows.append({"tick_ms": T0 + i * HOUR_MS, "equity_usd": eq, "tick_costs_usd": 0.0})
+    folder.mkdir(parents=True, exist_ok=True)
+    pd.DataFrame(rows).to_parquet(folder / "ticks.parquet", index=False)
+    return eq
+
+
+def _build_paper_root(data_root: Path) -> ap.AutopilotConfig:
+    """Three sleeves with 10 days of hourly ticks, BTC/ETH closes and one live allocator tick."""
+    eq = _ticks(data_root / "hl_cex_dex_paper", 100_000.0, 1.2e-5, 4e-5, 1)
+    _write_json(
+        data_root / "hl_cex_dex_paper" / "state.json",
+        {
+            "starting_capital_usd": 100_000.0,
+            "equity_usd": eq,
+            "free_cash_usd": 20_000.0,
+            "swept_treasury_usd": 55_000.0,
+            "reserve_apr_pct": 6.8,
+            "positions": {"SOL": {"hl_notional_usd": 25_000.0, "live_net_spread_apr_pct": 9.0}},
+        },
+    )
+    eq = _ticks(data_root / "hl_hip3_paper", 50_000.0, 4e-6, 6e-5, 2)
+    _write_json(
+        data_root / "hl_hip3_paper" / "state.json",
+        {
+            "starting_capital_usd": 50_000.0,
+            "equity_usd": eq,
+            "margin_locked_usd": 20_000.0,
+            "positions": {"xyz:EWY": {"notional_usd": 15_000.0, "margin_locked_usd": 15_000.0}},
+        },
+    )
+    eq = _ticks(data_root / "hl_xs_funding_shock_paper", 50_000.0, 4e-5, 8e-4, 3)
+    _write_json(
+        data_root / "hl_xs_funding_shock_paper" / "state.json",
+        {
+            "starting_capital_usd": 50_000.0,
+            "equity_usd": eq,
+            "margin_locked_usd": 10_000.0,
+            "positions": {"BTC": {"notional_usd": 5_000.0, "margin_locked_usd": 5_000.0}},
+        },
+    )
+    rng = np.random.default_rng(9)
+    days = [f"2026-{m:02d}-{d:02d}" for m in (10, 11) for d in range(1, 29)]
+    bench: dict[str, list[dict[str, Any]]] = {}
+    for coin, px in (("BTC", 90_000.0), ("ETH", 3_000.0)):
+        pts = []
+        for d in days:
+            px *= math.exp(0.03 * float(rng.standard_normal()))
+            pts.append({"date": d, "close": px})
+        bench[coin] = pts
+    _write_json(data_root / "hl_benchmarks" / "daily_closes.json", {"benchmarks": bench})
+    cfg = ap.AutopilotConfig(
+        starting_capital_usd=250_000.0,
+        cta_universe=("BTC", "ETH"),
+        max_directional_weight=0.05,
+        target_weight_ewma_alpha=1.0,
+        min_rebalance_interval_hours=12.0,
+        max_rebalance_step_weight=0.06,
+    )
+    closes = {c: [float(p["close"]) for p in pts] for c, pts in bench.items()}
+    market = {"closes": closes, "mids": {c: v[-1] for c, v in closes.items()}, "funding": {}}
+    ap.run_autopilot_tick(data_root=data_root, cfg=cfg, now_ms=T0 + N_HOURS * HOUR_MS, market_snapshot=market)
+    return cfg
+
+
+def _tree_digest(root: Path) -> dict[str, str]:
+    return {
+        str(p.relative_to(root)): hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(root.rglob("*")) if p.is_file()
+    }
+
+
+SMALL = sc.SimSettings(paths=2, horizon_days=1.0, step_hours=4.0, seed=11, stress_paths=1, workers=1)
+
+
+# --- generators ----------------------------------------------------------------------------------------------------
+
+
+def test_step_buckets_compound_from_latest_tick_and_drop_partial_bucket() -> None:
+    rets = [0.5, 0.01, 0.02, 0.03, 0.04]  # the oldest tick cannot fill a 2-tick bucket
+    out = sc.step_buckets(rets, [2.0] * 5, step_hours=4.0)
+    assert out == pytest.approx([1.01 * 1.02 - 1.0, 1.03 * 1.04 - 1.0])
+    assert sc.step_buckets([0.01] * 3, None, step_hours=4.0) == pytest.approx([0.01] * 3)
+
+
+def test_stationary_bootstrap_is_seeded_and_in_range() -> None:
+    a = sc.stationary_bootstrap(17, 200, 6.0, np.random.default_rng(3))
+    b = sc.stationary_bootstrap(17, 200, 6.0, np.random.default_rng(3))
+    assert (a == b).all()
+    assert a.min() >= 0 and a.max() < 17
+    # Mostly consecutive steps inside a block.
+    assert np.mean(np.diff(a) % 17 == 1) > 0.6
+
+
+def test_stress_shifts_returns_and_quotes_on_the_same_future(tmp_path: Path) -> None:
+    cfg = _build_paper_root(tmp_path / "paper")
+    base = sc.prepare_base(tmp_path / "paper", tmp_path / "work", cfg)
+    settings = replace(SMALL, horizon_days=6.0)
+    calm = sc.build_world(base, settings, None, seed=5)
+    stress = next(s for s in sc.DEFAULT_STRESSES if s.name == "funding_reversal")
+    hit = sc.build_world(base, settings, stress, seed=5)
+    days = np.arange(1, settings.steps + 1) * settings.step_hours / 24.0
+    active = (days >= stress.start_day) & (days < stress.start_day + stress.duration_days)
+    for name in ("cex_dex_paper", "xs_funding_shock_paper"):
+        assert (hit.sleeve_returns[name][active] < calm.sleeve_returns[name][active]).all()
+        assert hit.sleeve_returns[name][~active] == pytest.approx(calm.sleeve_returns[name][~active])
+    # Carry quotes flip sign while the reversal lasts.
+    assert (hit.quotes["cex_dex_paper"][active] < 0).all()
+    assert (calm.quotes["cex_dex_paper"] > 0).all()
+    crash = next(s for s in sc.DEFAULT_STRESSES if s.name == "crypto_crash")
+    crashed = sc.build_world(base, settings, crash, seed=5)
+    day3 = int(np.argmax(days >= 3.0))
+    assert crashed.price_paths["BTC"][day3] < calm.price_paths["BTC"][day3] * 0.85
+
+
+def test_freshened_reserve_quotes_keep_their_age_and_leave_the_frozen_copy(tmp_path: Path) -> None:
+    frozen, root = tmp_path / "frozen", tmp_path / "root"
+    base_ms = T0
+    _write_json(frozen / QUOTE_FILE, {"observed_ms": base_ms - 60_000, "deviation_bps": 3.0})
+    for rel in ("hl_hyperevm_defi/snapshot.json",):
+        _write_json(frozen / rel, {"observed_at_ms": base_ms - 600_000})
+    _write_json(frozen / "hl_hyperevm_yield_stack/snapshot.json", {"inputs": {"observed_at_ms": base_ms - 600_000}})
+    sc._link_tree(frozen, root)
+    before = _tree_digest(frozen)
+    now = base_ms + 30 * HOUR_MS
+    assert reserve_guard(root, now).blocked  # a 30h-old quote blocks the reserve
+    sc._freshen_reserve_quotes(frozen, root, base_ms, now)
+    assert json.loads((root / QUOTE_FILE).read_text())["observed_ms"] == now - 60_000
+    assert not reserve_guard(root, now).blocked
+    assert _tree_digest(frozen) == before
+
+
+# --- config ----------------------------------------------------------------------------------------------------------
+
+
+def test_apply_overrides_parses_declared_types_and_rejects_unknown_fields() -> None:
+    cfg = ap.AutopilotConfig()
+    out = sc.apply_overrides(
+        cfg,
+        ["below_reserve_weight_cap=0.02", "derisk-below-reserve-donors=true", "cta_universe=BTC, ETH", "hip3_min_closed_trades=7"],
+    )
+    assert out.below_reserve_weight_cap == 0.02
+    assert out.derisk_below_reserve_donors is True
+    assert out.cta_universe == ("BTC", "ETH")
+    assert out.hip3_min_closed_trades == 7
+    with pytest.raises(ValueError):
+        sc.apply_overrides(cfg, ["no_such_field=1"])
+    with pytest.raises(ValueError):
+        sc.apply_overrides(cfg, ["derisk_below_reserve_donors=maybe"])
+
+
+def test_production_config_is_resolved_through_the_tick_script() -> None:
+    spec = importlib.util.spec_from_file_location("scen_cli", REPO / "scripts/analytics/run_hl_autopilot_scenarios.py")
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    cfg = mod.production_config()
+    assert cfg.below_reserve_min_track_days == pytest.approx(10.0)
+    assert cfg.derisk_below_reserve_donors is True
+    assert isinstance(cfg.cta_universe, tuple) and "BTC" in cfg.cta_universe
+    assert sc.config_from_dict(json.loads(json.dumps(cfg.to_dict()))) == cfg
+
+
+# --- end to end ------------------------------------------------------------------------------------------------------
+
+
+def test_scenarios_run_the_real_allocator_without_touching_live_files(tmp_path: Path) -> None:
+    root = tmp_path / "paper"
+    cfg = _build_paper_root(root)
+    live_before = _tree_digest(root)
+    # An identical candidate must produce identical paths: same seeds, deterministic allocator.
+    same = sc.apply_overrides(cfg, [f"carry_tilt_strength={cfg.carry_tilt_strength}"])
+    summary = sc.run_scenarios(root, tmp_path / "out", cfg=cfg, candidate=same, settings=SMALL)
+
+    assert _tree_digest(root) == live_before
+    assert set(summary["scenarios"]) == {"bootstrap", *(s.name for s in sc.DEFAULT_STRESSES)}
+    boot = summary["scenarios"]["bootstrap"]
+    assert boot["baseline"]["paths"] == 2
+    delta = boot["candidate_minus_baseline"]["delta_excess_usd"]
+    assert delta["p5"] == delta["p95"] == 0.0
+    assert summary["candidate_changes"] == {}
+
+    paths = json.loads((tmp_path / "out" / "paths.json").read_text())
+    ticks = paths["bootstrap/baseline"][0]["ticks"]
+    assert len(ticks) == SMALL.steps
+    assert all(t["status"] == "ok" for t in ticks)
+    # Every simulated tick was booked: the fund ledger moved with the simulated sleeves.
+    assert len({t["net_equity_usd"] for t in ticks}) > 1
+    assert "## bootstrap" in (tmp_path / "out" / "report.md").read_text()
+
+
+def test_scenarios_are_reproducible_and_worker_count_does_not_matter(tmp_path: Path) -> None:
+    root = tmp_path / "paper"
+    cfg = _build_paper_root(root)
+    settings = replace(SMALL, stress_paths=0, paths=2)
+    one = sc.run_scenarios(root, tmp_path / "a", cfg=cfg, settings=settings)
+    two = sc.run_scenarios(root, tmp_path / "b", cfg=cfg, settings=replace(settings, workers=2))
+    assert one["scenarios"] == two["scenarios"]
+    other = sc.run_scenarios(root, tmp_path / "c", cfg=cfg, settings=replace(settings, seed=12))
+    assert other["scenarios"] != one["scenarios"]
