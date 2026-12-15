@@ -509,6 +509,8 @@ def test_scenarios_run_the_real_allocator_without_touching_live_files(tmp_path: 
     root = tmp_path / "paper"
     cfg = _build_paper_root(root)
     live_before = _tree_digest(root)
+    (tmp_path / "out").mkdir()
+    (tmp_path / "out" / "report.md").symlink_to(root / "hl_autopilot" / "state.json")
     # An identical candidate must produce identical paths: same seeds, deterministic allocator.
     same = sc.apply_overrides(cfg, [f"carry_tilt_strength={cfg.carry_tilt_strength}"])
     summary = sc.run_scenarios(root, tmp_path / "out", cfg=cfg, candidate=same, settings=SMALL)
@@ -646,9 +648,11 @@ def test_each_config_starts_from_its_own_sleeve_metadata(tmp_path: Path, monkeyp
 def test_scenarios_are_reproducible_and_worker_count_does_not_matter(tmp_path: Path) -> None:
     root = tmp_path / "paper"
     cfg = _build_paper_root(root)
-    settings = replace(SMALL, stress_paths=0, paths=2)
+    captured = T0 + N_HOURS * HOUR_MS
+    settings = replace(SMALL, stress_paths=0, paths=2, capture_ms=captured)
     one = sc.run_scenarios(root, tmp_path / "a", cfg=cfg, settings=settings)
     two = sc.run_scenarios(root, tmp_path / "b", cfg=cfg, settings=replace(settings, workers=2))
+    assert one["quote_anchor_ms"] == two["quote_anchor_ms"] == captured
     assert one["scenarios"] == two["scenarios"]
     other = sc.run_scenarios(root, tmp_path / "c", cfg=cfg, settings=replace(settings, seed=12))
     assert other["scenarios"] != one["scenarios"]
@@ -672,3 +676,19 @@ def test_stresses_reshape_the_bootstrap_paths_own_futures(tmp_path: Path, monkey
     reference = seeds[("bootstrap", "baseline")]
     assert len(set(reference)) == 2
     assert all(found == reference for found in seeds.values())
+
+
+def test_reports_cannot_replace_sleeve_inputs_even_through_symlink(tmp_path: Path) -> None:
+    root = tmp_path / "paper"
+    cfg = _build_paper_root(root)
+    link = tmp_path / "alias"
+    link.symlink_to(root / "hl_hip3_paper", target_is_directory=True)
+    with pytest.raises(ValueError, match="paper inputs"):
+        sc.run_scenarios(root, link, cfg=cfg, settings=SMALL)
+    assert not (link / "summary.json").exists()
+
+
+@pytest.mark.parametrize("value", ["nan", "inf", "-inf"])
+def test_candidate_rejects_nonfinite_weights(value: str) -> None:
+    with pytest.raises(ValueError, match="finite"):
+        sc.apply_overrides(ap.AutopilotConfig(), [f"below_reserve_weight_cap={value}"])

@@ -137,6 +137,7 @@ class SimSettings:
     tier0_vol_frac_daily: float = 0.03
     quote_mean_reversion_daily: float = 0.15
     workers: int = 0
+    capture_ms: int | None = None
 
     @property
     def steps(self) -> int:
@@ -195,6 +196,8 @@ def apply_overrides(cfg: AutopilotConfig, overrides: list[str]) -> AutopilotConf
             changes[key] = int(text)
         elif kind == "float":
             changes[key] = float(text)
+            if not math.isfinite(changes[key]):
+                raise ValueError(f"{key} expects a finite number")
         elif "tuple" in kind:
             parts = [p.strip() for p in text.split(",") if p.strip()]
             changes[key] = tuple(int(p) for p in parts) if "int" in kind else tuple(parts)
@@ -997,11 +1000,14 @@ def run_scenarios(
     stresses: tuple[StressScenario, ...] = DEFAULT_STRESSES,
 ) -> dict[str, Any]:
     """Run every scenario for the baseline (and candidate) config; write ``summary.json`` + ``paths.json``."""
+    source, target = data_root.resolve(), out_dir.resolve()
+    if target.is_relative_to(source) and not target.is_relative_to(source / "hl_autopilot_scenarios"):
+        raise ValueError("Refusing to write scenario reports into paper inputs")
     out_dir.mkdir(parents=True, exist_ok=True)
     configs = {"baseline": cfg, **({"candidate": candidate} if candidate is not None else {})}
     with tempfile.TemporaryDirectory(prefix="hl_ap_scenarios_") as tmp:
         work = Path(tmp)
-        base = prepare_base(data_root, work / "base", cfg)
+        base = prepare_base(data_root, work / "base", cfg, capture_ms=settings.capture_ms)
         # One set of futures for every config: prices for the union of their CTA universes.
         coins = tuple(sorted({c for conf in configs.values() for c in cta_coins(base.data_root, conf)}))
         if set(coins) != set(base.price_history):
@@ -1037,6 +1043,7 @@ def run_scenarios(
             results.setdefault((label, scen_name), {})[i] = path
         if _inventory(base.data_root) != before:
             raise RuntimeError("scenario run modified its frozen inputs")
+        quote_driven = sleeve_tracks(base, settings.step_hours)[1]
         start_ms = base.start_ms
         start_eq = base.start_net_equity_usd
         base_t0 = as_float((base.sleeves.get("tier0_lending_reserve") or {}).get("apr_pct"))
@@ -1068,12 +1075,17 @@ def run_scenarios(
         "settings": {f.name: getattr(settings, f.name) for f in fields(SimSettings)},
         "risk_policy": "custom" if policy is not None else None,
         "candidate_changes": {k: list(v) if isinstance(v, tuple) else v for k, v in changed.items()},
-        "quote_driven_sleeves": sleeve_tracks(base, settings.step_hours)[1],
+        "quote_driven_sleeves": quote_driven,
+        "quote_anchor_ms": base.quote_anchor_ms,
         "scenarios": scenarios,
     }
     write_json_atomic(out_dir / "summary.json", summary)
     write_json_atomic(out_dir / "paths.json", all_paths)
-    (out_dir / "report.md").write_text(format_report(summary), encoding="utf-8")
+    # Replace the directory entry, never follow a report symlink into a source ledger.
+    with tempfile.TemporaryDirectory(dir=out_dir) as staging:
+        report = Path(staging) / "report.md"
+        report.write_text(format_report(summary), encoding="utf-8")
+        report.replace(out_dir / "report.md")
     return summary
 
 

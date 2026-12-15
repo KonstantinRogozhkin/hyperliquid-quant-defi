@@ -53,6 +53,7 @@ def production_config(config_root: Path | None = None) -> ap.AutopilotConfig:
 def main(
     data_root: Path = typer.Option(ROOT / "data/paper", help="Paper artifacts root directory (read only)"),
     out_dir: Path | None = typer.Option(None, help="Output directory (defaults to <data_root>/hl_autopilot_scenarios/<UTC stamp>)"),
+    capture_ms: int | None = typer.Option(None, min=1, help="UTC snapshot time in milliseconds for replaying archived inputs"),
     paths: int = typer.Option(100, min=1, help="Bootstrapped futures"),
     days: float = typer.Option(14.0, min=0.5, help="Horizon in days"),
     step_hours: float = typer.Option(4.0, min=0.5, help="Hours between simulated allocator ticks"),
@@ -76,6 +77,7 @@ def main(
         stress_paths=stress_paths,
         block_days=block_days,
         workers=workers,
+        capture_ms=capture_ms,
     )
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     target = out_dir or (data_root / "hl_autopilot_scenarios" / stamp)
