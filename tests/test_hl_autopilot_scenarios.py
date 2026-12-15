@@ -733,3 +733,16 @@ def test_prices_draw_only_jointly_observed_returns(tmp_path: Path) -> None:
     hist["BTC"][9] = math.nan
     with pytest.raises(ValueError, match="overlapping CTA history"):
         sc.build_world(base, SMALL, None, seed=5)
+
+
+def test_symbols_with_short_cached_history_resample_their_own_returns(tmp_path: Path) -> None:
+    cfg = _build_paper_root(tmp_path / "paper")
+    base = sc.prepare_base(tmp_path / "paper", tmp_path / "work", cfg)
+    eth = list(base.price_history["ETH"])
+    short = [math.nan] * (len(eth) - 4) + eth[-4:]  # ETH listed three days ago
+    base = replace(base, price_history={**base.price_history, "ETH": short})
+    own = set(np.round(np.diff(np.log(eth[-4:])), 12))
+    world = sc.build_world(base, replace(SMALL, horizon_days=20.0), None, seed=5)
+    closes = np.asarray(world.day_closes["ETH"])
+    drawn = np.round(np.diff(np.log(closes)), 12)
+    assert len(drawn) >= 10 and set(drawn) <= own  # never a flat, made-up day
