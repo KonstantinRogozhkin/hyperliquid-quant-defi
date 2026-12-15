@@ -250,3 +250,23 @@ def test_rebalance_carry_diag_lists_breakdown_for_held_and_targeted_sleeves() ->
     )
     assert set(diag["expected_apr_breakdown"]) == {"hip3_paper", "tier0_lending_reserve"}
     assert diag["expected_apr_breakdown"]["hip3_paper"]["quote_apr_pct"] == pytest.approx(97.5)
+
+
+def test_hip3_quote_clips_a_single_dislocated_pair() -> None:
+    from hl_quant.autopilot import sleeve_metrics as sm
+
+    positions = {
+        "EWY": {"short_notional_usd": 2615.0, "ewma_spread_apr_pct": 2488.0},
+        "IREN": {"short_notional_usd": 1246.0, "ewma_spread_apr_pct": 45.6},
+    }
+    kw = dict(
+        equity_usd=50_000.0,
+        swept_usd=38_000.0,
+        reserve_apr_pct=7.28,
+        notional_keys=("short_notional_usd",),
+        apr_keys=("ewma_spread_apr_pct",),
+    )
+    assert sm._weighted_positions_carry_apr_pct(positions, **kw) == pytest.approx(100.0)  # pinned at the cap
+    clipped = sm._weighted_positions_carry_apr_pct(positions, max_position_apr_pct=200.0, **kw)
+    expected = (2615.0 * 2.0 + 1246.0 * 0.456 + 38_000.0 * 0.0728) / 50_000.0 * 100.0
+    assert clipped == pytest.approx(round(expected, 2))

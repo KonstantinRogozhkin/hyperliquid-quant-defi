@@ -114,6 +114,13 @@ class Hip3PaperConfig:
     exit_basis_widen_bps: float = 150.0
     basis_widen_confirm_ticks: int = 2
     extreme_basis_widen_mult: float = 2.0
+    # After a protective exit (basis blowout, oracle divergence) the underlying stays dislocated for
+    # hours: EWY was reopened 74 min after its basis stop at a 597 bps basis. Block the base symbol
+    # on every venue pair for this long; 0 disables.
+    protective_exit_reentry_cooldown_hours: float = 24.0
+    # Refuse entries whose mark basis is already this dislocated (short leg rich by > N bps): the
+    # funding spread there is a symptom of the dislocation, not carry. 0 disables.
+    max_entry_basis_bps: float = 150.0
     defer_off_hours_soft_exits: bool = False  # avoid panic-closing into closed underlying cash sessions (KRX / US overnight)
     exit_confirm_ticks: int = 1  # consecutive low/mildly-negative APR ticks before soft exit
     max_tick_nav_jump_pct: float = 8.0  # Bounded NAV sanity guard
@@ -284,6 +291,16 @@ def _sanitize_streak_val(raw_s: object) -> Any:
             "last_inc_ms": max(0, as_int(raw_s.get("last_inc_ms"), 0)),
         }
     return max(0, as_int(raw_s, 0))
+
+
+PROTECTIVE_EXIT_REASONS = frozenset({"basis_blowout", "oracle_divergence"})
+
+
+def _active_protective_blocks(raw: Any, now_ms: int) -> dict[str, int]:
+    """Base symbols still blocked after a protective exit (``{base: until_ms}``), expired ones dropped."""
+    if not isinstance(raw, dict):
+        return {}
+    return {str(k): as_int(v, 0) for k, v in raw.items() if as_int(v, 0) > now_ms}
 
 
 def _advance_basis_widen(pos: dict[str, Any], cfg: Hip3PaperConfig) -> bool:
@@ -1200,6 +1217,7 @@ def run_hip3_paper_tick(
         # reuse observations collected before the exit.
         pending = state.get("reentry_requires_confirmation")
         reentry_pending = {b for b in pending if isinstance(b, str)} if isinstance(pending, list) else set()
+        protective_until = _active_protective_blocks(state.get("protective_reentry_until_ms"), ts_ms)
 
         def _close_hip3_position(close_base: str, reason: str) -> bool:
             nonlocal tick_costs_usd, tick_basis_mtm_usd
@@ -1435,6 +1453,8 @@ def run_hip3_paper_tick(
                 ))
             positions.pop(close_base, None)
             closed_this_tick.add(close_base)
+            if reason in PROTECTIVE_EXIT_REASONS and cfg.protective_exit_reentry_cooldown_hours > 0.0:
+                protective_until[close_base] = ts_ms + int(cfg.protective_exit_reentry_cooldown_hours * 3_600_000)
             return True
 
         for base in (list(positions.keys()) if not nav_guard_triggered else []):
@@ -1791,6 +1811,7 @@ def run_hip3_paper_tick(
             "skipped_premium_contradiction": 0,
             "skipped_growth_mode": 0,
             "skipped_oi": 0,
+            "skipped_protective_cooldown": 0,
         }
         est_equity = float(state["equity_usd"]) + tick_funding_usd + tick_basis_mtm_usd + tick_idle_yield_usd - tick_costs_usd
         used_margin = sum(float(p.get("margin_locked_usd", 0.0)) for p in positions.values())
@@ -1822,6 +1843,16 @@ def run_hip3_paper_tick(
                 admission.report["cooldown_rejections"] += 1
                 record_gate_rejection(state, ts_ms=ts_ms, symbol=opp.base_symbol, venue="hip3", apr_pct=opp.spread_apr_pct,
                                       reason="carry_cooldown", detail=f"until_ms={admission.until[opp.base_symbol]}", direction=opp_dir)
+                continue
+            if opp.base_symbol in protective_until:
+                gated_stats["skipped_protective_cooldown"] += 1
+                record_gate_rejection(state, ts_ms=ts_ms, symbol=opp.base_symbol, venue="hip3", apr_pct=opp.spread_apr_pct,
+                                      reason="carry_cooldown", detail=f"protective_exit_until_ms={protective_until[opp.base_symbol]}", direction=opp_dir)
+                continue
+            if cfg.max_entry_basis_bps > 0.0 and float(opp.mark_basis_bps) > cfg.max_entry_basis_bps:
+                gated_stats["skipped_basis"] += 1
+                record_gate_rejection(state, ts_ms=ts_ms, symbol=opp.base_symbol, venue="hip3", apr_pct=opp.spread_apr_pct,
+                                      reason="basis_gate", detail=f"dislocated_mark_basis={float(opp.mark_basis_bps):.2f}bps", direction=opp_dir)
                 continue
             if cfg.require_growth_mode and not opp.both_growth_mode:
                 gated_stats["skipped_growth_mode"] += 1
@@ -2681,6 +2712,10 @@ def run_hip3_paper_tick(
             state["reentry_requires_confirmation"] = sorted(reentry_pending)
         else:
             state.pop("reentry_requires_confirmation", None)
+        if protective_until:
+            state["protective_reentry_until_ms"] = dict(sorted(protective_until.items()))
+        else:
+            state.pop("protective_reentry_until_ms", None)
 
         tick_row = {
             "ts_ms": ts_ms,

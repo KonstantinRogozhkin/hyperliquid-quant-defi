@@ -115,7 +115,7 @@ export const CHANGELOG_HERO_METRICS: ChangelogHeroMetrics = {
   activeSleeves: 14,
   venues: 17,
   invariants: 12,
-  automatedTests: 3733, // 3,567 backend + 166 frontend
+  automatedTests: 3781, // 3,615 backend + 166 frontend
 };
 
 export interface ChangelogEraMeta {
@@ -151,14 +151,14 @@ export const CHANGELOG_CATEGORIES: Array<{
 export const CHANGELOG_ERAS: ChangelogEraMeta[] = [
   {
     id: "alpha-pool-live",
-    range: { en: "Dec 09–13, 2026", ru: "9–13 дек 2026" },
+    range: { en: "Dec 09–14, 2026", ru: "9–14 дек 2026" },
     label: {
       en: "New Strategies, Smarter Risk Caps & Clearer Reporting",
       ru: "Новые стратегии, умная защита капитала и ясная отчётность",
     },
     subtitle: {
-      en: "Live Desk in Simple mode, demo fund limits and trading costs",
-      ru: "Простой режим Live Desk, лимиты демофонда и расходы на сделки",
+      en: "Simple mode, demo fund limits and how Autopilot estimates returns",
+      ru: "Простой режим, лимиты демофонда и прогнозы Автопилота",
     },
     accent: "green",
   },
@@ -432,9 +432,92 @@ export const DAILY_VELOCITY: DailyVelocityPoint[] = [
     era: "alpha-pool-live",
     note: { en: "What would the demo fund earn after exit costs?", ru: "Сколько останется после закрытия сделок?" }
   },
+  {
+    date: "2026-12-14",
+    shortLabel: "14 Dec",
+    prs: 10,
+    devWaves: 0,
+    era: "alpha-pool-live",
+    note: { en: "How does Autopilot check a high funding rate?", ru: "Как Автопилот проверяет высокую ставку?" }
+  },
 ];
 
 export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
+  {
+    id: "daily-2026-12-14",
+    era: "alpha-pool-live",
+    date: "2026-12-14",
+    versionTag: "2026-12-14 · 10 PRs",
+    categories: ["yield", "safety", "architecture"],
+    isFeatured: true,
+    title: { en: "How does Autopilot check a high funding rate?", ru: "Как Автопилот проверяет высокую ставку?" },
+    summary: {
+      en: "A brief jump in funding can make a strategy look more profitable than it has been. For selected funding strategies, Autopilot now weighs the current quote against the strategy’s actual history in the demo fund. The result is an estimate of future returns.",
+      ru: "Скачок ставки фандинга может скрыть скромный результат стратегии. Теперь для ряда таких стратегий Автопилот сверяет текущую ставку с тем, сколько стратегия действительно заработала в деморежиме. Итоговая оценка остаётся прогнозом."
+    },
+    highlights: [
+      {
+        category: "yield",
+        en: "If the estimate falls below the reserve rate, the strategy gets less weight in the initial allocation. Trimming a position to meet a coin limit no longer delays the next scheduled review.",
+        ru: "Если прогноз ниже ставки резерва, Автопилот уменьшает базовую долю стратегии. Сокращение позиции из-за лимита на монету больше не отодвигает плановый пересмотр портфеля."
+      },
+      {
+        category: "safety",
+        en: "HIP-3 demo positions now have an extra exit rule when prices on two venues move too far apart relative to entry. Market-making reports exclude signals that have been switched off.",
+        ru: "Для демосделок HIP-3 добавили условие выхода на случай, если разница цен между площадками сильно изменилась с момента входа. В отчёте маркетмейкера отключённые сигналы исключены из оценки активных."
+      },
+      {
+        category: "yield",
+        en: "Three risk profiles need 30 full days of comparison. After a one-time restart, routine updates shared by all profiles preserve the observation period. Changing a profile, benchmark or starting capital starts a new comparison.",
+        ru: "Для сравнения трёх вариантов управления риском нужны 30 полных дней. После разового перезапуска общие обновления сохраняют историю наблюдений. Изменение профиля, ориентира для сравнения или стартового капитала начинает новый отсчёт."
+      },
+      {
+        category: "architecture",
+        en: "While a report refreshes, Analytics can show the previous figures for the selected period. Check the timestamp for the latest available calculation.",
+        ru: "Пока идёт пересчёт, «Аналитика» может показать предыдущие данные за выбранный период. Время расчёта указано в сводке."
+      }
+    ],
+    impacts: [
+      { label: { en: "Risk profiles", ru: "Профили риска" }, value: { en: "3 under review", ru: "3 варианта" }, tone: "info" },
+      { label: { en: "Required history", ru: "Нужно наблюдать" }, value: { en: "30 full days", ru: "30 полных дней" }, tone: "violet" }
+    ],
+    visuals: [
+      {
+        kind: "flow",
+        title: { en: "How trading history shapes the forecast", ru: "Как история сделок влияет на прогноз" },
+        subtitle: {
+          en: "The longer the track record, the more it counts. The forecast cannot exceed the quote after costs.",
+          ru: "Чем длиннее история, тем больше её вес. Прогноз ограничен текущей ставкой за вычетом расходов."
+        },
+        steps: [
+          { label: { en: "Market rate", ru: "Ставка рынка" }, value: { en: "Deduct fees", ru: "Вычесть комиссии" }, tone: "info" },
+          { label: { en: "Past results", ru: "Вес истории" }, value: { en: "Up to 90%", ru: "До 90%" }, tone: "violet" },
+          { label: { en: "Forecast", ru: "Прогноз" }, value: { en: "Compare with reserve", ru: "Сравнить с резервом" }, tone: "ok" }
+        ]
+      },
+      {
+        kind: "breakdown",
+        title: { en: "What changed today", ru: "Что изменилось за день" },
+        segments: [
+          { category: "yield", count: 6 },
+          { category: "safety", count: 2 },
+          { category: "architecture", count: 2 }
+        ]
+      }
+    ],
+    prs: [
+      { number: 262, title: "Сохранять 30-дневное сравнение профилей при общих обновлениях", date: "2026-12-14" },
+      { number: 260, title: "Ускорить запуск фоновых расчётов стратегий", date: "2026-12-14" },
+      { number: 259, title: "Показать составляющие прогноза доходности в диагностике Автопилота", date: "2026-12-14" },
+      { number: 258, title: "Сохранить график ребалансировки и учитывать доходность резерва при распределении капитала", date: "2026-12-14" },
+      { number: 257, title: "Стабилизировать повторную проверку истории портфеля на медленных машинах", date: "2026-12-14" },
+      { number: 256, title: "Учитывать фактическую доходность и закрывать демопозиции HIP-3 при резком изменении разницы цен", date: "2026-12-14" },
+      { number: 255, title: "Убрать лишние пересчёты при загрузке обзора", date: "2026-12-14" },
+      { number: 254, title: "Исключить отключённые сигналы из оценки маркетмейкера", date: "2026-12-14" },
+      { number: 253, title: "Показывать последний расчёт аналитики во время обновления", date: "2026-12-14" },
+      { number: 252, title: "Добавить четыре модели в исследовательский пул и вывести четыре прежние", date: "2026-12-14" }
+    ]
+  },
   {
     id: "daily-2026-12-13",
     era: "alpha-pool-live",
@@ -446,7 +529,6 @@ export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
       "safety",
       "ui"
     ],
-    isFeatured: true,
     title: { en: "What would the demo fund earn after exit costs?", ru: "Сколько останется после закрытия сделок?" },
     summary: {
       en: "In Simple mode, the Fund page shows the change since launch, estimated exit costs and the result if positions closed at current prices. This is an estimate for the demo fund. Actual costs can change.",

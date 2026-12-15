@@ -385,3 +385,60 @@ def test_hip3_basis_blowout_is_not_shadowed_by_deferred_oracle_exit(tmp_path: Pa
     r = hp.run_hip3_paper_tick(state_dir=tmp_path, cfg=cfg, now_ms=now, markets=mkts, book_fetcher=lambda s: _tight_book(150.0))
     assert r["state"]["positions"] == {}
     assert r["trades"][0]["exit_reason"] == "basis_blowout"
+
+
+def test_hip3_protective_exit_blocks_reentry_on_any_venue_pair(tmp_path: Path):
+    t0 = 1_796_000_000_000
+    hour = 3_600_000
+    cfg = _open_nvda_pair(tmp_path, t0)
+    r = _blown_basis_tick(tmp_path, cfg, t0 + 5 * hour, 155.0)
+    assert r["trades"][0]["exit_reason"] == "basis_blowout"
+    until = r["state"]["protective_reentry_until_ms"]["NVDA"]
+    assert until == t0 + 5 * hour + 24 * hour
+    # The dislocation is gone and the spread is clean again: still no re-entry inside the window.
+    calm = [_mkt("io", "NVDA", 150.0, 40.0), _mkt("xyz", "NVDA", 150.0, 5.0)]
+    for k in (9, 13):
+        r = hp.run_hip3_paper_tick(
+            state_dir=tmp_path, cfg=cfg, now_ms=t0 + k * hour, markets=calm, book_fetcher=lambda s: _tight_book(150.0)
+        )
+        assert r["state"]["positions"] == {}
+        assert r["gated_stats"]["skipped_protective_cooldown"] == 1
+    # After the window the block is dropped from state.
+    r = hp.run_hip3_paper_tick(
+        state_dir=tmp_path, cfg=cfg, now_ms=until + hour, markets=calm, book_fetcher=lambda s: _tight_book(150.0)
+    )
+    assert "protective_reentry_until_ms" not in r["state"]
+    assert r["gated_stats"]["skipped_protective_cooldown"] == 0
+
+
+def test_hip3_refuses_entry_into_dislocated_mark_basis(tmp_path: Path):
+    t0 = 1_796_000_000_000
+    cfg = hp.Hip3PaperConfig(
+        min_clean_streak=2, entry_apr_pct=20.0, use_taker_fees=True, use_passive_alo=False, max_payback_hours=48.0,
+        block_off_hours_entries=False,
+    )
+    # Oracles agree and books match the marks, but the short leg sits 200 bps rich: the funding
+    # spread is the dislocation itself.
+    mkts = [_mkt("io", "NVDA", 153.0, 400.0, oracle=150.0), _mkt("xyz", "NVDA", 150.0, 5.0, oracle=150.0)]
+
+    def book(sym: str):
+        return _tight_book(153.0 if sym.startswith("io:") else 150.0)
+
+    def run(state_dir: Path, run_cfg: hp.Hip3PaperConfig) -> dict:
+        for k in range(3):
+            res = hp.run_hip3_paper_tick(
+                state_dir=state_dir, cfg=run_cfg, now_ms=t0 + 4 * k * 3_600_000, markets=mkts, book_fetcher=book
+            )
+        return res
+
+    from dataclasses import replace
+
+    assert list(run(tmp_path / "uncapped", replace(cfg, max_entry_basis_bps=0.0))["state"]["positions"]) == ["NVDA"]
+    r = run(tmp_path / "capped", cfg)
+    assert r["state"]["positions"] == {}
+    assert r["gated_stats"]["skipped_basis"] >= 1
+
+
+def test_active_protective_blocks_drop_expired_and_malformed():
+    assert hp._active_protective_blocks({"EWY": 200, "MU": 50, "X": "bad"}, 100) == {"EWY": 200}
+    assert hp._active_protective_blocks(None, 100) == {}

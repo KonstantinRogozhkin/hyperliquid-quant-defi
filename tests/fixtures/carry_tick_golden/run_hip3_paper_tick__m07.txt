@@ -25,7 +25,7 @@
      }
     },
     "closed_pairs_count": 1,
-    "config_hash": "892d1452e80a",
+    "config_hash": "0173f8d3affc",
     "cum_basis_mtm_usd": 0.0,
     "cum_costs_usd": 0.875,
     "cum_funding_usd": 2.0548,
@@ -78,6 +78,9 @@
     "payback_achieved_count": 1,
     "pooled_treasury_usd": 50013.3126,
     "positions": {},
+    "protective_reentry_until_ms": {
+     "NVDA": 1700190900000
+    },
     "recent_gate_passes": [
      {
       "apr_pct": 45.0,
@@ -177,7 +180,7 @@
      1,
      false,
      "dev",
-     "892d1452e80a"
+     "0173f8d3affc"
     ]
    ]
   },
@@ -325,7 +328,7 @@
      27.0,
      1.1798,
      "dev",
-     "892d1452e80a",
+     "0173f8d3affc",
      null,
      null,
      0.875,
@@ -356,6 +359,7 @@
    "skipped_oracle_median": 0,
    "skipped_payback": 0,
    "skipped_premium_contradiction": 0,
+   "skipped_protective_cooldown": 0,
    "skipped_streak": 0
   },
   "markets_scanned": 2,
@@ -384,7 +388,7 @@
     }
    },
    "closed_pairs_count": 1,
-   "config_hash": "892d1452e80a",
+   "config_hash": "0173f8d3affc",
    "cum_basis_mtm_usd": 0.0,
    "cum_costs_usd": 0.875,
    "cum_funding_usd": 2.0548,
@@ -437,6 +441,9 @@
    "payback_achieved_count": 1,
    "pooled_treasury_usd": 50013.3126,
    "positions": {},
+   "protective_reentry_until_ms": {
+    "NVDA": 1700190900000
+   },
    "recent_gate_passes": [
     {
      "apr_pct": 45.0,
@@ -462,7 +469,7 @@
    "active_pairs": 0,
    "build_sha": "dev",
    "closed_count": 1,
-   "config_hash": "892d1452e80a",
+   "config_hash": "0173f8d3affc",
    "dt_hours": 24.0,
    "equity_usd": 50013.3126,
    "gross_leverage": 0.0,
@@ -492,7 +499,7 @@
     "basis_pnl_usd": 0.0,
     "both_growth_mode": true,
     "build_sha": "dev",
-    "config_hash": "892d1452e80a",
+    "config_hash": "0173f8d3affc",
     "cost_usd": 0.725,
     "entry_spread_apr_pct": 45.0,
     "execution_tif": "Ioc",
