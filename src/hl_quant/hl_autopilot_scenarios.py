@@ -53,7 +53,8 @@ from hl_quant.domain.strategy_registry import carry_stress_ids
 HOUR_MS = 3_600_000
 DAY_MS = 24 * HOUR_MS
 HOURS_PER_YEAR = 8760.0
-STATE_FILES = ("state.json", "ticks.parquet", "rebalances.parquet")
+# risk_watch.json carries a loss budget the minute watch latched after the last accepted tick.
+STATE_FILES = ("state.json", "ticks.parquet", "rebalances.parquet", "risk_watch.json")
 # Accrue by rate or by marks, never by a resampled equity track.
 NON_TRACK_SLEEVES = frozenset(
     {"tier0_lending_reserve", "hlp_savings_reserve", "hyperevm_yield_stack", "crisis_cta", "uninvested_cash"}
@@ -474,6 +475,22 @@ def build_world(
 # --- one path --------------------------------------------------------------------------------------------------
 
 
+def _align_watch(state_dir: Path, start_ms: int, first_ms: int) -> None:
+    """Let the first simulated tick pick up the risk watch of the base tick, as the next live tick would.
+
+    The allocator reads a watch only if it was taken after the last tick and no later than the current
+    one, so a watch newer than the first simulated step (a snapshot taken late in the interval) is moved
+    onto that step. A watch from an earlier UTC day stays as it is: its latch has already expired.
+    """
+    path = state_dir / "risk_watch.json"
+    watch = read_json_safe(path)
+    if not isinstance(watch, dict) or as_int(watch.get("base_tick_ms")) != start_ms:
+        return
+    ts = as_int(watch.get("ts_ms"))
+    if ts > first_ms and ts // DAY_MS == first_ms // DAY_MS:
+        write_json_atomic(path, {**watch, "ts_ms": first_ms})
+
+
 def _link_tree(src: Path, dst: Path) -> None:
     """Per-path data root: hard links (copies across filesystems); every write replaces, never edits."""
 
@@ -682,6 +699,7 @@ def run_path(
         _link_tree(base.data_root, root)
         state_dir = Path(tmp) / "state"
         shutil.copytree(base.state_dir, state_dir)
+        _align_watch(state_dir, base.start_ms, base.start_ms + step_ms)
         sleeves = deepcopy(base.sleeves)
         peaks = {name: _start_peak(sleeves.get(name)) for name in world.sleeve_returns}
         daily = _DailyBook(sleeves, world.sleeve_returns, base.start_ms)

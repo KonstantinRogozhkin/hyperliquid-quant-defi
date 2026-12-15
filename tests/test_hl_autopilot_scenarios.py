@@ -265,6 +265,45 @@ def test_snapshot_retries_when_a_live_input_changes_mid_copy(tmp_path: Path, mon
     assert frozen_child == json.loads(child.read_text())
 
 
+def test_a_latched_risk_watch_carries_into_the_simulated_fund(tmp_path: Path) -> None:
+    root = tmp_path / "paper"
+    cfg = _build_paper_root(root)
+    state = json.loads((root / "hl_autopilot" / "state.json").read_text())
+    start_ms, net = state["last_tick_ms"], state["net_equity_usd"]
+    # The minute watch latched "defensive" an hour after the last accepted tick.
+    watch_ts = start_ms + HOUR_MS
+    budget = {"day_utc": watch_ts // sc.DAY_MS, "opening_net_usd": net, "peak_net_usd": net, "mode": "defensive"}
+    _write_json(root / "hl_autopilot" / "risk_watch.json", {"base_tick_ms": start_ms, "ts_ms": watch_ts, "budget": budget})
+    base = sc.prepare_base(root, tmp_path / "work", cfg)
+    assert (base.state_dir / "risk_watch.json").is_file()
+    root_p, state_dir = tmp_path / "run" / "data", tmp_path / "run" / "state"
+    sc._link_tree(base.data_root, root_p)
+    shutil.copytree(base.state_dir, state_dir)
+    now_ms = start_ms + 4 * HOUR_MS
+    assert now_ms // sc.DAY_MS == watch_ts // sc.DAY_MS
+    sc._align_watch(state_dir, start_ms, now_ms)
+    world = sc.build_world(base, SMALL, None, seed=5)
+    sleeves = deepcopy(base.sleeves)
+    sc._advance_sleeves(sleeves, world, 0, 4.0)
+    market = sc._market(base, world, 0, 4.0)
+    res = ap.run_autopilot_tick(
+        data_root=root_p, state_dir=state_dir, cfg=cfg, now_ms=now_ms, market_snapshot=market,
+        sleeve_snapshot=deepcopy(sleeves), risk_policy=ap.PROFILES["B"],
+    )
+    assert res["state"]["risk_telemetry"]["loss_budget"]["mode"] == "defensive"
+
+
+def test_a_watch_newer_than_the_first_step_moves_onto_it(tmp_path: Path) -> None:
+    start_ms = (T0 // sc.DAY_MS) * sc.DAY_MS + HOUR_MS
+    _write_json(tmp_path / "risk_watch.json", {"base_tick_ms": start_ms, "ts_ms": start_ms + 3 * HOUR_MS})
+    sc._align_watch(tmp_path, start_ms, start_ms + 2 * HOUR_MS)
+    assert json.loads((tmp_path / "risk_watch.json").read_text())["ts_ms"] == start_ms + 2 * HOUR_MS
+    # A watch of another base tick is left alone.
+    _write_json(tmp_path / "risk_watch.json", {"base_tick_ms": start_ms - HOUR_MS, "ts_ms": start_ms + 3 * HOUR_MS})
+    sc._align_watch(tmp_path, start_ms, start_ms + 2 * HOUR_MS)
+    assert json.loads((tmp_path / "risk_watch.json").read_text())["ts_ms"] == start_ms + 3 * HOUR_MS
+
+
 def test_simulated_xs_equity_survives_the_ticks_mark_to_market(tmp_path: Path) -> None:
     cfg = _build_paper_root(tmp_path / "paper")
     base = sc.prepare_base(tmp_path / "paper", tmp_path / "work", cfg)
