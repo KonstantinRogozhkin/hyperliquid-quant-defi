@@ -720,3 +720,16 @@ def test_cta_symbols_without_cached_closes_are_refused_unless_the_live_tick_lack
     _write_json(state_path, state)
     with pytest.raises(ValueError, match="SOL"):
         sc.run_scenarios(root, tmp_path / "e", cfg=cfg, settings=settings)
+
+
+def test_symbols_with_short_cached_history_resample_their_own_returns(tmp_path: Path) -> None:
+    cfg = _build_paper_root(tmp_path / "paper")
+    base = sc.prepare_base(tmp_path / "paper", tmp_path / "work", cfg)
+    eth = list(base.price_history["ETH"])
+    short = [math.nan] * (len(eth) - 4) + eth[-4:]  # ETH listed three days ago
+    base = replace(base, price_history={**base.price_history, "ETH": short})
+    own = set(np.round(np.diff(np.log(eth[-4:])), 12))
+    world = sc.build_world(base, replace(SMALL, horizon_days=20.0), None, seed=5)
+    closes = np.asarray(world.day_closes["ETH"])
+    drawn = np.round(np.diff(np.log(closes)), 12)
+    assert len(drawn) >= 10 and set(drawn) <= own  # never a flat, made-up day

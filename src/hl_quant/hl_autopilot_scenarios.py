@@ -607,13 +607,18 @@ def build_world(
         mat = np.array([base.price_history[c] for c in coins], dtype=float)
         with np.errstate(divide="ignore", invalid="ignore"):
             logret = np.diff(np.log(mat), axis=1)
-        logret = np.nan_to_num(logret, nan=0.0, posinf=0.0, neginf=0.0)
+        logret[~np.isfinite(logret)] = np.nan  # days before a symbol's cached history starts
         n_obs = logret.shape[1]
+        daily = np.zeros((len(coins), n_days))
         if n_obs >= 2:
             didx = stationary_bootstrap(n_obs, n_days, settings.block_days, rng)
             daily = logret[:, didx]
-        else:
-            daily = np.zeros((len(coins), n_days))
+            # A drawn day before a symbol's history starts is not a flat day: it takes one of the
+            # symbol's own observed returns instead (drawn in a fixed order, whatever the stress).
+            for ci in range(len(coins)):
+                own = logret[ci][~np.isnan(logret[ci])]
+                for d in np.flatnonzero(np.isnan(daily[ci])):
+                    daily[ci, d] = float(own[int(rng.integers(len(own)))]) if len(own) else 0.0
         # A one-off jump at the stress start, applied only when that instant falls inside the horizon.
         shock_t, shock_mult = math.inf, 1.0
         if stress is not None and stress.price_shock_pct:
