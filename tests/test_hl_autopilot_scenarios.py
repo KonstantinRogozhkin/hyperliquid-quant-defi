@@ -499,6 +499,37 @@ def test_each_config_gets_signal_closes_for_its_own_cta_universe(tmp_path: Path,
     assert sc.cta_coins(replace(cfg, cta_universe=())) == ap.CTA_UNIVERSE
 
 
+def test_each_config_starts_from_its_own_sleeve_metadata(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = tmp_path / "paper"
+    cfg = _build_paper_root(root)
+    real_read = sc._read_tick_sleeves
+
+    def read_with_readiness(data_root: Path, conf: ap.AutopilotConfig) -> dict[str, dict[str, Any]]:
+        out = real_read(data_root, conf)
+        if conf.enforce_readiness_caps:  # stands in for the analytics readiness overlay
+            out["hip3_paper"].update(readiness_cap_weight=0.02, readiness_tier="probation")
+        return out
+
+    monkeypatch.setattr(sc, "_read_tick_sleeves", read_with_readiness)
+    real_run = sc.run_path
+    starts: dict[bool, dict[str, Any]] = {}
+
+    def recording_run(base: sc.SimBase, conf: ap.AutopilotConfig, *args: Any) -> dict[str, Any]:
+        sleeves = args[-1] if len(args) == 6 else None
+        starts[conf.enforce_readiness_caps] = (sleeves if sleeves is not None else base.sleeves)["hip3_paper"]
+        return real_run(base, conf, *args)
+
+    monkeypatch.setattr(sc, "run_path", recording_run)
+    baseline = replace(cfg, enforce_readiness_caps=True)
+    candidate = replace(cfg, enforce_readiness_caps=False)
+    settings = replace(SMALL, paths=1, stress_paths=0)
+    sc.run_scenarios(root, tmp_path / "out", cfg=baseline, candidate=candidate, settings=settings)
+    assert starts[True]["readiness_cap_weight"] == 0.02
+    assert "readiness_cap_weight" not in starts[False] and "readiness_tier" not in starts[False]
+    # Same futures: equities and tracks are identical, only the metadata differs.
+    assert starts[True]["equity_usd"] == starts[False]["equity_usd"]
+
+
 def test_scenarios_are_reproducible_and_worker_count_does_not_matter(tmp_path: Path) -> None:
     root = tmp_path / "paper"
     cfg = _build_paper_root(root)

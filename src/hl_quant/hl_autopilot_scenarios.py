@@ -258,6 +258,22 @@ def _snapshot(data_root: Path, frozen: Path, state_dir: Path, attempts: int = 5)
     raise RuntimeError("Live inputs kept changing while taking the scenario snapshot; retry later")
 
 
+def config_sleeves(frozen: Path, state_dir: Path, cfg: AutopilotConfig) -> dict[str, dict[str, Any]]:
+    """Starting sleeve records as ``cfg`` reads them (readiness overlay, default reserve rates).
+
+    The simulated futures are shared by every compared config; only this metadata is per config.
+    """
+    sleeves = _read_tick_sleeves(frozen, cfg)
+    # XS baskets are marked to market inside the tick; start them at the fund's accepted (marked)
+    # valuation so the first simulated tick does not reverse that mark.
+    state = read_json_safe(state_dir / "state.json") or {}
+    accepted = dict_or_empty(state.get("last_sleeve_equities"))
+    for name in XS:
+        if isinstance(sleeves.get(name), dict) and as_float(accepted.get(name)) > 0:
+            sleeves[name]["equity_usd"] = as_float(accepted[name])
+    return sleeves
+
+
 def cta_coins(cfg: AutopilotConfig) -> tuple[str, ...]:
     """The CTA universe the live tick collects daily closes for."""
     return tuple(cfg.cta_universe or CTA_UNIVERSE)
@@ -286,13 +302,7 @@ def prepare_base(
     if start_ms <= 0:
         raise ValueError("Autopilot state has no last_tick_ms: run at least one live tick first")
     history, dates = _price_history(frozen, coins if coins is not None else cta_coins(cfg))
-    sleeves = _read_tick_sleeves(frozen, cfg)
-    # XS baskets are marked to market inside the tick; start them at the fund's accepted (marked)
-    # valuation so the first simulated tick does not reverse that mark.
-    accepted = dict_or_empty(state.get("last_sleeve_equities"))
-    for name in XS:
-        if isinstance(sleeves.get(name), dict) and as_float(accepted.get(name)) > 0:
-            sleeves[name]["equity_usd"] = as_float(accepted[name])
+    sleeves = config_sleeves(frozen, state_dir, cfg)
     cta = dict_or_empty(state.get("cta_state"))
     marks = {str(c): as_float(v) for c, v in dict_or_empty(cta.get("last_closes")).items() if as_float(v) > 0}
     return SimBase(
@@ -712,7 +722,9 @@ def run_path(
     stress: StressScenario | None,
     seed: int,
     work: Path,
+    sleeves: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
+    """One simulated future for ``cfg``; ``sleeves`` are its own starting records (default: the base's)."""
     world = build_world(base, settings, stress, seed)
     step_h = settings.step_hours
     step_ms = int(round(step_h * HOUR_MS))
@@ -722,7 +734,7 @@ def run_path(
         state_dir = Path(tmp) / "state"
         shutil.copytree(base.state_dir, state_dir)
         _align_watch(state_dir, base.start_ms, base.start_ms + step_ms)
-        sleeves = deepcopy(base.sleeves)
+        sleeves = deepcopy(sleeves if sleeves is not None else base.sleeves)
         peaks = {name: _start_peak(sleeves.get(name)) for name in world.sleeve_returns}
         daily = _DailyBook(sleeves, world.sleeve_returns, base.start_ms)
         start_state = read_json_safe(state_dir / "state.json") or {}
@@ -803,8 +815,8 @@ def _summarize_path(ticks: list[dict[str, Any]], start_eq: float, settings: SimS
 
 
 def _path_job(args: tuple[Any, ...]) -> tuple[str, str, int, dict[str, Any]]:
-    label, scenario, idx, base, cfg, policy, settings, stress, seed, work = args
-    return label, scenario, idx, run_path(base, cfg, policy, settings, stress, seed, work)
+    label, scenario, idx, base, cfg, policy, settings, stress, seed, work, sleeves = args
+    return label, scenario, idx, run_path(base, cfg, policy, settings, stress, seed, work, sleeves)
 
 
 def _quantiles(values: list[float]) -> dict[str, float]:
@@ -877,6 +889,11 @@ def run_scenarios(
         coins = tuple(sorted({c for conf in configs.values() for c in cta_coins(conf)}))
         base = prepare_base(data_root, work / "base", cfg, coins=coins)
         before = _inventory(base.data_root)
+        # Config-dependent sleeve metadata (readiness caps, default reserve rates) per config.
+        starts = {
+            label: base.sleeves if label == "baseline" else config_sleeves(base.data_root, base.state_dir, conf)
+            for label, conf in configs.items()
+        }
         seeds = np.random.SeedSequence(settings.seed)
         plan: list[tuple[str, StressScenario | None, int]] = [("bootstrap", None, settings.paths)]
         plan += [(s.name, s, settings.stress_paths) for s in stresses if settings.stress_paths > 0]
@@ -885,7 +902,9 @@ def run_scenarios(
             scen_seeds = seeds.spawn(1)[0].generate_state(max(1, count))
             for i in range(count):
                 for label, c in configs.items():
-                    jobs.append((label, scen_name, i, base, c, policy, settings, stress, int(scen_seeds[i]), work))
+                    jobs.append(
+                        (label, scen_name, i, base, c, policy, settings, stress, int(scen_seeds[i]), work, starts[label])
+                    )
         workers = settings.workers or max(1, (os.cpu_count() or 2) - 1)
         results: dict[tuple[str, str], dict[int, dict[str, Any]]] = {}
         if workers == 1:
