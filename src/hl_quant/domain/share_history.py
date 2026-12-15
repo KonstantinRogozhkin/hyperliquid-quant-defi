@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from bisect import bisect_left
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
@@ -207,6 +208,23 @@ def _recorded_net_equity(
 
 
 @dataclass(frozen=True, slots=True)
+class FundLedger:
+    """Accepted fund marks in original USD precision, before daily downsampling."""
+
+    timestamps: list[int]
+    gross: list[float]
+    net: list[float]
+
+    def bounds(self, cutoff_ms: int, *, gross: bool = False, require_full: bool = False) -> tuple[float, float] | None:
+        first = bisect_left(self.timestamps, cutoff_ms)
+        if first == len(self.timestamps) or (require_full and self.timestamps[0] > cutoff_ms):
+            return None
+        # Include the P&L of the tick exactly on the boundary.
+        values = self.gross if gross else self.net
+        return values[max(0, first - 1)], values[-1]
+
+
+@dataclass(frozen=True, slots=True)
 class ShareHistory:
     dates: list[str]
     gross: list[float]
@@ -215,6 +233,7 @@ class ShareHistory:
     tick_dates: list[str]
     tick_gross: list[float]
     tick_net: list[float] | None
+    fund: FundLedger | None = None
 
 
 def calculate_share_history(
@@ -265,12 +284,12 @@ def calculate_share_history(
     work = ticks[cols].copy()
     if "nav_guard_triggered" in ticks.columns:
         guard = ticks["nav_guard_triggered"].map(lambda v: bool(v) if pd.notna(v) else False)
-        if (~guard).any():
+        if is_autopilot or (~guard).any():
             work = work[~guard]
     work["_ts"] = pd.to_numeric(work[ts_col], errors="coerce")
     work["_eq"] = pd.to_numeric(work["equity_usd"], errors="coerce")
     work = work.dropna(subset=["_ts", "_eq"])
-    work = work[work["_eq"] > 0].sort_values("_ts")
+    work = work[(work["_eq"] > 0) & np.isfinite(work["_eq"]) & np.isfinite(work["_ts"])].sort_values("_ts", kind="stable")
     if work.empty:
         return None
 
@@ -287,9 +306,17 @@ def calculate_share_history(
             for value, price in zip(recorded.tolist(), prices, strict=True)
         ]
 
+    fund = None
+    if is_autopilot:
+        net_usd = (
+            [v * base_cap for v in net] if recorded is None
+            else [float(v) if pd.notna(v) and v > 0 else float(g) for v, g in zip(recorded, work["_eq"], strict=True)]
+        )
+        fund = FundLedger(work["_ts"].astype("int64").tolist(), work["_eq"].tolist(), net_usd)
+
     # Keep every tick during the first day so the chart can render a partial history.
     if stamps[0][:10] == stamps[-1][:10]:
-        return ShareHistory(stamps, prices, net, last_equity, stamps, prices, net)
+        return ShareHistory(stamps, prices, net, last_equity, stamps, prices, net, fund)
 
     closes = {stamp[:10]: i for i, stamp in enumerate(stamps)}
     dates = list(closes)
@@ -301,29 +328,19 @@ def calculate_share_history(
         # Intraday gaps and days without any net observation fall back to the gross price.
         net_closes = {stamps[i][:10]: net[i] for i in np.flatnonzero(recorded.notna().to_numpy())}
         daily_net = [net_closes.get(day, prices[i]) for day, i in closes.items()]
-    return ShareHistory(dates, gross, daily_net, last_equity, stamps, prices, net)
+    return ShareHistory(dates, gross, daily_net, last_equity, stamps, prices, net, fund)
 
-
-def fund_window_equities(
-    ticks: pd.DataFrame | None, cutoff_ms: int, *, gross: bool = False, require_full: bool = False
-) -> tuple[float, float] | None:
-    """NAV immediately before the inclusive window and at its last tick.
-
-    An opening tick inside the window anchors a newly launched fund. No observation
-    inside the window means no measured return. Never mix gross and net within a pair.
-    """
+def fund_ledger(ticks: pd.DataFrame | None, state: dict[str, Any]) -> FundLedger | None:
+    """Apply the same fee rules as the desk, including archived gross-only ledgers."""
     if ticks is None or ticks.empty:
         return None
-    ts = next((c for c in ("tick_ms", "ts_ms") if c in ticks), None)
-    columns = ("gross_equity_usd", "equity_usd") if gross else ("net_equity_usd", "equity_usd", "gross_equity_usd")
-    nav = next((c for c in columns if c in ticks), None)
-    if ts is None or nav is None:
-        return None
-    if "nav_guard_triggered" in ticks:
-        ticks = ticks.loc[~ticks["nav_guard_triggered"].fillna(False).astype(bool)]
-    frame = ticks[[ts, nav]].apply(pd.to_numeric, errors="coerce").replace([np.inf, -np.inf], np.nan).dropna()
-    frame = frame.sort_values(ts, kind="stable")
-    first = int(frame[ts].searchsorted(cutoff_ms))
-    if first == len(frame) or (require_full and frame[ts].iloc[0] > cutoff_ms):
-        return None
-    return float(frame[nav].iloc[max(0, first - 1)]), float(frame[nav].iloc[-1])
+    if "equity_usd" not in ticks:
+        column = next((c for c in ("gross_equity_usd", "net_equity_usd") if c in ticks), None)
+        if column is None:
+            return None
+        ticks = ticks.assign(equity_usd=ticks[column])
+    history = calculate_share_history(
+        ticks, state, net_col="net_equity_usd", mgmt_fee_pct=1.0, perf_fee_pct=10.0,
+        is_autopilot=True, today_utc="",
+    )
+    return history.fund if history else None

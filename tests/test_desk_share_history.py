@@ -99,14 +99,27 @@ def test_pairwise_correlation_uses_only_overlapping_consecutive_days() -> None:
 
 
 def test_inclusive_fund_window_ignores_guarded_marks_and_preserves_short_history() -> None:
-    from hl_quant.domain.share_history import fund_window_equities
+    from hl_quant.domain.share_history import fund_ledger
 
     ticks = pd.DataFrame({
         "tick_ms": [START + 2, START, START + 1, START + 3],
         "net_equity_usd": [104, 100, 101, 999],
         "nav_guard_triggered": [False, False, False, True],
     })
-    assert fund_window_equities(ticks, START + 1) == (100, 104)
-    assert fund_window_equities(ticks, START + 3) is None
-    assert fund_window_equities(ticks, START - 1, require_full=True) is None
-    assert fund_window_equities(ticks, START - 1) == (100, 104)
+    ledger = fund_ledger(ticks, {})
+    assert ledger is not None
+    assert ledger.bounds(START + 1) == (100, 104)
+    assert ledger.bounds(START + 3) is None
+    assert ledger.bounds(START - 1, require_full=True) is None
+    assert ledger.bounds(START - 1) == (100, 104)
+
+
+def test_gross_only_fund_windows_use_the_same_fee_model_as_the_chart() -> None:
+    from hl_quant.domain.share_history import fund_ledger
+
+    ticks = pd.DataFrame({"tick_ms": [START, START + 8 * DAY], "equity_usd": [100, 120]})
+    ledger = fund_ledger(ticks, {"starting_capital_usd": 100})
+    history = _history(ticks)
+    assert ledger and history and history.tick_net
+    assert ledger.net[-1] == pytest.approx(history.tick_net[-1] * 100)
+    assert ledger.net[-1] < ledger.gross[-1]

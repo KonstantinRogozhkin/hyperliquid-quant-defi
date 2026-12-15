@@ -14,7 +14,7 @@ from typing import Any
 import pandas as pd
 
 from hl_quant.common.frames import string_records
-from hl_quant.domain.share_history import fund_window_equities
+from hl_quant.domain.share_history import fund_ledger
 from hl_quant.hl_analytics_risk import _read_parquet_cached, extract_sleeve_cash_and_sweep
 from hl_quant.hl_diagnostics_doctor import (
     canonical_strategy_id,
@@ -884,7 +884,8 @@ def build_autopilot_attribution_payload(
     else:
         window_turnover_usd = round(rebal_turnover_sum, 2)
         window_rebalance_cost_usd = round(cum_rebal_cost, 2)
-        bounds = fund_window_equities(ap_ticks_df, cutoff_ms)
+        ledger = fund_ledger(ap_ticks_df, ap_raw or {})
+        bounds = ledger.bounds(cutoff_ms) if ledger else None
         window_pnl_usd = round(bounds[1] - bounds[0], 2) if bounds else 0.0
         if ap_ticks_df is not None and not ap_ticks_df.empty and "rebalance_cost_usd" in ap_ticks_df.columns:
             t_col_rc = next((c for c in ("tick_ms", "ts_ms") if c in ap_ticks_df.columns), None)

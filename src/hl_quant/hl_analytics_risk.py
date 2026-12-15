@@ -35,7 +35,6 @@ from hl_quant.domain.share_history import (
     _quarter_key as _quarter_key,
     _to_utc_dt,
     calculate_share_history,
-    fund_window_equities,
     simulate_hwm_net_series as simulate_hwm_net_series,
     simulate_net_series_from_inception,
 )
@@ -3905,6 +3904,7 @@ def build_desk_analytics_payload(
     ols_strat_inputs: dict[str, tuple[str, pd.Series]] = {}
     parquet_cache: dict[Path, pd.DataFrame] = {}
 
+    fund = None
     today_utc = datetime.now(tz=timezone.utc).date().isoformat()
     for spec in strategy_specs:
         st_spec = _read_json(spec["state"]) or {}
@@ -3922,6 +3922,8 @@ def build_desk_analytics_payload(
         )
         if history is None:
             continue
+        if spec["id"] == "autopilot":
+            fund = history.fund
         dates, gross_s, net_s = history.dates, history.gross, history.net
         intra_dates, intra_g, intra_n = history.tick_dates, history.tick_gross, history.tick_net
         row = compute_series_performance(
@@ -4294,11 +4296,11 @@ def build_desk_analytics_payload(
             # Match the P&L board's inclusive, request-relative windows even between fund ticks.
             for period in ("24h", "7d"):
                 _, cutoff = resolve_window_cutoff_ms(period, now_ms=observed_ms)
-                bounds = fund_window_equities(ap_ticks_df, cutoff, require_full=True)
+                bounds = fund.bounds(cutoff, require_full=True) if fund else None
                 net_pct = (bounds[1] / bounds[0] - 1.0) * 100 if bounds and bounds[0] > 0 else None
                 row["metrics_by_window"][period]["return_pct"] = round(net_pct, 4) if net_pct is not None else None
                 if period == "7d":
-                    gross = fund_window_equities(ap_ticks_df, cutoff, gross=True, require_full=True)
+                    gross = fund.bounds(cutoff, gross=True, require_full=True) if fund else None
                     row["net_returns"][period] = round(net_pct, 2) if net_pct is not None else None
                     row["gross_returns"][period] = (
                         round((gross[1] / gross[0] - 1.0) * 100, 2) if gross and gross[0] > 0 else None
