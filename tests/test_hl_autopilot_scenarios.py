@@ -692,3 +692,24 @@ def test_reports_cannot_replace_sleeve_inputs_even_through_symlink(tmp_path: Pat
 def test_candidate_rejects_nonfinite_weights(value: str) -> None:
     with pytest.raises(ValueError, match="finite"):
         sc.apply_overrides(ap.AutopilotConfig(), [f"below_reserve_weight_cap={value}"])
+
+
+def test_cta_symbols_without_cached_closes_are_refused_unless_the_live_tick_lacks_them_too(tmp_path: Path) -> None:
+    root = tmp_path / "paper"
+    cfg = _build_paper_root(root)
+    settings = replace(SMALL, paths=1, stress_paths=0)
+    # A candidate adding a symbol the live collector never fetched would test another portfolio.
+    candidate = replace(cfg, cta_universe=("BTC", "ETH", "SOL"))
+    with pytest.raises(ValueError, match="SOL"):
+        sc.run_scenarios(root, tmp_path / "a", cfg=cfg, candidate=candidate, settings=settings)
+    # The baseline's own gap is tolerated (the live tick has no closes for it either) and reported.
+    summary = sc.run_scenarios(root, tmp_path / "b", cfg=candidate, settings=settings)
+    assert summary["symbols_without_prices"] == ["SOL"]
+    assert "`SOL`" in sc.format_report(summary)
+    # Unless the fund holds it: its P&L would freeze at the last mark.
+    state_path = root / "hl_autopilot" / "state.json"
+    state = json.loads(state_path.read_text())
+    state.setdefault("cta_state", {})["positions_qty"] = {"SOL": 10.0}
+    _write_json(state_path, state)
+    with pytest.raises(ValueError, match="SOL"):
+        sc.run_scenarios(root, tmp_path / "c", cfg=candidate, settings=settings)

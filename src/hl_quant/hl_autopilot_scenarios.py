@@ -236,6 +236,29 @@ def _price_history(frozen: Path, coins: tuple[str, ...]) -> tuple[dict[str, list
     return history, dates
 
 
+def _check_price_coverage(base: SimBase, baseline_coins: tuple[str, ...], coins: tuple[str, ...]) -> list[str]:
+    """Refuse a run whose futures would silently drop a CTA symbol; return the tolerated gaps.
+
+    A symbol without cached daily closes gets neither signals nor simulated prices. That is refused
+    for a symbol only a candidate trades (the comparison would test another portfolio) and for one the
+    fund holds (its P&L would freeze at the last mark). The baseline's own symbols that the live
+    collector could not fetch are tolerated: the live tick sees no closes for them either.
+    """
+    missing = sorted(set(coins) - set(base.price_history))
+    if not missing:
+        return []
+    state = read_json_safe(base.state_dir / "state.json") or {}
+    qty = dict_or_empty(dict_or_empty(state.get("cta_state")).get("positions_qty"))
+    held = {str(c) for c, q in qty.items() if abs(as_float(q)) > 0}
+    blocking = [c for c in missing if c not in baseline_coins or c in held]
+    if blocking:
+        raise ValueError(
+            "No cached daily closes (>= 3 days in hl_benchmarks/daily_closes.json) for CTA symbols "
+            f"{', '.join(blocking)}: run a live Autopilot tick with that CTA universe to fetch them, or drop them"
+        )
+    return missing
+
+
 def _snapshot(data_root: Path, frozen: Path, state_dir: Path, attempts: int = 5) -> None:
     """Copy the fund checkpoint and its inputs as one consistent snapshot.
 
@@ -1013,6 +1036,7 @@ def run_scenarios(
         if set(coins) != set(base.price_history):
             history, dates = _price_history(base.data_root, coins)
             base = replace(base, price_history=history, price_dates=dates)
+        missing_prices = _check_price_coverage(base, cta_coins(base.data_root, cfg), coins)
         before = _inventory(base.data_root)
         # Config-dependent sleeve metadata (readiness caps, default reserve rates) per config.
         starts = {
@@ -1076,6 +1100,7 @@ def run_scenarios(
         "risk_policy": "custom" if policy is not None else None,
         "candidate_changes": {k: list(v) if isinstance(v, tuple) else v for k, v in changed.items()},
         "quote_driven_sleeves": quote_driven,
+        "symbols_without_prices": missing_prices,
         "quote_anchor_ms": base.quote_anchor_ms,
         "scenarios": scenarios,
     }
@@ -1108,6 +1133,12 @@ def format_report(summary: dict[str, Any]) -> str:
         lines += [
             "Мало истории для бутстрэпа (доходность = котировка APR + стресс): "
             + ", ".join(f"`{n}`" for n in summary["quote_driven_sleeves"]),
+            "",
+        ]
+    if summary.get("symbols_without_prices"):
+        lines += [
+            "Нет дневных цен в кэше (CTA их не торгует, как и живой тик): "
+            + ", ".join(f"`{c}`" for c in summary["symbols_without_prices"]),
             "",
         ]
     if summary.get("candidate_changes"):
