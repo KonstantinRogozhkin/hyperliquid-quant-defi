@@ -824,16 +824,21 @@ class _DailyBook:
             self.open[name] = [day, eq, prev]
 
     def update(self, sleeves: dict[str, dict[str, Any]], now_ms: int) -> None:
+        """Record the equity observed at ``now_ms``, after the sleeves advanced to it.
+
+        Like ``_read_sleeve_daily_returns_and_days``, the open day's return runs to its latest
+        observation, so an intraday move reaches the allocator's correlations on the same tick.
+        """
         day = _utc_day(now_ms)
         for name, rec in self.open.items():
             info = sleeves[name]
             if day != rec[0]:
-                if rec[2] is not None and rec[2] > 0:
-                    info["daily_returns"] = {**info["daily_returns"], rec[0]: rec[1] / rec[2] - 1.0}
                 if "days_tracked" in info:
                     info["days_tracked"] = as_int(info["days_tracked"]) + 1
                 rec[0], rec[2] = day, rec[1]
             rec[1] = as_float(info.get("equity_usd"))
+            if rec[2] is not None and rec[2] > 0:
+                info["daily_returns"] = {**info["daily_returns"], rec[0]: rec[1] / rec[2] - 1.0}
 
 
 def _start_peak(info: Any) -> float:

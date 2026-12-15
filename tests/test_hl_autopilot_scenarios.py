@@ -468,7 +468,20 @@ def test_daily_book_rolls_simulated_equity_into_dated_daily_returns() -> None:
     rets = sleeves["cex_dex_paper"]["daily_returns"]
     assert rets[d0] == pytest.approx(0.01)  # no simulated move left on the start day
     assert rets[d1] == pytest.approx(103.0 / 100.0 - 1.0)  # last equity of each UTC day
+    assert rets[sc._utc_day(day0 + 48 * HOUR_MS)] == pytest.approx(104.0 / 103.0 - 1.0)  # the open day so far
     assert sleeves["cex_dex_paper"]["days_tracked"] == 7
+
+
+def test_daily_book_publishes_the_open_days_return_on_every_tick() -> None:
+    day0 = 1_796_256_000_000  # a UTC midnight
+    d0 = sc._utc_day(day0)
+    # Start at 08:00 with a flat day so far, then lose 10% by noon: the live reader would show -10%.
+    sleeves = {"cex_dex_paper": {"equity_usd": 100.0, "daily_returns": {d0: 0.0}, "days_tracked": 3}}
+    book = sc._DailyBook(sleeves, ["cex_dex_paper"], day0 + 8 * HOUR_MS)
+    sleeves["cex_dex_paper"]["equity_usd"] = 90.0
+    book.update(sleeves, day0 + 12 * HOUR_MS)
+    assert sleeves["cex_dex_paper"]["daily_returns"][d0] == pytest.approx(-0.10)
+    assert sleeves["cex_dex_paper"]["days_tracked"] == 3
 
 
 # --- config ----------------------------------------------------------------------------------------------------------
