@@ -8,7 +8,8 @@ fund over many simulated futures:
 * sleeve returns: a joint stationary block bootstrap of each sleeve's own step-bucketed track, so
   sleeves that lost together in the past lose together in a path;
 * carry quotes (``apr_pct``) and the Tier-0 rate: the current quote plus a mean-reverting deviation;
-* CTA prices: a joint block bootstrap of the daily closes in ``hl_benchmarks/daily_closes.json``;
+* CTA prices: a joint block bootstrap of the daily closes in ``hl_benchmarks/daily_closes.json``,
+  starting from the fund's accepted CTA marks;
 * stress scenarios: funding reversal, crypto crash, carry decay and a Tier-0 rate cut on top.
 
 It answers "how does the allocator behave" (when it rebalances, where capital goes, what it costs,
@@ -38,7 +39,7 @@ import numpy as np
 
 from hl_quant.autopilot.config import _XSEC_ALPHA_SLEEVES, AutopilotConfig
 from hl_quant.autopilot.reserve_guard import QUOTE_FILE
-from hl_quant.autopilot.risk_budget import PaperRiskPolicy
+from hl_quant.autopilot.risk_budget import XS, PaperRiskPolicy
 from hl_quant.autopilot.tick import run_autopilot_tick
 from hl_quant.autopilot.tick_inputs import _read_tick_sleeves
 from hl_quant.autopilot.trial_inputs import _inventory, freeze_inputs
@@ -143,6 +144,8 @@ class SimBase:
     price_dates: list[str]
     start_ms: int
     start_net_equity_usd: float
+    # The fund's accepted CTA marks at the base tick: price paths start here, not at the last daily close.
+    start_marks: dict[str, float] = field(default_factory=dict)
 
 
 # --- config helpers --------------------------------------------------------------------------------------------
@@ -235,14 +238,24 @@ def prepare_base(data_root: Path, work: Path, cfg: AutopilotConfig) -> SimBase:
     if start_ms <= 0:
         raise ValueError("Autopilot state has no last_tick_ms: run at least one live tick first")
     history, dates = _price_history(frozen, tuple(cfg.cta_universe))
+    sleeves = _read_tick_sleeves(frozen, cfg)
+    # XS baskets are marked to market inside the tick; start them at the fund's accepted (marked)
+    # valuation so the first simulated tick does not reverse that mark.
+    accepted = dict_or_empty(state.get("last_sleeve_equities"))
+    for name in XS:
+        if isinstance(sleeves.get(name), dict) and as_float(accepted.get(name)) > 0:
+            sleeves[name]["equity_usd"] = as_float(accepted[name])
+    cta = dict_or_empty(state.get("cta_state"))
+    marks = {str(c): as_float(v) for c, v in dict_or_empty(cta.get("last_closes")).items() if as_float(v) > 0}
     return SimBase(
         data_root=frozen,
         state_dir=state_dir,
-        sleeves=_read_tick_sleeves(frozen, cfg),
+        sleeves=sleeves,
         price_history=history,
         price_dates=dates,
         start_ms=start_ms,
         start_net_equity_usd=as_float(state.get("net_equity_usd"), cfg.starting_capital_usd),
+        start_marks=marks,
     )
 
 
@@ -250,7 +263,11 @@ def prepare_base(data_root: Path, work: Path, cfg: AutopilotConfig) -> SimBase:
 
 
 def step_buckets(rets: list[float], dts: list[float] | None, step_hours: float) -> list[float]:
-    """Compound per-tick returns into ``step_hours`` buckets anchored at the latest tick (oldest partial dropped)."""
+    """Compound per-tick returns into ``step_hours`` buckets anchored at the latest tick (oldest partial dropped).
+
+    A bucket that spans more than ``step_hours`` (an observation longer than the step, or one that
+    overshoots the boundary) is rescaled to exactly ``step_hours`` at the same compound rate.
+    """
     out: list[float] = []
     growth, acc = 1.0, 0.0
     n = len(rets)
@@ -259,7 +276,7 @@ def step_buckets(rets: list[float], dts: list[float] | None, step_hours: float) 
         growth *= 1.0 + max(float(rets[i]), -0.999999)
         acc += dt
         if acc >= step_hours - 1e-9:
-            out.append(growth - 1.0)
+            out.append(growth ** (step_hours / acc) - 1.0)
             growth, acc = 1.0, 0.0
     out.reverse()
     return out
@@ -388,7 +405,7 @@ def build_world(
             shock_day = min(n_days - 1, max(0, int(stress.start_day)))
             daily[:, shock_day] += math.log1p(stress.price_shock_pct / 100.0)
         for ci, coin in enumerate(coins):
-            last = base.price_history[coin][-1]
+            last = base.start_marks.get(coin) or base.price_history[coin][-1]
             if not math.isfinite(last) or last <= 0:
                 continue
             day_end = last * np.exp(np.cumsum(daily[ci]))
@@ -442,13 +459,48 @@ def _freshen_reserve_quotes(frozen: Path, root: Path, base_ms: int, now_ms: int)
         write_json_atomic(root / rel, shifted if len(keys) == 1 else {**doc, keys[0]: shifted})
 
 
-def _advance_sleeves(sleeves: dict[str, dict[str, Any]], world: _PathWorld, k: int, step_h: float) -> None:
+def _sync_xs_children(frozen: Path, root: Path, sleeves: dict[str, dict[str, Any]], mids: dict[str, float], now_ms: int) -> None:
+    """Make the tick's XS mark-to-market reproduce the simulated equity.
+
+    ``marked_xs_book`` replaces XS sleeve equities with ``child equity + qty * (mark - last_mark_px)``
+    from the child ledgers, which are otherwise frozen. Write each path's own ledger copy as a fresh
+    child tick at the simulated equity, with every position's last mark equal to the mark the tick
+    will use, so the book keeps its quantities and exposures and books no extra price move.
+    """
+    for name in XS:
+        info = sleeves.get(name)
+        rel = Path(f"hl_{name}") / "state.json"
+        child = read_json_safe(frozen / rel)
+        if not isinstance(info, dict) or not isinstance(child, dict) or as_float(child.get("equity_usd")) <= 0:
+            continue
+        positions: dict[str, Any] = {}
+        for key, pos in dict_or_empty(child.get("positions")).items():
+            if isinstance(pos, dict) and as_float(mids.get(pos.get("coin") or key)) > 0 and as_float(pos.get("last_mark_px")) > 0:
+                pos = {**pos, "last_mark_px": as_float(mids[pos.get("coin") or key])}
+            positions[key] = pos
+        doc = {**child, "equity_usd": max(1e-6, as_float(info.get("equity_usd"))), "last_tick_ms": now_ms}
+        if "positions" in child:
+            doc["positions"] = positions
+        write_json_atomic(root / rel, doc)
+
+
+def _advance_sleeves(
+    sleeves: dict[str, dict[str, Any]],
+    world: _PathWorld,
+    k: int,
+    step_h: float,
+    peaks: dict[str, float] | None = None,
+) -> None:
     for name, rets in world.sleeve_returns.items():
         info = sleeves.get(name)
         if not isinstance(info, dict):
             continue
         r = float(rets[k])
         info["equity_usd"] = as_float(info.get("equity_usd")) * (1.0 + r)
+        if peaks is not None and name in peaks:
+            # The drawdown brake reads trailing_dd_pct; keep it in step with the simulated equity.
+            peaks[name] = max(peaks[name], info["equity_usd"])
+            info["trailing_dd_pct"] = round(max(0.0, (1.0 - info["equity_usd"] / peaks[name]) * 100.0), 3)
         for rk, dk in (("returns", "returns_dt_hours"), ("full_returns", "full_returns_dt_hours")):
             if isinstance(info.get(rk), list):
                 had_dts = isinstance(info.get(dk), list) and len(info[dk]) == len(info[rk])
@@ -478,6 +530,15 @@ def _market(base: SimBase, world: _PathWorld, k: int, step_h: float) -> dict[str
     return {"closes": closes, "mids": mids, "funding": {}}
 
 
+def _start_peak(info: Any) -> float:
+    """Peak equity implied by the sleeve's starting equity and trailing drawdown."""
+    if not isinstance(info, dict):
+        return 0.0
+    eq = as_float(info.get("equity_usd"))
+    dd = min(99.0, max(0.0, as_float(info.get("trailing_dd_pct"))))
+    return eq / (1.0 - dd / 100.0)
+
+
 def _max_drawdown_pct(series: list[float]) -> float:
     peak, worst = -math.inf, 0.0
     for v in series:
@@ -505,20 +566,23 @@ def run_path(
         state_dir = Path(tmp) / "state"
         shutil.copytree(base.state_dir, state_dir)
         sleeves = deepcopy(base.sleeves)
+        peaks = {name: _start_peak(sleeves.get(name)) for name in world.sleeve_returns}
         start_state = read_json_safe(state_dir / "state.json") or {}
         cum_cost0 = as_float(start_state.get("cum_rebalance_cost_usd"))
         bench = base.start_net_equity_usd
         ticks: list[dict[str, Any]] = []
         for k in range(settings.steps):
             now_ms = base.start_ms + (k + 1) * step_ms
-            _advance_sleeves(sleeves, world, k, step_h)
+            _advance_sleeves(sleeves, world, k, step_h, peaks)
             _freshen_reserve_quotes(base.data_root, root, base.start_ms, now_ms)
+            market = _market(base, world, k, step_h)
+            _sync_xs_children(base.data_root, root, sleeves, market["mids"], now_ms)
             res = run_autopilot_tick(
                 data_root=root,
                 state_dir=state_dir,
                 cfg=cfg,
                 now_ms=now_ms,
-                market_snapshot=_market(base, world, k, step_h),
+                market_snapshot=market,
                 sleeve_snapshot=deepcopy(sleeves),
                 risk_policy=policy,
             )

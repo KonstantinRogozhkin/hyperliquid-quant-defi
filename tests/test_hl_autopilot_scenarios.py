@@ -10,6 +10,8 @@ import hashlib
 import importlib.util
 import json
 import math
+import shutil
+from copy import deepcopy
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -76,7 +78,14 @@ def _build_paper_root(data_root: Path) -> ap.AutopilotConfig:
             "starting_capital_usd": 50_000.0,
             "equity_usd": eq,
             "margin_locked_usd": 10_000.0,
-            "positions": {"BTC": {"notional_usd": 5_000.0, "margin_locked_usd": 5_000.0}},
+            "last_tick_ms": T0 + (N_HOURS - 1) * HOUR_MS,
+            # A marked position: the allocator re-marks it with the tick's BTC mid.
+            "positions": {
+                "BTC": {
+                    "coin": "BTC", "side": "long", "qty": 0.05, "last_mark_px": 80_000.0, "opened_ms": T0,
+                    "notional_usd": 4_000.0, "margin_locked_usd": 4_000.0,
+                },
+            },
         },
     )
     rng = np.random.default_rng(9)
@@ -122,6 +131,23 @@ def test_step_buckets_compound_from_latest_tick_and_drop_partial_bucket() -> Non
     assert sc.step_buckets([0.01] * 3, None, step_hours=4.0) == pytest.approx([0.01] * 3)
 
 
+def test_step_buckets_rescale_observations_longer_than_the_step() -> None:
+    # Hourly observations at a half-hour step: each bucket is half an hour at the same compound rate.
+    assert sc.step_buckets([0.01] * 4, [1.0] * 4, step_hours=0.5) == pytest.approx([1.01**0.5 - 1.0] * 4)
+    # A bucket that overshoots the boundary (3h + 3h for a 4h step) is scaled back to 4h.
+    assert sc.step_buckets([0.03, 0.03], [3.0, 3.0], step_hours=4.0) == pytest.approx([1.03 ** (2 * 4 / 6) - 1.0])
+
+
+def test_sleeve_drawdown_follows_simulated_equity() -> None:
+    sleeves = {"cex_dex_paper": {"equity_usd": 98.0, "trailing_dd_pct": 2.0}}
+    world = sc._PathWorld({"cex_dex_paper": np.array([-0.05, 0.10])}, {}, np.array([5.0, 5.0]), {}, {})
+    peaks = {"cex_dex_paper": sc._start_peak(sleeves["cex_dex_paper"])}
+    sc._advance_sleeves(sleeves, world, 0, 4.0, peaks)
+    assert sleeves["cex_dex_paper"]["trailing_dd_pct"] == pytest.approx((1 - 0.98 * 0.95) * 100, abs=1e-3)
+    sc._advance_sleeves(sleeves, world, 1, 4.0, peaks)  # back above the old peak
+    assert sleeves["cex_dex_paper"]["trailing_dd_pct"] == 0.0
+
+
 def test_stationary_bootstrap_is_seeded_and_in_range() -> None:
     a = sc.stationary_bootstrap(17, 200, 6.0, np.random.default_rng(3))
     b = sc.stationary_bootstrap(17, 200, 6.0, np.random.default_rng(3))
@@ -150,6 +176,45 @@ def test_stress_shifts_returns_and_quotes_on_the_same_future(tmp_path: Path) -> 
     crashed = sc.build_world(base, settings, crash, seed=5)
     day3 = int(np.argmax(days >= 3.0))
     assert crashed.price_paths["BTC"][day3] < calm.price_paths["BTC"][day3] * 0.85
+
+
+def test_price_paths_start_at_the_funds_accepted_cta_marks(tmp_path: Path) -> None:
+    cfg = _build_paper_root(tmp_path / "paper")
+    base = sc.prepare_base(tmp_path / "paper", tmp_path / "work", cfg)
+    last_close = base.price_history["BTC"][-1]
+    anchored = replace(base, start_marks={"BTC": last_close * 1.02})
+    plain = sc.build_world(replace(base, start_marks={}), SMALL, None, seed=5)
+    moved = sc.build_world(anchored, SMALL, None, seed=5)
+    # Same generated returns, applied from the fund's own mark instead of the daily close.
+    assert moved.price_paths["BTC"] == pytest.approx(plain.price_paths["BTC"] * 1.02)
+    assert moved.price_paths["ETH"] == pytest.approx(plain.price_paths["ETH"])
+
+
+def test_simulated_xs_equity_survives_the_ticks_mark_to_market(tmp_path: Path) -> None:
+    cfg = _build_paper_root(tmp_path / "paper")
+    base = sc.prepare_base(tmp_path / "paper", tmp_path / "work", cfg)
+    start_state = json.loads((base.state_dir / "state.json").read_text())
+    # The XS sleeve starts at the fund's accepted (marked) valuation, not the raw child equity.
+    accepted = start_state["last_sleeve_equities"]["xs_funding_shock_paper"]
+    assert base.sleeves["xs_funding_shock_paper"]["equity_usd"] == pytest.approx(accepted)
+    world = sc.build_world(base, SMALL, None, seed=5)
+    world.sleeve_returns["xs_funding_shock_paper"][:] = 0.10
+    root, state_dir = tmp_path / "run" / "data", tmp_path / "run" / "state"
+    sc._link_tree(base.data_root, root)
+    shutil.copytree(base.state_dir, state_dir)
+    sleeves = deepcopy(base.sleeves)
+    frozen_before = _tree_digest(base.data_root)
+    now_ms = base.start_ms + 4 * HOUR_MS
+    sc._advance_sleeves(sleeves, world, 0, 4.0)
+    market = sc._market(base, world, 0, 4.0)
+    sc._sync_xs_children(base.data_root, root, sleeves, market["mids"], now_ms)
+    res = ap.run_autopilot_tick(
+        data_root=root, state_dir=state_dir, cfg=cfg, now_ms=now_ms,
+        market_snapshot=market, sleeve_snapshot=deepcopy(sleeves),
+    )
+    booked = res["state"]["last_sleeve_equities"]["xs_funding_shock_paper"]
+    assert booked == pytest.approx(accepted * 1.10, rel=1e-9)
+    assert _tree_digest(base.data_root) == frozen_before
 
 
 def test_freshened_reserve_quotes_keep_their_age_and_leave_the_frozen_copy(tmp_path: Path) -> None:
