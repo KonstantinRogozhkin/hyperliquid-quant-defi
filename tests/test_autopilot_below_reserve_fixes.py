@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import replace
+from types import SimpleNamespace
 from pathlib import Path
 from typing import Any
 
@@ -18,6 +19,7 @@ import pytest
 
 from hl_quant import hl_autopilot as ap
 from hl_quant.autopilot.caps import _below_reserve_carry_cap, _compute_sleeve_hard_cap
+from hl_quant.autopilot.rebalance_decision import _below_reserve_donors
 from hl_quant.autopilot.expected_returns import (
     _blend_quote_with_realized_apr,
     _bucket_returns_by_day,
@@ -144,6 +146,11 @@ def test_below_reserve_cap_spares_young_and_winning_carry() -> None:
         "hip3_paper", _sleeves(lag_hot_quote), cfg=cfg, tier0_apr_pct=TIER0_APR
     ) > TIER0_APR
     assert _below_reserve_carry_cap("hip3_paper", _sleeves(lag_hot_quote), cfg=cfg) is None
+    # A blocked reserve pays nothing, so its stale quote never caps a positive-yield carry sleeve.
+    laggard = _carry([0.0001] * 12, quote_apr=10.4)
+    blocked = _sleeves(laggard)
+    blocked["tier0_lending_reserve"]["reserve_blocked"] = True
+    assert _below_reserve_carry_cap("hip3_paper", blocked, cfg=cfg) is None
     # Non-carry sleeves are never touched.
     sleeves = {"xs_funding_shock_paper": young, "tier0_lending_reserve": {"active": True, "apr_pct": TIER0_APR}}
     assert _below_reserve_carry_cap("xs_funding_shock_paper", sleeves, cfg=cfg) is None
@@ -235,6 +242,24 @@ def test_payback_failed_tick_derisks_below_reserve_donor_into_tier0(tmp_path: Pa
     assert "cex_dex_paper" in tel["rebalance_derisk_donors"]
     assert fixed["actual_weights"]["cex_dex_paper"] < 0.16 - 0.03
     assert fixed["actual_weights"]["tier0_lending_reserve"] > legacy["actual_weights"]["tier0_lending_reserve"]
+
+
+def test_below_reserve_donors_skip_a_blocked_reserve() -> None:
+    laggard = _carry([0.0001] * 12, quote_apr=10.4)
+    cfg = ap.AutopilotConfig(derisk_below_reserve_donors=True)
+    alloc = SimpleNamespace(cta=SimpleNamespace(tier0_apr_cta=TIER0_APR))
+    actual, planned = {"hip3_paper": 0.082}, {"hip3_paper": 0.051}
+
+    def donors(*, blocked: bool, paused: bool = False) -> frozenset[str]:
+        sleeves = _sleeves(laggard)
+        sleeves["tier0_lending_reserve"]["reserve_blocked"] = blocked
+        ctx = SimpleNamespace(cfg=cfg, sleeves=sleeves, pause_reserve_accrual=paused)
+        return _below_reserve_donors(ctx, alloc, actual, planned)  # type: ignore[arg-type]
+
+    assert donors(blocked=False) == {"hip3_paper"}
+    # Proceeds would park in uninvested cash, not in a reserve paying more than the donor.
+    assert donors(blocked=True) == frozenset()
+    assert donors(blocked=False, paused=True) == frozenset()
 
 
 # --- production config ----------------------------------------------------------------------------------------

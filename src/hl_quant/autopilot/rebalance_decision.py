@@ -42,6 +42,8 @@ def _below_reserve_donors(
     """
     if not ctx.cfg.derisk_below_reserve_donors:
         return frozenset()
+    if ctx.pause_reserve_accrual or (ctx.sleeves.get("tier0_lending_reserve") or {}).get("reserve_blocked"):
+        return frozenset()  # proceeds would sit in uninvested cash, not in a higher-yield reserve
     tier0_apr = as_float(allocation.cta.tier0_apr_cta, 0.0)
     if tier0_apr <= 0.0:
         return frozenset()

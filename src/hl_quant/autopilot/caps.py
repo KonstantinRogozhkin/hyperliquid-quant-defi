@@ -206,10 +206,13 @@ def _below_reserve_carry_cap(name: str, sleeves: dict[str, dict[str, Any]], *, c
     (HIP-3: 5.1% NAV target on a 4.0% track, Cross-DEX: 4.7% on 2.2%, Tier-0 7.3%). Once the compounded
     live track covers ``below_reserve_min_track_days`` and the forward estimate agrees, the sleeve keeps
     only ``below_reserve_weight_cap``; the cap lifts by itself when either turns above the reserve.
+    Never applies while the reserve guard is blocked.
     """
     if name not in _CARRY_SLEEVES or cfg.below_reserve_min_track_days <= 0.0:
         return None
-    tier0_apr = as_float((sleeves.get("tier0_lending_reserve") or {}).get("apr_pct"), 0.0)
+    t0_info = sleeves.get("tier0_lending_reserve") or {}
+    # A blocked reserve pays nothing: its stale quote is no yield to rotate into.
+    tier0_apr = 0.0 if t0_info.get("reserve_blocked") else as_float(t0_info.get("apr_pct"), 0.0)
     if tier0_apr <= 0.0:
         return None
     track = realized_track_apr_pct(sleeves.get(name) or {})
