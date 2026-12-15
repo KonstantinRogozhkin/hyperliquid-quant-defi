@@ -5,7 +5,7 @@ the current inputs once (the same files forward_trial freezes), then runs the *r
 ``run_autopilot_tick`` (rebalance deadbands, payback, caps, derisk, fees) in isolated copies of the
 fund over many simulated futures:
 
-* sleeve returns: a joint stationary block bootstrap of each sleeve's own step-bucketed track, so
+* sleeve returns: a joint stationary block bootstrap of the sleeves' step buckets on one calendar grid, so
   sleeves that lost together in the past lose together in a path;
 * carry quotes (``apr_pct``) and the Tier-0 rate: the current quote plus a mean-reverting deviation;
 * CTA prices: a joint block bootstrap of the daily closes in ``hl_benchmarks/daily_closes.json``,
@@ -43,6 +43,7 @@ import numpy as np
 from hl_quant.autopilot.config import _XSEC_ALPHA_SLEEVES, AutopilotConfig
 from hl_quant.autopilot.reserve_guard import QUOTE_FILE
 from hl_quant.autopilot.risk_budget import XS, PaperRiskPolicy
+from hl_quant.autopilot.sleeve_metrics import _read_sleeve_tick_track, sleeve_ticks_paths
 from hl_quant.autopilot.tick import run_autopilot_tick
 from hl_quant.autopilot.tick_inputs import _cta_universe_coins, _read_tick_sleeves
 from hl_quant.autopilot.trial_inputs import _inventory, freeze_inputs
@@ -364,22 +365,100 @@ def _track(info: dict[str, Any]) -> tuple[list[float], list[float] | None]:
     return [], None
 
 
-def sleeve_tracks(base: SimBase, step_h: float) -> tuple[dict[str, list[float]], list[str]]:
-    """Bootstrappable step-bucket tracks, and the funded sleeves with too little history (< 3 buckets).
+def time_buckets(
+    rets: list[float], ends_ms: list[float], first_dt_hours: float, anchor_ms: float, step_hours: float
+) -> dict[int, float]:
+    """Returns per wall-clock bucket ``m`` covering ``(anchor - (m+1)·step, anchor - m·step]``.
 
-    Those sleeves are not frozen: they earn their simulated quote (``apr_pct``) plus any stress shift.
+    Each return interval (previous tick to its closing tick) spreads its log-return over the buckets
+    it overlaps in proportion to time, so tracks of sleeves that tick at different instants land on
+    the same calendar grid. A bucket needs half a step of coverage; its rate is scaled to one step.
     """
-    tracks: dict[str, list[float]] = {}
+    step_ms = step_hours * 3_600_000.0
+    log_sum: dict[int, float] = {}
+    cover: dict[int, float] = {}
+    prev = ends_ms[0] - max(0.05, first_dt_hours) * 3_600_000.0 if ends_ms else 0.0
+    for r, end in zip(rets, ends_ms, strict=True):
+        begin, prev = prev, end
+        if end <= begin:
+            continue
+        rate = math.log1p(max(float(r), -0.999999)) / (end - begin)
+        m_hi = math.floor((anchor_ms - end) / step_ms)
+        m_lo = math.floor((anchor_ms - begin) / step_ms)
+        for m in range(max(0, m_hi), m_lo + 1):
+            lo, hi = anchor_ms - (m + 1) * step_ms, anchor_ms - m * step_ms
+            overlap = min(end, hi) - max(begin, lo)
+            if overlap > 0:
+                log_sum[m] = log_sum.get(m, 0.0) + rate * overlap
+                cover[m] = cover.get(m, 0.0) + overlap
+    return {m: math.expm1(log_sum[m] / c * step_ms) for m, c in cover.items() if c >= 0.5 * step_ms}
+
+
+_TICK_TRACKS: dict[tuple[str, int, int], tuple[list[float], list[float], list[float]]] = {}
+
+
+def _frozen_tick_track(path: Path) -> tuple[list[float], list[float], list[float]]:
+    """``_read_sleeve_tick_track`` of a frozen ticks file, read once per process (every path reuses it)."""
+    try:
+        st = path.stat()
+    except OSError:
+        return [], [], []
+    key = (str(path), st.st_mtime_ns, st.st_size)
+    if key not in _TICK_TRACKS:
+        _TICK_TRACKS[key] = _read_sleeve_tick_track(path, slice_epoch=False)
+    return _TICK_TRACKS[key]
+
+
+def _timed_track(base: SimBase, name: str, rets: list[float]) -> tuple[list[float], float] | None:
+    """The tick timestamps closing ``rets`` (the record's track is a suffix of its frozen ticks file)."""
+    path = sleeve_ticks_paths(base.data_root).get(name)
+    if path is None or not rets:
+        return None
+    file_rets, file_dts, ends = _frozen_tick_track(path)
+    n = len(rets)
+    if len(ends) < n or len(file_rets) != len(ends) or not np.allclose(file_rets[-n:], rets, rtol=1e-9, atol=1e-12):
+        return None
+    return ends[-n:], file_dts[-n]
+
+
+def sleeve_tracks(base: SimBase, step_h: float) -> tuple[dict[str, np.ndarray], list[str]]:
+    """Step-bucket tracks on one shared calendar grid (oldest first, NaN where a sleeve has no data),
+    and the funded sleeves with too little history (< 3 buckets).
+
+    Tracks with tick timestamps are bucketed by wall-clock time, so a joint draw pairs returns of the
+    same period; a track without them is assumed to end at the latest observation. Sleeves with too
+    little history are not frozen: they earn their simulated quote (``apr_pct``) plus any stress shift.
+    """
+    timed: dict[str, tuple[list[float], list[float], float]] = {}
+    untimed: dict[str, list[float]] = {}
     short: list[str] = []
     for name in sorted(base.sleeves):
         info = base.sleeves[name]
         if name in NON_TRACK_SLEEVES or not isinstance(info, dict) or as_float(info.get("equity_usd")) <= 0:
             continue
-        buckets = step_buckets(*_track(info), step_h)
-        if len(buckets) >= 3:
-            tracks[name] = buckets
+        rets, dts = _track(info)
+        stamped = _timed_track(base, name, rets)
+        if stamped is not None:
+            timed[name] = (rets, *stamped)
         else:
+            untimed[name] = step_buckets(rets, dts, step_h)
+    anchor = max((ends[-1] for _r, ends, _d in timed.values()), default=0.0)
+    by_bucket: dict[str, dict[int, float]] = {
+        name: time_buckets(rets, ends, first_dt, anchor, step_h) for name, (rets, ends, first_dt) in timed.items()
+    }
+    by_bucket |= {name: {len(b) - 1 - i: v for i, v in enumerate(b)} for name, b in untimed.items()}
+    tracks: dict[str, np.ndarray] = {}
+    for name in sorted(by_bucket):
+        if len(by_bucket[name]) < 3:
             short.append(name)
+    width = max((max(b) + 1 for name, b in by_bucket.items() if name not in short), default=0)
+    for name, buckets in sorted(by_bucket.items()):
+        if name in short:
+            continue
+        row = np.full(width, np.nan)
+        for m, v in buckets.items():
+            row[width - 1 - m] = v
+        tracks[name] = row
     return tracks, short
 
 
@@ -428,20 +507,20 @@ def build_world(
     step_d = step_h / 24.0
     days = [(k + 1) * step_d for k in range(steps)]
 
-    # Sleeve returns: joint stationary bootstrap of end-aligned step buckets.
+    # Sleeve returns: joint stationary bootstrap of calendar-aligned step buckets.
     tracks, quote_driven = sleeve_tracks(base, step_h)
     width = max((len(v) for v in tracks.values()), default=0)
     sleeve_returns: dict[str, np.ndarray] = {}
     if width:
         idx = stationary_bootstrap(width, steps, settings.block_days / step_d, rng)
         for name in sorted(tracks):
-            hist = np.asarray(tracks[name], dtype=float)
-            offset = width - len(hist)
+            row = tracks[name]
+            hist = row[~np.isnan(row)]
             mean = float(hist.mean())
             out = np.empty(steps)
             for k, i in enumerate(idx):
-                j = int(i) - offset
-                r = hist[j] if j >= 0 else hist[int(rng.integers(len(hist)))]
+                # A period this sleeve has no data for: one of its own buckets instead.
+                r = float(row[int(i)]) if not math.isnan(row[int(i)]) else float(hist[int(rng.integers(len(hist)))])
                 if stress is not None and stress.active(days[k]):
                     vm = _group_value(stress.return_vol_mult, name, 1.0)
                     r = mean + (r - mean) * vm

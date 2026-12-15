@@ -96,18 +96,31 @@ def _read_sleeve_tick_returns_with_dt(
     *,
     slice_epoch: bool = True,
 ) -> tuple[list[float], list[float]]:
-    """``(returns, interval_hours)`` per tick; intervals are ``[]`` when the ticks carry no timestamp.
+    """``(returns, interval_hours)``; see :func:`_read_sleeve_tick_track`."""
+    rets, dts, _ends = _read_sleeve_tick_track(ticks_path, eq_col, slice_epoch=slice_epoch)
+    return rets, dts
+
+
+def _read_sleeve_tick_track(
+    ticks_path: Path,
+    eq_col: str = "equity_usd",
+    *,
+    slice_epoch: bool = True,
+) -> tuple[list[float], list[float], list[float]]:
+    """``(returns, interval_hours, end_ms)`` per tick; intervals and ends are ``[]`` without timestamps.
+
+    ``end_ms`` is the timestamp of the tick that closes each return interval.
 
     Raw returns are kept together with their interval so the optimizer can normalize drift by
     elapsed time (sum r / sum dt) and volatility by sqrt(dt) separately — a single transformed
     series makes the annualized mean (and Sharpe) depend on tick cadence or downtime.
     """
     if not ticks_path.is_file():
-        return [], []
+        return [], [], []
     try:
         df = pd.read_parquet(ticks_path)
         if df.empty or eq_col not in df.columns:
-            return [], []
+            return [], [], []
         work = _ordered_ticks(df).copy()
         if slice_epoch:
             work = _slice_current_config_epoch(work, ticks_path.parent, min_epoch_ticks=4)
@@ -121,17 +134,21 @@ def _read_sleeve_tick_returns_with_dt(
         work = work.dropna(subset=["_eq"])
         work = work.loc[work["_eq"] > 0]
         if len(work) < 2:
-            return [], []
+            return [], [], []
         eq = work["_eq"].to_numpy(dtype=float)
         rets = np.diff(eq) / eq[:-1]
         if ts_col is None:
-            return [float(r) for r in rets if math.isfinite(r)], []
+            return [float(r) for r in rets if math.isfinite(r)], [], []
         ts_arr = work["_ts"].to_numpy(dtype=float)
         dt_h = np.clip(np.diff(ts_arr) / 3_600_000.0, 0.15, 48.0)
-        pairs = [(float(r), float(d)) for r, d in zip(rets, dt_h, strict=False) if math.isfinite(r) and math.isfinite(d)]
-        return [r for r, _ in pairs], [d for _, d in pairs]
+        rows = [
+            (float(r), float(d), float(t))
+            for r, d, t in zip(rets, dt_h, ts_arr[1:], strict=False)
+            if math.isfinite(r) and math.isfinite(d)
+        ]
+        return [r for r, _, _ in rows], [d for _, d, _ in rows], [t for _, _, t in rows]
     except Exception:
-        return [], []
+        return [], [], []
 
 
 def _read_sleeve_trailing_dd_pct(ticks_path: Path) -> float:
@@ -219,6 +236,33 @@ def _read_sleeve_daily_returns_and_days(
         return daily_returns, days_tracked, elapsed_days
     except Exception:
         return {}, 0, 0.0
+
+
+def _mm_as_dir(data_root: Path) -> Path:
+    """The Avellaneda-Stoikov MM sleeve's directory: the paper queue when present, else the testnet bot."""
+    queue = data_root / "hl_mm_paper_queue"
+    return queue if (queue / "summary.json").is_file() else data_root / "hl_mm_testnet"
+
+
+def sleeve_ticks_paths(data_root: Path) -> dict[str, Path]:
+    """Each tracked sleeve's ``ticks.parquet`` (the source of its ``full_returns`` track)."""
+    return {
+        "spot_perp_paper": data_root / "hl_spot_perp_paper" / "ticks.parquet",
+        "cross_dex_paper": data_root / "hl_cross_dex_paper" / "ticks.parquet",
+        "cex_dex_paper": data_root / "hl_cex_dex_paper" / "ticks.parquet",
+        "stat_arb_paper": data_root / "hl_stat_arb_paper" / "ticks.parquet",
+        "hip3_paper": data_root / "hl_hip3_paper" / "ticks.parquet",
+        "boros_paper": data_root / "hl_boros_paper" / "ticks.parquet",
+        "micro_alpha_paper": data_root / "hl_micro_alpha_paper" / "ticks.parquet",
+        "xsec_alpha_paper": data_root / "hl_xsec_alpha_paper" / "ticks.parquet",
+        "xs_funding_shock_paper": data_root / "hl_xs_funding_shock_paper" / "ticks.parquet",
+        "xs_session_vol_paper": data_root / "hl_xs_session_vol_paper" / "ticks.parquet",
+        "xs_clv_pressure_paper": data_root / "hl_xs_clv_pressure_paper" / "ticks.parquet",
+        "xs_funding_vr_paper": data_root / "hl_xs_funding_vr_paper" / "ticks.parquet",
+        "promoted_alpha_pool_paper": data_root / "hl_promoted_alpha_pool_paper" / "ticks.parquet",
+        "metamodel_paper": data_root / "hl_metamodel" / "ticks.parquet",
+        "mm_as_sleeve": _mm_as_dir(data_root) / "ticks.parquet",
+    }
 
 
 def compute_liquidity_ladder(
@@ -556,11 +600,7 @@ def collect_desk_sleeve_metrics(
         }
 
     # 4b. Orthogonal Avellaneda-Stoikov Market Making sleeve (prefer hl_mm_paper_queue, fallback hl_mm_testnet)
-    mm_as_dir = (
-        data_root / "hl_mm_paper_queue"
-        if (data_root / "hl_mm_paper_queue" / "summary.json").is_file()
-        else data_root / "hl_mm_testnet"
-    )
+    mm_as_dir = _mm_as_dir(data_root)
     mm_as_doc = read_json_safe(mm_as_dir / "summary.json")
     mm_as_rets, mm_as_rets_dt = _read_sleeve_tick_returns_with_dt(mm_as_dir / "ticks.parquet")
     if isinstance(mm_as_doc, dict) and isinstance(mm_as_doc.get("summaries"), dict):
@@ -950,23 +990,7 @@ def collect_desk_sleeve_metrics(
         "returns": [],
         "venue": "HyperCore HLP Vault",
     }
-    _ticks_by_sleeve = {
-        "spot_perp_paper": data_root / "hl_spot_perp_paper" / "ticks.parquet",
-        "cross_dex_paper": data_root / "hl_cross_dex_paper" / "ticks.parquet",
-        "cex_dex_paper": data_root / "hl_cex_dex_paper" / "ticks.parquet",
-        "stat_arb_paper": data_root / "hl_stat_arb_paper" / "ticks.parquet",
-        "hip3_paper": data_root / "hl_hip3_paper" / "ticks.parquet",
-        "boros_paper": data_root / "hl_boros_paper" / "ticks.parquet",
-        "micro_alpha_paper": data_root / "hl_micro_alpha_paper" / "ticks.parquet",
-        "xsec_alpha_paper": data_root / "hl_xsec_alpha_paper" / "ticks.parquet",
-        "xs_funding_shock_paper": data_root / "hl_xs_funding_shock_paper" / "ticks.parquet",
-        "xs_session_vol_paper": data_root / "hl_xs_session_vol_paper" / "ticks.parquet",
-        "xs_clv_pressure_paper": data_root / "hl_xs_clv_pressure_paper" / "ticks.parquet",
-        "xs_funding_vr_paper": data_root / "hl_xs_funding_vr_paper" / "ticks.parquet",
-        "promoted_alpha_pool_paper": pap_ticks_path,
-        "metamodel_paper": data_root / "hl_metamodel" / "ticks.parquet",
-        "mm_as_sleeve": mm_as_dir / "ticks.parquet",
-    }
+    _ticks_by_sleeve = sleeve_ticks_paths(data_root)
     _state_docs_by_sleeve = {
         "spot_perp_paper": sp_st,
         "cross_dex_paper": cd_st,

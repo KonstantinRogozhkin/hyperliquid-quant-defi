@@ -138,6 +138,44 @@ def test_step_buckets_rescale_observations_longer_than_the_step() -> None:
     assert sc.step_buckets([0.03, 0.03], [3.0, 3.0], step_hours=4.0) == pytest.approx([1.03 ** (2 * 4 / 6) - 1.0])
 
 
+def test_time_buckets_spread_returns_over_the_calendar_grid() -> None:
+    step = 4 * HOUR_MS
+    # Hourly ticks closing at 1..8 h: buckets (4, 8] and (0, 4] against an anchor at 8 h.
+    ends = [float(h * HOUR_MS) for h in range(1, 9)]
+    out = sc.time_buckets([0.01] * 8, ends, 1.0, anchor_ms=8 * HOUR_MS, step_hours=4.0)
+    assert out == pytest.approx({0: 1.01**4 - 1.0, 1: 1.01**4 - 1.0})
+    # The same track seen against an anchor 4 h later: its returns move one bucket back in time.
+    later = sc.time_buckets([0.01] * 8, ends, 1.0, anchor_ms=8 * HOUR_MS + step, step_hours=4.0)
+    assert set(later) == {1, 2}
+    # One 8 h interval spreads at its own rate over both buckets; a half-covered bucket is kept, less is not.
+    spread = sc.time_buckets([0.0201], [8.0 * HOUR_MS], 8.0, anchor_ms=8 * HOUR_MS, step_hours=4.0)
+    assert spread == pytest.approx({0: 1.0201**0.5 - 1.0, 1: 1.0201**0.5 - 1.0})
+    assert sc.time_buckets([0.01], [8.0 * HOUR_MS], 1.0, anchor_ms=8 * HOUR_MS, step_hours=4.0) == {}
+
+
+def test_joint_tracks_pair_returns_of_the_same_period(tmp_path: Path) -> None:
+    cfg = _build_paper_root(tmp_path / "paper")
+    base = sc.prepare_base(tmp_path / "paper", tmp_path / "work", cfg)
+    # The hip3 sleeve stopped ticking four hours before the others.
+    path = base.data_root / "hl_hip3_paper" / "ticks.parquet"
+    pd.read_parquet(path).iloc[:-4].to_parquet(path, index=False)
+    rets, dts, ends = ap._read_sleeve_tick_track(path, slice_epoch=False)
+    sleeves = deepcopy(base.sleeves)
+    sleeves["hip3_paper"].update(full_returns=rets, full_returns_dt_hours=dts)
+    tracks, short = sc.sleeve_tracks(replace(base, sleeves=sleeves), 4.0)
+    assert not short and len({len(row) for row in tracks.values()}) == 1
+    assert not math.isnan(tracks["cex_dex_paper"][-1]) and math.isnan(tracks["hip3_paper"][-1])
+    # The column before holds each sleeve's return over the same four wall-clock hours.
+    assert tracks["hip3_paper"][-2] == pytest.approx(math.prod(1.0 + r for r in rets[-4:]) - 1.0)
+    cex = ap._read_sleeve_tick_track(base.data_root / "hl_cex_dex_paper" / "ticks.parquet", slice_epoch=False)[0]
+    assert tracks["cex_dex_paper"][-2] == pytest.approx(math.prod(1.0 + r for r in cex[-8:-4]) - 1.0)
+    # Without timestamps a track still counts, aligned to the latest observation.
+    plain = deepcopy(sleeves)
+    plain["hip3_paper"].update(full_returns=[0.001] * 12, full_returns_dt_hours=[4.0] * 12)
+    tracks, _ = sc.sleeve_tracks(replace(base, sleeves=plain), 4.0)
+    assert tracks["hip3_paper"][-12:] == pytest.approx([0.001] * 12)
+
+
 def test_sleeve_drawdown_follows_simulated_equity() -> None:
     sleeves = {"cex_dex_paper": {"equity_usd": 98.0, "trailing_dd_pct": 2.0}}
     world = sc._PathWorld({"cex_dex_paper": np.array([-0.05, 0.10])}, {}, np.array([5.0, 5.0]), {}, {})
