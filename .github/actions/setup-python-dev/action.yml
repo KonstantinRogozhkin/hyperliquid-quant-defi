@@ -1,0 +1,43 @@
+name: Set up Python dev environment
+description: >
+  uv + Python 3.11 with the locked dev and testnet extras, precompiled bytecode,
+  and zsh (needed by make typecheck and the ops-script hygiene tests).
+  Shared by the CI and release verification jobs so they install the same thing.
+
+runs:
+  using: composite
+  steps:
+    - uses: astral-sh/setup-uv@v7
+      with:
+        python-version: "3.11"
+        enable-cache: true
+        cache-dependency-glob: "uv.lock"
+
+    - name: Install dev dependencies
+      shell: bash
+      env:
+        UV_NO_PROGRESS: "1"
+        UV_COMPILE_BYTECODE: "1"
+      run: |
+        set -euo pipefail
+        zsh_pid=""
+        if ! command -v zsh >/dev/null 2>&1; then
+          (
+            apt_opts=()
+            if [ -f /etc/apt/sources.list.d/ubuntu.sources ]; then
+              apt_tmp="$(mktemp -d)"
+              trap 'rm -rf "$apt_tmp"' EXIT
+              ln -s /etc/apt/sources.list.d/ubuntu.sources "$apt_tmp/ubuntu.sources"
+              apt_opts=(-o Dir::Etc::sourcelist=/dev/null -o "Dir::Etc::sourceparts=$apt_tmp")
+            fi
+            sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1 apt-get update -qq "${apt_opts[@]}"
+            sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1 apt-get install -y -qq --no-install-recommends "${apt_opts[@]}" \
+              -o Dpkg::Options::="--force-unsafe-io" -o Dpkg::Options::="--path-exclude=/usr/share/man/*" zsh
+          ) &
+          zsh_pid=$!
+        fi
+        uv sync --locked --no-install-project --extra dev --extra testnet --compile-bytecode
+        .venv/bin/python -m compileall -q -j 0 src scripts
+        if [ -n "$zsh_pid" ]; then
+          wait "$zsh_pid"
+        fi

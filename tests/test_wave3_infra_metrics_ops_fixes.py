@@ -724,15 +724,25 @@ def test_ci_release_workflows_and_dockerfiles_cache_and_bytecode_invariants():
     rel_wf = yaml.safe_load((ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8"))
 
     # Bytecode compilation stays enabled (no PYTHONDONTWRITEBYTECODE=1) for fast xdist startup
-    ci_tests_env = ci_wf["jobs"]["tests"]["env"]
-    rel_py_env = rel_wf["jobs"]["verify-python"]["env"]
-    assert ci_tests_env.get("UV_COMPILE_BYTECODE") == "1"
-    assert rel_py_env.get("UV_COMPILE_BYTECODE") == "1"
-    assert "PYTHONDONTWRITEBYTECODE" not in ci_tests_env
-    assert "PYTHONDONTWRITEBYTECODE" not in rel_py_env
+    for env in (
+        ci_wf["jobs"]["typecheck"]["env"],
+        ci_wf["jobs"]["unit"]["env"],
+        rel_wf["jobs"]["verify-typecheck"]["env"],
+        rel_wf["jobs"]["verify-unit"]["env"],
+    ):
+        assert env.get("UV_COMPILE_BYTECODE") == "1"
+        assert "PYTHONDONTWRITEBYTECODE" not in env
+    action = yaml.safe_load((ROOT / ".github/actions/setup-python-dev/action.yml").read_text(encoding="utf-8"))
+    install = next(s for s in action["runs"]["steps"] if s.get("name") == "Install dev dependencies")
+    assert install["env"].get("UV_COMPILE_BYTECODE") == "1"
+    assert "--compile-bytecode" in install["run"]
 
-    # Release verification runs Python and frontend jobs in parallel before Docker build-and-push
-    assert set(rel_wf["jobs"]["build-and-push"]["needs"]) >= {"gate", "verify-python", "verify-frontend"}
+    # Release verification runs Python and frontend jobs in parallel with the Docker build;
+    # images are pushed (and deployed) only after all of them succeeded.
+    assert rel_wf["jobs"]["build-and-push"]["needs"] == "gate"
+    assert set(rel_wf["jobs"]["deploy-dokploy"]["needs"]) >= {
+        "gate", "verify-typecheck", "verify-unit", "verify-frontend", "build-and-push"
+    }
 
     # Dockerfiles place volatile BUILD_SHA / BUILT_AT metadata after dependency & asset layers
     be_df = (ROOT / "docker/backend.Dockerfile").read_text(encoding="utf-8")
