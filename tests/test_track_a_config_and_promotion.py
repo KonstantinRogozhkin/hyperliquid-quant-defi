@@ -364,3 +364,23 @@ def test_promotion_gate_blocked_on_hard_violation_latency_drift_and_parity() -> 
     assert v_rec.status == "BLOCKED"
     assert v_rec.summary_metrics["reconciliation_parity"] is False
     assert "reconciliation_parity_failed" in v_rec.failed_reasons
+
+
+def test_promotion_gate_latency_tolerates_one_spike_in_short_post_deploy_window() -> None:
+    """A fresh deploy leaves 10-48 solves. One CPU spike must not become the p99, two must."""
+    base_ms = 1_796_000_000_000
+    rows = [_make_clean_tick(base_ms + i * 3_600_000) for i in range(169)]
+    for row in rows:
+        row["build_sha"] = "old"
+    # The latency window restarts on the new build: 12 solves, one container spike.
+    for j, row in enumerate(rows[-12:]):
+        row["build_sha"] = "new"
+        row["solve_ms"] = 7.39 if j == 5 else 1.47
+    one = evaluate_unified_portfolio_promotion_gate(rows[-1], history_rows=rows)
+    assert one.summary_metrics["optimizer_latency_p99_ms"] == pytest.approx(1.47)
+    assert not any("optimizer_latency_p99" in r for r in one.failed_reasons)
+
+    rows[-3]["solve_ms"] = 7.39
+    two = evaluate_unified_portfolio_promotion_gate(rows[-1], history_rows=rows)
+    assert two.status == "BLOCKED"
+    assert any("optimizer_latency_p99_breach:7.390ms" in r for r in two.failed_reasons)
