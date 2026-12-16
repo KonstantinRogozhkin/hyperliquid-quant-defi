@@ -651,7 +651,7 @@ def test_h9_live_desk_pool_limits_late_callback_and_cross_venue_cache_reuse(monk
         assert getattr(pool, "_max_keepalive_connections", 0) >= 32
     finally:
         c.close()
-        svc_real._pool.shutdown(wait=False)
+        svc_real.close()
 
     hl_q = {"ETH": _q("hyperliquid", "ETH", "ETH", 2500.0, 60.0)}
     okx_q = {"ETH": _q("okx", "ETH", "ETH-USDT-SWAP", 2500.0, 5.0, interval_h=8.0)}
@@ -724,7 +724,7 @@ def test_h9_live_desk_pool_limits_late_callback_and_cross_venue_cache_reuse(monk
         assert any(row["venue"] in ("bybit:okx", "okx:bybit") for row in r_cross["rows"])
     finally:
         late_gate.set()
-        svc._pool.shutdown(wait=False)
+        svc.close()
 
 
 # --------------------------------------------------------------------------- M8 + Opportunity #8: Missing OI, symmetric vol, v1:v2 depth, YAML TTL
@@ -846,7 +846,7 @@ def test_m8_missing_oi_vs_zero_oi_on_binance_aster_and_symmetric_cross_venue_vol
         assert okx_row["venue_open_interest_usd"] is None
         assert "LOW_OI" not in okx_row["risk_flags"]
     finally:
-        svc._pool.shutdown(wait=False)
+        svc.close()
 
 
 def test_opp8_cross_venue_v1_v2_arb_depth_simulates_both_books(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -897,7 +897,7 @@ def test_opp8_cross_venue_v1_v2_arb_depth_simulates_both_books(monkeypatch: pyte
             with pytest.raises(ValueError):
                 svc.get_live_arb_depth("ETH", bad_v)
     finally:
-        svc._pool.shutdown(wait=False)
+        svc.close()
 
 
 def test_opp8_instruments_yaml_blacklist_ttl_metadata_and_opt_in_graduation() -> None:
