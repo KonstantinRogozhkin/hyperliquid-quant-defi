@@ -1,4 +1,5 @@
 import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { createElement, type ComponentProps } from "react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { overviewUrl } from "../dataScope";
@@ -13,6 +14,7 @@ import App, {
   fmtUsd,
   fx,
   parseUtcTs,
+  sameBuildInfo,
   settlementDisplayTStat,
   settlementEffectiveTStat,
   signCls,
@@ -24,6 +26,19 @@ import { MultiSeriesChart } from "../components/Charts";
 import { ErrorBoundary } from "../components/ErrorBoundary";
 import { LangProvider, ruPlural } from "../i18n";
 import type { BuildInfo, OverviewPayload } from "../types";
+
+// Transparent wrapper that counts Simple Home renders (used by the poll re-render regression test).
+const simpleHomeRenders = vi.hoisted(() => ({ count: 0 }));
+vi.mock("../components/SimpleHome", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../components/SimpleHome")>();
+  return {
+    ...actual,
+    SimpleHome: (props: ComponentProps<typeof actual.SimpleHome>) => {
+      simpleHomeRenders.count += 1;
+      return createElement(actual.SimpleHome, props);
+    },
+  };
+});
 
 const BASE_SHA = "3b4d8f21aa5fa13082fec5635eedd0252989f3a1";
 
@@ -1066,6 +1081,66 @@ describe("App", () => {
     expect(seenIfNoneMatch.an_2).toBe('W/"an-tag-1"');
     expect(screen.queryByText(/returned HTTP 304/i)).not.toBeInTheDocument();
     expect(screen.getByRole("heading", { name: /Hyperliquid Quant DeFi/ })).toBeInTheDocument();
+  });
+
+  it("does not re-render the desk on a poll where overview/analytics are 304 and the build is unchanged", async () => {
+    let ovCalls = 0;
+    let feCalls = 0;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes("/api/v1/overview")) {
+        ovCalls += 1;
+        if (ovCalls === 1) {
+          return new Response(JSON.stringify(makeOverview()), {
+            status: 200,
+            headers: { "Content-Type": "application/json", ETag: 'W/"ov-tag-1"' },
+          });
+        }
+        return new Response(null, { status: 304, headers: { ETag: 'W/"ov-tag-1"' } });
+      }
+      if (url.includes("/build-info.json")) {
+        feCalls += 1;
+        // A fresh but identical payload on every poll.
+        return new Response(JSON.stringify({ service: "hl-frontend", sha: BASE_SHA, built_at: "2026-12-16T00:00:00Z" }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response("Not found", { status: 404 });
+    });
+
+    render(<App />);
+    await screen.findByTestId("simple-home");
+    await waitFor(() => expect(feCalls).toBe(1));
+    // Let first-load follow-ups (lazy glossary, session restore) finish: wait until renders stop changing.
+    let prev = -1;
+    while (prev !== simpleHomeRenders.count) {
+      prev = simpleHomeRenders.count;
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 50));
+      });
+    }
+    const settled = simpleHomeRenders.count;
+    expect(settled).toBeGreaterThan(0);
+
+    // Returning to the tab triggers an immediate poll (same path as the 60 s interval).
+    await act(async () => {
+      document.dispatchEvent(new Event("visibilitychange"));
+      await new Promise((r) => setTimeout(r, 50));
+    });
+    expect(ovCalls).toBe(2);
+    expect(feCalls).toBe(2);
+    // Identical build-info must not hand App a new object: nothing below it re-renders.
+    expect(simpleHomeRenders.count).toBe(settled);
+  });
+
+  it("sameBuildInfo compares build-info payloads by content", () => {
+    const a: BuildInfo = { service: "hl-frontend", sha: "abc", built_at: "t1" };
+    expect(sameBuildInfo(a, { ...a })).toBe(true);
+    expect(sameBuildInfo(a, { ...a, sha: "def" })).toBe(false);
+    expect(sameBuildInfo(a, { ...a, built_at: "t2" })).toBe(false);
+    expect(sameBuildInfo(null, a)).toBe(false);
+    expect(sameBuildInfo(null, null)).toBe(true);
   });
 
   it("renders analyticsError banner on Analytics & Risk tab when /api/v1/analytics returns HTTP 500", async () => {

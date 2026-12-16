@@ -6,6 +6,9 @@ import { LangProvider } from "../i18n";
 import { decodeReason, splitReasons } from "../scannerReasons";
 import type { Hip3PersistenceRow, OverviewPayload, ScannerPairPayload, SpotPerpOpportunity } from "../types";
 
+/** Polling fetches carry an AbortSignal so closing the modal cancels in-flight requests. */
+const SIGNAL_INIT = expect.objectContaining({ signal: expect.any(AbortSignal) });
+
 const H = 3_600_000;
 const NOW = 1_796_437_800_000;
 
@@ -121,7 +124,7 @@ describe("ScannerPairModal", () => {
   it("renders KPIs, a warning verdict, both charts and tooltips for a HIP-3 row", async () => {
     const fetchFn = mockFetch(payload());
     render(<ScannerPairModal kind="hip3" base="AAPL" persist={persistRow()} onClose={() => undefined} />);
-    expect(fetchFn).toHaveBeenCalledWith("/api/v1/scanner/pair-history?kind=hip3&base=AAPL");
+    expect(fetchFn).toHaveBeenCalledWith("/api/v1/scanner/pair-history?kind=hip3&base=AAPL", SIGNAL_INIT);
     await screen.findByRole("img", { name: "Leg prices and spread over time" });
     expect(screen.getByRole("img", { name: "Hourly net funding" })).toBeInTheDocument();
     const dialog = screen.getByRole("dialog");
@@ -206,6 +209,7 @@ describe("ScannerPairModal review fixes", () => {
     );
     expect(fetchFn).toHaveBeenCalledWith(
       "/api/v1/scanner/pair-history?kind=hip3&base=GOOGL&short=io%3AGOOGL&long=xyz%3AGOOGL&source=live",
+      SIGNAL_INIT,
     );
     // fallback legs come from the clicked row, not from a stale persistence pair
     const dialog = screen.getByRole("dialog");
@@ -240,6 +244,7 @@ describe("ScannerPairModal review fixes", () => {
     fireEvent.click(rows[1]);
     expect(fetchFn).toHaveBeenLastCalledWith(
       "/api/v1/scanner/pair-history?kind=hip3&base=GOOGL&short=para%3AGOOGL&long=xyz%3AGOOGL&source=live",
+      SIGNAL_INIT,
     );
     expect(await within(screen.getByRole("dialog")).findByText("2 / 2")).toBeInTheDocument();
   });

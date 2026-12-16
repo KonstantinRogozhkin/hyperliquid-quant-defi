@@ -1,9 +1,9 @@
 import { FundPace } from "./FundPace";
 import { FundRiskWatch } from "./FundRiskWatch";
-import { useMemo } from "react";
+import { lazy, Suspense, useMemo } from "react";
 import { fmtPct, fmtSignedUsd, fmtUsd, fx, num, signCls } from "../helpers";
 import { useLang } from "../i18n";
-import { getStrategyGuide } from "../strategyGuides";
+import { getStrategyGuideMeta } from "../strategyGuideMeta";
 import type {
   AnalyticsPayload,
   AuthSessionPayload,
@@ -13,8 +13,10 @@ import type {
 } from "../types";
 import { FundEquityChart } from "./HomeVisuals";
 import { HomeWalletCard } from "./HomeWalletCard";
-import { LivePnlBoard } from "./LivePnlBoard";
 import { SimpleHome } from "./SimpleHome";
+
+// PRO-only board (~40 KB with its helpers): loaded on demand so the default Simple Home stays light.
+const LivePnlBoard = lazy(() => import("./LivePnlBoard").then((m) => ({ default: m.LivePnlBoard })));
 
 const EXPERIMENTAL_HOME_STRATEGIES = new Set([
   "metamodel_paper",
@@ -27,7 +29,7 @@ const EXPERIMENTAL_HOME_STRATEGIES = new Set([
 const SLEEVE_COLORS = ["#8b5cf6", "#14b8a6", "#ec4899", "#2dd4bf", "#3b82f6", "#f97316", "#94a3b8"];
 
 function humanSleeveName(rawName: string, lang: "en" | "ru"): string {
-  const guide = getStrategyGuide(rawName);
+  const guide = getStrategyGuideMeta(rawName);
   if (guide) {
     const full = lang === "ru" ? guide.title.ru : guide.title.en;
     // Strip long parenthetical explanations so legend chips stay crisp
@@ -104,7 +106,7 @@ export function HomeWorkspace({
     const pbMap = new Map((data?.payback?.strategies ?? []).map((s) => [s.strategy_id, s]));
     const lbMap = new Map((analytics?.leaderboard ?? []).map((r) => [r.id, r]));
     return allocatedSleeves.slice(0, 4).map((sl, idx) => {
-      const guide = getStrategyGuide(sl.name);
+      const guide = getStrategyGuideMeta(sl.name);
       const canonicalId = guide?.id ?? sl.name;
       const aliases = [sl.name, canonicalId, ...(guide?.aliases ?? [])];
       const pb = aliases.map((k) => pbMap.get(k)).find(Boolean);
@@ -320,14 +322,18 @@ export function HomeWorkspace({
       </div>}
 
       {/* Live PnL & Autopilot Status Board (24h / 7d / Deploy / ITD) */}
-      {proMode && <LivePnlBoard
-        data={data}
-        analytics={analytics}
-        proMode={proMode}
-        compact
-        onOpenStrategy={onOpenStrategy}
-        onNavigateFundPnl={() => onNavigate("portfolio", "pnl")}
-      />}
+      {proMode && (
+        <Suspense fallback={<div className="card muted">{t("Loading section...", "Загрузка раздела...")}</div>}>
+          <LivePnlBoard
+            data={data}
+            analytics={analytics}
+            proMode={proMode}
+            compact
+            onOpenStrategy={onOpenStrategy}
+            onNavigateFundPnl={() => onNavigate("portfolio", "pnl")}
+          />
+        </Suspense>
+      )}
 
       {/* Active Strategy Engines (Allocated in Autopilot) */}
       {activeEngines.length > 0 && (

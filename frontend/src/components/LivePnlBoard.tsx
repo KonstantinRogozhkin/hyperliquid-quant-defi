@@ -1,14 +1,14 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { FETCH_TIMEOUT_MS, fmtBeta, fmtPct, fmtSignedUsd, fmtUsd, fx, num, signCls } from "../helpers";
 import { useLang } from "../i18n";
-import { getStrategyGuide } from "../strategyGuides";
+import { getStrategyGuideMeta } from "../strategyGuideMeta";
 import type {
   AnalyticsPayload,
   AutopilotAttributionPayload,
   OverviewPayload,
   TradesPayload,
 } from "../types";
-import { isCtaDeal, isReserveDeal } from "./PositionSpreadModal";
+import { isCtaDeal, isReserveDeal } from "./dealKinds";
 
 export type PnlWindow = "24h" | "7d" | "since_deploy" | "itd";
 type PnlSortKey =
@@ -70,7 +70,7 @@ function canonicalId(raw: string): string {
 }
 
 function sleeveDisplayName(id: string, lang: "en" | "ru"): string {
-  const guide = getStrategyGuide(id);
+  const guide = getStrategyGuideMeta(id);
   if (guide) {
     const full = lang === "ru" ? guide.title.ru : guide.title.en;
     return full.replace(/\s*\([^)]*\)\s*/g, "").trim();
@@ -268,7 +268,7 @@ export function LivePnlBoard({
       const id = canonicalId(rawId);
       const existing = map.get(id);
       if (existing) return existing;
-      const guide = getStrategyGuide(id);
+      const guide = getStrategyGuideMeta(id);
       const created: BoardRow = {
         id,
         name: sleeveDisplayName(id, lang),

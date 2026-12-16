@@ -1,4 +1,4 @@
-import { useState, type MouseEvent as ReactMouseEvent } from "react";
+import { useMemo, useState, type MouseEvent as ReactMouseEvent } from "react";
 import { fmtPct, fmtUsd, signCls } from "../helpers";
 import { useLang } from "../i18n";
 import type { CoinCalibration, OlsScatterPoint, PaybackForecastPoint, PaybackHistoryPoint } from "../types";
@@ -25,37 +25,44 @@ function parseDateMs(raw: string): number | null {
   return Number.isFinite(ms) ? ms : null;
 }
 
-export function MultiSeriesChart({
-  label = "Multi-strategy cumulative performance chart",
-  width = 760,
-  series,
-  dates,
-  height = 210,
-}: {
-  label?: string;
-  width?: number;
-  series: SeriesLine[];
-  dates: string[];
-  height?: number;
-}) {
-  const { t } = useLang();
-  const [hoverSvgX, setHoverSvgX] = useState<number | null>(null);
-  const valid = series.filter((s) => s.values.length >= 2);
-  if (valid.length === 0) {
-    return (
-      <div className="muted">
-        {t(
-          "Waiting for at least 2 observations across selected strategies...",
-          "Ждём минимум 2 наблюдения по выбранным стратегиям...",
-        )}
-      </div>
-    );
-  }
+/** Padding of the multi-series plot area inside the SVG viewBox. */
+const MS_PL = 48;
+const MS_PR = 18;
+const MS_PT = 14;
+const MS_PB = 26;
 
-  const pl = 48;
-  const pr = 18;
-  const pt = 14;
-  const pb = 26;
+interface MultiSeriesGeometry {
+  valid: SeriesLine[];
+  minVal: number;
+  maxVal: number;
+  span: number;
+  maxLen: number;
+  /** Pre-scaled SVG coordinates per valid series (same index as `valid`). */
+  xs: number[][];
+  ys: number[][];
+  polylines: string[];
+  zeroY: number | null;
+  firstDate: string;
+  lastDate: string;
+}
+
+/**
+ * Everything derived from the series alone (date parsing, scales, polyline strings). Memoized by the
+ * chart so mouse moves only redo the cheap nearest-point lookup, not the regex/Date.parse work.
+ */
+function buildMultiSeriesGeometry(
+  series: SeriesLine[],
+  dates: string[],
+  width: number,
+  height: number,
+): MultiSeriesGeometry | null {
+  const valid = series.filter((s) => s.values.length >= 2);
+  if (valid.length === 0) return null;
+
+  const pl = MS_PL;
+  const pr = MS_PR;
+  const pt = MS_PT;
+  const pb = MS_PB;
 
   const allVals = valid.flatMap((s) => s.values);
   const rawMin = Math.min(...allVals);
@@ -91,6 +98,20 @@ export function MultiSeriesChart({
     isFlat ? pt + (height - pt - pb) / 2 : height - pb - ((height - pt - pb) * (v - minVal)) / span;
   const zeroY = minVal <= 0 && maxVal >= 0 ? sy(0) : null;
 
+  const xs: number[][] = [];
+  const ys: number[][] = [];
+  const polylines: string[] = [];
+  for (let sIdx = 0; sIdx < valid.length; sIdx++) {
+    const s = valid[sIdx];
+    const tsArr = useTimeAxis ? (parsedSeriesDates[sIdx] as number[]) : null;
+    const offset = maxLen - s.values.length;
+    const sxArr = s.values.map((_, i) => (tsArr ? sxTime(tsArr[i]) : sx(i + offset, maxLen)));
+    const syArr = s.values.map((v) => sy(v));
+    xs.push(sxArr);
+    ys.push(syArr);
+    polylines.push(sxArr.map((x, i) => `${x.toFixed(1)},${syArr[i].toFixed(1)}`).join(" "));
+  }
+
   const firstDate = useTimeAxis
     ? new Date(minTs).toISOString().slice(0, 10)
     : (dates[0]?.slice(0, 10) ?? "");
@@ -98,20 +119,59 @@ export function MultiSeriesChart({
     ? new Date(maxTs).toISOString().slice(0, 10)
     : (dates[dates.length - 1]?.slice(0, 10) ?? "");
 
-  // Resolve nearest observation per series when hovering
+  return { valid, minVal, maxVal, span, maxLen, xs, ys, polylines, zeroY, firstDate, lastDate };
+}
+
+export function MultiSeriesChart({
+  label = "Multi-strategy cumulative performance chart",
+  width = 760,
+  series,
+  dates,
+  height = 210,
+}: {
+  label?: string;
+  width?: number;
+  series: SeriesLine[];
+  dates: string[];
+  height?: number;
+}) {
+  const { t } = useLang();
+  const [hoverSvgX, setHoverSvgX] = useState<number | null>(null);
+  const geom = useMemo(
+    () => buildMultiSeriesGeometry(series, dates, width, height),
+    [series, dates, width, height],
+  );
+  if (geom === null) {
+    return (
+      <div className="muted">
+        {t(
+          "Waiting for at least 2 observations across selected strategies...",
+          "Ждём минимум 2 наблюдения по выбранным стратегиям...",
+        )}
+      </div>
+    );
+  }
+
+  const pl = MS_PL;
+  const pr = MS_PR;
+  const pt = MS_PT;
+  const pb = MS_PB;
+  const { valid, maxVal, span, maxLen, xs, ys, polylines, zeroY, firstDate, lastDate } = geom;
+
+  // Resolve nearest observation per series when hovering (scan of pre-scaled x coordinates only)
   const hoverSnapshot = (() => {
     if (hoverSvgX === null) return null;
     const clampedX = Math.min(width - pr, Math.max(pl, hoverSvgX));
     const entries: Array<{ id: string; name: string; color: string; value: number; x: number; y: number; dateLabel: string }> = [];
     for (let sIdx = 0; sIdx < valid.length; sIdx++) {
       const s = valid[sIdx];
-      const tsArr = useTimeAxis ? (parsedSeriesDates[sIdx] as number[]) : null;
+      const sxArr = xs[sIdx];
       const offset = maxLen - s.values.length;
       let bestI = 0;
       let bestDist = Infinity;
       let bestX = pl;
       for (let i = 0; i < s.values.length; i++) {
-        const px = tsArr ? sxTime(tsArr[i]) : sx(i + offset, maxLen);
+        const px = sxArr[i];
         const d = Math.abs(px - clampedX);
         if (d < bestDist) {
           bestDist = d;
@@ -126,7 +186,7 @@ export function MultiSeriesChart({
         color: s.color,
         value: s.values[bestI],
         x: bestX,
-        y: sy(s.values[bestI]),
+        y: ys[sIdx][bestI],
         dateLabel: rawDate ? rawDate.slice(0, 16).replace("T", " ") : `t=${bestI}`,
       });
     }
@@ -172,18 +232,10 @@ export function MultiSeriesChart({
           <line x1={pl} y1={zeroY} x2={width - pr} y2={zeroY} stroke="#475569" strokeDasharray="4 4" strokeWidth="1" />
         )}
         {valid.map((s, sIdx) => {
-          const tsArr = useTimeAxis ? (parsedSeriesDates[sIdx] as number[]) : null;
-          const offset = maxLen - s.values.length;
-          const pts = s.values
-            .map((v, i) => {
-              const xCoord = tsArr ? sxTime(tsArr[i]) : sx(i + offset, maxLen);
-              return `${xCoord.toFixed(1)},${sy(v).toFixed(1)}`;
-            })
-            .join(" ");
           return (
             <polyline
               key={s.id}
-              points={pts}
+              points={polylines[sIdx]}
               fill="none"
               stroke={s.color}
               strokeWidth="2.2"
