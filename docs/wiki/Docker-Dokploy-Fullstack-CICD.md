@@ -21,7 +21,7 @@
 - **Авторелиз при мерже в `main` (`release.yml`):**
   1. `gate`: проверяет, что `HEAD == main` (не деплоит устаревший SHA при серии мержей).
   2. `verify`: прогоняет `ruff check`, `pytest` (1 999 тестов) и `npm test` (Vitest 104 проверки) на точном релизном `SHA` перед сборкой образов.
-  3. `build-and-push`: собирает `hl-backend`, `hl-worker`, `hl-frontend` с `BUILD_SHA=$GITHUB_SHA`, прогоняет **pre-push container smoke tests** (`/healthz`, `/build-info.json`, `/api/v1/overview`, worker SDK & 33 jobs, standalone Nginx `/nginx-health`) и пушит immutable `:sha-<GITHUB_SHA>` + `:latest` в публичный GHCR (`ghcr.io`).
+  3. `build-and-push`: собирает `hl-backend`, `hl-worker`, `hl-frontend` с `BUILD_SHA=$GITHUB_SHA`, прогоняет **pre-push container smoke tests** (`/healthz`, `/build-info.json`, `/api/v1/overview`, worker SDK & 34 jobs, standalone Nginx `/nginx-health`) и пушит immutable `:sha-<GITHUB_SHA>` + `:latest` в публичный GHCR (`ghcr.io`).
   4. `deploy-dokploy` (при `vars.DOKPLOY_DEPLOY_ENABLED == 'true'`): вызывает `scripts/ops/deploy_dokploy.py`, обновляет `DEPLOY_SHA` через Dokploy API (`compose.update`), запускает `compose.deploy`, дожидается `status == done` и проверяет совпадение `sha` на живых `/build-info.json`, `/api/v1/build-info.json` и `worker_status.build_sha`.
 
 ---
