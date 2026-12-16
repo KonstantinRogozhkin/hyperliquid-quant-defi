@@ -6,6 +6,8 @@ import pytest
 from hl_quant.autopilot.config import AutopilotConfig
 from hl_quant.autopilot.risk_budget import (
     DAY_MS,
+    DOUBLE_RISK,
+    PRODUCTION_RISK_POLICY,
     QUARANTINE,
     RESERVE,
     XS,
@@ -14,6 +16,7 @@ from hl_quant.autopilot.risk_budget import (
     check_paper_book,
     coin_weights,
     loss_budget,
+    next_loss_buffer,
     read_watch,
 )
 from hl_quant.autopilot.tick import run_autopilot_tick
@@ -106,25 +109,26 @@ def test_minute_watch_triggers_inside_spacing_without_rebooking_loss(tmp_path):
             "sleeve_allocations_usd": {XS[0]: 25000, RESERVE: 225000},
         },
     )
-    assert check_paper_book(tmp_path, now_ms=T0 + 60_000, mids={"BTC": 88})
+    assert check_paper_book(tmp_path, now_ms=T0 + 60_000, mids={"BTC": 76})
     watch = read_watch(directory, T0, T0 + 60_001)
-    assert watch["estimated_net_usd"] == 249400
+    # -0.48% of NAV: past the production defensive limit (0.4% under profile F).
+    assert watch["estimated_net_usd"] == 248800
     assert watch["budget"]["mode"] == "defensive"
     assert not read_watch(directory, T0 + 1, T0 + 60_001)
     assert not read_watch(directory, T0, T0 + DAY_MS)
-    args = dict(data_root=tmp_path, risk_policy=PaperRiskPolicy(), cfg=AutopilotConfig(min_tick_spacing_min=10))
-    market = {"closes": {"BTC": [100.0] * 75}, "mids": {"BTC": 88.0}, "funding": {}}
+    args = dict(data_root=tmp_path, risk_policy=PRODUCTION_RISK_POLICY, cfg=AutopilotConfig(min_tick_spacing_min=10))
+    market = {"closes": {"BTC": [100.0] * 75}, "mids": {"BTC": 76.0}, "funding": {}}
     result = run_autopilot_tick(**args, now_ms=T0 + 61_000, market_snapshot=market)
     state = result["state"]
     assert state["last_tick_ms"] == T0 + 61_000
     assert state["risk_telemetry"]["loss_budget"]["mode"] == "defensive"
     assert state["sleeve_allocations_usd"][XS[0]] == 0.0
-    assert state["net_equity_usd"] == pytest.approx(249400, abs=25)
+    assert state["net_equity_usd"] == pytest.approx(248800, abs=25)
     assert run_autopilot_tick(**args, now_ms=T0 + 62_000)["status"] == "duplicate_tick_skipped"
-    child.update(equity_usd=48800, positions={})
+    child.update(equity_usd=47600, positions={})
     write_json_atomic(tmp_path / f"hl_{XS[0]}/state.json", child)
     again = run_autopilot_tick(**args, now_ms=T0 + 3_600_000, market_snapshot=market)["state"]
-    assert again["net_equity_usd"] == pytest.approx(249400, abs=30)
+    assert again["net_equity_usd"] == pytest.approx(248800, abs=30)
 
 
 def test_trial_separates_ledgers_and_never_overwrites_main(tmp_path):
@@ -137,7 +141,7 @@ def test_trial_separates_ledgers_and_never_overwrites_main(tmp_path):
     assert not summary["complete"]
     from hl_quant.autopilot.trial import PROFILES
 
-    assert set(summary["profiles"]) == set(PROFILES) == {"A", "B", "C", "D", "E"}
+    assert set(summary["profiles"]) == set(PROFILES) == {"A", "B", "C", "D", "E", "F"}
     assert not (out / "state.json").exists()
     trial_dir = out / "forward_trial"
     assert read_json_safe(out / "netting_snapshot.json") == main
@@ -302,7 +306,8 @@ def test_favorable_price_move_can_breach_coin_limit_before_child_tick(tmp_path):
         tmp_path / f"hl_{XS[0]}/state.json",
         {
             "equity_usd": 50000,
-            "positions": {"SOL": {"qty": 48, "last_mark_px": 100, "signed_notional_usd": 4800}},
+            # 1.92% of NAV in SOL; +10% crosses the production 2% coin limit (profile F).
+            "positions": {"SOL": {"qty": 96, "last_mark_px": 100, "signed_notional_usd": 9600}},
         },
     )
     write_json_atomic(
@@ -321,7 +326,7 @@ def test_favorable_price_move_can_breach_coin_limit_before_child_tick(tmp_path):
     metrics = render_prometheus_metrics(
         {}, data_root=tmp_path, now_utc=datetime.fromtimestamp((T0 + 120000) / 1000, tz=timezone.utc),
     )
-    assert "hl_autopilot_daily_pnl_estimate_usd 240" in metrics
+    assert "hl_autopilot_daily_pnl_estimate_usd 480" in metrics
     assert "hl_autopilot_watch_has_mids 1" in metrics
     assert collect_artifact_freshness(tmp_path)["autopilot_watch"]["expected_sla_minutes"] == 5
 
@@ -543,12 +548,12 @@ def test_minute_watch_carries_missing_prices_only_for_the_same_book(tmp_path):
 
     directory = tmp_path / "hl_autopilot"
     path = tmp_path / f"hl_{XS[0]}/state.json"
-    child = {"last_tick_ms": T0, "equity_usd": 50000, "positions": {"BTC": {"qty": 20, "last_mark_px": 100}}}
+    child = {"last_tick_ms": T0, "equity_usd": 50000, "positions": {"BTC": {"qty": 40, "last_mark_px": 100}}}
     state = {
         "last_tick_ms": T0, "net_equity_usd": 250000, "gross_equity_usd": 250000,
         "last_sleeve_equities": {XS[0]: 50000},
         "sleeve_allocations_usd": {XS[0]: 25000, "crisis_cta": 5000, RESERVE: 220000},
-        "cta_state": {"positions_qty": {"xyz:CL": -10, "BTC": 1}, "last_closes": {"xyz:CL": 100, "BTC": 100}},
+        "cta_state": {"positions_qty": {"xyz:CL": -20, "BTC": 2}, "last_closes": {"xyz:CL": 100, "BTC": 100}},
         "risk_telemetry": {"loss_budget": {"mode": "normal"}},
     }
     write_json_atomic(directory / "state.json", state)
@@ -561,11 +566,12 @@ def test_minute_watch_carries_missing_prices_only_for_the_same_book(tmp_path):
 
     first = observe(1, {"BTC": 90, "xyz:CL": 115})
     assert first["quotes_received"] == first["quotes_required"] == 2
-    assert first["since_tick_usd"] == {XS[0]: -100, "crisis_cta": -160}
+    # -0.208% of NAV: past the production freeze limit (0.2% under profile F).
+    assert first["since_tick_usd"] == {XS[0]: -200, "crisis_cta": -320}
     assert first["budget"]["mode"] == "freeze"
-    assert first["next_loss_buffer_usd"] == 240
+    assert first["next_loss_buffer_usd"] == 480
     second = observe(2, {"ETH": 35})
-    assert second["estimated_net_usd"] == first["estimated_net_usd"] == 249740
+    assert second["estimated_net_usd"] == first["estimated_net_usd"] == 249480
     assert second["quotes_received"] == 0
     assert second["urgent"]
     assert "hl_autopilot_watch_quotes_received 0" in render_prometheus_metrics(
@@ -575,7 +581,7 @@ def test_minute_watch_carries_missing_prices_only_for_the_same_book(tmp_path):
     child["last_tick_ms"] += 1
     write_json_atomic(path, child)
     third = observe(3, {})
-    assert third["since_tick_usd"] == {XS[0]: 0, "crisis_cta": -160}
+    assert third["since_tick_usd"] == {XS[0]: 0, "crisis_cta": -320}
     state["last_tick_ms"] += 190000
     write_json_atomic(directory / "state.json", state)
     assert observe(4, {})["estimated_net_usd"] == 250000
@@ -678,7 +684,7 @@ def test_paired_block_bootstrap_requires_synchronous_days_and_positive_delta():
         key: dict(last_ms=31 * DAY_MS, daily_intervals=[[i * DAY_MS, (i+1) * DAY_MS] for i in range(30)],
                   coverage=True, daily_excess_usd=[i+delta for i in range(30)],
                   statistics={"evidence_sufficient": True})
-        for key, delta in {"A": 0, "B": 1, "C": -1, "D": 3, "E": 1}.items()
+        for key, delta in {"A": 0, "B": 1, "C": -1, "D": 3, "E": 1, "F": 2}.items()
     }
     stats = paired_comparison(profiles)
     assert stats["B-A"]["simultaneous_ci95_usd"] == [1, 1]
@@ -689,6 +695,9 @@ def test_paired_block_bootstrap_requires_synchronous_days_and_positive_delta():
     assert stats["D-B"]["evidence_sufficient"]
     assert stats["E-B"]["mean_daily_delta_usd"] == 0
     assert not stats["E-B"]["evidence_sufficient"]
+    # The doubled risk budget is judged against B, the control it replaced in production.
+    assert stats["F-B"]["simultaneous_ci95_usd"] == [1, 1]
+    assert stats["F-B"]["evidence_sufficient"]
     profiles["C"]["daily_intervals"][10][1] += 1
     assert not paired_comparison(profiles)["aligned"]
     for row in profiles.values():
@@ -727,3 +736,46 @@ def test_risk_budget_trim_does_not_restart_planned_rebalance_cooldown(tmp_path):
     assert state["sleeve_allocations_usd"][XS[0]] < 25000
     assert state["last_rebalance_ms"] == T0
     assert state["last_rebalance_ts_ms"] == T0
+
+
+def test_profile_f_doubles_every_binding_limit_of_b_together():
+    """The owner approved twice B's risk on 2026-12-16. Caps without the loss budget would self-cancel."""
+    b, f = PaperRiskPolicy(), DOUBLE_RISK
+    assert PRODUCTION_RISK_POLICY is DOUBLE_RISK
+    for field in ("xs_cap", "cta_cap", "coin_cap", "freeze_loss", "defensive_loss", "defensive_drawdown"):
+        assert getattr(f, field) == pytest.approx(2 * getattr(b, field)), field
+
+    cfg = AutopilotConfig(max_directional_weight=0.05, max_xs_cluster_weight=0.15, sleeve_dd_warn_pct=2.0, sleeve_dd_stop_pct=4.0)
+    # B can only tighten the allocator's own limits; F raises them to its caps.
+    tight, wide = b.configure(cfg), f.configure(cfg)
+    assert (tight.max_directional_weight, tight.max_xs_cluster_weight) == (0.05, 0.15)
+    assert (wide.max_directional_weight, wide.max_xs_cluster_weight) == (0.10, 0.30)
+    assert (tight.sleeve_dd_warn_pct, tight.sleeve_dd_stop_pct) == (2.0, 4.0)
+    assert (wide.sleeve_dd_warn_pct, wide.sleeve_dd_stop_pct) == (4.0, 8.0)
+    assert not wide.enable_portable_alpha_overlay
+
+    # A -0.24% day (2026-12-07 was -0.21%, 12-10 -0.32%): defensive under B, only a freeze under F.
+    def mode(policy: PaperRiskPolicy, net: float, peak: float = 250_000.0) -> str:
+        return loss_budget({"peak_net_usd": peak}, now_ms=T0, prev_net=250_000.0, marked_net=net, policy=policy)["mode"]
+
+    assert mode(b, 249_400) == "defensive"
+    assert mode(f, 249_400) == "freeze"
+    assert mode(f, 248_900) == "defensive"  # -0.44% intraday
+    assert mode(f, 249_900, peak=252_700) == "defensive"  # 1.1% under the peak
+    assert mode(f, 250_000, peak=252_200) == "normal"  # 0.87%: B would be defensive
+    assert mode(b, 250_000, peak=252_200) == "defensive"
+    budget = loss_budget({}, now_ms=T0, prev_net=250_000.0, marked_net=250_000.0, policy=f)
+    assert next_loss_buffer(budget, 250_000.0, f) == pytest.approx(500.0)
+    assert next_loss_buffer(budget, 250_000.0) == pytest.approx(250.0)
+
+
+def test_profile_f_admits_twice_the_coin_delta_of_b():
+    exposures = {XS[0]: {"BTC": 0.30}, XS[1]: {"ETH": 0.30}}
+    proposed = {XS[0]: 0.10, XS[1]: 0.10, "crisis_cta": 0.12, RESERVE: 0.68}
+    b = AllocationBudget(PaperRiskPolicy(), exposures, "normal", 1).limit(proposed, {})
+    f = AllocationBudget(DOUBLE_RISK, exposures, "normal", 1).limit(proposed, {})
+    assert coin_weights(b, exposures)["BTC"] == pytest.approx(0.0099)
+    assert coin_weights(f, exposures)["BTC"] == pytest.approx(0.0198)
+    assert f["crisis_cta"] == pytest.approx(0.099)
+    assert b["crisis_cta"] == pytest.approx(0.0495)
+    assert sum(f.values()) == pytest.approx(1.0)

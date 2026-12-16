@@ -376,7 +376,9 @@ def _constrain_weights(
     budget_breach = False
     if ctx.risk_policy and not book.nav_guard_triggered:
         marked_net = ctx.prev_net * gross_before_rebal / max(ctx.prev_gross, 1.0)
-        budget_state = loss_budget(ctx.previous_budget, now_ms=ctx.ts_ms, prev_net=ctx.prev_net, marked_net=marked_net)
+        budget_state = loss_budget(
+            ctx.previous_budget, now_ms=ctx.ts_ms, prev_net=ctx.prev_net, marked_net=marked_net, policy=ctx.risk_policy
+        )
         budget = AllocationBudget.from_book(
             ctx.risk_policy,
             ctx.data_root,

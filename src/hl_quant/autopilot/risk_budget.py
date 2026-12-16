@@ -43,11 +43,22 @@ class PaperRiskPolicy:
     xs_cap: float = 0.15
     cta_cap: float = 0.05
     coin_cap: float = 0.01
+    # Fund loss budget: intraday loss that freezes growth, intraday loss or drawdown from the
+    # peak that turns the fund defensive. They scale with the exposure the caps allow.
+    freeze_loss: float = FREEZE_LOSS
+    defensive_loss: float = DEFENSIVE_LOSS
+    defensive_drawdown: float = DEFENSIVE_DRAWDOWN
+    # Multiplies the per-sleeve drawdown brake (halve at warn, zero at stop).
+    sleeve_dd_scale: float = 1.0
+    # By default the policy can only tighten the allocator's own CTA and XS-cluster limits.
+    # A policy that raises the risk budget sets them to its caps instead.
+    override_config_caps: bool = False
 
     def configure(self, cfg: AutopilotConfig) -> AutopilotConfig:
+        override = self.override_config_caps
         return replace(
             cfg,
-            max_directional_weight=min(cfg.max_directional_weight, self.cta_cap),
+            max_directional_weight=self.cta_cap if override else min(cfg.max_directional_weight, self.cta_cap),
             min_crisis_cta_floor_weight=min(cfg.min_crisis_cta_floor_weight, self.cta_cap),
             min_stat_arb_weight=0.0,
             stat_arb_pre_gate_cap_weight=0.0,
@@ -55,14 +66,36 @@ class PaperRiskPolicy:
             stat_arb_post_gate_cap_weight=0.0,
             min_xs_funding_shock_weight=0.0,
             min_xs_funding_vr_weight=0.0,
-            max_xs_cluster_weight=min(cfg.max_xs_cluster_weight or self.xs_cap, self.xs_cap),
+            max_xs_cluster_weight=self.xs_cap if override else min(cfg.max_xs_cluster_weight or self.xs_cap, self.xs_cap),
+            sleeve_dd_warn_pct=cfg.sleeve_dd_warn_pct * self.sleeve_dd_scale,
+            sleeve_dd_stop_pct=cfg.sleeve_dd_stop_pct * self.sleeve_dd_scale,
             # An overlay would restore exposure outside the physical sleeve limits.
             enable_portable_alpha_overlay=False,
             portable_alpha_rebal_deadband_pct=0.0,
         )
 
 
-def opening_budget(directory: Path, now_ms: int, previous_net: float) -> dict[str, Any]:
+# Profile F: twice the risk budget of profile B, approved by the fund owner on 2026-12-16.
+# Every limit that binds the market-neutral book doubles together: per-coin delta, XS cluster,
+# Crisis-CTA, the fund loss budget and the sleeve drawdown brake. Doubling the caps alone would be
+# undone by the unchanged loss budget, which then turns the fund defensive about every third day.
+DOUBLE_RISK = PaperRiskPolicy(
+    xs_cap=0.30,
+    cta_cap=0.10,
+    coin_cap=0.02,
+    freeze_loss=2 * FREEZE_LOSS,
+    defensive_loss=2 * DEFENSIVE_LOSS,
+    defensive_drawdown=2 * DEFENSIVE_DRAWDOWN,
+    sleeve_dd_scale=2.0,
+    override_config_caps=True,
+)
+# The policy of the live paper fund. The minute risk watch must use the same limits.
+PRODUCTION_RISK_POLICY = DOUBLE_RISK
+
+
+def opening_budget(
+    directory: Path, now_ms: int, previous_net: float, policy: PaperRiskPolicy | None = None
+) -> dict[str, Any]:
     """Seed a mid-day upgrade from the last accepted close, not the deployment price."""
     ticks = directory / "ticks.parquet"
     if not ticks.is_file():
@@ -80,7 +113,7 @@ def opening_budget(directory: Path, now_ms: int, previous_net: float) -> dict[st
     base = as_float(before.net_equity_usd.iloc[-1] if not before.empty else today.net_equity_usd.iloc[0], previous_net)
     budget: dict[str, Any] = {}
     for tick_ms, net in today[["tick_ms", "net_equity_usd"]].itertuples(index=False, name=None):
-        budget = loss_budget(budget, now_ms=int(tick_ms), prev_net=base, marked_net=float(net))
+        budget = loss_budget(budget, now_ms=int(tick_ms), prev_net=base, marked_net=float(net), policy=policy)
     return budget
 
 
@@ -90,8 +123,10 @@ def loss_budget(
     now_ms: int,
     prev_net: float,
     marked_net: float,
+    policy: PaperRiskPolicy | None = None,
 ) -> dict[str, Any]:
     """Latch breaches through UTC midnight, including across retries and worker restarts."""
+    limits = policy or PaperRiskPolicy()
     day = now_ms // DAY_MS
     same_day = as_int(previous.get("day_utc"), -1) == day
     opening = as_float(previous.get("opening_net_usd"), prev_net) if same_day else prev_net
@@ -99,7 +134,11 @@ def loss_budget(
     peak = max(prev_net, marked_net, as_float(previous.get("peak_net_usd")))
     intraday = (opening - marked_net) / opening
     drawdown = (peak - marked_net) / max(peak, 1.0)
-    level = 2 if intraday >= DEFENSIVE_LOSS or drawdown >= DEFENSIVE_DRAWDOWN else int(intraday >= FREEZE_LOSS)
+    level = (
+        2
+        if intraday >= limits.defensive_loss or drawdown >= limits.defensive_drawdown
+        else int(intraday >= limits.freeze_loss)
+    )
     if same_day and previous.get("mode") in MODES:
         level = max(level, MODES.index(previous["mode"]))
     return {
@@ -112,14 +151,17 @@ def loss_budget(
     }
 
 
-def next_loss_buffer(budget: dict[str, Any], estimate: float) -> float | None:
+def next_loss_buffer(
+    budget: dict[str, Any], estimate: float, policy: PaperRiskPolicy | None = None
+) -> float | None:
     """Distance to the first applicable loss limit, including the peak drawdown guard."""
     if budget["mode"] == "defensive":
         return None
-    daily_limit = FREEZE_LOSS if budget["mode"] == "normal" else DEFENSIVE_LOSS
+    limits = policy or PaperRiskPolicy()
+    daily_limit = limits.freeze_loss if budget["mode"] == "normal" else limits.defensive_loss
     floor = max(
         budget["opening_net_usd"] * (1 - daily_limit),
-        budget["peak_net_usd"] * (1 - DEFENSIVE_DRAWDOWN),
+        budget["peak_net_usd"] * (1 - limits.defensive_drawdown),
     )
     return round(max(0.0, estimate - floor), 4)
 
@@ -378,13 +420,14 @@ def check_paper_book(root: Path, *, now_ms: int, mids: dict[str, float]) -> bool
         cta = {"weights": {key: leg / capital for key, leg in cta_legs.items()}}
     change = sum(changes.values())
     estimate = net * (1.0 + change / gross)
-    seed = watch.get("budget") or prior or opening_budget(out_dir, now_ms, net)
-    budget = loss_budget(seed, now_ms=now_ms, prev_net=net, marked_net=estimate)
+    policy = PRODUCTION_RISK_POLICY
+    seed = watch.get("budget") or prior or opening_budget(out_dir, now_ms, net, policy)
+    budget = loss_budget(seed, now_ms=now_ms, prev_net=net, marked_net=estimate, policy=policy)
     held = {k: v / max(1.0, gross + change) for k, v in marked_alloc.items()}
     guard = reserve_guard(root, now_ms)
     last_guard = (state.get("risk_telemetry") or {}).get("reserve_guard") or {}
     limits = AllocationBudget.from_book(
-        PaperRiskPolicy(), root, cta, budget["mode"], net / gross, xs_exposures, reserve_blocked=guard.blocked
+        policy, root, cta, budget["mode"], net / gross, xs_exposures, reserve_blocked=guard.blocked
     )
     urgent = (
         not prior
@@ -403,7 +446,7 @@ def check_paper_book(root: Path, *, now_ms: int, mids: dict[str, float]) -> bool
             "urgent": urgent,
             "has_mids": bool(mids),
             "estimated_net_usd": round(estimate, 4),
-            "next_loss_buffer_usd": next_loss_buffer(budget, estimate),
+            "next_loss_buffer_usd": next_loss_buffer(budget, estimate, policy),
             "since_tick_usd": {name: round(delta * net / gross, 4) for name, delta in changes.items()},
             "quotes_required": len(required),
             "quotes_received": sum(as_float(mids.get(symbol)) > 0 for symbol in required),
