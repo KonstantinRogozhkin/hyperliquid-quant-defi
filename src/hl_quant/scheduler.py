@@ -691,6 +691,14 @@ def build_job_specs() -> list[JobSpec]:
             str(data_dir / "paper/hl_cross_dex_v2"),
         ]
 
+    def _allocation_archive_cmd(root: Path, data_dir: Path, _tg: bool) -> list[str]:
+        return [
+            py,
+            str(root / "scripts/analytics/run_hl_allocation_archive.py"),
+            "--data-root",
+            str(data_dir / "paper"),
+        ]
+
     def _hyperevm_cmd(root: Path, data_dir: Path, _tg: bool) -> list[str]:
         return [
             py,
@@ -1631,6 +1639,20 @@ def build_job_specs() -> list[JobSpec]:
             is_enabled=_testnet_attr_enabled,
             has_required_credentials=_testnet_attr_enabled,
             plane="execution",
+        ),
+        # Research evidence for allocation experiments: state the paper ledgers overwrite each tick.
+        JobSpec(
+            name="allocation_archive",
+            description="Hourly allocation-experiment archive of weights, positions and market context (:46)",
+            cron_expr="46 * * * *",
+            minutes=(46,),
+            hours=None,
+            timeout_s=600,
+            readonly=True,
+            bootstrap_eligible=False,
+            build_command=_allocation_archive_cmd,
+            is_enabled=_default_enabled,
+            has_required_credentials=_default_enabled,
         ),
     ]
 
