@@ -627,6 +627,8 @@ export interface OverviewPayload {
   spot_perp_scan?: SpotPerpScanSnapshot | null;
   autopilot?: AutopilotState | null;
   autopilot_watch?: PaperRiskWatch | null;
+  /** Slim `tick_ms` / `net_equity_usd` series of recent Autopilot ticks (Home charts). */
+  autopilot_equity_curve?: AutopilotTickPoint[] | null;
   payback?: PaybackPayload | null;
 }
 
@@ -1053,7 +1055,15 @@ export interface PaperRiskWatch {
     daily_pnl_usd: number;
     drawdown_pct: number;
     opening_net_usd: number;
+    peak_net_usd?: number | null;
   };
+}
+
+/** One point of `/overview.autopilot_equity_curve` (recent Autopilot fund ticks). */
+export interface AutopilotTickPoint {
+  tick_ms: number;
+  net_equity_usd: number | null;
+  observed_at_utc?: string | null;
 }
 
 export interface AutopilotState {

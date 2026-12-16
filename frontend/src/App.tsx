@@ -1,6 +1,9 @@
-import { WaveSineIcon } from "@phosphor-icons/react/dist/csr/WaveSine";
+import { BriefcaseIcon } from "@phosphor-icons/react/dist/csr/Briefcase";
+import { ChartLineUpIcon } from "@phosphor-icons/react/dist/csr/ChartLineUp";
+import { ClockCounterClockwiseIcon } from "@phosphor-icons/react/dist/csr/ClockCounterClockwise";
+import { HouseIcon } from "@phosphor-icons/react/dist/csr/House";
+import { UserIcon } from "@phosphor-icons/react/dist/csr/User";
 import { WalletIcon } from "@phosphor-icons/react/dist/csr/Wallet";
-import { CaretDownIcon } from "@phosphor-icons/react/dist/csr/CaretDown";
 import "./overview.css";
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { LATEST_CHANGELOG_ID } from "./changelogMeta";
@@ -174,6 +177,22 @@ const NAV_GROUPS: NavGroupDef[] = [
     ],
   },
 ];
+
+type SimpleNavItem = { id: WorkspaceId; sub?: string; icon: React.ReactNode; en: string; ru: string };
+
+/** Simple mode (client portal) navigation: a short, plain-language list; everything else lives in PRO. */
+const SIMPLE_NAV: SimpleNavItem[] = [
+  { id: "home", icon: <HouseIcon size={18} />, en: "Home", ru: "Главная" },
+  { id: "portfolio", sub: "summary", icon: <BriefcaseIcon size={18} />, en: "My investments", ru: "Мои инвестиции" },
+  { id: "analytics", icon: <ChartLineUpIcon size={18} />, en: "Returns", ru: "Доходность" },
+  { id: "wallet", icon: <WalletIcon size={18} />, en: "Wallet", ru: "Кошелёк" },
+  { id: "portfolio", sub: "pnl", icon: <ClockCounterClockwiseIcon size={18} />, en: "Trade history", ru: "История операций" },
+];
+
+/** Every other desk section stays one click away under "More", with its usual name. */
+const SIMPLE_MORE_NAV: SimpleNavItem[] = NAV_GROUPS.flatMap((group) => group.items)
+  .filter((item) => !SIMPLE_NAV.some((main) => main.id === item.id))
+  .map((item) => ({ id: item.id, sub: item.defaultSub, icon: item.icon, en: item.en, ru: item.ru }));
 
 const ROUTE_TITLES: Record<WorkspaceId, { en: string; ru: string; groupEn?: string; groupRu?: string }> = {
   home: { en: "Overview", ru: "Главная" },
@@ -523,7 +542,7 @@ function Desk() {
   const shaAligned = (feSha === "dev" && beSha === "dev") || (feSha !== "dev" && beSha === feSha);
   const anyAlert = Boolean(data?.onchain_events?.any_alert);
   const proMode = uiMode === "pro";
-  const overview = !proMode && ["home", "portfolio", "strategies", "radar", "analytics"].includes(workspace);
+  const overview = !proMode && ["home", "portfolio", "strategies", "radar", "analytics", "wallet"].includes(workspace);
 
   const workerState = data?.worker_status
     ? workerLiveness(data.worker_status.heartbeat_utc ?? null, data.generated_at_utc)
@@ -570,39 +589,45 @@ function Desk() {
     };
   }, [overview, mobileNavOpen]);
 
-  const tools = (
-    <>
+  const modeToggle = (
+    <div className="segmented" role="group" aria-label={t("Interface detail mode", "Режим детализации")}>
       <button
         type="button"
-        className="btn btn-sm cmdk-trigger"
-        data-testid="cmdk-trigger"
-        aria-label={t("Quick search (Cmd+K)", "Быстрый поиск (Cmd+K)")}
-        title={t("Quick search (Cmd+K)", "Быстрый поиск (Cmd+K)")}
-        onClick={() => { setMobileNavOpen(false); setPaletteOpen(true); }}
+        className={`btn btn-sm ${uiMode === "simple" ? "tab-active" : ""}`}
+        aria-pressed={uiMode === "simple"}
+        onClick={() => setUiMode("simple")}
       >
-        <span aria-hidden="true">🔍</span>
-        <kbd className="cmdk-kbd">⌘K</kbd>
+        {t("Simple", "Простой")}
       </button>
-
-      {/* Simple vs PRO toggle */}
-      <div className="segmented" role="group" aria-label={t("Interface detail mode", "Режим детализации")}>
-        <button
-          type="button"
-          className={`btn btn-sm ${uiMode === "simple" ? "tab-active" : ""}`}
-          aria-pressed={uiMode === "simple"}
-          onClick={() => setUiMode("simple")}
-        >
-          {t("Simple", "Простой")}
-        </button>
-        <button
-          type="button"
-          className={`btn btn-sm ${uiMode === "pro" ? "tab-active" : ""}`}
-          aria-pressed={uiMode === "pro"}
-          onClick={() => { setMobileNavOpen(false); setUiMode("pro"); }}
-        >
-          PRO
-        </button>
+      <button
+        type="button"
+        className={`btn btn-sm ${uiMode === "pro" ? "tab-active" : ""}`}
+        aria-pressed={uiMode === "pro"}
+        onClick={() => { setMobileNavOpen(false); setUiMode("pro"); }}
+      >
+        PRO
+      </button>
       </div>
+  );
+
+  const cmdkButton = (
+    <button
+      type="button"
+      className="btn btn-sm cmdk-trigger"
+      data-testid="cmdk-trigger"
+      aria-label={t("Quick search (Cmd+K)", "Быстрый поиск (Cmd+K)")}
+      title={t("Quick search (Cmd+K)", "Быстрый поиск (Cmd+K)")}
+      onClick={() => { setMobileNavOpen(false); setPaletteOpen(true); }}
+    >
+      <span aria-hidden="true">🔍</span>
+      <kbd className="cmdk-kbd">⌘K</kbd>
+    </button>
+  );
+  const tools = (
+    <>
+      {cmdkButton}
+
+      {modeToggle}
 
       <LangToggle />
 
@@ -647,7 +672,10 @@ function Desk() {
             onClick={() => navigate("home")}
             title="Hyperliquid Quant DeFi · Live Desk"
           >
-            <h1 className="sidebar-brand-title">Hyperliquid Quant DeFi · Live Desk</h1>
+            <h1 className="sidebar-brand-title">
+              Hyperliquid Quant DeFi<span className="sidebar-brand-suffix"> · Live Desk</span>
+            </h1>
+            {overview && <span className="sidebar-brand-sub">{t("Client portal", "Личный кабинет")}</span>}
             <span className="sidebar-brand-mini mono" aria-hidden="true">
               HL
             </span>
@@ -662,7 +690,9 @@ function Desk() {
             >
               {workerState === "stale"
                 ? t("● Worker Stale", "● Воркер устарел")
-                : t("● System Online", "● Система в норме")}
+                : overview
+                  ? t("● System running smoothly", "● Система работает стабильно")
+                  : t("● System Online", "● Система в норме")}
             </button>
             <button
               type="button"
@@ -686,9 +716,35 @@ function Desk() {
           </div>
         </div>
 
-        {overview && <div className="controls overview-settings">{tools}</div>}
         <nav className="sidebar-nav" aria-label={t("Dashboard sections", "Разделы дашборда")}>
-          {NAV_GROUPS.map((group) => (
+          {overview ? (
+            <>
+              {[SIMPLE_NAV, SIMPLE_MORE_NAV].map((items, groupIdx) => (
+                <div key={groupIdx} className={`sidebar-group ${groupIdx ? "sidebar-group-quiet" : ""}`}>
+                  {groupIdx > 0 && <div className="sidebar-group-title">{t("More", "Ещё")}</div>}
+                  {items.map((item) => {
+                    const isActive =
+                      workspace === item.id &&
+                      (item.id !== "portfolio" || (item.sub === "pnl") === (fundSub === "pnl"));
+                    return (
+                      <button
+                        key={`${item.id}-${item.sub ?? ""}`}
+                        type="button"
+                        aria-current={isActive ? "page" : undefined}
+                        className={`sidebar-item ${isActive ? "sidebar-item-active" : ""}`}
+                        onClick={() => navigate(item.id, item.sub)}
+                      >
+                        <span className="sidebar-item-label">
+                          <span className="sidebar-item-icon" aria-hidden="true">{item.icon}</span>
+                          <span className="sidebar-item-text">{lang === "ru" ? item.ru : item.en}</span>
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              ))}
+            </>
+          ) : NAV_GROUPS.map((group) => (
             <div
               key={group.key}
               className={`sidebar-group ${group.quiet ? "sidebar-group-quiet" : ""}`}
@@ -743,32 +799,29 @@ function Desk() {
             </div>
           ))}
         </nav>
+        {overview && (
+          <button type="button" className="sidebar-client" onClick={() => navigate("wallet")}>
+            <span className="sidebar-client-avatar" aria-hidden="true"><UserIcon size={18} /></span>
+            <span className="sidebar-client-text">
+              <small>{t("Client", "Клиент")}</small>
+              <b>
+                {walletSession?.authenticated && walletSession.address
+                  ? shortWallet(walletSession.address)
+                  : t("Wallet not connected", "Кошелёк не подключён")}
+              </b>
+            </span>
+          </button>
+        )}
       </aside>
 
       {/* Main Content Area */}
       <div className="desk-main" inert={overview && mobileNavOpen}>
         <header className="topbar desk-topbar">
-          {overview && (
-            <div className="overview-links">
-              <strong><WaveSineIcon size={36} weight="bold" />Live Desk</strong>
-              <span>Hyperliquid</span>
-              {([
-                ["home", t("Overview", "Обзор")],
-                ["portfolio", t("Fund", "Фонд")],
-                ["strategies", t("Strategies", "Стратегии")],
-                ["radar", t("Markets", "Рынок")],
-                ["analytics", t("Analytics", "Аналитика")],
-              ] as const).map(([id, label]) => (
-                <button key={id} aria-current={workspace === id ? "page" : undefined}
-                  onClick={() => navigate(id)}>{label}</button>
-              ))}
-              <button ref={moreButton} aria-controls="desk-menu" aria-expanded={mobileNavOpen}
-                onClick={() => setMobileNavOpen(true)}>{t("More", "Ещё")} <CaretDownIcon /></button>
-            </div>
-          )}
           <div className="topbar-left">
             <button
+              ref={moreButton}
               type="button"
+              aria-controls="desk-menu"
               className="btn btn-sm mobile-menu-btn"
               aria-label={t("Open navigation menu", "Открыть меню навигации")}
               aria-expanded={mobileNavOpen}
@@ -779,8 +832,14 @@ function Desk() {
             <div className="topbar-title-group">
               <div className="topbar-breadcrumb">
                 <strong>{lang === "ru" ? currentMeta.ru : currentMeta.en}</strong>
+                {overview && (
+                  <span className="topbar-crumbs">
+                    <span aria-hidden="true">•</span> {t("Client portal", "Личный кабинет")}
+                    {data && <><span aria-hidden="true">•</span> {formatCompactUpdatedUtc(data.generated_at_utc)}</>}
+                  </span>
+                )}
               </div>
-              <div className="brand-sub">
+              <div className="brand-sub" hidden={overview && Boolean(data)}>
                 {data
                   ? `${t("Updated:", "Обновлено:")} ${formatCompactUpdatedUtc(data.generated_at_utc)}`
                   : t("Connecting…", "Подключение…")}
@@ -789,7 +848,7 @@ function Desk() {
           </div>
 
           <div className="controls topbar-controls-clean">
-            {!overview && tools}
+            {overview ? <>{cmdkButton}{modeToggle}<LangToggle /></> : tools}
             {(!shaAligned || proMode) && (
               <Tip
                 text={`${g("pillSha").tip} (FE ${feSha} / BE ${beSha})`}
@@ -799,16 +858,17 @@ function Desk() {
               </Tip>
             )}
 
-            <button
-              type="button"
-              className={`btn btn-sm ${workspace === "wallet" ? "tab-active" : ""}`}
-              onClick={() => navigate("wallet")}
-            >
-              {overview && <WalletIcon size={20} />}
-              {walletSession?.authenticated && walletSession.address
-                ? (overview ? shortWallet(walletSession.address) : `🦊 ${shortWallet(walletSession.address)}`)
-                : overview ? t("My wallet", "Мой кошелёк") : t("🦊 Wallet", "🦊 Кошелёк")}
-            </button>
+            {!overview && (
+              <button
+                type="button"
+                className={`btn btn-sm ${workspace === "wallet" ? "tab-active" : ""}`}
+                onClick={() => navigate("wallet")}
+              >
+                {walletSession?.authenticated && walletSession.address
+                  ? `🦊 ${shortWallet(walletSession.address)}`
+                  : t("🦊 Wallet", "🦊 Кошелёк")}
+              </button>
+            )}
 
             <button
               type="button"

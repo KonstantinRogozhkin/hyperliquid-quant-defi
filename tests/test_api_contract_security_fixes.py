@@ -20,12 +20,14 @@ from __future__ import annotations
 import json
 import math
 from pathlib import Path
+import time
 from typing import Any
 
 from fastapi.testclient import TestClient
 import pytest
 
 from hl_quant.api import app as api_app_mod
+from hl_quant.api import context as api_context_mod
 from hl_quant.api.app import (
     ARTIFACT_FILES,
     ARTIFACT_SLA_MINUTES,
@@ -182,6 +184,21 @@ def test_limit_validation_and_pre_cache_canonicalization_prevent_cache_eviction(
 
     monkeypatch.setattr(api_app_mod, "build_trades_payload", _fake_trades)
     monkeypatch.setattr(api_app_mod, "build_gates_diagnostics_payload", _fake_gates)
+
+    # Route caches also roll on wall-clock buckets (120 s / 300 s). Start the clock 1 s into a fresh
+    # 600 s window (a common multiple) so 150 requests on a slow CI runner never straddle a boundary
+    # and trigger a legitimate second build; time still advances at the real rate.
+    real_time, started = time.time, time.time()
+    epoch = (started // 600 + 1) * 600 + 1
+
+    class _AlignedClock:
+        def __getattr__(self, name: str) -> Any:
+            return getattr(time, name)
+
+        def time(self) -> float:
+            return epoch + (real_time() - started)
+
+    monkeypatch.setattr(api_context_mod, "time", _AlignedClock())
 
     app = create_app(data_root=tmp_path, warmup=False)
     client = TestClient(app)

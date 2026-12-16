@@ -225,7 +225,7 @@ describe("Stage 2 UX: Command Palette, Home Sparkline & Engines, Interactive Por
     render(<App />);
     await screen.findByTestId("home-workspace");
 
-    const more = screen.getByRole("button", { name: "More" });
+    const more = screen.getByRole("button", { name: "Open navigation menu" });
     await user.click(more);
     expect(more).toHaveAttribute("aria-expanded", "true");
     expect(screen.getByRole("button", { name: "Close menu" })).toHaveFocus();
@@ -235,7 +235,8 @@ describe("Stage 2 UX: Command Palette, Home Sparkline & Engines, Interactive Por
     expect(screen.queryByTestId("home-wallet-card")).toBeNull();
 
     // Daily equity history and allocated strategies use readable labels.
-    expect(screen.getByRole("img", { name: "Autopilot fund equity trend" })).toBeInTheDocument();
+    expect(screen.getByTestId("simple-home")).toBeInTheDocument();
+    expect(screen.getByRole("img", { name: "Autopilot fund equity, UTC" })).toBeInTheDocument();
     const enginesSec = screen.getByTestId("home-active-engines");
     expect(within(enginesSec).getByText("Spot + Perp Cash-and-Carry")).toBeInTheDocument();
     expect(within(enginesSec).getByText("HLP Community Vault Reserve")).toBeInTheDocument();

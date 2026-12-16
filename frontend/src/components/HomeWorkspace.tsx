@@ -1,4 +1,3 @@
-import { FundHistory } from "./FundHistory";
 import { FundPace } from "./FundPace";
 import { FundRiskWatch } from "./FundRiskWatch";
 import { useMemo } from "react";
@@ -12,7 +11,10 @@ import type {
   PaybackOpenPositionRow,
   WorkspaceId,
 } from "../types";
+import { FundEquityChart } from "./HomeVisuals";
+import { HomeWalletCard } from "./HomeWalletCard";
 import { LivePnlBoard } from "./LivePnlBoard";
+import { SimpleHome } from "./SimpleHome";
 
 const EXPERIMENTAL_HOME_STRATEGIES = new Set([
   "metamodel_paper",
@@ -22,12 +24,7 @@ const EXPERIMENTAL_HOME_STRATEGIES = new Set([
   "listing_short_paper",
   "promoted_alpha_pool_paper",
 ]);
-const SLEEVE_COLORS = ["#38bdf8", "#10b981", "#a855f7", "#f59e0b", "#ec4899", "#22d3ee", "#94a3b8"];
-
-function shortWallet(addr: string | null | undefined): string {
-  if (!addr) return "";
-  return addr.length >= 12 ? `${addr.slice(0, 6)}...${addr.slice(-4)}` : addr;
-}
+const SLEEVE_COLORS = ["#8b5cf6", "#14b8a6", "#ec4899", "#2dd4bf", "#3b82f6", "#f97316", "#94a3b8"];
 
 function humanSleeveName(rawName: string, lang: "en" | "ru"): string {
   const guide = getStrategyGuide(rawName);
@@ -59,43 +56,6 @@ function isExpDealHome(d: PaybackOpenPositionRow, data: OverviewPayload | null):
   }
   if (typeof d.is_experimental === "boolean") return d.is_experimental;
   return EXPERIMENTAL_HOME_STRATEGIES.has(d.strategy_id);
-}
-
-function FundEquitySparkline({ values }: { values: number[] }) {
-  const { t } = useLang();
-  if (values.length < 2) return null;
-  const w = 360;
-  const h = 56;
-  const padX = 2;
-  const padY = 5;
-  const min = Math.min(...values);
-  const max = Math.max(...values);
-  const span = Math.max(max - min, 1e-6);
-  const up = values[values.length - 1] >= values[0] - 1e-9;
-  const stroke = up ? "#10b981" : "#ef4444";
-  const coords = values.map((v, i) => {
-    const x = padX + ((w - padX * 2) * i) / (values.length - 1);
-    const y = h - padY - ((h - padY * 2) * (v - min)) / span;
-    return [x, y] as const;
-  });
-  const line = coords.map(([x, y], i) => `${i === 0 ? "M" : "L"}${x.toFixed(1)},${y.toFixed(1)}`).join(" ");
-  const area = `${line} L${coords[coords.length - 1][0].toFixed(1)},${(h - 1).toFixed(1)} L${coords[0][0].toFixed(1)},${(h - 1).toFixed(1)} Z`;
-  const lastPt = coords[coords.length - 1];
-
-  return (
-    <div className="home-spark-wrap">
-      <svg
-        viewBox={`0 0 ${w} ${h}`}
-        className="home-spark-svg"
-        role="img"
-        aria-label={t("Autopilot fund equity trend", "Динамика капитала Автопилот-фонда")}
-      >
-        <path d={area} fill={stroke} fillOpacity={0.13} />
-        <path d={line} fill="none" stroke={stroke} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-        <circle cx={lastPt[0]} cy={lastPt[1]} r="3" fill={stroke} />
-      </svg>
-    </div>
-  );
 }
 
 export function HomeWorkspace({
@@ -131,17 +91,6 @@ export function HomeWorkspace({
   const demoDelta = demoEquity !== null && demoStart !== null ? demoEquity - demoStart : null;
   const demoDeltaPct =
     demoDelta !== null && demoStart !== null && demoStart > 0 ? (demoDelta / demoStart) * 100 : null;
-  const feesRecoveredPct = Math.min(100, Math.max(0, num(primaryPayback?.fees_recovered_pct) ?? 0));
-
-  const sparkValues = useMemo(() => {
-    const hist = (primaryPayback?.history ?? [])
-      .map((pt) => pt.equity_usd)
-      .filter((v): v is number => typeof v === "number" && Number.isFinite(v));
-    if (hist.length >= 2) return hist.slice(-40);
-    const apCurve = analytics?.curves?.autopilot?.net_shares ?? [];
-    const clean = apCurve.filter((v): v is number => typeof v === "number" && Number.isFinite(v) && v > 0);
-    return clean.length >= 2 ? clean.slice(-40) : [];
-  }, [primaryPayback, analytics]);
 
   const allocatedSleeves = useMemo(() => {
     const sleeves = data?.autopilot?.sleeves ?? [];
@@ -211,15 +160,21 @@ export function HomeWorkspace({
   const cbTripped = Boolean(data?.circuit_breaker?.tripped);
   const activeAlertsCount = (data?.onchain_events?.active_alert_keys ?? []).length;
 
-  const history = !proMode && (
-    <FundHistory history={data?.payback?.strategies?.find((s) => s.strategy_id === "autopilot")?.history ?? []}
-      onAnalyze={() => onNavigate("portfolio", "pnl")} />
-  );
-
   return (
     <div className="stack" data-testid="home-workspace">
-      {/* Compact 1-line Market & Risk Pulse */}
-      {(proMode || cbTripped) && <section className="home-pulse-bar">
+      {/* Simple mode: client-portal overview */}
+      {!proMode && (
+        <SimpleHome
+          data={data}
+          primaryPayback={primaryPayback}
+          openDealsCount={openDealsCount}
+          walletSession={walletSession}
+          onNavigate={onNavigate}
+        />
+      )}
+
+      {/* PRO: compact 1-line Market & Risk Pulse */}
+      {proMode && <section className={`home-pulse-bar${anyAlert || cbTripped ? " is-alert" : ""}`}>
         <div className="home-pulse-items">
           <span className={`home-pulse-dot ${anyAlert ? "is-warn" : "is-ok"}`} aria-hidden="true" />
           <span className={anyAlert ? "warn" : "pos"} style={{ fontWeight: 600 }}>
@@ -227,49 +182,49 @@ export function HomeWorkspace({
               ? t(`On-Chain Alerts (${activeAlertsCount || 1})`, `Активны on-chain алерты (${activeAlertsCount || 1})`)
               : t("Market Regime: Calm", "Рынок: Спокойный режим")}
           </span>
-          <span className="muted">·</span>
-          <span className="muted">
+          <span className="home-pulse-sep" aria-hidden="true" />
+          <span>
             {t("Circuit Breaker:", "Стоп-кран:")}{" "}
             <strong className={cbTripped ? "warn" : "pos"}>
               {cbTripped ? t("Protective Pause", "Защитная пауза") : t("Clear", "Чисто")}
             </strong>
           </span>
-          <span className="muted">·</span>
-          <span className="muted">
+          <span className="home-pulse-sep" aria-hidden="true" />
+          <span>
             HLP Vault:{" "}
-            <strong className="mono" style={{ color: "var(--text)" }}>
+            <strong className={signCls(data?.frontier_history?.hlp_apr_pct, 1)}>
               {fmtPct(data?.frontier_history?.hlp_apr_pct, 1)}
             </strong>
           </span>
           {proMode && data?.frontier_history?.ny_session && (
             <>
-              <span className="muted">·</span>
-              <span className="muted mono">NY: {data.frontier_history.ny_session}</span>
+              <span className="home-pulse-sep" aria-hidden="true" />
+              <span>NY: {data.frontier_history.ny_session}</span>
             </>
           )}
         </div>
-        <button type="button" className="btn btn-sm" onClick={() => onNavigate("radar", "signals")}>
+        <button type="button" className="home-pulse-link" onClick={() => onNavigate("radar", "signals")}>
           {t("Market Signals & Whales →", "Сигналы рынка и киты →")}
         </button>
       </section>}
 
-      {data?.autopilot ? (
+      {proMode && data?.autopilot && (
         <FundRiskWatch
-          history={history}
           fund={data.autopilot}
           watch={data.autopilot_watch}
+          ticks={data.autopilot_equity_curve}
           sleeveName={(name) => humanSleeveName(name, lang)}
         />
-      ) : history}
+      )}
 
       {/* Two Clear Money Pillars: Demo Autopilot Fund vs Personal Wallet */}
       {proMode && <div className="home-pillars">
         {/* Pillar 1: Autopilot Fund ($250k Demo) */}
         <section className="card home-pillar-card" data-testid="home-fund-card">
           <div className="home-pillar-head">
-            <span className="badge badge-cyan">
-              {t("🧪 Autopilot Fund · Demo $250k", "🧪 Автопилот-фонд · Демо $250k")}
-            </span>
+            <h2 className="home-pillar-title">
+              {t("Autopilot Fund — Demo $250k", "Автопилот-фонд — Демо $250k")}
+            </h2>
             {primaryPayback && (
               <span className={`badge ${primaryPayback.status_code === "in_profit" ? "badge-ok" : "badge-cyan"}`}>
                 {primaryPayback.status_code === "in_profit"
@@ -279,32 +234,34 @@ export function HomeWorkspace({
             )}
           </div>
 
-          <div className="home-pillar-metrics">
-            <div>
-              <div className="kpi-label">
-                {t("Fund Equity", "Капитал фонда")}
-                {data?.autopilot?.observed_at_utc && ` · ${data.autopilot.observed_at_utc}`}
-              </div>
-              <div className="kpi-value" style={{ fontSize: 28 }}>
-                {fmtUsd(demoEquity)}
-              </div>
-              <div className={`kpi-sub ${signCls(demoDelta)}`}>
-                {demoStart !== null && demoDelta !== null
-                  ? `${demoDelta >= 0 ? "+" : ""}${fmtUsd(demoDelta)} (${fmtPct(demoDeltaPct, 2)}) · ${t("Start", "Старт")} ${fmtUsd(demoStart, 0)}`
-                  : t("Awaiting live snapshot", "Ожидание данных сервера")}
-              </div>
+          <div>
+            <div className="kpi-label">
+              {t("Fund Equity", "Капитал фонда")}
+              {data?.autopilot?.observed_at_utc && ` · ${data.autopilot.observed_at_utc}`}
             </div>
-            <div style={{ textAlign: "right" }}>
-              <FundPace row={primaryPayback} />
-              <div className="kpi-sub">{openDealsCount} {t("active deals", "акт. сделок")}</div>
+            <div className="home-fund-equity">{fmtUsd(demoEquity)}</div>
+            <div className={`home-fund-delta ${signCls(demoDelta)}`}>
+              {demoStart !== null && demoDelta !== null ? (
+                <>
+                  {fmtSignedUsd(demoDelta)} ({fmtPct(demoDeltaPct, 2)})
+                  <span className="muted"> · {t("Start", "Старт")} {fmtUsd(demoStart, 0)}</span>
+                </>
+              ) : t("Awaiting live snapshot", "Ожидание данных сервера")}
             </div>
           </div>
 
-          {sparkValues.length >= 2 && <FundEquitySparkline values={sparkValues} />}
+          <FundPace
+            row={primaryPayback}
+            layout="grid"
+            extra={<b>{openDealsCount} {t("active deals", "акт. сделок")}</b>}
+          />
 
-          <div className="progress-track" aria-hidden="true" style={{ marginTop: 4 }}>
-            <div className="progress-fill" style={{ width: `${feesRecoveredPct}%` }} />
-          </div>
+          <FundEquityChart
+            ticks={data?.autopilot_equity_curve}
+            history={primaryPayback?.history}
+            paceUsd={primaryPayback?.observed_net_pnl_per_day_usd}
+            equityUsd={demoEquity}
+          />
 
           {allocatedSleeves.length > 0 && (
             <div className="home-alloc">
@@ -339,7 +296,7 @@ export function HomeWorkspace({
           <div className="home-pillar-footer">
             <span className="section-sub">
               {t(
-                "Real market quotes & fees, virtual capital · Sandbox & Testnet kept strictly separate",
+                "Real quotes & fees, virtual capital · Sandbox & Testnet kept strictly separate",
                 "Реальные котировки и комиссии, виртуальный капитал · Песочница и Testnet строго отделены",
               )}
             </span>
@@ -349,7 +306,7 @@ export function HomeWorkspace({
               </button>
               <button
                 type="button"
-                className="btn btn-sm tab-active"
+                className="btn btn-sm home-cta"
                 onClick={() => onNavigate("portfolio", "summary")}
               >
                 {t("Open Fund →", "Открыть фонд →")}
@@ -359,57 +316,7 @@ export function HomeWorkspace({
         </section>
 
         {/* Pillar 2: Personal Wallet (Hyperliquid Real · MetaMask SIWE) */}
-        <section className="card home-pillar-card" data-testid="home-wallet-card">
-          <div className="home-pillar-head">
-            <span className="badge badge-ok">
-              {t("🦊 Personal Wallet · Hyperliquid", "🦊 Мой кошелёк · Hyperliquid")}
-            </span>
-            <span className="section-sub">{t("Read-only · Zero gas", "Только чтение · 0 газа")}</span>
-          </div>
-
-          {walletSession?.authenticated && walletSession.address ? (
-            <div className="home-wallet-body">
-              <div className="kpi-label">{t("Connected SIWE Session", "Активная сессия SIWE")}</div>
-              <div className="kpi-value mono" style={{ fontSize: 22 }}>
-                {shortWallet(walletSession.address)}
-              </div>
-              <p className="section-sub" style={{ margin: "8px 0 0", lineHeight: 1.5 }}>
-                {t(
-                  "Your personal Hyperliquid Mainnet / Testnet positions, open orders, spot balances, and liquidation buffers are ready in your private wallet view.",
-                  "Ваши личные позиции на Hyperliquid Mainnet / Testnet, открытые ордера, спот-балансы и запас до ликвидации доступны в разделе «Мой кошелёк».",
-                )}
-              </p>
-            </div>
-          ) : (
-            <div className="home-wallet-body">
-              <div style={{ fontSize: 16, fontWeight: 700, marginBottom: 6 }}>
-                {t("Monitor your personal Hyperliquid account", "Отслеживайте свой личный счёт Hyperliquid")}
-              </div>
-              <p className="section-sub" style={{ margin: 0, lineHeight: 1.55 }}>
-                {t(
-                  "Sign a free EIP-191 SIWE message with MetaMask to inspect your live positions, margin health, open orders, and vaults. Read-only: never requests private keys or trading signatures.",
-                  "Подпишите бесплатное сообщение SIWE в MetaMask, чтобы видеть свои живые позиции, запас маржи, ордера и волты. Только чтение: сайт никогда не просит приватный ключ и не может торговать.",
-                )}
-              </p>
-              <div className="home-trust-pills">
-                <span className="home-trust-pill">✓ EIP-191 SIWE</span>
-                <span className="home-trust-pill">✓ {t("Zero Gas", "0 газа")}</span>
-                <span className="home-trust-pill">✓ {t("No Order Signing", "Без торговых подписей")}</span>
-              </div>
-            </div>
-          )}
-
-          <div className="home-pillar-footer">
-            <span className="section-sub">
-              {t("Completely separate from the $250k demo fund", "Не смешивается с демо-фондом $250k")}
-            </span>
-            <button type="button" className="btn btn-sm tab-active" onClick={() => onNavigate("wallet")}>
-              {walletSession?.authenticated
-                ? t("Open My Wallet →", "Открыть мой кошелёк →")
-                : t("🦊 Connect MetaMask →", "🦊 Подключить кошелёк →")}
-            </button>
-          </div>
-        </section>
+        <HomeWalletCard session={walletSession} onNavigate={onNavigate} />
       </div>}
 
       {/* Live PnL & Autopilot Status Board (24h / 7d / Deploy / ITD) */}

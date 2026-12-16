@@ -504,7 +504,7 @@ function getNav() {
 }
 
 async function openFund(user: ReturnType<typeof userEvent.setup>) {
-  await user.click(within(getNav()).getByRole("button", { name: /Autopilot Fund|Автопилот-фонд/i }));
+  await user.click(within(getNav()).getByRole("button", { name: /Autopilot Fund|Автопилот-фонд|My investments|Мои инвестиции/i }));
 }
 
 async function openLab(user: ReturnType<typeof userEvent.setup>) {
@@ -513,7 +513,7 @@ async function openLab(user: ReturnType<typeof userEvent.setup>) {
 }
 
 async function openAnalytics(user: ReturnType<typeof userEvent.setup>) {
-  await user.click(within(getNav()).getByRole("button", { name: /Performance & Risk|Доходность и риски/i }));
+  await user.click(within(getNav()).getByRole("button", { name: /Performance & Risk|Доходность и риски|^Returns$|^Доходность$/i }));
 }
 
 async function openExecution(user: ReturnType<typeof userEvent.setup>) {
@@ -596,8 +596,8 @@ describe("App", () => {
 
     render(<App />);
 
-    expect(await screen.findByText("Hyperliquid Quant DeFi · Live Desk")).toBeInTheDocument();
-    expect(screen.getByText("⚡ On-Chain Alerts Active")).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: /Hyperliquid Quant DeFi/ })).toBeInTheDocument();
+    expect(await screen.findByTestId("simple-home")).toHaveTextContent("Market: on-chain alerts");
     expect(screen.getByRole("button", { name: "Simple" })).toHaveAttribute("aria-pressed", "true");
     expect(screen.queryByText("FE 3b4d8f21 · BE 3b4d8f21")).not.toBeInTheDocument();
 
@@ -692,7 +692,7 @@ describe("App", () => {
     const user = userEvent.setup();
 
     render(<App />);
-    await screen.findByText("Hyperliquid Quant DeFi · Live Desk");
+    await screen.findByRole("heading", { name: /Hyperliquid Quant DeFi/ });
 
     await openRadarYield(user);
 
@@ -783,7 +783,7 @@ describe("App", () => {
     const user = userEvent.setup();
 
     render(<App />);
-    await screen.findByText("Hyperliquid Quant DeFi · Live Desk");
+    await screen.findByRole("heading", { name: /Hyperliquid Quant DeFi/ });
 
     await openExecution(user);
 
@@ -907,7 +907,7 @@ describe("App", () => {
     const user = userEvent.setup();
 
     render(<App />);
-    await screen.findByText("Hyperliquid Quant DeFi · Live Desk");
+    await screen.findByRole("heading", { name: /Hyperliquid Quant DeFi/ });
 
     // 5-DEX sub-view: shows depth_be_10k_h=11.6h, l2_slip_10k_bps=88 bps, and clean "—" (never "—h") for null breakeven
     await openRadarSpreads(user);
@@ -955,7 +955,7 @@ describe("App", () => {
     mockFetch(makeOverview({ settlement_stats: [...lowRows, starRow] }));
     const user = userEvent.setup();
     render(<App />);
-    await screen.findByText("Hyperliquid Quant DeFi · Live Desk");
+    await screen.findByRole("heading", { name: /Hyperliquid Quant DeFi/ });
     await openLab(user);
 
     const settleSection = screen.getByText(":00 Funding Settlement OOS Study").closest("section")!;
@@ -993,7 +993,7 @@ describe("App", () => {
     await waitFor(() => {
       expect(screen.queryByText(/Backend unreachable:/i)).not.toBeInTheDocument();
     });
-    expect(screen.getByText("● Calm Regime")).toBeInTheDocument();
+    expect(await screen.findByTestId("simple-home")).toHaveTextContent("Market: Stable");
   });
 
   it("sends If-None-Match on subsequent polls and reuses cached overview/analytics on HTTP 304", async () => {
@@ -1047,7 +1047,7 @@ describe("App", () => {
 
     const user = userEvent.setup();
     render(<App />);
-    await screen.findByText("Hyperliquid Quant DeFi · Live Desk");
+    await screen.findByRole("heading", { name: /Hyperliquid Quant DeFi/ });
     expect(seenIfNoneMatch.ov_1).toBeNull();
     expect(seenIfNoneMatch.an_1).toBeNull();
 
@@ -1059,7 +1059,7 @@ describe("App", () => {
     expect(seenIfNoneMatch.ov_2).toBe('W/"ov-tag-1"');
     expect(seenIfNoneMatch.an_2).toBe('W/"an-tag-1"');
     expect(screen.queryByText(/returned HTTP 304/i)).not.toBeInTheDocument();
-    expect(screen.getByText("Hyperliquid Quant DeFi · Live Desk")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: /Hyperliquid Quant DeFi/ })).toBeInTheDocument();
   });
 
   it("renders analyticsError banner on Analytics & Risk tab when /api/v1/analytics returns HTTP 500", async () => {
@@ -1082,7 +1082,7 @@ describe("App", () => {
 
     const user = userEvent.setup();
     render(<App />);
-    await screen.findByText("Hyperliquid Quant DeFi · Live Desk");
+    await screen.findByRole("heading", { name: /Hyperliquid Quant DeFi/ });
 
     await openAnalytics(user);
     expect(await screen.findByText(/Backend \/api\/v1\/analytics returned HTTP 500/i)).toBeInTheDocument();
@@ -1274,7 +1274,7 @@ describe("App", () => {
 
     const user = userEvent.setup();
     render(<App />);
-    await screen.findByText("Hyperliquid Quant DeFi · Live Desk");
+    await screen.findByRole("heading", { name: /Hyperliquid Quant DeFi/ });
 
     await openAnalytics(user);
     await user.click(screen.getByRole("button", { name: "Detailed analysis" }));
@@ -1350,7 +1350,7 @@ describe("App", () => {
 
     const user = userEvent.setup();
     render(<App />);
-    await screen.findByText("Hyperliquid Quant DeFi · Live Desk");
+    await screen.findByRole("heading", { name: /Hyperliquid Quant DeFi/ });
     await openLab(user);
 
     expect(screen.getByText("post_unwind_fade_15m")).toBeInTheDocument();
@@ -1513,7 +1513,7 @@ describe("App", () => {
 
     const user = userEvent.setup();
     render(<App />);
-    await screen.findByText("Hyperliquid Quant DeFi · Live Desk");
+    await screen.findByRole("heading", { name: /Hyperliquid Quant DeFi/ });
 
     // R&D Lab: net-zero multi-venue hedge shows 0% (never "—") and singular "1 active HL × CEX position"
     await openLab(user);
@@ -1549,7 +1549,7 @@ describe("i18n & tooltips", () => {
     mockFetch(makeOverview());
     const user = userEvent.setup();
     const { unmount } = render(<App />);
-    await screen.findByText("Hyperliquid Quant DeFi · Live Desk");
+    await screen.findByRole("heading", { name: /Hyperliquid Quant DeFi/ });
 
     expect(screen.getByRole("button", { name: "EN" })).toHaveAttribute("aria-pressed", "true");
     await openLab(user);
@@ -1574,7 +1574,7 @@ describe("i18n & tooltips", () => {
     mockFetch(makeOverview());
     const user = userEvent.setup();
     render(<App />);
-    await screen.findByText("Hyperliquid Quant DeFi · Live Desk");
+    await screen.findByRole("heading", { name: /Hyperliquid Quant DeFi/ });
     await openLab(user);
 
     const posSection = screen.getByText("Metamodel Open Positions (Live Paper Ledger)").closest("section")!;
@@ -1627,7 +1627,7 @@ describe("i18n & tooltips", () => {
     mockFetch(overview);
     const user = userEvent.setup();
     render(<App />);
-    await screen.findByText("Hyperliquid Quant DeFi · Live Desk");
+    await screen.findByRole("heading", { name: /Hyperliquid Quant DeFi/ });
 
     await openRadarSpreads(user);
     const dualSec = screen.getByText("Open Dual-Leg Paper Positions").closest("section")!;
@@ -1679,7 +1679,7 @@ describe("Audit 2026-11-28 regressions", () => {
     );
     const user = userEvent.setup();
     render(<App />);
-    await screen.findByText("Hyperliquid Quant DeFi · Live Desk");
+    await screen.findByRole("heading", { name: /Hyperliquid Quant DeFi/ });
     await openSystem(user);
     expect(await screen.findByText("STALE")).toBeInTheDocument();
     expect(screen.queryByText("ONLINE")).not.toBeInTheDocument();
@@ -1691,7 +1691,7 @@ describe("Audit 2026-11-28 regressions", () => {
     mockFetch(makeOverview());
     const user = userEvent.setup();
     render(<App />);
-    await screen.findByText("Hyperliquid Quant DeFi · Live Desk");
+    await screen.findByRole("heading", { name: /Hyperliquid Quant DeFi/ });
     await openSystem(user);
     expect(screen.getByText("ONLINE")).toBeInTheDocument();
   });
@@ -1718,7 +1718,7 @@ describe("Audit 2026-11-28 regressions", () => {
     try {
       const fetchSpy = mockFetch(makeOverview());
       render(<App />);
-      await screen.findByText("Hyperliquid Quant DeFi · Live Desk");
+      await screen.findByRole("heading", { name: /Hyperliquid Quant DeFi/ });
       const overviewCalls = () =>
         fetchSpy.mock.calls.filter(([input]) => String(input).includes("/api/v1/overview")).length;
       const initial = overviewCalls();
@@ -1813,7 +1813,7 @@ describe("Audit 2026-11-28 regressions", () => {
     );
     const user = userEvent.setup();
     render(<App />);
-    await screen.findByText("Hyperliquid Quant DeFi · Live Desk");
+    await screen.findByRole("heading", { name: /Hyperliquid Quant DeFi/ });
 
     await openRadarYield(user);
     expect(screen.getByText("WBTC")).toBeInTheDocument();
@@ -1947,7 +1947,7 @@ describe("Wave 4 UI-01..UI-04 regressions", () => {
 
     const user = userEvent.setup();
     const { unmount } = render(<App />);
-    await screen.findByText("Hyperliquid Quant DeFi · Live Desk");
+    await screen.findByRole("heading", { name: /Hyperliquid Quant DeFi/ });
     await openLab(user);
 
     const settleSection = screen.getByText(":00 Funding Settlement OOS Study").closest("section")!;
@@ -1995,7 +1995,7 @@ describe("Wave 4 UI-01..UI-04 regressions", () => {
       }),
     );
     render(<App />);
-    await screen.findByText("Hyperliquid Quant DeFi · Live Desk");
+    await screen.findByRole("heading", { name: /Hyperliquid Quant DeFi/ });
     await openLab(user);
     expect(screen.getByText("synthetic_small_only")).toBeInTheDocument();
   });
@@ -2059,7 +2059,7 @@ describe("Wave 4 UI-01..UI-04 regressions", () => {
 
     const user = userEvent.setup();
     render(<App />);
-    await screen.findByText("Hyperliquid Quant DeFi · Live Desk");
+    await screen.findByRole("heading", { name: /Hyperliquid Quant DeFi/ });
 
     await openAnalytics(user);
     await user.click(screen.getByRole("button", { name: "Detailed analysis" }));
@@ -2116,7 +2116,7 @@ describe("Wave 4 UI-01..UI-04 regressions", () => {
     enableProMode();
     const user = userEvent.setup();
     const { unmount } = render(<App />);
-    await screen.findByText("Hyperliquid Quant DeFi · Live Desk");
+    await screen.findByRole("heading", { name: /Hyperliquid Quant DeFi/ });
 
     // 1. Cross-DEX cum_costs_usd renders as -$74
     await openRadarSpreads(user);
@@ -2166,7 +2166,7 @@ describe("Wave 4 UI-01..UI-04 regressions", () => {
       }),
     );
     render(<App />);
-    await screen.findByText("Hyperliquid Quant DeFi · Live Desk");
+    await screen.findByRole("heading", { name: /Hyperliquid Quant DeFi/ });
     await openExecution(user);
     const makerCard = screen.getByText("Maker Share & ALO Fill").closest(".card")!;
     const nullMakerVal = makerCard.querySelector(".kpi-value")!;
@@ -2209,7 +2209,7 @@ describe("Wave 4 UI-01..UI-04 regressions", () => {
 
     const user = userEvent.setup();
     render(<App />);
-    await screen.findByText("Hyperliquid Quant DeFi · Live Desk");
+    await screen.findByRole("heading", { name: /Hyperliquid Quant DeFi/ });
     await openLab(user);
     // Trailing window return is (11220 - 11000) / 11000 = +2% over 2 / 1200 ticks (not +12.2% from 10000)
     expect(screen.getByText("+2% (2 / 1200 ticks)")).toBeInTheDocument();
@@ -2311,7 +2311,7 @@ describe("Wave 4 UI-01..UI-04 regressions", () => {
 
     const user = userEvent.setup();
     render(<App />);
-    await screen.findByText("Hyperliquid Quant DeFi · Live Desk");
+    await screen.findByRole("heading", { name: /Hyperliquid Quant DeFi/ });
     await openLab(user);
 
     const settleSection = screen.getByText(":00 Funding Settlement OOS Study").closest("section")!;
@@ -2358,7 +2358,7 @@ describe("Wave 4 UI-01..UI-04 regressions", () => {
     enableProMode();
     const user = userEvent.setup();
     render(<App />);
-    await screen.findByText("Hyperliquid Quant DeFi · Live Desk");
+    await screen.findByRole("heading", { name: /Hyperliquid Quant DeFi/ });
     await openFund(user);
     expect(screen.queryByText(/NaN tps/)).toBeNull();
     expect(await screen.findByText(/— tps/)).toBeInTheDocument();
@@ -2576,7 +2576,7 @@ describe("Wave 4 UI-01..UI-04 regressions", () => {
     );
 
     render(<App />);
-    await screen.findByText("Hyperliquid Quant DeFi · Live Desk");
+    await screen.findByRole("heading", { name: /Hyperliquid Quant DeFi/ });
 
     // Navigate to Autopilot Fund -> Compare gross and estimated exit results, then open the forecast
     await openFund(user);
@@ -2598,7 +2598,7 @@ describe("Wave 4 UI-01..UI-04 regressions", () => {
     expect(pbTab).toHaveTextContent("+90d projection");
 
     await user.click(screen.getByRole("button", { name: "RU" }));
-    expect(within(getNav()).getByRole("button", { name: /Автопилот-фонд/ })).toHaveAttribute("aria-current", "page");
+    expect(within(getNav()).getByRole("button", { name: /Мои инвестиции|Автопилот-фонд/ })).toHaveAttribute("aria-current", "page");
     expect(screen.getByRole("button", { name: /Окупаемость и прогноз 30\/90д/ })).toHaveClass("subtab-active");
     expect(pbTab).toHaveTextContent("Монета WLFI дала 70% просадки");
 
@@ -2783,7 +2783,7 @@ describe("Wave 4 UI-01..UI-04 regressions", () => {
 
     enableProMode();
     render(<App />);
-    await screen.findByText("Hyperliquid Quant DeFi · Live Desk");
+    await screen.findByRole("heading", { name: /Hyperliquid Quant DeFi/ });
     await user.click(screen.getByRole("button", { name: "RU" }));
 
     // Open Autopilot Fund -> 30D/90D Payback sub-tab and check closed-deals hit-rate + Boros fixed-rate locks + Go-Live Gate
@@ -3069,7 +3069,7 @@ describe("Wave 4 UI-01..UI-04 regressions", () => {
     });
 
     render(<App />);
-    await screen.findByText("Hyperliquid Quant DeFi · Live Desk");
+    await screen.findByRole("heading", { name: /Hyperliquid Quant DeFi/ });
 
     // 0. Autopilot Fund page hides experimental CASHCAT leg from Active Delta-Neutral Deals
     await openFund(user);
@@ -3167,7 +3167,7 @@ describe("Wave 4 UI-01..UI-04 regressions", () => {
     const user = userEvent.setup();
 
     render(<App />);
-    await screen.findByText("Hyperliquid Quant DeFi · Live Desk");
+    await screen.findByRole("heading", { name: /Hyperliquid Quant DeFi/ });
 
     // Deep link /markets/yield opens Market Radar directly on Equities & Fixed Yield
     expect(await screen.findByTestId("market-radar-workspace")).toBeInTheDocument();
@@ -3323,7 +3323,7 @@ describe("P0.4 scoped data loading", () => {
     window.history.replaceState(null, "", "/strategies/pipeline");
     const fetchSpy = mockFetch(makeOverview());
     render(<App />);
-    await screen.findByText("Hyperliquid Quant DeFi · Live Desk");
+    await screen.findByRole("heading", { name: /Hyperliquid Quant DeFi/ });
     await waitFor(() => expect(overviewCalls(fetchSpy)).toEqual([overviewUrl("pipeline")]));
     expect(analyticsCalls(fetchSpy)).toHaveLength(0);
   });
