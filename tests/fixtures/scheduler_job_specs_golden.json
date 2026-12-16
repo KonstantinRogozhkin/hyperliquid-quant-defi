@@ -118,7 +118,7 @@
     "ledger_lock_name": "mm_testnet_live",
     "plane": "execution",
     "is_enabled": [false, "disabled (set HL_ENABLE_TESTNET_EXECUTION=true to enable)"],
-    "has_required_credentials": [false, "disabled (missing HL_TESTNET_PRIVATE_KEY)"],
+    "has_required_credentials": [false, "disabled (missing HL_MM_TESTNET_SUBACCOUNT (or HL_MM_TESTNET_ACCOUNT_ADDRESS))"],
     "command": ["<PYTHON>", "<ROOT>/scripts/analytics/run_hl_mm_testnet.py", "--coins", "BTC,ETH", "--execute-testnet", "--ws", "--flatten-on-exit", "--duration-sec", "600", "--no-hip3-growth-mode", "--min-book-spread-bps", "0", "--output-dir", "<DATA>/paper/hl_mm_testnet_live"],
     "command_telegram": null
    },
@@ -781,8 +781,8 @@
     "minute_max_catchup_lag_s": [],
     "ledger_lock_name": "mm_testnet_live",
     "plane": "execution",
-    "is_enabled": [false, "disabled (missing HL_MM_TESTNET_SUBACCOUNT)"],
-    "has_required_credentials": [true, "credentials_ok"],
+    "is_enabled": [false, "disabled (missing HL_MM_TESTNET_SUBACCOUNT (or HL_MM_TESTNET_ACCOUNT_ADDRESS))"],
+    "has_required_credentials": [false, "disabled (missing HL_MM_TESTNET_SUBACCOUNT (or HL_MM_TESTNET_ACCOUNT_ADDRESS))"],
     "command": ["<PYTHON>", "<ROOT>/scripts/analytics/run_hl_mm_testnet.py", "--coins", "BTC,ETH", "--execute-testnet", "--ws", "--flatten-on-exit", "--duration-sec", "600", "--no-hip3-growth-mode", "--min-book-spread-bps", "0", "--output-dir", "<DATA>/paper/hl_mm_testnet_live"],
     "command_telegram": null
    },
