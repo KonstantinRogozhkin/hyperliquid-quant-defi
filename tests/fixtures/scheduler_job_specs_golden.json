@@ -1,10 +1,10 @@
 {
  "empty_env": {
   "env": {},
-  "build_job_specs_names": ["onchain_events", "market_snapshot", "metamodel_paper", "testnet_executor", "testnet_orphan_watchdog", "cex_dex_paper", "cross_dex_paper", "frontier_persistence", "hip3_paper", "cross_dex_scan", "spot_perp_paper", "stat_arb_paper", "stat_arb_exit_monitor", "hlp_delta_hedge", "mm_paper_queue", "hyperevm_defi_scan", "liq_funding_alpha", "carry_risk_monitor", "autopilot_allocator", "mm_calibration", "boros_paper", "micro_alpha_paper", "xsec_alpha_paper", "xs_funding_shock_paper", "xs_session_vol_paper", "xs_clv_pressure_paper", "xs_funding_vr_paper", "listing_short_paper", "promoted_alpha_pool_paper", "settlement_study", "testnet_attribution", "testnet_risk_probe", "testnet_reconciliation", "allocation_archive"],
+  "build_job_specs_names": ["onchain_events", "market_snapshot", "metamodel_paper", "testnet_executor", "testnet_orphan_watchdog", "mm_testnet_live", "cex_dex_paper", "cross_dex_paper", "frontier_persistence", "hip3_paper", "cross_dex_scan", "spot_perp_paper", "stat_arb_paper", "stat_arb_exit_monitor", "hlp_delta_hedge", "mm_paper_queue", "hyperevm_defi_scan", "liq_funding_alpha", "carry_risk_monitor", "autopilot_allocator", "mm_calibration", "boros_paper", "micro_alpha_paper", "xsec_alpha_paper", "xs_funding_shock_paper", "xs_session_vol_paper", "xs_clv_pressure_paper", "xs_funding_vr_paper", "listing_short_paper", "promoted_alpha_pool_paper", "settlement_study", "testnet_attribution", "testnet_risk_probe", "testnet_reconciliation", "allocation_archive"],
   "planes": {
-   "all": ["onchain_events", "market_snapshot", "metamodel_paper", "testnet_executor", "testnet_orphan_watchdog", "cex_dex_paper", "cross_dex_paper", "frontier_persistence", "hip3_paper", "cross_dex_scan", "spot_perp_paper", "stat_arb_paper", "stat_arb_exit_monitor", "hlp_delta_hedge", "mm_paper_queue", "hyperevm_defi_scan", "liq_funding_alpha", "carry_risk_monitor", "autopilot_allocator", "mm_calibration", "boros_paper", "micro_alpha_paper", "xsec_alpha_paper", "xs_funding_shock_paper", "xs_session_vol_paper", "xs_clv_pressure_paper", "xs_funding_vr_paper", "listing_short_paper", "promoted_alpha_pool_paper", "settlement_study", "testnet_attribution", "testnet_risk_probe", "testnet_reconciliation", "allocation_archive"],
-   "execution": ["testnet_executor", "testnet_orphan_watchdog", "stat_arb_exit_monitor", "mm_paper_queue", "carry_risk_monitor", "micro_alpha_paper", "testnet_risk_probe", "testnet_reconciliation"],
+   "all": ["onchain_events", "market_snapshot", "metamodel_paper", "testnet_executor", "testnet_orphan_watchdog", "mm_testnet_live", "cex_dex_paper", "cross_dex_paper", "frontier_persistence", "hip3_paper", "cross_dex_scan", "spot_perp_paper", "stat_arb_paper", "stat_arb_exit_monitor", "hlp_delta_hedge", "mm_paper_queue", "hyperevm_defi_scan", "liq_funding_alpha", "carry_risk_monitor", "autopilot_allocator", "mm_calibration", "boros_paper", "micro_alpha_paper", "xsec_alpha_paper", "xs_funding_shock_paper", "xs_session_vol_paper", "xs_clv_pressure_paper", "xs_funding_vr_paper", "listing_short_paper", "promoted_alpha_pool_paper", "settlement_study", "testnet_attribution", "testnet_risk_probe", "testnet_reconciliation", "allocation_archive"],
+   "execution": ["testnet_executor", "testnet_orphan_watchdog", "mm_testnet_live", "stat_arb_exit_monitor", "mm_paper_queue", "carry_risk_monitor", "micro_alpha_paper", "testnet_risk_probe", "testnet_reconciliation"],
    "batch": ["onchain_events", "market_snapshot", "metamodel_paper", "cex_dex_paper", "cross_dex_paper", "frontier_persistence", "hip3_paper", "cross_dex_scan", "spot_perp_paper", "stat_arb_paper", "hlp_delta_hedge", "hyperevm_defi_scan", "liq_funding_alpha", "autopilot_allocator", "mm_calibration", "boros_paper", "xsec_alpha_paper", "xs_funding_shock_paper", "xs_session_vol_paper", "xs_clv_pressure_paper", "xs_funding_vr_paper", "listing_short_paper", "promoted_alpha_pool_paper", "settlement_study", "testnet_attribution", "allocation_archive"]
   },
   "jobs": [
@@ -101,6 +101,25 @@
     "is_enabled": [false, "disabled (set HL_ENABLE_TESTNET_EXECUTION=true to enable)"],
     "has_required_credentials": [false, "disabled (missing HL_TESTNET_PRIVATE_KEY)"],
     "command": ["<PYTHON>", "<ROOT>/scripts/analytics/run_hl_testnet_executor.py", "--state-json", "<DATA>/paper/hl_metamodel/state.json", "--signal-source", "xs_funding_shock+xs_funding_vr+micro_alpha", "--stat-arb-state-json", "<DATA>/paper/hl_stat_arb_paper/state.json", "--spot-perp-state-json", "<DATA>/paper/hl_spot_perp_paper/state.json", "--xs-funding-shock-state-json", "<DATA>/paper/hl_xs_funding_shock_paper/state.json", "--xs-funding-vr-state-json", "<DATA>/paper/hl_xs_funding_vr_paper/state.json", "--micro-alpha-state-json", "<DATA>/paper/hl_micro_alpha_paper/state.json", "--xs-meta-combiner-state-json", "<DATA>/paper/hl_xs_meta_combiner/state.json", "--audit-log", "<DATA>/paper/hl_testnet_audit.jsonl", "--hwm-state", "<DATA>/paper/hl_testnet_hwm.json", "--mm-audit-log", "<DATA>/paper/hl_mm_testnet/mm_audit.jsonl", "--onchain-events-json", "<DATA>/paper/hl_onchain_events/latest_snapshot.json", "--execute-testnet", "--watchdog-only", "--max-child-usd", "250", "--max-entry-spread-bps", "15.0", "--max-major-oracle-dev-pct", "0.35", "--neutralize-net", "--allow-coins", "BTC,ETH,SOL,HYPE,XRP,DOGE,SUI,LINK,AVAX,BNB,AAVE,TAO,ADA,ARB,UNI"],
+    "command_telegram": null
+   },
+   {
+    "name": "mm_testnet_live",
+    "description": "Live Avellaneda-Stoikov MM on its own Testnet sub-account + live P&L ledger (15m :08, opt-in)",
+    "cron_expr": "8,23,38,53 * * * *",
+    "minutes": [8, 23, 38, 53],
+    "hours": null,
+    "timeout_s": 780,
+    "readonly": false,
+    "bootstrap_eligible": false,
+    "retries": null,
+    "minute_seconds": [],
+    "minute_max_catchup_lag_s": [],
+    "ledger_lock_name": "mm_testnet_live",
+    "plane": "execution",
+    "is_enabled": [false, "disabled (set HL_ENABLE_TESTNET_EXECUTION=true to enable)"],
+    "has_required_credentials": [false, "disabled (missing HL_TESTNET_PRIVATE_KEY)"],
+    "command": ["<PYTHON>", "<ROOT>/scripts/analytics/run_hl_mm_testnet.py", "--coins", "BTC,ETH", "--execute-testnet", "--ws", "--flatten-on-exit", "--duration-sec", "600", "--no-hip3-growth-mode", "--min-book-spread-bps", "0", "--output-dir", "<DATA>/paper/hl_mm_testnet_live"],
     "command_telegram": null
    },
    {
@@ -676,10 +695,10 @@
    "HL_TESTNET_PRIVATE_KEY": "golden-placeholder-private-key",
    "HL_USE_XS_META_COMBINER": "true"
   },
-  "build_job_specs_names": ["onchain_events", "market_snapshot", "metamodel_paper", "testnet_executor", "testnet_orphan_watchdog", "cex_dex_paper", "cross_dex_paper", "frontier_persistence", "hip3_paper", "cross_dex_scan", "spot_perp_paper", "stat_arb_paper", "stat_arb_exit_monitor", "hlp_delta_hedge", "mm_paper_queue", "hyperevm_defi_scan", "liq_funding_alpha", "carry_risk_monitor", "autopilot_allocator", "mm_calibration", "boros_paper", "micro_alpha_paper", "xsec_alpha_paper", "xs_funding_shock_paper", "xs_session_vol_paper", "xs_clv_pressure_paper", "xs_funding_vr_paper", "listing_short_paper", "promoted_alpha_pool_paper", "settlement_study", "testnet_attribution", "testnet_risk_probe", "testnet_reconciliation", "allocation_archive"],
+  "build_job_specs_names": ["onchain_events", "market_snapshot", "metamodel_paper", "testnet_executor", "testnet_orphan_watchdog", "mm_testnet_live", "cex_dex_paper", "cross_dex_paper", "frontier_persistence", "hip3_paper", "cross_dex_scan", "spot_perp_paper", "stat_arb_paper", "stat_arb_exit_monitor", "hlp_delta_hedge", "mm_paper_queue", "hyperevm_defi_scan", "liq_funding_alpha", "carry_risk_monitor", "autopilot_allocator", "mm_calibration", "boros_paper", "micro_alpha_paper", "xsec_alpha_paper", "xs_funding_shock_paper", "xs_session_vol_paper", "xs_clv_pressure_paper", "xs_funding_vr_paper", "listing_short_paper", "promoted_alpha_pool_paper", "settlement_study", "testnet_attribution", "testnet_risk_probe", "testnet_reconciliation", "allocation_archive"],
   "planes": {
-   "all": ["onchain_events", "market_snapshot", "metamodel_paper", "testnet_executor", "testnet_orphan_watchdog", "cex_dex_paper", "cross_dex_paper", "frontier_persistence", "hip3_paper", "cross_dex_scan", "spot_perp_paper", "stat_arb_paper", "stat_arb_exit_monitor", "hlp_delta_hedge", "mm_paper_queue", "hyperevm_defi_scan", "liq_funding_alpha", "carry_risk_monitor", "autopilot_allocator", "mm_calibration", "boros_paper", "micro_alpha_paper", "listing_short_paper", "settlement_study", "testnet_attribution", "testnet_risk_probe", "testnet_reconciliation", "allocation_archive", "xs_meta_combiner", "unified_portfolio_shadow", "shadow_runner_eval"],
-   "execution": ["testnet_executor", "testnet_orphan_watchdog", "stat_arb_exit_monitor", "mm_paper_queue", "carry_risk_monitor", "micro_alpha_paper", "testnet_risk_probe", "testnet_reconciliation"],
+   "all": ["onchain_events", "market_snapshot", "metamodel_paper", "testnet_executor", "testnet_orphan_watchdog", "mm_testnet_live", "cex_dex_paper", "cross_dex_paper", "frontier_persistence", "hip3_paper", "cross_dex_scan", "spot_perp_paper", "stat_arb_paper", "stat_arb_exit_monitor", "hlp_delta_hedge", "mm_paper_queue", "hyperevm_defi_scan", "liq_funding_alpha", "carry_risk_monitor", "autopilot_allocator", "mm_calibration", "boros_paper", "micro_alpha_paper", "listing_short_paper", "settlement_study", "testnet_attribution", "testnet_risk_probe", "testnet_reconciliation", "allocation_archive", "xs_meta_combiner", "unified_portfolio_shadow", "shadow_runner_eval"],
+   "execution": ["testnet_executor", "testnet_orphan_watchdog", "mm_testnet_live", "stat_arb_exit_monitor", "mm_paper_queue", "carry_risk_monitor", "micro_alpha_paper", "testnet_risk_probe", "testnet_reconciliation"],
    "batch": ["onchain_events", "market_snapshot", "metamodel_paper", "cex_dex_paper", "cross_dex_paper", "frontier_persistence", "hip3_paper", "cross_dex_scan", "spot_perp_paper", "stat_arb_paper", "hlp_delta_hedge", "hyperevm_defi_scan", "liq_funding_alpha", "autopilot_allocator", "mm_calibration", "boros_paper", "listing_short_paper", "settlement_study", "testnet_attribution", "allocation_archive", "xs_meta_combiner", "unified_portfolio_shadow", "shadow_runner_eval"]
   },
   "jobs": [
@@ -746,6 +765,25 @@
     "is_enabled": [true, "active"],
     "has_required_credentials": [true, "credentials_ok"],
     "command": ["<PYTHON>", "<ROOT>/scripts/analytics/run_hl_testnet_executor.py", "--state-json", "<DATA>/paper/hl_metamodel/state.json", "--signal-source", "xs_funding_shock+xs_funding_vr+micro_alpha", "--stat-arb-state-json", "<DATA>/paper/hl_stat_arb_paper/state.json", "--spot-perp-state-json", "<DATA>/paper/hl_spot_perp_paper/state.json", "--xs-funding-shock-state-json", "<DATA>/paper/hl_xs_funding_shock_paper/state.json", "--xs-funding-vr-state-json", "<DATA>/paper/hl_xs_funding_vr_paper/state.json", "--micro-alpha-state-json", "<DATA>/paper/hl_micro_alpha_paper/state.json", "--xs-meta-combiner-state-json", "<DATA>/paper/hl_xs_meta_combiner/state.json", "--audit-log", "<DATA>/paper/hl_testnet_audit.jsonl", "--hwm-state", "<DATA>/paper/hl_testnet_hwm.json", "--mm-audit-log", "<DATA>/paper/hl_mm_testnet/mm_audit.jsonl", "--onchain-events-json", "<DATA>/paper/hl_onchain_events/latest_snapshot.json", "--execute-testnet", "--watchdog-only", "--max-child-usd", "250", "--max-entry-spread-bps", "15.0", "--max-major-oracle-dev-pct", "0.35", "--neutralize-net", "--allow-coins", "BTC,ETH,SOL,HYPE,XRP,DOGE,SUI,LINK,AVAX,BNB,AAVE,TAO,ADA,ARB,UNI"],
+    "command_telegram": null
+   },
+   {
+    "name": "mm_testnet_live",
+    "description": "Live Avellaneda-Stoikov MM on its own Testnet sub-account + live P&L ledger (15m :08, opt-in)",
+    "cron_expr": "8,23,38,53 * * * *",
+    "minutes": [8, 23, 38, 53],
+    "hours": null,
+    "timeout_s": 780,
+    "readonly": false,
+    "bootstrap_eligible": false,
+    "retries": null,
+    "minute_seconds": [],
+    "minute_max_catchup_lag_s": [],
+    "ledger_lock_name": "mm_testnet_live",
+    "plane": "execution",
+    "is_enabled": [false, "disabled (missing HL_MM_TESTNET_SUBACCOUNT)"],
+    "has_required_credentials": [true, "credentials_ok"],
+    "command": ["<PYTHON>", "<ROOT>/scripts/analytics/run_hl_mm_testnet.py", "--coins", "BTC,ETH", "--execute-testnet", "--ws", "--flatten-on-exit", "--duration-sec", "600", "--no-hip3-growth-mode", "--min-book-spread-bps", "0", "--output-dir", "<DATA>/paper/hl_mm_testnet_live"],
     "command_telegram": null
    },
    {
@@ -996,10 +1034,10 @@
    "HL_XS_META_INCLUDE_PROMOTED_POOL": "false",
    "HL_XS_REALISTIC_ALO_FILL": "false"
   },
-  "build_job_specs_names": ["onchain_events", "market_snapshot", "metamodel_paper", "testnet_executor", "testnet_orphan_watchdog", "cex_dex_paper", "cross_dex_paper", "frontier_persistence", "hip3_paper", "cross_dex_scan", "spot_perp_paper", "stat_arb_paper", "stat_arb_exit_monitor", "hlp_delta_hedge", "mm_paper_queue", "hyperevm_defi_scan", "liq_funding_alpha", "carry_risk_monitor", "autopilot_allocator", "mm_calibration", "boros_paper", "micro_alpha_paper", "xsec_alpha_paper", "xs_funding_shock_paper", "xs_session_vol_paper", "xs_clv_pressure_paper", "xs_funding_vr_paper", "listing_short_paper", "promoted_alpha_pool_paper", "settlement_study", "testnet_attribution", "testnet_risk_probe", "testnet_reconciliation", "allocation_archive"],
+  "build_job_specs_names": ["onchain_events", "market_snapshot", "metamodel_paper", "testnet_executor", "testnet_orphan_watchdog", "mm_testnet_live", "cex_dex_paper", "cross_dex_paper", "frontier_persistence", "hip3_paper", "cross_dex_scan", "spot_perp_paper", "stat_arb_paper", "stat_arb_exit_monitor", "hlp_delta_hedge", "mm_paper_queue", "hyperevm_defi_scan", "liq_funding_alpha", "carry_risk_monitor", "autopilot_allocator", "mm_calibration", "boros_paper", "micro_alpha_paper", "xsec_alpha_paper", "xs_funding_shock_paper", "xs_session_vol_paper", "xs_clv_pressure_paper", "xs_funding_vr_paper", "listing_short_paper", "promoted_alpha_pool_paper", "settlement_study", "testnet_attribution", "testnet_risk_probe", "testnet_reconciliation", "allocation_archive"],
   "planes": {
-   "all": ["onchain_events", "market_snapshot", "metamodel_paper", "testnet_executor", "testnet_orphan_watchdog", "cex_dex_paper", "cross_dex_paper", "frontier_persistence", "hip3_paper", "cross_dex_scan", "spot_perp_paper", "stat_arb_paper", "stat_arb_exit_monitor", "hlp_delta_hedge", "mm_paper_queue", "hyperevm_defi_scan", "liq_funding_alpha", "carry_risk_monitor", "autopilot_allocator", "mm_calibration", "boros_paper", "micro_alpha_paper", "listing_short_paper", "promoted_alpha_pool_paper", "settlement_study", "testnet_attribution", "testnet_risk_probe", "testnet_reconciliation", "allocation_archive", "xs_meta_combiner"],
-   "execution": ["testnet_executor", "testnet_orphan_watchdog", "stat_arb_exit_monitor", "mm_paper_queue", "carry_risk_monitor", "micro_alpha_paper", "testnet_risk_probe", "testnet_reconciliation"],
+   "all": ["onchain_events", "market_snapshot", "metamodel_paper", "testnet_executor", "testnet_orphan_watchdog", "mm_testnet_live", "cex_dex_paper", "cross_dex_paper", "frontier_persistence", "hip3_paper", "cross_dex_scan", "spot_perp_paper", "stat_arb_paper", "stat_arb_exit_monitor", "hlp_delta_hedge", "mm_paper_queue", "hyperevm_defi_scan", "liq_funding_alpha", "carry_risk_monitor", "autopilot_allocator", "mm_calibration", "boros_paper", "micro_alpha_paper", "listing_short_paper", "promoted_alpha_pool_paper", "settlement_study", "testnet_attribution", "testnet_risk_probe", "testnet_reconciliation", "allocation_archive", "xs_meta_combiner"],
+   "execution": ["testnet_executor", "testnet_orphan_watchdog", "mm_testnet_live", "stat_arb_exit_monitor", "mm_paper_queue", "carry_risk_monitor", "micro_alpha_paper", "testnet_risk_probe", "testnet_reconciliation"],
    "batch": ["onchain_events", "market_snapshot", "metamodel_paper", "cex_dex_paper", "cross_dex_paper", "frontier_persistence", "hip3_paper", "cross_dex_scan", "spot_perp_paper", "stat_arb_paper", "hlp_delta_hedge", "hyperevm_defi_scan", "liq_funding_alpha", "autopilot_allocator", "mm_calibration", "boros_paper", "listing_short_paper", "promoted_alpha_pool_paper", "settlement_study", "testnet_attribution", "allocation_archive", "xs_meta_combiner"]
   },
   "jobs": [
@@ -1021,6 +1059,10 @@
    },
    {
     "name": "testnet_orphan_watchdog",
+    "same_as_baseline": true
+   },
+   {
+    "name": "mm_testnet_live",
     "same_as_baseline": true
    },
    {
@@ -1234,10 +1276,10 @@
    "HL_XS_MARGIN_BUFFER_SHARE": "0.05",
    "HL_XS_SVOL_REBAL_HOURS": "2.0"
   },
-  "build_job_specs_names": ["onchain_events", "market_snapshot", "metamodel_paper", "testnet_executor", "testnet_orphan_watchdog", "cex_dex_paper", "cross_dex_paper", "frontier_persistence", "hip3_paper", "cross_dex_scan", "spot_perp_paper", "stat_arb_paper", "stat_arb_exit_monitor", "hlp_delta_hedge", "mm_paper_queue", "hyperevm_defi_scan", "liq_funding_alpha", "carry_risk_monitor", "autopilot_allocator", "mm_calibration", "boros_paper", "micro_alpha_paper", "xsec_alpha_paper", "xs_funding_shock_paper", "xs_session_vol_paper", "xs_clv_pressure_paper", "xs_funding_vr_paper", "listing_short_paper", "promoted_alpha_pool_paper", "settlement_study", "testnet_attribution", "testnet_risk_probe", "testnet_reconciliation", "allocation_archive"],
+  "build_job_specs_names": ["onchain_events", "market_snapshot", "metamodel_paper", "testnet_executor", "testnet_orphan_watchdog", "mm_testnet_live", "cex_dex_paper", "cross_dex_paper", "frontier_persistence", "hip3_paper", "cross_dex_scan", "spot_perp_paper", "stat_arb_paper", "stat_arb_exit_monitor", "hlp_delta_hedge", "mm_paper_queue", "hyperevm_defi_scan", "liq_funding_alpha", "carry_risk_monitor", "autopilot_allocator", "mm_calibration", "boros_paper", "micro_alpha_paper", "xsec_alpha_paper", "xs_funding_shock_paper", "xs_session_vol_paper", "xs_clv_pressure_paper", "xs_funding_vr_paper", "listing_short_paper", "promoted_alpha_pool_paper", "settlement_study", "testnet_attribution", "testnet_risk_probe", "testnet_reconciliation", "allocation_archive"],
   "planes": {
-   "all": ["onchain_events", "market_snapshot", "metamodel_paper", "testnet_executor", "testnet_orphan_watchdog", "cex_dex_paper", "cross_dex_paper", "frontier_persistence", "hip3_paper", "cross_dex_scan", "spot_perp_paper", "stat_arb_paper", "stat_arb_exit_monitor", "hlp_delta_hedge", "mm_paper_queue", "hyperevm_defi_scan", "liq_funding_alpha", "carry_risk_monitor", "autopilot_allocator", "mm_calibration", "boros_paper", "micro_alpha_paper", "xsec_alpha_paper", "xs_funding_shock_paper", "xs_session_vol_paper", "xs_clv_pressure_paper", "xs_funding_vr_paper", "listing_short_paper", "promoted_alpha_pool_paper", "settlement_study", "testnet_attribution", "testnet_risk_probe", "testnet_reconciliation", "allocation_archive"],
-   "execution": ["testnet_executor", "testnet_orphan_watchdog", "stat_arb_exit_monitor", "mm_paper_queue", "carry_risk_monitor", "micro_alpha_paper", "testnet_risk_probe", "testnet_reconciliation"],
+   "all": ["onchain_events", "market_snapshot", "metamodel_paper", "testnet_executor", "testnet_orphan_watchdog", "mm_testnet_live", "cex_dex_paper", "cross_dex_paper", "frontier_persistence", "hip3_paper", "cross_dex_scan", "spot_perp_paper", "stat_arb_paper", "stat_arb_exit_monitor", "hlp_delta_hedge", "mm_paper_queue", "hyperevm_defi_scan", "liq_funding_alpha", "carry_risk_monitor", "autopilot_allocator", "mm_calibration", "boros_paper", "micro_alpha_paper", "xsec_alpha_paper", "xs_funding_shock_paper", "xs_session_vol_paper", "xs_clv_pressure_paper", "xs_funding_vr_paper", "listing_short_paper", "promoted_alpha_pool_paper", "settlement_study", "testnet_attribution", "testnet_risk_probe", "testnet_reconciliation", "allocation_archive"],
+   "execution": ["testnet_executor", "testnet_orphan_watchdog", "mm_testnet_live", "stat_arb_exit_monitor", "mm_paper_queue", "carry_risk_monitor", "micro_alpha_paper", "testnet_risk_probe", "testnet_reconciliation"],
    "batch": ["onchain_events", "market_snapshot", "metamodel_paper", "cex_dex_paper", "cross_dex_paper", "frontier_persistence", "hip3_paper", "cross_dex_scan", "spot_perp_paper", "stat_arb_paper", "hlp_delta_hedge", "hyperevm_defi_scan", "liq_funding_alpha", "autopilot_allocator", "mm_calibration", "boros_paper", "xsec_alpha_paper", "xs_funding_shock_paper", "xs_session_vol_paper", "xs_clv_pressure_paper", "xs_funding_vr_paper", "listing_short_paper", "promoted_alpha_pool_paper", "settlement_study", "testnet_attribution", "allocation_archive"]
   },
   "jobs": [
@@ -1320,6 +1362,10 @@
     "has_required_credentials": [false, "disabled (missing HL_TESTNET_PRIVATE_KEY)"],
     "command": ["<PYTHON>", "<ROOT>/scripts/analytics/run_hl_testnet_executor.py", "--state-json", "<DATA>/paper/hl_metamodel/state.json", "--signal-source", "stat_arb", "--stat-arb-state-json", "<DATA>/paper/hl_stat_arb_paper/state.json", "--spot-perp-state-json", "<DATA>/paper/hl_spot_perp_paper/state.json", "--xs-funding-shock-state-json", "<DATA>/paper/hl_xs_funding_shock_paper/state.json", "--xs-funding-vr-state-json", "<DATA>/paper/hl_xs_funding_vr_paper/state.json", "--micro-alpha-state-json", "<DATA>/paper/hl_micro_alpha_paper/state.json", "--xs-meta-combiner-state-json", "<DATA>/paper/hl_xs_meta_combiner/state.json", "--audit-log", "<DATA>/paper/hl_testnet_audit.jsonl", "--hwm-state", "<DATA>/paper/hl_testnet_hwm.json", "--mm-audit-log", "<DATA>/paper/hl_mm_testnet/mm_audit.jsonl", "--onchain-events-json", "<DATA>/paper/hl_onchain_events/latest_snapshot.json", "--execute-testnet", "--watchdog-only", "--max-child-usd", "100", "--max-entry-spread-bps", "9.5", "--max-major-oracle-dev-pct", "0.2", "--neutralize-net", "--allow-coins", "BTC,ETH,SOL", "--max-capital-loss-pct", "4.5"],
     "command_telegram": null
+   },
+   {
+    "name": "mm_testnet_live",
+    "same_as_baseline": true
    },
    {
     "name": "cex_dex_paper",
@@ -1821,10 +1867,10 @@
    "HL_TESTNET_TWO_LEG_SEQUENTIAL": "false",
    "HL_XSEC_USE_RL_ENSEMBLE": "false"
   },
-  "build_job_specs_names": ["onchain_events", "market_snapshot", "metamodel_paper", "testnet_executor", "testnet_orphan_watchdog", "cex_dex_paper", "cross_dex_paper", "frontier_persistence", "hip3_paper", "cross_dex_scan", "spot_perp_paper", "stat_arb_paper", "stat_arb_exit_monitor", "hlp_delta_hedge", "mm_paper_queue", "hyperevm_defi_scan", "liq_funding_alpha", "carry_risk_monitor", "autopilot_allocator", "mm_calibration", "boros_paper", "micro_alpha_paper", "xsec_alpha_paper", "xs_funding_shock_paper", "xs_session_vol_paper", "xs_clv_pressure_paper", "xs_funding_vr_paper", "listing_short_paper", "promoted_alpha_pool_paper", "settlement_study", "testnet_attribution", "testnet_risk_probe", "testnet_reconciliation", "allocation_archive"],
+  "build_job_specs_names": ["onchain_events", "market_snapshot", "metamodel_paper", "testnet_executor", "testnet_orphan_watchdog", "mm_testnet_live", "cex_dex_paper", "cross_dex_paper", "frontier_persistence", "hip3_paper", "cross_dex_scan", "spot_perp_paper", "stat_arb_paper", "stat_arb_exit_monitor", "hlp_delta_hedge", "mm_paper_queue", "hyperevm_defi_scan", "liq_funding_alpha", "carry_risk_monitor", "autopilot_allocator", "mm_calibration", "boros_paper", "micro_alpha_paper", "xsec_alpha_paper", "xs_funding_shock_paper", "xs_session_vol_paper", "xs_clv_pressure_paper", "xs_funding_vr_paper", "listing_short_paper", "promoted_alpha_pool_paper", "settlement_study", "testnet_attribution", "testnet_risk_probe", "testnet_reconciliation", "allocation_archive"],
   "planes": {
-   "all": ["onchain_events", "market_snapshot", "metamodel_paper", "testnet_executor", "testnet_orphan_watchdog", "cex_dex_paper", "cross_dex_paper", "frontier_persistence", "hip3_paper", "cross_dex_scan", "spot_perp_paper", "stat_arb_paper", "stat_arb_exit_monitor", "hlp_delta_hedge", "mm_paper_queue", "hyperevm_defi_scan", "liq_funding_alpha", "carry_risk_monitor", "autopilot_allocator", "mm_calibration", "boros_paper", "micro_alpha_paper", "xsec_alpha_paper", "xs_funding_shock_paper", "xs_session_vol_paper", "xs_clv_pressure_paper", "xs_funding_vr_paper", "listing_short_paper", "promoted_alpha_pool_paper", "settlement_study", "testnet_attribution", "testnet_risk_probe", "testnet_reconciliation", "allocation_archive"],
-   "execution": ["testnet_executor", "testnet_orphan_watchdog", "stat_arb_exit_monitor", "mm_paper_queue", "carry_risk_monitor", "micro_alpha_paper", "testnet_risk_probe", "testnet_reconciliation"],
+   "all": ["onchain_events", "market_snapshot", "metamodel_paper", "testnet_executor", "testnet_orphan_watchdog", "mm_testnet_live", "cex_dex_paper", "cross_dex_paper", "frontier_persistence", "hip3_paper", "cross_dex_scan", "spot_perp_paper", "stat_arb_paper", "stat_arb_exit_monitor", "hlp_delta_hedge", "mm_paper_queue", "hyperevm_defi_scan", "liq_funding_alpha", "carry_risk_monitor", "autopilot_allocator", "mm_calibration", "boros_paper", "micro_alpha_paper", "xsec_alpha_paper", "xs_funding_shock_paper", "xs_session_vol_paper", "xs_clv_pressure_paper", "xs_funding_vr_paper", "listing_short_paper", "promoted_alpha_pool_paper", "settlement_study", "testnet_attribution", "testnet_risk_probe", "testnet_reconciliation", "allocation_archive"],
+   "execution": ["testnet_executor", "testnet_orphan_watchdog", "mm_testnet_live", "stat_arb_exit_monitor", "mm_paper_queue", "carry_risk_monitor", "micro_alpha_paper", "testnet_risk_probe", "testnet_reconciliation"],
    "batch": ["onchain_events", "market_snapshot", "metamodel_paper", "cex_dex_paper", "cross_dex_paper", "frontier_persistence", "hip3_paper", "cross_dex_scan", "spot_perp_paper", "stat_arb_paper", "hlp_delta_hedge", "hyperevm_defi_scan", "liq_funding_alpha", "autopilot_allocator", "mm_calibration", "boros_paper", "xsec_alpha_paper", "xs_funding_shock_paper", "xs_session_vol_paper", "xs_clv_pressure_paper", "xs_funding_vr_paper", "listing_short_paper", "promoted_alpha_pool_paper", "settlement_study", "testnet_attribution", "allocation_archive"]
   },
   "jobs": [
@@ -1861,6 +1907,10 @@
    },
    {
     "name": "testnet_orphan_watchdog",
+    "same_as_baseline": true
+   },
+   {
+    "name": "mm_testnet_live",
     "same_as_baseline": true
    },
    {
@@ -2186,10 +2236,10 @@
    "HL_TESTNET_SIGNAL_SOURCE": "   ",
    "HL_XS_FSHOCK_GROSS_LEV": ""
   },
-  "build_job_specs_names": ["onchain_events", "market_snapshot", "metamodel_paper", "testnet_executor", "testnet_orphan_watchdog", "cex_dex_paper", "cross_dex_paper", "frontier_persistence", "hip3_paper", "cross_dex_scan", "spot_perp_paper", "stat_arb_paper", "stat_arb_exit_monitor", "hlp_delta_hedge", "mm_paper_queue", "hyperevm_defi_scan", "liq_funding_alpha", "carry_risk_monitor", "autopilot_allocator", "mm_calibration", "boros_paper", "micro_alpha_paper", "xsec_alpha_paper", "xs_funding_shock_paper", "xs_session_vol_paper", "xs_clv_pressure_paper", "xs_funding_vr_paper", "listing_short_paper", "promoted_alpha_pool_paper", "settlement_study", "testnet_attribution", "testnet_risk_probe", "testnet_reconciliation", "allocation_archive"],
+  "build_job_specs_names": ["onchain_events", "market_snapshot", "metamodel_paper", "testnet_executor", "testnet_orphan_watchdog", "mm_testnet_live", "cex_dex_paper", "cross_dex_paper", "frontier_persistence", "hip3_paper", "cross_dex_scan", "spot_perp_paper", "stat_arb_paper", "stat_arb_exit_monitor", "hlp_delta_hedge", "mm_paper_queue", "hyperevm_defi_scan", "liq_funding_alpha", "carry_risk_monitor", "autopilot_allocator", "mm_calibration", "boros_paper", "micro_alpha_paper", "xsec_alpha_paper", "xs_funding_shock_paper", "xs_session_vol_paper", "xs_clv_pressure_paper", "xs_funding_vr_paper", "listing_short_paper", "promoted_alpha_pool_paper", "settlement_study", "testnet_attribution", "testnet_risk_probe", "testnet_reconciliation", "allocation_archive"],
   "planes": {
-   "all": ["onchain_events", "market_snapshot", "metamodel_paper", "testnet_executor", "testnet_orphan_watchdog", "cex_dex_paper", "cross_dex_paper", "frontier_persistence", "hip3_paper", "cross_dex_scan", "spot_perp_paper", "stat_arb_paper", "stat_arb_exit_monitor", "hlp_delta_hedge", "mm_paper_queue", "hyperevm_defi_scan", "liq_funding_alpha", "carry_risk_monitor", "autopilot_allocator", "mm_calibration", "boros_paper", "micro_alpha_paper", "xsec_alpha_paper", "xs_funding_shock_paper", "xs_session_vol_paper", "xs_clv_pressure_paper", "xs_funding_vr_paper", "listing_short_paper", "promoted_alpha_pool_paper", "settlement_study", "testnet_attribution", "testnet_risk_probe", "testnet_reconciliation", "allocation_archive"],
-   "execution": ["testnet_executor", "testnet_orphan_watchdog", "stat_arb_exit_monitor", "mm_paper_queue", "carry_risk_monitor", "micro_alpha_paper", "testnet_risk_probe", "testnet_reconciliation"],
+   "all": ["onchain_events", "market_snapshot", "metamodel_paper", "testnet_executor", "testnet_orphan_watchdog", "mm_testnet_live", "cex_dex_paper", "cross_dex_paper", "frontier_persistence", "hip3_paper", "cross_dex_scan", "spot_perp_paper", "stat_arb_paper", "stat_arb_exit_monitor", "hlp_delta_hedge", "mm_paper_queue", "hyperevm_defi_scan", "liq_funding_alpha", "carry_risk_monitor", "autopilot_allocator", "mm_calibration", "boros_paper", "micro_alpha_paper", "xsec_alpha_paper", "xs_funding_shock_paper", "xs_session_vol_paper", "xs_clv_pressure_paper", "xs_funding_vr_paper", "listing_short_paper", "promoted_alpha_pool_paper", "settlement_study", "testnet_attribution", "testnet_risk_probe", "testnet_reconciliation", "allocation_archive"],
+   "execution": ["testnet_executor", "testnet_orphan_watchdog", "mm_testnet_live", "stat_arb_exit_monitor", "mm_paper_queue", "carry_risk_monitor", "micro_alpha_paper", "testnet_risk_probe", "testnet_reconciliation"],
    "batch": ["onchain_events", "market_snapshot", "metamodel_paper", "cex_dex_paper", "cross_dex_paper", "frontier_persistence", "hip3_paper", "cross_dex_scan", "spot_perp_paper", "stat_arb_paper", "hlp_delta_hedge", "hyperevm_defi_scan", "liq_funding_alpha", "autopilot_allocator", "mm_calibration", "boros_paper", "xsec_alpha_paper", "xs_funding_shock_paper", "xs_session_vol_paper", "xs_clv_pressure_paper", "xs_funding_vr_paper", "listing_short_paper", "promoted_alpha_pool_paper", "settlement_study", "testnet_attribution", "allocation_archive"]
   },
   "jobs": [
@@ -2272,6 +2322,10 @@
     "has_required_credentials": [false, "disabled (missing HL_TESTNET_PRIVATE_KEY)"],
     "command": ["<PYTHON>", "<ROOT>/scripts/analytics/run_hl_testnet_executor.py", "--state-json", "<DATA>/paper/hl_metamodel/state.json", "--signal-source", "xs_funding_shock+xs_funding_vr+micro_alpha", "--stat-arb-state-json", "<DATA>/paper/hl_stat_arb_paper/state.json", "--spot-perp-state-json", "<DATA>/paper/hl_spot_perp_paper/state.json", "--xs-funding-shock-state-json", "<DATA>/paper/hl_xs_funding_shock_paper/state.json", "--xs-funding-vr-state-json", "<DATA>/paper/hl_xs_funding_vr_paper/state.json", "--micro-alpha-state-json", "<DATA>/paper/hl_micro_alpha_paper/state.json", "--xs-meta-combiner-state-json", "<DATA>/paper/hl_xs_meta_combiner/state.json", "--audit-log", "<DATA>/paper/hl_testnet_audit.jsonl", "--hwm-state", "<DATA>/paper/hl_testnet_hwm.json", "--mm-audit-log", "<DATA>/paper/hl_mm_testnet/mm_audit.jsonl", "--onchain-events-json", "<DATA>/paper/hl_onchain_events/latest_snapshot.json", "--execute-testnet", "--watchdog-only", "--max-child-usd", "", "--max-entry-spread-bps", "15.0", "--max-major-oracle-dev-pct", "0.35", "--neutralize-net", "--allow-coins", "BTC,ETH,SOL,HYPE,XRP,DOGE,SUI,LINK,AVAX,BNB,AAVE,TAO,ADA,ARB,UNI"],
     "command_telegram": null
+   },
+   {
+    "name": "mm_testnet_live",
+    "same_as_baseline": true
    },
    {
     "name": "cex_dex_paper",
@@ -2441,10 +2495,10 @@
    "HL_MM_CALIBRATION_SEC": "abc",
    "HL_TESTNET_SIGNAL_SOURCE": "xs_funding_vr"
   },
-  "build_job_specs_names": ["onchain_events", "market_snapshot", "metamodel_paper", "testnet_executor", "testnet_orphan_watchdog", "cex_dex_paper", "cross_dex_paper", "frontier_persistence", "hip3_paper", "cross_dex_scan", "spot_perp_paper", "stat_arb_paper", "stat_arb_exit_monitor", "hlp_delta_hedge", "mm_paper_queue", "hyperevm_defi_scan", "liq_funding_alpha", "carry_risk_monitor", "autopilot_allocator", "mm_calibration", "boros_paper", "micro_alpha_paper", "xsec_alpha_paper", "xs_funding_shock_paper", "xs_session_vol_paper", "xs_clv_pressure_paper", "xs_funding_vr_paper", "listing_short_paper", "promoted_alpha_pool_paper", "settlement_study", "testnet_attribution", "testnet_risk_probe", "testnet_reconciliation", "allocation_archive"],
+  "build_job_specs_names": ["onchain_events", "market_snapshot", "metamodel_paper", "testnet_executor", "testnet_orphan_watchdog", "mm_testnet_live", "cex_dex_paper", "cross_dex_paper", "frontier_persistence", "hip3_paper", "cross_dex_scan", "spot_perp_paper", "stat_arb_paper", "stat_arb_exit_monitor", "hlp_delta_hedge", "mm_paper_queue", "hyperevm_defi_scan", "liq_funding_alpha", "carry_risk_monitor", "autopilot_allocator", "mm_calibration", "boros_paper", "micro_alpha_paper", "xsec_alpha_paper", "xs_funding_shock_paper", "xs_session_vol_paper", "xs_clv_pressure_paper", "xs_funding_vr_paper", "listing_short_paper", "promoted_alpha_pool_paper", "settlement_study", "testnet_attribution", "testnet_risk_probe", "testnet_reconciliation", "allocation_archive"],
   "planes": {
-   "all": ["onchain_events", "market_snapshot", "metamodel_paper", "testnet_executor", "testnet_orphan_watchdog", "cex_dex_paper", "cross_dex_paper", "frontier_persistence", "hip3_paper", "cross_dex_scan", "spot_perp_paper", "stat_arb_paper", "stat_arb_exit_monitor", "hlp_delta_hedge", "mm_paper_queue", "hyperevm_defi_scan", "liq_funding_alpha", "carry_risk_monitor", "autopilot_allocator", "mm_calibration", "boros_paper", "micro_alpha_paper", "xsec_alpha_paper", "xs_funding_shock_paper", "xs_session_vol_paper", "xs_clv_pressure_paper", "xs_funding_vr_paper", "listing_short_paper", "promoted_alpha_pool_paper", "settlement_study", "testnet_attribution", "testnet_risk_probe", "testnet_reconciliation", "allocation_archive"],
-   "execution": ["testnet_executor", "testnet_orphan_watchdog", "stat_arb_exit_monitor", "mm_paper_queue", "carry_risk_monitor", "micro_alpha_paper", "testnet_risk_probe", "testnet_reconciliation"],
+   "all": ["onchain_events", "market_snapshot", "metamodel_paper", "testnet_executor", "testnet_orphan_watchdog", "mm_testnet_live", "cex_dex_paper", "cross_dex_paper", "frontier_persistence", "hip3_paper", "cross_dex_scan", "spot_perp_paper", "stat_arb_paper", "stat_arb_exit_monitor", "hlp_delta_hedge", "mm_paper_queue", "hyperevm_defi_scan", "liq_funding_alpha", "carry_risk_monitor", "autopilot_allocator", "mm_calibration", "boros_paper", "micro_alpha_paper", "xsec_alpha_paper", "xs_funding_shock_paper", "xs_session_vol_paper", "xs_clv_pressure_paper", "xs_funding_vr_paper", "listing_short_paper", "promoted_alpha_pool_paper", "settlement_study", "testnet_attribution", "testnet_risk_probe", "testnet_reconciliation", "allocation_archive"],
+   "execution": ["testnet_executor", "testnet_orphan_watchdog", "mm_testnet_live", "stat_arb_exit_monitor", "mm_paper_queue", "carry_risk_monitor", "micro_alpha_paper", "testnet_risk_probe", "testnet_reconciliation"],
    "batch": ["onchain_events", "market_snapshot", "metamodel_paper", "cex_dex_paper", "cross_dex_paper", "frontier_persistence", "hip3_paper", "cross_dex_scan", "spot_perp_paper", "stat_arb_paper", "hlp_delta_hedge", "hyperevm_defi_scan", "liq_funding_alpha", "autopilot_allocator", "mm_calibration", "boros_paper", "xsec_alpha_paper", "xs_funding_shock_paper", "xs_session_vol_paper", "xs_clv_pressure_paper", "xs_funding_vr_paper", "listing_short_paper", "promoted_alpha_pool_paper", "settlement_study", "testnet_attribution", "allocation_archive"]
   },
   "jobs": [
@@ -2497,6 +2551,10 @@
     "has_required_credentials": [false, "disabled (missing HL_TESTNET_PRIVATE_KEY)"],
     "command": ["<PYTHON>", "<ROOT>/scripts/analytics/run_hl_testnet_executor.py", "--state-json", "<DATA>/paper/hl_metamodel/state.json", "--signal-source", "xs_funding_vr", "--stat-arb-state-json", "<DATA>/paper/hl_stat_arb_paper/state.json", "--spot-perp-state-json", "<DATA>/paper/hl_spot_perp_paper/state.json", "--xs-funding-shock-state-json", "<DATA>/paper/hl_xs_funding_shock_paper/state.json", "--xs-funding-vr-state-json", "<DATA>/paper/hl_xs_funding_vr_paper/state.json", "--micro-alpha-state-json", "<DATA>/paper/hl_micro_alpha_paper/state.json", "--xs-meta-combiner-state-json", "<DATA>/paper/hl_xs_meta_combiner/state.json", "--audit-log", "<DATA>/paper/hl_testnet_audit.jsonl", "--hwm-state", "<DATA>/paper/hl_testnet_hwm.json", "--mm-audit-log", "<DATA>/paper/hl_mm_testnet/mm_audit.jsonl", "--onchain-events-json", "<DATA>/paper/hl_onchain_events/latest_snapshot.json", "--execute-testnet", "--watchdog-only", "--max-child-usd", "250", "--max-entry-spread-bps", "15.0", "--max-major-oracle-dev-pct", "0.35", "--neutralize-net", "--allow-coins", "BTC,ETH,SOL,HYPE,XRP,DOGE,SUI,LINK,AVAX,BNB,AAVE,TAO,ADA,ARB,UNI"],
     "command_telegram": null
+   },
+   {
+    "name": "mm_testnet_live",
+    "same_as_baseline": true
    },
    {
     "name": "cex_dex_paper",
@@ -2651,10 +2709,10 @@
    "HL_MM_CALIBRATION_SEC": "60",
    "HL_TESTNET_SIGNAL_SOURCE": "micro_alpha"
   },
-  "build_job_specs_names": ["onchain_events", "market_snapshot", "metamodel_paper", "testnet_executor", "testnet_orphan_watchdog", "cex_dex_paper", "cross_dex_paper", "frontier_persistence", "hip3_paper", "cross_dex_scan", "spot_perp_paper", "stat_arb_paper", "stat_arb_exit_monitor", "hlp_delta_hedge", "mm_paper_queue", "hyperevm_defi_scan", "liq_funding_alpha", "carry_risk_monitor", "autopilot_allocator", "mm_calibration", "boros_paper", "micro_alpha_paper", "xsec_alpha_paper", "xs_funding_shock_paper", "xs_session_vol_paper", "xs_clv_pressure_paper", "xs_funding_vr_paper", "listing_short_paper", "promoted_alpha_pool_paper", "settlement_study", "testnet_attribution", "testnet_risk_probe", "testnet_reconciliation", "allocation_archive"],
+  "build_job_specs_names": ["onchain_events", "market_snapshot", "metamodel_paper", "testnet_executor", "testnet_orphan_watchdog", "mm_testnet_live", "cex_dex_paper", "cross_dex_paper", "frontier_persistence", "hip3_paper", "cross_dex_scan", "spot_perp_paper", "stat_arb_paper", "stat_arb_exit_monitor", "hlp_delta_hedge", "mm_paper_queue", "hyperevm_defi_scan", "liq_funding_alpha", "carry_risk_monitor", "autopilot_allocator", "mm_calibration", "boros_paper", "micro_alpha_paper", "xsec_alpha_paper", "xs_funding_shock_paper", "xs_session_vol_paper", "xs_clv_pressure_paper", "xs_funding_vr_paper", "listing_short_paper", "promoted_alpha_pool_paper", "settlement_study", "testnet_attribution", "testnet_risk_probe", "testnet_reconciliation", "allocation_archive"],
   "planes": {
-   "all": ["onchain_events", "market_snapshot", "metamodel_paper", "testnet_executor", "testnet_orphan_watchdog", "cex_dex_paper", "cross_dex_paper", "frontier_persistence", "hip3_paper", "cross_dex_scan", "spot_perp_paper", "stat_arb_paper", "stat_arb_exit_monitor", "hlp_delta_hedge", "mm_paper_queue", "hyperevm_defi_scan", "liq_funding_alpha", "carry_risk_monitor", "autopilot_allocator", "mm_calibration", "boros_paper", "micro_alpha_paper", "xsec_alpha_paper", "xs_funding_shock_paper", "xs_session_vol_paper", "xs_clv_pressure_paper", "xs_funding_vr_paper", "listing_short_paper", "promoted_alpha_pool_paper", "settlement_study", "testnet_attribution", "testnet_risk_probe", "testnet_reconciliation", "allocation_archive"],
-   "execution": ["testnet_executor", "testnet_orphan_watchdog", "stat_arb_exit_monitor", "mm_paper_queue", "carry_risk_monitor", "micro_alpha_paper", "testnet_risk_probe", "testnet_reconciliation"],
+   "all": ["onchain_events", "market_snapshot", "metamodel_paper", "testnet_executor", "testnet_orphan_watchdog", "mm_testnet_live", "cex_dex_paper", "cross_dex_paper", "frontier_persistence", "hip3_paper", "cross_dex_scan", "spot_perp_paper", "stat_arb_paper", "stat_arb_exit_monitor", "hlp_delta_hedge", "mm_paper_queue", "hyperevm_defi_scan", "liq_funding_alpha", "carry_risk_monitor", "autopilot_allocator", "mm_calibration", "boros_paper", "micro_alpha_paper", "xsec_alpha_paper", "xs_funding_shock_paper", "xs_session_vol_paper", "xs_clv_pressure_paper", "xs_funding_vr_paper", "listing_short_paper", "promoted_alpha_pool_paper", "settlement_study", "testnet_attribution", "testnet_risk_probe", "testnet_reconciliation", "allocation_archive"],
+   "execution": ["testnet_executor", "testnet_orphan_watchdog", "mm_testnet_live", "stat_arb_exit_monitor", "mm_paper_queue", "carry_risk_monitor", "micro_alpha_paper", "testnet_risk_probe", "testnet_reconciliation"],
    "batch": ["onchain_events", "market_snapshot", "metamodel_paper", "cex_dex_paper", "cross_dex_paper", "frontier_persistence", "hip3_paper", "cross_dex_scan", "spot_perp_paper", "stat_arb_paper", "hlp_delta_hedge", "hyperevm_defi_scan", "liq_funding_alpha", "autopilot_allocator", "mm_calibration", "boros_paper", "xsec_alpha_paper", "xs_funding_shock_paper", "xs_session_vol_paper", "xs_clv_pressure_paper", "xs_funding_vr_paper", "listing_short_paper", "promoted_alpha_pool_paper", "settlement_study", "testnet_attribution", "allocation_archive"]
   },
   "jobs": [
@@ -2707,6 +2765,10 @@
     "has_required_credentials": [false, "disabled (missing HL_TESTNET_PRIVATE_KEY)"],
     "command": ["<PYTHON>", "<ROOT>/scripts/analytics/run_hl_testnet_executor.py", "--state-json", "<DATA>/paper/hl_metamodel/state.json", "--signal-source", "micro_alpha", "--stat-arb-state-json", "<DATA>/paper/hl_stat_arb_paper/state.json", "--spot-perp-state-json", "<DATA>/paper/hl_spot_perp_paper/state.json", "--xs-funding-shock-state-json", "<DATA>/paper/hl_xs_funding_shock_paper/state.json", "--xs-funding-vr-state-json", "<DATA>/paper/hl_xs_funding_vr_paper/state.json", "--micro-alpha-state-json", "<DATA>/paper/hl_micro_alpha_paper/state.json", "--xs-meta-combiner-state-json", "<DATA>/paper/hl_xs_meta_combiner/state.json", "--audit-log", "<DATA>/paper/hl_testnet_audit.jsonl", "--hwm-state", "<DATA>/paper/hl_testnet_hwm.json", "--mm-audit-log", "<DATA>/paper/hl_mm_testnet/mm_audit.jsonl", "--onchain-events-json", "<DATA>/paper/hl_onchain_events/latest_snapshot.json", "--execute-testnet", "--watchdog-only", "--max-child-usd", "250", "--max-entry-spread-bps", "15.0", "--max-major-oracle-dev-pct", "0.35", "--neutralize-net", "--allow-coins", "BTC,ETH,SOL,HYPE,XRP,DOGE,SUI,LINK,AVAX,BNB,AAVE,TAO,ADA,ARB,UNI"],
     "command_telegram": null
+   },
+   {
+    "name": "mm_testnet_live",
+    "same_as_baseline": true
    },
    {
     "name": "cex_dex_paper",
@@ -2860,10 +2922,10 @@
   "env": {
    "HL_TESTNET_SIGNAL_SOURCE": "xs_funding_shock+stat_arb"
   },
-  "build_job_specs_names": ["onchain_events", "market_snapshot", "metamodel_paper", "testnet_executor", "testnet_orphan_watchdog", "cex_dex_paper", "cross_dex_paper", "frontier_persistence", "hip3_paper", "cross_dex_scan", "spot_perp_paper", "stat_arb_paper", "stat_arb_exit_monitor", "hlp_delta_hedge", "mm_paper_queue", "hyperevm_defi_scan", "liq_funding_alpha", "carry_risk_monitor", "autopilot_allocator", "mm_calibration", "boros_paper", "micro_alpha_paper", "xsec_alpha_paper", "xs_funding_shock_paper", "xs_session_vol_paper", "xs_clv_pressure_paper", "xs_funding_vr_paper", "listing_short_paper", "promoted_alpha_pool_paper", "settlement_study", "testnet_attribution", "testnet_risk_probe", "testnet_reconciliation", "allocation_archive"],
+  "build_job_specs_names": ["onchain_events", "market_snapshot", "metamodel_paper", "testnet_executor", "testnet_orphan_watchdog", "mm_testnet_live", "cex_dex_paper", "cross_dex_paper", "frontier_persistence", "hip3_paper", "cross_dex_scan", "spot_perp_paper", "stat_arb_paper", "stat_arb_exit_monitor", "hlp_delta_hedge", "mm_paper_queue", "hyperevm_defi_scan", "liq_funding_alpha", "carry_risk_monitor", "autopilot_allocator", "mm_calibration", "boros_paper", "micro_alpha_paper", "xsec_alpha_paper", "xs_funding_shock_paper", "xs_session_vol_paper", "xs_clv_pressure_paper", "xs_funding_vr_paper", "listing_short_paper", "promoted_alpha_pool_paper", "settlement_study", "testnet_attribution", "testnet_risk_probe", "testnet_reconciliation", "allocation_archive"],
   "planes": {
-   "all": ["onchain_events", "market_snapshot", "metamodel_paper", "testnet_executor", "testnet_orphan_watchdog", "cex_dex_paper", "cross_dex_paper", "frontier_persistence", "hip3_paper", "cross_dex_scan", "spot_perp_paper", "stat_arb_paper", "stat_arb_exit_monitor", "hlp_delta_hedge", "mm_paper_queue", "hyperevm_defi_scan", "liq_funding_alpha", "carry_risk_monitor", "autopilot_allocator", "mm_calibration", "boros_paper", "micro_alpha_paper", "xsec_alpha_paper", "xs_funding_shock_paper", "xs_session_vol_paper", "xs_clv_pressure_paper", "xs_funding_vr_paper", "listing_short_paper", "promoted_alpha_pool_paper", "settlement_study", "testnet_attribution", "testnet_risk_probe", "testnet_reconciliation", "allocation_archive"],
-   "execution": ["testnet_executor", "testnet_orphan_watchdog", "stat_arb_exit_monitor", "mm_paper_queue", "carry_risk_monitor", "micro_alpha_paper", "testnet_risk_probe", "testnet_reconciliation"],
+   "all": ["onchain_events", "market_snapshot", "metamodel_paper", "testnet_executor", "testnet_orphan_watchdog", "mm_testnet_live", "cex_dex_paper", "cross_dex_paper", "frontier_persistence", "hip3_paper", "cross_dex_scan", "spot_perp_paper", "stat_arb_paper", "stat_arb_exit_monitor", "hlp_delta_hedge", "mm_paper_queue", "hyperevm_defi_scan", "liq_funding_alpha", "carry_risk_monitor", "autopilot_allocator", "mm_calibration", "boros_paper", "micro_alpha_paper", "xsec_alpha_paper", "xs_funding_shock_paper", "xs_session_vol_paper", "xs_clv_pressure_paper", "xs_funding_vr_paper", "listing_short_paper", "promoted_alpha_pool_paper", "settlement_study", "testnet_attribution", "testnet_risk_probe", "testnet_reconciliation", "allocation_archive"],
+   "execution": ["testnet_executor", "testnet_orphan_watchdog", "mm_testnet_live", "stat_arb_exit_monitor", "mm_paper_queue", "carry_risk_monitor", "micro_alpha_paper", "testnet_risk_probe", "testnet_reconciliation"],
    "batch": ["onchain_events", "market_snapshot", "metamodel_paper", "cex_dex_paper", "cross_dex_paper", "frontier_persistence", "hip3_paper", "cross_dex_scan", "spot_perp_paper", "stat_arb_paper", "hlp_delta_hedge", "hyperevm_defi_scan", "liq_funding_alpha", "autopilot_allocator", "mm_calibration", "boros_paper", "xsec_alpha_paper", "xs_funding_shock_paper", "xs_session_vol_paper", "xs_clv_pressure_paper", "xs_funding_vr_paper", "listing_short_paper", "promoted_alpha_pool_paper", "settlement_study", "testnet_attribution", "allocation_archive"]
   },
   "jobs": [
@@ -2916,6 +2978,10 @@
     "has_required_credentials": [false, "disabled (missing HL_TESTNET_PRIVATE_KEY)"],
     "command": ["<PYTHON>", "<ROOT>/scripts/analytics/run_hl_testnet_executor.py", "--state-json", "<DATA>/paper/hl_metamodel/state.json", "--signal-source", "xs_funding_shock+stat_arb", "--stat-arb-state-json", "<DATA>/paper/hl_stat_arb_paper/state.json", "--spot-perp-state-json", "<DATA>/paper/hl_spot_perp_paper/state.json", "--xs-funding-shock-state-json", "<DATA>/paper/hl_xs_funding_shock_paper/state.json", "--xs-funding-vr-state-json", "<DATA>/paper/hl_xs_funding_vr_paper/state.json", "--micro-alpha-state-json", "<DATA>/paper/hl_micro_alpha_paper/state.json", "--xs-meta-combiner-state-json", "<DATA>/paper/hl_xs_meta_combiner/state.json", "--audit-log", "<DATA>/paper/hl_testnet_audit.jsonl", "--hwm-state", "<DATA>/paper/hl_testnet_hwm.json", "--mm-audit-log", "<DATA>/paper/hl_mm_testnet/mm_audit.jsonl", "--onchain-events-json", "<DATA>/paper/hl_onchain_events/latest_snapshot.json", "--execute-testnet", "--watchdog-only", "--max-child-usd", "250", "--max-entry-spread-bps", "15.0", "--max-major-oracle-dev-pct", "0.35", "--neutralize-net", "--allow-coins", "BTC,ETH,SOL,HYPE,XRP,DOGE,SUI,LINK,AVAX,BNB,AAVE,TAO,ADA,ARB,UNI"],
     "command_telegram": null
+   },
+   {
+    "name": "mm_testnet_live",
+    "same_as_baseline": true
    },
    {
     "name": "cex_dex_paper",
@@ -3054,10 +3120,10 @@
   "env": {
    "HL_TESTNET_SIGNAL_SOURCE": "metamodel"
   },
-  "build_job_specs_names": ["onchain_events", "market_snapshot", "metamodel_paper", "testnet_executor", "testnet_orphan_watchdog", "cex_dex_paper", "cross_dex_paper", "frontier_persistence", "hip3_paper", "cross_dex_scan", "spot_perp_paper", "stat_arb_paper", "stat_arb_exit_monitor", "hlp_delta_hedge", "mm_paper_queue", "hyperevm_defi_scan", "liq_funding_alpha", "carry_risk_monitor", "autopilot_allocator", "mm_calibration", "boros_paper", "micro_alpha_paper", "xsec_alpha_paper", "xs_funding_shock_paper", "xs_session_vol_paper", "xs_clv_pressure_paper", "xs_funding_vr_paper", "listing_short_paper", "promoted_alpha_pool_paper", "settlement_study", "testnet_attribution", "testnet_risk_probe", "testnet_reconciliation", "allocation_archive"],
+  "build_job_specs_names": ["onchain_events", "market_snapshot", "metamodel_paper", "testnet_executor", "testnet_orphan_watchdog", "mm_testnet_live", "cex_dex_paper", "cross_dex_paper", "frontier_persistence", "hip3_paper", "cross_dex_scan", "spot_perp_paper", "stat_arb_paper", "stat_arb_exit_monitor", "hlp_delta_hedge", "mm_paper_queue", "hyperevm_defi_scan", "liq_funding_alpha", "carry_risk_monitor", "autopilot_allocator", "mm_calibration", "boros_paper", "micro_alpha_paper", "xsec_alpha_paper", "xs_funding_shock_paper", "xs_session_vol_paper", "xs_clv_pressure_paper", "xs_funding_vr_paper", "listing_short_paper", "promoted_alpha_pool_paper", "settlement_study", "testnet_attribution", "testnet_risk_probe", "testnet_reconciliation", "allocation_archive"],
   "planes": {
-   "all": ["onchain_events", "market_snapshot", "metamodel_paper", "testnet_executor", "testnet_orphan_watchdog", "cex_dex_paper", "cross_dex_paper", "frontier_persistence", "hip3_paper", "cross_dex_scan", "spot_perp_paper", "stat_arb_paper", "stat_arb_exit_monitor", "hlp_delta_hedge", "mm_paper_queue", "hyperevm_defi_scan", "liq_funding_alpha", "carry_risk_monitor", "autopilot_allocator", "mm_calibration", "boros_paper", "micro_alpha_paper", "xsec_alpha_paper", "xs_funding_shock_paper", "xs_session_vol_paper", "xs_clv_pressure_paper", "xs_funding_vr_paper", "listing_short_paper", "promoted_alpha_pool_paper", "settlement_study", "testnet_attribution", "testnet_risk_probe", "testnet_reconciliation", "allocation_archive"],
-   "execution": ["testnet_executor", "testnet_orphan_watchdog", "stat_arb_exit_monitor", "mm_paper_queue", "carry_risk_monitor", "micro_alpha_paper", "testnet_risk_probe", "testnet_reconciliation"],
+   "all": ["onchain_events", "market_snapshot", "metamodel_paper", "testnet_executor", "testnet_orphan_watchdog", "mm_testnet_live", "cex_dex_paper", "cross_dex_paper", "frontier_persistence", "hip3_paper", "cross_dex_scan", "spot_perp_paper", "stat_arb_paper", "stat_arb_exit_monitor", "hlp_delta_hedge", "mm_paper_queue", "hyperevm_defi_scan", "liq_funding_alpha", "carry_risk_monitor", "autopilot_allocator", "mm_calibration", "boros_paper", "micro_alpha_paper", "xsec_alpha_paper", "xs_funding_shock_paper", "xs_session_vol_paper", "xs_clv_pressure_paper", "xs_funding_vr_paper", "listing_short_paper", "promoted_alpha_pool_paper", "settlement_study", "testnet_attribution", "testnet_risk_probe", "testnet_reconciliation", "allocation_archive"],
+   "execution": ["testnet_executor", "testnet_orphan_watchdog", "mm_testnet_live", "stat_arb_exit_monitor", "mm_paper_queue", "carry_risk_monitor", "micro_alpha_paper", "testnet_risk_probe", "testnet_reconciliation"],
    "batch": ["onchain_events", "market_snapshot", "metamodel_paper", "cex_dex_paper", "cross_dex_paper", "frontier_persistence", "hip3_paper", "cross_dex_scan", "spot_perp_paper", "stat_arb_paper", "hlp_delta_hedge", "hyperevm_defi_scan", "liq_funding_alpha", "autopilot_allocator", "mm_calibration", "boros_paper", "xsec_alpha_paper", "xs_funding_shock_paper", "xs_session_vol_paper", "xs_clv_pressure_paper", "xs_funding_vr_paper", "listing_short_paper", "promoted_alpha_pool_paper", "settlement_study", "testnet_attribution", "allocation_archive"]
   },
   "jobs": [
@@ -3110,6 +3176,10 @@
     "has_required_credentials": [false, "disabled (missing HL_TESTNET_PRIVATE_KEY)"],
     "command": ["<PYTHON>", "<ROOT>/scripts/analytics/run_hl_testnet_executor.py", "--state-json", "<DATA>/paper/hl_metamodel/state.json", "--signal-source", "metamodel", "--stat-arb-state-json", "<DATA>/paper/hl_stat_arb_paper/state.json", "--spot-perp-state-json", "<DATA>/paper/hl_spot_perp_paper/state.json", "--xs-funding-shock-state-json", "<DATA>/paper/hl_xs_funding_shock_paper/state.json", "--xs-funding-vr-state-json", "<DATA>/paper/hl_xs_funding_vr_paper/state.json", "--micro-alpha-state-json", "<DATA>/paper/hl_micro_alpha_paper/state.json", "--xs-meta-combiner-state-json", "<DATA>/paper/hl_xs_meta_combiner/state.json", "--audit-log", "<DATA>/paper/hl_testnet_audit.jsonl", "--hwm-state", "<DATA>/paper/hl_testnet_hwm.json", "--mm-audit-log", "<DATA>/paper/hl_mm_testnet/mm_audit.jsonl", "--onchain-events-json", "<DATA>/paper/hl_onchain_events/latest_snapshot.json", "--execute-testnet", "--watchdog-only", "--max-child-usd", "250", "--max-entry-spread-bps", "15.0", "--max-major-oracle-dev-pct", "0.35", "--neutralize-net"],
     "command_telegram": null
+   },
+   {
+    "name": "mm_testnet_live",
+    "same_as_baseline": true
    },
    {
     "name": "cex_dex_paper",
@@ -3248,10 +3318,10 @@
   "env": {
    "HL_TESTNET_SIGNAL_SOURCE": "xs_core"
   },
-  "build_job_specs_names": ["onchain_events", "market_snapshot", "metamodel_paper", "testnet_executor", "testnet_orphan_watchdog", "cex_dex_paper", "cross_dex_paper", "frontier_persistence", "hip3_paper", "cross_dex_scan", "spot_perp_paper", "stat_arb_paper", "stat_arb_exit_monitor", "hlp_delta_hedge", "mm_paper_queue", "hyperevm_defi_scan", "liq_funding_alpha", "carry_risk_monitor", "autopilot_allocator", "mm_calibration", "boros_paper", "micro_alpha_paper", "xsec_alpha_paper", "xs_funding_shock_paper", "xs_session_vol_paper", "xs_clv_pressure_paper", "xs_funding_vr_paper", "listing_short_paper", "promoted_alpha_pool_paper", "settlement_study", "testnet_attribution", "testnet_risk_probe", "testnet_reconciliation", "allocation_archive"],
+  "build_job_specs_names": ["onchain_events", "market_snapshot", "metamodel_paper", "testnet_executor", "testnet_orphan_watchdog", "mm_testnet_live", "cex_dex_paper", "cross_dex_paper", "frontier_persistence", "hip3_paper", "cross_dex_scan", "spot_perp_paper", "stat_arb_paper", "stat_arb_exit_monitor", "hlp_delta_hedge", "mm_paper_queue", "hyperevm_defi_scan", "liq_funding_alpha", "carry_risk_monitor", "autopilot_allocator", "mm_calibration", "boros_paper", "micro_alpha_paper", "xsec_alpha_paper", "xs_funding_shock_paper", "xs_session_vol_paper", "xs_clv_pressure_paper", "xs_funding_vr_paper", "listing_short_paper", "promoted_alpha_pool_paper", "settlement_study", "testnet_attribution", "testnet_risk_probe", "testnet_reconciliation", "allocation_archive"],
   "planes": {
-   "all": ["onchain_events", "market_snapshot", "metamodel_paper", "testnet_executor", "testnet_orphan_watchdog", "cex_dex_paper", "cross_dex_paper", "frontier_persistence", "hip3_paper", "cross_dex_scan", "spot_perp_paper", "stat_arb_paper", "stat_arb_exit_monitor", "hlp_delta_hedge", "mm_paper_queue", "hyperevm_defi_scan", "liq_funding_alpha", "carry_risk_monitor", "autopilot_allocator", "mm_calibration", "boros_paper", "micro_alpha_paper", "xsec_alpha_paper", "xs_funding_shock_paper", "xs_session_vol_paper", "xs_clv_pressure_paper", "xs_funding_vr_paper", "listing_short_paper", "promoted_alpha_pool_paper", "settlement_study", "testnet_attribution", "testnet_risk_probe", "testnet_reconciliation", "allocation_archive"],
-   "execution": ["testnet_executor", "testnet_orphan_watchdog", "stat_arb_exit_monitor", "mm_paper_queue", "carry_risk_monitor", "micro_alpha_paper", "testnet_risk_probe", "testnet_reconciliation"],
+   "all": ["onchain_events", "market_snapshot", "metamodel_paper", "testnet_executor", "testnet_orphan_watchdog", "mm_testnet_live", "cex_dex_paper", "cross_dex_paper", "frontier_persistence", "hip3_paper", "cross_dex_scan", "spot_perp_paper", "stat_arb_paper", "stat_arb_exit_monitor", "hlp_delta_hedge", "mm_paper_queue", "hyperevm_defi_scan", "liq_funding_alpha", "carry_risk_monitor", "autopilot_allocator", "mm_calibration", "boros_paper", "micro_alpha_paper", "xsec_alpha_paper", "xs_funding_shock_paper", "xs_session_vol_paper", "xs_clv_pressure_paper", "xs_funding_vr_paper", "listing_short_paper", "promoted_alpha_pool_paper", "settlement_study", "testnet_attribution", "testnet_risk_probe", "testnet_reconciliation", "allocation_archive"],
+   "execution": ["testnet_executor", "testnet_orphan_watchdog", "mm_testnet_live", "stat_arb_exit_monitor", "mm_paper_queue", "carry_risk_monitor", "micro_alpha_paper", "testnet_risk_probe", "testnet_reconciliation"],
    "batch": ["onchain_events", "market_snapshot", "metamodel_paper", "cex_dex_paper", "cross_dex_paper", "frontier_persistence", "hip3_paper", "cross_dex_scan", "spot_perp_paper", "stat_arb_paper", "hlp_delta_hedge", "hyperevm_defi_scan", "liq_funding_alpha", "autopilot_allocator", "mm_calibration", "boros_paper", "xsec_alpha_paper", "xs_funding_shock_paper", "xs_session_vol_paper", "xs_clv_pressure_paper", "xs_funding_vr_paper", "listing_short_paper", "promoted_alpha_pool_paper", "settlement_study", "testnet_attribution", "allocation_archive"]
   },
   "jobs": [
@@ -3304,6 +3374,10 @@
     "has_required_credentials": [false, "disabled (missing HL_TESTNET_PRIVATE_KEY)"],
     "command": ["<PYTHON>", "<ROOT>/scripts/analytics/run_hl_testnet_executor.py", "--state-json", "<DATA>/paper/hl_metamodel/state.json", "--signal-source", "xs_core", "--stat-arb-state-json", "<DATA>/paper/hl_stat_arb_paper/state.json", "--spot-perp-state-json", "<DATA>/paper/hl_spot_perp_paper/state.json", "--xs-funding-shock-state-json", "<DATA>/paper/hl_xs_funding_shock_paper/state.json", "--xs-funding-vr-state-json", "<DATA>/paper/hl_xs_funding_vr_paper/state.json", "--micro-alpha-state-json", "<DATA>/paper/hl_micro_alpha_paper/state.json", "--xs-meta-combiner-state-json", "<DATA>/paper/hl_xs_meta_combiner/state.json", "--audit-log", "<DATA>/paper/hl_testnet_audit.jsonl", "--hwm-state", "<DATA>/paper/hl_testnet_hwm.json", "--mm-audit-log", "<DATA>/paper/hl_mm_testnet/mm_audit.jsonl", "--onchain-events-json", "<DATA>/paper/hl_onchain_events/latest_snapshot.json", "--execute-testnet", "--watchdog-only", "--max-child-usd", "250", "--max-entry-spread-bps", "15.0", "--max-major-oracle-dev-pct", "0.35", "--neutralize-net", "--allow-coins", "BTC,ETH,SOL,HYPE,XRP,DOGE,SUI,LINK,AVAX,BNB,AAVE,TAO,ADA,ARB,UNI"],
     "command_telegram": null
+   },
+   {
+    "name": "mm_testnet_live",
+    "same_as_baseline": true
    },
    {
     "name": "cex_dex_paper",

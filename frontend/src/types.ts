@@ -2120,6 +2120,34 @@ export interface MmDiagnosticsPayload {
     by_session: Record<string, { fills: number; vw_markout_5s_bps: number; vw_markout_30s_bps: number }>;
     by_btc_vol_regime: Record<string, { fills: number; vw_markout_5s_bps: number; vw_markout_30s_bps: number }>;
   };
+  /** Live P&L of the MM's own Testnet sub-account (`null` until the `mm_testnet_live` job has run). */
+  testnet_live?: MmTestnetLive | null;
+}
+
+export interface MmTestnetLive {
+  observed_at_utc: string | null;
+  equity_usd: number | null;
+  net_flows_usd: number | null;
+  pnl_usd: number | null;
+  return_pct: number | null;
+  drawdown_pct: number | null;
+  max_drawdown_pct: number | null;
+  halted: boolean | null;
+  halt_reason: string | null;
+  fills_count: number | null;
+  fees_usd: number | null;
+  open_positions_count: number | null;
+  coins: Record<
+    string,
+    {
+      fills_count: number | null;
+      maker_share_pct: number | null;
+      notional_usd: number | null;
+      fees_usd: number | null;
+      closed_pnl_usd: number | null;
+      net_pnl_usd: number | null;
+    }
+  >;
 }
 
 /** `/api/v1/activity` — unified chronological feed of every recorded system action. */

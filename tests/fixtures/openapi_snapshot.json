@@ -955,6 +955,18 @@
               "title": "Strategy Id",
               "type": "string"
             },
+            "testnet_live": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Testnet Live"
+            },
             "tkan_health": {
               "$ref": "#/components/schemas/TkanHealthModel"
             },
@@ -4198,6 +4210,18 @@
             "strategy_id": {
               "title": "Strategy Id",
               "type": "string"
+            },
+            "testnet_live": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Testnet Live"
             },
             "tkan_health": {
               "$ref": "#/components/schemas/TkanHealthModel"

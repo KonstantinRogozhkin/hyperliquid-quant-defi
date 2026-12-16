@@ -264,6 +264,7 @@ class MmDiagnosticsResponse(_FlexibleModel):
     horizon_calibration_audit: HorizonCalibrationAuditModel
     universe_selector_audit: list[UniverseSelectorAuditItem] = Field(default_factory=list)
     fill_toxicity_matrix: dict[str, Any] = Field(default_factory=dict)
+    testnet_live: dict[str, Any] | None = None
 
 
 class WorkerPlaneStatusModel(_FlexibleModel):

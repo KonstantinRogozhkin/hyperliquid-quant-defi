@@ -86,6 +86,15 @@ services:
       HL_TESTNET_MAX_CHILD_USD: ${HL_TESTNET_MAX_CHILD_USD:-250}
       HL_TESTNET_MAX_ALT_WEIGHT: ${HL_TESTNET_MAX_ALT_WEIGHT:-0.08}
       HL_TESTNET_MAX_CAPITAL_LOSS_PCT: ${HL_TESTNET_MAX_CAPITAL_LOSS_PCT:-}
+      # Live Testnet MM (job mm_testnet_live): quotes only on its own sub-account (an address, not a key;
+      # the agent key above signs with vaultAddress). Without a sub-account the job stays disabled.
+      HL_MM_TESTNET_SUBACCOUNT: ${HL_MM_TESTNET_SUBACCOUNT:-}
+      HL_TESTNET_SUBACCOUNTS_JSON: ${HL_TESTNET_SUBACCOUNTS_JSON:-}
+      HL_MM_TESTNET_LIVE: ${HL_MM_TESTNET_LIVE:-true}
+      HL_MM_TESTNET_COINS: ${HL_MM_TESTNET_COINS:-BTC,ETH}
+      HL_MM_TESTNET_SESSION_SEC: ${HL_MM_TESTNET_SESSION_SEC:-600}
+      HL_MM_TESTNET_MIN_BOOK_SPREAD_BPS: ${HL_MM_TESTNET_MIN_BOOK_SPREAD_BPS:-0}
+      HL_MM_TESTNET_MAX_DD_PCT: ${HL_MM_TESTNET_MAX_DD_PCT:-5}
       HL_AUTOPILOT_ENFORCE_READINESS_CAPS: ${HL_AUTOPILOT_ENFORCE_READINESS_CAPS:-true}
       # Coins owned by the MM on the shared Testnet address (executor leaves their orders/inventory alone).
       HL_MM_COINS: ${HL_MM_COINS:-}
