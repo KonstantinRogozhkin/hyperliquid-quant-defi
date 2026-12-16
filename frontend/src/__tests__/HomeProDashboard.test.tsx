@@ -196,3 +196,18 @@ it("re-reads the account while Home stays open and drops the snapshot if a refre
   expect(card).not.toHaveTextContent("Safe");
   expect(screen.getAllByText("No data yet")).toHaveLength(3);
 });
+
+it("never labels an almost-spent loss buffer as safe in normal mode", () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(stamp);
+  // $1 left before the limit after giving back $250 since the opening -> near the limit, not "Safe"
+  const thin = { ...watch, next_loss_buffer_usd: 1, estimated_net_usd: 250_658, budget: { ...watch.budget, opening_net_usd: 250_908, peak_net_usd: 250_908 } };
+  render(
+    <LangProvider>
+      <FundRiskWatch fund={{ last_tick_ms: tick }} watch={thin} sleeveName={(s) => s} />
+    </LangProvider>,
+  );
+  const panel = screen.getByTestId("fund-risk-watch");
+  expect(panel).toHaveTextContent("Near the limit");
+  expect(panel).not.toHaveTextContent("Safe");
+});

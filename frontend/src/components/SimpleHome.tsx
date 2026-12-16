@@ -5,7 +5,7 @@ import { useEffect, useMemo, useState } from "react";
 import { fmtPct, fmtSignedUsd, fmtUsd, fx, num, signCls } from "../helpers";
 import { useLang } from "../i18n";
 import type { AuthSessionPayload, OverviewPayload, PaybackStrategyRow, WorkspaceId } from "../types";
-import { isRiskWatchUsable, riskWatchExpiryMs } from "./FundRiskWatch";
+import { isRiskWatchUsable, lossBudgetLeft, NEAR_LIMIT_SHARE, riskWatchExpiryMs } from "./FundRiskWatch";
 import { FundEquityChart } from "./HomeVisuals";
 import { minLiqBufferPct, ruPlural, shortWallet, useHomeAccount } from "./HomeWalletCard";
 
@@ -105,6 +105,20 @@ export function SimpleHome({
                 line: t("Risk recalculation requested", "Запрошен пересчёт риска"),
                 badge: t("Recalculating risk", "Пересчёт риска"),
                 risk: t("Reduction pending", "Ожидает сокращения"),
+              }
+          : live.reserve_guard?.blocked
+            ? {
+                tone: "warn",
+                line: t("Reserve deposits paused", "Вложения в резервы приостановлены"),
+                badge: t("Reserves paused", "Резервы на паузе"),
+                risk: t("Reserves paused", "Резервы на паузе"),
+              }
+          : quotesComplete && (lossBudgetLeft(live) ?? 1) < NEAR_LIMIT_SHARE
+            ? {
+                tone: "warn",
+                line: t("Close to the daily loss limit", "Близко к дневному лимиту убытка"),
+                badge: t("Near the limit", "Близко к лимиту"),
+                risk: t("Near the limit", "Близко к лимиту"),
               }
           : {
               tone: quotesComplete ? "ok" : "warn",

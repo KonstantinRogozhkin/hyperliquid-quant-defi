@@ -25,6 +25,9 @@ export function lossBudgetLeft(watch: PaperRiskWatch): number | null {
   return total > 0 ? Math.min(1, buffer / total) : 0;
 }
 
+/** Share of the loss allowance below which the fund is flagged as near its next risk limit. */
+export const NEAR_LIMIT_SHARE = 0.25;
+
 /** When a displayed estimate must disappear: its TTL or the end of its UTC day, whichever comes first. */
 export function riskWatchExpiryMs(watch: PaperRiskWatch): number {
   return Math.min(watch.ts_ms + WATCH_TTL, (watch.budget.day_utc + 1) * DAY);
@@ -103,6 +106,8 @@ export function FundRiskWatch({ fund, watch, sleeveName, ticks }: {
     watch.estimated_net_usd,
   ];
   const budgetLeft = lossBudgetLeft(watch);
+  // A thin remaining buffer outranks an otherwise healthy state: never label it "Safe".
+  const nearLimit = budgetLeft !== null && budgetLeft < NEAR_LIMIT_SHARE;
   return (
     <section className="card fund-watch" data-testid="fund-risk-watch">
       <div className="fund-watch-heading">
@@ -133,10 +138,10 @@ export function FundRiskWatch({ fund, watch, sleeveName, ticks }: {
         <div className="fund-tile fund-tile-limit">
           {limit}
           {!defensive && complete && (
-            <span className={`fund-tile-flag ${healthy ? "pos" : budgetLeft !== null && budgetLeft < 0.25 ? "neg" : "warn"}`}>
+            <span className={`fund-tile-flag ${nearLimit ? "neg" : healthy ? "pos" : "warn"}`}>
               <i aria-hidden="true" />
-              {healthy ? t("Safe", "Безопасно")
-                : budgetLeft !== null && budgetLeft < 0.25 ? t("Near the limit", "Близко к лимиту")
+              {nearLimit ? t("Near the limit", "Близко к лимиту")
+                : healthy ? t("Safe", "Безопасно")
                 : t("Watch", "Под наблюдением")}
             </span>
           )}
@@ -151,7 +156,7 @@ export function FundRiskWatch({ fund, watch, sleeveName, ticks }: {
               title={t("Loss allowance left today", "Остаток допустимого убытка на сегодня")}
             >
               <span
-                className={budgetLeft < 0.25 ? "is-low" : budgetLeft < 0.5 ? "is-mid" : ""}
+                className={nearLimit ? "is-low" : budgetLeft < 0.5 ? "is-mid" : ""}
                 style={{ width: `${Math.max(2, budgetLeft * 100)}%` }}
               />
             </div>

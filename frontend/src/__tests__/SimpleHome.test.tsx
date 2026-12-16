@@ -154,3 +154,20 @@ it("expires a fresh estimate on its own and flags a pending risk reduction", () 
   expect(home).not.toHaveTextContent("Running normally");
   expect(home).not.toHaveTextContent("Protected");
 });
+
+it("does not report a blocked reserve guard or a thin loss buffer as protected", () => {
+  const { rerender } = render(view(overview({
+    ...watch,
+    reserve_guard: { blocked: true, reason: "peg_deviation", observed_ms: stamp, usdt0_per_usdc_deviation_bps: 70 },
+  })));
+  let home = screen.getByTestId("simple-home");
+  expect(home).toHaveTextContent("Fund status: Reserve deposits paused");
+  expect(home).toHaveTextContent("Risk limitReserves paused");
+  expect(home).not.toHaveTextContent("Protected");
+
+  rerender(view(overview({ ...watch, next_loss_buffer_usd: 1, estimated_net_usd: 250_387, budget: { ...watch.budget, daily_pnl_usd: -250 } })));
+  home = screen.getByTestId("simple-home");
+  expect(home).toHaveTextContent("Fund status: Close to the daily loss limit");
+  expect(home).toHaveTextContent("Risk limitNear the limit");
+  expect(home).not.toHaveTextContent("Protected");
+});
