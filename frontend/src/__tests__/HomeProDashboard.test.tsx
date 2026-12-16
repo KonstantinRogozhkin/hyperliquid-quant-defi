@@ -163,3 +163,18 @@ it("never invents wallet figures when the account request fails or nobody is sig
   expect(screen.getByTestId("home-wallet-card")).toHaveTextContent("Connect MetaMask");
   expect(minLiqBufferPct({ positions: [] } as unknown as LiveAccountPayload)).toBeNull();
 });
+
+it("keeps a failed open-orders request as unavailable instead of zero orders", async () => {
+  const degraded = {
+    ...account(),
+    degraded_sections: ["open_orders"],
+    summary: { ...account().summary, open_orders_count: null },
+    open_orders: [],
+  } as unknown as LiveAccountPayload;
+  vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify(degraded), { status: 200 })));
+  render(<LangProvider><HomeWalletCard session={session} onNavigate={() => undefined} /></LangProvider>);
+  const card = screen.getByTestId("home-wallet-card");
+  await waitFor(() => expect(card).toHaveTextContent("Active (2 positions)"));
+  expect(card).toHaveTextContent("Orders unavailable");
+  expect(card).not.toHaveTextContent("0 orders");
+});

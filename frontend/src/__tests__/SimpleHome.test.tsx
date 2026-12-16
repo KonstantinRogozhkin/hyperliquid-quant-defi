@@ -1,8 +1,8 @@
-import { render, screen, within } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { SimpleHome } from "../components/SimpleHome";
 import { LangProvider } from "../i18n";
-import type { OverviewPayload, PaperRiskWatch, PaybackStrategyRow } from "../types";
+import type { AuthSessionPayload, OverviewPayload, PaperRiskWatch, PaybackStrategyRow } from "../types";
 
 const tick = Date.parse("2026-12-15T12:40:00Z");
 const stamp = Date.parse("2026-12-15T14:35:00Z");
@@ -66,6 +66,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   vi.useRealTimers();
+  vi.unstubAllGlobals();
   localStorage.removeItem("hl_desk_lang");
 });
 
@@ -112,4 +113,27 @@ it("never presents an incomplete or stale estimate as a normal risk check", () =
 
   rerender(view(overview(watch, { circuit_breaker: { tripped: true } } as Partial<OverviewPayload>)));
   expect(screen.getByTestId("simple-home")).toHaveTextContent("Fund status: Protective pause");
+});
+
+it("shows the signed-in wallet read-only and never substitutes a partial balance", async () => {
+  vi.useRealTimers();
+  const session = { authenticated: true, address: "0x6b9C00000000000000000000000000000000a3fD" } as AuthSessionPayload;
+  const payload = {
+    summary: { total_net_worth_usd: null, perp_equity_usd: 9_000, open_positions_count: 2, open_orders_count: 4 },
+    positions: [{ coin: "ETH", mark_px: 3000, liquidation_px: 2100 }],
+    open_orders: [],
+  };
+  vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify(payload), { status: 200 })));
+  render(
+    <LangProvider>
+      <SimpleHome data={overview(watch)} primaryPayback={payback} openDealsCount={32} walletSession={session} onNavigate={() => undefined} />
+    </LangProvider>,
+  );
+  const wallet = screen.getByTestId("simple-wallet-card");
+  await waitFor(() => expect(wallet).toHaveTextContent("Open positionsActive (2)"));
+  expect(wallet).toHaveTextContent("0x6b9C...a3fD");
+  expect(wallet).toHaveTextContent("Account balanceSpot, perps and vaultsUnavailable");
+  expect(wallet).not.toHaveTextContent("$9 000");
+  expect(wallet).toHaveTextContent("Safety statusSafe");
+  expect(within(wallet).queryByRole("button", { name: /deposit|withdraw/i })).toBeNull();
 });

@@ -312,7 +312,8 @@ function SimpleWalletCard({ session, onNavigate }: { session: AuthSessionPayload
   const waiting = state?.status === "loading" ? t("Loading…", "Загрузка…") : t("No data yet", "Нет данных");
   const positions = account ? num(account.summary.open_positions_count) ?? account.positions?.length ?? 0 : null;
   const liq = account ? minLiqBufferPct(account) : null;
-  const netWorth = account ? num(account.summary.total_net_worth_usd) ?? num(account.summary.perp_equity_usd) : null;
+  // Total net worth is null when an equity-critical section is missing; never substitute a partial figure.
+  const netWorth = account ? num(account.summary.total_net_worth_usd) : null;
 
   return (
     <section className="simple-card simple-wallet" data-testid="simple-wallet-card">
@@ -352,7 +353,7 @@ function SimpleWalletCard({ session, onNavigate }: { session: AuthSessionPayload
                 {t("Account balance", "Баланс счёта")}
                 <small>{t("Spot, perps and vaults", "Спот, перпы и волты")}</small>
               </dt>
-              <dd>{account ? fmtUsd(netWorth) : waiting}</dd>
+              <dd>{account ? (netWorth === null ? t("Unavailable", "Недоступен") : fmtUsd(netWorth)) : waiting}</dd>
             </div>
             <div>
               <dt>{t("Open positions", "Открытые позиции")}</dt>

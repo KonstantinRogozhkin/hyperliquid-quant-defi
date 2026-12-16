@@ -92,7 +92,9 @@ export function HomeWalletCard({
   const loadingLabel = t("Loading…", "Загрузка…");
 
   const positions = account ? num(account.summary.open_positions_count) ?? account.positions?.length ?? 0 : null;
-  const orders = account ? num(account.summary.open_orders_count) ?? account.open_orders?.length ?? null : null;
+  // The backend sends `open_orders_count: null` (and an empty list) when the orders request failed:
+  // keep that as "unavailable" rather than reading the empty list as zero orders.
+  const orders = account ? num(account.summary.open_orders_count) : null;
   const liqPct = account ? minLiqBufferPct(account) : null;
 
   const positionsValue =
