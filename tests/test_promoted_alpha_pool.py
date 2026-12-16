@@ -1820,3 +1820,49 @@ def test_evaluate_signals_serializes_wide_market_npz_once_per_batch(monkeypatch:
         }
         assert res.weights == pytest.approx(expected)
 
+
+
+def _pool_ticks(path: Path, equities: list[float], *, start_ms: int = 1_796_000_000_000) -> Path:
+    pd.DataFrame(
+        {
+            "tick_ms": [start_ms + i * pool.MS_PER_HOUR for i in range(len(equities))],
+            "equity_usd": equities,
+            "open_positions": [5] * len(equities),
+        }
+    ).to_parquet(path, index=False)
+    return path
+
+
+def test_pool_drawdown_forgets_a_recovered_scar_only_after_the_window(tmp_path: Path) -> None:
+    """The pool changes membership daily: an all-time maximum drawdown latched it forever."""
+    window_h = pool.DRAWDOWN_WINDOW_MS // pool.MS_PER_HOUR
+    scar = [50_000.0] * 24 + [47_800.0] * 24  # -4.4% from the 50k peak
+    recovered = [50_300.0] * (window_h + 1)
+    metrics = pool._read_sleeve_tick_metrics(_pool_ticks(tmp_path / "a.parquet", scar + recovered))
+    assert metrics["trailing_dd_pct"] == pytest.approx(0.0)
+
+    # Inside the window the old drawdown still counts.
+    metrics = pool._read_sleeve_tick_metrics(_pool_ticks(tmp_path / "b.parquet", scar + recovered[:48]))
+    assert metrics["trailing_dd_pct"] == pytest.approx(4.4, abs=1e-6)
+
+    # An unrecovered loss is never forgiven by waiting: current drawdown from the all-time peak.
+    flat_below = [48_000.0] * (window_h + 1)
+    metrics = pool._read_sleeve_tick_metrics(_pool_ticks(tmp_path / "c.parquet", scar + flat_below))
+    assert metrics["trailing_dd_pct"] == pytest.approx(4.0, abs=1e-6)
+
+
+def test_pool_graduation_drawdown_uses_windowed_tick_metrics_not_all_time_returns() -> None:
+    doc = {
+        "policy": {"max_single_model_share": 0.25},
+        "models": [{"active_signal": True, "effective_tier": "sandbox", "ensemble_share": 0.25} for _ in range(4)],
+    }
+    state = dict(
+        equity_usd=50_400, starting_capital_usd=50_000, net_btc_beta=0.1, positions_count=10,
+        sleeve_obs_count=400, sleeve_live_hours=400, sleeve_sharpe=1.5,
+        returns=[-0.044] + [0.0] * 30 + [0.05],  # all-time scar of 4.4%, since recovered
+    )
+    windowed = pool.evaluate_promoted_pool_graduation(doc, state, tick_metrics={"trailing_dd_pct": 0.5})
+    assert windowed["gate_results"]["drawdown"]
+    # Without windowed tick metrics the returns replay stays the fail-closed fallback.
+    fallback = pool.evaluate_promoted_pool_graduation(doc, state)
+    assert not fallback["gate_results"]["drawdown"]

@@ -1324,6 +1324,10 @@ def _opt_finite_float(val: object) -> float | None:
     return x if math.isfinite(x) else None
 
 
+# Validation window for the worst drawdown in the graduation gate (14 days).
+DRAWDOWN_WINDOW_MS = 14 * 24 * MS_PER_HOUR
+
+
 def _read_sleeve_tick_metrics(ticks_path: Path) -> dict[str, Any]:
     """Compute causal clean live hours, tick count, annualized Sharpe, and trailing DD from ``ticks.parquet``."""
     empty: dict[str, Any] = {
@@ -1370,10 +1374,16 @@ def _read_sleeve_tick_metrics(ticks_path: Path) -> dict[str, Any]:
     eq_arr = work["_eq"].to_numpy(dtype=float)
     elapsed_hours = max(0.0, float((ts_arr[-1] - ts_arr[0]) / float(MS_PER_HOUR)))
 
-    # Trailing peak-to-trough drawdown magnitude (% positive)
+    # Drawdown: the current loss from the all-time peak, so a loss is never forgiven before it
+    # is recovered, and the worst drawdown inside the trailing validation window. The pool's
+    # membership changes daily, so an all-time maximum of a recovered scar would latch forever.
     peaks = np.maximum.accumulate(eq_arr)
     dds = np.where(peaks > _EPS, (1.0 - eq_arr / peaks) * 100.0, 0.0)
-    trailing_dd_pct = round(max(0.0, float(np.max(dds))), 4) if len(dds) else 0.0
+    in_window = ts_arr >= ts_arr[-1] - DRAWDOWN_WINDOW_MS
+    win_eq = eq_arr[in_window]
+    win_peaks = np.maximum.accumulate(win_eq)
+    win_dds = np.where(win_peaks > _EPS, (1.0 - win_eq / win_peaks) * 100.0, 0.0)
+    trailing_dd_pct = round(max(0.0, float(dds[-1]), float(np.max(win_dds))), 4) if len(dds) else 0.0
 
     # Clean live step hours (cap each gap at 2h so outages cannot spoof elapsed proof)
     step_rets: list[float] = []
@@ -1536,12 +1546,13 @@ def evaluate_promoted_pool_graduation(
         state_dd_val = _opt_finite_float(raw_state_dd)
         if state_dd_val is not None:
             dd_candidates.append(abs(state_dd_val))
-        if isinstance(tick_metrics, Mapping):
-            tm_dd = _opt_finite_float(tick_metrics.get("trailing_dd_pct"))
-            if tm_dd is not None:
-                dd_candidates.append(abs(tm_dd))
+        tm_dd = _opt_finite_float(tick_metrics.get("trailing_dd_pct")) if isinstance(tick_metrics, Mapping) else None
+        if tm_dd is not None:
+            dd_candidates.append(abs(tm_dd))
         rets_for_dd = s_info.get("returns")
-        if isinstance(rets_for_dd, (list, tuple)) and rets_for_dd:
+        # The returns replay the same ticks.parquet without timestamps, so it can only give the
+        # all-time maximum. It is the fallback when the windowed tick metrics are unavailable.
+        if tm_dd is None and isinstance(rets_for_dd, (list, tuple)) and rets_for_dd:
             eq_curve = 1.0
             peak_curve = 1.0
             ret_dd_max = 0.0
