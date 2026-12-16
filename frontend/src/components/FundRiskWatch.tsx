@@ -1,13 +1,30 @@
+import { CheckCircleIcon } from "@phosphor-icons/react/dist/csr/CheckCircle";
 import { ShieldCheckIcon } from "@phosphor-icons/react/dist/csr/ShieldCheck";
 import { useEffect, useState } from "react";
 import { fmtInt, fmtPct, fmtSignedUsd, fmtUsd, num, signCls } from "../helpers";
 import { useLang } from "../i18n";
-import type { AutopilotState, PaperRiskWatch } from "../types";
+import type { AutopilotState, AutopilotTickPoint, PaperRiskWatch } from "../types";
+import { MiniSpark, TrendDelta, tickSeries } from "./HomeVisuals";
 
 const DAY = 86_400_000;
 const WATCH_TTL = 300_000;
 
-type WatchedFund = Pick<AutopilotState, "last_tick_ms" | "nav_guard_pending_ms">;
+type WatchedFund = Pick<AutopilotState, "last_tick_ms" | "nav_guard_pending_ms"> & {
+  starting_capital_usd?: number | null;
+};
+
+/**
+ * Share of the active loss allowance still available: the remaining buffer against the
+ * buffer plus what was already given back since the day's opening or peak equity.
+ */
+export function lossBudgetLeft(watch: PaperRiskWatch): number | null {
+  const buffer = num(watch.next_loss_buffer_usd);
+  const est = num(watch.estimated_net_usd);
+  if (buffer === null || est === null || buffer < 0) return null;
+  const ref = Math.max(num(watch.budget.opening_net_usd) ?? est, num(watch.budget.peak_net_usd) ?? est);
+  const total = buffer + Math.max(0, ref - est);
+  return total > 0 ? Math.min(1, buffer / total) : 0;
+}
 
 function usable(watch: PaperRiskWatch, fund: WatchedFund, now: number) {
   const ts = num(watch.ts_ms);
@@ -19,8 +36,9 @@ function usable(watch: PaperRiskWatch, fund: WatchedFund, now: number) {
     num(watch.budget.daily_pnl_usd) !== null && num(watch.estimated_net_usd) !== null;
 }
 
-export function FundRiskWatch({ fund, watch, sleeveName, history }: {
+export function FundRiskWatch({ fund, watch, sleeveName, history, ticks }: {
   history?: React.ReactNode;
+  ticks?: AutopilotTickPoint[] | null;
   fund: WatchedFund;
   watch?: PaperRiskWatch | null;
   sleeveName: (key: string) => string;
@@ -70,6 +88,22 @@ export function FundRiskWatch({ fund, watch, sleeveName, history }: {
   );
   const peak = Math.max(1, ...moves.map(([, value]) => Math.abs(value)));
   const healthy = mode === "normal" && complete && !watch.urgent && !watch.reserve_guard?.blocked;
+  const opening = num(watch.budget.opening_net_usd);
+  const dayPct = opening !== null && opening > 0 ? (pnl / opening) * 100 : null;
+  const start = num(fund.starting_capital_usd);
+  const sinceStartPct = start !== null && start > 0 ? ((watch.estimated_net_usd - start) / start) * 100 : null;
+  const dayStart = watch.budget.day_utc * DAY;
+  const fundTicks = tickSeries(ticks).filter((p) => p.ts <= watch.ts_ms);
+  const daySeries = opening === null ? [] : [
+    0,
+    ...fundTicks.filter((p) => p.ts >= dayStart).map((p) => p.value - opening),
+    pnl,
+  ];
+  const equitySeries = [
+    ...fundTicks.filter((p) => p.ts >= watch.ts_ms - DAY).map((p) => p.value),
+    watch.estimated_net_usd,
+  ];
+  const budgetLeft = lossBudgetLeft(watch);
   return (
     <section className={history ? "overview-watch" : "card fund-watch"} data-testid="fund-risk-watch">
       {history ? (
@@ -93,7 +127,7 @@ export function FundRiskWatch({ fund, watch, sleeveName, history }: {
         </div>
       ) : <>
       <div className="fund-watch-heading">
-        <strong>{t("Demo fund · Intraday risk", "Демофонд · Риск за день")}</strong>
+        <strong>{t("Demo fund — Intraday risk", "Демофонд — Риск за день")}</strong>
         <span className={`badge ${mode === "normal" && complete && !watch.urgent ? "badge-ok" : "badge-warn"}`}>
           {status}
         </span>
@@ -101,22 +135,60 @@ export function FundRiskWatch({ fund, watch, sleeveName, history }: {
         <span className="muted">{utc(watch.ts_ms)}</span>
       </div>
       <div className="fund-watch-values">
-        <div>
-          <span>{t("Today’s P&L · estimate", "За сегодня · оценка")}</span>
-          <b className={signCls(pnl)}>{fmtSignedUsd(pnl)}</b>
+        <div className="fund-tile">
+          <span>{t("Today’s P&L — estimate", "За сегодня — оценка")}</span>
+          <div className="fund-tile-row">
+            <b className={signCls(pnl)}>{fmtSignedUsd(pnl)}</b>
+            <TrendDelta pct={dayPct} title={t("Versus the UTC day opening", "От начала дня UTC")} />
+            <MiniSpark values={daySeries} label={t("Today’s P&L trend", "Динамика результата за сегодня")} />
+          </div>
         </div>
-        <div>
+        <div className="fund-tile">
           <span>{t("Estimated equity", "Оценка капитала")}</span>
-          <b>{fmtUsd(watch.estimated_net_usd)}</b>
+          <div className="fund-tile-row">
+            <b>{fmtUsd(watch.estimated_net_usd)}</b>
+            <TrendDelta pct={sinceStartPct} title={t("Since launch", "С запуска")} />
+            <MiniSpark values={equitySeries} label={t("Fund equity, last 24h", "Капитал фонда за 24 часа")} />
+          </div>
         </div>
-        <div>
+        <div className="fund-tile fund-tile-limit">
           {limit}
+          {!defensive && complete && (
+            <span className={`fund-tile-flag ${healthy ? "pos" : budgetLeft !== null && budgetLeft < 0.25 ? "neg" : "warn"}`}>
+              <i aria-hidden="true" />
+              {healthy ? t("Safe", "Безопасно")
+                : budgetLeft !== null && budgetLeft < 0.25 ? t("Near the limit", "Близко к лимиту")
+                : t("Watch", "Под наблюдением")}
+            </span>
+          )}
+          {budgetLeft !== null && !defensive && complete && (
+            <div
+              className="fund-tile-meter"
+              role="meter"
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={Math.round(budgetLeft * 100)}
+              aria-label={t("Loss allowance left today", "Остаток допустимого убытка на сегодня")}
+              title={t("Loss allowance left today", "Остаток допустимого убытка на сегодня")}
+            >
+              <span
+                className={budgetLeft < 0.25 ? "is-low" : budgetLeft < 0.5 ? "is-mid" : ""}
+                style={{ width: `${Math.max(2, budgetLeft * 100)}%` }}
+              />
+            </div>
+          )}
         </div>
-        <div>
-          <span>{t("Fresh quotes · XS and CTA", "Свежие цены · корзины и CTA")}</span>
-          <b className={complete ? "" : "warn"}>
-            {received === null || required === null ? "—" : `${fmtInt(received)} / ${fmtInt(required)}`}
-          </b>
+        <div className="fund-tile">
+          <span>{t("Fresh quotes — baskets & CTA", "Свежие цены — корзины и CTA")}</span>
+          <div className="fund-tile-row">
+            <b className={complete ? "" : "warn"}>
+              {received === null || required === null ? "—" : `${fmtInt(received)} / ${fmtInt(required)}`}
+            </b>
+            <span className={`fund-tile-sync ${complete ? "pos" : "warn"}`}>
+              {complete && <CheckCircleIcon size={18} weight="fill" aria-hidden="true" />}
+              {complete ? t("In sync", "Синхронизировано") : t("Incomplete", "Неполные")}
+            </span>
+          </div>
         </div>
       </div>
       </>}

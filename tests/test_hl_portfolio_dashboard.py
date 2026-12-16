@@ -98,3 +98,31 @@ def test_portfolio_dashboard_renders_empty_and_populated_artifacts(tmp_path: Pat
     assert "ADL Rank" in pop_html
     assert "H6 Стресс BookMid" in pop_html
     assert pop_html.count("Простыми словами:") == 6
+
+
+def test_autopilot_equity_curve_is_slim_ordered_and_skips_bad_rows(tmp_path: Path):
+    ticks = [
+        {"tick_ms": 1_000, "net_equity_usd": 250_000.123, "gross_leverage": 1.0},
+        {"tick_ms": None, "net_equity_usd": 250_010.0},
+        {"tick_ms": 2_000, "net_equity_usd": "nan"},
+        {"tick_ms": 3_000, "net_equity_usd": 0},
+        {"tick_ms": "4000", "net_equity_usd": "250020.5"},
+    ]
+    assert dash.autopilot_equity_curve(ticks) == [
+        {"tick_ms": 1_000, "net_equity_usd": 250_000.12},
+        {"tick_ms": 4_000, "net_equity_usd": 250_020.5},
+    ]
+    assert dash.autopilot_equity_curve(ticks, limit=1) == [{"tick_ms": 4_000, "net_equity_usd": 250_020.5}]
+    assert dash.autopilot_equity_curve([], limit=10) == []
+
+    (tmp_path / "hl_autopilot").mkdir(parents=True)
+    import pandas as pd
+
+    pd.DataFrame(
+        [{"tick_ms": 1_700_000_000_000 + i * 60_000, "net_equity_usd": 250_000.0 + i, "rebalanced": False} for i in range(300)]
+    ).to_parquet(tmp_path / "hl_autopilot" / "ticks.parquet")
+    payload = dash.collect_dashboard_payload(tmp_path)
+    curve = payload["autopilot_equity_curve"]
+    assert len(curve) == dash.AUTOPILOT_EQUITY_CURVE_POINTS
+    assert set(curve[0]) == {"tick_ms", "net_equity_usd"}
+    assert curve[-1] == {"tick_ms": 1_700_000_000_000 + 299 * 60_000, "net_equity_usd": 250_299.0}

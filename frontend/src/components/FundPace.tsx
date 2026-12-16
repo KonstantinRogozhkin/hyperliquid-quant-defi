@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { fmtPct, fmtSignedUsd, fmtUsd, num, signCls } from "../helpers";
 import { useLang } from "../i18n";
 import type { PaybackStrategyRow } from "../types";
@@ -23,38 +24,95 @@ export function FundGoal({ row }: { row: PaybackStrategyRow }) {
   );
 }
 
-export function FundPace({ row }: { row?: PaybackStrategyRow | null }) {
+type PaceItem = { key: string; label?: string; value: ReactNode };
+
+/**
+ * Average realized pace since launch plus forward carry scenarios.
+ * `layout="grid"` renders the Home PRO variant: a highlighted pace banner and a chip grid.
+ */
+export function FundPace({
+  row,
+  layout = "stack",
+  extra,
+}: {
+  row?: PaybackStrategyRow | null;
+  layout?: "stack" | "grid";
+  extra?: ReactNode;
+}) {
   const { t } = useLang();
   const observed = row?.observed_net_pnl_per_day_usd;
   const day = t("d", "д");
+  const items: PaceItem[] = [
+    {
+      key: "carry",
+      label: t("Estimated net carry", "Прогноз чистого кэрри"),
+      value: row ? `${fmtSignedUsd(row.net_carry_per_day_usd)}/${day} · ${fmtPct(row.current_net_apr_pct, 1)} APR` : "—",
+    },
+  ];
+  if (row?.observed_net_apr_pct != null) {
+    items.push({
+      key: "observed-apr",
+      label: t("Since start, annualized", "С запуска в годовом выражении"),
+      value: fmtPct(row.observed_net_apr_pct),
+    });
+  }
+  if (row?.spot_net_carry_per_day_usd != null && row.spot_net_carry_per_day_usd !== row.net_carry_per_day_usd) {
+    items.push({
+      key: "spot",
+      label: t("At spot rates", "По текущим ставкам"),
+      value: `${fmtSignedUsd(row.spot_net_carry_per_day_usd)}/${day}`,
+    });
+  }
+  if (row?.largest_cex_dex_coin && row.net_carry_without_top_cex_dex_per_day_usd != null) {
+    items.push({
+      key: "ex-top",
+      label: `${t("Estimate excluding", "Прогноз без")} ${row.largest_cex_dex_coin} (CEX×DEX)`,
+      value: `${fmtSignedUsd(row.net_carry_without_top_cex_dex_per_day_usd)}/${day}`,
+    });
+  }
+  if (row?.strategy_id === "autopilot") {
+    items.push({ key: "goal", value: <FundGoal row={row} /> });
+  }
+  if (row?.reference_tier0_apr_pct != null) {
+    items.push({
+      key: "tier0",
+      label: t("Current Tier-0 rate", "Ставка резерва сейчас"),
+      value: `${fmtPct(row.reference_tier0_apr_pct)} APR`,
+    });
+  }
+
+  const paceValue = observed == null ? "—" : `${fmtSignedUsd(observed)}/${day}`;
+
+  if (layout === "grid") {
+    return (
+      <div className="fund-pace" data-testid="fund-pace">
+        <div className={`fund-pace-banner ${signCls(observed) || "flat"}`}>
+          <span>{t("Average net P&L since start", "Средний результат с запуска")}</span>
+          <b className={signCls(observed)}>{paceValue}</b>
+        </div>
+        <div className="fund-pace-grid">
+          {items.map((it) => (
+            <div key={it.key} className="fund-pace-chip">
+              {it.label && <span>{it.label}</span>}
+              <b>{it.value}</b>
+            </div>
+          ))}
+          {extra && <div className="fund-pace-chip">{extra}</div>}
+        </div>
+      </div>
+    );
+  }
+
   return (
     <>
       <div className="kpi-label">{t("Average net P&L since start", "Средний результат с запуска")}</div>
-      <div className={`kpi-value ${signCls(observed)}`}>
-        {observed == null ? "—" : `${fmtSignedUsd(observed)}/${day}`}
-      </div>
-      <div className="kpi-sub">
-        {t("Estimated net carry", "Прогноз чистого кэрри")}{" "}
-        {row ? `${fmtSignedUsd(row.net_carry_per_day_usd)}/${day} · ${fmtPct(row.current_net_apr_pct, 1)} APR` : "—"}
-      </div>
-      {row?.observed_net_apr_pct != null && (
-        <div className="kpi-sub">{t("Since start, annualized", "С запуска в годовом выражении")} {fmtPct(row.observed_net_apr_pct)}</div>
-      )}
-      {row?.spot_net_carry_per_day_usd != null && row.spot_net_carry_per_day_usd !== row.net_carry_per_day_usd && (
-        <div className="kpi-sub">
-          {t("At spot rates", "По текущим ставкам")} {fmtSignedUsd(row.spot_net_carry_per_day_usd)}/{day}
+      <div className={`kpi-value ${signCls(observed)}`}>{paceValue}</div>
+      {items.map((it) => (
+        <div key={it.key} className="kpi-sub">
+          {it.label ? <>{it.label} {it.value}</> : it.value}
         </div>
-      )}
-      {row?.largest_cex_dex_coin && row.net_carry_without_top_cex_dex_per_day_usd != null && (
-        <div className="kpi-sub">
-          {t("Estimate excluding", "Прогноз без")} {row.largest_cex_dex_coin} (CEX×DEX){" "}
-          {fmtSignedUsd(row.net_carry_without_top_cex_dex_per_day_usd)}/{day}
-        </div>
-      )}
-      {row?.strategy_id === "autopilot" && <div className="kpi-sub"><FundGoal row={row} /></div>}
-      {row?.reference_tier0_apr_pct != null && (
-        <div className="kpi-sub">{t("Current Tier-0 rate", "Ставка резерва сейчас")} {fmtPct(row.reference_tier0_apr_pct)} APR</div>
-      )}
+      ))}
+      {extra}
     </>
   );
 }

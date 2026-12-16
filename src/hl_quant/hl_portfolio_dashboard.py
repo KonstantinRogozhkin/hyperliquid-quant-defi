@@ -41,6 +41,30 @@ def _read_parquet_records(path: Path, limit: int | None = None, *, head: bool = 
         return []
 
 
+AUTOPILOT_EQUITY_CURVE_POINTS = 240
+
+
+def autopilot_equity_curve(
+    ticks: list[dict[str, Any]], limit: int = AUTOPILOT_EQUITY_CURVE_POINTS
+) -> list[dict[str, float | int]]:
+    """Slim ``tick_ms`` / ``net_equity_usd`` pairs for Home charts.
+
+    The full ``autopilot_ticks`` rows carry ~25 fields each (~100 KB per overview); Home only plots
+    net equity over time, so it requests this compact series via ``?include=``.
+    """
+    out: list[dict[str, float | int]] = []
+    for row in ticks[-limit:] if limit > 0 else []:
+        try:
+            ts = int(float(row.get("tick_ms")))
+            equity = float(row.get("net_equity_usd"))
+        except (TypeError, ValueError):
+            continue
+        if ts <= 0 or not math.isfinite(equity) or equity <= 0:
+            continue
+        out.append({"tick_ms": ts, "net_equity_usd": round(equity, 2)})
+    return out
+
+
 def _mask_dashboard_addr(addr: object) -> str:
     s = str(addr or "—").strip()
     if os.environ.get("HL_EXPOSE_ACCOUNT_ADDRESS", "").strip().lower() in {"1", "true", "yes", "on"}:
@@ -252,6 +276,7 @@ def collect_dashboard_payload(data_root: Path) -> dict[str, Any]:
         "spot_perp_scan": spot_perp_scan,
         "autopilot": autopilot,
         "autopilot_ticks": autopilot_ticks,
+        "autopilot_equity_curve": autopilot_equity_curve(autopilot_ticks),
         "boros": boros_snap,
         "yield_stack": yield_snap,
         "frontier_history": frontier_hist,
