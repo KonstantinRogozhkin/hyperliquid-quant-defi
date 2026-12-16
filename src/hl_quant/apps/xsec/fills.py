@@ -103,6 +103,8 @@ def _open_position(
             "side": new_side,
             "notional_usd": round(abs(raw_target_ntl), 2),
             "price": cur_px,
+            "qty_delta": new_pos["qty"],
+            "qty_after": new_pos["qty"],
             "cost_usd": round(opening_cost_usd, 4),
             "entry_fee_usd": round(open_cost.fee, 4),
             "entry_slippage_usd": round(open_cost.slippage, 4),
@@ -196,6 +198,8 @@ def _close_position(
             "side": str(cur_pos.get("side") or ("long" if cur_signed_ntl > 0 else "short")),
             "notional_usd": round(close_ntl, 2),
             "price": cur_px,
+            "qty_delta": -as_float(cur_pos.get("qty"), 0.0),
+            "qty_after": 0.0,
             "cost_usd": round(close_fee, 4),
             "entry_fee_usd": round(as_float(cur_pos.get("entry_fee_usd"), 0.0), 4),
             "entry_slippage_usd": round(as_float(cur_pos.get("entry_slippage_usd"), 0.0), 4),
@@ -236,7 +240,8 @@ def _resize_position(
 ) -> None:
     # Same-side resize
     is_trim = abs(raw_target_ntl) < abs(cur_signed_ntl)
-    old_abs_qty = abs(as_float(cur_pos.get("qty"), 0.0))
+    old_qty = as_float(cur_pos.get("qty"), 0.0)
+    old_abs_qty = abs(old_qty)
     new_qty = raw_target_ntl / cur_px
     new_abs_qty = abs(new_qty)
     cur_pos["qty"] = new_qty
@@ -377,6 +382,8 @@ def _resize_position(
             "side": str(cur_pos.get("side") or ("long" if raw_target_ntl > 0 else "short")),
             "notional_usd": round(trade_ntl, 2),
             "price": cur_px,
+            "qty_delta": new_qty - old_qty,
+            "qty_after": new_qty,
             "cost_usd": round(fee_usd, 4),
             "entry_fee_usd": 0.0 if is_trim else round(fee_part_usd, 4),
             "entry_slippage_usd": 0.0 if is_trim else round(slip_part_usd, 4),
