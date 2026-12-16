@@ -21,6 +21,8 @@ MASTER = "0x6b9C2Ee61bEaCF9Ca805A7b5620F21C241573afD"
 SUB = "0x1111111111111111111111111111111111111111"
 OTHER = "0x2222222222222222222222222222222222222222"
 _MM_ENV = (
+    "HL_MM_TESTNET_ACCOUNT_ADDRESS",
+    "HL_MM_TESTNET_PRIVATE_KEY",
     "HL_MM_TESTNET_SUBACCOUNT",
     "HL_TESTNET_SUBACCOUNTS_JSON",
     "HL_TESTNET_ACCOUNT_ADDRESS",
@@ -59,6 +61,57 @@ def test_resolve_mm_subaccount(env: dict[str, str], expected_addr: str | None, r
     addr, reason = mtl.resolve_mm_subaccount(env)
     assert addr == expected_addr
     assert reason_part in reason
+
+
+_MM_KEY = "0x" + "22" * 32
+
+
+@pytest.mark.parametrize(
+    ("env", "expected", "reason_part"),
+    [
+        ({}, None, "missing"),
+        (
+            {"HL_MM_TESTNET_ACCOUNT_ADDRESS": OTHER, "HL_MM_TESTNET_PRIVATE_KEY": _MM_KEY},
+            (OTHER, "HL_MM_TESTNET_PRIVATE_KEY", None),
+            "own_account",
+        ),
+        ({"HL_MM_TESTNET_ACCOUNT_ADDRESS": OTHER}, None, "missing HL_MM_TESTNET_PRIVATE_KEY"),
+        (
+            {"HL_MM_TESTNET_ACCOUNT_ADDRESS": MASTER, "HL_MM_TESTNET_PRIVATE_KEY": _MM_KEY, "HL_TESTNET_ACCOUNT_ADDRESS": MASTER},
+            None,
+            "equals",
+        ),
+        ({"HL_MM_TESTNET_ACCOUNT_ADDRESS": "0x12", "HL_MM_TESTNET_PRIVATE_KEY": _MM_KEY}, None, "invalid"),
+        # A dedicated wallet wins over a configured sub-account.
+        (
+            {
+                "HL_MM_TESTNET_ACCOUNT_ADDRESS": OTHER,
+                "HL_MM_TESTNET_PRIVATE_KEY": _MM_KEY,
+                "HL_MM_TESTNET_SUBACCOUNT": SUB,
+                "HL_TESTNET_ACCOUNT_ADDRESS": MASTER,
+                "HL_TESTNET_PRIVATE_KEY": "0x" + "11" * 32,
+            },
+            (OTHER, "HL_MM_TESTNET_PRIVATE_KEY", None),
+            "own_account",
+        ),
+        (
+            {"HL_MM_TESTNET_SUBACCOUNT": SUB, "HL_TESTNET_ACCOUNT_ADDRESS": MASTER, "HL_TESTNET_PRIVATE_KEY": "0x" + "11" * 32},
+            (SUB, "HL_TESTNET_PRIVATE_KEY", SUB),
+            "sub_account",
+        ),
+        ({"HL_MM_TESTNET_SUBACCOUNT": SUB}, None, "needs HL_TESTNET_PRIVATE_KEY"),
+    ],
+)
+def test_resolve_mm_testnet_account(
+    env: dict[str, str], expected: tuple[str, str, str | None] | None, reason_part: str
+) -> None:
+    acct, reason = mtl.resolve_mm_testnet_account(env)
+    assert reason_part in reason
+    if expected is None:
+        assert acct is None
+    else:
+        assert acct is not None
+        assert (acct.address, acct.key_env, acct.vault_address) == expected
 
 
 # --------------------------------------------------------------------------- ledger primitives
@@ -236,7 +289,7 @@ def test_runner_refuses_live_quoting_without_subaccount(tmp_path: Path, monkeypa
     monkeypatch.setattr(ex, "HyperliquidTestnetSDKAdapter", lambda *a, **k: built.append((a, k)))
     res = CliRunner().invoke(testnet_cli.app, ["--coins", "BTC", "--execute-testnet", "--output-dir", str(tmp_path)])
     assert res.exit_code != 0
-    assert "sub-account" in res.output
+    assert "dedicated MM account" in res.output
     assert built == []
 
 
@@ -289,6 +342,30 @@ def test_runner_quotes_on_subaccount_and_updates_live_ledger(tmp_path: Path, mon
     assert call["max_drawdown_pct"] == pytest.approx(4.0)
 
 
+def test_runner_quotes_on_dedicated_wallet_with_its_own_key(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _live_env(monkeypatch, sub=None)
+    monkeypatch.setenv("HL_MM_TESTNET_ACCOUNT_ADDRESS", OTHER)
+    monkeypatch.setenv("HL_MM_TESTNET_PRIVATE_KEY", _MM_KEY)
+    adapter_calls: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
+    session_kwargs: dict[str, Any] = {}
+
+    class _Adapter:
+        def __init__(self, *a: Any, **k: Any) -> None:
+            adapter_calls.append((a, k))
+
+    async def _fake_session(coins: list[str], **kwargs: Any) -> dict[str, Any]:
+        session_kwargs.update(kwargs)
+        return {"summaries": {}, "fills_df": pd.DataFrame(), "quotes_df": pd.DataFrame()}
+
+    monkeypatch.setattr(ex, "HyperliquidTestnetSDKAdapter", _Adapter)
+    monkeypatch.setattr(testnet_cli.mm, "run_multi_coin_mm_ws_session", _fake_session)
+    monkeypatch.setattr(testnet_cli.mtl, "update_mm_testnet_ledger", lambda *_a, **_k: {})
+    res = CliRunner().invoke(testnet_cli.app, ["--coins", "BTC", "--execute-testnet", "--output-dir", str(tmp_path)])
+    assert res.exit_code == 0, res.output
+    assert adapter_calls == [((_MM_KEY, OTHER), {})]  # its own key, no vaultAddress, never the master key
+    assert session_kwargs["account_address"] == OTHER
+
+
 # --------------------------------------------------------------------------- scheduler
 
 
@@ -316,6 +393,17 @@ def test_scheduler_job_needs_execution_opt_in_and_subaccount(monkeypatch: pytest
 
     monkeypatch.setenv("HL_MM_TESTNET_LIVE", "false")
     assert spec.is_enabled()[0] is False
+    monkeypatch.delenv("HL_MM_TESTNET_LIVE")
+
+    # Dedicated wallet mode works without a sub-account.
+    monkeypatch.delenv("HL_MM_TESTNET_SUBACCOUNT")
+    monkeypatch.setenv("HL_MM_TESTNET_ACCOUNT_ADDRESS", OTHER)
+    ok, reason = spec.is_enabled()
+    assert ok is False and "HL_MM_TESTNET_PRIVATE_KEY" in reason  # the wallet's key is required
+    assert spec.has_required_credentials()[0] is False
+    monkeypatch.setenv("HL_MM_TESTNET_PRIVATE_KEY", _MM_KEY)
+    assert spec.is_enabled() == (True, "active")
+    assert spec.has_required_credentials() == (True, "credentials_ok")
 
     cmd = spec.build_command(Path("/root"), Path("/data"), False)
     assert "--execute-testnet" in cmd and "--flatten-on-exit" in cmd

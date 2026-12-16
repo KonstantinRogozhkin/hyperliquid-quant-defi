@@ -17,7 +17,8 @@ refuses to quote until an operator clears it (``reset_halt``). Every query is ha
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from datetime import datetime, timezone
 import json
 import math
@@ -43,7 +44,49 @@ def is_evm_address(value: str | None) -> bool:
     return addr.startswith("0x") and len(addr) == 42 and all(ch in "0123456789abcdefABCDEF" for ch in addr[2:])
 
 
-def resolve_mm_subaccount(env: dict[str, str] | None = None) -> tuple[str | None, str]:
+@dataclass(frozen=True, slots=True)
+class MmTestnetAccount:
+    """Where the live MM quotes and which env var holds the signing key.
+
+    ``vault_address`` is set only in sub-account mode (the master key signs for the sub-account).
+    """
+
+    address: str
+    key_env: str
+    vault_address: str | None
+    origin: str
+
+
+def resolve_mm_testnet_account(env: Mapping[str, str] | None = None) -> tuple[MmTestnetAccount | None, str]:
+    """The MM's own Testnet account, or ``(None, reason)``.
+
+    1. Dedicated wallet: ``HL_MM_TESTNET_ACCOUNT_ADDRESS`` signed by ``HL_MM_TESTNET_PRIVATE_KEY``.
+    2. Sub-account of the executor's master: see :func:`resolve_mm_subaccount`, signed by
+       ``HL_TESTNET_PRIVATE_KEY`` with ``vaultAddress``.
+
+    Either way the address must differ from ``HL_TESTNET_ACCOUNT_ADDRESS``: ``scheduleCancel`` and the
+    exit flatten are account-wide and would otherwise hit the rebalance executor.
+    """
+    src = os.environ if env is None else env
+    master = str(src.get("HL_TESTNET_ACCOUNT_ADDRESS", "") or "").strip()
+    own = str(src.get("HL_MM_TESTNET_ACCOUNT_ADDRESS", "") or "").strip()
+    if own:
+        if not is_evm_address(own):
+            return None, "invalid address in HL_MM_TESTNET_ACCOUNT_ADDRESS"
+        if master and master.lower() == own.lower():
+            return None, "HL_MM_TESTNET_ACCOUNT_ADDRESS equals HL_TESTNET_ACCOUNT_ADDRESS (MM needs its own account)"
+        if not str(src.get("HL_MM_TESTNET_PRIVATE_KEY", "") or "").strip():
+            return None, "missing HL_MM_TESTNET_PRIVATE_KEY"
+        return MmTestnetAccount(own, "HL_MM_TESTNET_PRIVATE_KEY", None, "HL_MM_TESTNET_ACCOUNT_ADDRESS"), "own_account"
+    sub, reason = resolve_mm_subaccount(src)
+    if sub is None:
+        return None, f"{reason} (or HL_MM_TESTNET_ACCOUNT_ADDRESS)" if reason.startswith("missing") else reason
+    if not (master and str(src.get("HL_TESTNET_PRIVATE_KEY", "") or "").strip()):
+        return None, "sub-account mode needs HL_TESTNET_PRIVATE_KEY and HL_TESTNET_ACCOUNT_ADDRESS"
+    return MmTestnetAccount(sub, "HL_TESTNET_PRIVATE_KEY", sub, reason), "sub_account"
+
+
+def resolve_mm_subaccount(env: Mapping[str, str] | None = None) -> tuple[str | None, str]:
     """The MM sub-account address and where it came from, or ``(None, reason)``.
 
     ``HL_MM_TESTNET_SUBACCOUNT`` wins; otherwise ``HL_TESTNET_SUBACCOUNTS_JSON["mm_as_sleeve"]``.
