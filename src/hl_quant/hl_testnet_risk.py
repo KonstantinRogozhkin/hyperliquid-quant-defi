@@ -310,16 +310,21 @@ def capital_floor_fields(
     capital_base_usd: float | None,
     *,
     max_capital_loss_pct: float = ex.RiskLimits().max_capital_loss_pct,
+    capital_floor_base_usd: float | None = None,
 ) -> dict[str, float]:
-    """Cumulative loss vs net external capital and headroom to the executor ``capital_floor`` gate.
+    """Cumulative loss and headroom to the executor ``capital_floor`` gate.
 
-    Empty when the capital base is unknown (ledger unreadable and no stored baseline).
+    ``capital_base_usd`` is the net external capital (reported as is); the loss is measured
+    against the unit-NAV ``capital_floor_base_usd`` when given, else against ``capital_base_usd``.
+    Empty when the base is unknown (ledger unreadable and no stored baseline).
     """
-    loss = ex.capital_loss_pct(equity_usd, capital_base_usd)
+    floor_base = capital_floor_base_usd if capital_floor_base_usd is not None else capital_base_usd
+    loss = ex.capital_loss_pct(equity_usd, floor_base)
     if loss is None:
         return {}
     out = {
-        "capital_base_usd": round(float(capital_base_usd or 0.0), 6),
+        "capital_base_usd": round(float(capital_base_usd if capital_base_usd is not None else floor_base or 0.0), 6),
+        "capital_floor_base_usd": round(float(floor_base or 0.0), 6),
         "capital_loss_pct": round(loss, 4),
         "capital_floor_loss_pct": float(max_capital_loss_pct),
     }
@@ -439,3 +444,124 @@ def update_drawdown_tracker(
         "drawdown_from_peak_pct": round(dd, 4),
         "max_drawdown_pct": round(max_dd, 4),
     }
+
+
+CAPITAL_FLOOR_STATE_NAME = "hl_testnet_capital_floor.json"
+
+
+def _audit_capital_points(audit_log_path: Path | None) -> list[tuple[float, float]]:
+    """``(net_external_flow_usd, equity_usd)`` of live executor audit records, oldest first."""
+    if audit_log_path is None or not audit_log_path.is_file():
+        return []
+    try:
+        lines = audit_log_path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return []
+    out: list[tuple[float, float]] = []
+    for line in lines:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            rec = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(rec, dict) or rec.get("mode") == "dry_run":
+            continue
+        flow = _opt_finite(rec.get("capital_base_usd"))
+        eq = _opt_finite(rec.get("equity_usd"))
+        if flow is None or eq is None or flow <= 0 or eq <= 0:
+            continue
+        out.append((flow, eq))
+    return out
+
+
+def replay_capital_floor_base(audit_log_path: Path | None) -> dict[str, float] | None:
+    """Rebuild the unit-NAV capital-floor base from the executor audit trail.
+
+    The first live record anchors the base at its net external capital (units bought at NAV 1);
+    every later change of net capital buys or redeems units at the equity of the record before it.
+    ``None`` when the audit log has no usable record.
+    """
+    pts = _audit_capital_points(audit_log_path)
+    if not pts:
+        return None
+    base, prev_flow = pts[0][0], pts[0][0]
+    prev_eq = pts[0][1]
+    for flow, eq in pts[1:]:
+        base = ex.unit_nav_capital_base(base, prev_flow, flow, pre_flow_equity_usd=prev_eq, current_equity_usd=eq)
+        prev_flow, prev_eq = flow, eq
+    if not (math.isfinite(base) and base > 0):
+        return None
+    return {"capital_floor_base_usd": base, "net_external_flow_usd": prev_flow, "last_equity_usd": prev_eq}
+
+
+def load_capital_floor_state(path: Path) -> dict[str, float] | None:
+    """Read the persisted unit-NAV capital-floor base (``None`` when absent or unreadable)."""
+    if not path.is_file():
+        return None
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(raw, dict):
+        return None
+    base = _opt_finite(raw.get("capital_floor_base_usd"))
+    flow = _opt_finite(raw.get("net_external_flow_usd"))
+    if base is None or base <= 0 or flow is None:
+        return None
+    out = {"capital_floor_base_usd": base, "net_external_flow_usd": flow}
+    last_eq = _opt_finite(raw.get("last_equity_usd"))
+    if last_eq is not None and last_eq > 0:
+        out["last_equity_usd"] = last_eq
+    return out
+
+
+def resolve_capital_floor_base(
+    path: Path,
+    *,
+    equity_usd: float,
+    cur_net_flow_usd: float | None,
+    audit_log_path: Path | None = None,
+    now_ms: int | None = None,
+    persist: bool = True,
+) -> float | None:
+    """Unit-NAV base the ``capital_floor`` gate measures cumulative loss against.
+
+    The stored base (or, the first time, one replayed from the executor audit log, else the
+    current net external capital) is carried across any flow since it was stored by
+    :func:`ex.unit_nav_capital_base`, using the equity recorded before that flow. A withdrawal to
+    another wallet therefore leaves the loss percentage unchanged instead of inflating it.
+
+    While the ledger is unreadable (``cur_net_flow_usd is None``) an unseen flow cannot be
+    priced, so the stored base is returned unchanged and nothing is persisted. ``None`` when no
+    base is known at all; callers then fall back to the net external capital.
+    """
+    state = load_capital_floor_state(path)
+    if state is None:
+        state = replay_capital_floor_base(audit_log_path)
+    if state is None:
+        if cur_net_flow_usd is None or not math.isfinite(cur_net_flow_usd) or cur_net_flow_usd <= 0:
+            return None
+        state = {"capital_floor_base_usd": float(cur_net_flow_usd), "net_external_flow_usd": float(cur_net_flow_usd)}
+    base = ex.unit_nav_capital_base(
+        state["capital_floor_base_usd"],
+        state["net_external_flow_usd"],
+        cur_net_flow_usd,
+        pre_flow_equity_usd=state.get("last_equity_usd"),
+        current_equity_usd=equity_usd,
+    )
+    if not (math.isfinite(base) and base > 0):
+        return None
+    eq_ok = math.isfinite(equity_usd) and equity_usd > 0
+    if persist and eq_ok and cur_net_flow_usd is not None and math.isfinite(cur_net_flow_usd):
+        ex._atomic_write_json(
+            path,
+            {
+                "capital_floor_base_usd": float(base),
+                "net_external_flow_usd": float(cur_net_flow_usd),
+                "last_equity_usd": float(equity_usd),
+                "updated_at_ms": int(now_ms if now_ms is not None else time.time() * 1000),
+            },
+        )
+    return float(base)

@@ -1630,8 +1630,21 @@ def main(
                 net_external_flow_usd=cur_net_flow,
                 persist=bool(execute_testnet and ex.hwm_persist_allowed(cur_net_flow, raw_prev_net_flow)),
             )
-        # Capital-floor base: net external capital; on a ledger outage fall back to the last stored baseline.
+        # Net external capital; on a ledger outage fall back to the last stored baseline.
         capital_base = cur_net_flow if cur_net_flow is not None else raw_prev_net_flow
+        # The floor gate measures loss against the unit-NAV base the risk probe owns, so moving
+        # capital to another wallet does not read as a loss (read-only here; the probe persists).
+        capital_floor_base = (
+            risk.resolve_capital_floor_base(
+                hwm_state.with_name(risk.CAPITAL_FLOOR_STATE_NAME),
+                equity_usd=oracle_eq if (math.isfinite(oracle_eq) and oracle_eq > 0.0) else account.equity_usd,
+                cur_net_flow_usd=cur_net_flow,
+                audit_log_path=audit_log if audit_log is not None else (hwm_state.parent / "hl_testnet_audit.jsonl"),
+                persist=False,
+            )
+            if account_addr
+            else None
+        )
         ratchet_eq = oracle_eq if (math.isfinite(oracle_eq) and oracle_eq > 0.0) else 0.0
         hwm = max(stored_hwm, ratchet_eq)
         if execute_testnet and account_addr and math.isfinite(account.equity_usd) and account.equity_usd > 0.0 and hwm > 0.0:
@@ -1669,7 +1682,9 @@ def main(
         )
         dd_pct_xfer = ex.drawdown_pct(eff_dd_eq_xfer, hwm)
         dd_breached = bool(limits.max_drawdown_pct > 0 and dd_pct_xfer >= limits.max_drawdown_pct)
-        cap_loss_xfer = ex.capital_loss_pct(eff_dd_eq_xfer, capital_base)
+        cap_loss_xfer = ex.capital_loss_pct(
+            eff_dd_eq_xfer, capital_floor_base if capital_floor_base is not None else capital_base
+        )
         cap_floor_breached = bool(
             limits.max_capital_loss_pct > 0
             and cap_loss_xfer is not None
@@ -1766,6 +1781,7 @@ def main(
             "orphan_target_weights": intended_targets,
             "oracle_equity_usd": oracle_eq,
             "capital_base_usd": capital_base,
+            "capital_floor_base_usd": capital_floor_base,
             "book_depth_usd": book_depth_usd,
             "blocked_entry_coins": h6_blocked | liq_blocked | allowlist_blocked,
             "asset_ctxs": asset_ctxs,
@@ -1825,6 +1841,7 @@ def main(
                 retained_coins=foreign_coin_set,
                 oracle_equity_usd=oracle_eq,
                 capital_base_usd=capital_base,
+                capital_floor_base_usd=capital_floor_base,
             )
             wd_hard_data = any(v.startswith(ex.HARD_DATA_VIOLATIONS) for v in wd_violations)
             wd_orphans = (

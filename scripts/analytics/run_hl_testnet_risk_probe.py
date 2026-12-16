@@ -47,6 +47,10 @@ def main(
     max_capital_loss_pct: float | None = typer.Option(
         None, help="Executor capital-floor limit, for headroom reporting only"
     ),
+    capital_floor_state: Path | None = typer.Option(
+        None,
+        help=f"Probe-owned unit-NAV capital-floor base (defaults to hwm_state.parent / {risk.CAPITAL_FLOOR_STATE_NAME})",
+    ),
 ) -> None:
     _load_dotenv(ROOT / ".env")
     eff_max_cap_loss = max_capital_loss_pct
@@ -305,8 +309,23 @@ def main(
         )
     )
     capital_base = cur_net_flow if cur_net_flow is not None else raw_prev_net_flow
+    cf_state = (
+        capital_floor_state if capital_floor_state is not None else (hwm_state.parent / risk.CAPITAL_FLOOR_STATE_NAME)
+    )
+    capital_floor_base = risk.resolve_capital_floor_base(
+        cf_state,
+        equity_usd=tracker_eq,
+        cur_net_flow_usd=cur_net_flow,
+        audit_log_path=eff_audit,
+        now_ms=account.observed_at_ms,
+    )
     snapshot.update(
-        risk.capital_floor_fields(tracker_eq, capital_base, max_capital_loss_pct=eff_max_cap_loss)
+        risk.capital_floor_fields(
+            tracker_eq,
+            capital_base,
+            max_capital_loss_pct=eff_max_cap_loss,
+            capital_floor_base_usd=capital_floor_base,
+        )
     )
     output_json.parent.mkdir(parents=True, exist_ok=True)
     tmp = output_json.with_name(f".{output_json.name}.{os.getpid()}.{threading.get_ident()}.tmp")
