@@ -25,6 +25,11 @@ export function lossBudgetLeft(watch: PaperRiskWatch): number | null {
   return total > 0 ? Math.min(1, buffer / total) : 0;
 }
 
+/** When a displayed estimate must disappear: its TTL or the end of its UTC day, whichever comes first. */
+export function riskWatchExpiryMs(watch: PaperRiskWatch): number {
+  return Math.min(watch.ts_ms + WATCH_TTL, (watch.budget.day_utc + 1) * DAY);
+}
+
 /** True when the intraday estimate belongs to the latest fund tick, is fresh and covers today (UTC). */
 export function isRiskWatchUsable(watch: PaperRiskWatch, fund: WatchedFund, now: number) {
   const ts = num(watch.ts_ms);
@@ -47,8 +52,7 @@ export function FundRiskWatch({ fund, watch, sleeveName, ticks }: {
   // Expire a displayed estimate even if automatic data refresh has been paused.
   useEffect(() => {
     if (!watch || !isRiskWatchUsable(watch, fund, Date.now())) return;
-    const expiry = Math.min(watch.ts_ms + WATCH_TTL, (watch.budget.day_utc + 1) * DAY);
-    const timer = window.setTimeout(() => refresh((n) => n + 1), Math.max(0, expiry - Date.now()));
+    const timer = window.setTimeout(() => refresh((n) => n + 1), Math.max(0, riskWatchExpiryMs(watch) - Date.now()));
     return () => window.clearTimeout(timer);
   }, [watch, fund]);
 

@@ -54,9 +54,12 @@ def autopilot_equity_curve(
     """
     out: list[dict[str, float | int]] = []
     for row in ticks[-limit:] if limit > 0 else []:
+        raw_ts, raw_equity = row.get("tick_ms"), row.get("net_equity_usd")
+        if raw_ts is None or raw_equity is None:
+            continue
         try:
-            ts = int(float(row.get("tick_ms")))
-            equity = float(row.get("net_equity_usd"))
+            ts = int(float(raw_ts))
+            equity = float(raw_equity)
         except (TypeError, ValueError):
             continue
         if ts <= 0 or not math.isfinite(equity) or equity <= 0:

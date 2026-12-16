@@ -5,7 +5,7 @@ import { useEffect, useMemo, useState } from "react";
 import { fmtPct, fmtSignedUsd, fmtUsd, fx, num, signCls } from "../helpers";
 import { useLang } from "../i18n";
 import type { AuthSessionPayload, OverviewPayload, PaybackStrategyRow, WorkspaceId } from "../types";
-import { isRiskWatchUsable } from "./FundRiskWatch";
+import { isRiskWatchUsable, riskWatchExpiryMs } from "./FundRiskWatch";
 import { FundEquityChart } from "./HomeVisuals";
 import { minLiqBufferPct, ruPlural, shortWallet, useHomeAccount } from "./HomeWalletCard";
 
@@ -60,6 +60,13 @@ export function SimpleHome({
   const quotesComplete = live
     ? num(live.quotes_required) !== null && live.quotes_received === live.quotes_required && !live.missing_books?.length
     : false;
+  // Re-render when the estimate expires (TTL or UTC midnight) even if no new overview arrives.
+  const [, refresh] = useState(0);
+  useEffect(() => {
+    if (!live) return;
+    const timer = window.setTimeout(() => refresh((n) => n + 1), Math.max(0, riskWatchExpiryMs(live) - Date.now()));
+    return () => window.clearTimeout(timer);
+  }, [live]);
   const cbTripped = Boolean(data?.circuit_breaker?.tripped);
   const anyAlert = Boolean(data?.onchain_events?.any_alert);
 
@@ -92,6 +99,13 @@ export function SimpleHome({
               badge: t("Risk paused", "Риск ограничен"),
               risk: t("Risk increases paused", "Рост риска остановлен"),
             }
+          : live.urgent
+            ? {
+                tone: "warn",
+                line: t("Risk recalculation requested", "Запрошен пересчёт риска"),
+                badge: t("Recalculating risk", "Пересчёт риска"),
+                risk: t("Reduction pending", "Ожидает сокращения"),
+              }
           : {
               tone: quotesComplete ? "ok" : "warn",
               line: quotesComplete ? t("Running normally", "Работает в штатном режиме") : t("Partial estimate", "Неполная оценка"),

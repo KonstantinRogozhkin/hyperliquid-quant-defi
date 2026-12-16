@@ -39,6 +39,13 @@ export function minLiqBufferPct(account: LiveAccountPayload): number | null {
   return min;
 }
 
+/** How often Home re-reads the signed-in account (the backend caches Hyperliquid reads for a few seconds). */
+export const HOME_ACCOUNT_REFRESH_MS = 60_000;
+
+/**
+ * Read-only account snapshot for the Home wallet cards, refreshed while mounted. A failed refresh drops
+ * the previous snapshot so old positions or liquidation estimates are never shown as current.
+ */
 export function useHomeAccount(address: string | null): AccountState | null {
   const [state, setState] = useState<AccountState | null>(null);
   useEffect(() => {
@@ -46,24 +53,34 @@ export function useHomeAccount(address: string | null): AccountState | null {
       setState(null);
       return;
     }
-    const controller = new AbortController();
-    setState({ status: "loading" });
+    let controller: AbortController | null = null;
     const qs = new URLSearchParams({ network: "mainnet", address });
-    fetch(`/api/v1/live/account?${qs.toString()}`, {
-      cache: "no-store",
-      credentials: "same-origin",
-      signal: controller.signal,
-    })
-      .then(async (res) => {
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const account = (await res.json()) as LiveAccountPayload;
-        if (!account?.summary) throw new Error("empty account payload");
-        if (!controller.signal.aborted) setState({ status: "ok", account });
+    const load = () => {
+      controller?.abort();
+      const current = new AbortController();
+      controller = current;
+      fetch(`/api/v1/live/account?${qs.toString()}`, {
+        cache: "no-store",
+        credentials: "same-origin",
+        signal: current.signal,
       })
-      .catch(() => {
-        if (!controller.signal.aborted) setState({ status: "error" });
-      });
-    return () => controller.abort();
+        .then(async (res) => {
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          const account = (await res.json()) as LiveAccountPayload;
+          if (!account?.summary) throw new Error("empty account payload");
+          if (!current.signal.aborted) setState({ status: "ok", account });
+        })
+        .catch(() => {
+          if (!current.signal.aborted) setState({ status: "error" });
+        });
+    };
+    setState({ status: "loading" });
+    load();
+    const timer = window.setInterval(load, HOME_ACCOUNT_REFRESH_MS);
+    return () => {
+      window.clearInterval(timer);
+      controller?.abort();
+    };
   }, [address]);
   return state;
 }

@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { SimpleHome } from "../components/SimpleHome";
 import { LangProvider } from "../i18n";
@@ -136,4 +136,21 @@ it("shows the signed-in wallet read-only and never substitutes a partial balance
   expect(wallet).not.toHaveTextContent("$9 000");
   expect(wallet).toHaveTextContent("Safety statusSafe");
   expect(within(wallet).queryByRole("button", { name: /deposit|withdraw/i })).toBeNull();
+});
+
+it("expires a fresh estimate on its own and flags a pending risk reduction", () => {
+  const { rerender } = render(view(overview(watch)));
+  expect(screen.getByTestId("simple-home")).toHaveTextContent("Running normally");
+  // No new overview arrives: the 5-minute TTL alone must drop the estimate.
+  act(() => vi.advanceTimersByTime(300_000));
+  expect(screen.getByTestId("simple-home")).toHaveTextContent("Waiting for a fresh risk check");
+  expect(screen.getByTestId("simple-home")).not.toHaveTextContent("Protected");
+
+  vi.setSystemTime(stamp);
+  rerender(view(overview({ ...watch, urgent: true })));
+  const home = screen.getByTestId("simple-home");
+  expect(home).toHaveTextContent("Fund status: Risk recalculation requested");
+  expect(home).toHaveTextContent("Risk limitReduction pending");
+  expect(home).not.toHaveTextContent("Running normally");
+  expect(home).not.toHaveTextContent("Protected");
 });

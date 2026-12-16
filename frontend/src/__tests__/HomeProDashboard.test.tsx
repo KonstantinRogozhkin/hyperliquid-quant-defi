@@ -1,9 +1,9 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { FundPace } from "../components/FundPace";
 import { FundRiskWatch, lossBudgetLeft } from "../components/FundRiskWatch";
 import { FundEquityChart } from "../components/HomeVisuals";
-import { HomeWalletCard, minLiqBufferPct } from "../components/HomeWalletCard";
+import { HOME_ACCOUNT_REFRESH_MS, HomeWalletCard, minLiqBufferPct } from "../components/HomeWalletCard";
 import { LangProvider } from "../i18n";
 import type { AuthSessionPayload, LiveAccountPayload, PaperRiskWatch, PaybackStrategyRow } from "../types";
 
@@ -177,4 +177,22 @@ it("keeps a failed open-orders request as unavailable instead of zero orders", a
   await waitFor(() => expect(card).toHaveTextContent("Active (2 positions)"));
   expect(card).toHaveTextContent("Orders unavailable");
   expect(card).not.toHaveTextContent("0 orders");
+});
+
+it("re-reads the account while Home stays open and drops the snapshot if a refresh fails", async () => {
+  vi.useFakeTimers();
+  const fetchMock = vi
+    .fn(async (_url: string) => new Response("{}", { status: 503 }))
+    .mockImplementationOnce(async () => new Response(JSON.stringify(account()), { status: 200 }));
+  vi.stubGlobal("fetch", fetchMock);
+  render(<LangProvider><HomeWalletCard session={session} onNavigate={() => undefined} /></LangProvider>);
+  await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+  const card = screen.getByTestId("home-wallet-card");
+  expect(card).toHaveTextContent("Active (2 positions)");
+
+  await act(async () => { await vi.advanceTimersByTimeAsync(HOME_ACCOUNT_REFRESH_MS); });
+  expect(fetchMock).toHaveBeenCalledTimes(2);
+  expect(card).not.toHaveTextContent("Active (2 positions)");
+  expect(card).not.toHaveTextContent("Safe");
+  expect(screen.getAllByText("No data yet")).toHaveLength(3);
 });
