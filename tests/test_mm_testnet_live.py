@@ -17,7 +17,7 @@ from hl_quant import scheduler as sched
 from hl_quant.diagnostics.mm import build_mm_diagnostics_payload, build_mm_testnet_live_block
 from scripts.analytics import run_hl_mm_testnet as testnet_cli
 
-MASTER = "0x6b9C2Ee61bEaCF9Ca805A7b5620F21C241573afD"
+MASTER = "0xAbCdEf0123456789aBcDeF0123456789AbCdEf01"
 SUB = "0x1111111111111111111111111111111111111111"
 OTHER = "0x2222222222222222222222222222222222222222"
 _MM_ENV = (
