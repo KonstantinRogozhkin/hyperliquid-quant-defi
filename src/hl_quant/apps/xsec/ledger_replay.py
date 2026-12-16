@@ -21,8 +21,10 @@ from typing import Any
 
 from hl_quant.common.num import as_float
 
-# Notional is rounded to cents on every row; allow that drift per replayed row.
+# A resize row's notional is |target - round(held, 2)| rounded to cents again, so it can be off by up
+# to two half-cents. The bound is converted to coin units at each row's own price.
 ROW_ROUNDING_USD = 0.01
+QTY_EPSILON = 1e-9
 MAX_AMBIGUOUS_ROWS_PER_SEGMENT = 16
 LEGACY_REPAIR_TAG = "legacy_resize_direction"
 
@@ -57,6 +59,22 @@ def is_ambiguous_legacy_resize(row: Mapping[str, Any]) -> bool:
         and _missing(row.get("is_trim"))
         and legacy_resize_direction(row) is None
     )
+
+
+def row_qty_uncertainty(row: Mapping[str, Any]) -> float:
+    """Largest quantity error a row's cent-rounded notional can hide, in coin units."""
+    if not _missing(row.get("qty_delta")):
+        return 0.0
+    price = as_float(row.get("price"), 0.0)
+    return ROW_ROUNDING_USD / price if price > 0.0 else math.inf
+
+
+def _close_end_qty(row: Mapping[str, Any]) -> float:
+    """Signed quantity a CLOSE row removed: the whole held leg at the closing mark."""
+    explicit = row.get("qty_delta")
+    if not _missing(explicit):
+        return -as_float(explicit, 0.0)
+    return _side_sign(row) * _row_qty(row)
 
 
 def signed_qty_delta(row: Mapping[str, Any], held_qty: float = 0.0) -> float:
@@ -106,33 +124,36 @@ class PositionMismatch:
     coin: str
     replayed_qty: float
     held_qty: float
-    diff_usd: float
-    tolerance_usd: float
+    diff_qty: float
+    tolerance_qty: float
 
 
 def reconcile_positions(
     rows: Iterable[Mapping[str, Any]],
     positions: Mapping[str, Mapping[str, Any]],
 ) -> list[PositionMismatch]:
-    """Compare the replayed ledger with held ``state.json`` positions; empty means reconciled."""
+    """Compare the replayed ledger with held ``state.json`` positions; empty means reconciled.
+
+    A CLOSE resets a coin to exactly zero, so the tolerance is the rounding uncertainty of the rows
+    since the coin's last CLOSE, each converted at its own price.
+    """
     rows_l = list(rows)
     replayed = replay_positions(rows_l)
-    rows_per_coin: dict[str, int] = {}
-    last_px: dict[str, float] = {}
+    open_uncertainty: dict[str, float] = {}
     for row in _ordered(rows_l):
         coin = str(row.get("coin") or "")
-        rows_per_coin[coin] = rows_per_coin.get(coin, 0) + 1
-        if as_float(row.get("price"), 0.0) > 0.0:
-            last_px[coin] = as_float(row.get("price"), 0.0)
+        if str(row.get("action")) == "CLOSE":
+            open_uncertainty.pop(coin, None)
+        else:
+            open_uncertainty[coin] = open_uncertainty.get(coin, 0.0) + row_qty_uncertainty(row)
     held = {str(c): as_float(p.get("qty"), 0.0) for c, p in positions.items() if isinstance(p, Mapping)}
     out: list[PositionMismatch] = []
     for coin in sorted(set(replayed) | set(held)):
-        px = as_float((positions.get(coin) or {}).get("last_mark_px"), last_px.get(coin, 0.0)) or last_px.get(coin, 0.0)
         a, b = replayed.get(coin, 0.0), held.get(coin, 0.0)
-        diff_usd = abs(a - b) * px
-        tol = ROW_ROUNDING_USD * max(1, rows_per_coin.get(coin, 0)) + 1e-6
-        if diff_usd > tol:
-            out.append(PositionMismatch(coin, a, b, round(diff_usd, 4), round(tol, 4)))
+        diff = abs(a - b)
+        tol = open_uncertainty.get(coin, 0.0) + QTY_EPSILON * max(abs(a), abs(b), 1.0)
+        if diff > tol:
+            out.append(PositionMismatch(coin, a, b, diff, tol))
     return out
 
 
@@ -158,7 +179,8 @@ def repair_legacy_resize_rows(
     Rows keep their original order and every other field. Fee-split rows are relabelled
     directly. Rows without a fee split are resolved per position segment (``OPEN`` up to its
     ``CLOSE``, or to the held position): a direction is applied only when exactly one assignment
-    of the segment's ambiguous rows reproduces the segment end quantity within cent rounding.
+    of the segment's ambiguous rows reproduces the segment end quantity within the summed rounding
+    uncertainty of the segment's rows and its closing row, each at its own price.
     """
     out = [dict(r) for r in rows]
     report = LegacyRepairReport()
@@ -175,21 +197,21 @@ def repair_legacy_resize_rows(
 
     for coin, idxs in by_coin.items():
         segment: list[int] = []
-        segments: list[tuple[list[int], float | None]] = []
+        segments: list[tuple[list[int], float | None, float]] = []
         for i in idxs:
             action = str(out[i].get("action"))
             if action == "OPEN" and segment:
-                segments.append((segment, None))
+                segments.append((segment, None, 0.0))
                 segment = []
             segment.append(i)
             if action == "CLOSE":
                 # The closing row's notional is the whole held leg at the closing mark.
-                segments.append((segment[:-1], _side_sign(out[i]) * _row_qty(out[i])))
+                segments.append((segment[:-1], _close_end_qty(out[i]), row_qty_uncertainty(out[i])))
                 segment = []
         if segment:
             held = positions.get(coin)
-            segments.append((segment, as_float(held.get("qty"), 0.0) if isinstance(held, Mapping) else 0.0))
-        for seg, end_qty in segments:
+            segments.append((segment, as_float(held.get("qty"), 0.0) if isinstance(held, Mapping) else 0.0, 0.0))
+        for seg, end_qty, end_uncertainty in segments:
             ambiguous = [i for i in seg if is_ambiguous_legacy_resize(out[i])]
             if not ambiguous:
                 continue
@@ -202,8 +224,11 @@ def repair_legacy_resize_rows(
                 if i not in ambiguous:
                     base += signed_qty_delta(out[i], base)
             sign = {i: _side_sign(out[i]) * _row_qty(out[i]) for i in ambiguous}
-            px = next((as_float(out[i].get("price")) for i in reversed(seg) if as_float(out[i].get("price")) > 0), 0.0)
-            tol_qty = (ROW_ROUNDING_USD * (len(seg) + 1)) / px if px > 0.0 else 1e-9
+            tol_qty = (
+                sum(row_qty_uncertainty(out[i]) for i in seg)
+                + end_uncertainty
+                + QTY_EPSILON * max(abs(end_qty), 1.0)
+            )
             fits = [
                 combo
                 for combo in product((1.0, -1.0), repeat=len(ambiguous))

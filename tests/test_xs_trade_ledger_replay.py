@@ -143,3 +143,39 @@ def test_flip_replays_close_then_open_in_the_same_tick() -> None:
         {"ts_ms": 2, "coin": "SOL", "action": "OPEN", "side": "short", "notional_usd": 260.0, "price": 52.0},
     ]
     assert replay_positions(rows) == pytest.approx({"SOL": -5.0})
+
+
+def test_rounding_bound_uses_each_fills_price() -> None:
+    """Codex #276: 10.004 units opened at $1 ($10.00), 0.002 trimmed at $10 ($0.02), 10.002 held.
+
+    The open row alone hides up to 0.01 units, so add and trim both fit: leave the row unresolved.
+    """
+    base = {"coin": "XYZ", "side": "long", "cost_usd": 0.0, "is_trim": None}
+    rows = [
+        {**base, "ts_ms": 1, "action": "OPEN", "notional_usd": 10.00, "price": 1.0},
+        {**base, "ts_ms": 2, "action": "REBALANCE", "notional_usd": 0.02, "price": 10.0},
+    ]
+    positions = {"XYZ": {"qty": 10.002, "last_mark_px": 10.0}}
+    fixed, report = repair_legacy_resize_rows(rows, positions)
+    assert report.inferred == 0
+    assert report.unresolved == [{"coin": "XYZ", "ts_ms": [2], "reason": "multiple_fits"}]
+    assert [r["action"] for r in fixed] == ["OPEN", "REBALANCE"]
+    assert "ledger_repair" not in fixed[1]
+
+    # Reconciliation uses the same per-price bound: 0.01 units from the $1 open, 0.001 from the $10 resize.
+    assert reconcile_positions(rows, {"XYZ": {"qty": 10.0095}}) == []
+    (miss,) = reconcile_positions(rows, {"XYZ": {"qty": 10.02}})
+    assert miss.coin == "XYZ" and miss.tolerance_qty == pytest.approx(0.011)
+
+
+def test_close_constraint_uses_closing_price_and_explicit_qty() -> None:
+    """A $0.01-rounded close at $100 hides 0.0001 units; a close with qty_delta hides nothing."""
+    base = {"coin": "ABC", "side": "short", "cost_usd": 0.0, "is_trim": None}
+    rows = [
+        {**base, "ts_ms": 1, "action": "OPEN", "notional_usd": 1000.0, "price": 100.0},
+        {**base, "ts_ms": 2, "action": "REBALANCE", "notional_usd": 300.0, "price": 100.0},
+        {**base, "ts_ms": 3, "action": "CLOSE", "notional_usd": 700.0, "price": 100.0, "qty_delta": 7.0},
+    ]
+    fixed, report = repair_legacy_resize_rows(rows, {})
+    assert report.unresolved == [] and report.inferred == 1
+    assert fixed[1]["action"] == "PARTIAL_CLOSE" and fixed[1]["is_trim"] is True
