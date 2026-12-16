@@ -17,12 +17,13 @@ import { useLang } from "../i18n";
 import type { AnalyticsPayload, CoinAttributionRow, OverviewPayload, SettlementStat } from "../types";
 import { AnalyticsRiskTab } from "./AnalyticsRiskTab";
 import { EquityCurveChart, KappaCalibrationChart } from "./Charts";
-import { StrategyCatalogTable } from "./StrategyCatalogTable";
+import { buildCatalogRows, StrategyCatalogTable } from "./StrategyCatalogTable";
 import { StrategyDetailModal, type ModalTab } from "./StrategyDetailModal";
 import { StrategyGuideSection } from "./StrategyGuidePanel";
+import { StrategyShowcase } from "./StrategyShowcase";
 import { KpiLabel, SectionTitle, Th } from "./Tooltip";
 
-export type StrategiesSubView = "showcase" | "guide" | "analytics" | "execution" | "lab";
+export type StrategiesSubView = "showcase" | "table" | "guide" | "analytics" | "execution" | "lab";
 
 function toDetailStrategyId(rawId: string): string {
   if (rawId === "spot_perp_paper") return "spot_perp";
@@ -45,6 +46,7 @@ export function StrategiesWorkspace({
   onNavigateAnalytics,
   onNavigateLab,
   onNavigatePipeline,
+  onNavigateFund,
 }: {
   data: OverviewPayload | null;
   analytics: AnalyticsPayload | null;
@@ -56,6 +58,7 @@ export function StrategiesWorkspace({
   onNavigateAnalytics?: () => void;
   onNavigateLab?: () => void;
   onNavigatePipeline?: () => void;
+  onNavigateFund?: () => void;
 }) {
   const { t, p } = useLang();
   const defaultSubView: StrategiesSubView = section === "lab" ? "execution" : "showcase";
@@ -65,6 +68,10 @@ export function StrategiesWorkspace({
     setInternalSubView(next);
     onSubViewChange?.(next);
   };
+  const catalogCount = useMemo(
+    () => (section === "catalog" ? buildCatalogRows(data, analytics).length : 0),
+    [section, data, analytics],
+  );
   const [modalStrategyId, setModalStrategyId] = useState<string | null>(null);
   const [modalInitialTab, setModalInitialTab] = useState<ModalTab>("performance");
 
@@ -251,52 +258,63 @@ export function StrategiesWorkspace({
           </div>
         </section>
       ) : section === "catalog" ? (
-        <section className={proMode ? "card" : "catalog-heading"} style={proMode ? { padding: "12px 16px" } : undefined}>
-          <div className={proMode ? undefined : "desk-heading"} style={proMode ? { display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 12 } : undefined}>
-            {!proMode ? (
-              <div>
-                <h2>{t("Strategy catalog", "Каталог стратегий")}</h2>
-                <p>{t("Select a strategy to see how it works and what can go wrong.", "Выберите стратегию, чтобы узнать, как она работает и чем рискует.")}</p>
-              </div>
-            ) : <div>
-              <h2 className="section-title">
-                {t("🤖 Strategy Catalog & Plain-Language Guide", "🤖 Каталог стратегий и понятный гайд")}
-              </h2>
-              <div className="section-sub">
-                {t(
-                  "Live APR, capital allocation, plain-language mechanics, trade examples, and risk safeguards",
-                  "Живой APR, аллокация капитала, понятное объяснение механики, примеры сделок и защитные лимиты",
-                )}
-              </div>
-            </div>}
-            <div className="controls">
-              <div className="subtabs" role="group" aria-label={t("Strategies sections", "Разделы стратегий")}>
-                <button
-                  type="button"
-                  className={`subtab ${subView === "showcase" ? "subtab-active" : ""}`}
-                  onClick={() => setSubView("showcase")}
-                >
-                  {t("Strategy Table", "Таблица стратегий")}
-                </button>
-                <button
-                  type="button"
-                  className={`subtab ${subView === "guide" ? "subtab-active" : ""}`}
-                  onClick={() => setSubView("guide")}
-                >
-                  {t("Strategy Guide", "Описание стратегий")}
-                </button>
-              </div>
-              {onNavigateAnalytics && (
-                <button type="button" className="btn btn-sm" onClick={onNavigateAnalytics}>
-                  {proMode ? t("📊 Performance & Risk →", "📊 Доходность и риски →") : t("Risk & return", "Доходность и риски")}
-                </button>
+        <section className="sc2-heading">
+          <div className="sc2-title">
+            <h2>
+              {t("Strategy catalog", "Каталог стратегий")}
+              {proMode && catalogCount > 0 && (
+                <span className="sc2-count">
+                  {t("", "Доступно ")}
+                  {catalogCount} {p(catalogCount, "strategy", "strategies", "стратегия", "стратегии", "стратегий")}
+                </span>
               )}
-              {onNavigateLab && (
-                <button type="button" className="btn btn-sm" onClick={onNavigateLab}>
-                  {proMode ? t("🧪 Sandbox (0%) →", "🧪 Полигон (0%) →") : t("Sandbox", "Полигон")}
-                </button>
-              )}
+            </h2>
+            <p>
+              {proMode
+                ? t(
+                    "Quant and DeFi strategies of the demo fund with automatic risk management.",
+                    "Количественные и DeFi стратегии демофонда. Автоматическое управление рисками.",
+                  )
+                : t(
+                    "Demo-fund strategies with automatic management. Select one to see how it works and what can go wrong.",
+                    "Стратегии демофонда с автоматическим управлением. Выберите, чтобы узнать, как она работает и чем рискует.",
+                  )}
+            </p>
+          </div>
+          <div className="controls">
+            <div className="subtabs" role="group" aria-label={t("Strategies sections", "Разделы стратегий")}>
+              <button
+                type="button"
+                className={`subtab ${subView === "showcase" ? "subtab-active" : ""}`}
+                onClick={() => setSubView("showcase")}
+              >
+                {t("Catalog", "Каталог")}
+              </button>
+              <button
+                type="button"
+                className={`subtab ${subView === "table" ? "subtab-active" : ""}`}
+                onClick={() => setSubView("table")}
+              >
+                {t("Metrics table", "Таблица метрик")}
+              </button>
+              <button
+                type="button"
+                className={`subtab ${subView === "guide" ? "subtab-active" : ""}`}
+                onClick={() => setSubView("guide")}
+              >
+                {t("Strategy Guide", "Описание стратегий")}
+              </button>
             </div>
+            {onNavigateAnalytics && (
+              <button type="button" className="btn btn-sm" onClick={onNavigateAnalytics}>
+                {t("Risk & return", "Доходность и риски")}
+              </button>
+            )}
+            {onNavigateLab && (
+              <button type="button" className="btn btn-sm" onClick={onNavigateLab}>
+                {t("Sandbox", "Полигон")}
+              </button>
+            )}
           </div>
         </section>
       ) : (
@@ -339,8 +357,18 @@ export function StrategiesWorkspace({
         </div>
       )}
 
-      {/* 1. Strategy Catalog Table */}
-      {subView === "showcase" && (
+      {/* 1. Strategy catalog: plain showcase (default) and the full metrics table */}
+      {subView === "showcase" && section === "catalog" && (
+        <StrategyShowcase
+          data={data}
+          analytics={analytics}
+          proMode={proMode}
+          onOpenModal={openStrategyModal}
+          onOpenGuide={() => setSubView("guide")}
+          onNavigateFund={onNavigateFund}
+        />
+      )}
+      {(subView === "table" || (subView === "showcase" && section !== "catalog")) && (
         <StrategyCatalogTable
           key={proMode ? "pro" : "simple"}
           compact={section === "catalog" && !proMode}

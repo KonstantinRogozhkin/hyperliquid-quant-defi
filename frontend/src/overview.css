@@ -458,3 +458,12 @@
   color: #fcd34d;
   font-size: 14px;
 }
+@media (max-width: 650px) {
+  .simple-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  .simple-kpi { padding: 14px; gap: 4px; }
+  .simple-kpi span { font-size: 13px; }
+  .simple-kpi b { font-size: 20px; }
+  .simple-kpi small { font-size: 12px; }
+  .simple-heading h2 { font-size: 22px; }
+  .simple-status { font-size: 14px; padding: 12px 14px; }
+}

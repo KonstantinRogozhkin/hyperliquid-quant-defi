@@ -554,7 +554,8 @@ function Desk() {
     route.sub === "payback" ? "payback" : route.sub === "pnl" ? "pnl" : "summary";
   const marketSub: MarketSubView =
     route.sub === "yield" || route.sub === "signals" ? route.sub : "spreads";
-  const catalogSub: StrategiesCatalogSubView = route.sub === "guide" ? "guide" : "showcase";
+  const catalogSub: StrategiesCatalogSubView =
+    route.sub === "guide" || route.sub === "table" ? route.sub : "showcase";
   const labSub: LabSubView = route.sub === "lab" ? "lab" : "execution";
 
   useEffect(() => {
@@ -832,8 +833,8 @@ function Desk() {
               {workspace !== "home" &&
                 [lang === "ru" ? currentMeta.groupRu : currentMeta.groupEn, lang === "ru" ? currentMeta.ru : currentMeta.en]
                   .filter(Boolean)
-                  .map((crumb) => (
-                    <span key={crumb} className="topbar-crumb">
+                  .map((crumb, idx, all) => (
+                    <span key={crumb} className={`topbar-crumb${idx === all.length - 1 ? " is-page" : ""}`}>
                       <span aria-hidden="true">•</span> {crumb}
                     </span>
                   ))}
@@ -1020,8 +1021,9 @@ function Desk() {
                   section="catalog"
                   activeSubView={catalogSub}
                   onSubViewChange={(next) =>
-                    navigate("strategies", next === "guide" ? "guide" : "showcase")
+                    navigate("strategies", next === "guide" || next === "table" ? next : "showcase")
                   }
+                  onNavigateFund={() => navigate("portfolio", "summary")}
                   onNavigateAnalytics={() => navigate("analytics")}
                   onNavigateLab={() => navigate("lab", "execution")}
                   onNavigatePipeline={() => navigate("pipeline")}

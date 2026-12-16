@@ -181,7 +181,7 @@ function churnVerdictText(verdict: string, lang: "en" | "ru"): { cls: string; te
   return { cls: "badge-warn", text: lang === "ru" ? "Комиссии > кэри" : "Fee Churn > Carry" };
 }
 
-function buildCatalogRows(
+export function buildCatalogRows(
   data: OverviewPayload | null,
   analytics: AnalyticsPayload | null,
 ): CatalogStrategyItem[] {
