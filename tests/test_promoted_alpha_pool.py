@@ -239,6 +239,8 @@ def test_promoted_alpha_pool_paper_tick_end_to_end(tmp_path: Path) -> None:
         tier="sandbox",
         stage_verified="forward_7d_passed",
     )
+    # A much stronger in-sample Sharpe must not buy a larger ensemble share.
+    m2["metrics"]["t0_lag1h_sharpe"] = 6.0
     (reg_dir / "registry.json").write_text(
         json.dumps(
             {
@@ -290,6 +292,7 @@ def test_promoted_alpha_pool_paper_tick_end_to_end(tmp_path: Path) -> None:
     assert by_pid["hl_prm002"]["registry_tier"] == "sandbox"
     assert by_pid["hl_prm002"]["effective_tier"] == "shadow"
     assert sum(m["ensemble_share"] for m in summary["models"]) == pytest.approx(1.0, abs=1e-3)
+    assert [m["ensemble_share"] for m in summary["models"]] == pytest.approx([0.5, 0.5], abs=1e-3)
 
     # Advance 1 hour with a newly closed bar and confirm live_hours increments cleanly.
     _, ctxs, candles, funding = _make_synthetic_live_inputs(hours=241)

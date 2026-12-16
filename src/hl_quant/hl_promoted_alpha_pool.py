@@ -62,7 +62,6 @@ _PUBLIC_ID_RE = re.compile(r"^[a-z0-9_]{3,40}$")
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 _VALID_TIERS: frozenset[str] = frozenset({"shadow", "sandbox", "core"})
 _VALID_STATUSES: frozenset[str] = frozenset({"active", "retired", "quarantined"})
-_TIER_WEIGHT_MULT: dict[str, float] = {"core": 2.0, "sandbox": 1.5, "shadow": 1.0}
 _MAX_TRACKER_RETURNS = 720  # 30d rolling hourly ring buffer per model
 
 
@@ -1207,10 +1206,9 @@ def evaluate_promoted_alpha_pool_snapshot(
             if model_weights:
                 unit_weights_by_model[entry.public_id] = model_weights
                 effective_tier_by_model[entry.public_id] = eff_tier
-                t0_lag = _f(entry.metrics.get("t0_lag1h_sharpe"), _f(entry.metrics.get("lag1h_sharpe"), 1.0))
-                tier_mult = _TIER_WEIGHT_MULT.get(eff_tier, 1.0)
-                qual_mult = max(0.7, min(2.0, math.sqrt(max(t0_lag, 0.5))))
-                raw_model_scores[entry.public_id] = tier_mult * qual_mult
+                # Equal weight across eligible live models: in-sample T0 Sharpe and tier did not
+                # predict forward results, and tilting toward leaders lost in replays.
+                raw_model_scores[entry.public_id] = 1.0
 
         model_summaries.append(_build_model_summary(entry, updated_rec, active_signal=bool(model_weights)))
 
