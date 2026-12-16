@@ -170,7 +170,7 @@ function MonthlyGrid({ rows }: { rows: MonthlyReturnRow[] }) {
   );
 }
 
-function ScoreBar({ k, value }: { k: GlossaryKey; value: number }) {
+export function ScoreBar({ k, value }: { k: GlossaryKey; value: number }) {
   const { g } = useLang();
   const v = Math.min(100, Math.max(0, value));
   const color = v >= 70 ? C_NET : v >= 45 ? "#f59e0b" : C_BAD;
@@ -185,7 +185,7 @@ function ScoreBar({ k, value }: { k: GlossaryKey; value: number }) {
   );
 }
 
-function PnlWaterfall({ b }: { b: PnlBridge }) {
+export function PnlWaterfall({ b }: { b: PnlBridge }) {
   const { t, g } = useLang();
   // Autopilot bundles fund-level mgmt/perf fees into entry_exit_fees_usd; show them as separate rows.
   const fundFees = Math.abs(num(b.mgmt_fee_usd) ?? 0) + Math.abs(num(b.perf_fee_usd) ?? 0);
@@ -256,7 +256,7 @@ function pick(rec: Record<string, unknown>, keys: string[]): unknown {
   return undefined;
 }
 
-function PositionsTable({ rows }: { rows: Array<Record<string, unknown>> }) {
+export function PositionsTable({ rows }: { rows: Array<Record<string, unknown>> }) {
   const { lang, t } = useLang();
   const cols = POSITION_COLUMNS.filter((c) => rows.some((r) => pick(r, c.keys) !== undefined));
   if (rows.length === 0) {
@@ -302,7 +302,7 @@ function PositionsTable({ rows }: { rows: Array<Record<string, unknown>> }) {
   );
 }
 
-function tierLabel(tier: string, t: (en: string, ru: string) => string): string {
+export function tierLabel(tier: string, t: (en: string, ru: string) => string): string {
   return tier === "Curated Core" ? t("Curated Core", "Ядро") : tier === "Sandbox" ? t("Sandbox", "Песочница") : t("Observation", "Наблюдение");
 }
 
