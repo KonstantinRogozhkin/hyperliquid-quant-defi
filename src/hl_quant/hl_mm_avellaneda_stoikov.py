@@ -5786,6 +5786,37 @@ def _reset_legacy_quote_lifetimes_on_build_change(
     return True
 
 
+PRICE_DISCONTINUITY_REBASE_REASON = "price_discontinuity_rebase"
+PRICE_DISCONTINUITY_MAX_RATIO = 1.5
+
+
+def is_corporate_action_price_jump(
+    coin: str,
+    prev_mid: float,
+    mid: float,
+    *,
+    max_ratio: float = PRICE_DISCONTINUITY_MAX_RATIO,
+) -> bool:
+    """True when a builder-dex mark jumped by a split-sized ratio between two observations.
+
+    HIP-3 equity perps (``xyz:``/``io:``...) re-denominate on corporate actions: on 2026-12-08
+    ``xyz:SNXX`` went 2.0828 -> 16.5 (a 1:8 reverse split). A split leaves the USD value of an
+    inventory unchanged, so marking it at the price ratio books a phantom loss (-$199.6 on a $29
+    short). Core HyperCore perps never re-denominate, so the guard only covers builder-dex coins.
+    """
+    if ":" not in str(coin):
+        return False
+    try:
+        p0 = float(prev_mid)
+        p1 = float(mid)
+    except (TypeError, ValueError):
+        return False
+    if not (math.isfinite(p0) and math.isfinite(p1)) or p0 <= 0.0 or p1 <= 0.0:
+        return False
+    ratio = p1 / p0
+    return ratio >= max_ratio or ratio <= 1.0 / max_ratio
+
+
 def _classify_mm_session_bucket(ts_ms: int) -> str:
     dt_utc = datetime.fromtimestamp(ts_ms / 1000.0, tz=timezone.utc)
     dt_ny = dt_utc.astimezone(_US_EASTERN_TZ) if _US_EASTERN_TZ is not None else dt_utc
@@ -6365,7 +6396,9 @@ def run_mm_paper_queue_tick(
                 prev_mid_vol = float(prev_s.get("last_mid_px") or mid)
                 raw_dt_ms_vol = (ts_ms - coin_prev_obs_ms) if (coin_prev_obs_ms > 0 and ts_ms > coin_prev_obs_ms) else 0
                 prev_ewma_sig_1s = float(prev_s.get("ewma_sigma_1s_bps") or (cal_sigma_tau / math.sqrt(horizon_s)))
-                if raw_dt_ms_vol > 0 and prev_mid_vol > 0.0:
+                # A split is a re-denomination, not volatility: keep it out of the sigma EWMA and the MTM below.
+                price_jump = is_corporate_action_price_jump(coin, prev_mid_vol, mid)
+                if raw_dt_ms_vol > 0 and prev_mid_vol > 0.0 and not price_jump:
                     vol_dt_s = max(0.25, min(3600.0, raw_dt_ms_vol / 1000.0))
                     inst_sig_1s = abs((mid - prev_mid_vol) / prev_mid_vol * 1e4) / math.sqrt(vol_dt_s)
                     new_ewma_sig_1s = 0.75 * prev_ewma_sig_1s + 0.25 * min(50.0, inst_sig_1s)
@@ -6512,7 +6545,12 @@ def run_mm_paper_queue_tick(
                     pause_reason = f"adverse_markout_pause:{prev_mk_for_widen:.2f}bps<={coin_params.paper_adverse_pause_bps:.2f}bps"
 
                 prev_mid = float(prev_s.get("last_mid_px") or mid)
-                raw_dt_ms = (ts_ms - coin_prev_obs_ms) if (coin_prev_obs_ms > 0 and ts_ms > coin_prev_obs_ms) else 0
+                if price_jump:
+                    # Re-denominated mark (split): rebase without MTM and sit out this tick.
+                    prev_mid = mid
+                    if pause_reason is None:
+                        pause_reason = PRICE_DISCONTINUITY_REBASE_REASON
+                raw_dt_ms =(ts_ms - coin_prev_obs_ms) if (coin_prev_obs_ms > 0 and ts_ms > coin_prev_obs_ms) else 0
                 coin_dt_s = max(5.0, raw_dt_ms / 1000.0) if raw_dt_ms > 0 else horizon_s
                 arrival_window_s = (
                     min(horizon_s, max(0.05, raw_dt_ms / 1000.0))
@@ -7706,7 +7744,15 @@ async def run_mm_paper_ws_loop(
         # and sweep-induced pauses never understate adverse fills or inventory PnL.
         cur_q = resting_quotes.get(coin)
         prev_mid = prev_book.mid_px if prev_book is not None else float(prev_s.get("last_mid_px") or mid)
-        move_bps = ((mid - prev_mid) / prev_mid * 1e4) if prev_mid > 0.0 else 0.0
+        if is_corporate_action_price_jump(coin, prev_mid, mid):
+            # Re-denominated mark (split): rebase without MTM, drop the quote resting at the old scale
+            # (it would "fill" at a pre-split price) and sit out this message.
+            prev_mid = mid
+            cur_q = None
+            resting_quotes.pop(coin, None)
+            if pause_reason is None:
+                pause_reason = PRICE_DISCONTINUITY_REBASE_REASON
+        move_bps =((mid - prev_mid) / prev_mid * 1e4) if prev_mid > 0.0 else 0.0
         best_bid = float(book.best_bid) if book.best_bid > 0.0 else mid
         best_ask = float(book.best_ask) if book.best_ask > 0.0 else mid
         fills_delta = 0
