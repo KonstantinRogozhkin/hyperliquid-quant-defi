@@ -122,11 +122,13 @@ def recover_tick(directory: Path, files: tuple[str, ...]) -> None:
 
 
 @contextmanager
-def stage_tick(directory: Path, files: tuple[str, ...]) -> Iterator[Path]:
+def stage_tick(directory: Path, files: tuple[str, ...], *, durable: bool = True) -> Iterator[Path]:
     """Stage replace-on-write output. A directory rename is the commit decision.
 
     The caller holds the same lock from recovery through publication. Hard links
     allow cheap access to history. Writers must replace files, never edit in place.
+    ``durable=False`` is for scratch ledgers that are discarded on any failure: the
+    same files are published, state last, without fsync, digests or a commit record.
     """
     pending = directory / ".pending-tick"
     with TemporaryDirectory(prefix=_SCRATCH_PREFIX, dir=directory) as scratch:
@@ -148,12 +150,20 @@ def stage_tick(directory: Path, files: tuple[str, ...]) -> Iterator[Path]:
             if (directory / name).exists() and path.samefile(directory / name):
                 path.unlink()
                 continue
-            _sync(path)
-            changed[name] = _digest(path)
+            if durable:
+                _sync(path)
+                changed[name] = _digest(path)
+            else:
+                changed[name] = ""
         if not changed:
             return
         if "state.json" not in changed:
             raise ValueError("Ledger history changed without a checkpoint")
+        if not durable:
+            # The checkpoint is installed last, as in ``_publish``.
+            for name in sorted(changed, key=lambda name: name == "state.json"):
+                os.replace(stage / name, directory / name)
+            return
         write_json_atomic(stage / _MANIFEST, changed)
         _sync(stage / _MANIFEST)
         _sync(stage)

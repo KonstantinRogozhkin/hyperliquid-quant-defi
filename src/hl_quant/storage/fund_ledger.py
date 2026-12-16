@@ -15,9 +15,12 @@ _FILES = ("rebalances.parquet", "ticks.parquet", "netting_snapshot.json", "state
 
 
 @contextmanager
-def fund_tick(directory: Path) -> Iterator[Path]:
-    """Recover and publish an allocator tick while holding the per-fund lock."""
+def fund_tick(directory: Path, *, durable: bool = True) -> Iterator[Path]:
+    """Recover and publish an allocator tick while holding the per-fund lock.
+
+    ``durable=False`` only for scratch ledgers (forward-trial profiles) that are thrown away on failure.
+    """
     with exclusive_directory(directory):
         recover_tick(directory, _FILES)
-        with stage_tick(directory, _FILES) as stage:
+        with stage_tick(directory, _FILES, durable=durable) as stage:
             yield stage

@@ -8,6 +8,9 @@ and taker/maker fees on offsetting legs.
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 import math
@@ -373,7 +376,6 @@ def extract_sleeve_exposures_per_usd(
     # netting must retain the exact venue-qualified contract on every leg.
     symbol = risk_underlying if include_hedges else _canon_hl_coin
     net_per_usd: dict[str, dict[str, float]] = {}
-    intra_per_usd: dict[str, dict[str, float]] = {}
 
     # 1. Crisis-CTA signed weights (already per $1 of CTA sleeve allocation)
     cta_w = (cta_state.get("weights") or {}) if isinstance(cta_state, dict) else {}
@@ -387,6 +389,83 @@ def extract_sleeve_exposures_per_usd(
         cta_clean = {c: v for c, v in cta_map.items() if abs(v) > 1e-6}
         if cta_clean:
             net_per_usd["crisis_cta"] = cta_clean
+
+    child_net, child_intra = _child_sleeve_exposures(data_root, include_hedges=include_hedges)
+    net_per_usd.update((sleeve, dict(coins)) for sleeve, coins in child_net.items())
+    intra_per_usd = {sleeve: dict(coins) for sleeve, coins in child_intra.items()}
+    return net_per_usd, intra_per_usd
+
+
+_XS_EXPOSURE_SLEEVES = (
+    ("xsec_alpha_paper", "hl_xsec_alpha_paper"),
+    ("xs_funding_shock_paper", "hl_xs_funding_shock_paper"),
+    ("xs_session_vol_paper", "hl_xs_session_vol_paper"),
+    ("xs_clv_pressure_paper", "hl_xs_clv_pressure_paper"),
+    ("xs_funding_vr_paper", "hl_xs_funding_vr_paper"),
+)
+# Every checkpoint ``_read_child_sleeve_exposures`` reads; the cache is checked against their stat.
+_CHILD_EXPOSURE_FOLDERS = (
+    "hl_spot_perp_paper",
+    "hl_cross_dex_paper",
+    "hl_cex_dex_paper",
+    "hl_stat_arb_paper",
+    "hl_micro_alpha_paper",
+    "hl_hip3_paper",
+    *(folder for _, folder in _XS_EXPOSURE_SLEEVES),
+)
+_FROZEN_EXPOSURES: ContextVar[tuple[Path, dict[bool, Any]] | None] = ContextVar("_frozen_exposures", default=None)
+
+
+@contextmanager
+def frozen_exposure_cache(root: Path) -> Iterator[None]:
+    """Read child-sleeve exposures under ``root`` once per hedge mode while the block runs.
+
+    Only for an input snapshot nothing writes to, such as the forward trial's frozen copy that
+    every profile tick reads several times. Each entry is still checked against the files' stat.
+    """
+    token = _FROZEN_EXPOSURES.set((Path(root), {}))
+    try:
+        yield
+    finally:
+        _FROZEN_EXPOSURES.reset(token)
+
+
+def _child_state_signature(data_root: Path) -> tuple[Any, ...]:
+    signature: list[Any] = []
+    for folder in _CHILD_EXPOSURE_FOLDERS:
+        try:
+            st = (data_root / folder / "state.json").stat()
+        except OSError:
+            signature.append(None)
+            continue
+        signature.append((st.st_dev, st.st_ino, st.st_mode, st.st_size, st.st_mtime_ns))
+    return tuple(signature)
+
+
+def _child_sleeve_exposures(
+    data_root: Path, *, include_hedges: bool
+) -> tuple[dict[str, dict[str, float]], dict[str, dict[str, float]]]:
+    """Callers copy the result: a cached entry is shared by every read in the scope."""
+    scope = _FROZEN_EXPOSURES.get()
+    if scope is None or Path(data_root) != scope[0]:
+        return _read_child_sleeve_exposures(data_root, include_hedges=include_hedges)
+    signature = _child_state_signature(data_root)
+    cached = scope[1].get(include_hedges)
+    if cached is not None and cached[0] == signature:
+        return cached[1]
+    result = _read_child_sleeve_exposures(data_root, include_hedges=include_hedges)
+    if _child_state_signature(data_root) == signature:
+        scope[1][include_hedges] = (signature, result)
+    return result
+
+
+def _read_child_sleeve_exposures(
+    data_root: Path, *, include_hedges: bool
+) -> tuple[dict[str, dict[str, float]], dict[str, dict[str, float]]]:
+    """Per-$1 exposures of the child sleeves, read from their ``state.json`` checkpoints."""
+    symbol = risk_underlying if include_hedges else _canon_hl_coin
+    net_per_usd: dict[str, dict[str, float]] = {}
+    intra_per_usd: dict[str, dict[str, float]] = {}
 
     # 2. Spot+Perp perp legs on HyperCore (forward carry = short perp, reverse carry = long perp)
     sp_st = read_json_safe(data_root / "hl_spot_perp_paper" / "state.json")
@@ -533,13 +612,7 @@ def extract_sleeve_exposures_per_usd(
             net_per_usd["hip3_paper"] = h3_clean
 
     # 8. Ultra-Liquid Cross-Sectional Alpha & Funding-Shock Paper sleeves (signed HyperCore perp baskets)
-    for xs_sid, xs_folder in (
-        ("xsec_alpha_paper", "hl_xsec_alpha_paper"),
-        ("xs_funding_shock_paper", "hl_xs_funding_shock_paper"),
-        ("xs_session_vol_paper", "hl_xs_session_vol_paper"),
-        ("xs_clv_pressure_paper", "hl_xs_clv_pressure_paper"),
-        ("xs_funding_vr_paper", "hl_xs_funding_vr_paper"),
-    ):
+    for xs_sid, xs_folder in _XS_EXPOSURE_SLEEVES:
         xs_st = read_json_safe(data_root / xs_folder / "state.json")
         if isinstance(xs_st, dict) and _f(xs_st.get("equity_usd")) > 0.0:
             inv_eq = 1.0 / _f(xs_st.get("equity_usd"))

@@ -23,6 +23,7 @@ from hl_quant.common.io import read_json_safe, write_json_atomic
 from hl_quant.common.num import as_float, as_int
 from hl_quant.diagnostics.standards import compute_config_hash, current_build_sha
 from hl_quant.domain.strategy_registry import telemetry_sleeve_folders
+from hl_quant.hl_portfolio_netting import frozen_exposure_cache
 from hl_quant.hl_gate_counterfactual import _stationary_bootstrap_cluster_indices
 
 PROFILES = {
@@ -309,33 +310,37 @@ def record_trial(
             "build_sha": current_build_sha(),
         }
         work = Path(tmp) / "ledgers"
-        for key, policy in PROFILES.items():
-            if key in trial["profiles"]:
-                checkpoint = read_json_safe(ledger / key / "state.json") or {}
-                if checkpoint.get("last_tick_ms") != trial["profiles"][key]["last_ms"]:
-                    previous["status"] = "invalid_coverage"
-                    previous["complete"] = False
-                    write_json_atomic(directory / "summary.json", previous)
+        # Every profile reads the same frozen child checkpoints. The work ledgers are scratch:
+        # any failure discards them, and _publish_trial installs them without fsync either.
+        with frozen_exposure_cache(frozen):
+            for key, policy in PROFILES.items():
+                if key in trial["profiles"]:
+                    checkpoint = read_json_safe(ledger / key / "state.json") or {}
+                    if checkpoint.get("last_tick_ms") != trial["profiles"][key]["last_ms"]:
+                        previous["status"] = "invalid_coverage"
+                        previous["complete"] = False
+                        write_json_atomic(directory / "summary.json", previous)
+                        return
+                if (ledger / key).is_dir():
+                    shutil.copytree(ledger / key, work / key)
+                result = run_autopilot_tick(
+                    data_root=frozen,
+                    state_dir=work / key,
+                    cfg=cfg,
+                    now_ms=now_ms,
+                    market_snapshot=deepcopy(market),
+                    sleeve_snapshot=deepcopy(sleeves),
+                    risk_policy=policy,
+                    durable=False,
+                )
+                state = result["state"]
+                if result.get("status") == "duplicate_tick_skipped" or state["last_tick_ms"] != now_ms:
                     return
-            if (ledger / key).is_dir():
-                shutil.copytree(ledger / key, work / key)
-            result = run_autopilot_tick(
-                data_root=frozen,
-                state_dir=work / key,
-                cfg=cfg,
-                now_ms=now_ms,
-                market_snapshot=deepcopy(market),
-                sleeve_snapshot=deepcopy(sleeves),
-                risk_policy=policy,
-            )
-            state = result["state"]
-            if result.get("status") == "duplicate_tick_skipped" or state["last_tick_ms"] != now_ms:
-                return
-            observed = _observe_profile(trial["profiles"].get(key, {}), state, cfg.starting_capital_usd, costs)
-            if state.get("nav_guard_pending_ms"):
-                observed["coverage"] = False
-                observed["statistics"]["evidence_sufficient"] = False
-            trial["profiles"][key] = observed
+                observed = _observe_profile(trial["profiles"].get(key, {}), state, cfg.starting_capital_usd, costs)
+                if state.get("nav_guard_pending_ms"):
+                    observed["coverage"] = False
+                    observed["statistics"]["evidence_sufficient"] = False
+                trial["profiles"][key] = observed
         trial["last_ms"] = now_ms
         paired = paired_comparison(trial["profiles"])
         trial["paired"] = paired
