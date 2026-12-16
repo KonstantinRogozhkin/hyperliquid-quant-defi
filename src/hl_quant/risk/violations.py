@@ -329,6 +329,42 @@ def capital_loss_pct(equity_usd: float, capital_base_usd: float | None) -> float
     return max(0.0, (1.0 - equity_usd / capital_base_usd) * 100.0)
 
 
+def unit_nav_capital_base(
+    stored_base_usd: float,
+    prev_net_flow_usd: float | None,
+    cur_net_flow_usd: float | None,
+    *,
+    pre_flow_equity_usd: float | None = None,
+    current_equity_usd: float | None = None,
+) -> float:
+    """Move the capital-floor base across external flows like fund units (unit-NAV accounting).
+
+    A deposit or withdrawal of ``delta`` buys or redeems units at the NAV just before it, so the
+    base scales by ``(E_pre + delta) / E_pre``: moving capital in or out leaves the cumulative
+    loss percentage unchanged. Subtracting a withdrawal dollar-for-dollar would instead divide the
+    same dollar loss by a smaller base and inflate it (a 6.2% loss read 12.5% after withdrawing
+    half the account), and adding a deposit while underwater would dilute a real loss.
+
+    ``E_pre`` is ``pre_flow_equity_usd`` (equity observed before the flow) or, when unknown,
+    ``current_equity_usd - delta``. Without a usable ``E_pre`` the base moves by ``delta``.
+    """
+    if not (math.isfinite(stored_base_usd) and stored_base_usd > 0):
+        return stored_base_usd
+    if prev_net_flow_usd is None or cur_net_flow_usd is None:
+        return stored_base_usd
+    delta = cur_net_flow_usd - prev_net_flow_usd
+    if not math.isfinite(delta) or abs(delta) <= 1e-9:
+        return stored_base_usd
+    pre_eq: float | None = None
+    if pre_flow_equity_usd is not None and math.isfinite(pre_flow_equity_usd) and pre_flow_equity_usd > 0:
+        pre_eq = float(pre_flow_equity_usd)
+    elif current_equity_usd is not None and math.isfinite(current_equity_usd) and current_equity_usd - delta > 0:
+        pre_eq = float(current_equity_usd) - delta
+    if pre_eq is not None and pre_eq + delta > 0:
+        return stored_base_usd * (pre_eq + delta) / pre_eq
+    return max(0.0, stored_base_usd + delta)
+
+
 def check_kill_switch(
     account: AccountSnapshot,
     target_weights: dict[str, float],
@@ -340,6 +376,7 @@ def check_kill_switch(
     retained_coins: set[str] | None = None,
     oracle_equity_usd: float | None = None,
     capital_base_usd: float | None = None,
+    capital_floor_base_usd: float | None = None,
 ) -> list[str]:
     """Return list of risk violations; non-empty list halts new entries and cancels open orders.
 
@@ -374,7 +411,8 @@ def check_kill_switch(
             reasons.append(f"drawdown_limit:{dd_pct:.2f}%>={limits.max_drawdown_pct:.2f}%")
 
     if limits.max_capital_loss_pct > 0:
-        cap_loss = capital_loss_pct(eff_dd_eq, capital_base_usd)
+        floor_base = capital_floor_base_usd if capital_floor_base_usd is not None else capital_base_usd
+        cap_loss = capital_loss_pct(eff_dd_eq, floor_base)
         if cap_loss is not None and cap_loss >= limits.max_capital_loss_pct:
             reasons.append(f"capital_floor:{cap_loss:.2f}%>={limits.max_capital_loss_pct:.2f}%")
 

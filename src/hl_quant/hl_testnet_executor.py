@@ -71,6 +71,7 @@ from hl_quant.risk.violations import (
     allowlist_blocked_coins as allowlist_blocked_coins,
     cap_targets_to_top_liquid_coins as cap_targets_to_top_liquid_coins,
     capital_loss_pct as capital_loss_pct,
+    unit_nav_capital_base as unit_nav_capital_base,
     check_kill_switch as check_kill_switch,
     classify_violations as classify_violations,
     compute_risk_config_hash as compute_risk_config_hash,
@@ -3352,6 +3353,7 @@ def _execute_two_leg_sequential(
     eff_target_weights: dict[str, float] | None = None,
     high_water_mark_usd: float = 0.0,
     capital_base_usd: float | None = None,
+    capital_floor_base_usd: float | None = None,
     eff_data_root: Path | None = None,
     pair_groups: Sequence[dict[str, float]] | None = None,
     foreign_coins: set[str] | None = None,
@@ -3644,6 +3646,7 @@ def _execute_two_leg_sequential(
                 now_ms=_current_now_ms(),
                 retained_coins=foreign,
                 capital_base_usd=capital_base_usd,
+                capital_floor_base_usd=capital_floor_base_usd,
             )
             if unit_risk_violations:
                 events.append(
@@ -4261,6 +4264,7 @@ def execute_rebalance_cycle(
     orphan_target_weights: dict[str, float] | None = None,
     oracle_equity_usd: float | None = None,
     capital_base_usd: float | None = None,
+    capital_floor_base_usd: float | None = None,
     book_depth_usd: dict[str, BookDepthUSD] | None = None,
     sleeve_id: str | None = None,
     subaccount_address: str | None = None,
@@ -4299,7 +4303,8 @@ def execute_rebalance_cycle(
     * account-risk violations (drawdown, free margin, gross, coin cap) cancel every open order and
       keep submitting reduce-only orders toward de-risked targets (``reduce_only``); a drawdown
       breach flattens every position instead (``flatten``, ``limits.flatten_on_drawdown``);
-    * a ``capital_floor`` breach (cumulative loss vs ``capital_base_usd``) also flattens and, unlike
+    * a ``capital_floor`` breach (cumulative loss vs the unit-NAV ``capital_floor_base_usd``, or
+      ``capital_base_usd`` when it is not given) also flattens and, unlike
       the HWM drawdown gate, stays latched across HWM re-anchors until equity recovers above it.
     """
     cycle_mode = "dry_run" if isinstance(adapter, DryRunAdapter) else "testnet_live"
@@ -4404,6 +4409,7 @@ def execute_rebalance_cycle(
         retained_coins=foreign,
         oracle_equity_usd=oracle_equity_usd,
         capital_base_usd=capital_base_usd,
+        capital_floor_base_usd=capital_floor_base_usd,
     )
     # Persist the account view the kill-switch evaluated, so the audit trail (and /metrics) show
     # equity, drawdown and orphan exposure even on cycles where nothing trips.
@@ -4429,9 +4435,13 @@ def execute_rebalance_cycle(
             if abs(float(w or 0.0)) > 1e-9
         },
     }
-    cap_loss = capital_loss_pct(eff_dd_eq, capital_base_usd)
+    floor_base = capital_floor_base_usd if capital_floor_base_usd is not None else capital_base_usd
+    cap_loss = capital_loss_pct(eff_dd_eq, floor_base)
     if cap_loss is not None:
-        account_fields["capital_base_usd"] = round(float(capital_base_usd or 0.0), 6)
+        # ``capital_base_usd`` stays the net external deposits (equity-curve consumers read it as
+        # such); the floor itself is measured against the unit-NAV ``capital_floor_base_usd``.
+        account_fields["capital_base_usd"] = round(float(capital_base_usd or floor_base or 0.0), 6)
+        account_fields["capital_floor_base_usd"] = round(float(floor_base or 0.0), 6)
         account_fields["capital_loss_pct"] = round(cap_loss, 4)
 
     _, account_risk, drawdown_breach = classify_violations(violations)
@@ -5151,6 +5161,7 @@ def execute_rebalance_cycle(
                 eff_target_weights=eff_target_weights,
                 high_water_mark_usd=hwm,
                 capital_base_usd=capital_base_usd,
+                capital_floor_base_usd=capital_floor_base_usd,
                 eff_data_root=eff_data_root,
                 pair_groups=pair_groups,
                 foreign_coins=foreign,

@@ -111,6 +111,7 @@ def test_risk_probe_capital_floor_fields():
     out = risk.capital_floor_fields(948.0, 1_000.0)
     assert out == {
         "capital_base_usd": 1_000.0,
+        "capital_floor_base_usd": 1_000.0,
         "capital_loss_pct": 5.2,
         "capital_floor_loss_pct": 10.0,
         "capital_floor_headroom_pct": 4.8,
