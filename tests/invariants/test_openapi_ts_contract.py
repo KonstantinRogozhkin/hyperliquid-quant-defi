@@ -146,7 +146,7 @@ def test_ci_python_job_runs_contract_check_on_frontend_contract_file_changes() -
     """A PR touching only the TS side of the contract must still trigger the pytest job that verifies it."""
     repo_root = Path(__file__).resolve().parents[2]
     ci_wf = yaml.safe_load((repo_root / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
-    step = next(s for s in ci_wf["jobs"]["tests"]["steps"] if s.get("id") == "changes")
+    step = next(s for s in ci_wf["jobs"]["changes"]["steps"] if s.get("id") == "changes")
     run_py_line = next(
         line for line in step["run"].splitlines() if "grep -Eq" in line and "src/" in line and "tests/" in line
     )

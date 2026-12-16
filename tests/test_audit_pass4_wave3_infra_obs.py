@@ -616,8 +616,10 @@ def test_ops06_ops07_ops08_ops10_crons_ops_lock_deploy_cli_defaults_and_ci(tmp_p
     ci_txt = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
     rel_txt = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
     assert '"Makefile"' in ci_txt
-    assert "--extra dev --extra testnet" in ci_txt
-    assert "--extra dev --extra testnet" in rel_txt
+    action_txt = (ROOT / ".github/actions/setup-python-dev/action.yml").read_text(encoding="utf-8")
+    assert "--extra dev --extra testnet" in action_txt
+    assert ci_txt.count("uses: ./.github/actions/setup-python-dev") == 2
+    assert rel_txt.count("uses: ./.github/actions/setup-python-dev") == 2
     assert "PR Docker build & Compose smoke test" in ci_txt
 
     # OPS-07: ops_lock forwards SIGTERM to child process group cleanly
