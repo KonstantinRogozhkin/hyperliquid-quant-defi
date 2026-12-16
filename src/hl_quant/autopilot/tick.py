@@ -59,10 +59,14 @@ def run_autopilot_tick(
     risk_policy: PaperRiskPolicy | None = None,
     market_snapshot: dict[str, Any] | None = None,
     sleeve_snapshot: dict[str, dict[str, Any]] | None = None,
+    durable: bool = True,
 ) -> dict[str, Any]:
-    """Run one idempotent Neutral-Autopilot multi-strategy portfolio tick with deadband rebalancing."""
+    """Run one idempotent Neutral-Autopilot multi-strategy portfolio tick with deadband rebalancing.
+
+    ``durable=False`` skips fsync and commit digests; only for scratch ledgers discarded on failure.
+    """
     directory = state_dir or (data_root / "hl_autopilot")
-    with fund_tick(directory) as stage:
+    with fund_tick(directory, durable=durable) as stage:
         return _run_autopilot_tick_locked(
             client,
             data_root=data_root,
