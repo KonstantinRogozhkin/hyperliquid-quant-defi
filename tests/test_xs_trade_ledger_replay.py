@@ -76,8 +76,13 @@ def test_explicit_qty_fields_match_position_after_each_fill(
         grows = row["action"] in {"OPEN", "REBALANCE"}
         assert math.copysign(1.0, row["qty_delta"]) == (side_sign if grows else -side_sign)
         assert abs(row["qty_delta"]) * row["price"] == pytest.approx(row["notional_usd"], abs=0.01)
-    final = {c: q for c, q in held.items() if abs(q) > 0.0}
-    assert final == pytest.approx({c: p["qty"] for c, p in state["positions"].items()})
+        if row["action"] == "CLOSE":
+            # A resize delta is new - old, and q0 + (q1 - q0) need not equal q1 in floating point, so
+            # the summed deltas can miss the held qty by a few ulps. CLOSE removes the whole leg
+            # (qty_after == 0), so the remaining sum must be float noise; reset it like the replay does.
+            assert row["qty_after"] == 0.0
+            assert held.pop(row["coin"]) == pytest.approx(0.0, abs=1e-9)
+    assert held == pytest.approx({c: p["qty"] for c, p in state["positions"].items()})
 
 
 def _as_legacy(row: dict[str, Any], *, keep_fee_split: bool) -> dict[str, Any]:
