@@ -9,6 +9,9 @@
   "lookthrough_tier0_pct": 60.0,
   "lookthrough_hyperevm_pct": 0.0,
   "expected_blended_net_apr_pct": 2.6,
+  "expected_blended_gross_apr_pct": 3.0,
+  "expected_fund_fees_apr_pct": 0.4,
+  "expected_apr_source": "lookthrough",
   "net_btc_beta": 0.0
  },
  "scenarios": [

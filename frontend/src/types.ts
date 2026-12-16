@@ -1147,6 +1147,10 @@ export interface AutopilotLookthrough {
   lookthrough_tier0_pct?: number | null;
   lookthrough_hyperevm_pct?: number | null;
   expected_blended_net_apr_pct?: number | null;
+  /** Before fund fees; the sleeve APRs are the autopilot's own estimates when ``expected_apr_source`` is "autopilot". */
+  expected_blended_gross_apr_pct?: number | null;
+  expected_fund_fees_apr_pct?: number | null;
+  expected_apr_source?: "autopilot" | "lookthrough" | null;
   net_btc_beta?: number | null;
 }
 

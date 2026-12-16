@@ -67,6 +67,9 @@
    "lookthrough_tier0_pct": null,
    "lookthrough_hyperevm_pct": null,
    "expected_blended_net_apr_pct": null,
+   "expected_blended_gross_apr_pct": null,
+   "expected_fund_fees_apr_pct": null,
+   "expected_apr_source": null,
    "net_btc_beta": null
   },
   "lookthrough_idle_cash": {

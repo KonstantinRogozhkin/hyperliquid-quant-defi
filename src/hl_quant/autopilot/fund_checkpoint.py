@@ -207,6 +207,9 @@ def _record_portfolio(
                 "mgmt_fee_base_mult": round(fees.mgmt_fee_base_mult, 4),
                 "hwm_hurdle_share_price": round(fees.hwm_hurdle_share, 8),
                 "perf_fee_hurdle_tier0": bool(cfg.perf_fee_hurdle_tier0),
+                # Fee terms published with the expected APRs so readers net the fund fees from one source.
+                "mgmt_fee_annual_pct": float(cfg.mgmt_fee_annual_pct),
+                "perf_fee_pct": float(cfg.perf_fee_pct),
                 "venue_breakdown_usd": risk.venue_breakdown,
                 "nav_guard_triggered": nav_guard_triggered,
                 "nav_guard_reason": book.nav_guard_reason,

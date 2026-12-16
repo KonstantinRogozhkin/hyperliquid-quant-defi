@@ -544,6 +544,7 @@
      "look_through_hlp_weight_pct": 0.0,
      "matched_internal_volume_usd": 0.0,
      "max_weight_drift_pct": 7.04,
+     "mgmt_fee_annual_pct": 1.0,
      "mgmt_fee_base_mult": 0.1723,
      "min_rebalance_interval_hours": 12.0,
      "nav_guard_reason": "",
@@ -557,6 +558,7 @@
      "netting_efficiency_pct": 0.0,
      "netting_fee_savings_usd": 0.0,
      "perf_fee_hurdle_tier0": false,
+     "perf_fee_pct": 10.0,
      "point_delta_expected_daily_net_carry_usd": 4.7749,
      "policy_floor_cold_start_payback_override": false,
      "portable_alpha": {
@@ -1958,6 +1960,7 @@
     "look_through_hlp_weight_pct": 0.0,
     "matched_internal_volume_usd": 0.0,
     "max_weight_drift_pct": 7.04,
+    "mgmt_fee_annual_pct": 1.0,
     "mgmt_fee_base_mult": 0.1723,
     "min_rebalance_interval_hours": 12.0,
     "nav_guard_reason": "",
@@ -1971,6 +1974,7 @@
     "netting_efficiency_pct": 0.0,
     "netting_fee_savings_usd": 0.0,
     "perf_fee_hurdle_tier0": false,
+    "perf_fee_pct": 10.0,
     "point_delta_expected_daily_net_carry_usd": 4.7749,
     "policy_floor_cold_start_payback_override": false,
     "portable_alpha": {
