@@ -33,7 +33,7 @@ import re
 import secrets
 import threading
 import time
-from typing import Any, Callable
+from typing import Any, Callable, TypeVar
 
 from eth_account import Account
 from eth_account.messages import encode_defunct
@@ -46,6 +46,8 @@ from hl_quant import hl_live_arb_history as arb_hist
 from hl_quant.common.io import dict_or_empty
 
 logger = logging.getLogger(__name__)
+
+_T = TypeVar("_T")
 
 HL_MAINNET_INFO_URL = "https://api.hyperliquid.xyz/info"
 HL_TESTNET_INFO_URL = "https://api.hyperliquid-testnet.xyz/info"
@@ -750,6 +752,8 @@ class LiveDeskService:
         http_client: httpx.Client | None = None,
         pool_workers: int = 24,
         arb_deadline_s: float = 4.5,
+        account_workers: int | None = None,
+        arb_workers: int | None = None,
     ) -> None:
         self._injected_client = http_client
         self._shared_client: httpx.Client | None = None
@@ -764,7 +768,54 @@ class LiveDeskService:
         self._arb_deadline_s = max(0.2, float(arb_deadline_s))
         self._inflight_lock = threading.RLock()
         self._inflight_venues: dict[str, Future[dict[str, cds.DexMarketQuote]]] = {}
-        self._pool = ThreadPoolExecutor(max_workers=max(4, pool_workers), thread_name_prefix="hl-live-desk")
+        # Monotonic start time of each in-flight venue fetch (None while still queued in the arb pool),
+        # so a poll deadline only penalizes venues that actually ran, not ones starved by a busy pool.
+        self._venue_fetch_started: dict[Future[dict[str, cds.DexMarketQuote]], list[float]] = {}
+        # Per-key singleflight: concurrent cache misses for one key share a single upstream computation.
+        self._singleflight_lock = threading.Lock()
+        self._singleflight_inflight: dict[str, Future[Any]] = {}
+        # Separate executors so account fan-out (8 calls per address) cannot starve arb venue fetchers, and the
+        # SWR background refresh never blocks inside the pool whose tasks it waits on.
+        total_workers = max(4, int(pool_workers))
+        acct_n = int(account_workers) if account_workers is not None else min(8, max(2, total_workers // 3))
+        arb_n = (
+            int(arb_workers)
+            if arb_workers is not None
+            else max(total_workers - acct_n, len(self._venue_fetchers()) + 3)
+        )
+        self._account_pool = ThreadPoolExecutor(max_workers=max(1, acct_n), thread_name_prefix="hl-live-desk-acct")
+        self._arb_pool = ThreadPoolExecutor(max_workers=max(1, arb_n), thread_name_prefix="hl-live-desk-arb")
+        self._bg_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="hl-live-desk-bg")
+
+    def close(self) -> None:
+        """Shut down all worker pools (queued tasks are cancelled) and the owned shared HTTP client."""
+        for pool in (self._bg_pool, self._arb_pool, self._account_pool):
+            pool.shutdown(wait=False, cancel_futures=True)
+        with self._client_lock:
+            client, self._shared_client = self._shared_client, None
+        if client is not None:
+            client.close()
+
+    def _singleflight(self, key: str, compute: Callable[[], _T]) -> _T:
+        """Run ``compute`` once per ``key`` across concurrent callers; waiters share its result or exception."""
+        with self._singleflight_lock:
+            inflight = self._singleflight_inflight.get(key)
+            if inflight is None:
+                leader_fut: Future[Any] = Future()
+                self._singleflight_inflight[key] = leader_fut
+        if inflight is not None:
+            return inflight.result()
+        try:
+            result = compute()
+        except BaseException as exc:
+            with self._singleflight_lock:
+                self._singleflight_inflight.pop(key, None)
+            leader_fut.set_exception(exc)
+            raise
+        with self._singleflight_lock:
+            self._singleflight_inflight.pop(key, None)
+        leader_fut.set_result(result)
+        return result
 
     def _client(self) -> httpx.Client:
         if self._injected_client is not None:
@@ -849,7 +900,35 @@ class LiveDeskService:
         force: bool = False,
         now_s: float | None = None,
     ) -> dict[str, Any]:
-        """Fetch live Hyperliquid Perp + Spot + Vaults + Open Orders + Recent Fills with 3–5s TTL cache."""
+        """Fetch live Hyperliquid Perp + Spot + Vaults + Open Orders + Recent Fills with 3–5s TTL cache.
+
+        Concurrent cache misses for the same ``(network, address)`` share one upstream fan-out (singleflight).
+        """
+        norm_addr = normalize_evm_address(address)
+        if not norm_addr:
+            raise ValueError("Invalid Ethereum address")
+        net = (network or "mainnet").strip().lower()
+        if net not in {"mainnet", "testnet"}:
+            raise ValueError(f"Unsupported network: {network}")
+        ttl_s = live_cache_ttl_s()
+        eff_ttl = min(1.5, ttl_s) if force else ttl_s
+        cache_key = f"acct:{net}:{norm_addr.lower()}"
+        ok, cached, age_s = self._cache_get(cache_key, eff_ttl, time.monotonic())
+        if ok and isinstance(cached, dict):
+            return {**cached, "cache_hit": True, "cache_age_s": round(age_s, 2), "cache_ttl_s": ttl_s}
+        return self._singleflight(
+            cache_key,
+            lambda: self._fetch_live_account(norm_addr, network=net, force=force, now_s=now_s),
+        )
+
+    def _fetch_live_account(
+        self,
+        address: str,
+        *,
+        network: str = "mainnet",
+        force: bool = False,
+        now_s: float | None = None,
+    ) -> dict[str, Any]:
         norm_addr = normalize_evm_address(address)
         if not norm_addr:
             raise ValueError("Invalid Ethereum address")
@@ -890,16 +969,16 @@ class LiveDeskService:
                 return default
 
         # clearinghouseState and spotClearinghouseState are both equity-critical (especially on Unified Accounts).
-        fut_ch = self._pool.submit(self._post_hl_info, info_url, {"type": "clearinghouseState", "user": norm_addr})
-        fut_spot = self._pool.submit(
+        fut_ch = self._account_pool.submit(self._post_hl_info, info_url, {"type": "clearinghouseState", "user": norm_addr})
+        fut_spot = self._account_pool.submit(
             self._post_hl_info, info_url, {"type": "spotClearinghouseState", "user": norm_addr}
         )
-        fut_oo = self._pool.submit(_tracked_info, "open_orders", {"type": "frontendOpenOrders", "user": norm_addr}, None)
-        fut_fills = self._pool.submit(_tracked_info, "recent_fills", {"type": "userFills", "user": norm_addr}, None)
-        fut_vaults = self._pool.submit(_tracked_info, "vaults", {"type": "userVaultEquities", "user": norm_addr}, None)
-        fut_subs = self._pool.submit(_tracked_info, "subaccounts", {"type": "subAccounts", "user": norm_addr}, None)
-        fut_abs = self._pool.submit(_best_effort_info, {"type": "userAbstraction", "user": norm_addr}, "")
-        fut_meta = self._pool.submit(self._get_perp_meta, net, info_url, ttl_s, now_mono)
+        fut_oo = self._account_pool.submit(_tracked_info, "open_orders", {"type": "frontendOpenOrders", "user": norm_addr}, None)
+        fut_fills = self._account_pool.submit(_tracked_info, "recent_fills", {"type": "userFills", "user": norm_addr}, None)
+        fut_vaults = self._account_pool.submit(_tracked_info, "vaults", {"type": "userVaultEquities", "user": norm_addr}, None)
+        fut_subs = self._account_pool.submit(_tracked_info, "subaccounts", {"type": "subAccounts", "user": norm_addr}, None)
+        fut_abs = self._account_pool.submit(_best_effort_info, {"type": "userAbstraction", "user": norm_addr}, "")
+        fut_meta = self._account_pool.submit(self._get_perp_meta, net, info_url, ttl_s, now_mono)
 
         ch = fut_ch.result()
         if not isinstance(ch, dict):
@@ -1513,7 +1592,13 @@ class LiveDeskService:
                             with self._inflight_lock:
                                 self._arb_bg_refreshing[cache_key] = False
 
-                    self._pool.submit(_bg_refresh_spreads)
+                    # Dedicated executor: the refresh waits on venue futures in _arb_pool, so running it inside
+                    # that same pool would hold a worker hostage (nested wait -> starvation/deadlock under load).
+                    try:
+                        self._bg_pool.submit(_bg_refresh_spreads)
+                    except RuntimeError:  # executor shut down
+                        with self._inflight_lock:
+                            self._arb_bg_refreshing[cache_key] = False
                 ok, cached, age_s = True, swr_cached, swr_age
 
         if ok and isinstance(cached, dict):
@@ -1587,8 +1672,18 @@ class LiveDeskService:
                         else:
                             future_map[existing] = v_name
                         continue
-                    fut = self._pool.submit(fn, client)
+                    started_box: list[float] = []
+
+                    def _timed_fetch(
+                        fetch_fn: Callable[[httpx.Client], dict[str, cds.DexMarketQuote]] = fn,
+                        box: list[float] = started_box,
+                    ) -> dict[str, cds.DexMarketQuote]:
+                        box.append(time.monotonic())
+                        return fetch_fn(client)
+
+                    fut = self._arb_pool.submit(_timed_fetch)
                     self._inflight_venues[v_name] = fut
+                    self._venue_fetch_started[fut] = started_box
 
                     def _on_venue_done(
                         done_fut: Future[dict[str, cds.DexMarketQuote]],
@@ -1597,6 +1692,7 @@ class LiveDeskService:
                         with self._inflight_lock:
                             if self._inflight_venues.get(name) is done_fut:
                                 self._inflight_venues.pop(name, None)
+                            self._venue_fetch_started.pop(done_fut, None)
                         if done_fut.cancelled():
                             return
                         try:
@@ -1637,12 +1733,18 @@ class LiveDeskService:
                 except Exception as exc:
                     failed_reasons[v_name] = type(exc).__name__
 
+            # Only a fetch that actually ran for at least half the poll budget and is still pending earns the 45s
+            # slow-venue cooldown; futures still queued (or started late) behind a busy pool are not penalized.
+            slow_run_s = 0.5 * self._arb_deadline_s
             for fut in not_done_futs:
                 v_name = future_map[fut]
                 failed_reasons[v_name] = "TimeoutError"
                 if v_name != "hyperliquid" and self._injected_client is None:
                     with self._inflight_lock:
-                        self._venue_slow_until[v_name] = (done_mono + 45.0, "TimeoutError")
+                        started = self._venue_fetch_started.get(fut)
+                        started_mono = started[0] if started else None
+                        if started_mono is not None and (done_mono - started_mono) >= slow_run_s:
+                            self._venue_slow_until[v_name] = (done_mono + 45.0, "TimeoutError")
 
             for v_name, err_name in failed_reasons.items():
                 with self._cache_lock:
@@ -1809,7 +1911,28 @@ class LiveDeskService:
         force: bool = False,
         now_s: float | None = None,
     ) -> dict[str, Any]:
-        """Fetch L2 orderbooks for HL vs target venue OR cross-venue ``v1:v2`` and evaluate multi-clip executable basis (2s TTL)."""
+        """Fetch L2 orderbooks for HL vs target venue OR cross-venue ``v1:v2`` and evaluate multi-clip executable basis (2s TTL).
+
+        Concurrent identical requests share one upstream computation (singleflight).
+        """
+        sf_key = f"arb_depth:{str(coin).strip()}:{str(venue).strip().lower()}:{clip_usd!r}:{int(bool(short_hl))}"
+        return self._singleflight(
+            sf_key,
+            lambda: self._fetch_live_arb_depth(
+                coin, venue, clip_usd=clip_usd, short_hl=short_hl, force=force, now_s=now_s
+            ),
+        )
+
+    def _fetch_live_arb_depth(
+        self,
+        coin: str,
+        venue: str,
+        *,
+        clip_usd: float = 10_000.0,
+        short_hl: bool = True,
+        force: bool = False,
+        now_s: float | None = None,
+    ) -> dict[str, Any]:
         now_mono = time.monotonic()
         clean_coin = str(coin).strip()
         clean_venue = str(venue).strip().lower()
@@ -1860,8 +1983,8 @@ class LiveDeskService:
                     self._venue_cache[v_name] = (done_v_mono, q_map)
             return q_map
 
-        fut_qa = self._pool.submit(_get_venue_quotes, leg_a_venue)
-        fut_qb = self._pool.submit(_get_venue_quotes, leg_b_venue)
+        fut_qa = self._arb_pool.submit(_get_venue_quotes, leg_a_venue)
+        fut_qb = self._arb_pool.submit(_get_venue_quotes, leg_b_venue)
         q_a_map = fut_qa.result(timeout=self._arb_deadline_s)
         q_b_map = fut_qb.result(timeout=self._arb_deadline_s)
         q_a = q_a_map.get(clean_coin)
@@ -1876,8 +1999,8 @@ class LiveDeskService:
                 return cex.fetch_cex_l2_book(client, v_name, q_obj.raw_symbol, hl_coin=clean_coin)
             return cds.fetch_dex_l2_book(client, v_name, q_obj.raw_symbol)
 
-        fut_a = self._pool.submit(_fetch_leg_book, leg_a_venue, q_a)
-        fut_b = self._pool.submit(_fetch_leg_book, leg_b_venue, q_b)
+        fut_a = self._arb_pool.submit(_fetch_leg_book, leg_a_venue, q_a)
+        fut_b = self._arb_pool.submit(_fetch_leg_book, leg_b_venue, q_b)
         a_bids, a_asks = fut_a.result(timeout=self._arb_deadline_s)
         b_bids, b_asks = fut_b.result(timeout=self._arb_deadline_s)
 
@@ -1972,7 +2095,25 @@ class LiveDeskService:
         force: bool = False,
         now_s: float | None = None,
     ) -> dict[str, Any]:
-        """Fetch 7-day price basis & realized funding spread history for a live arb pair (120s TTL)."""
+        """Fetch 7-day price basis & realized funding spread history for a live arb pair (120s TTL).
+
+        Concurrent identical requests share one upstream computation (singleflight).
+        """
+        sf_key = f"arb_history:{str(coin).strip()}:{str(venue).strip().lower()}:{int(bool(short_hl))}"
+        return self._singleflight(
+            sf_key,
+            lambda: self._fetch_live_arb_history(coin, venue, short_hl=short_hl, force=force, now_s=now_s),
+        )
+
+    def _fetch_live_arb_history(
+        self,
+        coin: str,
+        venue: str,
+        *,
+        short_hl: bool = True,
+        force: bool = False,
+        now_s: float | None = None,
+    ) -> dict[str, Any]:
         now_mono = time.monotonic()
         clean_coin = str(coin).strip()
         clean_venue = str(venue).strip().lower()
@@ -2014,8 +2155,8 @@ class LiveDeskService:
                     self._venue_cache[v_name] = (done_v_mono, q_map)
             return q_map
 
-        fut_a = self._pool.submit(_get_venue_quotes, leg_a_venue)
-        fut_b = self._pool.submit(_get_venue_quotes, leg_b_venue)
+        fut_a = self._arb_pool.submit(_get_venue_quotes, leg_a_venue)
+        fut_b = self._arb_pool.submit(_get_venue_quotes, leg_b_venue)
         q_a_map = fut_a.result(timeout=self._arb_deadline_s)
         q_b_map = fut_b.result(timeout=self._arb_deadline_s)
         q_a = q_a_map.get(clean_coin)
