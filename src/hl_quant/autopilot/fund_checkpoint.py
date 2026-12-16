@@ -325,7 +325,11 @@ def _record_netting(
     if ctx.risk_policy:
         if limits.budget:
             budget_state = loss_budget(
-                budget_state, now_ms=ctx.ts_ms, prev_net=ctx.prev_net, marked_net=closing.fees.net_equity
+                budget_state,
+                now_ms=ctx.ts_ms,
+                prev_net=ctx.prev_net,
+                marked_net=closing.fees.net_equity,
+                policy=ctx.risk_policy,
             )
             final_weights = {key: usd / max(closing.fees.net_equity, 1.0) for key, usd in gross.alloc_usd.items()}
             net_coins = coin_weights(final_weights, limits.budget.exposures)

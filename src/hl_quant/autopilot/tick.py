@@ -120,7 +120,7 @@ def _run_autopilot_tick_locked(
     if watch:
         previous_budget = watch["budget"]
     elif risk_policy and not previous_budget and last_ms:
-        previous_budget = opening_budget(out_dir, ts_ms, as_float(state.get("net_equity_usd")))
+        previous_budget = opening_budget(out_dir, ts_ms, as_float(state.get("net_equity_usd")), risk_policy)
     urgent = bool(watch.get("urgent"))
     last_clamped_ms = as_int(state.get("last_clamped_ms"), 0)
     if last_ms > 0 and (

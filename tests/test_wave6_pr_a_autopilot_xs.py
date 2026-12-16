@@ -545,7 +545,7 @@ def test_scheduler_autopilot_cli_flags_parse_cleanly(tmp_path: Path, monkeypatch
     captured: dict[str, Any] = {}
 
     def fake_run(_client: Any, *, data_root: Path, state_dir: Path, cfg: ap.AutopilotConfig, **kwargs: Any) -> dict[str, Any]:
-        assert kwargs["risk_policy"] == ap.PaperRiskPolicy()
+        assert kwargs["risk_policy"] == ap.PRODUCTION_RISK_POLICY
         captured["cfg"] = cfg
         return {"status": "duplicate_tick_skipped", "state": {"last_tick_ms": 1}}
 

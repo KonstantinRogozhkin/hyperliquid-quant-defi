@@ -377,7 +377,7 @@ def main(
     market = {}
     with httpx.Client(timeout=25.0) as client:
         res = ap.run_autopilot_tick(
-            client, data_root=data_root, state_dir=out_dir, cfg=cfg, risk_policy=ap.PROFILES["B"], market_snapshot=market,
+            client, data_root=data_root, state_dir=out_dir, cfg=cfg, risk_policy=ap.PRODUCTION_RISK_POLICY, market_snapshot=market,
         )
     if market and not res["state"].get("nav_guard_pending_ms"):
         try:

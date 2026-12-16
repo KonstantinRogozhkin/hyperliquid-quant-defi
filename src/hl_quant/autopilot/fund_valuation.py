@@ -338,7 +338,9 @@ def _mark_portfolio(
         # marked fund before committing CTA turnover, quantities or history.
         if ctx.risk_policy and not cta_reduce_only and cta.cta_alloc_prev > 0:
             proposed_nav = ctx.prev_net * sum(provisional_alloc.values()) / max(prev_gross, 1.0)
-            decision = loss_budget(ctx.previous_budget, now_ms=ts_ms, prev_net=ctx.prev_net, marked_net=proposed_nav)
+            decision = loss_budget(
+                ctx.previous_budget, now_ms=ts_ms, prev_net=ctx.prev_net, marked_net=proposed_nav, policy=ctx.risk_policy
+            )
             if decision["mode"] != "normal":
                 cta_reduce_only = True
                 _restrict_cta_to_reductions(cta.cta_snap, cta.cta_prev_ref)
