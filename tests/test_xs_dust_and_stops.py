@@ -525,7 +525,7 @@ def test_declarative_yaml_30_apy_levers_and_autopilot_yield_stack_budget() -> No
     vf = ap_doc["value_flags"]
     assert vf["min-xsec-alpha-weight"]["default"] == "0.0"
     assert vf["max-yield-stack-weight"]["default"] == "0.50"
-    assert vf["max-single-protocol-yield-stack-weight"]["default"] == "0.10"
+    assert vf["max-single-protocol-yield-stack-weight"]["default"] == "0.15"
     assert vf["max-hip3-weight"]["default"] == "0.12"
     assert vf["max-xs-cluster-weight"]["default"] == "0.15"
     assert vf["min-lookthrough-tier0-weight"]["default"] == "0.15"
@@ -533,7 +533,7 @@ def test_declarative_yaml_30_apy_levers_and_autopilot_yield_stack_budget() -> No
 
     cli_args = build_autopilot_cli_args_from_config(environ={})
     assert cli_args[cli_args.index("--max-yield-stack-weight") + 1] == "0.50"
-    assert cli_args[cli_args.index("--max-single-protocol-yield-stack-weight") + 1] == "0.10"
+    assert cli_args[cli_args.index("--max-single-protocol-yield-stack-weight") + 1] == "0.15"
     assert cli_args[cli_args.index("--min-xsec-alpha-weight") + 1] == "0.0"
 
     # Verify Autopilot effective Yield Stack cap scales from 25% (5x5%) to 50% (5x10%) across 5 healthy protocols

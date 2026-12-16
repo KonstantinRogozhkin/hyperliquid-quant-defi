@@ -105,7 +105,9 @@ value_flags:
     default: "0.50"
   max-single-protocol-yield-stack-weight:
     env: "HL_AP_MAX_SINGLE_PROTOCOL_YIELD_STACK_WEIGHT"
-    default: "0.10"
+    # 15% per issuer (credit-backed usdai stays at 5%): with 10% four issuers were full and the
+    # stack could not reach its 50% weight. Each issuer group is counted once across its pools.
+    default: "0.15"
   min-lookthrough-tier0-weight:
     env: "HL_AP_MIN_LOOKTHROUGH_TIER0_WEIGHT"
     default: "0.15"

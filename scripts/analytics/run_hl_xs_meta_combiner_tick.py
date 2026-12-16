@@ -38,6 +38,11 @@ def main(
         "--realistic-alo-fill/--no-realistic-alo-fill",
         help="Model <100% passive ALO fill probability and adverse-selection slippage across XS sleeves",
     ),
+    rebalance_shadows: bool = typer.Option(
+        False,
+        "--rebalance-shadows/--no-rebalance-shadows",
+        help="Also advance standalone baseline and 4h-rebalance shadow books of the funding-core sleeves",
+    ),
 ) -> None:
     with httpx.Client(timeout=15.0) as client:
         res = xsmc.run_xs_meta_combiner_tick(
@@ -47,6 +52,7 @@ def main(
             exit_only=exit_only,
             include_promoted_pool=include_promoted_pool,
             realistic_alo_fill=realistic_alo_fill,
+            rebalance_shadows=rebalance_shadows,
         )
     st = res["state"]
     typer.echo(

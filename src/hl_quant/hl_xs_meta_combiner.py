@@ -59,6 +59,81 @@ ACTIVE_FUNDING_CORE_SLEEVES: frozenset[str] = frozenset(
 )
 
 
+# Standalone shadow books that test a slower rebalance of the funding core against its own baseline.
+# Neither is netted with the live sleeves nor visible to Autopilot; both share the live tick's data.
+REBALANCE_SHADOW_PREFIX = "xs_rebalance_shadow"
+REBALANCE_SHADOW_HOURS = 4.0
+REBALANCE_SHADOW_DEADBAND_MULT = 2.0
+
+
+def rebalance_shadow_configs(cfg: xsec.XSecAlphaConfig) -> dict[str, xsec.XSecAlphaConfig]:
+    """``baseline``: the live config run standalone. ``slow4h``: rebalance every 4h with twice the
+    deadband. The EMA only steps on a rebalance, so its alpha is compounded over the longer interval
+    to keep the same smoothing time constant: the variant trades less, not on a slower signal."""
+    steps = REBALANCE_SHADOW_HOURS / max(float(cfg.rebalance_interval_hours), 1e-9)
+    alpha = 1.0 - (1.0 - min(1.0, max(0.0, float(cfg.weight_ema_alpha)))) ** steps
+    return {
+        "baseline": cfg,
+        "slow4h": replace(
+            cfg,
+            rebalance_interval_hours=REBALANCE_SHADOW_HOURS,
+            weight_ema_alpha=round(alpha, 6),
+            rebalance_deadband_frac=float(cfg.rebalance_deadband_frac) * REBALANCE_SHADOW_DEADBAND_MULT,
+        ),
+    }
+
+
+def rebalance_shadow_dir(data_root: Path, sleeve_id: str, variant: str) -> Path:
+    # A sibling of the live sleeve folders: the idle-cash accrual reads the reserve rate from the parent.
+    return data_root / f"{REBALANCE_SHADOW_PREFIX}__{sleeve_id}__{variant}"
+
+
+def _run_rebalance_shadows(
+    client: httpx.Client | None,
+    *,
+    data_root: Path,
+    cfgs: dict[str, xsec.XSecAlphaConfig],
+    ts_ms: int,
+    ctxs: dict[str, dict[str, Any]],
+    candles: dict[str, list[dict[str, Any]]],
+    fund_hist: dict[str, list[dict[str, Any]]],
+    dvol_snap: dict[str, Any] | tuple[float | None, float | None] | None,
+    betas_by_lb: dict[int, dict[str, float]],
+    exit_only: bool,
+    info_url: str,
+) -> dict[str, Any]:
+    """Advance every shadow book on the live tick's inputs. A failure never touches the live sleeves."""
+    out: dict[str, Any] = {}
+    for sid in sorted(ACTIVE_FUNDING_CORE_SLEEVES & cfgs.keys()):
+        for variant, v_cfg in rebalance_shadow_configs(cfgs[sid]).items():
+            key = f"{sid}__{variant}"
+            try:
+                res = xsec.run_xsec_alpha_paper_tick(
+                    client,
+                    state_dir=rebalance_shadow_dir(data_root, sid, variant),
+                    cfg=v_cfg,
+                    now_ms=ts_ms,
+                    live_ctxs=ctxs,
+                    candles_by_coin=candles,
+                    funding_by_coin=fund_hist,
+                    btc_dvol_snap=dvol_snap,
+                    exit_only=exit_only,
+                    info_url=info_url,
+                    precomputed_betas=betas_by_lb.get(int(v_cfg.beta_lookback_hours)),
+                )
+            except Exception as exc:  # research books must never fail the live batch
+                out[key] = {"error": type(exc).__name__}
+                continue
+            st = res.get("state") or {}
+            out[key] = {
+                "equity_usd": round(_f(st.get("equity_usd")), 2),
+                "cum_costs_usd": round(_f(st.get("cum_costs_usd")), 4),
+                "rebalance_count": int(_f(st.get("rebalance_count"))),
+                "open_positions": len(st.get("positions") or {}),
+            }
+    return out
+
+
 def _f(v: object, default: float = 0.0) -> float:
     try:
         x = float(v)  # type: ignore[arg-type]
@@ -309,6 +384,7 @@ def run_xs_meta_combiner_tick(
     include_promoted_pool: bool = False,
     realistic_alo_fill: bool = False,
     record_order_ledger: bool = True,
+    rebalance_shadows: bool = False,
     info_url: str = xsec.HL_INFO_URL,
 ) -> dict[str, Any]:
     """Run one synchronous XS Meta-Combiner tick with 0 bps internal pre-trade crossing."""
@@ -581,6 +657,22 @@ def run_xs_meta_combiner_tick(
             "factor_store_betas_count": len(shared_betas),
             "build_sha": current_build_sha(),
         }
+        write_json_atomic(meta_state_path, meta_state)
+    if rebalance_shadows:
+        # Outside the live ledger locks: each shadow book takes its own lock.
+        meta_state["rebalance_shadow"] = _run_rebalance_shadows(
+            client,
+            data_root=data_root,
+            cfgs=cfgs,
+            ts_ms=ts_ms,
+            ctxs=ctxs,
+            candles=candles,
+            fund_hist=fund_hist,
+            dvol_snap=dvol_snap,
+            betas_by_lb=betas_by_lb,
+            exit_only=exit_only,
+            info_url=info_url,
+        )
         write_json_atomic(meta_state_path, meta_state)
     return {
         "state": meta_state,
