@@ -163,11 +163,13 @@ def _promoted_pool_graduation_policy(cfg: AutopilotConfig) -> Any:
         sandbox_min_models=max(1, int(cfg.promoted_pool_sandbox_min_models)),
         sandbox_min_hours=max(24.0, float(cfg.promoted_pool_sandbox_min_hours)),
         sandbox_min_sharpe=float(cfg.promoted_pool_sandbox_min_sharpe),
+        sandbox_min_tstat=max(0.0, float(cfg.promoted_pool_sandbox_min_tstat)),
         sandbox_max_dd_pct=max(0.5, float(cfg.promoted_pool_sandbox_max_dd_pct)),
         sandbox_max_abs_btc_beta=max(0.05, float(cfg.promoted_pool_sandbox_max_abs_btc_beta)),
         core_min_models=max(1, int(cfg.promoted_pool_core_min_models)),
         core_min_hours=max(float(cfg.promoted_pool_sandbox_min_hours), float(cfg.promoted_pool_core_min_hours)),
         core_min_sharpe=float(cfg.promoted_pool_core_min_sharpe),
+        core_min_tstat=max(0.0, float(cfg.promoted_pool_core_min_tstat)),
         core_max_dd_pct=max(0.5, float(cfg.promoted_pool_core_max_dd_pct)),
         core_max_abs_btc_beta=max(0.05, float(cfg.promoted_pool_core_max_abs_btc_beta)),
     )
@@ -177,7 +179,7 @@ def _evaluate_promoted_pool_for_autopilot(
     info: dict[str, Any] | None,
     cfg: AutopilotConfig,
 ) -> dict[str, Any]:
-    """Evaluate strict fail-closed Shadow (0%) -> Sandbox (48h+) -> Core (168h+) graduation for Autopilot."""
+    """Evaluate strict fail-closed Shadow (0%) -> Sandbox (7d+) -> Core (14d+) graduation for Autopilot."""
     from hl_quant.hl_promoted_alpha_pool import evaluate_promoted_pool_graduation
 
     s_info = info if isinstance(info, dict) else {}

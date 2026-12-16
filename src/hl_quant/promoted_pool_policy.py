@@ -28,19 +28,24 @@ def _f(val: object, default: float = 0.0) -> float:
 
 @dataclass(frozen=True, slots=True)
 class PromotedPoolGraduationPolicy:
-    """Fail-closed 3-stage Autopilot capital graduation policy: Shadow (0%) -> Sandbox (48h+) -> Core (168h+)."""
+    """Fail-closed 3-stage Autopilot capital graduation policy: Shadow (0%) -> Sandbox (7d+) -> Core (14d+).
+
+    Each stage also needs the pool's live mean return to stand ``*_min_tstat`` standard errors above
+    zero: a Sharpe over two days cleared the old 48h gate by chance."""
 
     sandbox_weight_cap: float = 0.06
     core_weight_cap: float = 0.15
     min_active_models: int = 3
     sandbox_min_models: int = 2
-    sandbox_min_hours: float = 48.0
+    sandbox_min_hours: float = 168.0
     sandbox_min_sharpe: float = 0.50
+    sandbox_min_tstat: float = 1.5
     sandbox_max_dd_pct: float = 4.0
     sandbox_max_abs_btc_beta: float = 0.20
     core_min_models: int = 3
-    core_min_hours: float = 168.0
+    core_min_hours: float = 336.0
     core_min_sharpe: float = 1.00
+    core_min_tstat: float = 2.0
     core_max_dd_pct: float = 3.5
     core_max_abs_btc_beta: float = 0.15
 
@@ -60,6 +65,7 @@ class PromotedPoolGraduationPolicy:
             sandbox_min_models=max(1, int(_f(raw.get("sandbox_min_models"), defaults.sandbox_min_models))),
             sandbox_min_hours=sb_h,
             sandbox_min_sharpe=_f(raw.get("sandbox_min_sharpe"), defaults.sandbox_min_sharpe),
+            sandbox_min_tstat=max(0.0, _f(raw.get("sandbox_min_tstat"), defaults.sandbox_min_tstat)),
             sandbox_max_dd_pct=max(0.5, min(20.0, _f(raw.get("sandbox_max_dd_pct"), defaults.sandbox_max_dd_pct))),
             sandbox_max_abs_btc_beta=max(
                 0.05, min(0.50, _f(raw.get("sandbox_max_abs_btc_beta"), defaults.sandbox_max_abs_btc_beta))
@@ -67,6 +73,7 @@ class PromotedPoolGraduationPolicy:
             core_min_models=max(1, int(_f(raw.get("core_min_models"), defaults.core_min_models))),
             core_min_hours=core_h,
             core_min_sharpe=_f(raw.get("core_min_sharpe"), defaults.core_min_sharpe),
+            core_min_tstat=max(0.0, _f(raw.get("core_min_tstat"), defaults.core_min_tstat)),
             core_max_dd_pct=max(0.5, min(20.0, _f(raw.get("core_max_dd_pct"), defaults.core_max_dd_pct))),
             core_max_abs_btc_beta=max(
                 0.05, min(0.50, _f(raw.get("core_max_abs_btc_beta"), defaults.core_max_abs_btc_beta))

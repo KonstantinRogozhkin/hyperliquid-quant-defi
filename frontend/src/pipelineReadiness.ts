@@ -35,6 +35,7 @@ export function buildReadinessRows(grad: PromotedAlphaPoolGraduation | null, lan
   const floor = start == null ? null : Math.max(start, num(grad.epoch_start_equity_usd) ?? 0);
   const equity = num(grad.equity_usd);
   const sharpe = num(grad.sleeve_sharpe);
+  const tstat = num(grad.sleeve_tstat);
   const dd = num(grad.trailing_dd_pct);
   const beta = num(grad.net_btc_beta);
   const obs = num(grad.obs_count);
@@ -56,6 +57,11 @@ export function buildReadinessRows(grad: PromotedAlphaPoolGraduation | null, lan
     /^(equity_|missing_sleeve_equity)/);
   add("sharpe", "Return stability (Sharpe)", "Стабильность дохода (Sharpe)", sharpe == null ? "—" : fx(sharpe, 2),
     `≥${fx(req.min_sharpe, 2)}`, sharpe != null && sharpe >= req.min_sharpe, /^sharpe/);
+  if (req.min_tstat != null || results?.evidence != null) {
+    const minT = req.min_tstat ?? 0;
+    add("evidence", "Evidence of profit (t-statistic)", "Доказанность прибыли (t-статистика)",
+      tstat == null ? "—" : fx(tstat, 2), `≥${fx(minT, 1)}`, tstat != null && tstat >= minT, /^tstat/);
+  }
   add("drawdown", "Maximum drawdown", "Максимальная просадка", dd == null ? "—" : fmtPct(Math.abs(dd), 2),
     `<${fmtPct(req.max_dd_pct, 2)}`, dd != null && Math.abs(dd) < req.max_dd_pct, /^(dd|trailing_dd)/);
   add("btc_beta", "Absolute BTC beta", "Модуль беты к BTC", beta == null ? "—" : fmtBeta(Math.abs(beta)),

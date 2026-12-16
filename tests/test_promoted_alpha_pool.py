@@ -992,11 +992,13 @@ def test_promoted_alphas_view_immediately_supersedes_stale_empty_pool_summary(tm
     assert view_empty["graduation"]["cap_weight"] == 0.0
 
 
-def test_per_model_tier_ladder_shadow_to_sandbox_48h_to_core_168h_fail_closed() -> None:
-    """Per-model live tracker promotes shadow -> sandbox at 48h+ and -> core at 168h+, failing closed on weak metrics."""
+def test_per_model_tier_ladder_shadow_to_sandbox_7d_to_core_14d_fail_closed() -> None:
+    """Per-model live tracker promotes shadow -> sandbox at 168h+ (t >= 1) and -> core at 336h+
+    (Bonferroni t over 25 models), failing closed on weak metrics."""
     pol = pool.PromotedAlphaPolicy()
-    assert pol.live_promote_sandbox_min_hours == 48
-    assert pol.live_promote_core_min_hours == 168
+    assert pol.live_promote_sandbox_min_hours == 168
+    assert pol.live_promote_core_min_hours == 336
+    assert pool.core_tstat_threshold(pol) == pytest.approx(2.878, abs=1e-3)
     entry = pool.PromotedAlphaEntry(
         public_id="hl_grad01",
         name="grad_model_v1",
@@ -1038,28 +1040,29 @@ def test_per_model_tier_ladder_shadow_to_sandbox_48h_to_core_168h_fail_closed() 
             )
         return rec
 
-    # 1. At 36h (< 48h): must remain shadow
-    r36 = _run_hours(36, drift=0.0012)
-    assert r36["effective_tier"] == "shadow"
+    # 1. At 50h (< 168h): a strong record is still shadow (the old 48h gate promoted here)
+    r50 = _run_hours(50, drift=0.0012)
+    assert r50["live_tstat"] is not None and r50["live_tstat"] > 1.0
+    assert r50["effective_tier"] == "shadow"
 
-    # 2. At 50h with flat BTC (live_btc_corr is None): fail closed -> stays shadow
-    r50_flat_btc = _run_hours(50, drift=0.0012, flat_btc=True)
-    assert r50_flat_btc["live_btc_corr"] is None
-    assert r50_flat_btc["effective_tier"] == "shadow"
+    # 2. At 170h with flat BTC (live_btc_corr is None): fail closed -> stays shadow
+    r170_flat_btc = _run_hours(170, drift=0.0012, flat_btc=True)
+    assert r170_flat_btc["live_btc_corr"] is None
+    assert r170_flat_btc["effective_tier"] == "shadow"
 
-    # 3. At 50h with positive drift, finite low BTC corr, low DD -> promotes to sandbox
-    r50_ok = _run_hours(50, drift=0.0012)
-    assert r50_ok["quarantined"] is False
-    assert r50_ok["live_sharpe"] is not None and r50_ok["live_sharpe"] >= 0.50
-    assert r50_ok["live_btc_corr"] is not None and abs(r50_ok["live_btc_corr"]) <= 0.20
-    assert r50_ok["effective_tier"] == "sandbox"
+    # 3. At 170h with positive drift, finite low BTC corr, low DD -> promotes to sandbox
+    r170_ok = _run_hours(170, drift=0.0012)
+    assert r170_ok["quarantined"] is False
+    assert r170_ok["live_tstat"] >= 1.0
+    assert r170_ok["live_btc_corr"] is not None and abs(r170_ok["live_btc_corr"]) <= 0.20
+    assert r170_ok["effective_tier"] == "sandbox"
 
-    # 4. At 175h with strong positive drift -> promotes to core
-    r175_ok = _run_hours(175, drift=0.0012)
-    assert r175_ok["quarantined"] is False
-    assert r175_ok["live_sharpe"] is not None and r175_ok["live_sharpe"] >= 1.00
-    assert r175_ok["live_btc_corr"] is not None and abs(r175_ok["live_btc_corr"]) <= 0.15
-    assert r175_ok["effective_tier"] == "core"
+    # 4. At 340h with strong positive drift -> promotes to core
+    r340_ok = _run_hours(340, drift=0.0012)
+    assert r340_ok["quarantined"] is False
+    assert r340_ok["live_tstat"] >= pool.core_tstat_threshold(pol)
+    assert r340_ok["live_btc_corr"] is not None and abs(r340_ok["live_btc_corr"]) <= 0.15
+    assert r340_ok["effective_tier"] == "core"
 
     # 5. Sparse outage ticks (3 ticks spaced 24h apart -> live_hours=48h, obs=2) must NOT promote
     rec_sparse: dict[str, Any] = {}
@@ -1084,8 +1087,10 @@ def test_promoted_pool_graduation_yaml_and_autopilot_config_defaults() -> None:
     pol = pool.load_promoted_pool_graduation_policy()
     assert pol.sandbox_weight_cap == pytest.approx(0.06)
     assert pol.core_weight_cap == pytest.approx(0.15)
-    assert pol.sandbox_min_hours == pytest.approx(48.0)
-    assert pol.core_min_hours == pytest.approx(168.0)
+    assert pol.sandbox_min_hours == pytest.approx(168.0)
+    assert pol.core_min_hours == pytest.approx(336.0)
+    assert pol.sandbox_min_tstat == pytest.approx(1.5)
+    assert pol.core_min_tstat == pytest.approx(2.0)
     assert pol.min_active_models == 3
     assert pol.sandbox_min_models == 2
     assert pol.core_min_models == 3
@@ -1093,8 +1098,10 @@ def test_promoted_pool_graduation_yaml_and_autopilot_config_defaults() -> None:
     cfg = ap.AutopilotConfig()
     assert cfg.promoted_pool_sandbox_weight_cap == pytest.approx(0.06)
     assert cfg.promoted_pool_core_weight_cap == pytest.approx(0.15)
-    assert cfg.promoted_pool_sandbox_min_hours == pytest.approx(48.0)
-    assert cfg.promoted_pool_core_min_hours == pytest.approx(168.0)
+    assert cfg.promoted_pool_sandbox_min_hours == pytest.approx(168.0)
+    assert cfg.promoted_pool_core_min_hours == pytest.approx(336.0)
+    assert cfg.promoted_pool_sandbox_min_tstat == pytest.approx(1.5)
+    assert cfg.promoted_pool_core_min_tstat == pytest.approx(2.0)
     assert "promoted_alpha_pool_paper" in ap.XS_MOMENTUM_CLUSTER_SLEEVES
 
 
@@ -1171,8 +1178,8 @@ def test_autopilot_tiered_graduation_shadow_zero_sandbox_6pct_core_15pct_and_fai
     )
     assert w_shadow["promoted_alpha_pool_paper"] == 0.0
 
-    # 2. Sandbox (56h+, 2 sandbox + 2 shadow active models, positive equity, Sharpe>=0.5, DD<4%, |beta|<=0.20)
-    r56, dt56 = _steady_rets(56, mean=0.0008, sd=0.0010)
+    # 2. Sandbox (7d+, 2 sandbox + 2 shadow active models, positive equity, t>=1.5, DD<4%, |beta|<=0.20)
+    r56, dt56 = _steady_rets(180, mean=0.0008, sd=0.0010)
     pap_sandbox = {
         "active": True,
         "equity_usd": 51_400.0,
@@ -1210,8 +1217,8 @@ def test_autopilot_tiered_graduation_shadow_zero_sandbox_6pct_core_15pct_and_fai
         )
         assert w_bad["promoted_alpha_pool_paper"] == 0.0, f"Expected 0.0 for {bad_override}, got {w_bad['promoted_alpha_pool_paper']}"
 
-    # 4. Core (180h+, 3 core models, Sharpe>=1.0, DD<3.5%, |beta|<=0.15) -> unlocks up to 15% (> 6% Sandbox cap!)
-    r180, dt180 = _steady_rets(180, mean=0.0010, sd=0.0010)
+    # 4. Core (14d+, 3 core models, t>=2, DD<3.5%, |beta|<=0.15) -> unlocks up to 15% (> 6% Sandbox cap!)
+    r180, dt180 = _steady_rets(360, mean=0.0010, sd=0.0010)
     pap_core = {
         "active": True,
         "equity_usd": 55_500.0,
@@ -1248,7 +1255,7 @@ def test_autopilot_tick_graduation_demotion_scoped_remediation_and_metrics(
     from hl_quant import hl_autopilot as ap
 
     rng = np.random.default_rng(99)
-    n_ticks = 180
+    n_ticks = 360  # past the 14-day Core minimum
     now = int(pool.time.time() * 1000)
     base_ms = now - (n_ticks + 1) * HOUR_MS
     reg_dir = tmp_path / "registry"
@@ -1466,9 +1473,9 @@ def test_shadow_models_isolated_from_capital_when_graduated_and_telemetry_return
     # Seed g1 and g2 with 56h of clean profitable live history (earning live sandbox tier);
     # seed sh with an outdated code_sha256 to prove code changes reset live history back to 0h shadow!
     rng = np.random.default_rng(515)
-    btc_hist = rng.normal(0.0, 0.004, size=56).tolist()
-    ret_hist = (0.0012 + rng.normal(0.0, 0.0010, size=56)).tolist()
-    dt_hist = [1.0] * 56
+    btc_hist = rng.normal(0.0, 0.004, size=180).tolist()
+    ret_hist = (0.0012 + rng.normal(0.0, 0.0010, size=180)).tolist()
+    dt_hist = [1.0] * 180
     prev_ts = now_ms - HOUR_MS
     prev_px = {c: float(candles[c][-2]["c"]) for c in candles}
     (state_dir / "model_tracker.json").write_text(
@@ -1481,7 +1488,7 @@ def test_shadow_models_isolated_from_capital_when_graduated_and_telemetry_return
                         "proof_hash": _proof(reg_dir, g1["public_id"]),
                         "equity": 1.06,
                         "hwm": 1.06,
-                        "live_hours": 56.0,
+                        "live_hours": 180.0,
                         "live_max_dd_pct": -0.4,
                         "last_tick_ms": prev_ts,
                         "last_weights": {"BTC": 0.5, "ETH": -0.5},
@@ -1495,7 +1502,7 @@ def test_shadow_models_isolated_from_capital_when_graduated_and_telemetry_return
                         "proof_hash": _proof(reg_dir, g2["public_id"]),
                         "equity": 1.07,
                         "hwm": 1.07,
-                        "live_hours": 56.0,
+                        "live_hours": 180.0,
                         "live_max_dd_pct": -0.5,
                         "last_tick_ms": prev_ts,
                         "last_weights": {"SOL": 0.5, "ARB": -0.5},
@@ -1570,7 +1577,7 @@ def test_pool_checks_are_authoritative_and_fail_closed() -> None:
         }
         state = dict(
             equity_usd=50_100, starting_capital_usd=50_000, net_btc_beta=0.1, positions_count=10,
-            sleeve_obs_count=80, sleeve_live_hours=80, sleeve_sharpe=1.5, trailing_dd_pct=1.0,
+            sleeve_obs_count=200, sleeve_live_hours=200, sleeve_sharpe=12.0, trailing_dd_pct=1.0,
         )
         return pool.evaluate_promoted_pool_graduation(doc, {**state, **changes})
 
@@ -1586,6 +1593,8 @@ def test_pool_checks_are_authoritative_and_fail_closed() -> None:
         ("positions", check(positions_count=0)),
         ("drawdown", check(trailing_dd_pct=4.0)),
         ("drawdown", check(trailing_dd_pct=None)),
+        ("live_hours", check(sleeve_live_hours=80, sleeve_obs_count=80)),  # the old 48h gate passed this
+        ("evidence", check(sleeve_sharpe=1.5)),  # t = 0.23 after 200h
     ]:
         assert result["stage"] == "shadow"
         assert result["cap_weight"] == 0
@@ -1682,7 +1691,7 @@ def test_pool_epoch_equity_is_shared_and_cannot_be_cleared(tmp_path: Path) -> No
     }).to_parquet(path)
     metrics = pool._read_sleeve_tick_metrics(path)
     assert metrics["epoch_start_equity_usd"] == 52_000
-    metrics.update(clean_live_hours=180, obs_count=180, sharpe=1.5)
+    metrics.update(clean_live_hours=360, obs_count=360, sharpe=12.0)
     summary = {
         "models": [{"active_signal": True, "effective_tier": "core"} for _ in range(4)],
         "graduation": {"epoch_start_equity_usd": None},
@@ -1737,7 +1746,7 @@ def test_tracker_keeps_raw_tail_and_restarts_after_config_only_change() -> None:
     w = {"X": 0.5, "Y": -0.5}
     rec = {"last_tick_ms": ts, "last_weights": w, "last_prices": {"X": 100, "Y": 100, "BTC": 100},
            "live_hours": 36, "code_sha256": entry.code_sha256, "equity": 1.0,
-           "proof_hash": pool._proof_hash(entry, policy)}
+           "proof_hash": pool._proof_hash(entry, policy), "proof_version": 3}
     args: dict[str, Any] = dict(new_weights=w, latest_prices={"X": 30, "Y": 100, "BTC": 100},
         latest_rates={"X": -0.1}, now_ms=ts+HOUR_MS, policy=policy, runtime_error=None)
     loss = pool._update_model_tracker_entry(rec, entry=entry, **args)
@@ -1866,3 +1875,67 @@ def test_pool_graduation_drawdown_uses_windowed_tick_metrics_not_all_time_return
     # Without windowed tick metrics the returns replay stays the fail-closed fallback.
     fallback = pool.evaluate_promoted_pool_graduation(doc, state)
     assert not fallback["gate_results"]["drawdown"]
+
+
+def test_policy_thresholds_never_restart_live_evidence_and_registry_cannot_loosen_them() -> None:
+    """A daily registry PR changing an admission threshold used to rehash every model's proof."""
+    from dataclasses import replace
+
+    entry = pool.PromotedAlphaEntry(
+        "same", "test", "dir", "hl_single_venue", "shadow", "active",
+        "a" * 64, "2026-12-12", "test", "dummy", config={"lookback": 1},
+    )
+    base = pool.PromotedAlphaPolicy()
+    stricter = replace(base, live_promote_sandbox_min_sharpe=0.9, total_eval_budget_seconds=120.0, max_active_models=30)
+    assert pool._proof_hash(entry, base) == pool._proof_hash(entry, stricter)
+    assert pool._proof_hash(entry, base) != pool._proof_hash(entry, replace(base, tracker_turnover_cost_bps=7.0))
+
+    # A pre-v3 record (whole policy hashed) keeps its evidence while the code and direction match.
+    legacy = {"proof_hash": "f" * 64, "code_sha256": entry.code_sha256, "direction": "dir", "live_hours": 77.0}
+    assert pool._same_proof(legacy, entry, base)
+    assert not pool._same_proof({**legacy, "code_sha256": "b" * 64}, entry, base)
+    assert not pool._same_proof({**legacy, "direction": "other"}, entry, base)
+    assert not pool._same_proof({**legacy, "proof_version": 3}, entry, base)
+
+    loose = pool.PromotedAlphaPolicy.from_mapping(
+        {
+            "live_promote_sandbox_min_hours": 48,
+            "live_promote_core_min_hours": 168,
+            "live_promote_sandbox_min_tstat": 0.0,
+            "live_promote_core_min_tstat": 0.5,
+            "live_promote_core_family_alpha": 0.5,
+            "max_direction_share": 0.05,
+        }
+    )
+    assert loose.live_promote_sandbox_min_hours == 168
+    assert loose.live_promote_core_min_hours == 336
+    assert loose.live_promote_sandbox_min_tstat == 1.0
+    assert loose.live_promote_core_min_tstat == 2.0
+    assert loose.live_promote_core_family_alpha == 0.05
+    assert loose.max_direction_share == 0.20
+    assert pool.live_tstat(4.0, 8760 / 4) == pytest.approx(2.0)
+    assert pool.live_tstat(None, 100.0) is None
+
+
+def test_one_signal_family_never_takes_more_than_its_capital_share() -> None:
+    raw = {f"rev{i}": 1.0 for i in range(6)} | {"mom": 1.0, "fund": 1.0, "oi": 1.0, "basis": 1.0}
+    directions = {f"rev{i}": "xs_reversal" for i in range(6)} | {
+        "mom": "residual_momentum", "fund": "funding_shock", "oi": "oi_imbalance", "basis": "basis_microstructure"
+    }
+    shares = pool._cap_direction_shares(
+        pool._cap_and_normalize_shares(raw, max_share=0.25), directions=directions, max_direction_share=0.30, max_share=0.25
+    )
+    assert sum(shares.values()) == pytest.approx(1.0)
+    assert sum(shares[f"rev{i}"] for i in range(6)) == pytest.approx(0.30, abs=1e-6)
+    assert max(shares.values()) <= 0.25 + 1e-9
+    # Two families cannot both stay under 30%: the cap lifts to an equal split.
+    two = pool._cap_direction_shares(
+        {k: 0.2 for k in "abcde"},
+        directions={"a": "x", "b": "x", "c": "x", "d": "y", "e": "y"}, max_direction_share=0.30, max_share=0.25,
+    )
+    assert sum(v for k, v in two.items() if k in "abc") == pytest.approx(0.5, abs=1e-5)
+    # Infeasible together (one model of "y" may hold at most 25%): the per-model caps alone stand.
+    infeasible = {k: 0.25 for k in "abcd"}
+    assert pool._cap_direction_shares(
+        infeasible, directions={"a": "x", "b": "x", "c": "x", "d": "y"}, max_direction_share=0.30, max_share=0.25,
+    ) == infeasible

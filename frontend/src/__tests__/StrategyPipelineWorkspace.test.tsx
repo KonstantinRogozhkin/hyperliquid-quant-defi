@@ -316,3 +316,52 @@ it("keeps a passed first-day risk check distinct from positive performance", asy
   await userEvent.setup().click(screen.getByTestId("pipeline-model-row-hl_3c17009a"));
   expect(screen.getByTestId("pipeline-model-passport")).toHaveTextContent("First day -1.3%");
 });
+
+it("shows the fund contribution, research-to-live calibration and evidence thresholds", async () => {
+  window.localStorage.setItem("hl_desk_lang", "en");
+  const user = userEvent.setup();
+  const base = makePoolSummary();
+  const summary = makePoolSummary({
+    calibration: {
+      min_live_hours: 24,
+      models: 16,
+      mean_live_return_pct: -1.0,
+      positive_live_models: 6,
+      median_live_hours: 77,
+      corr_oou_sharpe_vs_live: -0.28,
+      corr_t0_sharpe_vs_live: -0.39,
+      corr_forward_1d_vs_live: 0.1,
+      research_predicts_live: false,
+    },
+    evidence_thresholds: {
+      sandbox_min_hours: 168,
+      sandbox_min_tstat: 1,
+      core_min_hours: 336,
+      core_min_tstat: 2.878,
+      max_direction_share: 0.3,
+    },
+    fund_contribution: { actual_weight_pct: 0, target_weight_pct: 0, cum_pnl_usd: 0, policy_blocked: true },
+    graduation: {
+      ...base.graduation!,
+      sleeve_tstat: 0.21,
+      gate_results: { live_hours: false, evidence: false, integrity: true },
+      blocking_reasons: ["live_hours:17.0h<168h", "tstat:0.21<1.50"],
+      sandbox_thresholds: { ...base.graduation!.sandbox_thresholds!, min_hours: 168, min_tstat: 1.5 },
+    },
+  });
+  render(<LangProvider><StrategyPipelineWorkspace data={makeOverview(summary)} proMode /></LangProvider>);
+
+  expect(screen.getByTestId("pipeline-fund-contribution")).toHaveTextContent("$0");
+  const calibration = screen.getByTestId("pipeline-calibration");
+  expect(calibration).toHaveTextContent("16 models");
+  expect(calibration).toHaveTextContent("6 of 16");
+  expect(calibration).toHaveTextContent("ρ -0.28");
+  expect(calibration).toHaveTextContent("do not predict live results");
+
+  await user.click(screen.getByTestId("pipeline-toggle-readiness"));
+  const checklist = screen.getByTestId("pipeline-readiness-checklist");
+  expect(checklist).toHaveTextContent("Evidence of profit (t-statistic)");
+  expect(checklist).toHaveTextContent("0.21");
+  expect(checklist).toHaveTextContent("≥1.5");
+  expect(checklist).toHaveTextContent("168h");
+});

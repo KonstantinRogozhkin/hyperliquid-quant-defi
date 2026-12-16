@@ -139,7 +139,7 @@
     },
     "bootstrap_cost_usd": 0.0,
     "build_sha": "dev",
-    "config_hash": "175f00c25798",
+    "config_hash": "fa768b09e2a1",
     "cta_marks_ts_ms": 1700003700000,
     "cta_state": {
      "assets": {
@@ -561,6 +561,7 @@
        "missing_sleeve_equity",
        "live_hours:0.0h<48h",
        "sharpe_unavailable",
+       "tstat_unavailable",
        "btc_beta_unavailable"
       ],
       "cap_weight": 0.0,
@@ -573,7 +574,8 @@
        "min_active_models": 3,
        "min_hours": 168.0,
        "min_models": 3,
-       "min_sharpe": 1.0
+       "min_sharpe": 1.0,
+       "min_tstat": 2.0
       },
       "equity_usd": null,
       "net_btc_beta": null,
@@ -590,10 +592,12 @@
        "min_active_models": 3,
        "min_hours": 48.0,
        "min_models": 2,
-       "min_sharpe": 0.5
+       "min_sharpe": 0.5,
+       "min_tstat": 1.5
       },
       "sleeve_live_hours": 0.0,
       "sleeve_sharpe": null,
+      "sleeve_tstat": null,
       "stage": "shadow",
       "stage_code": 0,
       "starting_capital_usd": null,
@@ -962,7 +966,7 @@
      5.0,
      false,
      "dev",
-     "175f00c25798"
+     "fa768b09e2a1"
     ]
    ]
   },
@@ -1735,7 +1739,7 @@
    },
    "bootstrap_cost_usd": 0.0,
    "build_sha": "dev",
-   "config_hash": "175f00c25798",
+   "config_hash": "fa768b09e2a1",
    "cta_marks_ts_ms": 1700003700000,
    "cta_state": {
     "assets": {
@@ -2157,6 +2161,7 @@
       "missing_sleeve_equity",
       "live_hours:0.0h<48h",
       "sharpe_unavailable",
+      "tstat_unavailable",
       "btc_beta_unavailable"
      ],
      "cap_weight": 0.0,
@@ -2169,7 +2174,8 @@
       "min_active_models": 3,
       "min_hours": 168.0,
       "min_models": 3,
-      "min_sharpe": 1.0
+      "min_sharpe": 1.0,
+      "min_tstat": 2.0
      },
      "equity_usd": null,
      "net_btc_beta": null,
@@ -2186,10 +2192,12 @@
       "min_active_models": 3,
       "min_hours": 48.0,
       "min_models": 2,
-      "min_sharpe": 0.5
+      "min_sharpe": 0.5,
+      "min_tstat": 1.5
      },
      "sleeve_live_hours": 0.0,
      "sleeve_sharpe": null,
+     "sleeve_tstat": null,
      "stage": "shadow",
      "stage_code": 0,
      "starting_capital_usd": null,

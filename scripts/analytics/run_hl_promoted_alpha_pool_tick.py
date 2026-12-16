@@ -36,7 +36,7 @@ def main(
     ),
     starting_capital_usd: float = typer.Option(50_000.0, min=1000.0),
     target_gross_leverage: float = typer.Option(1.50, min=0.2, max=2.0),
-    rebalance_interval_hours: float = typer.Option(1.0, min=1.0, max=48.0),
+    rebalance_interval_hours: float = typer.Option(4.0, min=1.0, max=48.0),
     force_rebalance: bool = typer.Option(False, help="Force immediate rebalance regardless of interval"),
     exit_only: bool = typer.Option(False, help="Emergency exit-only mode (close all open positions)"),
     json_out: bool = typer.Option(False, help="Print full JSON result instead of one-line summary"),

@@ -654,6 +654,8 @@ export interface PromotedAlphaPoolModel {
   live_total_return_pct: number;
   live_max_dd_pct: number;
   live_sharpe?: number | null;
+  /** One-sided t-statistic of the live mean return: Sharpe x sqrt(years observed). */
+  live_tstat?: number | null;
   live_btc_corr?: number | null;
   t0_stressed_sharpe?: number | null;
   t0_lag1h_sharpe?: number | null;
@@ -674,6 +676,7 @@ export interface PromotedAlphaPoolGraduation {
   quarantined_models: number;
   sleeve_live_hours: number;
   sleeve_sharpe?: number | null;
+  sleeve_tstat?: number | null;
   trailing_dd_pct?: number | null;
   net_btc_beta?: number | null;
   equity_usd?: number | null;
@@ -695,6 +698,7 @@ export interface PromotedAlphaPoolGraduation {
     min_observations?: number;
     min_hours: number;
     min_sharpe: number;
+    min_tstat?: number;
     max_dd_pct: number;
     max_abs_btc_beta: number;
   };
@@ -705,9 +709,38 @@ export interface PromotedAlphaPoolGraduation {
     min_observations?: number;
     min_hours: number;
     min_sharpe: number;
+    min_tstat?: number;
     max_dd_pct: number;
     max_abs_btc_beta: number;
   };
+}
+
+/** Does research rank models the way live trading does (Pearson, models with >= min_live_hours). */
+export interface PromotedAlphaPoolCalibration {
+  min_live_hours: number;
+  models: number;
+  mean_live_return_pct?: number | null;
+  positive_live_models: number;
+  median_live_hours?: number | null;
+  corr_oou_sharpe_vs_live?: number | null;
+  corr_t0_sharpe_vs_live?: number | null;
+  corr_forward_1d_vs_live?: number | null;
+  research_predicts_live: boolean;
+}
+
+export interface PromotedAlphaPoolEvidenceThresholds {
+  sandbox_min_hours: number;
+  sandbox_min_tstat: number;
+  core_min_hours: number;
+  core_min_tstat: number;
+  max_direction_share: number;
+}
+
+export interface PromotedAlphaPoolFundContribution {
+  actual_weight_pct?: number | null;
+  target_weight_pct?: number | null;
+  cum_pnl_usd?: number | null;
+  policy_blocked: boolean;
 }
 
 export interface PromotedAlphaPoolSummary {
@@ -742,6 +775,9 @@ export interface PromotedAlphaPoolSummary {
   sleeve_equity_usd?: number | null;
   sleeve_total_return_pct?: number | null;
   graduation?: PromotedAlphaPoolGraduation | null;
+  calibration?: PromotedAlphaPoolCalibration | null;
+  evidence_thresholds?: PromotedAlphaPoolEvidenceThresholds | null;
+  fund_contribution?: PromotedAlphaPoolFundContribution | null;
 }
 
 export interface PaybackHistoryPoint {
