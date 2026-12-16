@@ -5,6 +5,8 @@
     "btc_corr": 0.0131,
     "fwd_1d_return": 0.0018,
     "fwd_1d_sharpe": 20.7415,
+    "fwd_7d_return": 0.0059,
+    "fwd_7d_sharpe": 2.8809,
     "novelty_deg": 57.85,
     "oou_stressed_sharpe": 2.2852,
     "t0_lag1h_sharpe": 4.155,
@@ -13,7 +15,7 @@
   "name": "volume_exhaustion_residual_reversal_v2",
   "promoted_at_utc": "2026-12-10T02:32:50Z",
   "public_id": "hl_34b3c513",
-  "stage_verified": "forward_1d_passed",
-  "tier": "shadow",
+  "stage_verified": "forward_7d_passed",
+  "tier": "sandbox",
   "venue_mode": "hl_single_venue"
 }

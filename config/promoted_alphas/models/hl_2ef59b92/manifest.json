@@ -1,0 +1,19 @@
+{
+  "code_sha256": "e17809180d119fbbffe983d9b355d75aac55a9fbd1811d83f929484d4dda2bd1",
+  "direction": "intraday_structure",
+  "metrics": {
+    "btc_corr": -0.0348,
+    "fwd_1d_return": -0.0025,
+    "fwd_1d_sharpe": -15.9794,
+    "novelty_deg": 62.55,
+    "oou_stressed_sharpe": 2.1733,
+    "t0_lag1h_sharpe": 3.3849,
+    "t0_stressed_sharpe": 3.5207
+  },
+  "name": "daily_execution_r5_vwap_wick_reversion_invvol_v5",
+  "promoted_at_utc": "2026-12-14T21:48:46Z",
+  "public_id": "hl_2ef59b92",
+  "stage_verified": "forward_1d_passed",
+  "tier": "shadow",
+  "venue_mode": "hl_single_venue"
+}

@@ -1,0 +1,19 @@
+{
+  "code_sha256": "1f8401c325193017008df3facf89bba5a8ce4d59b9fe5fb7d47f4a69fcca3da9",
+  "direction": "xs_reversal",
+  "metrics": {
+    "btc_corr": -0.0212,
+    "fwd_1d_return": -0.0053,
+    "fwd_1d_sharpe": -8.6743,
+    "novelty_deg": 52.81,
+    "oou_stressed_sharpe": 4.3045,
+    "t0_lag1h_sharpe": 4.3967,
+    "t0_stressed_sharpe": 4.2733
+  },
+  "name": "xs_twap_spread_reversal_smooth24_v10",
+  "promoted_at_utc": "2026-12-15T09:56:49Z",
+  "public_id": "hl_b76e70e6",
+  "stage_verified": "forward_1d_passed",
+  "tier": "shadow",
+  "venue_mode": "hl_single_venue"
+}

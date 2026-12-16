@@ -5,6 +5,8 @@
     "btc_corr": -0.0904,
     "fwd_1d_return": 0.003,
     "fwd_1d_sharpe": 8.5116,
+    "fwd_7d_return": 0.001,
+    "fwd_7d_sharpe": 0.5469,
     "novelty_deg": 84.93,
     "oou_stressed_sharpe": 1.6657,
     "t0_lag1h_sharpe": 4.7398,
@@ -13,7 +15,7 @@
   "name": "resmom_directional_liquidity_asymmetry_v7",
   "promoted_at_utc": "2026-12-09T20:57:00Z",
   "public_id": "hl_4dfb1802",
-  "stage_verified": "forward_1d_passed",
-  "tier": "shadow",
+  "stage_verified": "forward_7d_passed",
+  "tier": "sandbox",
   "venue_mode": "hl_single_venue"
 }

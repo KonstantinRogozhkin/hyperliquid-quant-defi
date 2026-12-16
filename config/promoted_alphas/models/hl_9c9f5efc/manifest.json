@@ -1,0 +1,19 @@
+{
+  "code_sha256": "0bb3c5f2ec74aa71d6a3396ca98517012d87911be2a00beef66c7b440535699e",
+  "direction": "xs_reversal",
+  "metrics": {
+    "btc_corr": -0.0145,
+    "fwd_1d_return": 0.0019,
+    "fwd_1d_sharpe": 9.5517,
+    "novelty_deg": 59.3,
+    "oou_stressed_sharpe": 3.0971,
+    "t0_lag1h_sharpe": 5.9695,
+    "t0_stressed_sharpe": 5.6093
+  },
+  "name": "xs_channel_climax_reversal_btc_neut_16h_v1",
+  "promoted_at_utc": "2026-12-14T03:36:01Z",
+  "public_id": "hl_9c9f5efc",
+  "stage_verified": "forward_1d_passed",
+  "tier": "shadow",
+  "venue_mode": "hl_single_venue"
+}

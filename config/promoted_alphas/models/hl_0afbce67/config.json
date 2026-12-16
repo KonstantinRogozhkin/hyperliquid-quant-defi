@@ -1,0 +1,7 @@
+{
+  "beta_min_periods": 72,
+  "beta_window": 168,
+  "max_w": 0.12,
+  "rebalance_hours": 24,
+  "smooth_hours": 24
+}
