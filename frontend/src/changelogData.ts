@@ -115,7 +115,7 @@ export const CHANGELOG_HERO_METRICS: ChangelogHeroMetrics = {
   activeSleeves: 14,
   venues: 17,
   invariants: 12,
-  automatedTests: 3781, // 3,615 backend + 166 frontend
+  automatedTests: 3849, // 3,683 backend + 166 frontend
 };
 
 export interface ChangelogEraMeta {
@@ -151,14 +151,14 @@ export const CHANGELOG_CATEGORIES: Array<{
 export const CHANGELOG_ERAS: ChangelogEraMeta[] = [
   {
     id: "alpha-pool-live",
-    range: { en: "Dec 09–14, 2026", ru: "9–14 дек 2026" },
+    range: { en: "Dec 09–15, 2026", ru: "9–15 дек 2026" },
     label: {
       en: "New Strategies, Smarter Risk Caps & Clearer Reporting",
       ru: "Новые стратегии, умная защита капитала и ясная отчётность",
     },
     subtitle: {
-      en: "Simple mode, demo fund limits and how Autopilot estimates returns",
-      ru: "Простой режим, лимиты демофонда и прогнозы Автопилота",
+      en: "Demo fund returns, risk limits and strategy comparisons",
+      ru: "Доходность демофонда, лимиты риска и сравнение стратегий",
     },
     accent: "green",
   },
@@ -440,16 +440,94 @@ export const DAILY_VELOCITY: DailyVelocityPoint[] = [
     era: "alpha-pool-live",
     note: { en: "How does Autopilot check a high funding rate?", ru: "Как Автопилот проверяет высокую ставку?" }
   },
+  {
+    date: "2026-12-15",
+    shortLabel: "15 Dec",
+    prs: 6,
+    devWaves: 0,
+    era: "alpha-pool-live",
+    note: { en: "One calculation for dollars and percentages", ru: "Один расчёт для долларов и процентов" }
+  },
 ];
 
 export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
+  {
+    id: "daily-2026-12-15",
+    era: "alpha-pool-live",
+    date: "2026-12-15",
+    versionTag: "2026-12-15 · 6 PRs",
+    categories: ["yield", "safety", "architecture"],
+    isFeatured: true,
+    title: { en: "One calculation for dollars and percentages", ru: "Один расчёт для долларов и процентов" },
+    summary: {
+      en: "Autopilot now uses the same fund values after fees for daily and weekly results in dollars and percent. Both calculations start from the last accepted value at or before the cutoff, even when a reading is missing.",
+      ru: "За сутки и неделю Автопилот теперь считает прибыль в долларах и доходность в процентах по одной истории демофонда после комиссий. Если на начало периода нет замера, оба расчёта берут последнюю подтверждённую оценку до него."
+    },
+    highlights: [
+      {
+        category: "yield",
+        en: "The funding estimate for CEX and DEX pairs no longer deducts fees already reflected in past results. A funding strategy with at least 10 days of history gets a 1% allocation cap if both its past return and its forecast fall below the reserve rate.",
+        ru: "В прогнозе для пар CEX и DEX убрали повторный вычет уже оплаченных комиссий. Для стратегий фандинга с историей от 10 дней действует лимит в 1% капитала, если и результат, и прогноз ниже ставки резерва."
+      },
+      {
+        category: "safety",
+        en: "After a protective exit due to a price gap or conflicting price feeds, HIP-3 waits 24 hours before reopening the same asset across venues. Boros keeps the last margin amount locked when fresh margin data is missing.",
+        ru: "После защитного выхода из-за расхождения цен или показаний оракулов HIP-3 на сутки приостанавливает новые сделки по этому активу на всех площадках. В симуляции Boros при отсутствии свежих данных последнее обеспечение остаётся заблокированным."
+      },
+      {
+        category: "architecture",
+        en: "The research team can compare two allocations on copies of the same demo portfolio. Both face identical market moves. The simulator sends no orders, and the outcomes are hypothetical.",
+        ru: "Теперь можно сравнить два способа распределения капитала на копиях одного демопортфеля. Оба проходят одинаковые движения рынка. Симулятор не отправляет ордера, а результаты относятся только к заданным сценариям."
+      },
+      {
+        category: "yield",
+        en: "Two new trial profiles bring the total to five. One uses observed returns to size positions. The other tests a 1.5% limit per asset. The fund continues to use profile B.",
+        ru: "В сравнении теперь пять профилей риска. Один из двух новых вариантов распределяет средства по накопленной доходности, второй проверяет лимит 1,5% на актив. Фонд продолжает работать с профилем B."
+      }
+    ],
+    impacts: [
+      { label: { en: "HIP-3 pause", ru: "Пауза HIP-3" }, value: { en: "24 hours", ru: "24 часа" }, tone: "info" },
+      { label: { en: "Risk profiles", ru: "Профили риска" }, value: { en: "3 → 5", ru: "3 → 5" }, tone: "violet" }
+    ],
+    visuals: [
+      {
+        kind: "flow",
+        title: { en: "How two allocations face the same market", ru: "Как сравнить два портфеля на одном рынке" },
+        subtitle: {
+          en: "The simulator tests what could happen if prices fall, funding reverses or the reserve rate drops.",
+          ru: "Симулятор проверяет, что может произойти при падении цен, смене знака фандинга или снижении ставки резерва."
+        },
+        steps: [
+          { label: { en: "Starting point", ru: "На старте" }, value: { en: "One fund snapshot", ru: "Один снимок фонда" }, tone: "info" },
+          { label: { en: "Same scenarios", ru: "Равные условия" }, value: { en: "Two allocations", ru: "Два портфеля" }, tone: "violet" },
+          { label: { en: "Compare", ru: "Сравниваем" }, value: { en: "Net results and drawdowns", ru: "Итог после комиссий и просадки" }, tone: "ok" }
+        ]
+      },
+      {
+        kind: "breakdown",
+        title: { en: "Changes by purpose", ru: "Обновления по задачам" },
+        segments: [
+          { category: "yield", count: 3 },
+          { category: "safety", count: 2 },
+          { category: "architecture", count: 1 }
+        ]
+      }
+    ],
+    prs: [
+      { number: 268, title: "Сохранить защитную маржу Boros при сокращении срока до погашения", date: "2026-12-15" },
+      { number: 267, title: "Согласовать доходность Автопилота за сутки и неделю с денежным результатом", date: "2026-12-15" },
+      { number: 266, title: "Сравнивать варианты распределения капитала на одинаковых сценариях рынка", date: "2026-12-15" },
+      { number: 265, title: "Ограничить доли стратегий с доходностью ниже резерва и убрать двойной вычет комиссий", date: "2026-12-15" },
+      { number: 263, title: "Добавить два профиля риска в сравнительное испытание", date: "2026-12-15" },
+      { number: 261, title: "Приостанавливать повторный вход HIP-3 после защитного выхода", date: "2026-12-15" }
+    ]
+  },
   {
     id: "daily-2026-12-14",
     era: "alpha-pool-live",
     date: "2026-12-14",
     versionTag: "2026-12-14 · 10 PRs",
     categories: ["yield", "safety", "architecture"],
-    isFeatured: true,
     title: { en: "How does Autopilot check a high funding rate?", ru: "Как Автопилот проверяет высокую ставку?" },
     summary: {
       en: "A brief jump in funding can make a strategy look more profitable than it has been. For selected funding strategies, Autopilot now weighs the current quote against the strategy’s actual history in the demo fund. The result is an estimate of future returns.",
