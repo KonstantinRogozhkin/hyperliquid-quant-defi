@@ -24,6 +24,7 @@ if str(SRC) not in sys.path:
 from hl_quant import hl_lob_tkan as tkan  # noqa: E402
 from hl_quant import hl_mm_avellaneda_stoikov as mm  # noqa: E402
 from hl_quant import hl_onchain_event_alpha as onchain  # noqa: E402
+from hl_quant.mm_paper_corrections import apply_mm_paper_corrections  # noqa: E402
 
 app = typer.Typer(add_completion=False, help=__doc__)
 
@@ -1061,6 +1062,9 @@ def main(
         if not coin_tuple:
             if not is_auto:
                 raise typer.BadParameter("coins must be non-empty")
+            # Restate known phantom history even when no coin is quoted: the MM tick functions that
+            # also call this are never reached on this path.
+            apply_mm_paper_corrections(data_root / out_subdir)
             prev_eq = 10_000.0
             sum_path = data_root / out_subdir / "summary.json"
             if sum_path.is_file():
