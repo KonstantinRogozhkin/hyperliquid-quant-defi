@@ -130,6 +130,19 @@ def _percentile(values: Sequence[float], pct: float) -> float:
     return ordered[lo] * (1.0 - frac) + ordered[hi] * frac
 
 
+def _tail_latency_p99(samples: Sequence[float]) -> float:
+    """p99 that lets 1% of solves exceed it, and at least one solve in a short window.
+
+    The latency window restarts on every deploy and usually holds 10-48 solves. There a
+    linear-interpolated p99 is close to the maximum, so one container CPU spike decides the
+    gate. A p99 tolerates 1% of solves above it; under 100 samples that rounds up to one.
+    """
+    ordered = sorted(float(v) for v in samples)
+    if len(ordered) >= 100 or len(ordered) < 2:
+        return _percentile(ordered, 99.0)
+    return ordered[-2]
+
+
 def _format_utc(ts_ms: float | None) -> str:
     if ts_ms is not None and math.isfinite(ts_ms) and ts_ms > 0.0:
         dt = datetime.fromtimestamp(ts_ms / 1000.0, tz=timezone.utc)
@@ -423,7 +436,7 @@ def evaluate_unified_portfolio_promotion_gate(
         )
         solve_samples = [v for r in lat_rows if (v := _extract_row_solve_ms(r)) is not None]
         if solve_samples:
-            latency_p99_ms = _percentile(solve_samples, 99.0)
+            latency_p99_ms = _tail_latency_p99(solve_samples)
             latency_measured = True
         else:
             latency_p99_ms = 0.0

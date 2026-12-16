@@ -271,3 +271,24 @@ def test_diagnostics_package_unification_and_legacy_facade_identity(tmp_path: Pa
     assert bridge_res["strategy_id"] == "testnet_alo"
     doc_res = diag_recon.run_diagnostics_doctor(tmp_path)
     assert doc_res["overall_status"] in {"OK", "WARN", "CRIT"}
+
+
+def test_inv04_judges_held_spot_perp_on_its_own_ewma_not_one_live_print() -> None:
+    """Spot+Perp stores ewma_12h/ewma_funding, not ewma_spread (prod HYPE, 2026-12-16)."""
+    from hl_quant.diagnostics.telemetry.metrics_bundle import compute_position_excess_roe_vs_tier0
+
+    hype = {
+        "notional_usd": 3_570.0,
+        "spot_notional_usd": 3_570.0,
+        "hours_held": 115.5,
+        "live_funding_apr_pct": -6.93,
+        "ewma_funding_apr_pct": 6.95,
+        "ewma_12h_apr_pct": 6.9636,
+    }
+    assert diag_std.extract_position_nominal_apr(hype, prefer_ewma=True) == pytest.approx(6.9636)
+    # A fresh position (< 6h) is still judged on the live print.
+    assert diag_std.extract_position_nominal_apr(hype, prefer_ewma=False) == pytest.approx(-6.93)
+    held = compute_position_excess_roe_vs_tier0(hype, tier0_apr_pct=7.31)
+    fresh = compute_position_excess_roe_vs_tier0({**hype, "hours_held": 1.0}, tier0_apr_pct=7.31)
+    assert held is not None and fresh is not None
+    assert held["excess_roe_vs_tier0_pct"] > fresh["excess_roe_vs_tier0_pct"]

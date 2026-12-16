@@ -425,7 +425,17 @@ def extract_position_nominal_apr(pos: dict[str, Any], *, prefer_ewma: bool = Fal
     ``ewma_spread_apr_pct`` over volatile 1-tick ``live_spread_apr_pct`` so Doctor aligns with
     the carry engines' own EWMA hysteresis exits.
     """
-    ewma_fallback = _opt_f(pos.get("ewma_spread_apr_pct"))
+    # Spot+Perp keeps its smoothed carry under its own keys: the direction-adjusted 12h EWMA
+    # that drives its exits, then the raw funding EWMA. Without them a held position would be
+    # judged on one live funding print.
+    ewma_fallback = next(
+        (
+            v
+            for key in ("ewma_spread_apr_pct", "ewma_12h_apr_pct", "ewma_funding_apr_pct")
+            if (v := _opt_f(pos.get(key))) is not None
+        ),
+        None,
+    )
     if prefer_ewma and ewma_fallback is not None:
         return ewma_fallback
     for key in (
