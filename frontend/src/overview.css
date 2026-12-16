@@ -5,14 +5,10 @@
   background: #09111e;
   color: #f6f9ff;
 }
-.overview .desk-topbar {
-  background: #09111e;
-  border-bottom: 1px solid var(--rule);
-  padding: 14px 3vw;
-  gap: 10px;
-}
-.overview .notif-trigger-label, .overview .sidebar-collapse-btn { display: none; }
+.overview .sidebar-collapse-btn { display: none; }
 .overview .sidebar-backdrop { background: #030912a6; }
+.overview .sidebar-brand { border-bottom-color: var(--rule); }
+.overview .sidebar-status-btn { color: var(--mint) !important; }
 .history-tools, .fund-strip strong, .history-tools [role=group] {
   display: flex;
   align-items: center;
@@ -34,12 +30,6 @@
   border-color: #418e82;
   background: #123030;
 }
-.overview .topbar-controls-clean { width: auto; margin-left: auto; }
-.overview .topbar-controls-clean > button { min-height: 38px; font-size: 14px; }
-.overview .notif-anchor { order: -1; }
-.overview .notif-bell-icon { width: 20px; height: 20px; }
-.overview .notif-trigger { border: none; padding: 9px; }
-.overview .desk-content { padding: 28px 3vw 48px; max-width: 1560px; }
 .fund-strip {
   display: grid;
   grid-template-columns: 1fr 1.15fr .9fr 1.35fr;
@@ -67,15 +57,8 @@
 @media (max-width: 960px) {
   .fund-strip { grid-template-columns: 1fr 1fr; row-gap: 24px; }
   .fund-strip > div:nth-child(3) { border-left: none; }
-  .overview .desk-topbar { flex-direction: row; align-items: center; flex-wrap: wrap; }
-  .overview .topbar-controls-clean { flex: 0 1 auto; }
 }
 @media (max-width: 650px) {
-  .overview .desk-content { padding: 14px; }
-  .overview .desk-topbar { gap: 4px; padding: 8px 12px; }
-  .overview .topbar-controls-clean { gap: 4px; }
-  .overview .topbar-controls-clean > button { font-size: 12px; padding-inline: 6px; }
-  .overview .topbar-controls-clean > button svg { display: none; }
   .fund-strip { padding: 16px; gap: 18px 10px; grid-template-columns: 1.35fr 1fr; }
   .fund-strip > div { padding: 0; }
   .fund-strip > div + div { border: none; }
@@ -87,13 +70,11 @@
   .history-tools button { padding: 9px 12px; font-size: 14px; }
   .history-label { font-size: 12px; }
 }
-.overview .topbar-controls-clean > button { display: inline-flex; align-items: center; gap: 8px; }
 .overview .fund-history h2 { line-height: 1.25; }
 @media (max-width: 650px) {
   .overview .fund-strip > div > b { white-space: nowrap; }
 }
 @media (min-width: 1200px) {
-  .overview .desk-content { padding-inline: 2vw; }
   .history-tools button, .overview .fund-strip { font-size: 18px; }
   .overview .fund-strip > div > b { font-size: clamp(40px, 3.55vw, 54px); }
 }
@@ -253,14 +234,9 @@
    ============================================================================ */
 
 .overview .desk-sidebar {
-  width: 256px;
   background: #0a1220;
   border-right: 1px solid var(--rule);
 }
-.overview .sidebar-brand { padding: 20px 18px 16px; border-bottom: 1px solid var(--rule); }
-.overview .sidebar-brand-title { font-size: 15px; text-transform: uppercase; letter-spacing: .01em; }
-.sidebar-brand-sub { display: block; margin-top: 3px; color: var(--dim); font-size: 13px; }
-.overview .sidebar-status-btn { color: var(--mint) !important; font-family: inherit; font-size: 13px; }
 .overview .sidebar-nav { padding: 14px 10px; gap: 18px; }
 .overview .sidebar-item {
   padding: 11px 12px;
@@ -310,9 +286,6 @@
 .sidebar-client-text small { color: var(--dim); font-size: 12px; }
 .sidebar-client-text b { font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
-.overview .topbar-left { display: flex; }
-.overview .topbar-breadcrumb { font-size: 15px; }
-.topbar-crumbs { display: inline-flex; gap: 8px; margin-left: 8px; color: var(--dim); font-size: 14px; }
 .overview .desk-topbar .segmented .tab-active {
   background: #1d2b40;
   border-color: #33465f;
@@ -470,9 +443,6 @@
   .simple-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .simple-grid { grid-template-columns: minmax(0, 1fr); }
 }
-@media (max-width: 960px) {
-  .topbar-crumbs { display: none; }
-}
 @media (max-width: 650px) {
   .simple-status { flex-direction: column; align-items: flex-start; }
   .simple-status > * { padding: 0; border-left: 0; }
@@ -488,4 +458,12 @@
   color: #fcd34d;
   font-size: 14px;
 }
-.overview .sidebar-brand-suffix { display: none; }
+@media (max-width: 650px) {
+  .simple-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  .simple-kpi { padding: 14px; gap: 4px; }
+  .simple-kpi span { font-size: 13px; }
+  .simple-kpi b { font-size: 20px; }
+  .simple-kpi small { font-size: 12px; }
+  .simple-heading h2 { font-size: 22px; }
+  .simple-status { font-size: 14px; padding: 12px 14px; }
+}

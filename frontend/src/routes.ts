@@ -2,7 +2,7 @@ import type { WorkspaceId } from "./types";
 
 export type FundSubView = "summary" | "pnl" | "payback";
 export type MarketSubView = "spreads" | "yield" | "signals";
-export type StrategiesCatalogSubView = "showcase" | "guide";
+export type StrategiesCatalogSubView = "showcase" | "table" | "guide";
 export type LabSubView = "execution" | "lab";
 
 export interface DeskRoute {
@@ -25,7 +25,9 @@ export function routeToPath(route: DeskRoute): string {
       if (route.sub === "signals") return "/markets/signals";
       return "/markets/spreads";
     case "strategies":
-      return route.sub === "guide" ? "/strategies/guide" : "/strategies";
+      if (route.sub === "guide") return "/strategies/guide";
+      if (route.sub === "table") return "/strategies/table";
+      return "/strategies";
     case "pipeline":
       return "/strategies/pipeline";
     case "analytics":
@@ -80,6 +82,8 @@ export function pathToRoute(pathname: string): DeskRoute {
       return { workspace: "strategies", sub: "showcase" };
     case "/strategies/guide":
       return { workspace: "strategies", sub: "guide" };
+    case "/strategies/table":
+      return { workspace: "strategies", sub: "table" };
     case "/strategies/pipeline":
     case "/pipeline":
     case "/lab/pipeline":
