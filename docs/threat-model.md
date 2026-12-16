@@ -154,7 +154,7 @@ flowchart LR
 
 ### T4 — Public Endpoint DoS, Path Traversal, Header/CSV Injection & SSRF
 - **Affected paths:** `src/hl_quant/api/app.py`, `src/hl_quant/api/routers/*.py`, `src/hl_quant/hl_strategy_updates.py`, `src/hl_quant/live_desk.py`, `docker/nginx.conf`.
-- **Existing controls:** Nginx `limit_req` (`10r/s`, burst 30), bounded `subroute_cache` (128 entries, skips `None`) and `LiveDeskService._cache` (128 entries), clamped query limits, allowlisted `strategy_id`, sanitized `Content-Disposition` filename, fixed upstream venue URLs, explicit `httpx` timeouts.
+- **Existing controls:** Nginx `limit_req` (`10r/s`, burst 30), bounded LRU `subroute_cache` (128 entries, skips `None`; trade-timeline 404s go to a separate 256-entry LRU miss cache under the same input fingerprint, so unknown IDs never evict positive entries), sleeve-scoped trade-timeline lookup by ID prefix, bounded `?include=` overview byte cache (16 entries) and `LiveDeskService._cache` (128 entries), clamped query limits, allowlisted `strategy_id`, sanitized `Content-Disposition` filename, fixed upstream venue URLs, explicit `httpx` timeouts.
 - **Reviewer focus:** Flag new user-controlled path/query parameters used in file paths, cache keys, outbound HTTP URLs, or response headers; flag unescaped external strings written to CSV exports.
 
 ### T5 — Frontend XSS, CSP Erosion, or Malicious Browser Wallet Signing

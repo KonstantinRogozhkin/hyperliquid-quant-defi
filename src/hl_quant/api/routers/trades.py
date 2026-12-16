@@ -34,6 +34,7 @@ def register_trades_routes(router: APIRouter, ctx: ApiContext) -> None:
         payload = _cached_subroute(
             f"trade_timeline:{tid}",
             lambda: api.build_trade_timeline_payload(resolved_data_root, tid),
+            cache_none=True,
         )
         if payload is None:
             raise HTTPException(status_code=404, detail=f"Trade timeline not found: {tid}")

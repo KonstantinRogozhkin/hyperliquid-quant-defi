@@ -15,6 +15,7 @@ function-identity cache fingerprints (``id(api.collect_dashboard_payload)``) unc
 
 from __future__ import annotations
 
+from collections import OrderedDict
 from collections.abc import Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -31,6 +32,10 @@ from fastapi import FastAPI, Request, Response
 
 from hl_quant.api.analytics_cache import AnalyticsCache, AnalyticsVersion
 from hl_quant.live_desk import LiveDeskService, SiweAuthManager
+
+# Sanitized sub-route payloads kept per app (LRU) and remembered 404s for opted-in routes.
+_SUBROUTE_CACHE_MAX = 128
+_SUBROUTE_MISS_CACHE_MAX = 256
 
 
 @dataclass(frozen=True)
@@ -148,7 +153,12 @@ def build_api_context(
     overview_cache: dict[str, Any] = {"fp": None, "raw": None, "sanitized": None}
     overview_response_cache: dict[str, Any] = {"etag": None, "json_bytes": None, "built_mono": 0.0}
     overview_bg_refreshing: dict[str, bool] = {"active": False}
-    subroute_cache: dict[str, tuple[Any, Any]] = {}
+    # Bounded LRU: evicting the least recently used route keeps hot doctor/gates/attribution entries
+    # warm when many per-ID keys (trade timelines) arrive, instead of flushing the whole cache.
+    subroute_cache: OrderedDict[str, tuple[Any, Any]] = OrderedDict()
+    # 404s (builder returned ``None``) for routes that opt in, under the same fingerprint a hit would
+    # use. Kept apart so a stream of unknown IDs can never evict positive entries.
+    subroute_miss_cache: OrderedDict[str, Any] = OrderedDict()
 
     def _get_subroute_lock(route_key: str) -> threading.Lock:
         idx = int.from_bytes(hashlib.blake2b(route_key.encode("utf-8"), digest_size=4).digest(), "big") % len(
@@ -610,7 +620,9 @@ def build_api_context(
                 built_at=resolved_built_at,
                 epoch_id=epoch_id,
                 overview=overview if overview is not None else _build_overview_payload(sanitized=True),
-                analytics=analytics_cache.payload(sanitized=True),
+                # Serve the last good analytics while a background rebuild runs (server mode, same
+                # SWR rule as /api/v1/analytics) so a doctor miss never blocks on a full rebuild.
+                analytics=analytics_cache.get(allow_stale=should_warmup).sanitized,
                 include_deploy_epochs=False,
             ),
             include_freshness=True,
@@ -671,10 +683,18 @@ def build_api_context(
 
         threading.Thread(target=_worker, name="hl-api-ov-swr", daemon=True).start()
 
+    def _lru_put(cache: OrderedDict[str, Any], key: str, value: Any, limit: int) -> None:
+        """Insert as most recently used and evict the oldest entries beyond ``limit`` (hold ``cache_lock``)."""
+        cache[key] = value
+        cache.move_to_end(key)
+        while len(cache) > limit:
+            cache.popitem(last=False)
+
     def _cached_subroute(
         route_key: str,
         builder: Any,
         *,
+        cache_none: bool = False,
         include_freshness: bool = False,
         freshness_bucket_s: int = 120,
         ttl_seconds: int = 120,
@@ -690,6 +710,8 @@ def build_api_context(
         stale heartbeat-derived fields can get. Pass ``include_worker_status=True`` only for routes
         that render the heartbeat itself. The paper risk watcher rewrites ``risk_watch.json`` about
         once a minute apart from any job run, so routes that render it pass ``include_risk_watch=True``.
+        ``cache_none=True`` also remembers a ``None`` result (a 404) for the same fingerprint, so a
+        repeated miss is not rebuilt until the inputs change or the time bucket rolls.
         """
         # A strategy projection inherits the exact input version of its parent snapshot.
         # Re-statting the files here could tag an old curve with a newer tick's fingerprint.
@@ -710,24 +732,39 @@ def build_api_context(
                 if include_freshness
                 else (data_fp, int(time.time() // max(1, int(ttl_seconds))))
             )
-        with cache_lock:
+
+        def _lookup() -> tuple[bool, Any]:
+            # Caller holds ``cache_lock``.
             hit = subroute_cache.get(route_key)
             if hit is not None and hit[0] == fp:
-                return hit[1]
+                subroute_cache.move_to_end(route_key)
+                return True, hit[1]
+            if cache_none and route_key in subroute_miss_cache and subroute_miss_cache[route_key] == fp:
+                subroute_miss_cache.move_to_end(route_key)
+                return True, None
+            return False, None
+
+        with cache_lock:
+            found, cached = _lookup()
+        if found:
+            return cached
         sub_lock = _get_subroute_lock(route_key)
         with sub_lock:
             with cache_lock:
-                hit = subroute_cache.get(route_key)
-                if hit is not None and hit[0] == fp:
-                    return hit[1]
+                found, cached = _lookup()
+            if found:
+                return cached
             raw_built = builder()
             if raw_built is None:
+                if cache_none:
+                    with cache_lock:
+                        subroute_cache.pop(route_key, None)
+                        _lru_put(subroute_miss_cache, route_key, fp, _SUBROUTE_MISS_CACHE_MAX)
                 return None
             built = api.sanitize_json(raw_built)
             with cache_lock:
-                if len(subroute_cache) >= 128:
-                    subroute_cache.clear()
-                subroute_cache[route_key] = (fp, built)
+                subroute_miss_cache.pop(route_key, None)
+                _lru_put(subroute_cache, route_key, (fp, built), _SUBROUTE_CACHE_MAX)
             return built
 
     return ApiContext(

@@ -114,6 +114,7 @@ from hl_quant.diagnostics.telemetry.trade_extraction import (
     _trade_pair_and_legs as _trade_pair_and_legs,
 )
 from hl_quant.diagnostics.telemetry.trades import (
+    _timeline_search_folders as _timeline_search_folders,
     build_trade_timeline_payload as build_trade_timeline_payload,
     build_trades_payload as build_trades_payload,
 )
@@ -228,6 +229,7 @@ __all__ = [
     "_disambiguate_trade_ids",
     "build_trades_payload",
     "build_trade_timeline_payload",
+    "_timeline_search_folders",
     "_extract_boros_gate_state",
     "_SAFETY_GATE_RAW_TOKENS",
     "_SAFETY_GATE_CANONICAL",
