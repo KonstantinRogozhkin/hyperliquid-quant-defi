@@ -1485,9 +1485,9 @@ def build_job_specs() -> list[JobSpec]:
         ),
         JobSpec(
             name="autopilot_allocator",
-            description="Neutral Autopilot Multi-Strategy Allocator + <=5% Crisis-CTA (1h :40)"
+            description="Capital Autopilot Multi-Strategy Allocator + <=5% Crisis-CTA (1h :40)"
             if ap_hourly
-            else "Neutral Autopilot Multi-Strategy Allocator + <=5% Crisis-CTA (4h :40)",
+            else "Capital Autopilot Multi-Strategy Allocator + <=5% Crisis-CTA (4h :40)",
             cron_expr="40 * * * *" if ap_hourly else "40 */4 * * *",
             minutes=(40,),
             hours=None if ap_hourly else four_hour,

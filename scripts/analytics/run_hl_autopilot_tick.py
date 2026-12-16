@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run one read-only Neutral Autopilot Multi-Strategy Allocator + Crisis-CTA tick."""
+"""Run one read-only Capital Autopilot Multi-Strategy Allocator + Crisis-CTA tick."""
 
 from __future__ import annotations
 

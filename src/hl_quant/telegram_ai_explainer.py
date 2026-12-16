@@ -1187,7 +1187,7 @@ def analyze_report_deterministically(parsed: ParsedRichReport) -> ExplainedRepor
         return _explain_onchain_event_alpha(parsed)
     if "📈 Hyperliquid" in t:
         return _explain_paper_tracker(parsed)
-    if "Neutral Autopilot" in t:
+    if "Capital Autopilot" in t or "Neutral Autopilot" in t:  # old title kept for reports sent before the rename
         return _explain_autopilot(parsed)
     if "Spot+Perp" in t:
         return _explain_spot_perp(parsed)

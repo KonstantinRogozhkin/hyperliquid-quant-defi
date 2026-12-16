@@ -95,7 +95,7 @@ groups:
           severity: critical
           service: hyperliquid-quant-defi
         annotations:
-          summary: "CRITICAL: Neutral Autopilot risk cap or drift limit breached"
+          summary: "CRITICAL: Capital Autopilot risk cap or drift limit breached"
           description: "Crisis-CTA directional sleeve exceeded 11% (hard cap 10%) or sleeve weight drift exceeded 6% (deadband 3%)."
 
       - alert: HLStrategyDrawdownOrApiQuotaCritical

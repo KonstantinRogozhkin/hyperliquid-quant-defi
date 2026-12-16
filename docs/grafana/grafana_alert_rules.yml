@@ -178,7 +178,7 @@ groups:
           severity: critical
           service: hyperliquid-quant-defi
         annotations:
-          summary: "Neutral Autopilot breached directional CTA cap (>11%), HLP reserve cap (>11%), or deadband weight drift limit (>6%)"
+          summary: "Capital Autopilot breached directional CTA cap (>11%), HLP reserve cap (>11%), or deadband weight drift limit (>6%)"
         data:
           - refId: A
             relativeTimeRange: { from: 300, to: 0 }

@@ -91,7 +91,7 @@ GOLDEN_STRATEGY_MODE_MAP: list[tuple[str, str]] = [
 ]
 
 GOLDEN_STRATEGY_NAMES: list[tuple[str, str]] = [
-    ("autopilot", "Neutral Autopilot"),
+    ("autopilot", "Capital Autopilot"),
     ("spot_perp", "HyperCore Spot+Perp (+HLP Sweep)"),
     ("cross_dex", "Cross-DEX (HL×Lighter×Ext)"),
     ("cex_dex_paper", "CEX×DEX Multi-Venue (HL×OKX/Bybit/Bin)"),

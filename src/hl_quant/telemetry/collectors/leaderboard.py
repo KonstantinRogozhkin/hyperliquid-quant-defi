@@ -234,7 +234,7 @@ def collect_settlement_study(b: _PromBuilder, ctx: MetricsContext) -> None:
 
 
 def collect_sleeve_live_aprs(b: _PromBuilder, ctx: MetricsContext) -> None:
-    """Pre-compute per-sleeve live APRs (no emission) so Neutral Autopilot reports its allocation-weighted APR."""
+    """Pre-compute per-sleeve live APRs (no emission) so Capital Autopilot reports its allocation-weighted APR."""
     overview = ctx.overview
     sp = ctx.sp
     cdp = ctx.cdp

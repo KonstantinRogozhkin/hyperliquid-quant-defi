@@ -161,8 +161,8 @@ export const API_ENDPOINTS: EndpointDoc[] = [
     method: "GET",
     path: "/api/v1/autopilot",
     auth: "public",
-    summaryEn: "Raw Neutral Autopilot state, recent NAV ticks (up to 200), and rebalance history (up to 100).",
-    summaryRu: "Состояние Neutral Autopilot, последние тики NAV (до 200) и история ребалансировок (до 100).",
+    summaryEn: "Raw Capital Autopilot state, recent NAV ticks (up to 200), and rebalance history (up to 100).",
+    summaryRu: "Состояние Capital Autopilot, последние тики NAV (до 200) и история ребалансировок (до 100).",
   },
   {
     method: "GET",

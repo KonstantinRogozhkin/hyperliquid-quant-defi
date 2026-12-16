@@ -91,10 +91,10 @@ hl_hlp_tvl_usd 100000000
 # HELP hl_global_circuit_breaker_tripped 1 if Global Emergency Circuit Breaker is tripped, 0 otherwise
 # TYPE hl_global_circuit_breaker_tripped gauge
 hl_global_circuit_breaker_tripped 0
-# HELP hl_autopilot_gross_equity_usd Neutral Autopilot master gross equity USD
+# HELP hl_autopilot_gross_equity_usd Capital Autopilot master gross equity USD
 # TYPE hl_autopilot_gross_equity_usd gauge
 hl_autopilot_gross_equity_usd 260000
-# HELP hl_autopilot_nav_guard_triggers_total Neutral Autopilot bounded NAV guard triggers
+# HELP hl_autopilot_nav_guard_triggers_total Capital Autopilot bounded NAV guard triggers
 # TYPE hl_autopilot_nav_guard_triggers_total counter
 hl_autopilot_nav_guard_triggers_total 0
 # HELP hl_autopilot_liquidity_t0_pct Autopilot T+0 instant liquidity share (% of gross equity)

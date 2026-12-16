@@ -441,52 +441,52 @@ hl_spot_perp_scan_top_apr_pct 14
 # HELP hl_global_circuit_breaker_tripped 1 if Global Emergency Circuit Breaker is tripped, 0 otherwise
 # TYPE hl_global_circuit_breaker_tripped gauge
 hl_global_circuit_breaker_tripped 1
-# HELP hl_autopilot_gross_equity_usd Neutral Autopilot master gross equity USD
+# HELP hl_autopilot_gross_equity_usd Capital Autopilot master gross equity USD
 # TYPE hl_autopilot_gross_equity_usd gauge
 hl_autopilot_gross_equity_usd 250200
-# HELP hl_autopilot_net_equity_usd Neutral Autopilot master net HWM equity USD
+# HELP hl_autopilot_net_equity_usd Capital Autopilot master net HWM equity USD
 # TYPE hl_autopilot_net_equity_usd gauge
 hl_autopilot_net_equity_usd 250150
-# HELP hl_autopilot_gross_return_pct Neutral Autopilot gross return %
+# HELP hl_autopilot_gross_return_pct Capital Autopilot gross return %
 # TYPE hl_autopilot_gross_return_pct gauge
 hl_autopilot_gross_return_pct 0.08
-# HELP hl_autopilot_net_return_pct Neutral Autopilot net HWM return %
+# HELP hl_autopilot_net_return_pct Capital Autopilot net HWM return %
 # TYPE hl_autopilot_net_return_pct gauge
 hl_autopilot_net_return_pct 0.06
-# HELP hl_autopilot_gross_share_price Neutral Autopilot gross NAV share price
+# HELP hl_autopilot_gross_share_price Capital Autopilot gross NAV share price
 # TYPE hl_autopilot_gross_share_price gauge
 hl_autopilot_gross_share_price 1.0008
-# HELP hl_autopilot_net_share_price Neutral Autopilot net HWM share price
+# HELP hl_autopilot_net_share_price Capital Autopilot net HWM share price
 # TYPE hl_autopilot_net_share_price gauge
 hl_autopilot_net_share_price 1.0006
-# HELP hl_autopilot_hwm_share_price Neutral Autopilot high-water mark share price
+# HELP hl_autopilot_hwm_share_price Capital Autopilot high-water mark share price
 # TYPE hl_autopilot_hwm_share_price gauge
 hl_autopilot_hwm_share_price 1.0006
-# HELP hl_autopilot_cum_mgmt_fee_usd Neutral Autopilot cumulative management fee USD
+# HELP hl_autopilot_cum_mgmt_fee_usd Capital Autopilot cumulative management fee USD
 # TYPE hl_autopilot_cum_mgmt_fee_usd gauge
 hl_autopilot_cum_mgmt_fee_usd 10
-# HELP hl_autopilot_cum_perf_fee_usd Neutral Autopilot cumulative HWM perf fee USD
+# HELP hl_autopilot_cum_perf_fee_usd Capital Autopilot cumulative HWM perf fee USD
 # TYPE hl_autopilot_cum_perf_fee_usd gauge
 hl_autopilot_cum_perf_fee_usd 40
-# HELP hl_autopilot_cum_rebalance_cost_usd Neutral Autopilot cumulative rebalance cost USD
+# HELP hl_autopilot_cum_rebalance_cost_usd Capital Autopilot cumulative rebalance cost USD
 # TYPE hl_autopilot_cum_rebalance_cost_usd gauge
 hl_autopilot_cum_rebalance_cost_usd 3
-# HELP hl_autopilot_rebalances_total Neutral Autopilot deadband rebalances executed
+# HELP hl_autopilot_rebalances_total Capital Autopilot deadband rebalances executed
 # TYPE hl_autopilot_rebalances_total counter
 hl_autopilot_rebalances_total 4
-# HELP hl_autopilot_nav_guard_triggers_total Neutral Autopilot bounded NAV guard triggers
+# HELP hl_autopilot_nav_guard_triggers_total Capital Autopilot bounded NAV guard triggers
 # TYPE hl_autopilot_nav_guard_triggers_total counter
 hl_autopilot_nav_guard_triggers_total 1
-# HELP hl_autopilot_gross_leverage Neutral Autopilot weighted gross leverage
+# HELP hl_autopilot_gross_leverage Capital Autopilot weighted gross leverage
 # TYPE hl_autopilot_gross_leverage gauge
 hl_autopilot_gross_leverage 1.1
-# HELP hl_autopilot_max_drift_pct Neutral Autopilot max sleeve drift vs target %
+# HELP hl_autopilot_max_drift_pct Capital Autopilot max sleeve drift vs target %
 # TYPE hl_autopilot_max_drift_pct gauge
 hl_autopilot_max_drift_pct 4.5
-# HELP hl_autopilot_tier0_reserve_pct Neutral Autopilot Tier-0 HyperEVM stable lending reserve weight %
+# HELP hl_autopilot_tier0_reserve_pct Capital Autopilot Tier-0 HyperEVM stable lending reserve weight %
 # TYPE hl_autopilot_tier0_reserve_pct gauge
 hl_autopilot_tier0_reserve_pct 0
-# HELP hl_autopilot_hlp_reserve_pct Neutral Autopilot HLP reserve weight % (capped <= 10%)
+# HELP hl_autopilot_hlp_reserve_pct Capital Autopilot HLP reserve weight % (capped <= 10%)
 # TYPE hl_autopilot_hlp_reserve_pct gauge
 hl_autopilot_hlp_reserve_pct 0
 # HELP hl_autopilot_sleeve_actual_pct Autopilot sleeve actual weight %
