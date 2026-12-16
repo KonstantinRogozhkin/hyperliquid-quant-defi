@@ -266,7 +266,7 @@
      2.9235,
      250002.73,
      "dev",
-     "c368e3de6dc7",
+     "03c47b40fe37",
      "{\"boros_paper\": 0.0, \"cex_dex_paper\": 0.0, \"crisis_cta\": 0.05, \"cross_dex_paper\": 0.0, \"hip3_paper\": 0.0, \"hlp_savings_reserve\": 0.0, \"hyperevm_yield_stack\": 0.0, \"metamodel_paper\": 0.0, \"micro_alpha_paper\": 0.0, \"mm_as_sleeve\": 0.0, \"promoted_alpha_pool_paper\": 0.0, \"spot_perp_paper\": 0.0, \"stat_arb_paper\": 0.0, \"tier0_lending_reserve\": 0.95, \"xs_clv_pressure_paper\": 0.0, \"xs_funding_shock_paper\": 0.0, \"xs_funding_vr_paper\": 0.0, \"xs_session_vol_paper\": 0.0, \"xsec_alpha_paper\": 0.0}",
      "{\"boros_paper\": 0.0, \"cex_dex_paper\": 0.0, \"crisis_cta\": 0.1, \"cross_dex_paper\": 0.0, \"hip3_paper\": 0.0, \"hlp_savings_reserve\": 0.0844, \"hyperevm_yield_stack\": 0.1406, \"metamodel_paper\": 0.0, \"micro_alpha_paper\": 0.0, \"mm_as_sleeve\": 0.0, \"promoted_alpha_pool_paper\": 0.0, \"spot_perp_paper\": 0.0, \"stat_arb_paper\": 0.0, \"tier0_lending_reserve\": 0.4406, \"xs_clv_pressure_paper\": 0.0, \"xs_funding_shock_paper\": 0.0, \"xs_funding_vr_paper\": 0.0, \"xs_session_vol_paper\": 0.0, \"xsec_alpha_paper\": 0.2344}"
     ]
@@ -298,7 +298,7 @@
     },
     "bootstrap_cost_usd": 0.21,
     "build_sha": "dev",
-    "config_hash": "c368e3de6dc7",
+    "config_hash": "03c47b40fe37",
     "cta_marks_ts_ms": 1796028800000,
     "cta_state": {
      "assets": {
@@ -782,6 +782,7 @@
        "missing_sleeve_equity",
        "live_hours:0.0h<48h",
        "sharpe_unavailable",
+       "tstat_unavailable",
        "btc_beta_unavailable"
       ],
       "cap_weight": 0.0,
@@ -794,7 +795,8 @@
        "min_active_models": 3,
        "min_hours": 168.0,
        "min_models": 3,
-       "min_sharpe": 1.0
+       "min_sharpe": 1.0,
+       "min_tstat": 2.0
       },
       "equity_usd": null,
       "net_btc_beta": null,
@@ -811,10 +813,12 @@
        "min_active_models": 3,
        "min_hours": 48.0,
        "min_models": 2,
-       "min_sharpe": 0.5
+       "min_sharpe": 0.5,
+       "min_tstat": 1.5
       },
       "sleeve_live_hours": 0.0,
       "sleeve_sharpe": null,
+      "sleeve_tstat": null,
       "stage": "shadow",
       "stage_code": 0,
       "starting_capital_usd": null,
@@ -1248,7 +1252,7 @@
      6.0,
      false,
      "dev",
-     "c368e3de6dc7",
+     "03c47b40fe37",
      0.0571,
      0.0,
      0.0,
@@ -1320,7 +1324,7 @@
    },
    "bootstrap_cost_usd": 0.21,
    "build_sha": "dev",
-   "config_hash": "c368e3de6dc7",
+   "config_hash": "03c47b40fe37",
    "cta_marks_ts_ms": 1796028800000,
    "cta_state": {
     "assets": {
@@ -1804,6 +1808,7 @@
       "missing_sleeve_equity",
       "live_hours:0.0h<48h",
       "sharpe_unavailable",
+      "tstat_unavailable",
       "btc_beta_unavailable"
      ],
      "cap_weight": 0.0,
@@ -1816,7 +1821,8 @@
       "min_active_models": 3,
       "min_hours": 168.0,
       "min_models": 3,
-      "min_sharpe": 1.0
+      "min_sharpe": 1.0,
+      "min_tstat": 2.0
      },
      "equity_usd": null,
      "net_btc_beta": null,
@@ -1833,10 +1839,12 @@
       "min_active_models": 3,
       "min_hours": 48.0,
       "min_models": 2,
-      "min_sharpe": 0.5
+      "min_sharpe": 0.5,
+      "min_tstat": 1.5
      },
      "sleeve_live_hours": 0.0,
      "sleeve_sharpe": null,
+     "sleeve_tstat": null,
      "stage": "shadow",
      "stage_code": 0,
      "starting_capital_usd": null,

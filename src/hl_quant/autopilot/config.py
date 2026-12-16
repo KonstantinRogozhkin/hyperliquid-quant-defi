@@ -348,18 +348,20 @@ class AutopilotConfig:
     # When a full rotation fails the payback hurdle, also unwind over-target alpha/carry donors whose expected
     # APR is below Tier-0 into the reserve (moving capital to a higher-yield reserve always pays back).
     derisk_below_reserve_donors: bool = False
-    # Fail-closed 3-stage Autopilot graduation for promoted_alpha_pool_paper: Shadow (0%) -> Sandbox (48h+) -> Core (168h+)
+    # Fail-closed 3-stage Autopilot graduation for promoted_alpha_pool_paper: Shadow (0%) -> Sandbox (7d+) -> Core (14d+)
     promoted_pool_sandbox_weight_cap: float = field(default_factory=lambda: float(_default_promoted_pool_grad_field("sandbox_weight_cap")))
     promoted_pool_core_weight_cap: float = field(default_factory=lambda: float(_default_promoted_pool_grad_field("core_weight_cap")))
     promoted_pool_min_active_models: int = field(default_factory=lambda: int(_default_promoted_pool_grad_field("min_active_models")))
     promoted_pool_sandbox_min_models: int = field(default_factory=lambda: int(_default_promoted_pool_grad_field("sandbox_min_models")))
     promoted_pool_sandbox_min_hours: float = field(default_factory=lambda: float(_default_promoted_pool_grad_field("sandbox_min_hours")))
     promoted_pool_sandbox_min_sharpe: float = field(default_factory=lambda: float(_default_promoted_pool_grad_field("sandbox_min_sharpe")))
+    promoted_pool_sandbox_min_tstat: float = field(default_factory=lambda: float(_default_promoted_pool_grad_field("sandbox_min_tstat")))
     promoted_pool_sandbox_max_dd_pct: float = field(default_factory=lambda: float(_default_promoted_pool_grad_field("sandbox_max_dd_pct")))
     promoted_pool_sandbox_max_abs_btc_beta: float = field(default_factory=lambda: float(_default_promoted_pool_grad_field("sandbox_max_abs_btc_beta")))
     promoted_pool_core_min_models: int = field(default_factory=lambda: int(_default_promoted_pool_grad_field("core_min_models")))
     promoted_pool_core_min_hours: float = field(default_factory=lambda: float(_default_promoted_pool_grad_field("core_min_hours")))
     promoted_pool_core_min_sharpe: float = field(default_factory=lambda: float(_default_promoted_pool_grad_field("core_min_sharpe")))
+    promoted_pool_core_min_tstat: float = field(default_factory=lambda: float(_default_promoted_pool_grad_field("core_min_tstat")))
     promoted_pool_core_max_dd_pct: float = field(default_factory=lambda: float(_default_promoted_pool_grad_field("core_max_dd_pct")))
     promoted_pool_core_max_abs_btc_beta: float = field(default_factory=lambda: float(_default_promoted_pool_grad_field("core_max_abs_btc_beta")))
     # Crisis-CTA v2/v3 (expanded liquid crypto + PAXG + HIP-3 GrowthMacro9, cov vol-targeting, Donchian blend, ATR Chandelier)

@@ -63,6 +63,14 @@ _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 _VALID_TIERS: frozenset[str] = frozenset({"shadow", "sandbox", "core"})
 _VALID_STATUSES: frozenset[str] = frozenset({"active", "retired", "quarantined"})
 _MAX_TRACKER_RETURNS = 720  # 30d rolling hourly ring buffer per model
+HOURS_PER_YEAR = 8760.0
+# Live evidence floors the daily registry PR cannot loosen. After 48h about half of 24 noise models
+# clear a Sharpe of 0.5, and research metrics did not predict live returns (2026-12-16: correlation
+# -0.28 OOS / -0.39 T0 over 16 models), so a tier is earned by a t-statistic over a week or more.
+EVIDENCE_SANDBOX_MIN_HOURS = 168
+EVIDENCE_CORE_MIN_HOURS = 336
+# Tracked models before a proof version stored its own number share the pre-v3 specification.
+_PROOF_VERSION = 3
 
 
 def _f(val: object, default: float = 0.0) -> float:
@@ -108,12 +116,20 @@ class PromotedAlphaPolicy:
     quarantine_min_rolling_sharpe: float = -0.50
     quarantine_max_abs_btc_corr: float = 0.28
     quarantine_max_runtime_errors: int = 3
-    live_promote_sandbox_min_hours: int = 48
+    live_promote_sandbox_min_hours: int = EVIDENCE_SANDBOX_MIN_HOURS
     live_promote_sandbox_min_sharpe: float = 0.50
+    # One-sided t-statistic of the live mean return: Sharpe x sqrt(years observed).
+    live_promote_sandbox_min_tstat: float = 1.0
     live_promote_sandbox_max_dd_pct: float = 5.0
     live_promote_sandbox_max_abs_btc_corr: float = 0.20
-    live_promote_core_min_hours: int = 168
+    live_promote_core_min_hours: int = EVIDENCE_CORE_MIN_HOURS
     live_promote_core_min_sharpe: float = 1.00
+    # Core is a claim about one model among max_active_models tried at once: Bonferroni at this
+    # family-wise level (about t >= 2.9 for 25 models), never below live_promote_core_min_tstat.
+    live_promote_core_min_tstat: float = 2.0
+    live_promote_core_family_alpha: float = 0.05
+    # Largest capital share of one signal family (direction), so one idea cannot be the whole pool.
+    max_direction_share: float = 0.30
     live_promote_core_max_dd_pct: float = 4.0
     live_promote_core_max_abs_btc_corr: float = 0.15
     per_model_timeout_seconds: float = 15.0
@@ -133,10 +149,12 @@ class PromotedAlphaPolicy:
             min(600.0, _f(raw.get("total_eval_budget_seconds"), defaults.total_eval_budget_seconds)),
         )
         sandbox_min_h = max(
-            24, int(_f(raw.get("live_promote_sandbox_min_hours"), defaults.live_promote_sandbox_min_hours))
+            EVIDENCE_SANDBOX_MIN_HOURS,
+            int(_f(raw.get("live_promote_sandbox_min_hours"), defaults.live_promote_sandbox_min_hours)),
         )
         core_min_h = max(
             sandbox_min_h,
+            EVIDENCE_CORE_MIN_HOURS,
             int(_f(raw.get("live_promote_core_min_hours"), defaults.live_promote_core_min_hours)),
         )
         return cls(
@@ -164,6 +182,10 @@ class PromotedAlphaPolicy:
             live_promote_sandbox_min_sharpe=_f(
                 raw.get("live_promote_sandbox_min_sharpe"), defaults.live_promote_sandbox_min_sharpe
             ),
+            live_promote_sandbox_min_tstat=max(
+                defaults.live_promote_sandbox_min_tstat,
+                _f(raw.get("live_promote_sandbox_min_tstat"), defaults.live_promote_sandbox_min_tstat),
+            ),
             live_promote_sandbox_max_dd_pct=max(
                 0.5,
                 min(25.0, _f(raw.get("live_promote_sandbox_max_dd_pct"), defaults.live_promote_sandbox_max_dd_pct)),
@@ -181,6 +203,20 @@ class PromotedAlphaPolicy:
             live_promote_core_min_hours=core_min_h,
             live_promote_core_min_sharpe=_f(
                 raw.get("live_promote_core_min_sharpe"), defaults.live_promote_core_min_sharpe
+            ),
+            live_promote_core_min_tstat=max(
+                defaults.live_promote_core_min_tstat,
+                _f(raw.get("live_promote_core_min_tstat"), defaults.live_promote_core_min_tstat),
+            ),
+            live_promote_core_family_alpha=max(
+                1e-4,
+                min(
+                    defaults.live_promote_core_family_alpha,
+                    _f(raw.get("live_promote_core_family_alpha"), defaults.live_promote_core_family_alpha),
+                ),
+            ),
+            max_direction_share=max(
+                0.20, min(1.0, _f(raw.get("max_direction_share"), defaults.max_direction_share))
             ),
             live_promote_core_max_dd_pct=max(
                 0.5, min(20.0, _f(raw.get("live_promote_core_max_dd_pct"), defaults.live_promote_core_max_dd_pct))
@@ -690,19 +726,55 @@ def _is_runtime_quarantined_record(
 ) -> bool:
     """Return True when a tracked active model already tripped runtime-error quarantine on the same code SHA."""
     prev_sha = str(rec.get("code_sha256") or "").strip().lower()
-    if (prev_sha and prev_sha != entry.code_sha256) or (rec.get('proof_hash') and rec['proof_hash'] != _proof_hash(entry, policy)):
+    if (prev_sha and prev_sha != entry.code_sha256) or (rec.get("proof_hash") and not _same_proof(rec, entry, policy)):
         return False
     consec_errs = int(_f(rec.get("consecutive_runtime_errors"), 0.0))
     return consec_errs >= policy.quarantine_max_runtime_errors
 
 
 def _proof_hash(entry: PromotedAlphaEntry, policy: PromotedAlphaPolicy) -> str:
-    """Live evidence belongs to an economic specification, not a public ID."""
+    """Live evidence belongs to an economic specification, not a public ID.
+
+    Only what changes the tracked return counts: the model's code, config, venue and direction and
+    the tracker's turnover cost. Admission thresholds, quarantine limits and evaluation budgets judge
+    the evidence; hashing them (valuation 2) restarted every model's live record whenever a daily
+    registry PR or a policy change touched any of them.
+    """
     spec = {
-        "valuation": 2, "code": entry.code_sha256, "config": entry.config,
-        "venue": entry.venue_mode, "direction": entry.direction, "policy": asdict(policy),
+        "valuation": _PROOF_VERSION, "code": entry.code_sha256, "config": entry.config,
+        "venue": entry.venue_mode, "direction": entry.direction,
+        "turnover_cost_bps": policy.tracker_turnover_cost_bps,
     }
     return hashlib.sha256(json.dumps(spec, sort_keys=True, allow_nan=False).encode()).hexdigest()
+
+
+def _same_proof(rec: Mapping[str, Any], entry: PromotedAlphaEntry, policy: PromotedAlphaPolicy) -> bool:
+    """True when the record's live evidence belongs to this specification.
+
+    A pre-v3 record hashed the whole policy, so its hash cannot be recomputed. It carries on when the
+    code is unchanged: valuation 2 already fixed the tracked return model, and v3 keeps its fields.
+    """
+    if rec.get("code_sha256") != entry.code_sha256:
+        return False
+    if int(_f(rec.get("proof_version"), 0.0)) >= _PROOF_VERSION:
+        return rec.get("proof_hash") == _proof_hash(entry, policy)
+    return bool(rec.get("proof_hash")) and rec.get("direction", entry.direction) == entry.direction
+
+
+def live_tstat(sharpe: float | None, live_hours: float) -> float | None:
+    """One-sided t-statistic of the mean return: annualized Sharpe x sqrt(years observed)."""
+    if sharpe is None or not math.isfinite(float(sharpe)) or live_hours <= 0.0:
+        return None
+    return round(float(sharpe) * math.sqrt(live_hours / HOURS_PER_YEAR), 4)
+
+
+def core_tstat_threshold(policy: PromotedAlphaPolicy) -> float:
+    """Bonferroni one-sided threshold over max_active_models simultaneous trials (floor: core_min_tstat)."""
+    from statistics import NormalDist
+
+    trials = max(1, int(policy.max_active_models))
+    z = NormalDist().inv_cdf(1.0 - float(policy.live_promote_core_family_alpha) / trials)
+    return round(max(float(policy.live_promote_core_min_tstat), z), 4)
 
 
 def _update_model_tracker_entry(
@@ -720,7 +792,7 @@ def _update_model_tracker_entry(
 ) -> dict[str, Any]:
     """Advance one model's persistent live paper tracking record and evaluate quarantine/promotion."""
     proof_hash = _proof_hash(entry, policy)
-    changed = rec.get("proof_hash") != proof_hash or rec.get("code_sha256") != entry.code_sha256
+    changed = not _same_proof(rec, entry, policy)
     pending = {} if changed else dict(rec.get("pending_funding") or {})
     if changed:
         # New strategy source under the same public_id must earn its own live proof from scratch.
@@ -859,6 +931,7 @@ def _update_model_tracker_entry(
     eff_live_hours = min(live_hours, clean_live_hours) if dt_hist else 0.0
     btc_corr_finite = live_btc_corr is not None and math.isfinite(live_btc_corr)
     sharpe_finite = live_sharpe is not None and math.isfinite(live_sharpe)
+    tstat = live_tstat(live_sharpe, eff_live_hours)
 
     if quarantine_reason is None and not runtime_error and not pending:
         core_ok = (
@@ -867,6 +940,8 @@ def _update_model_tracker_entry(
             and live_total_return_pct > 0.0
             and sharpe_finite
             and float(live_sharpe or 0.0) >= policy.live_promote_core_min_sharpe
+            and tstat is not None
+            and tstat >= core_tstat_threshold(policy)
             and max_dd_pct > -policy.live_promote_core_max_dd_pct
             and btc_corr_finite
             and abs(float(live_btc_corr or 0.0)) <= policy.live_promote_core_max_abs_btc_corr
@@ -877,6 +952,8 @@ def _update_model_tracker_entry(
             and live_total_return_pct > 0.0
             and sharpe_finite
             and float(live_sharpe or 0.0) >= policy.live_promote_sandbox_min_sharpe
+            and tstat is not None
+            and tstat >= policy.live_promote_sandbox_min_tstat
             and max_dd_pct > -policy.live_promote_sandbox_max_dd_pct
             and btc_corr_finite
             and abs(float(live_btc_corr or 0.0)) <= policy.live_promote_sandbox_max_abs_btc_corr
@@ -892,6 +969,7 @@ def _update_model_tracker_entry(
         "direction": entry.direction,
         "code_sha256": entry.code_sha256,
         "proof_hash": proof_hash,
+        "proof_version": _PROOF_VERSION,
         "pending_funding": pending,
         "funding_unconfirmed_count": sum(map(len, pending.values())),
         "funding_estimate_pending": sum(item["estimate"] for rows in pending.values() for item in rows),
@@ -912,6 +990,8 @@ def _update_model_tracker_entry(
         "live_total_return_pct": round(live_total_return_pct, 4),
         "live_max_dd_pct": round(max_dd_pct, 4),
         "live_sharpe": live_sharpe,
+        "live_tstat": tstat,
+        "live_effective_hours": round(eff_live_hours, 2),
         "live_btc_corr": live_btc_corr,
         "last_tick_ms": int(now_ms),
         "last_weights": {c: round(float(v), 6) for c, v in new_weights.items() if abs(float(v)) > 1e-6},
@@ -951,6 +1031,48 @@ def _cap_and_normalize_shares(raw_shares: dict[str, float], *, max_share: float)
         shares = capped
     total = sum(shares.values())
     return {k: v / total for k, v in shares.items()} if total > _EPS else {}
+
+
+def _cap_direction_shares(
+    shares: dict[str, float],
+    *,
+    directions: Mapping[str, str],
+    max_direction_share: float,
+    max_share: float,
+) -> dict[str, float]:
+    """Hold every signal family (direction) to ``max_direction_share`` of capital as well as every model
+    to ``max_share``. Both caps rise to an equal split when too few families or models exist to fill them.
+    Alternating projection; if it does not settle, the per-model caps alone are returned."""
+    if not shares or max_direction_share >= 1.0:
+        return shares
+    fam = {pid: str(directions.get(pid) or "unknown") for pid in shares}
+    n_fam = len(set(fam.values()))
+    dir_cap = max(max_direction_share, 1.0 / n_fam + 1e-6)
+    out = dict(shares)
+    for _ in range(50):
+        totals: dict[str, float] = {}
+        for pid, w in out.items():
+            totals[fam[pid]] = totals.get(fam[pid], 0.0) + w
+        over = {d for d, t in totals.items() if t > dir_cap + 1e-9}
+        if not over:
+            break
+        excess = sum(totals[d] - dir_cap for d in over)
+        free = [pid for pid in out if fam[pid] not in over]
+        free_sum = sum(out[pid] for pid in free)
+        if not free or free_sum <= _EPS:
+            return shares
+        for pid in out:
+            if fam[pid] in over:
+                out[pid] *= dir_cap / totals[fam[pid]]
+        for pid in free:
+            out[pid] += excess * out[pid] / free_sum
+        out = _cap_and_normalize_shares(out, max_share=max_share)
+    totals = {}
+    for pid, w in out.items():
+        totals[fam[pid]] = totals.get(fam[pid], 0.0) + w
+    if any(t > dir_cap + 1e-6 for t in totals.values()):
+        return shares
+    return out
 
 
 def _persist_tracker(tracker_path: Path | None, tracker_models: Mapping[str, Any], *, now_ms: int) -> None:
@@ -1003,6 +1125,7 @@ def _build_model_summary(
         "live_total_return_pct": _f(rec.get("live_total_return_pct"), 0.0),
         "live_max_dd_pct": _f(rec.get("live_max_dd_pct"), 0.0),
         "live_sharpe": rec.get("live_sharpe"),
+        "live_tstat": rec.get("live_tstat"),
         "live_btc_corr": rec.get("live_btc_corr"),
         "t0_stressed_sharpe": entry.metrics.get("t0_stressed_sharpe"),
         "t0_lag1h_sharpe": entry.metrics.get("t0_lag1h_sharpe"),
@@ -1050,7 +1173,7 @@ def evaluate_promoted_alpha_pool_snapshot(
     if state_dir is not None:
         for entry in registry.models:
             old = tracker_models.get(entry.public_id)
-            if old and old.get("proof_hash") != _proof_hash(entry, registry.policy):
+            if old and not _same_proof(old, entry, registry.policy):
                 digest = hashlib.sha256(json.dumps(old, sort_keys=True).encode()).hexdigest()
                 archive = state_dir / "tracker_archive" / f"{digest}.json"
                 if not archive.exists():
@@ -1160,7 +1283,7 @@ def evaluate_promoted_alpha_pool_snapshot(
     )
     for entry, signal in zip(runnable_active_entries, signals, strict=True):
         prev_rec = tracker_models.get(entry.public_id)
-        if not isinstance(prev_rec, dict) or prev_rec.get("proof_hash") != _proof_hash(entry, registry.policy):
+        if not isinstance(prev_rec, dict) or not _same_proof(prev_rec, entry, registry.policy):
             prev_rec = {}
 
         missing_marks = any(
@@ -1226,7 +1349,12 @@ def evaluate_promoted_alpha_pool_snapshot(
         if shadow_isolated
         else dict(raw_model_scores)
     )
-    shares = _cap_and_normalize_shares(capital_scores, max_share=registry.policy.max_single_model_share)
+    shares = _cap_direction_shares(
+        _cap_and_normalize_shares(capital_scores, max_share=registry.policy.max_single_model_share),
+        directions={entry.public_id: entry.direction for entry in registry.models},
+        max_direction_share=registry.policy.max_direction_share,
+        max_share=registry.policy.max_single_model_share,
+    )
     blended: dict[str, float] = {}
     for pid, share in shares.items():
         for coin, w in unit_weights_by_model.get(pid, {}).items():
@@ -1628,6 +1756,8 @@ def evaluate_promoted_pool_graduation(
         sleeve_sharpe = _opt_finite_float(s_info.get("sleeve_sharpe"))
 
     # 4. Evaluate Sandbox (48h+) and Core (168h+) gates strictly fail-closed
+    sleeve_tstat = live_tstat(sleeve_sharpe, sleeve_live_hours)
+
     def _check_gates(
         *,
         min_models_tier: int,
@@ -1635,6 +1765,7 @@ def evaluate_promoted_pool_graduation(
         tier_label: str,
         min_hours: float,
         min_sharpe: float,
+        min_tstat: float,
         max_dd_pct: float,
         max_abs_beta: float,
     ) -> dict[str, str | None]:
@@ -1663,6 +1794,10 @@ def evaluate_promoted_pool_graduation(
         gates["sharpe"] = "sharpe_unavailable" if sleeve_sharpe is None else (
             f"sharpe:{sleeve_sharpe:.2f}<{min_sharpe:.2f}" if sleeve_sharpe < min_sharpe else None
         )
+        # A Sharpe over a few days is noise; capital needs the mean to stand min_tstat errors above 0.
+        gates["evidence"] = "tstat_unavailable" if sleeve_tstat is None else (
+            f"tstat:{sleeve_tstat:.2f}<{min_tstat:.2f}" if sleeve_tstat < min_tstat else None
+        )
         gates["drawdown"] = "dd_unavailable" if trailing_dd_pct is None else (
             f"dd:{trailing_dd_pct:.2f}%>={max_dd_pct:.1f}%" if trailing_dd_pct >= max_dd_pct else None
         )
@@ -1677,6 +1812,7 @@ def evaluate_promoted_pool_graduation(
         tier_label="sandbox",
         min_hours=pol.sandbox_min_hours,
         min_sharpe=pol.sandbox_min_sharpe,
+        min_tstat=pol.sandbox_min_tstat,
         max_dd_pct=pol.sandbox_max_dd_pct,
         max_abs_beta=pol.sandbox_max_abs_btc_beta,
     )
@@ -1686,6 +1822,7 @@ def evaluate_promoted_pool_graduation(
         tier_label="core",
         min_hours=pol.core_min_hours,
         min_sharpe=pol.core_min_sharpe,
+        min_tstat=pol.core_min_tstat,
         max_dd_pct=pol.core_max_dd_pct,
         max_abs_beta=pol.core_max_abs_btc_beta,
     )
@@ -1760,6 +1897,7 @@ def evaluate_promoted_pool_graduation(
         "quarantined_models": quarantined_models,
         "sleeve_live_hours": round(sleeve_live_hours, 2),
         "sleeve_sharpe": sleeve_sharpe,
+        "sleeve_tstat": sleeve_tstat,
         "trailing_dd_pct": round(trailing_dd_pct, 4) if trailing_dd_pct is not None else None,
         "net_btc_beta": net_btc_beta,
         "equity_usd": round(equity_usd, 2) if equity_usd is not None else None,
@@ -1776,6 +1914,7 @@ def evaluate_promoted_pool_graduation(
             "min_hours": pol.sandbox_min_hours,
             **({"min_observations": max(24, int(pol.sandbox_min_hours * 0.75))} if has_pool else {}),
             "min_sharpe": pol.sandbox_min_sharpe,
+            "min_tstat": pol.sandbox_min_tstat,
             "max_dd_pct": pol.sandbox_max_dd_pct,
             "max_abs_btc_beta": pol.sandbox_max_abs_btc_beta,
         },
@@ -1786,6 +1925,7 @@ def evaluate_promoted_pool_graduation(
             "min_hours": pol.core_min_hours,
             **({"min_observations": max(24, int(pol.core_min_hours * 0.75))} if has_pool else {}),
             "min_sharpe": pol.core_min_sharpe,
+            "min_tstat": pol.core_min_tstat,
             "max_dd_pct": pol.core_max_dd_pct,
             "max_abs_btc_beta": pol.core_max_abs_btc_beta,
         },
@@ -1817,6 +1957,67 @@ def _read_autopilot_pool_weights(data_root: Path) -> tuple[float | None, float |
     return round(max(0.0, act_pct), 2), round(max(0.0, tgt_pct), 2), blocked
 
 
+CALIBRATION_MIN_LIVE_HOURS = 24.0
+
+
+def _pearson(xs: Sequence[float], ys: Sequence[float]) -> float | None:
+    if len(xs) < 3:
+        return None
+    mx, my = sum(xs) / len(xs), sum(ys) / len(ys)
+    sxx = sum((x - mx) ** 2 for x in xs)
+    syy = sum((y - my) ** 2 for y in ys)
+    if sxx <= _EPS or syy <= _EPS:
+        return None
+    return round(sum((x - mx) * (y - my) for x, y in zip(xs, ys, strict=True)) / math.sqrt(sxx * syy), 4)
+
+
+def research_live_calibration(models: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """Does research rank models the way live trading does? Pearson correlation of each research
+    metric with the live return of every non-retired model with a day or more of live history."""
+    live = [
+        m for m in models
+        if str(m.get("status") or "") != "retired"
+        and _f(m.get("live_hours"), 0.0) >= CALIBRATION_MIN_LIVE_HOURS
+        and _opt_finite_float(m.get("live_total_return_pct")) is not None
+    ]
+    returns = [float(m["live_total_return_pct"]) for m in live]
+    out: dict[str, Any] = {
+        "min_live_hours": CALIBRATION_MIN_LIVE_HOURS,
+        "models": len(live),
+        "mean_live_return_pct": round(sum(returns) / len(returns), 4) if returns else None,
+        "positive_live_models": sum(1 for r in returns if r > 0.0),
+        "median_live_hours": round(sorted(_f(m.get("live_hours")) for m in live)[len(live) // 2], 2) if live else None,
+    }
+    for key, metric in (("oou_sharpe", "oou_stressed_sharpe"), ("t0_sharpe", "t0_stressed_sharpe"),
+                        ("forward_1d", "forward_1d_return_pct")):
+        pairs = [
+            (float(x), float(m["live_total_return_pct"]))
+            for m in live
+            if (x := _opt_finite_float(m.get(metric))) is not None
+        ]
+        out[f"corr_{key}_vs_live"] = _pearson([a for a, _ in pairs], [b for _, b in pairs])
+    corr = out["corr_oou_sharpe_vs_live"]
+    out["research_predicts_live"] = bool(corr is not None and corr >= 0.2 and len(live) >= 10)
+    return out
+
+
+def _evidence_thresholds(policy: PromotedAlphaPolicy) -> dict[str, float]:
+    return {
+        "sandbox_min_hours": float(policy.live_promote_sandbox_min_hours),
+        "sandbox_min_tstat": float(policy.live_promote_sandbox_min_tstat),
+        "core_min_hours": float(policy.live_promote_core_min_hours),
+        "core_min_tstat": core_tstat_threshold(policy),
+        "max_direction_share": float(policy.max_direction_share),
+    }
+
+
+def _read_autopilot_pool_cum_pnl(data_root: Path) -> float | None:
+    """What the pool has earned or lost for the fund since inception (Autopilot's own ledger)."""
+    ap_raw = _read_json_dict(data_root / "hl_autopilot" / "state.json")
+    pnl = ap_raw.get("sleeve_cum_pnl_usd") if ap_raw else None
+    return round(_f(pnl.get("promoted_alpha_pool_paper"), 0.0), 2) if isinstance(pnl, Mapping) else None
+
+
 def build_promoted_alphas_view(
     data_root: Path,
     *,
@@ -1837,6 +2038,12 @@ def build_promoted_alphas_view(
     if tick_metrics is None:
         tick_metrics = _read_sleeve_tick_metrics(sleeve_dir / "ticks.parquet")
     ap_act_pct, ap_tgt_pct, policy_blocked = _read_autopilot_pool_weights(data_root)
+    fund_contribution = {
+        "actual_weight_pct": ap_act_pct,
+        "target_weight_pct": ap_tgt_pct,
+        "cum_pnl_usd": _read_autopilot_pool_cum_pnl(data_root),
+        "policy_blocked": policy_blocked,
+    }
 
     sleeve_equity_usd = sleeve_state.get("equity_usd") if sleeve_state else None
     sleeve_total_return_pct = sleeve_state.get("total_return_pct") if sleeve_state else None
@@ -1912,6 +2119,9 @@ def build_promoted_alphas_view(
             "sleeve_equity_usd": sleeve_equity_usd,
             "sleeve_total_return_pct": sleeve_total_return_pct,
             "graduation": grad,
+            "calibration": research_live_calibration(summary["models"]),
+            "evidence_thresholds": _evidence_thresholds(reg.policy),
+            "fund_contribution": fund_contribution,
         }
 
     # Keep compatible rows for display while waiting for a tick on the new registry.
@@ -1953,6 +2163,7 @@ def build_promoted_alphas_view(
                 "live_total_return_pct": float(_f(prev.get("live_total_return_pct"), 0.0)) if prev else 0.0,
                 "live_max_dd_pct": float(_f(prev.get("live_max_dd_pct"), 0.0)) if prev else 0.0,
                 "live_sharpe": prev.get("live_sharpe") if prev else None,
+                "live_tstat": prev.get("live_tstat") if prev else None,
                 "live_btc_corr": prev.get("live_btc_corr") if prev else None,
                 "t0_stressed_sharpe": m.metrics.get("t0_stressed_sharpe"),
                 "t0_lag1h_sharpe": m.metrics.get("t0_lag1h_sharpe"),
@@ -1996,4 +2207,7 @@ def build_promoted_alphas_view(
         autopilot_actual_weight_pct=ap_act_pct,
         autopilot_target_weight_pct=ap_tgt_pct,
     )
+    merged_doc["calibration"] = research_live_calibration(models_out)
+    merged_doc["evidence_thresholds"] = _evidence_thresholds(reg.policy)
+    merged_doc["fund_contribution"] = fund_contribution
     return merged_doc

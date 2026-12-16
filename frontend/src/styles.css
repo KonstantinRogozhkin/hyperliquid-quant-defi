@@ -6536,6 +6536,12 @@ tr.deal-row:focus-visible .deal-chevron {
   line-height: 1.55;
 }
 
+.pipe-calibration-warn {
+  max-width: none;
+  border-left: 3px solid var(--amber);
+  padding-left: 10px;
+}
+
 .pipe-kpi-trio {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));

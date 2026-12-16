@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { fmtBeta, fmtInt, fmtPct, fmtUsd, fx, num, signCls } from "../helpers";
+import { fmtBeta, fmtInt, fmtPct, fmtSignedUsd, fmtUsd, fx, num, signCls } from "../helpers";
 import { buildReadinessRows } from "../pipelineReadiness";
 import { FundGoal } from "./FundPace";
 import { useLang } from "../i18n";
@@ -112,6 +112,9 @@ export function StrategyPipelineWorkspace({
   const fund = data?.payback?.strategies?.find((row) => row.strategy_id === "autopilot");
   const capacity = pool?.policy?.max_active_models ?? 25;
   const risk = pool?.policy;
+  const evidence = pool?.evidence_thresholds ?? null;
+  const calibration = pool?.calibration ?? null;
+  const fundContribution = pool?.fund_contribution ?? null;
 
   const currentStageId: PipelineStageId =
     grad?.stage === "core" ? "core" : grad?.stage === "sandbox" ? "sandbox" : "shadow";
@@ -193,8 +196,11 @@ export function StrategyPipelineWorkspace({
   const coreReq = grad?.core_thresholds;
   const sbCap = sbReq?.cap_weight_pct ?? 6;
   const coreCap = coreReq?.cap_weight_pct ?? 15;
-  const sbHours = sbReq?.min_hours ?? 48;
-  const coreHours = coreReq?.min_hours ?? 168;
+  const sbHours = sbReq?.min_hours ?? 168;
+  const coreHours = coreReq?.min_hours ?? 336;
+  // Per-model tiers (Shadow -> Sandbox -> Core inside the pool) have their own evidence thresholds.
+  const modelSbHours = evidence?.sandbox_min_hours ?? 168;
+  const modelCoreHours = evidence?.core_min_hours ?? 336;
   const hSuffix = t("h", "ч");
 
   const readinessRows = useMemo(() => buildReadinessRows(grad, lang), [grad, lang]);
@@ -378,8 +384,8 @@ export function StrategyPipelineWorkspace({
             state: "pass",
           },
           {
-            labelEn: `48h Live Proof`,
-            labelRu: `Накопление 48 часов`,
+            labelEn: `${fx(sbHours, 0, "h")} Live Proof`,
+            labelRu: `Накопление ${fx(sbHours, 0, " ч")}`,
             ruleEn: `${fmtInt(passedReadinessCount)} of ${fmtInt(readinessRows.length)} conditions met`,
             ruleRu: `Выполнено ${fmtInt(passedReadinessCount)} из ${fmtInt(readinessRows.length)} условий`,
             liveValue: `${fx(grad?.sleeve_live_hours ?? 0, 0, hSuffix)} / ${fx(sbHours, 0, hSuffix)}`,
@@ -403,10 +409,10 @@ export function StrategyPipelineWorkspace({
         failOutcomeRu: "При нарушении условия Sandbox лимит возвращается к нулю.",
         gates: [
           {
-            labelEn: "Proven Models (48h+)",
-            labelRu: "Подтверждённые модели (48ч+)",
-            ruleEn: `At least ${fmtInt(sbReq?.min_models ?? 2)} live models with Sharpe ≥${fx(sbReq?.min_sharpe ?? 0.5, 1)}`,
-            ruleRu: `Минимум ${fmtInt(sbReq?.min_models ?? 2)} модели со стабильным плюсом`,
+            labelEn: `Proven Models (${fx(modelSbHours, 0, "h")}+)`,
+            labelRu: `Подтверждённые модели (${fx(modelSbHours, 0, "ч")}+)`,
+            ruleEn: `At least ${fmtInt(sbReq?.min_models ?? 2)} models with live t ≥${fx(evidence?.sandbox_min_tstat ?? 1, 1)}`,
+            ruleRu: `Минимум ${fmtInt(sbReq?.min_models ?? 2)} модели с доказанным плюсом (t ≥${fx(evidence?.sandbox_min_tstat ?? 1, 1)})`,
             liveValue: `${fmtInt(grad?.sandbox_or_core_active_models ?? 0)} / ${fmtInt(sbReq?.min_models ?? 2)}`,
             state: (grad?.sandbox_or_core_active_models ?? 0) >= (sbReq?.min_models ?? 2) ? "pass" : "pending",
           },
@@ -436,10 +442,10 @@ export function StrategyPipelineWorkspace({
         failOutcomeRu: "Следующая проверка может снизить лимит.",
         gates: [
           {
-            labelEn: "Core Models (168h+)",
-            labelRu: "Модели с историей 7+ дней",
-            ruleEn: `At least ${fmtInt(coreReq?.min_models ?? 3)} models with Sharpe ≥${fx(coreReq?.min_sharpe ?? 1, 1)}`,
-            ruleRu: `Минимум ${fmtInt(coreReq?.min_models ?? 3)} модели с высоким Sharpe ≥${fx(coreReq?.min_sharpe ?? 1, 1)}`,
+            labelEn: `Core Models (${fx(modelCoreHours, 0, "h")}+)`,
+            labelRu: `Модели с историей ${fx(modelCoreHours / 24, 0)}+ дней`,
+            ruleEn: `At least ${fmtInt(coreReq?.min_models ?? 3)} models with live t ≥${fx(evidence?.core_min_tstat ?? 2.9, 1)} (corrected for ${fmtInt(capacity)} models tested at once)`,
+            ruleRu: `Минимум ${fmtInt(coreReq?.min_models ?? 3)} модели с t ≥${fx(evidence?.core_min_tstat ?? 2.9, 1)} (с поправкой на ${fmtInt(capacity)} моделей одновременно)`,
             liveValue: `${fmtInt(grad?.core_active_models ?? 0)} / ${fmtInt(coreReq?.min_models ?? 3)}`,
             state: (grad?.core_active_models ?? 0) >= (coreReq?.min_models ?? 3) ? "pass" : "pending",
           },
@@ -490,8 +496,11 @@ export function StrategyPipelineWorkspace({
     coreCap,
     coreHours,
     coreReq,
+    evidence,
     grad,
     hSuffix,
+    modelCoreHours,
+    modelSbHours,
     passedReadinessCount,
     pool,
     readinessRows.length,
@@ -646,6 +655,48 @@ export function StrategyPipelineWorkspace({
         </div>
 
         {fund && <div className="pipe-clean-lead"><FundGoal row={fund} /></div>}
+        {fundContribution && (
+          <div className="pipe-clean-lead" data-testid="pipeline-fund-contribution">
+            {t("Contribution to the fund since inception", "Вклад в демофонд с начала")}:{" "}
+            <strong className={signCls(fundContribution.cum_pnl_usd)}>
+              {fundContribution.cum_pnl_usd != null ? fmtSignedUsd(fundContribution.cum_pnl_usd) : "—"}
+            </strong>
+            {" · "}
+            {t("allocation", "доля")} {fmtPct(fundContribution.actual_weight_pct ?? 0, 2, false)}
+          </div>
+        )}
+        {calibration && calibration.models > 0 && (
+          <div
+            className={`pipe-clean-lead ${calibration.research_predicts_live ? "" : "pipe-calibration-warn"}`}
+            data-testid="pipeline-calibration"
+          >
+            <strong>{t("Research → live", "Исследование → жизнь")}:</strong>{" "}
+            {t(
+              `${fmtInt(calibration.models)} models with ${fx(calibration.min_live_hours, 0, "h")}+ live`,
+              `${fmtInt(calibration.models)} моделей с ${fx(calibration.min_live_hours, 0, " ч")}+ в тесте`,
+            )}
+            {" · "}
+            {t("average", "в среднем")}{" "}
+            <span className={signCls(calibration.mean_live_return_pct)}>
+              {calibration.mean_live_return_pct != null ? fmtPct(calibration.mean_live_return_pct, 2) : "—"}
+            </span>
+            {" · "}
+            {t("in profit", "в плюсе")} {fmtInt(calibration.positive_live_models)} {t("of", "из")}{" "}
+            {fmtInt(calibration.models)}
+            {" · "}
+            {t("research Sharpe vs live return", "связь исследовательского Sharpe с жизнью")}{" "}
+            <span className="mono">
+              ρ {calibration.corr_oou_sharpe_vs_live != null ? fx(calibration.corr_oou_sharpe_vs_live, 2) : "—"}
+            </span>
+            {". "}
+            {calibration.research_predicts_live
+              ? t("Research ranks models the way live trading does.", "Исследование ранжирует модели так же, как рынок.")
+              : t(
+                  "Research metrics do not predict live results yet, so tiers follow live evidence only.",
+                  "Исследовательские метрики пока не предсказывают живой результат, поэтому уровни выдаются только по живой статистике.",
+                )}
+          </div>
+        )}
         {counts.firstDayMeasured > 0 && (
           <div className="pipe-clean-lead" data-testid="pipeline-forward-outcomes">
             {t("First day on new data", "Первые сутки на новых данных")} ·{" "}
@@ -1014,7 +1065,14 @@ export function StrategyPipelineWorkspace({
               <div className="pipe-pcell">
                 <span className="pipe-pcell-k">{t("Time Tested", "Время проверки")}</span>
                 <span className="pipe-pcell-v mono">
-                  {fx(inspectedModel.live_hours, 0, hSuffix)} / {fx(sbHours, 0, hSuffix)}
+                  {fx(inspectedModel.live_hours, 0, hSuffix)} / {fx(modelSbHours, 0, hSuffix)}
+                </span>
+              </div>
+              <div className="pipe-pcell">
+                <span className="pipe-pcell-k">{t("Evidence (t)", "Доказанность (t)")}</span>
+                <span className="pipe-pcell-v mono" data-testid="pipeline-passport-tstat">
+                  {inspectedModel.live_tstat != null ? fx(inspectedModel.live_tstat, 2) : "—"}
+                  <span className="muted"> / ≥{fx(evidence?.sandbox_min_tstat ?? 1, 1)}</span>
                 </span>
               </div>
               <div className="pipe-pcell">
