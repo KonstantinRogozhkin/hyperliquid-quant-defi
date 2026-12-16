@@ -460,18 +460,25 @@ def _testnet_exec_enabled() -> tuple[bool, str]:
     return True, "active"
 
 
+def _mm_testnet_live_creds() -> tuple[bool, str]:
+    """A dedicated MM Testnet account (own wallet or sub-account) with its signing key."""
+    from hl_quant.mm_testnet_ledger import resolve_mm_testnet_account
+
+    acct, reason = resolve_mm_testnet_account()
+    if acct is None:
+        return False, f"disabled ({reason})"
+    return True, "credentials_ok"
+
+
 def _mm_testnet_live_enabled() -> tuple[bool, str]:
-    """Live Testnet MM: Testnet execution opt-in, credentials and a dedicated MM sub-account."""
+    """Live Testnet MM: the Testnet execution opt-in plus a dedicated MM account."""
     if not _env_flag("HL_MM_TESTNET_LIVE", True):
         return False, "disabled (HL_MM_TESTNET_LIVE=false)"
-    ok, reason = _testnet_exec_enabled()
+    if not _env_flag("HL_ENABLE_TESTNET_EXECUTION", False):
+        return False, "disabled (set HL_ENABLE_TESTNET_EXECUTION=true to enable)"
+    ok, reason = _mm_testnet_live_creds()
     if not ok:
         return False, reason
-    from hl_quant.mm_testnet_ledger import resolve_mm_subaccount
-
-    sub, sub_reason = resolve_mm_subaccount()
-    if sub is None:
-        return False, f"disabled ({sub_reason})"
     return True, "active"
 
 
@@ -1290,7 +1297,7 @@ def build_job_specs() -> list[JobSpec]:
             bootstrap_eligible=False,
             build_command=_mm_testnet_live_cmd,
             is_enabled=_mm_testnet_live_enabled,
-            has_required_credentials=_testnet_exec_creds,
+            has_required_credentials=_mm_testnet_live_creds,
             ledger_lock_name="mm_testnet_live",
             plane="execution",
         ),

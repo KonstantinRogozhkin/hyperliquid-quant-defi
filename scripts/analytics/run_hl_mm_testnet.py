@@ -180,22 +180,24 @@ def main(
         quotes_df = pd.concat(quote_frames, ignore_index=True) if quote_frames else pd.DataFrame()
     else:
         account_addr = os.getenv("HL_TESTNET_ACCOUNT_ADDRESS", "").strip()
-        priv_key = os.getenv("HL_TESTNET_PRIVATE_KEY", "").strip()
         adapter: ex.ExchangeAdapter
         if execute_testnet:
-            if not (priv_key and account_addr):
-                raise typer.BadParameter("HL_TESTNET_PRIVATE_KEY and HL_TESTNET_ACCOUNT_ADDRESS are required for --execute-testnet")
-            # Live MM quotes only on its own sub-account: its scheduleCancel and flatten are account-wide
-            # and would otherwise hit the rebalance executor's orders and positions on the master account.
-            sub_addr, sub_reason = mtl.resolve_mm_subaccount()
-            if sub_addr is None:
-                raise typer.BadParameter(f"--execute-testnet needs a dedicated MM sub-account: {sub_reason}")
+            # Live MM quotes only on its own account (a dedicated wallet or a sub-account): its
+            # scheduleCancel and flatten are account-wide and would otherwise hit the rebalance
+            # executor's orders and positions on HL_TESTNET_ACCOUNT_ADDRESS.
+            mm_acct, acct_reason = mtl.resolve_mm_testnet_account()
+            if mm_acct is None:
+                raise typer.BadParameter(f"--execute-testnet needs a dedicated MM account: {acct_reason}")
             halted, halt_reason = mtl.is_halted(output_dir)
             if halted:
                 typer.echo(json.dumps({"status": "halted", "halt_reason": halt_reason}))
                 return
-            adapter = ex.HyperliquidTestnetSDKAdapter(priv_key, account_addr, vault_address=sub_addr)
-            account_addr = sub_addr
+            priv_key = os.getenv(mm_acct.key_env, "").strip()
+            if mm_acct.vault_address is not None:
+                adapter = ex.HyperliquidTestnetSDKAdapter(priv_key, account_addr, vault_address=mm_acct.vault_address)
+            else:
+                adapter = ex.HyperliquidTestnetSDKAdapter(priv_key, mm_acct.address)
+            account_addr = mm_acct.address
         else:
             adapter = ex.DryRunAdapter()
         if use_ws:

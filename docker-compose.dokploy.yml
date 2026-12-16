@@ -86,8 +86,11 @@ services:
       HL_TESTNET_MAX_CHILD_USD: ${HL_TESTNET_MAX_CHILD_USD:-250}
       HL_TESTNET_MAX_ALT_WEIGHT: ${HL_TESTNET_MAX_ALT_WEIGHT:-0.08}
       HL_TESTNET_MAX_CAPITAL_LOSS_PCT: ${HL_TESTNET_MAX_CAPITAL_LOSS_PCT:-}
-      # Live Testnet MM (job mm_testnet_live): quotes only on its own sub-account (an address, not a key;
-      # the agent key above signs with vaultAddress). Without a sub-account the job stays disabled.
+      # Live Testnet MM (job mm_testnet_live) quotes only on its own account: a dedicated wallet
+      # (address + its key) or a sub-account of the master above (address only; the master key signs
+      # with vaultAddress). Without either the job stays disabled.
+      HL_MM_TESTNET_ACCOUNT_ADDRESS: ${HL_MM_TESTNET_ACCOUNT_ADDRESS:-}
+      HL_MM_TESTNET_PRIVATE_KEY: ${HL_MM_TESTNET_PRIVATE_KEY:-}
       HL_MM_TESTNET_SUBACCOUNT: ${HL_MM_TESTNET_SUBACCOUNT:-}
       HL_TESTNET_SUBACCOUNTS_JSON: ${HL_TESTNET_SUBACCOUNTS_JSON:-}
       HL_MM_TESTNET_LIVE: ${HL_MM_TESTNET_LIVE:-true}
