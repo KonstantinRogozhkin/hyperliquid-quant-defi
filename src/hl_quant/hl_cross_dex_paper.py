@@ -1970,6 +1970,178 @@ def run_cross_dex_paper_tick(
             pool = pool[~pool.index.duplicated(keep="first")]
         else:
             pool = top30
+        # Opening a selected pair (the tail of each candidate iteration in the loop below) runs in this function
+        # so pyright analyses it once instead of re-inferring it on every pass over the loop's back edge
+        # (~50 s -> ~30 s per check). It is called only at the end of an iteration, with the same statements in
+        # the same order as before; it reads that iteration's locals and rebinds only the tick cost accumulator.
+        # The quotes and execution estimates are passed in so their narrowed (non-None) types reach the body.
+        def _open_pair(
+            h: cds.DexMarketQuote,
+            oth: cds.DexMarketQuote,
+            l2_slip: float,
+            exec_basis: float,
+            book_mid_basis: float,
+        ) -> None:
+            nonlocal tick_costs_usd
+
+            entry_type = "basis_carry_combo" if is_h1_combo else "carry_persistent"
+            entry_cost_usd = eff_clip_usd * entry_cost_bps * 1e-4
+            tick_costs_usd += entry_cost_usd
+            pair_margin_locked = round(2.0 * eff_clip_usd / max(cfg.per_leg_leverage, 1.0), 4)
+            raw_other_sym = str(getattr(oth, "raw_symbol", "") or "").strip()
+            other_market_id = (
+                (raw_other_sym.split(":", 1)[-1].strip() if ":" in raw_other_sym else raw_other_sym)
+                if other_dex == "lighter"
+                else ""
+            )
+            positions[coin] = {
+                "coin": coin,
+                "raw_hl_symbol": h.raw_symbol,
+                "other_dex": other_dex,
+                "raw_other_symbol": raw_other_sym or None,
+                "entry_type": entry_type,
+                "entry_mode": "soft_persistence_starter" if soft_persistence_starter_used else "standard",
+                "slot_scale": round(eff_soft_persist_scale, 4) if soft_persistence_starter_used else 1.0,
+                "direction": direction,
+                "hl_sign": -1.0 if short_hl else 1.0,
+                "leg_notional_usd": eff_clip_usd,
+                "hl_qty": round(eff_clip_usd / h.mark_px, 8) if h.mark_px > 0 else 0.0,
+                "other_qty": round(eff_clip_usd / oth.mark_px, 8) if oth.mark_px > 0 else 0.0,
+                "hl_notional_usd": round(eff_clip_usd, 2),
+                "other_notional_usd": round(eff_clip_usd, 2),
+                "per_leg_leverage": cfg.per_leg_leverage,
+                "margin_locked_usd": pair_margin_locked,
+                "maker_first_leg": maker_first_leg,
+                "opened_ms": ts_ms,
+                "last_accrual_ms": ts_ms,
+                "hours_held": 0.0,
+                "entry_hl_px": h.mark_px,
+                "entry_other_px": oth.mark_px,
+                "last_hl_px": h.mark_px,
+                "last_other_px": oth.mark_px,
+                "entry_spread_apr_pct": spread_apr,
+                "live_spread_apr_pct": spread_apr,
+                "ewma_24h_apr_at_entry": round(float(ewma_apr), 4),
+                "ewma_spread_apr_pct": round(float(ewma_apr), 4),
+                "execution_tif": entry_tif,
+                "limit_px": entry_hl_limit_px if entry_hl_limit_px is not None else entry_other_limit_px,
+                "entry_hl_limit_px": entry_hl_limit_px,
+                "entry_other_limit_px": entry_other_limit_px,
+                "post_only_safe": entry_alo_post_only_safe,
+                "entry_alo_fill_prob": entry_alo_fill_prob,
+                "entry_l2_slip_bps": round(l2_slip, 2),
+                "entry_exec_slip_bps": round(exec_slip_bps, 4),
+                "concave_slice_count": int(concave_slice_count),
+                "concave_child_clip_usd": round(concave_child_clip_usd, 2),
+                "concave_exec_sec": round(concave_exec_sec, 1),
+                "entry_one_way_fee_bps": round(one_way_fee, 4),
+                "entry_exec_basis_bps": round(exec_basis, 2),
+                "entry_book_mid_basis_bps": round(book_mid_basis, 2),
+                "entry_credited_basis_bps": round(credited_basis, 2),
+                "live_mark_basis_bps": round(mark_basis_dir, 2),
+                "entry_breakeven_hours": round(be_hours, 1),
+                "entry_expected_half_life_hours": round(expected_hl_h, 2),
+                "entry_hl_to_breakeven_ratio": round(hl_to_be_ratio, 3),
+                "entry_cost_usd": round(entry_cost_usd, 4),
+                "cum_cost_usd": round(entry_cost_usd, 4),
+                "cum_funding_usd": 0.0,
+                "cum_basis_mtm_usd": 0.0,
+                "net_pnl_usd": round(-entry_cost_usd, 4),
+                "payback_achieved": False,
+                "persistence_streak": streak,
+                "combo_persistence_streak": combo_streak,
+                "other_funding_interval_hours": round(
+                    float(
+                        getattr(oth, "funding_interval_h", None)
+                        or (8.0 if other_dex in {"aster", "grvt"} else 1.0)
+                    ),
+                    2,
+                ),
+                "other_next_funding_ms": int(getattr(oth, "next_funding_ms", 0) or 0),
+                "discrete_other_settlement": bool(
+                    other_dex in {"aster", "grvt", "variational"}
+                    and float(
+                        getattr(oth, "funding_interval_h", None)
+                        or (8.0 if other_dex in {"aster", "grvt"} else 1.0)
+                    )
+                    > 1.0
+                ),
+                "last_other_funding_rate_h": as_float(oth.funding_rate_h, 0.0),
+            }
+            if other_dex == "lighter":
+                positions[coin]["entry_lt_px"] = oth.mark_px  # legacy alias (Lighter only)
+                positions[coin]["last_lt_px"] = oth.mark_px
+                if other_market_id.isdigit():
+                    positions[coin]["other_market_id"] = other_market_id
+            est_exit = _estimate_exit_cost_usd(
+                cfg, other_dex, eff_clip_usd, eff_clip_usd, positions[coin]
+            )
+            positions[coin]["est_exit_cost_usd"] = round(est_exit, 4)
+            positions[coin]["liquidation_net_pnl_usd"] = round(-entry_cost_usd - est_exit, 4)
+            opened_coins.append(f"{coin}@{other_dex}")
+            hl_lim_valid = (
+                float(entry_hl_limit_px)
+                if (
+                    entry_hl_limit_px is not None
+                    and math.isfinite(float(entry_hl_limit_px))
+                    and float(entry_hl_limit_px) > 0.0
+                )
+                else None
+            )
+            oth_lim_valid = (
+                float(entry_other_limit_px)
+                if (
+                    entry_other_limit_px is not None
+                    and math.isfinite(float(entry_other_limit_px))
+                    and float(entry_other_limit_px) > 0.0
+                )
+                else None
+            )
+            if entry_tif == "Alo":
+                hl_mark_fb = as_float(h.mark_px, 0.0)
+                oth_mark_fb = as_float(oth.mark_px, 0.0)
+                trade_hl_limit_px = hl_lim_valid if hl_lim_valid is not None else (hl_mark_fb if hl_mark_fb > 0.0 else None)
+                trade_other_limit_px = (
+                    oth_lim_valid if oth_lim_valid is not None else (oth_mark_fb if oth_mark_fb > 0.0 else None)
+                )
+                trade_limit_px = (
+                    hl_lim_valid
+                    if hl_lim_valid is not None
+                    else (
+                        oth_lim_valid
+                        if oth_lim_valid is not None
+                        else (trade_hl_limit_px if trade_hl_limit_px is not None else trade_other_limit_px)
+                    )
+                )
+            else:
+                trade_hl_limit_px = hl_lim_valid
+                trade_other_limit_px = oth_lim_valid
+                trade_limit_px = hl_lim_valid if hl_lim_valid is not None else oth_lim_valid
+            trade_rows.append(
+                {
+                    "ts_ms": ts_ms,
+                    "action": "OPEN",
+                    "coin": coin,
+                    "other_dex": other_dex,
+                    "entry_type": entry_type,
+                    "entry_mode": "soft_persistence_starter" if soft_persistence_starter_used else "standard",
+                    "slot_scale": round(eff_soft_persist_scale, 4) if soft_persistence_starter_used else 1.0,
+                    "execution_tif": entry_tif,
+                    "limit_px": trade_limit_px,
+                    "entry_hl_limit_px": trade_hl_limit_px,
+                    "entry_other_limit_px": trade_other_limit_px,
+                    "post_only_safe": entry_alo_post_only_safe,
+                    "direction": direction,
+                    "short_hl": bool(short_hl),
+                    "leg_notional_usd": eff_clip_usd,
+                    "spread_apr_pct": spread_apr,
+                    "l2_slip_bps": round(l2_slip, 2),
+                    "cost_usd": round(entry_cost_usd, 4),
+                    "hours_held": 0.0,
+                    "final_net_pnl_usd": round(-entry_cost_usd, 4),
+                }
+            )
+
         for r in pool.itertuples(index=False):
             if len(positions) >= cfg.max_slots and not _has_rotatable_slot():
                 break
@@ -3083,163 +3255,7 @@ def run_cross_dex_paper_tick(
                 if not _close_position(worst_coin, sw_reason):
                     continue
 
-            entry_type = "basis_carry_combo" if is_h1_combo else "carry_persistent"
-            entry_cost_usd = eff_clip_usd * entry_cost_bps * 1e-4
-            tick_costs_usd += entry_cost_usd
-            pair_margin_locked = round(2.0 * eff_clip_usd / max(cfg.per_leg_leverage, 1.0), 4)
-            raw_other_sym = str(getattr(oth, "raw_symbol", "") or "").strip()
-            other_market_id = (
-                (raw_other_sym.split(":", 1)[-1].strip() if ":" in raw_other_sym else raw_other_sym)
-                if other_dex == "lighter"
-                else ""
-            )
-            positions[coin] = {
-                "coin": coin,
-                "raw_hl_symbol": h.raw_symbol,
-                "other_dex": other_dex,
-                "raw_other_symbol": raw_other_sym or None,
-                "entry_type": entry_type,
-                "entry_mode": "soft_persistence_starter" if soft_persistence_starter_used else "standard",
-                "slot_scale": round(eff_soft_persist_scale, 4) if soft_persistence_starter_used else 1.0,
-                "direction": direction,
-                "hl_sign": -1.0 if short_hl else 1.0,
-                "leg_notional_usd": eff_clip_usd,
-                "hl_qty": round(eff_clip_usd / h.mark_px, 8) if h.mark_px > 0 else 0.0,
-                "other_qty": round(eff_clip_usd / oth.mark_px, 8) if oth.mark_px > 0 else 0.0,
-                "hl_notional_usd": round(eff_clip_usd, 2),
-                "other_notional_usd": round(eff_clip_usd, 2),
-                "per_leg_leverage": cfg.per_leg_leverage,
-                "margin_locked_usd": pair_margin_locked,
-                "maker_first_leg": maker_first_leg,
-                "opened_ms": ts_ms,
-                "last_accrual_ms": ts_ms,
-                "hours_held": 0.0,
-                "entry_hl_px": h.mark_px,
-                "entry_other_px": oth.mark_px,
-                "last_hl_px": h.mark_px,
-                "last_other_px": oth.mark_px,
-                "entry_spread_apr_pct": spread_apr,
-                "live_spread_apr_pct": spread_apr,
-                "ewma_24h_apr_at_entry": round(float(ewma_apr), 4),
-                "ewma_spread_apr_pct": round(float(ewma_apr), 4),
-                "execution_tif": entry_tif,
-                "limit_px": entry_hl_limit_px if entry_hl_limit_px is not None else entry_other_limit_px,
-                "entry_hl_limit_px": entry_hl_limit_px,
-                "entry_other_limit_px": entry_other_limit_px,
-                "post_only_safe": entry_alo_post_only_safe,
-                "entry_alo_fill_prob": entry_alo_fill_prob,
-                "entry_l2_slip_bps": round(l2_slip, 2),
-                "entry_exec_slip_bps": round(exec_slip_bps, 4),
-                "concave_slice_count": int(concave_slice_count),
-                "concave_child_clip_usd": round(concave_child_clip_usd, 2),
-                "concave_exec_sec": round(concave_exec_sec, 1),
-                "entry_one_way_fee_bps": round(one_way_fee, 4),
-                "entry_exec_basis_bps": round(exec_basis, 2),
-                "entry_book_mid_basis_bps": round(book_mid_basis, 2),
-                "entry_credited_basis_bps": round(credited_basis, 2),
-                "live_mark_basis_bps": round(mark_basis_dir, 2),
-                "entry_breakeven_hours": round(be_hours, 1),
-                "entry_expected_half_life_hours": round(expected_hl_h, 2),
-                "entry_hl_to_breakeven_ratio": round(hl_to_be_ratio, 3),
-                "entry_cost_usd": round(entry_cost_usd, 4),
-                "cum_cost_usd": round(entry_cost_usd, 4),
-                "cum_funding_usd": 0.0,
-                "cum_basis_mtm_usd": 0.0,
-                "net_pnl_usd": round(-entry_cost_usd, 4),
-                "payback_achieved": False,
-                "persistence_streak": streak,
-                "combo_persistence_streak": combo_streak,
-                "other_funding_interval_hours": round(
-                    float(
-                        getattr(oth, "funding_interval_h", None)
-                        or (8.0 if other_dex in {"aster", "grvt"} else 1.0)
-                    ),
-                    2,
-                ),
-                "other_next_funding_ms": int(getattr(oth, "next_funding_ms", 0) or 0),
-                "discrete_other_settlement": bool(
-                    other_dex in {"aster", "grvt", "variational"}
-                    and float(
-                        getattr(oth, "funding_interval_h", None)
-                        or (8.0 if other_dex in {"aster", "grvt"} else 1.0)
-                    )
-                    > 1.0
-                ),
-                "last_other_funding_rate_h": as_float(oth.funding_rate_h, 0.0),
-            }
-            if other_dex == "lighter":
-                positions[coin]["entry_lt_px"] = oth.mark_px  # legacy alias (Lighter only)
-                positions[coin]["last_lt_px"] = oth.mark_px
-                if other_market_id.isdigit():
-                    positions[coin]["other_market_id"] = other_market_id
-            est_exit = _estimate_exit_cost_usd(
-                cfg, other_dex, eff_clip_usd, eff_clip_usd, positions[coin]
-            )
-            positions[coin]["est_exit_cost_usd"] = round(est_exit, 4)
-            positions[coin]["liquidation_net_pnl_usd"] = round(-entry_cost_usd - est_exit, 4)
-            opened_coins.append(f"{coin}@{other_dex}")
-            hl_lim_valid = (
-                float(entry_hl_limit_px)
-                if (
-                    entry_hl_limit_px is not None
-                    and math.isfinite(float(entry_hl_limit_px))
-                    and float(entry_hl_limit_px) > 0.0
-                )
-                else None
-            )
-            oth_lim_valid = (
-                float(entry_other_limit_px)
-                if (
-                    entry_other_limit_px is not None
-                    and math.isfinite(float(entry_other_limit_px))
-                    and float(entry_other_limit_px) > 0.0
-                )
-                else None
-            )
-            if entry_tif == "Alo":
-                hl_mark_fb = as_float(h.mark_px, 0.0)
-                oth_mark_fb = as_float(oth.mark_px, 0.0)
-                trade_hl_limit_px = hl_lim_valid if hl_lim_valid is not None else (hl_mark_fb if hl_mark_fb > 0.0 else None)
-                trade_other_limit_px = (
-                    oth_lim_valid if oth_lim_valid is not None else (oth_mark_fb if oth_mark_fb > 0.0 else None)
-                )
-                trade_limit_px = (
-                    hl_lim_valid
-                    if hl_lim_valid is not None
-                    else (
-                        oth_lim_valid
-                        if oth_lim_valid is not None
-                        else (trade_hl_limit_px if trade_hl_limit_px is not None else trade_other_limit_px)
-                    )
-                )
-            else:
-                trade_hl_limit_px = hl_lim_valid
-                trade_other_limit_px = oth_lim_valid
-                trade_limit_px = hl_lim_valid if hl_lim_valid is not None else oth_lim_valid
-            trade_rows.append(
-                {
-                    "ts_ms": ts_ms,
-                    "action": "OPEN",
-                    "coin": coin,
-                    "other_dex": other_dex,
-                    "entry_type": entry_type,
-                    "entry_mode": "soft_persistence_starter" if soft_persistence_starter_used else "standard",
-                    "slot_scale": round(eff_soft_persist_scale, 4) if soft_persistence_starter_used else 1.0,
-                    "execution_tif": entry_tif,
-                    "limit_px": trade_limit_px,
-                    "entry_hl_limit_px": trade_hl_limit_px,
-                    "entry_other_limit_px": trade_other_limit_px,
-                    "post_only_safe": entry_alo_post_only_safe,
-                    "direction": direction,
-                    "short_hl": bool(short_hl),
-                    "leg_notional_usd": eff_clip_usd,
-                    "spread_apr_pct": spread_apr,
-                    "l2_slip_bps": round(l2_slip, 2),
-                    "cost_usd": round(entry_cost_usd, 4),
-                    "hours_held": 0.0,
-                    "final_net_pnl_usd": round(-entry_cost_usd, 4),
-                }
-            )
+            _open_pair(h, oth, l2_slip, exec_basis, book_mid_basis)
 
     # 5. Update portfolio equity & persist atomically
     tick_net_pnl = tick_funding_usd + tick_basis_mtm_usd + tick_idle_yield_usd - tick_costs_usd
