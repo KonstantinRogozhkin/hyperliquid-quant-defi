@@ -5,8 +5,6 @@ STRATEGY_MODE = "hl_single_venue"
 
 def generate_weights(view, config):
     close = view.hl_close
-    high = view.hl_high
-    low = view.hl_low
     
     span_fast = int(config.get("span_fast", 24))
     span_slow = int(config.get("span_slow", 168))

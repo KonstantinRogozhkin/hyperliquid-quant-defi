@@ -1,5 +1,4 @@
 import numpy as np
-import pandas as pd
 
 STRATEGY_MODE = "hl_single_venue"
 
