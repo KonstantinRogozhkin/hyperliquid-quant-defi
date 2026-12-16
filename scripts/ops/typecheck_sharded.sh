@@ -9,7 +9,7 @@ Runs pyright over every file of [tool.pyright].include (pyproject.toml) as two
 concurrent processes: the heavy files that dominate pyright's critical path, and
 all remaining files with PYRIGHT_REST_THREADS (default 3) checker threads.
 Pyright cannot split one file across threads, and its own --threads chunking left
-hl_mm_avellaneda_stoikov.py on the critical path together with other files.
+the slowest file (now hl_cross_dex_paper.py) on the critical path together with others.
 The union of both shards is exactly the configured include set; exits non-zero
 if either shard reports an error.
 
@@ -34,7 +34,7 @@ REST_THREADS="${PYRIGHT_REST_THREADS:-3}"
 
 # Files whose single-file check takes longer than the rest of the tree on 3 threads.
 HEAVY_FILES=(
-  src/hl_quant/hl_mm_avellaneda_stoikov.py
+  src/hl_quant/hl_cross_dex_paper.py
 )
 
 # Read include from pyproject so the shards can never drift from the configured scope.
