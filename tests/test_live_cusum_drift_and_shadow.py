@@ -349,7 +349,7 @@ def test_promotion_gate_unit_gross_normalization_avoids_scale_false_block_but_bl
     history = [_make_clean_row(base_ms + i * 3_600_000) for i in range(169)]
 
     # 1. Material gross leverage mismatch (1.50 vs 0.35, ratio 4.29 > 1.25) with SAME directional weights:
-    #    Raw L1 would be 1.15 (> 0.35), but unit-gross L1 is 0.00 -> READY (not falsely BLOCKED!)
+    #    Raw L1 would be 1.15 (> 0.35), but the common-scale L1 is 0.00 -> READY (not falsely BLOCKED!)
     aligned_snap = _make_clean_row(
         base_ms + 168 * 3_600_000,
         target_weights={"BTC": -0.75, "BNB": 0.75},
@@ -375,7 +375,8 @@ def test_promotion_gate_unit_gross_normalization_avoids_scale_false_block_but_bl
     )
     assert verdict_block.status == "BLOCKED"
     assert verdict_block.eligible_for_cutover is False
-    assert verdict_block.summary_metrics["weight_l1_drift_vs_autopilot"] == pytest.approx(2.0, abs=1e-6)
+    # Flipped 0.35x book: the whole common-scale book (2 x 0.35 NAV) diverges.
+    assert verdict_block.summary_metrics["weight_l1_drift_vs_autopilot"] == pytest.approx(0.70, abs=1e-6)
     assert any("weight_l1_drift_breach" in r for r in verdict_block.failed_reasons)
 
     # 3. Comparable gross leverages (ratio <= 1.25) retain exact raw L1 distance
@@ -544,3 +545,23 @@ def test_run_hl_shadow_tick_auto_populates_live_candidates_and_surfaces_in_v2_ap
         "unified_portfolio_smart_v2",
         "xs_meta_netted_v2",
     }
+
+
+def test_promotion_gate_l1_drift_stays_in_nav_units_for_books_below_1x() -> None:
+    """Prod 2026-12-16: 14.5% vs 10.8% NAV coin books. Unit gross alone reported ~0.94."""
+    base_ms = 1_796_000_000_000
+    history = [_make_clean_row(base_ms + i * 3_600_000) for i in range(169)]
+
+    def drift(target: dict[str, float], autopilot: dict[str, float]) -> float:
+        snap = _make_clean_row(base_ms + 168 * 3_600_000, target_weights=target, autopilot_weights=autopilot)
+        verdict = evaluate_unified_portfolio_promotion_gate(snap, history_rows=history[:-1] + [snap])
+        return verdict.summary_metrics["weight_l1_drift_vs_autopilot"]
+
+    # Ratio 1.34 > 1.25. Half of each book is different coins: unit-gross L1 1.0 x common scale 0.108.
+    up = {"BTC": -0.03625, "ETH": 0.03625, "SOL": -0.03625, "BNB": 0.03625}
+    ap = {"BTC": -0.027, "ETH": 0.027, "DOGE": -0.027, "AVAX": 0.027}
+    assert drift(up, ap) == pytest.approx(0.108, abs=1e-6)
+    # Just below the mismatch ratio the raw branch gives the same order of magnitude, not a jump.
+    assert drift({k: v * 0.108 / 0.1450 * 1.2 for k, v in up.items()}, ap) < 0.35
+    # Fully flipped levered books still block at any scale above 0.175x.
+    assert drift({"BTC": 0.6, "ETH": -0.6}, {"BTC": -0.2, "ETH": 0.2}) == pytest.approx(0.8, abs=1e-6)

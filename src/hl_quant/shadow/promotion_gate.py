@@ -249,10 +249,13 @@ def _compute_weight_l1_drift(snapshot: Mapping[str, Any]) -> tuple[float, bool]:
             and (max(gross_up, gross_ap) / min(gross_up, gross_ap)) > _GROSS_SCALE_MISMATCH_RATIO
         ):
             # When gross leverage scales differ materially between the shadow optimizer
-            # and Autopilot, compare unit-gross directional portfolios so pure leverage
-            # scaling does not trigger a false L1 breach while genuine directional
-            # divergence still blocks cutover.
-            drift = sum(abs((w_up[k] / gross_up) - (w_ap[k] / gross_ap)) for k in keys)
+            # and Autopilot, compare both books at a common scale so pure leverage scaling
+            # does not trigger a false L1 breach while genuine directional divergence still
+            # blocks cutover. The common scale is the smaller gross, capped at 1x, so the
+            # result stays in NAV units like the raw branch: unit gross alone turned a ~0.1 NAV
+            # difference between two 11-15% NAV coin books into ~0.9.
+            common = min(1.0, gross_up, gross_ap)
+            drift = common * sum(abs((w_up[k] / gross_up) - (w_ap[k] / gross_ap)) for k in keys)
         else:
             drift = sum(abs(w_up[k] - w_ap[k]) for k in keys)
         return float(drift), True
