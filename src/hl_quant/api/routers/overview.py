@@ -7,12 +7,85 @@ Part of the ``create_app()`` split; see ``hl_quant.api.routers`` for the shared 
 
 from __future__ import annotations
 
+from collections import OrderedDict
+from collections.abc import Callable
+import json
 import time
 from typing import Any
 
 from fastapi import APIRouter, Request, Response
 
 from hl_quant.api.context import ApiContext
+
+_SUMMARY_KEYS: tuple[str, ...] = (
+    "generated_at_utc",
+    "autopilot",
+    "hlp_metrics",
+    "spot_perp_paper",
+    "cross_dex_paper",
+    "cex_dex_paper",
+    "hip3_paper",
+    "stat_arb_paper",
+    "boros_paper",
+    "micro_alpha_paper",
+    "xsec_alpha_paper",
+    "xs_funding_shock_paper",
+    "xs_session_vol_paper",
+    "xs_clv_pressure_paper",
+    "xs_funding_vr_paper",
+    "listing_short_paper",
+    "promoted_alpha_pool_paper",
+    "promoted_alpha_pool_summary",
+    "paper",
+)
+_ANOMALY_KEYS: tuple[str, ...] = ("circuit_breaker", "reconciliation", "testnet_risk", "testnet_alo_live")
+_SCHEDULER_KEYS: tuple[str, ...] = ("worker_status", "artifact_freshness")
+_INCLUDE_GROUPS = frozenset({"summary", "anomalies", "scheduler", "payback"})
+# Encoded ``?include=`` responses per (ETag, requested keys); the frontend asks for two subsets.
+_INCLUDE_BYTES_CACHE_MAX = 16
+
+_HEALTH_FLAGS = object()
+_ACTIVE_ANOMALIES = object()
+
+
+def select_overview_include(
+    stripped: dict[str, Any],
+    requested: frozenset[str] | set[str],
+    health_flags: dict[str, Any],
+    active_anomalies: list[Any],
+    sanitize: Callable[[Any], Any],
+) -> dict[str, Any]:
+    """Build the ``?include=`` subset of the (bloat-stripped, unsanitized) overview.
+
+    ``sanitize`` runs over the selected top-level keys only. ``sanitize_json`` redacts by each value's own
+    key and contents, never by its siblings or its path, so this equals filtering the sanitized full doc
+    (``tests/test_api_timeline_404_and_overview_include.py``) at a fraction of the cost. Health flags and
+    anomalies come from the already-sanitized doctor payload and are passed through as before.
+    """
+    # Key order mirrors the former filter-after-sanitize implementation.
+    order: list[tuple[str, Any]] = [("build_info", stripped.get("build_info")), ("system_health_flags", _HEALTH_FLAGS)]
+    if "summary" in requested:
+        order.extend((k, stripped[k]) for k in _SUMMARY_KEYS if k in stripped)
+    if "anomalies" in requested:
+        order.append(("active_anomalies", _ACTIVE_ANOMALIES))
+        order.extend((k, stripped[k]) for k in _ANOMALY_KEYS if k in stripped)
+    if "scheduler" in requested:
+        order.extend((k, stripped[k]) for k in _SCHEDULER_KEYS if k in stripped)
+    if "payback" in requested and "payback" in stripped:
+        order.append(("payback", stripped["payback"]))
+    for extra_k in requested - _INCLUDE_GROUPS:
+        if extra_k in stripped:
+            order.append((extra_k, stripped[extra_k]))
+    clean = sanitize({k: v for k, v in order if v is not _HEALTH_FLAGS and v is not _ACTIVE_ANOMALIES})
+    filtered: dict[str, Any] = {}
+    for k, v in order:
+        if v is _HEALTH_FLAGS:
+            filtered[k] = health_flags
+        elif v is _ACTIVE_ANOMALIES:
+            filtered[k] = active_anomalies
+        else:
+            filtered[k] = clean[k]
+    return filtered
 
 
 def register_overview_routes(router: APIRouter, ctx: ApiContext) -> None:
@@ -29,6 +102,7 @@ def register_overview_routes(router: APIRouter, ctx: ApiContext) -> None:
     cache_lock = ctx.cache_lock
     overview_response_cache = ctx.overview_response_cache
     should_warmup = ctx.should_warmup
+    include_bytes_cache: OrderedDict[tuple[str, frozenset[str]], bytes] = OrderedDict()
 
     @router.get("/api/v1/overview")
     def overview(request: Request, response: Response, include: str | None = None) -> Any:
@@ -72,49 +146,29 @@ def register_overview_routes(router: APIRouter, ctx: ApiContext) -> None:
                 media_type="application/json",
                 headers={"Cache-Control": "no-store", "ETag": ov_etag},
             )
+        requested = frozenset(part.strip() for part in inc_raw.split(",") if part.strip())
+        cache_key = (ov_etag, requested)
+        with cache_lock:
+            cached_include = include_bytes_cache.get(cache_key)
+            if cached_include is not None:
+                include_bytes_cache.move_to_end(cache_key)
+        if cached_include is not None:
+            return Response(
+                content=cached_include,
+                media_type="application/json",
+                headers={"Cache-Control": "no-store", "ETag": ov_etag},
+            )
         health_flags, active_anomalies = ctx.overview_health()
-        slim_full = api.sanitize_json(_strip_overview_internal_bloat(_build_overview_payload(sanitized=False)))
-        requested = {part.strip() for part in inc_raw.split(",") if part.strip()}
-        filtered: dict[str, Any] = {
-            "build_info": slim_full.get("build_info"),
-            "system_health_flags": health_flags,
-        }
-        if "summary" in requested:
-            for k in (
-                "generated_at_utc",
-                "autopilot",
-                "hlp_metrics",
-                "spot_perp_paper",
-                "cross_dex_paper",
-                "cex_dex_paper",
-                "hip3_paper",
-                "stat_arb_paper",
-                "boros_paper",
-                "micro_alpha_paper",
-                "xsec_alpha_paper",
-                "xs_funding_shock_paper",
-                "xs_session_vol_paper",
-                "xs_clv_pressure_paper",
-                "xs_funding_vr_paper",
-                "listing_short_paper",
-                "promoted_alpha_pool_paper",
-                "promoted_alpha_pool_summary",
-                "paper",
-            ):
-                if k in slim_full:
-                    filtered[k] = slim_full[k]
-        if "anomalies" in requested:
-            filtered["active_anomalies"] = active_anomalies
-            for k in ("circuit_breaker", "reconciliation", "testnet_risk", "testnet_alo_live"):
-                if k in slim_full:
-                    filtered[k] = slim_full[k]
-        if "scheduler" in requested:
-            for k in ("worker_status", "artifact_freshness"):
-                if k in slim_full:
-                    filtered[k] = slim_full[k]
-        if "payback" in requested and "payback" in slim_full:
-            filtered["payback"] = slim_full["payback"]
-        for extra_k in requested - {"summary", "anomalies", "scheduler", "payback"}:
-            if extra_k in slim_full:
-                filtered[extra_k] = slim_full[extra_k]
-        return filtered
+        stripped = _strip_overview_internal_bloat(_build_overview_payload(sanitized=False))
+        filtered = select_overview_include(stripped, requested, health_flags, active_anomalies, api.sanitize_json)
+        serialized = json.dumps(filtered, allow_nan=False, separators=(",", ":")).encode("utf-8")
+        with cache_lock:
+            include_bytes_cache[cache_key] = serialized
+            include_bytes_cache.move_to_end(cache_key)
+            while len(include_bytes_cache) > _INCLUDE_BYTES_CACHE_MAX:
+                include_bytes_cache.popitem(last=False)
+        return Response(
+            content=serialized,
+            media_type="application/json",
+            headers={"Cache-Control": "no-store", "ETag": ov_etag},
+        )

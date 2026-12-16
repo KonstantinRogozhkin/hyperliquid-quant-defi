@@ -118,6 +118,20 @@ def build_trades_payload(
     }
 
 
+def _timeline_search_folders(req_id: str) -> dict[str, str]:
+    """Sleeves (canonical id -> folder) that can hold ``req_id``.
+
+    Every sleeve mints its IDs as ``make_trade_id(<its canonical id>, ...)`` (sidecars, state ring buffers and
+    ledger rows alike), so a prefix naming a registered sleeve can only resolve inside that sleeve: search it alone
+    instead of every sleeve's sidecars, state and ledger (a miss cost ~100 ms on a public route). Unknown or alias
+    prefixes and IDs without a prefix keep the full scan.
+    """
+    prefix = req_id.split(":", 1)[0] if ":" in req_id else ""
+    if prefix in _STRATEGY_FOLDERS:
+        return {prefix: _STRATEGY_FOLDERS[prefix]}
+    return dict(_STRATEGY_FOLDERS)
+
+
 def build_trade_timeline_payload(data_root: Path, trade_id: str) -> dict[str, Any] | None:
     """Build ``GET /api/v1/trades/{trade_id}/timeline`` hourly black-box snapshots."""
     req_id = str(trade_id or "").strip()
@@ -136,6 +150,8 @@ def build_trade_timeline_payload(data_root: Path, trade_id: str) -> dict[str, An
         if len(parts_r) >= 3 and "~" in parts_r[1]:
             base_pair_r = parts_r[1].split("~", 1)[0]
             legacy_req_id = ":".join([parts_r[0], base_pair_r, *parts_r[2:]])
+
+    search_folders = _timeline_search_folders(req_id)
 
     def _find_extracted_trade(strat_key: str) -> dict[str, Any] | None:
         try:
@@ -289,7 +305,7 @@ def build_trade_timeline_payload(data_root: Path, trade_id: str) -> dict[str, An
         )
 
     # 1. Check persisted closed trade timelines sidecars first
-    for strat, folder in _STRATEGY_FOLDERS.items():
+    for strat, folder in search_folders.items():
         tl_doc = _read_json(data_root / folder / "trade_timelines.json")
         if isinstance(tl_doc, dict) and isinstance(tl_doc.get("trades"), dict):
             hit = tl_doc["trades"].get(req_id)
@@ -323,9 +339,11 @@ def build_trade_timeline_payload(data_root: Path, trade_id: str) -> dict[str, An
                 }
 
     # 2. Check open positions' live ring buffers in state.json
-    for strat, folder in _STRATEGY_FOLDERS.items():
-        st = _read_json(data_root / folder / "state.json") or {}
+    for strat, folder in search_folders.items():
         canon_sid = canonical_strategy_id(strat)
+        if not req_id.startswith(f"{canon_sid}:"):
+            continue  # every candidate ID below is ``make_trade_id(canon_sid, ...)``
+        st = _read_json(data_root / folder / "state.json") or {}
         pos_books_tl: list[tuple[dict[str, Any] | None, str | None]] = [(st.get("positions"), None)]
         if strat == "micro_alpha_paper":
             pos_books_tl.append((st.get("settlement_positions"), "settlement_00"))
@@ -385,10 +403,16 @@ def build_trade_timeline_payload(data_root: Path, trade_id: str) -> dict[str, An
 
     # 3. Fallback reconstruction from extracted trade record + rate_observations.json (for historical trades)
     tier0_apr = resolve_tier0_benchmark_apr(data_root)
-    obs_doc = _read_json(data_root / "hl_counterfactual" / "rate_observations.json") or {}
-    obs_series = dict_or_empty(obs_doc.get("series"))
+    # rate_observations.json is ~10 MB: parse it only once a matching trade actually needs intermediate points.
+    obs_cache: dict[str, dict[str, Any]] = {}
 
-    for strat in _STRATEGY_FOLDERS:
+    def _obs_series() -> dict[str, Any]:
+        if "series" not in obs_cache:
+            obs_doc = _read_json(data_root / "hl_counterfactual" / "rate_observations.json") or {}
+            obs_cache["series"] = dict_or_empty(obs_doc.get("series"))
+        return obs_cache["series"]
+
+    for strat in search_folders:
         c_rows, o_rows = _extract_strategy_trades(data_root, strat, tier0_apr=tier0_apr)
         for tr in [*o_rows, *c_rows]:
             if str(tr.get("trade_id") or "") != req_id:
@@ -423,7 +447,7 @@ def build_trade_timeline_payload(data_root: Path, trade_id: str) -> dict[str, An
             ]
 
             # Fill intermediate hourly points from rate_observations.json when available
-            if open_ms > 0 and close_ms > open_ms + 3_600_000 and obs_series:
+            if open_ms > 0 and close_ms > open_ms + 3_600_000 and (obs_series := _obs_series()):
                 pair_u = pair.upper()
                 matching_ser: list[list[float]] = []
                 for k_obs, pts in obs_series.items():
