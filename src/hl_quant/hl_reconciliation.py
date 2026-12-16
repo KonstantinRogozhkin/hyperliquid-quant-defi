@@ -278,6 +278,32 @@ def _latest_live_executor_known_coins(data_root: Path) -> set[str] | None:
     return known
 
 
+def _external_flow_since_snapshot(
+    client: httpx.Client,
+    *,
+    data_root: Path,
+    account_address: str,
+) -> tuple[float, str]:
+    """Net external USDC flow on the exchange ledger after the risk-probe equity snapshot.
+
+    Returns ``(flow_usd, status)``; status is ``applied``, ``no_snapshot`` or ``ledger_unavailable``
+    (flow 0: without the ledger the comparison stays unadjusted, as before).
+    """
+    risk = read_json_safe(data_root / "hl_testnet_risk" / "latest.json") or {}
+    snap_ms = int(_f(risk.get("observed_at_ms")))
+    if snap_ms <= 0:
+        return 0.0, "no_snapshot"
+    from hl_quant import hl_post_trade_attribution as pta
+
+    try:
+        rows = pta.fetch_all_user_ledger_updates(client, account_address, start_time_ms=snap_ms + 1)
+    except Exception:  # noqa: BLE001 - read-only monitor: fall back to the unadjusted comparison
+        return 0.0, "ledger_unavailable"
+    rows = [r for r in rows if isinstance(r, dict) and int(_f(r.get("time"))) > snap_ms]
+    flow = pta.net_external_usdc_flow_usd(rows, account_address)
+    return (float(flow) if flow is not None else 0.0), "applied"
+
+
 def run_reconciliation_tick(
     client: httpx.Client | None = None,
     *,
@@ -297,6 +323,8 @@ def run_reconciliation_tick(
     _ = info_url
 
     ex_marks: dict[str, float] = {}
+    flow_adj_usd = 0.0
+    flow_adj_status = "not_applied"
     if clearinghouse_state is None:
         if not account_address:
             raise ValueError("account_address is required when clearinghouse_state is not provided")
@@ -311,6 +339,10 @@ def run_reconciliation_tick(
             for c_k, sz_v in acct.positions_sz.items():
                 if abs(float(sz_v)) > 1e-12 and c_k in acct.position_notional_usd:
                     ex_marks[str(c_k)] = abs(float(acct.position_notional_usd[c_k])) / abs(float(sz_v))
+            if local_equity_usd is None:
+                flow_adj_usd, flow_adj_status = _external_flow_since_snapshot(
+                    http_client, data_root=data_root, account_address=account_address
+                )
         finally:
             if own_client:
                 http_client.close()
@@ -344,7 +376,10 @@ def run_reconciliation_tick(
         if local_positions is None:
             local_positions = loc_p
         if local_equity_usd is None:
-            local_equity_usd = raw_loc_eq + eq_mtm_adj
+            # Deposits/withdrawals/transfers after the risk-probe snapshot moved exchange equity
+            # but not the snapshot: carry them over so moving capital between own wallets is not
+            # reported as an equity drift (which trips the global circuit breaker).
+            local_equity_usd = raw_loc_eq + eq_mtm_adj + flow_adj_usd
 
     report = reconcile_ledger_vs_exchange(
         local_positions,
@@ -361,6 +396,8 @@ def run_reconciliation_tick(
                 if abs(ex_ntl) > max_pos_drift_usd and ex_c not in known_exec_coins:
                     report["breaches"].append(f"untracked_exchange_position:{ex_c}=${abs(ex_ntl):.2f}")
             report["ok"] = len(report["breaches"]) == 0
+    report["local_equity_flow_adjust_usd"] = round(flow_adj_usd, 2)
+    report["local_equity_flow_adjust_status"] = flow_adj_status
     report["observed_at_ms"] = ts_ms
     report["observed_at_utc"] = obs_utc
     write_json_atomic(data_root / "hl_reconciliation" / "latest.json", report)
