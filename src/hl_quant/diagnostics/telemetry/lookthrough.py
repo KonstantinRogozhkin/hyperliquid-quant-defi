@@ -795,7 +795,9 @@ def _compute_lookthrough_metrics(
     perf_pct = _opt_f(ap_rt_lt.get("perf_fee_pct"))
     perf_fee_apr = 0.0
     if perf_pct is not None and perf_pct > 0.0:
-        hurdle_apr = tier0_apr if (ap_rt_lt.get("perf_fee_hurdle_tier0") is True and not reserve_blocked) else 0.0
+        # fee_accounting grows the hurdle at the Tier-0 benchmark even while the reserve guard blocks
+        # allocations to it, so the hurdle does not depend on reserve eligibility here either.
+        hurdle_apr = tier0_apr if ap_rt_lt.get("perf_fee_hurdle_tier0") is True else 0.0
         perf_fee_apr = (perf_pct / 100.0) * max(0.0, weighted_apr_sum - hurdle_apr)
         weighted_apr_sum -= perf_fee_apr
 

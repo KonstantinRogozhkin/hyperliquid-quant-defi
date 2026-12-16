@@ -84,3 +84,15 @@ def test_no_performance_fee_below_the_hurdle(tmp_path: Path) -> None:
     )
     assert lt["expected_fund_fees_apr_pct"] == 0.0
     assert lt["expected_blended_net_apr_pct"] == pytest.approx(0.9 * 7.0 + 0.1 * 1.0, abs=0.01)
+
+
+def test_performance_fee_hurdle_holds_while_reserves_are_blocked(tmp_path: Path) -> None:
+    fees = {"mgmt_fee_annual_pct": 1.0, "mgmt_fee_base_mult": 0.0, "perf_fee_pct": 10.0, "perf_fee_hurdle_tier0": True}
+    ap = _autopilot(breakdown={"tier0_lending_reserve": 0.0, "xs_funding_vr_paper": 50.0}, fees=fees)
+    ap["risk_telemetry"]["reserve_guard"] = {"blocked": True}
+    lt = _compute_lookthrough_metrics(
+        tmp_path, ap_st=ap, overview={"xs_funding_vr_paper": {"equity_usd": 10_000.0, "positions": {}}}, analytics=None
+    )
+    # 5% expected (the blocked reserve earns nothing) stays below the 7% Tier-0 hurdle: no performance fee.
+    assert lt["expected_blended_gross_apr_pct"] == pytest.approx(5.0, abs=0.01)
+    assert lt["expected_fund_fees_apr_pct"] == 0.0
