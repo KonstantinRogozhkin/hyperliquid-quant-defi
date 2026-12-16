@@ -21,6 +21,7 @@ concurrency:
   cancel-in-progress: false
 
 permissions:
+  actions: read
   contents: read
   packages: write
   deployments: write
@@ -59,7 +60,9 @@ jobs:
           echo "namespace=$ns" >> "$GITHUB_OUTPUT"
           echo "built_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
 
-  verify-python:
+  # Verification and image builds run side by side; nothing is pushed to GHCR (and nothing is deployed)
+  # until verify-typecheck, verify-unit and verify-frontend have all succeeded for this exact SHA.
+  verify-typecheck:
     needs: gate
     if: needs.gate.outputs.ready == 'true'
     runs-on: ubuntu-latest
@@ -73,38 +76,30 @@ jobs:
           ref: ${{ needs.gate.outputs.sha }}
           persist-credentials: false
 
-      - uses: astral-sh/setup-uv@v7
-        with:
-          python-version: "3.11"
-          enable-cache: true
-          cache-dependency-glob: "uv.lock"
+      - uses: ./.github/actions/setup-python-dev
 
-      - name: Run Python lint and unit tests
+      - name: Type-check src and scripts (pyright, sharded)
+        run: make typecheck
+
+  verify-unit:
+    needs: gate
+    if: needs.gate.outputs.ready == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      UV_NO_PROGRESS: "1"
+      UV_COMPILE_BYTECODE: "1"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.gate.outputs.sha }}
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup-python-dev
+
+      - name: Run Python lint, portfolio replay and unit tests
         run: |
-          set -euo pipefail
-          zsh_pid=""
-          if ! command -v zsh >/dev/null 2>&1; then
-            (
-              apt_opts=()
-              if [ -f /etc/apt/sources.list.d/ubuntu.sources ]; then
-                apt_tmp="$(mktemp -d)"
-                trap 'rm -rf "$apt_tmp"' EXIT
-                ln -s /etc/apt/sources.list.d/ubuntu.sources "$apt_tmp/ubuntu.sources"
-                apt_opts=(-o Dir::Etc::sourcelist=/dev/null -o "Dir::Etc::sourceparts=$apt_tmp")
-              fi
-              sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1 apt-get update -qq "${apt_opts[@]}"
-              sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1 apt-get install -y -qq --no-install-recommends "${apt_opts[@]}" \
-                -o Dpkg::Options::="--force-unsafe-io" -o Dpkg::Options::="--path-exclude=/usr/share/man/*" zsh
-            ) &
-            zsh_pid=$!
-          fi
-          uv sync --locked --no-install-project --extra dev --extra testnet --compile-bytecode
-          .venv/bin/python -m compileall -q -j 0 src scripts
-          if [ -n "$zsh_pid" ]; then
-            wait "$zsh_pid"
-          fi
           .venv/bin/ruff check src scripts tests
-          make typecheck
           make check-portfolio
           .venv/bin/pytest -q --tb=short -p no:cacheprovider
 
@@ -134,7 +129,7 @@ jobs:
           npm test
 
   build-and-push:
-    needs: [gate, verify-python, verify-frontend]
+    needs: gate
     if: needs.gate.outputs.ready == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -267,6 +262,45 @@ jobs:
           curl -fsSI http://127.0.0.1:18080/index.html | grep -qi "x-content-type-options: nosniff"
           curl -fsS http://127.0.0.1:18080/build-info.json | python3 -c "import json, sys; d=json.load(sys.stdin); assert d['sha']=='$SHA', d; print('frontend smoke OK:', d)"
 
+      - name: Wait for verify-typecheck, verify-unit and verify-frontend to succeed
+        env:
+          REQUIRED_JOBS: "verify-typecheck verify-unit verify-frontend"
+        run: |
+          python3 - <<'PY'
+          import json, os, sys, time, urllib.error, urllib.request
+
+          repo = os.environ["GITHUB_REPOSITORY"]
+          run_id = os.environ["GITHUB_RUN_ID"]
+          required = os.environ["REQUIRED_JOBS"].split()
+          url = f"https://api.github.com/repos/{repo}/actions/runs/{run_id}/jobs?filter=latest&per_page=100"
+          headers = {"Authorization": f"Bearer {os.environ['GH_TOKEN']}", "Accept": "application/vnd.github+json"}
+          deadline = time.monotonic() + 20 * 60
+          while True:
+              try:
+                  with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=20) as resp:
+                      jobs = {job["name"]: job for job in json.load(resp)["jobs"]}
+              except (urllib.error.URLError, TimeoutError, ValueError, KeyError) as exc:
+                  print(f"transient jobs API error, retrying: {exc}", flush=True)
+                  jobs = None
+              if jobs is not None:
+                  pending = []
+                  for name in required:
+                      job = jobs.get(name)
+                      if job is None or job.get("status") != "completed":
+                          pending.append(name)
+                      elif job.get("conclusion") != "success":
+                          print(f"::error::{name} concluded '{job.get('conclusion')}'; refusing to publish images")
+                          sys.exit(1)
+                  if not pending:
+                      print("verification jobs succeeded:", ", ".join(required), flush=True)
+                      break
+                  print("waiting for:", ", ".join(pending), flush=True)
+              if time.monotonic() > deadline:
+                  print("::error::timed out waiting for verification jobs")
+                  sys.exit(1)
+              time.sleep(10)
+          PY
+
       - name: Push verified immutable SHA images to GHCR
         run: |
           set -euo pipefail
@@ -302,7 +336,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
   deploy-dokploy:
-    needs: [gate, build-and-push]
+    needs: [gate, verify-typecheck, verify-unit, verify-frontend, build-and-push]
     if: needs.gate.outputs.ready == 'true' && vars.DOKPLOY_DEPLOY_ENABLED == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15

@@ -31,12 +31,15 @@ permissions:
   contents: read
 
 jobs:
-  tests:
+  # Python gate = typecheck ∥ unit ∥ docker-smoke, aggregated into the required `tests` check.
+  # pyright (~2-4 min) used to run serially before pytest in one job; running them on separate
+  # runners keeps every check while the wall time becomes the slower of the two.
+  changes:
     runs-on: ubuntu-latest
-    timeout-minutes: 12
-    env:
-      UV_NO_PROGRESS: "1"
-      UV_COMPILE_BYTECODE: "1"
+    timeout-minutes: 3
+    outputs:
+      run_py: ${{ steps.changes.outputs.run_py }}
+      run_docker: ${{ steps.changes.outputs.run_docker }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -86,49 +89,56 @@ jobs:
             echo "run_docker=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - uses: astral-sh/setup-uv@v7
-        if: steps.changes.outputs.run_py == 'true'
+  typecheck:
+    needs: changes
+    if: needs.changes.outputs.run_py == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      UV_NO_PROGRESS: "1"
+      UV_COMPILE_BYTECODE: "1"
+    steps:
+      - uses: actions/checkout@v7
         with:
-          python-version: "3.11"
-          enable-cache: true
-          cache-dependency-glob: "uv.lock"
+          persist-credentials: false
 
-      - name: Install dev dependencies
-        if: steps.changes.outputs.run_py == 'true'
-        run: |
-          set -euo pipefail
-          zsh_pid=""
-          if ! command -v zsh >/dev/null 2>&1; then
-            (
-              apt_opts=()
-              if [ -f /etc/apt/sources.list.d/ubuntu.sources ]; then
-                apt_tmp="$(mktemp -d)"
-                trap 'rm -rf "$apt_tmp"' EXIT
-                ln -s /etc/apt/sources.list.d/ubuntu.sources "$apt_tmp/ubuntu.sources"
-                apt_opts=(-o Dir::Etc::sourcelist=/dev/null -o "Dir::Etc::sourceparts=$apt_tmp")
-              fi
-              sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1 apt-get update -qq "${apt_opts[@]}"
-              sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1 apt-get install -y -qq --no-install-recommends "${apt_opts[@]}" \
-                -o Dpkg::Options::="--force-unsafe-io" -o Dpkg::Options::="--path-exclude=/usr/share/man/*" zsh
-            ) &
-            zsh_pid=$!
-          fi
-          uv sync --locked --no-install-project --extra dev --extra testnet --compile-bytecode
-          .venv/bin/python -m compileall -q -j 0 src scripts
-          if [ -n "$zsh_pid" ]; then
-            wait "$zsh_pid"
-          fi
+      - uses: ./.github/actions/setup-python-dev
 
-      - name: Run checks and unit tests
-        if: steps.changes.outputs.run_py == 'true'
+      - name: Type-check src and scripts (pyright, sharded)
+        run: make typecheck
+
+  unit:
+    needs: changes
+    if: needs.changes.outputs.run_py == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      UV_NO_PROGRESS: "1"
+      UV_COMPILE_BYTECODE: "1"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup-python-dev
+
+      - name: Run lint, portfolio replay and unit tests
         run: |
           .venv/bin/ruff check src scripts tests
-          make typecheck
           make check-portfolio
           .venv/bin/pytest -q --tb=short -p no:cacheprovider
 
+  docker-smoke:
+    needs: changes
+    if: needs.changes.outputs.run_docker == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
       - name: PR Docker build & Compose smoke test
-        if: steps.changes.outputs.run_docker == 'true'
         env:
           DOCKER_BUILDKIT: "1"
         run: |
@@ -155,6 +165,44 @@ jobs:
           test "$(curl -fsS http://127.0.0.1:18081/nginx-health)" = "ok"
           curl -fsSI http://127.0.0.1:18081/index.html | grep -qi "content-security-policy:"
           curl -fsS http://127.0.0.1:18081/build-info.json | python3 -c "import json, sys; d=json.load(sys.stdin); assert d['sha']=='ci-smoke', d"
+
+
+  tests:
+    needs: [changes, typecheck, unit, docker-smoke]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Require every Python gate job to pass
+        env:
+          CHANGES: ${{ needs.changes.result }}
+          RUN_PY: ${{ needs.changes.outputs.run_py }}
+          RUN_DOCKER: ${{ needs.changes.outputs.run_docker }}
+          TYPECHECK: ${{ needs.typecheck.result }}
+          UNIT: ${{ needs.unit.result }}
+          DOCKER_SMOKE: ${{ needs.docker-smoke.result }}
+        run: |
+          set -euo pipefail
+          echo "changes=$CHANGES run_py=$RUN_PY run_docker=$RUN_DOCKER typecheck=$TYPECHECK unit=$UNIT docker-smoke=$DOCKER_SMOKE"
+          if [ "$CHANGES" != "success" ]; then
+            echo "::error::change detection did not succeed ($CHANGES)"
+            exit 1
+          fi
+          require() {
+            local name="$1" result="$2" wanted="$3"
+            if [ "$wanted" = "true" ]; then
+              if [ "$result" != "success" ]; then
+                echo "::error::$name must succeed, got '$result'"
+                exit 1
+              fi
+            elif [ "$result" != "skipped" ] && [ "$result" != "success" ]; then
+              echo "::error::$name was not required but ended '$result'"
+              exit 1
+            fi
+          }
+          require typecheck "$TYPECHECK" "$RUN_PY"
+          require unit "$UNIT" "$RUN_PY"
+          require docker-smoke "$DOCKER_SMOKE" "$RUN_DOCKER"
 
   frontend:
     runs-on: ubuntu-latest

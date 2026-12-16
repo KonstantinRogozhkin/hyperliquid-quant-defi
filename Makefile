@@ -10,7 +10,7 @@ lint:
 	$(RUFF) check src scripts tests
 
 typecheck:
-	$(PYRIGHT) --threads 3
+	PYRIGHT=$(PYRIGHT) zsh scripts/ops/typecheck_sharded.sh
 
 test:
 	$(PYTEST) -q
