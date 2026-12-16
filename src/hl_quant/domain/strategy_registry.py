@@ -271,7 +271,7 @@ STRATEGY_REGISTRY = StrategyRegistry(
         StrategySpec(
             id="autopilot",
             engine="allocator",
-            display_name="Neutral Autopilot",
+            display_name="Capital Autopilot",
             analytics_id="autopilot",
             aliases=("autopilot_allocator",),
             artifact_dir="hl_autopilot",

@@ -193,7 +193,7 @@ class AutopilotConfig:
     min_tier0_reserve_weight: float = 0.10
     max_hlp_reserve_weight: float = 0.10
     target_hlp_reserve_weight: float = 0.09
-    max_directional_weight: float = 0.05  # Neutral Autopilot hard cap: <= 5% Directional CTA
+    max_directional_weight: float = 0.05  # Capital Autopilot hard cap: <= 5% Directional CTA
     rebalance_deadband_pct: float = 3.0  # Active<->active deadband (8-10% in prod) to suppress churn
     rebalance_l1_deadband_pct: float = 8.0  # Or total L1 drift sum(|actual - target|) >= N%
     reserve_to_alpha_deadband_pct: float = 0.0  # > 0 enables responsive deadband for passive reserve -> alpha transfers
@@ -223,7 +223,7 @@ class AutopilotConfig:
     cta_min_open_weight: float = 0.02
     cta_funding_cost_apr_pct: float = 10.0  # conservative perp carry charged on |CTA gross| exposure
     cta_turnover_cost_bps: float = 5.0
-    mgmt_fee_annual_pct: float = 1.0  # Model Neutral Autopilot 1% annual management fee
+    mgmt_fee_annual_pct: float = 1.0  # Model Capital Autopilot 1% annual management fee
     perf_fee_pct: float = 10.0  # Model performance fee above HWM
     # Performance fee ACCRUES every tick (reversible liability in net NAV) and is CRYSTALLIZED
     # (paid, HWM reset) only once per period: "quarter" or "month".

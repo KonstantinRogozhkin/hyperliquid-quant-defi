@@ -12,7 +12,7 @@ def format_autopilot_markdown(result: dict[str, Any]) -> str:
     st = result["state"]
     rt = st.get("risk_telemetry") or {}
     lines = [
-        f"# Hyperliquid Neutral Autopilot — Master Portfolio ({st.get('observed_at_utc', '')})",
+        f"# Hyperliquid Capital Autopilot — Master Portfolio ({st.get('observed_at_utc', '')})",
         "",
         f"- **Gross Equity:** `${st['gross_equity_usd']:,.2f}` (`{st['gross_return_pct']:+.4f}%` · Share `${st['gross_share_price']:.4f}`)",
         f"- **Net Equity (1% mgmt / 10% HWM perf):** `${st['net_equity_usd']:,.2f}` (`{st['net_return_pct']:+.4f}%` · Share `${st['net_share_price']:.4f}`)",
@@ -50,7 +50,7 @@ def format_autopilot_telegram_rich_html(result: dict[str, Any]) -> str:
     st = result["state"]
     rt = st.get("risk_telemetry") or {}
     return (
-        f"<h1>🧭 Neutral Autopilot Master · {html.escape(str(st.get('observed_at_utc', '')))}</h1>"
+        f"<h1>🧭 Capital Autopilot Master · {html.escape(str(st.get('observed_at_utc', '')))}</h1>"
         f"<p>Gross: <b>${st['gross_equity_usd']:,.2f}</b> ({st['gross_return_pct']:+.3f}%) · "
         f"Net HWM: <b>${st['net_equity_usd']:,.2f}</b> ({st['net_return_pct']:+.3f}%)</p>"
         f"<p>Lev: <b>{rt.get('gross_leverage', 0):.2f}x</b> · CTA: <b>{rt.get('directional_sleeve_pct', 0):.1f}%</b> "

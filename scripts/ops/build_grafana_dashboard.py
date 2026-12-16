@@ -345,7 +345,7 @@ PANEL_RU_DESCRIPTIONS: dict[str, str] = {
     "Core Portfolio — Live Results, Capital-Weighted Live Carry APR %, Leverage & Risk Leaderboard": "Сводная таблица всех основных стратегий: капитал, доходность, чистый PnL, текущая годовая ставка (Live APR), число позиций, плечо и просадка.",
     "Core Portfolio — Normalized NAV Share Price ($1.00 = Inception)": "Динамика цены пая каждой основной стратегии от старта $1.00. Позволяет напрямую сравнивать доходность стратегий с разным капиталом.",
     "Cumulative Return % — Core Strategies vs Crypto & Gold Benchmarks (1Y)": "Накопленная доходность основных стратегий в процентах в сравнении с простым удержанием BTC, ETH, HYPE и золота (PAXG).",
-    "Autopilot Gross Equity": "Полный капитал мастер-портфеля Neutral Autopilot до вычета комиссий за управление и успех.",
+    "Autopilot Gross Equity": "Полный капитал мастер-портфеля Capital Autopilot до вычета комиссий за управление и успех.",
     "Autopilot Net (HWM)": "Чистый капитал мастер-портфеля после вычета комиссий (с учётом High-Water Mark — комиссия за успех берётся только выше исторического пика).",
     "Autopilot Leverage": "Суммарное валовое плечо мастер-портфеля с учётом всех вложенных стратегий.",
     "Max Drift (Deadband 3%)": "Максимальное отклонение фактического веса стратегии от целевого. Ребаланс запускается, когда отклонение превышает порог 3%.",
@@ -548,7 +548,7 @@ def build_dashboard() -> dict[str, Any]:
         _strategy_leaderboard_table(
             next_id(),
             "Core Portfolio — Live Results, Capital-Weighted Live Carry APR %, Leverage & Risk Leaderboard",
-            "Core capital-allocated sleeves across Neutral Autopilot, HyperCore Spot+Perp (+10% HLP), Stat-Arb, CEX-DEX, Cross-DEX v2, HIP-3 Split-Margin, Boros, Micro-Alpha, Crisis-CTA, and HLP Benchmark.",
+            "Core capital-allocated sleeves across Capital Autopilot, HyperCore Spot+Perp (+10% HLP), Stat-Arb, CEX-DEX, Cross-DEX v2, HIP-3 Split-Margin, Boros, Micro-Alpha, Crisis-CTA, and HLP Benchmark.",
             "Master Vault|Market Neutral|Stat-Arb|Rates|MicroAlpha|Directional CTA|Benchmark",
             0,
             6,
@@ -591,9 +591,9 @@ def build_dashboard() -> dict[str, Any]:
 
 
     # =========================================================================
-    # ROW 3: Neutral Autopilot Master Vault & Crisis-Alpha CTA (y=23..35)
+    # ROW 3: Capital Autopilot Master Vault & Crisis-Alpha CTA (y=23..35)
     # =========================================================================
-    panels.append(_row(next_id(), "3. Neutral Autopilot Master Vault & Crisis-Alpha CTA (<=5% Cap)", 23))
+    panels.append(_row(next_id(), "3. Capital Autopilot Master Vault & Crisis-Alpha CTA (<=5% Cap)", 23))
     panels.append(_stat(next_id(), "Autopilot Gross Equity", "hl_autopilot_gross_equity_usd", 0, 24, 4, unit="currencyUSD"))
     panels.append(_stat(next_id(), "Autopilot Net (HWM)", "hl_autopilot_net_equity_usd", 4, 24, 4, unit="currencyUSD"))
     panels.append(
@@ -2049,7 +2049,7 @@ def build_dashboard() -> dict[str, Any]:
     return {
         "uid": "hl-quant-defi-overview",
         "title": "Hyperliquid Quant DeFi — Live Telemetry",
-        "description": "Institutional 24/7 Hyperliquid Quant DeFi desk telemetry: Unified All-Strategies Leaderboard, Neutral Autopilot (+ <=5% Crisis-CTA), HyperCore Spot+Perp (+10% HLP), HIP-3 Split-Margin, Cross-DEX v2, Testnet ALO Execution, Pendle Boros, HyperEVM Chain 999, On-Chain Alpha & Avellaneda-Stoikov MM.",
+        "description": "Institutional 24/7 Hyperliquid Quant DeFi desk telemetry: Unified All-Strategies Leaderboard, Capital Autopilot (+ <=5% Crisis-CTA), HyperCore Spot+Perp (+10% HLP), HIP-3 Split-Margin, Cross-DEX v2, Testnet ALO Execution, Pendle Boros, HyperEVM Chain 999, On-Chain Alpha & Avellaneda-Stoikov MM.",
         "tags": ["hyperliquid", "quant", "defi", "hip3", "testnet", "autopilot", "spot-perp"],
         "timezone": "utc",
         "schemaVersion": 39,

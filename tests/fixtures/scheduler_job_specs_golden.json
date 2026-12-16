@@ -371,7 +371,7 @@
    },
    {
     "name": "autopilot_allocator",
-    "description": "Neutral Autopilot Multi-Strategy Allocator + <=5% Crisis-CTA (4h :40)",
+    "description": "Capital Autopilot Multi-Strategy Allocator + <=5% Crisis-CTA (4h :40)",
     "cron_expr": "40 */4 * * *",
     "minutes": [40],
     "hours": [0, 4, 8, 12, 16, 20],
@@ -870,7 +870,7 @@
    },
    {
     "name": "autopilot_allocator",
-    "description": "Neutral Autopilot Multi-Strategy Allocator + <=5% Crisis-CTA (1h :40)",
+    "description": "Capital Autopilot Multi-Strategy Allocator + <=5% Crisis-CTA (1h :40)",
     "cron_expr": "40 * * * *",
     "minutes": [40],
     "hours": null,
@@ -1541,7 +1541,7 @@
    },
    {
     "name": "autopilot_allocator",
-    "description": "Neutral Autopilot Multi-Strategy Allocator + <=5% Crisis-CTA (4h :40)",
+    "description": "Capital Autopilot Multi-Strategy Allocator + <=5% Crisis-CTA (4h :40)",
     "cron_expr": "40 */4 * * *",
     "minutes": [40],
     "hours": [0, 4, 8, 12, 16, 20],

@@ -1,7 +1,7 @@
 {
   "uid": "hl-quant-defi-overview",
   "title": "Hyperliquid Quant DeFi — Live Telemetry",
-  "description": "Institutional 24/7 Hyperliquid Quant DeFi desk telemetry: Unified All-Strategies Leaderboard, Neutral Autopilot (+ <=5% Crisis-CTA), HyperCore Spot+Perp (+10% HLP), HIP-3 Split-Margin, Cross-DEX v2, Testnet ALO Execution, Pendle Boros, HyperEVM Chain 999, On-Chain Alpha & Avellaneda-Stoikov MM.",
+  "description": "Institutional 24/7 Hyperliquid Quant DeFi desk telemetry: Unified All-Strategies Leaderboard, Capital Autopilot (+ <=5% Crisis-CTA), HyperCore Spot+Perp (+10% HLP), HIP-3 Split-Margin, Cross-DEX v2, Testnet ALO Execution, Pendle Boros, HyperEVM Chain 999, On-Chain Alpha & Avellaneda-Stoikov MM.",
   "tags": [
     "hyperliquid",
     "quant",
@@ -1255,7 +1255,7 @@
     {
       "id": 14,
       "type": "row",
-      "title": "3. Neutral Autopilot Master Vault & Crisis-Alpha CTA (<=5% Cap)",
+      "title": "3. Capital Autopilot Master Vault & Crisis-Alpha CTA (<=5% Cap)",
       "collapsed": false,
       "gridPos": {
         "h": 1,
@@ -1310,7 +1310,7 @@
         },
         "overrides": []
       },
-      "description": "Полный капитал мастер-портфеля Neutral Autopilot до вычета комиссий за управление и успех."
+      "description": "Полный капитал мастер-портфеля Capital Autopilot до вычета комиссий за управление и успех."
     },
     {
       "id": 16,

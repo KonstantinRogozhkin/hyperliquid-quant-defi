@@ -226,7 +226,7 @@ def test_deterministic_explainers_cover_all_scheduled_dokploy_reports_cleanly(
     assert "<table" not in sp_out
 
     autopilot_html = (
-        "<h1>🧭 Neutral Autopilot Master · 2026-11-28 20:00 UTC</h1>"
+        "<h1>🧭 Capital Autopilot Master · 2026-11-28 20:00 UTC</h1>"
         "<p>Gross: <b>$101,250.00</b> (+1.250%) · Net HWM: <b>$101,000.00</b> (+1.000%)</p>"
         "<p>Lev: <b>1.35x</b> · CTA: <b>20.0%</b> (dir +4.50%) · Reserve: <b>15.0%</b> · Drift: 0.40%</p>"
     )

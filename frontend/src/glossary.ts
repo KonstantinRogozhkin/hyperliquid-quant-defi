@@ -78,7 +78,7 @@ export const GLOSSARY = {
   secFreshness: { en: "Shared Volume Artifact Freshness (/data/paper)", ru: "Свежесть файлов данных (/data/paper)" },
 
   /* ───────────────────────────── Analytics & Risk ───────────────────────────── */
-  kpiAutopilot: { en: "Neutral Autopilot (Master)", ru: "Нейтральный автопилот (мастер)" },
+  kpiAutopilot: { en: "Capital Autopilot (Master)", ru: "Автопилот капитала (мастер)" },
   kpiAutopilotLev: { en: "Autopilot Leverage & CTA Cap", ru: "Плечо автопилота и лимит CTA" },
   kpiSpotPerp: { en: "HyperCore Spot+Perp (+10% HLP)", ru: "HyperCore спот+перп (+10% HLP)" },
   kpiSpotPerpLev: { en: "Spot+Perp Leverage & Delta", ru: "Плечо и дельта спот+перп" },
@@ -91,7 +91,7 @@ export const GLOSSARY = {
   secLiveRisk: { en: "Live Risk & Exposure Telemetry", ru: "Риски и экспозиция в реальном времени" },
   blkVenueConc: { en: "Venue Concentration", ru: "Концентрация по площадкам" },
   blkTierConc: { en: "Asset / Market-Cap Tier Concentration", ru: "Концентрация по классам активов" },
-  secSleeves: { en: "Neutral Autopilot Sleeves & Crisis-CTA", ru: "Рукава автопилота и кризисный CTA" },
+  secSleeves: { en: "Capital Autopilot Sleeves & Crisis-CTA", ru: "Рукава автопилота и кризисный CTA" },
   blkSpotPerpScanner: { en: "HyperCore Native Spot+Perp L2 Scanner", ru: "Сканер спот+перп HyperCore (L2)" },
 
   /* ═════════════════════════════ Table columns ═════════════════════════════ */

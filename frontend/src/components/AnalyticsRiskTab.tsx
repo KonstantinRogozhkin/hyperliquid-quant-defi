@@ -715,7 +715,7 @@ export function AnalyticsRiskTab({
           <div className="alert-banner">
             {lang === "ru" ? (
               <>
-                <strong>Методика (стандарт Neutral Trade):</strong> Шарп и Сортино считаются по дневным
+                <strong>Методика:</strong> Шарп и Сортино считаются по дневным
                 лог-доходностям за последние 90 дней (годовой пересчёт на 365 дней). Net-значения учитывают постоянную
                 годовую комиссию за управление и комиссию за результат по High-Water Mark (HWM) — только выше
                 предыдущего пика net NAV. В режиме APY пересчёт в годовые требует не менее 14 календарных дней
@@ -727,7 +727,7 @@ export function AnalyticsRiskTab({
               </>
             ) : (
               <>
-                <strong>Methodology (Neutral Trade Standard):</strong> Sharpe &amp; Sortino use trailing 90-day daily log
+                <strong>Methodology:</strong> Sharpe &amp; Sortino use trailing 90-day daily log
                 returns (365d annualization). Net figures apply continuous annual management fee + High-Water Mark (HWM)
                 performance fee strictly above peak net NAV. Under APY view, annualization requires at least 14 elapsed
                 days (<code>apy_min_days = 14</code>) and a non-negative return, so &ldquo;—&rdquo; indicates either

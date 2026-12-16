@@ -32,7 +32,7 @@ Regenerate cleanly anytime via:
 The v2 dashboard (`uid: hl-quant-defi-overview`, 8 rows) includes:
 1. **Executive Desk & Worker Health** (`hl_worker_up`, heartbeat age, healthy jobs ratio across 16 UTC jobs, failed jobs, Testnet kill-switch, active Bounded NAV Guard status, total open positions, HLP TVL).
 2. **All Strategies — Live Leaderboard Table & NAV Comparison** (`hl_strategy_*` unified across `neutral_autopilot`, `spot_perp_hlp`, `cross_dex_v2`, `hip3_split_margin`, `metamodel_5bps`, `testnet_alo_live`, `hlp_benchmark` — Equity, Gross/Net HWM Return %, Net PnL, Funding/Yield, Costs, Live APR %, Positions, Leverage, Max DD %, Share Price + trailing 1Y / 370D crypto/gold benchmarks).
-3. **Neutral Autopilot & Crisis-Alpha CTA (≤5% Cap)** — sleeve target vs actual vs deadband drift table + multi-horizon TSMOM signals/weights.
+3. **Capital Autopilot & Crisis-Alpha CTA (≤5% Cap)** — sleeve target vs actual vs deadband drift table + multi-horizon TSMOM signals/weights.
 4. **HyperCore Spot+Perp (+10% HLP), HIP-3 & Cross-DEX Carry** — blended APR, 10% HLP reserve, net delta %, min perp liq distance, open Spot+Perp table, HIP-3 oracle divergence guardrails.
 5. **Live Testnet ALO Execution & Per-Coin Risk** — Equity/HWM, instant stat KPIs (Net PnL, ALO Fill %, Maker %, VW Markout, Min Liq Distance, API req/\$ vol), and per-coin ADL/Liquidation table.
 6. **Frontier Yield (Pendle Boros, HyperEVM Chain 999 & HLP)** — HLP vs Composable Loop APR, Boros live fixed-bid APR table, `USDT0` peg discount, `L1Read` max drift.

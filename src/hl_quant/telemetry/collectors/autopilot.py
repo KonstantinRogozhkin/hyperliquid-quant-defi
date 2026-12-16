@@ -1,4 +1,4 @@
-"""Neutral Autopilot master vault collectors: state, strategy row, P&L bridge, Crisis-CTA row and churn gates."""
+"""Capital Autopilot master vault collectors: state, strategy row, P&L bridge, Crisis-CTA row and churn gates."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ from hl_quant.telemetry.core import MetricsContext, _num, _PromBuilder
 
 
 def collect_autopilot(b: _PromBuilder, ctx: MetricsContext) -> None:
-    """9b. Global circuit breaker, Neutral Autopilot master vault deep metrics and liquidity ladder."""
+    """9b. Global circuit breaker, Capital Autopilot master vault deep metrics and liquidity ladder."""
     overview = ctx.overview
     raw_ap_st = overview.get("autopilot")
     cb = overview.get("circuit_breaker")
@@ -22,22 +22,22 @@ def collect_autopilot(b: _PromBuilder, ctx: MetricsContext) -> None:
     ap_nav_guards = 0
     if isinstance(ap_st, dict):
         ap_nav_guards = int(ap_st.get("nav_guard_triggers", 0) or 0)
-        b.emit("hl_autopilot_gross_equity_usd", ap_st.get("gross_equity_usd"), help_text="Neutral Autopilot master gross equity USD")
-        b.emit("hl_autopilot_net_equity_usd", ap_st.get("net_equity_usd"), help_text="Neutral Autopilot master net HWM equity USD")
-        b.emit("hl_autopilot_gross_return_pct", ap_st.get("gross_return_pct"), help_text="Neutral Autopilot gross return %")
-        b.emit("hl_autopilot_net_return_pct", ap_st.get("net_return_pct"), help_text="Neutral Autopilot net HWM return %")
-        b.emit("hl_autopilot_gross_share_price", ap_st.get("gross_share_price"), help_text="Neutral Autopilot gross NAV share price")
-        b.emit("hl_autopilot_net_share_price", ap_st.get("net_share_price"), help_text="Neutral Autopilot net HWM share price")
-        b.emit("hl_autopilot_hwm_share_price", ap_st.get("hwm_net_share_price"), help_text="Neutral Autopilot high-water mark share price")
-        b.emit("hl_autopilot_cum_mgmt_fee_usd", ap_st.get("cum_mgmt_fee_usd"), help_text="Neutral Autopilot cumulative management fee USD")
-        b.emit("hl_autopilot_cum_perf_fee_usd", ap_st.get("cum_perf_fee_usd"), help_text="Neutral Autopilot cumulative HWM perf fee USD")
-        b.emit("hl_autopilot_cum_rebalance_cost_usd", ap_st.get("cum_rebalance_cost_usd"), help_text="Neutral Autopilot cumulative rebalance cost USD")
-        b.emit("hl_autopilot_rebalances_total", ap_st.get("rebalances_count"), metric_type="counter", help_text="Neutral Autopilot deadband rebalances executed")
+        b.emit("hl_autopilot_gross_equity_usd", ap_st.get("gross_equity_usd"), help_text="Capital Autopilot master gross equity USD")
+        b.emit("hl_autopilot_net_equity_usd", ap_st.get("net_equity_usd"), help_text="Capital Autopilot master net HWM equity USD")
+        b.emit("hl_autopilot_gross_return_pct", ap_st.get("gross_return_pct"), help_text="Capital Autopilot gross return %")
+        b.emit("hl_autopilot_net_return_pct", ap_st.get("net_return_pct"), help_text="Capital Autopilot net HWM return %")
+        b.emit("hl_autopilot_gross_share_price", ap_st.get("gross_share_price"), help_text="Capital Autopilot gross NAV share price")
+        b.emit("hl_autopilot_net_share_price", ap_st.get("net_share_price"), help_text="Capital Autopilot net HWM share price")
+        b.emit("hl_autopilot_hwm_share_price", ap_st.get("hwm_net_share_price"), help_text="Capital Autopilot high-water mark share price")
+        b.emit("hl_autopilot_cum_mgmt_fee_usd", ap_st.get("cum_mgmt_fee_usd"), help_text="Capital Autopilot cumulative management fee USD")
+        b.emit("hl_autopilot_cum_perf_fee_usd", ap_st.get("cum_perf_fee_usd"), help_text="Capital Autopilot cumulative HWM perf fee USD")
+        b.emit("hl_autopilot_cum_rebalance_cost_usd", ap_st.get("cum_rebalance_cost_usd"), help_text="Capital Autopilot cumulative rebalance cost USD")
+        b.emit("hl_autopilot_rebalances_total", ap_st.get("rebalances_count"), metric_type="counter", help_text="Capital Autopilot deadband rebalances executed")
         b.emit(
             "hl_autopilot_nav_guard_triggers_total",
             ap_nav_guards,
             metric_type="counter",
-            help_text="Neutral Autopilot bounded NAV guard triggers",
+            help_text="Capital Autopilot bounded NAV guard triggers",
         )
         ap_rt = ap_st.get("risk_telemetry")
         if isinstance(ap_rt, dict):
@@ -56,14 +56,14 @@ def collect_autopilot(b: _PromBuilder, ctx: MetricsContext) -> None:
                 )
             else:
                 eff_drift = ap_rt.get("max_weight_drift_pct")
-            b.emit("hl_autopilot_gross_leverage", ap_rt.get("gross_leverage"), help_text="Neutral Autopilot weighted gross leverage")
-            b.emit("hl_autopilot_leverage_30d_max", ap_rt.get("leverage_30d_max"), help_text="Neutral Autopilot 30D max weighted leverage")
-            b.emit("hl_autopilot_max_drift_pct", eff_drift, help_text="Neutral Autopilot max sleeve drift vs target %")
-            b.emit("hl_autopilot_directional_exposure_pct", ap_rt.get("net_directional_exposure_pct"), help_text="Neutral Autopilot net directional exposure %")
-            b.emit("hl_autopilot_directional_sleeve_pct", ap_rt.get("directional_sleeve_pct"), help_text="Neutral Autopilot Crisis-CTA sleeve weight %")
-            b.emit("hl_autopilot_reserve_sleeve_pct", ap_rt.get("reserve_sleeve_pct"), help_text="Neutral Autopilot total reserve (Tier-0 + HLP) weight %")
-            b.emit("hl_autopilot_tier0_reserve_pct", ap_rt.get("tier0_reserve_pct"), help_text="Neutral Autopilot Tier-0 HyperEVM stable lending reserve weight %")
-            b.emit("hl_autopilot_hlp_reserve_pct", ap_rt.get("hlp_reserve_pct"), help_text="Neutral Autopilot HLP reserve weight % (capped <= 10%)")
+            b.emit("hl_autopilot_gross_leverage", ap_rt.get("gross_leverage"), help_text="Capital Autopilot weighted gross leverage")
+            b.emit("hl_autopilot_leverage_30d_max", ap_rt.get("leverage_30d_max"), help_text="Capital Autopilot 30D max weighted leverage")
+            b.emit("hl_autopilot_max_drift_pct", eff_drift, help_text="Capital Autopilot max sleeve drift vs target %")
+            b.emit("hl_autopilot_directional_exposure_pct", ap_rt.get("net_directional_exposure_pct"), help_text="Capital Autopilot net directional exposure %")
+            b.emit("hl_autopilot_directional_sleeve_pct", ap_rt.get("directional_sleeve_pct"), help_text="Capital Autopilot Crisis-CTA sleeve weight %")
+            b.emit("hl_autopilot_reserve_sleeve_pct", ap_rt.get("reserve_sleeve_pct"), help_text="Capital Autopilot total reserve (Tier-0 + HLP) weight %")
+            b.emit("hl_autopilot_tier0_reserve_pct", ap_rt.get("tier0_reserve_pct"), help_text="Capital Autopilot Tier-0 HyperEVM stable lending reserve weight %")
+            b.emit("hl_autopilot_hlp_reserve_pct", ap_rt.get("hlp_reserve_pct"), help_text="Capital Autopilot HLP reserve weight % (capped <= 10%)")
             if ap_rt.get("tier0_lending_apr_pct") is not None:
                 b.emit("hl_autopilot_tier0_lending_apr_pct", ap_rt.get("tier0_lending_apr_pct"), help_text="Live Tier-0 stable lending reserve APR %")
             if ap_rt.get("netting_fee_savings_usd") is not None:

@@ -1,4 +1,4 @@
-# Neutral Autopilot Allocator declarative CLI defaults & env-override mapping.
+# Capital Autopilot Allocator declarative CLI defaults & env-override mapping.
 # Versioned declarative configuration — ZERO secrets, ZERO execution toggles.
 version: "2.2.0"
 strategy_id: "autopilot"
