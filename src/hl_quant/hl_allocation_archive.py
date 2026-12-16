@@ -32,6 +32,7 @@ from hl_quant.common.state_io import exclusive_directory
 from hl_quant.diagnostics.telemetry.risk_stress import build_risk_stress_payload
 from hl_quant.domain.strategy_registry import STRATEGY_REGISTRY, telemetry_sleeve_folders, xsec_engine_ids
 from hl_quant.hyperliquid import HyperliquidInfoClient, collect_candles, collect_funding
+from hl_quant.publication import STATUS_COMPLETE
 
 ARCHIVE_DIR = "hl_allocation_archive"
 SCHEMA = "hl_allocation_archive_v1"
@@ -51,19 +52,8 @@ AUTOPILOT_FIELDS = (
     "yield_stack_weight",
     "risk_telemetry",
 )
-POSITION_FIELDS = (
-    "side",
-    "qty",
-    "entry_px",
-    "last_mark_px",
-    "notional_usd",
-    "signed_notional_usd",
-    "margin_locked_usd",
-    "opened_ms",
-    "cum_funding_usd",
-    "cum_price_pnl_usd",
-    "net_pnl_usd",
-)
+# Candles of 1m interval stay available for about 3.5 days; retry unfinished days within that window.
+MARKET_BACKLOG_DAYS = 3
 ASSET_CTX_FIELDS = ("markPx", "midPx", "oraclePx", "funding", "openInterest", "premium", "dayNtlVlm")
 
 InfoFn = Callable[[dict[str, Any]], Any]
@@ -73,9 +63,25 @@ def _utc_day(ms: int) -> str:
     return datetime.fromtimestamp(ms / 1000, tz=timezone.utc).strftime("%Y-%m-%d")
 
 
+def _scalar_fields(row: Mapping[str, Any], *, depth: int = 2) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for key, value in row.items():
+        if value is None or isinstance(value, (str, int, float, bool)):
+            out[str(key)] = value
+        elif depth > 0 and isinstance(value, Mapping):
+            out[str(key)] = _scalar_fields(value, depth=depth - 1)
+    return out
+
+
 def _compact_positions(positions: Any) -> Any:
+    """Keep every scalar field of each position (legs, sides, sizes, prices); drop lists such as timelines.
+
+    Sleeves store different position schemas (single coin, cross-venue pairs, HIP-3 long/short legs),
+    so no shared whitelist can keep the exposure of all of them.
+    """
+
     def pick(row: Any) -> Any:
-        return {k: row[k] for k in POSITION_FIELDS if k in row} if isinstance(row, Mapping) else None
+        return _scalar_fields(row) if isinstance(row, Mapping) else None
 
     if isinstance(positions, Mapping):
         return {str(coin): pick(row) for coin, row in positions.items()}
@@ -226,10 +232,20 @@ def archive_market_day(
     candles, funding, failures = [], [], []
     for coin in coins:
         try:
-            candles.append(collect_candles(client, coin, "1m", start, end, now_ms=now_ms).rows)
-            funding.append(collect_funding(client, coin, start, end, now_ms=now_ms).rows)
+            got = {
+                "candles": collect_candles(client, coin, "1m", start, end, now_ms=now_ms),
+                "funding": collect_funding(client, coin, start, end, now_ms=now_ms),
+            }
         except Exception as exc:  # noqa: BLE001 - report every missing coin, retry next hour
             failures.append(f"{coin}:{type(exc).__name__}")
+            continue
+        # Empty or truncated history must stay retryable, not be published as a finished day.
+        incomplete = [f"{coin}:{name}_{c.status}" for name, c in got.items() if c.status != STATUS_COMPLETE]
+        if incomplete:
+            failures.extend(incomplete)
+            continue
+        candles.append(got["candles"].rows)
+        funding.append(got["funding"].rows)
     if failures:
         return {"day": day, "status": "failed", "failures": failures}
     out.mkdir(parents=True, exist_ok=True)
@@ -264,10 +280,17 @@ def run_archive(
         "snapshot_errors": snap["errors"],
     }
     if client is not None:
-        day = _utc_day(now_ms - DAY_MS)
-        held = _read_day(archive, day) or [snap]
-        coins = held_xs_coins(held)
-        summary["market_day"] = archive_market_day(data_root, day=day, coins=coins, client=client, now_ms=now_ms)
+        days = []
+        for back in range(MARKET_BACKLOG_DAYS, 0, -1):
+            day = _utc_day(now_ms - back * DAY_MS)
+            if (archive / "market" / day / "manifest.json").is_file():
+                continue
+            held = _read_day(archive, day)
+            if not held and back > 1:
+                continue  # nothing was archived that day, so no held coins to fetch
+            coins = held_xs_coins(held or [snap])
+            days.append(archive_market_day(data_root, day=day, coins=coins, client=client, now_ms=now_ms))
+        summary["market_days"] = days
     write_json_atomic(archive / "latest.json", summary)
     return summary
 

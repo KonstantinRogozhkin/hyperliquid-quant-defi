@@ -36,8 +36,8 @@ def main(
         with HyperliquidInfoClient(base_url=MAINNET_INFO_URL, request_delay_s=0.1) as client:
             summary = run_archive(data_root, now_ms=default_now_ms(), client=client)
     typer.echo(json.dumps(summary, sort_keys=True, default=str))
-    market = summary.get("market_day") or {}
-    if summary.get("snapshot_errors") or market.get("status") == "failed":
+    failed_days = [d for d in summary.get("market_days") or [] if d.get("status") == "failed"]
+    if summary.get("snapshot_errors") or failed_days:
         raise typer.Exit(code=1)
 
 

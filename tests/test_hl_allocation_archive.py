@@ -47,7 +47,7 @@ def _fund(root: Path) -> None:
     )
 
 
-def _handler(calls: list[dict], *, fail_coin: str | None = None):
+def _handler(calls: list[dict], *, fail_coin: str | None = None, late_coin: str | None = None):
     def handle(request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content)
         calls.append(body)
@@ -62,14 +62,17 @@ def _handler(calls: list[dict], *, fail_coin: str | None = None):
         if coin == fail_coin:
             return httpx.Response(400, text="bad coin")
         if kind == "candleSnapshot":
+            day0 = (body["req"]["startTime"] // 86_400_000) * 86_400_000
+            first = 60 if coin == late_coin else 0
             rows = [
-                {"t": DAY0 + i * 60_000, "T": DAY0 + (i + 1) * 60_000 - 1, "s": coin, "i": "1m",
+                {"t": day0 + i * 60_000, "T": day0 + (i + 1) * 60_000 - 1, "s": coin, "i": "1m",
                  "o": "1", "c": "1", "h": "1", "l": "1", "v": "1", "n": 1}
-                for i in range(1440)
+                for i in range(first, 1440)
             ]
             return httpx.Response(200, json=rows)
         if kind == "fundingHistory":
-            rows = [{"coin": coin, "fundingRate": "0.00001", "premium": "0", "time": DAY0 + h * 3_600_000} for h in range(24)]
+            day0 = (body["startTime"] // 86_400_000) * 86_400_000
+            rows = [{"coin": coin, "fundingRate": "0.00001", "premium": "0", "time": day0 + h * 3_600_000} for h in range(24)]
             return httpx.Response(200, json=rows)
         return httpx.Response(404)
 
@@ -114,7 +117,7 @@ def test_market_day_archives_held_xs_coins_once(tmp_path: Path) -> None:
     _fund(tmp_path)
     calls: list[dict] = []
     summary = arc.run_archive(tmp_path, now_ms=NOW, client=_client(_handler(calls)))
-    market = summary["market_day"]
+    [market] = summary["market_days"]
     assert market["status"] == "archived" and market["coins"] == ["BTC", "ETH"]
     out = tmp_path / arc.ARCHIVE_DIR / "market/2026-12-15"
     candles = pd.read_parquet(out / "candles_1m.parquet")
@@ -124,15 +127,16 @@ def test_market_day_archives_held_xs_coins_once(tmp_path: Path) -> None:
 
     calls.clear()
     second = arc.run_archive(tmp_path, now_ms=NOW + 3_600_000, client=_client(_handler(calls)))
-    assert second["market_day"]["status"] == "exists"
+    assert second["market_days"] == []
     assert [c["type"] for c in calls] == ["metaAndAssetCtxs"]
 
 
 def test_market_day_failure_publishes_nothing(tmp_path: Path) -> None:
     _fund(tmp_path)
     summary = arc.run_archive(tmp_path, now_ms=NOW, client=_client(_handler([], fail_coin="ETH")))
-    assert summary["market_day"]["status"] == "failed"
-    assert [f.split(":")[0] for f in summary["market_day"]["failures"]] == ["ETH"]
+    [market] = summary["market_days"]
+    assert market["status"] == "failed"
+    assert [f.split(":")[0] for f in market["failures"]] == ["ETH"]
     assert not (tmp_path / arc.ARCHIVE_DIR / "market/2026-12-15/manifest.json").exists()
 
 
@@ -150,3 +154,42 @@ def test_scheduler_runs_archive_hourly_read_only(tmp_path: Path) -> None:
     argv = job.build_command(Path("/repo"), tmp_path, False)
     assert argv[1].endswith("scripts/analytics/run_hl_allocation_archive.py")
     assert argv[2:] == ["--data-root", str(tmp_path / "paper")]
+
+
+def test_partial_history_stays_retryable(tmp_path: Path) -> None:
+    _fund(tmp_path)
+    summary = arc.run_archive(tmp_path, now_ms=NOW, client=_client(_handler([], late_coin="ETH")))
+    [market] = summary["market_days"]
+    assert market["status"] == "failed" and market["failures"] == ["ETH:candles_partial_history"]
+    assert not (tmp_path / arc.ARCHIVE_DIR / "market/2026-12-15/manifest.json").exists()
+
+
+def test_failed_day_is_retried_after_utc_date_change(tmp_path: Path) -> None:
+    _fund(tmp_path)
+    arc.run_archive(tmp_path, now_ms=NOW - 5 * 3_600_000, client=None)  # 2026-12-15 22:46 snapshot
+    failed = arc.run_archive(tmp_path, now_ms=NOW, client=_client(_handler([], fail_coin="ETH")))
+    assert [d["status"] for d in failed["market_days"]] == ["failed"]
+
+    recovered = arc.run_archive(tmp_path, now_ms=NOW + 86_400_000, client=_client(_handler([])))
+    assert [(d["day"], d["status"]) for d in recovered["market_days"]] == [
+        ("2026-12-15", "archived"),
+        ("2026-12-16", "archived"),
+    ]
+
+
+def test_multi_leg_positions_keep_every_scalar_field() -> None:
+    hip3 = {
+        "NVDA": {
+            "short_symbol": "xyz:NVDA",
+            "long_symbol": "flx:NVDA",
+            "short_qty": 2.0,
+            "long_qty": 2.0,
+            "margin_mode": "isolated",
+            "legs": {"short": {"px": 180.1, "fills": [1, 2]}},
+            "timeline_snapshots": [{"t": 1}],
+        }
+    }
+    compact = arc._compact_positions(hip3)["NVDA"]
+    assert compact["short_symbol"] == "xyz:NVDA" and compact["long_qty"] == 2.0
+    assert compact["legs"] == {"short": {"px": 180.1}}
+    assert "timeline_snapshots" not in compact
