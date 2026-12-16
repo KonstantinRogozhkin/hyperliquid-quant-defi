@@ -36,6 +36,7 @@ import pandas as pd
 from hl_quant.common.num import strict_float
 from hl_quant.common.io import dict_or_empty
 from hl_quant.log_safety import safe_exc_summary
+from hl_quant.mm_paper_corrections import apply_mm_paper_corrections
 from hl_quant.hl_lob_tkan import (
     OnlineTKANEngine,
     RollingAlphaDecayMonitor,
@@ -5865,6 +5866,7 @@ def run_mm_paper_queue_tick(
     obs_utc = datetime.fromtimestamp(ts_ms / 1000.0, tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
     out_dir = data_root / out_subdir
     out_dir.mkdir(parents=True, exist_ok=True)
+    apply_mm_paper_corrections(out_dir)
     summary_path = out_dir / "summary.json"
 
     if params is None:
@@ -7329,6 +7331,7 @@ async def run_mm_paper_ws_loop(
     ws_config_hash = compute_config_hash(eff_params)
     out_dir = data_root / out_subdir
     out_dir.mkdir(parents=True, exist_ok=True)
+    apply_mm_paper_corrections(out_dir)
     summary_path = out_dir / "summary.json"
 
     prev_doc: dict[str, Any] = {}
