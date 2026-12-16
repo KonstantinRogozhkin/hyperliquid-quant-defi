@@ -16,6 +16,7 @@ import json
 import os
 from pathlib import Path
 import sys
+import time
 
 import pandas as pd
 import typer
@@ -27,6 +28,7 @@ if str(SRC) not in sys.path:
 
 from hl_quant import hl_mm_avellaneda_stoikov as mm  # noqa: E402
 from hl_quant import hl_testnet_executor as ex  # noqa: E402
+from hl_quant import mm_testnet_ledger as mtl  # noqa: E402
 from hl_quant import paper_tracker as pt  # noqa: E402
 from hl_quant.common.dotenv import load_dotenv as _load_dotenv  # noqa: E402
 
@@ -128,6 +130,17 @@ def main(
     benchmark_latency: bool = typer.Option(False, help="Run 5,000-tick hot-path tick-to-quote latency benchmark and exit"),
     output_dir: Path = typer.Option(ROOT / "data/paper/hl_mm_testnet", help="Directory for MM session artifacts"),
     telegram: bool = typer.Option(False, help="Send Rich HTML MM session report to Telegram"),
+    live_ledger: bool = typer.Option(
+        True,
+        "--live-ledger/--no-live-ledger",
+        help="With --execute-testnet: read the MM sub-account from Testnet after the session and update ledger.json/ticks.parquet",
+    ),
+    max_drawdown_pct: float = typer.Option(
+        mtl.DEFAULT_MAX_DRAWDOWN_PCT,
+        "--max-drawdown-pct",
+        envvar="HL_MM_TESTNET_MAX_DD_PCT",
+        help="Latch the live MM halt when P&L falls this far (% of net flows) below its peak",
+    ),
 ) -> None:
     if benchmark_latency:
         bench = mm.benchmark_tick_to_quote_latency(5_000)
@@ -172,7 +185,17 @@ def main(
         if execute_testnet:
             if not (priv_key and account_addr):
                 raise typer.BadParameter("HL_TESTNET_PRIVATE_KEY and HL_TESTNET_ACCOUNT_ADDRESS are required for --execute-testnet")
-            adapter = ex.HyperliquidTestnetSDKAdapter(priv_key, account_addr)
+            # Live MM quotes only on its own sub-account: its scheduleCancel and flatten are account-wide
+            # and would otherwise hit the rebalance executor's orders and positions on the master account.
+            sub_addr, sub_reason = mtl.resolve_mm_subaccount()
+            if sub_addr is None:
+                raise typer.BadParameter(f"--execute-testnet needs a dedicated MM sub-account: {sub_reason}")
+            halted, halt_reason = mtl.is_halted(output_dir)
+            if halted:
+                typer.echo(json.dumps({"status": "halted", "halt_reason": halt_reason}))
+                return
+            adapter = ex.HyperliquidTestnetSDKAdapter(priv_key, account_addr, vault_address=sub_addr)
+            account_addr = sub_addr
         else:
             adapter = ex.DryRunAdapter()
         if use_ws:
@@ -210,6 +233,19 @@ def main(
             summaries = {coin_list[0]: summary}
 
     output_dir.mkdir(parents=True, exist_ok=True)
+    if execute_testnet and live_ledger and replay_l2 is None:
+        ledger = mtl.update_mm_testnet_ledger(
+            output_dir,
+            address=account_addr,
+            now_ms=int(time.time() * 1000),
+            max_drawdown_pct=max_drawdown_pct,
+        )
+        typer.echo(
+            json.dumps(
+                {k: ledger.get(k) for k in ("equity_usd", "net_flows_usd", "pnl_usd", "fills_count", "drawdown_pct", "halted")}
+            ),
+            err=True,
+        )
     md_parts = [mm.format_mm_report_markdown(s, params) for s in summaries.values()]
     md = "\n---\n\n".join(md_parts)
     _atomic_write_text(output_dir / "report.md", md)

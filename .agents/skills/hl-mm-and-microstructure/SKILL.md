@@ -28,6 +28,10 @@ description: >-
 6. **Toxic Eviction Persistence, Zombie Quote Cleanup & `OrderLedger` Churn Discipline:**
    - `resolve_unified_mm_universe` must evict `toxic_at_calibration == True` coins alongside 60s-markout-toxic coins, and preserve `toxic_evicted_coins` across ticks after evicted coins leave `eval_queue`.
    - In `LowLatencyExecutionRunner`, always cancel any coin in `_active_quotes` absent from finalized `target_coins` (prevents zombie fallback quotes leaking into `OrderLedger`), isolate partial stale books per-coin (global halt only when all target coins are stale), skip non-`reduceOnly` dust `< $10`, and enforce reprice hysteresis (`HL_LL_MIN_QUOTE_REPRICE_MS >= 5000`, `HL_LL_MIN_REQUOTE_DEADBAND_BPS >= 3.0`) plus `OrderLedger` rotation (`HL_ORDER_LEDGER_MAX_MB=25`).
+7. **Live Testnet MM Sub-Account Isolation (`mm_testnet_live`):**
+   - Live MM quotes only on its own sub-account (`HL_MM_TESTNET_SUBACCOUNT` or `HL_TESTNET_SUBACCOUNTS_JSON["mm_as_sleeve"]`), signed by the Testnet agent key with `vault_address`; `resolve_mm_subaccount` refuses the master `HL_TESTNET_ACCOUNT_ADDRESS`, because `scheduleCancel` and flatten are account-wide and would hit the rebalance executor.
+   - Live P&L comes from the exchange (`mm_testnet_ledger.update_mm_testnet_ledger`: equity − net USDC flows), never from the simulator; its drawdown halt latches until `reset_halt`.
+   - Paper MM marks: a builder-dex price jump ≥1.5× / ≤1/1.5 between observations is a split (`is_corporate_action_price_jump`) — rebase without MTM.
 
 ## Domain Workflows
 

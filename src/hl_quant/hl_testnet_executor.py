@@ -2595,7 +2595,16 @@ class HyperliquidTestnetSDKAdapter:
         account_address: str,
         *,
         require_agent_wallet: bool = False,
+        vault_address: str | None = None,
     ) -> None:
+        """``vault_address`` trades a sub-account of ``account_address``: orders, cancels and
+        ``scheduleCancel`` then act on that sub-account only, never on the master account."""
+        vault = str(vault_address or "").strip() or None
+        if vault is not None:
+            if not (vault.startswith("0x") and len(vault) == 42 and all(ch in "0123456789abcdefABCDEF" for ch in vault[2:])):
+                raise ValueError(f"Invalid sub-account vault_address: {vault_address!r}")
+            if vault.lower() == str(account_address).strip().lower():
+                raise ValueError("vault_address must be a sub-account, not the master account itself")
         try:
             from eth_account import Account
             from hyperliquid.exchange import Exchange
@@ -2604,13 +2613,20 @@ class HyperliquidTestnetSDKAdapter:
         wallet = Account.from_key(private_key)
         self.signer_address = str(wallet.address).lower()
         self.account_address = str(account_address).lower()
+        self.vault_address = vault.lower() if vault is not None else None
         self.is_agent_wallet = self.signer_address != self.account_address
         if require_agent_wallet and not self.is_agent_wallet:
             raise ValueError(
                 "Refusing live execution with master wallet key; configure a trade-only Hyperliquid API/Agent Wallet"
             )
         self.api_url = TESTNET_API_URL
-        self._exchange = Exchange(wallet, base_url=TESTNET_API_URL, account_address=account_address, timeout=10.0)
+        self._exchange = Exchange(
+            wallet,
+            base_url=TESTNET_API_URL,
+            account_address=vault or account_address,
+            vault_address=vault,
+            timeout=10.0,
+        )
 
     @staticmethod
     def _build_sdk_cloid(cloid_str: str | None) -> Any:

@@ -374,7 +374,45 @@ def build_mm_diagnostics_payload(data_root: Path) -> dict[str, Any]:
         "horizon_calibration_audit": horizon_audit,
         "universe_selector_audit": universe_audit,
         "fill_toxicity_matrix": fill_toxicity_matrix,
+        "testnet_live": build_mm_testnet_live_block(data_root),
     }
 
 
-__all__ = ["build_mm_diagnostics_payload"]
+_TESTNET_LIVE_KEYS = (
+    "observed_at_utc",
+    "equity_usd",
+    "net_flows_usd",
+    "pnl_usd",
+    "return_pct",
+    "drawdown_pct",
+    "max_drawdown_pct",
+    "halted",
+    "halt_reason",
+    "fills_count",
+    "fees_usd",
+    "open_positions_count",
+)
+
+
+def build_mm_testnet_live_block(data_root: Path) -> dict[str, Any] | None:
+    """Live P&L of the MM's Testnet sub-account (``hl_mm_testnet_live/ledger.json``), or ``None``.
+
+    Only aggregate numbers and per-coin fill stats leave the worker: no addresses, no fill ids.
+    """
+    doc = _read_json(data_root / "hl_mm_testnet_live" / "ledger.json")
+    if not isinstance(doc, dict) or not doc:
+        return None
+    out: dict[str, Any] = {k: doc.get(k) for k in _TESTNET_LIVE_KEYS}
+    coins = dict_or_empty(doc.get("summaries"))
+    out["coins"] = {
+        str(c): {
+            k: row.get(k)
+            for k in ("fills_count", "maker_share_pct", "notional_usd", "fees_usd", "closed_pnl_usd", "net_pnl_usd")
+        }
+        for c, row in coins.items()
+        if isinstance(row, dict)
+    }
+    return out
+
+
+__all__ = ["build_mm_diagnostics_payload", "build_mm_testnet_live_block"]

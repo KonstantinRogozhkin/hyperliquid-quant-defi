@@ -460,6 +460,21 @@ def _testnet_exec_enabled() -> tuple[bool, str]:
     return True, "active"
 
 
+def _mm_testnet_live_enabled() -> tuple[bool, str]:
+    """Live Testnet MM: Testnet execution opt-in, credentials and a dedicated MM sub-account."""
+    if not _env_flag("HL_MM_TESTNET_LIVE", True):
+        return False, "disabled (HL_MM_TESTNET_LIVE=false)"
+    ok, reason = _testnet_exec_enabled()
+    if not ok:
+        return False, reason
+    from hl_quant.mm_testnet_ledger import resolve_mm_subaccount
+
+    sub, sub_reason = resolve_mm_subaccount()
+    if sub is None:
+        return False, f"disabled ({sub_reason})"
+    return True, "active"
+
+
 def _testnet_attr_enabled() -> tuple[bool, str]:
     if not os.environ.get("HL_TESTNET_ACCOUNT_ADDRESS", "").strip():
         return False, "disabled (missing HL_TESTNET_ACCOUNT_ADDRESS)"
@@ -639,6 +654,25 @@ def build_job_specs() -> list[JobSpec]:
             cmd.extend(["--allow-coins", allow_coins])
         cmd += _env_optional("--max-capital-loss-pct", "HL_TESTNET_MAX_CAPITAL_LOSS_PCT")
         return cmd
+
+    def _mm_testnet_live_cmd(root: Path, data_dir: Path, _tg: bool) -> list[str]:
+        # Execution-plane parameters stay in code + env (never in scheduler_defaults.yaml).
+        return [
+            py,
+            str(root / "scripts/analytics/run_hl_mm_testnet.py"),
+            "--coins",
+            os.environ.get("HL_MM_TESTNET_COINS", "").strip() or "BTC,ETH",
+            "--execute-testnet",
+            "--ws",
+            "--flatten-on-exit",
+            "--duration-sec",
+            os.environ.get("HL_MM_TESTNET_SESSION_SEC", "").strip() or "600",
+            "--no-hip3-growth-mode",
+            "--min-book-spread-bps",
+            os.environ.get("HL_MM_TESTNET_MIN_BOOK_SPREAD_BPS", "").strip() or "0",
+            "--output-dir",
+            str(data_dir / "paper/hl_mm_testnet_live"),
+        ]
 
     def _cross_dex_paper_cmd(root: Path, data_dir: Path, tg: bool) -> list[str]:
         return build_carry_sleeve_cmd("cross_dex_paper", root, data_dir / "paper", telegram=tg, python_exe=py)
@@ -1243,6 +1277,21 @@ def build_job_specs() -> list[JobSpec]:
             is_enabled=_testnet_exec_enabled,
             has_required_credentials=_testnet_exec_creds,
             ledger_lock_name="testnet_executor",
+            plane="execution",
+        ),
+        JobSpec(
+            name="mm_testnet_live",
+            description="Live Avellaneda-Stoikov MM on its own Testnet sub-account + live P&L ledger (15m :08, opt-in)",
+            cron_expr="8,23,38,53 * * * *",
+            minutes=(8, 23, 38, 53),
+            hours=None,
+            timeout_s=780,
+            readonly=False,
+            bootstrap_eligible=False,
+            build_command=_mm_testnet_live_cmd,
+            is_enabled=_mm_testnet_live_enabled,
+            has_required_credentials=_testnet_exec_creds,
+            ledger_lock_name="mm_testnet_live",
             plane="execution",
         ),
         JobSpec(
