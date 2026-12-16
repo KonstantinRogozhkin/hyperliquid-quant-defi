@@ -26,6 +26,14 @@ def _yield_stack_qualifying_protocols(cfg: AutopilotConfig, t0_info: dict[str, A
     return qual
 
 
+# Credit-backed issuers hold less than the general single-protocol cap.
+_CREDIT_PROTOCOL_CAP = {"usdai": 0.05}
+
+
+def _protocol_cap(proto: str, single_cap: float) -> float:
+    return min(single_cap, _CREDIT_PROTOCOL_CAP.get(proto, single_cap))
+
+
 def _effective_yield_stack_cap(cfg: AutopilotConfig, t0_info: dict[str, Any]) -> float:
     """Resolve effective Yield Stack weight cap honoring single-protocol issuer limits.
 
@@ -40,7 +48,9 @@ def _effective_yield_stack_cap(cfg: AutopilotConfig, t0_info: dict[str, Any]) ->
     qual_protos = _yield_stack_qualifying_protocols(cfg, t0_info)
     if not qual_protos:
         return min(base_cap, single_cap)
-    return min(base_cap, len(qual_protos) * single_cap)
+    # Capacity is what the allocator can place. Counting usdai at the full single cap left 5% NAV
+    # labelled as stack but booked at the Tier-0 rate.
+    return min(base_cap, sum(_protocol_cap(proto, single_cap) for proto, _ in qual_protos))
 
 
 def _compute_yield_stack_blended_apr(
@@ -68,7 +78,7 @@ def _compute_yield_stack_blended_apr(
     if not qual:
         return round(t0_apr, 4), {}
     caps: dict[str, float] = {
-        proto: (min(single_cap, 0.05) if proto == "usdai" else single_cap)
+        proto: _protocol_cap(proto, single_cap)
         for proto, _ in qual
     }
     scores: dict[str, float] = {proto: max(0.25, apr_v - t0_apr) for proto, apr_v in qual}

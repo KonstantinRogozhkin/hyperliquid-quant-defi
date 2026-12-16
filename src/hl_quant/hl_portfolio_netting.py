@@ -402,6 +402,9 @@ _XS_EXPOSURE_SLEEVES = (
     ("xs_session_vol_paper", "hl_xs_session_vol_paper"),
     ("xs_clv_pressure_paper", "hl_xs_clv_pressure_paper"),
     ("xs_funding_vr_paper", "hl_xs_funding_vr_paper"),
+    # Same xsec engine and position format. Without it the per-coin cap and the minute risk watch
+    # cannot see the pool's legs, so it could never leave QUARANTINE safely.
+    ("promoted_alpha_pool_paper", "hl_promoted_alpha_pool_paper"),
 )
 # Every checkpoint ``_read_child_sleeve_exposures`` reads; the cache is checked against their stat.
 _CHILD_EXPOSURE_FOLDERS = (

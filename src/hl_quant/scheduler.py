@@ -1735,6 +1735,9 @@ def _xs_meta_combiner_cmd(root: Path, data_dir: Path, _tg: bool) -> list[str]:
         cmd.append("--realistic-alo-fill")
     else:
         cmd.append("--no-realistic-alo-fill")
+    # Research: a 4h-rebalance shadow of the funding core against its standalone baseline.
+    if _env_flag("HL_XS_REBALANCE_SHADOWS", True):
+        cmd.append("--rebalance-shadows")
     return cmd
 
 

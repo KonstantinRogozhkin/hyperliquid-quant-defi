@@ -414,3 +414,43 @@ def test_pending_time_stop_fetches_history_outside_signal_panel_once(tmp_path: P
     assert calls[1]["coin"] == "TINY"
     assert "TINY" in ctxs and "TINY" not in candles and "TINY" not in history
     assert len(scheduled.rows["TINY"]) == 24
+
+
+def test_rebalance_shadows_trade_less_on_live_inputs_without_touching_live_sleeves(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Shadow books of the funding core: the live config standalone and a 4h rebalance, same data."""
+    now_ms = 1_796_500_000_000
+    ctxs, candles, funding = _make_synthetic_market(now_ms, n_hours=800)
+    monkeypatch.setattr(xsec, "fetch_xsec_live_inputs", lambda *a, **k: (ctxs, candles, funding))
+    dvol = {"ok": True, "btc_dvol": 52.0, "btc_dvol_24h_ratio": 1.01}
+
+    plain, shadowed = tmp_path / "plain", tmp_path / "shadowed"
+    xsmc.run_xs_meta_combiner_tick(data_root=plain, now_ms=now_ms, btc_dvol_snap=dvol)
+    res = xsmc.run_xs_meta_combiner_tick(data_root=shadowed, now_ms=now_ms, btc_dvol_snap=dvol, rebalance_shadows=True)
+
+    # The live sleeves are identical with and without the shadows.
+    for _sid, folder, _factory in xsmc.XS_SLEEVE_SPECS:
+        assert json.loads((plain / folder / "state.json").read_text()) == json.loads(
+            (shadowed / folder / "state.json").read_text()
+        )
+    shadows = res["state"]["rebalance_shadow"]
+    assert set(shadows) == {
+        f"{sid}__{variant}" for sid in xsmc.ACTIVE_FUNDING_CORE_SLEEVES for variant in ("baseline", "slow4h")
+    }
+    for key, row in shadows.items():
+        assert "error" not in row, key
+        assert row["equity_usd"] > 0
+        sid, variant = key.split("__")
+        assert (xsmc.rebalance_shadow_dir(shadowed, sid, variant) / "state.json").is_file()
+    persisted = json.loads((shadowed / "hl_xs_meta_combiner" / "state.json").read_text())
+    assert persisted["rebalance_shadow"] == shadows
+
+
+def test_slow_shadow_keeps_the_ema_time_constant_and_widens_the_deadband() -> None:
+    cfg = xsmc.XS_SLEEVE_SPECS[1][2]()  # xs_funding_shock_paper: hourly, alpha 0.08, deadband 0.03
+    slow = xsmc.rebalance_shadow_configs(cfg)["slow4h"]
+    assert slow.rebalance_interval_hours == 4.0
+    assert (1 - slow.weight_ema_alpha) == pytest.approx((1 - cfg.weight_ema_alpha) ** 4, abs=1e-6)
+    assert slow.rebalance_deadband_frac == pytest.approx(2 * cfg.rebalance_deadband_frac)
+    assert xsmc.rebalance_shadow_configs(cfg)["baseline"] == cfg

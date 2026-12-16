@@ -103,7 +103,7 @@
     },
     "bootstrap_cost_usd": 0.0,
     "build_sha": "dev",
-    "config_hash": "d9a313196854",
+    "config_hash": "a3c00e6af52f",
     "cta_marks_ts_ms": 1796344800000,
     "cta_state": {
      "assets": {
@@ -1006,7 +1006,7 @@
      5.0,
      false,
      "dev",
-     "d9a313196854"
+     "a3c00e6af52f"
     ]
    ]
   },
@@ -1050,7 +1050,7 @@
    },
    "bootstrap_cost_usd": 0.0,
    "build_sha": "dev",
-   "config_hash": "d9a313196854",
+   "config_hash": "a3c00e6af52f",
    "cta_marks_ts_ms": 1796344800000,
    "cta_state": {
     "assets": {

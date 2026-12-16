@@ -91,7 +91,7 @@
     },
     "bootstrap_cost_usd": 0.0,
     "build_sha": "dev",
-    "config_hash": "06205213ea45",
+    "config_hash": "f871c9d80733",
     "cta_marks_ts_ms": 1796640000000,
     "cta_state": {
      "assets": {
@@ -388,13 +388,11 @@
      "dust_unwound_sleeves": [],
      "dynamic_idle_floor_release": {
       "adjusted_floors": {
-       "cex_dex_paper": 0.18,
        "stat_arb_paper": 0.009
       },
       "enabled": true,
       "reallocated_weight": 0.071,
       "released_by_sleeve": {
-       "cex_dex_paper": 0.0,
        "stat_arb_paper": 0.051
       },
       "released_total_weight": 0.051
@@ -927,7 +925,7 @@
      6.89,
      false,
      "dev",
-     "06205213ea45"
+     "f871c9d80733"
     ]
    ]
   },
@@ -1007,7 +1005,7 @@
    },
    "bootstrap_cost_usd": 0.0,
    "build_sha": "dev",
-   "config_hash": "06205213ea45",
+   "config_hash": "f871c9d80733",
    "cta_marks_ts_ms": 1796640000000,
    "cta_state": {
     "assets": {
@@ -1304,13 +1302,11 @@
     "dust_unwound_sleeves": [],
     "dynamic_idle_floor_release": {
      "adjusted_floors": {
-      "cex_dex_paper": 0.18,
       "stat_arb_paper": 0.009
      },
      "enabled": true,
      "reallocated_weight": 0.071,
      "released_by_sleeve": {
-      "cex_dex_paper": 0.0,
       "stat_arb_paper": 0.051
      },
      "released_total_weight": 0.051

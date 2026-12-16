@@ -282,6 +282,10 @@ class AutopilotConfig:
     min_stat_arb_weight: float = 0.0
     min_micro_alpha_weight: float = 0.0
     min_healthy_cex_dex_weight: float = 0.0
+    # Keep the healthy CEXxDEX floor whatever the momentary slot usage. Opportunities last hours, the
+    # allocator moves in 6% steps behind a 5% deadband, and idle sleeve cash already earns Tier-0, so
+    # scaling the floor by deployed_frac kept the sleeve underweight exactly when spreads opened.
+    cex_dex_floor_ignores_deployment: bool = True
     min_healthy_cross_dex_weight: float = 0.0
     min_xsec_alpha_weight: float = 0.0
     min_xs_funding_shock_weight: float = 0.0

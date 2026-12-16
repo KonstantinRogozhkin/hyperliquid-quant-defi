@@ -378,6 +378,9 @@ def compute_autopilot_target_weights(
     trade_grace_window_ms = 24 * 3_600_000
     eff_now_ms_idle = int(now_ms) if now_ms is not None else int(time.time() * 1000)
 
+    def _keeps_time_averaged_floor(s_name: str) -> bool:
+        return s_name == "cex_dex_paper" and cfg.cex_dex_floor_ignores_deployment
+
     def _is_event_driven_grace_exempt(s_name: str, eq_m: float) -> bool:
         if s_name not in event_driven_grace_sleeves or not _is_healthy_sleeve(s_name, eq_m):
             return False
@@ -397,7 +400,10 @@ def compute_autopilot_target_weights(
         raw_base_floors = {
             s_name: s_fl
             for s_name, s_fl, eq_m in dynamic_floor_specs_base
-            if s_fl > 0.0 and _is_healthy_sleeve(s_name, eq_m) and not _is_event_driven_grace_exempt(s_name, eq_m)
+            if s_fl > 0.0
+            and _is_healthy_sleeve(s_name, eq_m)
+            and not _is_event_driven_grace_exempt(s_name, eq_m)
+            and not _keeps_time_averaged_floor(s_name)
         }
         dep_by_floor_sleeve = {
             k: max(0.0, min(1.0, as_float((sleeves.get(k) or {}).get("deployed_frac"), 0.0)))
@@ -478,10 +484,11 @@ def compute_autopilot_target_weights(
                     cx_fl_sw = dynamic_adjusted_floors.get(
                         "cex_dex_paper", min(cfg.min_healthy_cex_dex_weight, _sleeve_cap("cex_dex_paper"))
                     )
-                    if cfg.sweep_all_idle_cash and dep_f < 0.35:
+                    scale_by_usage = cfg.sweep_all_idle_cash and not _keeps_time_averaged_floor(n)
+                    if scale_by_usage and dep_f < 0.35:
                         margin_budget_frac = min(1.0, max(0.15, dep_f * 1.35))
                         cx_fl_sw = min(cx_fl_sw, max(0.01, cfg.min_healthy_cex_dex_weight * margin_budget_frac))
-                    elif cfg.sweep_all_idle_cash and dep_f < 0.65:
+                    elif scale_by_usage and dep_f < 0.65:
                         cx_est_apr = estimate_sleeve_expected_apr_pct(
                             "cex_dex_paper", sleeves, cfg=cfg, tier0_apr_pct=t0_apr_sweep
                         )
@@ -724,7 +731,7 @@ def compute_autopilot_target_weights(
                     continue
                 cap_n = _sleeve_cap(n)
                 dep_n = max(0.0, min(1.0, as_float((sleeves.get(n) or {}).get("deployed_frac"), 0.0)))
-                if cfg.sweep_all_idle_cash and n in _carry_pref and dep_n < 0.35:
+                if cfg.sweep_all_idle_cash and n in _carry_pref and dep_n < 0.35 and not _keeps_time_averaged_floor(n):
                     cap_n = min(cap_n, max(final.get(n, 0.0), cap_n * min(1.0, max(0.15, dep_n * 1.35))))
                 room_n = max(0.0, cap_n - final.get(n, 0.0))
                 if cfg.max_xs_cluster_weight > 0.0 and SLEEVE_RISK_CLUSTERS.get(n) == "xs_momentum_cluster":

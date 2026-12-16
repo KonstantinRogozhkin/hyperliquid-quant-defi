@@ -199,8 +199,10 @@ from hl_quant.autopilot.caps import (
     _promoted_pool_graduation_policy as _promoted_pool_graduation_policy,
 )
 from hl_quant.autopilot.yield_stack import (
+    _CREDIT_PROTOCOL_CAP as _CREDIT_PROTOCOL_CAP,
     _compute_yield_stack_blended_apr as _compute_yield_stack_blended_apr,
     _effective_yield_stack_cap as _effective_yield_stack_cap,
+    _protocol_cap as _protocol_cap,
     _yield_stack_qualifying_protocols as _yield_stack_qualifying_protocols,
 )
 from hl_quant.autopilot.portable_alpha import (
