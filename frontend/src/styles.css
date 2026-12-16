@@ -2398,7 +2398,7 @@ tr.deal-row:focus-visible .deal-chevron {
 }
 
 .desk-sidebar {
-  width: 248px;
+  width: 256px;
   flex-shrink: 0;
   background: #0b1120;
   border-right: 1px solid var(--border);
@@ -7295,4 +7295,60 @@ tr.deal-row:focus-visible .deal-chevron {
   .pipe-step-card {
     transition: none;
   }
+}
+
+/* ============================================================================
+   Unified shell header (Simple & PRO): one 64px row, identical brand block and
+   controls in identical order, so switching modes never moves anything.
+   ============================================================================ */
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.sidebar-brand { padding: 18px 18px 14px; }
+.sidebar-brand-title { font-size: 15px; text-transform: uppercase; letter-spacing: .01em; }
+.sidebar-brand-suffix { display: none; }
+.sidebar-brand-sub { display: block; margin-top: 3px; color: var(--muted); font-size: 13px; }
+.sidebar-brand-meta { min-height: 24px; }
+.sidebar-status-btn { font-family: inherit; font-size: 13px; }
+
+.desk-topbar {
+  min-height: 64px;
+  padding: 0 24px;
+  flex-wrap: nowrap;
+  gap: 16px;
+  background: rgba(9, 17, 30, 0.94);
+  border-bottom: 1px solid var(--border);
+}
+.desk-topbar .topbar-left { flex: 1 1 auto; overflow: hidden; }
+.topbar-breadcrumb {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 14px;
+}
+.topbar-breadcrumb strong, .topbar-crumb-home { font-weight: 700; color: var(--text); }
+.topbar-crumb-home { padding: 0; border: 0; background: none; font: inherit; font-weight: 700; cursor: pointer; }
+.topbar-crumb-home:hover { color: var(--cyan); }
+.topbar-crumb { display: inline-flex; gap: 8px; color: var(--muted); }
+.desk-topbar .topbar-controls-clean { flex: 0 0 auto; flex-wrap: nowrap; align-items: center; width: auto; margin-left: auto; }
+.desk-topbar .notif-trigger-label { display: none; }
+
+@media (max-width: 960px) {
+  .desk-topbar { flex-wrap: wrap; padding: 10px 14px; }
+  .desk-topbar .topbar-controls-clean { flex: 1 1 100%; flex-wrap: wrap; margin-left: 0; }
+  .topbar-crumb { display: none; }
 }

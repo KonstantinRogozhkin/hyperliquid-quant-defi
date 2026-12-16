@@ -623,30 +623,22 @@ function Desk() {
       <kbd className="cmdk-kbd">⌘K</kbd>
     </button>
   );
-  const tools = (
-    <>
-      {cmdkButton}
-
-      {modeToggle}
-
-      <LangToggle />
-
-      <Tip
-        text={g("pillAlerts").tip}
-        className={`pill ${anyAlert ? "pill-warn" : "pill-ok pill-quiet-ok"}`}
-      >
-        <button
-          type="button"
-          className="pill-inner-btn"
-          onClick={() => navigate("radar", "signals")}
-        >
-          {anyAlert
-            ? t("⚡ On-Chain Alerts Active", "⚡ Активны on-chain алерты")
-            : t("● Calm Regime", "● Спокойный режим")}
-        </button>
-      </Tip>
-
-    </>
+  // One header for both modes: identical controls in identical order so switching Simple/PRO never shifts them.
+  const alertsPill = (
+  <Tip
+    text={g("pillAlerts").tip}
+    className={`pill ${anyAlert ? "pill-warn" : "pill-ok pill-quiet-ok"}`}
+  >
+    <button
+      type="button"
+      className="pill-inner-btn"
+      onClick={() => navigate("radar", "signals")}
+    >
+      {anyAlert
+        ? t("⚡ On-Chain Alerts Active", "⚡ Активны on-chain алерты")
+        : t("● Calm Regime", "● Спокойный режим")}
+    </button>
+  </Tip>
   );
 
   return (
@@ -675,7 +667,7 @@ function Desk() {
             <h1 className="sidebar-brand-title">
               Hyperliquid Quant DeFi<span className="sidebar-brand-suffix"> · Live Desk</span>
             </h1>
-            {overview && <span className="sidebar-brand-sub">{t("Client portal", "Личный кабинет")}</span>}
+            <span className="sidebar-brand-sub">{overview ? t("Client portal", "Личный кабинет") : "Live Desk"}</span>
             <span className="sidebar-brand-mini mono" aria-hidden="true">
               HL
             </span>
@@ -829,47 +821,42 @@ function Desk() {
             >
               ☰
             </button>
-            <div className="topbar-title-group">
-              <div className="topbar-breadcrumb">
-                <strong>{lang === "ru" ? currentMeta.ru : currentMeta.en}</strong>
-                {overview && (
-                  <span className="topbar-crumbs">
-                    <span aria-hidden="true">•</span> {t("Client portal", "Личный кабинет")}
-                    {data && <><span aria-hidden="true">•</span> {formatCompactUpdatedUtc(data.generated_at_utc)}</>}
-                  </span>
-                )}
-              </div>
-              <div className="brand-sub" hidden={overview && Boolean(data)}>
-                {data
-                  ? `${t("Updated:", "Обновлено:")} ${formatCompactUpdatedUtc(data.generated_at_utc)}`
-                  : t("Connecting…", "Подключение…")}
-              </div>
+            <div className="topbar-breadcrumb">
+              {workspace === "home" ? (
+                <strong>{lang === "ru" ? ROUTE_TITLES.home.ru : ROUTE_TITLES.home.en}</strong>
+              ) : (
+                <button type="button" className="topbar-crumb-home" onClick={() => navigate("home")}>
+                  {lang === "ru" ? ROUTE_TITLES.home.ru : ROUTE_TITLES.home.en}
+                </button>
+              )}
+              {workspace !== "home" &&
+                [lang === "ru" ? currentMeta.groupRu : currentMeta.groupEn, lang === "ru" ? currentMeta.ru : currentMeta.en]
+                  .filter(Boolean)
+                  .map((crumb) => (
+                    <span key={crumb} className="topbar-crumb">
+                      <span aria-hidden="true">•</span> {crumb}
+                    </span>
+                  ))}
+              <span className="topbar-crumb">
+                <span aria-hidden="true">•</span>{" "}
+                {data ? (
+                  <><span className="sr-only">{t("Updated:", "Обновлено:")} </span>{formatCompactUpdatedUtc(data.generated_at_utc)}</>
+                ) : t("Connecting…", "Подключение…")}
+              </span>
             </div>
           </div>
 
           <div className="controls topbar-controls-clean">
-            {overview ? <>{cmdkButton}{modeToggle}<LangToggle /></> : tools}
-            {(!shaAligned || proMode) && (
-              <Tip
-                text={`${g("pillSha").tip} (FE ${feSha} / BE ${beSha})`}
-                className={`pill ${shaAligned ? "pill-info pill-quiet-sha" : "pill-warn"}`}
-              >
-                FE {shortSha(feSha)} · BE {shortSha(beSha)}
-              </Tip>
-            )}
-
-            {!overview && (
-              <button
-                type="button"
-                className={`btn btn-sm ${workspace === "wallet" ? "tab-active" : ""}`}
-                onClick={() => navigate("wallet")}
-              >
-                {walletSession?.authenticated && walletSession.address
-                  ? `🦊 ${shortWallet(walletSession.address)}`
-                  : t("🦊 Wallet", "🦊 Кошелёк")}
-              </button>
-            )}
-
+            {modeToggle}
+            <LangToggle />
+            {alertsPill}
+            <Tip
+              text={`${g("pillSha").tip} (FE ${feSha} / BE ${beSha})`}
+              className={`pill ${shaAligned ? "pill-info pill-quiet-sha" : "pill-warn"}`}
+            >
+              FE {shortSha(feSha)} · BE {shortSha(beSha)}
+            </Tip>
+            {cmdkButton}
             <button
               type="button"
               className="btn btn-sm btn-icon-compact"

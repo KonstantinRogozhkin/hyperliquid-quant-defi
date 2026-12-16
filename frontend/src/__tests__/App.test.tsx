@@ -599,9 +599,15 @@ describe("App", () => {
     expect(await screen.findByRole("heading", { name: /Hyperliquid Quant DeFi/ })).toBeInTheDocument();
     expect(await screen.findByTestId("simple-home")).toHaveTextContent("Market: on-chain alerts");
     expect(screen.getByRole("button", { name: "Simple" })).toHaveAttribute("aria-pressed", "true");
-    expect(screen.queryByText("FE 3b4d8f21 · BE 3b4d8f21")).not.toBeInTheDocument();
+    // Unified header: the same controls render in both modes, so switching Simple/PRO never shifts them.
+    const header = screen.getByRole("banner");
+    const controlsIn = () =>
+      within(header).getAllByRole("button").map((b) => b.getAttribute("aria-label") || b.textContent);
+    const simpleControls = controlsIn();
+    expect(screen.getByText("FE 3b4d8f21 · BE 3b4d8f21")).toHaveClass("pill-info");
 
     await user.click(screen.getByRole("button", { name: "PRO" }));
+    expect(controlsIn()).toEqual(simpleControls);
     const shaPill = screen.getByText("FE 3b4d8f21 · BE 3b4d8f21");
     expect(shaPill).toHaveClass("pill-info");
 

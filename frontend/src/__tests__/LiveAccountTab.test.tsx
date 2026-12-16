@@ -291,9 +291,8 @@ describe("4-Workspace UX v2, Simple/PRO mode & MetaMask SIWE", () => {
     expect(within(spreadsSection).queryByText("TRUMP")).not.toBeInTheDocument();
     expect(within(spreadsSection).getByText("ETH")).toBeInTheDocument();
 
-    // Jump to Real Wallet via header 🦊 Wallet button -> Connect MetaMask & Sign SIWE
-    const header = screen.getByRole("banner");
-    await user.click(within(header).getByRole("button", { name: /Wallet/i }));
+    // Jump to Real Wallet via the sidebar wallet item -> Connect MetaMask & Sign SIWE
+    await user.click(within(nav).getByRole("button", { name: /My Wallet|^Wallet$/i }));
     const connectBtn = await screen.findByTestId("connect-wallet-btn");
     await user.click(connectBtn);
 
