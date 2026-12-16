@@ -1,0 +1,115 @@
+import { render, screen, within } from "@testing-library/react";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { SimpleHome } from "../components/SimpleHome";
+import { LangProvider } from "../i18n";
+import type { OverviewPayload, PaperRiskWatch, PaybackStrategyRow } from "../types";
+
+const tick = Date.parse("2026-12-15T12:40:00Z");
+const stamp = Date.parse("2026-12-15T14:35:00Z");
+
+const watch: PaperRiskWatch = {
+  base_tick_ms: tick,
+  ts_ms: stamp,
+  budget: { day_utc: Math.floor(stamp / 86_400_000), daily_pnl_usd: 90, drawdown_pct: 0, opening_net_usd: 250_637, mode: "normal" },
+  estimated_net_usd: 250_727,
+  next_loss_buffer_usd: 461,
+  urgent: false,
+  quotes_received: 34,
+  quotes_required: 34,
+};
+
+const payback = {
+  strategy_id: "autopilot",
+  starting_capital_usd: 250_000,
+  current_equity_usd: 250_727,
+  observed_net_pnl_per_day_usd: 41,
+  current_net_apr_pct: 7.8,
+  reference_tier0_apr_pct: 7.3,
+  status_code: "in_profit",
+  fees_recovered_pct: 100,
+  history: [{ date: "2026-11-26", equity_usd: 250_000 }, { date: "2026-12-15", equity_usd: 250_727 }],
+} as PaybackStrategyRow;
+
+function overview(w: PaperRiskWatch | null, extra: Partial<OverviewPayload> = {}): OverviewPayload {
+  return {
+    generated_at_utc: "2026-12-15 14:35 UTC",
+    autopilot: {
+      last_tick_ms: tick,
+      starting_capital_usd: 250_000,
+      net_equity_usd: 250_727,
+      sleeves: [
+        { name: "hyperevm_yield_stack", actual_weight_pct: 50 },
+        { name: "tier0_lending_reserve", actual_weight_pct: 25 },
+        { name: "cex_dex_paper", actual_weight_pct: 8 },
+        { name: "hip3_paper", actual_weight_pct: 5 },
+        { name: "crisis_cta", actual_weight_pct: 12 },
+      ],
+    },
+    autopilot_watch: w,
+    frontier_history: { hlp_apr_pct: 3.9 },
+    ...extra,
+  } as unknown as OverviewPayload;
+}
+
+function view(data: OverviewPayload) {
+  return (
+    <LangProvider>
+      <SimpleHome data={data} primaryPayback={payback} openDealsCount={32} walletSession={null} onNavigate={() => undefined} />
+    </LangProvider>
+  );
+}
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  vi.setSystemTime(stamp);
+  localStorage.setItem("hl_desk_lang", "en");
+});
+afterEach(() => {
+  vi.useRealTimers();
+  localStorage.removeItem("hl_desk_lang");
+});
+
+it("shows the client portfolio summary, fund details and plain-language allocation", () => {
+  render(view(overview(watch)));
+  const home = screen.getByTestId("simple-home");
+  expect(home).toHaveTextContent("Fund status: Running normally");
+  expect(home).toHaveTextContent("HLP Vault: +3.9% a year");
+  expect(home).toHaveTextContent("Market: Stable");
+  expect(home).toHaveTextContent("Demo capital");
+  expect(home).toHaveTextContent("Current balance$250 727+$90 (+0.04%) today");
+  expect(home).toHaveTextContent("Total invested$250 000Starting demo capital");
+  expect(home).toHaveTextContent("Total income+$727+$41 a day on average");
+  expect(home).toHaveTextContent("~7.8% APR");
+
+  const fund = screen.getByTestId("simple-fund-card");
+  expect(fund).toHaveTextContent("Started: 2026-11-26");
+  expect(fund).toHaveTextContent("Average income: +$41 a day");
+  expect(fund).toHaveTextContent("Active trades32");
+  expect(fund).toHaveTextContent("Fund feesRecovered");
+  expect(fund).toHaveTextContent("Risk limitProtected");
+  // cex_dex + hip3 roll up into one plain-language bucket
+  expect(fund).toHaveTextContent("HyperEVM yield strategies 50%");
+  expect(fund).toHaveTextContent("Liquid reserve 25%");
+  expect(fund).toHaveTextContent("Arbitrage & carry 13%");
+  expect(fund).toHaveTextContent("Defensive assets 12%");
+  // Demo fund: no fake deposit / withdrawal actions
+  expect(within(fund).queryByRole("button", { name: /deposit|withdraw/i })).toBeNull();
+  expect(screen.getByTestId("simple-wallet-card")).toHaveTextContent("Connect wallet");
+});
+
+it("never presents an incomplete or stale estimate as a normal risk check", () => {
+  const { rerender } = render(view(overview({ ...watch, quotes_received: 12 })));
+  expect(screen.getByTestId("simple-home")).toHaveTextContent("Fund status: Partial estimate");
+  expect(screen.getByRole("status")).toHaveTextContent("Incomplete data");
+  expect(screen.getByTestId("simple-home")).not.toHaveTextContent("Protected");
+
+  rerender(view(overview({ ...watch, base_tick_ms: tick - 1 })));
+  const home = screen.getByTestId("simple-home");
+  expect(home).toHaveTextContent("Waiting for a fresh risk check");
+  expect(home).toHaveTextContent("Today's return—");
+  // Falls back to the settled fund equity, labelled as since-start rather than today
+  expect(home).toHaveTextContent("+$727 (+0.29%) since start");
+
+  rerender(view(overview(watch, { circuit_breaker: { tripped: true } } as Partial<OverviewPayload>)));
+  expect(screen.getByTestId("simple-home")).toHaveTextContent("Fund status: Protective pause");
+});

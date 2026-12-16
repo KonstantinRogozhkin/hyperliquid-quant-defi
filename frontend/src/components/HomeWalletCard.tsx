@@ -14,11 +14,11 @@ type AccountState =
   | { status: "error" }
   | { status: "ok"; account: LiveAccountPayload };
 
-function shortWallet(addr: string): string {
+export function shortWallet(addr: string): string {
   return addr.length >= 12 ? `${addr.slice(0, 6)}...${addr.slice(-4)}` : addr;
 }
 
-function ruPlural(n: number, one: string, few: string, many: string): string {
+export function ruPlural(n: number, one: string, few: string, many: string): string {
   const mod10 = n % 10;
   const mod100 = n % 100;
   if (mod10 === 1 && mod100 !== 11) return one;
@@ -39,7 +39,7 @@ export function minLiqBufferPct(account: LiveAccountPayload): number | null {
   return min;
 }
 
-function useHomeAccount(address: string | null): AccountState | null {
+export function useHomeAccount(address: string | null): AccountState | null {
   const [state, setState] = useState<AccountState | null>(null);
   useEffect(() => {
     if (!address) {

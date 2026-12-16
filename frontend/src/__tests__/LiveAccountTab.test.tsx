@@ -259,9 +259,9 @@ describe("4-Workspace UX v2, Simple/PRO mode & MetaMask SIWE", () => {
 
     await screen.findByText(/Updated:/i);
 
-    // Sidebar exposes grouped human-centric navigation (Overview, Portfolio, Markets, Strategies incl. Pipeline, Tools)
+    // Simple mode sidebar: 5 client-portal items plus every other desk section under "More"
     const nav = screen.getByRole("navigation", { name: /Dashboard sections/i });
-    expect(within(nav).getAllByRole("button")).toHaveLength(12);
+    expect(within(nav).getAllByRole("button")).toHaveLength(13);
     expect(screen.getByTestId("home-workspace")).toBeInTheDocument();
 
     // Zero /api/v1/live/* or /api/v1/auth/* calls while viewing Home Overview — except the single
@@ -401,7 +401,7 @@ describe("4-Workspace UX v2, Simple/PRO mode & MetaMask SIWE", () => {
     const user = userEvent.setup();
     render(<App />);
     const nav = screen.getByRole("navigation", { name: /Dashboard sections/i });
-    await user.click(within(nav).getByRole("button", { name: /My Wallet/i }));
+    await user.click(within(nav).getByRole("button", { name: /My Wallet|^Wallet$/i }));
 
     const pollSelect = await screen.findByLabelText("Live poll interval");
     await user.selectOptions(pollSelect, "0");

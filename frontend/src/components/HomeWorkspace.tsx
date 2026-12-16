@@ -1,4 +1,3 @@
-import { FundHistory } from "./FundHistory";
 import { FundPace } from "./FundPace";
 import { FundRiskWatch } from "./FundRiskWatch";
 import { useMemo } from "react";
@@ -15,6 +14,7 @@ import type {
 import { FundEquityChart } from "./HomeVisuals";
 import { HomeWalletCard } from "./HomeWalletCard";
 import { LivePnlBoard } from "./LivePnlBoard";
+import { SimpleHome } from "./SimpleHome";
 
 const EXPERIMENTAL_HOME_STRATEGIES = new Set([
   "metamodel_paper",
@@ -160,15 +160,21 @@ export function HomeWorkspace({
   const cbTripped = Boolean(data?.circuit_breaker?.tripped);
   const activeAlertsCount = (data?.onchain_events?.active_alert_keys ?? []).length;
 
-  const history = !proMode && (
-    <FundHistory history={data?.payback?.strategies?.find((s) => s.strategy_id === "autopilot")?.history ?? []}
-      onAnalyze={() => onNavigate("portfolio", "pnl")} />
-  );
-
   return (
     <div className="stack" data-testid="home-workspace">
-      {/* Compact 1-line Market & Risk Pulse */}
-      {(proMode || cbTripped) && <section className={`home-pulse-bar${anyAlert || cbTripped ? " is-alert" : ""}`}>
+      {/* Simple mode: client-portal overview */}
+      {!proMode && (
+        <SimpleHome
+          data={data}
+          primaryPayback={primaryPayback}
+          openDealsCount={openDealsCount}
+          walletSession={walletSession}
+          onNavigate={onNavigate}
+        />
+      )}
+
+      {/* PRO: compact 1-line Market & Risk Pulse */}
+      {proMode && <section className={`home-pulse-bar${anyAlert || cbTripped ? " is-alert" : ""}`}>
         <div className="home-pulse-items">
           <span className={`home-pulse-dot ${anyAlert ? "is-warn" : "is-ok"}`} aria-hidden="true" />
           <span className={anyAlert ? "warn" : "pos"} style={{ fontWeight: 600 }}>
@@ -202,15 +208,14 @@ export function HomeWorkspace({
         </button>
       </section>}
 
-      {data?.autopilot ? (
+      {proMode && data?.autopilot && (
         <FundRiskWatch
-          history={history}
           fund={data.autopilot}
           watch={data.autopilot_watch}
           ticks={data.autopilot_equity_curve}
           sleeveName={(name) => humanSleeveName(name, lang)}
         />
-      ) : history}
+      )}
 
       {/* Two Clear Money Pillars: Demo Autopilot Fund vs Personal Wallet */}
       {proMode && <div className="home-pillars">

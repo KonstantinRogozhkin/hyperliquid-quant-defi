@@ -77,29 +77,3 @@ it("shows reserve admission separately from the portfolio loss limit", () => {
   } }));
   expect(screen.getByTestId("fund-risk-watch")).toHaveTextContent("USDT0/USDC outside tolerance");
 });
-
-it("keeps historical calculations available when the overview estimate expires", () => {
-  render(<LangProvider>
-    <FundRiskWatch fund={{ last_tick_ms: tick }} watch={mark} sleeveName={(s) => s}
-      history={<section>Fund history</section>} />
-  </LangProvider>);
-  expect(screen.getByText("Risk increases frozen")).toBeVisible();
-  expect(screen.getByText("basket")).toBeVisible();
-  expect(screen.getByText("16:48 UTC")).toBeVisible();
-  act(() => vi.advanceTimersByTime(300000));
-  expect(screen.queryByText("basket")).toBeNull();
-  expect(screen.queryByText("-$40")).toBeNull();
-  expect(screen.getByText("Fund history")).toBeVisible();
-  expect(screen.getByRole("status")).toHaveTextContent("Waiting for a fresh risk check");
-});
-
-it("never presents incomplete prices as a normal risk check in the overview", () => {
-  render(<LangProvider>
-    <FundRiskWatch fund={{ last_tick_ms: tick }} sleeveName={(s) => s}
-      watch={{ ...mark, budget: { ...mark.budget, mode: "normal" }, quotes_received: 1 }}
-      history={<section>Fund history</section>} />
-  </LangProvider>);
-  expect(screen.getByText("Partial estimate")).toBeVisible();
-  expect(screen.queryByText("Normal mode")).toBeNull();
-  expect(screen.getByTestId("fund-risk-watch")).not.toHaveTextContent("$461");
-});
