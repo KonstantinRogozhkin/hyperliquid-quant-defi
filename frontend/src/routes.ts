@@ -10,6 +10,16 @@ export interface DeskRoute {
   sub?: string;
 }
 
+/** Strategy pages live under the catalog: route `{ workspace: "strategies", sub: "strategy:<id>" }` ↔ `/strategies/<id>`. */
+export const STRATEGY_SUB_PREFIX = "strategy:";
+const STRATEGY_ID_RE = /^[a-z0-9_]{1,64}$/;
+
+export function strategyPageId(route: DeskRoute): string | null {
+  if (route.workspace !== "strategies" || !route.sub?.startsWith(STRATEGY_SUB_PREFIX)) return null;
+  const id = route.sub.slice(STRATEGY_SUB_PREFIX.length);
+  return STRATEGY_ID_RE.test(id) ? id : null;
+}
+
 export function routeToPath(route: DeskRoute): string {
   switch (route.workspace) {
     case "home":
@@ -25,6 +35,7 @@ export function routeToPath(route: DeskRoute): string {
       if (route.sub === "signals") return "/markets/signals";
       return "/markets/spreads";
     case "strategies":
+      if (strategyPageId(route)) return `/strategies/${strategyPageId(route)}`;
       if (route.sub === "guide") return "/strategies/guide";
       if (route.sub === "table") return "/strategies/table";
       return "/strategies";
@@ -111,8 +122,13 @@ export function pathToRoute(pathname: string): DeskRoute {
     case "/ops/system":
     case "/system":
       return { workspace: "system" };
-    default:
+    default: {
+      const m = /^\/strategies\/([a-z0-9_]{1,64})$/.exec(clean);
+      if (m && !["catalog", "guide", "table", "pipeline", "analytics", "execution", "lab"].includes(m[1])) {
+        return { workspace: "strategies", sub: `${STRATEGY_SUB_PREFIX}${m[1]}` };
+      }
       return { workspace: "home" };
+    }
   }
 }
 

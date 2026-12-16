@@ -1,6 +1,16 @@
 import { BriefcaseIcon } from "@phosphor-icons/react/dist/csr/Briefcase";
 import { ChartLineUpIcon } from "@phosphor-icons/react/dist/csr/ChartLineUp";
 import { ClockCounterClockwiseIcon } from "@phosphor-icons/react/dist/csr/ClockCounterClockwise";
+import { CodeIcon } from "@phosphor-icons/react/dist/csr/Code";
+import { FileTextIcon } from "@phosphor-icons/react/dist/csr/FileText";
+import { FlaskIcon } from "@phosphor-icons/react/dist/csr/Flask";
+import { FlowArrowIcon } from "@phosphor-icons/react/dist/csr/FlowArrow";
+import { GearIcon } from "@phosphor-icons/react/dist/csr/Gear";
+import { PulseIcon } from "@phosphor-icons/react/dist/csr/Pulse";
+import { RadioButtonIcon } from "@phosphor-icons/react/dist/csr/RadioButton";
+import { SparkleIcon } from "@phosphor-icons/react/dist/csr/Sparkle";
+import { SquaresFourIcon } from "@phosphor-icons/react/dist/csr/SquaresFour";
+import { WarningIcon } from "@phosphor-icons/react/dist/csr/Warning";
 import { HouseIcon } from "@phosphor-icons/react/dist/csr/House";
 import { UserIcon } from "@phosphor-icons/react/dist/csr/User";
 import { WalletIcon } from "@phosphor-icons/react/dist/csr/Wallet";
@@ -23,9 +33,12 @@ import {
 import { consumeEarlyOverviewFetch } from "./earlyOverview";
 import { FETCH_TIMEOUT_MS, shortSha, workerLiveness } from "./helpers";
 import { LangProvider, LangToggle, useLang } from "./i18n";
+import { getStrategyGuide } from "./strategyGuides";
 import {
   pushRoutePath,
   readCurrentRoute,
+  STRATEGY_SUB_PREFIX,
+  strategyPageId,
   type DeskRoute,
   type FundSubView,
   type LabSubView,
@@ -54,6 +67,9 @@ const MarketRadarWorkspace = lazy(() =>
 );
 const PortfolioWorkspace = lazy(() =>
   import("./components/PortfolioWorkspace").then((m) => ({ default: m.PortfolioWorkspace })),
+);
+const StrategyPage = lazy(() =>
+  import("./components/StrategyPage").then((m) => ({ default: m.StrategyPage })),
 );
 const StrategiesWorkspace = lazy(() =>
   import("./components/StrategiesWorkspace").then((m) => ({ default: m.StrategiesWorkspace })),
@@ -125,7 +141,7 @@ function detectInitialSidebarCollapsed(): boolean {
 
 interface NavItemDef {
   id: WorkspaceId;
-  icon: string;
+  icon: React.ReactNode;
   en: string;
   ru: string;
   badge?: string;
@@ -145,32 +161,32 @@ const NAV_GROUPS: NavGroupDef[] = [
     key: "overview",
     en: "",
     ru: "",
-    items: [{ id: "home", icon: "🏠", en: "Overview", ru: "Главная" }],
+    items: [{ id: "home", icon: <HouseIcon size={18} />, en: "Overview", ru: "Главная" }],
   },
   {
     key: "portfolio",
     en: "Portfolio",
     ru: "Портфель",
     items: [
-      { id: "portfolio", icon: "💼", en: "Autopilot Fund", ru: "Автопилот-фонд", defaultSub: "summary" },
-      { id: "wallet", icon: "🦊", en: "My Wallet", ru: "Мой кошелёк" },
+      { id: "portfolio", icon: <RadioButtonIcon size={18} />, en: "Autopilot Fund", ru: "Автопилот-фонд", defaultSub: "summary" },
+      { id: "wallet", icon: <WalletIcon size={18} />, en: "My Wallet", ru: "Мой кошелёк" },
     ],
   },
   {
     key: "markets",
     en: "Markets",
     ru: "Рынок",
-    items: [{ id: "radar", icon: "⚡", en: "Market Radar", ru: "Сканер рынка", defaultSub: "spreads" }],
+    items: [{ id: "radar", icon: <PulseIcon size={18} />, en: "Market Radar", ru: "Сканер рынка", defaultSub: "spreads" }],
   },
   {
     key: "strategies",
     en: "Strategies",
     ru: "Стратегии",
     items: [
-      { id: "strategies", icon: "🤖", en: "Strategy Catalog", ru: "Каталог стратегий", defaultSub: "showcase" },
-      { id: "pipeline", icon: "🧬", en: "Strategy Pipeline", ru: "Конвейер стратегий" },
-      { id: "analytics", icon: "📊", en: "Performance & Risk", ru: "Доходность и риски" },
-      { id: "lab", icon: "🧪", en: "Testnet & R&D", ru: "Полигон и R&D", defaultSub: "execution" },
+      { id: "strategies", icon: <SquaresFourIcon size={18} />, en: "Strategy Catalog", ru: "Каталог стратегий", defaultSub: "showcase" },
+      { id: "pipeline", icon: <FlowArrowIcon size={18} />, en: "Strategy Pipeline", ru: "Конвейер стратегий" },
+      { id: "analytics", icon: <WarningIcon size={18} />, en: "Performance & Risk", ru: "Доходность и риски" },
+      { id: "lab", icon: <FlaskIcon size={18} />, en: "Testnet & R&D", ru: "Полигон и R&D", defaultSub: "execution" },
     ],
   },
   {
@@ -179,10 +195,10 @@ const NAV_GROUPS: NavGroupDef[] = [
     ru: "Инструменты",
     quiet: true,
     items: [
-      { id: "changelog", icon: "✨", en: "What's New", ru: "Что нового" },
-      { id: "activity", icon: "📜", en: "Activity Log", ru: "Лог работы" },
-      { id: "api", icon: "🔌", en: "Read-Only API", ru: "API и токены" },
-      { id: "system", icon: "⚙️", en: "System", ru: "Система" },
+      { id: "changelog", icon: <SparkleIcon size={18} />, en: "What's New", ru: "Что нового" },
+      { id: "activity", icon: <FileTextIcon size={18} />, en: "Activity Log", ru: "Лог работы" },
+      { id: "api", icon: <CodeIcon size={18} />, en: "Read-Only API", ru: "API и токены" },
+      { id: "system", icon: <GearIcon size={18} />, en: "System", ru: "Система" },
     ],
   },
 ];
@@ -567,6 +583,13 @@ function Desk() {
     route.sub === "payback" ? "payback" : route.sub === "pnl" ? "pnl" : "summary";
   const marketSub: MarketSubView =
     route.sub === "yield" || route.sub === "signals" ? route.sub : "spreads";
+  const strategyId = strategyPageId(route);
+  const strategyGuide = strategyId ? getStrategyGuide(strategyId) : undefined;
+  const strategyName = strategyId
+    ? (strategyGuide
+        ? (lang === "ru" ? strategyGuide.title.ru : strategyGuide.title.en).replace(/\s*\([^)]*\)\s*/g, "").trim()
+        : strategyId)
+    : null;
   const catalogSub: StrategiesCatalogSubView =
     route.sub === "guide" || route.sub === "table" ? route.sub : "showcase";
   const labSub: LabSubView = route.sub === "lab" ? "lab" : "execution";
@@ -805,19 +828,17 @@ function Desk() {
             </div>
           ))}
         </nav>
-        {overview && (
-          <button type="button" className="sidebar-client" onClick={() => navigate("wallet")}>
-            <span className="sidebar-client-avatar" aria-hidden="true"><UserIcon size={18} /></span>
-            <span className="sidebar-client-text">
-              <small>{t("Client", "Клиент")}</small>
-              <b>
-                {walletSession?.authenticated && walletSession.address
-                  ? shortWallet(walletSession.address)
-                  : t("Wallet not connected", "Кошелёк не подключён")}
-              </b>
-            </span>
-          </button>
-        )}
+        <button type="button" className="sidebar-client" onClick={() => navigate("wallet")}>
+          <span className="sidebar-client-avatar" aria-hidden="true"><UserIcon size={18} /></span>
+          <span className="sidebar-client-text">
+            <small>{t("Client", "Клиент")}</small>
+            <b>
+              {walletSession?.authenticated && walletSession.address
+                ? shortWallet(walletSession.address)
+                : t("Wallet not connected", "Кошелёк не подключён")}
+            </b>
+          </span>
+        </button>
       </aside>
 
       {/* Main Content Area */}
@@ -844,7 +865,9 @@ function Desk() {
                 </button>
               )}
               {workspace !== "home" &&
-                [lang === "ru" ? currentMeta.groupRu : currentMeta.groupEn, lang === "ru" ? currentMeta.ru : currentMeta.en]
+                (strategyName
+                  ? [lang === "ru" ? currentMeta.ru : currentMeta.en, strategyName]
+                  : [lang === "ru" ? currentMeta.groupRu : currentMeta.groupEn, lang === "ru" ? currentMeta.ru : currentMeta.en])
                   .filter(Boolean)
                   .map((crumb, idx, all) => (
                     <span key={crumb} className={`topbar-crumb${idx === all.length - 1 ? " is-page" : ""}`}>
@@ -1025,7 +1048,17 @@ function Desk() {
                 />
               )}
 
-              {workspace === "strategies" && (
+              {workspace === "strategies" && strategyId && (
+                <StrategyPage
+                  strategyId={strategyId}
+                  data={viewData}
+                  analytics={analytics}
+                  onBack={() => navigate("strategies", "showcase")}
+                  onNavigateFund={() => navigate("portfolio", "summary")}
+                />
+              )}
+
+              {workspace === "strategies" && !strategyId && (
                 <StrategiesWorkspace
                   data={viewData}
                   analytics={analytics}
@@ -1037,6 +1070,7 @@ function Desk() {
                     navigate("strategies", next === "guide" || next === "table" ? next : "showcase")
                   }
                   onNavigateFund={() => navigate("portfolio", "summary")}
+                  onOpenStrategyPage={(id) => navigate("strategies", `${STRATEGY_SUB_PREFIX}${id}`)}
                   onNavigateAnalytics={() => navigate("analytics")}
                   onNavigateLab={() => navigate("lab", "execution")}
                   onNavigatePipeline={() => navigate("pipeline")}

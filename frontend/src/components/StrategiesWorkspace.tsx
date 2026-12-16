@@ -47,6 +47,7 @@ export function StrategiesWorkspace({
   onNavigateLab,
   onNavigatePipeline,
   onNavigateFund,
+  onOpenStrategyPage,
 }: {
   data: OverviewPayload | null;
   analytics: AnalyticsPayload | null;
@@ -59,6 +60,7 @@ export function StrategiesWorkspace({
   onNavigateLab?: () => void;
   onNavigatePipeline?: () => void;
   onNavigateFund?: () => void;
+  onOpenStrategyPage?: (id: string) => void;
 }) {
   const { t, p } = useLang();
   const defaultSubView: StrategiesSubView = section === "lab" ? "execution" : "showcase";
@@ -366,6 +368,7 @@ export function StrategiesWorkspace({
           onOpenModal={openStrategyModal}
           onOpenGuide={() => setSubView("guide")}
           onNavigateFund={onNavigateFund}
+          onOpenStrategy={onOpenStrategyPage}
         />
       )}
       {(subView === "table" || (subView === "showcase" && section !== "catalog")) && (

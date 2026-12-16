@@ -113,6 +113,8 @@ type Props = {
   onOpenModal: (id: string, tab: ModalTab) => void;
   onOpenGuide: () => void;
   onNavigateFund?: () => void;
+  /** Open the full strategy page; falls back to the detail modal when absent. */
+  onOpenStrategy?: (id: string) => void;
 };
 
 function useCatalog(data: OverviewPayload | null, analytics: AnalyticsPayload | null) {
@@ -143,7 +145,7 @@ function SearchBox({ value, onChange }: { value: string; onChange: (v: string) =
   );
 }
 
-function DetailButton({ item, onOpenModal, onOpenGuide }: { item: CatalogStrategyItem } & Pick<Props, "onOpenModal" | "onOpenGuide">) {
+function DetailButton({ item, onOpenModal, onOpenGuide, onOpenStrategy }: { item: CatalogStrategyItem } & Pick<Props, "onOpenModal" | "onOpenGuide" | "onOpenStrategy">) {
   const { t, lang } = useLang();
   const name = lang === "ru" ? item.nameRu : item.nameEn;
   return (
@@ -151,7 +153,13 @@ function DetailButton({ item, onOpenModal, onOpenGuide }: { item: CatalogStrateg
       type="button"
       className="sc2-btn"
       aria-label={`${t("Details", "Подробнее")}: ${name}`}
-      onClick={() => (item.hasDetailModal ? onOpenModal(item.detailId, "about") : onOpenGuide())}
+      onClick={() =>
+        item.hasDetailModal
+          ? onOpenStrategy
+            ? onOpenStrategy(item.detailId)
+            : onOpenModal(item.detailId, "about")
+          : onOpenGuide()
+      }
     >
       {t("Details", "Подробнее")}
     </button>
@@ -160,7 +168,7 @@ function DetailButton({ item, onOpenModal, onOpenGuide }: { item: CatalogStrateg
 
 type SimpleFilter = "all" | "portfolio" | "low" | "medium" | "yield";
 
-function SimpleShowcase({ data, analytics, onOpenModal, onOpenGuide, onNavigateFund }: Props) {
+function SimpleShowcase({ data, analytics, onOpenModal, onOpenGuide, onNavigateFund, onOpenStrategy }: Props) {
   const { t, lang } = useLang();
   const items = useCatalog(data, analytics);
   const [filter, setFilter] = useState<SimpleFilter>("all");
@@ -240,7 +248,7 @@ function SimpleShowcase({ data, analytics, onOpenModal, onOpenGuide, onNavigateF
                     {t("Open fund", "Открыть фонд")}
                   </button>
                 )}
-                <DetailButton item={master} onOpenModal={onOpenModal} onOpenGuide={onOpenGuide} />
+                <DetailButton item={master} onOpenModal={onOpenModal} onOpenGuide={onOpenGuide} onOpenStrategy={onOpenStrategy} />
               </div>
             </div>
           </div>
@@ -271,7 +279,7 @@ function SimpleShowcase({ data, analytics, onOpenModal, onOpenGuide, onNavigateF
                 <span role="cell" data-label={t("Share of fund", "Доля в фонде")}>
                   {(item.actualWeightPct ?? 0) >= 0.5 ? fx(item.actualWeightPct, 0, "%") : t("Not allocated", "Не в фонде")}
                 </span>
-                <span role="cell" className="sc2-action"><DetailButton item={item} onOpenModal={onOpenModal} onOpenGuide={onOpenGuide} /></span>
+                <span role="cell" className="sc2-action"><DetailButton item={item} onOpenModal={onOpenModal} onOpenGuide={onOpenGuide} onOpenStrategy={onOpenStrategy} /></span>
               </div>
             ))}
             {rows.length === 0 && <div className="sc2-empty">{t("No strategies match the filter", "Нет стратегий под этот фильтр")}</div>}
@@ -296,7 +304,7 @@ function SimpleShowcase({ data, analytics, onOpenModal, onOpenGuide, onNavigateF
 
 const PRO_GROUP_ORDER: StrategyGuideGroup[] = ["master", "carry", "alpha", "hedge", "reserve", "sandbox"];
 
-function ProShowcase({ data, analytics, onOpenModal, onOpenGuide }: Props) {
+function ProShowcase({ data, analytics, onOpenModal, onOpenGuide, onOpenStrategy }: Props) {
   const { t, lang } = useLang();
   const items = useCatalog(data, analytics);
   const [group, setGroup] = useState<"all" | StrategyGuideGroup>("all");
@@ -392,7 +400,7 @@ function ProShowcase({ data, analytics, onOpenModal, onOpenGuide }: Props) {
                     </span>
                     <span role="cell" className="mono" data-label={t("Max drawdown", "Макс. просадка")}>{item.maxDdPct === null ? "—" : fmtPct(-Math.abs(item.maxDdPct), 1)}</span>
                     <span role="cell" className="mono" data-label={t("Positions", "Позиции")}>{num(item.openPositionsCount) ?? "—"}</span>
-                    <span role="cell" className="sc2-action"><DetailButton item={item} onOpenModal={onOpenModal} onOpenGuide={onOpenGuide} /></span>
+                    <span role="cell" className="sc2-action"><DetailButton item={item} onOpenModal={onOpenModal} onOpenGuide={onOpenGuide} onOpenStrategy={onOpenStrategy} /></span>
                   </div>
                 );
               })}
