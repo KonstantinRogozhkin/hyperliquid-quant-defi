@@ -1960,6 +1960,11 @@ class WorkerScheduler:
         self._last_failure_alert_dt: dict[str, datetime] = {}
         self._alerted_failed_jobs: set[str] = set()
         self._queued_or_running: dict[str, int] = {}
+        # Jobs the startup bootstrap still has to seed. Dependents keep waiting on them (so they
+        # never run on a missing upstream artifact), but a reservation is dropped as soon as any
+        # healthy run of that job finishes, so a pool run does not leave dependents stuck until
+        # the sequential bootstrap reaches it.
+        self._bootstrap_reserved: set[str] = set()
         self._thread_local = threading.local()
         has_tg_token = bool(
             os.environ.get("TELEGRAM_SIGNAL_BOT_TOKEN", "").strip()
@@ -2541,11 +2546,55 @@ class WorkerScheduler:
             else:
                 self._queued_or_running.pop(job_name, None)
 
-    def _run_queued_job(self, job: JobSpec) -> int:
+    def _run_queued_job(self, job: JobSpec, not_after_utc: datetime | None = None) -> int:
         try:
-            return self.run_job(job)
+            return self.run_job(job, not_after_utc=not_after_utc)
         finally:
             self._unmark_job_queued(job.name)
+
+    def _slot_not_after_utc(self, job: JobSpec, slot_key: str) -> datetime | None:
+        """Latest UTC start for a time-critical slot (``minute_max_catchup_lag_s``), else ``None``."""
+        for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M"):
+            try:
+                trigger_dt = datetime.strptime(slot_key, fmt).replace(tzinfo=timezone.utc)
+                break
+            except ValueError:
+                continue
+        else:
+            return None
+        max_lag_s = job.max_catchup_lag_s_for_minute(trigger_dt.minute)
+        if max_lag_s is None:
+            return None
+        return trigger_dt + timedelta(seconds=max_lag_s)
+
+    def _skip_if_slot_stale(self, job: JobSpec, not_after_utc: datetime | None) -> bool:
+        """Skip a time-critical slot whose start was delayed past its catch-up lag (e.g. pool queueing).
+
+        ``collect_due_jobs`` only checks the lag at enqueue time; a job can then sit in the worker pool
+        or behind locks. Like the other skips it writes no run record and keeps ``state`` unchanged;
+        it is counted in the job's ``stale_slot_skips`` status field.
+        """
+        if not_after_utc is None:
+            return False
+        now = datetime.now(tz=timezone.utc)
+        if now <= not_after_utc:
+            return False
+        late_s = (now - not_after_utc).total_seconds()
+        with self._status_lock:
+            entry = self._state.get(job.name)
+            if isinstance(entry, dict):
+                entry["stale_slot_skips"] = int(entry.get("stale_slot_skips", 0) or 0) + 1
+                entry["last_stale_slot_skip_utc"] = now.strftime("%Y-%m-%d %H:%M:%S UTC")
+        print(
+            f"[hl-worker] skipping {job.name}: slot start is {late_s:.0f}s past its catch-up deadline "
+            f"{not_after_utc.strftime('%H:%M:%S')} UTC",
+            flush=True,
+        )
+        try:
+            self.publish_status(now)
+        except Exception:
+            pass
+        return True
 
     def _is_job_running(self, dep_name: str) -> bool:
         dep_lock = self._job_locks.get(dep_name)
@@ -2556,6 +2605,8 @@ class WorkerScheduler:
             return True
         with self._status_lock:
             if self._queued_or_running.get(dep_name, 0) > 0:
+                return True
+            if dep_name in self._bootstrap_reserved:
                 return True
             return str((self._state.get(dep_name) or {}).get("state") or "") == "running"
 
@@ -2586,24 +2637,35 @@ class WorkerScheduler:
         nxt = _visiting | {job_name}
         return 1 + max(self._dependency_depth(d, nxt) for d in deps)
 
-    def _wait_for_dependency(self, job_name: str) -> bool:
+    def _wait_for_dependency(self, job_name: str, *, deadline: float | None = None) -> bool:
+        """Block until no upstream of ``job_name`` is running; ``True`` means "do not run now".
+
+        ``deadline`` (``time.monotonic()``) lets ``run_job`` resume one shared wait budget after it
+        had to release its ledger lock because an upstream started in the meantime.
+        """
         dep_names, max_wait_s = self._dependency_spec(job_name)
         if max_wait_s <= 0 or not dep_names:
             return False
         running = [d for d in dep_names if self._is_job_running(d)]
         if not running:
             return False
+        if deadline is None:
+            deadline = time.monotonic() + float(max_wait_s)
         print(
-            f"[hl-worker] {job_name} waiting up to {max_wait_s:.0f}s for upstream {', '.join(running)} to finish...",
+            f"[hl-worker] {job_name} waiting up to {max(0.0, deadline - time.monotonic()):.0f}s "
+            f"for upstream {', '.join(running)} to finish...",
             flush=True,
         )
-        deadline = time.monotonic() + float(max_wait_s)
         while time.monotonic() < deadline and not self._stop_event.is_set():
             if not any(self._is_job_running(d) for d in dep_names):
                 return False
             self._stop_event.wait(timeout=min(self._dependency_poll_s, max(0.01, deadline - time.monotonic())))
         if self._stop_event.is_set():
             return True
+        return self._defer_for_busy_dependencies(job_name, dep_names)
+
+    def _defer_for_busy_dependencies(self, job_name: str, dep_names: Sequence[str]) -> bool:
+        """After the wait budget ran out: defer the allocator if an upstream is still busy."""
         # Only the paper allocator has a minute watcher to retry a missed slot.
         if job_name == "autopilot_allocator":
             busy = [name for name in dep_names if self._is_job_running(name)]
@@ -2614,6 +2676,49 @@ class WorkerScheduler:
                 print(f"[hl-worker] deferred {job_name} until {', '.join(busy)} finish", flush=True)
                 return True
         return False
+
+    def _wait_dependencies_then_lock_ledger(
+        self, job: JobSpec
+    ) -> tuple[str, tuple[threading.Lock, int] | None]:
+        """Wait for upstream jobs WITHOUT holding the ledger lock, then take the ledger lock.
+
+        Returns ``("run", ledger)``, ``("deferred", None)`` or ``("ledger_timeout", None)``.
+
+        Waiting for dependencies while holding the ledger lock (up to 750 s for ``testnet_executor``)
+        starved every other job sharing that ledger (``testnet_orphan_watchdog``,
+        ``stat_arb_exit_monitor``), which gave up after its own ledger timeout. Because the ledger is
+        now taken after the wait, an upstream may start again while we wait for the ledger; so the
+        dependencies are re-checked while the ledger is held, exactly where the old code checked them.
+        If one is busy, the ledger is released and the wait resumes on the same deadline, so the
+        total dependency budget is unchanged. Mutual exclusion of the run itself is still provided by
+        holding the ledger lock (thread + flock) for the whole run.
+        """
+        dep_names, max_wait_s = self._dependency_spec(job.name)
+        has_deps = max_wait_s > 0 and bool(dep_names)
+        deadline = time.monotonic() + float(max_wait_s) if has_deps else None
+        while True:
+            if self._wait_for_dependency(job.name, deadline=deadline):
+                return "deferred", None
+            if not job.ledger_lock_name:
+                return "run", None
+            acquired = self._acquire_ledger_lock(
+                job.ledger_lock_name,
+                timeout_s=float(max(30, min(job.timeout_s, 180))),
+            )
+            if acquired is None:
+                return "ledger_timeout", None
+            if deadline is None or not any(self._is_job_running(d) for d in dep_names):
+                return "run", acquired
+            t_lock, fd = acquired
+            if time.monotonic() >= deadline and not self._stop_event.is_set():
+                # Budget spent: same outcome as a timed-out wait (allocator defers, others run).
+                if not self._defer_for_busy_dependencies(job.name, dep_names):
+                    return "run", acquired
+            # An upstream started while we waited for the ledger: never wait on it with the ledger held.
+            self._release_process_lock(fd)
+            t_lock.release()
+            if self._stop_event.is_set() or time.monotonic() >= deadline:
+                return "deferred", None
 
     def _record_flock_skip(self, job_name: str) -> None:
         """Increment cross-process flock skip counter and persist to ``hl_worker_status.json``."""
@@ -2669,7 +2774,15 @@ class WorkerScheduler:
             self._release_process_lock(cf_fd)
             self._counterfactual_lock.release()
 
-    def run_job(self, job: JobSpec, *, force: bool = False, quiet: bool = False) -> int:
+    def run_job(
+        self,
+        job: JobSpec,
+        *,
+        force: bool = False,
+        quiet: bool = False,
+        not_after_utc: datetime | None = None,
+    ) -> int:
+        """Run one job tick; ``not_after_utc`` skips a time-critical slot that would start too late."""
         enabled, reason = job.is_enabled()
         if not enabled:
             if not force:
@@ -2685,6 +2798,8 @@ class WorkerScheduler:
                 print(f"[hl-worker] refusing forced run of {job.name}: {cred_reason}", file=sys.stderr, flush=True)
                 return 2
 
+        if self._skip_if_slot_stale(job, not_after_utc):
+            return 0
         lock = self._job_locks.setdefault(job.name, threading.Lock())
         if not lock.acquire(blocking=False):
             print(f"[hl-worker] skipping overlapping run of {job.name}", flush=True)
@@ -2697,25 +2812,31 @@ class WorkerScheduler:
             return 0
         ledger_lock: threading.Lock | None = None
         ledger_proc_fd: int | None = None
-        if job.ledger_lock_name:
-            acquired = self._acquire_ledger_lock(
-                job.ledger_lock_name,
-                timeout_s=float(max(30, min(job.timeout_s, 180))),
+        try:
+            # Dependencies are awaited BEFORE the ledger lock is taken (see helper docstring).
+            outcome, acquired = self._wait_dependencies_then_lock_ledger(job)
+        except BaseException:
+            self._release_process_lock(proc_lock_fd)
+            lock.release()
+            raise
+        if outcome == "ledger_timeout":
+            self._release_process_lock(proc_lock_fd)
+            lock.release()
+            if not self._stop_event.is_set():
+                self._record_flock_skip(job.name)
+            print(
+                f"[hl-worker] skipping {job.name}: timed out or stopped waiting for ledger lock {job.ledger_lock_name}",
+                flush=True,
             )
-            if acquired is None:
-                self._release_process_lock(proc_lock_fd)
-                lock.release()
-                if not self._stop_event.is_set():
-                    self._record_flock_skip(job.name)
-                print(
-                    f"[hl-worker] skipping {job.name}: timed out or stopped waiting for ledger lock {job.ledger_lock_name}",
-                    flush=True,
-                )
-                return 0
+            return 0
+        if acquired is not None:
             ledger_lock, ledger_proc_fd = acquired
         run_post_counterfactual = False
         try:
-            if self._wait_for_dependency(job.name):
+            if outcome == "deferred":
+                return 0
+            # Re-check right before spawning: queueing, locks and dependency waits all add delay.
+            if self._skip_if_slot_stale(job, not_after_utc):
                 return 0
             start_dt = datetime.now(tz=timezone.utc)
             t0 = time.monotonic()
@@ -2785,6 +2906,8 @@ class WorkerScheduler:
                 else:
                     entry["last_error"] = last_err or f"exit_code={exit_code}"
                 if healthy_finish:
+                    # A healthy run seeded the artifact: dependents need not wait for the bootstrap.
+                    self._bootstrap_reserved.discard(job.name)
                     entry["runs_ok"] = int(entry["runs_ok"]) + 1
                     if not self.telegram_enabled:
                         self._alerted_failed_jobs.discard(job.name)
@@ -3123,15 +3246,16 @@ class WorkerScheduler:
         if not all_jobs:
             return
         fast_names = {j.name for j in fast_jobs}
-        for job in fast_jobs:
-            self._mark_job_queued(job.name)
+        # Reserve (not "queue") the fast seeds: pool dependents wait for an unseeded upstream, but the
+        # reservation ends with the first healthy run of it (pool or bootstrap), see ``run_job``.
+        with self._status_lock:
+            self._bootstrap_reserved.update(fast_names)
         names = ", ".join(j.name for j in all_jobs)
         print(f"[hl-worker] seeding missing/degraded read-only snapshots: {names}", flush=True)
         for idx, job in enumerate(all_jobs):
             if self._stop_event.is_set():
-                for rem in all_jobs[idx:]:
-                    if rem.name in fast_names:
-                        self._unmark_job_queued(rem.name)
+                with self._status_lock:
+                    self._bootstrap_reserved.difference_update(rem.name for rem in all_jobs[idx:])
                 break
             try:
                 sentinel = self._bootstrap_sentinel_for(job.name)
@@ -3144,7 +3268,8 @@ class WorkerScheduler:
                     self.run_job(job)
             finally:
                 if job.name in fast_names:
-                    self._unmark_job_queued(job.name)
+                    with self._status_lock:
+                        self._bootstrap_reserved.discard(job.name)
 
     def collect_due_jobs(self, now_utc: datetime, *, max_catchup_minutes: int = 60) -> list[tuple[JobSpec, str]]:
         """Return all ``(job, slot_key)`` pairs due between the last check and ``now_utc`` inclusive."""
@@ -3325,13 +3450,13 @@ class WorkerScheduler:
                     due_jobs = [job for job, _slot_key in due_pairs]
                     for job in due_jobs:
                         self._mark_job_queued(job.name)
-                    for idx, job in enumerate(due_jobs):
+                    for idx, (job, slot_key) in enumerate(due_pairs):
                         if self._stop_event.is_set():
                             for rem in due_jobs[idx:]:
                                 self._unmark_job_queued(rem.name)
                             break
                         try:
-                            fut = pool.submit(self._run_queued_job, job)
+                            fut = pool.submit(self._run_queued_job, job, self._slot_not_after_utc(job, slot_key))
                             futures.add(fut)
                         except Exception:
                             self._unmark_job_queued(job.name)
