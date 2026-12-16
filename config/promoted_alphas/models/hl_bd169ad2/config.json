@@ -1,0 +1,8 @@
+{
+  "activity_window": 72,
+  "max_single_coin_weight": 0.12,
+  "min_activity_shock": 1,
+  "reversal_window": 6,
+  "shock_window": 24,
+  "vol_window": 72
+}

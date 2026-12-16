@@ -1,0 +1,19 @@
+{
+  "code_sha256": "8a4bba54f66ea09f6248282ce013147ae98e91017e01f0bb5cf8d8a496c4129a",
+  "direction": "basis_microstructure",
+  "metrics": {
+    "btc_corr": -0.0165,
+    "fwd_1d_return": 0.0016,
+    "fwd_1d_sharpe": 19.6436,
+    "novelty_deg": 58.55,
+    "oou_stressed_sharpe": 2.4327,
+    "t0_lag1h_sharpe": 4.1606,
+    "t0_stressed_sharpe": 4.1554
+  },
+  "name": "daily_execution_r6_trade_intensity_shock_price_reversal_6h",
+  "promoted_at_utc": "2026-12-15T16:18:16Z",
+  "public_id": "hl_bd169ad2",
+  "stage_verified": "forward_1d_passed",
+  "tier": "shadow",
+  "venue_mode": "hl_single_venue"
+}

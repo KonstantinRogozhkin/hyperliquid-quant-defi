@@ -1,86 +1,6 @@
 {
-  "last_replenished_date_utc": "2026-12-14",
+  "last_replenished_date_utc": "2026-12-16",
   "models": [
-    {
-      "code_sha256": "002b9bc98e3d55fd0ad141d84224e95dcffd02115f1340e8dff3cae603320514",
-      "direction": "residual_momentum",
-      "metrics": {
-        "btc_corr": 0.0028,
-        "fwd_1d_return": 0.0012,
-        "fwd_1d_sharpe": 3.786,
-        "novelty_deg": 65.86,
-        "oou_stressed_sharpe": 3.9686,
-        "t0_lag1h_sharpe": 2.4997,
-        "t0_stressed_sharpe": 2.1446
-      },
-      "name": "resmom_trend_pullback_continuation_v3",
-      "promoted_at_utc": "2026-12-10T02:32:50Z",
-      "public_id": "hl_dad9f373",
-      "stage_verified": "forward_1d_passed",
-      "status": "active",
-      "tier": "shadow",
-      "venue_mode": "hl_single_venue"
-    },
-    {
-      "code_sha256": "db4d5eb9fa0fb225bf4f02c0ce066e42cde93ccebeff3e6e5df6348c2ebffe07",
-      "direction": "basis_microstructure",
-      "metrics": {
-        "btc_corr": 0.0317,
-        "fwd_1d_return": 0.0031,
-        "fwd_1d_sharpe": 19.2756,
-        "novelty_deg": 64.51,
-        "oou_stressed_sharpe": 3.5968,
-        "t0_lag1h_sharpe": 2.5649,
-        "t0_stressed_sharpe": 2.4627
-      },
-      "name": "zscore_mean_reversion_parkinson_ema72_v8",
-      "promoted_at_utc": "2026-12-11T02:50:29Z",
-      "public_id": "hl_a39ecdf6",
-      "stage_verified": "forward_1d_passed",
-      "status": "active",
-      "tier": "shadow",
-      "venue_mode": "hl_single_venue"
-    },
-    {
-      "code_sha256": "11da83f046ae2595ac3f79584a2d907a8947096f4b8fd50208d4a902270b3449",
-      "direction": "funding_shock",
-      "metrics": {
-        "btc_corr": 0.0241,
-        "fwd_1d_return": -0.01,
-        "fwd_1d_sharpe": -30.7744,
-        "novelty_deg": 71.6,
-        "oou_stressed_sharpe": 3.1988,
-        "t0_lag1h_sharpe": 2.6271,
-        "t0_stressed_sharpe": 2.736
-      },
-      "name": "persistent_crowding_carry_shockdamp_betaproj_v5",
-      "promoted_at_utc": "2026-12-09T20:57:00Z",
-      "public_id": "hl_3c17009a",
-      "stage_verified": "forward_1d_passed",
-      "status": "active",
-      "tier": "shadow",
-      "venue_mode": "hl_single_venue"
-    },
-    {
-      "code_sha256": "91785bd0af9468052993835f33a88aee88ad00370d8fe29217943f8eab9d4036",
-      "direction": "xs_reversal",
-      "metrics": {
-        "btc_corr": 0.0047,
-        "fwd_1d_return": -0.0028,
-        "fwd_1d_sharpe": -9.3767,
-        "novelty_deg": 52.54,
-        "oou_stressed_sharpe": 3.1652,
-        "t0_lag1h_sharpe": 4.2082,
-        "t0_stressed_sharpe": 4.3063
-      },
-      "name": "xs_trend_filtered_pullback_res_ema24_v1",
-      "promoted_at_utc": "2026-12-12T03:07:18Z",
-      "public_id": "hl_90aa6e2d",
-      "stage_verified": "forward_1d_passed",
-      "status": "active",
-      "tier": "shadow",
-      "venue_mode": "hl_single_venue"
-    },
     {
       "code_sha256": "3c06dede9faaafb6c3ef00a6638ca8f87b7cd6897ed181579569af6ac2ea3fc8",
       "direction": "oi_imbalance",
@@ -88,6 +8,8 @@
         "btc_corr": -0.0326,
         "fwd_1d_return": 0.0095,
         "fwd_1d_sharpe": 25.83,
+        "fwd_7d_return": 0.0124,
+        "fwd_7d_sharpe": 6.3963,
         "novelty_deg": 55.41,
         "oou_stressed_sharpe": 2.8673,
         "t0_lag1h_sharpe": 3.8326,
@@ -96,69 +18,9 @@
       "name": "relative_liquidity_migration_carry_filter_v8",
       "promoted_at_utc": "2026-12-10T02:32:50Z",
       "public_id": "hl_c3cbb399",
-      "stage_verified": "forward_1d_passed",
+      "stage_verified": "forward_7d_passed",
       "status": "active",
-      "tier": "shadow",
-      "venue_mode": "hl_single_venue"
-    },
-    {
-      "code_sha256": "e61e99521b50e1c47190a7323490d8b1b8bbd76e21245cb92261ae6e5d9f464a",
-      "direction": "oi_imbalance",
-      "metrics": {
-        "btc_corr": 0.1476,
-        "fwd_1d_return": -0.0151,
-        "fwd_1d_sharpe": -56.8457,
-        "novelty_deg": 73.35,
-        "oou_stressed_sharpe": 2.4191,
-        "t0_lag1h_sharpe": 2.9262,
-        "t0_stressed_sharpe": 2.8879
-      },
-      "name": "vol_scaled_funding_carry_robust_v7",
-      "promoted_at_utc": "2026-12-09T20:57:00Z",
-      "public_id": "hl_afb20776",
-      "stage_verified": "forward_1d_passed",
-      "status": "active",
-      "tier": "shadow",
-      "venue_mode": "hl_single_venue"
-    },
-    {
-      "code_sha256": "17f90fa52dcf34af704bbe6fb001b8b4529438a13a10c7c5a2e45122d453c835",
-      "direction": "xs_reversal",
-      "metrics": {
-        "btc_corr": 0.0253,
-        "fwd_1d_return": -0.0025,
-        "fwd_1d_sharpe": -10.5141,
-        "novelty_deg": 70.66,
-        "oou_stressed_sharpe": 2.3929,
-        "t0_lag1h_sharpe": 3.904,
-        "t0_stressed_sharpe": 3.9412
-      },
-      "name": "funding_carry_long_trend_ema96_v10",
-      "promoted_at_utc": "2026-12-10T20:49:00Z",
-      "public_id": "hl_a54a552f",
-      "stage_verified": "forward_1d_passed",
-      "status": "active",
-      "tier": "shadow",
-      "venue_mode": "hl_single_venue"
-    },
-    {
-      "code_sha256": "9936aef413ea32951e9fba37189b84897a70f4a1a01362d53843ff8b465d7181",
-      "direction": "xs_reversal",
-      "metrics": {
-        "btc_corr": 0.0131,
-        "fwd_1d_return": 0.0018,
-        "fwd_1d_sharpe": 20.7415,
-        "novelty_deg": 57.85,
-        "oou_stressed_sharpe": 2.2852,
-        "t0_lag1h_sharpe": 4.155,
-        "t0_stressed_sharpe": 3.9928
-      },
-      "name": "volume_exhaustion_residual_reversal_v2",
-      "promoted_at_utc": "2026-12-10T02:32:50Z",
-      "public_id": "hl_34b3c513",
-      "stage_verified": "forward_1d_passed",
-      "status": "active",
-      "tier": "shadow",
+      "tier": "sandbox",
       "venue_mode": "hl_single_venue"
     },
     {
@@ -176,26 +38,6 @@
       "name": "systemic_selloff_conditional_residual_rebound_v8",
       "promoted_at_utc": "2026-12-10T08:39:20Z",
       "public_id": "hl_1e8f0b6e",
-      "stage_verified": "forward_1d_passed",
-      "status": "active",
-      "tier": "shadow",
-      "venue_mode": "hl_single_venue"
-    },
-    {
-      "code_sha256": "f85b8bcf4468f358d2a54de3dc368512f7a59bc72a55a2f4a9d399373e8fdff6",
-      "direction": "xs_reversal",
-      "metrics": {
-        "btc_corr": 0.0065,
-        "fwd_1d_return": -0.0082,
-        "fwd_1d_sharpe": -34.6899,
-        "novelty_deg": 70.77,
-        "oou_stressed_sharpe": 2.1763,
-        "t0_lag1h_sharpe": 3.612,
-        "t0_stressed_sharpe": 3.63
-      },
-      "name": "funding_carry_reversal_ema24_betaneut_v6",
-      "promoted_at_utc": "2026-12-09T20:57:00Z",
-      "public_id": "hl_05181271",
       "stage_verified": "forward_1d_passed",
       "status": "active",
       "tier": "shadow",
@@ -222,86 +64,6 @@
       "venue_mode": "hl_single_venue"
     },
     {
-      "code_sha256": "46acfc4dd5e29c7f7cfbf74d20e94100f7986b5db638711569a3ed14165abecc",
-      "direction": "xs_reversal",
-      "metrics": {
-        "btc_corr": 0.0508,
-        "fwd_1d_return": 0.0068,
-        "fwd_1d_sharpe": 18.1736,
-        "novelty_deg": 56.55,
-        "oou_stressed_sharpe": 2.0776,
-        "t0_lag1h_sharpe": 3.4752,
-        "t0_stressed_sharpe": 4.8332
-      },
-      "name": "rank_xs_reversal_mad_beta_neut_v4",
-      "promoted_at_utc": "2026-12-10T08:39:20Z",
-      "public_id": "hl_37293e0c",
-      "stage_verified": "forward_1d_passed",
-      "status": "active",
-      "tier": "shadow",
-      "venue_mode": "hl_single_venue"
-    },
-    {
-      "code_sha256": "bd6dbfc6567f1aab2c2157413b67a0339da81c1edf02d77dded479a9acb29b54",
-      "direction": "xs_reversal",
-      "metrics": {
-        "btc_corr": 0.0334,
-        "fwd_1d_return": 0.0037,
-        "fwd_1d_sharpe": 12.5667,
-        "novelty_deg": 58.01,
-        "oou_stressed_sharpe": 2.0041,
-        "t0_lag1h_sharpe": 1.6258,
-        "t0_stressed_sharpe": 1.55
-      },
-      "name": "xs_trend_filtered_basis_whale_pullback_ema24_v1",
-      "promoted_at_utc": "2026-12-12T21:21:05Z",
-      "public_id": "hl_61065456",
-      "stage_verified": "forward_1d_passed",
-      "status": "active",
-      "tier": "shadow",
-      "venue_mode": "hl_single_venue"
-    },
-    {
-      "code_sha256": "71da1360d0f09ec4d1005c7055aedb49e1422b340b065b956328940c45c1b6e4",
-      "direction": "oi_imbalance",
-      "metrics": {
-        "btc_corr": 0.0124,
-        "fwd_1d_return": -0.0089,
-        "fwd_1d_sharpe": -73.3448,
-        "novelty_deg": 59.94,
-        "oou_stressed_sharpe": 1.8989,
-        "t0_lag1h_sharpe": 2.3693,
-        "t0_stressed_sharpe": 2.3592
-      },
-      "name": "hybrid_funding_carry_residual_reversal_v6",
-      "promoted_at_utc": "2026-12-09T20:57:00Z",
-      "public_id": "hl_972d00af",
-      "stage_verified": "forward_1d_passed",
-      "status": "active",
-      "tier": "shadow",
-      "venue_mode": "hl_single_venue"
-    },
-    {
-      "code_sha256": "b338648688bf749e2c204c93672b298d65d5655fc051cfa00805ccbac281d158",
-      "direction": "oi_imbalance",
-      "metrics": {
-        "btc_corr": -0.0487,
-        "fwd_1d_return": 0.0052,
-        "fwd_1d_sharpe": 12.8177,
-        "novelty_deg": 70.98,
-        "oou_stressed_sharpe": 1.7769,
-        "t0_lag1h_sharpe": 2.9862,
-        "t0_stressed_sharpe": 2.7262
-      },
-      "name": "seasonal_relative_price_impact_recovery_v7",
-      "promoted_at_utc": "2026-12-09T20:57:00Z",
-      "public_id": "hl_ec5f886c",
-      "stage_verified": "forward_1d_passed",
-      "status": "active",
-      "tier": "shadow",
-      "venue_mode": "hl_single_venue"
-    },
-    {
       "code_sha256": "19c2d02b822eaf7fc38689f6cf5cef385e06037558f327a24f97c37a7b2ef9fa",
       "direction": "xs_reversal",
       "metrics": {
@@ -316,106 +78,6 @@
       "name": "volume_weighted_xs_momentum_ema48_v3",
       "promoted_at_utc": "2026-12-10T08:39:20Z",
       "public_id": "hl_711d72c0",
-      "stage_verified": "forward_1d_passed",
-      "status": "active",
-      "tier": "shadow",
-      "venue_mode": "hl_single_venue"
-    },
-    {
-      "code_sha256": "8f530bcb451f879059b79af118258c02c9848a2e33a9dcfd9a9941577e9aeac7",
-      "direction": "residual_momentum",
-      "metrics": {
-        "btc_corr": -0.0904,
-        "fwd_1d_return": 0.003,
-        "fwd_1d_sharpe": 8.5116,
-        "novelty_deg": 84.93,
-        "oou_stressed_sharpe": 1.6657,
-        "t0_lag1h_sharpe": 4.7398,
-        "t0_stressed_sharpe": 4.8816
-      },
-      "name": "resmom_directional_liquidity_asymmetry_v7",
-      "promoted_at_utc": "2026-12-09T20:57:00Z",
-      "public_id": "hl_4dfb1802",
-      "stage_verified": "forward_1d_passed",
-      "status": "active",
-      "tier": "shadow",
-      "venue_mode": "hl_single_venue"
-    },
-    {
-      "code_sha256": "7acf3984c54793c27052d2fbeb1253e0a407460d894fe963aa4bec421d67bb6e",
-      "direction": "funding_shock",
-      "metrics": {
-        "btc_corr": 0.0389,
-        "fwd_1d_return": 0.0078,
-        "fwd_1d_sharpe": 32.6983,
-        "novelty_deg": 78.13,
-        "oou_stressed_sharpe": 1.6578,
-        "t0_lag1h_sharpe": 1.862,
-        "t0_stressed_sharpe": 2.054
-      },
-      "name": "funding_tail_asymmetry_carry_orthogonal_v6",
-      "promoted_at_utc": "2026-12-09T20:57:00Z",
-      "public_id": "hl_11f1cb9f",
-      "stage_verified": "forward_1d_passed",
-      "status": "active",
-      "tier": "shadow",
-      "venue_mode": "hl_single_venue"
-    },
-    {
-      "code_sha256": "6b06cad8ccc71076b5a6b4ab648239867d68167d65d269461de7d10751b37e91",
-      "direction": "oi_imbalance",
-      "metrics": {
-        "btc_corr": -0.0016,
-        "fwd_1d_return": -0.011,
-        "fwd_1d_sharpe": -78.9581,
-        "novelty_deg": 67.4,
-        "oou_stressed_sharpe": 1.488,
-        "t0_lag1h_sharpe": 2.5431,
-        "t0_stressed_sharpe": 2.7246
-      },
-      "name": "participation_conditioned_residual_drift_v4",
-      "promoted_at_utc": "2026-12-10T02:48:02Z",
-      "public_id": "hl_3a4d1bbc",
-      "stage_verified": "forward_1d_passed",
-      "status": "active",
-      "tier": "shadow",
-      "venue_mode": "hl_single_venue"
-    },
-    {
-      "code_sha256": "9473d57108f3c0baca8f2d0748e6027c3f599b6eb5d99fb54f0d49aa0a5afa17",
-      "direction": "intraday_structure",
-      "metrics": {
-        "btc_corr": 0.0171,
-        "fwd_1d_return": 0.0015,
-        "fwd_1d_sharpe": 4.571,
-        "novelty_deg": 51.43,
-        "oou_stressed_sharpe": 1.4667,
-        "t0_lag1h_sharpe": 2.2887,
-        "t0_stressed_sharpe": 1.9272
-      },
-      "name": "trend_resid_wick_pullback_invvol_v4",
-      "promoted_at_utc": "2026-12-12T21:21:05Z",
-      "public_id": "hl_5c5abf73",
-      "stage_verified": "forward_1d_passed",
-      "status": "active",
-      "tier": "shadow",
-      "venue_mode": "hl_single_venue"
-    },
-    {
-      "code_sha256": "0aaccd1df877b0ef182210e8d3ebeaf6a41149c59dc2def74f28d252b268d616",
-      "direction": "xs_reversal",
-      "metrics": {
-        "btc_corr": 0.0443,
-        "fwd_1d_return": -0.0108,
-        "fwd_1d_sharpe": -19.6606,
-        "novelty_deg": 65.16,
-        "oou_stressed_sharpe": 1.4559,
-        "t0_lag1h_sharpe": 1.2699,
-        "t0_stressed_sharpe": 1.2471
-      },
-      "name": "funding_carry_acceleration_ewm48_v4",
-      "promoted_at_utc": "2026-12-10T02:32:50Z",
-      "public_id": "hl_f7f2e479",
       "stage_verified": "forward_1d_passed",
       "status": "active",
       "tier": "shadow",
@@ -442,22 +104,532 @@
       "venue_mode": "hl_single_venue"
     },
     {
-      "code_sha256": "1365abb9a9d308654acfc8810be21699999bf862f9abc5e54a434a401d56be5d",
-      "direction": "funding_shock",
+      "code_sha256": "6b06cad8ccc71076b5a6b4ab648239867d68167d65d269461de7d10751b37e91",
+      "direction": "oi_imbalance",
       "metrics": {
-        "btc_corr": 0.0199,
-        "fwd_1d_return": -0.0049,
-        "fwd_1d_sharpe": -24.863,
-        "novelty_deg": 73.95,
-        "oou_stressed_sharpe": 1.4164,
-        "t0_lag1h_sharpe": 2.8878,
-        "t0_stressed_sharpe": 2.8282
+        "btc_corr": -0.0016,
+        "fwd_1d_return": -0.011,
+        "fwd_1d_sharpe": -78.9581,
+        "novelty_deg": 67.4,
+        "oou_stressed_sharpe": 1.488,
+        "t0_lag1h_sharpe": 2.5431,
+        "t0_stressed_sharpe": 2.7246
       },
-      "name": "funding_shock_volume_exhaustion_reversal_v4",
-      "promoted_at_utc": "2026-12-10T08:39:20Z",
-      "public_id": "hl_049c1af6",
+      "name": "participation_conditioned_residual_drift_v4",
+      "promoted_at_utc": "2026-12-10T02:48:02Z",
+      "public_id": "hl_3a4d1bbc",
       "stage_verified": "forward_1d_passed",
       "status": "active",
+      "tier": "shadow",
+      "venue_mode": "hl_single_venue"
+    },
+    {
+      "code_sha256": "002b9bc98e3d55fd0ad141d84224e95dcffd02115f1340e8dff3cae603320514",
+      "direction": "residual_momentum",
+      "metrics": {
+        "btc_corr": 0.0028,
+        "fwd_1d_return": 0.0012,
+        "fwd_1d_sharpe": 3.786,
+        "fwd_7d_return": 0.0017,
+        "fwd_7d_sharpe": 0.8124,
+        "novelty_deg": 65.86,
+        "oou_stressed_sharpe": 3.9686,
+        "t0_lag1h_sharpe": 2.4997,
+        "t0_stressed_sharpe": 2.1446
+      },
+      "name": "resmom_trend_pullback_continuation_v3",
+      "promoted_at_utc": "2026-12-10T02:32:50Z",
+      "public_id": "hl_dad9f373",
+      "stage_verified": "forward_7d_passed",
+      "status": "active",
+      "tier": "sandbox",
+      "venue_mode": "hl_single_venue"
+    },
+    {
+      "code_sha256": "9936aef413ea32951e9fba37189b84897a70f4a1a01362d53843ff8b465d7181",
+      "direction": "xs_reversal",
+      "metrics": {
+        "btc_corr": 0.0131,
+        "fwd_1d_return": 0.0018,
+        "fwd_1d_sharpe": 20.7415,
+        "fwd_7d_return": 0.0059,
+        "fwd_7d_sharpe": 2.8809,
+        "novelty_deg": 57.85,
+        "oou_stressed_sharpe": 2.2852,
+        "t0_lag1h_sharpe": 4.155,
+        "t0_stressed_sharpe": 3.9928
+      },
+      "name": "volume_exhaustion_residual_reversal_v2",
+      "promoted_at_utc": "2026-12-10T02:32:50Z",
+      "public_id": "hl_34b3c513",
+      "stage_verified": "forward_7d_passed",
+      "status": "active",
+      "tier": "sandbox",
+      "venue_mode": "hl_single_venue"
+    },
+    {
+      "code_sha256": "8f530bcb451f879059b79af118258c02c9848a2e33a9dcfd9a9941577e9aeac7",
+      "direction": "residual_momentum",
+      "metrics": {
+        "btc_corr": -0.0904,
+        "fwd_1d_return": 0.003,
+        "fwd_1d_sharpe": 8.5116,
+        "fwd_7d_return": 0.001,
+        "fwd_7d_sharpe": 0.5469,
+        "novelty_deg": 84.93,
+        "oou_stressed_sharpe": 1.6657,
+        "t0_lag1h_sharpe": 4.7398,
+        "t0_stressed_sharpe": 4.8816
+      },
+      "name": "resmom_directional_liquidity_asymmetry_v7",
+      "promoted_at_utc": "2026-12-09T20:57:00Z",
+      "public_id": "hl_4dfb1802",
+      "stage_verified": "forward_7d_passed",
+      "status": "active",
+      "tier": "sandbox",
+      "venue_mode": "hl_single_venue"
+    },
+    {
+      "code_sha256": "b5a81ea551dc232aea58e6cdc61b4f7b324c2b5af39da67357a4b5078d10aed1",
+      "direction": "oi_imbalance",
+      "metrics": {
+        "btc_corr": 0.0335,
+        "fwd_1d_return": 0.0042,
+        "fwd_1d_sharpe": 47.7609,
+        "fwd_7d_return": 0.0061,
+        "fwd_7d_sharpe": 6.0372,
+        "novelty_deg": 69.2,
+        "oou_stressed_sharpe": 1.3442,
+        "t0_lag1h_sharpe": 2.2167,
+        "t0_stressed_sharpe": 2.2325
+      },
+      "name": "volume_confirmed_residual_compression_breakout_v7",
+      "promoted_at_utc": "2026-12-09T20:57:00Z",
+      "public_id": "hl_24756135",
+      "stage_verified": "forward_7d_passed",
+      "status": "active",
+      "tier": "sandbox",
+      "venue_mode": "hl_single_venue"
+    },
+    {
+      "code_sha256": "2d479317d722220f71c4cd54b49c094a963d4689b0b217012dd9cf9d633e1425",
+      "direction": "xs_reversal",
+      "metrics": {
+        "btc_corr": -0.0165,
+        "fwd_1d_return": -0.0066,
+        "fwd_1d_sharpe": -21.0211,
+        "fwd_7d_return": 0.0062,
+        "fwd_7d_sharpe": 2.2568,
+        "novelty_deg": 86.18,
+        "oou_stressed_sharpe": 1.3251,
+        "t0_lag1h_sharpe": 2.892,
+        "t0_stressed_sharpe": 2.8896
+      },
+      "name": "xs_multi_horizon_reversal_carry_ema72_v7",
+      "promoted_at_utc": "2026-12-09T20:57:00Z",
+      "public_id": "hl_e6e31dce",
+      "stage_verified": "forward_7d_passed",
+      "status": "active",
+      "tier": "sandbox",
+      "venue_mode": "hl_single_venue"
+    },
+    {
+      "code_sha256": "94a4f21bd9efd8d20aabd5e7ec2700a2a803de1558f6fd9a1b1c85bb795e5b81",
+      "direction": "xs_reversal",
+      "metrics": {
+        "btc_corr": 0.0134,
+        "fwd_1d_return": -0.0008,
+        "fwd_1d_sharpe": -3.1757,
+        "novelty_deg": 50.89,
+        "oou_stressed_sharpe": 4.3846,
+        "t0_lag1h_sharpe": 6.0958,
+        "t0_stressed_sharpe": 6.9337
+      },
+      "name": "xs_slow_reversal_residual_trend_baseline",
+      "promoted_at_utc": "2026-12-14T09:39:28Z",
+      "public_id": "hl_9c083254",
+      "stage_verified": "forward_1d_passed",
+      "status": "active",
+      "tier": "shadow",
+      "venue_mode": "hl_single_venue"
+    },
+    {
+      "code_sha256": "d5fb2294392f31086e1b4d351b5e5c303484e3027d05cb48ce6da4b3886f3ad8",
+      "direction": "xs_reversal",
+      "metrics": {
+        "btc_corr": -0.0212,
+        "fwd_1d_return": -0.0053,
+        "fwd_1d_sharpe": -8.6743,
+        "novelty_deg": 52.81,
+        "oou_stressed_sharpe": 4.3045,
+        "t0_lag1h_sharpe": 4.3967,
+        "t0_stressed_sharpe": 4.2733
+      },
+      "name": "xs_twap_spread_reversal_smooth24_v10",
+      "promoted_at_utc": "2026-12-15T09:56:49Z",
+      "public_id": "hl_b76e70e6",
+      "stage_verified": "forward_1d_passed",
+      "status": "active",
+      "tier": "shadow",
+      "venue_mode": "hl_single_venue"
+    },
+    {
+      "code_sha256": "db4d5eb9fa0fb225bf4f02c0ce066e42cde93ccebeff3e6e5df6348c2ebffe07",
+      "direction": "basis_microstructure",
+      "metrics": {
+        "btc_corr": 0.0317,
+        "fwd_1d_return": 0.0031,
+        "fwd_1d_sharpe": 19.2756,
+        "novelty_deg": 64.51,
+        "oou_stressed_sharpe": 3.5968,
+        "t0_lag1h_sharpe": 2.5649,
+        "t0_stressed_sharpe": 2.4627
+      },
+      "name": "zscore_mean_reversion_parkinson_ema72_v8",
+      "promoted_at_utc": "2026-12-11T02:50:29Z",
+      "public_id": "hl_a39ecdf6",
+      "stage_verified": "forward_1d_passed",
+      "status": "active",
+      "tier": "shadow",
+      "venue_mode": "hl_single_venue"
+    },
+    {
+      "code_sha256": "91785bd0af9468052993835f33a88aee88ad00370d8fe29217943f8eab9d4036",
+      "direction": "xs_reversal",
+      "metrics": {
+        "btc_corr": 0.0047,
+        "fwd_1d_return": -0.0028,
+        "fwd_1d_sharpe": -9.3767,
+        "novelty_deg": 52.54,
+        "oou_stressed_sharpe": 3.1652,
+        "t0_lag1h_sharpe": 4.2082,
+        "t0_stressed_sharpe": 4.3063
+      },
+      "name": "xs_trend_filtered_pullback_res_ema24_v1",
+      "promoted_at_utc": "2026-12-12T03:07:18Z",
+      "public_id": "hl_90aa6e2d",
+      "stage_verified": "forward_1d_passed",
+      "status": "active",
+      "tier": "shadow",
+      "venue_mode": "hl_single_venue"
+    },
+    {
+      "code_sha256": "0bb3c5f2ec74aa71d6a3396ca98517012d87911be2a00beef66c7b440535699e",
+      "direction": "xs_reversal",
+      "metrics": {
+        "btc_corr": -0.0145,
+        "fwd_1d_return": 0.0019,
+        "fwd_1d_sharpe": 9.5517,
+        "novelty_deg": 59.3,
+        "oou_stressed_sharpe": 3.0971,
+        "t0_lag1h_sharpe": 5.9695,
+        "t0_stressed_sharpe": 5.6093
+      },
+      "name": "xs_channel_climax_reversal_btc_neut_16h_v1",
+      "promoted_at_utc": "2026-12-14T03:36:01Z",
+      "public_id": "hl_9c9f5efc",
+      "stage_verified": "forward_1d_passed",
+      "status": "active",
+      "tier": "shadow",
+      "venue_mode": "hl_single_venue"
+    },
+    {
+      "code_sha256": "f3bf4e8b6b157d10dce50edf44a6ba9de0025feb1b0361eeacfbc477f96d52de",
+      "direction": "residual_momentum",
+      "metrics": {
+        "btc_corr": -0.0016,
+        "fwd_1d_return": -0.0026,
+        "fwd_1d_sharpe": -6.4084,
+        "novelty_deg": 48.76,
+        "oou_stressed_sharpe": 2.9239,
+        "t0_lag1h_sharpe": 4.4622,
+        "t0_stressed_sharpe": 4.7038
+      },
+      "name": "residual_shock_decay_baseline",
+      "promoted_at_utc": "2026-12-16T04:28:13Z",
+      "public_id": "hl_0afbce67",
+      "stage_verified": "forward_1d_passed",
+      "status": "active",
+      "tier": "shadow",
+      "venue_mode": "hl_single_venue"
+    },
+    {
+      "code_sha256": "733db9ad8577b784de1c59cb608ae090cc68a1c1fd72ac50155635e118b57b76",
+      "direction": "xs_reversal",
+      "metrics": {
+        "btc_corr": 0.0142,
+        "fwd_1d_return": 0.0094,
+        "fwd_1d_sharpe": 39.5916,
+        "novelty_deg": 49.67,
+        "oou_stressed_sharpe": 2.4785,
+        "t0_lag1h_sharpe": 3.2722,
+        "t0_stressed_sharpe": 3.1042
+      },
+      "name": "xs_reversal_24h_btc_neut_12h_v1",
+      "promoted_at_utc": "2026-12-14T09:39:28Z",
+      "public_id": "hl_56c16175",
+      "stage_verified": "forward_1d_passed",
+      "status": "active",
+      "tier": "shadow",
+      "venue_mode": "hl_single_venue"
+    },
+    {
+      "code_sha256": "8a4bba54f66ea09f6248282ce013147ae98e91017e01f0bb5cf8d8a496c4129a",
+      "direction": "basis_microstructure",
+      "metrics": {
+        "btc_corr": -0.0165,
+        "fwd_1d_return": 0.0016,
+        "fwd_1d_sharpe": 19.6436,
+        "novelty_deg": 58.55,
+        "oou_stressed_sharpe": 2.4327,
+        "t0_lag1h_sharpe": 4.1606,
+        "t0_stressed_sharpe": 4.1554
+      },
+      "name": "daily_execution_r6_trade_intensity_shock_price_reversal_6h",
+      "promoted_at_utc": "2026-12-15T16:18:16Z",
+      "public_id": "hl_bd169ad2",
+      "stage_verified": "forward_1d_passed",
+      "status": "active",
+      "tier": "shadow",
+      "venue_mode": "hl_single_venue"
+    },
+    {
+      "code_sha256": "17f90fa52dcf34af704bbe6fb001b8b4529438a13a10c7c5a2e45122d453c835",
+      "direction": "xs_reversal",
+      "metrics": {
+        "btc_corr": 0.0253,
+        "fwd_1d_return": -0.0025,
+        "fwd_1d_sharpe": -10.5141,
+        "novelty_deg": 70.66,
+        "oou_stressed_sharpe": 2.3929,
+        "t0_lag1h_sharpe": 3.904,
+        "t0_stressed_sharpe": 3.9412
+      },
+      "name": "funding_carry_long_trend_ema96_v10",
+      "promoted_at_utc": "2026-12-10T20:49:00Z",
+      "public_id": "hl_a54a552f",
+      "stage_verified": "forward_1d_passed",
+      "status": "active",
+      "tier": "shadow",
+      "venue_mode": "hl_single_venue"
+    },
+    {
+      "code_sha256": "a1995d8866563003e007a2b6d82700371dffbcad0c8d8620c21a1a600b3eb4d0",
+      "direction": "xs_reversal",
+      "metrics": {
+        "btc_corr": -0.0018,
+        "fwd_1d_return": -0.0015,
+        "fwd_1d_sharpe": -4.5303,
+        "novelty_deg": 61.65,
+        "oou_stressed_sharpe": 2.2765,
+        "t0_lag1h_sharpe": 2.5651,
+        "t0_stressed_sharpe": 2.6152
+      },
+      "name": "xs_basis_compression_trend_pullback_v1",
+      "promoted_at_utc": "2026-12-16T04:28:13Z",
+      "public_id": "hl_44710f1f",
+      "stage_verified": "forward_1d_passed",
+      "status": "active",
+      "tier": "shadow",
+      "venue_mode": "hl_single_venue"
+    },
+    {
+      "code_sha256": "e17809180d119fbbffe983d9b355d75aac55a9fbd1811d83f929484d4dda2bd1",
+      "direction": "intraday_structure",
+      "metrics": {
+        "btc_corr": -0.0348,
+        "fwd_1d_return": -0.0025,
+        "fwd_1d_sharpe": -15.9794,
+        "novelty_deg": 62.55,
+        "oou_stressed_sharpe": 2.1733,
+        "t0_lag1h_sharpe": 3.3849,
+        "t0_stressed_sharpe": 3.5207
+      },
+      "name": "daily_execution_r5_vwap_wick_reversion_invvol_v5",
+      "promoted_at_utc": "2026-12-14T21:48:46Z",
+      "public_id": "hl_2ef59b92",
+      "stage_verified": "forward_1d_passed",
+      "status": "active",
+      "tier": "shadow",
+      "venue_mode": "hl_single_venue"
+    },
+    {
+      "code_sha256": "46acfc4dd5e29c7f7cfbf74d20e94100f7986b5db638711569a3ed14165abecc",
+      "direction": "xs_reversal",
+      "metrics": {
+        "btc_corr": 0.0508,
+        "fwd_1d_return": 0.0068,
+        "fwd_1d_sharpe": 18.1736,
+        "novelty_deg": 56.55,
+        "oou_stressed_sharpe": 2.0776,
+        "t0_lag1h_sharpe": 3.4752,
+        "t0_stressed_sharpe": 4.8332
+      },
+      "name": "rank_xs_reversal_mad_beta_neut_v4",
+      "promoted_at_utc": "2026-12-10T08:39:20Z",
+      "public_id": "hl_37293e0c",
+      "stage_verified": "forward_1d_passed",
+      "status": "active",
+      "tier": "shadow",
+      "venue_mode": "hl_single_venue"
+    },
+    {
+      "code_sha256": "4734877d1b96794db9b50f2296a4fa6502c9cd9129821dc1844d54919f5411dc",
+      "direction": "xs_reversal",
+      "metrics": {
+        "btc_corr": 0.0334,
+        "fwd_1d_return": 0.0037,
+        "fwd_1d_sharpe": 12.5667,
+        "novelty_deg": 58.01,
+        "oou_stressed_sharpe": 2.0041,
+        "t0_lag1h_sharpe": 1.6258,
+        "t0_stressed_sharpe": 1.55
+      },
+      "name": "xs_trend_filtered_basis_whale_pullback_ema24_v1",
+      "promoted_at_utc": "2026-12-12T21:21:05Z",
+      "public_id": "hl_61065456",
+      "stage_verified": "forward_1d_passed",
+      "status": "active",
+      "tier": "shadow",
+      "venue_mode": "hl_single_venue"
+    },
+    {
+      "code_sha256": "3e0cac61becc0bd20a8edeaec52e791cbfcc2d718cda42781299d08745931c8d",
+      "direction": "oi_imbalance",
+      "metrics": {
+        "btc_corr": -0.0012,
+        "fwd_1d_return": -0.0019,
+        "fwd_1d_sharpe": -7.2993,
+        "novelty_deg": 46.99,
+        "oou_stressed_sharpe": 1.9393,
+        "t0_lag1h_sharpe": 3.3998,
+        "t0_stressed_sharpe": 3.0747
+      },
+      "name": "oi_shock_volume_reversion_24h_v2",
+      "promoted_at_utc": "2026-12-14T09:39:28Z",
+      "public_id": "hl_6f7b76b0",
+      "stage_verified": "forward_1d_passed",
+      "status": "active",
+      "tier": "shadow",
+      "venue_mode": "hl_single_venue"
+    },
+    {
+      "code_sha256": "b338648688bf749e2c204c93672b298d65d5655fc051cfa00805ccbac281d158",
+      "direction": "oi_imbalance",
+      "metrics": {
+        "btc_corr": -0.0487,
+        "fwd_1d_return": 0.0052,
+        "fwd_1d_sharpe": 12.8177,
+        "novelty_deg": 70.98,
+        "oou_stressed_sharpe": 1.7769,
+        "t0_lag1h_sharpe": 2.9862,
+        "t0_stressed_sharpe": 2.7262
+      },
+      "name": "seasonal_relative_price_impact_recovery_v7",
+      "promoted_at_utc": "2026-12-09T20:57:00Z",
+      "public_id": "hl_ec5f886c",
+      "stage_verified": "forward_1d_passed",
+      "status": "retired",
+      "tier": "shadow",
+      "venue_mode": "hl_single_venue"
+    },
+    {
+      "code_sha256": "0aaccd1df877b0ef182210e8d3ebeaf6a41149c59dc2def74f28d252b268d616",
+      "direction": "xs_reversal",
+      "metrics": {
+        "btc_corr": 0.0443,
+        "fwd_1d_return": -0.0108,
+        "fwd_1d_sharpe": -19.6606,
+        "novelty_deg": 65.16,
+        "oou_stressed_sharpe": 1.4559,
+        "t0_lag1h_sharpe": 1.2699,
+        "t0_stressed_sharpe": 1.2471
+      },
+      "name": "funding_carry_acceleration_ewm48_v4",
+      "promoted_at_utc": "2026-12-10T02:32:50Z",
+      "public_id": "hl_f7f2e479",
+      "stage_verified": "forward_1d_passed",
+      "status": "retired",
+      "tier": "shadow",
+      "venue_mode": "hl_single_venue"
+    },
+    {
+      "code_sha256": "11da83f046ae2595ac3f79584a2d907a8947096f4b8fd50208d4a902270b3449",
+      "direction": "funding_shock",
+      "metrics": {
+        "btc_corr": 0.0241,
+        "fwd_1d_return": -0.01,
+        "fwd_1d_sharpe": -30.7744,
+        "novelty_deg": 71.6,
+        "oou_stressed_sharpe": 3.1988,
+        "t0_lag1h_sharpe": 2.6271,
+        "t0_stressed_sharpe": 2.736
+      },
+      "name": "persistent_crowding_carry_shockdamp_betaproj_v5",
+      "promoted_at_utc": "2026-12-09T20:57:00Z",
+      "public_id": "hl_3c17009a",
+      "stage_verified": "forward_1d_passed",
+      "status": "retired",
+      "tier": "shadow",
+      "venue_mode": "hl_single_venue"
+    },
+    {
+      "code_sha256": "e61e99521b50e1c47190a7323490d8b1b8bbd76e21245cb92261ae6e5d9f464a",
+      "direction": "oi_imbalance",
+      "metrics": {
+        "btc_corr": 0.1476,
+        "fwd_1d_return": -0.0151,
+        "fwd_1d_sharpe": -56.8457,
+        "novelty_deg": 73.35,
+        "oou_stressed_sharpe": 2.4191,
+        "t0_lag1h_sharpe": 2.9262,
+        "t0_stressed_sharpe": 2.8879
+      },
+      "name": "vol_scaled_funding_carry_robust_v7",
+      "promoted_at_utc": "2026-12-09T20:57:00Z",
+      "public_id": "hl_afb20776",
+      "stage_verified": "forward_1d_passed",
+      "status": "retired",
+      "tier": "shadow",
+      "venue_mode": "hl_single_venue"
+    },
+    {
+      "code_sha256": "f85b8bcf4468f358d2a54de3dc368512f7a59bc72a55a2f4a9d399373e8fdff6",
+      "direction": "xs_reversal",
+      "metrics": {
+        "btc_corr": 0.0065,
+        "fwd_1d_return": -0.0082,
+        "fwd_1d_sharpe": -34.6899,
+        "novelty_deg": 70.77,
+        "oou_stressed_sharpe": 2.1763,
+        "t0_lag1h_sharpe": 3.612,
+        "t0_stressed_sharpe": 3.63
+      },
+      "name": "funding_carry_reversal_ema24_betaneut_v6",
+      "promoted_at_utc": "2026-12-09T20:57:00Z",
+      "public_id": "hl_05181271",
+      "stage_verified": "forward_1d_passed",
+      "status": "retired",
+      "tier": "shadow",
+      "venue_mode": "hl_single_venue"
+    },
+    {
+      "code_sha256": "71da1360d0f09ec4d1005c7055aedb49e1422b340b065b956328940c45c1b6e4",
+      "direction": "oi_imbalance",
+      "metrics": {
+        "btc_corr": 0.0124,
+        "fwd_1d_return": -0.0089,
+        "fwd_1d_sharpe": -73.3448,
+        "novelty_deg": 59.94,
+        "oou_stressed_sharpe": 1.8989,
+        "t0_lag1h_sharpe": 2.3693,
+        "t0_stressed_sharpe": 2.3592
+      },
+      "name": "hybrid_funding_carry_residual_reversal_v6",
+      "promoted_at_utc": "2026-12-09T20:57:00Z",
+      "public_id": "hl_972d00af",
+      "stage_verified": "forward_1d_passed",
+      "status": "retired",
       "tier": "shadow",
       "venue_mode": "hl_single_venue"
     },
@@ -482,40 +654,60 @@
       "venue_mode": "hl_single_venue"
     },
     {
-      "code_sha256": "b5a81ea551dc232aea58e6cdc61b4f7b324c2b5af39da67357a4b5078d10aed1",
-      "direction": "oi_imbalance",
+      "code_sha256": "7acf3984c54793c27052d2fbeb1253e0a407460d894fe963aa4bec421d67bb6e",
+      "direction": "funding_shock",
       "metrics": {
-        "btc_corr": 0.0335,
-        "fwd_1d_return": 0.0042,
-        "fwd_1d_sharpe": 47.7609,
-        "novelty_deg": 69.2,
-        "oou_stressed_sharpe": 1.3442,
-        "t0_lag1h_sharpe": 2.2167,
-        "t0_stressed_sharpe": 2.2325
+        "btc_corr": 0.0389,
+        "fwd_1d_return": 0.0078,
+        "fwd_1d_sharpe": 32.6983,
+        "novelty_deg": 78.13,
+        "oou_stressed_sharpe": 1.6578,
+        "t0_lag1h_sharpe": 1.862,
+        "t0_stressed_sharpe": 2.054
       },
-      "name": "volume_confirmed_residual_compression_breakout_v7",
+      "name": "funding_tail_asymmetry_carry_orthogonal_v6",
       "promoted_at_utc": "2026-12-09T20:57:00Z",
-      "public_id": "hl_24756135",
+      "public_id": "hl_11f1cb9f",
       "stage_verified": "forward_1d_passed",
       "status": "retired",
       "tier": "shadow",
       "venue_mode": "hl_single_venue"
     },
     {
-      "code_sha256": "2d479317d722220f71c4cd54b49c094a963d4689b0b217012dd9cf9d633e1425",
-      "direction": "xs_reversal",
+      "code_sha256": "9473d57108f3c0baca8f2d0748e6027c3f599b6eb5d99fb54f0d49aa0a5afa17",
+      "direction": "intraday_structure",
       "metrics": {
-        "btc_corr": -0.0165,
-        "fwd_1d_return": -0.0066,
-        "fwd_1d_sharpe": -21.0211,
-        "novelty_deg": 86.18,
-        "oou_stressed_sharpe": 1.3251,
-        "t0_lag1h_sharpe": 2.892,
-        "t0_stressed_sharpe": 2.8896
+        "btc_corr": 0.0171,
+        "fwd_1d_return": 0.0015,
+        "fwd_1d_sharpe": 4.571,
+        "novelty_deg": 51.43,
+        "oou_stressed_sharpe": 1.4667,
+        "t0_lag1h_sharpe": 2.2887,
+        "t0_stressed_sharpe": 1.9272
       },
-      "name": "xs_multi_horizon_reversal_carry_ema72_v7",
-      "promoted_at_utc": "2026-12-09T20:57:00Z",
-      "public_id": "hl_e6e31dce",
+      "name": "trend_resid_wick_pullback_invvol_v4",
+      "promoted_at_utc": "2026-12-12T21:21:05Z",
+      "public_id": "hl_5c5abf73",
+      "stage_verified": "forward_1d_passed",
+      "status": "retired",
+      "tier": "shadow",
+      "venue_mode": "hl_single_venue"
+    },
+    {
+      "code_sha256": "1365abb9a9d308654acfc8810be21699999bf862f9abc5e54a434a401d56be5d",
+      "direction": "funding_shock",
+      "metrics": {
+        "btc_corr": 0.0199,
+        "fwd_1d_return": -0.0049,
+        "fwd_1d_sharpe": -24.863,
+        "novelty_deg": 73.95,
+        "oou_stressed_sharpe": 1.4164,
+        "t0_lag1h_sharpe": 2.8878,
+        "t0_stressed_sharpe": 2.8282
+      },
+      "name": "funding_shock_volume_exhaustion_reversal_v4",
+      "promoted_at_utc": "2026-12-10T08:39:20Z",
+      "public_id": "hl_049c1af6",
       "stage_verified": "forward_1d_passed",
       "status": "retired",
       "tier": "shadow",
@@ -642,5 +834,5 @@
     "total_eval_budget_seconds": 180.0
   },
   "schema": "hl_promoted_alpha_registry_v1",
-  "updated_at_utc": "2026-12-14T09:15:09Z"
+  "updated_at_utc": "2026-12-16T09:15:11Z"
 }

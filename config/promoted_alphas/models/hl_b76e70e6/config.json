@@ -1,0 +1,6 @@
+{
+  "max_w": 0.12,
+  "smooth_w": 24,
+  "span_fast": 24,
+  "span_slow": 168
+}

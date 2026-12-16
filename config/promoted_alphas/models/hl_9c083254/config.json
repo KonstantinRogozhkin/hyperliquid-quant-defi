@@ -1,0 +1,9 @@
+{
+  "beta_window": 168,
+  "max_weight": 0.12,
+  "rebalance_hours": 12,
+  "short_horizon": 24,
+  "smooth_horizon": 12,
+  "trend_horizon": 168,
+  "trend_mix": 0.5
+}

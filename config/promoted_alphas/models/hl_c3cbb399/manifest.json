@@ -5,6 +5,8 @@
     "btc_corr": -0.0326,
     "fwd_1d_return": 0.0095,
     "fwd_1d_sharpe": 25.83,
+    "fwd_7d_return": 0.0124,
+    "fwd_7d_sharpe": 6.3963,
     "novelty_deg": 55.41,
     "oou_stressed_sharpe": 2.8673,
     "t0_lag1h_sharpe": 3.8326,
@@ -13,7 +15,7 @@
   "name": "relative_liquidity_migration_carry_filter_v8",
   "promoted_at_utc": "2026-12-10T02:32:50Z",
   "public_id": "hl_c3cbb399",
-  "stage_verified": "forward_1d_passed",
-  "tier": "shadow",
+  "stage_verified": "forward_7d_passed",
+  "tier": "sandbox",
   "venue_mode": "hl_single_venue"
 }

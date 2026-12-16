@@ -1,0 +1,10 @@
+{
+  "basis_fast_h": 12,
+  "basis_slow_h": 72,
+  "basis_weight": 0.55,
+  "max_coin_weight": 0.11,
+  "price_rev_h": 24,
+  "smooth_span": 18,
+  "trend_h": 120,
+  "trend_weight": 0.35
+}

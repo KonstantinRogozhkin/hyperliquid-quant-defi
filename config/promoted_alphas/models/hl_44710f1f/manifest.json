@@ -1,0 +1,19 @@
+{
+  "code_sha256": "a1995d8866563003e007a2b6d82700371dffbcad0c8d8620c21a1a600b3eb4d0",
+  "direction": "xs_reversal",
+  "metrics": {
+    "btc_corr": -0.0018,
+    "fwd_1d_return": -0.0015,
+    "fwd_1d_sharpe": -4.5303,
+    "novelty_deg": 61.65,
+    "oou_stressed_sharpe": 2.2765,
+    "t0_lag1h_sharpe": 2.5651,
+    "t0_stressed_sharpe": 2.6152
+  },
+  "name": "xs_basis_compression_trend_pullback_v1",
+  "promoted_at_utc": "2026-12-16T04:28:13Z",
+  "public_id": "hl_44710f1f",
+  "stage_verified": "forward_1d_passed",
+  "tier": "shadow",
+  "venue_mode": "hl_single_venue"
+}

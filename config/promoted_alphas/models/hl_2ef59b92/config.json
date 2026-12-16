@@ -1,0 +1,6 @@
+{
+  "max_single_coin_weight": 0.1,
+  "rebal_freq": 6,
+  "wick_span": 24,
+  "window": 72
+}

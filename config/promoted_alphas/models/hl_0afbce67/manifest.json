@@ -1,0 +1,19 @@
+{
+  "code_sha256": "f3bf4e8b6b157d10dce50edf44a6ba9de0025feb1b0361eeacfbc477f96d52de",
+  "direction": "residual_momentum",
+  "metrics": {
+    "btc_corr": -0.0016,
+    "fwd_1d_return": -0.0026,
+    "fwd_1d_sharpe": -6.4084,
+    "novelty_deg": 48.76,
+    "oou_stressed_sharpe": 2.9239,
+    "t0_lag1h_sharpe": 4.4622,
+    "t0_stressed_sharpe": 4.7038
+  },
+  "name": "residual_shock_decay_baseline",
+  "promoted_at_utc": "2026-12-16T04:28:13Z",
+  "public_id": "hl_0afbce67",
+  "stage_verified": "forward_1d_passed",
+  "tier": "shadow",
+  "venue_mode": "hl_single_venue"
+}
