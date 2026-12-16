@@ -202,6 +202,34 @@ describe("ActivityWorkspace", () => {
     expect(await screen.findByText("No recorded actions yet")).toBeInTheDocument();
   });
 
+  it("pauses live polling while the tab is hidden and refreshes once when it is visible again", async () => {
+    const setVisibility = (state: DocumentVisibilityState) => {
+      Object.defineProperty(document, "visibilityState", { configurable: true, get: () => state });
+      document.dispatchEvent(new Event("visibilitychange"));
+    };
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const spy = mockActivity(payload());
+      renderWs();
+      await screen.findAllByText("Circuit breaker tripped");
+      const activityCalls = () => spy.mock.calls.filter(([u]) => String(u).includes("/api/v1/activity")).length;
+      expect(activityCalls()).toBe(1);
+
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(activityCalls()).toBe(2);
+
+      setVisibility("hidden");
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(activityCalls()).toBe(2);
+
+      setVisibility("visible");
+      await waitFor(() => expect(activityCalls()).toBe(3));
+    } finally {
+      Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "visible" });
+      vi.useRealTimers();
+    }
+  });
+
   it("matchesFilters honours facets, time window and bilingual search", () => {
     const empty = { level: [], category: [], mode: [], strategy: [] };
     expect(matchesFilters(EVENTS[3], { ...empty, strategy: ["cross_dex"] }, "", null)).toBe(true);

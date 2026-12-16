@@ -4,7 +4,12 @@ import { fmtPct, fmtPx, fmtUsd, fx, num, signCls } from "../helpers";
 export { fmtPx };
 import { useLang } from "../i18n";
 import type { PaybackOpenPositionRow, PositionSpreadPayload, PositionSpreadPoint } from "../types";
+import { startVisiblePolling } from "../visibilityPolling";
+import { isCtaDeal, isReserveDeal } from "./dealKinds";
 import { InfoTip, Tip } from "./Tooltip";
+
+/** Re-exported for existing callers; the predicates themselves live in the light `dealKinds` module. */
+export { isCtaDeal, isReserveDeal };
 
 export type RangeKey = "24h" | "3d" | "7d" | "all";
 export const SPREAD_POLL_MS = 60_000;
@@ -18,16 +23,6 @@ const C_BAD = "#ef4444";
 const C_GRID = "#1e293b";
 const C_AXIS = "#94a3b8";
 const C_ENTRY = "#f59e0b";
-
-/** Reserves (HLP / lending / idle USDC) have no legs and no spread to chart. */
-export function isReserveDeal(d: PaybackOpenPositionRow): boolean {
-  if (/reserve/i.test(d.direction)) return true;
-  return d.strategy_id === "autopilot" && !d.symbol.endsWith("(CTA)");
-}
-
-export function isCtaDeal(d: PaybackOpenPositionRow): boolean {
-  return d.strategy_id === "autopilot" && d.symbol.endsWith("(CTA)");
-}
 
 /** "Short lighter:158 / Long xyz:NATGAS" → [{side:"short",label:"lighter:158"}, {side:"long",label:"xyz:NATGAS"}] */
 export function parseLegs(direction: string): Array<{ side: "long" | "short"; label: string }> | null {
@@ -521,28 +516,29 @@ export function PositionSpreadModal({
     setData(null);
     setErr(null);
     if (reserve) return;
-    let alive = true;
+    const controller = new AbortController();
     const qs = new URLSearchParams({ strategy_id: deal.strategy_id, symbol: deal.symbol });
     const load = () =>
-      fetch(`/api/v1/positions/spread-history?${qs.toString()}`)
+      fetch(`/api/v1/positions/spread-history?${qs.toString()}`, { signal: controller.signal })
         .then((r) => {
           if (r.status === 404) throw new Error("not_found");
           if (!r.ok) throw new Error(`HTTP ${r.status}`);
           return r.json() as Promise<PositionSpreadPayload>;
         })
         .then((d) => {
-          if (!alive) return;
+          if (controller.signal.aborted) return;
           setData(d);
           setErr(null);
         })
         .catch((e: unknown) => {
-          if (alive) setErr(e instanceof Error ? e.message : String(e));
+          if (!controller.signal.aborted) setErr(e instanceof Error ? e.message : String(e));
         });
     void load();
-    const timer = window.setInterval(() => void load(), SPREAD_POLL_MS);
+    // Re-poll only while the tab is visible; closing the modal (or switching deal) aborts in-flight requests.
+    const stopPolling = startVisiblePolling(() => void load(), SPREAD_POLL_MS);
     return () => {
-      alive = false;
-      window.clearInterval(timer);
+      controller.abort();
+      stopPolling();
     };
   }, [deal.strategy_id, deal.symbol, reserve]);
 

@@ -97,6 +97,15 @@ const UI_MODE_STORAGE_KEY = "hl_desk_ui_mode";
 const SIDEBAR_COLLAPSED_KEY = "hl_desk_sidebar_collapsed";
 const CHANGELOG_SEEN_KEY = "hl_desk_last_seen_changelog_id";
 
+/** True when two `/build-info.json` payloads describe the same frontend build (field-by-field). */
+export function sameBuildInfo(a: BuildInfo | null, b: BuildInfo | null): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  const ka = Object.keys(a) as Array<keyof BuildInfo>;
+  const kb = Object.keys(b) as Array<keyof BuildInfo>;
+  return ka.length === kb.length && ka.every((k) => a[k] === b[k]);
+}
+
 function detectHasUnseenChangelog(): boolean {
   if (!LATEST_CHANGELOG_ID) return false;
   try {
@@ -427,7 +436,11 @@ function Desk() {
       .then(async (feRes) => {
         if (!feRes || !feRes.ok || seq !== reqSeqRef.current || signal.aborted) return;
         const feJson = (await feRes.json()) as BuildInfo;
-        if (seq === reqSeqRef.current && !signal.aborted) setFeBuild(feJson);
+        // Keep the previous object when the build is unchanged: on 304 poll cycles this is the only state
+        // update left, and a fresh-but-identical object would re-render the whole desk every minute.
+        if (seq === reqSeqRef.current && !signal.aborted) {
+          setFeBuild((prev) => (sameBuildInfo(prev, feJson) ? prev : feJson));
+        }
       })
       .catch(() => {
         // non-fatal

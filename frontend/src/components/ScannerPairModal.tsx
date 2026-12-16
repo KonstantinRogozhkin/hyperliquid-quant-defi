@@ -10,6 +10,7 @@ import type {
   ScannerPairPayload,
   SpotPerpOpportunity,
 } from "../types";
+import { startVisiblePolling } from "../visibilityPolling";
 import {
   BpsValue,
   KpiCell,
@@ -261,7 +262,7 @@ export function ScannerPairModal({
   useEffect(() => {
     setData(null);
     setErr(null);
-    let alive = true;
+    const controller = new AbortController();
     const qs = new URLSearchParams({ kind, base });
     if (selectedLegs) {
       qs.set("short", selectedLegs.short);
@@ -269,25 +270,26 @@ export function ScannerPairModal({
     }
     if (source) qs.set("source", source);
     const load = () =>
-      fetch(`/api/v1/scanner/pair-history?${qs.toString()}`)
+      fetch(`/api/v1/scanner/pair-history?${qs.toString()}`, { signal: controller.signal })
         .then((r) => {
           if (r.status === 404) throw new Error("not_found");
           if (!r.ok) throw new Error(`HTTP ${r.status}`);
           return r.json() as Promise<ScannerPairPayload>;
         })
         .then((d) => {
-          if (!alive) return;
+          if (controller.signal.aborted) return;
           setData(d);
           setErr(null);
         })
         .catch((e: unknown) => {
-          if (alive) setErr(e instanceof Error ? e.message : String(e));
+          if (!controller.signal.aborted) setErr(e instanceof Error ? e.message : String(e));
         });
     void load();
-    const timer = window.setInterval(() => void load(), SPREAD_POLL_MS);
+    // Re-poll only while the tab is visible; closing the modal (or switching deal) aborts in-flight requests.
+    const stopPolling = startVisiblePolling(() => void load(), SPREAD_POLL_MS);
     return () => {
-      alive = false;
-      window.clearInterval(timer);
+      controller.abort();
+      stopPolling();
     };
   }, [kind, base, selectedLegs?.short, selectedLegs?.long, source]);
 

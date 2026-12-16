@@ -2,24 +2,24 @@
  * Plain-language bilingual (EN + RU) guides for every strategy and reserve engine on the desk.
  * Written for humans rather than quants: explains how each engine works, what actually generates
  * the profit, a concrete trade example, when it shines, and the main risks + safeguards.
+ *
+ * Identity fields (id, aliases, title, hasDetailModal) live in `strategyGuideMeta.ts`, which is small
+ * enough for the entry bundle; this module only adds the long texts and is loaded in its own chunk.
  */
+
+import {
+  STRATEGY_GUIDE_META,
+  type LocalizedText,
+  type StrategyGuideId,
+  type StrategyGuideMeta,
+} from "./strategyGuideMeta";
+
+export type { LocalizedText };
 
 export type StrategyGuideGroup = "master" | "carry" | "alpha" | "hedge" | "reserve" | "sandbox";
 
-export interface LocalizedText {
-  en: string;
-  ru: string;
-}
-
-export interface StrategyGuide {
-  /** Canonical ID matching backend STRATEGY_NAMES (or Autopilot reserve sleeve key). */
-  id: string;
-  /** Alternate strategy IDs (payback / autopilot aliases) that resolve to this guide. */
-  aliases?: readonly string[];
-  /** Whether `/api/v1/strategies/{id}` detail modal exists for this entry. */
-  hasDetailModal: boolean;
+export interface StrategyGuide extends StrategyGuideMeta {
   group: StrategyGuideGroup;
-  title: LocalizedText;
   /** Short 1–2 sentence plain summary shown on showcase cards and modal subtitle. */
   tagline: LocalizedText;
   /** Plain-language summary of dependence on BTC / overall market direction. */
@@ -36,6 +36,8 @@ export interface StrategyGuide {
   risksAndGuards: LocalizedText;
 }
 
+type StrategyGuideBody = Omit<StrategyGuide, keyof StrategyGuideMeta>;
+
 export const STRATEGY_GUIDE_GROUPS: ReadonlyArray<{ id: "all" | StrategyGuideGroup; en: string; ru: string }> = [
   { id: "all", en: "All strategies", ru: "Все стратегии" },
   { id: "master", en: "Master portfolio", ru: "Главный портфель" },
@@ -46,15 +48,10 @@ export const STRATEGY_GUIDE_GROUPS: ReadonlyArray<{ id: "all" | StrategyGuideGro
   { id: "sandbox", en: "Sandbox & R&D", ru: "Песочница и R&D" },
 ];
 
-export const STRATEGY_GUIDES: readonly StrategyGuide[] = [
-  {
-    id: "autopilot",
-    hasDetailModal: true,
+/** Long texts per guide, keyed by canonical id: every meta entry must have exactly one body. */
+const GUIDE_BODIES: Record<StrategyGuideId, StrategyGuideBody> = {
+  autopilot: {
     group: "master",
-    title: {
-      en: "Capital Autopilot (Master Portfolio)",
-      ru: "Автопилот капитала (Главный портфель)",
-    },
     tagline: {
       en: "Automatically splits capital across independent market-neutral engines, passive DeFi reserves, and a small crisis trend hedge so one bad week cannot sink the whole desk.",
       ru: "Главный «дирижёр» капитала: распределяет деньги между независимыми рыночно-нейтральными стратегиями, пассивными резервами и защитным трендовым рукавом, чтобы просадка одного блока не тянула вниз весь портфель.",
@@ -92,14 +89,8 @@ export const STRATEGY_GUIDES: readonly StrategyGuide[] = [
       ru: "Главные риски — одновременная просадка нескольких стратегий на резком обвале рынка или временная заморозка вывода (4 дня в HLP). Защита: глобальный стоп-кран на просадке 5%, жёсткие лимиты веса на каждую стратегию и изоляция непроверенных моделей в Песочнице с весом 0%.",
     },
   },
-  {
-    id: "stat_arb_paper",
-    hasDetailModal: true,
+  stat_arb_paper: {
     group: "alpha",
-    title: {
-      en: "Stat-Arb Pairs (Mean-Reversion)",
-      ru: "Стат-арбитраж пар (возврат к среднему)",
-    },
     tagline: {
       en: "Finds two closely linked coins that temporarily drifted apart, buys the laggard, shorts the leader, and collects profit when their prices snap back together.",
       ru: "Находит две похожие монеты, которые временно разъехались по цене: покупает отставшую, шортит убежавшую вперёд и забирает прибыль, когда разрыв схлопывается обратно.",
@@ -137,15 +128,8 @@ export const STRATEGY_GUIDES: readonly StrategyGuide[] = [
       ru: "Главный риск — фундаментальный слом пары, когда одна монета падает навсегда и разрыв не возвращается. Защита: строгий отбор коинтегрированных пар, проверка скорости возврата (half-life), стоп-лоссы по разрыву и времени, а также лимит не более 4 одновременных пар.",
     },
   },
-  {
-    id: "spot_perp",
-    aliases: ["spot_perp_paper"],
-    hasDetailModal: true,
+  spot_perp: {
     group: "carry",
-    title: {
-      en: "Spot + Perp Cash-and-Carry (HyperCore)",
-      ru: "Спот + Перп на Hyperliquid (Cash-and-Carry)",
-    },
     tagline: {
       en: "Buys a coin on Hyperliquid spot and shorts the exact same amount on perpetuals inside one account — zero bridge risk, earning hourly funding from leveraged traders.",
       ru: "Покупает монету на споте и одновременно открывает шорт на ту же сумму на бессрочном фьючерсе внутри одного аккаунта Hyperliquid — без мостов и перевода денег между биржами.",
@@ -183,14 +167,8 @@ export const STRATEGY_GUIDES: readonly StrategyGuide[] = [
       ru: "Главные риски — быстрый разворот фандинга в минус до окупаемости комиссий или риск ликвидации шорт-ноги при резком пампе. Защита: фильтр устойчивости ставки, удержание до окупаемости комиссий, консервативное плечо (1,25x–2x) и контроль дистанции до ликвидации.",
     },
   },
-  {
-    id: "cex_dex_paper",
-    hasDetailModal: true,
+  cex_dex_paper: {
     group: "carry",
-    title: {
-      en: "CEX × DEX Multi-Venue Funding Carry",
-      ru: "Арбитраж фандинга CEX × DEX (Hyperliquid × 7 бирж)",
-    },
     tagline: {
       en: "Captures funding-rate gaps between Hyperliquid and 7 major centralized exchanges (Binance, Bybit, OKX, Gate, Bitget, MEXC, Kraken Futures).",
       ru: "Ловит разницу в ставках фандинга между Hyperliquid и 7 крупными централизованными биржами (Binance, Bybit, OKX, Gate, Bitget, MEXC, Kraken Futures).",
@@ -226,15 +204,8 @@ export const STRATEGY_GUIDES: readonly StrategyGuide[] = [
       ru: "Главные риски — инфраструктурный риск конкретной CEX, временное расхождение цен между биржами и быстрое схлопывание спреда. Защита: лимит не более 25% маржи на одну CEX, проверка расхождения стакана и mark-цены, фильтр устойчивости спреда и контроль срока окупаемости комиссий.",
     },
   },
-  {
-    id: "cross_dex",
-    aliases: ["cross_dex_paper"],
-    hasDetailModal: true,
+  cross_dex: {
     group: "carry",
-    title: {
-      en: "Cross-DEX Funding Arbitrage",
-      ru: "Кросс-DEX арбитраж фандинга",
-    },
     tagline: {
       en: "Arbitrages funding-rate differences between Hyperliquid and competing on-chain perpetual DEXes (Lighter, Extended, Aster, and others).",
       ru: "Зарабатывает на разнице ставок фандинга между Hyperliquid и другими децентрализованными perp-биржами (Lighter, Extended, Aster и др.).",
@@ -270,14 +241,8 @@ export const STRATEGY_GUIDES: readonly StrategyGuide[] = [
       ru: "Главные риски — более тонкий стакан на небольших DEX и широкие спреды при выходе. Защита: минимальный порог открытого интереса, расчёт реального L2-проскальзывания, фильтр расхождения цены стакана с mark-ценой и запрет преждевременного закрытия в убыток по комиссиям.",
     },
   },
-  {
-    id: "hip3_paper",
-    hasDetailModal: true,
+  hip3_paper: {
     group: "carry",
-    title: {
-      en: "HIP-3 Cross-Builder RWA & Equities",
-      ru: "HIP-3 межплощадочный арбитраж (акции и RWA)",
-    },
     tagline: {
       en: "Captures funding spreads on tokenized stocks, commodities, and indices (NVDA, MU, Gold, S&P 500) between independent builder DEXes inside Hyperliquid.",
       ru: "Зарабатывает на разнице фандинга по синтетическим акциям, золоту и индексам (NVDA, MU, Gold, S&P 500) между независимыми билдер-площадками внутри Hyperliquid.",
@@ -313,14 +278,8 @@ export const STRATEGY_GUIDES: readonly StrategyGuide[] = [
       ru: "Главные риски — раздельная маржа у каждого билдера (нет взаимозачёта) и разъезд оракулов, когда закрыты реальные биржи акций. Защита: двойной резерв маржи, запрет новых входов по акциям ночью и в выходные, плюс экстренный выход при расхождении оракулов выше 35 bps.",
     },
   },
-  {
-    id: "xsec_alpha_paper",
-    hasDetailModal: true,
+  xsec_alpha_paper: {
     group: "alpha",
-    title: {
-      en: "Cross-Sectional 24h Reversal (HyperCore)",
-      ru: "Кросс-секционный откат 24ч (24h Reversal)",
-    },
     tagline: {
       en: "Ranks the most liquid Hyperliquid coins by their 24h move (excluding BTC), buys coins that got overly beaten down, and shorts coins that spiked too fast.",
       ru: "Раз в 12 часов сравнивает самые ликвидные монеты Hyperliquid по движению за сутки (очищенному от BTC): покупает перепроданные и шортит слишком резко взлетевшие.",
@@ -356,14 +315,8 @@ export const STRATEGY_GUIDES: readonly StrategyGuide[] = [
       ru: "Главный риск — сильный безоткатный тренд в отдельных монетах, когда лидеры продолжают расти несколько дней подряд. Защита: фильтр ультра-ликвидных монет (OI и объём >= $10M), обнуление BTC-беты, сглаживание оборота и авто-снижение плеча вдвое при просадке 6% (стоп на 12%).",
     },
   },
-  {
-    id: "xs_funding_shock_paper",
-    hasDetailModal: true,
+  xs_funding_shock_paper: {
     group: "alpha",
-    title: {
-      en: "Cross-Sectional Funding-Shock Dispersion",
-      ru: "Кросс-секционный шок фандинга (Funding-Shock)",
-    },
     tagline: {
       en: "Spots coins where funding suddenly jumped far above their 7-day norm, shorts the overcrowded longs, and buys coins where shorts are overcrowded.",
       ru: "Ловит монеты, где фандинг резко взлетел выше своей 7-дневной нормы: шортит переполненные лонги и покупает монеты, где толпа набилась в шорты.",
@@ -399,14 +352,8 @@ export const STRATEGY_GUIDES: readonly StrategyGuide[] = [
       ru: "Главный риск — затяжная мания, когда монета продолжает сквизить вверх даже при огромном фандинге. Защита: широкая корзина из 20–30 монет, лимит не более 1% открытого интереса на монету, нейтрализация BTC-беты и авто-снижение риска при просадке 8% (стоп на 12%).",
     },
   },
-  {
-    id: "xs_session_vol_paper",
-    hasDetailModal: true,
+  xs_session_vol_paper: {
     group: "alpha",
-    title: {
-      en: "Cross-Sectional US-Session + Volume Surge",
-      ru: "Кросс-секционная US-сессия + всплеск объёма",
-    },
     tagline: {
       en: "Buys liquid coins seeing persistent US-hours demand and fresh volume inflows while shorting fading coins — independent of our reversal and funding strategies.",
       ru: "Покупает ликвидные монеты со стабильным спросом в американскую торговую сессию и притоком объёма, шортит затухающие монеты — работает независимо от отката и фандинга.",
@@ -442,14 +389,8 @@ export const STRATEGY_GUIDES: readonly StrategyGuide[] = [
       ru: "Главный риск — резкий разворот трендовых лидеров во время внезапной паники на рынке. Защита: медленное плавное обновление весов (EMA 0,04), авто-тормоз при скачке волатильности BTC DVOL на Deribit (0,40× при DVOL >= 65 или +12%/24ч), строгий фильтр ликвидности LIQ30, обнуление BTC-беты и защитное снижение плеча при просадке 8% (стоп на 12%).",
     },
   },
-  {
-    id: "xs_clv_pressure_paper",
-    hasDetailModal: true,
+  xs_clv_pressure_paper: {
     group: "alpha",
-    title: {
-      en: "Cross-Sectional CLV-14 Bar-Pressure",
-      ru: "Кросс-секционное давление свечей (CLV-14)",
-    },
     tagline: {
       en: "Measures where hourly candles persistently close inside their high-low range over 14 days — buying coins showing steady intrabar accumulation and shorting coins fading into their lows.",
       ru: "Измеряет, где часовые свечи систематически закрываются внутри своего диапазона за 14 дней — покупает монеты со стабильным выкупом просадок и шортит монеты с постоянным давлением продавцов.",
@@ -485,14 +426,8 @@ export const STRATEGY_GUIDES: readonly StrategyGuide[] = [
       ru: "Главный риск — резкая смена потока заявок при макрошоках. Защита: 14-дневное сглаживание, фильтр ликвидности LIQ30 (не более 1% OI на монету), обнуление BTC-беты, контроль дельты после deadband и авто-тормоз при просадке 8% (стоп на 12%).",
     },
   },
-  {
-    id: "xs_funding_vr_paper",
-    hasDetailModal: true,
+  xs_funding_vr_paper: {
     group: "alpha",
-    title: {
-      en: "Cross-Sectional Funding-Vol + Variance-Ratio",
-      ru: "Кросс-секционный Carry-Vol + Variance-Ratio",
-    },
     tagline: {
       en: "Combines 30-day volatility-adjusted funding carry with 14-day Lo-MacKinlay mean-reversion persistence — structurally defensive and orthogonal to short-term reversal.",
       ru: "Объединяет 30-дневный фандинг с поправкой на волатильность и 14-дневный тест устойчивости тренда/отката (Variance-Ratio) — устойчивый, низкокоррелированный фактор.",
@@ -528,14 +463,8 @@ export const STRATEGY_GUIDES: readonly StrategyGuide[] = [
       ru: "Главный риск — затяжной шорт-сквиз в отстающих монетах. Защита: нормировка на 30-дневную волатильность, медленный EMA(0,04), фильтр LIQ30, обнуление BTC-беты, контроль дельты после deadband и авто-тормоз при просадке 8% (стоп на 12%).",
     },
   },
-  {
-    id: "boros_paper",
-    hasDetailModal: true,
+  boros_paper: {
     group: "hedge",
-    title: {
-      en: "Pendle Boros Fixed-Rate Funding Locks",
-      ru: "Pendle Boros: фиксация ставки фандинга",
-    },
     tagline: {
       en: "Swaps unpredictable floating perp funding for a guaranteed fixed rate on Pendle Boros whenever the fixed rate is mispriced versus realistic funding expectations.",
       ru: "Меняет непредсказуемый плавающий фандинг на фиксированную ставку через Pendle Boros (как фиксированная ипотека вместо плавающей), когда рынок ошибается в оценке будущей ставки.",
@@ -571,14 +500,8 @@ export const STRATEGY_GUIDES: readonly StrategyGuide[] = [
       ru: "Главные риски — резкий взлёт реального фандинга после фиксации, узкие стаканы Boros и комиссии за расчёт/хедж. Защита: точный ончейн-расчёт маржи с 3× запасом, учёт реального стакана L2 и всех комиссий, стоп на −2,5% NAV и изоляция в Песочнице до подтверждения статистики на 15+ закрытых сделках.",
     },
   },
-  {
-    id: "micro_alpha_paper",
-    hasDetailModal: true,
+  micro_alpha_paper: {
     group: "alpha",
-    title: {
-      en: "Micro-Alpha (:00 Funding Settlement & Events)",
-      ru: "Микро-альфа на расчётах фандинга (:00)",
-    },
     tagline: {
       en: "Hunts brief, predictable price distortions right around Hyperliquid's hourly :00 funding payout when extreme funding triggers quick trader exits.",
       ru: "Ловит короткие предсказуемые перекосы цены прямо вокруг ежечасной выплаты фандинга (в :00), когда экстремальная ставка заставляет трейдеров массово закрывать позиции.",
@@ -614,14 +537,8 @@ export const STRATEGY_GUIDES: readonly StrategyGuide[] = [
       ru: "Главный риск — проскальзывание в тонком стакане или резкий вынос против позиции за эти 15 минут. Защита: строгий фильтр открытого интереса (от $5M), точная синхронизация входа к :56:30, бета-хедж по BTC/ETH и жёсткие внутричасовые стопы.",
     },
   },
-  {
-    id: "crisis_cta",
-    hasDetailModal: true,
+  crisis_cta: {
     group: "hedge",
-    title: {
-      en: "Crisis-Alpha CTA (Trend Airbag)",
-      ru: "Кризисная трендовая защита (Crisis-Alpha CTA)",
-    },
     tagline: {
       en: "A small trend-following sleeve that rides big multi-week market crashes or rallies — acting as an airbag when market-neutral strategies face sudden stress.",
       ru: "Небольшой трендовый рукав («подушка безопасности»): встаёт по сильному многонедельному движению рынка и зарабатывает на затяжных обвалах или ралли, прикрывая остальной портфель.",
@@ -657,14 +574,8 @@ export const STRATEGY_GUIDES: readonly StrategyGuide[] = [
       ru: "Главный риск — «пила» в боковике (ложные сигналы туда-сюда) и резкие шорт-сквизы. Защита: таргетирование волатильности, жёсткий потолок веса внутри Автопилота и автоматическое урезание шорта при −3σ сквиз-сигнале.",
     },
   },
-  {
-    id: "hyperevm_yield_stack",
-    hasDetailModal: false,
+  hyperevm_yield_stack: {
     group: "reserve",
-    title: {
-      en: "HyperEVM Delta-Neutral Yield Stack",
-      ru: "Доходный стек HyperEVM (Yield Stack)",
-    },
     tagline: {
       en: "Deploys passive reserve capital into audited delta-neutral DeFi vaults on HyperEVM (such as Liminal, Kinetiq, Valantis) with per-protocol risk caps.",
       ru: "Размещает пассивную часть капитала в проверенные дельта-нейтральные DeFi-волты внутри экосистемы HyperEVM (Liminal, Kinetiq, Valantis и др.) с лимитом на каждый протокол.",
@@ -700,14 +611,8 @@ export const STRATEGY_GUIDES: readonly StrategyGuide[] = [
       ru: "Главные риски — уязвимости смарт-контрактов и концентрация в одном протоколе. Защита: лимит доли на один протокол, минимальный порог TVL, запрет входа при перегрузке пула и чёрный список сомнительных протоколов.",
     },
   },
-  {
-    id: "tier0_lending_reserve",
-    hasDetailModal: false,
+  tier0_lending_reserve: {
     group: "reserve",
-    title: {
-      en: "Tier-0 Instant Liquidity Lending Reserve",
-      ru: "Tier-0 ликвидный резерв (лендинг T+0)",
-    },
     tagline: {
       en: "Our instant-access «checking account with interest»: parks free stablecoins in audited Morpho/Felix/HyperLend markets so cash earns steady yield while ready to deploy in minutes.",
       ru: "«Счёт с процентом на остаток» мгновенной ликвидности (T+0): свободные стейблкоины лежат в проверенных лендинг-пулах (Morpho, Felix, HyperLend), принося стабильный процент и оставаясь доступными в любой момент.",
@@ -743,14 +648,8 @@ export const STRATEGY_GUIDES: readonly StrategyGuide[] = [
       ru: "Главные риски — перегрузка пула выше 95% (временная задержка вывода) или отвязка стейблкоина. Защита: автоматический пропуск перегруженных пулов (выше ~88–90% утилизации), минимальный TVL и распределение по разным пулам.",
     },
   },
-  {
-    id: "hlp_savings_reserve",
-    hasDetailModal: false,
+  hlp_savings_reserve: {
     group: "reserve",
-    title: {
-      en: "HLP Community Vault Reserve",
-      ru: "Резерв в хранилище HLP (Hyperliquid)",
-    },
     tagline: {
       en: "Capped allocation to Hyperliquid's native community market-making and liquidation vault — earns exchange-wide trader flow fees with a 4-day withdrawal lockup.",
       ru: "Ограниченная доля резерва в родном маркет-мейкинговом хранилище Hyperliquid (HLP): зарабатывает на спреде и комиссиях ликвидаций всей биржи, но имеет 4-дневный замок на вывод.",
@@ -786,15 +685,8 @@ export const STRATEGY_GUIDES: readonly StrategyGuide[] = [
       ru: "Главные риски — 4-дневная блокировка вывода и редкие убытки на манипуляциях/сквизах тонких монет. Защита: жёсткий потолок веса в Автопилоте, потраншевый учёт разблокировки и 15-минутный мониторинг перекоса инвентаря HLP (H5).",
     },
   },
-  {
-    id: "mm_paper_queue",
-    aliases: ["mm_as_sleeve"],
-    hasDetailModal: true,
+  mm_paper_queue: {
     group: "sandbox",
-    title: {
-      en: "Market Making Queue Simulator (AS + T-KAN)",
-      ru: "Маркет-мейкинг в стакане (Avellaneda–Stoikov + T-KAN)",
-    },
     tagline: {
       en: "Quotes passive buy and sell limit orders on both sides of the book to capture the bid-ask spread — isolated in Sandbox (0% weight) while validating real fill economics.",
       ru: "Выставляет пассивные лимитные заявки на покупку и продажу по обе стороны стакана, чтобы зарабатывать на спреде — сейчас в Песочнице (0% веса) на обкатке экономики исполнений.",
@@ -830,15 +722,8 @@ export const STRATEGY_GUIDES: readonly StrategyGuide[] = [
       ru: "Главный риск — «переезд» (когда нашу лимитку забирают прямо перед резким движением цены против нас) и слишком узкий спред относительно комиссии 1,5 bps на мейджорах. Защита: изоляция в Песочнице (0% веса), DVOL-фильтр, асимметричное расширение спреда и микро-лимиты позиции.",
     },
   },
-  {
-    id: "metamodel",
-    aliases: ["metamodel_paper"],
-    hasDetailModal: true,
+  metamodel: {
     group: "sandbox",
-    title: {
-      en: "6-Family Metamodel (Observation Archive)",
-      ru: "6-семейная Метамодель (наблюдение / R&D)",
-    },
     tagline: {
       en: "Research-only multi-signal ensemble across Hyperliquid and CEXs audited under realistic 5 bps orderbook execution drag — kept at 0% capital as a live benchmark.",
       ru: "Лабораторный ансамбль из 6 семейств сигналов (HL × CEX) с честным учётом 5 bps издержек стакана — намеренно держится с весом 0% в Песочнице как контрольный стенд.",
@@ -874,14 +759,8 @@ export const STRATEGY_GUIDES: readonly StrategyGuide[] = [
       ru: "Высокий оборот приводит к тому, что комиссии обгоняют валовый сигнал. Защита: жёсткий вес 0% в Автопилоте и полное отделение от основного капитала.",
     },
   },
-  {
-    id: "testnet_alo_live",
-    hasDetailModal: true,
+  testnet_alo_live: {
     group: "sandbox",
-    title: {
-      en: "Live Testnet ALO Execution Testbed",
-      ru: "Боевой полигон исполнения (Testnet ALO)",
-    },
     tagline: {
       en: "Places real automated post-only (ALO) limit orders on Hyperliquid Testnet (test money only) to stress-test order routing, reconciliation, and kill-switches before Mainnet.",
       ru: "Выставляет настоящие автоматические лимитные заявки (post-only ALO) в тестовой сети Hyperliquid (на тестовые деньги), чтобы обкатать исполнение, сверку с биржей и стоп-краны до запуска на Mainnet.",
@@ -915,14 +794,8 @@ export const STRATEGY_GUIDES: readonly StrategyGuide[] = [
       ru: "Стаканы в Testnet намного тоньше и шумнее, чем на Mainnet, что мешает исполнениям. Защита: жёсткая привязка к URL тестовой сети, торговый Agent-кошелёк без прав вывода, kill-switch на 5% просадки и фильтры тонкого стакана/оракула.",
     },
   },
-  {
-    id: "listing_short_paper",
-    hasDetailModal: true,
+  listing_short_paper: {
     group: "sandbox",
-    title: {
-      en: "New-Listing Short (BTC-Beta Hedged)",
-      ru: "Шорт новых листингов (с хеджем BTC)",
-    },
     tagline: {
       en: "Event-driven sleeve that shorts liquid newly listed Hyperliquid perps after launch hype cools while hedging overall crypto beta with 1.5x long BTC.",
       ru: "Событийная стратегия: шортит ликвидные новые листинги перпов на Hyperliquid после остывания стартового хайпа и перекрывает рыночный риск длинным хеджем BTC (1.5x бета).",
@@ -960,15 +833,8 @@ export const STRATEGY_GUIDES: readonly StrategyGuide[] = [
       ru: "Главный риск — резкий шорт-сквиз сразу после листинга. Защита: жёсткий порог ликвидности >=$20M, хедж 1.5x BTC, катастрофический стоп +100%, лимит 10% на слот, пауза на просадке 25% и 0% вес в Автопилоте до накопления >=6 живых paper-сделок.",
     },
   },
-  {
-    id: "promoted_alpha_pool_paper",
-    aliases: ["promoted_alpha_pool"],
-    hasDetailModal: true,
+  promoted_alpha_pool_paper: {
     group: "sandbox",
-    title: {
-      en: "Promoted Neutral Alpha Pool (Daily Auto-Sync)",
-      ru: "Пул отобранных нейтральных альф (ежедневное пополнение)",
-    },
     tagline: {
       en: "Daily-replenished orthogonal ensemble of participant-discovered market-neutral Hyperliquid strategies running in isolated 8-feature sandboxes with live per-model quarantine.",
       ru: "Ежедневно пополняемый ортогональный ансамбль рыночно-нейтральных стратегий участников, исполняемых в изолированных 8-признаковых песочницах с живым карантином по каждой модели.",
@@ -1006,7 +872,13 @@ export const STRATEGY_GUIDES: readonly StrategyGuide[] = [
       ru: "Защита: проверка SHA256 каждого бандла, AST-фильтр и изолированный подпроцесс без секретов, авто-карантин отдельной модели (просадка -6%, деградация Sharpe или |BTC corr| > 0.28), кап 12% на монету и 0% вес в Автопилоте до прохождения Forward Judge.",
     },
   },
-];
+};
+
+/** Full guides in the display order defined by `STRATEGY_GUIDE_META`. */
+export const STRATEGY_GUIDES: readonly StrategyGuide[] = STRATEGY_GUIDE_META.map((meta) => ({
+  ...meta,
+  ...GUIDE_BODIES[meta.id],
+}));
 
 const GUIDE_LOOKUP: ReadonlyMap<string, StrategyGuide> = (() => {
   const map = new Map<string, StrategyGuide>();

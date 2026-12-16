@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { FETCH_TIMEOUT_MS } from "../helpers";
 import { useLang, type Lang } from "../i18n";
 import type { ActivityEvent, ActivityLogPayload } from "../types";
+import { startVisiblePolling } from "../visibilityPolling";
 
 type FacetKey = "level" | "category" | "mode" | "strategy";
 type Filters = Record<FacetKey, string[]>;
@@ -175,10 +176,11 @@ export function ActivityWorkspace() {
     return () => abortRef.current?.abort();
   }, [load]);
 
+  // Live mode re-fetches up to 1000 events, so skip ticks while the tab is hidden and catch up once
+  // when it becomes visible again.
   useEffect(() => {
     if (!live) return undefined;
-    const id = window.setInterval(() => void load(), AUTO_REFRESH_MS);
-    return () => window.clearInterval(id);
+    return startVisiblePolling(() => void load(), AUTO_REFRESH_MS);
   }, [live, load]);
 
   const events = useMemo(() => payload?.events ?? [], [payload]);

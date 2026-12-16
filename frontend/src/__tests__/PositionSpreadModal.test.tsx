@@ -4,6 +4,9 @@ import { PortfolioWorkspace } from "../components/PortfolioWorkspace";
 import { PositionSpreadModal, SPREAD_POLL_MS, fmtPx, isReserveDeal, parseLegs } from "../components/PositionSpreadModal";
 import type { OverviewPayload, PaybackOpenPositionRow, PositionSpreadPayload } from "../types";
 
+/** Polling fetches carry an AbortSignal so closing the modal cancels in-flight requests. */
+const SIGNAL_INIT = expect.objectContaining({ signal: expect.any(AbortSignal) });
+
 const H = 3_600_000;
 const NOW = 1_796_437_800_000;
 const OPENED = NOW - 5 * H;
@@ -63,7 +66,7 @@ function payload(over: Partial<PositionSpreadPayload> = {}): PositionSpreadPaylo
 }
 
 function mockFetch(impl: (url: string) => Response | Promise<Response>) {
-  const fn = vi.fn((input: RequestInfo | URL) => Promise.resolve(impl(String(input))));
+  const fn = vi.fn((input: RequestInfo | URL, _init?: RequestInit) => Promise.resolve(impl(String(input))));
   vi.stubGlobal("fetch", fn);
   return fn;
 }
@@ -95,7 +98,7 @@ describe("PositionSpreadModal", () => {
     const fetchFn = mockFetch(() => new Response(JSON.stringify(payload()), { status: 200 }));
     render(<PositionSpreadModal deal={row()} onClose={() => undefined} />);
 
-    expect(fetchFn).toHaveBeenCalledWith("/api/v1/positions/spread-history?strategy_id=hip3_paper&symbol=NATGAS");
+    expect(fetchFn).toHaveBeenCalledWith("/api/v1/positions/spread-history?strategy_id=hip3_paper&symbol=NATGAS", SIGNAL_INIT);
     const chart = await screen.findByRole("img", { name: "Leg prices and spread over time" });
     expect(chart.querySelectorAll("path").length).toBeGreaterThanOrEqual(4);
     const dialog = screen.getByRole("dialog");
@@ -228,6 +231,35 @@ describe("PositionSpreadModal review fixes", () => {
     expect(fetchFn).toHaveBeenCalledTimes(2);
     // still rendered (no flash back to the loading skeleton on refresh)
     expect(screen.getByRole("img", { name: "Leg prices and spread over time" })).toBeInTheDocument();
+  });
+
+  it("pauses re-polling while the tab is hidden and aborts the in-flight request on close", async () => {
+    const setVisibility = (state: DocumentVisibilityState) => {
+      Object.defineProperty(document, "visibilityState", { configurable: true, get: () => state });
+      document.dispatchEvent(new Event("visibilitychange"));
+    };
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const fetchFn = mockFetch(() => new Response(JSON.stringify(payload()), { status: 200 }));
+      const { unmount } = render(<PositionSpreadModal deal={row()} onClose={() => undefined} />);
+      await screen.findByRole("img", { name: "Leg prices and spread over time" });
+      expect(fetchFn).toHaveBeenCalledTimes(1);
+
+      setVisibility("hidden");
+      await vi.advanceTimersByTimeAsync(3 * SPREAD_POLL_MS);
+      expect(fetchFn).toHaveBeenCalledTimes(1);
+      setVisibility("visible");
+      expect(fetchFn).toHaveBeenCalledTimes(2);
+
+      const init = fetchFn.mock.calls[0][1] as RequestInit | undefined;
+      expect(init?.signal?.aborted).toBe(false);
+      unmount();
+      expect(init?.signal?.aborted).toBe(true);
+      await vi.advanceTimersByTimeAsync(2 * SPREAD_POLL_MS);
+      expect(fetchFn).toHaveBeenCalledTimes(2);
+    } finally {
+      Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "visible" });
+    }
   });
 
   it("explains instead of charting a pair whose entry is outside candle history", async () => {
