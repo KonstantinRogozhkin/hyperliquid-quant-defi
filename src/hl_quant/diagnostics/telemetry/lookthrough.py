@@ -443,6 +443,9 @@ def _compute_lookthrough_metrics(
             "lookthrough_tier0_pct": None,
             "lookthrough_hyperevm_pct": None,
             "expected_blended_net_apr_pct": None,
+            "expected_blended_gross_apr_pct": None,
+            "expected_fund_fees_apr_pct": None,
+            "expected_apr_source": None,
             "net_btc_beta": None,
         }
 
@@ -468,6 +471,13 @@ def _compute_lookthrough_metrics(
     ap_rt_lt = dict_or_empty(ap.get("risk_telemetry"))
     reserve_blocked = dict_or_empty(ap_rt_lt.get("reserve_guard")).get("blocked") is True
     tier0_apr = _f(ap_rt_lt.get("tier0_lending_apr_pct"), 5.0)
+    # The autopilot's own per-sleeve expected APRs (robust XS estimate, quote/track blends, CTA prior):
+    # the allocator sizes weights on these, so the reported fund expectation must use the same numbers
+    # rather than re-annualizing short raw tracks here (which overstated XS sleeves by tens of points).
+    ap_breakdown = dict_or_empty(ap_rt_lt.get("expected_apr_breakdown"))
+
+    def _ap_expected_apr(sname: str) -> float | None:
+        return _opt_f(dict_or_empty(ap_breakdown.get(sname)).get("expected_apr_pct"))
 
     ys_best_apr = _f(ap.get("yield_stack_apr_pct"), 0.0) if isinstance(ap, dict) else 0.0
     if ys_best_apr <= 0.0 and isinstance(ys_snap, dict):
@@ -628,19 +638,20 @@ def _compute_lookthrough_metrics(
             idle_cash_usd += alloc
             master_cash_usd += alloc
             continue
+        ap_apr = _ap_expected_apr(sname)
         if sname == "tier0_lending_reserve":
             tier0_usd += alloc
             if not reserve_blocked:
-                weighted_apr_sum += wt * tier0_apr
+                weighted_apr_sum += wt * (ap_apr if ap_apr is not None else tier0_apr)
             continue
         if sname == "hlp_savings_reserve":
             hlp_usd += alloc
-            weighted_apr_sum += wt * hlp_apr
+            weighted_apr_sum += wt * (ap_apr if ap_apr is not None else hlp_apr)
             continue
         if sname == "hyperevm_yield_stack":
             ys_usd += alloc
             if not reserve_blocked:
-                weighted_apr_sum += wt * ys_best_apr
+                weighted_apr_sum += wt * (ap_apr if ap_apr is not None else ys_best_apr)
             continue
         if sname == "crisis_cta":
             active_risk_weight += wt
@@ -663,7 +674,9 @@ def _compute_lookthrough_metrics(
             cta_lb = lb_rows_by_id.get("crisis_cta") or {}
             cta_days = _f(cta_lb.get("days_tracked"), 0.0)
             cta_sp = _f(cta_lb.get("share_price_gross"), 0.0)
-            if cta_days >= 3.0 and cta_sp > 0.0:
+            if ap_apr is not None:
+                weighted_apr_sum += wt * ap_apr
+            elif cta_days >= 3.0 and cta_sp > 0.0:
                 ann_cta = max(-15.0, min(25.0, (cta_sp - 1.0) * (365.0 / cta_days) * 100.0))
                 w_cta = min(0.75, (cta_days * 24.0) / (cta_days * 24.0 + 336.0))
                 cta_est_apr = cta_idle_apr + w_cta * ann_cta
@@ -685,12 +698,16 @@ def _compute_lookthrough_metrics(
             tier0_usd += alloc * min(1.0, s_swept_t0 / s_eq)
             idle_cash_usd += alloc * min(1.0, unallocated_in_sleeve / s_eq)
 
-            s_apr = _estimate_lookthrough_sleeve_apr_pct(
-                sname,
-                s_doc,
-                s_eq=s_eq,
-                s_swept_t0=s_swept_t0,
-                s_hlp=s_hlp,
+            s_apr = (
+                ap_apr
+                if ap_apr is not None
+                else _estimate_lookthrough_sleeve_apr_pct(
+                    sname,
+                    s_doc,
+                    s_eq=s_eq,
+                    s_swept_t0=s_swept_t0,
+                    s_hlp=s_hlp,
+                )
             )
             sleeve_est_apr_map[sname] = s_apr
             sleeve_swept_frac_map[sname] = min(1.0, max(0.0, s_swept_t0 / s_eq))
@@ -766,10 +783,23 @@ def _compute_lookthrough_metrics(
             )
             weighted_apr_sum += ov_wt * ov_excess_apr - (ov_m_u / master_eq) * max(0.0, tier0_apr)
 
-    if active_risk_weight > 0.0 and master_eq > 0.0:
-        # Match hl_autopilot.py:5696: passive Tier-0, HLP, and Yield Stack reserves are exempt from 1% active mgmt fee
-        lookthrough_active_share = max(0.0, 1.0 - (tier0_usd + hlp_usd + ys_usd + master_cash_usd) / master_eq)
-        weighted_apr_sum -= 1.0 * lookthrough_active_share
+    gross_apr_sum = weighted_apr_sum
+    # Fund fees, as the autopilot charges them (fee_accounting): the management fee on its fee base
+    # (passive reserves exempt) and the performance fee on the return above the Tier-0 hurdle.
+    mgmt_pct = _opt_f(ap_rt_lt.get("mgmt_fee_annual_pct"))
+    mgmt_mult = _opt_f(ap_rt_lt.get("mgmt_fee_base_mult"))
+    if mgmt_mult is None and active_risk_weight > 0.0 and master_eq > 0.0:
+        mgmt_mult = max(0.0, 1.0 - (tier0_usd + hlp_usd + ys_usd + master_cash_usd) / master_eq)
+    mgmt_fee_apr = (1.0 if mgmt_pct is None else max(0.0, mgmt_pct)) * max(0.0, min(1.0, mgmt_mult or 0.0))
+    weighted_apr_sum -= mgmt_fee_apr
+    perf_pct = _opt_f(ap_rt_lt.get("perf_fee_pct"))
+    perf_fee_apr = 0.0
+    if perf_pct is not None and perf_pct > 0.0:
+        # fee_accounting grows the hurdle at the Tier-0 benchmark even while the reserve guard blocks
+        # allocations to it, so the hurdle does not depend on reserve eligibility here either.
+        hurdle_apr = tier0_apr if ap_rt_lt.get("perf_fee_hurdle_tier0") is True else 0.0
+        perf_fee_apr = (perf_pct / 100.0) * max(0.0, weighted_apr_sum - hurdle_apr)
+        weighted_apr_sum -= perf_fee_apr
 
     if master_eq <= 0.0:
         return {
@@ -778,6 +808,9 @@ def _compute_lookthrough_metrics(
             "lookthrough_tier0_pct": 0.0,
             "lookthrough_hyperevm_pct": 0.0,
             "expected_blended_net_apr_pct": 0.0,
+            "expected_blended_gross_apr_pct": 0.0,
+            "expected_fund_fees_apr_pct": 0.0,
+            "expected_apr_source": None,
             "net_btc_beta": 0.0,
         }
 
@@ -787,6 +820,9 @@ def _compute_lookthrough_metrics(
         "lookthrough_tier0_pct": round((tier0_usd / master_eq) * 100.0, 2),
         "lookthrough_hyperevm_pct": round((ys_usd / master_eq) * 100.0, 2),
         "expected_blended_net_apr_pct": round(weighted_apr_sum, 2),
+        "expected_blended_gross_apr_pct": round(gross_apr_sum, 2),
+        "expected_fund_fees_apr_pct": round(mgmt_fee_apr + perf_fee_apr, 2),
+        "expected_apr_source": "autopilot" if ap_breakdown else "lookthrough",
         "net_btc_beta": round(net_beta_sum, 4),
     }
 

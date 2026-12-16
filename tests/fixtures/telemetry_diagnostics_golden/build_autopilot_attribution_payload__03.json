@@ -108,6 +108,9 @@
   "lookthrough_tier0_pct": 96.6,
   "lookthrough_hyperevm_pct": 0.0,
   "expected_blended_net_apr_pct": 12.25,
+  "expected_blended_gross_apr_pct": 12.26,
+  "expected_fund_fees_apr_pct": 0.01,
+  "expected_apr_source": "lookthrough",
   "net_btc_beta": 0.0
  },
  "lookthrough_idle_cash": {
