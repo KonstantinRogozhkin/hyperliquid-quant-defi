@@ -1,0 +1,47 @@
+{
+ "result": {
+  "correlation": {
+   "ids": [],
+   "labels": {},
+   "matrix": [],
+   "overlap_days": 0
+  },
+  "curves": {},
+  "deploy_epoch": {
+   "build_sha": "dev",
+   "cutoff_ms": 0,
+   "epoch_found": true,
+   "epoch_id": "dev",
+   "source": "none",
+   "started_at_utc": null
+  },
+  "generated_at_utc": "2026-12-17 22:12 UTC",
+  "leaderboard": [],
+  "market_exposure": {},
+  "methodology": {
+   "annualization_basis_days": 365,
+   "apy_min_elapsed_days": 14.0,
+   "correlation_method": "Pearson rho on overlapping UTC daily log returns (lower-triangular)",
+   "days_tracked": "Distinct UTC calendar days with observations (not tick count)",
+   "dd_recovery_days": "Longest completed peak-to-recovery span (null if none); open drawdowns in current_underwater_days",
+   "negative_apy": "null — negative period returns are reported only under *_returns",
+   "negative_returns_annualized": false,
+   "net_fee_model": "Continuous annual management fee + quarterly High-Water Mark (HWM) performance fee on net NAV",
+   "ols_method": "Daily simple-return OLS y = alpha + beta * factor (annualized alpha = 365 * alpha_daily)",
+   "return_anchor": "Strategies: inception share 1.0 = starting_capital_usd (prepended to curves); benchmarks: first close",
+   "sharpe_min_elapsed_days": 14,
+   "sharpe_sortino_window_days": 90
+  },
+  "risk_exposure": {
+   "asset_tier_concentration": [],
+   "leverage_by_strategy": [],
+   "total_nav_guard_triggers": 0,
+   "venue_concentration": []
+  },
+  "strategy_readiness": [],
+  "tier0_benchmark": null,
+  "window": "itd",
+  "window_applied": true,
+  "window_cutoff_ms": 0
+ }
+}

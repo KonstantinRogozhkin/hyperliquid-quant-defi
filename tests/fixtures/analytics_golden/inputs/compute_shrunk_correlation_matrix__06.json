@@ -1,0 +1,27 @@
+{
+ "args": [
+  {
+   "spot_perp_paper": {
+    "2026-11-01": 0.001,
+    "2026-11-02": 0.002,
+    "2026-11-03": 0.003,
+    "2026-11-04": 0.004,
+    "2026-11-05": 0.005,
+    "2026-11-06": 0.006,
+    "2026-11-07": 0.007,
+    "2026-11-08": 0.008,
+    "2026-11-09": 0.009000000000000001,
+    "2026-11-10": 0.01
+   }
+  }
+ ],
+ "call": "compute_shrunk_correlation_matrix",
+ "env": {
+  "HL_DISABLE_DOTENV": "1",
+  "HL_TESTNET_LIQUIDITY_CTX_SOURCE": "testnet"
+ },
+ "files": {},
+ "kwargs": {},
+ "now_ms": 1797545545113,
+ "test": "tests/e2e_yield/test_tier2_boundaries.py::test_f1_corner_empty_and_single_asset_series"
+}

@@ -1,0 +1,23 @@
+{
+ "args": [
+  {
+   "__path__": "."
+  },
+  {
+   "days_tracked": 10,
+   "id": "metamodel",
+   "max_dd_net_pct": 0.6,
+   "share_price_net": 0.994,
+   "sharpe_net": 2.5
+  }
+ ],
+ "call": "compute_strategy_readiness_and_capacity",
+ "env": {
+  "HL_DISABLE_DOTENV": "1",
+  "HL_TESTNET_LIQUIDITY_CTX_SOURCE": "testnet"
+ },
+ "files": {},
+ "kwargs": {},
+ "now_ms": 1797545538065,
+ "test": "tests/test_live_stats_audit_fixes_2026_12_01.py::test_analytics_ratios_include_day1_inception_drop_and_block_underwater_graduation"
+}

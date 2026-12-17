@@ -1,0 +1,20 @@
+{
+ "args": [
+  {
+   "__path__": "paper"
+  }
+ ],
+ "call": "build_desk_analytics_payload",
+ "env": {
+  "HL_DISABLE_DOTENV": "1",
+  "HL_TESTNET_LIQUIDITY_CTX_SOURCE": "testnet"
+ },
+ "files": {
+  "paper/hl_boros_paper/state.json": {
+   "__text__": "{\n  \"starting_capital_usd\": 20000.0,\n  \"epoch_start_equity_usd\": 19888.0,\n  \"equity_usd\": 19974.03,\n  \"closed_trades_count\": 18,\n  \"positions\": {\n    \"HYPE-YU\": {\n      \"market_id\": \"HYPE-YU\",\n      \"side\": \"short_yu\",\n      \"notional_usd\": 14000.0,\n      \"locked_margin_usd\": 1409.0,\n      \"expected_net_edge_apr_pct\": 14.5\n    },\n    \"ETH-YU\": {\n      \"market_id\": \"ETH-YU\",\n      \"side\": \"short_yu\",\n      \"notional_usd\": 10000.0,\n      \"locked_margin_usd\": 1000.0,\n      \"expected_net_edge_apr_pct\": 16.0\n    }\n  },\n  \"last_tick_ms\": 1796900000000\n}"
+  }
+ },
+ "kwargs": {},
+ "now_ms": 1797545535837,
+ "test": "tests/test_portfolio_yield_8_priorities.py::test_p6_boros_epoch_and_locked_margin_cross_dex_hysteresis_and_hip3_ewma_apr"
+}

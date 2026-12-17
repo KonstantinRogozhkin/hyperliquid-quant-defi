@@ -1,0 +1,12 @@
+{
+ "result": {
+  "corr_matrix": [],
+  "global_lambda": 1.0,
+  "global_overlap_days": 0,
+  "ids": [],
+  "lambda_matrix": [],
+  "max_pair_overlap_days": 0,
+  "min_pair_overlap_days": 0,
+  "overlap_matrix": []
+ }
+}

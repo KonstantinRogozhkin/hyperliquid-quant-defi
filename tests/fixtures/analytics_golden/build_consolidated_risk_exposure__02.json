@@ -1,0 +1,107 @@
+{
+ "result": {
+  "asset_tier_concentration": [
+   {
+    "label": "Cash / USDC",
+    "share_pct": 65.5,
+    "usd": 163750.0
+   },
+   {
+    "label": "HLP Vault",
+    "share_pct": 18.0,
+    "usd": 45000.0
+   },
+   {
+    "label": "Crypto - Large Cap",
+    "share_pct": 7.5,
+    "usd": 18750.0
+   },
+   {
+    "label": "Crypto - Cross-DEX Neutral",
+    "share_pct": 6.0,
+    "usd": 15000.0
+   },
+   {
+    "label": "Crypto - Directional CTA",
+    "share_pct": 2.0,
+    "usd": 5000.0
+   },
+   {
+    "label": "Gold RWA",
+    "share_pct": 1.0,
+    "usd": 2500.0
+   }
+  ],
+  "leverage_by_strategy": [
+   {
+    "current_leverage": 0.65,
+    "id": "autopilot",
+    "leverage_30d_avg": 0.0,
+    "leverage_30d_max": 0.0,
+    "nav_guard_triggers": 0,
+    "net_exposure_pct": 0.0,
+    "strategy": "Capital Autopilot"
+   },
+   {
+    "current_leverage": 0.5,
+    "id": "spot_perp",
+    "leverage_30d_avg": 0.0,
+    "leverage_30d_max": 0.0,
+    "nav_guard_triggers": 0,
+    "net_exposure_pct": 0.0,
+    "strategy": "HyperCore Spot+Perp (+HLP Sweep)"
+   },
+   {
+    "current_leverage": 0.2,
+    "id": "cross_dex",
+    "leverage_30d_avg": 0.2,
+    "leverage_30d_max": 0.2,
+    "nav_guard_triggers": 0,
+    "net_exposure_pct": 0.0,
+    "strategy": "Cross-DEX (HL×Lighter×Ext)"
+   },
+   {
+    "current_leverage": 0.0,
+    "id": "hip3_paper",
+    "leverage_30d_avg": 0.0,
+    "leverage_30d_max": 0.0,
+    "nav_guard_triggers": 0,
+    "net_exposure_pct": 0.0,
+    "strategy": "HIP-3 Growth Split-Margin"
+   }
+  ],
+  "total_nav_guard_triggers": 0,
+  "venue_concentration": [
+   {
+    "label": "Cash / USDC",
+    "share_pct": 65.5,
+    "usd": 163750.0
+   },
+   {
+    "label": "HyperCore HLP Vault",
+    "share_pct": 18.0,
+    "usd": 45000.0
+   },
+   {
+    "label": "HyperCore Spot",
+    "share_pct": 6.0,
+    "usd": 15000.0
+   },
+   {
+    "label": "HL x Lighter/Extended",
+    "share_pct": 6.0,
+    "usd": 15000.0
+   },
+   {
+    "label": "HyperCore Perp (CTA)",
+    "share_pct": 3.0,
+    "usd": 7500.0
+   },
+   {
+    "label": "HyperCore Perp Margin",
+    "share_pct": 1.5,
+    "usd": 3750.0
+   }
+  ]
+ }
+}

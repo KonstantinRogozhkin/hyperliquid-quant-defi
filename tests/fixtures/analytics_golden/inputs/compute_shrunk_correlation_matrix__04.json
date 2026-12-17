@@ -1,0 +1,60 @@
+{
+ "args": [
+  {
+   "cross_dex_paper": [
+    0.00367,
+    0.003059,
+    -0.000322,
+    -0.009081,
+    0.001567,
+    -0.006431,
+    0.004918,
+    0.005501,
+    0.005418,
+    0.00597,
+    0.003008,
+    0.00063
+   ],
+   "hip3_paper": [
+    0.004005,
+    -0.001207,
+    -0.000115,
+    0.000176,
+    0.000755,
+    0.004127,
+    -0.006441,
+    0.0003,
+    -0.001003,
+    0.006266,
+    -0.003189,
+    0.008841
+   ],
+   "spot_perp_paper": [
+    0.003377,
+    0.003534,
+    0.000157,
+    -0.007526,
+    0.006037,
+    -0.00787,
+    0.002831,
+    0.003036,
+    0.006396,
+    0.006644,
+    0.00099,
+    -0.000128
+   ]
+  }
+ ],
+ "call": "compute_shrunk_correlation_matrix",
+ "env": {
+  "HL_DATA_DIR": "/private/var/folders/gv/5rl78t1d1cd027p2m04xp6km0000gn/T/pytest-of-konstantin/pytest-75/test_pair_f1_f2_intermediate_s0/data",
+  "HL_DATA_ROOT": "/private/var/folders/gv/5rl78t1d1cd027p2m04xp6km0000gn/T/pytest-of-konstantin/pytest-75/test_pair_f1_f2_intermediate_s0/data/paper",
+  "HL_DISABLE_DOTENV": "1",
+  "HL_ENABLE_TESTNET_EXECUTION": "false",
+  "HL_TESTNET_LIQUIDITY_CTX_SOURCE": "testnet"
+ },
+ "files": {},
+ "kwargs": {},
+ "now_ms": 1797545543975,
+ "test": "tests/e2e_yield/test_tier3_pairwise.py::test_pair_f1_f2_intermediate_shrinkage_cooldown_and_hard_limit_bypass"
+}

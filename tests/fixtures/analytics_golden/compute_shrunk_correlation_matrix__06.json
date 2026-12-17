@@ -1,0 +1,26 @@
+{
+ "result": {
+  "corr_matrix": [
+   [
+    1.0
+   ]
+  ],
+  "global_lambda": 0.666667,
+  "global_overlap_days": 10,
+  "ids": [
+   "spot_perp_paper"
+  ],
+  "lambda_matrix": [
+   [
+    0.0
+   ]
+  ],
+  "max_pair_overlap_days": 10,
+  "min_pair_overlap_days": 10,
+  "overlap_matrix": [
+   [
+    10
+   ]
+  ]
+ }
+}

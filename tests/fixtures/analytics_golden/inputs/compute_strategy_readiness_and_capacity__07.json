@@ -1,0 +1,29 @@
+{
+ "args": [
+  {
+   "__path__": "."
+  },
+  {
+   "days_tracked": 15,
+   "id": "testnet_alo_live",
+   "max_dd_net_pct": 1.0,
+   "sharpe_net": 1.0
+  }
+ ],
+ "call": "compute_strategy_readiness_and_capacity",
+ "env": {
+  "HL_DISABLE_DOTENV": "1",
+  "HL_TESTNET_LIQUIDITY_CTX_SOURCE": "testnet"
+ },
+ "files": {
+  "hl_spot_perp_paper/state.json": {
+   "__text__": "{\"equity_usd\": 105000.0, \"cum_funding_usd\": 6000.0, \"cum_costs_usd\": 1000.0}"
+  },
+  "hl_testnet_attribution/attribution.json": {
+   "__text__": "{\"real_alo_fill_rate_pct\": 80.0, \"vw_deconfounded_markout_bps\": -4.0, \"tracking_diff_pct\": -2.5}"
+  }
+ },
+ "kwargs": {},
+ "now_ms": 1797545514311,
+ "test": "tests/test_audit_p2_analytics_scheduler.py::test_readiness_paradox_fix_neutrality_and_execution_penalties"
+}

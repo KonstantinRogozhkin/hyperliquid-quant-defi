@@ -1,0 +1,38 @@
+{
+ "args": [
+  {
+   "__path__": "."
+  },
+  {
+   "days_tracked": 5,
+   "equity_usd": 105000.0,
+   "id": "spot_perp",
+   "max_dd_net_pct": 1.2,
+   "name": "HyperCore Spot+Perp",
+   "share_price_net": 1.05,
+   "sharpe_net": 2.4
+  }
+ ],
+ "call": "compute_strategy_readiness_and_capacity",
+ "env": {
+  "HL_DISABLE_DOTENV": "1",
+  "HL_TESTNET_LIQUIDITY_CTX_SOURCE": "testnet"
+ },
+ "files": {
+  "hl_spot_perp_paper/snapshot.json": {
+   "__text__": "{\"opportunities\": [{\"base_symbol\": \"ETH\", \"eligible\": true, \"spot_day_vol_usd\": 20000000.0, \"perp_day_vol_usd\": 40000000.0, \"entry_l2_slip_bps\": 2.5}, {\"base_symbol\": \"HYPE\", \"eligible\": true, \"spot_day_vol_usd\": 10000000.0, \"perp_day_vol_usd\": 15000000.0, \"entry_l2_slip_bps\": 4.0}]}"
+  },
+  "hl_spot_perp_paper/state.json": {
+   "__text__": "{\"equity_usd\": 105000.0, \"cum_funding_usd\": 6000.0, \"cum_costs_usd\": 1000.0}"
+  }
+ },
+ "kwargs": {
+  "btc_exposure": {
+   "beta": 0.02,
+   "r2_pct": 1.5
+  },
+  "nav_guard_triggers": 0
+ },
+ "now_ms": 1797545514991,
+ "test": "tests/test_pr2_readiness_and_capacity.py::test_readiness_tiers_and_six_axes"
+}

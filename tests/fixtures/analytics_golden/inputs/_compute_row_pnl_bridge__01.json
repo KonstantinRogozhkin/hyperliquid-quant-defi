@@ -1,0 +1,61 @@
+{
+ "args": [
+  {
+   "__path__": "."
+  },
+  "micro_alpha_paper",
+  {
+   "equity_usd": 25114.66,
+   "id": "micro_alpha_paper"
+  }
+ ],
+ "call": "_compute_row_pnl_bridge",
+ "env": {
+  "HL_DISABLE_DOTENV": "1",
+  "HL_TESTNET_LIQUIDITY_CTX_SOURCE": "testnet"
+ },
+ "files": {
+  "hl_autopilot/rebalances.parquet": {
+   "__parquet__": {
+    "columns": [
+     "ts_ms",
+     "turnover_usd",
+     "cost_usd",
+     "before_weights_json",
+     "after_weights_json"
+    ],
+    "data": [
+     [
+      1797541943807,
+      135375.9,
+      1.58,
+      "{\"tier0_lending_reserve\": 0.62, \"hlp_savings_reserve\": 0.38}",
+      "{\"tier0_lending_reserve\": 0.12, \"hlp_savings_reserve\": 0.88}"
+     ]
+    ],
+    "dtypes": {
+     "after_weights_json": "str",
+     "before_weights_json": "str",
+     "cost_usd": "float64",
+     "ts_ms": "int64",
+     "turnover_usd": "float64"
+    }
+   }
+  },
+  "hl_autopilot/state.json": {
+   "__text__": "{\n  \"starting_capital_usd\": 250000.0,\n  \"gross_equity_usd\": 250691.0,\n  \"net_equity_usd\": 250590.0,\n  \"cum_rebalance_cost_usd\": 1.58,\n  \"last_tick_ms\": 1797545543807,\n  \"sleeve_pnl_backfill_v1\": true,\n  \"sleeve_pnl_backfill_v2\": true,\n  \"sleeve_cum_pnl_usd\": {\n    \"cex_dex_paper\": 691.0\n  },\n  \"sleeves\": [\n    {\n      \"name\": \"cex_dex_paper\",\n      \"actual_weight_pct\": 100.0,\n      \"allocation_usd\": 250691.0\n    }\n  ],\n  \"risk_telemetry\": {\n    \"tier0_lending_apr_pct\": 7.12,\n    \"tier0_reserve_pct\": 12.0,\n    \"hlp_reserve_pct\": 20.0\n  }\n}"
+  },
+  "hl_cex_dex_paper/state.json": {
+   "__text__": "{\n  \"starting_capital_usd\": 100000.0,\n  \"equity_usd\": 100050.0,\n  \"last_tick_ms\": 1797545543807,\n  \"positions\": {\n    \"VVV\": {\n      \"coin\": \"VVV\",\n      \"cex_venue\": \"bybit\",\n      \"short_hl\": true,\n      \"notional_usd\": 8000.0,\n      \"margin_locked_usd\": 4000.0,\n      \"hours_held\": 24.9,\n      \"live_spread_apr_pct\": 0.36,\n      \"ewma_spread_apr_pct\": 26.66\n    }\n  }\n}"
+  },
+  "hl_micro_alpha_paper/state.json": {
+   "__text__": "{\n  \"starting_capital_usd\": 25000.0,\n  \"equity_usd\": 25114.66,\n  \"cum_funding_usd\": 2.48,\n  \"cum_settlement_capture_usd\": 2.48,\n  \"cum_settlement_price_pnl_usd\": 111.83,\n  \"cum_idle_yield_usd\": 14.91,\n  \"cum_costs_usd\": 14.56,\n  \"last_tick_ms\": 1797545543807,\n  \"positions\": {}\n}"
+  }
+ },
+ "kwargs": {
+  "parquet_cache": {},
+  "tier0_apr": 7.12
+ },
+ "now_ms": 1797545543815,
+ "test": "tests/test_wave3_pr_a_autopilot_yield_prod_fixes.py::test_wave3_doctor_inv02_inv04_micro_alpha_bridge_and_sla"
+}

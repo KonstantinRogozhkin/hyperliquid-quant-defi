@@ -1,0 +1,27 @@
+{
+ "args": [
+  {
+   "__path__": "."
+  },
+  {
+   "days_tracked": 10,
+   "id": "stat_arb_paper",
+   "max_dd_net_pct": 1.5,
+   "share_price_net": 1.006,
+   "sharpe_net": 1.2
+  }
+ ],
+ "call": "compute_strategy_readiness_and_capacity",
+ "env": {
+  "HL_DISABLE_DOTENV": "1",
+  "HL_TESTNET_LIQUIDITY_CTX_SOURCE": "testnet"
+ },
+ "files": {
+  "hl_stat_arb_paper/state.json": {
+   "__text__": "{\"equity_usd\": 100000.0, \"cum_pair_pnl_usd\": 600.0, \"cum_funding_usd\": 50.0, \"cum_idle_yield_usd\": 150.0, \"cum_costs_usd\": 200.0, \"positions\": {\"ETH/BTC\": {\"coin_a\": \"ETH\", \"coin_b\": \"BTC\", \"sign_a\": 1.0, \"notional_a_usd\": 12000.0, \"notional_b_usd\": 12000.0}}}"
+  }
+ },
+ "kwargs": {},
+ "now_ms": 1797545515000,
+ "test": "tests/test_audit_remediation_readiness_statarb_autopilot.py::test_readiness_stat_arb_payback_and_neutrality_from_positions"
+}

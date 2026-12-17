@@ -1,0 +1,42 @@
+{
+ "result": {
+  "corr_matrix": [
+   [
+    1.0,
+    0.0
+   ],
+   [
+    0.0,
+    1.0
+   ]
+  ],
+  "global_lambda": 0.0,
+  "global_overlap_days": 25,
+  "ids": [
+   "const",
+   "var"
+  ],
+  "lambda_matrix": [
+   [
+    0.0,
+    1.0
+   ],
+   [
+    1.0,
+    0.0
+   ]
+  ],
+  "max_pair_overlap_days": 25,
+  "min_pair_overlap_days": 25,
+  "overlap_matrix": [
+   [
+    25,
+    25
+   ],
+   [
+    25,
+    25
+   ]
+  ]
+ }
+}
