@@ -733,7 +733,7 @@ def _canonical_job_order() -> dict[str, int]:
 
 
 def _apply_optional_v2_scheduler_jobs(jobs: list[JobSpec]) -> list[JobSpec]:
-    """Apply opt-in Architecture v2.2 scheduler options without altering default 32-job build_job_specs()."""
+    """Apply opt-in Architecture v2.2 scheduler options without altering the default build_job_specs()."""
     out = list(jobs)
     if _env_flag("HL_USE_XS_META_COMBINER", False):
         drop_xs = set(_XS_INDIVIDUAL_JOB_NAMES)

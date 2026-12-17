@@ -224,7 +224,7 @@ class StatusMixin(SchedulerBase):
 
                 if target_only and disk_doc is not None:
                     # `--run-once` mode: merge ONLY `target_only`'s updated entry into the live status file
-                    # without clobbering the other 15 jobs' counters/states or the daemon's `heartbeat_utc`.
+                    # without clobbering the other jobs' counters/states or the daemon's `heartbeat_utc`.
                     disk_jobs_raw = disk_doc.get("jobs")
                     disk_by_name = (
                         {str(it["name"]): dict(it) for it in disk_jobs_raw if isinstance(it, dict) and it.get("name")}
