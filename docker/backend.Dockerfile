@@ -26,8 +26,8 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 
 FROM base AS backend
 
+# No scripts/: the read-only API never runs them (every script service uses the worker image).
 COPY --chown=appuser:appuser config ./config
-COPY --chown=appuser:appuser scripts ./scripts
 COPY --chown=appuser:appuser src ./src
 
 ARG BUILD_SHA=dev
