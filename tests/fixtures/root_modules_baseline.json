@@ -9,7 +9,7 @@
  "funding_arb.py": 367,
  "hl_activity_log.py": 775,
  "hl_allocation_archive.py": 311,
- "hl_analytics_risk.py": 4423,
+ "hl_analytics_risk.py": 251,
  "hl_autopilot.py": 444,
  "hl_autopilot_scenarios.py": 1190,
  "hl_boros_fixed_funding.py": 1416,
