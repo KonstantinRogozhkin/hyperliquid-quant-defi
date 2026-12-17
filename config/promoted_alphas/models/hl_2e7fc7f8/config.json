@@ -1,0 +1,6 @@
+{
+  "beta_window": 168,
+  "max_weight": 0.12,
+  "rebalance_hours": 12,
+  "smooth_span": 24
+}

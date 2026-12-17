@@ -5,6 +5,8 @@
     "btc_corr": 0.0027,
     "fwd_1d_return": 0.0024,
     "fwd_1d_sharpe": 20.5404,
+    "fwd_7d_return": 0.0031,
+    "fwd_7d_sharpe": 4.7324,
     "novelty_deg": 45.28,
     "oou_stressed_sharpe": 2.0893,
     "t0_lag1h_sharpe": 2.4641,
@@ -13,7 +15,7 @@
   "name": "funding_accel_dispersion_beta_neut_v6",
   "promoted_at_utc": "2026-12-10T08:39:20Z",
   "public_id": "hl_f353e04a",
-  "stage_verified": "forward_1d_passed",
-  "tier": "shadow",
+  "stage_verified": "forward_7d_passed",
+  "tier": "sandbox",
   "venue_mode": "hl_single_venue"
 }

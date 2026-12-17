@@ -1,0 +1,5 @@
+{
+  "ema_span": 20,
+  "horizon": 36,
+  "max_w": 0.11
+}

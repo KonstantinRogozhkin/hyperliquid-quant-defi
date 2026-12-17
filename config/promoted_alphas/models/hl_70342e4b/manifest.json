@@ -1,0 +1,19 @@
+{
+  "code_sha256": "8a0cc8cde5d5ca6f28f9708dedc380a1f5ca62a7315e08c71b44e12351e085b2",
+  "direction": "intraday_structure",
+  "metrics": {
+    "btc_corr": -0.0064,
+    "fwd_1d_return": -0.0007,
+    "fwd_1d_sharpe": -2.6569,
+    "novelty_deg": 60.01,
+    "oou_stressed_sharpe": 1.6072,
+    "t0_lag1h_sharpe": 3.7727,
+    "t0_stressed_sharpe": 3.7831
+  },
+  "name": "daily_execution_r4_accel_momentum_reversion_24h_v4",
+  "promoted_at_utc": "2026-12-14T21:48:46Z",
+  "public_id": "hl_70342e4b",
+  "stage_verified": "forward_1d_passed",
+  "tier": "shadow",
+  "venue_mode": "hl_single_venue"
+}

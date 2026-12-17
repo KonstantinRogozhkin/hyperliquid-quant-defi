@@ -1,0 +1,9 @@
+{
+  "beta_hours": 168,
+  "liq_baseline_hours": 336,
+  "liq_hours": 72,
+  "max_single_coin_weight": 0.12,
+  "rebalance_hours": 6,
+  "resid_hours": 48,
+  "smooth_hours": 24
+}

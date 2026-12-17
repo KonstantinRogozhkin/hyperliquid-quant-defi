@@ -1,0 +1,19 @@
+{
+  "code_sha256": "9958f5278a9b6991ca2d09d8a1bded0657a78c615a05ca13edd25380be4ef3fe",
+  "direction": "xs_reversal",
+  "metrics": {
+    "btc_corr": 0.0227,
+    "fwd_1d_return": -0.0026,
+    "fwd_1d_sharpe": -8.775,
+    "novelty_deg": 52.67,
+    "oou_stressed_sharpe": 2.0088,
+    "t0_lag1h_sharpe": 2.2622,
+    "t0_stressed_sharpe": 2.3778
+  },
+  "name": "xs_liquidity_vacuum_smooth_reversal_ema20_v1",
+  "promoted_at_utc": "2026-12-17T04:44:59Z",
+  "public_id": "hl_3fcdac8f",
+  "stage_verified": "forward_1d_passed",
+  "tier": "shadow",
+  "venue_mode": "hl_single_venue"
+}
