@@ -2304,26 +2304,6 @@ export interface TradesPayload {
   trades: Array<Record<string, unknown>>;
 }
 
-export type PromotionGateStatus = "READY" | "NOT_READY" | "BLOCKED";
-
-export interface UnifiedPortfolioPromotionCheck {
-  name: string;
-  passed: boolean;
-  severity: "blocking" | "readiness" | string;
-  actual: number | boolean;
-  threshold: number | boolean;
-  reason: string;
-}
-
-export interface UnifiedPortfolioPromotionGate {
-  status: PromotionGateStatus | string;
-  eligible_for_cutover: boolean;
-  checks: UnifiedPortfolioPromotionCheck[];
-  failed_reasons: string[];
-  summary_metrics: Record<string, number | boolean>;
-  evaluated_at_utc: string;
-}
-
 export interface V2OrderLedgerSummary {
   present: boolean;
   observed_at_ms: number | null;
@@ -2358,101 +2338,11 @@ export interface V2LowLatencyRunnerSummary {
   active_quotes_count: number;
 }
 
-export interface V2UnifiedPortfolioTreasurySummary {
-  hlp_weight: number | null;
-  unswept_cash_pct: number | null;
-  blended_idle_apr_pct: number | null;
-  free_collateral_usd: number | null;
-}
-
-export interface V2SmartAutopilotSummary {
-  dominant_regime: string | null;
-  probabilities: Record<string, number>;
-  cov_stress_multiplier: number | null;
-  quarantined_sleeves: string[];
-  idle_floor_released_weight: number | null;
-  counterfactual_action: string | null;
-  recommended_tc_aversion_gamma: number | null;
-}
-
-export interface V2StressAlphaSummary {
-  intents_count: number;
-  liq_funding_count: number;
-  defi_arb_count: number;
-  total_notional_usd: number | null;
-  expected_weighted_alpha_bps: number | null;
-}
-
-export interface V2YieldTargetLever {
-  lever: string;
-  category: string;
-  contribution_apy_pct: number | null;
-  status: string;
-  detail: string;
-}
-
-export interface V2YieldTargetSummary {
-  target_net_apy_pct: number | null;
-  current_expected_net_apy_pct: number | null;
-  gap_to_target_apy_pct: number | null;
-  progress_pct: number | null;
-  cross_sleeve_netting_savings_apy_pct: number | null;
-  idle_floor_reallocation_gain_apy_pct: number | null;
-  stress_alpha_gain_apy_pct: number | null;
-  on_track_for_target: boolean;
-  top_levers: V2YieldTargetLever[];
-}
-
-export interface V2UnifiedPortfolioSummary {
-  present: boolean;
-  observed_at_ms: number | null;
-  equity_usd: number | null;
-  intents_count: number;
-  pretrade_netting_efficiency_pct: number | null;
-  estimated_fee_savings_usd: number | null;
-  net_dollar_frac: number | null;
-  net_btc_beta: number | null;
-  gross_leverage: number | null;
-  solve_ms: number | null;
-  converged: boolean | null;
-  treasury: V2UnifiedPortfolioTreasurySummary;
-  promotion_gate?: UnifiedPortfolioPromotionGate | null;
-  smart_autopilot?: V2SmartAutopilotSummary | null;
-  stress_alpha?: V2StressAlphaSummary | null;
-  yield_target?: V2YieldTargetSummary | null;
-}
-
-export interface V2ShadowDecision {
-  candidate_id?: string;
-  verdict?: string;
-  approved?: boolean;
-  reasons?: string[];
-  paired_tstat?: number | null;
-  sharpe_delta?: number | null;
-  sharpe_delta_ready?: boolean | null;
-  [key: string]: unknown;
-}
-
-export interface V2ShadowRunnerSummary {
-  present: boolean;
-  observed_at_ms: number | null;
-  strategy_id: string | null;
-  active_config_version: string | null;
-  active_config_sha256: string | null;
-  build_sha: string | null;
-  candidates_count: number;
-  approved_count: number;
-  control_migrated_from_legacy?: boolean | null;
-  decisions: V2ShadowDecision[];
-}
-
 export interface V2ArchitecturePayload {
   observed_at_utc: string;
   order_ledger: V2OrderLedgerSummary;
   market_data_bus: V2MarketDataBusSummary;
   low_latency_runner: V2LowLatencyRunnerSummary;
-  unified_portfolio: V2UnifiedPortfolioSummary;
-  shadow_runner: V2ShadowRunnerSummary;
 }
 
 export interface AutopilotTrialProfile {
@@ -2555,6 +2445,27 @@ export interface PortfolioCompareRow {
   curve: PortfolioCurve | null;
   /** Set once the live overlay is applied (see `PortfolioPnlBasis`). */
   pnl_basis?: string | null;
+  /** Virtual fund portfolios (`pf_*`) only: Promotion Gate against the live fund. Read only. */
+  promotion?: PortfolioPromotion | null;
+}
+
+/** Promotion Gate of a virtual portfolio: its daily excess over Tier-0 minus the live fund's, on the
+ * completed UTC days both cover, scored with the forward trial's rule. `ready` never switches the fund. */
+export interface PortfolioPromotion {
+  baseline: string;
+  days: number;
+  min_days: number;
+  first_day: string | null;
+  last_day: string | null;
+  delta_excess_usd: number;
+  mean_daily_delta_usd: number | null;
+  ci95_usd: [number, number] | null;
+  delta_without_best_day_usd: number | null;
+  stressed_delta_usd: number;
+  max_drawdown_pct: number;
+  ready: boolean;
+  /** `collecting`, `ci_not_above_zero`, `depends_on_best_day`, `drawdown`, `fails_double_costs`. */
+  blockers: string[];
 }
 
 export interface PortfolioBenchmark {

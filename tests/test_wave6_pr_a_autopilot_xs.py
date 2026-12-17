@@ -11,6 +11,7 @@ import pandas as pd
 import pytest
 
 from hl_quant import hl_autopilot as ap
+from hl_quant.autopilot.portfolios.spec import primary_policy
 from tests.autopilot_patching import patch_autopilot
 from hl_quant import hl_xsec_alpha_paper as xsec
 from hl_quant import scheduler
@@ -545,7 +546,7 @@ def test_scheduler_autopilot_cli_flags_parse_cleanly(tmp_path: Path, monkeypatch
     captured: dict[str, Any] = {}
 
     def fake_run(_client: Any, *, data_root: Path, state_dir: Path, cfg: ap.AutopilotConfig, **kwargs: Any) -> dict[str, Any]:
-        assert kwargs["risk_policy"] == ap.PRODUCTION_RISK_POLICY
+        assert kwargs["risk_policy"] == primary_policy()
         captured["cfg"] = cfg
         return {"status": "duplicate_tick_skipped", "state": {"last_tick_ms": 1}}
 

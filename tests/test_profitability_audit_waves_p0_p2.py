@@ -13,7 +13,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import importlib.util
-import json
 from pathlib import Path
 from typing import Any
 
@@ -25,12 +24,7 @@ from hl_quant import hl_listing_short_paper as lsp
 from hl_quant import hl_mm_avellaneda_stoikov as mm
 from hl_quant.common.config_loader import build_autopilot_cli_args_from_config
 from hl_quant.diagnostics.standards import compute_config_hash
-from hl_quant.domain.contracts import TargetIntent
 from hl_quant.portfolio.regimes import RegimeFeatures, classify_market_regime
-from hl_quant.portfolio.smart_coordinator import (
-    SmartAutopilotConfig,
-    transform_intents_with_smart_autopilot,
-)
 from hl_quant.scheduler import build_job_specs
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -111,121 +105,6 @@ def test_p0b_regime_classifier_resists_extreme_dispersion_when_crypto_funding_po
     assert posterior.dominant_regime == "calm_positive_carry"
     assert posterior.probabilities["negative_funding_squeeze"] < 0.35
     assert posterior.cov_stress_multiplier < 1.30
-
-
-def test_p0b_extract_regime_features_excludes_hip3_tradfi_when_crypto_rates_present(tmp_path: Path) -> None:
-    unified_cli = _load_script("scripts/analytics/run_hl_unified_portfolio_tick.py", "unified_p0b_test")
-    (tmp_path / "hl_spot_perp_paper").mkdir(parents=True)
-    (tmp_path / "hl_hip3_arb").mkdir(parents=True)
-    (tmp_path / "hl_spot_perp_paper" / "snapshot.json").write_text(
-        json.dumps(
-            {
-                "opportunities": [
-                    {"base_symbol": "BTC", "funding_apr_pct": 10.95},
-                    {"base_symbol": "ETH", "funding_apr_pct": 14.20},
-                    {"base_symbol": "HYPE", "funding_apr_pct": 18.50},
-                    {"base_symbol": "NEAR", "funding_apr_pct": 8.40},
-                    {"base_symbol": "ZEC", "funding_apr_pct": 5.20},
-                ]
-            }
-        ),
-        encoding="utf-8",
-    )
-    (tmp_path / "hl_hip3_arb" / "snapshot.json").write_text(
-        json.dumps(
-            {
-                "top_tradfi_markets": [
-                    {"full_symbol": "xyz:NATGAS", "funding_apr_pct": -1249.56},
-                    {"full_symbol": "xyz:KIOXIA", "funding_apr_pct": -455.42},
-                    {"full_symbol": "xyz:BRENTOIL", "funding_apr_pct": -201.48},
-                ]
-            }
-        ),
-        encoding="utf-8",
-    )
-    (tmp_path / "hl_mm_paper_queue").mkdir(parents=True)
-    (tmp_path / "hl_mm_paper_queue" / "summary.json").write_text(
-        json.dumps({"btc_dvol": 52.0}),
-        encoding="utf-8",
-    )
-    (tmp_path / "hl_mm_calibration").mkdir(parents=True)
-    (tmp_path / "hl_mm_calibration" / "calibration.json").write_text(
-        json.dumps({"xyz:SOXL": {"empirical_sigma_1s_bps": 4.2}}),
-        encoding="utf-8",
-    )
-    (tmp_path / "hl_autopilot").mkdir(parents=True)
-    (tmp_path / "hl_autopilot" / "state.json").write_text(
-        json.dumps(
-            {
-                "cta_state": {
-                    "assets": {
-                        "BTC": {"ann_vol_pct": 44.0},
-                        "ETH": {"ann_vol_pct": 48.0},
-                        "SOL": {"ann_vol_pct": 52.0},
-                        "xyz:SOXL": {"ann_vol_pct": 210.0},
-                    }
-                }
-            }
-        ),
-        encoding="utf-8",
-    )
-
-    feats = unified_cli._extract_regime_features(tmp_path, snap=None)
-    assert feats.btc_dvol == pytest.approx(52.0, abs=0.1)
-    assert feats.cross_sectional_vol_pct == pytest.approx(48.0, abs=0.1)
-    assert feats.median_funding_apr_pct == pytest.approx(10.95, abs=0.05)
-    assert feats.funding_dispersion_apr_pct < 10.0
-    posterior = classify_market_regime(feats)
-    assert posterior.dominant_regime == "calm_positive_carry"
-
-
-def test_p0b_smart_coordinator_protects_two_sided_spread_carry_in_neg_funding_squeeze() -> None:
-    squeeze_feats = RegimeFeatures(
-        btc_dvol=56.0,
-        median_funding_apr_pct=-30.0,
-        funding_dispersion_apr_pct=22.0,
-        cross_sectional_vol_pct=48.0,
-        liquidation_impulse_z=0.5,
-    )
-    intents = [
-        TargetIntent(
-            strategy_id="cex_dex_paper",
-            symbol="ETH",
-            side="long",
-            alpha_bps=10.0,
-            horizon_hours=24.0,
-            risk_budget_usd=10_000.0,
-            target_signed_notional_usd=10_000.0,
-            confidence=0.9,
-            urgency="batch_hourly",
-            max_slip_bps=5.0,
-            ts_ms=1_796_740_000_000,
-        ),
-        TargetIntent(
-            strategy_id="spot_perp_paper",
-            symbol="BTC",
-            side="long",
-            alpha_bps=10.0,
-            horizon_hours=24.0,
-            risk_budget_usd=10_000.0,
-            target_signed_notional_usd=10_000.0,
-            confidence=0.9,
-            urgency="batch_hourly",
-            max_slip_bps=5.0,
-            ts_ms=1_796_740_000_000,
-        ),
-    ]
-    cfg = SmartAutopilotConfig(
-        enable_regime_blending=True,
-        enable_empirical_bayes=False,
-        enable_cusum_brake=False,
-        enable_shortfall_haircut=False,
-        enable_rosm_hurdle=False,
-    )
-    adj, _, _ = transform_intents_with_smart_autopilot(intents, regime_features=squeeze_feats, config=cfg)
-    by_sid = {i.strategy_id: i.alpha_bps for i in adj}
-    assert by_sid["cex_dex_paper"] >= 9.5  # Two-sided spread arb stays constructive
-    assert by_sid["spot_perp_paper"] <= 6.0  # One-sided spot+perp still penalized in negative squeeze
 
 
 # --------------------------------------------------------------------------- P0-C: Autopilot floors & portable alpha

@@ -4,7 +4,7 @@ Enforces the 7 hard structural rules documented in ADR-003:
 1. ``domain/`` has zero I/O or outer-layer imports.
 2. ``api/``, ``metrics.py`` and ``telemetry/`` remain strictly read-only (no SQLite/storage/live execution).
 3. ``src/hl_quant/**`` never imports ``scripts`` or ``research``.
-4. ``portfolio/`` and ``treasury/`` remain pure optimization/accounting (no I/O, storage, or adapters).
+4. ``portfolio/`` remains pure portfolio math (no I/O, storage, or adapters).
 5. ``execution/adapters/paper_l2.py`` is strictly offline; ``execution/adapters/hl_testnet.py``
    has no ``base_url`` parameter and hard-pins ``TESTNET_API_URL``.
 6. Every ``config/**/*.yaml|yml`` parses cleanly with ``yaml.safe_load``, contains zero secrets,
@@ -42,11 +42,9 @@ V2_DOMAIN_PACKAGES: tuple[str, ...] = (
     "alpha",
     "autopilot",
     "portfolio",
-    "treasury",
     "execution",
     "risk",
     "storage",
-    "shadow",
     "apps",
     "diagnostics",
     "api",
@@ -216,12 +214,10 @@ def test_src_package_never_imports_scripts_or_research() -> None:
 # --------------------------------------------------------------------------- Rule 4
 
 
-def test_portfolio_and_treasury_have_no_io_storage_or_adapter_imports() -> None:
-    """Rule 4: ``portfolio/**`` and ``treasury/**`` never import I/O, storage, or venue adapters."""
+def test_portfolio_has_no_io_storage_or_adapter_imports() -> None:
+    """Rule 4: ``portfolio/**`` never imports I/O, storage, or venue adapters."""
     portfolio_files = _iter_py_files(PKG_ROOT / "portfolio")
-    treasury_files = _iter_py_files(PKG_ROOT / "treasury")
     assert portfolio_files, f"Expected portfolio modules under {PKG_ROOT / 'portfolio'}"
-    assert treasury_files, f"Expected treasury modules under {PKG_ROOT / 'treasury'}"
 
     forbidden = (
         "httpx",
@@ -230,8 +226,8 @@ def test_portfolio_and_treasury_have_no_io_storage_or_adapter_imports() -> None:
         "hl_quant.execution.adapters",
         "hl_quant.storage",
     )
-    violations = _collect_import_violations([*portfolio_files, *treasury_files], forbidden)
-    assert not violations, "Portfolio/Treasury boundary violations:\n" + "\n".join(violations)
+    violations = _collect_import_violations(portfolio_files, forbidden)
+    assert not violations, "Portfolio boundary violations:\n" + "\n".join(violations)
 
 
 # --------------------------------------------------------------------------- Rule 5

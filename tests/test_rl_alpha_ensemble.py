@@ -8,7 +8,6 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
-import pytest
 
 from hl_quant import cross_dex_scanner as cds
 from hl_quant import hl_cex_dex_paper as cex_dex
@@ -293,30 +292,3 @@ def test_cex_dex_paper_force_exits_open_blacklisted_coin(tmp_path: Path) -> None
     assert str(closed.iloc[0]["reason"]) == "blacklisted_coin"
 
 
-def test_unified_portfolio_two_venue_carry_weight_accounting(tmp_path: Path) -> None:
-    """Two-venue hedged carry sleeves count both legs (2x HL leg) in yield_target active weight."""
-    import scripts.analytics.run_hl_unified_portfolio_tick as upt
-
-    paper_root = tmp_path / "paper"
-    (paper_root / "hl_cex_dex_paper").mkdir(parents=True)
-    (paper_root / "hl_cex_dex_paper" / "state.json").write_text(
-        json.dumps(
-            {
-                "equity_usd": 100_000.0,
-                "starting_capital_usd": 100_000.0,
-                "positions": {"XPL": {"leg_notional_usd": 8_000.0, "ewma_spread_apr_pct": 50.0}},
-            }
-        ),
-        encoding="utf-8",
-    )
-    sw, sapr, _ = upt._extract_yield_target_sleeve_inputs(
-        paper_root,
-        {"hl_cex_dex_paper": {"XPL": -15_000.0}, "hl_xs_funding_vr_paper": {"ETH": 10_000.0}},
-        250_000.0,
-        now_ms=1_796_660_000_000,
-    )
-    # Two-venue carry: single-leg carry weight $15k / $250k = 0.06 (matching single-leg spread_apr_pct without 2x doubling)
-    assert sw["hl_cex_dex_paper"] == pytest.approx(0.06, rel=1e-6)
-    # Single-venue XS: $10k / $250k = 0.04
-    assert sw["hl_xs_funding_vr_paper"] == pytest.approx(0.04, rel=1e-6)
-    assert sapr["hl_cex_dex_paper"] > 0.0

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import importlib.util
-import json
 from pathlib import Path
 from typing import Any
 
@@ -14,21 +13,10 @@ from hl_quant.common import (
     ALLOWED_STRATEGY_CONFIGS,
     ConfigSecurityError,
     build_autopilot_cli_args_from_config,
-    build_unified_portfolio_promotion_policy_from_config,
     load_strategy_config,
 )
-from hl_quant.low_latency_runner import LowLatencyRunnerConfig
 from hl_quant.scheduler import WorkerScheduler, build_job_specs
-from hl_quant.shadow import (
-    UnifiedPortfolioPromotionPolicy,
-    UnifiedPortfolioPromotionVerdict,
-    evaluate_unified_portfolio_promotion_gate,
-)
 
-from scripts.analytics import run_hl_shadow_tick as shadow_cli
-from scripts.analytics import run_hl_unified_portfolio_tick as unified_cli
-from scripts.ops import run_hl_low_latency_runner as ll_cli
-from scripts.ops import run_hl_market_data_daemon as mdd_cli
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -182,64 +170,6 @@ def test_autopilot_config_rejects_execution_toggles_and_secrets(
 # =========================================================================== 3. v2 Runner Config Helpers
 
 
-def test_v2_runner_config_loading_helpers(tmp_path: Path) -> None:
-    # Unified portfolio promotion policy builder
-    policy = build_unified_portfolio_promotion_policy_from_config()
-    assert isinstance(policy, UnifiedPortfolioPromotionPolicy)
-    assert policy.min_clean_shadow_ticks == 168
-    assert policy.min_clean_hours == pytest.approx(168.0)
-    assert policy.min_pretrade_netting_efficiency_pct == pytest.approx(5.0)
-    assert policy.min_cumulative_fee_savings_usd == pytest.approx(0.0)
-    assert policy.max_optimizer_latency_p99_ms == pytest.approx(5.0)
-    assert policy.max_weight_l1_drift_vs_autopilot == pytest.approx(0.35)
-    assert policy.require_zero_hard_violations is True
-    assert policy.require_reconciliation_parity is True
-
-    # LowLatency runner YAML defaults (always dry_run=True)
-    ll_cfg = ll_cli.load_low_latency_config_from_yaml()
-    assert isinstance(ll_cfg, LowLatencyRunnerConfig)
-    assert ll_cfg.max_quote_age_ms == pytest.approx(1500.0)
-    assert ll_cfg.max_feed_stale_ms == pytest.approx(5000.0)
-    assert ll_cfg.hip3_growth_only is True
-    assert ll_cfg.settlement_window_start_s == 300
-    assert ll_cfg.settlement_window_end_s == 5
-    assert ll_cfg.dry_run is True
-
-    # MarketDataDaemon YAML defaults
-    mdd_defaults = mdd_cli.load_market_data_daemon_defaults()
-    assert mdd_defaults["max_stale_ms"] == 5000
-    default_coins = set(str(mdd_defaults["default_coins"]).split(","))
-    assert "BTC" in default_coins
-    assert default_coins.isdisjoint({"WLFI", "TRUMP", "FARTCOIN", "PUMP", "MELANIA", "LIT"})
-
-    # Shadow runner evaluation tick loads YAML PromotionPolicy cleanly when policy=None
-    shadow_root = tmp_path / "shadow_paper"
-    shadow_root.mkdir(parents=True)
-    shadow_rep = shadow_cli.run_shadow_evaluation_tick(
-        shadow_root,
-        strategy_id="xs_meta",
-        now_ms=1_796_600_000_000,
-    )
-    assert shadow_rep["active_config_version"] == "v1"
-
-    # Unified portfolio tick loads YAML defaults and persists promotion_gate block
-    up_root = tmp_path / "up_paper"
-    up_root.mkdir(parents=True)
-    state = unified_cli.run_unified_portfolio_tick(
-        up_root,
-        equity_usd=100_000.0,
-        now_ms=1_796_600_000_000,
-    )
-    assert "promotion_gate" in state
-    pg = state["promotion_gate"]
-    assert pg["status"] == "NOT_READY"
-    assert pg["eligible_for_cutover"] is False
-    assert pg["summary_metrics"]["clean_shadow_ticks"] == 1
-    assert (up_root / "hl_unified_portfolio" / "history.jsonl").is_file()
-    persisted = json.loads((up_root / "hl_unified_portfolio" / "state.json").read_text(encoding="utf-8"))
-    assert persisted["promotion_gate"] == pg
-
-
 # =========================================================================== 4. Unified Portfolio Promotion Gate
 
 
@@ -282,105 +212,3 @@ def _make_clean_tick(
     }
 
 
-def test_promotion_gate_ready_verdict() -> None:
-    base_ms = 1_796_000_000_000
-    # 169 hourly ticks -> 168.0 exact clean hours and 169 clean ticks
-    rows = [_make_clean_tick(base_ms + i * 3_600_000) for i in range(169)]
-    verdict = evaluate_unified_portfolio_promotion_gate(rows[-1], history_rows=rows)
-
-    assert isinstance(verdict, UnifiedPortfolioPromotionVerdict)
-    assert verdict.status == "READY"
-    assert verdict.eligible_for_cutover is True
-    assert verdict.failed_reasons == []
-    assert all(chk["passed"] for chk in verdict.checks)
-    assert verdict.summary_metrics["clean_shadow_ticks"] == 169
-    assert verdict.summary_metrics["clean_hours"] == pytest.approx(168.0)
-    assert verdict.summary_metrics["avg_pretrade_netting_efficiency_pct"] == pytest.approx(18.0)
-    assert verdict.summary_metrics["cumulative_fee_savings_usd"] == pytest.approx(169 * 12.5)
-    assert verdict.summary_metrics["optimizer_latency_p99_ms"] <= 5.0
-    assert verdict.summary_metrics["hard_violations_count"] == 0
-    assert verdict.summary_metrics["reconciliation_parity"] is True
-
-    # Strict JSON round-trip (no NaN/Inf)
-    encoded = json.dumps(verdict.to_dict(), allow_nan=False)
-    decoded = json.loads(encoded)
-    assert decoded["status"] == "READY"
-    assert decoded["eligible_for_cutover"] is True
-    assert decoded["evaluated_at_utc"].endswith("Z")
-
-
-def test_promotion_gate_not_ready_for_insufficient_history() -> None:
-    base_ms = 1_796_000_000_000
-    rows = [_make_clean_tick(base_ms + i * 3_600_000) for i in range(24)]
-    verdict = evaluate_unified_portfolio_promotion_gate(rows[-1], history_rows=rows)
-
-    assert verdict.status == "NOT_READY"
-    assert verdict.eligible_for_cutover is False
-    assert any("insufficient_clean_shadow_ticks" in r for r in verdict.failed_reasons)
-    assert any("insufficient_clean_hours" in r for r in verdict.failed_reasons)
-
-
-def test_promotion_gate_blocked_on_hard_violation_latency_drift_and_parity() -> None:
-    base_ms = 1_796_000_000_000
-    clean_rows = [_make_clean_tick(base_ms + i * 3_600_000) for i in range(169)]
-
-    # 1. Hard violation (optimizer failed to converge)
-    bad_conv = list(clean_rows)
-    bad_conv[-1] = _make_clean_tick(base_ms + 168 * 3_600_000, converged=False)
-    v_conv = evaluate_unified_portfolio_promotion_gate(bad_conv[-1], history_rows=bad_conv)
-    assert v_conv.status == "BLOCKED"
-    assert v_conv.eligible_for_cutover is False
-    assert any("hard_violations_detected" in r for r in v_conv.failed_reasons)
-
-    # 2. Hard violation (HLP weight > 5% cap)
-    bad_hlp = list(clean_rows)
-    bad_hlp[-1] = _make_clean_tick(base_ms + 168 * 3_600_000, hlp_weight=0.07)
-    v_hlp = evaluate_unified_portfolio_promotion_gate(bad_hlp[-1], history_rows=bad_hlp)
-    assert v_hlp.status == "BLOCKED"
-    assert v_hlp.summary_metrics["hard_violations_count"] >= 1
-
-    # 3. Latency p99 breach (> 5.0 ms)
-    slow_rows = [_make_clean_tick(base_ms + i * 3_600_000, solve_ms=1.0) for i in range(165)] + [
-        _make_clean_tick(base_ms + (165 + j) * 3_600_000, solve_ms=14.5) for j in range(4)
-    ]
-    v_lat = evaluate_unified_portfolio_promotion_gate(slow_rows[-1], history_rows=slow_rows)
-    assert v_lat.status == "BLOCKED"
-    assert any("optimizer_latency_p99_breach" in r for r in v_lat.failed_reasons)
-
-    # 4. Weight L1 drift breach (computed from target_weights vs autopilot_weights)
-    drift_snap = dict(clean_rows[-1])
-    drift_snap.pop("weight_l1_drift_vs_autopilot", None)
-    drift_snap["target_weights"] = {"BTC": 0.25, "ETH": -0.25}
-    drift_snap["autopilot_weights"] = {"BTC": 0.0, "ETH": 0.0}
-    v_drift = evaluate_unified_portfolio_promotion_gate(drift_snap, history_rows=clean_rows[:-1] + [drift_snap])
-    assert v_drift.status == "BLOCKED"
-    assert v_drift.summary_metrics["weight_l1_drift_vs_autopilot"] == pytest.approx(0.50)
-    assert any("weight_l1_drift_breach" in r for r in v_drift.failed_reasons)
-
-    # 5. Reconciliation parity breach (treasury accounting conservation mismatch)
-    bad_rec = dict(clean_rows[-1])
-    bad_rec["treasury"] = dict(bad_rec["treasury"], tier0_lending_usd=10_000.0)
-    v_rec = evaluate_unified_portfolio_promotion_gate(bad_rec, history_rows=clean_rows[:-1] + [bad_rec])
-    assert v_rec.status == "BLOCKED"
-    assert v_rec.summary_metrics["reconciliation_parity"] is False
-    assert "reconciliation_parity_failed" in v_rec.failed_reasons
-
-
-def test_promotion_gate_latency_tolerates_one_spike_in_short_post_deploy_window() -> None:
-    """A fresh deploy leaves 10-48 solves. One CPU spike must not become the p99, two must."""
-    base_ms = 1_796_000_000_000
-    rows = [_make_clean_tick(base_ms + i * 3_600_000) for i in range(169)]
-    for row in rows:
-        row["build_sha"] = "old"
-    # The latency window restarts on the new build: 12 solves, one container spike.
-    for j, row in enumerate(rows[-12:]):
-        row["build_sha"] = "new"
-        row["solve_ms"] = 7.39 if j == 5 else 1.47
-    one = evaluate_unified_portfolio_promotion_gate(rows[-1], history_rows=rows)
-    assert one.summary_metrics["optimizer_latency_p99_ms"] == pytest.approx(1.47)
-    assert not any("optimizer_latency_p99" in r for r in one.failed_reasons)
-
-    rows[-3]["solve_ms"] = 7.39
-    two = evaluate_unified_portfolio_promotion_gate(rows[-1], history_rows=rows)
-    assert two.status == "BLOCKED"
-    assert any("optimizer_latency_p99_breach:7.390ms" in r for r in two.failed_reasons)

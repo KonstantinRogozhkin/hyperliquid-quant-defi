@@ -5,14 +5,12 @@ Introspects ``create_app().openapi()`` against an isolated temporary ``data_root
 1. Public ``GET /api/v1/*`` OpenAPI routes match ``API_ENDPOINTS`` in ``ApiWorkspace.tsx``.
 2. Core response payload interfaces exist in ``frontend/src/types.ts``.
 3. Key read-only endpoints return every non-optional top-level key declared in their
-   corresponding ``frontend/src/types.ts`` interface (including seeded ``promotion_gate``
-   on ``/api/v1/v2/architecture``).
+   corresponding ``frontend/src/types.ts`` interface.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-import json
 from pathlib import Path
 import re
 import sys
@@ -22,7 +20,6 @@ from typing import Any
 from fastapi.testclient import TestClient
 
 from hl_quant.api.app import create_app
-from hl_quant.shadow.promotion_gate import evaluate_unified_portfolio_promotion_gate
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_TYPES_TS = REPO_ROOT / "frontend" / "src" / "types.ts"
@@ -41,7 +38,6 @@ CORE_TS_INTERFACES: tuple[str, ...] = (
     "MmDiagnosticsPayload",
     "ActivityLogPayload",
     "V2ArchitecturePayload",
-    "UnifiedPortfolioPromotionGate",
     "AuthSessionPayload",
     "BuildInfo",
 )
@@ -297,32 +293,6 @@ def verify_openapi_ts_contract(
             report.checked_endpoints.append(endpoint)
             _check_required_keys(f"GET {endpoint}", iface_name, resp.json(), ts_index, report.errors)
 
-        up_dir = data_root / "hl_unified_portfolio"
-        up_dir.mkdir(parents=True, exist_ok=True)
-        seed_state: dict[str, Any] = {
-            "observed_at_ms": 1_796_200_000_000, "equity_usd": 250_000.0, "intents_count": 4,
-            "pretrade_netting_efficiency_pct": 18.5, "estimated_fee_savings_usd": 12.5,
-            "net_dollar_frac": 0.002, "net_btc_beta": 0.01, "gross_leverage": 1.1,
-            "solve_ms": 1.4, "converged": True,
-            "treasury": {
-                "hlp_weight": 0.04, "unswept_cash_pct": 0.1,
-                "blended_idle_apr_pct": 8.5, "free_collateral_usd": 150_000.0,
-            },
-        }
-        seed_state["promotion_gate"] = evaluate_unified_portfolio_promotion_gate(seed_state).to_dict()
-        (up_dir / "state.json").write_text(json.dumps(seed_state), encoding="utf-8")
-
-        seeded_resp = client.get("/api/v1/v2/architecture")
-        if seeded_resp.status_code != 200:
-            report.errors.append(f"GET /api/v1/v2/architecture (seeded) returned HTTP {seeded_resp.status_code}")
-        else:
-            body = seeded_resp.json()
-            up_block = body.get("unified_portfolio") if isinstance(body, dict) else None
-            pg_block = up_block.get("promotion_gate") if isinstance(up_block, dict) else None
-            _check_required_keys("GET /api/v1/v2/architecture (seeded)", "V2ArchitecturePayload", body, ts_index, report.errors)
-            _check_required_keys("GET /api/v1/v2/architecture.unified_portfolio", "V2UnifiedPortfolioSummary", up_block, ts_index, report.errors)
-            _check_required_keys("GET /api/v1/v2/architecture.unified_portfolio.promotion_gate", "UnifiedPortfolioPromotionGate", pg_block, ts_index, report.errors)
-
     return report
 
 
@@ -332,7 +302,7 @@ def main() -> int:
         print(
             "OK: OpenAPI <-> TypeScript contract verified "
             f"({len(report.openapi_v1_get_routes)} GET /api/v1/* routes documented, "
-            f"{len(report.checked_endpoints)} live payload contracts + promotion_gate checked)."
+            f"{len(report.checked_endpoints)} live payload contracts checked)."
         )
         return 0
     print("FAIL: OpenAPI <-> TypeScript contract mismatches detected:", file=sys.stderr)

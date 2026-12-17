@@ -7922,82 +7922,6 @@
     },
     {
       "id": 118,
-      "type": "stat",
-      "title": "Unified Portfolio Promotion Ready",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "${datasource}"
-      },
-      "gridPos": {
-        "h": 4,
-        "w": 6,
-        "x": 18,
-        "y": 198
-      },
-      "targets": [
-        {
-          "refId": "A",
-          "expr": "hl_quant_unified_portfolio_promotion_ready",
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${datasource}"
-          },
-          "instant": true,
-          "range": false
-        }
-      ],
-      "options": {
-        "reduceOptions": {
-          "values": false,
-          "calcs": [
-            "lastNotNull"
-          ],
-          "fields": ""
-        },
-        "orientation": "auto",
-        "textMode": "auto",
-        "colorMode": "background",
-        "graphMode": "none",
-        "justifyMode": "auto"
-      },
-      "fieldConfig": {
-        "defaults": {
-          "decimals": 0,
-          "mappings": [
-            {
-              "type": "value",
-              "options": {
-                "1": {
-                  "text": "READY",
-                  "color": "green"
-                },
-                "0": {
-                  "text": "SHADOW",
-                  "color": "yellow"
-                }
-              }
-            }
-          ],
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "yellow",
-                "value": null
-              },
-              {
-                "color": "green",
-                "value": 1
-              }
-            ]
-          }
-        },
-        "overrides": []
-      },
-      "description": "Статус гейта перевода Unified Portfolio из теневого режима в боевой (1 = READY, 0 = SHADOW)."
-    },
-    {
-      "id": 119,
       "type": "timeseries",
       "title": "Execution Signal-to-ACK Latency SLO (p50 / p95 / latest, ms)",
       "datasource": {
@@ -8072,7 +7996,7 @@
       "description": "Динамика задержки исполнения ордеров Signal-to-ACK (p50, p95, latest) в миллисекундах для раннего выявления деградации тракта."
     },
     {
-      "id": 120,
+      "id": 119,
       "type": "timeseries",
       "title": "Paper-vs-Live Shortfall (bps) & ALO Reject/Cancel Ratio (%)",
       "datasource": {
@@ -8137,7 +8061,7 @@
       "description": "Совместный график расхождения Paper vs Live (bps) и доли отклонённых/отменённых ALO-ордеров (%) для обнаружения скрытой деградации исполнения."
     },
     {
-      "id": 121,
+      "id": 120,
       "type": "stat",
       "title": "RL Ensemble Active Components",
       "datasource": {
@@ -8202,7 +8126,7 @@
       "description": "Число активных ортогональных компонентов в 4-чемпионном RL-ансамбле xsec_alpha_paper (цель: 4)."
     },
     {
-      "id": 122,
+      "id": 121,
       "type": "stat",
       "title": "MM Fresh Calibrated Coins",
       "datasource": {
@@ -8267,7 +8191,7 @@
       "description": "Число свежих нетоксичных монет MM в hl_mm_universe.json, прошедших калибровку kappa/R²."
     },
     {
-      "id": 123,
+      "id": 122,
       "type": "stat",
       "title": "Autopilot Idle Sleeve Capital",
       "datasource": {
@@ -8333,7 +8257,7 @@
       "description": "Доля капитала Autopilot в торговых рукавах с нулевым развёртыванием позиций (цель < 5%)."
     },
     {
-      "id": 124,
+      "id": 123,
       "type": "stat",
       "title": "OrderLedger DB Size (MB)",
       "datasource": {
@@ -8399,7 +8323,7 @@
       "description": "Размер текущей базы SQLite OrderLedger (МБ); авторотация срабатывает при превышении лимита."
     },
     {
-      "id": 125,
+      "id": 124,
       "type": "row",
       "title": "11. Autopilot Risk Profiles — Forward Trial (A–F)",
       "collapsed": false,
@@ -8411,7 +8335,7 @@
       }
     },
     {
-      "id": 126,
+      "id": 125,
       "type": "timeseries",
       "title": "Forward Trial: Excess over Tier-0 by Profile",
       "datasource": {
@@ -8468,7 +8392,7 @@
       "description": "Результат каждого профиля риска сверх Tier-0 на одном и том же рынке; F — боевой профиль, B — контроль."
     },
     {
-      "id": 127,
+      "id": 126,
       "type": "timeseries",
       "title": "Forward Trial: Candidate minus Baseline",
       "datasource": {
@@ -8525,7 +8449,7 @@
       "description": "Разница результата сверх Tier-0 в заранее заданных парах (F-B — удвоенный риск против базового)."
     },
     {
-      "id": 128,
+      "id": 127,
       "type": "row",
       "title": "12. Fund Portfolios — Virtual Allocators (config/portfolios)",
       "collapsed": false,
@@ -8537,7 +8461,7 @@
       }
     },
     {
-      "id": 129,
+      "id": 128,
       "type": "timeseries",
       "title": "Fund Portfolios: Net Return by Portfolio",
       "datasource": {
@@ -8594,7 +8518,7 @@
       "description": "Доходность после комиссий каждого виртуального портфеля фонда (свой аллокатор на общих книгах)."
     },
     {
-      "id": 130,
+      "id": 129,
       "type": "timeseries",
       "title": "Fund Portfolios: Last Tick Age",
       "datasource": {

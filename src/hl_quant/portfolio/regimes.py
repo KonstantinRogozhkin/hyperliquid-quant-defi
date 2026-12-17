@@ -376,10 +376,10 @@ def extract_canonical_regime_features(
     closes_map: Mapping[str, Any] | None = None,
     market_snapshot_path: Path | None = None,
 ) -> RegimeFeatures:
-    """Single canonical market-regime feature extractor shared by Autopilot and UnifiedPortfolio.
+    """Single canonical market-regime feature extractor used by the Autopilot.
 
     Guarantees identical ``RegimeFeatures`` (and therefore identical ``vol_shock_deleveraging``
-    posteriors) across ``hl_autopilot.py`` and ``run_hl_unified_portfolio_tick.py``.
+    posteriors) for every caller.
     """
     root = Path(data_root)
     defaults = RegimeFeatures()

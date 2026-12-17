@@ -21,14 +21,8 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
-import pytest
 
 from hl_quant.alpha.mm.quoting import ASParams, L2BookSnapshot, compute_as_quotes
-from hl_quant.common import (
-    build_promotion_policy_from_config,
-    build_unified_portfolio_promotion_policy_from_config,
-    build_yield_target_config_from_config,
-)
 from hl_quant.execution_core import L2TopBook
 from hl_quant.hl_gate_counterfactual import (
     SignalAuditRecord,
@@ -41,28 +35,8 @@ from hl_quant.hl_mm_ev_model import (
     ConditionalMMContext,
     optimize_quote_ev_half_spread,
 )
-from hl_quant.hl_testnet_executor import AssetSpec, RiskLimits
-from hl_quant.portfolio.yield_target import YieldTargetConfig, evaluate_portfolio_yield_target
-from hl_quant.shadow import (
-    ForwardJudgePromoter,
-    ParameterBundle,
-    PromotionPolicy,
-    ShadowRunner,
-    compute_economic_cohort_id,
-    evaluate_unified_portfolio_promotion_gate,
-)
-from hl_quant.shadow.promoter import (
-    _DEFAULT_ECONOMIC_CODE_REL_PATHS,
-    _DEFAULT_ECONOMIC_CONFIG_REL_PATHS,
-    compute_economic_logic_sha,
-)
-from hl_quant.shadow.runner import (
-    _compute_hac_paired_tstat,
-    _compute_paired_tstat,
-    _multiple_testing_adjusted_tstat,
-)
+from hl_quant.hl_testnet_executor import AssetSpec
 from hl_quant import strategy_sandbox as ss
-from scripts.analytics import run_hl_unified_portfolio_tick as unified_cli
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 HOUR_MS = 3_600_000
@@ -98,88 +72,6 @@ def _make_valid_up_row(ts_ms: int, **overrides: Any) -> dict[str, Any]:
 # =========================================================================== 1. Promotion Gate Fail-Closed
 
 
-def test_promotion_gate_missing_or_partial_treasury_is_unknown_and_blocks_cutover() -> None:
-    base_ms = 1_796_000_000_000
-    rows_no_treasury = [_make_valid_up_row(base_ms + i * HOUR_MS) for i in range(169)]
-    for r in rows_no_treasury:
-        r.pop("treasury", None)
-
-    v_missing = evaluate_unified_portfolio_promotion_gate(rows_no_treasury[-1], history_rows=rows_no_treasury)
-    assert v_missing.status == "NOT_READY"
-    assert v_missing.eligible_for_cutover is False
-    assert v_missing.summary_metrics["reconciliation_parity"] is False
-    assert v_missing.summary_metrics["reconciliation_measured"] is False
-    rec_chk = next(c for c in v_missing.checks if c["name"] == "reconciliation_parity")
-    assert rec_chk["state"] == "UNKNOWN"
-    assert rec_chk["passed"] is False
-    assert any("reconciliation_parity_unknown" in r for r in v_missing.failed_reasons)
-
-    # Partial treasury (missing tier0/yield_stack/hlp conservation terms) must also be UNKNOWN
-    rows_partial = [_make_valid_up_row(base_ms + i * HOUR_MS) for i in range(169)]
-    rows_partial[-1]["treasury"] = {"free_collateral_usd": 200_000.0, "hlp_weight": 0.03}
-    v_partial = evaluate_unified_portfolio_promotion_gate(rows_partial[-1], history_rows=rows_partial)
-    assert v_partial.status == "NOT_READY"
-    assert v_partial.eligible_for_cutover is False
-    assert v_partial.summary_metrics["reconciliation_measured"] is False
-
-
-def test_promotion_gate_missing_latency_is_unknown_not_zero_ms_pass() -> None:
-    base_ms = 1_796_000_000_000
-    rows = [_make_valid_up_row(base_ms + i * HOUR_MS) for i in range(169)]
-    for r in rows:
-        r.pop("solve_ms", None)
-
-    verdict = evaluate_unified_portfolio_promotion_gate(rows[-1], history_rows=rows)
-    assert verdict.status == "NOT_READY"
-    assert verdict.eligible_for_cutover is False
-    assert verdict.summary_metrics["optimizer_latency_measured"] is False
-    lat_chk = next(c for c in verdict.checks if c["name"] == "optimizer_latency_p99_ms")
-    assert lat_chk["state"] == "UNKNOWN"
-    assert lat_chk["passed"] is False
-    assert any("optimizer_latency_p99_unknown" in r for r in verdict.failed_reasons)
-
-
-def test_promotion_gate_deduplicates_timestamps_and_caps_outage_gaps(tmp_path: Path) -> None:
-    base_ms = 1_796_000_000_000
-
-    # 1. 168 identical timestamps must collapse to 1 clean tick & 0 clean hours
-    dup_rows = [_make_valid_up_row(base_ms) for _ in range(168)]
-    v_dup = evaluate_unified_portfolio_promotion_gate(dup_rows[-1], history_rows=dup_rows)
-    assert v_dup.summary_metrics["clean_shadow_ticks"] == 1
-    assert v_dup.summary_metrics["total_shadow_ticks"] == 1
-    assert v_dup.summary_metrics["clean_hours"] == pytest.approx(0.0)
-    assert v_dup.eligible_for_cutover is False
-
-    # 2. 168 duplicates at t0 + 1 tick at t0 + 168h must NEVER satisfy ticks or clean_hours
-    gap_rows = dup_rows + [_make_valid_up_row(base_ms + 168 * HOUR_MS)]
-    v_gap = evaluate_unified_portfolio_promotion_gate(gap_rows[-1], history_rows=gap_rows)
-    assert v_gap.summary_metrics["clean_shadow_ticks"] == 2
-    assert v_gap.summary_metrics["clean_hours"] == pytest.approx(0.0)
-    assert v_gap.eligible_for_cutover is False
-
-    # 3. 169 hourly ticks with a 10h outage gap in the middle -> only 167 clean hours (< 168h)
-    pol = build_unified_portfolio_promotion_policy_from_config()
-    assert pol.max_clean_step_gap_hours == pytest.approx(2.0)
-    rows_mid_gap = [_make_valid_up_row(base_ms + i * HOUR_MS) for i in range(85)] + [
-        _make_valid_up_row(base_ms + (84 + 10 + j) * HOUR_MS) for j in range(84)
-    ]
-    v_mid = evaluate_unified_portfolio_promotion_gate(rows_mid_gap[-1], history_rows=rows_mid_gap, policy=pol)
-    assert v_mid.summary_metrics["clean_shadow_ticks"] == 169
-    assert v_mid.summary_metrics["clean_hours"] == pytest.approx(167.0, abs=1e-6)
-    assert v_mid.status == "NOT_READY"
-    assert v_mid.eligible_for_cutover is False
-
-    # 4. _append_shadow_history deduplicates repeated observed_at_ms on disk
-    hist_path = tmp_path / "history.jsonl"
-    s1 = _make_valid_up_row(base_ms, solve_ms=2.0)
-    s2 = _make_valid_up_row(base_ms, solve_ms=1.1)
-    rows_after = unified_cli._append_shadow_history(hist_path, s1)
-    assert len(rows_after) == 1
-    rows_after = unified_cli._append_shadow_history(hist_path, s2)
-    assert len(rows_after) == 1
-    assert rows_after[0]["solve_ms"] == pytest.approx(1.1)
-
-
 # =========================================================================== 2. ShadowRunner Cohorts & Stats
 
 
@@ -195,173 +87,6 @@ def _sample_shadow_books(ts_ms: int, btc_mid: float = 95_000.0, eth_mid: float =
         "BTC": L2TopBook("BTC", btc_mid - 1.0, btc_mid + 1.0, 50_000.0, 50_000.0, 250_000.0, ts_ms),
         "ETH": L2TopBook("ETH", eth_mid - 0.1, eth_mid + 0.1, 50_000.0, 50_000.0, 250_000.0, ts_ms),
     }
-
-
-def test_shadow_runner_economic_cohort_isolation_across_logic_and_fee_changes(tmp_path: Path) -> None:
-    meta = _sample_shadow_meta()
-    ctrl_v1 = ParameterBundle("xs_meta", "v1", {"mode": "autopilot_control"}, build_sha="ui_sha_1")
-    cand_v1 = ParameterBundle("xs_meta", "up_v2", {"mode": "unified_portfolio_smart_v2"}, build_sha="ui_sha_1")
-    limits = RiskLimits(max_child_usd=50_000.0, min_order_usd=10.0, two_leg_sequential_mode=False)
-
-    def _sig(bundle: ParameterBundle, _b: dict[str, L2TopBook], _p: dict[str, float], _t: int) -> dict[str, float]:
-        return {"BTC": 0.05, "ETH": -0.05} if bundle.config_version == "up_v2" else {}
-
-    cp_path = tmp_path / "runner_state.json"
-    t0 = 1_796_600_000_000
-    r1 = ShadowRunner(
-        control_bundle=ctrl_v1,
-        candidate_bundles=[cand_v1],
-        signal_fn=_sig,
-        meta=meta,
-        risk_limits=limits,
-        economic_logic_sha="econ_logic_v21",
-    )
-    r1.step(_sample_shadow_books(t0), ts_ms=t0)
-    r1.step(_sample_shadow_books(t0 + HOUR_MS, 95_500.0, 3_180.0), ts_ms=t0 + HOUR_MS)
-    r1.save_checkpoint(cp_path)
-
-    # 1. Cosmetic UI/logging deploy (build_sha changes, economic_logic_sha unchanged) -> RESTORES cohort!
-    ctrl_cosmetic = ParameterBundle("xs_meta", "v1", {"mode": "autopilot_control"}, build_sha="ui_sha_2")
-    cand_cosmetic = ParameterBundle("xs_meta", "up_v2", {"mode": "unified_portfolio_smart_v2"}, build_sha="ui_sha_2")
-    r_cosmetic = ShadowRunner.from_checkpoint(
-        cp_path,
-        control_bundle=ctrl_cosmetic,
-        candidate_bundles=[cand_cosmetic],
-        signal_fn=_sig,
-        meta=meta,
-        risk_limits=limits,
-        economic_logic_sha="econ_logic_v21",
-    )
-    assert r_cosmetic.get_metrics("up_v2").ticks == 2
-    assert r_cosmetic.economic_cohort_id == r1.economic_cohort_id
-
-    # 2. Economic logic release (e.g. PR #166 ExecutionCore/Optimizer change) -> CLEAN COHORT RESET!
-    r_econ = ShadowRunner.from_checkpoint(
-        cp_path,
-        control_bundle=ctrl_cosmetic,
-        candidate_bundles=[cand_cosmetic],
-        signal_fn=_sig,
-        meta=meta,
-        risk_limits=limits,
-        economic_logic_sha="econ_logic_v22",
-    )
-    assert r_econ.economic_cohort_id != r1.economic_cohort_id
-    assert r_econ.get_metrics("up_v2").ticks == 0
-    assert r_econ.get_metrics("up_v2").clean_hours == 0.0
-
-    # 3. Fee schedule change with same logic & params -> CLEAN COHORT RESET!
-    r_fee = ShadowRunner.from_checkpoint(
-        cp_path,
-        control_bundle=ctrl_v1,
-        candidate_bundles=[cand_v1],
-        signal_fn=_sig,
-        meta=meta,
-        maker_fee_bps=0.3,
-        risk_limits=limits,
-        economic_logic_sha="econ_logic_v21",
-    )
-    assert r_fee.economic_cohort_id != r1.economic_cohort_id
-    assert r_fee.get_metrics("up_v2").ticks == 0
-
-    # 4. Legacy checkpoint missing economic_cohort_id -> CLEAN RESET (never silently inherited)!
-    legacy_cp = r1.to_checkpoint()
-    legacy_cp.pop("economic_cohort_id", None)
-    r_legacy = ShadowRunner.from_checkpoint(
-        legacy_cp,
-        control_bundle=ctrl_v1,
-        candidate_bundles=[cand_v1],
-        signal_fn=_sig,
-        meta=meta,
-        risk_limits=limits,
-        economic_logic_sha="econ_logic_v21",
-    )
-    assert r_legacy.get_metrics("up_v2").ticks == 0
-
-    # Pure helper determinism check
-    cid_a = compute_economic_cohort_id(
-        strategy_id="xs_meta",
-        control_config_sha256="aaaa",
-        candidate_hashes={"up_v2": "bbbb"},
-        maker_fee_bps=1.5,
-        taker_fee_bps=4.5,
-        economic_logic_sha="econ_1",
-    )
-    cid_b = compute_economic_cohort_id(
-        strategy_id="xs_meta",
-        control_config_sha256="aaaa",
-        candidate_hashes={"up_v2": "bbbb"},
-        maker_fee_bps=1.5,
-        taker_fee_bps=4.5,
-        economic_logic_sha="econ_2",
-    )
-    assert cid_a != cid_b
-
-    # All configured economic implementation & YAML paths MUST exist on disk and rotate hash when edited
-    code_root = REPO_ROOT / "src" / "hl_quant"
-    cfg_root = REPO_ROOT / "config"
-    for rel in _DEFAULT_ECONOMIC_CODE_REL_PATHS:
-        assert (code_root / rel).is_file(), f"Missing fingerprinted economic module: {rel}"
-    for rel in _DEFAULT_ECONOMIC_CONFIG_REL_PATHS:
-        assert (cfg_root / rel).is_file(), f"Missing fingerprinted economic config: {rel}"
-
-    # Mutating central_treasury.py or execution/adapters/paper_l2.py rotates compute_economic_logic_sha
-    tmp_code = tmp_path / "fake_hl_quant"
-    for rel in _DEFAULT_ECONOMIC_CODE_REL_PATHS:
-        p = tmp_code / rel
-        p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(f"# stub {rel}\n", encoding="utf-8")
-    base_sha = compute_economic_logic_sha(code_root=tmp_code, config_root=cfg_root)
-    (tmp_code / "treasury/central_treasury.py").write_text("# updated treasury logic\n", encoding="utf-8")
-    treasury_sha = compute_economic_logic_sha(code_root=tmp_code, config_root=cfg_root)
-    assert treasury_sha != base_sha
-    (tmp_code / "execution/adapters/paper_l2.py").write_text("# updated paper L2 fill logic\n", encoding="utf-8")
-    l2_sha = compute_economic_logic_sha(code_root=tmp_code, config_root=cfg_root)
-    assert l2_sha != treasury_sha
-
-
-def test_shadow_runner_hac_deflates_autocorrelation_and_bonferroni_controls_multiple_testing() -> None:
-    # Positively autocorrelated AR(1) excess returns -> HAC t-stat MUST be strictly below naive IID t-stat
-    rng = np.random.default_rng(1234)
-    n = 200
-    diff = np.zeros(n, dtype=float)
-    for i in range(1, n):
-        diff[i] = 0.85 * diff[i - 1] + rng.normal(0.0002, 0.001)
-    diff += 0.0005  # modest positive mean so both t-stats are positive
-    ctrl = [0.0] * n
-    cand = diff.tolist()
-
-    t_iid = _compute_paired_tstat(ctrl, cand)
-    t_hac = _compute_hac_paired_tstat(ctrl, cand)
-    assert t_iid > 0.0 and t_hac > 0.0
-    assert t_hac < t_iid * 0.75
-
-    # Bonferroni adjustment across M=20 candidates and sequential looks
-    assert _multiple_testing_adjusted_tstat(1.50, n_hypotheses=1, n_interim_looks=1) == pytest.approx(1.50)
-    t_m20 = _multiple_testing_adjusted_tstat(1.50, n_hypotheses=20, n_interim_looks=1)
-    assert t_m20 > 2.70
-    t_m20_looks = _multiple_testing_adjusted_tstat(1.50, n_hypotheses=20, n_interim_looks=10)
-    assert t_m20_looks > t_m20
-
-    # PromotionPolicy default matches YAML (168h, HAC enabled, multiple-testing correction enabled)
-    assert PromotionPolicy().min_clean_hours == pytest.approx(168.0)
-    yaml_pol = build_promotion_policy_from_config()
-    assert yaml_pol.min_clean_hours == pytest.approx(168.0)
-    assert yaml_pol.use_hac_tstat is True
-    assert yaml_pol.apply_multiple_testing_correction is True
-
-    # Multi-candidate ShadowRunner raises effective_min_paired_tstat above raw 1.50
-    meta = _sample_shadow_meta()
-    ctrl_b = ParameterBundle("xs_meta", "ctrl", {"k": 0})
-    cands = [ParameterBundle("xs_meta", f"cand_{i}", {"k": i + 1}) for i in range(5)]
-    runner = ShadowRunner(
-        control_bundle=ctrl_b,
-        candidate_bundles=cands,
-        signal_fn=lambda b, _bk, _p, _t: {},
-        meta=meta,
-    )
-    dec = ForwardJudgePromoter().evaluate(runner, "cand_0", policy=yaml_pol, now_ms=1_000)
-    assert dec.effective_min_paired_tstat > yaml_pol.min_paired_tstat
-    assert dec.economic_cohort_id == runner.economic_cohort_id
 
 
 # =========================================================================== 3. Sandbox Forward Judge
@@ -745,26 +470,3 @@ def test_gate_ablation_cluster_stationary_bootstrap_widens_se_under_clustering_a
 # =========================================================================== 7. Unified 20% Primary Yield Target
 
 
-def test_yield_target_defaults_and_yaml_unified_at_20pct_with_explicit_stretch_override() -> None:
-    assert YieldTargetConfig().target_net_apy_pct == pytest.approx(20.0)
-    cfg_yaml = build_yield_target_config_from_config()
-    assert cfg_yaml.target_net_apy_pct == pytest.approx(20.0)
-
-    bd_default = evaluate_portfolio_yield_target(
-        equity_usd=250_000.0,
-        sleeve_weights={"stat_arb": 1.0},
-        sleeve_expected_apr_pct={"stat_arb": 14.48},
-    )
-    assert bd_default.target_net_apy_pct == pytest.approx(20.0)
-    assert bd_default.gap_to_target_apy_pct == pytest.approx(5.52, abs=1e-3)
-    assert bd_default.on_track_for_target is False
-
-    bd_stretch = evaluate_portfolio_yield_target(
-        equity_usd=250_000.0,
-        sleeve_weights={"stat_arb": 1.0},
-        sleeve_expected_apr_pct={"stat_arb": 22.0},
-        config=YieldTargetConfig(target_net_apy_pct=30.0),
-    )
-    assert bd_stretch.target_net_apy_pct == pytest.approx(30.0)
-    assert bd_stretch.gap_to_target_apy_pct == pytest.approx(8.0, abs=1e-3)
-    assert bd_stretch.on_track_for_target is False

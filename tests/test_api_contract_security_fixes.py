@@ -284,8 +284,6 @@ def test_analytics_24h_and_7d_invoke_and_cache_windowed_builder(tmp_path: Path, 
 def test_v2_and_carry_risk_monitor_registered_with_expected_slas() -> None:
     expected = {
         "xs_meta_combiner": ("hl_xs_meta_combiner/state.json", 120),
-        "unified_portfolio_shadow": ("hl_unified_portfolio/state.json", 45),
-        "shadow_runner_eval": ("hl_shadow/report.json", 90),
         "carry_risk_monitor": ("hl_carry_risk_monitor/latest.json", 60),
     }
     for key, (rel_path, sla_min) in expected.items():
@@ -325,7 +323,7 @@ def test_collect_artifact_freshness_marks_all_5_testnet_and_inactive_v2_disabled
         assert fresh[key]["is_stale"] is False, f"{key} should not be stale when disabled"
 
     # Optional v2 artifacts not present in active worker jobs must also be disabled and not stale
-    for v2_key in ("xs_meta_combiner", "unified_portfolio_shadow", "shadow_runner_eval"):
+    for v2_key in ("xs_meta_combiner",):
         assert fresh[v2_key]["disabled"] is True, f"{v2_key} should be disabled when optional job inactive"
         assert fresh[v2_key]["is_stale"] is False
 
@@ -341,18 +339,15 @@ def test_collect_artifact_freshness_marks_all_5_testnet_and_inactive_v2_disabled
                 "service": "hl-worker",
                 "testnet_execution_enabled": False,
                 "jobs": [
-                    {"name": "unified_portfolio_shadow", "enabled": True, "state": "ok"},
-                    {"name": "shadow_runner_eval", "enabled": True, "state": "ok"},
+                    {"name": "xs_meta_combiner", "enabled": True, "state": "ok"},
                 ],
             }
         ),
         encoding="utf-8",
     )
     fresh_v2 = collect_artifact_freshness(tmp_path)
-    assert fresh_v2["unified_portfolio_shadow"].get("disabled") is not True
-    assert fresh_v2["unified_portfolio_shadow"]["is_stale"] is True
-    assert fresh_v2["shadow_runner_eval"].get("disabled") is not True
-    assert fresh_v2["shadow_runner_eval"]["is_stale"] is True
+    assert fresh_v2["xs_meta_combiner"].get("disabled") is not True
+    assert fresh_v2["xs_meta_combiner"]["is_stale"] is True
     # Even when testnet jobs aren't individually listed, testnet_execution_enabled=False disables all 5
     for key in ("testnet_audit", "testnet_risk", "reconciliation", "circuit_breaker", "testnet_attribution"):
         assert fresh_v2[key]["disabled"] is True
