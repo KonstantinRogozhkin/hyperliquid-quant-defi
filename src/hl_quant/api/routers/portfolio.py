@@ -1,7 +1,7 @@
 """Read-only portfolio snapshots.
 
 ``/api/v1/v2/architecture``, ``/metamodel/positions``, ``/hip3/persistence``, ``/spot-perp``,
-``/autopilot``.
+``/portfolios``, ``/autopilot``.
 
 Part of the ``create_app()`` split; see ``hl_quant.api.routers`` for the shared conventions.
 """
@@ -76,6 +76,19 @@ def register_portfolio_routes(router: APIRouter, ctx: ApiContext) -> None:
             }
 
         return _cached_subroute("spot_perp", _build)
+
+    @router.get("/api/v1/portfolios")
+    def portfolios(response: Response) -> dict[str, Any]:
+        """Every running portfolio side by side: results, daily equity curve, open positions."""
+        from hl_quant.hl_portfolio_compare import build_portfolio_compare_payload
+
+        api._no_store(response)
+        snapshot = ctx.analytics_cache.get()
+        return _cached_subroute(
+            "portfolios",
+            lambda: build_portfolio_compare_payload(resolved_data_root, analytics=snapshot.raw),
+            source_version=snapshot.version,
+        )
 
     @router.get("/api/v1/autopilot")
     def autopilot(response: Response) -> dict[str, Any]:

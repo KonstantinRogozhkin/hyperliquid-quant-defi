@@ -261,7 +261,7 @@ describe("4-Workspace UX v2, Simple/PRO mode & MetaMask SIWE", () => {
 
     // Simple mode sidebar: 5 client-portal items plus every other desk section under "More"
     const nav = screen.getByRole("navigation", { name: /Dashboard sections/i });
-    expect(within(nav).getAllByRole("button")).toHaveLength(13);
+    expect(within(nav).getAllByRole("button")).toHaveLength(14);
     expect(screen.getByTestId("home-workspace")).toBeInTheDocument();
 
     // Zero /api/v1/live/* or /api/v1/auth/* calls while viewing Home Overview — except the single

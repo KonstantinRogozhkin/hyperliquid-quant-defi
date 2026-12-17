@@ -7849,3 +7849,18 @@ tr.deal-row:focus-visible .deal-chevron {
 .trial-board-table tr.is-live td { background: color-mix(in srgb, var(--accent, #38bdf8) 8%, transparent); }
 .trial-board-table .trial-caps { display: block; }
 .trial-board-table .trial-live { margin-left: 6px; }
+
+/* Portfolio comparison page */
+.pf-kpis { grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); }
+.pf-table td, .pf-table th { white-space: nowrap; }
+.pf-row { cursor: pointer; }
+.pf-row:hover, .pf-row.is-focus { background: rgba(56, 189, 248, 0.07); }
+.pf-sort { background: none; border: 0; padding: 0; color: inherit; font: inherit; cursor: pointer; }
+.pf-dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 6px; vertical-align: middle; }
+.pf-tags { display: flex; gap: 6px; align-items: center; margin-top: 3px; flex-wrap: wrap; }
+.pf-legend { display: flex; flex-wrap: wrap; gap: 6px 14px; margin-top: 8px; font-size: 12px; }
+.pf-legend-item { display: inline-flex; align-items: center; }
+.pf-check { display: inline-flex; gap: 6px; align-items: center; font-size: 13px; }
+.pf-detail-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px 16px; margin-bottom: 12px; }
+.pf-subtitle { margin: 8px 0 6px; font-size: 14px; }
+.pf-note { margin: 0; font-size: 12px; }

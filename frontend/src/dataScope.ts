@@ -40,7 +40,10 @@ export const PIPELINE_OVERVIEW_INCLUDE = [
 export type OverviewScope = "home" | "pipeline" | "full";
 
 export function overviewScopeFor(workspace: WorkspaceId): OverviewScope {
-  return workspace === "home" || workspace === "pipeline" ? workspace : "full";
+  if (workspace === "home" || workspace === "pipeline") return workspace;
+  // The portfolio comparison page loads its own `/api/v1/portfolios`; the overview only feeds the shell.
+  if (workspace === "portfolios") return "home";
+  return "full";
 }
 
 export function overviewUrl(scope: OverviewScope): string {

@@ -83,6 +83,16 @@ export function CommandPalette({
         onSelect: () => onNavigate("portfolio", "summary"),
       },
       {
+        id: "sec-portfolios",
+        group: "section",
+        icon: "📊",
+        title: t("Compare portfolios", "Сравнение портфелей"),
+        subtitle: t("Running books side by side: results, equity curves, open positions", "Работающие портфели рядом: результаты, кривые капитала, открытые позиции"),
+        meta: "/portfolio/compare",
+        keywords: "compare portfolios books positions equity curves сравнение портфели позиции кривые капитала",
+        onSelect: () => onNavigate("portfolios"),
+      },
+      {
         id: "sec-payback",
         group: "section",
         icon: "📈",
