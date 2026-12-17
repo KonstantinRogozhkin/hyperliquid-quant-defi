@@ -1,0 +1,40 @@
+{
+ "cli": {
+  "exit_code": 0,
+  "stderr": "",
+  "stdout": {
+   "active_coins": [],
+   "active_quotes_count": 0,
+   "cycle_latency_us": "<VOLATILE>",
+   "dry_run": true,
+   "halt_reason": "no_snapshot",
+   "halted": true,
+   "mm_quotes_refreshed": 0,
+   "observed_at_ms": 1796000100000,
+   "orders_submitted": 0,
+   "pre_settlement_triggered": false,
+   "seq": 0,
+   "stale_quotes_cancelled": 0,
+   "status": "no_snapshot"
+  }
+ },
+ "files": {
+  "paper/hl_low_latency_runner/state.json": {
+   "json": {
+    "active_coins": [],
+    "active_quotes_count": 0,
+    "cycle_latency_us": "<VOLATILE>",
+    "dry_run": true,
+    "halt_reason": "no_snapshot",
+    "halted": true,
+    "mm_quotes_refreshed": 0,
+    "observed_at_ms": 1796000100000,
+    "orders_submitted": 0,
+    "pre_settlement_triggered": false,
+    "seq": 0,
+    "stale_quotes_cancelled": 0,
+    "status": "no_snapshot"
+   }
+  }
+ }
+}

@@ -1,0 +1,24 @@
+{
+ "calls": [],
+ "cli": {
+  "exit_code": 0,
+  "stderr": "",
+  "stdout": {
+   "coins": 0,
+   "equity_usd": 10050.0,
+   "status": "no_eligible_coins"
+  }
+ },
+ "files": {
+  "hl_mm_paper_queue/summary.json": {
+   "json": {
+    "equity_usd": 10050.0,
+    "idle_checked_at_ms": 1796000200000,
+    "idle_checked_at_utc": "2026-11-30 00:56 UTC",
+    "idle_reason": "no_eligible_coins",
+    "summaries": {}
+   }
+  }
+ },
+ "http": []
+}

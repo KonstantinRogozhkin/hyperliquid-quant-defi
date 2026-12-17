@@ -1,0 +1,185 @@
+{
+ "cli": {
+  "both_modes": {
+   "exit_code": 2,
+   "stderr": "Cannot specify both --execute-paper and --execute-testnet.",
+   "stdout": ""
+  },
+  "no_opt_in": {
+   "exit_code": 2,
+   "stderr": "Refusing --no-dry-run without explicit --execute-paper or --execute-testnet (with HL_ENABLE_TESTNET_EXECUTION=true).",
+   "stdout": ""
+  },
+  "testnet_without_enable": {
+   "exit_code": 2,
+   "stderr": "Refusing --no-dry-run --execute-testnet: set HL_ENABLE_TESTNET_EXECUTION=true (execution stays hard-pinned to https://api.hyperliquid-testnet.xyz).",
+   "stdout": ""
+  },
+  "testnet_without_keys": {
+   "exit_code": 2,
+   "stderr": "Refusing --no-dry-run --execute-testnet: missing HL_TESTNET_PRIVATE_KEY or HL_TESTNET_ACCOUNT_ADDRESS.",
+   "stdout": ""
+  }
+ },
+ "files": {
+  "paper/hl_market_data_bus/hot_snapshot.json": {
+   "json": {
+    "bbo_by_coin": {
+     "ETH": [
+      3000.0,
+      3000.9,
+      1796000099800
+     ],
+     "SOL": [
+      150.0,
+      150.09,
+      1796000099800
+     ],
+     "xyz:NVDA": [
+      140.0,
+      140.14,
+      1796000099800
+     ]
+    },
+    "books_by_coin": {
+     "ETH": {
+      "ask_sz1": 50.0,
+      "ask_usd1": 150045.0,
+      "best_ask": 3000.9,
+      "best_bid": 3000.0,
+      "bid_sz1": 50.0,
+      "bid_usd1": 150000.0,
+      "coin": "ETH",
+      "imbalance5": -0.0009499773893943381,
+      "mid_px": 3000.45,
+      "spread_bps": 2.99955006749018,
+      "top5_depth_usd": 749400.0,
+      "ts_ms": 1796000099800
+     },
+     "SOL": {
+      "ask_sz1": 50.0,
+      "ask_usd1": 7504.5,
+      "best_ask": 150.09,
+      "best_bid": 150.0,
+      "bid_sz1": 50.0,
+      "bid_usd1": 7500.0,
+      "coin": "SOL",
+      "imbalance5": -0.0010999363924326197,
+      "mid_px": 150.04500000000002,
+      "spread_bps": 5.998200539838275,
+      "top5_depth_usd": 37470.0,
+      "ts_ms": 1796000099800
+     },
+     "xyz:NVDA": {
+      "ask_sz1": 50.0,
+      "ask_usd1": 7006.999999999999,
+      "best_ask": 140.14,
+      "best_bid": 140.0,
+      "bid_sz1": 50.0,
+      "bid_usd1": 7000.0,
+      "coin": "xyz:NVDA",
+      "imbalance5": -0.0012996355251986337,
+      "mid_px": 140.07,
+      "spread_bps": 9.99500249874965,
+      "top5_depth_usd": 34972.0,
+      "ts_ms": 1796000099800
+     }
+    },
+    "dropped_messages": 0,
+    "funding_by_coin": {},
+    "oracle_by_coin": {},
+    "recent_trades_by_coin": {},
+    "reconnect_count": 0,
+    "schema_version": 1,
+    "seq": 3,
+    "stale_coins": [],
+    "ts_ms": 1796000099800,
+    "ws_connected": true
+   }
+  },
+  "paper/hl_market_data_bus/snapshot.json": {
+   "json": {
+    "bbo_by_coin": {
+     "ETH": [
+      3000.0,
+      3000.9,
+      1796000099800
+     ],
+     "SOL": [
+      150.0,
+      150.09,
+      1796000099800
+     ],
+     "xyz:NVDA": [
+      140.0,
+      140.14,
+      1796000099800
+     ]
+    },
+    "books_by_coin": {
+     "ETH": {
+      "ask_sz1": 50.0,
+      "ask_usd1": 150045.0,
+      "best_ask": 3000.9,
+      "best_bid": 3000.0,
+      "bid_sz1": 50.0,
+      "bid_usd1": 150000.0,
+      "coin": "ETH",
+      "imbalance5": -0.0009499773893943381,
+      "mid_px": 3000.45,
+      "spread_bps": 2.99955006749018,
+      "top5_depth_usd": 749400.0,
+      "ts_ms": 1796000099800
+     },
+     "SOL": {
+      "ask_sz1": 50.0,
+      "ask_usd1": 7504.5,
+      "best_ask": 150.09,
+      "best_bid": 150.0,
+      "bid_sz1": 50.0,
+      "bid_usd1": 7500.0,
+      "coin": "SOL",
+      "imbalance5": -0.0010999363924326197,
+      "mid_px": 150.04500000000002,
+      "spread_bps": 5.998200539838275,
+      "top5_depth_usd": 37470.0,
+      "ts_ms": 1796000099800
+     },
+     "xyz:NVDA": {
+      "ask_sz1": 50.0,
+      "ask_usd1": 7006.999999999999,
+      "best_ask": 140.14,
+      "best_bid": 140.0,
+      "bid_sz1": 50.0,
+      "bid_usd1": 7000.0,
+      "coin": "xyz:NVDA",
+      "imbalance5": -0.0012996355251986337,
+      "mid_px": 140.07,
+      "spread_bps": 9.99500249874965,
+      "top5_depth_usd": 34972.0,
+      "ts_ms": 1796000099800
+     }
+    },
+    "dropped_messages": 0,
+    "funding_by_coin": {},
+    "oracle_by_coin": {},
+    "recent_trades_by_coin": {},
+    "reconnect_count": 0,
+    "schema_version": 1,
+    "seq": 3,
+    "stale_coins": [],
+    "ts_ms": 1796000099800,
+    "ws_connected": true
+   }
+  },
+  "paper/hl_mm_universe.json": {
+   "json": {
+    "active_coins": [
+     "xyz:NVDA",
+     "SOL",
+     "AVAX"
+    ]
+   }
+  }
+ }
+}

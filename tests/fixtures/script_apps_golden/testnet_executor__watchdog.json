@@ -1,0 +1,217 @@
+{
+ "calls": [
+  "fetch_testnet_meta",
+  "fetch_testnet_account",
+  [
+   "fetch_testnet_book_tops_and_depth",
+   [
+    "ETH",
+    "SOL"
+   ]
+  ],
+  "fetch_testnet_asset_ctxs",
+  "fetch_all_user_ledger_updates"
+ ],
+ "cli": {
+  "exit_code": 0,
+  "stderr": "",
+  "stdout": {
+   "allowlist_blocked_coins": [],
+   "available_spot_usdc_usd": 0.0,
+   "blocked_isolated_coins": [],
+   "blocked_leverage_coins": [],
+   "cancel_failed_coins": [],
+   "cancelled_count": 0,
+   "capital_base_usd": 10000.0,
+   "capital_floor_base_usd": 10000.0,
+   "capital_loss_pct": 0.0,
+   "capped_active_coins_dropped": [],
+   "coin_stop_loss_cooldown_coins": [
+    "ETH"
+   ],
+   "coin_stop_loss_triggered": [
+    "ETH"
+   ],
+   "collateral_diagnostics": {
+    "available_spot_usdc_usd": 0.0,
+    "is_unified": true,
+    "min_perps_equity_usd": 50.0,
+    "perps_equity_usd": 10000.0,
+    "recommended_transfer_usd": 0.0,
+    "spot_buffer_usd": 10.0,
+    "spot_to_perp_transfer_needed": false,
+    "spot_usdc_hold_usd": 0.0,
+    "spot_usdc_usd": 0.0
+   },
+   "drawdown_pct": 0.0,
+   "equity_usd": 10000.0,
+   "execution_core": {
+    "boot_halted": false,
+    "boot_reconciled": false,
+    "boot_reconciliation": null,
+    "boot_reconciliation_halted": false,
+    "cycle_id": "1796000000000",
+    "ledger_open_orders": [],
+    "ledger_open_orders_count": 0,
+    "ledger_summary_path": "<ROOT>/hl_order_ledger/summary.json",
+    "mode": "dry_run",
+    "registry_enabled": true,
+    "registry_rejected": {},
+    "strategy_id": "targets_override"
+   },
+   "filtered_isolated_coins": [],
+   "foreign_coins": [],
+   "free_margin_usd": 9000.0,
+   "high_water_mark_usd": 10000.0,
+   "is_agent_wallet": null,
+   "l2_liquidity_rejections": {},
+   "leg_reconciliation": null,
+   "leverage_updates": [
+    {
+     "coin": "SOL",
+     "is_cross": true,
+     "leverage": 3,
+     "mode": "dry_run",
+     "status": "ok"
+    }
+   ],
+   "mode": "testnet_dry_run",
+   "oracle_band_blocked_coins": [],
+   "orphan_notional_usd": 0,
+   "orphan_positions": {},
+   "orphan_unwind_count": 0,
+   "paper_dropped_coins": [],
+   "paper_universe_count": 0,
+   "perps_equity_usd": 10000.0,
+   "placed_count": 2,
+   "positions_sz": {
+    "ETH": 0.4,
+    "SOL": 2.0
+   },
+   "quoted_coins": 2,
+   "rejected_count": 0,
+   "rejection_reasons": {},
+   "risk_config_sha256": "b05a106fa2fa4e6e",
+   "sample_orders": [
+    {
+     "child_index": 0,
+     "coin": "SOL",
+     "est_concave_impact_bps": 0.0,
+     "limit_px": 150.02,
+     "mode": "dry_run",
+     "notional_usd": 300.04,
+     "oid": 100001,
+     "recommended_pause_sec": 0.0,
+     "reduce_only": true,
+     "response": {
+      "response": {
+       "data": {
+        "statuses": [
+         {
+          "resting": {
+           "oid": 100001
+          }
+         }
+        ]
+       }
+      },
+      "status": "ok"
+     },
+     "side": "sell",
+     "status": "simulated_alo",
+     "sz": 2.0,
+     "tif": "Alo"
+    },
+    {
+     "child_index": 0,
+     "coin": "ETH",
+     "est_concave_impact_bps": 0.0,
+     "limit_px": 2500.2,
+     "mode": "dry_run",
+     "notional_usd": 1000.08,
+     "oid": 100002,
+     "recommended_pause_sec": 0.0,
+     "reduce_only": true,
+     "response": {
+      "response": {
+       "data": {
+        "statuses": [
+         {
+          "resting": {
+           "oid": 100002
+          }
+         }
+        ]
+       }
+      },
+      "status": "ok"
+     },
+     "side": "sell",
+     "status": "simulated_alo",
+     "sz": 0.4,
+     "tif": "Alo"
+    }
+   ],
+   "skipped_unquoted_coins": [],
+   "sleeve_id": null,
+   "spot_to_perp_transfer_needed": false,
+   "spot_transfer": null,
+   "spot_usdc_usd": 0.0,
+   "status": "ok",
+   "stp_conflicts": [],
+   "subaccount_address": null,
+   "surveillance_meta": {
+    "algo_id": "hl_testnet_alo_executor",
+    "code_version": "local",
+    "decision_reason": "ok",
+    "pre_trade_bbo": {
+     "ETH": {
+      "ask": 2500.2,
+      "bid": 2499.8,
+      "spread_bps": 1.6
+     },
+     "SOL": {
+      "ask": 150.02,
+      "bid": 149.98,
+      "spread_bps": 2.67
+     }
+    },
+    "risk_snapshot_sha256": "c68b34fc317bbc2d",
+    "stp_prevented_coins": []
+   },
+   "target_weights": {
+    "SOL": -0.05
+   },
+   "telegram": null,
+   "testnet_url": "https://api.hyperliquid-testnet.xyz",
+   "thin_book_blocked_coins": [],
+   "total_notional_usd": 1300.12,
+   "toxic_asset_blocked_coins": [],
+   "universe_mismatch_coins": [],
+   "universe_parity_ok": true,
+   "valid_target_coins": 2,
+   "violations": [],
+   "watchdog_reduce_only": true
+  }
+ },
+ "files": {
+  "hl_order_ledger/order_ledger.sqlite3": {
+   "sqlite_rows": {
+    "order_events": 0,
+    "reconciliation_runs": 0,
+    "sqlite_sequence": 0
+   }
+  },
+  "hl_order_ledger/summary.json": {
+   "json": {
+    "last_reconciliation": null,
+    "net_positions": {},
+    "observed_at_ms": 1796000000000,
+    "open_orders": [],
+    "open_orders_count": 0,
+    "reconciliation_runs_count": 0,
+    "total_events": 0
+   }
+  }
+ }
+}
