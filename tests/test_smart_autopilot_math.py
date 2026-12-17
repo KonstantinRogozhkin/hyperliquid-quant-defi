@@ -26,7 +26,6 @@ from hl_quant.portfolio import (
     REGIME_NAMES,
     SLEEVE_FAMILIES,
     CapacityShortfallConfig,
-    CounterfactualCalibratorConfig,
     CusumDecayConfig,
     EmpiricalBayesConfig,
     RegimeFeatures,
@@ -38,7 +37,6 @@ from hl_quant.portfolio import (
     compute_empirical_bayes_sharpe,
     compute_marginal_capacity_apr_pct,
     compute_rosm_hurdle_adjusted_alpha_bps,
-    evaluate_counterfactual_calibration,
     evaluate_cusum_alpha_decay,
 )
 
@@ -424,105 +422,3 @@ class TestCapacityShortfallAndIdleRelease:
 # --------------------------------------------------------------------------- 4. Counterfactual Calibrator
 
 
-class TestCounterfactualCalibrator:
-    def test_increases_turnover_penalty_when_active_loses_to_no_trade(self) -> None:
-        cfg = CounterfactualCalibratorConfig()
-        active = [1.0, 0.5, -1.0, 0.0, 1.0, -0.5, 0.5, 0.0]  # sum = 1.5 bps
-        no_trade = [3.0, 2.0, 1.5, 2.0, 2.5, 1.5, 2.0, 1.5]  # sum = 16.0 bps
-        equal_w = [2.0] * 8  # sum = 16.0 bps
-        tier0 = [1.0] * 8  # sum = 8.0 bps
-
-        rep = evaluate_counterfactual_calibration(
-            active,
-            no_trade,
-            equal_w,
-            tier0,
-            current_gamma=1.0,
-            current_deadband_pct=8.0,
-            config=cfg,
-        )
-        assert rep.periods == 8
-        assert math.isclose(rep.alpha_vs_no_trade_bps, -14.5, abs_tol=1e-12)
-        assert rep.rebalancing_value_added is False
-        assert rep.action == "increase_turnover_penalty"
-        assert math.isclose(rep.recommended_tc_aversion_gamma, 1.25, abs_tol=1e-12)
-        assert rep.recommended_rebalance_deadband_pct > 8.0
-        assert rep.to_dict()["action"] == "increase_turnover_penalty"
-
-    def test_relaxes_turnover_penalty_when_active_beats_no_trade(self) -> None:
-        cfg = CounterfactualCalibratorConfig()
-        active = [5.0] * 8  # 40 bps
-        no_trade = [2.0] * 8  # 16 bps
-        equal_w = [2.5] * 8
-        tier0 = [1.5] * 8
-
-        rep = evaluate_counterfactual_calibration(
-            active,
-            no_trade,
-            equal_w,
-            tier0,
-            current_gamma=1.5,
-            current_deadband_pct=10.0,
-            config=cfg,
-        )
-        assert rep.rebalancing_value_added is True
-        assert math.isclose(rep.alpha_vs_no_trade_bps, 24.0, abs_tol=1e-12)
-        assert rep.action == "relax_turnover_penalty"
-        assert math.isclose(rep.recommended_tc_aversion_gamma, 1.40, abs_tol=1e-12)
-        assert rep.recommended_rebalance_deadband_pct < 10.0
-
-    def test_holds_on_short_window_or_within_tolerance_and_respects_bounds(self) -> None:
-        cfg = CounterfactualCalibratorConfig(min_window_periods=7, max_tc_aversion_gamma=4.0)
-
-        # Short window -> hold even if losing to no_trade.
-        short_rep = evaluate_counterfactual_calibration(
-            [-5.0] * 4,
-            [5.0] * 4,
-            [2.0] * 4,
-            [1.0] * 4,
-            current_gamma=1.0,
-            current_deadband_pct=8.0,
-            config=cfg,
-        )
-        assert short_rep.action == "hold"
-        assert short_rep.recommended_tc_aversion_gamma == 1.0
-        assert short_rep.recommended_rebalance_deadband_pct == 8.0
-
-        # Within tolerance band (+/- 5 bps) -> hold.
-        tol_rep = evaluate_counterfactual_calibration(
-            [1.0] * 10,
-            [1.3] * 10,  # diff = -3.0 bps within 5.0 bps tolerance
-            [1.0] * 10,
-            [0.5] * 10,
-            current_gamma=1.25,
-            current_deadband_pct=9.0,
-            config=cfg,
-        )
-        assert tol_rep.action == "hold"
-        assert tol_rep.recommended_tc_aversion_gamma == 1.25
-        assert tol_rep.recommended_rebalance_deadband_pct == 9.0
-
-        # Upper and lower bounds are strictly enforced.
-        capped_hi = evaluate_counterfactual_calibration(
-            [0.0] * 10,
-            [5.0] * 10,
-            [2.0] * 10,
-            [1.0] * 10,
-            current_gamma=3.95,
-            current_deadband_pct=17.8,
-            config=cfg,
-        )
-        assert capped_hi.recommended_tc_aversion_gamma == cfg.max_tc_aversion_gamma
-        assert capped_hi.recommended_rebalance_deadband_pct == cfg.max_rebalance_deadband_pct
-
-        capped_lo = evaluate_counterfactual_calibration(
-            [5.0] * 10,
-            [0.0] * 10,
-            [2.0] * 10,
-            [1.0] * 10,
-            current_gamma=0.52,
-            current_deadband_pct=8.1,
-            config=cfg,
-        )
-        assert capped_lo.recommended_tc_aversion_gamma == cfg.min_tc_aversion_gamma
-        assert capped_lo.recommended_rebalance_deadband_pct == cfg.base_rebalance_deadband_pct

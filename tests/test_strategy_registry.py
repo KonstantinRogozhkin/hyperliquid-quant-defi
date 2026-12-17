@@ -71,8 +71,6 @@ GOLDEN_ARTIFACT_FILES: list[tuple[str, str]] = [
     ("listing_short_paper", "hl_listing_short_paper/state.json"),
     ("promoted_alpha_pool_paper", "hl_promoted_alpha_pool_paper/state.json"),
     ("xs_meta_combiner", "hl_xs_meta_combiner/state.json"),
-    ("unified_portfolio_shadow", "hl_unified_portfolio/state.json"),
-    ("shadow_runner_eval", "hl_shadow/report.json"),
     ("carry_risk_monitor", "hl_carry_risk_monitor/latest.json"),
 ]
 

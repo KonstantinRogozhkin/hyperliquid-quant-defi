@@ -1822,24 +1822,6 @@ def _xs_meta_combiner_cmd(root: Path, data_dir: Path, _tg: bool) -> list[str]:
     return cmd
 
 
-def _unified_portfolio_shadow_cmd(root: Path, data_dir: Path, _tg: bool) -> list[str]:
-    return [
-        sys.executable,
-        str(root / "scripts" / "analytics" / "run_hl_unified_portfolio_tick.py"),
-        "--data-root",
-        str(data_dir / "paper"),
-    ]
-
-
-def _shadow_runner_eval_cmd(root: Path, data_dir: Path, _tg: bool) -> list[str]:
-    return [
-        sys.executable,
-        str(root / "scripts" / "analytics" / "run_hl_shadow_tick.py"),
-        "--data-root",
-        str(data_dir / "paper"),
-    ]
-
-
 _XS_INDIVIDUAL_JOB_NAMES: frozenset[str] = frozenset(
     {
         "xsec_alpha_paper",
@@ -1858,7 +1840,7 @@ def _canonical_job_order() -> dict[str, int]:
     global _CANONICAL_JOB_ORDER_CACHE
     if _CANONICAL_JOB_ORDER_CACHE is None:
         names = [j.name for j in build_job_specs()]
-        for extra in ("xs_meta_combiner", "unified_portfolio_shadow", "shadow_runner_eval"):
+        for extra in ("xs_meta_combiner",):
             if extra not in names:
                 names.append(extra)
         _CANONICAL_JOB_ORDER_CACHE = {name: idx for idx, name in enumerate(names)}
@@ -1884,39 +1866,6 @@ def _apply_optional_v2_scheduler_jobs(jobs: list[JobSpec]) -> list[JobSpec]:
                 readonly=True,
                 bootstrap_eligible=True,
                 build_command=_xs_meta_combiner_cmd,
-                is_enabled=_default_enabled,
-                has_required_credentials=_default_enabled,
-                plane="batch",
-            )
-        )
-    if _env_flag("HL_ENABLE_V2_SHADOW_JOBS", False):
-        out.append(
-            JobSpec(
-                name="unified_portfolio_shadow",
-                description="v2.2 Shadow Unified Portfolio Optimizer + Central Treasury tick (15m)",
-                cron_expr="*/15 * * * *",
-                minutes=(0, 15, 30, 45),
-                hours=tuple(range(24)),
-                timeout_s=120.0,
-                readonly=True,
-                bootstrap_eligible=True,
-                build_command=_unified_portfolio_shadow_cmd,
-                is_enabled=_default_enabled,
-                has_required_credentials=_default_enabled,
-                plane="batch",
-            )
-        )
-        out.append(
-            JobSpec(
-                name="shadow_runner_eval",
-                description="v2.2 ShadowRunner + ForwardJudgePromoter dry-run evaluation (30m)",
-                cron_expr="7,37 * * * *",
-                minutes=(7, 37),
-                hours=tuple(range(24)),
-                timeout_s=120.0,
-                readonly=True,
-                bootstrap_eligible=True,
-                build_command=_shadow_runner_eval_cmd,
                 is_enabled=_default_enabled,
                 has_required_credentials=_default_enabled,
                 plane="batch",
@@ -3249,8 +3198,6 @@ class WorkerScheduler:
             "listing_short_paper": self.paper_dir / "hl_listing_short_paper" / "state.json",
             "promoted_alpha_pool_paper": self.paper_dir / "hl_promoted_alpha_pool_paper" / "state.json",
             "xs_meta_combiner": self.paper_dir / "hl_xs_meta_combiner" / "state.json",
-            "unified_portfolio_shadow": self.paper_dir / "hl_unified_portfolio" / "state.json",
-            "shadow_runner_eval": self.paper_dir / "hl_shadow" / "report.json",
         }
         return sentinels.get(job_name)
 

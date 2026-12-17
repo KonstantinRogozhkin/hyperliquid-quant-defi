@@ -387,29 +387,3 @@ def _emit_silent_degradation_slo_metrics(
         help_text="Ratio [0, 1] of routine MM quote cancellations/refreshes across execution telemetry",
     )
 
-    # 4. hl_quant_unified_portfolio_promotion_ready (1.0 if eligible_for_cutover else 0.0)
-    up_shadow_doc: dict[str, Any] | None = None
-    if root is not None:
-        for rel_candidate in (
-            ("hl_unified_portfolio", "state.json"),
-            ("paper", "hl_unified_portfolio", "state.json"),
-            ("hl_unified_portfolio_shadow", "latest.json"),
-        ):
-            up_shadow_doc = _read_optional_json(root.joinpath(*rel_candidate))
-            if isinstance(up_shadow_doc, dict) and isinstance(up_shadow_doc.get("promotion_gate"), dict):
-                break
-    if up_shadow_doc is None and isinstance(overview.get("unified_portfolio_shadow"), dict):
-        up_shadow_doc = overview["unified_portfolio_shadow"]
-    if up_shadow_doc is None and isinstance(diagnostics.get("unified_portfolio_shadow"), dict):
-        up_shadow_doc = diagnostics["unified_portfolio_shadow"]
-    promo_gate = (
-        up_shadow_doc["promotion_gate"]
-        if isinstance(up_shadow_doc, dict) and isinstance(up_shadow_doc.get("promotion_gate"), dict)
-        else {}
-    )
-    promo_ready = 1.0 if promo_gate.get("eligible_for_cutover") is True else 0.0
-    b.emit(
-        "hl_quant_unified_portfolio_promotion_ready",
-        promo_ready,
-        help_text="1 if unified portfolio shadow promotion_gate.eligible_for_cutover is true else 0",
-    )

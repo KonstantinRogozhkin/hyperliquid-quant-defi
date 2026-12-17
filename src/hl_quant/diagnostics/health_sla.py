@@ -56,8 +56,6 @@ _JOB_ARTIFACT_KEY: dict[str, str] = {
     "liq_funding_alpha": "liq_funding_alpha",
     "autopilot_allocator": "autopilot",
     "mm_calibration": "mm_calibration",
-    "unified_portfolio_shadow": "unified_portfolio_shadow",
-    "shadow_runner_eval": "shadow_runner_eval",
     "carry_risk_monitor": "carry_risk_monitor",
     "settlement_study": "settlement_study",
     "testnet_attribution": "testnet_attribution",

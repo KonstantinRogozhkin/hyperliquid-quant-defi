@@ -11,6 +11,8 @@
 
 ---
 
+> **2026-12-17:** the v2.2 `UnifiedPortfolioOptimizer`, `CentralTreasuryEngine` and `ShadowRunner` / `ForwardJudgePromoter` contour was removed. Portfolios run through one engine: the Autopilot tick and the virtual portfolios of `config/portfolios/`.
+
 ## 1. Context
 
 ADR-001 and ADR-002 introduced the core v2.1/v2.2 building blocks (`InstrumentRegistry`, `FactorStore`, `OrderLedger`, `ExecutionCore`, `MarketDataBus`, `UnifiedPortfolioOptimizer`, `CentralTreasuryEngine`, `ShadowRunner`), but the repository still used a flat `src/hl_quant/*.py` directory containing 60+ modules alongside multi-thousand-line legacy files (`hl_mm_avellaneda_stoikov.py`, `hl_autopilot.py`, `hl_testnet_executor.py`).
@@ -33,11 +35,9 @@ Organize v2.x capabilities into cohesive, bounded subpackages under `src/hl_quan
 | `src/hl_quant/domain/` | Pure instruments, calendars, fee tiers, eligibility policies, risk factors, canonical contracts | Stdlib + `numpy` only (zero I/O, zero outer layers) |
 | `src/hl_quant/common/` | Safe declarative YAML config loader & cross-layer typed builders | Stdlib + `yaml.safe_load` + domain/portfolio/treasury/shadow dataclasses |
 | `src/hl_quant/data/` | Read-only public WebSocket `MarketDataBus`, `MarketDataDaemon`, atomic snapshot IPC | `domain/`, `websockets`, stdlib |
-| `src/hl_quant/portfolio/` | Pure-NumPy TC-aware `UnifiedPortfolioOptimizer` and intent netting | `domain/`, `numpy`, stdlib (no I/O, storage, or adapters) |
-| `src/hl_quant/treasury/` | Desk-wide cross/isolated margin & idle-capital `CentralTreasuryEngine` | `domain/`, stdlib (no I/O, storage, or adapters) |
+| `src/hl_quant/portfolio/` | Pure-NumPy portfolio math shared by the Autopilot and the paper books (projection, regimes, Bayes/CUSUM, capacity) | `domain/`, `numpy`, stdlib (no I/O, storage, or adapters) |
 | `src/hl_quant/storage/` | Append-only SQLite WAL `OrderLedger`, boot reconciliation, read-only JSON summary export | `domain/`, `sqlite3`, stdlib |
 | `src/hl_quant/execution/` | Venue-agnostic `ExecutionCore`, `VenueAdapter` protocol, offline `adapters/paper_l2.py`, hard-pinned `adapters/hl_testnet.py` | `domain/`, `storage/`, venue SDK only inside `adapters/hl_testnet.py` |
-| `src/hl_quant/shadow/` | `ParameterBundle`, `ParameterStore`, parallel `ShadowRunner`, `ForwardJudgePromoter` | `domain/`, `execution/` (paper adapter), `numpy` |
 | `src/hl_quant/apps/` | Event-driven `LowLatencyExecutionRunner` and plane-isolated runtime orchestration | Composes `domain/`, `data/`, `execution/`, `portfolio/`, `treasury/`, `shadow/` |
 | `src/hl_quant/api/` & `metrics.py` (+ `telemetry/` collectors) | Strictly read-only FastAPI backend (`hl-data:/app/data:ro`) & OpenMetrics exporter (`metrics.py` facade over the ordered `telemetry/collectors` pipeline) | JSON/Parquet snapshots only (never `sqlite3`, `storage`, or live execution) |
 
@@ -45,8 +45,6 @@ Organize v2.x capabilities into cohesive, bounded subpackages under `src/hl_quan
 Introduce a secret-free, versioned YAML layer loaded exclusively through `hl_quant.common.config_loader`:
 - `config/instruments.yaml`: canonical `hip3_standard_fee_markets`, `toxic_blacklist`, and `default_eligibility_policy`.
 - `config/strategies/mm_hip3.yaml`: low-latency HIP-3 Growth Mode MM parameters (`max_quote_age_ms`, `max_feed_stale_ms`, `hip3_growth_only`, `hip3_growth_maker_fee_bps`, `btc_dvol_warn`, `btc_dvol_halt`).
-- `config/strategies/unified_portfolio.yaml`: `optimizer` and `treasury` sections mapping to `PortfolioOptimizerConfig` and `CentralTreasuryConfig`.
-- `config/strategies/shadow_promotion.yaml`: `promotion_policy` section mapping to `PromotionPolicy`.
 - `config/strategies/scheduler_defaults.yaml`: `jobs.<job>.HL_*` string defaults for scheduler job CLI parameters, resolved in `build_job_specs()` as `os.environ.get(name, default)` (explicit env always wins). Loaded by `load_scheduler_param_defaults()`, which additionally rejects any env name matching `SCHEDULER_DEFAULTS_DENIED_ENV_TOKENS` (execution opt-in / job gates, the whole `HL_TESTNET_*` surface, mainnet, kill-switch / circuit breaker / capital-loss, credentials, worker infrastructure), non-string values and duplicates.
 - `config/envs/{paper,testnet,mainnet}.yaml`: environment profiles with `mode`, `equity_usd`, `max_child_usd`, `worker_plane`, and mandatory `enable_testnet_execution: false` / `enable_mainnet_execution: false` (`mainnet.yaml` additionally mandates `read_only: true`).
 
@@ -68,7 +66,7 @@ Introduce a secret-free, versioned YAML layer loaded exclusively through `hl_qua
 
 ### 2.4 Strangler-Fig Migration Rules for Legacy Flat Modules
 Large legacy flat modules (`hl_mm_avellaneda_stoikov.py`, `hl_autopilot.py`, `hl_testnet_executor.py`) are migrated incrementally without big-bang rewrites:
-1. **Zero-Breakage Re-Export Shims:** Flat top-level modules (`instrument_registry.py`, `order_ledger.py`, `execution_core.py`, `market_data_bus.py`, `portfolio_optimizer.py`, `central_treasury.py`, `shadow_runner.py`, `low_latency_runner.py`) remain valid import paths re-exporting symbols from their new domain packages so existing scripts, API routes, and 2,000+ tests never break.
+1. **Zero-Breakage Re-Export Shims:** Flat top-level modules (`instrument_registry.py`, `order_ledger.py`, `execution_core.py`, `market_data_bus.py`, `low_latency_runner.py`) remain valid import paths re-exporting symbols from their new domain packages so existing scripts, API routes, and 2,000+ tests never break.
 2. **Pure Core First:** Extract pure mathematical, pricing, calendar, and risk primitives out of legacy monoliths into `domain/`, `portfolio/`, and `treasury/` first—preserving `< 20 µs` p50 MM hot-loop latency (`make bench-mm`).
 3. **Edge Isolation Second:** Move external HTTP/WS/SDK/SQLite side effects exclusively behind `data/`, `storage/`, and `execution/adapters/`.
 4. **No Monolith Growth:** New features and config tuning MUST land in the modular v2 packages and declarative `config/` YAML files rather than expanding legacy flat files; legacy entrypoints delegate into the new components until retired.

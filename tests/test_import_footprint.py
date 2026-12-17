@@ -41,7 +41,6 @@ def _loaded_after(code: str) -> set[str]:
     ("code", "allowed"),
     [
         ("import hl_quant.common.config_loader", set()),
-        ("import hl_quant.treasury.central_treasury", set()),
         ("from hl_quant.autopilot.config import AutopilotConfig; AutopilotConfig()", set()),
         ("import hl_quant.hl_tear_sheet", {"hl_quant.hl_tear_sheet"}),
         ("import hl_quant.hl_payback", {"hl_quant.hl_payback"}),

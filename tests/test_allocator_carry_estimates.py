@@ -7,16 +7,13 @@ config change erased xs_funding_shock's +14% history (expected APR 3.3%).
 
 from __future__ import annotations
 
-import json
 import math
-from pathlib import Path
 
 import pytest
 
 from hl_quant import hl_autopilot as ap
 from hl_quant.autopilot import expected_returns as er
 from hl_quant.portfolio.projection import _sleeve_sharpe_and_vol
-from scripts.analytics import run_hl_unified_portfolio_tick as up_cli
 from tests.test_r3_domain_d_fixes import _make_sleeves
 
 
@@ -123,28 +120,6 @@ def test_idle_micro_alpha_floor_is_released_despite_fresh_ticks() -> None:
     assert _ma_weight(last_trade_ms=now - ten_days, now_ms=now, positions=1) >= 0.04 - 1e-4
     # A resting, unfilled H2 ALO order is not activity.
     assert _ma_weight(last_trade_ms=0, now_ms=now, positions=1, filled=0) < 0.04 - 1e-4
-
-
-@pytest.mark.parametrize(
-    ("doc_extra", "exempt"),
-    [
-        ({"last_trade_ms": 0}, False),
-        ({"last_trade_ms": -1}, False),
-        ({"last_trade_ms": "recent"}, True),
-        ({"last_trade_ms": 0, "settlement_positions": {"BTC": {"notional_usd": 6000.0}}}, True),
-        ({"last_trade_ms": 0, "positions": {"BTC": {"status": "resting_alo"}}}, False),
-        ({"last_trade_ms": 0, "positions": {"BTC": {"status": "open"}}}, True),
-    ],
-)
-def test_unified_runner_exempts_micro_alpha_only_when_recently_active(tmp_path: Path, doc_extra: dict, exempt: bool) -> None:
-    now = 1_797_254_835_016
-    if doc_extra.get("last_trade_ms") == "recent":
-        doc_extra = {"last_trade_ms": now - 3 * 3_600_000}
-    ma_dir = tmp_path / "hl_micro_alpha_paper"
-    ma_dir.mkdir(parents=True)
-    doc = {"equity_usd": 25_000.0, "starting_capital_usd": 25_000.0, "last_tick_ms": now - 60_000, "positions": {}}
-    (ma_dir / "state.json").write_text(json.dumps({**doc, **doc_extra}), encoding="utf-8")
-    assert ("hl_micro_alpha_paper" in up_cli._resolve_idle_floor_exempt_sleeves(tmp_path, now_ms=now)) is exempt
 
 
 def test_quote_shrinkage_uses_whole_track_across_config_epochs() -> None:

@@ -1,7 +1,7 @@
 """Automated Neutral Alpha Out-of-Universe (OOU) & Causality Gate Validator.
 
 Pure, deterministic validation engine (zero ``exec()``, zero network I/O) that gates
-candidate cross-sectional market-neutral alpha strategies before ``ShadowRunner`` intake:
+candidate cross-sectional market-neutral alpha strategies before paper intake:
 
 1. Strict 2-prefix causality (``max_abs_diff <= max_causality_abs_diff``);
 2. Strict Out-of-Universe performance on ``>= min_oou_coins`` unseen coins at ``cost_bps``;
@@ -43,7 +43,7 @@ GateVerdictStatus = Literal["PROMOTE_TO_SHADOW", "REJECT"]
 
 @dataclass(frozen=True, slots=True)
 class RLCandidateGatePolicy:
-    """Quantitative governance thresholds for promoting a candidate alpha into ShadowRunner."""
+    """Quantitative governance thresholds for promoting a candidate alpha into a paper book."""
 
     cost_bps: float = 5.0
     max_causality_abs_diff: float = 1e-10

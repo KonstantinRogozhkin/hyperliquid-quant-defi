@@ -6,13 +6,11 @@ import asyncio
 from datetime import datetime, timezone
 import json
 import math
-import os
 from pathlib import Path
 import sqlite3
 import time
 from typing import Any
 
-import numpy as np
 import pytest
 import yaml
 
@@ -52,16 +50,6 @@ from hl_quant.order_ledger import (
     default_order_ledger_path,
     generate_cloid,
 )
-from hl_quant.portfolio.optimizer import (
-    PortfolioOptimizerConfig,
-    TargetIntent,
-    UnifiedPortfolioOptimizer,
-)
-from hl_quant.portfolio.yield_target import (
-    YieldTargetConfig,
-    evaluate_portfolio_yield_target,
-)
-from scripts.analytics import run_hl_unified_portfolio_tick as upt
 from scripts.ops import run_hl_low_latency_runner as ll_cli
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -294,135 +282,6 @@ def test_m1_market_data_daemon_diff_syncs_universe_without_reconnecting(tmp_path
 # ===========================================================================
 # M2: Optimizer Latency (< 5ms, 0 Violations) & Honest Yield Target + Drift
 # ===========================================================================
-
-
-def test_m2_optimizer_converges_sub_5ms_p99_with_zero_hard_violations() -> None:
-    cfg = PortfolioOptimizerConfig(
-        max_coin_weight=0.12,
-        max_gross_leverage=1.50,
-        max_net_dollar_frac=0.01,
-        max_net_beta=0.03,
-        default_one_way_cost_bps=3.0,
-    )
-    opt = UnifiedPortfolioOptimizer(cfg=cfg)
-    rng = np.random.default_rng(17)
-    coins = [f"COIN{i}" for i in range(28)]
-    betas = {c: float(0.6 + 0.04 * i) for i, c in enumerate(coins)}
-    cov = np.diag(np.full(len(coins), 0.0025))
-    cur_pos: dict[str, float] = {}
-    solve_times: list[float] = []
-
-    for tick in range(30):
-        alphas = rng.normal(0.0, 45.0, size=len(coins))
-        intents: list[TargetIntent] = []
-        for idx, c in enumerate(coins):
-            sgn = 1.0 if alphas[idx] >= 0.0 else -1.0
-            intents.append(
-                TargetIntent(
-                    strategy_id="xs_funding_vr" if idx % 2 == 0 else "xsec_alpha",
-                    symbol=c,
-                    side="long" if sgn > 0 else "short",
-                    alpha_bps=float(alphas[idx]),
-                    horizon_hours=24.0,
-                    risk_budget_usd=15_000.0,
-                    target_signed_notional_usd=sgn * 15_000.0,
-                    confidence=0.9,
-                )
-            )
-        res = opt.optimize(
-            intents,
-            equity_usd=250_000.0,
-            current_positions_usd=cur_pos,
-            cov_matrix=cov,
-            cov_symbols=coins,
-            betas_by_coin=betas,
-            ts_ms=1_796_640_000_000 + tick * 900_000,
-        )
-        assert res.converged is True
-        assert abs(res.net_dollar_frac) <= cfg.max_net_dollar_frac + 1e-4
-        assert abs(res.net_btc_beta) <= cfg.max_net_beta + 1e-4
-        assert res.gross_leverage <= cfg.max_gross_leverage + 1e-4
-        solve_times.append(float(res.solve_ms))
-        cur_pos = dict(res.target_notionals_usd)
-
-    p50_ms = float(np.percentile(solve_times, 50))
-    p99_ms = float(np.percentile(solve_times, 99))
-    contended = bool(os.environ.get("CI") or os.environ.get("PYTEST_XDIST_WORKER"))
-    if contended:
-        assert p50_ms < 10.0, f"28-coin optimizer p50 {p50_ms:.3f}ms exceeded 10.0ms contended SLA"
-        assert p99_ms < 50.0, f"28-coin optimizer p99 {p99_ms:.3f}ms exceeded 50.0ms contended SLA"
-    else:
-        assert p99_ms < 5.0, f"28-coin optimizer p99 {p99_ms:.3f}ms exceeded 5.0ms SLA"
-
-
-def test_m2_yield_target_turnover_scaling_no_negative_xs_35pct_fallback_and_drift_measured(tmp_path: Path) -> None:
-    # 1. Backward compatibility vs turnover scaling on evaluate_portfolio_yield_target
-    bd_full = evaluate_portfolio_yield_target(
-        equity_usd=250_000.0,
-        opposing_sleeve_flow_usd=200_000.0,
-        config=YieldTargetConfig(assumed_rebalances_per_year=365.0, one_way_cost_bps=3.0),
-    )
-    bd_scaled = evaluate_portfolio_yield_target(
-        equity_usd=250_000.0,
-        opposing_sleeve_flow_usd=200_000.0,
-        netting_turnover_ratio=0.05,
-        config=YieldTargetConfig(assumed_rebalances_per_year=365.0, one_way_cost_bps=3.0),
-    )
-    assert bd_scaled.cross_sleeve_netting_savings_apy_pct == pytest.approx(
-        bd_full.cross_sleeve_netting_savings_apy_pct * 0.05, rel=1e-4
-    )
-
-    # 2. run_unified_portfolio_tick rejects 35% intent fallback on losing XS sleeve,
-    #    parses hl_xs_meta_combiner/state.json turnover ratio, and measures weight drift
-    paper = tmp_path / "paper"
-    _write_json(
-        paper / "hl_xsec_alpha_paper" / "state.json",
-        {
-            "starting_capital_usd": 50_000.0,
-            "equity_usd": 48_642.63,
-            "sharpe": -1.4,
-            "positions": {
-                "ETH": {"signed_notional_usd": 12_000.0, "coin": "ETH"},
-                "SOL": {"signed_notional_usd": -12_000.0, "coin": "SOL"},
-            },
-        },
-    )
-    _write_json(
-        paper / "hl_xs_funding_shock_paper" / "state.json",
-        {
-            "starting_capital_usd": 50_000.0,
-            "equity_usd": 49_800.0,
-            "sharpe": -0.6,
-            "positions": {
-                "ETH": {"signed_notional_usd": -12_000.0, "coin": "ETH"},
-                "SOL": {"signed_notional_usd": 12_000.0, "coin": "SOL"},
-            },
-        },
-    )
-    _write_json(
-        paper / "hl_xs_meta_combiner" / "state.json",
-        {
-            "tick_count": 10,
-            "cum_gross_flow_usd": 12_500.0,
-            "gross_flow_usd": 1_250.0,
-        },
-    )
-    _write_json(
-        paper / "hl_autopilot" / "state.json",
-        {
-            "equity_usd": 250_000.0,
-            "net_equity_usd": 250_000.0,
-            "sleeve_allocations_usd": {"xsec_alpha_paper": 2_500.0, "cex_dex_paper": 45_000.0},
-            "target_weights": {"xsec_alpha_paper": 0.01, "cex_dex_paper": 0.18},
-            "actual_weights": {"xsec_alpha_paper": 0.01, "cex_dex_paper": 0.18},
-        },
-    )
-    state = upt.run_unified_portfolio_tick(paper, equity_usd=250_000.0, now_ms=1_796_640_000_000)
-    assert "autopilot_weights" in state
-    assert state["promotion_gate"]["summary_metrics"]["weight_drift_measured"] is True
-    assert state["yield_target"]["baseline_sleeve_apy_pct"] < 10.0
-    # 1,250 / 48,000 = 0.026042 turnover ratio -> ~0.55% APY vs ~21.0% unscaled full-book APY
-    assert state["yield_target"]["cross_sleeve_netting_savings_apy_pct"] < 1.0
 
 
 # ===========================================================================

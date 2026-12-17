@@ -249,9 +249,6 @@ hl_quant_alo_reject_cancel_ratio 0
 # HELP hl_quant_mm_quote_cancel_ratio Ratio [0, 1] of routine MM quote cancellations/refreshes across execution telemetry
 # TYPE hl_quant_mm_quote_cancel_ratio gauge
 hl_quant_mm_quote_cancel_ratio 0
-# HELP hl_quant_unified_portfolio_promotion_ready 1 if unified portfolio shadow promotion_gate.eligible_for_cutover is true else 0
-# TYPE hl_quant_unified_portfolio_promotion_ready gauge
-hl_quant_unified_portfolio_promotion_ready 0
 # HELP hl_rl_ensemble_active_components Number of active orthogonal RL alpha components in xsec_alpha_paper (target 4)
 # TYPE hl_rl_ensemble_active_components gauge
 hl_rl_ensemble_active_components 0

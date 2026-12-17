@@ -27,7 +27,7 @@ description: >-
    - Always pass `data_root=resolved_data_root` into `render_prometheus_metrics(...)` in `src/hl_quant/api/routers/metrics.py`.
    - Whenever adding read-only file/JSON gauges in `telemetry/collectors/*`, verify live output on `GET /metrics` against actual container artifact names and keys (e.g., `hl_order_ledger/order_ledger.sqlite3`, `hl_xsec_alpha_paper/state.json -> last_signal_meta`) — synthetic unit fixtures alone do not catch live filename/key drift.
 6. **Single-Thread BLAS in Worker & Runner Containers:**
-   - Pin `OPENBLAS_NUM_THREADS=1`, `OMP_NUM_THREADS=1`, and `MKL_NUM_THREADS=1` in worker/runner container environments so NumPy linear algebra inside `UnifiedPortfolioOptimizer` stays `< 1 ms` without OpenBLAS thread-pool contention spikes.
+   - Pin `OPENBLAS_NUM_THREADS=1`, `OMP_NUM_THREADS=1`, and `MKL_NUM_THREADS=1` in worker/runner container environments so NumPy linear algebra inside the Autopilot allocator stays `< 1 ms` without OpenBLAS thread-pool contention spikes.
 
 ## Standard Update Procedure
 

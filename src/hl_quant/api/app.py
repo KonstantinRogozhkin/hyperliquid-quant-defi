@@ -39,9 +39,6 @@ from hl_quant.api.sanitization import (
     _EXTRA_CACHE_PATHS as _EXTRA_CACHE_PATHS,
     _HEX64_RE as _HEX64_RE,
     _REALTIME_V2_CACHE_PATHS as _REALTIME_V2_CACHE_PATHS,
-    _compact_smart_autopilot_summary as _compact_smart_autopilot_summary,
-    _compact_stress_alpha_summary as _compact_stress_alpha_summary,
-    _compact_yield_target_summary as _compact_yield_target_summary,
     _mask_evm_address as _mask_evm_address,
     _opt_float as _opt_float,
     _public_risk_watch as _public_risk_watch,
@@ -250,8 +247,6 @@ ARTIFACT_FILES: dict[str, str] = dict(
         artifact_file_entry("listing_short_paper"),
         artifact_file_entry("promoted_alpha_pool_paper"),
         artifact_file_entry("xs_meta_combiner"),
-        ("unified_portfolio_shadow", "hl_unified_portfolio/state.json"),
-        ("shadow_runner_eval", "hl_shadow/report.json"),
         ("carry_risk_monitor", "hl_carry_risk_monitor/latest.json"),
     ]
 )
@@ -460,8 +455,6 @@ ARTIFACT_SLA_MINUTES: dict[str, int] = {
     "listing_short_paper": 180,
     "promoted_alpha_pool_paper": 180,
     "xs_meta_combiner": 120,
-    "unified_portfolio_shadow": 45,
-    "shadow_runner_eval": 90,
     "carry_risk_monitor": 60,
 }
 
@@ -482,8 +475,6 @@ ARTIFACT_TO_JOB_NAME: dict[str, str] = {
     "hlp_hedge": "hlp_delta_hedge",
     "hyperevm_defi": "hyperevm_defi_scan",
     "xs_meta_combiner": "xs_meta_combiner",
-    "unified_portfolio_shadow": "unified_portfolio_shadow",
-    "shadow_runner_eval": "shadow_runner_eval",
     "carry_risk_monitor": "carry_risk_monitor",
 }
 
@@ -491,9 +482,7 @@ _TESTNET_ARTIFACT_KEYS: frozenset[str] = frozenset(
     {"testnet_audit", "testnet_risk", "reconciliation", "circuit_breaker", "testnet_attribution"}
 )
 
-_OPTIONAL_V2_ARTIFACT_KEYS: frozenset[str] = frozenset(
-    {"xs_meta_combiner", "unified_portfolio_shadow", "shadow_runner_eval"}
-)
+_OPTIONAL_V2_ARTIFACT_KEYS: frozenset[str] = frozenset({"xs_meta_combiner"})
 
 
 def collect_artifact_freshness(data_root: Path, now_utc: datetime | None = None) -> dict[str, dict[str, Any]]:
