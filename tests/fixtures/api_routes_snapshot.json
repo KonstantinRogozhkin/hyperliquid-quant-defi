@@ -223,6 +223,24 @@
       },
       {
         "dependencies": 0,
+        "endpoint": "portfolios",
+        "endpoint_params": [
+          "response"
+        ],
+        "include_in_schema": true,
+        "kind": "APIRoute",
+        "methods": [
+          "GET"
+        ],
+        "name": "portfolios",
+        "operation_id": "portfolios_api_v1_portfolios_get",
+        "path": "/api/v1/portfolios",
+        "response_class": "JSONResponse",
+        "response_model": "dict[str, typing.Any]",
+        "status_code": null
+      },
+      {
+        "dependencies": 0,
         "endpoint": "autopilot",
         "endpoint_params": [
           "response"
@@ -1123,6 +1141,24 @@
         "name": "spot_perp",
         "operation_id": "spot_perp_api_v1_spot_perp_get",
         "path": "/api/v1/spot-perp",
+        "response_class": "JSONResponse",
+        "response_model": "dict[str, typing.Any]",
+        "status_code": null
+      },
+      {
+        "dependencies": 0,
+        "endpoint": "portfolios",
+        "endpoint_params": [
+          "response"
+        ],
+        "include_in_schema": true,
+        "kind": "APIRoute",
+        "methods": [
+          "GET"
+        ],
+        "name": "portfolios",
+        "operation_id": "portfolios_api_v1_portfolios_get",
+        "path": "/api/v1/portfolios",
         "response_class": "JSONResponse",
         "response_model": "dict[str, typing.Any]",
         "status_code": null

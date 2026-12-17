@@ -2,6 +2,7 @@ export type WorkspaceId =
   | "home"
   | "wallet"
   | "portfolio"
+  | "portfolios"
   | "radar"
   | "strategies"
   | "pipeline"
@@ -2493,4 +2494,80 @@ export interface AutopilotTrial {
   environment_revision_count: number;
   profiles: Record<string, AutopilotTrialProfile>;
   comparisons: AutopilotTrialComparison[];
+}
+
+/** One open position, reduced to the shared schema of `/api/v1/portfolios`. */
+export interface PortfolioPosition {
+  label: string;
+  side: string | null;
+  notional_usd: number | null;
+  signed_notional_usd: number | null;
+  entry_px: number | null;
+  mark_px: number | null;
+  pnl_usd: number | null;
+  apr_pct: number | null;
+  hours_held: number | null;
+  opened_ms: number | null;
+  weight_pct: number | null;
+  venue: string | null;
+}
+
+export interface PortfolioCurve {
+  dates: string[];
+  return_pct: number[];
+}
+
+export type PortfolioGroup = "fund" | "fund_sleeve" | "live" | "book" | "sandbox";
+export type PortfolioStatus = "running" | "paused" | "stale" | "unknown";
+
+export interface PortfolioCompareRow {
+  id: string;
+  name: string;
+  category: string;
+  group: PortfolioGroup | string;
+  mode: string;
+  is_experimental: boolean;
+  status: PortfolioStatus | string;
+  last_update_ms: number | null;
+  equity_usd: number | null;
+  starting_capital_usd?: number | null;
+  pnl_usd: number | null;
+  return_pct: number | null;
+  return_gross_pct?: number | null;
+  return_7d_pct: number | null;
+  apy_pct: number | null;
+  excess_vs_tier0_pct: number | null;
+  sharpe: number | null;
+  sortino: number | null;
+  max_drawdown_pct: number | null;
+  current_drawdown_pct: number | null;
+  positive_days_pct: number | null;
+  days_tracked: number;
+  fund_weight_pct: number | null;
+  positions_count: number;
+  gross_exposure_usd: number | null;
+  net_exposure_usd: number | null;
+  open_pnl_usd: number | null;
+  positions: PortfolioPosition[];
+  positions_truncated: boolean;
+  curve: PortfolioCurve | null;
+}
+
+export interface PortfolioBenchmark {
+  id: string;
+  name: string;
+  kind: "tier0" | "buy_and_hold" | string;
+  apr_pct?: number | null;
+  return_pct: number | null;
+  curve: PortfolioCurve;
+}
+
+export interface PortfolioComparePayload {
+  generated_at_utc: string;
+  stale_after_hours: number;
+  summary: { portfolios: number; running: number; open_positions: number; best_id: string | null };
+  portfolios: PortfolioCompareRow[];
+  benchmarks: PortfolioBenchmark[];
+  trial: AutopilotTrial | null;
+  gaps: string[];
 }

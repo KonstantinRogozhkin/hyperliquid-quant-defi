@@ -166,6 +166,13 @@ export const API_ENDPOINTS: EndpointDoc[] = [
   },
   {
     method: "GET",
+    path: "/api/v1/portfolios",
+    auth: "public",
+    summaryEn: "Every running portfolio side by side: results vs Tier-0, daily equity curves, status and the positions open now.",
+    summaryRu: "Все работающие портфели рядом: результаты против Tier-0, дневные кривые капитала, статус и открытые сейчас позиции.",
+  },
+  {
+    method: "GET",
     path: "/api/v1/spot-perp",
     auth: "public",
     summaryEn: "Spot+Perp delta-neutral sleeve state, latest funding scanner snapshot, recent ticks, and trades.",

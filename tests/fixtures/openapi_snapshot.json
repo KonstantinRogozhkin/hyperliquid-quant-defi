@@ -2677,6 +2677,27 @@
           "summary": "Payback Telemetry"
         }
       },
+      "/api/v1/portfolios": {
+        "get": {
+          "description": "Every running portfolio side by side: results, daily equity curve, open positions.",
+          "operationId": "portfolios_api_v1_portfolios_get",
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Portfolios Api V1 Portfolios Get",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            }
+          },
+          "summary": "Portfolios"
+        }
+      },
       "/api/v1/positions/spread-history": {
         "get": {
           "operationId": "position_spread_history_api_v1_positions_spread_history_get",
@@ -5931,6 +5952,27 @@
             }
           },
           "summary": "Payback Telemetry"
+        }
+      },
+      "/api/v1/portfolios": {
+        "get": {
+          "description": "Every running portfolio side by side: results, daily equity curve, open positions.",
+          "operationId": "portfolios_api_v1_portfolios_get",
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Portfolios Api V1 Portfolios Get",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            }
+          },
+          "summary": "Portfolios"
         }
       },
       "/api/v1/positions/spread-history": {

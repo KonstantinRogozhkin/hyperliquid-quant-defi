@@ -226,19 +226,14 @@ def _strategy_series(analytics: dict[str, Any], strategy_id: str) -> list[dict[s
     ]
 
 
-def build_strategy_detail_payload(
-    data_root: Path, strategy_id: str, *, analytics: dict[str, Any] | None = None
-) -> dict[str, Any] | None:
-    """Assemble Neutral-Trade-style detail payload for one strategy, or ``None`` if unknown."""
-    strategy_id = STRATEGY_ID_ALIASES.get(strategy_id, strategy_id)
-    if strategy_id not in ar.STRATEGY_NAMES:
-        return None
-    if analytics is None:
-        analytics = ar.build_desk_analytics_payload(data_root)
-    summary = next((r for r in (analytics.get("leaderboard") or []) if r.get("id") == strategy_id), None)
-    if summary is None:
-        summary = {"id": strategy_id, "name": ar.STRATEGY_NAMES[strategy_id], "category": "Strategy"}
+def read_strategy_positions(
+    data_root: Path, strategy_id: str
+) -> tuple[list[dict[str, Any]], dict[str, Any] | None, dict[str, Any] | None]:
+    """Open positions of one strategy as the detail page shows them.
 
+    Returns ``(positions, state, liquidity_ladder)``: the raw position rows, the strategy's
+    ``state.json`` (``None`` for the MM book / missing file) and the Autopilot liquidity ladder.
+    """
     state_id = "autopilot" if strategy_id == "crisis_cta" else strategy_id
     spec = STRATEGY_REGISTRY.by_analytics_id(state_id)
     st = _read_json(data_root / spec.state_file) if spec and spec.state_file and spec.engine != "mm" else None
@@ -303,6 +298,24 @@ def build_strategy_detail_payload(
                 )
         elif isinstance(st.get("positions"), dict):
             positions = [dict(v, key=k) for k, v in st["positions"].items() if isinstance(v, dict)]
+
+    return positions, (st if isinstance(st, dict) else None), liquidity_ladder
+
+
+def build_strategy_detail_payload(
+    data_root: Path, strategy_id: str, *, analytics: dict[str, Any] | None = None
+) -> dict[str, Any] | None:
+    """Assemble Neutral-Trade-style detail payload for one strategy, or ``None`` if unknown."""
+    strategy_id = STRATEGY_ID_ALIASES.get(strategy_id, strategy_id)
+    if strategy_id not in ar.STRATEGY_NAMES:
+        return None
+    if analytics is None:
+        analytics = ar.build_desk_analytics_payload(data_root)
+    summary = next((r for r in (analytics.get("leaderboard") or []) if r.get("id") == strategy_id), None)
+    if summary is None:
+        summary = {"id": strategy_id, "name": ar.STRATEGY_NAMES[strategy_id], "category": "Strategy"}
+
+    positions, st, liquidity_ladder = read_strategy_positions(data_root, strategy_id)
 
     return {
         "id": strategy_id,

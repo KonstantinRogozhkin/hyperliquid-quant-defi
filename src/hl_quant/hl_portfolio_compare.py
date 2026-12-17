@@ -1,0 +1,422 @@
+"""Side-by-side comparison of every running portfolio (``/api/v1/portfolios``).
+
+One compact, read-only payload for the Live Desk "Portfolios" page: for each book that keeps its own
+capital (the Autopilot fund, its CTA sleeve, the paper strategy books, the Testnet account) it gives
+status, headline results, the daily equity curve and the open positions, plus the Tier-0 lending and
+BTC buy-and-hold reference curves and the forward-trial risk profiles (virtual portfolios A-F).
+
+Everything is projected from artifacts other endpoints already expose (the analytics snapshot,
+``state.json`` files, the forward-trial summary); position rows are reduced to a fixed set of scalar
+fields so per-position timelines and ledger internals never leave the backend.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from pathlib import Path
+import time
+from typing import Any
+
+import pandas as pd
+
+from hl_quant.autopilot.trial_view import trial_scoreboard
+from hl_quant.common.io import dict_or_empty, read_json_safe
+from hl_quant.common.num import opt_finite_float
+from hl_quant.domain.strategy_registry import STRATEGY_REGISTRY
+from hl_quant.hl_strategy_updates import read_strategy_positions
+
+# A book whose artifacts have not changed for this long is shown as "stale" instead of "running".
+STALE_AFTER_HOURS = 26.0
+# Per-portfolio caps keep the payload small enough for a phone.
+MAX_POSITIONS = 60
+MAX_CURVE_POINTS = 400
+BENCHMARK_CURVE_IDS = ("bench_btc",)
+
+_LABEL_KEYS = ("base_symbol", "coin", "pair", "symbol", "name", "sleeve", "key")
+_SIDE_KEYS = ("direction", "side")
+_NOTIONAL_KEYS = ("leg_notional_usd", "notional_usd", "allocation_usd", "perp_notional_usd", "notional_a_usd")
+_SIGNED_NOTIONAL_KEYS = ("signed_notional_usd",)
+_PNL_KEYS = ("net_pnl_usd", "unrealized_pnl_usd", "pnl_usd", "cum_pnl_usd", "tick_pnl_usd")
+_ENTRY_PX_KEYS = ("entry_px", "entry_price", "avg_entry_px")
+_MARK_PX_KEYS = ("last_mark_px", "mark_px", "last_hl_px", "last_px", "last_close")
+_APR_KEYS = ("live_spread_apr_pct", "live_funding_apr_pct", "apr_pct", "entry_spread_apr_pct")
+_HOURS_KEYS = ("hours_held",)
+_OPENED_KEYS = ("opened_ms", "entry_ms", "open_ms")
+_WEIGHT_PCT_KEYS = ("actual_weight_pct", "target_weight_pct")
+_VENUE_KEYS = ("venue", "cex_venue", "short_venue", "long_venue")
+
+
+def _pick(rec: dict[str, Any], keys: tuple[str, ...]) -> Any:
+    for key in keys:
+        value = rec.get(key)
+        if value is not None and value != "":
+            return value
+    return None
+
+
+def _num(rec: dict[str, Any], keys: tuple[str, ...]) -> float | None:
+    for key in keys:
+        value = opt_finite_float(rec.get(key))
+        if value is not None:
+            return value
+    return None
+
+
+def _round(value: float | None, digits: int = 2) -> float | None:
+    return None if value is None else round(value, digits)
+
+
+def compact_position(raw: dict[str, Any]) -> dict[str, Any] | None:
+    """Reduce one strategy-specific position row to the shared comparison schema."""
+    label = _pick(raw, _LABEL_KEYS)
+    if label is None:
+        return None
+    notional = _num(raw, _NOTIONAL_KEYS)
+    signed = _num(raw, _SIGNED_NOTIONAL_KEYS)
+    side_raw = _pick(raw, _SIDE_KEYS)
+    side = str(side_raw) if side_raw is not None else None
+    if side is None and signed is not None and abs(signed) > 0.0:
+        side = "long" if signed > 0.0 else "short"
+    weight_pct = _num(raw, _WEIGHT_PCT_KEYS)
+    if weight_pct is None:
+        weight = opt_finite_float(raw.get("weight"))
+        weight_pct = None if weight is None else weight * 100.0
+    venue = _pick(raw, _VENUE_KEYS)
+    opened = _num(raw, _OPENED_KEYS)
+    return {
+        "label": str(label)[:64],
+        "side": side[:32] if side else None,
+        "notional_usd": _round(abs(notional) if notional is not None else (abs(signed) if signed is not None else None)),
+        "signed_notional_usd": _round(signed),
+        "entry_px": _num(raw, _ENTRY_PX_KEYS),
+        "mark_px": _num(raw, _MARK_PX_KEYS),
+        "pnl_usd": _round(_num(raw, _PNL_KEYS)),
+        "apr_pct": _round(_num(raw, _APR_KEYS)),
+        "hours_held": _round(_num(raw, _HOURS_KEYS), 1),
+        "opened_ms": int(opened) if opened is not None and opened > 0 else None,
+        "weight_pct": _round(weight_pct),
+        "venue": str(venue)[:32] if venue is not None else None,
+    }
+
+
+def _is_open(row: dict[str, Any]) -> bool:
+    """Drop empty slots: zero-allocation Autopilot sleeves, flat legs."""
+    notional = row.get("notional_usd")
+    weight = row.get("weight_pct")
+    if notional is not None and abs(notional) >= 0.01:
+        return True
+    if weight is not None and abs(weight) >= 0.01:
+        return True
+    return notional is None and weight is None
+
+
+def _artifact_paths(data_root: Path, portfolio_id: str) -> list[Path]:
+    if portfolio_id in {"autopilot", "crisis_cta"}:
+        base = data_root / "hl_autopilot"
+        return [base / "state.json", base / "ticks.parquet"]
+    if portfolio_id == "testnet_alo_live":
+        return [data_root / "hl_testnet_risk" / "latest.json"]
+    if portfolio_id == "mm_paper_queue":
+        return [data_root / "hl_mm_paper_queue" / "summary.json", data_root / "hl_mm_testnet" / "summary.json"]
+    spec = STRATEGY_REGISTRY.by_analytics_id(portfolio_id)
+    if spec is None or not spec.artifact_dir:
+        return []
+    base = data_root / spec.artifact_dir
+    return [base / "state.json", base / "ticks.parquet"]
+
+
+def _last_update_ms(paths: list[Path]) -> int | None:
+    stamps: list[float] = []
+    for path in paths:
+        try:
+            stamps.append(path.stat().st_mtime)
+        except OSError:
+            continue
+    return int(max(stamps) * 1000) if stamps else None
+
+
+def _status(state: dict[str, Any] | None, last_update_ms: int | None, now_ms: int) -> str:
+    if isinstance(state, dict) and bool(state.get("disabled")):
+        return "paused"
+    if last_update_ms is None:
+        return "unknown"
+    if now_ms - last_update_ms > STALE_AFTER_HOURS * 3_600_000:
+        return "stale"
+    return "running"
+
+
+def _group(portfolio_id: str, row: dict[str, Any]) -> str:
+    if portfolio_id == "autopilot":
+        return "fund"
+    if portfolio_id == "crisis_cta":
+        return "fund_sleeve"
+    if portfolio_id == "testnet_alo_live":
+        return "live"
+    if bool(row.get("is_experimental")):
+        return "sandbox"
+    return "book"
+
+
+def _fund_weights(ap_state: dict[str, Any] | None) -> dict[str, float]:
+    """Autopilot's actual weight (%) per portfolio id, mapped from sleeve ids."""
+    out: dict[str, float] = {}
+    weights = dict_or_empty((ap_state or {}).get("actual_weights"))
+    for sleeve, raw in weights.items():
+        weight = opt_finite_float(raw)
+        if weight is None:
+            continue
+        spec = STRATEGY_REGISTRY.resolve(str(sleeve))
+        target = spec.analytics_id if spec is not None and spec.analytics_id else str(sleeve)
+        out[target] = out.get(target, 0.0) + weight * 100.0
+    return {k: round(v, 2) for k, v in out.items()}
+
+
+def _curve(doc: Any) -> dict[str, list[Any]] | None:
+    """Daily net (fallback gross) return curve in percent from inception."""
+    if not isinstance(doc, dict):
+        return None
+    dates = doc.get("dates")
+    shares = doc.get("net_shares") or doc.get("gross_shares")
+    if not isinstance(dates, list) or not isinstance(shares, list) or len(dates) != len(shares):
+        return None
+    base = opt_finite_float(doc.get("inception_share")) or 1.0
+    out_dates: list[str] = []
+    out_vals: list[float] = []
+    for raw_date, raw_share in zip(dates, shares, strict=False):
+        share = opt_finite_float(raw_share)
+        if share is None or not isinstance(raw_date, str):
+            continue
+        out_dates.append(raw_date[:10])
+        out_vals.append(round((share / base - 1.0) * 100.0, 4))
+    if not out_dates:
+        return None
+    return {"dates": out_dates[-MAX_CURVE_POINTS:], "return_pct": out_vals[-MAX_CURVE_POINTS:]}
+
+
+def _tier0_daily_shares(data_root: Path, fallback_apr: float) -> dict[str, float]:
+    """Compounded Tier-0 lending share by UTC day, from the Autopilot tick ledger's recorded rates."""
+    path = data_root / "hl_autopilot" / "ticks.parquet"
+    try:
+        cols = pd.read_parquet(path).columns
+        use = [c for c in ("tick_ms", "tier0_lending_apr_pct") if c in cols]
+        df = pd.read_parquet(path, columns=use)
+    except Exception:  # noqa: BLE001 - a missing or unreadable ledger only drops the reference curve
+        return {}
+    if "tick_ms" not in df.columns or len(df) < 1:
+        return {}
+    df = df.copy()
+    df["tick_ms"] = pd.to_numeric(df["tick_ms"], errors="coerce")
+    df = df.dropna(subset=["tick_ms"]).sort_values("tick_ms")
+    ts = [float(v) for v in df["tick_ms"].tolist()]
+    aprs = (
+        [opt_finite_float(v) for v in df["tier0_lending_apr_pct"].tolist()]
+        if "tier0_lending_apr_pct" in df.columns
+        else [None] * len(ts)
+    )
+    share = 1.0
+    last_apr = fallback_apr
+    out: dict[str, float] = {}
+    for idx, ms in enumerate(ts):
+        apr = aprs[idx]
+        if apr is not None and apr > 0.0:
+            last_apr = apr
+        if idx > 0:
+            dt_h = max(0.0, (ms - ts[idx - 1]) / 3_600_000.0)
+            share *= 1.0 + (last_apr / 100.0) * (dt_h / 8760.0)
+        day = datetime.fromtimestamp(ms / 1000.0, tz=timezone.utc).strftime("%Y-%m-%d")
+        out[day] = round(share, 8)
+    return out
+
+
+def _share_on_or_before(shares: dict[str, float], days: list[str], day: str) -> float | None:
+    best: float | None = None
+    for d in days:
+        if d > day:
+            break
+        best = shares[d]
+    return best
+
+
+def _tier0_return_between(shares: dict[str, float], start: str, end: str) -> float | None:
+    if not shares:
+        return None
+    days = sorted(shares)
+    s0 = _share_on_or_before(shares, days, start)
+    if s0 is None:
+        s0 = 1.0 if start <= days[0] else None
+    s1 = _share_on_or_before(shares, days, end)
+    if s0 is None or s1 is None or s0 <= 0.0:
+        return None
+    return (s1 / s0 - 1.0) * 100.0
+
+
+def _rebased_benchmark(doc: Any, start_day: str | None) -> dict[str, Any] | None:
+    curve = _curve(doc)
+    if curve is None or not isinstance(doc, dict):
+        return None
+    dates, vals = curve["dates"], curve["return_pct"]
+    if start_day:
+        keep = [i for i, d in enumerate(dates) if d >= start_day]
+        if len(keep) < 2:
+            return None
+        base = 1.0 + vals[keep[0]] / 100.0
+        dates = [dates[i] for i in keep]
+        vals = [round(((1.0 + vals[i] / 100.0) / base - 1.0) * 100.0, 4) for i in keep]
+    return {
+        "id": str(doc.get("id") or ""),
+        "name": str(doc.get("name") or doc.get("id") or ""),
+        "kind": "buy_and_hold",
+        "return_pct": vals[-1] if vals else None,
+        "curve": {"dates": dates, "return_pct": vals},
+    }
+
+
+def build_portfolio_compare_payload(
+    data_root: Path, *, analytics: dict[str, Any], now_ms: int | None = None
+) -> dict[str, Any]:
+    """Assemble the ``/api/v1/portfolios`` payload from the analytics snapshot and state files."""
+    now = int(time.time() * 1000) if now_ms is None else int(now_ms)
+    leaderboard = [r for r in (analytics.get("leaderboard") or []) if isinstance(r, dict)]
+    curves = dict_or_empty(analytics.get("curves"))
+    ap_state = read_json_safe(data_root / "hl_autopilot" / "state.json")
+    ap_state = ap_state if isinstance(ap_state, dict) else None
+    fund_weights = _fund_weights(ap_state)
+    t0_summary = dict_or_empty(analytics.get("tier0_benchmark"))
+    fallback_apr = opt_finite_float(t0_summary.get("avg_tier0_apr_pct")) or 0.0
+    tier0_shares = _tier0_daily_shares(data_root, fallback_apr)
+
+    portfolios: list[dict[str, Any]] = []
+    for row in leaderboard:
+        if row.get("is_benchmark"):
+            continue
+        pid = str(row.get("id") or "")
+        if not pid:
+            continue
+        raw_positions, state, _ladder = read_strategy_positions(data_root, pid)
+        compact = [c for c in (compact_position(p) for p in raw_positions if isinstance(p, dict)) if c]
+        open_rows = [c for c in compact if _is_open(c)]
+        open_rows.sort(key=lambda c: -(c.get("notional_usd") or 0.0))
+        if pid == "crisis_cta":
+            state = ap_state
+        last_update = _last_update_ms(_artifact_paths(data_root, pid))
+        net_ret = dict_or_empty(row.get("net_returns"))
+        gross_ret = dict_or_empty(row.get("gross_returns"))
+        ret_all = opt_finite_float(net_ret.get("all_time"))
+        if ret_all is None:
+            ret_all = opt_finite_float(gross_ret.get("all_time"))
+        equity = opt_finite_float(row.get("equity_usd"))
+        start_cap = opt_finite_float((state or {}).get("starting_capital_usd")) if pid != "crisis_cta" else None
+        pnl = None
+        pnl_equity = equity
+        if pid == "autopilot":
+            pnl_equity = opt_finite_float((state or {}).get("net_equity_usd")) or equity
+        if pnl_equity is not None and start_cap is not None and start_cap > 0.0:
+            pnl = pnl_equity - start_cap
+        elif equity is not None and ret_all is not None and ret_all > -100.0:
+            pnl = equity - equity / (1.0 + ret_all / 100.0)
+        if pid == "crisis_cta":
+            cta_pnl = opt_finite_float(dict_or_empty((ap_state or {}).get("cta_state")).get("cum_pnl_usd"))
+            pnl = cta_pnl if cta_pnl is not None else pnl
+        curve = _curve(curves.get(pid))
+        excess = None
+        if curve and ret_all is not None and len(curve["dates"]) >= 2:
+            t0_ret = _tier0_return_between(tier0_shares, curve["dates"][0], curve["dates"][-1])
+            excess = None if t0_ret is None else ret_all - t0_ret
+        gross_notional = sum(abs(c.get("notional_usd") or 0.0) for c in open_rows)
+        signed_vals = [c["signed_notional_usd"] for c in open_rows if c.get("signed_notional_usd") is not None]
+        open_pnl_vals = [c["pnl_usd"] for c in open_rows if c.get("pnl_usd") is not None]
+        sharpe = opt_finite_float(row.get("sharpe_net"))
+        if sharpe is None:
+            sharpe = opt_finite_float(row.get("sharpe_gross"))
+        max_dd = opt_finite_float(row.get("max_dd_net_pct"))
+        if max_dd is None:
+            max_dd = opt_finite_float(row.get("max_dd_gross_pct"))
+        portfolios.append(
+            {
+                "id": pid,
+                "name": str(row.get("name") or pid),
+                "category": str(row.get("category") or ""),
+                "group": _group(pid, row),
+                "mode": row.get("mode") or ("testnet" if pid == "testnet_alo_live" else "paper"),
+                "is_experimental": bool(row.get("is_experimental")),
+                "status": _status(state, last_update, now),
+                "last_update_ms": last_update,
+                "equity_usd": _round(equity),
+                "pnl_usd": _round(pnl),
+                "starting_capital_usd": _round(start_cap),
+                "return_pct": _round(ret_all, 4),
+                "return_gross_pct": _round(opt_finite_float(gross_ret.get("all_time")), 4),
+                "return_7d_pct": _round(opt_finite_float(net_ret.get("7d")), 4),
+                "apy_pct": _round(opt_finite_float(dict_or_empty(row.get("net_apy")).get("all_time")), 2),
+                "excess_vs_tier0_pct": _round(excess, 4),
+                "sharpe": _round(sharpe, 2),
+                "sortino": _round(opt_finite_float(row.get("sortino_net")), 2),
+                "max_drawdown_pct": _round(max_dd, 4),
+                "current_drawdown_pct": _round(opt_finite_float(row.get("current_dd_net_pct")), 4),
+                "positive_days_pct": _round(_num(row, ("positive_days_net_pct", "positive_days_pct")), 1),
+                "days_tracked": int(opt_finite_float(row.get("days_tracked")) or 0),
+                "fund_weight_pct": fund_weights.get(pid),
+                "positions_count": len(open_rows),
+                "gross_exposure_usd": _round(gross_notional),
+                "net_exposure_usd": _round(sum(signed_vals)) if signed_vals else None,
+                "open_pnl_usd": _round(sum(open_pnl_vals)) if open_pnl_vals else None,
+                "positions": open_rows[:MAX_POSITIONS],
+                "positions_truncated": len(open_rows) > MAX_POSITIONS,
+                "curve": curve,
+            }
+        )
+
+    start_days = [p["curve"]["dates"][0] for p in portfolios if p.get("curve")]
+    first_day = min(start_days) if start_days else None
+    benchmarks: list[dict[str, Any]] = []
+    if tier0_shares:
+        days = sorted(tier0_shares)
+        base = tier0_shares[days[0]] or 1.0
+        vals = [round((tier0_shares[d] / base - 1.0) * 100.0, 4) for d in days]
+        benchmarks.append(
+            {
+                "id": "bench_tier0",
+                "name": "Tier-0 lending",
+                "kind": "tier0",
+                "apr_pct": _round(fallback_apr or None, 3),
+                "return_pct": vals[-1],
+                "curve": {"dates": days[-MAX_CURVE_POINTS:], "return_pct": vals[-MAX_CURVE_POINTS:]},
+            }
+        )
+    for bench_id in BENCHMARK_CURVE_IDS:
+        bench = _rebased_benchmark(curves.get(bench_id), first_day)
+        if bench is not None:
+            benchmarks.append(bench)
+
+    trial = trial_scoreboard(read_json_safe(data_root / "hl_autopilot" / "forward_trial" / "summary.json"))
+
+    running = [p for p in portfolios if p["status"] == "running"]
+    return {
+        "generated_at_utc": datetime.now(tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
+        "stale_after_hours": STALE_AFTER_HOURS,
+        "summary": {
+            "portfolios": len(portfolios),
+            "running": len(running),
+            "open_positions": sum(p["positions_count"] for p in portfolios),
+            "best_id": max(
+                (p for p in portfolios if p.get("return_pct") is not None),
+                key=lambda p: p["return_pct"],
+                default={"id": None},
+            )["id"],
+        },
+        "portfolios": portfolios,
+        "benchmarks": benchmarks,
+        "trial": trial,
+        "gaps": [
+            "trial_profiles_have_no_positions",
+            "curves_are_daily",
+        ],
+    }
+
+
+__all__ = [
+    "MAX_POSITIONS",
+    "STALE_AFTER_HOURS",
+    "build_portfolio_compare_payload",
+    "compact_position",
+]

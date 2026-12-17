@@ -20,6 +20,7 @@ function topLevelOverviewKeys(src: string): Set<string> {
 describe("dataScope", () => {
   it("scopes Home to the ?include= subset", () => {
     expect(overviewScopeFor("home")).toBe("home");
+    expect(overviewScopeFor("portfolios")).toBe("home");
     for (const ws of ["portfolio", "radar", "analytics", "system", "wallet"] as WorkspaceId[]) {
       expect(overviewScopeFor(ws)).toBe("full");
     }
@@ -40,7 +41,7 @@ describe("dataScope", () => {
     for (const ws of ["home", "portfolio", "strategies", "analytics", "lab"] as WorkspaceId[]) {
       expect(workspaceNeedsAnalytics(ws)).toBe(true);
     }
-    for (const ws of ["wallet", "radar", "pipeline", "changelog", "activity", "api", "system"] as WorkspaceId[]) {
+    for (const ws of ["wallet", "portfolios", "radar", "pipeline", "changelog", "activity", "api", "system"] as WorkspaceId[]) {
       expect(workspaceNeedsAnalytics(ws)).toBe(false);
     }
   });

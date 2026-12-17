@@ -1,5 +1,6 @@
 import { BriefcaseIcon } from "@phosphor-icons/react/dist/csr/Briefcase";
 import { ChartLineUpIcon } from "@phosphor-icons/react/dist/csr/ChartLineUp";
+import { ChartBarIcon } from "@phosphor-icons/react/dist/csr/ChartBar";
 import { ClockCounterClockwiseIcon } from "@phosphor-icons/react/dist/csr/ClockCounterClockwise";
 import { CodeIcon } from "@phosphor-icons/react/dist/csr/Code";
 import { FileTextIcon } from "@phosphor-icons/react/dist/csr/FileText";
@@ -64,6 +65,9 @@ const LiveAccountTab = lazy(() =>
 );
 const MarketRadarWorkspace = lazy(() =>
   import("./components/MarketRadarWorkspace").then((m) => ({ default: m.MarketRadarWorkspace })),
+);
+const PortfoliosWorkspace = lazy(() =>
+  import("./components/PortfoliosWorkspace").then((m) => ({ default: m.PortfoliosWorkspace })),
 );
 const PortfolioWorkspace = lazy(() =>
   import("./components/PortfolioWorkspace").then((m) => ({ default: m.PortfolioWorkspace })),
@@ -169,6 +173,7 @@ const NAV_GROUPS: NavGroupDef[] = [
     ru: "Портфель",
     items: [
       { id: "portfolio", icon: <RadioButtonIcon size={18} />, en: "Autopilot Fund", ru: "Автопилот-фонд", defaultSub: "summary" },
+      { id: "portfolios", icon: <ChartBarIcon size={18} />, en: "Compare portfolios", ru: "Сравнение портфелей" },
       { id: "wallet", icon: <WalletIcon size={18} />, en: "My Wallet", ru: "Мой кошелёк" },
     ],
   },
@@ -222,6 +227,7 @@ const SIMPLE_MORE_NAV: SimpleNavItem[] = NAV_GROUPS.flatMap((group) => group.ite
 const ROUTE_TITLES: Record<WorkspaceId, { en: string; ru: string; groupEn?: string; groupRu?: string }> = {
   home: { en: "Overview", ru: "Главная" },
   portfolio: { en: "Autopilot Fund", ru: "Автопилот-фонд", groupEn: "Portfolio", groupRu: "Портфель" },
+  portfolios: { en: "Compare portfolios", ru: "Сравнение портфелей", groupEn: "Portfolio", groupRu: "Портфель" },
   wallet: { en: "My Wallet", ru: "Мой кошелёк", groupEn: "Portfolio", groupRu: "Портфель" },
   radar: { en: "Market Radar", ru: "Сканер рынка", groupEn: "Markets", groupRu: "Рынок" },
   strategies: { en: "Strategy Catalog", ru: "Каталог стратегий", groupEn: "Strategies", groupRu: "Стратегии" },
@@ -606,6 +612,7 @@ function Desk() {
 
   const bypassLoadingGate =
     workspace === "wallet" ||
+    workspace === "portfolios" ||
     workspace === "radar" ||
     workspace === "api" ||
     workspace === "activity" ||
@@ -1038,6 +1045,8 @@ function Desk() {
                   onOpenStrategy={(id) => setQuickStrategyId(id)}
                 />
               )}
+
+              {workspace === "portfolios" && <PortfoliosWorkspace onOpenStrategy={(id) => setQuickStrategyId(id)} />}
 
               {workspace === "radar" && (
                 <MarketRadarWorkspace
