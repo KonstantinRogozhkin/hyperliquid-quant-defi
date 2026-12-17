@@ -224,3 +224,14 @@ export function getStrategyGuideMeta(rawId: string | null | undefined): Strategy
   if (!rawId) return undefined;
   return META_LOOKUP.get(rawId);
 }
+
+/** Short display name for a fund sleeve: guide title without its parenthetical explanation, or a cleaned raw id. */
+export function humanSleeveName(rawName: string, lang: "en" | "ru"): string {
+  const guide = getStrategyGuideMeta(rawName);
+  if (guide) {
+    const full = lang === "ru" ? guide.title.ru : guide.title.en;
+    // Strip long parenthetical explanations so legend chips stay crisp
+    return full.replace(/\s*\([^)]*\)\s*/g, "").trim();
+  }
+  return rawName.replace(/_paper$/, "").replace(/_/g, " ");
+}
