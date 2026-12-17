@@ -62,16 +62,6 @@ export function TrendDelta({ pct, title }: { pct: number | null; title?: string 
   );
 }
 
-function pickWindow(points: TimePoint[]): TimePoint[] {
-  if (points.length < 2) return points;
-  const end = points[points.length - 1].ts;
-  for (const span of [DAY, 3 * DAY, 7 * DAY]) {
-    const win = points.filter((p) => p.ts >= end - span);
-    if (win.length >= 6) return win;
-  }
-  return points.slice(-60);
-}
-
 function axisTicks(start: number, end: number, lang: "en" | "ru"): Array<{ ts: number; label: string }> {
   const span = end - start;
   if (span <= 0) return [];
@@ -97,8 +87,9 @@ function axisTicks(start: number, end: number, lang: "en" | "ru"): Array<{ ts: n
 }
 
 /**
- * Autopilot fund equity over the most recent window with a UTC time axis.
- * Prefers intraday fund ticks; falls back to the daily payback history.
+ * Autopilot fund equity over its whole life (since launch) with a UTC time axis.
+ * Prefers fund ticks (the backend thins older history and keeps recent ticks dense);
+ * falls back to the daily payback history.
  */
 export function FundEquityChart({
   ticks,
@@ -113,12 +104,12 @@ export function FundEquityChart({
 }) {
   const { t, lang } = useLang();
   const gradId = useId();
-  let points = pickWindow(tickSeries(ticks));
+  let points = tickSeries(ticks);
   if (points.length < 2) {
     points = (history ?? [])
       .map((p) => ({ ts: Date.parse(`${p.date}T00:00:00Z`), value: num(p.equity_usd) }))
       .filter((p): p is TimePoint => Number.isFinite(p.ts) && p.value !== null && p.value > 0)
-      .slice(-40);
+      .sort((a, b) => a.ts - b.ts);
   }
   if (points.length < 2) return null;
 
@@ -158,7 +149,7 @@ export function FundEquityChart({
           viewBox={`0 0 ${w} ${h}`}
           preserveAspectRatio="none"
           role="img"
-          aria-label={t("Autopilot fund equity, UTC", "Капитал Автопилот-фонда, UTC")}
+          aria-label={t("Autopilot fund equity since launch, UTC", "Капитал Автопилот-фонда с запуска, UTC")}
         >
           <defs>
             <linearGradient id={gradId} x1="0" x2="0" y1="0" y2="1">

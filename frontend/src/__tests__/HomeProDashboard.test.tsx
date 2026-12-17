@@ -121,6 +121,21 @@ it("draws intraday fund equity with an hourly UTC axis and falls back to daily h
   expect(dayLabels[0].textContent).toMatch(/Dec/);
 });
 
+it("plots fund equity since launch, not just the last day", () => {
+  const end = Date.parse("2026-12-17T14:40:00Z");
+  const launch = Date.parse("2026-11-27T14:40:00Z");
+  const ticks = Array.from({ length: (end - launch) / (4 * HOUR) + 1 }, (_, i) => ({
+    tick_ms: launch + i * 4 * HOUR,
+    net_equity_usd: 250_000 + i * 3,
+  }));
+  render(<LangProvider><FundEquityChart ticks={ticks} equityUsd={250_360} /></LangProvider>);
+  const labels = [...screen.getByTestId("home-fund-chart").querySelectorAll(".fund-chart-axis span")].map((s) => s.textContent);
+  // A whole-life span gets a daily axis starting near launch, not hourly labels of the last 24h.
+  expect(labels.length).toBeGreaterThan(1);
+  expect(labels[0]).toMatch(/Nov/);
+  expect(labels[labels.length - 1]).toMatch(/Dec/);
+});
+
 const session: AuthSessionPayload = {
   authenticated: true,
   address: "0x6b9C00000000000000000000000000000000a3fD",
