@@ -622,6 +622,11 @@ def build_job_specs() -> list[JobSpec]:
             os.environ.get("HL_TESTNET_MAX_CHILD_USD", "250"),
             "--max-entry-spread-bps",
             os.environ.get("HL_TESTNET_MAX_ENTRY_SPREAD_BPS", "15.0"),
+            # Testnet books hold ~$500-3k in the top 5 levels even on BTC/ETH, so the executor's $5k
+            # default (auto-scaled to max($1k, 2x equity) on small accounts) starved every coin for days.
+            # The per-order check (top-5 depth >= 5x order notional) still applies on top of this floor.
+            "--min-entry-top5-depth-usd",
+            os.environ.get("HL_TESTNET_MIN_TOP5_DEPTH_USD", "500"),
             "--max-major-oracle-dev-pct",
             os.environ.get("HL_TESTNET_MAX_MAJOR_ORACLE_DEV_PCT", "0.35"),
         ]
