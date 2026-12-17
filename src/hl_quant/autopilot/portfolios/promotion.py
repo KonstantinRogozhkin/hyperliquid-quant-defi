@@ -1,6 +1,6 @@
 """Promotion Gate: is a virtual portfolio's live track good enough to replace the live fund's policy?
 
-Read only. Nothing here switches the fund: ``ready`` only says the evidence for a one-line change of
+Pure functions: tick ledgers (DataFrames) in, a dict out; no file is read here. Read only. Nothing here switches the fund: ``ready`` only says the evidence for a one-line change of
 ``config/portfolios/autopilot.yaml`` exists. The fund owner still makes that change in a reviewed PR.
 
 Both tick ledgers (``hl_autopilot/ticks.parquet`` and ``hl_portfolios/<id>/ticks.parquet``) are reduced to
@@ -165,13 +165,4 @@ def promotion_gate(candidate_ticks: pd.DataFrame | None, primary_ticks: pd.DataF
     }
 
 
-def read_ledger(path: Any) -> pd.DataFrame | None:
-    """The columns of a tick ledger the gate needs, or None when it cannot be read."""
-    try:
-        frame = pd.read_parquet(path)
-    except Exception:  # noqa: BLE001 - a missing or unreadable ledger only leaves the gate collecting
-        return None
-    return frame[[c for c in LEDGER_COLUMNS if c in frame.columns]]
-
-
-__all__ = ["MIN_DAYS", "daily_excess", "promotion_gate", "read_ledger"]
+__all__ = ["LEDGER_COLUMNS", "MIN_DAYS", "daily_excess", "promotion_gate"]

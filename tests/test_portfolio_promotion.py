@@ -136,3 +136,19 @@ def test_missing_ledgers_leave_the_gate_collecting() -> None:
 def test_ready_means_no_blockers(seed: int) -> None:
     gate = promotion_gate(ledger(42, noisy(0.5, 2.0, seed)), ledger(42))
     assert gate["ready"] == (gate["blockers"] == [])
+
+
+def test_the_gate_is_pure_and_reads_no_files() -> None:
+    """The worker snapshot and the API both call it on ledgers they already hold; paths stay with the caller."""
+    import ast
+    import inspect
+
+    from hl_quant.autopilot.portfolios import promotion
+
+    tree = ast.parse(inspect.getsource(promotion))
+    calls = {
+        node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", "")
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+    }
+    assert not calls & {"read_parquet", "read_json_safe", "open", "read_text", "read_bytes", "glob", "state_dir"}
