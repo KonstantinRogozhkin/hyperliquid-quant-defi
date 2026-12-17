@@ -1,0 +1,9 @@
+# The live paper fund. It keeps its own scheduler job, its state directory (hl_autopilot) and the policy
+# defined in code (PRODUCTION_RISK_POLICY = portfolio V1: fixed neutral weights with profile N limits).
+# This file only lists it next to the other portfolios; editing it does not change the fund.
+id: autopilot
+name: "Autopilot · V1"
+runner: primary
+description: >
+  Live paper fund on portfolio V1: yield stack 45%, Tier-0 15%, CEX x DEX 20%, Micro-Alpha 5%,
+  three XS baskets 15%, every other sleeve 0.

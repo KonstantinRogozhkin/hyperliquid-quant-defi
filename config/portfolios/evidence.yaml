@@ -1,0 +1,26 @@
+# Evidence engine of forward-trial profile D on the sleeves of portfolio V1: capital goes only to a sleeve
+# whose live daily excess over Tier-0 is statistically positive; young or inconclusive sleeves incubate
+# at a small weight, losing ones get 0. Crisis-CTA is not allowed (market-neutral fund).
+id: evidence
+name: "Evidence · V1 sleeves"
+runner: virtual
+enabled: true
+description: Live evidence of excess over Tier-0 decides the weights of the V1 sleeves.
+risk_profile: neutral
+allocator:
+  type: evidence
+  params:
+    min_evidence_days: 10
+    min_t_stat: 2.0
+    max_loss_t_stat: -1.0
+    active_budget: 0.40
+    max_sleeve_weight: 0.20
+    incubation_weight: 0.01
+    max_incubation_total: 0.05
+selection:
+  allowed:
+    - cex_dex_paper
+    - micro_alpha_paper
+    - xs_funding_shock_paper
+    - xs_funding_vr_paper
+    - xs_clv_pressure_paper

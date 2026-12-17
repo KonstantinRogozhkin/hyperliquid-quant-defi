@@ -1,0 +1,332 @@
+"""Multi-portfolio fund: portfolio configs, allocator plug-ins, the portfolio runner and the comparison page."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import pytest
+import yaml
+
+from hl_quant.autopilot.config import AutopilotConfig
+from hl_quant.autopilot.risk_budget import DAY_MS, NEUTRAL, PRODUCTION_RISK_POLICY, RESERVE, FixedTargetPolicy
+from hl_quant.autopilot.tick import run_autopilot_tick
+from hl_quant.common.io import read_json_safe, write_json_atomic
+from hl_quant.autopilot.portfolios import load_portfolio_specs, run_portfolio_ticks
+from hl_quant.autopilot.portfolios.allocators import (
+    EvidencePortfolioPolicy,
+    SleeveSelection,
+    StatisticalPolicy,
+    track_stats,
+)
+from hl_quant.autopilot.portfolios.spec import PortfolioConfigError, parse_portfolio
+from hl_quant.hl_portfolio_compare import build_portfolio_compare_payload
+
+REPO_CONFIG = Path(__file__).resolve().parents[1] / "config"
+T0 = 20500 * DAY_MS + 3_600_000
+MARKET = {
+    "closes": {"BTC": [100.0 + i for i in range(75)], "ETH": [50.0 - i / 10 for i in range(75)]},
+    "mids": {"BTC": 175.0, "ETH": 42.0},
+    "funding": {"BTC": 10.0, "ETH": -5.0},
+}
+V1_SLEEVES = [
+    "cex_dex_paper",
+    "micro_alpha_paper",
+    "xs_funding_shock_paper",
+    "xs_funding_vr_paper",
+    "xs_clv_pressure_paper",
+]
+
+
+def _sleeve(daily: list[float]) -> dict:
+    """A live sleeve whose ticks are exactly one day apart."""
+    return {"active": True, "full_returns": list(daily), "full_returns_dt_hours": [24.0] * len(daily)}
+
+
+def _doc(**overrides) -> dict:
+    doc = {
+        "id": "test_pf",
+        "name": "Test",
+        "allocator": {"type": "max_sharpe", "params": {"core": {"hyperevm_yield_stack": 0.4}, "active_budget": 0.4}},
+        "selection": {"allowed": ["cex_dex_paper"]},
+    }
+    doc.update(overrides)
+    return doc
+
+
+# --- configs -------------------------------------------------------------------------------------
+
+
+def test_repo_portfolios_load_with_the_live_fund_as_primary() -> None:
+    specs = {s.id: s for s in load_portfolio_specs(REPO_CONFIG)}
+    assert set(specs) >= {"autopilot", "evidence", "max_sharpe", "risk_parity"}
+    primary = specs["autopilot"]
+    assert primary.is_primary and primary.policy is PRODUCTION_RISK_POLICY
+    assert primary.state_dir(Path("/d")) == Path("/d/hl_autopilot")
+    assert isinstance(specs["evidence"].policy, EvidencePortfolioPolicy)
+    assert isinstance(specs["max_sharpe"].policy, StatisticalPolicy) and specs["max_sharpe"].allocator == "max_sharpe"
+    assert specs["max_sharpe"].state_dir(Path("/d")) == Path("/d/hl_portfolios/max_sharpe")
+    assert not specs["risk_parity"].enabled
+    for spec in specs.values():
+        # Every portfolio of the market-neutral fund keeps profile N's limits.
+        assert spec.policy.net_delta_cap == NEUTRAL.net_delta_cap
+        assert spec.policy.cta_cap == NEUTRAL.cta_cap
+        assert spec.policy.coin_cap == NEUTRAL.coin_cap
+    # The new portfolios hold the same sleeves as V1, and no Crisis-CTA.
+    for pid in ("evidence", "max_sharpe"):
+        policy = specs[pid].policy
+        assert isinstance(policy, (EvidencePortfolioPolicy, StatisticalPolicy))
+        assert sorted(policy.selection.allowed) == sorted(V1_SLEEVES)
+
+
+@pytest.mark.parametrize(
+    ("override", "message"),
+    [
+        ({"allocator": {"type": "magic"}}, "allocator.type"),
+        ({"selection": {"allowed": ["no_such_sleeve"]}}, "unknown sleeves"),
+        ({"limits": {"leverage": 3}}, "unknown limits"),
+        ({"id": "autopilot"}, "primary"),
+        ({"runner": "primary"}, "primary"),
+        ({"id": "Bad Id"}, "id must match"),
+        (
+            {
+                "allocator": {
+                    "type": "max_sharpe",
+                    "params": {"core": {"hyperevm_yield_stack": 0.8}, "active_budget": 0.4},
+                }
+            },
+            "exceed",
+        ),
+        (
+            {"allocator": {"type": "fixed", "targets": {"cex_dex_paper": 0.7, "micro_alpha_paper": 0.5}}},
+            "more than 100%",
+        ),
+        ({"allocator": {"type": "evidence", "params": {"warp": 1}}}, "unknown evidence params"),
+        ({"capital_usd": -5}, "positive"),
+    ],
+)
+def test_invalid_portfolio_files_are_rejected(override: dict, message: str) -> None:
+    with pytest.raises(PortfolioConfigError, match=message):
+        parse_portfolio(_doc(**override), "test.yaml")
+
+
+def test_limits_override_the_named_risk_profile_and_fixed_targets_build_a_fixed_policy() -> None:
+    spec = parse_portfolio(
+        _doc(
+            risk_profile="neutral",
+            limits={"net_delta_cap": 0.01},
+            allocator={"type": "fixed", "targets": {"cex_dex_paper": 0.3, "hyperevm_yield_stack": 0.5}},
+            selection=None,
+        ),
+        "t.yaml",
+    )
+    assert isinstance(spec.policy, FixedTargetPolicy)
+    assert spec.policy.net_delta_cap == 0.01 and spec.policy.xs_cap == NEUTRAL.xs_cap
+    assert spec.policy.target_map() == {"cex_dex_paper": 0.3, "hyperevm_yield_stack": 0.5}
+
+
+def test_duplicate_ids_are_rejected(tmp_path: Path) -> None:
+    folder = tmp_path / "portfolios"
+    folder.mkdir()
+    for name in ("a.yaml", "b.yaml"):
+        (folder / name).write_text(yaml.safe_dump(_doc()), encoding="utf-8")
+    with pytest.raises(PortfolioConfigError, match="duplicate"):
+        load_portfolio_specs(tmp_path)
+
+
+# --- allocators ----------------------------------------------------------------------------------
+
+
+def _base() -> dict[str, float]:
+    return {"hyperevm_yield_stack": 0.3, RESERVE: 0.2, "crisis_cta": 0.05, **{k: 0.09 for k in V1_SLEEVES}}
+
+
+def test_max_sharpe_prefers_the_better_sleeve_drops_losers_and_respects_budget() -> None:
+    rng = np.random.default_rng(1)
+    good = list(0.0006 + 0.0002 * rng.standard_normal(40))
+    meh = list(0.0003 + 0.0008 * rng.standard_normal(40))
+    bad = list(-0.0005 + 0.0003 * rng.standard_normal(40))
+    sleeves = {
+        "cex_dex_paper": _sleeve(good),
+        "micro_alpha_paper": _sleeve(meh),
+        "xs_funding_shock_paper": _sleeve(bad),
+        "xs_funding_vr_paper": _sleeve(good[:3]),  # too young: incubates
+        "xs_clv_pressure_paper": {"active": False},
+    }
+    policy = StatisticalPolicy(
+        method="max_sharpe",
+        selection=SleeveSelection(allowed=tuple(V1_SLEEVES)),
+        core=(("hyperevm_yield_stack", 0.45),),
+        active_budget=0.40,
+        max_sleeve_weight=0.20,
+        incubation_weight=0.01,
+    )
+    weights, record = policy.allocate(sleeves, _base(), tier0_apr_pct=4.0, min_tier0_weight=0.10)
+    assert weights["hyperevm_yield_stack"] == pytest.approx(0.45)
+    assert weights["crisis_cta"] == 0.0  # not allowed
+    assert weights["xs_funding_shock_paper"] == 0.0  # negative excess over Tier-0
+    assert weights["xs_funding_vr_paper"] == pytest.approx(0.01)
+    assert weights["cex_dex_paper"] == pytest.approx(0.20)  # capped
+    assert 0.0 < weights["micro_alpha_paper"] <= 0.20
+    assert sum(weights.values()) == pytest.approx(1.0)
+    assert weights[RESERVE] >= 0.10
+    assert record["dropped_by_selection"] == {"xs_clv_pressure_paper": "inactive"}
+    assert record["incubating"] == ["xs_funding_vr_paper"]
+
+
+def test_risk_parity_weights_are_inverse_volatility() -> None:
+    rng = np.random.default_rng(2)
+    calm = list(0.0002 + 0.0005 * rng.standard_normal(30))
+    wild = list(0.0002 + 0.0020 * rng.standard_normal(30))
+    sleeves = {"cex_dex_paper": _sleeve(calm), "micro_alpha_paper": _sleeve(wild)}
+    policy = StatisticalPolicy(
+        method="risk_parity",
+        selection=SleeveSelection(allowed=("cex_dex_paper", "micro_alpha_paper")),
+        active_budget=0.30,
+        max_sleeve_weight=0.30,
+    )
+    weights, _ = policy.allocate(sleeves, _base(), tier0_apr_pct=4.0)
+    ratio = weights["cex_dex_paper"] / weights["micro_alpha_paper"]
+    expected = np.std(wild, ddof=1) / np.std(calm, ddof=1)
+    assert ratio == pytest.approx(expected, rel=1e-6)
+    assert weights["cex_dex_paper"] + weights["micro_alpha_paper"] == pytest.approx(0.30)
+
+
+def test_active_part_shrinks_to_keep_the_tier0_floor() -> None:
+    sleeves = {k: _sleeve([0.001, 0.0011, 0.0009] * 5) for k in V1_SLEEVES}
+    policy = StatisticalPolicy(
+        method="risk_parity",
+        selection=SleeveSelection(allowed=tuple(V1_SLEEVES)),
+        core=(("hyperevm_yield_stack", 0.60),),
+        active_budget=0.40,
+        max_sleeve_weight=0.40,
+    )
+    weights, record = policy.allocate(sleeves, _base(), tier0_apr_pct=4.0, min_tier0_weight=0.10)
+    assert weights[RESERVE] == pytest.approx(0.10)
+    assert record["active_scale"] == pytest.approx(0.75)
+
+
+def test_selection_filters_on_sharpe_and_drawdown_only_after_min_track() -> None:
+    losing = _sleeve([-0.002] * 20)
+    young = _sleeve([-0.002] * 3)
+    selection = SleeveSelection(min_track_days=10, min_sharpe=0.0, max_drawdown_pct=50.0)
+    assert selection.rejects("cex_dex_paper", losing, tier0_apr_pct=4.0) == "sharpe_below_min"
+    assert selection.rejects("cex_dex_paper", young, tier0_apr_pct=4.0) is None
+    deep = SleeveSelection(max_drawdown_pct=1.0)
+    assert deep.rejects("cex_dex_paper", _sleeve([0.01, -0.03, 0.01, 0.01]), tier0_apr_pct=0.0) == "drawdown_above_max"
+    stats = track_stats(np.asarray([0.01, -0.03, 0.01]), tier0_apr_pct=0.0)
+    assert stats["max_drawdown_pct"] == pytest.approx(3.0)
+
+
+def test_evidence_portfolio_never_funds_sleeves_outside_its_selection() -> None:
+    sleeves = {k: _sleeve([0.002] * 20) for k in [*V1_SLEEVES, "crisis_cta", "stat_arb_paper"]}
+    base = {**_base(), "stat_arb_paper": 0.05}
+    policy = EvidencePortfolioPolicy(selection=SleeveSelection(allowed=tuple(V1_SLEEVES)))
+    weights, record = policy.allocate(sleeves, base, tier0_apr_pct=4.0, min_tier0_weight=0.10)
+    assert weights["crisis_cta"] == 0.0 and weights["stat_arb_paper"] == 0.0
+    assert set(record["dropped_by_selection"]) == {"crisis_cta", "stat_arb_paper"}
+    assert any(weights[k] > 0 for k in V1_SLEEVES)
+    assert sum(weights.values()) == pytest.approx(1.0)
+
+
+# --- runner and comparison page --------------------------------------------------------------------
+
+
+def _seed(root: Path) -> None:
+    write_json_atomic(
+        root / "hl_cex_dex_paper/state.json",
+        {
+            "equity_usd": 100000,
+            "cum_costs_usd": 40,
+            "positions": {"BTC": {"hl_notional_usd": 30000, "cex_notional_usd": 30000, "hl_sign": -1}},
+        },
+    )
+    write_json_atomic(
+        root / "hl_xs_funding_shock_paper/state.json",
+        {"equity_usd": 60000, "cum_costs_usd": 15, "positions": {"ETH": {"signed_notional_usd": -9000}}},
+    )
+
+
+def _tree(directory: Path) -> dict[str, bytes]:
+    return {str(p.relative_to(directory)): p.read_bytes() for p in sorted(directory.rglob("*")) if p.is_file()}
+
+
+def _specs(tmp_path: Path) -> list:
+    folder = tmp_path / "config" / "portfolios"
+    folder.mkdir(parents=True)
+    for name in ("autopilot", "evidence", "max_sharpe", "risk_parity"):
+        (folder / f"{name}.yaml").write_bytes((REPO_CONFIG / "portfolios" / f"{name}.yaml").read_bytes())
+    return load_portfolio_specs(tmp_path / "config")
+
+
+def test_portfolios_tick_in_their_own_ledgers_on_the_fund_snapshot(tmp_path: Path) -> None:
+    root = tmp_path / "paper"
+    _seed(root)
+    cfg = AutopilotConfig(enforce_readiness_caps=True)
+    specs = _specs(tmp_path)
+    for hour in range(3):
+        now = T0 + hour * 3_600_000
+        # The fund's own tick fills this snapshot from the network; a fixed one stands in here.
+        market = {k: dict(v) for k, v in MARKET.items()}
+        res = run_autopilot_tick(
+            data_root=root, cfg=cfg, now_ms=now, risk_policy=PRODUCTION_RISK_POLICY, market_snapshot=dict(market)
+        )
+        fund_before = _tree(root / "hl_autopilot")
+        out = run_portfolio_ticks(root, cfg, market, specs, now_ms=res["state"]["last_tick_ms"])
+        # Portfolios never write into the live fund's ledger.
+        assert _tree(root / "hl_autopilot") == fund_before
+        assert set(out) == {"evidence", "max_sharpe"}  # primary and disabled portfolios are skipped
+        assert all(r["status"] == "ok" for r in out.values()), out
+    for pid in ("evidence", "max_sharpe"):
+        state = read_json_safe(root / "hl_portfolios" / pid / "state.json")
+        assert state is not None
+        assert state["last_tick_ms"] == T0 + 2 * 3_600_000
+        assert state["starting_capital_usd"] == cfg.starting_capital_usd
+        assert len(pd.read_parquet(root / "hl_portfolios" / pid / "ticks.parquet")) == 3
+        assert state["actual_weights"].get("crisis_cta", 0.0) == 0.0
+    assert not (root / "hl_portfolios" / "risk_parity").exists()
+    last_run = read_json_safe(root / "hl_portfolios" / "last_run.json")
+    assert last_run is not None and last_run["ts_ms"] == T0 + 2 * 3_600_000
+
+    payload = build_portfolio_compare_payload(root, analytics={}, portfolio_specs=specs)
+    by_id = {p["id"]: p for p in payload["portfolios"]}
+    row = by_id["pf_max_sharpe"]
+    assert row["group"] == "fund" and row["allocator"] == "max_sharpe" and row["status"] == "running"
+    assert row["starting_capital_usd"] == cfg.starting_capital_usd
+    assert row["curve"] and row["curve"]["dates"]
+    assert by_id["pf_evidence"]["allocator"] == "evidence"
+    assert "pf_risk_parity" not in by_id
+
+
+def test_one_failing_portfolio_does_not_stop_the_others(tmp_path: Path, monkeypatch) -> None:
+    root = tmp_path / "paper"
+    _seed(root)
+    cfg = AutopilotConfig(enforce_readiness_caps=True)
+    specs = _specs(tmp_path)
+    from hl_quant.autopilot.portfolios import runner
+
+    real = runner.run_autopilot_tick
+
+    def flaky(**kwargs):
+        if kwargs["state_dir"].name == "evidence":
+            raise RuntimeError("boom")
+        return real(**kwargs)
+
+    monkeypatch.setattr(runner, "run_autopilot_tick", flaky)
+    out = run_portfolio_ticks(root, cfg, {k: dict(v) for k, v in MARKET.items()}, specs, now_ms=T0)
+    assert out["evidence"] == {"status": "failed", "error": "RuntimeError"}
+    assert out["max_sharpe"]["status"] == "ok"
+    with pytest.raises(ValueError):
+        run_portfolio_ticks(root, cfg, {}, specs, now_ms=T0)
+
+
+def test_broken_portfolio_config_hides_only_the_virtual_portfolios(tmp_path: Path, monkeypatch) -> None:
+    from hl_quant import hl_portfolio_compare as compare
+
+    folder = tmp_path / "portfolios"
+    folder.mkdir()
+    (folder / "x.yaml").write_text("id: 5\n", encoding="utf-8")
+    monkeypatch.setattr(compare, "CONFIG_ROOT", tmp_path)
+    payload = compare.build_portfolio_compare_payload(tmp_path, analytics={})
+    assert payload["portfolios"] == []
