@@ -895,3 +895,13 @@ export function getStrategyGuide(rawId: string | null | undefined): StrategyGuid
   if (!rawId) return undefined;
   return GUIDE_LOOKUP.get(rawId);
 }
+
+/** Human name of a fund sleeve or strategy id: the guide title without its parenthesised note, else the id. */
+export function sleeveDisplayName(rawName: string, lang: "en" | "ru"): string {
+  const guide = getStrategyGuide(rawName);
+  if (guide) {
+    const full = lang === "ru" ? guide.title.ru : guide.title.en;
+    return full.replace(/\s*\([^)]*\)\s*/g, "").trim();
+  }
+  return rawName.replace(/_paper$/, "").replace(/_/g, " ");
+}

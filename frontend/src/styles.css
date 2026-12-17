@@ -7864,3 +7864,14 @@ tr.deal-row:focus-visible .deal-chevron {
 .pf-detail-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px 16px; margin-bottom: 12px; }
 .pf-subtitle { margin: 8px 0 6px; font-size: 14px; }
 .pf-note { margin: 0; font-size: 12px; }
+.pf-link { background: none; border: 0; padding: 0; color: inherit; font: inherit; text-align: left; cursor: pointer; text-decoration: underline dotted rgba(148, 163, 184, 0.6); text-underline-offset: 3px; }
+.pf-link:hover, .pf-link:focus-visible { color: var(--cyan); text-decoration: underline; }
+.pf-group-row th { padding-top: 12px; font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); text-align: left; background: transparent; }
+.pf-row:hover .pf-link { color: var(--cyan); }
+.pf-page-grid { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 16px; }
+@media (max-width: 960px) { .pf-page-grid { grid-template-columns: minmax(0, 1fr); } }
+.pf-limits { margin: 0; display: grid; gap: 6px; }
+.pf-limit { display: flex; justify-content: space-between; gap: 12px; padding: 4px 0; border-bottom: 1px solid var(--border, rgba(148, 163, 184, 0.15)); font-size: 13px; }
+.pf-limit dt { margin: 0; }
+.pf-limit dd { margin: 0; white-space: nowrap; }
+.pf-gate-meter { margin-bottom: 12px; }
