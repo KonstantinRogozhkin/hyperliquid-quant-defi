@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import { PaybackFanChart } from "./Charts";
 import { KpiLabel, SectionTitle, Th } from "./Tooltip";
-import { fmtCostUsd, fmtPct, fmtSignedUsd, fmtUsd, signCls } from "../helpers";
+import { fmtCostUsd, fmtDuration, fmtPct, fmtSignedUsd, fmtUsd, signCls } from "../helpers";
 import { useLang } from "../i18n";
 import type {
   OverviewPayload,
@@ -182,8 +182,8 @@ export function CapitalPaybackTab({
         <td className={`num ${signCls(row.basis_mtm_usd)}`}>{fmtSignedUsd(row.basis_mtm_usd)}</td>
         <td style={{ minWidth: 145 }}>
           <div className="bar-meta mono">
-            <span>{rowFeePct.toFixed(0)}%</span>
-            <span className="muted">{rowRawPct > 100 ? `(${rowRawPct.toFixed(0)}%)` : ""}</span>
+            <span>{fmtPct(rowFeePct, 0, false)}</span>
+            <span className="muted">{rowRawPct > 100 ? `(${fmtPct(rowRawPct, 0, false)})` : ""}</span>
           </div>
           <div className="bar-track">
             <div
@@ -208,7 +208,7 @@ export function CapitalPaybackTab({
             Number.isFinite(row.eta_target_mode_days) &&
             row.eta_target_mode_days > 0 && (
               <div className="section-sub mono">
-                {t("At target APR", "В рабочем режиме")}: ~{row.eta_target_mode_days.toFixed(1)}
+                {t("At target APR", "В рабочем режиме")}: ~{fmtDuration(row.eta_target_mode_days)}
                 {t("d", "д")}
               </div>
             )}
@@ -227,7 +227,7 @@ export function CapitalPaybackTab({
           <strong>{d.symbol}</strong>
           {typeof d.hours_held === "number" && Number.isFinite(d.hours_held) && (
             <div className="section-sub">
-              {d.hours_held.toFixed(1)} {t("h held", "ч в сделке")}
+              {fmtDuration(d.hours_held, ` ${t("h held", "ч в сделке")}`)}
             </div>
           )}
         </td>
@@ -241,7 +241,7 @@ export function CapitalPaybackTab({
         <td className={`num ${signCls(d.basis_mtm_usd)}`}>{fmtSignedUsd(d.basis_mtm_usd)}</td>
         <td style={{ minWidth: 120 }}>
           <div className="bar-meta mono">
-            <span>{dealPb.toFixed(0)}%</span>
+            <span>{fmtPct(dealPb, 0, false)}</span>
           </div>
           <div className="bar-track">
             <div
@@ -251,7 +251,7 @@ export function CapitalPaybackTab({
           </div>
           {carryPb !== null && carryPb > dealPb + 1.0 && (
             <div className="section-sub">
-              {t("Funding only", "Фандингом")}: {carryPb.toFixed(0)}%
+              {t("Funding only", "Фандингом")}: {fmtPct(carryPb, 0, false)}
             </div>
           )}
         </td>
@@ -284,7 +284,7 @@ export function CapitalPaybackTab({
             {fmtCostUsd(row.daily_fee_burn_usd)}/{t("d", "д")}
           </strong>
           {typeof row.recovery_days_at_15pct_apr === "number" && row.recovery_days_at_15pct_apr > 0
-            ? ` · ${t("15% APR recovery", "возврат при 15% APR")}: ~${row.recovery_days_at_15pct_apr.toFixed(0)}${t("d", "д")}`
+            ? ` · ${t("15% APR recovery", "возврат при 15% APR")}: ~${fmtDuration(row.recovery_days_at_15pct_apr, t("d", "д"), 0)}`
             : ""}
         </div>
         <div style={{ fontSize: 13 }}>{isRu ? row.note_ru : row.note_en}</div>
@@ -432,9 +432,9 @@ export function CapitalPaybackTab({
               : atParIdle
                 ? t("In Cash", "В кэше")
                 : typeof s.eta_breakeven_days === "number" && Number.isFinite(s.eta_breakeven_days) && s.eta_breakeven_days > 0
-                  ? `~${s.eta_breakeven_days.toFixed(1)} ${t("days", "дн.")}`
+                  ? `~${fmtDuration(s.eta_breakeven_days, ` ${t("days", "дн.")}`)}`
                   : typeof s.eta_target_mode_days === "number" && Number.isFinite(s.eta_target_mode_days) && s.eta_target_mode_days > 0
-                    ? `~${s.eta_target_mode_days.toFixed(1)} ${t("d (target)", "дн. (цель)")}`
+                    ? `~${fmtDuration(s.eta_target_mode_days, ` ${t("d (target)", "дн. (цель)")}`)}`
                     : "—"}
           </div>
           <div className="kpi-sub">
@@ -450,7 +450,7 @@ export function CapitalPaybackTab({
         <div className="card">
           <KpiLabel k="kpiFeeRecovery" />
           <div className="kpi-value">
-            {rawFeePct > 100 ? `${rawFeePct.toFixed(0)}%` : `${feePct.toFixed(1)}%`}
+            {rawFeePct > 100 ? fmtPct(rawFeePct, 0, false) : fmtPct(feePct, 1, false)}
           </div>
           <div className="bar-track" style={{ marginTop: 8, marginBottom: 6 }}>
             <div
@@ -475,8 +475,8 @@ export function CapitalPaybackTab({
             <SectionTitle k="secPaybackFan" suffix={` · ${isRu ? s.label_ru : s.label_en}`} />
             <div className="section-sub">
               {t(
-                `Formula: Breakeven Days = (Gap + Est. Exit Fee) / Net Daily Carry · Working target ${safeNum(s.target_working_apr_pct).toFixed(1)}% APR`,
-                `Формула: Дней до нуля = (Отставание от старта + Комиссия выхода) / Чистая скорость $/день · Целевой режим ${safeNum(s.target_working_apr_pct).toFixed(1)}% годовых`,
+                `Formula: Breakeven Days = (Gap + Est. Exit Fee) / Net Daily Carry · Working target ${fmtPct(safeNum(s.target_working_apr_pct), 1, false)} APR`,
+                `Формула: Дней до нуля = (Отставание от старта + Комиссия выхода) / Чистая скорость $/день · Целевой режим ${fmtPct(safeNum(s.target_working_apr_pct), 1, false)} годовых`,
               )}
             </div>
           </div>
@@ -661,7 +661,7 @@ export function CapitalPaybackTab({
                       }`}
                     >
                       {hasClosed && typeof hitPct === "number"
-                        ? `${cs.paid_back_count}/${cs.closed_count} (${hitPct.toFixed(0)}%)`
+                        ? `${cs.paid_back_count}/${cs.closed_count} (${fmtPct(hitPct, 0, false)})`
                         : t("0 closed yet", "Пока без закрытий")}
                     </span>
                   </div>
@@ -669,7 +669,7 @@ export function CapitalPaybackTab({
                     {t("Avg hold", "Средн. удержание")}:{" "}
                     <strong>
                       {typeof cs.avg_hold_hours === "number"
-                        ? `${cs.avg_hold_hours.toFixed(1)} ${t("h", "ч")}`
+                        ? fmtDuration(cs.avg_hold_hours, ` ${t("h", "ч")}`)
                         : "—"}
                     </strong>
                     {" · "}
@@ -708,7 +708,7 @@ export function CapitalPaybackTab({
                         {cd.closed_at_utc === "Closed" ? t("Closed", "Закрыта") : cd.closed_at_utc}
                       </td>
                       <td className="num mono">
-                        {typeof cd.hours_held === "number" ? `${cd.hours_held.toFixed(1)} ${t("h", "ч")}` : "—"}
+                        {typeof cd.hours_held === "number" ? fmtDuration(cd.hours_held, ` ${t("h", "ч")}`) : "—"}
                       </td>
                       <td className="num warn">{fmtCostUsd(cd.round_trip_cost_usd)}</td>
                       <td className={`num ${signCls(cd.net_pnl_usd)}`}>
@@ -778,7 +778,7 @@ export function CapitalPaybackTab({
                     </td>
                     <td className="mono">{bl.symbol}</td>
                     <td className="num mono">
-                      {bl.days_to_maturity.toFixed(1)} {t("d", "дн.")}
+                      {fmtDuration(bl.days_to_maturity, ` ${t("d", "дн.")}`)}
                     </td>
                     <td className="num pos">
                       <strong>{fmtPct(bl.fixed_bid_apr_pct, 2)}</strong>
@@ -914,7 +914,7 @@ export function CapitalPaybackTab({
               <div className="section-sub">{isRu ? goLiveGate.summary_ru : goLiveGate.summary_en}</div>
             </div>
             <span className={`badge ${goLiveGate.ready_for_mainnet ? "badge-ok" : "badge-cyan"}`}>
-              {goLiveGate.passed_count}/{goLiveGate.total_count} ({goLiveGate.readiness_pct.toFixed(0)}%) ·{" "}
+              {goLiveGate.passed_count}/{goLiveGate.total_count} ({fmtPct(goLiveGate.readiness_pct, 0, false)}) ·{" "}
               {goLiveGate.ready_for_mainnet
                 ? t("Ready for Mainnet", "Готово к Mainnet")
                 : t("Accumulating Stats", "Сбор статистики")}

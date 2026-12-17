@@ -59,6 +59,7 @@ function PerformanceChart({ points, mode }: { points: Array<{ ts: number; value:
   const x = (ts: number) => ((ts - start) / span) * w;
   const y = (v: number) => h - pad - ((h - pad * 2) * (v - min)) / vspan;
   const coords = points.map((p) => [x(p.ts), y(p.value)] as const);
+  // numeric-policy: svg
   const line = coords.map(([cx, cy], i) => `${i ? "L" : "M"}${cx.toFixed(1)},${cy.toFixed(1)}`).join(" ");
   const zero = y(0);
   const area = `${line} L${w},${zero} L0,${zero} Z`;

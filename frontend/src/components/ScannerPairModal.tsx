@@ -90,6 +90,7 @@ export function FundingChart({ funding, scanner }: { funding: ScannerFundingPoin
   const barW = Math.max(1, (W - PL - PR) / funding.length - 1);
 
   const linePath = (pts: Array<[number, number]>) =>
+    // numeric-policy: svg
     pts.map(([x, y], i) => `${i === 0 ? "M" : "L"}${x.toFixed(1)},${y.toFixed(1)}`).join(" ");
 
   const onMove = (e: React.MouseEvent<SVGSVGElement>) => {
@@ -125,7 +126,7 @@ export function FundingChart({ funding, scanner }: { funding: ScannerFundingPoin
           <g key={i}>
             <line x1={PL} x2={W - PR} y1={sy(v)} y2={sy(v)} stroke={C_GRID} />
             <text x={PL - 6} y={sy(v) + 3} textAnchor="end" fill={C_AXIS} fontSize="10" fontFamily="monospace">
-              {`${v >= 0 ? "+" : ""}${v.toFixed(Math.abs(hi - lo) < 20 ? 1 : 0)}%`}
+              {fmtPct(v, Math.abs(hi - lo) < 20 ? 1 : 0)}
             </text>
           </g>
         ))}

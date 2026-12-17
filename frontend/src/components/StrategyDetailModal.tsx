@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { GlossaryKey } from "../glossary";
-import { fmtPct, fmtUsd, fx, num, signCls } from "../helpers";
+import { fmtPct, fmtPctNum, fmtScore, fmtUsd, fx, num, signCls } from "../helpers";
 import { useLang } from "../i18n";
 import { getStrategyGuide } from "../strategyGuides";
 import type { HorizonMetrics, LeaderboardRow, MonthlyReturnRow, PnlBridge, StrategyDetailPayload } from "../types";
@@ -43,7 +43,9 @@ function UnderwaterChart({ dates, values }: { dates: string[]; values: Array<num
   const minV = Math.min(-0.05, ...pts.map((p) => p.v));
   const sx = (i: number) => PL + ((W - PL - PR) * i) / (pts.length - 1);
   const sy = (v: number) => PT + ((H - PT - PB) * v) / minV;
+  // numeric-policy: svg
   const line = pts.map((p, i) => `${i === 0 ? "M" : "L"}${sx(i).toFixed(1)},${sy(p.v).toFixed(1)}`).join(" ");
+  // numeric-policy: svg
   const area = `${line} L${sx(pts.length - 1).toFixed(1)},${sy(0).toFixed(1)} L${sx(0).toFixed(1)},${sy(0).toFixed(1)} Z`;
   const worst = pts.reduce((a, b) => (b.v < a.v ? b : a), pts[0]);
   const worstI = pts.indexOf(worst);
@@ -53,7 +55,7 @@ function UnderwaterChart({ dates, values }: { dates: string[]; values: Array<num
         <g key={i}>
           <line x1={PL} x2={W - PR} y1={sy(v)} y2={sy(v)} stroke={C_GRID} />
           <text x={PL - 6} y={sy(v) + 3} textAnchor="end" fill={C_AXIS} fontSize="10" fontFamily="monospace">
-            {v === 0 ? "0%" : `${v.toFixed(Math.abs(minV) < 1 ? 2 : 1)}%`}
+            {v === 0 ? "0%" : fmtPct(v, Math.abs(minV) < 1 ? 2 : 1, false)}
           </text>
         </g>
       ))}
@@ -70,7 +72,7 @@ function UnderwaterChart({ dates, values }: { dates: string[]; values: Array<num
             fontSize="10"
             fontFamily="monospace"
           >
-            {worst.v.toFixed(2)}% · {worst.d.slice(0, 10)}
+            {fmtPct(worst.v, 2, false)} · {worst.d.slice(0, 10)}
           </text>
         </g>
       )}
@@ -154,7 +156,7 @@ function MonthlyGrid({ rows }: { rows: MonthlyReturnRow[] }) {
                       background: v === undefined ? undefined : v >= 0 ? `rgba(16,185,129,${alpha})` : `rgba(239,68,68,${alpha})`,
                     }}
                   >
-                    {v === undefined ? <span className="muted">·</span> : `${v >= 0 ? "+" : ""}${v.toFixed(2)}`}
+                    {v === undefined ? <span className="muted">·</span> : fmtPctNum(v, 2)}
                     {v !== undefined && yr.partial_first_month === m ? "*" : ""}
                   </td>
                 );
@@ -180,7 +182,7 @@ export function ScoreBar({ k, value }: { k: GlossaryKey; value: number }) {
       <span className="sd-score-track">
         <span style={{ width: `${v}%`, background: color }} />
       </span>
-      <span className="mono sd-score-val">{v.toFixed(0)}</span>
+      <span className="mono sd-score-val">{fmtScore(v)}</span>
     </Tip>
   );
 }
@@ -436,7 +438,7 @@ export function StrategyDetailModal({
                   className={`badge badge-tip ${readiness.tier === "Curated Core" ? "badge-ok" : readiness.tier === "Sandbox" ? "badge-warn" : ""}`}
                   text={`${g("sdReadiness").tip}\n${t("Recommended Autopilot weight", "Рекомендуемый вес в Автопилоте")}: ${fx(readiness.recommended_cap_weight_pct, 0, "%")}`}
                 >
-                  {tierLabel(readiness.tier, t)} · {readiness.score_pct.toFixed(0)}/100
+                  {tierLabel(readiness.tier, t)} · {fmtScore(readiness.score_pct, 100)}
                 </Tip>
               )}
               {s.fee_schedule && <span className="badge mono">{s.fee_schedule}</span>}
@@ -574,7 +576,7 @@ export function StrategyDetailModal({
                         k="sdReadiness"
                         right={
                           <span className="mono muted" style={{ fontSize: 12 }}>
-                            {readiness.score_pct.toFixed(0)}/100 · {tierLabel(readiness.tier, t)}
+                            {fmtScore(readiness.score_pct, 100)} · {tierLabel(readiness.tier, t)}
                           </span>
                         }
                       />

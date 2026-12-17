@@ -101,7 +101,7 @@ describe("StrategyDetailModal", () => {
     expect(within(dialog).getByText("Sandbox · 68/100")).toBeInTheDocument();
     expect(within(dialog).getByRole("img", { name: "Underwater curve" })).toBeInTheDocument();
     expect(dialog.querySelectorAll(".sd-horizon")).toHaveLength(4);
-    expect(within(dialog).getByText("-0.30")).toBeInTheDocument();
+    expect(within(dialog).getByText("-0.3")).toBeInTheDocument();
 
     fireEvent.click(within(dialog).getByRole("button", { name: "Gross" }));
     expect(within(dialog).getByText("+1.2%", { selector: ".dm-kpi > .dm-kpi-value" })).toBeInTheDocument();
