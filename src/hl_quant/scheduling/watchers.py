@@ -1,0 +1,114 @@
+"""Background watchers: reserve peg quotes, the paper risk watch and the live stop watch."""
+
+from __future__ import annotations
+
+from dataclasses import replace
+from datetime import datetime, timezone
+from pathlib import Path
+import sys
+import time
+from typing import Any
+
+from hl_quant.common.run_triggers import RUN_TRIGGER_LIVE_STOP
+from hl_quant.scheduling.base import SchedulerBase
+from hl_quant.scheduling.specs import JobSpec
+
+
+class WatchersMixin(SchedulerBase):
+    """Daemon threads that act between cron slots (started by ``run_forever``)."""
+
+    def _watch_reserve_peg(self, allocator: JobSpec) -> None:
+        """Keep slow EVM RPC retries off the price watcher and allocator threads."""
+        import httpx
+
+        from hl_quant.autopilot.reserve_guard import sample_peg
+
+        with httpx.Client(timeout=5.0) as client:
+            while not self._stop_event.is_set():
+                started = time.monotonic()
+                try:
+                    if allocator.is_enabled()[0]:
+                        sample_peg(self.paper_dir, client, int(time.time() * 1000))
+                except Exception as exc:
+                    print(f"[hl-worker] reserve quote failed ({type(exc).__name__})", file=sys.stderr, flush=True)
+                self._stop_event.wait(max(1.0, 60.0 - (time.monotonic() - started)))
+
+    def _virtual_portfolio_specs(self) -> list[Any]:
+        from hl_quant.autopilot.portfolios.spec import watched_portfolio_specs
+
+        return watched_portfolio_specs(self.root_dir / "config", self.paper_dir)
+
+    def _watch_paper_risk(self, allocator: JobSpec) -> None:
+        """Wake after a child ledger update or after one minute, whichever comes first."""
+        import httpx
+
+        from hl_quant.autopilot.portfolios.worker import watch_paper_risk_once
+
+        with httpx.Client(timeout=5.0) as client:
+            while not self._stop_event.is_set():
+                self._risk_wakeup.clear()
+                started = time.monotonic()
+                try:
+                    watch_paper_risk_once(self, allocator, client)
+                except Exception as exc:
+                    print(f"[hl-worker] paper risk watch failed ({type(exc).__name__})", file=sys.stderr, flush=True)
+                self._risk_wakeup.wait(max(1.0, 60.0 - (time.monotonic() - started)))
+
+    @staticmethod
+    def _exit_only_job(job: JobSpec) -> JobSpec:
+        """The same book job (name, locks, timeout) running its ``--exit-only`` tick."""
+        base_cmd = job.build_command
+
+        def _cmd(root: Path, data_dir: Path, tg: bool) -> list[str]:
+            cmd = list(base_cmd(root, data_dir, tg))
+            return cmd if "--exit-only" in cmd else [*cmd, "--exit-only"]
+
+        return replace(job, build_command=_cmd, retries=0)
+
+    def check_live_stops_once(self, now_ms: int | None = None) -> list[str]:
+        """One pass of the live stop watch; returns the books it started an exit-only tick for."""
+        from hl_quant.hl_live_marks import load_live_marks
+        from hl_quant.live_stop_watch import LIVE_STOP_BOOKS, scan_books
+
+        now = int(time.time() * 1000) if now_ms is None else int(now_ms)
+        jobs = {j.name: j for j in self.jobs if j.name in LIVE_STOP_BOOKS and j.is_enabled()[0]}
+        if not jobs:
+            return []
+        marks = load_live_marks(self.paper_dir, now_ms=now)
+        now_utc = datetime.fromtimestamp(now / 1000.0, tz=timezone.utc)
+
+        def _next_slot_ms(name: str) -> int | None:
+            try:
+                return int(jobs[name].next_run_utc(now_utc).timestamp() * 1000)
+            except Exception:
+                return None
+
+        started: list[str] = []
+        for name, breach in scan_books(
+            self.paper_dir,
+            marks,
+            now_ms=now,
+            job_names=list(jobs),
+            next_slot_ms=_next_slot_ms,
+            last_trigger_ms=self._live_stop_last_ms,
+            is_running=self._is_job_running,
+        ):
+            if self._stop_event.is_set():
+                break
+            self._live_stop_last_ms[name] = now
+            print(f"[hl-worker] live stop breach in {name}: {breach.summary()}; running exit-only tick", flush=True)
+            self.run_job(self._exit_only_job(jobs[name]), quiet=True, trigger=RUN_TRIGGER_LIVE_STOP)
+            started.append(name)
+        return started
+
+    def _watch_live_stops(self) -> None:
+        """Check paper-book stops against live prices between ticks (see ``hl_quant.live_stop_watch``)."""
+        from hl_quant.live_stop_watch import POLL_SECONDS
+
+        while not self._stop_event.is_set():
+            started = time.monotonic()
+            try:
+                self.check_live_stops_once()
+            except Exception as exc:
+                print(f"[hl-worker] live stop watch failed ({type(exc).__name__})", file=sys.stderr, flush=True)
+            self._stop_event.wait(max(1.0, POLL_SECONDS - (time.monotonic() - started)))

@@ -11,6 +11,9 @@ Enforces the 7 hard structural rules documented in ADR-003:
 6. Every ``config/**/*.yaml|yml`` parses cleanly with ``yaml.safe_load``, contains zero secrets,
    and never enables testnet/mainnet execution.
 7. Every module inside v2 domain packages is ``<= 1,200`` lines.
+
+Later rules (8-12) are documented on their tests; rule 12 keeps the worker scheduler package
+``scheduling/`` behind its ``hl_quant.scheduler`` facade and out of the API / live execution.
 """
 
 from __future__ import annotations
@@ -52,6 +55,7 @@ V2_DOMAIN_PACKAGES: tuple[str, ...] = (
     "telemetry",
     "common",
     "analytics",
+    "scheduling",
 )
 MAX_V2_MODULE_LINES = 1_200
 
@@ -166,6 +170,7 @@ def test_domain_has_no_io_or_outer_layer_imports() -> None:
         "hl_quant.data",
         "hl_quant.api",
         "hl_quant.scheduler",
+        "hl_quant.scheduling",
         "scripts",
     )
     violations = _collect_import_violations(files, forbidden)
@@ -410,6 +415,7 @@ def test_alpha_and_risk_have_no_io_storage_or_adapter_imports() -> None:
         "hl_quant.storage",
         "hl_quant.api",
         "hl_quant.scheduler",
+        "hl_quant.scheduling",
         "scripts",
     )
     violations = _collect_import_violations([*alpha_files, *risk_files], forbidden)
@@ -464,7 +470,10 @@ def test_source_packages_are_not_git_ignored() -> None:
 
 
 def test_autopilot_has_no_api_scheduler_or_live_adapter_imports() -> None:
-    """Rule 10: ``autopilot/**`` never imports FastAPI, scheduler, raw SQLite, or live execution adapters."""
+    """Rule 10: ``autopilot/**`` never imports FastAPI, scheduler, raw SQLite, or live execution adapters.
+
+    The worker calls into ``autopilot.portfolios.worker`` hooks, never the other way round.
+    """
     autopilot_files = _iter_py_files(PKG_ROOT / "autopilot")
     assert autopilot_files, f"Expected autopilot modules under {PKG_ROOT / 'autopilot'}"
 
@@ -474,6 +483,7 @@ def test_autopilot_has_no_api_scheduler_or_live_adapter_imports() -> None:
         "sqlite3",
         "hl_quant.api",
         "hl_quant.scheduler",
+        "hl_quant.scheduling",
         "hl_quant.execution.adapters.hl_testnet",
         "hl_quant.hl_testnet_executor",
         "hl_quant.cross_usdc_micro_execution",
@@ -523,3 +533,33 @@ def test_promoted_alphas_pass_lint_hygiene_ratchet() -> None:
     )
 
 
+# --------------------------------------------------------------------------- Rule 12
+
+
+def test_scheduling_package_stays_behind_facade_and_out_of_api_and_live_execution() -> None:
+    """Rule 12: ``scheduling/**`` (the worker scheduler) never imports its own facade, the API or live execution.
+
+    - ``hl_quant.scheduler`` is the re-export facade of this package: importing it back would be a cycle
+      and would bypass the facade's patch forwarding.
+    - The worker serves no HTTP and keeps no SQLite: FastAPI/uvicorn/``hl_quant.api``/storage stay out.
+    - Orders are placed only by job subprocesses behind the Testnet opt-in gates, never in the worker
+      process itself: no execution adapters or executors are imported.
+    """
+    files = _iter_py_files(PKG_ROOT / "scheduling")
+    assert files, f"Expected scheduler modules under {PKG_ROOT / 'scheduling'}"
+
+    forbidden = (
+        "hl_quant.scheduler",
+        "fastapi",
+        "uvicorn",
+        "sqlite3",
+        "hl_quant.api",
+        "hl_quant.storage",
+        "hl_quant.execution",
+        "hl_quant.hl_testnet_executor",
+        "hl_quant.cross_usdc_micro_execution",
+        "hyperliquid",
+        "scripts",
+    )
+    violations = _collect_import_violations(files, forbidden)
+    assert not violations, "Scheduling package boundary violations:\n" + "\n".join(violations)
