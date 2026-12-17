@@ -18,6 +18,7 @@ import { WalletIcon } from "@phosphor-icons/react/dist/csr/Wallet";
 import "./overview.css";
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { LATEST_CHANGELOG_ID } from "./changelogMeta";
+import { ErrorBoundary } from "./components/ErrorBoundary";
 import { HomeWorkspace } from "./components/HomeWorkspace";
 import {
   formatCircuitBreakerReasons,
@@ -966,209 +967,227 @@ function Desk() {
               </div>
             </div>
           ) : (
-            <Suspense fallback={<div className="card muted">{t("Loading section...", "Загрузка раздела...")}</div>}>
-              {workspace === "home" && (
-                <HomeWorkspace
-                  data={data}
-                  analytics={analytics}
-                  proMode={proMode}
-                  walletSession={walletSession}
-                  onNavigate={navigate}
-                  onOpenStrategy={(id) => setQuickStrategyId(id)}
-                />
-              )}
-
-              {workspace === "wallet" && (
-                <div className="stack" data-testid="wallet-workspace">
-                  <section className="card" style={{ padding: "12px 16px" }}>
-                    <div
-                      style={{
-                        display: "flex",
-                        flexWrap: "wrap",
-                        alignItems: "center",
-                        justifyContent: "space-between",
-                        gap: 12,
-                      }}
-                    >
-                      <div>
-                        <h2 className="section-title">
-                          {t("My Hyperliquid Wallet (Read-Only SIWE)", "Мой кошелёк Hyperliquid (Только чтение SIWE)")}
-                        </h2>
-                        <div className="section-sub">
-                          {t(
-                            "Your personal Mainnet / Testnet account — separate from the $250k demo fund",
-                            "Ваш личный счёт Mainnet / Testnet — полностью отделён от демо-фонда $250k",
-                          )}
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        className="btn btn-sm"
-                        onClick={() => navigate("portfolio", "summary")}
-                      >
-                        {t("🧪 Autopilot Fund ($250k) →", "🧪 Автопилот-фонд ($250k) →")}
-                      </button>
-                    </div>
-                  </section>
-                  <LiveAccountTab viewMode="wallet" proMode={proMode} />
-                </div>
-              )}
-
-              {workspace === "portfolio" && (
-                <PortfolioWorkspace
-                  data={viewData}
-                  analytics={analytics}
-                  proMode={proMode}
-                  accountScope="demo"
-                  standaloneFundMode
-                  demoSubTab={fundSub}
-                  onDemoSubTabChange={(next) => navigate("portfolio", next)}
-                  initialDealKey={pendingDealKey}
-                  onInitialDealConsumed={() => setPendingDealKey(null)}
-                  onAccountScopeChange={(next) => navigate(next === "real" ? "wallet" : "portfolio")}
-                  onNavigateRadar={() => navigate("radar", "spreads")}
-                  onNavigateStrategies={() => navigate("strategies", "showcase")}
-                  onOpenStrategy={(id) => setQuickStrategyId(id)}
-                />
-              )}
-
-              {workspace === "portfolios" && portfolioId && (
-                <PortfolioPage
-                  portfolioId={portfolioId}
-                  onBack={() => navigate("portfolios")}
-                  onOpenStrategy={(id) => setQuickStrategyId(id)}
-                />
-              )}
-
-              {workspace === "portfolios" && !portfolioId && (
-                <PortfoliosWorkspace
-                  onOpenStrategy={(id) => setQuickStrategyId(id)}
-                  onOpenPortfolio={(id) => navigate("portfolios", `${PORTFOLIO_SUB_PREFIX}${id}`)}
-                />
-              )}
-
-              {workspace === "radar" && (
-                <MarketRadarWorkspace
-                  data={viewData}
-                  proMode={proMode}
-                  activeView={marketSub}
-                  onViewChange={(next) => navigate("radar", next)}
-                />
-              )}
-
-              {workspace === "strategies" && strategyId && (
-                <StrategyPage
-                  strategyId={strategyId}
-                  data={viewData}
-                  analytics={analytics}
-                  onBack={() => navigate("strategies", "showcase")}
-                  onNavigateFund={() => navigate("portfolio", "summary")}
-                />
-              )}
-
-              {workspace === "strategies" && !strategyId && (
-                <StrategiesWorkspace
-                  data={viewData}
-                  analytics={analytics}
-                  analyticsError={analyticsError}
-                  proMode={proMode}
-                  section="catalog"
-                  activeSubView={catalogSub}
-                  onSubViewChange={(next) =>
-                    navigate("strategies", next === "guide" || next === "table" ? next : "showcase")
-                  }
-                  onNavigateFund={() => navigate("portfolio", "summary")}
-                  onOpenStrategyPage={(id) => navigate("strategies", `${STRATEGY_SUB_PREFIX}${id}`)}
-                  onNavigateAnalytics={() => navigate("analytics")}
-                  onNavigateLab={() => navigate("lab", "execution")}
-                  onNavigatePipeline={() => navigate("pipeline")}
-                />
-              )}
-
-              {workspace === "pipeline" && (
-                <StrategyPipelineWorkspace
-                  data={viewData}
-                  proMode={proMode}
-                  onNavigate={navigate}
-                />
-              )}
-
-              {workspace === "analytics" && (
-                <div className="stack" data-testid="analytics-workspace">
-                  <AnalyticsRiskTab
-                    simple={!proMode}
+            // Scoped guard: a crash (or a chunk missing after a deploy) in one workspace keeps the sidebar and
+            // topbar alive; navigating elsewhere clears it.
+            <ErrorBoundary
+              scope="section"
+              lang={lang}
+              resetKeys={[route.workspace, route.sub]}
+              onHome={() => navigate("home")}
+            >
+              <Suspense fallback={<div className="card muted">{t("Loading section...", "Загрузка раздела...")}</div>}>
+                {workspace === "home" && (
+                  <HomeWorkspace
+                    data={data}
                     analytics={analytics}
-                    overview={viewData}
-                    analyticsError={analyticsError}
+                    proMode={proMode}
+                    walletSession={walletSession}
+                    onNavigate={navigate}
+                    onOpenStrategy={(id) => setQuickStrategyId(id)}
                   />
-                </div>
-              )}
+                )}
 
-              {workspace === "lab" && (
-                <StrategiesWorkspace
-                  data={viewData}
-                  analytics={analytics}
-                  analyticsError={analyticsError}
-                  proMode={proMode}
-                  section="lab"
-                  activeSubView={labSub}
-                  onSubViewChange={(next) =>
-                    navigate("lab", next === "lab" ? "lab" : "execution")
-                  }
-                  onNavigatePipeline={() => navigate("pipeline")}
-                />
-              )}
+                {workspace === "wallet" && (
+                  <div className="stack" data-testid="wallet-workspace">
+                    <section className="card" style={{ padding: "12px 16px" }}>
+                      <div
+                        style={{
+                          display: "flex",
+                          flexWrap: "wrap",
+                          alignItems: "center",
+                          justifyContent: "space-between",
+                          gap: 12,
+                        }}
+                      >
+                        <div>
+                          <h2 className="section-title">
+                            {t("My Hyperliquid Wallet (Read-Only SIWE)", "Мой кошелёк Hyperliquid (Только чтение SIWE)")}
+                          </h2>
+                          <div className="section-sub">
+                            {t(
+                              "Your personal Mainnet / Testnet account — separate from the $250k demo fund",
+                              "Ваш личный счёт Mainnet / Testnet — полностью отделён от демо-фонда $250k",
+                            )}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          onClick={() => navigate("portfolio", "summary")}
+                        >
+                          {t("🧪 Autopilot Fund ($250k) →", "🧪 Автопилот-фонд ($250k) →")}
+                        </button>
+                      </div>
+                    </section>
+                    <LiveAccountTab viewMode="wallet" proMode={proMode} />
+                  </div>
+                )}
 
-              {workspace === "changelog" && (
-                <ChangelogWorkspace data={viewData} feBuild={feBuild} onNavigate={navigate} />
-              )}
+                {workspace === "portfolio" && (
+                  <PortfolioWorkspace
+                    data={viewData}
+                    analytics={analytics}
+                    proMode={proMode}
+                    accountScope="demo"
+                    standaloneFundMode
+                    demoSubTab={fundSub}
+                    onDemoSubTabChange={(next) => navigate("portfolio", next)}
+                    initialDealKey={pendingDealKey}
+                    onInitialDealConsumed={() => setPendingDealKey(null)}
+                    onAccountScopeChange={(next) => navigate(next === "real" ? "wallet" : "portfolio")}
+                    onNavigateRadar={() => navigate("radar", "spreads")}
+                    onNavigateStrategies={() => navigate("strategies", "showcase")}
+                    onOpenStrategy={(id) => setQuickStrategyId(id)}
+                  />
+                )}
 
-              {workspace === "activity" && <ActivityWorkspace />}
+                {workspace === "portfolios" && portfolioId && (
+                  <PortfolioPage
+                    portfolioId={portfolioId}
+                    onBack={() => navigate("portfolios")}
+                    onOpenStrategy={(id) => setQuickStrategyId(id)}
+                  />
+                )}
 
-              {workspace === "api" && (
-                <ApiWorkspace />
-              )}
+                {workspace === "portfolios" && !portfolioId && (
+                  <PortfoliosWorkspace
+                    onOpenStrategy={(id) => setQuickStrategyId(id)}
+                    onOpenPortfolio={(id) => navigate("portfolios", `${PORTFOLIO_SUB_PREFIX}${id}`)}
+                  />
+                )}
 
-              {workspace === "system" && (
-                <SystemWorkspace
-                  data={viewData}
-                  feBuild={feBuild}
-                  refreshSec={refreshSec}
-                  onRefreshSecChange={setRefreshSec}
-                  onManualRefresh={() => void loadAll()}
-                />
-              )}
-            </Suspense>
+                {workspace === "radar" && (
+                  <MarketRadarWorkspace
+                    data={viewData}
+                    proMode={proMode}
+                    activeView={marketSub}
+                    onViewChange={(next) => navigate("radar", next)}
+                  />
+                )}
+
+                {workspace === "strategies" && strategyId && (
+                  <StrategyPage
+                    strategyId={strategyId}
+                    data={viewData}
+                    analytics={analytics}
+                    onBack={() => navigate("strategies", "showcase")}
+                    onNavigateFund={() => navigate("portfolio", "summary")}
+                  />
+                )}
+
+                {workspace === "strategies" && !strategyId && (
+                  <StrategiesWorkspace
+                    data={viewData}
+                    analytics={analytics}
+                    analyticsError={analyticsError}
+                    proMode={proMode}
+                    section="catalog"
+                    activeSubView={catalogSub}
+                    onSubViewChange={(next) =>
+                      navigate("strategies", next === "guide" || next === "table" ? next : "showcase")
+                    }
+                    onNavigateFund={() => navigate("portfolio", "summary")}
+                    onOpenStrategyPage={(id) => navigate("strategies", `${STRATEGY_SUB_PREFIX}${id}`)}
+                    onNavigateAnalytics={() => navigate("analytics")}
+                    onNavigateLab={() => navigate("lab", "execution")}
+                    onNavigatePipeline={() => navigate("pipeline")}
+                  />
+                )}
+
+                {workspace === "pipeline" && (
+                  <StrategyPipelineWorkspace
+                    data={viewData}
+                    proMode={proMode}
+                    onNavigate={navigate}
+                  />
+                )}
+
+                {workspace === "analytics" && (
+                  <div className="stack" data-testid="analytics-workspace">
+                    <AnalyticsRiskTab
+                      simple={!proMode}
+                      analytics={analytics}
+                      overview={viewData}
+                      analyticsError={analyticsError}
+                    />
+                  </div>
+                )}
+
+                {workspace === "lab" && (
+                  <StrategiesWorkspace
+                    data={viewData}
+                    analytics={analytics}
+                    analyticsError={analyticsError}
+                    proMode={proMode}
+                    section="lab"
+                    activeSubView={labSub}
+                    onSubViewChange={(next) =>
+                      navigate("lab", next === "lab" ? "lab" : "execution")
+                    }
+                    onNavigatePipeline={() => navigate("pipeline")}
+                  />
+                )}
+
+                {workspace === "changelog" && (
+                  <ChangelogWorkspace data={viewData} feBuild={feBuild} onNavigate={navigate} />
+                )}
+
+                {workspace === "activity" && <ActivityWorkspace />}
+
+                {workspace === "api" && (
+                  <ApiWorkspace />
+                )}
+
+                {workspace === "system" && (
+                  <SystemWorkspace
+                    data={viewData}
+                    feBuild={feBuild}
+                    refreshSec={refreshSec}
+                    onRefreshSecChange={setRefreshSec}
+                    onManualRefresh={() => void loadAll()}
+                  />
+                )}
+              </Suspense>
+            </ErrorBoundary>
           )}
         </main>
       </div>
 
       {paletteOpen && (
-        <Suspense fallback={null}>
-          <CommandPalette
-            open={paletteOpen}
-            onClose={() => setPaletteOpen(false)}
-            data={data}
-            proMode={proMode}
-            onTogglePro={() => setUiMode(proMode ? "simple" : "pro")}
-            onRefresh={() => void loadAll()}
-            onNavigate={navigate}
-            onSelectDeal={(deal) => {
-              setPendingDealKey(`${deal.strategy_id}|${deal.symbol}`);
-              navigate("portfolio", "summary");
-            }}
-            onSelectStrategy={(strategyId) => setQuickStrategyId(strategyId)}
-          />
-        </Suspense>
+        <ErrorBoundary scope="modal" lang={lang} onClose={() => setPaletteOpen(false)}>
+          <Suspense fallback={null}>
+            <CommandPalette
+              open={paletteOpen}
+              onClose={() => setPaletteOpen(false)}
+              data={data}
+              proMode={proMode}
+              onTogglePro={() => setUiMode(proMode ? "simple" : "pro")}
+              onRefresh={() => void loadAll()}
+              onNavigate={navigate}
+              onSelectDeal={(deal) => {
+                setPendingDealKey(`${deal.strategy_id}|${deal.symbol}`);
+                navigate("portfolio", "summary");
+              }}
+              onSelectStrategy={(strategyId) => setQuickStrategyId(strategyId)}
+            />
+          </Suspense>
+        </ErrorBoundary>
       )}
 
       {quickStrategyId && (
-        <Suspense fallback={null}>
-          <StrategyDetailModal
-            strategyId={quickStrategyId}
-            onClose={() => setQuickStrategyId(null)}
-          />
-        </Suspense>
+        <ErrorBoundary
+          scope="modal"
+          lang={lang}
+          resetKeys={[quickStrategyId]}
+          onClose={() => setQuickStrategyId(null)}
+        >
+          <Suspense fallback={null}>
+            <StrategyDetailModal
+              strategyId={quickStrategyId}
+              onClose={() => setQuickStrategyId(null)}
+            />
+          </Suspense>
+        </ErrorBoundary>
       )}
     </div>
   );
