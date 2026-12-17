@@ -74,7 +74,7 @@ def prod_sha(url: str, timeout_s: float = 15.0) -> str | None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap = argparse.ArgumentParser(description="Fail when production does not run the latest deployable commit of main.")
     ap.add_argument("--url", required=True, help="production base URL")
     ap.add_argument("--grace-min", type=int, default=DEFAULT_GRACE_MIN)
     args = ap.parse_args(argv)
