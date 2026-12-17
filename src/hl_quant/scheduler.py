@@ -41,6 +41,7 @@ from hl_quant.common.config_loader import (
     load_scheduler_param_defaults,
 )
 from hl_quant.domain.strategy_registry import carry_sleeve_ids
+from hl_quant.common.portfolio_store import portfolio_store
 
 ROOT_DIR = Path(__file__).resolve().parents[2]
 
@@ -3177,7 +3178,7 @@ class WorkerScheduler:
             "frontier_persistence": self.paper_dir / "hl_frontier_history" / "latest_summary.json",
             "hip3_paper": self.paper_dir / "hl_hip3_paper" / "state.json",
             "spot_perp_paper": self.paper_dir / "hl_spot_perp_paper" / "state.json",
-            "autopilot_allocator": self.paper_dir / "hl_autopilot" / "state.json",
+            "autopilot_allocator": portfolio_store(self.paper_dir).state,
             "hlp_delta_hedge": self.paper_dir / "hl_hlp_hedge" / "snapshot.json",
             "cross_dex_scan": self.paper_dir / "hl_cross_dex_v2" / "opportunities.parquet",
             "hyperevm_defi_scan": self.paper_dir / "hl_hyperevm_defi" / "snapshot.json",
@@ -3418,6 +3419,21 @@ class WorkerScheduler:
                     print(f"[hl-worker] reserve quote failed ({type(exc).__name__})", file=sys.stderr, flush=True)
                 self._stop_event.wait(max(1.0, 60.0 - (time.monotonic() - started)))
 
+    def _virtual_portfolio_specs(self) -> list[Any]:
+        """Enabled virtual portfolios of ``config/portfolios`` that already ticked once (have a state)."""
+        from hl_quant.autopilot.portfolios import PortfolioConfigError, load_portfolio_specs
+
+        try:
+            specs = load_portfolio_specs(self.root_dir / "config")
+        except (OSError, PortfolioConfigError, ValueError) as exc:
+            print(f"[hl-worker] portfolio configs unreadable ({type(exc).__name__})", file=sys.stderr, flush=True)
+            return []
+        return [
+            spec
+            for spec in specs
+            if not spec.is_primary and spec.enabled and portfolio_store(self.paper_dir, spec.id).state.is_file()
+        ]
+
     def _watch_paper_risk(self, allocator: JobSpec) -> None:
         """Wake after a child ledger update or after one minute, whichever comes first."""
         import httpx
@@ -3433,10 +3449,22 @@ class WorkerScheduler:
                 started = time.monotonic()
                 try:
                     if allocator.is_enabled()[0] and not self._is_job_running(allocator.name):
-                        state = read_json_safe(self.paper_dir / "hl_autopilot" / "state.json") or {}
-                        venues = builder_venues(held_cta_symbols(state))
+                        now_ms = int(time.time() * 1000)
+                        virtual = self._virtual_portfolio_specs()
+                        held: dict[str, float] = dict(held_cta_symbols(read_json_safe(portfolio_store(self.paper_dir).state) or {}))
+                        for spec in virtual:
+                            held.update(held_cta_symbols(read_json_safe(portfolio_store(self.paper_dir, spec.id).state) or {}))
+                        venues = builder_venues(held)
                         mids = fetch_mid_prices(client, HL_INFO_URL, venues, max_attempts=1)
-                        urgent = check_paper_book(self.paper_dir, now_ms=int(time.time() * 1000), mids=mids)
+                        urgent = check_paper_book(self.paper_dir, now_ms=now_ms, mids=mids)
+                        # The fund's virtual portfolios get the same minute watch on the same prices; their next
+                        # tick reads it (loss budget, defensive / freeze modes). Only the primary's urgency starts
+                        # an out-of-cycle tick: a virtual portfolio never wakes the live fund's job.
+                        for spec in virtual:
+                            try:
+                                check_paper_book(self.paper_dir, now_ms=now_ms, mids=mids, portfolio_id=spec.id, policy=spec.policy)
+                            except Exception as exc:  # noqa: BLE001 - one portfolio's watch must not stop the fund's
+                                print(f"[hl-worker] risk watch of portfolio {spec.id} failed ({type(exc).__name__})", file=sys.stderr, flush=True)
                         with self._status_lock:
                             deferred = bool(self._state[allocator.name].get("deferred_for"))
                         if (urgent or deferred) and not self._stop_event.is_set():

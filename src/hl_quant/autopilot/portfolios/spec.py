@@ -20,7 +20,6 @@ from __future__ import annotations
 from dataclasses import dataclass, fields, replace
 import math
 from pathlib import Path
-import re
 from typing import Any
 
 from hl_quant.autopilot.config import DEFAULT_BASE_WEIGHTS
@@ -37,6 +36,7 @@ from hl_quant.autopilot.risk_budget import (
     PaperRiskPolicy,
 )
 from hl_quant.common.config_loader import default_config_root, load_yaml_config
+from hl_quant.common.portfolio_store import PORTFOLIOS_DIR, PRIMARY_ID, is_portfolio_id, portfolio_store
 from hl_quant.autopilot.portfolios.allocators import (
     ALLOCATORS,
     EvidencePortfolioPolicy,
@@ -44,8 +44,6 @@ from hl_quant.autopilot.portfolios.allocators import (
     StatisticalPolicy,
 )
 
-PORTFOLIOS_DIR = "hl_portfolios"
-PRIMARY_ID = "autopilot"
 RUNNERS = ("primary", "virtual")
 RISK_PROFILES: dict[str, PaperRiskPolicy] = {
     "paper": PaperRiskPolicy(),
@@ -54,7 +52,6 @@ RISK_PROFILES: dict[str, PaperRiskPolicy] = {
 }
 FIXED_PRESETS = {"v1": V1_TARGETS}
 SLEEVES = frozenset(DEFAULT_BASE_WEIGHTS) | {"hyperevm_yield_stack"}
-_ID = re.compile(r"^[a-z][a-z0-9_]{1,39}$")
 _LIMIT_FIELDS = frozenset(f.name for f in fields(PaperRiskPolicy))
 _BOOL_LIMITS = frozenset(f.name for f in fields(PaperRiskPolicy) if isinstance(f.default, bool))
 # Sleeves whose weight is not an active bet: the Tier-0 reserve and the passive yield stack.
@@ -93,7 +90,7 @@ class PortfolioSpec:
         return self.runner == "primary"
 
     def state_dir(self, data_root: Path) -> Path:
-        return data_root / "hl_autopilot" if self.is_primary else data_root / PORTFOLIOS_DIR / self.id
+        return portfolio_store(data_root, self.id).root
 
 
 def _sleeve_weights(raw: Any, where: str, *, keep_order: bool = False) -> tuple[tuple[str, float], ...]:
@@ -222,8 +219,8 @@ def _build_policy(doc: dict[str, Any], where: str, *, primary: bool) -> tuple[st
     selection = _selection(doc.get("selection"), f"{where}: selection")
     # The policy name is recorded in the tick journal and in the config hash; it defaults to the id.
     name = str(alloc.get("name") or doc["id"])
-    if not _ID.match(name):
-        raise PortfolioConfigError(f"{where}: allocator.name must match {_ID.pattern}")
+    if not is_portfolio_id(name):
+        raise PortfolioConfigError(f"{where}: allocator.name must match ^[a-z][a-z0-9_]{{1,39}}$")
     if kind == "fixed":
         preset = alloc.get("preset")
         if preset is not None:
@@ -255,17 +252,12 @@ def _build_policy(doc: dict[str, Any], where: str, *, primary: bool) -> tuple[st
     return kind, StatisticalPolicy(**limits, **stat, name=name, method=kind, selection=selection)
 
 
-def is_portfolio_id(value: str) -> bool:
-    """True for a well-formed portfolio id (safe to use as a directory name under ``hl_portfolios``)."""
-    return bool(_ID.match(value))
-
-
 def parse_portfolio(doc: Any, where: str) -> PortfolioSpec:
     if not isinstance(doc, dict):
         raise PortfolioConfigError(f"{where}: expected a mapping")
     pid = str(doc.get("id") or "")
-    if not _ID.match(pid):
-        raise PortfolioConfigError(f"{where}: id must match {_ID.pattern}")
+    if not is_portfolio_id(pid):
+        raise PortfolioConfigError(f"{where}: id must match ^[a-z][a-z0-9_]{{1,39}}$")
     runner = str(doc.get("runner") or "virtual")
     if runner not in RUNNERS:
         raise PortfolioConfigError(f"{where}: runner must be one of {list(RUNNERS)}")

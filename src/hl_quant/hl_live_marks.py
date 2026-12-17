@@ -355,15 +355,13 @@ def _fund_delta(
 
 def _fund_state_paths(data_root: Path, rows_by_id: dict[str, dict[str, Any]]) -> dict[str, Path]:
     """``state.json`` of every fund portfolio on the page: the Autopilot and each ``pf_*`` portfolio."""
-    from hl_quant.autopilot.portfolios.spec import PORTFOLIOS_DIR, is_portfolio_id
-    from hl_quant.hl_portfolio_compare import VIRTUAL_PREFIX
+    from hl_quant.common.portfolio_store import store_for_row_id
 
     out: dict[str, Path] = {}
     for pid in rows_by_id:
-        if pid == "autopilot":
-            out[pid] = data_root / "hl_autopilot" / "state.json"
-        elif pid.startswith(VIRTUAL_PREFIX) and is_portfolio_id(pid[len(VIRTUAL_PREFIX):]):
-            out[pid] = data_root / PORTFOLIOS_DIR / pid[len(VIRTUAL_PREFIX):] / "state.json"
+        store = store_for_row_id(data_root, pid)
+        if store is not None:
+            out[pid] = store.state
     return out
 
 

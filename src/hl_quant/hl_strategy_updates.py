@@ -18,6 +18,7 @@ from hl_quant.domain.strategy_registry import (
     strategy_mandates,
     updates_route_aliases,
 )
+from hl_quant.common.portfolio_store import portfolio_store
 
 # Mandate cards and legacy route aliases are derived from the strategy registry SSOT
 # (``hl_quant.domain.strategy_registry``); names, contents and key order are unchanged.
@@ -106,7 +107,7 @@ def build_strategy_updates_feed(
             }
         )
 
-    rebal_p = data_root / "hl_autopilot" / "rebalances.parquet"
+    rebal_p = portfolio_store(data_root).rebalances
     rebalances = ar._read_parquet_cached(rebal_p) if include_fund else None
     if rebalances is not None:
         try:

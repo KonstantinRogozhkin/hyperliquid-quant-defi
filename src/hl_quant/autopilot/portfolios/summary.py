@@ -12,7 +12,7 @@ from typing import Any
 
 from hl_quant.common.io import dict_or_empty, read_json_safe
 from hl_quant.common.num import opt_finite_float
-from hl_quant.autopilot.portfolios.spec import PORTFOLIOS_DIR, is_portfolio_id
+from hl_quant.common.portfolio_store import PORTFOLIOS_DIR, is_portfolio_id, portfolio_store
 
 
 def _round(value: float | None, digits: int) -> float | None:
@@ -34,7 +34,7 @@ def fund_portfolios_summary(data_root: Path) -> dict[str, Any] | None:
         if not is_portfolio_id(str(pid)):
             continue
         run = dict_or_empty(raw)
-        state = dict_or_empty(read_json_safe(root / str(pid) / "state.json"))
+        state = dict_or_empty(portfolio_store(data_root, str(pid)).read_state())
         start = opt_finite_float(state.get("starting_capital_usd"))
         equity = opt_finite_float(state.get("net_equity_usd"))
         if equity is None:

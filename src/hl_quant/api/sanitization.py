@@ -13,6 +13,7 @@ from typing import Any
 import pandas as pd
 
 from hl_quant.metrics import read_v2_architecture_summary
+from hl_quant.common.portfolio_store import portfolio_store
 
 _BOT_TOKEN_RE = re.compile(r"bot\d+:[A-Za-z0-9_-]{20,}")
 _HEX64_RE = re.compile(r"(?<![0-9a-fA-F])(?:0x)?[0-9a-fA-F]{64}(?![0-9a-fA-F])")
@@ -123,7 +124,7 @@ def _read_json(path: Path) -> dict[str, Any] | None:
 
 def _public_risk_watch(root: Path) -> dict[str, Any] | None:
     """Keep per-position fallback prices private to the paper worker."""
-    watch = _read_json(root / "hl_autopilot" / "risk_watch.json")
+    watch = _read_json(portfolio_store(root).risk_watch)
     if watch is None:
         return None
     return {k: v for k, v in watch.items() if k != "price_checkpoints"}

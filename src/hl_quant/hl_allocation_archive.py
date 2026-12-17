@@ -33,6 +33,7 @@ from hl_quant.diagnostics.telemetry.risk_stress import build_risk_stress_payload
 from hl_quant.domain.strategy_registry import STRATEGY_REGISTRY, telemetry_sleeve_folders, xsec_engine_ids
 from hl_quant.hyperliquid import HyperliquidInfoClient, collect_candles, collect_funding
 from hl_quant.publication import STATUS_COMPLETE
+from hl_quant.common.portfolio_store import portfolio_store
 
 ARCHIVE_DIR = "hl_allocation_archive"
 SCHEMA = "hl_allocation_archive_v1"
@@ -155,13 +156,13 @@ def build_snapshot(data_root: Path, *, now_ms: int, info: InfoFn | None) -> dict
             snap["errors"][name] = f"{type(exc).__name__}: {str(exc)[:200]}"
 
     def autopilot() -> dict[str, Any]:
-        state = read_json_safe(data_root / "hl_autopilot" / "state.json")
+        state = read_json_safe(portfolio_store(data_root).state)
         if not isinstance(state, dict):
             raise FileNotFoundError("hl_autopilot/state.json")
         return {k: state[k] for k in AUTOPILOT_FIELDS if k in state}
 
     section("autopilot", autopilot)
-    section("forward_trial", lambda: read_json_safe(data_root / "hl_autopilot" / "forward_trial" / "summary.json"))
+    section("forward_trial", lambda: read_json_safe(portfolio_store(data_root).forward_trial_summary))
     section("sleeves", lambda: _sleeves(data_root))
     section("risk_stress", lambda: build_risk_stress_payload(data_root))
     section("promoted_pool", lambda: _promoted_pool(data_root))

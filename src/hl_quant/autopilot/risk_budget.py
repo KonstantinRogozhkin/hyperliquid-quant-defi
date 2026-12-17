@@ -16,6 +16,7 @@ from hl_quant.common.state_io import read_state
 from hl_quant.domain.strategy_registry import strategy_ids_by_engine, telemetry_sleeve_folders, xsec_engine_ids
 from hl_quant.common.num import as_float, as_int
 from hl_quant.hl_portfolio_netting import extract_sleeve_exposures_per_usd, risk_underlying
+from hl_quant.common.portfolio_store import portfolio_store
 
 DAY_MS = 86_400_000
 WATCH_PRICE_TTL_MS = 300_000
@@ -500,13 +501,21 @@ def read_watch(out_dir: Path, last_ms: int, now_ms: int) -> dict[str, Any]:
 
 
 def check_paper_book(
-    root: Path, *, now_ms: int, mids: dict[str, float], policy: PaperRiskPolicy | None = None
+    root: Path,
+    *,
+    now_ms: int,
+    mids: dict[str, float],
+    portfolio_id: str = "autopilot",
+    policy: PaperRiskPolicy | None = None,
 ) -> bool:
     """Persist an estimate only. The allocator owns all NAV and position writes.
 
-    The limits are the live fund's own (``config/portfolios/autopilot.yaml``) unless ``policy`` is given.
+    ``portfolio_id`` picks the fund portfolio (the primary Autopilot by default, or a virtual portfolio of
+    ``config/portfolios``) and ``policy`` its risk policy (``PRODUCTION_RISK_POLICY`` for the primary). The
+    watch file lands in that portfolio's own directory, where its next tick reads it. Without ``policy`` the
+    limits are the live fund's own (``config/portfolios/autopilot.yaml``).
     """
-    out_dir = root / "hl_autopilot"
+    out_dir = portfolio_store(root, portfolio_id).root
     state = read_json_safe(out_dir / "state.json") or {}
     last_ms = as_int(state.get("last_tick_ms"))
     net = as_float(state.get("net_equity_usd"))

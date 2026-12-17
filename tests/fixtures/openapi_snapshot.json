@@ -2719,6 +2719,48 @@
           "summary": "Portfolios Live"
         }
       },
+      "/api/v1/portfolios/{portfolio_id}": {
+        "get": {
+          "description": "One fund portfolio in full: ``autopilot`` or a virtual ``pf_<id>`` from ``/api/v1/portfolios``.\n\nResults, curve and open positions as on the compare page, plus its state, limits, minute risk\nwatch and the tail of its tick and rebalance ledgers.",
+          "operationId": "portfolio_detail_api_v1_portfolios__portfolio_id__get",
+          "parameters": [
+            {
+              "in": "path",
+              "name": "portfolio_id",
+              "required": true,
+              "schema": {
+                "title": "Portfolio Id",
+                "type": "string"
+              }
+            }
+          ],
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Portfolio Detail Api V1 Portfolios  Portfolio Id  Get",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          },
+          "summary": "Portfolio Detail"
+        }
+      },
       "/api/v1/positions/spread-history": {
         "get": {
           "operationId": "position_spread_history_api_v1_positions_spread_history_get",
@@ -6015,6 +6057,48 @@
             }
           },
           "summary": "Portfolios Live"
+        }
+      },
+      "/api/v1/portfolios/{portfolio_id}": {
+        "get": {
+          "description": "One fund portfolio in full: ``autopilot`` or a virtual ``pf_<id>`` from ``/api/v1/portfolios``.\n\nResults, curve and open positions as on the compare page, plus its state, limits, minute risk\nwatch and the tail of its tick and rebalance ledgers.",
+          "operationId": "portfolio_detail_api_v1_portfolios__portfolio_id__get",
+          "parameters": [
+            {
+              "in": "path",
+              "name": "portfolio_id",
+              "required": true,
+              "schema": {
+                "title": "Portfolio Id",
+                "type": "string"
+              }
+            }
+          ],
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Portfolio Detail Api V1 Portfolios  Portfolio Id  Get",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          },
+          "summary": "Portfolio Detail"
         }
       },
       "/api/v1/positions/spread-history": {

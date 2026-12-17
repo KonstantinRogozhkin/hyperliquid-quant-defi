@@ -53,6 +53,7 @@ from hl_quant.common.num import as_float, as_int
 from hl_quant.domain.strategy_registry import carry_stress_ids
 from hl_quant.storage.fund_ledger import _FILES as FUND_FILES
 from hl_quant.storage.tick_commit import recover_tick
+from hl_quant.common.portfolio_store import portfolio_store
 
 HOUR_MS = 3_600_000
 DAY_MS = 24 * HOUR_MS
@@ -267,7 +268,7 @@ def _snapshot(data_root: Path, frozen: Path, state_dir: Path, attempts: int = 5)
     copy is retried if any live input changed meanwhile: a child update plus an allocator tick in
     between would leave the fund's accepted sleeve baselines ahead of the frozen child ledgers.
     """
-    fund_dir = data_root / "hl_autopilot"
+    fund_dir = portfolio_store(data_root).root
     if not fund_dir.is_dir():
         raise ValueError(f"No Autopilot fund directory at {fund_dir}")
     for _ in range(attempts):

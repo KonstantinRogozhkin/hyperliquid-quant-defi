@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from hl_quant.common.io import dict_or_empty, read_json_safe, write_json_atomic
+from hl_quant.common.portfolio_store import portfolio_store
 
 EXTERNAL_NON_HL_PREFIXES = ("lighter:", "extended:", "paradex:", "dydx:")
 
@@ -739,7 +740,7 @@ def build_autopilot_netting_snapshot(
     overlay_alloc_usd: dict[str, float] | None = None,
 ) -> dict[str, Any]:
     """Share sleeve inputs, but read and publish targets only in the portfolio's own ledger."""
-    snap_path = (state_dir or data_root / "hl_autopilot") / "netting_snapshot.json"
+    snap_path = (state_dir or portfolio_store(data_root).root) / "netting_snapshot.json"
     prev_snap = read_json_safe(snap_path) or {}
     prev_sleeve_targets_raw = (
         dict_or_empty(prev_snap.get("sleeve_targets_usd"))

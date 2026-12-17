@@ -24,6 +24,7 @@ from hl_quant.diagnostics.standards import (
     resolve_tier0_benchmark_apr,
     resolve_window_cutoff_ms,
 )
+from hl_quant.common.portfolio_store import portfolio_store
 
 
 def build_live_reconciliation_bridge_payload(
@@ -695,7 +696,7 @@ def build_doctor_diagnostics_payload(
         )
     if norm_window == "since_deploy" and cutoff_ms > 0:
         rebs_chk = [r for r in (ap_attr.get("rebalances") or []) if isinstance(r, dict)]
-        ap_st_chk = ov["autopilot"] if isinstance(ov.get("autopilot"), dict) else (_read_json(data_root / "hl_autopilot" / "state.json") or {})
+        ap_st_chk = ov["autopilot"] if isinstance(ov.get("autopilot"), dict) else (_read_json(portfolio_store(data_root).state) or {})
         ap_lt_chk = int(_f(ap_st_chk.get("last_tick_ms") or ap_st_chk.get("observed_at_ms"), 0.0))
         max_r_ts = max((int(_f(r.get("ts_ms"))) for r in rebs_chk), default=0)
         now_ms_chk = int(datetime.now(tz=timezone.utc).timestamp() * 1000.0)

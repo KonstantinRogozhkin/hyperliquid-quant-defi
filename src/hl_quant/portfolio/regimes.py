@@ -26,6 +26,7 @@ from typing import Any
 import numpy as np
 
 from hl_quant.common.num import as_float
+from hl_quant.common.portfolio_store import portfolio_store
 
 __all__ = [
     "REGIME_NAMES",
@@ -382,7 +383,7 @@ def extract_canonical_regime_features(
     """
     root = Path(data_root)
     defaults = RegimeFeatures()
-    ap_doc = _read_json_mapping_safe(root / "hl_autopilot" / "state.json")
+    ap_doc = _read_json_mapping_safe(portfolio_store(root).state)
 
     # 1. BTC DVOL (explicit live override > MM queue summary/state > Autopilot > Low-Latency Runner)
     btc_dvol = _opt_finite(btc_dvol_override)
