@@ -36,6 +36,8 @@ import { FETCH_TIMEOUT_MS, shortSha, workerLiveness } from "./helpers";
 import { LangProvider, LangToggle, useLang } from "./i18n";
 import { getStrategyGuide } from "./strategyGuides";
 import {
+  PORTFOLIO_SUB_PREFIX,
+  portfolioPageId,
   pushRoutePath,
   readCurrentRoute,
   STRATEGY_SUB_PREFIX,
@@ -71,6 +73,9 @@ const PortfoliosWorkspace = lazy(() =>
 );
 const PortfolioWorkspace = lazy(() =>
   import("./components/PortfolioWorkspace").then((m) => ({ default: m.PortfolioWorkspace })),
+);
+const PortfolioPage = lazy(() =>
+  import("./components/PortfolioPage").then((m) => ({ default: m.PortfolioPage })),
 );
 const StrategyPage = lazy(() =>
   import("./components/StrategyPage").then((m) => ({ default: m.StrategyPage })),
@@ -596,6 +601,9 @@ function Desk() {
         ? (lang === "ru" ? strategyGuide.title.ru : strategyGuide.title.en).replace(/\s*\([^)]*\)\s*/g, "").trim()
         : strategyId)
     : null;
+  const portfolioId = portfolioPageId(route);
+  const pageCrumb =
+    strategyName ?? (portfolioId === "autopilot" ? (lang === "ru" ? ROUTE_TITLES.portfolio.ru : ROUTE_TITLES.portfolio.en) : portfolioId);
   const catalogSub: StrategiesCatalogSubView =
     route.sub === "guide" || route.sub === "table" ? route.sub : "showcase";
   const labSub: LabSubView = route.sub === "lab" ? "lab" : "execution";
@@ -872,8 +880,8 @@ function Desk() {
                 </button>
               )}
               {workspace !== "home" &&
-                (strategyName
-                  ? [lang === "ru" ? currentMeta.ru : currentMeta.en, strategyName]
+                (pageCrumb
+                  ? [lang === "ru" ? currentMeta.ru : currentMeta.en, pageCrumb]
                   : [lang === "ru" ? currentMeta.groupRu : currentMeta.groupEn, lang === "ru" ? currentMeta.ru : currentMeta.en])
                   .filter(Boolean)
                   .map((crumb, idx, all) => (
@@ -1046,7 +1054,20 @@ function Desk() {
                 />
               )}
 
-              {workspace === "portfolios" && <PortfoliosWorkspace onOpenStrategy={(id) => setQuickStrategyId(id)} />}
+              {workspace === "portfolios" && portfolioId && (
+                <PortfolioPage
+                  portfolioId={portfolioId}
+                  onBack={() => navigate("portfolios")}
+                  onOpenStrategy={(id) => setQuickStrategyId(id)}
+                />
+              )}
+
+              {workspace === "portfolios" && !portfolioId && (
+                <PortfoliosWorkspace
+                  onOpenStrategy={(id) => setQuickStrategyId(id)}
+                  onOpenPortfolio={(id) => navigate("portfolios", `${PORTFOLIO_SUB_PREFIX}${id}`)}
+                />
+              )}
 
               {workspace === "radar" && (
                 <MarketRadarWorkspace

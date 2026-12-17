@@ -3,7 +3,7 @@ import { FundPace } from "./FundPace";
 import { useEffect, useMemo, useState } from "react";
 import { fmtInt, fmtPct, fmtUsd, fx, num, signCls } from "../helpers";
 import { useLang } from "../i18n";
-import { getStrategyGuide } from "../strategyGuides";
+import { getStrategyGuide, sleeveDisplayName } from "../strategyGuides";
 import type { AnalyticsPayload, AuthSessionPayload, OverviewPayload, PaybackOpenPositionRow } from "../types";
 import { CapitalPaybackTab } from "./CapitalPaybackTab";
 import { LiveAccountTab } from "./LiveAccountTab";
@@ -27,14 +27,7 @@ const EXPERIMENTAL_DEAL_STRATEGIES = new Set([
   "promoted_alpha_pool_paper",
 ]);
 
-function humanSleeveName(rawName: string, lang: "en" | "ru"): string {
-  const guide = getStrategyGuide(rawName);
-  if (guide) {
-    const full = lang === "ru" ? guide.title.ru : guide.title.en;
-    return full.replace(/\s*\([^)]*\)\s*/g, "").trim();
-  }
-  return rawName.replace(/_paper$/, "").replace(/_/g, " ");
-}
+const humanSleeveName = sleeveDisplayName;
 
 function dealCategory(d: PaybackOpenPositionRow): "spread" | "cta" | "reserve" {
   return isReserveDeal(d) ? "reserve" : isCtaDeal(d) ? "cta" : "spread";

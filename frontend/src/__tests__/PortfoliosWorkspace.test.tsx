@@ -105,15 +105,16 @@ describe("PortfoliosWorkspace", () => {
   it("lists every portfolio with status, results and the asset exposure", async () => {
     mockPortfolios(PAYLOAD);
     renderWs();
-    const table = await screen.findByTestId("portfolios-table");
-    expect(within(table).getByTestId("portfolio-row-autopilot")).toBeTruthy();
-    expect(within(table).getByText("paused")).toBeTruthy();
-    // Default sort is by return, best first.
-    const ids = within(table)
+    const fund = await screen.findByTestId("portfolios-fund-table");
+    expect(within(fund).getByTestId("portfolio-row-autopilot")).toBeTruthy();
+    const books = screen.getByTestId("portfolios-books-table");
+    expect(within(books).getByText("paused")).toBeTruthy();
+    // Default sort is by return, best first; the sandbox keeps its own subgroup after the books.
+    const ids = within(books)
       .getAllByRole("row")
       .map((r) => r.getAttribute("data-testid"))
       .filter(Boolean);
-    expect(ids).toEqual(["portfolio-row-xs_funding_vr_paper", "portfolio-row-autopilot", "portfolio-row-metamodel"]);
+    expect(ids).toEqual(["portfolio-row-xs_funding_vr_paper", "portfolio-row-metamodel"]);
     const coins = screen.getByTestId("portfolios-coins");
     expect(within(coins).getByText("SOL")).toBeTruthy();
     expect(within(coins).getByText("HYPE")).toBeTruthy();
@@ -137,7 +138,7 @@ describe("PortfoliosWorkspace", () => {
     mockPortfolios(PAYLOAD);
     renderWs();
     const user = userEvent.setup();
-    await screen.findByTestId("portfolios-table");
+    await screen.findByTestId("portfolios-books-table");
     await user.click(screen.getByLabelText("Running only"));
     expect(screen.queryByTestId("portfolio-row-metamodel")).toBeNull();
   });
@@ -186,7 +187,93 @@ describe("PortfoliosWorkspace", () => {
   it("says prices are not live when the live feed is unavailable", async () => {
     mockPortfolios(PAYLOAD);
     renderWs();
-    await screen.findByTestId("portfolios-table");
+    await screen.findByTestId("portfolios-books-table");
     expect(screen.getByTestId("portfolios-live-status").textContent).toContain("Prices not live");
+  });
+
+  it("splits fund portfolios from strategy books and keeps Testnet and Sandbox apart", async () => {
+    const payload: PortfolioComparePayload = {
+      ...PAYLOAD,
+      portfolios: [
+        ...PAYLOAD.portfolios,
+        row({
+          id: "pf_max_sharpe",
+          name: "Max Sharpe",
+          group: "fund",
+          promotion: {
+            baseline: "autopilot",
+            days: 4,
+            min_days: 30,
+            first_day: "2026-12-14",
+            last_day: "2026-12-17",
+            delta_excess_usd: 12,
+            mean_daily_delta_usd: 3,
+            ci95_usd: [-1, 7],
+            delta_without_best_day_usd: 4,
+            stressed_delta_usd: 9,
+            max_drawdown_pct: 0.2,
+            ready: false,
+            blockers: ["collecting"],
+          },
+        }),
+        row({ id: "crisis_cta", name: "Crisis CTA", group: "fund_sleeve" }),
+        row({ id: "testnet_alo_live", name: "Testnet ALO", group: "live" }),
+      ],
+    };
+    mockPortfolios(payload);
+    renderWs();
+    const fund = await screen.findByTestId("portfolios-fund-table");
+    expect(within(fund).getByRole("heading", { name: "Fund portfolios" })).toBeTruthy();
+    const fundIds = within(fund)
+      .getAllByRole("row")
+      .map((r) => r.getAttribute("data-testid"))
+      .filter(Boolean)
+      .sort();
+    expect(fundIds).toEqual(["portfolio-row-autopilot", "portfolio-row-pf_max_sharpe"]);
+    expect(within(fund).getByTestId("portfolio-promotion-pf_max_sharpe").textContent).toBe("4 / 30 d");
+    expect(within(fund).getByTestId("portfolio-promotion-autopilot").textContent).toBe("baseline");
+
+    const books = screen.getByTestId("portfolios-books-table");
+    expect(within(books).getByRole("heading", { name: "Strategy books" })).toBeTruthy();
+    expect(within(books).queryByTestId("portfolio-row-autopilot")).toBeNull();
+    expect(within(books).queryByTestId("portfolio-row-pf_max_sharpe")).toBeNull();
+    expect(within(screen.getByTestId("portfolios-books-book")).getByTestId("portfolio-row-xs_funding_vr_paper")).toBeTruthy();
+    expect(within(screen.getByTestId("portfolios-books-fund_sleeve")).getByTestId("portfolio-row-crisis_cta")).toBeTruthy();
+    expect(within(screen.getByTestId("portfolios-books-live")).getByTestId("portfolio-row-testnet_alo_live")).toBeTruthy();
+    expect(within(screen.getByTestId("portfolios-books-sandbox")).getByTestId("portfolio-row-metamodel")).toBeTruthy();
+
+    const user = userEvent.setup();
+    await user.click(within(books).getByRole("button", { name: "Sandbox" }));
+    expect(screen.queryByTestId("portfolios-books-book")).toBeNull();
+    expect(screen.getByTestId("portfolios-books-sandbox")).toBeTruthy();
+    // The fund table does not follow the books filter.
+    expect(within(fund).getByTestId("portfolio-row-autopilot")).toBeTruthy();
+  });
+
+  it("links fund portfolio rows to their own page", async () => {
+    const onOpenPortfolio = vi.fn();
+    const payload: PortfolioComparePayload = {
+      ...PAYLOAD,
+      portfolios: [...PAYLOAD.portfolios, row({ id: "pf_evidence", name: "Evidence", group: "fund" })],
+    };
+    mockPortfolios(payload);
+    render(
+      <LangProvider>
+        <PortfoliosWorkspace onOpenPortfolio={onOpenPortfolio} />
+      </LangProvider>,
+    );
+    const link = await screen.findByTestId("portfolio-link-pf_evidence");
+    expect(link.getAttribute("href")).toBe("/portfolio/pf_evidence");
+    expect(screen.getByTestId("portfolio-link-autopilot").getAttribute("href")).toBe("/portfolio/autopilot");
+    // Strategy books have no portfolio page.
+    expect(screen.queryByTestId("portfolio-link-xs_funding_vr_paper")).toBeNull();
+    const user = userEvent.setup();
+    await user.click(link);
+    expect(onOpenPortfolio).toHaveBeenCalledWith("pf_evidence");
+    // The click opens the page instead of the inline details.
+    expect(screen.queryByTestId("portfolio-detail")).toBeNull();
+    await user.click(screen.getByTestId("portfolio-row-autopilot"));
+    await user.click(within(screen.getByTestId("portfolio-detail")).getByRole("button", { name: "Open portfolio page" }));
+    expect(onOpenPortfolio).toHaveBeenLastCalledWith("autopilot");
   });
 });

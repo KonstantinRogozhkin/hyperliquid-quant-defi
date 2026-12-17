@@ -2523,6 +2523,33 @@ export interface PortfolioDetailSpec {
   limits: Record<string, number | boolean | string> | null;
 }
 
+/** Normalized Autopilot state of one fund portfolio; only the fields the portfolio page reads are typed. */
+export interface PortfolioDetailState {
+  last_tick_ms?: number | null;
+  last_rebalance_ms?: number | null;
+  rebalances_count?: number | null;
+  sleeves?: AutopilotSleeveRow[];
+  /** Fractions of equity (0.12 = 12%). */
+  target_weights?: Record<string, number>;
+  actual_weights?: Record<string, number>;
+  sleeve_allocations_usd?: Record<string, number>;
+  risk_telemetry?: AutopilotState["risk_telemetry"];
+  [key: string]: unknown;
+}
+
+/** One row of a fund portfolio's `rebalances.jsonl`. */
+export interface PortfolioRebalanceRecord {
+  tick_ms?: number | null;
+  observed_at_utc?: string | null;
+  reason?: string | null;
+  trigger_reason?: string | null;
+  max_drift_pct?: number | null;
+  turnover_pct?: number | null;
+  turnover_usd?: number | null;
+  cost_usd?: number | null;
+  [key: string]: unknown;
+}
+
 /** `/api/v1/portfolios/{id}` — one fund portfolio (`autopilot` or `pf_<id>`) in full. */
 export interface PortfolioDetailPayload {
   id: string;
@@ -2530,10 +2557,11 @@ export interface PortfolioDetailPayload {
   is_primary: boolean;
   spec: PortfolioDetailSpec | null;
   row: PortfolioCompareRow;
-  state: Record<string, unknown> | null;
-  risk_watch: Record<string, unknown> | null;
+  state: PortfolioDetailState | null;
+  /** Minute loss-budget estimate of the portfolio (`risk_watch.json` without private fallback prices). */
+  risk_watch: PaperRiskWatch | null;
   ticks: Array<Record<string, unknown>>;
-  rebalances: Array<Record<string, unknown>>;
+  rebalances: PortfolioRebalanceRecord[];
 }
 
 export interface PortfolioComparePayload {

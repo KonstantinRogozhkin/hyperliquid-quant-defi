@@ -20,6 +20,21 @@ export function strategyPageId(route: DeskRoute): string | null {
   return STRATEGY_ID_RE.test(id) ? id : null;
 }
 
+/** Fund portfolio pages live under the compare page: `{ workspace: "portfolios", sub: "pf:<id>" }` ↔ `/portfolio/<id>`. */
+export const PORTFOLIO_SUB_PREFIX = "pf:";
+/** Fund portfolios only: the live fund `autopilot` and its virtual copies `pf_<id>`. */
+const PORTFOLIO_ID_RE = /^(autopilot|pf_[a-z0-9_]{1,60})$/;
+
+export function portfolioPageId(route: DeskRoute): string | null {
+  if (route.workspace !== "portfolios" || !route.sub?.startsWith(PORTFOLIO_SUB_PREFIX)) return null;
+  const id = route.sub.slice(PORTFOLIO_SUB_PREFIX.length);
+  return PORTFOLIO_ID_RE.test(id) ? id : null;
+}
+
+export function isFundPortfolioId(id: string): boolean {
+  return PORTFOLIO_ID_RE.test(id);
+}
+
 export function routeToPath(route: DeskRoute): string {
   switch (route.workspace) {
     case "home":
@@ -27,6 +42,7 @@ export function routeToPath(route: DeskRoute): string {
     case "wallet":
       return "/portfolio/wallet";
     case "portfolios":
+      if (portfolioPageId(route)) return `/portfolio/${portfolioPageId(route)}`;
       return "/portfolio/compare";
     case "portfolio":
       if (route.sub === "payback") return "/portfolio/fund/payback";
@@ -129,6 +145,10 @@ export function pathToRoute(pathname: string): DeskRoute {
     case "/system":
       return { workspace: "system" };
     default: {
+      const pf = /^\/portfolio\/([a-z0-9_]{1,64})$/.exec(clean);
+      if (pf && isFundPortfolioId(pf[1])) {
+        return { workspace: "portfolios", sub: `${PORTFOLIO_SUB_PREFIX}${pf[1]}` };
+      }
       const m = /^\/strategies\/([a-z0-9_]{1,64})$/.exec(clean);
       if (m && !["catalog", "guide", "table", "pipeline", "analytics", "execution", "lab"].includes(m[1])) {
         return { workspace: "strategies", sub: `${STRATEGY_SUB_PREFIX}${m[1]}` };

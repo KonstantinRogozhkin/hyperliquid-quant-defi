@@ -31,7 +31,10 @@ const COLORS = [
 ];
 const BENCH_COLORS: Record<string, string> = { bench_tier0: "#94a3b8", bench_btc: "#fbbf24" };
 
-type GroupFilter = "all" | "fund" | "book" | "live" | "sandbox";
+/** Filter of the strategy-books table; fund portfolios have their own table above it. */
+type GroupFilter = "all" | "book" | "live" | "sandbox";
+/** Order of the strategy-book subgroups: books, the fund's own CTA sleeve, Testnet, Sandbox. */
+const BOOK_GROUPS = ["book", "fund_sleeve", "live", "sandbox"] as const;
 type SortKey =
   | "name"
   | "equity_usd"
@@ -46,9 +49,9 @@ type SortKey =
   | "gross_exposure_usd"
   | "open_pnl_usd";
 
-type T = (en: string, ru: string) => string;
+export type T = (en: string, ru: string) => string;
 
-function groupLabel(group: string, t: T): string {
+export function groupLabel(group: string, t: T): string {
   switch (group) {
     case "fund":
       return t("Fund", "Фонд");
@@ -63,7 +66,7 @@ function groupLabel(group: string, t: T): string {
   }
 }
 
-function statusBadge(status: string, t: T): { cls: string; text: string } {
+export function statusBadge(status: string, t: T): { cls: string; text: string } {
   switch (status) {
     case "running":
       return { cls: "badge-ok", text: t("running", "работает") };
@@ -76,13 +79,51 @@ function statusBadge(status: string, t: T): { cls: string; text: string } {
   }
 }
 
-function matchesGroup(row: PortfolioCompareRow, filter: GroupFilter): boolean {
-  if (filter === "all") return true;
-  if (filter === "fund") return row.group === "fund" || row.group === "fund_sleeve";
-  return row.group === filter;
+/** Fund portfolios: the live fund `autopilot` and its virtual copies `pf_<id>`. Everything else is a strategy book. */
+export function isFundPortfolio(row: Pick<PortfolioCompareRow, "group">): boolean {
+  return row.group === "fund";
 }
 
-function ago(ms: number | null, nowMs: number, t: T): string {
+/** Subgroup of a strategy book; unknown groups fall in with the books. */
+function bookGroup(row: PortfolioCompareRow): (typeof BOOK_GROUPS)[number] {
+  return (BOOK_GROUPS as readonly string[]).includes(row.group) ? (row.group as (typeof BOOK_GROUPS)[number]) : "book";
+}
+
+function matchesGroup(row: PortfolioCompareRow, filter: GroupFilter): boolean {
+  if (filter === "all") return true;
+  if (filter === "book") return bookGroup(row) === "book" || bookGroup(row) === "fund_sleeve";
+  return bookGroup(row) === filter;
+}
+
+function bookGroupTitle(group: (typeof BOOK_GROUPS)[number], t: T): string {
+  switch (group) {
+    case "fund_sleeve":
+      return t("Fund sleeves", "Рукава фонда");
+    case "live":
+      return t("Testnet", "Testnet");
+    case "sandbox":
+      return t("Sandbox: research only, outside the fund", "Песочница: только исследования, вне фонда");
+    default:
+      return t("Books", "Книги");
+  }
+}
+
+function promotionCell(row: PortfolioCompareRow, t: T): { cls: string; text: string; title: string } {
+  const p = row.promotion;
+  if (!p) {
+    return row.id === "autopilot"
+      ? { cls: "", text: t("baseline", "база"), title: t("The live fund: the baseline of every Promotion Gate", "Живой фонд: база для каждого Promotion Gate") }
+      : { cls: "", text: "—", title: "" };
+  }
+  if (p.ready) return { cls: "badge-ok", text: t("ready", "готов"), title: t("Passed the Promotion Gate", "Прошёл Promotion Gate") };
+  return {
+    cls: "badge-warn",
+    text: `${fmtInt(p.days)} / ${fmtInt(p.min_days)} ${t("d", "дн")}`,
+    title: t("Days compared with the live fund / days required", "Дней в сравнении с живым фондом / нужно дней"),
+  };
+}
+
+export function ago(ms: number | null, nowMs: number, t: T): string {
   if (!ms) return "—";
   const min = Math.max(0, Math.round((nowMs - ms) / 60_000));
   if (min < 60) return t(`${min} min ago`, `${min} мин назад`);
@@ -126,7 +167,7 @@ export function applyLive(rows: PortfolioCompareRow[], live: PortfolioLivePayloa
   });
 }
 
-function basisBadge(basis: string | null | undefined, t: T): { cls: string; text: string; title: string } | null {
+export function basisBadge(basis: string | null | undefined, t: T): { cls: string; text: string; title: string } | null {
   switch (basis) {
     case "live":
       return { cls: "badge-ok", text: t("live", "живые цены"), title: t("Open positions revalued at live prices", "Открытые позиции пересчитаны по живым ценам") };
@@ -147,7 +188,7 @@ function basisBadge(basis: string | null | undefined, t: T): { cls: string; text
   }
 }
 
-function liveStatus(live: PortfolioLivePayload | null, t: T): { cls: string; text: string; title: string } {
+export function liveStatus(live: PortfolioLivePayload | null, t: T): { cls: string; text: string; title: string } {
   const m = live?.marks;
   if (m?.live) {
     const age = m.snapshot_age_s === null ? "" : ` · ${fx(m.snapshot_age_s, 0, t(" s", " с"))}`;
@@ -303,7 +344,14 @@ function exposureByCoin(rows: PortfolioCompareRow[]): CoinExposure[] {
   return [...map.values()].sort((a, b) => Math.abs(b.net) - Math.abs(a.net));
 }
 
-export function PortfoliosWorkspace({ onOpenStrategy }: { onOpenStrategy?: (id: string) => void }) {
+export function PortfoliosWorkspace({
+  onOpenStrategy,
+  onOpenPortfolio,
+}: {
+  onOpenStrategy?: (id: string) => void;
+  /** Open a fund portfolio's own page (`/portfolio/<id>`) without a full page load. */
+  onOpenPortfolio?: (id: string) => void;
+}) {
   const { t, lang } = useLang();
   const [payload, setPayload] = useState<PortfolioComparePayload | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -382,8 +430,8 @@ export function PortfoliosWorkspace({ onOpenStrategy }: { onOpenStrategy?: (id: 
   }, [rows]);
   const chosen = useMemo(() => selected ?? defaultSelection(rows), [selected, rows]);
 
-  const visible = useMemo(() => {
-    const list = rows.filter((r) => matchesGroup(r, group) && (!runningOnly || r.status === "running"));
+  const sorted = useMemo(() => {
+    const list = rows.filter((r) => !runningOnly || r.status === "running");
     const dir = sort.desc ? -1 : 1;
     return [...list].sort((a, b) => {
       const va = sortValue(a, sort.key);
@@ -393,7 +441,15 @@ export function PortfoliosWorkspace({ onOpenStrategy }: { onOpenStrategy?: (id: 
       if (vb === null) return -1;
       return va < vb ? -dir : va > vb ? dir : 0;
     });
-  }, [rows, group, runningOnly, sort]);
+  }, [rows, runningOnly, sort]);
+  const fundRows = useMemo(() => sorted.filter(isFundPortfolio), [sorted]);
+  const bookSections = useMemo(
+    () =>
+      BOOK_GROUPS.map((g) => ({ group: g, rows: sorted.filter((r) => !isFundPortfolio(r) && bookGroup(r) === g && matchesGroup(r, group)) })).filter(
+        (sec) => sec.rows.length > 0,
+      ),
+    [sorted, group],
+  );
 
   const chartSeries = useMemo<SeriesLine[]>(() => {
     const lines: SeriesLine[] = [];
@@ -429,6 +485,103 @@ export function PortfoliosWorkspace({ onOpenStrategy }: { onOpenStrategy?: (id: 
     </th>
   );
 
+  const headRow = (variant: "fund" | "book") => (
+    <tr>
+      <th aria-label={t("On chart", "На графике")} />
+      {th("name", "Portfolio", "Портфель")}
+      {th("equity_usd", "Equity", "Капитал")}
+      {th("pnl_usd", "P&L", "Результат")}
+      {th("return_pct", "Return", "Доходность", t("After the fund's fee model", "С учётом модели комиссий фонда"))}
+      {th("excess_vs_tier0_pct", "Over Tier-0", "Сверх Tier-0", t("Return above Tier-0 lending over the same days", "Доходность выше Tier-0 лендинга за те же дни"))}
+      {th("return_7d_pct", "7d", "7 дн")}
+      {th("sharpe", "Sharpe", "Шарп")}
+      {th("max_drawdown_pct", "Max DD", "Макс. просадка")}
+      {variant === "fund" ? (
+        <th className="num" title={t("Promotion Gate against the live fund", "Promotion Gate против живого фонда")}>
+          {t("Promotion", "Продвижение")}
+        </th>
+      ) : (
+        th("fund_weight_pct", "In fund", "Доля в фонде")
+      )}
+      {th("positions_count", "Positions", "Позиций")}
+      {th("gross_exposure_usd", "Exposure", "Экспозиция")}
+      {th("open_pnl_usd", "Open P&L", "PnL открытых")}
+    </tr>
+  );
+
+  const renderRow = (r: PortfolioCompareRow, variant: "fund" | "book") => {
+    const st = statusBadge(r.status, t);
+    const basis = basisBadge(r.pnl_basis, t);
+    const onChart = chosen.includes(r.id);
+    const promo = variant === "fund" ? promotionCell(r, t) : null;
+    return (
+      <tr
+        key={r.id}
+        className={`pf-row ${focusId === r.id ? "is-focus" : ""}`}
+        onClick={() => setFocusId(focusId === r.id ? null : r.id)}
+        data-testid={`portfolio-row-${r.id}`}
+      >
+        <td onClick={(e) => e.stopPropagation()}>
+          <input
+            type="checkbox"
+            checked={onChart}
+            aria-label={t(`Show ${r.name} on chart`, `Показать ${r.name} на графике`)}
+            onChange={() => toggle(r.id)}
+            style={{ accentColor: colorOf.get(r.id) }}
+          />
+        </td>
+        <td>
+          <span className="pf-dot" style={{ background: colorOf.get(r.id) }} aria-hidden="true" />
+          {variant === "fund" ? (
+            <a
+              className="pf-link"
+              href={`/portfolio/${r.id}`}
+              data-testid={`portfolio-link-${r.id}`}
+              onClick={(e) => {
+                e.stopPropagation();
+                if (!onOpenPortfolio || e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
+                e.preventDefault();
+                onOpenPortfolio(r.id);
+              }}
+            >
+              <b>{r.name}</b>
+            </a>
+          ) : (
+            <b>{r.name}</b>
+          )}
+          <div className="pf-tags">
+            <span className={`badge ${st.cls}`}>{st.text}</span>
+            {basis && (
+              <span className={`badge ${basis.cls}`} title={basis.title}>
+                {basis.text}
+              </span>
+            )}
+            <small className="muted">
+              {fmtInt(r.days_tracked)} {t("d", "дн")}
+            </small>
+          </div>
+        </td>
+        <td className="num">{fmtUsd(r.equity_usd, 0)}</td>
+        <td className={`num ${signCls(r.pnl_usd)}`}>{fmtSignedUsd(r.pnl_usd)}</td>
+        <td className={`num ${signCls(r.return_pct)}`}>{fmtPct(r.return_pct)}</td>
+        <td className={`num ${signCls(r.excess_vs_tier0_pct)}`}>{fmtPct(r.excess_vs_tier0_pct)}</td>
+        <td className={`num ${signCls(r.return_7d_pct)}`}>{fmtPct(r.return_7d_pct)}</td>
+        <td className="num">{r.sharpe === null ? "—" : fx(r.sharpe, 2)}</td>
+        <td className="num">{fmtPct(r.max_drawdown_pct, 2, false)}</td>
+        {promo ? (
+          <td className="num" title={promo.title || undefined} data-testid={`portfolio-promotion-${r.id}`}>
+            {promo.cls ? <span className={`badge ${promo.cls}`}>{promo.text}</span> : promo.text}
+          </td>
+        ) : (
+          <td className="num">{r.fund_weight_pct === null ? "—" : fmtPct(r.fund_weight_pct, 2, false)}</td>
+        )}
+        <td className="num">{fmtInt(r.positions_count)}</td>
+        <td className="num">{fmtUsd(r.gross_exposure_usd, 0)}</td>
+        <td className={`num ${signCls(r.open_pnl_usd)}`}>{fmtSignedUsd(r.open_pnl_usd)}</td>
+      </tr>
+    );
+  };
+
   const summary = payload?.summary;
   const best = rows.find((r) => r.id === summary?.best_id);
   const tier0 = payload?.benchmarks.find((b) => b.id === "bench_tier0");
@@ -450,6 +603,10 @@ export function PortfoliosWorkspace({ onOpenStrategy }: { onOpenStrategy?: (id: 
             <span className={`badge ${liveBadge.cls}`} title={liveBadge.title} data-testid="portfolios-live-status">
               {liveBadge.text}
             </span>
+            <label className="pf-check">
+              <input type="checkbox" checked={runningOnly} onChange={(e) => setRunningOnly(e.target.checked)} />
+              {t("Running only", "Только работающие")}
+            </label>
             {payload && <span className="muted mono">{payload.generated_at_utc}</span>}
             <button type="button" className="btn btn-sm" onClick={() => void load()}>
               {t("Refresh", "Обновить")}
@@ -530,15 +687,46 @@ export function PortfoliosWorkspace({ onOpenStrategy }: { onOpenStrategy?: (id: 
             </div>
           </section>
 
-          <section className="card" data-testid="portfolios-table">
+          <section className="card" data-testid="portfolios-fund-table">
             <div className="section-header">
-              <h3 className="section-title">{t("Results", "Результаты")}</h3>
+              <div>
+                <h3 className="section-title">{t("Fund portfolios", "Портфели фонда")}</h3>
+                <div className="section-sub">
+                  {t(
+                    "The live fund and its virtual copies with other allocators. Open one for its own page: weights, limits, risk watch and rebalances.",
+                    "Живой фонд и его виртуальные копии с другими аллокаторами. Откройте портфель, чтобы увидеть его страницу: веса, лимиты, контроль риска и ребалансы.",
+                  )}
+                </div>
+              </div>
+            </div>
+            {fundRows.length ? (
+              <div className="table-wrap">
+                <table className="pf-table">
+                  <thead>{headRow("fund")}</thead>
+                  <tbody>{fundRows.map((r) => renderRow(r, "fund"))}</tbody>
+                </table>
+              </div>
+            ) : (
+              <div className="muted">{t("No fund portfolios match the filter.", "Под фильтр не попал ни один портфель фонда.")}</div>
+            )}
+          </section>
+
+          <section className="card" data-testid="portfolios-books-table">
+            <div className="section-header">
+              <div>
+                <h3 className="section-title">{t("Strategy books", "Книги стратегий")}</h3>
+                <div className="section-sub">
+                  {t(
+                    "Raw books of single strategies, before fund weights. Testnet and Sandbox stay apart from the paper books.",
+                    "Сырые книги отдельных стратегий, без весов фонда. Testnet и песочница отделены от бумажных книг.",
+                  )}
+                </div>
+              </div>
               <div className="controls">
                 <div className="segmented" role="group" aria-label={t("Filter", "Фильтр")}>
                   {(
                     [
                       ["all", t("All", "Все")],
-                      ["fund", t("Fund", "Фонд")],
                       ["book", t("Books", "Книги")],
                       ["live", "Testnet"],
                       ["sandbox", t("Sandbox", "Песочница")],
@@ -555,85 +743,27 @@ export function PortfoliosWorkspace({ onOpenStrategy }: { onOpenStrategy?: (id: 
                     </button>
                   ))}
                 </div>
-                <label className="pf-check">
-                  <input type="checkbox" checked={runningOnly} onChange={(e) => setRunningOnly(e.target.checked)} />
-                  {t("Running only", "Только работающие")}
-                </label>
               </div>
             </div>
-            <div className="table-wrap">
-              <table className="pf-table">
-                <thead>
-                  <tr>
-                    <th aria-label={t("On chart", "На графике")} />
-                    {th("name", "Portfolio", "Портфель")}
-                    {th("equity_usd", "Equity", "Капитал")}
-                    {th("pnl_usd", "P&L", "Результат")}
-                    {th("return_pct", "Return", "Доходность", t("After the fund's fee model", "С учётом модели комиссий фонда"))}
-                    {th("excess_vs_tier0_pct", "Over Tier-0", "Сверх Tier-0", t("Return above Tier-0 lending over the same days", "Доходность выше Tier-0 лендинга за те же дни"))}
-                    {th("return_7d_pct", "7d", "7 дн")}
-                    {th("sharpe", "Sharpe", "Шарп")}
-                    {th("max_drawdown_pct", "Max DD", "Макс. просадка")}
-                    {th("fund_weight_pct", "In fund", "Доля в фонде")}
-                    {th("positions_count", "Positions", "Позиций")}
-                    {th("gross_exposure_usd", "Exposure", "Экспозиция")}
-                    {th("open_pnl_usd", "Open P&L", "PnL открытых")}
-                  </tr>
-                </thead>
-                <tbody>
-                  {visible.map((r) => {
-                    const st = statusBadge(r.status, t);
-                    const basis = basisBadge(r.pnl_basis, t);
-                    const onChart = chosen.includes(r.id);
-                    return (
-                      <tr
-                        key={r.id}
-                        className={`pf-row ${focusId === r.id ? "is-focus" : ""}`}
-                        onClick={() => setFocusId(focusId === r.id ? null : r.id)}
-                        data-testid={`portfolio-row-${r.id}`}
-                      >
-                        <td onClick={(e) => e.stopPropagation()}>
-                          <input
-                            type="checkbox"
-                            checked={onChart}
-                            aria-label={t(`Show ${r.name} on chart`, `Показать ${r.name} на графике`)}
-                            onChange={() => toggle(r.id)}
-                            style={{ accentColor: colorOf.get(r.id) }}
-                          />
-                        </td>
-                        <td>
-                          <span className="pf-dot" style={{ background: colorOf.get(r.id) }} aria-hidden="true" />
-                          <b>{r.name}</b>
-                          <div className="pf-tags">
-                            <span className="badge">{groupLabel(r.group, t)}</span>
-                            <span className={`badge ${st.cls}`}>{st.text}</span>
-                            {basis && (
-                              <span className={`badge ${basis.cls}`} title={basis.title}>
-                                {basis.text}
-                              </span>
-                            )}
-                            <small className="muted">
-                              {fmtInt(r.days_tracked)} {t("d", "дн")}
-                            </small>
-                          </div>
-                        </td>
-                        <td className="num">{fmtUsd(r.equity_usd, 0)}</td>
-                        <td className={`num ${signCls(r.pnl_usd)}`}>{fmtSignedUsd(r.pnl_usd)}</td>
-                        <td className={`num ${signCls(r.return_pct)}`}>{fmtPct(r.return_pct)}</td>
-                        <td className={`num ${signCls(r.excess_vs_tier0_pct)}`}>{fmtPct(r.excess_vs_tier0_pct)}</td>
-                        <td className={`num ${signCls(r.return_7d_pct)}`}>{fmtPct(r.return_7d_pct)}</td>
-                        <td className="num">{r.sharpe === null ? "—" : fx(r.sharpe, 2)}</td>
-                        <td className="num">{fmtPct(r.max_drawdown_pct, 2, false)}</td>
-                        <td className="num">{r.fund_weight_pct === null ? "—" : fmtPct(r.fund_weight_pct, 2, false)}</td>
-                        <td className="num">{fmtInt(r.positions_count)}</td>
-                        <td className="num">{fmtUsd(r.gross_exposure_usd, 0)}</td>
-                        <td className={`num ${signCls(r.open_pnl_usd)}`}>{fmtSignedUsd(r.open_pnl_usd)}</td>
+            {bookSections.length ? (
+              <div className="table-wrap">
+                <table className="pf-table">
+                  <thead>{headRow("book")}</thead>
+                  {bookSections.map((sec) => (
+                    <tbody key={sec.group} data-testid={`portfolios-books-${sec.group}`}>
+                      <tr className="pf-group-row">
+                        <th colSpan={13} scope="colgroup">
+                          {bookGroupTitle(sec.group, t)} <span className="muted">({fmtInt(sec.rows.length)})</span>
+                        </th>
                       </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
+                      {sec.rows.map((r) => renderRow(r, "book"))}
+                    </tbody>
+                  ))}
+                </table>
+              </div>
+            ) : (
+              <div className="muted">{t("No strategy books match the filter.", "Под фильтр не попала ни одна книга.")}</div>
+            )}
             <small className="muted">
               {t("Click a row to see its details and open positions.", "Нажмите на строку, чтобы увидеть детали и открытые позиции.")}
             </small>
@@ -653,7 +783,12 @@ export function PortfoliosWorkspace({ onOpenStrategy }: { onOpenStrategy?: (id: 
                   </div>
                 </div>
                 <div className="controls">
-                  {onOpenStrategy && (
+                  {isFundPortfolio(focus) && onOpenPortfolio && (
+                    <button type="button" className="btn btn-sm" onClick={() => onOpenPortfolio(focus.id)}>
+                      {t("Open portfolio page", "Открыть страницу портфеля")}
+                    </button>
+                  )}
+                  {onOpenStrategy && !(isFundPortfolio(focus) && onOpenPortfolio) && (
                     <button type="button" className="btn btn-sm" onClick={() => onOpenStrategy(focus.id)}>
                       {t("Strategy details", "Карточка стратегии")}
                     </button>
