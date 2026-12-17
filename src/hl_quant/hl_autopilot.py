@@ -307,9 +307,17 @@ from hl_quant.autopilot.evidence_allocation import (
     evidence_target_weights as evidence_target_weights,
     sleeve_evidence as sleeve_evidence,
 )
+from hl_quant.autopilot.trial_view import (
+    COMPARISONS as COMPARISONS,
+    LIVE_PROFILE as LIVE_PROFILE,
+    REVIEW_DAYS as REVIEW_DAYS,
+    _CAP_FIELDS as _CAP_FIELDS,
+    _cumulative as _cumulative,
+    _round as _round,
+    trial_scoreboard as trial_scoreboard,
+)
 from hl_quant.autopilot.trial import (
     BENCHMARK as BENCHMARK,
-    COMPARISONS as COMPARISONS,
     MAX_LOGGED_REVISIONS as MAX_LOGGED_REVISIONS,
     PROFILES as PROFILES,
     _log_environment_revision as _log_environment_revision,

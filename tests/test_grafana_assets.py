@@ -37,6 +37,12 @@ def _sample_full_metrics_names() -> set[str]:
             ],
         },
         "artifact_freshness": {"spot_perp_paper": {"exists": True, "age_minutes": 1.0}},
+        "autopilot_trial": {
+            "days": 3,
+            "complete": False,
+            "profiles": {"F": {"is_live": True, "net_pnl_usd": -110.0, "excess_usd": -118.0, "max_drawdown_pct": 0.04, "evidence_sufficient": False}},
+            "comparisons": [{"id": "F-B", "delta_excess_usd": -54.0, "evidence_sufficient": False}],
+        },
         "attribution": {
             "equity_usd": 1004.0,
             "perps_equity_usd": 160.0,

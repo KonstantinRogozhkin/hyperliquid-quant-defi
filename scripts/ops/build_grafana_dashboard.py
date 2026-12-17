@@ -2038,6 +2038,37 @@ def build_dashboard() -> dict[str, Any]:
         )
     )
 
+    trial_y = max(p["gridPos"]["y"] + p["gridPos"]["h"] for p in panels)
+    panels.append(_row(next_id(), "11. Autopilot Risk Profiles — Forward Trial (A–F)", trial_y))
+    panels.append(
+        _timeseries(
+            next_id(),
+            "Forward Trial: Excess over Tier-0 by Profile",
+            [_target("A", "max by (profile) (hl_autopilot_trial_excess_usd)", legend="{{profile}}")],
+            0,
+            trial_y + 1,
+            12,
+            8,
+            unit="currencyUSD",
+            decimals=0,
+            description="Результат каждого профиля риска сверх Tier-0 на одном и том же рынке; F — боевой профиль, B — контроль.",
+        )
+    )
+    panels.append(
+        _timeseries(
+            next_id(),
+            "Forward Trial: Candidate minus Baseline",
+            [_target("A", "max by (comparison) (hl_autopilot_trial_delta_excess_usd)", legend="{{comparison}}")],
+            12,
+            trial_y + 1,
+            12,
+            8,
+            unit="currencyUSD",
+            decimals=0,
+            description="Разница результата сверх Tier-0 в заранее заданных парах (F-B — удвоенный риск против базового).",
+        )
+    )
+
     for _p in panels:
         if _p.get("type") != "row":
             _ru = PANEL_RU_DESCRIPTIONS.get(str(_p.get("title") or ""))
