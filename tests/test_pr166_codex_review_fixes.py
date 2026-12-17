@@ -10,7 +10,6 @@ from typing import Any
 import pytest
 
 import scripts.analytics.run_hl_testnet_executor as exec_cli
-import scripts.analytics.run_hl_unified_portfolio_tick as up_cli
 import scripts.ops.run_hl_low_latency_runner as ll_cli
 from hl_quant.apps.inprocess_worker import worker_watchdog_fast
 from hl_quant.apps.low_latency_runner import LowLatencyExecutionRunner, LowLatencyRunnerConfig
@@ -400,35 +399,6 @@ def test_p1_worker_watchdog_preserves_scheduler_lock_files(tmp_path: Path) -> No
 
 
 # --------------------------------------------------------------------------- P2 #5: No double-counted idle release yield
-
-
-def test_p2_unified_portfolio_does_not_double_count_released_idle_yield(tmp_path: Path) -> None:
-    """Released idle floors are a subset of swept_idle_weight and must not inflate total expected APY."""
-    from hl_quant.portfolio.yield_target import YieldTargetConfig, evaluate_portfolio_yield_target
-
-    # Reproduce exact Codex example: 90% swept at 5% APR with 20% released floor -> total must stay 4.5%, not 5.5%
-    swept_idle_weight = 0.90
-    raw_freed = 0.20
-    apr = 5.0
-    eff_freed = min(raw_freed, swept_idle_weight)
-    base_ys = max(0.0, swept_idle_weight - eff_freed)
-
-    yt = evaluate_portfolio_yield_target(
-        equity_usd=250_000.0,
-        sleeve_weights={},
-        sleeve_expected_apr_pct={},
-        yield_stack_weight=base_ys,
-        yield_stack_apr_pct=apr,
-        freed_idle_weight=eff_freed,
-        idle_base_apr_pct=0.0,
-        reallocation_target_apr_pct=apr,
-        opposing_sleeve_flow_usd=0.0,
-        config=YieldTargetConfig(target_net_apy_pct=30.0),
-    )
-    assert yt.current_expected_net_apy_pct == pytest.approx(4.5, abs=1e-4)
-    # Confirm run_hl_unified_portfolio_tick applies the same decomposition
-    src_text = Path(up_cli.__file__).read_text(encoding="utf-8")
-    assert "base_yield_stack_weight = max(0.0, swept_idle_weight - eff_freed_idle_weight)" in src_text
 
 
 # --------------------------------------------------------------------------- P2 #6: Preserve trade prints on hot path
@@ -826,52 +796,6 @@ def test_r2_p2_cex_dex_migrates_legacy_usdt_mark_without_fictitious_loss(tmp_pat
 # --------------------------------------------------------------------------- Round-2 P2 #5: Stress-alpha freshness gate
 
 
-def test_r2_p2_stress_alpha_rejects_missing_expired_and_future_snapshots(tmp_path: Path) -> None:
-    """load_stress_alpha_intents must reject expired (e.g. observed_at_ms=1), missing, or future snapshots."""
-    import json
-    from hl_quant.portfolio.stress_intents import load_stress_alpha_intents
-
-    t_now = 1_796_700_000_000
-    snap_dir = tmp_path / "hl_liq_funding_alpha"
-    snap_dir.mkdir(parents=True)
-    snap_file = snap_dir / "snapshot.json"
-
-    def _write_snap(ts_val: Any) -> None:
-        doc: dict[str, Any] = {
-            "funding_micro": [
-                {
-                    "coin": "ETH",
-                    "receiver_side": "short",
-                    "settlements_measured": 12,
-                    "open_interest_usd": 80_000_000.0,
-                    "net_capture_5m_bps": 20.0,
-                }
-            ]
-        }
-        if ts_val is not None:
-            doc["observed_at_ms"] = ts_val
-        snap_file.write_text(json.dumps(doc), encoding="utf-8")
-
-    # 1. Expired timestamp (Codex exact repro: observed_at_ms=1) -> rejected
-    _write_snap(1)
-    b_exp = load_stress_alpha_intents(tmp_path, equity_usd=250_000.0, now_ms=t_now)
-    assert b_exp.intents == []
-
-    # 2. Missing timestamp -> rejected
-    _write_snap(None)
-    b_miss = load_stress_alpha_intents(tmp_path, equity_usd=250_000.0, now_ms=t_now)
-    assert b_miss.intents == []
-
-    # 3. Future timestamp beyond skew tolerance -> rejected
-    _write_snap(t_now + 600_000)
-    b_fut = load_stress_alpha_intents(tmp_path, equity_usd=250_000.0, now_ms=t_now)
-    assert b_fut.intents == []
-
-    # 4. Fresh snapshot within freshness window -> accepted
-    _write_snap(t_now - 60_000)
-    b_ok = load_stress_alpha_intents(tmp_path, equity_usd=250_000.0, now_ms=t_now)
-    assert len(b_ok.intents) == 1
-    assert b_ok.intents[0].symbol == "ETH"
 
 
 # --------------------------------------------------------------------------- Round-3 P2 #2: PaperL2 reduce-only semantics
@@ -1066,42 +990,6 @@ def test_r4_p1_fetch_testnet_live_account_merges_hip3_open_orders_and_fails_clos
 # --------------------------------------------------------------------------- Round-4 P2 #2: Promotion gate requires measured parity
 
 
-def test_r4_p2_promotion_gate_requires_measured_weight_parity_before_cutover() -> None:
-    """169 otherwise-clean ticks with unmeasured Autopilot comparison must NEVER approve cutover."""
-    from hl_quant.shadow.promotion_gate import evaluate_unified_portfolio_promotion_gate
-
-    t0 = 1_796_000_000_000
-    rows = [
-        {
-            "observed_at_ms": t0 + i * 3_600_000,
-            "equity_usd": 250_000.0,
-            "gross_intent_flow_usd": 100_000.0,
-            "pretrade_netting_efficiency_pct": 25.0,
-            "estimated_fee_savings_usd": 15.0,
-            "net_dollar_frac": 0.002,
-            "net_btc_beta": 0.005,
-            "gross_leverage": 1.0,
-            "solve_ms": 1.0,
-            "converged": True,
-            "target_weights": {"BTC": 0.2, "ETH": -0.2},
-            # Intentionally NO autopilot_weights and NO weight_l1_drift_vs_autopilot!
-            "treasury": {
-                "required_margin_usd": 50_000.0,
-                "free_collateral_usd": 200_000.0,
-                "tier0_lending_usd": 190_000.0,
-                "yield_stack_usd": 0.0,
-                "hlp_vault_usd": 10_000.0,
-                "unswept_cash_pct": 0.0,
-                "hlp_weight": 0.04,
-            },
-        }
-        for i in range(169)
-    ]
-    verdict = evaluate_unified_portfolio_promotion_gate(rows[-1], history_rows=rows)
-    assert verdict.summary_metrics["weight_drift_measured"] is False
-    assert verdict.status == "NOT_READY"
-    assert verdict.eligible_for_cutover is False
-    assert any("weight_l1_drift_unmeasured" in r for r in verdict.failed_reasons)
 
 
 # --------------------------------------------------------------------------- Round-5 P1 #1: HIP-3 Standard Account per-DEX collateral
@@ -1266,65 +1154,7 @@ def test_r5_p1_live_runner_reconciles_surviving_exchange_orders_on_restart(tmp_p
 # --------------------------------------------------------------------------- Round-5 P1 #3: Keep shadow state across NAV drift
 
 
-def test_r5_p1_shadow_exec_adapter_preserves_state_when_autopilot_equity_changes(tmp_path: Path) -> None:
-    """Autopilot NAV change ($250,000 -> $250,001) must NOT wipe saved shadow positions, fees, or ticks."""
-    state_file = tmp_path / "shadow_exec_state.json"
-    meta = {"ETH": AssetSpec(coin="ETH", sz_decimals=4, max_leverage=20)}
-
-    ad0, meta0 = up_cli._restore_shadow_exec_adapter(state_file, equity_usd=250_000.0, meta=meta)
-    ad0.positions["ETH"] = 2.0
-    ad0.entry_prices["ETH"] = 2_500.0
-    ad0.fees_paid_usd = 12.5
-    meta0["ticks"] = 5
-    meta0["total_fills_count"] = 3
-    up_cli._save_shadow_exec_adapter(state_file, ad0, meta0)
-
-    # Restore with Autopilot NAV shifted by +$1 (Codex exact repro: $250,000 -> $250,001)
-    ad1, meta1 = up_cli._restore_shadow_exec_adapter(state_file, equity_usd=250_001.0, meta=meta)
-    assert ad1.initial_equity_usd == pytest.approx(250_000.0)
-    assert ad1.positions["ETH"] == pytest.approx(2.0)
-    assert ad1.fees_paid_usd == pytest.approx(12.5)
-    assert meta1["ticks"] == 5
-    assert meta1["total_fills_count"] == 3
-
-
 # --------------------------------------------------------------------------- Round-5 P2 #4: Persist HLP holdings & 96h lockup
-
-
-def test_r5_p2_unified_portfolio_persists_hlp_holdings_and_96h_lockup_into_treasury(tmp_path: Path) -> None:
-    """Locked HLP holdings ($4,000 on $100k equity within 96h) must be preserved across ticks, not reset to $1,500."""
-    import json
-    from hl_quant.treasury.central_treasury import CentralTreasuryConfig
-
-    t0 = 1_796_700_000_000
-    (tmp_path / "hl_unified_portfolio").mkdir(parents=True)
-    # Seed prior unified state holding $4,000 deposited 12h ago (still within 96h lockup!)
-    (tmp_path / "hl_unified_portfolio" / "state.json").write_text(
-        json.dumps(
-            {
-                "observed_at_ms": t0 - 12 * 3_600_000,
-                "equity_usd": 100_000.0,
-                "target_notionals_usd": {},
-                "treasury": {
-                    "hlp_vault_usd": 4_000.0,
-                    "hlp_lots": [{"deposited_at_ms": t0 - 12 * 3_600_000, "amount_usd": 4_000.0}],
-                },
-            }
-        ),
-        encoding="utf-8",
-    )
-    snap_store = SharedMarketSnapshotStore(default_market_snapshot_path(tmp_path))
-    snap_store.publish(_make_snap("BTC", 95_000.0, t0, seq=1))
-
-    res = up_cli.run_unified_portfolio_tick(
-        tmp_path,
-        equity_usd=100_000.0,
-        now_ms=t0,
-        treasury_cfg=CentralTreasuryConfig(max_hlp_weight=0.05, target_hlp_weight=0.03, max_daily_hlp_inflow_weight=0.015, hlp_lockup_hours=96.0),
-    )
-    assert res["treasury"]["hlp_vault_usd"] == pytest.approx(4_000.0, abs=1.0)
-    assert res["treasury"]["hlp_locked_usd"] == pytest.approx(4_000.0, abs=1.0)
-    assert len(res["treasury"]["hlp_lots"]) == 1
 
 
 # --------------------------------------------------------------------------- Round-6 P2 #1: Exclude HIP-3 from native leverage
@@ -1399,36 +1229,6 @@ def test_r6_p2_standard_account_excludes_hip3_positions_from_native_leverage_che
 
 
 # --------------------------------------------------------------------------- Round-6 P2 #2: Rolling 24h HLP inflow cap
-
-
-def test_r6_p2_unified_portfolio_enforces_rolling_24h_hlp_inflow_cap_across_ticks(tmp_path: Path) -> None:
-    """Two unified-portfolio ticks 1 minute apart on $100k equity must stay capped at $1,500 HLP (not $3,000)."""
-    from hl_quant.treasury.central_treasury import CentralTreasuryConfig
-
-    t0 = 1_796_700_000_000
-    snap_store = SharedMarketSnapshotStore(default_market_snapshot_path(tmp_path))
-    snap_store.publish(_make_snap("BTC", 95_000.0, t0, seq=1))
-    cfg = CentralTreasuryConfig(
-        max_hlp_weight=0.05,
-        target_hlp_weight=0.03,
-        max_daily_hlp_inflow_weight=0.015,
-        hlp_lockup_hours=96.0,
-    )
-
-    # Tick 1: allocates 1.5% = $1,500 HLP
-    r1 = up_cli.run_unified_portfolio_tick(tmp_path, equity_usd=100_000.0, now_ms=t0, treasury_cfg=cfg)
-    assert r1["treasury"]["hlp_vault_usd"] == pytest.approx(1_500.0, abs=1.0)
-
-    # Tick 2 (1 minute later): 24h inflow allowance is already exhausted -> must STAY $1,500 (not $3,000!)
-    snap_store.publish(_make_snap("BTC", 95_000.0, t0 + 60_000, seq=2))
-    r2 = up_cli.run_unified_portfolio_tick(tmp_path, equity_usd=100_000.0, now_ms=t0 + 60_000, treasury_cfg=cfg)
-    assert r2["treasury"]["hlp_vault_usd"] == pytest.approx(1_500.0, abs=1.0)
-
-    # Tick 3 (25 hours later): previous deposit aged out of 24h window -> now allowed to step up to $3,000 target!
-    t3 = t0 + 25 * 3_600_000
-    snap_store.publish(_make_snap("BTC", 95_000.0, t3, seq=3))
-    r3 = up_cli.run_unified_portfolio_tick(tmp_path, equity_usd=100_000.0, now_ms=t3, treasury_cfg=cfg)
-    assert r3["treasury"]["hlp_vault_usd"] == pytest.approx(3_000.0, abs=1.0)
 
 
 # --------------------------------------------------------------------------- Round-7 P1 #1: Live account coverage after final universe selection
@@ -1542,54 +1342,6 @@ def test_r7_p1_live_account_resolved_after_universe_transition_to_new_hip3_dex(
 
 
 # --------------------------------------------------------------------------- Round-7 P2 #2: Reject stale snapshots in ShadowRunner tick
-
-
-def test_r7_p2_shadow_tick_rejects_stale_snapshots_and_excludes_outage_gaps(tmp_path: Path) -> None:
-    """Stalled market_snapshot must NOT accumulate 168 clean_hours, and recovery after a 168h outage must not credit the gap."""
-    import scripts.analytics.run_hl_shadow_tick as shadow_cli
-    from hl_quant.shadow import ParameterBundle, ParameterStore
-
-    t0 = 1_796_700_000_000
-    store = ParameterStore(tmp_path)
-    store.set_active(
-        ParameterBundle(strategy_id="xs_meta", config_version="ctrl_v1", params={"mode": "weights", "target_weights": {"BTC": 0.1}}, build_sha="sha1"),
-        reason="init",
-        now_ms=t0,
-    )
-    cand = ParameterBundle(strategy_id="xs_meta", config_version="cand_v1", params={"mode": "weights", "target_weights": {"BTC": 0.15}}, build_sha="sha1")
-
-    snap_store = SharedMarketSnapshotStore(default_market_snapshot_path(tmp_path))
-    snap_store.publish(_make_snap("BTC", 95_000.0, t0, seq=1))
-
-    # Tick 1 (fresh): initializes shadow checkpoint at ticks=1, clean_hours=0.0
-    r1 = shadow_cli.run_shadow_evaluation_tick(tmp_path, strategy_id="xs_meta", candidate_bundles=[cand], now_ms=t0)
-    assert r1["snapshot_used"] is True
-    assert r1["variants"]["cand_v1"]["ticks"] == 1
-    assert r1["variants"]["cand_v1"]["clean_hours"] == pytest.approx(0.0)
-
-    # Tick 2 (168h later, market daemon stalled — snapshot still from t0!): MUST be rejected, clean_hours stays 0.0!
-    t_outage = t0 + 168 * 3_600_000
-    r_stale = shadow_cli.run_shadow_evaluation_tick(tmp_path, strategy_id="xs_meta", candidate_bundles=[cand], now_ms=t_outage)
-    assert r_stale["snapshot_used"] is False
-    assert r_stale["feed_stale_reason"] is not None and "snapshot_stale" in r_stale["feed_stale_reason"]
-    assert r_stale["variants"]["cand_v1"]["ticks"] == 1
-    assert r_stale["variants"]["cand_v1"]["clean_hours"] == pytest.approx(0.0)
-
-    # Tick 3 (daemon recovers at t0 + 169h with a fresh snapshot): outage gap (169h > 2h max_step_gap_ms) MUST NOT count as clean_hours!
-    t_rec = t0 + 169 * 3_600_000
-    snap_store.publish(_make_snap("BTC", 95_100.0, t_rec, seq=2))
-    r_rec = shadow_cli.run_shadow_evaluation_tick(tmp_path, strategy_id="xs_meta", candidate_bundles=[cand], now_ms=t_rec)
-    assert r_rec["snapshot_used"] is True
-    assert r_rec["variants"]["cand_v1"]["ticks"] == 2
-    assert r_rec["variants"]["cand_v1"]["clean_hours"] == pytest.approx(0.0)
-
-    # Tick 4 (1h later with continuous fresh snapshots): clean_hours advances honestly to 1.0h!
-    t_next = t_rec + 3_600_000
-    snap_store.publish(_make_snap("BTC", 95_200.0, t_next, seq=3))
-    r_next = shadow_cli.run_shadow_evaluation_tick(tmp_path, strategy_id="xs_meta", candidate_bundles=[cand], now_ms=t_next)
-    assert r_next["snapshot_used"] is True
-    assert r_next["variants"]["cand_v1"]["ticks"] == 3
-    assert r_next["variants"]["cand_v1"]["clean_hours"] == pytest.approx(1.0, abs=1e-4)
 
 
 # --------------------------------------------------------------------------- Round-8 P1 #1: Persist live runner HWM peaks

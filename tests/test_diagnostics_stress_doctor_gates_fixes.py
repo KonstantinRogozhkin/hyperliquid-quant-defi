@@ -671,7 +671,7 @@ def test_h9_h10_m5_autopilot_attribution_windowing_intraday_nav_move_and_idle_ca
 
 
 def test_m6_h11_doctor_artifact_keys_and_cron_expr_priority() -> None:
-    for job_name in ("xs_meta_combiner", "unified_portfolio_shadow", "shadow_runner_eval", "carry_risk_monitor"):
+    for job_name in ("xs_meta_combiner", "carry_risk_monitor"):
         assert _JOB_ARTIFACT_KEY[job_name] == job_name
         res = compute_job_phase_sla(
             {

@@ -101,7 +101,7 @@ class OrderEventType(str, Enum):
 
 @dataclass(frozen=True, slots=True)
 class TargetIntent:
-    """Canonical strategy signal emission contract consumed by ``UnifiedPortfolioOptimizer``."""
+    """Canonical strategy signal emission contract."""
 
     strategy_id: str
     symbol: str

@@ -10,7 +10,6 @@ import pytest
 import yaml
 
 from hl_quant import cross_dex_scanner as cds
-from hl_quant import hl_autopilot as ap
 from hl_quant import hl_cross_dex_paper as cross_dex
 from hl_quant.apps.low_latency_runner import (
     LowLatencyExecutionRunner,
@@ -18,7 +17,6 @@ from hl_quant.apps.low_latency_runner import (
 )
 from hl_quant.data.market_data_bus import BookSnapshot, MarketDataSnapshot
 from hl_quant.instrument_registry import InstrumentRegistry
-from hl_quant.portfolio.bayes_cusum import extract_ticks_parquet_sharpe_stats
 from hl_quant.scheduler import build_job_specs
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -216,64 +214,6 @@ def test_low_latency_runner_empty_universe_falls_back_when_enabled(
     assert "io:DRAM" not in runner._active_quotes
 
 
-def test_epoch_aware_cusum_bayes_and_yield_target_on_config_upgrade(tmp_path: Path) -> None:
-    """Upgrading a sleeve's config_hash isolates CUSUM, trailing DD, Bayes Sharpe, and yield_target to the new epoch."""
-    import scripts.analytics.run_hl_unified_portfolio_tick as upt
-
-    paper_root = tmp_path / "paper"
-    sleeve_dir = paper_root / "hl_xsec_alpha_paper"
-    sleeve_dir.mkdir(parents=True)
-    base_ms = 1_796_600_000_000
-    rows = []
-    # Old retired algorithm lost -4% across 10 ticks
-    for i in range(10):
-        rows.append(
-            {
-                "ts_ms": base_ms + i * 3_600_000,
-                "equity_usd": 50_000.0 * (1.0 - 0.0045 * i),
-                "config_hash": "old_retired_hash",
-            }
-        )
-    # New upgraded RL ensemble makes steady gains (+0.1% per tick over 8 ticks)
-    for j in range(8):
-        rows.append(
-            {
-                "ts_ms": base_ms + (10 + j) * 3_600_000,
-                "equity_usd": 48_000.0 * (1.0 + 0.0012 * j),
-                "config_hash": "new_rl_ensemble_hash",
-            }
-        )
-    pd.DataFrame(rows).to_parquet(sleeve_dir / "ticks.parquet", index=False)
-    final_eq = float(rows[-1]["equity_usd"])
-    (sleeve_dir / "state.json").write_text(
-        json.dumps(
-            {
-                "starting_capital_usd": 50_000.0,
-                "equity_usd": final_eq,
-                "config_hash": "new_rl_ensemble_hash",
-                "positions": {"ETH": {"signed_notional_usd": 5_000.0}},
-            }
-        ),
-        encoding="utf-8",
-    )
-
-    z_rets = ap.extract_ticks_parquet_z_returns(sleeve_dir / "ticks.parquet")
-    assert len(z_rets) == 7
-    assert all(z > 0.0 for z in z_rets)
-    assert ap._read_sleeve_trailing_dd_pct(sleeve_dir / "ticks.parquet") == 0.0
-
-    sharpe, n_eff = extract_ticks_parquet_sharpe_stats(sleeve_dir / "ticks.parquet", min_obs=6)
-    assert sharpe is not None and sharpe > 0.0
-    assert n_eff >= 6.0
-
-    _sw, sapr, neg = upt._extract_yield_target_sleeve_inputs(
-        paper_root,
-        {"hl_xsec_alpha_paper": {"ETH": 10_000.0}},
-        250_000.0,
-        now_ms=base_ms + 18 * 3_600_000,
-    )
-    assert "hl_xsec_alpha_paper" not in neg
-    assert sapr["hl_xsec_alpha_paper"] > 0.0
 
 
 def test_scheduler_and_docker_compose_audit_iteration_wiring(monkeypatch: pytest.MonkeyPatch) -> None:

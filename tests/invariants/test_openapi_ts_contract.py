@@ -2,16 +2,12 @@
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 import re
 
-from fastapi.testclient import TestClient
 import pytest
 import yaml
 
-from hl_quant.api.app import create_app
-from hl_quant.shadow.promotion_gate import evaluate_unified_portfolio_promotion_gate
 from scripts.ops import check_openapi_ts_contract as contract_checker
 
 
@@ -89,57 +85,6 @@ def test_contract_checker_detects_schema_drift_and_missing_route(tmp_path: Path)
     assert "phantom_missing_field" in joined
     assert "/api/v1/v2/architecture" in joined
     assert "/api/v1/v2/removed-stale" in joined
-
-
-def test_v2_architecture_surfaces_promotion_gate_when_present(tmp_path: Path) -> None:
-    app = create_app(data_root=tmp_path, build_sha="deadbeef", warmup=False)
-    client = TestClient(app)
-
-    # 1. Empty data root: promotion_gate defaults to absent/None
-    r_empty = client.get("/api/v1/v2/architecture")
-    assert r_empty.status_code == 200
-    assert r_empty.json()["unified_portfolio"].get("promotion_gate") is None
-
-    # 2. Seed hl_unified_portfolio/state.json with promotion_gate from evaluate_unified_portfolio_promotion_gate
-    up_dir = tmp_path / "hl_unified_portfolio"
-    up_dir.mkdir(parents=True, exist_ok=True)
-    state = {
-        "observed_at_ms": 1_796_200_000_000,
-        "equity_usd": 250_000.0,
-        "intents_count": 6,
-        "pretrade_netting_efficiency_pct": 22.0,
-        "estimated_fee_savings_usd": 14.0,
-        "net_dollar_frac": 0.001,
-        "net_btc_beta": 0.008,
-        "gross_leverage": 1.2,
-        "solve_ms": 1.8,
-        "converged": True,
-        "treasury": {
-            "hlp_weight": 0.04,
-            "unswept_cash_pct": 0.15,
-            "blended_idle_apr_pct": 8.4,
-            "free_collateral_usd": 160_000.0,
-        },
-    }
-    verdict = evaluate_unified_portfolio_promotion_gate(state).to_dict()
-    state["promotion_gate"] = verdict
-    (up_dir / "state.json").write_text(json.dumps(state), encoding="utf-8")
-
-    r_seeded = client.get("/api/v1/v2/architecture")
-    assert r_seeded.status_code == 200
-    pg = r_seeded.json()["unified_portfolio"]["promotion_gate"]
-    assert pg == verdict
-    assert pg["status"] in {"READY", "NOT_READY", "BLOCKED"}
-    assert isinstance(pg["eligible_for_cutover"], bool)
-    assert isinstance(pg["checks"], list) and len(pg["checks"]) > 0
-
-    # 3. Explicit null promotion_gate in state.json -> exposed as None
-    state["promotion_gate"] = None
-    (up_dir / "state.json").write_text(json.dumps(state), encoding="utf-8")
-    r_null = client.get("/api/v1/v2/architecture")
-    assert r_null.status_code == 200
-    assert "promotion_gate" in r_null.json()["unified_portfolio"]
-    assert r_null.json()["unified_portfolio"]["promotion_gate"] is None
 
 
 def test_ci_python_job_runs_contract_check_on_frontend_contract_file_changes() -> None:

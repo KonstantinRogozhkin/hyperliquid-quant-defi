@@ -393,26 +393,3 @@ class AlphaPaperStateModel(_FlexibleModel):
     cum_funding_usd: float | None = None
     cum_price_pnl_usd: float | None = None
     cum_costs_usd: float | None = None
-
-
-class V2ShadowDecisionModel(_FlexibleModel):
-    candidate_id: str | None = None
-    verdict: str | None = None
-    approved: bool | None = None
-    reasons: list[str] | None = None
-    paired_tstat: float | None = None
-    sharpe_delta: float | None = None
-    sharpe_delta_ready: bool | None = None
-
-
-class V2ShadowRunnerSummaryModel(_FlexibleModel):
-    present: bool = False
-    observed_at_ms: int | None = None
-    strategy_id: str | None = None
-    active_config_version: str | None = None
-    active_config_sha256: str | None = None
-    build_sha: str | None = None
-    candidates_count: int = 0
-    approved_count: int = 0
-    control_migrated_from_legacy: bool | None = None
-    decisions: list[V2ShadowDecisionModel] = Field(default_factory=list)

@@ -474,7 +474,7 @@ def evaluate_cusum_alpha_decay(
     - ``0.5 * h_warn < S_T < h_warn``: ``"healthy"``, smooth ramp ``1.0 -> warn_cap_scale``;
     - ``h_warn <= S_T < h_quar``: ``"warn"``, smooth ramp ``warn_cap_scale -> quarantine_cap_scale``;
     - ``S_T >= h_quar``: ``"quarantine"``, ``budget_scale = quarantine_cap_scale``,
-      ``quarantine_required = True`` (requires ``ShadowRunner`` clearance).
+      ``quarantine_required = True`` (requires a fresh paper track record).
     """
     cfg = config or CusumDecayConfig()
     k_drift = max(0.0, as_float(cfg.reference_drift_k, 0.25))

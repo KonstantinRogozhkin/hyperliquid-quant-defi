@@ -2,9 +2,8 @@
 
 ``num`` and ``io`` are stdlib-only and imported eagerly. The ``config_loader``
 re-exports are resolved lazily (PEP 562) because ``config_loader`` imports
-``portfolio``/``shadow``/``central_treasury``: an eager import here would create
-an import cycle as soon as one of those packages depends on
-``hl_quant.common.num`` / ``hl_quant.common.io``.
+``instrument_registry``: an eager import here would create an import cycle as soon
+as that module depends on ``hl_quant.common.num`` / ``hl_quant.common.io``.
 """
 
 from __future__ import annotations
@@ -23,11 +22,6 @@ if TYPE_CHECKING:
         ConfigSecurityError,
         build_autopilot_cli_args_from_config,
         build_eligibility_policy_from_config,
-        build_optimizer_config_from_config,
-        build_promotion_policy_from_config,
-        build_treasury_config_from_config,
-        build_unified_portfolio_promotion_policy_from_config,
-        build_yield_target_config_from_config,
         default_config_root,
         load_env_config,
         load_instruments_config,
@@ -48,11 +42,6 @@ _CONFIG_LOADER_EXPORTS: frozenset[str] = frozenset(
         "load_strategy_config",
         "load_env_config",
         "build_eligibility_policy_from_config",
-        "build_optimizer_config_from_config",
-        "build_treasury_config_from_config",
-        "build_yield_target_config_from_config",
-        "build_promotion_policy_from_config",
-        "build_unified_portfolio_promotion_policy_from_config",
         "build_autopilot_cli_args_from_config",
     }
 )
@@ -81,11 +70,6 @@ __all__ = [
     "load_strategy_config",
     "load_env_config",
     "build_eligibility_policy_from_config",
-    "build_optimizer_config_from_config",
-    "build_treasury_config_from_config",
-    "build_yield_target_config_from_config",
-    "build_promotion_policy_from_config",
-    "build_unified_portfolio_promotion_policy_from_config",
     "build_autopilot_cli_args_from_config",
     "as_float",
     "as_int",

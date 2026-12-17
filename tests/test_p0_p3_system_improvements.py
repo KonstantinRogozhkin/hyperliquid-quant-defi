@@ -31,10 +31,6 @@ from hl_quant.hl_rl_alpha_ensemble import (
     compute_rl_alpha_ensemble_weights,
 )
 from hl_quant.metrics import render_prometheus_metrics
-from hl_quant.shadow.promotion_gate import (
-    UnifiedPortfolioPromotionPolicy,
-    evaluate_unified_portfolio_promotion_gate,
-)
 
 
 # --------------------------------------------------------------------------- P0: Autopilot & RL Ensemble
@@ -221,47 +217,6 @@ def test_p1b_low_latency_runner_isolates_partial_stale_coin_and_blocks_dust() ->
 
 
 # --------------------------------------------------------------------------- P2: Promotion Gate & OOU Validator
-
-
-def test_p2_promotion_gate_trailing_build_epoch_and_rolling_latency_window() -> None:
-    pol = UnifiedPortfolioPromotionPolicy(
-        min_clean_shadow_ticks=5,
-        min_clean_hours=0.0,
-        max_optimizer_latency_p99_ms=5.0,
-        latency_window_ticks=20,
-        latency_epoch_min_ticks=10,
-    )
-    # Old build had 25ms spike; new build has 12 consecutive sub-1ms ticks -> must NOT be blocked
-    old_rows = [
-        {
-            "observed_at_ms": 1_796_000_000_000 + i * 60_000,
-            "build_sha": "old_sha",
-            "solve_ms": 25.0 if i == 0 else 1.0,
-            "converged": True,
-            "reconciliation_ok": True,
-            "pretrade_netting_efficiency_pct": 50.0,
-            "gross_intent_flow_usd": 10_000.0,
-            "estimated_fee_savings_usd": 5.0,
-        }
-        for i in range(5)
-    ]
-    new_rows = [
-        {
-            "observed_at_ms": 1_796_010_000_000 + i * 60_000,
-            "build_sha": "new_sha",
-            "solve_ms": 0.85,
-            "converged": True,
-            "reconciliation_ok": True,
-            "pretrade_netting_efficiency_pct": 55.0,
-            "gross_intent_flow_usd": 10_000.0,
-            "estimated_fee_savings_usd": 5.0,
-        }
-        for i in range(12)
-    ]
-    latest = {**new_rows[-1], "weight_l1_drift_vs_autopilot": 0.10}
-    verdict = evaluate_unified_portfolio_promotion_gate(latest, history_rows=old_rows + new_rows, policy=pol)
-    assert verdict.status == "READY"
-    assert verdict.summary_metrics["optimizer_latency_p99_ms"] == pytest.approx(0.85, abs=0.01)
 
 
 def test_p2_rl_oou_validator_catches_lookahead_and_scores_causal_candidate() -> None:

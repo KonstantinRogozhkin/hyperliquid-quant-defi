@@ -37,7 +37,7 @@ def _build_autopilot_smart_regime_summary(
     cta_snap: dict[str, Any] | None = None,
     closes_map: dict[str, list[float]] | None = None,
 ) -> dict[str, Any]:
-    """Compute canonical Smart Autopilot 4-regime posterior summary shared with UnifiedPortfolio."""
+    """Compute canonical Smart Autopilot 4-regime posterior summary."""
     features = extract_canonical_regime_features(
         data_root,
         btc_dvol_override=btc_dvol,

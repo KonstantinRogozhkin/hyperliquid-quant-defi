@@ -4,25 +4,15 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 import json
-import math
 from pathlib import Path
 from typing import Any
 
-import numpy as np
 import pandas as pd
 import pytest
 
 from hl_quant import hl_autopilot as ap
 from tests.autopilot_patching import patch_autopilot
 from hl_quant import hl_payback as pb
-from hl_quant.data.market_data_bus import BookSnapshot, MarketDataSnapshot
-from hl_quant.execution_core import L2TopBook
-from hl_quant.hl_testnet_executor import AssetSpec, RiskLimits
-from hl_quant.market_data_bus import SharedMarketSnapshotStore, default_market_snapshot_path
-from hl_quant.portfolio.regimes import RegimeFeatures, classify_market_regime
-from hl_quant.shadow.runner import CONTROL_VARIANT_ID, ParameterBundle, ShadowRunner
-from scripts.analytics import run_hl_shadow_tick as shadow_cli
-from scripts.analytics import run_hl_unified_portfolio_tick as unified_cli
 
 
 def _write_json(path: Path, payload: Any) -> None:
@@ -750,155 +740,3 @@ def test_h10_l2_payback_carry_separation_span_churn_equities_dd_cta_and_statarb(
 # =========================================================================== M3: UnifiedPortfolio & ShadowRunner
 
 
-def test_m3_regimes_calm_crypto_major_vol_and_default_equity_from_autopilot(tmp_path: Path) -> None:
-    # 1. Calm crypto market with high altcoin cross-sectional vol (120%) & liq_z=0 MUST NOT hit 98% vol_shock
-    calm_alt = classify_market_regime(
-        RegimeFeatures(
-            btc_dvol=52.0,
-            median_funding_apr_pct=10.0,
-            funding_dispersion_apr_pct=12.0,
-            cross_sectional_vol_pct=120.0,
-            liquidation_impulse_z=0.0,
-        )
-    )
-    assert calm_alt.dominant_regime == "calm_positive_carry"
-    assert calm_alt.probabilities["vol_shock_deleveraging"] < 0.45
-
-    # 2. _extract_regime_features anchors on BTC/ETH/SOL majors over high-beta alts
-    _write_json(
-        tmp_path / "hl_autopilot" / "state.json",
-        {
-            "gross_equity_usd": 263_450.0,
-            "cta_state": {
-                "assets": {
-                    "BTC": {"ann_vol_pct": 46.0},
-                    "ETH": {"ann_vol_pct": 52.0},
-                    "SOL": {"ann_vol_pct": 58.0},
-                    "HYPE": {"ann_vol_pct": 145.0},
-                    "DOGE": {"ann_vol_pct": 160.0},
-                    "SUI": {"ann_vol_pct": 155.0},
-                    "TAO": {"ann_vol_pct": 170.0},
-                }
-            },
-        },
-    )
-    feats = unified_cli._extract_regime_features(tmp_path, snap=None)
-    assert feats.cross_sectional_vol_pct == pytest.approx(52.0, abs=0.1)
-
-    # 3. Default equity_usd reads hl_autopilot/state.json -> gross_equity_usd (fallback 250_000.0)
-    assert unified_cli._resolve_default_equity_usd(tmp_path) == pytest.approx(263_450.0)
-    assert unified_cli._resolve_default_equity_usd(tmp_path / "missing") == pytest.approx(250_000.0)
-    res_up = unified_cli.run_unified_portfolio_tick(tmp_path, now_ms=1_796_700_000_000)
-    assert res_up["equity_usd"] == pytest.approx(263_450.0, abs=0.01)
-
-
-def test_m3_shadow_tick_real_baseline_oracle_fallback_and_runner_sharpe_guards(tmp_path: Path) -> None:
-    data_root = tmp_path / "paper"
-    t0 = 1_796_700_000_000
-
-    # Publish snapshot with ONLY BTC in live WS books, while AVAX and LINK are only in oracle_by_coin
-    snap = MarketDataSnapshot(
-        seq=1,
-        ts_ms=t0,
-        bbo_by_coin={"BTC": (95_000.0, 95_010.0, t0)},
-        books_by_coin={
-            "BTC": BookSnapshot("BTC", 95_000.0, 95_010.0, 10.0, 10.0, 950_000.0, 950_000.0, 2_000_000.0, 95_005.0, 1.05, 0.0, t0),
-        },
-        recent_trades_by_coin={},
-        oracle_by_coin={"BTC": 95_005.0, "AVAX": 32.0, "LINK": 18.5},
-        funding_by_coin={"BTC": 0.0, "AVAX": 0.0, "LINK": 0.0},
-        stale_coins=(),
-        ws_connected=True,
-        reconnect_count=0,
-        dropped_messages=0,
-    )
-    SharedMarketSnapshotStore(default_market_snapshot_path(data_root)).publish(snap)
-
-    # Real Autopilot baseline + Unified Portfolio candidate both reference non-WS coins AVAX & LINK
-    _write_json(
-        data_root / "hl_unified_portfolio" / "state.json",
-        {
-            "observed_at_ms": t0,
-            "equity_usd": 250_000.0,
-            "target_weights": {"BTC": 0.06, "AVAX": -0.06, "LINK": 0.04},
-            "autopilot_weights": {"AVAX": 0.05, "LINK": -0.05},
-        },
-    )
-
-    rep = shadow_cli.run_shadow_evaluation_tick(data_root, strategy_id="xs_meta", now_ms=t0)
-    assert rep["control_baseline_source"] == "autopilot_weights"
-    assert rep["fallback_marked_coins_count"] == 2
-    assert rep["snapshot_used"] is True
-
-    # Verify control placed orders on its real autopilot_weights (AVAX/LINK), NOT alphabetical dummy on BTC!
-    cp_doc = json.loads((data_root / "hl_shadow" / "runner_state.json").read_text(encoding="utf-8"))
-    ctrl_resting = {ro["coin"]: ro["side"] for ro in cp_doc["variants"]["control"]["adapter"]["resting_orders"]}
-    assert ctrl_resting == {"AVAX": "buy", "LINK": "sell"}
-    assert "BTC" not in ctrl_resting
-
-    # ShadowRunner Sharpe guards:
-    # A. <10 non-zero returns -> sharpe == 0.0 (no -18.88 explosion)
-    meta = {
-        "BTC": AssetSpec("BTC", sz_decimals=4, max_leverage=20),
-        "ETH": AssetSpec("ETH", sz_decimals=3, max_leverage=20),
-    }
-    ctrl_b = ParameterBundle("xs_meta", "v1", {"w": 0.10})
-    cand_b = ParameterBundle("xs_meta", "v2", {"w": 0.15})
-
-    def _sig(b: ParameterBundle, _bk: dict[str, L2TopBook], _pos: dict[str, float], _t: int) -> dict[str, float]:
-        w = float(b.params["w"])
-        return {"BTC": w, "ETH": -w}
-
-    runner = ShadowRunner(
-        control_bundle=ctrl_b,
-        candidate_bundles=[cand_b],
-        signal_fn=_sig,
-        meta=meta,
-        initial_equity_usd=100_000.0,
-        risk_limits=RiskLimits(max_child_usd=50_000.0),
-    )
-    # 5 steps at 30-min cadence (2.0 clean_hours, only 4 returns < 10) -> Sharpe MUST stay 0.0
-    btc_px = 100_000.0
-    eth_px = 3_000.0
-    for i in range(5):
-        ts_i = t0 + i * 1_800_000  # 30m step
-        bks = {
-            "BTC": L2TopBook("BTC", btc_px - 1.0, btc_px + 1.0, 500.0, 500.0, 200_000.0, ts_i),
-            "ETH": L2TopBook("ETH", eth_px - 0.1, eth_px + 0.1, 500.0, 500.0, 200_000.0, ts_i),
-        }
-        trs = (
-            {
-                "BTC": [{"px": btc_px - 2.0, "sz": 10.0, "side": "A", "time": ts_i}],
-                "ETH": [{"px": eth_px + 0.2, "sz": 100.0, "side": "B", "time": ts_i}],
-            }
-            if i == 1
-            else None
-        )
-        runner.step(bks, trades_by_coin=trs, ts_ms=ts_i)
-        btc_px *= 0.998
-        eth_px *= 1.002
-
-    m_short = runner.get_metrics(CONTROL_VARIANT_ID)
-    assert m_short.clean_hours == pytest.approx(2.0)
-    assert m_short.sharpe == 0.0
-    assert m_short.sortino == 0.0
-
-    # B. >=10 non-zero returns at 30-min cadence (avg_step_hours=0.5, NOT clamped to 1.0!)
-    deltas = [0.004, 0.002, 0.005, -0.001, 0.003, 0.004, -0.0005, 0.003, 0.002, 0.005, 0.003]
-    for idx, d in enumerate(deltas, start=5):
-        ts_i = t0 + idx * 1_800_000
-        btc_px *= 1.0 + d
-        eth_px *= 1.0 - d * 0.5
-        bks = {
-            "BTC": L2TopBook("BTC", btc_px - 1.0, btc_px + 1.0, 500.0, 500.0, 200_000.0, ts_i),
-            "ETH": L2TopBook("ETH", eth_px - 0.1, eth_px + 0.1, 500.0, 500.0, 200_000.0, ts_i),
-        }
-        runner.step(bks, ts_ms=ts_i)
-
-    m_long = runner.get_metrics(CONTROL_VARIANT_ID)
-    rets = [r for _, r in runner._variants[CONTROL_VARIANT_ID].returns]  # type: ignore[union-attr]
-    arr = np.asarray(rets, dtype=np.float64)
-    avg_step_h = max(0.25, m_long.clean_hours / len(rets))
-    assert avg_step_h == pytest.approx(0.5, abs=1e-6)
-    expected_sharpe = (float(np.mean(arr)) / float(np.std(arr, ddof=1))) * math.sqrt(8_760.0 / 0.5)
-    assert m_long.sharpe == pytest.approx(expected_sharpe, rel=1e-6)

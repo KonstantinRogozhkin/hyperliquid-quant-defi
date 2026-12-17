@@ -22,12 +22,7 @@ from typing import Any
 
 import yaml
 
-from hl_quant.central_treasury import CentralTreasuryConfig
 from hl_quant.instrument_registry import EligibilityPolicy, canonicalize_coin
-from hl_quant.portfolio.yield_target import YieldTargetConfig
-from hl_quant.portfolio_optimizer import PortfolioOptimizerConfig
-from hl_quant.shadow.promotion_gate import UnifiedPortfolioPromotionPolicy
-from hl_quant.shadow_runner import PromotionPolicy
 
 __all__ = [
     "ALLOWED_ENV_CONFIGS",
@@ -43,11 +38,6 @@ __all__ = [
     "load_env_config",
     "load_scheduler_param_defaults",
     "build_eligibility_policy_from_config",
-    "build_optimizer_config_from_config",
-    "build_treasury_config_from_config",
-    "build_yield_target_config_from_config",
-    "build_promotion_policy_from_config",
-    "build_unified_portfolio_promotion_policy_from_config",
     "build_autopilot_cli_args_from_config",
 ]
 
@@ -113,7 +103,7 @@ SCHEDULER_DEFAULTS_DENIED_ENV_TOKENS: frozenset[str] = frozenset(
     }
 )
 ALLOWED_STRATEGY_CONFIGS: frozenset[str] = frozenset(
-    {"autopilot", "mm_hip3", "unified_portfolio", "shadow_promotion", "scheduler_defaults"}
+    {"autopilot", "mm_hip3", "scheduler_defaults"}
 )
 ALLOWED_ENV_CONFIGS: frozenset[str] = frozenset({"paper", "testnet", "mainnet"})
 
@@ -346,129 +336,6 @@ def build_eligibility_policy_from_config(config_root: Path | None = None) -> Eli
         hip3_growth_only=_req_bool(sec, "hip3_growth_only", d.hip3_growth_only),
         block_off_hours_tradfi=_req_bool(sec, "block_off_hours_tradfi", d.block_off_hours_tradfi),
         blacklist=blacklist,
-    )
-
-
-def build_optimizer_config_from_config(config_root: Path | None = None) -> PortfolioOptimizerConfig:
-    """Build :class:`PortfolioOptimizerConfig` from ``config/strategies/unified_portfolio.yaml``."""
-    sec = _req_mapping(load_strategy_config("unified_portfolio", config_root=config_root), "optimizer")
-    d = PortfolioOptimizerConfig()
-    return PortfolioOptimizerConfig(
-        risk_aversion_lambda=_req_float(sec, "risk_aversion_lambda", d.risk_aversion_lambda),
-        tc_aversion_gamma=_req_float(sec, "tc_aversion_gamma", d.tc_aversion_gamma),
-        default_one_way_cost_bps=_req_float(sec, "default_one_way_cost_bps", d.default_one_way_cost_bps),
-        max_coin_weight=_req_float(sec, "max_coin_weight", d.max_coin_weight),
-        max_gross_leverage=_req_float(sec, "max_gross_leverage", d.max_gross_leverage),
-        max_net_dollar_frac=_req_float(sec, "max_net_dollar_frac", d.max_net_dollar_frac),
-        max_net_beta=_req_float(sec, "max_net_beta", d.max_net_beta),
-        max_directional_sleeve_weight=_req_float(
-            sec, "max_directional_sleeve_weight", d.max_directional_sleeve_weight
-        ),
-        min_trade_notional_usd=_req_float(sec, "min_trade_notional_usd", d.min_trade_notional_usd),
-        max_iterations=_req_int(sec, "max_iterations", d.max_iterations),
-        tol=_req_float(sec, "tol", d.tol),
-        cov_ridge=_req_float(sec, "cov_ridge", d.cov_ridge),
-        cap_to_intent_notional=_req_bool(sec, "cap_to_intent_notional", d.cap_to_intent_notional),
-    )
-
-
-def build_treasury_config_from_config(config_root: Path | None = None) -> CentralTreasuryConfig:
-    """Build :class:`CentralTreasuryConfig` from ``config/strategies/unified_portfolio.yaml``."""
-    sec = _req_mapping(load_strategy_config("unified_portfolio", config_root=config_root), "treasury")
-    d = CentralTreasuryConfig()
-    return CentralTreasuryConfig(
-        default_cross_leverage=_req_float(sec, "default_cross_leverage", d.default_cross_leverage),
-        hip3_isolated_leverage=_req_float(sec, "hip3_isolated_leverage", d.hip3_isolated_leverage),
-        margin_safety_buffer_frac=_req_float(sec, "margin_safety_buffer_frac", d.margin_safety_buffer_frac),
-        max_hlp_weight=_req_float(sec, "max_hlp_weight", d.max_hlp_weight),
-        target_hlp_weight=_req_float(sec, "target_hlp_weight", d.target_hlp_weight),
-        max_daily_hlp_inflow_weight=_req_float(
-            sec, "max_daily_hlp_inflow_weight", d.max_daily_hlp_inflow_weight
-        ),
-        hlp_lockup_hours=_req_float(sec, "hlp_lockup_hours", d.hlp_lockup_hours),
-        max_yield_stack_weight=_req_float(sec, "max_yield_stack_weight", d.max_yield_stack_weight),
-        min_yield_stack_liq_buffer_pct=_req_float(
-            sec, "min_yield_stack_liq_buffer_pct", d.min_yield_stack_liq_buffer_pct
-        ),
-        default_tier0_apr_pct=_req_float(sec, "default_tier0_apr_pct", d.default_tier0_apr_pct),
-        default_hlp_apr_pct=_req_float(sec, "default_hlp_apr_pct", d.default_hlp_apr_pct),
-    )
-
-
-def build_promotion_policy_from_config(config_root: Path | None = None) -> PromotionPolicy:
-    """Build :class:`PromotionPolicy` from ``config/strategies/shadow_promotion.yaml``."""
-    sec = _req_mapping(
-        load_strategy_config("shadow_promotion", config_root=config_root), "promotion_policy"
-    )
-    d = PromotionPolicy()
-    raw_lags = sec.get("hac_max_lags")
-    hac_lags = None if raw_lags is None else _req_int(sec, "hac_max_lags", 0)
-    return PromotionPolicy(
-        min_clean_hours=_req_float(sec, "min_clean_hours", d.min_clean_hours),
-        min_closed_trades=_req_int(sec, "min_closed_trades", d.min_closed_trades),
-        min_sharpe_delta=_req_float(sec, "min_sharpe_delta", d.min_sharpe_delta),
-        min_paired_tstat=_req_float(sec, "min_paired_tstat", d.min_paired_tstat),
-        max_dd_degradation_pct=_req_float(sec, "max_dd_degradation_pct", d.max_dd_degradation_pct),
-        require_zero_critical_breaches=_req_bool(
-            sec, "require_zero_critical_breaches", d.require_zero_critical_breaches
-        ),
-        use_hac_tstat=_req_bool(sec, "use_hac_tstat", d.use_hac_tstat),
-        hac_max_lags=hac_lags,
-        apply_multiple_testing_correction=_req_bool(
-            sec, "apply_multiple_testing_correction", d.apply_multiple_testing_correction
-        ),
-        n_interim_looks=_req_int(sec, "n_interim_looks", d.n_interim_looks),
-    )
-
-
-def build_yield_target_config_from_config(config_root: Path | None = None) -> YieldTargetConfig:
-    """Build :class:`YieldTargetConfig` from ``config/strategies/unified_portfolio.yaml``."""
-    doc = load_strategy_config("unified_portfolio", config_root=config_root)
-    opt_sec = opt_raw if isinstance(opt_raw := doc.get("optimizer"), Mapping) else {}
-    yt_sec = yt_raw if isinstance(yt_raw := doc.get("yield_target"), Mapping) else {}
-    d = YieldTargetConfig()
-    return YieldTargetConfig(
-        target_net_apy_pct=_req_float(yt_sec, "target_net_apy_pct", d.target_net_apy_pct),
-        max_gross_leverage=max(2.0, _req_float(opt_sec, "max_gross_leverage", d.max_gross_leverage)),
-        assumed_rebalances_per_year=_req_float(
-            yt_sec, "assumed_rebalances_per_year", d.assumed_rebalances_per_year
-        ),
-        one_way_cost_bps=_req_float(opt_sec, "default_one_way_cost_bps", d.one_way_cost_bps),
-    )
-
-
-def build_unified_portfolio_promotion_policy_from_config(
-    config_root: Path | None = None,
-) -> UnifiedPortfolioPromotionPolicy:
-    """Build :class:`UnifiedPortfolioPromotionPolicy` from ``config/strategies/unified_portfolio.yaml``."""
-    sec = _req_mapping(
-        load_strategy_config("unified_portfolio", config_root=config_root), "promotion_gate"
-    )
-    d = UnifiedPortfolioPromotionPolicy()
-    return UnifiedPortfolioPromotionPolicy(
-        min_clean_shadow_ticks=_req_int(sec, "min_clean_shadow_ticks", d.min_clean_shadow_ticks),
-        min_clean_hours=_req_float(sec, "min_clean_hours", d.min_clean_hours),
-        max_clean_step_gap_hours=_req_float(
-            sec, "max_clean_step_gap_hours", d.max_clean_step_gap_hours
-        ),
-        min_pretrade_netting_efficiency_pct=_req_float(
-            sec, "min_pretrade_netting_efficiency_pct", d.min_pretrade_netting_efficiency_pct
-        ),
-        min_cumulative_fee_savings_usd=_req_float(
-            sec, "min_cumulative_fee_savings_usd", d.min_cumulative_fee_savings_usd
-        ),
-        max_optimizer_latency_p99_ms=_req_float(
-            sec, "max_optimizer_latency_p99_ms", d.max_optimizer_latency_p99_ms
-        ),
-        max_weight_l1_drift_vs_autopilot=_req_float(
-            sec, "max_weight_l1_drift_vs_autopilot", d.max_weight_l1_drift_vs_autopilot
-        ),
-        require_zero_hard_violations=_req_bool(
-            sec, "require_zero_hard_violations", d.require_zero_hard_violations
-        ),
-        require_reconciliation_parity=_req_bool(
-            sec, "require_reconciliation_parity", d.require_reconciliation_parity
-        ),
     )
 
 

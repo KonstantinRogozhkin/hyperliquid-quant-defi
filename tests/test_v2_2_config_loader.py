@@ -7,23 +7,15 @@ from pathlib import Path
 
 import pytest
 
-from hl_quant.central_treasury import CentralTreasuryConfig
 from hl_quant.common import config_loader
 from hl_quant.common.config_loader import (
     ConfigSecurityError,
-    build_eligibility_policy_from_config,
-    build_optimizer_config_from_config,
-    build_promotion_policy_from_config,
-    build_treasury_config_from_config,
     default_config_root,
     load_env_config,
     load_instruments_config,
     load_strategy_config,
     load_yaml_config,
 )
-from hl_quant.instrument_registry import EligibilityPolicy
-from hl_quant.portfolio_optimizer import PortfolioOptimizerConfig
-from hl_quant.shadow_runner import PromotionPolicy
 
 
 def test_config_loader_uses_only_yaml_safe_load() -> None:
@@ -72,52 +64,6 @@ def test_default_config_root_and_raw_loaders() -> None:
     mainnet_doc = load_env_config("mainnet")
     assert mainnet_doc["read_only"] is True
     assert mainnet_doc["max_child_usd"] == pytest.approx(0.0)
-
-
-def test_typed_builders_produce_valid_dataclasses() -> None:
-    elig = build_eligibility_policy_from_config()
-    assert isinstance(elig, EligibilityPolicy)
-    assert elig.min_oi_usd == pytest.approx(10_000_000.0)
-    assert elig.min_day_vol_usd == pytest.approx(10_000_000.0)
-    assert elig.max_impact_spread_bps == pytest.approx(12.0)
-    assert elig.require_impact_spread is True
-    assert elig.allow_hip3 is True
-    assert elig.hip3_growth_only is False
-    assert {"WLFI", "TRUMP", "FARTCOIN", "PUMP", "MELANIA", "LIT"}.issubset(elig.blacklist)
-
-    opt = build_optimizer_config_from_config()
-    assert isinstance(opt, PortfolioOptimizerConfig)
-    assert opt.risk_aversion_lambda == pytest.approx(2.0)
-    assert opt.tc_aversion_gamma == pytest.approx(1.0)
-    assert opt.default_one_way_cost_bps == pytest.approx(3.0)
-    assert opt.max_coin_weight == pytest.approx(0.15)
-    assert opt.max_gross_leverage == pytest.approx(2.50)
-    assert opt.max_net_dollar_frac == pytest.approx(0.02)
-    assert opt.max_net_beta == pytest.approx(0.03)
-    assert opt.max_directional_sleeve_weight == pytest.approx(0.05)
-    assert opt.min_trade_notional_usd == pytest.approx(50.0)
-    assert opt.cap_to_intent_notional is True
-
-    treasury = build_treasury_config_from_config()
-    assert isinstance(treasury, CentralTreasuryConfig)
-    assert treasury.default_cross_leverage == pytest.approx(3.0)
-    assert treasury.hip3_isolated_leverage == pytest.approx(2.0)
-    assert treasury.margin_safety_buffer_frac == pytest.approx(0.02)
-    assert treasury.max_hlp_weight == pytest.approx(0.05)
-    assert treasury.target_hlp_weight == pytest.approx(0.03)
-    assert treasury.max_daily_hlp_inflow_weight == pytest.approx(0.015)
-    assert treasury.hlp_lockup_hours == pytest.approx(96.0)
-    assert treasury.max_yield_stack_weight == pytest.approx(0.50)
-    assert treasury.min_yield_stack_liq_buffer_pct == pytest.approx(25.0)
-
-    promo = build_promotion_policy_from_config()
-    assert isinstance(promo, PromotionPolicy)
-    assert promo.min_clean_hours == pytest.approx(168.0)
-    assert promo.min_closed_trades == 10
-    assert promo.min_sharpe_delta == pytest.approx(0.15)
-    assert promo.min_paired_tstat == pytest.approx(1.50)
-    assert promo.max_dd_degradation_pct == pytest.approx(0.50)
-    assert promo.require_zero_critical_breaches is True
 
 
 @pytest.mark.parametrize(

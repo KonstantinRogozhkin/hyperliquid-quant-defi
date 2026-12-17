@@ -41,7 +41,6 @@ from hl_quant.api.schemas import (
     LiveArbDepthResponse,
     LiveArbSpreadRowModel,
     PaybackStrategyRowModel,
-    V2ShadowRunnerSummaryModel,
     WorkerPlaneStatusModel,
 )
 
@@ -770,8 +769,6 @@ L4_OPTIONAL_FIELDS: tuple[str, ...] = (
     "unattributed_pnl_threshold_usd",
     "max_sleeve_nav_move_24h_pct",
     "cum_price_pnl_usd",
-    "sharpe_delta_ready",
-    "control_migrated_from_legacy",
     "policy_floor_cold_start_payback_override",
 )
 
@@ -881,14 +878,6 @@ def test_l4_pydantic_models_accept_both_legacy_and_extended_wave2_payloads() -> 
     assert spread_row.venue_oi_missing is True
     assert spread_row.venue_open_interest_usd is None
 
-    # AlphaPaperStateModel & V2ShadowRunnerSummaryModel
+    # AlphaPaperStateModel
     alpha = AlphaPaperStateModel(cum_price_pnl_usd=312.5)
     assert alpha.cum_price_pnl_usd == 312.5
-
-    sh = V2ShadowRunnerSummaryModel(
-        present=True,
-        control_migrated_from_legacy=True,
-        decisions=[{"candidate_id": "c1", "sharpe_delta_ready": False}],
-    )
-    assert sh.control_migrated_from_legacy is True
-    assert sh.decisions[0].sharpe_delta_ready is False
