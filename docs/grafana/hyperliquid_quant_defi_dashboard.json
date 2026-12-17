@@ -8449,7 +8449,7 @@
       "description": "Разница результата сверх Tier-0 в заранее заданных парах (F-B — удвоенный риск против базового)."
     },
     {
-      "id": 128,
+      "id": 127,
       "type": "row",
       "title": "12. Fund Portfolios — Virtual Allocators (config/portfolios)",
       "collapsed": false,
@@ -8461,7 +8461,7 @@
       }
     },
     {
-      "id": 129,
+      "id": 128,
       "type": "timeseries",
       "title": "Fund Portfolios: Net Return by Portfolio",
       "datasource": {
@@ -8518,7 +8518,7 @@
       "description": "Доходность после комиссий каждого виртуального портфеля фонда (свой аллокатор на общих книгах)."
     },
     {
-      "id": 130,
+      "id": 129,
       "type": "timeseries",
       "title": "Fund Portfolios: Last Tick Age",
       "datasource": {
