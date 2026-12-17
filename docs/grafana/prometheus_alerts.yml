@@ -178,6 +178,21 @@ groups:
           summary: "Paper fund risk watch missing or at least five minutes old"
           description: "Check the allocator, pending NAV guard and minute watch in the worker."
 
+      - alert: HLFundPortfolioTickFailing
+        expr: >-
+          (
+            hl_fund_portfolio_tick_ok == 0
+            or hl_fund_portfolio_last_tick_age_seconds > 10800
+          )
+          and on() hl_artifact_enabled{artifact="autopilot"} == 1
+        for: 15m
+        labels:
+          severity: warning
+          service: hyperliquid-quant-defi
+        annotations:
+          summary: "Fund virtual portfolio {{ $labels.portfolio_id }} failed its tick or has not ticked for 3h"
+          description: "Check portfolio_ticks_failed in the autopilot job log and hl_portfolios/last_run.json; the primary fund is not affected."
+
       - alert: HLArtifactStale
         expr: >-
           (
