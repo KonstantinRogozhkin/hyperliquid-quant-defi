@@ -379,9 +379,9 @@ def _compute_raw_mn_optimizer_scores(
                 if dr_val is not None and len(dr_val) > 0:
                     dr_map[n] = dr_val
             if len(dr_map) >= 2:
-                from hl_quant import hl_analytics_risk as _ar
+                from hl_quant.analytics.performance import compute_shrunk_correlation_matrix
 
-                corr_res = _ar.compute_shrunk_correlation_matrix(dr_map)
+                corr_res = compute_shrunk_correlation_matrix(dr_map)
                 corr_ids = corr_res.get("ids") or []
                 corr_mat = corr_res.get("corr_matrix") or []
                 r_full = np.eye(len(opt_sleeves), dtype=float)

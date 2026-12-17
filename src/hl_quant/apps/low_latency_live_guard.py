@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from hl_quant.common.num import opt_finite_float
-from hl_quant.execution_core import PaperL2QueueAdapter
+from hl_quant.execution.adapters.paper_l2 import PaperL2QueueAdapter
 
 
 def _is_cancel_status_confirmed(status_val: Any) -> bool:

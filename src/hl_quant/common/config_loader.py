@@ -22,7 +22,7 @@ from typing import Any
 
 import yaml
 
-from hl_quant.instrument_registry import EligibilityPolicy, canonicalize_coin
+from hl_quant.domain.instruments import EligibilityPolicy, canonicalize_coin
 
 __all__ = [
     "ALLOWED_ENV_CONFIGS",

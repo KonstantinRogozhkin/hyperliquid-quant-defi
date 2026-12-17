@@ -15,7 +15,7 @@ from hl_quant.apps.low_latency_runner import (
 )
 from hl_quant.data.market_data_bus import BookSnapshot, MarketDataSnapshot
 from hl_quant.domain.instruments import InstrumentRegistry
-from hl_quant.domain.mm_universe import resolve_unified_mm_universe
+from hl_quant.apps.mm_universe import resolve_unified_mm_universe
 from hl_quant.hl_mm_avellaneda_stoikov import run_mm_paper_queue_tick
 
 

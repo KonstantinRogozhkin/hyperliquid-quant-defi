@@ -9,14 +9,11 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, replace
-import json
 import math
-from pathlib import Path
 from typing import Any
 
 import numpy as np
 
-from hl_quant.common.io import write_json_atomic
 from hl_quant.common.num import as_float, as_int, opt_finite_float
 from hl_quant.domain.instruments import (
     MS_PER_HOUR,
@@ -354,16 +351,3 @@ class FactorStore:
                 if snap.symbol:
                     store._snapshots[snap.symbol] = snap
         return store
-
-    def save_json(self, path: Path) -> None:
-        write_json_atomic(Path(path), self.to_snapshot_dict())
-
-    @classmethod
-    def load_json(cls, path: Path) -> FactorStore:
-        p = Path(path)
-        if not p.is_file():
-            return cls()
-        raw = json.loads(p.read_text(encoding="utf-8"))
-        if not isinstance(raw, Mapping):
-            return cls()
-        return cls.from_snapshot_dict(raw)

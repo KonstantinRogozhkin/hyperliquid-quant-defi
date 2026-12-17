@@ -8,7 +8,7 @@ Provides:
 - :class:`MarketDataBus`: single in-process hub parsing public Hyperliquid WebSocket channels
   (``bbo``, ``l2Book``, ``trades``, ``allMids``, ``activeAssetCtx``), maintaining bounded per-coin
   trade ring buffers, syncing :class:`~hl_quant.domain.factors.FactorStore`, pushing updates
-  into :class:`~hl_quant.execution_core.PaperL2QueueAdapter`, and fanning out to async subscribers
+  into any :class:`PaperBookSink` (``PaperL2QueueAdapter``), and fanning out to async subscribers
   with drop-oldest backpressure so slow consumers never stall the WebSocket loop.
 - :class:`MarketDataDaemon`: single public read-only WebSocket consumer
   (``wss://api.hyperliquid.xyz/ws``, zero signing keys) with exponential backoff reconnect and
@@ -29,12 +29,11 @@ import os
 from pathlib import Path
 import threading
 import time
-from typing import Any
+from typing import Any, Protocol
 
+from hl_quant.domain.books import L2BookSnapshot, L2TopBook
 from hl_quant.domain.factors import FactorStore
-from hl_quant.execution_core import L2TopBook, PaperL2QueueAdapter
 from hl_quant.hl_microstructure import SIDE_MAP
-from hl_quant.hl_mm_avellaneda_stoikov import L2BookSnapshot
 
 __all__ = [
     "HL_PUBLIC_WS_URL",
@@ -50,6 +49,14 @@ __all__ = [
 ]
 
 HL_PUBLIC_WS_URL = "wss://api.hyperliquid.xyz/ws"
+
+
+class PaperBookSink(Protocol):
+    """What :meth:`MarketDataBus.sync_paper_adapter` needs; ``PaperL2QueueAdapter`` satisfies it (``data`` never imports ``execution``)."""
+
+    def update_book(self, book: L2TopBook) -> None: ...
+
+    def advance_trades(self, coin: str, trades: list[dict[str, Any]]) -> list[dict[str, Any]]: ...
 
 
 # --------------------------------------------------------------------------- Helpers
@@ -172,7 +179,7 @@ class BookSnapshot:
         impact_eta: float = 0.5,
         impact_coeff_bps: float = 15.0,
     ) -> L2TopBook:
-        """Convert to :class:`~hl_quant.execution_core.L2TopBook` for :class:`PaperL2QueueAdapter`."""
+        """Convert to :class:`~hl_quant.domain.books.L2TopBook` for ``PaperL2QueueAdapter``."""
         return L2TopBook(
             coin=self.coin,
             best_bid=self.best_bid,
@@ -186,7 +193,7 @@ class BookSnapshot:
         )
 
     def to_mm_l2_snapshot(self) -> L2BookSnapshot:
-        """Convert to :class:`~hl_quant.hl_mm_avellaneda_stoikov.L2BookSnapshot` for ``compute_as_quotes``."""
+        """Convert to :class:`~hl_quant.domain.books.L2BookSnapshot` for ``compute_as_quotes``."""
         return L2BookSnapshot(
             coin=self.coin,
             observed_ms=self.ts_ms,
@@ -799,11 +806,11 @@ class MarketDataBus:
 
     def sync_paper_adapter(
         self,
-        adapter: PaperL2QueueAdapter,
+        adapter: PaperBookSink,
         *,
         since_trade_ts_ms: int = 0,
     ) -> list[dict[str, Any]]:
-        """Push current top-of-book depth and unseen trade prints into :class:`PaperL2QueueAdapter`."""
+        """Push current top-of-book depth and unseen trade prints into a :class:`PaperBookSink`."""
         for bk in self._books.values():
             adapter.update_book(bk.to_l2_top_book())
 
