@@ -31,6 +31,7 @@ import {
   workspaceNeedsAnalytics,
   type OverviewScope,
 } from "./dataScope";
+import { apiFetch, type ApiRequestInit } from "./apiClient";
 import { consumeEarlyOverviewFetch } from "./earlyOverview";
 import { FETCH_TIMEOUT_MS, shortSha, workerLiveness } from "./helpers";
 import { LangProvider, LangToggle, useLang } from "./i18n";
@@ -48,7 +49,8 @@ import {
   type MarketSubView,
   type StrategiesCatalogSubView,
 } from "./routes";
-import type { AnalyticsPayload, AuthSessionPayload, BuildInfo, OverviewPayload, WorkspaceId } from "./types";
+import type { AnalyticsPayload, BuildInfo, OverviewPayload, WorkspaceId } from "./types";
+import { useWalletSession, WalletSessionProvider } from "./walletSession";
 
 const ActivityWorkspace = lazy(() =>
   import("./components/ActivityWorkspace").then((m) => ({ default: m.ActivityWorkspace })),
@@ -269,7 +271,9 @@ function shortWallet(addr: string | null | undefined): string {
 export default function App() {
   return (
     <LangProvider>
-      <Desk />
+      <WalletSessionProvider>
+        <Desk />
+      </WalletSessionProvider>
     </LangProvider>
   );
 }
@@ -284,7 +288,9 @@ function Desk() {
   const [quickStrategyId, setQuickStrategyId] = useState<string | null>(null);
   const [pendingDealKey, setPendingDealKey] = useState<string | null>(null);
   const [uiMode, setUiModeState] = useState<UiMode>(detectInitialUiMode);
-  const [walletSession, setWalletSession] = useState<AuthSessionPayload | null>(null);
+  // One shared MetaMask SIWE session (HttpOnly cookie, 14d TTL): the provider restores it on page load so the
+  // header wallet pill and every workspace see the signed-in wallet without re-signing.
+  const { session: walletSession } = useWalletSession();
 
   const [data, setData] = useState<OverviewPayload | null>(null);
   // Which `/api/v1/overview` slice `data` holds: Home fetches a `?include=` subset, every other workspace the full doc.
@@ -371,23 +377,6 @@ function Desk() {
     });
   }, []);
 
-  // Restore the MetaMask SIWE session (HttpOnly cookie, 14d TTL) on page load so the header wallet
-  // pill and all workspaces see the signed-in wallet without re-signing.
-  useEffect(() => {
-    let active = true;
-    void fetch("/api/v1/auth/session", { cache: "no-store", credentials: "same-origin" })
-      .then((res) => (res.ok ? (res.json() as Promise<AuthSessionPayload>) : null))
-      .then((doc) => {
-        if (active && doc) setWalletSession((prev) => prev ?? doc);
-      })
-      .catch(() => {
-        // Stay signed-out on network errors
-      });
-    return () => {
-      active = false;
-    };
-  }, []);
-
   const loadAll = useCallback(async () => {
     abortRef.current?.abort();
     const controller = new AbortController();
@@ -404,17 +393,17 @@ function Desk() {
     const wantAnalytics = needAnalyticsRef.current;
     const ovUrl = overviewUrl(scope);
     const ovCached = overviewCacheRef.current[scope];
-    const ovFetchInit: RequestInit = { cache: "no-store", signal };
+    const ovFetchInit: ApiRequestInit = { signal };
     if (ovCached) {
       ovFetchInit.headers = { "If-None-Match": ovCached.etag };
     }
-    const anFetchInit: RequestInit = { cache: "no-store", signal };
+    const anFetchInit: ApiRequestInit = { signal };
     if (analyticsEtagRef.current && analyticsBodyRef.current) {
       anFetchInit.headers = { "If-None-Match": analyticsEtagRef.current };
     }
 
     const earlyOv = !ovCached ? consumeEarlyOverviewFetch(signal, ovUrl) : null;
-    const ovPromise = (earlyOv ?? fetch(ovUrl, ovFetchInit))
+    const ovPromise = (earlyOv ?? apiFetch(ovUrl, ovFetchInit))
       .then(async (ovRes) => {
         if (seq !== reqSeqRef.current || signal.aborted) return;
         let ovJson: OverviewPayload;
@@ -459,7 +448,7 @@ function Desk() {
         setLoading(false);
       });
 
-    const fePromise = fetch("/build-info.json", { cache: "no-store", signal })
+    const fePromise = apiFetch("/build-info.json", { signal })
       .then(async (feRes) => {
         if (!feRes || !feRes.ok || seq !== reqSeqRef.current || signal.aborted) return;
         const feJson = (await feRes.json()) as BuildInfo;
@@ -474,7 +463,7 @@ function Desk() {
       });
 
     const fetchAnalytics = () =>
-      fetch("/api/v1/analytics", anFetchInit)
+      apiFetch("/api/v1/analytics", anFetchInit)
         .then(async (res) => {
           if (res.status === 304 && analyticsBodyRef.current) {
             const nextTag = res.headers?.get?.("etag");
@@ -1031,7 +1020,7 @@ function Desk() {
                       </button>
                     </div>
                   </section>
-                  <LiveAccountTab viewMode="wallet" proMode={proMode} onSessionChange={setWalletSession} />
+                  <LiveAccountTab viewMode="wallet" proMode={proMode} />
                 </div>
               )}
 
@@ -1047,7 +1036,6 @@ function Desk() {
                   initialDealKey={pendingDealKey}
                   onInitialDealConsumed={() => setPendingDealKey(null)}
                   onAccountScopeChange={(next) => navigate(next === "real" ? "wallet" : "portfolio")}
-                  onSessionChange={setWalletSession}
                   onNavigateRadar={() => navigate("radar", "spreads")}
                   onNavigateStrategies={() => navigate("strategies", "showcase")}
                   onOpenStrategy={(id) => setQuickStrategyId(id)}
@@ -1148,7 +1136,7 @@ function Desk() {
               {workspace === "activity" && <ActivityWorkspace />}
 
               {workspace === "api" && (
-                <ApiWorkspace walletSession={walletSession} onSessionChange={setWalletSession} />
+                <ApiWorkspace />
               )}
 
               {workspace === "system" && (

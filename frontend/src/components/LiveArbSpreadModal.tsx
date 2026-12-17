@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { apiErrorMessage, apiFetch, ensureOk } from "../apiClient";
 import { fmtBps, fmtPct, fx, signCls } from "../helpers";
 import { useLang } from "../i18n";
 import type {
@@ -320,15 +321,10 @@ export function LiveArbSpreadModal({
           venue: row.venue,
           short_hl: String(row.short_hl),
         });
-        const res = await fetch(`/api/v1/live/arb-history?${qs.toString()}`, {
-          cache: "no-store",
-          signal: ctrl.signal,
-        });
+        const url = `/api/v1/live/arb-history?${qs.toString()}`;
+        const res = await apiFetch(url, { signal: ctrl.signal });
         if (!alive || ctrl.signal.aborted) return;
-        if (!res.ok) {
-          const errJson = (await res.json().catch(() => null)) as { detail?: string } | null;
-          throw new Error(errJson?.detail || `HTTP ${res.status}`);
-        }
+        await ensureOk(res, url);
         const body = (await res.json()) as LiveArbHistoryPayload;
         if (!alive || ctrl.signal.aborted) return;
         setHistory(body);
@@ -337,7 +333,7 @@ export function LiveArbSpreadModal({
         if (!alive || ctrl.signal.aborted || (err instanceof DOMException && err.name === "AbortError")) {
           return;
         }
-        setHistError(err instanceof Error ? err.message : String(err));
+        setHistError(apiErrorMessage(err));
       } finally {
         if (alive && !ctrl.signal.aborted) {
           setHistLoading(false);
@@ -380,15 +376,10 @@ export function LiveArbSpreadModal({
           clip_usd: String(clipUsd),
           short_hl: String(row.short_hl),
         });
-        const res = await fetch(`/api/v1/live/arb-depth?${params.toString()}`, {
-          cache: "no-store",
-          signal: ctrl.signal,
-        });
+        const url = `/api/v1/live/arb-depth?${params.toString()}`;
+        const res = await apiFetch(url, { signal: ctrl.signal });
         if (ctrl.signal.aborted || seq !== depthSeqRef.current) return;
-        if (!res.ok) {
-          const errJson = (await res.json().catch(() => null)) as { detail?: string } | null;
-          throw new Error(errJson?.detail || `HTTP ${res.status}`);
-        }
+        await ensureOk(res, url);
         const body = (await res.json()) as LiveArbDepthPayload;
         if (ctrl.signal.aborted || seq !== depthSeqRef.current) return;
         setDepthData(body);
@@ -401,7 +392,7 @@ export function LiveArbSpreadModal({
         ) {
           return;
         }
-        setDepthError(err instanceof Error ? err.message : String(err));
+        setDepthError(apiErrorMessage(err));
       } finally {
         if (!ctrl.signal.aborted && seq === depthSeqRef.current) {
           setDepthLoading(false);

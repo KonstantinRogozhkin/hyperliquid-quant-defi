@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { apiJson } from "../apiClient";
 import { FETCH_TIMEOUT_MS } from "../helpers";
 import { useLang, type Lang } from "../i18n";
 import type { ActivityEvent, ActivityLogPayload } from "../types";
@@ -156,9 +157,7 @@ export function ActivityWorkspace() {
     abortRef.current = controller;
     const timeoutId = window.setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
     try {
-      const res = await fetch("/api/v1/activity?limit=1000", { cache: "no-store", signal: controller.signal });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const body = (await res.json()) as ActivityLogPayload;
+      const body = await apiJson<ActivityLogPayload>("/api/v1/activity?limit=1000", { signal: controller.signal });
       if (controller.signal.aborted) return;
       setPayload(body);
       setError(null);

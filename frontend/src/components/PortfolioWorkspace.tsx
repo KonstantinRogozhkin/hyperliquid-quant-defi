@@ -4,7 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import { fmtInt, fmtPct, fmtUsd, fx, num, signCls } from "../helpers";
 import { useLang } from "../i18n";
 import { getStrategyGuide, sleeveDisplayName } from "../strategyGuides";
-import type { AnalyticsPayload, AuthSessionPayload, OverviewPayload, PaybackOpenPositionRow } from "../types";
+import type { AnalyticsPayload, OverviewPayload, PaybackOpenPositionRow } from "../types";
 import { CapitalPaybackTab } from "./CapitalPaybackTab";
 import { LiveAccountTab } from "./LiveAccountTab";
 import { LivePnlBoard } from "./LivePnlBoard";
@@ -98,7 +98,6 @@ export function PortfolioWorkspace({
   initialDealKey,
   onInitialDealConsumed,
   onAccountScopeChange,
-  onSessionChange,
   onNavigateRadar,
   onNavigateStrategies,
   onOpenStrategy,
@@ -113,7 +112,6 @@ export function PortfolioWorkspace({
   initialDealKey?: string | null;
   onInitialDealConsumed?: () => void;
   onAccountScopeChange: (scope: AccountScope) => void;
-  onSessionChange?: (session: AuthSessionPayload | null) => void;
   onNavigateRadar: () => void;
   onNavigateStrategies: () => void;
   onOpenStrategy?: (strategyId: string) => void;
@@ -346,7 +344,7 @@ export function PortfolioWorkspace({
       )}
 
       {accountScope === "real" ? (
-        <LiveAccountTab viewMode="wallet" proMode={proMode} onSessionChange={onSessionChange} />
+        <LiveAccountTab viewMode="wallet" proMode={proMode} />
       ) : (
         <div className="stack">
           {!simpleFund && primaryPayback && (

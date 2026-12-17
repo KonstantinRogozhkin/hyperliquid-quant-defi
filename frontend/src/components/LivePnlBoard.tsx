@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { apiJson } from "../apiClient";
 import { FETCH_TIMEOUT_MS, fmtBeta, fmtPct, fmtSignedUsd, fmtUsd, fx, num, signCls } from "../helpers";
 import { useLang } from "../i18n";
 import { getStrategyGuideMeta } from "../strategyGuideMeta";
@@ -198,9 +199,7 @@ export function LivePnlBoard({
       const tId = window.setTimeout(() => ctrl.abort(), FETCH_TIMEOUT_MS);
       timers.push(tId);
       try {
-        const res = await fetch(url, { cache: "no-store", signal: ctrl.signal });
-        if (!res.ok) return null;
-        return (await res.json()) as T;
+        return await apiJson<T>(url, { signal: ctrl.signal });
       } catch {
         return null;
       } finally {
