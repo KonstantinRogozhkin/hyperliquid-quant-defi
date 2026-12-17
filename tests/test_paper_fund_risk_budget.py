@@ -8,10 +8,8 @@ from hl_quant.autopilot.risk_budget import (
     DAY_MS,
     DOUBLE_RISK,
     NEUTRAL,
-    PRODUCTION_RISK_POLICY,
     QUARANTINE,
     RESERVE,
-    V1,
     XS,
     AllocationBudget,
     FixedTargetPolicy,
@@ -22,6 +20,7 @@ from hl_quant.autopilot.risk_budget import (
     next_loss_buffer,
     read_watch,
 )
+from hl_quant.autopilot.portfolios.spec import primary_policy
 from hl_quant.autopilot.tick import run_autopilot_tick
 from hl_quant.autopilot.trial import record_trial
 from hl_quant.common.io import read_json_safe, write_json_atomic
@@ -31,6 +30,8 @@ from hl_quant.hl_cex_dex_paper import CexDexPaperConfig
 from hl_quant.hl_payback import _build_go_live_gate, build_payback_payload
 
 T0 = 20500 * DAY_MS + 3_600_000
+# The live fund's policy, as written in config/portfolios/autopilot.yaml (portfolio V1).
+V1 = primary_policy()
 
 
 def test_loss_latch_uses_utc_open_not_high_of_day():
@@ -119,7 +120,7 @@ def test_minute_watch_triggers_inside_spacing_without_rebooking_loss(tmp_path):
     assert watch["budget"]["mode"] == "defensive"
     assert not read_watch(directory, T0 + 1, T0 + 60_001)
     assert not read_watch(directory, T0, T0 + DAY_MS)
-    args = dict(data_root=tmp_path, risk_policy=PRODUCTION_RISK_POLICY, cfg=AutopilotConfig(min_tick_spacing_min=10))
+    args = dict(data_root=tmp_path, risk_policy=V1, cfg=AutopilotConfig(min_tick_spacing_min=10))
     market = {"closes": {"BTC": [100.0] * 75}, "mids": {"BTC": 76.0}, "funding": {}}
     result = run_autopilot_tick(**args, now_ms=T0 + 61_000, market_snapshot=market)
     state = result["state"]
@@ -902,7 +903,8 @@ V1_WEIGHTS = {
 
 
 def test_v1_is_the_live_policy_and_keeps_every_limit_of_n():
-    assert PRODUCTION_RISK_POLICY is V1
+    # The live fund's file (config/portfolios/autopilot.yaml) holds portfolio V1.
+    assert isinstance(V1, FixedTargetPolicy) and V1.name == "fixed_v1"
     assert V1.target_map() == V1_WEIGHTS
     assert sum(V1_WEIGHTS.values()) == pytest.approx(1.0)
     assert V1_WEIGHTS[RESERVE] + V1_WEIGHTS["hyperevm_yield_stack"] == pytest.approx(0.60)

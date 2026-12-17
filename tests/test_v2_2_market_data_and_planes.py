@@ -765,7 +765,6 @@ def test_scheduler_plane_separation_and_backward_compatibility(tmp_path: Path, m
 def test_scheduler_multi_plane_status_merge_and_v2_opt_in_jobs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Running execution and batch schedulers on the same data_dir merges hl_worker_status.json cleanly."""
     monkeypatch.setenv("HL_USE_XS_META_COMBINER", "true")
-    monkeypatch.setenv("HL_ENABLE_V2_SHADOW_JOBS", "true")
 
     sched_exec = WorkerScheduler(data_dir=tmp_path, telegram_enabled=False, plane="execution")
     sched_batch = WorkerScheduler(data_dir=tmp_path, telegram_enabled=False, plane="batch")
@@ -773,8 +772,6 @@ def test_scheduler_multi_plane_status_merge_and_v2_opt_in_jobs(tmp_path: Path, m
     batch_names = {j.name for j in sched_batch.jobs}
     assert "xs_meta_combiner" in batch_names
     assert "xsec_alpha_paper" not in batch_names
-    assert "unified_portfolio_shadow" in batch_names
-    assert "shadow_runner_eval" in batch_names
 
     st1 = sched_exec.publish_status()
     assert st1["plane"] == "execution"
@@ -795,7 +792,6 @@ def test_all_scheduler_job_cli_flags_match_target_typer_scripts(monkeypatch: pyt
     from hl_quant.scheduler import _apply_optional_v2_scheduler_jobs
 
     monkeypatch.setenv("HL_USE_XS_META_COMBINER", "true")
-    monkeypatch.setenv("HL_ENABLE_V2_SHADOW_JOBS", "true")
     root = Path(__file__).resolve().parents[1]
     all_jobs = list(build_job_specs()) + _apply_optional_v2_scheduler_jobs(build_job_specs())
     seen: set[str] = set()

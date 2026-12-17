@@ -10,17 +10,10 @@ from typing import Any
 import numpy as np
 import pytest
 
-from hl_quant import hl_autopilot as ap
 from hl_quant import hl_hip3_builder_arb as hip3
 from hl_quant import hl_hip3_paper as hp
 from hl_quant import hl_spot_perp_arb as spa
 from hl_quant import hl_xsec_alpha_paper as xsec
-from hl_quant.common.config_loader import (
-    build_autopilot_cli_args_from_config,
-    build_optimizer_config_from_config,
-    build_treasury_config_from_config,
-    load_strategy_config,
-)
 
 
 def _make_xsec_market(
@@ -508,55 +501,3 @@ def test_hip3_unblocks_streak1_starter_equity_oracle_13_7bps_and_l2_slip_7_9bps(
 # ---------------------------------------------------------------------------
 
 
-def test_declarative_yaml_30_apy_levers_and_autopilot_yield_stack_budget() -> None:
-    """YAML levers unlock 2.5x neutral gross, 50% Yield Stack (5x10%), and 0% floor for bleeding xsec_alpha."""
-    opt = build_optimizer_config_from_config()
-    assert opt.max_gross_leverage == pytest.approx(2.50)
-    assert opt.min_trade_notional_usd == pytest.approx(50.0)
-    assert opt.max_net_dollar_frac == pytest.approx(0.02)
-    assert opt.max_net_beta == pytest.approx(0.03)
-    assert opt.max_coin_weight == pytest.approx(0.15)
-
-    treasury = build_treasury_config_from_config()
-    assert treasury.max_yield_stack_weight == pytest.approx(0.50)
-    assert treasury.min_yield_stack_liq_buffer_pct == pytest.approx(25.0)
-
-    ap_doc = load_strategy_config("autopilot")
-    vf = ap_doc["value_flags"]
-    assert vf["min-xsec-alpha-weight"]["default"] == "0.0"
-    assert vf["max-yield-stack-weight"]["default"] == "0.50"
-    assert vf["max-single-protocol-yield-stack-weight"]["default"] == "0.15"
-    assert vf["max-hip3-weight"]["default"] == "0.12"
-    assert vf["max-xs-cluster-weight"]["default"] == "0.15"
-    assert vf["min-lookthrough-tier0-weight"]["default"] == "0.15"
-    assert vf["max-directional-weight"]["default"] == "0.05"
-
-    cli_args = build_autopilot_cli_args_from_config(environ={})
-    assert cli_args[cli_args.index("--max-yield-stack-weight") + 1] == "0.50"
-    assert cli_args[cli_args.index("--max-single-protocol-yield-stack-weight") + 1] == "0.15"
-    assert cli_args[cli_args.index("--min-xsec-alpha-weight") + 1] == "0.0"
-
-    # Verify Autopilot effective Yield Stack cap scales from 25% (5x5%) to 50% (5x10%) across 5 healthy protocols
-    t0_info = {
-        "apr_pct": 5.5,
-        "yield_stack_healthy": True,
-        "yield_stack_apr_pct": 11.2,
-        "yield_stack_protocol_aprs": {
-            "felix": 10.5,
-            "hyperlend": 11.0,
-            "liminal": 12.0,
-            "morpho": 11.4,
-            "pendle": 11.1,
-        },
-    }
-    ap_cfg = ap.AutopilotConfig(
-        max_yield_stack_weight=0.50,
-        max_single_protocol_yield_stack_weight=0.10,
-        min_xsec_alpha_weight=0.0,
-    )
-    eff_ys_cap = ap._effective_yield_stack_cap(ap_cfg, t0_info)
-    assert eff_ys_cap == pytest.approx(0.50)
-    blended_ys_apr, proto_weights = ap._compute_yield_stack_blended_apr(ap_cfg, t0_info, eff_ys_cap)
-    assert blended_ys_apr >= 10.5
-    assert sum(proto_weights.values()) == pytest.approx(0.50, abs=1e-4)
-    assert all(w <= 0.10 + 1e-6 for w in proto_weights.values())

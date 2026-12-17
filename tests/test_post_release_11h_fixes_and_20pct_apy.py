@@ -705,7 +705,7 @@ def test_20pct_apy_upgrades_portable_alpha_xsec_apr_and_lookthrough(tmp_path: Pa
 def test_scheduler_and_dokploy_wire_20pct_apy_defaults_and_v2_shadow_jobs(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Verify scheduler carry/XSec upgrades, YAML flags, API dedup, and Dokploy HL_ENABLE_V2_SHADOW_JOBS."""
+    """Verify scheduler carry/XSec upgrades, YAML flags and API dedup."""
     for env_k in (
         "HL_CEX_DEX_SLOT_NOTIONAL_USD",
         "HL_HIP3_MAX_SLOTS",
@@ -737,7 +737,6 @@ def test_scheduler_and_dokploy_wire_20pct_apy_defaults_and_v2_shadow_jobs(
     assert cli_args[cli_args.index("--portable-alpha-max-phys-ratio") + 1] == "0.40"
 
     dok = yaml.safe_load((REPO_ROOT / "docker-compose.dokploy.yml").read_text(encoding="utf-8"))
-    assert dok["services"]["worker"]["environment"]["HL_ENABLE_V2_SHADOW_JOBS"] == "${HL_ENABLE_V2_SHADOW_JOBS:-true}"
     assert any(str(v).endswith(":ro") for v in dok["services"]["backend"]["volumes"])
     assert dok["services"]["worker"]["environment"]["HL_ENABLE_TESTNET_EXECUTION"] == "${HL_ENABLE_TESTNET_EXECUTION:-false}"
 

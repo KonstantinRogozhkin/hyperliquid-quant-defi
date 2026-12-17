@@ -28,11 +28,6 @@ V2_GAUGE_NAMES: tuple[str, ...] = (
     "hl_v2_market_data_ws_connected",
     "hl_v2_market_data_stale_coins",
     "hl_v2_market_data_dropped_messages",
-    "hl_v2_unified_netting_efficiency_pct",
-    "hl_v2_unified_unswept_cash_pct",
-    "hl_v2_unified_hlp_weight",
-    "hl_v2_shadow_candidates_count",
-    "hl_v2_shadow_approved_count",
 )
 
 
@@ -109,64 +104,11 @@ def _populate_v2_artifacts(root: Path) -> None:
             "active_quotes_count": 6,
         },
     )
-    _write_json(
-        root / "hl_unified_portfolio" / "state.json",
-        {
-            "observed_at_ms": 1_796_100_003_000,
-            "equity_usd": 250_000.0,
-            "intents_count": 11,
-            "pretrade_netting_efficiency_pct": 42.5,
-            "estimated_fee_savings_usd": 18.75,
-            "net_dollar_frac": 0.004,
-            "net_btc_beta": 0.012,
-            "gross_leverage": 1.35,
-            "solve_ms": 6.4,
-            "converged": True,
-            "treasury": {
-                "hlp_weight": 0.045,
-                "unswept_cash_pct": 0.25,
-                "blended_idle_apr_pct": 8.65,
-                "free_collateral_usd": 175_000.0,
-            },
-        },
-    )
-    _write_json(
-        root / "hl_shadow" / "report.json",
-        {
-            "observed_at_ms": 1_796_100_004_000,
-            "strategy_id": "mm_as",
-            "active_config_version": "v2.2.1",
-            "active_config_sha256": "0123456789abcdef",
-            "build_sha": "d9a77f6abcde",
-            "candidates_count": 3,
-            "approved_count": 1,
-            "decisions": [
-                {
-                    "candidate_id": "cand_fast_skew",
-                    "verdict": "PROMOTE",
-                    "approved": True,
-                    "reasons": ["all_gates_passed"],
-                    "paired_tstat": 2.31,
-                    "sharpe_delta": 0.42,
-                },
-                {
-                    "candidate_id": "cand_wide_spread",
-                    "verdict": "HOLD",
-                    "approved": False,
-                    "reasons": ["insufficient_clean_hours:36.00<72.00"],
-                    "paired_tstat": 0.85,
-                    "sharpe_delta": 0.09,
-                },
-            ],
-        },
-    )
+
 
 
 def test_v2_paths_cache_only_and_not_required_sla() -> None:
-    scheduled_v2_rel_to_key = {
-        "hl_unified_portfolio/state.json": "unified_portfolio_shadow",
-        "hl_shadow/report.json": "shadow_runner_eval",
-    }
+    scheduled_v2_rel_to_key: dict[str, str] = {}
     for key, rel in V2_ARCHITECTURE_ARTIFACT_PATHS.items():
         assert rel in _EXTRA_CACHE_PATHS
         sla_key = scheduled_v2_rel_to_key.get(rel)
@@ -219,36 +161,6 @@ def test_v2_architecture_endpoint_empty_data_root(tmp_path: Path) -> None:
         "stale_quotes_cancelled": 0,
         "cycle_latency_us": None,
         "active_quotes_count": 0,
-    }
-    assert body["unified_portfolio"] == {
-        "present": False,
-        "observed_at_ms": None,
-        "equity_usd": None,
-        "intents_count": 0,
-        "pretrade_netting_efficiency_pct": None,
-        "estimated_fee_savings_usd": None,
-        "net_dollar_frac": None,
-        "net_btc_beta": None,
-        "gross_leverage": None,
-        "solve_ms": None,
-        "converged": None,
-        "treasury": {
-            "hlp_weight": None,
-            "unswept_cash_pct": None,
-            "blended_idle_apr_pct": None,
-            "free_collateral_usd": None,
-        },
-    }
-    assert body["shadow_runner"] == {
-        "present": False,
-        "observed_at_ms": None,
-        "strategy_id": None,
-        "active_config_version": None,
-        "active_config_sha256": None,
-        "build_sha": None,
-        "candidates_count": 0,
-        "approved_count": 0,
-        "decisions": [],
     }
 
 
@@ -304,33 +216,6 @@ def test_v2_architecture_endpoint_populated_compact_and_cache_invalidation(tmp_p
         "cycle_latency_us": 14.25,
         "active_quotes_count": 6,
     }
-    assert body["unified_portfolio"] == {
-        "present": True,
-        "observed_at_ms": 1_796_100_003_000,
-        "equity_usd": 250_000.0,
-        "intents_count": 11,
-        "pretrade_netting_efficiency_pct": 42.5,
-        "estimated_fee_savings_usd": 18.75,
-        "net_dollar_frac": 0.004,
-        "net_btc_beta": 0.012,
-        "gross_leverage": 1.35,
-        "solve_ms": 6.4,
-        "converged": True,
-        "treasury": {
-            "hlp_weight": 0.045,
-            "unswept_cash_pct": 0.25,
-            "blended_idle_apr_pct": 8.65,
-            "free_collateral_usd": 175_000.0,
-        },
-    }
-    assert body["shadow_runner"]["present"] is True
-    assert body["shadow_runner"]["strategy_id"] == "mm_as"
-    assert body["shadow_runner"]["active_config_version"] == "v2.2.1"
-    assert body["shadow_runner"]["active_config_sha256"] == "0123456789abcdef"
-    assert body["shadow_runner"]["build_sha"] == "d9a77f6abcde"
-    assert body["shadow_runner"]["candidates_count"] == 3
-    assert body["shadow_runner"]["approved_count"] == 1
-    assert len(body["shadow_runner"]["decisions"]) == 2
 
 
 def test_v2_architecture_redacts_private_keys_bot_tokens_and_evm_addresses(
@@ -350,33 +235,13 @@ def test_v2_architecture_redacts_private_keys_bot_tokens_and_evm_addresses(
             "status": "halted",
             "halted": True,
             "halt_reason": (
-                f"signer failed for {fake_evm_addr} with key={fake_priv_key} "
+                f"signer failed for {fake_evm_addr} with key={fake_priv_key} raw={fake_bare_key} "
                 f"and telegram={fake_bot_tok}"
             ),
             "mm_quotes_refreshed": 0,
             "stale_quotes_cancelled": 2,
             "cycle_latency_us": 9.5,
             "active_quotes_count": 0,
-        },
-    )
-    _write_json(
-        tmp_path / "hl_shadow" / "report.json",
-        {
-            "observed_at_ms": 1_796_100_005_000,
-            "strategy_id": "mm_as",
-            "active_config_version": "v2.2.1",
-            "active_config_sha256": "0123456789abcdef",
-            "build_sha": "d9a77f6",
-            "candidates_count": 1,
-            "approved_count": 0,
-            "decisions": [
-                {
-                    "candidate_id": "cand_1",
-                    "verdict": "REJECT",
-                    "approved": False,
-                    "reasons": [f"leaked {fake_bare_key} for wallet {fake_evm_addr}"],
-                }
-            ],
         },
     )
 
@@ -398,11 +263,6 @@ def test_v2_architecture_redacts_private_keys_bot_tokens_and_evm_addresses(
     assert "bot[REDACTED]" in halt_reason
     assert "0x1111...0000" in halt_reason
 
-    decision_reason = body["shadow_runner"]["decisions"][0]["reasons"][0]
-    assert "0x[REDACTED_KEY]" in decision_reason
-    assert "0x1111...0000" in decision_reason
-    # Short 16-hex config hash remains intact
-    assert body["shadow_runner"]["active_config_sha256"] == "0123456789abcdef"
 
 
 def test_v2_metrics_defaults_when_absent_and_exact_values_when_present(tmp_path: Path) -> None:
@@ -432,11 +292,6 @@ def test_v2_metrics_defaults_when_absent_and_exact_values_when_present(tmp_path:
         "hl_v2_market_data_ws_connected": 1.0,
         "hl_v2_market_data_stale_coins": 1.0,
         "hl_v2_market_data_dropped_messages": 5.0,
-        "hl_v2_unified_netting_efficiency_pct": 42.5,
-        "hl_v2_unified_unswept_cash_pct": 0.25,
-        "hl_v2_unified_hlp_weight": 0.045,
-        "hl_v2_shadow_candidates_count": 3.0,
-        "hl_v2_shadow_approved_count": 1.0,
     }
     for prom_text in (direct_prom, http_resp.text):
         samples = _parse_gauge_samples(prom_text)

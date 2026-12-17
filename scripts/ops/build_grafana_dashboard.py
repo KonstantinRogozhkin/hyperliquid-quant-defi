@@ -1927,29 +1927,6 @@ def build_dashboard() -> dict[str, Any]:
         )
     )
     panels.append(
-        _stat(
-            next_id(),
-            "Unified Portfolio Promotion Ready",
-            "hl_quant_unified_portfolio_promotion_ready",
-            18,
-            198,
-            6,
-            decimals=0,
-            description="Статус гейта перевода Unified Portfolio из теневого режима в боевой (1 = READY, 0 = SHADOW).",
-            mappings=[
-                {
-                    "type": "value",
-                    "options": {
-                        "1": {"text": "READY", "color": "green"},
-                        "0": {"text": "SHADOW", "color": "yellow"},
-                    },
-                }
-            ],
-            thresholds=[{"color": "yellow", "value": None}, {"color": "green", "value": 1}],
-            color_mode="background",
-        )
-    )
-    panels.append(
         _timeseries(
             next_id(),
             "Execution Signal-to-ACK Latency SLO (p50 / p95 / latest, ms)",

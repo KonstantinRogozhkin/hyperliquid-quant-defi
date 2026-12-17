@@ -14,9 +14,6 @@ def _emit_v2_architecture_metrics(b: _PromBuilder, v2_arch: dict[str, Any] | Non
     arch = v2_arch if isinstance(v2_arch, dict) else {}
     ledger = dict_or_empty(arch.get("order_ledger"))
     md = dict_or_empty(arch.get("market_data_bus"))
-    up = dict_or_empty(arch.get("unified_portfolio"))
-    tr = dict_or_empty(up.get("treasury"))
-    sh = dict_or_empty(arch.get("shadow_runner"))
 
     open_orders = _num(ledger.get("open_orders_count"))
     total_events = _num(ledger.get("total_events"))
@@ -27,17 +24,6 @@ def _emit_v2_architecture_metrics(b: _PromBuilder, v2_arch: dict[str, Any] | Non
     if stale_coins is None and isinstance(md.get("stale_coins"), list):
         stale_coins = float(len(md["stale_coins"]))
     dropped_msgs = _num(md.get("dropped_messages"))
-
-    netting_eff = _num(up.get("pretrade_netting_efficiency_pct"))
-    unswept_pct = _num(tr.get("unswept_cash_pct"))
-    if unswept_pct is None:
-        unswept_pct = _num(up.get("unswept_cash_pct"))
-    hlp_weight = _num(tr.get("hlp_weight"))
-    if hlp_weight is None:
-        hlp_weight = _num(up.get("hlp_weight"))
-
-    cand_cnt = _num(sh.get("candidates_count"))
-    approved_cnt = _num(sh.get("approved_count"))
 
     b.emit(
         "hl_v2_order_ledger_open_orders",
@@ -68,31 +54,6 @@ def _emit_v2_architecture_metrics(b: _PromBuilder, v2_arch: dict[str, Any] | Non
         "hl_v2_market_data_dropped_messages",
         dropped_msgs if dropped_msgs is not None else 0.0,
         help_text="Architecture v2.2 MarketDataBus dropped subscriber queue messages",
-    )
-    b.emit(
-        "hl_v2_unified_netting_efficiency_pct",
-        netting_eff if netting_eff is not None else 0.0,
-        help_text="Architecture v2.2 UnifiedPortfolioOptimizer pre-trade netting efficiency %",
-    )
-    b.emit(
-        "hl_v2_unified_unswept_cash_pct",
-        unswept_pct if unswept_pct is not None else 0.0,
-        help_text="Architecture v2.2 CentralTreasury unswept 0%-yield cash share %",
-    )
-    b.emit(
-        "hl_v2_unified_hlp_weight",
-        hlp_weight if hlp_weight is not None else 0.0,
-        help_text="Architecture v2.2 CentralTreasury HLP vault collateral weight (0..1)",
-    )
-    b.emit(
-        "hl_v2_shadow_candidates_count",
-        cand_cnt if cand_cnt is not None else 0.0,
-        help_text="Architecture v2.2 ShadowRunner active candidate parameter bundles count",
-    )
-    b.emit(
-        "hl_v2_shadow_approved_count",
-        approved_cnt if approved_cnt is not None else 0.0,
-        help_text="Architecture v2.2 ShadowRunner Forward Judge approved promotion candidates count",
     )
 
 

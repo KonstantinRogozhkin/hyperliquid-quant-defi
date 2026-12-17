@@ -16,7 +16,7 @@ from hl_quant import hl_diagnostics_doctor as legacy_doctor
 from hl_quant.diagnostics import mm as diag_mm
 from hl_quant.diagnostics import reconciliation as diag_recon
 from hl_quant.diagnostics import standards as diag_std
-from hl_quant.metrics import build_openmetrics_text, render_prometheus_metrics
+from hl_quant.metrics import build_openmetrics_text
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DASH_PATH = REPO_ROOT / "docs" / "grafana" / "hyperliquid_quant_defi_dashboard.json"
@@ -72,10 +72,9 @@ def test_slo_metrics_empty_data_root_defaults_are_finite_and_valid(tmp_path: Pat
     assert samples['hl_quant_execution_signal_to_ack_ms{stat="p95"}'] == 0.0
     assert samples['hl_quant_execution_signal_to_ack_ms{stat="latest"}'] == 0.0
     assert samples["hl_quant_alo_reject_cancel_ratio"] == 0.0
-    assert samples["hl_quant_unified_portfolio_promotion_ready"] == 0.0
 
 
-def test_slo_metrics_populated_artifacts_values_and_cutover_toggle(tmp_path: Path) -> None:
+def test_slo_metrics_populated_artifacts_values(tmp_path: Path) -> None:
     # 1. Paper-vs-Live shortfall from attribution paper_comparison: (0.82 - 1.05) * 100 = -23.0 bps
     _write_json(
         tmp_path / "hl_testnet_attribution" / "attribution.json",
@@ -103,18 +102,6 @@ def test_slo_metrics_populated_artifacts_values_and_cutover_toggle(tmp_path: Pat
         },
     )
 
-    # 3. Unified portfolio shadow promotion gate = True
-    _write_json(
-        tmp_path / "hl_unified_portfolio_shadow" / "latest.json",
-        {
-            "observed_at_ms": 1_796_200_000_000,
-            "promotion_gate": {
-                "eligible_for_cutover": True,
-                "reasons": ["all_criteria_passed"],
-            },
-        },
-    )
-
     text = build_openmetrics_text(tmp_path)
     _assert_valid_openmetrics_structure(text)
     samples = _parse_samples(text)
@@ -126,15 +113,6 @@ def test_slo_metrics_populated_artifacts_values_and_cutover_toggle(tmp_path: Pat
     assert samples["hl_quant_alo_reject_cancel_ratio"] == pytest.approx(0.25, abs=1e-6)
     assert samples["hl_quant_mm_quote_cancel_ratio"] == pytest.approx(0.15, abs=1e-6)
     assert 0.0 <= samples["hl_quant_alo_reject_cancel_ratio"] <= 1.0
-    assert samples["hl_quant_unified_portfolio_promotion_ready"] == 1.0
-
-    # Flip eligible_for_cutover -> False and verify gauge flips to 0
-    _write_json(
-        tmp_path / "hl_unified_portfolio_shadow" / "latest.json",
-        {"promotion_gate": {"eligible_for_cutover": False}},
-    )
-    samples_false = _parse_samples(render_prometheus_metrics({}, data_root=tmp_path))
-    assert samples_false["hl_quant_unified_portfolio_promotion_ready"] == 0.0
 
 
 def test_slo_metrics_fallback_sources_mm_queue_and_low_latency_runner(tmp_path: Path) -> None:
@@ -162,7 +140,6 @@ def test_slo_metrics_fallback_sources_mm_queue_and_low_latency_runner(tmp_path: 
     assert samples['hl_quant_execution_signal_to_ack_ms{stat="latest"}'] == pytest.approx(38.0, abs=1e-6)
     assert samples["hl_quant_alo_reject_cancel_ratio"] == pytest.approx(0.10, abs=1e-6)
     assert samples["hl_quant_mm_quote_cancel_ratio"] == pytest.approx(0.15, abs=1e-6)
-    assert samples["hl_quant_unified_portfolio_promotion_ready"] == 0.0
 
 
 def test_prometheus_and_grafana_silent_degradation_alert_and_dashboard_parity(tmp_path: Path) -> None:
@@ -176,7 +153,6 @@ def test_prometheus_and_grafana_silent_degradation_alert_and_dashboard_parity(tm
         "hl_quant_paper_vs_live_shortfall_bps",
         "hl_quant_execution_signal_to_ack_ms",
         "hl_quant_alo_reject_cancel_ratio",
-        "hl_quant_unified_portfolio_promotion_ready",
     }
     assert expected_slo_metrics.issubset(emitted_names)
 

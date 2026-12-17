@@ -27,6 +27,7 @@ from hl_quant.common.portfolio_store import VIRTUAL_PREFIX, portfolio_store
 from hl_quant.domain.positions import PositionSnapshot, read_positions, snapshot_rows
 from hl_quant.domain.share_history import FUND_MGMT_FEE_PCT, FUND_PERF_FEE_PCT, calculate_share_history
 from hl_quant.domain.strategy_registry import STRATEGY_REGISTRY
+from hl_quant.autopilot.portfolios.promotion import LEDGER_COLUMNS, promotion_gate
 from hl_quant.autopilot.portfolios.spec import PortfolioConfigError, PortfolioSpec, load_portfolio_specs
 from hl_quant.hl_analytics_risk import _with_inception_anchor, compute_series_performance
 from hl_quant.hl_strategy_updates import read_strategy_positions
@@ -243,6 +244,15 @@ def _rebased_benchmark(doc: Any, start_day: str | None) -> dict[str, Any] | None
     }
 
 
+def _read_ledger(path: Path) -> pd.DataFrame | None:
+    """The tick-ledger columns the Promotion Gate needs, or None when the ledger cannot be read."""
+    try:
+        frame = pd.read_parquet(path)
+    except Exception:  # noqa: BLE001 - a missing or unreadable ledger only leaves the gate collecting
+        return None
+    return frame[[c for c in LEDGER_COLUMNS if c in frame.columns]]
+
+
 def _load_specs(config_root: Path) -> list[PortfolioSpec]:
     """A broken portfolio file hides the virtual portfolios, never the rest of the page."""
     try:
@@ -345,6 +355,7 @@ def _virtual_portfolios(data_root: Path, specs: list[PortfolioSpec]) -> dict[str
         if state is None:
             continue  # Never ticked: nothing to compare yet.
         perf = _stored_performance(store.performance, state, today)
+        ticks: pd.DataFrame | None = None
         if perf is None:
             try:
                 ticks = pd.read_parquet(store.ticks)
@@ -353,8 +364,19 @@ def _virtual_portfolios(data_root: Path, specs: list[PortfolioSpec]) -> dict[str
             perf = virtual_performance(spec, state, ticks, today)
         if perf is None:
             continue
+        # The Promotion Gate reads only the ledger columns it needs.
+        ledger = (
+            _read_ledger(store.ticks) if ticks is None else ticks[[c for c in LEDGER_COLUMNS if c in ticks.columns]]
+        )
         pid = VIRTUAL_PREFIX + spec.id
-        out[pid] = {"spec": spec, "state": state, "dir": store.root, "row": perf["row"], "curve": perf["curve"]}
+        out[pid] = {
+            "spec": spec,
+            "state": state,
+            "dir": store.root,
+            "row": perf["row"],
+            "curve": perf["curve"],
+            "ticks": ledger,
+        }
     return out
 
 
@@ -370,6 +392,8 @@ def build_portfolio_compare_payload(
     specs = _load_specs(CONFIG_ROOT) if portfolio_specs is None else portfolio_specs
     primary = next((s for s in specs if s.is_primary), None)
     virtual = _virtual_portfolios(data_root, specs)
+    # The live fund's tick ledger, read once for every virtual portfolio's Promotion Gate.
+    primary_ticks = _read_ledger(primary.state_dir(data_root) / "ticks.parquet") if virtual and primary else None
     leaderboard = [r for r in (analytics.get("leaderboard") or []) if isinstance(r, dict)]
     leaderboard += [v["row"] for v in virtual.values()]
     curves = {**dict_or_empty(analytics.get("curves")), **{pid: v["curve"] for pid, v in virtual.items()}}
@@ -471,6 +495,8 @@ def build_portfolio_compare_payload(
                 "positions": open_rows[:MAX_POSITIONS],
                 "positions_truncated": len(open_rows) > MAX_POSITIONS,
                 "curve": curve,
+                # Virtual portfolios only: the statistical case for replacing the live fund's policy (read only).
+                **({"promotion": promotion_gate(own["ticks"], primary_ticks)} if own is not None else {}),
             }
         )
 
