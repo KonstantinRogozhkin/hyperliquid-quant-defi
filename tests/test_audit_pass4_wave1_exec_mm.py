@@ -511,7 +511,8 @@ def test_mm_snapshot_fills_urgent_cancel_guard_locked_book_ewma_and_clis(tmp_pat
     # 7. MM CLI --replay-l2 sz_decimals & calibration report header
     sys.path.insert(0, str(ROOT / "scripts" / "analytics"))
     mm_cli = importlib.import_module("run_hl_mm_testnet")
-    cal_src = (ROOT / "scripts" / "analytics" / "run_hl_mm_calibration.py").read_text(encoding="utf-8")
+    # The calibration report is rendered by hl_quant.apps.mm_calibration.run (the script is its CLI).
+    cal_src = (ROOT / "src" / "hl_quant" / "apps" / "mm_calibration" / "run.py").read_text(encoding="utf-8")
     assert mm_cli._replay_sz_decimals("SOL", pd.DataFrame({"mid_px": [140.0]})) == 2
     assert mm_cli._replay_sz_decimals("DOGE", pd.DataFrame({"mid_px": [0.15]})) == 0
     assert "1/κ+fee" in cal_src

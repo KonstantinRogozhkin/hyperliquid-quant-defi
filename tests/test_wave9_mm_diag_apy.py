@@ -13,6 +13,7 @@ from typer.testing import CliRunner
 from hl_quant import hl_telemetry_diagnostics as td
 from hl_quant import scheduler as sched
 from hl_quant.diagnostics.doctor import evaluate_system_invariants
+from hl_quant.apps.mm_paper import tick as mm_paper_tick_app
 
 _RUNNER = CliRunner()
 
@@ -60,11 +61,11 @@ def test_mm_paper_tick_empty_auto_universe_exits_cleanly(
         json.dumps({"equity_usd": 9977.81}), encoding="utf-8"
     )
 
-    monkeypatch.setattr(mm_tick, "_fetch_hip3_markets_safe", lambda _client: [])
+    monkeypatch.setattr(mm_paper_tick_app, "_fetch_hip3_markets_safe", lambda _client: [])
     monkeypatch.setattr(mm_tick.mm, "discover_mm_target_coins", lambda *_a, **_kw: ())
     monkeypatch.setattr(mm_tick.onchain, "load_h2_liq_wall_biases", lambda _d: {})
     monkeypatch.setattr(mm_tick.onchain, "load_h6_mark_oracle_biases", lambda _d: {})
-    monkeypatch.setattr(mm_tick, "load_liq_cascade_biases", lambda _d: {})
+    monkeypatch.setattr(mm_paper_tick_app, "load_liq_cascade_biases", lambda _d: {})
 
     # Should exit 0 when --coins AUTO discovers no eligible markets
     res_auto = _RUNNER.invoke(mm_tick.app, ["--data-root", str(tmp_path), "--coins", "AUTO"])

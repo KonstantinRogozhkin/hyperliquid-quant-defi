@@ -12,6 +12,8 @@ from hl_quant import hl_mm_avellaneda_stoikov as mm
 from hl_quant import hl_onchain_event_alpha as onchain
 from hl_quant import hl_testnet_executor as ex
 from hl_quant import scheduler
+from hl_quant.apps.testnet_executor import plan as exec_plan
+from hl_quant.apps.mm_paper import tick as mm_paper_tick_app
 from scripts.analytics import run_hl_mm_paper_tick as mm_cli
 from scripts.analytics import run_hl_testnet_executor as exec_cli
 
@@ -135,11 +137,11 @@ def test_mm_runner_wires_v31_preset_and_h2_biases(tmp_path: Path) -> None:
 
     runner = CliRunner()
     with (
-        patch.object(mm_cli, "warm_up_tkan_micro_burst", return_value=0),
-        patch.object(mm_cli, "fetch_cex_bbo_mids", return_value={}),
-        patch.object(mm_cli, "_fetch_hip3_markets_safe", return_value=[]),
-        patch.object(mm_cli, "fetch_hip3_lead_reference_mids", return_value={}),
-        patch.object(mm_cli, "fetch_mm_funding_apr_by_coin", return_value={}),
+        patch.object(mm_paper_tick_app, "warm_up_tkan_micro_burst", return_value=0),
+        patch.object(mm_paper_tick_app, "fetch_cex_bbo_mids", return_value={}),
+        patch.object(mm_paper_tick_app, "_fetch_hip3_markets_safe", return_value=[]),
+        patch.object(mm_paper_tick_app, "fetch_hip3_lead_reference_mids", return_value={}),
+        patch.object(mm_paper_tick_app, "fetch_mm_funding_apr_by_coin", return_value={}),
         patch.object(mm_cli.mm, "fetch_deribit_btc_dvol", return_value=(None, None)),
         patch.object(mm_cli.mm, "run_mm_paper_queue_tick", side_effect=_fake_tick),
     ):
@@ -281,7 +283,7 @@ def test_testnet_runner_defaults_and_scheduler_flags(tmp_path: Path) -> None:
     bbo = {"ETH": (2999.0, 3001.0, 1_000_000), "BTC": (99990.0, 100010.0, 1_000_000)}
     with (
         patch.object(exec_cli, "_load_dotenv", return_value=None),
-        patch.object(exec_cli, "_load_targets", return_value={"ETH": 0.2, "BTC": -0.2}),
+        patch.object(exec_plan, "_load_targets", return_value={"ETH": 0.2, "BTC": -0.2}),
         patch.object(exec_cli.ex, "fetch_testnet_meta", return_value=meta),
         patch.object(
             exec_cli.ex,

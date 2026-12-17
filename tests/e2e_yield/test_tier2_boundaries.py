@@ -3355,7 +3355,14 @@ def test_f13_spot_perp_paper_state_routing_and_cli_fallback(
     r_help = h.invoke_script_app("run_hl_testnet_executor", ["--help"])
     assert r_help.exit_code == 0
 
-    exec_src = (h.SCRIPTS_ANALYTICS_DIR / "run_hl_testnet_executor.py").read_text(encoding="utf-8")
+    # The executor CLI delegates to hl_quant.apps.testnet_executor; scan the script and its app package.
+    exec_src = "\n".join(
+        p.read_text(encoding="utf-8")
+        for p in (
+            h.SCRIPTS_ANALYTICS_DIR / "run_hl_testnet_executor.py",
+            *sorted((h.REPO_WORKTREE_ROOT / "src" / "hl_quant" / "apps" / "testnet_executor").glob("*.py")),
+        )
+    )
     probe_src = (h.SCRIPTS_ANALYTICS_DIR / "run_hl_testnet_risk_probe.py").read_text(encoding="utf-8")
     assert "hl_spot_perp_paper/state.json" in exec_src
     assert "hl_spot_perp_arb" not in exec_src

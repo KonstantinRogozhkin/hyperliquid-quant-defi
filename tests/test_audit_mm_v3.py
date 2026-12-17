@@ -11,6 +11,7 @@ from typer.testing import CliRunner
 
 from hl_quant import hl_mm_avellaneda_stoikov as mm
 from hl_quant.hl_testnet_executor import AssetSpec
+from hl_quant.apps.mm_paper import tick as mm_paper_tick_app
 from scripts.analytics import run_hl_mm_paper_tick as paper_cli
 
 
@@ -279,11 +280,11 @@ def test_hip3_binance_symbol_none_and_cli_params(tmp_path: Path) -> None:
 
     runner = CliRunner()
     with (
-        patch.object(paper_cli, "_fetch_hip3_markets_safe", return_value=[]),
-        patch.object(paper_cli, "fetch_cex_bbo_mids", return_value={}),
-        patch.object(paper_cli, "fetch_hip3_lead_reference_mids", return_value={}),
-        patch.object(paper_cli, "fetch_mm_funding_apr_by_coin", return_value={}),
-        patch.object(paper_cli, "warm_up_tkan_micro_burst", return_value=0),
+        patch.object(mm_paper_tick_app, "_fetch_hip3_markets_safe", return_value=[]),
+        patch.object(mm_paper_tick_app, "fetch_cex_bbo_mids", return_value={}),
+        patch.object(mm_paper_tick_app, "fetch_hip3_lead_reference_mids", return_value={}),
+        patch.object(mm_paper_tick_app, "fetch_mm_funding_apr_by_coin", return_value={}),
+        patch.object(mm_paper_tick_app, "warm_up_tkan_micro_burst", return_value=0),
         patch.object(paper_cli.mm, "fetch_deribit_btc_dvol", return_value=(None, None)),
         patch.object(paper_cli.time, "sleep", return_value=None),
         patch.object(paper_cli.mm, "run_mm_paper_queue_tick", side_effect=_fake_tick),
