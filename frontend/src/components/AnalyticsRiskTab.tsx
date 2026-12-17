@@ -1,3 +1,5 @@
+import { AutopilotTrialBoard } from "./AutopilotTrialBoard";
+import { FundRiskWatch } from "./FundRiskWatch";
 import { PerformanceOverview } from "./PerformanceOverview";
 import { useMemo, useState } from "react";
 import { MultiSeriesChart, OlsScatterChart, type SeriesLine } from "./Charts";
@@ -6,6 +8,7 @@ import { KpiLabel, SectionTitle, Th } from "./Tooltip";
 import { RebalanceSummary } from "./RebalanceSummary";
 import { fmtInt, fmtPct, fmtPriceUsd, fmtSignedUsd, fmtUsd, fx, signCls as sharedSignCls } from "../helpers";
 import { useLang } from "../i18n";
+import { humanSleeveName } from "../strategyGuideMeta";
 import type { AnalyticsPayload, HorizonMetrics, LeaderboardRow, OverviewPayload } from "../types";
 
 const SERIES_COLORS = [
@@ -566,6 +569,16 @@ export function AnalyticsRiskTab({
             : ""}
         </div>
       )}
+
+      {!simple && overview?.autopilot && (
+        <FundRiskWatch
+          fund={overview.autopilot}
+          watch={overview.autopilot_watch}
+          ticks={overview.autopilot_equity_curve}
+          sleeveName={(name) => humanSleeveName(name, lang)}
+        />
+      )}
+      {!simple && <AutopilotTrialBoard trial={overview?.autopilot_trial} />}
 
       {simple && (
         <div className="desk-heading">

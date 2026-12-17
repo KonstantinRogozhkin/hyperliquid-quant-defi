@@ -1,10 +1,8 @@
 import { FundPace } from "./FundPace";
-import { FundRiskWatch } from "./FundRiskWatch";
-import { AutopilotTrialBoard } from "./AutopilotTrialBoard";
 import { lazy, Suspense, useMemo } from "react";
 import { fmtPct, fmtSignedUsd, fmtUsd, fx, num, signCls } from "../helpers";
 import { useLang } from "../i18n";
-import { getStrategyGuideMeta } from "../strategyGuideMeta";
+import { getStrategyGuideMeta, humanSleeveName } from "../strategyGuideMeta";
 import type {
   AnalyticsPayload,
   AuthSessionPayload,
@@ -28,16 +26,6 @@ const EXPERIMENTAL_HOME_STRATEGIES = new Set([
   "promoted_alpha_pool_paper",
 ]);
 const SLEEVE_COLORS = ["#8b5cf6", "#14b8a6", "#ec4899", "#2dd4bf", "#3b82f6", "#f97316", "#94a3b8"];
-
-function humanSleeveName(rawName: string, lang: "en" | "ru"): string {
-  const guide = getStrategyGuideMeta(rawName);
-  if (guide) {
-    const full = lang === "ru" ? guide.title.ru : guide.title.en;
-    // Strip long parenthetical explanations so legend chips stay crisp
-    return full.replace(/\s*\([^)]*\)\s*/g, "").trim();
-  }
-  return rawName.replace(/_paper$/, "").replace(/_/g, " ");
-}
 
 function isExpDealHome(d: PaybackOpenPositionRow, data: OverviewPayload | null): boolean {
   if (data?.autopilot?.sleeves) {
@@ -210,17 +198,6 @@ export function HomeWorkspace({
           {t("Market Signals & Whales →", "Сигналы рынка и киты →")}
         </button>
       </section>}
-
-      {proMode && data?.autopilot && (
-        <FundRiskWatch
-          fund={data.autopilot}
-          watch={data.autopilot_watch}
-          ticks={data.autopilot_equity_curve}
-          sleeveName={(name) => humanSleeveName(name, lang)}
-        />
-      )}
-
-      {proMode && <AutopilotTrialBoard trial={data?.autopilot_trial} />}
 
       {/* Two Clear Money Pillars: Demo Autopilot Fund vs Personal Wallet */}
       {proMode && <div className="home-pillars">
