@@ -14,7 +14,7 @@ import numpy as np
 
 from hl_quant.autopilot.config import AutopilotConfig
 from hl_quant.autopilot.evidence_allocation import EvidencePolicy
-from hl_quant.autopilot.risk_budget import DAY_MS, DOUBLE_RISK, PaperRiskPolicy
+from hl_quant.autopilot.risk_budget import DAY_MS, DOUBLE_RISK, NEUTRAL, PaperRiskPolicy
 from hl_quant.autopilot.tick import run_autopilot_tick
 from hl_quant.autopilot.trial_inputs import child_revisions, digest, economic_revision, freeze_inputs
 from hl_quant.autopilot.tick_inputs import _read_tick_sleeves
@@ -35,9 +35,12 @@ PROFILES = {
     "D": EvidencePolicy(),
     # B with a 1.5% NAV coin limit (the binding constraint on the XS baskets in production).
     "E": PaperRiskPolicy(coin_cap=0.015),
-    # Twice B's risk budget, loss budget and drawdown brake included. The live fund runs F since
-    # 2026-12-16; B stays here as the control for the decision to double the risk.
+    # Twice B's risk budget, loss budget and drawdown brake included. The live fund ran F on
+    # 2026-12-16..17; B stays here as the control for the decision to double the risk.
     "F": DOUBLE_RISK,
+    # F's neutral book without its directional risk: Crisis-CTA <= 2% NAV (1% while it trails Tier-0)
+    # and a 2% NAV limit on the book's net delta. The live fund runs N; F is its control.
+    "N": NEUTRAL,
 }
 BENCHMARK = "tier0_compounded_365"
 # Environment revisions kept in the summary; older ones only count.

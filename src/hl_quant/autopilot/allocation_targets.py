@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field, replace
 from typing import Any
 
-from hl_quant.autopilot.caps import _enforce_post_ewma_hard_caps
+from hl_quant.autopilot.caps import _enforce_post_ewma_hard_caps, below_reserve_directional_cap
 from hl_quant.autopilot.config import AutopilotConfig
 from hl_quant.autopilot.cta_tick import CtaValuation
 from hl_quant.autopilot.sleeve_quality import _build_autopilot_smart_regime_summary
@@ -55,6 +55,15 @@ def _model_targets(
         if eff_max_hlp_weight == cfg.max_hlp_reserve_weight
         else replace(cfg, max_hlp_reserve_weight=eff_max_hlp_weight)
     )
+    if getattr(ctx.risk_policy, "cta_below_reserve_exit", False):
+        # One effective directional cap for targets, the breach check and execution alike.
+        cta_cap = below_reserve_directional_cap(ctx.sleeves, cfg=eff_cfg)
+        if cta_cap is not None and cta_cap < eff_cfg.max_directional_weight:
+            eff_cfg = replace(
+                eff_cfg,
+                max_directional_weight=cta_cap,
+                min_crisis_cta_floor_weight=min(eff_cfg.min_crisis_cta_floor_weight, cta_cap),
+            )
     prev_alloc_for_hlp = alloc_map_prev if isinstance(alloc_map_prev, dict) else {}
     prev_alloc_tot_hlp = sum(max(0.0, as_float(v)) for v in prev_alloc_for_hlp.values())
     prev_hlp_w = (

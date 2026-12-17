@@ -11,10 +11,11 @@ from hl_quant.common.io import dict_or_empty
 from hl_quant.common.num import opt_finite_float
 
 # Pre-registered comparisons (candidate, baseline): risk limits against the unconstrained model,
-# then the allocation rule (D), the coin limit (E) and the doubled risk budget (F) against B.
-COMPARISONS = (("B", "A"), ("C", "A"), ("D", "B"), ("E", "B"), ("F", "B"))
-# The risk profile the live paper fund runs (PRODUCTION_RISK_POLICY = DOUBLE_RISK since 2026-12-16).
-LIVE_PROFILE = "F"
+# then the allocation rule (D), the coin limit (E) and the doubled risk budget (F) against B,
+# and the market-neutral profile (N) against F, the profile it replaced in production.
+COMPARISONS = (("B", "A"), ("C", "A"), ("D", "B"), ("E", "B"), ("F", "B"), ("N", "F"))
+# The risk profile the live paper fund runs (PRODUCTION_RISK_POLICY = NEUTRAL).
+LIVE_PROFILE = "N"
 # The trial reaches its pre-registered review after this many aligned UTC days.
 REVIEW_DAYS = 30
 
