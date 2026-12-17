@@ -132,6 +132,7 @@ def _model_targets(
         # The base model's protected floors belong to its own rule, not to this profile's; its hard
         # sleeve caps are shared risk limits and bind before the first booking too.
         post_ewma_floors = {}
+        _release_fixed_sleeves_from_cusum(cusum_decay_telemetry, eff_cfg)
         target_weights = _enforce_post_ewma_hard_caps(
             target_weights,
             ctx.sleeves,
@@ -140,7 +141,11 @@ def _model_targets(
                 0.0, min(1.0, as_float((ctx.sleeves.get("spot_perp_paper") or {}).get("internal_hlp_share"), 0.0))
             ),
             floors={},
-            cusum_budget_scales=cusum_decay_telemetry.get("budget_scales") or None,
+            cusum_budget_scales=(
+                dict(cusum_decay_telemetry.get("budget_scales") or {})
+                if eff_cfg.fixed_sleeve_caps
+                else cusum_decay_telemetry.get("budget_scales") or None
+            ),
         )
     return ModelTargets(
         eff_cfg=eff_cfg,
@@ -151,3 +156,18 @@ def _model_targets(
         target_weights=target_weights,
         evidence_allocation=evidence_allocation,
     )
+
+
+def _release_fixed_sleeves_from_cusum(telemetry: dict[str, Any], cfg: AutopilotConfig) -> None:
+    """A fixed-target profile sizes its sleeves itself: drop them from the CUSUM brake, keep the record."""
+    fixed = {key for key, _ in cfg.fixed_sleeve_caps}
+    if not fixed or not telemetry:
+        return
+    scales = dict(telemetry.get("budget_scales") or {})
+    released = {key: scales.pop(key) for key in sorted(fixed & scales.keys())}
+    telemetry["budget_scales"] = scales
+    for field_name in ("quarantined_sleeves", "warn_sleeves"):
+        if isinstance(telemetry.get(field_name), list):
+            telemetry[field_name] = [key for key in telemetry[field_name] if key not in fixed]
+    if released:
+        telemetry["released_by_fixed_profile"] = released

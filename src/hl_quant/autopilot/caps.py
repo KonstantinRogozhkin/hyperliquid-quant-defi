@@ -246,6 +246,14 @@ def below_reserve_directional_cap(sleeves: dict[str, dict[str, Any]], *, cfg: Au
     return max(0.0, float(cfg.below_reserve_weight_cap))
 
 
+def fixed_sleeve_cap(name: str, cfg: AutopilotConfig) -> float | None:
+    """The weight a fixed-target profile assigns to ``name``, or None when the model sizes it."""
+    for key, weight in cfg.fixed_sleeve_caps:
+        if key == name:
+            return max(0.0, float(weight))
+    return None
+
+
 def _compute_sleeve_hard_cap(
     name: str,
     sleeves: dict[str, dict[str, Any]],
@@ -255,6 +263,16 @@ def _compute_sleeve_hard_cap(
     sa_confirmed: bool,
     ma_confirmed: bool,
 ) -> float:
+    fixed = fixed_sleeve_cap(name, cfg)
+    if fixed is not None:
+        # A fixed-target profile sets the weight itself; only the drawdown brake still cuts it.
+        if cfg.enable_sleeve_dd_brake:
+            dd = as_float((sleeves.get(name) or {}).get("trailing_dd_pct"))
+            if dd >= cfg.sleeve_dd_stop_pct:
+                return 0.0
+            if dd >= cfg.sleeve_dd_warn_pct:
+                return fixed * 0.5
+        return fixed
     base_cap = cfg.max_single_sleeve_weight
     if name == "mm_as_sleeve":
         base_cap = min(base_cap, cfg.max_mm_sleeve_weight)
@@ -560,7 +578,7 @@ def _enforce_post_ewma_hard_caps(
             sa_confirmed=sa_confirmed,
             ma_confirmed=ma_confirmed,
         )
-        if k in eff_cusum:
+        if k in eff_cusum and fixed_sleeve_cap(k, cfg) is None:
             base_cap *= eff_cusum[k]
         return max(0.0, base_cap)
 

@@ -33,6 +33,7 @@ from hl_quant.autopilot.sleeve_quality import (
 )
 from hl_quant.autopilot.caps import (
     _compute_sleeve_hard_cap,
+    fixed_sleeve_cap,
     _is_14d_track_confirmed,
     _is_negative_itd_observation_sleeve,
 )
@@ -1051,7 +1052,7 @@ def _build_projection_caps(
                 sa_confirmed=sa_confirmed,
                 ma_confirmed=ma_confirmed,
             )
-            if cusum_budget_scales and k in cusum_budget_scales:
+            if cusum_budget_scales and k in cusum_budget_scales and fixed_sleeve_cap(k, cfg) is None:
                 cap_k *= max(0.0, min(1.0, as_float(cusum_budget_scales[k], 1.0)))
             caps[k] = cap_k
     if internal_hlp_share > 1e-6 and "spot_perp_paper" in weights:

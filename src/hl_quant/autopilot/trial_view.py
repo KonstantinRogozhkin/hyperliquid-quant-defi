@@ -14,7 +14,8 @@ from hl_quant.common.num import opt_finite_float
 # then the allocation rule (D), the coin limit (E) and the doubled risk budget (F) against B,
 # and the market-neutral profile (N) against F, the profile it replaced in production.
 COMPARISONS = (("B", "A"), ("C", "A"), ("D", "B"), ("E", "B"), ("F", "B"), ("N", "F"))
-# The risk profile the live paper fund runs (PRODUCTION_RISK_POLICY = NEUTRAL).
+# The trial profile closest to the live paper fund. Since 2026-12-17 the fund runs portfolio V1
+# (PRODUCTION_RISK_POLICY = V1): N's limits with fixed weights, which the trial does not replay.
 LIVE_PROFILE = "N"
 # The trial reaches its pre-registered review after this many aligned UTC days.
 REVIEW_DAYS = 30

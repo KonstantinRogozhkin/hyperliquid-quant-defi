@@ -411,6 +411,10 @@ class AutopilotConfig:
     exclude_negative_active_alpha_spot_perp: bool = False
     enable_dynamic_idle_floor_release: bool = False
     enable_cusum_alpha_brake: bool = False
+    # Fixed per-sleeve weight caps set by a fixed-target risk profile (``FixedTargetPolicy``). A sleeve
+    # listed here is capped at exactly this weight: readiness, young-sleeve, below-reserve, go-live,
+    # unproven Micro-Alpha and CUSUM caps no longer apply to it. The sleeve drawdown brake still does.
+    fixed_sleeve_caps: tuple[tuple[str, float], ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
