@@ -18,6 +18,7 @@ from hl_quant.autopilot import market_data, risk_budget
 from hl_quant.diagnostics.doctor import compute_job_phase_sla
 from hl_quant.scheduler import (
     RUN_TRIGGER_BOOTSTRAP,
+    RUN_TRIGGER_CHAINED,
     RUN_TRIGGER_CRON,
     RUN_TRIGGER_DEFERRED_RETRY,
     RUN_TRIGGER_LIVE_STOP,
@@ -147,6 +148,7 @@ def test_trigger_vocabulary_is_stable() -> None:
         RUN_TRIGGER_BOOTSTRAP,
         RUN_TRIGGER_MANUAL,
         RUN_TRIGGER_LIVE_STOP,
+        RUN_TRIGGER_CHAINED,
     }
     assert RUN_TRIGGER_CRON == "cron"
 

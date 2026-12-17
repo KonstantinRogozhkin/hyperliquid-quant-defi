@@ -42,6 +42,16 @@ from hl_quant.common.config_loader import (
 )
 from hl_quant.domain.strategy_registry import carry_sleeve_ids
 from hl_quant.common.portfolio_store import portfolio_store
+from hl_quant.common.run_triggers import (  # re-exported: tests and callers import them from here
+    RUN_TRIGGER_BOOTSTRAP as RUN_TRIGGER_BOOTSTRAP,
+    RUN_TRIGGER_CHAINED as RUN_TRIGGER_CHAINED,
+    RUN_TRIGGER_CRON as RUN_TRIGGER_CRON,
+    RUN_TRIGGER_DEFERRED_RETRY as RUN_TRIGGER_DEFERRED_RETRY,
+    RUN_TRIGGER_LIVE_STOP as RUN_TRIGGER_LIVE_STOP,
+    RUN_TRIGGER_MANUAL as RUN_TRIGGER_MANUAL,
+    RUN_TRIGGER_RISK_WATCH as RUN_TRIGGER_RISK_WATCH,
+    RUN_TRIGGERS as RUN_TRIGGERS,
+)
 
 ROOT_DIR = Path(__file__).resolve().parents[2]
 
@@ -339,25 +349,6 @@ def build_carry_sleeve_cmd(
 
 VALID_WORKER_PLANES: tuple[str, ...] = ("all", "execution", "batch")
 
-# Why a job run started, recorded as ``last_trigger`` in the worker status. Only ``cron`` runs are
-# held to the cron phase window by ``compute_job_phase_sla``; the rest start off-slot by design.
-RUN_TRIGGER_CRON = "cron"
-RUN_TRIGGER_RISK_WATCH = "risk_watch"
-RUN_TRIGGER_DEFERRED_RETRY = "deferred_retry"
-RUN_TRIGGER_BOOTSTRAP = "bootstrap"
-RUN_TRIGGER_MANUAL = "manual"
-# An exit-only tick of a paper book started by the live stop watch (``hl_quant.live_stop_watch``).
-RUN_TRIGGER_LIVE_STOP = "live_stop"
-RUN_TRIGGERS: frozenset[str] = frozenset(
-    {
-        RUN_TRIGGER_CRON,
-        RUN_TRIGGER_RISK_WATCH,
-        RUN_TRIGGER_DEFERRED_RETRY,
-        RUN_TRIGGER_BOOTSTRAP,
-        RUN_TRIGGER_MANUAL,
-        RUN_TRIGGER_LIVE_STOP,
-    }
-)
 
 
 def _load_scheduler_env_profile(
@@ -757,6 +748,11 @@ def build_job_specs() -> list[JobSpec]:
             "--output-dir",
             str(data_dir / "paper/hl_cross_dex_v2"),
         ]
+
+    def _fund_portfolios_cmd(root: Path, data_dir: Path, _tg: bool) -> list[str]:
+        from hl_quant.autopilot.portfolios.worker import fund_portfolios_command
+
+        return fund_portfolios_command(py, root, data_dir)
 
     def _allocation_archive_cmd(root: Path, data_dir: Path, _tg: bool) -> list[str]:
         return [
@@ -1524,6 +1520,20 @@ def build_job_specs() -> list[JobSpec]:
             is_enabled=_default_enabled,
             has_required_credentials=_default_enabled,
         ),
+        # Chained right after each successful fund tick; the :55 slot only catches up a missed hour.
+        JobSpec(
+            name="fund_portfolios",
+            description="Fund virtual portfolios + forward-trial arms on the fund tick's snapshot (after the allocator; :55 catch-up)",
+            cron_expr="55 * * * *",
+            minutes=(55,),
+            hours=None,
+            timeout_s=900,
+            readonly=True,
+            bootstrap_eligible=False,
+            build_command=_fund_portfolios_cmd,
+            is_enabled=_default_enabled,
+            has_required_credentials=_default_enabled,
+        ),
         JobSpec(
             name="mm_calibration",
             description="Avellaneda-Stoikov Empirical Kappa WS Calibration (2h :18)",
@@ -1881,6 +1891,8 @@ class WorkerScheduler:
     DEFAULT_JOB_DEPENDENCIES: dict[str, tuple[str | tuple[str, ...], float]] = {
         "testnet_executor": (("stat_arb_paper", "metamodel_paper"), 750.0),
         "hip3_paper": ("frontier_persistence", 510.0),
+        # Ticks on the snapshot the allocator publishes; never alongside it.
+        "fund_portfolios": ("autopilot_allocator", 900.0),
         "autopilot_allocator": (
             (
                 "spot_perp_paper",
@@ -3002,6 +3014,10 @@ class WorkerScheduler:
             lock.release()
         if run_post_counterfactual:
             self._maybe_run_batch_counterfactual_eval(job)
+        if rc_out == 0 and job.name == "autopilot_allocator":
+            from hl_quant.autopilot.portfolios.worker import start_fund_portfolios
+
+            start_fund_portfolios(self)
         if rc_out == 0 and (
             job.ledger_lock_name or job.name.endswith("_paper") or job.name in {"carry_risk_monitor", "xs_meta_combiner"}
         ):
@@ -3428,42 +3444,14 @@ class WorkerScheduler:
         """Wake after a child ledger update or after one minute, whichever comes first."""
         import httpx
 
-        from hl_quant.autopilot.config import HL_INFO_URL
-        from hl_quant.autopilot.market_data import builder_venues, fetch_mid_prices
-        from hl_quant.autopilot.risk_budget import check_paper_book, held_cta_symbols
-        from hl_quant.common.io import read_json_safe
+        from hl_quant.autopilot.portfolios.worker import watch_paper_risk_once
 
         with httpx.Client(timeout=5.0) as client:
             while not self._stop_event.is_set():
                 self._risk_wakeup.clear()
                 started = time.monotonic()
                 try:
-                    if allocator.is_enabled()[0] and not self._is_job_running(allocator.name):
-                        now_ms = int(time.time() * 1000)
-                        virtual = self._virtual_portfolio_specs()
-                        held: dict[str, float] = dict(held_cta_symbols(read_json_safe(portfolio_store(self.paper_dir).state) or {}))
-                        for spec in virtual:
-                            held.update(held_cta_symbols(read_json_safe(portfolio_store(self.paper_dir, spec.id).state) or {}))
-                        venues = builder_venues(held)
-                        mids = fetch_mid_prices(client, HL_INFO_URL, venues, max_attempts=1)
-                        urgent = check_paper_book(self.paper_dir, now_ms=now_ms, mids=mids)
-                        # The fund's virtual portfolios get the same minute watch on the same prices; their next
-                        # tick reads it (loss budget, defensive / freeze modes). Only the primary's urgency starts
-                        # an out-of-cycle tick: a virtual portfolio never wakes the live fund's job.
-                        for spec in virtual:
-                            try:
-                                check_paper_book(self.paper_dir, now_ms=now_ms, mids=mids, portfolio_id=spec.id, policy=spec.policy)
-                            except Exception as exc:  # noqa: BLE001 - one portfolio's watch must not stop the fund's
-                                print(f"[hl-worker] risk watch of portfolio {spec.id} failed ({type(exc).__name__})", file=sys.stderr, flush=True)
-                        with self._status_lock:
-                            deferred = bool(self._state[allocator.name].get("deferred_for"))
-                        if (urgent or deferred) and not self._stop_event.is_set():
-                            # Keep sampling once per minute instead of blocking the watcher behind an active writer.
-                            deps, wait_s = self._dependency_spec(allocator.name)
-                            if wait_s <= 0 or not any(self._is_job_running(name) for name in deps):
-                                # An urgent risk budget wins over a deferred slot when both hold.
-                                run_trigger = RUN_TRIGGER_RISK_WATCH if urgent else RUN_TRIGGER_DEFERRED_RETRY
-                                self.run_job(allocator, quiet=True, trigger=run_trigger)
+                    watch_paper_risk_once(self, allocator, client)
                 except Exception as exc:
                     print(f"[hl-worker] paper risk watch failed ({type(exc).__name__})", file=sys.stderr, flush=True)
                 self._risk_wakeup.wait(max(1.0, 60.0 - (time.monotonic() - started)))

@@ -71,6 +71,11 @@ class PortfolioStore:
         return self.root / "netting_snapshot.json"
 
     @property
+    def tick_snapshot(self) -> Path:
+        """The primary fund tick's market snapshot and config, which the fund-portfolio job ticks on."""
+        return self.root / "tick_snapshot.json"
+
+    @property
     def performance(self) -> Path:
         """Leaderboard row and daily curve of a virtual portfolio, written by the worker after its tick."""
         return self.root / "performance.json"

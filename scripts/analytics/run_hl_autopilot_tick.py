@@ -20,7 +20,7 @@ from hl_quant import hl_autopilot as ap  # noqa: E402
 from hl_quant import hl_payback as pb  # noqa: E402
 from hl_quant import hl_portfolio_dashboard as dash  # noqa: E402
 from hl_quant import paper_tracker as pt  # noqa: E402
-from hl_quant.autopilot.portfolios import load_portfolio_specs, run_portfolio_ticks  # noqa: E402
+from hl_quant.autopilot.portfolios.runner import write_tick_snapshot  # noqa: E402
 from hl_quant.autopilot.portfolios.spec import primary_policy  # noqa: E402
 
 app = typer.Typer(add_completion=False, help=__doc__)
@@ -386,14 +386,13 @@ def main(
             client, data_root=data_root, state_dir=out_dir, cfg=cfg, risk_policy=policy, market_snapshot=market,
         )
     if market and state_dir is None:
-        # The fund's other portfolios (config/portfolios), the forward-trial arms included, tick on the same
-        # market snapshot and one frozen copy of the child books, after the fund.
+        # The fund's other portfolios (config/portfolios), the forward-trial arms included, tick on this market
+        # snapshot in their own job (fund_portfolios, run_hl_fund_portfolios_tick.py) once this one ends.
         try:
-            specs = load_portfolio_specs(ROOT / "config")
-            run_portfolio_ticks(data_root, cfg, market, specs, now_ms=res["state"]["last_tick_ms"])
+            write_tick_snapshot(data_root, ts_ms=res["state"]["last_tick_ms"], market=market, cfg=cfg)
         except Exception as exc:
-            # A failed research portfolio cannot invalidate a committed fund tick.
-            typer.echo(f"portfolio_ticks_failed ({type(exc).__name__})", err=True)
+            # Without a snapshot the portfolios skip this hour; the committed fund tick stands.
+            typer.echo(f"tick_snapshot_failed ({type(exc).__name__})", err=True)
     if res.get("status") == "duplicate_tick_skipped":
         # A retry / manual re-run inside the spacing window: nothing new to report or alert.
         typer.echo(json.dumps({"status": "duplicate_tick_skipped", "last_tick_ms": res["state"].get("last_tick_ms")}))

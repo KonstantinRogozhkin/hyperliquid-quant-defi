@@ -248,6 +248,7 @@ ARTIFACT_FILES: dict[str, str] = dict(
         artifact_file_entry("promoted_alpha_pool_paper"),
         artifact_file_entry("xs_meta_combiner"),
         ("carry_risk_monitor", "hl_carry_risk_monitor/latest.json"),
+        ("fund_portfolios", "hl_portfolios/last_run.json"),
     ]
 )
 
@@ -456,6 +457,8 @@ ARTIFACT_SLA_MINUTES: dict[str, int] = {
     "promoted_alpha_pool_paper": 180,
     "xs_meta_combiner": 120,
     "carry_risk_monitor": 60,
+    # Hourly after the fund tick (:40) with a :55 catch-up; two missed hours is stale.
+    "fund_portfolios": 150,
 }
 
 ARTIFACT_TO_JOB_NAME: dict[str, str] = {
@@ -476,6 +479,7 @@ ARTIFACT_TO_JOB_NAME: dict[str, str] = {
     "hyperevm_defi": "hyperevm_defi_scan",
     "xs_meta_combiner": "xs_meta_combiner",
     "carry_risk_monitor": "carry_risk_monitor",
+    "fund_portfolios": "fund_portfolios",
 }
 
 _TESTNET_ARTIFACT_KEYS: frozenset[str] = frozenset(
