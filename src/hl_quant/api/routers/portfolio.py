@@ -90,6 +90,29 @@ def register_portfolio_routes(router: APIRouter, ctx: ApiContext) -> None:
             source_version=snapshot.version,
         )
 
+    @router.get("/api/v1/portfolios/live")
+    def portfolios_live(response: Response) -> dict[str, Any]:
+        """Open P&L and equity at live prices between ticks, keyed by portfolio id.
+
+        Reads the public market-data daemon snapshot; when it is missing or stale every portfolio keeps
+        its tick values and ``marks.live`` is false. Recomputed at most every 2 seconds.
+        """
+        from hl_quant.hl_live_marks import build_live_overlay
+        from hl_quant.hl_portfolio_compare import build_portfolio_compare_payload
+
+        api._no_store(response)
+        snapshot = ctx.analytics_cache.get()
+
+        def _build() -> dict[str, Any]:
+            base = _cached_subroute(
+                "portfolios",
+                lambda: build_portfolio_compare_payload(resolved_data_root, analytics=snapshot.raw),
+                source_version=snapshot.version,
+            )
+            return build_live_overlay(resolved_data_root, base if isinstance(base, dict) else {})
+
+        return _cached_subroute("portfolios_live", _build, source_version=snapshot.version, ttl_seconds=2)
+
     @router.get("/api/v1/autopilot")
     def autopilot(response: Response) -> dict[str, Any]:
         api._no_store(response)

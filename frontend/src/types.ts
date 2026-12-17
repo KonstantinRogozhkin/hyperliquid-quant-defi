@@ -122,7 +122,7 @@ export interface WorkerJobStatus {
   phase_lag_sec?: number | null;
   /** True when the last run started off-slot by design, so its phase lag is informational only. */
   phase_check_exempt?: boolean;
-  /** Why the last run started: "cron" | "risk_watch" | "deferred_retry" | "bootstrap" | "manual". */
+  /** Why the last run started: "cron" | "risk_watch" | "deferred_retry" | "bootstrap" | "manual" | "live_stop". */
   last_trigger?: string | null;
   noop_consecutive_runs?: number;
   last_started_at_utc: string | null;
@@ -2510,6 +2510,8 @@ export interface PortfolioPosition {
   opened_ms: number | null;
   weight_pct: number | null;
   venue: string | null;
+  /** Set once the live overlay is applied: true = live price, false = last tick's price. */
+  live?: boolean | null;
 }
 
 export interface PortfolioCurve {
@@ -2551,6 +2553,8 @@ export interface PortfolioCompareRow {
   positions: PortfolioPosition[];
   positions_truncated: boolean;
   curve: PortfolioCurve | null;
+  /** Set once the live overlay is applied (see `PortfolioPnlBasis`). */
+  pnl_basis?: string | null;
 }
 
 export interface PortfolioBenchmark {
@@ -2560,6 +2564,43 @@ export interface PortfolioBenchmark {
   apr_pct?: number | null;
   return_pct: number | null;
   curve: PortfolioCurve;
+}
+
+/** `live` = every open position revalued at a live price, `partial` = some of them, `estimate` = the
+ * fund scaled from its sleeves, `tick` = values of the last tick (no live price used). */
+export type PortfolioPnlBasis = "live" | "partial" | "estimate" | "tick";
+
+export interface PortfolioLivePosition {
+  label: string;
+  mark_px: number | null;
+  pnl_usd: number | null;
+  live: boolean;
+}
+
+export interface PortfolioLiveRow {
+  pnl_basis: PortfolioPnlBasis | string;
+  delta_usd: number | null;
+  equity_usd: number | null;
+  pnl_usd: number | null;
+  open_pnl_usd: number | null;
+  return_pct: number | null;
+  live_positions: number;
+  stale_positions: number;
+  positions: PortfolioLivePosition[];
+}
+
+export interface PortfolioLiveMarks {
+  state: "live" | "stale" | "disconnected" | "missing" | string;
+  live: boolean;
+  snapshot_age_s: number | null;
+  max_age_s: number;
+  coins: number;
+}
+
+export interface PortfolioLivePayload {
+  generated_at_ms: number;
+  marks: PortfolioLiveMarks;
+  portfolios: Record<string, PortfolioLiveRow>;
 }
 
 export interface PortfolioComparePayload {

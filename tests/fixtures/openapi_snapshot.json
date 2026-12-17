@@ -2698,6 +2698,27 @@
           "summary": "Portfolios"
         }
       },
+      "/api/v1/portfolios/live": {
+        "get": {
+          "description": "Open P&L and equity at live prices between ticks, keyed by portfolio id.\n\nReads the public market-data daemon snapshot; when it is missing or stale every portfolio keeps\nits tick values and ``marks.live`` is false. Recomputed at most every 2 seconds.",
+          "operationId": "portfolios_live_api_v1_portfolios_live_get",
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Portfolios Live Api V1 Portfolios Live Get",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            }
+          },
+          "summary": "Portfolios Live"
+        }
+      },
       "/api/v1/positions/spread-history": {
         "get": {
           "operationId": "position_spread_history_api_v1_positions_spread_history_get",
@@ -5973,6 +5994,27 @@
             }
           },
           "summary": "Portfolios"
+        }
+      },
+      "/api/v1/portfolios/live": {
+        "get": {
+          "description": "Open P&L and equity at live prices between ticks, keyed by portfolio id.\n\nReads the public market-data daemon snapshot; when it is missing or stale every portfolio keeps\nits tick values and ``marks.live`` is false. Recomputed at most every 2 seconds.",
+          "operationId": "portfolios_live_api_v1_portfolios_live_get",
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Portfolios Live Api V1 Portfolios Live Get",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            }
+          },
+          "summary": "Portfolios Live"
         }
       },
       "/api/v1/positions/spread-history": {

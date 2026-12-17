@@ -173,6 +173,13 @@ export const API_ENDPOINTS: EndpointDoc[] = [
   },
   {
     method: "GET",
+    path: "/api/v1/portfolios/live",
+    auth: "public",
+    summaryEn: "Open P&L, equity and position marks at live prices from the market-data daemon, with how fresh those prices are.",
+    summaryRu: "Открытый P&L, капитал и цены позиций по живым ценам из демона рыночных данных, с указанием, насколько свежи эти цены.",
+  },
+  {
+    method: "GET",
     path: "/api/v1/spot-perp",
     auth: "public",
     summaryEn: "Spot+Perp delta-neutral sleeve state, latest funding scanner snapshot, recent ticks, and trades.",
