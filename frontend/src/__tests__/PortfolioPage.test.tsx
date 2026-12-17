@@ -210,6 +210,17 @@ describe("PortfolioPage", () => {
     expect(screen.getByTestId("portfolio-baseline-note")).toBeTruthy();
   });
 
+  it("explains the trial control's no-risk-limits blocker", async () => {
+    const base = makeRow();
+    mockDetail(
+      200,
+      makePayload({ row: makeRow({ promotion: { ...base.promotion!, blockers: ["no_risk_limits"] } }) }),
+    );
+    renderPage("pf_max_sharpe");
+    const gate = await screen.findByTestId("portfolio-promotion-blockers");
+    expect(within(gate).getByText("No risk limits (trial control): never promoted")).toBeTruthy();
+  });
+
   it("flags a stale risk watch and a portfolio without one", async () => {
     const stale = makePayload();
     stale.risk_watch = { ...stale.risk_watch!, ts_ms: Date.now() - 30 * 60_000 };

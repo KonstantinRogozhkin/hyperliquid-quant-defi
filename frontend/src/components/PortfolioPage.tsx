@@ -163,6 +163,8 @@ function blockerText(code: string, t: T): string {
       return t("Drawdown too deep", "Слишком глубокая просадка");
     case "fails_double_costs":
       return t("Fails at double costs", "Не выдерживает двойных издержек");
+    case "no_risk_limits":
+      return t("No risk limits (trial control): never promoted", "Без лимитов риска (контроль эксперимента): не продвигается");
     default:
       return code.replace(/_/g, " ");
   }
