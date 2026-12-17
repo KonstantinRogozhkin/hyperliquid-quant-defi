@@ -3420,19 +3420,9 @@ class WorkerScheduler:
                 self._stop_event.wait(max(1.0, 60.0 - (time.monotonic() - started)))
 
     def _virtual_portfolio_specs(self) -> list[Any]:
-        """Enabled virtual portfolios of ``config/portfolios`` that already ticked once (have a state)."""
-        from hl_quant.autopilot.portfolios import PortfolioConfigError, load_portfolio_specs
+        from hl_quant.autopilot.portfolios.spec import watched_portfolio_specs
 
-        try:
-            specs = load_portfolio_specs(self.root_dir / "config")
-        except (OSError, PortfolioConfigError, ValueError) as exc:
-            print(f"[hl-worker] portfolio configs unreadable ({type(exc).__name__})", file=sys.stderr, flush=True)
-            return []
-        return [
-            spec
-            for spec in specs
-            if not spec.is_primary and spec.enabled and portfolio_store(self.paper_dir, spec.id).state.is_file()
-        ]
+        return watched_portfolio_specs(self.root_dir / "config", self.paper_dir)
 
     def _watch_paper_risk(self, allocator: JobSpec) -> None:
         """Wake after a child ledger update or after one minute, whichever comes first."""

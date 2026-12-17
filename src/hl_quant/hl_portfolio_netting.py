@@ -424,8 +424,8 @@ _FROZEN_EXPOSURES: ContextVar[tuple[Path, dict[bool, Any]] | None] = ContextVar(
 def frozen_exposure_cache(root: Path) -> Iterator[None]:
     """Read child-sleeve exposures under ``root`` once per hedge mode while the block runs.
 
-    Only for an input snapshot nothing writes to, such as the forward trial's frozen copy that
-    every profile tick reads several times. Each entry is still checked against the files' stat.
+    Only for an input snapshot nothing writes to, such as the frozen copy of the child books that
+    every virtual portfolio's tick reads several times (``autopilot/portfolios/runner.py``). Each entry is still checked against the files' stat.
     """
     token = _FROZEN_EXPOSURES.set((Path(root), {}))
     try:

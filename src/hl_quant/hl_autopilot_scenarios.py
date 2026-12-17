@@ -1,7 +1,7 @@
 """Monte Carlo what-if runs of the Autopilot allocator on simulated futures (research only, no execution).
 
 Waiting hours for the next 4-hourly tick to see what the allocator does is slow. This module freezes
-the current inputs once (the same files forward_trial freezes), then runs the *real*
+the current inputs once (the same files the virtual portfolios freeze), then runs the *real*
 ``run_autopilot_tick`` (rebalance deadbands, payback, caps, derisk, fees) in isolated copies of the
 fund over many simulated futures:
 
@@ -290,7 +290,7 @@ def _snapshot(data_root: Path, frozen: Path, state_dir: Path, attempts: int = 5)
         # Recover in the private copy only: the live fund stays untouched.
         recover_tick(state_dir, FUND_FILES)
         try:
-            # The forward_trial inventory: child ledgers, benchmarks, the circuit breaker and reserve quotes.
+            # The frozen-inputs inventory (trial_inputs): child ledgers, benchmarks, the circuit breaker and reserve quotes.
             freeze_inputs(data_root, frozen, {})
         except RuntimeError:
             continue

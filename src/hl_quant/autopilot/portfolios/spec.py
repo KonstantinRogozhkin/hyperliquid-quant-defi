@@ -12,7 +12,14 @@ read it through ``primary_policy``. Changing the fund's allocator or limits is a
 
 Every file, the live fund's included, is held to the safety ceilings in code (``SAFETY_CEILINGS``,
 ``MAX_ACTIVE_SLEEVE_WEIGHT``) and may not give weight to a quarantined sleeve: a file above a ceiling is
-rejected with ``PortfolioConfigError``, never clipped.
+rejected with ``PortfolioConfigError``, never clipped. The one exception is ``risk_profile: none`` with the
+``model`` allocator: a virtual portfolio with no limits at all, kept only as the unconstrained control of the
+forward trial (profile A). It never trades, the live fund's file cannot take it (the live fund lists every
+limit), and the Promotion Gate never marks it ready.
+
+A portfolio may belong to a cohort: ``cohort: {id: forward_trial, arm: A}`` makes it one arm of the forward
+trial of Autopilot risk profiles (``config/portfolios/trial_*.yaml``). The arms tick like every other virtual
+portfolio; :mod:`.cohort` scores them together.
 """
 
 from __future__ import annotations
@@ -20,6 +27,8 @@ from __future__ import annotations
 from dataclasses import dataclass, fields, replace
 import math
 from pathlib import Path
+import sys
+import re
 from typing import Any
 
 from hl_quant.autopilot.config import DEFAULT_BASE_WEIGHTS
@@ -45,6 +54,11 @@ from hl_quant.autopilot.portfolios.allocators import (
 )
 
 RUNNERS = ("primary", "virtual")
+# Cohorts a portfolio can join (``cohort.id``); an arm is one capital letter, unique in its cohort.
+COHORTS = ("forward_trial",)
+# ``risk_profile`` of a virtual portfolio without limits (forward-trial profile A, ``model`` allocator only).
+NO_LIMITS = "none"
+_ARM = re.compile(r"^[A-Z]$")
 RISK_PROFILES: dict[str, PaperRiskPolicy] = {
     "paper": PaperRiskPolicy(),
     "double_risk": DOUBLE_RISK,
@@ -80,10 +94,13 @@ class PortfolioSpec:
     name: str
     runner: str
     allocator: str
-    policy: PaperRiskPolicy
+    # ``None`` only for a ``model`` portfolio with ``risk_profile: none`` (no limits at all).
+    policy: PaperRiskPolicy | None
     description: str = ""
     enabled: bool = True
     capital_usd: float | None = None
+    cohort: str | None = None
+    arm: str | None = None
 
     @property
     def is_primary(self) -> bool:
@@ -134,7 +151,7 @@ def _selection(raw: Any, where: str) -> SleeveSelection:
     )
 
 
-def _limits(doc: dict[str, Any], where: str, *, primary: bool = False) -> dict[str, Any]:
+def _limits(doc: dict[str, Any], where: str, *, primary: bool = False) -> dict[str, Any] | None:
     overrides = doc.get("limits") or {}
     if not isinstance(overrides, dict):
         raise PortfolioConfigError(f"{where}: limits must be a mapping")
@@ -158,8 +175,12 @@ def _limits(doc: dict[str, Any], where: str, *, primary: bool = False) -> dict[s
         base = PaperRiskPolicy(**values)
     else:
         profile = str(doc.get("risk_profile") or "neutral")
+        if profile == NO_LIMITS:
+            if overrides:
+                raise PortfolioConfigError(f"{where}: risk_profile none takes no limits")
+            return None
         if profile not in RISK_PROFILES:
-            raise PortfolioConfigError(f"{where}: risk_profile must be one of {sorted(RISK_PROFILES)}")
+            raise PortfolioConfigError(f"{where}: risk_profile must be one of {sorted([*RISK_PROFILES, NO_LIMITS])}")
         base = replace(RISK_PROFILES[profile], **overrides)
     return {f.name: getattr(base, f.name) for f in fields(PaperRiskPolicy)}
 
@@ -195,17 +216,19 @@ def check_safety_ceilings(policy: PaperRiskPolicy, where: str, *, primary: bool)
         )
 
 
-def build_policy(doc: dict[str, Any], where: str, *, primary: bool = False) -> tuple[str, PaperRiskPolicy]:
+def build_policy(doc: dict[str, Any], where: str, *, primary: bool = False) -> tuple[str, PaperRiskPolicy | None]:
     """The allocator id and the risk policy (limits + allocator plug-in) of one portfolio file.
 
-    The policy is checked against the safety ceilings; ``primary`` adds the live fund's stricter rules.
+    The policy is checked against the safety ceilings; ``primary`` adds the live fund's stricter rules. The
+    policy is ``None`` only for a virtual ``model`` portfolio with ``risk_profile: none`` (see the module doc).
     """
     kind, policy = _build_policy(doc, where, primary=primary)
-    check_safety_ceilings(policy, where, primary=primary)
+    if policy is not None:
+        check_safety_ceilings(policy, where, primary=primary)
     return kind, policy
 
 
-def _build_policy(doc: dict[str, Any], where: str, *, primary: bool) -> tuple[str, PaperRiskPolicy]:
+def _build_policy(doc: dict[str, Any], where: str, *, primary: bool) -> tuple[str, PaperRiskPolicy | None]:
     alloc = doc.get("allocator") or {}
     if not isinstance(alloc, dict):
         raise PortfolioConfigError(f"{where}: allocator must be a mapping")
@@ -217,6 +240,13 @@ def _build_policy(doc: dict[str, Any], where: str, *, primary: bool) -> tuple[st
         raise PortfolioConfigError(f"{where}: allocator.params must be a mapping")
     limits = _limits(doc, where, primary=primary)
     selection = _selection(doc.get("selection"), f"{where}: selection")
+    if kind == "model":
+        # The Autopilot model's own targets: nothing to configure but the limits.
+        if params or selection != SleeveSelection() or set(alloc) - {"type"}:
+            raise PortfolioConfigError(f"{where}: a model allocator takes no name, params or selection")
+        return kind, None if limits is None else PaperRiskPolicy(**limits)
+    if limits is None:
+        raise PortfolioConfigError(f"{where}: risk_profile none is only for the model allocator")
     # The policy name is recorded in the tick journal and in the config hash; it defaults to the id.
     name = str(alloc.get("name") or doc["id"])
     if not is_portfolio_id(name):
@@ -252,6 +282,19 @@ def _build_policy(doc: dict[str, Any], where: str, *, primary: bool) -> tuple[st
     return kind, StatisticalPolicy(**limits, **stat, name=name, method=kind, selection=selection)
 
 
+def _cohort(raw: Any, where: str) -> tuple[str | None, str | None]:
+    if raw is None:
+        return None, None
+    if not isinstance(raw, dict) or set(raw) != {"id", "arm"}:
+        raise PortfolioConfigError(f"{where}: cohort must be a mapping with id and arm")
+    cohort, arm = str(raw["id"]), str(raw["arm"])
+    if cohort not in COHORTS:
+        raise PortfolioConfigError(f"{where}: cohort.id must be one of {list(COHORTS)}")
+    if not _ARM.match(arm):
+        raise PortfolioConfigError(f"{where}: cohort.arm must be one capital letter")
+    return cohort, arm
+
+
 def parse_portfolio(doc: Any, where: str) -> PortfolioSpec:
     if not isinstance(doc, dict):
         raise PortfolioConfigError(f"{where}: expected a mapping")
@@ -267,6 +310,9 @@ def parse_portfolio(doc: Any, where: str) -> PortfolioSpec:
     if capital is not None and float(capital) <= 0:
         raise PortfolioConfigError(f"{where}: capital_usd must be positive")
     allocator, policy = build_policy(doc, where, primary=runner == "primary")
+    cohort, arm = _cohort(doc.get("cohort"), where)
+    if cohort is not None and runner == "primary":
+        raise PortfolioConfigError(f"{where}: the live fund is no cohort arm")
     return PortfolioSpec(
         id=pid,
         name=str(doc.get("name") or pid),
@@ -276,6 +322,8 @@ def parse_portfolio(doc: Any, where: str) -> PortfolioSpec:
         description=str(doc.get("description") or "").strip(),
         enabled=bool(doc.get("enabled", True)),
         capital_usd=None if capital is None else float(capital),
+        cohort=cohort,
+        arm=arm,
     )
 
 
@@ -292,7 +340,7 @@ def primary_policy(config_root: Path | None = None) -> PaperRiskPolicy:
     except (FileNotFoundError, ValueError) as exc:
         raise PortfolioConfigError(f"{where}: {exc}") from exc
     spec = parse_portfolio(doc, where)
-    if not spec.is_primary:
+    if not spec.is_primary or spec.policy is None:
         raise PortfolioConfigError(f"{where}: the live fund's file must declare runner: primary")
     return spec.policy
 
@@ -302,6 +350,7 @@ def load_portfolio_specs(config_root: Path) -> list[PortfolioSpec]:
     directory = config_root / "portfolios"
     specs: list[PortfolioSpec] = []
     seen: set[str] = set()
+    arms: set[tuple[str, str]] = set()
     for path in sorted(directory.glob("*.yaml")) if directory.is_dir() else ():
         try:
             # The shared loader: safe_load plus the protected-key check every config file must pass.
@@ -312,11 +361,38 @@ def load_portfolio_specs(config_root: Path) -> list[PortfolioSpec]:
         if spec.id in seen:
             raise PortfolioConfigError(f"{path.name}: duplicate portfolio id {spec.id!r}")
         seen.add(spec.id)
+        if spec.cohort is not None and spec.arm is not None:
+            if (spec.cohort, spec.arm) in arms:
+                raise PortfolioConfigError(f"{path.name}: duplicate arm {spec.arm} of cohort {spec.cohort}")
+            arms.add((spec.cohort, spec.arm))
         specs.append(spec)
     return sorted(specs, key=lambda s: (not s.is_primary, s.id))
 
 
+
+def watched_portfolio_specs(config_root: Path, data_root: Path) -> list[PortfolioSpec]:
+    """Virtual portfolios the worker's minute risk watch covers: enabled, with risk limits, ticked at least once.
+
+    A portfolio without limits (the forward trial's unconstrained control) has no loss budget to watch. An
+    unreadable portfolio file is reported and watches nothing rather than stopping the live fund's watch.
+    """
+    try:
+        specs = load_portfolio_specs(config_root)
+    except (OSError, PortfolioConfigError, ValueError) as exc:
+        print(f"[hl-worker] portfolio configs unreadable ({type(exc).__name__})", file=sys.stderr, flush=True)
+        return []
+    return [
+        spec
+        for spec in specs
+        if not spec.is_primary
+        and spec.enabled
+        and spec.policy is not None
+        and portfolio_store(data_root, spec.id).state.is_file()
+    ]
+
 __all__ = [
+    "COHORTS",
+    "NO_LIMITS",
     "PORTFOLIOS_DIR",
     "PRIMARY_ID",
     "PortfolioConfigError",
@@ -327,4 +403,5 @@ __all__ = [
     "load_portfolio_specs",
     "parse_portfolio",
     "primary_policy",
+    "watched_portfolio_specs",
 ]

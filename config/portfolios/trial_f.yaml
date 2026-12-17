@@ -1,0 +1,11 @@
+# Forward trial, profile F: twice B's risk budget, loss budget and drawdown brake included. The live fund ran F
+# on 2026-12-16..17; B stays the control for the decision to double the risk.
+id: trial_f
+name: "Trial F · model, double risk"
+runner: virtual
+enabled: true
+description: Forward-trial profile F. Twice the paper risk budget.
+cohort: {id: forward_trial, arm: F}
+risk_profile: double_risk
+allocator:
+  type: model

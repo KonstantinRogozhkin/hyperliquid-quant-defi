@@ -385,14 +385,9 @@ def main(
         res = ap.run_autopilot_tick(
             client, data_root=data_root, state_dir=out_dir, cfg=cfg, risk_policy=policy, market_snapshot=market,
         )
-    if market and not res["state"].get("nav_guard_pending_ms"):
-        try:
-            ap.record_trial(data_root, out_dir, cfg, market, res["state"]["last_tick_ms"])
-        except Exception as exc:
-            # A failed research run cannot invalidate a committed fund tick.
-            typer.echo(f"forward_trial_failed ({type(exc).__name__})", err=True)
     if market and state_dir is None:
-        # The fund's other portfolios (config/portfolios) tick on the same market snapshot, after the fund.
+        # The fund's other portfolios (config/portfolios), the forward-trial arms included, tick on the same
+        # market snapshot and one frozen copy of the child books, after the fund.
         try:
             specs = load_portfolio_specs(ROOT / "config")
             run_portfolio_ticks(data_root, cfg, market, specs, now_ms=res["state"]["last_tick_ms"])

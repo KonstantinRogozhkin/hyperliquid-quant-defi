@@ -8,7 +8,7 @@ the daily excess return over Tier-0 on completed UTC days, the way the forward t
 from the last tick of the previous UTC day to the last tick of the day, the day of the latest tick is still
 open, and a day with a gap of more than 6 hours between ticks is not covered. On the days both portfolios
 cover, the daily delta (candidate minus live fund) is valued on the live fund's NAV at the day's open and
-scored with the forward trial's own rule (``score_trial``):
+scored with the forward trial's own rule (``excess.score_excess``, shared with the trial cohort):
 
 * at least 30 aligned days;
 * the stationary-bootstrap 95% CI of the mean daily delta lies above 0;
@@ -20,102 +20,31 @@ scored with the forward trial's own rule (``score_trial``):
 
 from __future__ import annotations
 
-import math
 from typing import Any
 
-import numpy as np
 import pandas as pd
 
-from hl_quant.autopilot.portfolios.spec import PRIMARY_ID
-from hl_quant.autopilot.risk_budget import DAY_MS
-from hl_quant.autopilot.trial import score_trial
-
-# score_trial's own thresholds, repeated here only to name the blockers.
-MIN_DAYS = 30
-MAX_DRAWDOWN_PCT = 0.5
-# A gap between two ticks longer than this leaves the day uncovered (the forward trial's coverage rule).
-MAX_TICK_GAP_MS = 6 * 3_600_000
-COST_COLUMNS = (
-    "rebalance_cost_usd",
-    "fund_mgmt_fee_usd",
-    "fund_crystallized_fee_usd",
-    "fund_cta_turnover_usd",
-    "overlay_rebal_cost_usd",
+from hl_quant.autopilot.portfolios.excess import (
+    LEDGER_COLUMNS,
+    MAX_DRAWDOWN_PCT,
+    MIN_DAYS,
+    daily_excess,
+    day_iso,
+    max_drawdown_pct,
+    paired_delta_usd,
+    score_excess,
 )
-LEDGER_COLUMNS = ("tick_ms", "net_equity_usd", "tier0_lending_apr_pct", *COST_COLUMNS)
-YEAR_MS = 365 * DAY_MS
+from hl_quant.autopilot.portfolios.spec import PRIMARY_ID
 
 
-def _clean(ticks: pd.DataFrame | None) -> pd.DataFrame:
-    """Ticks sorted by time with a positive, finite net equity; one row per tick time."""
-    if ticks is None or len(ticks) == 0 or not {"tick_ms", "net_equity_usd"} <= set(ticks.columns):
-        return pd.DataFrame(columns=list(LEDGER_COLUMNS))
-    df = pd.DataFrame({col: pd.to_numeric(ticks[col], errors="coerce") for col in LEDGER_COLUMNS if col in ticks})
-    df = df[np.isfinite(df["tick_ms"]) & np.isfinite(df["net_equity_usd"]) & (df["net_equity_usd"] > 0)]
-    df = df.sort_values("tick_ms", kind="stable").drop_duplicates("tick_ms", keep="last")
-    for col in LEDGER_COLUMNS:
-        if col not in df:
-            df[col] = 0.0
-    costs = df[list(COST_COLUMNS)].fillna(0.0).clip(lower=0.0)
-    df[list(COST_COLUMNS)] = costs
-    return df.reset_index(drop=True)
+def promotion_gate(
+    candidate_ticks: pd.DataFrame | None, primary_ticks: pd.DataFrame | None, *, has_limits: bool = True
+) -> dict[str, Any]:
+    """Score a virtual portfolio's track against the live fund's on their aligned days. Read only.
 
-
-def daily_excess(ticks: pd.DataFrame | None) -> dict[int, dict[str, Any]]:
-    """Completed UTC days of one ledger: excess return over Tier-0, fund costs and coverage, by day number."""
-    df = _clean(ticks)
-    if len(df) < 2:
-        return {}
-    ts = df["tick_ms"].to_numpy(dtype=float)
-    equity = df["net_equity_usd"].to_numpy(dtype=float)
-    costs = df[list(COST_COLUMNS)].to_numpy(dtype=float).sum(axis=1)
-    raw_apr = df["tier0_lending_apr_pct"].to_numpy(dtype=float)
-    apr = np.zeros_like(raw_apr)
-    last = 0.0
-    for i, value in enumerate(raw_apr):
-        if math.isfinite(value) and value > 0.0:
-            last = value
-        apr[i] = last
-    days = (ts // DAY_MS).astype(np.int64)
-    # Index of the last tick of each UTC day; the latest day is still open.
-    closes = {int(day): int(np.flatnonzero(days == day)[-1]) for day in np.unique(days)}
-    ordered = sorted(closes)
-    out: dict[int, dict[str, Any]] = {}
-    for prev_day, day in zip(ordered[:-2], ordered[1:-1], strict=True):
-        if day != prev_day + 1:
-            continue  # no tick on the previous calendar day: the day has no opening mark
-        a, b = closes[prev_day], closes[day]
-        steps = range(a + 1, b + 1)
-        tier0 = 1.0
-        for i in steps:
-            tier0 *= 1.0 + apr[i] / 100.0 * (ts[i] - ts[i - 1]) / YEAR_MS
-        gaps = np.diff(ts[a : b + 1])
-        out[day] = {
-            "open_ms": int(ts[a]),
-            "close_ms": int(ts[b]),
-            "open_usd": float(equity[a]),
-            "excess": float(equity[b] / equity[a] - tier0),
-            "cost": float(costs[a + 1 : b + 1].sum() / equity[a]),
-            "covered": bool(gaps.size and gaps.max() <= MAX_TICK_GAP_MS),
-        }
-    return out
-
-
-def _max_drawdown_pct(ticks: pd.DataFrame | None, start_ms: int, end_ms: int) -> float:
-    df = _clean(ticks)
-    curve = df.loc[(df["tick_ms"] >= start_ms) & (df["tick_ms"] <= end_ms), "net_equity_usd"].to_numpy(dtype=float)
-    if curve.size < 2:
-        return 0.0
-    peak = np.maximum.accumulate(curve)
-    return float(np.max(1.0 - curve / peak) * 100.0)
-
-
-def _day_iso(day: int) -> str:
-    return pd.Timestamp(day * DAY_MS, unit="ms", tz="UTC").strftime("%Y-%m-%d")
-
-
-def promotion_gate(candidate_ticks: pd.DataFrame | None, primary_ticks: pd.DataFrame | None) -> dict[str, Any]:
-    """Score a virtual portfolio's track against the live fund's on their aligned days. Read only."""
+    ``has_limits=False`` marks a portfolio without risk limits (the forward trial's unconstrained control, profile
+    A): it is scored like any other but never ``ready``, since the live fund's file must list every limit.
+    """
     candidate = daily_excess(candidate_ticks)
     primary = daily_excess(primary_ticks)
     aligned = [
@@ -123,16 +52,16 @@ def promotion_gate(candidate_ticks: pd.DataFrame | None, primary_ticks: pd.DataF
         for day in sorted(candidate.keys() & primary.keys())
         if candidate[day]["covered"] and primary[day]["covered"]
     ]
-    delta = [(candidate[d]["excess"] - primary[d]["excess"]) * primary[d]["open_usd"] for d in aligned]
+    delta = paired_delta_usd(candidate, primary, aligned)
     extra_costs = sum(candidate[d]["cost"] * primary[d]["open_usd"] for d in aligned)
     total = float(sum(delta))
     stressed = total - extra_costs
     drawdown = (
-        _max_drawdown_pct(candidate_ticks, candidate[aligned[0]]["open_ms"], candidate[aligned[-1]]["close_ms"])
+        max_drawdown_pct(candidate_ticks, candidate[aligned[0]]["open_ms"], candidate[aligned[-1]]["close_ms"])
         if aligned
         else 0.0
     )
-    stats = score_trial(delta, max_drawdown_pct=drawdown, stressed_excess=stressed)
+    stats = score_excess(delta, max_drawdown_pct=drawdown, stressed_excess=stressed)
     ci = stats.get("mean_daily_excess_ci95_usd")
     without_best = stats.get("excess_without_best_day_usd")
     blockers: list[str] = []
@@ -147,13 +76,15 @@ def promotion_gate(candidate_ticks: pd.DataFrame | None, primary_ticks: pd.DataF
             blockers.append("drawdown")
         if stressed <= 0:
             blockers.append("fails_double_costs")
-    ready = bool(stats.get("evidence_sufficient", False))
+    if not has_limits:
+        blockers.append("no_risk_limits")
+    ready = bool(stats.get("evidence_sufficient", False)) and has_limits
     return {
         "baseline": PRIMARY_ID,
         "days": len(delta),
         "min_days": MIN_DAYS,
-        "first_day": _day_iso(aligned[0]) if aligned else None,
-        "last_day": _day_iso(aligned[-1]) if aligned else None,
+        "first_day": day_iso(aligned[0]) if aligned else None,
+        "last_day": day_iso(aligned[-1]) if aligned else None,
         "delta_excess_usd": round(total, 2),
         "mean_daily_delta_usd": round(total / len(delta), 4) if delta else None,
         "ci95_usd": [round(float(v), 4) for v in ci] if ci else None,
@@ -165,4 +96,9 @@ def promotion_gate(candidate_ticks: pd.DataFrame | None, primary_ticks: pd.DataF
     }
 
 
-__all__ = ["LEDGER_COLUMNS", "MIN_DAYS", "daily_excess", "promotion_gate"]
+def promotion_field(spec: Any, candidate_ticks: pd.DataFrame | None, primary_ticks: pd.DataFrame | None) -> dict[str, Any]:
+    """``{"promotion": ...}`` for a virtual portfolio's compare row; a portfolio without limits is never ready."""
+    return {"promotion": promotion_gate(candidate_ticks, primary_ticks, has_limits=spec.policy is not None)}
+
+
+__all__ = ["LEDGER_COLUMNS", "MIN_DAYS", "daily_excess", "promotion_field", "promotion_gate"]
