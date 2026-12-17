@@ -1,0 +1,32 @@
+{
+ "args": [
+  {
+   "__path__": "paper"
+  }
+ ],
+ "call": "build_desk_analytics_payload",
+ "env": {
+  "HL_DISABLE_DOTENV": "1",
+  "HL_TESTNET_LIQUIDITY_CTX_SOURCE": "testnet"
+ },
+ "files": {
+  "paper/hl_autopilot/.tmp-tick-6_97yrmb/.hl-tick-writer": {
+   "__text__": ".tmp-tick-6_97yrmb"
+  },
+  "paper/hl_autopilot/.tmp-tick-6_97yrmb/files/state.json": {
+   "__text__": "{\n  \"starting_capital_usd\": 250000.0,\n  \"gross_equity_usd\": 249785.63,\n  \"net_equity_usd\": 249785.63,\n  \"last_tick_ms\": 1796856800000,\n  \"last_rebalance_ms\": 1796612000000,\n  \"last_rebalance_ts_ms\": 1796612000000,\n  \"sleeve_allocations_usd\": {\n    \"stat_arb_paper\": 14972.61,\n    \"xs_funding_shock_paper\": 7500.0,\n    \"hyperevm_yield_stack\": 112500.0,\n    \"tier0_lending_reserve\": 114813.02\n  },\n  \"last_sleeve_equities\": {\n    \"stat_arb_paper\": 97672.19,\n    \"xs_funding_shock_paper\": 68680.35\n  }\n}"
+  },
+  "paper/hl_autopilot/state.json": {
+   "__text__": "{\n  \"starting_capital_usd\": 250000.0,\n  \"gross_equity_usd\": 249785.63,\n  \"net_equity_usd\": 249785.63,\n  \"last_tick_ms\": 1796856800000,\n  \"last_rebalance_ms\": 1796612000000,\n  \"last_rebalance_ts_ms\": 1796612000000,\n  \"sleeve_allocations_usd\": {\n    \"stat_arb_paper\": 14972.61,\n    \"xs_funding_shock_paper\": 7500.0,\n    \"hyperevm_yield_stack\": 112500.0,\n    \"tier0_lending_reserve\": 114813.02\n  },\n  \"last_sleeve_equities\": {\n    \"stat_arb_paper\": 97672.19,\n    \"xs_funding_shock_paper\": 68680.35\n  }\n}"
+  },
+  "paper/hl_stat_arb_paper/state.json": {
+   "__text__": "{\n  \"starting_capital_usd\": 100000.0,\n  \"equity_usd\": 97672.19,\n  \"positions\": {},\n  \"last_tick_ms\": 1796900000000\n}"
+  },
+  "paper/hl_xs_funding_shock_paper/state.json": {
+   "__text__": "{\n  \"starting_capital_usd\": 62500.0,\n  \"equity_usd\": 68680.35,\n  \"positions\": {\n    \"ETH\": {\n      \"coin\": \"ETH\",\n      \"side\": \"short\",\n      \"notional_usd\": 15000.0,\n      \"weight\": -0.22\n    },\n    \"SOL\": {\n      \"coin\": \"SOL\",\n      \"side\": \"long\",\n      \"notional_usd\": 15000.0,\n      \"weight\": 0.22\n    }\n  },\n  \"last_tick_ms\": 1796900000000\n}"
+  }
+ },
+ "kwargs": {},
+ "now_ms": 1797545531749,
+ "test": "tests/test_portfolio_yield_8_priorities.py::test_p1_autopilot_readiness_caps_zero_cap_unwind_and_payback_blocked_derisking"
+}

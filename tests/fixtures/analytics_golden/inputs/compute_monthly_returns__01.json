@@ -1,0 +1,17 @@
+{
+ "args": [
+  [],
+  []
+ ],
+ "call": "compute_monthly_returns",
+ "env": {
+  "HL_DISABLE_DOTENV": "1",
+  "HL_TESTNET_LIQUIDITY_CTX_SOURCE": "testnet"
+ },
+ "files": {},
+ "kwargs": {
+  "inception_share": null
+ },
+ "now_ms": 1797545541430,
+ "test": "tests/test_worker_and_analytics_speedups.py::test_compute_monthly_returns_and_series_performance_parity"
+}

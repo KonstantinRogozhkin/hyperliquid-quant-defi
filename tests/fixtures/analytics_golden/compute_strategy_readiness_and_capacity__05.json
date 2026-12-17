@@ -1,0 +1,81 @@
+{
+ "result": {
+  "__tuple__": [
+   {
+    "axes": {
+     "drawdown": 100.0,
+     "execution": 50.0,
+     "neutrality": 50.0,
+     "payback": 0.0,
+     "sharpe": 0.0,
+     "track_record": 35.7
+    },
+    "axes_explain": {
+     "drawdown": {
+      "fallback_reason": null,
+      "formula": "linear_inv_2_to_15",
+      "is_fallback": false,
+      "raw_value": 0.05,
+      "score": 100.0
+     },
+     "execution": {
+      "fallback_reason": null,
+      "formula": "nav_guards_and_cost_drag",
+      "is_fallback": false,
+      "raw_value": 0,
+      "score": 50.0
+     },
+     "neutrality": {
+      "fallback_reason": "daily_bars_count(5) < min_required(14)",
+      "formula": "net_delta_pct_fallback",
+      "is_fallback": true,
+      "live_ex_ante_btc_beta": null,
+      "live_net_delta_pct": null,
+      "raw_value": null,
+      "score": 50.0
+     },
+     "payback": {
+      "alt_trade_payback_pct": null,
+      "fallback_reason": null,
+      "formula": "mm_gross_pnl_over_fees",
+      "gross_over_cost_ratio": 0.0,
+      "is_fallback": false,
+      "raw_value": 0.0,
+      "score": 0.0
+     },
+     "sharpe": {
+      "fallback_reason": "days_tracked(5) < min_required(14)",
+      "formula": "linear_0_to_2",
+      "is_fallback": true,
+      "raw_value": null,
+      "score": 0.0
+     },
+     "track_record": {
+      "fallback_reason": null,
+      "formula": "days_over_14",
+      "is_fallback": false,
+      "raw_value": 5,
+      "score": 35.7
+     }
+    },
+    "binding_constraints": [
+     "sharpe_warmup_lt_14d",
+     "neutrality_warmup_fallback",
+     "payback_zero",
+     "underwater_since_inception"
+    ],
+    "recommended_cap_weight_pct": 0.0,
+    "score_pct": 38.6,
+    "tier": "Observation"
+   },
+   {
+    "allocated_usd": 49999.0,
+    "bottleneck_note": "Standard sleeve cap",
+    "capacity_cap_usd": 100000.0,
+    "deployed_notional_usd": 50.0,
+    "deployed_utilization_pct": 0.1,
+    "utilization_pct": 50.0
+   }
+  ]
+ }
+}

@@ -1,0 +1,62 @@
+{
+ "args": [
+  {
+   "__path__": "."
+  }
+ ],
+ "call": "build_desk_analytics_payload",
+ "env": {
+  "HL_DISABLE_DOTENV": "1",
+  "HL_TESTNET_LIQUIDITY_CTX_SOURCE": "testnet"
+ },
+ "files": {
+  "hl_autopilot/state.json": {
+   "__text__": "{\"starting_capital_usd\": 250000.0, \"gross_equity_usd\": 252000.0, \"net_equity_usd\": 251900.0, \"last_tick_ms\": 1793793600000, \"sleeve_allocations_usd\": {\"crisis_cta\": 25000.0, \"hyperevm_yield_stack\": 40000.0}, \"cta_state\": {\"cum_pnl_usd\": 240.0, \"weights\": {\"BTC\": 0.5, \"PAXG\": -0.2}, \"positions_qty\": {\"BTC\": 0.125, \"PAXG\": -1.5, \"ETH\": 0.0}, \"last_closes\": {\"BTC\": 100000.0, \"PAXG\": 2600.0}, \"assets\": {\"BTC\": {\"mark_px\": 100000.0, \"weight\": 0.5, \"tsmom_zscore\": 1.8}, \"PAXG\": {\"mark_px\": 2600.0, \"weight\": -0.2, \"tsmom_zscore\": -1.1}}}}"
+  },
+  "hl_autopilot/ticks.parquet": {
+   "__parquet__": {
+    "columns": [
+     "tick_ms",
+     "equity_usd",
+     "net_equity_usd",
+     "cta_net_ret_pct"
+    ],
+    "data": [
+     [
+      1793534400000,
+      250000.0,
+      250000.0,
+      2.0
+     ],
+     [
+      1793620800000,
+      250500.0,
+      250450.0,
+      -3.0
+     ],
+     [
+      1793707200000,
+      251200.0,
+      251100.0,
+      1.5
+     ],
+     [
+      1793793600000,
+      252000.0,
+      251900.0,
+      0.5
+     ]
+    ],
+    "dtypes": {
+     "cta_net_ret_pct": "float64",
+     "equity_usd": "float64",
+     "net_equity_usd": "float64",
+     "tick_ms": "int64"
+    }
+   }
+  }
+ },
+ "kwargs": {},
+ "now_ms": 1797545516918,
+ "test": "tests/test_xsec_boros_analytics_updates_fixes.py::test_analytics_crisis_cta_compounded_curve_not_experimental_and_csv"
+}

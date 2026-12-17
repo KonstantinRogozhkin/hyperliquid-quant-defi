@@ -1,0 +1,28 @@
+{
+ "args": [
+  {
+   "cum_costs_usd": 14.56,
+   "cum_funding_usd": 2.48,
+   "cum_idle_yield_usd": 14.91,
+   "cum_settlement_capture_usd": 2.48,
+   "cum_settlement_price_pnl_usd": 111.83,
+   "equity_usd": 25114.66,
+   "last_tick_ms": 1797545543807,
+   "positions": {},
+   "starting_capital_usd": 25000.0
+  }
+ ],
+ "call": "extract_sleeve_cash_and_sweep",
+ "env": {
+  "HL_DISABLE_DOTENV": "1",
+  "HL_TESTNET_LIQUIDITY_CTX_SOURCE": "testnet"
+ },
+ "files": {},
+ "kwargs": {
+  "eq": 25114.66,
+  "locked": 0,
+  "tier0_apr": 7.12
+ },
+ "now_ms": 1797545543812,
+ "test": "tests/test_wave3_pr_a_autopilot_yield_prod_fixes.py::test_wave3_doctor_inv02_inv04_micro_alpha_bridge_and_sla"
+}

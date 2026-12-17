@@ -1,0 +1,26 @@
+{
+ "args": [],
+ "call": "compute_series_performance",
+ "env": {
+  "HL_DISABLE_DOTENV": "1",
+  "HL_TESTNET_LIQUIDITY_CTX_SOURCE": "testnet"
+ },
+ "files": {},
+ "kwargs": {
+  "category": "Benchmark",
+  "dates": [
+   "2026-11-27",
+   "2026-11-28"
+  ],
+  "gross_shares": [
+   0.94,
+   0.9447
+  ],
+  "inception_share": 1.0,
+  "is_benchmark": true,
+  "name": "BTC",
+  "strategy_id": "bench_btc"
+ },
+ "now_ms": 1797545516935,
+ "test": "tests/test_xsec_boros_analytics_updates_fixes.py::test_analytics_live03_streaks_preserved_and_sandbox_zero_alloc"
+}

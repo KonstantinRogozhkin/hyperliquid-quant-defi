@@ -1,0 +1,8 @@
+{
+ "result": {
+  "is_hedged_structure": true,
+  "max_net_directional_pct_nav": 5.0,
+  "max_net_directional_usd_24h": 5000.04,
+  "realized_beta_btc": null
+ }
+}

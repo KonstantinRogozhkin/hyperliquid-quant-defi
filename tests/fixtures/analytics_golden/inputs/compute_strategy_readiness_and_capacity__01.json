@@ -1,0 +1,30 @@
+{
+ "args": [
+  {
+   "__path__": "."
+  },
+  {
+   "days_tracked": 5,
+   "equity_usd": 49973.0,
+   "id": "hip3_paper",
+   "max_dd_net_pct": 0.5,
+   "sharpe_net": 1.2
+  }
+ ],
+ "call": "compute_strategy_readiness_and_capacity",
+ "env": {
+  "HL_DISABLE_DOTENV": "1",
+  "HL_TESTNET_LIQUIDITY_CTX_SOURCE": "testnet"
+ },
+ "files": {
+  "hl_autopilot/state.json": {
+   "__text__": "{\n  \"sleeve_allocations_usd\": {\n    \"hip3_paper\": 7800.0\n  }\n}"
+  },
+  "hl_hip3_arb/snapshot.json": {
+   "__text__": "{\n  \"cross_builder_opps\": [\n    {\n      \"l2_slip_5k_bps\": 2.0,\n      \"oracle_risk_warning\": false\n    }\n  ]\n}"
+  }
+ },
+ "kwargs": {},
+ "now_ms": 1797545510589,
+ "test": "tests/test_telemetry_blindspots.py::test_quick_win_4_hip3_capacity_uses_autopilot_allocation"
+}

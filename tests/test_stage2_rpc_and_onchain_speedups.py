@@ -243,13 +243,12 @@ def test_parallel_hlp_child_vault_fetch_concurrency_order_and_error_tolerance(mo
             },
         )
 
-    t0 = time.perf_counter()
     with httpx.Client(transport=httpx.MockTransport(handler_ok)) as client:
         states, tvl, cum_pnl = oea.fetch_hlp_vault_telemetry(client, vault_address="0xhlp", max_workers=4)
-    elapsed_s = time.perf_counter() - t0
 
+    # Overlapping in-flight requests prove the fetch is parallel; a wall-clock bound (0.18s vs a 0.20s
+    # sequential sum) only measured how busy the CI runner was.
     assert max_in_flight >= 2, f"Expected parallel HLP child fetches, saw max_in_flight={max_in_flight}"
-    assert elapsed_s < 0.18, f"Expected parallel wall time < 0.18s (sequential sum=0.20s), got {elapsed_s:.3f}s"
     assert [s["childTag"] for s in states] == child_addrs
     assert tvl == pytest.approx(155_000_000.0)
     assert cum_pnl == pytest.approx(142_000_000.0)
