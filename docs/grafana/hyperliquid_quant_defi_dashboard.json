@@ -8397,6 +8397,132 @@
         "overrides": []
       },
       "description": "Размер текущей базы SQLite OrderLedger (МБ); авторотация срабатывает при превышении лимита."
+    },
+    {
+      "id": 125,
+      "type": "row",
+      "title": "11. Autopilot Risk Profiles — Forward Trial (A–F)",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 213
+      }
+    },
+    {
+      "id": 126,
+      "type": "timeseries",
+      "title": "Forward Trial: Excess over Tier-0 by Profile",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 214
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "max by (profile) (hl_autopilot_trial_excess_usd)",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "legendFormat": "{{profile}}"
+        }
+      ],
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "min",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "smooth",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "showPoints": "auto",
+            "spanNulls": true
+          },
+          "unit": "currencyUSD",
+          "decimals": 0
+        },
+        "overrides": []
+      },
+      "description": "Результат каждого профиля риска сверх Tier-0 на одном и том же рынке; F — боевой профиль, B — контроль."
+    },
+    {
+      "id": 127,
+      "type": "timeseries",
+      "title": "Forward Trial: Candidate minus Baseline",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 214
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "max by (comparison) (hl_autopilot_trial_delta_excess_usd)",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "legendFormat": "{{comparison}}"
+        }
+      ],
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "min",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "smooth",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "showPoints": "auto",
+            "spanNulls": true
+          },
+          "unit": "currencyUSD",
+          "decimals": 0
+        },
+        "overrides": []
+      },
+      "description": "Разница результата сверх Tier-0 в заранее заданных парах (F-B — удвоенный риск против базового)."
     }
   ]
 }

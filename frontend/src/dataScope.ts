@@ -19,6 +19,7 @@ export const HOME_OVERVIEW_INCLUDE = [
   "onchain_events",
   "autopilot",
   "autopilot_watch",
+  "autopilot_trial",
   "autopilot_equity_curve",
   "payback",
   "frontier_history",

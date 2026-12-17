@@ -7834,3 +7834,18 @@ tr.deal-row:focus-visible .deal-chevron {
   .sp-icon-btn { width: 28px; height: 28px; }
   .sp-back { font-size: 12.5px; }
 }
+
+.trial-board-note { margin: 0; }
+.trial-board-headline {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+.trial-board-headline b { font-family: var(--mono); font-size: 17px; }
+.trial-board-table { width: 100%; border-collapse: collapse; }
+.trial-board-table th, .trial-board-table td { padding: 6px 8px; text-align: left; vertical-align: middle; }
+.trial-board-table .num { text-align: right; font-family: var(--mono); }
+.trial-board-table tr.is-live td { background: color-mix(in srgb, var(--accent, #38bdf8) 8%, transparent); }
+.trial-board-table .trial-caps { display: block; }
+.trial-board-table .trial-live { margin-left: 6px; }

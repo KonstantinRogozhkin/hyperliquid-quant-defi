@@ -152,6 +152,7 @@ _REALTIME_V2_CACHE_PATHS: tuple[str, ...] = (
 _BATCH_EXTRA_CACHE_PATHS: tuple[str, ...] = (
     "hl_autopilot/ticks.parquet",
     "hl_autopilot/rebalances.parquet",
+    "hl_autopilot/forward_trial/summary.json",
     "hl_spot_perp_paper/ticks.parquet",
     "hl_spot_perp_paper/trades.parquet",
     "hl_cross_dex_paper/ticks.parquet",

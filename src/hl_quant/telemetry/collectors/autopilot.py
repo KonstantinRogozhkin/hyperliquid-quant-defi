@@ -290,3 +290,26 @@ def collect_autopilot_churn(b: _PromBuilder, ctx: MetricsContext) -> None:
             max(5.0, ap_unattr_thresh),
             help_text="Dynamic Doctor INV-01 tolerance threshold (0.02 * |gross_sleeve_pnl| + $5) for Autopilot unattributed PnL USD",
         )
+
+
+def collect_autopilot_trial(b: _PromBuilder, ctx: MetricsContext) -> None:
+    """Forward trial of Autopilot risk profiles (A-F) on one market snapshot: P&L, excess over Tier-0, evidence."""
+    trial = ctx.overview.get("autopilot_trial")
+    if not isinstance(trial, dict):
+        return
+    b.emit("hl_autopilot_trial_days", trial.get("days"), help_text="Aligned completed UTC days in the Autopilot forward trial cohort")
+    b.emit("hl_autopilot_trial_review_ready", bool(trial.get("complete")), help_text="1 once the forward trial reached its pre-registered review (30 aligned days)")
+    for key, row in dict_or_empty(trial.get("profiles")).items():
+        if not isinstance(row, dict):
+            continue
+        labels = {"profile": key, "live": "1" if row.get("is_live") else "0"}
+        b.emit("hl_autopilot_trial_net_pnl_usd", row.get("net_pnl_usd"), labels=labels, help_text="Forward trial profile net P&L since cohort start USD")
+        b.emit("hl_autopilot_trial_excess_usd", row.get("excess_usd"), labels=labels, help_text="Forward trial profile P&L in excess of compounded Tier-0 lending USD")
+        b.emit("hl_autopilot_trial_max_drawdown_pct", row.get("max_drawdown_pct"), labels=labels, help_text="Forward trial profile max drawdown from peak %")
+        b.emit("hl_autopilot_trial_evidence_sufficient", bool(row.get("evidence_sufficient")), labels=labels, help_text="1 if the profile's excess over Tier-0 is statistically supported")
+    for cmp in trial.get("comparisons") or []:
+        if not isinstance(cmp, dict):
+            continue
+        labels = {"comparison": str(cmp.get("id"))}
+        b.emit("hl_autopilot_trial_delta_excess_usd", cmp.get("delta_excess_usd"), labels=labels, help_text="Forward trial candidate minus baseline excess over Tier-0 USD")
+        b.emit("hl_autopilot_trial_comparison_evidence_sufficient", bool(cmp.get("evidence_sufficient")), labels=labels, help_text="1 if the pre-registered paired comparison is statistically supported")

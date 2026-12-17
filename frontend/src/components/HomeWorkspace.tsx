@@ -1,5 +1,6 @@
 import { FundPace } from "./FundPace";
 import { FundRiskWatch } from "./FundRiskWatch";
+import { AutopilotTrialBoard } from "./AutopilotTrialBoard";
 import { lazy, Suspense, useMemo } from "react";
 import { fmtPct, fmtSignedUsd, fmtUsd, fx, num, signCls } from "../helpers";
 import { useLang } from "../i18n";
@@ -218,6 +219,8 @@ export function HomeWorkspace({
           sleeveName={(name) => humanSleeveName(name, lang)}
         />
       )}
+
+      {proMode && <AutopilotTrialBoard trial={data?.autopilot_trial} />}
 
       {/* Two Clear Money Pillars: Demo Autopilot Fund vs Personal Wallet */}
       {proMode && <div className="home-pillars">

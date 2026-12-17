@@ -631,6 +631,8 @@ export interface OverviewPayload {
   spot_perp_scan?: SpotPerpScanSnapshot | null;
   autopilot?: AutopilotState | null;
   autopilot_watch?: PaperRiskWatch | null;
+  /** Public scoreboard of the forward trial of Autopilot risk profiles (A-F). */
+  autopilot_trial?: AutopilotTrial | null;
   /** Slim `tick_ms` / `net_equity_usd` series of recent Autopilot ticks (Home charts). */
   autopilot_equity_curve?: AutopilotTickPoint[] | null;
   payback?: PaybackPayload | null;
@@ -2450,4 +2452,45 @@ export interface V2ArchitecturePayload {
   low_latency_runner: V2LowLatencyRunnerSummary;
   unified_portfolio: V2UnifiedPortfolioSummary;
   shadow_runner: V2ShadowRunnerSummary;
+}
+
+export interface AutopilotTrialProfile {
+  is_live: boolean;
+  caps: Record<"cta_cap" | "xs_cap" | "coin_cap" | "freeze_loss" | "defensive_loss" | "defensive_drawdown", number | null> | null;
+  allocator: string;
+  net_pnl_usd: number | null;
+  excess_usd: number | null;
+  double_cost_excess_usd: number | null;
+  max_drawdown_pct: number | null;
+  coverage: boolean;
+  days: number;
+  evidence_sufficient: boolean;
+  mean_daily_excess_ci95_usd: [number | null, number | null] | null;
+  cum_daily_excess_usd: number[];
+}
+
+export interface AutopilotTrialComparison {
+  id: string;
+  candidate: string;
+  baseline: string;
+  delta_excess_usd: number | null;
+  mean_daily_delta_usd: number | null;
+  simultaneous_ci95_usd: [number | null, number | null] | null;
+  evidence_sufficient: boolean;
+}
+
+export interface AutopilotTrial {
+  status: "collecting" | "review" | "invalid_coverage" | string;
+  live_profile: string;
+  start_ms: number | null;
+  last_ms: number | null;
+  days: number;
+  review_days: number;
+  aligned: boolean;
+  complete: boolean;
+  benchmark?: string | null;
+  starting_capital_usd: number | null;
+  environment_revision_count: number;
+  profiles: Record<string, AutopilotTrialProfile>;
+  comparisons: AutopilotTrialComparison[];
 }
