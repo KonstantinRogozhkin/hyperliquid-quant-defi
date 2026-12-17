@@ -312,6 +312,26 @@ def test_promoted_alpha_pool_paper_tick_end_to_end(tmp_path: Path) -> None:
     summary2 = json.loads((state_dir / "pool_summary.json").read_text(encoding="utf-8"))
     assert all(m["live_hours"] >= 0.9 for m in summary2["models"])
 
+    # Between 4-hourly rebalances the models are still evaluated, so the summary and the
+    # tracker keep pace with ticks.parquet and admission is not suspended as stale/mismatched.
+    _, ctxs, candles, funding = _make_synthetic_live_inputs(hours=242)
+    for rows in funding.values():
+        rows.append({"time": now_ms // HOUR_MS * HOUR_MS + 2 * HOUR_MS, "fundingRate": 0.0})
+    rebalances = int(res2["state"]["rebalance_count"])
+    res3 = pap.run_promoted_alpha_pool_paper_tick(
+        state_dir=state_dir,
+        cfg=cfg,
+        now_ms=now_ms + 2 * HOUR_MS,
+        live_ctxs=ctxs,
+        candles_by_coin=candles,
+        funding_by_coin=funding,
+    )
+    assert res3["skipped"] is False
+    assert int(res3["state"]["rebalance_count"]) == rebalances
+    summary3 = json.loads((state_dir / "pool_summary.json").read_text(encoding="utf-8"))
+    assert summary3["updated_at_utc"] != summary2["updated_at_utc"]
+    assert all(m["live_hours"] >= 1.9 for m in summary3["models"])
+
 
 def test_registry_fail_closed_security_and_auto_quarantine(tmp_path: Path) -> None:
     reg_dir = tmp_path / "promoted_alphas"
