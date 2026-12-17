@@ -14,7 +14,9 @@ module reads it and answers three questions:
 Only books whose positions carry a quantity and the mark they were last valued at get a live P&L:
 the cross-sectional books (``xsec`` engine, valued as ``qty * (mark - last_mark)``, exactly what the
 next tick books) and the Crisis-CTA sleeve. Carry, pairs and hedged event books keep their tick
-values (``pnl_basis = "tick"``); the Autopilot fund gets an estimate scaled from its sleeves.
+values (``pnl_basis = "tick"``). Every fund portfolio (the Autopilot and each virtual ``pf_*``
+portfolio of ``config/portfolios``) gets an estimate scaled from its own sleeve allocations plus the
+live move of the Crisis-CTA legs it holds itself.
 A price that is not live is never used: the row keeps its tick values and is flagged.
 """
 
@@ -312,10 +314,19 @@ def _apply_delta(
 
 
 def _fund_delta(
-    ap_state: dict[str, Any] | None, book_deltas: dict[str, float], book_equity: dict[str, float]
+    fund_state: dict[str, Any] | None,
+    book_deltas: dict[str, float],
+    book_equity: dict[str, float],
+    marks: LiveMarks,
 ) -> tuple[float, int]:
-    """Autopilot delta: each sleeve's allocation times its book's live move, plus the CTA sleeve."""
-    allocs = dict_or_empty((ap_state or {}).get("sleeve_allocations_usd"))
+    """One fund's delta: each sleeve's allocation times its book's live move, plus its own CTA legs.
+
+    The book deltas are shared by every fund that holds the book. The Crisis-CTA legs are the fund's
+    own quantities (``cta_state`` in its ``state.json``), so they are revalued unscaled per fund.
+    """
+    from hl_quant.hl_strategy_updates import crisis_cta_positions
+
+    allocs = dict_or_empty((fund_state or {}).get("sleeve_allocations_usd"))
     total = 0.0
     used = 0
     for sleeve, raw_alloc in allocs.items():
@@ -333,10 +344,27 @@ def _fund_delta(
             continue
         total += alloc * book_deltas[pid] / equity
         used += 1
-    if "crisis_cta" in book_deltas:
-        total += book_deltas["crisis_cta"]
-        used += 1
-    return total, used
+    cta_live = False
+    for row in crisis_cta_positions(fund_state):
+        _coin, _px, live, d = _position_delta(row, marks)
+        if live:
+            total += d
+            cta_live = True
+    return total, used + int(cta_live)
+
+
+def _fund_state_paths(data_root: Path, rows_by_id: dict[str, dict[str, Any]]) -> dict[str, Path]:
+    """``state.json`` of every fund portfolio on the page: the Autopilot and each ``pf_*`` portfolio."""
+    from hl_quant.autopilot.portfolios.spec import PORTFOLIOS_DIR, is_portfolio_id
+    from hl_quant.hl_portfolio_compare import VIRTUAL_PREFIX
+
+    out: dict[str, Path] = {}
+    for pid in rows_by_id:
+        if pid == "autopilot":
+            out[pid] = data_root / "hl_autopilot" / "state.json"
+        elif pid.startswith(VIRTUAL_PREFIX) and is_portfolio_id(pid[len(VIRTUAL_PREFIX):]):
+            out[pid] = data_root / PORTFOLIOS_DIR / pid[len(VIRTUAL_PREFIX):] / "state.json"
+    return out
 
 
 def build_live_overlay(
@@ -352,8 +380,9 @@ def build_live_overlay(
     rows_by_id = {
         str(p.get("id")): p for p in (base_payload.get("portfolios") or []) if isinstance(p, dict) and p.get("id")
     }
+    funds = _fund_state_paths(Path(data_root), rows_by_id)
     for pid, base in rows_by_id.items():
-        if pid == "autopilot" or not _live_pnl_book(pid):
+        if pid in funds or not _live_pnl_book(pid):
             continue
         try:
             raw_rows, _state, _ladder = read_strategy_positions(Path(data_root), pid)
@@ -366,12 +395,11 @@ def build_live_overlay(
         equity = opt_finite_float(base.get("equity_usd"))
         if equity is not None:
             book_equity[pid] = equity
-    fund = rows_by_id.get("autopilot")
-    if fund is not None:
-        ap_state = read_json_safe(Path(data_root) / "hl_autopilot" / "state.json")
-        delta, used = _fund_delta(ap_state if isinstance(ap_state, dict) else None, book_deltas, book_equity)
-        overlays["autopilot"] = _apply_delta(
-            fund, delta, basis="estimate" if used else "tick", live_n=used, stale_n=0, positions=[]
+    for pid, state_path in funds.items():
+        fund_state = read_json_safe(state_path)
+        delta, used = _fund_delta(fund_state if isinstance(fund_state, dict) else None, book_deltas, book_equity, marks)
+        overlays[pid] = _apply_delta(
+            rows_by_id[pid], delta, basis="estimate" if used else "tick", live_n=used, stale_n=0, positions=[]
         )
     return {
         "generated_at_ms": marks.now_ms,

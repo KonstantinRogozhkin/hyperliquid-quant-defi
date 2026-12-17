@@ -153,6 +153,8 @@ _BATCH_EXTRA_CACHE_PATHS: tuple[str, ...] = (
     "hl_autopilot/ticks.parquet",
     "hl_autopilot/rebalances.parquet",
     "hl_autopilot/forward_trial/summary.json",
+    # Written once after every virtual portfolio of the fund ticked (config/portfolios).
+    "hl_portfolios/last_run.json",
     "hl_spot_perp_paper/ticks.parquet",
     "hl_spot_perp_paper/trades.parquet",
     "hl_cross_dex_paper/ticks.parquet",

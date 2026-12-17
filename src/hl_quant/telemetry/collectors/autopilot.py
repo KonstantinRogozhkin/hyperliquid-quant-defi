@@ -313,3 +313,26 @@ def collect_autopilot_trial(b: _PromBuilder, ctx: MetricsContext) -> None:
         labels = {"comparison": str(cmp.get("id"))}
         b.emit("hl_autopilot_trial_delta_excess_usd", cmp.get("delta_excess_usd"), labels=labels, help_text="Forward trial candidate minus baseline excess over Tier-0 USD")
         b.emit("hl_autopilot_trial_comparison_evidence_sufficient", bool(cmp.get("evidence_sufficient")), labels=labels, help_text="1 if the pre-registered paired comparison is statistically supported")
+
+
+def collect_fund_portfolios(b: _PromBuilder, ctx: MetricsContext) -> None:
+    """Virtual portfolios of the fund (``config/portfolios``): tick health, NAV, return and drawdown per portfolio."""
+    summary = ctx.overview.get("fund_portfolios")
+    if not isinstance(summary, dict):
+        return
+    now_ms = ctx.now.timestamp() * 1000.0
+    last_run_ms = _num(summary.get("last_run_ms"))
+    if last_run_ms is not None:
+        b.emit("hl_fund_portfolios_last_run_age_seconds", max(0.0, (now_ms - last_run_ms) / 1000.0), help_text="Seconds since the fund's virtual portfolios last ticked")
+    for pid, row in dict_or_empty(summary.get("portfolios")).items():
+        if not isinstance(row, dict):
+            continue
+        labels = {"portfolio_id": str(pid)}
+        b.emit("hl_fund_portfolio_tick_ok", str(row.get("status")) != "failed", labels=labels, help_text="1 if the virtual portfolio's last tick did not fail")
+        last_tick_ms = _num(row.get("last_tick_ms"))
+        if last_tick_ms is not None:
+            b.emit("hl_fund_portfolio_last_tick_age_seconds", max(0.0, (now_ms - last_tick_ms) / 1000.0), labels=labels, help_text="Seconds since the virtual portfolio's last committed tick")
+        b.emit("hl_fund_portfolio_net_equity_usd", row.get("net_equity_usd"), labels=labels, help_text="Virtual portfolio net (after-fee) equity USD")
+        b.emit("hl_fund_portfolio_net_return_pct", row.get("net_return_pct"), labels=labels, help_text="Virtual portfolio net return since inception %")
+        b.emit("hl_fund_portfolio_below_hwm_pct", row.get("below_hwm_pct"), labels=labels, help_text="Virtual portfolio net share price below its high-water mark % (0 at the peak)")
+        b.emit("hl_fund_portfolio_tick_seconds", row.get("tick_seconds"), labels=labels, help_text="Wall time of the virtual portfolio's last tick seconds")
