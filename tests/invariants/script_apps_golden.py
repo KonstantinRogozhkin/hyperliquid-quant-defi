@@ -136,8 +136,10 @@ def invoke(mod: ModuleType, args: list[str]) -> dict[str, Any]:
         out["stdout"] = json.loads(res.stdout)
     except ValueError:
         out["stdout"] = res.stdout
-    # Rich usage-error panels wrap at the terminal width: keep the words, drop the box layout.
-    out["stderr"] = " ".join(re.sub(r"[\u2500-\u257f]", " ", res.stderr).split())
+    # Rich usage-error panels wrap at the terminal width and are colored on CI (FORCE_COLOR / GITHUB_ACTIONS):
+    # keep the words, drop ANSI escapes and the box layout.
+    plain = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", res.stderr)
+    out["stderr"] = " ".join(re.sub(r"[\u2500-\u257f]", " ", plain).split())
     if res.exception is not None and not isinstance(res.exception, SystemExit):
         out["exception"] = f"{type(res.exception).__name__}: {res.exception}"
     return out
@@ -204,9 +206,10 @@ def run_scenario(name: str, root: Path, mp: pytest.MonkeyPatch) -> str:
 
 
 def compare(expected_text: str, actual_text: str) -> str | None:
+    """``None`` when equal: byte-for-byte, else structurally with numbers within ``carry_golden.REL_TOL``."""
     if expected_text == actual_text:
         return None
-    return first_mismatch(json.loads(expected_text), json.loads(actual_text)) or "texts differ"
+    return first_mismatch(json.loads(expected_text), json.loads(actual_text))
 
 
 # --------------------------------------------------------------------------- testnet executor
