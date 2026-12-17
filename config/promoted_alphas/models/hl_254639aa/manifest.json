@@ -1,0 +1,19 @@
+{
+  "code_sha256": "ea0563082962a078f67978bdfc8cd87ffd0773e62829234687a7209ad61e24ff",
+  "direction": "intraday_structure",
+  "metrics": {
+    "btc_corr": 0.035,
+    "fwd_1d_return": -0.0061,
+    "fwd_1d_sharpe": -20.8665,
+    "novelty_deg": 45.85,
+    "oou_stressed_sharpe": 2.8173,
+    "t0_lag1h_sharpe": 5.2913,
+    "t0_stressed_sharpe": 5.1119
+  },
+  "name": "gk_noise_conditioned_reversion_validated_stop",
+  "promoted_at_utc": "2026-12-16T16:33:10Z",
+  "public_id": "hl_254639aa",
+  "stage_verified": "forward_1d_passed",
+  "tier": "shadow",
+  "venue_mode": "hl_single_venue"
+}

@@ -1,0 +1,19 @@
+{
+  "code_sha256": "34a11a41de60c60dd05eab5d23fed67c0348ab9a6f17573589822d4dfad7682f",
+  "direction": "residual_momentum",
+  "metrics": {
+    "btc_corr": -0.0121,
+    "fwd_1d_return": -0.0213,
+    "fwd_1d_sharpe": -35.9513,
+    "novelty_deg": 59.63,
+    "oou_stressed_sharpe": 2.6767,
+    "t0_lag1h_sharpe": 3.1737,
+    "t0_stressed_sharpe": 2.8223
+  },
+  "name": "candle_absorption_range_efficiency_residual",
+  "promoted_at_utc": "2026-12-16T16:33:10Z",
+  "public_id": "hl_0eaaedc8",
+  "stage_verified": "forward_1d_passed",
+  "tier": "shadow",
+  "venue_mode": "hl_single_venue"
+}

@@ -1,0 +1,19 @@
+{
+  "code_sha256": "779577c2e163c6f038e18199a888d9cbf4c7baf2dc139b6066b27a5c40fd8db9",
+  "direction": "residual_momentum",
+  "metrics": {
+    "btc_corr": -0.0042,
+    "fwd_1d_return": 0.0032,
+    "fwd_1d_sharpe": 5.0941,
+    "novelty_deg": 56.12,
+    "oou_stressed_sharpe": 1.893,
+    "t0_lag1h_sharpe": 2.5324,
+    "t0_stressed_sharpe": 3.1508
+  },
+  "name": "residual_momentum_low_trade_activity_absorption",
+  "promoted_at_utc": "2026-12-16T16:33:10Z",
+  "public_id": "hl_57e05426",
+  "stage_verified": "forward_1d_passed",
+  "tier": "shadow",
+  "venue_mode": "hl_single_venue"
+}
