@@ -12,6 +12,7 @@ import pandas as pd
 
 from hl_quant.api.app import create_app
 from hl_quant.autopilot.trial_view import LIVE_PROFILE
+from hl_quant.domain.positions import position_schema, to_snapshot
 from hl_quant.hl_portfolio_compare import (
     MAX_POSITIONS,
     build_portfolio_compare_payload,
@@ -125,7 +126,9 @@ def _seed(root: Path) -> int:
 
 
 def test_compact_position_keeps_only_shared_scalar_fields() -> None:
-    row = compact_position(
+    xs = position_schema("xs_funding_vr_paper")
+    snap = to_snapshot(
+        xs,
         {
             "coin": "HYPE",
             "side": "long",
@@ -135,16 +138,18 @@ def test_compact_position_keeps_only_shared_scalar_fields() -> None:
             "last_mark_px": 60.0,
             "timeline_snapshots": [1, 2, 3],
             "build_sha": "deadbeef",
-        }
+        },
     )
-    assert row is not None
+    assert snap is not None
+    row = compact_position(snap)
     assert row["label"] == "HYPE" and row["side"] == "long"
     assert row["pnl_usd"] == 98.46 and row["mark_px"] == 60.0
     assert "timeline_snapshots" not in row and "build_sha" not in row
     # Side is inferred from the signed notional when the row has none.
-    assert compact_position({"coin": "ETH", "signed_notional_usd": -5.0})["side"] == "short"  # type: ignore[index]
-    # Rows without any label are dropped.
-    assert compact_position({"notional_usd": 5.0}) is None
+    eth = to_snapshot(xs, {"coin": "ETH", "signed_notional_usd": -5.0})
+    assert eth is not None and compact_position(eth)["side"] == "short"
+    # Rows without their label are not positions.
+    assert to_snapshot(xs, {"notional_usd": 5.0}) is None
 
 
 def test_portfolios_payload_lists_books_with_positions_curves_and_status(tmp_path: Path) -> None:

@@ -24,6 +24,7 @@ from hl_quant.autopilot.trial_view import trial_scoreboard
 from hl_quant.common.io import dict_or_empty, read_json_safe, write_json_atomic
 from hl_quant.common.num import opt_finite_float
 from hl_quant.common.portfolio_store import VIRTUAL_PREFIX, portfolio_store
+from hl_quant.domain.positions import PositionSnapshot, read_positions, snapshot_rows
 from hl_quant.domain.share_history import FUND_MGMT_FEE_PCT, FUND_PERF_FEE_PCT, calculate_share_history
 from hl_quant.domain.strategy_registry import STRATEGY_REGISTRY
 from hl_quant.autopilot.portfolios.promotion import LEDGER_COLUMNS, promotion_gate
@@ -41,71 +42,32 @@ BENCHMARK_CURVE_IDS = ("bench_btc",)
 CONFIG_ROOT = Path(__file__).resolve().parents[2] / "config"
 # Payload ids of the fund's virtual portfolios, kept apart from strategy ids.
 
-_LABEL_KEYS = ("base_symbol", "coin", "pair", "symbol", "name", "sleeve", "key")
-_SIDE_KEYS = ("direction", "side")
-_NOTIONAL_KEYS = ("leg_notional_usd", "notional_usd", "allocation_usd", "perp_notional_usd", "notional_a_usd")
-_SIGNED_NOTIONAL_KEYS = ("signed_notional_usd",)
-_PNL_KEYS = ("net_pnl_usd", "unrealized_pnl_usd", "pnl_usd", "cum_pnl_usd", "tick_pnl_usd")
-_ENTRY_PX_KEYS = ("entry_px", "entry_price", "avg_entry_px")
-_MARK_PX_KEYS = ("last_mark_px", "mark_px", "last_hl_px", "last_px", "last_close")
-_APR_KEYS = ("live_spread_apr_pct", "live_funding_apr_pct", "apr_pct", "entry_spread_apr_pct")
-_HOURS_KEYS = ("hours_held",)
-_OPENED_KEYS = ("opened_ms", "entry_ms", "open_ms")
-_WEIGHT_PCT_KEYS = ("actual_weight_pct", "target_weight_pct")
-_VENUE_KEYS = ("venue", "cex_venue", "short_venue", "long_venue")
-
-
-def _pick(rec: dict[str, Any], keys: tuple[str, ...]) -> Any:
-    for key in keys:
-        value = rec.get(key)
-        if value is not None and value != "":
-            return value
-    return None
-
-
-def _num(rec: dict[str, Any], keys: tuple[str, ...]) -> float | None:
-    for key in keys:
-        value = opt_finite_float(rec.get(key))
-        if value is not None:
-            return value
-    return None
-
 
 def _round(value: float | None, digits: int = 2) -> float | None:
     return None if value is None else round(value, digits)
 
 
-def compact_position(raw: dict[str, Any]) -> dict[str, Any] | None:
-    """Reduce one strategy-specific position row to the shared comparison schema."""
-    label = _pick(raw, _LABEL_KEYS)
-    if label is None:
-        return None
-    notional = _num(raw, _NOTIONAL_KEYS)
-    signed = _num(raw, _SIGNED_NOTIONAL_KEYS)
-    side_raw = _pick(raw, _SIDE_KEYS)
-    side = str(side_raw) if side_raw is not None else None
-    if side is None and signed is not None and abs(signed) > 0.0:
-        side = "long" if signed > 0.0 else "short"
-    weight_pct = _num(raw, _WEIGHT_PCT_KEYS)
-    if weight_pct is None:
-        weight = opt_finite_float(raw.get("weight"))
-        weight_pct = None if weight is None else weight * 100.0
-    venue = _pick(raw, _VENUE_KEYS)
-    opened = _num(raw, _OPENED_KEYS)
+def compact_position(snap: PositionSnapshot) -> dict[str, Any]:
+    """One open position in the comparison schema (rounded, labels capped for the payload)."""
     return {
-        "label": str(label)[:64],
-        "side": side[:32] if side else None,
-        "notional_usd": _round(abs(notional) if notional is not None else (abs(signed) if signed is not None else None)),
-        "signed_notional_usd": _round(signed),
-        "entry_px": _num(raw, _ENTRY_PX_KEYS),
-        "mark_px": _num(raw, _MARK_PX_KEYS),
-        "pnl_usd": _round(_num(raw, _PNL_KEYS)),
-        "apr_pct": _round(_num(raw, _APR_KEYS)),
-        "hours_held": _round(_num(raw, _HOURS_KEYS), 1),
-        "opened_ms": int(opened) if opened is not None and opened > 0 else None,
-        "weight_pct": _round(weight_pct),
-        "venue": str(venue)[:32] if venue is not None else None,
+        "label": snap.label[:64],
+        "side": snap.side[:32] if snap.side else None,
+        "notional_usd": _round(snap.notional_usd),
+        "signed_notional_usd": _round(snap.signed_notional_usd),
+        "entry_px": snap.entry_px,
+        "mark_px": snap.mark_px,
+        "pnl_usd": _round(snap.pnl_usd),
+        "apr_pct": _round(snap.apr_pct),
+        "hours_held": _round(snap.hours_held, 1),
+        "opened_ms": snap.opened_ms,
+        "weight_pct": _round(snap.weight_pct),
+        "venue": snap.venue[:32] if snap.venue is not None else None,
     }
+
+
+def _positive_days_pct(row: dict[str, Any]) -> float | None:
+    net = opt_finite_float(row.get("positive_days_net_pct"))
+    return net if net is not None else opt_finite_float(row.get("positive_days_pct"))
 
 
 def _is_open(row: dict[str, Any]) -> bool:
@@ -452,10 +414,12 @@ def build_portfolio_compare_payload(
         own = virtual.get(pid)
         if own is not None:
             state = own["state"]
-            raw_positions = [p for p in (state.get("sleeves") or []) if isinstance(p, dict)]
+            snapshots = read_positions("allocator", state)
         else:
             raw_positions, state, _ladder = read_strategy_positions(data_root, pid)
-        compact = [c for c in (compact_position(p) for p in raw_positions if isinstance(p, dict)) if c]
+            # A book outside the registry has no rows to read (and no schema to read them with).
+            snapshots = snapshot_rows(pid, raw_positions) if raw_positions else []
+        compact = [compact_position(snap) for snap in snapshots]
         open_rows = [c for c in compact if _is_open(c)]
         open_rows.sort(key=lambda c: -(c.get("notional_usd") or 0.0))
         if pid == "crisis_cta":
@@ -521,7 +485,7 @@ def build_portfolio_compare_payload(
                 "sortino": _round(opt_finite_float(row.get("sortino_net")), 2),
                 "max_drawdown_pct": _round(max_dd, 4),
                 "current_drawdown_pct": _round(opt_finite_float(row.get("current_dd_net_pct")), 4),
-                "positive_days_pct": _round(_num(row, ("positive_days_net_pct", "positive_days_pct")), 1),
+                "positive_days_pct": _round(_positive_days_pct(row), 1),
                 "days_tracked": int(opt_finite_float(row.get("days_tracked")) or 0),
                 "fund_weight_pct": fund_weights.get(pid),
                 "positions_count": len(open_rows),
