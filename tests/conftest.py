@@ -66,6 +66,16 @@ def _forbid_local_dotenv(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv(_DOTENV_DISABLE_ENV, "1")
 
 
+@pytest.fixture(autouse=True)
+def _testnet_liquidity_from_fixture_ctxs(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Runner tests feed synthetic Testnet ``asset_ctxs``; keep their volume / OI instead of a Mainnet read.
+
+    The production default (Mainnet volume / OI) is pinned in ``tests/test_testnet_mainnet_liquidity.py``,
+    which overrides this with ``HL_TESTNET_LIQUIDITY_CTX_SOURCE=mainnet``.
+    """
+    monkeypatch.setenv("HL_TESTNET_LIQUIDITY_CTX_SOURCE", "testnet")
+
+
 @pytest.fixture(scope="session", autouse=True)
 def _install_offline_network_guard() -> Any:
     """Block all non-loopback sockets during tests unless explicitly opted in."""
