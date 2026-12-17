@@ -1642,6 +1642,23 @@
       0.28,
       0.42
      ]
+    },
+    "promotion": {
+     "baseline": "autopilot",
+     "days": 0,
+     "min_days": 30,
+     "first_day": null,
+     "last_day": null,
+     "delta_excess_usd": 0.0,
+     "mean_daily_delta_usd": null,
+     "ci95_usd": null,
+     "delta_without_best_day_usd": null,
+     "stressed_delta_usd": 0.0,
+     "max_drawdown_pct": 0.0,
+     "ready": false,
+     "blockers": [
+      "collecting"
+     ]
     }
    }
   ],
