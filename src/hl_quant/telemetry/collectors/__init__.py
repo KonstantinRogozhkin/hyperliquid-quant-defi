@@ -72,6 +72,7 @@ PROMETHEUS_PIPELINE: tuple[Collector, ...] = (
     mm.collect_mm_diagnostics,
     autopilot.collect_autopilot_churn,
     autopilot.collect_autopilot_trial,
+    autopilot.collect_fund_portfolios,
     diagnostics.collect_residual_delta_and_gate_pass,
 )
 

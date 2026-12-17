@@ -524,9 +524,9 @@ def test_h12_m7_prometheus_and_grafana_alerts_strict_parity() -> None:
 
     # Rule counts preserved
     assert len(prom["groups"][0]["rules"]) == 15
-    assert len(prom["groups"][1]["rules"]) == 27
+    assert len(prom["groups"][1]["rules"]) == 28
     assert len(graf["groups"][0]["rules"]) == 15
-    assert len(graf["groups"][1]["rules"]) == 27
+    assert len(graf["groups"][1]["rules"]) == 28
 
     prom_by_name = {r["alert"]: r for g in prom["groups"] for r in g["rules"]}
     graf_by_uid = {r["uid"]: r for g in graf["groups"] for r in g["rules"]}

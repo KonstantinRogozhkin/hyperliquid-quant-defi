@@ -2069,6 +2069,37 @@ def build_dashboard() -> dict[str, Any]:
         )
     )
 
+    pf_y = max(p["gridPos"]["y"] + p["gridPos"]["h"] for p in panels)
+    panels.append(_row(next_id(), "12. Fund Portfolios — Virtual Allocators (config/portfolios)", pf_y))
+    panels.append(
+        _timeseries(
+            next_id(),
+            "Fund Portfolios: Net Return by Portfolio",
+            [_target("A", "max by (portfolio_id) (hl_fund_portfolio_net_return_pct)", legend="{{portfolio_id}}")],
+            0,
+            pf_y + 1,
+            12,
+            8,
+            unit="percent",
+            decimals=2,
+            description="Доходность после комиссий каждого виртуального портфеля фонда (свой аллокатор на общих книгах).",
+        )
+    )
+    panels.append(
+        _timeseries(
+            next_id(),
+            "Fund Portfolios: Last Tick Age",
+            [_target("A", "max by (portfolio_id) (hl_fund_portfolio_last_tick_age_seconds)", legend="{{portfolio_id}}")],
+            12,
+            pf_y + 1,
+            12,
+            8,
+            unit="s",
+            decimals=0,
+            description="Сколько секунд назад портфель последний раз зафиксировал тик; больше 3 ч — портфель завис.",
+        )
+    )
+
     for _p in panels:
         if _p.get("type") != "row":
             _ru = PANEL_RU_DESCRIPTIONS.get(str(_p.get("title") or ""))
