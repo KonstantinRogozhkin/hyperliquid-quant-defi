@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from hl_quant.common.io import dict_or_empty
 from hl_quant.common.num import opt_finite_float
 
 # Pre-registered comparisons (candidate, baseline): risk limits against the unconstrained model,
@@ -42,17 +43,18 @@ def trial_scoreboard(summary: dict[str, Any] | None) -> dict[str, Any] | None:
     if not isinstance(summary, dict) or not isinstance(summary.get("profiles"), dict):
         return None
     raw_profiles: dict[str, Any] = summary["profiles"]
-    manifest = summary.get("manifest") if isinstance(summary.get("manifest"), dict) else {}
-    policies = manifest.get("profiles") if isinstance(manifest.get("profiles"), dict) else {}
-    paired = summary.get("paired") if isinstance(summary.get("paired"), dict) else {}
+    manifest = dict_or_empty(summary.get("manifest"))
+    policies = dict_or_empty(manifest.get("profiles"))
+    paired = dict_or_empty(summary.get("paired"))
 
     profiles: dict[str, Any] = {}
     for key in sorted(raw_profiles):
         row = raw_profiles[key]
         if not isinstance(row, dict):
             continue
-        stats = row.get("statistics") if isinstance(row.get("statistics"), dict) else {}
-        policy = policies.get(key) if isinstance(policies.get(key), dict) else None
+        stats = dict_or_empty(row.get("statistics"))
+        raw_policy = policies.get(key)
+        policy = raw_policy if isinstance(raw_policy, dict) else None
         ci = stats.get("mean_daily_excess_ci95_usd")
         profiles[key] = {
             "is_live": key == LIVE_PROFILE,
@@ -74,7 +76,7 @@ def trial_scoreboard(summary: dict[str, Any] | None) -> dict[str, Any] | None:
         if key not in profiles or ref not in profiles:
             continue
         a, b = profiles[key]["excess_usd"], profiles[ref]["excess_usd"]
-        test = paired.get(f"{key}-{ref}") if isinstance(paired.get(f"{key}-{ref}"), dict) else {}
+        test = dict_or_empty(paired.get(f"{key}-{ref}"))
         ci = test.get("simultaneous_ci95_usd")
         comparisons.append(
             {
