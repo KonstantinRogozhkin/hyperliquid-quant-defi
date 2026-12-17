@@ -1,6 +1,7 @@
 """Stateful L2 queue-priority paper venue adapter (Architecture v2.1, ADR-001).
 
-Pure local order-book simulation adapter implementing :class:`~hl_quant.execution.core.VenueAdapter`.
+Pure local order-book simulation adapter implementing :class:`~hl_quant.execution.core.VenueAdapter`
+(structurally: it never imports ``execution.core``, which wires the live Testnet executor).
 Reuses Hyperliquid precision rules (:func:`round_hl_price`, :func:`round_hl_size`), pure-ALO
 batch enforcement, post-only crossing rejections (exercising 1-tick passive retry), FIFO L2
 queue depletion with partial fills, and concave-impact IOC sweeps bounded by ``order.limit_px``.
@@ -16,38 +17,18 @@ import math
 import time
 from typing import Any
 
-from hl_quant.execution.core import (
+from hl_quant.domain.books import L2TopBook as L2TopBook
+from hl_quant.execution.envelopes import (
+    _CANCEL_GONE_ERROR,
     IOC_NO_MATCH_ERROR,
     POST_ONLY_CROSS_ERROR,
-    _CANCEL_GONE_ERROR,
     _make_cancel_envelope,
     _opt_finite_float,
     make_hl_status_envelope,
 )
-from hl_quant.hl_testnet_executor import (
-    AccountSnapshot,
-    AssetSpec,
-    PlannedOrder,
-    round_hl_price,
-    round_hl_size,
-    safe_int,
-)
-from hl_quant.order_ledger import OrderEventType, OrderLedger, generate_cloid
-
-
-@dataclass(frozen=True, slots=True)
-class L2TopBook:
-    """Point-in-time L2 top-of-book & depth snapshot for :class:`PaperL2QueueAdapter`."""
-
-    coin: str
-    best_bid: float
-    best_ask: float
-    bid_usd1: float
-    ask_usd1: float
-    top5_depth_usd: float
-    ts_ms: int = 0
-    impact_eta: float = 0.5
-    impact_coeff_bps: float = 15.0
+from hl_quant.risk.precision import round_hl_price, round_hl_size, safe_int
+from hl_quant.risk.violations import AccountSnapshot, AssetSpec, PlannedOrder
+from hl_quant.storage.order_ledger import OrderEventType, OrderLedger, generate_cloid
 
 
 @dataclass(slots=True)

@@ -228,9 +228,9 @@ def _read_tick_sleeves(
 
     if cfg.enforce_readiness_caps:
         try:
-            from hl_quant import hl_analytics_risk as _ar
+            from hl_quant.analytics import desk_payload as _desk_payload
 
-            analytics_payload = _ar.build_desk_analytics_payload(data_root)
+            analytics_payload = _desk_payload.build_desk_analytics_payload(data_root)
             for s_row in (
                 analytics_payload.get("leaderboard")
                 or analytics_payload.get("strategy_readiness")

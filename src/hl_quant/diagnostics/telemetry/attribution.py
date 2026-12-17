@@ -15,7 +15,8 @@ import pandas as pd
 
 from hl_quant.common.frames import string_records
 from hl_quant.domain.share_history import fund_ledger
-from hl_quant.hl_analytics_risk import _read_parquet_cached, extract_sleeve_cash_and_sweep
+from hl_quant.analytics.lookthrough import extract_sleeve_cash_and_sweep
+from hl_quant.common.parquet import read_parquet_cached as _read_parquet_cached
 from hl_quant.hl_diagnostics_doctor import (
     canonical_strategy_id,
     resolve_deploy_epoch,
@@ -575,7 +576,7 @@ def build_autopilot_attribution_payload(
     corr_matrix: dict[str, dict[str, float]] = {}
     corr_shrinkage_delta: float | None = None
     if len(series_map) >= 2:
-        from hl_quant.hl_autopilot import ledoit_wolf_shrink_corr
+        from hl_quant.portfolio.projection import ledoit_wolf_shrink_corr
 
         aligned = pd.DataFrame(series_map).dropna(how="all")
         corr_matrix, corr_shrinkage_delta = ledoit_wolf_shrink_corr(aligned)

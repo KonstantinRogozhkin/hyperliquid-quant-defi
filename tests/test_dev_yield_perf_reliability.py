@@ -38,7 +38,7 @@ from hl_quant.data.market_data_bus import (
     MarketDataDaemon,
     SharedMarketSnapshotStore,
 )
-from hl_quant.domain.mm_universe import resolve_unified_mm_universe
+from hl_quant.apps.mm_universe import resolve_unified_mm_universe
 from hl_quant.execution.adapters.paper_l2 import PaperL2QueueAdapter
 from hl_quant.execution.core import ExecutionCore
 from hl_quant.instrument_registry import InstrumentRegistry

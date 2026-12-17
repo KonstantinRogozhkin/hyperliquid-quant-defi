@@ -20,11 +20,12 @@ from hl_quant.domain.instruments import (
     canonicalize_coin,
     is_hip3_growth_market,
 )
-from hl_quant.domain.mm_universe import (
+from hl_quant.apps.mm_universe import (
     UnifiedMMUniverseResult,
     resolve_unified_mm_universe,
 )
-from hl_quant.execution_core import ExecutionCore, PaperL2QueueAdapter
+from hl_quant.execution.adapters.paper_l2 import PaperL2QueueAdapter
+from hl_quant.execution.core import ExecutionCore
 from hl_quant.hl_lob_tkan import (
     OnlineTKANEngine,
     RollingAlphaDecayMonitor,
@@ -38,7 +39,7 @@ from hl_quant.hl_testnet_executor import (
     extract_hl_order_statuses,
     safe_int,
 )
-from hl_quant.order_ledger import (
+from hl_quant.storage.order_ledger import (
     BootReconciliationReport,
     OrderEventType,
     OrderState,

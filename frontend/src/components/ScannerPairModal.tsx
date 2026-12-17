@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { apiFetch } from "../apiClient";
 import { fmtBps, fmtPct, fx, num, signCls } from "../helpers";
 import { useLang } from "../i18n";
 import { decodeReason, splitReasons } from "../scannerReasons";
@@ -90,6 +91,7 @@ export function FundingChart({ funding, scanner }: { funding: ScannerFundingPoin
   const barW = Math.max(1, (W - PL - PR) / funding.length - 1);
 
   const linePath = (pts: Array<[number, number]>) =>
+    // numeric-policy: svg
     pts.map(([x, y], i) => `${i === 0 ? "M" : "L"}${x.toFixed(1)},${y.toFixed(1)}`).join(" ");
 
   const onMove = (e: React.MouseEvent<SVGSVGElement>) => {
@@ -125,7 +127,7 @@ export function FundingChart({ funding, scanner }: { funding: ScannerFundingPoin
           <g key={i}>
             <line x1={PL} x2={W - PR} y1={sy(v)} y2={sy(v)} stroke={C_GRID} />
             <text x={PL - 6} y={sy(v) + 3} textAnchor="end" fill={C_AXIS} fontSize="10" fontFamily="monospace">
-              {`${v >= 0 ? "+" : ""}${v.toFixed(Math.abs(hi - lo) < 20 ? 1 : 0)}%`}
+              {fmtPct(v, Math.abs(hi - lo) < 20 ? 1 : 0)}
             </text>
           </g>
         ))}
@@ -270,10 +272,9 @@ export function ScannerPairModal({
     }
     if (source) qs.set("source", source);
     const load = () =>
-      fetch(`/api/v1/scanner/pair-history?${qs.toString()}`, { signal: controller.signal })
+      apiFetch(`/api/v1/scanner/pair-history?${qs.toString()}`, { signal: controller.signal })
         .then((r) => {
-          if (r.status === 404) throw new Error("not_found");
-          if (!r.ok) throw new Error(`HTTP ${r.status}`);
+          if (!r.ok) throw new Error(r.status === 404 ? "not_found" : `HTTP ${r.status}`);
           return r.json() as Promise<ScannerPairPayload>;
         })
         .then((d) => {

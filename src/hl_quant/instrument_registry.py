@@ -6,6 +6,7 @@ import sys
 import types
 from typing import Any
 
+from hl_quant.common.io import write_json_atomic as _atomic_write_json  # noqa: F401
 from hl_quant.domain import factors as _factors
 from hl_quant.domain import instruments as _instruments
 from hl_quant.domain.factors import (
@@ -42,7 +43,6 @@ from hl_quant.domain.instruments import (
     InstrumentRegistry,
     InstrumentSpec,
     TradingSessionCalendar,
-    _atomic_write_json as _atomic_write_json,
     _extract_impact_spread_bps as _extract_impact_spread_bps,
     _f as _f,
     _int_safe as _int_safe,

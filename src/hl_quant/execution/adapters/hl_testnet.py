@@ -26,7 +26,7 @@ from hl_quant.hl_testnet_executor import (
     extract_hl_order_statuses,
     safe_int,
 )
-from hl_quant.order_ledger import OrderEventType, OrderLedger, generate_cloid
+from hl_quant.storage.order_ledger import OrderEventType, OrderLedger, generate_cloid
 
 
 class TestnetExecutorVenueAdapter:

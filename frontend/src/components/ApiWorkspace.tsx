@@ -1,15 +1,14 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { ApiError, apiJson } from "../apiClient";
 import { useLang, type Lang } from "../i18n";
+import { getEthereumProvider } from "../siwe";
 import type {
   ApiTokenCurrentResponse,
   ApiTokenIssueResponse,
   ApiTokenVerifyResponse,
   AuthSessionPayload,
 } from "../types";
-
-interface Eip1193Provider {
-  request: (args: { method: string; params?: unknown[] }) => Promise<unknown>;
-}
+import { useWalletSession } from "../walletSession";
 
 interface EndpointDoc {
   method: "GET" | "POST";
@@ -306,46 +305,6 @@ export const API_ENDPOINTS: EndpointDoc[] = [
   },
 ];
 
-function getEthereumProvider(): Eip1193Provider | null {
-  if (typeof window === "undefined") return null;
-  const eth = (window as unknown as { ethereum?: Eip1193Provider }).ethereum;
-  return eth && typeof eth.request === "function" ? eth : null;
-}
-
-function buildSiweMessage(params: {
-  domain: string;
-  address: string;
-  uri: string;
-  chainId: number;
-  nonce: string;
-  issuedAt: string;
-  expirationTime: string;
-}): string {
-  return [
-    `${params.domain} wants you to sign in with your Ethereum account:`,
-    params.address,
-    "",
-    "Sign in to Hyperliquid Quant DeFi Live Desk (read-only API token & portfolio stats, zero gas).",
-    "",
-    `URI: ${params.uri}`,
-    "Version: 1",
-    `Chain ID: ${params.chainId}`,
-    `Nonce: ${params.nonce}`,
-    `Issued At: ${params.issuedAt}`,
-    `Expiration Time: ${params.expirationTime}`,
-  ].join("\n");
-}
-
-function parseChainId(raw: unknown): number {
-  if (typeof raw === "number" && Number.isFinite(raw) && raw > 0) return Math.floor(raw);
-  if (typeof raw === "string") {
-    const s = raw.trim();
-    const parsed = s.startsWith("0x") ? Number.parseInt(s, 16) : Number.parseInt(s, 10);
-    if (Number.isFinite(parsed) && parsed > 0) return parsed;
-  }
-  return 1;
-}
-
 async function copyText(text: string): Promise<boolean> {
   if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
     try {
@@ -486,15 +445,13 @@ export function buildApiDocsMarkdown(baseUrl: string, lang: Lang, token?: string
 }
 
 export function ApiWorkspace({
-  walletSession,
-  onSessionChange,
+  walletSession = null,
 }: {
-  walletSession: AuthSessionPayload | null;
-  onSessionChange?: (session: AuthSessionPayload | null) => void;
-}) {
+  /** Optional session handed in from outside; when non-null it replaces the shared wallet session. */
+  walletSession?: AuthSessionPayload | null;
+} = {}) {
   const { lang, t } = useLang();
-  const [session, setSession] = useState<AuthSessionPayload | null>(walletSession);
-  const [authBusy, setAuthBusy] = useState(false);
+  const { session, busy: authBusy, ensureLoaded, setSession, signIn, logout } = useWalletSession();
   const [tokenBusy, setTokenBusy] = useState(false);
   const [verifyBusy, setVerifyBusy] = useState(false);
   const [ttlDays, setTtlDays] = useState<number>(30);
@@ -509,28 +466,9 @@ export function ApiWorkspace({
   const originUrl = typeof window !== "undefined" && window.location?.origin ? window.location.origin : "https://hl.rogozhkin.com";
 
   useEffect(() => {
-    if (walletSession !== null) {
-      setSession(walletSession);
-    }
-  }, [walletSession]);
-
-  useEffect(() => {
-    if (walletSession !== null) return;
-    let active = true;
-    void fetch("/api/v1/auth/session", { cache: "no-store" })
-      .then((res) => (res.ok ? (res.json() as Promise<AuthSessionPayload>) : null))
-      .then((doc) => {
-        if (!active || !doc) return;
-        setSession(doc);
-        onSessionChange?.(doc);
-      })
-      .catch(() => {
-        // Keep unauthenticated default
-      });
-    return () => {
-      active = false;
-    };
-  }, [walletSession, onSessionChange]);
+    if (walletSession !== null) setSession(walletSession);
+    else ensureLoaded();
+  }, [walletSession, setSession, ensureLoaded]);
 
   // Restore the last minted token after a reload. The backend keeps it in an HttpOnly cookie and
   // returns it only to a SIWE session of the same wallet — nothing is written to localStorage.
@@ -543,8 +481,8 @@ export function ApiWorkspace({
       return;
     }
     let active = true;
-    void fetch("/api/v1/auth/api-token/current", { cache: "no-store", credentials: "same-origin" })
-      .then((res) => (res.ok ? (res.json() as Promise<ApiTokenCurrentResponse>) : null))
+    void apiJson<ApiTokenCurrentResponse>("/api/v1/auth/api-token/current")
+      .catch(() => null)
       .then((doc) => {
         if (!active) return;
         setIssuedToken((prev) => {
@@ -578,71 +516,13 @@ export function ApiWorkspace({
   );
 
   const handleSignIn = useCallback(async () => {
-    const provider = getEthereumProvider();
-    if (!provider) {
-      setErrorMsg(
-        t(
-          "MetaMask / EIP-1193 wallet extension not detected in this browser.",
-          "Расширение MetaMask / EIP-1193 не найдено в этом браузере.",
-        ),
-      );
-      return;
-    }
-    setAuthBusy(true);
     setErrorMsg(null);
     try {
-      const accounts = (await provider.request({ method: "eth_requestAccounts" })) as string[];
-      const selected = Array.isArray(accounts) && accounts[0] ? String(accounts[0]) : "";
-      if (!selected) {
-        throw new Error(t("No wallet account returned by MetaMask.", "MetaMask не вернул адрес кошелька."));
-      }
-      const chainRaw = await provider.request({ method: "eth_chainId" });
-      const chainId = parseChainId(chainRaw);
-
-      const nonceRes = await fetch(`/api/v1/auth/nonce?chain_id=${chainId}`, { cache: "no-store" });
-      if (!nonceRes.ok) {
-        throw new Error(t(`Failed to obtain SIWE nonce (HTTP ${nonceRes.status})`, `Не удалось получить SIWE nonce (HTTP ${nonceRes.status})`));
-      }
-      const nonceDoc = (await nonceRes.json()) as {
-        nonce: string;
-        domain: string;
-        uri: string;
-        chain_id: number;
-        issued_at: string;
-        expiration_time: string;
-      };
-      const message = buildSiweMessage({
-        domain: nonceDoc.domain,
-        address: selected,
-        uri: nonceDoc.uri,
-        chainId: nonceDoc.chain_id || chainId,
-        nonce: nonceDoc.nonce,
-        issuedAt: nonceDoc.issued_at,
-        expirationTime: nonceDoc.expiration_time,
-      });
-      const signature = (await provider.request({
-        method: "personal_sign",
-        params: [message, selected],
-      })) as string;
-
-      const verifyRes = await fetch("/api/v1/auth/verify", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ address: selected, message, signature }),
-      });
-      if (!verifyRes.ok) {
-        const errBody = (await verifyRes.json().catch(() => null)) as { detail?: string } | null;
-        throw new Error(errBody?.detail || t(`SIWE verification failed (HTTP ${verifyRes.status})`, `Ошибка проверки SIWE (HTTP ${verifyRes.status})`));
-      }
-      const sess = (await verifyRes.json()) as AuthSessionPayload;
-      setSession(sess);
-      onSessionChange?.(sess);
+      await signIn("api_token");
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : String(err));
-    } finally {
-      setAuthBusy(false);
     }
-  }, [onSessionChange, t]);
+  }, [signIn]);
 
   const handleGenerateToken = useCallback(async () => {
     setTokenBusy(true);
@@ -650,16 +530,13 @@ export function ApiWorkspace({
     setVerifyResult(null);
     setCopiedToken(false);
     try {
-      const res = await fetch("/api/v1/auth/api-token", {
+      const doc = await apiJson<ApiTokenIssueResponse>("/api/v1/auth/api-token", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ttl_days: ttlDays }),
+        json: { ttl_days: ttlDays },
+      }).catch((err: unknown) => {
+        if (!(err instanceof ApiError)) throw err;
+        throw new Error(err.detail || t(`Token generation failed (HTTP ${err.status})`, `Ошибка генерации токена (HTTP ${err.status})`));
       });
-      if (!res.ok) {
-        const errBody = (await res.json().catch(() => null)) as { detail?: string } | null;
-        throw new Error(errBody?.detail || t(`Token generation failed (HTTP ${res.status})`, `Ошибка генерации токена (HTTP ${res.status})`));
-      }
-      const doc = (await res.json()) as ApiTokenIssueResponse;
       setIssuedToken(doc);
       setShowToken(true);
     } catch (err) {
@@ -674,15 +551,13 @@ export function ApiWorkspace({
     setVerifyBusy(true);
     setErrorMsg(null);
     try {
-      const res = await fetch("/api/v1/auth/api-token/verify", {
-        cache: "no-store",
+      // Checks the bearer token itself; the SIWE cookie also rides along (same-origin), as it always did.
+      const doc = await apiJson<ApiTokenVerifyResponse>("/api/v1/auth/api-token/verify", {
         headers: { Authorization: `Bearer ${issuedToken.token}` },
+      }).catch((err: unknown) => {
+        if (!(err instanceof ApiError)) throw err;
+        throw new Error(err.detail || t(`Token verification failed (HTTP ${err.status})`, `Ошибка проверки токена (HTTP ${err.status})`));
       });
-      if (!res.ok) {
-        const errBody = (await res.json().catch(() => null)) as { detail?: string } | null;
-        throw new Error(errBody?.detail || t(`Token verification failed (HTTP ${res.status})`, `Ошибка проверки токена (HTTP ${res.status})`));
-      }
-      const doc = (await res.json()) as ApiTokenVerifyResponse;
       setVerifyResult(doc);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : String(err));
@@ -693,25 +568,11 @@ export function ApiWorkspace({
 
   const handleLogout = useCallback(async () => {
     setErrorMsg(null);
-    try {
-      await fetch("/api/v1/auth/logout", { method: "POST" });
-    } catch {
-      // ignore
-    }
-    const emptySess: AuthSessionPayload = {
-      authenticated: false,
-      address: null,
-      is_admin: false,
-      admin_lock_enabled: Boolean(session?.admin_lock_enabled),
-      expires_at_utc: null,
-      available_accounts: [],
-    };
-    setSession(emptySess);
+    await logout();
     setIssuedToken(null);
     setVerifyResult(null);
     setShowToken(false);
-    onSessionChange?.(emptySess);
-  }, [onSessionChange, session?.admin_lock_enabled]);
+  }, [logout]);
 
   const handleCopyToken = useCallback(async () => {
     if (!issuedToken?.token) return;

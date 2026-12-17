@@ -33,6 +33,8 @@ from typing import Any
 
 import numpy as np
 
+from hl_quant.common.jsonl_log import GATE_SIGNAL_AUDIT_LOG, iter_jsonl_reverse, jsonl_lock, read_jsonl_tail
+
 IMMUTABLE_SAFETY_GATES: frozenset[str] = frozenset(
     {
         "liquidation_guard",
@@ -237,30 +239,24 @@ class SignalAuditRecord:
 
 
 def _existing_signal_uids(log_path: Path) -> set[str]:
+    """``signal_uid`` of the records inside the dedupe horizon (newest ``HL_GATE_SIGNAL_DEDUPE_MB``).
+
+    A uid carries its hourly ``ts_bucket_ms``, so a duplicate is appended close (in log order) to
+    the original; the horizon (8 MiB ~ 10k+ records, incl. rotated generations) bounds the scan
+    instead of re-reading the whole log on every append.
+    """
     uids: set[str] = set()
-    if not log_path.is_file():
-        return uids
     try:
-        with log_path.open("r", encoding="utf-8", errors="replace") as fh:
-            for line in fh:
-                text = line.strip()
-                if not text:
-                    continue
-                try:
-                    obj = json.loads(text)
-                except ValueError:
-                    continue
-                if not isinstance(obj, dict):
-                    continue
-                uid = str(obj.get("signal_uid") or "").strip()
-                if not uid:
-                    uid = make_signal_uid(
-                        str(obj.get("sleeve") or ""),
-                        str(obj.get("symbol") or ""),
-                        str(obj.get("direction") or ""),
-                        int(_sf(obj.get("ts_bucket_ms"), _sf(obj.get("ts_ms"), 0.0))),
-                    )
-                uids.add(uid)
+        for obj in iter_jsonl_reverse(log_path, max_bytes=GATE_SIGNAL_AUDIT_LOG.scan_bytes()):
+            uid = str(obj.get("signal_uid") or "").strip()
+            if not uid:
+                uid = make_signal_uid(
+                    str(obj.get("sleeve") or ""),
+                    str(obj.get("symbol") or ""),
+                    str(obj.get("direction") or ""),
+                    int(_sf(obj.get("ts_bucket_ms"), _sf(obj.get("ts_ms"), 0.0))),
+                )
+            uids.add(uid)
     except OSError:
         return uids
     return uids
@@ -275,64 +271,41 @@ def append_signal_audit_record(
     Logs BOTH ``passed=True`` and ``passed=False`` candidate signals uniformly without
     selection bias. Returns ``True`` if appended or ``False`` if ``signal_uid`` already exists.
     """
-    path = Path(log_path)
-    rec = record if isinstance(record, SignalAuditRecord) else SignalAuditRecord.from_dict(record)
-    seen = _existing_signal_uids(path)
-    if rec.signal_uid in seen:
-        return False
-
-    path.parent.mkdir(parents=True, exist_ok=True)
-    line = json.dumps(rec.to_dict(), sort_keys=True, separators=(",", ":")) + "\n"
-    with path.open("a", encoding="utf-8") as fh:
-        fh.write(line)
-    return True
+    return append_signal_audit_records(log_path, [record]) == 1
 
 
 def append_signal_audit_records(
     log_path: Path | str,
     records: Sequence[SignalAuditRecord | Mapping[str, Any]],
 ) -> int:
-    """Batch-append candidate-signal audit records to JSONL, deduplicating by ``signal_uid``."""
+    """Batch-append candidate-signal audit records to JSONL, deduplicating by ``signal_uid``.
+
+    The dedupe scan and the append run under the log's exclusive ``flock``, so concurrent writers
+    cannot both append the same uid; the log rotates past ``HL_GATE_SIGNAL_AUDIT_MAX_MB``.
+    """
     path = Path(log_path)
-    seen = _existing_signal_uids(path)
-    lines: list[str] = []
-    for raw in records:
-        rec = raw if isinstance(raw, SignalAuditRecord) else SignalAuditRecord.from_dict(raw)
-        if rec.signal_uid in seen:
-            continue
-        seen.add(rec.signal_uid)
-        lines.append(json.dumps(rec.to_dict(), sort_keys=True, separators=(",", ":")) + "\n")
-    if not lines:
-        return 0
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("a", encoding="utf-8") as fh:
-        fh.writelines(lines)
-    return len(lines)
+    with jsonl_lock(path):
+        seen = _existing_signal_uids(path)
+        lines: list[str] = []
+        for raw in records:
+            rec = raw if isinstance(raw, SignalAuditRecord) else SignalAuditRecord.from_dict(raw)
+            if rec.signal_uid in seen:
+                continue
+            seen.add(rec.signal_uid)
+            lines.append(json.dumps(rec.to_dict(), sort_keys=True, separators=(",", ":")))
+        return GATE_SIGNAL_AUDIT_LOG.append(path, lines)
 
 
 def load_signal_audit_records(log_path: Path | str) -> list[SignalAuditRecord]:
     """Load deduplicated ``SignalAuditRecord`` entries from an append-only JSONL audit file."""
-    path = Path(log_path)
-    if not path.is_file():
-        return []
     out: list[SignalAuditRecord] = []
     seen: set[str] = set()
-    with path.open("r", encoding="utf-8", errors="replace") as fh:
-        for line in fh:
-            text = line.strip()
-            if not text:
-                continue
-            try:
-                obj = json.loads(text)
-            except ValueError:
-                continue
-            if not isinstance(obj, dict):
-                continue
-            rec = SignalAuditRecord.from_dict(obj)
-            if rec.signal_uid in seen:
-                continue
-            seen.add(rec.signal_uid)
-            out.append(rec)
+    for obj in read_jsonl_tail(log_path):  # every retained record (rotated generations first)
+        rec = SignalAuditRecord.from_dict(obj)
+        if rec.signal_uid in seen:
+            continue
+        seen.add(rec.signal_uid)
+        out.append(rec)
     return out
 
 

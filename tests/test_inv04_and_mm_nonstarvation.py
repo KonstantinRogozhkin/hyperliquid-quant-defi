@@ -21,11 +21,11 @@ from hl_quant import hl_cross_dex_paper as cdp
 from hl_quant.alpha.mm import ASParams
 from hl_quant.diagnostics.mm import build_mm_diagnostics_payload
 from hl_quant.diagnostics.standards import compute_capital_efficiency
+from hl_quant.apps.mm_universe import resolve_unified_mm_universe
 from hl_quant.domain import (
     EligibilityPolicy,
     InstrumentRegistry,
     InstrumentSpec,
-    resolve_unified_mm_universe,
 )
 from hl_quant.domain.mm_universe import DEFAULT_LIQUID_HIP3_GROWTH_FALLBACKS
 from hl_quant.hl_mm_avellaneda_stoikov import run_mm_paper_queue_tick

@@ -85,7 +85,7 @@ describe("Charts", () => {
     const { container } = render(<KappaCalibrationChart cal={cal} />);
     expect(screen.getByRole("img", { name: "BTC kappa curve" })).toBeInTheDocument();
     expect(container.querySelectorAll("circle")).toHaveLength(3);
-    expect(screen.getByText("5.0 bps")).toBeInTheDocument();
+    expect(screen.getByText("5 bps")).toBeInTheDocument();
   });
 
   it("renders MultiSeriesChart with multiple polylines and avoids -0.0% on flat series", () => {

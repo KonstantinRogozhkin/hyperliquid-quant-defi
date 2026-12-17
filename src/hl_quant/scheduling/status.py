@@ -423,7 +423,7 @@ class StatusMixin(SchedulerBase):
                 _write_json_atomic(self.status_path, payload)
                 if not target_only:
                     try:
-                        from hl_quant.hl_diagnostics_doctor import ensure_deploy_epoch_file
+                        from hl_quant.diagnostics.standards import ensure_deploy_epoch_file
 
                         ensure_deploy_epoch_file(
                             self.paper_dir,

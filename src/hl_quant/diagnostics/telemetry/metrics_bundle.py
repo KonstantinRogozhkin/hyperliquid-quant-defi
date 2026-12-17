@@ -12,7 +12,7 @@ from typing import Any
 import pandas as pd
 
 from hl_quant.common.io import dict_or_empty
-from hl_quant.hl_analytics_risk import extract_sleeve_cash_and_sweep
+from hl_quant.analytics.lookthrough import extract_sleeve_cash_and_sweep
 from hl_quant.hl_diagnostics_doctor import (
     build_doctor_diagnostics_payload,
     build_mm_diagnostics_payload,

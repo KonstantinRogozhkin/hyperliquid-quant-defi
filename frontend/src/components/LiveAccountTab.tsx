@@ -10,38 +10,19 @@ import {
   fmtUsd,
   signCls,
 } from "../helpers";
+import { apiErrorMessage, apiFetch, ensureOk } from "../apiClient";
 import { useLang } from "../i18n";
+import { startVisiblePolling } from "../visibilityPolling";
 import type {
-  AuthSessionPayload,
   LiveAccountPayload,
   LiveArbSpreadRow,
   LiveArbSpreadsPayload,
 } from "../types";
+import { useWalletSession } from "../walletSession";
 import { LiveArbSpreadModal } from "./LiveArbSpreadModal";
-
-interface Eip1193Provider {
-  request: (args: { method: string; params?: unknown[] }) => Promise<unknown>;
-  on?: (event: string, listener: (...args: unknown[]) => void) => void;
-  removeListener?: (event: string, listener: (...args: unknown[]) => void) => void;
-}
-
-declare global {
-  interface Window {
-    ethereum?: Eip1193Provider;
-  }
-}
 
 export type LiveViewMode = "full" | "wallet" | "spreads";
 type WalletSubTab = "positions" | "orders" | "balances" | "fills";
-
-function utf8ToHex(text: string): string {
-  const bytes = new TextEncoder().encode(text);
-  let out = "0x";
-  for (const b of bytes) {
-    out += b.toString(16).padStart(2, "0");
-  }
-  return out;
-}
 
 function shortAddr(addr: string | null | undefined): string {
   if (!addr) return "—";
@@ -114,38 +95,12 @@ function getSortValue(row: LiveArbSpreadRow, field: ArbSortField): number | null
   }
 }
 
-function buildSiweMessage(params: {
-  domain: string;
-  address: string;
-  uri: string;
-  chainId: number;
-  nonce: string;
-  issuedAt: string;
-  expirationTime: string;
-}): string {
-  return [
-    `${params.domain} wants you to sign in with your Ethereum account:`,
-    params.address,
-    "",
-    "Sign in to Hyperliquid Quant DeFi Live Desk (read-only portfolio session, zero gas).",
-    "",
-    `URI: ${params.uri}`,
-    "Version: 1",
-    `Chain ID: ${params.chainId}`,
-    `Nonce: ${params.nonce}`,
-    `Issued At: ${params.issuedAt}`,
-    `Expiration Time: ${params.expirationTime}`,
-  ].join("\n");
-}
-
 export function LiveAccountTab({
   viewMode = "full",
   proMode = true,
-  onSessionChange,
 }: {
   viewMode?: LiveViewMode;
   proMode?: boolean;
-  onSessionChange?: (session: AuthSessionPayload | null) => void;
 } = {}) {
   const { t } = useLang();
   const showWallet = viewMode === "full" || viewMode === "wallet";
@@ -153,9 +108,15 @@ export function LiveAccountTab({
   const [filtersOpen, setFiltersOpen] = useState(false);
   const showSpreads = viewMode === "full" || viewMode === "spreads";
 
-  const [session, setSession] = useState<AuthSessionPayload | null>(null);
-  const [sessionLoading, setSessionLoading] = useState<boolean>(showWallet);
-  const [authBusy, setAuthBusy] = useState<boolean>(false);
+  const {
+    session,
+    loading: sessionLoading,
+    busy: authBusy,
+    refresh: refreshSession,
+    signIn,
+    logout,
+    expire: expireSession,
+  } = useWalletSession();
   const [authError, setAuthError] = useState<string | null>(null);
   const [walletChangedAddr, setWalletChangedAddr] = useState<string | null>(null);
 
@@ -190,8 +151,6 @@ export function LiveAccountTab({
   const accountAbortRef = useRef<AbortController | null>(null);
   const spreadsReqSeqRef = useRef<number>(0);
   const spreadsAbortRef = useRef<AbortController | null>(null);
-  const onSessionChangeRef = useRef(onSessionChange);
-  onSessionChangeRef.current = onSessionChange;
 
   useEffect(() => {
     mountedRef.current = true;
@@ -202,24 +161,16 @@ export function LiveAccountTab({
     };
   }, []);
 
+  // Re-check the shared session whenever the wallet view opens (the cookie may have expired meanwhile).
   const loadSession = useCallback(async () => {
     if (!showWallet) return;
-    try {
-      const res = await fetch("/api/v1/auth/session", { cache: "no-store", credentials: "same-origin" });
-      if (!res.ok) return;
-      const body = (await res.json()) as AuthSessionPayload;
-      if (!mountedRef.current) return;
-      setSession(body);
-      onSessionChangeRef.current?.(body);
-      if (body.authenticated && body.address) {
-        setSelectedAddress((prev) => prev || body.address || "");
-      }
-    } catch {
-      // Non-fatal on initial probe
-    } finally {
-      if (mountedRef.current) setSessionLoading(false);
-    }
-  }, [showWallet]);
+    await refreshSession();
+  }, [showWallet, refreshSession]);
+
+  const sessionAddress = session?.authenticated ? session.address : null;
+  useEffect(() => {
+    if (sessionAddress) setSelectedAddress((prev) => prev || sessionAddress);
+  }, [sessionAddress]);
 
   const loadAccount = useCallback(
     async (opts?: { force?: boolean; addrOverride?: string; netOverride?: "mainnet" | "testnet" }) => {
@@ -240,27 +191,17 @@ export function LiveAccountTab({
           address: addr,
         });
         if (opts?.force) qs.set("force", "true");
-        const res = await fetch(`/api/v1/live/account?${qs.toString()}`, {
-          cache: "no-store",
-          credentials: "same-origin",
-          signal: controller.signal,
-        });
+        const url = `/api/v1/live/account?${qs.toString()}`;
+        const res = await apiFetch(url, { signal: controller.signal });
         if (!mountedRef.current || controller.signal.aborted || seq !== accountReqSeqRef.current) {
           return;
         }
         if (res.status === 401) {
-          setSession((prev) => {
-            const next = prev ? { ...prev, authenticated: false, address: null } : null;
-            onSessionChangeRef.current?.(next);
-            return next;
-          });
+          expireSession();
           setAccount(null);
           return;
         }
-        if (!res.ok) {
-          const errJson = (await res.json().catch(() => null)) as { detail?: string } | null;
-          throw new Error(errJson?.detail || `HTTP ${res.status}`);
-        }
+        await ensureOk(res, url);
         const body = (await res.json()) as LiveAccountPayload;
         if (!mountedRef.current || controller.signal.aborted || seq !== accountReqSeqRef.current) {
           return;
@@ -276,14 +217,14 @@ export function LiveAccountTab({
         ) {
           return;
         }
-        setAccountError(err instanceof Error ? err.message : String(err));
+        setAccountError(apiErrorMessage(err));
       } finally {
         if (mountedRef.current && !controller.signal.aborted && seq === accountReqSeqRef.current) {
           setAccountLoading(false);
         }
       }
     },
-    [showWallet, session?.authenticated, session?.address, selectedAddress, network],
+    [showWallet, session?.authenticated, session?.address, selectedAddress, network, expireSession],
   );
 
   const loadSpreads = useCallback(
@@ -298,17 +239,12 @@ export function LiveAccountTab({
         const params = new URLSearchParams({ limit: "500" });
         if (proMode && pairScope === "all") params.set("include_cross_venue", "true");
         if (force) params.set("force", "true");
-        const res = await fetch(`/api/v1/live/arb-spreads?${params.toString()}`, {
-          cache: "no-store",
-          signal: controller.signal,
-        });
+        const url = `/api/v1/live/arb-spreads?${params.toString()}`;
+        const res = await apiFetch(url, { signal: controller.signal });
         if (!mountedRef.current || controller.signal.aborted || seq !== spreadsReqSeqRef.current) {
           return;
         }
-        if (!res.ok) {
-          const errJson = (await res.json().catch(() => null)) as { detail?: string } | null;
-          throw new Error(errJson?.detail || `HTTP ${res.status}`);
-        }
+        await ensureOk(res, url);
         const body = (await res.json()) as LiveArbSpreadsPayload;
         if (!mountedRef.current || controller.signal.aborted || seq !== spreadsReqSeqRef.current) {
           return;
@@ -324,7 +260,7 @@ export function LiveAccountTab({
         ) {
           return;
         }
-        setSpreadsError(err instanceof Error ? err.message : String(err));
+        setSpreadsError(apiErrorMessage(err));
       } finally {
         if (mountedRef.current && !controller.signal.aborted && seq === spreadsReqSeqRef.current) {
           setSpreadsLoading(false);
@@ -363,24 +299,10 @@ export function LiveAccountTab({
 
   useEffect(() => {
     if (pollSec <= 0) return;
-    const id = window.setInterval(() => {
-      if (document.visibilityState === "hidden") return;
+    return startVisiblePolling(() => {
       if (showSpreads) void loadSpreads(false);
-      if (showWallet && session?.authenticated) {
-        void loadAccount();
-      }
-    }, pollSec * 1000);
-    const onVis = () => {
-      if (document.visibilityState === "visible") {
-        if (showSpreads) void loadSpreads(false);
-        if (showWallet && session?.authenticated) void loadAccount();
-      }
-    };
-    document.addEventListener("visibilitychange", onVis);
-    return () => {
-      window.clearInterval(id);
-      document.removeEventListener("visibilitychange", onVis);
-    };
+      if (showWallet && session?.authenticated) void loadAccount();
+    }, pollSec * 1000, { refreshOnVisible: true });
   }, [pollSec, showWallet, showSpreads, session?.authenticated, loadSpreads, loadAccount]);
 
   useEffect(() => {
@@ -404,133 +326,26 @@ export function LiveAccountTab({
 
   const handleConnectAndSign = useCallback(async () => {
     setAuthError(null);
-    const eth = window.ethereum;
-    if (!eth?.request) {
-      setAuthError(
-        t(
-          "No EIP-1193 wallet detected. Open this page in a browser with MetaMask, Rabby, or Phantom.",
-          "Кошелёк MetaMask / Rabby не обнаружен. Откройте страницу в браузере с установленным EVM-кошельком.",
-        ),
-      );
-      return;
-    }
-
-    setAuthBusy(true);
     try {
-      const accounts = (await eth.request({ method: "eth_requestAccounts" })) as string[];
-      const addr = Array.isArray(accounts) && accounts[0] ? accounts[0].trim() : "";
-      if (!addr) {
-        throw new Error(t("Wallet returned no active account", "Кошелёк не вернул активный адрес"));
-      }
-
-      let chainId = 1;
-      try {
-        const rawChain = await eth.request({ method: "eth_chainId" });
-        if (typeof rawChain === "string") {
-          const parsed = Number.parseInt(rawChain, 16);
-          if (Number.isFinite(parsed) && parsed > 0) chainId = parsed;
-        } else if (typeof rawChain === "number" && rawChain > 0) {
-          chainId = rawChain;
-        }
-      } catch {
-        chainId = 1;
-      }
-
-      const nonceRes = await fetch(`/api/v1/auth/nonce?chain_id=${chainId}`, {
-        cache: "no-store",
-        credentials: "same-origin",
-      });
-      if (!nonceRes.ok) {
-        throw new Error(t("Failed to obtain SIWE nonce from backend", "Не удалось получить одноразовый nonce с сервера"));
-      }
-      const nonceData = (await nonceRes.json()) as {
-        nonce: string;
-        domain: string;
-        uri: string;
-        chain_id: number;
-        issued_at: string;
-        expiration_time: string;
-      };
-
-      const isLocalDev =
-        window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1";
-      const safeDomain = isLocalDev ? nonceData.domain || window.location.host : window.location.host;
-      const safeUri = isLocalDev ? nonceData.uri || window.location.origin : window.location.origin;
-
-      const message = buildSiweMessage({
-        domain: safeDomain,
-        address: addr,
-        uri: safeUri,
-        chainId: nonceData.chain_id || chainId,
-        nonce: nonceData.nonce,
-        issuedAt: nonceData.issued_at,
-        expirationTime: nonceData.expiration_time,
-      });
-
-      let signature: string;
-      try {
-        signature = (await eth.request({
-          method: "personal_sign",
-          params: [utf8ToHex(message), addr],
-        })) as string;
-      } catch (signErr) {
-        const code = (signErr as { code?: number })?.code;
-        if (code === 4001) {
-          throw new Error(t("Signature request rejected in wallet", "Подпись отклонена в кошельке"));
-        }
-        if (code !== -32602 && code !== -32603) {
-          throw signErr;
-        }
-        signature = (await eth.request({
-          method: "personal_sign",
-          params: [message, addr],
-        })) as string;
-      }
-
-      const verifyRes = await fetch("/api/v1/auth/verify", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        credentials: "same-origin",
-        body: JSON.stringify({ address: addr, message, signature }),
-      });
-      if (!verifyRes.ok) {
-        const errBody = (await verifyRes.json().catch(() => null)) as { detail?: string } | null;
-        throw new Error(errBody?.detail || `HTTP ${verifyRes.status}`);
-      }
-
-      const verifiedSession = (await verifyRes.json()) as AuthSessionPayload;
+      const verifiedSession = await signIn("live_account");
       if (!mountedRef.current) return;
-      setSession(verifiedSession);
-      onSessionChangeRef.current?.(verifiedSession);
-      setSelectedAddress(verifiedSession.address || addr);
+      setSelectedAddress(verifiedSession.address || "");
       setNetwork("mainnet");
       setWalletChangedAddr(null);
     } catch (err) {
       if (!mountedRef.current) return;
       setAuthError(err instanceof Error ? err.message : String(err));
-    } finally {
-      if (mountedRef.current) setAuthBusy(false);
     }
-  }, [t]);
+  }, [signIn]);
 
   const handleLogout = useCallback(async () => {
-    try {
-      await fetch("/api/v1/auth/logout", { method: "POST", credentials: "same-origin" });
-    } finally {
-      if (mountedRef.current) {
-        setSession((prev) => {
-          const next = prev
-            ? { ...prev, authenticated: false, address: null, is_admin: false, available_accounts: [] }
-            : null;
-          onSessionChangeRef.current?.(next);
-          return next;
-        });
-        setAccount(null);
-        setSelectedAddress("");
-        setWalletChangedAddr(null);
-      }
+    await logout();
+    if (mountedRef.current) {
+      setAccount(null);
+      setSelectedAddress("");
+      setWalletChangedAddr(null);
     }
-  }, []);
+  }, [logout]);
 
   const filteredSpreads = useMemo((): LiveArbSpreadRow[] => {
     const rows = Array.isArray(spreads?.rows) ? spreads.rows : [];
@@ -814,7 +629,7 @@ export function LiveAccountTab({
                   {account && (
                     <span className="muted mono" style={{ fontSize: 12 }}>
                       {account.observed_at_utc}
-                      {account.cache_hit ? ` (${t("cached", "кэш")} ${account.cache_age_s.toFixed(1)}s)` : ""}
+                      {account.cache_hit ? ` (${t("cached", "кэш")} ${fx(account.cache_age_s, 1, "s")})` : ""}
                     </span>
                   )}
                   <button type="button" className="btn btn-sm" onClick={() => void handleLogout()}>
@@ -878,7 +693,7 @@ export function LiveAccountTab({
                       <div className="kpi-label">{t("Free Margin & Leverage", "Свободно и плечо")}</div>
                       <div className="kpi-value">{fmtUsd(summary.free_margin_usd)}</div>
                       <div className="kpi-sub">
-                        {t("Leverage", "Плечо")} {summary.gross_leverage.toFixed(2)}x ·{" "}
+                        {t("Leverage", "Плечо")} {fx(summary.gross_leverage, 2, "x")} ·{" "}
                         {t("Used", "В марже")}: {fmtUsd(summary.margin_used_usd)}
                       </div>
                     </div>
@@ -987,7 +802,7 @@ export function LiveAccountTab({
                                         </td>
                                         <td className={`num ${bufPct !== null && bufPct < 15 ? "warn" : "pos"}`}>
                                           {pos.liquidation_px
-                                            ? `${bufPct !== null ? `${bufPct.toFixed(0)}% ` : ""}(${fmtPx(pos.liquidation_px)})`
+                                            ? `${bufPct !== null ? `${fmtPct(bufPct, 0, false)} ` : ""}(${fmtPx(pos.liquidation_px)})`
                                             : t("Safe", "Без ликв.")}
                                         </td>
                                         <td className={`num ${signCls(pos.funding_apr_pct)}`}>
@@ -1169,7 +984,7 @@ export function LiveAccountTab({
                                       <td className="num muted">
                                         {fl.fee_usd !== null
                                           ? fmtUsd(fl.fee_usd, 3)
-                                          : `${(fl.fee_raw ?? 0).toFixed(4)} ${fl.fee_token}`}
+                                          : `${fmtGrouped(fl.fee_raw ?? 0, 4)} ${fl.fee_token}`}
                                       </td>
                                       <td className={`num ${signCls(fl.closed_pnl_usd, 3)}`}>
                                         {fmtSignedUsd(fl.closed_pnl_usd, 3)}
@@ -1589,8 +1404,8 @@ export function LiveAccountTab({
                       row.breakeven_hours !== null &&
                       Math.abs(row.effective_breakeven_hours - row.breakeven_hours) >= 0.05
                         ? t(
-                            `Fee-only: ~${row.breakeven_hours.toFixed(1)}h · Effective (with basis): ~${row.effective_breakeven_hours.toFixed(1)}h`,
-                            `Только комиссии: ~${row.breakeven_hours.toFixed(1)}ч · С учётом базиса: ~${row.effective_breakeven_hours.toFixed(1)}ч`,
+                            `Fee-only: ~${fx(row.breakeven_hours, 1, "h")} · Effective (with basis): ~${fx(row.effective_breakeven_hours, 1, "h")}`,
+                            `Только комиссии: ~${fx(row.breakeven_hours, 1, "ч")} · С учётом базиса: ~${fx(row.effective_breakeven_hours, 1, "ч")}`,
                           )
                         : undefined;
                     const countdown = fmtCountdown(row.next_venue_funding_ms, t);
@@ -1678,7 +1493,7 @@ export function LiveAccountTab({
                               className={`badge ${gradeBadgeClass(row.quality_grade)}`}
                               title={
                                 typeof row.quality_score === "number"
-                                  ? `${t("Score", "Балл")}: ${row.quality_score.toFixed(0)}`
+                                  ? `${t("Score", "Балл")}: ${fmtInt(row.quality_score)}`
                                   : undefined
                               }
                             >
@@ -1731,7 +1546,7 @@ export function LiveAccountTab({
                         </td>
                         {proMode && (
                           <td className="num muted">
-                            ${row.hl_oi_m.toFixed(1)}M / ${row.venue_oi_m.toFixed(1)}M
+                            ${fmtGrouped(row.hl_oi_m, 1)}M / ${fmtGrouped(row.venue_oi_m, 1)}M
                           </td>
                         )}
                         {proMode && (

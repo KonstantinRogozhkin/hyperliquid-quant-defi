@@ -48,6 +48,21 @@ describe("startVisiblePolling", () => {
     stop();
   });
 
+  it("with refreshOnVisible ticks on every return to the tab, even without a missed tick", () => {
+    const tick = vi.fn();
+    const stop = startVisiblePolling(tick, 1000, { refreshOnVisible: true });
+    setVisibility("hidden");
+    vi.advanceTimersByTime(500);
+    setVisibility("visible");
+    expect(tick).toHaveBeenCalledTimes(1);
+    setVisibility("hidden");
+    vi.advanceTimersByTime(3000);
+    expect(tick).toHaveBeenCalledTimes(1);
+    setVisibility("visible");
+    expect(tick).toHaveBeenCalledTimes(2);
+    stop();
+  });
+
   it("stops the interval and the visibility listener on cleanup", () => {
     const tick = vi.fn();
     const stop = startVisiblePolling(tick, 1000);
