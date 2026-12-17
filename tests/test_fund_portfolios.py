@@ -304,16 +304,16 @@ def test_portfolios_tick_in_their_own_ledgers_on_the_fund_snapshot(tmp_path: Pat
         assert row["net_equity_usd"] and row["net_equity_usd"] > 0.0
         assert row["below_hwm_pct"] is not None and row["below_hwm_pct"] <= 0.0
 
-    from hl_quant import hl_portfolio_compare as compare
+    from hl_quant.autopilot.portfolios import promotion
 
     gate_inputs: list[tuple[int, int]] = []
-    real_gate = compare.promotion_gate
+    real_gate = promotion.promotion_gate
 
     def spy_gate(candidate, primary, **kwargs):
         gate_inputs.append((len(candidate), len(primary)))
         return real_gate(candidate, primary, **kwargs)
 
-    monkeypatch.setattr(compare, "promotion_gate", spy_gate)
+    monkeypatch.setattr(promotion, "promotion_gate", spy_gate)
     payload = build_portfolio_compare_payload(root, analytics={}, portfolio_specs=specs)
     # Each virtual portfolio's ledger is scored against the live fund's own (3 ticks each).
     assert gate_inputs == [(3, 3), (3, 3)]

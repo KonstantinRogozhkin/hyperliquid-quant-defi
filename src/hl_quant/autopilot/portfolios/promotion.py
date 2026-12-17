@@ -96,4 +96,9 @@ def promotion_gate(
     }
 
 
-__all__ = ["LEDGER_COLUMNS", "MIN_DAYS", "daily_excess", "promotion_gate"]
+def promotion_field(spec: Any, candidate_ticks: pd.DataFrame | None, primary_ticks: pd.DataFrame | None) -> dict[str, Any]:
+    """``{"promotion": ...}`` for a virtual portfolio's compare row; a portfolio without limits is never ready."""
+    return {"promotion": promotion_gate(candidate_ticks, primary_ticks, has_limits=spec.policy is not None)}
+
+
+__all__ = ["LEDGER_COLUMNS", "MIN_DAYS", "daily_excess", "promotion_field", "promotion_gate"]
