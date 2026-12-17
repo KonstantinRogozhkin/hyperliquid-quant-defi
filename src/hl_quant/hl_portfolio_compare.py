@@ -18,11 +18,15 @@ import time
 from typing import Any
 
 import pandas as pd
+import yaml
 
 from hl_quant.autopilot.trial_view import trial_scoreboard
 from hl_quant.common.io import dict_or_empty, read_json_safe
 from hl_quant.common.num import opt_finite_float
+from hl_quant.domain.share_history import calculate_share_history
 from hl_quant.domain.strategy_registry import STRATEGY_REGISTRY
+from hl_quant.autopilot.portfolios.spec import PortfolioConfigError, PortfolioSpec, load_portfolio_specs
+from hl_quant.hl_analytics_risk import _with_inception_anchor, compute_series_performance
 from hl_quant.hl_strategy_updates import read_strategy_positions
 
 # A book whose artifacts have not changed for this long is shown as "stale" instead of "running".
@@ -31,6 +35,10 @@ STALE_AFTER_HOURS = 26.0
 MAX_POSITIONS = 60
 MAX_CURVE_POINTS = 400
 BENCHMARK_CURVE_IDS = ("bench_btc",)
+# Portfolio configs (config/portfolios/*.yaml) of the multi-portfolio fund.
+CONFIG_ROOT = Path(__file__).resolve().parents[2] / "config"
+# Payload ids of the fund's virtual portfolios, kept apart from strategy ids.
+VIRTUAL_PREFIX = "pf_"
 
 _LABEL_KEYS = ("base_symbol", "coin", "pair", "symbol", "name", "sleeve", "key")
 _SIDE_KEYS = ("direction", "side")
@@ -110,7 +118,9 @@ def _is_open(row: dict[str, Any]) -> bool:
     return notional is None and weight is None
 
 
-def _artifact_paths(data_root: Path, portfolio_id: str) -> list[Path]:
+def _artifact_paths(data_root: Path, portfolio_id: str, virtual_dir: Path | None = None) -> list[Path]:
+    if virtual_dir is not None:
+        return [virtual_dir / "state.json", virtual_dir / "ticks.parquet"]
     if portfolio_id in {"autopilot", "crisis_cta"}:
         base = data_root / "hl_autopilot"
         return [base / "state.json", base / "ticks.parquet"]
@@ -146,7 +156,7 @@ def _status(state: dict[str, Any] | None, last_update_ms: int | None, now_ms: in
 
 
 def _group(portfolio_id: str, row: dict[str, Any]) -> str:
-    if portfolio_id == "autopilot":
+    if portfolio_id == "autopilot" or portfolio_id.startswith(VIRTUAL_PREFIX):
         return "fund"
     if portfolio_id == "crisis_cta":
         return "fund_sleeve"
@@ -271,13 +281,84 @@ def _rebased_benchmark(doc: Any, start_day: str | None) -> dict[str, Any] | None
     }
 
 
+def _load_specs(config_root: Path) -> list[PortfolioSpec]:
+    """A broken portfolio file hides the virtual portfolios, never the rest of the page."""
+    try:
+        return load_portfolio_specs(config_root)
+    except (OSError, PortfolioConfigError, yaml.YAMLError):
+        return []
+
+
+def _virtual_portfolios(data_root: Path, specs: list[PortfolioSpec]) -> dict[str, dict[str, Any]]:
+    """Leaderboard rows and curves of the fund's virtual portfolios, computed like the Autopilot's own."""
+    out: dict[str, dict[str, Any]] = {}
+    today = datetime.now(tz=timezone.utc).date().isoformat()
+    for spec in specs:
+        if spec.is_primary:
+            continue
+        directory = spec.state_dir(data_root)
+        state = read_json_safe(directory / "state.json")
+        if not isinstance(state, dict):
+            continue  # Never ticked: nothing to compare yet.
+        try:
+            ticks = pd.read_parquet(directory / "ticks.parquet")
+        except Exception:  # noqa: BLE001 - a missing ledger falls back to the state's equity
+            ticks = None
+        history = calculate_share_history(
+            ticks,
+            state,
+            net_col="net_equity_usd",
+            mgmt_fee_pct=1.0,
+            perf_fee_pct=10.0,
+            is_autopilot=True,
+            today_utc=today,
+        )
+        if history is None:
+            continue
+        pid = VIRTUAL_PREFIX + spec.id
+        row = compute_series_performance(
+            strategy_id=pid,
+            name=spec.name,
+            category=f"Fund portfolio · {spec.allocator}",
+            dates=history.dates,
+            gross_shares=history.gross,
+            net_shares=history.net,
+            equity_usd=history.equity_usd,
+            mgmt_fee_pct=1.0,
+            perf_fee_pct=10.0,
+            is_benchmark=False,
+            inception_share=1.0,
+            intraday_dates=history.tick_dates or None,
+            intraday_gross_shares=history.tick_gross or None,
+            intraday_net_shares=history.tick_net,
+        )
+        row["mode"] = "paper"
+        dates, gross, net = _with_inception_anchor(history.dates, history.gross, history.net)
+        out[pid] = {
+            "spec": spec,
+            "state": state,
+            "dir": directory,
+            "row": row,
+            "curve": {"id": pid, "dates": dates, "gross_shares": gross, "net_shares": net},
+        }
+    return out
+
+
 def build_portfolio_compare_payload(
-    data_root: Path, *, analytics: dict[str, Any], now_ms: int | None = None
+    data_root: Path,
+    *,
+    analytics: dict[str, Any],
+    now_ms: int | None = None,
+    portfolio_specs: list[PortfolioSpec] | None = None,
 ) -> dict[str, Any]:
     """Assemble the ``/api/v1/portfolios`` payload from the analytics snapshot and state files."""
     now = int(time.time() * 1000) if now_ms is None else int(now_ms)
+    specs = _load_specs(CONFIG_ROOT) if portfolio_specs is None else portfolio_specs
+    primary = next((s for s in specs if s.is_primary), None)
+    virtual = _virtual_portfolios(data_root, specs)
     leaderboard = [r for r in (analytics.get("leaderboard") or []) if isinstance(r, dict)]
-    curves = dict_or_empty(analytics.get("curves"))
+    leaderboard += [v["row"] for v in virtual.values()]
+    curves = {**dict_or_empty(analytics.get("curves")), **{pid: v["curve"] for pid, v in virtual.items()}}
     ap_state = read_json_safe(data_root / "hl_autopilot" / "state.json")
     ap_state = ap_state if isinstance(ap_state, dict) else None
     fund_weights = _fund_weights(ap_state)
@@ -292,13 +373,18 @@ def build_portfolio_compare_payload(
         pid = str(row.get("id") or "")
         if not pid:
             continue
-        raw_positions, state, _ladder = read_strategy_positions(data_root, pid)
+        own = virtual.get(pid)
+        if own is not None:
+            state = own["state"]
+            raw_positions = [p for p in (state.get("sleeves") or []) if isinstance(p, dict)]
+        else:
+            raw_positions, state, _ladder = read_strategy_positions(data_root, pid)
         compact = [c for c in (compact_position(p) for p in raw_positions if isinstance(p, dict)) if c]
         open_rows = [c for c in compact if _is_open(c)]
         open_rows.sort(key=lambda c: -(c.get("notional_usd") or 0.0))
         if pid == "crisis_cta":
             state = ap_state
-        last_update = _last_update_ms(_artifact_paths(data_root, pid))
+        last_update = _last_update_ms(_artifact_paths(data_root, pid, own["dir"] if own else None))
         net_ret = dict_or_empty(row.get("net_returns"))
         gross_ret = dict_or_empty(row.get("gross_returns"))
         ret_all = opt_finite_float(net_ret.get("all_time"))
@@ -308,7 +394,7 @@ def build_portfolio_compare_payload(
         start_cap = opt_finite_float((state or {}).get("starting_capital_usd")) if pid != "crisis_cta" else None
         pnl = None
         pnl_equity = equity
-        if pid == "autopilot":
+        if pid == "autopilot" or own is not None:
             pnl_equity = opt_finite_float((state or {}).get("net_equity_usd")) or equity
         if pnl_equity is not None and start_cap is not None and start_cap > 0.0:
             pnl = pnl_equity - start_cap
@@ -331,6 +417,10 @@ def build_portfolio_compare_payload(
         max_dd = opt_finite_float(row.get("max_dd_net_pct"))
         if max_dd is None:
             max_dd = opt_finite_float(row.get("max_dd_gross_pct"))
+        spec = own["spec"] if own else (primary if pid == "autopilot" else None)
+        status = _status(state, last_update, now)
+        if own is not None and not own["spec"].enabled:
+            status = "paused"
         portfolios.append(
             {
                 "id": pid,
@@ -339,7 +429,9 @@ def build_portfolio_compare_payload(
                 "group": _group(pid, row),
                 "mode": row.get("mode") or ("testnet" if pid == "testnet_alo_live" else "paper"),
                 "is_experimental": bool(row.get("is_experimental")),
-                "status": _status(state, last_update, now),
+                "allocator": spec.allocator if spec else None,
+                "description": spec.description if spec else None,
+                "status": status,
                 "last_update_ms": last_update,
                 "equity_usd": _round(equity),
                 "pnl_usd": _round(pnl),
@@ -415,6 +507,7 @@ def build_portfolio_compare_payload(
 
 
 __all__ = [
+    "CONFIG_ROOT",
     "MAX_POSITIONS",
     "STALE_AFTER_HOURS",
     "build_portfolio_compare_payload",

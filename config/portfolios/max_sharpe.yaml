@@ -1,0 +1,27 @@
+# Max Sharpe on the sleeves of portfolio V1. The yield stack keeps V1's 45%; the 40% active budget goes to
+# the long-only tangency portfolio of the five active sleeves (excess over Tier-0, shrunk means,
+# Ledoit-Wolf covariance, last 60 days), at most 20% per sleeve. The rest stays in Tier-0.
+id: max_sharpe
+name: "Max Sharpe · V1 sleeves"
+runner: virtual
+enabled: true
+description: Long-only maximum Sharpe over the V1 sleeves inside a 40% active budget.
+risk_profile: neutral
+allocator:
+  type: max_sharpe
+  params:
+    core:
+      hyperevm_yield_stack: 0.45
+    active_budget: 0.40
+    max_sleeve_weight: 0.20
+    min_history_days: 7
+    lookback_days: 60
+    incubation_weight: 0.01
+    mean_shrink_days: 30
+selection:
+  allowed:
+    - cex_dex_paper
+    - micro_alpha_paper
+    - xs_funding_shock_paper
+    - xs_funding_vr_paper
+    - xs_clv_pressure_paper

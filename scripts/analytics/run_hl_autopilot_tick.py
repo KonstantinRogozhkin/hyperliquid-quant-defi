@@ -20,6 +20,7 @@ from hl_quant import hl_autopilot as ap  # noqa: E402
 from hl_quant import hl_payback as pb  # noqa: E402
 from hl_quant import hl_portfolio_dashboard as dash  # noqa: E402
 from hl_quant import paper_tracker as pt  # noqa: E402
+from hl_quant.autopilot.portfolios import load_portfolio_specs, run_portfolio_ticks  # noqa: E402
 
 app = typer.Typer(add_completion=False, help=__doc__)
 
@@ -385,6 +386,14 @@ def main(
         except Exception as exc:
             # A failed research run cannot invalidate a committed fund tick.
             typer.echo(f"forward_trial_failed ({type(exc).__name__})", err=True)
+    if market and state_dir is None:
+        # The fund's other portfolios (config/portfolios) tick on the same market snapshot, after the fund.
+        try:
+            specs = load_portfolio_specs(ROOT / "config")
+            run_portfolio_ticks(data_root, cfg, market, specs, now_ms=res["state"]["last_tick_ms"])
+        except Exception as exc:
+            # A failed research portfolio cannot invalidate a committed fund tick.
+            typer.echo(f"portfolio_ticks_failed ({type(exc).__name__})", err=True)
     if res.get("status") == "duplicate_tick_skipped":
         # A retry / manual re-run inside the spacing window: nothing new to report or alert.
         typer.echo(json.dumps({"status": "duplicate_tick_skipped", "last_tick_ms": res["state"].get("last_tick_ms")}))
