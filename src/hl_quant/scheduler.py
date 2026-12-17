@@ -338,6 +338,23 @@ def build_carry_sleeve_cmd(
 
 VALID_WORKER_PLANES: tuple[str, ...] = ("all", "execution", "batch")
 
+# Why a job run started, recorded as ``last_trigger`` in the worker status. Only ``cron`` runs are
+# held to the cron phase window by ``compute_job_phase_sla``; the rest start off-slot by design.
+RUN_TRIGGER_CRON = "cron"
+RUN_TRIGGER_RISK_WATCH = "risk_watch"
+RUN_TRIGGER_DEFERRED_RETRY = "deferred_retry"
+RUN_TRIGGER_BOOTSTRAP = "bootstrap"
+RUN_TRIGGER_MANUAL = "manual"
+RUN_TRIGGERS: frozenset[str] = frozenset(
+    {
+        RUN_TRIGGER_CRON,
+        RUN_TRIGGER_RISK_WATCH,
+        RUN_TRIGGER_DEFERRED_RETRY,
+        RUN_TRIGGER_BOOTSTRAP,
+        RUN_TRIGGER_MANUAL,
+    }
+)
+
 
 def _load_scheduler_env_profile(
     config_root: Path | None = None,
@@ -2154,6 +2171,7 @@ class WorkerScheduler:
             parsed_alert_dt = _parse_status_utc(prev_alert_utc)
             if parsed_alert_dt is not None:
                 self._last_failure_alert_dt[job.name] = parsed_alert_dt
+            prev_trigger = prev.get("last_trigger")
             self._state[job.name] = {
                 "name": job.name,
                 "description": job.description,
@@ -2168,6 +2186,7 @@ class WorkerScheduler:
                 "last_exit_code": prev.get("last_exit_code"),
                 "last_duration_s": prev.get("last_duration_s"),
                 "last_error": prev.get("last_error"),
+                "last_trigger": prev_trigger if isinstance(prev_trigger, str) and prev_trigger in RUN_TRIGGERS else None,
                 "runs_ok": int(prev.get("runs_ok", 0)),
                 "runs_failed": int(prev.get("runs_failed", 0)),
                 "alerted_failed": job.name in self._alerted_failed_jobs,
@@ -2459,6 +2478,7 @@ class WorkerScheduler:
                                         "last_exit_code",
                                         "last_duration_s",
                                         "last_error",
+                                        "last_trigger",
                                         "runs_ok",
                                         "runs_failed",
                                         "alerted_failed",
@@ -2845,8 +2865,15 @@ class WorkerScheduler:
         force: bool = False,
         quiet: bool = False,
         not_after_utc: datetime | None = None,
+        trigger: str = RUN_TRIGGER_CRON,
     ) -> int:
-        """Run one job tick; ``not_after_utc`` skips a time-critical slot that would start too late."""
+        """Run one job tick; ``not_after_utc`` skips a time-critical slot that would start too late.
+
+        ``trigger`` (one of ``RUN_TRIGGERS``) is recorded as ``last_trigger`` so the cron phase SLA
+        can tell an on-slot run from a run started on purpose outside the slot.
+        """
+        if trigger not in RUN_TRIGGERS:
+            raise ValueError(f"unknown run trigger {trigger!r}")
         enabled, reason = job.is_enabled()
         if not enabled:
             if not force:
@@ -2910,6 +2937,7 @@ class WorkerScheduler:
                 entry.pop("deferred_for", None)
                 entry["state"] = "running"
                 entry["last_started_at_utc"] = start_dt.strftime("%Y-%m-%d %H:%M:%S UTC")
+                entry["last_trigger"] = trigger
                 self._last_started_dt[job.name] = start_dt
             self.publish_status(start_dt)
 
@@ -3329,7 +3357,7 @@ class WorkerScheduler:
                     or self._bootstrap_needs_refresh(job.name, sentinel)
                 )
                 if still_needed:
-                    self.run_job(job)
+                    self.run_job(job, trigger=RUN_TRIGGER_BOOTSTRAP)
             finally:
                 if job.name in fast_names:
                     with self._status_lock:
@@ -3463,7 +3491,9 @@ class WorkerScheduler:
                             # Keep sampling once per minute instead of blocking the watcher behind an active writer.
                             deps, wait_s = self._dependency_spec(allocator.name)
                             if wait_s <= 0 or not any(self._is_job_running(name) for name in deps):
-                                self.run_job(allocator, quiet=True)
+                                # An urgent risk budget wins over a deferred slot when both hold.
+                                run_trigger = RUN_TRIGGER_RISK_WATCH if urgent else RUN_TRIGGER_DEFERRED_RETRY
+                                self.run_job(allocator, quiet=True, trigger=run_trigger)
                 except Exception as exc:
                     print(f"[hl-worker] paper risk watch failed ({type(exc).__name__})", file=sys.stderr, flush=True)
                 self._risk_wakeup.wait(max(1.0, 60.0 - (time.monotonic() - started)))
@@ -3597,7 +3627,7 @@ def main(
         if not enabled and not force:
             typer.echo(f"Refusing to run '{run_once}': {reason} (pass --force to override opt-in gate)", err=True)
             raise typer.Exit(3)
-        rc = sched.run_job(match, force=force)
+        rc = sched.run_job(match, force=force, trigger=RUN_TRIGGER_MANUAL)
         raise typer.Exit(rc)
     if bootstrap_only:
         sched.run_bootstrap_readonly()

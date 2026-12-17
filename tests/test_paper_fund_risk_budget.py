@@ -293,7 +293,7 @@ def test_scheduler_watch_only_runs_paper_allocator_without_notifications(tmp_pat
     monkeypatch.setattr(risk_budget, "check_paper_book", check)
     monkeypatch.setattr(scheduler, "run_job", record)
     scheduler._watch_paper_risk(allocator)
-    assert calls == [("autopilot_allocator", {"quiet": True})]
+    assert calls == [("autopilot_allocator", {"quiet": True, "trigger": "risk_watch"})]
     assert requests == [{"type": "allMids"}, {"type": "allMids", "dex": "xyz"}]
     assert received == [{"BTC": 88, "xyz:CL": 67}]
 

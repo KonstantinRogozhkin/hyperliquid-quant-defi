@@ -192,7 +192,8 @@ def collect_worker_scheduler(b: _PromBuilder, ctx: MetricsContext) -> None:
 
             freshness_map = overview.get("artifact_freshness") if isinstance(overview.get("artifact_freshness"), dict) else None
             phase_sla = compute_job_phase_sla(job, freshness=freshness_map, now_utc=now)
-            if phase_sla.get("phase_lag_sec") is not None:
+            # Off-slot runs by design (risk watch, bootstrap, ...) would trip HLWorkerJobPhaseLagViolated.
+            if phase_sla.get("phase_lag_sec") is not None and not phase_sla.get("phase_check_exempt"):
                 b.emit(
                     "hl_worker_job_phase_lag_seconds",
                     phase_sla["phase_lag_sec"],

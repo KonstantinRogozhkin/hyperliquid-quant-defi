@@ -20,6 +20,9 @@ from hl_quant.domain.strategy_registry import (
 
 _JOB_SPECS_CACHE: dict[str, Any] | None = None
 
+# Mirrors ``hl_quant.scheduler.RUN_TRIGGER_CRON`` without importing the scheduler here.
+_CRON_TRIGGER = "cron"
+
 _FOLDER_BY_ID: dict[str, str] = telemetry_sleeve_folders()
 
 _CARRY_SLEEVE_FOLDERS: tuple[tuple[str, str], ...] = tuple(
@@ -672,6 +675,12 @@ def compute_job_phase_sla(
     ref_dt = last_started_dt or last_finished_dt
     last_run_iso = ref_dt.strftime("%Y-%m-%dT%H:%M:%SZ") if ref_dt is not None else None
     noop_runs = max(0, int(_f(job.get("noop_consecutive_runs"), 0.0)))
+    raw_trigger = job.get("last_trigger")
+    last_trigger = raw_trigger.strip().lower() if isinstance(raw_trigger, str) and raw_trigger.strip() else None
+    # A run the worker started on purpose outside its slot (risk watch, deferred retry, bootstrap,
+    # operator ``--run-once``) keeps its lag for information but is not a phase violation.
+    # Status files without ``last_trigger`` predate the field and stay held to the window.
+    phase_exempt = last_trigger is not None and last_trigger != _CRON_TRIGGER
 
     # Expected window formatting & phase lag calculation
     phase_lag_sec: float | None = None
@@ -754,6 +763,9 @@ def compute_job_phase_sla(
                 if abs(best_lag) > 180.0:
                     domain_violated = True
 
+    if phase_exempt:
+        domain_violated = False
+
     art_key = _JOB_ARTIFACT_KEY.get(jname)
     art_stale = bool(
         isinstance(freshness, dict)
@@ -778,5 +790,7 @@ def compute_job_phase_sla(
         "expected_cron_window": expected_window,
         "last_run_utc": last_run_iso,
         "phase_lag_sec": phase_lag_sec,
+        "phase_check_exempt": phase_exempt,
+        "last_trigger": last_trigger,
         "noop_consecutive_runs": noop_runs,
     }
