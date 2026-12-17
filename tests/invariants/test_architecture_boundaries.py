@@ -2,7 +2,8 @@
 
 Enforces the 7 hard structural rules documented in ADR-003:
 1. ``domain/`` has zero I/O or outer-layer imports.
-2. ``api/``, ``metrics.py`` and ``telemetry/`` remain strictly read-only (no SQLite/storage/live execution).
+2. ``api/``, ``metrics.py``, ``telemetry/``, ``diagnostics/`` and ``analytics/`` remain strictly read-only
+   (no SQLite/storage/live execution).
 3. ``src/hl_quant/**`` never imports ``scripts`` or ``research``.
 4. ``portfolio/`` remains pure portfolio math (no I/O, storage, or adapters).
 5. ``execution/adapters/paper_l2.py`` is strictly offline; ``execution/adapters/hl_testnet.py``
@@ -50,6 +51,7 @@ V2_DOMAIN_PACKAGES: tuple[str, ...] = (
     "api",
     "telemetry",
     "common",
+    "analytics",
 )
 MAX_V2_MODULE_LINES = 1_200
 
@@ -174,7 +176,7 @@ def test_domain_has_no_io_or_outer_layer_imports() -> None:
 
 
 def test_api_and_metrics_remain_read_only_and_isolated() -> None:
-    """Rule 2: ``api/**``, ``metrics.py``, ``telemetry/**``, and ``diagnostics/**`` never import SQLite, storage, or live execution."""
+    """Rule 2: ``api/**``, ``metrics.py``, ``telemetry/**``, ``diagnostics/**`` and ``analytics/**`` never import SQLite, storage, or live execution."""
     files = _iter_py_files(PKG_ROOT / "api")
     metrics_file = PKG_ROOT / "metrics.py"
     assert metrics_file.is_file(), f"Missing {metrics_file}"
@@ -185,6 +187,10 @@ def test_api_and_metrics_remain_read_only_and_isolated() -> None:
     diagnostics_files = _iter_py_files(PKG_ROOT / "diagnostics")
     assert diagnostics_files, f"Expected diagnostics modules under {PKG_ROOT / 'diagnostics'}"
     files.extend(diagnostics_files)
+    analytics_files = _iter_py_files(PKG_ROOT / "analytics")
+    assert analytics_files, f"Expected desk analytics modules under {PKG_ROOT / 'analytics'}"
+    files.extend(analytics_files)
+    files.append(PKG_ROOT / "hl_analytics_risk.py")
     assert files
 
     forbidden = (
