@@ -1,0 +1,28 @@
+name: Production drift
+
+# A release that fails (or never starts) leaves production behind main without any signal: the next
+# merge may deploy over it, or nothing does. This hourly check fails, and GitHub notifies the owner,
+# when production does not run main's latest deployable commit 45 minutes after it merged.
+on:
+  schedule:
+    - cron: "17 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: prod-drift
+  cancel-in-progress: true
+
+jobs:
+  drift:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+          fetch-depth: 300
+      - name: Compare production build with main
+        run: python3 scripts/ops/check_prod_drift.py --url https://hl.rogozhkin.com --grace-min 45
