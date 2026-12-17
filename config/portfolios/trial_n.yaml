@@ -1,0 +1,12 @@
+# Forward trial, profile N: F's market-neutral book without its directional risk (Crisis-CTA <= 2% NAV, 1% while
+# it trails Tier-0; the whole book within 2% NAV net delta). The live fund runs N's limits with the fixed
+# targets of portfolio V1 (autopilot.yaml); F is N's control.
+id: trial_n
+name: "Trial N · model, neutral limits"
+runner: virtual
+enabled: true
+description: Forward-trial profile N. Profile F without directional risk.
+cohort: {id: forward_trial, arm: N}
+risk_profile: neutral
+allocator:
+  type: model

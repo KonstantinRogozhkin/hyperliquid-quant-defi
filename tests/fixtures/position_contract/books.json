@@ -2099,7 +2099,7 @@
     }
    }
   },
-  "hl_autopilot/forward_trial/summary.json": {
+  "hl_portfolios/forward_trial.json": {
    "start_ms": 1797168000000,
    "last_ms": 1797600000000,
    "status": "collecting",
@@ -2493,7 +2493,7 @@
   "hl_micro_alpha_paper/state.json": 1797596400000,
   "hl_listing_short_paper/state.json": 1797596400000,
   "hl_autopilot/state.json": 1797596400000,
-  "hl_autopilot/forward_trial/summary.json": 1797596400000,
+  "hl_portfolios/forward_trial.json": 1797596400000,
   "hl_mm_paper_queue/summary.json": 1797596400000,
   "hl_testnet_risk/latest.json": 1797596400000,
   "hl_portfolios/evidence/state.json": 1797596400000,

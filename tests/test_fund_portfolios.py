@@ -74,7 +74,10 @@ def test_repo_portfolios_load_with_the_live_fund_as_primary() -> None:
     assert specs["max_sharpe"].state_dir(Path("/d")) == Path("/d/hl_portfolios/max_sharpe")
     assert not specs["risk_parity"].enabled
     for spec in specs.values():
+        if spec.cohort is not None:
+            continue  # the forward-trial arms keep their own profile's limits (test_trial_cohort.py)
         # Every portfolio of the market-neutral fund keeps profile N's limits.
+        assert spec.policy is not None
         assert spec.policy.net_delta_cap == NEUTRAL.net_delta_cap
         assert spec.policy.cta_cap == NEUTRAL.cta_cap
         assert spec.policy.coin_cap == NEUTRAL.coin_cap
@@ -306,9 +309,9 @@ def test_portfolios_tick_in_their_own_ledgers_on_the_fund_snapshot(tmp_path: Pat
     gate_inputs: list[tuple[int, int]] = []
     real_gate = compare.promotion_gate
 
-    def spy_gate(candidate, primary):
+    def spy_gate(candidate, primary, **kwargs):
         gate_inputs.append((len(candidate), len(primary)))
-        return real_gate(candidate, primary)
+        return real_gate(candidate, primary, **kwargs)
 
     monkeypatch.setattr(compare, "promotion_gate", spy_gate)
     payload = build_portfolio_compare_payload(root, analytics={}, portfolio_specs=specs)

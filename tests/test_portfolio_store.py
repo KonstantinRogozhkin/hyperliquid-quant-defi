@@ -14,6 +14,7 @@ from hl_quant.common.portfolio_store import (
     portfolio_store,
     store_for_row_id,
     virtual_portfolio_stores,
+    cohort_summary_path,
 )
 
 T = 1_797_159_600_000
@@ -24,11 +25,14 @@ def test_primary_and_virtual_portfolios_share_one_layout(tmp_path: Path) -> None
     primary = portfolio_store(tmp_path)
     assert primary.is_primary and primary.row_id == "autopilot"
     assert primary.state == tmp_path / "hl_autopilot" / "state.json"
-    assert primary.forward_trial_summary == tmp_path / "hl_autopilot" / "forward_trial" / "summary.json"
+    # A cohort's summary is a file beside the portfolio directories, never a portfolio of its own.
+    assert cohort_summary_path(tmp_path) == tmp_path / "hl_portfolios" / "forward_trial.json"
+    assert [s.portfolio_id for s in virtual_portfolio_stores(tmp_path)] == []
     virtual = portfolio_store(tmp_path, "evidence")
     assert not virtual.is_primary and virtual.row_id == "pf_evidence"
     assert virtual.ticks == tmp_path / "hl_portfolios" / "evidence" / "ticks.parquet"
     assert virtual.risk_watch == tmp_path / "hl_portfolios" / "evidence" / "risk_watch.json"
+    assert virtual.cost_stress == tmp_path / "hl_portfolios" / "evidence" / "cost_stress.json"
     assert virtual.read_state() is None
 
 

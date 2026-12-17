@@ -1,0 +1,11 @@
+# Forward trial, profile B: the Autopilot model's targets under the paper risk limits (XS cluster 15% NAV,
+# Crisis-CTA 5%, per-coin delta 1%, base loss budget). The control of D, E and F.
+id: trial_b
+name: "Trial B · model, paper limits"
+runner: virtual
+enabled: true
+description: Forward-trial profile B. Autopilot model targets under the paper risk limits.
+cohort: {id: forward_trial, arm: B}
+risk_profile: paper
+allocator:
+  type: model

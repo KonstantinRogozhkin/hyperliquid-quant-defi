@@ -363,7 +363,7 @@ def test_a_latched_risk_watch_carries_into_the_simulated_fund(tmp_path: Path) ->
     market = sc._market(base, world, 0, 4.0)
     res = ap.run_autopilot_tick(
         data_root=root_p, state_dir=state_dir, cfg=cfg, now_ms=now_ms, market_snapshot=market,
-        sleeve_snapshot=deepcopy(sleeves), risk_policy=ap.PROFILES["B"],
+        sleeve_snapshot=deepcopy(sleeves), risk_policy=ap.PaperRiskPolicy(),
     )
     assert res["state"]["risk_telemetry"]["loss_budget"]["mode"] == "defensive"
 

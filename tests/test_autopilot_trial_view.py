@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 
 from hl_quant.api.app import create_app
 from hl_quant.autopilot.trial_view import COMPARISONS, LIVE_PROFILE, trial_scoreboard
+from hl_quant.common.portfolio_store import cohort_summary_path
 from hl_quant.metrics import render_prometheus_metrics
 
 
@@ -81,9 +82,9 @@ def test_scoreboard_rejects_missing_or_malformed_summary() -> None:
 
 
 def test_overview_exposes_trial_and_metrics_emit_profiles(tmp_path: Path) -> None:
-    folder = tmp_path / "hl_autopilot" / "forward_trial"
-    folder.mkdir(parents=True)
-    (folder / "summary.json").write_text(json.dumps(_summary()), encoding="utf-8")
+    path = cohort_summary_path(tmp_path)
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps(_summary()), encoding="utf-8")
     client = TestClient(create_app(data_root=tmp_path))
     overview = client.get("/api/v1/overview").json()
     assert overview["autopilot_trial"]["profiles"]["F"]["excess_usd"] == -118.72

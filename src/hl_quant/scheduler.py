@@ -3420,7 +3420,10 @@ class WorkerScheduler:
                 self._stop_event.wait(max(1.0, 60.0 - (time.monotonic() - started)))
 
     def _virtual_portfolio_specs(self) -> list[Any]:
-        """Enabled virtual portfolios of ``config/portfolios`` that already ticked once (have a state)."""
+        """Enabled virtual portfolios of ``config/portfolios`` with risk limits that already ticked once.
+
+        A portfolio without limits (the forward trial's unconstrained control) has no loss budget to watch.
+        """
         from hl_quant.autopilot.portfolios import PortfolioConfigError, load_portfolio_specs
 
         try:
@@ -3431,7 +3434,10 @@ class WorkerScheduler:
         return [
             spec
             for spec in specs
-            if not spec.is_primary and spec.enabled and portfolio_store(self.paper_dir, spec.id).state.is_file()
+            if not spec.is_primary
+            and spec.enabled
+            and spec.policy is not None
+            and portfolio_store(self.paper_dir, spec.id).state.is_file()
         ]
 
     def _watch_paper_risk(self, allocator: JobSpec) -> None:

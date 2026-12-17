@@ -1,19 +1,21 @@
-"""The forward trial's scratch-ledger shortcuts must not change what a trial records."""
+"""Shortcuts of the virtual portfolios' run (frozen inputs, exposure cache) and of scratch tick ledgers."""
 
-from contextlib import nullcontext
-import shutil
+from pathlib import Path
 
 import pandas as pd
 import pytest
 
 from hl_quant import hl_analytics_risk, hl_portfolio_netting as netting
-from hl_quant.autopilot import trial as trial_mod
 from hl_quant.autopilot.config import AutopilotConfig
+from hl_quant.autopilot.portfolios.runner import run_portfolio_ticks
+from hl_quant.autopilot.portfolios.spec import load_portfolio_specs
 from hl_quant.autopilot.risk_budget import DAY_MS, PaperRiskPolicy
 from hl_quant.autopilot.tick import run_autopilot_tick
 from hl_quant.common.io import read_json_safe, write_json_atomic
+from hl_quant.common.portfolio_store import cohort_summary_path
 from hl_quant.storage import tick_commit
 
+REPO_CONFIG = Path(__file__).resolve().parents[1] / "config"
 T0 = 20500 * DAY_MS + 3_600_000
 MARKET = {
     "closes": {"BTC": [100.0 + i for i in range(75)], "ETH": [50.0 - i / 10 for i in range(75)]},
@@ -71,38 +73,11 @@ def _assert_same_tree(left, right):
             assert value == b[rel], rel
 
 
-def _record(root, cfg, hours=3):
-    for hour in range(hours):
-        trial_mod.record_trial(root, root / "hl_autopilot", cfg, MARKET, T0 + hour * 3_600_000)
+def _arms():
+    return [s for s in load_portfolio_specs(REPO_CONFIG) if s.cohort == "forward_trial"]
 
 
-def test_trial_record_matches_durable_uncached_profile_ticks(tmp_path, monkeypatch):
-    """Same inputs give the same summary, receipts and profile ledgers as the durable, uncached run."""
-    cfg = AutopilotConfig(enforce_readiness_caps=True)
-    fast, slow = tmp_path / "fast", tmp_path / "slow"
-    _seed(fast)
-    shutil.copytree(fast, slow)
-    _record(fast, cfg)
-
-    durable_tick = trial_mod.run_autopilot_tick
-
-    def durable(**kwargs):
-        assert kwargs.pop("durable") is False
-        return durable_tick(**kwargs)
-
-    with monkeypatch.context() as patch:
-        patch.setattr(trial_mod, "run_autopilot_tick", durable)
-        patch.setattr(trial_mod, "frozen_exposure_cache", lambda root: nullcontext())
-        _record(slow, cfg)
-
-    summary = read_json_safe(fast / "hl_autopilot/forward_trial/summary.json")
-    assert summary["status"] == "collecting"
-    assert set(summary["profiles"]) == set(trial_mod.PROFILES)
-    assert any(p["child_units"] for p in summary["profiles"].values())
-    _assert_same_tree(fast / "hl_autopilot", slow / "hl_autopilot")
-
-
-def test_trial_reads_child_books_and_readiness_once_for_all_profiles(tmp_path, monkeypatch):
+def test_portfolio_run_reads_child_books_and_readiness_once_for_all_portfolios(tmp_path, monkeypatch):
     _seed(tmp_path)
     reads, payloads = [], []
     read_books = netting._read_child_sleeve_exposures
@@ -118,13 +93,17 @@ def test_trial_reads_child_books_and_readiness_once_for_all_profiles(tmp_path, m
 
     monkeypatch.setattr(netting, "_read_child_sleeve_exposures", count_reads)
     monkeypatch.setattr(hl_analytics_risk, "build_desk_analytics_payload", count_payloads)
-    trial_mod.record_trial(tmp_path, tmp_path / "hl_autopilot", AutopilotConfig(enforce_readiness_caps=True), MARKET, T0)
-    summary = read_json_safe(tmp_path / "hl_autopilot/forward_trial/summary.json")
-    assert set(summary["profiles"]) == set(trial_mod.PROFILES)
-    # Five profile ticks used to re-read every child book three times each (15 reads).
+    specs = _arms()
+    results = run_portfolio_ticks(tmp_path, AutopilotConfig(enforce_readiness_caps=True), MARKET, specs, now_ms=T0)
+    assert sorted(results) == sorted(s.id for s in specs) and len(results) == 7
+    summary = read_json_safe(cohort_summary_path(tmp_path))
+    assert set(summary["profiles"]) == {"A", "B", "C", "D", "E", "F", "N"}
+    # Seven portfolio ticks would re-read every child book three times each without the frozen cache.
     assert sorted(reads) == [False, True]
     # The sleeve snapshot, readiness overlay included, is built once on the frozen copy.
-    assert len(payloads) == 1 and payloads[0].name == "inputs"
+    assert len(payloads) == 1 and payloads[0].name.startswith(".frozen-")
+    # The frozen copy is gone after the run.
+    assert not list((tmp_path / "hl_portfolios").glob(".frozen-*"))
 
 
 def test_frozen_exposure_cache_is_scoped_copied_and_stat_checked(tmp_path, monkeypatch):

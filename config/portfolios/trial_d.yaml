@@ -1,0 +1,19 @@
+# Forward trial, profile D: B's risk limits; the model targets are replaced by the evidence engine (capital only
+# on sleeves whose live daily excess over Tier-0 is statistically positive). Every sleeve the model admits.
+id: trial_d
+name: "Trial D · evidence, paper limits"
+runner: virtual
+enabled: true
+description: Forward-trial profile D. Evidence allocation under the paper risk limits.
+cohort: {id: forward_trial, arm: D}
+risk_profile: paper
+allocator:
+  type: evidence
+  params:
+    min_evidence_days: 10
+    min_t_stat: 2.0
+    max_loss_t_stat: -1.0
+    active_budget: 0.25
+    max_sleeve_weight: 0.10
+    incubation_weight: 0.01
+    max_incubation_total: 0.05

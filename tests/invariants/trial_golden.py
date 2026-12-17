@@ -1,6 +1,6 @@
 """Synthetic forward-trial history: a few days of hourly-ish ticks on child books that move.
 
-Shared by the golden recorder and the golden test. Everything is integer arithmetic on purpose, so the
+Shared by the golden test (and, before the trial became a portfolio cohort, by its recorder). Everything is integer arithmetic on purpose, so the
 inputs are the same bytes on Linux CI and macOS.
 """
 

@@ -1,4 +1,9 @@
-"""Freeze allocator inputs and distinguish economic revisions from new observations."""
+"""Freeze the inputs of the virtual portfolios' ticks and name the economic revision of the code.
+
+``freeze_inputs`` copies the child books, benchmarks, circuit breaker and reserve quotes every tick reads, and
+fails if a writer touched them meanwhile. ``economic_revision`` hashes the code that moves P&L (frontend
+releases and docs do not count); the forward-trial summary logs each change of it.
+"""
 
 from __future__ import annotations
 
@@ -8,8 +13,6 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
-from hl_quant.common.io import read_json_safe
-from hl_quant.diagnostics.standards import compute_config_hash
 from hl_quant.domain.strategy_registry import telemetry_sleeve_folders
 
 _FOLDERS = {
@@ -51,7 +54,7 @@ def economic_revision() -> str:
     source = Path(__file__).resolve().parents[1]
     files = {
         p
-        for sub in ("autopilot", "alpha", "apps", "portfolio", "domain", "execution", "risk", "treasury")
+        for sub in ("autopilot", "alpha", "analytics", "apps", "portfolio", "domain", "execution", "risk")
         for p in (source / sub).rglob("*.py")
     }
     for pattern in (
@@ -102,23 +105,3 @@ def freeze_inputs(root: Path, frozen: Path, market: dict[str, Any]) -> str:
     if before != _inventory(root):
         raise RuntimeError("Trial inputs changed while taking snapshot")
     return digest(receipts)
-
-
-def child_revisions(frozen: Path, revisions: dict[str, str]) -> dict[str, Any]:
-    result = {}
-    for folder in set(telemetry_sleeve_folders().values()) | _FOLDERS:
-        path = frozen / folder / "state.json"
-        if path.exists():
-            state = read_json_safe(path)
-            if not isinstance(state, dict):
-                raise ValueError(f"Unreadable trial child: {folder}")
-            build = str(state.get("build_sha") or "")
-            result[folder] = {
-                "config": state.get("config_hash") or compute_config_hash(state.get("config")),
-                "code": state.get("economic_revision") or state.get("code_sha256") or revisions.get(build, build),
-            }
-    pool = read_json_safe(frozen / "hl_promoted_alpha_pool_paper/pool_summary.json") or {}
-    for model in pool.get("models") or []:
-        if model.get("effective_tier") in ("sandbox", "core") and not model.get("quarantined"):
-            result["model:" + model["public_id"]] = model.get("proof_hash") or model["code_sha256"]
-    return result

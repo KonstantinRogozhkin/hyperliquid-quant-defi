@@ -12,6 +12,7 @@ import pandas as pd
 
 from hl_quant.api.app import create_app
 from hl_quant.autopilot.trial_view import LIVE_PROFILE
+from hl_quant.common.portfolio_store import cohort_summary_path
 from hl_quant.domain.positions import position_schema, to_snapshot
 from hl_quant.hl_portfolio_compare import (
     MAX_POSITIONS,
@@ -121,7 +122,7 @@ def _seed(root: Path) -> int:
         },
         "paired": {"days": 2, "aligned": True},
     }
-    _write_json(ap / "forward_trial" / "summary.json", trial)
+    _write_json(cohort_summary_path(root), trial)
     return now
 
 

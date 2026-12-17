@@ -3,10 +3,11 @@
 One compact, read-only payload for the Live Desk "Portfolios" page: for each book that keeps its own
 capital (the Autopilot fund, its CTA sleeve, the paper strategy books, the Testnet account) it gives
 status, headline results, the daily equity curve and the open positions, plus the Tier-0 lending and
-BTC buy-and-hold reference curves and the forward-trial risk profiles (virtual portfolios A-F).
+BTC buy-and-hold reference curves and the scoreboard of the forward trial of Autopilot risk profiles (whose
+arms are virtual portfolios of the fund, ``config/portfolios/trial_*.yaml``).
 
 Everything is projected from artifacts other endpoints already expose (the analytics snapshot,
-``state.json`` files, the forward-trial summary); position rows are reduced to a fixed set of scalar
+``state.json`` files, the forward-trial summary ``hl_portfolios/forward_trial.json``); position rows are reduced to a fixed set of scalar
 fields so per-position timelines and ledger internals never leave the backend.
 """
 
@@ -23,7 +24,7 @@ import yaml
 from hl_quant.autopilot.trial_view import trial_scoreboard
 from hl_quant.common.io import dict_or_empty, read_json_safe, write_json_atomic
 from hl_quant.common.num import opt_finite_float
-from hl_quant.common.portfolio_store import VIRTUAL_PREFIX, portfolio_store
+from hl_quant.common.portfolio_store import VIRTUAL_PREFIX, cohort_summary_path, portfolio_store
 from hl_quant.domain.positions import PositionSnapshot, read_positions, snapshot_rows
 from hl_quant.domain.share_history import FUND_MGMT_FEE_PCT, FUND_PERF_FEE_PCT, calculate_share_history
 from hl_quant.domain.strategy_registry import STRATEGY_REGISTRY
@@ -496,7 +497,11 @@ def build_portfolio_compare_payload(
                 "positions_truncated": len(open_rows) > MAX_POSITIONS,
                 "curve": curve,
                 # Virtual portfolios only: the statistical case for replacing the live fund's policy (read only).
-                **({"promotion": promotion_gate(own["ticks"], primary_ticks)} if own is not None else {}),
+                **(
+                    {"promotion": promotion_gate(own["ticks"], primary_ticks, has_limits=own["spec"].policy is not None)}
+                    if own is not None
+                    else {}
+                ),
             }
         )
 
@@ -522,7 +527,7 @@ def build_portfolio_compare_payload(
         if bench is not None:
             benchmarks.append(bench)
 
-    trial = trial_scoreboard(read_json_safe(portfolio_store(data_root).forward_trial_summary))
+    trial = trial_scoreboard(read_json_safe(cohort_summary_path(data_root)))
 
     running = [p for p in portfolios if p["status"] == "running"]
     return {
@@ -542,7 +547,6 @@ def build_portfolio_compare_payload(
         "benchmarks": benchmarks,
         "trial": trial,
         "gaps": [
-            "trial_profiles_have_no_positions",
             "curves_are_daily",
         ],
     }

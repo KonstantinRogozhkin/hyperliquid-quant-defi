@@ -13,7 +13,7 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Response
 
 from hl_quant.api.context import ApiContext
-from hl_quant.common.portfolio_store import portfolio_store
+from hl_quant.common.portfolio_store import cohort_summary_path, portfolio_store
 
 
 def register_portfolio_routes(router: APIRouter, ctx: ApiContext) -> None:
@@ -157,7 +157,7 @@ def register_portfolio_routes(router: APIRouter, ctx: ApiContext) -> None:
                     ticks_path=portfolio_store(resolved_data_root).ticks,
                 ),
                 "risk_watch": api._public_risk_watch(resolved_data_root),
-                "forward_trial": api._read_json(portfolio_store(resolved_data_root).forward_trial_summary),
+                "forward_trial": api._read_json(cohort_summary_path(resolved_data_root)),
                 "ticks": api._read_parquet_tail(portfolio_store(resolved_data_root).ticks, limit=200),
                 "rebalances": api._read_parquet_tail(portfolio_store(resolved_data_root).rebalances, limit=100),
             },

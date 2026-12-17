@@ -22,7 +22,6 @@ from hl_quant.autopilot.risk_budget import (
 )
 from hl_quant.autopilot.portfolios.spec import primary_policy
 from hl_quant.autopilot.tick import run_autopilot_tick
-from hl_quant.autopilot.trial import record_trial
 from hl_quant.common.io import read_json_safe, write_json_atomic
 from hl_quant.diagnostics.reconciliation import build_live_reconciliation_bridge_payload
 from hl_quant.diagnostics.telemetry.risk_stress import _compute_venue_margin_headroom
@@ -135,34 +134,6 @@ def test_minute_watch_triggers_inside_spacing_without_rebooking_loss(tmp_path):
     assert again["net_equity_usd"] == pytest.approx(248800, abs=30)
 
 
-def test_trial_separates_ledgers_and_never_overwrites_main(tmp_path):
-    out = tmp_path / "hl_autopilot"
-    main = {"sleeve_targets_usd": {"crisis_cta": {"ETH": 1000}}}
-    write_json_atomic(out / "netting_snapshot.json", main)
-    market = {"closes": {"BTC": [100.0] * 75}, "mids": {"BTC": 100.0}, "funding": {}}
-    record_trial(tmp_path, out, AutopilotConfig(), market, T0)
-    summary = read_json_safe(out / "forward_trial/summary.json")
-    assert not summary["complete"]
-    from hl_quant.autopilot.trial import PROFILES
-
-    assert set(summary["profiles"]) == set(PROFILES) == {"A", "B", "C", "D", "E", "F", "N"}
-    assert not (out / "state.json").exists()
-    trial_dir = out / "forward_trial"
-    assert read_json_safe(out / "netting_snapshot.json") == main
-    targets = {"A": 100, "B": -50, "C": 250}
-    for key, value in targets.items():
-        assert (trial_dir / key / "ticks.parquet").exists()
-        path = trial_dir / key / "netting_snapshot.json"
-        assert read_json_safe(path)["pretrade_net_deltas"]["net_targets_by_coin"] == {}
-        write_json_atomic(path, {"sleeve_targets_usd": {"crisis_cta": {"SOL": value}}})
-
-    record_trial(tmp_path, out, AutopilotConfig(), market, T0 + 3_600_000)
-    for key, value in targets.items():
-        snapshot = read_json_safe(trial_dir / key / "netting_snapshot.json")
-        assert snapshot["pretrade_net_deltas"]["net_targets_by_coin"] == {"SOL": -value}
-    assert read_json_safe(out / "netting_snapshot.json") == main
-
-
 def test_venue_limit_distinct_from_margin_and_checked_before_switch(tmp_path):
     cfg = CexDexPaperConfig(max_venue_notional_to_equity=0.35)
     positions = {
@@ -254,7 +225,7 @@ def test_midday_deploy_keeps_prior_intraday_breach(tmp_path):
 
 
 def test_forward_gate_requires_a_month_and_positive_stress():
-    from hl_quant.autopilot.trial import score_trial
+    from hl_quant.autopilot.portfolios.excess import score_excess as score_trial
 
     args = dict(max_drawdown_pct=0.45, stressed_excess=10)
     assert not score_trial([5] * 29, **args)["evidence_sufficient"]
@@ -381,28 +352,6 @@ def test_missing_mid_preserves_accepted_xs_valuation_and_rebases_on_new_child(tm
     write_json_atomic(path, child)
     assert advance(4, {})["last_sleeve_equities"][XS[0]] == 49810
     assert advance(5, {"BTC": 98})["last_sleeve_equities"][XS[0]] == 49810
-
-
-def test_trial_cost_baseline_survives_skips_and_funding_is_not_doubled():
-    from hl_quant.autopilot.trial import _observe_profile
-
-    state = {
-        "last_tick_ms": T0,
-        "net_equity_usd": 250050,
-        "risk_telemetry": {},
-        "cta_state": {"cum_cost_usd": -50, "cum_turnover_cost_usd": 10},
-        "sleeve_allocations_usd": {XS[0]: 50000},
-        "last_sleeve_equities": {XS[0]: 50000},
-        "portable_alpha_overlay_usd": {},
-    }
-    first = _observe_profile({}, state, 250000, {XS[0]: 0})
-    assert first["double_cost_excess_usd"] == 40
-    skipped = _observe_profile(first, state, 250000, {XS[0]: 100})
-    assert skipped["child_costs"][XS[0]] == 0
-    state["last_tick_ms"] += 3600000
-    observed = _observe_profile(skipped, state, 250000, {XS[0]: 150})
-    assert observed["rotation_usd"] == 150
-    assert observed["double_cost_excess_usd"] == -110
 
 
 @pytest.mark.parametrize(("equity", "mode"), [(49300, "freeze"), (48800, "defensive")])
@@ -598,119 +547,6 @@ def test_drawdown_can_bind_before_the_daily_limit():
     assert next_loss_buffer(budget, 250000) == 56
     defensive = loss_budget(budget, now_ms=T0 + 1, prev_net=250000, marked_net=249940)
     assert next_loss_buffer(defensive, 249940) is None
-
-
-def test_forward_freezes_children_and_logs_shared_revisions_without_restarting(tmp_path, monkeypatch):
-    from hl_quant.autopilot import trial
-
-    out = tmp_path / "hl_autopilot"
-    folder = out / "forward_trial"
-    child = tmp_path / "hl_stat_arb_paper/state.json"
-    original = {"config_hash": "v1", "closed_pairs_count": 5}
-    write_json_atomic(child, original)
-    market = {"closes": {"BTC": [100.0] * 75}, "mids": {"BTC": 100.0}, "funding": {}}
-    seen = []
-
-    def inspect_snapshot(**kwargs):
-        seen.append(read_json_safe(kwargs["data_root"] / "hl_stat_arb_paper/state.json"))
-        assert kwargs["market_snapshot"]["mids"]["BTC"] == 100
-        write_json_atomic(child, {"config_hash": "v2", "closed_pairs_count": 106})
-        result = run_autopilot_tick(**kwargs)
-        kwargs["market_snapshot"]["mids"]["BTC"] = 999
-        return result
-
-    monkeypatch.setattr(trial, "run_autopilot_tick", inspect_snapshot)
-    record_trial(tmp_path, out, AutopilotConfig(), market, T0)
-    old = read_json_safe(folder / "summary.json")
-    assert seen == [original] * len(trial.PROFILES)
-    record_trial(tmp_path, out, AutopilotConfig(), market, T0)
-    assert len(seen) == len(trial.PROFILES)
-    # A new stat-arb version changes the shared environment of every profile: same cohort, logged.
-    record_trial(tmp_path, out, AutopilotConfig(), market, T0 + 3600000)
-    new = read_json_safe(folder / "summary.json")
-    assert new["cohort_id"] == old["cohort_id"]
-    assert new["receipt"]["snapshot_hash"] != old["receipt"]["snapshot_hash"]
-    assert new["environment_revision_count"] == 1
-    assert new["environment_revisions"][0]["ts_ms"] == T0 + 3600000
-    assert "children:hl_stat_arb_paper" in new["environment_revisions"][0]["changed"]
-    assert new["profiles"]["A"]["last_ms"] == T0 + 3600000
-    # The stat-arb sample restarts with its own version: 101 pairs from v1 + v2 are not one sample.
-    assert new["new_pairs"] == 0
-    assert not new["stat_arb_sample_ready"]
-    assert not (folder / "archive").exists()
-    assert read_json_safe(folder / "A/state.json")["last_tick_ms"] == T0 + 3600000
-
-    def fail_second(**kwargs):
-        if kwargs["state_dir"].name == "B":
-            raise RuntimeError("injected")
-        return run_autopilot_tick(**kwargs)
-
-    monkeypatch.setattr(trial, "run_autopilot_tick", fail_second)
-    with pytest.raises(RuntimeError, match="injected"):
-        record_trial(tmp_path, out, AutopilotConfig(), market, T0 + 7200000)
-    assert read_json_safe(folder / "summary.json") == new
-    assert read_json_safe(folder / "A/state.json")["last_tick_ms"] == T0 + 3600000
-
-
-def test_forward_restarts_cohort_only_when_the_profiles_change(tmp_path, monkeypatch):
-    from hl_quant.autopilot import trial
-
-    out = tmp_path / "hl_autopilot"
-    folder = out / "forward_trial"
-    market = {"closes": {"BTC": [100.0] * 75}, "mids": {"BTC": 100.0}, "funding": {}}
-    record_trial(tmp_path, out, AutopilotConfig(), market, T0)
-    first = read_json_safe(folder / "summary.json")
-    # Allocator settings are shared by all profiles: logged, cohort kept.
-    record_trial(tmp_path, out, AutopilotConfig(min_rebalance_interval_hours=6.0), market, T0 + 3600000)
-    kept = read_json_safe(folder / "summary.json")
-    assert kept["cohort_id"] == first["cohort_id"]
-    assert kept["environment_revisions"][-1]["changed"] == ["allocator"]
-    # The ledgers and observed P&L are anchored to the starting capital: a new capital is a new cohort.
-    record_trial(tmp_path, out, AutopilotConfig(min_rebalance_interval_hours=6.0, starting_capital_usd=500_000.0), market, T0 + 5400000)
-    recapitalized = read_json_safe(folder / "summary.json")
-    assert recapitalized["cohort_id"] != first["cohort_id"]
-    assert recapitalized["profiles"]["A"]["net_pnl_usd"] == pytest.approx(0.0, abs=1.0)
-    # A different treatment is a different experiment.
-    monkeypatch.setitem(trial.PROFILES, "C", PaperRiskPolicy(xs_cap=0.10, cta_cap=0.025, coin_cap=0.005))
-    record_trial(tmp_path, out, AutopilotConfig(min_rebalance_interval_hours=6.0, starting_capital_usd=500_000.0), market, T0 + 7200000)
-    restarted = read_json_safe(folder / "summary.json")
-    assert restarted["cohort_id"] not in (first["cohort_id"], recapitalized["cohort_id"])
-    assert restarted["environment_revision_count"] == 0
-    archived = {read_json_safe(p)["cohort_id"] for p in (folder / "archive").glob("*/summary.json")}
-    assert archived == {first["cohort_id"], recapitalized["cohort_id"]}
-    assert (folder / "cohorts" / restarted["cohort_id"] / "C/ticks.parquet").exists()
-
-
-def test_paired_block_bootstrap_requires_synchronous_days_and_positive_delta():
-    from hl_quant.autopilot.trial import paired_comparison
-
-    profiles = {
-        key: dict(last_ms=31 * DAY_MS, daily_intervals=[[i * DAY_MS, (i+1) * DAY_MS] for i in range(30)],
-                  coverage=True, daily_excess_usd=[i+delta for i in range(30)],
-                  statistics={"evidence_sufficient": True})
-        for key, delta in {"A": 0, "B": 1, "C": -1, "D": 3, "E": 1, "F": 2, "N": 4}.items()
-    }
-    stats = paired_comparison(profiles)
-    assert stats["B-A"]["simultaneous_ci95_usd"] == [1, 1]
-    assert stats["B-A"]["evidence_sufficient"]
-    assert not stats["C-A"]["evidence_sufficient"]
-    # The allocation rule and the coin limit are judged against production profile B.
-    assert stats["D-B"]["simultaneous_ci95_usd"] == [2, 2]
-    assert stats["D-B"]["evidence_sufficient"]
-    assert stats["E-B"]["mean_daily_delta_usd"] == 0
-    assert not stats["E-B"]["evidence_sufficient"]
-    # The doubled risk budget is judged against B, the control it replaced in production.
-    assert stats["F-B"]["simultaneous_ci95_usd"] == [1, 1]
-    assert stats["F-B"]["evidence_sufficient"]
-    # The neutral profile is judged against F, the profile it replaced in production.
-    assert stats["N-F"]["simultaneous_ci95_usd"] == [2, 2]
-    assert stats["N-F"]["evidence_sufficient"]
-    profiles["C"]["daily_intervals"][10][1] += 1
-    assert not paired_comparison(profiles)["aligned"]
-    for row in profiles.values():
-        row["daily_intervals"] = row["daily_intervals"][:29]
-        row["daily_excess_usd"] = row["daily_excess_usd"][:29]
-    assert "B-A" not in paired_comparison(profiles)
 
 
 def test_risk_budget_trim_does_not_restart_planned_rebalance_cooldown(tmp_path):

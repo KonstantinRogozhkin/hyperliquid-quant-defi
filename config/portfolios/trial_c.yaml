@@ -1,0 +1,14 @@
+# Forward trial, profile C: B with tighter limits (XS cluster 10% NAV, Crisis-CTA 2.5%, per-coin delta 0.75%).
+id: trial_c
+name: "Trial C · model, tight limits"
+runner: virtual
+enabled: true
+description: Forward-trial profile C. Profile B with tighter XS, CTA and coin limits.
+cohort: {id: forward_trial, arm: C}
+risk_profile: paper
+limits:
+  xs_cap: 0.10
+  cta_cap: 0.025
+  coin_cap: 0.0075
+allocator:
+  type: model
