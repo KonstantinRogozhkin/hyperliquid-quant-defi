@@ -19,8 +19,24 @@ from hl_quant.hl_portfolio_netting import extract_sleeve_exposures_per_usd, risk
 DAY_MS = 86_400_000
 WATCH_PRICE_TTL_MS = 300_000
 RESERVE = "tier0_lending_reserve"
-XS = ("xs_funding_shock_paper", "xs_funding_vr_paper")
-# Admit only the two reviewed baskets. Newly registered XS sleeves start in research.
+# Portfolio V1, approved by the fund owner on 2026-12-17 for a market-neutral fund with steady income:
+# 60% reserve, 20% CEX x DEX, 5% Micro-Alpha and 15% across three XS baskets. Every other sleeve,
+# Crisis-CTA, HIP-3 and Stat-Arb included, gets 0.
+# The reserve splits 45% yield stack / 15% Tier-0: Tier-0 sits at its 15% look-through floor and
+# max_tier0_reserve_weight, 5 points above min_tier0_reserve_weight so ordinary drift does not trip the
+# reserve-floor breach, and the stack keeps 5 points below its 50% cap (three issuers at 15% each).
+V1_TARGETS = (
+    ("hyperevm_yield_stack", 0.45),
+    (RESERVE, 0.15),
+    ("cex_dex_paper", 0.20),
+    ("micro_alpha_paper", 0.05),
+    ("xs_funding_shock_paper", 0.04),
+    ("xs_funding_vr_paper", 0.07),
+    ("xs_clv_pressure_paper", 0.04),
+)
+# The fund admits exactly the XS baskets of the live portfolio (CLV joined with V1). Newly registered
+# XS sleeves start in research. Model-driven profiles still hold CLV at the allocator's own cap (0 in prod).
+XS = tuple(key for key, _ in V1_TARGETS if key in xsec_engine_ids())
 QUARANTINE = (
     (frozenset(xsec_engine_ids()) - set(XS))
     | frozenset(strategy_ids_by_engine("pairs"))
@@ -100,8 +116,73 @@ DOUBLE_RISK = PaperRiskPolicy(
 # lost $508 in a day and held about -4.6% NAV net short, nearly all of the fund's net exposure.
 # N keeps Crisis-CTA at most 2% NAV (1% while it trails Tier-0) and the whole book within 2% NAV net delta.
 NEUTRAL = replace(DOUBLE_RISK, cta_cap=0.02, net_delta_cap=0.02, cta_below_reserve_exit=True)
+
+
+@dataclass(frozen=True)
+class FixedTargetPolicy(PaperRiskPolicy):
+    """A risk profile with a fixed portfolio instead of the allocator's model weights.
+
+    Every sleeve not listed gets 0. A listed sleeve is capped at exactly its target, so the
+    allocator's readiness, young-sleeve, below-reserve, go-live, unproven Micro-Alpha and CUSUM caps
+    no longer change it; the sleeve drawdown brake still halves it at warn and zeroes it at stop.
+    The policy's own limits (CTA, XS cluster, per-coin and net delta, loss budget) bind as before,
+    and every cut goes to Tier-0.
+    """
+
+    targets: tuple[tuple[str, float], ...] = ()
+    name: str = "fixed"
+
+    def target_map(self) -> dict[str, float]:
+        return {key: float(weight) for key, weight in self.targets}
+
+    def configure(self, cfg: AutopilotConfig) -> AutopilotConfig:
+        cfg = super().configure(cfg)
+        targets = self.target_map()
+        return replace(
+            cfg,
+            # The yield stack keeps its own health and issuer caps; Tier-0 takes the remainder.
+            fixed_sleeve_caps=tuple(
+                (key, weight) for key, weight in self.targets if key not in (RESERVE, "hyperevm_yield_stack")
+            ),
+            max_yield_stack_weight=min(cfg.max_yield_stack_weight, targets.get("hyperevm_yield_stack", 0.0)),
+            # The fixed weights are the decision: go straight to them instead of blending the old model
+            # targets in, and do not hold a move back because the model expects little carry from it.
+            target_weight_ewma_alpha=1.0,
+            max_rebalance_payback_days=0.0,
+            min_rebalance_gain_to_cost_ratio=0.0,
+        )
+
+    def allocate(
+        self,
+        sleeves: dict[str, dict[str, Any]],
+        base: dict[str, float],
+        *,
+        tier0_apr_pct: float,
+        min_tier0_weight: float = 0.0,
+    ) -> tuple[dict[str, float], dict[str, Any]]:
+        targets = self.target_map()
+        out = {key: 0.0 for key in base}
+        skipped: list[str] = []
+        for key, weight in targets.items():
+            if key in (RESERVE, "hyperevm_yield_stack") or (sleeves.get(key) or {}).get("active"):
+                out[key] = weight
+            else:
+                # A sleeve with no live book cannot take capital; its share waits in Tier-0.
+                out[key] = 0.0
+                skipped.append(key)
+        out[RESERVE] = max(0.0, 1.0 - sum(v for k, v in out.items() if k != RESERVE))
+        record = {
+            "allocator": self.name,
+            "targets": {key: round(weight, 6) for key, weight in sorted(targets.items())},
+            "inactive_to_tier0": sorted(skipped),
+        }
+        return out, record
+
+
+# Portfolio V1 (V1_TARGETS above) with every limit of profile N.
+V1 = FixedTargetPolicy(**vars(NEUTRAL), targets=V1_TARGETS, name="fixed_v1")
 # The policy of the live paper fund. The minute risk watch must use the same limits.
-PRODUCTION_RISK_POLICY = NEUTRAL
+PRODUCTION_RISK_POLICY = V1
 
 
 def opening_budget(

@@ -189,6 +189,7 @@ from hl_quant.autopilot.caps import (
     _CARRY_SLEEVES as _CARRY_SLEEVES,
     _below_reserve_carry_cap as _below_reserve_carry_cap,
     below_reserve_directional_cap as below_reserve_directional_cap,
+    fixed_sleeve_cap as fixed_sleeve_cap,
     _compute_sleeve_hard_cap as _compute_sleeve_hard_cap,
     _enforce_post_ewma_hard_caps as _enforce_post_ewma_hard_caps,
     _evaluate_promoted_pool_for_autopilot as _evaluate_promoted_pool_for_autopilot,
@@ -279,6 +280,7 @@ from hl_quant.autopilot.risk_budget import (
     DOUBLE_RISK as DOUBLE_RISK,
     DEFENSIVE_LOSS as DEFENSIVE_LOSS,
     FREEZE_LOSS as FREEZE_LOSS,
+    FixedTargetPolicy as FixedTargetPolicy,
     MODES as MODES,
     NEUTRAL as NEUTRAL,
     PaperRiskPolicy as PaperRiskPolicy,
@@ -286,6 +288,8 @@ from hl_quant.autopilot.risk_budget import (
     QUARANTINE as QUARANTINE,
     RESERVE as RESERVE,
     RISK_ON as RISK_ON,
+    V1 as V1,
+    V1_TARGETS as V1_TARGETS,
     WATCH_PRICE_TTL_MS as WATCH_PRICE_TTL_MS,
     XS as XS,
     _position_mark as _position_mark,
@@ -349,6 +353,7 @@ from hl_quant.autopilot.allocation_limits import (
 from hl_quant.autopilot.allocation_targets import (
     ModelTargets as ModelTargets,
     _model_targets as _model_targets,
+    _release_fixed_sleeves_from_cusum as _release_fixed_sleeves_from_cusum,
 )
 from hl_quant.autopilot.cta_settlement import (
     CtaExposure as CtaExposure,

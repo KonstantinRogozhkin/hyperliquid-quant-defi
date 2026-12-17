@@ -11,8 +11,10 @@ from hl_quant.autopilot.risk_budget import (
     PRODUCTION_RISK_POLICY,
     QUARANTINE,
     RESERVE,
+    V1,
     XS,
     AllocationBudget,
+    FixedTargetPolicy,
     PaperRiskPolicy,
     check_paper_book,
     coin_weights,
@@ -59,7 +61,7 @@ def test_budget_protects_paired_hedges_and_limits_net_coin(tmp_path):
             },
         },
     )
-    for name, sign in zip(XS, (1, -1), strict=True):
+    for name, sign in zip(XS[:2], (1, -1), strict=True):
         write_json_atomic(
             tmp_path / f"hl_{name}/state.json",
             {
@@ -73,7 +75,7 @@ def test_budget_protects_paired_hedges_and_limits_net_coin(tmp_path):
     assert result["cex_dex_paper"] == 0.30
     assert result["stat_arb_paper"] == 0
     assert sum(result.values()) == pytest.approx(1.0)
-    assert sum(result[k] for k in XS) <= 0.15
+    assert sum(result.get(k, 0.0) for k in XS) <= 0.15
     assert max(map(abs, coin_weights(result, budget.exposures).values())) <= 0.0099
     assert not budget.needs_reduction(result)
     assert budget.limit({XS[0]: 0.05, XS[1]: 0.05}, {})[XS[0]] == 0.05
@@ -787,7 +789,6 @@ def test_profile_f_admits_twice_the_coin_delta_of_b():
 def test_profile_n_keeps_the_neutral_book_of_f_and_drops_its_directional_risk():
     """2026-12-17: the owner wants a market-neutral fund. Crisis-CTA at 10% NAV held ~-4.6% NAV net short."""
     f, n = DOUBLE_RISK, NEUTRAL
-    assert PRODUCTION_RISK_POLICY is NEUTRAL
     for field in ("xs_cap", "coin_cap", "freeze_loss", "defensive_loss", "defensive_drawdown", "sleeve_dd_scale"):
         assert getattr(n, field) == getattr(f, field), field
     assert (n.cta_cap, n.net_delta_cap, n.cta_below_reserve_exit) == (0.02, 0.02, True)
@@ -886,3 +887,178 @@ def test_cta_below_reserve_exit_reaches_the_breach_check_and_the_book(tmp_path, 
     else:
         assert budget["cta_limit_pct"] == 2.0
         assert state["sleeve_allocations_usd"]["crisis_cta"] == pytest.approx(2_000.0, abs=5.0)
+
+
+# Portfolio V1 (2026-12-17): the owner moved the fund to fixed weights for a neutral book and steady income.
+V1_WEIGHTS = {
+    "hyperevm_yield_stack": 0.45,
+    RESERVE: 0.15,
+    "cex_dex_paper": 0.20,
+    "micro_alpha_paper": 0.05,
+    "xs_funding_vr_paper": 0.07,
+    "xs_funding_shock_paper": 0.04,
+    "xs_clv_pressure_paper": 0.04,
+}
+
+
+def test_v1_is_the_live_policy_and_keeps_every_limit_of_n():
+    assert PRODUCTION_RISK_POLICY is V1
+    assert V1.target_map() == V1_WEIGHTS
+    assert sum(V1_WEIGHTS.values()) == pytest.approx(1.0)
+    assert V1_WEIGHTS[RESERVE] + V1_WEIGHTS["hyperevm_yield_stack"] == pytest.approx(0.60)
+    assert sum(V1_WEIGHTS[k] for k in XS) == pytest.approx(0.15)
+    # CLV is an admitted XS basket now: marked, limited by the XS cluster cap, cut in defensive mode.
+    assert "xs_clv_pressure_paper" in XS and "xs_clv_pressure_paper" not in QUARANTINE
+    for field in vars(NEUTRAL):
+        assert getattr(V1, field) == getattr(NEUTRAL, field), field
+
+
+def test_v1_configure_fixes_the_sleeve_caps_and_drops_the_model_smoothing():
+    base = AutopilotConfig(
+        target_weight_ewma_alpha=0.25,
+        max_rebalance_payback_days=2.8,
+        min_rebalance_gain_to_cost_ratio=2.0,
+        max_yield_stack_weight=0.50,
+        max_directional_weight=0.05,
+        max_xs_cluster_weight=0.15,
+    )
+    cfg = V1.configure(base)
+    assert dict(cfg.fixed_sleeve_caps) == {
+        k: v for k, v in V1_WEIGHTS.items() if k not in (RESERVE, "hyperevm_yield_stack")
+    }
+    assert (cfg.target_weight_ewma_alpha, cfg.max_rebalance_payback_days, cfg.min_rebalance_gain_to_cost_ratio) == (
+        1.0, 0.0, 0.0,
+    )
+    assert cfg.max_yield_stack_weight == 0.45
+    # N's limits still reach the allocator.
+    assert (cfg.max_directional_weight, cfg.max_xs_cluster_weight) == (0.02, 0.30)
+    # A stack switched off by the deployment stays off.
+    assert V1.configure(AutopilotConfig(max_yield_stack_weight=0.0)).max_yield_stack_weight == 0.0
+
+
+def test_fixed_caps_replace_model_caps_but_the_drawdown_brake_still_cuts():
+    from hl_quant.autopilot.caps import _compute_sleeve_hard_cap, _enforce_post_ewma_hard_caps
+
+    cfg = V1.configure(AutopilotConfig(enforce_readiness_caps=True, micro_alpha_unproven_cap_weight=0.03))
+
+    def cap(name: str, **info) -> float:
+        return _compute_sleeve_hard_cap(
+            name, {name: info}, cfg=cfg, internal_hlp_share=0.0, sa_confirmed=False, ma_confirmed=False
+        )
+
+    # Observation readiness and the unproven Micro-Alpha cap would zero or trim these under N.
+    assert cap("xs_clv_pressure_paper", readiness_tier="observation") == 0.04
+    assert cap("micro_alpha_paper") == 0.05
+    warn, stop = cfg.sleeve_dd_warn_pct, cfg.sleeve_dd_stop_pct
+    assert cap("cex_dex_paper", trailing_dd_pct=warn) == pytest.approx(0.10)
+    assert cap("cex_dex_paper", trailing_dd_pct=stop) == 0.0
+    # Sleeves outside V1 keep the model's own caps.
+    assert cap("xs_session_vol_paper", readiness_tier="observation") == 0.0
+    # The CUSUM brake no longer scales a V1 sleeve; the excess of a sleeve above its cap goes to Tier-0.
+    out = _enforce_post_ewma_hard_caps(
+        {"xs_funding_shock_paper": 0.04, "xs_session_vol_paper": 0.02, RESERVE: 0.94},
+        {"xs_session_vol_paper": {"readiness_tier": "observation"}},
+        cfg=cfg,
+        internal_hlp_share=0.0,
+        cusum_budget_scales={"xs_funding_shock_paper": 0.1, "xs_session_vol_paper": 0.5},
+    )
+    assert out["xs_funding_shock_paper"] == 0.04
+    assert out["xs_session_vol_paper"] == 0.0
+    assert out[RESERVE] == pytest.approx(0.96)
+
+
+def test_fixed_policy_zeroes_other_sleeves_and_parks_a_missing_book_in_tier0():
+    policy = FixedTargetPolicy(targets=(("cex_dex_paper", 0.2), ("micro_alpha_paper", 0.05), (RESERVE, 0.75)))
+    base = {"cex_dex_paper": 0.1, "crisis_cta": 0.05, "hip3_paper": 0.02, RESERVE: 0.83}
+    weights, record = policy.allocate({"cex_dex_paper": {"active": True}}, base, tier0_apr_pct=7.0)
+    assert weights == {"cex_dex_paper": 0.2, "micro_alpha_paper": 0.0, "crisis_cta": 0.0, "hip3_paper": 0.0, RESERVE: 0.8}
+    assert record["inactive_to_tier0"] == ["micro_alpha_paper"]
+
+
+def _v1_sleeves() -> dict:
+    def book(equity: float, daily: float = 0.0001, **extra) -> dict:
+        return {
+            "active": True, "equity_usd": equity, "starting_capital_usd": equity, "apr_pct": 5.0,
+            "returns": [daily] * 30, "returns_dt_hours": [24.0] * 30, "trailing_dd_pct": 0.0, **extra,
+        }
+
+    return {
+        RESERVE: {
+            "active": True, "apr_pct": 7.12, "yield_stack_healthy": True, "yield_stack_apr_pct": 11.43,
+            "yield_stack_protocol_aprs": {"felix": 12.0, "hyperlend": 11.5, "hypurrfi": 11.2, "morpho": 10.8},
+        },
+        "cex_dex_paper": book(100_000.0),
+        "micro_alpha_paper": book(100_000.0),
+        "hip3_paper": book(100_000.0),
+        "xs_funding_vr_paper": book(50_000.0),
+        # Funding-Shock bleeds into CUSUM quarantine and CLV is still in observation: V1 funds both anyway.
+        "xs_funding_shock_paper": book(50_000.0, daily=-0.002),
+        "xs_clv_pressure_paper": book(50_000.0, readiness_tier="observation"),
+    }
+
+
+def test_v1_reaches_its_weights_from_the_live_book_in_two_rebalances(tmp_path, monkeypatch):
+    """From the 2026-12-17 book under N: one step-clamped rebalance, then the rest after the cooldown."""
+    import json
+
+    import hl_quant.autopilot.tick as tick
+    from hl_quant.autopilot.reserve_guard import ReserveGuard
+
+    monkeypatch.setattr(tick, "reserve_guard", lambda root, now_ms: ReserveGuard("ok", now_ms, 0.0))
+    hour = 3_600_000
+    nav = 250_000.0
+    held = {
+        "hyperevm_yield_stack": 0.50, RESERVE: 0.3010, "xs_funding_vr_paper": 0.0876, "cex_dex_paper": 0.0815,
+        "xs_funding_shock_paper": 0.0053, "micro_alpha_paper": 0.0047, "hip3_paper": 0.01, "crisis_cta": 0.01,
+    }
+    for name in XS:
+        write_json_atomic(tmp_path / f"hl_{name}/state.json", {"equity_usd": 50_000, "positions": {}, "last_tick_ms": T0})
+    write_json_atomic(
+        tmp_path / "hl_autopilot/state.json",
+        {
+            "starting_capital_usd": nav, "gross_equity_usd": nav, "net_equity_usd": nav,
+            "pre_perf_net_equity_usd": nav, "hwm_net_share_price": 1.0,
+            "last_tick_ms": T0, "last_rebalance_ms": T0 - 6 * hour,
+            "sleeve_allocations_usd": {k: v * nav for k, v in held.items()},
+            "actual_weights": held, "target_weights": held,
+            "last_sleeve_equities": {
+                "cex_dex_paper": 100_000.0, "micro_alpha_paper": 100_000.0, "hip3_paper": 100_000.0,
+                "xs_funding_vr_paper": 50_000.0, "xs_funding_shock_paper": 50_000.0,
+            },
+            "cta_state": {"weights": {}, "last_closes": {}},
+        },
+    )
+    # The production limits on rebalancing (config/strategies/autopilot.yaml).
+    cfg = AutopilotConfig(
+        rebalance_deadband_pct=5.0, rebalance_l1_deadband_pct=10.0, min_rebalance_interval_hours=12.0,
+        max_rebalance_step_weight=0.06, reserve_to_alpha_deadband_pct=3.0, target_weight_ewma_alpha=0.25,
+        max_tier0_reserve_weight=0.15, max_yield_stack_weight=0.50, max_single_protocol_yield_stack_weight=0.15,
+        min_lookthrough_tier0_weight=0.15, max_xs_clv_pressure_weight=0.0, micro_alpha_unproven_cap_weight=0.03,
+        max_xs_cluster_weight=0.15, enable_cusum_alpha_brake=True, enforce_readiness_caps=True,
+        min_rebalance_gain_to_cost_ratio=2.0, max_rebalance_payback_days=2.8, cta_funding_cost_apr_pct=0.0,
+    )
+    market = {"closes": {"BTC": [100.0] * 75}, "mids": {"BTC": 100.0}, "funding": {}}
+
+    def tick_at(hours: int) -> dict:
+        state = run_autopilot_tick(
+            data_root=tmp_path, cfg=cfg, now_ms=T0 + hours * hour, risk_policy=V1,
+            market_snapshot=market, sleeve_snapshot=json.loads(json.dumps(_v1_sleeves())),
+        )["state"]
+        total = sum(state["sleeve_allocations_usd"].values())
+        return {k: v / total for k, v in state["sleeve_allocations_usd"].items() if v > 1.0} | {"_state": state}
+
+    first = tick_at(12)
+    state = first.pop("_state")
+    assert state["rebalances_count"] == 1
+    # CEX x DEX moves one 6% step; every other sleeve reaches V1 at once, HIP-3 and Crisis-CTA close.
+    assert first["cex_dex_paper"] == pytest.approx(0.1415, abs=1e-3)
+    for key in ("hyperevm_yield_stack", "micro_alpha_paper", *XS):
+        assert first[key] == pytest.approx(V1_WEIGHTS[key], abs=1e-3), key
+    assert "hip3_paper" not in first and "crisis_cta" not in first
+    assert first[RESERVE] == pytest.approx(0.2085, abs=1e-3)
+    assert state["risk_telemetry"]["cusum_decay_brake"]["released_by_fixed_profile"] == {"xs_funding_shock_paper": 0.1}
+    # Inside the 12h cooldown nothing moves; after it the second rebalance completes V1.
+    assert tick_at(18).pop("_state")["rebalances_count"] == 1
+    second = tick_at(25)
+    assert second.pop("_state")["rebalances_count"] == 2
+    assert second == pytest.approx(V1_WEIGHTS, abs=1e-3)
