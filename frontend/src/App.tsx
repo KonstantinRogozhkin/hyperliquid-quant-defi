@@ -51,6 +51,7 @@ import {
 } from "./routes";
 import type { AnalyticsPayload, BuildInfo, OverviewPayload, WorkspaceId } from "./types";
 import { useWalletSession, WalletSessionProvider } from "./walletSession";
+import { startVisiblePolling } from "./visibilityPolling";
 
 const ActivityWorkspace = lazy(() =>
   import("./components/ActivityWorkspace").then((m) => ({ default: m.ActivityWorkspace })),
@@ -538,18 +539,7 @@ function Desk() {
 
   useEffect(() => {
     if (refreshSec <= 0) return;
-    const id = window.setInterval(() => {
-      if (document.visibilityState === "hidden") return;
-      void loadAll();
-    }, refreshSec * 1000);
-    const onVisibility = () => {
-      if (document.visibilityState === "visible") void loadAll();
-    };
-    document.addEventListener("visibilitychange", onVisibility);
-    return () => {
-      window.clearInterval(id);
-      document.removeEventListener("visibilitychange", onVisibility);
-    };
+    return startVisiblePolling(() => void loadAll(), refreshSec * 1000, { refreshOnVisible: true });
   }, [refreshSec, loadAll]);
 
   // Navigating to a workspace that needs more than the last load fetched (full overview after Home, or

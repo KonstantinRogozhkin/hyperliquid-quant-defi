@@ -6,6 +6,7 @@ import { ShieldCheckIcon } from "@phosphor-icons/react/dist/csr/ShieldCheck";
 import { WalletIcon } from "@phosphor-icons/react/dist/csr/Wallet";
 import { useEffect, useState } from "react";
 import { apiJson } from "../apiClient";
+import { startVisiblePolling } from "../visibilityPolling";
 import { fmtPct, fmtSignedUsd, fmtUsd, num, signCls } from "../helpers";
 import { useLang } from "../i18n";
 import type { AuthSessionPayload, LiveAccountPayload, WorkspaceId } from "../types";
@@ -71,9 +72,10 @@ export function useHomeAccount(address: string | null): AccountState | null {
     };
     setState({ status: "loading" });
     load();
-    const timer = window.setInterval(load, HOME_ACCOUNT_REFRESH_MS);
+    // Paused while the tab is hidden: each tick fans out to Hyperliquid through the backend.
+    const stopPolling = startVisiblePolling(load, HOME_ACCOUNT_REFRESH_MS);
     return () => {
-      window.clearInterval(timer);
+      stopPolling();
       controller?.abort();
     };
   }, [address]);

@@ -12,6 +12,7 @@ import {
 } from "../helpers";
 import { apiErrorMessage, apiFetch, ensureOk } from "../apiClient";
 import { useLang } from "../i18n";
+import { startVisiblePolling } from "../visibilityPolling";
 import type {
   LiveAccountPayload,
   LiveArbSpreadRow,
@@ -298,24 +299,10 @@ export function LiveAccountTab({
 
   useEffect(() => {
     if (pollSec <= 0) return;
-    const id = window.setInterval(() => {
-      if (document.visibilityState === "hidden") return;
+    return startVisiblePolling(() => {
       if (showSpreads) void loadSpreads(false);
-      if (showWallet && session?.authenticated) {
-        void loadAccount();
-      }
-    }, pollSec * 1000);
-    const onVis = () => {
-      if (document.visibilityState === "visible") {
-        if (showSpreads) void loadSpreads(false);
-        if (showWallet && session?.authenticated) void loadAccount();
-      }
-    };
-    document.addEventListener("visibilitychange", onVis);
-    return () => {
-      window.clearInterval(id);
-      document.removeEventListener("visibilitychange", onVis);
-    };
+      if (showWallet && session?.authenticated) void loadAccount();
+    }, pollSec * 1000, { refreshOnVisible: true });
   }, [pollSec, showWallet, showSpreads, session?.authenticated, loadSpreads, loadAccount]);
 
   useEffect(() => {

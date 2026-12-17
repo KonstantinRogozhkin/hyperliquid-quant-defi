@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { apiErrorMessage, apiFetch, ensureOk } from "../apiClient";
+import { startVisiblePolling } from "../visibilityPolling";
 import { fmtBps, fmtPct, fx, signCls } from "../helpers";
 import { useLang } from "../i18n";
 import type {
@@ -342,14 +343,12 @@ export function LiveArbSpreadModal({
     };
 
     void loadHistory();
-    const timer = window.setInterval(() => {
-      if (document.visibilityState !== "hidden") void loadHistory();
-    }, SPREAD_POLL_MS);
+    const stopPolling = startVisiblePolling(() => void loadHistory(), SPREAD_POLL_MS);
 
     return () => {
       alive = false;
       activeController?.abort();
-      window.clearInterval(timer);
+      stopPolling();
     };
   }, [row.coin, row.venue, row.short_hl]);
 
