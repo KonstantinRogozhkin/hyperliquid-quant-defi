@@ -1,0 +1,84 @@
+{
+ "result": {
+  "asset_tier_concentration": [
+   {
+    "label": "Stablecoin Lending (Tier-0)",
+    "share_pct": 73.8,
+    "usd": 73800.0
+   },
+   {
+    "label": "Crypto - CEXxDEX Neutral",
+    "share_pct": 10.0,
+    "usd": 10000.0
+   },
+   {
+    "label": "Cash / USDC",
+    "share_pct": 8.2,
+    "usd": 8200.0
+   },
+   {
+    "label": "Crypto - Boros Fixed Funding",
+    "share_pct": 6.0,
+    "usd": 6000.0
+   },
+   {
+    "label": "Crypto - Event-Driven / Directional-Tilted",
+    "share_pct": 2.0,
+    "usd": 2000.0
+   }
+  ],
+  "leverage_by_strategy": [
+   {
+    "current_leverage": 0.0,
+    "id": "autopilot",
+    "leverage_30d_avg": 0.0,
+    "leverage_30d_max": 0.0,
+    "nav_guard_triggers": 0,
+    "net_exposure_pct": 0.0,
+    "strategy": "Capital Autopilot"
+   },
+   {
+    "current_leverage": 0.0,
+    "id": "cex_dex_paper",
+    "leverage_30d_avg": 0.0,
+    "leverage_30d_max": 0.0,
+    "nav_guard_triggers": 0,
+    "net_exposure_pct": 0.0,
+    "strategy": "CEX×DEX Multi-Venue (HL×OKX/Bybit/Bin)"
+   }
+  ],
+  "total_nav_guard_triggers": 0,
+  "venue_concentration": [
+   {
+    "label": "HyperEVM Lending (Morpho/Felix)",
+    "share_pct": 73.8,
+    "usd": 73800.0
+   },
+   {
+    "label": "Cash / USDC",
+    "share_pct": 8.2,
+    "usd": 8200.0
+   },
+   {
+    "label": "Pendle Boros",
+    "share_pct": 6.0,
+    "usd": 6000.0
+   },
+   {
+    "label": "HyperCore",
+    "share_pct": 5.0,
+    "usd": 5000.0
+   },
+   {
+    "label": "OKX",
+    "share_pct": 5.0,
+    "usd": 5000.0
+   },
+   {
+    "label": "HyperCore Perp (Micro-Alpha)",
+    "share_pct": 2.0,
+    "usd": 2000.0
+   }
+  ]
+ }
+}

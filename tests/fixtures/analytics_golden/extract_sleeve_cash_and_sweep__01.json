@@ -1,0 +1,15 @@
+{
+ "result": {
+  "deployed_usd": 0.0,
+  "foregone_tier0_yield_usd_per_day": 0.0,
+  "hlp_or_tier0_swept_usd": 25114.66,
+  "hlp_reserve_usd": 0.0,
+  "idle_cash_drag_usd_per_day": 0.0,
+  "reserve_apr_pct": 7.12,
+  "reserve_sweep_enabled": true,
+  "reserve_yield_usd": 14.91,
+  "tier0_swept_usd": 25114.66,
+  "uninvested_cash_pct": 0.0,
+  "uninvested_cash_usd": 0.0
+ }
+}

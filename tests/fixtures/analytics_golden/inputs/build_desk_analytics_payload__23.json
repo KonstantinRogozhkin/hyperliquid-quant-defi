@@ -1,0 +1,42 @@
+{
+ "args": [
+  {
+   "__path__": "."
+  }
+ ],
+ "call": "build_desk_analytics_payload",
+ "env": {
+  "HL_DISABLE_DOTENV": "1",
+  "HL_TESTNET_LIQUIDITY_CTX_SOURCE": "testnet"
+ },
+ "files": {
+  "hl_micro_alpha_paper/state.json": {
+   "__text__": "{\"equity_usd\": 25115.28, \"starting_capital_usd\": 25000.0, \"cum_funding_usd\": 2.48, \"cum_bounce_pnl_usd\": 0.0, \"cum_settlement_price_pnl_usd\": 111.83, \"cum_idle_yield_usd\": 15.53, \"cum_costs_usd\": 14.56, \"open_unhedged_beta_usd\": 0.0, \"positions\": {}}"
+  },
+  "hl_micro_alpha_paper/ticks.parquet": {
+   "__parquet__": {
+    "columns": [
+     "tick_ms",
+     "equity_usd"
+    ],
+    "data": [
+     [
+      1796058000000,
+      25000.0
+     ],
+     [
+      1796490000000,
+      25115.28
+     ]
+    ],
+    "dtypes": {
+     "equity_usd": "float64",
+     "tick_ms": "int64"
+    }
+   }
+  }
+ },
+ "kwargs": {},
+ "now_ms": 1797545542014,
+ "test": "tests/test_wave4_pr1_autopilot_yield_cta_statarb.py::test_micro_alpha_payback_neutrality_doctor_check10_inv06_and_disabled_freshness"
+}

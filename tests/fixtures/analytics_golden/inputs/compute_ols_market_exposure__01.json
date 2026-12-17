@@ -1,0 +1,77 @@
+{
+ "args": [
+  {
+   "sp": {
+    "__tuple__": [
+     "Spot+Perp",
+     {
+      "__series__": {
+       "dtype": "float64",
+       "index": [
+        "2026-09-01",
+        "2026-09-02",
+        "2026-09-03",
+        "2026-09-07",
+        "2026-09-08",
+        "2026-09-09",
+        "2026-09-10"
+       ],
+       "name": null,
+       "values": [
+        1.0,
+        1.0005,
+        1.00100025,
+        1.0030037525009374,
+        1.0035052543771878,
+        1.0040070070043763,
+        1.0045090105078784
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "__series__": {
+    "dtype": "float64",
+    "index": [
+     "2026-09-01",
+     "2026-09-02",
+     "2026-09-03",
+     "2026-09-04",
+     "2026-09-05",
+     "2026-09-06",
+     "2026-09-07",
+     "2026-09-08",
+     "2026-09-09",
+     "2026-09-10"
+    ],
+    "name": null,
+    "values": [
+     100.0,
+     101.0,
+     102.0,
+     103.0,
+     104.0,
+     105.0,
+     94.5,
+     95.5,
+     96.5,
+     97.5
+    ]
+   }
+  }
+ ],
+ "call": "compute_ols_market_exposure",
+ "env": {
+  "HL_DISABLE_DOTENV": "1",
+  "HL_TESTNET_LIQUIDITY_CTX_SOURCE": "testnet"
+ },
+ "files": {},
+ "kwargs": {
+  "factor_name": "BTC",
+  "min_overlap": 3
+ },
+ "now_ms": 1797545514385,
+ "test": "tests/test_audit_fixes_2026_11_27_stage2.py::test_analytics_consecutive_day_gap_guard_and_autopilot_look_through"
+}

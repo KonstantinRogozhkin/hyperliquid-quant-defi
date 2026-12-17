@@ -1,0 +1,95 @@
+{
+ "args": [
+  {
+   "__path__": "."
+  }
+ ],
+ "call": "build_consolidated_risk_exposure",
+ "env": {
+  "HL_DISABLE_DOTENV": "1",
+  "HL_TESTNET_LIQUIDITY_CTX_SOURCE": "testnet"
+ },
+ "files": {
+  "hl_hip3_paper/state.json": {
+   "__text__": "{\"equity_usd\": 50000.0, \"last_tick_ms\": 1795780800000, \"positions\": {}}"
+  },
+  "hl_hip3_paper/ticks.parquet": {
+   "__parquet__": {
+    "columns": [
+     "ts_ms",
+     "equity_usd",
+     "gross_notional_usd",
+     "gross_leverage"
+    ],
+    "data": [
+     [
+      1795752000000,
+      50000.0,
+      30000.0,
+      null
+     ],
+     [
+      1795766400000,
+      50000.0,
+      30000.0,
+      null
+     ],
+     [
+      1795780800000,
+      50000.0,
+      0.0,
+      0.0
+     ]
+    ],
+    "dtypes": {
+     "equity_usd": "float64",
+     "gross_leverage": "float64",
+     "gross_notional_usd": "float64",
+     "ts_ms": "int64"
+    }
+   }
+  },
+  "hl_spot_perp_paper/state.json": {
+   "__text__": "{\"starting_capital_usd\": 100000.0, \"equity_usd\": 99900.0, \"positions\": {}}"
+  },
+  "hl_spot_perp_paper/ticks.parquet": {
+   "__parquet__": {
+    "columns": [
+     "tick_ms",
+     "equity_usd",
+     "nav_guard_triggered"
+    ],
+    "data": [
+     [
+      1795752000000,
+      98800.0,
+      false
+     ],
+     [
+      1795766400000,
+      70000.0,
+      true
+     ],
+     [
+      1795809600000,
+      99600.0,
+      false
+     ],
+     [
+      1795852800000,
+      99900.0,
+      false
+     ]
+    ],
+    "dtypes": {
+     "equity_usd": "float64",
+     "nav_guard_triggered": "bool",
+     "tick_ms": "int64"
+    }
+   }
+  }
+ },
+ "kwargs": {},
+ "now_ms": 1797545516680,
+ "test": "tests/test_goal_wave3_analytics_api_scheduler_ops.py::test_h02_h03_m08_intraday_max_dd_nav_guard_filter_leverage_backfill_and_simple_ols"
+}

@@ -1,0 +1,80 @@
+{
+ "result": {
+  "apy_min_days": 14.0,
+  "category": "Market Neutral",
+  "current_dd_gross_pct": 0.0,
+  "current_dd_net_pct": 0.0,
+  "current_underwater_days": 0.0,
+  "current_underwater_net_days": 0.0,
+  "days_tracked": 20,
+  "dd_recovery_days": 2.0,
+  "dd_recovery_net_days": 2.0,
+  "elapsed_days": 19.0,
+  "equity_usd": null,
+  "fee_schedule": "1% mgmt / 20% HWM",
+  "gross_apy": {
+   "30d": null,
+   "7d": null,
+   "all_time": 97.6,
+   "ytd": 97.6
+  },
+  "gross_returns": {
+   "30d": null,
+   "7d": 1.46,
+   "all_time": 3.61,
+   "ytd": 3.61
+  },
+  "id": "long_strat",
+  "is_benchmark": false,
+  "longest_loss_streak": 1,
+  "longest_loss_streak_net": 1,
+  "longest_win_streak": 3,
+  "longest_win_streak_net": 3,
+  "max_dd_gross_pct": 0.05,
+  "max_dd_net_pct": 0.04,
+  "monthly_gross": [
+   {
+    "months": {
+     "11": 3.61
+    },
+    "partial_first_month": null,
+    "year": 2026,
+    "ytd": 3.61
+   }
+  ],
+  "monthly_net": [
+   {
+    "months": {
+     "11": 2.84
+    },
+    "partial_first_month": null,
+    "year": 2026,
+    "ytd": 2.84
+   }
+  ],
+  "name": "Long",
+  "net_apy": {
+   "30d": null,
+   "7d": null,
+   "all_time": 71.37,
+   "ytd": 71.37
+  },
+  "net_returns": {
+   "30d": null,
+   "7d": 1.16,
+   "all_time": 2.84,
+   "ytd": 2.84
+  },
+  "observations": 20,
+  "positive_days_net_pct": 78.9,
+  "positive_days_pct": 78.9,
+  "psr_gross_pct": 99.89,
+  "psr_net_pct": 99.95,
+  "share_price_gross": 1.0361,
+  "share_price_net": 1.0284,
+  "sharpe_gross": 28.4,
+  "sharpe_net": 25.87,
+  "sortino_gross": 155.38,
+  "sortino_net": 141.5
+ }
+}

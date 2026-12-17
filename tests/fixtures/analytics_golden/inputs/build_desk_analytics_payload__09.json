@@ -1,0 +1,103 @@
+{
+ "args": [
+  {
+   "__path__": "."
+  }
+ ],
+ "call": "build_desk_analytics_payload",
+ "env": {
+  "HL_DISABLE_DOTENV": "1",
+  "HL_TESTNET_LIQUIDITY_CTX_SOURCE": "testnet"
+ },
+ "files": {
+  "hl_autopilot/state.json": {
+   "__text__": "{\"starting_capital_usd\": 250000.0, \"gross_equity_usd\": 250100.0, \"net_equity_usd\": 250080.0, \"sleeve_allocations_usd\": {\"metamodel_paper\": 25000.0, \"spot_perp_paper\": 87500.0}, \"sleeves\": [{\"name\": \"metamodel_paper\", \"allocation_usd\": 25000.0, \"actual_weight_pct\": 10.0, \"target_weight_pct\": 10.0}]}"
+  },
+  "hl_metamodel/state.json": {
+   "__text__": "{\"starting_capital_usd\": 100000.0, \"equity_usd\": 99600.0, \"positions\": {\"HYPE\": {\"hl_weight\": -0.05, \"cex_weight\": 0.05, \"cex_venue\": \"bybit\", \"cum_pnl_usd\": -12.0}}}"
+  },
+  "hl_metamodel/ticks.parquet": {
+   "__parquet__": {
+    "columns": [
+     "tick_hour_ms",
+     "equity_usd",
+     "gross_hl",
+     "gross_cex"
+    ],
+    "data": [
+     [
+      1795964400000,
+      100000.0,
+      0.5,
+      0.2
+     ],
+     [
+      1796050800000,
+      99600.0,
+      0.4,
+      0.2
+     ]
+    ],
+    "dtypes": {
+     "equity_usd": "float64",
+     "gross_cex": "float64",
+     "gross_hl": "float64",
+     "tick_hour_ms": "int64"
+    }
+   }
+  },
+  "hl_mm_paper_queue/summary.json": {
+   "__text__": "{\"observed_at_ms\": 1796050740000, \"observed_at_utc\": \"2026-11-30 14:59:00 UTC\", \"starting_capital_usd\": 10000.0, \"equity_usd\": 10012.5, \"summaries\": {\"BTC\": {\"inventory_usd\": 450.0, \"fills_count\": 10, \"vw_markout_5s_bps\": 1.8, \"net_pnl_usd\": 8.0}, \"ETH\": {\"inventory_usd\": 0.0, \"fills_count\": 8, \"vw_markout_5s_bps\": 1.1, \"net_pnl_usd\": 4.5}}}"
+  },
+  "hl_mm_paper_queue/ticks.parquet": {
+   "__parquet__": {
+    "columns": [
+     "tick_ms",
+     "equity_usd"
+    ],
+    "data": [
+     [
+      1795964400000,
+      10000.0
+     ],
+     [
+      1796050800000,
+      10012.5
+     ]
+    ],
+    "dtypes": {
+     "equity_usd": "float64",
+     "tick_ms": "int64"
+    }
+   }
+  },
+  "hl_mm_testnet/summary.json": {
+   "__text__": "{\"starting_capital_usd\": 10000.0, \"equity_usd\": 9900.0, \"summaries\": {\"SOL\": {\"inventory_usd\": 100.0}}}"
+  },
+  "hl_spot_perp_paper/ticks.parquet": {
+   "__parquet__": {
+    "columns": [
+     "tick_ms",
+     "equity_usd"
+    ],
+    "data": [
+     [
+      1795964400000,
+      100000.0
+     ],
+     [
+      1796050800000,
+      100120.0
+     ]
+    ],
+    "dtypes": {
+     "equity_usd": "float64",
+     "tick_ms": "int64"
+    }
+   }
+  }
+ },
+ "kwargs": {},
+ "now_ms": 1797545540326,
+ "test": "tests/test_experiments_separation.py::test_payback_analytics_and_metrics_separate_experiments_and_core_open_positions"
+}

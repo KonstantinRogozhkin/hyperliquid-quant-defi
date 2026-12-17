@@ -1,0 +1,30 @@
+{
+ "args": [
+  {
+   "__path__": "paper"
+  },
+  {
+   "days_tracked": 5,
+   "equity_usd": 49999.0,
+   "id": "mm_paper_queue",
+   "max_dd_net_pct": 0.05,
+   "net_returns": {
+    "all_time": -0.01
+   },
+   "share_price_net": 0.99998
+  }
+ ],
+ "call": "compute_strategy_readiness_and_capacity",
+ "env": {
+  "HL_DISABLE_DOTENV": "1",
+  "HL_TESTNET_LIQUIDITY_CTX_SOURCE": "testnet"
+ },
+ "files": {
+  "paper/hl_mm_paper_queue/summary.json": {
+   "__text__": "{\n  \"equity_usd\": 49999.0,\n  \"summaries\": {\n    \"xyz:NET\": {\n      \"net_pnl_usd\": -1.0,\n      \"cum_maker_fees_usd\": 2.0,\n      \"inventory_usd\": 50.0,\n      \"fills_count\": 20\n    }\n  }\n}"
+  }
+ },
+ "kwargs": {},
+ "now_ms": 1797545517784,
+ "test": "tests/test_pr_a_autopilot_cta_readiness_spotperp.py::test_mm_readiness_preserves_maker_rebate_sign"
+}
