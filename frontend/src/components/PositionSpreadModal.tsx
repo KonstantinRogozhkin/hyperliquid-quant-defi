@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { apiFetch } from "../apiClient";
 import type { GlossaryKey } from "../glossary";
 import { fmtGrouped, fmtPct, fmtPx, fmtUsd, fx, num, signCls } from "../helpers";
 export { fmtPx };
@@ -523,10 +524,9 @@ export function PositionSpreadModal({
     const controller = new AbortController();
     const qs = new URLSearchParams({ strategy_id: deal.strategy_id, symbol: deal.symbol });
     const load = () =>
-      fetch(`/api/v1/positions/spread-history?${qs.toString()}`, { signal: controller.signal })
+      apiFetch(`/api/v1/positions/spread-history?${qs.toString()}`, { signal: controller.signal })
         .then((r) => {
-          if (r.status === 404) throw new Error("not_found");
-          if (!r.ok) throw new Error(`HTTP ${r.status}`);
+          if (!r.ok) throw new Error(r.status === 404 ? "not_found" : `HTTP ${r.status}`);
           return r.json() as Promise<PositionSpreadPayload>;
         })
         .then((d) => {

@@ -5,6 +5,8 @@ import { CreditCardIcon } from "@phosphor-icons/react/dist/csr/CreditCard";
 import { ShieldCheckIcon } from "@phosphor-icons/react/dist/csr/ShieldCheck";
 import { WalletIcon } from "@phosphor-icons/react/dist/csr/Wallet";
 import { useEffect, useState } from "react";
+import { apiJson } from "../apiClient";
+import { startVisiblePolling } from "../visibilityPolling";
 import { fmtPct, fmtSignedUsd, fmtUsd, num, signCls } from "../helpers";
 import { useLang } from "../i18n";
 import type { AuthSessionPayload, LiveAccountPayload, WorkspaceId } from "../types";
@@ -59,14 +61,8 @@ export function useHomeAccount(address: string | null): AccountState | null {
       controller?.abort();
       const current = new AbortController();
       controller = current;
-      fetch(`/api/v1/live/account?${qs.toString()}`, {
-        cache: "no-store",
-        credentials: "same-origin",
-        signal: current.signal,
-      })
-        .then(async (res) => {
-          if (!res.ok) throw new Error(`HTTP ${res.status}`);
-          const account = (await res.json()) as LiveAccountPayload;
+      apiJson<LiveAccountPayload>(`/api/v1/live/account?${qs.toString()}`, { signal: current.signal })
+        .then((account) => {
           if (!account?.summary) throw new Error("empty account payload");
           if (!current.signal.aborted) setState({ status: "ok", account });
         })
@@ -76,9 +72,10 @@ export function useHomeAccount(address: string | null): AccountState | null {
     };
     setState({ status: "loading" });
     load();
-    const timer = window.setInterval(load, HOME_ACCOUNT_REFRESH_MS);
+    // Paused while the tab is hidden: each tick fans out to Hyperliquid through the backend.
+    const stopPolling = startVisiblePolling(load, HOME_ACCOUNT_REFRESH_MS);
     return () => {
-      window.clearInterval(timer);
+      stopPolling();
       controller?.abort();
     };
   }, [address]);

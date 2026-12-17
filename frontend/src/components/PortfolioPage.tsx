@@ -1,5 +1,6 @@
 import { ArrowLeftIcon } from "@phosphor-icons/react/dist/csr/ArrowLeft";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { apiFetch, apiJson, ensureOk } from "../apiClient";
 import { FETCH_TIMEOUT_MS, fmtGrouped, fmtInt, fmtPct, fmtSignedUsd, fmtUsd, fx, num, signCls } from "../helpers";
 import { useLang } from "../i18n";
 import { sleeveDisplayName } from "../strategyGuides";
@@ -367,14 +368,15 @@ export function PortfolioPage({
     abortRef.current = controller;
     const timeoutId = window.setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
     try {
-      const res = await fetch(`/api/v1/portfolios/${encodeURIComponent(portfolioId)}`, { cache: "no-store", signal: controller.signal });
+      const url = `/api/v1/portfolios/${encodeURIComponent(portfolioId)}`;
+      const res = await apiFetch(url, { signal: controller.signal });
       if (res.status === 404) {
         if (controller.signal.aborted) return;
         setPayload(null);
         setLoadState("not_found");
         return;
       }
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      await ensureOk(res, url);
       const body = (await res.json()) as PortfolioDetailPayload;
       if (controller.signal.aborted) return;
       setPayload(body);
@@ -404,9 +406,7 @@ export function PortfolioPage({
     liveAbortRef.current = controller;
     const timeoutId = window.setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
     try {
-      const res = await fetch("/api/v1/portfolios/live", { cache: "no-store", signal: controller.signal });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const body = (await res.json()) as PortfolioLivePayload;
+      const body = await apiJson<PortfolioLivePayload>("/api/v1/portfolios/live", { signal: controller.signal });
       if (controller.signal.aborted) return;
       setLive(body && body.marks && body.portfolios && !Array.isArray(body.portfolios) ? body : null);
       setNowMs(Date.now());

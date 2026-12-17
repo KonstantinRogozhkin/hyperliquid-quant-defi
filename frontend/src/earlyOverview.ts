@@ -4,6 +4,8 @@
  * first paint without touching browser storage or unit-test `App` imports.
  */
 
+import { apiFetch } from "./apiClient";
+
 let inflightOverview: Promise<Response> | null = null;
 let inflightController: AbortController | null = null;
 let inflightUrl: string | null = null;
@@ -13,7 +15,7 @@ export function startEarlyOverviewFetch(url: string = "/api/v1/overview"): void 
   if (inflightOverview !== null || typeof fetch !== "function") return;
   try {
     const ctrl = typeof AbortController === "function" ? new AbortController() : null;
-    const p = fetch(url, { cache: "no-store", signal: ctrl?.signal });
+    const p = apiFetch(url, { signal: ctrl?.signal });
     // Prevent unhandled-rejection noise if the tab closes or aborts before consumption.
     p.catch(() => {});
     inflightOverview = p;

@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { apiFetch } from "../apiClient";
 import { fmtBps, fmtPct, fx, num, signCls } from "../helpers";
 import { useLang } from "../i18n";
 import { decodeReason, splitReasons } from "../scannerReasons";
@@ -271,10 +272,9 @@ export function ScannerPairModal({
     }
     if (source) qs.set("source", source);
     const load = () =>
-      fetch(`/api/v1/scanner/pair-history?${qs.toString()}`, { signal: controller.signal })
+      apiFetch(`/api/v1/scanner/pair-history?${qs.toString()}`, { signal: controller.signal })
         .then((r) => {
-          if (r.status === 404) throw new Error("not_found");
-          if (!r.ok) throw new Error(`HTTP ${r.status}`);
+          if (!r.ok) throw new Error(r.status === 404 ? "not_found" : `HTTP ${r.status}`);
           return r.json() as Promise<ScannerPairPayload>;
         })
         .then((d) => {

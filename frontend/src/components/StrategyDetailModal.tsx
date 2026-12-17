@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { apiJson } from "../apiClient";
 import type { GlossaryKey } from "../glossary";
 import { fmtPct, fmtPctNum, fmtScore, fmtUsd, fx, num, signCls } from "../helpers";
 import { useLang } from "../i18n";
@@ -333,11 +334,7 @@ export function StrategyDetailModal({
     let alive = true;
     setData(null);
     setErr(null);
-    fetch(`/api/v1/strategies/${encodeURIComponent(strategyId)}`)
-      .then((r) => {
-        if (!r.ok) throw new Error(`HTTP ${r.status}`);
-        return r.json() as Promise<StrategyDetailPayload>;
-      })
+    apiJson<StrategyDetailPayload>(`/api/v1/strategies/${encodeURIComponent(strategyId)}`)
       .then((d) => {
         if (alive) setData(d);
       })
