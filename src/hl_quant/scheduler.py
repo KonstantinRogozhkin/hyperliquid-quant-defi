@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from bisect import bisect_right
 from concurrent.futures import Future, ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from functools import cached_property
 import html
@@ -345,6 +345,8 @@ RUN_TRIGGER_RISK_WATCH = "risk_watch"
 RUN_TRIGGER_DEFERRED_RETRY = "deferred_retry"
 RUN_TRIGGER_BOOTSTRAP = "bootstrap"
 RUN_TRIGGER_MANUAL = "manual"
+# An exit-only tick of a paper book started by the live stop watch (``hl_quant.live_stop_watch``).
+RUN_TRIGGER_LIVE_STOP = "live_stop"
 RUN_TRIGGERS: frozenset[str] = frozenset(
     {
         RUN_TRIGGER_CRON,
@@ -352,6 +354,7 @@ RUN_TRIGGERS: frozenset[str] = frozenset(
         RUN_TRIGGER_DEFERRED_RETRY,
         RUN_TRIGGER_BOOTSTRAP,
         RUN_TRIGGER_MANUAL,
+        RUN_TRIGGER_LIVE_STOP,
     }
 )
 
@@ -2041,6 +2044,8 @@ class WorkerScheduler:
         self._last_failure_alert_dt: dict[str, datetime] = {}
         self._alerted_failed_jobs: set[str] = set()
         self._queued_or_running: dict[str, int] = {}
+        # Last live-stop exit-only start per book (ms), so one breach starts at most one tick per cooldown.
+        self._live_stop_last_ms: dict[str, int] = {}
         # Jobs the startup bootstrap still has to seed. Dependents keep waiting on them (so they
         # never run on a missing upstream artifact), but a reservation is dropped as soon as any
         # healthy run of that job finishes, so a pool run does not leave dependents stuck until
@@ -3498,6 +3503,65 @@ class WorkerScheduler:
                     print(f"[hl-worker] paper risk watch failed ({type(exc).__name__})", file=sys.stderr, flush=True)
                 self._risk_wakeup.wait(max(1.0, 60.0 - (time.monotonic() - started)))
 
+    @staticmethod
+    def _exit_only_job(job: JobSpec) -> JobSpec:
+        """The same book job (name, locks, timeout) running its ``--exit-only`` tick."""
+        base_cmd = job.build_command
+
+        def _cmd(root: Path, data_dir: Path, tg: bool) -> list[str]:
+            cmd = list(base_cmd(root, data_dir, tg))
+            return cmd if "--exit-only" in cmd else [*cmd, "--exit-only"]
+
+        return replace(job, build_command=_cmd, retries=0)
+
+    def check_live_stops_once(self, now_ms: int | None = None) -> list[str]:
+        """One pass of the live stop watch; returns the books it started an exit-only tick for."""
+        from hl_quant.hl_live_marks import load_live_marks
+        from hl_quant.live_stop_watch import LIVE_STOP_BOOKS, scan_books
+
+        now = int(time.time() * 1000) if now_ms is None else int(now_ms)
+        jobs = {j.name: j for j in self.jobs if j.name in LIVE_STOP_BOOKS and j.is_enabled()[0]}
+        if not jobs:
+            return []
+        marks = load_live_marks(self.paper_dir, now_ms=now)
+        now_utc = datetime.fromtimestamp(now / 1000.0, tz=timezone.utc)
+
+        def _next_slot_ms(name: str) -> int | None:
+            try:
+                return int(jobs[name].next_run_utc(now_utc).timestamp() * 1000)
+            except Exception:
+                return None
+
+        started: list[str] = []
+        for name, breach in scan_books(
+            self.paper_dir,
+            marks,
+            now_ms=now,
+            job_names=list(jobs),
+            next_slot_ms=_next_slot_ms,
+            last_trigger_ms=self._live_stop_last_ms,
+            is_running=self._is_job_running,
+        ):
+            if self._stop_event.is_set():
+                break
+            self._live_stop_last_ms[name] = now
+            print(f"[hl-worker] live stop breach in {name}: {breach.summary()}; running exit-only tick", flush=True)
+            self.run_job(self._exit_only_job(jobs[name]), quiet=True, trigger=RUN_TRIGGER_LIVE_STOP)
+            started.append(name)
+        return started
+
+    def _watch_live_stops(self) -> None:
+        """Check paper-book stops against live prices between ticks (see ``hl_quant.live_stop_watch``)."""
+        from hl_quant.live_stop_watch import POLL_SECONDS
+
+        while not self._stop_event.is_set():
+            started = time.monotonic()
+            try:
+                self.check_live_stops_once()
+            except Exception as exc:
+                print(f"[hl-worker] live stop watch failed ({type(exc).__name__})", file=sys.stderr, flush=True)
+            self._stop_event.wait(max(1.0, POLL_SECONDS - (time.monotonic() - started)))
+
     def run_forever(self, *, bootstrap: bool = True, poll_seconds: float = 15.0) -> None:
         def _handle_stop(signum: int, _frame: Any) -> None:
             print(f"[hl-worker] received signal {signum}; forwarding SIGTERM to children...", flush=True)
@@ -3515,6 +3579,10 @@ class WorkerScheduler:
             threading.Thread(
                 target=self._watch_paper_risk, args=(allocator,), name="hl-paper-risk", daemon=True
             ).start()
+        from hl_quant.live_stop_watch import LIVE_STOP_BOOKS, live_stop_watch_enabled
+
+        if live_stop_watch_enabled() and any(j.name in LIVE_STOP_BOOKS for j in self.jobs):
+            threading.Thread(target=self._watch_live_stops, name="hl-live-stops", daemon=True).start()
         bootstrap_thread: threading.Thread | None = None
         if bootstrap:
             bootstrap_thread = threading.Thread(

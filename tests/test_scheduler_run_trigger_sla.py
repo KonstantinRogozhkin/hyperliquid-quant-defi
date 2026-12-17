@@ -20,6 +20,7 @@ from hl_quant.scheduler import (
     RUN_TRIGGER_BOOTSTRAP,
     RUN_TRIGGER_CRON,
     RUN_TRIGGER_DEFERRED_RETRY,
+    RUN_TRIGGER_LIVE_STOP,
     RUN_TRIGGER_MANUAL,
     RUN_TRIGGER_RISK_WATCH,
     RUN_TRIGGERS,
@@ -145,6 +146,7 @@ def test_trigger_vocabulary_is_stable() -> None:
         RUN_TRIGGER_DEFERRED_RETRY,
         RUN_TRIGGER_BOOTSTRAP,
         RUN_TRIGGER_MANUAL,
+        RUN_TRIGGER_LIVE_STOP,
     }
     assert RUN_TRIGGER_CRON == "cron"
 
