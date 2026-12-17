@@ -127,6 +127,24 @@ def plan_targets(
     stops: StopDecisions,
     rebalance: RebalancePlan,
 ) -> None:
+    if cfg.use_promoted_alpha_pool and (not rebalance.rebal_due or valuation.dd_cur >= cfg.dd_halt_entries_pct):
+        # The pool trades every rebalance_interval_hours, but admission requires a model tracker and
+        # pool_summary.json no older than 3h and within 15 min of the latest tick, and the tracker
+        # credits at most 2h per step. Evaluate the models every tick; only a rebalance trades them.
+        weight_model(
+            live_ctxs=ctxs,
+            candles_by_coin=candles,
+            funding_by_coin=fund_hist,
+            now_ms=ts_ms,
+            cfg=cfg,
+            prev_weights=None,
+            effective_gross_leverage=cfg.target_gross_leverage,
+            equity_usd=valuation.mid_equity,
+            held_coins=frozenset(valuation.positions.keys()),
+            precomputed_betas=precomputed_betas,
+            cooldown_coins=stops.active_stop_excluded,
+            state_dir=state_dir,
+        )
     if rebalance.rebal_due:
         # Drawdown brake: halve leverage above dd_half_leverage_pct, flatten above dd_halt_entries_pct
         eff_gross = 0.0
