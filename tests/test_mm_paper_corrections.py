@@ -124,3 +124,62 @@ def test_paper_tick_applies_the_restatement(tmp_path: Path) -> None:
     assert res["net_pnl_usd"] > -15.0
     ticks = pd.read_parquet(tmp_path / "hl_mm_paper_queue" / "ticks.parquet")
     assert ticks.loc[ticks["tick_ms"] == T, "tick_pnl_usd"].item() == pytest.approx(-5.3062, abs=1e-4)
+
+
+def test_script_restates_history_when_no_coin_is_eligible(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Prod 2026-12-16: AUTO found no eligible coin, so the job exited before any MM tick function ran."""
+    from typer.testing import CliRunner
+
+    import scripts.analytics.run_hl_mm_paper_tick as mm_tick
+
+    _seed(tmp_path / "hl_mm_paper_queue")
+    monkeypatch.setattr(mm_tick, "_fetch_hip3_markets_safe", lambda _client: [])
+    monkeypatch.setattr(mm_tick.mm, "discover_mm_target_coins", lambda *_a, **_kw: ())
+    monkeypatch.setattr(mm_tick.onchain, "load_h2_liq_wall_biases", lambda _d: {})
+    monkeypatch.setattr(mm_tick.onchain, "load_h6_mark_oracle_biases", lambda _d: {})
+    monkeypatch.setattr(mm_tick, "load_liq_cascade_biases", lambda _d: {})
+
+    res = CliRunner().invoke(mm_tick.app, ["--data-root", str(tmp_path), "--coins", "AUTO"])
+
+    assert res.exit_code == 0, res.output
+    payload = json.loads(res.stdout.strip())
+    assert payload["status"] == "no_eligible_coins"
+    assert payload["equity_usd"] == pytest.approx(10_000.0 - 0.0485 - 10.1837, abs=0.01)
+    doc, ticks = _read(tmp_path / "hl_mm_paper_queue")
+    assert doc["summaries"]["xyz:SNXX"]["cum_inventory_mtm_usd"] == pytest.approx(0.0, abs=1e-9)
+    assert ticks.loc[ticks["tick_ms"] == T, "tick_pnl_usd"].item() == pytest.approx(-5.3062, abs=1e-4)
+
+
+def test_idle_run_marks_summary_and_next_tick_clears_it(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """No eligible coin: the summary says why and is refreshed, so freshness SLA does not read it as a stall."""
+    from typer.testing import CliRunner
+
+    import scripts.analytics.run_hl_mm_paper_tick as mm_tick
+
+    out = tmp_path / "hl_mm_paper_queue"
+    _seed(out)
+    monkeypatch.setattr(mm_tick, "_fetch_hip3_markets_safe", lambda _client: [])
+    monkeypatch.setattr(mm_tick.mm, "discover_mm_target_coins", lambda *_a, **_kw: ())
+    monkeypatch.setattr(mm_tick.onchain, "load_h2_liq_wall_biases", lambda _d: {})
+    monkeypatch.setattr(mm_tick.onchain, "load_h6_mark_oracle_biases", lambda _d: {})
+    monkeypatch.setattr(mm_tick, "load_liq_cascade_biases", lambda _d: {})
+
+    res = CliRunner().invoke(mm_tick.app, ["--data-root", str(tmp_path), "--coins", "AUTO"])
+
+    assert res.exit_code == 0, res.output
+    doc, _ = _read(out)
+    assert doc["idle_reason"] == "no_eligible_coins"
+    assert doc["idle_checked_at_ms"] > 0
+    assert doc["summaries"]["HYPE"]["net_pnl_usd"] == pytest.approx(-10.1837)  # state itself is untouched
+
+    keep = {"xyz:NVDA": ([(99.96, 100.0)], [(100.04, 100.0)])}
+    res2 = mm.run_mm_paper_queue_tick(
+        tmp_path,
+        coins=("xyz:NVDA",),
+        snapshots=keep,
+        params=mm.ASParams.retargeted_hip3_growth(),
+        now_ms=T + 8 * 86_400_000,
+        out_subdir="hl_mm_paper_queue",
+    )
+    assert "idle_reason" not in res2
+    assert "idle_reason" not in _read(out)[0]
