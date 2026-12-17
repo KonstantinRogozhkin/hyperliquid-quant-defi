@@ -28,18 +28,46 @@ export function fmtInt(v: unknown, suffix = ""): string {
   return `${sign}${groupThousands(String(Math.abs(rounded)))}${suffix}`;
 }
 
-/** Format a quantity or decimal number with space thousands grouping and trimmed trailing zeros. */
-export function fmtGrouped(v: unknown, maxDigits = 4): string {
+/**
+ * Format a quantity or decimal number with space thousands grouping and trimmed trailing zeros.
+ * `signed` prefixes positive values with "+" (values that snap to "0" stay unsigned).
+ */
+export function fmtGrouped(v: unknown, maxDigits = 4, signed = false): string {
   const n = num(v);
   if (n === null) return "—";
   const effDigits = Math.max(0, maxDigits);
   const abs = Math.abs(n);
   const threshold = effDigits > 0 ? 0.5 * Math.pow(10, -effDigits) : 0.5;
   if (abs < threshold) return "0";
-  const sign = n < 0 ? "-" : "";
+  const sign = n < 0 ? "-" : signed ? "+" : "";
   const trimmed = trimZeros(abs.toFixed(effDigits));
   const [intPart, fracPart] = trimmed.split(".");
   return fracPart ? `${sign}${groupThousands(intPart)}.${fracPart}` : `${sign}${groupThousands(intPart)}`;
+}
+
+/**
+ * Format a duration (hours, days, seconds) with up to `digits` decimals, trailing `.0` stripped and
+ * U+202F grouping; `unit` is appended verbatim: (18.04, "h") -> "18h", (2.25, " d") -> "2.3 d", 1234 -> "1 234".
+ */
+export function fmtDuration(v: unknown, unit = "", digits = 1): string {
+  const n = num(v);
+  if (n === null) return "—";
+  return `${fmtGrouped(n, digits)}${unit}`;
+}
+
+/** Format a leverage multiple with at most 2 decimals and no trailing zeros: 1.35 -> "1.35x", 2 -> "2x". */
+export function fmtLeverage(v: unknown): string {
+  const n = num(v);
+  if (n === null) return "—";
+  return `${fmtGrouped(n, 2)}x`;
+}
+
+/** Format a 0..100-style score as a whole number, optionally out of `outOf`: (72.6, 100) -> "73/100". */
+export function fmtScore(v: unknown, outOf?: number): string {
+  const n = num(v);
+  if (n === null) return "—";
+  const s = fmtInt(n);
+  return outOf === undefined ? s : `${s}/${fmtInt(outOf)}`;
 }
 
 /** Strip insignificant trailing decimal zeros while preserving scientific-notation exponents. */
@@ -135,6 +163,15 @@ export function fmtPct(v: unknown, digits = 2, signed = true): string {
   if (Math.abs(rounded) < 0.01) return "0%";
   const prefix = signed && rounded > 0 ? "+" : "";
   return `${prefix}${trimZeros(rounded.toFixed(absEffDigits))}%`;
+}
+
+/**
+ * Percent value without the `%` sign, for dense grids whose header carries the unit; same Zero-Noise
+ * rules as :func:`fmtPct` (+1.23 -> "+1.2", 0.004 -> "0", 25.4 -> "+25").
+ */
+export function fmtPctNum(v: unknown, digits = 2, signed = true): string {
+  const s = fmtPct(v, digits, signed);
+  return s.endsWith("%") ? s.slice(0, -1) : s;
 }
 
 export function fmtBps(v: unknown, digits = 1, signed = false): string {

@@ -1,7 +1,7 @@
 import { CaretDownIcon } from "@phosphor-icons/react/dist/csr/CaretDown";
 import { Fragment, useMemo, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import type { GlossaryKey } from "../glossary";
-import { fmtInt, fmtPct, fmtSignedUsd, fmtUsd, fx, num, signCls } from "../helpers";
+import { fmtDuration, fmtInt, fmtPct, fmtSignedUsd, fmtUsd, fx, num, signCls } from "../helpers";
 import { useLang } from "../i18n";
 import {
   getStrategyGuide,
@@ -336,11 +336,11 @@ export function buildCatalogRows(
         statusRu = payback.status_code === "recovering" ? "Окупается" : "Активна";
         statusRank = 4;
         if (payback.eta_breakeven_days !== null && Number.isFinite(payback.eta_breakeven_days) && payback.eta_breakeven_days > 0) {
-          etaNoteEn = `~${payback.eta_breakeven_days.toFixed(1)}d to par`;
-          etaNoteRu = `~${payback.eta_breakeven_days.toFixed(1)}д до нуля`;
+          etaNoteEn = `~${fmtDuration(payback.eta_breakeven_days, "d")} to par`;
+          etaNoteRu = `~${fmtDuration(payback.eta_breakeven_days, "д")} до нуля`;
         } else if (payback.eta_target_mode_days !== null && Number.isFinite(payback.eta_target_mode_days) && payback.eta_target_mode_days > 0) {
-          etaNoteEn = `~${payback.eta_target_mode_days.toFixed(1)}d @ target`;
-          etaNoteRu = `~${payback.eta_target_mode_days.toFixed(1)}д в цели`;
+          etaNoteEn = `~${fmtDuration(payback.eta_target_mode_days, "d")} @ target`;
+          etaNoteRu = `~${fmtDuration(payback.eta_target_mode_days, "д")} в цели`;
         }
       } else if (payback.status_code === "churn_exceeds_carry") {
         statusCls = "badge-danger";
@@ -478,7 +478,9 @@ function MiniSparkline({ values, id }: { values: number[]; id: string }) {
     return [x, y] as const;
   });
 
+  // numeric-policy: svg
   const linePath = coords.map(([x, y], i) => `${i === 0 ? "M" : "L"}${x.toFixed(1)},${y.toFixed(1)}`).join(" ");
+  // numeric-policy: svg
   const areaPath = `${linePath} L${coords[coords.length - 1][0].toFixed(1)},${(H - 1).toFixed(1)} L${coords[0][0].toFixed(1)},${(H - 1).toFixed(1)} Z`;
   const baseY = coords[0][1];
   const lastPt = coords[coords.length - 1];

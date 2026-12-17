@@ -37,7 +37,10 @@ export function MiniSpark({ values, label }: { values: number[]; label: string }
   return (
     <svg className="mini-spark" viewBox={`0 0 ${w} ${h}`} role="img" aria-label={label}>
       <polyline
-        points={pts.map(([x, y]) => `${x.toFixed(1)},${y.toFixed(1)}`).join(" ")}
+        points={
+          // numeric-policy: svg
+          pts.map(([x, y]) => `${x.toFixed(1)},${y.toFixed(1)}`).join(" ")
+        }
         fill="none"
         stroke={color}
         strokeWidth="1.6"
@@ -126,6 +129,7 @@ export function FundEquityChart({
   const x = (ts: number) => ((ts - start) / tspan) * w;
   const y = (v: number) => h - padY - ((h - padY * 2) * (v - min)) / vspan;
   const coords = points.map((p) => [x(p.ts), y(p.value)] as const);
+  // numeric-policy: svg
   const line = coords.map(([cx, cy], i) => `${i ? "L" : "M"}${cx.toFixed(1)},${cy.toFixed(1)}`).join(" ");
   const area = `${line} L${w},${h} L0,${h} Z`;
   const up = values[values.length - 1] >= values[0];
