@@ -412,7 +412,7 @@ def build_testnet_alo_diagnostics(
     elif isinstance(ov.get("testnet_audit_recent"), list):
         audit_recs = [r for r in ov["testnet_audit_recent"] if isinstance(r, dict)]
 
-    from hl_quant.hl_analytics_risk import is_dry_run_audit_rec
+    from hl_quant.analytics._shared import is_dry_run_audit_rec
 
     live_audits = [r for r in audit_recs if not is_dry_run_audit_rec(r)]
     live_cycles_24h = 0

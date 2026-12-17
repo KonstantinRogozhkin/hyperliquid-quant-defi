@@ -101,7 +101,7 @@ def evaluate_system_invariants(
     Returns ``(invariants, invariants_summary, active_anomalies)``.
     """
     from hl_quant.diagnostics.churn import evaluate_churn
-    from hl_quant.hl_analytics_risk import extract_sleeve_cash_and_sweep
+    from hl_quant.analytics.lookthrough import extract_sleeve_cash_and_sweep
     from hl_quant.hl_diagnostics_doctor import (
         canonical_strategy_id,
         resolve_deploy_epoch,
@@ -208,7 +208,7 @@ def evaluate_system_invariants(
     ap_ticks_path = portfolio_store(data_root).ticks
     if ap_ticks_path.is_file():
         try:
-            from hl_quant.hl_analytics_risk import _read_parquet_cached
+            from hl_quant.common.parquet import read_parquet_cached as _read_parquet_cached
 
             ap_tdf = _read_parquet_cached(ap_ticks_path)
             if ap_tdf is not None and not ap_tdf.empty:
@@ -309,7 +309,7 @@ def evaluate_system_invariants(
     ap_rebal_path = portfolio_store(data_root).rebalances
     if ap_rebal_path.is_file():
         try:
-            from hl_quant.hl_analytics_risk import _read_parquet_cached
+            from hl_quant.common.parquet import read_parquet_cached as _read_parquet_cached
 
             full_rdf = _read_parquet_cached(ap_rebal_path)
             if full_rdf is not None and not full_rdf.empty:
@@ -645,7 +645,7 @@ def evaluate_system_invariants(
             ticks_p = data_root / folder_name / "ticks.parquet"
             if ticks_p.is_file():
                 try:
-                    from hl_quant.hl_analytics_risk import _read_parquet_cached
+                    from hl_quant.common.parquet import read_parquet_cached as _read_parquet_cached
 
                     df_t = _read_parquet_cached(ticks_p)
                     if df_t is not None and not df_t.empty:

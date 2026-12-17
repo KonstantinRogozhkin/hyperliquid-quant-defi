@@ -244,7 +244,7 @@ def test_legacy_private_aliases_preserve_identity() -> None:
     assert instruments._f is as_float
     assert instruments._opt_f is opt_finite_float
     assert instruments._int_safe is as_int
-    assert instruments._atomic_write_json is write_json_atomic
+    assert instrument_registry._atomic_write_json is write_json_atomic
     assert instrument_registry._f is as_float
     assert standards._read_json is read_json_safe
 

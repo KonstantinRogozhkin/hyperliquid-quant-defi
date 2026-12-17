@@ -1,10 +1,10 @@
 """Unified ExecutionCore orchestration, VenueAdapter protocol, and shared helpers (ADR-001).
 
 Provides the venue-agnostic execution surface wiring:
-- :class:`~hl_quant.instrument_registry.InstrumentRegistry` (unified paper/live eligibility
+- :class:`~hl_quant.domain.instruments.InstrumentRegistry` (unified paper/live eligibility
   filtering eliminating universe drift such as ``WLFI``);
-- :class:`~hl_quant.instrument_registry.FactorStore` (canonical risk & microstructure factors);
-- :class:`~hl_quant.order_ledger.OrderLedger` (append-only SQLite WAL event persistence,
+- :class:`~hl_quant.domain.factors.FactorStore` (canonical risk & microstructure factors);
+- :class:`~hl_quant.storage.order_ledger.OrderLedger` (append-only SQLite WAL event persistence,
   deterministic 128-bit ``cloid`` generation, fill deduplication, and fail-closed
   ``reconcile_on_boot()``);
 - :mod:`~hl_quant.hl_portfolio_netting` (pre-trade cross-sleeve netting);
@@ -20,31 +20,32 @@ Security invariants:
 from __future__ import annotations
 
 from dataclasses import replace
-import math
 from pathlib import Path
 import sys
 import time
 from typing import Any, Protocol, runtime_checkable
 
+from hl_quant.domain.factors import FactorSnapshot, FactorStore
+from hl_quant.domain.instruments import EligibilityPolicy, InstrumentRegistry
+from hl_quant.execution.envelopes import (
+    _CANCEL_GONE_ERROR as _CANCEL_GONE_ERROR,
+    _CANCEL_GONE_MARKERS as _CANCEL_GONE_MARKERS,
+    IOC_NO_MATCH_ERROR as IOC_NO_MATCH_ERROR,
+    POST_ONLY_CROSS_ERROR as POST_ONLY_CROSS_ERROR,
+    _make_cancel_envelope as _make_cancel_envelope,
+    _opt_finite_float as _opt_finite_float,
+    make_hl_status_envelope as make_hl_status_envelope,
+)
 from hl_quant.hl_portfolio_netting import SleeveOrderIntent, execute_pretrade_netted_batch
 from hl_quant.hl_testnet_executor import (
-    AccountSnapshot,
-    AssetSpec,
     DryRunAdapter,
-    PlannedOrder,
-    RiskLimits,
     TESTNET_API_URL,
     execute_rebalance_cycle,
     extract_hl_order_statuses,
-    safe_int,
 )
-from hl_quant.instrument_registry import (
-    EligibilityPolicy,
-    FactorSnapshot,
-    FactorStore,
-    InstrumentRegistry,
-)
-from hl_quant.order_ledger import (
+from hl_quant.risk.precision import safe_int
+from hl_quant.risk.violations import AccountSnapshot, AssetSpec, PlannedOrder, RiskLimits
+from hl_quant.storage.order_ledger import (
     BootReconciliationReport,
     OrderEventType,
     OrderLedger,
@@ -52,10 +53,6 @@ from hl_quant.order_ledger import (
 )
 
 ALLOWED_EXECUTION_MODES: frozenset[str] = frozenset({"paper_l2", "dry_run", "testnet_live"})
-POST_ONLY_CROSS_ERROR = "Post only order would have immediately matched"
-IOC_NO_MATCH_ERROR = "Order could not immediately match against any resting orders."
-_CANCEL_GONE_ERROR = "Order was never placed, already canceled, or filled"
-_CANCEL_GONE_MARKERS = ("already canceled", "already cancelled", "filled", "never placed")
 
 _DEFAULT_EXECUTE_REBALANCE_CYCLE = execute_rebalance_cycle
 
@@ -98,67 +95,6 @@ class VenueAdapter(Protocol):
     ) -> list[dict[str, Any]]: ...
 
     def set_leverage(self, coin: str, leverage: int, *, is_cross: bool) -> dict[str, Any]: ...
-
-
-def make_hl_status_envelope(
-    mode: str,
-    order: PlannedOrder,
-    status_payload: dict[str, Any],
-) -> dict[str, Any]:
-    """Build a canonical Hyperliquid order response envelope compatible with ``hl_testnet_executor`` helpers."""
-    return {
-        "mode": str(mode),
-        "order": order.to_dict(),
-        "response": {
-            "status": "ok",
-            "response": {
-                "type": "order",
-                "data": {
-                    "statuses": [status_payload],
-                },
-            },
-        },
-    }
-
-
-def _make_cancel_envelope(
-    mode: str,
-    *,
-    coin: str,
-    oid: int | None,
-    fast: bool,
-    status_payload: Any,
-    cloid: str | None = None,
-) -> dict[str, Any]:
-    rec: dict[str, Any] = {
-        "mode": str(mode),
-        "fast": bool(fast),
-        "coin": str(coin),
-        "oid": oid,
-        "status": "ok",
-        "response": {
-            "status": "ok",
-            "response": {
-                "type": "cancel",
-                "data": {
-                    "statuses": [status_payload],
-                },
-            },
-        },
-    }
-    if cloid is not None:
-        rec["cloid"] = cloid
-    return rec
-
-
-def _opt_finite_float(val: Any) -> float | None:
-    if val is None or isinstance(val, bool):
-        return None
-    try:
-        f = float(val)
-    except (TypeError, ValueError):
-        return None
-    return f if math.isfinite(f) else None
 
 
 def _record_ledger_submitted(

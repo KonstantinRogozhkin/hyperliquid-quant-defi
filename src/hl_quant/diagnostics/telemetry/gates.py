@@ -376,7 +376,7 @@ def build_gates_diagnostics_payload(
         tn_recent_rej: list[dict[str, Any]] = []
         tn_gate_breakdown: dict[str, dict[str, int]] = {}
         if norm_window in {"24h", "7d", "since_deploy"}:
-            from hl_quant.hl_analytics_risk import is_dry_run_audit_rec
+            from hl_quant.analytics._shared import is_dry_run_audit_rec
 
             tn_wins = (
                 tn_attr["windowed_attribution"]

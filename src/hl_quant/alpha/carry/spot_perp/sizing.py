@@ -206,15 +206,19 @@ def _PerpMMR(max_leverage: object) -> float:
 
 
 def is_good_settlement_entry_window(
-    now_utc: datetime | int | float | None = None,
+    now_utc: datetime | int | float,
     *,
     ewma_confirmed: bool | None = None,
     pre_settlement_block_minutes: int = 45,
 ) -> bool:
-    """Block ``:00..:10`` globally and block ``< pre_settlement_block_minutes`` before ``:00`` without EWMA confirmation."""
+    """Block ``:00..:10`` globally and block ``< pre_settlement_block_minutes`` before ``:00`` without EWMA confirmation.
+
+    ``now_utc`` is the tick time (datetime, epoch seconds or epoch ms); it is required so replays never
+    depend on the wall clock.
+    """
     if now_utc is None:
-        dt = datetime.now(tz=timezone.utc)
-    elif isinstance(now_utc, bool):
+        raise TypeError("is_good_settlement_entry_window requires now_utc (the tick time)")
+    if isinstance(now_utc, bool):
         return False
     elif isinstance(now_utc, (int, float)):
         val = float(now_utc)

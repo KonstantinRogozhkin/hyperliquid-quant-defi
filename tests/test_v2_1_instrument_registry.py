@@ -15,6 +15,12 @@ from hl_quant import hl_mm_avellaneda_stoikov as mm
 from hl_quant import hl_xs_meta_combiner as xsmc
 from hl_quant import hl_xsec_alpha_paper as xsec
 from hl_quant import universe_selection as us
+from hl_quant.storage.snapshots import (
+    load_factor_store,
+    load_instrument_registry,
+    save_factor_store,
+    save_instrument_registry,
+)
 from hl_quant.instrument_registry import (
     AssetClass,
     COMMODITY_AND_PREIPO_24X7_BASES,
@@ -329,8 +335,9 @@ def test_instrument_registry_hypercore_and_hip3_eligibility(tmp_path: Path) -> N
 
     # Atomic JSON save/load preserves None impact_spread_bps and all fields
     snap_path = tmp_path / "registry.json"
-    reg.save_json(snap_path)
-    loaded = InstrumentRegistry.load_json(snap_path)
+    save_instrument_registry(reg, snap_path)
+    loaded = load_instrument_registry(snap_path)
+    assert InstrumentRegistry.load_json(snap_path).all_specs() == loaded.all_specs()  # deprecated compat alias
     assert len(loaded) == len(reg)
     assert loaded.get("WLFI") is not None
     assert loaded.get("WLFI").impact_spread_bps is None  # type: ignore[union-attr]
@@ -401,8 +408,8 @@ def test_compute_rolling_btc_betas_causal_and_matches_xsec(tmp_path: Path) -> No
 
     # Atomic save/load round-trip
     f_path = tmp_path / "factors.json"
-    store.save_json(f_path)
-    loaded = FactorStore.load_json(f_path)
+    save_factor_store(store, f_path)
+    loaded = load_factor_store(f_path)
     assert len(loaded) == len(store)
     assert loaded.get("WLFI").impact_spread_bps is None  # type: ignore[union-attr]
     assert loaded.get_sigma_1s_bps("xyz:NVDA") == 1.85

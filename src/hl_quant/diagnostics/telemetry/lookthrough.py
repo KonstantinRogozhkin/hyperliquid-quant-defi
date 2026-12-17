@@ -12,7 +12,8 @@ import pandas as pd
 from hl_quant.common.frames import string_records
 from hl_quant.portfolio.carry_forecast import projected_spread_apr
 from hl_quant.common.io import dict_or_empty
-from hl_quant.hl_analytics_risk import _read_parquet_cached, extract_sleeve_cash_and_sweep
+from hl_quant.analytics.lookthrough import extract_sleeve_cash_and_sweep
+from hl_quant.common.parquet import read_parquet_cached as _read_parquet_cached
 from hl_quant.hl_portfolio_dashboard import normalize_autopilot_state
 from hl_quant.diagnostics.telemetry._shared import _STRATEGY_FOLDERS, _f, _opt_f, _read_json, _row_ts_ms
 from hl_quant.domain.strategy_registry import carry_stress_ids, dispersion_stress_ids, xsec_engine_ids

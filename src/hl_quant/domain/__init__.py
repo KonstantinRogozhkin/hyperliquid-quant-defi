@@ -10,6 +10,7 @@ from hl_quant.domain.contracts import (
     fill_dedup_key,
     generate_cloid,
 )
+from hl_quant.domain.books import L2BookSnapshot, L2TopBook
 from hl_quant.domain.factors import (
     FactorSnapshot,
     FactorStore,
@@ -52,8 +53,9 @@ from hl_quant.domain.instruments import (
     is_hip3_us_equity,
 )
 from hl_quant.domain.mm_universe import (
+    DEFAULT_LIQUID_HIP3_GROWTH_FALLBACKS,
     UnifiedMMUniverseResult,
-    resolve_unified_mm_universe,
+    is_mm_registry_allowed,
 )
 
 __all__ = [
@@ -100,6 +102,9 @@ __all__ = [
     "FactorSnapshot",
     "compute_rolling_btc_betas",
     "FactorStore",
+    "L2BookSnapshot",
+    "L2TopBook",
+    "DEFAULT_LIQUID_HIP3_GROWTH_FALLBACKS",
     "UnifiedMMUniverseResult",
-    "resolve_unified_mm_universe",
+    "is_mm_registry_allowed",
 ]

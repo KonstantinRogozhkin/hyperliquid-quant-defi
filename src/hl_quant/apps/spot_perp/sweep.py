@@ -4,7 +4,7 @@ from hl_quant.alpha.carry.spot_perp.sizing import _pos_net_equity
 from hl_quant.apps.spot_perp.context import SpotMarket, SpotTick
 from hl_quant.apps.spot_perp.valuation import NavDecision, SpotBook
 from hl_quant.common.num import as_float
-from hl_quant.hl_autopilot import apply_treasury_auto_sweep_to_state, compute_treasury_auto_sweep
+from hl_quant.autopilot.treasury import apply_treasury_auto_sweep_to_state, compute_treasury_auto_sweep
 
 
 def sweep_idle_cash(*, tick: SpotTick, market: SpotMarket, book: SpotBook, nav: NavDecision) -> None:

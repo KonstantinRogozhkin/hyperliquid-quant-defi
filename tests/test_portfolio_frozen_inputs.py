@@ -5,7 +5,8 @@ from pathlib import Path
 import pandas as pd
 import pytest
 
-from hl_quant import hl_analytics_risk, hl_portfolio_netting as netting
+from hl_quant import hl_portfolio_netting as netting
+from hl_quant.analytics import desk_payload
 from hl_quant.autopilot.config import AutopilotConfig
 from hl_quant.autopilot.portfolios.runner import run_portfolio_ticks
 from hl_quant.autopilot.portfolios.spec import load_portfolio_specs
@@ -81,7 +82,7 @@ def test_portfolio_run_reads_child_books_and_readiness_once_for_all_portfolios(t
     _seed(tmp_path)
     reads, payloads = [], []
     read_books = netting._read_child_sleeve_exposures
-    build_payload = hl_analytics_risk.build_desk_analytics_payload
+    build_payload = desk_payload.build_desk_analytics_payload
 
     def count_reads(root, *, include_hedges):
         reads.append(include_hedges)
@@ -92,7 +93,7 @@ def test_portfolio_run_reads_child_books_and_readiness_once_for_all_portfolios(t
         return build_payload(root, **kwargs)
 
     monkeypatch.setattr(netting, "_read_child_sleeve_exposures", count_reads)
-    monkeypatch.setattr(hl_analytics_risk, "build_desk_analytics_payload", count_payloads)
+    monkeypatch.setattr(desk_payload, "build_desk_analytics_payload", count_payloads)
     specs = _arms()
     results = run_portfolio_ticks(tmp_path, AutopilotConfig(enforce_readiness_caps=True), MARKET, specs, now_ms=T0)
     assert sorted(results) == sorted(s.id for s in specs) and len(results) == 7
