@@ -84,7 +84,8 @@ class PortfolioSpec:
         return data_root / "hl_autopilot" if self.is_primary else data_root / PORTFOLIOS_DIR / self.id
 
 
-def _sleeve_weights(raw: Any, where: str) -> tuple[tuple[str, float], ...]:
+def _sleeve_weights(raw: Any, where: str, *, keep_order: bool = False) -> tuple[tuple[str, float], ...]:
+    """Sleeve weights of a file. Fixed targets keep the file's order: it is part of the fund's config hash."""
     if raw is None:
         return ()
     if not isinstance(raw, dict):
@@ -100,7 +101,7 @@ def _sleeve_weights(raw: Any, where: str) -> tuple[tuple[str, float], ...]:
         out.append((name, weight))
     if sum(w for _, w in out) > 1.0 + 1e-9:
         raise PortfolioConfigError(f"{where}: weights add up to more than 100%")
-    return tuple(sorted(out))
+    return tuple(out) if keep_order else tuple(sorted(out))
 
 
 def _selection(raw: Any, where: str) -> SleeveSelection:
@@ -151,7 +152,10 @@ def build_policy(doc: dict[str, Any], where: str) -> tuple[str, PaperRiskPolicy]
         raise PortfolioConfigError(f"{where}: allocator.params must be a mapping")
     limits = _limits(doc, where)
     selection = _selection(doc.get("selection"), f"{where}: selection")
-    name = str(doc["id"])
+    # The policy name is recorded in the tick journal and in the config hash; it defaults to the id.
+    name = str(alloc.get("name") or doc["id"])
+    if not _ID.match(name):
+        raise PortfolioConfigError(f"{where}: allocator.name must match {_ID.pattern}")
     if kind == "fixed":
         preset = alloc.get("preset")
         if preset is not None:
@@ -159,7 +163,7 @@ def build_policy(doc: dict[str, Any], where: str) -> tuple[str, PaperRiskPolicy]
                 raise PortfolioConfigError(f"{where}: unknown fixed preset {preset!r}")
             targets = FIXED_PRESETS[preset]
         else:
-            targets = _sleeve_weights(alloc.get("targets"), f"{where}: allocator.targets")
+            targets = _sleeve_weights(alloc.get("targets"), f"{where}: allocator.targets", keep_order=True)
         if not targets:
             raise PortfolioConfigError(f"{where}: a fixed allocator needs targets or a preset")
         if selection != SleeveSelection():

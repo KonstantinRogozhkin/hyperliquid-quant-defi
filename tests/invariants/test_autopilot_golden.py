@@ -233,12 +233,16 @@ def _resolve_paths(value: Any, root: Path) -> Any:
     return value
 
 
-def render_scenario(scenario: dict[str, Any], root: Path) -> str:
-    """Materialize inputs under ``root``, run the entrypoint, serialize result + resulting files."""
+def render_scenario(scenario: dict[str, Any], root: Path, extra_kwargs: dict[str, Any] | None = None) -> str:
+    """Materialize inputs under ``root``, run the entrypoint, serialize result + resulting files.
+
+    ``extra_kwargs`` are passed to the entrypoint as is (e.g. a ``risk_policy``, which a scenario cannot encode).
+    """
     root.mkdir(parents=True, exist_ok=True)
     materialize_files(root, scenario["files"])
     args = [_resolve_paths(decode(a), root) for a in scenario["args"]]
     kwargs = {k: _resolve_paths(decode(v), root) for k, v in scenario["kwargs"].items()}
+    kwargs.update(extra_kwargs or {})
     fn = getattr(ap, scenario["call"])
     with FrozenEnv(int(scenario["now_ms"]), dict(scenario.get("env", {}))):
         result = fn(*args, **kwargs)

@@ -1,9 +1,35 @@
-# The live paper fund. It keeps its own scheduler job, its state directory (hl_autopilot) and the policy
-# defined in code (PRODUCTION_RISK_POLICY = portfolio V1: fixed neutral weights with profile N limits).
-# This file only lists it next to the other portfolios; editing it does not change the fund.
+# The live paper fund. It keeps its own scheduler job and state directory (hl_autopilot).
+# The allocator and limits below are equivalent to PRODUCTION_RISK_POLICY (portfolio V1 with the
+# limits of profile N); tests/invariants/test_primary_policy_golden.py proves the tick is identical.
 id: autopilot
 name: "Autopilot · V1"
 runner: primary
 description: >
   Live paper fund on portfolio V1: yield stack 45%, Tier-0 15%, CEX x DEX 20%, Micro-Alpha 5%,
   three XS baskets 15%, every other sleeve 0.
+# Every limit of the fund, spelled out. Profile N: the market-neutral book of profile F without its
+# directional risk (Crisis-CTA <= 2% NAV, 1% while it trails Tier-0; whole book within 2% NAV net delta).
+limits:
+  xs_cap: 0.30
+  cta_cap: 0.02
+  coin_cap: 0.02
+  net_delta_cap: 0.02
+  freeze_loss: 0.002
+  defensive_loss: 0.004
+  defensive_drawdown: 0.01
+  sleeve_dd_scale: 2.0
+  override_config_caps: true
+  cta_below_reserve_exit: true
+allocator:
+  type: fixed
+  # Policy name, recorded in the tick journal and in the fund's config hash.
+  name: fixed_v1
+  # Portfolio V1, approved by the fund owner on 2026-12-17. The order is part of the config hash.
+  targets:
+    hyperevm_yield_stack: 0.45
+    tier0_lending_reserve: 0.15
+    cex_dex_paper: 0.20
+    micro_alpha_paper: 0.05
+    xs_funding_shock_paper: 0.04
+    xs_funding_vr_paper: 0.07
+    xs_clv_pressure_paper: 0.04
