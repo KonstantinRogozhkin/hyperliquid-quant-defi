@@ -629,7 +629,7 @@ export function LiveAccountTab({
                   {account && (
                     <span className="muted mono" style={{ fontSize: 12 }}>
                       {account.observed_at_utc}
-                      {account.cache_hit ? ` (${t("cached", "кэш")} ${account.cache_age_s.toFixed(1)}s)` : ""}
+                      {account.cache_hit ? ` (${t("cached", "кэш")} ${fx(account.cache_age_s, 1, "s")})` : ""}
                     </span>
                   )}
                   <button type="button" className="btn btn-sm" onClick={() => void handleLogout()}>
@@ -693,7 +693,7 @@ export function LiveAccountTab({
                       <div className="kpi-label">{t("Free Margin & Leverage", "Свободно и плечо")}</div>
                       <div className="kpi-value">{fmtUsd(summary.free_margin_usd)}</div>
                       <div className="kpi-sub">
-                        {t("Leverage", "Плечо")} {summary.gross_leverage.toFixed(2)}x ·{" "}
+                        {t("Leverage", "Плечо")} {fx(summary.gross_leverage, 2, "x")} ·{" "}
                         {t("Used", "В марже")}: {fmtUsd(summary.margin_used_usd)}
                       </div>
                     </div>
@@ -802,7 +802,7 @@ export function LiveAccountTab({
                                         </td>
                                         <td className={`num ${bufPct !== null && bufPct < 15 ? "warn" : "pos"}`}>
                                           {pos.liquidation_px
-                                            ? `${bufPct !== null ? `${bufPct.toFixed(0)}% ` : ""}(${fmtPx(pos.liquidation_px)})`
+                                            ? `${bufPct !== null ? `${fmtPct(bufPct, 0, false)} ` : ""}(${fmtPx(pos.liquidation_px)})`
                                             : t("Safe", "Без ликв.")}
                                         </td>
                                         <td className={`num ${signCls(pos.funding_apr_pct)}`}>
@@ -984,7 +984,7 @@ export function LiveAccountTab({
                                       <td className="num muted">
                                         {fl.fee_usd !== null
                                           ? fmtUsd(fl.fee_usd, 3)
-                                          : `${(fl.fee_raw ?? 0).toFixed(4)} ${fl.fee_token}`}
+                                          : `${fmtGrouped(fl.fee_raw ?? 0, 4)} ${fl.fee_token}`}
                                       </td>
                                       <td className={`num ${signCls(fl.closed_pnl_usd, 3)}`}>
                                         {fmtSignedUsd(fl.closed_pnl_usd, 3)}
@@ -1404,8 +1404,8 @@ export function LiveAccountTab({
                       row.breakeven_hours !== null &&
                       Math.abs(row.effective_breakeven_hours - row.breakeven_hours) >= 0.05
                         ? t(
-                            `Fee-only: ~${row.breakeven_hours.toFixed(1)}h · Effective (with basis): ~${row.effective_breakeven_hours.toFixed(1)}h`,
-                            `Только комиссии: ~${row.breakeven_hours.toFixed(1)}ч · С учётом базиса: ~${row.effective_breakeven_hours.toFixed(1)}ч`,
+                            `Fee-only: ~${fx(row.breakeven_hours, 1, "h")} · Effective (with basis): ~${fx(row.effective_breakeven_hours, 1, "h")}`,
+                            `Только комиссии: ~${fx(row.breakeven_hours, 1, "ч")} · С учётом базиса: ~${fx(row.effective_breakeven_hours, 1, "ч")}`,
                           )
                         : undefined;
                     const countdown = fmtCountdown(row.next_venue_funding_ms, t);
@@ -1493,7 +1493,7 @@ export function LiveAccountTab({
                               className={`badge ${gradeBadgeClass(row.quality_grade)}`}
                               title={
                                 typeof row.quality_score === "number"
-                                  ? `${t("Score", "Балл")}: ${row.quality_score.toFixed(0)}`
+                                  ? `${t("Score", "Балл")}: ${fmtInt(row.quality_score)}`
                                   : undefined
                               }
                             >
@@ -1546,7 +1546,7 @@ export function LiveAccountTab({
                         </td>
                         {proMode && (
                           <td className="num muted">
-                            ${row.hl_oi_m.toFixed(1)}M / ${row.venue_oi_m.toFixed(1)}M
+                            ${fmtGrouped(row.hl_oi_m, 1)}M / ${fmtGrouped(row.venue_oi_m, 1)}M
                           </td>
                         )}
                         {proMode && (

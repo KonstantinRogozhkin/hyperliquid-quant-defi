@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { apiErrorMessage, apiFetch, ensureOk } from "../apiClient";
 import { startVisiblePolling } from "../visibilityPolling";
-import { fmtBps, fmtPct, fx, signCls } from "../helpers";
+import { fmtBps, fmtGrouped, fmtInt, fmtPct, fx, signCls } from "../helpers";
 import { useLang } from "../i18n";
 import type {
   LiveArbDepthPayload,
@@ -190,6 +190,7 @@ function LiveTicksChart({ ticks }: { ticks: LiveArbLiveTick[] }) {
 
   const sx = (ms: number) => PL + ((W - PL - PR) * (ms - t0)) / (t1 - t0);
   const sy = (v: number) => PT + (H - PT - PB) * (1 - (v - lo) / (hi - lo));
+  // numeric-policy: SVG path coordinates, never shown as text.
   const path = ticks.map((p, i) => `${i === 0 ? "M" : "L"}${sx(p.ts_ms).toFixed(1)},${sy(p.spread_apr_pct).toFixed(1)}`).join(" ");
 
   const onMove = (e: React.MouseEvent<SVGSVGElement>) => {
@@ -224,7 +225,7 @@ function LiveTicksChart({ ticks }: { ticks: LiveArbLiveTick[] }) {
           <g key={i}>
             <line x1={PL} x2={W - PR} y1={sy(v)} y2={sy(v)} stroke={C_GRID} />
             <text x={PL - 6} y={sy(v) + 3} textAnchor="end" fill={C_AXIS} fontSize="10" fontFamily="monospace">
-              {`${v >= 0 ? "+" : ""}${v.toFixed(1)}%`}
+              {fmtPct(v, 1, true)}
             </text>
           </g>
         ))}
@@ -528,12 +529,12 @@ export function LiveArbSpreadModal({
                   className={`badge ${gradeBadgeClass(row.quality_grade)}`}
                   title={
                     typeof row.quality_score === "number"
-                      ? `${t("Quality score", "Оценка качества")}: ${row.quality_score.toFixed(0)}/100`
+                      ? `${t("Quality score", "Оценка качества")}: ${fmtInt(row.quality_score)}/100`
                       : undefined
                   }
                 >
                   {t("Grade", "Оценка")} {row.quality_grade}
-                  {typeof row.quality_score === "number" ? ` · ${row.quality_score.toFixed(0)}` : ""}
+                  {typeof row.quality_score === "number" ? ` · ${fmtInt(row.quality_score)}` : ""}
                 </span>
               )}
               {typeof row.streak_ticks === "number" && row.streak_ticks >= 2 && (
@@ -627,30 +628,30 @@ export function LiveArbSpreadModal({
               {stats?.basis_mean_bps != null
                 ? `${t("7d avg", "ср. 7д")} ${fmtSignedBps(stats.basis_mean_bps)} · σ ±${fx(stats.basis_std_bps ?? 0, 1)}`
                 : row.est_bbo_slip_bps != null
-                  ? `BBO ~${row.est_bbo_slip_bps.toFixed(1)} bps`
-                  : `RT ${row.rt_cost_bps.toFixed(1)} bps`}
+                  ? `BBO ~${fmtBps(row.est_bbo_slip_bps, 1)}`
+                  : `RT ${fmtBps(row.rt_cost_bps, 1)}`}
             </div>
           </div>
 
           <div className="dm-kpi">
             <div className="dm-kpi-label">{t("Effective Payback", "Окупаемость")}</div>
             <div className="dm-kpi-value">
-              {effPayback !== null ? `~${effPayback.toFixed(1)}${t("h", "ч")}` : "—"}
+              {effPayback !== null ? `~${fx(effPayback, 1, t("h", "ч"))}` : "—"}
             </div>
             <div className="dm-kpi-sub">
               {row.breakeven_hours !== null
-                ? `${t("Fees", "Ком.")}: ~${row.breakeven_hours.toFixed(1)}${t("h", "ч")} · RT ${row.rt_cost_bps.toFixed(0)} bps`
-                : `RT ${row.rt_cost_bps.toFixed(0)} bps`}
+                ? `${t("Fees", "Ком.")}: ~${fx(row.breakeven_hours, 1, t("h", "ч"))} · RT ${fmtBps(row.rt_cost_bps, 0)}`
+                : `RT ${fmtBps(row.rt_cost_bps, 0)}`}
             </div>
           </div>
 
           <div className="dm-kpi">
             <div className="dm-kpi-label">{t("24h Vol & OI", "Объём 24ч и OI")}</div>
             <div className="dm-kpi-value">
-              ${row.hl_vol_m.toFixed(1)}M / ${row.venue_vol_m.toFixed(1)}M
+              ${fmtGrouped(row.hl_vol_m, 1)}M / ${fmtGrouped(row.venue_vol_m, 1)}M
             </div>
             <div className="dm-kpi-sub">
-              OI ${row.hl_oi_m.toFixed(1)}M / ${row.venue_oi_m.toFixed(1)}M
+              OI ${fmtGrouped(row.hl_oi_m, 1)}M / ${fmtGrouped(row.venue_oi_m, 1)}M
             </div>
           </div>
 
@@ -796,8 +797,8 @@ export function LiveArbSpreadModal({
                     )
                   : depthData
                     ? t(
-                        `Observed ${depthData.observed_at_utc} · Book mid basis ${fmtBps(depthData.book_mid_basis_bps, 1, true)} · Maker RT ${depthData.maker_rt_bps.toFixed(1)} bps / Taker RT ${depthData.taker_rt_bps.toFixed(1)} bps`,
-                        `Снимок ${depthData.observed_at_utc} · Базис по миду стакана ${fmtBps(depthData.book_mid_basis_bps, 1, true)} · Комиссии RT Maker ${depthData.maker_rt_bps.toFixed(1)} bps / Taker ${depthData.taker_rt_bps.toFixed(1)} bps`,
+                        `Observed ${depthData.observed_at_utc} · Book mid basis ${fmtBps(depthData.book_mid_basis_bps, 1, true)} · Maker RT ${fmtBps(depthData.maker_rt_bps, 1)} / Taker RT ${fmtBps(depthData.taker_rt_bps, 1)}`,
+                        `Снимок ${depthData.observed_at_utc} · Базис по миду стакана ${fmtBps(depthData.book_mid_basis_bps, 1, true)} · Комиссии RT Maker ${fmtBps(depthData.maker_rt_bps, 1)} / Taker ${fmtBps(depthData.taker_rt_bps, 1)}`,
                       )
                     : t(
                         "Simulating fill across HL & venue orderbooks…",
@@ -850,7 +851,7 @@ export function LiveArbSpreadModal({
                   {depthData.clips.map((c) => (
                     <tr key={c.clip_usd} className={c.clip_usd === depthClipUsd ? "tr-selected" : ""}>
                       <td className="num mono">
-                        <strong>${(c.clip_usd / 1000).toFixed(0)}k</strong>
+                        <strong>${fmtInt(c.clip_usd / 1000)}k</strong>
                       </td>
                       <td className={`num ${signCls(c.exec_basis_bps, 1)}`}>{fmtBps(c.exec_basis_bps, 1, true)}</td>
                       <td className="num muted">{fmtBps(c.l2_slip_bps, 1, true)}</td>
@@ -860,10 +861,10 @@ export function LiveArbSpreadModal({
                         </span>
                       </td>
                       <td className="num">
-                        {c.net_payback_maker_h !== null ? `~${c.net_payback_maker_h.toFixed(1)}${t("h", "ч")}` : "—"}
+                        {c.net_payback_maker_h !== null ? `~${fx(c.net_payback_maker_h, 1, t("h", "ч"))}` : "—"}
                       </td>
                       <td className="num">
-                        {c.net_payback_taker_h !== null ? `~${c.net_payback_taker_h.toFixed(1)}${t("h", "ч")}` : "—"}
+                        {c.net_payback_taker_h !== null ? `~${fx(c.net_payback_taker_h, 1, t("h", "ч"))}` : "—"}
                       </td>
                     </tr>
                   ))}
