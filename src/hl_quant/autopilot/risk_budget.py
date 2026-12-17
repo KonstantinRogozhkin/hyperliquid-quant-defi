@@ -53,6 +53,12 @@ class PaperRiskPolicy:
     # By default the policy can only tighten the allocator's own CTA and XS-cluster limits.
     # A policy that raises the risk budget sets them to its caps instead.
     override_config_caps: bool = False
+    # Limit on the signed net delta of the whole book (sum of per-coin net deltas, NAV share).
+    # 0 disables it. The per-coin cap alone lets many small same-sign legs add up to a market bet.
+    net_delta_cap: float = 0.0
+    # Crisis-CTA whose live track and forward estimate both trail Tier-0 keeps at most the
+    # below-reserve cap of the carry sleeves (#265), until either recovers above the reserve.
+    cta_below_reserve_exit: bool = False
 
     def configure(self, cfg: AutopilotConfig) -> AutopilotConfig:
         override = self.override_config_caps
@@ -89,8 +95,13 @@ DOUBLE_RISK = PaperRiskPolicy(
     sleeve_dd_scale=2.0,
     override_config_caps=True,
 )
+# Profile N: the market-neutral fund. F's limits on the neutral book (XS cluster, per-coin delta, loss
+# budget, drawdown brake) stay; the directional risk goes. After the switch to F, Crisis-CTA at 10% NAV
+# lost $508 in a day and held about -4.6% NAV net short, nearly all of the fund's net exposure.
+# N keeps Crisis-CTA at most 2% NAV (1% while it trails Tier-0) and the whole book within 2% NAV net delta.
+NEUTRAL = replace(DOUBLE_RISK, cta_cap=0.02, net_delta_cap=0.02, cta_below_reserve_exit=True)
 # The policy of the live paper fund. The minute risk watch must use the same limits.
-PRODUCTION_RISK_POLICY = DOUBLE_RISK
+PRODUCTION_RISK_POLICY = NEUTRAL
 
 
 def opening_budget(
@@ -222,23 +233,26 @@ class AllocationBudget:
                     w[key] *= 0.99 * self.policy.xs_cap / total_xs
 
         # Scale whole baskets. Never trade one leg of a hedge to meet a portfolio cap.
-        # Rechecking after each cut also catches an offset removed on another coin.
+        # Rechecking after each cut also catches an offset removed on another coin or a cut that
+        # moved the book's net delta.
         cap = self.policy.coin_cap * self.nav_ratio
+        net_cap = self.policy.net_delta_cap * self.nav_ratio
         for _ in range(8):
-            delta = coin_weights(w, self.exposures)
-            worst = max(delta, key=lambda c: abs(delta[c]), default="")
-            if abs(delta.get(worst, 0.0)) <= cap + 1e-10:
+            coin_ok = self._limit_worst_coin(w, cap)
+            net_ok = self._limit_net_delta(w, net_cap)
+            if coin_ok and net_ok:
                 break
-            factor = 0.99 * cap / abs(delta[worst])
-            for key, legs in self.exposures.items():
-                if key in w and legs.get(worst):
-                    w[key] *= factor
         else:
-            # Overlapping baskets can converge slowly. One common factor is exact.
-            peak = max(map(abs, coin_weights(w, self.exposures).values()), default=0.0)
-            if peak > cap:
+            # Overlapping baskets can converge slowly. One common factor is exact for both limits.
+            delta = coin_weights(w, self.exposures)
+            peak = max(map(abs, delta.values()), default=0.0)
+            ratio = peak / cap if cap > 0 else (float("inf") if peak > 0 else 0.0)
+            if self.policy.net_delta_cap > 0:
+                net = abs(sum(delta.values()))
+                ratio = max(ratio, net / net_cap if net_cap > 0 else (float("inf") if net > 0 else 0.0))
+            if ratio > 1.0:
                 for key in self.exposures.keys() & w.keys():
-                    w[key] *= 0.99 * cap / peak
+                    w[key] *= 0.99 / ratio
         w[RESERVE] = max(0.0, 1.0 - sum(v for k, v in w.items() if k != RESERVE))
         if self.reserve_blocked:
             # A defensive sale must not become a new loan in an impaired reserve.
@@ -248,6 +262,42 @@ class AllocationBudget:
         elif CASH in proposed or CASH in held:
             w[CASH] = 0.0
         return w
+
+    def _limit_worst_coin(self, w: dict[str, float], cap: float) -> bool:
+        """Cut every basket on the coin with the largest net delta. True when nothing was over."""
+        delta = coin_weights(w, self.exposures)
+        worst = max(delta, key=lambda c: abs(delta[c]), default="")
+        if abs(delta.get(worst, 0.0)) <= cap + 1e-10:
+            return True
+        factor = 0.99 * cap / abs(delta[worst])
+        for key, legs in self.exposures.items():
+            if key in w and legs.get(worst):
+                w[key] *= factor
+        return False
+
+    def _limit_net_delta(self, w: dict[str, float], cap: float) -> bool:
+        """Cut the sleeves that add to the book's net delta, never the ones that offset it."""
+        if self.policy.net_delta_cap <= 0.0:
+            return True
+        net = sum(coin_weights(w, self.exposures).values())
+        if abs(net) <= cap + 1e-10:
+            return True
+        sign = 1.0 if net > 0 else -1.0
+        adding = {
+            key: w[key] * sum(legs.values())
+            for key, legs in self.exposures.items()
+            if key in w and w[key] * sum(legs.values()) * sign > 0
+        }
+        total = abs(sum(adding.values()))
+        # The sleeves on the side of the net delta hold at least all of it, so one cut is exact.
+        cut = min(1.0, (abs(net) - 0.99 * cap) / total) if total > 0 else 0.0
+        for key in adding:
+            w[key] *= 1.0 - cut
+        return False
+
+    def net_delta(self, weights: dict[str, float]) -> float:
+        """Signed net delta of the book as a share of NAV."""
+        return sum(coin_weights(weights, self.exposures).values())
 
     def needs_reduction(self, held: dict[str, float]) -> bool:
         limited = self.limit(held, held)
