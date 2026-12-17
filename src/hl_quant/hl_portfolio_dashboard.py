@@ -95,7 +95,10 @@ def _autopilot_equity_ticks(path: Path) -> list[dict[str, Any]]:
     df = _read_parquet_cached(path)
     if df is None or df.empty or not {"tick_ms", "net_equity_usd"} <= set(df.columns):
         return []
-    return df[["tick_ms", "net_equity_usd"]].to_dict("records")
+    return [
+        {"tick_ms": ts, "net_equity_usd": equity}
+        for ts, equity in zip(df["tick_ms"].tolist(), df["net_equity_usd"].tolist(), strict=True)
+    ]
 
 
 def _mask_dashboard_addr(addr: object) -> str:
