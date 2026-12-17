@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 import pandas as pd
 
 from hl_quant.api.app import create_app
+from hl_quant.autopilot.trial_view import LIVE_PROFILE
 from hl_quant.hl_portfolio_compare import (
     MAX_POSITIONS,
     build_portfolio_compare_payload,
@@ -183,7 +184,8 @@ def test_portfolios_payload_lists_books_with_positions_curves_and_status(tmp_pat
     assert tier0["return_pct"] > 0 and len(tier0["curve"]["dates"]) >= 2
 
     trial = body["trial"]
-    assert trial["profiles"]["F"]["is_live"]
+    assert trial["live_profile"] == LIVE_PROFILE
+    assert trial["profiles"]["F"]["is_live"] is (LIVE_PROFILE == "F")
     assert "child_units" not in json.dumps(trial)
     assert body["summary"]["portfolios"] == len(body["portfolios"])
     assert body["summary"]["open_positions"] >= 5
