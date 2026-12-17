@@ -13,6 +13,7 @@ on:
       - ".dockerignore"
       - "docker-compose.yml"
       - "docker-compose.dokploy.yml"
+      - "docker-compose.v2-dev.yml"
       - "docs/grafana/**"
       - "Makefile"
       - "pyproject.toml"
@@ -77,13 +78,13 @@ jobs:
           fi
           echo "Changed files:"
           printf '%s\n' "$CHANGED"
-          if printf '%s\n' "$CHANGED" | grep -Eq '^(src/|tests/|scripts/|config/|docs/grafana/|frontend/src/types\.ts$|frontend/src/components/ApiWorkspace\.tsx$|Makefile$|pyproject\.toml$|uv\.lock$|\.dockerignore$|docker/|docker-compose\.yml$|docker-compose\.dokploy\.yml$|\.github/workflows/(ci|release)\.yml$)'; then
+          if printf '%s\n' "$CHANGED" | grep -Eq '^(src/|tests/|scripts/|config/|docs/grafana/|frontend/src/types\.ts$|frontend/src/components/ApiWorkspace\.tsx$|Makefile$|pyproject\.toml$|uv\.lock$|\.dockerignore$|docker/|docker-compose\.yml$|docker-compose\.dokploy\.yml$|docker-compose\.v2-dev\.yml$|\.github/workflows/(ci|release)\.yml$)'; then
             echo "run_py=true" >> "$GITHUB_OUTPUT"
           else
             echo "run_py=false" >> "$GITHUB_OUTPUT"
             echo "No Python/config changes: skipping Python setup and tests."
           fi
-          if [ "$EVENT_NAME" = "pull_request" ] && printf '%s\n' "$CHANGED" | grep -Eq '^(\.dockerignore$|docker/|docker-compose\.yml$|docker-compose\.dokploy\.yml$)'; then
+          if [ "$EVENT_NAME" = "pull_request" ] && printf '%s\n' "$CHANGED" | grep -Eq '^(\.dockerignore$|docker/|docker-compose\.yml$|docker-compose\.dokploy\.yml$|docker-compose\.v2-dev\.yml$)'; then
             echo "run_docker=true" >> "$GITHUB_OUTPUT"
           else
             echo "run_docker=false" >> "$GITHUB_OUTPUT"
@@ -145,6 +146,7 @@ jobs:
           set -euo pipefail
           docker compose -f docker-compose.yml config -q
           DEPLOY_SHA=0000000000000000000000000000000000000000 docker compose -f docker-compose.dokploy.yml config -q
+          DEPLOY_SHA=0000000000000000000000000000000000000000 docker compose -f docker-compose.v2-dev.yml config -q
           (
             docker build -f docker/backend.Dockerfile --target backend --build-arg BUILD_SHA=ci-smoke -t hl-backend:ci-smoke .
             docker build -f docker/backend.Dockerfile --target worker --build-arg BUILD_SHA=ci-smoke -t hl-worker:ci-smoke .
