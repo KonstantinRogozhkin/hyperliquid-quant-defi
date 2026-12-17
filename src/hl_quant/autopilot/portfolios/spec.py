@@ -27,6 +27,7 @@ from __future__ import annotations
 from dataclasses import dataclass, fields, replace
 import math
 from pathlib import Path
+import sys
 import re
 from typing import Any
 
@@ -368,6 +369,27 @@ def load_portfolio_specs(config_root: Path) -> list[PortfolioSpec]:
     return sorted(specs, key=lambda s: (not s.is_primary, s.id))
 
 
+
+def watched_portfolio_specs(config_root: Path, data_root: Path) -> list[PortfolioSpec]:
+    """Virtual portfolios the worker's minute risk watch covers: enabled, with risk limits, ticked at least once.
+
+    A portfolio without limits (the forward trial's unconstrained control) has no loss budget to watch. An
+    unreadable portfolio file is reported and watches nothing rather than stopping the live fund's watch.
+    """
+    try:
+        specs = load_portfolio_specs(config_root)
+    except (OSError, PortfolioConfigError, ValueError) as exc:
+        print(f"[hl-worker] portfolio configs unreadable ({type(exc).__name__})", file=sys.stderr, flush=True)
+        return []
+    return [
+        spec
+        for spec in specs
+        if not spec.is_primary
+        and spec.enabled
+        and spec.policy is not None
+        and portfolio_store(data_root, spec.id).state.is_file()
+    ]
+
 __all__ = [
     "COHORTS",
     "NO_LIMITS",
@@ -381,4 +403,5 @@ __all__ = [
     "load_portfolio_specs",
     "parse_portfolio",
     "primary_policy",
+    "watched_portfolio_specs",
 ]

@@ -1,0 +1,2345 @@
+{
+ "result": {
+  "correlation": {
+   "ids": [
+    "autopilot",
+    "spot_perp",
+    "cross_dex"
+   ],
+   "labels": {
+    "autopilot": "Capital Autopilot",
+    "cross_dex": "Cross-DEX (HL×Lighter×Ext)",
+    "spot_perp": "HyperCore Spot+Perp (+HLP Sweep)"
+   },
+   "matrix": [
+    [
+     1.0,
+     null,
+     null
+    ],
+    [
+     0.149,
+     1.0,
+     null
+    ],
+    [
+     0.017,
+     -0.061,
+     1.0
+    ]
+   ],
+   "overlap_days": 44
+  },
+  "curves": {
+   "autopilot": {
+    "category": "Master Vault",
+    "dates": [
+     "2026-08-31",
+     "2026-09-01",
+     "2026-09-02",
+     "2026-09-03",
+     "2026-09-04",
+     "2026-09-05",
+     "2026-09-06",
+     "2026-09-07",
+     "2026-09-08",
+     "2026-09-09",
+     "2026-09-10",
+     "2026-09-11",
+     "2026-09-12",
+     "2026-09-13",
+     "2026-09-14",
+     "2026-09-15",
+     "2026-09-16",
+     "2026-09-17",
+     "2026-09-18",
+     "2026-09-19",
+     "2026-09-20",
+     "2026-09-21",
+     "2026-09-22",
+     "2026-09-23",
+     "2026-09-24",
+     "2026-09-25",
+     "2026-09-26",
+     "2026-09-27",
+     "2026-09-28",
+     "2026-09-29",
+     "2026-09-30",
+     "2026-10-01",
+     "2026-10-02",
+     "2026-10-03",
+     "2026-10-04",
+     "2026-10-05",
+     "2026-10-06",
+     "2026-10-07",
+     "2026-10-08",
+     "2026-10-09",
+     "2026-10-10",
+     "2026-10-11",
+     "2026-10-12",
+     "2026-10-13",
+     "2026-10-14",
+     "2026-10-15"
+    ],
+    "gross_shares": [
+     1.0,
+     1.0,
+     1.000625,
+     1.001461,
+     1.002762,
+     1.004432,
+     1.005101,
+     1.005205,
+     1.004851,
+     1.005461,
+     1.005636,
+     1.005972,
+     1.006229,
+     1.006675,
+     1.007608,
+     1.008175,
+     1.008615,
+     1.008702,
+     1.00853,
+     1.008838,
+     1.009321,
+     1.01054,
+     1.011097,
+     1.012,
+     1.012304,
+     1.012331,
+     1.012446,
+     1.012659,
+     1.014027,
+     1.014201,
+     1.015048,
+     1.015189,
+     1.016075,
+     1.016739,
+     1.017184,
+     1.017676,
+     1.017918,
+     1.018609,
+     1.018933,
+     1.018943,
+     1.018931,
+     1.019511,
+     1.020665,
+     1.021241,
+     1.021703,
+     1.02233
+    ],
+    "id": "autopilot",
+    "inception_share": 1.0,
+    "is_benchmark": false,
+    "is_experimental": false,
+    "mode": "paper",
+    "name": "Capital Autopilot",
+    "net_shares": [
+     1.0,
+     0.999995,
+     1.000534,
+     1.001261,
+     1.002408,
+     1.003886,
+     1.004463,
+     1.004532,
+     1.004188,
+     1.004712,
+     1.004845,
+     1.005123,
+     1.005329,
+     1.005706,
+     1.00652,
+     1.007005,
+     1.007376,
+     1.00743,
+     1.00725,
+     1.007502,
+     1.007912,
+     1.008984,
+     1.00946,
+     1.010247,
+     1.010496,
+     1.010495,
+     1.010573,
+     1.01074,
+     1.011945,
+     1.012077,
+     1.012813,
+     1.012915,
+     1.013686,
+     1.014257,
+     1.014632,
+     1.015048,
+     1.015241,
+     1.015836,
+     1.016102,
+     1.016086,
+     1.01605,
+     1.016545,
+     1.017556,
+     1.018048,
+     1.018438,
+     1.018976
+    ],
+    "strategy_id": "autopilot"
+   },
+   "bench_btc": {
+    "category": "Benchmark",
+    "dates": [
+     "2026-09-01",
+     "2026-09-02",
+     "2026-09-03",
+     "2026-09-04",
+     "2026-09-05",
+     "2026-09-06",
+     "2026-09-07",
+     "2026-09-08",
+     "2026-09-09",
+     "2026-09-10",
+     "2026-09-11",
+     "2026-09-12",
+     "2026-09-13",
+     "2026-09-14",
+     "2026-09-15",
+     "2026-09-16",
+     "2026-09-17",
+     "2026-09-18",
+     "2026-09-19",
+     "2026-09-20",
+     "2026-09-21",
+     "2026-09-22",
+     "2026-09-23",
+     "2026-09-24",
+     "2026-09-25",
+     "2026-09-26",
+     "2026-09-27",
+     "2026-09-28",
+     "2026-09-29",
+     "2026-09-30",
+     "2026-10-01",
+     "2026-10-02",
+     "2026-10-03",
+     "2026-10-04",
+     "2026-10-05",
+     "2026-10-06",
+     "2026-10-07",
+     "2026-10-08",
+     "2026-10-09",
+     "2026-10-10",
+     "2026-10-11",
+     "2026-10-12",
+     "2026-10-13",
+     "2026-10-14",
+     "2026-10-15"
+    ],
+    "gross_shares": [
+     1.0,
+     0.963484,
+     0.979527,
+     1.001532,
+     0.938943,
+     0.897569,
+     0.895628,
+     0.881864,
+     0.876147,
+     0.848901,
+     0.866381,
+     0.881529,
+     0.877993,
+     0.90276,
+     0.910034,
+     0.881569,
+     0.886043,
+     0.855768,
+     0.873364,
+     0.86684,
+     0.856889,
+     0.83454,
+     0.860537,
+     0.851433,
+     0.835534,
+     0.821808,
+     0.830042,
+     0.834172,
+     0.839513,
+     0.845346,
+     0.89605,
+     0.879896,
+     0.861294,
+     0.835494,
+     0.845986,
+     0.869894,
+     0.86174,
+     0.835264,
+     0.809984,
+     0.821007,
+     0.834497,
+     0.843132,
+     0.821522,
+     0.822315,
+     0.820262
+    ],
+    "id": "bench_btc",
+    "is_benchmark": true,
+    "name": "BTC (Buy & Hold)",
+    "net_shares": [
+     1.0,
+     0.963484,
+     0.979527,
+     1.001532,
+     0.938943,
+     0.897569,
+     0.895628,
+     0.881864,
+     0.876147,
+     0.848901,
+     0.866381,
+     0.881529,
+     0.877993,
+     0.90276,
+     0.910034,
+     0.881569,
+     0.886043,
+     0.855768,
+     0.873364,
+     0.86684,
+     0.856889,
+     0.83454,
+     0.860537,
+     0.851433,
+     0.835534,
+     0.821808,
+     0.830042,
+     0.834172,
+     0.839513,
+     0.845346,
+     0.89605,
+     0.879896,
+     0.861294,
+     0.835494,
+     0.845986,
+     0.869894,
+     0.86174,
+     0.835264,
+     0.809984,
+     0.821007,
+     0.834497,
+     0.843132,
+     0.821522,
+     0.822315,
+     0.820262
+    ]
+   },
+   "cross_dex": {
+    "category": "Market Neutral",
+    "dates": [
+     "2026-08-31",
+     "2026-09-01",
+     "2026-09-02",
+     "2026-09-03",
+     "2026-09-04",
+     "2026-09-05",
+     "2026-09-06",
+     "2026-09-07",
+     "2026-09-08",
+     "2026-09-09",
+     "2026-09-10",
+     "2026-09-11",
+     "2026-09-12",
+     "2026-09-13",
+     "2026-09-14",
+     "2026-09-15",
+     "2026-09-16",
+     "2026-09-17",
+     "2026-09-18",
+     "2026-09-19",
+     "2026-09-20",
+     "2026-09-21",
+     "2026-09-22",
+     "2026-09-23",
+     "2026-09-24",
+     "2026-09-25",
+     "2026-09-26",
+     "2026-09-27",
+     "2026-09-28",
+     "2026-09-29",
+     "2026-09-30",
+     "2026-10-01",
+     "2026-10-02",
+     "2026-10-03",
+     "2026-10-04",
+     "2026-10-05",
+     "2026-10-06",
+     "2026-10-07",
+     "2026-10-08",
+     "2026-10-09",
+     "2026-10-10",
+     "2026-10-11",
+     "2026-10-12",
+     "2026-10-13",
+     "2026-10-14",
+     "2026-10-15"
+    ],
+    "gross_shares": [
+     1.0,
+     1.0,
+     1.000441,
+     1.000687,
+     1.00114,
+     1.000627,
+     1.000258,
+     0.999964,
+     0.999866,
+     1.000606,
+     1.000562,
+     1.000836,
+     1.002116,
+     1.002403,
+     1.003348,
+     1.003288,
+     1.003666,
+     1.003595,
+     1.003893,
+     1.004901,
+     1.004362,
+     1.005126,
+     1.005772,
+     1.005916,
+     1.005546,
+     1.006093,
+     1.006276,
+     1.00692,
+     1.007436,
+     1.008908,
+     1.009268,
+     1.009153,
+     1.009766,
+     1.010404,
+     1.011733,
+     1.012746,
+     1.013469,
+     1.014866,
+     1.014649,
+     1.014767,
+     1.01471,
+     1.014981,
+     1.01465,
+     1.015544,
+     1.015916,
+     1.015527
+    ],
+    "id": "cross_dex",
+    "inception_share": 1.0,
+    "is_benchmark": false,
+    "is_experimental": false,
+    "mode": "paper",
+    "name": "Cross-DEX (HL×Lighter×Ext)",
+    "net_shares": [
+     1.0,
+     0.999995,
+     1.000327,
+     1.000502,
+     1.000843,
+     1.00041,
+     1.000093,
+     0.999795,
+     0.99967,
+     1.000306,
+     1.000249,
+     1.000446,
+     1.001448,
+     1.001655,
+     1.002389,
+     1.002319,
+     1.002599,
+     1.00252,
+     1.002737,
+     1.003521,
+     1.003068,
+     1.003657,
+     1.004151,
+     1.004244,
+     1.003926,
+     1.004342,
+     1.004466,
+     1.004959,
+     1.005349,
+     1.006504,
+     1.006769,
+     1.006655,
+     1.007123,
+     1.00761,
+     1.008648,
+     1.009434,
+     1.009989,
+     1.011081,
+     1.010886,
+     1.010958,
+     1.01089,
+     1.011084,
+     1.010798,
+     1.011489,
+     1.011764,
+     1.011431
+    ],
+    "strategy_id": "cross_dex_paper"
+   },
+   "spot_perp": {
+    "category": "Market Neutral",
+    "dates": [
+     "2026-08-31",
+     "2026-09-01",
+     "2026-09-02",
+     "2026-09-03",
+     "2026-09-04",
+     "2026-09-05",
+     "2026-09-06",
+     "2026-09-07",
+     "2026-09-08",
+     "2026-09-09",
+     "2026-09-10",
+     "2026-09-11",
+     "2026-09-12",
+     "2026-09-13",
+     "2026-09-14",
+     "2026-09-15",
+     "2026-09-16",
+     "2026-09-17",
+     "2026-09-18",
+     "2026-09-19",
+     "2026-09-20",
+     "2026-09-21",
+     "2026-09-22",
+     "2026-09-23",
+     "2026-09-24",
+     "2026-09-25",
+     "2026-09-26",
+     "2026-09-27",
+     "2026-09-28",
+     "2026-09-29",
+     "2026-09-30",
+     "2026-10-01",
+     "2026-10-02",
+     "2026-10-03",
+     "2026-10-04",
+     "2026-10-05",
+     "2026-10-06",
+     "2026-10-07",
+     "2026-10-08",
+     "2026-10-09",
+     "2026-10-10",
+     "2026-10-11",
+     "2026-10-12",
+     "2026-10-13",
+     "2026-10-14",
+     "2026-10-15"
+    ],
+    "gross_shares": [
+     1.0,
+     1.0,
+     1.000661,
+     1.001129,
+     1.001733,
+     1.002154,
+     1.002642,
+     1.003233,
+     1.003196,
+     1.003501,
+     1.00376,
+     1.00397,
+     1.004288,
+     1.00514,
+     1.005281,
+     1.005976,
+     1.00587,
+     1.006171,
+     1.006623,
+     1.007203,
+     1.00782,
+     1.008463,
+     1.008761,
+     1.009025,
+     1.009688,
+     1.010034,
+     1.010052,
+     1.010112,
+     1.010238,
+     1.010792,
+     1.01124,
+     1.011854,
+     1.012129,
+     1.012582,
+     1.013177,
+     1.013488,
+     1.014033,
+     1.014237,
+     1.014532,
+     1.014822,
+     1.014863,
+     1.015418,
+     1.015681,
+     1.016091,
+     1.016644,
+     1.017187
+    ],
+    "id": "spot_perp",
+    "inception_share": 1.0,
+    "is_benchmark": false,
+    "is_experimental": false,
+    "mode": "paper",
+    "name": "HyperCore Spot+Perp (+HLP Sweep)",
+    "net_shares": [
+     1.0,
+     0.999995,
+     1.000503,
+     1.000856,
+     1.001317,
+     1.001632,
+     1.002,
+     1.002451,
+     1.002399,
+     1.002621,
+     1.002806,
+     1.002952,
+     1.003185,
+     1.003844,
+     1.003935,
+     1.004468,
+     1.004362,
+     1.00458,
+     1.00492,
+     1.005361,
+     1.005833,
+     1.006325,
+     1.006541,
+     1.00673,
+     1.007238,
+     1.007492,
+     1.007485,
+     1.00751,
+     1.007589,
+     1.00801,
+     1.008346,
+     1.008813,
+     1.009011,
+     1.00935,
+     1.009802,
+     1.010028,
+     1.010441,
+     1.010581,
+     1.010794,
+     1.011004,
+     1.011014,
+     1.011435,
+     1.011622,
+     1.011927,
+     1.012346,
+     1.012756
+    ],
+    "strategy_id": "spot_perp_paper"
+   }
+  },
+  "deploy_epoch": {
+   "build_sha": "dev",
+   "cutoff_ms": 0,
+   "epoch_found": true,
+   "epoch_id": "dev",
+   "source": "none",
+   "started_at_utc": null
+  },
+  "generated_at_utc": "2026-12-17 22:12 UTC",
+  "leaderboard": [
+   {
+    "apy_min_days": 14.0,
+    "capacity": {
+     "allocated_usd": 255606.59,
+     "bottleneck_note": "Child sleeves L2 + Tier-0/HLP reserve",
+     "capacity_cap_usd": 2400000.0,
+     "deployed_notional_usd": 319508.23,
+     "deployed_utilization_pct": 13.3,
+     "utilization_pct": 10.7
+    },
+    "category": "Master Vault",
+    "current_dd_gross_pct": 0.0,
+    "current_dd_net_pct": 0.0,
+    "current_underwater_days": 0.0,
+    "current_underwater_net_days": 0.0,
+    "days_tracked": 45,
+    "dd_recovery_days": 2.0,
+    "dd_recovery_net_days": 3.0,
+    "elapsed_days": 44.0,
+    "equity_usd": 255606.59,
+    "fee_schedule": "1% mgmt / 10% HWM",
+    "gross_apy": {
+     "30d": 18.49,
+     "7d": null,
+     "all_time": 20.11,
+     "ytd": 20.11
+    },
+    "gross_returns": {
+     "30d": 1.4,
+     "7d": null,
+     "all_time": 2.23,
+     "ytd": 2.23
+    },
+    "id": "autopilot",
+    "is_benchmark": false,
+    "is_experimental": false,
+    "longest_loss_streak": 1,
+    "longest_loss_streak_net": 2,
+    "longest_win_streak": 21,
+    "longest_win_streak_net": 13,
+    "max_dd_gross_pct": 0.04,
+    "max_dd_net_pct": 0.03,
+    "metrics_by_window": {
+     "24h": {
+      "return_pct": null
+     },
+     "7d": {
+      "return_pct": null
+     },
+     "itd": {
+      "return_pct": 1.9
+     },
+     "since_deploy": {
+      "return_pct": 1.9
+     }
+    },
+    "mode": "paper",
+    "monthly_gross": [
+     {
+      "months": {
+       "10": 0.72,
+       "9": 1.5
+      },
+      "partial_first_month": null,
+      "year": 2026,
+      "ytd": 2.23
+     }
+    ],
+    "monthly_net": [
+     {
+      "months": {
+       "10": 0.61,
+       "9": 1.28
+      },
+      "partial_first_month": null,
+      "year": 2026,
+      "ytd": 1.9
+     }
+    ],
+    "name": "Capital Autopilot",
+    "net_apy": {
+     "30d": 15.46,
+     "7d": null,
+     "all_time": 16.88,
+     "ytd": 16.88
+    },
+    "net_returns": {
+     "30d": 1.19,
+     "7d": null,
+     "all_time": 1.9,
+     "ytd": 1.9
+    },
+    "neutrality_audit": {
+     "is_hedged_structure": true,
+     "max_net_directional_pct_nav": 0.5,
+     "max_net_directional_usd_24h": 1278.03,
+     "realized_beta_btc": -0.0005
+    },
+    "observations": 45,
+    "pnl_bridge": {
+     "cost_to_gross_alpha_ratio": 0.0,
+     "entry_exit_fees_usd": 0.0,
+     "gross_basis_or_pair_mtm_usd": 0.0,
+     "gross_funding_usd": 5583.14,
+     "idle_reserve_yield_usd": 0.0,
+     "mgmt_fee_usd": 0.0,
+     "net_total_pnl_usd": 5583.14,
+     "perf_fee_usd": 0.0,
+     "rebalance_cost_usd": 0.0,
+     "slippage_impact_usd": 0.0,
+     "total_execution_costs_usd": 0.0,
+     "total_gross_income_usd": 5583.14
+    },
+    "positive_days_net_pct": 88.6,
+    "positive_days_pct": 93.2,
+    "psr_gross_pct": 100.0,
+    "psr_net_pct": 100.0,
+    "readiness": {
+     "axes": {
+      "drawdown": 100.0,
+      "execution": 100.0,
+      "neutrality": 100.0,
+      "payback": 75.0,
+      "sharpe": 100.0,
+      "track_record": 100.0
+     },
+     "axes_explain": {
+      "drawdown": {
+       "fallback_reason": null,
+       "formula": "linear_inv_2_to_15",
+       "is_fallback": false,
+       "raw_value": 0.03,
+       "score": 100.0
+      },
+      "execution": {
+       "fallback_reason": null,
+       "formula": "nav_guards_and_cost_drag",
+       "is_fallback": false,
+       "raw_value": 0,
+       "score": 100.0
+      },
+      "neutrality": {
+       "fallback_reason": null,
+       "formula": "ols_beta_and_r2",
+       "is_fallback": false,
+       "live_ex_ante_btc_beta": -0.0005,
+       "live_net_delta_pct": null,
+       "raw_value": -0.0005,
+       "score": 100.0
+      },
+      "payback": {
+       "alt_trade_payback_pct": null,
+       "fallback_reason": "no_costs_recorded_share_price_gte_1",
+       "formula": "autopilot_gain_over_costs",
+       "gross_over_cost_ratio": null,
+       "is_fallback": true,
+       "raw_value": null,
+       "score": 75.0
+      },
+      "sharpe": {
+       "fallback_reason": null,
+       "formula": "linear_0_to_2",
+       "is_fallback": false,
+       "raw_value": 21.1,
+       "score": 100.0
+      },
+      "track_record": {
+       "fallback_reason": null,
+       "formula": "days_over_14",
+       "is_fallback": false,
+       "raw_value": 45,
+       "score": 100.0
+      }
+     },
+     "binding_constraints": [],
+     "recommended_cap_weight_pct": 35.0,
+     "score_pct": 96.2,
+     "tier": "Curated Core"
+    },
+    "share_price_gross": 1.0223,
+    "share_price_net": 1.019,
+    "sharpe_gross": 22.9,
+    "sharpe_net": 21.1,
+    "sortino_gross": 162.46,
+    "sortino_net": 137.88,
+    "strategy_id": "autopilot",
+    "tier0_benchmark": {
+     "autopilot_net_equity_usd": 255606.59,
+     "autopilot_net_return_pct": 2.233,
+     "avg_tier0_apr_pct": 5.0,
+     "beats_tier0_benchmark": true,
+     "benchmark_id": "bench_tier0",
+     "days_observed": 44.0,
+     "excess_alpha_vs_tier0_apr_pct": 13.51,
+     "excess_pnl_vs_tier0_usd": 4071.71,
+     "excess_return_vs_tier0_pct": 1.6285,
+     "historical_rate_coverage_pct": 0.0,
+     "rate_source": "fallback_current_rate",
+     "starting_capital_usd": 250023.44,
+     "tier0_benchmark_equity_usd": 251534.88,
+     "tier0_benchmark_return_pct": 0.6045
+    }
+   },
+   {
+    "apy_min_days": 14.0,
+    "capacity": {
+     "allocated_usd": 101766.04,
+     "bottleneck_note": "Default HyperCore Spot+Perp cap",
+     "capacity_cap_usd": 250000.0,
+     "deployed_notional_usd": 134331.17,
+     "deployed_utilization_pct": 53.7,
+     "utilization_pct": 40.7
+    },
+    "category": "Market Neutral",
+    "current_dd_gross_pct": 0.0,
+    "current_dd_net_pct": 0.0,
+    "current_underwater_days": 0.0,
+    "current_underwater_net_days": 0.0,
+    "days_tracked": 45,
+    "dd_recovery_days": 2.0,
+    "dd_recovery_net_days": 2.0,
+    "elapsed_days": 44.0,
+    "equity_usd": 101766.04,
+    "fee_schedule": "1% mgmt / 20% HWM",
+    "gross_apy": {
+     "30d": 14.44,
+     "7d": null,
+     "all_time": 15.18,
+     "ytd": 15.18
+    },
+    "gross_returns": {
+     "30d": 1.11,
+     "7d": 0.26,
+     "all_time": 1.72,
+     "ytd": 1.72
+    },
+    "id": "spot_perp",
+    "idle_cash_drag": {
+     "deployed_usd": 0.0,
+     "foregone_tier0_yield_usd_per_day": 13.9406,
+     "hlp_or_tier0_swept_usd": 0.0,
+     "idle_cash_drag_usd_per_day": 13.9406,
+     "reserve_apr_pct": 0.0,
+     "reserve_sweep_enabled": false,
+     "reserve_yield_usd": 0.0,
+     "uninvested_cash_pct": 100.0,
+     "uninvested_cash_usd": 101766.04
+    },
+    "is_benchmark": false,
+    "is_experimental": false,
+    "longest_loss_streak": 1,
+    "longest_loss_streak_net": 1,
+    "longest_win_streak": 29,
+    "longest_win_streak_net": 19,
+    "max_dd_gross_pct": 0.01,
+    "max_dd_net_pct": 0.01,
+    "metrics_by_window": {
+     "24h": {
+      "return_pct": 0.0405
+     },
+     "7d": {
+      "return_pct": 0.19
+     },
+     "itd": {
+      "return_pct": 1.28
+     },
+     "since_deploy": {
+      "return_pct": 1.28
+     }
+    },
+    "mode": "paper",
+    "monthly_gross": [
+     {
+      "months": {
+       "10": 0.59,
+       "9": 1.12
+      },
+      "partial_first_month": null,
+      "year": 2026,
+      "ytd": 1.72
+     }
+    ],
+    "monthly_net": [
+     {
+      "months": {
+       "10": 0.44,
+       "9": 0.83
+      },
+      "partial_first_month": null,
+      "year": 2026,
+      "ytd": 1.28
+     }
+    ],
+    "name": "HyperCore Spot+Perp (+HLP Sweep)",
+    "net_apy": {
+     "30d": 10.51,
+     "7d": null,
+     "all_time": 11.09,
+     "ytd": 11.09
+    },
+    "net_returns": {
+     "30d": 0.83,
+     "7d": 0.19,
+     "all_time": 1.28,
+     "ytd": 1.28
+    },
+    "neutrality_audit": {
+     "is_hedged_structure": true,
+     "max_net_directional_pct_nav": 0.01,
+     "max_net_directional_usd_24h": 10.18,
+     "realized_beta_btc": 0.0006
+    },
+    "observations": 45,
+    "pnl_bridge": {
+     "cost_to_gross_alpha_ratio": 0.0,
+     "entry_exit_fees_usd": 0.0,
+     "gross_basis_or_pair_mtm_usd": 0.0,
+     "gross_funding_usd": 0.0,
+     "idle_reserve_yield_usd": 0.0,
+     "net_total_pnl_usd": 1719.48,
+     "slippage_impact_usd": 0.0,
+     "total_execution_costs_usd": 0.0,
+     "total_gross_income_usd": 0.0
+    },
+    "positive_days_net_pct": 93.2,
+    "positive_days_pct": 95.5,
+    "psr_gross_pct": 100.0,
+    "psr_net_pct": 100.0,
+    "readiness": {
+     "axes": {
+      "drawdown": 100.0,
+      "execution": 100.0,
+      "neutrality": 100.0,
+      "payback": 75.0,
+      "sharpe": 100.0,
+      "track_record": 100.0
+     },
+     "axes_explain": {
+      "drawdown": {
+       "fallback_reason": null,
+       "formula": "linear_inv_2_to_15",
+       "is_fallback": false,
+       "raw_value": 0.01,
+       "score": 100.0
+      },
+      "execution": {
+       "fallback_reason": null,
+       "formula": "nav_guards_and_cost_drag",
+       "is_fallback": false,
+       "raw_value": 0,
+       "score": 100.0
+      },
+      "neutrality": {
+       "fallback_reason": null,
+       "formula": "ols_beta_and_r2",
+       "is_fallback": false,
+       "live_ex_ante_btc_beta": 0.0006,
+       "live_net_delta_pct": null,
+       "raw_value": 0.0006,
+       "score": 100.0
+      },
+      "payback": {
+       "alt_trade_payback_pct": null,
+       "fallback_reason": "no_costs_recorded_share_price_gte_1",
+       "formula": "cum_funding_over_costs",
+       "gross_over_cost_ratio": null,
+       "is_fallback": true,
+       "raw_value": null,
+       "score": 75.0
+      },
+      "sharpe": {
+       "fallback_reason": null,
+       "formula": "linear_0_to_2",
+       "is_fallback": false,
+       "raw_value": 30.35,
+       "score": 100.0
+      },
+      "track_record": {
+       "fallback_reason": null,
+       "formula": "days_over_14",
+       "is_fallback": false,
+       "raw_value": 45,
+       "score": 100.0
+      }
+     },
+     "binding_constraints": [],
+     "recommended_cap_weight_pct": 35.0,
+     "score_pct": 96.2,
+     "tier": "Curated Core"
+    },
+    "share_price_gross": 1.0172,
+    "share_price_net": 1.0128,
+    "sharpe_gross": 34.08,
+    "sharpe_net": 30.35,
+    "sortino_gross": 439.62,
+    "sortino_net": 306.17,
+    "strategy_id": "spot_perp_paper"
+   },
+   {
+    "apy_min_days": 14.0,
+    "capacity": {
+     "allocated_usd": 101644.06,
+     "bottleneck_note": "Default Cross-DEX L2 cap",
+     "capacity_cap_usd": 150000.0,
+     "deployed_notional_usd": 0.0,
+     "deployed_utilization_pct": 0.0,
+     "utilization_pct": 67.8
+    },
+    "category": "Market Neutral",
+    "current_dd_gross_pct": 0.04,
+    "current_dd_net_pct": 0.03,
+    "current_underwater_days": 1.0,
+    "current_underwater_net_days": 1.0,
+    "days_tracked": 45,
+    "dd_recovery_days": 8.0,
+    "dd_recovery_net_days": 8.0,
+    "elapsed_days": 44.0,
+    "equity_usd": 101644.06,
+    "fee_schedule": "1% mgmt / 20% HWM",
+    "gross_apy": {
+     "30d": 15.9,
+     "7d": null,
+     "all_time": 13.63,
+     "ytd": 13.63
+    },
+    "gross_returns": {
+     "30d": 1.22,
+     "7d": 0.09,
+     "all_time": 1.55,
+     "ytd": 1.55
+    },
+    "id": "cross_dex",
+    "idle_cash_drag": {
+     "deployed_usd": 0.0,
+     "foregone_tier0_yield_usd_per_day": 13.9238,
+     "hlp_or_tier0_swept_usd": 0.0,
+     "idle_cash_drag_usd_per_day": 13.9238,
+     "reserve_apr_pct": 0.0,
+     "reserve_sweep_enabled": false,
+     "reserve_yield_usd": 0.0,
+     "uninvested_cash_pct": 100.0,
+     "uninvested_cash_usd": 101644.06
+    },
+    "is_benchmark": false,
+    "is_experimental": false,
+    "longest_loss_streak": 4,
+    "longest_loss_streak_net": 4,
+    "longest_win_streak": 6,
+    "longest_win_streak_net": 6,
+    "max_dd_gross_pct": 0.13,
+    "max_dd_net_pct": 0.12,
+    "metrics_by_window": {
+     "24h": {
+      "return_pct": -0.0329
+     },
+     "7d": {
+      "return_pct": 0.05
+     },
+     "itd": {
+      "return_pct": 1.14
+     },
+     "since_deploy": {
+      "return_pct": 1.14
+     }
+    },
+    "mode": "paper",
+    "monthly_gross": [
+     {
+      "months": {
+       "10": 0.62,
+       "9": 0.93
+      },
+      "partial_first_month": null,
+      "year": 2026,
+      "ytd": 1.55
+     }
+    ],
+    "monthly_net": [
+     {
+      "months": {
+       "10": 0.46,
+       "9": 0.68
+      },
+      "partial_first_month": null,
+      "year": 2026,
+      "ytd": 1.14
+     }
+    ],
+    "name": "Cross-DEX (HL×Lighter×Ext)",
+    "net_apy": {
+     "30d": 11.64,
+     "7d": null,
+     "all_time": 9.89,
+     "ytd": 9.89
+    },
+    "net_returns": {
+     "30d": 0.91,
+     "7d": 0.05,
+     "all_time": 1.14,
+     "ytd": 1.14
+    },
+    "neutrality_audit": {
+     "is_hedged_structure": true,
+     "max_net_directional_pct_nav": 0.0,
+     "max_net_directional_usd_24h": 0.0,
+     "realized_beta_btc": 0.0035
+    },
+    "observations": 45,
+    "pnl_bridge": {
+     "cost_to_gross_alpha_ratio": 0.0,
+     "entry_exit_fees_usd": 0.0,
+     "gross_basis_or_pair_mtm_usd": 0.0,
+     "gross_funding_usd": 0.0,
+     "idle_reserve_yield_usd": 0.0,
+     "net_total_pnl_usd": 1554.14,
+     "slippage_impact_usd": 0.0,
+     "total_execution_costs_usd": 0.0,
+     "total_gross_income_usd": 0.0
+    },
+    "positive_days_net_pct": 68.2,
+    "positive_days_pct": 68.2,
+    "psr_gross_pct": 100.0,
+    "psr_net_pct": 100.0,
+    "readiness": {
+     "axes": {
+      "drawdown": 100.0,
+      "execution": 100.0,
+      "neutrality": 100.0,
+      "payback": 75.0,
+      "sharpe": 100.0,
+      "track_record": 100.0
+     },
+     "axes_explain": {
+      "drawdown": {
+       "fallback_reason": null,
+       "formula": "linear_inv_2_to_15",
+       "is_fallback": false,
+       "raw_value": 0.12,
+       "score": 100.0
+      },
+      "execution": {
+       "fallback_reason": null,
+       "formula": "nav_guards_and_cost_drag",
+       "is_fallback": false,
+       "raw_value": 0,
+       "score": 100.0
+      },
+      "neutrality": {
+       "fallback_reason": null,
+       "formula": "ols_beta_and_r2",
+       "is_fallback": false,
+       "live_ex_ante_btc_beta": 0.0035,
+       "live_net_delta_pct": null,
+       "raw_value": 0.0035,
+       "score": 100.0
+      },
+      "payback": {
+       "alt_trade_payback_pct": null,
+       "fallback_reason": "no_costs_recorded_share_price_gte_1",
+       "formula": "cum_funding_over_costs",
+       "gross_over_cost_ratio": null,
+       "is_fallback": true,
+       "raw_value": null,
+       "score": 75.0
+      },
+      "sharpe": {
+       "fallback_reason": null,
+       "formula": "linear_0_to_2",
+       "is_fallback": false,
+       "raw_value": 11.44,
+       "score": 100.0
+      },
+      "track_record": {
+       "fallback_reason": null,
+       "formula": "days_over_14",
+       "is_fallback": false,
+       "raw_value": 45,
+       "score": 100.0
+      }
+     },
+     "binding_constraints": [],
+     "recommended_cap_weight_pct": 35.0,
+     "score_pct": 96.2,
+     "tier": "Curated Core"
+    },
+    "share_price_gross": 1.0155,
+    "share_price_net": 1.0114,
+    "sharpe_gross": 12.7,
+    "sharpe_net": 11.44,
+    "sortino_gross": 39.8,
+    "sortino_net": 33.15,
+    "strategy_id": "cross_dex_paper"
+   },
+   {
+    "apy_min_days": 14.0,
+    "category": "Benchmark",
+    "current_dd_gross_pct": 18.1,
+    "current_dd_net_pct": 18.1,
+    "current_underwater_days": 41.0,
+    "current_underwater_net_days": 41.0,
+    "days_tracked": 45,
+    "dd_recovery_days": 3.0,
+    "dd_recovery_net_days": 3.0,
+    "elapsed_days": 44.0,
+    "equity_usd": null,
+    "fee_schedule": "No fees",
+    "gross_apy": {
+     "30d": null,
+     "7d": null,
+     "all_time": null,
+     "ytd": null
+    },
+    "gross_returns": {
+     "30d": -9.86,
+     "7d": -1.8,
+     "all_time": -17.97,
+     "ytd": null
+    },
+    "id": "bench_btc",
+    "is_benchmark": true,
+    "longest_loss_streak": 6,
+    "longest_loss_streak_net": 6,
+    "longest_win_streak": 5,
+    "longest_win_streak_net": 5,
+    "max_dd_gross_pct": 19.13,
+    "max_dd_net_pct": 19.13,
+    "mode": "benchmark",
+    "monthly_gross": [
+     {
+      "months": {
+       "10": -2.97,
+       "9": -15.47
+      },
+      "partial_first_month": null,
+      "year": 2026,
+      "ytd": null
+     }
+    ],
+    "monthly_net": [
+     {
+      "months": {
+       "10": -2.97,
+       "9": -15.47
+      },
+      "partial_first_month": null,
+      "year": 2026,
+      "ytd": null
+     }
+    ],
+    "name": "BTC (Buy & Hold)",
+    "net_apy": {
+     "30d": null,
+     "7d": null,
+     "all_time": null,
+     "ytd": null
+    },
+    "net_returns": {
+     "30d": -9.86,
+     "7d": -1.8,
+     "all_time": -17.97,
+     "ytd": null
+    },
+    "observations": 45,
+    "positive_days_net_pct": 45.5,
+    "positive_days_pct": 45.5,
+    "psr_gross_pct": 11.2,
+    "psr_net_pct": 11.2,
+    "share_price_gross": 0.8203,
+    "share_price_net": 0.8203,
+    "sharpe_gross": -3.57,
+    "sharpe_net": -3.57,
+    "sortino_gross": -4.36,
+    "sortino_net": -4.36,
+    "spot_price_usd": 65827.4559,
+    "strategy_id": "bench_btc"
+   }
+  ],
+  "market_exposure": {
+   "BTC": {
+    "factor": "BTC",
+    "factor_days": 44,
+    "rows": [
+     {
+      "alpha_ann_pct": 18.26,
+      "beta": -0.0005,
+      "days": 44,
+      "id": "autopilot",
+      "name": "Capital Autopilot",
+      "r2_pct": 0.07,
+      "scatter": [
+       {
+        "date": "2026-09-02",
+        "factor_ret_pct": -3.652,
+        "strat_ret_pct": 0.063
+       },
+       {
+        "date": "2026-09-03",
+        "factor_ret_pct": 1.665,
+        "strat_ret_pct": 0.084
+       },
+       {
+        "date": "2026-09-04",
+        "factor_ret_pct": 2.246,
+        "strat_ret_pct": 0.13
+       },
+       {
+        "date": "2026-09-05",
+        "factor_ret_pct": -6.249,
+        "strat_ret_pct": 0.167
+       },
+       {
+        "date": "2026-09-06",
+        "factor_ret_pct": -4.406,
+        "strat_ret_pct": 0.067
+       },
+       {
+        "date": "2026-09-07",
+        "factor_ret_pct": -0.216,
+        "strat_ret_pct": 0.01
+       },
+       {
+        "date": "2026-09-08",
+        "factor_ret_pct": -1.537,
+        "strat_ret_pct": -0.035
+       },
+       {
+        "date": "2026-09-09",
+        "factor_ret_pct": -0.648,
+        "strat_ret_pct": 0.061
+       },
+       {
+        "date": "2026-09-10",
+        "factor_ret_pct": -3.11,
+        "strat_ret_pct": 0.017
+       },
+       {
+        "date": "2026-09-11",
+        "factor_ret_pct": 2.059,
+        "strat_ret_pct": 0.033
+       },
+       {
+        "date": "2026-09-12",
+        "factor_ret_pct": 1.748,
+        "strat_ret_pct": 0.026
+       },
+       {
+        "date": "2026-09-13",
+        "factor_ret_pct": -0.401,
+        "strat_ret_pct": 0.044
+       },
+       {
+        "date": "2026-09-14",
+        "factor_ret_pct": 2.821,
+        "strat_ret_pct": 0.093
+       },
+       {
+        "date": "2026-09-15",
+        "factor_ret_pct": 0.806,
+        "strat_ret_pct": 0.056
+       },
+       {
+        "date": "2026-09-16",
+        "factor_ret_pct": -3.128,
+        "strat_ret_pct": 0.044
+       },
+       {
+        "date": "2026-09-17",
+        "factor_ret_pct": 0.508,
+        "strat_ret_pct": 0.009
+       },
+       {
+        "date": "2026-09-18",
+        "factor_ret_pct": -3.417,
+        "strat_ret_pct": -0.017
+       },
+       {
+        "date": "2026-09-19",
+        "factor_ret_pct": 2.056,
+        "strat_ret_pct": 0.031
+       },
+       {
+        "date": "2026-09-20",
+        "factor_ret_pct": -0.747,
+        "strat_ret_pct": 0.048
+       },
+       {
+        "date": "2026-09-21",
+        "factor_ret_pct": -1.148,
+        "strat_ret_pct": 0.121
+       },
+       {
+        "date": "2026-09-22",
+        "factor_ret_pct": -2.608,
+        "strat_ret_pct": 0.055
+       },
+       {
+        "date": "2026-09-23",
+        "factor_ret_pct": 3.115,
+        "strat_ret_pct": 0.089
+       },
+       {
+        "date": "2026-09-24",
+        "factor_ret_pct": -1.058,
+        "strat_ret_pct": 0.03
+       },
+       {
+        "date": "2026-09-25",
+        "factor_ret_pct": -1.867,
+        "strat_ret_pct": 0.003
+       },
+       {
+        "date": "2026-09-26",
+        "factor_ret_pct": -1.643,
+        "strat_ret_pct": 0.011
+       },
+       {
+        "date": "2026-09-27",
+        "factor_ret_pct": 1.002,
+        "strat_ret_pct": 0.021
+       },
+       {
+        "date": "2026-09-28",
+        "factor_ret_pct": 0.498,
+        "strat_ret_pct": 0.135
+       },
+       {
+        "date": "2026-09-29",
+        "factor_ret_pct": 0.64,
+        "strat_ret_pct": 0.017
+       },
+       {
+        "date": "2026-09-30",
+        "factor_ret_pct": 0.695,
+        "strat_ret_pct": 0.084
+       },
+       {
+        "date": "2026-10-01",
+        "factor_ret_pct": 5.998,
+        "strat_ret_pct": 0.014
+       },
+       {
+        "date": "2026-10-02",
+        "factor_ret_pct": -1.803,
+        "strat_ret_pct": 0.087
+       },
+       {
+        "date": "2026-10-03",
+        "factor_ret_pct": -2.114,
+        "strat_ret_pct": 0.065
+       },
+       {
+        "date": "2026-10-04",
+        "factor_ret_pct": -2.995,
+        "strat_ret_pct": 0.044
+       },
+       {
+        "date": "2026-10-05",
+        "factor_ret_pct": 1.256,
+        "strat_ret_pct": 0.048
+       },
+       {
+        "date": "2026-10-06",
+        "factor_ret_pct": 2.826,
+        "strat_ret_pct": 0.024
+       },
+       {
+        "date": "2026-10-07",
+        "factor_ret_pct": -0.937,
+        "strat_ret_pct": 0.068
+       },
+       {
+        "date": "2026-10-08",
+        "factor_ret_pct": -3.072,
+        "strat_ret_pct": 0.032
+       },
+       {
+        "date": "2026-10-09",
+        "factor_ret_pct": -3.027,
+        "strat_ret_pct": 0.001
+       },
+       {
+        "date": "2026-10-10",
+        "factor_ret_pct": 1.361,
+        "strat_ret_pct": -0.001
+       },
+       {
+        "date": "2026-10-11",
+        "factor_ret_pct": 1.643,
+        "strat_ret_pct": 0.057
+       },
+       {
+        "date": "2026-10-12",
+        "factor_ret_pct": 1.035,
+        "strat_ret_pct": 0.113
+       },
+       {
+        "date": "2026-10-13",
+        "factor_ret_pct": -2.563,
+        "strat_ret_pct": 0.056
+       },
+       {
+        "date": "2026-10-14",
+        "factor_ret_pct": 0.097,
+        "strat_ret_pct": 0.045
+       },
+       {
+        "date": "2026-10-15",
+        "factor_ret_pct": -0.25,
+        "strat_ret_pct": 0.061
+       }
+      ]
+     },
+     {
+      "alpha_ann_pct": 14.24,
+      "beta": 0.0006,
+      "days": 44,
+      "id": "spot_perp",
+      "name": "HyperCore Spot+Perp (+HLP Sweep)",
+      "r2_pct": 0.48,
+      "scatter": [
+       {
+        "date": "2026-09-02",
+        "factor_ret_pct": -3.652,
+        "strat_ret_pct": 0.066
+       },
+       {
+        "date": "2026-09-03",
+        "factor_ret_pct": 1.665,
+        "strat_ret_pct": 0.047
+       },
+       {
+        "date": "2026-09-04",
+        "factor_ret_pct": 2.246,
+        "strat_ret_pct": 0.06
+       },
+       {
+        "date": "2026-09-05",
+        "factor_ret_pct": -6.249,
+        "strat_ret_pct": 0.042
+       },
+       {
+        "date": "2026-09-06",
+        "factor_ret_pct": -4.406,
+        "strat_ret_pct": 0.049
+       },
+       {
+        "date": "2026-09-07",
+        "factor_ret_pct": -0.216,
+        "strat_ret_pct": 0.059
+       },
+       {
+        "date": "2026-09-08",
+        "factor_ret_pct": -1.537,
+        "strat_ret_pct": -0.004
+       },
+       {
+        "date": "2026-09-09",
+        "factor_ret_pct": -0.648,
+        "strat_ret_pct": 0.03
+       },
+       {
+        "date": "2026-09-10",
+        "factor_ret_pct": -3.11,
+        "strat_ret_pct": 0.026
+       },
+       {
+        "date": "2026-09-11",
+        "factor_ret_pct": 2.059,
+        "strat_ret_pct": 0.021
+       },
+       {
+        "date": "2026-09-12",
+        "factor_ret_pct": 1.748,
+        "strat_ret_pct": 0.032
+       },
+       {
+        "date": "2026-09-13",
+        "factor_ret_pct": -0.401,
+        "strat_ret_pct": 0.085
+       },
+       {
+        "date": "2026-09-14",
+        "factor_ret_pct": 2.821,
+        "strat_ret_pct": 0.014
+       },
+       {
+        "date": "2026-09-15",
+        "factor_ret_pct": 0.806,
+        "strat_ret_pct": 0.069
+       },
+       {
+        "date": "2026-09-16",
+        "factor_ret_pct": -3.128,
+        "strat_ret_pct": -0.011
+       },
+       {
+        "date": "2026-09-17",
+        "factor_ret_pct": 0.508,
+        "strat_ret_pct": 0.03
+       },
+       {
+        "date": "2026-09-18",
+        "factor_ret_pct": -3.417,
+        "strat_ret_pct": 0.045
+       },
+       {
+        "date": "2026-09-19",
+        "factor_ret_pct": 2.056,
+        "strat_ret_pct": 0.058
+       },
+       {
+        "date": "2026-09-20",
+        "factor_ret_pct": -0.747,
+        "strat_ret_pct": 0.061
+       },
+       {
+        "date": "2026-09-21",
+        "factor_ret_pct": -1.148,
+        "strat_ret_pct": 0.064
+       },
+       {
+        "date": "2026-09-22",
+        "factor_ret_pct": -2.608,
+        "strat_ret_pct": 0.03
+       },
+       {
+        "date": "2026-09-23",
+        "factor_ret_pct": 3.115,
+        "strat_ret_pct": 0.026
+       },
+       {
+        "date": "2026-09-24",
+        "factor_ret_pct": -1.058,
+        "strat_ret_pct": 0.066
+       },
+       {
+        "date": "2026-09-25",
+        "factor_ret_pct": -1.867,
+        "strat_ret_pct": 0.034
+       },
+       {
+        "date": "2026-09-26",
+        "factor_ret_pct": -1.643,
+        "strat_ret_pct": 0.002
+       },
+       {
+        "date": "2026-09-27",
+        "factor_ret_pct": 1.002,
+        "strat_ret_pct": 0.006
+       },
+       {
+        "date": "2026-09-28",
+        "factor_ret_pct": 0.498,
+        "strat_ret_pct": 0.012
+       },
+       {
+        "date": "2026-09-29",
+        "factor_ret_pct": 0.64,
+        "strat_ret_pct": 0.055
+       },
+       {
+        "date": "2026-09-30",
+        "factor_ret_pct": 0.695,
+        "strat_ret_pct": 0.044
+       },
+       {
+        "date": "2026-10-01",
+        "factor_ret_pct": 5.998,
+        "strat_ret_pct": 0.061
+       },
+       {
+        "date": "2026-10-02",
+        "factor_ret_pct": -1.803,
+        "strat_ret_pct": 0.027
+       },
+       {
+        "date": "2026-10-03",
+        "factor_ret_pct": -2.114,
+        "strat_ret_pct": 0.045
+       },
+       {
+        "date": "2026-10-04",
+        "factor_ret_pct": -2.995,
+        "strat_ret_pct": 0.059
+       },
+       {
+        "date": "2026-10-05",
+        "factor_ret_pct": 1.256,
+        "strat_ret_pct": 0.031
+       },
+       {
+        "date": "2026-10-06",
+        "factor_ret_pct": 2.826,
+        "strat_ret_pct": 0.054
+       },
+       {
+        "date": "2026-10-07",
+        "factor_ret_pct": -0.937,
+        "strat_ret_pct": 0.02
+       },
+       {
+        "date": "2026-10-08",
+        "factor_ret_pct": -3.072,
+        "strat_ret_pct": 0.029
+       },
+       {
+        "date": "2026-10-09",
+        "factor_ret_pct": -3.027,
+        "strat_ret_pct": 0.029
+       },
+       {
+        "date": "2026-10-10",
+        "factor_ret_pct": 1.361,
+        "strat_ret_pct": 0.004
+       },
+       {
+        "date": "2026-10-11",
+        "factor_ret_pct": 1.643,
+        "strat_ret_pct": 0.055
+       },
+       {
+        "date": "2026-10-12",
+        "factor_ret_pct": 1.035,
+        "strat_ret_pct": 0.026
+       },
+       {
+        "date": "2026-10-13",
+        "factor_ret_pct": -2.563,
+        "strat_ret_pct": 0.04
+       },
+       {
+        "date": "2026-10-14",
+        "factor_ret_pct": 0.097,
+        "strat_ret_pct": 0.054
+       },
+       {
+        "date": "2026-10-15",
+        "factor_ret_pct": -0.25,
+        "strat_ret_pct": 0.053
+       }
+      ]
+     },
+     {
+      "alpha_ann_pct": 13.33,
+      "beta": 0.0035,
+      "days": 44,
+      "id": "cross_dex",
+      "name": "Cross-DEX (HL×Lighter×Ext)",
+      "r2_pct": 2.56,
+      "scatter": [
+       {
+        "date": "2026-09-02",
+        "factor_ret_pct": -3.652,
+        "strat_ret_pct": 0.044
+       },
+       {
+        "date": "2026-09-03",
+        "factor_ret_pct": 1.665,
+        "strat_ret_pct": 0.025
+       },
+       {
+        "date": "2026-09-04",
+        "factor_ret_pct": 2.246,
+        "strat_ret_pct": 0.045
+       },
+       {
+        "date": "2026-09-05",
+        "factor_ret_pct": -6.249,
+        "strat_ret_pct": -0.051
+       },
+       {
+        "date": "2026-09-06",
+        "factor_ret_pct": -4.406,
+        "strat_ret_pct": -0.037
+       },
+       {
+        "date": "2026-09-07",
+        "factor_ret_pct": -0.216,
+        "strat_ret_pct": -0.029
+       },
+       {
+        "date": "2026-09-08",
+        "factor_ret_pct": -1.537,
+        "strat_ret_pct": -0.01
+       },
+       {
+        "date": "2026-09-09",
+        "factor_ret_pct": -0.648,
+        "strat_ret_pct": 0.074
+       },
+       {
+        "date": "2026-09-10",
+        "factor_ret_pct": -3.11,
+        "strat_ret_pct": -0.004
+       },
+       {
+        "date": "2026-09-11",
+        "factor_ret_pct": 2.059,
+        "strat_ret_pct": 0.027
+       },
+       {
+        "date": "2026-09-12",
+        "factor_ret_pct": 1.748,
+        "strat_ret_pct": 0.128
+       },
+       {
+        "date": "2026-09-13",
+        "factor_ret_pct": -0.401,
+        "strat_ret_pct": 0.029
+       },
+       {
+        "date": "2026-09-14",
+        "factor_ret_pct": 2.821,
+        "strat_ret_pct": 0.094
+       },
+       {
+        "date": "2026-09-15",
+        "factor_ret_pct": 0.806,
+        "strat_ret_pct": -0.006
+       },
+       {
+        "date": "2026-09-16",
+        "factor_ret_pct": -3.128,
+        "strat_ret_pct": 0.038
+       },
+       {
+        "date": "2026-09-17",
+        "factor_ret_pct": 0.508,
+        "strat_ret_pct": -0.007
+       },
+       {
+        "date": "2026-09-18",
+        "factor_ret_pct": -3.417,
+        "strat_ret_pct": 0.03
+       },
+       {
+        "date": "2026-09-19",
+        "factor_ret_pct": 2.056,
+        "strat_ret_pct": 0.1
+       },
+       {
+        "date": "2026-09-20",
+        "factor_ret_pct": -0.747,
+        "strat_ret_pct": -0.054
+       },
+       {
+        "date": "2026-09-21",
+        "factor_ret_pct": -1.148,
+        "strat_ret_pct": 0.076
+       },
+       {
+        "date": "2026-09-22",
+        "factor_ret_pct": -2.608,
+        "strat_ret_pct": 0.064
+       },
+       {
+        "date": "2026-09-23",
+        "factor_ret_pct": 3.115,
+        "strat_ret_pct": 0.014
+       },
+       {
+        "date": "2026-09-24",
+        "factor_ret_pct": -1.058,
+        "strat_ret_pct": -0.037
+       },
+       {
+        "date": "2026-09-25",
+        "factor_ret_pct": -1.867,
+        "strat_ret_pct": 0.054
+       },
+       {
+        "date": "2026-09-26",
+        "factor_ret_pct": -1.643,
+        "strat_ret_pct": 0.018
+       },
+       {
+        "date": "2026-09-27",
+        "factor_ret_pct": 1.002,
+        "strat_ret_pct": 0.064
+       },
+       {
+        "date": "2026-09-28",
+        "factor_ret_pct": 0.498,
+        "strat_ret_pct": 0.051
+       },
+       {
+        "date": "2026-09-29",
+        "factor_ret_pct": 0.64,
+        "strat_ret_pct": 0.146
+       },
+       {
+        "date": "2026-09-30",
+        "factor_ret_pct": 0.695,
+        "strat_ret_pct": 0.036
+       },
+       {
+        "date": "2026-10-01",
+        "factor_ret_pct": 5.998,
+        "strat_ret_pct": -0.011
+       },
+       {
+        "date": "2026-10-02",
+        "factor_ret_pct": -1.803,
+        "strat_ret_pct": 0.061
+       },
+       {
+        "date": "2026-10-03",
+        "factor_ret_pct": -2.114,
+        "strat_ret_pct": 0.063
+       },
+       {
+        "date": "2026-10-04",
+        "factor_ret_pct": -2.995,
+        "strat_ret_pct": 0.132
+       },
+       {
+        "date": "2026-10-05",
+        "factor_ret_pct": 1.256,
+        "strat_ret_pct": 0.1
+       },
+       {
+        "date": "2026-10-06",
+        "factor_ret_pct": 2.826,
+        "strat_ret_pct": 0.071
+       },
+       {
+        "date": "2026-10-07",
+        "factor_ret_pct": -0.937,
+        "strat_ret_pct": 0.138
+       },
+       {
+        "date": "2026-10-08",
+        "factor_ret_pct": -3.072,
+        "strat_ret_pct": -0.021
+       },
+       {
+        "date": "2026-10-09",
+        "factor_ret_pct": -3.027,
+        "strat_ret_pct": 0.012
+       },
+       {
+        "date": "2026-10-10",
+        "factor_ret_pct": 1.361,
+        "strat_ret_pct": -0.006
+       },
+       {
+        "date": "2026-10-11",
+        "factor_ret_pct": 1.643,
+        "strat_ret_pct": 0.027
+       },
+       {
+        "date": "2026-10-12",
+        "factor_ret_pct": 1.035,
+        "strat_ret_pct": -0.033
+       },
+       {
+        "date": "2026-10-13",
+        "factor_ret_pct": -2.563,
+        "strat_ret_pct": 0.088
+       },
+       {
+        "date": "2026-10-14",
+        "factor_ret_pct": 0.097,
+        "strat_ret_pct": 0.037
+       },
+       {
+        "date": "2026-10-15",
+        "factor_ret_pct": -0.25,
+        "strat_ret_pct": -0.038
+       }
+      ]
+     }
+    ]
+   }
+  },
+  "methodology": {
+   "annualization_basis_days": 365,
+   "apy_min_elapsed_days": 14.0,
+   "correlation_method": "Pearson rho on overlapping UTC daily log returns (lower-triangular)",
+   "days_tracked": "Distinct UTC calendar days with observations (not tick count)",
+   "dd_recovery_days": "Longest completed peak-to-recovery span (null if none); open drawdowns in current_underwater_days",
+   "negative_apy": "null — negative period returns are reported only under *_returns",
+   "negative_returns_annualized": false,
+   "net_fee_model": "Continuous annual management fee + quarterly High-Water Mark (HWM) performance fee on net NAV",
+   "ols_method": "Daily simple-return OLS y = alpha + beta * factor (annualized alpha = 365 * alpha_daily)",
+   "return_anchor": "Strategies: inception share 1.0 = starting_capital_usd (prepended to curves); benchmarks: first close",
+   "sharpe_min_elapsed_days": 14,
+   "sharpe_sortino_window_days": 90
+  },
+  "risk_exposure": {
+   "asset_tier_concentration": [
+    {
+     "label": "Cash / USDC",
+     "share_pct": 57.54,
+     "usd": 101644.06
+    },
+    {
+     "label": "Crypto - Large Cap",
+     "share_pct": 33.97,
+     "usd": 60000.0
+    },
+    {
+     "label": "Gold RWA",
+     "share_pct": 8.49,
+     "usd": 15000.0
+    }
+   ],
+   "leverage_by_strategy": [
+    {
+     "current_leverage": 1.25,
+     "id": "autopilot",
+     "leverage_30d_avg": 1.22,
+     "leverage_30d_max": 1.4,
+     "nav_guard_triggers": 0,
+     "net_exposure_pct": -0.5,
+     "strategy": "Capital Autopilot"
+    },
+    {
+     "current_leverage": 1.32,
+     "id": "spot_perp",
+     "leverage_30d_avg": 1.38,
+     "leverage_30d_max": 1.55,
+     "nav_guard_triggers": 0,
+     "net_exposure_pct": 0.01,
+     "strategy": "HyperCore Spot+Perp (+HLP Sweep)"
+    },
+    {
+     "current_leverage": 0.0,
+     "id": "cross_dex",
+     "leverage_30d_avg": 0.0,
+     "leverage_30d_max": 0.0,
+     "nav_guard_triggers": 0,
+     "net_exposure_pct": 0.0,
+     "strategy": "Cross-DEX (HL×Lighter×Ext)"
+    }
+   ],
+   "total_nav_guard_triggers": 0,
+   "venue_concentration": [
+    {
+     "label": "HyperCore",
+     "share_pct": 72.0,
+     "usd": 180000.0
+    },
+    {
+     "label": "HL x Lighter/Extended",
+     "share_pct": 28.0,
+     "usd": 70000.0
+    }
+   ]
+  },
+  "strategy_readiness": [
+   {
+    "allocated_usd": 255606.59,
+    "axes": {
+     "drawdown": 100.0,
+     "execution": 100.0,
+     "neutrality": 100.0,
+     "payback": 75.0,
+     "sharpe": 100.0,
+     "track_record": 100.0
+    },
+    "axes_explain": {
+     "drawdown": {
+      "fallback_reason": null,
+      "formula": "linear_inv_2_to_15",
+      "is_fallback": false,
+      "raw_value": 0.03,
+      "score": 100.0
+     },
+     "execution": {
+      "fallback_reason": null,
+      "formula": "nav_guards_and_cost_drag",
+      "is_fallback": false,
+      "raw_value": 0,
+      "score": 100.0
+     },
+     "neutrality": {
+      "fallback_reason": null,
+      "formula": "ols_beta_and_r2",
+      "is_fallback": false,
+      "live_ex_ante_btc_beta": -0.0005,
+      "live_net_delta_pct": null,
+      "raw_value": -0.0005,
+      "score": 100.0
+     },
+     "payback": {
+      "alt_trade_payback_pct": null,
+      "fallback_reason": "no_costs_recorded_share_price_gte_1",
+      "formula": "autopilot_gain_over_costs",
+      "gross_over_cost_ratio": null,
+      "is_fallback": true,
+      "raw_value": null,
+      "score": 75.0
+     },
+     "sharpe": {
+      "fallback_reason": null,
+      "formula": "linear_0_to_2",
+      "is_fallback": false,
+      "raw_value": 21.1,
+      "score": 100.0
+     },
+     "track_record": {
+      "fallback_reason": null,
+      "formula": "days_over_14",
+      "is_fallback": false,
+      "raw_value": 45,
+      "score": 100.0
+     }
+    },
+    "binding_constraints": [],
+    "bottleneck_note": "Child sleeves L2 + Tier-0/HLP reserve",
+    "capacity_cap_usd": 2400000.0,
+    "deployed_notional_usd": 319508.23,
+    "deployed_utilization_pct": 13.3,
+    "id": "autopilot",
+    "is_experimental": false,
+    "mode": "paper",
+    "name": "Capital Autopilot",
+    "recommended_cap_weight_pct": 35.0,
+    "score_pct": 96.2,
+    "strategy_id": "autopilot",
+    "tier": "Curated Core",
+    "utilization_pct": 10.7
+   },
+   {
+    "allocated_usd": 101766.04,
+    "axes": {
+     "drawdown": 100.0,
+     "execution": 100.0,
+     "neutrality": 100.0,
+     "payback": 75.0,
+     "sharpe": 100.0,
+     "track_record": 100.0
+    },
+    "axes_explain": {
+     "drawdown": {
+      "fallback_reason": null,
+      "formula": "linear_inv_2_to_15",
+      "is_fallback": false,
+      "raw_value": 0.01,
+      "score": 100.0
+     },
+     "execution": {
+      "fallback_reason": null,
+      "formula": "nav_guards_and_cost_drag",
+      "is_fallback": false,
+      "raw_value": 0,
+      "score": 100.0
+     },
+     "neutrality": {
+      "fallback_reason": null,
+      "formula": "ols_beta_and_r2",
+      "is_fallback": false,
+      "live_ex_ante_btc_beta": 0.0006,
+      "live_net_delta_pct": null,
+      "raw_value": 0.0006,
+      "score": 100.0
+     },
+     "payback": {
+      "alt_trade_payback_pct": null,
+      "fallback_reason": "no_costs_recorded_share_price_gte_1",
+      "formula": "cum_funding_over_costs",
+      "gross_over_cost_ratio": null,
+      "is_fallback": true,
+      "raw_value": null,
+      "score": 75.0
+     },
+     "sharpe": {
+      "fallback_reason": null,
+      "formula": "linear_0_to_2",
+      "is_fallback": false,
+      "raw_value": 30.35,
+      "score": 100.0
+     },
+     "track_record": {
+      "fallback_reason": null,
+      "formula": "days_over_14",
+      "is_fallback": false,
+      "raw_value": 45,
+      "score": 100.0
+     }
+    },
+    "binding_constraints": [],
+    "bottleneck_note": "Default HyperCore Spot+Perp cap",
+    "capacity_cap_usd": 250000.0,
+    "deployed_notional_usd": 134331.17,
+    "deployed_utilization_pct": 53.7,
+    "id": "spot_perp",
+    "is_experimental": false,
+    "mode": "paper",
+    "name": "HyperCore Spot+Perp (+HLP Sweep)",
+    "recommended_cap_weight_pct": 35.0,
+    "score_pct": 96.2,
+    "strategy_id": "spot_perp_paper",
+    "tier": "Curated Core",
+    "utilization_pct": 40.7
+   },
+   {
+    "allocated_usd": 101644.06,
+    "axes": {
+     "drawdown": 100.0,
+     "execution": 100.0,
+     "neutrality": 100.0,
+     "payback": 75.0,
+     "sharpe": 100.0,
+     "track_record": 100.0
+    },
+    "axes_explain": {
+     "drawdown": {
+      "fallback_reason": null,
+      "formula": "linear_inv_2_to_15",
+      "is_fallback": false,
+      "raw_value": 0.12,
+      "score": 100.0
+     },
+     "execution": {
+      "fallback_reason": null,
+      "formula": "nav_guards_and_cost_drag",
+      "is_fallback": false,
+      "raw_value": 0,
+      "score": 100.0
+     },
+     "neutrality": {
+      "fallback_reason": null,
+      "formula": "ols_beta_and_r2",
+      "is_fallback": false,
+      "live_ex_ante_btc_beta": 0.0035,
+      "live_net_delta_pct": null,
+      "raw_value": 0.0035,
+      "score": 100.0
+     },
+     "payback": {
+      "alt_trade_payback_pct": null,
+      "fallback_reason": "no_costs_recorded_share_price_gte_1",
+      "formula": "cum_funding_over_costs",
+      "gross_over_cost_ratio": null,
+      "is_fallback": true,
+      "raw_value": null,
+      "score": 75.0
+     },
+     "sharpe": {
+      "fallback_reason": null,
+      "formula": "linear_0_to_2",
+      "is_fallback": false,
+      "raw_value": 11.44,
+      "score": 100.0
+     },
+     "track_record": {
+      "fallback_reason": null,
+      "formula": "days_over_14",
+      "is_fallback": false,
+      "raw_value": 45,
+      "score": 100.0
+     }
+    },
+    "binding_constraints": [],
+    "bottleneck_note": "Default Cross-DEX L2 cap",
+    "capacity_cap_usd": 150000.0,
+    "deployed_notional_usd": 0.0,
+    "deployed_utilization_pct": 0.0,
+    "id": "cross_dex",
+    "is_experimental": false,
+    "mode": "paper",
+    "name": "Cross-DEX (HL×Lighter×Ext)",
+    "recommended_cap_weight_pct": 35.0,
+    "score_pct": 96.2,
+    "strategy_id": "cross_dex_paper",
+    "tier": "Curated Core",
+    "utilization_pct": 67.8
+   }
+  ],
+  "tier0_benchmark": {
+   "autopilot_net_equity_usd": 255606.59,
+   "autopilot_net_return_pct": 2.233,
+   "avg_tier0_apr_pct": 5.0,
+   "beats_tier0_benchmark": true,
+   "benchmark_id": "bench_tier0",
+   "days_observed": 44.0,
+   "excess_alpha_vs_tier0_apr_pct": 13.51,
+   "excess_pnl_vs_tier0_usd": 4071.71,
+   "excess_return_vs_tier0_pct": 1.6285,
+   "historical_rate_coverage_pct": 0.0,
+   "rate_source": "fallback_current_rate",
+   "starting_capital_usd": 250023.44,
+   "tier0_benchmark_equity_usd": 251534.88,
+   "tier0_benchmark_return_pct": 0.6045
+  },
+  "window": "itd",
+  "window_applied": true,
+  "window_cutoff_ms": 0
+ }
+}

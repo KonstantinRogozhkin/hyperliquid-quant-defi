@@ -1,0 +1,97 @@
+{
+ "args": [
+  {
+   "__path__": "."
+  }
+ ],
+ "call": "build_desk_analytics_payload",
+ "env": {
+  "HL_DISABLE_DOTENV": "1",
+  "HL_TESTNET_LIQUIDITY_CTX_SOURCE": "testnet"
+ },
+ "files": {
+  "hl_spot_perp_paper/state.json": {
+   "__text__": "{\"starting_capital_usd\": 100000.0, \"equity_usd\": 115000.0}"
+  },
+  "hl_spot_perp_paper/ticks.parquet": {
+   "__parquet__": {
+    "columns": [
+     "tick_ms",
+     "equity_usd"
+    ],
+    "data": [
+     [
+      1796299200000,
+      101000.0
+     ],
+     [
+      1796385600000,
+      102010.0
+     ],
+     [
+      1796472000000,
+      103030.10000000002
+     ],
+     [
+      1796558400000,
+      104060.401
+     ],
+     [
+      1796644800000,
+      105101.00501000001
+     ],
+     [
+      1796731200000,
+      106152.01506010002
+     ],
+     [
+      1796817600000,
+      107213.53521070101
+     ],
+     [
+      1796904000000,
+      108285.67056280802
+     ],
+     [
+      1796990400000,
+      109368.52726843608
+     ],
+     [
+      1797076800000,
+      110462.21254112045
+     ],
+     [
+      1797163200000,
+      111566.83466653165
+     ],
+     [
+      1797249600000,
+      112682.50301319698
+     ],
+     [
+      1797336000000,
+      113809.32804332895
+     ],
+     [
+      1797422400000,
+      114947.42132376226
+     ],
+     [
+      1797508800000,
+      116096.89553699987
+     ]
+    ],
+    "dtypes": {
+     "equity_usd": "float64",
+     "tick_ms": "int64"
+    }
+   }
+  }
+ },
+ "kwargs": {
+  "built_at": "2026-12-13T12:00:00+00:00",
+  "window": "since_deploy"
+ },
+ "now_ms": 1797545516905,
+ "test": "tests/test_xsec_boros_analytics_updates_fixes.py::test_analytics_window_slicing_rebasing_and_window_applied"
+}

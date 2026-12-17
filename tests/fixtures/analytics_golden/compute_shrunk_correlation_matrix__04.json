@@ -1,0 +1,64 @@
+{
+ "result": {
+  "corr_matrix": [
+   [
+    1.0,
+    -0.066708,
+    0.367364
+   ],
+   [
+    -0.066708,
+    1.0,
+    -0.044339
+   ],
+   [
+    0.367364,
+    -0.044339,
+    1.0
+   ]
+  ],
+  "global_lambda": 0.6,
+  "global_overlap_days": 12,
+  "ids": [
+   "cross_dex_paper",
+   "hip3_paper",
+   "spot_perp_paper"
+  ],
+  "lambda_matrix": [
+   [
+    0.0,
+    0.6,
+    0.6
+   ],
+   [
+    0.6,
+    0.0,
+    0.6
+   ],
+   [
+    0.6,
+    0.6,
+    0.0
+   ]
+  ],
+  "max_pair_overlap_days": 12,
+  "min_pair_overlap_days": 12,
+  "overlap_matrix": [
+   [
+    12,
+    12,
+    12
+   ],
+   [
+    12,
+    12,
+    12
+   ],
+   [
+    12,
+    12,
+    12
+   ]
+  ]
+ }
+}

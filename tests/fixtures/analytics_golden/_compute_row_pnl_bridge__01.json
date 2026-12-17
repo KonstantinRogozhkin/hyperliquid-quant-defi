@@ -1,0 +1,13 @@
+{
+ "result": {
+  "cost_to_gross_alpha_ratio": 0.13,
+  "entry_exit_fees_usd": -14.56,
+  "gross_basis_or_pair_mtm_usd": 111.83,
+  "gross_funding_usd": 2.48,
+  "idle_reserve_yield_usd": 14.91,
+  "net_total_pnl_usd": 114.66,
+  "slippage_impact_usd": 0.0,
+  "total_execution_costs_usd": -14.56,
+  "total_gross_income_usd": 129.22
+ }
+}

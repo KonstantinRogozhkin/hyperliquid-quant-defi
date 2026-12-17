@@ -1,0 +1,183 @@
+{
+ "args": [
+  {
+   "__path__": "."
+  }
+ ],
+ "call": "build_desk_analytics_payload",
+ "env": {
+  "HL_DISABLE_DOTENV": "1",
+  "HL_TESTNET_LIQUIDITY_CTX_SOURCE": "testnet"
+ },
+ "files": {
+  "hl_autopilot/forward_trial/summary.json": {
+   "__text__": "{\"start_ms\": 1797113543727, \"last_ms\": 1797545543727, \"status\": \"collecting\", \"manifest\": {\"profiles\": {\"F\": {\"cta_cap\": 0.1}}, \"benchmark\": \"tier0_compounded_365\", \"starting_capital_usd\": 250000.0}, \"profiles\": {\"F\": {\"net_pnl_usd\": -110.0, \"excess_usd\": -118.0, \"coverage\": true, \"daily_excess_usd\": [-6.0, 1.5], \"child_units\": {\"x\": 1}, \"statistics\": {\"days\": 2}}}, \"paired\": {\"days\": 2, \"aligned\": true}}"
+  },
+  "hl_autopilot/state.json": {
+   "__text__": "{\"starting_capital_usd\": 250000.0, \"gross_equity_usd\": 250600.0, \"net_equity_usd\": 250500.0, \"equity_usd\": 250500.0, \"last_tick_ms\": 1797545543727, \"sleeves\": [{\"name\": \"xs_funding_vr_paper\", \"category\": \"XS\", \"target_weight_pct\": 8.0, \"actual_weight_pct\": 8.1, \"allocation_usd\": 20000.0, \"tick_pnl_usd\": -3.0}, {\"name\": \"stat_arb_paper\", \"category\": \"Pairs\", \"target_weight_pct\": 0.0, \"actual_weight_pct\": 0.0, \"allocation_usd\": 0.0, \"tick_pnl_usd\": 0.0}, {\"name\": \"crisis_cta\", \"category\": \"CTA\", \"target_weight_pct\": 10.0, \"actual_weight_pct\": 9.8, \"allocation_usd\": 24500.0, \"tick_pnl_usd\": -30.0}], \"actual_weights\": {\"xs_funding_vr_paper\": 0.081, \"crisis_cta\": 0.098, \"metamodel_paper\": 0.0}, \"sleeve_allocations_usd\": {\"crisis_cta\": 24500.0}, \"cta_state\": {\"positions_qty\": {\"BTC\": -0.1}, \"weights\": {\"BTC\": -0.2}, \"assets\": {\"BTC\": {\"mark_px\": 50000.0}}, \"cum_pnl_usd\": -512.0}}"
+  },
+  "hl_autopilot/ticks.parquet": {
+   "__parquet__": {
+    "columns": [
+     "tick_ms",
+     "observed_at_utc",
+     "equity_usd",
+     "gross_equity_usd",
+     "net_equity_usd",
+     "tier0_lending_apr_pct",
+     "cta_net_ret_pct"
+    ],
+    "data": [
+     [
+      1797113543727,
+      "",
+      250000.0,
+      250000.0,
+      250000.0,
+      3.65,
+      -0.5
+     ],
+     [
+      1797199943727,
+      "",
+      250100.0,
+      250120.0,
+      250100.0,
+      3.65,
+      -0.5
+     ],
+     [
+      1797286343727,
+      "",
+      250200.0,
+      250240.0,
+      250200.0,
+      3.65,
+      -0.5
+     ],
+     [
+      1797372743727,
+      "",
+      250300.0,
+      250360.0,
+      250300.0,
+      3.65,
+      -0.5
+     ],
+     [
+      1797459143727,
+      "",
+      250400.0,
+      250480.0,
+      250400.0,
+      3.65,
+      -0.5
+     ],
+     [
+      1797545543727,
+      "",
+      250500.0,
+      250600.0,
+      250500.0,
+      3.65,
+      -0.5
+     ]
+    ],
+    "dtypes": {
+     "cta_net_ret_pct": "float64",
+     "equity_usd": "float64",
+     "gross_equity_usd": "float64",
+     "net_equity_usd": "float64",
+     "observed_at_utc": "str",
+     "tick_ms": "int64",
+     "tier0_lending_apr_pct": "float64"
+    }
+   }
+  },
+  "hl_metamodel/state.json": {
+   "__text__": "{\"equity_usd\": 99400.0, \"starting_capital_usd\": 100000.0, \"disabled\": true, \"positions\": {}}"
+  },
+  "hl_metamodel/ticks.parquet": {
+   "__parquet__": {
+    "columns": [
+     "ts_ms",
+     "equity_usd"
+    ],
+    "data": [
+     [
+      1797113543727,
+      100000.0
+     ],
+     [
+      1797199943727,
+      99900.0
+     ],
+     [
+      1797286343727,
+      99800.0
+     ],
+     [
+      1797372743727,
+      99700.0
+     ],
+     [
+      1797459143727,
+      99600.0
+     ],
+     [
+      1797545543727,
+      99500.0
+     ]
+    ],
+    "dtypes": {
+     "equity_usd": "float64",
+     "ts_ms": "int64"
+    }
+   }
+  },
+  "hl_xs_funding_vr_paper/state.json": {
+   "__text__": "{\"equity_usd\": 51000.0, \"starting_capital_usd\": 50000.0, \"positions\": {\"HYPE\": {\"coin\": \"HYPE\", \"side\": \"long\", \"qty\": 10.0, \"entry_px\": 50.0, \"last_mark_px\": 60.0, \"notional_usd\": 600.0, \"signed_notional_usd\": 600.0, \"net_pnl_usd\": 98.5, \"hours_held\": 30.25, \"opened_ms\": 1797459143727, \"timeline_snapshots\": [{\"ts\": 1, \"px\": 1.0}, {\"ts\": 1, \"px\": 1.0}, {\"ts\": 1, \"px\": 1.0}, {\"ts\": 1, \"px\": 1.0}, {\"ts\": 1, \"px\": 1.0}, {\"ts\": 1, \"px\": 1.0}, {\"ts\": 1, \"px\": 1.0}, {\"ts\": 1, \"px\": 1.0}, {\"ts\": 1, \"px\": 1.0}, {\"ts\": 1, \"px\": 1.0}, {\"ts\": 1, \"px\": 1.0}, {\"ts\": 1, \"px\": 1.0}, {\"ts\": 1, \"px\": 1.0}, {\"ts\": 1, \"px\": 1.0}, {\"ts\": 1, \"px\": 1.0}, {\"ts\": 1, \"px\": 1.0}, {\"ts\": 1, \"px\": 1.0}, {\"ts\": 1, \"px\": 1.0}, {\"ts\": 1, \"px\": 1.0}, {\"ts\": 1, \"px\": 1.0}, {\"ts\": 1, \"px\": 1.0}, {\"ts\": 1, \"px\": 1.0}, {\"ts\": 1, \"px\": 1.0}, {\"ts\": 1, \"px\": 1.0}, {\"ts\": 1, \"px\": 1.0}, {\"ts\": 1, \"px\": 1.0}, {\"ts\": 1, \"px\": 1.0}, {\"ts\": 1, \"px\": 1.0}, {\"ts\": 1, \"px\": 1.0}, {\"ts\": 1, \"px\": 1.0}, {\"ts\": 1, \"px\": 1.0}, {\"ts\": 1, \"px\": 1.0}, {\"ts\": 1, \"px\": 1.0}, {\"ts\": 1, \"px\": 1.0}, {\"ts\": 1, \"px\": 1.0}, {\"ts\": 1, \"px\": 1.0}, {\"ts\": 1, \"px\": 1.0}, {\"ts\": 1, \"px\": 1.0}, {\"ts\": 1, \"px\": 1.0}, {\"ts\": 1, \"px\": 1.0}, {\"ts\": 1, \"px\": 1.0}, {\"ts\": 1, \"px\": 1.0}, {\"ts\": 1, \"px\": 1.0}, {\"ts\": 1, \"px\": 1.0}, {\"ts\": 1, \"px\": 1.0}, {\"ts\": 1, \"px\": 1.0}, {\"ts\": 1, \"px\": 1.0}, {\"ts\": 1, \"px\": 1.0}, {\"ts\": 1, \"px\": 1.0}, {\"ts\": 1, \"px\": 1.0}], \"build_sha\": \"deadbeef\"}, \"SOL\": {\"coin\": \"SOL\", \"side\": \"short\", \"notional_usd\": 900.0, \"signed_notional_usd\": -900.0, \"net_pnl_usd\": -12.0}}}"
+  },
+  "hl_xs_funding_vr_paper/ticks.parquet": {
+   "__parquet__": {
+    "columns": [
+     "ts_ms",
+     "equity_usd"
+    ],
+    "data": [
+     [
+      1797113543727,
+      50000.0
+     ],
+     [
+      1797199943727,
+      50200.0
+     ],
+     [
+      1797286343727,
+      50400.0
+     ],
+     [
+      1797372743727,
+      50600.0
+     ],
+     [
+      1797459143727,
+      50800.0
+     ],
+     [
+      1797545543727,
+      51000.0
+     ]
+    ],
+    "dtypes": {
+     "equity_usd": "float64",
+     "ts_ms": "int64"
+    }
+   }
+  }
+ },
+ "kwargs": {},
+ "now_ms": 1797545543743,
+ "test": "tests/test_portfolio_compare.py::test_portfolios_payload_lists_books_with_positions_curves_and_status"
+}

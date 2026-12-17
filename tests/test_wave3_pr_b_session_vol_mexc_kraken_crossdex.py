@@ -446,7 +446,8 @@ def test_pr137_round2_mexc_deadline_nonblocking_and_btc_gap_excluded() -> None:
         if "/funding_rate/C0_USDT" in url:
             return httpx.Response(200, json={"data": {"symbol": "C0_USDT", "fundingRate": 0.0005, "collectCycle": 4, "nextSettleTime": 1_796_500_000_000}})
         if "/funding_rate/" in url:
-            release_stragglers.wait(timeout=0.25)
+            # Held far past the 0.06s budget: a call that waited for them would take ~5s.
+            release_stragglers.wait(timeout=5.0)
             return httpx.Response(200, json={"data": {"symbol": url.rsplit("/", 1)[-1], "fundingRate": 0.0005, "collectCycle": 4}})
         return httpx.Response(404)
 
@@ -457,7 +458,7 @@ def test_pr137_round2_mexc_deadline_nonblocking_and_btc_gap_excluded() -> None:
         elapsed_s = time.monotonic() - t0_m
     finally:
         release_stragglers.set()
-    assert elapsed_s < 0.20, f"fetch_mexc_live_quotes blocked on executor shutdown ({elapsed_s:.3f}s)"
+    assert elapsed_s < 2.0, f"fetch_mexc_live_quotes blocked on executor shutdown ({elapsed_s:.3f}s)"
     assert mq_slow["C0"].funding_interval_h == pytest.approx(4.0)
 
     # 2. BTC candle gap in 14d window: identical coin & BTC returns must yield zero session residual even when a BTC bar is missing!

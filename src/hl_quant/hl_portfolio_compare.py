@@ -3,8 +3,7 @@
 One compact, read-only payload for the Live Desk "Portfolios" page: for each book that keeps its own
 capital (the Autopilot fund, its CTA sleeve, the paper strategy books, the Testnet account) it gives
 status, headline results, the daily equity curve and the open positions, plus the Tier-0 lending and
-BTC buy-and-hold reference curves and the scoreboard of the forward trial of Autopilot risk profiles (whose
-arms are virtual portfolios of the fund, ``config/portfolios/trial_*.yaml``).
+BTC buy-and-hold reference curves and the forward-trial scoreboard (its arms: ``config/portfolios/trial_*``).
 
 Everything is projected from artifacts other endpoints already expose (the analytics snapshot,
 ``state.json`` files, the forward-trial summary ``hl_portfolios/forward_trial.json``); position rows are reduced to a fixed set of scalar
@@ -28,7 +27,7 @@ from hl_quant.common.portfolio_store import VIRTUAL_PREFIX, cohort_summary_path,
 from hl_quant.domain.positions import PositionSnapshot, read_positions, snapshot_rows
 from hl_quant.domain.share_history import FUND_MGMT_FEE_PCT, FUND_PERF_FEE_PCT, calculate_share_history
 from hl_quant.domain.strategy_registry import STRATEGY_REGISTRY
-from hl_quant.autopilot.portfolios.promotion import LEDGER_COLUMNS, promotion_gate
+from hl_quant.autopilot.portfolios.promotion import LEDGER_COLUMNS, promotion_field
 from hl_quant.autopilot.portfolios.spec import PortfolioConfigError, PortfolioSpec, load_portfolio_specs
 from hl_quant.hl_analytics_risk import _with_inception_anchor, compute_series_performance
 from hl_quant.hl_strategy_updates import read_strategy_positions
@@ -497,11 +496,7 @@ def build_portfolio_compare_payload(
                 "positions_truncated": len(open_rows) > MAX_POSITIONS,
                 "curve": curve,
                 # Virtual portfolios only: the statistical case for replacing the live fund's policy (read only).
-                **(
-                    {"promotion": promotion_gate(own["ticks"], primary_ticks, has_limits=own["spec"].policy is not None)}
-                    if own is not None
-                    else {}
-                ),
+                **(promotion_field(own["spec"], own["ticks"], primary_ticks) if own is not None else {}),
             }
         )
 

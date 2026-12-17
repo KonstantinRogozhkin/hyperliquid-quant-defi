@@ -1,0 +1,155 @@
+{
+ "args": [
+  {
+   "__path__": "."
+  }
+ ],
+ "call": "build_desk_analytics_payload",
+ "env": {
+  "HL_DISABLE_DOTENV": "1",
+  "HL_TESTNET_LIQUIDITY_CTX_SOURCE": "testnet"
+ },
+ "files": {
+  "hl_autopilot/state.json": {
+   "__text__": "{\n  \"starting_capital_usd\": 250000.0,\n  \"gross_equity_usd\": 250500.0,\n  \"net_equity_usd\": 250500.0,\n  \"risk_telemetry\": {\n    \"tier0_lending_apr_pct\": 10.0\n  },\n  \"sleeves\": []\n}"
+  },
+  "hl_autopilot/ticks.parquet": {
+   "__parquet__": {
+    "columns": [
+     "tick_ms",
+     "equity_usd",
+     "net_equity_usd",
+     "tier0_lending_apr_pct"
+    ],
+    "data": [
+     [
+      1795453200000,
+      250000.0,
+      250000.0,
+      10.0
+     ],
+     [
+      1795539600000,
+      250050.0,
+      250050.0,
+      10.0
+     ],
+     [
+      1796403600000,
+      250500.0,
+      250500.0,
+      10.0
+     ]
+    ],
+    "dtypes": {
+     "equity_usd": "float64",
+     "net_equity_usd": "float64",
+     "tick_ms": "int64",
+     "tier0_lending_apr_pct": "float64"
+    }
+   }
+  },
+  "hl_boros_paper/state.json": {
+   "__text__": "{\n  \"equity_usd\": 25000.0,\n  \"positions\": {}\n}"
+  },
+  "hl_boros_paper/trades.parquet": {
+   "__parquet__": {
+    "columns": [
+     "ts_ms",
+     "action",
+     "symbol",
+     "notional_usd",
+     "cost_usd",
+     "round_trip_cost_usd",
+     "final_net_pnl_usd",
+     "hours_held"
+    ],
+    "data": [
+     [
+      1796396400000,
+      "CLOSE",
+      "DUP-MKT",
+      5000.0,
+      2.0,
+      4.0,
+      -3.0,
+      1.0
+     ],
+     [
+      1796396400000,
+      "CLOSE",
+      "DUP-MKT",
+      5000.0,
+      2.0,
+      4.0,
+      -2.0,
+      1.0
+     ]
+    ],
+    "dtypes": {
+     "action": "str",
+     "cost_usd": "float64",
+     "final_net_pnl_usd": "float64",
+     "hours_held": "float64",
+     "notional_usd": "float64",
+     "round_trip_cost_usd": "float64",
+     "symbol": "str",
+     "ts_ms": "int64"
+    }
+   }
+  },
+  "hl_stat_arb_paper/state.json": {
+   "__text__": "{\n  \"starting_capital_usd\": 100000.0,\n  \"equity_usd\": 100100.0,\n  \"cum_pair_pnl_usd\": 60.0,\n  \"cum_idle_yield_usd\": 40.0,\n  \"swept_treasury_usd\": 80000.0,\n  \"reserve_apr_pct\": 9.5,\n  \"cum_costs_usd\": 0.0,\n  \"positions\": {}\n}"
+  },
+  "hl_stat_arb_paper/ticks.parquet": {
+   "__parquet__": {
+    "columns": [
+     "tick_ms",
+     "equity_usd"
+    ],
+    "data": [
+     [
+      1795798800000,
+      100000.0
+     ],
+     [
+      1796403600000,
+      100100.0
+     ]
+    ],
+    "dtypes": {
+     "equity_usd": "float64",
+     "tick_ms": "int64"
+    }
+   }
+  },
+  "stale_paper/state.json": {
+   "__text__": "{\n  \"starting_capital_usd\": 100000.0\n}"
+  },
+  "stale_paper/ticks.parquet": {
+   "__parquet__": {
+    "columns": [
+     "tick_ms",
+     "equity_usd"
+    ],
+    "data": [
+     [
+      1796317200000,
+      100000.0
+     ],
+     [
+      1796360400000,
+      100500.0
+     ]
+    ],
+    "dtypes": {
+     "equity_usd": "float64",
+     "tick_ms": "int64"
+    }
+   }
+  }
+ },
+ "kwargs": {},
+ "now_ms": 1797545540269,
+ "test": "tests/test_pr120_accounting_cohorts_counterfactual_tier0.py::test_pr120_round2_codex_fixes_disambig_timeline_flat_denom_statarb_fields_and_tier0_gap"
+}

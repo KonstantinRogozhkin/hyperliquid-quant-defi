@@ -1,0 +1,25 @@
+{
+ "args": [
+  {
+   "__path__": "."
+  },
+  {
+   "costs_to_gross_yield_ratio": 1.2,
+   "days_tracked": 3,
+   "id": "mm_paper_queue",
+   "max_dd_net_pct": 1.2,
+   "net_delta_pct": 10.0,
+   "share_price_net": 0.985,
+   "sharpe_net": null
+  }
+ ],
+ "call": "compute_strategy_readiness_and_capacity",
+ "env": {
+  "HL_DISABLE_DOTENV": "1",
+  "HL_TESTNET_LIQUIDITY_CTX_SOURCE": "testnet"
+ },
+ "files": {},
+ "kwargs": {},
+ "now_ms": 1797545514310,
+ "test": "tests/test_audit_p2_analytics_scheduler.py::test_readiness_paradox_fix_neutrality_and_execution_penalties"
+}

@@ -1,0 +1,80 @@
+{
+ "result": {
+  "apy_min_days": 14.0,
+  "category": "Benchmark",
+  "current_dd_gross_pct": 5.53,
+  "current_dd_net_pct": 5.53,
+  "current_underwater_days": 1.0,
+  "current_underwater_net_days": 1.0,
+  "days_tracked": 2,
+  "dd_recovery_days": null,
+  "dd_recovery_net_days": null,
+  "elapsed_days": 1.0,
+  "equity_usd": null,
+  "fee_schedule": "No fees",
+  "gross_apy": {
+   "30d": null,
+   "7d": null,
+   "all_time": null,
+   "ytd": null
+  },
+  "gross_returns": {
+   "30d": null,
+   "7d": null,
+   "all_time": -5.53,
+   "ytd": -5.53
+  },
+  "id": "bench_btc",
+  "is_benchmark": true,
+  "longest_loss_streak": 0,
+  "longest_loss_streak_net": 0,
+  "longest_win_streak": 1,
+  "longest_win_streak_net": 1,
+  "max_dd_gross_pct": 6.0,
+  "max_dd_net_pct": 6.0,
+  "monthly_gross": [
+   {
+    "months": {
+     "11": -5.53
+    },
+    "partial_first_month": "11",
+    "year": 2026,
+    "ytd": -5.53
+   }
+  ],
+  "monthly_net": [
+   {
+    "months": {
+     "11": -5.53
+    },
+    "partial_first_month": "11",
+    "year": 2026,
+    "ytd": -5.53
+   }
+  ],
+  "name": "BTC",
+  "net_apy": {
+   "30d": null,
+   "7d": null,
+   "all_time": null,
+   "ytd": null
+  },
+  "net_returns": {
+   "30d": null,
+   "7d": null,
+   "all_time": -5.53,
+   "ytd": -5.53
+  },
+  "observations": 2,
+  "positive_days_net_pct": 100.0,
+  "positive_days_pct": 100.0,
+  "psr_gross_pct": null,
+  "psr_net_pct": null,
+  "share_price_gross": 0.9447,
+  "share_price_net": 0.9447,
+  "sharpe_gross": null,
+  "sharpe_net": null,
+  "sortino_gross": null,
+  "sortino_net": null
+ }
+}

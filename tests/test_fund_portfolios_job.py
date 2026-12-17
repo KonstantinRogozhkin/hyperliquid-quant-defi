@@ -22,6 +22,7 @@ from hl_quant.autopilot.portfolios.runner import (
     write_tick_snapshot,
 )
 from hl_quant.autopilot.portfolios.spec import primary_policy
+from hl_quant.autopilot.portfolios.worker import URGENT_PORTFOLIO_MIN_INTERVAL_S, tick_urgent_portfolios
 from hl_quant.autopilot.tick import run_autopilot_tick
 from hl_quant.common.io import write_json_atomic
 from hl_quant.common.portfolio_store import portfolio_store
@@ -158,12 +159,12 @@ def test_an_urgent_virtual_portfolio_ticks_alone_and_rate_limited(tmp_path: Path
 
     worker.run_job = record  # type: ignore[method-assign]
     now = int(time.time() * 1000)
-    worker._tick_urgent_portfolios(["evidence"], now)
-    worker._tick_urgent_portfolios(["evidence"], now + 60_000)  # within the interval: skipped
+    tick_urgent_portfolios(worker, ["evidence"], now)
+    tick_urgent_portfolios(worker, ["evidence"], now + 60_000)  # within the interval: skipped
     live = [c for c in calls if "run_hl_fund_portfolios_tick.py" in c[1]]
     assert len(live) == 1 and live[0][-3:] == ["--only", "evidence", "--live"]
     assert triggers == [RUN_TRIGGER_RISK_WATCH]
-    worker._tick_urgent_portfolios(["evidence"], now + int(worker.URGENT_PORTFOLIO_MIN_INTERVAL_S * 1000) + 1)
+    tick_urgent_portfolios(worker, ["evidence"], now + int(URGENT_PORTFOLIO_MIN_INTERVAL_S * 1000) + 1)
     assert len([c for c in calls if "run_hl_fund_portfolios_tick.py" in c[1]]) == 2
     # The live fund's allocator is never started by a virtual portfolio.
     assert not any("run_hl_autopilot_tick.py" in c[1] for c in calls)

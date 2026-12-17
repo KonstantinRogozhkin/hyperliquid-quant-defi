@@ -1,0 +1,51 @@
+{
+ "args": [
+  {
+   "__path__": "."
+  }
+ ],
+ "call": "build_desk_analytics_payload",
+ "env": {
+  "HL_DISABLE_DOTENV": "1",
+  "HL_TESTNET_LIQUIDITY_CTX_SOURCE": "testnet"
+ },
+ "files": {
+  "hl_spot_perp_paper/state.json": {
+   "__text__": "{\"starting_capital_usd\": 100000.0, \"equity_usd\": 100000.0}"
+  },
+  "hl_spot_perp_paper/ticks.parquet": {
+   "__parquet__": {
+    "columns": [
+     "tick_ms",
+     "equity_usd"
+    ],
+    "data": [
+     [
+      1795809600000,
+      100000.0
+     ],
+     [
+      1795824300000,
+      100000.0
+     ]
+    ],
+    "dtypes": {
+     "equity_usd": "float64",
+     "tick_ms": "int64"
+    }
+   }
+  },
+  "hl_testnet_audit.jsonl": {
+   "__text__": "{\"ts_ms\": 1795809600000, \"mode\": \"testnet_live\", \"status\": \"ok\", \"equity_usd\": 960.0, \"capital_base_usd\": 1000.0}\n"
+  },
+  "hl_testnet_drawdown.json": {
+   "__text__": "{\"peak_equity_usd\": 1008.87, \"max_drawdown_pct\": 5.84}"
+  },
+  "hl_testnet_risk/latest.json": {
+   "__text__": "{\"observed_at_ms\": 1795824300000, \"equity_usd\": 950.0, \"capital_base_usd\": 1000.0, \"gross_leverage\": 1.25, \"max_drawdown_pct\": 5.84, \"per_coin\": [{\"coin\": \"BTC\", \"notional_usd\": 20.0}]}"
+  }
+ },
+ "kwargs": {},
+ "now_ms": 1797545541467,
+ "test": "tests/test_goal_wave4_remaining_fixes.py::test_w4_analytics_includes_testnet_live_and_uses_quarterly_hwm_and_intraday_mgmt_fee"
+}

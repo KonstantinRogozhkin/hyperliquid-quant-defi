@@ -1,0 +1,422 @@
+{
+ "result": {
+  "correlation": {
+   "ids": [
+    "cex_dex_paper"
+   ],
+   "labels": {
+    "cex_dex_paper": "CEX×DEX Multi-Venue (HL×OKX/Bybit/Bin)"
+   },
+   "matrix": [
+    [
+     1.0
+    ]
+   ],
+   "overlap_days": 0
+  },
+  "curves": {
+   "cex_dex_paper": {
+    "category": "Market Neutral",
+    "dates": [
+     "2026-11-26T09:33:20Z",
+     "2026-11-26T13:33:20Z",
+     "2026-11-26T17:33:20Z"
+    ],
+    "gross_shares": [
+     1.0,
+     1.0,
+     0.999708
+    ],
+    "id": "cex_dex_paper",
+    "inception_share": 1.0,
+    "is_benchmark": false,
+    "is_experimental": false,
+    "mode": "paper",
+    "name": "CEX×DEX Multi-Venue (HL×OKX/Bybit/Bin)",
+    "net_shares": [
+     1.0,
+     0.999995,
+     0.999699
+    ],
+    "strategy_id": "cex_dex_paper"
+   }
+  },
+  "deploy_epoch": {
+   "build_sha": "dev",
+   "cutoff_ms": 0,
+   "epoch_found": true,
+   "epoch_id": "dev",
+   "source": "none",
+   "started_at_utc": null
+  },
+  "generated_at_utc": "2026-12-17 22:11 UTC",
+  "leaderboard": [
+   {
+    "apy_min_days": 14.0,
+    "capacity": {
+     "allocated_usd": 99970.76,
+     "bottleneck_note": "HL x OKX/Bybit/Binance L2 (<=25%/CEX)",
+     "capacity_cap_usd": 2000000.0,
+     "deployed_notional_usd": 79976.61,
+     "deployed_utilization_pct": 4.0,
+     "utilization_pct": 5.0
+    },
+    "capital_efficiency": {
+     "benchmark_tier0_apr_pct": 5.0,
+     "excess_roe_vs_tier0_pct": 118.0,
+     "gross_roe_on_locked_pct": 123.0,
+     "locked_margin_usd": 40000.0,
+     "locked_spot_usd": 0.0,
+     "nominal_apr_pct": 123.0,
+     "notional_usd": 40000.0,
+     "reserve_apr_pct": 10.42,
+     "reserve_sweep_enabled": true,
+     "reserve_swept_usd": 49973.68,
+     "reserve_yield_usd": 4.758,
+     "total_locked_capital_usd": 40000.0
+    },
+    "category": "Market Neutral",
+    "current_dd_gross_pct": 0.03,
+    "current_dd_net_pct": 0.03,
+    "current_underwater_days": 0.2,
+    "current_underwater_net_days": 0.2,
+    "days_tracked": 1,
+    "dd_recovery_days": null,
+    "dd_recovery_net_days": null,
+    "elapsed_days": 0.167,
+    "equity_usd": 99970.76,
+    "fee_schedule": "1% mgmt / 20% HWM",
+    "gross_apy": {
+     "30d": null,
+     "7d": null,
+     "all_time": null,
+     "ytd": null
+    },
+    "gross_returns": {
+     "30d": null,
+     "7d": null,
+     "all_time": -0.03,
+     "ytd": -0.03
+    },
+    "id": "cex_dex_paper",
+    "idle_cash_drag": {
+     "deployed_usd": 40000.0,
+     "foregone_tier0_yield_usd_per_day": 1.3695,
+     "hlp_or_tier0_swept_usd": 49973.68,
+     "idle_cash_drag_usd_per_day": 1.3695,
+     "reserve_apr_pct": 10.42,
+     "reserve_sweep_enabled": true,
+     "reserve_yield_usd": 4.758,
+     "uninvested_cash_pct": 10.0,
+     "uninvested_cash_usd": 9997.08
+    },
+    "is_benchmark": false,
+    "is_experimental": false,
+    "longest_loss_streak": 0,
+    "longest_loss_streak_net": 0,
+    "longest_win_streak": 0,
+    "longest_win_streak_net": 0,
+    "max_dd_gross_pct": 0.03,
+    "max_dd_net_pct": 0.03,
+    "metrics_by_window": {
+     "24h": {
+      "return_pct": null
+     },
+     "7d": {
+      "return_pct": null
+     },
+     "itd": {
+      "return_pct": -0.03
+     },
+     "since_deploy": {
+      "return_pct": -0.03
+     }
+    },
+    "mode": "paper",
+    "monthly_gross": [
+     {
+      "months": {
+       "11": -0.03
+      },
+      "partial_first_month": "11",
+      "year": 2026,
+      "ytd": -0.03
+     }
+    ],
+    "monthly_net": [
+     {
+      "months": {
+       "11": -0.03
+      },
+      "partial_first_month": "11",
+      "year": 2026,
+      "ytd": -0.03
+     }
+    ],
+    "name": "CEX×DEX Multi-Venue (HL×OKX/Bybit/Bin)",
+    "net_apy": {
+     "30d": null,
+     "7d": null,
+     "all_time": null,
+     "ytd": null
+    },
+    "net_returns": {
+     "30d": null,
+     "7d": null,
+     "all_time": -0.03,
+     "ytd": -0.03
+    },
+    "neutrality_audit": {
+     "is_hedged_structure": true,
+     "max_net_directional_pct_nav": 0.0,
+     "max_net_directional_usd_24h": 0.0,
+     "realized_beta_btc": null
+    },
+    "observations": 2,
+    "pnl_bridge": {
+     "cost_to_gross_alpha_ratio": null,
+     "entry_exit_fees_usd": -34.0,
+     "gross_basis_or_pair_mtm_usd": 0.0,
+     "gross_funding_usd": 0.0,
+     "idle_reserve_yield_usd": 4.76,
+     "net_total_pnl_usd": -29.24,
+     "slippage_impact_usd": 0.0,
+     "total_execution_costs_usd": -34.0,
+     "total_gross_income_usd": 4.76
+    },
+    "positive_days_net_pct": null,
+    "positive_days_pct": null,
+    "psr_gross_pct": null,
+    "psr_net_pct": null,
+    "readiness": {
+     "axes": {
+      "drawdown": 100.0,
+      "execution": 50.0,
+      "neutrality": 100.0,
+      "payback": 0.0,
+      "sharpe": 0.0,
+      "track_record": 7.1
+     },
+     "axes_explain": {
+      "drawdown": {
+       "fallback_reason": null,
+       "formula": "linear_inv_2_to_15",
+       "is_fallback": false,
+       "raw_value": 0.03,
+       "score": 100.0
+      },
+      "execution": {
+       "fallback_reason": null,
+       "formula": "nav_guards_and_cost_drag",
+       "is_fallback": false,
+       "raw_value": 0,
+       "score": 50.0
+      },
+      "neutrality": {
+       "fallback_reason": "daily_bars_count(1) < min_required(14)",
+       "formula": "net_delta_pct_fallback",
+       "is_fallback": true,
+       "live_ex_ante_btc_beta": null,
+       "live_net_delta_pct": 0.0,
+       "raw_value": 0.0,
+       "score": 100.0
+      },
+      "payback": {
+       "alt_trade_payback_pct": null,
+       "fallback_reason": null,
+       "formula": "funding_plus_basis_mtm_over_costs",
+       "gross_over_cost_ratio": 0.0,
+       "is_fallback": false,
+       "raw_value": 0.0,
+       "score": 0.0
+      },
+      "sharpe": {
+       "fallback_reason": "days_tracked(1) < min_required(14)",
+       "formula": "linear_0_to_2",
+       "is_fallback": true,
+       "raw_value": null,
+       "score": 0.0
+      },
+      "track_record": {
+       "fallback_reason": null,
+       "formula": "days_over_14",
+       "is_fallback": false,
+       "raw_value": 1,
+       "score": 7.1
+      }
+     },
+     "binding_constraints": [
+      "sharpe_warmup_lt_14d",
+      "neutrality_warmup_fallback",
+      "payback_zero",
+      "underwater_since_inception"
+     ],
+     "recommended_cap_weight_pct": 0.0,
+     "score_pct": 43.2,
+     "tier": "Observation"
+    },
+    "share_price_gross": 0.9997,
+    "share_price_net": 0.9997,
+    "sharpe_gross": null,
+    "sharpe_net": null,
+    "sortino_gross": null,
+    "sortino_net": null,
+    "strategy_id": "cex_dex_paper"
+   }
+  ],
+  "market_exposure": {},
+  "methodology": {
+   "annualization_basis_days": 365,
+   "apy_min_elapsed_days": 14.0,
+   "correlation_method": "Pearson rho on overlapping UTC daily log returns (lower-triangular)",
+   "days_tracked": "Distinct UTC calendar days with observations (not tick count)",
+   "dd_recovery_days": "Longest completed peak-to-recovery span (null if none); open drawdowns in current_underwater_days",
+   "negative_apy": "null — negative period returns are reported only under *_returns",
+   "negative_returns_annualized": false,
+   "net_fee_model": "Continuous annual management fee + quarterly High-Water Mark (HWM) performance fee on net NAV",
+   "ols_method": "Daily simple-return OLS y = alpha + beta * factor (annualized alpha = 365 * alpha_daily)",
+   "return_anchor": "Strategies: inception share 1.0 = starting_capital_usd (prepended to curves); benchmarks: first close",
+   "sharpe_min_elapsed_days": 14,
+   "sharpe_sortino_window_days": 90
+  },
+  "risk_exposure": {
+   "asset_tier_concentration": [
+    {
+     "label": "Cash / USDC",
+     "share_pct": 100.0,
+     "usd": 130000.0
+    }
+   ],
+   "leverage_by_strategy": [
+    {
+     "current_leverage": 0.0,
+     "id": "spot_perp",
+     "leverage_30d_avg": 0.0,
+     "leverage_30d_max": 0.0,
+     "nav_guard_triggers": 0,
+     "net_exposure_pct": 0.0,
+     "strategy": "HyperCore Spot+Perp (+HLP Sweep)"
+    },
+    {
+     "current_leverage": 0.0,
+     "id": "cross_dex",
+     "leverage_30d_avg": 0.0,
+     "leverage_30d_max": 0.0,
+     "nav_guard_triggers": 0,
+     "net_exposure_pct": 0.0,
+     "strategy": "Cross-DEX (HL×Lighter×Ext)"
+    },
+    {
+     "current_leverage": 0.0,
+     "id": "hip3_paper",
+     "leverage_30d_avg": 0.0,
+     "leverage_30d_max": 0.0,
+     "nav_guard_triggers": 0,
+     "net_exposure_pct": 0.0,
+     "strategy": "HIP-3 Growth Split-Margin"
+    },
+    {
+     "current_leverage": 0.8,
+     "id": "cex_dex_paper",
+     "leverage_30d_avg": 0.4,
+     "leverage_30d_max": 0.8,
+     "nav_guard_triggers": 0,
+     "net_exposure_pct": 0.0,
+     "strategy": "CEX×DEX Multi-Venue (HL×OKX/Bybit/Bin)"
+    }
+   ],
+   "total_nav_guard_triggers": 0,
+   "venue_concentration": [
+    {
+     "label": "Cash / USDC",
+     "share_pct": 100.0,
+     "usd": 130000.0
+    }
+   ]
+  },
+  "strategy_readiness": [
+   {
+    "allocated_usd": 99970.76,
+    "axes": {
+     "drawdown": 100.0,
+     "execution": 50.0,
+     "neutrality": 100.0,
+     "payback": 0.0,
+     "sharpe": 0.0,
+     "track_record": 7.1
+    },
+    "axes_explain": {
+     "drawdown": {
+      "fallback_reason": null,
+      "formula": "linear_inv_2_to_15",
+      "is_fallback": false,
+      "raw_value": 0.03,
+      "score": 100.0
+     },
+     "execution": {
+      "fallback_reason": null,
+      "formula": "nav_guards_and_cost_drag",
+      "is_fallback": false,
+      "raw_value": 0,
+      "score": 50.0
+     },
+     "neutrality": {
+      "fallback_reason": "daily_bars_count(1) < min_required(14)",
+      "formula": "net_delta_pct_fallback",
+      "is_fallback": true,
+      "live_ex_ante_btc_beta": null,
+      "live_net_delta_pct": 0.0,
+      "raw_value": 0.0,
+      "score": 100.0
+     },
+     "payback": {
+      "alt_trade_payback_pct": null,
+      "fallback_reason": null,
+      "formula": "funding_plus_basis_mtm_over_costs",
+      "gross_over_cost_ratio": 0.0,
+      "is_fallback": false,
+      "raw_value": 0.0,
+      "score": 0.0
+     },
+     "sharpe": {
+      "fallback_reason": "days_tracked(1) < min_required(14)",
+      "formula": "linear_0_to_2",
+      "is_fallback": true,
+      "raw_value": null,
+      "score": 0.0
+     },
+     "track_record": {
+      "fallback_reason": null,
+      "formula": "days_over_14",
+      "is_fallback": false,
+      "raw_value": 1,
+      "score": 7.1
+     }
+    },
+    "binding_constraints": [
+     "sharpe_warmup_lt_14d",
+     "neutrality_warmup_fallback",
+     "payback_zero",
+     "underwater_since_inception"
+    ],
+    "bottleneck_note": "HL x OKX/Bybit/Binance L2 (<=25%/CEX)",
+    "capacity_cap_usd": 2000000.0,
+    "deployed_notional_usd": 79976.61,
+    "deployed_utilization_pct": 4.0,
+    "id": "cex_dex_paper",
+    "is_experimental": false,
+    "mode": "paper",
+    "name": "CEX×DEX Multi-Venue (HL×OKX/Bybit/Bin)",
+    "recommended_cap_weight_pct": 0.0,
+    "score_pct": 43.2,
+    "strategy_id": "cex_dex_paper",
+    "tier": "Observation",
+    "utilization_pct": 5.0
+   }
+  ],
+  "tier0_benchmark": null,
+  "window": "itd",
+  "window_applied": true,
+  "window_cutoff_ms": 0
+ }
+}
