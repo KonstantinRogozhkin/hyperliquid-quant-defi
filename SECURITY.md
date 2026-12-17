@@ -54,7 +54,7 @@ Reviewers (automated and human) must verify that changes do **not** violate any 
   - Deployment errors must pass through `_redact_snippet` (`scripts/ops/deploy_dokploy.py`) and never echo Dokploy compose `.env` text.
 
 ### 3. Authentication, SIWE Sessions & Authorization
-- **EIP-4361 SIWE verification (`src/hl_quant/live_desk.py`):** Must continue verifying:
+- **EIP-4361 SIWE verification (`src/hl_quant/api/siwe_auth.py`, re-exported by the `src/hl_quant/live_desk.py` facade):** Must continue verifying:
   - EIP-191 signer recovery via `eth_account.Account.recover_message` matching claimed address;
   - Exact domain and URI host binding against the request host;
   - `Issued At`, `Not Before`, and `Expiration Time` bounds;
@@ -129,7 +129,7 @@ Changes to the following paths require heightened scrutiny (recommended path-bas
   - `src/hl_quant/api/app.py`
   - `src/hl_quant/api/context.py`
   - `src/hl_quant/api/routers/*.py` (`auth.py`, `live.py`, `metrics.py`)
-  - `src/hl_quant/live_desk.py`
+  - `src/hl_quant/live_desk.py` (facade) and `src/hl_quant/api/siwe_auth.py`, `src/hl_quant/api/live_account_service.py`, `src/hl_quant/api/live_arb_service.py`, `src/hl_quant/api/live_service_base.py`
   - `frontend/src/components/LiveAccountTab.tsx`
   - `docker/nginx.conf`
 - **Worker orchestration, secrets, containers & CI/CD:**
@@ -154,7 +154,7 @@ The following behaviors are **intentional** and grounded in the production Dokpl
 1. **Public read-only market & paper telemetry:** Endpoints such as `/api/v1/overview`, `/api/v1/analytics`, `/api/v1/payback`, `/api/v1/spot-perp`, `/api/v1/autopilot`, `/api/v1/live/arb-spreads`, `/api/v1/strategies/*`, `/healthz`, and `/build-info.json` are intentionally unauthenticated for the public Live Desk SPA. All JSON payloads run through `sanitize_json` with EVM addresses masked by default.
 2. **Optional unauthenticated `/metrics`:** `/metrics` and `/api/v1/metrics` allow unauthenticated scrapes only when `HL_METRICS_BEARER_TOKEN` is unset and `HL_REQUIRE_METRICS_AUTH=false`; in that mode inputs are automatically sanitized (`sanitize_metrics_inputs=True`). Do not flag missing mandatory auth unless `HL_REQUIRE_METRICS_AUTH` or bearer comparison logic is broken.
 3. **Ephemeral `HL_AUTH_SECRET` fallback:** `SiweAuthManager` generates a 32-byte cryptographically random in-memory secret when `HL_AUTH_SECRET` is unset so local/preview instances work safely out of the box (sessions invalidate on restart). Production deployments set persistent `HL_AUTH_SECRET` in Dokploy Environment.
-4. **Read-only Hyperliquid Mainnet `/info` calls:** References to `https://api.hyperliquid.xyz/info` across scanners (`hyperliquid.py`, `live_desk.py`, `hl_spot_perp_arb.py`, etc.) are unauthenticated public market/state read queries, **not** order execution endpoints.
+4. **Read-only Hyperliquid Mainnet `/info` calls:** References to `https://api.hyperliquid.xyz/info` across scanners (`hyperliquid.py`, `api/live_service_base.py` / `api/live_account_service.py`, `hl_spot_perp_arb.py`, etc.) are unauthenticated public market/state read queries, **not** order execution endpoints.
 5. **Private-network proxy header trust:** `uvicorn --proxy-headers --forwarded-allow-ips "*"` in `docker/backend.Dockerfile` and RFC1918 `set_real_ip_from` ranges in `docker/nginx.conf` are valid because `backend:8000` is never published externally in `docker-compose.dokploy.yml` and Dokploy Traefik terminates TLS at the edge.
 6. **Nginx port 80 inside container:** `frontend` listens on container port 80 with TLS terminated by Dokploy Traefik; it serves static assets and reverse-proxies `/api/*` with zero secrets or writable data volumes.
 7. **`style-src 'self' 'unsafe-inline'` in SPA CSP:** Required for React/Vite inline styles. Only flag weakening `script-src` (which must remain `'self'` on SPA routes; `'unsafe-inline'` + CDN scripts are scoped strictly to opt-in `/api/docs` when `HL_ENABLE_API_DOCS=true`).
