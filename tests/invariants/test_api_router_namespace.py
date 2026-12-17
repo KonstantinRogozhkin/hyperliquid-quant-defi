@@ -19,7 +19,28 @@ import hl_quant.api.app as api_app
 from hl_quant.api.app import create_app
 
 API_PKG = Path(api_app.__file__).resolve().parent
-SPLIT_MODULES = sorted([API_PKG / "context.py", *(API_PKG / "routers").glob("*.py")])
+# Modules split out of ``create_app()`` / ``build_api_context()`` that resolve ``api.<name>`` at call time.
+SPLIT_MODULES = sorted(
+    [
+        API_PKG / "context.py",
+        API_PKG / "freshness.py",
+        API_PKG / "overview_payload.py",
+        API_PKG / "subroute_cache.py",
+        *(API_PKG / "routers").glob("*.py"),
+    ]
+)
+
+
+def _is_api_namespace(node: ast.expr) -> bool:
+    """``api`` (a local/parameter) or ``self._api`` (the namespace kept by a split-out class)."""
+    if isinstance(node, ast.Name):
+        return node.id == "api"
+    return (
+        isinstance(node, ast.Attribute)
+        and node.attr == "_api"
+        and isinstance(node.value, ast.Name)
+        and node.value.id == "self"
+    )
 
 
 def _api_namespace_refs(path: Path) -> set[str]:
@@ -27,12 +48,12 @@ def _api_namespace_refs(path: Path) -> set[str]:
     return {
         node.attr
         for node in ast.walk(tree)
-        if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id == "api"
+        if isinstance(node, ast.Attribute) and _is_api_namespace(node.value)
     }
 
 
 def test_api_namespace_references_resolve_and_are_exported() -> None:
-    assert len(SPLIT_MODULES) >= 13
+    assert len(SPLIT_MODULES) >= 16
     exported = set(api_app.__all__)
     missing: list[str] = []
     unexported: list[str] = []

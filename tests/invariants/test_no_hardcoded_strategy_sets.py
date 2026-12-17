@@ -24,7 +24,7 @@ _BASELINE: dict[str, int] = {
     "analytics/lookthrough.py": 2,
     "analytics/readiness.py": 1,
     "api/app.py": 1,
-    "api/context.py": 1,
+    "api/overview_payload.py": 1,
     "api/routers/overview.py": 1,
     "autopilot/caps.py": 1,
     "autopilot/config.py": 5,
