@@ -34,7 +34,7 @@ from hl_quant.api.analytics_cache import AnalyticsCache, AnalyticsVersion
 from hl_quant.autopilot.portfolios.summary import fund_portfolios_summary
 from hl_quant.autopilot.trial_view import trial_scoreboard
 from hl_quant.live_desk import LiveDeskService, SiweAuthManager
-from hl_quant.common.portfolio_store import portfolio_store
+from hl_quant.common.portfolio_store import cohort_summary_path
 
 # Sanitized sub-route payloads kept per app (LRU) and remembered 404s for opted-in routes.
 _SUBROUTE_CACHE_MAX = 128
@@ -376,9 +376,7 @@ def build_api_context(
             )
             payload["mm_paper_queue"] = {**mm_pq_raw, "feature_health": mm_pq_fh}
 
-        payload["autopilot_trial"] = trial_scoreboard(
-            api._read_json(portfolio_store(resolved_data_root).forward_trial_summary)
-        )
+        payload["autopilot_trial"] = trial_scoreboard(api._read_json(cohort_summary_path(resolved_data_root)))
         payload["fund_portfolios"] = fund_portfolios_summary(resolved_data_root)
         payload["payback"] = api.build_payback_payload(resolved_data_root, overview=payload)
         return payload

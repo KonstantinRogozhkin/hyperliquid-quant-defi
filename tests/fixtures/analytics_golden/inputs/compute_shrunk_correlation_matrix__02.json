@@ -1,0 +1,14 @@
+{
+ "args": [
+  {}
+ ],
+ "call": "compute_shrunk_correlation_matrix",
+ "env": {
+  "HL_DISABLE_DOTENV": "1",
+  "HL_TESTNET_LIQUIDITY_CTX_SOURCE": "testnet"
+ },
+ "files": {},
+ "kwargs": {},
+ "now_ms": 1797545545113,
+ "test": "tests/e2e_yield/test_tier2_boundaries.py::test_f1_corner_empty_and_single_asset_series"
+}

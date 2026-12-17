@@ -1,0 +1,384 @@
+{
+ "result": {
+  "correlation": {
+   "ids": [
+    "listing_short_paper"
+   ],
+   "labels": {
+    "listing_short_paper": "New-Listing Short (BTC-beta hedged)"
+   },
+   "matrix": [
+    [
+     1.0
+    ]
+   ],
+   "overlap_days": 0
+  },
+  "curves": {
+   "listing_short_paper": {
+    "category": "Event Driven",
+    "dates": [
+     "2026-05-26",
+     "2026-05-27",
+     "2026-05-28",
+     "2026-05-30"
+    ],
+    "gross_shares": [
+     1.0,
+     1.0,
+     1.0,
+     1.014988
+    ],
+    "id": "listing_short_paper",
+    "inception_share": 1.0,
+    "is_benchmark": false,
+    "is_experimental": true,
+    "mode": "paper",
+    "name": "New-Listing Short (BTC-beta hedged)",
+    "net_shares": [
+     1.0,
+     0.999995,
+     0.999967,
+     1.011917
+    ],
+    "strategy_id": "listing_short_paper"
+   }
+  },
+  "deploy_epoch": {
+   "build_sha": "dev",
+   "cutoff_ms": 0,
+   "epoch_found": true,
+   "epoch_id": "dev",
+   "source": "none",
+   "started_at_utc": null
+  },
+  "generated_at_utc": "2026-12-17 22:11 UTC",
+  "leaderboard": [
+   {
+    "apy_min_days": 14.0,
+    "capacity": {
+     "allocated_usd": 50749.38,
+     "bottleneck_note": "Standard sleeve cap",
+     "capacity_cap_usd": 100000.0,
+     "deployed_notional_usd": 0.0,
+     "deployed_utilization_pct": 0.0,
+     "utilization_pct": 50.7
+    },
+    "capital_efficiency": {
+     "benchmark_tier0_apr_pct": 5.0,
+     "excess_roe_vs_tier0_pct": -5.0,
+     "gross_roe_on_locked_pct": 0.0,
+     "locked_margin_usd": 0.0,
+     "locked_spot_usd": 0.0,
+     "nominal_apr_pct": 0.0,
+     "notional_usd": 5000.0,
+     "reserve_apr_pct": 0.0,
+     "reserve_sweep_enabled": false,
+     "reserve_swept_usd": 0.0,
+     "reserve_yield_usd": 0.0,
+     "total_locked_capital_usd": 5000.0
+    },
+    "category": "Event Driven",
+    "current_dd_gross_pct": 0.0,
+    "current_dd_net_pct": 0.0,
+    "current_underwater_days": 0.0,
+    "current_underwater_net_days": 0.0,
+    "days_tracked": 3,
+    "dd_recovery_days": 2.1,
+    "dd_recovery_net_days": 3.1,
+    "elapsed_days": 3.125,
+    "equity_usd": 50749.38,
+    "fee_schedule": "1% mgmt / 20% HWM",
+    "gross_apy": {
+     "30d": null,
+     "7d": null,
+     "all_time": null,
+     "ytd": null
+    },
+    "gross_returns": {
+     "30d": null,
+     "7d": null,
+     "all_time": 1.5,
+     "ytd": 1.5
+    },
+    "id": "listing_short_paper",
+    "idle_cash_drag": {
+     "deployed_usd": 5000.0,
+     "foregone_tier0_yield_usd_per_day": 6.267,
+     "hlp_or_tier0_swept_usd": 0.0,
+     "idle_cash_drag_usd_per_day": 6.267,
+     "reserve_apr_pct": 0.0,
+     "reserve_sweep_enabled": false,
+     "reserve_yield_usd": 0.0,
+     "uninvested_cash_pct": 90.15,
+     "uninvested_cash_usd": 45749.38
+    },
+    "is_benchmark": false,
+    "is_experimental": true,
+    "longest_loss_streak": 0,
+    "longest_loss_streak_net": 1,
+    "longest_win_streak": 0,
+    "longest_win_streak_net": 0,
+    "max_dd_gross_pct": 0.02,
+    "max_dd_net_pct": 0.03,
+    "metrics_by_window": {
+     "24h": {
+      "return_pct": 1.195
+     },
+     "7d": {
+      "return_pct": null
+     },
+     "itd": {
+      "return_pct": 1.19
+     },
+     "since_deploy": {
+      "return_pct": 1.19
+     }
+    },
+    "mode": "paper",
+    "monthly_gross": [
+     {
+      "months": {
+       "5": 1.5
+      },
+      "partial_first_month": "5",
+      "year": 2026,
+      "ytd": 1.5
+     }
+    ],
+    "monthly_net": [
+     {
+      "months": {
+       "5": 1.19
+      },
+      "partial_first_month": "5",
+      "year": 2026,
+      "ytd": 1.19
+     }
+    ],
+    "name": "New-Listing Short (BTC-beta hedged)",
+    "net_apy": {
+     "30d": null,
+     "7d": null,
+     "all_time": null,
+     "ytd": null
+    },
+    "net_returns": {
+     "30d": null,
+     "7d": null,
+     "all_time": 1.19,
+     "ytd": 1.19
+    },
+    "neutrality_audit": {
+     "is_hedged_structure": true,
+     "max_net_directional_pct_nav": 6.4,
+     "max_net_directional_usd_24h": 3249.99,
+     "realized_beta_btc": null
+    },
+    "observations": 4,
+    "pnl_bridge": {
+     "cost_to_gross_alpha_ratio": 0.01,
+     "entry_exit_fees_usd": -10.62,
+     "gross_basis_or_pair_mtm_usd": 750.0,
+     "gross_funding_usd": 10.0,
+     "idle_reserve_yield_usd": 0.0,
+     "net_total_pnl_usd": 749.38,
+     "slippage_impact_usd": 0.0,
+     "total_execution_costs_usd": -10.62,
+     "total_gross_income_usd": 760.0
+    },
+    "positive_days_net_pct": 0.0,
+    "positive_days_pct": 0.0,
+    "psr_gross_pct": null,
+    "psr_net_pct": null,
+    "readiness": {
+     "axes": {
+      "drawdown": 100.0,
+      "execution": 100.0,
+      "neutrality": 87.2,
+      "payback": 0.0,
+      "sharpe": 0.0,
+      "track_record": 21.4
+     },
+     "axes_explain": {
+      "drawdown": {
+       "fallback_reason": null,
+       "formula": "linear_inv_2_to_15",
+       "is_fallback": false,
+       "raw_value": 0.03,
+       "score": 100.0
+      },
+      "execution": {
+       "fallback_reason": null,
+       "formula": "nav_guards_and_cost_drag",
+       "is_fallback": false,
+       "raw_value": 0,
+       "score": 100.0
+      },
+      "neutrality": {
+       "fallback_reason": "daily_bars_count(3) < min_required(14)",
+       "formula": "net_delta_pct_fallback",
+       "is_fallback": true,
+       "live_ex_ante_btc_beta": null,
+       "live_net_delta_pct": 6.4,
+       "raw_value": 6.4,
+       "score": 87.2
+      },
+      "payback": {
+       "alt_trade_payback_pct": null,
+       "fallback_reason": "state_file_unavailable",
+       "formula": "none",
+       "gross_over_cost_ratio": null,
+       "is_fallback": true,
+       "raw_value": null,
+       "score": 0.0
+      },
+      "sharpe": {
+       "fallback_reason": "days_tracked(3) < min_required(14)",
+       "formula": "linear_0_to_2",
+       "is_fallback": true,
+       "raw_value": null,
+       "score": 0.0
+      },
+      "track_record": {
+       "fallback_reason": null,
+       "formula": "days_over_14",
+       "is_fallback": false,
+       "raw_value": 3,
+       "score": 21.4
+      }
+     },
+     "binding_constraints": [
+      "sharpe_warmup_lt_14d",
+      "neutrality_warmup_fallback",
+      "payback_zero"
+     ],
+     "recommended_cap_weight_pct": 10.0,
+     "score_pct": 50.2,
+     "tier": "Sandbox"
+    },
+    "share_price_gross": 1.015,
+    "share_price_net": 1.0119,
+    "sharpe_gross": null,
+    "sharpe_net": null,
+    "sortino_gross": null,
+    "sortino_net": null,
+    "strategy_id": "listing_short_paper"
+   }
+  ],
+  "market_exposure": {},
+  "methodology": {
+   "annualization_basis_days": 365,
+   "apy_min_elapsed_days": 14.0,
+   "correlation_method": "Pearson rho on overlapping UTC daily log returns (lower-triangular)",
+   "days_tracked": "Distinct UTC calendar days with observations (not tick count)",
+   "dd_recovery_days": "Longest completed peak-to-recovery span (null if none); open drawdowns in current_underwater_days",
+   "negative_apy": "null — negative period returns are reported only under *_returns",
+   "negative_returns_annualized": false,
+   "net_fee_model": "Continuous annual management fee + quarterly High-Water Mark (HWM) performance fee on net NAV",
+   "ols_method": "Daily simple-return OLS y = alpha + beta * factor (annualized alpha = 365 * alpha_daily)",
+   "return_anchor": "Strategies: inception share 1.0 = starting_capital_usd (prepended to curves); benchmarks: first close",
+   "sharpe_min_elapsed_days": 14,
+   "sharpe_sortino_window_days": 90
+  },
+  "risk_exposure": {
+   "asset_tier_concentration": [],
+   "leverage_by_strategy": [
+    {
+     "current_leverage": 0.232,
+     "id": "listing_short_paper",
+     "leverage_30d_avg": 0.232,
+     "leverage_30d_max": 0.232,
+     "nav_guard_triggers": 0,
+     "net_exposure_pct": 6.404,
+     "strategy": "New-Listing Short (BTC-beta hedged)"
+    }
+   ],
+   "total_nav_guard_triggers": 0,
+   "venue_concentration": []
+  },
+  "strategy_readiness": [
+   {
+    "allocated_usd": 50749.38,
+    "axes": {
+     "drawdown": 100.0,
+     "execution": 100.0,
+     "neutrality": 87.2,
+     "payback": 0.0,
+     "sharpe": 0.0,
+     "track_record": 21.4
+    },
+    "axes_explain": {
+     "drawdown": {
+      "fallback_reason": null,
+      "formula": "linear_inv_2_to_15",
+      "is_fallback": false,
+      "raw_value": 0.03,
+      "score": 100.0
+     },
+     "execution": {
+      "fallback_reason": null,
+      "formula": "nav_guards_and_cost_drag",
+      "is_fallback": false,
+      "raw_value": 0,
+      "score": 100.0
+     },
+     "neutrality": {
+      "fallback_reason": "daily_bars_count(3) < min_required(14)",
+      "formula": "net_delta_pct_fallback",
+      "is_fallback": true,
+      "live_ex_ante_btc_beta": null,
+      "live_net_delta_pct": 6.4,
+      "raw_value": 6.4,
+      "score": 87.2
+     },
+     "payback": {
+      "alt_trade_payback_pct": null,
+      "fallback_reason": "state_file_unavailable",
+      "formula": "none",
+      "gross_over_cost_ratio": null,
+      "is_fallback": true,
+      "raw_value": null,
+      "score": 0.0
+     },
+     "sharpe": {
+      "fallback_reason": "days_tracked(3) < min_required(14)",
+      "formula": "linear_0_to_2",
+      "is_fallback": true,
+      "raw_value": null,
+      "score": 0.0
+     },
+     "track_record": {
+      "fallback_reason": null,
+      "formula": "days_over_14",
+      "is_fallback": false,
+      "raw_value": 3,
+      "score": 21.4
+     }
+    },
+    "binding_constraints": [
+     "sharpe_warmup_lt_14d",
+     "neutrality_warmup_fallback",
+     "payback_zero"
+    ],
+    "bottleneck_note": "Standard sleeve cap",
+    "capacity_cap_usd": 100000.0,
+    "deployed_notional_usd": 0.0,
+    "deployed_utilization_pct": 0.0,
+    "id": "listing_short_paper",
+    "is_experimental": true,
+    "mode": "paper",
+    "name": "New-Listing Short (BTC-beta hedged)",
+    "recommended_cap_weight_pct": 10.0,
+    "score_pct": 50.2,
+    "strategy_id": "listing_short_paper",
+    "tier": "Sandbox",
+    "utilization_pct": 50.7
+   }
+  ],
+  "tier0_benchmark": null,
+  "window": "itd",
+  "window_applied": true,
+  "window_cutoff_ms": 0
+ }
+}

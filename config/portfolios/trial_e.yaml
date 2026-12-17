@@ -1,0 +1,12 @@
+# Forward trial, profile E: B with a 1.5% NAV per-coin limit (the binding constraint on the XS baskets).
+id: trial_e
+name: "Trial E · model, 1.5% coin limit"
+runner: virtual
+enabled: true
+description: Forward-trial profile E. Profile B with a 1.5% NAV per-coin limit.
+cohort: {id: forward_trial, arm: E}
+risk_profile: paper
+limits:
+  coin_cap: 0.015
+allocator:
+  type: model

@@ -7,6 +7,8 @@ forward-trial profiles. So two portfolios on the same sleeves differ only by how
 
 Allocators:
 
+* ``model``: no plug-in, the Autopilot model's own targets under the portfolio's limits (forward-trial
+  profiles A, B, C, E, F and N).
 * ``fixed``: fixed weights (portfolio V1). Unlisted sleeves get 0.
 * ``evidence``: the evidence engine of forward-trial profile D (capital only on live excess over Tier-0).
 * ``risk_parity``: inverse-volatility weights over the allowed sleeves inside an active budget.
@@ -31,7 +33,7 @@ from hl_quant.autopilot.expected_returns import _select_payback_return_series
 from hl_quant.autopilot.risk_budget import RESERVE, PaperRiskPolicy
 from hl_quant.portfolio.projection import ledoit_wolf_shrink_cov
 
-ALLOCATORS = ("fixed", "evidence", "risk_parity", "max_sharpe")
+ALLOCATORS = ("model", "fixed", "evidence", "risk_parity", "max_sharpe")
 # Reserves and the passive yield core are never filtered out by sleeve selection.
 PASSIVE = frozenset({"hyperevm_yield_stack", "hlp_savings_reserve", RESERVE, "uninvested_cash", "cash"})
 DAYS_PER_YEAR = 365.0
@@ -280,8 +282,10 @@ def _water_fill(scores: dict[str, float], budget: float, cap: float) -> dict[str
     return out
 
 
-def policy_label(policy: PaperRiskPolicy) -> str:
+def policy_label(policy: PaperRiskPolicy | None) -> str:
     """Short allocator id of a policy, for the comparison page."""
+    if policy is None or type(policy) is PaperRiskPolicy:
+        return "model"
     if isinstance(policy, StatisticalPolicy):
         return policy.method
     if isinstance(policy, EvidencePortfolioPolicy):

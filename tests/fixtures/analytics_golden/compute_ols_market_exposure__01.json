@@ -1,0 +1,43 @@
+{
+ "result": {
+  "factor": "BTC",
+  "factor_days": 9,
+  "rows": [
+   {
+    "alpha_ann_pct": 18.25,
+    "beta": -0.0,
+    "days": 5,
+    "id": "sp",
+    "name": "Spot+Perp",
+    "r2_pct": 0.0,
+    "scatter": [
+     {
+      "date": "2026-09-02",
+      "factor_ret_pct": 1.0,
+      "strat_ret_pct": 0.05
+     },
+     {
+      "date": "2026-09-03",
+      "factor_ret_pct": 0.99,
+      "strat_ret_pct": 0.05
+     },
+     {
+      "date": "2026-09-08",
+      "factor_ret_pct": 1.058,
+      "strat_ret_pct": 0.05
+     },
+     {
+      "date": "2026-09-09",
+      "factor_ret_pct": 1.047,
+      "strat_ret_pct": 0.05
+     },
+     {
+      "date": "2026-09-10",
+      "factor_ret_pct": 1.036,
+      "strat_ret_pct": 0.05
+     }
+    ]
+   }
+  ]
+ }
+}

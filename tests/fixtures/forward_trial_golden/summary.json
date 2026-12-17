@@ -1,0 +1,438 @@
+{
+  "start_ms": 1771203600000,
+  "config_hash": "91861a5d147937ca395942a1eb8523d0964446931e9e947cbfad751eb44240f5",
+  "manifest": {
+    "profiles": {
+      "A": null,
+      "B": {
+        "xs_cap": 0.15,
+        "cta_cap": 0.05,
+        "coin_cap": 0.01,
+        "freeze_loss": 0.001,
+        "defensive_loss": 0.002,
+        "defensive_drawdown": 0.005,
+        "sleeve_dd_scale": 1.0,
+        "override_config_caps": false,
+        "net_delta_cap": 0.0,
+        "cta_below_reserve_exit": false
+      },
+      "C": {
+        "xs_cap": 0.1,
+        "cta_cap": 0.025,
+        "coin_cap": 0.0075,
+        "freeze_loss": 0.001,
+        "defensive_loss": 0.002,
+        "defensive_drawdown": 0.005,
+        "sleeve_dd_scale": 1.0,
+        "override_config_caps": false,
+        "net_delta_cap": 0.0,
+        "cta_below_reserve_exit": false
+      },
+      "D": {
+        "xs_cap": 0.15,
+        "cta_cap": 0.05,
+        "coin_cap": 0.01,
+        "freeze_loss": 0.001,
+        "defensive_loss": 0.002,
+        "defensive_drawdown": 0.005,
+        "sleeve_dd_scale": 1.0,
+        "override_config_caps": false,
+        "net_delta_cap": 0.0,
+        "cta_below_reserve_exit": false,
+        "allocator": "evidence_v1",
+        "min_evidence_days": 10.0,
+        "min_t_stat": 2.0,
+        "max_loss_t_stat": -1.0,
+        "active_budget": 0.25,
+        "max_sleeve_weight": 0.1,
+        "incubation_weight": 0.01,
+        "max_incubation_total": 0.05
+      },
+      "E": {
+        "xs_cap": 0.15,
+        "cta_cap": 0.05,
+        "coin_cap": 0.015,
+        "freeze_loss": 0.001,
+        "defensive_loss": 0.002,
+        "defensive_drawdown": 0.005,
+        "sleeve_dd_scale": 1.0,
+        "override_config_caps": false,
+        "net_delta_cap": 0.0,
+        "cta_below_reserve_exit": false
+      },
+      "F": {
+        "xs_cap": 0.3,
+        "cta_cap": 0.1,
+        "coin_cap": 0.02,
+        "freeze_loss": 0.002,
+        "defensive_loss": 0.004,
+        "defensive_drawdown": 0.01,
+        "sleeve_dd_scale": 2.0,
+        "override_config_caps": true,
+        "net_delta_cap": 0.0,
+        "cta_below_reserve_exit": false
+      },
+      "N": {
+        "xs_cap": 0.3,
+        "cta_cap": 0.02,
+        "coin_cap": 0.02,
+        "freeze_loss": 0.002,
+        "defensive_loss": 0.004,
+        "defensive_drawdown": 0.01,
+        "sleeve_dd_scale": 2.0,
+        "override_config_caps": true,
+        "net_delta_cap": 0.02,
+        "cta_below_reserve_exit": true
+      }
+    },
+    "benchmark": "tier0_compounded_365",
+    "starting_capital_usd": 250000.0
+  },
+  "cohort_id": "1771203600000-91861a5d147937ca",
+  "initial_pairs": 3,
+  "profiles": {
+    "A": {
+      "last_ms": 1771581600000,
+      "net_pnl_usd": 1558.85,
+      "peak_usd": 251558.85,
+      "max_drawdown_pct": 0.13120263674719634,
+      "reserve_usd": 250149.87238987884,
+      "excess_usd": 1408.977610121161,
+      "day_open_excess_usd": 1168.810429592908,
+      "daily_excess_usd": [
+        119.10726678348146,
+        624.9025743470702,
+        119.07788126781816
+      ],
+      "daily_intervals": [
+        [
+          1771279200000,
+          1771365600000
+        ],
+        [
+          1771365600000,
+          1771452000000
+        ],
+        [
+          1771452000000,
+          1771538400000
+        ]
+      ],
+      "day_open_ms": 1771538400000,
+      "rotation_usd": 188.80404946336398,
+      "child_units": {
+        "cex_dex_paper": 0.46366653330666124,
+        "hip3_paper": 1.5444130000000014,
+        "stat_arb_paper": 0.3999679903971194,
+        "xs_funding_shock_paper": 1.0295104114609352
+      },
+      "child_costs": {
+        "cex_dex_paper": 145.0,
+        "hip3_paper": 40.0,
+        "stat_arb_paper": 45.0,
+        "xs_funding_shock_paper": 85.0
+      },
+      "coverage": true,
+      "double_cost_excess_usd": 921.9622,
+      "statistics": {
+        "days": 3,
+        "evidence_sufficient": false
+      }
+    },
+    "B": {
+      "last_ms": 1771581600000,
+      "net_pnl_usd": 1385.82,
+      "peak_usd": 251385.82,
+      "max_drawdown_pct": 0.03264800000000179,
+      "reserve_usd": 250149.87238987884,
+      "excess_usd": 1235.9476101211621,
+      "day_open_excess_usd": 1079.920429592923,
+      "daily_excess_usd": [
+        250.06726678350242,
+        360.7625743470562,
+        230.8678812678263
+      ],
+      "daily_intervals": [
+        [
+          1771279200000,
+          1771365600000
+        ],
+        [
+          1771365600000,
+          1771452000000
+        ],
+        [
+          1771452000000,
+          1771538400000
+        ]
+      ],
+      "day_open_ms": 1771538400000,
+      "rotation_usd": 180.08146180553953,
+      "child_units": {
+        "cex_dex_paper": 0.7457177798682969,
+        "hip3_paper": 2.5004988164943307,
+        "xs_funding_shock_paper": 0.12494861008001322
+      },
+      "child_costs": {
+        "cex_dex_paper": 145.0,
+        "hip3_paper": 40.0,
+        "stat_arb_paper": 45.0,
+        "xs_funding_shock_paper": 85.0
+      },
+      "coverage": true,
+      "double_cost_excess_usd": 791.3503,
+      "statistics": {
+        "days": 3,
+        "evidence_sufficient": false
+      }
+    },
+    "C": {
+      "last_ms": 1771581600000,
+      "net_pnl_usd": 1428.54,
+      "peak_usd": 251428.54,
+      "max_drawdown_pct": 0.035984000000000016,
+      "reserve_usd": 250149.87238987884,
+      "excess_usd": 1278.6676101211633,
+      "day_open_excess_usd": 1117.3204295929172,
+      "daily_excess_usd": [
+        271.3672667835199,
+        343.29257434705505,
+        271.32788126781816
+      ],
+      "daily_intervals": [
+        [
+          1771279200000,
+          1771365600000
+        ],
+        [
+          1771365600000,
+          1771452000000
+        ],
+        [
+          1771452000000,
+          1771538400000
+        ]
+      ],
+      "day_open_ms": 1771538400000,
+      "rotation_usd": 186.2126631283298,
+      "child_units": {
+        "cex_dex_paper": 0.8648888888888872,
+        "hip3_paper": 2.4995190601174895,
+        "xs_funding_shock_paper": 0.11952553102873804
+      },
+      "child_costs": {
+        "cex_dex_paper": 145.0,
+        "hip3_paper": 40.0,
+        "stat_arb_paper": 45.0,
+        "xs_funding_shock_paper": 85.0
+      },
+      "coverage": true,
+      "double_cost_excess_usd": 817.031,
+      "statistics": {
+        "days": 3,
+        "evidence_sufficient": false
+      }
+    },
+    "D": {
+      "last_ms": 1771581600000,
+      "net_pnl_usd": 571.5,
+      "peak_usd": 250571.5,
+      "max_drawdown_pct": 0.05073523119761836,
+      "reserve_usd": 250149.87238987884,
+      "excess_usd": 421.62761012115516,
+      "day_open_excess_usd": 264.37042959290557,
+      "daily_excess_usd": [
+        -59.552733216492925,
+        128.23257434705738,
+        126.40788126780535
+      ],
+      "daily_intervals": [
+        [
+          1771279200000,
+          1771365600000
+        ],
+        [
+          1771365600000,
+          1771452000000
+        ],
+        [
+          1771452000000,
+          1771538400000
+        ]
+      ],
+      "day_open_ms": 1771538400000,
+      "rotation_usd": 56.576591810185896,
+      "child_units": {
+        "cex_dex_paper": 0.7840446600980346,
+        "hip3_paper": 1.9715136414600718,
+        "xs_funding_shock_paper": 0.018164975666089243
+      },
+      "child_costs": {
+        "cex_dex_paper": 145.0,
+        "hip3_paper": 40.0,
+        "stat_arb_paper": 45.0,
+        "xs_funding_shock_paper": 85.0
+      },
+      "coverage": true,
+      "double_cost_excess_usd": 269.7992,
+      "statistics": {
+        "days": 3,
+        "evidence_sufficient": false
+      }
+    },
+    "E": {
+      "last_ms": 1771581600000,
+      "net_pnl_usd": 1465.88,
+      "peak_usd": 251465.88,
+      "max_drawdown_pct": 0.033719999999992645,
+      "reserve_usd": 250149.87238987884,
+      "excess_usd": 1316.0076101211598,
+      "day_open_excess_usd": 1137.6104295929254,
+      "daily_excess_usd": [
+        238.34726678350125,
+        404.20257434705854,
+        238.30788126782863
+      ],
+      "daily_intervals": [
+        [
+          1771279200000,
+          1771365600000
+        ],
+        [
+          1771365600000,
+          1771452000000
+        ],
+        [
+          1771452000000,
+          1771538400000
+        ]
+      ],
+      "day_open_ms": 1771538400000,
+      "rotation_usd": 185.67187336375545,
+      "child_units": {
+        "cex_dex_paper": 0.803761645613861,
+        "hip3_paper": 2.4998210670998415,
+        "xs_funding_shock_paper": 0.20784953761559571
+      },
+      "child_costs": {
+        "cex_dex_paper": 145.0,
+        "hip3_paper": 40.0,
+        "stat_arb_paper": 45.0,
+        "xs_funding_shock_paper": 85.0
+      },
+      "coverage": true,
+      "double_cost_excess_usd": 855.8013,
+      "statistics": {
+        "days": 3,
+        "evidence_sufficient": false
+      }
+    },
+    "F": {
+      "last_ms": 1771581600000,
+      "net_pnl_usd": 1347.82,
+      "peak_usd": 251347.82,
+      "max_drawdown_pct": 0.058886290342441416,
+      "reserve_usd": 250149.87238987884,
+      "excess_usd": 1197.9476101211621,
+      "day_open_excess_usd": 1032.170429592923,
+      "daily_excess_usd": [
+        186.25726678350475,
+        427.8125743470446,
+        156.84788126783678
+      ],
+      "daily_intervals": [
+        [
+          1771279200000,
+          1771365600000
+        ],
+        [
+          1771365600000,
+          1771452000000
+        ],
+        [
+          1771452000000,
+          1771538400000
+        ]
+      ],
+      "day_open_ms": 1771538400000,
+      "rotation_usd": 165.00014142076722,
+      "child_units": {
+        "cex_dex_paper": 0.6114984403624298,
+        "hip3_paper": 2.0510093434658025,
+        "xs_funding_shock_paper": 0.22524012208199293
+      },
+      "child_costs": {
+        "cex_dex_paper": 145.0,
+        "hip3_paper": 40.0,
+        "stat_arb_paper": 45.0,
+        "xs_funding_shock_paper": 85.0
+      },
+      "coverage": true,
+      "double_cost_excess_usd": 787.1153,
+      "statistics": {
+        "days": 3,
+        "evidence_sufficient": false
+      }
+    },
+    "N": {
+      "last_ms": 1771581600000,
+      "net_pnl_usd": 1466.29,
+      "peak_usd": 251466.29,
+      "max_drawdown_pct": 0.03270799999999241,
+      "reserve_usd": 250149.87238987884,
+      "excess_usd": 1316.4176101211633,
+      "day_open_excess_usd": 1152.6904295929126,
+      "daily_excess_usd": [
+        287.49726678349543,
+        373.4025743470702,
+        266.6378812678158
+      ],
+      "daily_intervals": [
+        [
+          1771279200000,
+          1771365600000
+        ],
+        [
+          1771365600000,
+          1771452000000
+        ],
+        [
+          1771452000000,
+          1771538400000
+        ]
+      ],
+      "day_open_ms": 1771538400000,
+      "rotation_usd": 187.37485978813683,
+      "child_units": {
+        "cex_dex_paper": 0.6633016109045848,
+        "hip3_paper": 2.2240294080996867,
+        "xs_funding_shock_paper": 0.4403945567010307
+      },
+      "child_costs": {
+        "cex_dex_paper": 145.0,
+        "hip3_paper": 40.0,
+        "stat_arb_paper": 45.0,
+        "xs_funding_shock_paper": 85.0
+      },
+      "coverage": true,
+      "double_cost_excess_usd": 855.8173,
+      "statistics": {
+        "days": 3,
+        "evidence_sufficient": false
+      }
+    }
+  },
+  "root_ledger": true,
+  "environment_revision_count": 0,
+  "stat_arb_revision": "2e2dbd20c33e07ef697d6d5aaa284ff21947754c301a9df0308ddf107239cbd1",
+  "new_pairs": 35,
+  "stat_arb_sample_ready": false,
+  "last_ms": 1771581600000,
+  "paired": {
+    "aligned": true,
+    "days": 3,
+    "method": "stationary_bootstrap_bonferroni"
+  },
+  "complete": false,
+  "status": "collecting"
+}

@@ -1,0 +1,287 @@
+"""The forward trial of Autopilot risk profiles, as a cohort of the fund's virtual portfolios.
+
+Each risk profile is a portfolio file with ``cohort: {id: forward_trial, arm: <letter>}``
+(``config/portfolios/trial_*.yaml``). The arms tick in :func:`.runner.run_portfolio_ticks` like every other
+virtual portfolio: a durable ledger in ``hl_portfolios/<id>/``, the frozen inputs and the market snapshot of the
+fund's tick. After the run this module scores them together from their ledgers and writes
+``hl_portfolios/forward_trial.json``, the summary ``trial_view.trial_scoreboard`` reduces for the desk.
+
+Scoring (:mod:`.excess`, shared with the Promotion Gate):
+
+* each arm's daily excess over Tier-0 on its completed, covered UTC days (valued on the arm's NAV at the day's
+  open) goes through the evidence rule; the 2x cost stress charges the arm's fund-level costs (rebalance costs,
+  fees including the accrued performance fee, CTA turnover) and its share of the child books' costs
+  (``cost_stress.json``, :func:`update_cost_stress`) a second time;
+* the pre-registered comparisons (``trial_view.COMPARISONS``) are scored on the days every arm covers, with
+  simultaneous (Bonferroni) bootstrap intervals.
+
+The summary is rebuilt from the ledgers after every run, so a missed tick only leaves a day uncovered and never
+restarts the cohort. A change shared by every arm (the allocator's config, the economic code revision) moves all
+arms together and keeps the paired deltas valid: it is counted as an environment revision, not a restart. Only
+the log of code revisions carries over from the previous summary.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable, Mapping
+from dataclasses import asdict
+from pathlib import Path
+from typing import Any
+
+import pandas as pd
+
+from hl_quant.autopilot.portfolios.excess import (
+    LEDGER_COLUMNS,
+    daily_excess,
+    paired_delta_usd,
+    paired_test,
+    score_excess,
+    track_totals,
+)
+from hl_quant.autopilot.portfolios.spec import PortfolioSpec
+from hl_quant.autopilot.trial_inputs import economic_revision
+from hl_quant.autopilot.trial_view import COMPARISONS, REVIEW_DAYS
+from hl_quant.common.io import read_json_safe, write_json_atomic
+from hl_quant.common.num import as_float, as_int
+from hl_quant.common.portfolio_store import PortfolioStore, cohort_summary_path, portfolio_store
+from hl_quant.domain.sleeve_pnl import SLEEVE_COSTS_KEY
+from hl_quant.domain.strategy_registry import telemetry_sleeve_folders
+
+TRIAL_COHORT = "forward_trial"
+BENCHMARK = "tier0_compounded_365"
+SUMMARY_VERSION = 2
+# Code revisions kept in the summary's log; older ones only count.
+MAX_LOGGED_REVISIONS = 200
+
+
+def cohort_arms(specs: Iterable[PortfolioSpec], cohort: str = TRIAL_COHORT) -> dict[str, PortfolioSpec]:
+    """Enabled virtual portfolios of one cohort, by arm letter."""
+    arms = {s.arm: s for s in specs if s.cohort == cohort and s.arm and s.enabled and not s.is_primary}
+    return {arm: arms[arm] for arm in sorted(arms)}
+
+
+def child_costs(data_root: Path) -> dict[str, float]:
+    """Cumulative execution costs of every child book that reports them, by sleeve."""
+    costs: dict[str, float] = {}
+    for name, folder in telemetry_sleeve_folders().items():
+        child = read_json_safe(Path(data_root) / folder / "state.json") or {}
+        raw = child.get(SLEEVE_COSTS_KEY, child.get("cum_cost_usd")) if isinstance(child, dict) else None
+        if raw is not None:
+            costs[name] = abs(as_float(raw))
+    return costs
+
+
+def update_cost_stress(previous: Mapping[str, Any], state: Mapping[str, Any], costs: Mapping[str, float]) -> dict[str, Any]:
+    """Add one tick's child-book costs at the portfolio's holdings before the move (the 2x cost stress).
+
+    A portfolio's returns already contain the child books' costs. The stress charges one more copy at the
+    share of each book the portfolio held over the interval, never the book's whole standalone ledger. A held
+    book without a cost reading, or whose costs went down (a reset ledger), leaves the interval unpriced.
+    """
+    ts = as_int(state.get("last_tick_ms"))
+    if ts <= as_int(previous.get("last_ms")):
+        return dict(previous)
+    prior = previous.get("child_costs") or {}
+    rotation = as_float(previous.get("rotation_usd"))
+    unpriced = False
+    for key, ratio in (previous.get("child_units") or {}).items():
+        if key not in costs or key not in prior or costs[key] < as_float(prior[key]):
+            unpriced = True
+        else:
+            rotation += as_float(ratio) * (costs[key] - as_float(prior[key]))
+    allocations = state.get("sleeve_allocations_usd") or {}
+    overlay = state.get("portable_alpha_overlay_usd") or {}
+    equities = state.get("last_sleeve_equities") or {}
+    units = {}
+    for key in telemetry_sleeve_folders():
+        size = as_float(allocations.get(key)) + as_float(overlay.get(key))
+        if size > 0:
+            units[key] = size / max(1.0, as_float(equities.get(key)))
+    return {
+        "last_ms": ts,
+        "rotation_usd": rotation,
+        "unpriced_ticks": as_int(previous.get("unpriced_ticks")) + int(unpriced),
+        "child_units": units,
+        "child_costs": dict(costs),
+    }
+
+
+def record_cost_stress(store: PortfolioStore, costs: Mapping[str, float]) -> None:
+    """Worker side, after a committed tick of the portfolio in ``store``."""
+    state = store.read_state()
+    if state is None:
+        return
+    previous = read_json_safe(store.cost_stress)
+    updated = update_cost_stress(previous if isinstance(previous, dict) else {}, state, costs)
+    if updated != previous:
+        write_json_atomic(store.cost_stress, updated)
+
+
+def _read_ticks(path: Path) -> pd.DataFrame | None:
+    try:
+        frame = pd.read_parquet(path)
+    except Exception:  # noqa: BLE001 - an arm without a readable ledger is left out of the summary
+        return None
+    return frame[[c for c in (*LEDGER_COLUMNS, "config_hash") if c in frame.columns]]
+
+
+def _config_epochs(ticks: pd.DataFrame) -> int:
+    """Changes of the allocator's config hash along the ledger (shared settings, code-free)."""
+    if "config_hash" not in ticks.columns:
+        return 0
+    hashes = [h for h in ticks.sort_values("tick_ms", kind="stable")["config_hash"].tolist() if h]
+    return sum(1 for a, b in zip(hashes, hashes[1:], strict=False) if a != b)
+
+
+def _arm_row(
+    spec: PortfolioSpec, state: dict[str, Any], ticks: pd.DataFrame, stress: dict[str, Any]
+) -> tuple[dict[str, Any], dict[int, dict[str, Any]], dict[str, float]] | None:
+    capital = as_float(state.get("starting_capital_usd"))
+    totals = track_totals(ticks, capital) if capital > 0 else None
+    if totals is None:
+        return None
+    days = daily_excess(ticks)
+    covered = [d for d in sorted(days) if days[d]["covered"]]
+    daily = [days[d]["excess"] * days[d]["open_usd"] for d in covered]
+    rotation = as_float(stress.get("rotation_usd"))
+    # The ledger books fees as they crystallize; the performance fee accrued since is a cost of the arm too.
+    fund_costs = totals["fund_costs_usd"] + abs(as_float(state.get("accrued_perf_fee_usd")))
+    stressed = totals["excess_usd"] - fund_costs - rotation
+    row = {
+        "portfolio_id": spec.id,
+        "last_ms": totals["last_ms"],
+        "net_pnl_usd": round(totals["net_pnl_usd"], 4),
+        "excess_usd": totals["excess_usd"],
+        "max_drawdown_pct": totals["max_drawdown_pct"],
+        "fund_costs_usd": round(fund_costs, 4),
+        "rotation_usd": rotation,
+        "unpriced_cost_ticks": as_int(stress.get("unpriced_ticks")),
+        "double_cost_excess_usd": round(stressed, 4),
+        "daily_excess_usd": daily,
+        "daily_intervals": [[days[d]["open_ms"], days[d]["close_ms"]] for d in covered],
+        "uncovered_days": len(days) - len(covered),
+        "statistics": score_excess(daily, max_drawdown_pct=totals["max_drawdown_pct"], stressed_excess=stressed),
+    }
+    return row, days, totals
+
+
+def _log_code_revision(previous: Mapping[str, Any] | None, revision: str, now_ms: int) -> dict[str, Any]:
+    log = dict((previous or {}).get("code_revisions") or {})
+    entries = [e for e in log.get("log") or [] if isinstance(e, dict)]
+    count = as_int(log.get("changes"))
+    if entries and entries[-1].get("revision") != revision:
+        count += 1
+    if not entries or entries[-1].get("revision") != revision:
+        entries.append({"ts_ms": now_ms, "revision": revision})
+    return {"changes": count, "log": entries[-MAX_LOGGED_REVISIONS:]}
+
+
+def trial_summary(
+    data_root: Path,
+    arms: Mapping[str, PortfolioSpec],
+    *,
+    previous: Mapping[str, Any] | None = None,
+    revision: str | None = None,
+) -> dict[str, Any] | None:
+    """Score the cohort's arms from their ledgers. ``None`` until at least one arm has ticked.
+
+    ``revision`` (the economic code revision of this run) extends the code-revision log of ``previous``.
+    """
+    rows: dict[str, dict[str, Any]] = {}
+    days: dict[str, dict[int, dict[str, Any]]] = {}
+    capitals: set[float] = set()
+    epochs = 0
+    first_ms: list[int] = []
+    for arm, spec in arms.items():
+        store = portfolio_store(data_root, spec.id)
+        state = store.read_state()
+        ticks = _read_ticks(store.ticks) if state is not None else None
+        if state is None or ticks is None:
+            continue
+        stress = read_json_safe(store.cost_stress)
+        scored = _arm_row(spec, state, ticks, stress if isinstance(stress, dict) else {})
+        if scored is None:
+            continue
+        rows[arm], days[arm], totals = scored
+        capitals.add(as_float(state.get("starting_capital_usd")))
+        first_ms.append(int(totals["first_ms"]))
+        epochs = max(epochs, _config_epochs(ticks))
+    if not rows:
+        return None
+    last_ms = max(r["last_ms"] for r in rows.values())
+    day_sets = [set(d) for d in days.values()]
+    # Every arm ran every tick of the cohort and every completed day is covered.
+    aligned = (
+        len(rows) == len(arms)
+        and len(set(first_ms)) == 1
+        and all(r["last_ms"] == last_ms for r in rows.values())
+        and all(s == day_sets[0] for s in day_sets)
+        and all(r["uncovered_days"] == 0 for r in rows.values())
+    )
+    for row in rows.values():
+        row["coverage"] = bool(
+            row["uncovered_days"] == 0 and row["unpriced_cost_ticks"] == 0 and row["last_ms"] == last_ms
+        )
+        row["statistics"]["evidence_sufficient"] &= row["coverage"]
+    # The paired sample: days every arm covers.
+    common = sorted(d for d in set.intersection(*day_sets) if all(days[a][d]["covered"] for a in days))
+    paired: dict[str, Any] = {"aligned": aligned, "days": len(common), "method": "stationary_bootstrap_bonferroni"}
+    pairs = [(k, r) for k, r in COMPARISONS if k in days and r in days]
+    if len(common) >= REVIEW_DAYS and pairs:
+        tests = paired_test(
+            {f"{k}-{r}": paired_delta_usd(days[k], days[r], common) for k, r in pairs},
+            candidate_sufficient={f"{k}-{r}": bool(rows[k]["statistics"]["evidence_sufficient"]) for k, r in pairs},
+        )
+        if tests is None:
+            paired["aligned"] = False
+        else:
+            paired.update(tests)
+    complete = len(common) >= REVIEW_DAYS
+    code = _log_code_revision(previous, revision, last_ms) if revision else dict((previous or {}).get("code_revisions") or {})
+    return {
+        "version": SUMMARY_VERSION,
+        "cohort": TRIAL_COHORT,
+        "start_ms": min(first_ms),
+        "last_ms": last_ms,
+        "status": "review" if complete else "collecting",
+        "complete": complete,
+        "manifest": {
+            "profiles": {k: None if s.policy is None else asdict(s.policy) for k, s in arms.items()},
+            "portfolios": {k: s.id for k, s in arms.items()},
+            "benchmark": BENCHMARK,
+            "starting_capital_usd": next(iter(capitals)) if len(capitals) == 1 else None,
+        },
+        # Config epochs of the allocator plus changes of the economic code revision during the cohort.
+        "environment_revision_count": epochs + as_int(code.get("changes")),
+        "code_revisions": code,
+        "profiles": rows,
+        "paired": paired,
+    }
+
+
+def write_trial_summary(data_root: Path, specs: Iterable[PortfolioSpec]) -> dict[str, Any] | None:
+    """Rebuild ``hl_portfolios/forward_trial.json`` from the arms' ledgers (worker side, after a run)."""
+    arms = cohort_arms(specs)
+    if not arms:
+        return None
+    path = cohort_summary_path(data_root, TRIAL_COHORT)
+    previous = read_json_safe(path)
+    summary = trial_summary(
+        data_root, arms, previous=previous if isinstance(previous, dict) else None, revision=economic_revision()
+    )
+    if summary is not None:
+        write_json_atomic(path, summary)
+    return summary
+
+
+__all__ = [
+    "BENCHMARK",
+    "MAX_LOGGED_REVISIONS",
+    "TRIAL_COHORT",
+    "child_costs",
+    "cohort_arms",
+    "record_cost_stress",
+    "trial_summary",
+    "update_cost_stress",
+    "write_trial_summary",
+]

@@ -20,6 +20,9 @@ _MIN_IDS = 3
 
 # Per-file count of literal strategy-id collections on 2026-12-12 (after deriving the engine sets).
 _BASELINE: dict[str, int] = {
+    "analytics/desk_payload.py": 1,
+    "analytics/lookthrough.py": 2,
+    "analytics/readiness.py": 1,
     "api/app.py": 1,
     "api/context.py": 1,
     "api/routers/overview.py": 1,
@@ -31,7 +34,6 @@ _BASELINE: dict[str, int] = {
     "diagnostics/telemetry/_shared.py": 1,
     "diagnostics/telemetry/lookthrough.py": 3,
     "hl_activity_log.py": 1,
-    "hl_analytics_risk.py": 4,
     "hl_capital_efficiency.py": 1,
     "hl_counterfactual.py": 2,
     "hl_payback.py": 2,

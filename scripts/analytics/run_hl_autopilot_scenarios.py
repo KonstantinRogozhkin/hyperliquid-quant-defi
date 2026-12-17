@@ -29,10 +29,21 @@ if str(SRC) not in sys.path:
 
 from hl_quant import hl_autopilot as ap  # noqa: E402
 from hl_quant import hl_autopilot_scenarios as sc  # noqa: E402
+from hl_quant.autopilot.portfolios.cohort import cohort_arms  # noqa: E402
+from hl_quant.autopilot.portfolios.spec import load_portfolio_specs  # noqa: E402
 from hl_quant.common.config_loader import build_autopilot_cli_args_from_config  # noqa: E402
 
 app = typer.Typer(add_completion=False, help=__doc__)
 TICK_SCRIPT = ROOT / "scripts" / "analytics" / "run_hl_autopilot_tick.py"
+
+
+def _portfolio_policy(name: str) -> ap.PaperRiskPolicy | None:
+    """Risk policy of a forward-trial arm (``B``) or of a portfolio file (``autopilot``, ``evidence``)."""
+    specs = load_portfolio_specs(ROOT / "config")
+    spec = cohort_arms(specs).get(name.upper()) or next((s for s in specs if s.id == name), None)
+    if spec is None:
+        raise typer.BadParameter(f"unknown trial arm or portfolio: {name}")
+    return spec.policy
 
 
 def production_config(config_root: Path | None = None) -> ap.AutopilotConfig:
@@ -64,11 +75,14 @@ def main(
     candidate: list[str] = typer.Option(
         [], "--candidate", help="AutopilotConfig override field=value for a paired candidate run (repeatable)"
     ),
-    profile: str = typer.Option("B", help="forward_trial risk profile the live fund runs under (A, B, C, ...) or 'none'"),
+    profile: str = typer.Option(
+        "B",
+        help="Policy the live fund runs under: a forward-trial arm (A, B, C, ...), a portfolio id of config/portfolios or 'none'",
+    ),
 ) -> None:
     cfg = production_config()
     cand = sc.apply_overrides(cfg, candidate) if candidate else None
-    policy = None if profile.lower() == "none" else ap.PROFILES[profile.upper()]
+    policy = None if profile.lower() == "none" else _portfolio_policy(profile)
     settings = sc.SimSettings(
         paths=paths,
         horizon_days=days,

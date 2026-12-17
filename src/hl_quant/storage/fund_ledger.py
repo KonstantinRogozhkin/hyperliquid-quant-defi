@@ -18,7 +18,7 @@ _FILES = ("rebalances.parquet", "ticks.parquet", "netting_snapshot.json", "state
 def fund_tick(directory: Path, *, durable: bool = True) -> Iterator[Path]:
     """Recover and publish an allocator tick while holding the per-fund lock.
 
-    ``durable=False`` only for scratch ledgers (forward-trial profiles) that are thrown away on failure.
+    ``durable=False`` only for scratch ledgers that are thrown away on failure.
     """
     with exclusive_directory(directory):
         recover_tick(directory, _FILES)

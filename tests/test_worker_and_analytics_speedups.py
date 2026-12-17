@@ -67,12 +67,9 @@ def test_carry_risk_monitor_runs_concurrently_and_preserves_order(tmp_path: Path
             return SimpleNamespace(returncode=2, stdout="", stderr="venue_err")
         return SimpleNamespace(returncode=0, stdout=f'{{"script":"{script_name}"}}', stderr="")
 
-    t0 = time.monotonic()
+    # Concurrency is proven by the barrier: a sequential run can never release it and fails with
+    # BrokenBarrierError. No wall-clock bound: shared CI runners made one flaky (0.63s > 0.35s).
     payload = crm.run_carry_risk_monitor(root=ROOT, data_root=tmp_path, timeout_s=10.0, runner=fake_runner)
-    elapsed = time.monotonic() - t0
-
-    # Sum of sleeps is 0.40s; concurrent run completes near max(sleep) ~= 0.16s (+ overhead).
-    assert elapsed < 0.35
     assert [s["sleeve"] for s in payload["sleeves"]] == expected_order
     assert payload["errors_count"] == 2
     assert payload["status"] == "partial_error"

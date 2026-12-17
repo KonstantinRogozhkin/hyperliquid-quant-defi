@@ -1,0 +1,39 @@
+{
+ "result": {
+  "asset_tier_concentration": [
+   {
+    "label": "Cash / USDC",
+    "share_pct": 100.0,
+    "usd": 50000.0
+   }
+  ],
+  "leverage_by_strategy": [
+   {
+    "current_leverage": 0.0,
+    "id": "spot_perp",
+    "leverage_30d_avg": 0.0,
+    "leverage_30d_max": 0.0,
+    "nav_guard_triggers": 0,
+    "net_exposure_pct": 0.0,
+    "strategy": "HyperCore Spot+Perp (+HLP Sweep)"
+   },
+   {
+    "current_leverage": 0.0,
+    "id": "hip3_paper",
+    "leverage_30d_avg": 0.4,
+    "leverage_30d_max": 0.6,
+    "nav_guard_triggers": 0,
+    "net_exposure_pct": 0.0,
+    "strategy": "HIP-3 Growth Split-Margin"
+   }
+  ],
+  "total_nav_guard_triggers": 0,
+  "venue_concentration": [
+   {
+    "label": "Cash / USDC",
+    "share_pct": 100.0,
+    "usd": 50000.0
+   }
+  ]
+ }
+}

@@ -1,0 +1,12 @@
+# Forward trial, profile A: the Autopilot model's own targets with no risk limits at all. The unconstrained
+# control of the trial (B-A, C-A). risk_profile none exists only for this arm: it never trades, the live fund's
+# file cannot take it, and the Promotion Gate never marks it ready.
+id: trial_a
+name: "Trial A · model, no limits"
+runner: virtual
+enabled: true
+description: Forward-trial control. Autopilot model targets without any risk limit.
+cohort: {id: forward_trial, arm: A}
+risk_profile: none
+allocator:
+  type: model

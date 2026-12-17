@@ -6,6 +6,9 @@ the same files: ``state.json``, ``ticks.parquet``, ``rebalances.parquet``, ``ris
 Readers ask :func:`portfolio_store` for a portfolio's files instead of joining directory literals, so a
 reader written for the primary works for every portfolio.
 
+A cohort of virtual portfolios (the forward trial of Autopilot risk profiles) keeps one summary file next to
+the portfolio directories: :func:`cohort_summary_path`.
+
 Stdlib only: the API, telemetry and diagnostics layers import it.
 """
 
@@ -68,6 +71,11 @@ class PortfolioStore:
         return self.root / "netting_snapshot.json"
 
     @property
+    def tick_snapshot(self) -> Path:
+        """The primary fund tick's market snapshot and config, which the fund-portfolio job ticks on."""
+        return self.root / "tick_snapshot.json"
+
+    @property
     def performance(self) -> Path:
         """Leaderboard row and daily curve of a virtual portfolio, written by the worker after its tick."""
         return self.root / "performance.json"
@@ -77,12 +85,9 @@ class PortfolioStore:
         return self.root / "report.md"
 
     @property
-    def forward_trial_dir(self) -> Path:
-        return self.root / "forward_trial"
-
-    @property
-    def forward_trial_summary(self) -> Path:
-        return self.forward_trial_dir / "summary.json"
+    def cost_stress(self) -> Path:
+        """Child-book costs at the portfolio's holdings, accumulated by the worker for the 2x cost stress."""
+        return self.root / "cost_stress.json"
 
     def read_state(self) -> dict[str, Any] | None:
         doc = read_json_safe(self.state)
@@ -112,6 +117,13 @@ def store_for_row_id(data_root: Path | str, row_id: str) -> PortfolioStore | Non
     return None
 
 
+def cohort_summary_path(data_root: Path | str, cohort: str = "forward_trial") -> Path:
+    """Summary of a cohort of virtual portfolios, ``hl_portfolios/<cohort>.json`` (a file, never a portfolio dir)."""
+    if not is_portfolio_id(cohort):
+        raise ValueError(f"invalid cohort id: {cohort!r}")
+    return Path(data_root) / PORTFOLIOS_DIR / f"{cohort}.json"
+
+
 def virtual_portfolio_stores(data_root: Path | str) -> list[PortfolioStore]:
     """Every virtual portfolio that has a directory on disk, sorted by id."""
     base = Path(data_root) / PORTFOLIOS_DIR
@@ -126,6 +138,7 @@ __all__ = [
     "PRIMARY_ID",
     "VIRTUAL_PREFIX",
     "PortfolioStore",
+    "cohort_summary_path",
     "is_portfolio_id",
     "portfolio_store",
     "store_for_row_id",

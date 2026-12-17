@@ -2016,7 +2016,7 @@ def build_dashboard() -> dict[str, Any]:
     )
 
     trial_y = max(p["gridPos"]["y"] + p["gridPos"]["h"] for p in panels)
-    panels.append(_row(next_id(), "11. Autopilot Risk Profiles — Forward Trial (A–F)", trial_y))
+    panels.append(_row(next_id(), "11. Autopilot Risk Profiles — Forward Trial (A–N, portfolios trial_*)", trial_y))
     panels.append(
         _timeseries(
             next_id(),
@@ -2028,7 +2028,7 @@ def build_dashboard() -> dict[str, Any]:
             8,
             unit="currencyUSD",
             decimals=0,
-            description="Результат каждого профиля риска сверх Tier-0 на одном и том же рынке; F — боевой профиль, B — контроль.",
+            description="Результат каждого профиля риска сверх Tier-0 на одних и тех же замороженных входах; каждый профиль — виртуальный портфель trial_<буква> (его тики и NAV — в разделе виртуальных портфелей фонда). N ближе всего к боевому фонду, F — его контроль.",
         )
     )
     panels.append(
@@ -2042,7 +2042,7 @@ def build_dashboard() -> dict[str, Any]:
             8,
             unit="currencyUSD",
             decimals=0,
-            description="Разница результата сверх Tier-0 в заранее заданных парах (F-B — удвоенный риск против базового).",
+            description="Разница результата сверх Tier-0 в заранее заданных парах (F-B — удвоенный риск против базового, N-F — нейтральный профиль против F).",
         )
     )
 
