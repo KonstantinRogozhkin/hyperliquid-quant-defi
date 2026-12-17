@@ -16,6 +16,7 @@ from typing import Any
 import httpx
 
 from hl_quant.common.io import read_json_safe, write_json_atomic
+from hl_quant.common.portfolio_store import portfolio_store
 
 HL_INFO_URL = "https://api.hyperliquid.xyz/info"
 HLP_VAULT_ADDRESS = "0xdfc24b077bc1425ad1dea75bcb6f8158e10df303"
@@ -243,7 +244,7 @@ def run_hlp_delta_hedge_tick(
     """Fetch public HLP vault + child strategy vaults and persist ``data_root / hl_hlp_hedge / snapshot.json``."""
     ts_ms = int(now_ms if now_ms is not None else time.time() * 1000)
     obs_utc = datetime.fromtimestamp(ts_ms / 1000.0, tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
-    ap_st = read_json_safe(data_root / "hl_autopilot" / "state.json") or {}
+    ap_st = read_json_safe(portfolio_store(data_root).state) or {}
     direct_hlp_alloc = _f((ap_st.get("sleeve_allocations_usd") or {}).get("hlp_savings_reserve"))
     consolidated_hlp_alloc = _f(((ap_st.get("risk_telemetry") or {}).get("venue_breakdown_usd") or {}).get("HyperCore HLP Vault"))
     hlp_alloc = max(direct_hlp_alloc, consolidated_hlp_alloc)

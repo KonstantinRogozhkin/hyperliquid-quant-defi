@@ -35,6 +35,7 @@ from hl_quant.diagnostics.telemetry.gates import _extract_boros_gate_state, buil
 from hl_quant.diagnostics.telemetry.lookthrough import CARRY_EXCESS_ROE_SLEEVES
 from hl_quant.diagnostics.telemetry.attribution import build_autopilot_attribution_payload
 from hl_quant.diagnostics.telemetry.risk_stress import _compute_venue_margin_headroom
+from hl_quant.common.portfolio_store import portfolio_store
 
 
 def compute_execution_funnel_and_te(
@@ -434,7 +435,7 @@ def build_metrics_diagnostics_bundle(
             strategy_ratios.setdefault(strat, {})["realized_payback_rate_pct"] = round((paid / n_tr) * 100.0, 2)
 
     ap_attr = build_autopilot_attribution_payload(data_root, overview=ov, analytics=analytics)
-    ap_st = ov["autopilot"] if isinstance(ov.get("autopilot"), dict) else _read_json(data_root / "hl_autopilot" / "state.json")
+    ap_st = ov["autopilot"] if isinstance(ov.get("autopilot"), dict) else _read_json(portfolio_store(data_root).state)
     if isinstance(ap_st, dict):
         cta_st = dict_or_empty(ap_st.get("cta_state"))
         cta_alloc = _f((ap_st.get("sleeve_allocations_usd") or {}).get("crisis_cta"))

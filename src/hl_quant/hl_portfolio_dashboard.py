@@ -23,6 +23,7 @@ from hl_quant.common.frames import string_records
 from hl_quant.hl_analytics_risk import _read_parquet_cached
 from hl_quant.hl_liquidation_and_funding_alpha import cascade_bias_label
 from hl_quant.common.io import dict_or_empty, read_json_safe
+from hl_quant.common.portfolio_store import portfolio_store
 
 
 def _read_parquet_records(path: Path, limit: int | None = None, *, head: bool = False) -> list[dict[str, Any]]:
@@ -276,16 +277,16 @@ def collect_dashboard_payload(data_root: Path) -> dict[str, Any]:
         data_root / "hl_spot_perp_arb" / "snapshot.json"
     )
     autopilot = normalize_autopilot_state(
-        read_json_safe(data_root / "hl_autopilot" / "state.json"),
-        ticks_path=data_root / "hl_autopilot" / "ticks.parquet",
+        read_json_safe(portfolio_store(data_root).state),
+        ticks_path=portfolio_store(data_root).ticks,
     )
-    autopilot_ticks = _read_parquet_records(data_root / "hl_autopilot" / "ticks.parquet", limit=720)
+    autopilot_ticks = _read_parquet_records(portfolio_store(data_root).ticks, limit=720)
     boros_snap = read_json_safe(data_root / "hl_boros" / "snapshot.json")
     yield_snap = read_json_safe(data_root / "hl_hyperevm_yield_stack" / "snapshot.json")
     frontier_hist = read_json_safe(data_root / "hl_frontier_history" / "latest_summary.json")
     circuit_breaker = read_json_safe(data_root / "circuit_breaker.json")
     reconciliation = read_json_safe(data_root / "hl_reconciliation" / "latest.json")
-    portfolio_netting = read_json_safe(data_root / "hl_autopilot" / "netting_snapshot.json")
+    portfolio_netting = read_json_safe(portfolio_store(data_root).netting_snapshot)
 
     return {
         **base,
@@ -313,7 +314,7 @@ def collect_dashboard_payload(data_root: Path) -> dict[str, Any]:
         "autopilot": autopilot,
         "autopilot_ticks": autopilot_ticks,
         "autopilot_equity_curve": autopilot_equity_curve(
-            _autopilot_equity_ticks(data_root / "hl_autopilot" / "ticks.parquet")
+            _autopilot_equity_ticks(portfolio_store(data_root).ticks)
         ),
         "boros": boros_snap,
         "yield_stack": yield_snap,

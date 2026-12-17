@@ -43,6 +43,7 @@ from hl_quant.diagnostics.telemetry.lookthrough import (
     _sleeve_daily_returns,
     _sleeve_intraday_nav_move_24h_pct,
 )
+from hl_quant.common.portfolio_store import portfolio_store
 
 
 LEGACY_PRE_SCHEMA_SLEEVE_KEY = "legacy_pre_schema_sleeves"
@@ -70,7 +71,7 @@ def _reconstruct_historical_sleeve_pnl(
     skip_pre_weight_extrapolation: bool = False,
 ) -> dict[str, float]:
     """Reconstruct ITD per-sleeve USD PnL from rebalance weight intervals and sleeve tick curves."""
-    ap_ticks = _read_parquet_cached(data_root / "hl_autopilot" / "ticks.parquet")
+    ap_ticks = _read_parquet_cached(portfolio_store(data_root).ticks)
     start_ms = 0
     end_ms = int(_f(ap.get("last_tick_ms") or ap.get("observed_at_ms")))
     if ap_ticks is not None and not ap_ticks.empty:
@@ -318,8 +319,8 @@ def build_autopilot_attribution_payload(
     norm_window, cutoff_ms = resolve_window_cutoff_ms(window, now_ms=now_ms, deploy_epoch=deploy_epoch)
     tier0_apr = resolve_tier0_benchmark_apr(data_root, overview=overview)
 
-    ap_raw = (overview or {})["autopilot"] if isinstance((overview or {}).get("autopilot"), dict) else _read_json(data_root / "hl_autopilot" / "state.json")
-    ap = normalize_autopilot_state(ap_raw, ticks_path=data_root / "hl_autopilot" / "ticks.parquet")
+    ap_raw = (overview or {})["autopilot"] if isinstance((overview or {}).get("autopilot"), dict) else _read_json(portfolio_store(data_root).state)
+    ap = normalize_autopilot_state(ap_raw, ticks_path=portfolio_store(data_root).ticks)
     lookthrough = _compute_lookthrough_metrics(data_root, ap_st=ap, overview=overview, analytics=analytics)
 
     sleeve_pnl_itd: dict[str, float] = {}
@@ -338,8 +339,8 @@ def build_autopilot_attribution_payload(
         if "hlp_savings_reserve" not in sleeve_pnl_itd and hlp_yield != 0.0:
             sleeve_pnl_itd["hlp_savings_reserve"] = round(hlp_yield, 2)
 
-    ap_ticks_df = _read_parquet_cached(data_root / "hl_autopilot" / "ticks.parquet")
-    rebal_df = _read_parquet_cached(data_root / "hl_autopilot" / "rebalances.parquet")
+    ap_ticks_df = _read_parquet_cached(portfolio_store(data_root).ticks)
+    rebal_df = _read_parquet_cached(portfolio_store(data_root).rebalances)
     if isinstance(ap, dict) and not ap.get("sleeve_pnl_backfill_v1"):
         reconstructed_pnl = _reconstruct_historical_sleeve_pnl(data_root, ap, rebal_df)
         for sname, rval in reconstructed_pnl.items():
@@ -821,7 +822,7 @@ def build_autopilot_attribution_payload(
                 )
 
     # Netting diagnostics from hl_autopilot/netting_snapshot.json
-    net_snap = _read_json(data_root / "hl_autopilot" / "netting_snapshot.json") or {}
+    net_snap = _read_json(portfolio_store(data_root).netting_snapshot) or {}
     sum_abs_deltas = _f(net_snap.get("gross_order_notional_usd"))
     netted_offset_two_way = _f(net_snap.get("netted_offset_usd"))
     matched_internal = _f(net_snap.get("matched_internal_volume_usd"), round(0.5 * netted_offset_two_way, 2))

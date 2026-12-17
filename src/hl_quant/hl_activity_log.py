@@ -28,6 +28,7 @@ from hl_quant.common.frames import string_records
 from hl_quant.common.io import dict_or_empty
 from hl_quant.hl_analytics_risk import _read_parquet_cached, is_dry_run_audit_rec
 from hl_quant.hl_diagnostics_doctor import CANONICAL_STRATEGY_MAP, canonical_strategy_id
+from hl_quant.common.portfolio_store import portfolio_store
 
 LEVELS: tuple[str, ...] = ("error", "warn", "success", "info")
 CATEGORIES: tuple[str, ...] = ("execution", "mm", "risk", "scheduler", "trade", "rebalance", "deploy")
@@ -591,7 +592,7 @@ def _row_ts(row: dict[str, Any]) -> int:
 
 
 def _rebalance_events(data_root: Path) -> list[dict[str, Any]]:
-    df = _read_parquet_cached(data_root / "hl_autopilot" / "rebalances.parquet")
+    df = _read_parquet_cached(portfolio_store(data_root).rebalances)
     if df is None or df.empty:
         return []
     events: list[dict[str, Any]] = []

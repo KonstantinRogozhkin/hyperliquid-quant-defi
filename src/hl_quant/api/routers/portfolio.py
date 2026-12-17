@@ -10,9 +10,10 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, Response
+from fastapi import APIRouter, HTTPException, Response
 
 from hl_quant.api.context import ApiContext
+from hl_quant.common.portfolio_store import portfolio_store
 
 
 def register_portfolio_routes(router: APIRouter, ctx: ApiContext) -> None:
@@ -113,6 +114,38 @@ def register_portfolio_routes(router: APIRouter, ctx: ApiContext) -> None:
 
         return _cached_subroute("portfolios_live", _build, source_version=snapshot.version, ttl_seconds=2)
 
+    @router.get("/api/v1/portfolios/{portfolio_id}")
+    def portfolio_detail(portfolio_id: str, response: Response) -> dict[str, Any]:
+        """One fund portfolio in full: ``autopilot`` or a virtual ``pf_<id>`` from ``/api/v1/portfolios``.
+
+        Results, curve and open positions as on the compare page, plus its state, limits, minute risk
+        watch and the tail of its tick and rebalance ledgers.
+        """
+        from hl_quant.common.portfolio_store import store_for_row_id
+        from hl_quant.hl_portfolio_compare import build_portfolio_compare_payload, build_portfolio_detail_payload
+
+        api._no_store(response)
+        if store_for_row_id(resolved_data_root, portfolio_id) is None:
+            raise HTTPException(status_code=404, detail="not a fund portfolio")
+        snapshot = ctx.analytics_cache.get()
+        base = _cached_subroute(
+            "portfolios",
+            lambda: build_portfolio_compare_payload(resolved_data_root, analytics=snapshot.raw),
+            source_version=snapshot.version,
+        )
+        listed = {p.get("id") for p in (base or {}).get("portfolios") or [] if isinstance(p, dict)}
+        if portfolio_id not in listed:
+            # Checked before caching: an unknown id never gets a cache entry of its own.
+            raise HTTPException(status_code=404, detail="portfolio not found")
+        out = _cached_subroute(
+            f"portfolio_detail:{portfolio_id}",
+            lambda: build_portfolio_detail_payload(resolved_data_root, portfolio_id, base),
+            source_version=snapshot.version,
+        )
+        if out is None:
+            raise HTTPException(status_code=404, detail="portfolio not found")
+        return out
+
     @router.get("/api/v1/autopilot")
     def autopilot(response: Response) -> dict[str, Any]:
         api._no_store(response)
@@ -120,13 +153,13 @@ def register_portfolio_routes(router: APIRouter, ctx: ApiContext) -> None:
             "autopilot",
             lambda: {
                 "state": api.normalize_autopilot_state(
-                    api._read_json(resolved_data_root / "hl_autopilot" / "state.json"),
-                    ticks_path=resolved_data_root / "hl_autopilot" / "ticks.parquet",
+                    api._read_json(portfolio_store(resolved_data_root).state),
+                    ticks_path=portfolio_store(resolved_data_root).ticks,
                 ),
                 "risk_watch": api._public_risk_watch(resolved_data_root),
-                "forward_trial": api._read_json(resolved_data_root / "hl_autopilot" / "forward_trial" / "summary.json"),
-                "ticks": api._read_parquet_tail(resolved_data_root / "hl_autopilot" / "ticks.parquet", limit=200),
-                "rebalances": api._read_parquet_tail(resolved_data_root / "hl_autopilot" / "rebalances.parquet", limit=100),
+                "forward_trial": api._read_json(portfolio_store(resolved_data_root).forward_trial_summary),
+                "ticks": api._read_parquet_tail(portfolio_store(resolved_data_root).ticks, limit=200),
+                "rebalances": api._read_parquet_tail(portfolio_store(resolved_data_root).rebalances, limit=100),
             },
             include_risk_watch=True,
         )

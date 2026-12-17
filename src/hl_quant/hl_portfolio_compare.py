@@ -21,8 +21,9 @@ import pandas as pd
 import yaml
 
 from hl_quant.autopilot.trial_view import trial_scoreboard
-from hl_quant.common.io import dict_or_empty, read_json_safe
+from hl_quant.common.io import dict_or_empty, read_json_safe, write_json_atomic
 from hl_quant.common.num import opt_finite_float
+from hl_quant.common.portfolio_store import VIRTUAL_PREFIX, portfolio_store
 from hl_quant.domain.share_history import FUND_MGMT_FEE_PCT, FUND_PERF_FEE_PCT, calculate_share_history
 from hl_quant.domain.strategy_registry import STRATEGY_REGISTRY
 from hl_quant.autopilot.portfolios.spec import PortfolioConfigError, PortfolioSpec, load_portfolio_specs
@@ -38,7 +39,6 @@ BENCHMARK_CURVE_IDS = ("bench_btc",)
 # Portfolio configs (config/portfolios/*.yaml) of the multi-portfolio fund.
 CONFIG_ROOT = Path(__file__).resolve().parents[2] / "config"
 # Payload ids of the fund's virtual portfolios, kept apart from strategy ids.
-VIRTUAL_PREFIX = "pf_"
 
 _LABEL_KEYS = ("base_symbol", "coin", "pair", "symbol", "name", "sleeve", "key")
 _SIDE_KEYS = ("direction", "side")
@@ -122,7 +122,7 @@ def _artifact_paths(data_root: Path, portfolio_id: str, virtual_dir: Path | None
     if virtual_dir is not None:
         return [virtual_dir / "state.json", virtual_dir / "ticks.parquet"]
     if portfolio_id in {"autopilot", "crisis_cta"}:
-        base = data_root / "hl_autopilot"
+        base = portfolio_store(data_root).root
         return [base / "state.json", base / "ticks.parquet"]
     if portfolio_id == "testnet_alo_live":
         return [data_root / "hl_testnet_risk" / "latest.json"]
@@ -205,7 +205,7 @@ def _curve(doc: Any) -> dict[str, list[Any]] | None:
 
 def _tier0_daily_shares(data_root: Path, fallback_apr: float) -> dict[str, float]:
     """Compounded Tier-0 lending share by UTC day, from the Autopilot tick ledger's recorded rates."""
-    path = data_root / "hl_autopilot" / "ticks.parquet"
+    path = portfolio_store(data_root).ticks
     try:
         cols = pd.read_parquet(path).columns
         use = [c for c in ("tick_ms", "tier0_lending_apr_pct") if c in cols]
@@ -289,58 +289,110 @@ def _load_specs(config_root: Path) -> list[PortfolioSpec]:
         return []
 
 
+PERFORMANCE_VERSION = 1
+
+
+def virtual_performance(spec: PortfolioSpec, state: dict[str, Any], ticks: pd.DataFrame | None, today: str) -> dict[str, Any] | None:
+    """Leaderboard row and daily curve of one virtual portfolio, computed like the Autopilot's own.
+
+    The worker writes this after each portfolio tick (``performance.json``); the API only reads it.
+    """
+    history = calculate_share_history(
+        ticks,
+        state,
+        net_col="net_equity_usd",
+        mgmt_fee_pct=FUND_MGMT_FEE_PCT,
+        perf_fee_pct=FUND_PERF_FEE_PCT,
+        is_autopilot=True,
+        today_utc=today,
+    )
+    if history is None:
+        return None
+    pid = VIRTUAL_PREFIX + spec.id
+    row = compute_series_performance(
+        strategy_id=pid,
+        name=spec.name,
+        category=f"Fund portfolio · {spec.allocator}",
+        dates=history.dates,
+        gross_shares=history.gross,
+        net_shares=history.net,
+        equity_usd=history.equity_usd,
+        mgmt_fee_pct=FUND_MGMT_FEE_PCT,
+        perf_fee_pct=FUND_PERF_FEE_PCT,
+        is_benchmark=False,
+        inception_share=1.0,
+        intraday_dates=history.tick_dates or None,
+        intraday_gross_shares=history.tick_gross or None,
+        intraday_net_shares=history.tick_net,
+    )
+    row["mode"] = "paper"
+    dates, gross, net = _with_inception_anchor(history.dates, history.gross, history.net)
+    return {
+        "version": PERFORMANCE_VERSION,
+        "last_tick_ms": int(opt_finite_float(state.get("last_tick_ms")) or 0),
+        "day": today,
+        "row": row,
+        "curve": {"id": pid, "dates": dates, "gross_shares": gross, "net_shares": net},
+    }
+
+
+def write_virtual_performance(data_root: Path, spec: PortfolioSpec) -> bool:
+    """Worker side: compute and store one virtual portfolio's row and curve after its tick."""
+    store = portfolio_store(data_root, spec.id)
+    state = store.read_state()
+    if state is None:
+        return False
+    try:
+        ticks = pd.read_parquet(store.ticks)
+    except Exception:  # noqa: BLE001 - a missing ledger falls back to the state's equity
+        ticks = None
+    perf = virtual_performance(spec, state, ticks, datetime.now(tz=timezone.utc).date().isoformat())
+    if perf is None:
+        return False
+    write_json_atomic(store.performance, perf)
+    return True
+
+
+def _stored_performance(store_path: Path, state: dict[str, Any], today: str) -> dict[str, Any] | None:
+    doc = read_json_safe(store_path)
+    if (
+        isinstance(doc, dict)
+        and doc.get("version") == PERFORMANCE_VERSION
+        and doc.get("day") == today
+        and int(opt_finite_float(doc.get("last_tick_ms")) or -1) == int(opt_finite_float(state.get("last_tick_ms")) or 0)
+        and isinstance(doc.get("row"), dict)
+        and isinstance(doc.get("curve"), dict)
+    ):
+        return doc
+    return None
+
+
 def _virtual_portfolios(data_root: Path, specs: list[PortfolioSpec]) -> dict[str, dict[str, Any]]:
-    """Leaderboard rows and curves of the fund's virtual portfolios, computed like the Autopilot's own."""
+    """Leaderboard rows and curves of the fund's virtual portfolios.
+
+    Read from the worker's ``performance.json`` when it matches the portfolio's last tick and today's date;
+    computed here only as a fallback (first deploy, a failed write, a new UTC day before the next tick).
+    """
     out: dict[str, dict[str, Any]] = {}
     today = datetime.now(tz=timezone.utc).date().isoformat()
     for spec in specs:
         if spec.is_primary:
             continue
-        directory = spec.state_dir(data_root)
-        state = read_json_safe(directory / "state.json")
-        if not isinstance(state, dict):
+        store = portfolio_store(data_root, spec.id)
+        state = store.read_state()
+        if state is None:
             continue  # Never ticked: nothing to compare yet.
-        try:
-            ticks = pd.read_parquet(directory / "ticks.parquet")
-        except Exception:  # noqa: BLE001 - a missing ledger falls back to the state's equity
-            ticks = None
-        history = calculate_share_history(
-            ticks,
-            state,
-            net_col="net_equity_usd",
-            mgmt_fee_pct=FUND_MGMT_FEE_PCT,
-            perf_fee_pct=FUND_PERF_FEE_PCT,
-            is_autopilot=True,
-            today_utc=today,
-        )
-        if history is None:
+        perf = _stored_performance(store.performance, state, today)
+        if perf is None:
+            try:
+                ticks = pd.read_parquet(store.ticks)
+            except Exception:  # noqa: BLE001 - a missing ledger falls back to the state's equity
+                ticks = None
+            perf = virtual_performance(spec, state, ticks, today)
+        if perf is None:
             continue
         pid = VIRTUAL_PREFIX + spec.id
-        row = compute_series_performance(
-            strategy_id=pid,
-            name=spec.name,
-            category=f"Fund portfolio · {spec.allocator}",
-            dates=history.dates,
-            gross_shares=history.gross,
-            net_shares=history.net,
-            equity_usd=history.equity_usd,
-            mgmt_fee_pct=FUND_MGMT_FEE_PCT,
-            perf_fee_pct=FUND_PERF_FEE_PCT,
-            is_benchmark=False,
-            inception_share=1.0,
-            intraday_dates=history.tick_dates or None,
-            intraday_gross_shares=history.tick_gross or None,
-            intraday_net_shares=history.tick_net,
-        )
-        row["mode"] = "paper"
-        dates, gross, net = _with_inception_anchor(history.dates, history.gross, history.net)
-        out[pid] = {
-            "spec": spec,
-            "state": state,
-            "dir": directory,
-            "row": row,
-            "curve": {"id": pid, "dates": dates, "gross_shares": gross, "net_shares": net},
-        }
+        out[pid] = {"spec": spec, "state": state, "dir": store.root, "row": perf["row"], "curve": perf["curve"]}
     return out
 
 
@@ -359,7 +411,7 @@ def build_portfolio_compare_payload(
     leaderboard = [r for r in (analytics.get("leaderboard") or []) if isinstance(r, dict)]
     leaderboard += [v["row"] for v in virtual.values()]
     curves = {**dict_or_empty(analytics.get("curves")), **{pid: v["curve"] for pid, v in virtual.items()}}
-    ap_state = read_json_safe(data_root / "hl_autopilot" / "state.json")
+    ap_state = read_json_safe(portfolio_store(data_root).state)
     ap_state = ap_state if isinstance(ap_state, dict) else None
     fund_weights = _fund_weights(ap_state)
     t0_summary = dict_or_empty(analytics.get("tier0_benchmark"))
@@ -480,7 +532,7 @@ def build_portfolio_compare_payload(
         if bench is not None:
             benchmarks.append(bench)
 
-    trial = trial_scoreboard(read_json_safe(data_root / "hl_autopilot" / "forward_trial" / "summary.json"))
+    trial = trial_scoreboard(read_json_safe(portfolio_store(data_root).forward_trial_summary))
 
     running = [p for p in portfolios if p["status"] == "running"]
     return {
@@ -506,10 +558,80 @@ def build_portfolio_compare_payload(
     }
 
 
+
+
+_TICK_TAIL = 200
+_REBALANCE_TAIL = 100
+
+
+def _tail_records(path: Path, limit: int) -> list[dict[str, Any]]:
+    try:
+        frame = pd.read_parquet(path)
+    except Exception:  # noqa: BLE001 - a portfolio without a ledger yet shows an empty history
+        return []
+    return [{str(k): v for k, v in rec.items()} for rec in frame.tail(limit).to_dict(orient="records")]
+
+
+def _policy_limits(spec: PortfolioSpec | None) -> dict[str, Any] | None:
+    if spec is None:
+        return None
+    return {k: v for k, v in vars(spec.policy).items() if isinstance(v, (bool, int, float, str))}
+
+
+def build_portfolio_detail_payload(
+    data_root: Path,
+    row_id: str,
+    compare_payload: dict[str, Any],
+    *,
+    portfolio_specs: list[PortfolioSpec] | None = None,
+) -> dict[str, Any] | None:
+    """``/api/v1/portfolios/{id}``: one fund portfolio in full, for ``autopilot`` or any ``pf_<id>``.
+
+    The compare row (results, curve, open positions) plus the portfolio's own state, limits, minute risk
+    watch and the tail of its tick and rebalance ledgers. ``None`` when the id is not a fund portfolio
+    listed on the compare page.
+    """
+    from hl_quant.common.portfolio_store import store_for_row_id
+    from hl_quant.hl_portfolio_dashboard import normalize_autopilot_state
+
+    store = store_for_row_id(data_root, row_id)
+    row = next((p for p in compare_payload.get("portfolios") or [] if isinstance(p, dict) and p.get("id") == row_id), None)
+    if store is None or row is None:
+        return None
+    specs = _load_specs(CONFIG_ROOT) if portfolio_specs is None else portfolio_specs
+    spec = next((s for s in specs if s.id == store.portfolio_id), None)
+    state = store.read_state()
+    watch = read_json_safe(store.risk_watch)
+    return {
+        "id": row_id,
+        "portfolio_id": store.portfolio_id,
+        "is_primary": store.is_primary,
+        "spec": None
+        if spec is None
+        else {
+            "name": spec.name,
+            "allocator": spec.allocator,
+            "description": spec.description,
+            "enabled": spec.enabled,
+            "capital_usd": spec.capital_usd,
+            "limits": _policy_limits(spec),
+        },
+        "row": row,
+        "state": normalize_autopilot_state(state, ticks_path=store.ticks) if state is not None else None,
+        # Per-position fallback prices stay private to the worker.
+        "risk_watch": {k: v for k, v in watch.items() if k != "price_checkpoints"} if isinstance(watch, dict) else None,
+        "ticks": _tail_records(store.ticks, _TICK_TAIL),
+        "rebalances": _tail_records(store.rebalances, _REBALANCE_TAIL),
+    }
+
+
 __all__ = [
     "CONFIG_ROOT",
     "MAX_POSITIONS",
     "STALE_AFTER_HOURS",
     "build_portfolio_compare_payload",
+    "build_portfolio_detail_payload",
+    "virtual_performance",
+    "write_virtual_performance",
     "compact_position",
 ]

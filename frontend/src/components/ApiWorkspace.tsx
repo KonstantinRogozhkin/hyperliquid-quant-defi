@@ -180,6 +180,13 @@ export const API_ENDPOINTS: EndpointDoc[] = [
   },
   {
     method: "GET",
+    path: "/api/v1/portfolios/{portfolio_id}",
+    auth: "public",
+    summaryEn: "One fund portfolio in full (autopilot or pf_<id>): results and curve, open positions, limits, minute risk watch, recent ticks and rebalances.",
+    summaryRu: "Один портфель фонда целиком (autopilot или pf_<id>): результаты и кривая, открытые позиции, лимиты, минутный риск-контроль, последние тики и ребалансы.",
+  },
+  {
+    method: "GET",
     path: "/api/v1/spot-perp",
     auth: "public",
     summaryEn: "Spot+Perp delta-neutral sleeve state, latest funding scanner snapshot, recent ticks, and trades.",

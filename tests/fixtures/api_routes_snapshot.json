@@ -259,6 +259,25 @@
       },
       {
         "dependencies": 0,
+        "endpoint": "portfolio_detail",
+        "endpoint_params": [
+          "portfolio_id",
+          "response"
+        ],
+        "include_in_schema": true,
+        "kind": "APIRoute",
+        "methods": [
+          "GET"
+        ],
+        "name": "portfolio_detail",
+        "operation_id": "portfolio_detail_api_v1_portfolios__portfolio_id__get",
+        "path": "/api/v1/portfolios/{portfolio_id}",
+        "response_class": "JSONResponse",
+        "response_model": "dict[str, typing.Any]",
+        "status_code": null
+      },
+      {
+        "dependencies": 0,
         "endpoint": "autopilot",
         "endpoint_params": [
           "response"
@@ -1195,6 +1214,25 @@
         "name": "portfolios_live",
         "operation_id": "portfolios_live_api_v1_portfolios_live_get",
         "path": "/api/v1/portfolios/live",
+        "response_class": "JSONResponse",
+        "response_model": "dict[str, typing.Any]",
+        "status_code": null
+      },
+      {
+        "dependencies": 0,
+        "endpoint": "portfolio_detail",
+        "endpoint_params": [
+          "portfolio_id",
+          "response"
+        ],
+        "include_in_schema": true,
+        "kind": "APIRoute",
+        "methods": [
+          "GET"
+        ],
+        "name": "portfolio_detail",
+        "operation_id": "portfolio_detail_api_v1_portfolios__portfolio_id__get",
+        "path": "/api/v1/portfolios/{portfolio_id}",
         "response_class": "JSONResponse",
         "response_model": "dict[str, typing.Any]",
         "status_code": null

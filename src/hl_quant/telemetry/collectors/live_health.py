@@ -8,6 +8,7 @@ from typing import Any
 
 from hl_quant.common.io import dict_or_empty
 from hl_quant.telemetry.core import _num, _read_optional_json
+from hl_quant.common.portfolio_store import portfolio_store
 
 
 def _current_fund_watch(watch: dict[str, Any], state: Any, now_ms: int) -> bool:
@@ -52,8 +53,8 @@ def emit_autopilot_watch_metrics(
     scheduled job, so ``/metrics`` re-renders these families on every scrape.
     """
     if ap_doc is None:
-        ap_doc = _read_optional_json(root / "hl_autopilot" / "state.json")
-    watch = _read_optional_json(root / "hl_autopilot" / "risk_watch.json")
+        ap_doc = _read_optional_json(portfolio_store(root).state)
+    watch = _read_optional_json(portfolio_store(root).risk_watch)
     if isinstance(watch, dict) and isinstance(watch.get("budget"), dict):
         b.emit("hl_autopilot_watch_timestamp_seconds", float(_num(watch.get("ts_ms")) or 0.0) / 1000,
                help_text="Last paper fund risk check in Unix seconds")
@@ -120,7 +121,7 @@ def _emit_live_health_and_rl_metrics(
             promoted_grad_stage = float(_num(grad_doc.get("stage_code")) or 0.0)
             promoted_grad_cap_pct = float(_num(grad_doc.get("cap_weight_pct")) or 0.0)
 
-        ap_doc = _read_optional_json(root / "hl_autopilot" / "state.json")
+        ap_doc = _read_optional_json(portfolio_store(root).state)
         emit_autopilot_watch_metrics(b, root, now_utc=now_utc, ap_doc=ap_doc)
         if isinstance(ap_doc, dict):
             act_w = dict_or_empty(ap_doc.get("actual_weights"))

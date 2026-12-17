@@ -2603,6 +2603,28 @@ export interface PortfolioLivePayload {
   portfolios: Record<string, PortfolioLiveRow>;
 }
 
+export interface PortfolioDetailSpec {
+  name: string;
+  allocator: string;
+  description: string;
+  enabled: boolean;
+  capital_usd: number | null;
+  limits: Record<string, number | boolean | string> | null;
+}
+
+/** `/api/v1/portfolios/{id}` — one fund portfolio (`autopilot` or `pf_<id>`) in full. */
+export interface PortfolioDetailPayload {
+  id: string;
+  portfolio_id: string;
+  is_primary: boolean;
+  spec: PortfolioDetailSpec | null;
+  row: PortfolioCompareRow;
+  state: Record<string, unknown> | null;
+  risk_watch: Record<string, unknown> | null;
+  ticks: Array<Record<string, unknown>>;
+  rebalances: Array<Record<string, unknown>>;
+}
+
 export interface PortfolioComparePayload {
   generated_at_utc: string;
   stale_after_hours: number;

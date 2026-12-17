@@ -16,6 +16,7 @@ from hl_quant.hl_analytics_risk import _read_parquet_cached, extract_sleeve_cash
 from hl_quant.hl_portfolio_dashboard import normalize_autopilot_state
 from hl_quant.diagnostics.telemetry._shared import _STRATEGY_FOLDERS, _f, _opt_f, _read_json, _row_ts_ms
 from hl_quant.domain.strategy_registry import carry_stress_ids, dispersion_stress_ids, xsec_engine_ids
+from hl_quant.common.portfolio_store import portfolio_store
 
 
 # Derived from the strategy registry ``engine`` (carry + fixed-rate; xsec + pairs + listing).
@@ -433,8 +434,8 @@ def _compute_lookthrough_metrics(
 ) -> dict[str, Any]:
     ov = overview or {}
     ap = normalize_autopilot_state(
-        ap_st if isinstance(ap_st, dict) else _read_json(data_root / "hl_autopilot" / "state.json"),
-        ticks_path=data_root / "hl_autopilot" / "ticks.parquet",
+        ap_st if isinstance(ap_st, dict) else _read_json(portfolio_store(data_root).state),
+        ticks_path=portfolio_store(data_root).ticks,
     )
     if not isinstance(ap, dict):
         return {
