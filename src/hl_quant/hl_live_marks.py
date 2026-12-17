@@ -28,6 +28,7 @@ from typing import Any
 
 from hl_quant.common.io import dict_or_empty, read_json_safe
 from hl_quant.common.num import opt_finite_float
+from hl_quant.domain.positions import PositionSnapshot, snapshot_rows
 from hl_quant.domain.strategy_registry import STRATEGY_REGISTRY
 
 LIVE_MARKS_DIRNAME = "hl_live_marks"
@@ -46,7 +47,6 @@ LIVE_PNL_ENGINES = frozenset({"xsec"})
 LIVE_PNL_EXTRA_IDS = frozenset({"crisis_cta"})
 # Engines whose positions name tradable perp coins worth subscribing to.
 _POSITION_COIN_ENGINES = frozenset({"xsec", "carry", "pairs", "event", "listing", "cta"})
-_COIN_FIELDS = ("coin", "perp_coin", "coin_a", "coin_b", "base_symbol")
 # Main-dex perp ("BTC", "kPEPE") or builder-dex perp ("xyz:NVDA"); spot ("@107", "PURR/USDC") and
 # synthetic keys ("BTC:settlement_00") are not daemon subscriptions.
 _COIN_RE = re.compile(r"^(?:[a-z0-9]{1,10}:)?[A-Za-z0-9]{1,20}$")
@@ -66,23 +66,9 @@ def snapshot_candidates(data_root: Path) -> list[Path]:
 # --------------------------------------------------------------------------- coins held by the books
 
 
-def _row_coins(row: dict[str, Any]) -> list[str]:
-    out: list[str] = []
-    for key in _COIN_FIELDS:
-        value = row.get(key)
-        if is_perp_coin(value):
-            out.append(str(value))
-    if not out and is_perp_coin(row.get("key")):
-        out.append(str(row["key"]))
-    return out
-
-
-def _row_notional(row: dict[str, Any]) -> float:
-    for key in ("notional_usd", "leg_notional_usd", "perp_notional_usd", "signed_notional_usd"):
-        value = opt_finite_float(row.get(key))
-        if value is not None:
-            return abs(value)
-    return 0.0
+def _perp_coins(snap: PositionSnapshot) -> list[str]:
+    """The position's instruments the daemon can subscribe to (spot and synthetic keys dropped)."""
+    return [coin for coin in snap.coins if is_perp_coin(coin)]
 
 
 def open_position_coins(data_root: Path, *, max_coins: int = MAX_POSITION_COINS) -> list[str]:
@@ -102,15 +88,14 @@ def open_position_coins(data_root: Path, *, max_coins: int = MAX_POSITION_COINS)
     for pid in dict.fromkeys(ids):
         try:
             rows, _state, _ladder = read_strategy_positions(Path(data_root), pid)
+            snapshots = snapshot_rows(pid, rows)
         except Exception:  # noqa: BLE001 - one broken book must not stop the daemon's refresh
             continue
-        for row in rows:
-            if not isinstance(row, dict):
+        for snap in snapshots:
+            notional = snap.notional_usd or 0.0
+            if notional <= 0.0 and abs(snap.qty or 0.0) <= 0.0:
                 continue
-            notional = _row_notional(row)
-            if notional <= 0.0 and abs(opt_finite_float(row.get("qty")) or 0.0) <= 0.0:
-                continue
-            for coin in _row_coins(row):
+            for coin in _perp_coins(snap):
                 totals[coin] = totals.get(coin, 0.0) + notional
     ranked = sorted(totals, key=lambda c: (-totals[c], c))
     return ranked[: max(0, int(max_coins))]
@@ -231,13 +216,11 @@ def _live_pnl_book(pid: str) -> bool:
     return spec is not None and spec.engine in LIVE_PNL_ENGINES
 
 
-def _position_delta(row: dict[str, Any], marks: LiveMarks) -> tuple[str | None, float | None, bool, float]:
-    """``(coin, live_px, is_live, pnl_delta_usd)`` for one raw position row."""
-    coin = next(iter(_row_coins(row)), None)
-    qty = opt_finite_float(row.get("qty"))
-    ref = opt_finite_float(row.get("last_mark_px"))
-    if ref is None or ref <= 0.0:
-        ref = opt_finite_float(row.get("mark_px"))
+def _position_delta(snap: PositionSnapshot, marks: LiveMarks) -> tuple[str | None, float | None, bool, float]:
+    """``(coin, live_px, is_live, pnl_delta_usd)``: the move from the book's last mark to the live price."""
+    coin = next(iter(_perp_coins(snap)), None)
+    qty = snap.qty
+    ref = snap.mark_px
     if coin is None or qty is None or abs(qty) <= 1e-12 or ref is None or ref <= 0.0:
         return coin, None, False, 0.0
     px, live = marks.price(coin)
@@ -246,19 +229,15 @@ def _position_delta(row: dict[str, Any], marks: LiveMarks) -> tuple[str | None, 
     return coin, px, True, qty * (px - ref)
 
 
-def _book_overlay(pid: str, base: dict[str, Any], rows: list[dict[str, Any]], marks: LiveMarks) -> dict[str, Any]:
+def _book_overlay(base: dict[str, Any], snapshots: list[PositionSnapshot], marks: LiveMarks) -> dict[str, Any]:
     from hl_quant.hl_portfolio_compare import compact_position
 
     positions: list[dict[str, Any]] = []
     delta = 0.0
     live_n = stale_n = 0
-    for raw in rows:
-        if not isinstance(raw, dict):
-            continue
-        compact = compact_position(raw)
-        if compact is None:
-            continue
-        _coin, px, live, d = _position_delta(raw, marks)
+    for snap in snapshots:
+        compact = compact_position(snap)
+        _coin, px, live, d = _position_delta(snap, marks)
         if compact.get("notional_usd") is not None and abs(compact["notional_usd"] or 0.0) < 0.01:
             continue
         if live:
@@ -357,9 +336,10 @@ def build_live_overlay(
             continue
         try:
             raw_rows, _state, _ladder = read_strategy_positions(Path(data_root), pid)
+            snapshots = snapshot_rows(pid, raw_rows)
         except Exception:  # noqa: BLE001 - an unreadable book keeps its tick values
             continue
-        overlay = _book_overlay(pid, base, raw_rows, marks)
+        overlay = _book_overlay(base, snapshots, marks)
         overlays[pid] = overlay
         if overlay["pnl_basis"] != "tick":
             book_deltas[pid] = float(overlay["delta_usd"] or 0.0)

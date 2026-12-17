@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from hl_quant import hl_analytics_risk as ar
-from hl_quant.common.io import dict_or_empty
+from hl_quant.domain.positions import position_rows
 from hl_quant.domain.strategy_registry import (
     PAPER_SLEEVE_ENGINES,
     STRATEGY_REGISTRY,
@@ -226,6 +226,11 @@ def _strategy_series(analytics: dict[str, Any], strategy_id: str) -> list[dict[s
     ]
 
 
+def crisis_cta_positions(fund_state: dict[str, Any] | None) -> list[dict[str, Any]]:
+    """Crisis-CTA legs held inside one fund's ``state.json`` (the primary fund or a virtual portfolio)."""
+    return position_rows("crisis_cta", fund_state)
+
+
 def read_strategy_positions(
     data_root: Path, strategy_id: str
 ) -> tuple[list[dict[str, Any]], dict[str, Any] | None, dict[str, Any] | None]:
@@ -233,72 +238,23 @@ def read_strategy_positions(
 
     Returns ``(positions, state, liquidity_ladder)``: the raw position rows, the strategy's
     ``state.json`` (``None`` for the MM book / missing file) and the Autopilot liquidity ladder.
+    Which document holds the rows and where in it they live is the position contract's
+    (:func:`hl_quant.domain.positions.position_rows`); this function only reads the files.
     """
     state_id = "autopilot" if strategy_id == "crisis_cta" else strategy_id
     spec = STRATEGY_REGISTRY.by_analytics_id(state_id)
     st = _read_json(data_root / spec.state_file) if spec and spec.state_file and spec.engine != "mm" else None
-    positions: list[dict[str, Any]] = []
-    liquidity_ladder: dict[str, Any] | None = None
+    source: dict[str, Any] | None = st
     if strategy_id == "testnet_alo_live":
-        risk = _read_json(data_root / "hl_testnet_risk" / "latest.json") or {}
-        per_coin = risk.get("per_coin")
-        if isinstance(per_coin, dict):
-            positions = [dict(v, key=k) for k, v in per_coin.items() if isinstance(v, dict)]
-        elif isinstance(per_coin, list):
-            positions = [dict(v) for v in per_coin if isinstance(v, dict)]
+        source = _read_json(data_root / "hl_testnet_risk" / "latest.json") or {}
     elif strategy_id == "mm_paper_queue":
-        mm_st = _read_json(data_root / "hl_mm_paper_queue" / "summary.json") or _read_json(
+        source = _read_json(data_root / "hl_mm_paper_queue" / "summary.json") or _read_json(
             data_root / "hl_mm_testnet" / "summary.json"
         )
-        if isinstance(mm_st, dict) and isinstance(mm_st.get("summaries"), dict):
-            positions = [dict(v, key=k) for k, v in mm_st["summaries"].items() if isinstance(v, dict)]
-    elif isinstance(st, dict):
-        if strategy_id == "autopilot":
-            positions = list(st.get("sleeves") or [])
-            liquidity_ladder = (st.get("risk_telemetry") or {}).get("liquidity_ladder")
-        elif strategy_id == "crisis_cta":
-            cta_st = dict_or_empty(st.get("cta_state"))
-            cta_alloc = max(0.0, _f((st.get("sleeve_allocations_usd") or {}).get("crisis_cta")))
-            pos_qty = dict_or_empty(cta_st.get("positions_qty"))
-            weights = dict_or_empty(cta_st.get("weights"))
-            assets = dict_or_empty(cta_st.get("assets"))
-            last_closes = dict_or_empty(cta_st.get("last_closes"))
-            leg_opened = dict_or_empty(cta_st.get("leg_opened_ms"))
-            for coin in sorted(set(pos_qty.keys()) | set(weights.keys()) | set(assets.keys())):
-                qty = _f(pos_qty.get(coin), 0.0)
-                a_info = dict_or_empty(assets.get(coin))
-                w = _f(weights.get(coin), _f(a_info.get("weight"), 0.0))
-                if abs(qty) <= 1e-12 and abs(w) <= 1e-6:
-                    continue
-                mark_px = _f(a_info.get("mark_px"), _f(last_closes.get(coin), _f(a_info.get("last_close"), 0.0)))
-                signed_ntl = (qty * mark_px) if (abs(qty) > 1e-12 and mark_px > 0.0) else (w * cta_alloc)
-                side = "long" if (qty > 0.0 or (abs(qty) <= 1e-12 and w > 0.0)) else "short"
-                row_pos: dict[str, Any] = {
-                    **{k: v for k, v in a_info.items() if k != "key"},
-                    "key": str(coin),
-                    "coin": str(coin),
-                    "side": side,
-                    "qty": qty,
-                    "weight": round(w, 4),
-                    "mark_px": mark_px,
-                    "notional_usd": round(abs(signed_ntl), 2),
-                    "signed_notional_usd": round(signed_ntl, 2),
-                }
-                if coin in leg_opened and int(_f(leg_opened.get(coin))) > 0:
-                    row_pos["opened_ms"] = int(_f(leg_opened.get(coin)))
-                positions.append(row_pos)
-        elif strategy_id == "micro_alpha_paper":
-            if isinstance(st.get("positions"), dict):
-                positions.extend(dict(v, key=k) for k, v in st["positions"].items() if isinstance(v, dict))
-            if isinstance(st.get("settlement_positions"), dict):
-                positions.extend(
-                    dict(v, key=f"{k}:settlement_00")
-                    for k, v in st["settlement_positions"].items()
-                    if isinstance(v, dict)
-                )
-        elif isinstance(st.get("positions"), dict):
-            positions = [dict(v, key=k) for k, v in st["positions"].items() if isinstance(v, dict)]
-
+    positions = position_rows(strategy_id, source)
+    liquidity_ladder: dict[str, Any] | None = None
+    if strategy_id == "autopilot" and isinstance(st, dict):
+        liquidity_ladder = (st.get("risk_telemetry") or {}).get("liquidity_ladder")
     return positions, (st if isinstance(st, dict) else None), liquidity_ladder
 
 

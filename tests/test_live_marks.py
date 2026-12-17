@@ -105,11 +105,11 @@ def _seed_books(root: Path, now: int) -> None:
         [{"tick_ms": t0 + i * DAY_MS, "equity_usd": 250_000.0 + 100.0 * i, "net_equity_usd": 250_000.0 + 100.0 * i,
           "tier0_lending_apr_pct": 3.65} for i in range(6)]
     ).to_parquet(ap / "ticks.parquet", index=False)
-    # A carry book: subscribed for prices, but its P&L keeps tick values.
+    # A carry book: subscribed for prices, but its P&L keeps tick values. A spot coin is never subscribed.
     _write_json(
         root / "hl_cex_dex_paper" / "state.json",
-        {"positions": {"ENA": {"perp_coin": "ENA", "notional_usd": 300.0, "net_pnl_usd": 1.0},
-                       "@107": {"key": "@107", "notional_usd": 999_999.0}}},
+        {"positions": {"ENA": {"coin": "ENA", "leg_notional_usd": 300.0, "net_pnl_usd": 1.0},
+                       "@107": {"coin": "@107", "leg_notional_usd": 999_999.0}}},
     )
 
 
