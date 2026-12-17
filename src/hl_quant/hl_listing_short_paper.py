@@ -107,7 +107,7 @@ class ListingPosition:
     day0_ms: int
     first_days_volume_usd: float
     funding_usd: float = 0.0
-    costs_usd: float = 0.0
+    cum_cost_usd: float = 0.0  # entry + exit costs; ``costs_usd`` before the ledger-key contract
     last_mark_px: float = 0.0
     last_btc_px: float = 0.0
     last_coin_funding_ms: int = 0
@@ -126,6 +126,8 @@ _LISTING_POSITION_FIELDS: frozenset[str] = frozenset(f.name for f in fields(List
 
 def _position_from_dict(raw: dict[str, Any]) -> ListingPosition:
     filtered = {k: v for k, v in raw.items() if k in _LISTING_POSITION_FIELDS}
+    if "cum_cost_usd" not in filtered and "costs_usd" in raw:
+        filtered["cum_cost_usd"] = raw["costs_usd"]  # position saved before the ledger-key contract
     return ListingPosition(**filtered)
 
 
@@ -779,13 +781,18 @@ def _fetch_funding_usd_per_unit(
 def _load_state(path: Path, cfg: ListingShortConfig) -> dict[str, Any]:
     st = read_paper_state(path)
     if st is not None:
+        # The ledger's cumulative cost was ``costs_usd`` before the ledger-key contract
+        # (``hl_quant.domain.sleeve_pnl.SLEEVE_COSTS_KEY``); carry it over once.
+        legacy = st.pop("costs_usd", None)
+        if "cum_costs_usd" not in st and legacy is not None:
+            st["cum_costs_usd"] = legacy
         return st
     return {
         "strategy_id": STRATEGY_ID,
         "starting_capital_usd": cfg.starting_capital_usd,
         "realized_pnl_usd": 0.0,
         "funding_pnl_usd": 0.0,
-        "costs_usd": 0.0,
+        "cum_costs_usd": 0.0,
         "hwm_equity_usd": cfg.starting_capital_usd,
         "max_dd_pct": 0.0,
         "last_tick_ms": 0,
@@ -1033,9 +1040,9 @@ def run_listing_short_paper_tick(
 
         exit_cost = leg_costs_usd(pos.size * exit_px, pos.btc_size * eff_btc_exit_px, cfg)
         price_pnl = position_mtm(pos, exit_px, eff_btc_exit_px)
-        net = price_pnl + pos.funding_usd - pos.costs_usd - exit_cost
+        net = price_pnl + pos.funding_usd - pos.cum_cost_usd - exit_cost
         st["realized_pnl_usd"] = _f(st.get("realized_pnl_usd")) + price_pnl
-        st["costs_usd"] = _f(st.get("costs_usd")) + exit_cost
+        st["cum_costs_usd"] = _f(st.get("cum_costs_usd")) + exit_cost
         st["closed_trades_count"] = int(st.get("closed_trades_count") or 0) + 1
         st["winning_trades_count"] = int(st.get("winning_trades_count") or 0) + (1 if net > 0 else 0)
         tl_close_pos = {
@@ -1050,7 +1057,7 @@ def run_listing_short_paper_tick(
             ts_ms=eff_exit_ms,
             exit_reason=reason,
             cum_funding_usd=round(pos.funding_usd, 4),
-            cum_fees_usd=round(pos.costs_usd + exit_cost, 4),
+            cum_fees_usd=round(pos.cum_cost_usd + exit_cost, 4),
             net_pnl_usd=round(net, 4),
         )
         closed_trades_out.append(
@@ -1076,10 +1083,10 @@ def run_listing_short_paper_tick(
                 "price_pnl_usd": round(price_pnl, 2),
                 "funding_usd": round(pos.funding_usd, 2),
                 "cost_usd": round(exit_cost, 4),
-                "entry_fee_usd": round(pos.costs_usd, 4),
+                "entry_fee_usd": round(pos.cum_cost_usd, 4),
                 "exit_fee_usd": round(exit_cost, 4),
-                "round_trip_cost_usd": round(pos.costs_usd + exit_cost, 4),
-                "costs_usd": round(pos.costs_usd + exit_cost, 2),
+                "round_trip_cost_usd": round(pos.cum_cost_usd + exit_cost, 4),
+                "costs_usd": round(pos.cum_cost_usd + exit_cost, 2),
                 "net_pnl_usd": round(net, 2),
                 "final_net_pnl_usd": round(net, 2),
                 "return_on_notional_pct": round(net / pos.notional_usd * 100.0, 3) if pos.notional_usd > 0 else 0.0,
@@ -1159,7 +1166,7 @@ def run_listing_short_paper_tick(
             + _f(st.get("funding_pnl_usd"))
             + _f(st.get("cum_idle_yield_usd"))
             + tick_idle_yield_usd
-            - _f(st.get("costs_usd"))
+            - _f(st.get("cum_costs_usd"))
         )
         return eq, unreal
 
@@ -1228,7 +1235,7 @@ def run_listing_short_paper_tick(
             btc_size=btc_size,
             day0_ms=int(decision.get("day0_ms", 0)),
             first_days_volume_usd=float(decision.get("first_days_volume_usd", 0.0)),
-            costs_usd=entry_cost,
+            cum_cost_usd=entry_cost,
             last_mark_px=mark,
             last_btc_px=btc_px,
             last_coin_funding_ms=ts,
@@ -1273,7 +1280,7 @@ def run_listing_short_paper_tick(
                 "first_days_volume_usd": float(decision.get("first_days_volume_usd", 0.0)),
             }
         )
-        st["costs_usd"] = _f(st.get("costs_usd")) + entry_cost
+        st["cum_costs_usd"] = _f(st.get("cum_costs_usd")) + entry_cost
         opened_this_tick += 1
         pending.pop(coin, None)
 
@@ -1290,13 +1297,13 @@ def run_listing_short_paper_tick(
         pos.last_btc_px = btc_px
         if pos.entry_ms < ts or not pos.timeline_snapshots:
             val_mark = _valuation_mark(coin, pos)
-            pos_net = position_mtm(pos, val_mark, btc_px) + pos.funding_usd - pos.costs_usd
+            pos_net = position_mtm(pos, val_mark, btc_px) + pos.funding_usd - pos.cum_cost_usd
             tl_tick_pos: dict[str, Any] = {"opened_ms": pos.entry_ms, "timeline_snapshots": pos.timeline_snapshots}
             append_trade_timeline_snapshot(
                 tl_tick_pos,
                 ts_ms=ts,
                 cum_funding_usd=round(pos.funding_usd, 4),
-                cum_fees_usd=round(pos.costs_usd, 4),
+                cum_fees_usd=round(pos.cum_cost_usd, 4),
                 net_pnl_usd=round(pos_net, 4),
                 event="open" if not pos.timeline_snapshots else None,
                 px_long=btc_px,
@@ -1343,7 +1350,7 @@ def run_listing_short_paper_tick(
         "unrealized_pnl_usd": round(unreal, 2),
         "funding_pnl_usd": round(_f(st.get("funding_pnl_usd")), 2),
         "idle_yield_usd": round(_f(st.get("cum_idle_yield_usd")), 2),
-        "costs_usd": round(_f(st.get("costs_usd")), 2),
+        "costs_usd": round(_f(st.get("cum_costs_usd")), 2),
         "open_positions": len(positions),
         "stale_positions_count": stale_positions_count,
         "pending_listings": len(pending),

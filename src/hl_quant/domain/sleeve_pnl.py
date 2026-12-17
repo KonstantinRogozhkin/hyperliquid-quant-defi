@@ -23,13 +23,27 @@ from typing import Any
 __all__ = [
     "SleevePnl",
     "IO_READ_ENGINES",
+    "LEGACY_POSITION_COST_KEYS",
+    "LEGACY_SLEEVE_COSTS_KEYS",
     "PNL_READER_ENGINES",
+    "POSITION_COST_KEY",
+    "SLEEVE_COSTS_KEY",
     "read_sleeve_pnl",
     "sleeve_cost_magnitude_usd",
 ]
 
 # Engines read by the caller because their ledger lives outside ``state.json``.
 IO_READ_ENGINES: frozenset[str] = frozenset({"metamodel"})
+
+# Cost keys of the ledgers. A sleeve's ``state.json`` keeps its cumulative execution cost (fees,
+# slippage) under ``SLEEVE_COSTS_KEY``; each open position keeps its own under
+# ``POSITION_COST_KEY``. Every paper writer uses these; the legacy keys are only read, from files
+# written before the listing sleeve was moved onto them. (``cta_state.cum_cost_usd`` in the
+# Autopilot state is a different quantity: the Crisis-CTA cost net of the funding it receives.)
+SLEEVE_COSTS_KEY = "cum_costs_usd"
+POSITION_COST_KEY = "cum_cost_usd"
+LEGACY_SLEEVE_COSTS_KEYS: tuple[str, ...] = ("cum_cost_usd", "costs_usd")
+LEGACY_POSITION_COST_KEYS: tuple[str, ...] = ("costs_usd",)
 
 
 def _num(value: object, default: float = 0.0) -> float:
@@ -67,10 +81,11 @@ class SleevePnl:
 
 def sleeve_cost_magnitude_usd(engine: str, state: Mapping[str, Any]) -> float:
     """Total execution cost magnitude (fees + slippage + rebalance) of a sleeve's ledger."""
-    total = abs(_num(state.get("cum_costs_usd"), _num(state.get("cum_cost_usd")))) + abs(
+    total = abs(_num(state.get(SLEEVE_COSTS_KEY), _num(state.get("cum_cost_usd")))) + abs(
         _num(state.get("cum_rebalance_cost_usd"))
     )
     if engine == "listing" and total == 0.0:
+        # Listing ledgers written before the key contract: top-level ``costs_usd`` or the summary.
         total = abs(_num(state.get("costs_usd"), _num(_summary(state).get("costs_usd"))))
     return total
 
@@ -121,7 +136,9 @@ def _read_listing(state: Mapping[str, Any], eq: float, sc: float) -> tuple[float
     if summary.get("unrealized_pnl_usd") is not None:
         unrealized = _num(summary.get("unrealized_pnl_usd"))
     elif sc > 0.0:
-        costs = abs(_num(state.get("costs_usd"), _num(summary.get("costs_usd"))))
+        costs = abs(
+            _num(state.get(SLEEVE_COSTS_KEY), _num(state.get("costs_usd"), _num(summary.get("costs_usd"))))
+        )
         unrealized = (eq - sc) + costs - realized - funding
     else:
         unrealized = 0.0
