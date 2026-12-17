@@ -142,7 +142,7 @@ def test_h05_h12_m10_scheduler_run_once_sync_bootstrap_order_and_schema_refresh(
         telegram_enabled=False,
     )
     orig_run = sched_boot.run_job
-    sched_boot.run_job = lambda job, force=False: (ran_boot.append(job.name) or orig_run(job, force=force))  # type: ignore[method-assign]
+    sched_boot.run_job = lambda job, force=False, **kw: (ran_boot.append(job.name) or orig_run(job, force=force, **kw))  # type: ignore[method-assign]
     sched_boot.run_bootstrap_readonly()
     assert ran_boot == ["onchain_events", "testnet_risk_probe", "settlement_study"]
 

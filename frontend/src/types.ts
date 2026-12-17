@@ -119,6 +119,10 @@ export interface WorkerJobStatus {
   expected_cron_window?: string;
   last_run_utc?: string | null;
   phase_lag_sec?: number | null;
+  /** True when the last run started off-slot by design, so its phase lag is informational only. */
+  phase_check_exempt?: boolean;
+  /** Why the last run started: "cron" | "risk_watch" | "deferred_retry" | "bootstrap" | "manual". */
+  last_trigger?: string | null;
   noop_consecutive_runs?: number;
   last_started_at_utc: string | null;
   last_finished_at_utc: string | null;
