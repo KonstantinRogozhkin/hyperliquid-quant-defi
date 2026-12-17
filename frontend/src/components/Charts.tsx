@@ -1,5 +1,5 @@
 import { useMemo, useState, type MouseEvent as ReactMouseEvent } from "react";
-import { fmtPct, fmtUsd, signCls } from "../helpers";
+import { fmtBps, fmtDuration, fmtGrouped, fmtPct, fmtUsd, signCls } from "../helpers";
 import { useLang } from "../i18n";
 import type { CoinCalibration, OlsScatterPoint, PaybackForecastPoint, PaybackHistoryPoint } from "../types";
 
@@ -109,6 +109,7 @@ function buildMultiSeriesGeometry(
     const syArr = s.values.map((v) => sy(v));
     xs.push(sxArr);
     ys.push(syArr);
+    // numeric-policy: svg
     polylines.push(sxArr.map((x, i) => `${x.toFixed(1)},${syArr[i].toFixed(1)}`).join(" "));
   }
 
@@ -400,16 +401,16 @@ export function OlsScatterChart({
         <circle key={idx} cx={sx(p.factor_ret_pct)} cy={sy(p.strat_ret_pct)} r="3.2" fill="#38bdf8" fillOpacity="0.8" />
       ))}
       <text x={pl} y={height - 6} fill="#94a3b8" fontSize="10" fontFamily="monospace">
-        {factorName} -{maxAbsX.toFixed(1)}%
+        {factorName} {fmtPct(-maxAbsX, 1, false)}
       </text>
       <text x={width - pr} y={height - 6} textAnchor="end" fill="#94a3b8" fontSize="10" fontFamily="monospace">
-        +{maxAbsX.toFixed(1)}%
+        {fmtPct(maxAbsX, 1)}
       </text>
       <text x={4} y={pt + 8} fill="#94a3b8" fontSize="10" fontFamily="monospace">
-        +{maxAbsY.toFixed(2)}%
+        {fmtPct(maxAbsY, 2)}
       </text>
       <text x={4} y={height - pb} fill="#94a3b8" fontSize="10" fontFamily="monospace">
-        -{maxAbsY.toFixed(2)}%
+        {fmtPct(-maxAbsY, 2, false)}
       </text>
     </svg>
   );
@@ -447,6 +448,7 @@ export function EquityCurveChart({
     return [x, y] as const;
   });
 
+  // numeric-policy: svg
   const polyline = coords.map(([x, y]) => `${x.toFixed(1)},${y.toFixed(1)}`).join(" ");
   const polygon = `${padX},${height - padY} ${polyline} ${width - padX},${height - padY}`;
   const first = values[0];
@@ -545,6 +547,7 @@ export function KappaCalibrationChart({ cal }: { cal: CoinCalibration }) {
 
   const sx = (x: number) => pl + ((width - pl - pr) * x) / maxX;
   const sy = (y: number) => height - pb - ((height - pt - pb) * y) / maxY;
+  // numeric-policy: svg
   const fitPts = curve.map((c) => `${sx(c.delta_bps).toFixed(1)},${sy(c.fitted_lambda).toFixed(1)}`).join(" ");
 
   return (
@@ -559,10 +562,10 @@ export function KappaCalibrationChart({ cal }: { cal: CoinCalibration }) {
         0 bps
       </text>
       <text x={width - pr} y={height - 6} textAnchor="end" fill="#94a3b8" fontSize="10" fontFamily="monospace">
-        {maxX.toFixed(1)} bps
+        {fmtBps(maxX, 1)}
       </text>
       <text x={4} y={pt + 8} fill="#94a3b8" fontSize="10" fontFamily="monospace">
-        {maxY.toFixed(3)}
+        {fmtGrouped(maxY, 3)}
       </text>
     </svg>
   );
@@ -633,14 +636,20 @@ export function PaybackFanChart({
   const sxFc = (dayOffset: number) => todayX + ((width - pr - todayX) * dayOffset) / maxDayOffset;
 
   const startY = sy(startingCapitalUsd);
+  // numeric-policy: svg
   const histPolyline = histClean.map((p, i) => `${sxHist(i).toFixed(1)},${sy(p.equity_usd).toFixed(1)}`).join(" ");
+  // numeric-policy: svg
   const curPolyline = fcClean.map((p) => `${sxFc(p.day_offset).toFixed(1)},${sy(p.current_pace_usd).toFixed(1)}`).join(" ");
+  // numeric-policy: svg
   const tgtPolyline = fcClean.map((p) => `${sxFc(p.day_offset).toFixed(1)},${sy(p.target_mode_usd).toFixed(1)}`).join(" ");
+  // numeric-policy: svg
   const consPolyline = fcClean.map((p) => `${sxFc(p.day_offset).toFixed(1)},${sy(p.conservative_usd).toFixed(1)}`).join(" ");
 
   // Shaded cone between Target Working Mode and Conservative scenario
   const conePolygon = [
+    // numeric-policy: svg
     ...fcClean.map((p) => `${sxFc(p.day_offset).toFixed(1)},${sy(p.target_mode_usd).toFixed(1)}`),
+    // numeric-policy: svg
     ...[...fcClean].reverse().map((p) => `${sxFc(p.day_offset).toFixed(1)},${sy(p.conservative_usd).toFixed(1)}`),
   ].join(" ");
 
@@ -770,7 +779,7 @@ export function PaybackFanChart({
               fontSize="10"
               fontFamily="monospace"
             >
-              {t("Breakeven", "Выход в ноль")} ~{etaDays?.toFixed(1)}
+              {t("Breakeven", "Выход в ноль")} ~{fmtDuration(etaDays)}
               {t("d", "д")}
               {etaDateUtc ? ` (${etaDateUtc.slice(5)})` : ""}
             </text>
@@ -787,7 +796,7 @@ export function PaybackFanChart({
             fontSize="10"
             fontFamily="monospace"
           >
-            {t("Breakeven", "Выход в ноль")} ~{etaDays.toFixed(1)}
+            {t("Breakeven", "Выход в ноль")} ~{fmtDuration(etaDays)}
             {t("d", "д")} (&gt;{maxDayOffset}
             {t("d", "д")})
           </text>
@@ -803,7 +812,7 @@ export function PaybackFanChart({
               fontSize="10"
               fontFamily="monospace"
             >
-              {t("Target mode", "В рабочем режиме")} ~{etaTargetDays?.toFixed(1)}
+              {t("Target mode", "В рабочем режиме")} ~{fmtDuration(etaTargetDays)}
               {t("d", "д")}
             </text>
           </g>

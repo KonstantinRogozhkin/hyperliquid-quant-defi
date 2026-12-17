@@ -6,7 +6,7 @@ import { MultiSeriesChart, OlsScatterChart, type SeriesLine } from "./Charts";
 import { StrategyDetailModal } from "./StrategyDetailModal";
 import { KpiLabel, SectionTitle, Th } from "./Tooltip";
 import { RebalanceSummary } from "./RebalanceSummary";
-import { fmtInt, fmtPct, fmtPriceUsd, fmtSignedUsd, fmtUsd, fx, signCls as sharedSignCls } from "../helpers";
+import { fmtInt, fmtPct, fmtPriceUsd, fmtScore, fmtSignedUsd, fmtUsd, fx, signCls as sharedSignCls } from "../helpers";
 import { useLang } from "../i18n";
 import { humanSleeveName } from "../strategyGuideMeta";
 import type { AnalyticsPayload, HorizonMetrics, LeaderboardRow, OverviewPayload } from "../types";
@@ -501,7 +501,7 @@ export function AnalyticsRiskTab({
                             ? t("Sandbox", "Песочница")
                             : t("Observation", "Наблюдение")}
                       </span>{" "}
-                      <span className="section-sub">{r.readiness.score_pct.toFixed(0)}/100</span>
+                      <span className="section-sub">{fmtScore(r.readiness.score_pct, 100)}</span>
                     </div>
                   )}
                 </td>
@@ -513,7 +513,7 @@ export function AnalyticsRiskTab({
                       <div className={r.capacity.utilization_pct >= 80 ? "neg" : ""}>
                         {fmtUsd(r.capacity.allocated_usd, 0)} / {fmtUsd(r.capacity.capacity_cap_usd, 0)}
                       </div>
-                      <div className="section-sub">{r.capacity.utilization_pct.toFixed(0)}%</div>
+                      <div className="section-sub">{fmtPct(r.capacity.utilization_pct, 0, false)}</div>
                     </div>
                   )}
                 </td>

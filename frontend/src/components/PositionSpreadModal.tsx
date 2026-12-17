@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { GlossaryKey } from "../glossary";
-import { fmtPct, fmtPx, fmtUsd, fx, num, signCls } from "../helpers";
+import { fmtGrouped, fmtPct, fmtPx, fmtUsd, fx, num, signCls } from "../helpers";
 export { fmtPx };
 import { useLang } from "../i18n";
 import type { PaybackOpenPositionRow, PositionSpreadPayload, PositionSpreadPoint } from "../types";
@@ -63,8 +63,7 @@ function fmtHeld(hours: number | null, lang: string): string {
 
 export function fmtSignedBps(v: number | null): string {
   if (v === null || !Number.isFinite(v)) return "—";
-  const norm = Math.abs(v) < 0.05 ? 0 : v;
-  return `${norm > 0 ? "+" : ""}${norm.toFixed(1)}`;
+  return fmtGrouped(v, 1, true);
 }
 
 /** Time-aware EMA (half-life in hours) that skips gaps; smooths unsynchronised hourly closes of two venues. */
@@ -240,6 +239,7 @@ export function SpreadChart({
         pen = false;
         return;
       }
+      // numeric-policy: svg
       d += `${pen ? "L" : "M"}${sx(pts[i].ts_ms).toFixed(1)},${sy(v).toFixed(1)} `;
       pen = true;
     });
@@ -251,7 +251,9 @@ export function SpreadChart({
     if (single) return "";
     const idx = pts.map((_, i) => i).filter((i) => model.topLong[i] !== null && model.topShort[i] !== null);
     if (idx.length < 2) return "";
+    // numeric-policy: svg
     const fwd = idx.map((i) => `${sx(pts[i].ts_ms).toFixed(1)},${syTop(model.topLong[i] as number).toFixed(1)}`);
+    // numeric-policy: svg
     const back = [...idx].reverse().map((i) => `${sx(pts[i].ts_ms).toFixed(1)},${syTop(model.topShort[i] as number).toFixed(1)}`);
     return `M${fwd.join(" L")} L${back.join(" L")} Z`;
   })();
@@ -264,7 +266,9 @@ export function SpreadChart({
     if (refY === null) return "";
     const idx = pts.map((_, i) => i).filter((i) => refSeries[i] !== null);
     if (idx.length < 2) return "";
+    // numeric-policy: svg
     const line = idx.map((i) => `${sx(pts[i].ts_ms).toFixed(1)},${refSy(refSeries[i] as number).toFixed(1)}`);
+    // numeric-policy: svg
     return `M${sx(pts[idx[0]].ts_ms).toFixed(1)},${refY.toFixed(1)} L${line.join(" L")} L${sx(pts[idx[idx.length - 1]].ts_ms).toFixed(1)},${refY.toFixed(1)} Z`;
   })();
   const areaTop = single ? 0 : botY0;
@@ -276,7 +280,7 @@ export function SpreadChart({
   const spanMs = t1 - t0;
   const entryX = data.opened_ms && data.opened_ms >= t0 && data.opened_ms <= t1 ? sx(data.opened_ms) : null;
 
-  const fmtTop = (v: number) => (model.topUnit === "pct" ? `${v >= 0 ? "+" : ""}${v.toFixed(2)}%` : fmtPx(v));
+  const fmtTop = (v: number) => (model.topUnit === "pct" ? fmtPct(v, 2) : fmtPx(v));
 
   const onMove = (e: React.MouseEvent<SVGSVGElement>) => {
     const svg = e.currentTarget.getBoundingClientRect();
@@ -368,7 +372,7 @@ export function SpreadChart({
               <g key={`bt-${i}`}>
                 <line x1={PL} x2={W - PR} y1={syBot(v)} y2={syBot(v)} stroke={C_GRID} />
                 <text x={PL - 6} y={syBot(v) + 3} textAnchor="end" fill={C_AXIS} fontSize="10" fontFamily="monospace">
-                  {v.toFixed(Math.abs(bMax - bMin) < 5 ? 1 : 0)}
+                  {fmtGrouped(v, Math.abs(bMax - bMin) < 5 ? 1 : 0)}
                 </text>
               </g>
             ))}
