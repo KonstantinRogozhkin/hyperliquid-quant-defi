@@ -75,7 +75,9 @@ def test_repo_portfolios_load_with_the_live_fund_as_primary() -> None:
         assert spec.policy.coin_cap == NEUTRAL.coin_cap
     # The new portfolios hold the same sleeves as V1, and no Crisis-CTA.
     for pid in ("evidence", "max_sharpe"):
-        assert sorted(specs[pid].policy.selection.allowed) == sorted(V1_SLEEVES)
+        policy = specs[pid].policy
+        assert isinstance(policy, (EvidencePortfolioPolicy, StatisticalPolicy))
+        assert sorted(policy.selection.allowed) == sorted(V1_SLEEVES)
 
 
 @pytest.mark.parametrize(
@@ -278,12 +280,14 @@ def test_portfolios_tick_in_their_own_ledgers_on_the_fund_snapshot(tmp_path: Pat
         assert all(r["status"] == "ok" for r in out.values()), out
     for pid in ("evidence", "max_sharpe"):
         state = read_json_safe(root / "hl_portfolios" / pid / "state.json")
+        assert state is not None
         assert state["last_tick_ms"] == T0 + 2 * 3_600_000
         assert state["starting_capital_usd"] == cfg.starting_capital_usd
         assert len(pd.read_parquet(root / "hl_portfolios" / pid / "ticks.parquet")) == 3
         assert state["actual_weights"].get("crisis_cta", 0.0) == 0.0
     assert not (root / "hl_portfolios" / "risk_parity").exists()
-    assert read_json_safe(root / "hl_portfolios" / "last_run.json")["ts_ms"] == T0 + 2 * 3_600_000
+    last_run = read_json_safe(root / "hl_portfolios" / "last_run.json")
+    assert last_run is not None and last_run["ts_ms"] == T0 + 2 * 3_600_000
 
     payload = build_portfolio_compare_payload(root, analytics={}, portfolio_specs=specs)
     by_id = {p["id"]: p for p in payload["portfolios"]}
