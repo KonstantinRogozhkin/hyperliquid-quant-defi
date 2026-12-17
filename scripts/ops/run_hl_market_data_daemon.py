@@ -3,7 +3,10 @@
 
 Strictly read-only public market data (``wss://api.hyperliquid.xyz/ws``) — zero signing keys,
 zero order execution. Persists atomic cross-process snapshots to
-``<data-root>/hl_market_data_bus/snapshot.json``.
+``<data-root>/hl_market_data_bus/snapshot.json`` (or ``<snapshot-dir>/snapshot.json``).
+
+Besides the base coins and the MM universe it subscribes to every perp coin held in the paper
+books' open positions (refreshed every minute), so live prices exist for all of them.
 """
 
 from __future__ import annotations
@@ -73,8 +76,17 @@ def _parse_coins(raw: str) -> list[str]:
     return [c.strip() for c in raw.split(",") if c.strip()]
 
 
-def resolve_daemon_coins(data_root: Path, base_coins: Sequence[str]) -> list[str]:
-    """Combine base/CLI coins with active non-toxic unified MM universe coins."""
+def _position_coins_enabled() -> bool:
+    return os.environ.get("HL_MARKET_DATA_POSITION_COINS", "1").strip().lower() not in {"0", "false", "no", "off"}
+
+
+def resolve_daemon_coins(
+    data_root: Path,
+    base_coins: Sequence[str],
+    *,
+    include_positions: bool | None = None,
+) -> list[str]:
+    """Combine base/CLI coins with active non-toxic unified MM universe coins and open-position coins."""
     merged = list(dict.fromkeys(str(c).strip() for c in base_coins if str(c).strip()))
     try:
         from hl_quant.domain.mm_universe import resolve_unified_mm_universe
@@ -84,6 +96,15 @@ def resolve_daemon_coins(data_root: Path, base_coins: Sequence[str]) -> list[str
             merged = list(dict.fromkeys([*merged, *uni.selected_coins]))
     except Exception:
         pass
+    if include_positions if include_positions is not None else _position_coins_enabled():
+        try:
+            from hl_quant.hl_live_marks import open_position_coins
+
+            blacklist = _DAEMON_DEFAULTS["blacklist"]
+            held = [c for c in open_position_coins(Path(data_root)) if canonicalize_coin(c) not in blacklist]
+            merged = list(dict.fromkeys([*merged, *held]))
+        except Exception:
+            pass
     return merged
 
 
@@ -96,12 +117,17 @@ async def _run_daemon_async(
     full_snapshot_interval_sec: float = 2.5,
     max_stale_ms: int,
     coin_refresh_interval_sec: float = 60.0,
+    snapshot_dir: Path | None = None,
 ) -> dict[str, object]:
     # Also subscribe to unified non-toxic MM coins so low-latency-runner never starves for L2 books.
     base_coins = list(coins)
     coins = resolve_daemon_coins(data_root, base_coins)
 
-    store = SharedMarketSnapshotStore(data_root)
+    store = (
+        SharedMarketSnapshotStore(path=Path(snapshot_dir) / "snapshot.json")
+        if snapshot_dir is not None
+        else SharedMarketSnapshotStore(data_root)
+    )
     bus = MarketDataBus(
         snapshot_store=store,
         max_stale_ms=max_stale_ms,
@@ -211,6 +237,14 @@ def main(
         min=100,
         help="Per-coin feed staleness threshold in milliseconds",
     ),
+    snapshot_dir: Path | None = typer.Option(  # noqa: B008 - typer option object
+        None,
+        "--snapshot-dir",
+        help=(
+            "Write snapshot.json/hot_snapshot.json here instead of <data-root>/hl_market_data_bus "
+            "(an isolated store that no trading job reads, e.g. <data-root>/hl_live_marks)"
+        ),
+    ),
 ) -> None:
     coin_list = _parse_coins(coins)
     if not coin_list:
@@ -225,6 +259,7 @@ def main(
             flush_interval_sec=flush_interval_sec,
             full_snapshot_interval_sec=full_snapshot_interval_sec,
             max_stale_ms=max_stale_ms,
+            snapshot_dir=snapshot_dir,
         )
     )
     typer.echo(json.dumps(summary, default=str))

@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PortfoliosWorkspace } from "../components/PortfoliosWorkspace";
 import { LangProvider } from "../i18n";
-import type { PortfolioCompareRow, PortfolioComparePayload } from "../types";
+import type { PortfolioCompareRow, PortfolioComparePayload, PortfolioLivePayload } from "../types";
 
 const DATES = ["2026-12-01", "2026-12-02", "2026-12-03"];
 
@@ -70,9 +70,14 @@ const PAYLOAD: PortfolioComparePayload = {
   gaps: ["trial_profiles_have_no_positions", "curves_are_daily"],
 };
 
-function mockPortfolios(body: PortfolioComparePayload | null, status = 200) {
+function mockPortfolios(body: PortfolioComparePayload | null, status = 200, live: PortfolioLivePayload | null = null) {
   return vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
     const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    if (url.includes("/api/v1/portfolios/live")) {
+      return live
+        ? new Response(JSON.stringify(live), { status: 200, headers: { "Content-Type": "application/json" } })
+        : new Response("Not found", { status: 404 });
+    }
     if (url.includes("/api/v1/portfolios")) {
       return new Response(body ? JSON.stringify(body) : "boom", { status, headers: { "Content-Type": "application/json" } });
     }
@@ -141,5 +146,47 @@ describe("PortfoliosWorkspace", () => {
     mockPortfolios(null, 500);
     renderWs();
     expect((await screen.findByRole("alert")).textContent).toContain("HTTP 500");
+  });
+
+  it("shows open P&L and equity at live prices and flags positions without one", async () => {
+    const live: PortfolioLivePayload = {
+      generated_at_ms: Date.now(),
+      marks: { state: "live", live: true, snapshot_age_s: 2, max_age_s: 15, coins: 40 },
+      portfolios: {
+        xs_funding_vr_paper: {
+          pnl_basis: "partial",
+          delta_usd: 18,
+          equity_usd: 10_018,
+          pnl_usd: 338,
+          open_pnl_usd: 50,
+          return_pct: 3.38,
+          live_positions: 1,
+          stale_positions: 1,
+          positions: [
+            { label: "SOL", mark_px: 136, pnl_usd: 30, live: true },
+            { label: "HYPE", mark_px: null, pnl_usd: null, live: false },
+          ],
+        },
+      },
+    };
+    mockPortfolios(PAYLOAD, 200, live);
+    renderWs();
+    const user = userEvent.setup();
+    const status = await screen.findByTestId("portfolios-live-status");
+    await vi.waitFor(() => expect(status.textContent).toContain("Live prices"));
+    const rowEl = screen.getByTestId("portfolio-row-xs_funding_vr_paper");
+    expect(within(rowEl).getByText("partly live")).toBeTruthy();
+    expect(rowEl.textContent).toContain("+$338");
+    await user.click(rowEl);
+    const positions = within(screen.getByTestId("portfolio-detail")).getByTestId("portfolio-positions");
+    expect(positions.textContent).toContain("136");
+    expect(screen.getByTestId("positions-tick-note")).toBeTruthy();
+  });
+
+  it("says prices are not live when the live feed is unavailable", async () => {
+    mockPortfolios(PAYLOAD);
+    renderWs();
+    await screen.findByTestId("portfolios-table");
+    expect(screen.getByTestId("portfolios-live-status").textContent).toContain("Prices not live");
   });
 });

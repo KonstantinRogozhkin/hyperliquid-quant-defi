@@ -99,6 +99,11 @@ services:
       HL_MM_TESTNET_MIN_BOOK_SPREAD_BPS: ${HL_MM_TESTNET_MIN_BOOK_SPREAD_BPS:-0}
       HL_MM_TESTNET_MAX_DD_PCT: ${HL_MM_TESTNET_MAX_DD_PCT:-5}
       HL_AUTOPILOT_ENFORCE_READINESS_CAPS: ${HL_AUTOPILOT_ENFORCE_READINESS_CAPS:-true}
+      # Autopilot ticks hourly (":40"); turnover stays bounded by its time-based cooldowns
+      # (min rebalance interval, reserve->alpha cooldown) and drift deadbands, not by the tick cadence.
+      HL_AUTOPILOT_HOURLY: ${HL_AUTOPILOT_HOURLY:-true}
+      # Paper-book stops checked against live prices between hourly ticks (exit-only tick on a breach).
+      HL_LIVE_STOP_WATCH: ${HL_LIVE_STOP_WATCH:-true}
       # Coins owned by the MM on the shared Testnet address (executor leaves their orders/inventory alone).
       HL_MM_COINS: ${HL_MM_COINS:-}
       HL_PAPER_MAX_COINS: ${HL_PAPER_MAX_COINS:-35}
@@ -127,6 +132,32 @@ services:
     volumes:
       - hl-data:/app/data:rw
     stop_grace_period: 30s
+    restart: unless-stopped
+
+  # Read-only public WebSocket prices (no keys, no orders) for the coins in the paper books' open
+  # positions. Writes an isolated store (paper/hl_live_marks) that only the live overlay of
+  # /api/v1/portfolios and the worker's live stop watch read; no trading job reads it.
+  market-data:
+    image: ${IMAGE_REGISTRY:-ghcr.io}/${IMAGE_NAMESPACE:-konstantinrogozhkin}/hl-worker:sha-${DEPLOY_SHA:?set DEPLOY_SHA}
+    command:
+      - python
+      - scripts/ops/run_hl_market_data_daemon.py
+      - --data-root
+      - /app/data/paper
+      - --snapshot-dir
+      - /app/data/paper/hl_live_marks
+    environment:
+      HL_DATA_DIR: /app/data
+      HL_DATA_ROOT: /app/data/paper
+      HL_BUILD_SHA: ${DEPLOY_SHA}
+      HL_MARKET_DATA_POSITION_COINS: ${HL_MARKET_DATA_POSITION_COINS:-true}
+      OPENBLAS_NUM_THREADS: "1"
+      OMP_NUM_THREADS: "1"
+      MKL_NUM_THREADS: "1"
+      NUMEXPR_NUM_THREADS: "1"
+    volumes:
+      - hl-data:/app/data:rw
+    stop_grace_period: 15s
     restart: unless-stopped
 
 volumes:

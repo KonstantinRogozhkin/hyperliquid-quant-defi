@@ -1,12 +1,19 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { FETCH_TIMEOUT_MS, fmtInt, fmtPct, fmtPx, fmtSignedUsd, fmtUsd, fx, num, signCls } from "../helpers";
 import { useLang } from "../i18n";
-import type { PortfolioCompareRow, PortfolioComparePayload, PortfolioPosition } from "../types";
+import type {
+  PortfolioCompareRow,
+  PortfolioComparePayload,
+  PortfolioLivePayload,
+  PortfolioPosition,
+} from "../types";
 import { startVisiblePolling } from "../visibilityPolling";
 import { AutopilotTrialBoard } from "./AutopilotTrialBoard";
 import { MultiSeriesChart, type SeriesLine } from "./Charts";
 
 const REFRESH_MS = 60_000;
+/** Live prices between ticks: the backend recomputes at most every 2 s. */
+const LIVE_REFRESH_MS = 5_000;
 const MAX_DEFAULT_LINES = 6;
 const COLORS = [
   "#10b981",
@@ -96,6 +103,73 @@ function defaultSelection(rows: PortfolioCompareRow[]): string[] {
   return picked;
 }
 
+/** Put live P&L, equity and position prices from `/api/v1/portfolios/live` over the tick payload. */
+export function applyLive(rows: PortfolioCompareRow[], live: PortfolioLivePayload | null): PortfolioCompareRow[] {
+  if (!live || !live.portfolios || Array.isArray(live.portfolios)) return rows;
+  return rows.map((row) => {
+    const o = live.portfolios[row.id];
+    if (!o) return row;
+    const byLabel = new Map(o.positions.map((p) => [p.label, p]));
+    return {
+      ...row,
+      pnl_basis: o.pnl_basis,
+      equity_usd: o.equity_usd,
+      pnl_usd: o.pnl_usd,
+      open_pnl_usd: o.open_pnl_usd,
+      return_pct: o.return_pct,
+      positions: row.positions.map((p) => {
+        const lp = byLabel.get(p.label);
+        if (!lp) return p;
+        return lp.live ? { ...p, mark_px: lp.mark_px, pnl_usd: lp.pnl_usd, live: true } : { ...p, live: false };
+      }),
+    };
+  });
+}
+
+function basisBadge(basis: string | null | undefined, t: T): { cls: string; text: string; title: string } | null {
+  switch (basis) {
+    case "live":
+      return { cls: "badge-ok", text: t("live", "живые цены"), title: t("Open positions revalued at live prices", "Открытые позиции пересчитаны по живым ценам") };
+    case "partial":
+      return {
+        cls: "badge-warn",
+        text: t("partly live", "частично живые"),
+        title: t("Some positions have no live price and keep the last tick's value", "У части позиций нет живой цены, для них значение последнего тика"),
+      };
+    case "estimate":
+      return {
+        cls: "badge-warn",
+        text: t("live estimate", "оценка по живым"),
+        title: t("The fund's move is estimated from its sleeves' live moves", "Движение фонда оценено по живому движению его рукавов"),
+      };
+    default:
+      return null;
+  }
+}
+
+function liveStatus(live: PortfolioLivePayload | null, t: T): { cls: string; text: string; title: string } {
+  const m = live?.marks;
+  if (m?.live) {
+    const age = m.snapshot_age_s === null ? "" : ` · ${fx(m.snapshot_age_s, 0, t(" s", " с"))}`;
+    return {
+      cls: "badge-ok",
+      text: `${t("Live prices", "Живые цены")}${age}`,
+      title: t("Open P&L and equity follow live prices, refreshed every 5 seconds", "PnL открытых позиций и капитал идут по живым ценам, обновление каждые 5 секунд"),
+    };
+  }
+  const reason =
+    m?.state === "stale"
+      ? t("the price feed has not updated", "поток цен не обновлялся")
+      : m?.state === "disconnected"
+        ? t("the price feed is disconnected", "поток цен отключён")
+        : t("no live price feed", "нет потока живых цен");
+  return {
+    cls: "badge-warn",
+    text: t("Prices not live", "Цены не живые"),
+    title: t(`Showing the last tick's values: ${reason}`, `Показаны значения последнего тика: ${reason}`),
+  };
+}
+
 function sortValue(row: PortfolioCompareRow, key: SortKey): number | string | null {
   if (key === "name") return row.name.toLowerCase();
   return num(row[key]);
@@ -155,6 +229,7 @@ export function PortfolioPositionsTable({ rows, truncated }: { rows: PortfolioPo
                   );
                 }
                 const n = num(v);
+                const tickOnly = r.live === false && (c.key === "mark_px" || c.key === "pnl_usd");
                 const text =
                   c.kind === "usd"
                     ? fmtUsd(n, 0)
@@ -170,8 +245,13 @@ export function PortfolioPositionsTable({ rows, truncated }: { rows: PortfolioPo
                               ? "—"
                               : fx(n, n >= 10 ? 0 : 1, t("h", "ч"));
                 return (
-                  <td key={c.key} className={`num ${c.kind === "signed" ? signCls(n) : ""}`}>
+                  <td
+                    key={c.key}
+                    className={`num ${c.kind === "signed" ? signCls(n) : ""} ${tickOnly ? "muted" : ""}`}
+                    title={tickOnly ? t("Last tick's price, not live", "Цена последнего тика, не живая") : undefined}
+                  >
                     {text}
+                    {tickOnly ? "*" : ""}
                   </td>
                 );
               })}
@@ -180,6 +260,12 @@ export function PortfolioPositionsTable({ rows, truncated }: { rows: PortfolioPo
         </tbody>
       </table>
       {truncated && <small className="muted">{t("Largest positions shown.", "Показаны крупнейшие позиции.")}</small>}
+      {rows.some((r) => r.live === false) && (
+        <small className="muted" data-testid="positions-tick-note">
+          {" "}
+          {t("* last tick's price: no live price for this asset right now.", "* цена последнего тика: живой цены по этому активу сейчас нет.")}
+        </small>
+      )}
     </div>
   );
 }
@@ -230,7 +316,9 @@ export function PortfoliosWorkspace({ onOpenStrategy }: { onOpenStrategy?: (id: 
   const [sort, setSort] = useState<{ key: SortKey; desc: boolean }>({ key: "return_pct", desc: true });
   const [showAllCoins, setShowAllCoins] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const [live, setLive] = useState<PortfolioLivePayload | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+  const liveAbortRef = useRef<AbortController | null>(null);
 
   const load = useCallback(async () => {
     abortRef.current?.abort();
@@ -260,7 +348,33 @@ export function PortfoliosWorkspace({ onOpenStrategy }: { onOpenStrategy?: (id: 
   }, [load]);
   useEffect(() => startVisiblePolling(() => void load(), REFRESH_MS), [load]);
 
-  const rows = useMemo(() => payload?.portfolios ?? [], [payload]);
+  const loadLive = useCallback(async () => {
+    liveAbortRef.current?.abort();
+    const controller = new AbortController();
+    liveAbortRef.current = controller;
+    const timeoutId = window.setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
+    try {
+      const res = await fetch("/api/v1/portfolios/live", { cache: "no-store", signal: controller.signal });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const body = (await res.json()) as PortfolioLivePayload;
+      if (controller.signal.aborted) return;
+      // A response without the live shape (older backend) leaves the tick values in place.
+      setLive(body && body.marks && body.portfolios && !Array.isArray(body.portfolios) ? body : null);
+    } catch {
+      if (controller.signal.aborted && liveAbortRef.current !== controller) return;
+      setLive(null);
+    } finally {
+      window.clearTimeout(timeoutId);
+    }
+  }, []);
+  useEffect(() => {
+    void loadLive();
+    return () => liveAbortRef.current?.abort();
+  }, [loadLive]);
+  useEffect(() => startVisiblePolling(() => void loadLive(), LIVE_REFRESH_MS), [loadLive]);
+
+  const rows = useMemo(() => applyLive(payload?.portfolios ?? [], live), [payload, live]);
+  const liveBadge = liveStatus(live, t);
   const colorOf = useMemo(() => {
     const m = new Map<string, string>();
     rows.forEach((r, i) => m.set(r.id, COLORS[i % COLORS.length]));
@@ -333,6 +447,9 @@ export function PortfoliosWorkspace({ onOpenStrategy }: { onOpenStrategy?: (id: 
             </div>
           </div>
           <div className="controls">
+            <span className={`badge ${liveBadge.cls}`} title={liveBadge.title} data-testid="portfolios-live-status">
+              {liveBadge.text}
+            </span>
             {payload && <span className="muted mono">{payload.generated_at_utc}</span>}
             <button type="button" className="btn btn-sm" onClick={() => void load()}>
               {t("Refresh", "Обновить")}
@@ -466,6 +583,7 @@ export function PortfoliosWorkspace({ onOpenStrategy }: { onOpenStrategy?: (id: 
                 <tbody>
                   {visible.map((r) => {
                     const st = statusBadge(r.status, t);
+                    const basis = basisBadge(r.pnl_basis, t);
                     const onChart = chosen.includes(r.id);
                     return (
                       <tr
@@ -489,6 +607,11 @@ export function PortfoliosWorkspace({ onOpenStrategy }: { onOpenStrategy?: (id: 
                           <div className="pf-tags">
                             <span className="badge">{groupLabel(r.group, t)}</span>
                             <span className={`badge ${st.cls}`}>{st.text}</span>
+                            {basis && (
+                              <span className={`badge ${basis.cls}`} title={basis.title}>
+                                {basis.text}
+                              </span>
+                            )}
                             <small className="muted">
                               {fmtInt(r.days_tracked)} {t("d", "дн")}
                             </small>
