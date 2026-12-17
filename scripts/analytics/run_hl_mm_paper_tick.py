@@ -25,6 +25,7 @@ from hl_quant import hl_lob_tkan as tkan  # noqa: E402
 from hl_quant import hl_mm_avellaneda_stoikov as mm  # noqa: E402
 from hl_quant import hl_onchain_event_alpha as onchain  # noqa: E402
 from hl_quant.mm_paper_corrections import apply_mm_paper_corrections  # noqa: E402
+from hl_quant.common.io import write_json_atomic  # noqa: E402
 
 app = typer.Typer(add_completion=False, help=__doc__)
 
@@ -1072,6 +1073,15 @@ def main(
                     prev_doc = json.loads(sum_path.read_text(encoding="utf-8"))
                     if isinstance(prev_doc, dict) and prev_doc.get("equity_usd") is not None:
                         prev_eq = float(prev_doc["equity_usd"])
+                    if isinstance(prev_doc, dict):
+                        # Idle on purpose (every market failed the quality gates): say so and refresh the
+                        # artifact, otherwise freshness SLA reports a stalled MM. The next real tick rebuilds
+                        # the payload from scratch, which drops these keys again.
+                        idle_ms = int(time.time() * 1000)
+                        prev_doc["idle_reason"] = "no_eligible_coins"
+                        prev_doc["idle_checked_at_ms"] = idle_ms
+                        prev_doc["idle_checked_at_utc"] = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(idle_ms / 1000))
+                        write_json_atomic(sum_path, prev_doc)
                 except Exception:
                     pass
             typer.echo(json.dumps({"equity_usd": prev_eq, "coins": 0, "status": "no_eligible_coins"}))
