@@ -126,3 +126,32 @@ def test_autopilot_equity_curve_is_slim_ordered_and_skips_bad_rows(tmp_path: Pat
     assert len(curve) == dash.AUTOPILOT_EQUITY_CURVE_POINTS
     assert set(curve[0]) == {"tick_ms", "net_equity_usd"}
     assert curve[-1] == {"tick_ms": 1_700_000_000_000 + 299 * 60_000, "net_equity_usd": 250_299.0}
+    # All-time: the launch tick survives thinning instead of being cut off by a tail window.
+    assert curve[0] == {"tick_ms": 1_700_000_000_000, "net_equity_usd": 250_000.0}
+
+
+def test_autopilot_equity_curve_thins_old_history_and_keeps_recent_ticks_dense():
+    hour, day = 3_600_000, 86_400_000
+    t0 = 1_795_000_000_000
+    # 90 days of 1h ticks: far more than the point budget.
+    ticks = [{"tick_ms": t0 + i * hour, "net_equity_usd": 250_000.0 + i} for i in range(90 * 24)]
+    curve = dash.autopilot_equity_curve(ticks, limit=120)
+    ts = [p["tick_ms"] for p in curve]
+    assert len(curve) == 120
+    assert ts == sorted(ts) and len(set(ts)) == len(ts)
+    assert ts[0] == t0  # fund launch
+    assert ts[-1] == ticks[-1]["tick_ms"]
+    # Last 24h keep every hourly tick (intraday risk tiles read them from this series).
+    last_day = [t for t in ts if t >= ts[-1] - day]
+    assert len(last_day) == 25
+    # Older history is spread across the whole life, not bunched at the end.
+    assert any(t < t0 + 30 * day for t in ts[1:])
+
+    # Short histories pass through untouched; tiny budgets still end on the latest tick.
+    assert dash.autopilot_equity_curve(ticks[:50], limit=120) == [
+        {"tick_ms": r["tick_ms"], "net_equity_usd": r["net_equity_usd"]} for r in ticks[:50]
+    ]
+    assert dash.autopilot_equity_curve(ticks, limit=2) == [
+        {"tick_ms": t0, "net_equity_usd": 250_000.0},
+        {"tick_ms": ticks[-1]["tick_ms"], "net_equity_usd": ticks[-1]["net_equity_usd"]},
+    ]

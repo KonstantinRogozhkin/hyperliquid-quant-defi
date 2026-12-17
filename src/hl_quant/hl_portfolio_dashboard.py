@@ -42,18 +42,28 @@ def _read_parquet_records(path: Path, limit: int | None = None, *, head: bool = 
 
 
 AUTOPILOT_EQUITY_CURVE_POINTS = 240
+# The latest window keeps every tick: intraday risk tiles plot the last 24h from this series.
+AUTOPILOT_EQUITY_CURVE_RECENT_MS = 2 * 86_400_000
 
 
 def autopilot_equity_curve(
-    ticks: list[dict[str, Any]], limit: int = AUTOPILOT_EQUITY_CURVE_POINTS
+    ticks: list[dict[str, Any]],
+    limit: int = AUTOPILOT_EQUITY_CURVE_POINTS,
+    *,
+    recent_ms: int = AUTOPILOT_EQUITY_CURVE_RECENT_MS,
 ) -> list[dict[str, float | int]]:
-    """Slim ``tick_ms`` / ``net_equity_usd`` pairs for Home charts.
+    """Slim ``tick_ms`` / ``net_equity_usd`` pairs covering the fund's whole life, for Home charts.
 
     The full ``autopilot_ticks`` rows carry ~25 fields each (~100 KB per overview); Home only plots
-    net equity over time, so it requests this compact series via ``?include=``.
+    net equity over time, so it requests this compact series via ``?include=``. When there are more
+    than ``limit`` ticks, the latest ``recent_ms`` window keeps up to half the budget at full
+    resolution and the older history is thinned to evenly spaced ticks that always include the
+    first one (fund launch).
     """
-    out: list[dict[str, float | int]] = []
-    for row in ticks[-limit:] if limit > 0 else []:
+    if limit <= 0:
+        return []
+    clean: list[dict[str, float | int]] = []
+    for row in ticks:
         raw_ts, raw_equity = row.get("tick_ms"), row.get("net_equity_usd")
         if raw_ts is None or raw_equity is None:
             continue
@@ -64,8 +74,28 @@ def autopilot_equity_curve(
             continue
         if ts <= 0 or not math.isfinite(equity) or equity <= 0:
             continue
-        out.append({"tick_ms": ts, "net_equity_usd": round(equity, 2)})
-    return out
+        clean.append({"tick_ms": ts, "net_equity_usd": round(equity, 2)})
+    clean.sort(key=lambda p: p["tick_ms"])
+    if len(clean) <= limit:
+        return clean
+    if limit == 1:
+        return clean[-1:]
+    cutoff = clean[-1]["tick_ms"] - recent_ms
+    n_recent = min(sum(1 for p in clean if p["tick_ms"] >= cutoff), max(1, limit // 2))
+    recent, older = clean[-n_recent:], clean[:-n_recent]
+    budget = limit - n_recent
+    if budget == 1:
+        return [older[0], *recent]
+    picks = sorted({round(i * (len(older) - 1) / (budget - 1)) for i in range(budget)})
+    return [older[i] for i in picks] + recent
+
+
+def _autopilot_equity_ticks(path: Path) -> list[dict[str, Any]]:
+    """Every fund tick's timestamp and net equity (only the two columns the equity curve needs)."""
+    df = _read_parquet_cached(path)
+    if df is None or df.empty or not {"tick_ms", "net_equity_usd"} <= set(df.columns):
+        return []
+    return df[["tick_ms", "net_equity_usd"]].to_dict("records")
 
 
 def _mask_dashboard_addr(addr: object) -> str:
@@ -279,7 +309,9 @@ def collect_dashboard_payload(data_root: Path) -> dict[str, Any]:
         "spot_perp_scan": spot_perp_scan,
         "autopilot": autopilot,
         "autopilot_ticks": autopilot_ticks,
-        "autopilot_equity_curve": autopilot_equity_curve(autopilot_ticks),
+        "autopilot_equity_curve": autopilot_equity_curve(
+            _autopilot_equity_ticks(data_root / "hl_autopilot" / "ticks.parquet")
+        ),
         "boros": boros_snap,
         "yield_stack": yield_snap,
         "frontier_history": frontier_hist,

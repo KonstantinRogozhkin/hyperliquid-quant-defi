@@ -236,7 +236,7 @@ describe("Stage 2 UX: Command Palette, Home Sparkline & Engines, Interactive Por
 
     // Daily equity history and allocated strategies use readable labels.
     expect(screen.getByTestId("simple-home")).toBeInTheDocument();
-    expect(screen.getByRole("img", { name: "Autopilot fund equity, UTC" })).toBeInTheDocument();
+    expect(screen.getByRole("img", { name: "Autopilot fund equity since launch, UTC" })).toBeInTheDocument();
     const enginesSec = screen.getByTestId("home-active-engines");
     expect(within(enginesSec).getByText("Spot + Perp Cash-and-Carry")).toBeInTheDocument();
     expect(within(enginesSec).getByText("HLP Community Vault Reserve")).toBeInTheDocument();
