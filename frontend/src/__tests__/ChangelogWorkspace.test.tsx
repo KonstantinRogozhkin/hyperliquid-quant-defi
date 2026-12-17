@@ -72,6 +72,7 @@ describe("ChangelogWorkspace & Release Timeline", () => {
     if (revision) expect(Number(revision)).toBe(Math.max(...CHANGELOG_ENTRIES[0].prs.map((pr) => pr.number)));
     expect(DAILY_VELOCITY.some((d) => d.date === "2026-12-09" && d.prs === 10)).toBe(true);
     expect(DAILY_VELOCITY.some((d) => d.date === "2026-12-10" && d.prs === 13)).toBe(true);
+    expect(DAILY_VELOCITY.some((d) => d.date === "2026-12-16" && d.prs === 29)).toBe(true);
   });
 
   it("maps /whats-new and /changelog routes bidirectionally", () => {
@@ -95,9 +96,15 @@ describe("ChangelogWorkspace & Release Timeline", () => {
     ).toBeInTheDocument();
     expect(screen.getByTestId("changelog-velocity-chart")).toBeInTheDocument();
     expect(
-      within(screen.getByTestId("changelog-velocity-chart")).getByText(/ТЕМП РАЗРАБОТКИ ЗА \d+ ДН/i),
+      within(screen.getByTestId("changelog-velocity-chart")).getByText(/ТЕМП РАЗРАБОТКИ ЗА \d+ Д(?:ЕНЬ|НЯ|НЕЙ)/i),
     ).toBeInTheDocument();
     expect(screen.getByTestId(`changelog-entry-${CHANGELOG_ENTRIES[0].id}`)).toBeInTheDocument();
+
+    // Dec 16 daily entry renders comparison, flow, and breakdown visualizations
+    expect(screen.getByTestId("changelog-visuals-daily-2026-12-16")).toBeInTheDocument();
+    expect(screen.getByTestId("changelog-vis-comparison-daily-2026-12-16")).toBeInTheDocument();
+    expect(screen.getByTestId("changelog-vis-flow-daily-2026-12-16")).toBeInTheDocument();
+    expect(screen.getByTestId("changelog-vis-breakdown-daily-2026-12-16")).toBeInTheDocument();
 
     const bar = screen.getByRole("button", { name: /^12 Dec:/ });
     await user.click(bar);
@@ -157,6 +164,12 @@ describe("ChangelogWorkspace & Release Timeline", () => {
     await user.click(screen.getByTestId("era-rail-genesis"));
     expect(screen.getByTestId(`changelog-entry-${CHANGELOG_ENTRIES[0].id}`)).toBeInTheDocument();
 
+    // Dec 16 daily entry renders comparison, flow, and breakdown visualizations
+    expect(screen.getByTestId("changelog-visuals-daily-2026-12-16")).toBeInTheDocument();
+    expect(screen.getByTestId("changelog-vis-comparison-daily-2026-12-16")).toBeInTheDocument();
+    expect(screen.getByTestId("changelog-vis-flow-daily-2026-12-16")).toBeInTheDocument();
+    expect(screen.getByTestId("changelog-vis-breakdown-daily-2026-12-16")).toBeInTheDocument();
+
     // Search by PR number (#176) auto-expands the PR ledger with clickable GitHub link
     const search = screen.getByTestId("changelog-search-input");
     await user.type(search, "#176");
@@ -179,5 +192,11 @@ describe("ChangelogWorkspace & Release Timeline", () => {
     expect(screen.getByText(/По этому фильтру релизов не найдено/i)).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: /Показать всю историю/i }));
     expect(screen.getByTestId(`changelog-entry-${CHANGELOG_ENTRIES[0].id}`)).toBeInTheDocument();
+
+    // Dec 16 daily entry renders comparison, flow, and breakdown visualizations
+    expect(screen.getByTestId("changelog-visuals-daily-2026-12-16")).toBeInTheDocument();
+    expect(screen.getByTestId("changelog-vis-comparison-daily-2026-12-16")).toBeInTheDocument();
+    expect(screen.getByTestId("changelog-vis-flow-daily-2026-12-16")).toBeInTheDocument();
+    expect(screen.getByTestId("changelog-vis-breakdown-daily-2026-12-16")).toBeInTheDocument();
   });
 });
