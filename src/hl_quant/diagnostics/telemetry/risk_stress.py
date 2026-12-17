@@ -22,6 +22,7 @@ from hl_quant.diagnostics.telemetry.lookthrough import (
     _extract_hip3_leg_venues,
     _is_non_crypto_symbol,
 )
+from hl_quant.common.portfolio_store import portfolio_store
 
 
 def _compute_venue_margin_headroom(data_root: Path, overview: dict[str, Any] | None) -> dict[str, float]:
@@ -30,9 +31,9 @@ def _compute_venue_margin_headroom(data_root: Path, overview: dict[str, Any] | N
     venue_locked: dict[str, float] = {}
     venue_equity: dict[str, float] = {}
 
-    ap_raw = ov["autopilot"] if isinstance(ov.get("autopilot"), dict) else _read_json(data_root / "hl_autopilot" / "state.json")
+    ap_raw = ov["autopilot"] if isinstance(ov.get("autopilot"), dict) else _read_json(portfolio_store(data_root).state)
     ap = (
-        normalize_autopilot_state(ap_raw, ticks_path=data_root / "hl_autopilot" / "ticks.parquet")
+        normalize_autopilot_state(ap_raw, ticks_path=portfolio_store(data_root).ticks)
         if isinstance(ap_raw, dict)
         else None
     )
@@ -145,8 +146,8 @@ def build_risk_stress_payload(
 ) -> dict[str, Any]:
     """Build ``GET /api/v1/risk/stress`` scenario & margin headroom report."""
     ov = overview or {}
-    ap = ov["autopilot"] if isinstance(ov.get("autopilot"), dict) else _read_json(data_root / "hl_autopilot" / "state.json")
-    ap_norm = normalize_autopilot_state(ap, ticks_path=data_root / "hl_autopilot" / "ticks.parquet") if isinstance(ap, dict) else {}
+    ap = ov["autopilot"] if isinstance(ov.get("autopilot"), dict) else _read_json(portfolio_store(data_root).state)
+    ap_norm = normalize_autopilot_state(ap, ticks_path=portfolio_store(data_root).ticks) if isinstance(ap, dict) else {}
     raw_eq = _opt_f((ap_norm or {}).get("gross_equity_usd"))
     master_eq = raw_eq if (raw_eq is not None and raw_eq > 0.0) else 250_000.0
     alloc_map = _autopilot_allocation_map(ap_norm if isinstance(ap_norm, dict) else None)

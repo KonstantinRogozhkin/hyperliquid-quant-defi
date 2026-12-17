@@ -32,6 +32,7 @@ from hl_quant.diagnostics.health_sla import (
     build_testnet_alo_diagnostics as build_testnet_alo_diagnostics,
     compute_job_phase_sla as compute_job_phase_sla,
 )
+from hl_quant.common.portfolio_store import portfolio_store
 
 
 def _make_invariant(
@@ -133,7 +134,7 @@ def evaluate_system_invariants(
     ap_state = (
         ov["autopilot"]
         if isinstance(ov.get("autopilot"), dict)
-        else (read_json_safe(data_root / "hl_autopilot" / "state.json") or {})
+        else (read_json_safe(portfolio_store(data_root).state) or {})
     )
     has_ap = bool(ap_state)
 
@@ -204,7 +205,7 @@ def evaluate_system_invariants(
     rebal_cost_from_log = sum(abs(_f(r.get("cost_usd"))) for r in rebal_24h)
     overlay_cost_24h = 0.0
     ticks_rebal_cost_24h = 0.0
-    ap_ticks_path = data_root / "hl_autopilot" / "ticks.parquet"
+    ap_ticks_path = portfolio_store(data_root).ticks
     if ap_ticks_path.is_file():
         try:
             from hl_quant.hl_analytics_risk import _read_parquet_cached
@@ -305,7 +306,7 @@ def evaluate_system_invariants(
     # can never hide a material (>0.5%) HLP deposit that occurred 24h–96h before a withdrawal.
     full_rebal_earliest_ms: int | None = None
     full_material_hlp_inc_ms: list[int] = []
-    ap_rebal_path = data_root / "hl_autopilot" / "rebalances.parquet"
+    ap_rebal_path = portfolio_store(data_root).rebalances
     if ap_rebal_path.is_file():
         try:
             from hl_quant.hl_analytics_risk import _read_parquet_cached

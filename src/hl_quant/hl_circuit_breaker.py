@@ -18,6 +18,7 @@ from typing import Any
 
 from hl_quant.common.io import read_json_safe as _read_json, write_json_atomic as _write_json_atomic
 from hl_quant.common.state_io import exclusive_directory, read_state
+from hl_quant.common.portfolio_store import portfolio_store
 
 
 def _f(v: object, default: float = 0.0) -> float:
@@ -153,7 +154,7 @@ def _evaluate_locked(data_root: Path, cfg: CircuitBreakerConfig, now_ms: int | N
 
     # 3. Autopilot NAV Guard
     if cfg.halt_on_autopilot_nav_guard:
-        ap_st = _read_json(data_root / "hl_autopilot" / "state.json")
+        ap_st = _read_json(portfolio_store(data_root).state)
         if isinstance(ap_st, dict) and isinstance(ap_st.get("risk_telemetry"), dict):
             if bool(ap_st["risk_telemetry"].get("nav_guard_triggered")):
                 if severity == "ok":

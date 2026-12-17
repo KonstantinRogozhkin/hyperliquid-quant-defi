@@ -292,3 +292,56 @@ def test_daemon_writes_to_the_isolated_snapshot_dir(tmp_path: Path, monkeypatch:
     assert summary["snapshot_path"] == str(out_dir / "snapshot.json")
     assert (out_dir / "snapshot.json").is_file()
     assert not (tmp_path / "hl_market_data_bus").exists()
+
+
+def test_live_overlay_estimates_every_virtual_portfolio_from_its_own_state(tmp_path: Path) -> None:
+    now = int(time.time() * 1000)
+    _seed_books(tmp_path, now)
+    _write_json(
+        tmp_path / "hl_live_marks" / "snapshot.json",
+        _snapshot(now, books={"HYPE": (62.0, now - 100)}, mids={"SOL": 145.0, "BTC": 49_000.0, "ETH": 2_100.0}),
+    )
+    # A neutral portfolio: half the primary's xs allocation and no Crisis-CTA legs of its own.
+    _write_json(
+        tmp_path / "hl_portfolios" / "evidence" / "state.json",
+        {"net_equity_usd": 100_000.0, "sleeve_allocations_usd": {"xs_funding_vr_paper": 10_200.0}},
+    )
+    # A directional portfolio holds its own CTA quantities, unrelated to the primary fund's.
+    _write_json(
+        tmp_path / "hl_portfolios" / "max_sharpe" / "state.json",
+        {
+            "net_equity_usd": 100_000.0,
+            "sleeve_allocations_usd": {"crisis_cta": 5_000.0},
+            "cta_state": {"positions_qty": {"ETH": 1.0}, "assets": {"ETH": {"mark_px": 2_000.0}}},
+        },
+    )
+    payload = _base_payload(now)
+    payload["portfolios"] += [
+        {"id": "pf_evidence", "equity_usd": 100_000.0, "pnl_usd": 0.0, "open_pnl_usd": None, "return_pct": 0.0},
+        {"id": "pf_max_sharpe", "equity_usd": 100_000.0, "pnl_usd": 0.0, "open_pnl_usd": None, "return_pct": 0.0},
+        # Not a valid portfolio id: never turned into a path.
+        {"id": "pf_../hl_autopilot", "equity_usd": 1.0, "pnl_usd": 0.0, "open_pnl_usd": None, "return_pct": 0.0},
+    ]
+    out = build_live_overlay(tmp_path, payload, now_ms=now)["portfolios"]
+    evidence = out["pf_evidence"]
+    assert evidence["pnl_basis"] == "estimate"
+    # The primary's BTC short (+100 live) is not the virtual portfolio's position.
+    assert evidence["delta_usd"] == pytest.approx(10_200.0 * 50.0 / 51_000.0, abs=0.01)
+    assert evidence["equity_usd"] == pytest.approx(100_010.0, abs=0.01)
+    sharpe = out["pf_max_sharpe"]
+    assert sharpe["pnl_basis"] == "estimate" and sharpe["delta_usd"] == 100.0  # 1 ETH * (2100 - 2000)
+    assert "pf_../hl_autopilot" not in out
+    # The primary fund keeps its own estimate.
+    assert out["autopilot"]["delta_usd"] == pytest.approx(20_400.0 * 50.0 / 51_000.0 + 100.0, abs=0.01)
+
+
+def test_virtual_portfolio_without_state_keeps_tick_values(tmp_path: Path) -> None:
+    now = int(time.time() * 1000)
+    _seed_books(tmp_path, now)
+    _write_json(tmp_path / "hl_live_marks" / "snapshot.json", _snapshot(now, books={"HYPE": (62.0, now)}, mids={"SOL": 145.0}))
+    payload = _base_payload(now)
+    payload["portfolios"].append(
+        {"id": "pf_risk_parity", "equity_usd": 100_000.0, "pnl_usd": 0.0, "open_pnl_usd": None, "return_pct": 0.0}
+    )
+    row = build_live_overlay(tmp_path, payload, now_ms=now)["portfolios"]["pf_risk_parity"]
+    assert row["pnl_basis"] == "tick" and row["delta_usd"] == 0.0 and row["equity_usd"] == 100_000.0

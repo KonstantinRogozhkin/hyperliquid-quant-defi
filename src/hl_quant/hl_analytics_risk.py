@@ -29,6 +29,8 @@ from hl_quant.common.io import dict_or_empty
 from hl_quant.common.parquet import read_parquet_cached as _read_parquet_cached
 from hl_quant.common.num import as_float as _f
 from hl_quant.domain.share_history import (
+    FUND_MGMT_FEE_PCT,
+    FUND_PERF_FEE_PCT,
     TRADING_DAYS_PER_YEAR,
     _inception_anchor_date_str,
     _period_key as _period_key,
@@ -46,6 +48,7 @@ from hl_quant.domain.strategy_registry import (
     experimental_analytics_ids,
     strategy_display_names,
 )
+from hl_quant.common.portfolio_store import portfolio_store
 
 MS_PER_DAY = 86_400_000
 # Never annualize a return measured over fewer than this many elapsed days: compounding a few hours
@@ -923,7 +926,7 @@ def _load_benchmarks(
     series = raw.get("benchmarks") or {}
     if not isinstance(series, dict):
         return {}
-    ap_state = _read_json(data_root / "hl_autopilot" / "state.json")
+    ap_state = _read_json(portfolio_store(data_root).state)
     ap_source_day: str | None = None
     if isinstance(ap_state, dict):
         marks_ms = int(_f(ap_state.get("cta_marks_ts_ms")))
@@ -1626,7 +1629,7 @@ def build_consolidated_risk_exposure(
     parquet_cache: dict[Path, pd.DataFrame] | None = None,
 ) -> dict[str, Any]:
     """Build Neutral-style consolidated Live Risk & Exposure telemetry across all active desk engines."""
-    ap = _read_json(data_root / "hl_autopilot" / "state.json")
+    ap = _read_json(portfolio_store(data_root).state)
     sp = _read_json(data_root / "hl_spot_perp_paper" / "state.json")
     cd = _read_json(data_root / "hl_cross_dex_paper" / "state.json")
     h3 = _read_json(data_root / "hl_hip3_paper" / "state.json")
@@ -2683,7 +2686,7 @@ def compute_strategy_readiness_and_capacity(
                 payback_fallback_reason = "no_costs_recorded_share_price_gte_1"
     elif sid == "crisis_cta":
         payback_formula = "cta_pnl_over_cost"
-        ap_st_cta = _read_json(data_root / "hl_autopilot" / "state.json") or {}
+        ap_st_cta = _read_json(portfolio_store(data_root).state) or {}
         cta_st = dict_or_empty(ap_st_cta.get("cta_state"))
         if cta_st:
             cta_pnl = _f(cta_st.get("cum_pnl_usd"))
@@ -2902,7 +2905,7 @@ def compute_strategy_readiness_and_capacity(
             if mm_lev > 0.0:
                 deployed_ntl = eq_s * mm_lev
     elif sid == "crisis_cta":
-        ap_st_cta = _read_json(data_root / "hl_autopilot" / "state.json") or {}
+        ap_st_cta = _read_json(portfolio_store(data_root).state) or {}
         cta_st = dict_or_empty(ap_st_cta.get("cta_state"))
         cta_alloc_u = _f((ap_st_cta.get("sleeve_allocations_usd") or {}).get("crisis_cta"), _f(row.get("equity_usd")))
         cta_w = dict_or_empty(cta_st.get("weights"))
@@ -2945,7 +2948,7 @@ def compute_strategy_readiness_and_capacity(
         "promoted_alpha_pool_paper": "promoted_alpha_pool_paper",
     }
     ap_sleeve_key = _analytics_to_ap_sleeve.get(sid)
-    ap_st = _read_json(data_root / "hl_autopilot" / "state.json")
+    ap_st = _read_json(portfolio_store(data_root).state)
     has_ap_state = isinstance(ap_st, dict)
     alloc_map = ap_st.get("sleeve_allocations_usd") if has_ap_state else None
     if ap_sleeve_key and isinstance(alloc_map, dict) and ap_sleeve_key in alloc_map and alloc_map[ap_sleeve_key] is not None:
@@ -2969,7 +2972,7 @@ def compute_strategy_readiness_and_capacity(
 def _effective_experimental_analytics_ids(data_root: Path) -> set[str]:
     """Return experimental analytics IDs that currently have zero live Autopilot capital allocation."""
     eff = set(EXPERIMENTAL_ANALYTICS_IDS)
-    ap_st = _read_json(data_root / "hl_autopilot" / "state.json") or {}
+    ap_st = _read_json(portfolio_store(data_root).state) or {}
     allocated: set[str] = set()
     alloc_map = ap_st.get("sleeve_allocations_usd")
     if isinstance(alloc_map, dict):
@@ -3222,7 +3225,7 @@ def _compute_row_pnl_bridge(
     rebal_cost = 0.0
 
     if rid == "autopilot":
-        st = _read_json(data_root / "hl_autopilot" / "state.json") or {}
+        st = _read_json(portfolio_store(data_root).state) or {}
         sc = _f(st.get("starting_capital_usd"), 250_000.0)
         gross_eq = _f(st.get("gross_equity_usd"), _f(st.get("equity_usd"), sc))
         net_eq = _f(st.get("net_equity_usd"), gross_eq)
@@ -3261,7 +3264,7 @@ def _compute_row_pnl_bridge(
         gross_funding = raw_gross_gain - idle_reserve_yield - gross_basis_mtm
         net_total_pnl = net_eq - sc
     elif rid == "crisis_cta":
-        ap_st = _read_json(data_root / "hl_autopilot" / "state.json") or {}
+        ap_st = _read_json(portfolio_store(data_root).state) or {}
         cta_st = dict_or_empty(ap_st.get("cta_state"))
         fees_abs = abs(_f(cta_st.get("cum_cost_usd")))
         net_total_pnl = _f(cta_st.get("cum_pnl_usd"))
@@ -3483,7 +3486,7 @@ def _compute_row_neutrality_audit(
         max_dir_pct = (max_dir_usd / eq) * 100.0 if eq > 0.0 else 0.0
         is_hedged = not any_unhedged
     elif rid == "crisis_cta":
-        ap_st = _read_json(data_root / "hl_autopilot" / "state.json") or {}
+        ap_st = _read_json(portfolio_store(data_root).state) or {}
         cta_st = dict_or_empty(ap_st.get("cta_state"))
         cta_w = dict_or_empty(cta_st.get("weights"))
         cta_alloc = max(eq, _f((ap_st.get("sleeve_allocations_usd") or {}).get("crisis_cta")), 0.0)
@@ -3729,11 +3732,11 @@ def build_desk_analytics_payload(
             "id": "autopilot",
             "name": STRATEGY_NAMES["autopilot"],
             "category": "Master Vault",
-            "ticks": data_root / "hl_autopilot" / "ticks.parquet",
-            "state": data_root / "hl_autopilot" / "state.json",
+            "ticks": portfolio_store(data_root).ticks,
+            "state": portfolio_store(data_root).state,
             "net_col": "net_equity_usd",
-            "mgmt": 1.0,
-            "perf": 10.0,
+            "mgmt": FUND_MGMT_FEE_PCT,
+            "perf": FUND_PERF_FEE_PCT,
         },
         {
             "id": "spot_perp",
@@ -3966,7 +3969,7 @@ def build_desk_analytics_payload(
         corr_inputs[spec["id"]] = ser
         ols_strat_inputs[spec["id"]] = (spec["name"], ser)
 
-    ap_doc_cta = _read_json(data_root / "hl_autopilot" / "state.json")
+    ap_doc_cta = _read_json(portfolio_store(data_root).state)
     if isinstance(ap_doc_cta, dict):
         cta_st = dict_or_empty(ap_doc_cta.get("cta_state"))
         cta_alloc = _f((ap_doc_cta.get("sleeve_allocations_usd") or {}).get("crisis_cta"))
@@ -3988,7 +3991,7 @@ def build_desk_analytics_payload(
             cta_intra_dates: list[str] = []
             cta_intra_shares: list[float] = []
             has_compounded_cta = False
-            ap_ticks_cta = _read_parquet_cached(data_root / "hl_autopilot" / "ticks.parquet", parquet_cache)
+            ap_ticks_cta = _read_parquet_cached(portfolio_store(data_root).ticks, parquet_cache)
             if ap_ticks_cta is not None and not ap_ticks_cta.empty:
                 ts_col_cta = next((c for c in ("tick_ms", "ts_ms") if c in ap_ticks_cta.columns), None)
                 if ts_col_cta:
@@ -4292,7 +4295,7 @@ def build_desk_analytics_payload(
                 data_root, "autopilot", row, tier0_apr=tier0_apr, parquet_cache=parquet_cache
             )
             # Compute historical compounding Tier-0 lending benchmark over Autopilot's observed tick span
-            ap_ticks_df = _read_parquet_cached(data_root / "hl_autopilot" / "ticks.parquet", parquet_cache)
+            ap_ticks_df = _read_parquet_cached(portfolio_store(data_root).ticks, parquet_cache)
             # Match the P&L board's inclusive, request-relative windows even between fund ticks.
             for period in ("24h", "7d"):
                 _, cutoff = resolve_window_cutoff_ms(period, now_ms=observed_ms)
@@ -4305,7 +4308,7 @@ def build_desk_analytics_payload(
                     row["gross_returns"][period] = (
                         round((gross[1] / gross[0] - 1.0) * 100, 2) if gross and gross[0] > 0 else None
                     )
-            ap_st_t0 = _read_json(data_root / "hl_autopilot" / "state.json") or {}
+            ap_st_t0 = _read_json(portfolio_store(data_root).state) or {}
             ap_start_cap = max(_f(ap_st_t0.get("starting_capital_usd"), 250_000.0), 1.0)
             ap_net_eq = _f(ap_st_t0.get("net_equity_usd"), _f(row.get("equity_usd"), ap_start_cap))
             ap_net_ret_pct = ((ap_net_eq / ap_start_cap) - 1.0) * 100.0

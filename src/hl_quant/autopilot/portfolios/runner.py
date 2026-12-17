@@ -59,6 +59,14 @@ def run_portfolio_ticks(
             results[spec.id] = {"status": "failed", "error": type(exc).__name__}
             continue
         state = res.get("state") or {}
+        if str(res.get("status") or "ok") != "duplicate_tick_skipped":
+            try:
+                # The compare page reads this snapshot instead of rebuilding the curve on every request.
+                from hl_quant.hl_portfolio_compare import write_virtual_performance
+
+                write_virtual_performance(data_root, spec)
+            except Exception as exc:  # noqa: BLE001 - the API falls back to computing it on request
+                logger.warning("portfolio %s performance snapshot failed: %s", spec.id, safe_exc_summary(exc))
         results[spec.id] = {
             "status": str(res.get("status") or "ok"),
             "last_tick_ms": as_int(state.get("last_tick_ms")),

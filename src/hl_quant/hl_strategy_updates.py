@@ -18,6 +18,7 @@ from hl_quant.domain.strategy_registry import (
     strategy_mandates,
     updates_route_aliases,
 )
+from hl_quant.common.portfolio_store import portfolio_store
 
 # Mandate cards and legacy route aliases are derived from the strategy registry SSOT
 # (``hl_quant.domain.strategy_registry``); names, contents and key order are unchanged.
@@ -106,7 +107,7 @@ def build_strategy_updates_feed(
             }
         )
 
-    rebal_p = data_root / "hl_autopilot" / "rebalances.parquet"
+    rebal_p = portfolio_store(data_root).rebalances
     rebalances = ar._read_parquet_cached(rebal_p) if include_fund else None
     if rebalances is not None:
         try:
@@ -224,11 +225,6 @@ def _strategy_series(analytics: dict[str, Any], strategy_id: str) -> list[dict[s
         }
         for i, d in enumerate(dates)
     ]
-
-
-def crisis_cta_positions(fund_state: dict[str, Any] | None) -> list[dict[str, Any]]:
-    """Crisis-CTA legs held inside one fund's ``state.json`` (the primary fund or a virtual portfolio)."""
-    return position_rows("crisis_cta", fund_state)
 
 
 def read_strategy_positions(

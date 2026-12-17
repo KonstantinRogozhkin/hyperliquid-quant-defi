@@ -13,10 +13,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, fields, replace
 from pathlib import Path
-import re
 from typing import Any
-
-import yaml
 
 from hl_quant.autopilot.config import DEFAULT_BASE_WEIGHTS
 from hl_quant.autopilot.evidence_allocation import EvidencePolicy
@@ -28,6 +25,8 @@ from hl_quant.autopilot.risk_budget import (
     FixedTargetPolicy,
     PaperRiskPolicy,
 )
+from hl_quant.common.config_loader import load_yaml_config
+from hl_quant.common.portfolio_store import PORTFOLIOS_DIR, PRIMARY_ID, is_portfolio_id, portfolio_store
 from hl_quant.autopilot.portfolios.allocators import (
     ALLOCATORS,
     EvidencePortfolioPolicy,
@@ -35,8 +34,6 @@ from hl_quant.autopilot.portfolios.allocators import (
     StatisticalPolicy,
 )
 
-PORTFOLIOS_DIR = "hl_portfolios"
-PRIMARY_ID = "autopilot"
 RUNNERS = ("primary", "virtual")
 RISK_PROFILES: dict[str, PaperRiskPolicy] = {
     "paper": PaperRiskPolicy(),
@@ -45,7 +42,6 @@ RISK_PROFILES: dict[str, PaperRiskPolicy] = {
 }
 FIXED_PRESETS = {"v1": V1_TARGETS}
 SLEEVES = frozenset(DEFAULT_BASE_WEIGHTS) | {"hyperevm_yield_stack"}
-_ID = re.compile(r"^[a-z][a-z0-9_]{1,39}$")
 _LIMIT_FIELDS = frozenset(f.name for f in fields(PaperRiskPolicy))
 _EVIDENCE_PARAMS = frozenset(f.name for f in fields(EvidencePolicy)) - _LIMIT_FIELDS - {"allocator"}
 _STAT_PARAMS = frozenset(
@@ -81,7 +77,7 @@ class PortfolioSpec:
         return self.runner == "primary"
 
     def state_dir(self, data_root: Path) -> Path:
-        return data_root / "hl_autopilot" if self.is_primary else data_root / PORTFOLIOS_DIR / self.id
+        return portfolio_store(data_root, self.id).root
 
 
 def _sleeve_weights(raw: Any, where: str) -> tuple[tuple[str, float], ...]:
@@ -187,8 +183,8 @@ def parse_portfolio(doc: Any, where: str) -> PortfolioSpec:
     if not isinstance(doc, dict):
         raise PortfolioConfigError(f"{where}: expected a mapping")
     pid = str(doc.get("id") or "")
-    if not _ID.match(pid):
-        raise PortfolioConfigError(f"{where}: id must match {_ID.pattern}")
+    if not is_portfolio_id(pid):
+        raise PortfolioConfigError(f"{where}: id must match ^[a-z][a-z0-9_]{{1,39}}$")
     runner = str(doc.get("runner") or "virtual")
     if runner not in RUNNERS:
         raise PortfolioConfigError(f"{where}: runner must be one of {list(RUNNERS)}")
@@ -220,8 +216,11 @@ def load_portfolio_specs(config_root: Path) -> list[PortfolioSpec]:
     specs: list[PortfolioSpec] = []
     seen: set[str] = set()
     for path in sorted(directory.glob("*.yaml")) if directory.is_dir() else ():
-        with path.open(encoding="utf-8") as fh:
-            doc = yaml.safe_load(fh)
+        try:
+            # The shared loader: safe_load plus the protected-key check every config file must pass.
+            doc = load_yaml_config(path)
+        except ValueError as exc:  # a non-mapping root or a protected (secret / execution) key
+            raise PortfolioConfigError(f"{path.name}: {exc}") from exc
         spec = parse_portfolio(doc, path.name)
         if spec.id in seen:
             raise PortfolioConfigError(f"{path.name}: duplicate portfolio id {spec.id!r}")
@@ -236,6 +235,7 @@ __all__ = [
     "PortfolioConfigError",
     "PortfolioSpec",
     "build_policy",
+    "is_portfolio_id",
     "load_portfolio_specs",
     "parse_portfolio",
 ]

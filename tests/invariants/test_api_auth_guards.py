@@ -51,6 +51,7 @@ PUBLIC_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("GET", "/api/v1/autopilot"),
         ("GET", "/api/v1/portfolios"),
         ("GET", "/api/v1/portfolios/live"),
+        ("GET", "/api/v1/portfolios/{portfolio_id}"),
         ("GET", "/api/v1/analytics"),
         ("GET", "/api/v1/payback"),
         ("GET", "/api/v1/events/latest"),

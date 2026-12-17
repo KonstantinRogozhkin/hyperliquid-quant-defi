@@ -27,6 +27,7 @@ from hl_quant.hl_funding_survival import (
     estimate_funding_survival_curve as estimate_funding_survival_curve,
 )
 from hl_quant.common.io import dict_or_empty, read_json_safe
+from hl_quant.common.portfolio_store import portfolio_store
 
 EXPERIMENTAL_STRATEGY_IDS: frozenset[str] = frozenset(
     {"metamodel_paper", "testnet_alo_live", "mm_paper_queue"}
@@ -1772,8 +1773,8 @@ def build_payback_payload(
     autopilot = ov.get("autopilot")
     if not isinstance(autopilot, dict):
         autopilot = normalize_autopilot_state(
-            read_json_safe(data_root / "hl_autopilot" / "state.json"),
-            ticks_path=data_root / "hl_autopilot" / "ticks.parquet",
+            read_json_safe(portfolio_store(data_root).state),
+            ticks_path=portfolio_store(data_root).ticks,
         )
     sp_state = ov["spot_perp_paper"] if isinstance(ov.get("spot_perp_paper"), dict) else read_json_safe(data_root / "hl_spot_perp_paper" / "state.json")
     cd_state = ov["cross_dex_paper"] if isinstance(ov.get("cross_dex_paper"), dict) else read_json_safe(data_root / "hl_cross_dex_paper" / "state.json")
@@ -1787,7 +1788,7 @@ def build_payback_payload(
     tn_hwm = read_json_safe(data_root / "hl_testnet_hwm.json") or {}
     tn_audit_recent = ov["testnet_audit_recent"] if isinstance(ov.get("testnet_audit_recent"), list) else []
 
-    ap_ticks_df = _read_parquet_cached(data_root / "hl_autopilot" / "ticks.parquet")
+    ap_ticks_df = _read_parquet_cached(portfolio_store(data_root).ticks)
     sp_ticks_df = _read_parquet_cached(data_root / "hl_spot_perp_paper" / "ticks.parquet")
     cd_ticks_df = _read_parquet_cached(data_root / "hl_cross_dex_paper" / "ticks.parquet")
     h3_ticks_df = _read_parquet_cached(data_root / "hl_hip3_paper" / "ticks.parquet")
@@ -3706,7 +3707,7 @@ def build_payback_payload(
     # Dynamically graduate any experimental sleeve into Core if Autopilot actually allocates >$1 (>0.01%) to it
     allocated_sleeves: set[str] = set()
     zero_target_sleeves: set[str] = set()
-    raw_ap_state = read_json_safe(data_root / "hl_autopilot" / "state.json") or {}
+    raw_ap_state = read_json_safe(portfolio_store(data_root).state) or {}
     for alloc_map in (
         (autopilot.get("sleeve_allocations_usd") if isinstance(autopilot, dict) else None),
         raw_ap_state.get("sleeve_allocations_usd"),

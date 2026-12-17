@@ -1995,6 +1995,17 @@
     "live_positions": 2,
     "stale_positions": 0,
     "positions": []
+   },
+   "pf_evidence": {
+    "pnl_basis": "tick",
+    "delta_usd": 0.0,
+    "equity_usd": 100420.0,
+    "pnl_usd": 412.0,
+    "open_pnl_usd": 5.3,
+    "return_pct": 0.42,
+    "live_positions": 0,
+    "stale_positions": 0,
+    "positions": []
    }
   }
  },

@@ -14,6 +14,7 @@ from typing import Any
 
 from hl_quant.common.io import dict_or_empty, read_json_safe
 from hl_quant.domain.strategy_registry import strategy_mode_overrides
+from hl_quant.common.portfolio_store import portfolio_store
 
 # Legacy private aliases kept for backward-compatible re-exports
 # (canonical implementations live in ``hl_quant.common``).
@@ -398,7 +399,7 @@ def resolve_window_cutoff_ms(
 def resolve_tier0_benchmark_apr(data_root: Path, overview: dict[str, Any] | None = None) -> float:
     """Resolve current Tier-0 Lending benchmark APR (%) for capital-efficiency comparisons."""
     ov = overview or {}
-    ap = ov["autopilot"] if isinstance(ov.get("autopilot"), dict) else read_json_safe(data_root / "hl_autopilot" / "state.json")
+    ap = ov["autopilot"] if isinstance(ov.get("autopilot"), dict) else read_json_safe(portfolio_store(data_root).state)
     if isinstance(ap, dict):
         rt = dict_or_empty(ap.get("risk_telemetry"))
         t0 = _opt_f(rt.get("tier0_lending_apr_pct"))

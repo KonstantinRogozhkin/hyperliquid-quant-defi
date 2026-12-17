@@ -37,6 +37,7 @@ from hl_quant.portfolio.funding import settle_funding
 from hl_quant import strategy_sandbox as ss
 from hl_quant.common.io import dict_or_empty
 from hl_quant.common.parquet import read_parquet_cached
+from hl_quant.common.portfolio_store import portfolio_store
 from hl_quant.promoted_evaluation import evaluate_signals
 
 __all__ = [
@@ -1934,7 +1935,7 @@ def evaluate_promoted_pool_graduation(
 
 def _read_autopilot_pool_weights(data_root: Path) -> tuple[float | None, float | None, bool]:
     """Read current Autopilot actual & target weight (%) for ``promoted_alpha_pool_paper``."""
-    ap_raw = _read_json_dict(data_root / "hl_autopilot" / "state.json")
+    ap_raw = _read_json_dict(portfolio_store(data_root).state)
     if not ap_raw:
         return None, None, False
     from hl_quant.autopilot.risk_budget import QUARANTINE
@@ -2013,7 +2014,7 @@ def _evidence_thresholds(policy: PromotedAlphaPolicy) -> dict[str, float]:
 
 def _read_autopilot_pool_cum_pnl(data_root: Path) -> float | None:
     """What the pool has earned or lost for the fund since inception (Autopilot's own ledger)."""
-    ap_raw = _read_json_dict(data_root / "hl_autopilot" / "state.json")
+    ap_raw = _read_json_dict(portfolio_store(data_root).state)
     pnl = ap_raw.get("sleeve_cum_pnl_usd") if ap_raw else None
     return round(_f(pnl.get("promoted_alpha_pool_paper"), 0.0), 2) if isinstance(pnl, Mapping) else None
 

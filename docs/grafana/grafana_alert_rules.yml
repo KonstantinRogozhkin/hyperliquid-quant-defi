@@ -341,6 +341,34 @@ groups:
             datasourceUid: __expr__
             model: { type: threshold, expression: A, conditions: [{ evaluator: { type: gt, params: [0] } }], refId: C }
 
+      - uid: hl-warn-fund-portfolio-tick
+        title: "Fund Virtual Portfolio Tick Failing or Stale"
+        condition: C
+        for: 15m
+        noDataState: OK
+        execErrState: Alerting
+        labels:
+          severity: warning
+          service: hyperliquid-quant-defi
+        annotations:
+          summary: "A virtual portfolio of the fund failed its tick or has not ticked for 3h"
+        data:
+          - refId: A
+            relativeTimeRange: { from: 300, to: 0 }
+            datasourceUid: prometheus
+            model:
+              expr: >-
+                (max((hl_fund_portfolio_tick_ok == bool 0)
+                  and on() hl_artifact_enabled{artifact="autopilot"} == 1) or vector(0))
+                +
+                (max((hl_fund_portfolio_last_tick_age_seconds > bool 10800)
+                  and on() hl_artifact_enabled{artifact="autopilot"} == 1) or vector(0))
+              instant: true
+              refId: A
+          - refId: C
+            datasourceUid: __expr__
+            model: { type: threshold, expression: A, conditions: [{ evaluator: { type: gt, params: [0] } }], refId: C }
+
       - uid: hl-warn-artifact-stale
         title: "WARNING: Telemetry Artifact Stale (> 6h) or Missing"
         condition: C

@@ -42,6 +42,7 @@ from hl_quant.autopilot.tick_inputs import TickContext, _backfill_tick_history, 
 from hl_quant.common.io import write_json_atomic
 from hl_quant.common.num import as_float, as_int
 from hl_quant.storage.fund_ledger import fund_tick
+from hl_quant.common.portfolio_store import portfolio_store
 
 
 def run_autopilot_tick(
@@ -65,7 +66,7 @@ def run_autopilot_tick(
 
     ``durable=False`` skips fsync and commit digests; only for scratch ledgers discarded on failure.
     """
-    directory = state_dir or (data_root / "hl_autopilot")
+    directory = state_dir or (portfolio_store(data_root).root)
     with fund_tick(directory, durable=durable) as stage:
         return _run_autopilot_tick_locked(
             client,

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from pathlib import Path
 
 import numpy as np
@@ -21,6 +22,8 @@ from hl_quant.autopilot.portfolios.allocators import (
     track_stats,
 )
 from hl_quant.autopilot.portfolios.spec import PortfolioConfigError, parse_portfolio
+from hl_quant.autopilot.portfolios.summary import fund_portfolios_summary
+from hl_quant.metrics import render_prometheus_metrics
 from hl_quant.hl_portfolio_compare import build_portfolio_compare_payload
 
 REPO_CONFIG = Path(__file__).resolve().parents[1] / "config"
@@ -288,6 +291,13 @@ def test_portfolios_tick_in_their_own_ledgers_on_the_fund_snapshot(tmp_path: Pat
     assert not (root / "hl_portfolios" / "risk_parity").exists()
     last_run = read_json_safe(root / "hl_portfolios" / "last_run.json")
     assert last_run is not None and last_run["ts_ms"] == T0 + 2 * 3_600_000
+    summary = fund_portfolios_summary(root)
+    assert summary is not None and summary["last_run_ms"] == T0 + 2 * 3_600_000
+    assert set(summary["portfolios"]) == {"evidence", "max_sharpe"}
+    for row in summary["portfolios"].values():
+        assert row["status"] == "ok" and row["last_tick_ms"] == T0 + 2 * 3_600_000
+        assert row["net_equity_usd"] and row["net_equity_usd"] > 0.0
+        assert row["below_hwm_pct"] is not None and row["below_hwm_pct"] <= 0.0
 
     payload = build_portfolio_compare_payload(root, analytics={}, portfolio_specs=specs)
     by_id = {p["id"]: p for p in payload["portfolios"]}
@@ -317,8 +327,40 @@ def test_one_failing_portfolio_does_not_stop_the_others(tmp_path: Path, monkeypa
     out = run_portfolio_ticks(root, cfg, {k: dict(v) for k, v in MARKET.items()}, specs, now_ms=T0)
     assert out["evidence"] == {"status": "failed", "error": "RuntimeError"}
     assert out["max_sharpe"]["status"] == "ok"
+    # The failure is visible in /metrics next to the healthy portfolio.
+    summary = fund_portfolios_summary(root)
+    text = render_prometheus_metrics(
+        {"fund_portfolios": summary}, now_utc=datetime.fromtimestamp(T0 / 1000 + 600, tz=timezone.utc)
+    )
+    assert 'hl_fund_portfolio_tick_ok{portfolio_id="evidence"} 0' in text
+    assert 'hl_fund_portfolio_tick_ok{portfolio_id="max_sharpe"} 1' in text
+    assert 'hl_fund_portfolio_last_tick_age_seconds{portfolio_id="max_sharpe"} 600' in text
+    assert "hl_fund_portfolios_last_run_age_seconds 600" in text
     with pytest.raises(ValueError):
         run_portfolio_ticks(root, cfg, {}, specs, now_ms=T0)
+
+
+def test_portfolio_files_go_through_the_shared_config_validator(tmp_path: Path) -> None:
+    folder = tmp_path / "portfolios"
+    folder.mkdir()
+    doc = yaml.safe_load((REPO_CONFIG / "portfolios" / "evidence.yaml").read_text(encoding="utf-8"))
+    (folder / "evidence.yaml").write_text(yaml.safe_dump({**doc, "private_key": "x"}), encoding="utf-8")
+    with pytest.raises(PortfolioConfigError, match="security_protected_config_key"):
+        load_portfolio_specs(tmp_path)
+    (folder / "evidence.yaml").write_text("- not a mapping\n", encoding="utf-8")
+    with pytest.raises(PortfolioConfigError, match="mapping"):
+        load_portfolio_specs(tmp_path)
+
+
+def test_no_summary_before_the_first_portfolio_run(tmp_path: Path) -> None:
+    assert fund_portfolios_summary(tmp_path) is None
+    assert "hl_fund_portfolio" not in render_prometheus_metrics({"fund_portfolios": None})
+
+
+def test_portfolio_run_invalidates_the_api_cache() -> None:
+    from hl_quant.api.app import _BATCH_EXTRA_CACHE_PATHS
+
+    assert "hl_portfolios/last_run.json" in _BATCH_EXTRA_CACHE_PATHS
 
 
 def test_broken_portfolio_config_hides_only_the_virtual_portfolios(tmp_path: Path, monkeypatch) -> None:
@@ -330,3 +372,76 @@ def test_broken_portfolio_config_hides_only_the_virtual_portfolios(tmp_path: Pat
     monkeypatch.setattr(compare, "CONFIG_ROOT", tmp_path)
     payload = compare.build_portfolio_compare_payload(tmp_path, analytics={})
     assert payload["portfolios"] == []
+
+
+def _ticked_root(tmp_path: Path) -> tuple[Path, list]:
+    root = tmp_path / "paper"
+    _seed(root)
+    cfg = AutopilotConfig(enforce_readiness_caps=True)
+    specs = _specs(tmp_path)
+    for hour in range(3):
+        now = T0 + hour * 3_600_000
+        market = {k: dict(v) for k, v in MARKET.items()}
+        res = run_autopilot_tick(
+            data_root=root, cfg=cfg, now_ms=now, risk_policy=PRODUCTION_RISK_POLICY, market_snapshot=dict(market)
+        )
+        run_portfolio_ticks(root, cfg, market, specs, now_ms=res["state"]["last_tick_ms"])
+    return root, specs
+
+
+def test_worker_writes_the_performance_snapshot_the_api_reads(tmp_path: Path, monkeypatch) -> None:
+    from hl_quant import hl_portfolio_compare as compare
+
+    root, specs = _ticked_root(tmp_path)
+    for pid in ("evidence", "max_sharpe"):
+        perf = read_json_safe(root / "hl_portfolios" / pid / "performance.json")
+        assert perf is not None and perf["last_tick_ms"] == T0 + 2 * 3_600_000
+        assert perf["row"]["id"] == f"pf_{pid}" and perf["curve"]["dates"]
+    computed = build_portfolio_compare_payload(root, analytics={}, portfolio_specs=specs)
+
+    # With fresh snapshots the request computes nothing.
+    def _boom(*_a, **_kw):
+        raise AssertionError("computed on request")
+
+    monkeypatch.setattr(compare, "virtual_performance", _boom)
+    stored = build_portfolio_compare_payload(root, analytics={}, portfolio_specs=specs)
+    pick = lambda payload: {p["id"]: (p["return_pct"], p["curve"]) for p in payload["portfolios"]}  # noqa: E731
+    assert pick(stored) == pick(computed)
+
+    # A snapshot from an older tick is ignored and the row is computed again.
+    monkeypatch.undo()
+    perf_path = root / "hl_portfolios" / "evidence" / "performance.json"
+    stale = read_json_safe(perf_path)
+    write_json_atomic(perf_path, {**stale, "last_tick_ms": T0, "row": {**stale["row"], "name": "stale"}})
+    again = {p["id"]: p for p in build_portfolio_compare_payload(root, analytics={}, portfolio_specs=specs)["portfolios"]}
+    assert again["pf_evidence"]["name"] != "stale"
+
+
+def test_portfolio_detail_route_serves_every_fund_portfolio(tmp_path: Path, monkeypatch) -> None:
+    from fastapi.testclient import TestClient
+
+    from hl_quant import hl_portfolio_compare as compare
+    from hl_quant.api.app import create_app
+
+    root, specs = _ticked_root(tmp_path)
+    write_json_atomic(
+        root / "hl_portfolios" / "max_sharpe" / "risk_watch.json",
+        {"ts_ms": T0, "budget": {"mode": "normal"}, "price_checkpoints": {"x": {"BTC": 1.0}}},
+    )
+    monkeypatch.setattr(compare, "_load_specs", lambda _root: specs)
+    client = TestClient(create_app(data_root=root, warmup=False))
+    resp = client.get("/api/v1/portfolios/pf_max_sharpe")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["portfolio_id"] == "max_sharpe" and body["is_primary"] is False
+    assert body["spec"]["allocator"] == "max_sharpe" and isinstance(body["spec"]["limits"], dict)
+    assert body["row"]["id"] == "pf_max_sharpe" and body["row"]["curve"]
+    assert body["state"]["last_tick_ms"] == T0 + 2 * 3_600_000
+    assert len(body["ticks"]) == 3
+    assert body["risk_watch"] == {"ts_ms": T0, "budget": {"mode": "normal"}}  # fallback prices stay private
+    primary = client.get("/api/v1/portfolios/autopilot")
+    assert primary.status_code == 200 and primary.json()["is_primary"] is True
+    for missing in ("pf_risk_parity", "pf_nope", "xs_funding_vr_paper", "pf_..%2Fhl_autopilot"):
+        assert client.get(f"/api/v1/portfolios/{missing}").status_code == 404, missing
+    # The live overlay route keeps its own path.
+    assert client.get("/api/v1/portfolios/live").status_code == 200
