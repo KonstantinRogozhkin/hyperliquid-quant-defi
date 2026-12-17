@@ -244,6 +244,9 @@ class InProcessLoopRunner:
         self.alert_cooldown_s = max(0.0, float(alert_cooldown_s))
         self.started_at_utc = datetime.now(tz=timezone.utc)
         self._last_run_mono: dict[str, float] = {}
+        # A handler that outlived its timeout keeps running in its own thread (Python cannot kill it); the job
+        # is not started again until that thread ends, so two runs of one job never overlap.
+        self._stuck_runs: dict[str, threading.Thread] = {}
         self._last_job_ok: dict[str, bool] = {}
         self._last_ok_logged_ts: dict[str, float] = {}
         self._alerted_failed_jobs: set[str] = set()
@@ -448,6 +451,36 @@ class InProcessLoopRunner:
             finally:
                 _release_file_lock(lock_fd)
 
+    def _call_with_deadline(self, job: InProcessJobSpec) -> Any:
+        """Run ``job.handler`` and wait at most ``job.timeout_s``; a slow handler fails the run, not the loop.
+
+        ``timeout_s <= 0`` runs the handler inline with no deadline.
+        """
+        if job.timeout_s <= 0:
+            return job.handler(self.data_dir)
+        stuck = self._stuck_runs.get(job.name)
+        if stuck is not None:
+            if stuck.is_alive():
+                raise TimeoutError("previous_run_still_running")
+            del self._stuck_runs[job.name]
+        box: dict[str, Any] = {}
+
+        def _target() -> None:
+            try:
+                box["out"] = job.handler(self.data_dir)
+            except BaseException as exc:  # noqa: BLE001 - re-raised in the caller's thread below
+                box["exc"] = exc
+
+        worker = threading.Thread(target=_target, name=f"hl-inprocess-job-{job.name}", daemon=True)
+        worker.start()
+        worker.join(timeout=job.timeout_s)
+        if worker.is_alive():
+            self._stuck_runs[job.name] = worker
+            raise TimeoutError(f"timeout_after_{job.timeout_s:g}s")
+        if "exc" in box:
+            raise box["exc"]
+        return box.get("out")
+
     def run_job(self, job: InProcessJobSpec, *, now_utc: datetime | None = None) -> InProcessRunResult:
         """Execute one registered job directly in-process and persist run/status telemetry."""
         start_dt = now_utc or datetime.now(tz=timezone.utc)
@@ -456,7 +489,7 @@ class InProcessLoopRunner:
         detail = ""
         error: str | None = None
         try:
-            out = job.handler(self.data_dir)
+            out = self._call_with_deadline(job)
             if isinstance(out, dict):
                 ok = bool(out.get("ok", True))
                 detail = str(out.get("detail") or "")
