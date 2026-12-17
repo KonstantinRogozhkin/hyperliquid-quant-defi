@@ -23,7 +23,7 @@ import yaml
 from hl_quant.autopilot.trial_view import trial_scoreboard
 from hl_quant.common.io import dict_or_empty, read_json_safe
 from hl_quant.common.num import opt_finite_float
-from hl_quant.domain.share_history import calculate_share_history
+from hl_quant.domain.share_history import FUND_MGMT_FEE_PCT, FUND_PERF_FEE_PCT, calculate_share_history
 from hl_quant.domain.strategy_registry import STRATEGY_REGISTRY
 from hl_quant.autopilot.portfolios.promotion import LEDGER_COLUMNS, promotion_gate
 from hl_quant.autopilot.portfolios.spec import PortfolioConfigError, PortfolioSpec, load_portfolio_specs
@@ -318,8 +318,8 @@ def _virtual_portfolios(data_root: Path, specs: list[PortfolioSpec]) -> dict[str
             ticks,
             state,
             net_col="net_equity_usd",
-            mgmt_fee_pct=1.0,
-            perf_fee_pct=10.0,
+            mgmt_fee_pct=FUND_MGMT_FEE_PCT,
+            perf_fee_pct=FUND_PERF_FEE_PCT,
             is_autopilot=True,
             today_utc=today,
         )
@@ -334,8 +334,8 @@ def _virtual_portfolios(data_root: Path, specs: list[PortfolioSpec]) -> dict[str
             gross_shares=history.gross,
             net_shares=history.net,
             equity_usd=history.equity_usd,
-            mgmt_fee_pct=1.0,
-            perf_fee_pct=10.0,
+            mgmt_fee_pct=FUND_MGMT_FEE_PCT,
+            perf_fee_pct=FUND_PERF_FEE_PCT,
             is_benchmark=False,
             inception_share=1.0,
             intraday_dates=history.tick_dates or None,

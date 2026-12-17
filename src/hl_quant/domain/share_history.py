@@ -13,6 +13,9 @@ import pandas as pd
 from hl_quant.common.num import as_float, opt_finite_float
 
 TRADING_DAYS_PER_YEAR = 365.0
+# Fee terms of every fund portfolio (the Autopilot and each virtual portfolio): 1% management, 10% HWM performance.
+FUND_MGMT_FEE_PCT = 1.0
+FUND_PERF_FEE_PCT = 10.0
 
 
 def _to_utc_dt(raw: str) -> datetime | None:
@@ -340,7 +343,7 @@ def fund_ledger(ticks: pd.DataFrame | None, state: dict[str, Any]) -> FundLedger
             return None
         ticks = ticks.assign(equity_usd=ticks[column])
     history = calculate_share_history(
-        ticks, state, net_col="net_equity_usd", mgmt_fee_pct=1.0, perf_fee_pct=10.0,
+        ticks, state, net_col="net_equity_usd", mgmt_fee_pct=FUND_MGMT_FEE_PCT, perf_fee_pct=FUND_PERF_FEE_PCT,
         is_autopilot=True, today_utc="",
     )
     return history.fund if history else None

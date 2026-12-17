@@ -31,6 +31,7 @@ from typing import Any
 from fastapi import FastAPI, Request, Response
 
 from hl_quant.api.analytics_cache import AnalyticsCache, AnalyticsVersion
+from hl_quant.autopilot.portfolios.summary import fund_portfolios_summary
 from hl_quant.autopilot.trial_view import trial_scoreboard
 from hl_quant.live_desk import LiveDeskService, SiweAuthManager
 
@@ -377,6 +378,7 @@ def build_api_context(
         payload["autopilot_trial"] = trial_scoreboard(
             api._read_json(resolved_data_root / "hl_autopilot" / "forward_trial" / "summary.json")
         )
+        payload["fund_portfolios"] = fund_portfolios_summary(resolved_data_root)
         payload["payback"] = api.build_payback_payload(resolved_data_root, overview=payload)
         return payload
 

@@ -8523,6 +8523,132 @@
         "overrides": []
       },
       "description": "Разница результата сверх Tier-0 в заранее заданных парах (F-B — удвоенный риск против базового)."
+    },
+    {
+      "id": 128,
+      "type": "row",
+      "title": "12. Fund Portfolios — Virtual Allocators (config/portfolios)",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 222
+      }
+    },
+    {
+      "id": 129,
+      "type": "timeseries",
+      "title": "Fund Portfolios: Net Return by Portfolio",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 223
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "max by (portfolio_id) (hl_fund_portfolio_net_return_pct)",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "legendFormat": "{{portfolio_id}}"
+        }
+      ],
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "min",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "smooth",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "showPoints": "auto",
+            "spanNulls": true
+          },
+          "unit": "percent",
+          "decimals": 2
+        },
+        "overrides": []
+      },
+      "description": "Доходность после комиссий каждого виртуального портфеля фонда (свой аллокатор на общих книгах)."
+    },
+    {
+      "id": 130,
+      "type": "timeseries",
+      "title": "Fund Portfolios: Last Tick Age",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 223
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "max by (portfolio_id) (hl_fund_portfolio_last_tick_age_seconds)",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "legendFormat": "{{portfolio_id}}"
+        }
+      ],
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "min",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "smooth",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "showPoints": "auto",
+            "spanNulls": true
+          },
+          "unit": "s",
+          "decimals": 0
+        },
+        "overrides": []
+      },
+      "description": "Сколько секунд назад портфель последний раз зафиксировал тик; больше 3 ч — портфель завис."
     }
   ]
 }

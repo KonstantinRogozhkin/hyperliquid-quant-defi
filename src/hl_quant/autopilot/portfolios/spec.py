@@ -23,8 +23,6 @@ from pathlib import Path
 import re
 from typing import Any
 
-import yaml
-
 from hl_quant.autopilot.config import DEFAULT_BASE_WEIGHTS
 from hl_quant.autopilot.evidence_allocation import EvidencePolicy
 from hl_quant.autopilot.risk_budget import (
@@ -257,6 +255,11 @@ def _build_policy(doc: dict[str, Any], where: str, *, primary: bool) -> tuple[st
     return kind, StatisticalPolicy(**limits, **stat, name=name, method=kind, selection=selection)
 
 
+def is_portfolio_id(value: str) -> bool:
+    """True for a well-formed portfolio id (safe to use as a directory name under ``hl_portfolios``)."""
+    return bool(_ID.match(value))
+
+
 def parse_portfolio(doc: Any, where: str) -> PortfolioSpec:
     if not isinstance(doc, dict):
         raise PortfolioConfigError(f"{where}: expected a mapping")
@@ -308,8 +311,11 @@ def load_portfolio_specs(config_root: Path) -> list[PortfolioSpec]:
     specs: list[PortfolioSpec] = []
     seen: set[str] = set()
     for path in sorted(directory.glob("*.yaml")) if directory.is_dir() else ():
-        with path.open(encoding="utf-8") as fh:
-            doc = yaml.safe_load(fh)
+        try:
+            # The shared loader: safe_load plus the protected-key check every config file must pass.
+            doc = load_yaml_config(path)
+        except ValueError as exc:  # a non-mapping root or a protected (secret / execution) key
+            raise PortfolioConfigError(f"{path.name}: {exc}") from exc
         spec = parse_portfolio(doc, path.name)
         if spec.id in seen:
             raise PortfolioConfigError(f"{path.name}: duplicate portfolio id {spec.id!r}")
@@ -325,6 +331,7 @@ __all__ = [
     "PortfolioSpec",
     "build_policy",
     "check_safety_ceilings",
+    "is_portfolio_id",
     "load_portfolio_specs",
     "parse_portfolio",
     "primary_policy",

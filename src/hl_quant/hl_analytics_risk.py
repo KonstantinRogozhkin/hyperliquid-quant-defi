@@ -29,6 +29,8 @@ from hl_quant.common.io import dict_or_empty
 from hl_quant.common.parquet import read_parquet_cached as _read_parquet_cached
 from hl_quant.common.num import as_float as _f
 from hl_quant.domain.share_history import (
+    FUND_MGMT_FEE_PCT,
+    FUND_PERF_FEE_PCT,
     TRADING_DAYS_PER_YEAR,
     _inception_anchor_date_str,
     _period_key as _period_key,
@@ -3732,8 +3734,8 @@ def build_desk_analytics_payload(
             "ticks": data_root / "hl_autopilot" / "ticks.parquet",
             "state": data_root / "hl_autopilot" / "state.json",
             "net_col": "net_equity_usd",
-            "mgmt": 1.0,
-            "perf": 10.0,
+            "mgmt": FUND_MGMT_FEE_PCT,
+            "perf": FUND_PERF_FEE_PCT,
         },
         {
             "id": "spot_perp",

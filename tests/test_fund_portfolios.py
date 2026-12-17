@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from pathlib import Path
 
 import numpy as np
@@ -21,6 +22,8 @@ from hl_quant.autopilot.portfolios.allocators import (
     track_stats,
 )
 from hl_quant.autopilot.portfolios.spec import PortfolioConfigError, parse_portfolio, primary_policy
+from hl_quant.autopilot.portfolios.summary import fund_portfolios_summary
+from hl_quant.metrics import render_prometheus_metrics
 from hl_quant.hl_portfolio_compare import build_portfolio_compare_payload
 
 REPO_CONFIG = Path(__file__).resolve().parents[1] / "config"
@@ -290,6 +293,13 @@ def test_portfolios_tick_in_their_own_ledgers_on_the_fund_snapshot(tmp_path: Pat
     assert not (root / "hl_portfolios" / "risk_parity").exists()
     last_run = read_json_safe(root / "hl_portfolios" / "last_run.json")
     assert last_run is not None and last_run["ts_ms"] == T0 + 2 * 3_600_000
+    summary = fund_portfolios_summary(root)
+    assert summary is not None and summary["last_run_ms"] == T0 + 2 * 3_600_000
+    assert set(summary["portfolios"]) == {"evidence", "max_sharpe"}
+    for row in summary["portfolios"].values():
+        assert row["status"] == "ok" and row["last_tick_ms"] == T0 + 2 * 3_600_000
+        assert row["net_equity_usd"] and row["net_equity_usd"] > 0.0
+        assert row["below_hwm_pct"] is not None and row["below_hwm_pct"] <= 0.0
 
     from hl_quant import hl_portfolio_compare as compare
 
@@ -336,8 +346,40 @@ def test_one_failing_portfolio_does_not_stop_the_others(tmp_path: Path, monkeypa
     out = run_portfolio_ticks(root, cfg, {k: dict(v) for k, v in MARKET.items()}, specs, now_ms=T0)
     assert out["evidence"] == {"status": "failed", "error": "RuntimeError"}
     assert out["max_sharpe"]["status"] == "ok"
+    # The failure is visible in /metrics next to the healthy portfolio.
+    summary = fund_portfolios_summary(root)
+    text = render_prometheus_metrics(
+        {"fund_portfolios": summary}, now_utc=datetime.fromtimestamp(T0 / 1000 + 600, tz=timezone.utc)
+    )
+    assert 'hl_fund_portfolio_tick_ok{portfolio_id="evidence"} 0' in text
+    assert 'hl_fund_portfolio_tick_ok{portfolio_id="max_sharpe"} 1' in text
+    assert 'hl_fund_portfolio_last_tick_age_seconds{portfolio_id="max_sharpe"} 600' in text
+    assert "hl_fund_portfolios_last_run_age_seconds 600" in text
     with pytest.raises(ValueError):
         run_portfolio_ticks(root, cfg, {}, specs, now_ms=T0)
+
+
+def test_portfolio_files_go_through_the_shared_config_validator(tmp_path: Path) -> None:
+    folder = tmp_path / "portfolios"
+    folder.mkdir()
+    doc = yaml.safe_load((REPO_CONFIG / "portfolios" / "evidence.yaml").read_text(encoding="utf-8"))
+    (folder / "evidence.yaml").write_text(yaml.safe_dump({**doc, "private_key": "x"}), encoding="utf-8")
+    with pytest.raises(PortfolioConfigError, match="security_protected_config_key"):
+        load_portfolio_specs(tmp_path)
+    (folder / "evidence.yaml").write_text("- not a mapping\n", encoding="utf-8")
+    with pytest.raises(PortfolioConfigError, match="mapping"):
+        load_portfolio_specs(tmp_path)
+
+
+def test_no_summary_before_the_first_portfolio_run(tmp_path: Path) -> None:
+    assert fund_portfolios_summary(tmp_path) is None
+    assert "hl_fund_portfolio" not in render_prometheus_metrics({"fund_portfolios": None})
+
+
+def test_portfolio_run_invalidates_the_api_cache() -> None:
+    from hl_quant.api.app import _BATCH_EXTRA_CACHE_PATHS
+
+    assert "hl_portfolios/last_run.json" in _BATCH_EXTRA_CACHE_PATHS
 
 
 def test_broken_portfolio_config_hides_only_the_virtual_portfolios(tmp_path: Path, monkeypatch) -> None:
