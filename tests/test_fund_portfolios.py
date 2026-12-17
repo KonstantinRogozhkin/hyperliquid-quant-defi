@@ -11,7 +11,7 @@ import pytest
 import yaml
 
 from hl_quant.autopilot.config import AutopilotConfig
-from hl_quant.autopilot.risk_budget import DAY_MS, NEUTRAL, PRODUCTION_RISK_POLICY, RESERVE, FixedTargetPolicy
+from hl_quant.autopilot.risk_budget import DAY_MS, NEUTRAL, RESERVE, FixedTargetPolicy
 from hl_quant.autopilot.tick import run_autopilot_tick
 from hl_quant.common.io import read_json_safe, write_json_atomic
 from hl_quant.autopilot.portfolios import load_portfolio_specs, run_portfolio_ticks
@@ -21,7 +21,7 @@ from hl_quant.autopilot.portfolios.allocators import (
     StatisticalPolicy,
     track_stats,
 )
-from hl_quant.autopilot.portfolios.spec import PortfolioConfigError, parse_portfolio
+from hl_quant.autopilot.portfolios.spec import PortfolioConfigError, parse_portfolio, primary_policy
 from hl_quant.autopilot.portfolios.summary import fund_portfolios_summary
 from hl_quant.metrics import render_prometheus_metrics
 from hl_quant.hl_portfolio_compare import build_portfolio_compare_payload
@@ -65,7 +65,9 @@ def test_repo_portfolios_load_with_the_live_fund_as_primary() -> None:
     specs = {s.id: s for s in load_portfolio_specs(REPO_CONFIG)}
     assert set(specs) >= {"autopilot", "evidence", "max_sharpe", "risk_parity"}
     primary = specs["autopilot"]
-    assert primary.is_primary and primary.policy is PRODUCTION_RISK_POLICY
+    # The live fund's file is its policy: portfolio V1, fixed weights.
+    assert primary.is_primary and primary.policy == primary_policy(REPO_CONFIG)
+    assert primary.allocator == "fixed" and primary.policy.name == "fixed_v1"
     assert primary.state_dir(Path("/d")) == Path("/d/hl_autopilot")
     assert isinstance(specs["evidence"].policy, EvidencePortfolioPolicy)
     assert isinstance(specs["max_sharpe"].policy, StatisticalPolicy) and specs["max_sharpe"].allocator == "max_sharpe"
@@ -119,14 +121,14 @@ def test_limits_override_the_named_risk_profile_and_fixed_targets_build_a_fixed_
         _doc(
             risk_profile="neutral",
             limits={"net_delta_cap": 0.01},
-            allocator={"type": "fixed", "targets": {"cex_dex_paper": 0.3, "hyperevm_yield_stack": 0.5}},
+            allocator={"type": "fixed", "targets": {"cex_dex_paper": 0.2, "hyperevm_yield_stack": 0.5}},
             selection=None,
         ),
         "t.yaml",
     )
     assert isinstance(spec.policy, FixedTargetPolicy)
     assert spec.policy.net_delta_cap == 0.01 and spec.policy.xs_cap == NEUTRAL.xs_cap
-    assert spec.policy.target_map() == {"cex_dex_paper": 0.3, "hyperevm_yield_stack": 0.5}
+    assert spec.policy.target_map() == {"cex_dex_paper": 0.2, "hyperevm_yield_stack": 0.5}
 
 
 def test_duplicate_ids_are_rejected(tmp_path: Path) -> None:
@@ -263,7 +265,7 @@ def _specs(tmp_path: Path) -> list:
     return load_portfolio_specs(tmp_path / "config")
 
 
-def test_portfolios_tick_in_their_own_ledgers_on_the_fund_snapshot(tmp_path: Path) -> None:
+def test_portfolios_tick_in_their_own_ledgers_on_the_fund_snapshot(tmp_path: Path, monkeypatch) -> None:
     root = tmp_path / "paper"
     _seed(root)
     cfg = AutopilotConfig(enforce_readiness_caps=True)
@@ -273,7 +275,7 @@ def test_portfolios_tick_in_their_own_ledgers_on_the_fund_snapshot(tmp_path: Pat
         # The fund's own tick fills this snapshot from the network; a fixed one stands in here.
         market = {k: dict(v) for k, v in MARKET.items()}
         res = run_autopilot_tick(
-            data_root=root, cfg=cfg, now_ms=now, risk_policy=PRODUCTION_RISK_POLICY, market_snapshot=dict(market)
+            data_root=root, cfg=cfg, now_ms=now, risk_policy=primary_policy(REPO_CONFIG), market_snapshot=dict(market)
         )
         fund_before = _tree(root / "hl_autopilot")
         out = run_portfolio_ticks(root, cfg, market, specs, now_ms=res["state"]["last_tick_ms"])
@@ -299,7 +301,19 @@ def test_portfolios_tick_in_their_own_ledgers_on_the_fund_snapshot(tmp_path: Pat
         assert row["net_equity_usd"] and row["net_equity_usd"] > 0.0
         assert row["below_hwm_pct"] is not None and row["below_hwm_pct"] <= 0.0
 
+    from hl_quant import hl_portfolio_compare as compare
+
+    gate_inputs: list[tuple[int, int]] = []
+    real_gate = compare.promotion_gate
+
+    def spy_gate(candidate, primary):
+        gate_inputs.append((len(candidate), len(primary)))
+        return real_gate(candidate, primary)
+
+    monkeypatch.setattr(compare, "promotion_gate", spy_gate)
     payload = build_portfolio_compare_payload(root, analytics={}, portfolio_specs=specs)
+    # Each virtual portfolio's ledger is scored against the live fund's own (3 ticks each).
+    assert gate_inputs == [(3, 3), (3, 3)]
     by_id = {p["id"]: p for p in payload["portfolios"]}
     row = by_id["pf_max_sharpe"]
     assert row["group"] == "fund" and row["allocator"] == "max_sharpe" and row["status"] == "running"
@@ -307,6 +321,11 @@ def test_portfolios_tick_in_their_own_ledgers_on_the_fund_snapshot(tmp_path: Pat
     assert row["curve"] and row["curve"]["dates"]
     assert by_id["pf_evidence"]["allocator"] == "evidence"
     assert "pf_risk_parity" not in by_id
+    # Three hourly ticks on one day: no completed day yet, the gate is collecting and never ready.
+    for pid in ("pf_max_sharpe", "pf_evidence"):
+        gate = by_id[pid]["promotion"]
+        assert gate["baseline"] == "autopilot" and gate["days"] == 0
+        assert gate["ready"] is False and gate["blockers"] == ["collecting"]
 
 
 def test_one_failing_portfolio_does_not_stop_the_others(tmp_path: Path, monkeypatch) -> None:

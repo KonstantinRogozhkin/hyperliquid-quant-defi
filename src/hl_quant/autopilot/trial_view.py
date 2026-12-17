@@ -15,7 +15,7 @@ from hl_quant.common.num import opt_finite_float
 # and the market-neutral profile (N) against F, the profile it replaced in production.
 COMPARISONS = (("B", "A"), ("C", "A"), ("D", "B"), ("E", "B"), ("F", "B"), ("N", "F"))
 # The trial profile closest to the live paper fund. Since 2026-12-17 the fund runs portfolio V1
-# (PRODUCTION_RISK_POLICY = V1): N's limits with fixed weights, which the trial does not replay.
+# (config/portfolios/autopilot.yaml): N's limits with fixed weights, which the trial does not replay.
 LIVE_PROFILE = "N"
 # The trial reaches its pre-registered review after this many aligned UTC days.
 REVIEW_DAYS = 30

@@ -209,3 +209,5 @@ def test_stale_book_and_position_cap(tmp_path: Path) -> None:
     assert row["positions_count"] == MAX_POSITIONS + 5
     assert len(row["positions"]) == MAX_POSITIONS and row["positions_truncated"]
     assert row["positions"][0]["label"] == f"C{MAX_POSITIONS + 4}"
+    # The Promotion Gate belongs to the fund's virtual portfolios only.
+    assert all("promotion" not in p for p in payload["portfolios"] if not p["id"].startswith("pf_"))

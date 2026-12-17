@@ -5,13 +5,20 @@ Portfolios do not trade: they hold virtual shares of the shared paper books (the
 new portfolio adds no trades and no costs to the books. Each one keeps its own NAV, ticks and
 rebalances in ``<data_root>/hl_portfolios/<id>/``.
 
-The live fund itself is listed with ``runner: primary``: it keeps its own job, state directory
-(``hl_autopilot``) and policy (``PRODUCTION_RISK_POLICY``); its file only names it for the comparison.
+The live fund itself is ``autopilot.yaml`` with ``runner: primary``: it keeps its own job and state
+directory (``hl_autopilot``), and its file is the fund's policy: the tick and the minute risk watch both
+read it through ``primary_policy``. Changing the fund's allocator or limits is an edit of that file
+(reverted with git). Its file must spell out every limit (no risk profile defaults that code could move).
+
+Every file, the live fund's included, is held to the safety ceilings in code (``SAFETY_CEILINGS``,
+``MAX_ACTIVE_SLEEVE_WEIGHT``) and may not give weight to a quarantined sleeve: a file above a ceiling is
+rejected with ``PortfolioConfigError``, never clipped.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass, fields, replace
+import math
 from pathlib import Path
 import re
 from typing import Any
@@ -20,13 +27,16 @@ from hl_quant.autopilot.config import DEFAULT_BASE_WEIGHTS
 from hl_quant.autopilot.evidence_allocation import EvidencePolicy
 from hl_quant.autopilot.risk_budget import (
     DOUBLE_RISK,
+    MAX_ACTIVE_SLEEVE_WEIGHT,
     NEUTRAL,
-    PRODUCTION_RISK_POLICY,
+    QUARANTINE,
+    RESERVE,
+    SAFETY_CEILINGS,
     V1_TARGETS,
     FixedTargetPolicy,
     PaperRiskPolicy,
 )
-from hl_quant.common.config_loader import load_yaml_config
+from hl_quant.common.config_loader import default_config_root, load_yaml_config
 from hl_quant.autopilot.portfolios.allocators import (
     ALLOCATORS,
     EvidencePortfolioPolicy,
@@ -46,6 +56,9 @@ FIXED_PRESETS = {"v1": V1_TARGETS}
 SLEEVES = frozenset(DEFAULT_BASE_WEIGHTS) | {"hyperevm_yield_stack"}
 _ID = re.compile(r"^[a-z][a-z0-9_]{1,39}$")
 _LIMIT_FIELDS = frozenset(f.name for f in fields(PaperRiskPolicy))
+_BOOL_LIMITS = frozenset(f.name for f in fields(PaperRiskPolicy) if isinstance(f.default, bool))
+# Sleeves whose weight is not an active bet: the Tier-0 reserve and the passive yield stack.
+_PASSIVE = frozenset({RESERVE, "hyperevm_yield_stack"})
 _EVIDENCE_PARAMS = frozenset(f.name for f in fields(EvidencePolicy)) - _LIMIT_FIELDS - {"allocator"}
 _STAT_PARAMS = frozenset(
     {
@@ -83,7 +96,8 @@ class PortfolioSpec:
         return data_root / "hl_autopilot" if self.is_primary else data_root / PORTFOLIOS_DIR / self.id
 
 
-def _sleeve_weights(raw: Any, where: str) -> tuple[tuple[str, float], ...]:
+def _sleeve_weights(raw: Any, where: str, *, keep_order: bool = False) -> tuple[tuple[str, float], ...]:
+    """Sleeve weights of a file. Fixed targets keep the file's order: it is part of the fund's config hash."""
     if raw is None:
         return ()
     if not isinstance(raw, dict):
@@ -99,7 +113,7 @@ def _sleeve_weights(raw: Any, where: str) -> tuple[tuple[str, float], ...]:
         out.append((name, weight))
     if sum(w for _, w in out) > 1.0 + 1e-9:
         raise PortfolioConfigError(f"{where}: weights add up to more than 100%")
-    return tuple(sorted(out))
+    return tuple(out) if keep_order else tuple(sorted(out))
 
 
 def _selection(raw: Any, where: str) -> SleeveSelection:
@@ -123,22 +137,78 @@ def _selection(raw: Any, where: str) -> SleeveSelection:
     )
 
 
-def _limits(doc: dict[str, Any], where: str) -> dict[str, Any]:
-    profile = str(doc.get("risk_profile") or "neutral")
-    if profile not in RISK_PROFILES:
-        raise PortfolioConfigError(f"{where}: risk_profile must be one of {sorted(RISK_PROFILES)}")
+def _limits(doc: dict[str, Any], where: str, *, primary: bool = False) -> dict[str, Any]:
     overrides = doc.get("limits") or {}
     if not isinstance(overrides, dict):
         raise PortfolioConfigError(f"{where}: limits must be a mapping")
     unknown = set(overrides) - _LIMIT_FIELDS
     if unknown:
         raise PortfolioConfigError(f"{where}: unknown limits {sorted(unknown)}")
-    base = replace(RISK_PROFILES[profile], **overrides)
+    for key, value in overrides.items():
+        if key in _BOOL_LIMITS:
+            if not isinstance(value, bool):
+                raise PortfolioConfigError(f"{where}: limits.{key} must be true or false")
+        elif isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+            raise PortfolioConfigError(f"{where}: limits.{key} must be a finite number")
+    if primary:
+        # The live fund's file is its whole policy: no profile defaults that a code change could move.
+        if "risk_profile" in doc:
+            raise PortfolioConfigError(f"{where}: the live fund lists its limits, it takes no risk_profile")
+        missing = _LIMIT_FIELDS - set(overrides)
+        if missing:
+            raise PortfolioConfigError(f"{where}: the live fund must list every limit, missing {sorted(missing)}")
+        values: dict[str, Any] = {k: v if k in _BOOL_LIMITS else float(v) for k, v in overrides.items()}
+        base = PaperRiskPolicy(**values)
+    else:
+        profile = str(doc.get("risk_profile") or "neutral")
+        if profile not in RISK_PROFILES:
+            raise PortfolioConfigError(f"{where}: risk_profile must be one of {sorted(RISK_PROFILES)}")
+        base = replace(RISK_PROFILES[profile], **overrides)
     return {f.name: getattr(base, f.name) for f in fields(PaperRiskPolicy)}
 
 
-def build_policy(doc: dict[str, Any], where: str) -> tuple[str, PaperRiskPolicy]:
-    """The allocator id and the risk policy (limits + allocator plug-in) of one portfolio file."""
+def check_safety_ceilings(policy: PaperRiskPolicy, where: str, *, primary: bool) -> None:
+    """Reject a policy above any safety ceiling in code. Nothing is clipped: the file is wrong."""
+    for key, ceiling in SAFETY_CEILINGS.items():
+        value = float(getattr(policy, key))
+        if not math.isfinite(value) or value < 0.0:
+            raise PortfolioConfigError(f"{where}: {key} must be a finite number >= 0")
+        if value > ceiling:
+            raise PortfolioConfigError(f"{where}: {key}={value:g} is above its safety ceiling {ceiling:g}")
+    if policy.sleeve_dd_scale <= 0.0:
+        raise PortfolioConfigError(f"{where}: sleeve_dd_scale must be above 0")
+    if primary and policy.net_delta_cap <= 0.0:
+        raise PortfolioConfigError(f"{where}: the live fund needs net_delta_cap above 0 (0 disables the limit)")
+    weights: list[tuple[str, float]] = []
+    if isinstance(policy, FixedTargetPolicy):
+        weights += list(policy.targets)
+    if isinstance(policy, StatisticalPolicy):
+        weights += list(policy.core)
+    for key, weight in weights:
+        if key in QUARANTINE:
+            raise PortfolioConfigError(f"{where}: {key} is quarantined from the fund and cannot take weight")
+        if key not in _PASSIVE and weight > MAX_ACTIVE_SLEEVE_WEIGHT:
+            raise PortfolioConfigError(
+                f"{where}: weight {weight:g} of {key} is above the per-sleeve ceiling {MAX_ACTIVE_SLEEVE_WEIGHT:g}"
+            )
+    cap = getattr(policy, "max_sleeve_weight", None)
+    if cap is not None and float(cap) > MAX_ACTIVE_SLEEVE_WEIGHT:
+        raise PortfolioConfigError(
+            f"{where}: max_sleeve_weight {float(cap):g} is above the per-sleeve ceiling {MAX_ACTIVE_SLEEVE_WEIGHT:g}"
+        )
+
+
+def build_policy(doc: dict[str, Any], where: str, *, primary: bool = False) -> tuple[str, PaperRiskPolicy]:
+    """The allocator id and the risk policy (limits + allocator plug-in) of one portfolio file.
+
+    The policy is checked against the safety ceilings; ``primary`` adds the live fund's stricter rules.
+    """
+    kind, policy = _build_policy(doc, where, primary=primary)
+    check_safety_ceilings(policy, where, primary=primary)
+    return kind, policy
+
+
+def _build_policy(doc: dict[str, Any], where: str, *, primary: bool) -> tuple[str, PaperRiskPolicy]:
     alloc = doc.get("allocator") or {}
     if not isinstance(alloc, dict):
         raise PortfolioConfigError(f"{where}: allocator must be a mapping")
@@ -148,9 +218,12 @@ def build_policy(doc: dict[str, Any], where: str) -> tuple[str, PaperRiskPolicy]
     params = alloc.get("params") or {}
     if not isinstance(params, dict):
         raise PortfolioConfigError(f"{where}: allocator.params must be a mapping")
-    limits = _limits(doc, where)
+    limits = _limits(doc, where, primary=primary)
     selection = _selection(doc.get("selection"), f"{where}: selection")
-    name = str(doc["id"])
+    # The policy name is recorded in the tick journal and in the config hash; it defaults to the id.
+    name = str(alloc.get("name") or doc["id"])
+    if not _ID.match(name):
+        raise PortfolioConfigError(f"{where}: allocator.name must match {_ID.pattern}")
     if kind == "fixed":
         preset = alloc.get("preset")
         if preset is not None:
@@ -158,7 +231,7 @@ def build_policy(doc: dict[str, Any], where: str) -> tuple[str, PaperRiskPolicy]
                 raise PortfolioConfigError(f"{where}: unknown fixed preset {preset!r}")
             targets = FIXED_PRESETS[preset]
         else:
-            targets = _sleeve_weights(alloc.get("targets"), f"{where}: allocator.targets")
+            targets = _sleeve_weights(alloc.get("targets"), f"{where}: allocator.targets", keep_order=True)
         if not targets:
             raise PortfolioConfigError(f"{where}: a fixed allocator needs targets or a preset")
         if selection != SleeveSelection():
@@ -201,11 +274,7 @@ def parse_portfolio(doc: Any, where: str) -> PortfolioSpec:
     capital = doc.get("capital_usd")
     if capital is not None and float(capital) <= 0:
         raise PortfolioConfigError(f"{where}: capital_usd must be positive")
-    if runner == "primary":
-        # The live fund keeps the policy defined in code; its file is descriptive only.
-        allocator, policy = str(getattr(PRODUCTION_RISK_POLICY, "name", "fixed")), PRODUCTION_RISK_POLICY
-    else:
-        allocator, policy = build_policy(doc, where)
+    allocator, policy = build_policy(doc, where, primary=runner == "primary")
     return PortfolioSpec(
         id=pid,
         name=str(doc.get("name") or pid),
@@ -216,6 +285,24 @@ def parse_portfolio(doc: Any, where: str) -> PortfolioSpec:
         enabled=bool(doc.get("enabled", True)),
         capital_usd=None if capital is None else float(capital),
     )
+
+
+def primary_policy(config_root: Path | None = None) -> PaperRiskPolicy:
+    """The live fund's policy, from ``<config_root>/portfolios/autopilot.yaml`` (the repository's by default).
+
+    Only that file is read, so a broken research portfolio never stops the fund. A missing or invalid file
+    raises: the fund does not tick (and the risk watch does not run) on a policy nobody wrote.
+    """
+    path = (config_root or default_config_root()) / "portfolios" / f"{PRIMARY_ID}.yaml"
+    where = path.name
+    try:
+        doc = load_yaml_config(path)
+    except (FileNotFoundError, ValueError) as exc:
+        raise PortfolioConfigError(f"{where}: {exc}") from exc
+    spec = parse_portfolio(doc, where)
+    if not spec.is_primary:
+        raise PortfolioConfigError(f"{where}: the live fund's file must declare runner: primary")
+    return spec.policy
 
 
 def load_portfolio_specs(config_root: Path) -> list[PortfolioSpec]:
@@ -243,7 +330,9 @@ __all__ = [
     "PortfolioConfigError",
     "PortfolioSpec",
     "build_policy",
+    "check_safety_ceilings",
     "is_portfolio_id",
     "load_portfolio_specs",
     "parse_portfolio",
+    "primary_policy",
 ]

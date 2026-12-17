@@ -21,6 +21,7 @@ from hl_quant import hl_payback as pb  # noqa: E402
 from hl_quant import hl_portfolio_dashboard as dash  # noqa: E402
 from hl_quant import paper_tracker as pt  # noqa: E402
 from hl_quant.autopilot.portfolios import load_portfolio_specs, run_portfolio_ticks  # noqa: E402
+from hl_quant.autopilot.portfolios.spec import primary_policy  # noqa: E402
 
 app = typer.Typer(add_completion=False, help=__doc__)
 
@@ -375,10 +376,14 @@ def main(
         dump_config_json.write_text(json.dumps(cfg.to_dict(), sort_keys=True), encoding="utf-8")
         return
     out_dir = state_dir or (data_root / "hl_autopilot")
+    # The live fund's allocator and limits: config/portfolios/autopilot.yaml, held to the safety ceilings
+    # in code; the same file the minute risk watch reads. An invalid file stops the tick here, before
+    # anything is read or written.
+    policy = primary_policy()
     market = {}
     with httpx.Client(timeout=25.0) as client:
         res = ap.run_autopilot_tick(
-            client, data_root=data_root, state_dir=out_dir, cfg=cfg, risk_policy=ap.PRODUCTION_RISK_POLICY, market_snapshot=market,
+            client, data_root=data_root, state_dir=out_dir, cfg=cfg, risk_policy=policy, market_snapshot=market,
         )
     if market and not res["state"].get("nav_guard_pending_ms"):
         try:

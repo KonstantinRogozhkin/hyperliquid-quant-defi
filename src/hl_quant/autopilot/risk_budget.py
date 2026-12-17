@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any
 
 import pandas as pd
@@ -19,7 +20,9 @@ from hl_quant.hl_portfolio_netting import extract_sleeve_exposures_per_usd, risk
 DAY_MS = 86_400_000
 WATCH_PRICE_TTL_MS = 300_000
 RESERVE = "tier0_lending_reserve"
-# Portfolio V1, approved by the fund owner on 2026-12-17 for a market-neutral fund with steady income:
+# Portfolio V1, approved by the fund owner on 2026-12-17 for a market-neutral fund with steady income
+# (the live fund's weights are written in config/portfolios/autopilot.yaml; this copy is the ``v1`` preset
+# of portfolio files and the list of XS baskets the fund admits):
 # 60% reserve, 20% CEX x DEX, 5% Micro-Alpha and 15% across three XS baskets. Every other sleeve,
 # Crisis-CTA, HIP-3 and Stat-Arb included, gets 0.
 # The reserve splits 45% yield stack / 15% Tier-0: Tier-0 sits at its 15% look-through floor and
@@ -52,6 +55,26 @@ MODES = ("normal", "freeze", "defensive")
 FREEZE_LOSS = 0.001
 DEFENSIVE_LOSS = 0.002
 DEFENSIVE_DRAWDOWN = 0.005
+# Safety ceilings on the limits of every portfolio file (config/portfolios/*.yaml), the live fund's
+# included. They sit at profile F, the largest risk budget the fund owner approved (2026-12-16). A file
+# above any of them is rejected (PortfolioConfigError) and the fund does not tick on it: raising a ceiling
+# is a reviewed code change, never a config edit. A limit of 0 is the tightest setting, except
+# net_delta_cap, where 0 disables the limit and the live fund must keep it on.
+SAFETY_CEILINGS = MappingProxyType(
+    {
+        "xs_cap": 0.30,
+        "cta_cap": 0.10,
+        "coin_cap": 0.02,
+        "net_delta_cap": 0.02,
+        "freeze_loss": 2 * FREEZE_LOSS,
+        "defensive_loss": 2 * DEFENSIVE_LOSS,
+        "defensive_drawdown": 2 * DEFENSIVE_DRAWDOWN,
+        "sleeve_dd_scale": 2.0,
+    }
+)
+# Most NAV one active sleeve may be given by a portfolio file (fixed target, core weight or the
+# allocator's per-sleeve cap). The Tier-0 reserve and the yield stack keep their own limits.
+MAX_ACTIVE_SLEEVE_WEIGHT = 0.25
 
 
 @dataclass(frozen=True)
@@ -178,11 +201,6 @@ class FixedTargetPolicy(PaperRiskPolicy):
         }
         return out, record
 
-
-# Portfolio V1 (V1_TARGETS above) with every limit of profile N.
-V1 = FixedTargetPolicy(**vars(NEUTRAL), targets=V1_TARGETS, name="fixed_v1")
-# The policy of the live paper fund. The minute risk watch must use the same limits.
-PRODUCTION_RISK_POLICY = V1
 
 
 def opening_budget(
@@ -481,8 +499,13 @@ def read_watch(out_dir: Path, last_ms: int, now_ms: int) -> dict[str, Any]:
     return watch if as_int(watch.get("ts_ms")) // DAY_MS == now_ms // DAY_MS else {}
 
 
-def check_paper_book(root: Path, *, now_ms: int, mids: dict[str, float]) -> bool:
-    """Persist an estimate only. The allocator owns all NAV and position writes."""
+def check_paper_book(
+    root: Path, *, now_ms: int, mids: dict[str, float], policy: PaperRiskPolicy | None = None
+) -> bool:
+    """Persist an estimate only. The allocator owns all NAV and position writes.
+
+    The limits are the live fund's own (``config/portfolios/autopilot.yaml``) unless ``policy`` is given.
+    """
     out_dir = root / "hl_autopilot"
     state = read_json_safe(out_dir / "state.json") or {}
     last_ms = as_int(state.get("last_tick_ms"))
@@ -551,7 +574,11 @@ def check_paper_book(root: Path, *, now_ms: int, mids: dict[str, float]) -> bool
         cta = {"weights": {key: leg / capital for key, leg in cta_legs.items()}}
     change = sum(changes.values())
     estimate = net * (1.0 + change / gross)
-    policy = PRODUCTION_RISK_POLICY
+    if policy is None:
+        # Imported here: the portfolio specs build on this module. Same file, same policy as the fund tick.
+        from hl_quant.autopilot.portfolios.spec import primary_policy
+
+        policy = primary_policy()
     seed = watch.get("budget") or prior or opening_budget(out_dir, now_ms, net, policy)
     budget = loss_budget(seed, now_ms=now_ms, prev_net=net, marked_net=estimate, policy=policy)
     held = {k: v / max(1.0, gross + change) for k, v in marked_alloc.items()}
