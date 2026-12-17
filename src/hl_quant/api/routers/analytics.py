@@ -13,6 +13,8 @@ from fastapi import APIRouter, Request, Response
 
 from hl_quant.api.analytics_cache import AnalyticsCache
 from hl_quant.api.context import ApiContext
+from hl_quant.api.responses import prevalidated_json
+from hl_quant.api.schemas import AnalyticsResponse
 
 # Bounded windows served with stale-while-revalidate like the default ``itd`` snapshot.
 # Requests pinned to an ``epoch_id`` stay on the plain subroute cache to keep memory bounded.
@@ -45,7 +47,7 @@ def register_analytics_routes(router: APIRouter, ctx: ApiContext) -> None:
 
     window_caches: dict[str, AnalyticsCache] = {w: _window_cache(w) for w in _SWR_WINDOWS}
 
-    @router.get("/api/v1/analytics")
+    @router.get("/api/v1/analytics", response_model=AnalyticsResponse)
     def analytics_risk(
         request: Request,
         response: Response,
@@ -80,7 +82,7 @@ def register_analytics_routes(router: APIRouter, ctx: ApiContext) -> None:
         not_mod = _maybe_not_modified(request, response, version.etag)
         if not_mod is not None:
             return not_mod
-        return _cached_subroute(
+        payload = _cached_subroute(
             f"analytics:{w_clean}:{e_clean or ''}",
             lambda: api.build_desk_analytics_payload(
                 resolved_data_root,
@@ -91,3 +93,4 @@ def register_analytics_routes(router: APIRouter, ctx: ApiContext) -> None:
             ),
             source_version=version,
         )
+        return prevalidated_json(payload, response)
