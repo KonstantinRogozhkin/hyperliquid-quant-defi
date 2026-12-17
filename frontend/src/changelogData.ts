@@ -115,7 +115,7 @@ export const CHANGELOG_HERO_METRICS: ChangelogHeroMetrics = {
   activeSleeves: 14,
   venues: 17,
   invariants: 12,
-  automatedTests: 3849, // 3,683 backend + 166 frontend
+  automatedTests: 4022, // 3,826 backend + 196 frontend
 };
 
 export interface ChangelogEraMeta {
@@ -151,7 +151,7 @@ export const CHANGELOG_CATEGORIES: Array<{
 export const CHANGELOG_ERAS: ChangelogEraMeta[] = [
   {
     id: "alpha-pool-live",
-    range: { en: "Dec 09–15, 2026", ru: "9–15 дек 2026" },
+    range: { en: "Dec 09–16, 2026", ru: "9–16 дек 2026" },
     label: {
       en: "New Strategies, Smarter Risk Caps & Clearer Reporting",
       ru: "Новые стратегии, умная защита капитала и ясная отчётность",
@@ -448,16 +448,238 @@ export const DAILY_VELOCITY: DailyVelocityPoint[] = [
     era: "alpha-pool-live",
     note: { en: "One calculation for dollars and percentages", ru: "Один расчёт для долларов и процентов" }
   },
+  {
+    date: "2026-12-16",
+    shortLabel: "16 Dec",
+    prs: 29,
+    devWaves: 0,
+    era: "alpha-pool-live",
+    note: {
+      en: "Doubled demo risk budget, redesigned cabinet and isolated Testnet market making",
+      ru: "Удвоенный риск-бюджет демофонда, новый интерфейс и отдельный кошелёк маркетмейкера",
+    },
+  },
 ];
 
 export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
+  {
+    id: "daily-2026-12-16",
+    era: "alpha-pool-live",
+    date: "2026-12-16",
+    versionTag: "2026-12-16 · 29 PRs",
+    categories: ["yield", "architecture", "ui", "safety"],
+    isFeatured: true,
+    title: {
+      en: "Doubled demo risk budget, redesigned cabinet and isolated Testnet market making",
+      ru: "Удвоенный риск-бюджет демофонда, новый интерфейс и отдельный кошелёк маркетмейкера",
+    },
+    summary: {
+      en: "Capital Autopilot moved the demo fund to Profile F, doubling position and strategy-group limits to target higher net returns (around 11–14% annualized in internal projections, up from ~9%) while leaving real-exchange execution unchanged. Both Simple and PRO interfaces received a full redesign with dedicated strategy pages, and Testnet market making launched on its own isolated wallet with transfer-safe loss protection.",
+      ru: "Capital Autopilot перевёл демофонд на профиль F и вдвое расширил лимиты на монеты и группы стратегий: по расчётам это повышает ориентир чистой доходности примерно с 9% до 11–14% годовых без изменений в реальной торговле. В простом и PRO-режимах обновились главные экраны, каталог и отдельные страницы стратегий, а маркетмейкер на Testnet начал котировать с отдельного кошелька без ложных остановок при переводах.",
+    },
+    highlights: [
+      {
+        category: "yield",
+        en: "Profile F doubles the demo fund’s limits on individual coins (1% to 2%), strategy baskets (15% to 30%), and daily/drawdown safety buffers, while raising the yield-asset per-issuer cap from 10% to 15% and keeping a 4% floor for top cross-exchange arbitrage even between active deals.",
+        ru: "Профиль F удвоил лимиты демофонда на одну монету (с 1% до 2%), корзину стратегий (с 15% до 30%) и защитные запасы по дню и просадке, а также поднял лимит на одного эмитента в доходных активах с 10% до 15% и закрепил минимум 4% за лучшим межбиржевым арбитражем.",
+      },
+      {
+        category: "yield",
+        en: "The new-strategy pipeline now requires 7 full days of live proof for Sandbox and 14 days for Core (up from 48 hours), caps any single signal style at 30%, preserves live history across rule updates, rotates 9 new models into the 25-active pool, and clears a false -$200 paper market-making loss caused by a stock reverse split.",
+        ru: "Конвейер новых стратегий теперь требует 7 полных дней живой проверки для «Песочницы» и 14 дней для основного пула (вместо 48 часов), ограничивает долю одного типа сигналов на уровне 30%, не сбрасывает историю при настройке правил, обновил пул (+9 / −9 моделей при 25 активных) и очистил бумажный учёт маркетмейкера от ложного убытка около $200 после дробления акций.",
+      },
+      {
+        category: "ui",
+        en: "Simple mode now works as a clean personal cabinet with permanent sidebar navigation and explicit demo-capital labels, PRO home adds four risk-watch cards and an intraday fund chart, every strategy gained its own detail page, and the home screen loads 21% lighter (653 KB to 518 KB) with a unified 64-pixel header.",
+        ru: "Простой режим превратился в удобный личный кабинет с боковым меню и явными пометками демокапитала, в PRO появились четыре карточки дневного риска и внутридневной график, у каждой стратегии открылась отдельная страница, а загрузка главной стала на 21% легче (с 653 КБ до 518 КБ) с единой шапкой без сдвигов.",
+      },
+      {
+        category: "safety",
+        en: "Expected fund yield now uses Capital Autopilot’s own conservative estimates and deducts both management and performance fees (9.6% net vs. 9.9% gross on the latest live check, down from an inflated 14.2%). Internal transfers between own wallets no longer trigger false capital-floor stops or exchange reconciliation alerts.",
+        ru: "Ожидаемая доходность фонда теперь считается по сдержанным оценкам Capital Autopilot за вычетом обеих комиссий — за управление и за результат (9,6% чистыми вместо прежней завышенной оценки 14,2%). Переводы между собственными кошельками больше не вызывают ложных срабатываний защитного стоп-крана и сверки с биржей.",
+      },
+      {
+        category: "architecture",
+        en: "Testnet market making launched on a dedicated isolated wallet with exchange-verified profit tracking and a 5% peak-drawdown stop, the Testnet order-book depth floor was tuned to $500 so small test orders can place again, hourly fund snapshots are archived automatically, and background checks plus dashboard pages respond noticeably faster.",
+        ru: "Маркетмейкер на Testnet запущен на отдельном изолированном кошельке с учётом прибыли по данным биржи и защитой от просадки 5%, порог глубины стакана для Testnet настроен на $500 (чтобы небольшие тестовые ордера снова выставлялись), снимки демофонда архивируются каждый час, а расчёты и экранные отклики стали заметно быстрее.",
+      },
+    ],
+    impacts: [
+      { label: { en: "Target demo yield", ru: "Ориентир демофонда" }, value: { en: "~9% → 11–14%", ru: "~9% → 11–14%" }, tone: "ok" },
+      { label: { en: "Admission proof", ru: "Порог допуска" }, value: { en: "48h → 7d / 14d", ru: "48ч → 7д / 14д" }, tone: "violet" },
+      { label: { en: "Home load weight", ru: "Вес главной" }, value: { en: "653 KB → 518 KB", ru: "653 КБ → 518 КБ" }, tone: "info" },
+      { label: { en: "Testnet MM stop", ru: "Защита MM Testnet" }, value: { en: "5% max drawdown", ru: "Стоп при просадке 5%" }, tone: "warn" },
+    ],
+    visuals: [
+      {
+        kind: "comparison",
+        title: {
+          en: "Bigger demo capacity, stricter strategy rules",
+          ru: "Больше ёмкость демофонда и строже отбор стратегий",
+        },
+        subtitle: {
+          en: "Key risk limits, admission thresholds and loading weight updated on Dec 16.",
+          ru: "Ключевые лимиты риска, пороги допуска стратегий и объём загрузки главной страницы.",
+        },
+        rows: [
+          {
+            label: { en: "Per-coin risk cap", ru: "Лимит риска на одну монету" },
+            beforeLabel: "1%",
+            afterLabel: "2%",
+            beforePct: 50,
+            afterPct: 100,
+            deltaLabel: { en: "2× capacity", ru: "В 2× выше" },
+            tone: "ok",
+          },
+          {
+            label: { en: "Yield-asset issuer cap", ru: "Лимит на одного эмитента" },
+            beforeLabel: "10%",
+            afterLabel: "15%",
+            beforePct: 67,
+            afterPct: 100,
+            deltaLabel: { en: "+5 pp", ru: "+5 п.п." },
+            tone: "ok",
+          },
+          {
+            label: { en: "Sandbox entry history", ru: "История для входа в «Песочницу»" },
+            beforeLabel: { en: "48 hours", ru: "48 часов" },
+            afterLabel: { en: "7 days", ru: "7 дней" },
+            beforePct: 29,
+            afterPct: 100,
+            deltaLabel: { en: "3.5× stricter", ru: "В 3,5× строже" },
+            tone: "violet",
+          },
+          {
+            label: { en: "Core pool entry history", ru: "История для основного пула" },
+            beforeLabel: { en: "7 days", ru: "7 дней" },
+            afterLabel: { en: "14 days", ru: "14 дней" },
+            beforePct: 50,
+            afterPct: 100,
+            deltaLabel: { en: "2× stricter", ru: "В 2× строже" },
+            tone: "violet",
+          },
+          {
+            label: { en: "Home bundle size", ru: "Объём первой загрузки главной" },
+            beforeLabel: { en: "653 KB", ru: "653 КБ" },
+            afterLabel: { en: "518 KB", ru: "518 КБ" },
+            beforePct: 100,
+            afterPct: 79,
+            deltaLabel: { en: "-21% lighter", ru: "На 21% легче" },
+            tone: "info",
+          },
+        ],
+      },
+      {
+        kind: "flow",
+        title: {
+          en: "How capital stays protected during wallet transfers",
+          ru: "Как защита капитала отличает переводы от реальных убытков",
+        },
+        subtitle: {
+          en: "Moving funds to the isolated Testnet market-making wallet no longer triggers false stops.",
+          ru: "Перевод средств на отдельный кошелёк маркетмейкера больше не вызывает ложных остановок.",
+        },
+        steps: [
+          {
+            label: { en: "Separate wallet", ru: "Отдельный кошелёк" },
+            value: { en: "Isolated MM", ru: "Изолированный учёт" },
+            tone: "info",
+          },
+          {
+            label: { en: "Fund transfer", ru: "Перевод средств" },
+            value: { en: "Share-adjusted base", ru: "Долевая поправка базы" },
+            tone: "violet",
+          },
+          {
+            label: { en: "Exchange check", ru: "Сверка с биржей" },
+            value: { en: "Net flow counted", ru: "С учётом перевода" },
+            tone: "info",
+          },
+          {
+            label: { en: "Safety guard", ru: "Защита от потерь" },
+            value: { en: "Halts only on real loss", ru: "Стоп только при убытке" },
+            tone: "ok",
+          },
+        ],
+      },
+      {
+        kind: "breakdown",
+        title: { en: "29 improvements by business focus", ru: "29 улучшений по направлениям" },
+        diffSummary: { en: "249 files updated", ru: "249 файлов обновлено" },
+        segments: [
+          {
+            category: "yield",
+            count: 17,
+            detail: {
+              en: "Profile F, issuer caps, stricter admission & clean history",
+              ru: "Профиль F, лимиты эмитентов, строгий отбор и чистый учёт",
+            },
+          },
+          {
+            category: "architecture",
+            count: 6,
+            detail: {
+              en: "Isolated Testnet MM, faster responses & smooth scheduling",
+              ru: "Отдельный кошелёк MM, быстрые отклики и планировщик",
+            },
+          },
+          {
+            category: "ui",
+            count: 4,
+            detail: {
+              en: "Redesigned Simple cabinet, PRO home & Strategy pages",
+              ru: "Личный кабинет, главный экран PRO и страницы стратегий",
+            },
+          },
+          {
+            category: "safety",
+            count: 2,
+            detail: {
+              en: "Dual-fee net yield forecast & accurate health checks",
+              ru: "Прогноз после обеих комиссий и точный 24/7 контроль",
+            },
+          },
+        ],
+      },
+    ],
+    prs: [
+      { number: 299, title: "Testnet: порог глубины стакана $500 через HL_TESTNET_MIN_TOP5_DEPTH_USD", date: "2026-12-16" },
+      { number: 298, title: "Paper MM: поправка истории и честный холостой ход, когда нет монет для котирования", date: "2026-12-16" },
+      { number: 297, title: "Paper MM: убрать из истории фантомный убыток −$199.6 от сплита xyz:SNXX", date: "2026-12-16" },
+      { number: 296, title: "Автопилот: своё название Capital Autopilot вместо имени флагмана Neutral Trade", date: "2026-12-16" },
+      { number: 295, title: "Сверка с биржей: переводы после снимка не дают ложного расхождения", date: "2026-12-16" },
+      { number: 294, title: "MM на Testnet: отдельный кошелёк MM со своим ключом", date: "2026-12-16" },
+      { number: 293, title: "MM на Testnet: котировки на отдельном сабаккаунте и живой P&L с биржи", date: "2026-12-16" },
+      { number: 292, title: "Порог потери капитала: база по долям, перевод на свой кошелёк не останавливает деск", date: "2026-12-16" },
+      { number: 291, title: "Страница стратегии по макету и линейные иконки в меню", date: "2026-12-16" },
+      { number: 290, title: "Paper MM: не считать сплит HIP-3 акции рыночным движением", date: "2026-12-16" },
+      { number: 289, title: "Конвейер стратегий: уровни по живой t-статистике, без сброса истории, редкий ребаланс и калибровка на странице", date: "2026-12-16" },
+      { number: 288, title: "Поднять лимит эмитента в Yield Stack, держать пол CEX×DEX и проверить редкий ребаланс XS", date: "2026-12-16" },
+      { number: 287, title: "Профиль F: удвоить риск-бюджет бумажного фонда и перевести на него Autopilot", date: "2026-12-16" },
+      { number: 286, title: "Считать L1-дрейф v2 в долях NAV и не держать пул promoted-alphas на отыгранной просадке", date: "2026-12-16" },
+      { number: 285, title: "Не блокировать промоушен v2 одним всплеском CPU и оценивать INV-04 для Spot+Perp по EWMA", date: "2026-12-16" },
+      { number: 284, title: "Ускорить forward trial автопилота: черновые леджеры профилей без fsync и одно чтение книг рукавов на все профили", date: "2026-12-16" },
+      { number: 283, title: "Облегчить первую загрузку главной и убрать лишние опросы и перерисовки", date: "2026-12-16" },
+      { number: 282, title: "Live Desk: singleflight для счёта и раздельные пулы для счёта и арбитража", date: "2026-12-16" },
+      { number: 281, title: "Планировщик: не держать замок журнала во время ожидания зависимостей и не запускать просроченные слоты", date: "2026-12-16" },
+      { number: 280, title: "Ускорить 404 таймлайна сделки и ответ /overview?include=", date: "2026-12-16" },
+      { number: 279, title: "Ускорить pyright: вынести хвосты длинных циклов MM и cross-dex во вложенные функции", date: "2026-12-16" },
+      { number: 278, title: "Ускорить CI и релиз: pyright параллельно pytest, сборка образов параллельно проверкам", date: "2026-12-16" },
+      { number: 277, title: "Единая шапка, каталог и страница стратегии по макетам, плотная мобильная версия", date: "2026-12-16" },
+      { number: 276, title: "Сверять журнал сделок XS с позициями и чинить легаси-подрезки", date: "2026-12-16" },
+      { number: 275, title: "Считать ожидаемую доходность фонда по оценкам автопилота и за вычетом обеих комиссий", date: "2026-12-16" },
+      { number: 274, title: "chore(alphas): ежедневное пополнение пула моделей (2026-12-16: +9/↑7/-9)", date: "2026-12-16" },
+      { number: 273, title: "Обновить главную по макетам: PRO-дашборд и Простой режим как личный кабинет", date: "2026-12-16" },
+      { number: 272, title: "Распределять тестовый ансамбль ResearchLAB поровну между моделями", date: "2026-12-16" },
+      { number: 270, title: "Ежечасно архивировать состояние демофонда для экспериментов с распределением капитала", date: "2026-12-16" },
+    ],
+  },
   {
     id: "daily-2026-12-15",
     era: "alpha-pool-live",
     date: "2026-12-15",
     versionTag: "2026-12-15 · 6 PRs",
     categories: ["yield", "safety", "architecture"],
-    isFeatured: true,
     title: { en: "One calculation for dollars and percentages", ru: "Один расчёт для долларов и процентов" },
     summary: {
       en: "Autopilot now uses the same fund values after fees for daily and weekly results in dollars and percent. Both calculations start from the last accepted value at or before the cutoff, even when a reading is missing.",
