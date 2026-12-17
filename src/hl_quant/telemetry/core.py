@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import json
 import math
+import os
 from pathlib import Path
 from typing import Any
 
@@ -134,6 +135,19 @@ def _obs_ms(payload: dict[str, Any] | None) -> float | None:
     return dt.timestamp() * 1000.0 if dt is not None else None
 
 
+# Upper bound of label sets per metric family; the largest family on prod (2026-12-17) had 340.
+MAX_SERIES_PER_FAMILY = 1000
+
+
+def _env_series_cap() -> int:
+    raw = os.environ.get("HL_METRICS_MAX_SERIES_PER_FAMILY", "").strip()
+    try:
+        cap = int(raw) if raw else MAX_SERIES_PER_FAMILY
+    except ValueError:
+        cap = MAX_SERIES_PER_FAMILY
+    return max(1, cap)
+
+
 class _PromBuilder:
     """Minimal Prometheus text-format builder.
 
@@ -141,11 +155,24 @@ class _PromBuilder:
     ``# HELP``/``# TYPE`` header followed by all of that family's samples, so families are never
     interleaved even when call sites emit them coin-by-coin in loops. Duplicate label sets within
     a family are dropped (first sample wins) instead of producing an invalid exposition.
+
+    Each family keeps at most ``max_series_per_family`` label sets (``HL_METRICS_MAX_SERIES_PER_FAMILY``,
+    default :data:`MAX_SERIES_PER_FAMILY`): a label that grows with the coin or portfolio universe cannot blow
+    up the scrape. Series past the cap are dropped and counted in ``hl_metrics_series_dropped_total{family}``,
+    which is rendered only when something was dropped.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, *, max_series_per_family: int | None = None) -> None:
         self._families: dict[str, dict[str, Any]] = {}
         self.duplicates_dropped: int = 0
+        self.max_series_per_family = max_series_per_family or _env_series_cap()
+        self.series_dropped: dict[str, int] = {}
+
+    def _over_cap(self, name: str, fam: dict[str, Any]) -> bool:
+        if len(fam["seen"]) < self.max_series_per_family:
+            return False
+        self.series_dropped[name] = self.series_dropped.get(name, 0) + 1
+        return True
 
     def emit(
         self,
@@ -168,6 +195,8 @@ class _PromBuilder:
         label_str = _fmt_labels(labels)
         if label_str in fam["seen"]:
             self.duplicates_dropped += 1
+            return
+        if self._over_cap(name, fam):
             return
         fam["seen"].add(label_str)
         fam["samples"].append(f"{name}{label_str} {_fmt_value(num)}")
@@ -195,6 +224,8 @@ class _PromBuilder:
         if base_key in fam["seen"]:
             self.duplicates_dropped += 1
             return
+        if self._over_cap(name, fam):
+            return
         fam["seen"].add(base_key)
         for le in buckets:
             cnt = sum(1 for v in clean_vals if v <= le)
@@ -212,6 +243,11 @@ class _PromBuilder:
                 lines.append(f"# HELP {name} {fam['help']}")
             lines.append(f"# TYPE {name} {fam['type']}")
             lines.extend(fam["samples"])
+        if self.series_dropped:
+            lines.append("# HELP hl_metrics_series_dropped_total Series dropped by the per-family cardinality cap")
+            lines.append("# TYPE hl_metrics_series_dropped_total counter")
+            for fam_name, n in sorted(self.series_dropped.items()):
+                lines.append(f"hl_metrics_series_dropped_total{_fmt_labels({'family': fam_name})} {n}")
         return ("\n".join(lines) + "\n") if lines else ""
 
 
