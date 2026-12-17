@@ -274,8 +274,7 @@ export function ScannerPairModal({
     const load = () =>
       apiFetch(`/api/v1/scanner/pair-history?${qs.toString()}`, { signal: controller.signal })
         .then((r) => {
-          if (r.status === 404) throw new Error("not_found");
-          if (!r.ok) throw new Error(`HTTP ${r.status}`);
+          if (!r.ok) throw new Error(r.status === 404 ? "not_found" : `HTTP ${r.status}`);
           return r.json() as Promise<ScannerPairPayload>;
         })
         .then((d) => {
