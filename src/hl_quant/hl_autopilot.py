@@ -188,6 +188,7 @@ from hl_quant.autopilot.sleeve_metrics import (
 from hl_quant.autopilot.caps import (
     _CARRY_SLEEVES as _CARRY_SLEEVES,
     _below_reserve_carry_cap as _below_reserve_carry_cap,
+    below_reserve_directional_cap as below_reserve_directional_cap,
     _compute_sleeve_hard_cap as _compute_sleeve_hard_cap,
     _enforce_post_ewma_hard_caps as _enforce_post_ewma_hard_caps,
     _evaluate_promoted_pool_for_autopilot as _evaluate_promoted_pool_for_autopilot,
@@ -279,6 +280,7 @@ from hl_quant.autopilot.risk_budget import (
     DEFENSIVE_LOSS as DEFENSIVE_LOSS,
     FREEZE_LOSS as FREEZE_LOSS,
     MODES as MODES,
+    NEUTRAL as NEUTRAL,
     PaperRiskPolicy as PaperRiskPolicy,
     PRODUCTION_RISK_POLICY as PRODUCTION_RISK_POLICY,
     QUARANTINE as QUARANTINE,

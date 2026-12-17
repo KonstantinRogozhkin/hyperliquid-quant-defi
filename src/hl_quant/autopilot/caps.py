@@ -225,6 +225,27 @@ def _below_reserve_carry_cap(name: str, sleeves: dict[str, dict[str, Any]], *, c
     return max(0.0, float(cfg.below_reserve_weight_cap))
 
 
+def below_reserve_directional_cap(sleeves: dict[str, dict[str, Any]], *, cfg: AutopilotConfig) -> float | None:
+    """The carry sleeves' below-Tier-0 cap (#265) applied to Crisis-CTA, else ``None``.
+
+    A directional sleeve is held for convexity, not for its yield. When its compounded live track over
+    ``below_reserve_min_track_days`` and its forward estimate both trail Tier-0, it keeps only
+    ``below_reserve_weight_cap``; the cap lifts by itself when either recovers above the reserve.
+    """
+    if cfg.below_reserve_min_track_days <= 0.0:
+        return None
+    t0_info = sleeves.get("tier0_lending_reserve") or {}
+    tier0_apr = 0.0 if t0_info.get("reserve_blocked") else as_float(t0_info.get("apr_pct"), 0.0)
+    if tier0_apr <= 0.0:
+        return None
+    track = realized_track_apr_pct(sleeves.get("crisis_cta") or {})
+    if track is None or track[1] < float(cfg.below_reserve_min_track_days) or track[0] >= tier0_apr:
+        return None
+    if estimate_sleeve_expected_apr_pct("crisis_cta", sleeves, cfg=cfg, tier0_apr_pct=tier0_apr) >= tier0_apr:
+        return None
+    return max(0.0, float(cfg.below_reserve_weight_cap))
+
+
 def _compute_sleeve_hard_cap(
     name: str,
     sleeves: dict[str, dict[str, Any]],

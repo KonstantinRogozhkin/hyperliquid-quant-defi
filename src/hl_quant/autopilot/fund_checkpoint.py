@@ -337,6 +337,9 @@ def _record_netting(
             budget_state["forced_reduction"] = limits.budget_breach
             budget_state["coin_limit_pct"] = 100 * ctx.risk_policy.coin_cap
             budget_state["xs_limit_pct"] = 100 * ctx.risk_policy.xs_cap
+            budget_state["net_delta_pct"] = round(100 * sum(net_coins.values()), 6)
+            budget_state["net_delta_limit_pct"] = 100 * ctx.risk_policy.net_delta_cap
+            budget_state["cta_limit_pct"] = round(100 * min(ctx.risk_policy.cta_cap, allocation.model.eff_cfg.max_directional_weight), 6)
         state["risk_telemetry"]["loss_budget"] = budget_state
     state["risk_telemetry"]["portable_alpha"] = pa_telemetry
     state["risk_telemetry"]["promoted_alpha_pool_graduation"] = {

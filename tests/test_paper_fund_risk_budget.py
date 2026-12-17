@@ -7,6 +7,7 @@ from hl_quant.autopilot.config import AutopilotConfig
 from hl_quant.autopilot.risk_budget import (
     DAY_MS,
     DOUBLE_RISK,
+    NEUTRAL,
     PRODUCTION_RISK_POLICY,
     QUARANTINE,
     RESERVE,
@@ -141,7 +142,7 @@ def test_trial_separates_ledgers_and_never_overwrites_main(tmp_path):
     assert not summary["complete"]
     from hl_quant.autopilot.trial import PROFILES
 
-    assert set(summary["profiles"]) == set(PROFILES) == {"A", "B", "C", "D", "E", "F"}
+    assert set(summary["profiles"]) == set(PROFILES) == {"A", "B", "C", "D", "E", "F", "N"}
     assert not (out / "state.json").exists()
     trial_dir = out / "forward_trial"
     assert read_json_safe(out / "netting_snapshot.json") == main
@@ -684,7 +685,7 @@ def test_paired_block_bootstrap_requires_synchronous_days_and_positive_delta():
         key: dict(last_ms=31 * DAY_MS, daily_intervals=[[i * DAY_MS, (i+1) * DAY_MS] for i in range(30)],
                   coverage=True, daily_excess_usd=[i+delta for i in range(30)],
                   statistics={"evidence_sufficient": True})
-        for key, delta in {"A": 0, "B": 1, "C": -1, "D": 3, "E": 1, "F": 2}.items()
+        for key, delta in {"A": 0, "B": 1, "C": -1, "D": 3, "E": 1, "F": 2, "N": 4}.items()
     }
     stats = paired_comparison(profiles)
     assert stats["B-A"]["simultaneous_ci95_usd"] == [1, 1]
@@ -698,6 +699,9 @@ def test_paired_block_bootstrap_requires_synchronous_days_and_positive_delta():
     # The doubled risk budget is judged against B, the control it replaced in production.
     assert stats["F-B"]["simultaneous_ci95_usd"] == [1, 1]
     assert stats["F-B"]["evidence_sufficient"]
+    # The neutral profile is judged against F, the profile it replaced in production.
+    assert stats["N-F"]["simultaneous_ci95_usd"] == [2, 2]
+    assert stats["N-F"]["evidence_sufficient"]
     profiles["C"]["daily_intervals"][10][1] += 1
     assert not paired_comparison(profiles)["aligned"]
     for row in profiles.values():
@@ -741,7 +745,6 @@ def test_risk_budget_trim_does_not_restart_planned_rebalance_cooldown(tmp_path):
 def test_profile_f_doubles_every_binding_limit_of_b_together():
     """The owner approved twice B's risk on 2026-12-16. Caps without the loss budget would self-cancel."""
     b, f = PaperRiskPolicy(), DOUBLE_RISK
-    assert PRODUCTION_RISK_POLICY is DOUBLE_RISK
     for field in ("xs_cap", "cta_cap", "coin_cap", "freeze_loss", "defensive_loss", "defensive_drawdown"):
         assert getattr(f, field) == pytest.approx(2 * getattr(b, field)), field
 
@@ -779,3 +782,107 @@ def test_profile_f_admits_twice_the_coin_delta_of_b():
     assert f["crisis_cta"] == pytest.approx(0.099)
     assert b["crisis_cta"] == pytest.approx(0.0495)
     assert sum(f.values()) == pytest.approx(1.0)
+
+
+def test_profile_n_keeps_the_neutral_book_of_f_and_drops_its_directional_risk():
+    """2026-12-17: the owner wants a market-neutral fund. Crisis-CTA at 10% NAV held ~-4.6% NAV net short."""
+    f, n = DOUBLE_RISK, NEUTRAL
+    assert PRODUCTION_RISK_POLICY is NEUTRAL
+    for field in ("xs_cap", "coin_cap", "freeze_loss", "defensive_loss", "defensive_drawdown", "sleeve_dd_scale"):
+        assert getattr(n, field) == getattr(f, field), field
+    assert (n.cta_cap, n.net_delta_cap, n.cta_below_reserve_exit) == (0.02, 0.02, True)
+    # Every other profile keeps its behaviour: no net-delta limit, no CTA exit.
+    assert (f.net_delta_cap, f.cta_below_reserve_exit) == (0.0, False)
+    assert (PaperRiskPolicy().net_delta_cap, PaperRiskPolicy().cta_below_reserve_exit) == (0.0, False)
+    cfg = n.configure(AutopilotConfig(max_directional_weight=0.05, min_crisis_cta_floor_weight=0.03, max_xs_cluster_weight=0.15))
+    assert (cfg.max_directional_weight, cfg.min_crisis_cta_floor_weight, cfg.max_xs_cluster_weight) == (0.02, 0.02, 0.30)
+    proposed = {"crisis_cta": 0.10, RESERVE: 0.90}
+    assert AllocationBudget(n, {}, "normal", 1).limit(proposed, {})["crisis_cta"] == pytest.approx(0.0198)
+
+
+def test_net_delta_limit_cuts_only_the_sleeves_that_add_to_it():
+    # A short CTA within every coin limit still adds up to a -3.6% NAV market bet.
+    exposures = {"crisis_cta": {"BTC": -0.6, "ETH": -0.6, "SOL": -0.6}, XS[1]: {"DOGE": 0.05}}
+    proposed = {"crisis_cta": 0.02, XS[1]: 0.10, RESERVE: 0.88}
+    f = AllocationBudget(DOUBLE_RISK, exposures, "normal", 1)
+    n = AllocationBudget(NEUTRAL, exposures, "normal", 1)
+    assert f.net_delta(f.limit(proposed, {})) == pytest.approx(-0.031)
+    limited = n.limit(proposed, {})
+    assert n.net_delta(limited) == pytest.approx(-0.0198)
+    # The long basket offsets the net delta, so it keeps its weight; the reserve takes the cut.
+    assert limited[XS[1]] == pytest.approx(0.10)
+    assert limited["crisis_cta"] == pytest.approx(0.02 * (1 - (0.031 - 0.0198) / 0.036))
+    assert sum(limited.values()) == pytest.approx(1.0)
+    assert n.needs_reduction(proposed) and not n.needs_reduction(limited)
+    # The limit follows the share of NAV the book runs on, like the coin limit.
+    half = AllocationBudget(NEUTRAL, exposures, "normal", 0.5)
+    assert half.net_delta(half.limit(proposed, {})) == pytest.approx(-0.0099)
+
+
+def test_net_delta_and_coin_limits_hold_together():
+    # Cutting the short CTA uncovers XS's long BTC; both limits must hold after the last pass.
+    exposures = {"crisis_cta": {"BTC": -1.0, "ETH": -1.0}, XS[0]: {"BTC": 0.3, "SOL": -0.1}}
+    proposed = {"crisis_cta": 0.02, XS[0]: 0.10, RESERVE: 0.88}
+    budget = AllocationBudget(NEUTRAL, exposures, "normal", 1)
+    limited = budget.limit(proposed, {})
+    delta = coin_weights(limited, exposures)
+    assert max(map(abs, delta.values())) <= 0.02 + 1e-9
+    assert abs(budget.net_delta(limited)) <= 0.02 + 1e-9
+    assert sum(limited.values()) == pytest.approx(1.0)
+
+
+def test_crisis_cta_below_tier0_gets_the_carry_below_reserve_cap():
+    from hl_quant.autopilot.caps import below_reserve_directional_cap
+
+    cfg = AutopilotConfig(below_reserve_min_track_days=10.0, below_reserve_weight_cap=0.01)
+
+    def sleeves(daily_ret: float, days: int = 20, **tier0) -> dict:
+        return {
+            "tier0_lending_reserve": {"apr_pct": 7.0, **tier0},
+            "crisis_cta": {"returns": [daily_ret] * days, "returns_dt_hours": [24.0] * days},
+        }
+
+    assert below_reserve_directional_cap(sleeves(-0.001), cfg=cfg) == 0.01
+    # A track above Tier-0, a short track or a blocked reserve leave the cap alone.
+    assert below_reserve_directional_cap(sleeves(0.001), cfg=cfg) is None
+    assert below_reserve_directional_cap(sleeves(-0.001, days=5), cfg=cfg) is None
+    assert below_reserve_directional_cap(sleeves(-0.001, reserve_blocked=True), cfg=cfg) is None
+    assert below_reserve_directional_cap(sleeves(-0.001), cfg=AutopilotConfig(below_reserve_min_track_days=0.0)) is None
+
+
+@pytest.mark.parametrize("exit_on", [True, False])
+def test_cta_below_reserve_exit_reaches_the_breach_check_and_the_book(tmp_path, monkeypatch, exit_on):
+    """One effective directional cap for targets, the CTA breach check and execution."""
+    from dataclasses import replace
+
+    import hl_quant.autopilot.allocation_targets as targets
+
+    monkeypatch.setattr(targets, "below_reserve_directional_cap", lambda sleeves, *, cfg: 0.01)
+    directory = tmp_path / "hl_autopilot"
+    write_json_atomic(
+        directory / "state.json",
+        {
+            "starting_capital_usd": 100_000.0, "gross_equity_usd": 100_000.0, "net_equity_usd": 100_000.0,
+            "pre_perf_net_equity_usd": 100_000.0, "hwm_net_share_price": 1.0,
+            "last_tick_ms": T0, "last_rebalance_ms": T0,
+            "sleeve_allocations_usd": {"crisis_cta": 2_000.0, RESERVE: 98_000.0},
+            "actual_weights": {"crisis_cta": 0.02, RESERVE: 0.98},
+            "target_weights": {"crisis_cta": 0.02, RESERVE: 0.98},
+            "cta_state": {"weights": {"TAO": -0.4}, "last_closes": {"TAO": 300.0}},
+        },
+    )
+    state = run_autopilot_tick(
+        data_root=tmp_path,
+        cfg=AutopilotConfig(),
+        now_ms=T0 + 4 * 3_600_000,
+        risk_policy=replace(NEUTRAL, cta_below_reserve_exit=exit_on),
+        market_snapshot={"closes": {"TAO": [300.0] * 75}, "mids": {"TAO": 300.0}, "funding": {}},
+    )["state"]
+    budget = state["risk_telemetry"]["loss_budget"]
+    assert budget["net_delta_limit_pct"] == 2.0
+    if exit_on:
+        assert budget["cta_limit_pct"] == 1.0
+        assert state["sleeve_allocations_usd"]["crisis_cta"] <= 1_000.0
+    else:
+        assert budget["cta_limit_pct"] == 2.0
+        assert state["sleeve_allocations_usd"]["crisis_cta"] == pytest.approx(2_000.0, abs=5.0)
