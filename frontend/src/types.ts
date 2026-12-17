@@ -2555,6 +2555,27 @@ export interface PortfolioCompareRow {
   curve: PortfolioCurve | null;
   /** Set once the live overlay is applied (see `PortfolioPnlBasis`). */
   pnl_basis?: string | null;
+  /** Virtual fund portfolios (`pf_*`) only: Promotion Gate against the live fund. Read only. */
+  promotion?: PortfolioPromotion | null;
+}
+
+/** Promotion Gate of a virtual portfolio: its daily excess over Tier-0 minus the live fund's, on the
+ * completed UTC days both cover, scored with the forward trial's rule. `ready` never switches the fund. */
+export interface PortfolioPromotion {
+  baseline: string;
+  days: number;
+  min_days: number;
+  first_day: string | null;
+  last_day: string | null;
+  delta_excess_usd: number;
+  mean_daily_delta_usd: number | null;
+  ci95_usd: [number, number] | null;
+  delta_without_best_day_usd: number | null;
+  stressed_delta_usd: number;
+  max_drawdown_pct: number;
+  ready: boolean;
+  /** `collecting`, `ci_not_above_zero`, `depends_on_best_day`, `drawdown`, `fails_double_costs`. */
+  blockers: string[];
 }
 
 export interface PortfolioBenchmark {

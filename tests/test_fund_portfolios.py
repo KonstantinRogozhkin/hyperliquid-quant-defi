@@ -262,7 +262,7 @@ def _specs(tmp_path: Path) -> list:
     return load_portfolio_specs(tmp_path / "config")
 
 
-def test_portfolios_tick_in_their_own_ledgers_on_the_fund_snapshot(tmp_path: Path) -> None:
+def test_portfolios_tick_in_their_own_ledgers_on_the_fund_snapshot(tmp_path: Path, monkeypatch) -> None:
     root = tmp_path / "paper"
     _seed(root)
     cfg = AutopilotConfig(enforce_readiness_caps=True)
@@ -291,7 +291,19 @@ def test_portfolios_tick_in_their_own_ledgers_on_the_fund_snapshot(tmp_path: Pat
     last_run = read_json_safe(root / "hl_portfolios" / "last_run.json")
     assert last_run is not None and last_run["ts_ms"] == T0 + 2 * 3_600_000
 
+    from hl_quant import hl_portfolio_compare as compare
+
+    gate_inputs: list[tuple[int, int]] = []
+    real_gate = compare.promotion_gate
+
+    def spy_gate(candidate, primary):
+        gate_inputs.append((len(candidate), len(primary)))
+        return real_gate(candidate, primary)
+
+    monkeypatch.setattr(compare, "promotion_gate", spy_gate)
     payload = build_portfolio_compare_payload(root, analytics={}, portfolio_specs=specs)
+    # Each virtual portfolio's ledger is scored against the live fund's own (3 ticks each).
+    assert gate_inputs == [(3, 3), (3, 3)]
     by_id = {p["id"]: p for p in payload["portfolios"]}
     row = by_id["pf_max_sharpe"]
     assert row["group"] == "fund" and row["allocator"] == "max_sharpe" and row["status"] == "running"
@@ -299,6 +311,11 @@ def test_portfolios_tick_in_their_own_ledgers_on_the_fund_snapshot(tmp_path: Pat
     assert row["curve"] and row["curve"]["dates"]
     assert by_id["pf_evidence"]["allocator"] == "evidence"
     assert "pf_risk_parity" not in by_id
+    # Three hourly ticks on one day: no completed day yet, the gate is collecting and never ready.
+    for pid in ("pf_max_sharpe", "pf_evidence"):
+        gate = by_id[pid]["promotion"]
+        assert gate["baseline"] == "autopilot" and gate["days"] == 0
+        assert gate["ready"] is False and gate["blockers"] == ["collecting"]
 
 
 def test_one_failing_portfolio_does_not_stop_the_others(tmp_path: Path, monkeypatch) -> None:

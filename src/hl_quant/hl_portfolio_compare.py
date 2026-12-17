@@ -25,6 +25,7 @@ from hl_quant.common.io import dict_or_empty, read_json_safe
 from hl_quant.common.num import opt_finite_float
 from hl_quant.domain.share_history import calculate_share_history
 from hl_quant.domain.strategy_registry import STRATEGY_REGISTRY
+from hl_quant.autopilot.portfolios.promotion import promotion_gate, read_ledger
 from hl_quant.autopilot.portfolios.spec import PortfolioConfigError, PortfolioSpec, load_portfolio_specs
 from hl_quant.hl_analytics_risk import _with_inception_anchor, compute_series_performance
 from hl_quant.hl_strategy_updates import read_strategy_positions
@@ -340,6 +341,7 @@ def _virtual_portfolios(data_root: Path, specs: list[PortfolioSpec]) -> dict[str
             "dir": directory,
             "row": row,
             "curve": {"id": pid, "dates": dates, "gross_shares": gross, "net_shares": net},
+            "ticks": ticks,
         }
     return out
 
@@ -356,6 +358,8 @@ def build_portfolio_compare_payload(
     specs = _load_specs(CONFIG_ROOT) if portfolio_specs is None else portfolio_specs
     primary = next((s for s in specs if s.is_primary), None)
     virtual = _virtual_portfolios(data_root, specs)
+    # The live fund's tick ledger, read once for every virtual portfolio's Promotion Gate.
+    primary_ticks = read_ledger(data_root / "hl_autopilot" / "ticks.parquet") if virtual else None
     leaderboard = [r for r in (analytics.get("leaderboard") or []) if isinstance(r, dict)]
     leaderboard += [v["row"] for v in virtual.values()]
     curves = {**dict_or_empty(analytics.get("curves")), **{pid: v["curve"] for pid, v in virtual.items()}}
@@ -455,6 +459,8 @@ def build_portfolio_compare_payload(
                 "positions": open_rows[:MAX_POSITIONS],
                 "positions_truncated": len(open_rows) > MAX_POSITIONS,
                 "curve": curve,
+                # Virtual portfolios only: the statistical case for replacing the live fund's policy (read only).
+                **({"promotion": promotion_gate(own["ticks"], primary_ticks)} if own is not None else {}),
             }
         )
 
