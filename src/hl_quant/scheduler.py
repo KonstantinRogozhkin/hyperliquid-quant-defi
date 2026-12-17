@@ -348,8 +348,11 @@ RUN_TRIGGER_BOOTSTRAP = "bootstrap"
 RUN_TRIGGER_MANUAL = "manual"
 # An exit-only tick of a paper book started by the live stop watch (``hl_quant.live_stop_watch``).
 RUN_TRIGGER_LIVE_STOP = "live_stop"
+# A follow-up job started right after its upstream finished (the fund's portfolios after the fund tick).
+RUN_TRIGGER_CHAINED = "chained"
 RUN_TRIGGERS: frozenset[str] = frozenset(
     {
+        RUN_TRIGGER_CHAINED,
         RUN_TRIGGER_CRON,
         RUN_TRIGGER_RISK_WATCH,
         RUN_TRIGGER_DEFERRED_RETRY,
@@ -756,6 +759,14 @@ def build_job_specs() -> list[JobSpec]:
             str(root / "scripts/analytics/run_cross_dex_arb_scan.py"),
             "--output-dir",
             str(data_dir / "paper/hl_cross_dex_v2"),
+        ]
+
+    def _fund_portfolios_cmd(root: Path, data_dir: Path, _tg: bool) -> list[str]:
+        return [
+            py,
+            str(root / "scripts/analytics/run_hl_fund_portfolios_tick.py"),
+            "--data-root",
+            str(data_dir / "paper"),
         ]
 
     def _allocation_archive_cmd(root: Path, data_dir: Path, _tg: bool) -> list[str]:
@@ -1524,6 +1535,21 @@ def build_job_specs() -> list[JobSpec]:
             is_enabled=_default_enabled,
             has_required_credentials=_default_enabled,
         ),
+        # The fund's virtual portfolios and forward-trial arms. Started right after each successful fund tick
+        # (trigger ``chained``); the :55 slot only catches up an hour whose chained run was missed.
+        JobSpec(
+            name="fund_portfolios",
+            description="Fund virtual portfolios + forward-trial arms on the fund tick's snapshot (after the allocator; :55 catch-up)",
+            cron_expr="55 * * * *",
+            minutes=(55,),
+            hours=None,
+            timeout_s=900,
+            readonly=True,
+            bootstrap_eligible=False,
+            build_command=_fund_portfolios_cmd,
+            is_enabled=_default_enabled,
+            has_required_credentials=_default_enabled,
+        ),
         JobSpec(
             name="mm_calibration",
             description="Avellaneda-Stoikov Empirical Kappa WS Calibration (2h :18)",
@@ -1881,6 +1907,8 @@ class WorkerScheduler:
     DEFAULT_JOB_DEPENDENCIES: dict[str, tuple[str | tuple[str, ...], float]] = {
         "testnet_executor": (("stat_arb_paper", "metamodel_paper"), 750.0),
         "hip3_paper": ("frontier_persistence", 510.0),
+        # Ticks on the snapshot the allocator publishes; never alongside it.
+        "fund_portfolios": ("autopilot_allocator", 900.0),
         "autopilot_allocator": (
             (
                 "spot_perp_paper",
@@ -2019,6 +2047,7 @@ class WorkerScheduler:
         self.started_at_utc = datetime.now(tz=timezone.utc)
         self._stop_event = threading.Event()
         self._risk_wakeup = threading.Event()
+        self._urgent_portfolio_last_ms: dict[str, int] = {}
         self._status_lock = threading.Lock()
         self._runs_log_lock = threading.Lock()
         self._procs_lock = threading.Lock()
@@ -3002,6 +3031,8 @@ class WorkerScheduler:
             lock.release()
         if run_post_counterfactual:
             self._maybe_run_batch_counterfactual_eval(job)
+        if rc_out == 0 and job.name == "autopilot_allocator":
+            self._start_fund_portfolios()
         if rc_out == 0 and (
             job.ledger_lock_name or job.name.endswith("_paper") or job.name in {"carry_risk_monitor", "xs_meta_combiner"}
         ):
@@ -3419,6 +3450,31 @@ class WorkerScheduler:
                     print(f"[hl-worker] reserve quote failed ({type(exc).__name__})", file=sys.stderr, flush=True)
                 self._stop_event.wait(max(1.0, 60.0 - (time.monotonic() - started)))
 
+    def _fund_portfolios_job(self) -> JobSpec | None:
+        return next((j for j in self.jobs if j.name == "fund_portfolios"), None)
+
+    def _start_fund_portfolios(self) -> None:
+        """Tick the fund's portfolios on the snapshot the allocator just published, off the allocator's thread."""
+        job = self._fund_portfolios_job()
+        if job is None or self._stop_event.is_set() or not job.is_enabled()[0]:
+            return
+        threading.Thread(
+            target=self.run_job,
+            args=(job,),
+            kwargs={"quiet": True, "trigger": RUN_TRIGGER_CHAINED},
+            name="hl-fund-portfolios",
+            daemon=True,
+        ).start()
+
+    def _fund_portfolio_live_job(self, job: JobSpec, portfolio_id: str) -> JobSpec:
+        """The same job (name, lock, timeout) ticking one portfolio on fresh market data."""
+        base_cmd = job.build_command
+
+        def _cmd(root: Path, data_dir: Path, tg: bool) -> list[str]:
+            return [*base_cmd(root, data_dir, tg), "--only", portfolio_id, "--live"]
+
+        return replace(job, build_command=_cmd, retries=0)
+
     def _virtual_portfolio_specs(self) -> list[Any]:
         """Enabled virtual portfolios of ``config/portfolios`` with risk limits that already ticked once.
 
@@ -3439,6 +3495,21 @@ class WorkerScheduler:
             and spec.policy is not None
             and portfolio_store(self.paper_dir, spec.id).state.is_file()
         ]
+
+    # An urgent virtual portfolio is ticked at most this often (a failing tick must not retry every minute).
+    URGENT_PORTFOLIO_MIN_INTERVAL_S = 600.0
+
+    def _tick_urgent_portfolios(self, portfolio_ids: list[str], now_ms: int) -> None:
+        job = self._fund_portfolios_job()
+        if job is None or not portfolio_ids or self._stop_event.is_set() or self._is_job_running(job.name):
+            return
+        for pid in portfolio_ids:
+            last = self._urgent_portfolio_last_ms.get(pid, 0)
+            if now_ms - last < self.URGENT_PORTFOLIO_MIN_INTERVAL_S * 1000:
+                continue
+            self._urgent_portfolio_last_ms[pid] = now_ms
+            print(f"[hl-worker] portfolio {pid} risk watch is urgent; ticking it on fresh prices", flush=True)
+            self.run_job(self._fund_portfolio_live_job(job, pid), quiet=True, trigger=RUN_TRIGGER_RISK_WATCH)
 
     def _watch_paper_risk(self, allocator: JobSpec) -> None:
         """Wake after a child ledger update or after one minute, whichever comes first."""
@@ -3464,13 +3535,18 @@ class WorkerScheduler:
                         mids = fetch_mid_prices(client, HL_INFO_URL, venues, max_attempts=1)
                         urgent = check_paper_book(self.paper_dir, now_ms=now_ms, mids=mids)
                         # The fund's virtual portfolios get the same minute watch on the same prices; their next
-                        # tick reads it (loss budget, defensive / freeze modes). Only the primary's urgency starts
-                        # an out-of-cycle tick: a virtual portfolio never wakes the live fund's job.
+                        # tick reads it (loss budget, defensive / freeze modes). An urgent virtual portfolio gets an
+                        # out-of-cycle tick of its own in the fund_portfolios job; it never wakes the live fund's job.
+                        urgent_virtual: list[str] = []
                         for spec in virtual:
                             try:
-                                check_paper_book(self.paper_dir, now_ms=now_ms, mids=mids, portfolio_id=spec.id, policy=spec.policy)
+                                if check_paper_book(
+                                    self.paper_dir, now_ms=now_ms, mids=mids, portfolio_id=spec.id, policy=spec.policy
+                                ):
+                                    urgent_virtual.append(spec.id)
                             except Exception as exc:  # noqa: BLE001 - one portfolio's watch must not stop the fund's
                                 print(f"[hl-worker] risk watch of portfolio {spec.id} failed ({type(exc).__name__})", file=sys.stderr, flush=True)
+                        self._tick_urgent_portfolios(urgent_virtual, now_ms)
                         with self._status_lock:
                             deferred = bool(self._state[allocator.name].get("deferred_for"))
                         if (urgent or deferred) and not self._stop_event.is_set():

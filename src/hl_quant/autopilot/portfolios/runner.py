@@ -36,6 +36,45 @@ from hl_quant.log_safety import safe_exc_summary
 
 # A child book written while its files are copied spoils the snapshot; the copy is retried this many times.
 FREEZE_ATTEMPTS = 3
+TICK_SNAPSHOT_VERSION = 1
+# A snapshot older than this is not ticked on: the primary fund stopped ticking, and stale prices would
+# only add a misleading point to every portfolio's track.
+TICK_SNAPSHOT_MAX_AGE_MS = 3 * 3_600_000
+
+
+def write_tick_snapshot(data_root: Path, *, ts_ms: int, market: dict[str, Any], cfg: AutopilotConfig) -> Path:
+    """Publish the primary tick's market snapshot and config for the fund-portfolio job (immutable per tick)."""
+    path = portfolio_store(data_root).tick_snapshot
+    write_json_atomic(path, {"version": TICK_SNAPSHOT_VERSION, "ts_ms": int(ts_ms), "market": market, "cfg": cfg.to_dict()})
+    return path
+
+
+def read_tick_snapshot(data_root: Path, *, now_ms: int) -> tuple[int, dict[str, Any], AutopilotConfig] | None:
+    """``(ts_ms, market, cfg)`` of the primary's last tick, or ``None`` when missing, malformed or stale."""
+    from hl_quant.common.io import read_json_safe
+
+    doc = read_json_safe(portfolio_store(data_root).tick_snapshot)
+    if not isinstance(doc, dict) or doc.get("version") != TICK_SNAPSHOT_VERSION:
+        return None
+    ts_ms = as_int(doc.get("ts_ms"))
+    market = doc.get("market")
+    raw_cfg = doc.get("cfg")
+    if ts_ms <= 0 or not isinstance(market, dict) or not market.get("closes") or not isinstance(raw_cfg, dict):
+        return None
+    if now_ms - ts_ms > TICK_SNAPSHOT_MAX_AGE_MS:
+        return None
+    return ts_ms, market, AutopilotConfig.from_dict(raw_cfg)
+
+
+def run_portfolio_tick_live(data_root: Path, cfg: AutopilotConfig, spec: PortfolioSpec, *, now_ms: int) -> dict[str, Any]:
+    """Out-of-cycle tick of one virtual portfolio on fresh market data (its minute risk watch asked for it).
+
+    Like the primary fund's urgent tick it fetches its own market data and reads the child books as they
+    are. The live fund is never touched.
+    """
+    if spec.is_primary or not spec.enabled:
+        raise ValueError(f"{spec.id} is not an enabled virtual portfolio")
+    return _tick_one(data_root, Path(data_root), cfg, {}, None, child_costs(Path(data_root)), spec, now_ms)
 
 
 @contextmanager
@@ -95,7 +134,7 @@ def _tick_one(
     frozen: Path,
     cfg: AutopilotConfig,
     market: dict[str, Any],
-    sleeves: dict[str, dict[str, Any]],
+    sleeves: dict[str, dict[str, Any]] | None,
     costs: dict[str, float],
     spec: PortfolioSpec,
     now_ms: int,
@@ -109,8 +148,9 @@ def _tick_one(
             state_dir=store.root,
             cfg=own_cfg,
             now_ms=now_ms,
+            # An empty snapshot makes the tick fetch fresh market data (the out-of-cycle path).
             market_snapshot=deepcopy(market),
-            sleeve_snapshot=deepcopy(sleeves),
+            sleeve_snapshot=deepcopy(sleeves) if sleeves is not None else None,
             risk_policy=spec.policy,
         )
     except Exception as exc:  # noqa: BLE001 - a research portfolio must not break the fund job
@@ -137,4 +177,12 @@ def _tick_one(
     }
 
 
-__all__ = ["FREEZE_ATTEMPTS", "frozen_inputs", "run_portfolio_ticks"]
+__all__ = [
+    "FREEZE_ATTEMPTS",
+    "TICK_SNAPSHOT_MAX_AGE_MS",
+    "frozen_inputs",
+    "read_tick_snapshot",
+    "run_portfolio_tick_live",
+    "run_portfolio_ticks",
+    "write_tick_snapshot",
+]

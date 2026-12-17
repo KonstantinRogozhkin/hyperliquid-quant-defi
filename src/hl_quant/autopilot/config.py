@@ -5,7 +5,7 @@ Extracted verbatim from ``hl_quant.hl_autopilot`` (now a re-export facade)."""
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, fields
 import logging
 from pathlib import Path
 import threading
@@ -418,6 +418,19 @@ class AutopilotConfig:
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
+
+    @classmethod
+    def from_dict(cls, raw: dict[str, Any]) -> AutopilotConfig:
+        """Inverse of :meth:`to_dict` after a JSON round trip (lists back to the tuples the fields hold).
+
+        Unknown keys are ignored, so a snapshot written by an older build still loads.
+        """
+
+        def _tuples(value: Any) -> Any:
+            return tuple(_tuples(v) for v in value) if isinstance(value, list) else value
+
+        kinds = {f.name: str(f.type) for f in fields(cls)}
+        return cls(**{k: _tuples(v) if kinds[k].startswith("tuple") else v for k, v in raw.items() if k in kinds})
 
 
 # Derived from the strategy registry ``engine`` (pairs / event / xsec sleeves sit flat between trades).
