@@ -12,6 +12,7 @@ import pytest
 from typer.testing import CliRunner
 
 from hl_quant import hl_autopilot as ap
+from hl_quant.autopilot.portfolios.spec import primary_policy
 from hl_quant import hl_stat_arb_paper as sa
 from hl_quant.scheduler import build_job_specs
 from scripts.analytics import run_hl_autopilot_tick as ap_cli
@@ -109,7 +110,7 @@ def test_scheduler_explicitly_passes_no_enforce_readiness_caps_and_new_flags(
     captured: dict[str, Any] = {}
 
     def fake_run(_client: Any, *, data_root: Path, state_dir: Path, cfg: ap.AutopilotConfig, **kwargs: Any) -> dict[str, Any]:
-        assert kwargs["risk_policy"] == ap.PRODUCTION_RISK_POLICY
+        assert kwargs["risk_policy"] == primary_policy()
         captured["cfg"] = cfg
         return {"status": "duplicate_tick_skipped", "state": {"last_tick_ms": 1}}
 

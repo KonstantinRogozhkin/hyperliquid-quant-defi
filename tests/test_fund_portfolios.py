@@ -10,7 +10,7 @@ import pytest
 import yaml
 
 from hl_quant.autopilot.config import AutopilotConfig
-from hl_quant.autopilot.risk_budget import DAY_MS, NEUTRAL, PRODUCTION_RISK_POLICY, RESERVE, FixedTargetPolicy
+from hl_quant.autopilot.risk_budget import DAY_MS, NEUTRAL, RESERVE, FixedTargetPolicy
 from hl_quant.autopilot.tick import run_autopilot_tick
 from hl_quant.common.io import read_json_safe, write_json_atomic
 from hl_quant.autopilot.portfolios import load_portfolio_specs, run_portfolio_ticks
@@ -20,7 +20,7 @@ from hl_quant.autopilot.portfolios.allocators import (
     StatisticalPolicy,
     track_stats,
 )
-from hl_quant.autopilot.portfolios.spec import PortfolioConfigError, parse_portfolio
+from hl_quant.autopilot.portfolios.spec import PortfolioConfigError, parse_portfolio, primary_policy
 from hl_quant.hl_portfolio_compare import build_portfolio_compare_payload
 
 REPO_CONFIG = Path(__file__).resolve().parents[1] / "config"
@@ -62,7 +62,9 @@ def test_repo_portfolios_load_with_the_live_fund_as_primary() -> None:
     specs = {s.id: s for s in load_portfolio_specs(REPO_CONFIG)}
     assert set(specs) >= {"autopilot", "evidence", "max_sharpe", "risk_parity"}
     primary = specs["autopilot"]
-    assert primary.is_primary and primary.policy is PRODUCTION_RISK_POLICY
+    # The live fund's file is its policy: portfolio V1, fixed weights.
+    assert primary.is_primary and primary.policy == primary_policy(REPO_CONFIG)
+    assert primary.allocator == "fixed" and primary.policy.name == "fixed_v1"
     assert primary.state_dir(Path("/d")) == Path("/d/hl_autopilot")
     assert isinstance(specs["evidence"].policy, EvidencePortfolioPolicy)
     assert isinstance(specs["max_sharpe"].policy, StatisticalPolicy) and specs["max_sharpe"].allocator == "max_sharpe"
@@ -116,14 +118,14 @@ def test_limits_override_the_named_risk_profile_and_fixed_targets_build_a_fixed_
         _doc(
             risk_profile="neutral",
             limits={"net_delta_cap": 0.01},
-            allocator={"type": "fixed", "targets": {"cex_dex_paper": 0.3, "hyperevm_yield_stack": 0.5}},
+            allocator={"type": "fixed", "targets": {"cex_dex_paper": 0.2, "hyperevm_yield_stack": 0.5}},
             selection=None,
         ),
         "t.yaml",
     )
     assert isinstance(spec.policy, FixedTargetPolicy)
     assert spec.policy.net_delta_cap == 0.01 and spec.policy.xs_cap == NEUTRAL.xs_cap
-    assert spec.policy.target_map() == {"cex_dex_paper": 0.3, "hyperevm_yield_stack": 0.5}
+    assert spec.policy.target_map() == {"cex_dex_paper": 0.2, "hyperevm_yield_stack": 0.5}
 
 
 def test_duplicate_ids_are_rejected(tmp_path: Path) -> None:
@@ -270,7 +272,7 @@ def test_portfolios_tick_in_their_own_ledgers_on_the_fund_snapshot(tmp_path: Pat
         # The fund's own tick fills this snapshot from the network; a fixed one stands in here.
         market = {k: dict(v) for k, v in MARKET.items()}
         res = run_autopilot_tick(
-            data_root=root, cfg=cfg, now_ms=now, risk_policy=PRODUCTION_RISK_POLICY, market_snapshot=dict(market)
+            data_root=root, cfg=cfg, now_ms=now, risk_policy=primary_policy(REPO_CONFIG), market_snapshot=dict(market)
         )
         fund_before = _tree(root / "hl_autopilot")
         out = run_portfolio_ticks(root, cfg, market, specs, now_ms=res["state"]["last_tick_ms"])

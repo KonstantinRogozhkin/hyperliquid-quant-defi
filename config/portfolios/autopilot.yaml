@@ -1,6 +1,10 @@
 # The live paper fund. It keeps its own scheduler job and state directory (hl_autopilot).
-# The allocator and limits below are equivalent to PRODUCTION_RISK_POLICY (portfolio V1 with the
-# limits of profile N); tests/invariants/test_primary_policy_golden.py proves the tick is identical.
+# This file IS the fund's policy: the hourly tick and the minute risk watch both read the allocator and
+# the limits below (primary_policy). Changing the allocator or a limit is an edit of this file in a PR;
+# reverting it is a git revert. Every limit must be listed. Safety ceilings in code (SAFETY_CEILINGS,
+# MAX_ACTIVE_SLEEVE_WEIGHT in autopilot/risk_budget.py) cannot be exceeded: a value above one is rejected
+# and the fund does not tick until the file is fixed.
+# tests/invariants/test_primary_policy_golden.py pins the tick this file gives (portfolio V1, profile N).
 id: autopilot
 name: "Autopilot · V1"
 runner: primary
