@@ -63,6 +63,12 @@ def _env_float(name: str, fallback: float) -> float:
         return fallback
 
 
+def _liquidity_ctx_source() -> str:
+    """Where the 24h volume / OI entry floors read from: ``mainnet`` (default) or ``testnet``."""
+    raw = os.getenv("HL_TESTNET_LIQUIDITY_CTX_SOURCE", "").strip().lower()
+    return "testnet" if raw == "testnet" else "mainnet"
+
+
 def _env_flag(name: str, default: bool = False) -> bool:
     raw = os.getenv(name)
     if raw is None or not raw.strip():
@@ -677,11 +683,11 @@ def main(
     ),
     min_entry_day_vol_usd: float | None = typer.Option(
         None,
-        help="Min 24h notional volume (USD) required for new entries (default: HL_TESTNET_MIN_ENTRY_DAY_VOL_USD or 50000000.0; 0 disables)",
+        help="Min 24h notional volume (USD, Mainnet unless HL_TESTNET_LIQUIDITY_CTX_SOURCE=testnet) required for new entries (default: HL_TESTNET_MIN_ENTRY_DAY_VOL_USD or 50000000.0; 0 disables)",
     ),
     min_entry_oi_usd: float | None = typer.Option(
         None,
-        help="Min open interest (USD) required for new entries (default: HL_TESTNET_MIN_ENTRY_OI_USD or 15000000.0; 0 disables)",
+        help="Min open interest (USD, Mainnet unless HL_TESTNET_LIQUIDITY_CTX_SOURCE=testnet) required for new entries (default: HL_TESTNET_MIN_ENTRY_OI_USD or 15000000.0; 0 disables)",
     ),
     max_coin_unrealized_loss_pct_equity: float | None = typer.Option(
         None,
@@ -1172,6 +1178,15 @@ def main(
             asset_ctxs = {}
             reference_px = {}
             asset_ctxs_fetch_failed = True
+        liquidity_floors_on = limits.min_entry_day_vol_usd > 0.0 or limits.min_entry_oi_usd > 0.0
+        if asset_ctxs and liquidity_floors_on and _liquidity_ctx_source() == "mainnet":
+            # Testnet volume / OI are tiny for every coin, so the entry floors are checked
+            # against Mainnet (read-only /info); prices, premium and funding stay Testnet.
+            try:
+                asset_ctxs = risk.overlay_mainnet_liquidity(asset_ctxs, risk.fetch_mainnet_asset_ctxs(client))
+            except (httpx.HTTPError, ValueError):
+                print("[hl-testnet] mainnet liquidity read failed; blocking new entries", file=sys.stderr)
+                asset_ctxs_fetch_failed = True
         funding_apr_by_coin = ex.fetch_testnet_funding_apr(client)
         perp_eq = ex.effective_perp_equity_usd(account)
         if not explicit_top5_depth_override and 0.0 < perp_eq < 2_500.0:

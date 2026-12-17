@@ -13,7 +13,7 @@ and ``oracle`` (closer to the strategy's economic exposure).
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import json
 import math
 from pathlib import Path
@@ -84,6 +84,41 @@ def parse_asset_ctxs(payload: Any) -> dict[str, AssetCtx]:
 def fetch_testnet_asset_ctxs(client: httpx.Client) -> dict[str, AssetCtx]:
     resp = ex._post_testnet_info(client, {"type": "metaAndAssetCtxs"})
     return parse_asset_ctxs(resp.json())
+
+
+# Public, unauthenticated Mainnet ``/info`` (read-only market data, never an execution endpoint).
+MAINNET_INFO_URL = "https://api.hyperliquid.xyz/info"
+
+
+def fetch_mainnet_asset_ctxs(client: httpx.Client) -> dict[str, AssetCtx]:
+    """Read Mainnet ``metaAndAssetCtxs``: the real 24h volume / open interest of each perp."""
+    resp = client.post(MAINNET_INFO_URL, json={"type": "metaAndAssetCtxs"})
+    resp.raise_for_status()
+    return parse_asset_ctxs(resp.json())
+
+
+def overlay_mainnet_liquidity(
+    testnet_ctxs: dict[str, AssetCtx],
+    mainnet_ctxs: dict[str, AssetCtx],
+) -> dict[str, AssetCtx]:
+    """Swap Testnet 24h volume / OI for the Mainnet values of the same coin.
+
+    Testnet volume and OI are a few hundred thousand dollars even for BTC, so the
+    $50M / $15M entry floors (sized for real markets) blocked every coin and the ALO
+    executor placed no order from 2026-12-01. Volume and OI only say whether the asset
+    itself is liquid, so they come from Mainnet. Mark, oracle, premium and funding stay
+    Testnet: that is the book the orders hit. A coin absent on Mainnet gets 0 volume / OI
+    and stays blocked (fail-closed).
+    """
+    out: dict[str, AssetCtx] = {}
+    for coin, ctx in testnet_ctxs.items():
+        main = mainnet_ctxs.get(coin)
+        out[coin] = replace(
+            ctx,
+            day_ntl_vlm_usd=main.day_ntl_vlm_usd if main is not None else 0.0,
+            open_interest_usd=main.open_interest_usd if main is not None else 0.0,
+        )
+    return out
 
 
 def fetch_book_sides(
