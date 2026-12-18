@@ -109,3 +109,4 @@ def _compute_yield_stack_blended_apr(
     if rem > 1e-9:
         weighted_sum += rem * t0_apr
     return round(weighted_sum / w_tot, 4), proto_weights
+

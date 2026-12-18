@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
+from functools import partial
 from typing import Any
 
 from hl_quant.common.io import dict_or_empty
@@ -20,10 +21,16 @@ from hl_quant.autopilot.risk_budget import (
     loss_budget,
 )
 from hl_quant.autopilot.tick_inputs import TickContext, TickMarket
-from hl_quant.autopilot.yield_stack import _compute_yield_stack_blended_apr
+from hl_quant.autopilot.yield_stack import _compute_yield_stack_blended_apr, _protocol_cap
 from hl_quant.common.num import as_float, as_int
 from hl_quant.hl_capital_efficiency import YieldCollateralConfig
 from hl_quant.portfolio.projection import _apply_hlp_lockup_constraint
+from hl_quant.portfolio.yield_stack_mix import (
+    YieldStackMix,
+    YieldStackSwitchPolicy,
+    resolve_held_mix,
+    target_mix,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -54,6 +61,9 @@ class MarkedPortfolio:
     cta_turnover_usd: float
     attributed_cost_usd: float
     incomplete_fee_sleeves: tuple[str, ...]
+    # Yield Stack protocol mix held after this tick's accrual; None when nothing was accrued (initial tick,
+    # paused reserves, NAV-guard clamp), so the stored mix stays as it was.
+    ys_mix: YieldStackMix | None = None
 
 
 def _mark_portfolio(
@@ -115,6 +125,7 @@ def _mark_portfolio(
     is_initial = ctx.prev_ms == 0 or not alloc_usd
 
     sleeve_tick_pnl: dict[str, float] = {}
+    staged_ys_mix: YieldStackMix | None = None
     nav_guard_triggered = False
     nav_guard_reason = ""
     tick_yield_collateral_usd = 0.0
@@ -229,12 +240,42 @@ def _mark_portfolio(
                 r = (hlp_apr / 100.0 / HOURS_PER_YEAR) * accrual_hours
             elif name == "hyperevm_yield_stack":
                 ys_alloc_w = cur_alloc / max(prev_gross, 1.0)
-                ys_apr, _ = _compute_yield_stack_blended_apr(
-                    model.eff_cfg,
-                    sleeves.get("tier0_lending_reserve") or {},
-                    ys_alloc_w,
+                ys_cfg = model.eff_cfg
+                ys_t0 = sleeves.get("tier0_lending_reserve") or {}
+                ys_apr, ys_w = _compute_yield_stack_blended_apr(ys_cfg, ys_t0, ys_alloc_w)
+                ys_frac = {p: w / ys_alloc_w for p, w in ys_w.items()} if ys_alloc_w > 1e-9 else {}
+                if ys_cfg.hold_yield_stack_mix:
+                    ys_single_cap = max(
+                        0.0, min(ys_cfg.max_yield_stack_weight, ys_cfg.max_single_protocol_yield_stack_weight)
+                    )
+                    staged_ys_mix = resolve_held_mix(
+                        target_fractions=ys_frac,
+                        target_apr_pct=ys_apr,
+                        protocol_aprs={
+                            str(p): as_float(v)
+                            for p, v in dict_or_empty(ys_t0.get("yield_stack_protocol_aprs")).items()
+                            if str(p).strip()
+                        },
+                        tier0_apr_pct=as_float(ys_t0.get("apr_pct"), ys_cfg.default_tier0_lending_apr_pct),
+                        protocol_cap=partial(_protocol_cap, single_cap=ys_single_cap),
+                        alloc_weight=ys_alloc_w,
+                        alloc_usd=cur_alloc,
+                        held_fractions={
+                            str(p): max(0.0, as_float(f))
+                            for p, f in dict_or_empty(state.get("yield_stack_held_mix")).items()
+                        },
+                        policy=YieldStackSwitchPolicy(
+                            cost_bps=ys_cfg.yield_stack_switch_cost_bps,
+                            payback_days=ys_cfg.yield_stack_switch_payback_days,
+                            cap_tolerance=ys_cfg.yield_stack_cap_tolerance,
+                        ),
+                    )
+                else:
+                    staged_ys_mix = target_mix(ys_apr, ys_frac, "disabled")
+                # The switch cost is paid out of the stack, so it shows in the sleeve's own P&L.
+                r = (staged_ys_mix.apr_pct / 100.0 / HOURS_PER_YEAR) * accrual_hours - (
+                    staged_ys_mix.switch_cost_usd / cur_alloc if cur_alloc > 0.0 else 0.0
                 )
-                r = (ys_apr / 100.0 / HOURS_PER_YEAR) * accrual_hours
             elif name == "crisis_cta":
                 r = cta_net_ret
             elif name in sleeves:
@@ -462,6 +503,7 @@ def _mark_portfolio(
         ),
         attributed_cost_usd=0.0 if nav_guard_triggered else round(attributed_cost, 6),
         incomplete_fee_sleeves=tuple(sorted(incomplete_fees)),
+        ys_mix=None if nav_guard_triggered else staged_ys_mix,
         alloc_usd=alloc_usd,
         last_eq_map=last_eq_map,
         last_sleeve_sources=last_sleeve_sources,

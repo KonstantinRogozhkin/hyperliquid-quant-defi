@@ -35,6 +35,20 @@ class RebalanceCosts:
 
     reserves = ("uninvested_cash", "tier0_lending_reserve", "hlp_savings_reserve", "hyperevm_yield_stack", "crisis_cta")
 
+    def yield_stack_leg_cost_usd(self, amount_usd: float) -> float:
+        """One-way cost of moving ``amount_usd`` into or out of the Yield Stack (bridge, PT swap, mint/redeem).
+
+        0 when ``yield_stack_rebalance_cost_bps`` is 0 (legacy: the stack counted as a free reserve).
+        """
+        return max(0.0, amount_usd) * max(0.0, float(self.cfg.yield_stack_rebalance_cost_bps)) / 1e4
+
+    def yield_stack_flow_cost_usd(self, tgt_w: dict[str, float], act_w: dict[str, float], gross_usd: float) -> float:
+        """Cost of the stack's own leg in a rebalance. The stack stays in ``reserves`` so the half-turnover
+        trading-fee sum never counts it; this charges its leg in full instead.
+        """
+        dw = abs(as_float(tgt_w.get("hyperevm_yield_stack")) - as_float(act_w.get("hyperevm_yield_stack")))
+        return self.yield_stack_leg_cost_usd(max(0.0, gross_usd) * dw)
+
     @property
     def min_deployed(self) -> float:
         return max(0.0, min(1.0, float(self.cfg.min_rebalance_cost_deployed_frac)))
@@ -165,7 +179,11 @@ def _price_rotation(
         act_w=actual_weights,
         netting_doc=flow_netting,
     )
-    est_rebal_cost_usd = max(0.0, est_naive_cost_usd - est_flow_netting_savings_usd)
+    est_rebal_cost_usd = max(0.0, est_naive_cost_usd - est_flow_netting_savings_usd) + (
+        costs.yield_stack_flow_cost_usd(planned_exec_weights, actual_weights, gross_before_rebal)
+        if not is_initial
+        else 0.0
+    )
 
     delta_expected_daily_net_carry_usd = 0.0
     payback_uncertainty_diag: dict[str, Any] = {

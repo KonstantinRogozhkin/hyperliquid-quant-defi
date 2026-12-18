@@ -78,7 +78,9 @@ def _price_execution(
             for k, w in eff_target_weights.items()
             if k not in costs.reserves
         )
-        rebal_cost_usd = round(boot_cost, 4)
+        rebal_cost_usd = round(
+            boot_cost + costs.yield_stack_flow_cost_usd(eff_target_weights, {}, ctx.prev_gross), 4
+        )
         rebal_flow_netting_savings_usd = 0.0
     else:
         # HLP/lending transfers and undeployed flat-sleeve cash carry 0 bps trading fee;
@@ -109,7 +111,13 @@ def _price_execution(
             act_w=limits.actual_weights,
             netting_doc=actual_flow_netting,
         )
-        rebal_cost_usd = round(max(0.0, raw_rebal_cost - rebal_flow_netting_savings_usd), 4)
+        rebal_cost_usd = round(
+            max(0.0, raw_rebal_cost - rebal_flow_netting_savings_usd)
+            + costs.yield_stack_flow_cost_usd(
+                eff_target_weights, limits.actual_weights, allocation.holdings.gross_before_rebal
+            ),
+            4,
+        )
     return ExecutionQuote(
         rebal_turnover=rebal_turnover,
         rebal_cost_usd=rebal_cost_usd,
@@ -449,6 +457,8 @@ def _book_residuals(
                         costs.min_deployed, min(1.0, as_float((ctx.sleeves.get(dk) or {}).get("deployed_frac"), 1.0))
                     )
                     exit_cost_d = round(dv_f * dep_d * (costs.bps(dk) / 1e4), 4)
+                elif dk == "hyperevm_yield_stack":
+                    exit_cost_d = round(costs.yield_stack_leg_cost_usd(dv_f), 4)
                 else:
                     exit_cost_d = 0.0
                 dust_exit_cost_usd += exit_cost_d
@@ -510,8 +520,10 @@ def _book_residuals(
                     rem_sweep_usd -= to_hlp
             to_tier0 = max(0.0, rem_sweep_usd)
             if to_ys_tail > 1e-6:
+                ys_entry_cost_usd = round(costs.yield_stack_leg_cost_usd(to_ys_tail), 4)
+                rebal_cost_usd = round(rebal_cost_usd + ys_entry_cost_usd, 4)
                 alloc_usd["hyperevm_yield_stack"] = round(
-                    as_float(alloc_usd.get("hyperevm_yield_stack")) + to_ys_tail, 2
+                    as_float(alloc_usd.get("hyperevm_yield_stack")) + to_ys_tail - ys_entry_cost_usd, 2
                 )
             if to_hlp > 1e-6:
                 alloc_usd["hlp_savings_reserve"] = round(as_float(alloc_usd.get("hlp_savings_reserve")) + to_hlp, 2)
