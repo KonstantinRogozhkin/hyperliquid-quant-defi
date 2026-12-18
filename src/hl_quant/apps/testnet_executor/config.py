@@ -13,6 +13,7 @@ import re
 
 import typer
 
+from hl_quant.common.env import data_dir as env_data_dir, data_root as env_data_root, env_bool_strict
 from hl_quant import hl_testnet_executor as ex
 
 # Repository root (four levels above this file), the same directory the CLI script resolves as ``ROOT``.
@@ -48,17 +49,15 @@ def _liquidity_ctx_source() -> str:
 
 
 def _env_flag(name: str, default: bool = False) -> bool:
-    raw = os.getenv(name)
-    if raw is None or not raw.strip():
-        return default
-    return raw.strip().lower() in {"1", "true", "yes", "on"}
+    """Execution-plane flag: fail-closed ``env_bool_strict`` (a garbage value is always ``False``)."""
+    return env_bool_strict(name, default)
 
 
 def _default_paper_root(repo_root: Path = ROOT) -> Path:
-    data_root = os.environ.get("HL_DATA_ROOT", "").strip()
+    data_root = env_data_root()
     if data_root:
         return Path(data_root)
-    data_dir = os.environ.get("HL_DATA_DIR", "").strip()
+    data_dir = env_data_dir()
     if data_dir:
         return Path(data_dir) / "paper"
     return repo_root / "data/paper"

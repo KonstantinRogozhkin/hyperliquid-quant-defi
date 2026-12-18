@@ -11,12 +11,12 @@ from __future__ import annotations
 from datetime import datetime, timezone
 import html
 import math
-import os
 from pathlib import Path
 from typing import Any
 
 import pandas as pd
 
+from hl_quant.common.env import expose_account_address
 from hl_quant import hl_funding_settlement_study as fss
 from hl_quant import hl_tear_sheet as ts
 from hl_quant.common.frames import string_records
@@ -104,7 +104,7 @@ def _autopilot_equity_ticks(path: Path) -> list[dict[str, Any]]:
 
 def _mask_dashboard_addr(addr: object) -> str:
     s = str(addr or "—").strip()
-    if os.environ.get("HL_EXPOSE_ACCOUNT_ADDRESS", "").strip().lower() in {"1", "true", "yes", "on"}:
+    if expose_account_address():
         return s
     if len(s) == 42 and s.lower().startswith("0x") and all(ch in "0123456789abcdefABCDEF" for ch in s[2:]):
         return f"{s[:6]}...{s[-4:]}"

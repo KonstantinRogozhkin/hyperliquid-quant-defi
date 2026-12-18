@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import math
-import os
 import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
@@ -11,6 +10,7 @@ from typing import Any
 import httpx
 from hl_quant.common.http import make_client
 
+from hl_quant.common.env import env_bool, market_data_bus_enabled
 from hl_quant import cex_perp_public as cex
 from hl_quant import cross_dex_scanner as cds
 from hl_quant.alpha.carry.cex_dex.models import CEX_VENUES
@@ -28,11 +28,11 @@ from hl_quant.hl_mm_avellaneda_stoikov import PassiveLegExecutionQuote
 
 
 def _bus_enabled() -> bool:
-    return os.environ.get("HL_MARKET_DATA_BUS_ENABLED", "").strip().lower() in {"1", "true", "yes", "on"}
+    return market_data_bus_enabled()
 
 
 def _fetch_live_fx_env_enabled() -> bool:
-    return os.environ.get("HL_FETCH_LIVE_USDT_USDC_FX", "").strip().lower() in {"1", "true", "yes", "on"}
+    return env_bool("HL_FETCH_LIVE_USDT_USDC_FX")
 
 
 def load_hyperliquid_quotes_from_bus(

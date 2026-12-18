@@ -7,12 +7,12 @@ Part of the ``create_app()`` split; see ``hl_quant.api.routers`` for the shared 
 
 from __future__ import annotations
 
-import os
 import re
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query, Response
 
+from hl_quant.common.env import expose_account_address
 from hl_quant.api.context import ApiContext
 
 
@@ -111,7 +111,7 @@ def register_strategies_routes(router: APIRouter, ctx: ApiContext) -> None:
 
         api._no_store(response)
         eff_lim = min(int(limit), MAX_LIMIT)
-        expose_addr = os.environ.get("HL_EXPOSE_ACCOUNT_ADDRESS", "").strip().lower() in {"1", "true", "yes", "on"}
+        expose_addr = expose_account_address()
 
         def _build_activity() -> dict[str, Any]:
             payload = build_activity_log_payload(

@@ -4,10 +4,10 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 import math
-import os
 from pathlib import Path
 from typing import Any
 
+from hl_quant.common.env import soft_persistence_entry_enabled
 from hl_quant.alpha.carry import lifecycle as lc
 from hl_quant.apps.cross_dex.config import DEFAULT_TOXIC_BLACKLIST, CrossDexPaperConfig
 from hl_quant.common.config_loader import (
@@ -21,12 +21,7 @@ from hl_quant.storage.paper_ledger import read_paper_state
 
 
 def _soft_persistence_env_enabled() -> bool:
-    return os.environ.get("HL_ENABLE_SOFT_PERSISTENCE_ENTRY", "").strip().lower() in {
-        "1",
-        "true",
-        "yes",
-        "on",
-    }
+    return soft_persistence_entry_enabled()
 
 
 def _resolve_soft_persistence_tier0_roe_floor_pct(

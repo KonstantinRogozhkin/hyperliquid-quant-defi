@@ -11,7 +11,6 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
 import json
-import math
 import os
 from pathlib import Path
 import signal
@@ -21,6 +20,7 @@ import time
 from typing import Any
 
 import typer
+from hl_quant.common.env import mm_min_book_spread_bps, mm_unified_universe, testnet_execution_enabled
 from hl_quant.common.config_loader import load_strategy_config
 from hl_quant.execution.adapters.hl_testnet import TestnetExecutorVenueAdapter
 from hl_quant.execution.adapters.paper_l2 import PaperL2QueueAdapter
@@ -69,23 +69,13 @@ def load_low_latency_config_from_yaml(
         "HL_LL_COMPRESSED_SPREAD_COOLDOWN_MS",
         float(mm_cfg.get("compressed_spread_cooldown_ms", d.compressed_spread_cooldown_ms)),
     )
-    raw_min_book_sp = str(os.environ.get("HL_MM_MIN_BOOK_SPREAD_BPS", "")).strip()
-    if raw_min_book_sp:
-        try:
-            parsed_min_sp = float(raw_min_book_sp)
-            min_book_spread_bps = (
-                max(0.0, parsed_min_sp)
-                if math.isfinite(parsed_min_sp)
-                else float(mm_cfg.get("min_book_spread_bps", 1.2))
-            )
-        except ValueError:
-            min_book_spread_bps = float(mm_cfg.get("min_book_spread_bps", 1.2))
-    else:
-        min_book_spread_bps = float(mm_cfg.get("min_book_spread_bps", 1.2))
-    use_unified_uni = _env_flag(
-        "HL_MM_UNIFIED_UNIVERSE",
-        bool(mm_cfg.get("use_unified_mm_universe", True)),
+    env_min_book_sp = mm_min_book_spread_bps()
+    min_book_spread_bps = (
+        max(0.0, env_min_book_sp)
+        if env_min_book_sp is not None
+        else float(mm_cfg.get("min_book_spread_bps", 1.2))
     )
+    use_unified_uni = mm_unified_universe(bool(mm_cfg.get("use_unified_mm_universe", True)))
     return LowLatencyRunnerConfig(
         max_quote_age_ms=float(mm_cfg.get("max_quote_age_ms", d.max_quote_age_ms)),
         max_feed_stale_ms=float(mm_cfg.get("max_feed_stale_ms", d.max_feed_stale_ms)),
@@ -375,7 +365,7 @@ def _build_execution_core_for_cli(
         )
 
     if execute_testnet:
-        if not _env_flag("HL_ENABLE_TESTNET_EXECUTION", False):
+        if not testnet_execution_enabled():
             typer.echo(
                 "Refusing --no-dry-run --execute-testnet: set HL_ENABLE_TESTNET_EXECUTION=true "
                 "(execution stays hard-pinned to https://api.hyperliquid-testnet.xyz).",

@@ -23,11 +23,16 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 import json
 import math
-import os
 from pathlib import Path
 import time
 from typing import Any
 
+from hl_quant.common.env import (
+    mm_fast_scratch_sec,
+    mm_liquid_fallback_enabled,
+    mm_min_book_spread_bps,
+    mm_unified_universe,
+)
 from hl_quant.apps.low_latency_calibration import (
     CompressedSpreadHysteresis,
     LiveInventoryTracker,
@@ -176,21 +181,6 @@ def _price_moved_beyond_deadband(
     return move_bps >= max(0.0, float(deadband_bps))
 
 
-def _env_flag(name: str) -> bool:
-    return str(os.environ.get(name, "")).strip().lower() in {"1", "true", "yes", "on"}
-
-
-def _env_nonneg_float(name: str, default: float = 0.0) -> float:
-    raw = str(os.environ.get(name, "")).strip()
-    if not raw:
-        return default
-    try:
-        val = float(raw)
-    except ValueError:
-        return default
-    return val if (math.isfinite(val) and val >= 0.0) else default
-
-
 # --------------------------------------------------------------------------- Event-Driven Runner
 
 
@@ -245,7 +235,7 @@ class LowLatencyExecutionRunner:
         self._fast_scratch_age_sec: float = (
             float(config.fast_scratch_age_sec)
             if (math.isfinite(config.fast_scratch_age_sec) and config.fast_scratch_age_sec > 0.0)
-            else _env_nonneg_float("HL_MM_FAST_SCRATCH_SEC", 0.0)
+            else mm_fast_scratch_sec()
         )
         if (
             config.min_book_spread_bps is not None
@@ -254,13 +244,13 @@ class LowLatencyExecutionRunner:
         ):
             self._min_book_spread_bps: float = float(config.min_book_spread_bps)
         else:
-            self._min_book_spread_bps = _env_nonneg_float(
-                "HL_MM_MIN_BOOK_SPREAD_BPS",
-                _DEFAULT_HIP3_MIN_BOOK_SPREAD_BPS,
+            env_min_book_sp = mm_min_book_spread_bps()
+            self._min_book_spread_bps = (
+                env_min_book_sp
+                if (env_min_book_sp is not None and env_min_book_sp >= 0.0)
+                else _DEFAULT_HIP3_MIN_BOOK_SPREAD_BPS
             )
-        self._use_unified_mm_universe: bool = bool(config.use_unified_mm_universe) or _env_flag(
-            "HL_MM_UNIFIED_UNIVERSE"
-        )
+        self._use_unified_mm_universe: bool = bool(config.use_unified_mm_universe) or mm_unified_universe()
         self._explicit_mm_coins: bool = mm_coins is not None
         self._fallback_mm_coins: tuple[str, ...] = self.mm_coins or ()
         self._last_universe_refresh_ms: int | None = None
@@ -433,7 +423,7 @@ class LowLatencyExecutionRunner:
             self.registry,
             fallback_coins=self._fallback_mm_coins,
             max_coins=max_coins,
-            liquid_fallback_enabled=_env_flag("HL_MM_LIQUID_FALLBACK_ENABLED"),
+            liquid_fallback_enabled=mm_liquid_fallback_enabled(),
         )
         self.last_unified_universe = res
         if next_coins is not None:
@@ -791,7 +781,7 @@ class LowLatencyExecutionRunner:
             self._use_unified_mm_universe
             and snap.books_by_coin
             and (
-                (not target_coins and _env_flag("HL_MM_LIQUID_FALLBACK_ENABLED"))
+                (not target_coins and mm_liquid_fallback_enabled())
                 or (target_coins and not any(c in snap.books_by_coin for c in target_coins))
             )
         ):

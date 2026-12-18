@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-import os
 from pathlib import Path
 
 import typer
 
+from hl_quant.common.env import worker_plane
 from hl_quant.common.run_triggers import RUN_TRIGGER_MANUAL
 from hl_quant.scheduling.common import _env_flag
 from hl_quant.scheduling.runner import WorkerScheduler
@@ -31,7 +31,7 @@ def main(
     ),
 ) -> None:
     _, env_profile_doc = _load_scheduler_env_profile()
-    env_plane_raw = os.environ.get("HL_WORKER_PLANE", "").strip().lower()
+    env_plane_raw = worker_plane()
     profile_plane_raw = (
         str(env_profile_doc.get("worker_plane") or "").strip().lower()
         if env_profile_doc is not None

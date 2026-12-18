@@ -34,6 +34,7 @@ from hl_quant.common.http import make_client
 import numpy as np
 import pandas as pd
 
+from hl_quant.common.env import env_bool, mm_fast_scratch_sec
 from hl_quant.common.num import strict_float
 from hl_quant.common.io import dict_or_empty
 from hl_quant.log_safety import safe_exc_summary
@@ -5870,19 +5871,8 @@ def run_mm_paper_queue_tick(
             else ASParams()
         )
 
-    toxic_eviction_enabled = str(os.environ.get("HL_MM_TOXIC_EVICTION_ENABLED", "")).strip().lower() in {
-        "1",
-        "true",
-        "yes",
-        "on",
-    }
-    raw_fast_scratch = str(os.environ.get("HL_MM_FAST_SCRATCH_SEC", "")).strip()
-    try:
-        env_fast_scratch_sec = float(raw_fast_scratch) if raw_fast_scratch else 0.0
-    except ValueError:
-        env_fast_scratch_sec = 0.0
-    if not math.isfinite(env_fast_scratch_sec) or env_fast_scratch_sec < 0.0:
-        env_fast_scratch_sec = 0.0
+    toxic_eviction_enabled = env_bool("HL_MM_TOXIC_EVICTION_ENABLED")
+    env_fast_scratch_sec = mm_fast_scratch_sec()
     if env_fast_scratch_sec > 0.0 and params.fast_scratch_age_sec <= 0.0:
         params = replace(params, fast_scratch_age_sec=env_fast_scratch_sec)
     toxic_evicted_coins: dict[str, str] = {}

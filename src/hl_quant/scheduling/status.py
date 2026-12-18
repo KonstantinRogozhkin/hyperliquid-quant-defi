@@ -10,6 +10,7 @@ import tempfile
 import threading
 from typing import Any
 
+from hl_quant.common.env import build_sha as env_build_sha
 from hl_quant.common.run_triggers import RUN_TRIGGERS
 from hl_quant.scheduling.base import SchedulerBase
 from hl_quant.scheduling.specs import _canonical_job_order, _testnet_exec_enabled
@@ -246,7 +247,7 @@ class StatusMixin(SchedulerBase):
                     payload = {
                         **disk_doc,
                         "service": str(disk_doc.get("service") or "hl-worker"),
-                        "build_sha": str(disk_doc.get("build_sha") or os.environ.get("HL_BUILD_SHA", "dev")),
+                        "build_sha": str(disk_doc.get("build_sha") or env_build_sha()),
                         "started_at_utc": str(
                             disk_doc.get("started_at_utc") or self.started_at_utc.strftime("%Y-%m-%d %H:%M UTC")
                         ),
@@ -325,7 +326,7 @@ class StatusMixin(SchedulerBase):
                     ]
                     merged_jobs_out = list(own_jobs_list)
                     planes_meta: dict[str, dict[str, Any]] = {}
-                    cur_build_sha = os.environ.get("HL_BUILD_SHA", "dev")
+                    cur_build_sha = env_build_sha()
                     if self.plane != "all":
                         own_names = {j.name for j in self.jobs}
                         if isinstance(disk_doc, dict):

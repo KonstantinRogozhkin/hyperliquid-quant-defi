@@ -22,7 +22,6 @@ from datetime import datetime, timezone
 import html
 import json
 import math
-import os
 from pathlib import Path
 import statistics
 import time
@@ -31,6 +30,7 @@ from typing import Any
 import httpx
 from hl_quant.common.http import make_client
 
+from hl_quant.common.env import soft_persistence_entry_enabled
 from hl_quant import cross_dex_scanner as cds
 from hl_quant import hl_hip3_builder_arb as hip3
 from hl_quant import persistence_clock as pc
@@ -196,12 +196,7 @@ class Hip3PaperConfig:
 
 
 def _soft_persistence_env_enabled() -> bool:
-    return os.environ.get("HL_ENABLE_SOFT_PERSISTENCE_ENTRY", "").strip().lower() in {
-        "1",
-        "true",
-        "yes",
-        "on",
-    }
+    return soft_persistence_entry_enabled()
 
 
 def _book_half_spread_bps(raw_book: Any) -> float:

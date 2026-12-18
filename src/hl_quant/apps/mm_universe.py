@@ -12,10 +12,10 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 import json
 import math
-import os
 from pathlib import Path
 from typing import Any
 
+from hl_quant.common.env import mm_liquid_fallback_enabled
 from hl_quant.alpha.mm.toxicity import (
     ToxicCoinEvictionConfig,
     evaluate_toxic_coin_eviction,
@@ -36,12 +36,7 @@ __all__ = [
 
 
 def _liquid_fallback_env_enabled() -> bool:
-    return str(os.environ.get("HL_MM_LIQUID_FALLBACK_ENABLED", "")).strip().lower() in {
-        "1",
-        "true",
-        "yes",
-        "on",
-    }
+    return mm_liquid_fallback_enabled()
 
 
 def _safe_read_json_dict(path: Path) -> dict[str, Any]:

@@ -31,6 +31,7 @@ import threading
 import time
 from typing import Any, Protocol
 
+from hl_quant.common.env import data_dir as env_data_dir, data_root as env_data_root
 from hl_quant.domain.books import L2BookSnapshot, L2TopBook
 from hl_quant.domain.factors import FactorStore
 from hl_quant.hl_microstructure import SIDE_MAP
@@ -1071,8 +1072,7 @@ def load_fresh_bus_snapshot(
             default_market_snapshot_path(root / "paper"),
         ]
     else:
-        for env_key in ("HL_DATA_ROOT", "HL_DATA_DIR"):
-            raw_env = os.environ.get(env_key, "").strip()
+        for raw_env in (env_data_root(), env_data_dir()):
             if raw_env:
                 env_root = Path(raw_env)
                 candidates.extend((default_market_snapshot_path(env_root), default_market_snapshot_path(env_root / "paper")))

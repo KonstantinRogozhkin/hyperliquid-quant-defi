@@ -17,6 +17,7 @@ import threading
 import time
 from typing import Any, Callable
 
+from hl_quant.common.env import data_dir as env_data_dir, env_bool_strict, worker_plane
 from hl_quant.apps.inprocess_worker import InProcessLoopRunner
 from hl_quant.common.run_triggers import RUN_TRIGGER_CRON, RUN_TRIGGERS
 from hl_quant.scheduling.alerts import AlertsMixin
@@ -93,7 +94,7 @@ class WorkerScheduler(
     ) -> None:
         self.root_dir = Path(root_dir)
         self.data_dir = Path(
-            data_dir if data_dir is not None else os.environ.get("HL_DATA_DIR", str(self.root_dir / "data"))
+            data_dir if data_dir is not None else (env_data_dir() or str(self.root_dir / "data"))
         )
         self.paper_dir = self.data_dir / "paper"
         self.status_path = self.paper_dir / "hl_worker_status.json"
@@ -105,7 +106,7 @@ class WorkerScheduler(
         self.env_profile_name, self.env_profile = _load_scheduler_env_profile(
             config_root=env_cfg_root if (env_cfg_root / "envs").is_dir() else None
         )
-        env_plane = os.environ.get("HL_WORKER_PLANE", "").strip().lower()
+        env_plane = worker_plane()
         profile_plane = (
             str(self.env_profile.get("worker_plane") or "").strip().lower()
             if self.env_profile is not None
@@ -186,7 +187,7 @@ class WorkerScheduler(
         self.telegram_enabled = (
             telegram_enabled
             if telegram_enabled is not None
-            else (_env_flag("HL_TELEGRAM_ENABLED", True) and has_tg_token and has_tg_chat)
+            else (env_bool_strict("HL_TELEGRAM_ENABLED", True) and has_tg_token and has_tg_chat)
         )
         self._runner = runner or self._subprocess_runner
         self.started_at_utc = datetime.now(tz=timezone.utc)

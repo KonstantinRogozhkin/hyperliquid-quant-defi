@@ -1,13 +1,13 @@
 from __future__ import annotations
 
 import json
-import os
 import time
 from pathlib import Path
 from typing import Any
 
 import httpx
 
+from hl_quant.common.env import env_bool, market_data_bus_enabled, spot_perp_allow_baseline_carry
 from hl_quant import hl_boros_fixed_funding as boros
 from hl_quant import hl_hyperevm_defi as evm
 from hl_quant.alpha.carry.spot_perp.models import (
@@ -323,7 +323,7 @@ def fetch_boros_hl_fixed_rates(client: httpx.Client) -> dict[str, float]:
 
 
 def _bus_enabled() -> bool:
-    return os.environ.get("HL_MARKET_DATA_BUS_ENABLED", "").strip().lower() in {"1", "true", "yes", "on"}
+    return market_data_bus_enabled()
 
 
 def _live_borrow_rates_enabled(
@@ -335,7 +335,7 @@ def _live_borrow_rates_enabled(
         return bool(explicit_override)
     if cfg.use_live_borrow_rates:
         return True
-    return os.environ.get("HL_USE_LIVE_BORROW_RATES", "").strip().lower() in {"1", "true", "yes", "on"}
+    return env_bool("HL_USE_LIVE_BORROW_RATES")
 
 
 def _baseline_floor_carry_enabled(
@@ -347,12 +347,7 @@ def _baseline_floor_carry_enabled(
         return bool(explicit_override)
     if cfg.allow_baseline_floor_carry:
         return True
-    return os.environ.get("HL_SPOT_PERP_ALLOW_BASELINE_CARRY", "").strip().lower() in {
-        "1",
-        "true",
-        "yes",
-        "on",
-    }
+    return spot_perp_allow_baseline_carry()
 
 
 def load_perp_contexts_from_bus(

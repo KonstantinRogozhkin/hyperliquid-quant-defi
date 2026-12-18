@@ -33,6 +33,7 @@ from typing import Any
 
 from fastapi import FastAPI, Request, Response
 
+from hl_quant.common.env import build_sha as env_build_sha, data_root as env_data_root, env_bool
 from hl_quant.api.analytics_cache import AnalyticsCache
 from hl_quant.api.freshness import FreshnessEvaluator, maybe_not_modified
 from hl_quant.api.live_account_service import LiveDeskService
@@ -143,9 +144,9 @@ def build_api_context(
 ) -> ApiContext:
     """Resolve config and wire the per-app caches/helpers (see the module docstring)."""
     resolved_data_root = Path(
-        data_root if data_root is not None else os.environ.get("HL_DATA_ROOT", "data/paper")
+        data_root if data_root is not None else (env_data_root() or "data/paper")
     )
-    resolved_sha = (build_sha if build_sha is not None else os.environ.get("HL_BUILD_SHA", "dev")).strip() or "dev"
+    resolved_sha = (build_sha if build_sha is not None else env_build_sha()).strip() or "dev"
     resolved_built_at = (built_at if built_at is not None else os.environ.get("HL_BUILT_AT", "")).strip()
     siwe_auth = auth_manager if auth_manager is not None else api.SiweAuthManager()
     # Only a service created here is owned (and closed on shutdown); an injected one belongs to the caller.
@@ -156,7 +157,7 @@ def build_api_context(
         should_warmup = (
             resolved_data_root.is_dir()
             and not os.environ.get("PYTEST_CURRENT_TEST")
-            and os.environ.get("HL_WARMUP_ON_STARTUP", "true").strip().lower() not in {"0", "false", "no", "off"}
+            and env_bool("HL_WARMUP_ON_STARTUP", True)
         )
     else:
         should_warmup = bool(warmup)

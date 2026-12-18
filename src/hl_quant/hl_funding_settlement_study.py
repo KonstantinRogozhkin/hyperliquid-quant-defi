@@ -31,6 +31,7 @@ from typing import Any
 import httpx
 import numpy as np
 import pandas as pd
+from hl_quant.common.env import data_dir as env_data_dir, env_str
 from hl_quant.common.num import strict_float
 
 HYPERCORE_INFO_URL = "https://api.hyperliquid.xyz/info"
@@ -543,8 +544,7 @@ def _resolve_default_output_dir(output_dir: Path | str | None) -> Path | None:
     """Resolve optional checkpoint directory without affecting isolated library/test calls."""
     if output_dir is not None:
         return Path(output_dir)
-    env_dir = os.environ.get("HL_SETTLEMENT_CHECKPOINT_DIR", "").strip()
-    if env_dir:
+    if env_dir := env_str("HL_SETTLEMENT_CHECKPOINT_DIR"):
         return Path(env_dir)
     if sys.argv and Path(sys.argv[0]).name == "run_hl_funding_settlement_study.py":
         argv = sys.argv[1:]
@@ -555,8 +555,7 @@ def _resolve_default_output_dir(output_dir: Path | str | None) -> Path | None:
                 val = arg.split("=", 1)[1].strip()
                 if val:
                     return Path(val)
-        hl_data = os.environ.get("HL_DATA_DIR", "").strip()
-        if hl_data:
+        if hl_data := env_data_dir():
             return Path(hl_data) / "paper" / "hl_funding_settlement_study"
     return None
 

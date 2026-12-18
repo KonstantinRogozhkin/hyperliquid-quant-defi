@@ -15,6 +15,13 @@ from pathlib import Path
 import sys
 from types import SimpleNamespace
 
+from hl_quant.common.env import (
+    env_bool_strict,
+    micro_alpha_adaptive_l2_clip,
+    spot_perp_allow_baseline_carry,
+    xs_meta_include_promoted_pool,
+    xsec_use_rl_ensemble,
+)
 from hl_quant.common.config_loader import build_autopilot_cli_args_from_config
 from hl_quant.domain.strategy_registry import carry_sleeve_ids
 from hl_quant.scheduling.common import _env_flag
@@ -74,7 +81,7 @@ def build_carry_sleeve_cmd(
             cmd.extend(["--idle-sweep-max-hlp-share", sp_idle_hlp])
         if _env_flag("HL_SPOT_PERP_PORTFOLIO_MARGIN", True):
             cmd.append("--enable-portfolio-margin")
-        if _env_flag("HL_SPOT_PERP_ALLOW_BASELINE_CARRY", True):
+        if spot_perp_allow_baseline_carry(default=True):
             cmd.append("--allow-baseline-floor-carry")
         else:
             cmd.append("--no-allow-baseline-floor-carry")
@@ -174,7 +181,7 @@ def build_carry_sleeve_cmd(
             os.environ.get("HL_HIP3_MARGIN_BUFFER_SHARE", "0.0075"),
             "--payback-funding-only",
         ]
-        if _env_flag("HL_HIP3_UNDERWATER_ROE_EXIT", True):
+        if env_bool_strict("HL_HIP3_UNDERWATER_ROE_EXIT", True):  # risk exit: legacy strict parsing
             cmd.append("--underwater-roe-exit")
         else:
             cmd.append("--no-underwater-roe-exit")
@@ -262,9 +269,15 @@ def build_carry_sleeve_cmd(
     return cmd
 
 
-def _env_toggle(name: str, default: bool, on_flag: str, off_flag: str | None = None) -> list[str]:
-    """``[on_flag]`` when the boolean env toggle is on, else ``[off_flag]`` (or nothing)."""
-    if _env_flag(name, default):
+def _env_toggle(
+    name: str, default: bool, on_flag: str, off_flag: str | None = None, *, strict: bool = False
+) -> list[str]:
+    """``[on_flag]`` when the boolean env toggle is on, else ``[off_flag]`` (or nothing).
+
+    ``strict=True`` (execution-plane and stop/exit/pause risk toggles) keeps the fail-closed
+    ``env_bool_strict`` parsing, where a garbage value is always off.
+    """
+    if env_bool_strict(name, default) if strict else _env_flag(name, default):
         return [on_flag]
     return [off_flag] if off_flag else []
 
@@ -417,7 +430,9 @@ def job_command_builders(py: str, param_defaults: Mapping[str, str]) -> SimpleNa
         ]
         if allow_coins:
             cmd.extend(["--allow-coins", allow_coins])
-        cmd += _env_toggle("HL_TESTNET_TWO_LEG_SEQUENTIAL", True, "--two-leg-sequential", "--no-two-leg-sequential")
+        cmd += _env_toggle(
+            "HL_TESTNET_TWO_LEG_SEQUENTIAL", True, "--two-leg-sequential", "--no-two-leg-sequential", strict=True
+        )
         cmd += _env_optional("--max-capital-loss-pct", "HL_TESTNET_MAX_CAPITAL_LOSS_PCT")
         if tg:
             cmd.append("--telegram")
@@ -717,7 +732,11 @@ def job_command_builders(py: str, param_defaults: Mapping[str, str]) -> SimpleNa
             *_env_toggle("HL_MM_HIP3_GROWTH_MODE", True, "--hip3-growth-mode", "--no-hip3-growth-mode"),
             *_env_toggle("HL_MM_V31_HIP3_GROWTH", True, "--mm-v31-hip3-growth", "--no-mm-v31-hip3-growth"),
             *_env_toggle(
-                "HL_MM_PAUSE_US_OPEN_EQUITIES", True, "--pause-on-us-open-equities", "--no-pause-on-us-open-equities"
+                "HL_MM_PAUSE_US_OPEN_EQUITIES",
+                True,
+                "--pause-on-us-open-equities",
+                "--no-pause-on-us-open-equities",
+                strict=True,
             ),
             *_env_toggle("HL_MM_PAUSE_WEEKEND_EQUITIES", False, "--pause-on-weekend-equities"),
             *_env_toggle(
@@ -793,7 +812,7 @@ def job_command_builders(py: str, param_defaults: Mapping[str, str]) -> SimpleNa
             *_env_toggle(
                 "HL_MICRO_ALPHA_OI_SCALED_CLIP_GATE", True, "--oi-scaled-clip-gate", "--no-oi-scaled-clip-gate"
             ),
-            *_env_toggle("HL_MICRO_ALPHA_ADAPTIVE_L2_CLIP", True, "--adaptive-l2-clip", "--no-adaptive-l2-clip"),
+            "--adaptive-l2-clip" if micro_alpha_adaptive_l2_clip(default=True) else "--no-adaptive-l2-clip",
             *_param_flags(
                 ("--min-adaptive-clip-usd", "HL_MICRO_ALPHA_MIN_ADAPTIVE_CLIP_USD"),
                 ("--min-adaptive-clip-scale", "HL_MICRO_ALPHA_MIN_ADAPTIVE_CLIP_SCALE"),
@@ -813,7 +832,7 @@ def job_command_builders(py: str, param_defaults: Mapping[str, str]) -> SimpleNa
 
     def _xsec_alpha_paper_cmd(root: Path, data_dir: Path, _tg: bool) -> list[str]:
         # The liquidity-gate defaults depend on HL_XSEC_USE_RL_ENSEMBLE, so they stay in code.
-        use_rl = _env_flag("HL_XSEC_USE_RL_ENSEMBLE", True)
+        use_rl = xsec_use_rl_ensemble()
         return [
             py,
             str(root / "scripts/analytics/run_hl_xsec_alpha_paper_tick.py"),
@@ -949,7 +968,11 @@ def job_command_builders(py: str, param_defaults: Mapping[str, str]) -> SimpleNa
                 ("--missing-market-adverse-haircut-pct", "HL_LISTING_SHORT_MISSING_HAIRCUT_PCT"),
             ),
             *_env_toggle(
-                "HL_LISTING_SHORT_INTRAHOUR_HIGH_STOP", True, "--use-intrahour-high-stop", "--no-intrahour-high-stop"
+                "HL_LISTING_SHORT_INTRAHOUR_HIGH_STOP",
+                True,
+                "--use-intrahour-high-stop",
+                "--no-intrahour-high-stop",
+                strict=True,
             ),
             *_env_toggle("HL_LISTING_SHORT_IDLE_SWEEP", True, "--enable-idle-cash-sweep"),
         ]
@@ -992,7 +1015,7 @@ def _xs_meta_combiner_cmd(root: Path, data_dir: Path, _tg: bool) -> list[str]:
         "--data-root",
         str(data_dir / "paper"),
     ]
-    if _env_flag("HL_XS_META_INCLUDE_PROMOTED_POOL", True):
+    if xs_meta_include_promoted_pool():
         cmd.append("--include-promoted-pool")
     else:
         cmd.append("--no-include-promoted-pool")

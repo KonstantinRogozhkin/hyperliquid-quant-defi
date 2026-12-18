@@ -16,6 +16,7 @@ import threading
 import time
 from typing import Any
 
+from hl_quant.common.env import env_bool, order_ledger_max_db_mb
 from hl_quant.execution.adapters.paper_l2 import PaperL2QueueAdapter
 from hl_quant.execution.core import ExecutionCore
 from hl_quant.hl_testnet_executor import (
@@ -39,10 +40,8 @@ from hl_quant.storage.ledger_sqlite import (
 
 
 def _env_flag(name: str, default: bool = False) -> bool:
-    raw = os.environ.get(name)
-    if raw is None or not raw.strip():
-        return default
-    return raw.strip().lower() in {"1", "true", "yes", "on"}
+    """Daemon boolean knob: canonical ``env_bool`` (the Testnet opt-in uses ``testnet_execution_enabled``)."""
+    return env_bool(name, default)
 
 
 def _env_nonneg_float(name: str, default: float) -> float:
@@ -611,10 +610,7 @@ class _ShadowLedgerRecorder:
                 return
         try:
             ledger.wal_checkpoint("TRUNCATE")
-            raw_max_mb = str(os.environ.get("HL_ORDER_LEDGER_MAX_MB", "")).strip()
-            if not raw_max_mb:
-                raw_max_mb = str(os.environ.get("HL_LEDGER_MAX_DB_MB", "")).strip()
-            max_db_mb = float(raw_max_mb) if raw_max_mb else DEFAULT_MAX_DB_MB
+            max_db_mb = order_ledger_max_db_mb(DEFAULT_MAX_DB_MB)
             if max_db_mb > 0.0:
                 rotated = ledger.rotate_if_oversized(
                     max_db_bytes=int(max_db_mb * 1024 * 1024),

@@ -22,6 +22,7 @@ import threading
 import time
 from typing import Any
 
+from hl_quant.common.env import build_sha as env_build_sha
 from hl_quant.common.io import write_json_atomic
 from hl_quant.data.market_data_bus import default_market_snapshot_path, load_fresh_bus_snapshot
 
@@ -238,7 +239,7 @@ class InProcessLoopRunner:
         self.status_lock_path = self.data_dir / "hl_worker_status.lock"
         self.runs_log_path = self.data_dir / "hl_worker_runs.jsonl"
         self.runs_log_lock_path = self.data_dir / "hl_worker_runs.lock"
-        self.build_sha = build_sha or os.environ.get("HL_BUILD_SHA", "dev")
+        self.build_sha = build_sha or env_build_sha()
         self.ok_run_log_interval_s = max(0.0, float(ok_run_log_interval_s))
         self._alert_sender = alert_sender
         self.alert_cooldown_s = max(0.0, float(alert_cooldown_s))

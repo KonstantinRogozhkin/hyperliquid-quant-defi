@@ -5,13 +5,13 @@ from __future__ import annotations
 from datetime import datetime
 import json
 import math
-import os
 from pathlib import Path
 import re
 from typing import Any
 
 import pandas as pd
 
+from hl_quant.common.env import expose_account_address
 from hl_quant.metrics import read_v2_architecture_summary
 from hl_quant.common.portfolio_store import portfolio_store
 
@@ -108,7 +108,7 @@ def _sanitize_json_inner(value: Any, expose_addr: bool) -> Any:
 
 def sanitize_json(value: Any) -> Any:
     """Recursively convert NaN/Inf, NaT, NumPy scalars, Timestamps, and Paths into strict JSON values."""
-    expose_addr = os.environ.get("HL_EXPOSE_ACCOUNT_ADDRESS", "").strip().lower() in {"1", "true", "yes", "on"}
+    expose_addr = expose_account_address()
     return _sanitize_json_inner(value, expose_addr)
 
 

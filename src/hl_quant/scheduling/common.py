@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-import os
 from pathlib import Path
 import re
+from hl_quant.common.env import env_bool, env_float
 
 
 ROOT_DIR = Path(__file__).resolve().parents[3]
@@ -45,15 +45,15 @@ def _extract_meaningful_stderr(raw_err: str, max_len: int = 240) -> str:
 
 
 def _env_float(name: str, default: float) -> float:
-    raw = os.environ.get(name, "").strip()
-    try:
-        return float(raw) if raw else default
-    except ValueError:
-        return default
+    """Scheduler float knob: :func:`hl_quant.common.env.env_float` (unparsable/non-finite -> default)."""
+    return env_float(name, default)
 
 
 def _env_flag(name: str, default: bool = False) -> bool:
-    raw = os.environ.get(name)
-    if raw is None or not raw.strip():
-        return default
-    return raw.strip().lower() in {"1", "true", "yes", "on"}
+    """Scheduler boolean knob: canonical :func:`hl_quant.common.env.env_bool`.
+
+    Execution gates (``HL_ENABLE_TESTNET_EXECUTION``, ``HL_MM_TESTNET_LIVE``,
+    ``HL_TESTNET_TWO_LEG_SEQUENTIAL``), stop/exit/pause risk toggles and ``HL_TELEGRAM_ENABLED``
+    keep the legacy strict parsing (:func:`hl_quant.common.env.env_bool_strict`) instead.
+    """
+    return env_bool(name, default)
