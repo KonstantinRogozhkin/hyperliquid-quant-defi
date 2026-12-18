@@ -146,7 +146,7 @@
         "operation_id": "overview_api_v1_overview_get",
         "path": "/api/v1/overview",
         "response_class": "JSONResponse",
-        "response_model": "Any",
+        "response_model": "OverviewResponse",
         "status_code": null
       },
       {
@@ -164,7 +164,7 @@
         "operation_id": "v2_architecture_api_v1_v2_architecture_get",
         "path": "/api/v1/v2/architecture",
         "response_class": "JSONResponse",
-        "response_model": "dict[str, typing.Any]",
+        "response_model": "V2ArchitectureResponse",
         "status_code": null
       },
       {
@@ -236,7 +236,7 @@
         "operation_id": "portfolios_api_v1_portfolios_get",
         "path": "/api/v1/portfolios",
         "response_class": "JSONResponse",
-        "response_model": "dict[str, typing.Any]",
+        "response_model": "PortfolioCompareResponse",
         "status_code": null
       },
       {
@@ -273,7 +273,7 @@
         "operation_id": "portfolio_detail_api_v1_portfolios__portfolio_id__get",
         "path": "/api/v1/portfolios/{portfolio_id}",
         "response_class": "JSONResponse",
-        "response_model": "dict[str, typing.Any]",
+        "response_model": "PortfolioDetailResponse",
         "status_code": null
       },
       {
@@ -312,7 +312,7 @@
         "operation_id": "analytics_risk_api_v1_analytics_get",
         "path": "/api/v1/analytics",
         "response_class": "JSONResponse",
-        "response_model": "Any",
+        "response_model": "AnalyticsResponse",
         "status_code": null
       },
       {
@@ -330,7 +330,7 @@
         "operation_id": "payback_telemetry_api_v1_payback_get",
         "path": "/api/v1/payback",
         "response_class": "JSONResponse",
-        "response_model": "dict[str, typing.Any]",
+        "response_model": "PaybackResponse",
         "status_code": null
       },
       {
@@ -469,7 +469,7 @@
         "operation_id": "trades_journal_api_v1_trades_get",
         "path": "/api/v1/trades",
         "response_class": "JSONResponse",
-        "response_model": "dict[str, typing.Any]",
+        "response_model": "TradesResponse",
         "status_code": null
       },
       {
@@ -1107,7 +1107,7 @@
         "operation_id": "overview_api_v1_overview_get",
         "path": "/api/v1/overview",
         "response_class": "JSONResponse",
-        "response_model": "Any",
+        "response_model": "OverviewResponse",
         "status_code": null
       },
       {
@@ -1125,7 +1125,7 @@
         "operation_id": "v2_architecture_api_v1_v2_architecture_get",
         "path": "/api/v1/v2/architecture",
         "response_class": "JSONResponse",
-        "response_model": "dict[str, typing.Any]",
+        "response_model": "V2ArchitectureResponse",
         "status_code": null
       },
       {
@@ -1197,7 +1197,7 @@
         "operation_id": "portfolios_api_v1_portfolios_get",
         "path": "/api/v1/portfolios",
         "response_class": "JSONResponse",
-        "response_model": "dict[str, typing.Any]",
+        "response_model": "PortfolioCompareResponse",
         "status_code": null
       },
       {
@@ -1234,7 +1234,7 @@
         "operation_id": "portfolio_detail_api_v1_portfolios__portfolio_id__get",
         "path": "/api/v1/portfolios/{portfolio_id}",
         "response_class": "JSONResponse",
-        "response_model": "dict[str, typing.Any]",
+        "response_model": "PortfolioDetailResponse",
         "status_code": null
       },
       {
@@ -1273,7 +1273,7 @@
         "operation_id": "analytics_risk_api_v1_analytics_get",
         "path": "/api/v1/analytics",
         "response_class": "JSONResponse",
-        "response_model": "Any",
+        "response_model": "AnalyticsResponse",
         "status_code": null
       },
       {
@@ -1291,7 +1291,7 @@
         "operation_id": "payback_telemetry_api_v1_payback_get",
         "path": "/api/v1/payback",
         "response_class": "JSONResponse",
-        "response_model": "dict[str, typing.Any]",
+        "response_model": "PaybackResponse",
         "status_code": null
       },
       {
@@ -1430,7 +1430,7 @@
         "operation_id": "trades_journal_api_v1_trades_get",
         "path": "/api/v1/trades",
         "response_class": "JSONResponse",
-        "response_model": "dict[str, typing.Any]",
+        "response_model": "TradesResponse",
         "status_code": null
       },
       {

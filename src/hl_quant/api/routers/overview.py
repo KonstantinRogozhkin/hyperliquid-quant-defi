@@ -16,6 +16,7 @@ from typing import Any
 from fastapi import APIRouter, Request, Response
 
 from hl_quant.api.context import ApiContext
+from hl_quant.api.schemas import OverviewResponse
 
 _SUMMARY_KEYS: tuple[str, ...] = (
     "generated_at_utc",
@@ -104,7 +105,8 @@ def register_overview_routes(router: APIRouter, ctx: ApiContext) -> None:
     should_warmup = ctx.should_warmup
     include_bytes_cache: OrderedDict[tuple[str, frozenset[str]], bytes] = OrderedDict()
 
-    @router.get("/api/v1/overview")
+    # Always returns ready ``Response`` bytes, so ``response_model`` only documents the contract.
+    @router.get("/api/v1/overview", response_model=OverviewResponse)
     def overview(request: Request, response: Response, include: str | None = None) -> Any:
         api._no_store(response)
         inc_raw = str(include or "").strip().lower()

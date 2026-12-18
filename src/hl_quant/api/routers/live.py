@@ -18,7 +18,7 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Query, Request, Response
 
 from hl_quant.api.context import ApiContext
-from hl_quant.live_desk import SessionClaims
+from hl_quant.api.siwe_auth import SessionClaims
 
 
 def register_live_routes(router: APIRouter, ctx: ApiContext) -> None:

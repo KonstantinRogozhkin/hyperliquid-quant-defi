@@ -14,7 +14,8 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Query, Response
 
 from hl_quant.api.context import ApiContext
-from hl_quant.api.schemas import TradeTimelineResponse
+from hl_quant.api.responses import prevalidated_json
+from hl_quant.api.schemas import TradesResponse, TradeTimelineResponse
 
 
 def register_trades_routes(router: APIRouter, ctx: ApiContext) -> None:
@@ -98,7 +99,7 @@ def register_trades_routes(router: APIRouter, ctx: ApiContext) -> None:
             raise HTTPException(status_code=404, detail="Scanner row not found")
         return api._sanitize_json_inner(payload, expose_addr=False)
 
-    @router.get("/api/v1/trades")
+    @router.get("/api/v1/trades", response_model=TradesResponse)
     def trades_journal(
         response: Response,
         strategy: str | None = None,
@@ -106,7 +107,7 @@ def register_trades_routes(router: APIRouter, ctx: ApiContext) -> None:
         limit: int = Query(default=100, ge=1),
         window: str = "itd",
         epoch_id: str | None = None,
-    ) -> dict[str, Any]:
+    ) -> Response:
         api._no_store(response)
         w_clean = api._validate_window(window, default="itd")
         e_clean = api._validate_epoch_id(epoch_id)
@@ -114,7 +115,7 @@ def register_trades_routes(router: APIRouter, ctx: ApiContext) -> None:
         s_arg, s_key = api._normalize_trades_strategy(strategy)
         eff_limit = min(int(limit), 1000)
         key = f"trades:{s_key}:{norm_status}:{eff_limit}:{w_clean}:{e_clean or ''}"
-        return _cached_subroute(
+        payload = _cached_subroute(
             key,
             lambda: api.build_trades_payload(
                 resolved_data_root,
@@ -127,3 +128,4 @@ def register_trades_routes(router: APIRouter, ctx: ApiContext) -> None:
                 epoch_id=e_clean,
             ),
         )
+        return prevalidated_json(payload, response)

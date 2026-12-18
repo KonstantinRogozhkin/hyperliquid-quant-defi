@@ -88,7 +88,8 @@ from hl_quant.hl_telemetry_diagnostics import (
     build_trade_timeline_payload,
     build_trades_payload,
 )
-from hl_quant.live_desk import (
+from hl_quant.api.live_account_service import LiveDeskService
+from hl_quant.api.siwe_auth import (
     API_TOKEN_COOKIE_NAME,
     API_TOKEN_COOKIE_PATH,
     DEFAULT_API_TOKEN_TTL_DAYS,
@@ -96,7 +97,6 @@ from hl_quant.live_desk import (
     SESSION_COOKIE_NAME,
     ApiTokenClaims,
     AuthError,
-    LiveDeskService,
     SessionClaims,
     SiweAuthManager,
     can_access_address,

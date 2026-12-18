@@ -393,3 +393,342 @@ class AlphaPaperStateModel(_FlexibleModel):
     cum_funding_usd: float | None = None
     cum_price_pnl_usd: float | None = None
     cum_costs_usd: float | None = None
+
+
+# --------------------------------------------------------------------------- key read-only payloads
+#
+# Documentation-only response models of the big cached routes (``/overview``, ``/analytics``,
+# ``/payback``, ``/trades``, ``/v2/architecture``, ``/portfolios``, ``/portfolios/{id}``). Those routes
+# return their pre-sanitized payload as ready JSON bytes (see ``hl_quant.api.routers.json_response``),
+# so these models only describe the contract in OpenAPI and are never run on a request. Field names
+# and required/optional mirror ``frontend/src/types.ts``; ``scripts/ops/check_openapi_ts_contract.py``
+# checks them against it, and ``tests/test_api_response_models.py`` validates real payloads with them.
+
+
+class BuildInfoModel(_FlexibleModel):
+    service: str
+    sha: str
+    built_at: str
+
+
+class SystemHealthAlertModel(_FlexibleModel):
+    check_id: str
+    status: str
+    summary: str
+
+
+class SystemHealthFlagsModel(_FlexibleModel):
+    overall_status: str
+    summary: DoctorSummaryModel
+    invariants_summary: dict[str, Any] | None = None
+    active_alerts: list[SystemHealthAlertModel]
+
+
+class FundPortfolioHealthModel(_FlexibleModel):
+    """One virtual fund portfolio of the last portfolio run (``hl_portfolios/last_run.json`` + its state)."""
+
+    status: str
+    last_tick_ms: int | None
+    net_equity_usd: float | None
+    net_return_pct: float | None
+    below_hwm_pct: float | None
+    tick_seconds: float | None
+
+
+class FundPortfoliosSummaryModel(_FlexibleModel):
+    """``fund_portfolios`` of ``/overview``: ``None`` before the first portfolio run."""
+
+    last_run_ms: int | None
+    portfolios: dict[str, FundPortfolioHealthModel]
+
+
+class PaybackGoLiveGateModel(_FlexibleModel):
+    ready_for_mainnet: bool
+    passed_count: int
+    total_count: int
+    readiness_pct: float
+    summary_en: str
+    summary_ru: str
+    criteria: list[dict[str, Any]]
+
+
+class PaybackResponse(_FlexibleModel):
+    """``/api/v1/payback`` (``PaybackPayload``); also the ``payback`` block of ``/overview``."""
+
+    generated_at_utc: str
+    primary_strategy_id: str
+    strategies: list[PaybackStrategyRowModel]
+    open_positions: list[dict[str, Any]]
+    churn_detectors: list[dict[str, Any]]
+    closed_summary: list[dict[str, Any]] | None = None
+    recent_closed_deals: list[dict[str, Any]] | None = None
+    boros_locks: list[dict[str, Any]] | None = None
+    go_live_gate: PaybackGoLiveGateModel | None = None
+
+
+class OverviewResponse(_FlexibleModel):
+    """``/api/v1/overview`` (``OverviewPayload``): the full desk snapshot.
+
+    ``?include=summary,anomalies,scheduler,payback`` returns a subset of these keys (always with
+    ``build_info`` and ``system_health_flags``). Strategy paper states and many diagnostics blocks are
+    passed through as objects; only the cross-cutting blocks are typed here.
+    """
+
+    generated_at_utc: str
+    build_info: BuildInfoModel | None = None
+    worker_status: dict[str, Any] | None = None
+    artifact_freshness: dict[str, Any] | None = None
+    system_health_flags: SystemHealthFlagsModel | None = None
+    active_anomalies: list[ActiveAnomalyModel] | None = None
+    attribution: dict[str, Any] | None = None
+    paper: dict[str, Any] | None = None
+    autopilot: dict[str, Any] | None = None
+    autopilot_watch: dict[str, Any] | None = None
+    autopilot_trial: dict[str, Any] | None = None
+    fund_portfolios: FundPortfoliosSummaryModel | None = None
+    payback: PaybackResponse | None = None
+    circuit_breaker: dict[str, Any] | None = None
+    reconciliation: dict[str, Any] | None = None
+    testnet_risk: dict[str, Any] | None = None
+    testnet_alo_live: dict[str, Any] | None = None
+
+
+class AnalyticsCorrelationModel(_FlexibleModel):
+    ids: list[str]
+    labels: dict[str, str] | None = None
+    matrix: list[list[float | None]]
+    overlap_days: int
+
+
+class AnalyticsRiskExposureModel(_FlexibleModel):
+    leverage_by_strategy: list[dict[str, Any]]
+    venue_concentration: list[dict[str, Any]]
+    asset_tier_concentration: list[dict[str, Any]]
+    total_nav_guard_triggers: int
+
+
+class AnalyticsResponse(_FlexibleModel):
+    """``/api/v1/analytics`` (``AnalyticsPayload``): desk leaderboard, curves, correlation and risk."""
+
+    generated_at_utc: str
+    window: str | None = None
+    window_applied: bool | None = None
+    deploy_epoch: DeployEpochModel | None = None
+    tier0_benchmark: dict[str, Any] | None = None
+    methodology: dict[str, Any] | None = None
+    leaderboard: list[dict[str, Any]]
+    curves: dict[str, dict[str, Any]]
+    correlation: AnalyticsCorrelationModel
+    market_exposure: dict[str, dict[str, Any]]
+    risk_exposure: AnalyticsRiskExposureModel
+    strategy_readiness: list[dict[str, Any]] | None = None
+
+
+class TradesResponse(_FlexibleModel):
+    """``/api/v1/trades`` (``TradesPayload``): the closed/open trade journal."""
+
+    window: str
+    deploy_epoch: DeployEpochModel
+    status: str
+    strategy: str | None
+    count: int
+    total_available: int
+    duplicate_trade_ids_disambiguated: int
+    summary_by_strategy: dict[str, dict[str, Any]]
+    trades: list[dict[str, Any]]
+
+
+class V2OrderLedgerSummaryModel(_FlexibleModel):
+    present: bool
+    observed_at_ms: int | None
+    total_events: int
+    open_orders_count: int
+    net_positions_count: int
+    last_reconciliation_ok: bool | None
+    last_reconciliation_breaches_count: int
+
+
+class V2MarketDataBusSummaryModel(_FlexibleModel):
+    present: bool
+    seq: int
+    ts_ms: int | None
+    ws_connected: bool
+    reconnect_count: int
+    dropped_messages: int
+    coins_count: int
+    stale_coins_count: int
+    stale_coins: list[str]
+
+
+class V2LowLatencyRunnerSummaryModel(_FlexibleModel):
+    present: bool
+    observed_at_ms: int | None
+    status: str | None
+    halted: bool
+    halt_reason: str | None
+    mm_quotes_refreshed: int
+    stale_quotes_cancelled: int
+    cycle_latency_us: float | None
+    active_quotes_count: int
+
+
+class V2ArchitectureResponse(_FlexibleModel):
+    """``/api/v1/v2/architecture`` (``V2ArchitecturePayload``)."""
+
+    observed_at_utc: str
+    order_ledger: V2OrderLedgerSummaryModel
+    market_data_bus: V2MarketDataBusSummaryModel
+    low_latency_runner: V2LowLatencyRunnerSummaryModel
+
+
+class PortfolioPositionModel(_FlexibleModel):
+    """One open position in the shared schema of ``/api/v1/portfolios`` (``PortfolioPosition``)."""
+
+    label: str
+    side: str | None
+    notional_usd: float | None
+    signed_notional_usd: float | None
+    entry_px: float | None
+    mark_px: float | None
+    pnl_usd: float | None
+    apr_pct: float | None
+    hours_held: float | None
+    opened_ms: int | None
+    weight_pct: float | None
+    venue: str | None
+    live: bool | None = None
+
+
+class PortfolioCurveModel(_FlexibleModel):
+    dates: list[str]
+    return_pct: list[float]
+
+
+class PortfolioPromotionModel(_FlexibleModel):
+    """Promotion Gate of a virtual ``pf_*`` portfolio against the live fund (read only)."""
+
+    baseline: str
+    days: int
+    min_days: int
+    first_day: str | None
+    last_day: str | None
+    delta_excess_usd: float
+    mean_daily_delta_usd: float | None
+    ci95_usd: list[float] | None
+    delta_without_best_day_usd: float | None
+    stressed_delta_usd: float
+    max_drawdown_pct: float
+    ready: bool
+    blockers: list[str]
+
+
+class PortfolioCompareRowModel(_FlexibleModel):
+    """One running portfolio on the comparison page (``PortfolioCompareRow``)."""
+
+    id: str
+    name: str
+    category: str
+    group: str
+    mode: str
+    is_experimental: bool
+    status: str
+    last_update_ms: int | None
+    equity_usd: float | None
+    starting_capital_usd: float | None = None
+    pnl_usd: float | None
+    return_pct: float | None
+    return_gross_pct: float | None = None
+    return_7d_pct: float | None
+    apy_pct: float | None
+    excess_vs_tier0_pct: float | None
+    sharpe: float | None
+    sortino: float | None
+    max_drawdown_pct: float | None
+    current_drawdown_pct: float | None
+    positive_days_pct: float | None
+    days_tracked: int
+    fund_weight_pct: float | None
+    positions_count: int
+    gross_exposure_usd: float | None
+    net_exposure_usd: float | None
+    open_pnl_usd: float | None
+    positions: list[PortfolioPositionModel]
+    positions_truncated: bool
+    curve: PortfolioCurveModel | None
+    pnl_basis: str | None = None
+    promotion: PortfolioPromotionModel | None = None
+
+
+class PortfolioBenchmarkModel(_FlexibleModel):
+    id: str
+    name: str
+    kind: str
+    apr_pct: float | None = None
+    return_pct: float | None
+    curve: PortfolioCurveModel
+
+
+class PortfolioCompareSummaryModel(_FlexibleModel):
+    portfolios: int
+    running: int
+    open_positions: int
+    best_id: str | None
+
+
+class PortfolioCompareResponse(_FlexibleModel):
+    """``/api/v1/portfolios`` (``PortfolioComparePayload``): every running portfolio side by side."""
+
+    generated_at_utc: str
+    stale_after_hours: float
+    summary: PortfolioCompareSummaryModel
+    portfolios: list[PortfolioCompareRowModel]
+    benchmarks: list[PortfolioBenchmarkModel]
+    trial: dict[str, Any] | None
+    gaps: list[str]
+
+
+class PortfolioDetailSpecModel(_FlexibleModel):
+    name: str
+    allocator: str
+    description: str
+    enabled: bool
+    capital_usd: float | None
+    limits: dict[str, Any] | None
+
+
+class PortfolioDetailStateModel(_FlexibleModel):
+    """Normalized Autopilot state of one fund portfolio; only the fields the portfolio page reads are typed."""
+
+    last_tick_ms: int | None = None
+    last_rebalance_ms: int | None = None
+    rebalances_count: int | None = None
+    sleeves: list[dict[str, Any]] | None = None
+    target_weights: dict[str, float] | None = None
+    actual_weights: dict[str, float] | None = None
+    sleeve_allocations_usd: dict[str, float] | None = None
+    risk_telemetry: dict[str, Any] | None = None
+
+
+class PortfolioRebalanceRecordModel(_FlexibleModel):
+    tick_ms: int | None = None
+    observed_at_utc: str | None = None
+    reason: str | None = None
+    trigger_reason: str | None = None
+    max_drift_pct: float | None = None
+    turnover_pct: float | None = None
+    turnover_usd: float | None = None
+    cost_usd: float | None = None
+
+
+class PortfolioDetailResponse(_FlexibleModel):
+    """``/api/v1/portfolios/{portfolio_id}`` (``PortfolioDetailPayload``): one fund portfolio in full."""
+
+    id: str
+    portfolio_id: str
+    is_primary: bool
+    spec: PortfolioDetailSpecModel | None
+    row: PortfolioCompareRowModel
+    state: PortfolioDetailStateModel | None
+    risk_watch: dict[str, Any] | None
+    ticks: list[dict[str, Any]]
+    rebalances: list[PortfolioRebalanceRecordModel]

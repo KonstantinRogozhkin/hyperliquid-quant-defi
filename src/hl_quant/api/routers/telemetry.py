@@ -13,6 +13,8 @@ from typing import Any
 from fastapi import APIRouter, Response
 
 from hl_quant.api.context import ApiContext
+from hl_quant.api.responses import prevalidated_json
+from hl_quant.api.schemas import PaybackResponse
 
 
 def register_telemetry_routes(router: APIRouter, ctx: ApiContext) -> None:
@@ -23,14 +25,16 @@ def register_telemetry_routes(router: APIRouter, ctx: ApiContext) -> None:
     build_payload = ctx.build_payload
     resolved_data_root = ctx.data_root
 
-    @router.get("/api/v1/payback")
-    def payback_telemetry(response: Response) -> dict[str, Any]:
+    @router.get("/api/v1/payback", response_model=PaybackResponse)
+    def payback_telemetry(response: Response) -> Response:
         api._no_store(response)
         ov = _build_overview_payload(sanitized=True)
         pb = ov.get("payback") if isinstance(ov, dict) else None
         if isinstance(pb, dict):
-            return pb
-        return _cached_subroute("payback", lambda: api.build_payback_payload(resolved_data_root))
+            return prevalidated_json(pb, response)
+        return prevalidated_json(
+            _cached_subroute("payback", lambda: api.build_payback_payload(resolved_data_root)), response
+        )
 
     @router.get("/api/v1/events/latest")
     def events_latest(response: Response) -> dict[str, Any]:

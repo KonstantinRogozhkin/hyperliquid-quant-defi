@@ -148,12 +148,12 @@ flowchart LR
 - **Reviewer focus:** Flag any secret added to `backend`/`frontend` compose env, any raw exception/stderr returned to HTTP responses or logs without redaction, any new dict field holding wallet addresses not covered by `_ADDRESS_KEYS`, or any CI step printing env vars.
 
 ### T3 — SIWE Authentication Bypass, Replay, CSRF, or IDOR
-- **Affected paths:** `src/hl_quant/live_desk.py`, `src/hl_quant/api/app.py`, `src/hl_quant/api/routers/auth.py`, `src/hl_quant/api/routers/live.py`, `frontend/src/components/LiveAccountTab.tsx`, `docker/nginx.conf`.
+- **Affected paths:** `src/hl_quant/api/siwe_auth.py` (re-exported by `src/hl_quant/live_desk.py`), `src/hl_quant/api/app.py`, `src/hl_quant/api/routers/auth.py`, `src/hl_quant/api/routers/live.py`, `frontend/src/components/LiveAccountTab.tsx`, `docker/nginx.conf`.
 - **Existing controls:** EIP-191 signer recovery, exact domain + URI host check, timestamp windows, HMAC-signed stateless nonces, bounded `_used_nonces` replay table (429 on saturation), `HttpOnly; SameSite=Strict; Path=/api/v1; Secure` cookie, `_enforce_same_origin` on `POST /auth/verify` and `/auth/logout`, `can_access_address` IDOR check, `HL_ADMIN_WALLETS` enforced on both mint and verify, and `X-Forwarded-Host $http_host` in Nginx.
 - **Reviewer focus:** Flag relaxed domain/URI comparison, non-constant-time MAC comparisons, unbounded nonce/replay dicts, cookies missing `HttpOnly`/`SameSite=Strict`/`Secure`, bypassing `can_access_address`, or trusting client-supplied `X-Forwarded-Host`.
 
 ### T4 — Public Endpoint DoS, Path Traversal, Header/CSV Injection & SSRF
-- **Affected paths:** `src/hl_quant/api/app.py`, `src/hl_quant/api/routers/*.py`, `src/hl_quant/hl_strategy_updates.py`, `src/hl_quant/live_desk.py`, `docker/nginx.conf`.
+- **Affected paths:** `src/hl_quant/api/app.py`, `src/hl_quant/api/routers/*.py`, `src/hl_quant/hl_strategy_updates.py`, `src/hl_quant/api/live_*.py` (re-exported by `src/hl_quant/live_desk.py`), `docker/nginx.conf`.
 - **Existing controls:** Nginx `limit_req` (`10r/s`, burst 30), bounded LRU `subroute_cache` (128 entries, skips `None`; trade-timeline 404s go to a separate 256-entry LRU miss cache under the same input fingerprint, so unknown IDs never evict positive entries), sleeve-scoped trade-timeline lookup by ID prefix, bounded `?include=` overview byte cache (16 entries) and `LiveDeskService._cache` (128 entries), clamped query limits, allowlisted `strategy_id`, sanitized `Content-Disposition` filename, fixed upstream venue URLs, explicit `httpx` timeouts.
 - **Reviewer focus:** Flag new user-controlled path/query parameters used in file paths, cache keys, outbound HTTP URLs, or response headers; flag unescaped external strings written to CSV exports.
 
