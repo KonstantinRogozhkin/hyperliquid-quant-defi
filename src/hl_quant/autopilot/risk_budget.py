@@ -181,6 +181,16 @@ class FixedTargetPolicy(PaperRiskPolicy):
             min_lookthrough_tier0_weight=min(
                 cfg.min_lookthrough_tier0_weight, targets.get(RESERVE, cfg.min_lookthrough_tier0_weight)
             ),
+            min_rebalance_interval_hours=(
+                min(cfg.min_rebalance_interval_hours, 2.0)
+                if self.portable_alpha_overlay_cap > 0.0
+                else cfg.min_rebalance_interval_hours
+            ),
+            max_rebalance_step_weight=(
+                max(cfg.max_rebalance_step_weight, 0.20)
+                if self.portable_alpha_overlay_cap > 0.0
+                else cfg.max_rebalance_step_weight
+            ),
             # The fixed weights are the decision: go straight to them instead of blending the old model
             # targets in, and do not hold a move back because the model expects little carry from it.
             target_weight_ewma_alpha=1.0,

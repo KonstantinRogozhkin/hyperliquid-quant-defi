@@ -38,8 +38,28 @@ def test_pendle_pt_loop_2x_generates_lifted_fixed_lot() -> None:
     assert quote.group == "axis"
 
 
-def test_pendle_pt_loop_blocks_when_borrow_exceeds_6_5_pct() -> None:
+def test_pendle_pt_loop_allows_live_6_58_borrow_with_positive_spread() -> None:
     kwargs = build_pendle_pt_loop_row_kwargs(
+        pt_sym="PT-sUSDx",
+        pt_chain="Ethereum",
+        pt_group="axis",
+        pt_days=96.0,
+        pt_liq=2_270_000.0,
+        pt_implied=13.27,
+        pt_drag=0.40,
+        hyperlend_usdc_apy_pct=4.01,
+        morpho_feusd_apy_pct=5.91,
+        hyperlend_usdc_utilization_pct=89.75,  # 5.91 / 0.8975 = 6.58% <= 9.5% and spread +6.29% >= 2.0%
+        hlp_apr_pct=3.67,
+    )
+    assert kwargs is not None
+    assert kwargs["allocatable"] is True
+    assert kwargs["rate_type"] == "Fixed (Pendle PT Loop)"
+    assert kwargs["net_deposit_apr_pct"] > 18.0
+
+
+def test_pendle_pt_loop_blocks_when_borrow_exceeds_9_5_or_spread_too_thin() -> None:
+    high_borrow = build_pendle_pt_loop_row_kwargs(
         pt_sym="PT-sUSDx",
         pt_chain="Ethereum",
         pt_group="axis",
@@ -48,13 +68,30 @@ def test_pendle_pt_loop_blocks_when_borrow_exceeds_6_5_pct() -> None:
         pt_implied=13.27,
         pt_drag=0.40,
         hyperlend_usdc_apy_pct=4.0,
-        morpho_feusd_apy_pct=5.91,
-        hyperlend_usdc_utilization_pct=85.0,  # 5.91 / 0.85 = 6.95% > 6.5%
+        morpho_feusd_apy_pct=8.5,
+        hyperlend_usdc_utilization_pct=85.0,  # 8.5 / 0.85 = 10.0% > 9.5%
         hlp_apr_pct=3.67,
     )
-    assert kwargs is not None
-    assert kwargs["allocatable"] is False
-    assert kwargs["rate_type"] == "Blocked (Neg-Carry PT Loop)"
+    assert high_borrow is not None
+    assert high_borrow["allocatable"] is False
+    assert high_borrow["rate_type"] == "Blocked (Neg-Carry PT Loop)"
+
+    thin_spread = build_pendle_pt_loop_row_kwargs(
+        pt_sym="PT-thin",
+        pt_chain="Ethereum",
+        pt_group="axis",
+        pt_days=90.0,
+        pt_liq=3_000_000.0,
+        pt_implied=8.0,
+        pt_drag=0.40,
+        hyperlend_usdc_apy_pct=4.0,
+        morpho_feusd_apy_pct=5.9,
+        hyperlend_usdc_utilization_pct=89.0,  # borrow ~6.63%, spread ~0.97% < 2.0%
+        hlp_apr_pct=3.67,
+    )
+    assert thin_spread is not None
+    assert thin_spread["allocatable"] is False
+    assert thin_spread["rate_type"] == "Blocked (Neg-Carry PT Loop)"
 
 
 def test_pendle_pt_loop_skips_illiquid_or_short_maturity() -> None:

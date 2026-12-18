@@ -33,7 +33,7 @@ def default_promoted_alpha_pool_config(
     min_day_vol_usd: float = 2_000_000.0,
     max_impact_spread_bps: float = 15.0,
     min_active_coins: int = 8,
-    max_single_coin_weight: float = 0.075,
+    max_single_coin_weight: float = 0.095,
     # Every 4h with twice the deadband: hourly rebalancing cost the pool $213 in its first 8 days
     # (about 19% a year of its capital) on 72% internally offsetting signals. The EMA only steps on a
     # rebalance, so 0.35 per hour becomes 1 - 0.65**4 per 4h: the same smoothing, fewer trades.

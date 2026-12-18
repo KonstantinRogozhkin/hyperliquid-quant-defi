@@ -76,7 +76,7 @@ class CexDexPaperConfig:
     require_7d_hl_funding_stability: bool = False
     min_7d_hl_same_sign_share_pct: float = 60.0
     max_l2_slip_bps: float = 4.0
-    min_exec_basis_bps: float = -3.0
+    min_exec_basis_bps: float = -8.0
     max_adverse_exec_basis_bps: float = -80.0
     max_book_mark_divergence_bps: float = 6.0
     max_tick_nav_jump_pct: float = 6.0
@@ -98,10 +98,10 @@ class CexDexPaperConfig:
     funding_mean_reversion_discount: float = 0.35
     ewma_alpha: float = 0.35
     use_ewma_entry_gate: bool = True
-    ewma_entry_gate_ratio: float = 1.0  # Allow calibrated persistent EWMA >= ratio * entry_apr_pct (e.g. 0.85)
+    ewma_entry_gate_ratio: float = 0.85  # Allow calibrated persistent EWMA >= ratio * entry_apr_pct (e.g. 0.85)
     require_ewma_6h_spot_ratio: float = 0.0  # Opt-in (>0, e.g. 0.70): block raw 1h spikes when ewma < ratio * spot_apr
     enable_dynamic_slip_payback_gate: bool = (
-        False  # Replace rigid static 4-5 bps L2 slip cap with <=24h dynamic payback gate
+        True  # Replace rigid static 4-5 bps L2 slip cap with <=24h dynamic payback gate
     )
     max_dynamic_l2_slip_bps: float = 16.0
     max_dynamic_slip_payback_hours: float = 24.0
