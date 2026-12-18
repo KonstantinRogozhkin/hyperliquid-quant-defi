@@ -694,16 +694,16 @@ def test_scheduler_plane_separation_and_backward_compatibility(tmp_path: Path, m
     assert legacy_job.plane == "batch"
 
     all_jobs = build_job_specs()
-    assert len(all_jobs) == 39
+    assert len(all_jobs) == 40
     exec_jobs = filter_jobs_by_plane(all_jobs, "execution")
     batch_jobs = filter_jobs_by_plane(all_jobs, "batch")
     all_filtered = filter_jobs_by_plane(all_jobs, "all")
 
-    assert len(all_filtered) == 39
+    assert len(all_filtered) == 40
     exec_names = {j.name for j in exec_jobs}
     batch_names = {j.name for j in batch_jobs}
     assert exec_names.isdisjoint(batch_names)
-    assert len(exec_names | batch_names) == 39
+    assert len(exec_names | batch_names) == 40
 
     # Execution plane includes latency-critical & live risk jobs
     assert {
@@ -731,7 +731,7 @@ def test_scheduler_plane_separation_and_backward_compatibility(tmp_path: Path, m
     monkeypatch.delenv("HL_WORKER_PLANE", raising=False)
     sched_all = WorkerScheduler(data_dir=tmp_path, telegram_enabled=False)
     assert sched_all.plane == "all"
-    assert len(sched_all.jobs) == 39
+    assert len(sched_all.jobs) == 40
 
     # Env var HL_WORKER_PLANE=execution filters cleanly
     monkeypatch.setenv("HL_WORKER_PLANE", "execution")

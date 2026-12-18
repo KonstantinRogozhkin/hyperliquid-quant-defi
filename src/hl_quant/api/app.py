@@ -249,6 +249,7 @@ ARTIFACT_FILES: dict[str, str] = dict(
         artifact_file_entry("xs_meta_combiner"),
         artifact_file_entry("options_vrp_paper"),
         artifact_file_entry("hip3_tradfi_mm_paper"),
+        artifact_file_entry("hip3_equity_rv_paper"),
         ("carry_risk_monitor", "hl_carry_risk_monitor/latest.json"),
         ("fund_portfolios", "hl_portfolios/last_run.json"),
     ]
@@ -459,6 +460,7 @@ ARTIFACT_SLA_MINUTES: dict[str, int] = {
     "promoted_alpha_pool_paper": 180,
     "options_vrp_paper": 180,
     "hip3_tradfi_mm_paper": 180,
+    "hip3_equity_rv_paper": 180,
     "xs_meta_combiner": 120,
     "carry_risk_monitor": 60,
     # Hourly after the fund tick (:40) with a :55 catch-up; two missed hours is stale.
