@@ -68,6 +68,7 @@ _OVERVIEW_PAPER_STATE_KEYS = (
     "promoted_alpha_pool_paper",
     "options_vrp_paper",
     "hip3_tradfi_mm_paper",
+    "hip3_equity_rv_paper",
 )
 _EMPTY_DOCTOR_SUMMARY = {"total_checks": 0, "ok": 0, "warn": 0, "crit": 0}
 
@@ -94,6 +95,7 @@ def build_overview_base(
     payload["promoted_alpha_pool_paper"] = api._read_json(data_root / "hl_promoted_alpha_pool_paper" / "state.json")
     payload["options_vrp_paper"] = api._read_json(data_root / "hl_options_vrp_paper" / "state.json")
     payload["hip3_tradfi_mm_paper"] = api._read_json(data_root / "hl_hip3_tradfi_mm_paper" / "state.json")
+    payload["hip3_equity_rv_paper"] = api._read_json(data_root / "hl_hip3_equity_rv_paper" / "state.json")
     from hl_quant.hl_promoted_alpha_pool import build_promoted_alphas_view
 
     payload["promoted_alpha_pool_summary"] = build_promoted_alphas_view(data_root)

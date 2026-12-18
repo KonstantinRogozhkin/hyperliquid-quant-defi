@@ -2443,6 +2443,26 @@
           "net_pnl_usd": 0.0
         }
       }
+    },
+    "hl_hip3_equity_rv_paper/state.json": {
+      "strategy_id": "hip3_equity_rv_paper",
+      "starting_capital_usd": 50000.0,
+      "equity_usd": 50000.0,
+      "positions": [
+        {
+          "coin": "xyz:NVDA",
+          "cluster": "semis",
+          "side": "long",
+          "qty": 50.0,
+          "entry_px": 140.0,
+          "mark_px": 141.0,
+          "notional_usd": 7050.0,
+          "signed_notional_usd": 7050.0,
+          "weight": 0.141,
+          "net_pnl_usd": 50.0,
+          "funding_apr_pct": 5.5
+        }
+      ]
     }
   },
   "parquet": {

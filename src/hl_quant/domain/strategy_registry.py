@@ -679,6 +679,23 @@ STRATEGY_REGISTRY = StrategyRegistry(
                 fee_structure="Paper (0.30 bps Growth Mode maker fee + adverse selection)",
             ),
         ),
+        StrategySpec(
+            id="hip3_equity_rv_paper",
+            engine="mm",
+            display_name="HIP-3 Equity/RWA Sector-Neutral RV",
+            analytics_id="hip3_equity_rv_paper",
+            artifact_dir="hl_hip3_equity_rv_paper",
+            artifact_key="hip3_equity_rv_paper",
+            experimental=True,
+            mandate=StrategyMandate(
+                max_leverage="1.5x gross leverage cap (15% per symbol)",
+                max_dd_pct="6.0% hard trailing DD stop",
+                venue_caps="HIP-3 xyz clusters (Semis · Tech · Macro · Crypto-Proxy)",
+                redemption_window_en="T+1h hourly mark / rebalance",
+                redemption_window_ru="T+1ч переоценка / ребаланс",
+                fee_structure="Paper (0.30 bps Growth Mode maker fee + 2.5 bps slippage)",
+            ),
+        ),
     )
 )
 

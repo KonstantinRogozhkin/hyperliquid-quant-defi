@@ -755,6 +755,19 @@ def build_job_specs() -> list[JobSpec]:
             is_enabled=_default_enabled,
             has_required_credentials=_default_enabled,
         ),
+        JobSpec(
+            name="hip3_equity_rv_paper",
+            description="Hourly HIP-3 equity/RWA sector-neutral relative-value dispersion sleeve (:33)",
+            cron_expr="33 * * * *",
+            minutes=(33,),
+            hours=None,
+            timeout_s=180,
+            readonly=True,
+            bootstrap_eligible=False,
+            build_command=cmds._hip3_equity_rv_paper_cmd,
+            is_enabled=_default_enabled,
+            has_required_credentials=_default_enabled,
+        ),
     ]
 
 

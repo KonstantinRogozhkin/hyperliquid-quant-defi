@@ -45,6 +45,7 @@
    "hlp_delta_hedge",
    "hyperevm_defi_scan",
    "testnet_risk_probe",
+   "hip3_equity_rv_paper",
    "xsec_alpha_paper",
    "liq_funding_alpha",
    "testnet_orphan_watchdog",
@@ -61,6 +62,7 @@
    "cross_dex_paper",
    "cross_dex_scan",
    "fund_portfolios",
+   "hip3_equity_rv_paper",
    "hip3_paper",
    "hip3_paper",
    "hip3_tradfi_mm_paper",
@@ -903,6 +905,27 @@
      "alerted_failed": false,
      "last_failure_alert_utc": null,
      "next_run_utc": "2026-12-01 13:28 UTC"
+    },
+    {
+     "name": "hip3_equity_rv_paper",
+     "description": "Hourly HIP-3 equity/RWA sector-neutral relative-value dispersion sleeve (:33)",
+     "cron_expr": "33 * * * *",
+     "plane": "batch",
+     "readonly": true,
+     "enabled": true,
+     "status_reason": "active",
+     "state": "ok",
+     "last_started_at_utc": "<UTC>",
+     "last_finished_at_utc": "<UTC>",
+     "last_exit_code": 0,
+     "last_duration_s": "<NUM>",
+     "last_error": null,
+     "last_trigger": "cron",
+     "runs_ok": 4,
+     "runs_failed": 0,
+     "alerted_failed": false,
+     "last_failure_alert_utc": null,
+     "next_run_utc": "2026-12-01 13:33 UTC"
     }
    ]
   },
@@ -951,6 +974,16 @@
     "ts_ms": "<NUM>",
     "finished_at_utc": "<UTC>",
     "job": "fund_portfolios",
+    "state": "ok",
+    "exit_code": 0,
+    "duration_s": "<NUM>",
+    "attempts": 1,
+    "last_error": null
+   },
+   {
+    "ts_ms": "<NUM>",
+    "finished_at_utc": "<UTC>",
+    "job": "hip3_equity_rv_paper",
     "state": "ok",
     "exit_code": 0,
     "duration_s": "<NUM>",
@@ -1091,6 +1124,7 @@
    "cross_dex_paper.lock",
    "cross_dex_scan.lock",
    "fund_portfolios.lock",
+   "hip3_equity_rv_paper.lock",
    "hip3_paper.lock",
    "hip3_tradfi_mm_paper.lock",
    "hlp_delta_hedge.lock",
@@ -1164,6 +1198,10 @@
    [
     "testnet_risk_probe",
     "2026-12-01 12:32"
+   ],
+   [
+    "hip3_equity_rv_paper",
+    "2026-12-01 12:33"
    ],
    [
     "xsec_alpha_paper",
@@ -1329,6 +1367,10 @@
    [
     "stat_arb_paper",
     "2026-12-01 14:29"
+   ],
+   [
+    "hip3_equity_rv_paper",
+    "2026-12-01 14:33"
    ],
    [
     "xsec_alpha_paper",
@@ -1652,7 +1694,8 @@
    "testnet_reconciliation": 0,
    "allocation_archive": 0,
    "options_vrp_paper": 0,
-   "hip3_tradfi_mm_paper": 0
+   "hip3_tradfi_mm_paper": 0,
+   "hip3_equity_rv_paper": 0
   },
   "busy_upstream_outcomes": {
    "autopilot_allocator": {
@@ -1789,7 +1832,8 @@
    "testnet_attribution",
    "allocation_archive",
    "options_vrp_paper",
-   "hip3_tradfi_mm_paper"
+   "hip3_tradfi_mm_paper",
+   "hip3_equity_rv_paper"
   ],
   "merged_status": {
    "service": "hl-worker",
@@ -2619,6 +2663,27 @@
      "alerted_failed": false,
      "last_failure_alert_utc": null,
      "next_run_utc": "2026-12-01 13:28 UTC"
+    },
+    {
+     "name": "hip3_equity_rv_paper",
+     "description": "Hourly HIP-3 equity/RWA sector-neutral relative-value dispersion sleeve (:33)",
+     "cron_expr": "33 * * * *",
+     "plane": "batch",
+     "readonly": true,
+     "enabled": true,
+     "status_reason": "active",
+     "state": "idle",
+     "last_started_at_utc": null,
+     "last_finished_at_utc": null,
+     "last_exit_code": null,
+     "last_duration_s": null,
+     "last_error": null,
+     "last_trigger": null,
+     "runs_ok": 0,
+     "runs_failed": 0,
+     "alerted_failed": false,
+     "last_failure_alert_utc": null,
+     "next_run_utc": "2026-12-01 13:33 UTC"
     }
    ],
    "planes": {
@@ -2632,7 +2697,7 @@
     "batch": {
      "started_at_utc": "<UTC>",
      "heartbeat_utc": "<UTC>",
-     "jobs_count": 30,
+     "jobs_count": 31,
      "build_sha": "golden",
      "flock_skips_total": 0
     }
@@ -3279,6 +3344,27 @@
      "next_run_utc": "2026-12-01 13:28 UTC"
     },
     {
+     "name": "hip3_equity_rv_paper",
+     "description": "Hourly HIP-3 equity/RWA sector-neutral relative-value dispersion sleeve (:33)",
+     "cron_expr": "33 * * * *",
+     "plane": "batch",
+     "readonly": true,
+     "enabled": true,
+     "status_reason": "active",
+     "state": "idle",
+     "last_started_at_utc": null,
+     "last_finished_at_utc": null,
+     "last_exit_code": null,
+     "last_duration_s": null,
+     "last_error": null,
+     "last_trigger": null,
+     "runs_ok": 0,
+     "runs_failed": 0,
+     "alerted_failed": false,
+     "last_failure_alert_utc": null,
+     "next_run_utc": "2026-12-01 13:33 UTC"
+    },
+    {
      "name": "testnet_executor",
      "description": "Hyperliquid Testnet ALO Rebalance Executor (4h :10, opt-in)",
      "cron_expr": "10 */4 * * *",
@@ -3479,7 +3565,7 @@
     "batch": {
      "started_at_utc": "<UTC>",
      "heartbeat_utc": "<UTC>",
-     "jobs_count": 30,
+     "jobs_count": 31,
      "build_sha": "golden",
      "flock_skips_total": 0
     }
