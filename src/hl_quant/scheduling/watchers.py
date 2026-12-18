@@ -19,11 +19,10 @@ class WatchersMixin(SchedulerBase):
 
     def _watch_reserve_peg(self, allocator: JobSpec) -> None:
         """Keep slow EVM RPC retries off the price watcher and allocator threads."""
-        import httpx
-
         from hl_quant.autopilot.reserve_guard import sample_peg
+        from hl_quant.common.http import make_client
 
-        with httpx.Client(timeout=5.0) as client:
+        with make_client(timeout=5.0, retries=1) as client:
             while not self._stop_event.is_set():
                 started = time.monotonic()
                 try:
@@ -40,11 +39,10 @@ class WatchersMixin(SchedulerBase):
 
     def _watch_paper_risk(self, allocator: JobSpec) -> None:
         """Wake after a child ledger update or after one minute, whichever comes first."""
-        import httpx
-
         from hl_quant.autopilot.portfolios.worker import watch_paper_risk_once
+        from hl_quant.common.http import make_client
 
-        with httpx.Client(timeout=5.0) as client:
+        with make_client(timeout=5.0, retries=1) as client:
             while not self._stop_event.is_set():
                 self._risk_wakeup.clear()
                 started = time.monotonic()

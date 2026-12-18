@@ -28,6 +28,7 @@ from hl_quant.hl_funding_survival import (
 )
 from hl_quant.common.io import dict_or_empty, read_json_safe
 from hl_quant.common.portfolio_store import portfolio_store
+from hl_quant.common.degradation import note_degraded
 
 EXPERIMENTAL_STRATEGY_IDS: frozenset[str] = frozenset(
     {"metamodel_paper", "testnet_alo_live", "mm_paper_queue"}
@@ -911,7 +912,7 @@ def _build_closed_deals_analytics(
         try:
             if pd.isna(val):
                 return ""
-        except Exception:
+        except (TypeError, ValueError):  # array-like values: ambiguous truth value, not a scalar NA
             pass
         s = str(val).strip()
         return "" if s.lower() == "nan" else s
@@ -1237,13 +1238,13 @@ def _ticks_max_drawdown_pct(
     if "tick_ms" in work.columns:
         try:
             work = work.sort_values("tick_ms", kind="mergesort")
-        except Exception:
-            pass
+        except Exception as exc:
+            note_degraded(__name__, "ticks_sort", exc)
     if "nav_guard_triggered" in work.columns:
         try:
             work = work[~work["nav_guard_triggered"].fillna(False).astype(bool)]
-        except Exception:
-            pass
+        except Exception as exc:
+            note_degraded(__name__, "nav_guard_filter", exc)
     has_start_peak = (
         starting_capital_usd is not None
         and math.isfinite(float(starting_capital_usd))
@@ -3632,11 +3633,7 @@ def build_payback_payload(
 
     if sa_row is not None:
         sa_total_daily = sa_daily + sa_res_daily
-        sa_verdict = (
-            "idle_cash"
-            if (sa_total_daily <= 0.01 and sa_daily_fees <= 0.01)
-            else "non_carry_sleeve"
-        )
+        sa_verdict = "idle_cash" if (sa_total_daily <= 0.01 and sa_daily_fees <= 0.01) else "non_carry_sleeve"
         churn_detectors.append(
             {
                 "strategy_id": "stat_arb_paper",

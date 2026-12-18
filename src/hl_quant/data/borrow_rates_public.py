@@ -16,6 +16,7 @@ import time
 from typing import Any
 
 import httpx
+from hl_quant.common.http import make_client
 
 from hl_quant.common.num import opt_finite_float
 
@@ -378,7 +379,7 @@ def fetch_hypercore_borrow_reserves(
             return disk
 
     own_client = client is None
-    http_client = client or httpx.Client(timeout=timeout_s)
+    http_client = client or make_client(timeout=timeout_s, retries=2)
     try:
         resp = http_client.post(info_url, json={"type": "allBorrowLendReserveStates"})
         if resp.status_code != 200:
@@ -413,7 +414,7 @@ def fetch_defillama_borrow_rates(
     ts_now = int(now_ms if now_ms is not None else time.time() * 1000)
     proj_set = {p.strip().lower() for p in projects if p.strip()}
     own_client = client is None
-    http_client = client or httpx.Client(timeout=timeout_s)
+    http_client = client or make_client(timeout=timeout_s, retries=2)
     try:
         resp = http_client.get(url)
         if resp.status_code != 200:

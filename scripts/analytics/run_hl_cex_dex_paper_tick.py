@@ -6,7 +6,7 @@ from __future__ import annotations
 from pathlib import Path
 import sys
 
-import httpx
+from hl_quant.common.http import make_client
 import typer
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -187,7 +187,7 @@ def main(
         enable_realistic_alo_execution=enable_realistic_alo_execution,
         enable_24h_regime_shift_persistence_starter=enable_24h_regime_shift_persistence_starter,
     )
-    with httpx.Client(timeout=20.0) as client:
+    with make_client(timeout=20.0, retries=2) as client:
         res = cdp.run_cex_dex_paper_tick(client, state_dir=target_dir, cfg=cfg, exit_only=exit_only)
     st = res.get("state") or {}
     typer.echo(

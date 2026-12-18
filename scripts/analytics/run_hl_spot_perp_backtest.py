@@ -8,7 +8,7 @@ import json
 import sys
 from pathlib import Path
 
-import httpx
+from hl_quant.common.http import make_client
 
 ROOT = Path(__file__).resolve().parents[2]
 SRC = ROOT / "src"
@@ -28,7 +28,7 @@ def main() -> int:
     args = ap.parse_args()
 
     coins = [c.strip() for c in str(args.coins).split(",") if c.strip()]
-    with httpx.Client(timeout=25.0) as client:
+    with make_client(timeout=25.0, retries=2) as client:
         series = fetch_historical_funding_series(client, coins, lookback_days=int(args.days))
         hlp_apr = float(args.hlp_apr) if args.hlp_apr is not None else fetch_hlp_vault_summary(client)[0]
 

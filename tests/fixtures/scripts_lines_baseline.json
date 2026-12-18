@@ -29,7 +29,7 @@
  "scripts/analytics/run_hl_listing_short_paper_tick.py": 104,
  "scripts/analytics/run_hl_metamodel_paper_tick.py": 384,
  "scripts/analytics/run_hl_metamodel_stress.py": 64,
- "scripts/analytics/run_hl_micro_alpha_paper_tick.py": 840,
+ "scripts/analytics/run_hl_micro_alpha_paper_tick.py": 838,
  "scripts/analytics/run_hl_microstructure_study.py": 82,
  "scripts/analytics/run_hl_mm_calibration.py": 106,
  "scripts/analytics/run_hl_mm_paper_tick.py": 268,

@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 import sys
 
-import httpx
+from hl_quant.common.http import make_client
 import pandas as pd
 import typer
 
@@ -39,7 +39,7 @@ def main(
     output_dir: Path = typer.Option(ROOT / "data/paper/hl_cross_dex_v2", help="Directory for parquet/markdown artifacts"),
     report_path: Path | None = typer.Option(None, help="Optional markdown report path"),
 ) -> None:
-    with httpx.Client(timeout=15.0) as client:
+    with make_client(timeout=15.0, retries=2) as client:
         hl = cds.fetch_hyperliquid_quotes(client)
         dex_fetchers = [
             ("lighter", cds.fetch_lighter_quotes),

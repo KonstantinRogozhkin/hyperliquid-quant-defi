@@ -9,7 +9,7 @@ from pathlib import Path
 import sys
 
 import click
-import httpx
+from hl_quant.common.http import make_client
 import typer
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -166,7 +166,7 @@ def main(
             per_coin_stop_loss_bps=per_coin_stop_loss_bps,
             per_coin_stop_cooldown_hours=per_coin_stop_cooldown_hours,
         )
-    with httpx.Client(timeout=10.0) as client:
+    with make_client(timeout=10.0, retries=2) as client:
         res = xsec.run_xsec_alpha_paper_tick(
             client,
             state_dir=state_dir,

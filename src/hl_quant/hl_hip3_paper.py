@@ -29,6 +29,7 @@ import time
 from typing import Any
 
 import httpx
+from hl_quant.common.http import make_client
 
 from hl_quant import cross_dex_scanner as cds
 from hl_quant import hl_hip3_builder_arb as hip3
@@ -40,10 +41,7 @@ from hl_quant.storage.paper_ledger import (
 )
 from hl_quant.alpha.carry.entry_economics import CarryAdmission, net_locked_roe
 from hl_quant.alpha.carry import lifecycle as lc
-from hl_quant.execution_stress import (
-    compute_top5_book_depth_usd,
-    plan_concave_child_slices,
-)
+from hl_quant.execution_stress import compute_top5_book_depth_usd, plan_concave_child_slices
 from hl_quant.hl_payback import (
     accrue_idle_cash_reserve_yield,
     apply_idle_cash_reserve_sweep_to_state,
@@ -862,7 +860,7 @@ def run_hip3_paper_tick(
         }
 
     own_client = client is None and (markets is None or book_fetcher is None)
-    http_client = client or (httpx.Client(timeout=20.0) if own_client else None)
+    http_client = client or (make_client(timeout=20.0, retries=2) if own_client else None)
     try:
         from hl_quant.hl_mm_avellaneda_stoikov import compute_passive_execution_quote
 

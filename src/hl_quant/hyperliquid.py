@@ -22,6 +22,7 @@ import time
 from typing import Any, Callable, Iterable
 
 import httpx
+from hl_quant.common.http import make_client
 import pandas as pd
 
 from hl_quant.publication import (
@@ -132,7 +133,7 @@ class HyperliquidInfoClient:
 
     def _http(self) -> httpx.Client:
         if self._client is None:
-            self._client = httpx.Client(timeout=self.timeout_s, transport=self.transport)
+            self._client = make_client(timeout=self.timeout_s, transport=self.transport, retries=0)
         return self._client
 
     def info(self, body: dict[str, Any]) -> Any:
@@ -348,11 +349,7 @@ def collect_candles(
         rows=rows,
         status=status,
         observed_at_ms=observed,
-        notes={
-            "page_count": len(pages),
-            "first_open_ms": first_open,
-            "dropped_unclosed": dropped_open,
-        },
+        notes={"page_count": len(pages), "first_open_ms": first_open, "dropped_unclosed": dropped_open},
         provider=PROVIDER,
         endpoint=client.base_url,
     )

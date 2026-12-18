@@ -15,7 +15,7 @@ from typing import Any
 
 import httpx
 
-from hl_quant.common.io import read_json_safe, write_json_atomic
+from hl_quant.common import make_client, read_json_safe, write_json_atomic
 from hl_quant.common.portfolio_store import portfolio_store
 
 HL_INFO_URL = "https://api.hyperliquid.xyz/info"
@@ -253,7 +253,7 @@ def run_hlp_delta_hedge_tick(
     vault_tvl_usd = 0.0
     if clearinghouse_state is None:
         own_client = client is None
-        http_client = client or httpx.Client(timeout=20.0)
+        http_client = client or make_client(timeout=20.0, retries=2)
         try:
             child_addrs, vault_tvl_usd = fetch_hlp_vault_details(http_client, info_url=info_url)
             states: list[dict[str, Any]] = []

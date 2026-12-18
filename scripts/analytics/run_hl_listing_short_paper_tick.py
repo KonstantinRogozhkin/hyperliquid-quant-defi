@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 import sys
 
-import httpx
+from hl_quant.common.http import make_client
 import typer
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -65,7 +65,7 @@ def main(
         max_dd_halt_pct=max_dd_halt_pct,
         enable_idle_cash_sweep=enable_idle_cash_sweep,
     )
-    with httpx.Client(timeout=15.0) as client:
+    with make_client(timeout=15.0, retries=2) as client:
         def _live_candle_fetcher(coin: str, start_ms: int, end_ms: int) -> list[dict]:
             return lsp.fetch_intrahour_candles(
                 client,

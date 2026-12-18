@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 import sys
 
-import httpx
+from hl_quant.common.http import make_client
 import typer
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -257,7 +257,7 @@ def main(
         enable_realistic_alo_slippage=enable_realistic_alo_slippage,
         realistic_hl_min_alo_cost_bps=realistic_hl_min_alo_cost_bps,
     )
-    with httpx.Client(timeout=20.0) as client:
+    with make_client(timeout=20.0, retries=2) as client:
         res = sa.run_stat_arb_paper_tick(
             client,
             state_dir=state_dir,

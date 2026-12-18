@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 import sys
 
-import httpx
+from hl_quant.common.http import make_client
 import typer
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -187,7 +187,7 @@ def main(
         min_streak_spacing_hours=min_streak_spacing_hours,
         min_tick_interval_ms=1_200_000,
     )
-    with httpx.Client(timeout=20.0) as client:
+    with make_client(timeout=20.0, retries=2) as client:
         res = cdp.run_cross_dex_paper_tick(client, state_dir=state_dir, cfg=cfg, exit_only=exit_only)
 
     if res.get("status") == "duplicate_hour_skipped":

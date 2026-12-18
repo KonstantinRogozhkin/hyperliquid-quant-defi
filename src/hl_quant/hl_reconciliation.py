@@ -17,7 +17,7 @@ from typing import Any
 
 import httpx
 
-from hl_quant.common.io import read_json_safe, write_json_atomic
+from hl_quant.common import make_client, read_json_safe, write_json_atomic
 
 TESTNET_INFO_URL = "https://api.hyperliquid-testnet.xyz/info"
 
@@ -331,7 +331,7 @@ def run_reconciliation_tick(
         from hl_quant import hl_testnet_executor as ex
 
         own_client = client is None
-        http_client = client or httpx.Client(timeout=20.0)
+        http_client = client or make_client(timeout=20.0, retries=2)
         try:
             acct = ex.fetch_testnet_account(http_client, account_address)
             ex_pos = {str(k): float(v) for k, v in acct.position_notional_usd.items()}

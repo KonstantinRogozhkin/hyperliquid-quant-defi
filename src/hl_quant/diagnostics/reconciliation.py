@@ -25,6 +25,7 @@ from hl_quant.diagnostics.standards import (
     resolve_window_cutoff_ms,
 )
 from hl_quant.common.portfolio_store import portfolio_store
+from hl_quant.common.degradation import note_degraded
 
 
 def build_live_reconciliation_bridge_payload(
@@ -104,8 +105,8 @@ def build_live_reconciliation_bridge_payload(
                             val_e = _f(er.get("equity_usd"), 0.0)
                             if ts_e > 0 and val_e > 0.0:
                                 eq_pts.append((ts_e, val_e, _flow_opt(er)))
-            except Exception:
-                pass
+            except Exception as exc:
+                note_degraded(__name__, "equity_history", exc)
         eq_pts.sort(key=lambda x: x[0])
         if len(eq_pts) >= 2 and eq_pts[0][0] <= cutoff_ms < eq_pts[-1][0]:
             start_idx = max((i for i, (t, _, _) in enumerate(eq_pts) if t <= cutoff_ms), default=0)
@@ -153,8 +154,8 @@ def build_live_reconciliation_bridge_payload(
                                             "per_coin": (raw_win_slice or {}).get("per_coin", filtered_pc),
                                             "fills_count": (raw_win_slice or {}).get("fills_count"),
                                         }
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        note_degraded(__name__, "window_slice", exc)
     window_applied = (norm_window == "itd") or (win_slice is not None)
     eff_window = norm_window if window_applied else "itd"
 
@@ -211,8 +212,8 @@ def build_live_reconciliation_bridge_payload(
                                 for part in str(v_p).split("/", 1):
                                     if part.strip():
                                         coins_out.add(part.strip().upper())
-            except Exception:
-                pass
+            except Exception as exc:
+                note_degraded(__name__, "stat_arb_coins", exc)
         return coins_out
 
     if source == "stat_arb_paper":

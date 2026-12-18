@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 import sys
 
-import httpx
+from hl_quant.common.http import make_client
 import typer
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -44,7 +44,7 @@ def main(
         help="Also advance standalone baseline and 4h-rebalance shadow books of the funding-core sleeves",
     ),
 ) -> None:
-    with httpx.Client(timeout=15.0) as client:
+    with make_client(timeout=15.0, retries=2) as client:
         res = xsmc.run_xs_meta_combiner_tick(
             client,
             data_root=data_root,

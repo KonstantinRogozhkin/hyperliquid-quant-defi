@@ -8,7 +8,7 @@ import os
 from pathlib import Path
 import sys
 
-import httpx
+from hl_quant.common.http import make_client
 import typer
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -30,7 +30,7 @@ def main(
     if not addr:
         typer.echo(json.dumps({"status": "skipped", "reason": "missing HL_TESTNET_ACCOUNT_ADDRESS"}))
         return
-    with httpx.Client(timeout=20.0) as client:
+    with make_client(timeout=20.0, retries=2) as client:
         rep = rec.run_reconciliation_tick(client, data_root=data_root, account_address=addr)
     from hl_quant.hl_circuit_breaker import evaluate_global_circuit_breaker  # noqa: E402
 

@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 import sys
 
-import httpx
+from hl_quant.common.http import make_client
 import typer
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -62,7 +62,7 @@ def main(
         use_maker_alo=use_maker_alo,
         margin_buffer_share=margin_buffer_share,
     )
-    with httpx.Client(timeout=12.0) as client:
+    with make_client(timeout=12.0, retries=2) as client:
         res = xfvr.run_xs_funding_vr_paper_tick(
             client,
             state_dir=state_dir,

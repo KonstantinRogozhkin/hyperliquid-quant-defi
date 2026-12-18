@@ -8,7 +8,7 @@ import json
 from pathlib import Path
 import sys
 
-import httpx
+from hl_quant.common.http import make_client
 import typer
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -381,7 +381,7 @@ def main(
     # anything is read or written.
     policy = primary_policy()
     market = {}
-    with httpx.Client(timeout=25.0) as client:
+    with make_client(timeout=25.0, retries=2) as client:
         res = ap.run_autopilot_tick(
             client, data_root=data_root, state_dir=out_dir, cfg=cfg, risk_policy=policy, market_snapshot=market,
         )

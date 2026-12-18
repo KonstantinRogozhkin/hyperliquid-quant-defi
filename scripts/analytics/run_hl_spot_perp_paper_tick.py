@@ -8,7 +8,7 @@ import os
 from pathlib import Path
 import sys
 
-import httpx
+from hl_quant.common.http import make_client
 import typer
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -272,7 +272,7 @@ def main(
     )
     liq_signals = _load_json_safe(ROOT / "data/paper/hl_liq_funding/latest.json")
     boros_rates = _load_boros_rates(ROOT)
-    with httpx.Client(timeout=25.0) as client:
+    with make_client(timeout=25.0, retries=2) as client:
         res = spa.run_spot_perp_paper_tick(
             client,
             state_dir=state_dir,

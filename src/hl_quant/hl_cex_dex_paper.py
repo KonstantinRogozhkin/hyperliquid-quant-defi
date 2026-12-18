@@ -57,7 +57,7 @@ from hl_quant.apps.cex_dex.state import _sanitize_cex_dex_position as _sanitize_
 from hl_quant.apps.cex_dex.state import _sanitize_streak_val as _sanitize_streak_val
 from hl_quant.apps.cex_dex.state import _soft_persistence_env_enabled as _soft_persistence_env_enabled
 from hl_quant.apps.cex_dex.valuation import mark_pairs
-from hl_quant.common.num import as_int
+from hl_quant.common import as_int, make_client
 from hl_quant.data.fx_usdt_usdc import UsdtUsdcFxQuote, fetch_usdt_usdc_fx_rate
 from hl_quant.storage.paper_ledger import serialized_tick
 
@@ -168,7 +168,7 @@ def run_cex_dex_paper_tick(
     own_client = client is None and (
         (hl_quotes is None and bus_hl_map is None) or cex_quotes_by_venue is None or book_fetcher is None
     )
-    http_client = client or (httpx.Client(timeout=20.0) if own_client else None)
+    http_client = client or (make_client(timeout=20.0, retries=2) if own_client else None)
     try:
         tick = PairTick(
             state_dir=state_dir,

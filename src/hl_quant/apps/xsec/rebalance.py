@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+from hl_quant.common.http import make_client
 
 from hl_quant.alpha.xsec.config import MS_PER_HOUR, XSecAlphaConfig, _int_safe
 from hl_quant.alpha.xsec.features import _compute_coin_liquidity_cap, _compute_one_way_cost_bps
@@ -172,7 +173,7 @@ def plan_targets(
                         if client is not None:
                             dvol_raw = fetch_deribit_btc_dvol(client, now_ms=ts_ms)
                         else:
-                            with httpx.Client(timeout=5.0) as dvol_client:
+                            with make_client(timeout=5.0, retries=1) as dvol_client:
                                 dvol_raw = fetch_deribit_btc_dvol(dvol_client, now_ms=ts_ms)
                     except Exception:
                         dvol_raw = {"ok": False}

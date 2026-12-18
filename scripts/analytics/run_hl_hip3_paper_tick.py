@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 import sys
 
-import httpx
+from hl_quant.common.http import make_client
 import typer
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -164,7 +164,7 @@ def main(
         min_streak_spacing_hours=max(0.0, float(min_streak_spacing_hours)),
         min_tick_interval_ms=1_200_000,
     )
-    with httpx.Client(timeout=25.0) as client:
+    with make_client(timeout=25.0, retries=2) as client:
         res = hp.run_hip3_paper_tick(
             client,
             state_dir=state_dir,

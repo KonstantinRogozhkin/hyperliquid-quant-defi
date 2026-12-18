@@ -22,6 +22,7 @@ import time
 from typing import Any, Callable, Iterable
 
 import httpx
+from hl_quant.common.http import make_client
 import pandas as pd
 
 from hl_quant import cross_dex_scanner as cds
@@ -36,6 +37,7 @@ from hl_quant.hyperliquid import (
     HyperliquidError,
     current_time_ms,
 )
+from hl_quant.common.degradation import note_degraded
 
 BINANCE_FAPI = "https://fapi.binance.com"
 BYBIT_API = "https://api.bybit.com"
@@ -99,7 +101,7 @@ class PublicGetClient:
 
     def get(self, path: str, params: dict[str, Any]) -> Any:
         if self._client is None:
-            self._client = httpx.Client(base_url=self.base_url, timeout=self.timeout_s, transport=self.transport)
+            self._client = make_client(base_url=self.base_url, timeout=self.timeout_s, transport=self.transport, retries=0)
         last_error = ""
         for attempt in range(self.max_retries + 1):
             try:
@@ -659,8 +661,8 @@ def fetch_binance_live_quotes(
                         if len(_BINANCE_FUNDING_INFO_CACHE) > 64 and cache_key not in _BINANCE_FUNDING_INFO_CACHE:
                             _BINANCE_FUNDING_INFO_CACHE.clear()
                         _BINANCE_FUNDING_INFO_CACHE[cache_key] = (now_mono, dict(fresh_map))
-        except Exception:
-            pass
+        except Exception as exc:
+            note_degraded(__name__, "binance.funding_info", exc)
 
     vol_map: dict[str, float] = {}
     vol_ok = False
@@ -671,8 +673,8 @@ def fetch_binance_live_quotes(
             for row in t24_r.json():
                 if isinstance(row, dict) and row.get("symbol"):
                     vol_map[str(row["symbol"])] = _pos_float(row.get("quoteVolume"))
-    except Exception:
-        pass
+    except Exception as exc:
+        note_degraded(__name__, "binance.ticker_24hr", exc)
 
     bbo_map: dict[str, float] = {}
     try:
@@ -684,8 +686,8 @@ def fetch_binance_live_quotes(
                     ask = _pos_float(row.get("askPrice"))
                     if bid > 0.0 and ask >= bid:
                         bbo_map[str(row["symbol"])] = (ask - bid) / (0.5 * (ask + bid)) * 1e4
-    except Exception:
-        pass
+    except Exception as exc:
+        note_degraded(__name__, "binance.book_ticker", exc)
 
     out: dict[str, cds.DexMarketQuote] = {}
     for item in prem_rows:
@@ -701,10 +703,7 @@ def fetch_binance_live_quotes(
         mark = _pos_float(item.get("markPrice"))
         if mark <= 0.0:
             continue
-        interval_h = max(
-            1.0,
-            interval_map.get(raw_sym) or _pos_float(item.get("fundingIntervalHours")) or 8.0,
-        )
+        interval_h = max(1.0, interval_map.get(raw_sym) or _pos_float(item.get("fundingIntervalHours")) or 8.0)
         try:
             rate_raw = float(item.get("lastFundingRate") or 0.0)
         except (TypeError, ValueError):
@@ -811,8 +810,8 @@ def fetch_binance_live_quotes(
                                     resolved_oi[q_item.coin] = (q_item, oi_opt)
                                     if oi_opt > 0.0:
                                         updated_oi[q_item.raw_symbol] = (now_mono, oi_opt)
-                            except Exception:
-                                continue
+                            except Exception as exc:
+                                note_degraded(__name__, "binance.open_interest", exc)
                     except TimeoutError:
                         pass
                 finally:
@@ -1140,8 +1139,8 @@ def fetch_gate_live_quotes(
                 ask = _pos_float(trow.get("lowest_ask"))
                 if bid > 0.0 and ask >= bid:
                     bbo_map[cname] = (ask - bid) / (0.5 * (ask + bid)) * 1e4
-    except Exception:
-        pass
+    except Exception as exc:
+        note_degraded(__name__, "gate.tickers", exc)
 
     want = {str(c) for c in coins} if coins is not None else None
     held = {str(c) for c in (held_coins or ())}
@@ -1284,8 +1283,8 @@ def fetch_bitget_live_quotes(
             for frow in f_resp.json().get("data") or []:
                 if isinstance(frow, dict) and frow.get("symbol"):
                     fund_map[str(frow["symbol"]).strip()] = frow
-    except Exception:
-        pass
+    except Exception as exc:
+        note_degraded(__name__, "bitget.funding_rate", exc)
 
     want = {str(c) for c in coins} if coins is not None else None
     held = {str(c) for c in (held_coins or ())}
@@ -1464,8 +1463,8 @@ def _save_mexc_disk_cycle_cache(
         tmp = cache_path.with_suffix(".tmp.json")
         tmp.write_text(json.dumps(doc, indent=2), encoding="utf-8")
         tmp.replace(cache_path)
-    except Exception:
-        pass
+    except (OSError, TypeError, ValueError) as exc:  # disk I/O or a non-serialisable cache entry
+        note_degraded(__name__, "mexc.disk_cache_write", exc)
 
 
 def fetch_mexc_live_quotes(
@@ -1491,8 +1490,8 @@ def fetch_mexc_live_quotes(
             for drow in r_dt.json().get("data") or []:
                 if isinstance(drow, dict) and drow.get("symbol"):
                     det_map[str(drow["symbol"]).strip()] = drow
-    except Exception:
-        pass
+    except Exception as exc:
+        note_degraded(__name__, "mexc.contract_detail", exc)
 
     try:
         r_tk = client.get(f"{MEXC_API}/ticker", timeout=init_timeout)
@@ -1605,8 +1604,8 @@ def fetch_mexc_live_quotes(
                         if res_m is not None:
                             meta_by_sym[sym_k] = res_m
                             fetched_updates[sym_k] = (*res_m, time.monotonic())
-                except Exception:
-                    pass
+                except Exception as exc:
+                    note_degraded(__name__, "mexc.meta_fanout", exc)
                 # Harvest any futures that completed right at the deadline without waiting on stragglers.
                 for fut, sym_k in futs.items():
                     if sym_k in meta_by_sym or not fut.done() or fut.cancelled():

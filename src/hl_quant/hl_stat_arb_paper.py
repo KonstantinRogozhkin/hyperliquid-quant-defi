@@ -17,14 +17,11 @@ import time
 from typing import Any
 
 import httpx
+from hl_quant.common.http import make_client
 import numpy as np
 
 from hl_quant import cross_dex_scanner as cds
-from hl_quant.storage.paper_ledger import (
-    commit_paper_tick,
-    paper_ledger_lock,
-    read_paper_state,
-)
+from hl_quant.storage.paper_ledger import commit_paper_tick, paper_ledger_lock, read_paper_state
 from hl_quant.hl_autopilot import (
     accrue_treasury_yield,
     apply_treasury_auto_sweep_to_state,
@@ -787,8 +784,9 @@ def _fetch_hourly_closes_by_ts(
     if client is None:
         workers = max(1, min(int(max_workers), 6))
         eff_workers = max(1, min(workers, len(ordered_coins)))
-        limits = httpx.Limits(max_connections=workers + 4, max_keepalive_connections=workers + 2)
-        with httpx.Client(timeout=12.0, limits=limits) as own_client:
+        with make_client(
+            timeout=12.0, max_connections=workers + 4, max_keepalive_connections=workers + 2, retries=2
+        ) as own_client:
             if eff_workers > 1:
                 with ThreadPoolExecutor(max_workers=eff_workers) as pool:
                     futures = [pool.submit(_fetch_one_coin, own_client, coin) for coin in ordered_coins]
@@ -1620,7 +1618,7 @@ def _run_stat_arb_paper_tick_locked(
     need_coins = ({c for a, b in signal_pairs for c in (a, b)} | {"BTC"}) if (signal_pairs or not exit_only) else set()
     need_network_fetch = (not exit_only) or has_open_positions
     own_client = need_network_fetch and client is None and live_marks is None
-    http_client = client or (httpx.Client(timeout=20.0) if own_client else None)
+    http_client = client or (make_client(timeout=20.0, retries=2) if own_client else None)
     candle_cache_dir = state_dir.parent / "xsec_candle_cache"
     closes_by_ts: dict[str, dict[int, float]] | None = None
     hl_q: dict[str, Any] = {}
