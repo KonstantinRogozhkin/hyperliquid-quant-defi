@@ -7,6 +7,7 @@ import pytest
 from hl_quant import hl_boros_paper as bp
 from hl_quant import hl_hip3_paper as hp
 from hl_quant import hl_listing_short_paper as listing
+from hl_quant.apps.hip3 import valuation as hip3_valuation
 from hl_quant.alpha.carry.entry_economics import CarryAdmission, net_locked_roe
 from hl_quant.common.io import read_json_safe, write_json_atomic
 from hl_quant.diagnostics.doctor import evaluate_system_invariants
@@ -53,7 +54,8 @@ def test_hip3_loss_blocks_reentry_after_restart_but_not_emergency_exit(tmp_path,
     monkeypatch.setattr(hp.hip3, "fetch_hip3_builders_and_markets", lambda *args, **kwargs: ([], markets))
     rates = {"short": -0.0002, "long": 0.0001}
     observations = {(T, pos[f"{side}_symbol"]): rates[side] for side in history}
-    monkeypatch.setattr(hp, "settled_funding_by_position", lambda *args, **kwargs: observations)
+    # The MTM phase resolves the name in its own module (the hl_hip3_paper facade only re-exports it).
+    monkeypatch.setattr(hip3_valuation, "settled_funding_by_position", lambda *args, **kwargs: observations)
     close = tick(1, True)
     assert close["trades"][0]["exit_reason"] == "apr_decay"
     assert close["state"]["carry_reentry_until_ms"]["NVDA"] == T + 25 * HOUR

@@ -87,6 +87,18 @@
   "all": 2,
   "broad": 0
  },
+ "src/hl_quant/apps/hip3/market.py": {
+  "all": 1,
+  "broad": 1
+ },
+ "src/hl_quant/apps/hip3/pricing.py": {
+  "all": 3,
+  "broad": 0
+ },
+ "src/hl_quant/apps/hip3/tick.py": {
+  "all": 1,
+  "broad": 1
+ },
  "src/hl_quant/apps/inprocess_worker.py": {
   "all": 5,
   "broad": 1
@@ -246,10 +258,6 @@
  "src/hl_quant/hl_hip3_builder_arb.py": {
   "all": 1,
   "broad": 1
- },
- "src/hl_quant/hl_hip3_paper.py": {
-  "all": 5,
-  "broad": 2
  },
  "src/hl_quant/hl_liquidation_and_funding_alpha.py": {
   "all": 2,
