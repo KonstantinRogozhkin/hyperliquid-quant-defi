@@ -37,8 +37,8 @@ PRIMARY_SCENARIOS = (
     "run_autopilot_tick__22",
     "run_autopilot_tick__24",
 )
-# PRODUCTION_RISK_POLICY as of the switch to the YAML file: portfolio V1 with every limit of profile N.
-REFERENCE_V1 = FixedTargetPolicy(
+# Live paper fund policy in config/portfolios/autopilot.yaml: portfolio V2 with every limit of profile N.
+REFERENCE_V2 = FixedTargetPolicy(
     xs_cap=0.30,
     cta_cap=0.02,
     coin_cap=0.02,
@@ -52,13 +52,11 @@ REFERENCE_V1 = FixedTargetPolicy(
     targets=(
         ("hyperevm_yield_stack", 0.45),
         ("tier0_lending_reserve", 0.15),
-        ("cex_dex_paper", 0.20),
-        ("micro_alpha_paper", 0.05),
-        ("xs_funding_shock_paper", 0.04),
-        ("xs_funding_vr_paper", 0.07),
-        ("xs_clv_pressure_paper", 0.04),
+        ("cex_dex_paper", 0.10),
+        ("boros_paper", 0.05),
+        ("promoted_alpha_pool_paper", 0.25),
     ),
-    name="fixed_v1",
+    name="fixed_v2",
 )
 
 
@@ -70,8 +68,8 @@ def test_yaml_policy_equals_the_reference_policy() -> None:
     policy = primary_policy(REPO_CONFIG)
     assert type(policy) is FixedTargetPolicy
     # Field by field, the targets' order included: vars() of the policy goes into the fund's config hash.
-    assert {f.name: getattr(policy, f.name) for f in fields(policy)} == vars(REFERENCE_V1)
-    assert policy == REFERENCE_V1
+    assert {f.name: getattr(policy, f.name) for f in fields(policy)} == vars(REFERENCE_V2)
+    assert policy == REFERENCE_V2
 
 
 @pytest.mark.parametrize("name", PRIMARY_SCENARIOS)
@@ -90,18 +88,18 @@ def test_primary_tick_golden(name: str, tmp_path: Path) -> None:
 
 @pytest.mark.parametrize("name", PRIMARY_SCENARIOS)
 def test_yaml_policy_tick_is_bit_identical(name: str, tmp_path: Path) -> None:
-    assert _render(name, tmp_path / "a", primary_policy(REPO_CONFIG)) == _render(name, tmp_path / "b", REFERENCE_V1)
+    assert _render(name, tmp_path / "a", primary_policy(REPO_CONFIG)) == _render(name, tmp_path / "b", REFERENCE_V2)
 
 
 @pytest.mark.parametrize(
     "change",
-    [{"name": "fixed_v2"}, {"coin_cap": 0.01}, {"xs_cap": 0.10}, {"freeze_loss": 0.0001}, {"targets": "sorted"}],
+    [{"name": "fixed_v1"}, {"coin_cap": 0.01}, {"xs_cap": 0.10}, {"freeze_loss": 0.0001}, {"targets": "sorted"}],
     ids=lambda c: next(iter(c)),
 )
 def test_golden_tells_policies_apart(change: dict, tmp_path: Path) -> None:
     """Control: a policy one field away from the live one must not reproduce its snapshot."""
     if change.get("targets") == "sorted":
-        change = {"targets": tuple(sorted(REFERENCE_V1.targets))}
+        change = {"targets": tuple(sorted(REFERENCE_V2.targets))}
     name = PRIMARY_SCENARIOS[0]
-    other = _render(name, tmp_path / "x", replace(REFERENCE_V1, **change))
+    other = _render(name, tmp_path / "x", replace(REFERENCE_V2, **change))
     assert other != (GOLDEN_DIR / f"{name}.txt").read_text(encoding="utf-8")

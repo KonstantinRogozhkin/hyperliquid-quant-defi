@@ -147,7 +147,7 @@ def test_fixed_target_above_the_sleeve_ceiling_is_rejected() -> None:
     doc = _primary_doc()
     targets = doc["allocator"]["targets"]
     targets["cex_dex_paper"] = MAX_ACTIVE_SLEEVE_WEIGHT + 0.05
-    targets["hyperevm_yield_stack"] = 0.35  # stays within 100%
+    targets["hyperevm_yield_stack"] = 0.25  # stays within 100%
     with pytest.raises(PortfolioConfigError, match="cex_dex_paper is above the per-sleeve ceiling"):
         parse_portfolio(doc, "autopilot.yaml")
 
@@ -163,7 +163,7 @@ def test_quarantined_sleeve_cannot_take_weight() -> None:
     quarantined = sorted(QUARANTINE & spec_mod.SLEEVES)[0]
     doc = _primary_doc()
     doc["allocator"]["targets"][quarantined] = 0.01
-    doc["allocator"]["targets"]["cex_dex_paper"] = 0.19
+    doc["allocator"]["targets"]["cex_dex_paper"] = 0.09
     with pytest.raises(PortfolioConfigError, match="quarantined"):
         parse_portfolio(doc, "autopilot.yaml")
 

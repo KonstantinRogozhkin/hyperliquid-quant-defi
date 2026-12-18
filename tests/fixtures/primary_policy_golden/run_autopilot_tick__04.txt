@@ -52,7 +52,7 @@
     "accrued_perf_fee_usd": 0.0,
     "actual_weights": {
      "boros_paper": 0.0,
-     "cex_dex_paper": 0.2,
+     "cex_dex_paper": 0.1,
      "crisis_cta": 0.0,
      "cross_dex_paper": 0.0,
      "hip3_paper": 0.0,
@@ -65,7 +65,7 @@
      "spot_perp_paper": 0.0,
      "stat_arb_paper": 0.0,
      "tier0_lending_reserve": 0.0,
-     "uninvested_cash": 0.8,
+     "uninvested_cash": 0.9,
      "xs_clv_pressure_paper": 0.0,
      "xs_funding_shock_paper": 0.0,
      "xs_funding_vr_paper": 0.0,
@@ -74,7 +74,7 @@
     },
     "bootstrap_cost_usd": 0.0,
     "build_sha": "dev",
-    "config_hash": "e315aa3e6816",
+    "config_hash": "ddf506f708a3",
     "cta_marks_ts_ms": 1700003700000,
     "cta_state": {
      "assets": {
@@ -240,7 +240,7 @@
     "hwm_net_share_price": 1.0,
     "last_post_rebal_weights": {
      "boros_paper": 0.0,
-     "cex_dex_paper": 0.2,
+     "cex_dex_paper": 0.1,
      "crisis_cta": 0.0,
      "cross_dex_paper": 0.0,
      "hip3_paper": 0.0,
@@ -253,7 +253,7 @@
      "spot_perp_paper": 0.0,
      "stat_arb_paper": 0.0,
      "tier0_lending_reserve": 0.0,
-     "uninvested_cash": 0.8,
+     "uninvested_cash": 0.9,
      "xs_clv_pressure_paper": 0.0,
      "xs_funding_shock_paper": 0.0,
      "xs_funding_vr_paper": 0.0,
@@ -295,7 +295,7 @@
     "last_sleeve_sources": {},
     "last_target_weights": {
      "boros_paper": 0.0,
-     "cex_dex_paper": 0.2,
+     "cex_dex_paper": 0.1,
      "crisis_cta": 0.0,
      "cross_dex_paper": 0.0,
      "hip3_paper": 0.0,
@@ -308,7 +308,7 @@
      "spot_perp_paper": 0.0,
      "stat_arb_paper": 0.0,
      "tier0_lending_reserve": 0.0,
-     "uninvested_cash": 0.8,
+     "uninvested_cash": 0.9,
      "xs_clv_pressure_paper": 0.0,
      "xs_funding_shock_paper": 0.0,
      "xs_funding_vr_paper": 0.0,
@@ -392,26 +392,22 @@
      "est_rebalance_cost_before_netting_usd": 0.0,
      "est_rebalance_cost_usd": 0.0,
      "evidence_allocation": {
-      "allocator": "fixed_v1",
+      "allocator": "fixed_v2",
       "inactive_to_tier0": [
-       "micro_alpha_paper",
-       "xs_clv_pressure_paper",
-       "xs_funding_shock_paper",
-       "xs_funding_vr_paper"
+       "boros_paper",
+       "promoted_alpha_pool_paper"
       ],
       "targets": {
-       "cex_dex_paper": 0.2,
+       "boros_paper": 0.05,
+       "cex_dex_paper": 0.1,
        "hyperevm_yield_stack": 0.45,
-       "micro_alpha_paper": 0.05,
-       "tier0_lending_reserve": 0.15,
-       "xs_clv_pressure_paper": 0.04,
-       "xs_funding_shock_paper": 0.04,
-       "xs_funding_vr_paper": 0.07
+       "promoted_alpha_pool_paper": 0.25,
+       "tier0_lending_reserve": 0.15
       }
      },
      "expected_7d_yield_uplift_usd": 0.0,
      "expected_apr_breakdown": {},
-     "gross_leverage": 0.8,
+     "gross_leverage": 0.9,
      "hlp_lockup_active": false,
      "hlp_lockup_blocked_weight_pct": 0.0,
      "hlp_lockup_remaining_hours": 0.0,
@@ -421,13 +417,13 @@
      "hwm_hurdle_share_price": 1.0,
      "incomplete_fee_sleeves": [],
      "l1_weight_drift_pct": 0.0,
-     "leverage_30d_avg": 0.8,
-     "leverage_30d_max": 0.8,
+     "leverage_30d_avg": 0.9,
+     "leverage_30d_max": 0.9,
      "liquidity_ladder": {
-      "t0_instant_pct": 20.0,
-      "t0_instant_usd": 50000.0,
-      "t1h_liquid_pct": 80.0,
-      "t1h_liquid_usd": 200000.0,
+      "t0_instant_pct": 10.0,
+      "t0_instant_usd": 25000.0,
+      "t1h_liquid_pct": 90.0,
+      "t1h_liquid_usd": 225000.0,
       "t4d_locked_pct": 0.0,
       "t4d_locked_usd": 0.0,
       "total_usd": 250000.0
@@ -471,9 +467,9 @@
       "cum_overlay_rebal_cost_usd": 0.0,
       "dd_brake_mult": 0.0,
       "enabled": false,
-      "ex_ante_port_vol_pct": 0.36,
+      "ex_ante_port_vol_pct": 0.18,
       "governor_mult": 0.0,
-      "liquid_tier0_share_pct": 20.0,
+      "liquid_tier0_share_pct": 10.0,
       "mmr_guard_mult": 0.0,
       "overlay_total_usd": 0,
       "overlay_total_weight_pct": 0.0,
@@ -567,7 +563,7 @@
      "rebalanced_this_tick": false,
      "reserve_guard": {
       "blocked": true,
-      "cash_usd": 200000.0,
+      "cash_usd": 225000.0,
       "observed_ms": 0,
       "reason": "peg_unavailable",
       "usdt0_per_usdc_deviation_bps": null
@@ -607,8 +603,8 @@
      "tier0_reserve_pct": 0.0,
      "uncertainty_adjusted_payback_active": false,
      "venue_breakdown_usd": {
-      "HyperCore": 200000.0,
-      "HyperEVM + Multi-Chain Lending (Morpho/Fluid)": 50000.0
+      "HyperCore": 225000.0,
+      "HyperEVM + Multi-Chain Lending (Morpho/Fluid)": 25000.0
      },
      "yield_stack_apr_pct": 0.0,
      "yield_stack_mix": null,
@@ -616,7 +612,7 @@
     },
     "sleeve_allocations_usd": {
      "boros_paper": 0.0,
-     "cex_dex_paper": 50000.0,
+     "cex_dex_paper": 25000.0,
      "crisis_cta": 0.0,
      "cross_dex_paper": 0.0,
      "hip3_paper": 0.0,
@@ -629,7 +625,7 @@
      "spot_perp_paper": 0.0,
      "stat_arb_paper": 0.0,
      "tier0_lending_reserve": 0.0,
-     "uninvested_cash": 200000.0,
+     "uninvested_cash": 225000.0,
      "xs_clv_pressure_paper": 0.0,
      "xs_funding_shock_paper": 0.0,
      "xs_funding_vr_paper": 0.0,
@@ -681,12 +677,12 @@
       "tick_pnl_usd": 0.0
      },
      {
-      "actual_weight_pct": 20.0,
-      "allocation_usd": 50000.0,
+      "actual_weight_pct": 10.0,
+      "allocation_usd": 25000.0,
       "category": "Market Neutral (CEXxDEX)",
       "drift_pct": 0.0,
       "name": "cex_dex_paper",
-      "target_weight_pct": 20.0,
+      "target_weight_pct": 10.0,
       "tick_pnl_usd": 0.0
      },
      {
@@ -834,19 +830,19 @@
       "tick_pnl_usd": 0.0
      },
      {
-      "actual_weight_pct": 80.0,
-      "allocation_usd": 200000.0,
+      "actual_weight_pct": 90.0,
+      "allocation_usd": 225000.0,
       "category": "Uninvested cash (no yield)",
       "drift_pct": 0.0,
       "name": "uninvested_cash",
-      "target_weight_pct": 80.0,
+      "target_weight_pct": 90.0,
       "tick_pnl_usd": 0.0
      }
     ],
     "starting_capital_usd": 250000.0,
     "target_weights": {
      "boros_paper": 0.0,
-     "cex_dex_paper": 0.2,
+     "cex_dex_paper": 0.1,
      "crisis_cta": 0.0,
      "cross_dex_paper": 0.0,
      "hip3_paper": 0.0,
@@ -859,7 +855,7 @@
      "spot_perp_paper": 0.0,
      "stat_arb_paper": 0.0,
      "tier0_lending_reserve": 0.0,
-     "uninvested_cash": 0.8,
+     "uninvested_cash": 0.9,
      "xs_clv_pressure_paper": 0.0,
      "xs_funding_shock_paper": 0.0,
      "xs_funding_vr_paper": 0.0,
@@ -877,7 +873,7 @@
       "spot_perp_paper",
       "stat_arb_paper"
      ],
-     "sleeve_swept_treasury_usd": 50000.0,
+     "sleeve_swept_treasury_usd": 25000.0,
      "standalone_sleeves_swept_usd": 245000.0
     },
     "unattributed_pnl_breakdown_usd": {
@@ -931,7 +927,7 @@
      1.0,
      0.0,
      0.0,
-     0.8,
+     0.9,
      0.0,
      0.0,
      0.0,
@@ -948,7 +944,7 @@
      5.0,
      false,
      "dev",
-     "e315aa3e6816"
+     "ddf506f708a3"
     ]
    ]
   },
@@ -1701,7 +1697,7 @@
    "accrued_perf_fee_usd": 0.0,
    "actual_weights": {
     "boros_paper": 0.0,
-    "cex_dex_paper": 0.2,
+    "cex_dex_paper": 0.1,
     "crisis_cta": 0.0,
     "cross_dex_paper": 0.0,
     "hip3_paper": 0.0,
@@ -1714,7 +1710,7 @@
     "spot_perp_paper": 0.0,
     "stat_arb_paper": 0.0,
     "tier0_lending_reserve": 0.0,
-    "uninvested_cash": 0.8,
+    "uninvested_cash": 0.9,
     "xs_clv_pressure_paper": 0.0,
     "xs_funding_shock_paper": 0.0,
     "xs_funding_vr_paper": 0.0,
@@ -1723,7 +1719,7 @@
    },
    "bootstrap_cost_usd": 0.0,
    "build_sha": "dev",
-   "config_hash": "e315aa3e6816",
+   "config_hash": "ddf506f708a3",
    "cta_marks_ts_ms": 1700003700000,
    "cta_state": {
     "assets": {
@@ -1889,7 +1885,7 @@
    "hwm_net_share_price": 1.0,
    "last_post_rebal_weights": {
     "boros_paper": 0.0,
-    "cex_dex_paper": 0.2,
+    "cex_dex_paper": 0.1,
     "crisis_cta": 0.0,
     "cross_dex_paper": 0.0,
     "hip3_paper": 0.0,
@@ -1902,7 +1898,7 @@
     "spot_perp_paper": 0.0,
     "stat_arb_paper": 0.0,
     "tier0_lending_reserve": 0.0,
-    "uninvested_cash": 0.8,
+    "uninvested_cash": 0.9,
     "xs_clv_pressure_paper": 0.0,
     "xs_funding_shock_paper": 0.0,
     "xs_funding_vr_paper": 0.0,
@@ -1944,7 +1940,7 @@
    "last_sleeve_sources": {},
    "last_target_weights": {
     "boros_paper": 0.0,
-    "cex_dex_paper": 0.2,
+    "cex_dex_paper": 0.1,
     "crisis_cta": 0.0,
     "cross_dex_paper": 0.0,
     "hip3_paper": 0.0,
@@ -1957,7 +1953,7 @@
     "spot_perp_paper": 0.0,
     "stat_arb_paper": 0.0,
     "tier0_lending_reserve": 0.0,
-    "uninvested_cash": 0.8,
+    "uninvested_cash": 0.9,
     "xs_clv_pressure_paper": 0.0,
     "xs_funding_shock_paper": 0.0,
     "xs_funding_vr_paper": 0.0,
@@ -2041,26 +2037,22 @@
     "est_rebalance_cost_before_netting_usd": 0.0,
     "est_rebalance_cost_usd": 0.0,
     "evidence_allocation": {
-     "allocator": "fixed_v1",
+     "allocator": "fixed_v2",
      "inactive_to_tier0": [
-      "micro_alpha_paper",
-      "xs_clv_pressure_paper",
-      "xs_funding_shock_paper",
-      "xs_funding_vr_paper"
+      "boros_paper",
+      "promoted_alpha_pool_paper"
      ],
      "targets": {
-      "cex_dex_paper": 0.2,
+      "boros_paper": 0.05,
+      "cex_dex_paper": 0.1,
       "hyperevm_yield_stack": 0.45,
-      "micro_alpha_paper": 0.05,
-      "tier0_lending_reserve": 0.15,
-      "xs_clv_pressure_paper": 0.04,
-      "xs_funding_shock_paper": 0.04,
-      "xs_funding_vr_paper": 0.07
+      "promoted_alpha_pool_paper": 0.25,
+      "tier0_lending_reserve": 0.15
      }
     },
     "expected_7d_yield_uplift_usd": 0.0,
     "expected_apr_breakdown": {},
-    "gross_leverage": 0.8,
+    "gross_leverage": 0.9,
     "hlp_lockup_active": false,
     "hlp_lockup_blocked_weight_pct": 0.0,
     "hlp_lockup_remaining_hours": 0.0,
@@ -2070,13 +2062,13 @@
     "hwm_hurdle_share_price": 1.0,
     "incomplete_fee_sleeves": [],
     "l1_weight_drift_pct": 0.0,
-    "leverage_30d_avg": 0.8,
-    "leverage_30d_max": 0.8,
+    "leverage_30d_avg": 0.9,
+    "leverage_30d_max": 0.9,
     "liquidity_ladder": {
-     "t0_instant_pct": 20.0,
-     "t0_instant_usd": 50000.0,
-     "t1h_liquid_pct": 80.0,
-     "t1h_liquid_usd": 200000.0,
+     "t0_instant_pct": 10.0,
+     "t0_instant_usd": 25000.0,
+     "t1h_liquid_pct": 90.0,
+     "t1h_liquid_usd": 225000.0,
      "t4d_locked_pct": 0.0,
      "t4d_locked_usd": 0.0,
      "total_usd": 250000.0
@@ -2120,9 +2112,9 @@
      "cum_overlay_rebal_cost_usd": 0.0,
      "dd_brake_mult": 0.0,
      "enabled": false,
-     "ex_ante_port_vol_pct": 0.36,
+     "ex_ante_port_vol_pct": 0.18,
      "governor_mult": 0.0,
-     "liquid_tier0_share_pct": 20.0,
+     "liquid_tier0_share_pct": 10.0,
      "mmr_guard_mult": 0.0,
      "overlay_total_usd": 0,
      "overlay_total_weight_pct": 0.0,
@@ -2216,7 +2208,7 @@
     "rebalanced_this_tick": false,
     "reserve_guard": {
      "blocked": true,
-     "cash_usd": 200000.0,
+     "cash_usd": 225000.0,
      "observed_ms": 0,
      "reason": "peg_unavailable",
      "usdt0_per_usdc_deviation_bps": null
@@ -2256,8 +2248,8 @@
     "tier0_reserve_pct": 0.0,
     "uncertainty_adjusted_payback_active": false,
     "venue_breakdown_usd": {
-     "HyperCore": 200000.0,
-     "HyperEVM + Multi-Chain Lending (Morpho/Fluid)": 50000.0
+     "HyperCore": 225000.0,
+     "HyperEVM + Multi-Chain Lending (Morpho/Fluid)": 25000.0
     },
     "yield_stack_apr_pct": 0.0,
     "yield_stack_mix": null,
@@ -2265,7 +2257,7 @@
    },
    "sleeve_allocations_usd": {
     "boros_paper": 0.0,
-    "cex_dex_paper": 50000.0,
+    "cex_dex_paper": 25000.0,
     "crisis_cta": 0.0,
     "cross_dex_paper": 0.0,
     "hip3_paper": 0.0,
@@ -2278,7 +2270,7 @@
     "spot_perp_paper": 0.0,
     "stat_arb_paper": 0.0,
     "tier0_lending_reserve": 0.0,
-    "uninvested_cash": 200000.0,
+    "uninvested_cash": 225000.0,
     "xs_clv_pressure_paper": 0.0,
     "xs_funding_shock_paper": 0.0,
     "xs_funding_vr_paper": 0.0,
@@ -2330,12 +2322,12 @@
      "tick_pnl_usd": 0.0
     },
     {
-     "actual_weight_pct": 20.0,
-     "allocation_usd": 50000.0,
+     "actual_weight_pct": 10.0,
+     "allocation_usd": 25000.0,
      "category": "Market Neutral (CEXxDEX)",
      "drift_pct": 0.0,
      "name": "cex_dex_paper",
-     "target_weight_pct": 20.0,
+     "target_weight_pct": 10.0,
      "tick_pnl_usd": 0.0
     },
     {
@@ -2483,19 +2475,19 @@
      "tick_pnl_usd": 0.0
     },
     {
-     "actual_weight_pct": 80.0,
-     "allocation_usd": 200000.0,
+     "actual_weight_pct": 90.0,
+     "allocation_usd": 225000.0,
      "category": "Uninvested cash (no yield)",
      "drift_pct": 0.0,
      "name": "uninvested_cash",
-     "target_weight_pct": 80.0,
+     "target_weight_pct": 90.0,
      "tick_pnl_usd": 0.0
     }
    ],
    "starting_capital_usd": 250000.0,
    "target_weights": {
     "boros_paper": 0.0,
-    "cex_dex_paper": 0.2,
+    "cex_dex_paper": 0.1,
     "crisis_cta": 0.0,
     "cross_dex_paper": 0.0,
     "hip3_paper": 0.0,
@@ -2508,7 +2500,7 @@
     "spot_perp_paper": 0.0,
     "stat_arb_paper": 0.0,
     "tier0_lending_reserve": 0.0,
-    "uninvested_cash": 0.8,
+    "uninvested_cash": 0.9,
     "xs_clv_pressure_paper": 0.0,
     "xs_funding_shock_paper": 0.0,
     "xs_funding_vr_paper": 0.0,
@@ -2526,7 +2518,7 @@
      "spot_perp_paper",
      "stat_arb_paper"
     ],
-    "sleeve_swept_treasury_usd": 50000.0,
+    "sleeve_swept_treasury_usd": 25000.0,
     "standalone_sleeves_swept_usd": 245000.0
    },
    "unattributed_pnl_breakdown_usd": {
