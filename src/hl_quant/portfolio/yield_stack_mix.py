@@ -47,7 +47,7 @@ def parse_instrument_quote(row: Mapping[str, Any], group: str) -> InstrumentQuot
     """
     name = str(row.get("name") or "").strip()
     rate_type = str(row.get("rate_type") or "").strip().lower()
-    fixed = rate_type == "fixed (pendle pt)" and "perp" not in name.lower()
+    fixed = rate_type.startswith("fixed (pendle pt") and "perp" not in name.lower()
     days: float | None = None
     instrument_id = name
     if fixed:

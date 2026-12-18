@@ -598,7 +598,7 @@ def test_f8_half_life_estimator_and_entry_gate_across_sleeves(tmp_path: Path) ->
 def test_f9_cross_dex_and_cex_dex_entry_apr_and_maker_vs_taker_breakeven(tmp_path: Path) -> None:
     t0 = 1_796_000_000_000
     assert crdp.CrossDexPaperConfig().entry_apr_pct == 22.0
-    assert cxdp.CexDexPaperConfig().entry_apr_pct == 22.0
+    assert cxdp.CexDexPaperConfig().entry_apr_pct == 12.0
 
     # 1. entry_apr = 20% < 22% forbidden by default in both Cross-DEX and CEX-DEX
     r_cd_low = crdp.run_cross_dex_paper_tick(

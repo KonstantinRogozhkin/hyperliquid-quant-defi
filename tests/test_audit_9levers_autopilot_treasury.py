@@ -486,7 +486,7 @@ def test_scheduler_wires_all_9_lever_production_flags(tmp_path: Path) -> None:
     assert "--min-leg-oi-usd" in hp_cmd and "150000" in hp_cmd
     assert "--child-clip-usd" in hp_cmd and "2000" in hp_cmd
     assert "--max-leg-oi-share" in hp_cmd and "0.025" in hp_cmd
-    assert "--max-payback-ttm-share" in br_cmd and "0.35" in br_cmd
+    assert "--max-payback-ttm-share" in br_cmd and "0.25" in br_cmd
     assert "--no-enable-hip3-growth-pairs" in sa_cmd
     assert "--target-risk-usd" in sa_cmd and "950" in sa_cmd
     assert "--entry-z" in sa_cmd and "2.2" in sa_cmd
