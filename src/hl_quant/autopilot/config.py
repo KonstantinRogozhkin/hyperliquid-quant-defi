@@ -276,7 +276,12 @@ class AutopilotConfig:
     # ``yield_stack_switch_payback_days``, or when a held protocol drops out of the snapshot or breaches its
     # issuer cap by more than ``yield_stack_cap_tolerance`` (relative).
     hold_yield_stack_mix: bool = True
-    yield_stack_switch_cost_bps: float = 15.0  # One-way cost on each protocol's |delta share| of the stack
+    yield_stack_switch_cost_bps: float = 15.0  # One-way cost of a protocol leg whose instrument is unknown
+    # Per-instrument leg cost for mix switches: mint/redeem, + bridge off HyperEVM/HyperCore, + Pendle PT AMM
+    # swap. Floating on HyperEVM 5 bps, floating elsewhere or PT on HyperEVM 15, PT on another chain 25.
+    yield_stack_floating_cost_bps: float = 5.0
+    yield_stack_cross_chain_cost_bps: float = 10.0
+    yield_stack_pt_cost_bps: float = 10.0
     yield_stack_switch_payback_days: float = 14.0
     yield_stack_cap_tolerance: float = 0.05
     sleeve_dd_warn_pct: float = 2.0

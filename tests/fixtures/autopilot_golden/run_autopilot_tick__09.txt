@@ -97,7 +97,7 @@
      0.0,
      100000.37,
      "dev",
-     "f781ad40586a",
+     "a0201390ca28",
      "{\"boros_paper\": 0.0, \"cex_dex_paper\": 0.0, \"crisis_cta\": 0.0, \"cross_dex_paper\": 0.0, \"hip3_paper\": 0.0, \"hlp_savings_reserve\": 0.0, \"metamodel_paper\": 0.0, \"micro_alpha_paper\": 0.0, \"mm_as_sleeve\": 0.0, \"promoted_alpha_pool_paper\": 0.0, \"spot_perp_paper\": 0.3, \"stat_arb_paper\": 0.3, \"tier0_lending_reserve\": 0.4, \"xs_clv_pressure_paper\": 0.0, \"xs_funding_shock_paper\": 0.0, \"xs_funding_vr_paper\": 0.0, \"xs_session_vol_paper\": 0.0, \"xsec_alpha_paper\": 0.0}",
      "{\"boros_paper\": 0.1, \"cex_dex_paper\": 0.1, \"crisis_cta\": 0.0, \"cross_dex_paper\": 0.1, \"hip3_paper\": 0.1, \"hlp_savings_reserve\": 0.1, \"metamodel_paper\": 0.0, \"micro_alpha_paper\": 0.02, \"mm_as_sleeve\": 0.0, \"promoted_alpha_pool_paper\": 0.0, \"spot_perp_paper\": 0.1, \"stat_arb_paper\": 0.08, \"tier0_lending_reserve\": 0.3, \"xs_clv_pressure_paper\": 0.0, \"xs_funding_shock_paper\": 0.0, \"xs_funding_vr_paper\": 0.0, \"xs_session_vol_paper\": 0.0, \"xsec_alpha_paper\": 0.0}"
     ]
@@ -128,7 +128,7 @@
     },
     "bootstrap_cost_usd": 0.0,
     "build_sha": "dev",
-    "config_hash": "f781ad40586a",
+    "config_hash": "a0201390ca28",
     "cta_marks_ts_ms": 1796207200000,
     "cta_state": {
      "assets": {
@@ -959,6 +959,7 @@
     },
     "weight_constraints_active": [],
     "yield_stack_apr_pct": 0.0,
+    "yield_stack_held_lots": {},
     "yield_stack_held_mix": {},
     "yield_stack_protocol_weights": {},
     "yield_stack_weight": 0.0
@@ -1020,7 +1021,7 @@
      4.0,
      false,
      "dev",
-     "f781ad40586a"
+     "a0201390ca28"
     ]
    ]
   },
@@ -1161,7 +1162,7 @@
    },
    "bootstrap_cost_usd": 0.0,
    "build_sha": "dev",
-   "config_hash": "f781ad40586a",
+   "config_hash": "a0201390ca28",
    "cta_marks_ts_ms": 1796207200000,
    "cta_state": {
     "assets": {
@@ -1992,6 +1993,7 @@
    },
    "weight_constraints_active": [],
    "yield_stack_apr_pct": 0.0,
+   "yield_stack_held_lots": {},
    "yield_stack_held_mix": {},
    "yield_stack_protocol_weights": {},
    "yield_stack_weight": 0.0

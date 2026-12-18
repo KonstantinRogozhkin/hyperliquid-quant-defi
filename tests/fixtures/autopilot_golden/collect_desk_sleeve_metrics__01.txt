@@ -1394,6 +1394,7 @@
    "venue": "HyperEVM + Multi-Chain Lending (Morpho/Fluid)",
    "yield_stack_apr_pct": 0.0,
    "yield_stack_healthy": false,
+   "yield_stack_instrument_quotes": {},
    "yield_stack_protocol_aprs": {},
    "yield_stack_protocol_count": 0
   },

@@ -124,6 +124,16 @@ def _record_portfolio(
                             else dict_or_empty(state.get("yield_stack_held_mix"))
                         )
                     ),
+                    # Instrument lot behind each held group: locked PT rate, maturity and last mark.
+                    "yield_stack_held_lots": (
+                        {}
+                        if as_float(gross.alloc_usd.get("hyperevm_yield_stack")) <= 0.0
+                        else (
+                            {p: dict(lot) for p, lot in book.ys_mix.lots.items()}
+                            if book.ys_mix is not None
+                            else dict_or_empty(state.get("yield_stack_held_lots"))
+                        )
+                    ),
                     "cum_yield_stack_switch_cost_usd": round(
                         as_float(state.get("cum_yield_stack_switch_cost_usd"), 0.0)
                         + (book.ys_mix.switch_cost_usd if book.ys_mix is not None else 0.0),

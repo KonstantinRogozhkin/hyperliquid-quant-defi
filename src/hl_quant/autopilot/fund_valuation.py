@@ -26,6 +26,7 @@ from hl_quant.common.num import as_float, as_int
 from hl_quant.hl_capital_efficiency import YieldCollateralConfig
 from hl_quant.portfolio.projection import _apply_hlp_lockup_constraint
 from hl_quant.portfolio.yield_stack_mix import (
+    InstrumentQuote,
     YieldStackMix,
     YieldStackSwitchPolicy,
     resolve_held_mix,
@@ -268,12 +269,25 @@ def _mark_portfolio(
                             cost_bps=ys_cfg.yield_stack_switch_cost_bps,
                             payback_days=ys_cfg.yield_stack_switch_payback_days,
                             cap_tolerance=ys_cfg.yield_stack_cap_tolerance,
+                            floating_cost_bps=ys_cfg.yield_stack_floating_cost_bps,
+                            cross_chain_cost_bps=ys_cfg.yield_stack_cross_chain_cost_bps,
+                            pt_cost_bps=ys_cfg.yield_stack_pt_cost_bps,
                         ),
+                        quotes={
+                            str(k): InstrumentQuote(**q)
+                            for k, q in dict_or_empty(ys_t0.get("yield_stack_instrument_quotes")).items()
+                            if isinstance(q, dict) and set(q) == set(InstrumentQuote.__slots__)
+                        },
+                        held_lots=dict_or_empty(state.get("yield_stack_held_lots")),
+                        now_ms=ts_ms,
+                        prev_ms=ctx.prev_ms,
+                        accrual_hours=accrual_hours,
                     )
                 else:
-                    staged_ys_mix = target_mix(ys_apr, ys_frac, "disabled")
-                # The switch cost is paid out of the stack, so it shows in the sleeve's own P&L.
-                r = (staged_ys_mix.apr_pct / 100.0 / HOURS_PER_YEAR) * accrual_hours - (
+                    staged_ys_mix = target_mix(ys_apr, ys_frac, "disabled", accrual_hours=accrual_hours)
+                # Held lots accrue (PTs at their mark), then the switch cost is paid out of the stack,
+                # so both show in the sleeve's own P&L.
+                r = staged_ys_mix.period_return - (
                     staged_ys_mix.switch_cost_usd / cur_alloc if cur_alloc > 0.0 else 0.0
                 )
             elif name == "crisis_cta":

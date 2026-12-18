@@ -139,7 +139,7 @@
     },
     "bootstrap_cost_usd": 41.25,
     "build_sha": "dev",
-    "config_hash": "156d340d0aec",
+    "config_hash": "1ebd9eaee3f3",
     "cta_marks_ts_ms": 1796086400000,
     "cta_state": {
      "assets": {},
@@ -794,6 +794,7 @@
     },
     "weight_constraints_active": [],
     "yield_stack_apr_pct": 0.0,
+    "yield_stack_held_lots": {},
     "yield_stack_held_mix": {},
     "yield_stack_protocol_weights": {},
     "yield_stack_weight": 0.0
@@ -878,7 +879,7 @@
      5.0,
      false,
      "dev",
-     "156d340d0aec",
+     "1ebd9eaee3f3",
      2.2602,
      0.0,
      0.0,
@@ -964,7 +965,7 @@
    },
    "bootstrap_cost_usd": 41.25,
    "build_sha": "dev",
-   "config_hash": "156d340d0aec",
+   "config_hash": "1ebd9eaee3f3",
    "cta_marks_ts_ms": 1796086400000,
    "cta_state": {
     "assets": {},
@@ -1619,6 +1620,7 @@
    },
    "weight_constraints_active": [],
    "yield_stack_apr_pct": 0.0,
+   "yield_stack_held_lots": {},
    "yield_stack_held_mix": {},
    "yield_stack_protocol_weights": {},
    "yield_stack_weight": 0.0
