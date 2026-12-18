@@ -10,7 +10,6 @@ from datetime import datetime, timezone
 from pathlib import Path
 import sys
 
-from hl_quant.common.http import make_client
 import pandas as pd
 import typer
 
@@ -19,6 +18,7 @@ SRC = ROOT / "src"
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
+from hl_quant.common.http import make_client  # noqa: E402
 from hl_quant import cross_dex_scanner as cds  # noqa: E402
 
 app = typer.Typer(add_completion=False, help=__doc__)

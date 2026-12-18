@@ -6,7 +6,6 @@ from __future__ import annotations
 from pathlib import Path
 import sys
 
-from hl_quant.common.http import make_client
 import typer
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -14,6 +13,7 @@ SRC = ROOT / "src"
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
+from hl_quant.common.http import make_client  # noqa: E402
 from hl_quant import hl_cex_dex_paper as cdp  # noqa: E402
 from hl_quant.hl_payback import resolve_live_reserve_benchmark_apr  # noqa: E402
 

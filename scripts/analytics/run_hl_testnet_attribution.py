@@ -12,7 +12,6 @@ import os
 from pathlib import Path
 import sys
 
-from hl_quant.common.http import make_client
 import pandas as pd
 import typer
 
@@ -21,6 +20,7 @@ SRC = ROOT / "src"
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
+from hl_quant.common.http import make_client  # noqa: E402
 from hl_quant.hl_testnet_executor import DEFAULT_COMPOSITE_CORE_SIGNAL_SOURCE  # noqa: E402
 from hl_quant import hl_post_trade_attribution as pta  # noqa: E402
 from hl_quant import paper_tracker as pt  # noqa: E402
