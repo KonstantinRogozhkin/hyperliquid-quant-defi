@@ -9,6 +9,7 @@ import type {
   PortfolioPosition,
 } from "../types";
 import { startVisiblePolling } from "../visibilityPolling";
+import { AiArenaBoard } from "./AiArenaBoard";
 import { AutopilotTrialBoard } from "./AutopilotTrialBoard";
 import { MultiSeriesChart, type SeriesLine } from "./Charts";
 
@@ -873,16 +874,15 @@ export function PortfoliosWorkspace({
             </section>
           )}
 
+          {payload.trial && <AutopilotTrialBoard trial={payload.trial} />}
+          {payload.ai_arena && <AiArenaBoard arena={payload.ai_arena} />}
           {payload.trial && (
-            <>
-              <AutopilotTrialBoard trial={payload.trial} />
-              <p className="muted pf-note">
-                {t(
-                  "Risk profiles A–F are virtual copies of the fund on the same capital; their positions are not published, only results.",
-                  "Профили риска A–F — виртуальные копии фонда на том же капитале; позиции по ним не публикуются, только результаты.",
-                )}
-              </p>
-            </>
+            <p className="muted pf-note">
+              {t(
+                "Risk profiles A–F are virtual copies of the fund on the same capital; their positions are not published, only results.",
+                "Профили риска A–F — виртуальные копии фонда на том же капитале; позиции по ним не публикуются, только результаты.",
+              )}
+            </p>
           )}
         </>
       )}

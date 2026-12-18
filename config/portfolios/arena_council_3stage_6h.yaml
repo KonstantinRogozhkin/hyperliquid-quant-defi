@@ -1,0 +1,29 @@
+id: arena_council_3stage_6h
+name: "Arena I · Council 3-Stage 6h"
+runner: virtual
+enabled: true
+description: AI Arena arm I — Proposer -> Auditor -> CIO Judge 3-stage debate ensemble (6h cadence).
+cohort: {id: ai_arena, arm: I}
+risk_profile: neutral
+allocator:
+  type: ai_decision
+  name: arena_council_3stage_6h
+  params:
+    strategy_kind: council_3stage
+    model_id: council_6h
+    cadence_hours: 6.0
+    decision_ttl_hours: 18.0
+    base_weights:
+      hyperevm_yield_stack: 0.45
+      tier0_lending_reserve: 0.15
+      cex_dex_paper: 0.15
+      micro_alpha_paper: 0.05
+      promoted_alpha_pool_paper: 0.20
+selection:
+  allowed:
+    - cex_dex_paper
+    - micro_alpha_paper
+    - promoted_alpha_pool_paper
+    - xs_funding_shock_paper
+    - xs_funding_vr_paper
+    - xs_clv_pressure_paper

@@ -1010,6 +1010,14 @@ def job_command_builders(py: str, param_defaults: Mapping[str, str]) -> SimpleNa
             str(data_dir / "paper/hl_hip3_tradfi_mm_paper"),
         ]
 
+    def _ai_council_tick_cmd(root: Path, data_dir: Path, _tg: bool) -> list[str]:
+        return [
+            py,
+            str(root / "scripts/analytics/run_hl_ai_council_tick.py"),
+            "--data-root",
+            str(data_dir / "paper"),
+        ]
+
     def _risk_probe_cmd(root: Path, data_dir: Path, _tg: bool) -> list[str]:
         return [
             py,

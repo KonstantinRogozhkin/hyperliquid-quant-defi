@@ -1,0 +1,16 @@
+id: arena_fixed_v2
+name: "Arena A · Fixed V2"
+runner: virtual
+enabled: true
+description: AI Arena baseline arm A — fixed Portfolio V2 allocation with Profile N limits.
+cohort: {id: ai_arena, arm: A}
+risk_profile: neutral
+allocator:
+  type: fixed
+  name: arena_fixed_v2
+  targets:
+    hyperevm_yield_stack: 0.45
+    tier0_lending_reserve: 0.15
+    cex_dex_paper: 0.15
+    micro_alpha_paper: 0.05
+    promoted_alpha_pool_paper: 0.20

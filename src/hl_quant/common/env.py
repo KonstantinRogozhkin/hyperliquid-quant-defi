@@ -159,6 +159,7 @@ REGISTRY: tuple[EnvVar, ...] = (
         "Testnet order execution opt-in (strict: only 1/true/yes/on enables).",
         strict=True,
     ),
+    EnvVar("HL_AI_COUNCIL_ENABLED", "bool", "false", "Enable async AI Council LLM decision worker job."),
 )
 
 
@@ -258,3 +259,8 @@ def order_ledger_max_db_mb(default: float) -> float:
 def testnet_execution_enabled() -> bool:
     """``HL_ENABLE_TESTNET_EXECUTION`` — strict opt-in: only ``1/true/yes/on`` (any case/space) enables."""
     return env_bool_strict("HL_ENABLE_TESTNET_EXECUTION", False)
+
+
+def ai_council_enabled() -> bool:
+    """``HL_AI_COUNCIL_ENABLED``: enable async AI Council LLM decision worker job (default off)."""
+    return env_bool("HL_AI_COUNCIL_ENABLED", False)

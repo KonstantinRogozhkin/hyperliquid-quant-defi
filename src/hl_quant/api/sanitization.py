@@ -156,6 +156,8 @@ _BATCH_EXTRA_CACHE_PATHS: tuple[str, ...] = (
     # forward-trial summary of the trial arms among them.
     "hl_portfolios/last_run.json",
     "hl_portfolios/forward_trial.json",
+    "hl_portfolios/ai_arena.json",
+    "hl_ai_council/last_run.json",
     "hl_spot_perp_paper/ticks.parquet",
     "hl_spot_perp_paper/trades.parquet",
     "hl_cross_dex_paper/ticks.parquet",

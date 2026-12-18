@@ -33,7 +33,7 @@ from hl_quant.autopilot.expected_returns import _select_payback_return_series
 from hl_quant.autopilot.risk_budget import RESERVE, PaperRiskPolicy
 from hl_quant.portfolio.projection import ledoit_wolf_shrink_cov
 
-ALLOCATORS = ("model", "fixed", "evidence", "risk_parity", "max_sharpe")
+ALLOCATORS = ("model", "fixed", "evidence", "risk_parity", "max_sharpe", "ai_decision")
 # Reserves and the passive yield core are never filtered out by sleeve selection.
 PASSIVE = frozenset({"hyperevm_yield_stack", "hlp_savings_reserve", RESERVE, "uninvested_cash", "cash"})
 DAYS_PER_YEAR = 365.0
@@ -282,10 +282,131 @@ def _water_fill(scores: dict[str, float], budget: float, cap: float) -> dict[str
     return out
 
 
+@dataclass(frozen=True)
+class AiDecisionPolicy(PaperRiskPolicy):
+    """Offline AI Arena allocator: reads precomputed decisions from disk, never calls the network."""
+
+    name: str = "ai_decision"
+    portfolio_id: str = ""
+    strategy_kind: str = "solo"
+    model_id: str = "gemini"
+    cadence_hours: float = 6.0
+    decision_ttl_hours: float = 18.0
+    bounded_tilt_max: float | None = None
+    base_weights: tuple[tuple[str, float], ...] = ()
+    selection: SleeveSelection = SleeveSelection()
+
+    def allocate(
+        self,
+        sleeves: dict[str, dict[str, Any]],
+        base: dict[str, float],
+        *,
+        tier0_apr_pct: float,
+        min_tier0_weight: float = 0.0,
+        data_root: Any = None,
+        now_ms: int = 0,
+        current_weights: dict[str, float] | None = None,
+    ) -> tuple[dict[str, float], dict[str, Any]]:
+        from pathlib import Path
+
+        from hl_quant.autopilot.risk_budget import MAX_ACTIVE_SLEEVE_WEIGHT, QUARANTINE
+        from hl_quant.common.io import read_json_safe
+        from hl_quant.common.num import as_int
+
+        fallback_src = (
+            dict(current_weights)
+            if current_weights and sum(max(0.0, float(v)) for v in current_weights.values()) > 0.0
+            else (dict(self.base_weights) if self.base_weights else dict(base))
+        )
+        fallback_w, dropped_fb = self.selection.apply(sleeves, fallback_src, tier0_apr_pct=tier0_apr_pct)
+
+        def _fallback(reason: str) -> tuple[dict[str, float], dict[str, Any]]:
+            out = {k: max(0.0, float(v)) for k, v in fallback_w.items()}
+            total = sum(out.values())
+            if total > 1e-9:
+                out = {k: v / total for k, v in out.items()}
+            return out, {
+                "allocator": "ai_decision",
+                "portfolio_allocator": self.name,
+                "strategy_kind": self.strategy_kind,
+                "model_id": self.model_id,
+                "fallback_reason": reason,
+                "dropped_by_selection": dropped_fb,
+                "weights": {k: round(v, 6) for k, v in sorted(out.items()) if v > 0},
+            }
+
+        if data_root is None or not self.portfolio_id:
+            return _fallback("missing_decision_context")
+        path = Path(data_root) / "hl_ai_council" / "decisions" / self.portfolio_id / "latest.json"
+        doc = read_json_safe(path)
+        if not isinstance(doc, dict):
+            return _fallback("decision_missing")
+        valid_until = as_int(doc.get("valid_until_ms"), 0)
+        if now_ms > 0 and valid_until > 0 and now_ms > valid_until:
+            return _fallback("decision_expired")
+        raw_weights = doc.get("weights")
+        if not isinstance(raw_weights, dict) or not raw_weights:
+            return _fallback("decision_invalid_weights")
+
+        clean: dict[str, float] = {}
+        for key, raw_v in raw_weights.items():
+            try:
+                val = float(raw_v)
+            except (TypeError, ValueError):
+                return _fallback("decision_non_numeric_weight")
+            if not math.isfinite(val) or val < -1e-9:
+                return _fallback("decision_invalid_weight_value")
+            if key in QUARANTINE and val > 1e-6:
+                return _fallback(f"quarantined_sleeve:{key}")
+            if key not in PASSIVE and val > MAX_ACTIVE_SLEEVE_WEIGHT + 1e-6:
+                return _fallback(f"active_sleeve_above_ceiling:{key}")
+            clean[str(key)] = max(0.0, val)
+
+        total_w = sum(clean.values())
+        if not (0.99 <= total_w <= 1.01):
+            return _fallback("decision_sum_out_of_bounds")
+        clean = {k: v / total_w for k, v in clean.items()}
+
+        if self.bounded_tilt_max is not None and self.bounded_tilt_max >= 0.0:
+            anchor = dict(self.base_weights) if self.base_weights else dict(base)
+            tilt = float(self.bounded_tilt_max)
+            for key in set(clean) | set(anchor):
+                a_v = max(0.0, float(anchor.get(key, 0.0)))
+                c_v = max(0.0, float(clean.get(key, 0.0)))
+                clean[key] = max(0.0, min(a_v + tilt, max(a_v - tilt, c_v)))
+            s_t = sum(clean.values())
+            if s_t > 1e-9:
+                clean = {k: v / s_t for k, v in clean.items()}
+
+        admitted, dropped = self.selection.apply(sleeves, clean, tier0_apr_pct=tier0_apr_pct)
+        if RESERVE in admitted or min_tier0_weight > 0.0:
+            non_res = sum(v for k, v in admitted.items() if k != RESERVE)
+            max_non_res = max(0.0, 1.0 - max(0.0, min_tier0_weight))
+            if non_res > max_non_res + 1e-9 and non_res > 0.0:
+                scale = max_non_res / non_res
+                for k in list(admitted):
+                    if k != RESERVE:
+                        admitted[k] *= scale
+            admitted[RESERVE] = max(0.0, 1.0 - sum(v for k, v in admitted.items() if k != RESERVE))
+        return admitted, {
+            "allocator": "ai_decision",
+            "portfolio_allocator": self.name,
+            "strategy_kind": self.strategy_kind,
+            "model_id": self.model_id,
+            "packet_hash": doc.get("packet_hash"),
+            "action": doc.get("action"),
+            "fallback_reason": doc.get("fallback_reason"),
+            "dropped_by_selection": dropped,
+            "weights": {k: round(v, 6) for k, v in sorted(admitted.items()) if v > 0},
+        }
+
+
 def policy_label(policy: PaperRiskPolicy | None) -> str:
     """Short allocator id of a policy, for the comparison page."""
     if policy is None or type(policy) is PaperRiskPolicy:
         return "model"
+    if isinstance(policy, AiDecisionPolicy):
+        return f"ai_{policy.strategy_kind}"
     if isinstance(policy, StatisticalPolicy):
         return policy.method
     if isinstance(policy, EvidencePortfolioPolicy):
@@ -295,6 +416,7 @@ def policy_label(policy: PaperRiskPolicy | None) -> str:
 
 __all__ = [
     "ALLOCATORS",
+    "AiDecisionPolicy",
     "EvidencePortfolioPolicy",
     "PASSIVE",
     "SleeveSelection",

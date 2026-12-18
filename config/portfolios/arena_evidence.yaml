@@ -1,0 +1,26 @@
+id: arena_evidence
+name: "Arena B · Evidence"
+runner: virtual
+enabled: true
+description: AI Arena formula benchmark arm B — live evidence allocation over shared sleeves.
+cohort: {id: ai_arena, arm: B}
+risk_profile: neutral
+allocator:
+  type: evidence
+  name: arena_evidence
+  params:
+    min_evidence_days: 10
+    min_t_stat: 2.0
+    max_loss_t_stat: -1.0
+    active_budget: 0.40
+    max_sleeve_weight: 0.20
+    incubation_weight: 0.01
+    max_incubation_total: 0.05
+selection:
+  allowed:
+    - cex_dex_paper
+    - micro_alpha_paper
+    - promoted_alpha_pool_paper
+    - xs_funding_shock_paper
+    - xs_funding_vr_paper
+    - xs_clv_pressure_paper

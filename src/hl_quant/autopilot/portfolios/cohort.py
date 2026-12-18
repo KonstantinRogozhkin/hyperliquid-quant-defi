@@ -48,6 +48,7 @@ from hl_quant.domain.sleeve_pnl import SLEEVE_COSTS_KEY
 from hl_quant.domain.strategy_registry import telemetry_sleeve_folders
 
 TRIAL_COHORT = "forward_trial"
+AI_ARENA_COHORT = "ai_arena"
 BENCHMARK = "tier0_compounded_365"
 SUMMARY_VERSION = 2
 # Code revisions kept in the summary's log; older ones only count.
@@ -182,6 +183,8 @@ def trial_summary(
     *,
     previous: Mapping[str, Any] | None = None,
     revision: str | None = None,
+    cohort_id: str = TRIAL_COHORT,
+    comparisons: Iterable[tuple[str, str]] | None = None,
 ) -> dict[str, Any] | None:
     """Score the cohort's arms from their ledgers. ``None`` until at least one arm has ticked.
 
@@ -226,7 +229,8 @@ def trial_summary(
     # The paired sample: days every arm covers.
     common = sorted(d for d in set.intersection(*day_sets) if all(days[a][d]["covered"] for a in days))
     paired: dict[str, Any] = {"aligned": aligned, "days": len(common), "method": "stationary_bootstrap_bonferroni"}
-    pairs = [(k, r) for k, r in COMPARISONS if k in days and r in days]
+    pair_defs = tuple(comparisons) if comparisons is not None else COMPARISONS
+    pairs = [(k, r) for k, r in pair_defs if k in days and r in days]
     if len(common) >= REVIEW_DAYS and pairs:
         tests = paired_test(
             {f"{k}-{r}": paired_delta_usd(days[k], days[r], common) for k, r in pairs},
@@ -240,7 +244,7 @@ def trial_summary(
     code = _log_code_revision(previous, revision, last_ms) if revision else dict((previous or {}).get("code_revisions") or {})
     return {
         "version": SUMMARY_VERSION,
-        "cohort": TRIAL_COHORT,
+        "cohort": cohort_id,
         "start_ms": min(first_ms),
         "last_ms": last_ms,
         "status": "review" if complete else "collecting",
@@ -274,7 +278,29 @@ def write_trial_summary(data_root: Path, specs: Iterable[PortfolioSpec]) -> dict
     return summary
 
 
+def write_ai_arena_summary(data_root: Path, specs: Iterable[PortfolioSpec]) -> dict[str, Any] | None:
+    """Rebuild ``hl_portfolios/ai_arena.json`` comparing every AI Arena arm against baseline arm ``A``."""
+    arms = cohort_arms(specs, AI_ARENA_COHORT)
+    if not arms:
+        return None
+    path = cohort_summary_path(data_root, AI_ARENA_COHORT)
+    previous = read_json_safe(path)
+    arena_comparisons = tuple((arm, "A") for arm in arms if arm != "A" and "A" in arms)
+    summary = trial_summary(
+        data_root,
+        arms,
+        previous=previous if isinstance(previous, dict) else None,
+        revision=economic_revision(),
+        cohort_id=AI_ARENA_COHORT,
+        comparisons=arena_comparisons,
+    )
+    if summary is not None:
+        write_json_atomic(path, summary)
+    return summary
+
+
 __all__ = [
+    "AI_ARENA_COHORT",
     "BENCHMARK",
     "MAX_LOGGED_REVISIONS",
     "TRIAL_COHORT",
@@ -283,5 +309,6 @@ __all__ = [
     "record_cost_stress",
     "trial_summary",
     "update_cost_stress",
+    "write_ai_arena_summary",
     "write_trial_summary",
 ]

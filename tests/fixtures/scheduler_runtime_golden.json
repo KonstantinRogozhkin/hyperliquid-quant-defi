@@ -527,6 +527,27 @@
      "next_run_utc": "2026-12-01 12:55 UTC"
     },
     {
+     "name": "ai_council_tick",
+     "description": "Decoupled AI Arena LLM decision worker + episode recorder (3h :48, opt-in via HL_AI_COUNCIL_ENABLED)",
+     "cron_expr": "48 */3 * * *",
+     "plane": "batch",
+     "readonly": true,
+     "enabled": false,
+     "status_reason": "disabled (set HL_AI_COUNCIL_ENABLED=true to enable)",
+     "state": "disabled",
+     "last_started_at_utc": "<UTC>",
+     "last_finished_at_utc": "<UTC>",
+     "last_exit_code": 0,
+     "last_duration_s": "<NUM>",
+     "last_error": null,
+     "last_trigger": "cron",
+     "runs_ok": 3,
+     "runs_failed": 0,
+     "alerted_failed": false,
+     "last_failure_alert_utc": null,
+     "next_run_utc": "2026-12-01 12:48 UTC"
+    },
+    {
      "name": "mm_calibration",
      "description": "Avellaneda-Stoikov Empirical Kappa WS Calibration (2h :18)",
      "cron_expr": "18 */2 * * *",
@@ -1200,6 +1221,10 @@
     "2026-12-01 12:47"
    ],
    [
+    "ai_council_tick",
+    "2026-12-01 12:48"
+   ],
+   [
     "cex_dex_paper",
     "2026-12-01 12:49"
    ],
@@ -1610,6 +1635,7 @@
    "carry_risk_monitor": 0,
    "autopilot_allocator": 2,
    "fund_portfolios": 3,
+   "ai_council_tick": 0,
    "mm_calibration": 0,
    "boros_paper": 0,
    "micro_alpha_paper": 0,
@@ -1749,6 +1775,7 @@
    "liq_funding_alpha",
    "autopilot_allocator",
    "fund_portfolios",
+   "ai_council_tick",
    "mm_calibration",
    "boros_paper",
    "xsec_alpha_paper",
@@ -2216,6 +2243,27 @@
      "next_run_utc": "2026-12-01 12:55 UTC"
     },
     {
+     "name": "ai_council_tick",
+     "description": "Decoupled AI Arena LLM decision worker + episode recorder (3h :48, opt-in via HL_AI_COUNCIL_ENABLED)",
+     "cron_expr": "48 */3 * * *",
+     "plane": "batch",
+     "readonly": true,
+     "enabled": false,
+     "status_reason": "disabled (set HL_AI_COUNCIL_ENABLED=true to enable)",
+     "state": "disabled",
+     "last_started_at_utc": null,
+     "last_finished_at_utc": null,
+     "last_exit_code": null,
+     "last_duration_s": null,
+     "last_error": null,
+     "last_trigger": null,
+     "runs_ok": 0,
+     "runs_failed": 0,
+     "alerted_failed": false,
+     "last_failure_alert_utc": null,
+     "next_run_utc": "2026-12-01 12:48 UTC"
+    },
+    {
      "name": "mm_calibration",
      "description": "Avellaneda-Stoikov Empirical Kappa WS Calibration (2h :18)",
      "cron_expr": "18 */2 * * *",
@@ -2584,7 +2632,7 @@
     "batch": {
      "started_at_utc": "<UTC>",
      "heartbeat_utc": "<UTC>",
-     "jobs_count": 29,
+     "jobs_count": 30,
      "build_sha": "golden",
      "flock_skips_total": 0
     }
@@ -2914,6 +2962,27 @@
      "alerted_failed": false,
      "last_failure_alert_utc": null,
      "next_run_utc": "2026-12-01 12:55 UTC"
+    },
+    {
+     "name": "ai_council_tick",
+     "description": "Decoupled AI Arena LLM decision worker + episode recorder (3h :48, opt-in via HL_AI_COUNCIL_ENABLED)",
+     "cron_expr": "48 */3 * * *",
+     "plane": "batch",
+     "readonly": true,
+     "enabled": false,
+     "status_reason": "disabled (set HL_AI_COUNCIL_ENABLED=true to enable)",
+     "state": "disabled",
+     "last_started_at_utc": null,
+     "last_finished_at_utc": null,
+     "last_exit_code": null,
+     "last_duration_s": null,
+     "last_error": null,
+     "last_trigger": null,
+     "runs_ok": 0,
+     "runs_failed": 0,
+     "alerted_failed": false,
+     "last_failure_alert_utc": null,
+     "next_run_utc": "2026-12-01 12:48 UTC"
     },
     {
      "name": "mm_calibration",
@@ -3410,7 +3479,7 @@
     "batch": {
      "started_at_utc": "<UTC>",
      "heartbeat_utc": "<UTC>",
-     "jobs_count": 29,
+     "jobs_count": 30,
      "build_sha": "golden",
      "flock_skips_total": 0
     }
