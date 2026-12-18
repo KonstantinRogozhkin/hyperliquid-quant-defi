@@ -1075,11 +1075,11 @@ def evaluate_strategy_full(
         stress10_m = af.series_metrics(stress10_sim.loc[eval_mask, "ret"], stress10_sim)
         lag2h_m = af.series_metrics(lag2h_sim.loc[eval_mask, "ret"], lag2h_sim)
 
-        h1_sr = _series_sharpe(ret_arr[: n_eval // 2])
-        h2_sr = _series_sharpe(ret_arr[n_eval // 2 :])
-        b1 = n_eval // 3
-        b2 = (2 * n_eval) // 3
-        m_srs = [_series_sharpe(ret_arr[:b1]), _series_sharpe(ret_arr[b1:b2]), _series_sharpe(ret_arr[b2:])]
+        act_idx = np.flatnonzero(gross_series >= 0.10)
+        first_act = int(act_idx[0]) if len(act_idx) else 0
+        ret_stab = ret_arr[first_act:] if 0 < first_act <= n_eval // 2 and (n_eval - first_act) >= 72 else ret_arr
+        n_stab, b1, b2 = len(ret_stab), len(ret_stab) // 3, (2 * len(ret_stab)) // 3
+        h1_sr, h2_sr, m_srs = _series_sharpe(ret_stab[: n_stab // 2]), _series_sharpe(ret_stab[n_stab // 2 :]), [_series_sharpe(ret_stab[:b1]), _series_sharpe(ret_stab[b1:b2]), _series_sharpe(ret_stab[b2:])]
         loco_min_sr, loco_worst = _compute_loco_min_sharpe(
             market, weights, mode=active_mode, stress_bps=stress_bps, eval_index=stress_ret.index
         )
