@@ -2,135 +2,85 @@
  "files_after": {
   "hl_autopilot/netting_snapshot.json": {
    "json": {
-    "estimated_fee_savings_usd": 5.6251,
-    "gross_order_notional_usd": 51105.94,
-    "matched_internal_volume_usd": 5625.06,
-    "multi_sleeve_coins_count": 1,
+    "estimated_fee_savings_usd": 0.0,
+    "gross_order_notional_usd": 14054.95,
+    "matched_internal_volume_usd": 0.0,
+    "multi_sleeve_coins_count": 0,
     "net_delta_vector": {
-     "BTC": 17355.58,
-     "ETH": -5625.06,
-     "HYPE": -5625.06,
-     "PAXG": -5625.06,
-     "SOL": -5625.06
+     "BTC": -2810.99,
+     "ETH": -2810.99,
+     "HYPE": -2810.99,
+     "PAXG": -2810.99,
+     "SOL": -2810.99
     },
-    "net_order_notional_usd": 39855.82,
-    "netted_notional_usd": 11250.12,
-    "netted_offset_usd": 11250.12,
-    "netting_efficiency_pct": 22.01,
+    "net_order_notional_usd": 14054.95,
+    "netted_notional_usd": 0.0,
+    "netted_offset_usd": 0.0,
+    "netting_efficiency_pct": 0.0,
     "observed_at_ms": 1796028800000,
     "observed_at_utc": "2026-11-30 08:53 UTC",
-    "opposite_sign_overlap_coins": [
-     "BTC"
-    ],
+    "opposite_sign_overlap_coins": [],
     "per_coin": [
      {
       "coin": "BTC",
-      "gross_notional_usd": 28605.7,
-      "net_notional_usd": 17355.58,
-      "netted_offset_usd": 11250.12,
+      "gross_notional_usd": 2810.99,
+      "net_notional_usd": -2810.99,
+      "netted_offset_usd": 0.0,
       "sleeves": {
-       "crisis_cta": -5625.06,
-       "xsec_alpha_paper": 22980.64
+       "crisis_cta": -2810.99
       }
      },
      {
       "coin": "ETH",
-      "gross_notional_usd": 5625.06,
-      "net_notional_usd": -5625.06,
+      "gross_notional_usd": 2810.99,
+      "net_notional_usd": -2810.99,
       "netted_offset_usd": 0.0,
       "sleeves": {
-       "crisis_cta": -5625.06
+       "crisis_cta": -2810.99
       }
      },
      {
       "coin": "HYPE",
-      "gross_notional_usd": 5625.06,
-      "net_notional_usd": -5625.06,
+      "gross_notional_usd": 2810.99,
+      "net_notional_usd": -2810.99,
       "netted_offset_usd": 0.0,
       "sleeves": {
-       "crisis_cta": -5625.06
+       "crisis_cta": -2810.99
       }
      },
      {
       "coin": "PAXG",
-      "gross_notional_usd": 5625.06,
-      "net_notional_usd": -5625.06,
+      "gross_notional_usd": 2810.99,
+      "net_notional_usd": -2810.99,
       "netted_offset_usd": 0.0,
       "sleeves": {
-       "crisis_cta": -5625.06
+       "crisis_cta": -2810.99
       }
      },
      {
       "coin": "SOL",
-      "gross_notional_usd": 5625.06,
-      "net_notional_usd": -5625.06,
+      "gross_notional_usd": 2810.99,
+      "net_notional_usd": -2810.99,
       "netted_offset_usd": 0.0,
       "sleeves": {
-       "crisis_cta": -5625.06
+       "crisis_cta": -2810.99
       }
      }
     ],
-    "pretrade_estimated_fee_savings_usd": 2.8141,
+    "pretrade_estimated_fee_savings_usd": 0.0,
     "pretrade_net_deltas": {
-     "estimated_fee_savings_usd": 2.8141,
-     "gross_target_notional_usd": 37050.99,
-     "net_target_notional_usd": 31422.85,
-     "net_targets_by_coin": {
-      "BTC": 20166.57,
-      "ETH": -2814.07,
-      "HYPE": -2814.07,
-      "PAXG": -2814.07,
-      "SOL": -2814.07
-     },
-     "netted_notional_usd": 5628.14,
-     "netted_offset_usd": 5628.14,
-     "netted_orders": [
-      {
-       "abs_delta_usd": 20166.57,
-       "coin": "BTC",
-       "current_usd": 0.0,
-       "delta_usd": 20166.57,
-       "side": "BUY",
-       "target_net_usd": 20166.57
-      },
-      {
-       "abs_delta_usd": 2814.07,
-       "coin": "ETH",
-       "current_usd": 0.0,
-       "delta_usd": -2814.07,
-       "side": "SELL",
-       "target_net_usd": -2814.07
-      },
-      {
-       "abs_delta_usd": 2814.07,
-       "coin": "HYPE",
-       "current_usd": 0.0,
-       "delta_usd": -2814.07,
-       "side": "SELL",
-       "target_net_usd": -2814.07
-      },
-      {
-       "abs_delta_usd": 2814.07,
-       "coin": "PAXG",
-       "current_usd": 0.0,
-       "delta_usd": -2814.07,
-       "side": "SELL",
-       "target_net_usd": -2814.07
-      },
-      {
-       "abs_delta_usd": 2814.07,
-       "coin": "SOL",
-       "current_usd": 0.0,
-       "delta_usd": -2814.07,
-       "side": "SELL",
-       "target_net_usd": -2814.07
-      }
-     ],
-     "netting_cost_savings_bps": 0.7595,
-     "netting_efficiency_pct": 15.19,
-     "total_net_order_usd": 31422.85
+     "estimated_fee_savings_usd": 0.0,
+     "gross_target_notional_usd": 0.0,
+     "net_target_notional_usd": 0.0,
+     "net_targets_by_coin": {},
+     "netted_notional_usd": 0.0,
+     "netted_offset_usd": 0.0,
+     "netted_orders": [],
+     "netting_cost_savings_bps": 0.0,
+     "netting_efficiency_pct": 0.0,
+     "total_net_order_usd": 0.0
     },
-    "pretrade_netting_efficiency_pct": 15.19,
+    "pretrade_netting_efficiency_pct": 0.0,
     "rebalance_flow_matched_internal_volume_usd": 2814.28,
     "rebalance_flow_netting": {
      "estimated_fee_savings_usd": 1.4071,
@@ -205,100 +155,45 @@
     "same_sign_overlap_coins": [],
     "sleeve_targets_usd": {
      "crisis_cta": {
-      "BTC": -5625.06,
-      "ETH": -5625.06,
-      "HYPE": -5625.06,
-      "PAXG": -5625.06,
-      "SOL": -5625.06
-     },
-     "xsec_alpha_paper": {
-      "BTC": 22980.64
+      "BTC": -2810.99,
+      "ETH": -2810.99,
+      "HYPE": -2810.99,
+      "PAXG": -2810.99,
+      "SOL": -2810.99
      }
     },
-    "standing_freed_margin_usd": 4500.05,
-    "standing_margin_recycle_apr_pct": 0.108,
-    "standing_margin_recycle_apr_usd_yr": 270.0
+    "standing_freed_margin_usd": 0.0,
+    "standing_margin_recycle_apr_pct": 0.0,
+    "standing_margin_recycle_apr_usd_yr": 0.0
    }
-  },
-  "hl_autopilot/rebalances.parquet": {
-   "dtypes": {
-    "after_weights_json": "str",
-    "before_weights_json": "str",
-    "build_sha": "str",
-    "config_hash": "str",
-    "cost_usd": "float64",
-    "delta_expected_daily_net_carry_usd": "float64",
-    "expected_7d_yield_uplift_usd": "float64",
-    "gross_equity_usd": "float64",
-    "hlp_locked_weight_before": "float64",
-    "hlp_lockup_remaining_hours": "float64",
-    "market_nav_drift_pct": "float64",
-    "max_drift_pct": "float64",
-    "netting_fee_savings_usd": "float64",
-    "observed_at_utc": "str",
-    "optimizer_target_jump_pct": "float64",
-    "policy_floor_cold_start_payback_override": "bool",
-    "reason": "str",
-    "rebalance_payback_days_est": "float64",
-    "tick_ms": "int64",
-    "trigger_reason": "str",
-    "turnover_pct": "float64",
-    "turnover_usd": "float64"
-   },
-   "rows": [
-    [
-     1796028800000,
-     "2026-11-30 08:53 UTC",
-     "deadband_drift(50.94%)",
-     "regime_shift",
-     50.94,
-     0.0,
-     50.94,
-     76.186,
-     10.8837,
-     0.27,
-     false,
-     0.0,
-     0.0,
-     0.5236,
-     50.94,
-     127352.88,
-     2.9235,
-     250002.73,
-     "dev",
-     "0ef1a2753a94",
-     "{\"boros_paper\": 0.0, \"cex_dex_paper\": 0.0, \"crisis_cta\": 0.05, \"cross_dex_paper\": 0.0, \"hip3_paper\": 0.0, \"hlp_savings_reserve\": 0.0, \"hyperevm_yield_stack\": 0.0, \"metamodel_paper\": 0.0, \"micro_alpha_paper\": 0.0, \"mm_as_sleeve\": 0.0, \"promoted_alpha_pool_paper\": 0.0, \"spot_perp_paper\": 0.0, \"stat_arb_paper\": 0.0, \"tier0_lending_reserve\": 0.95, \"xs_clv_pressure_paper\": 0.0, \"xs_funding_shock_paper\": 0.0, \"xs_funding_vr_paper\": 0.0, \"xs_session_vol_paper\": 0.0, \"xsec_alpha_paper\": 0.0}",
-     "{\"boros_paper\": 0.0, \"cex_dex_paper\": 0.0, \"crisis_cta\": 0.1, \"cross_dex_paper\": 0.0, \"hip3_paper\": 0.0, \"hlp_savings_reserve\": 0.0844, \"hyperevm_yield_stack\": 0.1406, \"metamodel_paper\": 0.0, \"micro_alpha_paper\": 0.0, \"mm_as_sleeve\": 0.0, \"promoted_alpha_pool_paper\": 0.0, \"spot_perp_paper\": 0.0, \"stat_arb_paper\": 0.0, \"tier0_lending_reserve\": 0.4406, \"xs_clv_pressure_paper\": 0.0, \"xs_funding_shock_paper\": 0.0, \"xs_funding_vr_paper\": 0.0, \"xs_session_vol_paper\": 0.0, \"xsec_alpha_paper\": 0.2344}"
-    ]
-   ]
   },
   "hl_autopilot/state.json": {
    "json": {
-    "accrued_perf_fee_usd": 0.2616,
+    "accrued_perf_fee_usd": 0.5536,
     "actual_weights": {
      "boros_paper": 0.0,
      "cex_dex_paper": 0.0,
-     "crisis_cta": 0.1,
+     "crisis_cta": 0.05,
      "cross_dex_paper": 0.0,
      "hip3_paper": 0.0,
-     "hlp_savings_reserve": 0.0844,
-     "hyperevm_yield_stack": 0.1406,
+     "hlp_savings_reserve": 0.0,
+     "hyperevm_yield_stack": 0.0,
      "metamodel_paper": 0.0,
      "micro_alpha_paper": 0.0,
      "mm_as_sleeve": 0.0,
      "promoted_alpha_pool_paper": 0.0,
      "spot_perp_paper": 0.0,
      "stat_arb_paper": 0.0,
-     "tier0_lending_reserve": 0.4406,
+     "tier0_lending_reserve": 0.95,
      "xs_clv_pressure_paper": 0.0,
      "xs_funding_shock_paper": 0.0,
      "xs_funding_vr_paper": 0.0,
      "xs_session_vol_paper": 0.0,
-     "xsec_alpha_paper": 0.2344
+     "xsec_alpha_paper": 0.0
     },
     "bootstrap_cost_usd": 0.21,
     "build_sha": "dev",
-    "config_hash": "0ef1a2753a94",
+    "config_hash": "b6ae302fe3ce",
     "cta_marks_ts_ms": 1796028800000,
     "cta_state": {
      "assets": {
@@ -415,7 +310,7 @@
      "ex_ante_port_ann_vol_pct": null,
      "funding_apr_by_coin": {},
      "funding_cost_fallback_apr_pct": 10.0,
-     "gross_leverage": 1.125,
+     "gross_leverage": 1.1251,
      "idle_collateral_swept_share": 0.0,
      "last_closes": {
       "BTC": 55.26834771623851,
@@ -432,13 +327,13 @@
       "SOL": 1796014400000
      },
      "long_peaks": {},
-     "net_exposure": -1.125,
+     "net_exposure": -1.1251,
      "positions_qty": {
-      "BTC": -101.7772555619,
-      "ETH": -101.7772555619,
-      "HYPE": -101.7772555619,
-      "PAXG": -101.7772555619,
-      "SOL": -101.7772555619
+      "BTC": -50.8607258477,
+      "ETH": -50.8607258477,
+      "HYPE": -50.8607258477,
+      "PAXG": -50.8607258477,
+      "SOL": -50.8607258477
      },
      "return_history": [
       {
@@ -458,14 +353,14 @@
       "SOL": 55.268348
      },
      "weights": {
-      "BTC": -0.225,
-      "ETH": -0.225,
-      "HYPE": -0.225,
-      "PAXG": -0.225,
-      "SOL": -0.225
+      "BTC": -0.225012,
+      "ETH": -0.225012,
+      "HYPE": -0.225012,
+      "PAXG": -0.225012,
+      "SOL": -0.225012
      }
     },
-    "cum_fee_accrual_rounding_usd": -0.0039,
+    "cum_fee_accrual_rounding_usd": -0.0054,
     "cum_hlp_savings_yield_usd": 0.0,
     "cum_margin_netting_recycle_usd": 0.0,
     "cum_mgmt_fee_on_passive_reserves_usd": 0.0,
@@ -474,22 +369,18 @@
     "cum_portable_alpha_net_pnl_usd": 0.0,
     "cum_portable_alpha_opp_cost_usd": 0.0,
     "cum_portable_alpha_rebal_cost_usd": 0.0,
-    "cum_rebalance_cost_usd": 2.9235,
+    "cum_rebalance_cost_usd": 0.0,
     "cum_tier0_lending_yield_usd": 13.0138,
-    "cum_turnover_usd": 127352.88,
+    "cum_turnover_usd": 0.0,
     "cum_yield_collateral_usd": 0.0,
-    "equity_usd": 250002.73,
-    "gross_equity_usd": 250002.73,
-    "gross_return_pct": 0.0011,
-    "gross_share_price": 1.000011,
-    "hlp_last_deposit_ts_ms": 1796028800000,
-    "hlp_tranches": [
-     {
-      "amount_usd": 21100.23,
-      "ts_ms": 1796028800000
-     }
-    ],
-    "hwm_gross_share_price": 1.000011,
+    "cum_yield_stack_switch_cost_usd": 0.0,
+    "equity_usd": 250005.65,
+    "gross_equity_usd": 250005.65,
+    "gross_return_pct": 0.0023,
+    "gross_share_price": 1.000023,
+    "hlp_last_deposit_ts_ms": 0,
+    "hlp_tranches": [],
+    "hwm_gross_share_price": 1.000023,
     "hwm_hurdle_share_price": 1.0,
     "hwm_net_share_price": 1.0,
     "hwm_share_price": 1.0,
@@ -497,47 +388,31 @@
     "last_post_rebal_weights": {
      "boros_paper": 0.0,
      "cex_dex_paper": 0.0,
-     "crisis_cta": 0.1,
-     "cross_dex_paper": 0.0,
-     "hip3_paper": 0.0,
-     "hlp_savings_reserve": 0.0844,
-     "hyperevm_yield_stack": 0.1406,
-     "metamodel_paper": 0.0,
-     "micro_alpha_paper": 0.0,
-     "mm_as_sleeve": 0.0,
-     "promoted_alpha_pool_paper": 0.0,
-     "spot_perp_paper": 0.0,
-     "stat_arb_paper": 0.0,
-     "tier0_lending_reserve": 0.4406,
-     "xs_clv_pressure_paper": 0.0,
-     "xs_funding_shock_paper": 0.0,
-     "xs_funding_vr_paper": 0.0,
-     "xs_session_vol_paper": 0.0,
-     "xsec_alpha_paper": 0.2344
-    },
-    "last_rebalance_deltas": {
-     "boros_paper": 0.0,
-     "cex_dex_paper": 0.0,
      "crisis_cta": 0.05,
      "cross_dex_paper": 0.0,
      "hip3_paper": 0.0,
-     "hlp_savings_reserve": 0.0844,
-     "hyperevm_yield_stack": 0.1406,
+     "hlp_savings_reserve": 0.0,
+     "hyperevm_yield_stack": 0.0,
      "metamodel_paper": 0.0,
      "micro_alpha_paper": 0.0,
      "mm_as_sleeve": 0.0,
      "promoted_alpha_pool_paper": 0.0,
      "spot_perp_paper": 0.0,
      "stat_arb_paper": 0.0,
-     "tier0_lending_reserve": -0.5094,
+     "tier0_lending_reserve": 0.95,
      "xs_clv_pressure_paper": 0.0,
      "xs_funding_shock_paper": 0.0,
      "xs_funding_vr_paper": 0.0,
      "xs_session_vol_paper": 0.0,
-     "xsec_alpha_paper": 0.2344
+     "xsec_alpha_paper": 0.0
     },
-    "last_rebalance_ms": 1796028800000,
-    "last_rebalance_ts_ms": 1796028800000,
+    "last_rebalance_deltas": {
+     "crisis_cta": 0.05,
+     "tier0_lending_reserve": -0.1,
+     "xsec_alpha_paper": 0.0
+    },
+    "last_rebalance_ms": 1796000000000,
+    "last_rebalance_ts_ms": 1796000000000,
     "last_sleeve_costs_usd": {
      "xsec_alpha_paper": 40.0
     },
@@ -556,49 +431,47 @@
     "last_target_weights": {
      "boros_paper": 0.0,
      "cex_dex_paper": 0.0,
-     "crisis_cta": 0.1,
+     "crisis_cta": 0.05,
      "cross_dex_paper": 0.0,
      "hip3_paper": 0.0,
-     "hlp_savings_reserve": 0.0844,
-     "hyperevm_yield_stack": 0.1406,
+     "hlp_savings_reserve": 0.0,
+     "hyperevm_yield_stack": 0.0,
      "metamodel_paper": 0.0,
      "micro_alpha_paper": 0.0,
      "mm_as_sleeve": 0.0,
      "promoted_alpha_pool_paper": 0.0,
      "spot_perp_paper": 0.0,
      "stat_arb_paper": 0.0,
-     "tier0_lending_reserve": 0.4406,
+     "tier0_lending_reserve": 0.95,
      "xs_clv_pressure_paper": 0.0,
      "xs_funding_shock_paper": 0.0,
      "xs_funding_vr_paper": 0.0,
      "xs_session_vol_paper": 0.0,
-     "xsec_alpha_paper": 0.2344
+     "xsec_alpha_paper": 0.0
     },
     "last_tick_ms": 1796028800000,
-    "look_through_hlp_weight_pct": 8.44,
+    "look_through_hlp_weight_pct": 0.0,
     "nav_guard_deferred_hours": 0.0,
     "nav_guard_pending_ms": null,
     "nav_guard_pending_ret_pct": null,
     "nav_guard_triggers": 0,
-    "net_equity_usd": 250002.35,
-    "net_return_pct": 0.0009,
-    "net_share_price": 1.000009,
+    "net_equity_usd": 250004.98,
+    "net_return_pct": 0.002,
+    "net_share_price": 1.00002,
     "observed_at_utc": "2026-11-30 08:53 UTC",
     "perf_fee_crystallization": "quarter",
     "perf_fee_hurdle_tier0": false,
     "perf_fee_migrated_v2": true,
     "perf_fee_period": "2026-Q4",
     "portable_alpha_overlay_usd": {},
-    "pre_perf_net_equity_usd": 250002.6158,
+    "pre_perf_net_equity_usd": 250005.5358,
     "rebalance_cost_reconciliation_adj_usd": 0.21,
-    "rebalance_reasons": {
-     "weight_drift": 1
-    },
+    "rebalance_reasons": {},
     "rebalance_skip_counts": {
-     "cooldown_active": 1
+     "cooldown_active": 2
     },
-    "rebalances_count": 1,
-    "reconstructed_cum_rebalance_cost_usd": 3.1335,
+    "rebalances_count": 0,
+    "reconstructed_cum_rebalance_cost_usd": 0.21,
     "risk_telemetry": {
      "attributed_sleeve_fees_usd": 0.0,
      "bleeding_scaleup_blocks": {},
@@ -607,39 +480,37 @@
       "cex_locked_margin_usd": 0,
       "cex_yield_margin_usd": 0.0,
       "effective_haircut_pct": 9.5,
-      "est_gross_notional_usd": 55702.06,
+      "est_gross_notional_usd": 14055.47,
       "hard_margin_cap_breached": false,
-      "hc_locked_margin_usd": 33201.82,
+      "hc_locked_margin_usd": 2811.09,
       "liquidation_guard_active": false,
-      "maintenance_margin_usd": 1392.55,
-      "margin_utilization_pct": 13.28,
-      "net_hc_collateral_margin_usd": 33201.82,
+      "maintenance_margin_usd": 351.39,
+      "margin_utilization_pct": 1.12,
+      "net_hc_collateral_margin_usd": 2811.09,
       "per_sleeve_incremental_apr_pct": {
-       "crisis_cta": 0.8651,
-       "xsec_alpha_paper": 1.8094
+       "crisis_cta": 0.8652
       },
       "per_sleeve_locked_margin_usd": {
-       "crisis_cta": 5625.06,
-       "xsec_alpha_paper": 27576.76
+       "crisis_cta": 2811.09
       },
-      "portfolio_incremental_apr_pct": 0.5106,
-      "portfolio_nav_usd": 250002.73,
-      "post_haircut_margin_credit_usd": 84247.87,
-      "raw_collateral_usd": 33201.82,
+      "portfolio_incremental_apr_pct": 0.0432,
+      "portfolio_nav_usd": 250005.65,
+      "post_haircut_margin_credit_usd": 64342.68,
+      "raw_collateral_usd": 2811.09,
       "recycled_hc_margin_usd": 0.0,
       "standing_margin_netting_recycle_enabled": false,
-      "stressed_margin_credit_usd": 81923.75,
-      "stressed_mmr_coverage_x": 58.83,
-      "susde_usd": 16600.91,
+      "stressed_margin_credit_usd": 64145.9,
+      "stressed_mmr_coverage_x": 99.0,
+      "susde_usd": 1405.55,
       "tick_margin_netting_recycle_usd": 0.0,
       "tick_yield_collateral_usd": 0.0,
-      "total_locked_margin_usd": 33201.82,
-      "usdh_tbill_usd": 16600.91,
+      "total_locked_margin_usd": 2811.09,
+      "usdh_tbill_usd": 1405.55,
       "yield_bearing_margin_enabled": false
      },
      "circuit_breaker_halted": false,
      "circuit_breaker_reason": "",
-     "cta_directional_exposure_pct": -11.25,
+     "cta_directional_exposure_pct": -5.625,
      "cta_net_ret_pct": -0.0051,
      "cusum_decay_brake": {
       "braked_sleeves": [],
@@ -651,7 +522,7 @@
      },
      "dd_brake_actions": {},
      "delta_expected_daily_net_carry_usd": 10.8837,
-     "directional_sleeve_pct": 10.0,
+     "directional_sleeve_pct": 5.0,
      "dust_unwound_sleeves": [],
      "dynamic_idle_floor_release": {
       "adjusted_floors": {},
@@ -662,7 +533,7 @@
      },
      "emergency_breach_triggers": [],
      "est_rebalance_cost_before_netting_usd": 3.4471,
-     "est_rebalance_cost_usd": 2.9235,
+     "est_rebalance_cost_usd": 55.6497,
      "expected_7d_yield_uplift_usd": 76.186,
      "expected_apr_breakdown": {
       "crisis_cta": {
@@ -692,46 +563,46 @@
        "source": "model"
       }
      },
-     "gross_leverage": 0.778,
-     "hlp_lockup_active": true,
+     "gross_leverage": 1.006,
+     "hlp_lockup_active": false,
      "hlp_lockup_blocked_weight_pct": 0.0,
-     "hlp_lockup_remaining_hours": 96.0,
+     "hlp_lockup_remaining_hours": 0.0,
      "hlp_reserve_apr_pct": 9.0,
-     "hlp_reserve_pct": 8.44,
+     "hlp_reserve_pct": 0.0,
      "hours_since_last_rebalance": 8.0,
      "hwm_hurdle_share_price": 1.0,
      "incomplete_fee_sleeves": [],
-     "l1_weight_drift_pct": 0.0,
-     "leverage_30d_avg": 0.892,
+     "l1_weight_drift_pct": 101.88,
+     "leverage_30d_avg": 1.006,
      "leverage_30d_max": 1.006,
      "liquidity_ladder": {
-      "t0_instant_pct": 56.47,
-      "t0_instant_usd": 141175.09,
-      "t1h_liquid_pct": 35.09,
-      "t1h_liquid_usd": 87727.41,
-      "t4d_locked_pct": 8.44,
-      "t4d_locked_usd": 21100.23,
-      "total_usd": 250002.73
+      "t0_instant_pct": 95.0,
+      "t0_instant_usd": 237513.01,
+      "t1h_liquid_pct": 5.0,
+      "t1h_liquid_usd": 12492.64,
+      "t4d_locked_pct": 0.0,
+      "t4d_locked_usd": 0.0,
+      "total_usd": 250005.65
      },
-     "look_through_hlp_weight_pct": 8.44,
-     "matched_internal_volume_usd": 5625.06,
-     "max_weight_drift_pct": 0.0,
+     "look_through_hlp_weight_pct": 0.0,
+     "matched_internal_volume_usd": 0.0,
+     "max_weight_drift_pct": 50.94,
      "mgmt_fee_annual_pct": 1.0,
      "mgmt_fee_base_mult": 0.05,
      "min_rebalance_interval_hours": 24.0,
      "nav_guard_reason": "",
      "nav_guard_triggered": false,
      "net_delta_vector": {
-      "BTC": 17355.58,
-      "ETH": -5625.06,
-      "HYPE": -5625.06,
-      "PAXG": -5625.06,
-      "SOL": -5625.06
+      "BTC": -2810.99,
+      "ETH": -2810.99,
+      "HYPE": -2810.99,
+      "PAXG": -2810.99,
+      "SOL": -2810.99
      },
-     "net_directional_exposure_pct": -11.25,
-     "netted_notional_usd": 11250.12,
-     "netting_efficiency_pct": 22.01,
-     "netting_fee_savings_usd": 5.6251,
+     "net_directional_exposure_pct": -5.625,
+     "netted_notional_usd": 0.0,
+     "netting_efficiency_pct": 0.0,
+     "netting_fee_savings_usd": 0.0,
      "perf_fee_hurdle_tier0": false,
      "perf_fee_pct": 10.0,
      "point_delta_expected_daily_net_carry_usd": 10.8837,
@@ -743,9 +614,9 @@
       "cum_overlay_rebal_cost_usd": 0.0,
       "dd_brake_mult": 0.0,
       "enabled": false,
-      "ex_ante_port_vol_pct": 3.069,
+      "ex_ante_port_vol_pct": 0.6,
       "governor_mult": 0.0,
-      "liquid_tier0_share_pct": 63.76,
+      "liquid_tier0_share_pct": 98.88,
       "mmr_guard_mult": 0.0,
       "overlay_total_usd": 0,
       "overlay_total_weight_pct": 0.0,
@@ -764,13 +635,13 @@
       "tick_overlay_turnover_usd": 0.0,
       "vol_governor_mult": 0.0,
       "zero_netting_margin_mult": 0.0,
-      "zero_netting_margin_util_pct": 13.28,
-      "zero_netting_stressed_mmr_x": 58.83
+      "zero_netting_margin_util_pct": 1.12,
+      "zero_netting_stressed_mmr_x": 99.0
      },
      "pre_rebalance_l1_drift_pct": 101.88,
      "pre_rebalance_max_drift_pct": 50.94,
-     "pretrade_estimated_fee_savings_usd": 2.8141,
-     "pretrade_netting_efficiency_pct": 15.19,
+     "pretrade_estimated_fee_savings_usd": 0.0,
+     "pretrade_netting_efficiency_pct": 0.0,
      "promoted_alpha_pool_graduation": {
       "active_models": 0,
       "autopilot_actual_weight_pct": 0.0,
@@ -863,12 +734,12 @@
      "rebalance_flow_netting_efficiency_pct": 15.19,
      "rebalance_flow_netting_fee_savings_usd": 0.5236,
      "rebalance_l1_deadband_pct": 10.0,
-     "rebalance_payback_days_est": 0.27,
-     "rebalance_payback_ok": true,
-     "rebalance_reason": "deadband_drift(50.94%)",
-     "rebalance_skip_reason": "",
-     "rebalanced_this_tick": true,
-     "reserve_sleeve_pct": 66.56,
+     "rebalance_payback_days_est": 5.11,
+     "rebalance_payback_ok": false,
+     "rebalance_reason": "",
+     "rebalance_skip_reason": "cooldown_active",
+     "rebalanced_this_tick": false,
+     "reserve_sleeve_pct": 95.0,
      "smart_autopilot": {
       "features": {
        "btc_dvol": 55.0,
@@ -895,65 +766,30 @@
        }
       }
      },
-     "standing_freed_margin_usd": 4500.05,
-     "standing_margin_recycle_apr_pct": 0.108,
+     "standing_freed_margin_usd": 0.0,
+     "standing_margin_recycle_apr_pct": 0.0,
      "tail_sweep_usd": 0.0,
-     "tick_rebalance_cost_usd": 2.9235,
+     "tick_rebalance_cost_usd": 0.0,
      "tier0_lending_apr_pct": 6.0,
-     "tier0_reserve_pct": 44.06,
+     "tier0_reserve_pct": 95.0,
      "uncertainty_adjusted_payback_active": false,
      "venue_breakdown_usd": {
-      "Cash / USDC": 1149.04,
-      "HyperCore Cross-Sectional Alpha": 27576.76,
-      "HyperCore HLP Vault": 21100.23,
-      "HyperCore Perp (CTA)": 25000.27,
-      "HyperEVM + Multi-Chain Lending (Morpho/Fluid)": 140026.05,
-      "HyperEVM Yield Stack": 35150.38
+      "HyperCore Perp (CTA)": 12492.64,
+      "HyperEVM + Multi-Chain Lending (Morpho/Fluid)": 237513.01
      },
      "yield_stack_apr_pct": 10.5,
-     "yield_stack_weight": 0.1406
+     "yield_stack_mix": null,
+     "yield_stack_weight": 0.0
     },
     "shares": 250000.0,
     "sleeve_allocations_usd": {
-     "boros_paper": 0.0,
-     "cex_dex_paper": 0.0,
-     "crisis_cta": 25000.27,
-     "cross_dex_paper": 0.0,
-     "hip3_paper": 0.0,
-     "hlp_savings_reserve": 21100.23,
-     "hyperevm_yield_stack": 35150.38,
-     "metamodel_paper": 0.0,
-     "micro_alpha_paper": 0.0,
-     "mm_as_sleeve": 0.0,
-     "promoted_alpha_pool_paper": 0.0,
-     "spot_perp_paper": 0.0,
-     "stat_arb_paper": 0.0,
-     "tier0_lending_reserve": 110151.21,
-     "xs_clv_pressure_paper": 0.0,
-     "xs_funding_shock_paper": 0.0,
-     "xs_funding_vr_paper": 0.0,
-     "xs_session_vol_paper": 0.0,
-     "xsec_alpha_paper": 58600.64
+     "crisis_cta": 12492.639471853596,
+     "tier0_lending_reserve": 237513.0138769,
+     "xsec_alpha_paper": 0.0
     },
     "sleeve_cum_pnl_usd": {
-     "boros_paper": 0.0,
-     "cex_dex_paper": 0.0,
      "crisis_cta": -7.3606,
-     "cross_dex_paper": 0.0,
-     "hip3_paper": 0.0,
-     "hlp_savings_reserve": 0.0,
-     "hyperevm_yield_stack": 0.0,
-     "metamodel_paper": 0.0,
-     "micro_alpha_paper": 0.0,
-     "mm_as_sleeve": 0.0,
-     "promoted_alpha_pool_paper": 0.0,
-     "spot_perp_paper": 0.0,
-     "stat_arb_paper": 0.0,
      "tier0_lending_reserve": 13.0138,
-     "xs_clv_pressure_paper": 0.0,
-     "xs_funding_shock_paper": 0.0,
-     "xs_funding_vr_paper": 0.0,
-     "xs_session_vol_paper": 0.0,
      "xsec_alpha_paper": 0.0
     },
     "sleeve_pnl_backfill_v1": true,
@@ -1024,10 +860,10 @@
       "tick_pnl_usd": 0.0
      },
      {
-      "actual_weight_pct": 23.44,
-      "allocation_usd": 58600.64,
+      "actual_weight_pct": 0.0,
+      "allocation_usd": 0.0,
       "category": "Market Neutral (XSec)",
-      "drift_pct": 0.0,
+      "drift_pct": -23.44,
       "name": "xsec_alpha_paper",
       "target_weight_pct": 23.44,
       "tick_pnl_usd": 0.0
@@ -1096,37 +932,37 @@
       "tick_pnl_usd": 0.0
      },
      {
-      "actual_weight_pct": 44.06,
-      "allocation_usd": 110151.21,
+      "actual_weight_pct": 95.0,
+      "allocation_usd": 237513.01,
       "category": "Savings / Tier-0 Lending",
-      "drift_pct": 0.0,
+      "drift_pct": 50.94,
       "name": "tier0_lending_reserve",
       "target_weight_pct": 44.06,
       "tick_pnl_usd": 6.507
      },
      {
-      "actual_weight_pct": 8.44,
-      "allocation_usd": 21100.23,
+      "actual_weight_pct": 0.0,
+      "allocation_usd": 0.0,
       "category": "HLP Reserve (<=20%)",
-      "drift_pct": 0.0,
+      "drift_pct": -8.44,
       "name": "hlp_savings_reserve",
       "target_weight_pct": 8.44,
       "tick_pnl_usd": 0.0
      },
      {
-      "actual_weight_pct": 10.0,
-      "allocation_usd": 25000.27,
+      "actual_weight_pct": 5.0,
+      "allocation_usd": 12492.64,
       "category": "Directional CTA",
-      "drift_pct": 0.0,
+      "drift_pct": -5.0,
       "name": "crisis_cta",
       "target_weight_pct": 10.0,
       "tick_pnl_usd": -0.6418
      },
      {
-      "actual_weight_pct": 14.06,
-      "allocation_usd": 35150.38,
+      "actual_weight_pct": 0.0,
+      "allocation_usd": 0.0,
       "category": "HyperEVM Yield Stack (<=15%)",
-      "drift_pct": 0.0,
+      "drift_pct": -14.06,
       "name": "hyperevm_yield_stack",
       "target_weight_pct": 14.06,
       "tick_pnl_usd": 0.0
@@ -1156,21 +992,30 @@
     },
     "tier0_lending_first_ts_ms": 1796014400000,
     "treasury_pool": {
-     "master_tier0_reserve_usd": 110151.21,
+     "master_tier0_reserve_usd": 237513.01,
      "pullback_active_sleeves": [],
      "sleeve_in_centralized_treasury": [],
-     "sleeve_swept_treasury_usd": 29874.84,
+     "sleeve_swept_treasury_usd": 0.0,
      "standalone_sleeves_swept_usd": 26000.0
     },
     "unattributed_pnl_breakdown_usd": {
-     "fee_accrual_rounding_usd": -0.0
+     "fee_accrual_rounding_usd": -0.01
     },
-    "weight_constraints_active": [],
+    "weight_constraints_active": [
+     {
+      "actual_weight": 0.95,
+      "blocked_destination_sleeve": "xsec_alpha_paper",
+      "clamp_reason": "cooldown_active",
+      "sleeve": "tier0_lending_reserve",
+      "target_weight": 0.4406
+     }
+    ],
     "yield_stack_apr_pct": 10.5,
+    "yield_stack_held_mix": {},
     "yield_stack_protocol_weights": {
-     "liminal": 0.1406
+     "liminal": 0.15
     },
-    "yield_stack_weight": 0.1406
+    "yield_stack_weight": 0.0
    }
   },
   "hl_autopilot/ticks.parquet": {
@@ -1234,25 +1079,25 @@
     [
      1796028800000,
      "2026-11-30 08:53 UTC",
-     250002.73,
-     250002.35,
-     1.000011,
-     1.000009,
-     0.0011,
-     0.0009,
-     0.778,
-     -11.25,
-     -11.25,
+     250005.65,
+     250004.98,
+     1.000023,
+     1.00002,
+     0.0023,
+     0.002,
+     1.006,
+     -5.625,
+     -5.625,
      -0.0051,
-     0.0,
      50.94,
-     true,
-     2.9235,
+     50.94,
+     false,
+     0.0,
      0.0,
      6.0,
      false,
      "dev",
-     "0ef1a2753a94",
+     "b6ae302fe3ce",
      0.0571,
      0.0,
      0.0,
@@ -1300,31 +1145,31 @@
  },
  "result": {
   "state": {
-   "accrued_perf_fee_usd": 0.2616,
+   "accrued_perf_fee_usd": 0.5536,
    "actual_weights": {
     "boros_paper": 0.0,
     "cex_dex_paper": 0.0,
-    "crisis_cta": 0.1,
+    "crisis_cta": 0.05,
     "cross_dex_paper": 0.0,
     "hip3_paper": 0.0,
-    "hlp_savings_reserve": 0.0844,
-    "hyperevm_yield_stack": 0.1406,
+    "hlp_savings_reserve": 0.0,
+    "hyperevm_yield_stack": 0.0,
     "metamodel_paper": 0.0,
     "micro_alpha_paper": 0.0,
     "mm_as_sleeve": 0.0,
     "promoted_alpha_pool_paper": 0.0,
     "spot_perp_paper": 0.0,
     "stat_arb_paper": 0.0,
-    "tier0_lending_reserve": 0.4406,
+    "tier0_lending_reserve": 0.95,
     "xs_clv_pressure_paper": 0.0,
     "xs_funding_shock_paper": 0.0,
     "xs_funding_vr_paper": 0.0,
     "xs_session_vol_paper": 0.0,
-    "xsec_alpha_paper": 0.2344
+    "xsec_alpha_paper": 0.0
    },
    "bootstrap_cost_usd": 0.21,
    "build_sha": "dev",
-   "config_hash": "0ef1a2753a94",
+   "config_hash": "b6ae302fe3ce",
    "cta_marks_ts_ms": 1796028800000,
    "cta_state": {
     "assets": {
@@ -1441,7 +1286,7 @@
     "ex_ante_port_ann_vol_pct": null,
     "funding_apr_by_coin": {},
     "funding_cost_fallback_apr_pct": 10.0,
-    "gross_leverage": 1.125,
+    "gross_leverage": 1.1251,
     "idle_collateral_swept_share": 0.0,
     "last_closes": {
      "BTC": 55.26834771623851,
@@ -1458,13 +1303,13 @@
      "SOL": 1796014400000
     },
     "long_peaks": {},
-    "net_exposure": -1.125,
+    "net_exposure": -1.1251,
     "positions_qty": {
-     "BTC": -101.7772555619,
-     "ETH": -101.7772555619,
-     "HYPE": -101.7772555619,
-     "PAXG": -101.7772555619,
-     "SOL": -101.7772555619
+     "BTC": -50.8607258477,
+     "ETH": -50.8607258477,
+     "HYPE": -50.8607258477,
+     "PAXG": -50.8607258477,
+     "SOL": -50.8607258477
     },
     "return_history": [
      {
@@ -1484,14 +1329,14 @@
      "SOL": 55.268348
     },
     "weights": {
-     "BTC": -0.225,
-     "ETH": -0.225,
-     "HYPE": -0.225,
-     "PAXG": -0.225,
-     "SOL": -0.225
+     "BTC": -0.225012,
+     "ETH": -0.225012,
+     "HYPE": -0.225012,
+     "PAXG": -0.225012,
+     "SOL": -0.225012
     }
    },
-   "cum_fee_accrual_rounding_usd": -0.0039,
+   "cum_fee_accrual_rounding_usd": -0.0054,
    "cum_hlp_savings_yield_usd": 0.0,
    "cum_margin_netting_recycle_usd": 0.0,
    "cum_mgmt_fee_on_passive_reserves_usd": 0.0,
@@ -1500,22 +1345,18 @@
    "cum_portable_alpha_net_pnl_usd": 0.0,
    "cum_portable_alpha_opp_cost_usd": 0.0,
    "cum_portable_alpha_rebal_cost_usd": 0.0,
-   "cum_rebalance_cost_usd": 2.9235,
+   "cum_rebalance_cost_usd": 0.0,
    "cum_tier0_lending_yield_usd": 13.0138,
-   "cum_turnover_usd": 127352.88,
+   "cum_turnover_usd": 0.0,
    "cum_yield_collateral_usd": 0.0,
-   "equity_usd": 250002.73,
-   "gross_equity_usd": 250002.73,
-   "gross_return_pct": 0.0011,
-   "gross_share_price": 1.000011,
-   "hlp_last_deposit_ts_ms": 1796028800000,
-   "hlp_tranches": [
-    {
-     "amount_usd": 21100.23,
-     "ts_ms": 1796028800000
-    }
-   ],
-   "hwm_gross_share_price": 1.000011,
+   "cum_yield_stack_switch_cost_usd": 0.0,
+   "equity_usd": 250005.65,
+   "gross_equity_usd": 250005.65,
+   "gross_return_pct": 0.0023,
+   "gross_share_price": 1.000023,
+   "hlp_last_deposit_ts_ms": 0,
+   "hlp_tranches": [],
+   "hwm_gross_share_price": 1.000023,
    "hwm_hurdle_share_price": 1.0,
    "hwm_net_share_price": 1.0,
    "hwm_share_price": 1.0,
@@ -1523,47 +1364,31 @@
    "last_post_rebal_weights": {
     "boros_paper": 0.0,
     "cex_dex_paper": 0.0,
-    "crisis_cta": 0.1,
-    "cross_dex_paper": 0.0,
-    "hip3_paper": 0.0,
-    "hlp_savings_reserve": 0.0844,
-    "hyperevm_yield_stack": 0.1406,
-    "metamodel_paper": 0.0,
-    "micro_alpha_paper": 0.0,
-    "mm_as_sleeve": 0.0,
-    "promoted_alpha_pool_paper": 0.0,
-    "spot_perp_paper": 0.0,
-    "stat_arb_paper": 0.0,
-    "tier0_lending_reserve": 0.4406,
-    "xs_clv_pressure_paper": 0.0,
-    "xs_funding_shock_paper": 0.0,
-    "xs_funding_vr_paper": 0.0,
-    "xs_session_vol_paper": 0.0,
-    "xsec_alpha_paper": 0.2344
-   },
-   "last_rebalance_deltas": {
-    "boros_paper": 0.0,
-    "cex_dex_paper": 0.0,
     "crisis_cta": 0.05,
     "cross_dex_paper": 0.0,
     "hip3_paper": 0.0,
-    "hlp_savings_reserve": 0.0844,
-    "hyperevm_yield_stack": 0.1406,
+    "hlp_savings_reserve": 0.0,
+    "hyperevm_yield_stack": 0.0,
     "metamodel_paper": 0.0,
     "micro_alpha_paper": 0.0,
     "mm_as_sleeve": 0.0,
     "promoted_alpha_pool_paper": 0.0,
     "spot_perp_paper": 0.0,
     "stat_arb_paper": 0.0,
-    "tier0_lending_reserve": -0.5094,
+    "tier0_lending_reserve": 0.95,
     "xs_clv_pressure_paper": 0.0,
     "xs_funding_shock_paper": 0.0,
     "xs_funding_vr_paper": 0.0,
     "xs_session_vol_paper": 0.0,
-    "xsec_alpha_paper": 0.2344
+    "xsec_alpha_paper": 0.0
    },
-   "last_rebalance_ms": 1796028800000,
-   "last_rebalance_ts_ms": 1796028800000,
+   "last_rebalance_deltas": {
+    "crisis_cta": 0.05,
+    "tier0_lending_reserve": -0.1,
+    "xsec_alpha_paper": 0.0
+   },
+   "last_rebalance_ms": 1796000000000,
+   "last_rebalance_ts_ms": 1796000000000,
    "last_sleeve_costs_usd": {
     "xsec_alpha_paper": 40.0
    },
@@ -1582,49 +1407,47 @@
    "last_target_weights": {
     "boros_paper": 0.0,
     "cex_dex_paper": 0.0,
-    "crisis_cta": 0.1,
+    "crisis_cta": 0.05,
     "cross_dex_paper": 0.0,
     "hip3_paper": 0.0,
-    "hlp_savings_reserve": 0.0844,
-    "hyperevm_yield_stack": 0.1406,
+    "hlp_savings_reserve": 0.0,
+    "hyperevm_yield_stack": 0.0,
     "metamodel_paper": 0.0,
     "micro_alpha_paper": 0.0,
     "mm_as_sleeve": 0.0,
     "promoted_alpha_pool_paper": 0.0,
     "spot_perp_paper": 0.0,
     "stat_arb_paper": 0.0,
-    "tier0_lending_reserve": 0.4406,
+    "tier0_lending_reserve": 0.95,
     "xs_clv_pressure_paper": 0.0,
     "xs_funding_shock_paper": 0.0,
     "xs_funding_vr_paper": 0.0,
     "xs_session_vol_paper": 0.0,
-    "xsec_alpha_paper": 0.2344
+    "xsec_alpha_paper": 0.0
    },
    "last_tick_ms": 1796028800000,
-   "look_through_hlp_weight_pct": 8.44,
+   "look_through_hlp_weight_pct": 0.0,
    "nav_guard_deferred_hours": 0.0,
    "nav_guard_pending_ms": null,
    "nav_guard_pending_ret_pct": null,
    "nav_guard_triggers": 0,
-   "net_equity_usd": 250002.35,
-   "net_return_pct": 0.0009,
-   "net_share_price": 1.000009,
+   "net_equity_usd": 250004.98,
+   "net_return_pct": 0.002,
+   "net_share_price": 1.00002,
    "observed_at_utc": "2026-11-30 08:53 UTC",
    "perf_fee_crystallization": "quarter",
    "perf_fee_hurdle_tier0": false,
    "perf_fee_migrated_v2": true,
    "perf_fee_period": "2026-Q4",
    "portable_alpha_overlay_usd": {},
-   "pre_perf_net_equity_usd": 250002.6158,
+   "pre_perf_net_equity_usd": 250005.5358,
    "rebalance_cost_reconciliation_adj_usd": 0.21,
-   "rebalance_reasons": {
-    "weight_drift": 1
-   },
+   "rebalance_reasons": {},
    "rebalance_skip_counts": {
-    "cooldown_active": 1
+    "cooldown_active": 2
    },
-   "rebalances_count": 1,
-   "reconstructed_cum_rebalance_cost_usd": 3.1335,
+   "rebalances_count": 0,
+   "reconstructed_cum_rebalance_cost_usd": 0.21,
    "risk_telemetry": {
     "attributed_sleeve_fees_usd": 0.0,
     "bleeding_scaleup_blocks": {},
@@ -1633,39 +1456,37 @@
      "cex_locked_margin_usd": 0,
      "cex_yield_margin_usd": 0.0,
      "effective_haircut_pct": 9.5,
-     "est_gross_notional_usd": 55702.06,
+     "est_gross_notional_usd": 14055.47,
      "hard_margin_cap_breached": false,
-     "hc_locked_margin_usd": 33201.82,
+     "hc_locked_margin_usd": 2811.09,
      "liquidation_guard_active": false,
-     "maintenance_margin_usd": 1392.55,
-     "margin_utilization_pct": 13.28,
-     "net_hc_collateral_margin_usd": 33201.82,
+     "maintenance_margin_usd": 351.39,
+     "margin_utilization_pct": 1.12,
+     "net_hc_collateral_margin_usd": 2811.09,
      "per_sleeve_incremental_apr_pct": {
-      "crisis_cta": 0.8651,
-      "xsec_alpha_paper": 1.8094
+      "crisis_cta": 0.8652
      },
      "per_sleeve_locked_margin_usd": {
-      "crisis_cta": 5625.06,
-      "xsec_alpha_paper": 27576.76
+      "crisis_cta": 2811.09
      },
-     "portfolio_incremental_apr_pct": 0.5106,
-     "portfolio_nav_usd": 250002.73,
-     "post_haircut_margin_credit_usd": 84247.87,
-     "raw_collateral_usd": 33201.82,
+     "portfolio_incremental_apr_pct": 0.0432,
+     "portfolio_nav_usd": 250005.65,
+     "post_haircut_margin_credit_usd": 64342.68,
+     "raw_collateral_usd": 2811.09,
      "recycled_hc_margin_usd": 0.0,
      "standing_margin_netting_recycle_enabled": false,
-     "stressed_margin_credit_usd": 81923.75,
-     "stressed_mmr_coverage_x": 58.83,
-     "susde_usd": 16600.91,
+     "stressed_margin_credit_usd": 64145.9,
+     "stressed_mmr_coverage_x": 99.0,
+     "susde_usd": 1405.55,
      "tick_margin_netting_recycle_usd": 0.0,
      "tick_yield_collateral_usd": 0.0,
-     "total_locked_margin_usd": 33201.82,
-     "usdh_tbill_usd": 16600.91,
+     "total_locked_margin_usd": 2811.09,
+     "usdh_tbill_usd": 1405.55,
      "yield_bearing_margin_enabled": false
     },
     "circuit_breaker_halted": false,
     "circuit_breaker_reason": "",
-    "cta_directional_exposure_pct": -11.25,
+    "cta_directional_exposure_pct": -5.625,
     "cta_net_ret_pct": -0.0051,
     "cusum_decay_brake": {
      "braked_sleeves": [],
@@ -1677,7 +1498,7 @@
     },
     "dd_brake_actions": {},
     "delta_expected_daily_net_carry_usd": 10.8837,
-    "directional_sleeve_pct": 10.0,
+    "directional_sleeve_pct": 5.0,
     "dust_unwound_sleeves": [],
     "dynamic_idle_floor_release": {
      "adjusted_floors": {},
@@ -1688,7 +1509,7 @@
     },
     "emergency_breach_triggers": [],
     "est_rebalance_cost_before_netting_usd": 3.4471,
-    "est_rebalance_cost_usd": 2.9235,
+    "est_rebalance_cost_usd": 55.6497,
     "expected_7d_yield_uplift_usd": 76.186,
     "expected_apr_breakdown": {
      "crisis_cta": {
@@ -1718,46 +1539,46 @@
       "source": "model"
      }
     },
-    "gross_leverage": 0.778,
-    "hlp_lockup_active": true,
+    "gross_leverage": 1.006,
+    "hlp_lockup_active": false,
     "hlp_lockup_blocked_weight_pct": 0.0,
-    "hlp_lockup_remaining_hours": 96.0,
+    "hlp_lockup_remaining_hours": 0.0,
     "hlp_reserve_apr_pct": 9.0,
-    "hlp_reserve_pct": 8.44,
+    "hlp_reserve_pct": 0.0,
     "hours_since_last_rebalance": 8.0,
     "hwm_hurdle_share_price": 1.0,
     "incomplete_fee_sleeves": [],
-    "l1_weight_drift_pct": 0.0,
-    "leverage_30d_avg": 0.892,
+    "l1_weight_drift_pct": 101.88,
+    "leverage_30d_avg": 1.006,
     "leverage_30d_max": 1.006,
     "liquidity_ladder": {
-     "t0_instant_pct": 56.47,
-     "t0_instant_usd": 141175.09,
-     "t1h_liquid_pct": 35.09,
-     "t1h_liquid_usd": 87727.41,
-     "t4d_locked_pct": 8.44,
-     "t4d_locked_usd": 21100.23,
-     "total_usd": 250002.73
+     "t0_instant_pct": 95.0,
+     "t0_instant_usd": 237513.01,
+     "t1h_liquid_pct": 5.0,
+     "t1h_liquid_usd": 12492.64,
+     "t4d_locked_pct": 0.0,
+     "t4d_locked_usd": 0.0,
+     "total_usd": 250005.65
     },
-    "look_through_hlp_weight_pct": 8.44,
-    "matched_internal_volume_usd": 5625.06,
-    "max_weight_drift_pct": 0.0,
+    "look_through_hlp_weight_pct": 0.0,
+    "matched_internal_volume_usd": 0.0,
+    "max_weight_drift_pct": 50.94,
     "mgmt_fee_annual_pct": 1.0,
     "mgmt_fee_base_mult": 0.05,
     "min_rebalance_interval_hours": 24.0,
     "nav_guard_reason": "",
     "nav_guard_triggered": false,
     "net_delta_vector": {
-     "BTC": 17355.58,
-     "ETH": -5625.06,
-     "HYPE": -5625.06,
-     "PAXG": -5625.06,
-     "SOL": -5625.06
+     "BTC": -2810.99,
+     "ETH": -2810.99,
+     "HYPE": -2810.99,
+     "PAXG": -2810.99,
+     "SOL": -2810.99
     },
-    "net_directional_exposure_pct": -11.25,
-    "netted_notional_usd": 11250.12,
-    "netting_efficiency_pct": 22.01,
-    "netting_fee_savings_usd": 5.6251,
+    "net_directional_exposure_pct": -5.625,
+    "netted_notional_usd": 0.0,
+    "netting_efficiency_pct": 0.0,
+    "netting_fee_savings_usd": 0.0,
     "perf_fee_hurdle_tier0": false,
     "perf_fee_pct": 10.0,
     "point_delta_expected_daily_net_carry_usd": 10.8837,
@@ -1769,9 +1590,9 @@
      "cum_overlay_rebal_cost_usd": 0.0,
      "dd_brake_mult": 0.0,
      "enabled": false,
-     "ex_ante_port_vol_pct": 3.069,
+     "ex_ante_port_vol_pct": 0.6,
      "governor_mult": 0.0,
-     "liquid_tier0_share_pct": 63.76,
+     "liquid_tier0_share_pct": 98.88,
      "mmr_guard_mult": 0.0,
      "overlay_total_usd": 0,
      "overlay_total_weight_pct": 0.0,
@@ -1790,13 +1611,13 @@
      "tick_overlay_turnover_usd": 0.0,
      "vol_governor_mult": 0.0,
      "zero_netting_margin_mult": 0.0,
-     "zero_netting_margin_util_pct": 13.28,
-     "zero_netting_stressed_mmr_x": 58.83
+     "zero_netting_margin_util_pct": 1.12,
+     "zero_netting_stressed_mmr_x": 99.0
     },
     "pre_rebalance_l1_drift_pct": 101.88,
     "pre_rebalance_max_drift_pct": 50.94,
-    "pretrade_estimated_fee_savings_usd": 2.8141,
-    "pretrade_netting_efficiency_pct": 15.19,
+    "pretrade_estimated_fee_savings_usd": 0.0,
+    "pretrade_netting_efficiency_pct": 0.0,
     "promoted_alpha_pool_graduation": {
      "active_models": 0,
      "autopilot_actual_weight_pct": 0.0,
@@ -1889,12 +1710,12 @@
     "rebalance_flow_netting_efficiency_pct": 15.19,
     "rebalance_flow_netting_fee_savings_usd": 0.5236,
     "rebalance_l1_deadband_pct": 10.0,
-    "rebalance_payback_days_est": 0.27,
-    "rebalance_payback_ok": true,
-    "rebalance_reason": "deadband_drift(50.94%)",
-    "rebalance_skip_reason": "",
-    "rebalanced_this_tick": true,
-    "reserve_sleeve_pct": 66.56,
+    "rebalance_payback_days_est": 5.11,
+    "rebalance_payback_ok": false,
+    "rebalance_reason": "",
+    "rebalance_skip_reason": "cooldown_active",
+    "rebalanced_this_tick": false,
+    "reserve_sleeve_pct": 95.0,
     "smart_autopilot": {
      "features": {
       "btc_dvol": 55.0,
@@ -1921,65 +1742,30 @@
       }
      }
     },
-    "standing_freed_margin_usd": 4500.05,
-    "standing_margin_recycle_apr_pct": 0.108,
+    "standing_freed_margin_usd": 0.0,
+    "standing_margin_recycle_apr_pct": 0.0,
     "tail_sweep_usd": 0.0,
-    "tick_rebalance_cost_usd": 2.9235,
+    "tick_rebalance_cost_usd": 0.0,
     "tier0_lending_apr_pct": 6.0,
-    "tier0_reserve_pct": 44.06,
+    "tier0_reserve_pct": 95.0,
     "uncertainty_adjusted_payback_active": false,
     "venue_breakdown_usd": {
-     "Cash / USDC": 1149.04,
-     "HyperCore Cross-Sectional Alpha": 27576.76,
-     "HyperCore HLP Vault": 21100.23,
-     "HyperCore Perp (CTA)": 25000.27,
-     "HyperEVM + Multi-Chain Lending (Morpho/Fluid)": 140026.05,
-     "HyperEVM Yield Stack": 35150.38
+     "HyperCore Perp (CTA)": 12492.64,
+     "HyperEVM + Multi-Chain Lending (Morpho/Fluid)": 237513.01
     },
     "yield_stack_apr_pct": 10.5,
-    "yield_stack_weight": 0.1406
+    "yield_stack_mix": null,
+    "yield_stack_weight": 0.0
    },
    "shares": 250000.0,
    "sleeve_allocations_usd": {
-    "boros_paper": 0.0,
-    "cex_dex_paper": 0.0,
-    "crisis_cta": 25000.27,
-    "cross_dex_paper": 0.0,
-    "hip3_paper": 0.0,
-    "hlp_savings_reserve": 21100.23,
-    "hyperevm_yield_stack": 35150.38,
-    "metamodel_paper": 0.0,
-    "micro_alpha_paper": 0.0,
-    "mm_as_sleeve": 0.0,
-    "promoted_alpha_pool_paper": 0.0,
-    "spot_perp_paper": 0.0,
-    "stat_arb_paper": 0.0,
-    "tier0_lending_reserve": 110151.21,
-    "xs_clv_pressure_paper": 0.0,
-    "xs_funding_shock_paper": 0.0,
-    "xs_funding_vr_paper": 0.0,
-    "xs_session_vol_paper": 0.0,
-    "xsec_alpha_paper": 58600.64
+    "crisis_cta": 12492.639471853596,
+    "tier0_lending_reserve": 237513.0138769,
+    "xsec_alpha_paper": 0.0
    },
    "sleeve_cum_pnl_usd": {
-    "boros_paper": 0.0,
-    "cex_dex_paper": 0.0,
     "crisis_cta": -7.3606,
-    "cross_dex_paper": 0.0,
-    "hip3_paper": 0.0,
-    "hlp_savings_reserve": 0.0,
-    "hyperevm_yield_stack": 0.0,
-    "metamodel_paper": 0.0,
-    "micro_alpha_paper": 0.0,
-    "mm_as_sleeve": 0.0,
-    "promoted_alpha_pool_paper": 0.0,
-    "spot_perp_paper": 0.0,
-    "stat_arb_paper": 0.0,
     "tier0_lending_reserve": 13.0138,
-    "xs_clv_pressure_paper": 0.0,
-    "xs_funding_shock_paper": 0.0,
-    "xs_funding_vr_paper": 0.0,
-    "xs_session_vol_paper": 0.0,
     "xsec_alpha_paper": 0.0
    },
    "sleeve_pnl_backfill_v1": true,
@@ -2050,10 +1836,10 @@
      "tick_pnl_usd": 0.0
     },
     {
-     "actual_weight_pct": 23.44,
-     "allocation_usd": 58600.64,
+     "actual_weight_pct": 0.0,
+     "allocation_usd": 0.0,
      "category": "Market Neutral (XSec)",
-     "drift_pct": 0.0,
+     "drift_pct": -23.44,
      "name": "xsec_alpha_paper",
      "target_weight_pct": 23.44,
      "tick_pnl_usd": 0.0
@@ -2122,37 +1908,37 @@
      "tick_pnl_usd": 0.0
     },
     {
-     "actual_weight_pct": 44.06,
-     "allocation_usd": 110151.21,
+     "actual_weight_pct": 95.0,
+     "allocation_usd": 237513.01,
      "category": "Savings / Tier-0 Lending",
-     "drift_pct": 0.0,
+     "drift_pct": 50.94,
      "name": "tier0_lending_reserve",
      "target_weight_pct": 44.06,
      "tick_pnl_usd": 6.507
     },
     {
-     "actual_weight_pct": 8.44,
-     "allocation_usd": 21100.23,
+     "actual_weight_pct": 0.0,
+     "allocation_usd": 0.0,
      "category": "HLP Reserve (<=20%)",
-     "drift_pct": 0.0,
+     "drift_pct": -8.44,
      "name": "hlp_savings_reserve",
      "target_weight_pct": 8.44,
      "tick_pnl_usd": 0.0
     },
     {
-     "actual_weight_pct": 10.0,
-     "allocation_usd": 25000.27,
+     "actual_weight_pct": 5.0,
+     "allocation_usd": 12492.64,
      "category": "Directional CTA",
-     "drift_pct": 0.0,
+     "drift_pct": -5.0,
      "name": "crisis_cta",
      "target_weight_pct": 10.0,
      "tick_pnl_usd": -0.6418
     },
     {
-     "actual_weight_pct": 14.06,
-     "allocation_usd": 35150.38,
+     "actual_weight_pct": 0.0,
+     "allocation_usd": 0.0,
      "category": "HyperEVM Yield Stack (<=15%)",
-     "drift_pct": 0.0,
+     "drift_pct": -14.06,
      "name": "hyperevm_yield_stack",
      "target_weight_pct": 14.06,
      "tick_pnl_usd": 0.0
@@ -2182,21 +1968,30 @@
    },
    "tier0_lending_first_ts_ms": 1796014400000,
    "treasury_pool": {
-    "master_tier0_reserve_usd": 110151.21,
+    "master_tier0_reserve_usd": 237513.01,
     "pullback_active_sleeves": [],
     "sleeve_in_centralized_treasury": [],
-    "sleeve_swept_treasury_usd": 29874.84,
+    "sleeve_swept_treasury_usd": 0.0,
     "standalone_sleeves_swept_usd": 26000.0
    },
    "unattributed_pnl_breakdown_usd": {
-    "fee_accrual_rounding_usd": -0.0
+    "fee_accrual_rounding_usd": -0.01
    },
-   "weight_constraints_active": [],
+   "weight_constraints_active": [
+    {
+     "actual_weight": 0.95,
+     "blocked_destination_sleeve": "xsec_alpha_paper",
+     "clamp_reason": "cooldown_active",
+     "sleeve": "tier0_lending_reserve",
+     "target_weight": 0.4406
+    }
+   ],
    "yield_stack_apr_pct": 10.5,
+   "yield_stack_held_mix": {},
    "yield_stack_protocol_weights": {
-    "liminal": 0.1406
+    "liminal": 0.15
    },
-   "yield_stack_weight": 0.1406
+   "yield_stack_weight": 0.0
   }
  }
 }

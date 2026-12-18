@@ -267,6 +267,18 @@ class AutopilotConfig:
     yield_stack_min_apr_pct: float = 5.8
     yield_stack_max_peg_discount_bps: float = 50.0
     yield_stack_min_liq_buffer_pct: float = 20.0
+    # Moving capital into or out of the Yield Stack is not free: bridges off HyperEVM, Pendle PT AMM swaps
+    # and synthetic-dollar mint/redeem fees. One-way cost charged on |delta weight| of the stack at rebalance
+    # (0 = legacy: the stack counted as a free reserve).
+    yield_stack_rebalance_cost_bps: float = 15.0
+    # Hold the protocol mix inside the stack between ticks instead of re-optimizing it every hour at zero
+    # cost. The mix moves to the excess-APR target only when the APR uplift repays the switch cost within
+    # ``yield_stack_switch_payback_days``, or when a held protocol drops out of the snapshot or breaches its
+    # issuer cap by more than ``yield_stack_cap_tolerance`` (relative).
+    hold_yield_stack_mix: bool = True
+    yield_stack_switch_cost_bps: float = 15.0  # One-way cost on each protocol's |delta share| of the stack
+    yield_stack_switch_payback_days: float = 14.0
+    yield_stack_cap_tolerance: float = 0.05
     sleeve_dd_warn_pct: float = 2.0
     sleeve_dd_stop_pct: float = 4.0
     # 14-day Mainnet Go-Live Gate scaling for stat_arb_paper (12-18%) & micro_alpha_paper (3-5%)

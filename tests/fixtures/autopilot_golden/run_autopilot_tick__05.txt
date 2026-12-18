@@ -91,7 +91,7 @@
     },
     "bootstrap_cost_usd": 0.0,
     "build_sha": "dev",
-    "config_hash": "7f2122ba37d6",
+    "config_hash": "1483085d3a77",
     "cta_marks_ts_ms": 1796640000000,
     "cta_state": {
      "assets": {
@@ -243,6 +243,7 @@
     "cum_tier0_lending_yield_usd": 47.1918,
     "cum_turnover_usd": 0.0,
     "cum_yield_collateral_usd": 0.0,
+    "cum_yield_stack_switch_cost_usd": 0.0,
     "equity_usd": 250047.19,
     "gross_equity_usd": 250047.19,
     "gross_return_pct": 0.0189,
@@ -399,7 +400,7 @@
      },
      "emergency_breach_triggers": [],
      "est_rebalance_cost_before_netting_usd": 18.7535,
-     "est_rebalance_cost_usd": 18.7535,
+     "est_rebalance_cost_usd": 117.2096,
      "expected_7d_yield_uplift_usd": 117.4071,
      "expected_apr_breakdown": {
       "cex_dex_paper": {
@@ -597,7 +598,7 @@
      "rebalance_flow_netting_efficiency_pct": 0.0,
      "rebalance_flow_netting_fee_savings_usd": 0.0,
      "rebalance_l1_deadband_pct": 8.0,
-     "rebalance_payback_days_est": 1.12,
+     "rebalance_payback_days_est": 6.99,
      "rebalance_payback_ok": true,
      "rebalance_reason": "",
      "rebalance_skip_reason": "cooldown_active",
@@ -640,6 +641,7 @@
       "HyperEVM + Multi-Chain Lending (Morpho/Fluid)": 250047.19
      },
      "yield_stack_apr_pct": 11.1,
+     "yield_stack_mix": null,
      "yield_stack_weight": 0.0
     },
     "sleeve_allocations_usd": {
@@ -867,6 +869,7 @@
      }
     ],
     "yield_stack_apr_pct": 11.1,
+    "yield_stack_held_mix": {},
     "yield_stack_protocol_weights": {
      "liminal": 0.35
     },
@@ -929,7 +932,7 @@
      6.89,
      false,
      "dev",
-     "7f2122ba37d6"
+     "1483085d3a77"
     ]
    ]
   },
@@ -1009,7 +1012,7 @@
    },
    "bootstrap_cost_usd": 0.0,
    "build_sha": "dev",
-   "config_hash": "7f2122ba37d6",
+   "config_hash": "1483085d3a77",
    "cta_marks_ts_ms": 1796640000000,
    "cta_state": {
     "assets": {
@@ -1161,6 +1164,7 @@
    "cum_tier0_lending_yield_usd": 47.1918,
    "cum_turnover_usd": 0.0,
    "cum_yield_collateral_usd": 0.0,
+   "cum_yield_stack_switch_cost_usd": 0.0,
    "equity_usd": 250047.19,
    "gross_equity_usd": 250047.19,
    "gross_return_pct": 0.0189,
@@ -1317,7 +1321,7 @@
     },
     "emergency_breach_triggers": [],
     "est_rebalance_cost_before_netting_usd": 18.7535,
-    "est_rebalance_cost_usd": 18.7535,
+    "est_rebalance_cost_usd": 117.2096,
     "expected_7d_yield_uplift_usd": 117.4071,
     "expected_apr_breakdown": {
      "cex_dex_paper": {
@@ -1515,7 +1519,7 @@
     "rebalance_flow_netting_efficiency_pct": 0.0,
     "rebalance_flow_netting_fee_savings_usd": 0.0,
     "rebalance_l1_deadband_pct": 8.0,
-    "rebalance_payback_days_est": 1.12,
+    "rebalance_payback_days_est": 6.99,
     "rebalance_payback_ok": true,
     "rebalance_reason": "",
     "rebalance_skip_reason": "cooldown_active",
@@ -1558,6 +1562,7 @@
      "HyperEVM + Multi-Chain Lending (Morpho/Fluid)": 250047.19
     },
     "yield_stack_apr_pct": 11.1,
+    "yield_stack_mix": null,
     "yield_stack_weight": 0.0
    },
    "sleeve_allocations_usd": {
@@ -1785,6 +1790,7 @@
     }
    ],
    "yield_stack_apr_pct": 11.1,
+   "yield_stack_held_mix": {},
    "yield_stack_protocol_weights": {
     "liminal": 0.35
    },

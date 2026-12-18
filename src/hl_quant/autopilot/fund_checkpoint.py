@@ -13,6 +13,7 @@ from hl_quant.autopilot.risk_budget import (
     loss_budget,
 )
 from hl_quant.autopilot.tick_inputs import TickContext, TickMarket
+from hl_quant.common.io import dict_or_empty
 from hl_quant.common.num import as_float, as_int
 from hl_quant.hl_capital_efficiency import compute_yield_collateral_layer
 from hl_quant.hl_portfolio_netting import build_autopilot_netting_snapshot
@@ -110,6 +111,28 @@ def _record_portfolio(
             "yield_stack_weight": summary.yield_stack_weight,
             "yield_stack_apr_pct": summary.yield_stack_apr_pct,
             "yield_stack_protocol_weights": summary.ys_proto_weights,
+            # Shares of the stack per issuer group that the next tick accrues on (see resolve_yield_stack_mix).
+            # Cleared when the stack is empty, so a later re-entry starts from the target instead of a stale mix.
+            **(
+                {
+                    "yield_stack_held_mix": (
+                        {}
+                        if as_float(gross.alloc_usd.get("hyperevm_yield_stack")) <= 0.0
+                        else (
+                            dict(book.ys_mix.fractions)
+                            if book.ys_mix is not None
+                            else dict_or_empty(state.get("yield_stack_held_mix"))
+                        )
+                    ),
+                    "cum_yield_stack_switch_cost_usd": round(
+                        as_float(state.get("cum_yield_stack_switch_cost_usd"), 0.0)
+                        + (book.ys_mix.switch_cost_usd if book.ys_mix is not None else 0.0),
+                        4,
+                    ),
+                }
+                if cfg.hold_yield_stack_mix
+                else {}
+            ),
             "treasury_pool": summary.treasury_pool_summary,
             "sleeve_allocations_usd": gross.alloc_usd,
             "last_sleeve_equities": book.last_eq_map,
@@ -145,6 +168,11 @@ def _record_portfolio(
                 "look_through_hlp_weight_pct": summary.look_through_hlp_weight_pct,
                 "yield_stack_weight": summary.yield_stack_weight,
                 "yield_stack_apr_pct": summary.yield_stack_apr_pct,
+                **(
+                    {"yield_stack_mix": book.ys_mix.diagnostics() if book.ys_mix is not None else None}
+                    if cfg.hold_yield_stack_mix
+                    else {}
+                ),
                 "reserve_sleeve_pct": round(
                     (
                         actual_weights.get("tier0_lending_reserve", 0.0)

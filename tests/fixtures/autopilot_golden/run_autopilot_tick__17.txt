@@ -97,7 +97,7 @@
      0.0,
      231966.03,
      "dev",
-     "69576df6aaea",
+     "d72ba200ec34",
      "{\"boros_paper\": 0.0, \"cex_dex_paper\": 0.0, \"crisis_cta\": 0.0, \"cross_dex_paper\": 0.0, \"hip3_paper\": 0.0, \"hlp_savings_reserve\": 0.097, \"metamodel_paper\": 0.0, \"micro_alpha_paper\": 0.0, \"mm_as_sleeve\": 0.0, \"promoted_alpha_pool_paper\": 0.0, \"spot_perp_paper\": 0.3534, \"stat_arb_paper\": 0.0, \"tier0_lending_reserve\": 0.5496, \"xs_clv_pressure_paper\": 0.0, \"xs_funding_shock_paper\": 0.0, \"xs_funding_vr_paper\": 0.0, \"xs_session_vol_paper\": 0.0, \"xsec_alpha_paper\": 0.0}",
      "{\"boros_paper\": 0.0, \"cex_dex_paper\": 0.0, \"crisis_cta\": 0.0, \"cross_dex_paper\": 0.0, \"hip3_paper\": 0.0, \"hlp_savings_reserve\": 0.097, \"metamodel_paper\": 0.0, \"micro_alpha_paper\": 0.0, \"mm_as_sleeve\": 0.0, \"promoted_alpha_pool_paper\": 0.0, \"spot_perp_paper\": 0.4, \"stat_arb_paper\": 0.0, \"tier0_lending_reserve\": 0.503, \"xs_clv_pressure_paper\": 0.0, \"xs_funding_shock_paper\": 0.0, \"xs_funding_vr_paper\": 0.0, \"xs_session_vol_paper\": 0.0, \"xsec_alpha_paper\": 0.0}"
     ]
@@ -128,7 +128,7 @@
     },
     "bootstrap_cost_usd": 50.0,
     "build_sha": "dev",
-    "config_hash": "69576df6aaea",
+    "config_hash": "d72ba200ec34",
     "cta_marks_ts_ms": 1790812800000,
     "cta_state": {
      "assets": {
@@ -284,6 +284,7 @@
     "cum_tier0_lending_yield_usd": 8.7313,
     "cum_turnover_usd": 10809.62,
     "cum_yield_collateral_usd": 0.0,
+    "cum_yield_stack_switch_cost_usd": 0.0,
     "equity_usd": 231966.03,
     "gross_equity_usd": 231966.03,
     "gross_return_pct": -7.2136,
@@ -675,6 +676,7 @@
       "HyperEVM + Multi-Chain Lending (Morpho/Fluid)": 116679.75
      },
      "yield_stack_apr_pct": 0.0,
+     "yield_stack_mix": null,
      "yield_stack_weight": 0.0
     },
     "sleeve_allocations_usd": {
@@ -926,6 +928,7 @@
      }
     ],
     "yield_stack_apr_pct": 0.0,
+    "yield_stack_held_mix": {},
     "yield_stack_protocol_weights": {},
     "yield_stack_weight": 0.0
    }
@@ -1065,7 +1068,7 @@
      5.0,
      false,
      "dev",
-     "69576df6aaea",
+     "d72ba200ec34",
      0.0,
      0.0,
      0.0,
@@ -1107,7 +1110,7 @@
    },
    "bootstrap_cost_usd": 50.0,
    "build_sha": "dev",
-   "config_hash": "69576df6aaea",
+   "config_hash": "d72ba200ec34",
    "cta_marks_ts_ms": 1790812800000,
    "cta_state": {
     "assets": {
@@ -1263,6 +1266,7 @@
    "cum_tier0_lending_yield_usd": 8.7313,
    "cum_turnover_usd": 10809.62,
    "cum_yield_collateral_usd": 0.0,
+   "cum_yield_stack_switch_cost_usd": 0.0,
    "equity_usd": 231966.03,
    "gross_equity_usd": 231966.03,
    "gross_return_pct": -7.2136,
@@ -1654,6 +1658,7 @@
      "HyperEVM + Multi-Chain Lending (Morpho/Fluid)": 116679.75
     },
     "yield_stack_apr_pct": 0.0,
+    "yield_stack_mix": null,
     "yield_stack_weight": 0.0
    },
    "sleeve_allocations_usd": {
@@ -1905,6 +1910,7 @@
     }
    ],
    "yield_stack_apr_pct": 0.0,
+   "yield_stack_held_mix": {},
    "yield_stack_protocol_weights": {},
    "yield_stack_weight": 0.0
   }
