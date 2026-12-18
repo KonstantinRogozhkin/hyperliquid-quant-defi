@@ -312,3 +312,26 @@ def test_golden_snapshot_is_portable_and_secret_free() -> None:
         for job in scenario["jobs"]:
             for token in job["command"] + (job["command_telegram"] or []):
                 assert _FAKE_KEY not in token and _FAKE_ADDR not in token
+
+
+def test_executor_side_mm_audit_never_points_at_the_live_mm_account(tmp_path: Path) -> None:
+    """``--mm-audit-log`` marks MM orders that share the *executor's* address (foreign oids/coins).
+
+    The live MM (``mm_testnet_live``) quotes on its own wallet or sub-account. Pointing an executor-side
+    job at its audit would drop the MM coins (BTC/ETH) from the executor's targets and count them as
+    known on an account where they never trade.
+    """
+    jobs = {j.name: j for j in sched.build_job_specs()}
+    live_cmd = jobs["mm_testnet_live"].build_command(Path("/repo"), tmp_path, False)
+    live_dir = live_cmd[live_cmd.index("--output-dir") + 1]
+    assert live_dir == str(tmp_path / "paper/hl_mm_testnet_live")
+    checked = 0
+    for job in jobs.values():
+        cmd = job.build_command(Path("/repo"), tmp_path, False)
+        if "--mm-audit-log" not in cmd:
+            continue
+        checked += 1
+        mm_log = cmd[cmd.index("--mm-audit-log") + 1]
+        assert not mm_log.startswith(live_dir), (job.name, mm_log)
+        assert mm_log == str(tmp_path / "paper/hl_mm_testnet/mm_audit.jsonl"), job.name
+    assert checked >= 3  # testnet_executor, testnet_orphan_watchdog, testnet_attribution

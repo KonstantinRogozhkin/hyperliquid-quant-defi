@@ -7,7 +7,7 @@
  "execution_core.py": 96,
  "execution_stress.py": 432,
  "funding_arb.py": 367,
- "hl_activity_log.py": 775,
+ "hl_activity_log.py": 772,
  "hl_allocation_archive.py": 311,
  "hl_analytics_risk.py": 251,
  "hl_autopilot.py": 432,

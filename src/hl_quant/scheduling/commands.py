@@ -392,6 +392,8 @@ def job_command_builders(py: str, param_defaults: Mapping[str, str]) -> SimpleNa
             str(data_dir / "paper/hl_testnet_audit.jsonl"),
             "--hwm-state",
             str(data_dir / "paper/hl_testnet_hwm.json"),
+            # Orders of an MM sharing the executor's address. Deliberately NOT ``hl_mm_testnet_live/``:
+            # the live MM runs on its own account, and its coins must not leave the executor's targets.
             "--mm-audit-log",
             str(data_dir / "paper/hl_mm_testnet/mm_audit.jsonl"),
             "--onchain-events-json",
