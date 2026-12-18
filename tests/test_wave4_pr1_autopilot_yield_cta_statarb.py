@@ -857,7 +857,7 @@ def test_hype_30d_funding_smoothing_applies_to_negative_and_zero_history() -> No
             assert loop_row.allocatable is False
 
 
-def test_inv06_legacy_itd_vs_24h_clarity_inv12_all_time_dd_and_api_etag_304(tmp_path: Path) -> None:
+def test_inv06_legacy_itd_vs_24h_clarity_inv12_all_time_dd_and_api_etag_304(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """INV-06 marks legacy-only 24h fallback as WARN with [itd_fallback], INV-12 surfaces all-time DD, and heavy routes support ETag/304."""
     from fastapi.testclient import TestClient
 
@@ -927,8 +927,25 @@ def test_inv06_legacy_itd_vs_24h_clarity_inv12_all_time_dd_and_api_etag_304(tmp_
     assert "cap_loss=6.24%" in inv12["message"]
     assert inv12["evidence"]["drawdown_from_peak_pct"] == pytest.approx(6.85)
 
-    # ETag + If-None-Match -> 304 Not Modified while preserving Cache-Control: no-store
-    app = api_app.create_app(data_root=tmp_path, build_sha="testsha")
+    # ETag + If-None-Match -> 304 Not Modified while preserving Cache-Control: no-store.
+    # ETags include TTL time buckets: freeze the API clocks (and skip the background warmup) so a bucket
+    # boundary between the two requests on a slow CI runner cannot turn the 304 into a 200.
+    import importlib
+    import time as _real_time
+    import types
+
+    frozen = types.SimpleNamespace(**{k: getattr(_real_time, k) for k in dir(_real_time) if not k.startswith("_")})
+    frozen.time = lambda: 1_800_000_000.0
+    frozen.monotonic = lambda: 100_000.0
+    for mod_name in ("hl_quant.api.app", "hl_quant.api.context", "hl_quant.api.freshness",
+                     "hl_quant.api.analytics_cache", "hl_quant.api.subroute_cache", "hl_quant.api.routers.overview"):
+        try:
+            mod = importlib.import_module(mod_name)
+        except ImportError:
+            continue
+        if getattr(mod, "time", None) is _real_time:
+            monkeypatch.setattr(mod, "time", frozen)
+    app = api_app.create_app(data_root=tmp_path, build_sha="testsha", warmup=False)
     client = TestClient(app)
     for ep in ("/api/v1/overview", "/api/v1/analytics", "/api/v1/diagnostics/doctor", "/api/v1/autopilot/attribution"):
         r1 = client.get(ep)
