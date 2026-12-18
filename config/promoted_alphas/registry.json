@@ -1,6 +1,86 @@
 {
-  "last_replenished_date_utc": "2026-12-17",
+  "last_replenished_date_utc": "2026-12-18",
   "models": [
+    {
+      "code_sha256": "c26bec71875916a8839c59788931bc0e90efe4eb51337a5a7c7ab58e0026689b",
+      "direction": "whale_ats_flow",
+      "metrics": {
+        "btc_corr": -0.072,
+        "fwd_7d_sharpe": 2.821,
+        "novelty_deg": 79.0,
+        "oou_stressed_sharpe": 1.207,
+        "t0_lag1h_sharpe": 2.356,
+        "t0_stressed_sharpe": 2.379
+      },
+      "name": "whale_ats_migration_72h_336h_v1",
+      "pinned": true,
+      "promoted_at_utc": "2026-12-18T14:20:00Z",
+      "public_id": "hl_curated_whale_ats_v1",
+      "stage_verified": "multi_era_540d_oou_passed",
+      "status": "active",
+      "tier": "shadow",
+      "venue_mode": "hl_single_venue"
+    },
+    {
+      "code_sha256": "6257615d9707759ccce5d74de10c47aae385d2c99fef386580b621aa52ed71dc",
+      "direction": "intraday_structure",
+      "metrics": {
+        "btc_corr": -0.1,
+        "fwd_7d_sharpe": 1.836,
+        "novelty_deg": 80.8,
+        "oou_stressed_sharpe": 1.145,
+        "t0_lag1h_sharpe": 2.213,
+        "t0_stressed_sharpe": 2.151
+      },
+      "name": "parkinson_closevol_efficiency_168h_v1",
+      "pinned": true,
+      "promoted_at_utc": "2026-12-18T14:20:00Z",
+      "public_id": "hl_curated_parkinson_eff_v1",
+      "stage_verified": "multi_era_540d_oou_passed",
+      "status": "active",
+      "tier": "shadow",
+      "venue_mode": "hl_single_venue"
+    },
+    {
+      "code_sha256": "1e907401839b57f540abb3cdde18770fab7c0069590d3ac22f8b34dea93a457d",
+      "direction": "downside_convexity",
+      "metrics": {
+        "btc_corr": 0.011,
+        "fwd_7d_sharpe": 1.086,
+        "novelty_deg": 85.9,
+        "oou_stressed_sharpe": 2.069,
+        "t0_lag1h_sharpe": 1.206,
+        "t0_stressed_sharpe": 1.235
+      },
+      "name": "downside_upside_beta_premium_336h_v1",
+      "pinned": true,
+      "promoted_at_utc": "2026-12-18T14:20:00Z",
+      "public_id": "hl_curated_downside_beta_v1",
+      "stage_verified": "multi_era_540d_oou_passed",
+      "status": "active",
+      "tier": "shadow",
+      "venue_mode": "hl_single_venue"
+    },
+    {
+      "code_sha256": "2197935eb331b2c669002505100798d5b7ce37a320662baa4ade8618f790c0fe",
+      "direction": "signed_jump_semivar",
+      "metrics": {
+        "btc_corr": -0.047,
+        "fwd_7d_sharpe": 1.986,
+        "novelty_deg": 78.4,
+        "oou_stressed_sharpe": 1.539,
+        "t0_lag1h_sharpe": 1.281,
+        "t0_stressed_sharpe": 1.299
+      },
+      "name": "signed_jump_semivariance_168h_v1",
+      "pinned": true,
+      "promoted_at_utc": "2026-12-18T14:20:00Z",
+      "public_id": "hl_curated_signed_jump_v1",
+      "stage_verified": "multi_era_540d_liq5m_passed",
+      "status": "active",
+      "tier": "shadow",
+      "venue_mode": "hl_single_venue"
+    },
     {
       "code_sha256": "76f652731af85a6a0c3c63b91d3d60e5b5f4f489d5440235e56a863b3d54a115",
       "direction": "funding_shock",
@@ -19,7 +99,7 @@
       "promoted_at_utc": "2026-12-10T08:39:20Z",
       "public_id": "hl_f353e04a",
       "stage_verified": "forward_7d_passed",
-      "status": "active",
+      "status": "retired",
       "tier": "sandbox",
       "venue_mode": "hl_single_venue"
     },
@@ -41,7 +121,7 @@
       "promoted_at_utc": "2026-12-10T08:39:20Z",
       "public_id": "hl_711d72c0",
       "stage_verified": "forward_7d_passed",
-      "status": "active",
+      "status": "retired",
       "tier": "sandbox",
       "venue_mode": "hl_single_venue"
     },
@@ -63,7 +143,7 @@
       "promoted_at_utc": "2026-12-10T02:32:50Z",
       "public_id": "hl_dad9f373",
       "stage_verified": "forward_7d_passed",
-      "status": "active",
+      "status": "retired",
       "tier": "sandbox",
       "venue_mode": "hl_single_venue"
     },
@@ -85,7 +165,7 @@
       "promoted_at_utc": "2026-12-10T02:32:50Z",
       "public_id": "hl_c3cbb399",
       "stage_verified": "forward_7d_passed",
-      "status": "active",
+      "status": "retired",
       "tier": "sandbox",
       "venue_mode": "hl_single_venue"
     },
@@ -107,7 +187,7 @@
       "promoted_at_utc": "2026-12-10T02:32:50Z",
       "public_id": "hl_34b3c513",
       "stage_verified": "forward_7d_passed",
-      "status": "active",
+      "status": "retired",
       "tier": "sandbox",
       "venue_mode": "hl_single_venue"
     },
@@ -129,7 +209,7 @@
       "promoted_at_utc": "2026-12-09T20:57:00Z",
       "public_id": "hl_4dfb1802",
       "stage_verified": "forward_7d_passed",
-      "status": "active",
+      "status": "retired",
       "tier": "sandbox",
       "venue_mode": "hl_single_venue"
     },
@@ -151,7 +231,7 @@
       "promoted_at_utc": "2026-12-09T20:57:00Z",
       "public_id": "hl_24756135",
       "stage_verified": "forward_7d_passed",
-      "status": "active",
+      "status": "retired",
       "tier": "sandbox",
       "venue_mode": "hl_single_venue"
     },
@@ -173,7 +253,7 @@
       "promoted_at_utc": "2026-12-09T20:57:00Z",
       "public_id": "hl_e6e31dce",
       "stage_verified": "forward_7d_passed",
-      "status": "active",
+      "status": "retired",
       "tier": "sandbox",
       "venue_mode": "hl_single_venue"
     },
@@ -193,7 +273,7 @@
       "promoted_at_utc": "2026-12-14T09:39:28Z",
       "public_id": "hl_9c083254",
       "stage_verified": "forward_1d_passed",
-      "status": "active",
+      "status": "retired",
       "tier": "shadow",
       "venue_mode": "hl_single_venue"
     },
@@ -213,7 +293,7 @@
       "promoted_at_utc": "2026-12-15T09:56:49Z",
       "public_id": "hl_b76e70e6",
       "stage_verified": "forward_1d_passed",
-      "status": "active",
+      "status": "retired",
       "tier": "shadow",
       "venue_mode": "hl_single_venue"
     },
@@ -233,7 +313,7 @@
       "promoted_at_utc": "2026-12-12T03:07:18Z",
       "public_id": "hl_90aa6e2d",
       "stage_verified": "forward_1d_passed",
-      "status": "active",
+      "status": "retired",
       "tier": "shadow",
       "venue_mode": "hl_single_venue"
     },
@@ -253,7 +333,7 @@
       "promoted_at_utc": "2026-12-14T03:36:01Z",
       "public_id": "hl_9c9f5efc",
       "stage_verified": "forward_1d_passed",
-      "status": "active",
+      "status": "retired",
       "tier": "shadow",
       "venue_mode": "hl_single_venue"
     },
@@ -273,7 +353,7 @@
       "promoted_at_utc": "2026-12-16T04:28:13Z",
       "public_id": "hl_0afbce67",
       "stage_verified": "forward_1d_passed",
-      "status": "active",
+      "status": "retired",
       "tier": "shadow",
       "venue_mode": "hl_single_venue"
     },
@@ -293,7 +373,7 @@
       "promoted_at_utc": "2026-12-16T16:33:10Z",
       "public_id": "hl_254639aa",
       "stage_verified": "forward_1d_passed",
-      "status": "active",
+      "status": "retired",
       "tier": "shadow",
       "venue_mode": "hl_single_venue"
     },
@@ -313,7 +393,7 @@
       "promoted_at_utc": "2026-12-16T16:33:10Z",
       "public_id": "hl_0eaaedc8",
       "stage_verified": "forward_1d_passed",
-      "status": "active",
+      "status": "retired",
       "tier": "shadow",
       "venue_mode": "hl_single_venue"
     },
@@ -333,7 +413,7 @@
       "promoted_at_utc": "2026-12-14T09:39:28Z",
       "public_id": "hl_56c16175",
       "stage_verified": "forward_1d_passed",
-      "status": "active",
+      "status": "retired",
       "tier": "shadow",
       "venue_mode": "hl_single_venue"
     },
@@ -353,7 +433,7 @@
       "promoted_at_utc": "2026-12-15T16:18:16Z",
       "public_id": "hl_bd169ad2",
       "stage_verified": "forward_1d_passed",
-      "status": "active",
+      "status": "retired",
       "tier": "shadow",
       "venue_mode": "hl_single_venue"
     },
@@ -373,7 +453,7 @@
       "promoted_at_utc": "2026-12-16T04:28:13Z",
       "public_id": "hl_44710f1f",
       "stage_verified": "forward_1d_passed",
-      "status": "active",
+      "status": "retired",
       "tier": "shadow",
       "venue_mode": "hl_single_venue"
     },
@@ -393,7 +473,7 @@
       "promoted_at_utc": "2026-12-14T21:48:46Z",
       "public_id": "hl_2ef59b92",
       "stage_verified": "forward_1d_passed",
-      "status": "active",
+      "status": "retired",
       "tier": "shadow",
       "venue_mode": "hl_single_venue"
     },
@@ -413,7 +493,7 @@
       "promoted_at_utc": "2026-12-17T04:44:59Z",
       "public_id": "hl_3fcdac8f",
       "stage_verified": "forward_1d_passed",
-      "status": "active",
+      "status": "retired",
       "tier": "shadow",
       "venue_mode": "hl_single_venue"
     },
@@ -433,7 +513,7 @@
       "promoted_at_utc": "2026-12-12T21:21:05Z",
       "public_id": "hl_61065456",
       "stage_verified": "forward_1d_passed",
-      "status": "active",
+      "status": "retired",
       "tier": "shadow",
       "venue_mode": "hl_single_venue"
     },
@@ -453,7 +533,7 @@
       "promoted_at_utc": "2026-12-14T09:39:28Z",
       "public_id": "hl_6f7b76b0",
       "stage_verified": "forward_1d_passed",
-      "status": "active",
+      "status": "retired",
       "tier": "shadow",
       "venue_mode": "hl_single_venue"
     },
@@ -473,7 +553,7 @@
       "promoted_at_utc": "2026-12-16T16:33:10Z",
       "public_id": "hl_57e05426",
       "stage_verified": "forward_1d_passed",
-      "status": "active",
+      "status": "retired",
       "tier": "shadow",
       "venue_mode": "hl_single_venue"
     },
@@ -493,7 +573,7 @@
       "promoted_at_utc": "2026-12-16T10:30:45Z",
       "public_id": "hl_2e7fc7f8",
       "stage_verified": "forward_1d_passed",
-      "status": "active",
+      "status": "retired",
       "tier": "shadow",
       "venue_mode": "hl_single_venue"
     },
@@ -513,7 +593,7 @@
       "promoted_at_utc": "2026-12-14T21:48:46Z",
       "public_id": "hl_70342e4b",
       "stage_verified": "forward_1d_passed",
-      "status": "active",
+      "status": "retired",
       "tier": "shadow",
       "venue_mode": "hl_single_venue"
     },
@@ -941,13 +1021,13 @@
   "policy": {
     "live_promote_core_max_abs_btc_corr": 0.15,
     "live_promote_core_max_dd_pct": 4.0,
-    "live_promote_core_min_hours": 168,
+    "live_promote_core_min_hours": 336,
     "live_promote_core_min_sharpe": 1.0,
     "live_promote_sandbox_max_abs_btc_corr": 0.2,
     "live_promote_sandbox_max_dd_pct": 5.0,
-    "live_promote_sandbox_min_hours": 48,
+    "live_promote_sandbox_min_hours": 168,
     "live_promote_sandbox_min_sharpe": 0.5,
-    "max_active_models": 25,
+    "max_active_models": 12,
     "max_single_model_share": 0.25,
     "per_model_timeout_seconds": 15.0,
     "quarantine_max_abs_btc_corr": 0.28,
@@ -958,5 +1038,5 @@
     "total_eval_budget_seconds": 180.0
   },
   "schema": "hl_promoted_alpha_registry_v1",
-  "updated_at_utc": "2026-12-17T09:15:09Z"
+  "updated_at_utc": "2026-12-18T14:20:00Z"
 }

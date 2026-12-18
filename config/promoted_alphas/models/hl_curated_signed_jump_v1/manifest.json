@@ -1,0 +1,20 @@
+{
+  "code_sha256": "2197935eb331b2c669002505100798d5b7ce37a320662baa4ade8618f790c0fe",
+  "direction": "signed_jump_semivar",
+  "metrics": {
+    "btc_corr": -0.047,
+    "fwd_7d_sharpe": 1.986,
+    "novelty_deg": 78.4,
+    "oou_stressed_sharpe": 1.539,
+    "t0_lag1h_sharpe": 1.281,
+    "t0_stressed_sharpe": 1.299
+  },
+  "name": "signed_jump_semivariance_168h_v1",
+  "pinned": true,
+  "promoted_at_utc": "2026-12-18T14:20:00Z",
+  "public_id": "hl_curated_signed_jump_v1",
+  "stage_verified": "multi_era_540d_liq5m_passed",
+  "status": "active",
+  "tier": "shadow",
+  "venue_mode": "hl_single_venue"
+}

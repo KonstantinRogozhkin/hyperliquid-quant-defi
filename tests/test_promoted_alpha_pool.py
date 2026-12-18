@@ -1966,3 +1966,133 @@ def test_one_signal_family_never_takes_more_than_its_capital_share() -> None:
     assert pool._cap_direction_shares(
         infeasible, directions={"a": "x", "b": "x", "c": "x", "d": "y"}, max_direction_share=0.30, max_share=0.25,
     ) == infeasible
+
+
+def test_tracker_evidence_accumulates_past_720h_without_core_deadlock() -> None:
+    """Cumulative tracker buffer > 720h lets a realistic Sharpe ~3-4 model clear Bonferroni Core."""
+    pol = pool.PromotedAlphaPolicy(max_active_models=12)
+    entry = pool.PromotedAlphaEntry(
+        public_id="hl_long001",
+        name="long_track_v1",
+        direction="whale_ats_flow",
+        venue_mode="hl_single_venue",
+        tier="shadow",
+        status="active",
+        code_sha256="c" * 64,
+        promoted_at_utc="2026-12-18T00:00:00Z",
+        stage_verified="multi_era_540d_oou_passed",
+        source=CLV_8FEAT_STRATEGY,
+        pinned=True,
+    )
+    # 3000h (~125 days) of realistic Sharpe ~4.8 hourly returns with zero BTC correlation:
+    # Under the old 720h ring buffer, eff_live_hours capped at 720h so tstat capped at ~1.38 (< 2.64).
+    # With the 8760h evidence buffer, 3000h reaches tstat ~2.8 and clears Core cleanly.
+    rng = np.random.default_rng(7)
+    n_obs = 3000
+    raw = rng.normal(0.0, 1.0, size=n_obs)
+    raw = (raw - raw.mean()) / raw.std(ddof=1)
+    # Exact hourly Sharpe = 4.8 / sqrt(8760) ~= 0.0513 -> mu = 0.000205, sd = 0.0040
+    r_arr = 0.000205 + 0.0040 * raw
+    b_raw = rng.normal(0.0, 0.0050, size=n_obs)
+    b_arr = b_raw - (np.dot(r_arr - r_arr.mean(), b_raw - b_raw.mean()) / np.dot(r_arr - r_arr.mean(), r_arr - r_arr.mean())) * (r_arr - r_arr.mean())
+    rets = [round(float(x), 8) for x in r_arr]
+    dts = [1.0] * n_obs
+
+    base_ms = 1_796_000_000_000
+    seed_rec = {
+        "public_id": entry.public_id,
+        "code_sha256": entry.code_sha256,
+        "proof_hash": pool._proof_hash(entry, pol),
+        "proof_version": pool._PROOF_VERSION,
+        "last_tick_ms": base_ms,
+        "last_weights": {"ETH": 0.5, "SOL": -0.5},
+        "last_prices": {"BTC": 100_000.0, "ETH": 3_000.0, "SOL": 200.0},
+        "equity": 1.35,
+        "hwm": 1.35,
+        "live_hours": float(n_obs),
+        "live_max_dd_pct": -1.2,
+        "ret_hist": rets,
+        "btc_hist": [round(float(x), 8) for x in b_arr],
+        "dt_hist": dts,
+    }
+    updated = pool._update_model_tracker_entry(
+        seed_rec,
+        entry=entry,
+        new_weights={"ETH": 0.5, "SOL": -0.5},
+        latest_prices={"BTC": 100_100.0, "ETH": 3_003.0, "SOL": 200.0},
+        latest_rates={"BTC": 0.0, "ETH": 0.0, "SOL": 0.0},
+        funding_by_coin={
+            "ETH": [{"time": base_ms + HOUR_MS, "fundingRate": 0.0}],
+            "SOL": [{"time": base_ms + HOUR_MS, "fundingRate": 0.0}],
+        },
+        now_ms=base_ms + HOUR_MS,
+        policy=pol,
+        runtime_error=None,
+    )
+    assert len(updated["ret_hist"]) == n_obs + 1
+    assert updated["live_effective_hours"] > 720.0
+    assert updated["live_tstat"] is not None
+    assert updated["live_tstat"] >= pool.core_tstat_threshold(pol)
+    assert updated["effective_tier"] == "core"
+
+
+def test_pinned_curated_models_take_priority_slots_and_keep_proof_hash(tmp_path: Path) -> None:
+    """Pinned curated entries must precede unpinned auto-entries under max_active_models without rehashing proof."""
+    reg_dir = tmp_path / "promoted_alphas"
+    m_auto_1 = _write_model_bundle(reg_dir, public_id="hl_auto001", name="auto_1", direction="xs_reversal", source=CLV_8FEAT_STRATEGY)
+    m_auto_2 = _write_model_bundle(reg_dir, public_id="hl_auto002", name="auto_2", direction="funding_shock", source=CLV_8FEAT_STRATEGY)
+    m_curated = _write_model_bundle(reg_dir, public_id="hl_cur001", name="curated_1", direction="whale_ats_flow", source=CLV_8FEAT_STRATEGY)
+    m_curated["pinned"] = True
+
+    # Place pinned model AFTER two unpinned models under max_active_models=2.
+    (reg_dir / "registry.json").write_text(
+        json.dumps(
+            {
+                "schema": "hl_promoted_alpha_registry_v1",
+                "updated_at_utc": "2026-12-18T14:20:00Z",
+                "policy": {"max_active_models": 2},
+                "models": [m_auto_1, m_auto_2, m_curated],
+            }
+        ),
+        encoding="utf-8",
+    )
+    reg = pool.load_promoted_alpha_registry(reg_dir)
+    by_id_entry = {e.public_id: e for e in reg.models}
+    assert by_id_entry["hl_cur001"].pinned is True
+    assert by_id_entry["hl_auto001"].pinned is False
+
+    # Toggling pinned must never alter proof_hash (live evidence belongs to code/config/direction).
+    from dataclasses import replace
+
+    assert pool._proof_hash(by_id_entry["hl_cur001"], reg.policy) == pool._proof_hash(
+        replace(by_id_entry["hl_cur001"], pinned=False), reg.policy
+    )
+
+    now_ms, live_ctxs, candles, funding = _make_synthetic_live_inputs(hours=96)
+    snap = pool.evaluate_promoted_alpha_pool_snapshot(
+        candles,
+        funding,
+        eligible_coins=sorted(candles.keys()),
+        now_ms=now_ms,
+        registry_dir=reg_dir,
+        state_dir=tmp_path / "state",
+        live_ctxs=live_ctxs,
+    )
+    by_pid = {row["public_id"]: row for row in snap.model_summaries}
+    assert by_pid["hl_cur001"]["pinned"] is True
+    assert by_pid["hl_cur001"].get("capacity_excluded") is not True
+    assert by_pid["hl_cur001"]["active_signal"] is True
+    assert by_pid["hl_auto002"].get("capacity_excluded") is True
+
+
+def test_promoted_alpha_pool_default_lookback_and_curated_registry_contract() -> None:
+    """Default pool lookback covers 14d signals + causal BTC hedge, and repo registry carries 4 pinned curated alphas."""
+    cfg = pap.default_promoted_alpha_pool_config()
+    assert cfg.rl_ensemble_lookback_hours == 672
+    reg = pool.load_promoted_alpha_registry()
+    assert reg.integrity_errors == ()
+    active = [m for m in reg.models if m.status == "active"]
+    assert len(active) == 4
+    assert all(m.pinned for m in active)
+    assert len({m.direction for m in active}) == 4
+    assert reg.policy.max_active_models == 12
