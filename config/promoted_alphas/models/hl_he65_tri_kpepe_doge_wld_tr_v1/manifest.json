@@ -1,0 +1,20 @@
+{
+  "code_sha256": "3899350294695d583bc7a032d3905184395ccc03ca8eb3e30db63f62d70e99bb",
+  "direction": "butterfly_trend",
+  "metrics": {
+    "btc_corr": -0.002,
+    "fwd_7d_sharpe": 2.351,
+    "novelty_deg": 70.9,
+    "oou_stressed_sharpe": 2.79,
+    "t0_lag1h_sharpe": 1.847,
+    "t0_stressed_sharpe": 2.168
+  },
+  "name": "tri_kpepe_doge_wld_trc168_v1",
+  "pinned": true,
+  "promoted_at_utc": "2026-12-18T20:05:00Z",
+  "public_id": "hl_he65_tri_kpepe_doge_wld_tr_v1",
+  "stage_verified": "multi_era_833d_hl_oou_passed",
+  "status": "active",
+  "tier": "shadow",
+  "venue_mode": "hl_single_venue"
+}

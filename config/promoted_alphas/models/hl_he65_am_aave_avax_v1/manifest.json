@@ -1,0 +1,20 @@
+{
+  "code_sha256": "ef0d08db3cb56b05988fd641785f945b55b04fc7b7dd09370d6dc4159c1d28ca",
+  "direction": "fv_pair_amihud_amihud_illiq",
+  "metrics": {
+    "btc_corr": 0.079,
+    "fwd_7d_sharpe": 1.625,
+    "novelty_deg": 73.6,
+    "oou_stressed_sharpe": 3.538,
+    "t0_lag1h_sharpe": 0.88,
+    "t0_stressed_sharpe": 1.473
+  },
+  "name": "hfv_aave_avax_am_lvl_168_amihud_illiq_z000_r24_v1",
+  "pinned": true,
+  "promoted_at_utc": "2026-12-18T20:05:00Z",
+  "public_id": "hl_he65_am_aave_avax_v1",
+  "stage_verified": "multi_era_833d_hl_oou_passed",
+  "status": "active",
+  "tier": "shadow",
+  "venue_mode": "hl_single_venue"
+}

@@ -1,0 +1,10 @@
+{
+  "beta_hours": 336,
+  "coin_a": "ALGO",
+  "coin_b": "BTC",
+  "feature_id": "PKEFF_168",
+  "rebal_hours": 24,
+  "scale": 0.8,
+  "sign": 1,
+  "z_entry": 0.3
+}

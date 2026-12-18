@@ -1,0 +1,20 @@
+{
+  "code_sha256": "2beffdde4aaacda1146f7c06e073f9d92ed4578645d72f0b91e6e533682d0144",
+  "direction": "cluster_vol",
+  "metrics": {
+    "btc_corr": -0.001,
+    "fwd_7d_sharpe": 1.18,
+    "novelty_deg": 75.9,
+    "oou_stressed_sharpe": 2.297,
+    "t0_lag1h_sharpe": 1.502,
+    "t0_stressed_sharpe": 0.831
+  },
+  "name": "cl_sol_vec72_336_v1",
+  "pinned": true,
+  "promoted_at_utc": "2026-12-18T20:05:00Z",
+  "public_id": "hl_he65_cl_sol_ve_v1",
+  "stage_verified": "multi_era_833d_hl_oou_passed",
+  "status": "active",
+  "tier": "shadow",
+  "venue_mode": "hl_single_venue"
+}

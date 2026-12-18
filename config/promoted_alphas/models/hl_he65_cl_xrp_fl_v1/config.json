@@ -1,0 +1,19 @@
+{
+  "beta_hours": 336,
+  "leg_a": [
+    "XRP"
+  ],
+  "leg_b": [
+    "ADA",
+    "ALGO",
+    "LTC"
+  ],
+  "min_a": 1,
+  "min_b": 2,
+  "mode": "flow_ntl_cont",
+  "rebal_hours": 6,
+  "scale": 1.2,
+  "window_hours": 336,
+  "z_entry": 0.0,
+  "z_key": "ntl_42"
+}

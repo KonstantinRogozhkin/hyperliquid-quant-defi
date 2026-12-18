@@ -1,0 +1,20 @@
+{
+  "code_sha256": "77973c2ff94e657cb3edd4367aef4eab25aea149cdd6acc984185980fd23a0a9",
+  "direction": "cluster_flow",
+  "metrics": {
+    "btc_corr": 0.059,
+    "fwd_7d_sharpe": 1.054,
+    "novelty_deg": 79.8,
+    "oou_stressed_sharpe": 2.683,
+    "t0_lag1h_sharpe": 0.698,
+    "t0_stressed_sharpe": 0.726
+  },
+  "name": "cl_xrp_flc_ntl72_336_v1",
+  "pinned": true,
+  "promoted_at_utc": "2026-12-18T20:05:00Z",
+  "public_id": "hl_he65_cl_xrp_fl_v1",
+  "stage_verified": "multi_era_833d_hl_oou_passed",
+  "status": "active",
+  "tier": "shadow",
+  "venue_mode": "hl_single_venue"
+}

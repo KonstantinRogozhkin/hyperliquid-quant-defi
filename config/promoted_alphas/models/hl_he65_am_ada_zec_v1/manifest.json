@@ -1,0 +1,20 @@
+{
+  "code_sha256": "bd27777381f5154daaf5320c28ab7e00c37bca3c312d287077a6e64195b356c0",
+  "direction": "fv_pair_amihud_amihud_improve",
+  "metrics": {
+    "btc_corr": -0.054,
+    "fwd_7d_sharpe": 2.656,
+    "novelty_deg": 69.8,
+    "oou_stressed_sharpe": 1.648,
+    "t0_lag1h_sharpe": 1.847,
+    "t0_stressed_sharpe": 2.5
+  },
+  "name": "hfv_ada_zec_am_rat_72_336_amihud_improve_z025_r12_v1",
+  "pinned": true,
+  "promoted_at_utc": "2026-12-18T20:05:00Z",
+  "public_id": "hl_he65_am_ada_zec_v1",
+  "stage_verified": "multi_era_833d_hl_oou_passed",
+  "status": "active",
+  "tier": "shadow",
+  "venue_mode": "hl_single_venue"
+}

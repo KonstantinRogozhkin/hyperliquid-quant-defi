@@ -1,0 +1,23 @@
+{
+  "beta_hours": 336,
+  "leg_a": [
+    "AVAX",
+    "SUI",
+    "NEAR",
+    "ADA",
+    "ALGO"
+  ],
+  "leg_b": [
+    "LTC",
+    "XMR",
+    "ZEC"
+  ],
+  "min_a": 2,
+  "min_b": 2,
+  "mode": "vol_expand_cont",
+  "rebal_hours": 12,
+  "scale": 1.2,
+  "window_hours": 336,
+  "z_entry": 0.0,
+  "z_key": "vexp_42"
+}

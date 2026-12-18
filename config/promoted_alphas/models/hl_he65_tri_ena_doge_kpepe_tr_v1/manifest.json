@@ -1,0 +1,20 @@
+{
+  "code_sha256": "99b21747e9ba54124a44cc332e70eaa2df4a5c12b3bb79b9f18f57e5041af77c",
+  "direction": "butterfly_trend",
+  "metrics": {
+    "btc_corr": 0.001,
+    "fwd_7d_sharpe": 1.082,
+    "novelty_deg": 76.8,
+    "oou_stressed_sharpe": 2.219,
+    "t0_lag1h_sharpe": 0.438,
+    "t0_stressed_sharpe": 0.974
+  },
+  "name": "tri_ena_doge_kpepe_trc504_v1",
+  "pinned": true,
+  "promoted_at_utc": "2026-12-18T20:05:00Z",
+  "public_id": "hl_he65_tri_ena_doge_kpepe_tr_v1",
+  "stage_verified": "multi_era_833d_hl_oou_passed",
+  "status": "active",
+  "tier": "shadow",
+  "venue_mode": "hl_single_venue"
+}

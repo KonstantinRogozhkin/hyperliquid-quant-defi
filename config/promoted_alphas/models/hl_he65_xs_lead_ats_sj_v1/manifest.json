@@ -1,0 +1,20 @@
+{
+  "code_sha256": "f3bf6b6ca1c285012cf54f2195082865cd4cf785b03eeddb20b6bc8058b3716a",
+  "direction": "ret_leads_ats_ex_sj",
+  "metrics": {
+    "btc_corr": -0.076,
+    "fwd_7d_sharpe": 2.765,
+    "novelty_deg": 75.3,
+    "oou_stressed_sharpe": 1.074,
+    "t0_lag1h_sharpe": 0.344,
+    "t0_stressed_sharpe": 2.244
+  },
+  "name": "h_lead_r_ats_ressj_336_v1",
+  "pinned": true,
+  "promoted_at_utc": "2026-12-18T20:05:00Z",
+  "public_id": "hl_he65_xs_lead_ats_sj_v1",
+  "stage_verified": "multi_era_833d_hl_oou_passed",
+  "status": "active",
+  "tier": "shadow",
+  "venue_mode": "hl_single_venue"
+}

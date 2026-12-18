@@ -1,0 +1,19 @@
+{
+  "beta_hours": 336,
+  "leg_a": [
+    "SOL"
+  ],
+  "leg_b": [
+    "ETH",
+    "AVAX",
+    "HYPE"
+  ],
+  "min_a": 1,
+  "min_b": 2,
+  "mode": "vol_expand_cont",
+  "rebal_hours": 6,
+  "scale": 1.2,
+  "window_hours": 336,
+  "z_entry": 0.0,
+  "z_key": "vexp_42"
+}

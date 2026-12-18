@@ -192,15 +192,15 @@ def test_repo_promoted_alpha_registry_passes_integrity_causality_and_neutrality(
     if not reg.models:
         return
 
-    # 30-day synthetic window (720h) across the 30 mature $2M+ coins exercises XS, pair, sector & cluster models.
-    mature_30 = (
-        "AAVE", "ADA", "ALGO", "AVAX", "BNB", "BTC", "DOGE", "ENA", "ETH", "FARTCOIN",
-        "FET", "HYPE", "LINK", "LTC", "NEAR", "ONDO", "SKY", "SOL", "STRK", "SUI",
-        "TAO", "TRUMP", "UNI", "VVV", "WLD", "XMR", "XRP", "ZEC", "ZRO", "kPEPE",
+    # 30-day synthetic window (720h) across the 24 mature live $2M+ coins exercises XS, pair, sector & cluster models.
+    live_24 = (
+        "AAVE", "ADA", "ALGO", "AVAX", "BNB", "BTC", "DOGE", "ENA", "ETH", "HYPE",
+        "LINK", "LTC", "NEAR", "SOL", "STRK", "SUI", "TAO", "UNI", "WLD", "XMR",
+        "XRP", "ZEC", "ZRO", "kPEPE",
     )
-    now_ms, _, candles, funding = _make_synthetic_live_inputs(hours=720, coins=mature_30)
+    now_ms, _, candles, funding = _make_synthetic_live_inputs(hours=720, coins=live_24)
     # Add realistic deterministic slow per-coin funding & range cycles so even same-parity funding/vol pairs activate.
-    for c_idx, coin in enumerate(mature_30):
+    for c_idx, coin in enumerate(live_24):
         phase = 0.73 * (c_idx + 1)
         for t, frow in enumerate(funding[coin]):
             frow["fundingRate"] = float(frow["fundingRate"]) + 0.00012 * float(np.sin(2.0 * np.pi * t / 360.0 + phase))
@@ -2100,7 +2100,9 @@ def test_pinned_curated_models_take_priority_slots_and_keep_proof_hash(tmp_path:
 
 
 def test_promoted_alpha_pool_default_lookback_and_curated_registry_contract() -> None:
-    """Default pool covers 21d signals on the $2M+ HyperCore universe and carries 50 pinned orthogonal alphas."""
+    """Default pool covers 21d signals on the $2M+ live HyperCore universe and carries 65 pinned orthogonal alphas."""
+    from hl_quant.alpha.xsec.config import DEFAULT_XS_BLACKLISTED_COINS
+
     cfg = pap.default_promoted_alpha_pool_config()
     assert cfg.rl_ensemble_lookback_hours == 672
     assert cfg.min_oi_usd == pytest.approx(2_000_000.0)
@@ -2108,15 +2110,33 @@ def test_promoted_alpha_pool_default_lookback_and_curated_registry_contract() ->
     reg = pool.load_promoted_alpha_registry()
     assert reg.integrity_errors == ()
     active = [m for m in reg.models if m.status == "active"]
-    assert len(active) == 50
+    assert len(active) == 65
     assert all(m.pinned for m in active)
-    assert reg.policy.max_active_models == 50
+    assert reg.policy.max_active_models == 65
     dir_counts: dict[str, int] = {}
     for m in active:
         dir_counts[m.direction] = dir_counts.get(m.direction, 0) + 1
-    assert len(dir_counts) >= 20
-    # Every direction stays well under the 30% direction cap (<= 7 / 50 = 14%) so no model is down-weighted
+    assert len(dir_counts) >= 30
+    # Every direction stays well under the 30% direction cap (<= 7 / 65 = 10.8%) so no model is down-weighted
     assert max(dir_counts.values()) <= 7
+    live_26 = {
+        "AAVE", "ADA", "ALGO", "AVAX", "BNB", "BTC", "DOGE", "ENA", "ETH", "HYPE",
+        "LINK", "LTC", "MON", "NEAR", "SOL", "STRK", "SUI", "TAO", "UNI", "WLD",
+        "XMR", "XPL", "XRP", "ZEC", "ZRO", "kPEPE",
+    }
+    blacklisted = set(DEFAULT_XS_BLACKLISTED_COINS)
+    for m in active:
+        cfg_coins: set[str] = set()
+        for key in ("coin_a", "coin_b"):
+            val = m.config.get(key)
+            if isinstance(val, str) and val:
+                cfg_coins.add(val)
+        for key in ("leg_a", "leg_b"):
+            val = m.config.get(key)
+            if isinstance(val, list):
+                cfg_coins.update(str(c) for c in val if c)
+        assert not (cfg_coins & blacklisted), f"{m.public_id} references blacklisted coins: {cfg_coins & blacklisted}"
+        assert cfg_coins <= live_26, f"{m.public_id} references non-LIVE_26 coins: {cfg_coins - live_26}"
     core_seed_ids = {
         "hl_curated_whale_ats_v1",
         "hl_curated_parkinson_eff_v1",
@@ -2129,22 +2149,31 @@ def test_promoted_alpha_pool_default_lookback_and_curated_registry_contract() ->
     assert core_seed_ids.issubset({m.public_id for m in active})
 
 
-def test_promoted_alpha_pool_50_models_execute_and_are_strictly_causal() -> None:
-    """All 50 active models run cleanly through evaluate_signals on a 672h 30-coin WideMarket within budget."""
+def test_promoted_alpha_pool_65_models_execute_and_are_strictly_causal() -> None:
+    """All 65 active models run cleanly through evaluate_signals on a 672h 24-coin WideMarket within budget."""
     import time
 
     from hl_quant import promoted_evaluation as pe
 
     reg = pool.load_promoted_alpha_registry()
     active = [m for m in reg.models if m.status == "active"]
-    assert len(active) == 50
+    assert len(active) == 65
 
-    coins = (
-        "AAVE", "ADA", "ALGO", "AVAX", "BNB", "BTC", "DOGE", "ENA", "ETH", "FARTCOIN",
-        "FET", "HYPE", "LINK", "LTC", "NEAR", "ONDO", "SKY", "SOL", "STRK", "SUI",
-        "TAO", "TRUMP", "UNI", "VVV", "WLD", "XMR", "XRP", "ZEC", "ZRO", "kPEPE",
+    live_24 = (
+        "AAVE", "ADA", "ALGO", "AVAX", "BNB", "BTC", "DOGE", "ENA", "ETH", "HYPE",
+        "LINK", "LTC", "NEAR", "SOL", "STRK", "SUI", "TAO", "UNI", "WLD", "XMR",
+        "XRP", "ZEC", "ZRO", "kPEPE",
     )
-    now_ms, live_ctxs, candles, funding = _make_synthetic_live_inputs(hours=672, coins=coins, seed=42)
+    now_ms, live_ctxs, candles, funding = _make_synthetic_live_inputs(hours=672, coins=live_24, seed=42)
+    # Add deterministic slow per-coin funding & range cycles so funding/vol/range spreads activate reliably.
+    for c_idx, coin in enumerate(live_24):
+        phase = 0.73 * (c_idx + 1)
+        for t, frow in enumerate(funding[coin]):
+            frow["fundingRate"] = float(frow["fundingRate"]) + 0.00012 * float(np.sin(2.0 * np.pi * t / 360.0 + phase))
+        for t, crow in enumerate(candles[coin]):
+            spread_mult = 1.0 + 0.006 * max(0.0, float(np.sin(2.0 * np.pi * t / 336.0 + phase)))
+            crow["h"] = float(crow["h"]) * spread_mult
+            crow["l"] = float(crow["l"]) / spread_mult
     market = pool.build_live_8feat_wide_market(
         candles,
         funding,
@@ -2153,7 +2182,7 @@ def test_promoted_alpha_pool_50_models_execute_and_are_strictly_causal() -> None
         append_decision_bar=False,
     )
     assert market is not None
-    prices = {c: float(live_ctxs[c]["mark_px"]) for c in coins}
+    prices = {c: float(live_ctxs[c]["mark_px"]) for c in live_24}
 
     t0 = time.monotonic()
     results = list(
@@ -2167,12 +2196,12 @@ def test_promoted_alpha_pool_50_models_execute_and_are_strictly_causal() -> None
         )
     )
     elapsed = time.monotonic() - t0
-    assert len(results) == 50
+    assert len(results) == 65
     errors = [(m.public_id, r.error) for m, r in zip(active, results, strict=True) if r.error]
     deferred = [(m.public_id, r.deferred) for m, r in zip(active, results, strict=True) if r.deferred]
     assert errors == [], f"Unexpected sandbox errors: {errors}"
     assert deferred == [], f"Unexpected deferred models: {deferred}"
-    assert elapsed < 90.0, f"50-model dispatch too slow ({elapsed:.1f}s vs 180s budget)"
+    assert elapsed < 90.0, f"65-model dispatch too slow ({elapsed:.1f}s vs 180s budget)"
 
     active_firing = 0
     for m, r in zip(active, results, strict=True):
@@ -2181,5 +2210,5 @@ def test_promoted_alpha_pool_50_models_execute_and_are_strictly_causal() -> None
             assert all(np.isfinite(w) for w in r.weights.values()), m.public_id
             assert abs(sum(r.weights.values())) < 1e-6, m.public_id
             assert abs(sum(abs(w) for w in r.weights.values()) - 1.0) < 1e-5, m.public_id
-    # On random 672h market, at least 20+ of the 50 models fire active signals simultaneously
-    assert active_firing >= 20, f"Too few models fired active weights: {active_firing}/50"
+    # On 672h market, at least 50 of the 65 models fire active signals simultaneously
+    assert active_firing >= 50, f"Too few models fired active weights: {active_firing}/65"

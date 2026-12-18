@@ -1,0 +1,10 @@
+{
+  "beta_hours": 336,
+  "coin_a": "NEAR",
+  "coin_b": "WLD",
+  "feature_id": "VE_96_504",
+  "rebal_hours": 12,
+  "scale": 0.8,
+  "sign": 1,
+  "z_entry": 0.25
+}

@@ -1,0 +1,20 @@
+{
+  "code_sha256": "2aecdca75c42aa327072dbdcd09c59e187581035e727806326d593401dcb82e9",
+  "direction": "sector_rv_trend",
+  "metrics": {
+    "btc_corr": -0.073,
+    "fwd_7d_sharpe": 1.008,
+    "novelty_deg": 70.6,
+    "oou_stressed_sharpe": 1.211,
+    "t0_lag1h_sharpe": 0.883,
+    "t0_stressed_sharpe": 0.853
+  },
+  "name": "sc_majors_ai_tr504_z040_v1",
+  "pinned": true,
+  "promoted_at_utc": "2026-12-18T20:05:00Z",
+  "public_id": "hl_he65_sc_majors_ai_tr_v1",
+  "stage_verified": "multi_era_833d_hl_oou_passed",
+  "status": "active",
+  "tier": "shadow",
+  "venue_mode": "hl_single_venue"
+}

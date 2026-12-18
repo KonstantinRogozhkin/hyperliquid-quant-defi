@@ -1,0 +1,20 @@
+{
+  "code_sha256": "be0717c2aeb58498bbfe7ad55cf51f2dad018e64088da354b0f843d247538fa5",
+  "direction": "settle_ntl_up",
+  "metrics": {
+    "btc_corr": -0.055,
+    "fwd_7d_sharpe": 0.728,
+    "novelty_deg": 74.7,
+    "oou_stressed_sharpe": 2.083,
+    "t0_lag1h_sharpe": 0.831,
+    "t0_stressed_sharpe": 0.464
+  },
+  "name": "h_settle_ntl_surge_504_slow_v1",
+  "pinned": true,
+  "promoted_at_utc": "2026-12-18T20:05:00Z",
+  "public_id": "hl_he65_xs_settle_ntl_v1",
+  "stage_verified": "multi_era_833d_hl_oou_passed",
+  "status": "active",
+  "tier": "shadow",
+  "venue_mode": "hl_single_venue"
+}

@@ -1,0 +1,10 @@
+{
+  "beta_hours": 336,
+  "coin_a": "ENA",
+  "coin_b": "WLD",
+  "feature_id": "WK_168_DM",
+  "rebal_hours": 24,
+  "scale": 0.9,
+  "sign": 1,
+  "z_entry": 0.0
+}

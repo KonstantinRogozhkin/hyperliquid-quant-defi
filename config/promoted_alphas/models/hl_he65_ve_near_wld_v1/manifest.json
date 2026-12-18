@@ -1,0 +1,20 @@
+{
+  "code_sha256": "5d4078627c939271143c724fec8b7f79429a9839a6562b7f4db7e79dd25f8994",
+  "direction": "fv_pair_vol_exp_mom",
+  "metrics": {
+    "btc_corr": 0.014,
+    "fwd_7d_sharpe": 2.283,
+    "novelty_deg": 71.9,
+    "oou_stressed_sharpe": 3.278,
+    "t0_lag1h_sharpe": 1.494,
+    "t0_stressed_sharpe": 2.159
+  },
+  "name": "hfv_near_wld_ve_96_504_exp_mom_z025_r12_v1",
+  "pinned": true,
+  "promoted_at_utc": "2026-12-18T20:05:00Z",
+  "public_id": "hl_he65_ve_near_wld_v1",
+  "stage_verified": "multi_era_833d_hl_oou_passed",
+  "status": "active",
+  "tier": "shadow",
+  "venue_mode": "hl_single_venue"
+}
