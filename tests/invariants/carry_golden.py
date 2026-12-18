@@ -1,7 +1,8 @@
 """Shared harness for the carry-sleeve tick golden snapshots (``test_carry_tick_golden.py``).
 
 A scenario is one recorded call of a carry paper tick (``run_cex_dex_paper_tick``,
-``run_spot_perp_paper_tick``, ``run_cross_dex_paper_tick``, ``run_hip3_paper_tick``): its tagged
+``run_spot_perp_paper_tick``, ``run_cross_dex_paper_tick``, ``run_hip3_paper_tick``,
+``run_stat_arb_paper_tick``): its tagged
 arguments (configs and quotes are dataclasses, ``book_fetcher`` / ``settled_funding_fetcher`` are
 replaced by the table of calls they answered), the ``HL_*`` environment, a fixed ``now_ms`` and every
 file under the scenario root (``state_dir`` and its siblings) before the call. ``render_scenario``
@@ -39,7 +40,10 @@ ENTRYPOINTS: dict[str, str] = {
     "run_spot_perp_paper_tick": "hl_quant.hl_spot_perp_arb",
     "run_cross_dex_paper_tick": "hl_quant.hl_cross_dex_paper",
     "run_hip3_paper_tick": "hl_quant.hl_hip3_paper",
+    "run_stat_arb_paper_tick": "hl_quant.hl_stat_arb_paper",
 }
+# Line coverage (scenario selection) of entrypoints that only wrap the real tick in a lock.
+COVERAGE_FUNCTIONS: dict[str, str] = {"run_stat_arb_paper_tick": "_run_stat_arb_paper_tick_locked"}
 
 # Scenario env must never carry credentials (a developer ``.env`` can leak into ``os.environ``).
 SECRET_ENV_RE = re.compile(r"(KEY|SECRET|TOKEN|PRIVATE|PASSWORD|PASSPHRASE|MNEMONIC|ADDRESS|WALLET|SEED|AUTH|COOKIE)", re.I)
@@ -85,7 +89,8 @@ def encode(value: Any, root: Path | None = None) -> Any:
         if "<locals>" in type(value).__qualname__:
             raise Unencodable("local dataclass")
         return {"__dc__": _qualname(type(value)), "f": {f.name: encode(getattr(value, f.name), root) for f in fields(value)}}
-    if isinstance(value, httpx.Client):
+    # A test may have patched ``httpx.Client`` with a factory function.
+    if isinstance(httpx.Client, type) and isinstance(value, httpx.Client):
         if type(value._transport) is not httpx.HTTPTransport:  # noqa: SLF001 - recording only plain clients
             raise Unencodable("client with custom transport")
         return {"__httpx_client__": True}

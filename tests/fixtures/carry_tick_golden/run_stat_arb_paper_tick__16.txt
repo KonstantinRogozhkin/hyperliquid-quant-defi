@@ -1,0 +1,332 @@
+{
+ "files_after": {
+  "stat_arb/.ledger.lock": "",
+  "stat_arb/snapshot.json": {
+   "json": {
+    "observed_at_ms": 1796000000000,
+    "observed_at_utc": "2026-11-30 00:53 UTC",
+    "signals": [
+     {
+      "adf_tstat": -2.874,
+      "breakout_z_a": 0.0,
+      "breakout_z_b": 0.0,
+      "btc_vol_regime": 1.0,
+      "cluster": "majors_l1",
+      "coin_a": "HYPE",
+      "coin_b": "SOL",
+      "drift_divergence_ann_pct": 371.19,
+      "drift_divergence_z": 0.647,
+      "half_life_change_24h": 0.5,
+      "half_life_hours": 2.27,
+      "hedge_beta": 1.0,
+      "hurst": 0.0,
+      "mean_log_ratio": 0.001912,
+      "pair": "HYPE/SOL",
+      "prev_zscore": 0.11,
+      "px_a": 102.53151205244289,
+      "px_b": 100.0,
+      "sigma_spread_24h": 0.02464,
+      "spread_vol": 0.005661,
+      "spread_vol_14d": 0.005661,
+      "std_log_ratio": 0.005661,
+      "vol_jump_ratio": 2.428,
+      "z_delta_abs": 3.968,
+      "zscore": 4.078
+     }
+    ]
+   }
+  },
+  "stat_arb/state.json": {
+   "json": {
+    "blended_portfolio_apr_pct": 5.5,
+    "build_sha": "dev",
+    "capital_pullback_on_signal": false,
+    "capital_pulled_back_usd": 0.0,
+    "closed_pairs_count": 0,
+    "config_hash": "29afcd2ce7ae",
+    "cum_costs_usd": 0.0,
+    "cum_funding_usd": 0.0,
+    "cum_idle_yield_usd": 0.0,
+    "cum_pair_pnl_usd": 0.0,
+    "cum_price_pnl_usd": 0.0,
+    "cum_slippage_usd": 0.0,
+    "cum_tier0_lending_yield_usd": 0.0,
+    "equity_usd": 100000.0,
+    "ex_ante_beta_btc": 0.0,
+    "free_cash_usd": 0.0,
+    "gate_breakdown": {
+     "roe_hurdle": {
+      "failed_total": 1,
+      "sole_blocker_count": 1
+     }
+    },
+    "gate_hourly_buckets": {
+     "498888": {
+      "passed": 0,
+      "rejected": 1
+     }
+    },
+    "gate_hourly_buckets_since_ms": 1,
+    "gate_rejections": {
+     "roe_hurdle": 1
+    },
+    "idle_cash_usd": 0.0,
+    "idle_cash_yield_usd": 0.0,
+    "in_centralized_treasury": true,
+    "last_clamped_ms": 0,
+    "last_idle_accrual_ms": 1796000000000,
+    "last_risk_check_ms": 0,
+    "last_tick_ms": 1796000000000,
+    "margin_buffer_usd": 0.0,
+    "margin_locked_usd": 0,
+    "nav_guard_pending_ms": null,
+    "nav_guard_pending_ret_pct": null,
+    "nav_guard_triggers": 0,
+    "net_delta_pct": 0.0,
+    "observed_at_utc": "2026-11-30 00:53 UTC",
+    "pair_cooldowns_ms": {},
+    "payback_achieved_count": 0,
+    "pooled_treasury_usd": 100000.0,
+    "positions": {},
+    "recent_gate_rejections": [
+     {
+      "apr_pct": -3504.0,
+      "detail": "funding_drag_share",
+      "failed_gates": [
+       "roe_hurdle"
+      ],
+      "reason": "roe_hurdle",
+      "reason_raw": "roe_hurdle",
+      "symbol": "HYPE/SOL",
+      "ts_ms": 1796000000000,
+      "venue": "hyperliquid"
+     }
+    ],
+    "reserve_apr_pct": 5.5,
+    "reserve_yield_usd": 0.0,
+    "risk_telemetry": {
+     "ex_ante_beta_btc": 0.0,
+     "gross_leverage": 0.0,
+     "idle_cash_usd": 0.0,
+     "max_open_pairs": 6,
+     "nav_guard_reason": "",
+     "nav_guard_triggered": false,
+     "net_delta_pct": 0.0,
+     "open_clusters": [],
+     "open_pairs": 0,
+     "reserve_apr_pct": 5.5,
+     "reserve_yield_usd": 0.0,
+     "swept_treasury_usd": 100000.0
+    },
+    "starting_capital_usd": 100000.0,
+    "summary": {
+     "cum_costs_usd": 0.0,
+     "cum_funding_usd": 0.0,
+     "cum_pair_pnl_usd": 0.0,
+     "cum_price_pnl_usd": 0.0,
+     "equity_usd": 100000.0,
+     "ex_ante_beta_btc": 0.0,
+     "exit_only": false,
+     "gross_leverage": 0.0,
+     "last_risk_check_ms": 0,
+     "last_tick_ms": 1796000000000,
+     "net_delta_pct": 0.0,
+     "observed_at_utc": "2026-11-30 00:53 UTC",
+     "open_pairs": 0,
+     "reserve_yield_usd": 0.0,
+     "return_pct": 0.0,
+     "share_price": 1.0,
+     "starting_capital_usd": 100000.0,
+     "strategy_id": "stat_arb_paper"
+    },
+    "swept_to_treasury_usd": 100000.0,
+    "swept_treasury_usd": 100000.0,
+    "tick_reserve_yield_usd": 0.0,
+    "tier0_reserve_usd": 100000.0,
+    "treasury_lending_apr_pct": 5.5,
+    "unallocated_cash_usd": 100000.0
+   }
+  },
+  "stat_arb/ticks.parquet": {
+   "dtypes": {
+    "build_sha": "str",
+    "config_hash": "str",
+    "equity_usd": "float64",
+    "exit_only": "bool",
+    "free_cash_usd": "float64",
+    "nav_guard_triggered": "bool",
+    "observed_at_utc": "str",
+    "open_pairs": "int64",
+    "swept_treasury_usd": "float64",
+    "tick_costs_usd": "float64",
+    "tick_funding_usd": "float64",
+    "tick_idle_yield_usd": "float64",
+    "tick_ms": "int64",
+    "tick_mtm_usd": "float64",
+    "tick_price_pnl_usd": "float64"
+   },
+   "rows": [
+    [
+     1796000000000,
+     "2026-11-30 00:53 UTC",
+     100000.0,
+     0.0,
+     100000.0,
+     0.0,
+     0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     false,
+     false,
+     "dev",
+     "29afcd2ce7ae"
+    ]
+   ]
+  }
+ },
+ "result": {
+  "exit_only": false,
+  "signals": [
+   {
+    "adf_tstat": -2.874,
+    "breakout_z_a": 0.0,
+    "breakout_z_b": 0.0,
+    "btc_vol_regime": 1.0,
+    "cluster": "majors_l1",
+    "coin_a": "HYPE",
+    "coin_b": "SOL",
+    "drift_divergence_ann_pct": 371.19,
+    "drift_divergence_z": 0.647,
+    "half_life_change_24h": 0.5,
+    "half_life_hours": 2.27,
+    "hedge_beta": 1.0,
+    "hurst": 0.0,
+    "mean_log_ratio": 0.001912,
+    "pair": "HYPE/SOL",
+    "prev_zscore": 0.11,
+    "px_a": 102.53151205244289,
+    "px_b": 100.0,
+    "sigma_spread_24h": 0.02464,
+    "spread_vol": 0.005661,
+    "spread_vol_14d": 0.005661,
+    "std_log_ratio": 0.005661,
+    "vol_jump_ratio": 2.428,
+    "z_delta_abs": 3.968,
+    "zscore": 4.078
+   }
+  ],
+  "state": {
+   "blended_portfolio_apr_pct": 5.5,
+   "build_sha": "dev",
+   "capital_pullback_on_signal": false,
+   "capital_pulled_back_usd": 0.0,
+   "closed_pairs_count": 0,
+   "config_hash": "29afcd2ce7ae",
+   "cum_costs_usd": 0.0,
+   "cum_funding_usd": 0.0,
+   "cum_idle_yield_usd": 0.0,
+   "cum_pair_pnl_usd": 0.0,
+   "cum_price_pnl_usd": 0.0,
+   "cum_slippage_usd": 0.0,
+   "cum_tier0_lending_yield_usd": 0.0,
+   "equity_usd": 100000.0,
+   "ex_ante_beta_btc": 0.0,
+   "free_cash_usd": 0.0,
+   "gate_breakdown": {
+    "roe_hurdle": {
+     "failed_total": 1,
+     "sole_blocker_count": 1
+    }
+   },
+   "gate_hourly_buckets": {
+    "498888": {
+     "passed": 0,
+     "rejected": 1
+    }
+   },
+   "gate_hourly_buckets_since_ms": 1,
+   "gate_rejections": {
+    "roe_hurdle": 1
+   },
+   "idle_cash_usd": 0.0,
+   "idle_cash_yield_usd": 0.0,
+   "in_centralized_treasury": true,
+   "last_clamped_ms": 0,
+   "last_idle_accrual_ms": 1796000000000,
+   "last_risk_check_ms": 0,
+   "last_tick_ms": 1796000000000,
+   "margin_buffer_usd": 0.0,
+   "margin_locked_usd": 0,
+   "nav_guard_pending_ms": null,
+   "nav_guard_pending_ret_pct": null,
+   "nav_guard_triggers": 0,
+   "net_delta_pct": 0.0,
+   "observed_at_utc": "2026-11-30 00:53 UTC",
+   "pair_cooldowns_ms": {},
+   "payback_achieved_count": 0,
+   "pooled_treasury_usd": 100000.0,
+   "positions": {},
+   "recent_gate_rejections": [
+    {
+     "apr_pct": -3504.0,
+     "detail": "funding_drag_share",
+     "failed_gates": [
+      "roe_hurdle"
+     ],
+     "reason": "roe_hurdle",
+     "reason_raw": "roe_hurdle",
+     "symbol": "HYPE/SOL",
+     "ts_ms": 1796000000000,
+     "venue": "hyperliquid"
+    }
+   ],
+   "reserve_apr_pct": 5.5,
+   "reserve_yield_usd": 0.0,
+   "risk_telemetry": {
+    "ex_ante_beta_btc": 0.0,
+    "gross_leverage": 0.0,
+    "idle_cash_usd": 0.0,
+    "max_open_pairs": 6,
+    "nav_guard_reason": "",
+    "nav_guard_triggered": false,
+    "net_delta_pct": 0.0,
+    "open_clusters": [],
+    "open_pairs": 0,
+    "reserve_apr_pct": 5.5,
+    "reserve_yield_usd": 0.0,
+    "swept_treasury_usd": 100000.0
+   },
+   "starting_capital_usd": 100000.0,
+   "summary": {
+    "cum_costs_usd": 0.0,
+    "cum_funding_usd": 0.0,
+    "cum_pair_pnl_usd": 0.0,
+    "cum_price_pnl_usd": 0.0,
+    "equity_usd": 100000.0,
+    "ex_ante_beta_btc": 0.0,
+    "exit_only": false,
+    "gross_leverage": 0.0,
+    "last_risk_check_ms": 0,
+    "last_tick_ms": 1796000000000,
+    "net_delta_pct": 0.0,
+    "observed_at_utc": "2026-11-30 00:53 UTC",
+    "open_pairs": 0,
+    "reserve_yield_usd": 0.0,
+    "return_pct": 0.0,
+    "share_price": 1.0,
+    "starting_capital_usd": 100000.0,
+    "strategy_id": "stat_arb_paper"
+   },
+   "swept_to_treasury_usd": 100000.0,
+   "swept_treasury_usd": 100000.0,
+   "tick_reserve_yield_usd": 0.0,
+   "tier0_reserve_usd": 100000.0,
+   "treasury_lending_apr_pct": 5.5,
+   "unallocated_cash_usd": 100000.0
+  },
+  "status": "ok",
+  "trades_this_tick": []
+ }
+}
