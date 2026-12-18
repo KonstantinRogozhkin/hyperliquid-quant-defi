@@ -60,7 +60,7 @@ def test_repository_profile_loads_as_flat_string_map() -> None:
     assert all(isinstance(v, str) for v in defaults.values())
     # Textual values survive verbatim (no YAML float coercion).
     assert defaults["HL_LISTING_SHORT_SLOT_FRAC"] == "0.10"
-    assert defaults["HL_PROMOTED_POOL_GROSS_LEV"] == "1.50"
+    assert defaults["HL_PROMOTED_POOL_GROSS_LEV"] == "2.25"
     assert defaults["HL_STAT_ARB_EXTRA_PAIRS"] == ""
     doc = load_strategy_config("scheduler_defaults")
     assert doc["strategy_id"] == "scheduler_defaults"

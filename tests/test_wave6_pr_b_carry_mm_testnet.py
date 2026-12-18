@@ -424,7 +424,7 @@ def test_boros_payback_hold_mult_and_scheduler_28d_maturity(tmp_path: Path) -> N
     idx_ttm = br_cmd.index("--min-days-to-maturity")
     assert br_cmd[idx_ttm + 1] == "10.0"
     idx_pb = br_cmd.index("--min-payback-hold-mult")
-    assert br_cmd[idx_pb + 1] == "1.5"
+    assert br_cmd[idx_pb + 1] == "2.5"
 
     # Verify Boros early inversion exit respects min(72h, 1.5 * min_payback_hours_at_entry)
     t0 = 1_796_000_000_000

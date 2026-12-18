@@ -46,13 +46,13 @@ VENUE_DISPLAY: dict[str, str] = {
 @dataclass(frozen=True, slots=True)
 class CexDexPaperConfig:
     starting_capital_usd: float = 100_000.0
-    max_slots: int = 8
+    max_slots: int = 10
     slot_notional_usd: float = 8_000.0  # per leg -> $16k gross per pair
-    per_leg_leverage: float = 2.0  # $4k/leg = $8k margin locked per $8k/leg pair
+    per_leg_leverage: float = 3.0  # $2.67k/leg = $5.33k margin locked per $8k/leg pair
     max_single_cex_venue_share: float = 0.25  # Velox-style <= 25% equity on any single CEX
     min_cash_buffer_share: float = 0.10  # 0.0075 in prod via scheduler/CLI
     min_day_vol_usd: float = 2_000_000.0
-    entry_apr_pct: float = 22.0
+    entry_apr_pct: float = 12.0
     exit_apr_pct: float = -5.0
     hard_flip_apr_pct: float = -20.0
     emergency_flip_apr_pct: float = -50.0
@@ -65,7 +65,7 @@ class CexDexPaperConfig:
     exit_confirm_ticks: int = 1
     min_persistence_ticks: int = 2
     min_streak_spacing_hours: float = 3.5
-    min_hold_hours_before_soft_exit: float = 8.0
+    min_hold_hours_before_soft_exit: float = 16.0
     max_payback_hours: float | None = None  # None -> auto 24h (maker) / 36h (taker); <=0 disables
     max_payback_hours_maker: float = 24.0
     max_payback_hours_taker: float = 36.0

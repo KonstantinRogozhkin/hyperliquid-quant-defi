@@ -55,7 +55,7 @@ def build_carry_sleeve_cmd(
             "--min-streak-spacing-hours",
             os.environ.get("HL_SPOT_PERP_MIN_STREAK_SPACING_HOURS", "0.85"),
             "--min-payback-hold-mult",
-            os.environ.get("HL_SPOT_PERP_MIN_PAYBACK_HOLD_MULT", "1.5"),
+            os.environ.get("HL_SPOT_PERP_MIN_PAYBACK_HOLD_MULT", "2.5"),
             "--hurdle-amortization-days",
             os.environ.get("HL_SPOT_PERP_HURDLE_AMORT_DAYS", "30.0"),
             "--locked-roe-buffer-apr-pct",
@@ -67,7 +67,7 @@ def build_carry_sleeve_cmd(
             "--default-ubtc-collateral-apr-pct",
             os.environ.get("HL_SPOT_PERP_UBTC_COLLAT_APR", "0.0"),
             "--min-hold-hours-before-passive-uw-exit",
-            os.environ.get("HL_SPOT_PERP_MIN_HOLD_PASSIVE_UW_H", "48.0"),
+            os.environ.get("HL_SPOT_PERP_MIN_HOLD_PASSIVE_UW_H", "72.0"),
             "--enforce-alo-maker-fee-floor",
         ]
         sp_hlp_share = os.environ.get("HL_SPOT_PERP_HLP_RESERVE_SHARE", "").strip()
@@ -228,7 +228,7 @@ def build_carry_sleeve_cmd(
             "--cex-soft-exit-blackout-min",
             os.environ.get("HL_CEX_DEX_EXIT_BLACKOUT_MIN", "25.0"),
             "--kraken-entry-apr-pct",
-            os.environ.get("HL_CEX_DEX_KRAKEN_ENTRY_APR_PCT", "22.0"),
+            os.environ.get("HL_CEX_DEX_KRAKEN_ENTRY_APR_PCT", "14.0"),
             "--kraken-min-persistence-ticks",
             os.environ.get("HL_CEX_DEX_KRAKEN_MIN_PERSISTENCE_TICKS", "2"),
             "--kraken-min-oi-usd",
@@ -243,7 +243,7 @@ def build_carry_sleeve_cmd(
         cx_max_slots = os.environ.get("HL_CEX_DEX_MAX_SLOTS", "").strip()
         if cx_max_slots:
             cmd.extend(["--max-slots", cx_max_slots])
-        cx_slot_usd = os.environ.get("HL_CEX_DEX_SLOT_NOTIONAL_USD", "12000").strip()
+        cx_slot_usd = os.environ.get("HL_CEX_DEX_SLOT_NOTIONAL_USD", "15000").strip()
         if cx_slot_usd:
             cmd.extend(["--slot-notional-usd", cx_slot_usd])
         cx_per_leg_lev = os.environ.get("HL_CEX_DEX_PER_LEG_LEVERAGE", "").strip()

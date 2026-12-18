@@ -23,9 +23,9 @@ from typing import Any
 import httpx
 from hl_quant.common.http import make_client
 
-from hl_quant import hl_boros_fixed_funding as boros
-from hl_quant import hl_hyperevm_defi as evm
+from hl_quant import hl_boros_fixed_funding as boros, hl_hyperevm_defi as evm
 from hl_quant.common.degradation import note_degraded
+from hl_quant.portfolio.pt_loop import build_pendle_pt_loop_row_kwargs
 
 DEFILLAMA_POOLS_URL = "https://yields.llama.fi/pools"
 DEFILLAMA_LEND_BORROW_URL = "https://yields.llama.fi/lendBorrow"
@@ -520,22 +520,10 @@ def build_hyperevm_yield_strategies(
             )
         else:
             pt_net = round(max(0.0, pt_implied - pt_drag), 2)
-            rows.append(
-                YieldStackStrategyRow(
-                    name=f"Pendle {pt_sym} ({pt_chain}, {pt_days:.0f}d)",
-                    rate_type="Fixed (Pendle PT)",
-                    gross_stacked_apr_pct=round(pt_implied, 2),
-                    capital_efficiency_pct=100.0,
-                    net_deposit_apr_pct=pt_net,
-                    spread_vs_hlp_pct=round(pt_net - inp.hlp_apr_pct, 2),
-                    perp_leverage=1.0,
-                    liq_buffer_pct=100.0,
-                    key_risks=f"Фикс. ставка Pendle v2 до экспирации ({pt_days:.0f}д), ликв. ${pt_liq/1e6:.2f}M, MTM при раннем выходе",
-                    issuer_group=pt_group,
-                    chain=pt_chain,
-                    liquidity_usd=round(pt_liq, 2),
-                )
-            )
+            rows.append(YieldStackStrategyRow(name=f"Pendle {pt_sym} ({pt_chain}, {pt_days:.0f}d)", rate_type="Fixed (Pendle PT)", gross_stacked_apr_pct=round(pt_implied, 2), capital_efficiency_pct=100.0, net_deposit_apr_pct=pt_net, spread_vs_hlp_pct=round(pt_net - inp.hlp_apr_pct, 2), perp_leverage=1.0, liq_buffer_pct=100.0, key_risks=f"Фикс. ставка Pendle v2 до экспирации ({pt_days:.0f}д), ликв. ${pt_liq/1e6:.2f}M, MTM при раннем выходе", issuer_group=pt_group, chain=pt_chain, liquidity_usd=round(pt_liq, 2)))
+            lk = build_pendle_pt_loop_row_kwargs(pt_sym=pt_sym, pt_chain=pt_chain, pt_group=pt_group, pt_days=pt_days, pt_liq=pt_liq, pt_implied=pt_implied, pt_drag=pt_drag, hyperlend_usdc_apy_pct=inp.hyperlend_usdc_apy_pct, morpho_feusd_apy_pct=inp.morpho_feusd_apy_pct, hyperlend_usdc_utilization_pct=inp.hyperlend_usdc_utilization_pct, hlp_apr_pct=inp.hlp_apr_pct)
+            if lk is not None:
+                rows.append(YieldStackStrategyRow(**lk))
 
     # 5. Benchmarks: Passive HLP Vault & Liminal xHYPE Basis Vault
     rows.append(
