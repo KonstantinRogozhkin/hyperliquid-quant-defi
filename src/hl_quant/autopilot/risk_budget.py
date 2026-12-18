@@ -38,9 +38,11 @@ V1_TARGETS = (
     ("xs_funding_vr_paper", 0.07),
     ("xs_clv_pressure_paper", 0.04),
 )
-# The fund admits exactly the XS baskets of the live portfolio (CLV joined with V1). Newly registered
-# XS sleeves start in research. Model-driven profiles still hold CLV at the allocator's own cap (0 in prod).
-XS = tuple(key for key, _ in V1_TARGETS if key in xsec_engine_ids())
+# The fund admits the XS baskets of V1 (CLV joined with V1) plus promoted_alpha_pool_paper
+# (governed by xs_cap <= 0.30 and cut in defensive mode). Newly registered XS sleeves start in research.
+XS = tuple(
+    dict.fromkeys([*(key for key, _ in V1_TARGETS if key in xsec_engine_ids()), "promoted_alpha_pool_paper"])
+)
 QUARANTINE = (
     (frozenset(xsec_engine_ids()) - set(XS))
     | frozenset(strategy_ids_by_engine("pairs"))
