@@ -8,6 +8,9 @@ Pure-local, zero-HTTP evaluator running from persisted worker snapshots and trad
 3. Persists top rejected gate signals into a durable ``pending_gates`` queue on first observation
    (so signals survive 100-item source-ring rotation) and scores matured (+24h) entries
    (``shadow_net_pnl_24h_bps``) for ``/api/v1/diagnostics/gates``.
+4. Scores policy-type safety rejections (re-entry cooldown / TTL blacklist, OI & volume floors) the
+   same way in a separate ``pending_safety_audit`` -> ``safety_audit_gates`` queue, which feeds
+   ``safety_gate_audit_24h`` and never the tunable-gate precision.
 """
 
 from __future__ import annotations
@@ -19,9 +22,16 @@ from typing import Any
 
 from hl_quant.common.frames import string_records
 from hl_quant.hl_diagnostics_doctor import _parse_utc_to_ms, canonical_strategy_id
+from hl_quant.diagnostics.counterfactual_gates import (
+    _bound_pending_gates_fair,
+    _gate_direction_tag,
+    _infer_short_hl,
+    _is_safety_gate_event,
+    _select_top_rejections_fair,
+    update_safety_audit,
+)
 from hl_quant.hl_telemetry_diagnostics import (
     _STRATEGY_FOLDERS,
-    _classify_gate_class,
     _clean_str,
     _extract_strategy_trades,
     _gate_counterfactual_key,
@@ -69,115 +79,16 @@ def _opt_f(value: Any) -> float | None:
     return x if math.isfinite(x) else None
 
 
-def _is_safety_gate_event(ev: dict[str, Any]) -> bool:
-    """Return True when a rejected gate event is a non-tunable safety guard."""
-    if not isinstance(ev, dict):
-        return False
-    canon_r, raw_r, det_s = _resolve_event_gate_reason(ev)
-    raw_fg = ev.get("failed_gates")
-    fg_list = [str(x).strip() for x in raw_fg if str(x).strip()] if isinstance(raw_fg, (list, tuple)) else None
-    return _classify_gate_class(canon_r, raw_r, fg_list, det_s) == "safety"
 
 
-def _select_top_rejections_fair(raw_rej: list[dict[str, Any]], *, limit: int = 20) -> list[dict[str, Any]]:
-    """Select up to ``limit`` tunable rejections using per-(symbol, venue) round-robin by highest APR."""
-    if len(raw_rej) <= limit:
-        return sorted(raw_rej, key=lambda e: (-_f(e.get("apr_pct")), -int(_f(e.get("ts_ms")))))
-    by_sym: dict[tuple[str, str], list[dict[str, Any]]] = {}
-    for ev in raw_rej:
-        sym = _clean_str(ev.get("symbol"), ev.get("coin"), ev.get("pair")).upper()
-        ven = _clean_str(ev.get("venue")).lower()
-        by_sym.setdefault((sym, ven), []).append(ev)
-    for lst in by_sym.values():
-        lst.sort(key=lambda e: (-_f(e.get("apr_pct")), -int(_f(e.get("ts_ms")))))
-    ordered = sorted(
-        by_sym.values(),
-        key=lambda lst: (_f(lst[0].get("apr_pct")), int(_f(lst[0].get("ts_ms")))),
-        reverse=True,
-    )
-    out: list[dict[str, Any]] = []
-    idx = 0
-    while len(out) < limit:
-        added = False
-        for lst in ordered:
-            if idx < len(lst):
-                out.append(lst[idx])
-                added = True
-                if len(out) >= limit:
-                    break
-        if not added:
-            break
-        idx += 1
-    return out
 
 
-def _bound_pending_gates_fair(
-    pending_gates: dict[str, dict[str, Any]],
-    *,
-    max_total: int = 200,
-) -> dict[str, dict[str, Any]]:
-    """Bound ``pending_gates`` to ``max_total`` via fair per-strategy & per-symbol round-robin.
 
-    Prevents high-APR funding mirages (e.g. ``ZETA``/``AZTEC`` on one strategy) from
-    monopolizing all 200 slots and starving other strategies out of counterfactual scoring.
-    """
-    if len(pending_gates) <= max_total:
-        return pending_gates
 
-    by_strat: dict[str, list[tuple[str, dict[str, Any]]]] = {}
-    for key, val in pending_gates.items():
-        if not isinstance(val, dict):
-            continue
-        sid = str(val.get("strategy_id") or "unknown")
-        by_strat.setdefault(sid, []).append((key, val))
 
-    strat_queues: dict[str, list[tuple[str, dict[str, Any]]]] = {}
-    for sid, items in by_strat.items():
-        by_sym: dict[tuple[str, str], list[tuple[str, dict[str, Any]]]] = {}
-        for kv in items:
-            v = kv[1]
-            sk = (str(v.get("symbol") or "").upper(), str(v.get("venue") or "").lower())
-            by_sym.setdefault(sk, []).append(kv)
-        for sk_items in by_sym.values():
-            sk_items.sort(
-                key=lambda kv: (_f(kv[1].get("apr_pct")), int(_f(kv[1].get("ts_ms")))),
-                reverse=True,
-            )
-        ordered_syms = sorted(
-            by_sym.values(),
-            key=lambda lst: (_f(lst[0][1].get("apr_pct")), int(_f(lst[0][1].get("ts_ms")))),
-            reverse=True,
-        )
-        interleaved: list[tuple[str, dict[str, Any]]] = []
-        idx_s = 0
-        while True:
-            added = False
-            for lst in ordered_syms:
-                if idx_s < len(lst):
-                    interleaved.append(lst[idx_s])
-                    added = True
-            if not added:
-                break
-            idx_s += 1
-        strat_queues[sid] = interleaved
 
-    selected: list[tuple[str, dict[str, Any]]] = []
-    strat_order = sorted(strat_queues.keys())
-    cursors = {sid: 0 for sid in strat_order}
-    while len(selected) < max_total:
-        progressed = False
-        for sid in strat_order:
-            q = strat_queues[sid]
-            c = cursors[sid]
-            if c < len(q):
-                selected.append(q[c])
-                cursors[sid] = c + 1
-                progressed = True
-                if len(selected) >= max_total:
-                    break
-        if not progressed:
-            break
-    return dict(selected)
+
+
 
 
 def _first_opt_f(*values: Any) -> float | None:
@@ -211,16 +122,6 @@ def _snapshot_ts_ms(doc: dict[str, Any], path: Path) -> int:
         return 0
 
 
-def _infer_short_hl(rec: dict[str, Any]) -> bool | None:
-    raw = rec.get("short_hl")
-    if isinstance(raw, bool):
-        return raw
-    d_str = str(rec.get("direction") or rec.get("detail") or "").strip().lower()
-    if "short hl" in d_str or "short_hl" in d_str:
-        return True
-    if "long hl" in d_str or "long_hl" in d_str:
-        return False
-    return None
 
 
 def _emit_short_hl_pair_rates(
@@ -456,39 +357,6 @@ def _trade_direction_tag(strategy_id: str, tr: dict[str, Any]) -> str:
     return ""
 
 
-def _gate_direction_tag(strategy_id: str, ev: dict[str, Any]) -> str:
-    sid = canonical_strategy_id(strategy_id)
-    if sid == "spot_perp_paper":
-        d_raw = str(ev.get("direction") or "").strip().lower()
-        if "reverse" in d_raw or "long_perp" in d_raw:
-            return "long_perp"
-        return "short_perp"
-    if sid in {"cex_dex_paper", "cross_dex_paper"}:
-        is_short_hl = _infer_short_hl(ev)
-        if is_short_hl is True:
-            return "short_hl"
-        if is_short_hl is False:
-            return "long_hl"
-        return ""
-    if sid == "hip3_paper":
-        d_raw = str(ev.get("direction") or "").strip()
-        if "/" in d_raw:
-            left, right = d_raw.split("/", 1)
-            if left.strip() and right.strip():
-                return f"{left.strip().upper()}/{right.strip().upper()}"
-        s_sym = _clean_str(ev.get("short_symbol")).upper()
-        l_sym = _clean_str(ev.get("long_symbol")).upper()
-        if s_sym and l_sym:
-            return f"{s_sym}/{l_sym}"
-        return ""
-    if sid == "boros_paper":
-        d_raw = str(ev.get("direction") or ev.get("side") or ev.get("detail") or "").strip().lower()
-        if "short_yu" in d_raw:
-            return "short_yu"
-        if "long_yu" in d_raw:
-            return "long_yu"
-        return ""
-    return ""
 
 
 def _window_stats(
@@ -570,6 +438,97 @@ def _lookup_series(
         if isinstance(ser, list) and ser:
             return ser
     return []
+
+
+def _mature_pending_gate(
+    pev: dict[str, Any],
+    *,
+    obs_store: dict[str, list[list[float]]],
+    eff_now: int,
+) -> tuple[str, dict[str, Any] | None]:
+    """Score one pending rejected signal: ``("wait", None)``, ``("drop", None)`` or ``("done", record)``.
+
+    Stamps the intermediate ``avg_apr_6h_pct`` on ``pev`` in place once +6h of observations exist.
+    """
+    ev_ts = int(_f(pev.get("ts_ms")))
+    sid = str(pev.get("strategy_id") or "")
+    sym = str(pev.get("symbol") or "")
+    ven = str(pev.get("venue") or "")
+    dir_tag = str(pev.get("direction") or "")
+    gate_borrow_drag = max(0.0, _f(pev.get("borrow_apr_pct"), 0.0)) if (sid == "spot_perp_paper" and dir_tag == "long_perp") else 0.0
+    base_rt_cost_bps = _DEFAULT_SHADOW_RT_COST_BPS.get(sid, 10.0)
+    entry_l2_slip = _opt_f(pev.get("l2_slip_bps"))
+    entry_exec_basis = _opt_f(pev.get("exec_basis_bps"))
+    # exec_basis from VWAP L2 simulation already embeds entry l2_slip_bps; use max(l2_slip, -exec_basis)
+    # so adverse mid-price basis beyond slippage is captured without double-counting entry slippage.
+    slip_pen = max(0.0, entry_l2_slip) if entry_l2_slip is not None else 0.0
+    adverse_basis_pen = max(0.0, -entry_exec_basis) if entry_exec_basis is not None else 0.0
+    rt_cost_bps = round(base_rt_cost_bps + max(slip_pen, adverse_basis_pen), 2)
+    ser = _lookup_series(obs_store, strategy_id=sid, symbol=sym, venue=ven, dir_tag=dir_tag)
+
+    # Intermediate 6h shadow check
+    if pev.get("avg_apr_6h_pct") is None and eff_now >= ev_ts + SIX_HOURS_MS and ser:
+        avg_6h_raw = _avg_apr_in_window(ser, start_ms=ev_ts + 1, end_ms=ev_ts + SIX_HOURS_MS)
+        if avg_6h_raw is not None:
+            pev["avg_apr_6h_pct"] = round(avg_6h_raw - gate_borrow_drag, 2)
+
+    if eff_now < ev_ts + TWENTY_FOUR_HOURS_MS:
+        return "wait", None
+    if not ser:
+        # Drop expired pending items that never acquired rate observations within 48h past maturity
+        return ("drop" if eff_now >= ev_ts + 2 * TWENTY_FOUR_HOURS_MS else "wait"), None
+    avg_24h, samples_24h, coverage_h_24h = _window_stats(
+        ser, start_ms=ev_ts + 1, end_ms=ev_ts + TWENTY_FOUR_HOURS_MS
+    )
+    if avg_24h is None:
+        return ("drop" if eff_now >= ev_ts + 2 * TWENTY_FOUR_HOURS_MS else "wait"), None
+    avg_6h = _opt_f(pev.get("avg_apr_6h_pct"))
+    if avg_6h is None:
+        avg_6h_raw = _avg_apr_in_window(ser, start_ms=ev_ts + 1, end_ms=ev_ts + SIX_HOURS_MS)
+        if avg_6h_raw is not None:
+            avg_6h = round(avg_6h_raw - gate_borrow_drag, 2)
+    eff_gate_apr = avg_24h - gate_borrow_drag
+    gross_24h_bps = (eff_gate_apr * 100.0) / 365.0
+    shadow_net_bps = round(gross_24h_bps - rt_cost_bps, 2)
+    would_have_paid_back = shadow_net_bps > 0.0
+    coverage_quality = "full" if (samples_24h >= 4 and coverage_h_24h >= 6.0) else "sparse"
+    verdict = "true_missed_alpha" if would_have_paid_back else "saved_from_funding_mirage"
+    pev_reason = _clean_str(pev.get("reason")) or None
+    pev_reason_raw = _clean_str(pev.get("reason_raw"), pev.get("reason")) or None
+    pev_raw_fg = pev.get("failed_gates")
+    pev_failed_gates = (
+        [str(x).strip() for x in pev_raw_fg if str(x).strip()]
+        if isinstance(pev_raw_fg, (list, tuple))
+        else ([pev_reason] if pev_reason else None)
+    )
+    pev_detail = _clean_str(pev.get("detail")) or None
+    pev_entry_apr = _opt_f(pev.get("entry_apr_pct"))
+    if pev_entry_apr is None:
+        pev_entry_apr = _opt_f(pev.get("apr_pct"))
+    return "done", {
+        "strategy_id": sid,
+        "symbol": sym,
+        "venue": ven,
+        "direction": dir_tag or None,
+        **({"reason": pev_reason} if pev_reason else {}),
+        **({"reason_raw": pev_reason_raw} if pev_reason_raw else {}),
+        **({"failed_gates": pev_failed_gates} if pev_failed_gates else {}),
+        **({"detail": pev_detail} if pev_detail else {}),
+        **({"entry_apr_pct": round(pev_entry_apr, 2)} if pev_entry_apr is not None else {}),
+        "ts_ms": ev_ts,
+        "avg_apr_6h_pct": avg_6h,
+        "avg_apr_24h_pct": round(eff_gate_apr, 2),
+        "modeled_rt_cost_bps": rt_cost_bps,
+        **({"entry_l2_slip_bps": round(entry_l2_slip, 3)} if entry_l2_slip is not None else {}),
+        **({"entry_exec_basis_bps": round(entry_exec_basis, 3)} if entry_exec_basis is not None else {}),
+        "samples_24h": samples_24h,
+        "coverage_hours_24h": coverage_h_24h,
+        "coverage_quality": coverage_quality,
+        "shadow_net_pnl_24h_bps": shadow_net_bps,
+        "would_have_paid_back": would_have_paid_back,
+        "verdict": verdict,
+        "evaluated_at_ms": eff_now,
+    }
 
 
 def evaluate_counterfactuals(
@@ -809,89 +768,20 @@ def evaluate_counterfactuals(
         if ev_ts < min_keep_ms or _is_safety_gate_event(pev):
             pending_gates.pop(key, None)
             continue
-        sid = str(pev.get("strategy_id") or "")
-        sym = str(pev.get("symbol") or "")
-        ven = str(pev.get("venue") or "")
-        dir_tag = str(pev.get("direction") or "")
-        gate_borrow_drag = max(0.0, _f(pev.get("borrow_apr_pct"), 0.0)) if (sid == "spot_perp_paper" and dir_tag == "long_perp") else 0.0
-        base_rt_cost_bps = _DEFAULT_SHADOW_RT_COST_BPS.get(sid, 10.0)
-        entry_l2_slip = _opt_f(pev.get("l2_slip_bps"))
-        entry_exec_basis = _opt_f(pev.get("exec_basis_bps"))
-        # exec_basis from VWAP L2 simulation already embeds entry l2_slip_bps; use max(l2_slip, -exec_basis)
-        # so adverse mid-price basis beyond slippage is captured without double-counting entry slippage.
-        slip_pen = max(0.0, entry_l2_slip) if entry_l2_slip is not None else 0.0
-        adverse_basis_pen = max(0.0, -entry_exec_basis) if entry_exec_basis is not None else 0.0
-        rt_cost_bps = round(base_rt_cost_bps + max(slip_pen, adverse_basis_pen), 2)
-        ser = _lookup_series(obs_store, strategy_id=sid, symbol=sym, venue=ven, dir_tag=dir_tag)
+        status, record = _mature_pending_gate(pev, obs_store=obs_store, eff_now=eff_now)
+        if status == "drop":
+            pending_gates.pop(key, None)
+        elif status == "done" and record is not None:
+            rejected_gates[key] = record
+            pending_gates.pop(key, None)
 
-        # Intermediate 6h shadow check
-        if pev.get("avg_apr_6h_pct") is None and eff_now >= ev_ts + SIX_HOURS_MS and ser:
-            avg_6h_raw = _avg_apr_in_window(ser, start_ms=ev_ts + 1, end_ms=ev_ts + SIX_HOURS_MS)
-            if avg_6h_raw is not None:
-                pev["avg_apr_6h_pct"] = round(avg_6h_raw - gate_borrow_drag, 2)
-
-        if eff_now < ev_ts + TWENTY_FOUR_HOURS_MS:
-            continue
-        if not ser:
-            # Drop expired pending items that never acquired rate observations within 48h past maturity
-            if eff_now >= ev_ts + 2 * TWENTY_FOUR_HOURS_MS:
-                pending_gates.pop(key, None)
-            continue
-        avg_24h, samples_24h, coverage_h_24h = _window_stats(
-            ser, start_ms=ev_ts + 1, end_ms=ev_ts + TWENTY_FOUR_HOURS_MS
-        )
-        if avg_24h is None:
-            if eff_now >= ev_ts + 2 * TWENTY_FOUR_HOURS_MS:
-                pending_gates.pop(key, None)
-            continue
-        avg_6h = _opt_f(pev.get("avg_apr_6h_pct"))
-        if avg_6h is None:
-            avg_6h_raw = _avg_apr_in_window(ser, start_ms=ev_ts + 1, end_ms=ev_ts + SIX_HOURS_MS)
-            if avg_6h_raw is not None:
-                avg_6h = round(avg_6h_raw - gate_borrow_drag, 2)
-        eff_gate_apr = avg_24h - gate_borrow_drag
-        gross_24h_bps = (eff_gate_apr * 100.0) / 365.0
-        shadow_net_bps = round(gross_24h_bps - rt_cost_bps, 2)
-        would_have_paid_back = shadow_net_bps > 0.0
-        coverage_quality = "full" if (samples_24h >= 4 and coverage_h_24h >= 6.0) else "sparse"
-        verdict = "true_missed_alpha" if would_have_paid_back else "saved_from_funding_mirage"
-        pev_reason = _clean_str(pev.get("reason")) or None
-        pev_reason_raw = _clean_str(pev.get("reason_raw"), pev.get("reason")) or None
-        pev_raw_fg = pev.get("failed_gates")
-        pev_failed_gates = (
-            [str(x).strip() for x in pev_raw_fg if str(x).strip()]
-            if isinstance(pev_raw_fg, (list, tuple))
-            else ([pev_reason] if pev_reason else None)
-        )
-        pev_detail = _clean_str(pev.get("detail")) or None
-        pev_entry_apr = _opt_f(pev.get("entry_apr_pct"))
-        if pev_entry_apr is None:
-            pev_entry_apr = _opt_f(pev.get("apr_pct"))
-        rejected_gates[key] = {
-            "strategy_id": sid,
-            "symbol": sym,
-            "venue": ven,
-            "direction": dir_tag or None,
-            **({"reason": pev_reason} if pev_reason else {}),
-            **({"reason_raw": pev_reason_raw} if pev_reason_raw else {}),
-            **({"failed_gates": pev_failed_gates} if pev_failed_gates else {}),
-            **({"detail": pev_detail} if pev_detail else {}),
-            **({"entry_apr_pct": round(pev_entry_apr, 2)} if pev_entry_apr is not None else {}),
-            "ts_ms": ev_ts,
-            "avg_apr_6h_pct": avg_6h,
-            "avg_apr_24h_pct": round(eff_gate_apr, 2),
-            "modeled_rt_cost_bps": rt_cost_bps,
-            **({"entry_l2_slip_bps": round(entry_l2_slip, 3)} if entry_l2_slip is not None else {}),
-            **({"entry_exec_basis_bps": round(entry_exec_basis, 3)} if entry_exec_basis is not None else {}),
-            "samples_24h": samples_24h,
-            "coverage_hours_24h": coverage_h_24h,
-            "coverage_quality": coverage_quality,
-            "shadow_net_pnl_24h_bps": shadow_net_bps,
-            "would_have_paid_back": would_have_paid_back,
-            "verdict": verdict,
-            "evaluated_at_ms": eff_now,
-        }
-        pending_gates.pop(key, None)
+    # 2c. Policy-type safety rejections (cooldown / TTL blacklist, OI & volume floors) in their own queue.
+    pending_safety_audit, safety_audit_gates = update_safety_audit(
+        data_root,
+        prev_latest=prev_latest,
+        min_keep_ms=min_keep_ms,
+        score=lambda pev: _mature_pending_gate(pev, obs_store=obs_store, eff_now=eff_now),
+    )
 
     # Bound stored dictionaries with fair per-strategy round-robin quota for pending_gates
     if len(pending_gates) > 200:
@@ -930,6 +820,10 @@ def evaluate_counterfactuals(
         "post_exit_trades": post_exit_trades,
         "rejected_gates": rejected_gates,
         "pending_gates": pending_gates,
+        "safety_audit_gates_count": len(safety_audit_gates),
+        "pending_safety_audit_count": len(pending_safety_audit),
+        "safety_audit_gates": safety_audit_gates,
+        "pending_safety_audit": pending_safety_audit,
     }
     write_json_atomic(latest_path, latest_payload, json_default=None)
     return latest_payload

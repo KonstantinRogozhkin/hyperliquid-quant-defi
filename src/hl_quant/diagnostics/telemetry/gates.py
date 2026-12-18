@@ -19,6 +19,7 @@ from hl_quant.hl_diagnostics_doctor import (
     resolve_window_cutoff_ms,
     strategy_mode,
 )
+from hl_quant.diagnostics.safety_audit_report import build_safety_gate_audit
 from hl_quant.diagnostics.telemetry._shared import (
     _STRATEGY_FOLDERS,
     _clean_str,
@@ -1158,4 +1159,5 @@ def build_gates_diagnostics_payload(
             "gate_precision_pct": round((saved_cnt / len(shadow_items)) * 100.0, 1) if shadow_items else None,
             "saved_loss_bps": saved_loss_bps,
         },
+        "safety_gate_audit_24h": build_safety_gate_audit(data_root, cutoff_ms=cutoff_ms, limit=eff_limit),
     }
