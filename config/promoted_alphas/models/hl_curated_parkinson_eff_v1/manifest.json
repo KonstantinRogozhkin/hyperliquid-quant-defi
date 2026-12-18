@@ -1,0 +1,20 @@
+{
+  "code_sha256": "6257615d9707759ccce5d74de10c47aae385d2c99fef386580b621aa52ed71dc",
+  "direction": "intraday_structure",
+  "metrics": {
+    "btc_corr": -0.1,
+    "fwd_7d_sharpe": 1.836,
+    "novelty_deg": 80.8,
+    "oou_stressed_sharpe": 1.145,
+    "t0_lag1h_sharpe": 2.213,
+    "t0_stressed_sharpe": 2.151
+  },
+  "name": "parkinson_closevol_efficiency_168h_v1",
+  "pinned": true,
+  "promoted_at_utc": "2026-12-18T14:20:00Z",
+  "public_id": "hl_curated_parkinson_eff_v1",
+  "stage_verified": "multi_era_540d_oou_passed",
+  "status": "active",
+  "tier": "shadow",
+  "venue_mode": "hl_single_venue"
+}
