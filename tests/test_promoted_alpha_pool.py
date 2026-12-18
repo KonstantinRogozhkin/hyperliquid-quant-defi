@@ -628,6 +628,13 @@ def test_quarantined_registry_entries_do_not_consume_max_active_slots(tmp_path: 
     assert "registry_pending_tick" not in view["integrity_errors"]
     assert "evaluation_incomplete" not in view["integrity_errors"]
     assert len(view["models"]) == 6
+    # The public view shows a proof-hash prefix: a full 64-hex hash is redacted as a private key.
+    from hl_quant.api.sanitization import sanitize_json
+
+    expected_prefix = _proof(reg_dir, "hl_actv01")[:12]
+    public_by_id = {m["public_id"]: m for m in sanitize_json(view)["models"]}
+    assert public_by_id["hl_actv01"]["proof_hash"] == expected_prefix
+    assert all("REDACTED" not in str(m.get("proof_hash")) for m in public_by_id.values())
 
 
 def test_eval_budget_checkpoints_errors_and_skips_runtime_quarantined(
