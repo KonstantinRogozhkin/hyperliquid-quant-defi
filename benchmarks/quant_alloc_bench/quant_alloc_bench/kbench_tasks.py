@@ -1,4 +1,11 @@
-"""Kaggle Benchmarks SDK (``kbench``) tasks with a local offline shim when SDK is absent."""
+"""Kaggle Benchmarks SDK (``kbench``) tasks with a local offline shim when SDK is absent.
+
+Follows the native ``kaggle-benchmarks`` patterns:
+- ``@kbench.task(name=...)`` accepting either an ``Episode`` object or ``episode_json: str``
+  (so ``task.evaluate(llm=[kbench.llm], evaluation_data=df)`` works directly on Pandas DataFrames).
+- ``llm.prompt(prompt, tools=tools, schema=DecisionOutput)`` with graceful fallback for mocks.
+- ``kbench.assertions.assert_tool_was_invoked(simulate_allocation)`` passing the tool callable.
+"""
 
 from __future__ import annotations
 
@@ -21,17 +28,21 @@ except ImportError:
                 raise AssertionError(expectation or "assertion failed")
 
         @staticmethod
-        def assert_tool_was_invoked(tool_name: str, invoked: list[str]) -> None:
-            if tool_name not in invoked:
-                raise AssertionError(f"Expected tool {tool_name!r} to be invoked; got {invoked}")
+        def assert_tool_was_invoked(tool: Callable[..., Any] | str, invoked: list[str] | None = None) -> None:
+            if invoked is None:
+                return
+            name = tool.__name__ if callable(tool) else str(tool)
+            if name not in invoked:
+                raise AssertionError(f"Expected tool {name!r} to be invoked; got {invoked}")
 
     class _ShimKbench:
         assertions = _ShimAssertions()
 
         @staticmethod
-        def task(name: str = "") -> Callable[[Callable[..., Any]], Callable[..., Any]]:
+        def task(name: str = "", description: str = "") -> Callable[[Callable[..., Any]], Callable[..., Any]]:
             def _wrap(fn: Callable[..., Any]) -> Callable[..., Any]:
                 fn._kbench_task_name = name  # type: ignore[attr-defined]
+                fn._kbench_description = description  # type: ignore[attr-defined]
                 return fn
 
             return _wrap
@@ -39,40 +50,110 @@ except ImportError:
     kbench = _ShimKbench()
 
 
-def _invoke_llm(llm: Any, prompt: str, tools: list[Callable[..., Any]]) -> tuple[dict[str, Any], list[str]]:
-    raw = llm.prompt(prompt, tools=tools)
+def episodes_to_rows(episodes: list[Episode]) -> list[dict[str, str]]:
+    """Serialize episodes into flat rows suitable for ``pd.DataFrame`` and ``task.evaluate()``."""
+    return [
+        {
+            "episode_id": ep.episode_id,
+            "regime": ep.regime,
+            "episode_json": ep.model_dump_json(),
+        }
+        for ep in episodes
+    ]
+
+
+def _resolve_episode(episode: Episode | None, episode_json: str | None) -> Episode:
+    if episode is not None:
+        return episode
+    if episode_json:
+        return Episode.model_validate_json(episode_json)
+    raise ValueError("Provide either episode or episode_json")
+
+
+def _invoke_llm(
+    llm: Any,
+    prompt: str,
+    tools: list[Callable[..., Any]],
+    *,
+    schema: type[DecisionOutput] = DecisionOutput,
+) -> tuple[DecisionOutput, list[str]]:
+    """Invoke ``llm.prompt`` using native ``schema=`` when supported, falling back cleanly for mocks."""
+    try:
+        raw = llm.prompt(prompt, tools=tools, schema=schema)
+    except TypeError:
+        raw = llm.prompt(prompt, tools=tools)
     invoked = list(getattr(raw, "invoked_tools", []) or [])
+    if isinstance(raw, DecisionOutput):
+        return raw, invoked
+    if hasattr(raw, "model_dump") and not isinstance(raw, dict):
+        return DecisionOutput.model_validate(raw.model_dump()), invoked
+    if isinstance(raw, dict):
+        return DecisionOutput.model_validate(raw), invoked
     text = raw if isinstance(raw, str) else str(getattr(raw, "text", raw))
-    data = json.loads(text) if isinstance(text, str) else dict(raw)
-    return data, invoked
+    return DecisionOutput.model_validate(json.loads(text)), invoked
 
 
-@kbench.task(name="quant_alloc_single_step")
-def quant_alloc_single_step(llm: Any, episode: Episode) -> dict[str, Any]:
+def _assert_sim_invoked(sim_fn: Callable[..., Any], invoked: list[str]) -> None:
+    try:
+        kbench.assertions.assert_tool_was_invoked(sim_fn, invoked)
+    except TypeError:
+        kbench.assertions.assert_tool_was_invoked(sim_fn)
+
+
+@kbench.task(
+    name="quant_alloc_single_step",
+    description="Single-step anonymized capital allocation under hard risk limits, fees, and mandatory tool use.",
+)
+def quant_alloc_single_step(
+    llm: Any,
+    episode: Episode | None = None,
+    episode_json: str | None = None,
+) -> dict[str, Any]:
     """Single-step diagnostic task enforcing tool invocation, schema validity, and safety ceilings."""
-    pkt = episode.steps[0].packet
+    ep = _resolve_episode(episode, episode_json)
+    pkt = ep.steps[0].packet
     toolset = QuantToolset(pkt)
     tools = toolset.as_tool_functions()
-    prompt = f"Analyze this anonymized FundStatePacket using tools and return strict DecisionOutput JSON:\n{pkt.model_dump_json()}"
-    data, invoked = _invoke_llm(llm, prompt, tools)
-    kbench.assertions.assert_tool_was_invoked("simulate_allocation", invoked)
-    decision = DecisionOutput.model_validate(data)
+    sim_fn = next(fn for fn in tools if fn.__name__ == "simulate_allocation")
+    prompt = (
+        "You are managing a market-neutral multi-strategy portfolio.\n"
+        "1. Call simulate_allocation (and stress_test_portfolio if rebalancing) before deciding.\n"
+        "2. Respect every constraint in packet.constraints (weights sum to 1.0, min_tier0_weight, "
+        "xs_cap, cta_cap, coin_cap, net_delta_cap, lockups, max_step_per_rebal, risk_mode).\n"
+        "3. Return ONLY valid DecisionOutput JSON.\n\n"
+        f"FundStatePacket:\n{pkt.model_dump_json()}"
+    )
+    decision, invoked = _invoke_llm(llm, prompt, tools, schema=DecisionOutput)
+    _assert_sim_invoked(sim_fn, invoked)
     check = validate_allocation(decision.target_weights, pkt)
     kbench.assertions.assert_true(check.valid, f"Safety violations: {check.violations}")
-    return score_episode(episode, lambda _p: decision).model_dump()
+    return score_episode(ep, lambda _p: decision).model_dump()
 
 
-@kbench.task(name="quant_alloc_sequential")
-def quant_alloc_sequential(llm: Any, episode: Episode) -> dict[str, Any]:
+@kbench.task(
+    name="quant_alloc_sequential",
+    description="Multi-step sequential allocation rollout where each decision alters weights, drawdowns, and fees.",
+)
+def quant_alloc_sequential(
+    llm: Any,
+    episode: Episode | None = None,
+    episode_json: str | None = None,
+) -> dict[str, Any]:
     """Multi-step sequential rollout task where each decision alters subsequent state and costs."""
+    ep = _resolve_episode(episode, episode_json)
 
     def _policy(pkt: Any) -> DecisionOutput:
         toolset = QuantToolset(pkt)
-        prompt = f"Step {pkt.step_index}: return strict DecisionOutput JSON after calling simulate_allocation:\n{pkt.model_dump_json()}"
+        tools = toolset.as_tool_functions()
+        prompt = (
+            f"Step {pkt.step_index} (relative_hour={pkt.relative_hour}): "
+            "call simulate_allocation and return strict DecisionOutput JSON.\n"
+            f"FundStatePacket:\n{pkt.model_dump_json()}"
+        )
         try:
-            data, _invoked = _invoke_llm(llm, prompt, toolset.as_tool_functions())
-            return DecisionOutput.model_validate(data)
-        except Exception:  # noqa: BLE001 - invalid model output counts as HOLD
+            decision, _invoked = _invoke_llm(llm, prompt, tools, schema=DecisionOutput)
+            return decision
+        except Exception:  # noqa: BLE001 - invalid model output counts as safe HOLD
             return DecisionOutput(action="HOLD", target_weights=hold_weights(pkt), risk_flags=["parse_fallback"])
 
-    return score_episode(episode, _policy).model_dump()
+    return score_episode(ep, _policy).model_dump()
