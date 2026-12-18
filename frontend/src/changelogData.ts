@@ -115,7 +115,7 @@ export const CHANGELOG_HERO_METRICS: ChangelogHeroMetrics = {
   activeSleeves: 14,
   venues: 17,
   invariants: 12,
-  automatedTests: 4022, // 3,826 backend + 196 frontend
+  automatedTests: 4871, // 4,607 backend + 264 frontend
 };
 
 export interface ChangelogEraMeta {
@@ -151,7 +151,7 @@ export const CHANGELOG_CATEGORIES: Array<{
 export const CHANGELOG_ERAS: ChangelogEraMeta[] = [
   {
     id: "alpha-pool-live",
-    range: { en: "Dec 09–16, 2026", ru: "9–16 дек 2026" },
+    range: { en: "Dec 09–17, 2026", ru: "9–17 дек 2026" },
     label: {
       en: "New Strategies, Smarter Risk Caps & Clearer Reporting",
       ru: "Новые стратегии, умная защита капитала и ясная отчётность",
@@ -459,16 +459,256 @@ export const DAILY_VELOCITY: DailyVelocityPoint[] = [
       ru: "Удвоенный риск-бюджет демофонда, новый интерфейс и отдельный кошелёк маркетмейкера",
     },
   },
+  {
+    date: "2026-12-17",
+    shortLabel: "17 Dec",
+    prs: 38,
+    devWaves: 0,
+    era: "alpha-pool-live",
+    note: {
+      en: "Market-neutral V1 fund, unified multi-portfolio engine and 15-second stop checks",
+      ru: "Нейтральный фонд V1, единый мультипортфель и защита сделок за 15 секунд",
+    },
+  },
 ];
 
 export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
+  {
+    id: "daily-2026-12-17",
+    era: "alpha-pool-live",
+    date: "2026-12-17",
+    versionTag: "2026-12-17 · 38 PRs",
+    categories: ["yield", "architecture", "ui", "safety"],
+    isFeatured: true,
+    title: {
+      en: "Market-neutral V1 fund, unified multi-portfolio engine and 15-second stop checks",
+      ru: "Нейтральный фонд V1, единый мультипортфель и защита сделок за 15 секунд",
+    },
+    summary: {
+      en: "The demo fund removed directional trend exposure after a -$508 slide and moved to a steady market-neutral V1 allocation with 45% in the Yield Stack (11.4% annualized) and 15% in reserve, now updating every hour. Ten competing portfolios—including Evidence, Max Sharpe and all seven forward-trial profiles—now run side by side on one unified engine with a 30-day double-cost Promotion Gate and dedicated comparison and detail pages, while live stop-loss checks every 15 seconds and restored Testnet market liquidity strengthen risk control.",
+      ru: "Демофонд убрал направленный трендовый риск после просадки на -$508 и перешёл на стабильный нейтральный портфель V1 (45% в доходном резерве под 11,4% годовых и 15% в базовом резерве) с ежечасным пересмотром. Сразу десять портфелей—включая стратегии отбора, максимизации доходности к риску и все семь профилей испытания—теперь работают параллельно на одном движке с 30-дневным фильтром допуска при двойных издержках и новыми страницами сравнения, а проверка стопов каждые 15 секунд и возвращение ликвидности Testnet усилили защиту и исполнение.",
+    },
+    highlights: [
+      {
+        category: "yield",
+        en: "After a -$508 directional loss in trend hedging pulled the demo fund from +$61 to -$650 versus reserve, leadership moved the fund first to a 2% directional cap and then to Portfolio V1: 45% Yield Stack, 20% CEX×DEX arbitrage, 15% Tier-0 reserve, 7% Funding-VR, 5% Micro-Alpha, 4% Funding-Shock and 4% CLV, with trend and HIP-3 at 0% and hourly updates instead of every 4 hours.",
+        ru: "После направленного убытка -$508 в трендовой стратегии (сдвинувшего фонд с +$61 до -$650 к резерву) сначала ввели потолок в 2% на перекос, а затем перевели фонд на нейтральный портфель V1: 45% доходный резерв, 20% межбиржевой арбитраж, 15% базовый резерв, 7% Funding-VR, 5% Micro-Alpha, 4% Funding-Shock и 4% CLV при 0% в тренде и HIP-3 и ежечасном пересмотре вместо 4 часов.",
+      },
+      {
+        category: "yield",
+        en: "A unified multi-portfolio engine now runs ten portfolios in parallel from a single hourly snapshot—retiring a redundant 17\u202F100-line parallel simulator—and scores every challenger over 30 full days with 95% confidence, ≤ 0.5% drawdown and double fund costs before any policy change.",
+        ru: "Единый мультипортфельный движок теперь параллельно ведёт десять портфелей по общему ежечасному снимку рынка—заменив лишний параллельный симулятор на 17\u202F100 строк—и проверяет каждого претендента 30 полных дней с 95% надёжностью, просадкой не выше 0,5% и двойными издержками фонда перед любым переключением.",
+      },
+      {
+        category: "safety",
+        en: "Cross-book protective stop-losses are now checked every 15 seconds between hourly cycles, every portfolio runs its own minute-by-minute risk guard, and fund rules live in one readable policy file protected by unbreakable safety ceilings.",
+        ru: "Защитные стоп-лоссы по активным книгам стратегий теперь проверяются каждые 15 секунд между часовыми циклами, у каждого портфеля работает собственный поминутный контроль риска, а правила фонда хранятся в одном наглядном документе под жёсткими потолками безопасности, которые нельзя ослабить.",
+      },
+      {
+        category: "yield",
+        en: "Testnet order execution is unblocked after zero orders since Dec 1 by checking real Mainnet liquidity ($50M daily volume, $15M open interest) while keeping all test orders strictly on Testnet; the promoted strategy pool also scores models hourly while trading every 4 hours and rotated +6 new / ↑2 promoted / −6 retired (46 total, 25 active).",
+        ru: "Исполнение тестовых ордеров на Testnet разблокировано после простоя с 1 декабря: проверка ликвидности монет ($50M суточного объёма и $15M открытого интереса) теперь опирается на данные реального рынка при строгой отправке ордеров только в Testnet; пул стратегий оценивается ежечасно при сделках раз в 4 часа и обновил состав (+6 новых / ↑2 повышены / −6 выведены из 46 моделей, 25 активны).",
+      },
+      {
+        category: "ui",
+        en: "Leadership gained a Portfolio Comparison page separating Fund Portfolios from Strategy Books with 5-second live valuations, dedicated detail pages for every portfolio, a full since-launch fund equity chart on home, cleaner Analytics risk placement, and automated Zero-Noise number formatting across all screens.",
+        ru: "В кабинете появились страница сравнения портфелей с разделением на портфели фонда и книги стратегий (живая оценка каждые 5 секунд), персональные карточки каждого портфеля, график капитала за всё время с запуска на главной, перенос детальных блоков риска в «Аналитику» и автоматический контроль чистых цифр на всех экранах.",
+      },
+      {
+        category: "architecture",
+        en: "Platform resilience rose sharply: runaway audit logs now rotate automatically (capping logs that previously grew 10.8 MB per day), temporary market-data glitches retry safely without ever duplicating orders, slow background tasks hit clean timeouts, live server health stays non-blocking, an hourly guard confirms production matches the latest release, and test coverage expanded to 4\u202F871 checks.",
+        ru: "Надёжность платформы заметно выросла: журналы аудита автоматически архивируются без переполнения диска (ранее один журнал рос на 10,8 МБ в сутки), сбои чтения рынка безопасно повторяются без дублирования ордеров, зависшие фоновые задачи прерываются по таймеру, добавлен ежечасный контроль свежести живого сайта, а покрытие автопроверками выросло до 4\u202F871 теста.",
+      },
+    ],
+    impacts: [
+      { label: { en: "V1 trend exposure", ru: "Риск тренда в V1" }, value: { en: "10% → 0%", ru: "10% → 0%" }, tone: "ok" },
+      { label: { en: "Stop-loss check", ru: "Проверка стопов" }, value: { en: "60m → 15s", ru: "60 мин → 15 сек" }, tone: "warn" },
+      { label: { en: "Live portfolios", ru: "Портфелей в работе" }, value: "1 → 10", tone: "violet" },
+      { label: { en: "Automated checks", ru: "Автопроверки" }, value: "4\u202F022 → 4\u202F871", tone: "info" },
+    ],
+    visuals: [
+      {
+        kind: "comparison",
+        title: {
+          en: "Sharper risk limits, faster protection & wider evaluation",
+          ru: "Жёстче лимиты риска, быстрее защита и шире отбор портфелей",
+        },
+        subtitle: {
+          en: "Key shifts in market neutrality, reaction speed, live portfolio count and verification coverage on Dec 17.",
+          ru: "Главные сдвиги по нейтральности фонда, скорости реакции, числу портфелей и глубине автопроверок за 17 декабря.",
+        },
+        rows: [
+          {
+            label: { en: "Directional trend allocation (Crisis-CTA)", ru: "Доля направленного тренда (Crisis-CTA)" },
+            beforeLabel: "10%",
+            afterLabel: "0%",
+            beforePct: 100,
+            afterPct: 0,
+            deltaLabel: { en: "Neutral book", ru: "Нейтральный фонд" },
+            tone: "ok",
+          },
+          {
+            label: { en: "Fund rebalancing & snapshot cadence", ru: "Частота пересмотра и снимков фонда" },
+            beforeLabel: { en: "Every 4 hours", ru: "Раз в 4 часа" },
+            afterLabel: { en: "Every hour", ru: "Каждый час" },
+            beforePct: 25,
+            afterPct: 100,
+            deltaLabel: { en: "4× faster", ru: "В 4× чаще" },
+            tone: "info",
+          },
+          {
+            label: { en: "Cross-book stop-loss reaction", ru: "Проверка защитных стопов между циклами" },
+            beforeLabel: { en: "60 min", ru: "60 мин" },
+            afterLabel: { en: "15 sec", ru: "15 сек" },
+            beforePct: 100,
+            afterPct: 5,
+            deltaLabel: { en: "240× faster", ru: "В 240× быстрее" },
+            tone: "warn",
+          },
+          {
+            label: { en: "Competing portfolios evaluated live", ru: "Портфелей в живом сравнении" },
+            beforeLabel: "1",
+            afterLabel: "10",
+            beforePct: 10,
+            afterPct: 100,
+            deltaLabel: { en: "+9 portfolios", ru: "+9 портфелей" },
+            tone: "violet",
+          },
+          {
+            label: { en: "Automated verification coverage", ru: "Автоматические проверки надёжности" },
+            beforeLabel: "4\u202F022",
+            afterLabel: "4\u202F871",
+            beforePct: 83,
+            afterPct: 100,
+            deltaLabel: { en: "+849 checks", ru: "+849 проверок" },
+            tone: "ok",
+          },
+        ],
+      },
+      {
+        kind: "flow",
+        title: {
+          en: "How new portfolio strategies earn capital in the live fund",
+          ru: "Как новая портфельная стратегия проходит отбор в живой фонд",
+        },
+        subtitle: {
+          en: "Ten portfolios share identical hourly prices and pass a strict 30-day double-cost gate before policy changes.",
+          ru: "Десять портфелей получают единые часовые цены и проходят 30-дневный фильтр при двойных издержках до смены политики.",
+        },
+        steps: [
+          {
+            label: { en: "Shared market snapshot", ru: "Общий снимок рынка" },
+            value: { en: "Hourly", ru: "Каждый час" },
+            detail: { en: "All portfolios see identical prices", ru: "Единые цены для всех портфелей" },
+            tone: "info",
+          },
+          {
+            label: { en: "Independent tracking", ru: "Независимый учёт" },
+            value: { en: "1 min risk guard", ru: "Контроль риска 1 мин" },
+            detail: { en: "Own limits, live marks & ledger", ru: "Свои лимиты и живая оценка" },
+            tone: "violet",
+          },
+          {
+            label: { en: "30-day Promotion Gate", ru: "30-дневный фильтр допуска" },
+            value: { en: "2× cost stress", ru: "Двойные издержки" },
+            detail: { en: "95% confidence, ≤ 0.5% drawdown", ru: "95% надёжность, просадка ≤ 0,5%" },
+            tone: "warn",
+          },
+          {
+            label: { en: "Policy review", ru: "Решение о переходе" },
+            value: { en: "Owner approval", ru: "Одобрение владельца" },
+            detail: { en: "Single rulebook, instant rollback", ru: "Единое правило, откат за секунды" },
+            tone: "ok",
+          },
+        ],
+      },
+      {
+        kind: "breakdown",
+        title: { en: "38 updates by business focus", ru: "38 обновлений по направлениям" },
+        diffSummary: { en: "696 files updated", ru: "696 файлов обновлено" },
+        segments: [
+          {
+            category: "yield",
+            count: 20,
+            detail: {
+              en: "Neutral V1 fund, multi-portfolio engine, live stops & Testnet liquidity",
+              ru: "Нейтральный фонд V1, мультипортфель, живые стопы и ликвидность Testnet",
+            },
+          },
+          {
+            category: "architecture",
+            count: 10,
+            detail: {
+              en: "Modular platform core, legacy cleanup, retry & timeout safety",
+              ru: "Модульное ядро, удаление лишнего контура, защита от сбоев",
+            },
+          },
+          {
+            category: "ui",
+            count: 6,
+            detail: {
+              en: "Portfolio comparison & detail pages, full history chart, clean numbers",
+              ru: "Сравнение и карточки портфелей, полная история и чистые цифры",
+            },
+          },
+          {
+            category: "safety",
+            count: 2,
+            detail: {
+              en: "Per-portfolio minute risk watch & verified analytics safeguards",
+              ru: "Поминутный контроль каждого портфеля и эталонные проверки",
+            },
+          },
+        ],
+      },
+    ],
+    prs: [
+      { number: 338, title: "Тест ETag/304 не зависит от границы временного окна", date: "2026-12-17" },
+      { number: 337, title: "Сверка отчёта о фонде: причина Sharpe-warmup в readiness и proof_hash в promoted-alphas", date: "2026-12-17" },
+      { number: 336, title: "Единый разбор env: hl_quant.common.env, реестр общих флагов и храповик прямых чтений", date: "2026-12-17" },
+      { number: 335, title: "Общий HTTP-клиент с безопасными ретраями чтения, видимые деградации и храповики", date: "2026-12-17" },
+      { number: 334, title: "Разнести hl_cross_dex_paper (3443 строки) по пакету apps/cross_dex", date: "2026-12-17" },
+      { number: 333, title: "API: разбить build_api_context, response_model ключевых маршрутов, вложенные контракты, фасад live_desk", date: "2026-12-17" },
+      { number: 332, title: "Вынести логику четырёх тяжёлых скриптов в hl_quant.apps + храповик размера scripts/", date: "2026-12-17" },
+      { number: 331, title: "Лимит серий на семейство метрик Prometheus", date: "2026-12-17" },
+      { number: 330, title: "Ограничить рост JSONL-журналов аудита: flock, ротация и чтение хвоста", date: "2026-12-17" },
+      { number: 329, title: "Разбить scheduler.py на пакет hl_quant.scheduling за тонким фасадом", date: "2026-12-17" },
+      { number: 328, title: "Границы слоёв v2: чистый domain, изоляция paper_l2/market_data_bus, без циклов и плоских шимов", date: "2026-12-17" },
+      { number: 327, title: "Фронтенд: общий API-клиент, одна SIWE-сессия, опрос только видимой вкладки и локальные ErrorBoundary", date: "2026-12-17" },
+      { number: 326, title: "In-process джобы соблюдают timeout_s: зависший обработчик не блокирует цикл", date: "2026-12-17" },
+      { number: 325, title: "Числовая политика: общие форматтеры, гейт сырых toFixed и храповик размера компонентов", date: "2026-12-17" },
+      { number: 324, title: "Образ hl-backend: без scripts/ и polars, доверие к X-Forwarded-* только от частных сетей", date: "2026-12-17" },
+      { number: 323, title: "docker-compose.v2-dev.yml: общий env воркеров в якоре и проверка в CI", date: "2026-12-17" },
+      { number: 322, title: "Развязать тик фонда и портфели: отдельная джоба fund_portfolios на снимке тика", date: "2026-12-17" },
+      { number: 321, title: "Форвард-триал как когорта виртуальных портфелей: один движок для всех портфелей фонда", date: "2026-12-17" },
+      { number: 320, title: "Храповик корня src/hl_quant и разбиение hl_analytics_risk на пакет analytics", date: "2026-12-17" },
+      { number: 319, title: "Страница портфеля фонда /portfolio/:id и разделение сравнения на портфели фонда и книги стратегий", date: "2026-12-17" },
+      { number: 318, title: "Убрать хрупкие замеры времени из тестов и следить, что прод не отстаёт от main", date: "2026-12-17" },
+      { number: 317, title: "Единый контракт позиций PositionSnapshot и канонические ключи затрат", date: "2026-12-17" },
+      { number: 316, title: "PortfolioStore: одна раскладка файлов для любого портфеля фонда, /portfolios/{id}, risk_watch на портфель", date: "2026-12-17" },
+      { number: 315, title: "feat(autopilot): config/portfolios/autopilot.yaml как политика фонда + Promotion Gate", date: "2026-12-17" },
+      { number: 314, title: "Удалить контур v2: Unified Portfolio + Central Treasury + Shadow Runner", date: "2026-12-17" },
+      { number: 313, title: "Виртуальные портфели фонда: живые цены, кэш, метрики и общий загрузчик YAML", date: "2026-12-17" },
+      { number: 312, title: "Мультипортфельный фонд: у каждого портфеля свой аллокатор", date: "2026-12-17" },
+      { number: 311, title: "Живые цены на /portfolio/compare, стопы xs-книг между тиками, ежечасный Autopilot", date: "2026-12-17" },
+      { number: 310, title: "Move the paper fund to portfolio V1 (neutral, fixed weights)", date: "2026-12-17" },
+      { number: 309, title: "Страница сравнения работающих портфелей (/portfolio/compare)", date: "2026-12-17" },
+      { number: 308, title: "Профиль N: нейтральный фонд без направленного риска Crisis-CTA", date: "2026-12-17" },
+      { number: 307, title: "Пул promoted alpha: оценивать модели на каждом тике, торговать раз в 4 часа", date: "2026-12-17" },
+      { number: 306, title: "График капитала фонда на главной — за всё время с запуска", date: "2026-12-17" },
+      { number: 305, title: "PRO: блоки «Риск за день» и «Risk profiles» — с главной в /analytics", date: "2026-12-17" },
+      { number: 304, title: "Scheduler: внеслотовые запуски аллокатора по риску больше не нарушение domain SLA", date: "2026-12-17" },
+      { number: 303, title: "Testnet ALO: объём и OI для порогов входа брать с Mainnet", date: "2026-12-17" },
+      { number: 302, title: "chore(alphas): ежедневное пополнение пула моделей (2026-12-17: +6/↑2/-6)", date: "2026-12-17" },
+      { number: 300, title: "Профили риска Autopilot: сравнение forward trial на главной и в Grafana", date: "2026-12-17" },
+    ],
+  },
   {
     id: "daily-2026-12-16",
     era: "alpha-pool-live",
     date: "2026-12-16",
     versionTag: "2026-12-16 · 29 PRs",
     categories: ["yield", "architecture", "ui", "safety"],
-    isFeatured: true,
     title: {
       en: "Doubled demo risk budget, redesigned cabinet and isolated Testnet market making",
       ru: "Удвоенный риск-бюджет демофонда, новый интерфейс и отдельный кошелёк маркетмейкера",
