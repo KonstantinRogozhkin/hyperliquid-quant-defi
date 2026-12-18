@@ -389,15 +389,21 @@ def _clamp_bleeding_sleeve_increases(
     Preserves downward trims (allowing bleeding sleeves to unwind cleanly) and routes prevented
     increases into healthy HyperEVM Yield Stack (up to its effective cap) and Tier-0 Lending Reserve
     so total portfolio weights stay conserved at 1.0.
+
+    Sleeves sized by a fixed-target profile (``cfg.fixed_sleeve_caps``) are left alone: their hard cap
+    already applies the drawdown brake (half at warn, zero at stop), and clamping them to the weight
+    they held before the profile would keep a sleeve below its approved target for as long as it stays
+    underwater, with the difference parked in Tier-0.
     """
     non_alpha = {"tier0_lending_reserve", "hlp_savings_reserve", "hyperevm_yield_stack", "crisis_cta"}
+    fixed = {key for key, _ in cfg.fixed_sleeve_caps}
     out = dict(target_weights)
     blocked: dict[str, dict[str, Any]] = {}
     freed_w = 0.0
     cusum_map = cusum_budget_scales or {}
 
     for k, tgt_v in list(out.items()):
-        if k in non_alpha:
+        if k in non_alpha or k in fixed:
             continue
         act_v = max(0.0, as_float(actual_weights.get(k), 0.0))
         tgt_f = max(0.0, as_float(tgt_v, 0.0))
