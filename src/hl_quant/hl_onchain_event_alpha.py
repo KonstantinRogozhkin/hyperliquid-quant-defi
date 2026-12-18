@@ -29,6 +29,7 @@ import time
 from typing import Any
 
 import httpx
+from hl_quant.common.http import make_client
 import numpy as np
 import pandas as pd
 
@@ -708,10 +709,7 @@ def run_onchain_event_tick(
         tvl_val = float(hlp_tvl_usd if hlp_tvl_usd is not None else 150_000_000.0)
         cum_pnl_val = hlp_cum_pnl_usd
     else:
-        with httpx.Client(
-            timeout=20.0,
-            limits=httpx.Limits(max_connections=32, max_keepalive_connections=16),
-        ) as client:
+        with make_client(timeout=20.0, max_connections=32, max_keepalive_connections=16, retries=2) as client:
             if live_task_count > 1:
                 with ThreadPoolExecutor(max_workers=min(4, live_task_count)) as pool:
                     f_mkts = pool.submit(evm.fetch_hypercore_markets, client) if need_markets else None

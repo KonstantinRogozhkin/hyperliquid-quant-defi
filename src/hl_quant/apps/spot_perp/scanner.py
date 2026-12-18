@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 import httpx
+from hl_quant.common.http import make_client
 
 from hl_quant import cross_dex_scanner as cds
 from hl_quant.alpha.carry.spot_perp.borrow import _evaluate_spot_perp_live_borrow, verify_live_borrow_availability
@@ -75,7 +76,7 @@ def scan_pairs(
     own_client = client is None and (
         markets is None or hlp_summary is None or fetch_boros or (fetch_l2 and book_fetcher is None and bool(markets))
     )
-    http_client = client or (httpx.Client(timeout=20.0) if own_client else None)
+    http_client = client or (make_client(timeout=20.0, retries=2) if own_client else None)
     try:
         if markets is None:
             assert http_client is not None

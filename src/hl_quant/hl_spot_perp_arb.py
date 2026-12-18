@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 import httpx
+from hl_quant.common.http import make_client
 
 from hl_quant import cross_dex_scanner as cds
 from hl_quant.alpha.carry.spot_perp.borrow import _borrow_asset_aliases as _borrow_asset_aliases
@@ -289,7 +290,7 @@ def run_spot_perp_paper_tick(
         or hlp_summary is None
         or (book_fetcher is None and (bool(markets) or bool(state.get("positions"))))
     )
-    http_client = client or (httpx.Client(timeout=20.0) if own_client else None)
+    http_client = client or (make_client(timeout=20.0, retries=2) if own_client else None)
     try:
         held_bases = set((state.get("positions") or {}).keys())
         fh_cache: dict[str, list[float]] = {}
@@ -308,10 +309,7 @@ def run_spot_perp_paper_tick(
                 if isinstance(_m, dict) and isinstance(_m.get("funding_history"), (list, tuple)):
                     raw_m_hist_by_base[str(_m.get("base_symbol") or "")] = _coerce_rate_list(_m["funding_history"])
         eff_use_live_borrow = _live_borrow_rates_enabled(cfg, explicit_override=use_live_borrow_rates)
-        eff_allow_baseline_carry = _baseline_floor_carry_enabled(
-            cfg,
-            explicit_override=allow_baseline_floor_carry,
-        )
+        eff_allow_baseline_carry = _baseline_floor_carry_enabled(cfg, explicit_override=allow_baseline_floor_carry)
         eff_borrow_reserves: Mapping[str, BorrowReserveState] | None = borrow_reserves
         if eff_borrow_reserves is None and eff_use_live_borrow and cfg.enable_reverse_carry and http_client is not None:
             eff_borrow_reserves = fetch_live_borrow_reserves(

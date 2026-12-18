@@ -22,6 +22,7 @@ import time
 from typing import Any
 
 import httpx
+from hl_quant.common.http import make_client
 
 from hl_quant import cross_dex_scanner as cds
 from hl_quant.common.io import dict_or_empty
@@ -942,11 +943,7 @@ def parse_boros_market(
     under = str(md.get("underlyingSymbol") or "").upper()
     name_u = name.upper()
     sym_u = sym.upper()
-    is_spread = is_boros_spread_market_meta(
-        explicit_flag=md.get("isSpreadMarket"),
-        name=name,
-        symbol=sym,
-    )
+    is_spread = is_boros_spread_market_meta(explicit_flag=md.get("isSpreadMarket"), name=name, symbol=sym)
     is_gate_spread = is_spread and ("GATE" in name_u or "GATE" in sym_u)
     is_hl = "hyperliquid" in name.lower() or "hyperliquid" in str(md.get("fundingRateSymbol") or "").lower()
     venue = classify_boros_market_venue(
@@ -1185,7 +1182,7 @@ def run_boros_fixed_funding_scan(
     """Scan all active Pendle Boros Hyperliquid & Spread markets."""
     now_ms = int(time.time() * 1000)
     own = client is None
-    c = client or httpx.Client(timeout=20.0)
+    c = client or make_client(timeout=20.0, retries=2)
     try:
         lt_q: dict[str, cds.DexMarketQuote] = {}
         if include_lighter_comparison:

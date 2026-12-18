@@ -27,6 +27,7 @@ from typing import Any
 from urllib.parse import quote
 
 import httpx
+from hl_quant.common.http import make_client
 
 from hl_quant.common.io import dict_or_empty
 from hl_quant.domain.instruments import cex_symbol
@@ -529,10 +530,7 @@ def _phemex_closes(client: httpx.Client, symbol: str, start_ms: int, end_ms: int
 
 
 def _dydx_closes(client: httpx.Client, symbol: str, start_ms: int, end_ms: int) -> dict[int, float]:
-    r = client.get(
-        f"{DYDX_CANDLES_URL}/{quote(symbol, safe='')}",
-        params={"resolution": "1HOUR", "limit": 200},
-    )
+    r = client.get(f"{DYDX_CANDLES_URL}/{quote(symbol, safe='')}", params={"resolution": "1HOUR", "limit": 200})
     r.raise_for_status()
     rows = (r.json() or {}).get("candles")
     out: dict[int, float] = {}
@@ -609,7 +607,7 @@ def fetch_hourly_closes(venue: str, symbol: str, start_ms: int, end_ms: int) -> 
         hit = _cache.get(key)
         if hit is not None and hit[0] > now_s:
             return dict(hit[1])
-    with httpx.Client(timeout=HTTP_TIMEOUT_S) as client:
+    with make_client(timeout=HTTP_TIMEOUT_S, retries=2) as client:
         floor_ms = _hour(start_ms)
         closes = {
             t: c for t, c in fn(client, symbol, start_ms, end_ms).items() if t >= floor_ms and c > 0.0 and math.isfinite(c)

@@ -43,7 +43,7 @@ from hl_quant.instrument_registry import (
     compute_hip3_builder_fees_bps as compute_hip3_builder_fees_bps,
     is_hip3_underlying_off_hours as is_hip3_underlying_off_hours,
 )
-from hl_quant.common.num import as_float
+from hl_quant.common import as_float, make_client
 
 # Legacy private aliases kept for backward-compatible external access
 # (canonical implementations live in ``hl_quant.common``).
@@ -601,7 +601,7 @@ def run_hip3_builder_scan(
     """Run full live read-only HIP-3 builder & cross-builder L2 arbitrage scan."""
     now_ms = int(time.time() * 1000)
     own = client is None
-    c = client or httpx.Client(timeout=20.0)
+    c = client or make_client(timeout=20.0, retries=2)
     try:
         n_builders, markets = fetch_hip3_builders_and_markets(c, info_url=info_url, min_day_vol_usd=0.0)
         tot_vol = sum(m.day_vol_usd for m in markets)

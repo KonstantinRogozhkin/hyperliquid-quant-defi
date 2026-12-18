@@ -19,6 +19,7 @@ import numpy as np
 import pandas as pd
 
 from hl_quant.common.io import dict_or_empty, write_json_atomic
+from hl_quant.common.degradation import note_degraded
 
 DEFAULT_LOB_FEATURES: tuple[str, ...] = (
     "imbalance1",
@@ -845,7 +846,8 @@ def load_tkan_models(
             continue
         try:
             loaded = json.loads(tm_path.read_text(encoding="utf-8"))
-        except Exception:
+        except (OSError, ValueError) as exc:  # unreadable file, bad UTF-8 or JSON
+            note_degraded(__name__, "tkan_model_file", exc)
             continue
         if not isinstance(loaded, dict):
             continue
@@ -857,7 +859,8 @@ def load_tkan_models(
                 continue
             try:
                 fc_obj = TemporalKANSplineForecaster.from_dict(tm_payload)
-            except Exception:
+            except Exception as exc:
+                note_degraded(__name__, "tkan_forecaster_decode", exc)
                 continue
             if not fc_obj.is_fitted:
                 continue
@@ -878,10 +881,7 @@ def load_tkan_models(
     return tkan_map, warmup_map
 
 
-def save_alpha_decay_monitors_atomic(
-    path: Path,
-    monitors: Mapping[str, RollingAlphaDecayMonitor | dict[str, Any]],
-) -> None:
+def save_alpha_decay_monitors_atomic(path: Path, monitors: Mapping[str, RollingAlphaDecayMonitor | dict[str, Any]]) -> None:
     """Persist per-coin ``RollingAlphaDecayMonitor`` observations atomically across ticks."""
     existing: dict[str, Any] = {}
     if path.is_file():
@@ -917,6 +917,6 @@ def load_alpha_decay_monitors(path: Path) -> dict[str, RollingAlphaDecayMonitor]
             continue
         try:
             out[str(coin)] = RollingAlphaDecayMonitor.from_dict(payload)
-        except Exception:
-            continue
+        except Exception as exc:
+            note_degraded(__name__, "alpha_decay_monitor_decode", exc)
     return out

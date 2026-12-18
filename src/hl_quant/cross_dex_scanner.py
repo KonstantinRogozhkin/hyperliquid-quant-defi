@@ -25,6 +25,7 @@ import pandas as pd
 
 from hl_quant.common.io import dict_or_empty
 from hl_quant.common.num import as_float, strict_float
+from hl_quant.common.degradation import note_degraded
 
 HL_INFO_URL = "https://api.hyperliquid.xyz/info"
 DYDX_MARKETS_URL = "https://indexer.dydx.trade/v4/perpetualMarkets"
@@ -397,8 +398,8 @@ def fetch_aster_quotes(
                         if len(_ASTER_FUNDING_INFO_CACHE) > 64 and cache_key not in _ASTER_FUNDING_INFO_CACHE:
                             _ASTER_FUNDING_INFO_CACHE.clear()
                         _ASTER_FUNDING_INFO_CACHE[cache_key] = (now_mono, dict(fresh_map))
-        except Exception:
-            pass
+        except Exception as exc:
+            note_degraded(__name__, "aster.funding_info", exc)
 
     vol_map: dict[str, float] = {}
     vol_ok = False
@@ -409,8 +410,8 @@ def fetch_aster_quotes(
             for row in t24_r.json():
                 if isinstance(row, dict) and row.get("symbol"):
                     vol_map[str(row["symbol"])] = max(0.0, as_float(row.get("quoteVolume"), 0.0))
-    except Exception:
-        pass
+    except Exception as exc:
+        note_degraded(__name__, "aster.ticker_24hr", exc)
 
     bbo_map: dict[str, float] = {}
     try:
@@ -422,8 +423,8 @@ def fetch_aster_quotes(
                     ask = as_float(row.get("askPrice"), 0.0)
                     if bid > 0.0 and ask >= bid:
                         bbo_map[str(row["symbol"])] = (ask - bid) / (0.5 * (ask + bid)) * 1e4
-    except Exception:
-        pass
+    except Exception as exc:
+        note_degraded(__name__, "aster.book_ticker", exc)
 
     out: dict[str, DexMarketQuote] = {}
     for item in prem_rows:
@@ -438,10 +439,7 @@ def fetch_aster_quotes(
         mark = as_float(item.get("markPrice"), 0.0)
         if mark <= 0.0:
             continue
-        interval_h = max(
-            1.0,
-            interval_map.get(raw_sym) or as_float(item.get("fundingIntervalHours"), 0.0) or 8.0,
-        )
+        interval_h = max(1.0, interval_map.get(raw_sym) or as_float(item.get("fundingIntervalHours"), 0.0) or 8.0)
         rate_raw = as_float(item.get("lastFundingRate"), 0.0)
         rate_h = rate_raw / interval_h
         next_ms = int(as_float(item.get("nextFundingTime"), 0.0)) or None
@@ -565,8 +563,8 @@ def fetch_aster_quotes(
                                 if oi_val > 0.0:
                                     resolved_oi[q_item.coin] = (q_item, oi_val)
                                     updated_oi[q_item.raw_symbol] = (now_mono, oi_val)
-                            except Exception:
-                                continue
+                            except Exception as exc:
+                                note_degraded(__name__, "aster.open_interest", exc)
                     except TimeoutError:
                         pass
                 finally:
@@ -984,8 +982,8 @@ def fetch_grvt_quotes(
                     q_res = fut.result()
                     if q_res is not None:
                         out[q_res.coin] = q_res
-                except Exception:
-                    continue
+                except Exception as exc:
+                    note_degraded(__name__, "grvt.quote", exc)
         except TimeoutError:
             pass
     finally:

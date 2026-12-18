@@ -30,6 +30,7 @@ from typing import Any, Callable, Iterable, Mapping, Protocol, Sequence, TypeGua
 from zoneinfo import ZoneInfo
 
 import httpx
+from hl_quant.common.http import make_client
 import numpy as np
 import pandas as pd
 
@@ -96,9 +97,7 @@ from hl_quant.hl_testnet_executor import (
 )
 
 
-from hl_quant.domain.mm_universe import (
-    DEFAULT_LIQUID_HIP3_GROWTH_FALLBACKS as DEFAULT_LIQUID_HIP3_GROWTH_FALLBACKS,
-)
+from hl_quant.domain.mm_universe import DEFAULT_LIQUID_HIP3_GROWTH_FALLBACKS as DEFAULT_LIQUID_HIP3_GROWTH_FALLBACKS
 from hl_quant.instrument_registry import (
     CRYPTO_DVOL_SENSITIVE_HIP3_BASES as _CRYPTO_DVOL_SENSITIVE_HIP3_BASES,  # noqa: F401
     HIP3_GROWTH_MAKER_FEE_BPS as HIP3_GROWTH_MAKER_FEE_BPS,
@@ -5921,7 +5920,7 @@ def run_mm_paper_queue_tick(
     prev_obs_ms = int(prev_doc.get("observed_at_ms") or 0)
     horizon_s = max(3.0, float(params.horizon_sec))
     own_client = client is None and snapshots is None
-    http_client = client or (httpx.Client(timeout=15.0) if own_client else None)
+    http_client = client or (make_client(timeout=15.0, retries=2) if own_client else None)
     tick_pnl_total = 0.0
     tick_fill_samples: list[tuple[str, int, float, float]] = []
     bus_trades_cache: dict[str, list[tuple[int, float]]] = {}

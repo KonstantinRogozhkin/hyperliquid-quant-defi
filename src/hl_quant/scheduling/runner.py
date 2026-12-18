@@ -36,6 +36,7 @@ from hl_quant.scheduling.specs import (
 )
 from hl_quant.scheduling.status import StatusMixin
 from hl_quant.scheduling.watchers import WatchersMixin
+from hl_quant.common.degradation import note_degraded, warn_degraded
 
 
 class WorkerScheduler(
@@ -271,8 +272,8 @@ class WorkerScheduler(
         )
         try:
             self.publish_status(now)
-        except Exception:
-            pass
+        except Exception as exc:
+            warn_degraded(__name__, "publish_status", exc)
         return True
 
     def _maybe_run_batch_counterfactual_eval(self, job: JobSpec) -> dict[str, Any] | None:
@@ -677,6 +678,6 @@ class WorkerScheduler(
                 for fut in futures:
                     try:
                         fut.result(timeout=5.0)
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        note_degraded(__name__, "shutdown_future", exc)
                 self.publish_status()

@@ -12,7 +12,6 @@ import os
 from pathlib import Path
 import sys
 
-import httpx
 import pandas as pd
 import typer
 
@@ -21,6 +20,7 @@ SRC = ROOT / "src"
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
+from hl_quant.common.http import make_client  # noqa: E402
 from hl_quant.hl_testnet_executor import DEFAULT_COMPOSITE_CORE_SIGNAL_SOURCE  # noqa: E402
 from hl_quant import hl_post_trade_attribution as pta  # noqa: E402
 from hl_quant import paper_tracker as pt  # noqa: E402
@@ -69,7 +69,7 @@ def main(
 
     mk_cache_path = (output_dir / "markout_cache.json") if output_dir is not None else None
     eq_hist_path = (output_dir / "equity_history.parquet") if output_dir is not None else None
-    with httpx.Client(timeout=15.0) as client:
+    with make_client(timeout=15.0, retries=2) as client:
         snap = pta.fetch_post_trade_snapshot(client, addr, markout_cache_path=mk_cache_path)
 
     attr = pta.compute_post_trade_attribution(

@@ -14,6 +14,7 @@ from hl_quant.common.env import build_sha as env_build_sha
 from hl_quant.common.run_triggers import RUN_TRIGGERS
 from hl_quant.scheduling.base import SchedulerBase
 from hl_quant.scheduling.specs import _canonical_job_order, _testnet_exec_enabled
+from hl_quant.common.degradation import warn_degraded
 
 
 def _write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
@@ -66,8 +67,8 @@ class StatusMixin(SchedulerBase):
                     for item in raw.get("jobs") or []:
                         if isinstance(item, dict) and item.get("name"):
                             existing[str(item["name"])] = item
-            except Exception:
-                pass
+            except Exception as exc:
+                warn_degraded(__name__, "load_existing_state", exc)
         now = datetime.now(tz=timezone.utc)
         for job in self.jobs:
             enabled, reason = job.is_enabled()
@@ -431,8 +432,8 @@ class StatusMixin(SchedulerBase):
                             build_sha=str(payload.get("build_sha") or "dev"),
                             now_ms=int(now.timestamp() * 1000.0),
                         )
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        warn_degraded(__name__, "deploy_epoch_file", exc)
                 return payload
             finally:
                 self._release_process_lock(lock_fd)
@@ -458,5 +459,5 @@ class StatusMixin(SchedulerBase):
                 entry["flock_skips"] = int(entry.get("flock_skips", 0) or 0) + 1
         try:
             self.publish_status()
-        except Exception:
-            pass
+        except Exception as exc:
+            warn_degraded(__name__, "publish_status", exc)

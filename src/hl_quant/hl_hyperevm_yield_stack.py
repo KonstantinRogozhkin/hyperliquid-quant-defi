@@ -21,9 +21,11 @@ import time
 from typing import Any
 
 import httpx
+from hl_quant.common.http import make_client
 
 from hl_quant import hl_boros_fixed_funding as boros
 from hl_quant import hl_hyperevm_defi as evm
+from hl_quant.common.degradation import note_degraded
 
 DEFILLAMA_POOLS_URL = "https://yields.llama.fi/pools"
 DEFILLAMA_LEND_BORROW_URL = "https://yields.llama.fi/lendBorrow"
@@ -191,10 +193,7 @@ class HyperEvmYieldSnapshot:
     strategies: list[YieldStackStrategyRow]
 
     def to_dict(self) -> dict[str, Any]:
-        return {
-            "inputs": self.inputs.to_dict(),
-            "strategies": [s.to_dict() for s in self.strategies],
-        }
+        return {"inputs": self.inputs.to_dict(), "strategies": [s.to_dict() for s in self.strategies]}
 
 
 def _f(v: object, default: float = 0.0) -> float:
@@ -608,8 +607,8 @@ def fetch_hype_funding_30d_apr(
                 rate = _f(item.get("fundingRate"), float("nan"))
                 if t_val > 0 and math.isfinite(rate):
                     rows_by_ts[t_val] = rate
-        except Exception:
-            continue
+        except Exception as exc:
+            note_degraded(__name__, "hype_funding_30d.page", exc)
     if len(rows_by_ts) < 24:
         return None, None
     cutoff_7d = ref_ms - 7 * day_ms
@@ -766,8 +765,8 @@ def fetch_hyperevm_yield_inputs(
             boros_name = best.name
             boros_bid = best.best_bid_apr_pct
             boros_days = best.days_to_maturity
-    except Exception:
-        pass
+    except Exception as exc:
+        note_degraded(__name__, "boros_hype_market", exc)
 
     # Live DeFiLlama Hyperliquid L1 / HyperEVM + vetted cross-chain pools
     khype_apy = khype_tvl = sthype_apy = sthype_tvl = 0.0
@@ -932,8 +931,8 @@ def fetch_hyperevm_yield_inputs(
                         limusd_borrow_apr = max(limusd_borrow_apr, net_b)
                     if pid == hyperlend_usdc_pool_id and tot_sup > 0.0 and tot_bor >= 0.0:
                         hyperlend_usdc_util_pct = util_pct
-    except Exception:
-        pass
+    except Exception as exc:
+        note_degraded(__name__, "hyperlend_reserves", exc)
     khype_borrow_pool_unavailable = bool((not liquid_khype_borrow_aprs) and rejected_khype_borrow_aprs)
     if liquid_khype_borrow_aprs:
         khype_borrow_apr = min(liquid_khype_borrow_aprs)
@@ -954,8 +953,8 @@ def fetch_hyperevm_yield_inputs(
                 e30_v = _f(e30.get("value") if isinstance(e30, dict) else e30, 0.0)
                 if 0.0 < e30_v <= 40.0:
                     susde_live_apr = e30_v
-    except Exception:
-        pass
+    except Exception as exc:
+        note_degraded(__name__, "ethena_susde_apr", exc)
 
     # Optional live Pendle v2 fixed-yield PT markets
     pendle_ok, pendle_pts = fetch_pendle_v2_pt_markets(client, pendle_url=pendle_url, now_ms=now_ms)
@@ -1026,7 +1025,7 @@ def run_hyperevm_yield_stack_scan(
     assumed_stable_borrow_apr_pct: float = 3.5,
 ) -> HyperEvmYieldSnapshot:
     own = client is None
-    c = client or httpx.Client(timeout=25.0)
+    c = client or make_client(timeout=25.0, retries=2)
     try:
         inp = fetch_hyperevm_yield_inputs(c)
     finally:

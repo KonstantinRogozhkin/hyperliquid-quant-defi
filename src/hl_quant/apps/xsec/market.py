@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+from hl_quant.common.http import make_client
 
 from hl_quant.alpha.xsec.config import (
     DEFAULT_XSEC_CACHE_FRESH_TTL_MS,
@@ -448,8 +449,9 @@ def fetch_xsec_live_inputs(
 
     if client is None:
         workers = max(1, min(int(max_workers), 6))
-        limits = httpx.Limits(max_connections=workers + 4, max_keepalive_connections=workers + 2)
-        with httpx.Client(timeout=12.0, limits=limits) as own_client:
+        with make_client(
+            timeout=12.0, max_connections=workers + 4, max_keepalive_connections=workers + 2, retries=2
+        ) as own_client:
             resp = own_client.post(info_url, json={"type": "metaAndAssetCtxs"}, timeout=10.0)
             resp.raise_for_status()
             live_ctxs = _parse_meta_and_asset_ctxs(resp.json())

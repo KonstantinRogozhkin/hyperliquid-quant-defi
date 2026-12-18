@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+from hl_quant.common.http import make_client
 
 from hl_quant.common.env import env_bool, market_data_bus_enabled
 from hl_quant import cex_perp_public as cex
@@ -289,7 +290,7 @@ def load_pair_market(
             def _fetch_one_venue(venue_name: str) -> tuple[str, dict[str, cds.DexMarketQuote]]:
                 fn_v = venue_fetchers[venue_name]
                 try:
-                    with httpx.Client(timeout=httpx.Timeout(12.0, connect=5.0)) as thread_client:
+                    with make_client(timeout=httpx.Timeout(12.0, connect=5.0), retries=2) as thread_client:
                         return venue_name, fn_v(thread_client)
                 except Exception:
                     return venue_name, {}

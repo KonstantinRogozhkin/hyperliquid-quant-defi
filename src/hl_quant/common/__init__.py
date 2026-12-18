@@ -4,6 +4,8 @@
 re-exports are resolved lazily (PEP 562) because ``config_loader`` imports
 ``instrument_registry``: an eager import here would create an import cycle as soon
 as that module depends on ``hl_quant.common.num`` / ``hl_quant.common.io``.
+``make_client`` (``http``, imports httpx) and the ``degradation`` helpers are lazy too,
+so ``import hl_quant.common`` stays light.
 """
 
 from __future__ import annotations
@@ -28,6 +30,8 @@ if TYPE_CHECKING:
         load_strategy_config,
         load_yaml_config,
     )
+    from hl_quant.common.degradation import note_degraded, warn_degraded
+    from hl_quant.common.http import make_client
 
 _CONFIG_LOADER_EXPORTS: frozenset[str] = frozenset(
     {
@@ -46,13 +50,25 @@ _CONFIG_LOADER_EXPORTS: frozenset[str] = frozenset(
     }
 )
 
+_OTHER_LAZY_EXPORTS: dict[str, str] = {
+    "make_client": "hl_quant.common.http",
+    "note_degraded": "hl_quant.common.degradation",
+    "warn_degraded": "hl_quant.common.degradation",
+}
+
 
 def __getattr__(name: str) -> Any:
-    """Lazily resolve ``config_loader`` re-exports (PEP 562)."""
+    """Lazily resolve ``config_loader``, ``http`` and ``degradation`` re-exports (PEP 562)."""
     if name in _CONFIG_LOADER_EXPORTS:
         from hl_quant.common import config_loader
 
         value = getattr(config_loader, name)
+        globals()[name] = value
+        return value
+    if name in _OTHER_LAZY_EXPORTS:
+        import importlib
+
+        value = getattr(importlib.import_module(_OTHER_LAZY_EXPORTS[name]), name)
         globals()[name] = value
         return value
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
@@ -71,6 +87,9 @@ __all__ = [
     "load_env_config",
     "build_eligibility_policy_from_config",
     "build_autopilot_cli_args_from_config",
+    "make_client",
+    "note_degraded",
+    "warn_degraded",
     "as_float",
     "as_int",
     "opt_finite_float",

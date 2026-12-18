@@ -13,7 +13,7 @@ from pathlib import Path
 import time
 from typing import Any
 
-import httpx
+from hl_quant.common.http import make_client
 import pandas as pd
 import typer
 from hl_quant import hl_microstructure as ms
@@ -69,7 +69,7 @@ def run_mm_calibration(
             missing_bus = [c for c in coin_list if c not in bus_books]
             if missing_bus:
                 try:
-                    with httpx.Client(timeout=6.0) as bbo_client:
+                    with make_client(timeout=6.0, retries=2) as bbo_client:
                         coin_list, skipped_bbo = prefilter_candidates_by_live_bbo(
                             coin_list,
                             min_bbo_bps=min_bbo_bps,
@@ -179,7 +179,7 @@ def run_mm_calibration(
         try:
             from hl_quant.hl_hip3_builder_arb import fetch_hip3_builders_and_markets
 
-            with httpx.Client(timeout=8.0) as fee_client:
+            with make_client(timeout=8.0, retries=2) as fee_client:
                 _, h3_mkts = fetch_hip3_builders_and_markets(fee_client, min_day_vol_usd=0.0)
             for hm in h3_mkts:
                 if getattr(hm, "full_symbol", ""):

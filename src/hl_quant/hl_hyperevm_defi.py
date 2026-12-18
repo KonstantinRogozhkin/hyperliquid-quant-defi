@@ -31,8 +31,10 @@ from typing import Any
 from urllib.parse import urlparse
 
 import httpx
+from hl_quant.common.http import make_client
 
 from hl_quant.common.num import as_float
+from hl_quant.common.degradation import note_degraded
 
 HYPEREVM_RPC_URL = "https://rpc.hyperliquid.xyz/evm"
 DEFAULT_HYPEREVM_RPC_CANDIDATES: tuple[str, ...] = (
@@ -161,8 +163,8 @@ def fetch_cex_usdc_usdt_equilibrium_bps(
         bps = _mid_bps(body.get("bidPrice"), body.get("askPrice")) if isinstance(body, dict) else None
         if bps is not None:
             return round(bps, 3), "binance_usdcusdt"
-    except Exception:
-        pass
+    except Exception as exc:
+        note_degraded(__name__, "cex_peg.binance_usdcusdt", exc)
     try:
         resp = client.get(BYBIT_USDCUSDT_TICKER_URL, timeout=timeout_s)
         resp.raise_for_status()
@@ -171,8 +173,8 @@ def fetch_cex_usdc_usdt_equilibrium_bps(
         bps = _mid_bps(row.get("bid1Price"), row.get("ask1Price"))
         if bps is not None:
             return round(bps, 3), "bybit_usdcusdt"
-    except Exception:
-        pass
+    except Exception as exc:
+        note_degraded(__name__, "cex_peg.bybit_usdcusdt", exc)
     return float(fallback_bps), "fallback_constant"
 
 
@@ -718,8 +720,8 @@ def fetch_stable_peg_usdt0_per_usdc(
             px = decode_v3_price_from_sqrt_x96(sq, dec0=6, dec1=6, invert=invert)
             if 0.95 <= px <= 1.05 or (include_dislocated and px > 0):
                 return px, fee_bps, name
-        except Exception:
-            continue
+        except Exception as exc:
+            note_degraded(__name__, "stable_peg.pool_quote", exc)
     return 1.0, 1.0, "fallback_1.0"
 
 
@@ -833,8 +835,8 @@ def fetch_hyperevm_l1_read_precompiles(
                     drift_bps=round(drift, 2),
                 )
             )
-        except Exception:
-            continue
+        except Exception as exc:
+            note_degraded(__name__, "l1read_precompile", exc)
     return rows
 
 
@@ -1475,8 +1477,8 @@ def scan_stable_peg_sweep_opportunities(
                     equilibrium_slippage_25k_bps=eq_slip_25k,
                 )
             )
-        except Exception:
-            continue
+        except Exception as exc:
+            note_degraded(__name__, "stable_peg_sweep.pool", exc)
     out.sort(key=lambda r: -r.net_peg_arb_25k_bps)
     return out
 
@@ -1554,8 +1556,8 @@ def scan_lst_depeg_opportunities(
                     "px": px_khype_in_whype,
                 }
             )
-        except Exception:
-            continue
+        except Exception as exc:
+            note_degraded(__name__, "lst_depeg.pool_state", exc)
 
     if not parsed_pools:
         return []
@@ -1613,8 +1615,8 @@ def scan_lst_depeg_opportunities(
                     "slip_50k": float(impacts.get(50_000.0, 9999.0)),
                 }
             )
-        except Exception:
-            continue
+        except Exception as exc:
+            note_degraded(__name__, "lst_depeg.pool_depth", exc)
     if not raw_reads:
         return []
     for r in raw_reads:
@@ -1705,10 +1707,7 @@ def run_hyperevm_defi_scan(
         eff_candidates = DEFAULT_HYPEREVM_RPC_CANDIDATES
     owns = client is None
     http = (
-        httpx.Client(
-            timeout=DEFAULT_RPC_TIMEOUT_S,
-            limits=httpx.Limits(max_connections=32, max_keepalive_connections=16),
-        )
+        make_client(timeout=DEFAULT_RPC_TIMEOUT_S, max_connections=32, max_keepalive_connections=16, retries=2)
         if owns
         else client
     )

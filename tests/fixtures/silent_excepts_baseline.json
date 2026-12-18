@@ -1,0 +1,406 @@
+{
+ "scripts/analytics/run_hl_carry_risk_monitor.py": {
+  "all": 4,
+  "broad": 0
+ },
+ "scripts/analytics/run_hl_metamodel_paper_tick.py": {
+  "all": 3,
+  "broad": 3
+ },
+ "scripts/analytics/run_hl_micro_alpha_paper_tick.py": {
+  "all": 16,
+  "broad": 8
+ },
+ "scripts/analytics/run_hl_neutral_sandbox.py": {
+  "all": 1,
+  "broad": 1
+ },
+ "scripts/analytics/run_hl_testnet_risk_probe.py": {
+  "all": 1,
+  "broad": 1
+ },
+ "scripts/analytics/validate_rl_alpha_candidate.py": {
+  "all": 2,
+  "broad": 2
+ },
+ "scripts/ops/deploy_dokploy.py": {
+  "all": 1,
+  "broad": 0
+ },
+ "scripts/ops/run_hl_market_data_daemon.py": {
+  "all": 4,
+  "broad": 2
+ },
+ "src/hl_quant/alpha/carry/cex_dex/spreads.py": {
+  "all": 1,
+  "broad": 0
+ },
+ "src/hl_quant/alpha/mm/toxicity.py": {
+  "all": 1,
+  "broad": 0
+ },
+ "src/hl_quant/analytics/exposure.py": {
+  "all": 2,
+  "broad": 0
+ },
+ "src/hl_quant/analytics/performance.py": {
+  "all": 1,
+  "broad": 0
+ },
+ "src/hl_quant/analytics/readiness.py": {
+  "all": 1,
+  "broad": 1
+ },
+ "src/hl_quant/analytics/sources.py": {
+  "all": 2,
+  "broad": 0
+ },
+ "src/hl_quant/api/app.py": {
+  "all": 2,
+  "broad": 0
+ },
+ "src/hl_quant/api/sanitization.py": {
+  "all": 4,
+  "broad": 0
+ },
+ "src/hl_quant/api/siwe_auth.py": {
+  "all": 1,
+  "broad": 1
+ },
+ "src/hl_quant/apps/cex_dex/funding.py": {
+  "all": 1,
+  "broad": 1
+ },
+ "src/hl_quant/apps/cex_dex/state.py": {
+  "all": 3,
+  "broad": 1
+ },
+ "src/hl_quant/apps/cross_dex/market.py": {
+  "all": 1,
+  "broad": 1
+ },
+ "src/hl_quant/apps/cross_dex/pricing.py": {
+  "all": 1,
+  "broad": 0
+ },
+ "src/hl_quant/apps/cross_dex/state.py": {
+  "all": 2,
+  "broad": 0
+ },
+ "src/hl_quant/apps/inprocess_worker.py": {
+  "all": 5,
+  "broad": 1
+ },
+ "src/hl_quant/apps/low_latency_calibration.py": {
+  "all": 1,
+  "broad": 1
+ },
+ "src/hl_quant/apps/low_latency_daemon/daemon.py": {
+  "all": 4,
+  "broad": 2
+ },
+ "src/hl_quant/apps/low_latency_daemon/shadow_ledger.py": {
+  "all": 2,
+  "broad": 1
+ },
+ "src/hl_quant/apps/low_latency_live_guard.py": {
+  "all": 6,
+  "broad": 1
+ },
+ "src/hl_quant/apps/mm_calibration/capture.py": {
+  "all": 5,
+  "broad": 4
+ },
+ "src/hl_quant/apps/mm_calibration/run.py": {
+  "all": 1,
+  "broad": 1
+ },
+ "src/hl_quant/apps/mm_paper/refs.py": {
+  "all": 5,
+  "broad": 4
+ },
+ "src/hl_quant/apps/mm_paper/tick.py": {
+  "all": 3,
+  "broad": 3
+ },
+ "src/hl_quant/apps/mm_paper/universe.py": {
+  "all": 2,
+  "broad": 1
+ },
+ "src/hl_quant/apps/mm_paper/warmup.py": {
+  "all": 2,
+  "broad": 2
+ },
+ "src/hl_quant/apps/spot_perp/eligibility.py": {
+  "all": 1,
+  "broad": 1
+ },
+ "src/hl_quant/apps/spot_perp/funding.py": {
+  "all": 1,
+  "broad": 1
+ },
+ "src/hl_quant/apps/spot_perp/market.py": {
+  "all": 2,
+  "broad": 2
+ },
+ "src/hl_quant/apps/spot_perp/state.py": {
+  "all": 1,
+  "broad": 1
+ },
+ "src/hl_quant/apps/testnet_executor/core.py": {
+  "all": 1,
+  "broad": 1
+ },
+ "src/hl_quant/apps/testnet_executor/cycle.py": {
+  "all": 2,
+  "broad": 0
+ },
+ "src/hl_quant/apps/xsec/market.py": {
+  "all": 2,
+  "broad": 1
+ },
+ "src/hl_quant/autopilot/market_data.py": {
+  "all": 1,
+  "broad": 0
+ },
+ "src/hl_quant/cex_perp_public.py": {
+  "all": 1,
+  "broad": 0
+ },
+ "src/hl_quant/common/jsonl_log.py": {
+  "all": 4,
+  "broad": 0
+ },
+ "src/hl_quant/cross_dex_scanner.py": {
+  "all": 2,
+  "broad": 0
+ },
+ "src/hl_quant/cross_usdc_micro_execution.py": {
+  "all": 2,
+  "broad": 2
+ },
+ "src/hl_quant/data/fx_usdt_usdc.py": {
+  "all": 1,
+  "broad": 1
+ },
+ "src/hl_quant/data/market_data_bus.py": {
+  "all": 5,
+  "broad": 0
+ },
+ "src/hl_quant/diagnostics/doctor.py": {
+  "all": 2,
+  "broad": 2
+ },
+ "src/hl_quant/diagnostics/standards.py": {
+  "all": 1,
+  "broad": 0
+ },
+ "src/hl_quant/diagnostics/telemetry/gates.py": {
+  "all": 3,
+  "broad": 1
+ },
+ "src/hl_quant/diagnostics/telemetry/metrics_bundle.py": {
+  "all": 1,
+  "broad": 1
+ },
+ "src/hl_quant/diagnostics/telemetry/recording.py": {
+  "all": 1,
+  "broad": 1
+ },
+ "src/hl_quant/execution_stress.py": {
+  "all": 1,
+  "broad": 0
+ },
+ "src/hl_quant/hl_activity_log.py": {
+  "all": 2,
+  "broad": 0
+ },
+ "src/hl_quant/hl_allocation_archive.py": {
+  "all": 1,
+  "broad": 0
+ },
+ "src/hl_quant/hl_autopilot_scenarios.py": {
+  "all": 1,
+  "broad": 0
+ },
+ "src/hl_quant/hl_boros_fixed_funding.py": {
+  "all": 1,
+  "broad": 0
+ },
+ "src/hl_quant/hl_boros_paper.py": {
+  "all": 1,
+  "broad": 1
+ },
+ "src/hl_quant/hl_counterfactual.py": {
+  "all": 2,
+  "broad": 2
+ },
+ "src/hl_quant/hl_frontier_persistence.py": {
+  "all": 1,
+  "broad": 0
+ },
+ "src/hl_quant/hl_funding_settlement_study.py": {
+  "all": 5,
+  "broad": 1
+ },
+ "src/hl_quant/hl_hip3_builder_arb.py": {
+  "all": 1,
+  "broad": 1
+ },
+ "src/hl_quant/hl_hip3_paper.py": {
+  "all": 5,
+  "broad": 2
+ },
+ "src/hl_quant/hl_liquidation_and_funding_alpha.py": {
+  "all": 2,
+  "broad": 1
+ },
+ "src/hl_quant/hl_live_arb_history.py": {
+  "all": 1,
+  "broad": 0
+ },
+ "src/hl_quant/hl_live_marks.py": {
+  "all": 2,
+  "broad": 2
+ },
+ "src/hl_quant/hl_lob_tkan.py": {
+  "all": 1,
+  "broad": 0
+ },
+ "src/hl_quant/hl_micro_alpha_paper.py": {
+  "all": 3,
+  "broad": 1
+ },
+ "src/hl_quant/hl_microstructure.py": {
+  "all": 2,
+  "broad": 0
+ },
+ "src/hl_quant/hl_mm_avellaneda_stoikov.py": {
+  "all": 24,
+  "broad": 0
+ },
+ "src/hl_quant/hl_mm_ev_model.py": {
+  "all": 1,
+  "broad": 0
+ },
+ "src/hl_quant/hl_onchain_event_alpha.py": {
+  "all": 3,
+  "broad": 2
+ },
+ "src/hl_quant/hl_payback.py": {
+  "all": 4,
+  "broad": 0
+ },
+ "src/hl_quant/hl_portfolio_compare.py": {
+  "all": 1,
+  "broad": 0
+ },
+ "src/hl_quant/hl_portfolio_dashboard.py": {
+  "all": 1,
+  "broad": 0
+ },
+ "src/hl_quant/hl_position_spread.py": {
+  "all": 1,
+  "broad": 0
+ },
+ "src/hl_quant/hl_post_trade_attribution.py": {
+  "all": 7,
+  "broad": 1
+ },
+ "src/hl_quant/hl_promoted_alpha_pool.py": {
+  "all": 4,
+  "broad": 0
+ },
+ "src/hl_quant/hl_reconciliation.py": {
+  "all": 2,
+  "broad": 2
+ },
+ "src/hl_quant/hl_rl_alpha_ensemble.py": {
+  "all": 3,
+  "broad": 0
+ },
+ "src/hl_quant/hl_stat_arb_paper.py": {
+  "all": 1,
+  "broad": 1
+ },
+ "src/hl_quant/hl_strategy_updates.py": {
+  "all": 2,
+  "broad": 2
+ },
+ "src/hl_quant/hl_testnet_executor.py": {
+  "all": 21,
+  "broad": 0
+ },
+ "src/hl_quant/hl_testnet_risk.py": {
+  "all": 2,
+  "broad": 0
+ },
+ "src/hl_quant/live_stop_watch.py": {
+  "all": 1,
+  "broad": 0
+ },
+ "src/hl_quant/ops_lock.py": {
+  "all": 3,
+  "broad": 0
+ },
+ "src/hl_quant/paper_tracker.py": {
+  "all": 1,
+  "broad": 1
+ },
+ "src/hl_quant/promoted_pool_policy.py": {
+  "all": 1,
+  "broad": 1
+ },
+ "src/hl_quant/scheduling/locking.py": {
+  "all": 2,
+  "broad": 0
+ },
+ "src/hl_quant/scheduling/processes.py": {
+  "all": 4,
+  "broad": 0
+ },
+ "src/hl_quant/scheduling/runner.py": {
+  "all": 1,
+  "broad": 0
+ },
+ "src/hl_quant/scheduling/specs.py": {
+  "all": 1,
+  "broad": 0
+ },
+ "src/hl_quant/scheduling/status.py": {
+  "all": 2,
+  "broad": 0
+ },
+ "src/hl_quant/storage/ledger_sqlite.py": {
+  "all": 6,
+  "broad": 2
+ },
+ "src/hl_quant/storage/order_ledger.py": {
+  "all": 5,
+  "broad": 2
+ },
+ "src/hl_quant/storage/tick_commit.py": {
+  "all": 1,
+  "broad": 0
+ },
+ "src/hl_quant/strategy_sandbox.py": {
+  "all": 2,
+  "broad": 0
+ },
+ "src/hl_quant/telegram_ai_explainer.py": {
+  "all": 1,
+  "broad": 0
+ },
+ "src/hl_quant/telemetry/collectors/execution.py": {
+  "all": 1,
+  "broad": 1
+ },
+ "src/hl_quant/telemetry/collectors/v2.py": {
+  "all": 1,
+  "broad": 0
+ },
+ "src/hl_quant/universe_selection.py": {
+  "all": 1,
+  "broad": 1
+ }
+}

@@ -26,6 +26,7 @@ from hl_quant import hl_payback as pb  # noqa: E402
 from hl_quant import hl_spot_perp_arb as sparb  # noqa: E402
 from hl_quant import paper_tracker as pt  # noqa: E402
 from hl_quant.common.dotenv import load_dotenv as _load_dotenv  # noqa: E402
+from hl_quant.common.http import make_client  # noqa: E402
 
 app = typer.Typer(add_completion=False, help=__doc__)
 
@@ -48,7 +49,7 @@ def _fetch_live_hl_market_context() -> tuple[dict[str, float], dict[str, float],
     oi_usd: dict[str, float] = {}
     impact_spread_bps: dict[str, float] = {}
     try:
-        with httpx.Client(timeout=8.0) as client:
+        with make_client(timeout=8.0, retries=2) as client:
             resp = client.post("https://api.hyperliquid.xyz/info", json={"type": "metaAndAssetCtxs"})
             if resp.status_code == 200 and isinstance(resp.json(), list) and len(resp.json()) >= 2:
                 meta, ctxs = resp.json()[0], resp.json()[1]
@@ -136,10 +137,7 @@ def _load_bus_l1_bbo_spreads(
     """Read fresh zero-network L1 BBO spreads (bps) from ``hl_market_data_bus/snapshot.json``."""
     out: dict[str, float] = {}
     try:
-        from hl_quant.data.market_data_bus import (
-            SharedMarketSnapshotStore,
-            default_market_snapshot_path,
-        )
+        from hl_quant.data.market_data_bus import SharedMarketSnapshotStore, default_market_snapshot_path
 
         snap = SharedMarketSnapshotStore(default_market_snapshot_path(data_root)).read_latest(
             max_age_ms=max_age_ms,
@@ -223,7 +221,7 @@ def _resolve_live_l1_bbo_spreads(
             deadline = time.monotonic() + max(0.5, float(l2_budget_sec))
             own_client = http_client is None
             try:
-                client = http_client if http_client is not None else httpx.Client(timeout=max(0.5, float(l2_timeout_sec)))
+                client = http_client if http_client is not None else make_client(timeout=max(0.5, float(l2_timeout_sec)))
                 try:
                     for coin in fetch_coins:
                         if time.monotonic() >= deadline:
@@ -309,7 +307,7 @@ def _fetch_live_settlement_micro_rows(
     deadline = time.monotonic() + max(2.0, float(budget_sec))
     out: list[dict[str, Any]] = []
     try:
-        with httpx.Client(timeout=4.5) as client:
+        with make_client(timeout=4.5) as client:
             for _apr_abs, coin, fund_h, mk, oi in ranked[: max(1, int(max_coins))]:
                 if time.monotonic() >= deadline:
                     break
@@ -390,7 +388,7 @@ def _fetch_settled_funding_bps_for_open_positions(
         return {}
     settled_bps: dict[str, float] = {}
     try:
-        with httpx.Client(timeout=8.0) as client:
+        with make_client(timeout=8.0, retries=2) as client:
             for start_ms, coins in coins_by_start_ms.items():
                 rates = sparb.fetch_settled_funding_sum(client, sorted(coins), start_ms, now_ms)
                 for c_sym, rate_dec in rates.items():
@@ -459,7 +457,7 @@ def _fetch_live_betas(
     start_ms = now_ms - max(24, lookback_hours) * 3_600_000
     h_u = hedge_coin.strip().upper() or "BTC"
     try:
-        with httpx.Client(timeout=5.0) as client:
+        with make_client(timeout=5.0, retries=2) as client:
             hedge_rets_cache: dict[str, dict[int, float]] = {}
             if hedged:
                 hedge_rets_cache[h_u] = _fetch_candle_returns(client, h_u, start_ms, now_ms)
@@ -537,7 +535,7 @@ def _fetch_resting_bounce_candle_ranges(
         return {}
     out: dict[str, tuple[float, float]] = {}
     try:
-        with httpx.Client(timeout=8.0) as client:
+        with make_client(timeout=8.0, retries=2) as client:
             for coin, start_ms in watch_coins:
                 try:
                     resp = client.post(
