@@ -668,3 +668,56 @@ def generate_weights(market, config):
     assert "forward_portfolio_corr_unmeasured" not in fv["reasons"]
 
 
+def test_deep_gates_trim_leading_warmup_before_stability_splits() -> None:
+    df = _make_synthetic_bundle(hours=1080, seed=11)
+    market = af.build_wide_market(df)
+    warmup_code = """
+import pandas as pd
+
+def generate_weights(view, config):
+    w = pd.DataFrame(0.0, index=view.hl_close.index, columns=view.hl_close.columns)
+    k = int(config.get("warmup", 360))
+    if len(w) > k:
+        w.iloc[k:, 0] = 0.25
+        w.iloc[k:, 1] = -0.25
+    return w
+"""
+    rep = ss.evaluate_strategy_source(
+        warmup_code,
+        market,
+        config={"warmup": 360},
+        mode="hl_single_venue",
+    )
+    dm = rep.deep_metrics
+    assert dm["active_hours_frac"] == pytest.approx(720 / 1080, abs=0.01)
+
+    sim = ss._simulate_mode(
+        market,
+        ss._normalize_weights(
+            ss._run_strategy_subprocess(warmup_code, market, {"warmup": 360})[0],
+            market,
+            active_mode="hl_single_venue",
+            enforce_liquid_mask=True,
+        ),
+        mode="hl_single_venue",
+        one_way_cost_bps=5.0,
+    )
+    ret_stab = sim["ret"].to_numpy(dtype=float)[360:]
+    b1, b2 = len(ret_stab) // 3, (2 * len(ret_stab)) // 3
+    assert dm["m1_sharpe"] == pytest.approx(round(ss._series_sharpe(ret_stab[:b1]), 4), abs=1e-4)
+    assert dm["m2_sharpe"] == pytest.approx(round(ss._series_sharpe(ret_stab[b1:b2]), 4), abs=1e-4)
+    assert dm["m3_sharpe"] == pytest.approx(round(ss._series_sharpe(ret_stab[b2:]), 4), abs=1e-4)
+    assert dm["h1_sharpe"] == pytest.approx(round(ss._series_sharpe(ret_stab[: len(ret_stab) // 2]), 4), abs=1e-4)
+
+    # Leading silence > 50% of the window MUST NOT be trimmed (prevents sleeping to game stability).
+    rep_late = ss.evaluate_strategy_source(
+        warmup_code,
+        market,
+        config={"warmup": 720},
+        mode="hl_single_venue",
+    )
+    assert rep_late.deep_metrics["active_hours_frac"] == pytest.approx(360 / 1080, abs=0.01)
+    assert rep_late.deep_metrics["m1_sharpe"] == 0.0
+
+
+
