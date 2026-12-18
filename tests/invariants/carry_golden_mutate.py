@@ -11,7 +11,9 @@ the funding of the injected quotes, and a second tick replays the files the firs
     # 2. after the refactor, with the working tree
     .venv/bin/python -m tests.invariants.carry_golden_mutate compare <out_dir>
 
-``<record_dir>`` comes from ``carry_golden_record.py``. ``baseline`` also stores, per mutation, the
+``<record_dir>`` comes from ``carry_golden_record.py``. ``CARRY_MUTATE_FOCUS=entry`` mutates the
+entry side instead (streak / EWMA / history maps, entry config fields, freed slots), for refactors of
+the entry gates. ``baseline`` also stores, per mutation, the
 tick-function lines it executed (``coverage.json``); the ``__mNN`` golden scenarios were picked
 from it greedily for exit-rule lines the recorded scenarios miss.
 """
@@ -24,6 +26,7 @@ import gzip
 import hashlib
 import json
 import multiprocessing as mp
+import os
 from pathlib import Path
 import random
 import re
@@ -41,6 +44,14 @@ CFG_RE = re.compile(
     r"settlement|hlp|treasury|capital_adjusted|spacing|missing|oracle|combo|review|boros|proxy|passive",
     re.I,
 )
+ENTRY_CFG_RE = re.compile(
+    r"entry|persist|streak|spacing|half_life|breakeven|payback|roe|reserve|tier0|soft_|starter|hurdle|ewma|discount|"
+    r"credit|slip|basis|oracle|growth|slot|margin|max_slots|apr|oi_|clip|alo|maker|combo|stability|confirm",
+    re.I,
+)
+FOCUS = os.environ.get("CARRY_MUTATE_FOCUS", "").strip().lower()
+STREAK_MAPS = ("clean_streaks", "combo_streaks", "spread_streaks", "low_apr_streaks")
+EWMA_MAPS = ("ewma_apr_by_key", "ewma_entry_apr_by_symbol", "ewma_exit_apr_by_symbol", "median_oracle_div_bps_by_key")
 FUND_KEYS = {"funding_apr_pct", "funding_rate_h", "funding_rate", "predicted_funding_apr_pct", "funding_8h_pct"}
 
 
@@ -86,10 +97,40 @@ def mutate_position(pos: dict, rng: random.Random, now: int) -> None:
         pos["split_margin_leg_liquidated"] = True
 
 
+def mutate_entry_state(st: dict, rng: random.Random, now: int) -> None:
+    """Entry focus: free slots, rewrite streak / EWMA maps and thin the spread histories."""
+    positions = st.get("positions")
+    if isinstance(positions, dict):
+        for k in list(positions):
+            if rng.random() < 0.4:
+                positions.pop(k)
+    for name in STREAK_MAPS:
+        m = st.get(name)
+        if isinstance(m, dict):
+            for k in list(m):
+                if rng.random() < 0.5:
+                    m[k] = _streak(rng, now)
+    for name in EWMA_MAPS:
+        m = st.get(name)
+        if isinstance(m, dict):
+            for k, v in list(m.items()):
+                if isinstance(v, (int, float)) and not isinstance(v, bool) and rng.random() < 0.4:
+                    m[k] = float(v) * rng.choice([-1.0, 0.0, 0.3, 0.7, 1.5, 3.0])
+    for name in ("apr_history_by_key", "spread_history_by_key", "funding_history_by_symbol"):
+        m = st.get(name)
+        if isinstance(m, dict):
+            for k, v in list(m.items()):
+                if isinstance(v, list) and v and rng.random() < 0.4:
+                    m[k] = v[-rng.choice([1, 2, 3, 6]):] if rng.random() < 0.5 else []
+    if rng.random() < 0.2:
+        st["last_tick_ms"] = 0
+
+
 def mutate_cfg(cfg: dict, rng: random.Random) -> None:
     f = cfg["f"]
+    pattern = ENTRY_CFG_RE if FOCUS == "entry" else CFG_RE
     for k, v in list(f.items()):
-        if not CFG_RE.search(k) or rng.random() > 0.3:
+        if not pattern.search(k) or rng.random() > 0.3:
             continue
         if isinstance(v, bool):
             f[k] = not v
@@ -129,6 +170,8 @@ def mutate(base: dict, rng: random.Random) -> dict:
                 st = json.loads(spec["__text__"])
             except json.JSONDecodeError:
                 continue
+            if FOCUS == "entry":
+                mutate_entry_state(st, rng, now)
             for pos in (st.get("positions") or {}).values():
                 if isinstance(pos, dict):
                     mutate_position(pos, rng, now)
