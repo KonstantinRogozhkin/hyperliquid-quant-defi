@@ -1,0 +1,10 @@
+{
+  "beta_hours": 336,
+  "coin_a": "ETH",
+  "coin_b": "XMR",
+  "feature_id": "NF_96_504",
+  "rebal_hours": 24,
+  "scale": 0.9,
+  "sign": -1,
+  "z_entry": 0.0
+}

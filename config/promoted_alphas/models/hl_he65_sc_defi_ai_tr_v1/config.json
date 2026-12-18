@@ -1,0 +1,21 @@
+{
+  "beta_hours": 336,
+  "leg_a": [
+    "AAVE",
+    "UNI",
+    "LINK",
+    "ENA"
+  ],
+  "leg_b": [
+    "TAO",
+    "WLD"
+  ],
+  "min_a": 2,
+  "min_b": 2,
+  "mode": "trend",
+  "rebal_hours": 12,
+  "scale": 1.0,
+  "window_hours": 168,
+  "z_entry": 0.35,
+  "z_key": "ret_168"
+}

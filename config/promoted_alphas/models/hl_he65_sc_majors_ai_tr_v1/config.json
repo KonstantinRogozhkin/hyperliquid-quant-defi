@@ -1,0 +1,21 @@
+{
+  "beta_hours": 336,
+  "leg_a": [
+    "BTC",
+    "ETH",
+    "SOL",
+    "BNB"
+  ],
+  "leg_b": [
+    "TAO",
+    "WLD"
+  ],
+  "min_a": 2,
+  "min_b": 2,
+  "mode": "trend",
+  "rebal_hours": 12,
+  "scale": 1.0,
+  "window_hours": 504,
+  "z_entry": 0.4,
+  "z_key": "ret_504"
+}

@@ -1,0 +1,20 @@
+{
+  "code_sha256": "6b60a20a7e365ba6afc2eaf64d30bf03317f0e2d3571f773b830f587e66adef7",
+  "direction": "pca_dntl_ex_lka",
+  "metrics": {
+    "btc_corr": -0.112,
+    "fwd_7d_sharpe": 1.101,
+    "novelty_deg": 72.8,
+    "oou_stressed_sharpe": 1.029,
+    "t0_lag1h_sharpe": 0.046,
+    "t0_stressed_sharpe": 0.857
+  },
+  "name": "h_pca_dntl_k1_reslka_slow_v1",
+  "pinned": true,
+  "promoted_at_utc": "2026-12-18T20:05:00Z",
+  "public_id": "hl_he65_xs_pca_dntl_v1",
+  "stage_verified": "multi_era_833d_hl_oou_passed",
+  "status": "active",
+  "tier": "shadow",
+  "venue_mode": "hl_single_venue"
+}

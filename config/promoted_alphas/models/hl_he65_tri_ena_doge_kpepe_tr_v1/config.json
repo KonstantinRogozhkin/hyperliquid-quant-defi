@@ -1,0 +1,18 @@
+{
+  "beta_hours": 336,
+  "leg_a": [
+    "ENA"
+  ],
+  "leg_b": [
+    "DOGE",
+    "kPEPE"
+  ],
+  "min_a": 1,
+  "min_b": 2,
+  "mode": "trend_cont",
+  "rebal_hours": 6,
+  "scale": 1.2,
+  "window_hours": 504,
+  "z_entry": 0.0,
+  "z_key": "ret_504"
+}

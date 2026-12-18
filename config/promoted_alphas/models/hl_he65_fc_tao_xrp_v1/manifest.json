@@ -1,0 +1,20 @@
+{
+  "code_sha256": "d9e8915cb068ffd58f765f9713d9933e398689753a13240f981e27784ebf1605",
+  "direction": "fv_pair_carry",
+  "metrics": {
+    "btc_corr": 0.047,
+    "fwd_7d_sharpe": 2.437,
+    "novelty_deg": 74.9,
+    "oou_stressed_sharpe": 1.505,
+    "t0_lag1h_sharpe": 1.876,
+    "t0_stressed_sharpe": 2.296
+  },
+  "name": "hfv_tao_xrp_fc_168_carry_z030_r24_v1",
+  "pinned": true,
+  "promoted_at_utc": "2026-12-18T20:05:00Z",
+  "public_id": "hl_he65_fc_tao_xrp_v1",
+  "stage_verified": "multi_era_833d_hl_oou_passed",
+  "status": "active",
+  "tier": "shadow",
+  "venue_mode": "hl_single_venue"
+}

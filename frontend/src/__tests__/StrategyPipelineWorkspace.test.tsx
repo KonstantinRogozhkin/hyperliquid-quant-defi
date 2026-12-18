@@ -654,3 +654,11 @@ it("aggregates daily pipeline cohort statistics and filters the roster on day cl
   await user.click(screen.getByTestId("pipeline-daily-clear-date"));
   expect(screen.getByTestId("pipeline-model-row-hl_d10_retired")).toBeInTheDocument();
 });
+
+it("renders human-readable RU/EN labels for Helium 65 direction tags", async () => {
+  const { directionLabel } = await import("../pipelineModelLabels");
+  expect(directionLabel("ret_leads_ats_ex_sj", "en")).toBe("XS Lead + ATS (No Jump)");
+  expect(directionLabel("ret_leads_ats_ex_sj", "ru")).toBe("Кросс-секц. лидеры + ATS");
+  expect(directionLabel("butterfly_vol", "en")).toBe("Butterfly Vol Spread");
+  expect(directionLabel("fv_pair_flow_ntl_mom", "ru")).toBe("Пара: импульс оборота");
+});

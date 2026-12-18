@@ -1,0 +1,20 @@
+{
+  "code_sha256": "1c14764cc430cc4c11ea733305249ed2203eb8ae3a8a7f73a5be9f1f6ce8a4ae",
+  "direction": "sector_rv_vol",
+  "metrics": {
+    "btc_corr": -0.045,
+    "fwd_7d_sharpe": 0.894,
+    "novelty_deg": 73.0,
+    "oou_stressed_sharpe": 2.374,
+    "t0_lag1h_sharpe": 0.401,
+    "t0_stressed_sharpe": 0.654
+  },
+  "name": "sc_altl1_privacypow_vec72_336_v1",
+  "pinned": true,
+  "promoted_at_utc": "2026-12-18T20:05:00Z",
+  "public_id": "hl_he65_sc_altl1_priv_ve_v1",
+  "stage_verified": "multi_era_833d_hl_oou_passed",
+  "status": "active",
+  "tier": "shadow",
+  "venue_mode": "hl_single_venue"
+}

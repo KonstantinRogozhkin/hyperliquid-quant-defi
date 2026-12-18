@@ -1,0 +1,20 @@
+{
+  "code_sha256": "e87bff16b829ba76a24b7cd8a6f66257377b6d59b147f388e12322c089f3ed2d",
+  "direction": "fv_pair_pkeff_pkeff_lo",
+  "metrics": {
+    "btc_corr": -0.078,
+    "fwd_7d_sharpe": 2.533,
+    "novelty_deg": 73.6,
+    "oou_stressed_sharpe": 3.359,
+    "t0_lag1h_sharpe": 0.325,
+    "t0_stressed_sharpe": 2.379
+  },
+  "name": "hfv_aave_strk_pkeff_168_pkeff_lo_z030_r24_v1",
+  "pinned": true,
+  "promoted_at_utc": "2026-12-18T20:05:00Z",
+  "public_id": "hl_he65_pkeff_aave_strk_v1",
+  "stage_verified": "multi_era_833d_hl_oou_passed",
+  "status": "active",
+  "tier": "shadow",
+  "venue_mode": "hl_single_venue"
+}

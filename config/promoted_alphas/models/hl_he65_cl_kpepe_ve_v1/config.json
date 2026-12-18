@@ -1,0 +1,19 @@
+{
+  "beta_hours": 336,
+  "leg_a": [
+    "kPEPE"
+  ],
+  "leg_b": [
+    "DOGE",
+    "SOL",
+    "WLD"
+  ],
+  "min_a": 1,
+  "min_b": 2,
+  "mode": "vol_expand_soft",
+  "rebal_hours": 6,
+  "scale": 0.8,
+  "window_hours": 336,
+  "z_entry": 0.35,
+  "z_key": "vexp_42"
+}

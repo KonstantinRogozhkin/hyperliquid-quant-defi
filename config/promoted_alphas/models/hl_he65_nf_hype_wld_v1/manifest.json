@@ -1,0 +1,20 @@
+{
+  "code_sha256": "c930ed41492dec82862629a5bd4ffd357b8f8fb1386d0259ae76a98acc0233c6",
+  "direction": "fv_pair_flow_ntl_mom",
+  "metrics": {
+    "btc_corr": -0.046,
+    "fwd_7d_sharpe": 1.711,
+    "novelty_deg": 70.9,
+    "oou_stressed_sharpe": 2.68,
+    "t0_lag1h_sharpe": 2.43,
+    "t0_stressed_sharpe": 1.537
+  },
+  "name": "hfv_hype_wld_nf_48_240_ntl_mom_z000_r24_v1",
+  "pinned": true,
+  "promoted_at_utc": "2026-12-18T20:05:00Z",
+  "public_id": "hl_he65_nf_hype_wld_v1",
+  "stage_verified": "multi_era_833d_hl_oou_passed",
+  "status": "active",
+  "tier": "shadow",
+  "venue_mode": "hl_single_venue"
+}
