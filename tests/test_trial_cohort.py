@@ -68,7 +68,7 @@ def test_each_arm_file_is_the_profile_the_trial_ran_in_code() -> None:
         ({"cohort": {"id": "other", "arm": "A"}}, "cohort.id"),
         ({"cohort": {"id": "forward_trial", "arm": "ab"}}, "one capital letter"),
         ({"cohort": "forward_trial"}, "mapping with id and arm"),
-        ({"risk_profile": "double_risk", "limits": {"xs_cap": 0.5}}, "safety ceiling"),
+        ({"risk_profile": "double_risk", "limits": {"xs_cap": 0.6}}, "safety ceiling"),
     ],
 )
 def test_invalid_arm_files_are_rejected(override: dict, message: str) -> None:

@@ -36,10 +36,10 @@ def test_prod_autopilot_yaml_and_cli_roundtrip_cusum_idle_release_and_tight_caps
     assert vf["max-xs-session-vol-weight"]["default"] == "0.0"
     assert vf["max-xs-clv-pressure-weight"]["default"] == "0.0"
     assert vf["max-xs-cluster-weight"]["default"] == "0.15"
-    assert vf["max-portable-alpha-overlay-weight"]["default"] == "0.12"
-    assert vf["portable-alpha-target-port-vol-pct"]["default"] == "4.5"
-    assert vf["portable-alpha-max-single-sleeve-weight"]["default"] == "0.06"
-    assert vf["portable-alpha-max-phys-ratio"]["default"] == "0.40"
+    assert vf["max-portable-alpha-overlay-weight"]["default"] == "0.15"
+    assert vf["portable-alpha-target-port-vol-pct"]["default"] == "7.5"
+    assert vf["portable-alpha-max-single-sleeve-weight"]["default"] == "0.10"
+    assert vf["portable-alpha-max-phys-ratio"]["default"] == "0.50"
     assert bf["enable_cusum_alpha_brake"]["default"] is True
     assert bf["enable_dynamic_idle_floor_release"]["default"] is True
 
@@ -69,10 +69,10 @@ def test_prod_autopilot_yaml_and_cli_roundtrip_cusum_idle_release_and_tight_caps
     assert cfg_prod.xs_expected_apr_half_life_days == pytest.approx(14.0)
     assert cfg_prod.xs_young_sleeve_min_days == pytest.approx(14.0)
     assert cfg_prod.xs_young_sleeve_weight_cap == pytest.approx(0.10)
-    assert cfg_prod.max_portable_alpha_overlay_weight == pytest.approx(0.12)
-    assert cfg_prod.portable_alpha_target_port_vol_pct == pytest.approx(4.5)
-    assert cfg_prod.portable_alpha_max_single_sleeve_weight == pytest.approx(0.06)
-    assert cfg_prod.portable_alpha_max_phys_ratio == pytest.approx(0.40)
+    assert cfg_prod.max_portable_alpha_overlay_weight == pytest.approx(0.15)
+    assert cfg_prod.portable_alpha_target_port_vol_pct == pytest.approx(7.5)
+    assert cfg_prod.portable_alpha_max_single_sleeve_weight == pytest.approx(0.10)
+    assert cfg_prod.portable_alpha_max_phys_ratio == pytest.approx(0.50)
 
     # 2. Explicit env disable overrides cleanly flip both flags back to False
     off_args = [

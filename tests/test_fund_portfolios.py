@@ -65,18 +65,18 @@ def test_repo_portfolios_load_with_the_live_fund_as_primary() -> None:
     specs = {s.id: s for s in load_portfolio_specs(REPO_CONFIG)}
     assert set(specs) >= {"autopilot", "evidence", "max_sharpe", "risk_parity"}
     primary = specs["autopilot"]
-    # The live fund's file is its policy: portfolio V2, fixed weights.
+    # The live fund's file is its policy: portfolio V3, fixed weights.
     assert primary.is_primary and primary.policy == primary_policy(REPO_CONFIG)
-    assert primary.allocator == "fixed" and primary.policy.name == "fixed_v2"
+    assert primary.allocator == "fixed" and primary.policy.name == "fixed_v3"
     assert primary.state_dir(Path("/d")) == Path("/d/hl_autopilot")
     assert isinstance(specs["evidence"].policy, EvidencePortfolioPolicy)
     assert isinstance(specs["max_sharpe"].policy, StatisticalPolicy) and specs["max_sharpe"].allocator == "max_sharpe"
     assert specs["max_sharpe"].state_dir(Path("/d")) == Path("/d/hl_portfolios/max_sharpe")
     assert not specs["risk_parity"].enabled
     for spec in specs.values():
-        if spec.cohort is not None:
-            continue  # the forward-trial arms keep their own profile's limits (test_trial_cohort.py)
-        # Every portfolio of the market-neutral fund keeps profile N's limits.
+        if spec.cohort is not None or spec.is_primary:
+            continue  # forward-trial arms and live V3 primary keep their own configured limits
+        # Virtual benchmark portfolios of the market-neutral fund keep profile N's limits.
         assert spec.policy is not None
         assert spec.policy.net_delta_cap == NEUTRAL.net_delta_cap
         assert spec.policy.cta_cap == NEUTRAL.cta_cap

@@ -147,7 +147,7 @@ def test_fixed_target_above_the_sleeve_ceiling_is_rejected() -> None:
     doc = _primary_doc()
     targets = doc["allocator"]["targets"]
     targets["cex_dex_paper"] = MAX_ACTIVE_SLEEVE_WEIGHT + 0.05
-    targets["hyperevm_yield_stack"] = 0.25  # stays within 100%
+    targets["hyperevm_yield_stack"] = 0.10  # stays within 100%
     with pytest.raises(PortfolioConfigError, match="cex_dex_paper is above the per-sleeve ceiling"):
         parse_portfolio(doc, "autopilot.yaml")
 
@@ -155,15 +155,16 @@ def test_fixed_target_above_the_sleeve_ceiling_is_rejected() -> None:
 def test_passive_sleeves_are_not_held_to_the_active_sleeve_ceiling() -> None:
     doc = _primary_doc()
     targets = doc["allocator"]["targets"]
-    targets["hyperevm_yield_stack"], targets[RESERVE] = 0.30, 0.30
-    assert parse_portfolio(doc, "autopilot.yaml").policy.target_map()[RESERVE] == 0.30
+    targets["promoted_alpha_pool_paper"] = 0.0
+    targets["hyperevm_yield_stack"], targets[RESERVE] = 0.45, 0.35
+    assert parse_portfolio(doc, "autopilot.yaml").policy.target_map()[RESERVE] == 0.35
 
 
 def test_quarantined_sleeve_cannot_take_weight() -> None:
     quarantined = sorted(QUARANTINE & spec_mod.SLEEVES)[0]
     doc = _primary_doc()
     doc["allocator"]["targets"][quarantined] = 0.01
-    doc["allocator"]["targets"]["cex_dex_paper"] = 0.09
+    doc["allocator"]["targets"]["cex_dex_paper"] = 0.14
     with pytest.raises(PortfolioConfigError, match="quarantined"):
         parse_portfolio(doc, "autopilot.yaml")
 
@@ -177,13 +178,20 @@ def test_allocator_sleeve_cap_above_the_ceiling_is_rejected(kind: str) -> None:
 
 def test_core_weight_of_an_active_sleeve_above_the_ceiling_is_rejected() -> None:
     doc = _virtual_doc(
-        allocator={"type": "max_sharpe", "params": {"core": {"cex_dex_paper": 0.30}, "active_budget": 0.40}}
+        allocator={"type": "max_sharpe", "params": {"core": {"cex_dex_paper": 0.45}, "active_budget": 0.40}}
     )
     with pytest.raises(PortfolioConfigError, match="per-sleeve ceiling"):
         parse_portfolio(doc, "test.yaml")
 
 
 # --- one allocator switch is one line ------------------------------------------------------------
+
+
+def test_portable_alpha_overlay_cap_above_ceiling_is_rejected() -> None:
+    doc = _primary_doc()
+    doc["limits"]["portable_alpha_overlay_cap"] = 0.30
+    with pytest.raises(PortfolioConfigError, match="portable_alpha_overlay_cap"):
+        parse_portfolio(doc, "autopilot.yaml")
 
 
 def test_switching_the_live_allocator_is_a_file_edit(tmp_path: Path) -> None:

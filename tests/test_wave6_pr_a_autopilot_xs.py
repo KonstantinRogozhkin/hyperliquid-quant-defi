@@ -510,7 +510,7 @@ def test_scheduler_wave6_pr_a_wiring(tmp_path: Path) -> None:
     assert "--min-rebalance-interval-hours" in ap_cmd
     assert ap_cmd[ap_cmd.index("--min-rebalance-interval-hours") + 1] == "12.0"
     assert "--max-rebalance-step-weight" in ap_cmd
-    assert ap_cmd[ap_cmd.index("--max-rebalance-step-weight") + 1] == "0.06"
+    assert ap_cmd[ap_cmd.index("--max-rebalance-step-weight") + 1] == "0.12"
     assert "--portable-alpha-rebal-deadband-pct" in ap_cmd
     assert ap_cmd[ap_cmd.index("--portable-alpha-rebal-deadband-pct") + 1] == "1.5"
     assert "--min-rebalance-cost-deployed-frac" in ap_cmd
@@ -558,7 +558,7 @@ def test_scheduler_autopilot_cli_flags_parse_cleanly(tmp_path: Path, monkeypatch
     assert res.exit_code == 0, res.output
     cfg = captured["cfg"]
     assert cfg.min_rebalance_interval_hours == pytest.approx(12.0)
-    assert cfg.max_rebalance_step_weight == pytest.approx(0.06)
+    assert cfg.max_rebalance_step_weight == pytest.approx(0.12)
     assert cfg.min_rebalance_cost_deployed_frac == pytest.approx(0.25)
     assert cfg.portable_alpha_rebal_deadband_pct == pytest.approx(1.5)
     assert cfg.enable_alpha_ewma_accelerator is False
