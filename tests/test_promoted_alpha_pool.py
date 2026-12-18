@@ -1627,7 +1627,7 @@ def test_pool_checks_are_authoritative_and_fail_closed() -> None:
     assert check(6, 0.1666)["stage"] == "shadow"  # One serialized increment above the cap.
     assert check(4, 0.2499)["stage"] == "shadow"
     for gate, result in [
-        ("concentration", check(3)),
+        ("concentration", check(1)),
         ("equity", check(epoch_start_equity_usd=50_200)),
         ("clean_obs", check(sleeve_obs_count=None)),
         ("btc_beta", check(net_btc_beta=None)),
@@ -2212,3 +2212,61 @@ def test_promoted_alpha_pool_95_models_execute_and_are_strictly_causal() -> None
             assert abs(sum(abs(w) for w in r.weights.values()) - 1.0) < 1e-5, m.public_id
     # On 672h market, at least 70 of the 95 models fire active signals simultaneously
     assert active_firing >= 70, f"Too few models fired active weights: {active_firing}/95"
+
+
+def test_promoted_alpha_pool_default_coin_cap_is_075_pct_nav_safe() -> None:
+    """At 25% PAP sleeve weight, max_single_coin_weight=0.075 keeps worst coin at 1.875% < 2.0% coin_cap."""
+    cfg = pap.default_promoted_alpha_pool_config()
+    assert cfg.max_single_coin_weight == pytest.approx(0.075)
+    assert 0.25 * cfg.max_single_coin_weight < 0.02
+
+
+@pytest.mark.parametrize(
+    ("shares", "expected_ok"),
+    [
+        ([1.0], False),
+        ([0.5, 0.5], True),
+        ([0.6, 0.4], False),
+        ([1.0 / 3.0, 1.0 / 3.0, 1.0 / 3.0], True),
+        ([0.3333, 0.3333, 0.3334], True),
+        ([0.40, 0.30, 0.30], False),
+        ([0.25, 0.25, 0.25, 0.25], True),
+        ([0.26, 0.25, 0.25, 0.24], False),
+    ],
+)
+def test_graduation_concentration_gate_allows_equal_split_for_n2_and_n3(
+    shares: list[float], expected_ok: bool
+) -> None:
+    """n=2 (0.50) and n=3 (0.3333/0.3334) equal splits pass without deadlock; skewed splits and n=1 fail."""
+    models = [
+        {
+            "public_id": f"m{i}",
+            "status": "active",
+            "quarantined": False,
+            "capacity_excluded": False,
+            "active_signal": True,
+            "effective_tier": "sandbox",
+            "ensemble_share": s,
+        }
+        for i, s in enumerate(shares)
+    ]
+    res = pool.evaluate_promoted_pool_graduation(
+        {
+            "integrity_errors": [],
+            "policy": {"max_single_model_share": 0.25},
+            "models": models,
+        },
+        {
+            "equity_usd": 52_000.0,
+            "starting_capital_usd": 50_000.0,
+            "positions_count": 6,
+            "net_btc_beta": 0.02,
+            "trailing_dd_pct": 0.5,
+        },
+        policy=pool.PromotedPoolGraduationPolicy(sandbox_min_models=2, min_active_models=2),
+    )
+    assert res["gate_results"]["concentration"] is expected_ok
+    if expected_ok:
+        assert "invalid_model_allocation" not in res["blocking_reasons"]
+    else:
+        assert "invalid_model_allocation" in res["blocking_reasons"]

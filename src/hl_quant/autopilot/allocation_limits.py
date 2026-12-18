@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from hl_quant.autopilot.allocation_targets import ModelTargets
-from hl_quant.autopilot.caps import _enforce_post_ewma_hard_caps, _evaluate_promoted_pool_for_autopilot
+from hl_quant.autopilot.caps import _enforce_post_ewma_hard_caps, _evaluate_promoted_pool_for_autopilot, fixed_sleeve_cap
 from hl_quant.autopilot.cta_tick import CtaValuation
 from hl_quant.autopilot.fund_valuation import FundHoldings, MarkedPortfolio
 from hl_quant.autopilot.risk_budget import (
@@ -78,7 +78,10 @@ def _assess_breaches(
     )
     pap_grad_tick = _evaluate_promoted_pool_for_autopilot(sleeves.get("promoted_alpha_pool_paper"), eff_cfg)
     pap_grad_cap_tick = float(pap_grad_tick["cap_weight"])
-    promoted_pool_cap_breach = bool(actual_weights.get("promoted_alpha_pool_paper", 0.0) > pap_grad_cap_tick + 0.005)
+    promoted_pool_cap_breach = bool(
+        fixed_sleeve_cap("promoted_alpha_pool_paper", eff_cfg) is None
+        and actual_weights.get("promoted_alpha_pool_paper", 0.0) > pap_grad_cap_tick + 0.005
+    )
     dd_stop_breach = bool(
         ctx.cfg.enable_sleeve_dd_brake
         and any(

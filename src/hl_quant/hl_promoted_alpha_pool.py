@@ -1596,17 +1596,15 @@ def evaluate_promoted_pool_graduation(
             shares = [_opt_finite_float(m.get("ensemble_share")) for m in live_models]
             valid_shares = [v for v in shares if v is not None and v >= 0]
             max_share = max(valid_shares, default=0.0)
-            # Legacy summaries persisted shares rounded to four decimals. Accept only
-            # the exact serialized boundary (e.g. 1/6 -> 0.1667), not a wider risk limit.
-            at_or_below_limit = max_share <= share_limit + _EPS or max_share == round(share_limit, 4)
+            n_alloc = sum(1 for v in valid_shares if v > _EPS)
+            eff_lim = max(share_limit, 1.0 / n_alloc) if max(2, pol.sandbox_min_models) <= n_alloc <= 3 else share_limit
+            # Accept exact 4-decimal serialized boundary (e.g. 1/3 -> 0.3333/0.3334, 1/6 -> 0.1667).
+            at_or_below_limit = max_share <= (math.ceil(eff_lim * 1e4) / 1e4 + _EPS if n_alloc == 3 else eff_lim + 1e-6) or max_share == round(eff_lim, 4)
             allocation_ok = (
                 len(valid_shares) == len(live_models)
                 and abs(sum(valid_shares) - 1.0) <= 0.00005 * len(valid_shares) + _EPS
                 and at_or_below_limit
-                and all(
-                    not v or row.get("effective_tier") in ("sandbox", "core")
-                    for row, v in zip(live_models, shares, strict=True)
-                )
+                and all(not v or r.get("effective_tier") in ("sandbox", "core") for r, v in zip(live_models, shares, strict=True))
             )
         active_models = len(live_models)
         sandbox_or_core_models = sum(

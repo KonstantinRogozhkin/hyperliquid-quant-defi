@@ -966,7 +966,9 @@
       "target_weight": 0.0
      }
     ],
-    "xs_valuation_marks": {},
+    "xs_valuation_marks": {
+     "promoted_alpha_pool_paper": {}
+    },
     "yield_stack_apr_pct": 0.0,
     "yield_stack_held_lots": {},
     "yield_stack_held_mix": {},
@@ -3455,7 +3457,9 @@
      "target_weight": 0.0
     }
    ],
-   "xs_valuation_marks": {},
+   "xs_valuation_marks": {
+    "promoted_alpha_pool_paper": {}
+   },
    "yield_stack_apr_pct": 0.0,
    "yield_stack_held_lots": {},
    "yield_stack_held_mix": {},

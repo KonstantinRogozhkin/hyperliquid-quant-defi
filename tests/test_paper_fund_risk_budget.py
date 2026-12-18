@@ -744,9 +744,10 @@ def test_v1_is_the_live_policy_and_keeps_every_limit_of_n():
     assert V1.target_map() == V1_WEIGHTS
     assert sum(V1_WEIGHTS.values()) == pytest.approx(1.0)
     assert V1_WEIGHTS[RESERVE] + V1_WEIGHTS["hyperevm_yield_stack"] == pytest.approx(0.60)
-    assert sum(V1_WEIGHTS[k] for k in XS) == pytest.approx(0.15)
-    # CLV is an admitted XS basket now: marked, limited by the XS cluster cap, cut in defensive mode.
+    assert sum(V1_WEIGHTS.get(k, 0.0) for k in XS) == pytest.approx(0.15)
+    # CLV and promoted_alpha_pool_paper are admitted XS sleeves: marked, limited by xs_cap, cut in defensive mode.
     assert "xs_clv_pressure_paper" in XS and "xs_clv_pressure_paper" not in QUARANTINE
+    assert "promoted_alpha_pool_paper" in XS and "promoted_alpha_pool_paper" not in QUARANTINE
     for field in vars(NEUTRAL):
         assert getattr(V1, field) == getattr(NEUTRAL, field), field
 
@@ -891,7 +892,7 @@ def test_v1_reaches_its_weights_from_the_live_book_in_two_rebalances(tmp_path, m
     # CEX x DEX moves one 6% step; every other sleeve reaches V1 at once, HIP-3 and Crisis-CTA close.
     assert first["cex_dex_paper"] == pytest.approx(0.1415, abs=1e-3)
     for key in ("hyperevm_yield_stack", "micro_alpha_paper", *XS):
-        assert first[key] == pytest.approx(V1_WEIGHTS[key], abs=1e-3), key
+        assert first.get(key, 0.0) == pytest.approx(V1_WEIGHTS.get(key, 0.0), abs=1e-3), key
     assert "hip3_paper" not in first and "crisis_cta" not in first
     assert first[RESERVE] == pytest.approx(0.2085, abs=1e-3)
     assert state["risk_telemetry"]["cusum_decay_brake"]["released_by_fixed_profile"] == {"xs_funding_shock_paper": 0.1}
