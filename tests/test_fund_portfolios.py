@@ -65,9 +65,9 @@ def test_repo_portfolios_load_with_the_live_fund_as_primary() -> None:
     specs = {s.id: s for s in load_portfolio_specs(REPO_CONFIG)}
     assert set(specs) >= {"autopilot", "evidence", "max_sharpe", "risk_parity"}
     primary = specs["autopilot"]
-    # The live fund's file is its policy: portfolio V1, fixed weights.
+    # The live fund's file is its policy: portfolio V2, fixed weights.
     assert primary.is_primary and primary.policy == primary_policy(REPO_CONFIG)
-    assert primary.allocator == "fixed" and primary.policy.name == "fixed_v1"
+    assert primary.allocator == "fixed" and primary.policy.name == "fixed_v2"
     assert primary.state_dir(Path("/d")) == Path("/d/hl_autopilot")
     assert isinstance(specs["evidence"].policy, EvidencePortfolioPolicy)
     assert isinstance(specs["max_sharpe"].policy, StatisticalPolicy) and specs["max_sharpe"].allocator == "max_sharpe"

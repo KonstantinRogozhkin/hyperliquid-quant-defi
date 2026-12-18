@@ -4,13 +4,13 @@
 # reverting it is a git revert. Every limit must be listed. Safety ceilings in code (SAFETY_CEILINGS,
 # MAX_ACTIVE_SLEEVE_WEIGHT in autopilot/risk_budget.py) cannot be exceeded: a value above one is rejected
 # and the fund does not tick until the file is fixed.
-# tests/invariants/test_primary_policy_golden.py pins the tick this file gives (portfolio V1, profile N).
+# tests/invariants/test_primary_policy_golden.py pins the tick this file gives (portfolio V2, profile N).
 id: autopilot
-name: "Autopilot · V1"
+name: "Autopilot · V2"
 runner: primary
 description: >
-  Live paper fund on portfolio V1: yield stack 45%, Tier-0 15%, CEX x DEX 20%, Micro-Alpha 5%,
-  three XS baskets 15%, every other sleeve 0.
+  Live paper fund on portfolio V2: yield stack 45%, Tier-0 15%, CEX x DEX 10%, Boros 5%,
+  Promoted Alpha Pool 25%, every other sleeve 0.
 # Every limit of the fund, spelled out. Profile N: the market-neutral book of profile F without its
 # directional risk (Crisis-CTA <= 2% NAV, 1% while it trails Tier-0; whole book within 2% NAV net delta).
 limits:
@@ -27,13 +27,11 @@ limits:
 allocator:
   type: fixed
   # Policy name, recorded in the tick journal and in the fund's config hash.
-  name: fixed_v1
-  # Portfolio V1, approved by the fund owner on 2026-12-17. The order is part of the config hash.
+  name: fixed_v2
+  # Portfolio V2, approved by the fund owner on 2026-12-18. The order is part of the config hash.
   targets:
     hyperevm_yield_stack: 0.45
     tier0_lending_reserve: 0.15
-    cex_dex_paper: 0.20
-    micro_alpha_paper: 0.05
-    xs_funding_shock_paper: 0.04
-    xs_funding_vr_paper: 0.07
-    xs_clv_pressure_paper: 0.04
+    cex_dex_paper: 0.10
+    boros_paper: 0.05
+    promoted_alpha_pool_paper: 0.25

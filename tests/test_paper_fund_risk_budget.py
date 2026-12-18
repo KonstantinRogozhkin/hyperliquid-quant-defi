@@ -10,6 +10,7 @@ from hl_quant.autopilot.risk_budget import (
     NEUTRAL,
     QUARANTINE,
     RESERVE,
+    V1_TARGETS,
     XS,
     AllocationBudget,
     FixedTargetPolicy,
@@ -29,8 +30,8 @@ from hl_quant.hl_cex_dex_paper import CexDexPaperConfig
 from hl_quant.hl_payback import _build_go_live_gate, build_payback_payload
 
 T0 = 20500 * DAY_MS + 3_600_000
-# The live fund's policy, as written in config/portfolios/autopilot.yaml (portfolio V1).
-V1 = primary_policy()
+# The approved V1 preset (kept for V1 invariant tests; live fund file now runs fixed_v2).
+V1 = FixedTargetPolicy(**vars(NEUTRAL), targets=V1_TARGETS, name="fixed_v1")
 
 
 def test_loss_latch_uses_utc_open_not_high_of_day():
@@ -739,7 +740,16 @@ V1_WEIGHTS = {
 
 
 def test_v1_is_the_live_policy_and_keeps_every_limit_of_n():
-    # The live fund's file (config/portfolios/autopilot.yaml) holds portfolio V1.
+    # Live fund file (config/portfolios/autopilot.yaml) switched to portfolio V2; V1 preset keeps N's limits.
+    live = primary_policy()
+    assert isinstance(live, FixedTargetPolicy) and live.name == "fixed_v2"
+    assert live.target_map() == {
+        "hyperevm_yield_stack": 0.45,
+        RESERVE: 0.15,
+        "cex_dex_paper": 0.10,
+        "boros_paper": 0.05,
+        "promoted_alpha_pool_paper": 0.25,
+    }
     assert isinstance(V1, FixedTargetPolicy) and V1.name == "fixed_v1"
     assert V1.target_map() == V1_WEIGHTS
     assert sum(V1_WEIGHTS.values()) == pytest.approx(1.0)
