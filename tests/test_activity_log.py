@@ -13,7 +13,7 @@ from fastapi.testclient import TestClient
 import pandas as pd
 
 from hl_quant.api.app import _tail_jsonl_lines, create_app
-from hl_quant.hl_activity_log import MAX_LIMIT, build_activity_log_payload
+from hl_quant.hl_activity_log import MAX_LIMIT, MM_AUDIT_FILE, MM_LIVE_AUDIT_FILE, build_activity_log_payload
 from hl_quant.scheduler import WorkerScheduler
 
 T0 = 1_796_400_000_000  # 2026-12-04 UTC
@@ -185,6 +185,29 @@ def test_activity_log_isolates_a_broken_source(tmp_path: Path) -> None:
     assert src["execution"]["ok"] is False and src["execution"]["events"] == 0
     assert src["scheduler"]["events"] == 2
     assert any(e["category"] == "risk" for e in payload["events"])
+
+
+def test_activity_log_reads_the_live_mm_sub_account_audit(tmp_path: Path) -> None:
+    # The scheduled live MM (``mm_testnet_live``) writes ``hl_mm_testnet_live/mm_audit.jsonl``; before this
+    # the feed only read the shared-address ``hl_mm_testnet/`` log, so live MM orders never appeared.
+    _write_jsonl(
+        tmp_path / MM_LIVE_AUDIT_FILE,
+        [
+            {"ts_ms": T0 + 2_500, "mode": "ws_live", "coin": "BTC", "status": "resting",
+             "order": {"coin": "BTC", "side": "sell", "limit_px": 101_000.0, "sz": 0.001, "reduce_only": False}},
+            {"ts_ms": T0 + 2_600, "mode": "ws_live", "coin": "ETH", "status": "error:Order has invalid size"},
+        ],
+    )
+    payload = build_activity_log_payload(tmp_path, tail_fn=_tail)
+    ev = _by_ts(payload)
+    live_ok, live_err = ev[T0 + 2_500], ev[T0 + 2_600]
+    assert (live_ok["category"], live_ok["level"], live_ok["mode"]) == ("mm", "success", "testnet")
+    assert live_ok["source"] == MM_LIVE_AUDIT_FILE and live_ok["strategy_id"] == "mm_as"
+    assert live_ok["context"]["side"] == "sell" and live_ok["title_en"] == "MM order resting: BTC"
+    assert live_err["level"] == "error" and live_err["context"]["error"] == "Order has invalid size"
+    by_source = {s["source"]: s for s in payload["sources"]}
+    assert by_source[MM_LIVE_AUDIT_FILE] == {"source": MM_LIVE_AUDIT_FILE, "category": "mm", "ok": True, "events": 2}
+    assert by_source[MM_AUDIT_FILE]["events"] == 0  # the shared-address log is absent, not an error
 
 
 def test_activity_log_falls_back_to_worker_status_without_runs_ledger(tmp_path: Path) -> None:

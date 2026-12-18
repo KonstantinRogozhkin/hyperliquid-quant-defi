@@ -36,7 +36,10 @@ MODES: tuple[str, ...] = ("testnet", "paper", "dry_run", "system")
 
 WORKER_RUNS_FILE = "hl_worker_runs.jsonl"
 TESTNET_AUDIT_FILE = "hl_testnet_audit.jsonl"
+# ``hl_mm_testnet/``: an MM sharing the executor's address (executor-side jobs read it for foreign orders).
+# ``hl_mm_testnet_live/``: the scheduled live MM on its own account; only this operator feed reads it.
 MM_AUDIT_FILE = "hl_mm_testnet/mm_audit.jsonl"
+MM_LIVE_AUDIT_FILE = "hl_mm_testnet_live/mm_audit.jsonl"
 
 DEFAULT_LIMIT = 500
 MAX_LIMIT = 2000
@@ -316,9 +319,9 @@ def _testnet_audit_events(data_root: Path, tail_fn: TailFn) -> list[dict[str, An
     return events
 
 
-def _mm_audit_events(data_root: Path, tail_fn: TailFn) -> list[dict[str, Any]]:
+def _mm_audit_events(data_root: Path, tail_fn: TailFn, rel_path: str = MM_AUDIT_FILE) -> list[dict[str, Any]]:
     events: list[dict[str, Any]] = []
-    for raw, rec in _tail_records(tail_fn, data_root / MM_AUDIT_FILE, _PER_SOURCE_TAIL):
+    for raw, rec in _tail_records(tail_fn, data_root / rel_path, _PER_SOURCE_TAIL):
         ts_ms = _i(rec.get("ts_ms"))
         if ts_ms <= 0:
             continue
@@ -350,7 +353,7 @@ def _mm_audit_events(data_root: Path, tail_fn: TailFn) -> list[dict[str, Any]]:
         detail = " · ".join(([err_msg[:120]] if err_msg else []) + parts)
         events.append(
             _event(
-                source=MM_AUDIT_FILE,
+                source=rel_path,
                 key=raw,
                 ts_ms=ts_ms,
                 level=level,
@@ -362,15 +365,8 @@ def _mm_audit_events(data_root: Path, tail_fn: TailFn) -> list[dict[str, Any]]:
                 detail_en=detail,
                 detail_ru=detail,
                 context={
-                    "status": status,
-                    "error": err_msg or None,
-                    "coin": coin,
-                    "side": side,
-                    "limit_px": px,
-                    "sz": sz,
-                    "reduce_only": reduce_only,
-                    "raw_mode": raw_mode,
-                    "oid": rec.get("oid"),
+                    "status": status, "error": err_msg or None, "coin": coin, "side": side, "limit_px": px, "sz": sz,
+                    "reduce_only": reduce_only, "raw_mode": raw_mode, "oid": rec.get("oid"),
                 },
             )
         )
@@ -715,6 +711,7 @@ def build_activity_log_payload(
     collectors: list[tuple[str, str, Callable[[], list[dict[str, Any]]]]] = [
         (TESTNET_AUDIT_FILE, "execution", lambda: _testnet_audit_events(data_root, tail_fn)),
         (MM_AUDIT_FILE, "mm", lambda: _mm_audit_events(data_root, tail_fn)),
+        (MM_LIVE_AUDIT_FILE, "mm", lambda: _mm_audit_events(data_root, tail_fn, MM_LIVE_AUDIT_FILE)),
         ("circuit_breaker.json + hl_testnet_risk", "risk", lambda: _risk_events(data_root)),
         (WORKER_RUNS_FILE, "scheduler", lambda: _scheduler_events(data_root, tail_fn)),
         ("hl_autopilot/rebalances.parquet", "rebalance", lambda: _rebalance_events(data_root)),
