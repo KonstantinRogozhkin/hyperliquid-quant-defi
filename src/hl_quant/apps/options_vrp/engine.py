@@ -1,0 +1,365 @@
+"""Idempotent paper tick engine for delta-hedged short-dated options VRP (Xanthas model)."""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pandas as pd
+
+from hl_quant.apps.options_vrp.config import OptionsVrpConfig
+from hl_quant.apps.options_vrp.pricing import (
+    HOURS_PER_YEAR,
+    OptionQuote,
+    bs_price_and_delta,
+    compute_realized_vol_pct,
+    fetch_deribit_option_chain,
+    fetch_hl_hourly_closes,
+)
+from hl_quant.common.io import read_json_safe, write_json_atomic
+from hl_quant.common.num import as_float
+
+
+def _utc_label(ts_ms: int) -> str:
+    return datetime.fromtimestamp(ts_ms / 1000.0, tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+
+
+def _select_iron_condor(
+    quotes: list[OptionQuote],
+    cfg: OptionsVrpConfig,
+) -> dict[str, OptionQuote] | None:
+    """Pick the best 1-7 DTE winged Iron Condor (~0.22Δ shorts + ~0.05Δ protective wings)."""
+    elig = [
+        q for q in quotes
+        if cfg.min_dte_days <= q.dte_days <= cfg.max_dte_days and q.open_interest >= cfg.min_open_interest
+    ]
+    if not elig:
+        return None
+    expiries = sorted({q.expiry_ms for q in elig})
+    for exp_ms in expiries:
+        chain = [q for q in elig if q.expiry_ms == exp_ms]
+        calls = sorted([q for q in chain if q.option_type == "C" and q.delta > 0.0], key=lambda q: abs(q.delta - cfg.short_delta_target))
+        puts = sorted([q for q in chain if q.option_type == "P" and q.delta < 0.0], key=lambda q: abs(abs(q.delta) - cfg.short_delta_target))
+        if not calls or not puts:
+            continue
+        short_c, short_p = calls[0], puts[0]
+        wing_cs = sorted([q for q in chain if q.option_type == "C" and q.strike > short_c.strike], key=lambda q: abs(q.delta - cfg.wing_delta_target))
+        wing_ps = sorted([q for q in chain if q.option_type == "P" and q.strike < short_p.strike], key=lambda q: abs(abs(q.delta) - cfg.wing_delta_target))
+        if not wing_cs or not wing_ps:
+            continue
+        return {"short_c": short_c, "long_c": wing_cs[0], "short_p": short_p, "long_p": wing_ps[0]}
+    return None
+
+
+def _atm_iv_pct(quotes: list[OptionQuote], cfg: OptionsVrpConfig) -> float | None:
+    elig = [q for q in quotes if cfg.min_dte_days <= q.dte_days <= cfg.max_dte_days and q.underlying_price > 0]
+    if not elig:
+        return None
+    atm = sorted(elig, key=lambda q: abs(q.strike - q.underlying_price))[:4]
+    return round(sum(q.mark_iv_pct for q in atm) / len(atm), 2)
+
+
+def _append_tick(ticks_path: Path, row: dict[str, Any]) -> None:
+    new_df = pd.DataFrame([row])
+    if ticks_path.is_file():
+        try:
+            old_df = pd.read_parquet(ticks_path)
+            df = pd.concat([old_df, new_df], ignore_index=True).drop_duplicates(subset=["tick_ms"], keep="last")
+        except Exception:
+            df = new_df
+    else:
+        df = new_df
+    df.to_parquet(ticks_path, index=False)
+
+
+def _init_state(cfg: OptionsVrpConfig, ts_ms: int) -> dict[str, Any]:
+    return {
+        "strategy_id": cfg.strategy_id,
+        "starting_capital_usd": cfg.starting_capital_usd,
+        "equity_usd": cfg.starting_capital_usd,
+        "hwm_equity_usd": cfg.starting_capital_usd,
+        "share_price": 1.0,
+        "return_pct": 0.0,
+        "max_drawdown_pct": 0.0,
+        "cash_usd": cfg.starting_capital_usd,
+        "positions": [],
+        "perp_hedges": {},
+        "cum_premium_usd": 0.0,
+        "cum_hedge_pnl_usd": 0.0,
+        "cum_costs_usd": 0.0,
+        "cum_idle_yield_usd": 0.0,
+        "closed_condors_count": 0,
+        "dd_stop_halted": False,
+        "last_tick_ms": ts_ms,
+        "observed_at_utc": _utc_label(ts_ms),
+        "vrp_snapshot": {},
+    }
+
+
+def run_options_vrp_paper_tick(
+    client: httpx.Client | None,
+    *,
+    state_dir: Path,
+    cfg: OptionsVrpConfig | None = None,
+    now_ms: int | None = None,
+    chains_by_coin: dict[str, list[OptionQuote]] | None = None,
+    closes_by_coin: dict[str, list[float]] | None = None,
+) -> dict[str, Any]:
+    """Run one idempotent delta-hedged short-dated options VRP paper tick."""
+    eff_cfg = cfg or OptionsVrpConfig()
+    ts_ms = int(now_ms if now_ms is not None else datetime.now(timezone.utc).timestamp() * 1000)
+    state_dir.mkdir(parents=True, exist_ok=True)
+    state_path = state_dir / "state.json"
+    ticks_path = state_dir / "ticks.parquet"
+
+    state = read_json_safe(state_path)
+    if not isinstance(state, dict) or not state.get("starting_capital_usd"):
+        state = _init_state(eff_cfg, ts_ms)
+        dt_hours = 0.0
+    else:
+        prev_ms = int(as_float(state.get("last_tick_ms"), float(ts_ms)))
+        if ts_ms - prev_ms < eff_cfg.min_tick_interval_ms:
+            return {"status": "duplicate_tick_skipped", "state": state}
+        dt_hours = max(0.0, min(24.0, (ts_ms - prev_ms) / 3_600_000.0))
+
+    # Fetch live or injected chains & closes
+    quotes_map: dict[str, list[OptionQuote]] = {}
+    quote_by_name: dict[str, OptionQuote] = {}
+    spot_by_coin: dict[str, float] = {}
+    rv_by_coin: dict[str, float | None] = {}
+    for coin in eff_cfg.underlyings:
+        u = coin.upper()
+        if chains_by_coin is not None:
+            q_list = list(chains_by_coin.get(u, ()))
+        elif client is not None:
+            q_list = fetch_deribit_option_chain(client, u, now_ms=ts_ms)
+        else:
+            q_list = []
+        quotes_map[u] = q_list
+        for q in q_list:
+            quote_by_name[q.instrument_name] = q
+            if q.underlying_price > 0.0:
+                spot_by_coin[u] = q.underlying_price
+        if closes_by_coin is not None:
+            c_list = list(closes_by_coin.get(u, ()))
+        elif client is not None:
+            c_list = fetch_hl_hourly_closes(client, u, now_ms=ts_ms)
+        else:
+            c_list = []
+        rv_by_coin[u] = compute_realized_vol_pct(c_list)
+        if u not in spot_by_coin and c_list:
+            spot_by_coin[u] = c_list[-1]
+
+    cash = as_float(state.get("cash_usd"), eff_cfg.starting_capital_usd)
+    cum_premium = as_float(state.get("cum_premium_usd"), 0.0)
+    cum_hedge_pnl = as_float(state.get("cum_hedge_pnl_usd"), 0.0)
+    cum_costs = as_float(state.get("cum_costs_usd"), 0.0)
+    cum_idle = as_float(state.get("cum_idle_yield_usd"), 0.0)
+    closed_cnt = int(as_float(state.get("closed_condors_count"), 0.0))
+
+    # 1. Idle Tier-0 yield accrual on cash
+    if dt_hours > 0.0 and cash > 0.0:
+        idle_earn = cash * (eff_cfg.tier0_idle_apr_pct / 100.0) * (dt_hours / HOURS_PER_YEAR)
+        cash += idle_earn
+        cum_idle += idle_earn
+
+    # 2. Mark perp hedges to live spot
+    hedges: dict[str, dict[str, Any]] = dict(state.get("perp_hedges") or {})
+    for coin, h in list(hedges.items()):
+        spot = spot_by_coin.get(coin)
+        if spot is None or spot <= 0.0:
+            continue
+        qty = as_float(h.get("qty"), 0.0)
+        mark_px = as_float(h.get("mark_px"), spot)
+        pnl = qty * (spot - mark_px)
+        cash += pnl
+        cum_hedge_pnl += pnl
+        h["mark_px"] = round(spot, 4)
+
+    # 3. Mark and expire option legs
+    kept_positions: list[dict[str, Any]] = []
+    option_mtm_usd = 0.0
+    net_delta_by_coin: dict[str, float] = {}
+    for pos in list(state.get("positions") or []):
+        name = str(pos.get("instrument_name") or "")
+        und = str(pos.get("underlying") or "").upper()
+        qty = as_float(pos.get("qty"), 0.0)  # negative for short legs, positive for long wings
+        strike = as_float(pos.get("strike"), 0.0)
+        opt_t = str(pos.get("option_type") or "C")
+        exp_ms = int(as_float(pos.get("expiry_ms"), 0.0))
+        q = quote_by_name.get(name)
+        spot = q.underlying_price if q is not None else spot_by_coin.get(und, 0.0)
+
+        if ts_ms >= exp_ms:
+            intrinsic = max(0.0, spot - strike) if opt_t == "C" else max(0.0, strike - spot)
+            # Settlement cashflow: long receives intrinsic, short pays intrinsic
+            cash += qty * intrinsic
+            closed_cnt += 1
+            continue
+
+        if q is not None:
+            mark_usd = q.mark_price_usd
+            delta = q.delta
+        else:
+            t_yr = max(0.0, (exp_ms - ts_ms) / (365.0 * 86_400_000.0))
+            iv = as_float(pos.get("entry_iv_pct"), 50.0) / 100.0
+            mark_usd, delta = bs_price_and_delta(spot, strike, t_yr, iv, opt_t)
+        pos["mark_price_usd"] = round(mark_usd, 4)
+        pos["delta"] = round(delta, 4)
+        pos["coin"] = und
+        pos["net_pnl_usd"] = round(qty * (mark_usd - as_float(pos.get("entry_price_usd"), mark_usd)), 4)
+        option_mtm_usd += qty * mark_usd
+        net_delta_by_coin[und] = net_delta_by_coin.get(und, 0.0) + qty * delta
+        kept_positions.append(pos)
+
+    equity = cash + option_mtm_usd
+    hwm = max(as_float(state.get("hwm_equity_usd"), eff_cfg.starting_capital_usd), equity)
+    dd_pct = max(0.0, (hwm - equity) / max(hwm, 1.0) * 100.0)
+    max_dd = max(as_float(state.get("max_drawdown_pct"), 0.0), dd_pct)
+    halted = bool(state.get("dd_stop_halted")) or dd_pct >= eff_cfg.max_dd_stop_pct
+
+    # 4. Hard DD stop: flatten all options & hedges immediately
+    if halted and (kept_positions or hedges):
+        for pos in kept_positions:
+            qty = as_float(pos.get("qty"), 0.0)
+            px = as_float(pos.get("mark_price_usd"), 0.0)
+            fee = abs(qty) * spot_by_coin.get(str(pos.get("underlying") or "").upper(), 0.0) * (eff_cfg.option_fee_bps / 1e4)
+            cash += qty * px - fee
+            cum_costs += fee
+        kept_positions = []
+        for coin, h in hedges.items():
+            spot = spot_by_coin.get(coin, as_float(h.get("mark_px"), 0.0))
+            qty = as_float(h.get("qty"), 0.0)
+            fee = abs(qty) * spot * (eff_cfg.perp_fee_bps / 1e4)
+            cash -= fee
+            cum_costs += fee
+        hedges = {}
+        net_delta_by_coin = {}
+        option_mtm_usd = 0.0
+        equity = cash
+
+    # 5. Open winged Iron Condors when not halted and VRP gate passes
+    vrp_snapshot: dict[str, Any] = {}
+    max_per_coin_margin = (equity * eff_cfg.max_nav_margin_util) / max(1, len(eff_cfg.underlyings))
+    for coin in eff_cfg.underlyings:
+        u = coin.upper()
+        iv_atm = _atm_iv_pct(quotes_map.get(u, []), eff_cfg)
+        rv_3d = rv_by_coin.get(u)
+        spread = round(iv_atm - rv_3d, 2) if (iv_atm is not None and rv_3d is not None) else None
+        ratio = round(iv_atm / max(rv_3d, 0.1), 3) if (iv_atm is not None and rv_3d is not None) else None
+        gate_ok = (
+            not halted
+            and spread is not None
+            and ratio is not None
+            and spread >= eff_cfg.min_vrp_spread_vol_pts
+            and ratio >= eff_cfg.min_iv_rv_ratio
+        )
+        vrp_snapshot[u] = {"iv_atm_pct": iv_atm, "rv_3d_pct": rv_3d, "vrp_spread_pts": spread, "iv_rv_ratio": ratio, "gate_ok": gate_ok}
+
+        has_open = any(str(p.get("underlying") or "").upper() == u for p in kept_positions)
+        if has_open or not gate_ok:
+            continue
+        condor = _select_iron_condor(quotes_map.get(u, []), eff_cfg)
+        if condor is None:
+            continue
+        call_width = max(1.0, condor["long_c"].strike - condor["short_c"].strike)
+        put_width = max(1.0, condor["short_p"].strike - condor["long_p"].strike)
+        max_wing_loss = max(call_width, put_width)
+        qty_abs = round(max_per_coin_margin / max_wing_loss, 4)
+        if qty_abs <= 0.0:
+            continue
+        # Sell short legs at bid (fallback mark), buy long wings at ask (fallback mark)
+        legs = [
+            ("short_c", -qty_abs, condor["short_c"].bid_price_usd or condor["short_c"].mark_price_usd),
+            ("long_c", +qty_abs, condor["long_c"].ask_price_usd or condor["long_c"].mark_price_usd),
+            ("short_p", -qty_abs, condor["short_p"].bid_price_usd or condor["short_p"].mark_price_usd),
+            ("long_p", +qty_abs, condor["long_p"].ask_price_usd or condor["long_p"].mark_price_usd),
+        ]
+        net_credit_usd = sum(-q_leg * px for _, q_leg, px in legs)
+        if net_credit_usd <= 0.0:
+            continue
+        for leg_key, q_leg, fill_px in legs:
+            oq = condor[leg_key]
+            fee = abs(q_leg) * oq.underlying_price * (eff_cfg.option_fee_bps / 1e4)
+            # Selling (-qty) adds cash; buying (+qty) subtracts cash
+            cash += (-q_leg * fill_px) - fee
+            cum_costs += fee
+            if q_leg < 0:
+                cum_premium += abs(q_leg) * fill_px
+            kept_positions.append({
+                "coin": u,
+                "instrument_name": oq.instrument_name,
+                "underlying": u,
+                "expiry_ms": oq.expiry_ms,
+                "strike": oq.strike,
+                "option_type": oq.option_type,
+                "qty": q_leg,
+                "entry_price_usd": round(fill_px, 4),
+                "mark_price_usd": round(oq.mark_price_usd, 4),
+                "net_pnl_usd": round(q_leg * (oq.mark_price_usd - fill_px), 4),
+                "entry_iv_pct": oq.mark_iv_pct,
+                "delta": oq.delta,
+            })
+            net_delta_by_coin[u] = net_delta_by_coin.get(u, 0.0) + q_leg * oq.delta
+
+    # 6. Continuous delta hedging via simulated HL perps
+    if not halted:
+        for coin in eff_cfg.underlyings:
+            u = coin.upper()
+            spot = spot_by_coin.get(u, 0.0)
+            if spot <= 0.0:
+                continue
+            target_hedge_qty = -net_delta_by_coin.get(u, 0.0)
+            cur_hedge_qty = as_float((hedges.get(u) or {}).get("qty"), 0.0)
+            diff_qty = target_hedge_qty - cur_hedge_qty
+            if abs(diff_qty * spot) >= eff_cfg.delta_hedge_band_usd:
+                fee = abs(diff_qty) * spot * (eff_cfg.perp_fee_bps / 1e4)
+                cash -= fee
+                cum_costs += fee
+                if abs(target_hedge_qty) < 1e-6:
+                    hedges.pop(u, None)
+                else:
+                    hedges[u] = {"qty": round(target_hedge_qty, 6), "mark_px": round(spot, 4)}
+
+    option_mtm_usd = sum(as_float(p.get("qty"), 0.0) * as_float(p.get("mark_price_usd"), 0.0) for p in kept_positions)
+    equity = round(cash + option_mtm_usd, 4)
+    start_eq = as_float(state.get("starting_capital_usd"), eff_cfg.starting_capital_usd)
+    ret_pct = round((equity / max(start_eq, 1.0) - 1.0) * 100.0, 4)
+    hwm = max(hwm, equity)
+
+    new_state = {
+        "strategy_id": eff_cfg.strategy_id,
+        "starting_capital_usd": start_eq,
+        "equity_usd": equity,
+        "hwm_equity_usd": round(hwm, 4),
+        "share_price": round(equity / max(start_eq, 1.0), 6),
+        "return_pct": ret_pct,
+        "max_drawdown_pct": round(max_dd, 4),
+        "cash_usd": round(cash, 4),
+        "positions": kept_positions,
+        "perp_hedges": hedges,
+        "cum_premium_usd": round(cum_premium, 4),
+        "cum_hedge_pnl_usd": round(cum_hedge_pnl, 4),
+        "cum_costs_usd": round(cum_costs, 4),
+        "cum_idle_yield_usd": round(cum_idle, 4),
+        "closed_condors_count": closed_cnt,
+        "dd_stop_halted": halted,
+        "last_tick_ms": ts_ms,
+        "observed_at_utc": _utc_label(ts_ms),
+        "vrp_snapshot": vrp_snapshot,
+    }
+    write_json_atomic(state_path, new_state)
+    _append_tick(
+        ticks_path,
+        {
+            "tick_ms": ts_ms,
+            "equity_usd": equity,
+            "return_pct": ret_pct,
+            "max_drawdown_pct": round(max_dd, 4),
+            "open_legs": len(kept_positions),
+            "dd_stop_halted": halted,
+        },
+    )
+    return {"status": "ok", "state": new_state}

@@ -994,6 +994,22 @@ def job_command_builders(py: str, param_defaults: Mapping[str, str]) -> SimpleNa
             *_env_optional("--registry-dir", "HL_PROMOTED_ALPHAS_DIR"),
         ]
 
+    def _options_vrp_paper_cmd(root: Path, data_dir: Path, _tg: bool) -> list[str]:
+        return [
+            py,
+            str(root / "scripts/analytics/run_hl_options_vrp_paper_tick.py"),
+            "--state-dir",
+            str(data_dir / "paper/hl_options_vrp_paper"),
+        ]
+
+    def _hip3_tradfi_mm_paper_cmd(root: Path, data_dir: Path, _tg: bool) -> list[str]:
+        return [
+            py,
+            str(root / "scripts/analytics/run_hl_hip3_tradfi_mm_paper_tick.py"),
+            "--state-dir",
+            str(data_dir / "paper/hl_hip3_tradfi_mm_paper"),
+        ]
+
     def _risk_probe_cmd(root: Path, data_dir: Path, _tg: bool) -> list[str]:
         return [
             py,

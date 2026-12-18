@@ -645,6 +645,40 @@ STRATEGY_REGISTRY = StrategyRegistry(
             artifact_dir="hl_xs_meta_combiner",
             artifact_key="xs_meta_combiner",
         ),
+        StrategySpec(
+            id="options_vrp_paper",
+            engine="mm",
+            display_name="Options VRP (BTC/ETH Winged Iron Condor)",
+            analytics_id="options_vrp_paper",
+            artifact_dir="hl_options_vrp_paper",
+            artifact_key="options_vrp_paper",
+            experimental=True,
+            mandate=StrategyMandate(
+                max_leverage="0.5x max NAV margin util (defined-risk wings)",
+                max_dd_pct="5.0% hard trailing DD stop",
+                venue_caps="Deribit 1-7 DTE Options + Hyperliquid Perp Delta Hedge",
+                redemption_window_en="Daily mark-to-market / T+1 flatten",
+                redemption_window_ru="Ежедневная переоценка / T+1 закрытие",
+                fee_structure="Paper (3 bps option notional + 1.5 bps perp hedge)",
+            ),
+        ),
+        StrategySpec(
+            id="hip3_tradfi_mm_paper",
+            engine="mm",
+            display_name="HIP-3 TradFi Equity Perps Maker MM",
+            analytics_id="hip3_tradfi_mm_paper",
+            artifact_dir="hl_hip3_tradfi_mm_paper",
+            artifact_key="hip3_tradfi_mm_paper",
+            experimental=True,
+            mandate=StrategyMandate(
+                max_leverage="2.0x gross leverage cap (25% per symbol)",
+                max_dd_pct="10.0% hard trailing DD stop",
+                venue_caps="HIP-3 Growth Mode DEXes (xyz · io · para)",
+                redemption_window_en="T+15m passive quote flatten",
+                redemption_window_ru="T+15м закрытие котировок MM",
+                fee_structure="Paper (0.30 bps Growth Mode maker fee + adverse selection)",
+            ),
+        ),
     )
 )
 

@@ -394,7 +394,11 @@ def _rows_event(doc: Mapping[str, Any]) -> list[Any]:
 _ROW_SOURCES: dict[str, Callable[[Mapping[str, Any]], list[Any]]] = {
     "allocator": _rows_allocator,
     "cta": cta_position_rows,
-    "mm": lambda doc: _keyed_rows(doc.get("summaries")),
+    "mm": lambda doc: (
+        list(doc["positions"])
+        if isinstance(doc.get("positions"), list)
+        else _keyed_rows(doc.get("summaries") or doc.get("positions"))
+    ),
     "execution": _rows_execution,
     "event": _rows_event,
 }

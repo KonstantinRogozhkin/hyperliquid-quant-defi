@@ -1,0 +1,32 @@
+"""Configuration for the short-dated options VRP paper sleeve (Xanthas model)."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+STRATEGY_ID = "options_vrp_paper"
+HL_INFO_URL = "https://api.hyperliquid.xyz/info"
+DERIBIT_BOOK_SUMMARY_URL = "https://www.deribit.com/api/v2/public/get_book_summary_by_currency"
+
+
+@dataclass(frozen=True, slots=True)
+class OptionsVrpConfig:
+    """Risk-bounded configuration for delta-hedged short-dated winged Iron Condors."""
+
+    starting_capital_usd: float = 50_000.0
+    underlyings: tuple[str, ...] = ("BTC", "ETH")
+    min_dte_days: float = 1.0
+    max_dte_days: float = 7.0
+    min_vrp_spread_vol_pts: float = 8.0
+    min_iv_rv_ratio: float = 1.15
+    short_delta_target: float = 0.22
+    wing_delta_target: float = 0.05
+    max_nav_margin_util: float = 0.50
+    max_dd_stop_pct: float = 5.0
+    delta_hedge_band_usd: float = 500.0
+    option_fee_bps: float = 3.0
+    perp_fee_bps: float = 1.5
+    tier0_idle_apr_pct: float = 4.5
+    min_open_interest: float = 5.0
+    min_tick_interval_ms: int = 300_000
+    strategy_id: str = STRATEGY_ID

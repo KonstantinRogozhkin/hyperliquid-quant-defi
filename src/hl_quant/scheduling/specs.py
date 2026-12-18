@@ -705,6 +705,32 @@ def build_job_specs() -> list[JobSpec]:
             is_enabled=_default_enabled,
             has_required_credentials=_default_enabled,
         ),
+        JobSpec(
+            name="options_vrp_paper",
+            description="Hourly delta-hedged short-dated BTC/ETH options VRP paper sleeve (Xanthas model, :21)",
+            cron_expr="21 * * * *",
+            minutes=(21,),
+            hours=None,
+            timeout_s=300,
+            readonly=True,
+            bootstrap_eligible=False,
+            build_command=cmds._options_vrp_paper_cmd,
+            is_enabled=_default_enabled,
+            has_required_credentials=_default_enabled,
+        ),
+        JobSpec(
+            name="hip3_tradfi_mm_paper",
+            description="Hourly HIP-3 TradFi equity perps maker-only MM paper sleeve (AdverseGuard model, :28)",
+            cron_expr="28 * * * *",
+            minutes=(28,),
+            hours=None,
+            timeout_s=300,
+            readonly=True,
+            bootstrap_eligible=False,
+            build_command=cmds._hip3_tradfi_mm_paper_cmd,
+            is_enabled=_default_enabled,
+            has_required_credentials=_default_enabled,
+        ),
     ]
 
 
