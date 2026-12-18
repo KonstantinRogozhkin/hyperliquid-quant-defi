@@ -11,6 +11,7 @@ from pathlib import Path
 import sys
 from typing import Any, Callable, Sequence
 
+from hl_quant.common.env import env_bool_strict, testnet_execution_enabled, xs_meta_include_promoted_pool
 from hl_quant.common.config_loader import load_env_config, load_scheduler_param_defaults
 from hl_quant.scheduling.commands import _xs_meta_combiner_cmd, job_command_builders
 from hl_quant.scheduling.common import _env_flag
@@ -133,7 +134,7 @@ def _testnet_exec_creds() -> tuple[bool, str]:
 
 
 def _testnet_exec_enabled() -> tuple[bool, str]:
-    if not _env_flag("HL_ENABLE_TESTNET_EXECUTION", False):
+    if not testnet_execution_enabled():
         return False, "disabled (set HL_ENABLE_TESTNET_EXECUTION=true to enable)"
     creds_ok, reason = _testnet_exec_creds()
     if not creds_ok:
@@ -153,9 +154,9 @@ def _mm_testnet_live_creds() -> tuple[bool, str]:
 
 def _mm_testnet_live_enabled() -> tuple[bool, str]:
     """Live Testnet MM: the Testnet execution opt-in plus a dedicated MM account."""
-    if not _env_flag("HL_MM_TESTNET_LIVE", True):
+    if not env_bool_strict("HL_MM_TESTNET_LIVE", True):
         return False, "disabled (HL_MM_TESTNET_LIVE=false)"
-    if not _env_flag("HL_ENABLE_TESTNET_EXECUTION", False):
+    if not testnet_execution_enabled():
         return False, "disabled (set HL_ENABLE_TESTNET_EXECUTION=true to enable)"
     ok, reason = _mm_testnet_live_creds()
     if not ok:
@@ -737,7 +738,7 @@ def _apply_optional_v2_scheduler_jobs(jobs: list[JobSpec]) -> list[JobSpec]:
     out = list(jobs)
     if _env_flag("HL_USE_XS_META_COMBINER", False):
         drop_xs = set(_XS_INDIVIDUAL_JOB_NAMES)
-        if _env_flag("HL_XS_META_INCLUDE_PROMOTED_POOL", True):
+        if xs_meta_include_promoted_pool():
             drop_xs.add("promoted_alpha_pool_paper")
         out = [j for j in out if j.name not in drop_xs]
         out.append(

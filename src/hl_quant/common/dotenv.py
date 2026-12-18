@@ -19,15 +19,13 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+from hl_quant.common.env import env_bool
 
 DOTENV_DISABLE_ENV = "HL_DISABLE_DOTENV"
 
-_TRUTHY = frozenset({"1", "true", "yes", "on"})
-
-
 def dotenv_disabled() -> bool:
     """Return ``True`` when ``HL_DISABLE_DOTENV`` forbids reading ``.env`` files in this process."""
-    return os.environ.get(DOTENV_DISABLE_ENV, "").strip().lower() in _TRUTHY
+    return env_bool(DOTENV_DISABLE_ENV)
 
 
 def parse_dotenv_value(raw_val: str) -> str:

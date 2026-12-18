@@ -4,10 +4,10 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 import html
-import os
 import sys
 import time
 
+from hl_quant.common.env import build_sha as env_build_sha
 from hl_quant import paper_tracker as pt
 from hl_quant.scheduling.base import SchedulerBase
 from hl_quant.scheduling.common import _redact_worker_error
@@ -97,7 +97,7 @@ class AlertsMixin(SchedulerBase):
                 duration_s=duration_s,
                 attempts=attempts,
                 last_error=last_error,
-                build_sha=os.environ.get("HL_BUILD_SHA", "dev"),
+                build_sha=env_build_sha(),
                 observed_at_utc=observed_at_utc,
             )
             dispatched = self._dispatch_alert_html(rich)

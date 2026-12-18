@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-import os
 from pathlib import Path
 import time
 from typing import Any
 
 import httpx
 
+from hl_quant.common.env import market_data_bus_enabled
 from hl_quant import cross_dex_scanner as cds
 from hl_quant import persistence_clock as pc
 from hl_quant.apps.cross_dex.config import CrossDexPaperConfig
@@ -63,7 +63,7 @@ def settled_funding_by_position(
 
 
 def _bus_enabled() -> bool:
-    return os.environ.get("HL_MARKET_DATA_BUS_ENABLED", "").strip().lower() in {"1", "true", "yes", "on"}
+    return market_data_bus_enabled()
 
 
 def fetch_hyperliquid_quotes_with_bus(

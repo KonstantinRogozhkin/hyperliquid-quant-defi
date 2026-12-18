@@ -5,10 +5,10 @@ Extracted verbatim from ``hl_quant.hl_telemetry_diagnostics`` (now a re-export f
 from __future__ import annotations
 
 import math
-import os
 from pathlib import Path
 from typing import Any
 
+from hl_quant.common.env import build_sha as env_build_sha
 from hl_quant.common.frames import string_records
 from hl_quant.common.parquet import read_parquet_cached as _read_parquet_cached
 from hl_quant.hl_diagnostics_doctor import canonical_strategy_id
@@ -523,7 +523,7 @@ def compute_deploy_epoch_comparison(
     worker_doc = _read_json(data_root / "hl_worker_status.json") or {}
     doc_sha = str(ep_doc.get("build_sha") or "").strip()
     worker_sha = str(worker_doc.get("build_sha") or "").strip()
-    env_sha = str(os.environ.get("HL_BUILD_SHA") or "").strip()
+    env_sha = env_build_sha("")
     # Align priority with resolve_deploy_epoch: worker/deploy_epoch SHA is authoritative for data ticks;
     # keep backend build_sha separately as api_build_sha.
     cur_sha = doc_sha or worker_sha or api_sha or env_sha or _doctor_mod.current_build_sha() or "dev"

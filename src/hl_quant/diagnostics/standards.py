@@ -7,11 +7,11 @@ from datetime import datetime, timezone
 import hashlib
 import json
 import math
-import os
 from pathlib import Path
 import re
 from typing import Any
 
+from hl_quant.common.env import build_sha as env_build_sha
 from hl_quant.common.io import dict_or_empty, read_json_safe
 from hl_quant.domain.strategy_registry import strategy_mode_overrides
 from hl_quant.common.portfolio_store import portfolio_store
@@ -174,7 +174,7 @@ def _fmt_utc(ts_ms: int) -> str | None:
 
 def current_build_sha(default: str = "dev") -> str:
     """Return current build SHA from ``HL_BUILD_SHA`` env var."""
-    return str(os.environ.get("HL_BUILD_SHA", default) or default).strip() or default
+    return env_build_sha(default)
 
 
 _DYNAMIC_RATE_CONFIG_KEYS: frozenset[str] = frozenset(

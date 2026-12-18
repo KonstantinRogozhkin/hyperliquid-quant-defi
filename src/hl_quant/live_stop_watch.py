@@ -23,6 +23,7 @@ import os
 from pathlib import Path
 from typing import Any, Callable
 
+from hl_quant.common.env import xsec_use_rl_ensemble
 from hl_quant.common.io import read_json_safe
 from hl_quant.common.num import as_float
 from hl_quant.domain.strategy_registry import STRATEGY_REGISTRY
@@ -52,8 +53,7 @@ def book_config(job_name: str) -> Any:
     from hl_quant import hl_xsec_alpha_paper as xsec
 
     if job_name == "xsec_alpha_paper":
-        use_rl = os.environ.get("HL_XSEC_USE_RL_ENSEMBLE", "true").strip().lower() not in {"0", "false", "no", "off"}
-        return xsec.default_rl_alpha_ensemble_config() if use_rl else xsec.XSecAlphaConfig()
+        return xsec.default_rl_alpha_ensemble_config() if xsec_use_rl_ensemble() else xsec.XSecAlphaConfig()
     if job_name == "xs_funding_shock_paper":
         from hl_quant.hl_xs_funding_shock_paper import default_xs_funding_shock_config
 

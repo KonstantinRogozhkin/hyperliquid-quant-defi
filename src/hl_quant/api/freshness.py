@@ -16,7 +16,6 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 import hashlib
 import json
-import os
 from pathlib import Path
 import threading
 import time
@@ -25,6 +24,7 @@ from typing import Any
 
 from fastapi import Request, Response
 
+from hl_quant.common.env import expose_account_address
 from hl_quant.api.analytics_cache import AnalyticsVersion
 
 
@@ -159,7 +159,7 @@ class FreshnessEvaluator:
                 stats.extend(self._stats((rel,)))
             if include_realtime_v2:
                 stats.extend(self.realtime_v2_stat_sig())
-        expose_flag = os.environ.get("HL_EXPOSE_ACCOUNT_ADDRESS", "").strip().lower() in {"1", "true", "yes", "on"}
+        expose_flag = expose_account_address()
         bucket = int(self._clock.monotonic() // max(1, int(ttl_seconds))) if include_ttl_bucket else 0
         return (dir_exists, bucket, extra_id, expose_flag, tuple(stats))
 

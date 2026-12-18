@@ -1,13 +1,13 @@
 from __future__ import annotations
 
 import math
-import os
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 import pandas as pd
 
+from hl_quant.common.env import soft_persistence_entry_enabled
 from hl_quant.alpha.carry.cex_dex.models import DEFAULT_TOXIC_BLACKLIST, CexDexPaperConfig
 from hl_quant.common.config_loader import build_eligibility_policy_from_config, load_instruments_config
 from hl_quant.common.num import as_float, as_int, opt_finite_float
@@ -17,12 +17,7 @@ from hl_quant.storage.paper_ledger import read_paper_state
 
 
 def _soft_persistence_env_enabled() -> bool:
-    return os.environ.get("HL_ENABLE_SOFT_PERSISTENCE_ENTRY", "").strip().lower() in {
-        "1",
-        "true",
-        "yes",
-        "on",
-    }
+    return soft_persistence_entry_enabled()
 
 
 def _resolve_soft_persistence_tier0_roe_floor_pct(

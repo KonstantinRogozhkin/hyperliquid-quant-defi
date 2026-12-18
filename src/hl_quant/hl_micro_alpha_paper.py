@@ -24,11 +24,11 @@ from datetime import datetime, timezone
 import html
 import json
 import math
-import os
 from pathlib import Path
 import time
 from typing import Any
 
+from hl_quant.common.env import micro_alpha_adaptive_l2_clip
 from hl_quant.storage.paper_ledger import (
     commit_paper_tick,
     read_paper_state,
@@ -154,12 +154,7 @@ class MicroAlphaPaperConfig:
 
 
 def _adaptive_l2_clip_env_enabled() -> bool:
-    return os.environ.get("HL_MICRO_ALPHA_ADAPTIVE_L2_CLIP", "").strip().lower() in {
-        "1",
-        "true",
-        "yes",
-        "on",
-    }
+    return micro_alpha_adaptive_l2_clip()
 
 
 def _extract_l2_levels(
