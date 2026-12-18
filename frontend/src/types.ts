@@ -643,6 +643,7 @@ export interface PromotedAlphaPoolModel {
   public_id: string;
   name: string;
   direction: string;
+  pinned?: boolean;
   registry_tier: "shadow" | "sandbox" | "core" | string;
   effective_tier: "shadow" | "sandbox" | "core" | string;
   stage_verified: string;

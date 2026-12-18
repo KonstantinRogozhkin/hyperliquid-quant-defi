@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import { fmtBeta, fmtInt, fmtPct, fmtSignedUsd, fmtUsd, fx, num, signCls } from "../helpers";
 import { buildReadinessRows } from "../pipelineReadiness";
+import { directionLabel, humanizeModelName, modelStatus, oosStageRank, oosStageShort } from "../pipelineModelLabels";
 import { FundGoal } from "./FundPace";
 import { useLang } from "../i18n";
 import type {
@@ -45,54 +46,6 @@ interface StageSpec {
   failOutcomeEn: string;
   failOutcomeRu: string;
   gates: StageGateItem[];
-}
-
-const DIRECTION_LABELS: Record<string, { en: string; ru: string }> = {
-  basis_microstructure: { en: "Basis Microstructure", ru: "Микроструктура базиса" },
-  residual_momentum: { en: "Residual Momentum", ru: "Остаточный импульс" },
-  xs_reversal: { en: "Price Reversal", ru: "Возврат цены" },
-  funding_shock: { en: "Funding Shock", ru: "Шок фандинга" },
-  oi_imbalance: { en: "Open Interest", ru: "Баланс позиций" },
-  intraday_structure: { en: "Intraday Flow", ru: "Дневной поток" },
-  vol_regime: { en: "Volatility", ru: "Волатильность" },
-};
-
-function directionLabel(dir: string, lang: "en" | "ru"): string {
-  const known = DIRECTION_LABELS[dir];
-  if (known) return lang === "ru" ? known.ru : known.en;
-  return dir.replace(/_/g, " ");
-}
-
-function humanizeModelName(raw: string): string {
-  if (!raw) return "—";
-  return raw
-    .replace(/_/g, " ")
-    .replace(/\b([a-z])/g, (m) => m.toUpperCase())
-    .replace(/\bV(\d+)\b/g, "v$1");
-}
-
-function oosStageRank(stageVerified: string): number {
-  if (stageVerified === "forward_14d_passed") return 3;
-  if (stageVerified === "forward_7d_passed") return 2;
-  if (stageVerified === "forward_1d_passed") return 1;
-  return 0;
-}
-
-function oosStageShort(stageVerified: string, lang: "en" | "ru"): string {
-  if (stageVerified === "forward_14d_passed") return lang === "ru" ? "14 дней ✓" : "14d check ✓";
-  if (stageVerified === "forward_7d_passed") return lang === "ru" ? "7 дней ✓" : "7d check ✓";
-  if (stageVerified === "forward_1d_passed") return lang === "ru" ? "1 день ✓" : "1d check ✓";
-  return stageVerified || "—";
-}
-
-function modelStatus(model: PromotedAlphaPoolModel, lang: "en" | "ru"): string {
-  if (model.status === "retired") return lang === "ru" ? "Снята" : "Retired";
-  if (model.capacity_excluded) return lang === "ru" ? "Ждёт места" : "Waiting for a slot";
-  const { effective_tier: tier, quarantined } = model;
-  if (quarantined) return lang === "ru" ? "Карантин" : "Quarantine";
-  if (tier === "core") return "Core";
-  if (tier === "sandbox") return "Sandbox";
-  return "Shadow";
 }
 
 export function StrategyPipelineWorkspace({
@@ -1002,6 +955,11 @@ export function StrategyPipelineWorkspace({
               <div>
                 <div className="pipe-passport-tags" style={{ marginBottom: 4 }}>
                   <span className="badge badge-cyan">{directionLabel(inspectedModel.direction, lang)}</span>
+                  {inspectedModel.pinned && (
+                    <span className="badge badge-ok" data-testid="pipeline-passport-pinned">
+                      {t("Pinned", "Закреплена")}
+                    </span>
+                  )}
                   <span
                     className={`badge ${
                       inspectedModel.quarantined
@@ -1148,6 +1106,11 @@ export function StrategyPipelineWorkspace({
                       }`}
                     />
                     <span className="pipe-clean-row-title">{humanizeModelName(m.name)}</span>
+                    {m.pinned && (
+                      <span className="badge badge-ok mono" style={{ fontSize: 10, padding: "1px 6px" }}>
+                        {t("Pinned", "Закреплена")}
+                      </span>
+                    )}
                   </div>
                   <div className="pipe-clean-row-sub">{directionLabel(m.direction, lang)}</div>
                 </div>
