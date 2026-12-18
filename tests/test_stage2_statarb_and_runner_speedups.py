@@ -24,6 +24,7 @@ from hl_quant.market_data_bus import (
     default_market_snapshot_path,
 )
 
+from hl_quant.apps.low_latency_daemon import daemon as ll_daemon
 from scripts.ops import run_hl_low_latency_runner as ll_cli
 
 
@@ -407,7 +408,8 @@ def test_low_latency_daemon_throttles_redundant_state_json_writes(
         write_calls += 1
         return orig_write(path, payload)
 
-    monkeypatch.setattr(ll_cli, "_atomic_write_json", _counted_write)
+    # The daemon loop lives in hl_quant.apps.low_latency_daemon.daemon and looks the writer up there.
+    monkeypatch.setattr(ll_daemon, "_atomic_write_json", _counted_write)
 
     cli_runner = CliRunner()
     res = cli_runner.invoke(
@@ -432,5 +434,6 @@ def test_low_latency_daemon_throttles_redundant_state_json_writes(
     ticks_executed = int(doc["ticks_executed"])
     assert ticks_executed >= 4
     # Tick 0 flushes initial quote creation + final shutdown flushes cancel => far fewer writes than ticks!
+    assert write_calls >= 1, "state.json writer was never called (patch target drifted?)"
     assert write_calls <= 2, f"Expected throttled writes (<=2), got {write_calls} across {ticks_executed} ticks"
     assert (data_root / "hl_low_latency_runner" / "state.json").is_file()

@@ -1,0 +1,239 @@
+{
+ "calls": [
+  [
+   "fetch_hip3_builders_and_markets",
+   [
+    "deadline_mono",
+    "dex_names",
+    "info_url",
+    "min_day_vol_usd"
+   ]
+  ],
+  [
+   "discover_mm_target_coins",
+   {
+    "as_min_half_spread_by_coin": {
+     "km:NVDA": 1.4,
+     "xyz:NVDA": 1.4
+    },
+    "hip3_markets": [
+     {
+      "__repr__": "SimpleNamespace"
+     },
+     {
+      "__repr__": "SimpleNamespace"
+     },
+     {
+      "__repr__": "SimpleNamespace"
+     }
+    ],
+    "hip3_min_book_spread_bps": 2.5,
+    "include_hip3_growth": true,
+    "include_mid_liq_alts": false,
+    "maker_fee_by_coin": {
+     "flx:TSLA": 1.5,
+     "km:NVDA": 0.3,
+     "xyz:NVDA": 0.3
+    },
+    "min_book_spread_bps": 2.5,
+    "min_spread_to_vol_ratio": 1.5,
+    "min_tkan_ic": null,
+    "sigma_1s_by_coin": {
+     "km:NVDA": 0.6,
+     "xyz:NVDA": 0.6
+    },
+    "tkan_ic_by_coin": null
+   }
+  ],
+  "fetch_deribit_btc_dvol",
+  [
+   "run_mm_paper_ws_loop",
+   {
+    "btc_dvol": 55.0,
+    "btc_dvol_24h_ratio": 1.1,
+    "btc_dvol_refresher": true,
+    "cex_mids": {
+     "km:NVDA": 140.0,
+     "xyz:NVDA": 140.2
+    },
+    "cex_mids_observed_ms": 1796000200000,
+    "cex_mids_refresher": true,
+    "coins": {
+     "__tuple__": [
+      "xyz:NVDA",
+      "km:NVDA",
+      "flx:TSLA"
+     ]
+    },
+    "deployer_fee_scale_by_coin": {
+     "flx:TSLA": 1.0,
+     "km:NVDA": 1.0,
+     "xyz:NVDA": 1.0
+    },
+    "duration_sec": 5.0,
+    "funding_apr_by_coin": {
+     "flx:TSLA": 12.5,
+     "km:NVDA": 12.5,
+     "xyz:NVDA": 12.5
+    },
+    "funding_apr_refresher": true,
+    "growth_mode_by_coin": {
+     "flx:TSLA": false,
+     "km:NVDA": true,
+     "xyz:NVDA": true
+    },
+    "h6_stress_biases": null,
+    "liq_cascade_biases": {
+     "BTC": -0.75,
+     "xyz:NVDA": 0.4
+    },
+    "max_calibration_age_hours": 3.0,
+    "out_subdir": "hl_mm_paper_queue",
+    "params": {
+     "__dataclass__": "ASParams",
+     "adverse_markout_halt_bps": -20.0,
+     "adverse_markout_widen_bps": -8.0,
+     "api_budget_free_buffer_reqs": 40,
+     "asia_size_mult": 1.0,
+     "asia_toxicity_mult": 1.0,
+     "asset_vol_halt_sigma_1s_bps": 0.0,
+     "asset_vol_warn_sigma_1s_bps": 0.0,
+     "base_order_usd": 30.0,
+     "clamp_to_bbo": true,
+     "compressed_major_coins": {
+      "__tuple__": [
+       "BTC",
+       "ETH",
+       "SOL",
+       "HYPE"
+      ]
+     },
+     "continuous_funding_skew_beta": 0.5,
+     "default_sigma_bps": 10.0,
+     "deployer_fee_scale": null,
+     "enable_hip3_growth_lead_widening": false,
+     "enable_markout_spread_widening": true,
+     "enable_ws_queue_touch_fills": false,
+     "exclude_compressed_majors": true,
+     "fast_scratch_age_sec": 0.0,
+     "fast_scratch_skew_mult": 2.5,
+     "fee_scale_min_book_spread": true,
+     "funding_overlay_apr_threshold": 25.0,
+     "funding_overlay_skew_bps": 2.5,
+     "funding_target_inventory_min_apr_pct": 10.0,
+     "funding_target_inventory_share": 0.0,
+     "gamma": 0.03,
+     "high_vol_relative_mult": 0.0,
+     "high_vol_toxicity_mult": 1.0,
+     "hip3_growth_mode": true,
+     "hip3_growth_only": true,
+     "horizon_sec": 30.0,
+     "kappa": 0.35,
+     "lead_beta": 0.6,
+     "lead_pull_bps": 1.0,
+     "maker_fee_bps": 1.5,
+     "markout_widen_max_bps": 3.0,
+     "markout_widen_slope": 0.5,
+     "markout_widen_trigger_bps": -1.0,
+     "max_book_spread_bps": 25.0,
+     "max_continuous_funding_skew_bps": 3.0,
+     "max_half_spread_bps": 60.0,
+     "max_inventory_usd": 100.0,
+     "max_lead_shift_bps": 15.0,
+     "max_quote_age_sec": 0.0,
+     "max_quoting_half_spread_book_mult": 6.0,
+     "max_quoting_half_spread_bps": 8.0,
+     "max_quoting_half_spread_hard_cap_bps": 20.0,
+     "max_session_drawdown_usd": 10.0,
+     "max_sigma_bps": 40.0,
+     "min_book_spread_bps": 2.5,
+     "min_edge_bps": 1.0,
+     "min_half_spread_bps": 2.5,
+     "min_order_usd": 15.0,
+     "min_sigma_bps": 4.0,
+     "normal_vol_toxicity_mult": 1.0,
+     "obi_tilt_bps": 2.0,
+     "paper_adverse_pause_bps": -5.0,
+     "paper_adverse_pause_cooldown_min": 60.0,
+     "pause_on_high_vol": false,
+     "pause_on_normal_vol": false,
+     "pause_on_us_open": false,
+     "pause_on_us_open_equities": true,
+     "pause_on_weekend": false,
+     "pause_on_weekend_equities": false,
+     "portfolio_beta_coupling": 0.25,
+     "quote_refresh_ms": 350.0,
+     "require_book_half_spread_ge_calibrated": true,
+     "require_fresh_calibration": true,
+     "requote_threshold_bps": 1.0,
+     "tighten_unloading_quote_on_inventory": true,
+     "tkan_asymmetric_widen_mult": 0.0,
+     "tkan_halt_on_decay": false,
+     "tkan_ic_priority_size_mult": 1.0,
+     "tkan_ic_priority_threshold": 0.05,
+     "tkan_tilt_weight": 1.0,
+     "us_open_toxicity_mult": 1.5,
+     "vol_half_life_sec": 30.0,
+     "vol_halt_sigma_bps": 65.0,
+     "vpin_min_volume_usd": 500.0,
+     "vpin_widen_threshold": 0.75,
+     "vpin_window_sec": 60.0,
+     "weekend_spread_mult": 1.0
+    },
+    "quote_refresh_ms": 350.0,
+    "state_flush_sec": 5.0
+   }
+  ]
+ ],
+ "cli": {
+  "exit_code": 0,
+  "stderr": "",
+  "stdout": {
+   "coins": 3,
+   "equity_usd": 9990.0
+  }
+ },
+ "files": {
+  "hl_liq_funding/latest.json": {
+   "json": {
+    "clusters": [
+     {
+      "cascade_bias": "downside_cascade",
+      "coin": "BTC",
+      "long_liq_0_2_usd": 3000000.0,
+      "short_liq_0_2_usd": 1000000.0
+     },
+     {
+      "coin": "xyz:NVDA",
+      "liq_cascade_bias": 0.4
+     }
+    ]
+   }
+  },
+  "hl_mm_calibration/calibration.json": {
+   "json": {
+    "km:NVDA": {
+     "calibration_ok": true,
+     "empirical_sigma_1s_bps": 0.6,
+     "implied_min_half_spread_bps": 1.4,
+     "l2_ticks": 400,
+     "maker_fee_bps": 0.3,
+     "median_book_spread_bps": 6.0,
+     "observed_at_ms": 1795999600000,
+     "toxic_at_calibration": false
+    },
+    "xyz:NVDA": {
+     "calibration_ok": true,
+     "empirical_sigma_1s_bps": 0.6,
+     "implied_min_half_spread_bps": 1.4,
+     "l2_ticks": 400,
+     "maker_fee_bps": 0.3,
+     "median_book_spread_bps": 6.0,
+     "observed_at_ms": 1795999600000,
+     "toxic_at_calibration": false
+    }
+   }
+  }
+ },
+ "http": []
+}

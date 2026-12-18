@@ -123,7 +123,8 @@ Changes to the following paths require heightened scrutiny (recommended path-bas
   - `src/hl_quant/cross_usdc_micro_execution.py`
   - `src/hl_quant/hl_circuit_breaker.py`
   - `src/hl_quant/hl_mm_avellaneda_stoikov.py`
-  - `scripts/analytics/run_hl_testnet_executor.py`
+  - `scripts/analytics/run_hl_testnet_executor.py` and its logic in `src/hl_quant/apps/testnet_executor/`
+  - `src/hl_quant/apps/low_latency_daemon/daemon.py` (fail-closed paper / Testnet execution-core choice)
   - `scripts/analytics/run_hl_mm_testnet.py`
 - **API, SIWE auth & edge proxy:**
   - `src/hl_quant/api/app.py`

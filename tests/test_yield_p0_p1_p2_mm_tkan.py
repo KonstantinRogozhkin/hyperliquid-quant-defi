@@ -19,6 +19,7 @@ from hl_quant import hl_testnet_executor as ex
 from hl_quant import scheduler as sched
 from hl_quant.cross_dex_scanner import DexMarketQuote
 from hl_quant.hl_hip3_builder_arb import Hip3BuilderMarket
+from hl_quant.apps.mm_paper import tick as mm_paper_tick_app
 from scripts.analytics import run_hl_mm_calibration as cal_cli
 from scripts.analytics import run_hl_mm_paper_tick as paper_cli
 from scripts.analytics import run_hl_mm_testnet as testnet_cli
@@ -224,12 +225,12 @@ def test_cli_and_scheduler_retargeted_defaults(tmp_path: Path, monkeypatch: pyte
 
     runner = CliRunner()
     with (
-        patch.object(paper_cli, "_fetch_hip3_markets_safe", return_value=[]),
+        patch.object(mm_paper_tick_app, "_fetch_hip3_markets_safe", return_value=[]),
         patch.object(paper_cli.mm, "discover_mm_target_coins", return_value=("xyz:NVDA", "PENDLE")),
-        patch.object(paper_cli, "fetch_cex_bbo_mids", return_value={}),
-        patch.object(paper_cli, "fetch_hip3_lead_reference_mids", return_value={}),
-        patch.object(paper_cli, "fetch_mm_funding_apr_by_coin", return_value={}),
-        patch.object(paper_cli, "warm_up_tkan_micro_burst", return_value=0),
+        patch.object(mm_paper_tick_app, "fetch_cex_bbo_mids", return_value={}),
+        patch.object(mm_paper_tick_app, "fetch_hip3_lead_reference_mids", return_value={}),
+        patch.object(mm_paper_tick_app, "fetch_mm_funding_apr_by_coin", return_value={}),
+        patch.object(mm_paper_tick_app, "warm_up_tkan_micro_burst", return_value=0),
         patch.object(paper_cli.mm, "fetch_deribit_btc_dvol", return_value=(None, None)),
         patch.object(paper_cli.time, "sleep", return_value=None),
         patch.object(paper_cli.mm, "run_mm_paper_queue_tick", side_effect=_fake_tick),
@@ -245,11 +246,11 @@ def test_cli_and_scheduler_retargeted_defaults(tmp_path: Path, monkeypatch: pyte
 
     # Opt-out via --no-hip3-growth-mode & explicit --coins
     with (
-        patch.object(paper_cli, "_fetch_hip3_markets_safe", return_value=[]),
-        patch.object(paper_cli, "fetch_cex_bbo_mids", return_value={}),
-        patch.object(paper_cli, "fetch_hip3_lead_reference_mids", return_value={}),
-        patch.object(paper_cli, "fetch_mm_funding_apr_by_coin", return_value={}),
-        patch.object(paper_cli, "warm_up_tkan_micro_burst", return_value=0),
+        patch.object(mm_paper_tick_app, "_fetch_hip3_markets_safe", return_value=[]),
+        patch.object(mm_paper_tick_app, "fetch_cex_bbo_mids", return_value={}),
+        patch.object(mm_paper_tick_app, "fetch_hip3_lead_reference_mids", return_value={}),
+        patch.object(mm_paper_tick_app, "fetch_mm_funding_apr_by_coin", return_value={}),
+        patch.object(mm_paper_tick_app, "warm_up_tkan_micro_burst", return_value=0),
         patch.object(paper_cli.mm, "fetch_deribit_btc_dvol", return_value=(None, None)),
         patch.object(paper_cli.time, "sleep", return_value=None),
         patch.object(paper_cli.mm, "run_mm_paper_queue_tick", side_effect=_fake_tick),

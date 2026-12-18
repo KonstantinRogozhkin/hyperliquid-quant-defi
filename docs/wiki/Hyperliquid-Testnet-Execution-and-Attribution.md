@@ -6,7 +6,7 @@
 
 ## 1. Testnet `ALO` Экзекутор (`hl_testnet_executor.py`)
 
-**Файлы:** `src/hl_quant/hl_testnet_executor.py`, `scripts/analytics/run_hl_testnet_executor.py`, `scripts/ops/run_hl_testnet_executor_tick.sh`, `scripts/ops/install_local_hl_testnet_cron.sh`.
+**Файлы:** `src/hl_quant/hl_testnet_executor.py`, `scripts/analytics/run_hl_testnet_executor.py` (CLI; логика цикла — `src/hl_quant/apps/testnet_executor/`), `scripts/ops/run_hl_testnet_executor_tick.sh`, `scripts/ops/install_local_hl_testnet_cron.sh`.
 
 ```mermaid
 flowchart TD

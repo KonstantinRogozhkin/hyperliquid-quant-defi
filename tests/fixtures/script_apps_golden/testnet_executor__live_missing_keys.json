@@ -1,0 +1,20 @@
+{
+ "calls": [
+  "fetch_testnet_meta",
+  "fetch_testnet_account",
+  [
+   "fetch_testnet_book_tops_and_depth",
+   [
+    "BTC",
+    "ETH"
+   ]
+  ],
+  "fetch_testnet_asset_ctxs"
+ ],
+ "cli": {
+  "exit_code": 2,
+  "stderr": "Usage: main [OPTIONS] Try 'main --help' for help. Error Invalid value: HL_TESTNET_PRIVATE_KEY and HL_TESTNET_ACCOUNT_ADDRESS are required for --execute-testnet",
+  "stdout": ""
+ },
+ "files": {}
+}

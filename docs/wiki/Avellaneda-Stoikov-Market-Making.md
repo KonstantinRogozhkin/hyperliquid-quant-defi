@@ -5,8 +5,8 @@
 **Файлы:**
 - Движок, калибровка, логит-котирование исходов и WS-цикл: `src/hl_quant/hl_mm_avellaneda_stoikov.py`
 - Pure-NumPy `T-KAN` сплайновый прогнозатор `+5s` LOB и монитор `alpha decay`: `src/hl_quant/hl_lob_tkan.py`
-- CLI живой сессии / реплея / paper-очереди: `scripts/analytics/run_hl_mm_testnet.py`, `scripts/analytics/run_hl_mm_paper_tick.py`
-- CLI калибровки $(\gamma, \kappa, \kappa_{\text{non-adv}})$: `scripts/analytics/run_hl_mm_calibration.py`
+- CLI живой сессии / реплея / paper-очереди: `scripts/analytics/run_hl_mm_testnet.py`, `scripts/analytics/run_hl_mm_paper_tick.py` (логика тика — `src/hl_quant/apps/mm_paper/`)
+- CLI калибровки $(\gamma, \kappa, \kappa_{\text{non-adv}})$: `scripts/analytics/run_hl_mm_calibration.py` (логика — `src/hl_quant/apps/mm_calibration/`)
 - Тесты: `tests/test_hl_mm_avellaneda_stoikov.py`, `tests/test_q4_2026_w1_mm_impact.py`, `tests/test_q4_2026_w3_boros_tkan_attr.py`
 - Отчёт калибровки и сравнения прогонов: `docs/reports/2026-11-26/hl_mm_ws_calibration.md`
 

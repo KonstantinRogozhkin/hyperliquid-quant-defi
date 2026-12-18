@@ -16,6 +16,7 @@ from hl_quant import hl_hip3_builder_arb as hip3
 from hl_quant import hl_lob_tkan as tkan
 from hl_quant import hl_mm_avellaneda_stoikov as mm
 from hl_quant import scheduler as sched
+from hl_quant.apps.mm_paper import tick as mm_paper_tick_app
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -229,7 +230,7 @@ def test_run_hl_mm_paper_tick_deduplicates_hip3_sweeps_and_narrows_refreshes(tmp
     runner = CliRunner()
     with (
         patch.object(cli_mod.httpx, "Client", side_effect=_patched_client),
-        patch.object(cli_mod, "warm_up_tkan_micro_burst", side_effect=_fast_warmup),
+        patch.object(mm_paper_tick_app, "warm_up_tkan_micro_burst", side_effect=_fast_warmup),
     ):
         res = runner.invoke(
             cli_mod.app,
@@ -283,15 +284,15 @@ def test_resolve_relevant_hip3_dexes_and_transient_refresh_preservation(tmp_path
     runner = CliRunner()
     # Initial lead mids succeed for 2 coins; post-warmup refresh returns only 1 (partial failure) -> merge preserves both!
     with (
-        patch.object(cli_mod, "_fetch_hip3_markets_safe", return_value=mkts),
-        patch.object(cli_mod, "fetch_cex_bbo_mids", return_value={}),
+        patch.object(mm_paper_tick_app, "_fetch_hip3_markets_safe", return_value=mkts),
+        patch.object(mm_paper_tick_app, "fetch_cex_bbo_mids", return_value={}),
         patch.object(
-            cli_mod,
+            mm_paper_tick_app,
             "fetch_hip3_lead_reference_mids",
             side_effect=[{"xyz:NVDA": 150.1, "km:GOLD": 2600.0}, {"xyz:NVDA": 150.5}],
         ),
-        patch.object(cli_mod, "fetch_mm_funding_apr_by_coin", return_value={"xyz:NVDA": 12.0, "km:GOLD": 5.0}),
-        patch.object(cli_mod, "warm_up_tkan_micro_burst", return_value=6),
+        patch.object(mm_paper_tick_app, "fetch_mm_funding_apr_by_coin", return_value={"xyz:NVDA": 12.0, "km:GOLD": 5.0}),
+        patch.object(mm_paper_tick_app, "warm_up_tkan_micro_burst", return_value=6),
         patch.object(cli_mod.mm, "fetch_deribit_btc_dvol", return_value=(None, None)),
         patch.object(cli_mod.mm, "run_mm_paper_queue_tick", side_effect=_fake_tick),
     ):

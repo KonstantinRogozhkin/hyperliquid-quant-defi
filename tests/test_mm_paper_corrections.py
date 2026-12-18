@@ -10,6 +10,7 @@ import pytest
 
 from hl_quant import hl_mm_avellaneda_stoikov as mm
 from hl_quant.mm_paper_corrections import MM_PAPER_CORRECTIONS, apply_mm_paper_corrections
+from hl_quant.apps.mm_paper import tick as mm_paper_tick_app
 
 SNXX = MM_PAPER_CORRECTIONS[0]
 T = SNXX.tick_ms
@@ -133,11 +134,11 @@ def test_script_restates_history_when_no_coin_is_eligible(tmp_path: Path, monkey
     import scripts.analytics.run_hl_mm_paper_tick as mm_tick
 
     _seed(tmp_path / "hl_mm_paper_queue")
-    monkeypatch.setattr(mm_tick, "_fetch_hip3_markets_safe", lambda _client: [])
+    monkeypatch.setattr(mm_paper_tick_app, "_fetch_hip3_markets_safe", lambda _client: [])
     monkeypatch.setattr(mm_tick.mm, "discover_mm_target_coins", lambda *_a, **_kw: ())
     monkeypatch.setattr(mm_tick.onchain, "load_h2_liq_wall_biases", lambda _d: {})
     monkeypatch.setattr(mm_tick.onchain, "load_h6_mark_oracle_biases", lambda _d: {})
-    monkeypatch.setattr(mm_tick, "load_liq_cascade_biases", lambda _d: {})
+    monkeypatch.setattr(mm_paper_tick_app, "load_liq_cascade_biases", lambda _d: {})
 
     res = CliRunner().invoke(mm_tick.app, ["--data-root", str(tmp_path), "--coins", "AUTO"])
 
@@ -158,11 +159,11 @@ def test_idle_run_marks_summary_and_next_tick_clears_it(tmp_path: Path, monkeypa
 
     out = tmp_path / "hl_mm_paper_queue"
     _seed(out)
-    monkeypatch.setattr(mm_tick, "_fetch_hip3_markets_safe", lambda _client: [])
+    monkeypatch.setattr(mm_paper_tick_app, "_fetch_hip3_markets_safe", lambda _client: [])
     monkeypatch.setattr(mm_tick.mm, "discover_mm_target_coins", lambda *_a, **_kw: ())
     monkeypatch.setattr(mm_tick.onchain, "load_h2_liq_wall_biases", lambda _d: {})
     monkeypatch.setattr(mm_tick.onchain, "load_h6_mark_oracle_biases", lambda _d: {})
-    monkeypatch.setattr(mm_tick, "load_liq_cascade_biases", lambda _d: {})
+    monkeypatch.setattr(mm_paper_tick_app, "load_liq_cascade_biases", lambda _d: {})
 
     res = CliRunner().invoke(mm_tick.app, ["--data-root", str(tmp_path), "--coins", "AUTO"])
 

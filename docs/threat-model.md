@@ -105,7 +105,7 @@ flowchart LR
 ### B. Background Worker, CLI & Ops Entrypoints
 - `src/hl_quant/scheduler.py`: Runs 21 scheduled UTC jobs as child subprocesses with per-job kernel `flock`, `SIGTERM` process-group draining, redacted stderr/alerts.
 - `src/hl_quant/ops_lock.py` & `scripts/ops/*.sh`: Kernel `flock` wrapper for local cron execution.
-- `scripts/analytics/run_hl_testnet_executor.py`, `scripts/analytics/run_hl_mm_testnet.py`, `src/hl_quant/cross_usdc_micro_execution.py`: Explicit CLI order-execution entrypoints.
+- `scripts/analytics/run_hl_testnet_executor.py`, `scripts/analytics/run_hl_mm_testnet.py`, `src/hl_quant/cross_usdc_micro_execution.py`: Explicit CLI order-execution entrypoints (the Testnet executor CLI delegates to `src/hl_quant/apps/testnet_executor/`).
 - `scripts/ops/deploy_dokploy.py`, `scripts/ops/cutover_local_crons_to_dokploy.py`, `scripts/ops/backup_hl_data.py`, `scripts/ops/publish_wiki.sh`: Infrastructure deployment, cron migration, backup, and wiki sync tooling.
 
 ### C. External Data Inputs (Untrusted Network Boundary)
@@ -138,7 +138,7 @@ flowchart LR
 ## 5. Priority Threat Scenarios & Mitigations
 
 ### T1 — Accidental Mainnet Execution or Unbounded Automated Trading Loss
-- **Affected paths:** `src/hl_quant/hl_testnet_executor.py`, `src/hl_quant/cross_usdc_micro_execution.py`, `src/hl_quant/hl_circuit_breaker.py`, `src/hl_quant/scheduler.py`, `scripts/analytics/run_hl_testnet_executor.py`, `scripts/analytics/run_hl_mm_testnet.py`, `scripts/ops/cutover_local_crons_to_dokploy.py`.
+- **Affected paths:** `src/hl_quant/hl_testnet_executor.py`, `src/hl_quant/cross_usdc_micro_execution.py`, `src/hl_quant/hl_circuit_breaker.py`, `src/hl_quant/scheduler.py`, `scripts/analytics/run_hl_testnet_executor.py`, `src/hl_quant/apps/testnet_executor/`, `scripts/analytics/run_hl_mm_testnet.py`, `scripts/ops/cutover_local_crons_to_dokploy.py`.
 - **Existing controls:** Hard-pinned `TESTNET_API_URL`, `HL_ENABLE_TESTNET_EXECUTION=false` default, `require_mainnet_execution_opt_in()` (`HL_ALLOW_MAINNET_MICRO_EXECUTION=I_UNDERSTAND_REAL_MONEY`), `require_agent_wallet`, `RiskLimits` (`max_child_usd`, `max_drawdown_pct`, `max_capital_loss_pct`, `HARD_DATA_VIOLATIONS`), `circuit_breaker.json` manual-ack latching, and single-executor cutover guard.
 - **Reviewer focus:** Flag any refactor that makes `TESTNET_API_URL` configurable from env/args, flips default execution flags to `true`, skips kill-switch/circuit-breaker checks, allows non-finite (`NaN`/`Inf`) prices/sizes to pass validation, or permits dual concurrent executors.
 
