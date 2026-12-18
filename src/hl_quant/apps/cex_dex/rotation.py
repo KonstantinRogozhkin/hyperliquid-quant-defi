@@ -4,23 +4,24 @@ import functools
 from dataclasses import dataclass
 from typing import Any
 
-from hl_quant import cross_dex_scanner as cds
 from hl_quant.alpha.carry import lifecycle as lc
+from hl_quant.alpha.carry import entry_gates as eg
 from hl_quant.alpha.carry.cex_dex.spreads import (
     _hours_to_upcoming_cex_settlement,
     _rotation_excess_carry_usd,
     estimate_carry_half_life_hours,
 )
+from hl_quant.apps.carry_entry import reserve_benchmark_apr
 from hl_quant.apps.cex_dex.closing import close_pair
 from hl_quant.apps.cex_dex.context import EntryBudget, PairMarket, PairTick
 from hl_quant.apps.cex_dex.depth import DepthQuote
 from hl_quant.apps.cex_dex.eligibility import SpreadSignal
 from hl_quant.apps.cex_dex.history import SpreadHistory
 from hl_quant.apps.cex_dex.pricing import PairQuote
-from hl_quant.apps.cex_dex.state import _resolve_soft_persistence_tier0_roe_floor_pct
+from hl_quant.apps.carry_entry import resolve_soft_persistence_tier0_roe_floor_pct as _resolve_soft_persistence_tier0_roe_floor_pct
 from hl_quant.apps.cex_dex.valuation import PairBook
 from hl_quant.common.num import as_float, as_int
-from hl_quant.hl_payback import compute_carry_net_roe_apr, resolve_live_reserve_benchmark_apr
+from hl_quant.hl_payback import compute_carry_net_roe_apr
 from hl_quant.hl_telemetry_diagnostics import record_gate_rejection
 from hl_quant.persistence_clock import streak_count
 from hl_quant.portfolio.accounting import cost_from_bps
@@ -62,54 +63,34 @@ def check_payback_and_rotate(
         depth.maker_first_leg != "hyperliquid"
     )
 
-    disc = max(0.0, min(0.9, float(tick.cfg.funding_mean_reversion_discount)))
-    if tick.cfg.credit_entry_basis_in_breakeven:
-        rt_cost_bps = (
-            2.0 * eff_one_way_fee_bps
-            + quote.exec_slip_bps
-            + quote.extra_bm_div_cost_bps
-            + (0.0 if both_legs_alo_entry else 2.0)
-        )
-        eff_basis_credit = min(
-            max(
-                0.5 * float(depth.exec_basis or 0.0)
-                if (depth.exec_basis or 0.0) > 0
-                else float(depth.exec_basis or 0.0),
-                -50.0,
-            ),
-            eff_one_way_fee_bps,
-        )
-        net_rt_bps = max(1.0, rt_cost_bps - eff_basis_credit)
-    else:
-        basis_ref_for_be = quote.mark_basis if tick.cfg.enable_dynamic_slip_payback_gate else (depth.exec_basis or 0.0)
-        adverse_basis = min(0.0, float(basis_ref_for_be))
-        net_rt_bps = max(
-            1.0,
-            2.0 * eff_one_way_fee_bps
-            + 2.0 * quote.exec_slip_bps
-            + quote.extra_bm_div_cost_bps
-            - max(-50.0, adverse_basis),
-        )
-    eff_spread_apr = max(0.0, float(r["spread_apr_pct"]) * (1.0 - disc))
-    hourly_spread_bps = eff_spread_apr / (cds.HOURS_PER_YEAR * 100.0) * 1e4
-    est_payback_h = (net_rt_bps / hourly_spread_bps) if hourly_spread_bps > 1e-9 else float("inf")
-    eff_max_pb = (
-        float(tick.cfg.max_payback_hours)
-        if tick.cfg.max_payback_hours is not None
-        else (
-            float(tick.cfg.max_payback_hours_taker)
-            if depth.maker_first_leg == "hyperliquid"
-            else tick.cfg.eff_max_payback_hours
-        )
+    disc = eg.mean_reversion_discount(tick.cfg.funding_mean_reversion_discount)
+    credit_basis = tick.cfg.credit_entry_basis_in_breakeven
+    net_rt_bps = eg.breakeven_rt_cost_bps(
+        credit_basis=credit_basis,
+        rt_fee_bps=2.0 * eff_one_way_fee_bps,
+        slip_bps=quote.exec_slip_bps,
+        # The credited branch uses the raw executable basis; the uncredited one the mark basis
+        # when the dynamic-slip payback gate is on.
+        basis_bps=float(
+            (depth.exec_basis or 0.0)
+            if credit_basis or not tick.cfg.enable_dynamic_slip_payback_gate
+            else quote.mark_basis
+        ),
+        credit_cap_bps=eff_one_way_fee_bps,
+        extra_bps=quote.extra_bm_div_cost_bps,
+        credit_extra_bps=0.0 if both_legs_alo_entry else eg.CEX_DEX_ENTRY.credit_taker_extra_bps,
     )
-    if (
-        tick.cfg.max_payback_hours is None
-        and eff_max_pb > 0.0
-        and quote.cur_streak_cand >= 2
-        and (not signal.soft_persistence_starter_used)
-        and float(tick.cfg.streak_relaxed_max_payback_hours) > eff_max_pb
-    ):
-        eff_max_pb = float(tick.cfg.streak_relaxed_max_payback_hours)
+    est_payback_h, eff_spread_apr = eg.breakeven_hours(net_rt_bps, float(r["spread_apr_pct"]), disc)
+    eff_max_pb = eg.payback_cap_hours(
+        explicit_hours=tick.cfg.max_payback_hours,
+        taker_hours=tick.cfg.max_payback_hours_taker,
+        auto_hours=tick.cfg.eff_max_payback_hours,
+        # CEX_DEX_ENTRY.taker_cap_maker_legs == "hyperliquid"
+        taker_leg_is_maker_first=depth.maker_first_leg == "hyperliquid",
+        streak=quote.cur_streak_cand,
+        starter_used=signal.soft_persistence_starter_used,
+        streak_relaxed_hours=tick.cfg.streak_relaxed_max_payback_hours,
+    )
     if eff_max_pb > 0.0 and est_payback_h > eff_max_pb:
         record_gate_rejection(
             tick.state,
@@ -184,17 +165,10 @@ def check_payback_and_rotate(
                 else tick.cfg.roe_hurdle_amort_days
             ),
         )
-        reserve_bench = (
-            float(tick.cfg.reserve_benchmark_apr_pct)
-            if tick.cfg.reserve_benchmark_apr_pct > 0.0
-            else resolve_live_reserve_benchmark_apr(
-                tick.state_dir.parent,
-                default_tier0_apr_pct=(
-                    float(tick.cfg.idle_cash_lending_apr_pct)
-                    if tick.cfg.idle_cash_lending_apr_pct is not None and tick.cfg.idle_cash_lending_apr_pct > 0.0
-                    else 10.42
-                ),
-            )[2]
+        reserve_bench = reserve_benchmark_apr(
+            benchmark_apr_pct=tick.cfg.reserve_benchmark_apr_pct,
+            idle_cash_lending_apr_pct=tick.cfg.idle_cash_lending_apr_pct,
+            data_root=tick.state_dir.parent,
         )
         roe_hurdle_apr = reserve_bench + tick.cfg.min_roe_excess_over_reserve_apr_pct
         if expected_net_roe_apr < roe_hurdle_apr:
@@ -213,12 +187,9 @@ def check_payback_and_rotate(
             )
             return None
 
-    hl_to_be_ratio = expected_hl_h / max(est_payback_h, 1e-6)
-    if (
-        tick.cfg.min_half_life_to_breakeven_ratio > 0.0
-        and hl_to_be_ratio < tick.cfg.min_half_life_to_breakeven_ratio
-        and not signal.fast_track_ok
-    ):
+    hl_to_be_ratio = eg.half_life_to_breakeven_ratio(expected_hl_h, est_payback_h)
+    # CEX_DEX_ENTRY.half_life_gate_bypassed_by_fast_track
+    if eg.half_life_gate_rejects(hl_to_be_ratio, tick.cfg.min_half_life_to_breakeven_ratio) and not signal.fast_track_ok:
         record_gate_rejection(
             tick.state,
             ts_ms=tick.ts_ms,

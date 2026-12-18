@@ -11,20 +11,11 @@ from hl_quant.apps.hip3.config import Hip3PaperConfig
 from hl_quant.common.env import soft_persistence_entry_enabled
 from hl_quant.common.num import as_float, as_int, opt_finite_float
 from hl_quant.storage.paper_ledger import read_paper_state
+from hl_quant.alpha.carry.entry_gates import sanitize_streak_val as _sanitize_streak_val
 
 
 def _soft_persistence_env_enabled() -> bool:
     return soft_persistence_entry_enabled()
-
-
-def _sanitize_streak_val(raw_s: object) -> Any:
-    if isinstance(raw_s, dict):
-        return {
-            "n": max(0, as_int(raw_s.get("n"), 0)),
-            "first_ms": max(0, as_int(raw_s.get("first_ms"), 0)),
-            "last_inc_ms": max(0, as_int(raw_s.get("last_inc_ms"), 0)),
-        }
-    return max(0, as_int(raw_s, 0))
 
 
 PROTECTIVE_EXIT_REASONS = frozenset({"basis_blowout", "oracle_divergence"})

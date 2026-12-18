@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 from hl_quant import hl_hip3_builder_arb as hip3
+from hl_quant.alpha.carry import entry_gates as eg
 from hl_quant.alpha.carry.entry_economics import net_locked_roe
+from hl_quant.apps.carry_entry import reserve_benchmark_apr
 from hl_quant.apps.hip3.context import Flow, Hip3Candidate, Hip3Tick
 from hl_quant.apps.hip3.pricing import (
     _book_half_spread_bps,
@@ -12,7 +14,7 @@ from hl_quant.apps.hip3.pricing import (
     estimate_carry_half_life_hours,
 )
 from hl_quant.diagnostics.telemetry.recording import record_gate_rejection
-from hl_quant.hl_payback import compute_carry_net_roe_apr, resolve_live_reserve_benchmark_apr
+from hl_quant.hl_payback import compute_carry_net_roe_apr
 
 
 def admit_candidate(tk: Hip3Tick, cand: Hip3Candidate, opp: hip3.Hip3CrossBuilderOpp) -> Flow:
@@ -127,19 +129,18 @@ def admit_candidate(tk: Hip3Tick, cand: Hip3Candidate, opp: hip3.Hip3CrossBuilde
         cand.entry_long_limit_px = None
         cand.entry_alo_post_only_safe = False
 
-    rt_fee_bps = 2.0 * cand.entry_fee_bps
-    if cfg.credit_entry_basis_in_breakeven:
-        eff_exec_basis = (0.5 * cand.credited_basis) if cand.credited_basis > 0 else cand.credited_basis
-        basis_credit = min(max(float(eff_exec_basis), -50.0), cand.entry_fee_bps)
-        est_rt_cost_bps = max(1.0, rt_fee_bps + 1.0 * cand.exec_slip_bps - basis_credit)
-    else:
-        adverse_basis = min(0.0, float(cand.credited_basis))
-        est_rt_cost_bps = max(1.0, rt_fee_bps + 2.0 * cand.exec_slip_bps - max(-50.0, adverse_basis))
-    cand.disc = max(0.0, min(0.9, float(cfg.funding_mean_reversion_discount)))
+    est_rt_cost_bps = eg.breakeven_rt_cost_bps(
+        credit_basis=cfg.credit_entry_basis_in_breakeven,
+        rt_fee_bps=2.0 * cand.entry_fee_bps,
+        slip_bps=cand.exec_slip_bps,
+        basis_bps=cand.credited_basis,
+        credit_cap_bps=cand.entry_fee_bps,
+    )
+    cand.disc = eg.mean_reversion_discount(cfg.funding_mean_reversion_discount)
+    # HIP3_ENTRY.breakeven_apr == "min_spread_ewma_if_guard"
     cand.persistent_apr = min(opp.spread_apr_pct, cand.ewma_apr) if admission else opp.spread_apr_pct
-    eff_spread_apr = max(0.0, cand.persistent_apr * (1.0 - cand.disc))
-    hourly_bps = eff_spread_apr / (hip3.HOURS_PER_YEAR * 100.0) * 1e4
-    cand.be_hours = (est_rt_cost_bps / hourly_bps) if hourly_bps > 1e-9 else float("inf")
+    cand.be_hours, eff_spread_apr = eg.breakeven_hours(est_rt_cost_bps, cand.persistent_apr, cand.disc)
+    # HIP3_ENTRY.payback_cap == "fixed"
     if cand.be_hours > cfg.max_payback_hours:
         gated_stats["skipped_payback"] += 1
         record_gate_rejection(state, ts_ms=ts_ms, symbol=opp.base_symbol, venue="hip3", apr_pct=opp.spread_apr_pct, reason="payback_gate", detail=f"be={cand.be_hours:.1f}h", direction=cand.opp_dir)
@@ -192,17 +193,10 @@ def admit_candidate(tk: Hip3Tick, cand: Hip3Candidate, opp: hip3.Hip3CrossBuilde
                 rt_cost_bps=est_rt_cost_bps,
                 amort_days=cfg.roe_hurdle_amort_days,
             )
-        reserve_bench = (
-            float(cfg.reserve_benchmark_apr_pct)
-            if cfg.reserve_benchmark_apr_pct > 0.0
-            else resolve_live_reserve_benchmark_apr(
-                eff_hip3_data_root,
-                default_tier0_apr_pct=(
-                    float(cfg.idle_cash_lending_apr_pct)
-                    if cfg.idle_cash_lending_apr_pct is not None and cfg.idle_cash_lending_apr_pct > 0.0
-                    else 10.42
-                ),
-            )[2]
+        reserve_bench = reserve_benchmark_apr(
+            benchmark_apr_pct=cfg.reserve_benchmark_apr_pct,
+            idle_cash_lending_apr_pct=cfg.idle_cash_lending_apr_pct,
+            data_root=eff_hip3_data_root,
         )
         roe_hurdle_apr = reserve_bench + cfg.min_roe_excess_over_reserve_apr_pct
         if expected_net_roe_apr < roe_hurdle_apr:
@@ -217,8 +211,8 @@ def admit_candidate(tk: Hip3Tick, cand: Hip3Candidate, opp: hip3.Hip3CrossBuilde
                 direction=cand.opp_dir,
             )
             return Flow.SKIP
-    cand.hl_to_be_ratio = cand.expected_hl_h / max(cand.be_hours, 1e-6)
-    if cfg.min_half_life_to_breakeven_ratio > 0.0 and cand.hl_to_be_ratio < cfg.min_half_life_to_breakeven_ratio:
+    cand.hl_to_be_ratio = eg.half_life_to_breakeven_ratio(cand.expected_hl_h, cand.be_hours)
+    if eg.half_life_gate_rejects(cand.hl_to_be_ratio, cfg.min_half_life_to_breakeven_ratio):
         gated_stats["skipped_half_life"] += 1
         record_gate_rejection(
             state,

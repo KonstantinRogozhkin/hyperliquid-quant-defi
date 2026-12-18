@@ -9,7 +9,7 @@ from hl_quant.alpha.carry.cex_dex.models import CEX_VENUES
 from hl_quant.alpha.carry.cex_dex.spreads import _hours_to_upcoming_cex_settlement
 from hl_quant.apps.cex_dex.context import EntryBudget, PairMarket, PairTick
 from hl_quant.apps.cex_dex.history import SpreadHistory
-from hl_quant.apps.cex_dex.state import _resolve_soft_persistence_tier0_roe_floor_pct
+from hl_quant.apps.carry_entry import resolve_soft_persistence_tier0_roe_floor_pct as _resolve_soft_persistence_tier0_roe_floor_pct
 from hl_quant.apps.cex_dex.valuation import PairBook
 from hl_quant.common.num import as_float, as_int
 from hl_quant.domain.instruments import canonicalize_coin

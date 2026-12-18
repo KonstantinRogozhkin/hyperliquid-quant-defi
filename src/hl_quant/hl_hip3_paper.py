@@ -22,7 +22,7 @@ that go through this module see (the CLI's ``hp.run_hip3_paper_tick``), not the 
 from __future__ import annotations
 
 from hl_quant import hl_hip3_builder_arb as hip3  # noqa: F401  (tests patch ``hp.hip3.*``)
-from hl_quant.apps.hip3.config import EXIT_PROFILE as EXIT_PROFILE
+from hl_quant.apps.hip3.config import ENTRY_PROFILE as ENTRY_PROFILE, EXIT_PROFILE as EXIT_PROFILE
 from hl_quant.apps.hip3.config import Hip3PaperConfig as Hip3PaperConfig
 from hl_quant.apps.hip3.config import NAV_GUARD_CONFIRM_MS as NAV_GUARD_CONFIRM_MS
 from hl_quant.apps.hip3.market import settled_funding_by_position as settled_funding_by_position

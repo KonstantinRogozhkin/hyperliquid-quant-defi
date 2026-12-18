@@ -7,7 +7,7 @@ from typing import Any
 
 from hl_quant import cross_dex_scanner as cds
 from hl_quant.apps.cross_dex.context import CrossDexTick, EntrySignal, SpreadBook
-from hl_quant.apps.cross_dex.state import _resolve_soft_persistence_tier0_roe_floor_pct
+from hl_quant.apps.carry_entry import resolve_soft_persistence_tier0_roe_floor_pct as _resolve_soft_persistence_tier0_roe_floor_pct
 from hl_quant.common.num import strict_float
 from hl_quant.diagnostics.telemetry.recording import record_gate_rejection
 from hl_quant.domain.instruments import canonicalize_coin

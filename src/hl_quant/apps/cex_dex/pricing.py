@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from hl_quant import cross_dex_scanner as cds
+from hl_quant.alpha.carry import entry_gates as eg
 from hl_quant.apps.cex_dex.context import EntryBudget, PairMarket, PairTick
 from hl_quant.apps.cex_dex.depth import DepthQuote
 from hl_quant.apps.cex_dex.eligibility import SpreadSignal
@@ -190,26 +191,18 @@ def quote_entry(
         )
         rt_fee_bps_bg = 2.0 * eff_one_way_fee_bps_bg
         cur_streak_bg = streak_count(book.spread_streaks.get(signal.s_key))
-        eff_max_pb_bg = (
-            float(tick.cfg.max_payback_hours)
-            if tick.cfg.max_payback_hours is not None
-            else (
-                float(tick.cfg.max_payback_hours_taker)
-                if depth.maker_first_leg == "hyperliquid"
-                else tick.cfg.eff_max_payback_hours
-            )
+        eff_max_pb_bg = eg.payback_cap_hours(
+            explicit_hours=tick.cfg.max_payback_hours,
+            taker_hours=tick.cfg.max_payback_hours_taker,
+            auto_hours=tick.cfg.eff_max_payback_hours,
+            taker_leg_is_maker_first=depth.maker_first_leg == "hyperliquid",
+            streak=cur_streak_bg,
+            starter_used=signal.soft_persistence_starter_used,
+            streak_relaxed_hours=tick.cfg.streak_relaxed_max_payback_hours,
         )
-        if (
-            tick.cfg.max_payback_hours is None
-            and eff_max_pb_bg > 0.0
-            and cur_streak_bg >= 2
-            and (not signal.soft_persistence_starter_used)
-            and float(tick.cfg.streak_relaxed_max_payback_hours) > eff_max_pb_bg
-        ):
-            eff_max_pb_bg = float(tick.cfg.streak_relaxed_max_payback_hours)
         basis_pb_ok = False
         total_pb_h_bg = float("inf")
-        disc_bg = max(0.0, min(0.9, float(tick.cfg.funding_mean_reversion_discount)))
+        disc_bg = eg.mean_reversion_discount(tick.cfg.funding_mean_reversion_discount)
         eff_ewma_apr_bg = signal.ewma_apr * (1.0 - disc_bg)
         if eff_ewma_apr_bg > 0.0 and eff_max_pb_bg > 0.0:
             total_pb_h_bg = (rt_fee_bps_bg + max(0.0, -float(depth.exec_basis))) / (eff_ewma_apr_bg / 87.6)

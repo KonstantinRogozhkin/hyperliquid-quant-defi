@@ -8,6 +8,10 @@ persistence gating, and Bounded NAV Sanity Guard.
 
 from __future__ import annotations
 
+from hl_quant.alpha.carry import entry_gates as eg
+from hl_quant.apps.carry_entry import (
+    resolve_soft_persistence_tier0_roe_floor_pct as _resolve_soft_persistence_tier0_roe_floor_pct,  # noqa: F401
+)
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -21,7 +25,7 @@ from hl_quant import hl_mm_avellaneda_stoikov as mm
 from hl_quant.alpha.carry.cex_dex.models import ALL_CEX_VENUES as ALL_CEX_VENUES
 from hl_quant.alpha.carry.cex_dex.models import CEX_VENUES as CEX_VENUES
 from hl_quant.alpha.carry.cex_dex.models import DEFAULT_TOXIC_BLACKLIST as DEFAULT_TOXIC_BLACKLIST
-from hl_quant.alpha.carry.cex_dex.models import EXIT_PROFILE as EXIT_PROFILE
+from hl_quant.alpha.carry.cex_dex.models import ENTRY_PROFILE as ENTRY_PROFILE, EXIT_PROFILE as EXIT_PROFILE
 from hl_quant.alpha.carry.cex_dex.models import NAV_GUARD_CONFIRM_MS as NAV_GUARD_CONFIRM_MS
 from hl_quant.alpha.carry.cex_dex.models import VENUE_DISPLAY as VENUE_DISPLAY
 from hl_quant.alpha.carry.cex_dex.models import CexDexPaperConfig as CexDexPaperConfig
@@ -50,9 +54,6 @@ from hl_quant.apps.cex_dex.state import _compute_30d_leverage_stats as _compute_
 from hl_quant.apps.cex_dex.state import _expired_ttl_blacklist_symbols as _expired_ttl_blacklist_symbols
 from hl_quant.apps.cex_dex.state import _load_or_init_state as _load_or_init_state
 from hl_quant.apps.cex_dex.state import _resolve_canonical_blacklist as _resolve_canonical_blacklist
-from hl_quant.apps.cex_dex.state import (
-    _resolve_soft_persistence_tier0_roe_floor_pct as _resolve_soft_persistence_tier0_roe_floor_pct,
-)
 from hl_quant.apps.cex_dex.state import _sanitize_cex_dex_position as _sanitize_cex_dex_position
 from hl_quant.apps.cex_dex.state import _sanitize_streak_val as _sanitize_streak_val
 from hl_quant.apps.cex_dex.state import _soft_persistence_env_enabled as _soft_persistence_env_enabled
@@ -87,34 +88,18 @@ def run_cex_dex_paper_tick(
     soft_persistence_hurdle_mult: float | None = None,
 ) -> dict[str, Any]:
     """Run one idempotent CEX x DEX paper tick across Hyperliquid x {OKX, Bybit, Binance}."""
-    eff_soft_persist_enabled = (
-        bool(enable_soft_persistence_entry)
-        if enable_soft_persistence_entry is not None
-        else (
-            bool(cfg.enable_soft_persistence_entry)
-            if cfg.enable_soft_persistence_entry is not None
-            else _soft_persistence_env_enabled()
-        )
+    soft_persist = eg.resolve_soft_persistence(
+        enable_override=enable_soft_persistence_entry,
+        scale_override=soft_persistence_starter_scale,
+        hurdle_mult_override=soft_persistence_hurdle_mult,
+        cfg_enabled=cfg.enable_soft_persistence_entry,
+        cfg_scale=cfg.soft_persistence_starter_scale,
+        cfg_hurdle_mult=cfg.soft_persistence_hurdle_mult,
+        env_enabled=_soft_persistence_env_enabled,
     )
-    eff_soft_persist_scale = max(
-        0.05,
-        min(
-            1.0,
-            float(
-                soft_persistence_starter_scale
-                if soft_persistence_starter_scale is not None
-                else cfg.soft_persistence_starter_scale
-            ),
-        ),
-    )
-    eff_soft_persist_hurdle_mult = max(
-        1.0,
-        float(
-            soft_persistence_hurdle_mult
-            if soft_persistence_hurdle_mult is not None
-            else cfg.soft_persistence_hurdle_mult
-        ),
-    )
+    eff_soft_persist_enabled = soft_persist.enabled
+    eff_soft_persist_scale = soft_persist.starter_scale
+    eff_soft_persist_hurdle_mult = soft_persist.hurdle_mult
     ts_ms = int(now_ms if now_ms is not None else time.time() * 1000)
     obs_utc = datetime.fromtimestamp(ts_ms / 1000.0, tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
     state_dir.mkdir(parents=True, exist_ok=True)
