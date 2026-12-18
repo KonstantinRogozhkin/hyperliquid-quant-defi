@@ -2,7 +2,10 @@ import { useMemo, useState } from "react";
 import { fmtBeta, fmtInt, fmtPct, fmtSignedUsd, fmtUsd, fx, num, signCls } from "../helpers";
 import { buildReadinessRows } from "../pipelineReadiness";
 import { directionLabel, humanizeModelName, modelStatus, oosStageRank, oosStageShort } from "../pipelineModelLabels";
+import { extractCohortDateUtc, splitIntegrityErrors } from "../pipelineDailyStats";
 import { FundGoal } from "./FundPace";
+import { PipelineDailyStatsTable } from "./PipelineDailyStatsTable";
+import { PipelineIntegrityNotice } from "./PipelineIntegrityNotice";
 import { useLang } from "../i18n";
 import type {
   OverviewPayload,
@@ -77,6 +80,7 @@ export function StrategyPipelineWorkspace({
   const [showStageTech, setShowStageTech] = useState<boolean>(false);
   const [showReadinessDetails, setShowReadinessDetails] = useState<boolean>(false);
   const [tierFilter, setTierFilter] = useState<TierFilter>("all");
+  const [selectedDate, setSelectedDate] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState<string>("");
   const [selectedModelId, setSelectedModelId] = useState<string | null>(null);
   const [showPassportTech, setShowPassportTech] = useState<boolean>(false);
@@ -163,7 +167,8 @@ export function StrategyPipelineWorkspace({
   );
 
   const stages = useMemo<StageSpec[]>(() => {
-    const integrityOk = pool != null && (pool.integrity_errors?.length ?? 0) === 0;
+    const { pendingTickOnly, blockingErrors } = splitIntegrityErrors(pool?.integrity_errors);
+    const integrityOk = pool != null && blockingErrors.length === 0 && !pendingTickOnly;
     const occupied = counts.shadow + counts.sandbox + counts.core;
     return [
       {
@@ -283,11 +288,9 @@ export function StrategyPipelineWorkspace({
         tone: "violet",
         titleEn: "Security Airlock",
         titleRu: "Защита кода",
-        statusText: integrityOk ? t("Verified", "Проверено") : t("Check!", "Ошибка!"),
-        summaryEn:
-          "Models run in an isolated sandbox without access to the internet, files, or wallet keys, capped at 25 best strategies.",
-        summaryRu:
-          "Модели запускаются в закрытой песочнице без доступа к сети и ключам кошелька. В пуле не более 25 лучших стратегий.",
+        statusText: integrityOk ? t("Verified", "Проверено") : pendingTickOnly ? t("Pending tick", "Ждёт тик") : t("Check!", "Ошибка!"),
+        summaryEn: `Models run in an isolated sandbox without access to the internet, files, or wallet keys, capped at ${fmtInt(capacity)} best strategies.`,
+        summaryRu: `Модели запускаются в закрытой песочнице без доступа к сети и ключам кошелька. В пуле не более ${fmtInt(capacity)} лучших стратегий.`,
         passOutcomeEn: "Verified bundle starts trading on the Shadow paper account.",
         passOutcomeRu: "Проверенный код запускается на бумажном счёте Shadow.",
         failOutcomeEn: "Release is blocked; live fund remains untouched.",
@@ -298,8 +301,8 @@ export function StrategyPipelineWorkspace({
             labelRu: "Проверка целостности кода",
             ruleEn: "Every file hash verified before execution",
             ruleRu: "Контрольная сумма каждого файла сверяется перед запуском",
-            liveValue: integrityOk ? t("OK", "Норма") : `${fmtInt(pool?.integrity_errors?.length ?? 0)}`,
-            state: integrityOk ? "pass" : "warn",
+            liveValue: integrityOk ? t("OK", "Норма") : pendingTickOnly ? t("Pending tick", "Ждёт тик") : `${fmtInt(blockingErrors.length)}`,
+            state: integrityOk ? "pass" : pendingTickOnly ? "pending" : "warn",
           },
           {
             labelEn: "Active slots",
@@ -474,6 +477,7 @@ export function StrategyPipelineWorkspace({
     const q = searchQuery.trim().toLowerCase();
     return models
       .filter((m) => {
+        if (selectedDate && extractCohortDateUtc(m.promoted_at_utc) !== selectedDate) return false;
         if (tierFilter === "waiting" && !m.capacity_excluded) return false;
         if (m.capacity_excluded && tierFilter !== "waiting" && tierFilter !== "all") return false;
         if (tierFilter === "retired" && m.status !== "retired") return false;
@@ -502,7 +506,7 @@ export function StrategyPipelineWorkspace({
         if (dHours !== 0) return dHours;
         return (b.live_total_return_pct ?? -999) - (a.live_total_return_pct ?? -999);
       });
-  }, [models, searchQuery, tierFilter]);
+  }, [models, searchQuery, selectedDate, tierFilter]);
 
   const inspectedModel = useMemo<PromotedAlphaPoolModel | null>(() => {
     if (!selectedModelId) return null;
@@ -668,12 +672,7 @@ export function StrategyPipelineWorkspace({
             {" · "}{t("Deferred", "Отложено")} {fmtInt(pool.deferred_models ?? 0)}
           </div>
         )}
-        {pool?.integrity_errors?.length ? (
-          <div role="alert" className="pipe-passport-alert">
-            {t("Admission suspended. Check inputs and registry.", "Допуск приостановлен. Проверьте данные и реестр.")}{" "}
-            <code>{pool.integrity_errors.join(" · ")}</code>
-          </div>
-        ) : null}
+        <PipelineIntegrityNotice errors={pool?.integrity_errors} activeRegistryModels={counts.shadow + counts.sandbox + counts.core} />
         <div className="pipe-clean-actions">
           <button
             type="button"
@@ -895,6 +894,9 @@ export function StrategyPipelineWorkspace({
           </div>
         )}
       </section>
+
+      {/* 2.5 Daily Pipeline Cohort Statistics Table */}
+      <PipelineDailyStatsTable models={models} selectedDate={selectedDate} onSelectDate={setSelectedDate} />
 
       {/* 3. Clean Models List: 4 Readable Columns, Passport Opens Only on Click */}
       <section className="card pipe-roster-card" data-testid="pipeline-model-roster">
@@ -1140,14 +1142,8 @@ export function StrategyPipelineWorkspace({
           {filteredModels.length === 0 && (
             <div className="pipe-empty muted">
               {models.length === 0
-                ? t(
-                    "No promoted models in registry yet — awaiting first daily sync.",
-                    "В реестре пока нет промоутированных моделей — ожидается первый дневной синк.",
-                  )
-                : t(
-                    "No strategies match the selected filter.",
-                    "По выбранным фильтрам стратегии не найдены.",
-                  )}
+                ? t("No promoted models in registry yet — awaiting first daily sync.", "В реестре пока нет промоутированных моделей — ожидается первый дневной синк.")
+                : t("No strategies match the selected filter.", "По выбранным фильтрам стратегии не найдены.")}
             </div>
           )}
         </div>

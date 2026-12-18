@@ -7208,6 +7208,103 @@ tr.deal-row:focus-visible .deal-chevron {
   margin-bottom: 12px;
 }
 
+.pipe-pending-notice {
+  padding: 9px 12px;
+  border-radius: 8px;
+  background: rgba(245, 158, 11, 0.1);
+  border: 1px solid rgba(245, 158, 11, 0.35);
+  color: #fde68a;
+  font-size: 12.5px;
+  margin-bottom: 12px;
+}
+
+.pipe-daily-card {
+  padding: 20px 22px;
+}
+
+.pipe-daily-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px 16px;
+  margin-bottom: 14px;
+}
+
+.pipe-daily-summary-pills {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.pipe-daily-pill {
+  padding: 4px 9px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.72);
+  border: 1px solid rgba(51, 65, 85, 0.65);
+  color: var(--muted);
+}
+
+.pipe-daily-pill strong {
+  color: #f8fafc;
+}
+
+.pipe-daily-pill-ok {
+  border-color: rgba(16, 185, 129, 0.4);
+  background: rgba(16, 185, 129, 0.1);
+}
+
+.pipe-daily-table-wrap {
+  overflow-x: auto;
+}
+
+.pipe-daily-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.5px;
+}
+
+.pipe-daily-table th,
+.pipe-daily-table td {
+  padding: 8px 10px;
+  white-space: nowrap;
+}
+
+.pipe-daily-table th.num,
+.pipe-daily-table td.num {
+  text-align: right;
+}
+
+.pipe-daily-row {
+  cursor: pointer;
+  transition: background 0.14s ease;
+}
+
+.pipe-daily-row:hover {
+  background: rgba(56, 189, 248, 0.08);
+}
+
+.pipe-daily-row-active {
+  background: rgba(56, 189, 248, 0.16);
+}
+
+.pipe-daily-amber {
+  color: #fbbf24;
+  font-weight: 600;
+}
+
+.pipe-daily-sub {
+  font-size: 11px;
+  font-weight: 400;
+}
+
+.pipe-daily-total td {
+  border-top: 1px solid rgba(100, 116, 139, 0.45);
+  background: rgba(15, 23, 42, 0.55);
+}
+
 .pipe-passport-summary-grid {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
