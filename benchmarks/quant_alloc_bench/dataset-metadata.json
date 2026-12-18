@@ -1,0 +1,9 @@
+{
+  "title": "QuantAllocBench",
+  "id": "REPLACE_WITH_KAGGLE_USERNAME/quant-alloc-bench",
+  "licenses": [
+    {
+      "name": "apache-2.0"
+    }
+  ]
+}
