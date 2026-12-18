@@ -271,6 +271,7 @@ def test_autopilot_zero_target_tail_sweep_bypasses_deadband(tmp_path: Path) -> N
     )
 
     cfg = ap.AutopilotConfig(
+        yield_stack_rebalance_cost_bps=0.0,  # legacy free stack leg: this test pins other rebalance logic
         starting_capital_usd=100_000.0,
         max_yield_stack_weight=0.0,
         rebalance_deadband_pct=10.0,

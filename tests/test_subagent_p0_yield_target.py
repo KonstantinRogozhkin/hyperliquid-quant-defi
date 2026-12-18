@@ -356,6 +356,7 @@ def test_autopilot_cold_start_policy_floor_ramp_and_scoped_remediation_cooldown(
     )
 
     cfg = ap.AutopilotConfig(
+        yield_stack_rebalance_cost_bps=0.0,  # legacy free stack leg: this test pins other rebalance logic
         max_directional_weight=0.0,
         min_rebalance_interval_hours=6.0,
         max_rebalance_step_weight=0.10,

@@ -193,6 +193,7 @@ def test_wave3_autopilot_policy_floor_fast_path_and_anti_ping_pong(tmp_path: Pat
     closes = {c: [100.0 * (0.99 ** i) for i in range(60)] for c in ap.CTA_UNIVERSE}
 
     cfg = ap.AutopilotConfig(
+        yield_stack_rebalance_cost_bps=0.0,  # legacy free stack leg: this test pins other rebalance logic
         min_rebalance_interval_hours=24.0,
         rebalance_deadband_pct=8.0,
         rebalance_l1_deadband_pct=10.0,

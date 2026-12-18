@@ -130,9 +130,9 @@ def test_issuer_cap_breach_forces_switch_only_beyond_tolerance() -> None:
 def test_rebalance_charges_yield_stack_leg_only_when_configured() -> None:
     tgt = {"hyperevm_yield_stack": 0.45, "tier0_lending_reserve": 0.55}
     act = {"hyperevm_yield_stack": 0.50, "tier0_lending_reserve": 0.50}
-    legacy = RebalanceCosts(ap.AutopilotConfig(), {}, 250_000.0)
+    legacy = RebalanceCosts(ap.AutopilotConfig(yield_stack_rebalance_cost_bps=0.0), {}, 250_000.0)
     assert legacy.yield_stack_flow_cost_usd(tgt, act, 250_000.0) == 0.0
-    priced = RebalanceCosts(ap.AutopilotConfig(yield_stack_rebalance_cost_bps=15.0), {}, 250_000.0)
+    priced = RebalanceCosts(ap.AutopilotConfig(), {}, 250_000.0)
     assert priced.yield_stack_flow_cost_usd(tgt, act, 250_000.0) == pytest.approx(12_500.0 * 15.0 / 1e4)
 
 

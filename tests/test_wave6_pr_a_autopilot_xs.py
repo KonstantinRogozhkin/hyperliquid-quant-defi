@@ -324,6 +324,7 @@ def test_autopilot_scoped_cap_remediation_trims_only_breaching_sleeve(tmp_path: 
         },
     )
     cfg = ap.AutopilotConfig(
+        yield_stack_rebalance_cost_bps=0.0,  # legacy free stack leg: this test pins other rebalance logic
         max_directional_weight=0.10,
         min_rebalance_interval_hours=48.0,
         rebalance_deadband_pct=10.0,
