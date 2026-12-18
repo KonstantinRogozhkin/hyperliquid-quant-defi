@@ -52,7 +52,7 @@
  "hl_scanner_pair_history.py": 339,
  "hl_spot_perp_arb.py": 401,
  "hl_spot_perp_backtest.py": 358,
- "hl_stat_arb_paper.py": 3327,
+ "hl_stat_arb_paper.py": 51,
  "hl_strategy_updates.py": 304,
  "hl_tear_sheet.py": 280,
  "hl_telemetry_diagnostics.py": 280,

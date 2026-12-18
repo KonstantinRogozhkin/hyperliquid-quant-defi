@@ -12,6 +12,8 @@ import pytest
 
 from hl_quant import hl_position_spread as ps
 from hl_quant import hl_stat_arb_paper as sa
+# The signal phase resolves the statistics in its own module (the facade only re-exports them).
+from hl_quant.apps.stat_arb import signals as stat_arb_signals
 
 
 def _make_stationary_pair_candles(
@@ -429,8 +431,8 @@ def test_stationarity_filter_requires_simultaneous_adf_and_reversion_prob(
     )
 
     # Case 1: hurst <= 0.45 passes, reversion_prob >= 0.58 passes, BUT adf_tstat > -2.86 -> MUST REJECT (no hurst OR bypass)
-    monkeypatch.setattr(sa, "compute_adf_tstat", lambda _s: -1.50)
-    monkeypatch.setattr(sa, "compute_hurst_exponent", lambda _s: 0.20)
+    monkeypatch.setattr(stat_arb_signals, "compute_adf_tstat", lambda _s: -1.50)
+    monkeypatch.setattr(stat_arb_signals, "compute_hurst_exponent", lambda _s: 0.20)
     monkeypatch.setattr(sa.MeanReversionProbabilityModel, "predict_probability", lambda _self, _f: 0.72)
 
     res_adf_fail = sa.run_stat_arb_paper_tick(
@@ -446,8 +448,8 @@ def test_stationarity_filter_requires_simultaneous_adf_and_reversion_prob(
     assert any("stationarity_fail" in str(r.get("detail") or "") for r in rejs_adf)
 
     # Case 2: adf_tstat <= -2.86 passes AND hurst <= 0.45 passes, BUT reversion_prob = 0.57 < 0.58 -> MUST REJECT
-    monkeypatch.setattr(sa, "compute_adf_tstat", lambda _s: -3.50)
-    monkeypatch.setattr(sa, "compute_hurst_exponent", lambda _s: 0.20)
+    monkeypatch.setattr(stat_arb_signals, "compute_adf_tstat", lambda _s: -3.50)
+    monkeypatch.setattr(stat_arb_signals, "compute_hurst_exponent", lambda _s: 0.20)
     monkeypatch.setattr(sa.MeanReversionProbabilityModel, "predict_probability", lambda _self, _f: 0.57)
 
     res_prob_fail = sa.run_stat_arb_paper_tick(
@@ -463,8 +465,8 @@ def test_stationarity_filter_requires_simultaneous_adf_and_reversion_prob(
     assert any("stationarity_fail" in str(r.get("detail") or "") for r in rejs_prob)
 
     # Case 3: both adf_tstat <= -2.86 AND reversion_prob = 0.60 >= 0.58 -> MUST ENTER without confidence scaling
-    monkeypatch.setattr(sa, "compute_adf_tstat", lambda _s: -3.50)
-    monkeypatch.setattr(sa, "compute_hurst_exponent", lambda _s: 0.65)
+    monkeypatch.setattr(stat_arb_signals, "compute_adf_tstat", lambda _s: -3.50)
+    monkeypatch.setattr(stat_arb_signals, "compute_hurst_exponent", lambda _s: 0.65)
     monkeypatch.setattr(sa.MeanReversionProbabilityModel, "predict_probability", lambda _self, _f: 0.60)
 
     res_pass = sa.run_stat_arb_paper_tick(

@@ -970,7 +970,10 @@ def test_stat_arb_live_candle_fetch_includes_stationarity_lookback_bars(
         seen_lookbacks.append(int(lookback_bars))
         return {}
 
-    monkeypatch.setattr(sa, "_fetch_hourly_closes_by_ts", _fake_fetch)
+    # The tick resolves the fetcher in its own module (the hl_stat_arb_paper facade only re-exports it).
+    from hl_quant.apps.stat_arb import tick as stat_arb_tick
+
+    monkeypatch.setattr(stat_arb_tick, "_fetch_hourly_closes_by_ts", _fake_fetch)
     cfg = sa.StatArbPaperConfig(
         lookback_bars=60,
         stationarity_lookback_bars=168,

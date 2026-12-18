@@ -20,7 +20,7 @@ import sys
 import tempfile
 from typing import Any
 
-from tests.invariants.carry_golden import ENTRYPOINTS, INPUTS_DIR, render_scenario
+from tests.invariants.carry_golden import COVERAGE_FUNCTIONS, ENTRYPOINTS, INPUTS_DIR, render_scenario
 
 
 NETWORK_ATTEMPTS: list[str] = []
@@ -38,7 +38,7 @@ def _block_network() -> None:
 def _tick_ranges() -> dict[str, tuple[str, int, int]]:
     out: dict[str, tuple[str, int, int]] = {}
     for fn_name, mod_name in ENTRYPOINTS.items():
-        fn = getattr(importlib.import_module(mod_name), fn_name)
+        fn = getattr(importlib.import_module(mod_name), COVERAGE_FUNCTIONS.get(fn_name, fn_name))
         lines, start = inspect.getsourcelines(fn)
         out[fn_name] = (inspect.getsourcefile(fn) or "", start, start + len(lines) - 1)
     return out
@@ -71,6 +71,7 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("record_dir", type=Path)
     ap.add_argument("--max-per-call", type=int, default=40)
+    ap.add_argument("--only", default=None, help="re-select only this entrypoint's scenarios (keep the others)")
     ns = ap.parse_args()
     _block_network()
     ranges = _tick_ranges()
@@ -109,10 +110,11 @@ def main() -> None:
 
     # Replace the recorded scenarios; keep the ``__mNN`` mutations (see carry_golden_mutate.py).
     INPUTS_DIR.mkdir(parents=True, exist_ok=True)
+    calls = [ns.only] if ns.only else list(ENTRYPOINTS)
     for old in INPUTS_DIR.glob("*.json"):
-        if "__m" not in old.stem:
+        if "__m" not in old.stem and old.stem.split("__")[0] in calls:
             old.unlink()
-    for call in ENTRYPOINTS:
+    for call in calls:
         pool = [c for c in candidates if c[0] == call]
         union = set().union(*(c[2] for c in pool)) if pool else set()
         covered: set[int] = set()

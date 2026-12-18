@@ -155,6 +155,10 @@
   "all": 1,
   "broad": 1
  },
+ "src/hl_quant/apps/stat_arb/market.py": {
+  "all": 1,
+  "broad": 1
+ },
  "src/hl_quant/apps/testnet_executor/core.py": {
   "all": 1,
   "broad": 1
@@ -322,10 +326,6 @@
  "src/hl_quant/hl_rl_alpha_ensemble.py": {
   "all": 3,
   "broad": 0
- },
- "src/hl_quant/hl_stat_arb_paper.py": {
-  "all": 1,
-  "broad": 1
  },
  "src/hl_quant/hl_strategy_updates.py": {
   "all": 2,
