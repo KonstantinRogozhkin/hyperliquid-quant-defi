@@ -45,7 +45,7 @@
  "hl_portfolio_netting.py": 977,
  "hl_position_spread.py": 817,
  "hl_post_trade_attribution.py": 2044,
- "hl_promoted_alpha_pool.py": 2214,
+ "hl_promoted_alpha_pool.py": 2212,
  "hl_promoted_alpha_pool_paper.py": 132,
  "hl_reconciliation.py": 404,
  "hl_rl_alpha_ensemble.py": 742,

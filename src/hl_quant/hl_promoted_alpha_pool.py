@@ -2100,11 +2100,9 @@ def build_promoted_alphas_view(
         summary["fund_policy_blocked"] = policy_blocked
         # Source OOS metrics from the matching registry, including on the first read after an update.
         by_id = {entry.public_id: entry for entry in reg.models}
-        summary["models"] = [
-            *(
-                {**row, "forward_1d_return_pct": _first_day_return_pct(by_id[pid])}
-                for pid, row in prior_by_id.items()
-            ),
+        summary["models"] = [  # 12-char proof prefix: the API redacts any 64-hex string as a private key
+            *({**row, "proof_hash": str(row.get("proof_hash") or "")[:12] or None,
+               "forward_1d_return_pct": _first_day_return_pct(by_id[pid])} for pid, row in prior_by_id.items()),
             *(_build_model_summary(m, {}, active_signal=False) for m in reg.models if registry_matches and m.status == "retired"),
         ]
         grad = evaluate_promoted_pool_graduation(
