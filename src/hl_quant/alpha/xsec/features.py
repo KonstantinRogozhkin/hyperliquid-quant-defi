@@ -8,7 +8,7 @@ import numpy as np
 
 from hl_quant.alpha.xsec.config import MS_PER_HOUR, XSecAlphaConfig, _int_safe
 from hl_quant.common.num import as_float, opt_finite_float
-from hl_quant.instrument_registry import compute_rolling_btc_betas
+from hl_quant.domain.factors import compute_rolling_btc_betas
 
 
 def _compute_coin_liquidity_cap(

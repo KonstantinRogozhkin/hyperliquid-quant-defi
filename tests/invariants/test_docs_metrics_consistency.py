@@ -54,6 +54,17 @@ def test_doc_job_counts_match_default_scheduler(monkeypatch: pytest.MonkeyPatch)
     assert not stale, f"docs quote stale scheduler job counts (live default = {n_jobs}): {stale}"
 
 
+def test_scheduler_docstring_job_count_matches_default_scheduler(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The ``hl_quant.scheduler`` module docstring quoted 21 UTC jobs long after there were 36."""
+    for key in list(os.environ):
+        if key.startswith("HL_"):
+            monkeypatch.delenv(key, raising=False)
+    from hl_quant import scheduler
+
+    counts = [int(m.group(1)) for m in JOB_RE.finditer(scheduler.__doc__ or "")]
+    assert counts == [len(scheduler.build_job_specs())]
+
+
 def test_doc_route_counts_match_public_api_routes(tmp_path: Path) -> None:
     from hl_quant.api.app import create_app
 

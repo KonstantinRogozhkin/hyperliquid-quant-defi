@@ -2381,7 +2381,14 @@ def load_logged_order_coins(
     max_age_ms: int | None = 24 * 3_600_000,
     now_ms: int | None = None,
 ) -> set[str]:
-    """Collect recent coin symbols recorded in a live MM JSONL audit log (skipping dry-run & stale records)."""
+    """Collect recent coin symbols recorded in a live MM JSONL audit log (skipping dry-run & stale records).
+
+    Window: the log is read backwards (incl. rotated generations) only until a record older than
+    ``cutoff - 15 min`` - the slack absorbs out-of-order ``ts_ms`` of concurrent MM writers; records
+    inside the cutoff are filtered exactly as before. Without any cutoff, every retained record counts.
+    """
+    from hl_quant.common.jsonl_log import iter_jsonl_reverse
+
     coins: set[str] = set()
     if audit_log_path is None or not audit_log_path.is_file():
         return coins
@@ -2391,15 +2398,11 @@ def load_logged_order_coins(
     elif max_age_ms is not None and max_age_ms > 0:
         ref_now = int(now_ms if now_ms is not None else time.time() * 1000)
         cutoff_ms = ref_now - int(max_age_ms)
-    for line in audit_log_path.read_text(encoding="utf-8").splitlines():
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            rec = json.loads(line)
-        except ValueError:
-            continue
-        if not isinstance(rec, dict) or rec.get("mode") == "dry_run":
+    for rec in iter_jsonl_reverse(audit_log_path):
+        scan_ts = safe_int(rec.get("ts_ms"))
+        if cutoff_ms is not None and scan_ts is not None and scan_ts < cutoff_ms - 900_000:
+            break
+        if rec.get("mode") == "dry_run":
             continue
         if cutoff_ms is not None:
             rec_ts = safe_int(rec.get("ts_ms"))
@@ -2419,7 +2422,12 @@ def load_logged_order_oids(audit_log_path: Path | None) -> set[int]:
 
     Handles both executor records (``orders[].response`` / ``orders[].oid``) and flat MM records
     (top-level ``oid``); dry-run records are skipped because their ids are simulated.
+    Window: the newest ``MM_AUDIT_LOG.scan_bytes()`` (``HL_AUDIT_OID_SCAN_MB``, 16 MiB ~ 1.5 days of
+    MM events; the whole executor log) across rotated generations. A resting MM order's id is logged
+    at its last placement/modify, and the DMS + exit cleanup cancel MM orders when a session ends.
     """
+    from hl_quant.common.jsonl_log import MM_AUDIT_LOG, iter_jsonl_reverse
+
     oids: set[int] = set()
     if audit_log_path is None or not audit_log_path.is_file():
         return oids
@@ -2432,15 +2440,8 @@ def load_logged_order_oids(audit_log_path: Path | None) -> set[int]:
         if oid > 0:
             oids.add(oid)
 
-    for line in audit_log_path.read_text(encoding="utf-8").splitlines():
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            rec = json.loads(line)
-        except ValueError:
-            continue
-        if not isinstance(rec, dict) or rec.get("mode") == "dry_run":
+    for rec in iter_jsonl_reverse(audit_log_path, max_bytes=MM_AUDIT_LOG.scan_bytes()):
+        if rec.get("mode") == "dry_run":
             continue
         if rec.get("oid") is not None:
             _add(rec.get("oid"))
@@ -3066,43 +3067,31 @@ def reanchor_hwm_after_flatten(
     ):
         return stored_hwm, False
 
-    live_records: list[dict[str, Any]] = []
+    from hl_quant.common.jsonl_log import iter_jsonl_reverse
+
+    # Window: the newest live cycle record plus the unbroken drawdown-flatten streak behind it. The
+    # reverse scan (incl. rotated generations) stops at the first live non-flatten record, so it reads
+    # exactly the records the streak start depends on - never fewer - however long the streak is.
+    in_streak = False
+    streak_start_ms: int | None = None
     try:
-        lines = audit_log_path.read_text(encoding="utf-8").splitlines()
+        for rec in iter_jsonl_reverse(audit_log_path):
+            if not (
+                rec.get("mode") != "dry_run"
+                and rec.get("event") != "spot_to_perp_collateral_transfer"
+                and ("violations" in rec or "derisk_mode" in rec or "placed_count" in rec or "drawdown_pct" in rec)
+            ):
+                continue
+            if not _is_drawdown_flatten_record(rec):
+                break
+            in_streak = True
+            ts_val = safe_int(rec.get("ts_ms"))
+            if ts_val is not None and ts_val > 0:
+                streak_start_ms = ts_val if streak_start_ms is None else min(streak_start_ms, ts_val)
     except OSError:
         return stored_hwm, False
-    for line in lines:
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            rec = json.loads(line)
-        except ValueError:
-            continue
-        if (
-            isinstance(rec, dict)
-            and rec.get("mode") != "dry_run"
-            and rec.get("event") != "spot_to_perp_collateral_transfer"
-            and (
-                "violations" in rec
-                or "derisk_mode" in rec
-                or "placed_count" in rec
-                or "drawdown_pct" in rec
-            )
-        ):
-            live_records.append(rec)
-
-    if not live_records or not _is_drawdown_flatten_record(live_records[-1]):
+    if not in_streak:
         return stored_hwm, False
-
-    streak_start_ms: int | None = None
-    for idx in range(len(live_records) - 1, -1, -1):
-        rec = live_records[idx]
-        if not _is_drawdown_flatten_record(rec):
-            break
-        ts_val = safe_int(rec.get("ts_ms"))
-        if ts_val is not None and ts_val > 0:
-            streak_start_ms = ts_val if streak_start_ms is None else min(streak_start_ms, ts_val)
 
     if streak_start_ms is None or (int(now_ms) - streak_start_ms) < float(cooldown_hours) * 3_600_000.0:
         return stored_hwm, False
@@ -5341,10 +5330,10 @@ def execute_rebalance_cycle(
         }
 
     if audit_log_path is not None:
-        audit_log_path.parent.mkdir(parents=True, exist_ok=True)
-        record = {"ts_ms": now_ms or int(time.time() * 1000), **summary}
-        with audit_log_path.open("a", encoding="utf-8") as fh:
-            fh.write(json.dumps(record, default=str) + "\n")
+        from hl_quant.common.jsonl_log import EXECUTOR_AUDIT_LOG
+
+        # flock-serialised, fsynced, rotated past HL_EXECUTOR_AUDIT_MAX_MB (64 MiB ~ a decade of cycles).
+        EXECUTOR_AUDIT_LOG.append(audit_log_path, [{"ts_ms": now_ms or int(time.time() * 1000), **summary}])
     return summary
 
 

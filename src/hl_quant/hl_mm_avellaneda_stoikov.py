@@ -1952,22 +1952,21 @@ def run_live_mm_session(
                             is_dry = isinstance(adapter, DryRunAdapter) or (
                                 isinstance(resp, dict) and resp.get("mode") == "dry_run"
                             )
-                            audit_log_path.parent.mkdir(parents=True, exist_ok=True)
-                            with audit_log_path.open("a", encoding="utf-8") as fh:
-                                fh.write(
-                                    json.dumps(
-                                        {
-                                            "ts_ms": now_ms,
-                                            "mode": "dry_run" if is_dry else "rest_live",
-                                            "coin": coin,
-                                            "status": status,
-                                            "oid": oid,
-                                            "order": order.to_dict(),
-                                        },
-                                        default=str,
-                                    )
-                                    + "\n"
-                                )
+                            from hl_quant.common.jsonl_log import MM_AUDIT_LOG
+
+                            MM_AUDIT_LOG.append(
+                                audit_log_path,
+                                [
+                                    {
+                                        "ts_ms": now_ms,
+                                        "mode": "dry_run" if is_dry else "rest_live",
+                                        "coin": coin,
+                                        "status": status,
+                                        "oid": oid,
+                                        "order": order.to_dict(),
+                                    }
+                                ],
+                            )
 
             quote_rows.append(
                 {
@@ -2117,24 +2116,23 @@ def run_live_mm_session(
                             or isinstance(adapter, DryRunAdapter)
                             or (isinstance(flat_resp, dict) and flat_resp.get("mode") == "dry_run")
                         )
-                        audit_log_path.parent.mkdir(parents=True, exist_ok=True)
-                        with audit_log_path.open("a", encoding="utf-8") as fh:
-                            fh.write(
-                                json.dumps(
-                                    {
-                                        "ts_ms": int(time.time() * 1000),
-                                        "mode": "dry_run" if is_dry_flat else "rest_flatten_ioc",
-                                        "action": "rest_flatten_ioc",
-                                        "coin": coin,
-                                        "oid": _extract_order_oid(flat_resp)[0],
-                                        "status": "flatten",
-                                        "filled_sz": filled_sz,
-                                        "order": flat_ord.to_dict(),
-                                    },
-                                    default=str,
-                                )
-                                + "\n"
-                            )
+                        from hl_quant.common.jsonl_log import MM_AUDIT_LOG
+
+                        MM_AUDIT_LOG.append(
+                            audit_log_path,
+                            [
+                                {
+                                    "ts_ms": int(time.time() * 1000),
+                                    "mode": "dry_run" if is_dry_flat else "rest_flatten_ioc",
+                                    "action": "rest_flatten_ioc",
+                                    "coin": coin,
+                                    "oid": _extract_order_oid(flat_resp)[0],
+                                    "status": "flatten",
+                                    "filled_sz": filled_sz,
+                                    "order": flat_ord.to_dict(),
+                                }
+                            ],
+                        )
                 except Exception as exc:
                     # Intentional broad catch: exchange SDK may raise arbitrary errors; shutdown must continue to schedule_cancel.
                     logger.warning(
@@ -2895,24 +2893,23 @@ async def _sync_coin_quotes_atomic(
                 is_dry = isinstance(adapter, DryRunAdapter) or (
                     isinstance(resp, dict) and resp.get("mode") == "dry_run"
                 )
-                audit_log_path.parent.mkdir(parents=True, exist_ok=True)
-                with audit_log_path.open("a", encoding="utf-8") as fh:
-                    fh.write(
-                        json.dumps(
-                            {
-                                "ts_ms": recv_ms,
-                                "mode": "dry_run" if is_dry else "ws_modify",
-                                "action": "ws_modify",
-                                "coin": coin,
-                                "prev_oid": prev_oid,
-                                "oid": new_oid,
-                                "status": status,
-                                "order": order.to_dict(),
-                            },
-                            default=str,
-                        )
-                        + "\n"
-                    )
+                from hl_quant.common.jsonl_log import MM_AUDIT_LOG
+
+                MM_AUDIT_LOG.append(
+                    audit_log_path,
+                    [
+                        {
+                            "ts_ms": recv_ms,
+                            "mode": "dry_run" if is_dry else "ws_modify",
+                            "action": "ws_modify",
+                            "coin": coin,
+                            "prev_oid": prev_oid,
+                            "oid": new_oid,
+                            "status": status,
+                            "order": order.to_dict(),
+                        }
+                    ],
+                )
 
     placed = 0
     if to_place:
@@ -2968,23 +2965,22 @@ async def _sync_coin_quotes_atomic(
                 is_dry = isinstance(adapter, DryRunAdapter) or (
                     isinstance(resp, dict) and resp.get("mode") == "dry_run"
                 )
-                audit_log_path.parent.mkdir(parents=True, exist_ok=True)
-                with audit_log_path.open("a", encoding="utf-8") as fh:
-                    fh.write(
-                        json.dumps(
-                            {
-                                "ts_ms": recv_ms,
-                                "mode": "dry_run" if is_dry else "ws_bulk",
-                                "action": "ws_bulk",
-                                "coin": coin,
-                                "oid": oid,
-                                "status": status,
-                                "order": order.to_dict(),
-                            },
-                            default=str,
-                        )
-                        + "\n"
-                    )
+                from hl_quant.common.jsonl_log import MM_AUDIT_LOG
+
+                MM_AUDIT_LOG.append(
+                    audit_log_path,
+                    [
+                        {
+                            "ts_ms": recv_ms,
+                            "mode": "dry_run" if is_dry else "ws_bulk",
+                            "action": "ws_bulk",
+                            "coin": coin,
+                            "oid": oid,
+                            "status": status,
+                            "order": order.to_dict(),
+                        }
+                    ],
+                )
 
     if attempts_out is not None:
         attempts_out.append(api_attempts)
@@ -3927,24 +3923,23 @@ async def run_multi_coin_mm_ws_session(
                                 or isinstance(adapter, DryRunAdapter)
                                 or (isinstance(flat_resp, dict) and flat_resp.get("mode") == "dry_run")
                             )
-                            audit_log_path.parent.mkdir(parents=True, exist_ok=True)
-                            with audit_log_path.open("a", encoding="utf-8") as fh:
-                                fh.write(
-                                    json.dumps(
-                                        {
-                                            "ts_ms": int(time.time() * 1000),
-                                            "mode": "dry_run" if is_dry_flat else "ws_flatten_ioc",
-                                            "action": "ws_flatten_ioc",
-                                            "coin": c_name,
-                                            "oid": _extract_order_oid(flat_resp)[0],
-                                            "status": "flatten",
-                                            "filled_sz": filled_sz,
-                                            "order": flat_ord.to_dict(),
-                                        },
-                                        default=str,
-                                    )
-                                    + "\n"
-                                )
+                            from hl_quant.common.jsonl_log import MM_AUDIT_LOG
+
+                            MM_AUDIT_LOG.append(
+                                audit_log_path,
+                                [
+                                    {
+                                        "ts_ms": int(time.time() * 1000),
+                                        "mode": "dry_run" if is_dry_flat else "ws_flatten_ioc",
+                                        "action": "ws_flatten_ioc",
+                                        "coin": c_name,
+                                        "oid": _extract_order_oid(flat_resp)[0],
+                                        "status": "flatten",
+                                        "filled_sz": filled_sz,
+                                        "order": flat_ord.to_dict(),
+                                    }
+                                ],
+                            )
                     except Exception as exc:
                         # Intentional broad catch: exchange SDK may raise arbitrary errors; shutdown must continue for remaining coins.
                         logger.warning(

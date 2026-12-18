@@ -88,14 +88,18 @@ def estimate_carry_half_life_hours(
 
 
 def hours_to_next_cex_settlement(
-    now_utc: datetime | int | float | None = None,
+    now_utc: datetime | int | float,
     *,
     interval_hours: float = 8.0,
 ) -> float:
-    """Return hours remaining until the next CEX funding settlement (default 8h: 00:00, 08:00, 16:00 UTC)."""
+    """Return hours remaining until the next CEX funding settlement (default 8h: 00:00, 08:00, 16:00 UTC).
+
+    ``now_utc`` is the tick time (datetime, epoch seconds or epoch ms); it is required so replays never
+    depend on the wall clock.
+    """
     if now_utc is None:
-        dt = datetime.now(tz=timezone.utc)
-    elif isinstance(now_utc, (int, float)):
+        raise TypeError("hours_to_next_cex_settlement requires now_utc (the tick time)")
+    if isinstance(now_utc, (int, float)):
         val = float(now_utc)
         if val > 1e12:
             val /= 1000.0

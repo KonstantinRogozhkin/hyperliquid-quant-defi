@@ -42,9 +42,11 @@ def _clear_hl_env(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def _scheduler_param_names_in_code() -> set[str]:
     """Static set of env names the scheduler resolves through the YAML-backed helpers."""
-    src = Path(sched.__file__).read_text(encoding="utf-8")
+    # The facade re-exports; the helpers are called in the ``hl_quant.scheduling`` package.
+    pkg_dir = Path(sched.__file__).with_name("scheduling")
+    trees = [ast.parse(p.read_text(encoding="utf-8")) for p in sorted(pkg_dir.glob("*.py"))]
     names: set[str] = set()
-    for node in ast.walk(ast.parse(src)):
+    for node in (n for tree in trees for n in ast.walk(tree)):
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in _PARAM_HELPERS:
             for sub in ast.walk(node):
                 if isinstance(sub, ast.Constant) and isinstance(sub.value, str) and _ENV_RE.match(sub.value):

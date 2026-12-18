@@ -12,7 +12,7 @@ from typing import Any
 
 from hl_quant.common.frames import string_records
 from hl_quant.common.io import dict_or_empty
-from hl_quant.hl_analytics_risk import _read_parquet_cached
+from hl_quant.common.parquet import read_parquet_cached as _read_parquet_cached
 from hl_quant.hl_diagnostics_doctor import canonical_strategy_id
 from hl_quant.diagnostics.telemetry._shared import (
     _clean_str,

@@ -24,7 +24,6 @@ import time
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from hl_quant.common.io import write_json_atomic
 from hl_quant.common.num import as_float, as_int, opt_finite_float
 
 # Legacy private aliases kept for backward-compatible re-exports
@@ -32,7 +31,6 @@ from hl_quant.common.num import as_float, as_int, opt_finite_float
 _f = as_float
 _opt_f = opt_finite_float
 _int_safe = as_int
-_atomic_write_json = write_json_atomic
 
 __all__ = [
     "MS_PER_HOUR",
@@ -843,11 +841,12 @@ class InstrumentRegistry:
                     reg._specs[spec.symbol] = spec
         return reg
 
-    def save_json(self, path: Path) -> None:
-        write_json_atomic(Path(path), self.to_snapshot_dict())
-
     @classmethod
     def load_json(cls, path: Path) -> InstrumentRegistry:
+        """Deprecated read-only alias of :func:`hl_quant.storage.snapshots.load_instrument_registry`.
+
+        Kept for ``scripts/ops/run_hl_low_latency_runner.py``; new code loads through ``storage``.
+        """
         p = Path(path)
         if not p.is_file():
             return cls()

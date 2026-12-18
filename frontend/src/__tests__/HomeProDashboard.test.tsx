@@ -212,6 +212,40 @@ it("re-reads the account while Home stays open and drops the snapshot if a refre
   expect(screen.getAllByText("No data yet")).toHaveLength(3);
 });
 
+it("stops polling the wallet account while the tab is hidden and resumes when it is visible again", async () => {
+  vi.useFakeTimers();
+  let visibility: DocumentVisibilityState = "visible";
+  Object.defineProperty(document, "visibilityState", { configurable: true, get: () => visibility });
+  const setVisibility = (next: DocumentVisibilityState) => {
+    visibility = next;
+    document.dispatchEvent(new Event("visibilitychange"));
+  };
+  try {
+    const fetchMock = vi.fn(async (_url: string) => new Response(JSON.stringify(account()), { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+    render(<LangProvider><HomeWalletCard session={session} onNavigate={() => undefined} /></LangProvider>);
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    // Hidden: no request to /api/v1/live/account (each one fans out to Hyperliquid) for several intervals.
+    await act(async () => { setVisibility("hidden"); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(HOME_ACCOUNT_REFRESH_MS * 5); });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    // Visible again: one catch-up read, then the regular interval resumes.
+    await act(async () => { setVisibility("visible"); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    await act(async () => { await vi.advanceTimersByTimeAsync(HOME_ACCOUNT_REFRESH_MS); });
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(String(fetchMock.mock.calls[2][0])).toContain("/api/v1/live/account?");
+  } finally {
+    setVisibility("visible");
+    // Drop the instance override so later tests see jsdom's own `visibilityState` again.
+    delete (document as unknown as { visibilityState?: DocumentVisibilityState }).visibilityState;
+  }
+});
+
 it("never labels an almost-spent loss buffer as safe in normal mode", () => {
   vi.useFakeTimers();
   vi.setSystemTime(stamp);

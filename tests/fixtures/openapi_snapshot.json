@@ -48,6 +48,222 @@
           "title": "ActiveAnomalyModel",
           "type": "object"
         },
+        "AnalyticsCorrelationModel": {
+          "additionalProperties": true,
+          "properties": {
+            "ids": {
+              "items": {
+                "type": "string"
+              },
+              "title": "Ids",
+              "type": "array"
+            },
+            "labels": {
+              "anyOf": [
+                {
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Labels"
+            },
+            "matrix": {
+              "items": {
+                "items": {
+                  "anyOf": [
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "type": "array"
+              },
+              "title": "Matrix",
+              "type": "array"
+            },
+            "overlap_days": {
+              "title": "Overlap Days",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "ids",
+            "matrix",
+            "overlap_days"
+          ],
+          "title": "AnalyticsCorrelationModel",
+          "type": "object"
+        },
+        "AnalyticsResponse": {
+          "additionalProperties": true,
+          "description": "``/api/v1/analytics`` (``AnalyticsPayload``): desk leaderboard, curves, correlation and risk.",
+          "properties": {
+            "correlation": {
+              "$ref": "#/components/schemas/AnalyticsCorrelationModel"
+            },
+            "curves": {
+              "additionalProperties": {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              "title": "Curves",
+              "type": "object"
+            },
+            "deploy_epoch": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/DeployEpochModel"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "generated_at_utc": {
+              "title": "Generated At Utc",
+              "type": "string"
+            },
+            "leaderboard": {
+              "items": {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              "title": "Leaderboard",
+              "type": "array"
+            },
+            "market_exposure": {
+              "additionalProperties": {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              "title": "Market Exposure",
+              "type": "object"
+            },
+            "methodology": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Methodology"
+            },
+            "risk_exposure": {
+              "$ref": "#/components/schemas/AnalyticsRiskExposureModel"
+            },
+            "strategy_readiness": {
+              "anyOf": [
+                {
+                  "items": {
+                    "additionalProperties": true,
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Strategy Readiness"
+            },
+            "tier0_benchmark": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Tier0 Benchmark"
+            },
+            "window": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Window"
+            },
+            "window_applied": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Window Applied"
+            }
+          },
+          "required": [
+            "generated_at_utc",
+            "leaderboard",
+            "curves",
+            "correlation",
+            "market_exposure",
+            "risk_exposure"
+          ],
+          "title": "AnalyticsResponse",
+          "type": "object"
+        },
+        "AnalyticsRiskExposureModel": {
+          "additionalProperties": true,
+          "properties": {
+            "asset_tier_concentration": {
+              "items": {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              "title": "Asset Tier Concentration",
+              "type": "array"
+            },
+            "leverage_by_strategy": {
+              "items": {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              "title": "Leverage By Strategy",
+              "type": "array"
+            },
+            "total_nav_guard_triggers": {
+              "title": "Total Nav Guard Triggers",
+              "type": "integer"
+            },
+            "venue_concentration": {
+              "items": {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              "title": "Venue Concentration",
+              "type": "array"
+            }
+          },
+          "required": [
+            "leverage_by_strategy",
+            "venue_concentration",
+            "asset_tier_concentration",
+            "total_nav_guard_triggers"
+          ],
+          "title": "AnalyticsRiskExposureModel",
+          "type": "object"
+        },
         "ApiTokenCreateBody": {
           "properties": {
             "ttl_days": {
@@ -130,6 +346,30 @@
             "root_cause"
           ],
           "title": "BridgeOffenderModel",
+          "type": "object"
+        },
+        "BuildInfoModel": {
+          "additionalProperties": true,
+          "properties": {
+            "built_at": {
+              "title": "Built At",
+              "type": "string"
+            },
+            "service": {
+              "title": "Service",
+              "type": "string"
+            },
+            "sha": {
+              "title": "Sha",
+              "type": "string"
+            }
+          },
+          "required": [
+            "service",
+            "sha",
+            "built_at"
+          ],
+          "title": "BuildInfoModel",
           "type": "object"
         },
         "DeployEpochModel": {
@@ -834,6 +1074,111 @@
           "title": "DoctorSummaryModel",
           "type": "object"
         },
+        "FundPortfolioHealthModel": {
+          "additionalProperties": true,
+          "description": "One virtual fund portfolio of the last portfolio run (``hl_portfolios/last_run.json`` + its state).",
+          "properties": {
+            "below_hwm_pct": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Below Hwm Pct"
+            },
+            "last_tick_ms": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Last Tick Ms"
+            },
+            "net_equity_usd": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Net Equity Usd"
+            },
+            "net_return_pct": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Net Return Pct"
+            },
+            "status": {
+              "title": "Status",
+              "type": "string"
+            },
+            "tick_seconds": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Tick Seconds"
+            }
+          },
+          "required": [
+            "status",
+            "last_tick_ms",
+            "net_equity_usd",
+            "net_return_pct",
+            "below_hwm_pct",
+            "tick_seconds"
+          ],
+          "title": "FundPortfolioHealthModel",
+          "type": "object"
+        },
+        "FundPortfoliosSummaryModel": {
+          "additionalProperties": true,
+          "description": "``fund_portfolios`` of ``/overview``: ``None`` before the first portfolio run.",
+          "properties": {
+            "last_run_ms": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Last Run Ms"
+            },
+            "portfolios": {
+              "additionalProperties": {
+                "$ref": "#/components/schemas/FundPortfolioHealthModel"
+              },
+              "title": "Portfolios",
+              "type": "object"
+            }
+          },
+          "required": [
+            "last_run_ms",
+            "portfolios"
+          ],
+          "title": "FundPortfoliosSummaryModel",
+          "type": "object"
+        },
         "HTTPValidationError": {
           "properties": {
             "detail": {
@@ -1011,6 +1356,1507 @@
           "title": "MmDiagnosticsResponse",
           "type": "object"
         },
+        "OverviewResponse": {
+          "additionalProperties": true,
+          "description": "``/api/v1/overview`` (``OverviewPayload``): the full desk snapshot.\n\n``?include=summary,anomalies,scheduler,payback`` returns a subset of these keys (always with\n``build_info`` and ``system_health_flags``). Strategy paper states and many diagnostics blocks are\npassed through as objects; only the cross-cutting blocks are typed here.",
+          "properties": {
+            "active_anomalies": {
+              "anyOf": [
+                {
+                  "items": {
+                    "$ref": "#/components/schemas/ActiveAnomalyModel"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Active Anomalies"
+            },
+            "artifact_freshness": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Artifact Freshness"
+            },
+            "attribution": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Attribution"
+            },
+            "autopilot": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Autopilot"
+            },
+            "autopilot_trial": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Autopilot Trial"
+            },
+            "autopilot_watch": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Autopilot Watch"
+            },
+            "build_info": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/BuildInfoModel"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "circuit_breaker": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Circuit Breaker"
+            },
+            "fund_portfolios": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/FundPortfoliosSummaryModel"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "generated_at_utc": {
+              "title": "Generated At Utc",
+              "type": "string"
+            },
+            "paper": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Paper"
+            },
+            "payback": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/PaybackResponse"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "reconciliation": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Reconciliation"
+            },
+            "system_health_flags": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/SystemHealthFlagsModel"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "testnet_alo_live": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Testnet Alo Live"
+            },
+            "testnet_risk": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Testnet Risk"
+            },
+            "worker_status": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Worker Status"
+            }
+          },
+          "required": [
+            "generated_at_utc"
+          ],
+          "title": "OverviewResponse",
+          "type": "object"
+        },
+        "PaybackGoLiveGateModel": {
+          "additionalProperties": true,
+          "properties": {
+            "criteria": {
+              "items": {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              "title": "Criteria",
+              "type": "array"
+            },
+            "passed_count": {
+              "title": "Passed Count",
+              "type": "integer"
+            },
+            "readiness_pct": {
+              "title": "Readiness Pct",
+              "type": "number"
+            },
+            "ready_for_mainnet": {
+              "title": "Ready For Mainnet",
+              "type": "boolean"
+            },
+            "summary_en": {
+              "title": "Summary En",
+              "type": "string"
+            },
+            "summary_ru": {
+              "title": "Summary Ru",
+              "type": "string"
+            },
+            "total_count": {
+              "title": "Total Count",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "ready_for_mainnet",
+            "passed_count",
+            "total_count",
+            "readiness_pct",
+            "summary_en",
+            "summary_ru",
+            "criteria"
+          ],
+          "title": "PaybackGoLiveGateModel",
+          "type": "object"
+        },
+        "PaybackResponse": {
+          "additionalProperties": true,
+          "description": "``/api/v1/payback`` (``PaybackPayload``); also the ``payback`` block of ``/overview``.",
+          "properties": {
+            "boros_locks": {
+              "anyOf": [
+                {
+                  "items": {
+                    "additionalProperties": true,
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Boros Locks"
+            },
+            "churn_detectors": {
+              "items": {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              "title": "Churn Detectors",
+              "type": "array"
+            },
+            "closed_summary": {
+              "anyOf": [
+                {
+                  "items": {
+                    "additionalProperties": true,
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Closed Summary"
+            },
+            "generated_at_utc": {
+              "title": "Generated At Utc",
+              "type": "string"
+            },
+            "go_live_gate": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/PaybackGoLiveGateModel"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "open_positions": {
+              "items": {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              "title": "Open Positions",
+              "type": "array"
+            },
+            "primary_strategy_id": {
+              "title": "Primary Strategy Id",
+              "type": "string"
+            },
+            "recent_closed_deals": {
+              "anyOf": [
+                {
+                  "items": {
+                    "additionalProperties": true,
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Recent Closed Deals"
+            },
+            "strategies": {
+              "items": {
+                "$ref": "#/components/schemas/PaybackStrategyRowModel"
+              },
+              "title": "Strategies",
+              "type": "array"
+            }
+          },
+          "required": [
+            "generated_at_utc",
+            "primary_strategy_id",
+            "strategies",
+            "open_positions",
+            "churn_detectors"
+          ],
+          "title": "PaybackResponse",
+          "type": "object"
+        },
+        "PaybackStrategyRowModel": {
+          "additionalProperties": true,
+          "properties": {
+            "alpha_price_pnl_by_sleeve_usd": {
+              "anyOf": [
+                {
+                  "additionalProperties": {
+                    "type": "number"
+                  },
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Alpha Price Pnl By Sleeve Usd"
+            },
+            "alpha_price_pnl_usd": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Alpha Price Pnl Usd"
+            },
+            "ongoing_fee_burn_per_day_usd": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Ongoing Fee Burn Per Day Usd"
+            },
+            "strategy_id": {
+              "title": "Strategy Id",
+              "type": "string"
+            }
+          },
+          "required": [
+            "strategy_id"
+          ],
+          "title": "PaybackStrategyRowModel",
+          "type": "object"
+        },
+        "PortfolioBenchmarkModel": {
+          "additionalProperties": true,
+          "properties": {
+            "apr_pct": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Apr Pct"
+            },
+            "curve": {
+              "$ref": "#/components/schemas/PortfolioCurveModel"
+            },
+            "id": {
+              "title": "Id",
+              "type": "string"
+            },
+            "kind": {
+              "title": "Kind",
+              "type": "string"
+            },
+            "name": {
+              "title": "Name",
+              "type": "string"
+            },
+            "return_pct": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Return Pct"
+            }
+          },
+          "required": [
+            "id",
+            "name",
+            "kind",
+            "return_pct",
+            "curve"
+          ],
+          "title": "PortfolioBenchmarkModel",
+          "type": "object"
+        },
+        "PortfolioCompareResponse": {
+          "additionalProperties": true,
+          "description": "``/api/v1/portfolios`` (``PortfolioComparePayload``): every running portfolio side by side.",
+          "properties": {
+            "benchmarks": {
+              "items": {
+                "$ref": "#/components/schemas/PortfolioBenchmarkModel"
+              },
+              "title": "Benchmarks",
+              "type": "array"
+            },
+            "gaps": {
+              "items": {
+                "type": "string"
+              },
+              "title": "Gaps",
+              "type": "array"
+            },
+            "generated_at_utc": {
+              "title": "Generated At Utc",
+              "type": "string"
+            },
+            "portfolios": {
+              "items": {
+                "$ref": "#/components/schemas/PortfolioCompareRowModel"
+              },
+              "title": "Portfolios",
+              "type": "array"
+            },
+            "stale_after_hours": {
+              "title": "Stale After Hours",
+              "type": "number"
+            },
+            "summary": {
+              "$ref": "#/components/schemas/PortfolioCompareSummaryModel"
+            },
+            "trial": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Trial"
+            }
+          },
+          "required": [
+            "generated_at_utc",
+            "stale_after_hours",
+            "summary",
+            "portfolios",
+            "benchmarks",
+            "trial",
+            "gaps"
+          ],
+          "title": "PortfolioCompareResponse",
+          "type": "object"
+        },
+        "PortfolioCompareRowModel": {
+          "additionalProperties": true,
+          "description": "One running portfolio on the comparison page (``PortfolioCompareRow``).",
+          "properties": {
+            "apy_pct": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Apy Pct"
+            },
+            "category": {
+              "title": "Category",
+              "type": "string"
+            },
+            "current_drawdown_pct": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Current Drawdown Pct"
+            },
+            "curve": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/PortfolioCurveModel"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "days_tracked": {
+              "title": "Days Tracked",
+              "type": "integer"
+            },
+            "equity_usd": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Equity Usd"
+            },
+            "excess_vs_tier0_pct": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Excess Vs Tier0 Pct"
+            },
+            "fund_weight_pct": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Fund Weight Pct"
+            },
+            "gross_exposure_usd": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Gross Exposure Usd"
+            },
+            "group": {
+              "title": "Group",
+              "type": "string"
+            },
+            "id": {
+              "title": "Id",
+              "type": "string"
+            },
+            "is_experimental": {
+              "title": "Is Experimental",
+              "type": "boolean"
+            },
+            "last_update_ms": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Last Update Ms"
+            },
+            "max_drawdown_pct": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Max Drawdown Pct"
+            },
+            "mode": {
+              "title": "Mode",
+              "type": "string"
+            },
+            "name": {
+              "title": "Name",
+              "type": "string"
+            },
+            "net_exposure_usd": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Net Exposure Usd"
+            },
+            "open_pnl_usd": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Open Pnl Usd"
+            },
+            "pnl_basis": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Pnl Basis"
+            },
+            "pnl_usd": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Pnl Usd"
+            },
+            "positions": {
+              "items": {
+                "$ref": "#/components/schemas/PortfolioPositionModel"
+              },
+              "title": "Positions",
+              "type": "array"
+            },
+            "positions_count": {
+              "title": "Positions Count",
+              "type": "integer"
+            },
+            "positions_truncated": {
+              "title": "Positions Truncated",
+              "type": "boolean"
+            },
+            "positive_days_pct": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Positive Days Pct"
+            },
+            "promotion": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/PortfolioPromotionModel"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "return_7d_pct": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Return 7D Pct"
+            },
+            "return_gross_pct": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Return Gross Pct"
+            },
+            "return_pct": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Return Pct"
+            },
+            "sharpe": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Sharpe"
+            },
+            "sortino": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Sortino"
+            },
+            "starting_capital_usd": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Starting Capital Usd"
+            },
+            "status": {
+              "title": "Status",
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "name",
+            "category",
+            "group",
+            "mode",
+            "is_experimental",
+            "status",
+            "last_update_ms",
+            "equity_usd",
+            "pnl_usd",
+            "return_pct",
+            "return_7d_pct",
+            "apy_pct",
+            "excess_vs_tier0_pct",
+            "sharpe",
+            "sortino",
+            "max_drawdown_pct",
+            "current_drawdown_pct",
+            "positive_days_pct",
+            "days_tracked",
+            "fund_weight_pct",
+            "positions_count",
+            "gross_exposure_usd",
+            "net_exposure_usd",
+            "open_pnl_usd",
+            "positions",
+            "positions_truncated",
+            "curve"
+          ],
+          "title": "PortfolioCompareRowModel",
+          "type": "object"
+        },
+        "PortfolioCompareSummaryModel": {
+          "additionalProperties": true,
+          "properties": {
+            "best_id": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Best Id"
+            },
+            "open_positions": {
+              "title": "Open Positions",
+              "type": "integer"
+            },
+            "portfolios": {
+              "title": "Portfolios",
+              "type": "integer"
+            },
+            "running": {
+              "title": "Running",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "portfolios",
+            "running",
+            "open_positions",
+            "best_id"
+          ],
+          "title": "PortfolioCompareSummaryModel",
+          "type": "object"
+        },
+        "PortfolioCurveModel": {
+          "additionalProperties": true,
+          "properties": {
+            "dates": {
+              "items": {
+                "type": "string"
+              },
+              "title": "Dates",
+              "type": "array"
+            },
+            "return_pct": {
+              "items": {
+                "type": "number"
+              },
+              "title": "Return Pct",
+              "type": "array"
+            }
+          },
+          "required": [
+            "dates",
+            "return_pct"
+          ],
+          "title": "PortfolioCurveModel",
+          "type": "object"
+        },
+        "PortfolioDetailResponse": {
+          "additionalProperties": true,
+          "description": "``/api/v1/portfolios/{portfolio_id}`` (``PortfolioDetailPayload``): one fund portfolio in full.",
+          "properties": {
+            "id": {
+              "title": "Id",
+              "type": "string"
+            },
+            "is_primary": {
+              "title": "Is Primary",
+              "type": "boolean"
+            },
+            "portfolio_id": {
+              "title": "Portfolio Id",
+              "type": "string"
+            },
+            "rebalances": {
+              "items": {
+                "$ref": "#/components/schemas/PortfolioRebalanceRecordModel"
+              },
+              "title": "Rebalances",
+              "type": "array"
+            },
+            "risk_watch": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Risk Watch"
+            },
+            "row": {
+              "$ref": "#/components/schemas/PortfolioCompareRowModel"
+            },
+            "spec": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/PortfolioDetailSpecModel"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "state": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/PortfolioDetailStateModel"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "ticks": {
+              "items": {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              "title": "Ticks",
+              "type": "array"
+            }
+          },
+          "required": [
+            "id",
+            "portfolio_id",
+            "is_primary",
+            "spec",
+            "row",
+            "state",
+            "risk_watch",
+            "ticks",
+            "rebalances"
+          ],
+          "title": "PortfolioDetailResponse",
+          "type": "object"
+        },
+        "PortfolioDetailSpecModel": {
+          "additionalProperties": true,
+          "properties": {
+            "allocator": {
+              "title": "Allocator",
+              "type": "string"
+            },
+            "capital_usd": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Capital Usd"
+            },
+            "description": {
+              "title": "Description",
+              "type": "string"
+            },
+            "enabled": {
+              "title": "Enabled",
+              "type": "boolean"
+            },
+            "limits": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Limits"
+            },
+            "name": {
+              "title": "Name",
+              "type": "string"
+            }
+          },
+          "required": [
+            "name",
+            "allocator",
+            "description",
+            "enabled",
+            "capital_usd",
+            "limits"
+          ],
+          "title": "PortfolioDetailSpecModel",
+          "type": "object"
+        },
+        "PortfolioDetailStateModel": {
+          "additionalProperties": true,
+          "description": "Normalized Autopilot state of one fund portfolio; only the fields the portfolio page reads are typed.",
+          "properties": {
+            "actual_weights": {
+              "anyOf": [
+                {
+                  "additionalProperties": {
+                    "type": "number"
+                  },
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Actual Weights"
+            },
+            "last_rebalance_ms": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Last Rebalance Ms"
+            },
+            "last_tick_ms": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Last Tick Ms"
+            },
+            "rebalances_count": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Rebalances Count"
+            },
+            "risk_telemetry": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Risk Telemetry"
+            },
+            "sleeve_allocations_usd": {
+              "anyOf": [
+                {
+                  "additionalProperties": {
+                    "type": "number"
+                  },
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Sleeve Allocations Usd"
+            },
+            "sleeves": {
+              "anyOf": [
+                {
+                  "items": {
+                    "additionalProperties": true,
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Sleeves"
+            },
+            "target_weights": {
+              "anyOf": [
+                {
+                  "additionalProperties": {
+                    "type": "number"
+                  },
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Target Weights"
+            }
+          },
+          "title": "PortfolioDetailStateModel",
+          "type": "object"
+        },
+        "PortfolioPositionModel": {
+          "additionalProperties": true,
+          "description": "One open position in the shared schema of ``/api/v1/portfolios`` (``PortfolioPosition``).",
+          "properties": {
+            "apr_pct": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Apr Pct"
+            },
+            "entry_px": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Entry Px"
+            },
+            "hours_held": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Hours Held"
+            },
+            "label": {
+              "title": "Label",
+              "type": "string"
+            },
+            "live": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Live"
+            },
+            "mark_px": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Mark Px"
+            },
+            "notional_usd": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Notional Usd"
+            },
+            "opened_ms": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Opened Ms"
+            },
+            "pnl_usd": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Pnl Usd"
+            },
+            "side": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Side"
+            },
+            "signed_notional_usd": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Signed Notional Usd"
+            },
+            "venue": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Venue"
+            },
+            "weight_pct": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Weight Pct"
+            }
+          },
+          "required": [
+            "label",
+            "side",
+            "notional_usd",
+            "signed_notional_usd",
+            "entry_px",
+            "mark_px",
+            "pnl_usd",
+            "apr_pct",
+            "hours_held",
+            "opened_ms",
+            "weight_pct",
+            "venue"
+          ],
+          "title": "PortfolioPositionModel",
+          "type": "object"
+        },
+        "PortfolioPromotionModel": {
+          "additionalProperties": true,
+          "description": "Promotion Gate of a virtual ``pf_*`` portfolio against the live fund (read only).",
+          "properties": {
+            "baseline": {
+              "title": "Baseline",
+              "type": "string"
+            },
+            "blockers": {
+              "items": {
+                "type": "string"
+              },
+              "title": "Blockers",
+              "type": "array"
+            },
+            "ci95_usd": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "number"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Ci95 Usd"
+            },
+            "days": {
+              "title": "Days",
+              "type": "integer"
+            },
+            "delta_excess_usd": {
+              "title": "Delta Excess Usd",
+              "type": "number"
+            },
+            "delta_without_best_day_usd": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Delta Without Best Day Usd"
+            },
+            "first_day": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "First Day"
+            },
+            "last_day": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Last Day"
+            },
+            "max_drawdown_pct": {
+              "title": "Max Drawdown Pct",
+              "type": "number"
+            },
+            "mean_daily_delta_usd": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Mean Daily Delta Usd"
+            },
+            "min_days": {
+              "title": "Min Days",
+              "type": "integer"
+            },
+            "ready": {
+              "title": "Ready",
+              "type": "boolean"
+            },
+            "stressed_delta_usd": {
+              "title": "Stressed Delta Usd",
+              "type": "number"
+            }
+          },
+          "required": [
+            "baseline",
+            "days",
+            "min_days",
+            "first_day",
+            "last_day",
+            "delta_excess_usd",
+            "mean_daily_delta_usd",
+            "ci95_usd",
+            "delta_without_best_day_usd",
+            "stressed_delta_usd",
+            "max_drawdown_pct",
+            "ready",
+            "blockers"
+          ],
+          "title": "PortfolioPromotionModel",
+          "type": "object"
+        },
+        "PortfolioRebalanceRecordModel": {
+          "additionalProperties": true,
+          "properties": {
+            "cost_usd": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cost Usd"
+            },
+            "max_drift_pct": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Max Drift Pct"
+            },
+            "observed_at_utc": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Observed At Utc"
+            },
+            "reason": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Reason"
+            },
+            "tick_ms": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Tick Ms"
+            },
+            "trigger_reason": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Trigger Reason"
+            },
+            "turnover_pct": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Turnover Pct"
+            },
+            "turnover_usd": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Turnover Usd"
+            }
+          },
+          "title": "PortfolioRebalanceRecordModel",
+          "type": "object"
+        },
         "ReconciliationBridgeResponse": {
           "additionalProperties": true,
           "properties": {
@@ -1181,6 +3027,68 @@
             }
           },
           "title": "SleeveDeployEpochSummaryModel",
+          "type": "object"
+        },
+        "SystemHealthAlertModel": {
+          "additionalProperties": true,
+          "properties": {
+            "check_id": {
+              "title": "Check Id",
+              "type": "string"
+            },
+            "status": {
+              "title": "Status",
+              "type": "string"
+            },
+            "summary": {
+              "title": "Summary",
+              "type": "string"
+            }
+          },
+          "required": [
+            "check_id",
+            "status",
+            "summary"
+          ],
+          "title": "SystemHealthAlertModel",
+          "type": "object"
+        },
+        "SystemHealthFlagsModel": {
+          "additionalProperties": true,
+          "properties": {
+            "active_alerts": {
+              "items": {
+                "$ref": "#/components/schemas/SystemHealthAlertModel"
+              },
+              "title": "Active Alerts",
+              "type": "array"
+            },
+            "invariants_summary": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Invariants Summary"
+            },
+            "overall_status": {
+              "title": "Overall Status",
+              "type": "string"
+            },
+            "summary": {
+              "$ref": "#/components/schemas/DoctorSummaryModel"
+            }
+          },
+          "required": [
+            "overall_status",
+            "summary",
+            "active_alerts"
+          ],
+          "title": "SystemHealthFlagsModel",
           "type": "object"
         },
         "SystemInvariantModel": {
@@ -1472,6 +3380,75 @@
           "title": "TradeTimelineSnapshotModel",
           "type": "object"
         },
+        "TradesResponse": {
+          "additionalProperties": true,
+          "description": "``/api/v1/trades`` (``TradesPayload``): the closed/open trade journal.",
+          "properties": {
+            "count": {
+              "title": "Count",
+              "type": "integer"
+            },
+            "deploy_epoch": {
+              "$ref": "#/components/schemas/DeployEpochModel"
+            },
+            "duplicate_trade_ids_disambiguated": {
+              "title": "Duplicate Trade Ids Disambiguated",
+              "type": "integer"
+            },
+            "status": {
+              "title": "Status",
+              "type": "string"
+            },
+            "strategy": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Strategy"
+            },
+            "summary_by_strategy": {
+              "additionalProperties": {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              "title": "Summary By Strategy",
+              "type": "object"
+            },
+            "total_available": {
+              "title": "Total Available",
+              "type": "integer"
+            },
+            "trades": {
+              "items": {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              "title": "Trades",
+              "type": "array"
+            },
+            "window": {
+              "title": "Window",
+              "type": "string"
+            }
+          },
+          "required": [
+            "window",
+            "deploy_epoch",
+            "status",
+            "strategy",
+            "count",
+            "total_available",
+            "duplicate_trade_ids_disambiguated",
+            "summary_by_strategy",
+            "trades"
+          ],
+          "title": "TradesResponse",
+          "type": "object"
+        },
         "UniverseSelectorAuditItem": {
           "additionalProperties": true,
           "properties": {
@@ -1538,6 +3515,237 @@
             "active_quoting_uptime_pct"
           ],
           "title": "UniverseSelectorAuditItem",
+          "type": "object"
+        },
+        "V2ArchitectureResponse": {
+          "additionalProperties": true,
+          "description": "``/api/v1/v2/architecture`` (``V2ArchitecturePayload``).",
+          "properties": {
+            "low_latency_runner": {
+              "$ref": "#/components/schemas/V2LowLatencyRunnerSummaryModel"
+            },
+            "market_data_bus": {
+              "$ref": "#/components/schemas/V2MarketDataBusSummaryModel"
+            },
+            "observed_at_utc": {
+              "title": "Observed At Utc",
+              "type": "string"
+            },
+            "order_ledger": {
+              "$ref": "#/components/schemas/V2OrderLedgerSummaryModel"
+            }
+          },
+          "required": [
+            "observed_at_utc",
+            "order_ledger",
+            "market_data_bus",
+            "low_latency_runner"
+          ],
+          "title": "V2ArchitectureResponse",
+          "type": "object"
+        },
+        "V2LowLatencyRunnerSummaryModel": {
+          "additionalProperties": true,
+          "properties": {
+            "active_quotes_count": {
+              "title": "Active Quotes Count",
+              "type": "integer"
+            },
+            "cycle_latency_us": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cycle Latency Us"
+            },
+            "halt_reason": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Halt Reason"
+            },
+            "halted": {
+              "title": "Halted",
+              "type": "boolean"
+            },
+            "mm_quotes_refreshed": {
+              "title": "Mm Quotes Refreshed",
+              "type": "integer"
+            },
+            "observed_at_ms": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Observed At Ms"
+            },
+            "present": {
+              "title": "Present",
+              "type": "boolean"
+            },
+            "stale_quotes_cancelled": {
+              "title": "Stale Quotes Cancelled",
+              "type": "integer"
+            },
+            "status": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Status"
+            }
+          },
+          "required": [
+            "present",
+            "observed_at_ms",
+            "status",
+            "halted",
+            "halt_reason",
+            "mm_quotes_refreshed",
+            "stale_quotes_cancelled",
+            "cycle_latency_us",
+            "active_quotes_count"
+          ],
+          "title": "V2LowLatencyRunnerSummaryModel",
+          "type": "object"
+        },
+        "V2MarketDataBusSummaryModel": {
+          "additionalProperties": true,
+          "properties": {
+            "coins_count": {
+              "title": "Coins Count",
+              "type": "integer"
+            },
+            "dropped_messages": {
+              "title": "Dropped Messages",
+              "type": "integer"
+            },
+            "present": {
+              "title": "Present",
+              "type": "boolean"
+            },
+            "reconnect_count": {
+              "title": "Reconnect Count",
+              "type": "integer"
+            },
+            "seq": {
+              "title": "Seq",
+              "type": "integer"
+            },
+            "stale_coins": {
+              "items": {
+                "type": "string"
+              },
+              "title": "Stale Coins",
+              "type": "array"
+            },
+            "stale_coins_count": {
+              "title": "Stale Coins Count",
+              "type": "integer"
+            },
+            "ts_ms": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Ts Ms"
+            },
+            "ws_connected": {
+              "title": "Ws Connected",
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "present",
+            "seq",
+            "ts_ms",
+            "ws_connected",
+            "reconnect_count",
+            "dropped_messages",
+            "coins_count",
+            "stale_coins_count",
+            "stale_coins"
+          ],
+          "title": "V2MarketDataBusSummaryModel",
+          "type": "object"
+        },
+        "V2OrderLedgerSummaryModel": {
+          "additionalProperties": true,
+          "properties": {
+            "last_reconciliation_breaches_count": {
+              "title": "Last Reconciliation Breaches Count",
+              "type": "integer"
+            },
+            "last_reconciliation_ok": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Last Reconciliation Ok"
+            },
+            "net_positions_count": {
+              "title": "Net Positions Count",
+              "type": "integer"
+            },
+            "observed_at_ms": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Observed At Ms"
+            },
+            "open_orders_count": {
+              "title": "Open Orders Count",
+              "type": "integer"
+            },
+            "present": {
+              "title": "Present",
+              "type": "boolean"
+            },
+            "total_events": {
+              "title": "Total Events",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "present",
+            "observed_at_ms",
+            "total_events",
+            "open_orders_count",
+            "net_positions_count",
+            "last_reconciliation_ok",
+            "last_reconciliation_breaches_count"
+          ],
+          "title": "V2OrderLedgerSummaryModel",
           "type": "object"
         },
         "ValidationError": {
@@ -1668,7 +3876,7 @@
               "content": {
                 "application/json": {
                   "schema": {
-                    "title": "Response Analytics Risk Api V1 Analytics Get"
+                    "$ref": "#/components/schemas/AnalyticsResponse"
                   }
                 }
               },
@@ -2637,7 +4845,7 @@
               "content": {
                 "application/json": {
                   "schema": {
-                    "title": "Response Overview Api V1 Overview Get"
+                    "$ref": "#/components/schemas/OverviewResponse"
                   }
                 }
               },
@@ -2665,9 +4873,7 @@
               "content": {
                 "application/json": {
                   "schema": {
-                    "additionalProperties": true,
-                    "title": "Response Payback Telemetry Api V1 Payback Get",
-                    "type": "object"
+                    "$ref": "#/components/schemas/PaybackResponse"
                   }
                 }
               },
@@ -2686,9 +4892,7 @@
               "content": {
                 "application/json": {
                   "schema": {
-                    "additionalProperties": true,
-                    "title": "Response Portfolios Api V1 Portfolios Get",
-                    "type": "object"
+                    "$ref": "#/components/schemas/PortfolioCompareResponse"
                   }
                 }
               },
@@ -2739,9 +4943,7 @@
               "content": {
                 "application/json": {
                   "schema": {
-                    "additionalProperties": true,
-                    "title": "Response Portfolio Detail Api V1 Portfolios  Portfolio Id  Get",
-                    "type": "object"
+                    "$ref": "#/components/schemas/PortfolioDetailResponse"
                   }
                 }
               },
@@ -3141,9 +5343,7 @@
               "content": {
                 "application/json": {
                   "schema": {
-                    "additionalProperties": true,
-                    "title": "Response Trades Journal Api V1 Trades Get",
-                    "type": "object"
+                    "$ref": "#/components/schemas/TradesResponse"
                   }
                 }
               },
@@ -3269,9 +5469,7 @@
               "content": {
                 "application/json": {
                   "schema": {
-                    "additionalProperties": true,
-                    "title": "Response V2 Architecture Api V1 V2 Architecture Get",
-                    "type": "object"
+                    "$ref": "#/components/schemas/V2ArchitectureResponse"
                   }
                 }
               },
@@ -3388,6 +5586,222 @@
           "title": "ActiveAnomalyModel",
           "type": "object"
         },
+        "AnalyticsCorrelationModel": {
+          "additionalProperties": true,
+          "properties": {
+            "ids": {
+              "items": {
+                "type": "string"
+              },
+              "title": "Ids",
+              "type": "array"
+            },
+            "labels": {
+              "anyOf": [
+                {
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Labels"
+            },
+            "matrix": {
+              "items": {
+                "items": {
+                  "anyOf": [
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "type": "array"
+              },
+              "title": "Matrix",
+              "type": "array"
+            },
+            "overlap_days": {
+              "title": "Overlap Days",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "ids",
+            "matrix",
+            "overlap_days"
+          ],
+          "title": "AnalyticsCorrelationModel",
+          "type": "object"
+        },
+        "AnalyticsResponse": {
+          "additionalProperties": true,
+          "description": "``/api/v1/analytics`` (``AnalyticsPayload``): desk leaderboard, curves, correlation and risk.",
+          "properties": {
+            "correlation": {
+              "$ref": "#/components/schemas/AnalyticsCorrelationModel"
+            },
+            "curves": {
+              "additionalProperties": {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              "title": "Curves",
+              "type": "object"
+            },
+            "deploy_epoch": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/DeployEpochModel"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "generated_at_utc": {
+              "title": "Generated At Utc",
+              "type": "string"
+            },
+            "leaderboard": {
+              "items": {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              "title": "Leaderboard",
+              "type": "array"
+            },
+            "market_exposure": {
+              "additionalProperties": {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              "title": "Market Exposure",
+              "type": "object"
+            },
+            "methodology": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Methodology"
+            },
+            "risk_exposure": {
+              "$ref": "#/components/schemas/AnalyticsRiskExposureModel"
+            },
+            "strategy_readiness": {
+              "anyOf": [
+                {
+                  "items": {
+                    "additionalProperties": true,
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Strategy Readiness"
+            },
+            "tier0_benchmark": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Tier0 Benchmark"
+            },
+            "window": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Window"
+            },
+            "window_applied": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Window Applied"
+            }
+          },
+          "required": [
+            "generated_at_utc",
+            "leaderboard",
+            "curves",
+            "correlation",
+            "market_exposure",
+            "risk_exposure"
+          ],
+          "title": "AnalyticsResponse",
+          "type": "object"
+        },
+        "AnalyticsRiskExposureModel": {
+          "additionalProperties": true,
+          "properties": {
+            "asset_tier_concentration": {
+              "items": {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              "title": "Asset Tier Concentration",
+              "type": "array"
+            },
+            "leverage_by_strategy": {
+              "items": {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              "title": "Leverage By Strategy",
+              "type": "array"
+            },
+            "total_nav_guard_triggers": {
+              "title": "Total Nav Guard Triggers",
+              "type": "integer"
+            },
+            "venue_concentration": {
+              "items": {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              "title": "Venue Concentration",
+              "type": "array"
+            }
+          },
+          "required": [
+            "leverage_by_strategy",
+            "venue_concentration",
+            "asset_tier_concentration",
+            "total_nav_guard_triggers"
+          ],
+          "title": "AnalyticsRiskExposureModel",
+          "type": "object"
+        },
         "ApiTokenCreateBody": {
           "properties": {
             "ttl_days": {
@@ -3470,6 +5884,30 @@
             "root_cause"
           ],
           "title": "BridgeOffenderModel",
+          "type": "object"
+        },
+        "BuildInfoModel": {
+          "additionalProperties": true,
+          "properties": {
+            "built_at": {
+              "title": "Built At",
+              "type": "string"
+            },
+            "service": {
+              "title": "Service",
+              "type": "string"
+            },
+            "sha": {
+              "title": "Sha",
+              "type": "string"
+            }
+          },
+          "required": [
+            "service",
+            "sha",
+            "built_at"
+          ],
+          "title": "BuildInfoModel",
           "type": "object"
         },
         "DeployEpochModel": {
@@ -4174,6 +6612,111 @@
           "title": "DoctorSummaryModel",
           "type": "object"
         },
+        "FundPortfolioHealthModel": {
+          "additionalProperties": true,
+          "description": "One virtual fund portfolio of the last portfolio run (``hl_portfolios/last_run.json`` + its state).",
+          "properties": {
+            "below_hwm_pct": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Below Hwm Pct"
+            },
+            "last_tick_ms": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Last Tick Ms"
+            },
+            "net_equity_usd": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Net Equity Usd"
+            },
+            "net_return_pct": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Net Return Pct"
+            },
+            "status": {
+              "title": "Status",
+              "type": "string"
+            },
+            "tick_seconds": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Tick Seconds"
+            }
+          },
+          "required": [
+            "status",
+            "last_tick_ms",
+            "net_equity_usd",
+            "net_return_pct",
+            "below_hwm_pct",
+            "tick_seconds"
+          ],
+          "title": "FundPortfolioHealthModel",
+          "type": "object"
+        },
+        "FundPortfoliosSummaryModel": {
+          "additionalProperties": true,
+          "description": "``fund_portfolios`` of ``/overview``: ``None`` before the first portfolio run.",
+          "properties": {
+            "last_run_ms": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Last Run Ms"
+            },
+            "portfolios": {
+              "additionalProperties": {
+                "$ref": "#/components/schemas/FundPortfolioHealthModel"
+              },
+              "title": "Portfolios",
+              "type": "object"
+            }
+          },
+          "required": [
+            "last_run_ms",
+            "portfolios"
+          ],
+          "title": "FundPortfoliosSummaryModel",
+          "type": "object"
+        },
         "HTTPValidationError": {
           "properties": {
             "detail": {
@@ -4351,6 +6894,1507 @@
           "title": "MmDiagnosticsResponse",
           "type": "object"
         },
+        "OverviewResponse": {
+          "additionalProperties": true,
+          "description": "``/api/v1/overview`` (``OverviewPayload``): the full desk snapshot.\n\n``?include=summary,anomalies,scheduler,payback`` returns a subset of these keys (always with\n``build_info`` and ``system_health_flags``). Strategy paper states and many diagnostics blocks are\npassed through as objects; only the cross-cutting blocks are typed here.",
+          "properties": {
+            "active_anomalies": {
+              "anyOf": [
+                {
+                  "items": {
+                    "$ref": "#/components/schemas/ActiveAnomalyModel"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Active Anomalies"
+            },
+            "artifact_freshness": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Artifact Freshness"
+            },
+            "attribution": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Attribution"
+            },
+            "autopilot": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Autopilot"
+            },
+            "autopilot_trial": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Autopilot Trial"
+            },
+            "autopilot_watch": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Autopilot Watch"
+            },
+            "build_info": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/BuildInfoModel"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "circuit_breaker": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Circuit Breaker"
+            },
+            "fund_portfolios": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/FundPortfoliosSummaryModel"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "generated_at_utc": {
+              "title": "Generated At Utc",
+              "type": "string"
+            },
+            "paper": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Paper"
+            },
+            "payback": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/PaybackResponse"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "reconciliation": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Reconciliation"
+            },
+            "system_health_flags": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/SystemHealthFlagsModel"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "testnet_alo_live": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Testnet Alo Live"
+            },
+            "testnet_risk": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Testnet Risk"
+            },
+            "worker_status": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Worker Status"
+            }
+          },
+          "required": [
+            "generated_at_utc"
+          ],
+          "title": "OverviewResponse",
+          "type": "object"
+        },
+        "PaybackGoLiveGateModel": {
+          "additionalProperties": true,
+          "properties": {
+            "criteria": {
+              "items": {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              "title": "Criteria",
+              "type": "array"
+            },
+            "passed_count": {
+              "title": "Passed Count",
+              "type": "integer"
+            },
+            "readiness_pct": {
+              "title": "Readiness Pct",
+              "type": "number"
+            },
+            "ready_for_mainnet": {
+              "title": "Ready For Mainnet",
+              "type": "boolean"
+            },
+            "summary_en": {
+              "title": "Summary En",
+              "type": "string"
+            },
+            "summary_ru": {
+              "title": "Summary Ru",
+              "type": "string"
+            },
+            "total_count": {
+              "title": "Total Count",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "ready_for_mainnet",
+            "passed_count",
+            "total_count",
+            "readiness_pct",
+            "summary_en",
+            "summary_ru",
+            "criteria"
+          ],
+          "title": "PaybackGoLiveGateModel",
+          "type": "object"
+        },
+        "PaybackResponse": {
+          "additionalProperties": true,
+          "description": "``/api/v1/payback`` (``PaybackPayload``); also the ``payback`` block of ``/overview``.",
+          "properties": {
+            "boros_locks": {
+              "anyOf": [
+                {
+                  "items": {
+                    "additionalProperties": true,
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Boros Locks"
+            },
+            "churn_detectors": {
+              "items": {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              "title": "Churn Detectors",
+              "type": "array"
+            },
+            "closed_summary": {
+              "anyOf": [
+                {
+                  "items": {
+                    "additionalProperties": true,
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Closed Summary"
+            },
+            "generated_at_utc": {
+              "title": "Generated At Utc",
+              "type": "string"
+            },
+            "go_live_gate": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/PaybackGoLiveGateModel"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "open_positions": {
+              "items": {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              "title": "Open Positions",
+              "type": "array"
+            },
+            "primary_strategy_id": {
+              "title": "Primary Strategy Id",
+              "type": "string"
+            },
+            "recent_closed_deals": {
+              "anyOf": [
+                {
+                  "items": {
+                    "additionalProperties": true,
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Recent Closed Deals"
+            },
+            "strategies": {
+              "items": {
+                "$ref": "#/components/schemas/PaybackStrategyRowModel"
+              },
+              "title": "Strategies",
+              "type": "array"
+            }
+          },
+          "required": [
+            "generated_at_utc",
+            "primary_strategy_id",
+            "strategies",
+            "open_positions",
+            "churn_detectors"
+          ],
+          "title": "PaybackResponse",
+          "type": "object"
+        },
+        "PaybackStrategyRowModel": {
+          "additionalProperties": true,
+          "properties": {
+            "alpha_price_pnl_by_sleeve_usd": {
+              "anyOf": [
+                {
+                  "additionalProperties": {
+                    "type": "number"
+                  },
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Alpha Price Pnl By Sleeve Usd"
+            },
+            "alpha_price_pnl_usd": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Alpha Price Pnl Usd"
+            },
+            "ongoing_fee_burn_per_day_usd": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Ongoing Fee Burn Per Day Usd"
+            },
+            "strategy_id": {
+              "title": "Strategy Id",
+              "type": "string"
+            }
+          },
+          "required": [
+            "strategy_id"
+          ],
+          "title": "PaybackStrategyRowModel",
+          "type": "object"
+        },
+        "PortfolioBenchmarkModel": {
+          "additionalProperties": true,
+          "properties": {
+            "apr_pct": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Apr Pct"
+            },
+            "curve": {
+              "$ref": "#/components/schemas/PortfolioCurveModel"
+            },
+            "id": {
+              "title": "Id",
+              "type": "string"
+            },
+            "kind": {
+              "title": "Kind",
+              "type": "string"
+            },
+            "name": {
+              "title": "Name",
+              "type": "string"
+            },
+            "return_pct": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Return Pct"
+            }
+          },
+          "required": [
+            "id",
+            "name",
+            "kind",
+            "return_pct",
+            "curve"
+          ],
+          "title": "PortfolioBenchmarkModel",
+          "type": "object"
+        },
+        "PortfolioCompareResponse": {
+          "additionalProperties": true,
+          "description": "``/api/v1/portfolios`` (``PortfolioComparePayload``): every running portfolio side by side.",
+          "properties": {
+            "benchmarks": {
+              "items": {
+                "$ref": "#/components/schemas/PortfolioBenchmarkModel"
+              },
+              "title": "Benchmarks",
+              "type": "array"
+            },
+            "gaps": {
+              "items": {
+                "type": "string"
+              },
+              "title": "Gaps",
+              "type": "array"
+            },
+            "generated_at_utc": {
+              "title": "Generated At Utc",
+              "type": "string"
+            },
+            "portfolios": {
+              "items": {
+                "$ref": "#/components/schemas/PortfolioCompareRowModel"
+              },
+              "title": "Portfolios",
+              "type": "array"
+            },
+            "stale_after_hours": {
+              "title": "Stale After Hours",
+              "type": "number"
+            },
+            "summary": {
+              "$ref": "#/components/schemas/PortfolioCompareSummaryModel"
+            },
+            "trial": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Trial"
+            }
+          },
+          "required": [
+            "generated_at_utc",
+            "stale_after_hours",
+            "summary",
+            "portfolios",
+            "benchmarks",
+            "trial",
+            "gaps"
+          ],
+          "title": "PortfolioCompareResponse",
+          "type": "object"
+        },
+        "PortfolioCompareRowModel": {
+          "additionalProperties": true,
+          "description": "One running portfolio on the comparison page (``PortfolioCompareRow``).",
+          "properties": {
+            "apy_pct": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Apy Pct"
+            },
+            "category": {
+              "title": "Category",
+              "type": "string"
+            },
+            "current_drawdown_pct": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Current Drawdown Pct"
+            },
+            "curve": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/PortfolioCurveModel"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "days_tracked": {
+              "title": "Days Tracked",
+              "type": "integer"
+            },
+            "equity_usd": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Equity Usd"
+            },
+            "excess_vs_tier0_pct": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Excess Vs Tier0 Pct"
+            },
+            "fund_weight_pct": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Fund Weight Pct"
+            },
+            "gross_exposure_usd": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Gross Exposure Usd"
+            },
+            "group": {
+              "title": "Group",
+              "type": "string"
+            },
+            "id": {
+              "title": "Id",
+              "type": "string"
+            },
+            "is_experimental": {
+              "title": "Is Experimental",
+              "type": "boolean"
+            },
+            "last_update_ms": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Last Update Ms"
+            },
+            "max_drawdown_pct": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Max Drawdown Pct"
+            },
+            "mode": {
+              "title": "Mode",
+              "type": "string"
+            },
+            "name": {
+              "title": "Name",
+              "type": "string"
+            },
+            "net_exposure_usd": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Net Exposure Usd"
+            },
+            "open_pnl_usd": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Open Pnl Usd"
+            },
+            "pnl_basis": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Pnl Basis"
+            },
+            "pnl_usd": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Pnl Usd"
+            },
+            "positions": {
+              "items": {
+                "$ref": "#/components/schemas/PortfolioPositionModel"
+              },
+              "title": "Positions",
+              "type": "array"
+            },
+            "positions_count": {
+              "title": "Positions Count",
+              "type": "integer"
+            },
+            "positions_truncated": {
+              "title": "Positions Truncated",
+              "type": "boolean"
+            },
+            "positive_days_pct": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Positive Days Pct"
+            },
+            "promotion": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/PortfolioPromotionModel"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "return_7d_pct": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Return 7D Pct"
+            },
+            "return_gross_pct": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Return Gross Pct"
+            },
+            "return_pct": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Return Pct"
+            },
+            "sharpe": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Sharpe"
+            },
+            "sortino": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Sortino"
+            },
+            "starting_capital_usd": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Starting Capital Usd"
+            },
+            "status": {
+              "title": "Status",
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "name",
+            "category",
+            "group",
+            "mode",
+            "is_experimental",
+            "status",
+            "last_update_ms",
+            "equity_usd",
+            "pnl_usd",
+            "return_pct",
+            "return_7d_pct",
+            "apy_pct",
+            "excess_vs_tier0_pct",
+            "sharpe",
+            "sortino",
+            "max_drawdown_pct",
+            "current_drawdown_pct",
+            "positive_days_pct",
+            "days_tracked",
+            "fund_weight_pct",
+            "positions_count",
+            "gross_exposure_usd",
+            "net_exposure_usd",
+            "open_pnl_usd",
+            "positions",
+            "positions_truncated",
+            "curve"
+          ],
+          "title": "PortfolioCompareRowModel",
+          "type": "object"
+        },
+        "PortfolioCompareSummaryModel": {
+          "additionalProperties": true,
+          "properties": {
+            "best_id": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Best Id"
+            },
+            "open_positions": {
+              "title": "Open Positions",
+              "type": "integer"
+            },
+            "portfolios": {
+              "title": "Portfolios",
+              "type": "integer"
+            },
+            "running": {
+              "title": "Running",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "portfolios",
+            "running",
+            "open_positions",
+            "best_id"
+          ],
+          "title": "PortfolioCompareSummaryModel",
+          "type": "object"
+        },
+        "PortfolioCurveModel": {
+          "additionalProperties": true,
+          "properties": {
+            "dates": {
+              "items": {
+                "type": "string"
+              },
+              "title": "Dates",
+              "type": "array"
+            },
+            "return_pct": {
+              "items": {
+                "type": "number"
+              },
+              "title": "Return Pct",
+              "type": "array"
+            }
+          },
+          "required": [
+            "dates",
+            "return_pct"
+          ],
+          "title": "PortfolioCurveModel",
+          "type": "object"
+        },
+        "PortfolioDetailResponse": {
+          "additionalProperties": true,
+          "description": "``/api/v1/portfolios/{portfolio_id}`` (``PortfolioDetailPayload``): one fund portfolio in full.",
+          "properties": {
+            "id": {
+              "title": "Id",
+              "type": "string"
+            },
+            "is_primary": {
+              "title": "Is Primary",
+              "type": "boolean"
+            },
+            "portfolio_id": {
+              "title": "Portfolio Id",
+              "type": "string"
+            },
+            "rebalances": {
+              "items": {
+                "$ref": "#/components/schemas/PortfolioRebalanceRecordModel"
+              },
+              "title": "Rebalances",
+              "type": "array"
+            },
+            "risk_watch": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Risk Watch"
+            },
+            "row": {
+              "$ref": "#/components/schemas/PortfolioCompareRowModel"
+            },
+            "spec": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/PortfolioDetailSpecModel"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "state": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/PortfolioDetailStateModel"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "ticks": {
+              "items": {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              "title": "Ticks",
+              "type": "array"
+            }
+          },
+          "required": [
+            "id",
+            "portfolio_id",
+            "is_primary",
+            "spec",
+            "row",
+            "state",
+            "risk_watch",
+            "ticks",
+            "rebalances"
+          ],
+          "title": "PortfolioDetailResponse",
+          "type": "object"
+        },
+        "PortfolioDetailSpecModel": {
+          "additionalProperties": true,
+          "properties": {
+            "allocator": {
+              "title": "Allocator",
+              "type": "string"
+            },
+            "capital_usd": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Capital Usd"
+            },
+            "description": {
+              "title": "Description",
+              "type": "string"
+            },
+            "enabled": {
+              "title": "Enabled",
+              "type": "boolean"
+            },
+            "limits": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Limits"
+            },
+            "name": {
+              "title": "Name",
+              "type": "string"
+            }
+          },
+          "required": [
+            "name",
+            "allocator",
+            "description",
+            "enabled",
+            "capital_usd",
+            "limits"
+          ],
+          "title": "PortfolioDetailSpecModel",
+          "type": "object"
+        },
+        "PortfolioDetailStateModel": {
+          "additionalProperties": true,
+          "description": "Normalized Autopilot state of one fund portfolio; only the fields the portfolio page reads are typed.",
+          "properties": {
+            "actual_weights": {
+              "anyOf": [
+                {
+                  "additionalProperties": {
+                    "type": "number"
+                  },
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Actual Weights"
+            },
+            "last_rebalance_ms": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Last Rebalance Ms"
+            },
+            "last_tick_ms": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Last Tick Ms"
+            },
+            "rebalances_count": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Rebalances Count"
+            },
+            "risk_telemetry": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Risk Telemetry"
+            },
+            "sleeve_allocations_usd": {
+              "anyOf": [
+                {
+                  "additionalProperties": {
+                    "type": "number"
+                  },
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Sleeve Allocations Usd"
+            },
+            "sleeves": {
+              "anyOf": [
+                {
+                  "items": {
+                    "additionalProperties": true,
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Sleeves"
+            },
+            "target_weights": {
+              "anyOf": [
+                {
+                  "additionalProperties": {
+                    "type": "number"
+                  },
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Target Weights"
+            }
+          },
+          "title": "PortfolioDetailStateModel",
+          "type": "object"
+        },
+        "PortfolioPositionModel": {
+          "additionalProperties": true,
+          "description": "One open position in the shared schema of ``/api/v1/portfolios`` (``PortfolioPosition``).",
+          "properties": {
+            "apr_pct": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Apr Pct"
+            },
+            "entry_px": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Entry Px"
+            },
+            "hours_held": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Hours Held"
+            },
+            "label": {
+              "title": "Label",
+              "type": "string"
+            },
+            "live": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Live"
+            },
+            "mark_px": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Mark Px"
+            },
+            "notional_usd": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Notional Usd"
+            },
+            "opened_ms": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Opened Ms"
+            },
+            "pnl_usd": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Pnl Usd"
+            },
+            "side": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Side"
+            },
+            "signed_notional_usd": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Signed Notional Usd"
+            },
+            "venue": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Venue"
+            },
+            "weight_pct": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Weight Pct"
+            }
+          },
+          "required": [
+            "label",
+            "side",
+            "notional_usd",
+            "signed_notional_usd",
+            "entry_px",
+            "mark_px",
+            "pnl_usd",
+            "apr_pct",
+            "hours_held",
+            "opened_ms",
+            "weight_pct",
+            "venue"
+          ],
+          "title": "PortfolioPositionModel",
+          "type": "object"
+        },
+        "PortfolioPromotionModel": {
+          "additionalProperties": true,
+          "description": "Promotion Gate of a virtual ``pf_*`` portfolio against the live fund (read only).",
+          "properties": {
+            "baseline": {
+              "title": "Baseline",
+              "type": "string"
+            },
+            "blockers": {
+              "items": {
+                "type": "string"
+              },
+              "title": "Blockers",
+              "type": "array"
+            },
+            "ci95_usd": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "number"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Ci95 Usd"
+            },
+            "days": {
+              "title": "Days",
+              "type": "integer"
+            },
+            "delta_excess_usd": {
+              "title": "Delta Excess Usd",
+              "type": "number"
+            },
+            "delta_without_best_day_usd": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Delta Without Best Day Usd"
+            },
+            "first_day": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "First Day"
+            },
+            "last_day": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Last Day"
+            },
+            "max_drawdown_pct": {
+              "title": "Max Drawdown Pct",
+              "type": "number"
+            },
+            "mean_daily_delta_usd": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Mean Daily Delta Usd"
+            },
+            "min_days": {
+              "title": "Min Days",
+              "type": "integer"
+            },
+            "ready": {
+              "title": "Ready",
+              "type": "boolean"
+            },
+            "stressed_delta_usd": {
+              "title": "Stressed Delta Usd",
+              "type": "number"
+            }
+          },
+          "required": [
+            "baseline",
+            "days",
+            "min_days",
+            "first_day",
+            "last_day",
+            "delta_excess_usd",
+            "mean_daily_delta_usd",
+            "ci95_usd",
+            "delta_without_best_day_usd",
+            "stressed_delta_usd",
+            "max_drawdown_pct",
+            "ready",
+            "blockers"
+          ],
+          "title": "PortfolioPromotionModel",
+          "type": "object"
+        },
+        "PortfolioRebalanceRecordModel": {
+          "additionalProperties": true,
+          "properties": {
+            "cost_usd": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cost Usd"
+            },
+            "max_drift_pct": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Max Drift Pct"
+            },
+            "observed_at_utc": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Observed At Utc"
+            },
+            "reason": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Reason"
+            },
+            "tick_ms": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Tick Ms"
+            },
+            "trigger_reason": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Trigger Reason"
+            },
+            "turnover_pct": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Turnover Pct"
+            },
+            "turnover_usd": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Turnover Usd"
+            }
+          },
+          "title": "PortfolioRebalanceRecordModel",
+          "type": "object"
+        },
         "ReconciliationBridgeResponse": {
           "additionalProperties": true,
           "properties": {
@@ -4521,6 +8565,68 @@
             }
           },
           "title": "SleeveDeployEpochSummaryModel",
+          "type": "object"
+        },
+        "SystemHealthAlertModel": {
+          "additionalProperties": true,
+          "properties": {
+            "check_id": {
+              "title": "Check Id",
+              "type": "string"
+            },
+            "status": {
+              "title": "Status",
+              "type": "string"
+            },
+            "summary": {
+              "title": "Summary",
+              "type": "string"
+            }
+          },
+          "required": [
+            "check_id",
+            "status",
+            "summary"
+          ],
+          "title": "SystemHealthAlertModel",
+          "type": "object"
+        },
+        "SystemHealthFlagsModel": {
+          "additionalProperties": true,
+          "properties": {
+            "active_alerts": {
+              "items": {
+                "$ref": "#/components/schemas/SystemHealthAlertModel"
+              },
+              "title": "Active Alerts",
+              "type": "array"
+            },
+            "invariants_summary": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Invariants Summary"
+            },
+            "overall_status": {
+              "title": "Overall Status",
+              "type": "string"
+            },
+            "summary": {
+              "$ref": "#/components/schemas/DoctorSummaryModel"
+            }
+          },
+          "required": [
+            "overall_status",
+            "summary",
+            "active_alerts"
+          ],
+          "title": "SystemHealthFlagsModel",
           "type": "object"
         },
         "SystemInvariantModel": {
@@ -4812,6 +8918,75 @@
           "title": "TradeTimelineSnapshotModel",
           "type": "object"
         },
+        "TradesResponse": {
+          "additionalProperties": true,
+          "description": "``/api/v1/trades`` (``TradesPayload``): the closed/open trade journal.",
+          "properties": {
+            "count": {
+              "title": "Count",
+              "type": "integer"
+            },
+            "deploy_epoch": {
+              "$ref": "#/components/schemas/DeployEpochModel"
+            },
+            "duplicate_trade_ids_disambiguated": {
+              "title": "Duplicate Trade Ids Disambiguated",
+              "type": "integer"
+            },
+            "status": {
+              "title": "Status",
+              "type": "string"
+            },
+            "strategy": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Strategy"
+            },
+            "summary_by_strategy": {
+              "additionalProperties": {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              "title": "Summary By Strategy",
+              "type": "object"
+            },
+            "total_available": {
+              "title": "Total Available",
+              "type": "integer"
+            },
+            "trades": {
+              "items": {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              "title": "Trades",
+              "type": "array"
+            },
+            "window": {
+              "title": "Window",
+              "type": "string"
+            }
+          },
+          "required": [
+            "window",
+            "deploy_epoch",
+            "status",
+            "strategy",
+            "count",
+            "total_available",
+            "duplicate_trade_ids_disambiguated",
+            "summary_by_strategy",
+            "trades"
+          ],
+          "title": "TradesResponse",
+          "type": "object"
+        },
         "UniverseSelectorAuditItem": {
           "additionalProperties": true,
           "properties": {
@@ -4878,6 +9053,237 @@
             "active_quoting_uptime_pct"
           ],
           "title": "UniverseSelectorAuditItem",
+          "type": "object"
+        },
+        "V2ArchitectureResponse": {
+          "additionalProperties": true,
+          "description": "``/api/v1/v2/architecture`` (``V2ArchitecturePayload``).",
+          "properties": {
+            "low_latency_runner": {
+              "$ref": "#/components/schemas/V2LowLatencyRunnerSummaryModel"
+            },
+            "market_data_bus": {
+              "$ref": "#/components/schemas/V2MarketDataBusSummaryModel"
+            },
+            "observed_at_utc": {
+              "title": "Observed At Utc",
+              "type": "string"
+            },
+            "order_ledger": {
+              "$ref": "#/components/schemas/V2OrderLedgerSummaryModel"
+            }
+          },
+          "required": [
+            "observed_at_utc",
+            "order_ledger",
+            "market_data_bus",
+            "low_latency_runner"
+          ],
+          "title": "V2ArchitectureResponse",
+          "type": "object"
+        },
+        "V2LowLatencyRunnerSummaryModel": {
+          "additionalProperties": true,
+          "properties": {
+            "active_quotes_count": {
+              "title": "Active Quotes Count",
+              "type": "integer"
+            },
+            "cycle_latency_us": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cycle Latency Us"
+            },
+            "halt_reason": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Halt Reason"
+            },
+            "halted": {
+              "title": "Halted",
+              "type": "boolean"
+            },
+            "mm_quotes_refreshed": {
+              "title": "Mm Quotes Refreshed",
+              "type": "integer"
+            },
+            "observed_at_ms": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Observed At Ms"
+            },
+            "present": {
+              "title": "Present",
+              "type": "boolean"
+            },
+            "stale_quotes_cancelled": {
+              "title": "Stale Quotes Cancelled",
+              "type": "integer"
+            },
+            "status": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Status"
+            }
+          },
+          "required": [
+            "present",
+            "observed_at_ms",
+            "status",
+            "halted",
+            "halt_reason",
+            "mm_quotes_refreshed",
+            "stale_quotes_cancelled",
+            "cycle_latency_us",
+            "active_quotes_count"
+          ],
+          "title": "V2LowLatencyRunnerSummaryModel",
+          "type": "object"
+        },
+        "V2MarketDataBusSummaryModel": {
+          "additionalProperties": true,
+          "properties": {
+            "coins_count": {
+              "title": "Coins Count",
+              "type": "integer"
+            },
+            "dropped_messages": {
+              "title": "Dropped Messages",
+              "type": "integer"
+            },
+            "present": {
+              "title": "Present",
+              "type": "boolean"
+            },
+            "reconnect_count": {
+              "title": "Reconnect Count",
+              "type": "integer"
+            },
+            "seq": {
+              "title": "Seq",
+              "type": "integer"
+            },
+            "stale_coins": {
+              "items": {
+                "type": "string"
+              },
+              "title": "Stale Coins",
+              "type": "array"
+            },
+            "stale_coins_count": {
+              "title": "Stale Coins Count",
+              "type": "integer"
+            },
+            "ts_ms": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Ts Ms"
+            },
+            "ws_connected": {
+              "title": "Ws Connected",
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "present",
+            "seq",
+            "ts_ms",
+            "ws_connected",
+            "reconnect_count",
+            "dropped_messages",
+            "coins_count",
+            "stale_coins_count",
+            "stale_coins"
+          ],
+          "title": "V2MarketDataBusSummaryModel",
+          "type": "object"
+        },
+        "V2OrderLedgerSummaryModel": {
+          "additionalProperties": true,
+          "properties": {
+            "last_reconciliation_breaches_count": {
+              "title": "Last Reconciliation Breaches Count",
+              "type": "integer"
+            },
+            "last_reconciliation_ok": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Last Reconciliation Ok"
+            },
+            "net_positions_count": {
+              "title": "Net Positions Count",
+              "type": "integer"
+            },
+            "observed_at_ms": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Observed At Ms"
+            },
+            "open_orders_count": {
+              "title": "Open Orders Count",
+              "type": "integer"
+            },
+            "present": {
+              "title": "Present",
+              "type": "boolean"
+            },
+            "total_events": {
+              "title": "Total Events",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "present",
+            "observed_at_ms",
+            "total_events",
+            "open_orders_count",
+            "net_positions_count",
+            "last_reconciliation_ok",
+            "last_reconciliation_breaches_count"
+          ],
+          "title": "V2OrderLedgerSummaryModel",
           "type": "object"
         },
         "ValidationError": {
@@ -5008,7 +9414,7 @@
               "content": {
                 "application/json": {
                   "schema": {
-                    "title": "Response Analytics Risk Api V1 Analytics Get"
+                    "$ref": "#/components/schemas/AnalyticsResponse"
                   }
                 }
               },
@@ -5977,7 +10383,7 @@
               "content": {
                 "application/json": {
                   "schema": {
-                    "title": "Response Overview Api V1 Overview Get"
+                    "$ref": "#/components/schemas/OverviewResponse"
                   }
                 }
               },
@@ -6005,9 +10411,7 @@
               "content": {
                 "application/json": {
                   "schema": {
-                    "additionalProperties": true,
-                    "title": "Response Payback Telemetry Api V1 Payback Get",
-                    "type": "object"
+                    "$ref": "#/components/schemas/PaybackResponse"
                   }
                 }
               },
@@ -6026,9 +10430,7 @@
               "content": {
                 "application/json": {
                   "schema": {
-                    "additionalProperties": true,
-                    "title": "Response Portfolios Api V1 Portfolios Get",
-                    "type": "object"
+                    "$ref": "#/components/schemas/PortfolioCompareResponse"
                   }
                 }
               },
@@ -6079,9 +10481,7 @@
               "content": {
                 "application/json": {
                   "schema": {
-                    "additionalProperties": true,
-                    "title": "Response Portfolio Detail Api V1 Portfolios  Portfolio Id  Get",
-                    "type": "object"
+                    "$ref": "#/components/schemas/PortfolioDetailResponse"
                   }
                 }
               },
@@ -6481,9 +10881,7 @@
               "content": {
                 "application/json": {
                   "schema": {
-                    "additionalProperties": true,
-                    "title": "Response Trades Journal Api V1 Trades Get",
-                    "type": "object"
+                    "$ref": "#/components/schemas/TradesResponse"
                   }
                 }
               },
@@ -6609,9 +11007,7 @@
               "content": {
                 "application/json": {
                   "schema": {
-                    "additionalProperties": true,
-                    "title": "Response V2 Architecture Api V1 V2 Architecture Get",
-                    "type": "object"
+                    "$ref": "#/components/schemas/V2ArchitectureResponse"
                   }
                 }
               },

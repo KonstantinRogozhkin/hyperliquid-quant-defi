@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from hl_quant.common.frames import string_records
-from hl_quant.hl_analytics_risk import _read_parquet_cached
+from hl_quant.common.parquet import read_parquet_cached as _read_parquet_cached
 from hl_quant.hl_diagnostics_doctor import canonical_strategy_id
 from hl_quant.diagnostics.telemetry._shared import (
     _STRATEGY_FOLDERS,
@@ -552,7 +552,7 @@ def compute_deploy_epoch_comparison(
     # Aggregate portfolio summary across capital-eligible production sleeves (never double-counting
     # autopilot and excluding unallocated Sandbox/experimental sleeves while keeping their per-sleeve
     # diagnostics visible under ``sleeves``).
-    from hl_quant.hl_analytics_risk import _effective_experimental_analytics_ids
+    from hl_quant.analytics._shared import _effective_experimental_analytics_ids
 
     exp_ids = _effective_experimental_analytics_ids(data_root)
     _exp_alias = {"mm_as": "mm_paper_queue"}

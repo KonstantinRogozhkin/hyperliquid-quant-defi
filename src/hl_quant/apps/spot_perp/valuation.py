@@ -19,7 +19,7 @@ from hl_quant.apps.spot_perp.funding import fetch_settled_funding_sum
 from hl_quant.apps.spot_perp.market import _resolve_khype_loop_rates, load_local_boros_fixed_rates
 from hl_quant.common.io import write_json_atomic
 from hl_quant.common.num import as_float, as_int, opt_finite_float
-from hl_quant.hl_autopilot import accrue_treasury_yield
+from hl_quant.autopilot.treasury import accrue_treasury_yield
 from hl_quant.hl_telemetry_diagnostics import update_position_excursion
 from hl_quant.portfolio.accounting import TickPnl
 

@@ -13,6 +13,8 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Response
 
 from hl_quant.api.context import ApiContext
+from hl_quant.api.responses import prevalidated_json
+from hl_quant.api.schemas import PortfolioCompareResponse, PortfolioDetailResponse, V2ArchitectureResponse
 from hl_quant.common.portfolio_store import cohort_summary_path, portfolio_store
 
 
@@ -22,14 +24,15 @@ def register_portfolio_routes(router: APIRouter, ctx: ApiContext) -> None:
     _cached_subroute = ctx.cached_subroute
     resolved_data_root = ctx.data_root
 
-    @router.get("/api/v1/v2/architecture")
-    def v2_architecture(response: Response) -> dict[str, Any]:
+    @router.get("/api/v1/v2/architecture", response_model=V2ArchitectureResponse)
+    def v2_architecture(response: Response) -> Response:
         api._no_store(response)
-        return _cached_subroute(
+        payload = _cached_subroute(
             "v2_architecture",
             lambda: api.build_v2_architecture_payload(resolved_data_root),
             include_realtime_v2=True,
         )
+        return prevalidated_json(payload, response)
 
     @router.get("/api/v1/metamodel/positions")
     def metamodel_positions(response: Response) -> dict[str, Any]:
@@ -78,18 +81,19 @@ def register_portfolio_routes(router: APIRouter, ctx: ApiContext) -> None:
 
         return _cached_subroute("spot_perp", _build)
 
-    @router.get("/api/v1/portfolios")
-    def portfolios(response: Response) -> dict[str, Any]:
+    @router.get("/api/v1/portfolios", response_model=PortfolioCompareResponse)
+    def portfolios(response: Response) -> Response:
         """Every running portfolio side by side: results, daily equity curve, open positions."""
         from hl_quant.hl_portfolio_compare import build_portfolio_compare_payload
 
         api._no_store(response)
         snapshot = ctx.analytics_cache.get()
-        return _cached_subroute(
+        payload = _cached_subroute(
             "portfolios",
             lambda: build_portfolio_compare_payload(resolved_data_root, analytics=snapshot.raw),
             source_version=snapshot.version,
         )
+        return prevalidated_json(payload, response)
 
     @router.get("/api/v1/portfolios/live")
     def portfolios_live(response: Response) -> dict[str, Any]:
@@ -114,8 +118,8 @@ def register_portfolio_routes(router: APIRouter, ctx: ApiContext) -> None:
 
         return _cached_subroute("portfolios_live", _build, source_version=snapshot.version, ttl_seconds=2)
 
-    @router.get("/api/v1/portfolios/{portfolio_id}")
-    def portfolio_detail(portfolio_id: str, response: Response) -> dict[str, Any]:
+    @router.get("/api/v1/portfolios/{portfolio_id}", response_model=PortfolioDetailResponse)
+    def portfolio_detail(portfolio_id: str, response: Response) -> Response:
         """One fund portfolio in full: ``autopilot`` or a virtual ``pf_<id>`` from ``/api/v1/portfolios``.
 
         Results, curve and open positions as on the compare page, plus its state, limits, minute risk
@@ -144,7 +148,7 @@ def register_portfolio_routes(router: APIRouter, ctx: ApiContext) -> None:
         )
         if out is None:
             raise HTTPException(status_code=404, detail="portfolio not found")
-        return out
+        return prevalidated_json(out, response)
 
     @router.get("/api/v1/autopilot")
     def autopilot(response: Response) -> dict[str, Any]:

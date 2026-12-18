@@ -1,0 +1,108 @@
+"""Documentation-only ``response_model``s of the big cached routes.
+
+* The models describe real payloads: every route's response on a data root seeded by the real fund
+  engine validates against its model.
+* They never run on a request: the handler returns ready JSON bytes, so the body is exactly what
+  FastAPI produced before (no key reordering, no defaults filled in, no int -> float coercion) and
+  a payload outside the model is still served unchanged instead of failing with a 500.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+from fastapi.routing import APIRoute
+from fastapi.testclient import TestClient
+from pydantic import BaseModel
+import pytest
+
+import hl_quant.api.app as api_app
+from hl_quant.api import schemas
+from hl_quant.api.app import create_app
+from scripts.ops.check_openapi_ts_contract import seed_contract_data_root
+
+DOCUMENTED_ROUTES: dict[str, type[BaseModel]] = {
+    "/api/v1/overview": schemas.OverviewResponse,
+    "/api/v1/analytics": schemas.AnalyticsResponse,
+    "/api/v1/payback": schemas.PaybackResponse,
+    "/api/v1/trades": schemas.TradesResponse,
+    "/api/v1/v2/architecture": schemas.V2ArchitectureResponse,
+    "/api/v1/portfolios": schemas.PortfolioCompareResponse,
+    "/api/v1/portfolios/{portfolio_id}": schemas.PortfolioDetailResponse,
+}
+
+
+@pytest.fixture(scope="module")
+def seeded_client(tmp_path_factory: pytest.TempPathFactory) -> TestClient:
+    root = tmp_path_factory.mktemp("seeded")
+    seed_contract_data_root(root)
+    return TestClient(create_app(data_root=root, build_sha="models", warmup=False))
+
+
+def test_routes_declare_their_documented_response_models(tmp_path: Path) -> None:
+    app = create_app(data_root=tmp_path, warmup=False)
+    declared = {r.path: r.response_model for r in app.routes if isinstance(r, APIRoute) and r.path in DOCUMENTED_ROUTES}
+    assert declared == DOCUMENTED_ROUTES
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "/api/v1/overview",
+        "/api/v1/analytics",
+        "/api/v1/analytics?window=7d",
+        "/api/v1/analytics?window=24h&epoch_id=e1",
+        "/api/v1/payback",
+        "/api/v1/trades",
+        "/api/v1/trades?status=open",
+        "/api/v1/v2/architecture",
+        "/api/v1/portfolios",
+        "/api/v1/portfolios/autopilot",
+    ],
+)
+def test_real_payloads_validate_against_their_models(seeded_client: TestClient, url: str) -> None:
+    resp = seeded_client.get(url)
+    assert resp.status_code == 200
+    assert resp.headers.get_list("cache-control") == ["no-store"]
+    assert resp.headers["content-type"] == "application/json"
+    path = url.split("?", 1)[0]
+    model = DOCUMENTED_ROUTES.get(path) or DOCUMENTED_ROUTES["/api/v1/portfolios/{portfolio_id}"]
+    model.model_validate(resp.json())
+
+
+def test_every_fund_portfolio_page_validates(seeded_client: TestClient) -> None:
+    rows = seeded_client.get("/api/v1/portfolios").json()["portfolios"]
+    fund_ids = [r["id"] for r in rows if r["id"] == "autopilot" or r["id"].startswith("pf_")]
+    assert any(pid.startswith("pf_") for pid in fund_ids)
+    for pid in fund_ids:
+        resp = seeded_client.get(f"/api/v1/portfolios/{pid}")
+        assert resp.status_code == 200, pid
+        schemas.PortfolioDetailResponse.model_validate(resp.json())
+    overview = schemas.OverviewResponse.model_validate(seeded_client.get("/api/v1/overview").json())
+    assert overview.fund_portfolios is not None and overview.fund_portfolios.portfolios
+
+
+def test_policy_less_trial_portfolio_page_has_no_limits(seeded_client: TestClient) -> None:
+    """``risk_profile: none`` (forward-trial arm A) has no risk policy; its page used to fail with a 500."""
+    resp = seeded_client.get("/api/v1/portfolios/pf_trial_a")
+    assert resp.status_code == 200
+    assert resp.json()["spec"]["limits"] is None
+
+
+def test_epoch_analytics_keeps_its_etag_header(seeded_client: TestClient) -> None:
+    resp = seeded_client.get("/api/v1/analytics?window=24h&epoch_id=e1")
+    assert resp.status_code == 200 and resp.headers["etag"].startswith('W/"')
+    again = seeded_client.get("/api/v1/analytics?window=24h&epoch_id=e1", headers={"If-None-Match": resp.headers["etag"]})
+    assert again.status_code == 304
+
+
+def test_models_are_documentation_only_and_bytes_are_untouched(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # Outside the model (missing required blocks, int where the model says float, keys out of model order).
+    raw: dict[str, Any] = {"zeta": 1, "observed_at_utc": "t", "order_ledger": {"total_events": 3, "extra": [1, 2.5]}}
+    monkeypatch.setattr(api_app, "build_v2_architecture_payload", lambda _root: raw)
+    client = TestClient(create_app(data_root=tmp_path, warmup=False))
+    resp = client.get("/api/v1/v2/architecture")
+    assert resp.status_code == 200
+    assert resp.content == b'{"zeta":1,"observed_at_utc":"t","order_ledger":{"total_events":3,"extra":[1,2.5]}}'
+    assert resp.headers.get_list("cache-control") == ["no-store"]

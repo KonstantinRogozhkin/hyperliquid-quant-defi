@@ -562,7 +562,7 @@ def _tail_records(path: Path, limit: int) -> list[dict[str, Any]]:
 
 
 def _policy_limits(spec: PortfolioSpec | None) -> dict[str, Any] | None:
-    if spec is None:
+    if spec is None or spec.policy is None:  # a ``risk_profile: none`` portfolio (trial arm A) has no policy
         return None
     return {k: v for k, v in vars(spec.policy).items() if isinstance(v, (bool, int, float, str))}
 

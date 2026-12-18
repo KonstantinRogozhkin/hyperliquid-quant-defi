@@ -15,6 +15,7 @@ from hl_quant.alpha.mm.toxicity import (
     compute_informed_flow_surcharge,
     evaluate_dvol_mm_guard,
 )
+from hl_quant.domain.books import L2BookSnapshot as L2BookSnapshot
 from hl_quant.domain.instruments import (
     HIP3_GROWTH_MAKER_FEE_BPS,
     is_crypto_dvol_sensitive_coin,
@@ -259,20 +260,6 @@ class ASParams:
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
-
-
-@dataclass(frozen=True, slots=True)
-class L2BookSnapshot:
-    coin: str
-    observed_ms: int
-    best_bid: float
-    best_ask: float
-    bid_sz1: float
-    ask_sz1: float
-    imbalance5: float
-    mid_px: float
-    microprice: float
-    book_spread_bps: float
 
 
 @dataclass(frozen=True, slots=True)

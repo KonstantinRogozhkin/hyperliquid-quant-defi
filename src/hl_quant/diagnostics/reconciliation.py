@@ -93,7 +93,7 @@ def build_live_reconciliation_bridge_payload(
         eh_pq = data_root / "hl_testnet_attribution" / "equity_history.parquet"
         if not eq_pts and eh_pq.is_file():
             try:
-                from hl_quant.hl_analytics_risk import _read_parquet_cached
+                from hl_quant.common.parquet import read_parquet_cached as _read_parquet_cached
 
                 eh_df = _read_parquet_cached(eh_pq)
                 if eh_df is not None and not eh_df.empty and "equity_usd" in eh_df.columns:
@@ -121,7 +121,7 @@ def build_live_reconciliation_bridge_payload(
                 p_ticks_path = data_root / p_folder / "ticks.parquet" if p_folder else None
                 if p_ticks_path is not None and p_ticks_path.is_file():
                     try:
-                        from hl_quant.hl_analytics_risk import _read_parquet_cached
+                        from hl_quant.common.parquet import read_parquet_cached as _read_parquet_cached
 
                         p_df = _read_parquet_cached(p_ticks_path)
                         if p_df is not None and not p_df.empty:
@@ -192,7 +192,7 @@ def build_live_reconciliation_bridge_payload(
         sa_tr_path = data_root / "hl_stat_arb_paper" / "trades.parquet"
         if sa_tr_path.is_file():
             try:
-                from hl_quant.hl_analytics_risk import _read_parquet_cached
+                from hl_quant.common.parquet import read_parquet_cached as _read_parquet_cached
 
                 sa_df = _read_parquet_cached(sa_tr_path)
                 if sa_df is not None and not sa_df.empty:

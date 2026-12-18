@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { apiJson } from "../apiClient";
 import { FETCH_TIMEOUT_MS, fmtInt, fmtPct, fmtPx, fmtSignedUsd, fmtUsd, fx, num, signCls } from "../helpers";
 import { useLang } from "../i18n";
 import type {
@@ -374,9 +375,7 @@ export function PortfoliosWorkspace({
     abortRef.current = controller;
     const timeoutId = window.setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
     try {
-      const res = await fetch("/api/v1/portfolios", { cache: "no-store", signal: controller.signal });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const body = (await res.json()) as PortfolioComparePayload;
+      const body = await apiJson<PortfolioComparePayload>("/api/v1/portfolios", { signal: controller.signal });
       if (controller.signal.aborted) return;
       setPayload(body);
       setError(null);
@@ -402,9 +401,7 @@ export function PortfoliosWorkspace({
     liveAbortRef.current = controller;
     const timeoutId = window.setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
     try {
-      const res = await fetch("/api/v1/portfolios/live", { cache: "no-store", signal: controller.signal });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const body = (await res.json()) as PortfolioLivePayload;
+      const body = await apiJson<PortfolioLivePayload>("/api/v1/portfolios/live", { signal: controller.signal });
       if (controller.signal.aborted) return;
       // A response without the live shape (older backend) leaves the tick values in place.
       setLive(body && body.marks && body.portfolios && !Array.isArray(body.portfolios) ? body : null);
