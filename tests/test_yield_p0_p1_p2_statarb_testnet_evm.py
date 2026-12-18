@@ -18,6 +18,7 @@ from typer.testing import CliRunner
 
 from hl_quant import hl_hyperevm_defi as evm
 from hl_quant import hl_stat_arb_paper as sa
+from hl_quant.apps.stat_arb import entries as stat_arb_entries, exits as stat_arb_exits
 from hl_quant import hl_testnet_executor as ex
 from hl_quant import hl_testnet_risk as risk
 
@@ -3243,7 +3244,9 @@ def test_f11_f20_stat_arb_and_testnet_executor_reject_tkan_alpha_decayed_halt(
         qa, qb, ea, eb = orig_pair_quotes(*args, **kwargs)
         return dc_replace(qa, post_only_safe=True, halt_reason="tkan_alpha_decayed"), qb, ea, eb
 
-    monkeypatch.setattr(sa, "_quote_alo_pair_legs", _pair_halt)
+    monkeypatch.setattr(stat_arb_entries, "_quote_alo_pair_legs", _pair_halt)
+
+    monkeypatch.setattr(stat_arb_exits, "_quote_alo_pair_legs", _pair_halt)
     t0 = 1_796_000_000_000
     r_ent = sa.run_stat_arb_paper_tick(
         state_dir=sa_dir,
@@ -3266,7 +3269,8 @@ def test_f11_f20_stat_arb_and_testnet_executor_reject_tkan_alpha_decayed_halt(
 
     # Open cleanly first (restore mm.compute_passive_execution_quote), then halt on exit -> voluntary TP deferred until halt clears
     monkeypatch.setattr(mm, "compute_passive_execution_quote", orig_passive)
-    monkeypatch.setattr(sa, "_quote_alo_pair_legs", orig_pair_quotes)
+    monkeypatch.setattr(stat_arb_entries, "_quote_alo_pair_legs", orig_pair_quotes)
+    monkeypatch.setattr(stat_arb_exits, "_quote_alo_pair_legs", orig_pair_quotes)
     sa_exit_dir = tmp_path / "sa_halt_exit"
     r_open = sa.run_stat_arb_paper_tick(
         state_dir=sa_exit_dir,
@@ -3282,7 +3286,9 @@ def test_f11_f20_stat_arb_and_testnet_executor_reject_tkan_alpha_decayed_halt(
     )
     assert "ETH/BTC" in r_open["state"]["positions"]
 
-    monkeypatch.setattr(sa, "_quote_alo_pair_legs", _pair_halt)
+    monkeypatch.setattr(stat_arb_entries, "_quote_alo_pair_legs", _pair_halt)
+
+    monkeypatch.setattr(stat_arb_exits, "_quote_alo_pair_legs", _pair_halt)
     sa_rev = list(sa_a[:-1]) + [sa_b[-1] * 1.002]  # z crosses 0 cleanly
     r_exit_halted = sa.run_stat_arb_paper_tick(
         state_dir=sa_exit_dir,
@@ -3298,7 +3304,9 @@ def test_f11_f20_stat_arb_and_testnet_executor_reject_tkan_alpha_decayed_halt(
     )
     assert "ETH/BTC" in r_exit_halted["state"]["positions"]
 
-    monkeypatch.setattr(sa, "_quote_alo_pair_legs", orig_pair_quotes)
+    monkeypatch.setattr(stat_arb_entries, "_quote_alo_pair_legs", orig_pair_quotes)
+
+    monkeypatch.setattr(stat_arb_exits, "_quote_alo_pair_legs", orig_pair_quotes)
     r_exit_clear = sa.run_stat_arb_paper_tick(
         state_dir=sa_exit_dir,
         cfg=cfg,
