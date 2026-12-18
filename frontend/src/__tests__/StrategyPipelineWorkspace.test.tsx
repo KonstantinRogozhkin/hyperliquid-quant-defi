@@ -365,3 +365,39 @@ it("shows the fund contribution, research-to-live calibration and evidence thres
   expect(checklist).toHaveTextContent("≥1.5");
   expect(checklist).toHaveTextContent("168h");
 });
+
+it("displays Pinned badge, curated direction labels, and 540d OOU stage verification", async () => {
+  const user = userEvent.setup();
+  const curated = makePoolSummary({
+    active_models: 1,
+    total_models: 1,
+    models: [
+      {
+        public_id: "hl_curated_whale_ats_v1",
+        name: "whale_ats_migration_72h_336h_v1",
+        direction: "whale_ats_flow",
+        pinned: true,
+        registry_tier: "shadow",
+        effective_tier: "shadow",
+        stage_verified: "multi_era_540d_oou_passed",
+        status: "active",
+        quarantined: false,
+        active_signal: true,
+        ensemble_share: 0.25,
+        live_hours: 12,
+        live_total_return_pct: 0.42,
+        live_max_dd_pct: -0.15,
+      },
+    ],
+  });
+  render(<LangProvider><StrategyPipelineWorkspace data={makeOverview(curated)} proMode /></LangProvider>);
+
+  const row = screen.getByTestId("pipeline-model-row-hl_curated_whale_ats_v1");
+  expect(row).toHaveTextContent("Pinned");
+  expect(row).toHaveTextContent("Whale Trade Size (ATS)");
+
+  await user.click(row);
+  const passport = screen.getByTestId("pipeline-model-passport");
+  expect(passport).toHaveTextContent("Pinned");
+  expect(passport).toHaveTextContent("540d OOU ✓");
+});
