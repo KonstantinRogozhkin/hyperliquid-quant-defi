@@ -1,0 +1,25 @@
+id: arena_risk_parity
+name: "Arena D · Risk Parity"
+runner: virtual
+enabled: true
+description: AI Arena formula benchmark arm D — inverse-volatility active weights over shared sleeves.
+cohort: {id: ai_arena, arm: D}
+risk_profile: neutral
+allocator:
+  type: risk_parity
+  name: arena_risk_parity
+  params:
+    core:
+      hyperevm_yield_stack: 0.45
+    active_budget: 0.40
+    max_sleeve_weight: 0.20
+    min_history_days: 7
+    lookback_days: 60
+selection:
+  allowed:
+    - cex_dex_paper
+    - micro_alpha_paper
+    - promoted_alpha_pool_paper
+    - xs_funding_shock_paper
+    - xs_funding_vr_paper
+    - xs_clv_pressure_paper

@@ -86,6 +86,13 @@ def _inventory(root: Path) -> dict[Path, tuple[int, int, int]]:
         if path.is_file():
             st = path.stat()
             stamps[rel] = (st.st_ino, st.st_mtime_ns, st.st_size)
+    decisions_dir = root / "hl_ai_council" / "decisions"
+    if decisions_dir.is_dir():
+        for path in sorted(decisions_dir.glob("*/latest.json")):
+            if path.is_file():
+                rel = path.relative_to(root)
+                st = path.stat()
+                stamps[rel] = (st.st_ino, st.st_mtime_ns, st.st_size)
     return stamps
 
 

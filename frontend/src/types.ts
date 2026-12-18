@@ -2565,6 +2565,78 @@ export interface PortfolioDetailPayload {
   rebalances: PortfolioRebalanceRecord[];
 }
 
+export interface AiArenaStageTrace {
+  stage: string;
+  provider: string;
+  model: string;
+  action: string;
+  confidence: number | null;
+  rationale_summary: string;
+  valid_constraints: boolean;
+  fallback_reason: string | null;
+  tool_calls_count: number;
+  latency_ms: number;
+  estimated_cost_usd: number;
+}
+
+export interface AiArenaLatestDecision {
+  generated_at_ms: number | null;
+  valid_until_ms: number | null;
+  packet_hash: string | null;
+  action: string;
+  expected_net_gain_bps_7d: number | null;
+  estimated_rebalance_cost_bps: number | null;
+  confidence: number | null;
+  rationale_summary: string;
+  risk_flags: string[];
+  weights: Record<string, number>;
+  total_latency_ms: number;
+  total_tokens: number;
+  total_cost_usd: number;
+  safety_passed: boolean;
+  fallback_reason: string | null;
+  stages: AiArenaStageTrace[];
+}
+
+export interface AiArenaParticipant {
+  id: string;
+  row_id: string;
+  arm: string;
+  name: string;
+  allocator: string;
+  strategy_kind: string;
+  is_baseline: boolean;
+  status: string;
+  apy_pct: number | null;
+  return_pct: number | null;
+  excess_vs_tier0_pct: number | null;
+  excess_usd: number | null;
+  delta_vs_baseline_usd: number | null;
+  delta_ci95_usd: [number, number] | null;
+  sharpe: number | null;
+  max_drawdown_pct: number | null;
+  double_cost_excess_usd: number | null;
+  hold_rate_pct: number | null;
+  fallbacks: number;
+  safety_violations: number;
+  api_cost_usd: number;
+  promotion_ready: boolean;
+  promotion_days: number;
+  latest_decision: AiArenaLatestDecision | null;
+}
+
+export interface AiArenaPayload {
+  cohort: string;
+  status: string;
+  days: number;
+  review_days: number;
+  baseline_arm: string;
+  leader_id: string | null;
+  total_api_cost_usd: number;
+  episodes_recorded: number;
+  participants: AiArenaParticipant[];
+}
+
 export interface PortfolioComparePayload {
   generated_at_utc: string;
   stale_after_hours: number;
@@ -2572,5 +2644,6 @@ export interface PortfolioComparePayload {
   portfolios: PortfolioCompareRow[];
   benchmarks: PortfolioBenchmark[];
   trial: AutopilotTrial | null;
+  ai_arena?: AiArenaPayload | null;
   gaps: string[];
 }

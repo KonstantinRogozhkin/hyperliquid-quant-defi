@@ -23,7 +23,14 @@ import time
 from typing import Any
 
 from hl_quant.autopilot.config import AutopilotConfig, logger
-from hl_quant.autopilot.portfolios.cohort import child_costs, cohort_arms, record_cost_stress, write_trial_summary
+from hl_quant.autopilot.portfolios.cohort import (
+    AI_ARENA_COHORT,
+    child_costs,
+    cohort_arms,
+    record_cost_stress,
+    write_ai_arena_summary,
+    write_trial_summary,
+)
 from hl_quant.autopilot.portfolios.spec import PORTFOLIOS_DIR, PortfolioSpec
 from hl_quant.autopilot.tick import run_autopilot_tick
 from hl_quant.autopilot.tick_inputs import _read_tick_sleeves
@@ -126,6 +133,29 @@ def run_portfolio_ticks(
             write_trial_summary(data_root, todo)
         except Exception as exc:  # noqa: BLE001 - the summary is rebuilt from the ledgers on the next run
             logger.warning("forward trial summary failed: %s", safe_exc_summary(exc))
+    if cohort_arms(todo, AI_ARENA_COHORT):
+        try:
+            write_ai_arena_summary(data_root, todo)
+        except Exception as exc:  # noqa: BLE001 - the summary is rebuilt from the ledgers on the next run
+            logger.warning("ai arena summary failed: %s", safe_exc_summary(exc))
+        try:
+            from hl_quant.autopilot.ai_council.packet import build_fund_state_packet, record_episode_snapshot
+            from hl_quant.common.io import read_json_safe
+
+            arena_specs = list(cohort_arms(todo, AI_ARENA_COHORT).values())
+            primary_state = portfolio_store(data_root).read_state() or {}
+            netting_snap = read_json_safe(portfolio_store(data_root).netting_snapshot)
+            pkt = build_fund_state_packet(
+                sleeves=sleeves,
+                state=primary_state,
+                cfg=cfg,
+                policy=arena_specs[0].policy if arena_specs else None,
+                ts_ms=now_ms,
+                netting_snapshot=netting_snap if isinstance(netting_snap, dict) else None,
+            )
+            record_episode_snapshot(data_root, pkt, ts_ms=now_ms)
+        except Exception as exc:  # noqa: BLE001 - episode archiving must never break portfolio ticks
+            logger.warning("ai arena episode recording failed: %s", safe_exc_summary(exc))
     return results
 
 

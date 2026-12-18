@@ -1811,6 +1811,18 @@
           "additionalProperties": true,
           "description": "``/api/v1/portfolios`` (``PortfolioComparePayload``): every running portfolio side by side.",
           "properties": {
+            "ai_arena": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Ai Arena"
+            },
             "benchmarks": {
               "items": {
                 "$ref": "#/components/schemas/PortfolioBenchmarkModel"
@@ -7349,6 +7361,18 @@
           "additionalProperties": true,
           "description": "``/api/v1/portfolios`` (``PortfolioComparePayload``): every running portfolio side by side.",
           "properties": {
+            "ai_arena": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Ai Arena"
+            },
             "benchmarks": {
               "items": {
                 "$ref": "#/components/schemas/PortfolioBenchmarkModel"

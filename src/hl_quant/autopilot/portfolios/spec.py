@@ -48,6 +48,7 @@ from hl_quant.common.config_loader import default_config_root, load_yaml_config
 from hl_quant.common.portfolio_store import PORTFOLIOS_DIR, PRIMARY_ID, is_portfolio_id, portfolio_store
 from hl_quant.autopilot.portfolios.allocators import (
     ALLOCATORS,
+    AiDecisionPolicy,
     EvidencePortfolioPolicy,
     SleeveSelection,
     StatisticalPolicy,
@@ -55,7 +56,7 @@ from hl_quant.autopilot.portfolios.allocators import (
 
 RUNNERS = ("primary", "virtual")
 # Cohorts a portfolio can join (``cohort.id``); an arm is one capital letter, unique in its cohort.
-COHORTS = ("forward_trial",)
+COHORTS = ("forward_trial", "ai_arena")
 # ``risk_profile`` of a virtual portfolio without limits (forward-trial profile A, ``model`` allocator only).
 NO_LIMITS = "none"
 _ARM = re.compile(r"^[A-Z]$")
@@ -82,6 +83,17 @@ _STAT_PARAMS = frozenset(
         "mean_shrink_days",
     }
 )
+_AI_PARAMS = frozenset(
+    {
+        "strategy_kind",
+        "model_id",
+        "cadence_hours",
+        "decision_ttl_hours",
+        "bounded_tilt_max",
+        "base_weights",
+    }
+)
+_AI_STRATEGY_KINDS = frozenset({"solo", "median", "council_3stage"})
 
 
 class PortfolioConfigError(ValueError):
@@ -202,6 +214,8 @@ def check_safety_ceilings(policy: PaperRiskPolicy, where: str, *, primary: bool)
         weights += list(policy.targets)
     if isinstance(policy, StatisticalPolicy):
         weights += list(policy.core)
+    if isinstance(policy, AiDecisionPolicy):
+        weights += list(policy.base_weights)
     for key, weight in weights:
         if key in QUARANTINE:
             raise PortfolioConfigError(f"{where}: {key} is quarantined from the fund and cannot take weight")
@@ -269,6 +283,17 @@ def _build_policy(doc: dict[str, Any], where: str, *, primary: bool) -> tuple[st
         if unknown:
             raise PortfolioConfigError(f"{where}: unknown evidence params {sorted(unknown)}")
         return kind, EvidencePortfolioPolicy(**limits, **params, name=name, selection=selection)
+    if kind == "ai_decision":
+        unknown = set(params) - _AI_PARAMS
+        if unknown:
+            raise PortfolioConfigError(f"{where}: unknown ai_decision params {sorted(unknown)}")
+        ai_params = dict(params)
+        strategy_kind = str(ai_params.get("strategy_kind") or "solo")
+        if strategy_kind not in _AI_STRATEGY_KINDS:
+            raise PortfolioConfigError(f"{where}: strategy_kind must be one of {sorted(_AI_STRATEGY_KINDS)}")
+        ai_params["strategy_kind"] = strategy_kind
+        ai_params["base_weights"] = _sleeve_weights(ai_params.get("base_weights"), f"{where}: allocator.params.base_weights")
+        return kind, AiDecisionPolicy(**limits, **ai_params, name=name, portfolio_id=str(doc["id"]), selection=selection)
     unknown = set(params) - _STAT_PARAMS
     if unknown:
         raise PortfolioConfigError(f"{where}: unknown {kind} params {sorted(unknown)}")

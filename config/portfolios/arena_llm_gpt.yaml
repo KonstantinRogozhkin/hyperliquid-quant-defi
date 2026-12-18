@@ -1,0 +1,29 @@
+id: arena_llm_gpt
+name: "Arena G · Solo GPT"
+runner: virtual
+enabled: true
+description: AI Arena solo LLM arm G — GPT with deterministic QuantToolset (6h cadence).
+cohort: {id: ai_arena, arm: G}
+risk_profile: neutral
+allocator:
+  type: ai_decision
+  name: arena_llm_gpt
+  params:
+    strategy_kind: solo
+    model_id: gpt
+    cadence_hours: 6.0
+    decision_ttl_hours: 18.0
+    base_weights:
+      hyperevm_yield_stack: 0.45
+      tier0_lending_reserve: 0.15
+      cex_dex_paper: 0.15
+      micro_alpha_paper: 0.05
+      promoted_alpha_pool_paper: 0.20
+selection:
+  allowed:
+    - cex_dex_paper
+    - micro_alpha_paper
+    - promoted_alpha_pool_paper
+    - xs_funding_shock_paper
+    - xs_funding_vr_paper
+    - xs_clv_pressure_paper

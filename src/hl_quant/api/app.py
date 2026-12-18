@@ -463,6 +463,7 @@ ARTIFACT_SLA_MINUTES: dict[str, int] = {
     "carry_risk_monitor": 60,
     # Hourly after the fund tick (:40) with a :55 catch-up; two missed hours is stale.
     "fund_portfolios": 150,
+    "ai_council_tick": 420,
 }
 
 ARTIFACT_TO_JOB_NAME: dict[str, str] = {
@@ -484,6 +485,7 @@ ARTIFACT_TO_JOB_NAME: dict[str, str] = {
     "xs_meta_combiner": "xs_meta_combiner",
     "carry_risk_monitor": "carry_risk_monitor",
     "fund_portfolios": "fund_portfolios",
+    "ai_council_tick": "ai_council_tick",
 }
 
 _TESTNET_ARTIFACT_KEYS: frozenset[str] = frozenset(

@@ -20,6 +20,7 @@ from typing import Any
 import pandas as pd
 import yaml
 
+from hl_quant.autopilot.ai_council.arena_view import build_ai_arena_payload
 from hl_quant.autopilot.trial_view import trial_scoreboard
 from hl_quant.common.io import dict_or_empty, read_json_safe, write_json_atomic
 from hl_quant.common.num import opt_finite_float
@@ -541,13 +542,9 @@ def build_portfolio_compare_payload(
         "portfolios": portfolios,
         "benchmarks": benchmarks,
         "trial": trial,
-        "gaps": [
-            "curves_are_daily",
-        ],
+        "ai_arena": build_ai_arena_payload(data_root, portfolios, specs),
+        "gaps": ["curves_are_daily"],
     }
-
-
-
 
 _TICK_TAIL = 200
 _REBALANCE_TAIL = 100

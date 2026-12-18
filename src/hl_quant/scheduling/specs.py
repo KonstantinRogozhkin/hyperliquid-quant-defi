@@ -11,7 +11,12 @@ from pathlib import Path
 import sys
 from typing import Any, Callable, Sequence
 
-from hl_quant.common.env import env_bool_strict, testnet_execution_enabled, xs_meta_include_promoted_pool
+from hl_quant.common.env import (
+    ai_council_enabled,
+    env_bool_strict,
+    testnet_execution_enabled,
+    xs_meta_include_promoted_pool,
+)
 from hl_quant.common.config_loader import load_env_config, load_scheduler_param_defaults
 from hl_quant.scheduling.commands import _xs_meta_combiner_cmd, job_command_builders
 from hl_quant.scheduling.common import _env_flag
@@ -167,6 +172,12 @@ def _mm_testnet_live_enabled() -> tuple[bool, str]:
 def _testnet_attr_enabled() -> tuple[bool, str]:
     if not os.environ.get("HL_TESTNET_ACCOUNT_ADDRESS", "").strip():
         return False, "disabled (missing HL_TESTNET_ACCOUNT_ADDRESS)"
+    return True, "active"
+
+
+def _ai_council_enabled() -> tuple[bool, str]:
+    if not ai_council_enabled():
+        return False, "disabled (set HL_AI_COUNCIL_ENABLED=true to enable)"
     return True, "active"
 
 
@@ -491,6 +502,19 @@ def build_job_specs() -> list[JobSpec]:
             bootstrap_eligible=False,
             build_command=cmds._fund_portfolios_cmd,
             is_enabled=_default_enabled,
+            has_required_credentials=_default_enabled,
+        ),
+        JobSpec(
+            name="ai_council_tick",
+            description="Decoupled AI Arena LLM decision worker + episode recorder (3h :48, opt-in via HL_AI_COUNCIL_ENABLED)",
+            cron_expr="48 */3 * * *",
+            minutes=(48,),
+            hours=(0, 3, 6, 9, 12, 15, 18, 21),
+            timeout_s=600,
+            readonly=True,
+            bootstrap_eligible=False,
+            build_command=cmds._ai_council_tick_cmd,
+            is_enabled=_ai_council_enabled,
             has_required_credentials=_default_enabled,
         ),
         JobSpec(

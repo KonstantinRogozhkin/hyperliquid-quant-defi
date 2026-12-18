@@ -1,0 +1,20 @@
+[build-system]
+requires = ["hatchling>=1.25.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "quant-alloc-bench"
+version = "0.1.0"
+description = "QuantAllocBench: Sequential Multi-Strategy Capital Allocation under Risk & Cost Constraints (Kaggle Benchmarks SDK compatible)."
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "Apache-2.0" }
+dependencies = [
+  "numpy>=1.26.0",
+  "pydantic>=2.7.0",
+]
+
+[project.optional-dependencies]
+kaggle = [
+  "kaggle-benchmarks>=0.1.0",
+]

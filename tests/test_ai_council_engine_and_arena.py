@@ -1,0 +1,208 @@
+"""Tests for 3-stage Council, Median Blend, AiDecisionPolicy fail-safe, ai_arena cohort, and Arena payload."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from hl_quant.autopilot.ai_council import (
+    QuantToolset,
+    build_fund_state_packet,
+    evidence_baseline,
+    fixed_baseline,
+    max_sharpe_baseline,
+    risk_parity_baseline,
+)
+from hl_quant.autopilot.ai_council.arena_view import build_ai_arena_payload
+from hl_quant.autopilot.ai_council.council import run_median_blend, run_solo, run_three_stage_council
+from hl_quant.autopilot.ai_council.providers import LLMCallResult, ToolCallRecord
+from hl_quant.autopilot.ai_council.worker import run_ai_council_tick
+from hl_quant.autopilot.config import AutopilotConfig
+from hl_quant.autopilot.portfolios import load_portfolio_specs
+from hl_quant.autopilot.portfolios.allocators import AiDecisionPolicy, SleeveSelection
+from hl_quant.autopilot.portfolios.cohort import AI_ARENA_COHORT, cohort_arms
+from hl_quant.autopilot.portfolios.runner import write_tick_snapshot
+from hl_quant.autopilot.risk_budget import NEUTRAL
+from hl_quant.common.io import write_json_atomic
+
+REPO_CONFIG = Path(__file__).resolve().parents[1] / "config"
+
+
+class _FakeLLMClient:
+    def __init__(self, provider: str, model: str, payload: dict, *, error: str | None = None) -> None:
+        self.provider = provider
+        self.model = model
+        self._payload = payload
+        self._error = error
+
+    def generate_with_tools(
+        self, *, system_prompt: str, user_prompt: str, toolset: QuantToolset, max_rounds: int = 6
+    ) -> LLMCallResult:
+        if self._error:
+            return LLMCallResult(provider=self.provider, model=self.model, content="", error=self._error)
+        sim = toolset.simulate_allocation(self._payload.get("target_weights", {}))
+        return LLMCallResult(
+            provider=self.provider,
+            model=self.model,
+            content=json.dumps(self._payload),
+            parsed_json=self._payload,
+            tool_calls=[ToolCallRecord(name="simulate_allocation", arguments={}, result_summary={"valid": sim["valid"]})],
+            latency_ms=42,
+            input_tokens=1000,
+            output_tokens=200,
+            estimated_cost_usd=0.004,
+        )
+
+
+def _packet():
+    sleeves = {
+        "hyperevm_yield_stack": {"apr_pct": 14.0, "full_returns": [0.0004] * 30, "full_returns_dt_hours": [24.0] * 30},
+        "tier0_lending_reserve": {"apr_pct": 4.5, "full_returns": [0.00012] * 30, "full_returns_dt_hours": [24.0] * 30},
+        "cex_dex_paper": {"apr_pct": 15.0, "full_returns": [0.00045] * 30, "full_returns_dt_hours": [24.0] * 30},
+        "promoted_alpha_pool_paper": {"apr_pct": 24.0, "full_returns": [0.0008] * 30, "full_returns_dt_hours": [24.0] * 30},
+        "micro_alpha_paper": {"apr_pct": 6.0, "full_returns": [0.00016] * 30, "full_returns_dt_hours": [24.0] * 30},
+    }
+    state = {
+        "net_equity_usd": 250_000.0,
+        "actual_weights": {
+            "hyperevm_yield_stack": 0.45,
+            "tier0_lending_reserve": 0.15,
+            "cex_dex_paper": 0.15,
+            "promoted_alpha_pool_paper": 0.20,
+            "micro_alpha_paper": 0.05,
+        },
+    }
+    return build_fund_state_packet(
+        sleeves=sleeves,
+        state=state,
+        cfg=AutopilotConfig(max_yield_stack_weight=0.45),
+        policy=NEUTRAL,
+        ts_ms=1_765_021_600_000,
+    )
+
+
+def test_repo_loads_all_ten_ai_arena_arms() -> None:
+    specs = load_portfolio_specs(REPO_CONFIG)
+    arms = cohort_arms(specs, AI_ARENA_COHORT)
+    assert list(arms) == list("ABCDEFGHIJ")
+    assert arms["A"].id == "arena_fixed_v2"
+    assert arms["E"].id == "arena_llm_gemini"
+    assert arms["H"].id == "arena_ensemble_median"
+    assert arms["I"].id == "arena_council_3stage_6h"
+    assert arms["J"].id == "arena_council_3stage_12h"
+
+
+def test_solo_median_and_three_stage_council_with_asymmetry_rule() -> None:
+    pkt = _packet()
+    hold_w = {s.sleeve_id: s.current_weight for s in pkt.sleeves}
+    rebal_w = {
+        "hyperevm_yield_stack": 0.45,
+        "tier0_lending_reserve": 0.15,
+        "cex_dex_paper": 0.15,
+        "promoted_alpha_pool_paper": 0.23,
+        "micro_alpha_paper": 0.02,
+    }
+    c1 = _FakeLLMClient("gemini", "gemini-test", {"action": "REBALANCE", "target_weights": rebal_w, "confidence": 0.8})
+    c2 = _FakeLLMClient("claude", "claude-test", {"action": "HOLD", "target_weights": hold_w, "confidence": 0.7})
+    c3 = _FakeLLMClient("gpt", "gpt-test", {"action": "REBALANCE", "target_weights": rebal_w, "confidence": 0.75})
+
+    s1 = run_solo(pkt, c1, role_name="gemini")
+    s2 = run_solo(pkt, c2, role_name="claude")
+    s3 = run_solo(pkt, c3, role_name="gpt")
+    assert s1.safety_passed and s2.safety_passed and s3.safety_passed
+
+    med = run_median_blend(pkt, [s1, s2, s3])
+    assert med.safety_passed is True
+    assert sum(med.final_decision.target_weights.values()) == pytest.approx(1.0, abs=1e-4)
+
+    # Council with tiny edge gets held by asymmetry rule or passes cleanly.
+    council = run_three_stage_council(pkt, c1, c2, c3)
+    assert len(council.stages) == 3
+    assert council.safety_passed is True
+    assert council.total_cost_usd > 0.0
+
+    # Provider error fails safely to HOLD
+    bad_cli = _FakeLLMClient("gpt", "gpt-test", {}, error="TimeoutError")
+    fb = run_solo(pkt, bad_cli, role_name="gpt")
+    assert fb.final_decision.action == "HOLD"
+    assert fb.fallback_reason == "provider_error:TimeoutError"
+
+
+def test_ai_decision_policy_fail_safe_hold_last_good(tmp_path: Path) -> None:
+    policy = AiDecisionPolicy(
+        name="arena_llm_gemini",
+        portfolio_id="arena_llm_gemini",
+        strategy_kind="solo",
+        model_id="gemini",
+        selection=SleeveSelection(allowed=("cex_dex_paper", "promoted_alpha_pool_paper")),
+    )
+    base = {"hyperevm_yield_stack": 0.45, "tier0_lending_reserve": 0.15, "cex_dex_paper": 0.20, "promoted_alpha_pool_paper": 0.20}
+    sleeves = {k: {"active": True} for k in base}
+
+    # Missing decision file -> hold-last-good
+    w, rec = policy.allocate(sleeves, base, tier0_apr_pct=4.5, min_tier0_weight=0.05, data_root=tmp_path, now_ms=10_000, current_weights=base)
+    assert rec["fallback_reason"] == "decision_missing"
+    assert sum(w.values()) == pytest.approx(1.0, abs=1e-6)
+
+    # Expired decision file -> hold-last-good
+    dec_path = tmp_path / "hl_ai_council" / "decisions" / "arena_llm_gemini" / "latest.json"
+    write_json_atomic(dec_path, {"valid_until_ms": 5_000, "weights": base, "action": "REBALANCE"})
+    _w2, rec2 = policy.allocate(sleeves, base, tier0_apr_pct=4.5, min_tier0_weight=0.05, data_root=tmp_path, now_ms=10_000, current_weights=base)
+    assert rec2["fallback_reason"] == "decision_expired"
+
+    # Valid decision -> accepted
+    write_json_atomic(dec_path, {"valid_until_ms": 20_000, "weights": base, "action": "REBALANCE", "packet_hash": "abc"})
+    w3, rec3 = policy.allocate(sleeves, base, tier0_apr_pct=4.5, min_tier0_weight=0.05, data_root=tmp_path, now_ms=10_000, current_weights=base)
+    assert rec3["fallback_reason"] is None
+    assert w3["promoted_alpha_pool_paper"] == pytest.approx(0.20, abs=1e-4)
+
+
+def test_worker_tick_and_arena_view_payload(tmp_path: Path) -> None:
+    now_ms = 1_765_021_600_000
+    market = {"closes": {"BTC": [100.0] * 75}, "mids": {"BTC": 100.0}, "funding": {}}
+    write_tick_snapshot(tmp_path, ts_ms=now_ms, market=market, cfg=AutopilotConfig())
+    write_json_atomic(
+        tmp_path / "hl_autopilot" / "state.json",
+        {"net_equity_usd": 250_000.0, "actual_weights": {"tier0_lending_reserve": 1.0}},
+    )
+
+    out = run_ai_council_tick(tmp_path, config_root=REPO_CONFIG, now_ms=now_ms, clients={})
+    assert out["status"] == "no_keys_episode_recorded"
+    assert Path(out["episode_path"]).is_file()
+
+    specs = load_portfolio_specs(REPO_CONFIG)
+    payload = build_ai_arena_payload(tmp_path, [], specs)
+    assert payload is not None
+    assert payload["episodes_recorded"] == 1
+    assert len(payload["participants"]) == 10
+
+
+def test_all_formula_baselines_return_valid_decisions() -> None:
+    pkt = _packet()
+    for fn in (fixed_baseline, evidence_baseline, risk_parity_baseline, max_sharpe_baseline):
+        dec = fn(pkt)
+        assert sum(dec.target_weights.values()) == pytest.approx(1.0, abs=1e-4)
+
+
+def test_run_portfolio_ticks_records_ai_arena_summary_and_episode(tmp_path: Path) -> None:
+    from hl_quant.autopilot.ai_council import assert_anonymized_clean
+    from hl_quant.autopilot.portfolios.runner import run_portfolio_ticks
+    from hl_quant.common.io import read_json_safe
+    from hl_quant.common.portfolio_store import cohort_summary_path
+
+    now_ms = 1_765_021_600_000
+    market = {"closes": {"BTC": [100.0] * 75}, "mids": {"BTC": 100.0}, "funding": {}}
+    write_json_atomic(
+        tmp_path / "hl_autopilot" / "state.json",
+        {"net_equity_usd": 250_000.0, "actual_weights": {"tier0_lending_reserve": 1.0}},
+    )
+    arena_specs = list(cohort_arms(load_portfolio_specs(REPO_CONFIG), AI_ARENA_COHORT).values())[:2]
+    run_portfolio_ticks(tmp_path, AutopilotConfig(), market, arena_specs, now_ms=now_ms)
+    assert cohort_summary_path(tmp_path, AI_ARENA_COHORT).is_file()
+    ep_files = list((tmp_path / "hl_ai_council" / "episodes").rglob("*.json"))
+    assert len(ep_files) == 1
+    doc = read_json_safe(ep_files[0])
+    assert isinstance(doc, dict) and "anonymized_packet" in doc
+    assert_anonymized_clean(doc["anonymized_packet"])

@@ -1,0 +1,367 @@
+"""Solo, Median Blend, and 3-Stage Council (Proposer -> Auditor -> CIO Judge) orchestration."""
+
+from __future__ import annotations
+
+import json
+import statistics
+from typing import Any
+
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
+
+from hl_quant.autopilot.ai_council.packet import FundStatePacket
+from hl_quant.autopilot.ai_council.providers import LLMClient, ToolCallRecord
+from hl_quant.autopilot.ai_council.tools import QuantToolset
+from hl_quant.autopilot.ai_council.validator import DecisionOutput, hold_weights, validate_allocation
+
+PROPOSER_SYSTEM_PROMPT = (
+    "You are Stage 1 (Quant Proposer) for a market-neutral quantitative portfolio. "
+    "Before answering, call compute_correlation_matrix, simulate_allocation, and stress_test_portfolio. "
+    "Return ONLY valid JSON matching: "
+    '{"action":"HOLD|REBALANCE","target_weights":{...},"expected_net_gain_bps_7d":float,'
+    '"estimated_rebalance_cost_bps":float,"confidence":0..1,"rationale_summary":"...","risk_flags":[]}.'
+)
+
+AUDITOR_SYSTEM_PROMPT = (
+    "You are Stage 2 (Quantitative Auditor / Devil's Advocate). "
+    "Audit Proposal_1 for overfitting to short-window noise, fee drag, lockups, hidden correlation, "
+    "and weak 2x cost stress margin. Call simulate_allocation and stress_test_portfolio to verify. "
+    "Return ONLY valid JSON matching the DecisionOutput schema (either HOLD or revised weights)."
+)
+
+JUDGE_SYSTEM_PROMPT = (
+    "You are Stage 3 (Portfolio CIO / Final Judge). "
+    "Compare Option A (HOLD), Option B (Proposal_1), and Option C (Critique_2) using their verified metrics. "
+    "Apply the asymmetry rule: choose REBALANCE only if expected_net_gain_bps_7d >= 2.5 * estimated_rebalance_cost_bps "
+    "AND stress DD does not worsen (unless exiting a degraded sleeve defensively). "
+    "Return ONLY valid JSON matching the DecisionOutput schema."
+)
+
+
+class StageTrace(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    stage: str
+    provider: str
+    model: str
+    decision: DecisionOutput
+    tool_calls: list[ToolCallRecord] = Field(default_factory=list)
+    latency_ms: int = 0
+    input_tokens: int = 0
+    output_tokens: int = 0
+    estimated_cost_usd: float = 0.0
+    valid_constraints: bool = True
+    fallback_reason: str | None = None
+
+
+class CouncilRunResult(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    strategy_kind: str
+    packet_hash: str
+    final_decision: DecisionOutput
+    stages: list[StageTrace] = Field(default_factory=list)
+    total_latency_ms: int = 0
+    total_tokens: int = 0
+    total_cost_usd: float = 0.0
+    safety_passed: bool = True
+    fallback_reason: str | None = None
+
+
+def _parse_decision(raw: dict[str, Any], packet: FundStatePacket) -> tuple[DecisionOutput, str | None]:
+    if not raw:
+        return (
+            DecisionOutput(
+                action="HOLD",
+                target_weights=hold_weights(packet),
+                confidence=0.0,
+                rationale_summary="Empty or unparseable model JSON; fell back to HOLD.",
+                risk_flags=["parse_fallback"],
+            ),
+            "empty_or_invalid_json",
+        )
+    try:
+        dec = DecisionOutput.model_validate(raw)
+        return dec, None
+    except ValidationError:
+        return (
+            DecisionOutput(
+                action="HOLD",
+                target_weights=hold_weights(packet),
+                confidence=0.0,
+                rationale_summary="Schema validation failed; fell back to HOLD.",
+                risk_flags=["schema_fallback"],
+            ),
+            "schema_validation_failed",
+        )
+
+
+def _compact_packet_json(packet: FundStatePacket) -> str:
+    data = packet.model_dump(mode="json")
+    for s in data.get("sleeves") or []:
+        s.pop("daily_returns_30d", None)
+    return json.dumps(data, separators=(",", ":"), ensure_ascii=True)
+
+
+def run_solo(packet: FundStatePacket, client: LLMClient, *, role_name: str = "solo") -> CouncilRunResult:
+    """Run a single LLM decision pass with ``QuantToolset`` and deterministic safety validation."""
+    toolset = QuantToolset(packet)
+    prompt = f"FundStatePacket:\n{_compact_packet_json(packet)}\n\nAnalyze using tools and return strict DecisionOutput JSON."
+    res = client.generate_with_tools(system_prompt=PROPOSER_SYSTEM_PROMPT, user_prompt=prompt, toolset=toolset)
+    if res.error:
+        dec = DecisionOutput(
+            action="HOLD",
+            target_weights=hold_weights(packet),
+            confidence=0.0,
+            rationale_summary=f"Provider error ({res.error}); fell back to HOLD.",
+            risk_flags=[f"provider_error:{res.error}"],
+        )
+        fallback = f"provider_error:{res.error}"
+        valid = True
+    else:
+        dec, fallback = _parse_decision(res.parsed_json, packet)
+        check = validate_allocation(dec.target_weights, packet, check_step_limit=True)
+        valid = check.valid
+        if not valid:
+            fallback = f"safety_violation:{check.violations[0]}"
+            dec = DecisionOutput(
+                action="HOLD",
+                target_weights=hold_weights(packet),
+                confidence=0.0,
+                rationale_summary=f"Safety validator rejected proposed weights ({check.violations[0]}); fell back to HOLD.",
+                risk_flags=["safety_fallback", *check.violations[:3]],
+            )
+
+    trace = StageTrace(
+        stage=role_name,
+        provider=res.provider,
+        model=res.model,
+        decision=dec,
+        tool_calls=res.tool_calls,
+        latency_ms=res.latency_ms,
+        input_tokens=res.input_tokens,
+        output_tokens=res.output_tokens,
+        estimated_cost_usd=res.estimated_cost_usd,
+        valid_constraints=valid,
+        fallback_reason=fallback,
+    )
+    return CouncilRunResult(
+        strategy_kind="solo",
+        packet_hash=packet.packet_hash,
+        final_decision=dec,
+        stages=[trace],
+        total_latency_ms=res.latency_ms,
+        total_tokens=res.input_tokens + res.output_tokens,
+        total_cost_usd=res.estimated_cost_usd,
+        safety_passed=valid,
+        fallback_reason=fallback,
+    )
+
+
+def run_median_blend(packet: FundStatePacket, solo_results: list[CouncilRunResult]) -> CouncilRunResult:
+    """Coordinate-wise median ensemble across >=2 valid solo decisions with safety re-check."""
+    usable = [r for r in solo_results if r.safety_passed and r.final_decision.target_weights]
+    if len(usable) < 2:
+        hold = DecisionOutput(
+            action="HOLD",
+            target_weights=hold_weights(packet),
+            confidence=0.0,
+            rationale_summary="Median blend needs at least 2 valid solo decisions; fell back to HOLD.",
+            risk_flags=["insufficient_solo_decisions"],
+        )
+        return CouncilRunResult(
+            strategy_kind="median",
+            packet_hash=packet.packet_hash,
+            final_decision=hold,
+            fallback_reason="insufficient_solo_decisions",
+        )
+    sids = [s.sleeve_id for s in packet.sleeves]
+    raw = {
+        sid: max(0.0, float(statistics.median(r.final_decision.target_weights.get(sid, 0.0) for r in usable)))
+        for sid in sids
+    }
+    total = sum(raw.values())
+    weights = {k: round(v / total, 6) for k, v in raw.items()} if total > 1e-9 else hold_weights(packet)
+    check = validate_allocation(weights, packet, check_step_limit=True)
+    if not check.valid:
+        hold = DecisionOutput(
+            action="HOLD",
+            target_weights=hold_weights(packet),
+            confidence=0.0,
+            rationale_summary=f"Median blend failed safety validator ({check.violations[0]}); fell back to HOLD.",
+            risk_flags=["median_safety_fallback", *check.violations[:3]],
+        )
+        return CouncilRunResult(
+            strategy_kind="median",
+            packet_hash=packet.packet_hash,
+            final_decision=hold,
+            safety_passed=False,
+            fallback_reason=f"safety_violation:{check.violations[0]}",
+        )
+    sim = QuantToolset(packet).simulate_allocation(weights)
+    cur = hold_weights(packet)
+    l1_diff = sum(abs(weights.get(k, 0.0) - cur.get(k, 0.0)) for k in sids)
+    action = "HOLD" if l1_diff < 0.005 else "REBALANCE"
+    final = DecisionOutput(
+        action=action,
+        target_weights=cur if action == "HOLD" else weights,
+        expected_net_gain_bps_7d=float(sim["expected_net_gain_bps_7d"]) if action == "REBALANCE" else 0.0,
+        estimated_rebalance_cost_bps=float(sim["rebalance_cost_bps"]) if action == "REBALANCE" else 0.0,
+        confidence=round(sum(r.final_decision.confidence for r in usable) / len(usable), 3),
+        rationale_summary=f"Coordinate-wise median across {len(usable)} solo models ({action}).",
+        risk_flags=[],
+    )
+    return CouncilRunResult(
+        strategy_kind="median",
+        packet_hash=packet.packet_hash,
+        final_decision=final,
+        safety_passed=True,
+    )
+
+
+def run_three_stage_council(
+    packet: FundStatePacket,
+    proposer_client: LLMClient,
+    auditor_client: LLMClient,
+    judge_client: LLMClient,
+) -> CouncilRunResult:
+    """Run Stage 1 (Proposer) -> Stage 2 (Auditor) -> Stage 3 (CIO Judge) with hard safety gating."""
+    toolset = QuantToolset(packet)
+    pkt_json = _compact_packet_json(packet)
+
+    # Stage 1: Quant Proposer
+    p_res = proposer_client.generate_with_tools(
+        system_prompt=PROPOSER_SYSTEM_PROMPT,
+        user_prompt=f"FundStatePacket:\n{pkt_json}\n\nProduce Proposal_1 JSON.",
+        toolset=toolset,
+    )
+    p_dec, p_fb = _parse_decision(p_res.parsed_json, packet)
+    p_valid = validate_allocation(p_dec.target_weights, packet, check_step_limit=True).valid
+    stage1 = StageTrace(
+        stage="proposer",
+        provider=p_res.provider,
+        model=p_res.model,
+        decision=p_dec,
+        tool_calls=p_res.tool_calls,
+        latency_ms=p_res.latency_ms,
+        input_tokens=p_res.input_tokens,
+        output_tokens=p_res.output_tokens,
+        estimated_cost_usd=p_res.estimated_cost_usd,
+        valid_constraints=p_valid,
+        fallback_reason=p_fb or (f"provider_error:{p_res.error}" if p_res.error else None),
+    )
+
+    # Stage 2: Quantitative Auditor / Devil's Advocate
+    a_prompt = (
+        f"FundStatePacket:\n{pkt_json}\n\n"
+        f"Proposal_1:\n{p_dec.model_dump_json()}\n\n"
+        f"Proposal_1 Tool Calls:\n{json.dumps([t.model_dump() for t in p_res.tool_calls])}\n\n"
+        "Audit Proposal_1 critically and produce Critique_2 JSON."
+    )
+    a_res = auditor_client.generate_with_tools(
+        system_prompt=AUDITOR_SYSTEM_PROMPT,
+        user_prompt=a_prompt,
+        toolset=toolset,
+    )
+    a_dec, a_fb = _parse_decision(a_res.parsed_json, packet)
+    a_valid = validate_allocation(a_dec.target_weights, packet, check_step_limit=True).valid
+    stage2 = StageTrace(
+        stage="auditor",
+        provider=a_res.provider,
+        model=a_res.model,
+        decision=a_dec,
+        tool_calls=a_res.tool_calls,
+        latency_ms=a_res.latency_ms,
+        input_tokens=a_res.input_tokens,
+        output_tokens=a_res.output_tokens,
+        estimated_cost_usd=a_res.estimated_cost_usd,
+        valid_constraints=a_valid,
+        fallback_reason=a_fb or (f"provider_error:{a_res.error}" if a_res.error else None),
+    )
+
+    # Stage 3: Portfolio CIO / Final Judge with exact verified metrics table
+    opt_a = hold_weights(packet)
+    options_table = {
+        "Option_A_HOLD": {
+            "weights": opt_a,
+            "simulation": toolset.simulate_allocation(opt_a),
+            "stress_funding_flip": toolset.stress_test_portfolio(opt_a, "funding_flip_negative"),
+        },
+        "Option_B_Proposal_1": {
+            "weights": p_dec.target_weights,
+            "simulation": toolset.simulate_allocation(p_dec.target_weights),
+            "stress_funding_flip": toolset.stress_test_portfolio(p_dec.target_weights, "funding_flip_negative"),
+        },
+        "Option_C_Critique_2": {
+            "weights": a_dec.target_weights,
+            "simulation": toolset.simulate_allocation(a_dec.target_weights),
+            "stress_funding_flip": toolset.stress_test_portfolio(a_dec.target_weights, "funding_flip_negative"),
+        },
+    }
+    j_prompt = (
+        f"FundStatePacket:\n{pkt_json}\n\n"
+        f"Verified Options Table:\n{json.dumps(options_table, separators=(',', ':'))}\n\n"
+        "Apply the asymmetry rule (expected_net_gain_bps_7d >= 2.5 * estimated_rebalance_cost_bps) and output final DecisionOutput JSON."
+    )
+    j_res = judge_client.generate_with_tools(
+        system_prompt=JUDGE_SYSTEM_PROMPT,
+        user_prompt=j_prompt,
+        toolset=toolset,
+    )
+    j_dec, j_fb = _parse_decision(j_res.parsed_json, packet)
+    j_check = validate_allocation(j_dec.target_weights, packet, check_step_limit=True)
+    safety_passed = j_check.valid
+    final_fb = j_fb or (f"provider_error:{j_res.error}" if j_res.error else None)
+
+    if not safety_passed:
+        final_fb = f"judge_safety_violation:{j_check.violations[0]}"
+        j_dec = DecisionOutput(
+            action="HOLD",
+            target_weights=opt_a,
+            confidence=0.0,
+            rationale_summary=f"Judge decision violated risk limit ({j_check.violations[0]}); fell back to HOLD.",
+            risk_flags=["judge_safety_fallback", *j_check.violations[:3]],
+        )
+    elif j_dec.action == "REBALANCE":
+        sim_final = toolset.simulate_allocation(j_dec.target_weights)
+        rebal_cost = float(sim_final["rebalance_cost_bps"])
+        gross_gain = float(sim_final["gross_gain_bps_7d"])
+        if packet.risk_mode == "normal" and rebal_cost > 1e-6 and gross_gain < 2.5 * rebal_cost:
+            final_fb = "asymmetry_rule_hold"
+            j_dec = DecisionOutput(
+                action="HOLD",
+                target_weights=opt_a,
+                expected_net_gain_bps_7d=0.0,
+                estimated_rebalance_cost_bps=0.0,
+                confidence=j_dec.confidence,
+                rationale_summary=(
+                    f"Asymmetry rule enforced HOLD: gross_gain_7d ({gross_gain:.2f} bps) < "
+                    f"2.5x cost ({2.5 * rebal_cost:.2f} bps)."
+                ),
+                risk_flags=["asymmetry_rule_hold"],
+            )
+
+    stage3 = StageTrace(
+        stage="judge",
+        provider=j_res.provider,
+        model=j_res.model,
+        decision=j_dec,
+        tool_calls=j_res.tool_calls,
+        latency_ms=j_res.latency_ms,
+        input_tokens=j_res.input_tokens,
+        output_tokens=j_res.output_tokens,
+        estimated_cost_usd=j_res.estimated_cost_usd,
+        valid_constraints=safety_passed,
+        fallback_reason=final_fb,
+    )
+    stages = [stage1, stage2, stage3]
+    return CouncilRunResult(
+        strategy_kind="council_3stage",
+        packet_hash=packet.packet_hash,
+        final_decision=j_dec,
+        stages=stages,
+        total_latency_ms=sum(s.latency_ms for s in stages),
+        total_tokens=sum(s.input_tokens + s.output_tokens for s in stages),
+        total_cost_usd=round(sum(s.estimated_cost_usd for s in stages), 6),
+        safety_passed=safety_passed,
+        fallback_reason=final_fb,
+    )

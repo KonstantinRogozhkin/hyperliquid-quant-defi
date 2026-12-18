@@ -1,0 +1,29 @@
+id: arena_ensemble_median
+name: "Arena H · Median Blend"
+runner: virtual
+enabled: true
+description: AI Arena control ensemble arm H — coordinate-wise median of solo LLM decisions (6h cadence).
+cohort: {id: ai_arena, arm: H}
+risk_profile: neutral
+allocator:
+  type: ai_decision
+  name: arena_ensemble_median
+  params:
+    strategy_kind: median
+    model_id: median
+    cadence_hours: 6.0
+    decision_ttl_hours: 18.0
+    base_weights:
+      hyperevm_yield_stack: 0.45
+      tier0_lending_reserve: 0.15
+      cex_dex_paper: 0.15
+      micro_alpha_paper: 0.05
+      promoted_alpha_pool_paper: 0.20
+selection:
+  allowed:
+    - cex_dex_paper
+    - micro_alpha_paper
+    - promoted_alpha_pool_paper
+    - xs_funding_shock_paper
+    - xs_funding_vr_paper
+    - xs_clv_pressure_paper
