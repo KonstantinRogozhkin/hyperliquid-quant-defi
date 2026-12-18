@@ -63,7 +63,7 @@ _PUBLIC_ID_RE = re.compile(r"^[a-z0-9_]{3,40}$")
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 _VALID_TIERS: frozenset[str] = frozenset({"shadow", "sandbox", "core"})
 _VALID_STATUSES: frozenset[str] = frozenset({"active", "retired", "quarantined"})
-_MAX_TRACKER_RETURNS = 720  # 30d rolling hourly ring buffer per model
+_MAX_TRACKER_RETURNS = 8760  # 365d hourly history so Bonferroni Core t-stat is not deadlocked at 720h
 HOURS_PER_YEAR = 8760.0
 # Live evidence floors the daily registry PR cannot loosen. After 48h about half of 24 noise models
 # clear a Sharpe of 0.5, and research metrics did not predict live returns (2026-12-16: correlation
@@ -192,14 +192,7 @@ class PromotedAlphaPolicy:
                 min(25.0, _f(raw.get("live_promote_sandbox_max_dd_pct"), defaults.live_promote_sandbox_max_dd_pct)),
             ),
             live_promote_sandbox_max_abs_btc_corr=max(
-                0.05,
-                min(
-                    0.50,
-                    _f(
-                        raw.get("live_promote_sandbox_max_abs_btc_corr"),
-                        defaults.live_promote_sandbox_max_abs_btc_corr,
-                    ),
-                ),
+                0.05, min(0.50, _f(raw.get("live_promote_sandbox_max_abs_btc_corr"), defaults.live_promote_sandbox_max_abs_btc_corr))
             ),
             live_promote_core_min_hours=core_min_h,
             live_promote_core_min_sharpe=_f(
@@ -259,6 +252,7 @@ class PromotedAlphaEntry:
     source: str
     config: dict[str, Any] = field(default_factory=dict)
     metrics: dict[str, Any] = field(default_factory=dict)
+    pinned: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -434,6 +428,7 @@ def load_promoted_alpha_registry(registry_dir: str | Path | None = None) -> Prom
                 source=source,
                 config=cfg_obj,
                 metrics=dict(item.get("metrics") or {}) if isinstance(item.get("metrics"), Mapping) else {},
+                pinned=bool(item.get("pinned", False)),
             )
         )
 
@@ -1108,6 +1103,7 @@ def _build_model_summary(
         "public_id": entry.public_id,
         "name": entry.name,
         "direction": entry.direction,
+        "pinned": bool(entry.pinned),
         "registry_tier": entry.tier,
         "effective_tier": eff_tier,
         "stage_verified": entry.stage_verified,
@@ -1241,6 +1237,7 @@ def evaluate_promoted_alpha_pool_snapshot(
         else:
             runnable_active_entries.append(entry)
 
+    runnable_active_entries.sort(key=lambda entry: not entry.pinned)  # pinned curated entries take priority slots
     # Apply max_active_models strictly to runnable active entries so quarantined entries never starve healthy ones.
     # Retain a hash-bearing row for every waiting model without spending a slot or fabricating proof.
     for entry in runnable_active_entries[registry.policy.max_active_models:]:
@@ -1622,28 +1619,12 @@ def evaluate_promoted_pool_graduation(
             1 for m in models_raw if isinstance(m, Mapping) and bool(m.get("quarantined"))
         )
     else:
-        active_models = max(
-            0,
-            int(
-                _f(
-                    s_info.get("pool_active_models"),
-                    _f(p_doc.get("active_models"), 0.0),
-                )
-            ),
-        )
+        active_models = max(0, int(_f(s_info.get("pool_active_models"), _f(p_doc.get("active_models"), 0.0))))
         core_models = max(0, int(_f(s_info.get("pool_core_active_models"), 0.0)))
         sandbox_only = max(0, int(_f(s_info.get("pool_sandbox_active_models"), 0.0)))
         sandbox_or_core_models = min(active_models, max(core_models, sandbox_only + core_models))
         core_models = min(sandbox_or_core_models, core_models)
-        quarantined_models = max(
-            0,
-            int(
-                _f(
-                    s_info.get("pool_quarantined_models"),
-                    _f(p_doc.get("quarantined_models"), 0.0),
-                )
-            ),
-        )
+        quarantined_models = max(0, int(_f(s_info.get("pool_quarantined_models"), _f(p_doc.get("quarantined_models"), 0.0))))
 
     # 3. Sleeve equity, open positions, BTC beta, drawdown, clean live hours, and live Sharpe
     equity_usd = _opt_finite_float(s_info.get("equity_usd"))
@@ -2101,7 +2082,7 @@ def build_promoted_alphas_view(
         # Source OOS metrics from the matching registry, including on the first read after an update.
         by_id = {entry.public_id: entry for entry in reg.models}
         summary["models"] = [  # 12-char proof prefix: the API redacts any 64-hex string as a private key
-            *({**row, "proof_hash": str(row.get("proof_hash") or "")[:12] or None,
+            *({**row, "pinned": bool(by_id[pid].pinned), "proof_hash": str(row.get("proof_hash") or "")[:12] or None,
                "forward_1d_return_pct": _first_day_return_pct(by_id[pid])} for pid, row in prior_by_id.items()),
             *(_build_model_summary(m, {}, active_signal=False) for m in reg.models if registry_matches and m.status == "retired"),
         ]
@@ -2145,6 +2126,7 @@ def build_promoted_alphas_view(
                 "public_id": m.public_id,
                 "name": m.name,
                 "direction": m.direction,
+                "pinned": bool(m.pinned),
                 "registry_tier": m.tier,
                 "effective_tier": eff_tier,
                 "stage_verified": m.stage_verified,

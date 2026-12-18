@@ -1,0 +1,20 @@
+{
+  "code_sha256": "1e907401839b57f540abb3cdde18770fab7c0069590d3ac22f8b34dea93a457d",
+  "direction": "downside_convexity",
+  "metrics": {
+    "btc_corr": 0.011,
+    "fwd_7d_sharpe": 1.086,
+    "novelty_deg": 85.9,
+    "oou_stressed_sharpe": 2.069,
+    "t0_lag1h_sharpe": 1.206,
+    "t0_stressed_sharpe": 1.235
+  },
+  "name": "downside_upside_beta_premium_336h_v1",
+  "pinned": true,
+  "promoted_at_utc": "2026-12-18T14:20:00Z",
+  "public_id": "hl_curated_downside_beta_v1",
+  "stage_verified": "multi_era_540d_oou_passed",
+  "status": "active",
+  "tier": "shadow",
+  "venue_mode": "hl_single_venue"
+}
