@@ -530,3 +530,127 @@ it("renders 50-alpha orthogonal family direction labels cleanly in EN", () => {
   expect(screen.getByTestId("pipeline-model-row-hl_cur50_amihud_vn_504h_v1")).toHaveTextContent("Vol-Neutral Amihud");
   expect(screen.getByTestId("pipeline-model-row-hl_cur50_ve_hype_ondo_v1")).toHaveTextContent("Pair Vol Expand (DeFi)");
 });
+
+it("renders calm pending-tick notice for registry_pending_tick and red alert for real integrity errors", () => {
+  const pendingPool = makePoolSummary({
+    integrity_errors: ["registry_pending_tick"],
+    policy: { max_active_models: 50 },
+  });
+  const { rerender } = render(
+    <LangProvider><StrategyPipelineWorkspace data={makeOverview(pendingPool)} proMode={false} /></LangProvider>,
+  );
+  expect(screen.getByTestId("pipeline-pending-tick-notice")).toHaveTextContent("registry_pending_tick");
+  expect(screen.queryByTestId("pipeline-integrity-alert")).toBeNull();
+  expect(screen.getByTestId("pipeline-stage-ci_airlock")).toHaveTextContent("Pending tick");
+
+  const brokenPool = makePoolSummary({ integrity_errors: ["sha256_mismatch", "registry_pending_tick"] });
+  rerender(
+    <LangProvider><StrategyPipelineWorkspace data={makeOverview(brokenPool)} proMode={false} /></LangProvider>,
+  );
+  expect(screen.getByTestId("pipeline-integrity-alert")).toHaveTextContent("Admission suspended");
+  expect(screen.queryByTestId("pipeline-pending-tick-notice")).toBeNull();
+});
+
+it("aggregates daily pipeline cohort statistics and filters the roster on day click", async () => {
+  const user = userEvent.setup();
+  const cohortPool = makePoolSummary({
+    total_models: 4,
+    active_models: 3,
+    retired_models: 1,
+    models: [
+      {
+        public_id: "hl_d18_shadow",
+        name: "day18_shadow_alpha",
+        direction: "funding_carry_vol",
+        pinned: true,
+        registry_tier: "shadow",
+        effective_tier: "shadow",
+        stage_verified: "multi_era_833d_hl_oou_passed",
+        promoted_at_utc: "2026-12-18T16:10:00Z",
+        status: "active",
+        quarantined: false,
+        active_signal: true,
+        ensemble_share: 0.5,
+        live_hours: 1,
+        live_total_return_pct: 0.2,
+        live_max_dd_pct: -0.1,
+      },
+      {
+        public_id: "hl_d18_sandbox",
+        name: "day18_sandbox_alpha",
+        direction: "range_expansion",
+        pinned: true,
+        registry_tier: "sandbox",
+        effective_tier: "sandbox",
+        stage_verified: "multi_era_833d_hl_oou_passed",
+        promoted_at_utc: "2026-12-18T15:40:00Z",
+        status: "active",
+        quarantined: false,
+        active_signal: true,
+        ensemble_share: 0.5,
+        live_hours: 180,
+        live_total_return_pct: 1.4,
+        live_max_dd_pct: -0.3,
+      },
+      {
+        public_id: "hl_d10_retired",
+        name: "day10_retired_alpha",
+        direction: "xs_reversal",
+        registry_tier: "shadow",
+        effective_tier: "shadow",
+        stage_verified: "forward_7d_passed",
+        promoted_at_utc: "2026-12-10T08:39:20Z",
+        status: "retired",
+        quarantined: false,
+        active_signal: false,
+        ensemble_share: 0,
+        live_hours: 0,
+        live_total_return_pct: 0,
+        live_max_dd_pct: 0,
+      },
+      {
+        public_id: "hl_d10_quar",
+        name: "day10_quarantined_alpha",
+        direction: "funding_shock",
+        registry_tier: "shadow",
+        effective_tier: "shadow",
+        stage_verified: "forward_1d_passed",
+        promoted_at_utc: "2026-12-10T10:00:00Z",
+        status: "quarantined",
+        quarantined: true,
+        active_signal: false,
+        ensemble_share: 0,
+        live_hours: 80,
+        live_total_return_pct: -3.2,
+        live_max_dd_pct: -4.1,
+      },
+    ],
+  });
+
+  render(<LangProvider><StrategyPipelineWorkspace data={makeOverview(cohortPool)} proMode={false} /></LangProvider>);
+
+  const table = screen.getByTestId("pipeline-daily-stats");
+  expect(table).toHaveTextContent("Daily Pipeline Statistics");
+
+  const row18 = screen.getByTestId("pipeline-daily-row-2026-12-18");
+  expect(row18).toHaveTextContent("2026-12-18");
+  expect(row18).toHaveTextContent("1 / 0");
+  expect(row18).toHaveTextContent("100%");
+
+  const row10 = screen.getByTestId("pipeline-daily-row-2026-12-10");
+  expect(row10).toHaveTextContent("2026-12-10");
+  expect(row10).toHaveTextContent("0%");
+
+  const totalRow = screen.getByTestId("pipeline-daily-row-total");
+  expect(totalRow).toHaveTextContent("Total (2d)");
+  expect(totalRow).toHaveTextContent("50%");
+
+  // Click 2026-12-18 row -> filters roster down to 2 models from that day
+  await user.click(row18);
+  expect(screen.getByTestId("pipeline-model-row-hl_d18_shadow")).toBeInTheDocument();
+  expect(screen.queryByTestId("pipeline-model-row-hl_d10_retired")).toBeNull();
+
+  // Clear date filter -> restores all 4 models
+  await user.click(screen.getByTestId("pipeline-daily-clear-date"));
+  expect(screen.getByTestId("pipeline-model-row-hl_d10_retired")).toBeInTheDocument();
+});
