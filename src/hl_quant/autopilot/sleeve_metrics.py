@@ -4,6 +4,7 @@ Extracted verbatim from ``hl_quant.hl_autopilot`` (now a re-export facade)."""
 
 from __future__ import annotations
 
+from dataclasses import asdict
 from datetime import datetime, timezone
 import math
 from pathlib import Path
@@ -18,6 +19,7 @@ from hl_quant.common.io import dict_or_empty, read_json_safe
 from hl_quant.common.num import as_float, as_int
 from hl_quant.autopilot.config import logger
 from hl_quant.portfolio.carry_forecast import projected_spread_apr
+from hl_quant.portfolio.yield_stack_mix import parse_instrument_quote
 from hl_quant.autopilot.sleeve_quality import _read_sleeve_epoch_start_equity_usd, _slice_current_config_epoch
 from hl_quant.autopilot.treasury import extract_ticks_parquet_z_returns
 from hl_quant.autopilot.market_data import _metamodel_position_gross
@@ -932,6 +934,7 @@ def collect_desk_sleeve_metrics(
     ]
     ys_apr = max((as_float(s.get("net_deposit_apr_pct")) for s in ys_strategies), default=0.0)
     ys_protocol_aprs: dict[str, float] = {}
+    ys_instrument_quotes: dict[str, dict[str, Any]] = {}
     for _ys_row in ys_strategies:
         _ys_name = str(_ys_row.get("name") or "").strip().lower()
         _ys_row_apr = as_float(_ys_row.get("net_deposit_apr_pct"), 0.0)
@@ -966,6 +969,8 @@ def collect_desk_sleeve_metrics(
             continue
         if _ys_row_apr > ys_protocol_aprs.get(_proto_key, 0.0):
             ys_protocol_aprs[_proto_key] = _ys_row_apr
+        _ys_q = parse_instrument_quote(_ys_row, _proto_key)
+        ys_instrument_quotes[_ys_q.instrument_id] = asdict(_ys_q)
     ys_healthy = bool(peg_healthy and ys_strategies and ys_apr > 0.0)
 
     out["tier0_lending_reserve"] = {
@@ -975,6 +980,8 @@ def collect_desk_sleeve_metrics(
         "yield_stack_healthy": ys_healthy,
         "yield_stack_protocol_count": len(ys_protocol_aprs),
         "yield_stack_protocol_aprs": {k: round(v, 4) for k, v in ys_protocol_aprs.items()},
+        # Every allocatable instrument by id, so a held lot is marked at its own quote (portfolio.yield_stack_mix).
+        "yield_stack_instrument_quotes": ys_instrument_quotes,
         "live_hyperliquid_earn_usdc_apy_pct": round(as_float(ys_inputs.get("hyperliquid_earn_usdc_apy_pct"), 0.0), 4),
         "live_susde_apr_pct": round(as_float(ys_inputs.get("susde_live_apr_pct"), 0.0), 4),
         "leverage": 1.0,

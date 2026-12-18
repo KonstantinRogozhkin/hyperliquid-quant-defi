@@ -139,7 +139,7 @@
     },
     "bootstrap_cost_usd": 0.0,
     "build_sha": "dev",
-    "config_hash": "47bf424ddbee",
+    "config_hash": "aaf9d8ee5684",
     "cta_marks_ts_ms": 1796700000000,
     "cta_state": {
      "assets": {},
@@ -597,6 +597,26 @@
        "liminal": 0.5,
        "morpho_felix": 0.5
       },
+      "lots": {
+       "liminal": {
+        "chain": "",
+        "entry_apr_pct": 12.5,
+        "fixed": false,
+        "instrument": "Liminal Basis (LIMUSD, Unlevered)",
+        "mark_apr_pct": 12.5,
+        "maturity_ms": null
+       },
+       "morpho_felix": {
+        "chain": "",
+        "entry_apr_pct": 12.5,
+        "fixed": false,
+        "instrument": "Felix feUSD Stability",
+        "mark_apr_pct": 12.5,
+        "maturity_ms": null
+       }
+      },
+      "matured": [],
+      "period_return_pct": 0.001427,
       "reason": "initial",
       "switch_cost_usd": 0.0,
       "switched": false,
@@ -846,6 +866,24 @@
      }
     ],
     "yield_stack_apr_pct": 12.5,
+    "yield_stack_held_lots": {
+     "liminal": {
+      "chain": "",
+      "entry_apr_pct": 12.5,
+      "fixed": false,
+      "instrument": "Liminal Basis (LIMUSD, Unlevered)",
+      "mark_apr_pct": 12.5,
+      "maturity_ms": null
+     },
+     "morpho_felix": {
+      "chain": "",
+      "entry_apr_pct": 12.5,
+      "fixed": false,
+      "instrument": "Felix feUSD Stability",
+      "mark_apr_pct": 12.5,
+      "maturity_ms": null
+     }
+    },
     "yield_stack_held_mix": {
      "liminal": 0.5,
      "morpho_felix": 0.5
@@ -913,7 +951,7 @@
      6.5,
      false,
      "dev",
-     "47bf424ddbee"
+     "aaf9d8ee5684"
     ]
    ]
   },
@@ -1188,7 +1226,7 @@
    },
    "bootstrap_cost_usd": 0.0,
    "build_sha": "dev",
-   "config_hash": "47bf424ddbee",
+   "config_hash": "aaf9d8ee5684",
    "cta_marks_ts_ms": 1796700000000,
    "cta_state": {
     "assets": {},
@@ -1646,6 +1684,26 @@
       "liminal": 0.5,
       "morpho_felix": 0.5
      },
+     "lots": {
+      "liminal": {
+       "chain": "",
+       "entry_apr_pct": 12.5,
+       "fixed": false,
+       "instrument": "Liminal Basis (LIMUSD, Unlevered)",
+       "mark_apr_pct": 12.5,
+       "maturity_ms": null
+      },
+      "morpho_felix": {
+       "chain": "",
+       "entry_apr_pct": 12.5,
+       "fixed": false,
+       "instrument": "Felix feUSD Stability",
+       "mark_apr_pct": 12.5,
+       "maturity_ms": null
+      }
+     },
+     "matured": [],
+     "period_return_pct": 0.001427,
      "reason": "initial",
      "switch_cost_usd": 0.0,
      "switched": false,
@@ -1895,6 +1953,24 @@
     }
    ],
    "yield_stack_apr_pct": 12.5,
+   "yield_stack_held_lots": {
+    "liminal": {
+     "chain": "",
+     "entry_apr_pct": 12.5,
+     "fixed": false,
+     "instrument": "Liminal Basis (LIMUSD, Unlevered)",
+     "mark_apr_pct": 12.5,
+     "maturity_ms": null
+    },
+    "morpho_felix": {
+     "chain": "",
+     "entry_apr_pct": 12.5,
+     "fixed": false,
+     "instrument": "Felix feUSD Stability",
+     "mark_apr_pct": 12.5,
+     "maturity_ms": null
+    }
+   },
    "yield_stack_held_mix": {
     "liminal": 0.5,
     "morpho_felix": 0.5
