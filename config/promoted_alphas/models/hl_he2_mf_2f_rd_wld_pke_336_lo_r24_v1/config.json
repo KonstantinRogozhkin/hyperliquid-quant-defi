@@ -1,0 +1,22 @@
+{
+  "leg_a": [
+    "WLD"
+  ],
+  "leg_b": [
+    "BTC",
+    "ETH"
+  ],
+  "factors": [
+    "BTC",
+    "ETH"
+  ],
+  "ridge": 0.25,
+  "beta_hours": 336,
+  "smooth_hours": 24,
+  "norm_hours": 336,
+  "sign": -1,
+  "z_entry": 0.02,
+  "rebal_h": 24,
+  "scale": 0.48,
+  "max_abs_u": 0.5
+}

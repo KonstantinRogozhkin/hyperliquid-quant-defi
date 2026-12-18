@@ -1,0 +1,13 @@
+{
+  "signal_kind": "fr_ac_lag",
+  "win_h": 504,
+  "min_p": 168,
+  "fr_smooth_h": 24,
+  "fr_smooth_mp": 8,
+  "lag_h": 24,
+  "rebal_h": 24,
+  "ema_alpha": 0.02,
+  "deadband": 0.08,
+  "max_w": 0.16,
+  "min_coins": 8
+}

@@ -1,0 +1,20 @@
+{
+  "code_sha256": "ad13cc61a53641c1c9487644dc98d26c4e827f7b3362cb920d7d77c840cf0162",
+  "direction": "w2_bask_ai_vs_pow",
+  "metrics": {
+    "btc_corr": 0.0,
+    "fwd_7d_sharpe": 2.078,
+    "novelty_deg": 76.2,
+    "oou_stressed_sharpe": 2.182,
+    "t0_lag1h_sharpe": 1.685,
+    "t0_stressed_sharpe": 1.79
+  },
+  "name": "w2_ai_pow_2v2_d_wk_net_72_hi_r24",
+  "pinned": true,
+  "promoted_at_utc": "2026-12-18T20:30:00Z",
+  "public_id": "hl_he2_mf_ai_pow_2_d_wk_net_72_hi_r24_v1",
+  "stage_verified": "multi_era_833d_hl_oou_passed",
+  "status": "active",
+  "tier": "shadow",
+  "venue_mode": "hl_single_venue"
+}

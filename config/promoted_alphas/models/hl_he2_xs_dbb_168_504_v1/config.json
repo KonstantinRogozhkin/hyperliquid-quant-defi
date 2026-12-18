@@ -1,0 +1,12 @@
+{
+  "signal_kind": "dbeta_btc_2f",
+  "win_short": 168,
+  "min_p_short": 60,
+  "win_long": 504,
+  "min_p_long": 168,
+  "rebal_h": 48,
+  "ema_alpha": 0.02,
+  "deadband": 0.1,
+  "max_w": 0.16,
+  "min_coins": 8
+}

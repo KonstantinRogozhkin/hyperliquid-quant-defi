@@ -1,0 +1,12 @@
+{
+  "coin_a": "ALGO",
+  "coin_b": "STRK",
+  "variant": "sv_168_504",
+  "sign": -1,
+  "rebal_h": 12,
+  "smooth_h": 24,
+  "z_window_h": 336,
+  "beta_h": 336,
+  "max_coin_w": 0.24,
+  "target_gross_raw": 0.48
+}

@@ -1,0 +1,10 @@
+{
+  "signal_kind": "idio2f_posfrac",
+  "win_h": 336,
+  "min_p": 120,
+  "rebal_h": 48,
+  "ema_alpha": 0.02,
+  "deadband": 0.1,
+  "max_w": 0.16,
+  "min_coins": 8
+}

@@ -1,0 +1,12 @@
+{
+  "coin_a": "HYPE",
+  "coin_b": "UNI",
+  "variant": "gk_24_336",
+  "sign": 1,
+  "rebal_h": 48,
+  "smooth_h": 12,
+  "z_window_h": 336,
+  "beta_h": 336,
+  "max_coin_w": 0.24,
+  "target_gross_raw": 0.48
+}

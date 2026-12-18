@@ -1,0 +1,20 @@
+{
+  "code_sha256": "b66bd1cda7407be1e22dfc85f5448d3510cfa25ebc621cb7f1aaa89b1e6debce",
+  "direction": "w2_mfb_residual_2f",
+  "metrics": {
+    "btc_corr": 0.0,
+    "fwd_7d_sharpe": 1.885,
+    "novelty_deg": 75.5,
+    "oou_stressed_sharpe": 3.544,
+    "t0_lag1h_sharpe": 1.696,
+    "t0_stressed_sharpe": 1.756
+  },
+  "name": "w2_mf_2f_ridge_wld_pkeff_336_lo_r24",
+  "pinned": true,
+  "promoted_at_utc": "2026-12-18T20:30:00Z",
+  "public_id": "hl_he2_mf_2f_rd_wld_pke_336_lo_r24_v1",
+  "stage_verified": "multi_era_833d_hl_oou_passed",
+  "status": "active",
+  "tier": "shadow",
+  "venue_mode": "hl_single_venue"
+}
