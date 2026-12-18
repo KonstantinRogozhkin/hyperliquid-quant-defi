@@ -10,10 +10,11 @@ from pathlib import Path
 import time
 from typing import Any
 
-from hl_quant import execution_core as ec
+from hl_quant.execution import core as ec
+from hl_quant.execution.adapters.hl_testnet import TestnetExecutorVenueAdapter
 from hl_quant import hl_testnet_executor as ex
-from hl_quant.instrument_registry import EligibilityPolicy, InstrumentRegistry
-from hl_quant.order_ledger import OrderLedger, default_order_ledger_path
+from hl_quant.domain.instruments import EligibilityPolicy, InstrumentRegistry
+from hl_quant.storage.order_ledger import OrderLedger, default_order_ledger_path
 
 
 def _extract_ctx_value(ctx: Any, keys: tuple[str, ...]) -> tuple[bool, Any]:
@@ -251,9 +252,9 @@ def _prepare_v2_venue_adapter(
 ) -> ec.VenueAdapter:
     """Wrap live Testnet adapter in ``TestnetExecutorVenueAdapter`` or adapt ``DryRunAdapter`` cleanly."""
     if execute_testnet:
-        if isinstance(adapter, ec.TestnetExecutorVenueAdapter):
+        if isinstance(adapter, TestnetExecutorVenueAdapter):
             return adapter
-        return ec.TestnetExecutorVenueAdapter(
+        return TestnetExecutorVenueAdapter(
             inner=adapter,
             ledger=ledger,
             strategy_id=strategy_id,

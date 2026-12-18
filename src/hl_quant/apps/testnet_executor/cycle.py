@@ -23,7 +23,7 @@ from hl_quant import paper_tracker as pt
 from hl_quant.apps.testnet_executor.config import _redact_transfer_error
 from hl_quant.apps.testnet_executor.core import run_executor_with_v2_core
 from hl_quant.apps.testnet_executor.plan import ExecutorPlan
-from hl_quant.order_ledger import OrderLedger, default_order_ledger_path
+from hl_quant.storage.order_ledger import OrderLedger, default_order_ledger_path
 from hl_quant.risk.xs_neutrality import check_account
 
 

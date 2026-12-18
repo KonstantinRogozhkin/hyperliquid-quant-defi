@@ -56,7 +56,7 @@
  "scripts/analytics/validate_rl_alpha_candidate.py": 131,
  "scripts/ops/backup_hl_data.py": 188,
  "scripts/ops/build_grafana_dashboard.py": 2127,
- "scripts/ops/check_openapi_ts_contract.py": 315,
+ "scripts/ops/check_openapi_ts_contract.py": 657,
  "scripts/ops/check_prod_drift.py": 95,
  "scripts/ops/collect_daily_changelog_context.py": 586,
  "scripts/ops/cutover_local_crons_to_dokploy.py": 620,

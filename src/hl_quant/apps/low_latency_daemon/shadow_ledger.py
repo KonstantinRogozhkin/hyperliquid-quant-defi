@@ -16,31 +16,20 @@ import threading
 import time
 from typing import Any
 
-from hl_quant.execution_core import (
-    ExecutionCore,
-    PaperL2QueueAdapter,
-)
+from hl_quant.execution.adapters.paper_l2 import PaperL2QueueAdapter
+from hl_quant.execution.core import ExecutionCore
 from hl_quant.hl_testnet_executor import (
     AssetSpec,
     PlannedOrder,
     extract_hl_order_statuses,
     safe_int,
 )
-from hl_quant.instrument_registry import FactorStore, InstrumentRegistry
-from hl_quant.low_latency_runner import (
-    LowLatencyExecutionRunner,
-)
-from hl_quant.market_data_bus import (
-    MarketDataSnapshot,
-)
-from hl_quant.order_ledger import (
-    NON_TERMINAL_STATES,
-    OrderEventType,
-    OrderLedger,
-    OrderRecord,
-    OrderState,
-    default_order_ledger_path,
-)
+from hl_quant.domain.factors import FactorStore
+from hl_quant.domain.instruments import InstrumentRegistry
+from hl_quant.apps.low_latency_runner import LowLatencyExecutionRunner
+from hl_quant.data.market_data_bus import MarketDataSnapshot
+from hl_quant.domain.contracts import OrderEventType, OrderState
+from hl_quant.storage.order_ledger import NON_TERMINAL_STATES, OrderLedger, OrderRecord, default_order_ledger_path
 
 from hl_quant.storage.ledger_sqlite import (
     DEFAULT_MAX_CORRUPT_SNAPSHOTS,

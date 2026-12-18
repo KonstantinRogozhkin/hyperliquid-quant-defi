@@ -22,27 +22,17 @@ from typing import Any
 
 import typer
 from hl_quant.common.config_loader import load_strategy_config
-from hl_quant.execution_core import (
-    ExecutionCore,
-    PaperL2QueueAdapter,
-    TestnetExecutorVenueAdapter,
-)
+from hl_quant.execution.adapters.hl_testnet import TestnetExecutorVenueAdapter
+from hl_quant.execution.adapters.paper_l2 import PaperL2QueueAdapter
+from hl_quant.execution.core import ExecutionCore
 from hl_quant.hl_testnet_executor import (
     HyperliquidTestnetSDKAdapter,
 )
-from hl_quant.instrument_registry import FactorStore, InstrumentRegistry
-from hl_quant.low_latency_runner import (
-    LowLatencyExecutionRunner,
-    LowLatencyRunnerConfig,
-)
-from hl_quant.market_data_bus import (
-    SharedMarketSnapshotStore,
-    default_market_snapshot_path,
-)
-from hl_quant.order_ledger import (
-    OrderLedger,
-    default_order_ledger_path,
-)
+from hl_quant.domain.factors import FactorStore
+from hl_quant.domain.instruments import InstrumentRegistry
+from hl_quant.apps.low_latency_runner import LowLatencyExecutionRunner, LowLatencyRunnerConfig
+from hl_quant.data.market_data_bus import SharedMarketSnapshotStore, default_market_snapshot_path
+from hl_quant.storage.order_ledger import OrderLedger, default_order_ledger_path
 
 from hl_quant.apps.low_latency_daemon.shadow_ledger import (
     _atomic_write_json,
