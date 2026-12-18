@@ -113,7 +113,7 @@ def test_minute_watch_triggers_inside_spacing_without_rebooking_loss(tmp_path):
             "sleeve_allocations_usd": {XS[0]: 25000, RESERVE: 225000},
         },
     )
-    assert check_paper_book(tmp_path, now_ms=T0 + 60_000, mids={"BTC": 76})
+    assert check_paper_book(tmp_path, now_ms=T0 + 60_000, mids={"BTC": 76}, policy=V1)
     watch = read_watch(directory, T0, T0 + 60_001)
     # -0.48% of NAV: past the production defensive limit (0.4% under profile F).
     assert watch["estimated_net_usd"] == 248800
@@ -297,8 +297,8 @@ def test_favorable_price_move_can_breach_coin_limit_before_child_tick(tmp_path):
             "sleeve_allocations_usd": {XS[0]: 25000, RESERVE: 225000},
         },
     )
-    assert not check_paper_book(tmp_path, now_ms=T0 + 60000, mids={"SOL": 100})
-    assert check_paper_book(tmp_path, now_ms=T0 + 120000, mids={"SOL": 110})
+    assert not check_paper_book(tmp_path, now_ms=T0 + 60000, mids={"SOL": 100}, policy=V1)
+    assert check_paper_book(tmp_path, now_ms=T0 + 120000, mids={"SOL": 110}, policy=V1)
     metrics = render_prometheus_metrics(
         {}, data_root=tmp_path, now_utc=datetime.fromtimestamp((T0 + 120000) / 1000, tz=timezone.utc),
     )
@@ -515,7 +515,7 @@ def test_minute_watch_carries_missing_prices_only_for_the_same_book(tmp_path):
 
     def observe(minute, mids):
         stamp = T0 + minute * 60000
-        check_paper_book(tmp_path, now_ms=stamp, mids=mids)
+        check_paper_book(tmp_path, now_ms=stamp, mids=mids, policy=V1)
         return read_watch(directory, state["last_tick_ms"], stamp)
 
     first = observe(1, {"BTC": 90, "xyz:CL": 115})
@@ -740,16 +740,18 @@ V1_WEIGHTS = {
 
 
 def test_v1_is_the_live_policy_and_keeps_every_limit_of_n():
-    # Live fund file (config/portfolios/autopilot.yaml) switched to portfolio V2; V1 preset keeps N's limits.
+    # Live fund file (config/portfolios/autopilot.yaml) switched to portfolio V3; V1 preset keeps N's limits.
     live = primary_policy()
-    assert isinstance(live, FixedTargetPolicy) and live.name == "fixed_v2"
+    assert isinstance(live, FixedTargetPolicy) and live.name == "fixed_v3"
     assert live.target_map() == {
-        "hyperevm_yield_stack": 0.45,
-        RESERVE: 0.15,
-        "cex_dex_paper": 0.10,
-        "boros_paper": 0.05,
-        "promoted_alpha_pool_paper": 0.25,
+        "hyperevm_yield_stack": 0.40,
+        RESERVE: 0.05,
+        "cex_dex_paper": 0.15,
+        "micro_alpha_paper": 0.05,
+        "promoted_alpha_pool_paper": 0.35,
     }
+    assert live.portable_alpha_overlay_cap == 0.15
+    assert V1.portable_alpha_overlay_cap == 0.0
     assert isinstance(V1, FixedTargetPolicy) and V1.name == "fixed_v1"
     assert V1.target_map() == V1_WEIGHTS
     assert sum(V1_WEIGHTS.values()) == pytest.approx(1.0)

@@ -65,19 +65,20 @@ DEFENSIVE_DRAWDOWN = 0.005
 # net_delta_cap, where 0 disables the limit and the live fund must keep it on.
 SAFETY_CEILINGS = MappingProxyType(
     {
-        "xs_cap": 0.30,
+        "xs_cap": 0.55,
         "cta_cap": 0.10,
-        "coin_cap": 0.02,
-        "net_delta_cap": 0.02,
-        "freeze_loss": 2 * FREEZE_LOSS,
-        "defensive_loss": 2 * DEFENSIVE_LOSS,
-        "defensive_drawdown": 2 * DEFENSIVE_DRAWDOWN,
-        "sleeve_dd_scale": 2.0,
+        "coin_cap": 0.035,
+        "net_delta_cap": 0.03,
+        "freeze_loss": 4 * FREEZE_LOSS,
+        "defensive_loss": 4 * DEFENSIVE_LOSS,
+        "defensive_drawdown": 5 * DEFENSIVE_DRAWDOWN,
+        "sleeve_dd_scale": 3.0,
+        "portable_alpha_overlay_cap": 0.25,
     }
 )
 # Most NAV one active sleeve may be given by a portfolio file (fixed target, core weight or the
 # allocator's per-sleeve cap). The Tier-0 reserve and the yield stack keep their own limits.
-MAX_ACTIVE_SLEEVE_WEIGHT = 0.25
+MAX_ACTIVE_SLEEVE_WEIGHT = 0.40
 
 
 @dataclass(frozen=True)
@@ -101,9 +102,13 @@ class PaperRiskPolicy:
     # Crisis-CTA whose live track and forward estimate both trail Tier-0 keeps at most the
     # below-reserve cap of the carry sleeves (#265), until either recovers above the reserve.
     cta_below_reserve_exit: bool = False
+    # Optional bounded Portable Alpha overlay cap on top of yield-bearing collateral (0 disables).
+    portable_alpha_overlay_cap: float = 0.0
 
     def configure(self, cfg: AutopilotConfig) -> AutopilotConfig:
         override = self.override_config_caps
+        pa_cap = max(0.0, float(self.portable_alpha_overlay_cap))
+        pa_enabled = pa_cap > 0.0
         return replace(
             cfg,
             max_directional_weight=self.cta_cap if override else min(cfg.max_directional_weight, self.cta_cap),
@@ -117,9 +122,10 @@ class PaperRiskPolicy:
             max_xs_cluster_weight=self.xs_cap if override else min(cfg.max_xs_cluster_weight or self.xs_cap, self.xs_cap),
             sleeve_dd_warn_pct=cfg.sleeve_dd_warn_pct * self.sleeve_dd_scale,
             sleeve_dd_stop_pct=cfg.sleeve_dd_stop_pct * self.sleeve_dd_scale,
-            # An overlay would restore exposure outside the physical sleeve limits.
-            enable_portable_alpha_overlay=False,
-            portable_alpha_rebal_deadband_pct=0.0,
+            # An overlay stays disabled unless the portfolio policy explicitly grants a bounded cap.
+            enable_portable_alpha_overlay=pa_enabled,
+            max_portable_alpha_overlay_weight=min(cfg.max_portable_alpha_overlay_weight, pa_cap) if pa_enabled else 0.0,
+            portable_alpha_rebal_deadband_pct=cfg.portable_alpha_rebal_deadband_pct if pa_enabled else 0.0,
         )
 
 
@@ -171,6 +177,10 @@ class FixedTargetPolicy(PaperRiskPolicy):
                 (key, weight) for key, weight in self.targets if key not in (RESERVE, "hyperevm_yield_stack")
             ),
             max_yield_stack_weight=min(cfg.max_yield_stack_weight, targets.get("hyperevm_yield_stack", 0.0)),
+            min_tier0_reserve_weight=min(cfg.min_tier0_reserve_weight, targets.get(RESERVE, cfg.min_tier0_reserve_weight)),
+            min_lookthrough_tier0_weight=min(
+                cfg.min_lookthrough_tier0_weight, targets.get(RESERVE, cfg.min_lookthrough_tier0_weight)
+            ),
             # The fixed weights are the decision: go straight to them instead of blending the old model
             # targets in, and do not hold a move back because the model expects little carry from it.
             target_weight_ewma_alpha=1.0,

@@ -37,26 +37,27 @@ PRIMARY_SCENARIOS = (
     "run_autopilot_tick__22",
     "run_autopilot_tick__24",
 )
-# Live paper fund policy in config/portfolios/autopilot.yaml: portfolio V2 with every limit of profile N.
-REFERENCE_V2 = FixedTargetPolicy(
-    xs_cap=0.30,
+# Live paper fund policy in config/portfolios/autopilot.yaml: portfolio V3 (low-cash 2x yield).
+REFERENCE_V3 = FixedTargetPolicy(
+    xs_cap=0.45,
     cta_cap=0.02,
-    coin_cap=0.02,
-    freeze_loss=0.002,
-    defensive_loss=0.004,
-    defensive_drawdown=0.01,
-    sleeve_dd_scale=2.0,
+    coin_cap=0.035,
+    freeze_loss=0.003,
+    defensive_loss=0.006,
+    defensive_drawdown=0.02,
+    sleeve_dd_scale=2.5,
     override_config_caps=True,
-    net_delta_cap=0.02,
+    net_delta_cap=0.03,
     cta_below_reserve_exit=True,
+    portable_alpha_overlay_cap=0.15,
     targets=(
-        ("hyperevm_yield_stack", 0.45),
-        ("tier0_lending_reserve", 0.15),
-        ("cex_dex_paper", 0.10),
-        ("boros_paper", 0.05),
-        ("promoted_alpha_pool_paper", 0.25),
+        ("hyperevm_yield_stack", 0.40),
+        ("tier0_lending_reserve", 0.05),
+        ("cex_dex_paper", 0.15),
+        ("micro_alpha_paper", 0.05),
+        ("promoted_alpha_pool_paper", 0.35),
     ),
-    name="fixed_v2",
+    name="fixed_v3",
 )
 
 
@@ -68,8 +69,8 @@ def test_yaml_policy_equals_the_reference_policy() -> None:
     policy = primary_policy(REPO_CONFIG)
     assert type(policy) is FixedTargetPolicy
     # Field by field, the targets' order included: vars() of the policy goes into the fund's config hash.
-    assert {f.name: getattr(policy, f.name) for f in fields(policy)} == vars(REFERENCE_V2)
-    assert policy == REFERENCE_V2
+    assert {f.name: getattr(policy, f.name) for f in fields(policy)} == vars(REFERENCE_V3)
+    assert policy == REFERENCE_V3
 
 
 @pytest.mark.parametrize("name", PRIMARY_SCENARIOS)
@@ -88,18 +89,18 @@ def test_primary_tick_golden(name: str, tmp_path: Path) -> None:
 
 @pytest.mark.parametrize("name", PRIMARY_SCENARIOS)
 def test_yaml_policy_tick_is_bit_identical(name: str, tmp_path: Path) -> None:
-    assert _render(name, tmp_path / "a", primary_policy(REPO_CONFIG)) == _render(name, tmp_path / "b", REFERENCE_V2)
+    assert _render(name, tmp_path / "a", primary_policy(REPO_CONFIG)) == _render(name, tmp_path / "b", REFERENCE_V3)
 
 
 @pytest.mark.parametrize(
     "change",
-    [{"name": "fixed_v1"}, {"coin_cap": 0.01}, {"xs_cap": 0.10}, {"freeze_loss": 0.0001}, {"targets": "sorted"}],
+    [{"name": "fixed_v2"}, {"coin_cap": 0.01}, {"xs_cap": 0.10}, {"freeze_loss": 0.0001}, {"targets": "sorted"}],
     ids=lambda c: next(iter(c)),
 )
 def test_golden_tells_policies_apart(change: dict, tmp_path: Path) -> None:
     """Control: a policy one field away from the live one must not reproduce its snapshot."""
     if change.get("targets") == "sorted":
-        change = {"targets": tuple(sorted(REFERENCE_V2.targets))}
+        change = {"targets": tuple(sorted(REFERENCE_V3.targets))}
     name = PRIMARY_SCENARIOS[0]
-    other = _render(name, tmp_path / "x", replace(REFERENCE_V2, **change))
+    other = _render(name, tmp_path / "x", replace(REFERENCE_V3, **change))
     assert other != (GOLDEN_DIR / f"{name}.txt").read_text(encoding="utf-8")

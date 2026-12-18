@@ -87,7 +87,7 @@ value_flags:
     default: "0.01"
   max-tier0-reserve-weight:
     env: "HL_AP_MAX_TIER0_WEIGHT"
-    default: "0.15"
+    default: "0.08"
   carry-tilt-strength:
     env: "HL_AP_CARRY_TILT"
     default: "2.5"
@@ -102,18 +102,18 @@ value_flags:
     default: "0.05"
   max-yield-stack-weight:
     env: "HL_AP_MAX_YIELD_STACK_WEIGHT"
-    default: "0.50"
+    default: "0.55"
   max-single-protocol-yield-stack-weight:
     env: "HL_AP_MAX_SINGLE_PROTOCOL_YIELD_STACK_WEIGHT"
-    # 15% per issuer (credit-backed usdai stays at 5%): with 10% four issuers were full and the
-    # stack could not reach its 50% weight. Each issuer group is counted once across its pools.
-    default: "0.15"
+    # 18% per issuer (credit-backed usdai stays at 5%): keeps issuer diversification tight while
+    # allowing yield stack + PT 2x loops to reach target weight cleanly.
+    default: "0.18"
   min-lookthrough-tier0-weight:
     env: "HL_AP_MIN_LOOKTHROUGH_TIER0_WEIGHT"
-    default: "0.15"
+    default: "0.05"
   min-tier0-lockup-floor-weight:
     env: "HL_AP_MIN_TIER0_LOCKUP_FLOOR_WEIGHT"
-    default: "0.05"
+    default: "0.03"
   idle-sleeve-max-deployed-frac:
     env: "HL_AP_IDLE_SLEEVE_MAX_DEPLOYED_FRAC"
     default: "0.25"
@@ -128,7 +128,7 @@ value_flags:
     default: "12.0"
   max-rebalance-step-weight:
     env: "HL_AP_MAX_REBALANCE_STEP_WEIGHT"
-    default: "0.06"
+    default: "0.12"
   dust-unwind-full-threshold-weight:
     env: "HL_AP_DUST_UNWIND_THRESHOLD"
     default: "0.08"
@@ -218,16 +218,16 @@ value_flags:
     default: "0.15"
   max-portable-alpha-overlay-weight:
     env: "HL_AP_MAX_PORTABLE_ALPHA_OVERLAY_WEIGHT"
-    default: "0.12"
+    default: "0.15"
   portable-alpha-target-port-vol-pct:
     env: "HL_AP_PORTABLE_ALPHA_TARGET_VOL_PCT"
-    default: "4.5"
+    default: "7.5"
   portable-alpha-dd-brake-start-pct:
     env: "HL_AP_PORTABLE_ALPHA_DD_START_PCT"
-    default: "1.5"
+    default: "2.0"
   portable-alpha-dd-brake-zero-pct:
     env: "HL_AP_PORTABLE_ALPHA_DD_ZERO_PCT"
-    default: "2.5"
+    default: "3.5"
   portable-alpha-min-stressed-mmr-x:
     env: "HL_AP_PORTABLE_ALPHA_MIN_MMR_X"
     default: "8.0"
@@ -239,10 +239,10 @@ value_flags:
     default: "1.5"
   portable-alpha-max-single-sleeve-weight:
     env: "HL_AP_PORTABLE_ALPHA_MAX_SINGLE_SLEEVE_WEIGHT"
-    default: "0.06"
+    default: "0.10"
   portable-alpha-max-phys-ratio:
     env: "HL_AP_PORTABLE_ALPHA_MAX_PHYS_RATIO"
-    default: "0.40"
+    default: "0.50"
   # Combined cap across the correlated xs_momentum_cluster: every xs sleeve trades the same LIQ30 set,
   # so 0.32 never bound (prod xs total was 18.5%). 0.15 keeps the cluster below one sandbox sleeve + floor.
   max-xs-cluster-weight:
