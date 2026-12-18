@@ -110,7 +110,7 @@ _FORBIDDEN_TICKERS: tuple[str, ...] = (
 )
 
 _ISO_DATE_RE = re.compile(r"\b20\d{2}-\d{2}-\d{2}\b")
-_UNIX_MS_RE = re.compile(r"\b1[6-9]\d{11}\b")
+_UNIX_MS_RE = re.compile(r"(?<!\.)\b1[6-9]\d{11}\b")
 _TICKER_RE = re.compile(r"\b(" + "|".join(_FORBIDDEN_TICKERS) + r")\b")
 
 

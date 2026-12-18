@@ -111,6 +111,13 @@ def test_anonymize_packet_strips_all_identifying_tokens() -> None:
     assert_anonymized_clean(anon)
 
 
+def test_unix_ms_regex_ignores_fractional_float_digits() -> None:
+    from hl_quant.autopilot.ai_council.packet import _UNIX_MS_RE
+
+    assert _UNIX_MS_RE.search("26.1707711826743") is None
+    assert _UNIX_MS_RE.search("1765021600000") is not None
+
+
 def test_record_episode_snapshot_writes_both_versions_without_reverse_map(tmp_path: Path) -> None:
     pkt = build_fund_state_packet(
         sleeves=_sample_sleeves(),

@@ -13,19 +13,23 @@ from hl_quant.autopilot.ai_council.providers import LLMClient, ToolCallRecord
 from hl_quant.autopilot.ai_council.tools import QuantToolset
 from hl_quant.autopilot.ai_council.validator import DecisionOutput, hold_weights, validate_allocation
 
+_DECISION_SCHEMA_SPEC = (
+    '{"action":"HOLD|REBALANCE","target_weights":{"<sleeve_id>":float,...},'
+    '"expected_net_gain_bps_7d":float,"estimated_rebalance_cost_bps":float,'
+    '"confidence":0.0..1.0,"rationale_summary":"...","risk_flags":[]}'
+)
+
 PROPOSER_SYSTEM_PROMPT = (
     "You are Stage 1 (Quant Proposer) for a market-neutral quantitative portfolio. "
     "Before answering, call compute_correlation_matrix, simulate_allocation, and stress_test_portfolio. "
-    "Return ONLY valid JSON matching: "
-    '{"action":"HOLD|REBALANCE","target_weights":{...},"expected_net_gain_bps_7d":float,'
-    '"estimated_rebalance_cost_bps":float,"confidence":0..1,"rationale_summary":"...","risk_flags":[]}.'
+    f"Return ONLY valid JSON matching: {_DECISION_SCHEMA_SPEC}"
 )
 
 AUDITOR_SYSTEM_PROMPT = (
     "You are Stage 2 (Quantitative Auditor / Devil's Advocate). "
     "Audit Proposal_1 for overfitting to short-window noise, fee drag, lockups, hidden correlation, "
     "and weak 2x cost stress margin. Call simulate_allocation and stress_test_portfolio to verify. "
-    "Return ONLY valid JSON matching the DecisionOutput schema (either HOLD or revised weights)."
+    f"Return ONLY valid JSON matching: {_DECISION_SCHEMA_SPEC}"
 )
 
 JUDGE_SYSTEM_PROMPT = (
@@ -33,7 +37,7 @@ JUDGE_SYSTEM_PROMPT = (
     "Compare Option A (HOLD), Option B (Proposal_1), and Option C (Critique_2) using their verified metrics. "
     "Apply the asymmetry rule: choose REBALANCE only if expected_net_gain_bps_7d >= 2.5 * estimated_rebalance_cost_bps "
     "AND stress DD does not worsen (unless exiting a degraded sleeve defensively). "
-    "Return ONLY valid JSON matching the DecisionOutput schema."
+    f"Return ONLY valid JSON matching: {_DECISION_SCHEMA_SPEC}"
 )
 
 
@@ -79,8 +83,13 @@ def _parse_decision(raw: dict[str, Any], packet: FundStatePacket) -> tuple[Decis
             ),
             "empty_or_invalid_json",
         )
+    norm = dict(raw)
+    if isinstance(norm.get("action"), str):
+        norm["action"] = norm["action"].strip().upper()
+    if norm.get("risk_flags") is None:
+        norm["risk_flags"] = []
     try:
-        dec = DecisionOutput.model_validate(raw)
+        dec = DecisionOutput.model_validate(norm)
         return dec, None
     except ValidationError:
         return (
@@ -255,7 +264,8 @@ def run_three_stage_council(
         f"FundStatePacket:\n{pkt_json}\n\n"
         f"Proposal_1:\n{p_dec.model_dump_json()}\n\n"
         f"Proposal_1 Tool Calls:\n{json.dumps([t.model_dump() for t in p_res.tool_calls])}\n\n"
-        "Audit Proposal_1 critically and produce Critique_2 JSON."
+        "Audit Proposal_1 critically and produce Critique_2 JSON. "
+        "target_weights must include every sleeve_id from FundStatePacket summing to 1.0."
     )
     a_res = auditor_client.generate_with_tools(
         system_prompt=AUDITOR_SYSTEM_PROMPT,
@@ -300,7 +310,8 @@ def run_three_stage_council(
     j_prompt = (
         f"FundStatePacket:\n{pkt_json}\n\n"
         f"Verified Options Table:\n{json.dumps(options_table, separators=(',', ':'))}\n\n"
-        "Apply the asymmetry rule (expected_net_gain_bps_7d >= 2.5 * estimated_rebalance_cost_bps) and output final DecisionOutput JSON."
+        "Apply the asymmetry rule (expected_net_gain_bps_7d >= 2.5 * estimated_rebalance_cost_bps) and output final DecisionOutput JSON. "
+        "target_weights must include every sleeve_id from FundStatePacket summing to 1.0."
     )
     j_res = judge_client.generate_with_tools(
         system_prompt=JUDGE_SYSTEM_PROMPT,

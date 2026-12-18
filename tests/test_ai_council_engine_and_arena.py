@@ -206,3 +206,72 @@ def test_run_portfolio_ticks_records_ai_arena_summary_and_episode(tmp_path: Path
     doc = read_json_safe(ep_files[0])
     assert isinstance(doc, dict) and "anonymized_packet" in doc
     assert_anonymized_clean(doc["anonymized_packet"])
+
+
+def test_multi_model_specs_and_temperature_compatibility(monkeypatch: pytest.MonkeyPatch) -> None:
+    from hl_quant.autopilot.ai_council.providers import (
+        build_client_for_spec,
+        parse_model_spec,
+        supports_temperature,
+    )
+
+    assert parse_model_spec("claude:claude-sonnet-5-5") == ("claude", "claude-sonnet-5-5")
+    assert parse_model_spec("openai:gpt-5.5") == ("gpt", "gpt-5.5")
+    assert parse_model_spec("gpt") == ("gpt", None)
+
+    assert supports_temperature("gpt", "gpt-4.1") is True
+    assert supports_temperature("gpt", "gpt-5.4") is True
+    assert supports_temperature("gpt", "gpt-5.4-mini") is True
+    assert supports_temperature("gpt", "gpt-5.5") is False
+    assert supports_temperature("gpt", "gpt-5.6-sol") is False
+    assert supports_temperature("gpt", "o3-mini") is False
+
+    assert supports_temperature("claude", "claude-sonnet-4-6") is True
+    assert supports_temperature("claude", "claude-sonnet-5") is False
+    assert supports_temperature("claude", "claude-sonnet-5-5") is False
+    assert supports_temperature("claude", "claude-opus-5-5") is False
+    assert supports_temperature("claude", "claude-haiku-5-5") is False
+
+    monkeypatch.setenv("HL_AI_COUNCIL_OPENAI_API_KEY", "test-key-not-real")
+    monkeypatch.setenv("HL_AI_COUNCIL_ANTHROPIC_API_KEY", "test-key-not-real")
+    gpt_cli = build_client_for_spec("gpt:gpt-5.4-mini")
+    cl_cli = build_client_for_spec("claude:claude-opus-5-5")
+    assert gpt_cli is not None and gpt_cli.provider == "gpt" and gpt_cli.model == "gpt-5.4-mini"
+    assert cl_cli is not None and cl_cli.provider == "claude" and cl_cli.model == "claude-opus-5-5"
+
+
+def test_council_prompts_include_schema_and_parse_normalizes_action() -> None:
+    from hl_quant.autopilot.ai_council.council import (
+        AUDITOR_SYSTEM_PROMPT,
+        JUDGE_SYSTEM_PROMPT,
+        PROPOSER_SYSTEM_PROMPT,
+        _parse_decision,
+    )
+
+    for prompt in (PROPOSER_SYSTEM_PROMPT, AUDITOR_SYSTEM_PROMPT, JUDGE_SYSTEM_PROMPT):
+        assert "target_weights" in prompt
+        assert "action" in prompt
+        assert "estimated_rebalance_cost_bps" in prompt
+
+    pkt = _packet()
+    hold_w = {s.sleeve_id: s.current_weight for s in pkt.sleeves}
+    dec, fb = _parse_decision({"action": " hold ", "target_weights": hold_w, "risk_flags": None}, pkt)
+    assert fb is None
+    assert dec.action == "HOLD"
+    assert dec.risk_flags == []
+
+
+def test_quant_alloc_bench_pilot_spec_parsing() -> None:
+    import sys
+
+    bench_dir = str(Path(__file__).resolve().parents[1] / "benchmarks" / "quant_alloc_bench")
+    if bench_dir not in sys.path:
+        sys.path.insert(0, bench_dir)
+    from quant_alloc_bench.run_llm_pilot import parse_model_spec, policy_key_for_spec, supports_temperature
+
+    assert parse_model_spec("gpt:gpt-5.5") == ("gpt", "gpt-5.5")
+    assert policy_key_for_spec("gpt") == "llm_gpt"
+    assert policy_key_for_spec("claude:claude-opus-5-5") == "llm_claude_opus_5_5"
+    assert supports_temperature("gpt", "gpt-5.5") is False
+    assert supports_temperature("claude", "claude-sonnet-5-5") is False
+    assert supports_temperature("claude", "claude-sonnet-4-6") is True
