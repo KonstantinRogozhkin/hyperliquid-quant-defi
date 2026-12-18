@@ -48,6 +48,7 @@
    "hip3_equity_rv_paper",
    "xsec_alpha_paper",
    "liq_funding_alpha",
+   "cex_dex_basis_paper",
    "testnet_orphan_watchdog",
    "mm_testnet_live",
    "listing_short_paper",
@@ -59,6 +60,7 @@
    "autopilot_allocator",
    "boros_paper",
    "boros_paper",
+   "cex_dex_basis_paper",
    "cross_dex_paper",
    "cross_dex_scan",
    "fund_portfolios",
@@ -926,6 +928,48 @@
      "alerted_failed": false,
      "last_failure_alert_utc": null,
      "next_run_utc": "2026-12-01 13:33 UTC"
+    },
+    {
+     "name": "cex_dex_basis_paper",
+     "description": "Hourly cross-venue CEX vs Hyperliquid basis dislocation mean-reversion sleeve (:36)",
+     "cron_expr": "36 * * * *",
+     "plane": "batch",
+     "readonly": true,
+     "enabled": true,
+     "status_reason": "active",
+     "state": "ok",
+     "last_started_at_utc": "<UTC>",
+     "last_finished_at_utc": "<UTC>",
+     "last_exit_code": 0,
+     "last_duration_s": "<NUM>",
+     "last_error": null,
+     "last_trigger": "cron",
+     "runs_ok": 4,
+     "runs_failed": 0,
+     "alerted_failed": false,
+     "last_failure_alert_utc": null,
+     "next_run_utc": "2026-12-01 13:36 UTC"
+    },
+    {
+     "name": "crowding_fade_paper",
+     "description": "Hourly Hyperliquid positioning crowding-fade dollar-neutral sleeve (:43)",
+     "cron_expr": "43 * * * *",
+     "plane": "batch",
+     "readonly": true,
+     "enabled": true,
+     "status_reason": "active",
+     "state": "ok",
+     "last_started_at_utc": "<UTC>",
+     "last_finished_at_utc": "<UTC>",
+     "last_exit_code": 0,
+     "last_duration_s": "<NUM>",
+     "last_error": null,
+     "last_trigger": "cron",
+     "runs_ok": 3,
+     "runs_failed": 0,
+     "alerted_failed": false,
+     "last_failure_alert_utc": null,
+     "next_run_utc": "2026-12-01 12:43 UTC"
     }
    ]
   },
@@ -949,6 +993,16 @@
     "duration_s": "<NUM>",
     "attempts": 2,
     "last_error": "exit_code=1"
+   },
+   {
+    "ts_ms": "<NUM>",
+    "finished_at_utc": "<UTC>",
+    "job": "cex_dex_basis_paper",
+    "state": "ok",
+    "exit_code": 0,
+    "duration_s": "<NUM>",
+    "attempts": 1,
+    "last_error": null
    },
    {
     "ts_ms": "<NUM>",
@@ -1120,6 +1174,7 @@
   "lock_files": [
    "autopilot_allocator.lock",
    "boros_paper.lock",
+   "cex_dex_basis_paper.lock",
    "counterfactual_eval.lock",
    "cross_dex_paper.lock",
    "cross_dex_scan.lock",
@@ -1212,6 +1267,10 @@
     "2026-12-01 12:35"
    ],
    [
+    "cex_dex_basis_paper",
+    "2026-12-01 12:36"
+   ],
+   [
     "testnet_orphan_watchdog",
     "2026-12-01 12:37"
    ],
@@ -1241,6 +1300,10 @@
    [
     "carry_risk_monitor",
     "2026-12-01 12:42"
+   ],
+   [
+    "crowding_fade_paper",
+    "2026-12-01 12:43"
    ],
    [
     "stat_arb_exit_monitor",
@@ -1377,12 +1440,20 @@
     "2026-12-01 14:34"
    ],
    [
+    "cex_dex_basis_paper",
+    "2026-12-01 14:36"
+   ],
+   [
     "listing_short_paper",
     "2026-12-01 14:38"
    ],
    [
     "carry_risk_monitor",
     "2026-12-01 14:42"
+   ],
+   [
+    "crowding_fade_paper",
+    "2026-12-01 14:43"
    ],
    [
     "allocation_archive",
@@ -1695,7 +1766,9 @@
    "allocation_archive": 0,
    "options_vrp_paper": 0,
    "hip3_tradfi_mm_paper": 0,
-   "hip3_equity_rv_paper": 0
+   "hip3_equity_rv_paper": 0,
+   "cex_dex_basis_paper": 0,
+   "crowding_fade_paper": 0
   },
   "busy_upstream_outcomes": {
    "autopilot_allocator": {
@@ -1833,7 +1906,9 @@
    "allocation_archive",
    "options_vrp_paper",
    "hip3_tradfi_mm_paper",
-   "hip3_equity_rv_paper"
+   "hip3_equity_rv_paper",
+   "cex_dex_basis_paper",
+   "crowding_fade_paper"
   ],
   "merged_status": {
    "service": "hl-worker",
@@ -2684,6 +2759,48 @@
      "alerted_failed": false,
      "last_failure_alert_utc": null,
      "next_run_utc": "2026-12-01 13:33 UTC"
+    },
+    {
+     "name": "cex_dex_basis_paper",
+     "description": "Hourly cross-venue CEX vs Hyperliquid basis dislocation mean-reversion sleeve (:36)",
+     "cron_expr": "36 * * * *",
+     "plane": "batch",
+     "readonly": true,
+     "enabled": true,
+     "status_reason": "active",
+     "state": "idle",
+     "last_started_at_utc": null,
+     "last_finished_at_utc": null,
+     "last_exit_code": null,
+     "last_duration_s": null,
+     "last_error": null,
+     "last_trigger": null,
+     "runs_ok": 0,
+     "runs_failed": 0,
+     "alerted_failed": false,
+     "last_failure_alert_utc": null,
+     "next_run_utc": "2026-12-01 13:36 UTC"
+    },
+    {
+     "name": "crowding_fade_paper",
+     "description": "Hourly Hyperliquid positioning crowding-fade dollar-neutral sleeve (:43)",
+     "cron_expr": "43 * * * *",
+     "plane": "batch",
+     "readonly": true,
+     "enabled": true,
+     "status_reason": "active",
+     "state": "idle",
+     "last_started_at_utc": null,
+     "last_finished_at_utc": null,
+     "last_exit_code": null,
+     "last_duration_s": null,
+     "last_error": null,
+     "last_trigger": null,
+     "runs_ok": 0,
+     "runs_failed": 0,
+     "alerted_failed": false,
+     "last_failure_alert_utc": null,
+     "next_run_utc": "2026-12-01 12:43 UTC"
     }
    ],
    "planes": {
@@ -2697,7 +2814,7 @@
     "batch": {
      "started_at_utc": "<UTC>",
      "heartbeat_utc": "<UTC>",
-     "jobs_count": 31,
+     "jobs_count": 33,
      "build_sha": "golden",
      "flock_skips_total": 0
     }
@@ -3365,6 +3482,48 @@
      "next_run_utc": "2026-12-01 13:33 UTC"
     },
     {
+     "name": "cex_dex_basis_paper",
+     "description": "Hourly cross-venue CEX vs Hyperliquid basis dislocation mean-reversion sleeve (:36)",
+     "cron_expr": "36 * * * *",
+     "plane": "batch",
+     "readonly": true,
+     "enabled": true,
+     "status_reason": "active",
+     "state": "idle",
+     "last_started_at_utc": null,
+     "last_finished_at_utc": null,
+     "last_exit_code": null,
+     "last_duration_s": null,
+     "last_error": null,
+     "last_trigger": null,
+     "runs_ok": 0,
+     "runs_failed": 0,
+     "alerted_failed": false,
+     "last_failure_alert_utc": null,
+     "next_run_utc": "2026-12-01 13:36 UTC"
+    },
+    {
+     "name": "crowding_fade_paper",
+     "description": "Hourly Hyperliquid positioning crowding-fade dollar-neutral sleeve (:43)",
+     "cron_expr": "43 * * * *",
+     "plane": "batch",
+     "readonly": true,
+     "enabled": true,
+     "status_reason": "active",
+     "state": "idle",
+     "last_started_at_utc": null,
+     "last_finished_at_utc": null,
+     "last_exit_code": null,
+     "last_duration_s": null,
+     "last_error": null,
+     "last_trigger": null,
+     "runs_ok": 0,
+     "runs_failed": 0,
+     "alerted_failed": false,
+     "last_failure_alert_utc": null,
+     "next_run_utc": "2026-12-01 12:43 UTC"
+    },
+    {
      "name": "testnet_executor",
      "description": "Hyperliquid Testnet ALO Rebalance Executor (4h :10, opt-in)",
      "cron_expr": "10 */4 * * *",
@@ -3565,7 +3724,7 @@
     "batch": {
      "started_at_utc": "<UTC>",
      "heartbeat_utc": "<UTC>",
-     "jobs_count": 31,
+     "jobs_count": 33,
      "build_sha": "golden",
      "flock_skips_total": 0
     }

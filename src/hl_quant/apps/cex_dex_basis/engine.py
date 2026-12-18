@@ -1,0 +1,373 @@
+"""Idempotent paper tick engine for pure cross-venue CEX vs Hyperliquid basis mean-reversion."""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+import math
+from pathlib import Path
+from typing import Any, Callable
+
+import httpx
+import pandas as pd
+
+from hl_quant import cex_perp_public as cpp
+from hl_quant.apps.cex_dex_basis.config import HL_INFO_URL, CexDexBasisConfig
+from hl_quant.common.degradation import note_degraded
+from hl_quant.common.io import read_json_safe, write_json_atomic
+from hl_quant.common.num import as_float
+
+HOURS_PER_YEAR = 8760.0
+
+_VENUE_FETCHERS: dict[str, Callable[[httpx.Client], dict[str, Any]]] = {
+    "binance": cpp.fetch_binance_live_quotes,
+    "bybit": cpp.fetch_bybit_live_quotes,
+    "okx": cpp.fetch_okx_live_quotes,
+    "gate": cpp.fetch_gate_live_quotes,
+    "bitget": cpp.fetch_bitget_live_quotes,
+    "mexc": cpp.fetch_mexc_live_quotes,
+    "kraken_futures": cpp.fetch_kraken_futures_live_quotes,
+    "deribit_usdc": cpp.fetch_deribit_usdc_live_quotes,
+    "phemex": cpp.fetch_phemex_live_quotes,
+}
+
+
+def _utc_label(ts_ms: int) -> str:
+    return datetime.fromtimestamp(ts_ms / 1000.0, tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+
+
+def fetch_hl_perp_quotes(
+    client: httpx.Client,
+    *,
+    info_url: str = HL_INFO_URL,
+) -> dict[str, dict[str, float]]:
+    """Fetch native Hyperliquid perp mark prices, funding, OI, and 24h volume."""
+    out: dict[str, dict[str, float]] = {}
+    try:
+        resp = client.post(info_url, json={"type": "metaAndAssetCtxs"})
+        resp.raise_for_status()
+        payload = resp.json()
+        if not isinstance(payload, list) or len(payload) < 2:
+            return out
+        meta, ctxs = payload[0], payload[1]
+        for u, x in zip((meta or {}).get("universe") or [], ctxs or [], strict=False):
+            if not isinstance(u, dict) or not isinstance(x, dict) or u.get("isDelisted"):
+                continue
+            coin = str(u.get("name") or "").strip().upper()
+            mark = as_float(x.get("markPx"))
+            if not coin or mark <= 0.0:
+                continue
+            fund_h = as_float(x.get("funding"))
+            vol = as_float(x.get("dayNtlVlm"))
+            oi = as_float(x.get("openInterest")) * mark
+            out[coin] = {
+                "mark_px": mark,
+                "funding_apr_pct": fund_h * HOURS_PER_YEAR * 100.0,
+                "day_vol_usd": vol,
+                "oi_usd": oi,
+            }
+    except Exception as exc:
+        note_degraded(__name__, "fetch_hl_perp_quotes", exc)
+    return out
+
+
+def fetch_cex_quotes_map(
+    client: httpx.Client,
+    venues: tuple[str, ...],
+) -> dict[str, dict[str, dict[str, float]]]:
+    """Fetch public live quotes from each configured CEX venue, isolating per-venue errors."""
+    out: dict[str, dict[str, dict[str, float]]] = {}
+    for venue in venues:
+        fetcher = _VENUE_FETCHERS.get(venue)
+        if fetcher is None:
+            continue
+        try:
+            raw = fetcher(client)
+        except Exception as exc:
+            note_degraded(__name__, f"fetch_{venue}", exc)
+            continue
+        vmap: dict[str, dict[str, float]] = {}
+        for sym, q in (raw or {}).items():
+            mark = as_float(getattr(q, "mark_px", 0.0))
+            if not (math.isfinite(mark) and mark > 0.0):
+                continue
+            vmap[str(sym).strip().upper()] = {
+                "mark_px": mark,
+                "funding_apr_pct": as_float(getattr(q, "funding_apr_pct", 0.0)),
+                "day_vol_usd": as_float(getattr(q, "day_vol_usd", 0.0)),
+                "oi_usd": as_float(getattr(q, "oi_usd", 0.0)),
+            }
+        if vmap:
+            out[venue] = vmap
+    return out
+
+
+def _append_tick(ticks_path: Path, row: dict[str, Any]) -> None:
+    new_df = pd.DataFrame([row])
+    if ticks_path.is_file():
+        try:
+            old_df = pd.read_parquet(ticks_path)
+            df = pd.concat([old_df, new_df], ignore_index=True).drop_duplicates(subset=["tick_ms"], keep="last")
+        except Exception as exc:
+            note_degraded(__name__, "append_tick_read_parquet", exc)
+            df = new_df
+    else:
+        df = new_df
+    df.to_parquet(ticks_path, index=False)
+
+
+def _init_state(cfg: CexDexBasisConfig, ts_ms: int) -> dict[str, Any]:
+    return {
+        "strategy_id": cfg.strategy_id,
+        "starting_capital_usd": cfg.starting_capital_usd,
+        "equity_usd": cfg.starting_capital_usd,
+        "hwm_equity_usd": cfg.starting_capital_usd,
+        "share_price": 1.0,
+        "return_pct": 0.0,
+        "max_drawdown_pct": 0.0,
+        "cash_usd": cfg.starting_capital_usd,
+        "positions": [],
+        "cum_basis_pnl_usd": 0.0,
+        "cum_funding_usd": 0.0,
+        "cum_costs_usd": 0.0,
+        "cum_idle_yield_usd": 0.0,
+        "closed_pairs_count": 0,
+        "dd_stop_halted": False,
+        "last_tick_ms": ts_ms,
+        "observed_at_utc": _utc_label(ts_ms),
+        "basis_snapshot": {},
+    }
+
+
+def run_cex_dex_basis_paper_tick(
+    client: httpx.Client | None,
+    *,
+    state_dir: Path,
+    cfg: CexDexBasisConfig | None = None,
+    now_ms: int | None = None,
+    hl_quotes: dict[str, dict[str, float]] | None = None,
+    cex_quotes: dict[str, dict[str, dict[str, float]]] | None = None,
+) -> dict[str, Any]:
+    """Run one idempotent cross-venue basis dislocation mean-reversion paper tick."""
+    eff_cfg = cfg or CexDexBasisConfig()
+    ts_ms = int(now_ms if now_ms is not None else datetime.now(timezone.utc).timestamp() * 1000)
+    state_dir.mkdir(parents=True, exist_ok=True)
+    state_path = state_dir / "state.json"
+    ticks_path = state_dir / "ticks.parquet"
+
+    state = read_json_safe(state_path)
+    if not isinstance(state, dict) or not state.get("starting_capital_usd"):
+        state = _init_state(eff_cfg, ts_ms)
+        dt_hours = 0.0
+    else:
+        prev_ms = int(as_float(state.get("last_tick_ms"), float(ts_ms)))
+        if ts_ms - prev_ms < eff_cfg.min_tick_interval_ms:
+            return {"status": "duplicate_tick_skipped", "state": state}
+        dt_hours = max(0.0, min(24.0, (ts_ms - prev_ms) / 3_600_000.0))
+
+    eff_hl = hl_quotes if hl_quotes is not None else (fetch_hl_perp_quotes(client) if client is not None else {})
+    eff_cex = (
+        cex_quotes
+        if cex_quotes is not None
+        else (fetch_cex_quotes_map(client, eff_cfg.enabled_venues) if client is not None else {})
+    )
+
+    equity = as_float(state.get("equity_usd"), eff_cfg.starting_capital_usd)
+    cum_basis_pnl = as_float(state.get("cum_basis_pnl_usd"), 0.0)
+    cum_funding = as_float(state.get("cum_funding_usd"), 0.0)
+    cum_costs = as_float(state.get("cum_costs_usd"), 0.0)
+    cum_idle = as_float(state.get("cum_idle_yield_usd"), 0.0)
+    closed_cnt = int(as_float(state.get("closed_pairs_count"), 0.0))
+
+    # 1. Idle Tier-0 yield on free equity
+    if dt_hours > 0.0 and equity > 0.0:
+        idle_earn = equity * (eff_cfg.tier0_idle_apr_pct / 100.0) * (dt_hours / HOURS_PER_YEAR)
+        equity += idle_earn
+        cum_idle += idle_earn
+
+    cost_one_way = ((eff_cfg.round_trip_fee_bps / 2.0) + (eff_cfg.slippage_bps / 2.0)) / 1e4
+
+    # 2. Mark open basis pairs & evaluate convergence / time-stop / stop-loss exits
+    kept_positions: list[dict[str, Any]] = []
+    for pos in list(state.get("positions") or []):
+        coin = str(pos.get("coin") or "").upper()
+        venue = str(pos.get("cex_venue") or "")
+        direction = str(pos.get("direction") or "short_hl_long_cex")
+        ntl = as_float(pos.get("notional_usd"))
+        prev_basis = as_float(pos.get("live_basis_bps"))
+        entry_basis = as_float(pos.get("entry_basis_bps"))
+        opened_ms = int(as_float(pos.get("opened_ms"), float(ts_ms)))
+        hours_held = max(0.0, (ts_ms - opened_ms) / 3_600_000.0)
+
+        hq = eff_hl.get(coin)
+        cq = (eff_cex.get(venue) or {}).get(coin)
+        if hq and cq and cq["mark_px"] > 0.0:
+            live_basis = (hq["mark_px"] - cq["mark_px"]) / cq["mark_px"] * 1e4
+            hl_apr = hq["funding_apr_pct"]
+            cex_apr = cq["funding_apr_pct"]
+        else:
+            live_basis = prev_basis
+            hl_apr = as_float(pos.get("hl_apr_pct"))
+            cex_apr = as_float(pos.get("cex_apr_pct"))
+
+        sign = 1.0 if direction == "short_hl_long_cex" else -1.0
+        # Short HL / Long CEX profits when HL-CEX basis falls (prev_basis - live_basis > 0)
+        d_basis_bps = sign * (prev_basis - live_basis)
+        basis_pnl = ntl * (d_basis_bps / 1e4)
+        fund_apr_diff = sign * (hl_apr - cex_apr)
+        funding_pnl = ntl * (fund_apr_diff / 100.0) * (dt_hours / HOURS_PER_YEAR) if dt_hours > 0.0 else 0.0
+
+        equity += basis_pnl + funding_pnl
+        cum_basis_pnl += basis_pnl
+        cum_funding += funding_pnl
+        net_pnl = as_float(pos.get("net_pnl_usd")) + basis_pnl + funding_pnl
+
+        adverse_widen = sign * (live_basis - entry_basis)
+        should_close = (
+            abs(live_basis) <= eff_cfg.exit_basis_bps
+            or hours_held >= eff_cfg.max_hold_hours
+            or adverse_widen >= eff_cfg.stop_loss_widen_bps
+        )
+        if should_close:
+            exit_fee = ntl * cost_one_way
+            equity -= exit_fee
+            cum_costs += exit_fee
+            closed_cnt += 1
+            continue
+
+        kept_positions.append(
+            {
+                **pos,
+                "coin": coin,
+                "cex_venue": venue,
+                "direction": direction,
+                "live_basis_bps": round(live_basis, 2),
+                "hl_apr_pct": round(hl_apr, 2),
+                "cex_apr_pct": round(cex_apr, 2),
+                "hours_held": round(hours_held, 2),
+                "net_pnl_usd": round(net_pnl, 4),
+            }
+        )
+
+    hwm = max(as_float(state.get("hwm_equity_usd"), eff_cfg.starting_capital_usd), equity)
+    dd_pct = max(0.0, (hwm - equity) / max(hwm, 1.0) * 100.0)
+    max_dd = max(as_float(state.get("max_drawdown_pct"), 0.0), dd_pct)
+    halted = bool(state.get("dd_stop_halted")) or dd_pct >= eff_cfg.max_dd_stop_pct
+
+    # 3. Hard DD stop: flatten all open basis pairs
+    if halted and kept_positions:
+        for pos in kept_positions:
+            fee = as_float(pos.get("notional_usd")) * cost_one_way
+            equity -= fee
+            cum_costs += fee
+            closed_cnt += 1
+        kept_positions = []
+
+    # 4. Scan new basis dislocations across all venues
+    candidates: list[dict[str, Any]] = []
+    held_coins = {str(p.get("coin") or "").upper() for p in kept_positions}
+    for venue, vmap in eff_cex.items():
+        for coin, cq in vmap.items():
+            if coin in held_coins:
+                continue
+            hq = eff_hl.get(coin)
+            if not hq or hq["oi_usd"] < eff_cfg.min_hl_oi_usd or cq["day_vol_usd"] < eff_cfg.min_cex_vol_usd:
+                continue
+            if cq["mark_px"] <= 0.0:
+                continue
+            basis_bps = (hq["mark_px"] - cq["mark_px"]) / cq["mark_px"] * 1e4
+            if abs(basis_bps) < eff_cfg.entry_basis_bps or abs(basis_bps) > eff_cfg.max_entry_basis_bps:
+                continue
+            direction = "short_hl_long_cex" if basis_bps > 0.0 else "long_hl_short_cex"
+            candidates.append(
+                {
+                    "coin": coin,
+                    "cex_venue": venue,
+                    "direction": direction,
+                    "basis_bps": basis_bps,
+                    "hl_apr_pct": hq["funding_apr_pct"],
+                    "cex_apr_pct": cq["funding_apr_pct"],
+                    "hl_oi_usd": hq["oi_usd"],
+                }
+            )
+    candidates.sort(key=lambda c: (-abs(c["basis_bps"]), -c["hl_oi_usd"]))
+
+    max_per_venue_slots = max(1, int(math.ceil(eff_cfg.max_slots * eff_cfg.max_single_cex_venue_share)))
+    if not halted:
+        venue_counts: dict[str, int] = {}
+        for p in kept_positions:
+            v = str(p.get("cex_venue") or "")
+            venue_counts[v] = venue_counts.get(v, 0) + 1
+        used_margin = sum(as_float(p.get("notional_usd")) * 2.0 / eff_cfg.per_leg_leverage for p in kept_positions)
+        req_slot_margin = eff_cfg.slot_notional_usd * 2.0 / eff_cfg.per_leg_leverage
+        for cand in candidates:
+            if len(kept_positions) >= eff_cfg.max_slots:
+                break
+            if cand["coin"] in held_coins:
+                continue
+            if venue_counts.get(cand["cex_venue"], 0) >= max_per_venue_slots:
+                continue
+            if used_margin + req_slot_margin > equity * 0.85:
+                break
+            entry_fee = eff_cfg.slot_notional_usd * cost_one_way
+            equity -= entry_fee
+            cum_costs += entry_fee
+            kept_positions.append(
+                {
+                    "coin": cand["coin"],
+                    "cex_venue": cand["cex_venue"],
+                    "direction": cand["direction"],
+                    "entry_basis_bps": round(cand["basis_bps"], 2),
+                    "live_basis_bps": round(cand["basis_bps"], 2),
+                    "hl_apr_pct": round(cand["hl_apr_pct"], 2),
+                    "cex_apr_pct": round(cand["cex_apr_pct"], 2),
+                    "notional_usd": eff_cfg.slot_notional_usd,
+                    "hours_held": 0.0,
+                    "opened_ms": ts_ms,
+                    "net_pnl_usd": round(-entry_fee, 4),
+                }
+            )
+            held_coins.add(cand["coin"])
+            venue_counts[cand["cex_venue"]] = venue_counts.get(cand["cex_venue"], 0) + 1
+            used_margin += req_slot_margin
+
+    start_eq = as_float(state.get("starting_capital_usd"), eff_cfg.starting_capital_usd)
+    ret_pct = round((equity / max(start_eq, 1.0) - 1.0) * 100.0, 4)
+    hwm = max(hwm, equity)
+    new_state = {
+        "strategy_id": eff_cfg.strategy_id,
+        "starting_capital_usd": start_eq,
+        "equity_usd": round(equity, 4),
+        "hwm_equity_usd": round(hwm, 4),
+        "share_price": round(equity / max(start_eq, 1.0), 6),
+        "return_pct": ret_pct,
+        "max_drawdown_pct": round(max_dd, 4),
+        "cash_usd": round(equity, 4),
+        "positions": kept_positions,
+        "cum_basis_pnl_usd": round(cum_basis_pnl, 4),
+        "cum_funding_usd": round(cum_funding, 4),
+        "cum_costs_usd": round(cum_costs, 4),
+        "cum_idle_yield_usd": round(cum_idle, 4),
+        "closed_pairs_count": closed_cnt,
+        "dd_stop_halted": halted,
+        "last_tick_ms": ts_ms,
+        "observed_at_utc": _utc_label(ts_ms),
+        "basis_snapshot": {
+            "venues_active": len(eff_cex),
+            "hl_symbols": len(eff_hl),
+            "candidates_found": len(candidates),
+            "top_basis_bps": round(abs(candidates[0]["basis_bps"]), 2) if candidates else 0.0,
+        },
+    }
+    write_json_atomic(state_path, new_state)
+    _append_tick(
+        ticks_path,
+        {
+            "tick_ms": ts_ms,
+            "equity_usd": round(equity, 4),
+            "return_pct": ret_pct,
+            "max_drawdown_pct": round(max_dd, 4),
+            "open_pairs": len(kept_positions),
+            "dd_stop_halted": halted,
+        },
+    )
+    return {"status": "ok", "state": new_state}

@@ -74,6 +74,8 @@ GOLDEN_ARTIFACT_FILES: list[tuple[str, str]] = [
     ("options_vrp_paper", "hl_options_vrp_paper/state.json"),
     ("hip3_tradfi_mm_paper", "hl_hip3_tradfi_mm_paper/state.json"),
     ("hip3_equity_rv_paper", "hl_hip3_equity_rv_paper/state.json"),
+    ("cex_dex_basis_paper", "hl_cex_dex_basis_paper/state.json"),
+    ("crowding_fade_paper", "hl_crowding_fade_paper/state.json"),
     ("carry_risk_monitor", "hl_carry_risk_monitor/latest.json"),
     ("fund_portfolios", "hl_portfolios/last_run.json"),
 ]
@@ -115,6 +117,8 @@ GOLDEN_STRATEGY_NAMES: list[tuple[str, str]] = [
     ("options_vrp_paper", "Options VRP (BTC/ETH Winged Iron Condor)"),
     ("hip3_tradfi_mm_paper", "HIP-3 TradFi Equity Perps Maker MM"),
     ("hip3_equity_rv_paper", "HIP-3 Equity/RWA Sector-Neutral RV"),
+    ("cex_dex_basis_paper", "CEX×DEX Basis Dislocation MR"),
+    ("crowding_fade_paper", "HL Positioning Crowding Fade"),
 ]
 
 GOLDEN_STRATEGY_STATE_FILES: list[tuple[str, str]] = [
@@ -166,6 +170,8 @@ GOLDEN_EXPERIMENTAL_ANALYTICS_IDS: frozenset[str] = frozenset(
         "options_vrp_paper",
         "hip3_tradfi_mm_paper",
         "hip3_equity_rv_paper",
+        "cex_dex_basis_paper",
+        "crowding_fade_paper",
         "promoted_alpha_pool_paper",
         "testnet_alo_live",
     }
@@ -414,6 +420,28 @@ GOLDEN_STRATEGY_MANDATES: list[tuple[str, list[tuple[str, str]]]] = [
             ("fee_structure", "Paper (0.30 bps Growth Mode maker fee + 2.5 bps slippage)"),
         ],
     ),
+    (
+        "cex_dex_basis_paper",
+        [
+            ("max_leverage", "3.0x per leg (max 8 slots, 35% per CEX venue)"),
+            ("max_dd_pct", "5.0% hard trailing DD stop"),
+            ("venue_caps", "Hyperliquid vs 9 CEX venues (|basis| >= 20 bps entry, <= 4 bps exit)"),
+            ("redemption_window_en", "T+1h convergence / 24h time-stop"),
+            ("redemption_window_ru", "T+1ч схождение / 24ч тайм-стоп"),
+            ("fee_structure", "Paper (5 bps RT maker fee + 2 bps slippage)"),
+        ],
+    ),
+    (
+        "crowding_fade_paper",
+        [
+            ("max_leverage", "1.5x gross leverage cap (10% per coin)"),
+            ("max_dd_pct", "6.0% hard trailing DD stop"),
+            ("venue_caps", "Top-40 liquid Hyperliquid native perps (dollar-neutral)"),
+            ("redemption_window_en", "T+1h mark / 4h rebalance"),
+            ("redemption_window_ru", "T+1ч переоценка / 4ч ребаланс"),
+            ("fee_structure", "Paper (1.5 bps maker fee + 2.0 bps slippage)"),
+        ],
+    ),
 ]
 
 
@@ -478,7 +506,7 @@ def _all_specs() -> list[StrategySpec]:
 
 def test_registry_size_and_ids_unique() -> None:
     ids = [spec.id for spec in _all_specs()]
-    assert len(ids) == len(set(ids)) == len(STRATEGY_REGISTRY) == 23
+    assert len(ids) == len(set(ids)) == len(STRATEGY_REGISTRY) == 25
     assert STRATEGY_REGISTRY.ids == tuple(ids)
 
 

@@ -768,6 +768,32 @@ def build_job_specs() -> list[JobSpec]:
             is_enabled=_default_enabled,
             has_required_credentials=_default_enabled,
         ),
+        JobSpec(
+            name="cex_dex_basis_paper",
+            description="Hourly cross-venue CEX vs Hyperliquid basis dislocation mean-reversion sleeve (:36)",
+            cron_expr="36 * * * *",
+            minutes=(36,),
+            hours=None,
+            timeout_s=180,
+            readonly=True,
+            bootstrap_eligible=False,
+            build_command=cmds._cex_dex_basis_paper_cmd,
+            is_enabled=_default_enabled,
+            has_required_credentials=_default_enabled,
+        ),
+        JobSpec(
+            name="crowding_fade_paper",
+            description="Hourly Hyperliquid positioning crowding-fade dollar-neutral sleeve (:43)",
+            cron_expr="43 * * * *",
+            minutes=(43,),
+            hours=None,
+            timeout_s=120,
+            readonly=True,
+            bootstrap_eligible=False,
+            build_command=cmds._crowding_fade_paper_cmd,
+            is_enabled=_default_enabled,
+            has_required_credentials=_default_enabled,
+        ),
     ]
 
 
