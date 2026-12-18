@@ -53,6 +53,36 @@ def _select_iron_condor(
     return None
 
 
+def _select_atm_straddle(
+    quotes: list[OptionQuote],
+    cfg: OptionsVrpConfig,
+) -> dict[str, OptionQuote] | None:
+    """Pick the best 1-7 DTE ATM long straddle (call + put closest to underlying spot)."""
+    elig = [
+        q
+        for q in quotes
+        if cfg.min_dte_days <= q.dte_days <= cfg.max_dte_days
+        and q.open_interest >= cfg.min_open_interest
+        and q.underlying_price > 0.0
+        and ((q.ask_price_usd or 0.0) > 0.0 or q.mark_price_usd > 0.0)
+    ]
+    if not elig:
+        return None
+    for exp_ms in sorted({q.expiry_ms for q in elig}):
+        chain = [q for q in elig if q.expiry_ms == exp_ms]
+        calls_by_k = {q.strike: q for q in chain if q.option_type == "C"}
+        puts_by_k = {q.strike: q for q in chain if q.option_type == "P"}
+        common = sorted(set(calls_by_k) & set(puts_by_k), key=lambda k: abs(k - chain[0].underlying_price))
+        if common:
+            k0 = common[0]
+            return {"long_c": calls_by_k[k0], "long_p": puts_by_k[k0]}
+        if calls_by_k and puts_by_k:
+            best_c = min(calls_by_k.values(), key=lambda q: abs(q.strike - q.underlying_price))
+            best_p = min(puts_by_k.values(), key=lambda q: abs(q.strike - q.underlying_price))
+            return {"long_c": best_c, "long_p": best_p}
+    return None
+
+
 def _atm_iv_pct(quotes: list[OptionQuote], cfg: OptionsVrpConfig) -> float | None:
     elig = [q for q in quotes if cfg.min_dte_days <= q.dte_days <= cfg.max_dte_days and q.underlying_price > 0]
     if not elig:
@@ -240,9 +270,10 @@ def run_options_vrp_paper_tick(
         option_mtm_usd = 0.0
         equity = cash
 
-    # 5. Open winged Iron Condors when not halted and VRP gate passes
+    # 5. Open winged Iron Condors (Short VRP) or ATM straddles (Long Gamma) when gates pass
     vrp_snapshot: dict[str, Any] = {}
     max_per_coin_margin = (equity * eff_cfg.max_nav_margin_util) / max(1, len(eff_cfg.underlyings))
+    max_per_coin_long_prem = (equity * eff_cfg.long_gamma_max_premium_nav_share) / max(1, len(eff_cfg.underlyings))
     for coin in eff_cfg.underlyings:
         u = coin.upper()
         iv_atm = _atm_iv_pct(quotes_map.get(u, []), eff_cfg)
@@ -256,53 +287,106 @@ def run_options_vrp_paper_tick(
             and spread >= eff_cfg.min_vrp_spread_vol_pts
             and ratio >= eff_cfg.min_iv_rv_ratio
         )
-        vrp_snapshot[u] = {"iv_atm_pct": iv_atm, "rv_3d_pct": rv_3d, "vrp_spread_pts": spread, "iv_rv_ratio": ratio, "gate_ok": gate_ok}
+        long_gamma_gate_ok = (
+            not halted
+            and eff_cfg.enable_long_gamma
+            and spread is not None
+            and ratio is not None
+            and spread <= eff_cfg.long_gamma_max_vrp_spread_vol_pts
+            and ratio <= eff_cfg.long_gamma_max_iv_rv_ratio
+        )
+        open_legs = [p for p in kept_positions if str(p.get("underlying") or "").upper() == u]
+        has_open = bool(open_legs)
+        active_regime = str(open_legs[0].get("regime") or "short_vrp") if has_open else "flat"
+        vrp_snapshot[u] = {
+            "iv_atm_pct": iv_atm,
+            "rv_3d_pct": rv_3d,
+            "vrp_spread_pts": spread,
+            "iv_rv_ratio": ratio,
+            "gate_ok": gate_ok,
+            "long_gamma_gate_ok": long_gamma_gate_ok,
+            "active_regime": active_regime,
+        }
 
-        has_open = any(str(p.get("underlying") or "").upper() == u for p in kept_positions)
-        if has_open or not gate_ok:
+        if has_open:
             continue
-        condor = _select_iron_condor(quotes_map.get(u, []), eff_cfg)
-        if condor is None:
-            continue
-        call_width = max(1.0, condor["long_c"].strike - condor["short_c"].strike)
-        put_width = max(1.0, condor["short_p"].strike - condor["long_p"].strike)
-        max_wing_loss = max(call_width, put_width)
-        qty_abs = round(max_per_coin_margin / max_wing_loss, 4)
-        if qty_abs <= 0.0:
-            continue
-        # Sell short legs at bid (fallback mark), buy long wings at ask (fallback mark)
-        legs = [
-            ("short_c", -qty_abs, condor["short_c"].bid_price_usd or condor["short_c"].mark_price_usd),
-            ("long_c", +qty_abs, condor["long_c"].ask_price_usd or condor["long_c"].mark_price_usd),
-            ("short_p", -qty_abs, condor["short_p"].bid_price_usd or condor["short_p"].mark_price_usd),
-            ("long_p", +qty_abs, condor["long_p"].ask_price_usd or condor["long_p"].mark_price_usd),
-        ]
-        net_credit_usd = sum(-q_leg * px for _, q_leg, px in legs)
-        if net_credit_usd <= 0.0:
-            continue
-        for leg_key, q_leg, fill_px in legs:
-            oq = condor[leg_key]
-            fee = abs(q_leg) * oq.underlying_price * (eff_cfg.option_fee_bps / 1e4)
-            # Selling (-qty) adds cash; buying (+qty) subtracts cash
-            cash += (-q_leg * fill_px) - fee
-            cum_costs += fee
-            if q_leg < 0:
-                cum_premium += abs(q_leg) * fill_px
-            kept_positions.append({
-                "coin": u,
-                "instrument_name": oq.instrument_name,
-                "underlying": u,
-                "expiry_ms": oq.expiry_ms,
-                "strike": oq.strike,
-                "option_type": oq.option_type,
-                "qty": q_leg,
-                "entry_price_usd": round(fill_px, 4),
-                "mark_price_usd": round(oq.mark_price_usd, 4),
-                "net_pnl_usd": round(q_leg * (oq.mark_price_usd - fill_px), 4),
-                "entry_iv_pct": oq.mark_iv_pct,
-                "delta": oq.delta,
-            })
-            net_delta_by_coin[u] = net_delta_by_coin.get(u, 0.0) + q_leg * oq.delta
+        if gate_ok:
+            condor = _select_iron_condor(quotes_map.get(u, []), eff_cfg)
+            if condor is None:
+                continue
+            call_width = max(1.0, condor["long_c"].strike - condor["short_c"].strike)
+            put_width = max(1.0, condor["short_p"].strike - condor["long_p"].strike)
+            max_wing_loss = max(call_width, put_width)
+            qty_abs = round(max_per_coin_margin / max_wing_loss, 4)
+            if qty_abs <= 0.0:
+                continue
+            # Sell short legs at bid (fallback mark), buy long wings at ask (fallback mark)
+            legs = [
+                ("short_c", -qty_abs, condor["short_c"].bid_price_usd or condor["short_c"].mark_price_usd),
+                ("long_c", +qty_abs, condor["long_c"].ask_price_usd or condor["long_c"].mark_price_usd),
+                ("short_p", -qty_abs, condor["short_p"].bid_price_usd or condor["short_p"].mark_price_usd),
+                ("long_p", +qty_abs, condor["long_p"].ask_price_usd or condor["long_p"].mark_price_usd),
+            ]
+            net_credit_usd = sum(-q_leg * px for _, q_leg, px in legs)
+            if net_credit_usd <= 0.0:
+                continue
+            for leg_key, q_leg, fill_px in legs:
+                oq = condor[leg_key]
+                fee = abs(q_leg) * oq.underlying_price * (eff_cfg.option_fee_bps / 1e4)
+                cash += (-q_leg * fill_px) - fee
+                cum_costs += fee
+                if q_leg < 0:
+                    cum_premium += abs(q_leg) * fill_px
+                kept_positions.append({
+                    "coin": u,
+                    "regime": "short_vrp",
+                    "instrument_name": oq.instrument_name,
+                    "underlying": u,
+                    "expiry_ms": oq.expiry_ms,
+                    "strike": oq.strike,
+                    "option_type": oq.option_type,
+                    "qty": q_leg,
+                    "entry_price_usd": round(fill_px, 4),
+                    "mark_price_usd": round(oq.mark_price_usd, 4),
+                    "net_pnl_usd": round(q_leg * (oq.mark_price_usd - fill_px), 4),
+                    "entry_iv_pct": oq.mark_iv_pct,
+                    "delta": oq.delta,
+                })
+                net_delta_by_coin[u] = net_delta_by_coin.get(u, 0.0) + q_leg * oq.delta
+            vrp_snapshot[u]["active_regime"] = "short_vrp"
+        elif long_gamma_gate_ok:
+            straddle = _select_atm_straddle(quotes_map.get(u, []), eff_cfg)
+            if straddle is None:
+                continue
+            ask_c = straddle["long_c"].ask_price_usd or straddle["long_c"].mark_price_usd
+            ask_p = straddle["long_p"].ask_price_usd or straddle["long_p"].mark_price_usd
+            unit_cost = ask_c + ask_p
+            if unit_cost <= 0.0:
+                continue
+            qty_abs = round(max_per_coin_long_prem / unit_cost, 4)
+            if qty_abs <= 0.0:
+                continue
+            for oq, fill_px in ((straddle["long_c"], ask_c), (straddle["long_p"], ask_p)):
+                fee = qty_abs * oq.underlying_price * (eff_cfg.option_fee_bps / 1e4)
+                cash -= (qty_abs * fill_px) + fee
+                cum_costs += fee
+                kept_positions.append({
+                    "coin": u,
+                    "regime": "long_gamma",
+                    "instrument_name": oq.instrument_name,
+                    "underlying": u,
+                    "expiry_ms": oq.expiry_ms,
+                    "strike": oq.strike,
+                    "option_type": oq.option_type,
+                    "qty": qty_abs,
+                    "entry_price_usd": round(fill_px, 4),
+                    "mark_price_usd": round(oq.mark_price_usd, 4),
+                    "net_pnl_usd": round(qty_abs * (oq.mark_price_usd - fill_px), 4),
+                    "entry_iv_pct": oq.mark_iv_pct,
+                    "delta": oq.delta,
+                })
+                net_delta_by_coin[u] = net_delta_by_coin.get(u, 0.0) + qty_abs * oq.delta
+            vrp_snapshot[u]["active_regime"] = "long_gamma"
 
     # 6. Continuous delta hedging via simulated HL perps
     if not halted:

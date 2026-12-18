@@ -116,3 +116,90 @@ def test_options_vrp_hard_dd_stop_flattens_book(tmp_path: Path) -> None:
     assert res2["state"]["dd_stop_halted"] is True
     assert res2["state"]["positions"] == []
     assert res2["state"]["perp_hedges"] == {}
+
+
+def _volatile_closes(n: int = 40, base: float = 50_000.0) -> list[float]:
+    return [base * (1.0 + (0.004 if i % 2 == 0 else -0.004)) for i in range(n)]
+
+
+def test_options_vrp_opens_long_gamma_straddle_when_iv_cheap(tmp_path: Path) -> None:
+    t0 = int(datetime(2026, 12, 18, 12, 0, tzinfo=timezone.utc).timestamp() * 1000)
+    cfg = OptionsVrpConfig(
+        underlyings=("BTC",),
+        starting_capital_usd=50_000.0,
+        enable_long_gamma=True,
+        long_gamma_max_premium_nav_share=0.04,
+    )
+    res = run_options_vrp_paper_tick(
+        None,
+        state_dir=tmp_path / "vrp_lg",
+        cfg=cfg,
+        now_ms=t0,
+        chains_by_coin={"BTC": _sample_chain(t0, iv_pct=45.0)},
+        closes_by_coin={"BTC": _volatile_closes()},
+    )
+    assert res["status"] == "ok"
+    st = res["state"]
+    snap = st["vrp_snapshot"]["BTC"]
+    assert snap["gate_ok"] is False
+    assert snap["long_gamma_gate_ok"] is True
+    assert snap["active_regime"] == "long_gamma"
+    assert len(st["positions"]) == 2
+    assert all(p["qty"] > 0.0 and p["regime"] == "long_gamma" for p in st["positions"])
+    total_prem = sum(p["qty"] * p["entry_price_usd"] for p in st["positions"])
+    assert total_prem <= 50_000.0 * 0.04 + 1.0
+
+
+def test_options_vrp_long_gamma_disabled_stays_flat(tmp_path: Path) -> None:
+    t0 = int(datetime(2026, 12, 18, 12, 0, tzinfo=timezone.utc).timestamp() * 1000)
+    cfg = OptionsVrpConfig(underlyings=("BTC",), starting_capital_usd=50_000.0, enable_long_gamma=False)
+    res = run_options_vrp_paper_tick(
+        None,
+        state_dir=tmp_path / "vrp_lg_off",
+        cfg=cfg,
+        now_ms=t0,
+        chains_by_coin={"BTC": _sample_chain(t0, iv_pct=45.0)},
+        closes_by_coin={"BTC": _volatile_closes()},
+    )
+    assert res["state"]["positions"] == []
+    assert res["state"]["vrp_snapshot"]["BTC"]["long_gamma_gate_ok"] is False
+    assert res["state"]["vrp_snapshot"]["BTC"]["active_regime"] == "flat"
+
+
+def test_options_vrp_long_gamma_delta_hedge_captures_gamma_swing(tmp_path: Path) -> None:
+    t0 = int(datetime(2026, 12, 18, 12, 0, tzinfo=timezone.utc).timestamp() * 1000)
+    cfg = OptionsVrpConfig(underlyings=("BTC",), starting_capital_usd=50_000.0, delta_hedge_band_usd=100.0)
+    d = tmp_path / "vrp_gamma_scalp"
+    run_options_vrp_paper_tick(
+        None,
+        state_dir=d,
+        cfg=cfg,
+        now_ms=t0,
+        chains_by_coin={"BTC": _sample_chain(t0, iv_pct=45.0)},
+        closes_by_coin={"BTC": _volatile_closes()},
+    )
+    exp_ms = t0 + 3 * 86_400_000
+    # Spot rallies to 51,000 -> call delta rises, put delta shrinks -> engine sells perp hedge
+    up_chain = [
+        OptionQuote("BTC-21DEC26-50000-C", "BTC", exp_ms, 50_000.0, "C", 51_000.0, 45.0, 1750.0, 1730.0, 1770.0, 50.0, 2.9, 0.72),
+        OptionQuote("BTC-21DEC26-50000-P", "BTC", exp_ms, 50_000.0, "P", 51_000.0, 45.0, 740.0, 720.0, 760.0, 50.0, 2.9, -0.28),
+    ]
+    res_up = run_options_vrp_paper_tick(
+        None,
+        state_dir=d,
+        cfg=cfg,
+        now_ms=t0 + 3_600_000,
+        chains_by_coin={"BTC": up_chain},
+        closes_by_coin={"BTC": _volatile_closes()},
+    )
+    assert res_up["state"]["perp_hedges"]["BTC"]["qty"] < 0.0
+    # Spot drops back to 50,000 -> short perp hedge locks in positive hedge PnL
+    res_back = run_options_vrp_paper_tick(
+        None,
+        state_dir=d,
+        cfg=cfg,
+        now_ms=t0 + 7_200_000,
+        chains_by_coin={"BTC": _sample_chain(t0, iv_pct=45.0)},
+        closes_by_coin={"BTC": _volatile_closes()},
+    )
+    assert res_back["state"]["cum_hedge_pnl_usd"] > 0.0
