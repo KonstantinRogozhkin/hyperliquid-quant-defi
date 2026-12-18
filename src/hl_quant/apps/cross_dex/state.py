@@ -15,8 +15,8 @@ from hl_quant.common.config_loader import (
     load_instruments_config,
 )
 from hl_quant.common.num import as_float, as_int, opt_finite_float
+from hl_quant.domain.instruments import canonicalize_coin
 from hl_quant.hl_payback import resolve_live_reserve_benchmark_apr
-from hl_quant.instrument_registry import canonicalize_coin
 from hl_quant.storage.paper_ledger import read_paper_state
 
 

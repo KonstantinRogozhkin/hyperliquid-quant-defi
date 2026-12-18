@@ -8,8 +8,8 @@ from hl_quant.apps.cross_dex.closing import close_position
 from hl_quant.apps.cross_dex.config import EXIT_PROFILE
 from hl_quant.apps.cross_dex.context import CrossDexTick
 from hl_quant.common.num import as_float
+from hl_quant.domain.instruments import canonicalize_coin
 from hl_quant.execution_stress import evaluate_settlement_timing_overlay
-from hl_quant.instrument_registry import canonicalize_coin
 from hl_quant.persistence_clock import streak_count
 
 

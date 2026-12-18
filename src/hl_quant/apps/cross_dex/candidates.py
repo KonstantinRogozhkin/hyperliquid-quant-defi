@@ -9,9 +9,9 @@ from hl_quant import cross_dex_scanner as cds
 from hl_quant.apps.cross_dex.context import CrossDexTick, EntrySignal, SpreadBook
 from hl_quant.apps.cross_dex.state import _resolve_soft_persistence_tier0_roe_floor_pct
 from hl_quant.common.num import strict_float
+from hl_quant.diagnostics.telemetry.recording import record_gate_rejection
+from hl_quant.domain.instruments import canonicalize_coin
 from hl_quant.execution_stress import evaluate_settlement_timing_overlay
-from hl_quant.hl_telemetry_diagnostics import record_gate_rejection
-from hl_quant.instrument_registry import canonicalize_coin
 from hl_quant.persistence_clock import streak_count
 
 

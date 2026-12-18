@@ -109,7 +109,7 @@ def settle_tick(
         "closed_count": sum(1 for t in trade_rows if t["action"] == "CLOSE"),
         "nav_guard_triggered": nav_guard_triggered,
     }
-    from hl_quant.hl_telemetry_diagnostics import stamp_strategy_tick_artifacts
+    from hl_quant.diagnostics.telemetry.recording import stamp_strategy_tick_artifacts
 
     stamp_strategy_tick_artifacts(state, trade_rows, cfg=cfg, ts_ms=ts_ms, tick_rows=[tick_row])
     commit_paper_tick(state_dir, state, ticks=[tick_row], trades=trade_rows, json_default=None)

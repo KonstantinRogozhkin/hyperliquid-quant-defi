@@ -13,8 +13,8 @@ from hl_quant.apps.cross_dex.pricing import (
     _split_raw_l2_book,
 )
 from hl_quant.common.num import opt_finite_float
+from hl_quant.diagnostics.telemetry.recording import record_gate_rejection
 from hl_quant.execution_stress import compute_top5_book_depth_usd, plan_concave_child_slices
-from hl_quant.hl_telemetry_diagnostics import record_gate_rejection
 
 
 def size_entry(tick: CrossDexTick, sig: EntrySignal, gated_stats: dict[str, int]) -> EntrySizing | None:

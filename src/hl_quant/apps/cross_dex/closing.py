@@ -12,7 +12,7 @@ from hl_quant.apps.cross_dex.pricing import (
     _split_raw_l2_book,
 )
 from hl_quant.common.num import as_float, opt_finite_float
-from hl_quant.hl_telemetry_diagnostics import finalize_closed_position_timeline
+from hl_quant.diagnostics.telemetry.recording import finalize_closed_position_timeline
 
 
 def close_position(tick: CrossDexTick, close_coin: str, reason: str) -> bool:

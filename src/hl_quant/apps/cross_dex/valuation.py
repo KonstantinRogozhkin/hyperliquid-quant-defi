@@ -10,7 +10,7 @@ from hl_quant.apps.cross_dex.config import NAV_GUARD_CONFIRM_MS
 from hl_quant.apps.cross_dex.context import CrossDexTick
 from hl_quant.apps.cross_dex.pricing import _estimate_exit_cost_usd
 from hl_quant.common.num import as_float, as_int
-from hl_quant.hl_telemetry_diagnostics import update_position_excursion
+from hl_quant.diagnostics.telemetry.recording import update_position_excursion
 
 
 def mark_positions(tick: CrossDexTick, settled_hl: dict[Any, float]) -> None:
