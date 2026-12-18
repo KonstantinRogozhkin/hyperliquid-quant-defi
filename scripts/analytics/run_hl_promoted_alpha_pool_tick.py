@@ -7,7 +7,6 @@ import json
 from pathlib import Path
 import sys
 
-import httpx
 import typer
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -15,6 +14,7 @@ SRC = ROOT / "src"
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
+from hl_quant.common.http import make_client  # noqa: E402
 from hl_quant import hl_promoted_alpha_pool_paper as pap  # noqa: E402
 
 app = typer.Typer(add_completion=False, help=__doc__)
@@ -49,7 +49,7 @@ def main(
         rebalance_interval_hours=rebalance_interval_hours,
         registry_dir=str(registry_dir) if registry_dir is not None else None,
     )
-    with httpx.Client(timeout=12.0) as client:
+    with make_client(timeout=12.0, retries=2) as client:
         res = pap.run_promoted_alpha_pool_paper_tick(
             client,
             state_dir=state_dir,

@@ -10,7 +10,6 @@ from datetime import datetime, timezone
 from pathlib import Path
 import sys
 
-import httpx
 import pandas as pd
 import typer
 
@@ -19,6 +18,7 @@ SRC = ROOT / "src"
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
+from hl_quant.common.http import make_client  # noqa: E402
 from hl_quant import cross_dex_scanner as cds  # noqa: E402
 
 app = typer.Typer(add_completion=False, help=__doc__)
@@ -39,7 +39,7 @@ def main(
     output_dir: Path = typer.Option(ROOT / "data/paper/hl_cross_dex_v2", help="Directory for parquet/markdown artifacts"),
     report_path: Path | None = typer.Option(None, help="Optional markdown report path"),
 ) -> None:
-    with httpx.Client(timeout=15.0) as client:
+    with make_client(timeout=15.0, retries=2) as client:
         hl = cds.fetch_hyperliquid_quotes(client)
         dex_fetchers = [
             ("lighter", cds.fetch_lighter_quotes),

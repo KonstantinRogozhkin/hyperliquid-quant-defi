@@ -7,7 +7,6 @@ import json
 from pathlib import Path
 import sys
 
-import httpx
 import typer
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -15,6 +14,7 @@ SRC = ROOT / "src"
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
+from hl_quant.common.http import make_client  # noqa: E402
 from hl_quant import hl_hip3_paper as hp  # noqa: E402
 from hl_quant.hl_payback import resolve_live_reserve_benchmark_apr  # noqa: E402
 from hl_quant import paper_tracker as pt  # noqa: E402
@@ -164,7 +164,7 @@ def main(
         min_streak_spacing_hours=max(0.0, float(min_streak_spacing_hours)),
         min_tick_interval_ms=1_200_000,
     )
-    with httpx.Client(timeout=25.0) as client:
+    with make_client(timeout=25.0, retries=2) as client:
         res = hp.run_hip3_paper_tick(
             client,
             state_dir=state_dir,

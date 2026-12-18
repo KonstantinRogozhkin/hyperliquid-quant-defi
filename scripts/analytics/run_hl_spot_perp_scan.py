@@ -7,7 +7,6 @@ import json
 from pathlib import Path
 import sys
 
-import httpx
 import typer
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -15,6 +14,7 @@ SRC = ROOT / "src"
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
+from hl_quant.common.http import make_client  # noqa: E402
 from hl_quant import hl_spot_perp_arb as spa  # noqa: E402
 
 app = typer.Typer(add_completion=False, help=__doc__)
@@ -32,7 +32,7 @@ def main(
         target_perp_leverage=perp_leverage,
         use_maker_fees=not taker_fees,
     )
-    with httpx.Client(timeout=25.0) as client:
+    with make_client(timeout=25.0, retries=2) as client:
         snap = spa.scan_spot_perp_opportunities(
             client,
             cfg=cfg,

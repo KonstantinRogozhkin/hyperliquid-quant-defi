@@ -13,6 +13,7 @@ import time
 from typing import Any
 
 import httpx
+from hl_quant.common.http import make_client
 import pandas as pd
 import typer
 from hl_quant import hl_mm_avellaneda_stoikov as mm
@@ -429,7 +430,7 @@ def resolve_calibration_coins(
         discovered: list[str] = []
         eff_min_sp = max(0.0, float(min_book_spread_bps))
         try:
-            with httpx.Client(timeout=10.0) as client:
+            with make_client(timeout=10.0, retries=2) as client:
                 if hip3_growth_mode:
                     discovered = list(
                         mm.discover_mm_target_coins(

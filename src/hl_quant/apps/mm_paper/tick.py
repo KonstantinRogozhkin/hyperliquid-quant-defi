@@ -15,6 +15,7 @@ import time
 from typing import Any
 
 import httpx
+from hl_quant.common.http import make_client
 import typer
 from hl_quant import hl_mm_avellaneda_stoikov as mm
 from hl_quant import hl_onchain_event_alpha as onchain
@@ -151,7 +152,7 @@ def run_mm_paper_tick(
         if prev_bias is None or abs(h2_bias) > abs(prev_bias):
             liq_biases[h2_coin] = h2_bias
     h6_biases = onchain.load_h6_mark_oracle_biases(data_root)
-    with httpx.Client(timeout=httpx.Timeout(10.0, connect=5.0)) as client:
+    with make_client(timeout=httpx.Timeout(10.0, connect=5.0), retries=1) as client:
         hip3_markets: list[Any] | None = None
         hip3_snapshot_mono: float | None = None
         hip3_fetch_attempted = False
@@ -338,7 +339,7 @@ def run_mm_paper_tick(
                 guard.update_reference(ref_c, now_ms, ref_px)
 
             def _refresh_lead_mids() -> dict[str, float]:
-                with httpx.Client(timeout=3.0) as ref_client:
+                with make_client(timeout=3.0, retries=0) as ref_client:
                     c_m = fetch_cex_bbo_mids(ref_client, coins=coin_tuple)
                     h_m = fetch_hip3_lead_reference_mids(
                         ref_client,
@@ -348,7 +349,7 @@ def run_mm_paper_tick(
                     return {**h_m, **c_m}
 
             def _refresh_funding_aprs() -> dict[str, float]:
-                with httpx.Client(timeout=5.0) as fund_client:
+                with make_client(timeout=5.0, retries=0) as fund_client:
                     return fetch_mm_funding_apr_by_coin(
                         fund_client,
                         coins=coin_tuple,
@@ -356,7 +357,7 @@ def run_mm_paper_tick(
                     )
 
             def _refresh_btc_dvol() -> tuple[float | None, float | None]:
-                with httpx.Client(timeout=3.0) as dvol_client:
+                with make_client(timeout=3.0, retries=0) as dvol_client:
                     return mm.fetch_deribit_btc_dvol(dvol_client)
 
             res = asyncio.run(
@@ -398,7 +399,7 @@ def run_mm_paper_tick(
                 # Bound post-warmup refresh strictly below OnlineTKANEngine.max_horizon_ms (20s)
                 # so slow reference endpoints never expire the freshly primed T-KAN lag buffer.
                 post_deadline = time.monotonic() + POST_WARMUP_REF_BUDGET_SEC
-                with httpx.Client(timeout=httpx.Timeout(2.5, connect=1.5)) as post_ref_client:
+                with make_client(timeout=httpx.Timeout(2.5, connect=1.5), retries=0) as post_ref_client:
                     new_cex = (
                         fetch_cex_bbo_mids(post_ref_client, coins=coin_tuple, deadline_mono=post_deadline)
                         if time.monotonic() < post_deadline

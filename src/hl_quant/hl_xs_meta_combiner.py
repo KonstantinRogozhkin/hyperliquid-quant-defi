@@ -22,6 +22,7 @@ import time
 from typing import Any
 
 import httpx
+from hl_quant.common.http import make_client
 
 from hl_quant.apps.xsec.market import StopFunding, funding_fetch_requirements
 from hl_quant.storage.paper_ledger import paper_ledger_lock, read_paper_state
@@ -54,9 +55,7 @@ PROMOTED_POOL_SLEEVE_SPEC: tuple[str, str, Callable[[], xsec.XSecAlphaConfig]] =
     papp.default_promoted_alpha_pool_config,
 )
 
-ACTIVE_FUNDING_CORE_SLEEVES: frozenset[str] = frozenset(
-    {"xs_funding_shock_paper", "xs_funding_vr_paper"}
-)
+ACTIVE_FUNDING_CORE_SLEEVES: frozenset[str] = frozenset({"xs_funding_shock_paper", "xs_funding_vr_paper"})
 
 
 # Standalone shadow books that test a slower rebalance of the funding core against its own baseline.
@@ -428,7 +427,7 @@ def run_xs_meta_combiner_tick(
             if client is not None:
                 dvol_snap = fetch_deribit_btc_dvol(client, now_ms=ts_ms)
             else:
-                with httpx.Client(timeout=5.0) as dvol_client:
+                with make_client(timeout=5.0, retries=1) as dvol_client:
                     dvol_snap = fetch_deribit_btc_dvol(dvol_client, now_ms=ts_ms)
         except Exception:
             dvol_snap = {"ok": False}

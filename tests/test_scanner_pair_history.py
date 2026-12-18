@@ -161,7 +161,7 @@ def test_fetch_hourly_funding_paginates_and_caches(monkeypatch: pytest.MonkeyPat
             n = 500 if len(posts) == 1 else 3
             return FakeResp([{"time": start + i * H + 15, "fundingRate": "0.00001"} for i in range(n)])
 
-    monkeypatch.setattr(sp.httpx, "Client", FakeClient)
+    monkeypatch.setattr(sp, "make_client", FakeClient)
     out = sp.fetch_hourly_funding("HYPE", NOW - 600 * H, NOW)
     again = sp.fetch_hourly_funding("HYPE", NOW - 600 * H + 60_000, NOW)
     assert len(posts) == 2 and posts[1]["startTime"] > posts[0]["startTime"]

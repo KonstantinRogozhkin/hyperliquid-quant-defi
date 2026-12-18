@@ -17,6 +17,7 @@ import time
 from typing import Any
 
 import httpx
+from hl_quant.common.http import make_client
 
 from hl_quant.common.num import opt_finite_float
 
@@ -165,7 +166,7 @@ def fetch_usdt_usdc_fx_rate(
             return cached[1]
 
     own_client = client is None
-    http_client = client or httpx.Client(timeout=timeout_s)
+    http_client = client or make_client(timeout=timeout_s, retries=2)
     collected: dict[str, float] = {}
     try:
         queries = (

@@ -7,7 +7,6 @@ import json
 from pathlib import Path
 import sys
 
-import httpx
 import typer
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -15,6 +14,7 @@ SRC = ROOT / "src"
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
+from hl_quant.common.http import make_client  # noqa: E402
 from hl_quant import hl_listing_short_paper as lsp  # noqa: E402
 
 app = typer.Typer(add_completion=False, help=__doc__)
@@ -65,7 +65,7 @@ def main(
         max_dd_halt_pct=max_dd_halt_pct,
         enable_idle_cash_sweep=enable_idle_cash_sweep,
     )
-    with httpx.Client(timeout=15.0) as client:
+    with make_client(timeout=15.0, retries=2) as client:
         def _live_candle_fetcher(coin: str, start_ms: int, end_ms: int) -> list[dict]:
             return lsp.fetch_intrahour_candles(
                 client,

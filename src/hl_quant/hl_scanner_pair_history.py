@@ -22,7 +22,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
-import httpx
+from hl_quant.common.http import make_client
 
 from hl_quant.hl_position_spread import HL_INFO_URL, HOUR_MS, HTTP_TIMEOUT_S, _hour, fetch_hourly_closes
 
@@ -74,7 +74,7 @@ def fetch_hourly_funding(coin: str, start_ms: int, end_ms: int) -> dict[int, flo
             return dict(hit[1])
     out: dict[int, float] = {}
     cursor = start_ms
-    with httpx.Client(timeout=HTTP_TIMEOUT_S) as client:
+    with make_client(timeout=HTTP_TIMEOUT_S, retries=2) as client:
         for _ in range(4):  # 500 rows per page; 7d = 168 rows
             r = client.post(HL_INFO_URL, json={"type": "fundingHistory", "coin": coin, "startTime": cursor, "endTime": end_ms})
             r.raise_for_status()

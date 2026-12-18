@@ -18,6 +18,7 @@ from typing import Any
 from urllib.parse import quote
 
 import httpx
+from hl_quant.common.http import make_client
 
 from hl_quant import cross_dex_scanner as cds
 from hl_quant import hl_cex_dex_paper as cex_paper
@@ -110,10 +111,7 @@ def _fetch_dydx_funding_events(
     end_ms: int,
 ) -> list[tuple[int, float]] | None:
     try:
-        resp = client.get(
-            f"{DYDX_FUNDING_HISTORY_URL}/{quote(raw_symbol, safe='')}",
-            params={"limit": 200},
-        )
+        resp = client.get(f"{DYDX_FUNDING_HISTORY_URL}/{quote(raw_symbol, safe='')}", params={"limit": 200})
         if resp.status_code != 200 or not isinstance(resp.json(), dict):
             return None
         rows = resp.json().get("historicalFunding")
@@ -256,7 +254,7 @@ def fetch_venue_hourly_funding(
             return dict(hit[1])
 
     events: list[tuple[int, float]] | None = None
-    with httpx.Client(timeout=HTTP_TIMEOUT_S) as client:
+    with make_client(timeout=HTTP_TIMEOUT_S, retries=2) as client:
         if v_low in _CEX_FUNDING_VENUES:
             events = cex_paper._fetch_cex_settled_funding_events(
                 client,

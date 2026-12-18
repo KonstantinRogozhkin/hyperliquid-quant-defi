@@ -22,6 +22,7 @@ import time
 from typing import Any
 
 import httpx
+from hl_quant.common.http import make_client
 import pandas as pd
 
 from hl_quant import hl_boros_fixed_funding as boros_mod
@@ -96,11 +97,9 @@ def _fetch_frontier_snapshots(
         else:
             workers = max(1, min(int(max_workers), DEFAULT_MAX_WORKERS))
             eff_workers = max(1, min(workers, len(tasks)))
-            limits = httpx.Limits(
-                max_connections=workers + 4,
-                max_keepalive_connections=workers + 2,
-            )
-            with httpx.Client(timeout=25.0, limits=limits) as own_client:
+            with make_client(
+                timeout=25.0, max_connections=workers + 4, max_keepalive_connections=workers + 2, retries=2
+            ) as own_client:
                 if eff_workers > 1:
                     with ThreadPoolExecutor(max_workers=eff_workers) as pool:
                         futures = [(key, pool.submit(fn, own_client)) for key, fn in tasks]

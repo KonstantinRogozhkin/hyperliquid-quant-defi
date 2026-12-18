@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+from hl_quant.common.http import make_client
 import numpy as np
 import pandas as pd
 
@@ -27,11 +28,7 @@ from hl_quant import alpha_families as af
 from hl_quant import hyperliquid as hl
 from hl_quant.common.io import dict_or_empty
 from hl_quant.storage.tick_commit import append_frame
-from hl_quant.storage.paper_ledger import (
-    commit_paper_tick,
-    read_paper_state,
-    serialized_tick,
-)
+from hl_quant.storage.paper_ledger import commit_paper_tick, read_paper_state, serialized_tick
 from hl_quant.alpha.markout import MarkoutConfig, compute_passive_markout_cost_bps
 from hl_quant.common.dotenv import dotenv_disabled
 from hl_quant.common.num import as_float, opt_finite_float
@@ -1551,7 +1548,7 @@ def send_telegram_rich_message(
     }
     if thread_id:
         payload["message_thread_id"] = int(thread_id)
-    with httpx.Client(timeout=20.0, transport=transport) as client:
+    with make_client(timeout=20.0, transport=transport, retries=2) as client:
         resp = client.post(f"https://api.telegram.org/bot{bot_token}/sendRichMessage", json=payload)
         _raise_for_status_redacted(resp)
         body = resp.json()
@@ -1585,7 +1582,7 @@ def send_telegram_message(
     }
     if thread_id:
         payload["message_thread_id"] = int(thread_id)
-    with httpx.Client(timeout=15.0, transport=transport) as client:
+    with make_client(timeout=15.0, transport=transport, retries=2) as client:
         resp = client.post(f"https://api.telegram.org/bot{bot_token}/sendMessage", json=payload)
         _raise_for_status_redacted(resp)
         body = resp.json()

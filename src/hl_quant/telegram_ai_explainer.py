@@ -18,6 +18,7 @@ import re
 from typing import Any
 
 import httpx
+from hl_quant.common.http import make_client
 
 from hl_quant.common.dotenv import dotenv_disabled
 
@@ -437,16 +438,13 @@ def analyze_report_with_llm(
         f"(данные ниже — входной отчёт):\n\n{parsed.plain_text}"
     )
 
-    with httpx.Client(timeout=cfg.timeout_s, transport=transport) as client:
+    with make_client(timeout=cfg.timeout_s, transport=transport, retries=0) as client:
         if cfg.provider == "gemini":
             url = f"{cfg.base_url}/models/{cfg.model}:generateContent"
             payload: dict[str, Any] = {
                 "systemInstruction": {"parts": [{"text": _SYSTEM_PROMPT_RU}]},
                 "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
-                "generationConfig": {
-                    "temperature": 0.2,
-                    "responseMimeType": "application/json",
-                },
+                "generationConfig": {"temperature": 0.2, "responseMimeType": "application/json"},
             }
             resp = client.post(
                 url,

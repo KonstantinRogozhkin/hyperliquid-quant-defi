@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+from hl_quant.common.http import make_client
 import pandas as pd
 
 from hl_quant.autopilot.tick_history import _numeric_column
@@ -355,7 +356,7 @@ def _load_tick_market(
 ) -> TickMarket:
     live = daily_closes is None and not market_snapshot
     own_client = client is None and live
-    http_client = client or (httpx.Client(timeout=20.0) if own_client else None)
+    http_client = client or (make_client(timeout=20.0, retries=2) if own_client else None)
     live_marks: dict[str, float] = {}
     try:
         if market_snapshot and daily_closes is None:
