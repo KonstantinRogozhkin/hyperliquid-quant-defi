@@ -2086,13 +2086,23 @@ def test_pinned_curated_models_take_priority_slots_and_keep_proof_hash(tmp_path:
 
 
 def test_promoted_alpha_pool_default_lookback_and_curated_registry_contract() -> None:
-    """Default pool lookback covers 14d signals + causal BTC hedge, and repo registry carries 4 pinned curated alphas."""
+    """Default pool lookback covers 21d signals + causal BTC hedge, and repo registry carries 7 pinned curated alphas."""
     cfg = pap.default_promoted_alpha_pool_config()
     assert cfg.rl_ensemble_lookback_hours == 672
     reg = pool.load_promoted_alpha_registry()
     assert reg.integrity_errors == ()
     active = [m for m in reg.models if m.status == "active"]
-    assert len(active) == 4
+    assert len(active) == 7
     assert all(m.pinned for m in active)
-    assert len({m.direction for m in active}) == 4
+    assert len({m.direction for m in active}) == 7
     assert reg.policy.max_active_models == 12
+    expected_ids = {
+        "hl_curated_whale_ats_v1",
+        "hl_curated_parkinson_eff_v1",
+        "hl_curated_downside_beta_v1",
+        "hl_curated_signed_jump_v1",
+        "hl_curated_range_expand_v1",
+        "hl_curated_low_kurtosis_v1",
+        "hl_curated_carry_vol_v1",
+    }
+    assert {m.public_id for m in active} == expected_ids
