@@ -247,6 +247,8 @@ ARTIFACT_FILES: dict[str, str] = dict(
         artifact_file_entry("listing_short_paper"),
         artifact_file_entry("promoted_alpha_pool_paper"),
         artifact_file_entry("xs_meta_combiner"),
+        artifact_file_entry("options_vrp_paper"),
+        artifact_file_entry("hip3_tradfi_mm_paper"),
         ("carry_risk_monitor", "hl_carry_risk_monitor/latest.json"),
         ("fund_portfolios", "hl_portfolios/last_run.json"),
     ]

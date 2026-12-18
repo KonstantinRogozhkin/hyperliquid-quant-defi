@@ -71,6 +71,8 @@ GOLDEN_ARTIFACT_FILES: list[tuple[str, str]] = [
     ("listing_short_paper", "hl_listing_short_paper/state.json"),
     ("promoted_alpha_pool_paper", "hl_promoted_alpha_pool_paper/state.json"),
     ("xs_meta_combiner", "hl_xs_meta_combiner/state.json"),
+    ("options_vrp_paper", "hl_options_vrp_paper/state.json"),
+    ("hip3_tradfi_mm_paper", "hl_hip3_tradfi_mm_paper/state.json"),
     ("carry_risk_monitor", "hl_carry_risk_monitor/latest.json"),
     ("fund_portfolios", "hl_portfolios/last_run.json"),
 ]
@@ -109,6 +111,8 @@ GOLDEN_STRATEGY_NAMES: list[tuple[str, str]] = [
     ("metamodel", "6-Family Metamodel (Obs)"),
     ("testnet_alo_live", "Live Testnet ALO"),
     ("mm_paper_queue", "Paper MM Queue (AS)"),
+    ("options_vrp_paper", "Options VRP (BTC/ETH Winged Iron Condor)"),
+    ("hip3_tradfi_mm_paper", "HIP-3 TradFi Equity Perps Maker MM"),
 ]
 
 GOLDEN_STRATEGY_STATE_FILES: list[tuple[str, str]] = [
@@ -157,6 +161,8 @@ GOLDEN_EXPERIMENTAL_ANALYTICS_IDS: frozenset[str] = frozenset(
         "listing_short_paper",
         "metamodel",
         "mm_paper_queue",
+        "options_vrp_paper",
+        "hip3_tradfi_mm_paper",
         "promoted_alpha_pool_paper",
         "testnet_alo_live",
     }
@@ -372,6 +378,28 @@ GOLDEN_STRATEGY_MANDATES: list[tuple[str, list[tuple[str, str]]]] = [
             ("fee_structure", "Paper MM Queue (1.5 bps maker fee + calibrated adverse selection)"),
         ],
     ),
+    (
+        "options_vrp_paper",
+        [
+            ("max_leverage", "0.5x max NAV margin util (defined-risk wings)"),
+            ("max_dd_pct", "5.0% hard trailing DD stop"),
+            ("venue_caps", "Deribit 1-7 DTE Options + Hyperliquid Perp Delta Hedge"),
+            ("redemption_window_en", "Daily mark-to-market / T+1 flatten"),
+            ("redemption_window_ru", "Ежедневная переоценка / T+1 закрытие"),
+            ("fee_structure", "Paper (3 bps option notional + 1.5 bps perp hedge)"),
+        ],
+    ),
+    (
+        "hip3_tradfi_mm_paper",
+        [
+            ("max_leverage", "2.0x gross leverage cap (25% per symbol)"),
+            ("max_dd_pct", "10.0% hard trailing DD stop"),
+            ("venue_caps", "HIP-3 Growth Mode DEXes (xyz · io · para)"),
+            ("redemption_window_en", "T+15m passive quote flatten"),
+            ("redemption_window_ru", "T+15м закрытие котировок MM"),
+            ("fee_structure", "Paper (0.30 bps Growth Mode maker fee + adverse selection)"),
+        ],
+    ),
 ]
 
 
@@ -436,7 +464,7 @@ def _all_specs() -> list[StrategySpec]:
 
 def test_registry_size_and_ids_unique() -> None:
     ids = [spec.id for spec in _all_specs()]
-    assert len(ids) == len(set(ids)) == len(STRATEGY_REGISTRY) == 20
+    assert len(ids) == len(set(ids)) == len(STRATEGY_REGISTRY) == 22
     assert STRATEGY_REGISTRY.ids == tuple(ids)
 
 

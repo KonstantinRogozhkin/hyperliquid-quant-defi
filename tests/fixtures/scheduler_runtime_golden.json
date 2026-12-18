@@ -32,12 +32,14 @@
   },
   "restored_deferred_for": null,
   "tick_ran": [
+   "options_vrp_paper",
    "cross_dex_paper",
    "testnet_attribution",
    "boros_paper",
    "hip3_paper",
    "cross_dex_scan",
    "spot_perp_paper",
+   "hip3_tradfi_mm_paper",
    "stat_arb_paper",
    "onchain_events",
    "hlp_delta_hedge",
@@ -61,12 +63,14 @@
    "fund_portfolios",
    "hip3_paper",
    "hip3_paper",
+   "hip3_tradfi_mm_paper",
    "hlp_delta_hedge",
    "hyperevm_defi_scan",
    "liq_funding_alpha",
    "listing_short_paper",
    "mm_paper_queue",
    "onchain_events",
+   "options_vrp_paper",
    "spot_perp_paper",
    "stat_arb_paper",
    "xsec_alpha_paper"
@@ -836,6 +840,48 @@
      "alerted_failed": false,
      "last_failure_alert_utc": null,
      "next_run_utc": "2026-12-01 12:46 UTC"
+    },
+    {
+     "name": "options_vrp_paper",
+     "description": "Hourly delta-hedged short-dated BTC/ETH options VRP paper sleeve (Xanthas model, :21)",
+     "cron_expr": "21 * * * *",
+     "plane": "batch",
+     "readonly": true,
+     "enabled": true,
+     "status_reason": "active",
+     "state": "ok",
+     "last_started_at_utc": "<UTC>",
+     "last_finished_at_utc": "<UTC>",
+     "last_exit_code": 0,
+     "last_duration_s": "<NUM>",
+     "last_error": null,
+     "last_trigger": "cron",
+     "runs_ok": 4,
+     "runs_failed": 0,
+     "alerted_failed": false,
+     "last_failure_alert_utc": null,
+     "next_run_utc": "2026-12-01 13:21 UTC"
+    },
+    {
+     "name": "hip3_tradfi_mm_paper",
+     "description": "Hourly HIP-3 TradFi equity perps maker-only MM paper sleeve (AdverseGuard model, :28)",
+     "cron_expr": "28 * * * *",
+     "plane": "batch",
+     "readonly": true,
+     "enabled": true,
+     "status_reason": "active",
+     "state": "ok",
+     "last_started_at_utc": "<UTC>",
+     "last_finished_at_utc": "<UTC>",
+     "last_exit_code": 0,
+     "last_duration_s": "<NUM>",
+     "last_error": null,
+     "last_trigger": "cron",
+     "runs_ok": 4,
+     "runs_failed": 0,
+     "alerted_failed": false,
+     "last_failure_alert_utc": null,
+     "next_run_utc": "2026-12-01 13:28 UTC"
     }
    ]
   },
@@ -903,6 +949,16 @@
    {
     "ts_ms": "<NUM>",
     "finished_at_utc": "<UTC>",
+    "job": "hip3_tradfi_mm_paper",
+    "state": "ok",
+    "exit_code": 0,
+    "duration_s": "<NUM>",
+    "attempts": 1,
+    "last_error": null
+   },
+   {
+    "ts_ms": "<NUM>",
+    "finished_at_utc": "<UTC>",
     "job": "hlp_delta_hedge",
     "state": "ok",
     "exit_code": 0,
@@ -963,6 +1019,16 @@
    {
     "ts_ms": "<NUM>",
     "finished_at_utc": "<UTC>",
+    "job": "options_vrp_paper",
+    "state": "ok",
+    "exit_code": 0,
+    "duration_s": "<NUM>",
+    "attempts": 1,
+    "last_error": null
+   },
+   {
+    "ts_ms": "<NUM>",
+    "finished_at_utc": "<UTC>",
     "job": "spot_perp_paper",
     "state": "ok",
     "exit_code": 0,
@@ -1005,6 +1071,7 @@
    "cross_dex_scan.lock",
    "fund_portfolios.lock",
    "hip3_paper.lock",
+   "hip3_tradfi_mm_paper.lock",
    "hlp_delta_hedge.lock",
    "hyperevm_defi_scan.lock",
    "ledger_cross_dex_paper.lock",
@@ -1017,6 +1084,7 @@
    "listing_short_paper.lock",
    "mm_paper_queue.lock",
    "onchain_events.lock",
+   "options_vrp_paper.lock",
    "spot_perp_paper.lock",
    "stat_arb_paper.lock",
    "xsec_alpha_paper.lock"
@@ -1024,6 +1092,10 @@
  },
  "due_slots": {
   "startup_catchup": [
+   [
+    "options_vrp_paper",
+    "2026-12-01 12:21"
+   ],
    [
     "cross_dex_paper",
     "2026-12-01 12:22"
@@ -1047,6 +1119,10 @@
    [
     "spot_perp_paper",
     "2026-12-01 12:27"
+   ],
+   [
+    "hip3_tradfi_mm_paper",
+    "2026-12-01 12:28"
    ],
    [
     "stat_arb_paper",
@@ -1214,8 +1290,16 @@
     "2026-12-01 14:18"
    ],
    [
+    "options_vrp_paper",
+    "2026-12-01 14:21"
+   ],
+   [
     "boros_paper",
     "2026-12-01 14:23"
+   ],
+   [
+    "hip3_tradfi_mm_paper",
+    "2026-12-01 14:28"
    ],
    [
     "stat_arb_paper",
@@ -1540,7 +1624,9 @@
    "testnet_attribution": 0,
    "testnet_risk_probe": 0,
    "testnet_reconciliation": 0,
-   "allocation_archive": 0
+   "allocation_archive": 0,
+   "options_vrp_paper": 0,
+   "hip3_tradfi_mm_paper": 0
   },
   "busy_upstream_outcomes": {
    "autopilot_allocator": {
@@ -1674,7 +1760,9 @@
    "promoted_alpha_pool_paper",
    "settlement_study",
    "testnet_attribution",
-   "allocation_archive"
+   "allocation_archive",
+   "options_vrp_paper",
+   "hip3_tradfi_mm_paper"
   ],
   "merged_status": {
    "service": "hl-worker",
@@ -2441,6 +2529,48 @@
      "alerted_failed": false,
      "last_failure_alert_utc": null,
      "next_run_utc": "2026-12-01 12:46 UTC"
+    },
+    {
+     "name": "options_vrp_paper",
+     "description": "Hourly delta-hedged short-dated BTC/ETH options VRP paper sleeve (Xanthas model, :21)",
+     "cron_expr": "21 * * * *",
+     "plane": "batch",
+     "readonly": true,
+     "enabled": true,
+     "status_reason": "active",
+     "state": "idle",
+     "last_started_at_utc": null,
+     "last_finished_at_utc": null,
+     "last_exit_code": null,
+     "last_duration_s": null,
+     "last_error": null,
+     "last_trigger": null,
+     "runs_ok": 0,
+     "runs_failed": 0,
+     "alerted_failed": false,
+     "last_failure_alert_utc": null,
+     "next_run_utc": "2026-12-01 13:21 UTC"
+    },
+    {
+     "name": "hip3_tradfi_mm_paper",
+     "description": "Hourly HIP-3 TradFi equity perps maker-only MM paper sleeve (AdverseGuard model, :28)",
+     "cron_expr": "28 * * * *",
+     "plane": "batch",
+     "readonly": true,
+     "enabled": true,
+     "status_reason": "active",
+     "state": "idle",
+     "last_started_at_utc": null,
+     "last_finished_at_utc": null,
+     "last_exit_code": null,
+     "last_duration_s": null,
+     "last_error": null,
+     "last_trigger": null,
+     "runs_ok": 0,
+     "runs_failed": 0,
+     "alerted_failed": false,
+     "last_failure_alert_utc": null,
+     "next_run_utc": "2026-12-01 13:28 UTC"
     }
    ],
    "planes": {
@@ -2454,7 +2584,7 @@
     "batch": {
      "started_at_utc": "<UTC>",
      "heartbeat_utc": "<UTC>",
-     "jobs_count": 27,
+     "jobs_count": 29,
      "build_sha": "golden",
      "flock_skips_total": 0
     }
@@ -3038,6 +3168,48 @@
      "next_run_utc": "2026-12-01 12:46 UTC"
     },
     {
+     "name": "options_vrp_paper",
+     "description": "Hourly delta-hedged short-dated BTC/ETH options VRP paper sleeve (Xanthas model, :21)",
+     "cron_expr": "21 * * * *",
+     "plane": "batch",
+     "readonly": true,
+     "enabled": true,
+     "status_reason": "active",
+     "state": "idle",
+     "last_started_at_utc": null,
+     "last_finished_at_utc": null,
+     "last_exit_code": null,
+     "last_duration_s": null,
+     "last_error": null,
+     "last_trigger": null,
+     "runs_ok": 0,
+     "runs_failed": 0,
+     "alerted_failed": false,
+     "last_failure_alert_utc": null,
+     "next_run_utc": "2026-12-01 13:21 UTC"
+    },
+    {
+     "name": "hip3_tradfi_mm_paper",
+     "description": "Hourly HIP-3 TradFi equity perps maker-only MM paper sleeve (AdverseGuard model, :28)",
+     "cron_expr": "28 * * * *",
+     "plane": "batch",
+     "readonly": true,
+     "enabled": true,
+     "status_reason": "active",
+     "state": "idle",
+     "last_started_at_utc": null,
+     "last_finished_at_utc": null,
+     "last_exit_code": null,
+     "last_duration_s": null,
+     "last_error": null,
+     "last_trigger": null,
+     "runs_ok": 0,
+     "runs_failed": 0,
+     "alerted_failed": false,
+     "last_failure_alert_utc": null,
+     "next_run_utc": "2026-12-01 13:28 UTC"
+    },
+    {
      "name": "testnet_executor",
      "description": "Hyperliquid Testnet ALO Rebalance Executor (4h :10, opt-in)",
      "cron_expr": "10 */4 * * *",
@@ -3238,7 +3410,7 @@
     "batch": {
      "started_at_utc": "<UTC>",
      "heartbeat_utc": "<UTC>",
-     "jobs_count": 27,
+     "jobs_count": 29,
      "build_sha": "golden",
      "flock_skips_total": 0
     }

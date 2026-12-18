@@ -45,7 +45,7 @@ XS = tuple(
 )
 QUARANTINE = (
     (frozenset(xsec_engine_ids()) - set(XS))
-    | frozenset(strategy_ids_by_engine("pairs"))
+    | frozenset(strategy_ids_by_engine("pairs", "mm"))
     | {
         "mm_as_sleeve",
         "mm_paper_queue",

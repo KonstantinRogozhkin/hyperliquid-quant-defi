@@ -239,7 +239,7 @@ def read_strategy_positions(
     """
     state_id = "autopilot" if strategy_id == "crisis_cta" else strategy_id
     spec = STRATEGY_REGISTRY.by_analytics_id(state_id)
-    st = _read_json(data_root / spec.state_file) if spec and spec.state_file and spec.engine != "mm" else None
+    st = _read_json(data_root / spec.state_file) if spec and spec.state_file and (spec.engine != "mm" or spec.id != "mm_as") else None
     source: dict[str, Any] | None = st
     if strategy_id == "testnet_alo_live":
         source = _read_json(data_root / "hl_testnet_risk" / "latest.json") or {}
