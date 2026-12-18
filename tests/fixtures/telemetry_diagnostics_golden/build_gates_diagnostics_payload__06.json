@@ -807,5 +807,15 @@
   "false_rejection_rate_pct": 100.0,
   "gate_precision_pct": 0.0,
   "saved_loss_bps": 0
+ },
+ "safety_gate_audit_24h": {
+  "gates": [
+   "cooldown",
+   "liquidity_gate"
+  ],
+  "evaluated_count": 0,
+  "by_reason": {},
+  "by_strategy": {},
+  "items": []
  }
 }
