@@ -6,6 +6,8 @@ import math
 from typing import Any
 
 from hl_quant import cross_dex_scanner as cds
+from hl_quant.alpha.carry import entry_gates as eg
+from hl_quant.apps.carry_entry import reserve_benchmark_apr
 from hl_quant.apps.cross_dex.context import CrossDexTick, EntryPlan, EntrySignal, EntrySizing, SpreadBook
 from hl_quant.apps.cross_dex.pricing import (
     _compute_one_leg_slip_bps,
@@ -13,7 +15,7 @@ from hl_quant.apps.cross_dex.pricing import (
     estimate_carry_half_life_hours,
 )
 from hl_quant.diagnostics.telemetry.recording import record_gate_rejection
-from hl_quant.hl_payback import compute_carry_net_roe_apr, resolve_live_reserve_benchmark_apr
+from hl_quant.hl_payback import compute_carry_net_roe_apr
 
 
 def admit_entry(
@@ -390,34 +392,26 @@ def admit_entry(
         exec_slip_bps = float(l2_slip)
 
     entry_cost_bps = one_way_fee + cfg.bridge_drag_bps + exec_slip_bps
-    if cfg.credit_entry_basis_in_breakeven:
-        eff_exec_basis = (0.5 * credited_basis) if credited_basis > 0 else credited_basis
-        basis_credit_bps = min(max(float(eff_exec_basis), -50.0), one_way_fee)
-        est_rt_cost_bps = max(1.0, venue_rt_fee_bps + 1.0 * exec_slip_bps + extra_bm_div_cost_bps - basis_credit_bps)
-    else:
-        adverse_basis_bps = min(0.0, float(credited_basis))
-        est_rt_cost_bps = max(1.0, venue_rt_fee_bps + 2.0 * exec_slip_bps + extra_bm_div_cost_bps - max(-50.0, adverse_basis_bps))
-    disc = max(0.0, min(0.9, float(cfg.funding_mean_reversion_discount)))
-    eff_spread_apr = max(0.0, spread_apr * (1.0 - disc))
-    hourly_bps = eff_spread_apr / (cds.HOURS_PER_YEAR * 100.0) * 1e4
-    be_hours = (est_rt_cost_bps / hourly_bps) if hourly_bps > 1e-9 else float("inf")
-    eff_max_be = (
-        float(cfg.max_breakeven_hours)
-        if cfg.max_breakeven_hours is not None
-        else (
-            float(cfg.max_breakeven_hours_taker)
-            if maker_first_leg in (other_dex, "hyperliquid")
-            else cfg.eff_max_breakeven_hours
-        )
+    est_rt_cost_bps = eg.breakeven_rt_cost_bps(
+        credit_basis=cfg.credit_entry_basis_in_breakeven,
+        rt_fee_bps=venue_rt_fee_bps,
+        slip_bps=exec_slip_bps,
+        basis_bps=credited_basis,
+        credit_cap_bps=one_way_fee,
+        extra_bps=extra_bm_div_cost_bps,
     )
-    if (
-        cfg.max_breakeven_hours is None
-        and eff_max_be > 0.0
-        and streak >= 2
-        and (not soft_persistence_starter_used)
-        and float(cfg.streak_relaxed_max_breakeven_hours) > eff_max_be
-    ):
-        eff_max_be = float(cfg.streak_relaxed_max_breakeven_hours)
+    disc = eg.mean_reversion_discount(cfg.funding_mean_reversion_discount)
+    be_hours, _eff_spread_apr = eg.breakeven_hours(est_rt_cost_bps, spread_apr, disc)
+    eff_max_be = eg.payback_cap_hours(
+        explicit_hours=cfg.max_breakeven_hours,
+        taker_hours=cfg.max_breakeven_hours_taker,
+        auto_hours=cfg.eff_max_breakeven_hours,
+        # CROSS_DEX_ENTRY.taker_cap_maker_legs == "either"
+        taker_leg_is_maker_first=maker_first_leg in (other_dex, "hyperliquid"),
+        streak=streak,
+        starter_used=soft_persistence_starter_used,
+        streak_relaxed_hours=cfg.streak_relaxed_max_breakeven_hours,
+    )
     if eff_max_be > 0.0 and be_hours > eff_max_be:
         gated_stats["skipped_breakeven"] += 1
         record_gate_rejection(state, ts_ms=ts_ms, symbol=coin, venue=other_dex, apr_pct=spread_apr, reason="payback_gate", detail=f"be={be_hours:.1f}h>{eff_max_be:.1f}h", direction=direction, short_hl=short_hl)
@@ -479,17 +473,10 @@ def admit_entry(
             )
             return None
     if cfg.min_roe_excess_over_reserve_apr_pct > 0.0:
-        reserve_bench = (
-            float(cfg.reserve_benchmark_apr_pct)
-            if cfg.reserve_benchmark_apr_pct > 0.0
-            else resolve_live_reserve_benchmark_apr(
-                state_dir.parent,
-                default_tier0_apr_pct=(
-                    float(cfg.idle_cash_lending_apr_pct)
-                    if cfg.idle_cash_lending_apr_pct is not None and cfg.idle_cash_lending_apr_pct > 0.0
-                    else 10.42
-                ),
-            )[2]
+        reserve_bench = reserve_benchmark_apr(
+            benchmark_apr_pct=cfg.reserve_benchmark_apr_pct,
+            idle_cash_lending_apr_pct=cfg.idle_cash_lending_apr_pct,
+            data_root=state_dir.parent,
         )
         roe_hurdle_apr = reserve_bench + cfg.min_roe_excess_over_reserve_apr_pct
         if expected_net_roe_apr < roe_hurdle_apr:
@@ -514,8 +501,8 @@ def admit_entry(
         explicit_half_life_hours=getattr(r, "expected_half_life_hours", None),
         entry_apr_pct=cfg.entry_apr_pct,
     )
-    hl_to_be_ratio = expected_hl_h / max(be_hours, 1e-6)
-    if cfg.min_half_life_to_breakeven_ratio > 0.0 and hl_to_be_ratio < cfg.min_half_life_to_breakeven_ratio:
+    hl_to_be_ratio = eg.half_life_to_breakeven_ratio(expected_hl_h, be_hours)
+    if eg.half_life_gate_rejects(hl_to_be_ratio, cfg.min_half_life_to_breakeven_ratio):
         gated_stats["skipped_half_life"] += 1
         record_gate_rejection(
             state,

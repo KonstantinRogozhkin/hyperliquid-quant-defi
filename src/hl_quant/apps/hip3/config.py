@@ -5,11 +5,14 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass
 from typing import Any
 
+from hl_quant.alpha.carry import entry_gates as eg
 from hl_quant.alpha.carry import lifecycle as lc
 
 
 # Exit-rule divergences of this sleeve, see ``hl_quant.alpha.carry.lifecycle``.
 EXIT_PROFILE = lc.HIP3_EXIT
+# Entry-gate divergences of this sleeve, see ``hl_quant.alpha.carry.entry_gates``.
+ENTRY_PROFILE = eg.HIP3_ENTRY
 NAV_GUARD_CONFIRM_MS = 3_600_000
 
 

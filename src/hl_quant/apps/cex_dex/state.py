@@ -12,40 +12,12 @@ from hl_quant.alpha.carry.cex_dex.models import DEFAULT_TOXIC_BLACKLIST, CexDexP
 from hl_quant.common.config_loader import build_eligibility_policy_from_config, load_instruments_config
 from hl_quant.common.num import as_float, as_int, opt_finite_float
 from hl_quant.domain.instruments import canonicalize_coin
-from hl_quant.hl_payback import resolve_live_reserve_benchmark_apr
 from hl_quant.storage.paper_ledger import read_paper_state
+from hl_quant.alpha.carry.entry_gates import sanitize_streak_val as _sanitize_streak_val
 
 
 def _soft_persistence_env_enabled() -> bool:
     return soft_persistence_entry_enabled()
-
-
-def _resolve_soft_persistence_tier0_roe_floor_pct(
-    eff_idle_apr_pct: float,
-    data_root: Path,
-    *,
-    fallback_floor_pct: float = 7.0,
-) -> float:
-    """Return strict Tier-0 ROE floor (%) for soft-persistence starter entries (INV-04 guard)."""
-    tier0_apr = float(eff_idle_apr_pct) if eff_idle_apr_pct > 0.0 else 0.0
-    if tier0_apr <= 0.0:
-        tier0_apr = float(
-            resolve_live_reserve_benchmark_apr(
-                data_root,
-                default_tier0_apr_pct=fallback_floor_pct,
-            )[0]
-        )
-    return max(tier0_apr, float(fallback_floor_pct))
-
-
-def _sanitize_streak_val(raw_s: object) -> Any:
-    if isinstance(raw_s, dict):
-        return {
-            "n": max(0, as_int(raw_s.get("n"), 0)),
-            "first_ms": max(0, as_int(raw_s.get("first_ms"), 0)),
-            "last_inc_ms": max(0, as_int(raw_s.get("last_inc_ms"), 0)),
-        }
-    return max(0, as_int(raw_s, 0))
 
 
 def _expired_ttl_blacklist_symbols(now_ms: int | None) -> set[str]:

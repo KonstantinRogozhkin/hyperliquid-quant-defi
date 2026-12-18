@@ -9,16 +9,7 @@ import pandas as pd
 from hl_quant.alpha.carry.spot_perp.models import SpotPerpPaperConfig
 from hl_quant.common.num import as_float, as_int, opt_finite_float
 from hl_quant.storage.paper_ledger import read_paper_state
-
-
-def _sanitize_streak_val(raw_s: object) -> Any:
-    if isinstance(raw_s, dict):
-        return {
-            "n": max(0, as_int(raw_s.get("n"), 0)),
-            "first_ms": max(0, as_int(raw_s.get("first_ms"), 0)),
-            "last_inc_ms": max(0, as_int(raw_s.get("last_inc_ms"), 0)),
-        }
-    return max(0, as_int(raw_s, 0))
+from hl_quant.alpha.carry.entry_gates import sanitize_streak_val as _sanitize_streak_val
 
 
 def _sanitize_spot_perp_position(raw_pos: dict[str, Any], cfg: SpotPerpPaperConfig) -> dict[str, Any]:

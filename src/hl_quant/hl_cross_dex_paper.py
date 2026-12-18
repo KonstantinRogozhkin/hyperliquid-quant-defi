@@ -21,8 +21,11 @@ that go through this module see (the CLI's ``cdp.run_cross_dex_paper_tick``), no
 
 from __future__ import annotations
 
+from hl_quant.apps.carry_entry import (
+    resolve_soft_persistence_tier0_roe_floor_pct as _resolve_soft_persistence_tier0_roe_floor_pct,  # noqa: F401
+)
 from hl_quant.apps.cross_dex.config import DEFAULT_TOXIC_BLACKLIST as DEFAULT_TOXIC_BLACKLIST
-from hl_quant.apps.cross_dex.config import EXIT_PROFILE as EXIT_PROFILE
+from hl_quant.apps.cross_dex.config import ENTRY_PROFILE as ENTRY_PROFILE, EXIT_PROFILE as EXIT_PROFILE
 from hl_quant.apps.cross_dex.config import NAV_GUARD_CONFIRM_MS as NAV_GUARD_CONFIRM_MS
 from hl_quant.apps.cross_dex.config import CrossDexPaperConfig as CrossDexPaperConfig
 from hl_quant.apps.cross_dex.market import _bus_enabled as _bus_enabled
@@ -41,9 +44,6 @@ from hl_quant.apps.cross_dex.state import _expired_ttl_blacklist_symbols as _exp
 from hl_quant.apps.cross_dex.state import _is_underwater_rotatable_pos as _is_underwater_rotatable_pos
 from hl_quant.apps.cross_dex.state import _load_or_init_state as _load_or_init_state
 from hl_quant.apps.cross_dex.state import _resolve_canonical_blacklist as _resolve_canonical_blacklist
-from hl_quant.apps.cross_dex.state import (
-    _resolve_soft_persistence_tier0_roe_floor_pct as _resolve_soft_persistence_tier0_roe_floor_pct,
-)
 from hl_quant.apps.cross_dex.state import _rotation_excess_carry_usd as _rotation_excess_carry_usd
 from hl_quant.apps.cross_dex.state import _sanitize_cross_dex_position as _sanitize_cross_dex_position
 from hl_quant.apps.cross_dex.state import _sanitize_streak_val as _sanitize_streak_val

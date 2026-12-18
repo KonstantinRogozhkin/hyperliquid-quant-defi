@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 import math
-import statistics
 from typing import Any
 
 from hl_quant import hl_hip3_builder_arb as hip3
 from hl_quant import cross_dex_scanner as cds
 from hl_quant.apps.hip3.config import Hip3PaperConfig
 from hl_quant.common.num import as_float, opt_finite_float
+from hl_quant.alpha.carry.entry_gates import estimate_carry_half_life_hours_shelf
 
 
 def _book_half_spread_bps(raw_book: Any) -> float:
@@ -128,94 +128,6 @@ def _effective_hip3_oracle_caps(
     return base_ora, base_med
 
 
-def estimate_carry_half_life_hours(
-    samples: list[list[float]] | list[tuple[float, float]] | None,
-    *,
-    spread_apr: float,
-    ewma_apr: float | None = None,
-    default_half_life_hours: float = 72.0,
-    min_samples: int = 6,
-    explicit_half_life_hours: float | None = None,
-    shrink_short_samples: bool = False,
-    entry_apr_pct: float | None = None,
-) -> float:
-    """Estimate expected carry spread half-life in hours via uncentered zero-origin AR(1) + shelf guard."""
-    if explicit_half_life_hours is not None and math.isfinite(float(explicit_half_life_hours)) and float(explicit_half_life_hours) > 0.0:
-        return float(explicit_half_life_hours)
-    prior = max(1.0, float(default_half_life_hours))
-    clean: list[tuple[float, float]] = []
-    for item in samples or ():
-        if isinstance(item, (list, tuple)) and len(item) >= 2:
-            raw_ts, raw_apr = item[0], item[1]
-            if raw_ts is None or raw_apr is None or isinstance(raw_ts, bool) or isinstance(raw_apr, bool) or type(raw_ts).__name__ in ("bool", "bool_") or type(raw_apr).__name__ in ("bool", "bool_"):
-                continue
-            try:
-                ts_v, apr_v = float(raw_ts), float(raw_apr)
-            except (TypeError, ValueError):
-                continue
-            if math.isfinite(ts_v) and math.isfinite(apr_v):
-                clean.append((ts_v, apr_v))
-    clean.sort(key=lambda kv: kv[0])
-    vals = [v for _, v in clean]
-    dts = [(clean[i][0] - clean[i - 1][0]) / 3_600_000.0 for i in range(1, len(clean)) if clean[i][0] > clean[i - 1][0]]
-    dt_h = float(statistics.median(dts)) if dts else 4.0
-    dt_h = max(0.25, dt_h)
-    span_h = (
-        max(dt_h * len(vals), (clean[-1][0] - clean[0][0]) / 3_600_000.0)
-        if len(clean) >= 2
-        else 0.0
-    )
-    mu = (sum(vals) / len(vals)) if vals else 0.0
-    eff_entry = float(entry_apr_pct) if (entry_apr_pct is not None and float(entry_apr_pct) > 0.0) else 0.0
-    shelf_floor_h = 0.0
-    if eff_entry > 0.0 and vals and vals[-1] >= eff_entry:
-        frac_above = sum(1 for v in vals if v >= eff_entry) / float(len(vals))
-        ewma_ok = ewma_apr is None or (math.isfinite(float(ewma_apr)) and float(ewma_apr) >= eff_entry)
-        if len(vals) >= 12 and mu >= 1.5 * eff_entry and frac_above >= 0.75:
-            shelf_floor_h = min(240.0, max(24.0, 2.0 * span_h))
-        elif len(vals) >= 6 and span_h >= 6.0 and ewma_ok and mu >= 1.25 * eff_entry and frac_above >= 0.75:
-            shelf_floor_h = min(240.0, max(18.0, 2.0 * span_h))
-
-    if len(clean) < max(2, int(min_samples)):
-        if shelf_floor_h > 0.0:
-            return round(max(prior, shelf_floor_h), 3)
-        if ewma_apr is not None and math.isfinite(float(ewma_apr)) and spread_apr > 1e-6:
-            if float(ewma_apr) < 0.75 * spread_apr:
-                ratio = max(0.15, min(1.0, max(0.0, float(ewma_apr)) / spread_apr))
-                return round(max(4.0, prior * ratio), 3)
-        return round(prior, 3)
-
-    var = sum((v - mu) ** 2 for v in vals) / len(vals)
-    std = math.sqrt(max(0.0, var))
-    if var <= 1e-6 or (abs(mu) > 1e-6 and std <= 0.10 * abs(mu) and vals[-1] >= 0.85 * abs(mu)):
-        return round(max(prior, shelf_floor_h), 3)
-
-    y_pos = [max(0.0, v) for v in vals]
-    if y_pos[-1] <= 1e-9:
-        emp_hl = max(0.5, dt_h)
-    else:
-        num = sum(y_pos[i - 1] * y_pos[i] for i in range(1, len(y_pos)))
-        den = sum(y_pos[i - 1] ** 2 for i in range(1, len(y_pos)))
-        if den <= 1e-9:
-            emp_hl = max(0.5, dt_h)
-        else:
-            phi = num / den
-            if phi >= 0.995:
-                emp_hl = min(240.0, max(prior, dt_h * len(vals)))
-            elif phi <= 0.0:
-                emp_hl = max(0.5, dt_h)
-            else:
-                emp_hl = max(0.5, min(240.0, -dt_h * math.log(2.0) / math.log(phi)))
-
-    if shrink_short_samples and len(vals) < 24:
-        # Reduce finite-sample Kendall negative bias in short AR(1) windows by shrinking smoothly toward prior.
-        w_emp = max(0.0, min(1.0, len(vals) / 24.0))
-        emp_hl = w_emp * emp_hl + (1.0 - w_emp) * prior
-    if shelf_floor_h > 0.0:
-        emp_hl = max(emp_hl, shelf_floor_h)
-    return round(max(0.5, min(240.0, emp_hl)), 3)
-
-
 def _leg_fee_bps(mkt: hip3.Hip3BuilderMarket, *, use_taker: bool) -> float:
     if use_taker:
         if mkt.growth_mode and mkt.est_taker_fee_bps == 4.5 and mkt.deployer_fee_scale == 1.0:
@@ -238,3 +150,7 @@ def _split_raw_l2_book(raw_book: Any) -> tuple[Any, Any]:
     if isinstance(raw_book, (tuple, list)) and len(raw_book) == 2:
         return raw_book[0], raw_book[1]
     return [], []
+
+
+# hip3 keeps the shelf variant of the carry half-life estimator (see entry_gates.HIP3_ENTRY).
+estimate_carry_half_life_hours = estimate_carry_half_life_hours_shelf

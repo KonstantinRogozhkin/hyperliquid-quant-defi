@@ -24,7 +24,7 @@ from hl_quant import cross_dex_scanner as cds
 from hl_quant.alpha.carry.spot_perp.borrow import _borrow_asset_aliases as _borrow_asset_aliases
 from hl_quant.alpha.carry.spot_perp.borrow import _evaluate_spot_perp_live_borrow as _evaluate_spot_perp_live_borrow
 from hl_quant.alpha.carry.spot_perp.borrow import verify_live_borrow_availability as verify_live_borrow_availability
-from hl_quant.alpha.carry.spot_perp.models import EXIT_PROFILE as EXIT_PROFILE
+from hl_quant.alpha.carry.spot_perp.models import ENTRY_PROFILE as ENTRY_PROFILE, EXIT_PROFILE as EXIT_PROFILE
 from hl_quant.alpha.carry.spot_perp.models import GOLD_RWA_COINS as GOLD_RWA_COINS
 from hl_quant.alpha.carry.spot_perp.models import HL_INFO_URL as HL_INFO_URL
 from hl_quant.alpha.carry.spot_perp.models import HOURS_PER_YEAR as HOURS_PER_YEAR

@@ -697,6 +697,24 @@ def test_split_cache_metrics_real_end_to_end_with_metrics_module(
     monkeypatch.setattr(api_app_mod, "build_desk_analytics_payload", _counted_analytics)
     monkeypatch.setattr(api_app_mod, "build_metrics_diagnostics_bundle", _counted_diag)
 
+    # The diagnostics cache key includes a 120s freshness bucket: freeze the API clocks so a bucket
+    # boundary between the scrapes on a slow CI runner cannot force a second diagnostics build.
+    import importlib
+    import time as _real_time
+    import types
+
+    frozen = types.SimpleNamespace(**{k: getattr(_real_time, k) for k in dir(_real_time) if not k.startswith("_")})
+    frozen.time = lambda: 1_800_000_000.0
+    frozen.monotonic = lambda: 100_000.0
+    for mod_name in ("hl_quant.api.app", "hl_quant.api.context", "hl_quant.api.freshness",
+                     "hl_quant.api.analytics_cache", "hl_quant.api.subroute_cache", "hl_quant.api.routers.overview"):
+        try:
+            mod = importlib.import_module(mod_name)
+        except ImportError:
+            continue
+        if getattr(mod, "time", None) is _real_time:
+            monkeypatch.setattr(mod, "time", frozen)
+
     app = create_app(data_root=data_root, build_sha="realsplit", warmup=False)
     client = TestClient(app)
 
