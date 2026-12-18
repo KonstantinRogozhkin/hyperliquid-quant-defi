@@ -1,0 +1,20 @@
+{
+  "code_sha256": "247d79e8126d6f5bb59368fba6fd11125760d54cdedb2944a5dd1bbc600a0c25",
+  "direction": "pair_mr_privacy_pow",
+  "metrics": {
+    "btc_corr": -0.091,
+    "fwd_7d_sharpe": 1.021,
+    "novelty_deg": 79.3,
+    "oou_stressed_sharpe": 2.373,
+    "t0_lag1h_sharpe": 0.958,
+    "t0_stressed_sharpe": 0.802
+  },
+  "name": "pair_mr_band_ltc_sky_336h_v1",
+  "pinned": true,
+  "promoted_at_utc": "2026-12-18T16:10:00Z",
+  "public_id": "hl_cur50_mrb_ltc_sky_v1",
+  "stage_verified": "multi_era_833d_hl_oou_passed",
+  "status": "active",
+  "tier": "shadow",
+  "venue_mode": "hl_single_venue"
+}

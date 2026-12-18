@@ -1,0 +1,17 @@
+{
+  "mode": "trend",
+  "rebal_hours": 12,
+  "sec_a": [
+    "TAO",
+    "WLD",
+    "FET",
+    "VVV"
+  ],
+  "sec_b": [
+    "LTC",
+    "XMR",
+    "ZEC"
+  ],
+  "window_hours": 336,
+  "z_entry": 0.45
+}

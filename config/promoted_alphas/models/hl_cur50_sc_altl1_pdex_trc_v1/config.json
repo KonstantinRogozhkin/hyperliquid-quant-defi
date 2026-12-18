@@ -1,0 +1,18 @@
+{
+  "mode": "trend_cont",
+  "rebal_hours": 12,
+  "sec_a": [
+    "AVAX",
+    "SUI",
+    "NEAR",
+    "ADA",
+    "ALGO"
+  ],
+  "sec_b": [
+    "HYPE",
+    "BNB",
+    "UNI"
+  ],
+  "window_hours": 504,
+  "z_entry": 0.45
+}

@@ -1,0 +1,20 @@
+{
+  "code_sha256": "9e2bbb57a7c7ce5cbc93b11cf1ed7666f37d3a27a335507bb4164bb38b8629e1",
+  "direction": "candle_micro",
+  "metrics": {
+    "btc_corr": 0.014,
+    "fwd_7d_sharpe": 2.421,
+    "novelty_deg": 72.7,
+    "oou_stressed_sharpe": 3.235,
+    "t0_lag1h_sharpe": 2.429,
+    "t0_stressed_sharpe": 1.942
+  },
+  "name": "wick_rejection_pressure_168h_v1",
+  "pinned": true,
+  "promoted_at_utc": "2026-12-18T16:10:00Z",
+  "public_id": "hl_cur50_wick_sell_168h_v1",
+  "stage_verified": "multi_era_833d_hl_oou_passed",
+  "status": "active",
+  "tier": "shadow",
+  "venue_mode": "hl_single_venue"
+}

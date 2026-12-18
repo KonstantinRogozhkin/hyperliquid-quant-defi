@@ -1,0 +1,9 @@
+{
+  "beta_hours": 336,
+  "coin_a": "ETH",
+  "coin_b": "STRK",
+  "mode": "trend",
+  "rebal_hours": 6,
+  "window_hours": 504,
+  "z_entry": 0.55
+}

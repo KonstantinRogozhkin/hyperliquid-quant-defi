@@ -1,0 +1,12 @@
+{
+  "mode": "funding_carry",
+  "peers": [
+    "kPEPE",
+    "FARTCOIN",
+    "TRUMP"
+  ],
+  "rebal_hours": 12,
+  "target": "DOGE",
+  "window_hours": 168,
+  "z_entry": 0.5
+}

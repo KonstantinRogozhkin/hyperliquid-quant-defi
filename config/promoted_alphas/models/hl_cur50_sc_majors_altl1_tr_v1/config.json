@@ -1,0 +1,19 @@
+{
+  "mode": "trend",
+  "rebal_hours": 12,
+  "sec_a": [
+    "BTC",
+    "ETH",
+    "SOL",
+    "BNB"
+  ],
+  "sec_b": [
+    "AVAX",
+    "SUI",
+    "NEAR",
+    "ADA",
+    "ALGO"
+  ],
+  "window_hours": 336,
+  "z_entry": 0.45
+}
