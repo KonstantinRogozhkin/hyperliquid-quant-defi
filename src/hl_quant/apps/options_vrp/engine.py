@@ -64,7 +64,7 @@ def _select_atm_straddle(
         if cfg.min_dte_days <= q.dte_days <= cfg.max_dte_days
         and q.open_interest >= cfg.min_open_interest
         and q.underlying_price > 0.0
-        and (q.ask_price_usd > 0.0 or q.mark_price_usd > 0.0)
+        and ((q.ask_price_usd or 0.0) > 0.0 or q.mark_price_usd > 0.0)
     ]
     if not elig:
         return None
