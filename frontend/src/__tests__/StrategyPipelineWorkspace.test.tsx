@@ -401,3 +401,70 @@ it("displays Pinned badge, curated direction labels, and 540d OOU stage verifica
   expect(passport).toHaveTextContent("Pinned");
   expect(passport).toHaveTextContent("540d OOU ✓");
 });
+
+it("displays 833d HL+OOU curated direction labels for range expansion, low kurtosis, and funding carry/vol", async () => {
+  const user = userEvent.setup();
+  const curated = makePoolSummary({
+    active_models: 3,
+    total_models: 3,
+    models: [
+      {
+        public_id: "hl_curated_range_expand_v1",
+        name: "range_expansion_breakout_72h_504h_v1",
+        direction: "range_expansion",
+        pinned: true,
+        registry_tier: "shadow",
+        effective_tier: "shadow",
+        stage_verified: "multi_era_833d_hl_oou_passed",
+        status: "active",
+        quarantined: false,
+        active_signal: true,
+        ensemble_share: 0.14,
+        live_hours: 12,
+        live_total_return_pct: 0.55,
+        live_max_dd_pct: -0.1,
+      },
+      {
+        public_id: "hl_curated_low_kurtosis_v1",
+        name: "low_tail_kurtosis_quality_504h_v1",
+        direction: "low_tail_kurtosis",
+        pinned: true,
+        registry_tier: "shadow",
+        effective_tier: "shadow",
+        stage_verified: "multi_era_833d_hl_oou_passed",
+        status: "active",
+        quarantined: false,
+        active_signal: true,
+        ensemble_share: 0.14,
+        live_hours: 12,
+        live_total_return_pct: 0.38,
+        live_max_dd_pct: -0.1,
+      },
+      {
+        public_id: "hl_curated_carry_vol_v1",
+        name: "funding_carry_to_vol_168h_336h_v1",
+        direction: "funding_carry_vol",
+        pinned: true,
+        registry_tier: "shadow",
+        effective_tier: "shadow",
+        stage_verified: "multi_era_833d_hl_oou_passed",
+        status: "active",
+        quarantined: false,
+        active_signal: true,
+        ensemble_share: 0.14,
+        live_hours: 12,
+        live_total_return_pct: 0.31,
+        live_max_dd_pct: -0.1,
+      },
+    ],
+  });
+  render(<LangProvider><StrategyPipelineWorkspace data={makeOverview(curated)} proMode /></LangProvider>);
+
+  const rowRange = screen.getByTestId("pipeline-model-row-hl_curated_range_expand_v1");
+  expect(rowRange).toHaveTextContent("Range Expansion (3d/21d)");
+  expect(screen.getByTestId("pipeline-model-row-hl_curated_low_kurtosis_v1")).toHaveTextContent("Low Tail Kurtosis (21d)");
+  expect(screen.getByTestId("pipeline-model-row-hl_curated_carry_vol_v1")).toHaveTextContent("Funding Carry / Vol (7d)");
+
+  await user.click(rowRange);
+  expect(screen.getByTestId("pipeline-model-passport")).toHaveTextContent("833d HL+OOU ✓");
+});

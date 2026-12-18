@@ -1,0 +1,20 @@
+{
+  "code_sha256": "58b8e48138a5ac402f96069e59b3b761b857361594b777b0fc119824d536f01a",
+  "direction": "funding_carry_vol",
+  "metrics": {
+    "btc_corr": 0.02,
+    "fwd_7d_sharpe": 1.74,
+    "novelty_deg": 80.8,
+    "oou_stressed_sharpe": 2.13,
+    "t0_lag1h_sharpe": 2.08,
+    "t0_stressed_sharpe": 1.4
+  },
+  "name": "funding_carry_to_vol_168h_336h_v1",
+  "pinned": true,
+  "promoted_at_utc": "2026-12-18T15:40:00Z",
+  "public_id": "hl_curated_carry_vol_v1",
+  "stage_verified": "multi_era_833d_hl_oou_passed",
+  "status": "active",
+  "tier": "shadow",
+  "venue_mode": "hl_single_venue"
+}

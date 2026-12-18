@@ -1,0 +1,20 @@
+{
+  "code_sha256": "1081b130f91183153fe677ca48ea6059bf81d65b27abd102fff8bb17263e0827",
+  "direction": "low_tail_kurtosis",
+  "metrics": {
+    "btc_corr": 0.04,
+    "fwd_7d_sharpe": 2.07,
+    "novelty_deg": 78.5,
+    "oou_stressed_sharpe": 2.11,
+    "t0_lag1h_sharpe": 1.99,
+    "t0_stressed_sharpe": 1.71
+  },
+  "name": "low_tail_kurtosis_quality_504h_v1",
+  "pinned": true,
+  "promoted_at_utc": "2026-12-18T15:40:00Z",
+  "public_id": "hl_curated_low_kurtosis_v1",
+  "stage_verified": "multi_era_833d_hl_oou_passed",
+  "status": "active",
+  "tier": "shadow",
+  "venue_mode": "hl_single_venue"
+}

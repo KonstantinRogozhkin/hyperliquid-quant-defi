@@ -1,0 +1,9 @@
+{
+  "deadband": 0.04,
+  "ema_alpha": 0.04,
+  "fast_hours": 72,
+  "max_single_coin_weight": 0.12,
+  "rebal_hours": 6,
+  "slow_hours": 504,
+  "target_gross": 0.9
+}

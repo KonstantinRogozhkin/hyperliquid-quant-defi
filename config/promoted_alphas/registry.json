@@ -2,6 +2,66 @@
   "last_replenished_date_utc": "2026-12-18",
   "models": [
     {
+      "code_sha256": "58b8e48138a5ac402f96069e59b3b761b857361594b777b0fc119824d536f01a",
+      "direction": "funding_carry_vol",
+      "metrics": {
+        "btc_corr": 0.02,
+        "fwd_7d_sharpe": 1.74,
+        "novelty_deg": 80.8,
+        "oou_stressed_sharpe": 2.13,
+        "t0_lag1h_sharpe": 2.08,
+        "t0_stressed_sharpe": 1.4
+      },
+      "name": "funding_carry_to_vol_168h_336h_v1",
+      "pinned": true,
+      "promoted_at_utc": "2026-12-18T15:40:00Z",
+      "public_id": "hl_curated_carry_vol_v1",
+      "stage_verified": "multi_era_833d_hl_oou_passed",
+      "status": "active",
+      "tier": "shadow",
+      "venue_mode": "hl_single_venue"
+    },
+    {
+      "code_sha256": "1081b130f91183153fe677ca48ea6059bf81d65b27abd102fff8bb17263e0827",
+      "direction": "low_tail_kurtosis",
+      "metrics": {
+        "btc_corr": 0.04,
+        "fwd_7d_sharpe": 2.07,
+        "novelty_deg": 78.5,
+        "oou_stressed_sharpe": 2.11,
+        "t0_lag1h_sharpe": 1.99,
+        "t0_stressed_sharpe": 1.71
+      },
+      "name": "low_tail_kurtosis_quality_504h_v1",
+      "pinned": true,
+      "promoted_at_utc": "2026-12-18T15:40:00Z",
+      "public_id": "hl_curated_low_kurtosis_v1",
+      "stage_verified": "multi_era_833d_hl_oou_passed",
+      "status": "active",
+      "tier": "shadow",
+      "venue_mode": "hl_single_venue"
+    },
+    {
+      "code_sha256": "ac9eb3d0d499358074650c9f431982c870894eaa10e675251ffc12caa8cec0d3",
+      "direction": "range_expansion",
+      "metrics": {
+        "btc_corr": 0.02,
+        "fwd_7d_sharpe": 3.51,
+        "novelty_deg": 74.3,
+        "oou_stressed_sharpe": 2.3,
+        "t0_lag1h_sharpe": 2.25,
+        "t0_stressed_sharpe": 2.88
+      },
+      "name": "range_expansion_breakout_72h_504h_v1",
+      "pinned": true,
+      "promoted_at_utc": "2026-12-18T15:40:00Z",
+      "public_id": "hl_curated_range_expand_v1",
+      "stage_verified": "multi_era_833d_hl_oou_passed",
+      "status": "active",
+      "tier": "shadow",
+      "venue_mode": "hl_single_venue"
+    },
+    {
       "code_sha256": "c26bec71875916a8839c59788931bc0e90efe4eb51337a5a7c7ab58e0026689b",
       "direction": "whale_ats_flow",
       "metrics": {
@@ -1038,5 +1098,5 @@
     "total_eval_budget_seconds": 180.0
   },
   "schema": "hl_promoted_alpha_registry_v1",
-  "updated_at_utc": "2026-12-18T14:20:00Z"
+  "updated_at_utc": "2026-12-18T15:40:00Z"
 }

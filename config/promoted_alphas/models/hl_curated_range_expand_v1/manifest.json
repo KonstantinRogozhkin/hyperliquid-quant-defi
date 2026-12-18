@@ -1,0 +1,20 @@
+{
+  "code_sha256": "ac9eb3d0d499358074650c9f431982c870894eaa10e675251ffc12caa8cec0d3",
+  "direction": "range_expansion",
+  "metrics": {
+    "btc_corr": 0.02,
+    "fwd_7d_sharpe": 3.51,
+    "novelty_deg": 74.3,
+    "oou_stressed_sharpe": 2.3,
+    "t0_lag1h_sharpe": 2.25,
+    "t0_stressed_sharpe": 2.88
+  },
+  "name": "range_expansion_breakout_72h_504h_v1",
+  "pinned": true,
+  "promoted_at_utc": "2026-12-18T15:40:00Z",
+  "public_id": "hl_curated_range_expand_v1",
+  "stage_verified": "multi_era_833d_hl_oou_passed",
+  "status": "active",
+  "tier": "shadow",
+  "venue_mode": "hl_single_venue"
+}

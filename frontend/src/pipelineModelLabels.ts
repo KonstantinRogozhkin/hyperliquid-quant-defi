@@ -11,6 +11,9 @@ export const DIRECTION_LABELS: Record<string, { en: string; ru: string }> = {
   whale_ats_flow: { en: "Whale Trade Size (ATS)", ru: "Средний чек китов (ATS)" },
   downside_convexity: { en: "Downside Beta Premium", ru: "Премия беты падения" },
   signed_jump_semivar: { en: "Signed Jump Semivariance", ru: "Семивариация скачков" },
+  range_expansion: { en: "Range Expansion (3d/21d)", ru: "Расширение диапазона (3д/21д)" },
+  low_tail_kurtosis: { en: "Low Tail Kurtosis (21d)", ru: "Низкий эксцесс хвостов (21д)" },
+  funding_carry_vol: { en: "Funding Carry / Vol (7d)", ru: "Кэрри фандинга / вол. (7д)" },
 };
 
 export function directionLabel(dir: string, lang: "en" | "ru"): string {
@@ -28,7 +31,13 @@ export function humanizeModelName(raw: string): string {
 }
 
 export function oosStageRank(stageVerified: string): number {
-  if (stageVerified === "multi_era_540d_oou_passed" || stageVerified === "multi_era_540d_liq5m_passed") return 4;
+  if (
+    stageVerified === "multi_era_833d_hl_oou_passed" ||
+    stageVerified === "multi_era_540d_oou_passed" ||
+    stageVerified === "multi_era_540d_liq5m_passed"
+  ) {
+    return 4;
+  }
   if (stageVerified === "forward_14d_passed") return 3;
   if (stageVerified === "forward_7d_passed") return 2;
   if (stageVerified === "forward_1d_passed") return 1;
@@ -36,6 +45,7 @@ export function oosStageRank(stageVerified: string): number {
 }
 
 export function oosStageShort(stageVerified: string, lang: "en" | "ru"): string {
+  if (stageVerified === "multi_era_833d_hl_oou_passed") return lang === "ru" ? "833д HL+OOU ✓" : "833d HL+OOU ✓";
   if (stageVerified === "multi_era_540d_oou_passed") return lang === "ru" ? "540д OOU ✓" : "540d OOU ✓";
   if (stageVerified === "multi_era_540d_liq5m_passed") return lang === "ru" ? "540д LIQ5M ✓" : "540d LIQ5M ✓";
   if (stageVerified === "forward_14d_passed") return lang === "ru" ? "14 дней ✓" : "14d check ✓";
