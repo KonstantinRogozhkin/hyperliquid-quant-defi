@@ -1,0 +1,20 @@
+{
+  "code_sha256": "2d5426126eff8af274f6bf036994c342ca299b2d269d3043edea717b229d7852",
+  "direction": "w2_bask_pay_vs_smart",
+  "metrics": {
+    "btc_corr": 0.0,
+    "fwd_7d_sharpe": 1.579,
+    "novelty_deg": 71.5,
+    "oou_stressed_sharpe": 2.316,
+    "t0_lag1h_sharpe": 1.367,
+    "t0_stressed_sharpe": 1.242
+  },
+  "name": "w2_pay_smart_3v3_b_trd_mom_lo_r24",
+  "pinned": true,
+  "promoted_at_utc": "2026-12-18T20:30:00Z",
+  "public_id": "hl_he2_mf_pay_sm_3_b_trd_mom_lo_r24_v1",
+  "stage_verified": "multi_era_833d_hl_oou_passed",
+  "status": "active",
+  "tier": "shadow",
+  "venue_mode": "hl_single_venue"
+}

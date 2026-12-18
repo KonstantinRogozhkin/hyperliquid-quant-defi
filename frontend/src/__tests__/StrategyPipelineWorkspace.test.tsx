@@ -661,4 +661,7 @@ it("renders human-readable RU/EN labels for Helium 65 direction tags", async () 
   expect(directionLabel("ret_leads_ats_ex_sj", "ru")).toBe("Кросс-секц. лидеры + ATS");
   expect(directionLabel("butterfly_vol", "en")).toBe("Butterfly Vol Spread");
   expect(directionLabel("fv_pair_flow_ntl_mom", "ru")).toBe("Пара: импульс оборота");
+  expect(directionLabel("idio2f_fip_path_smoothness", "en")).toBe("XS 2F Idio Path Smooth");
+  expect(directionLabel("w2_pair_m1_gk_rs_vol_ts", "ru")).toBe("Пара: вол. GK/RS");
+  expect(directionLabel("w2_bask_l1_vs_defi", "en")).toBe("Basket L1 vs DeFi");
 });

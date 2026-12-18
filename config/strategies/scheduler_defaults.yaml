@@ -175,4 +175,4 @@ jobs:
 
   promoted_alpha_pool_paper:
     HL_PROMOTED_POOL_GROSS_LEV: "1.50"
-    HL_PROMOTED_POOL_REBAL_HOURS: "1.0"
+    HL_PROMOTED_POOL_REBAL_HOURS: "6.0"

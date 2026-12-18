@@ -1,0 +1,11 @@
+{
+  "signal_kind": "absr_ac1_neg_ex_lk",
+  "win_h": 504,
+  "min_p": 168,
+  "ridge": 0.05,
+  "rebal_h": 48,
+  "ema_alpha": 0.02,
+  "deadband": 0.1,
+  "max_w": 0.16,
+  "min_coins": 8
+}

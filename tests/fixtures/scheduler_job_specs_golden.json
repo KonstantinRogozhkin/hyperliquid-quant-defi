@@ -603,7 +603,7 @@
     "plane": "batch",
     "is_enabled": [true, "active"],
     "has_required_credentials": [true, "active"],
-    "command": ["<PYTHON>", "<ROOT>/scripts/analytics/run_hl_promoted_alpha_pool_tick.py", "--state-dir", "<DATA>/paper/hl_promoted_alpha_pool_paper", "--report-out", "<DATA>/paper/hl_promoted_alpha_pool_paper/report.md", "--target-gross-leverage", "1.50", "--rebalance-interval-hours", "1.0"],
+    "command": ["<PYTHON>", "<ROOT>/scripts/analytics/run_hl_promoted_alpha_pool_tick.py", "--state-dir", "<DATA>/paper/hl_promoted_alpha_pool_paper", "--report-out", "<DATA>/paper/hl_promoted_alpha_pool_paper/report.md", "--target-gross-leverage", "1.50", "--rebalance-interval-hours", "6.0"],
     "command_telegram": null
    },
    {
@@ -1748,7 +1748,7 @@
     "plane": "batch",
     "is_enabled": [true, "active"],
     "has_required_credentials": [true, "active"],
-    "command": ["<PYTHON>", "<ROOT>/scripts/analytics/run_hl_promoted_alpha_pool_tick.py", "--state-dir", "<DATA>/paper/hl_promoted_alpha_pool_paper", "--report-out", "<DATA>/paper/hl_promoted_alpha_pool_paper/report.md", "--target-gross-leverage", "1.0", "--rebalance-interval-hours", "1.0", "--registry-dir", "/srv/promoted"],
+    "command": ["<PYTHON>", "<ROOT>/scripts/analytics/run_hl_promoted_alpha_pool_tick.py", "--state-dir", "<DATA>/paper/hl_promoted_alpha_pool_paper", "--report-out", "<DATA>/paper/hl_promoted_alpha_pool_paper/report.md", "--target-gross-leverage", "1.0", "--rebalance-interval-hours", "6.0", "--registry-dir", "/srv/promoted"],
     "command_telegram": null
    },
    {

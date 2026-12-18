@@ -2100,7 +2100,7 @@ def test_pinned_curated_models_take_priority_slots_and_keep_proof_hash(tmp_path:
 
 
 def test_promoted_alpha_pool_default_lookback_and_curated_registry_contract() -> None:
-    """Default pool covers 21d signals on the $2M+ live HyperCore universe and carries 65 pinned orthogonal alphas."""
+    """Default pool covers 21d signals on the $2M+ live HyperCore universe and carries 95 pinned orthogonal alphas."""
     from hl_quant.alpha.xsec.config import DEFAULT_XS_BLACKLISTED_COINS
 
     cfg = pap.default_promoted_alpha_pool_config()
@@ -2110,14 +2110,14 @@ def test_promoted_alpha_pool_default_lookback_and_curated_registry_contract() ->
     reg = pool.load_promoted_alpha_registry()
     assert reg.integrity_errors == ()
     active = [m for m in reg.models if m.status == "active"]
-    assert len(active) == 65
+    assert len(active) == 95
     assert all(m.pinned for m in active)
-    assert reg.policy.max_active_models == 65
+    assert reg.policy.max_active_models == 95
     dir_counts: dict[str, int] = {}
     for m in active:
         dir_counts[m.direction] = dir_counts.get(m.direction, 0) + 1
-    assert len(dir_counts) >= 30
-    # Every direction stays well under the 30% direction cap (<= 7 / 65 = 10.8%) so no model is down-weighted
+    assert len(dir_counts) >= 45
+    # Every direction stays well under the 30% direction cap (<= 7 / 95 = 7.4%) so no model is down-weighted
     assert max(dir_counts.values()) <= 7
     live_26 = {
         "AAVE", "ADA", "ALGO", "AVAX", "BNB", "BTC", "DOGE", "ENA", "ETH", "HYPE",
@@ -2131,7 +2131,7 @@ def test_promoted_alpha_pool_default_lookback_and_curated_registry_contract() ->
             val = m.config.get(key)
             if isinstance(val, str) and val:
                 cfg_coins.add(val)
-        for key in ("leg_a", "leg_b"):
+        for key in ("leg_a", "leg_b", "factors"):
             val = m.config.get(key)
             if isinstance(val, list):
                 cfg_coins.update(str(c) for c in val if c)
@@ -2149,15 +2149,15 @@ def test_promoted_alpha_pool_default_lookback_and_curated_registry_contract() ->
     assert core_seed_ids.issubset({m.public_id for m in active})
 
 
-def test_promoted_alpha_pool_65_models_execute_and_are_strictly_causal() -> None:
-    """All 65 active models run cleanly through evaluate_signals on a 672h 24-coin WideMarket within budget."""
+def test_promoted_alpha_pool_95_models_execute_and_are_strictly_causal() -> None:
+    """All 95 active models run cleanly through evaluate_signals on a 672h 24-coin WideMarket within budget."""
     import time
 
     from hl_quant import promoted_evaluation as pe
 
     reg = pool.load_promoted_alpha_registry()
     active = [m for m in reg.models if m.status == "active"]
-    assert len(active) == 65
+    assert len(active) == 95
 
     live_24 = (
         "AAVE", "ADA", "ALGO", "AVAX", "BNB", "BTC", "DOGE", "ENA", "ETH", "HYPE",
@@ -2196,12 +2196,12 @@ def test_promoted_alpha_pool_65_models_execute_and_are_strictly_causal() -> None
         )
     )
     elapsed = time.monotonic() - t0
-    assert len(results) == 65
+    assert len(results) == 95
     errors = [(m.public_id, r.error) for m, r in zip(active, results, strict=True) if r.error]
     deferred = [(m.public_id, r.deferred) for m, r in zip(active, results, strict=True) if r.deferred]
     assert errors == [], f"Unexpected sandbox errors: {errors}"
     assert deferred == [], f"Unexpected deferred models: {deferred}"
-    assert elapsed < 90.0, f"65-model dispatch too slow ({elapsed:.1f}s vs 180s budget)"
+    assert elapsed < 120.0, f"95-model dispatch too slow ({elapsed:.1f}s vs 180s budget)"
 
     active_firing = 0
     for m, r in zip(active, results, strict=True):
@@ -2210,5 +2210,5 @@ def test_promoted_alpha_pool_65_models_execute_and_are_strictly_causal() -> None
             assert all(np.isfinite(w) for w in r.weights.values()), m.public_id
             assert abs(sum(r.weights.values())) < 1e-6, m.public_id
             assert abs(sum(abs(w) for w in r.weights.values()) - 1.0) < 1e-5, m.public_id
-    # On 672h market, at least 50 of the 65 models fire active signals simultaneously
-    assert active_firing >= 50, f"Too few models fired active weights: {active_firing}/65"
+    # On 672h market, at least 70 of the 95 models fire active signals simultaneously
+    assert active_firing >= 70, f"Too few models fired active weights: {active_firing}/95"

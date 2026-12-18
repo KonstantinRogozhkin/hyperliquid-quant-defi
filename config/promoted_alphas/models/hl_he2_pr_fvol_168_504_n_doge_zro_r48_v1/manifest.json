@@ -1,0 +1,20 @@
+{
+  "code_sha256": "8c8d9724b52204ceabb2d9c6cfdb8da2c63607c399a0318fa45fc4107eef3792",
+  "direction": "w2_pair_m5_fund_mom_vol",
+  "metrics": {
+    "btc_corr": 0.0,
+    "fwd_7d_sharpe": 2.41,
+    "novelty_deg": 74.5,
+    "oou_stressed_sharpe": 1.809,
+    "t0_lag1h_sharpe": 2.306,
+    "t0_stressed_sharpe": 2.306
+  },
+  "name": "w2c_fvol_168_504_n_doge_zro_r48",
+  "pinned": true,
+  "promoted_at_utc": "2026-12-18T20:30:00Z",
+  "public_id": "hl_he2_pr_fvol_168_504_n_doge_zro_r48_v1",
+  "stage_verified": "multi_era_540d_oou_passed",
+  "status": "active",
+  "tier": "shadow",
+  "venue_mode": "hl_single_venue"
+}
