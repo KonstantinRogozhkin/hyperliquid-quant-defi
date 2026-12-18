@@ -468,3 +468,65 @@ it("displays 833d HL+OOU curated direction labels for range expansion, low kurto
   await user.click(rowRange);
   expect(screen.getByTestId("pipeline-model-passport")).toHaveTextContent("833d HL+OOU ✓");
 });
+
+it("renders 50-alpha orthogonal family direction labels cleanly in EN", () => {
+  const pool50 = makePoolSummary({
+    total_models: 50,
+    active_models: 50,
+    capital_eligible_models: 50,
+    models: [
+      {
+        public_id: "hl_cur50_wick_sell_168h_v1",
+        name: "wick_rejection_pressure_168h_v1",
+        direction: "candle_micro",
+        pinned: true,
+        registry_tier: "shadow",
+        effective_tier: "shadow",
+        stage_verified: "multi_era_833d_hl_oou_passed",
+        status: "active",
+        quarantined: false,
+        active_signal: true,
+        ensemble_share: 0.02,
+        live_hours: 12,
+        live_total_return_pct: 0.42,
+        live_max_dd_pct: -0.1,
+      },
+      {
+        public_id: "hl_cur50_amihud_vn_504h_v1",
+        name: "vol_neutral_amihud_illiquidity_504h_v1",
+        direction: "liquidity_micro",
+        pinned: true,
+        registry_tier: "shadow",
+        effective_tier: "shadow",
+        stage_verified: "multi_era_833d_hl_oou_passed",
+        status: "active",
+        quarantined: false,
+        active_signal: true,
+        ensemble_share: 0.02,
+        live_hours: 12,
+        live_total_return_pct: 0.35,
+        live_max_dd_pct: -0.1,
+      },
+      {
+        public_id: "hl_cur50_ve_hype_ondo_v1",
+        name: "pair_vol_expand_hype_ondo_72h_336h_v1",
+        direction: "pair_vol_defi",
+        pinned: true,
+        registry_tier: "shadow",
+        effective_tier: "shadow",
+        stage_verified: "multi_era_833d_hl_oou_passed",
+        status: "active",
+        quarantined: false,
+        active_signal: true,
+        ensemble_share: 0.02,
+        live_hours: 12,
+        live_total_return_pct: 0.61,
+        live_max_dd_pct: -0.1,
+      },
+    ],
+  });
+  render(<LangProvider><StrategyPipelineWorkspace data={makeOverview(pool50)} proMode /></LangProvider>);
+  expect(screen.getByTestId("pipeline-model-row-hl_cur50_wick_sell_168h_v1")).toHaveTextContent("Wick Rejection Flow");
+  expect(screen.getByTestId("pipeline-model-row-hl_cur50_amihud_vn_504h_v1")).toHaveTextContent("Vol-Neutral Amihud");
+  expect(screen.getByTestId("pipeline-model-row-hl_cur50_ve_hype_ondo_v1")).toHaveTextContent("Pair Vol Expand (DeFi)");
+});

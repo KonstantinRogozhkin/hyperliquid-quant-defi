@@ -1,0 +1,20 @@
+{
+  "code_sha256": "2ec3de56900d5badfd8125f2cbb450e489e7a6243f549d36bb616ba5987cec70",
+  "direction": "pair_mr_meme",
+  "metrics": {
+    "btc_corr": 0.029,
+    "fwd_7d_sharpe": 1.366,
+    "novelty_deg": 78.3,
+    "oou_stressed_sharpe": 1.348,
+    "t0_lag1h_sharpe": 0.715,
+    "t0_stressed_sharpe": 1.118
+  },
+  "name": "pair_mr_soft_btc_fartcoin_336h_v1",
+  "pinned": true,
+  "promoted_at_utc": "2026-12-18T16:10:00Z",
+  "public_id": "hl_cur50_mr_btc_fartcoin_v1",
+  "stage_verified": "multi_era_833d_hl_oou_passed",
+  "status": "active",
+  "tier": "shadow",
+  "venue_mode": "hl_single_venue"
+}

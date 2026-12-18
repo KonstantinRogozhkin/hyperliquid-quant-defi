@@ -1,0 +1,20 @@
+{
+  "code_sha256": "9ce62b5e1724e4f733756a2e3ced30e09fc12ef6918c09b1524a6f6efa9805a8",
+  "direction": "pair_trend_meme",
+  "metrics": {
+    "btc_corr": -0.05,
+    "fwd_7d_sharpe": 1.295,
+    "novelty_deg": 78.5,
+    "oou_stressed_sharpe": 2.334,
+    "t0_lag1h_sharpe": 0.456,
+    "t0_stressed_sharpe": 0.892
+  },
+  "name": "pair_trend_doge_kpepe_504h_v1",
+  "pinned": true,
+  "promoted_at_utc": "2026-12-18T16:10:00Z",
+  "public_id": "hl_cur50_tr_doge_kpepe_v1",
+  "stage_verified": "multi_era_833d_hl_oou_passed",
+  "status": "active",
+  "tier": "shadow",
+  "venue_mode": "hl_single_venue"
+}

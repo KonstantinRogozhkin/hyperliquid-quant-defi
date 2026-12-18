@@ -1,0 +1,9 @@
+{
+  "beta_hours": 336,
+  "coin_a": "TRUMP",
+  "coin_b": "XRP",
+  "mode": "mr_band",
+  "rebal_hours": 6,
+  "window_hours": 336,
+  "z_entry": 1.75
+}

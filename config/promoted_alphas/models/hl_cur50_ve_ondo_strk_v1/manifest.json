@@ -1,0 +1,20 @@
+{
+  "code_sha256": "9faa9564821f84a5c82260a652155425a109df00b45c5f557dabbac0ef9b93d4",
+  "direction": "pair_vol_defi",
+  "metrics": {
+    "btc_corr": 0.024,
+    "fwd_7d_sharpe": 1.839,
+    "novelty_deg": 73.3,
+    "oou_stressed_sharpe": 1.785,
+    "t0_lag1h_sharpe": 1.321,
+    "t0_stressed_sharpe": 1.658
+  },
+  "name": "pair_vol_expand_ondo_strk_72h_336h_v1",
+  "pinned": true,
+  "promoted_at_utc": "2026-12-18T16:10:00Z",
+  "public_id": "hl_cur50_ve_ondo_strk_v1",
+  "stage_verified": "multi_era_833d_hl_oou_passed",
+  "status": "active",
+  "tier": "shadow",
+  "venue_mode": "hl_single_venue"
+}

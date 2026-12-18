@@ -1,0 +1,20 @@
+{
+  "code_sha256": "2f55dc07c21c5931b3e1fa1479cbc4fe2e61eaf566599466946f27d277f82479",
+  "direction": "pair_carry_ai",
+  "metrics": {
+    "btc_corr": 0.112,
+    "fwd_7d_sharpe": 1.906,
+    "novelty_deg": 72.7,
+    "oou_stressed_sharpe": 1.616,
+    "t0_lag1h_sharpe": 0.876,
+    "t0_stressed_sharpe": 1.817
+  },
+  "name": "pair_funding_carry_bnb_fet_168h_v1",
+  "pinned": true,
+  "promoted_at_utc": "2026-12-18T16:10:00Z",
+  "public_id": "hl_cur50_fc_bnb_fet_v1",
+  "stage_verified": "multi_era_833d_hl_oou_passed",
+  "status": "active",
+  "tier": "shadow",
+  "venue_mode": "hl_single_venue"
+}

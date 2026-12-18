@@ -1,0 +1,9 @@
+{
+  "beta_hours": 336,
+  "coin_a": "BTC",
+  "coin_b": "FARTCOIN",
+  "mode": "mr_soft",
+  "rebal_hours": 6,
+  "window_hours": 336,
+  "z_entry": 1.5
+}

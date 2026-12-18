@@ -1,0 +1,20 @@
+{
+  "code_sha256": "67f56da22e18b3fa92a4b3f7aeedd2774dfabb635c8b9cf08e815e4103bc93d1",
+  "direction": "cluster_spread_carry",
+  "metrics": {
+    "btc_corr": 0.129,
+    "fwd_7d_sharpe": 2.178,
+    "novelty_deg": 69.8,
+    "oou_stressed_sharpe": 0.979,
+    "t0_lag1h_sharpe": 0.847,
+    "t0_stressed_sharpe": 2.105
+  },
+  "name": "cluster_funding_carry_tao_peers_168h_v1",
+  "pinned": true,
+  "promoted_at_utc": "2026-12-18T16:10:00Z",
+  "public_id": "hl_cur50_cl_tao_fc_v1",
+  "stage_verified": "multi_era_833d_hl_oou_passed",
+  "status": "active",
+  "tier": "shadow",
+  "venue_mode": "hl_single_venue"
+}

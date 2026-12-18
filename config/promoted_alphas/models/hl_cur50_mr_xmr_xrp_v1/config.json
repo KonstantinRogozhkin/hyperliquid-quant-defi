@@ -1,0 +1,9 @@
+{
+  "beta_hours": 336,
+  "coin_a": "XMR",
+  "coin_b": "XRP",
+  "mode": "mr_soft",
+  "rebal_hours": 6,
+  "window_hours": 168,
+  "z_entry": 1.5
+}

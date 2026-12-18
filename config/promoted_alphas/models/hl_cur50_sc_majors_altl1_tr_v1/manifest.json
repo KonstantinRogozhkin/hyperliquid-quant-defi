@@ -1,0 +1,20 @@
+{
+  "code_sha256": "4cd69857e85aa3c85dc7865f769a5d079f8757c890cced5ccb801c81bad8b86c",
+  "direction": "sector_rv_trend",
+  "metrics": {
+    "btc_corr": -0.216,
+    "fwd_7d_sharpe": 1.506,
+    "novelty_deg": 74.2,
+    "oou_stressed_sharpe": 0.849,
+    "t0_lag1h_sharpe": 0.893,
+    "t0_stressed_sharpe": 1.421
+  },
+  "name": "sector_rv_sc_majors_altl1_tr14d_v1",
+  "pinned": true,
+  "promoted_at_utc": "2026-12-18T16:10:00Z",
+  "public_id": "hl_cur50_sc_majors_altl1_tr_v1",
+  "stage_verified": "multi_era_833d_hl_oou_passed",
+  "status": "active",
+  "tier": "shadow",
+  "venue_mode": "hl_single_venue"
+}

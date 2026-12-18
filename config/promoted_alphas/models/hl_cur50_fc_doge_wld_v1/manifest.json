@@ -1,0 +1,20 @@
+{
+  "code_sha256": "91a487812e722ed321b4dffb798fd3ae237055b57d2155d20041b0a78e71d6e5",
+  "direction": "pair_carry_ai",
+  "metrics": {
+    "btc_corr": 0.01,
+    "fwd_7d_sharpe": 1.612,
+    "novelty_deg": 71.9,
+    "oou_stressed_sharpe": 2.827,
+    "t0_lag1h_sharpe": 1.362,
+    "t0_stressed_sharpe": 1.447
+  },
+  "name": "pair_funding_carry_doge_wld_168h_v1",
+  "pinned": true,
+  "promoted_at_utc": "2026-12-18T16:10:00Z",
+  "public_id": "hl_cur50_fc_doge_wld_v1",
+  "stage_verified": "multi_era_833d_hl_oou_passed",
+  "status": "active",
+  "tier": "shadow",
+  "venue_mode": "hl_single_venue"
+}

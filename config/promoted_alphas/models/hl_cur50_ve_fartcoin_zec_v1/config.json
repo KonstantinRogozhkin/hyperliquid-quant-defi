@@ -1,0 +1,8 @@
+{
+  "beta_hours": 336,
+  "coin_a": "FARTCOIN",
+  "coin_b": "ZEC",
+  "rebal_hours": 12,
+  "window_hours": 168,
+  "z_entry": 0.6
+}

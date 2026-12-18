@@ -1,0 +1,20 @@
+{
+  "code_sha256": "a7697004b30be9dfdc2e9da1041a95a9de9bd0c2960b9dfc1c444a088f507b63",
+  "direction": "pair_carry_ai",
+  "metrics": {
+    "btc_corr": 0.027,
+    "fwd_7d_sharpe": 1.039,
+    "novelty_deg": 77.2,
+    "oou_stressed_sharpe": 0.779,
+    "t0_lag1h_sharpe": 1.089,
+    "t0_stressed_sharpe": 0.889
+  },
+  "name": "pair_funding_carry_avax_tao_168h_v1",
+  "pinned": true,
+  "promoted_at_utc": "2026-12-18T16:10:00Z",
+  "public_id": "hl_cur50_fc_avax_tao_v1",
+  "stage_verified": "multi_era_833d_hl_oou_passed",
+  "status": "active",
+  "tier": "shadow",
+  "venue_mode": "hl_single_venue"
+}

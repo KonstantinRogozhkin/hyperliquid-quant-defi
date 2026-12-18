@@ -1,0 +1,20 @@
+{
+  "code_sha256": "e0cc56cd2677b6ebbf68386e3545bb63fb26bc50c23bf7c27d1f092ef1fe96fe",
+  "direction": "pair_carry_ai",
+  "metrics": {
+    "btc_corr": 0.044,
+    "fwd_7d_sharpe": 2.774,
+    "novelty_deg": 76.5,
+    "oou_stressed_sharpe": 0.925,
+    "t0_lag1h_sharpe": 0.805,
+    "t0_stressed_sharpe": 2.599
+  },
+  "name": "pair_funding_carry_ada_tao_168h_v1",
+  "pinned": true,
+  "promoted_at_utc": "2026-12-18T16:10:00Z",
+  "public_id": "hl_cur50_fc_ada_tao_v1",
+  "stage_verified": "multi_era_833d_hl_oou_passed",
+  "status": "active",
+  "tier": "shadow",
+  "venue_mode": "hl_single_venue"
+}

@@ -1,0 +1,20 @@
+{
+  "code_sha256": "6e7ae2d8c155c73a15b98984848770ded82e27bd9f9f6be949a595656b6c2b7c",
+  "direction": "pair_vol_meme",
+  "metrics": {
+    "btc_corr": -0.063,
+    "fwd_7d_sharpe": 1.499,
+    "novelty_deg": 76.6,
+    "oou_stressed_sharpe": 1.322,
+    "t0_lag1h_sharpe": 1.517,
+    "t0_stressed_sharpe": 1.354
+  },
+  "name": "pair_vol_expand_bnb_fartcoin_72h_336h_v1",
+  "pinned": true,
+  "promoted_at_utc": "2026-12-18T16:10:00Z",
+  "public_id": "hl_cur50_ve_bnb_fartcoin_v1",
+  "stage_verified": "multi_era_833d_hl_oou_passed",
+  "status": "active",
+  "tier": "shadow",
+  "venue_mode": "hl_single_venue"
+}

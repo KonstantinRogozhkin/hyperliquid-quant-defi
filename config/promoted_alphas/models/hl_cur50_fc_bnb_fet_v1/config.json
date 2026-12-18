@@ -1,0 +1,9 @@
+{
+  "beta_hours": 336,
+  "coin_a": "BNB",
+  "coin_b": "FET",
+  "mode": "funding_carry",
+  "rebal_hours": 12,
+  "window_hours": 168,
+  "z_entry": 0.5
+}

@@ -1,0 +1,12 @@
+{
+  "mode": "funding_carry",
+  "peers": [
+    "WLD",
+    "FET",
+    "VVV"
+  ],
+  "rebal_hours": 12,
+  "target": "TAO",
+  "window_hours": 168,
+  "z_entry": 0.5
+}

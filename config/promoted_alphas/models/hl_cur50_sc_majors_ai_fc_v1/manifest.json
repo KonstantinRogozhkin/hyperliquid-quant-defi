@@ -1,0 +1,20 @@
+{
+  "code_sha256": "8ae5f9bcd3b6bc87ee83bef68be0caa0e866dd30f18d4674b0aea14285833e3f",
+  "direction": "sector_rv_carry",
+  "metrics": {
+    "btc_corr": 0.097,
+    "fwd_7d_sharpe": 2.048,
+    "novelty_deg": 71.9,
+    "oou_stressed_sharpe": 0.567,
+    "t0_lag1h_sharpe": 1.999,
+    "t0_stressed_sharpe": 1.961
+  },
+  "name": "sector_rv_sc_majors_ai_fc7d_v1",
+  "pinned": true,
+  "promoted_at_utc": "2026-12-18T16:10:00Z",
+  "public_id": "hl_cur50_sc_majors_ai_fc_v1",
+  "stage_verified": "multi_era_833d_hl_oou_passed",
+  "status": "active",
+  "tier": "shadow",
+  "venue_mode": "hl_single_venue"
+}

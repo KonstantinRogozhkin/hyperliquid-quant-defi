@@ -1,0 +1,20 @@
+{
+  "code_sha256": "0589559c70b6cbce1ab2de62de68280ffed14f3ee01aeecaf26690125350c435",
+  "direction": "pair_carry_meme",
+  "metrics": {
+    "btc_corr": 0.076,
+    "fwd_7d_sharpe": 1.118,
+    "novelty_deg": 79.3,
+    "oou_stressed_sharpe": 2.934,
+    "t0_lag1h_sharpe": 0.301,
+    "t0_stressed_sharpe": 0.997
+  },
+  "name": "pair_funding_carry_sol_kpepe_168h_v1",
+  "pinned": true,
+  "promoted_at_utc": "2026-12-18T16:10:00Z",
+  "public_id": "hl_cur50_fc_sol_kpepe_v1",
+  "stage_verified": "multi_era_833d_hl_oou_passed",
+  "status": "active",
+  "tier": "shadow",
+  "venue_mode": "hl_single_venue"
+}
