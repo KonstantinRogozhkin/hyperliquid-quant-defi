@@ -74,7 +74,7 @@
     },
     "bootstrap_cost_usd": 0.0,
     "build_sha": "dev",
-    "config_hash": "da50975a8b93",
+    "config_hash": "4198ebc1cd60",
     "cta_marks_ts_ms": 1700003700000,
     "cta_state": {
      "assets": {
@@ -450,7 +450,7 @@
      "max_weight_drift_pct": 0.0,
      "mgmt_fee_annual_pct": 0.0,
      "mgmt_fee_base_mult": 0.0,
-     "min_rebalance_interval_hours": 72.0,
+     "min_rebalance_interval_hours": 2.0,
      "nav_guard_reason": "",
      "nav_guard_triggered": false,
      "net_delta_vector": {},
@@ -955,7 +955,7 @@
      5.0,
      false,
      "dev",
-     "da50975a8b93"
+     "4198ebc1cd60"
     ]
    ]
   },
@@ -1730,7 +1730,7 @@
    },
    "bootstrap_cost_usd": 0.0,
    "build_sha": "dev",
-   "config_hash": "da50975a8b93",
+   "config_hash": "4198ebc1cd60",
    "cta_marks_ts_ms": 1700003700000,
    "cta_state": {
     "assets": {
@@ -2106,7 +2106,7 @@
     "max_weight_drift_pct": 0.0,
     "mgmt_fee_annual_pct": 0.0,
     "mgmt_fee_base_mult": 0.0,
-    "min_rebalance_interval_hours": 72.0,
+    "min_rebalance_interval_hours": 2.0,
     "nav_guard_reason": "",
     "nav_guard_triggered": false,
     "net_delta_vector": {},

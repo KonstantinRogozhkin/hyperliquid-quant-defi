@@ -2214,11 +2214,11 @@ def test_promoted_alpha_pool_95_models_execute_and_are_strictly_causal() -> None
     assert active_firing >= 70, f"Too few models fired active weights: {active_firing}/95"
 
 
-def test_promoted_alpha_pool_default_coin_cap_is_075_pct_nav_safe() -> None:
-    """At 25% PAP sleeve weight, max_single_coin_weight=0.075 keeps worst coin at 1.875% < 2.0% coin_cap."""
+def test_promoted_alpha_pool_default_coin_cap_is_095_pct_nav_safe() -> None:
+    """At 35% V3 PAP sleeve weight, max_single_coin_weight=0.095 keeps worst coin at 3.325% < 3.5% coin_cap."""
     cfg = pap.default_promoted_alpha_pool_config()
-    assert cfg.max_single_coin_weight == pytest.approx(0.075)
-    assert 0.25 * cfg.max_single_coin_weight < 0.02
+    assert cfg.max_single_coin_weight == pytest.approx(0.095)
+    assert 0.35 * cfg.max_single_coin_weight < 0.035
 
 
 @pytest.mark.parametrize(

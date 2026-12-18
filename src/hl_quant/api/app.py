@@ -457,6 +457,8 @@ ARTIFACT_SLA_MINUTES: dict[str, int] = {
     "xs_funding_vr_paper": 180,
     "listing_short_paper": 180,
     "promoted_alpha_pool_paper": 180,
+    "options_vrp_paper": 180,
+    "hip3_tradfi_mm_paper": 180,
     "xs_meta_combiner": 120,
     "carry_risk_monitor": 60,
     # Hourly after the fund tick (:40) with a :55 catch-up; two missed hours is stale.

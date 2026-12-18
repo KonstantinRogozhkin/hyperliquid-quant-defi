@@ -9,7 +9,8 @@ MIN_PT_LOOP_DAYS = 20.0
 PT_LOOP_LEVERAGE = 2.0
 PT_LOOP_LIQ_BUFFER_PCT = 35.9
 PT_LOOP_FRICTION_PCT = 0.30
-PT_LOOP_MAX_BORROW_APR_PCT = 6.5
+PT_LOOP_MAX_BORROW_APR_PCT = 9.5
+PT_LOOP_MIN_SPREAD_OVER_BORROW_PCT = 2.0
 PT_LOOP_MIN_UPLIFT_PCT = 1.5
 PT_LOOP_FLOOR_BORROW_APR_PCT = 4.5
 
@@ -54,8 +55,8 @@ def build_pendle_pt_loop_row_kwargs(
     loop_net = unlev_net * PT_LOOP_LEVERAGE - borrow_apr - PT_LOOP_FRICTION_PCT
     blocked = (
         borrow_apr > PT_LOOP_MAX_BORROW_APR_PCT
+        or (unlev_net - borrow_apr) < PT_LOOP_MIN_SPREAD_OVER_BORROW_PCT
         or loop_net <= unlev_net + PT_LOOP_MIN_UPLIFT_PCT
-        or unlev_net <= borrow_apr
     )
     clamped_net = round(max(0.0, loop_net), 2)
     if blocked:
