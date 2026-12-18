@@ -44,9 +44,9 @@ from hl_quant.instrument_registry import (
     is_hip3_underlying_off_hours as is_hip3_underlying_off_hours,
 )
 from hl_quant.common import as_float, make_client
+from hl_quant.domain.instruments import canonicalize_hip3_base
 
-# Legacy private aliases kept for backward-compatible external access
-# (canonical implementations live in ``hl_quant.common``).
+# Legacy alias for backward compatibility.
 _f = as_float
 
 HL_INFO_URL = "https://api.hyperliquid.xyz/info"
@@ -220,7 +220,7 @@ def fetch_hip3_builders_and_markets(
                 full_sym = str(u.get("name") or "").strip()
                 if not full_sym:
                     continue
-                base = full_sym.split(":", 1)[-1].upper()
+                base = canonicalize_hip3_base(full_sym.split(":", 1)[-1])
                 mark = as_float(x.get("markPx"))
                 ora = as_float(x.get("oraclePx")) if as_float(x.get("oraclePx")) > 0 else mark
                 if mark <= 0:

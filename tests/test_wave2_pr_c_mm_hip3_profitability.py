@@ -456,7 +456,7 @@ def test_autopilot_hip3_min_closed_trades_and_max_hip3_weight_cap() -> None:
 def test_scheduler_wires_wave2_pr_c_mm_and_hip3_flags(tmp_path: Path) -> None:
     jobs = {j.name: j for j in sched.build_job_specs()}
     hip3_cmd = jobs["hip3_paper"].build_command(Path("/app"), tmp_path, False)
-    assert "--allowed-dexes" in hip3_cmd and "xyz,io,para" in hip3_cmd
+    assert "--allowed-dexes" in hip3_cmd and "xyz,io,para,flx,km,vntl,hyna,mkts" in hip3_cmd
     assert "--lighter-rwa" in hip3_cmd
     assert "--variational-rwa" in hip3_cmd
     assert "--underwater-roe-exit" in hip3_cmd

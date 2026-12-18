@@ -158,7 +158,7 @@ def build_carry_sleeve_cmd(
             "--slot-notional-usd",
             os.environ.get("HL_HIP3_SLOT_NOTIONAL_USD", "7500"),
             "--allowed-dexes",
-            os.environ.get("HL_HIP3_ALLOWED_DEXES", "xyz,io,para"),
+            os.environ.get("HL_HIP3_ALLOWED_DEXES", "xyz,io,para,flx,km,vntl,hyna,mkts"),
             "--oracle-div-allowlist",
             os.environ.get("HL_HIP3_ORACLE_DIV_ALLOWLIST", ""),
             "--default-expected-half-life-hours",

@@ -19,6 +19,10 @@ class OptionsVrpConfig:
     max_dte_days: float = 7.0
     min_vrp_spread_vol_pts: float = 8.0
     min_iv_rv_ratio: float = 1.15
+    enable_long_gamma: bool = True
+    long_gamma_max_vrp_spread_vol_pts: float = -10.0
+    long_gamma_max_iv_rv_ratio: float = 0.82
+    long_gamma_max_premium_nav_share: float = 0.04
     short_delta_target: float = 0.22
     wing_delta_target: float = 0.05
     max_nav_margin_util: float = 0.50

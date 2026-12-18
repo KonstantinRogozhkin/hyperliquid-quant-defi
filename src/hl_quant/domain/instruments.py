@@ -50,7 +50,9 @@ __all__ = [
     "HIP3_NON_US_EQUITY_BASES",
     "LIGHTER_RWA_BASE_ALIASES",
     "VARIATIONAL_RWA_BASE_ALIASES",
+    "HIP3_CROSS_BUILDER_BASE_ALIASES",
     "canonicalize_coin",
+    "canonicalize_hip3_base",
     "cex_symbol",
     "is_hip3_growth_market",
     "is_crypto_dvol_sensitive_coin",
@@ -192,6 +194,27 @@ VARIATIONAL_RWA_BASE_ALIASES: dict[str, str] = {
     "SKHYNIX": "SKHX",
     "BRENTOIL": "BRENT",
 }
+
+HIP3_CROSS_BUILDER_BASE_ALIASES: dict[str, str] = {
+    "ANTH": "ANT",
+    "XAU": "GOLD",
+    "XAG": "SILVER",
+    "US500": "SP500",
+    "US100": "XYZ100",
+    "USTECH": "XYZ100",
+    "BRENT": "BRENTOIL",
+    "CRUDEOIL": "WTI",
+    "CL": "WTI",
+    "SKHY": "SKHX",
+    "SPACEX": "SPCX",
+    "OPENAI": "OAI",
+}
+
+
+def canonicalize_hip3_base(raw_base: str) -> str:
+    """Normalize a HIP-3 builder base ticker to its canonical cross-builder symbol."""
+    u = str(raw_base or "").strip().upper()
+    return HIP3_CROSS_BUILDER_BASE_ALIASES.get(u, u)
 
 
 # --------------------------------------------------------------------------- Safe Parsing Helpers
