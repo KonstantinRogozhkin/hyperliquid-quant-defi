@@ -20,6 +20,7 @@ from hl_quant.domain.strategy_registry import (
 from hl_quant.common.portfolio_store import portfolio_store
 from hl_quant.analytics._shared import (
     EXPERIMENTAL_ANALYTICS_IDS,
+    MIN_SHARPE_DAYS,
     _read_json,
 )
 
@@ -238,6 +239,18 @@ def compute_strategy_readiness_and_capacity(
     # 1. Risk-Adjusted Return (25%) — never award free points when Sharpe is unavailable (<14d)
     sharpe_is_fallback = sh is None
     sharpe_score = _linear_score(float(sh), 0.0, 2.0) if sh is not None else 0.0
+    # Name the gate that actually withheld Sharpe: performance._ratios needs MIN_SHARPE_DAYS calendar
+    # days *and* MIN_SHARPE_DAYS elapsed days, so on the 14th calendar day (~13 elapsed) the calendar-day
+    # text alone would read "days_tracked(14) < min_required(14)".
+    sharpe_fallback_reason: str | None = None
+    if sharpe_is_fallback:
+        elapsed_days = _f(row.get("elapsed_days"), float("nan"))
+        if days < MIN_SHARPE_DAYS:
+            sharpe_fallback_reason = f"days_tracked({days}) < min_required({MIN_SHARPE_DAYS})"
+        elif math.isfinite(elapsed_days) and elapsed_days < float(MIN_SHARPE_DAYS):
+            sharpe_fallback_reason = f"elapsed_days({round(elapsed_days, 2):g}) < min_required({MIN_SHARPE_DAYS})"
+        else:
+            sharpe_fallback_reason = "sharpe_unavailable"
     if underwater_since_inception and days < 90:
         sharpe_score = min(sharpe_score, 25.0)
 
@@ -575,7 +588,7 @@ def compute_strategy_readiness_and_capacity(
             "raw_value": round(float(sh), 3) if sh is not None else None,
             "formula": "linear_0_to_2",
             "is_fallback": sharpe_is_fallback,
-            "fallback_reason": f"days_tracked({days}) < min_required(14)" if sharpe_is_fallback else None,
+            "fallback_reason": sharpe_fallback_reason,
         },
         "drawdown": {
             "score": round(drawdown_score, 1),
