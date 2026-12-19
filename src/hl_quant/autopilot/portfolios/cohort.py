@@ -41,7 +41,7 @@ from hl_quant.autopilot.portfolios.excess import (
 from hl_quant.autopilot.portfolios.spec import PortfolioSpec
 from hl_quant.autopilot.trial_inputs import economic_revision
 from hl_quant.autopilot.trial_view import COMPARISONS, REVIEW_DAYS
-from hl_quant.autopilot.risk_budget import SHADOW_ORTHOGONAL_SLEEVE_FOLDERS
+from hl_quant.portfolio.shadow_sleeve_exposures import SHADOW_ORTHOGONAL_SLEEVE_FOLDERS
 from hl_quant.common.io import read_json_safe, write_json_atomic
 from hl_quant.common.num import as_float, as_int
 from hl_quant.common.portfolio_store import PortfolioStore, cohort_summary_path, portfolio_store

@@ -40,12 +40,12 @@ from hl_quant.autopilot.risk_budget import (
     QUARANTINE,
     RESERVE,
     SAFETY_CEILINGS,
-    SHADOW_ORTHOGONAL_SLEEVES,
     V1_TARGETS,
     FixedTargetPolicy,
     PaperRiskPolicy,
 )
 from hl_quant.common.config_loader import default_config_root, load_yaml_config
+from hl_quant.portfolio.shadow_sleeve_exposures import SHADOW_ORTHOGONAL_SLEEVES
 from hl_quant.common.portfolio_store import PORTFOLIOS_DIR, PRIMARY_ID, is_portfolio_id, portfolio_store
 from hl_quant.autopilot.portfolios.allocators import (
     ALLOCATORS,

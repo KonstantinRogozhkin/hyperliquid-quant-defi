@@ -17,6 +17,7 @@ from hl_quant.domain.strategy_registry import strategy_ids_by_engine, telemetry_
 from hl_quant.common.num import as_float, as_int
 from hl_quant.hl_portfolio_netting import extract_sleeve_exposures_per_usd, risk_underlying
 from hl_quant.common.portfolio_store import portfolio_store
+from hl_quant.portfolio.shadow_sleeve_exposures import SHADOW_ORTHOGONAL_SLEEVE_FOLDERS
 
 DAY_MS = 86_400_000
 WATCH_PRICE_TTL_MS = 300_000
@@ -53,17 +54,6 @@ QUARANTINE = (
         "metamodel_paper",
     }
 )
-SHADOW_ORTHOGONAL_SLEEVE_FOLDERS = MappingProxyType(
-    {
-        "options_vrp_paper": "hl_options_vrp_paper",
-        "hip3_tradfi_mm_paper": "hl_hip3_tradfi_mm_paper",
-        "hip3_equity_rv_paper": "hl_hip3_equity_rv_paper",
-        "cex_dex_basis_paper": "hl_cex_dex_basis_paper",
-        "crowding_fade_paper": "hl_crowding_fade_paper",
-        "hlp_flow_liq_paper": "hl_hlp_flow_liq_paper",
-    }
-)
-SHADOW_ORTHOGONAL_SLEEVES = frozenset(SHADOW_ORTHOGONAL_SLEEVE_FOLDERS)
 RISK_ON = (*XS, *strategy_ids_by_engine("event", "listing"))
 MODES = ("normal", "freeze", "defensive")
 FREEZE_LOSS = 0.001

@@ -8,7 +8,8 @@ import pytest
 
 from hl_quant.autopilot.portfolios.allocators import VolTargetSharpePolicy
 from hl_quant.autopilot.portfolios.spec import PortfolioConfigError, load_portfolio_specs, parse_portfolio
-from hl_quant.autopilot.risk_budget import QUARANTINE, SHADOW_ORTHOGONAL_SLEEVES
+from hl_quant.autopilot.risk_budget import QUARANTINE
+from hl_quant.portfolio.shadow_sleeve_exposures import SHADOW_ORTHOGONAL_SLEEVES
 
 
 def test_v4_ortho_2x_yaml_loads_and_preserves_quarantine_boundaries() -> None:

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any
 
 from hl_quant.common.io import read_json_safe
@@ -17,6 +18,8 @@ SHADOW_FOLDERS: tuple[tuple[str, str], ...] = (
     ("crowding_fade_paper", "hl_crowding_fade_paper"),
     ("hlp_flow_liq_paper", "hl_hlp_flow_liq_paper"),
 )
+SHADOW_ORTHOGONAL_SLEEVE_FOLDERS: MappingProxyType[str, str] = MappingProxyType(dict(SHADOW_FOLDERS))
+SHADOW_ORTHOGONAL_SLEEVES: frozenset[str] = frozenset(SHADOW_ORTHOGONAL_SLEEVE_FOLDERS)
 
 
 def read_shadow_sleeve_exposures(

@@ -31,8 +31,9 @@ import numpy as np
 from hl_quant.autopilot.config import AutopilotConfig
 from hl_quant.autopilot.evidence_allocation import EvidencePolicy, _complete_daily_returns, evidence_target_weights
 from hl_quant.autopilot.expected_returns import _select_payback_return_series
-from hl_quant.autopilot.risk_budget import QUARANTINE, RESERVE, SHADOW_ORTHOGONAL_SLEEVES, PaperRiskPolicy
+from hl_quant.autopilot.risk_budget import QUARANTINE, RESERVE, PaperRiskPolicy
 from hl_quant.portfolio.projection import ledoit_wolf_shrink_cov
+from hl_quant.portfolio.shadow_sleeve_exposures import SHADOW_ORTHOGONAL_SLEEVES
 
 ALLOCATORS = ("model", "fixed", "evidence", "risk_parity", "max_sharpe", "vol_target_sharpe", "ai_decision")
 # Reserves and the passive yield core are never filtered out by sleeve selection.

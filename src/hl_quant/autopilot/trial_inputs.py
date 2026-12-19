@@ -13,7 +13,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
-from hl_quant.autopilot.risk_budget import SHADOW_ORTHOGONAL_SLEEVE_FOLDERS
+from hl_quant.portfolio.shadow_sleeve_exposures import SHADOW_ORTHOGONAL_SLEEVE_FOLDERS
 from hl_quant.domain.strategy_registry import telemetry_sleeve_folders
 
 _FOLDERS = {
