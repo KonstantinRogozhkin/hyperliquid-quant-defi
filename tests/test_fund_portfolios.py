@@ -73,9 +73,23 @@ def test_repo_portfolios_load_with_the_live_fund_as_primary() -> None:
     assert isinstance(specs["max_sharpe"].policy, StatisticalPolicy) and specs["max_sharpe"].allocator == "max_sharpe"
     assert specs["max_sharpe"].state_dir(Path("/d")) == Path("/d/hl_portfolios/max_sharpe")
     assert not specs["risk_parity"].enabled
+    # astra_v3_tilt is a 1-to-1 virtual challenger matching every limit of primary Autopilot · V3.
+    astra = specs["astra_v3_tilt"]
+    assert astra.enabled and not astra.is_primary and astra.cohort is None
+    assert astra.allocator == "ai_decision"
+    from dataclasses import fields as dc_fields
+    from hl_quant.autopilot.portfolios.allocators import AiDecisionPolicy
+    from hl_quant.autopilot.risk_budget import PaperRiskPolicy
+
+    assert isinstance(astra.policy, AiDecisionPolicy)
+    assert astra.policy.model_id == "gpt:gpt-6.3-astra@xhigh"
+    assert astra.policy.bounded_tilt_max == pytest.approx(0.10)
+    assert primary.policy is not None
+    for f in dc_fields(PaperRiskPolicy):
+        assert getattr(astra.policy, f.name) == getattr(primary.policy, f.name), f.name
     for spec in specs.values():
-        if spec.cohort is not None or spec.is_primary:
-            continue  # forward-trial arms and live V3 primary keep their own configured limits
+        if spec.cohort is not None or spec.is_primary or spec.id == "astra_v3_tilt":
+            continue  # forward-trial arms, live V3 primary, and V3 challenger keep their own configured limits
         # Virtual benchmark portfolios of the market-neutral fund keep profile N's limits.
         assert spec.policy is not None
         assert spec.policy.net_delta_cap == NEUTRAL.net_delta_cap

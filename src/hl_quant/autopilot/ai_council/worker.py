@@ -31,7 +31,7 @@ from hl_quant.autopilot.ai_council.validator import DecisionOutput
 from hl_quant.autopilot.portfolios.allocators import AiDecisionPolicy
 from hl_quant.autopilot.portfolios.cohort import AI_ARENA_COHORT
 from hl_quant.autopilot.portfolios.runner import frozen_inputs, read_tick_snapshot
-from hl_quant.autopilot.portfolios.spec import load_portfolio_specs
+from hl_quant.autopilot.portfolios.spec import PortfolioSpec, load_portfolio_specs
 from hl_quant.autopilot.tick_inputs import _read_tick_sleeves
 from hl_quant.common.config_loader import default_config_root
 from hl_quant.common.env import env_bool
@@ -148,6 +148,31 @@ def _resolve_client(
     return client
 
 
+def _spec_state(data_root: Path, spec: PortfolioSpec, primary_state: dict[str, Any]) -> dict[str, Any]:
+    own = portfolio_store(data_root, spec.id).read_state() or {}
+    raw_actual = own.get("actual_weights")
+    if isinstance(raw_actual, dict) and sum(max(0.0, float(v)) for v in raw_actual.values()) > 0.0:
+        return own
+    out = dict(primary_state)
+    if isinstance(spec.policy, AiDecisionPolicy) and spec.policy.base_weights:
+        base_map = dict(spec.policy.base_weights)
+        out["actual_weights"] = dict(base_map)
+        out["target_weights"] = dict(base_map)
+        out.pop("sleeve_allocations_usd", None)
+    return out
+
+
+def _bounded_tilt_note(policy: AiDecisionPolicy) -> str:
+    if policy.bounded_tilt_max is not None and policy.base_weights:
+        tilt_pp = policy.bounded_tilt_max * 100.0
+        anchor_json = json.dumps(dict(policy.base_weights), sort_keys=True)
+        return (
+            f"Bounded Tilt Policy: keep every sleeve within +/-{tilt_pp:.1f}pp of anchor base_weights "
+            f"{anchor_json}."
+        )
+    return ""
+
+
 def _is_due(data_root: Path, portfolio_id: str, cadence_hours: float, now_ms: int, force: bool) -> bool:
     if force:
         return True
@@ -185,37 +210,58 @@ def run_ai_council_tick(
 
     with frozen_inputs(data_root, dict(market)) as frozen:
         sleeves = _read_tick_sleeves(frozen, cfg)
-        allowed = None
-        if specs and isinstance(specs[0].policy, AiDecisionPolicy) and specs[0].policy.selection.allowed:
-            allowed = specs[0].policy.selection.allowed
-        packet = build_fund_state_packet(
-            sleeves=sleeves,
-            state=primary_state,
-            cfg=cfg,
-            policy=specs[0].policy if specs else None,
-            ts_ms=snap_ts_ms,
-            allowed_sleeves=allowed,
-            netting_snapshot=netting_snap if isinstance(netting_snap, dict) else None,
+        spec_packets: dict[str, Any] = {}
+        for spec in specs:
+            policy = spec.policy
+            if not isinstance(policy, AiDecisionPolicy):
+                continue
+            spec_cfg = policy.configure(cfg)
+            spec_state = _spec_state(data_root, spec, primary_state)
+            allowed = policy.selection.allowed or None
+            spec_packets[spec.id] = build_fund_state_packet(
+                sleeves=sleeves,
+                state=spec_state,
+                cfg=spec_cfg,
+                policy=policy,
+                ts_ms=snap_ts_ms,
+                allowed_sleeves=allowed,
+                netting_snapshot=netting_snap if isinstance(netting_snap, dict) else None,
+            )
+        canonical_spec = next(
+            (s for s in specs if s.cohort == AI_ARENA_COHORT and s.id in spec_packets),
+            specs[0] if specs and specs[0].id in spec_packets else None,
         )
-    episode_path = record_episode_snapshot(data_root, packet, ts_ms=snap_ts_ms)
+        if canonical_spec is not None:
+            episode_packet = spec_packets[canonical_spec.id]
+        else:
+            episode_packet = build_fund_state_packet(
+                sleeves=sleeves,
+                state=primary_state,
+                cfg=cfg,
+                policy=None,
+                ts_ms=snap_ts_ms,
+                allowed_sleeves=None,
+                netting_snapshot=netting_snap if isinstance(netting_snap, dict) else None,
+            )
+    episode_path = record_episode_snapshot(data_root, episode_packet, ts_ms=snap_ts_ms)
 
     eff_clients = build_configured_clients() if clients is None else clients
     if not eff_clients:
         out = {
             "status": "no_keys_episode_recorded",
             "ts_ms": ts_ms,
-            "packet_hash": packet.packet_hash,
+            "packet_hash": episode_packet.packet_hash,
             "episode_path": str(episode_path),
             "portfolios": {},
         }
         write_json_atomic(Path(data_root) / COUNCIL_DIR / "last_run.json", out)
         return out
 
-    solo_cache: dict[str, CouncilRunResult] = {}
+    solo_cache_by_cohort: dict[str | None, dict[str, CouncilRunResult]] = {}
     results: dict[str, Any] = {}
     injected = clients is not None
 
-    # Pass 1: solo models (keyed by spec.id so multiple models per provider do not collide)
+    # Pass 1: solo models (keyed by cohort then spec.id so cohorts never cross-contaminate medians)
     for spec in specs:
         policy = spec.policy
         if not isinstance(policy, AiDecisionPolicy) or policy.strategy_kind != "solo":
@@ -227,8 +273,14 @@ def run_ai_council_tick(
         if client is None:
             results[spec.id] = {"status": "provider_unconfigured", "model_id": policy.model_id}
             continue
-        run_res = run_solo(packet, client, role_name=policy.model_id)
-        solo_cache[spec.id] = run_res
+        pkt = spec_packets[spec.id]
+        run_res = run_solo(
+            pkt,
+            client,
+            role_name=policy.model_id,
+            extra_constraints_note=_bounded_tilt_note(policy),
+        )
+        solo_cache_by_cohort.setdefault(spec.cohort, {})[spec.id] = run_res
         _write_decision(data_root, spec.id, policy, run_res, now_ms=ts_ms)
         results[spec.id] = {
             "status": "ok",
@@ -249,11 +301,13 @@ def run_ai_council_tick(
         if not _is_due(data_root, spec.id, policy.cadence_hours, ts_ms, force):
             results[spec.id] = {"status": "not_due"}
             continue
+        pkt = spec_packets[spec.id]
         if policy.strategy_kind == "median":
-            if not solo_cache:
+            cohort_solos = solo_cache_by_cohort.setdefault(spec.cohort, {})
+            if not cohort_solos:
                 for mid, client in eff_clients.items():
-                    solo_cache[mid] = run_solo(packet, client, role_name=mid)
-            run_res = run_median_blend(packet, list(solo_cache.values()))
+                    cohort_solos[mid] = run_solo(pkt, client, role_name=mid)
+            run_res = run_median_blend(pkt, list(cohort_solos.values()))
         else:
             stage_clients: list[LLMClient] = []
             for idx in range(3):
@@ -263,7 +317,7 @@ def run_ai_council_tick(
                 if cli is None:
                     cli = ordered_providers[idx % len(ordered_providers)]
                 stage_clients.append(cli)
-            run_res = run_three_stage_council(packet, stage_clients[0], stage_clients[1], stage_clients[2])
+            run_res = run_three_stage_council(pkt, stage_clients[0], stage_clients[1], stage_clients[2])
         _write_decision(data_root, spec.id, policy, run_res, now_ms=ts_ms)
         results[spec.id] = {
             "status": "ok",
@@ -301,7 +355,7 @@ def run_ai_council_tick(
             spec.id,
             policy,
             sel,
-            packet_hash=packet.packet_hash,
+            packet_hash=spec_packets[spec.id].packet_hash,
             now_ms=ts_ms,
         )
         results[spec.id] = {
@@ -316,7 +370,7 @@ def run_ai_council_tick(
     summary = {
         "status": "ok",
         "ts_ms": ts_ms,
-        "packet_hash": packet.packet_hash,
+        "packet_hash": episode_packet.packet_hash,
         "episode_path": str(episode_path),
         "portfolios": results,
     }

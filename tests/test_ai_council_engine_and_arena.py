@@ -848,3 +848,224 @@ def test_effort_specs_and_gemini4_native_tool_calling(monkeypatch: pytest.Monkey
     assert seen[1]["contents"][-1]["parts"][0]["functionResponse"]["id"] == "fc_42"
     assert res.parsed_json["action"] == "HOLD"
     assert res.output_tokens == 85  # candidates + thoughts tokens
+
+
+def test_astra_v3_tilt_config_and_configure_matches_v3_parity(tmp_path: Path) -> None:
+    specs = {s.id: s for s in load_portfolio_specs(REPO_CONFIG)}
+    astra = specs["astra_v3_tilt"]
+    assert astra.enabled and not astra.is_primary and astra.cohort is None
+    policy = astra.policy
+    assert isinstance(policy, AiDecisionPolicy)
+    assert policy.strategy_kind == "solo"
+    assert policy.model_id == "gpt:gpt-6.3-astra@xhigh"
+    assert policy.bounded_tilt_max == pytest.approx(0.10)
+
+    configured = policy.configure(
+        AutopilotConfig(max_yield_stack_weight=0.55, min_lookthrough_tier0_weight=0.05)
+    )
+    assert configured.min_tier0_reserve_weight == pytest.approx(0.05)
+    assert configured.min_lookthrough_tier0_weight == pytest.approx(0.05)
+    assert configured.max_yield_stack_weight == pytest.approx(0.50)
+    assert dict(configured.fixed_sleeve_caps) == {
+        "cex_dex_paper": pytest.approx(0.25),
+        "micro_alpha_paper": pytest.approx(0.15),
+        "promoted_alpha_pool_paper": pytest.approx(0.40),
+    }
+    assert configured.enable_portable_alpha_overlay is True
+    assert configured.max_portable_alpha_overlay_weight == pytest.approx(0.15)
+    assert configured.target_weight_ewma_alpha == pytest.approx(1.0)
+    assert configured.max_rebalance_payback_days == pytest.approx(0.0)
+    assert configured.min_rebalance_gain_to_cost_ratio == pytest.approx(0.0)
+    assert configured.min_rebalance_interval_hours <= 2.0
+    assert configured.max_rebalance_step_weight >= 0.20
+
+    # Inactive active sleeves park cleanly in tier0_lending_reserve.
+    sleeves = {
+        "hyperevm_yield_stack": {"active": True},
+        "tier0_lending_reserve": {"active": True},
+        "cex_dex_paper": {"active": False},
+        "micro_alpha_paper": {"active": True},
+        "promoted_alpha_pool_paper": {"active": True},
+    }
+    base_w = dict(policy.base_weights)
+    write_json_atomic(
+        tmp_path / "hl_ai_council" / "decisions" / "astra_v3_tilt" / "latest.json",
+        {"valid_until_ms": 20_000, "weights": base_w, "action": "HOLD", "packet_hash": "p1"},
+    )
+    w, rec = policy.allocate(
+        sleeves,
+        base_w,
+        tier0_apr_pct=4.5,
+        min_tier0_weight=0.05,
+        data_root=tmp_path,
+        now_ms=10_000,
+        current_weights=base_w,
+    )
+    assert w["cex_dex_paper"] == pytest.approx(0.0)
+    assert rec["dropped_by_selection"]["cex_dex_paper"] == "inactive"
+    assert w["tier0_lending_reserve"] == pytest.approx(0.20)
+    assert sum(w.values()) == pytest.approx(1.0, abs=1e-6)
+
+
+def test_worker_builds_per_policy_packets_and_isolates_median_cohort(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from hl_quant.autopilot.ai_council.providers import LLMCallResult
+
+    now_ms = 1_765_021_600_000
+    market = {"closes": {"BTC": [100.0] * 75}, "mids": {"BTC": 100.0}, "funding": {}}
+    write_tick_snapshot(
+        tmp_path,
+        ts_ms=now_ms,
+        market=market,
+        cfg=AutopilotConfig(max_yield_stack_weight=0.55, min_lookthrough_tier0_weight=0.05),
+    )
+    write_json_atomic(
+        tmp_path / "hl_autopilot" / "state.json",
+        {
+            "net_equity_usd": 250_000.0,
+            "actual_weights": {
+                "hyperevm_yield_stack": 0.40,
+                "tier0_lending_reserve": 0.05,
+                "cex_dex_paper": 0.15,
+                "micro_alpha_paper": 0.05,
+                "promoted_alpha_pool_paper": 0.35,
+            },
+        },
+    )
+    astra_actual = {
+        "hyperevm_yield_stack": 0.38,
+        "tier0_lending_reserve": 0.07,
+        "cex_dex_paper": 0.14,
+        "micro_alpha_paper": 0.06,
+        "promoted_alpha_pool_paper": 0.35,
+    }
+    write_json_atomic(
+        tmp_path / "hl_portfolios" / "astra_v3_tilt" / "state.json",
+        {"net_equity_usd": 250_000.0, "actual_weights": astra_actual},
+    )
+
+    class _CapturingLLMClient:
+        def __init__(self, provider: str, model: str, decision_fn) -> None:
+            self.provider = provider
+            self.model = model
+            self._decision_fn = decision_fn
+            self.calls: list[dict] = []
+
+        def generate_with_tools(self, *, system_prompt: str, user_prompt: str, toolset) -> LLMCallResult:
+            pkt_dump = toolset.packet.model_dump(mode="json")
+            self.calls.append({"user_prompt": user_prompt, "packet": pkt_dump})
+            payload = self._decision_fn(toolset.packet, user_prompt)
+            return LLMCallResult(provider=self.provider, model=self.model, parsed_json=payload, content="{}")
+
+    def _arena_hold(pkt, _prompt: str) -> dict:
+        return {"action": "HOLD", "target_weights": {s.sleeve_id: s.current_weight for s in pkt.sleeves}, "confidence": 0.8}
+
+    def _gpt_decision(pkt, prompt: str) -> dict:
+        if "Bounded Tilt Policy:" in prompt:
+            # Distinct V3 weights so cross-contamination into ai_arena median would be immediately visible.
+            return {
+                "action": "REBALANCE",
+                "target_weights": {
+                    "hyperevm_yield_stack": 0.30,
+                    "tier0_lending_reserve": 0.15,
+                    "cex_dex_paper": 0.10,
+                    "micro_alpha_paper": 0.10,
+                    "promoted_alpha_pool_paper": 0.35,
+                },
+                "confidence": 0.9,
+            }
+        return _arena_hold(pkt, prompt)
+
+    gpt_cli = _CapturingLLMClient("gpt", "gpt-6.3-astra@xhigh", _gpt_decision)
+    gem_cli = _CapturingLLMClient("gemini", "gemini-4-neon@high", _arena_hold)
+    cla_cli = _CapturingLLMClient("claude", "claude-opus-5-5", _arena_hold)
+    fake_clients = {"gpt": gpt_cli, "gemini": gem_cli, "claude": cla_cli}
+
+    monkeypatch.setenv("HL_AI_COUNCIL_ALLOW_PRIMARY", "false")
+    out = run_ai_council_tick(tmp_path, config_root=REPO_CONFIG, now_ms=now_ms, force=True, clients=fake_clients)
+    assert out["status"] == "ok"
+    assert out["portfolios"]["astra_v3_tilt"]["status"] == "ok"
+    assert out["portfolios"]["arena_llm_gpt"]["status"] == "ok"
+    assert out["portfolios"]["arena_ensemble_median"]["status"] == "ok"
+
+    # Find the exact call made for astra_v3_tilt vs arena_llm_gpt.
+    astra_calls = [c for c in gpt_cli.calls if "Bounded Tilt Policy:" in c["user_prompt"]]
+    arena_calls = [c for c in gpt_cli.calls if "Bounded Tilt Policy:" not in c["user_prompt"] and "FundStatePacket:" in c["user_prompt"]]
+    assert len(astra_calls) == 1
+    assert len(arena_calls) >= 1
+
+    ap = astra_calls[0]["packet"]
+    assert ap["constraints"]["xs_cap"] == pytest.approx(0.45)
+    assert ap["constraints"]["coin_cap"] == pytest.approx(0.035)
+    assert ap["constraints"]["net_delta_cap"] == pytest.approx(0.03)
+    assert ap["constraints"]["min_tier0_weight"] == pytest.approx(0.05)
+    assert ap["constraints"]["max_yield_stack_weight"] == pytest.approx(0.50)
+    assert "+/-10.0pp" in astra_calls[0]["user_prompt"]
+    astra_sids = {s["sleeve_id"] for s in ap["sleeves"]}
+    assert "xs_funding_shock_paper" not in astra_sids
+    astra_cur = {s["sleeve_id"]: s["current_weight"] for s in ap["sleeves"]}
+    assert astra_cur["hyperevm_yield_stack"] == pytest.approx(0.38)
+    assert astra_cur["tier0_lending_reserve"] == pytest.approx(0.07)
+
+    ar = arena_calls[0]["packet"]
+    assert ar["constraints"]["xs_cap"] == pytest.approx(0.30)
+    assert ar["constraints"]["coin_cap"] == pytest.approx(0.02)
+    assert ar["constraints"]["net_delta_cap"] == pytest.approx(0.02)
+    assert ar["constraints"]["min_tier0_weight"] == pytest.approx(0.10)
+    # Median blend must use only ai_arena solos (all HOLD at V2/primary weights), never astra_v3_tilt.
+    from hl_quant.common.io import read_json_safe
+
+    median_doc = read_json_safe(tmp_path / "hl_ai_council" / "decisions" / "arena_ensemble_median" / "latest.json")
+    assert isinstance(median_doc, dict)
+    assert median_doc["action"] == "HOLD"
+
+
+def test_astra_v3_tilt_autopilot_tick_keeps_tilted_v3_weight(tmp_path: Path) -> None:
+    from hl_quant.autopilot.tick import run_autopilot_tick
+
+    specs = {s.id: s for s in load_portfolio_specs(REPO_CONFIG)}
+    astra = specs["astra_v3_tilt"]
+    assert isinstance(astra.policy, AiDecisionPolicy)
+
+    now_ms = 1_765_021_600_000
+    tilted_w = {
+        "hyperevm_yield_stack": 0.37,
+        "tier0_lending_reserve": 0.05,
+        "cex_dex_paper": 0.15,
+        "micro_alpha_paper": 0.05,
+        "promoted_alpha_pool_paper": 0.38,
+    }
+    write_json_atomic(
+        tmp_path / "hl_ai_council" / "decisions" / "astra_v3_tilt" / "latest.json",
+        {
+            "valid_until_ms": now_ms + 3_600_000,
+            "weights": tilted_w,
+            "action": "REBALANCE",
+            "packet_hash": "test-v3",
+        },
+    )
+    sleeves = {
+        "tier0_lending_reserve": {"active": True, "apr_pct": 4.5},
+        "hyperevm_yield_stack": {"active": True, "apr_pct": 12.0, "yield_stack_healthy": True},
+        "cex_dex_paper": {"active": True, "equity_usd": 100_000.0, "starting_capital_usd": 100_000.0, "trailing_dd_pct": 0.1, "deployed_frac": 0.8},
+        "micro_alpha_paper": {"active": True, "equity_usd": 100_000.0, "starting_capital_usd": 100_000.0, "trailing_dd_pct": 0.1, "deployed_frac": 0.8},
+        "promoted_alpha_pool_paper": {"active": True, "equity_usd": 100_000.0, "starting_capital_usd": 100_000.0, "trailing_dd_pct": 0.1, "deployed_frac": 0.9},
+    }
+    market = {"closes": {"BTC": [100.0] * 75}, "mids": {"BTC": 100.0}, "funding": {}}
+    cfg = AutopilotConfig(max_yield_stack_weight=0.55, min_lookthrough_tier0_weight=0.05)
+    out = run_autopilot_tick(
+        data_root=tmp_path,
+        state_dir=tmp_path / "hl_portfolios" / "astra_v3_tilt",
+        cfg=cfg,
+        now_ms=now_ms,
+        risk_policy=astra.policy,
+        market_snapshot=market,
+        sleeve_snapshot=sleeves,
+    )
+    state = out["state"]
+    assert state["target_weights"]["promoted_alpha_pool_paper"] == pytest.approx(0.38, abs=1e-3)
+    assert state["target_weights"]["cex_dex_paper"] == pytest.approx(0.15, abs=1e-3)
+    assert state["target_weights"]["micro_alpha_paper"] == pytest.approx(0.05, abs=1e-3)
+
