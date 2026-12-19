@@ -74,6 +74,7 @@ describe("ChangelogWorkspace & Release Timeline", () => {
     expect(DAILY_VELOCITY.some((d) => d.date === "2026-12-10" && d.prs === 13)).toBe(true);
     expect(DAILY_VELOCITY.some((d) => d.date === "2026-12-16" && d.prs === 29)).toBe(true);
     expect(DAILY_VELOCITY.some((d) => d.date === "2026-12-17" && d.prs === 38)).toBe(true);
+    expect(DAILY_VELOCITY.some((d) => d.date === "2026-12-18" && d.prs === 34)).toBe(true);
   });
 
   it("maps /whats-new and /changelog routes bidirectionally", () => {
@@ -100,6 +101,12 @@ describe("ChangelogWorkspace & Release Timeline", () => {
       within(screen.getByTestId("changelog-velocity-chart")).getByText(/ТЕМП РАЗРАБОТКИ ЗА \d+ Д(?:ЕНЬ|НЯ|НЕЙ)/i),
     ).toBeInTheDocument();
     expect(screen.getByTestId(`changelog-entry-${CHANGELOG_ENTRIES[0].id}`)).toBeInTheDocument();
+
+    // Dec 18 daily entry renders comparison, flow, and breakdown visualizations
+    expect(screen.getByTestId("changelog-visuals-daily-2026-12-18")).toBeInTheDocument();
+    expect(screen.getByTestId("changelog-vis-comparison-daily-2026-12-18")).toBeInTheDocument();
+    expect(screen.getByTestId("changelog-vis-flow-daily-2026-12-18")).toBeInTheDocument();
+    expect(screen.getByTestId("changelog-vis-breakdown-daily-2026-12-18")).toBeInTheDocument();
 
     // Dec 17 daily entry renders comparison, flow, and breakdown visualizations
     expect(screen.getByTestId("changelog-visuals-daily-2026-12-17")).toBeInTheDocument();
