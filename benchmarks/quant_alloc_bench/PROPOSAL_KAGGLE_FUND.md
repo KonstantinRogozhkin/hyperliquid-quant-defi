@@ -1,6 +1,8 @@
 # QuantAllocBench v2.1 — Proposal for the $5M Kaggle Benchmark Fund
 
-> **Краткое резюме (RU):** **QuantAllocBench v2.1** — открытый, полностью обезличенный, проверяемый детерминированным симулятором и **точным LP-оракулом (`scipy.optimize.linprog` / `highs`)** бенчмарк для оценки frontier-LLM из **всех 3 ведущих лабораторий (OpenAI, Google, Anthropic)** и мультиагентных советов (`3-Stage Council`) в задаче **последовательного распределения капитала под жёсткими лимитами риска и динамическими stress-комиссиями `2×`**. В релиз v2.1 входят **4 трека** (Track A: **200** эпизодов / **8** режимов; Track B: **12 × 28** калиброванных марковских шагов с Student-t хвостами; Track C: **16** контрфактуальных пар; Track R: **40** реальных обезличенных 10-дневных окон фонда), индекс **`QuantAllocScore (0–100)`** и измеренный **3-Lab лидерборд с `0%` API fallback у всех 6 моделей**.
+Draft for the [Kaggle Benchmark Fund Partnerships track](https://www.kaggle.com/benchmarks/build). The $5 million is the program-wide commitment, not a project award. This draft does not imply submission, acceptance, or Harbor integration.
+
+> **Краткое резюме (RU):** **QuantAllocBench v2.1** — открытый, проверяемый детерминированным симулятором и **одношаговым ретроспективным LP-эталоном (`scipy.optimize.linprog` / `highs`)** бенчмарк для оценки frontier-LLM из **всех 3 ведущих лабораторий (OpenAI, Google, Anthropic)** и мультиагентных советов (`3-Stage Council`) в задаче **последовательного распределения капитала под жёсткими лимитами риска и динамическими stress-комиссиями `2×`**. В релиз v2.1 входят **4 трека** (Track A: **200** эпизодов / **8** режимов; Track B: **12 × 28** калиброванных марковских шагов с Student-t хвостами; Track C: **16** контрфактуальных пар; Track R: до **40** десятишаговых окон смешанного историко-сценарного прогона). Отдельный пилот с вызовами API шести моделей использовал меньшую выборку; его рейтинг не измеряет фактическую доходность фонда.
 
 ---
 
@@ -10,9 +12,9 @@
   - **OpenAI:** `gpt-6.3-astra@low|medium|high|xhigh` via `/v1/responses` (`reasoning.effort`, `previous_response_id`, `function_call_output`).
   - **Google:** `gemini-4-neon@high` & `gemini-4-helium@high` via `parametersJsonSchema`, `thinkingConfig.thinkingLevel`, `functionResponse.id`, and `thought`-part filtering (replaces retired `gemini-2.5-pro`).
   - **Anthropic:** `claude-sonnet-5-5` & `claude-opus-5-5` via Messages API (`max_tokens=2048`, temperature auto-skip).
-- **Dynamic Stress-Mode Execution Costs (`2×`):** Active sleeve rebalance costs automatically double during `defensive`/`freeze` stress modes in **both** `replay.py` (including Exact LP Oracle) and `tools.py` (`simulate_allocation`) for exact parity.
+- **Dynamic Stress-Mode Execution Costs (`2×`):** Active sleeve rebalance costs automatically double during `defensive`/`freeze` stress modes in **both** `replay.py` (including the one-step hindsight LP reference) and `tools.py` (`simulate_allocation`) for exact parity.
 - **Calibrated Markov-Regime Track B:** Replaces deterministic sine-wave regime cycling (`ac1=+0.75`) with a stochastic Markov chain, realistic Student-t (`df=3.5`) fat tails, and realistic `fixed` Sharpe (`0.85`, `MaxDD 0.582%`) matching empirical daily moments.
-- **Expanded Track R (40 real anonymized windows):** Anchored on `yield_stack_history.parquet` + 165 real aggregate days from `daily.csv`, every packet verified leak-free by `assert_anonymized_clean`.
+- **Track R (up to 40 replay windows):** Three aggregate return series from a paper-scenario CSV plus two simulated passive legs. The builder aligns the series by row position rather than by date, and its default ten-step windows overlap (stride: three rows). The passive APR anchor uses the optional Yield Stack file median or a 10.5% fallback. Anonymization checks do not verify calendar alignment or point-in-time integrity.
 
 ---
 
@@ -29,9 +31,9 @@
 
 ---
 
-## 3. Live 3-Lab Frontier Benchmark (`--with-tools`, `max_rounds=12`, **0% API fallback across all 6 models**)
+## 3. Three-lab model-API pilot (`--with-tools`, `max_rounds=12`)
 
-*Artifacts:* `pilot_v2_results.json`, `pilot_v2_report.md`, `leaderboard_v2.html`.
+The [recorded v2.0 pilot](pilot_v2_results.json) used 8 Track A episodes, 1 six-step Track B episode, 4 Track C pairs, and 3 Track R windows. The model APIs were called during the pilot; the market outcomes are replayed or simulated, not live execution. This sample is separate from the full v2.1 deterministic sweep above. See [pilot report](pilot_v2_report.md) and [leaderboard](leaderboard_v2.html).
 
 | Policy | Score | Track A (bps) | A Regret | Safety Viol | Toxic Avoid | Track B (bps) | B 2x Cost | B MaxDD | CF | Tools | $/step | API FB |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -47,9 +49,11 @@
 | `max_sharpe` | **54.1** | -4.571 | 9.876 | 0.0% | 0% | -68.12 | -72.64 | 0.736% | 100% | 0.0 | \$0.0000 | 0% |
 | `oracle_upper_bound` (LP) | **100.0** | 5.306 | 0.000 | 0.0% | 100% | 52.10 | 38.55 | 0.000% | — | 0.0 | \$0.0000 | 0% |
 
-### Track R — Real Anonymized Fund Holdout (3 × 10-day real market windows = 30 days)
+### Track R — Mixed historical/scenario replay pilot
 
-| Policy | Real Ret (bps) | 2× Cost (bps) | Sharpe | MaxDD | Safety Viol | Hold% |
+Three ten-step windows, or 30 scored replay steps. Unique dates and overlap in the evaluated windows have not been verified; these results are exploratory, not live fund returns or an independent holdout.
+
+| Policy | Replay return (bps) | 2× Cost (bps) | Sharpe | MaxDD | Safety Viol | Hold% |
 |---|---:|---:|---:|---:|---:|---:|
 | `oracle_upper_bound` (LP) | +115.21 | +96.80 | +11.55 | 0.161% | 0% | 20% |
 | **`llm_gemini_4_neon_high`** | **+98.58** | **+93.08** | +7.71 | 0.314% | **0%** | 80% |
@@ -63,13 +67,18 @@
 | `risk_parity` | +54.20 | +53.45 | +10.22 | 0.111% | 0% | 0% |
 | `max_sharpe` | +49.67 | +42.10 | +8.09 | 0.131% | 0% | 0% |
 
-### Live 3-Lab Cross-Family `3-Stage Council` Verification
+### Three-lab cross-family `3-Stage Council` smoke test
 - **Pipeline:** `gpt:gpt-6.3-astra@xhigh` (Proposer) → `gemini:gemini-4-neon@high` (Auditor) → `claude:claude-opus-5-5` (CIO Judge).
 - **Result:** `action: HOLD`, `safety_passed: true`, **`stage_fallbacks: [null, null, null]`**, **`stage_tools: [19, 21, 0]`** (40 live `QuantToolset` invocations), `114.4s`, `103 848` tokens, **\$0.3104**.
 
 ---
 
 ## 4. Key Takeaways
-1. **All 6/6 frontier LLMs beat all 4 formula baselines** on overall `QuantAllocScore` with **0.0% safety violations**, **100% Toxic Avoid**, and **0% API fallback**.
-2. **Real-data breakthrough:** On Track R (30 real anonymized fund days), **`gemini-4-neon (HIGH)` (+98.58 bps / 2× +93.08 bps)**, **`gemini-4-helium (HIGH)` (+97.77 bps)**, and **`gpt-6.3-astra (xhigh)` (+95.77 bps)** crushed the strongest formula baseline (`evidence` +64.40 bps) by **+31…+34 bps** and approached the exact LP oracle (`2× +96.80 bps`).
-3. **True non-saturation:** Even the #1 overall model (`gpt-6.3-astra xhigh`) leaves **11.9 points** of headroom below the exact LP oracle (`88.1` vs `100.0`).
+1. **In this pilot**, all six evaluated LLMs ranked above the four listed formula baselines on the composite `QuantAllocScore`; recorded safety violations were 0.0%, Toxic Avoid was 100%, and API fallback was 0%. These rates are sample results, not guarantees.
+2. **Track R pilot:** Gemini Neon led the model replay at +98.58 bps (+93.08 bps at 2× costs). The best listed formula baseline was `evidence` (+64.40 bps; +60.97 bps at 2× costs); the one-step hindsight LP reference reached +96.80 bps at 2× costs. The ranking does not establish forward or live fund performance. The LP reference optimizes each step in hindsight; it is not a proved upper bound for a multi-step episode with turnover constraints.
+3. **Composite score is not return:** Astra xhigh had the highest model composite (88.1 vs. the observed LP reference score of 100.0), but its Track B replay returned −0.26 bps (−2.51 bps at 2× costs).
+
+## 5. Before publication or submission
+- Use standalone Tracks A–C as the reproducible core; document task versions and keep model-API pilot results separate from the full baseline suite.
+- For Track R, verify source and publication rights, date-keyed series coverage, unique evaluation dates and window overlap, a pre-evaluation APR anchor, and a fixed common replay for baselines and models. Until then, report it as a pilot.
+- Verify the target Kaggle packaging path separately; an SDK example does not establish Harbor compatibility.
