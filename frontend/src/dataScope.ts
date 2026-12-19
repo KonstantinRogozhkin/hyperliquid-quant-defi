@@ -42,7 +42,7 @@ export type OverviewScope = "home" | "pipeline" | "full";
 export function overviewScopeFor(workspace: WorkspaceId): OverviewScope {
   if (workspace === "home" || workspace === "pipeline") return workspace;
   // Portfolio compare and AI Arena load `/api/v1/portfolios`; the overview only feeds the shell.
-  if (workspace === "portfolios" || workspace === "ai_arena") return "home";
+  if (workspace === "portfolios" || workspace === "ai_arena" || workspace === "wiki") return "home";
   return "full";
 }
 

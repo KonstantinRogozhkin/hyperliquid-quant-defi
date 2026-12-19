@@ -4,6 +4,7 @@ export type WorkspaceId =
   | "portfolio"
   | "portfolios"
   | "ai_arena"
+  | "wiki"
   | "radar"
   | "strategies"
   | "pipeline"
