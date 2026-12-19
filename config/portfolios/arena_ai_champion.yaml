@@ -1,0 +1,35 @@
+id: arena_ai_champion
+name: "Arena L · AI Champion (Auto)"
+runner: virtual
+enabled: true
+description: AI Arena meta-allocator arm L — deterministic offline champion selector with hysteresis, cooldown, 3-tick confirmation, and +/-12pp bounded tilt.
+cohort: {id: ai_arena, arm: L}
+risk_profile: neutral
+allocator:
+  type: ai_decision
+  name: arena_ai_champion
+  params:
+    strategy_kind: champion
+    model_id: ai_champion
+    cadence_hours: 6.0
+    decision_ttl_hours: 18.0
+    bounded_tilt_max: 0.12
+    champion_min_days: 14
+    champion_hysteresis_usd: 25.0
+    champion_cooldown_hours: 168.0
+    champion_confirm_ticks: 3
+    champion_max_drawdown_pct: 0.5
+    base_weights:
+      hyperevm_yield_stack: 0.45
+      tier0_lending_reserve: 0.15
+      cex_dex_paper: 0.15
+      micro_alpha_paper: 0.05
+      promoted_alpha_pool_paper: 0.20
+selection:
+  allowed:
+    - cex_dex_paper
+    - micro_alpha_paper
+    - promoted_alpha_pool_paper
+    - xs_funding_shock_paper
+    - xs_funding_vr_paper
+    - xs_clv_pressure_paper

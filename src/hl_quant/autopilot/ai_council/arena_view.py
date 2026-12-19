@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 from typing import Any
 
-from hl_quant.autopilot.ai_council.providers import DEFAULT_MODELS, parse_model_spec
+from hl_quant.autopilot.ai_council.providers import DEFAULT_MODELS, parse_model_spec_with_effort
 from hl_quant.autopilot.portfolios.spec import PortfolioSpec
 from hl_quant.common.degradation import note_degraded
 from hl_quant.common.env import env_str
@@ -37,20 +37,20 @@ _PROVIDER_MODEL_ENV: dict[str, str] = {
 def _configured_model_for(model_id: str | None) -> str:
     if not model_id:
         return "LLM"
-    prov, explicit = parse_model_spec(model_id)
+    prov, explicit, effort = parse_model_spec_with_effort(model_id)
     if explicit:
-        return explicit
+        return f"{explicit}@{effort}" if effort else explicit
     env_name = _PROVIDER_MODEL_ENV.get(prov)
     default_model = DEFAULT_MODELS.get(prov, prov)
-    if env_name:
-        return env_str(env_name, default_model) or default_model
-    return default_model
+    resolved = (env_str(env_name, default_model) or default_model) if env_name else default_model
+    return f"{resolved}@{effort}" if effort else resolved
 
 
 def _resolve_model_label(
     spec: PortfolioSpec,
     latest_decision: dict[str, Any] | None,
     solo_model_map: dict[str, str],
+    solo_labels: list[str] | None = None,
 ) -> str:
     if spec.allocator != "ai_decision":
         return _FORMULA_LABELS.get(spec.allocator, spec.allocator)
@@ -64,16 +64,26 @@ def _resolve_model_label(
     if kind == "council_3stage":
         if stage_models:
             return " → ".join(stage_models)
+        configured = getattr(spec.policy, "stage_models", ()) or ()
+        if configured:
+            return " → ".join(_configured_model_for(m) for m in configured)
         fallback_models = [solo_model_map.get(p) or _configured_model_for(p) for p in ("gemini", "claude", "gpt")]
         return " → ".join(fallback_models)
     if kind == "median":
         if stage_models:
             return f"Median ({', '.join(stage_models)})"
+        if solo_labels:
+            return f"Median ({', '.join(solo_labels)})"
         if solo_model_map:
             ordered = [solo_model_map[k] for k in ("gemini", "claude", "gpt") if k in solo_model_map]
             if ordered:
                 return f"Median ({', '.join(ordered)})"
         return "Median Blend"
+    if kind == "champion":
+        meta = dict_or_empty((latest_decision or {}).get("champion_meta"))
+        if meta.get("selected_portfolio_id") and meta.get("selected_model_label"):
+            return f"Auto → {meta['selected_model_label']}"
+        return "Auto Champion (Base V2)"
     return kind
 
 
@@ -222,6 +232,7 @@ def _sanitize_decision(doc: Any) -> dict[str, Any] | None:
         "safety_passed": bool(doc.get("safety_passed", True)),
         "fallback_reason": doc.get("fallback_reason"),
         "stages": stages_out,
+        **({"champion_meta": dict(doc["champion_meta"])} if isinstance(doc.get("champion_meta"), dict) else {}),
     }
 
 
@@ -243,6 +254,7 @@ def build_ai_arena_payload(
     # Pre-read decisions so median & council labels can reference actual executed solo models.
     latest_by_id: dict[str, dict[str, Any] | None] = {}
     solo_model_map: dict[str, str] = {}
+    solo_labels: list[str] = []
     for spec in arena_specs:
         if spec.allocator == "ai_decision":
             latest_doc = read_json_safe(Path(data_root) / "hl_ai_council" / "decisions" / spec.id / "latest.json")
@@ -252,7 +264,11 @@ def build_ai_arena_payload(
                 mid = str(getattr(spec.policy, "model_id", "") or "")
                 st_models = [str(st.get("model") or "") for st in (sanitized or {}).get("stages") or [] if st.get("model")]
                 if mid:
-                    solo_model_map[mid] = st_models[0] if st_models else _configured_model_for(mid)
+                    label = st_models[0] if st_models else _configured_model_for(mid)
+                    solo_model_map[mid] = label
+                    prov = parse_model_spec_with_effort(mid)[0]
+                    solo_model_map.setdefault(prov, label)
+                    solo_labels.append(label)
         else:
             latest_by_id[spec.id] = None
 
@@ -292,7 +308,7 @@ def build_ai_arena_payload(
                 "allocator": spec.allocator,
                 "strategy_kind": getattr(spec.policy, "strategy_kind", spec.allocator),
                 "model_id": str(raw_model_id) if raw_model_id else None,
-                "model_label": _resolve_model_label(spec, latest_decision, solo_model_map),
+                "model_label": _resolve_model_label(spec, latest_decision, solo_model_map, solo_labels),
                 "cadence_hours": opt_finite_float(getattr(spec.policy, "cadence_hours", None)),
                 "is_baseline": arm == BASELINE_ARM,
                 "status": str(row.get("status") or ("enabled" if spec.enabled else "paused")),

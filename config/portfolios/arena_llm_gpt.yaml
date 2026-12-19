@@ -1,8 +1,8 @@
 id: arena_llm_gpt
-name: "Arena G · Solo GPT"
+name: "Arena G · GPT-6.3 Astra"
 runner: virtual
 enabled: true
-description: AI Arena solo LLM arm G — GPT with deterministic QuantToolset (6h cadence).
+description: AI Arena solo LLM arm G — GPT-6.3 Astra (xhigh reasoning) with deterministic QuantToolset (6h cadence).
 cohort: {id: ai_arena, arm: G}
 risk_profile: neutral
 allocator:
@@ -10,7 +10,7 @@ allocator:
   name: arena_llm_gpt
   params:
     strategy_kind: solo
-    model_id: gpt
+    model_id: "gpt:gpt-6.3-astra@xhigh"
     cadence_hours: 6.0
     decision_ttl_hours: 18.0
     base_weights:

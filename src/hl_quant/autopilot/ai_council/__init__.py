@@ -6,6 +6,10 @@ from hl_quant.autopilot.ai_council.baselines import (
     max_sharpe_baseline,
     risk_parity_baseline,
 )
+from hl_quant.autopilot.ai_council.champion import (
+    ChampionSelectionResult,
+    select_arena_champion,
+)
 from hl_quant.autopilot.ai_council.episodes import (
     REGIMES,
     build_diagnostic_episodes,
@@ -42,6 +46,7 @@ from hl_quant.autopilot.ai_council.validator import (
 )
 
 __all__ = [
+    "ChampionSelectionResult",
     "CrossSleeveStructure",
     "DecisionOutput",
     "Episode",
@@ -72,5 +77,6 @@ __all__ = [
     "risk_parity_baseline",
     "score_sequential",
     "score_single_step",
+    "select_arena_champion",
     "validate_allocation",
 ]
