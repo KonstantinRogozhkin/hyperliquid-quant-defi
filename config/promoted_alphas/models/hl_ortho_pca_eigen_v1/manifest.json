@@ -1,0 +1,20 @@
+{
+  "code_sha256": "a5a2082821eed4b03c06634338d13f86d2792e44e38500360247ef251509ae32",
+  "direction": "pca_eigen_residual_mr",
+  "metrics": {
+    "btc_corr": 0.067,
+    "fwd_7d_sharpe": 2.7,
+    "novelty_deg": 58.2,
+    "oou_stressed_sharpe": 1.94,
+    "t0_lag1h_sharpe": 2.226,
+    "t0_stressed_sharpe": 2.324
+  },
+  "name": "pca_eigen_top3_residual_168h_v1",
+  "pinned": true,
+  "promoted_at_utc": "2026-12-19T22:15:00Z",
+  "public_id": "hl_ortho_pca_eigen_v1",
+  "stage_verified": "hl_90d_oou43_bybit85_passed",
+  "status": "active",
+  "tier": "shadow",
+  "venue_mode": "hl_single_venue"
+}

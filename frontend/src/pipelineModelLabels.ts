@@ -84,6 +84,8 @@ export const DIRECTION_LABELS: Record<string, { en: string; ru: string }> = {
   w2_pair_m4_semivar_asym: { en: "Pair Semivar Asymmetry", ru: "Пара: асимметрия семивар." },
   w2_pair_m5_fund_mom_vol: { en: "Pair Funding Mom/Vol", ru: "Пара: импульс/вол. фандинга" },
   w2_pair_m6_lead_lag_spill: { en: "Pair Lead-Lag Spillover", ru: "Пара: lead-lag переток" },
+  pca_eigen_residual_mr: { en: "XS Top-3 PCA Eigen Resid", ru: "XS резидуал топ-3 PCA" },
+  calendar_weekend_flow: { en: "XS Weekday/Weekend Flow", ru: "XS будни/выходные поток" },
 };
 
 export function directionLabel(dir: string, lang: "en" | "ru"): string {
@@ -108,6 +110,7 @@ export function oosStageRank(stageVerified: string): number {
   ) {
     return 4;
   }
+  if (stageVerified === "hl_90d_oou43_bybit85_passed") return 3;
   if (stageVerified === "forward_14d_passed") return 3;
   if (stageVerified === "forward_7d_passed") return 2;
   if (stageVerified === "forward_1d_passed") return 1;
@@ -118,6 +121,7 @@ export function oosStageShort(stageVerified: string, lang: "en" | "ru"): string 
   if (stageVerified === "multi_era_833d_hl_oou_passed") return lang === "ru" ? "833д HL+OOU ✓" : "833d HL+OOU ✓";
   if (stageVerified === "multi_era_540d_oou_passed") return lang === "ru" ? "540д OOU ✓" : "540d OOU ✓";
   if (stageVerified === "multi_era_540d_liq5m_passed") return lang === "ru" ? "540д LIQ5M ✓" : "540d LIQ5M ✓";
+  if (stageVerified === "hl_90d_oou43_bybit85_passed") return lang === "ru" ? "90д HL+OOU+Bybit ✓" : "90d HL+OOU+Bybit ✓";
   if (stageVerified === "forward_14d_passed") return lang === "ru" ? "14 дней ✓" : "14d check ✓";
   if (stageVerified === "forward_7d_passed") return lang === "ru" ? "7 дней ✓" : "7d check ✓";
   if (stageVerified === "forward_1d_passed") return lang === "ru" ? "1 день ✓" : "1d check ✓";
