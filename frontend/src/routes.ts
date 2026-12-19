@@ -46,6 +46,8 @@ export function routeToPath(route: DeskRoute): string {
       return "/portfolio/compare";
     case "ai_arena":
       return "/ai-arena";
+    case "wiki":
+      return "/wiki";
     case "portfolio":
       if (route.sub === "payback") return "/portfolio/fund/payback";
       if (route.sub === "pnl") return "/portfolio/fund/pnl";
@@ -96,6 +98,12 @@ export function pathToRoute(pathname: string): DeskRoute {
     case "/portfolio/ai-arena":
     case "/arena":
       return { workspace: "ai_arena" };
+    case "/wiki":
+    case "/guide":
+    case "/how-it-works":
+    case "/help":
+    case "/ops/wiki":
+      return { workspace: "wiki" };
     case "/portfolio":
     case "/portfolio/fund":
     case "/fund":

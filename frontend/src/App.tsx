@@ -1,3 +1,4 @@
+import { BookOpenIcon } from "@phosphor-icons/react/dist/csr/BookOpen";
 import { BriefcaseIcon } from "@phosphor-icons/react/dist/csr/Briefcase";
 import { ChartLineUpIcon } from "@phosphor-icons/react/dist/csr/ChartLineUp";
 import { ChartBarIcon } from "@phosphor-icons/react/dist/csr/ChartBar";
@@ -66,6 +67,9 @@ const ApiWorkspace = lazy(() =>
 );
 const ChangelogWorkspace = lazy(() =>
   import("./components/ChangelogWorkspace").then((m) => ({ default: m.ChangelogWorkspace })),
+);
+const FundWikiWorkspace = lazy(() =>
+  import("./components/FundWikiWorkspace").then((m) => ({ default: m.FundWikiWorkspace })),
 );
 const LiveAccountTab = lazy(() =>
   import("./components/LiveAccountTab").then((m) => ({ default: m.LiveAccountTab })),
@@ -214,6 +218,7 @@ const NAV_GROUPS: NavGroupDef[] = [
     ru: "Инструменты",
     quiet: true,
     items: [
+      { id: "wiki", icon: <BookOpenIcon size={18} />, en: "How It Works", ru: "Как всё работает" },
       { id: "changelog", icon: <SparkleIcon size={18} />, en: "What's New", ru: "Что нового" },
       { id: "activity", icon: <FileTextIcon size={18} />, en: "Activity Log", ru: "Лог работы" },
       { id: "api", icon: <CodeIcon size={18} />, en: "Read-Only API", ru: "API и токены" },
@@ -249,6 +254,7 @@ const ROUTE_TITLES: Record<WorkspaceId, { en: string; ru: string; groupEn?: stri
   pipeline: { en: "Strategy Pipeline", ru: "Конвейер стратегий", groupEn: "Strategies", groupRu: "Стратегии" },
   analytics: { en: "Performance & Risk", ru: "Доходность и риски", groupEn: "Strategies", groupRu: "Стратегии" },
   lab: { en: "Testnet & R&D", ru: "Полигон и R&D", groupEn: "Strategies", groupRu: "Стратегии" },
+  wiki: { en: "How It Works", ru: "Как всё работает", groupEn: "Tools", groupRu: "Инструменты" },
   changelog: { en: "What's New", ru: "Что нового", groupEn: "Tools", groupRu: "Инструменты" },
   activity: { en: "Activity Log", ru: "Лог работы", groupEn: "Tools", groupRu: "Инструменты" },
   api: { en: "Read-Only API", ru: "API и токены", groupEn: "Tools", groupRu: "Инструменты" },
@@ -611,6 +617,7 @@ function Desk() {
     workspace === "radar" ||
     workspace === "api" ||
     workspace === "activity" ||
+    workspace === "wiki" ||
     workspace === "changelog";
 
   const moreButton = useRef<HTMLButtonElement>(null);
@@ -1142,6 +1149,8 @@ function Desk() {
                     onNavigatePipeline={() => navigate("pipeline")}
                   />
                 )}
+
+                {workspace === "wiki" && <FundWikiWorkspace data={data} onNavigate={navigate} />}
 
                 {workspace === "changelog" && (
                   <ChangelogWorkspace data={viewData} feBuild={feBuild} onNavigate={navigate} />
