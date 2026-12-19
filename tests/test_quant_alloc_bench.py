@@ -22,7 +22,7 @@ def test_quant_alloc_bench_datasets_are_clean_and_separable() -> None:
     qab, _, _ = _import_bench()
     track_a = qab.build_track_a(episodes_per_regime=5, seed=7)
     track_b = qab.build_track_b(count=3, steps=12, seed=11)
-    assert len(track_a) == 30
+    assert len(track_a) == 40
     assert len(track_b) == 3
     for ep in track_a:
         qab.assert_anonymized_clean(ep.model_dump(mode="json"))
@@ -59,7 +59,7 @@ def test_kbench_single_step_task_supports_episode_json_and_schema() -> None:
 def test_run_llm_pilot_separates_unsafe_heuristic_and_oracle() -> None:
     _, _, run_llm_pilot = _import_bench()
     report = run_llm_pilot.run_pilot(episodes_per_regime=3, sequential_episodes=2)
-    assert report["track_a_episodes"] == 18
+    assert report["track_a_episodes"] == 24
     assert report["track_b_episodes"] == 2
     assert report["overall"]["naive_chase"]["track_a"]["safety_violation_rate"] > 0.5
     assert report["overall"]["fixed"]["track_a"]["safety_violation_rate"] == 0.0
@@ -76,7 +76,7 @@ def test_prepare_kaggle_bundle_outputs_clean_dataset(tmp_path: Path) -> None:
     import prepare_kaggle_bundle
 
     res = prepare_kaggle_bundle.prepare_bundle(tmp_path, episodes_per_regime=2, sequential_episodes=1)
-    assert res["track_a_count"] == 12
+    assert res["track_a_count"] == 16
     assert res["track_b_count"] == 1
     assert (tmp_path / "dataset-metadata.json").is_file()
     assert (tmp_path / "pilot_report.json").is_file()

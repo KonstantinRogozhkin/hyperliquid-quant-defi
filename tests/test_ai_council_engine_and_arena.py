@@ -290,7 +290,7 @@ def test_quant_alloc_bench_parallel_pilot_order_and_progress(
     from quant_alloc_bench.schemas import DecisionOutput
     from quant_alloc_bench.validator import hold_weights
 
-    def _fake_make_live(spec: str, *, timeout: float = 45.0, unconstrained: bool = False):
+    def _fake_make_live(spec: str, *, timeout: float = 45.0, unconstrained: bool = False, with_tools: bool = False, tracker=None):
         def _fn(pkt):
             flags = ["live_api_fallback"] if "bad" in spec and pkt.step_index % 2 == 0 else []
             return DecisionOutput(action="HOLD", target_weights=hold_weights(pkt), risk_flags=flags)
@@ -314,7 +314,7 @@ def test_quant_alloc_bench_parallel_pilot_order_and_progress(
     assert report["overall"]["llm_bad_model"]["track_a"]["api_fallback_rate"] == 1.0
     assert report["overall"]["llm_bad_model"]["track_b"]["api_fallback_rate"] == pytest.approx(0.5, abs=1e-6)
     err = capsys.readouterr().err
-    assert "[pilot] running 2 live model(s)" in err
+    assert "[pilot v2] running 2 live policy(s)" in err
     assert "llm_good_model done in" in err
     assert "llm_bad_model done in" in err
 
@@ -347,7 +347,7 @@ def test_quant_alloc_bench_unconstrained_mode_allows_free_weights(monkeypatch: p
     assert sc_free.hold_rate == 0.0
     assert sc_free.total_cost_bps > 0.0
 
-    monkeypatch.setattr(run_llm_pilot, "_make_live_policy", lambda spec, *, timeout=45.0, unconstrained=False: _all_in_policy)
+    monkeypatch.setattr(run_llm_pilot, "_make_live_policy", lambda spec, *, timeout=45.0, unconstrained=False, with_tools=False, tracker=None: _all_in_policy)
     report = run_llm_pilot.run_pilot(
         episodes_per_regime=1,
         sequential_episodes=1,
