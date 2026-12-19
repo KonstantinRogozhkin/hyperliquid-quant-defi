@@ -173,13 +173,27 @@ def _decide_rebalance(
             except Exception:
                 _prev_deltas_guard = {}
     reverses_within_6h = False
-    if not is_initial and hours_since_last_rebal is not None and hours_since_last_rebal < 6.0 and _prev_deltas_guard:
-        for dk in set(planned_exec_weights) | set(actual_weights):
-            cur_d = planned_exec_weights.get(dk, 0.0) - actual_weights.get(dk, 0.0)
-            prev_d = as_float(_prev_deltas_guard.get(dk), 0.0)
-            if abs(cur_d) >= 0.005 and abs(prev_d) >= 0.005 and (cur_d * prev_d) < 0.0:
+    if not is_initial and hours_since_last_rebal is not None and _prev_deltas_guard:
+        if hours_since_last_rebal < 6.0:
+            for dk in set(planned_exec_weights) | set(actual_weights):
+                cur_d = planned_exec_weights.get(dk, 0.0) - actual_weights.get(dk, 0.0)
+                prev_d = as_float(_prev_deltas_guard.get(dk), 0.0)
+                if abs(cur_d) >= 0.005 and abs(prev_d) >= 0.005 and (cur_d * prev_d) < 0.0:
+                    reverses_within_6h = True
+                    break
+        # Block reversing a paid Yield Stack purchase into a paid sale for 24h (while keeping
+        # the 6h window for re-entry from uninvested cash).
+        if (
+            not reverses_within_6h
+            and hours_since_last_rebal < 24.0
+            and ctx.cfg.yield_stack_rebalance_cost_bps > 0.0
+        ):
+            cur_ys_d = planned_exec_weights.get("hyperevm_yield_stack", 0.0) - actual_weights.get(
+                "hyperevm_yield_stack", 0.0
+            )
+            prev_ys_d = as_float(_prev_deltas_guard.get("hyperevm_yield_stack"), 0.0)
+            if cur_ys_d <= -0.005 and prev_ys_d >= 0.005:
                 reverses_within_6h = True
-                break
     if reverses_within_6h and not hard_breach:
         eff_rebal_cooldown_ok = False
 

@@ -913,3 +913,330 @@ def test_v1_reaches_its_weights_from_the_live_book_in_two_rebalances(tmp_path, m
     second = tick_at(25)
     assert second.pop("_state")["rebalances_count"] == 2
     assert second == pytest.approx(V1_WEIGHTS, abs=1e-3)
+
+
+def test_check_paper_book_overlay_urgency_respects_policy_cap(tmp_path):
+    """V3 overlay inside its cap in normal mode must not trigger urgent ticks every minute."""
+    from hl_quant.autopilot.reserve_guard import QUOTE_FILE
+
+    nav = 250_000.0
+    v3 = FixedTargetPolicy(
+        xs_cap=0.45,
+        cta_cap=0.02,
+        coin_cap=0.035,
+        freeze_loss=0.003,
+        defensive_loss=0.006,
+        defensive_drawdown=0.02,
+        sleeve_dd_scale=2.5,
+        override_config_caps=True,
+        net_delta_cap=0.03,
+        cta_below_reserve_exit=True,
+        portable_alpha_overlay_cap=0.15,
+        targets=(
+            ("hyperevm_yield_stack", 0.40),
+            (RESERVE, 0.05),
+            ("cex_dex_paper", 0.15),
+            ("micro_alpha_paper", 0.05),
+            ("promoted_alpha_pool_paper", 0.35),
+        ),
+        name="fixed_v3",
+    )
+    now = T0 + 60_000
+    write_json_atomic(tmp_path / QUOTE_FILE, {"observed_ms": now, "deviation_bps": 2.0})
+    write_json_atomic(tmp_path / "hl_hyperevm_defi/snapshot.json", {"observed_at_ms": now})
+    write_json_atomic(tmp_path / "hl_hyperevm_yield_stack/snapshot.json", {"inputs": {"observed_at_ms": now}})
+
+    def write_state(overlay_usd: float, mode: str = "normal") -> None:
+        write_json_atomic(
+            tmp_path / "hl_autopilot/state.json",
+            {
+                "last_tick_ms": T0,
+                "gross_equity_usd": nav,
+                "net_equity_usd": nav,
+                "sleeve_allocations_usd": {
+                    "hyperevm_yield_stack": nav * 0.40,
+                    RESERVE: nav * 0.05,
+                    "cex_dex_paper": nav * 0.15,
+                    "micro_alpha_paper": nav * 0.05,
+                    "promoted_alpha_pool_paper": nav * 0.35,
+                },
+                "last_sleeve_equities": {},
+                "portable_alpha_overlay_usd": {"cex_dex_paper": overlay_usd} if overlay_usd > 0 else {},
+                "risk_telemetry": {
+                    "loss_budget": {
+                        "day_utc": T0 // DAY_MS,
+                        "opening_net_usd": nav,
+                        "peak_net_usd": nav,
+                        "daily_pnl_usd": 0.0,
+                        "drawdown_pct": 0.0,
+                        "mode": mode,
+                    },
+                    "reserve_guard": {"blocked": False, "reason": "ok"},
+                },
+            },
+        )
+
+    # Normal mode, ~11% overlay (< 15% cap) -> NOT urgent.
+    write_state(28_000.0, mode="normal")
+    assert check_paper_book(tmp_path, now_ms=now, mids={}, policy=v3) is False
+
+    # Normal mode, ~18% overlay (> 15% cap) -> urgent.
+    write_state(45_000.0, mode="normal")
+    assert check_paper_book(tmp_path, now_ms=now, mids={}, policy=v3) is True
+
+    # Freeze/defensive mode with active overlay -> urgent.
+    write_state(28_000.0, mode="freeze")
+    assert check_paper_book(tmp_path, now_ms=now, mids={}, policy=v3) is True
+
+    # Policy disallowing overlay (cap=0) with active overlay -> urgent.
+    write_state(28_000.0, mode="normal")
+    assert check_paper_book(tmp_path, now_ms=now, mids={}, policy=V1) is True
+
+
+def test_paid_yield_stack_non_policy_exit_blocked_by_payback_guard(tmp_path, monkeypatch):
+    """FixedTargetPolicy still blocks paid non-policy Yield Stack exits with negative/long payback,
+    while allowing explicit policy target cuts."""
+    import json
+
+    import hl_quant.autopilot.tick as tick
+    from hl_quant.autopilot.reserve_guard import ReserveGuard
+
+    monkeypatch.setattr(tick, "reserve_guard", lambda root, now_ms: ReserveGuard("ok", now_ms, 0.0))
+    hour = 3_600_000
+    nav = 250_000.0
+    v3 = FixedTargetPolicy(
+        xs_cap=0.45,
+        cta_cap=0.02,
+        coin_cap=0.035,
+        freeze_loss=0.003,
+        defensive_loss=0.006,
+        defensive_drawdown=0.02,
+        sleeve_dd_scale=2.5,
+        override_config_caps=True,
+        net_delta_cap=0.03,
+        cta_below_reserve_exit=True,
+        portable_alpha_overlay_cap=0.15,
+        targets=(
+            ("hyperevm_yield_stack", 0.40),
+            (RESERVE, 0.05),
+            ("cex_dex_paper", 0.15),
+            ("micro_alpha_paper", 0.05),
+            ("promoted_alpha_pool_paper", 0.35),
+        ),
+        name="fixed_v3",
+    )
+    cfg = AutopilotConfig(
+        max_yield_stack_weight=0.55,
+        max_single_protocol_yield_stack_weight=0.18,
+        yield_stack_rebalance_cost_bps=15.0,
+        yield_stack_switch_payback_days=14.0,
+        yield_stack_min_apr_pct=8.0,
+        enable_dynamic_reserve_yield_floor=True,
+        min_rebalance_interval_hours=2.0,
+        max_rebalance_step_weight=0.20,
+    )
+    held = {
+        "hyperevm_yield_stack": 0.40,
+        RESERVE: 0.05,
+        "cex_dex_paper": 0.15,
+        "micro_alpha_paper": 0.05,
+        "promoted_alpha_pool_paper": 0.35,
+    }
+    write_json_atomic(
+        tmp_path / "hl_promoted_alpha_pool_paper/state.json",
+        {"equity_usd": 100_000.0, "positions": {}, "last_tick_ms": T0},
+    )
+    write_json_atomic(
+        tmp_path / "hl_autopilot/state.json",
+        {
+            "starting_capital_usd": nav,
+            "gross_equity_usd": nav,
+            "net_equity_usd": nav,
+            "pre_perf_net_equity_usd": nav,
+            "hwm_net_share_price": 1.0,
+            "last_tick_ms": T0,
+            "last_rebalance_ms": T0 - 48 * hour,
+            "sleeve_allocations_usd": {k: v * nav for k, v in held.items()},
+            "actual_weights": held,
+            "target_weights": held,
+            "last_sleeve_equities": {
+                "cex_dex_paper": 100_000.0,
+                "micro_alpha_paper": 100_000.0,
+                "promoted_alpha_pool_paper": 100_000.0,
+            },
+            "cta_state": {"weights": {}, "last_closes": {}},
+        },
+    )
+    market = {"closes": {"BTC": [100.0] * 75}, "mids": {"BTC": 100.0}, "funding": {}}
+    unhealthy_ys = {
+        RESERVE: {
+            "active": True,
+            "apr_pct": 7.21,
+            "yield_stack_healthy": True,
+            "yield_stack_apr_pct": 7.0,
+            "yield_stack_protocol_aprs": {"axis": 7.0},
+        },
+        "cex_dex_paper": {"active": True, "equity_usd": 100_000.0, "starting_capital_usd": 100_000.0, "apr_pct": 12.0},
+        "micro_alpha_paper": {"active": True, "equity_usd": 100_000.0, "starting_capital_usd": 100_000.0, "apr_pct": 12.0},
+        "promoted_alpha_pool_paper": {"active": True, "equity_usd": 100_000.0, "starting_capital_usd": 100_000.0, "apr_pct": 12.0},
+    }
+
+    # Transient unhealthy YS tries to liquidate 0.40 -> 0.0 into Tier-0 (negative/long payback) -> blocked!
+    s_blocked = run_autopilot_tick(
+        data_root=tmp_path,
+        cfg=cfg,
+        now_ms=T0 + 4 * hour,
+        risk_policy=v3,
+        market_snapshot=market,
+        sleeve_snapshot=json.loads(json.dumps(unhealthy_ys)),
+    )["state"]
+    assert s_blocked["actual_weights"]["hyperevm_yield_stack"] == pytest.approx(0.40, abs=1e-3)
+    assert s_blocked["risk_telemetry"]["rebalance_skip_reason"] == "payback_hurdle_failed"
+    assert s_blocked["cum_rebalance_cost_usd"] == 0.0
+
+    # Explicit policy cut (target 0.40 -> 0.0) executes immediately.
+    cut_policy = FixedTargetPolicy(
+        xs_cap=0.45,
+        cta_cap=0.02,
+        coin_cap=0.035,
+        freeze_loss=0.003,
+        defensive_loss=0.006,
+        defensive_drawdown=0.02,
+        sleeve_dd_scale=2.5,
+        override_config_caps=True,
+        net_delta_cap=0.03,
+        cta_below_reserve_exit=True,
+        portable_alpha_overlay_cap=0.15,
+        targets=(
+            (RESERVE, 0.45),
+            ("cex_dex_paper", 0.15),
+            ("micro_alpha_paper", 0.05),
+            ("promoted_alpha_pool_paper", 0.35),
+        ),
+        name="fixed_cut_ys",
+    )
+    s_cut = run_autopilot_tick(
+        data_root=tmp_path,
+        cfg=cfg,
+        now_ms=T0 + 5 * hour,
+        risk_policy=cut_policy,
+        market_snapshot=market,
+        sleeve_snapshot=json.loads(json.dumps(unhealthy_ys)),
+    )["state"]
+    assert s_cut["actual_weights"]["hyperevm_yield_stack"] == 0.0
+    assert s_cut["cum_rebalance_cost_usd"] > 0.0
+
+
+def test_yield_stack_24h_anti_ping_pong_blocks_buy_then_sell_but_allows_reentry_after_6h(tmp_path, monkeypatch):
+    """After buying Yield Stack, a paid sale is blocked for 24h; after selling, re-entry is allowed after 6h."""
+    import json
+
+    import hl_quant.autopilot.tick as tick
+    from hl_quant.autopilot.reserve_guard import ReserveGuard
+
+    monkeypatch.setattr(tick, "reserve_guard", lambda root, now_ms: ReserveGuard("ok", now_ms, 0.0))
+    hour = 3_600_000
+    nav = 250_000.0
+    cfg = AutopilotConfig(
+        max_yield_stack_weight=0.55,
+        max_single_protocol_yield_stack_weight=0.18,
+        min_tier0_reserve_weight=0.05,
+        min_lookthrough_tier0_weight=0.05,
+        yield_stack_rebalance_cost_bps=15.0,
+        min_rebalance_interval_hours=2.0,
+        max_rebalance_step_weight=0.20,
+    )
+    market = {"closes": {"BTC": [100.0] * 75}, "mids": {"BTC": 100.0}, "funding": {}}
+    sleeves = {
+        RESERVE: {
+            "active": True,
+            "apr_pct": 7.21,
+            "yield_stack_healthy": True,
+            "yield_stack_apr_pct": 16.35,
+            "yield_stack_protocol_aprs": {"axis": 18.0, "tori": 16.0, "liminal": 15.0},
+        },
+        "cex_dex_paper": {"active": True, "equity_usd": 100_000.0, "starting_capital_usd": 100_000.0, "apr_pct": 12.0},
+        "micro_alpha_paper": {"active": True, "equity_usd": 100_000.0, "starting_capital_usd": 100_000.0, "apr_pct": 12.0},
+        "promoted_alpha_pool_paper": {"active": True, "equity_usd": 100_000.0, "starting_capital_usd": 100_000.0, "apr_pct": 12.0},
+    }
+    buy_policy = FixedTargetPolicy(
+        xs_cap=0.45, cta_cap=0.02, coin_cap=0.035, override_config_caps=True, portable_alpha_overlay_cap=0.15,
+        targets=(("hyperevm_yield_stack", 0.40), (RESERVE, 0.05), ("cex_dex_paper", 0.15), ("micro_alpha_paper", 0.05), ("promoted_alpha_pool_paper", 0.35)),
+        name="fixed_v3",
+    )
+    sell_policy = FixedTargetPolicy(
+        xs_cap=0.45, cta_cap=0.02, coin_cap=0.035, override_config_caps=True, portable_alpha_overlay_cap=0.15,
+        targets=((RESERVE, 0.45), ("cex_dex_paper", 0.15), ("micro_alpha_paper", 0.05), ("promoted_alpha_pool_paper", 0.35)),
+        name="fixed_no_ys",
+    )
+
+    # Case A: bought Yield Stack 8h ago -> reversing to sell is blocked until 24h.
+    d_sell = tmp_path / "buy_then_sell"
+    write_json_atomic(
+        d_sell / "hl_promoted_alpha_pool_paper/state.json",
+        {"equity_usd": 100_000.0, "positions": {}, "last_tick_ms": T0 + 7 * hour},
+    )
+    write_json_atomic(
+        d_sell / "hl_autopilot/state.json",
+        {
+            "starting_capital_usd": nav, "gross_equity_usd": nav, "net_equity_usd": nav,
+            "pre_perf_net_equity_usd": nav, "hwm_net_share_price": 1.0,
+            "last_tick_ms": T0 + 7 * hour, "last_rebalance_ms": T0,
+            "last_rebalance_deltas": {"hyperevm_yield_stack": 0.40, RESERVE: -0.40},
+            "sleeve_allocations_usd": {
+                "hyperevm_yield_stack": nav * 0.40, RESERVE: nav * 0.05,
+                "cex_dex_paper": nav * 0.15, "micro_alpha_paper": nav * 0.05, "promoted_alpha_pool_paper": nav * 0.35,
+            },
+            "actual_weights": {
+                "hyperevm_yield_stack": 0.40, RESERVE: 0.05,
+                "cex_dex_paper": 0.15, "micro_alpha_paper": 0.05, "promoted_alpha_pool_paper": 0.35,
+            },
+            "target_weights": {
+                "hyperevm_yield_stack": 0.40, RESERVE: 0.05,
+                "cex_dex_paper": 0.15, "micro_alpha_paper": 0.05, "promoted_alpha_pool_paper": 0.35,
+            },
+            "last_sleeve_equities": {"cex_dex_paper": 100_000.0, "micro_alpha_paper": 100_000.0, "promoted_alpha_pool_paper": 100_000.0},
+            "cta_state": {"weights": {}, "last_closes": {}},
+        },
+    )
+    s_blocked = run_autopilot_tick(
+        data_root=d_sell, cfg=cfg, now_ms=T0 + 8 * hour, risk_policy=sell_policy,
+        market_snapshot=market, sleeve_snapshot=json.loads(json.dumps(sleeves)),
+    )["state"]
+    assert s_blocked["risk_telemetry"]["rebalance_skip_reason"] == "cooldown_active"
+    assert s_blocked["actual_weights"]["hyperevm_yield_stack"] == pytest.approx(0.40, abs=1e-3)
+
+    # Case B: sold Yield Stack 7h ago -> re-entering Yield Stack is allowed after 6h.
+    d_buy = tmp_path / "sell_then_buy"
+    write_json_atomic(
+        d_buy / "hl_promoted_alpha_pool_paper/state.json",
+        {"equity_usd": 100_000.0, "positions": {}, "last_tick_ms": T0 + 6 * hour},
+    )
+    write_json_atomic(
+        d_buy / "hl_autopilot/state.json",
+        {
+            "starting_capital_usd": nav, "gross_equity_usd": nav, "net_equity_usd": nav,
+            "pre_perf_net_equity_usd": nav, "hwm_net_share_price": 1.0,
+            "last_tick_ms": T0 + 6 * hour, "last_rebalance_ms": T0,
+            "last_rebalance_deltas": {"hyperevm_yield_stack": -0.40, RESERVE: 0.40},
+            "sleeve_allocations_usd": {
+                "hyperevm_yield_stack": 0.0, RESERVE: nav * 0.45,
+                "cex_dex_paper": nav * 0.15, "micro_alpha_paper": nav * 0.05, "promoted_alpha_pool_paper": nav * 0.35,
+            },
+            "actual_weights": {
+                "hyperevm_yield_stack": 0.0, RESERVE: 0.45,
+                "cex_dex_paper": 0.15, "micro_alpha_paper": 0.05, "promoted_alpha_pool_paper": 0.35,
+            },
+            "target_weights": {
+                "hyperevm_yield_stack": 0.0, RESERVE: 0.45,
+                "cex_dex_paper": 0.15, "micro_alpha_paper": 0.05, "promoted_alpha_pool_paper": 0.35,
+            },
+            "last_sleeve_equities": {"cex_dex_paper": 100_000.0, "micro_alpha_paper": 100_000.0, "promoted_alpha_pool_paper": 100_000.0},
+            "cta_state": {"weights": {}, "last_closes": {}},
+        },
+    )
+    s_reenter = run_autopilot_tick(
+        data_root=d_buy, cfg=cfg, now_ms=T0 + 7 * hour, risk_policy=buy_policy,
+        market_snapshot=market, sleeve_snapshot=json.loads(json.dumps(sleeves)),
+    )["state"]
+    assert s_reenter["actual_weights"]["hyperevm_yield_stack"] == pytest.approx(0.40, abs=1e-3)

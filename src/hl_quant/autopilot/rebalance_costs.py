@@ -304,6 +304,27 @@ def _price_rotation(
             )
             rebal_payback_ok = (delta_expected_daily_net_carry_usd > 1e-9) or cta_floor_funding
 
+    # Guard paid non-policy Yield Stack exits even when FixedTargetPolicy disables global payback gating.
+    if (
+        rebal_payback_ok
+        and not is_initial
+        and not breaches.risk_emergency_breach
+        and not breaches.hard_breach
+        and bands.deadband_triggered
+        and est_rebal_cost_usd > 0.01
+        and cfg.yield_stack_rebalance_cost_bps > 0.0
+    ):
+        actual_ys = actual_weights.get("hyperevm_yield_stack", 0.0)
+        planned_ys = planned_exec_weights.get("hyperevm_yield_stack", 0.0)
+        ys_policy_floor = min(actual_ys, max(0.0, float(cfg.max_yield_stack_weight)))
+        if actual_ys > 0.01 and planned_ys < ys_policy_floor - 0.01:
+            max_ys_exit_payback_d = max(float(cfg.yield_stack_switch_payback_days) * 2.0, 28.0)
+            if (
+                delta_expected_daily_net_carry_usd <= 0.0
+                or (est_rebal_cost_usd / delta_expected_daily_net_carry_usd) > max_ys_exit_payback_d
+            ):
+                rebal_payback_ok = False
+
     is_zero_cost_carry_uplift = (
         (not is_initial)
         and est_rebal_cost_usd <= 0.01

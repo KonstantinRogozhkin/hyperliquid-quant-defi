@@ -620,11 +620,15 @@ def _enforce_post_ewma_hard_caps(
         ys_healthy_ew = bool(t0_info_ew.get("yield_stack_healthy", False))
         ys_apr_ew = as_float(t0_info_ew.get("yield_stack_apr_pct"), 0.0)
         t0_apr_ew = as_float(t0_info_ew.get("apr_pct"), cfg.default_tier0_lending_apr_pct)
-        eff_ys_cap = (
-            _effective_yield_stack_cap(cfg, t0_info_ew)
-            if (not cfg.enable_dynamic_reserve_yield_floor or (ys_healthy_ew and ys_apr_ew > max(cfg.yield_stack_min_apr_pct, t0_apr_ew)))
-            else 0.0
-        )
+        if t0_info_ew.get("reserve_blocked"):
+            # Preserve existing held principal while blocked; AllocationBudget.limit enforces min(w, held).
+            eff_ys_cap = max(0.0, float(cfg.max_yield_stack_weight))
+        else:
+            eff_ys_cap = (
+                _effective_yield_stack_cap(cfg, t0_info_ew)
+                if (not cfg.enable_dynamic_reserve_yield_floor or (ys_healthy_ew and ys_apr_ew > max(cfg.yield_stack_min_apr_pct, t0_apr_ew)))
+                else 0.0
+            )
         _clamp_key("hyperevm_yield_stack", eff_ys_cap)
 
     if internal_hlp_share > 1e-6 and "spot_perp_paper" in out:
@@ -695,7 +699,12 @@ def _enforce_post_ewma_hard_caps(
         elif k == "crisis_cta" and rv > cfg.max_directional_weight + 1e-12:
             rv = _floor4(cfg.max_directional_weight)
         elif k == "hyperevm_yield_stack":
-            eff_ys_hard = _effective_yield_stack_cap(cfg, sleeves.get("tier0_lending_reserve") or {})
+            t0_hard = sleeves.get("tier0_lending_reserve") or {}
+            eff_ys_hard = (
+                max(0.0, float(cfg.max_yield_stack_weight))
+                if t0_hard.get("reserve_blocked")
+                else _effective_yield_stack_cap(cfg, t0_hard)
+            )
             if rv > eff_ys_hard + 1e-12:
                 rv = _floor4(eff_ys_hard)
         rounded[k] = rv

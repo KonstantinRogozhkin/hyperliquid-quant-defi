@@ -148,3 +148,112 @@ def test_allocator_and_desk_use_same_upside_cap_and_honor_losses(tmp_path):
     ov = {"cex_dex_paper": {"equity_usd": 100000, "positions": positions}}
     summary = _compute_lookthrough_metrics(tmp_path, ap_st=state, overview=ov, analytics={})
     assert summary["expected_blended_net_apr_pct"] == 7  # 1% active management fee
+
+
+def test_fixed_v3_yield_stack_principal_is_preserved_when_reserve_guard_blocks(tmp_path, monkeypatch):
+    """Transient peg_unavailable / peg_deviation must pause accrual and block inflows, never liquidate held Yield Stack."""
+    from hl_quant.autopilot.risk_budget import FixedTargetPolicy
+
+    policy = FixedTargetPolicy(
+        xs_cap=0.45,
+        cta_cap=0.02,
+        coin_cap=0.035,
+        freeze_loss=0.003,
+        defensive_loss=0.006,
+        defensive_drawdown=0.02,
+        sleeve_dd_scale=2.5,
+        override_config_caps=True,
+        net_delta_cap=0.03,
+        cta_below_reserve_exit=True,
+        portable_alpha_overlay_cap=0.15,
+        targets=(
+            (STACK, 0.40),
+            (RESERVE, 0.05),
+            ("cex_dex_paper", 0.15),
+            ("micro_alpha_paper", 0.05),
+            ("promoted_alpha_pool_paper", 0.35),
+        ),
+        name="fixed_v3",
+    )
+    cfg = AutopilotConfig(
+        max_yield_stack_weight=0.55,
+        max_single_protocol_yield_stack_weight=0.18,
+        yield_stack_rebalance_cost_bps=15.0,
+        yield_stack_min_apr_pct=8.0,
+        enable_dynamic_reserve_yield_floor=True,
+    )
+    market = {"closes": {"BTC": [100.0] * 75}, "mids": {"BTC": 100.0}, "funding": {}}
+    sleeves = {
+        RESERVE: {
+            "active": True,
+            "apr_pct": 7.21,
+            "yield_stack_healthy": True,
+            "yield_stack_apr_pct": 16.35,
+            "yield_stack_protocol_aprs": {"axis": 18.0, "tori": 16.0, "liminal": 15.0},
+        },
+        "cex_dex_paper": {"active": True, "equity_usd": 100_000.0, "starting_capital_usd": 100_000.0, "apr_pct": 12.0},
+        "micro_alpha_paper": {"active": True, "equity_usd": 100_000.0, "starting_capital_usd": 100_000.0, "apr_pct": 12.0},
+        "promoted_alpha_pool_paper": {"active": True, "equity_usd": 100_000.0, "starting_capital_usd": 100_000.0, "apr_pct": 12.0},
+    }
+
+    def run_at(hour_idx: int) -> dict:
+        import json
+
+        return run_autopilot_tick(
+            data_root=tmp_path,
+            cfg=cfg,
+            now_ms=T + hour_idx * HOUR,
+            risk_policy=policy,
+            market_snapshot=market,
+            sleeve_snapshot=json.loads(json.dumps(sleeves)),
+        )["state"]
+
+    # Tick 0: healthy -> allocates 40% to Yield Stack.
+    write_json_atomic(
+        tmp_path / "hl_promoted_alpha_pool_paper/state.json",
+        {"equity_usd": 100_000.0, "positions": {}, "last_tick_ms": T},
+    )
+    healthy(tmp_path, T)
+    s0 = run_at(0)
+    assert s0["actual_weights"][STACK] == pytest.approx(0.40, abs=1e-3)
+    ys_usd_0 = s0["sleeve_allocations_usd"][STACK]
+    assert ys_usd_0 > 95_000.0
+
+    # Tick 1: peg quote stale -> peg_unavailable. Principal stays held, 0 cash, 0 rebal cost, 0 APR.
+    s1 = run_at(1)
+    assert s1["risk_telemetry"]["reserve_guard"]["blocked"] is True
+    assert s1["risk_telemetry"]["reserve_guard"]["reason"] == "peg_unavailable"
+    assert s1["actual_weights"][STACK] == pytest.approx(0.40, abs=1e-3)
+    assert s1["actual_weights"].get(guard.CASH, 0.0) == 0.0
+    assert s1["cum_rebalance_cost_usd"] == pytest.approx(s0["cum_rebalance_cost_usd"], abs=1e-6)
+    assert s1["yield_stack_apr_pct"] == 0.0
+    assert s1["yield_stack_protocol_weights"] == {}
+    assert s1["sleeve_allocations_usd"][STACK] == pytest.approx(ys_usd_0, abs=0.05)
+
+    # Tick 2: peg deviation > 50 bps -> still blocked, still preserves 40% Yield Stack with 0 churn.
+    t2 = T + 2 * HOUR
+    write_json_atomic(tmp_path / guard.QUOTE_FILE, {"observed_ms": t2, "deviation_bps": 75.0})
+    write_json_atomic(tmp_path / "hl_hyperevm_defi/snapshot.json", {"observed_at_ms": t2})
+    write_json_atomic(tmp_path / "hl_hyperevm_yield_stack/snapshot.json", {"inputs": {"observed_at_ms": t2}})
+    s2 = run_at(2)
+    assert s2["risk_telemetry"]["reserve_guard"]["reason"] == "peg_deviation"
+    assert s2["actual_weights"][STACK] == pytest.approx(0.40, abs=1e-3)
+    assert s2["actual_weights"].get(guard.CASH, 0.0) == 0.0
+    assert s2["cum_rebalance_cost_usd"] == pytest.approx(s0["cum_rebalance_cost_usd"], abs=1e-6)
+
+    # Tick 3: recovered -> unblocked, principal preserved with 0 churn (no backfilled interest).
+    healthy(tmp_path, T + 3 * HOUR)
+    s3 = run_at(3)
+    assert s3["risk_telemetry"]["reserve_guard"]["blocked"] is False
+    assert s3["actual_weights"][STACK] == pytest.approx(0.40, abs=1e-3)
+    assert s3["cum_rebalance_cost_usd"] == pytest.approx(s0["cum_rebalance_cost_usd"], abs=1e-6)
+    assert s3["sleeve_allocations_usd"][STACK] == pytest.approx(ys_usd_0, abs=0.05)
+
+    # Tick 4: second healthy tick -> stays at 40% with zero rebalance cost and resumes accrual.
+    healthy(tmp_path, T + 4 * HOUR)
+    s4 = run_at(4)
+    assert s4["risk_telemetry"]["reserve_guard"]["blocked"] is False
+    assert s4["actual_weights"][STACK] == pytest.approx(0.40, abs=1e-3)
+    assert s4["cum_rebalance_cost_usd"] == pytest.approx(s0["cum_rebalance_cost_usd"], abs=1e-6)
+    assert s4["yield_stack_apr_pct"] > 0.0
+    assert s4["sleeve_allocations_usd"][STACK] > ys_usd_0
