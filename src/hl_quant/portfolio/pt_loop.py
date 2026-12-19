@@ -1,4 +1,4 @@
-"""Conservative Pendle PT looping (2.0x, 50% LTV) calculator for Yield Stack."""
+"""Conservative Pendle PT looping (2.5x, 60% LTV) calculator for Yield Stack."""
 
 from __future__ import annotations
 
@@ -6,13 +6,16 @@ from typing import Any
 
 MIN_PT_LOOP_LIQUIDITY_USD = 2_000_000.0
 MIN_PT_LOOP_DAYS = 20.0
-PT_LOOP_LEVERAGE = 2.0
-PT_LOOP_LIQ_BUFFER_PCT = 35.9
-PT_LOOP_FRICTION_PCT = 0.30
+PT_LOOP_LEVERAGE = 2.5
+PT_LOOP_LIQ_BUFFER_PCT = 30.2
+PT_LOOP_FRICTION_PCT = 0.40
 PT_LOOP_MAX_BORROW_APR_PCT = 9.5
 PT_LOOP_MIN_SPREAD_OVER_BORROW_PCT = 2.0
 PT_LOOP_MIN_UPLIFT_PCT = 1.5
 PT_LOOP_FLOOR_BORROW_APR_PCT = 4.5
+LIMUSD_LOOP_LEVERAGE = 2.0
+LIMUSD_LOOP_LIQ_BUFFER_PCT = 35.0
+LIMUSD_LOOP_FRICTION_PCT = 0.35
 
 
 def estimate_stable_borrow_apr_pct(
@@ -20,13 +23,60 @@ def estimate_stable_borrow_apr_pct(
     hyperlend_usdc_apy_pct: float,
     morpho_feusd_apy_pct: float,
     hyperlend_usdc_utilization_pct: float,
+    pt_chain: str = "",
+    eth_fluid_lite_usdc_apy_pct: float = 0.0,
+    arb_morpho_gtusdgp_apy_pct: float = 0.0,
 ) -> float:
-    """Derive conservative stable borrow APR (%) from live supply APY and pool utilization."""
-    max_supply = max(0.0, float(morpho_feusd_apy_pct), float(hyperlend_usdc_apy_pct))
-    if max_supply <= 0.0:
+    """Derive conservative chain-matched stable borrow APR (%) from live supply APY and util."""
+    chain_lc = pt_chain.strip().lower()
+    if chain_lc == "ethereum" and eth_fluid_lite_usdc_apy_pct > 0.0:
+        return max(PT_LOOP_FLOOR_BORROW_APR_PCT, float(eth_fluid_lite_usdc_apy_pct) / 0.85)
+    if chain_lc == "arbitrum" and arb_morpho_gtusdgp_apy_pct > 0.0:
+        return max(PT_LOOP_FLOOR_BORROW_APR_PCT, float(arb_morpho_gtusdgp_apy_pct) / 0.85)
+    supplies = [v for v in (float(hyperlend_usdc_apy_pct), float(morpho_feusd_apy_pct)) if v > 0.0]
+    if not supplies:
         return max(PT_LOOP_FLOOR_BORROW_APR_PCT, 5.0)
+    ref_supply = min(supplies) if chain_lc == "hyperevm" else max(supplies)
     util = max(0.75, min(0.95, float(hyperlend_usdc_utilization_pct or 0.0) / 100.0))
-    return max(PT_LOOP_FLOOR_BORROW_APR_PCT, max_supply / util)
+    return max(PT_LOOP_FLOOR_BORROW_APR_PCT, ref_supply / util)
+
+
+def build_limusd_loop_row_kwargs(
+    *,
+    liminal_limusd_apy_pct: float,
+    limusd_borrow_apr_pct: float,
+    hlp_apr_pct: float,
+    liquidity_usd: float = 0.0,
+) -> dict[str, Any] | None:
+    """Return kwargs for a 2.0x LIMUSD loop row when borrow is strictly below supply."""
+    if liminal_limusd_apy_pct <= 0.0 or limusd_borrow_apr_pct <= 0.0:
+        return None
+    if (liminal_limusd_apy_pct - limusd_borrow_apr_pct) < PT_LOOP_MIN_SPREAD_OVER_BORROW_PCT:
+        return None
+    if limusd_borrow_apr_pct > PT_LOOP_MAX_BORROW_APR_PCT:
+        return None
+    loop_net = liminal_limusd_apy_pct * LIMUSD_LOOP_LEVERAGE - limusd_borrow_apr_pct - LIMUSD_LOOP_FRICTION_PCT
+    if loop_net <= liminal_limusd_apy_pct + PT_LOOP_MIN_UPLIFT_PCT:
+        return None
+    clamped_net = round(max(0.0, loop_net), 2)
+    return {
+        "name": "Liminal Basis (LIMUSD) Loop 2x (HyperEVM)",
+        "rate_type": "Variable (LIMUSD Loop)",
+        "gross_stacked_apr_pct": round(float(liminal_limusd_apy_pct) * LIMUSD_LOOP_LEVERAGE, 2),
+        "capital_efficiency_pct": 100.0,
+        "net_deposit_apr_pct": clamped_net,
+        "spread_vs_hlp_pct": round(clamped_net - float(hlp_apr_pct), 2),
+        "perp_leverage": LIMUSD_LOOP_LEVERAGE,
+        "liq_buffer_pct": LIMUSD_LOOP_LIQ_BUFFER_PCT,
+        "key_risks": (
+            f"2x LIMUSD loop (borrow ~{limusd_borrow_apr_pct:.2f}%, буфер {LIMUSD_LOOP_LIQ_BUFFER_PCT:.1f}%), "
+            f"лимит borrow <= {PT_LOOP_MAX_BORROW_APR_PCT:.1f}%"
+        ),
+        "allocatable": True,
+        "issuer_group": "liminal",
+        "chain": "HyperEVM",
+        "liquidity_usd": round(float(liquidity_usd), 2),
+    }
 
 
 def build_pendle_pt_loop_row_kwargs(
@@ -42,17 +92,22 @@ def build_pendle_pt_loop_row_kwargs(
     morpho_feusd_apy_pct: float,
     hyperlend_usdc_utilization_pct: float,
     hlp_apr_pct: float,
+    eth_fluid_lite_usdc_apy_pct: float = 0.0,
+    arb_morpho_gtusdgp_apy_pct: float = 0.0,
 ) -> dict[str, Any] | None:
-    """Return kwargs for ``YieldStackStrategyRow`` for a 2.0x Pendle PT loop, or ``None`` if ineligible."""
+    """Return kwargs for ``YieldStackStrategyRow`` for a 2.5x Pendle PT loop, or ``None`` if ineligible."""
     if pt_liq < MIN_PT_LOOP_LIQUIDITY_USD or pt_days < MIN_PT_LOOP_DAYS or pt_implied <= 0.0:
         return None
     borrow_apr = estimate_stable_borrow_apr_pct(
         hyperlend_usdc_apy_pct=hyperlend_usdc_apy_pct,
         morpho_feusd_apy_pct=morpho_feusd_apy_pct,
         hyperlend_usdc_utilization_pct=hyperlend_usdc_utilization_pct,
+        pt_chain=pt_chain,
+        eth_fluid_lite_usdc_apy_pct=eth_fluid_lite_usdc_apy_pct,
+        arb_morpho_gtusdgp_apy_pct=arb_morpho_gtusdgp_apy_pct,
     )
     unlev_net = max(0.0, float(pt_implied) - max(0.0, float(pt_drag)))
-    loop_net = unlev_net * PT_LOOP_LEVERAGE - borrow_apr - PT_LOOP_FRICTION_PCT
+    loop_net = unlev_net * PT_LOOP_LEVERAGE - borrow_apr * (PT_LOOP_LEVERAGE - 1.0) - PT_LOOP_FRICTION_PCT
     blocked = (
         borrow_apr > PT_LOOP_MAX_BORROW_APR_PCT
         or (unlev_net - borrow_apr) < PT_LOOP_MIN_SPREAD_OVER_BORROW_PCT
@@ -68,11 +123,11 @@ def build_pendle_pt_loop_row_kwargs(
     else:
         rate_type = "Fixed (Pendle PT Loop)"
         risks = (
-            f"2x loop (50% LTV, borrow ~{borrow_apr:.2f}%, буфер {PT_LOOP_LIQ_BUFFER_PCT:.1f}%, "
+            f"2.5x loop (60% LTV, borrow ~{borrow_apr:.2f}%, буфер {PT_LOOP_LIQ_BUFFER_PCT:.1f}%, "
             f"лимит borrow <= {PT_LOOP_MAX_BORROW_APR_PCT:.1f}%), ликв. ${pt_liq / 1e6:.2f}M, MTM при раннем выходе"
         )
     return {
-        "name": f"Pendle {pt_sym} Loop 2x ({pt_chain}, {pt_days:.0f}d)",
+        "name": f"Pendle {pt_sym} Loop 2.5x ({pt_chain}, {pt_days:.0f}d)",
         "rate_type": rate_type,
         "gross_stacked_apr_pct": round(float(pt_implied) * PT_LOOP_LEVERAGE, 2),
         "capital_efficiency_pct": 100.0,

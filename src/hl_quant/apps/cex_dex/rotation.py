@@ -160,7 +160,7 @@ def check_payback_and_rotate(
             total_locked_capital_usd=total_locked_capital_usd,
             rt_cost_bps=net_rt_bps * max(1.0, tick.cfg.stress_round_trip_mult),
             amort_days=(
-                min(tick.cfg.roe_hurdle_amort_days, max(1.0, expected_hl_h) / 24.0)
+                min(tick.cfg.roe_hurdle_amort_days, max(5.0, expected_hl_h / 24.0))
                 if tick.cfg.stress_round_trip_mult > 1
                 else tick.cfg.roe_hurdle_amort_days
             ),

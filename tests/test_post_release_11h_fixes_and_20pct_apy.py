@@ -718,7 +718,7 @@ def test_scheduler_and_dokploy_wire_20pct_apy_defaults_and_v2_shadow_jobs(
 
     jobs = {j.name: j for j in build_job_specs()}
     cx_cmd = jobs["cex_dex_paper"].build_command(Path("/app"), tmp_path, False)
-    assert cx_cmd[cx_cmd.index("--slot-notional-usd") + 1] == "15000"
+    assert cx_cmd[cx_cmd.index("--slot-notional-usd") + 1] == "12000"
 
     hip_cmd = jobs["hip3_paper"].build_command(Path("/app"), tmp_path, False)
     assert hip_cmd[hip_cmd.index("--max-slots") + 1] == "6"

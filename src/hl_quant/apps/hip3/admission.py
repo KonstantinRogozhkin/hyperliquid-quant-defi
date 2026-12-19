@@ -182,7 +182,7 @@ def admit_candidate(tk: Hip3Tick, cand: Hip3Candidate, opp: hip3.Hip3CrossBuilde
         if admission:
             expected_net_roe_apr = net_locked_roe(
                 spread_apr_pct=eff_spread_apr, cost_bps=est_rt_cost_bps,
-                horizon_hours=min(cand.expected_hl_h, cfg.max_payback_hours, cfg.roe_hurdle_amort_days * 24),
+                horizon_hours=min(max(cand.expected_hl_h, 72.0), cfg.roe_hurdle_amort_days * 24),
                 margin_fraction=total_locked_capital_usd / max(cand.leg_notional, 1e-9),
             )
         else:

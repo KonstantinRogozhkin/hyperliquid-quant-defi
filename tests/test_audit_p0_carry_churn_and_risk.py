@@ -347,7 +347,9 @@ def test_cross_dex_ewma_hysteresis_negative_exit_and_opportunity_switch(tmp_path
 def test_cex_dex_8h_settlement_clock_and_exit_only(tmp_path: Path):
     # 04:00 UTC -> 4.0h to 08:00 UTC (> 3.5h -> block open)
     t_far = int(datetime(2026, 12, 1, 4, 0, tzinfo=timezone.utc).timestamp() * 1000)
-    assert cex_p.hours_to_next_cex_settlement(t_far) == pytest.approx(4.0, abs=0.01)
+    # 01:00 UTC -> 7.0h to 08:00 UTC (> 6.5h -> block)
+    t_far = int(datetime(2026, 12, 1, 1, 0, tzinfo=timezone.utc).timestamp() * 1000)
+    assert cex_p.hours_to_next_cex_settlement(t_far) == pytest.approx(7.0, abs=0.01)
 
     # 05:00 UTC -> 3.0h to 08:00 UTC (<= 3.5h -> allow open)
     t_ok = int(datetime(2026, 12, 1, 5, 0, tzinfo=timezone.utc).timestamp() * 1000)

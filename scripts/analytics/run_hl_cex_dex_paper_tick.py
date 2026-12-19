@@ -23,9 +23,9 @@ app = typer.Typer(add_completion=False, help=__doc__)
 @app.command()
 def main(
     state_dir: Path = typer.Option(ROOT / "data/paper/hl_cex_dex_paper", help="CEXxDEX paper ledger directory"),
-    max_slots: int = typer.Option(8, help="Max concurrent CEXxDEX pairs"),
-    slot_notional_usd: float = typer.Option(8_000.0, help="Notional per leg USD"),
-    per_leg_leverage: float = typer.Option(2.0, help="Conservative per-leg leverage for ROE & margin accounting"),
+    max_slots: int = typer.Option(12, help="Max concurrent CEXxDEX pairs"),
+    slot_notional_usd: float = typer.Option(12_000.0, help="Notional per leg USD"),
+    per_leg_leverage: float = typer.Option(3.0, help="Conservative per-leg leverage for ROE & margin accounting"),
     max_single_cex_venue_share: float = typer.Option(0.25, help="Max equity share on a single CEX venue"),
     entry_apr_pct: float = typer.Option(22.0, help="Minimum persistent CEXxDEX spread APR (%)"),
     exit_apr_pct: float = typer.Option(-12.0, help="Exit pair when live directional APR drops below this (%)"),
@@ -115,8 +115,8 @@ def main(
         slot_notional_usd=slot_notional_usd,
         per_leg_leverage=max(1.0, min(3.0, float(per_leg_leverage))),
         max_single_cex_venue_share=max_single_cex_venue_share,
-        max_venue_notional_to_equity=0.35,
-        stress_round_trip_mult=2.0,
+        max_venue_notional_to_equity=0.65,
+        stress_round_trip_mult=1.25,
         min_cash_buffer_share=margin_buffer_share,
         entry_apr_pct=entry_apr_pct,
         exit_apr_pct=exit_apr_pct,

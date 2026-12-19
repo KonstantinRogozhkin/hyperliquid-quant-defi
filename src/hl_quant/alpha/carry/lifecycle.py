@@ -73,13 +73,13 @@ CEX_DEX_EXIT = CarryExitProfile(
     name="cex_dex",
     ewma_decay_requires_payback_lock=False,
     negative_apr_skips_min_hold=False,
-    hysteresis_requires_payback=False,
+    hysteresis_requires_payback=True,
     hysteresis_ewma_needs_cost_or_decay=False,
-    soft_min_hold_includes_payback=False,
+    soft_min_hold_includes_payback=True,
     underwater_basis="min_ewma_live_after_hold",
     tier0_mode="reserve_first",
     paid_back_waives_underwater_cost=True,
-    underwater_requires_paid_back=False,
+    underwater_requires_paid_back=True,
     underwater_horizon_days=14.0,
 )
 CROSS_DEX_EXIT = CarryExitProfile(

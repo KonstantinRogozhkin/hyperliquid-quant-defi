@@ -93,14 +93,22 @@
     },
     "free_cash_usd": 9999.66,
     "fx_peg_deviation_bps": 0.0,
+    "gate_breakdown": {
+     "timing_gate": {
+      "failed_total": 1,
+      "sole_blocker_count": 1
+     }
+    },
     "gate_hourly_buckets": {
      "498993": {
       "passed": 2,
-      "rejected": 0
+      "rejected": 1
      }
     },
     "gate_hourly_buckets_since_ms": 1,
-    "gate_rejections": {},
+    "gate_rejections": {
+     "timing_gate": 1
+    },
     "idle_cash_usd": 85996.94,
     "idle_cash_yield_usd": 0.0,
     "in_centralized_treasury": false,
@@ -289,7 +297,22 @@
       "venue": "okx"
      }
     ],
-    "recent_gate_rejections": [],
+    "recent_gate_rejections": [
+     {
+      "apr_pct": 60.0,
+      "detail": "hrs_to_cex_settlement=7.00h",
+      "direction": "short_hl",
+      "failed_gates": [
+       "timing_gate"
+      ],
+      "reason": "timing_gate",
+      "reason_raw": "timing_gate",
+      "short_hl": true,
+      "symbol": "NORMAL",
+      "ts_ms": 1796374800000,
+      "venue": "okx"
+     }
+    ],
     "reserve_apr_pct": 10.42,
     "reserve_yield_usd": 0.0,
     "return_pct": -0.0034,
@@ -503,14 +526,22 @@
    },
    "free_cash_usd": 9999.66,
    "fx_peg_deviation_bps": 0.0,
+   "gate_breakdown": {
+    "timing_gate": {
+     "failed_total": 1,
+     "sole_blocker_count": 1
+    }
+   },
    "gate_hourly_buckets": {
     "498993": {
      "passed": 2,
-     "rejected": 0
+     "rejected": 1
     }
    },
    "gate_hourly_buckets_since_ms": 1,
-   "gate_rejections": {},
+   "gate_rejections": {
+    "timing_gate": 1
+   },
    "idle_cash_usd": 85996.94,
    "idle_cash_yield_usd": 0.0,
    "in_centralized_treasury": false,
@@ -699,7 +730,22 @@
      "venue": "okx"
     }
    ],
-   "recent_gate_rejections": [],
+   "recent_gate_rejections": [
+    {
+     "apr_pct": 60.0,
+     "detail": "hrs_to_cex_settlement=7.00h",
+     "direction": "short_hl",
+     "failed_gates": [
+      "timing_gate"
+     ],
+     "reason": "timing_gate",
+     "reason_raw": "timing_gate",
+     "short_hl": true,
+     "symbol": "NORMAL",
+     "ts_ms": 1796374800000,
+     "venue": "okx"
+    }
+   ],
    "reserve_apr_pct": 10.42,
    "reserve_yield_usd": 0.0,
    "return_pct": -0.0034,

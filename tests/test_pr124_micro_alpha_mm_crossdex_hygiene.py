@@ -95,7 +95,7 @@ def test_pr124_micro_alpha_pure_funding_separation_and_scheduler_wiring(tmp_path
     assert ma_cmd[ma_cmd.index("--settlement-alo-rt-cost-bps") + 1] == "3.0"
     assert ma_cmd[ma_cmd.index("--h2-min-wall-usd") + 1] == "3000000"
     assert ma_cmd[ma_cmd.index("--h2-max-wall-dist-pct") + 1] == "5.0"
-    assert ma_cmd[ma_cmd.index("--settlement-min-post-hour-close-minutes") + 1] == "5.0"
+    assert ma_cmd[ma_cmd.index("--settlement-min-post-hour-close-minutes") + 1] == "15.0"
     assert "--onchain-snapshot-path" in ma_cmd
 
     # Open :00 settlement at 12:56:30 UTC (short SOL @ 100.0, funding +10 bps), close at 13:05:00 UTC @ 99.50.
