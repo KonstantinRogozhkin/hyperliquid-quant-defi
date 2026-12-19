@@ -1,17 +1,14 @@
 import { useMemo, useState } from "react";
-import { fmtBeta, fmtInt, fmtPct, fmtSignedUsd, fmtUsd, fx, num, signCls } from "../helpers";
+import { fmtInt, fmtPct, fmtSignedUsd, fmtUsd, fx, num, signCls } from "../helpers";
 import { buildReadinessRows } from "../pipelineReadiness";
-import { directionLabel, humanizeModelName, modelStatus, oosStageRank, oosStageShort } from "../pipelineModelLabels";
-import { extractCohortDateUtc, splitIntegrityErrors } from "../pipelineDailyStats";
+import { oosStageRank } from "../pipelineModelLabels";
+import { splitIntegrityErrors } from "../pipelineDailyStats";
 import { FundGoal } from "./FundPace";
 import { PipelineDailyStatsTable } from "./PipelineDailyStatsTable";
 import { PipelineIntegrityNotice } from "./PipelineIntegrityNotice";
+import { PipelineModelTable } from "./PipelineModelTable";
 import { useLang } from "../i18n";
-import type {
-  OverviewPayload,
-  PromotedAlphaPoolModel,
-  WorkspaceId,
-} from "../types";
+import type { OverviewPayload, WorkspaceId } from "../types";
 
 type PipelineStageId =
   | "discovery"
@@ -22,8 +19,6 @@ type PipelineStageId =
   | "sandbox"
   | "core"
   | "safety";
-
-type TierFilter = "all" | "shadow" | "sandbox" | "core" | "quarantined" | "retired" | "waiting";
 
 interface StageGateItem {
   labelEn: string;
@@ -79,11 +74,7 @@ export function StrategyPipelineWorkspace({
   const [selectedStage, setSelectedStage] = useState<PipelineStageId | null>(null);
   const [showStageTech, setShowStageTech] = useState<boolean>(false);
   const [showReadinessDetails, setShowReadinessDetails] = useState<boolean>(false);
-  const [tierFilter, setTierFilter] = useState<TierFilter>("all");
   const [selectedDate, setSelectedDate] = useState<string | null>(null);
-  const [searchQuery, setSearchQuery] = useState<string>("");
-  const [selectedModelId, setSelectedModelId] = useState<string | null>(null);
-  const [showPassportTech, setShowPassportTech] = useState<boolean>(false);
 
   const counts = useMemo(() => {
     let waiting = 0;
@@ -473,46 +464,6 @@ export function StrategyPipelineWorkspace({
     [selectedStage, stages],
   );
 
-  const filteredModels = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    return models
-      .filter((m) => {
-        if (selectedDate && extractCohortDateUtc(m.promoted_at_utc) !== selectedDate) return false;
-        if (tierFilter === "waiting" && !m.capacity_excluded) return false;
-        if (m.capacity_excluded && tierFilter !== "waiting" && tierFilter !== "all") return false;
-        if (tierFilter === "retired" && m.status !== "retired") return false;
-        if (m.status === "retired" && tierFilter !== "retired" && tierFilter !== "all") return false;
-        if (tierFilter === "quarantined" && !m.quarantined) return false;
-        if (tierFilter === "core" && (m.quarantined || m.effective_tier !== "core")) return false;
-        if (tierFilter === "sandbox" && (m.quarantined || m.effective_tier !== "sandbox")) return false;
-        if (
-          tierFilter === "shadow" &&
-          (m.quarantined || m.effective_tier === "core" || m.effective_tier === "sandbox")
-        ) {
-          return false;
-        }
-        if (q) {
-          const hay = `${m.name} ${m.public_id} ${m.direction} ${m.stage_verified}`.toLowerCase();
-          if (!hay.includes(q)) return false;
-        }
-        return true;
-      })
-      .sort((a, b) => {
-        const tierOrder = (m: PromotedAlphaPoolModel) =>
-          m.quarantined ? 0 : m.effective_tier === "core" ? 3 : m.effective_tier === "sandbox" ? 2 : 1;
-        const dTier = tierOrder(b) - tierOrder(a);
-        if (dTier !== 0) return dTier;
-        const dHours = (b.live_hours ?? 0) - (a.live_hours ?? 0);
-        if (dHours !== 0) return dHours;
-        return (b.live_total_return_pct ?? -999) - (a.live_total_return_pct ?? -999);
-      });
-  }, [models, searchQuery, selectedDate, tierFilter]);
-
-  const inspectedModel = useMemo<PromotedAlphaPoolModel | null>(() => {
-    if (!selectedModelId) return null;
-    return models.find((m) => m.public_id === selectedModelId) ?? null;
-  }, [models, selectedModelId]);
-
   const sleeveEq = num(pool?.sleeve_equity_usd) ?? num(poolSleeve?.equity_usd) ?? num(grad?.equity_usd);
   const sleeveRet = num(pool?.sleeve_total_return_pct) ?? num(poolSleeve?.total_return_pct);
   const capPct = num(grad?.cap_weight_pct) ?? 0;
@@ -536,11 +487,6 @@ export function StrategyPipelineWorkspace({
   const handleStageClick = (id: PipelineStageId) => {
     setSelectedStage((prev) => (prev === id ? null : id));
     setShowStageTech(false);
-  };
-
-  const handleModelClick = (publicId: string) => {
-    setSelectedModelId((prev) => (prev === publicId ? null : publicId));
-    setShowPassportTech(false);
   };
 
   return (
@@ -898,256 +844,20 @@ export function StrategyPipelineWorkspace({
       {/* 2.5 Daily Pipeline Cohort Statistics Table */}
       <PipelineDailyStatsTable models={models} selectedDate={selectedDate} onSelectDate={setSelectedDate} />
 
-      {/* 3. Clean Models List: 4 Readable Columns, Passport Opens Only on Click */}
-      <section className="card pipe-roster-card" data-testid="pipeline-model-roster">
-        <div className="pipe-roster-toolbar">
-          <div>
-            <h3 className="section-title">
-              {t("Models in the Pool", "Модели в пуле")} ({fmtInt(filteredModels.length)})
-            </h3>
-            <div className="section-sub">
-              {t(
-                "Click a model to open its details",
-                "Нажмите на любую модель, чтобы посмотреть подробности",
-              )}
-            </div>
-          </div>
-
-          <div className="pipe-toolbar-controls">
-            <div className="pipe-filter-group" role="group" aria-label={t("Filter by tier", "Фильтр по этапу")}>
-              {(
-                [
-                  ["all", t("All", "Все"), counts.total],
-                  ["shadow", "Shadow", counts.shadow],
-                  ["sandbox", "Sandbox", counts.sandbox],
-                  ["core", "Core", counts.core],
-                  ["quarantined", t("Quarantine", "Карантин"), counts.quarantined],
-                  ["retired", t("Retired", "Сняты"), counts.retired],
-                  ["waiting", t("Waiting for a slot", "Ждут места"), counts.waiting],
-                ] as const
-              ).filter(([key, , cnt]) => key !== "waiting" || cnt > 0).map(([key, label, cnt]) => (
-                <button
-                  key={key}
-                  type="button"
-                  className={`pipe-chip ${tierFilter === key ? "pipe-chip-active" : ""}`}
-                  aria-pressed={tierFilter === key}
-                  onClick={() => setTierFilter(key)}
-                >
-                  <span>{label}</span>
-                  <span className="pipe-chip-cnt mono">{fmtInt(cnt)}</span>
-                </button>
-              ))}
-            </div>
-
-            <input
-              type="search"
-              className="input pipe-search"
-              aria-label={t("Filter models by name or ID", "Поиск модели по имени или ID")}
-              placeholder={t("Search model…", "Поиск модели…")}
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-            />
-          </div>
-        </div>
-
-        {/* Selected Model Details Card (On-Click Progressive Disclosure) */}
-        {inspectedModel && (
-          <aside className="pipe-passport-inline" data-testid="pipeline-model-passport">
-            <div className="pipe-passport-head">
-              <div>
-                <div className="pipe-passport-tags" style={{ marginBottom: 4 }}>
-                  <span className="badge badge-cyan">{directionLabel(inspectedModel.direction, lang)}</span>
-                  {inspectedModel.pinned && (
-                    <span className="badge badge-ok" data-testid="pipeline-passport-pinned">
-                      {t("Pinned", "Закреплена")}
-                    </span>
-                  )}
-                  <span
-                    className={`badge ${
-                      inspectedModel.quarantined
-                        ? "badge-warn"
-                        : inspectedModel.effective_tier === "core"
-                          ? "badge-ok"
-                          : inspectedModel.effective_tier === "sandbox"
-                            ? "badge-cyan"
-                            : ""
-                    }`}
-                  >
-                    {modelStatus(inspectedModel, lang)}
-                  </span>
-                  <span className="badge">{oosStageShort(inspectedModel.stage_verified, lang)}</span>
-                  {inspectedModel.forward_1d_return_pct != null && (
-                    <span className={signCls(inspectedModel.forward_1d_return_pct)}>
-                      {t("First day", "Первые сутки")} {fmtPct(inspectedModel.forward_1d_return_pct)}
-                    </span>
-                  )}
-                </div>
-                <h4 className="pipe-passport-name">
-                  {humanizeModelName(inspectedModel.name)}{" "}
-                  <span className="mono muted" style={{ fontWeight: 400, fontSize: 12 }}>
-                    ({inspectedModel.name})
-                  </span>
-                </h4>
-              </div>
-              <button
-                type="button"
-                className="btn btn-sm"
-                onClick={() => setSelectedModelId(null)}
-              >
-                {t("Close ✕", "Закрыть ✕")}
-              </button>
-            </div>
-
-            {inspectedModel.quarantined && inspectedModel.quarantine_reason && (
-              <div className="pipe-passport-alert">
-                <strong>{t("Quarantine trigger:", "Причина карантина:")}</strong>{" "}
-                <span className="mono">{inspectedModel.quarantine_reason}</span>
-              </div>
-            )}
-
-            <div className="pipe-passport-summary-grid">
-              <div className="pipe-pcell">
-                <span className="pipe-pcell-k">{t("Live Return", "Доходность в тесте")}</span>
-                <span
-                  className={`pipe-pcell-v mono ${
-                    inspectedModel.live_hours > 0 ? signCls(inspectedModel.live_total_return_pct) : "muted"
-                  }`}
-                >
-                  {inspectedModel.live_hours > 0 ? fmtPct(inspectedModel.live_total_return_pct, 2) : "—"}
-                </span>
-              </div>
-              <div className="pipe-pcell">
-                <span className="pipe-pcell-k">{t("Max Drawdown", "Макс. просадка")}</span>
-                <span className="pipe-pcell-v mono">
-                  {inspectedModel.live_hours > 0 ? fmtPct(inspectedModel.live_max_dd_pct, 2) : "—"}
-                </span>
-              </div>
-              <div className="pipe-pcell">
-                <span className="pipe-pcell-k">{t("Time Tested", "Время проверки")}</span>
-                <span className="pipe-pcell-v mono">
-                  {fx(inspectedModel.live_hours, 0, hSuffix)} / {fx(modelSbHours, 0, hSuffix)}
-                </span>
-              </div>
-              <div className="pipe-pcell">
-                <span className="pipe-pcell-k">{t("Evidence (t)", "Доказанность (t)")}</span>
-                <span className="pipe-pcell-v mono" data-testid="pipeline-passport-tstat">
-                  {inspectedModel.live_tstat != null ? fx(inspectedModel.live_tstat, 2) : "—"}
-                  <span className="muted"> / ≥{fx(evidence?.sandbox_min_tstat ?? 1, 1)}</span>
-                </span>
-              </div>
-              <div className="pipe-pcell">
-                <span className="pipe-pcell-k">{t("Share in Pool", "Доля в пуле")}</span>
-                <span className="pipe-pcell-v mono">
-                  {inspectedModel.ensemble_share > 0
-                    ? fmtPct(inspectedModel.ensemble_share * 100, 1, false)
-                    : "0%"}
-                </span>
-              </div>
-            </div>
-
-            <div style={{ marginTop: 10 }}>
-              <button
-                type="button"
-                className="btn btn-sm"
-                data-testid="pipeline-passport-tech-toggle"
-                aria-expanded={proMode || showPassportTech}
-                onClick={() => setShowPassportTech((v) => !v)}
-              >
-                {proMode || showPassportTech
-                  ? t("Hide technical metrics ▴", "Скрыть технические метрики ▴")
-                  : t("Details: technical metrics ▾", "Подробнее: технические метрики ▾")}
-              </button>
-            </div>
-
-            {(proMode || showPassportTech) && (
-              <div className="pipe-passport-pro mono">
-                <span>ID: {inspectedModel.public_id}</span>
-                <span>T0 Sharpe: {fx(inspectedModel.t0_lag1h_sharpe, 2)}</span>
-                <span>OOU Sharpe: {fx(inspectedModel.oou_stressed_sharpe, 2)}</span>
-                <span>
-                  {t("Novelty", "Новизна")}:{" "}
-                  {inspectedModel.novelty_deg != null ? `${fx(inspectedModel.novelty_deg, 0)}°` : "—"}
-                </span>
-                <span>
-                  BTC ρ: {inspectedModel.live_btc_corr != null ? fmtBeta(inspectedModel.live_btc_corr) : "—"}
-                </span>
-                {inspectedModel.code_sha256 && <span>SHA: {inspectedModel.code_sha256}</span>}
-              </div>
-            )}
-          </aside>
-        )}
-
-        <div className="pipe-clean-list" role="listbox" aria-label={t("Pipeline strategies", "Стратегии конвейера")}>
-          {filteredModels.map((m) => {
-            const isSelected = inspectedModel?.public_id === m.public_id;
-            const liveH = num(m.live_hours) ?? 0;
-            const targetH = m.effective_tier === "shadow" ? sbHours : coreHours;
-            const tierCls = m.quarantined
-              ? "badge-warn"
-              : m.effective_tier === "core"
-                ? "badge-ok"
-                : m.effective_tier === "sandbox"
-                  ? "badge-cyan"
-                  : "";
-
-            return (
-              <button
-                key={m.public_id}
-                type="button"
-                role="option"
-                aria-selected={isSelected}
-                data-testid={`pipeline-model-row-${m.public_id}`}
-                className={`pipe-clean-row ${isSelected ? "pipe-model-row-selected" : ""}`}
-                onClick={() => handleModelClick(m.public_id)}
-              >
-                <div className="pipe-model-main">
-                  <div className="pipe-model-title-line">
-                    <span
-                      className={`pipe-model-signal-dot ${
-                        m.quarantined ? "dot-red" : m.active_signal ? "dot-green" : "dot-muted"
-                      }`}
-                    />
-                    <span className="pipe-clean-row-title">{humanizeModelName(m.name)}</span>
-                    {m.pinned && (
-                      <span className="badge badge-ok mono" style={{ fontSize: 10, padding: "1px 6px" }}>
-                        {t("Pinned", "Закреплена")}
-                      </span>
-                    )}
-                  </div>
-                  <div className="pipe-clean-row-sub">{directionLabel(m.direction, lang)}</div>
-                </div>
-
-                <div className="pipe-clean-cell mono muted">
-                  {m.status === "retired" || m.capacity_excluded ? "—" : m.deferred_reason ? t("Deferred", "Отложено")
-                    : m.runtime_failed ? t("Failed", "Сбой")
-                    : `${fx(liveH, 0, hSuffix)} / ${fx(targetH, 0, hSuffix)}`}
-                </div>
-
-                <div className={`pipe-clean-cell pipe-clean-ret mono ${liveH > 0 ? signCls(m.live_total_return_pct) : "muted"}`}>
-                  {liveH > 0 ? fmtPct(m.live_total_return_pct, 2) : "—"}
-                </div>
-
-                <div className="pipe-clean-end">
-                  <span className={`badge ${tierCls} mono`}>
-                    {modelStatus(m, lang)}
-                  </span>
-                  <span className="pipe-more-link">
-                    {isSelected ? t("Hide", "Скрыть") : t("Details →", "Подробнее →")}
-                  </span>
-                </div>
-              </button>
-            );
-          })}
-
-          {filteredModels.length === 0 && (
-            <div className="pipe-empty muted">
-              {models.length === 0
-                ? t("No promoted models in registry yet — awaiting first daily sync.", "В реестре пока нет промоутированных моделей — ожидается первый дневной синк.")
-                : t("No strategies match the selected filter.", "По выбранным фильтрам стратегии не найдены.")}
-            </div>
-          )}
-        </div>
-      </section>
+      {/* 3. Sortable Models Table with Filters, Tooltips & On-Click Passport */}
+      <PipelineModelTable
+        models={models}
+        counts={counts}
+        proMode={proMode}
+        selectedDate={selectedDate}
+        onClearDate={() => setSelectedDate(null)}
+        sbHours={sbHours}
+        coreHours={coreHours}
+        modelSbHours={modelSbHours}
+        modelCoreHours={modelCoreHours}
+        evidence={evidence}
+        risk={risk}
+      />
     </div>
   );
 }

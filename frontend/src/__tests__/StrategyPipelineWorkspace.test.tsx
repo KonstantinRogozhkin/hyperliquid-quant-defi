@@ -301,7 +301,8 @@ it("separates fund policy, stage cap, retirement and actual admission checks", a
   expect(list.querySelectorAll(".pipe-ready-pass")).toHaveLength(4);
   expect(list).toHaveTextContent("Largest model share");
   await user.click(screen.getByRole("button", { name: /Retired/ }));
-  expect(screen.getAllByRole("option")).toHaveLength(1);
+  const rosterRows = within(screen.getByTestId("pipeline-model-roster")).getAllByRole("row");
+  expect(rosterRows).toHaveLength(2);
   expect(screen.getByTestId("pipeline-model-row-retired_one")).toHaveTextContent("Retired");
 });
 
@@ -664,4 +665,137 @@ it("renders human-readable RU/EN labels for Helium 65 direction tags", async () 
   expect(directionLabel("idio2f_fip_path_smoothness", "en")).toBe("XS 2F Idio Path Smooth");
   expect(directionLabel("w2_pair_m1_gk_rs_vol_ts", "ru")).toBe("Пара: вол. GK/RS");
   expect(directionLabel("w2_bask_l1_vs_defi", "en")).toBe("Basket L1 vs DeFi");
+});
+
+it("sorts pipeline models by columns, keeps nulls last, and toggles direction", async () => {
+  window.localStorage.setItem("hl_desk_lang", "en");
+  const user = userEvent.setup();
+  const base = makePoolSummary();
+  const pool = makePoolSummary({
+    models: [
+      { ...base.models[0], live_hours: 18, live_total_return_pct: 1.07, live_tstat: 0.4 },
+      { ...base.models[1], live_hours: 0, live_total_return_pct: 5.0, live_tstat: null },
+      { ...base.models[2], live_hours: 76, live_total_return_pct: -5.8, live_tstat: -1.4 },
+    ],
+  });
+
+  render(<LangProvider><StrategyPipelineWorkspace data={makeOverview(pool)} proMode={false} /></LangProvider>);
+
+  const roster = screen.getByTestId("pipeline-model-roster");
+  const rowIds = () =>
+    Array.from(roster.querySelectorAll("tbody tr[data-testid^='pipeline-model-row-']")).map((tr) =>
+      tr.getAttribute("data-testid"),
+    );
+
+  // Sort by Return desc -> +1.07%, -5.8%, then 0h model (null live return) at the bottom
+  const returnTh = within(roster).getByRole("columnheader", { name: /Return/i });
+  await user.click(within(returnTh).getByRole("button"));
+  expect(returnTh).toHaveAttribute("aria-sort", "descending");
+  expect(rowIds()).toEqual([
+    "pipeline-model-row-hl_3c17009a",
+    "pipeline-model-row-hl_bad00001",
+    "pipeline-model-row-hl_dad9f373",
+  ]);
+
+  // Toggle Return asc -> -5.8%, +1.07%, null still last
+  await user.click(within(returnTh).getByRole("button"));
+  expect(returnTh).toHaveAttribute("aria-sort", "ascending");
+  expect(rowIds()).toEqual([
+    "pipeline-model-row-hl_bad00001",
+    "pipeline-model-row-hl_3c17009a",
+    "pipeline-model-row-hl_dad9f373",
+  ]);
+
+  // Sort by Evidence (t) desc -> 0.4, -1.4, null last
+  const tstatTh = within(roster).getByRole("columnheader", { name: /Evidence \(t\)/i });
+  await user.click(within(tstatTh).getByRole("button"));
+  expect(tstatTh).toHaveAttribute("aria-sort", "descending");
+  expect(rowIds()).toEqual([
+    "pipeline-model-row-hl_3c17009a",
+    "pipeline-model-row-hl_bad00001",
+    "pipeline-model-row-hl_dad9f373",
+  ]);
+
+  // Sort by Model name asc (default for text columns)
+  const nameTh = within(roster).getByRole("columnheader", { name: /Model/i });
+  await user.click(within(nameTh).getByRole("button"));
+  expect(nameTh).toHaveAttribute("aria-sort", "ascending");
+  expect(rowIds()).toEqual([
+    "pipeline-model-row-hl_bad00001",
+    "pipeline-model-row-hl_3c17009a",
+    "pipeline-model-row-hl_dad9f373",
+  ]);
+});
+
+it("filters by family, OOS stage, quick toggles, and resets cleanly including date filter", async () => {
+  window.localStorage.setItem("hl_desk_lang", "en");
+  const user = userEvent.setup();
+  const base = makePoolSummary();
+  const pool = makePoolSummary({
+    models: [
+      { ...base.models[0], pinned: true, live_total_return_pct: 1.5 },
+      { ...base.models[1], pinned: false, live_total_return_pct: 0.3 },
+      { ...base.models[2], pinned: false, live_total_return_pct: -5.8 },
+    ],
+  });
+
+  render(<LangProvider><StrategyPipelineWorkspace data={makeOverview(pool)} proMode={false} /></LangProvider>);
+
+  const roster = screen.getByTestId("pipeline-model-roster");
+
+  // Family dropdown
+  await user.selectOptions(within(roster).getByLabelText("Filter by direction"), "residual_momentum");
+  expect(screen.getByTestId("pipeline-model-row-hl_dad9f373")).toBeInTheDocument();
+  expect(screen.queryByTestId("pipeline-model-row-hl_3c17009a")).not.toBeInTheDocument();
+
+  // Reset filters
+  await user.click(screen.getByTestId("pipeline-reset-filters"));
+  expect(screen.getByTestId("pipeline-model-row-hl_3c17009a")).toBeInTheDocument();
+
+  // OOS stage dropdown
+  await user.selectOptions(within(roster).getByLabelText("Filter by OOS verification"), "forward_7d_passed");
+  expect(screen.getByTestId("pipeline-model-row-hl_dad9f373")).toBeInTheDocument();
+  expect(screen.queryByTestId("pipeline-model-row-hl_3c17009a")).not.toBeInTheDocument();
+  await user.click(screen.getByTestId("pipeline-reset-filters"));
+
+  // Pinned toggle
+  await user.click(within(roster).getByRole("button", { name: /^Pinned\s*1$/i }));
+  expect(screen.getByTestId("pipeline-model-row-hl_3c17009a")).toBeInTheDocument();
+  expect(screen.queryByTestId("pipeline-model-row-hl_dad9f373")).not.toBeInTheDocument();
+  await user.click(screen.getByTestId("pipeline-reset-filters"));
+
+  // Profitable / Losing toggles
+  await user.click(within(roster).getByRole("button", { name: /^Losing\s*1$/i }));
+  expect(screen.getByTestId("pipeline-model-row-hl_bad00001")).toBeInTheDocument();
+  expect(screen.queryByTestId("pipeline-model-row-hl_3c17009a")).not.toBeInTheDocument();
+  await user.click(screen.getByTestId("pipeline-reset-filters"));
+
+  // Live signal toggle
+  await user.click(within(roster).getByRole("button", { name: /^Live signal\s*2$/i }));
+  expect(screen.queryByTestId("pipeline-model-row-hl_bad00001")).not.toBeInTheDocument();
+  expect(screen.getByTestId("pipeline-model-row-hl_3c17009a")).toBeInTheDocument();
+});
+
+it("shows portal tooltips on headers/status and reveals PRO columns when proMode is enabled", async () => {
+  window.localStorage.setItem("hl_desk_lang", "en");
+  const user = userEvent.setup();
+
+  render(<LangProvider><StrategyPipelineWorkspace data={makeOverview()} proMode={true} /></LangProvider>);
+
+  const roster = screen.getByTestId("pipeline-model-roster");
+  expect(within(roster).getByRole("columnheader", { name: /OOU Sharpe/i })).toBeInTheDocument();
+  expect(within(roster).getByRole("columnheader", { name: /BTC ρ/i })).toBeInTheDocument();
+  expect(within(roster).getByRole("columnheader", { name: /Added/i })).toBeInTheDocument();
+
+  // Hover header tip
+  const ddHeaderTip = within(within(roster).getByRole("columnheader", { name: /Max DD/i })).getByText("Max DD");
+  await user.hover(ddHeaderTip);
+  expect(await screen.findByRole("tooltip")).toHaveTextContent(/peak-to-trough drop/i);
+  await user.unhover(ddHeaderTip);
+
+  // Hover quarantined status badge
+  const quarRow = screen.getByTestId("pipeline-model-row-hl_bad00001");
+  const quarBadge = within(quarRow).getByText("Quarantine");
+  await user.hover(quarBadge);
+  expect(await screen.findByRole("tooltip")).toHaveTextContent("live_max_dd_breach(-6.4%)");
 });
