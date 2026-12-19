@@ -246,7 +246,8 @@
         "t_plus_h": 13.0,
         "ts_ms": 1796446800000
        }
-      ]
+      ],
+      "underwater_roe_streak": 1
      }
     },
     "recent_gate_passes": [
@@ -691,7 +692,8 @@
        "t_plus_h": 13.0,
        "ts_ms": 1796446800000
       }
-     ]
+     ],
+     "underwater_roe_streak": 1
     }
    },
    "recent_gate_passes": [

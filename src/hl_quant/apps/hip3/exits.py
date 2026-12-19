@@ -242,13 +242,14 @@ def evaluate_exits(tk: Hip3Tick) -> None:
                     profile=EXIT_PROFILE,
                 )
                 off_hours_uw_ok = (not defer_soft) or (
-                    hours_held >= cfg.underwater_off_hours_bypass_hours and live_apr < -2.0
+                    hours_held >= cfg.underwater_off_hours_bypass_hours
                 )
-                # hip3 counts underwater confirmations per tick (not wall-clock spaced like the other sleeves).
-                if is_underwater_roe and off_hours_uw_ok:
-                    pos["underwater_roe_streak"] = int(pos.get("underwater_roe_streak") or 0) + 1
-                    if pos["underwater_roe_streak"] >= max(1, int(cfg.underwater_roe_confirm_ticks)):
-                        exit_reason = f"underwater_roe_below_tier0({locked_roe_12h:+.1f}%<{tier0_ref:.1f}%)"
+                # hip3 counts underwater confirmations per tick and preserves streak across off-hours deferral.
+                if is_underwater_roe:
+                    if off_hours_uw_ok:
+                        pos["underwater_roe_streak"] = int(pos.get("underwater_roe_streak") or 0) + 1
+                        if pos["underwater_roe_streak"] >= max(1, int(cfg.underwater_roe_confirm_ticks)):
+                            exit_reason = f"underwater_roe_below_tier0({locked_roe_12h:+.1f}%<{tier0_ref:.1f}%)"
                 else:
                     pos["underwater_roe_streak"] = 0
 
