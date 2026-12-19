@@ -91,9 +91,15 @@ _AI_PARAMS = frozenset(
         "decision_ttl_hours",
         "bounded_tilt_max",
         "base_weights",
+        "stage_models",
+        "champion_min_days",
+        "champion_hysteresis_usd",
+        "champion_cooldown_hours",
+        "champion_confirm_ticks",
+        "champion_max_drawdown_pct",
     }
 )
-_AI_STRATEGY_KINDS = frozenset({"solo", "median", "council_3stage"})
+_AI_STRATEGY_KINDS = frozenset({"solo", "median", "council_3stage", "champion"})
 
 
 class PortfolioConfigError(ValueError):
@@ -293,6 +299,41 @@ def _build_policy(doc: dict[str, Any], where: str, *, primary: bool) -> tuple[st
             raise PortfolioConfigError(f"{where}: strategy_kind must be one of {sorted(_AI_STRATEGY_KINDS)}")
         ai_params["strategy_kind"] = strategy_kind
         ai_params["base_weights"] = _sleeve_weights(ai_params.get("base_weights"), f"{where}: allocator.params.base_weights")
+        if "stage_models" in ai_params and ai_params["stage_models"] is not None:
+            raw_stages = ai_params["stage_models"]
+            if not isinstance(raw_stages, (list, tuple)) or any(
+                not isinstance(m, str) or not m.strip() for m in raw_stages
+            ):
+                raise PortfolioConfigError(f"{where}: allocator.params.stage_models must be a list of non-empty strings")
+            ai_params["stage_models"] = tuple(m.strip() for m in raw_stages)
+        for int_key in ("champion_min_days", "champion_confirm_ticks"):
+            if int_key in ai_params:
+                raw_v = ai_params[int_key]
+                if isinstance(raw_v, bool) or not isinstance(raw_v, int) or raw_v < 1:
+                    raise PortfolioConfigError(f"{where}: allocator.params.{int_key} must be an integer >= 1")
+        for float_key in ("champion_hysteresis_usd", "champion_cooldown_hours"):
+            if float_key in ai_params:
+                raw_v = ai_params[float_key]
+                if (
+                    isinstance(raw_v, bool)
+                    or not isinstance(raw_v, (int, float))
+                    or not math.isfinite(raw_v)
+                    or float(raw_v) < 0.0
+                ):
+                    raise PortfolioConfigError(f"{where}: allocator.params.{float_key} must be a finite number >= 0")
+                ai_params[float_key] = float(raw_v)
+        if "champion_max_drawdown_pct" in ai_params:
+            raw_dd = ai_params["champion_max_drawdown_pct"]
+            if (
+                isinstance(raw_dd, bool)
+                or not isinstance(raw_dd, (int, float))
+                or not math.isfinite(raw_dd)
+                or not (0.0 < float(raw_dd) <= 10.0)
+            ):
+                raise PortfolioConfigError(
+                    f"{where}: allocator.params.champion_max_drawdown_pct must be a finite number in (0, 10]"
+                )
+            ai_params["champion_max_drawdown_pct"] = float(raw_dd)
         return kind, AiDecisionPolicy(**limits, **ai_params, name=name, portfolio_id=str(doc["id"]), selection=selection)
     unknown = set(params) - _STAT_PARAMS
     if unknown:

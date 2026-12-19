@@ -7,6 +7,10 @@ from pathlib import Path
 import time
 from typing import Any
 
+from hl_quant.autopilot.ai_council.champion import (
+    ChampionSelectionResult,
+    select_arena_champion,
+)
 from hl_quant.autopilot.ai_council.council import (
     CouncilRunResult,
     run_median_blend,
@@ -23,11 +27,14 @@ from hl_quant.autopilot.ai_council.providers import (
     build_configured_clients,
     parse_model_spec,
 )
+from hl_quant.autopilot.ai_council.validator import DecisionOutput
 from hl_quant.autopilot.portfolios.allocators import AiDecisionPolicy
+from hl_quant.autopilot.portfolios.cohort import AI_ARENA_COHORT
 from hl_quant.autopilot.portfolios.runner import frozen_inputs, read_tick_snapshot
 from hl_quant.autopilot.portfolios.spec import load_portfolio_specs
 from hl_quant.autopilot.tick_inputs import _read_tick_sleeves
 from hl_quant.common.config_loader import default_config_root
+from hl_quant.common.env import env_bool
 from hl_quant.common.io import read_json_safe, write_json_atomic
 from hl_quant.common.num import as_int
 from hl_quant.common.portfolio_store import portfolio_store
@@ -82,6 +89,65 @@ def _write_decision(
     return doc
 
 
+def _write_champion_decision(
+    data_root: Path,
+    portfolio_id: str,
+    policy: AiDecisionPolicy,
+    sel: ChampionSelectionResult,
+    *,
+    packet_hash: str,
+    now_ms: int,
+) -> dict[str, Any]:
+    ttl_ms = int(round(max(1.0, policy.decision_ttl_hours) * 3_600_000.0))
+    rationale = (
+        f"Champion selector ({sel.reason}): {sel.selected_model_label}"
+        if sel.selected_portfolio_id
+        else f"Champion fallback ({sel.reason}): Base V2 weights"
+    )
+    decision = DecisionOutput(
+        action=sel.action,  # type: ignore[arg-type]
+        target_weights=sel.weights,
+        rationale_summary=rationale,
+        risk_flags=[sel.fallback_reason] if sel.fallback_reason else [],
+    )
+    doc: dict[str, Any] = {
+        "version": 1,
+        "portfolio_id": portfolio_id,
+        "strategy_kind": policy.strategy_kind,
+        "model_id": policy.model_id,
+        "generated_at_ms": int(now_ms),
+        "valid_until_ms": int(now_ms + ttl_ms),
+        "packet_hash": packet_hash,
+        "action": decision.action,
+        "weights": decision.target_weights,
+        "decision": decision.model_dump(mode="json"),
+        "stages": [],
+        "total_latency_ms": 0,
+        "total_tokens": 0,
+        "total_cost_usd": 0.0,
+        "safety_passed": True,
+        "fallback_reason": sel.fallback_reason,
+        "champion_meta": sel.champion_meta,
+    }
+    write_json_atomic(_decision_path(data_root, portfolio_id), doc)
+    _append_audit(_audit_path(data_root, portfolio_id), doc)
+    return doc
+
+
+def _resolve_client(
+    model_spec: str,
+    eff_clients: dict[str, LLMClient],
+    *,
+    injected: bool,
+) -> LLMClient | None:
+    client = eff_clients.get(model_spec)
+    if client is None and (":" in model_spec or "@" in model_spec):
+        if not injected:
+            return build_client_for_spec(model_spec)
+        return eff_clients.get(parse_model_spec(model_spec)[0])
+    return client
+
+
 def _is_due(data_root: Path, portfolio_id: str, cadence_hours: float, now_ms: int, force: bool) -> bool:
     if force:
         return True
@@ -107,10 +173,12 @@ def run_ai_council_tick(
         return {"status": "no_snapshot", "ts_ms": ts_ms}
     snap_ts_ms, market, cfg = snap
 
+    allow_primary = env_bool("HL_AI_COUNCIL_ALLOW_PRIMARY", False)
+    all_specs = load_portfolio_specs(config_root or default_config_root())
     specs = [
         s
-        for s in load_portfolio_specs(config_root or default_config_root())
-        if not s.is_primary and s.enabled and isinstance(s.policy, AiDecisionPolicy)
+        for s in all_specs
+        if (allow_primary or not s.is_primary) and s.enabled and isinstance(s.policy, AiDecisionPolicy)
     ]
     primary_state = portfolio_store(data_root).read_state() or {}
     netting_snap = read_json_safe(portfolio_store(data_root).netting_snapshot)
@@ -145,8 +213,9 @@ def run_ai_council_tick(
 
     solo_cache: dict[str, CouncilRunResult] = {}
     results: dict[str, Any] = {}
+    injected = clients is not None
 
-    # Pass 1: solo models (reused by median blend)
+    # Pass 1: solo models (keyed by spec.id so multiple models per provider do not collide)
     for spec in specs:
         policy = spec.policy
         if not isinstance(policy, AiDecisionPolicy) or policy.strategy_kind != "solo":
@@ -154,17 +223,12 @@ def run_ai_council_tick(
         if not _is_due(data_root, spec.id, policy.cadence_hours, ts_ms, force):
             results[spec.id] = {"status": "not_due"}
             continue
-        client = eff_clients.get(policy.model_id)
-        if client is None and ":" in policy.model_id:
-            if clients is None:
-                client = build_client_for_spec(policy.model_id)
-            else:
-                client = eff_clients.get(parse_model_spec(policy.model_id)[0])
+        client = _resolve_client(policy.model_id, eff_clients, injected=injected)
         if client is None:
             results[spec.id] = {"status": "provider_unconfigured", "model_id": policy.model_id}
             continue
         run_res = run_solo(packet, client, role_name=policy.model_id)
-        solo_cache[policy.model_id] = run_res
+        solo_cache[spec.id] = run_res
         _write_decision(data_root, spec.id, policy, run_res, now_ms=ts_ms)
         results[spec.id] = {
             "status": "ok",
@@ -180,27 +244,73 @@ def run_ai_council_tick(
 
     for spec in specs:
         policy = spec.policy
-        if not isinstance(policy, AiDecisionPolicy) or policy.strategy_kind == "solo":
+        if not isinstance(policy, AiDecisionPolicy) or policy.strategy_kind in {"solo", "champion"}:
             continue
         if not _is_due(data_root, spec.id, policy.cadence_hours, ts_ms, force):
             results[spec.id] = {"status": "not_due"}
             continue
         if policy.strategy_kind == "median":
-            for mid, client in eff_clients.items():
-                if mid not in solo_cache:
+            if not solo_cache:
+                for mid, client in eff_clients.items():
                     solo_cache[mid] = run_solo(packet, client, role_name=mid)
             run_res = run_median_blend(packet, list(solo_cache.values()))
         else:
-            p_cli = ordered_providers[0]
-            a_cli = ordered_providers[1 % len(ordered_providers)]
-            j_cli = ordered_providers[2 % len(ordered_providers)]
-            run_res = run_three_stage_council(packet, p_cli, a_cli, j_cli)
+            stage_clients: list[LLMClient] = []
+            for idx in range(3):
+                cli: LLMClient | None = None
+                if idx < len(policy.stage_models):
+                    cli = _resolve_client(policy.stage_models[idx], eff_clients, injected=injected)
+                if cli is None:
+                    cli = ordered_providers[idx % len(ordered_providers)]
+                stage_clients.append(cli)
+            run_res = run_three_stage_council(packet, stage_clients[0], stage_clients[1], stage_clients[2])
         _write_decision(data_root, spec.id, policy, run_res, now_ms=ts_ms)
         results[spec.id] = {
             "status": "ok",
             "action": run_res.final_decision.action,
             "safety_passed": run_res.safety_passed,
             "cost_usd": run_res.total_cost_usd,
+        }
+
+    # Pass 3: deterministic offline champion meta-selector (zero LLM calls, zero cost)
+    candidate_specs = [
+        s
+        for s in all_specs
+        if s.cohort == AI_ARENA_COHORT
+        and not s.is_primary
+        and s.enabled
+        and isinstance(s.policy, AiDecisionPolicy)
+        and s.policy.strategy_kind != "champion"
+    ]
+    for spec in specs:
+        policy = spec.policy
+        if not isinstance(policy, AiDecisionPolicy) or policy.strategy_kind != "champion":
+            continue
+        if not _is_due(data_root, spec.id, policy.cadence_hours, ts_ms, force):
+            results[spec.id] = {"status": "not_due"}
+            continue
+        sel = select_arena_champion(
+            data_root,
+            portfolio_id=spec.id,
+            policy=policy,
+            candidate_specs=candidate_specs,
+            now_ms=ts_ms,
+        )
+        _write_champion_decision(
+            data_root,
+            spec.id,
+            policy,
+            sel,
+            packet_hash=packet.packet_hash,
+            now_ms=ts_ms,
+        )
+        results[spec.id] = {
+            "status": "ok",
+            "action": sel.action,
+            "safety_passed": True,
+            "cost_usd": 0.0,
+            "selected_portfolio_id": sel.selected_portfolio_id,
+            "reason": sel.reason,
         }
 
     summary = {

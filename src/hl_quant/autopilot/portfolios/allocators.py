@@ -294,6 +294,12 @@ class AiDecisionPolicy(PaperRiskPolicy):
     decision_ttl_hours: float = 18.0
     bounded_tilt_max: float | None = None
     base_weights: tuple[tuple[str, float], ...] = ()
+    stage_models: tuple[str, ...] = ()
+    champion_min_days: int = 14
+    champion_hysteresis_usd: float = 25.0
+    champion_cooldown_hours: float = 168.0
+    champion_confirm_ticks: int = 3
+    champion_max_drawdown_pct: float = 0.5
     selection: SleeveSelection = SleeveSelection()
 
     def allocate(

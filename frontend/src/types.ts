@@ -2625,6 +2625,7 @@ export interface AiArenaLatestDecision {
   safety_passed: boolean;
   fallback_reason: string | null;
   stages: AiArenaStageTrace[];
+  champion_meta?: Record<string, unknown> | null;
 }
 
 export interface AiArenaParticipant {

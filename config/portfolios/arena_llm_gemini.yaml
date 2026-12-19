@@ -1,8 +1,8 @@
 id: arena_llm_gemini
-name: "Arena E · Solo Gemini"
+name: "Arena E · Gemini 4 Neon"
 runner: virtual
 enabled: true
-description: AI Arena solo LLM arm E — Gemini with deterministic QuantToolset (6h cadence).
+description: AI Arena solo LLM arm E — Gemini 4 Neon (high thinking) with deterministic QuantToolset (6h cadence).
 cohort: {id: ai_arena, arm: E}
 risk_profile: neutral
 allocator:
@@ -10,7 +10,7 @@ allocator:
   name: arena_llm_gemini
   params:
     strategy_kind: solo
-    model_id: gemini
+    model_id: "gemini:gemini-4-neon@high"
     cadence_hours: 6.0
     decision_ttl_hours: 18.0
     base_weights:

@@ -83,15 +83,37 @@ def _packet():
     )
 
 
-def test_repo_loads_all_ten_ai_arena_arms() -> None:
+def test_repo_loads_all_twelve_ai_arena_arms() -> None:
     specs = load_portfolio_specs(REPO_CONFIG)
     arms = cohort_arms(specs, AI_ARENA_COHORT)
-    assert list(arms) == list("ABCDEFGHIJ")
+    assert list(arms) == list("ABCDEFGHIJKL")
     assert arms["A"].id == "arena_fixed_v2"
     assert arms["E"].id == "arena_llm_gemini"
+    assert isinstance(arms["E"].policy, AiDecisionPolicy)
+    assert arms["E"].policy.model_id == "gemini:gemini-4-neon@high"
+    assert isinstance(arms["F"].policy, AiDecisionPolicy)
+    assert arms["F"].policy.model_id == "claude:claude-opus-5-5"
+    assert isinstance(arms["G"].policy, AiDecisionPolicy)
+    assert arms["G"].policy.model_id == "gpt:gpt-6.3-astra@xhigh"
     assert arms["H"].id == "arena_ensemble_median"
     assert arms["I"].id == "arena_council_3stage_6h"
     assert arms["J"].id == "arena_council_3stage_12h"
+    assert isinstance(arms["I"].policy, AiDecisionPolicy)
+    assert isinstance(arms["J"].policy, AiDecisionPolicy)
+    expected_stages = (
+        "gpt:gpt-6.3-astra@xhigh",
+        "gemini:gemini-4-neon@high",
+        "claude:claude-opus-5-5",
+    )
+    assert arms["I"].policy.stage_models == expected_stages
+    assert arms["J"].policy.stage_models == expected_stages
+    assert arms["K"].id == "arena_llm_gemini_helium"
+    assert isinstance(arms["K"].policy, AiDecisionPolicy)
+    assert arms["K"].policy.model_id == "gemini:gemini-4-helium@high"
+    assert arms["L"].id == "arena_ai_champion"
+    assert isinstance(arms["L"].policy, AiDecisionPolicy)
+    assert arms["L"].policy.strategy_kind == "champion"
+    assert arms["L"].policy.bounded_tilt_max == pytest.approx(0.12)
 
 
 def test_solo_median_and_three_stage_council_with_asymmetry_rule() -> None:
@@ -176,11 +198,15 @@ def test_worker_tick_and_arena_view_payload(tmp_path: Path) -> None:
     payload = build_ai_arena_payload(tmp_path, [], specs)
     assert payload is not None
     assert payload["episodes_recorded"] == 1
-    assert len(payload["participants"]) == 10
+    assert len(payload["participants"]) == 12
     by_id = {p["id"]: p for p in payload["participants"]}
     assert by_id["arena_fixed_v2"]["model_label"] == "Fixed V2 (static)"
-    assert "→" in by_id["arena_council_3stage_6h"]["model_label"]
-    assert by_id["arena_llm_gpt"]["model_label"]
+    assert by_id["arena_llm_gpt"]["model_label"] == "gpt-6.3-astra@xhigh"
+    assert by_id["arena_llm_gemini"]["model_label"] == "gemini-4-neon@high"
+    assert by_id["arena_llm_gemini_helium"]["model_label"] == "gemini-4-helium@high"
+    assert by_id["arena_llm_claude"]["model_label"] == "claude-opus-5-5"
+    assert by_id["arena_council_3stage_6h"]["model_label"] == "gpt-6.3-astra@xhigh → gemini-4-neon@high → claude-opus-5-5"
+    assert by_id["arena_ai_champion"]["model_label"] == "Auto Champion (Base V2)"
     assert isinstance(by_id["arena_llm_gpt"]["recent_decisions"], list)
 
 
@@ -445,6 +471,297 @@ def test_openai_responses_api_routing_and_tool_loop(monkeypatch: pytest.MonkeyPa
     assert res.input_tokens == 300
     assert res.output_tokens == 65
     assert res.parsed_json["action"] == "HOLD"
+
+
+def _seed_arena_summary_and_decision(
+    tmp_path: Path,
+    *,
+    profiles: dict[str, dict],
+    decisions: dict[str, dict],
+    audit_violations: dict[str, int] | None = None,
+) -> None:
+    from hl_quant.common.portfolio_store import cohort_summary_path
+
+    write_json_atomic(cohort_summary_path(tmp_path, AI_ARENA_COHORT), {"profiles": profiles})
+    for pid, dec in decisions.items():
+        dec_dir = tmp_path / "hl_ai_council" / "decisions" / pid
+        write_json_atomic(dec_dir / "latest.json", dec)
+        n_viol = (audit_violations or {}).get(pid, 0)
+        if n_viol > 0:
+            dec_dir.mkdir(parents=True, exist_ok=True)
+            lines = [json.dumps({"safety_passed": False}) for _ in range(n_viol)]
+            (dec_dir / "audit.jsonl").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def test_champion_selector_eligibility_and_anti_whiplash(tmp_path: Path) -> None:
+    from hl_quant.autopilot.ai_council.champion import select_arena_champion
+
+    now_ms = 1_800_000_000_000
+    hour_ms = 3_600_000
+    specs = load_portfolio_specs(REPO_CONFIG)
+    arms = cohort_arms(specs, AI_ARENA_COHORT)
+    champ_spec = arms["L"]
+    assert isinstance(champ_spec.policy, AiDecisionPolicy)
+    candidates = [s for s in specs if s.cohort == AI_ARENA_COHORT and s.id != champ_spec.id]
+    base_w = dict(champ_spec.policy.base_weights)
+    w_gpt = {
+        "hyperevm_yield_stack": 0.45,
+        "tier0_lending_reserve": 0.15,
+        "cex_dex_paper": 0.15,
+        "micro_alpha_paper": 0.02,
+        "promoted_alpha_pool_paper": 0.23,
+    }
+    w_neon = {
+        "hyperevm_yield_stack": 0.45,
+        "tier0_lending_reserve": 0.12,
+        "cex_dex_paper": 0.18,
+        "micro_alpha_paper": 0.05,
+        "promoted_alpha_pool_paper": 0.20,
+    }
+
+    def _prof(days: int, excess: float, dcost: float, dd: float = 0.2) -> dict:
+        return {
+            "daily_excess_usd": [1.0] * days,
+            "excess_usd": excess,
+            "double_cost_excess_usd": dcost,
+            "max_drawdown_pct": dd,
+        }
+
+    def _dec(weights: dict, *, valid_until: int = now_ms + hour_ms, safety_passed: bool = True, model: str = "m") -> dict:
+        return {
+            "valid_until_ms": valid_until,
+            "safety_passed": safety_passed,
+            "action": "REBALANCE",
+            "weights": weights,
+            "stages": [{"model": model}],
+        }
+
+    # 1. Collecting (< min_days) -> fallback to base_weights
+    _seed_arena_summary_and_decision(
+        tmp_path,
+        profiles={"A": _prof(10, 50.0, 40.0), "G": _prof(10, 120.0, 100.0)},
+        decisions={"arena_llm_gpt": _dec(w_gpt, model="gpt-6.3-astra@xhigh")},
+    )
+    sel = select_arena_champion(tmp_path, portfolio_id=champ_spec.id, policy=champ_spec.policy, candidate_specs=candidates, now_ms=now_ms)
+    assert sel.selected_portfolio_id is None
+    assert sel.fallback_reason == "fallback_collecting"
+    assert sel.weights == pytest.approx(base_w, abs=1e-6)
+
+    # 2. Below baseline arm A -> fallback_below_baseline
+    _seed_arena_summary_and_decision(
+        tmp_path,
+        profiles={"A": _prof(16, 150.0, 120.0), "G": _prof(16, 100.0, 80.0)},
+        decisions={"arena_llm_gpt": _dec(w_gpt, model="gpt-6.3-astra@xhigh")},
+    )
+    sel = select_arena_champion(tmp_path, portfolio_id=champ_spec.id, policy=champ_spec.policy, candidate_specs=candidates, now_ms=now_ms)
+    assert sel.selected_portfolio_id is None
+    assert sel.fallback_reason == "fallback_below_baseline"
+
+    # 3. Disqualify safety violation, high DD, non-positive 2x cost, and expired decision
+    _seed_arena_summary_and_decision(
+        tmp_path,
+        profiles={
+            "A": _prof(16, 50.0, 40.0),
+            "E": _prof(16, 200.0, 180.0, dd=0.2),  # safety violation in audit
+            "F": _prof(16, 200.0, 180.0, dd=0.8),  # DD > 0.5%
+            "K": _prof(16, 200.0, -5.0, dd=0.1),  # 2x cost <= 0
+            "G": _prof(16, 160.0, 140.0, dd=0.2),  # expired decision
+        },
+        decisions={
+            "arena_llm_gemini": _dec(w_neon, model="gemini-4-neon@high"),
+            "arena_llm_claude": _dec(w_gpt, model="claude-opus-5-5"),
+            "arena_llm_gemini_helium": _dec(w_neon, model="gemini-4-helium@high"),
+            "arena_llm_gpt": _dec(w_gpt, valid_until=now_ms - 1000, model="gpt-6.3-astra@xhigh"),
+        },
+        audit_violations={"arena_llm_gemini": 1},
+    )
+    sel = select_arena_champion(tmp_path, portfolio_id=champ_spec.id, policy=champ_spec.policy, candidate_specs=candidates, now_ms=now_ms)
+    assert sel.selected_portfolio_id is None
+    assert sel.fallback_reason == "fallback_below_baseline"
+
+    # 4. Initial selection picks highest eligible 2x cost excess
+    _seed_arena_summary_and_decision(
+        tmp_path,
+        profiles={
+            "A": _prof(16, 50.0, 40.0),
+            "G": _prof(16, 160.0, 140.0, dd=0.2),
+            "K": _prof(16, 140.0, 120.0, dd=0.1),
+        },
+        decisions={
+            "arena_llm_gpt": _dec(w_gpt, valid_until=now_ms + 300 * hour_ms, model="gpt-6.3-astra@xhigh"),
+            "arena_llm_gemini_helium": _dec(w_neon, valid_until=now_ms + 300 * hour_ms, model="gemini-4-helium@high"),
+        },
+    )
+    sel = select_arena_champion(tmp_path, portfolio_id=champ_spec.id, policy=champ_spec.policy, candidate_specs=candidates, now_ms=now_ms)
+    assert sel.selected_portfolio_id == "arena_llm_gpt"
+    assert sel.reason == "initial_selection"
+    assert sel.selected_model_label == "gpt-6.3-astra@xhigh"
+
+    # 5. Challenger inside cooldown or below hysteresis margin does NOT switch
+    _seed_arena_summary_and_decision(
+        tmp_path,
+        profiles={
+            "A": _prof(16, 50.0, 40.0),
+            "G": _prof(16, 160.0, 140.0, dd=0.2),
+            "K": _prof(16, 200.0, 180.0, dd=0.1),
+        },
+        decisions={
+            "arena_llm_gpt": _dec(w_gpt, valid_until=now_ms + 300 * hour_ms, model="gpt-6.3-astra@xhigh"),
+            "arena_llm_gemini_helium": _dec(w_neon, valid_until=now_ms + 300 * hour_ms, model="gemini-4-helium@high"),
+        },
+    )
+    sel_cd = select_arena_champion(
+        tmp_path, portfolio_id=champ_spec.id, policy=champ_spec.policy, candidate_specs=candidates, now_ms=now_ms + 24 * hour_ms
+    )
+    assert sel_cd.selected_portfolio_id == "arena_llm_gpt"
+    assert sel_cd.reason == "hysteresis_or_cooldown_hold"
+
+    # After cooldown, margin + 3 consecutive ticks switches to challenger
+    after_cd = now_ms + 170 * hour_ms
+    sel_c1 = select_arena_champion(tmp_path, portfolio_id=champ_spec.id, policy=champ_spec.policy, candidate_specs=candidates, now_ms=after_cd)
+    sel_c2 = select_arena_champion(tmp_path, portfolio_id=champ_spec.id, policy=champ_spec.policy, candidate_specs=candidates, now_ms=after_cd + 6 * hour_ms)
+    sel_c3 = select_arena_champion(tmp_path, portfolio_id=champ_spec.id, policy=champ_spec.policy, candidate_specs=candidates, now_ms=after_cd + 12 * hour_ms)
+    assert sel_c1.reason == "challenger_confirming" and sel_c1.selected_portfolio_id == "arena_llm_gpt"
+    assert sel_c2.reason == "challenger_confirming" and sel_c2.selected_portfolio_id == "arena_llm_gpt"
+    assert sel_c3.reason == "switched_to_challenger" and sel_c3.selected_portfolio_id == "arena_llm_gemini_helium"
+
+    # 6. Fast safety failover when incumbent becomes ineligible
+    _seed_arena_summary_and_decision(
+        tmp_path,
+        profiles={
+            "A": _prof(16, 50.0, 40.0),
+            "G": _prof(16, 160.0, 140.0, dd=0.2),
+            "K": _prof(16, 200.0, 180.0, dd=0.9),  # incumbent breached DD
+        },
+        decisions={
+            "arena_llm_gpt": _dec(w_gpt, valid_until=now_ms + 300 * hour_ms, model="gpt-6.3-astra@xhigh"),
+            "arena_llm_gemini_helium": _dec(w_neon, valid_until=now_ms + 300 * hour_ms, model="gemini-4-helium@high"),
+        },
+    )
+    sel_fo = select_arena_champion(
+        tmp_path, portfolio_id=champ_spec.id, policy=champ_spec.policy, candidate_specs=candidates, now_ms=after_cd + 13 * hour_ms
+    )
+    assert sel_fo.reason == "incumbent_ineligible_failover"
+    assert sel_fo.selected_portfolio_id == "arena_llm_gpt"
+
+
+def test_worker_three_passes_and_champion_bounded_tilt(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    now_ms = 1_765_021_600_000
+    market = {"closes": {"BTC": [100.0] * 75}, "mids": {"BTC": 100.0}, "funding": {}}
+    write_tick_snapshot(tmp_path, ts_ms=now_ms, market=market, cfg=AutopilotConfig())
+    write_json_atomic(
+        tmp_path / "hl_autopilot" / "state.json",
+        {"net_equity_usd": 250_000.0, "actual_weights": {"tier0_lending_reserve": 1.0}},
+    )
+    hold_w = {
+        "hyperevm_yield_stack": 0.45,
+        "tier0_lending_reserve": 0.15,
+        "cex_dex_paper": 0.15,
+        "micro_alpha_paper": 0.05,
+        "promoted_alpha_pool_paper": 0.20,
+    }
+    fake_clients = {
+        "gemini": _FakeLLMClient("gemini", "gemini-4-neon@high", {"action": "HOLD", "target_weights": hold_w, "confidence": 0.8}),
+        "claude": _FakeLLMClient("claude", "claude-opus-5-5", {"action": "HOLD", "target_weights": hold_w, "confidence": 0.8}),
+        "gpt": _FakeLLMClient("gpt", "gpt-6.3-astra@xhigh", {"action": "HOLD", "target_weights": hold_w, "confidence": 0.8}),
+    }
+    monkeypatch.setenv("HL_AI_COUNCIL_ALLOW_PRIMARY", "false")
+    out = run_ai_council_tick(tmp_path, config_root=REPO_CONFIG, now_ms=now_ms, force=True, clients=fake_clients)
+    assert out["status"] == "ok"
+    assert out["portfolios"]["arena_llm_gemini"]["status"] == "ok"
+    assert out["portfolios"]["arena_llm_gemini_helium"]["status"] == "ok"
+    assert out["portfolios"]["arena_ensemble_median"]["status"] == "ok"
+    assert out["portfolios"]["arena_council_3stage_6h"]["status"] == "ok"
+    assert out["portfolios"]["arena_ai_champion"]["status"] == "ok"
+    assert out["portfolios"]["arena_ai_champion"]["cost_usd"] == 0.0
+    assert "autopilot" not in out["portfolios"]
+
+    # Check bounded_tilt_max: 0.12 caps extreme champion weights against base_weights
+    champ_policy = cohort_arms(load_portfolio_specs(REPO_CONFIG), AI_ARENA_COHORT)["L"].policy
+    assert isinstance(champ_policy, AiDecisionPolicy)
+    extreme = {
+        "hyperevm_yield_stack": 0.85,
+        "tier0_lending_reserve": 0.05,
+        "cex_dex_paper": 0.0,
+        "micro_alpha_paper": 0.0,
+        "promoted_alpha_pool_paper": 0.10,
+    }
+    write_json_atomic(
+        tmp_path / "hl_ai_council" / "decisions" / "arena_ai_champion" / "latest.json",
+        {"valid_until_ms": now_ms + 60_000, "weights": extreme, "action": "REBALANCE", "packet_hash": "p1"},
+    )
+    sleeves = {k: {"active": True} for k in hold_w}
+    w_tilted, rec = champ_policy.allocate(
+        sleeves,
+        hold_w,
+        tier0_apr_pct=4.5,
+        min_tier0_weight=0.05,
+        data_root=tmp_path,
+        now_ms=now_ms,
+        current_weights=hold_w,
+    )
+    assert rec["fallback_reason"] is None
+    assert sum(w_tilted.values()) == pytest.approx(1.0, abs=1e-6)
+    # Yield stack anchored at 0.45 with +/-0.12 tilt is clamped 0.85 -> 0.57 (renorm 0.57 / 0.75 = 0.76)
+    # and cex_dex_paper is floored 0.0 -> 0.03 (renorm 0.03 / 0.75 = 0.04).
+    assert w_tilted["hyperevm_yield_stack"] == pytest.approx(0.57 / 0.75, abs=1e-4)
+    assert w_tilted["cex_dex_paper"] == pytest.approx(0.03 / 0.75, abs=1e-4)
+    assert w_tilted["promoted_alpha_pool_paper"] == pytest.approx(0.10 / 0.75, abs=1e-4)
+
+
+def test_worker_allow_primary_env_flag(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import shutil
+
+    cfg_dir = tmp_path / "cfg"
+    shutil.copytree(REPO_CONFIG, cfg_dir)
+    # Rewrite only the temp copy's autopilot.yaml to use ai_decision with explicit limits
+    auto_yaml = cfg_dir / "portfolios" / "autopilot.yaml"
+    text = auto_yaml.read_text(encoding="utf-8")
+    new_alloc = (
+        "allocator:\n"
+        "  type: ai_decision\n"
+        "  name: ai_primary_test\n"
+        "  params:\n"
+        "    strategy_kind: champion\n"
+        "    model_id: ai_champion\n"
+        "    cadence_hours: 6.0\n"
+        "    decision_ttl_hours: 18.0\n"
+        "    bounded_tilt_max: 0.12\n"
+        "    base_weights:\n"
+        "      hyperevm_yield_stack: 0.40\n"
+        "      tier0_lending_reserve: 0.05\n"
+        "      cex_dex_paper: 0.15\n"
+        "      micro_alpha_paper: 0.05\n"
+        "      promoted_alpha_pool_paper: 0.35\n"
+    )
+    auto_yaml.write_text(text.split("allocator:\n", 1)[0] + new_alloc, encoding="utf-8")
+
+    now_ms = 1_765_021_600_000
+    market = {"closes": {"BTC": [100.0] * 75}, "mids": {"BTC": 100.0}, "funding": {}}
+    write_tick_snapshot(tmp_path, ts_ms=now_ms, market=market, cfg=AutopilotConfig())
+    write_json_atomic(
+        tmp_path / "hl_autopilot" / "state.json",
+        {"net_equity_usd": 250_000.0, "actual_weights": {"tier0_lending_reserve": 1.0}},
+    )
+    hold_w = {
+        "hyperevm_yield_stack": 0.40,
+        "tier0_lending_reserve": 0.05,
+        "cex_dex_paper": 0.15,
+        "micro_alpha_paper": 0.05,
+        "promoted_alpha_pool_paper": 0.35,
+    }
+    fake_clients = {
+        "gemini": _FakeLLMClient("gemini", "gemini-4-neon@high", {"action": "HOLD", "target_weights": hold_w, "confidence": 0.8}),
+    }
+
+    monkeypatch.setenv("HL_AI_COUNCIL_ALLOW_PRIMARY", "false")
+    out_off = run_ai_council_tick(tmp_path, config_root=cfg_dir, now_ms=now_ms, force=True, clients=fake_clients)
+    assert "autopilot" not in out_off["portfolios"]
+
+    monkeypatch.setenv("HL_AI_COUNCIL_ALLOW_PRIMARY", "true")
+    out_on = run_ai_council_tick(tmp_path, config_root=cfg_dir, now_ms=now_ms, force=True, clients=fake_clients)
+    assert out_on["portfolios"]["autopilot"]["status"] == "ok"
+    assert (tmp_path / "hl_ai_council" / "decisions" / "autopilot" / "latest.json").is_file()
 
 
 def test_effort_specs_and_gemini4_native_tool_calling(monkeypatch: pytest.MonkeyPatch) -> None:

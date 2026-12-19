@@ -19,6 +19,8 @@ const PALETTE = [
   "#fb923c",
   "#e879f9",
   "#94a3b8",
+  "#84cc16",
+  "#06b6d4",
 ];
 
 type ArenaFilter = "all" | "ai" | "baselines";
@@ -42,6 +44,8 @@ function strategyKindLabel(kind: string, t: (en: string, ru: string) => string):
       return t("Median Blend", "Медиана");
     case "council_3stage":
       return t("3-Stage Council", "Ансамбль 3 ст.");
+    case "champion":
+      return t("Auto Champion", "Авто-чемпион");
     case "fixed":
       return t("Baseline (fixed)", "Бейзлайн");
     default:

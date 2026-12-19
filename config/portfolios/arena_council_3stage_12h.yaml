@@ -11,6 +11,10 @@ allocator:
   params:
     strategy_kind: council_3stage
     model_id: council_12h
+    stage_models:
+      - "gpt:gpt-6.3-astra@xhigh"
+      - "gemini:gemini-4-neon@high"
+      - "claude:claude-opus-5-5"
     cadence_hours: 12.0
     decision_ttl_hours: 30.0
     base_weights:
