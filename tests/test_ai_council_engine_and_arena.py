@@ -440,3 +440,89 @@ def test_openai_responses_api_routing_and_tool_loop(monkeypatch: pytest.MonkeyPa
     assert res.input_tokens == 300
     assert res.output_tokens == 65
     assert res.parsed_json["action"] == "HOLD"
+
+
+def test_effort_specs_and_gemini4_native_tool_calling(monkeypatch: pytest.MonkeyPatch) -> None:
+    from hl_quant.autopilot.ai_council import providers as prov_mod
+
+    assert prov_mod.parse_model_spec_with_effort("gpt:gpt-6.3-astra@xhigh") == ("gpt", "gpt-6.3-astra", "xhigh")
+    assert prov_mod.parse_model_spec_with_effort("gemini:gemini-4-neon@high") == ("gemini", "gemini-4-neon", "high")
+    assert prov_mod.parse_model_spec("gpt:gpt-6.3-astra@xhigh") == ("gpt", "gpt-6.3-astra")
+    assert prov_mod.DEFAULT_MODELS["gemini"] == "gemini-4-neon"
+    assert prov_mod.MAX_TOOL_ROUNDS >= 12
+
+    seen: list[dict] = []
+    pkt = _packet()
+    hold_w = {s.sleeve_id: s.current_weight for s in pkt.sleeves}
+
+    class _FakeResp:
+        def __init__(self, payload: dict) -> None:
+            self._payload = payload
+            self.status_code = 200
+            self.text = json.dumps(payload)
+
+        def raise_for_status(self) -> None:
+            return None
+
+        def json(self) -> dict:
+            return self._payload
+
+    class _FakeClient:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def post(self, url: str, headers: dict, json: dict) -> _FakeResp:  # noqa: A002
+            import copy
+
+            del url, headers
+            seen.append(copy.deepcopy(json))
+            if len(seen) == 1:
+                return _FakeResp(
+                    {
+                        "usageMetadata": {"promptTokenCount": 100, "candidatesTokenCount": 20, "thoughtsTokenCount": 30},
+                        "candidates": [
+                            {
+                                "content": {
+                                    "parts": [
+                                        {
+                                            "functionCall": {
+                                                "id": "fc_42",
+                                                "name": "simulate_allocation",
+                                                "args": {"candidate_weights": hold_w},
+                                            }
+                                        }
+                                    ]
+                                }
+                            }
+                        ],
+                    }
+                )
+            final_txt = __import__("json").dumps({"action": "HOLD", "target_weights": hold_w, "confidence": 0.9})
+            return _FakeResp(
+                {
+                    "usageMetadata": {"promptTokenCount": 150, "candidatesTokenCount": 25, "thoughtsTokenCount": 10},
+                    "candidates": [
+                        {
+                            "content": {
+                                "parts": [
+                                    {"text": "internal thought", "thought": True},
+                                    {"text": final_txt},
+                                ]
+                            }
+                        }
+                    ],
+                }
+            )
+
+    monkeypatch.setattr(prov_mod, "make_client", lambda **kw: _FakeClient())
+    cli = prov_mod.GeminiClient("gemini", "gemini-4-neon", "fake-key", reasoning_effort="high")
+    res = cli.generate_with_tools(system_prompt="sys", user_prompt="usr", toolset=QuantToolset(pkt))
+    assert res.error is None
+    assert "parametersJsonSchema" in seen[0]["tools"][0]["function_declarations"][0]
+    assert seen[0]["generationConfig"]["thinkingConfig"]["thinkingLevel"] == "HIGH"
+    assert seen[1]["contents"][-1]["parts"][0]["functionResponse"]["id"] == "fc_42"
+    assert res.parsed_json["action"] == "HOLD"
+    assert res.output_tokens == 85  # candidates + thoughts tokens

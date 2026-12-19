@@ -19,9 +19,9 @@ from hl_quant.common.degradation import note_degraded
 from hl_quant.common.env import env_str
 from hl_quant.common.http import make_client
 
-MAX_TOOL_ROUNDS = 6
+MAX_TOOL_ROUNDS = 12
 DEFAULT_MODELS: dict[str, str] = {
-    "gemini": "gemini-2.5-pro",
+    "gemini": "gemini-4-neon",
     "claude": "claude-sonnet-4-6",
     "gpt": "gpt-5.4",
 }
@@ -134,9 +134,13 @@ def supports_temperature(provider: str, model: str) -> bool:
     return True
 
 
-def parse_model_spec(spec: str) -> tuple[str, str | None]:
-    """Parse ``provider`` or ``provider:model`` into ``(canonical_provider, explicit_model)``."""
+def parse_model_spec_with_effort(spec: str) -> tuple[str, str | None, str | None]:
+    """Parse ``provider[:model][@effort]`` into ``(canonical_provider, explicit_model, effort)``."""
     raw = spec.strip()
+    effort: str | None = None
+    if "@" in raw:
+        raw, effort_raw = raw.rsplit("@", 1)
+        effort = effort_raw.strip().lower() or None
     if ":" in raw:
         prov_raw, model_raw = raw.split(":", 1)
         prov = prov_raw.strip().lower()
@@ -145,7 +149,13 @@ def parse_model_spec(spec: str) -> tuple[str, str | None]:
         prov = raw.lower()
         model = None
     alias_map = {"openai": "gpt", "anthropic": "claude", "google": "gemini"}
-    return alias_map.get(prov, prov), model
+    return alias_map.get(prov, prov), model, effort
+
+
+def parse_model_spec(spec: str) -> tuple[str, str | None]:
+    """Parse ``provider`` or ``provider:model`` (stripping optional ``@effort``)."""
+    prov, model, _effort = parse_model_spec_with_effort(spec)
+    return prov, model
 
 
 def _is_temperature_rejection(resp: Any) -> bool:
@@ -244,11 +254,20 @@ def _openai_tool_schemas() -> list[dict[str, Any]]:
 
 
 class _BaseHttpLLMClient:
-    def __init__(self, provider: str, model: str, api_key: str, *, timeout_s: float = 60.0) -> None:
+    def __init__(
+        self,
+        provider: str,
+        model: str,
+        api_key: str,
+        *,
+        timeout_s: float = 90.0,
+        reasoning_effort: str | None = None,
+    ) -> None:
         self.provider = provider
         self.model = model
         self._api_key = api_key
         self._timeout_s = timeout_s
+        self._reasoning_effort = reasoning_effort
 
     def _run_tool(self, fn_map: dict[str, Callable[..., dict[str, Any]]], name: str, args: dict[str, Any]) -> tuple[dict[str, Any], ToolCallRecord]:
         fn = fn_map.get(name)
@@ -295,6 +314,8 @@ class OpenAIClient(_BaseHttpLLMClient):
                     }
                     if prev_id:
                         payload["previous_response_id"] = prev_id
+                    if self._reasoning_effort:
+                        payload["reasoning"] = {"effort": self._reasoning_effort}
                     if send_temp:
                         payload["temperature"] = 0.1
                     resp = client.post(
@@ -578,7 +599,7 @@ class AnthropicClient(_BaseHttpLLMClient):
 
 
 class GeminiClient(_BaseHttpLLMClient):
-    """Google Gemini generateContent client with function calling."""
+    """Google Gemini generateContent client with native JSON Schema function calling & thinkingLevel."""
 
     def generate_with_tools(
         self,
@@ -594,7 +615,7 @@ class GeminiClient(_BaseHttpLLMClient):
             {
                 "name": t["function"]["name"],
                 "description": t["function"]["description"],
-                "parameters": t["function"]["parameters"],
+                "parametersJsonSchema": t["function"]["parameters"],
             }
             for t in _openai_tool_schemas()
         ]
@@ -604,31 +625,42 @@ class GeminiClient(_BaseHttpLLMClient):
         out_tok = 0
         content = ""
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{self.model}:generateContent"
+        gen_cfg: dict[str, Any] = {}
+        if self._reasoning_effort:
+            gen_cfg["thinkingConfig"] = {"thinkingLevel": self._reasoning_effort.upper()}
+        elif not self.model.lower().startswith("gemini-4"):
+            gen_cfg["temperature"] = 0.1
         try:
             with make_client(timeout=self._timeout_s, retries=0) as client:
                 for _ in range(max_rounds):
+                    req_body: dict[str, Any] = {
+                        "system_instruction": {"parts": [{"text": system_prompt}]},
+                        "contents": contents,
+                        "tools": [{"function_declarations": decls}],
+                    }
+                    if gen_cfg:
+                        req_body["generationConfig"] = gen_cfg
                     resp = client.post(
                         url,
                         headers={"x-goog-api-key": self._api_key, "Content-Type": "application/json"},
-                        json={
-                            "system_instruction": {"parts": [{"text": system_prompt}]},
-                            "contents": contents,
-                            "tools": [{"function_declarations": decls}],
-                            "generationConfig": {"temperature": 0.1},
-                        },
+                        json=req_body,
                     )
                     resp.raise_for_status()
                     data = resp.json()
                     meta = data.get("usageMetadata") or {}
                     in_tok += int(meta.get("promptTokenCount") or 0)
-                    out_tok += int(meta.get("candidatesTokenCount") or 0)
+                    out_tok += int(meta.get("candidatesTokenCount") or 0) + int(meta.get("thoughtsTokenCount") or 0)
                     cand = (data.get("candidates") or [{}])[0]
                     model_content = cand.get("content") or {}
                     parts = model_content.get("parts") or []
                     contents.append({"role": "model", "parts": parts})
                     calls = [p["functionCall"] for p in parts if isinstance(p, dict) and "functionCall" in p]
                     if not calls:
-                        content = "\n".join(str(p.get("text") or "") for p in parts if isinstance(p, dict) and "text" in p)
+                        content = "\n".join(
+                            str(p.get("text") or "")
+                            for p in parts
+                            if isinstance(p, dict) and "text" in p and not p.get("thought")
+                        )
                         break
                     resp_parts: list[dict[str, Any]] = []
                     for fc in calls:
@@ -636,7 +668,10 @@ class GeminiClient(_BaseHttpLLMClient):
                         args = fc.get("args") if isinstance(fc.get("args"), dict) else {}
                         res, rec = self._run_tool(fn_map, name, args)
                         tool_records.append(rec)
-                        resp_parts.append({"functionResponse": {"name": name, "response": {"result": res}}})
+                        fr: dict[str, Any] = {"name": name, "response": {"result": res}}
+                        if fc.get("id"):
+                            fr["id"] = fc["id"]
+                        resp_parts.append({"functionResponse": fr})
                     contents.append({"role": "user", "parts": resp_parts})
         except Exception as exc:  # noqa: BLE001 - provider errors are captured for fail-safe hold
             return LLMCallResult(
@@ -663,32 +698,37 @@ class GeminiClient(_BaseHttpLLMClient):
         )
 
 
-def _make_client_for_provider(provider: str, model_override: str | None = None) -> LLMClient | None:
+def _make_client_for_provider(
+    provider: str,
+    model_override: str | None = None,
+    *,
+    reasoning_effort: str | None = None,
+) -> LLMClient | None:
     if provider == "gemini":
         key = env_str("HL_AI_COUNCIL_GEMINI_API_KEY")
         if not key:
             return None
         model = model_override or env_str("HL_AI_COUNCIL_GEMINI_MODEL", DEFAULT_MODELS["gemini"])
-        return GeminiClient("gemini", model, key)
+        return GeminiClient("gemini", model, key, reasoning_effort=reasoning_effort)
     if provider == "claude":
         key = env_str("HL_AI_COUNCIL_ANTHROPIC_API_KEY")
         if not key:
             return None
         model = model_override or env_str("HL_AI_COUNCIL_CLAUDE_MODEL", DEFAULT_MODELS["claude"])
-        return AnthropicClient("claude", model, key)
+        return AnthropicClient("claude", model, key, reasoning_effort=reasoning_effort)
     if provider == "gpt":
         key = env_str("HL_AI_COUNCIL_OPENAI_API_KEY")
         if not key:
             return None
         model = model_override or env_str("HL_AI_COUNCIL_GPT_MODEL", DEFAULT_MODELS["gpt"])
-        return OpenAIClient("gpt", model, key)
+        return OpenAIClient("gpt", model, key, reasoning_effort=reasoning_effort)
     return None
 
 
 def build_client_for_spec(spec: str) -> LLMClient | None:
-    """Build an LLM client for ``provider`` or ``provider:model`` using env keys (never logged)."""
-    provider, model_override = parse_model_spec(spec)
-    return _make_client_for_provider(provider, model_override=model_override)
+    """Build an LLM client for ``provider[:model][@effort]`` using env keys (never logged)."""
+    provider, model_override, effort = parse_model_spec_with_effort(spec)
+    return _make_client_for_provider(provider, model_override=model_override, reasoning_effort=effort)
 
 
 def build_configured_clients() -> dict[str, LLMClient]:

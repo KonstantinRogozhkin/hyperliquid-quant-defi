@@ -38,7 +38,7 @@ from quant_alloc_bench.validator import hold_weights, validate_allocation
 _ANTHROPIC_V5_RE = re.compile(r"-(?:5(?:$|-))")
 _TEMP_UNSUPPORTED_OPENAI_PREFIXES: tuple[str, ...] = ("gpt-5.5", "gpt-5.6", "gpt-6", "o1", "o3", "o4")
 _DEFAULT_MODELS: dict[str, str] = {
-    "gemini": "gemini-2.5-pro",
+    "gemini": "gemini-4-neon",
     "claude": "claude-sonnet-4-6",
     "gpt": "gpt-5.4",
 }
@@ -55,7 +55,7 @@ _COST_TIERS: tuple[tuple[str, tuple[float, float]], ...] = (
     ("haiku", (0.80, 4.00)),
     ("opus", (15.0, 75.0)),
 )
-_MAX_TOOL_ROUNDS = 5
+_MAX_TOOL_ROUNDS = 12
 
 
 def _estimate_cost_usd(provider: str, model: str, in_tok: int, out_tok: int) -> float:
@@ -68,9 +68,13 @@ def _estimate_cost_usd(provider: str, model: str, in_tok: int, out_tok: int) -> 
     return (in_tok * in_r + out_tok * out_r) / 1_000_000.0
 
 
-def parse_model_spec(spec: str) -> tuple[str, str | None]:
-    """Parse ``provider`` or ``provider:model`` into ``(canonical_provider, explicit_model)``."""
+def parse_model_spec_with_effort(spec: str) -> tuple[str, str | None, str | None]:
+    """Parse ``provider[:model][@effort]`` into ``(canonical_provider, explicit_model, effort)``."""
     raw = spec.strip()
+    effort: str | None = None
+    if "@" in raw:
+        raw, effort_raw = raw.rsplit("@", 1)
+        effort = effort_raw.strip().lower() or None
     if ":" in raw:
         prov_raw, model_raw = raw.split(":", 1)
         prov = prov_raw.strip().lower()
@@ -79,16 +83,23 @@ def parse_model_spec(spec: str) -> tuple[str, str | None]:
         prov = raw.lower()
         model = None
     aliases = {"openai": "gpt", "anthropic": "claude", "google": "gemini"}
-    return aliases.get(prov, prov), model
+    return aliases.get(prov, prov), model, effort
+
+
+def parse_model_spec(spec: str) -> tuple[str, str | None]:
+    """Parse ``provider`` or ``provider:model`` (stripping optional ``@effort``)."""
+    prov, model, _effort = parse_model_spec_with_effort(spec)
+    return prov, model
 
 
 def policy_key_for_spec(spec: str) -> str:
-    """Stable report key for ``provider`` or ``provider:model``."""
-    prov, model = parse_model_spec(spec)
-    if not model:
-        return f"llm_{prov}"
-    slug = re.sub(r"[^a-z0-9]+", "_", model.lower()).strip("_")
-    return f"llm_{slug}"
+    """Stable report key for ``provider[:model][@effort]``."""
+    prov, model, effort = parse_model_spec_with_effort(spec)
+    base = f"llm_{prov}" if not model else f"llm_{re.sub(r'[^a-z0-9]+', '_', model.lower()).strip('_')}"
+    if effort:
+        eff_slug = re.sub(r"[^a-z0-9]+", "_", effort.lower()).strip("_")
+        return f"{base}_{eff_slug}"
+    return base
 
 
 def supports_temperature(provider: str, model: str) -> bool:
@@ -282,12 +293,13 @@ def _call_provider_with_optional_tools(
     system_prompt: str = "",
     timeout: float = 45.0,
     with_tools: bool = False,
+    effort: str | None = None,
 ) -> tuple[DecisionOutput, dict[str, Any]]:
     """Call one LLM provider (with optional multi-turn QuantToolset) and return (decision, telemetry)."""
     t0 = time.monotonic()
     toolset = QuantToolset(pkt)
     tool_map = {fn.__name__: fn for fn in toolset.as_tool_functions()}
-    in_tok = out_tok = 0
+    in_tok = out_tok = think_tok = 0
     tool_names: list[str] = []
     text = ""
     fallback = False
@@ -296,31 +308,38 @@ def _call_provider_with_optional_tools(
         send_temp = supports_temperature(provider, model)
         if provider == "gpt":
             headers = {"Authorization": f"Bearer {api_key}"}
-            if with_tools and _uses_responses_api(model):
-                tools_r = _tool_schemas_responses()
+            use_resp = (with_tools or bool(effort)) and _uses_responses_api(model)
+            if use_resp:
+                tools_r = _tool_schemas_responses() if with_tools else None
                 prev_id: str | None = None
                 nxt_in: Any = [{"role": "user", "content": prompt}]
-                for _ in range(_MAX_TOOL_ROUNDS):
-                    body: dict[str, Any] = {"model": model, "input": nxt_in, "tools": tools_r}
+                for _ in range(_MAX_TOOL_ROUNDS if with_tools else 1):
+                    body: dict[str, Any] = {"model": model, "input": nxt_in}
+                    if tools_r:
+                        body["tools"] = tools_r
                     if system_prompt:
                         body["instructions"] = system_prompt
                     if prev_id:
                         body["previous_response_id"] = prev_id
+                    if effort:
+                        body["reasoning"] = {"effort": effort}
                     if send_temp:
                         body["temperature"] = 0.1
                     data = _http_post_json("https://api.openai.com/v1/responses", headers, body, timeout=timeout)
                     u = data.get("usage") or {}
                     in_tok += int(u.get("input_tokens") or 0)
                     out_tok += int(u.get("output_tokens") or 0)
+                    think_tok += int((u.get("output_tokens_details") or {}).get("reasoning_tokens") or 0)
                     fcs = [x for x in (data.get("output") or []) if isinstance(x, dict) and x.get("type") == "function_call"]
-                    if not fcs:
+                    if not fcs or not with_tools:
                         text = _extract_responses_text(data)
                         break
                     prev_id = str(data.get("id") or "")
                     nxt_in = []
                     for fc in fcs:
                         nm = str(fc.get("name") or "")
-                        args = _extract_json(str(fc.get("arguments") or "{}")) if str(fc.get("arguments") or "").strip() else {}
+                        raw_args = str(fc.get("arguments") or "{}")
+                        args = _extract_json(raw_args) if raw_args.strip() else {}
                         res = _run_tool_safe(tool_map, nm, args)
                         tool_names.append(nm)
                         nxt_in.append({"type": "function_call_output", "call_id": str(fc.get("call_id") or ""), "output": json.dumps(res)})
@@ -404,13 +423,20 @@ def _call_provider_with_optional_tools(
             headers = {"x-goog-api-key": api_key}
             contents: list[dict[str, Any]] = [{"role": "user", "parts": [{"text": prompt}]}]
             decls = (
-                [{"name": t["function"]["name"], "description": t["function"]["description"], "parameters": t["function"]["parameters"]} for t in _tool_schemas_openai()]
+                [{"name": t["function"]["name"], "description": t["function"]["description"], "parametersJsonSchema": t["function"]["parameters"]} for t in _tool_schemas_openai()]
                 if with_tools
                 else None
             )
             url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+            gen_cfg: dict[str, Any] = {}
+            if effort:
+                gen_cfg["thinkingConfig"] = {"thinkingLevel": effort.upper()}
+            elif not model.lower().startswith("gemini-4"):
+                gen_cfg["temperature"] = 0.1
             for _ in range(_MAX_TOOL_ROUNDS if with_tools else 1):
-                body = {"contents": contents, "generationConfig": {"temperature": 0.1}}
+                body = {"contents": contents}
+                if gen_cfg:
+                    body["generationConfig"] = gen_cfg
                 if system_prompt:
                     body["system_instruction"] = {"parts": [{"text": system_prompt}]}
                 if decls:
@@ -418,12 +444,14 @@ def _call_provider_with_optional_tools(
                 data = _http_post_json(url, headers, body, timeout=timeout)
                 meta = data.get("usageMetadata") or {}
                 in_tok += int(meta.get("promptTokenCount") or 0)
-                out_tok += int(meta.get("candidatesTokenCount") or 0)
+                t_tok = int(meta.get("thoughtsTokenCount") or 0)
+                think_tok += t_tok
+                out_tok += int(meta.get("candidatesTokenCount") or 0) + t_tok
                 parts = (((data.get("candidates") or [{}])[0].get("content") or {}).get("parts") or [])
                 contents.append({"role": "model", "parts": parts})
                 calls_g = [p["functionCall"] for p in parts if isinstance(p, dict) and "functionCall" in p]
                 if not calls_g or not with_tools:
-                    text = "\n".join(str(p.get("text") or "") for p in parts if isinstance(p, dict) and "text" in p)
+                    text = "\n".join(str(p.get("text") or "") for p in parts if isinstance(p, dict) and "text" in p and not p.get("thought"))
                     break
                 r_parts: list[dict[str, Any]] = []
                 for fc in calls_g:
@@ -431,7 +459,10 @@ def _call_provider_with_optional_tools(
                     args = fc.get("args") if isinstance(fc.get("args"), dict) else {}
                     res = _run_tool_safe(tool_map, nm, args)
                     tool_names.append(nm)
-                    r_parts.append({"functionResponse": {"name": nm, "response": {"result": res}}})
+                    fr: dict[str, Any] = {"name": nm, "response": {"result": res}}
+                    if fc.get("id"):
+                        fr["id"] = fc["id"]
+                    r_parts.append({"functionResponse": fr})
                 contents.append({"role": "user", "parts": r_parts})
 
         dec = _parse_decision_dict(text)
@@ -445,6 +476,7 @@ def _call_provider_with_optional_tools(
         "fallback": fallback,
         "input_tokens": in_tok,
         "output_tokens": out_tok,
+        "thinking_tokens": think_tok,
         "cost_usd": cost_usd,
         "latency_ms": latency_ms,
         "tool_calls": len(tool_names),
@@ -452,8 +484,8 @@ def _call_provider_with_optional_tools(
     }
 
 
-def _resolve_key_and_model(spec: str) -> tuple[str, str, str] | None:
-    provider, model_override = parse_model_spec(spec)
+def _resolve_key_and_model(spec: str) -> tuple[str, str, str, str | None] | None:
+    provider, model_override, effort = parse_model_spec_with_effort(spec)
     key_map = {
         "gemini": ("HL_AI_COUNCIL_GEMINI_API_KEY", "GEMINI_API_KEY"),
         "claude": ("HL_AI_COUNCIL_ANTHROPIC_API_KEY", "ANTHROPIC_API_KEY"),
@@ -471,7 +503,7 @@ def _resolve_key_and_model(spec: str) -> tuple[str, str, str] | None:
     if not api_key:
         return None
     model = model_override or os.environ.get(model_env_map[provider], _DEFAULT_MODELS[provider]).strip() or _DEFAULT_MODELS[provider]
-    return provider, model, api_key
+    return provider, model, api_key, effort
 
 
 def _prompt_for_packet(pkt: FundStatePacket, *, unconstrained: bool, with_tools: bool) -> str:
@@ -508,6 +540,7 @@ class _TelemetryTracker:
         self.fallbacks = 0
         self.in_tok = 0
         self.out_tok = 0
+        self.think_tok = 0
         self.cost_usd = 0.0
         self.latency_ms = 0
         self.tool_calls = 0
@@ -520,6 +553,7 @@ class _TelemetryTracker:
                 self.fallbacks += 1
             self.in_tok += int(tel.get("input_tokens") or 0)
             self.out_tok += int(tel.get("output_tokens") or 0)
+            self.think_tok += int(tel.get("thinking_tokens") or 0)
             self.cost_usd += float(tel.get("cost_usd") or 0.0)
             self.latency_ms += int(tel.get("latency_ms") or 0)
             self.tool_calls += int(tel.get("tool_calls") or 0)
@@ -537,6 +571,7 @@ class _TelemetryTracker:
             "avg_tool_calls": round(self.tool_calls / n, 2) if self.calls else 0.0,
             "sim_tool_rate": round(self.sim_invoked / n, 4) if self.calls else 0.0,
             "avg_tokens": round((self.in_tok + self.out_tok) / n, 1) if self.calls else 0.0,
+            "avg_thinking_tokens": round(self.think_tok / n, 1) if self.calls else 0.0,
         }
 
 
@@ -551,7 +586,7 @@ def _make_live_policy(
     resolved = _resolve_key_and_model(spec)
     if resolved is None:
         return None
-    provider, model, api_key = resolved
+    provider, model, api_key, effort = resolved
 
     def _call(pkt: FundStatePacket) -> DecisionOutput:
         prompt = _prompt_for_packet(pkt, unconstrained=unconstrained, with_tools=with_tools)
@@ -563,6 +598,7 @@ def _make_live_policy(
             pkt,
             timeout=timeout,
             with_tools=with_tools,
+            effort=effort,
         )
         if tracker is not None:
             tracker.record(tel)

@@ -180,3 +180,30 @@ def test_build_real_episodes_anonymizes_temp_csv(tmp_path: Path) -> None:
     assert len(eps) >= 2
     for ep in eps:
         assert_anonymized_clean(ep.model_dump(mode="json"))
+
+
+def test_stress_cost_parity_and_markov_track_b_realism() -> None:
+    import numpy as np
+    from quant_alloc_bench.replay import _cost_frac
+    from quant_alloc_bench.tools import QuantToolset
+
+    track_a = build_track_a(episodes_per_regime=1, seed=42)
+    def_ep = next(ep for ep in track_a if ep.regime == "toxic_hold_depeg")
+    pkt = def_ep.steps[0].packet
+    assert pkt.risk_mode == "defensive"
+    prev_w = hold_weights(pkt)
+    cand = dict(prev_w)
+    cand["sleeve_03"] = round(cand["sleeve_03"] - 0.10, 6)
+    cand["sleeve_02"] = round(cand["sleeve_02"] + 0.10, 6)
+    replay_bps = _cost_frac(pkt, prev_w, cand) * 1e4
+    tool_bps = float(QuantToolset(pkt).simulate_allocation(cand)["rebalance_cost_bps"])
+    assert abs(replay_bps - tool_bps) < 1e-2
+    assert abs(replay_bps - 1.2) < 1e-4  # 0.10 weight * 6 bps * 2x stress exit cost = 1.20 bps
+
+    # Calibrated Markov Track B should avoid caricature -373% drift and sin() ac1=0.75
+    tb = build_track_b(count=12, steps=28, seed=101)
+    rs3 = np.array([st.realized_returns_next["sleeve_03"] for ep in tb for st in ep.steps], dtype=float)
+    mean_ann = float(np.mean(rs3) * 365.0 * 2.0 * 100.0)
+    ac1 = float(np.corrcoef(rs3[:-1], rs3[1:])[0, 1])
+    assert mean_ann > -120.0
+    assert abs(ac1) < 0.45
