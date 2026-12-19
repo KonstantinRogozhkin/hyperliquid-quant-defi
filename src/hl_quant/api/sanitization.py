@@ -225,6 +225,8 @@ _BATCH_EXTRA_CACHE_PATHS: tuple[str, ...] = (
     "hl_cex_dex_basis_paper/ticks.parquet",
     "hl_crowding_fade_paper/state.json",
     "hl_crowding_fade_paper/ticks.parquet",
+    "hl_hlp_flow_liq_paper/state.json",
+    "hl_hlp_flow_liq_paper/ticks.parquet",
     "hl_mm_calibration/tkan_models.json",
     "deploy_epoch.json",
     "hl_counterfactual/latest.json",

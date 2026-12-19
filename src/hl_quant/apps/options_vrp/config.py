@@ -23,6 +23,11 @@ class OptionsVrpConfig:
     long_gamma_max_vrp_spread_vol_pts: float = -10.0
     long_gamma_max_iv_rv_ratio: float = 0.82
     long_gamma_max_premium_nav_share: float = 0.04
+    enable_calendar_spread: bool = True
+    calendar_back_min_dte_days: float = 14.0
+    calendar_back_max_dte_days: float = 35.0
+    calendar_min_term_spread_vol_pts: float = 12.0
+    calendar_max_debit_nav_share: float = 0.04
     short_delta_target: float = 0.22
     wing_delta_target: float = 0.05
     max_nav_margin_util: float = 0.50

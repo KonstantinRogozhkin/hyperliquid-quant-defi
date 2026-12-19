@@ -2499,6 +2499,24 @@
           "net_pnl_usd": 50.0
         }
       ]
+    },
+    "hl_hlp_flow_liq_paper/state.json": {
+      "strategy_id": "hlp_flow_liq_paper",
+      "starting_capital_usd": 50000.0,
+      "equity_usd": 50000.0,
+      "positions": [
+        {
+          "coin": "BTC",
+          "side": "long",
+          "qty": 0.05,
+          "mark_px": 60000.0,
+          "notional_usd": 3000.0,
+          "signed_notional_usd": 3000.0,
+          "target_weight": 0.06,
+          "funding_apr_pct": 10.0,
+          "net_pnl_usd": 15.0
+        }
+      ]
     }
   },
   "parquet": {

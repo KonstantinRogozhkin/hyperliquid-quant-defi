@@ -40,5 +40,12 @@ class CexDexBasisConfig:
     max_dd_stop_pct: float = 5.0
     tier0_idle_apr_pct: float = 4.5
     min_tick_interval_ms: int = 300_000
+    require_multi_venue_consensus: bool = True
+    consensus_min_venues: int = 2
+    min_consensus_basis_bps: float = 10.0
+    max_venue_vs_median_bps: float = 25.0
+    funding_alignment_horizon_hours: float = 8.0
+    max_funding_boost_bps: float = 15.0
+    min_aligned_funding_apr_pct: float = -150.0
     enabled_venues: tuple[str, ...] = DEFAULT_CEX_VENUES
     strategy_id: str = STRATEGY_ID

@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 import math
 from pathlib import Path
+import statistics
 from typing import Any, Callable
 
 import httpx
@@ -262,8 +263,21 @@ def run_cex_dex_basis_paper_tick(
             closed_cnt += 1
         kept_positions = []
 
-    # 4. Scan new basis dislocations across all venues
+    # 4. Scan new basis dislocations across all venues (multi-venue consensus + funding alignment)
+    cex_marks_by_coin: dict[str, list[float]] = {}
+    for vmap in eff_cex.values():
+        for coin, cq in vmap.items():
+            if cq["mark_px"] > 0.0 and cq["day_vol_usd"] >= eff_cfg.min_cex_vol_usd:
+                cex_marks_by_coin.setdefault(coin, []).append(cq["mark_px"])
+    median_cex_by_coin: dict[str, tuple[float, int]] = {
+        coin: (statistics.median(marks), len(marks))
+        for coin, marks in cex_marks_by_coin.items()
+        if len(marks) >= eff_cfg.consensus_min_venues
+    }
+
     candidates: list[dict[str, Any]] = []
+    consensus_rejected = 0
+    funding_rejected = 0
     held_coins = {str(p.get("coin") or "").upper() for p in kept_positions}
     for venue, vmap in eff_cex.items():
         for coin, cq in vmap.items():
@@ -277,19 +291,49 @@ def run_cex_dex_basis_paper_tick(
             basis_bps = (hq["mark_px"] - cq["mark_px"]) / cq["mark_px"] * 1e4
             if abs(basis_bps) < eff_cfg.entry_basis_bps or abs(basis_bps) > eff_cfg.max_entry_basis_bps:
                 continue
+            consensus_basis_bps: float | None = None
+            consensus_venues = 1
+            if eff_cfg.require_multi_venue_consensus and coin in median_cex_by_coin:
+                median_px, n_venues = median_cex_by_coin[coin]
+                consensus_venues = n_venues
+                venue_dev_bps = abs(cq["mark_px"] - median_px) / median_px * 1e4
+                consensus_basis_bps = (hq["mark_px"] - median_px) / median_px * 1e4
+                if (
+                    venue_dev_bps > eff_cfg.max_venue_vs_median_bps
+                    or abs(consensus_basis_bps) < eff_cfg.min_consensus_basis_bps
+                    or basis_bps * consensus_basis_bps <= 0.0
+                ):
+                    consensus_rejected += 1
+                    continue
             direction = "short_hl_long_cex" if basis_bps > 0.0 else "long_hl_short_cex"
+            sign = 1.0 if direction == "short_hl_long_cex" else -1.0
+            aligned_funding_apr = sign * (hq["funding_apr_pct"] - cq["funding_apr_pct"])
+            if aligned_funding_apr < eff_cfg.min_aligned_funding_apr_pct:
+                funding_rejected += 1
+                continue
+            raw_boost_bps = (aligned_funding_apr / 100.0) * (eff_cfg.funding_alignment_horizon_hours / HOURS_PER_YEAR) * 1e4
+            funding_boost_bps = max(-eff_cfg.max_funding_boost_bps, min(eff_cfg.max_funding_boost_bps, raw_boost_bps))
+            effective_score_bps = abs(basis_bps) + funding_boost_bps
+            if effective_score_bps < eff_cfg.entry_basis_bps:
+                funding_rejected += 1
+                continue
             candidates.append(
                 {
                     "coin": coin,
                     "cex_venue": venue,
                     "direction": direction,
                     "basis_bps": basis_bps,
+                    "effective_score_bps": effective_score_bps,
+                    "aligned_funding_apr_pct": aligned_funding_apr,
+                    "funding_boost_bps": funding_boost_bps,
+                    "consensus_basis_bps": consensus_basis_bps,
+                    "consensus_venues": consensus_venues,
                     "hl_apr_pct": hq["funding_apr_pct"],
                     "cex_apr_pct": cq["funding_apr_pct"],
                     "hl_oi_usd": hq["oi_usd"],
                 }
             )
-    candidates.sort(key=lambda c: (-abs(c["basis_bps"]), -c["hl_oi_usd"]))
+    candidates.sort(key=lambda c: (-c["effective_score_bps"], -abs(c["basis_bps"]), -c["hl_oi_usd"]))
 
     max_per_venue_slots = max(1, int(math.ceil(eff_cfg.max_slots * eff_cfg.max_single_cex_venue_share)))
     if not halted:
@@ -320,6 +364,10 @@ def run_cex_dex_basis_paper_tick(
                     "live_basis_bps": round(cand["basis_bps"], 2),
                     "hl_apr_pct": round(cand["hl_apr_pct"], 2),
                     "cex_apr_pct": round(cand["cex_apr_pct"], 2),
+                    "aligned_funding_apr_pct": round(cand["aligned_funding_apr_pct"], 2),
+                    "funding_boost_bps": round(cand["funding_boost_bps"], 2),
+                    "consensus_basis_bps": round(cand["consensus_basis_bps"], 2) if cand["consensus_basis_bps"] is not None else None,
+                    "consensus_venues": int(cand["consensus_venues"]),
                     "notional_usd": eff_cfg.slot_notional_usd,
                     "hours_held": 0.0,
                     "opened_ms": ts_ms,
@@ -355,7 +403,10 @@ def run_cex_dex_basis_paper_tick(
             "venues_active": len(eff_cex),
             "hl_symbols": len(eff_hl),
             "candidates_found": len(candidates),
+            "consensus_rejected": consensus_rejected,
+            "funding_rejected": funding_rejected,
             "top_basis_bps": round(abs(candidates[0]["basis_bps"]), 2) if candidates else 0.0,
+            "top_score_bps": round(candidates[0]["effective_score_bps"], 2) if candidates else 0.0,
         },
     }
     write_json_atomic(state_path, new_state)

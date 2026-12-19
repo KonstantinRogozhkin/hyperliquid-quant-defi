@@ -76,6 +76,7 @@ GOLDEN_ARTIFACT_FILES: list[tuple[str, str]] = [
     ("hip3_equity_rv_paper", "hl_hip3_equity_rv_paper/state.json"),
     ("cex_dex_basis_paper", "hl_cex_dex_basis_paper/state.json"),
     ("crowding_fade_paper", "hl_crowding_fade_paper/state.json"),
+    ("hlp_flow_liq_paper", "hl_hlp_flow_liq_paper/state.json"),
     ("carry_risk_monitor", "hl_carry_risk_monitor/latest.json"),
     ("fund_portfolios", "hl_portfolios/last_run.json"),
 ]
@@ -119,6 +120,7 @@ GOLDEN_STRATEGY_NAMES: list[tuple[str, str]] = [
     ("hip3_equity_rv_paper", "HIP-3 Equity/RWA Sector-Neutral RV"),
     ("cex_dex_basis_paper", "CEX×DEX Basis Dislocation MR"),
     ("crowding_fade_paper", "HL Positioning Crowding Fade"),
+    ("hlp_flow_liq_paper", "HLP Flow & Liq-Wall Magnet"),
 ]
 
 GOLDEN_STRATEGY_STATE_FILES: list[tuple[str, str]] = [
@@ -172,6 +174,7 @@ GOLDEN_EXPERIMENTAL_ANALYTICS_IDS: frozenset[str] = frozenset(
         "hip3_equity_rv_paper",
         "cex_dex_basis_paper",
         "crowding_fade_paper",
+        "hlp_flow_liq_paper",
         "promoted_alpha_pool_paper",
         "testnet_alo_live",
     }
@@ -442,6 +445,17 @@ GOLDEN_STRATEGY_MANDATES: list[tuple[str, list[tuple[str, str]]]] = [
             ("fee_structure", "Paper (1.5 bps maker fee + 2.0 bps slippage)"),
         ],
     ),
+    (
+        "hlp_flow_liq_paper",
+        [
+            ("max_leverage", "1.2x gross leverage cap (12% per coin)"),
+            ("max_dd_pct", "5.0% hard trailing DD stop"),
+            ("venue_caps", "Hyperliquid native perps (H5 HLP skew + H2 liq wall + H6 stress gate)"),
+            ("redemption_window_en", "T+1h rebalance / instant toxic-flow stand-down"),
+            ("redemption_window_ru", "T+1ч ребаланс / мгновенный выход при токсичном потоке"),
+            ("fee_structure", "Paper (1.5 bps maker fee + 2.0 bps slippage)"),
+        ],
+    ),
 ]
 
 
@@ -506,7 +520,7 @@ def _all_specs() -> list[StrategySpec]:
 
 def test_registry_size_and_ids_unique() -> None:
     ids = [spec.id for spec in _all_specs()]
-    assert len(ids) == len(set(ids)) == len(STRATEGY_REGISTRY) == 25
+    assert len(ids) == len(set(ids)) == len(STRATEGY_REGISTRY) == 26
     assert STRATEGY_REGISTRY.ids == tuple(ids)
 
 

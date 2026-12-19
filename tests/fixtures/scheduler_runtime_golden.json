@@ -970,6 +970,27 @@
      "alerted_failed": false,
      "last_failure_alert_utc": null,
      "next_run_utc": "2026-12-01 12:43 UTC"
+    },
+    {
+     "name": "hlp_flow_liq_paper",
+     "description": "Hourly HLP inventory skew & whale liq-wall magnet sleeve (:48)",
+     "cron_expr": "48 * * * *",
+     "plane": "batch",
+     "readonly": true,
+     "enabled": true,
+     "status_reason": "active",
+     "state": "ok",
+     "last_started_at_utc": "<UTC>",
+     "last_finished_at_utc": "<UTC>",
+     "last_exit_code": 0,
+     "last_duration_s": "<NUM>",
+     "last_error": null,
+     "last_trigger": "cron",
+     "runs_ok": 3,
+     "runs_failed": 0,
+     "alerted_failed": false,
+     "last_failure_alert_utc": null,
+     "next_run_utc": "2026-12-01 12:48 UTC"
     }
    ]
   },
@@ -1326,6 +1347,10 @@
     "2026-12-01 12:48"
    ],
    [
+    "hlp_flow_liq_paper",
+    "2026-12-01 12:48"
+   ],
+   [
     "cex_dex_paper",
     "2026-12-01 12:49"
    ],
@@ -1458,6 +1483,10 @@
    [
     "allocation_archive",
     "2026-12-01 14:46"
+   ],
+   [
+    "hlp_flow_liq_paper",
+    "2026-12-01 14:48"
    ],
    [
     "cex_dex_paper",
@@ -1768,7 +1797,8 @@
    "hip3_tradfi_mm_paper": 0,
    "hip3_equity_rv_paper": 0,
    "cex_dex_basis_paper": 0,
-   "crowding_fade_paper": 0
+   "crowding_fade_paper": 0,
+   "hlp_flow_liq_paper": 0
   },
   "busy_upstream_outcomes": {
    "autopilot_allocator": {
@@ -1908,7 +1938,8 @@
    "hip3_tradfi_mm_paper",
    "hip3_equity_rv_paper",
    "cex_dex_basis_paper",
-   "crowding_fade_paper"
+   "crowding_fade_paper",
+   "hlp_flow_liq_paper"
   ],
   "merged_status": {
    "service": "hl-worker",
@@ -2801,6 +2832,27 @@
      "alerted_failed": false,
      "last_failure_alert_utc": null,
      "next_run_utc": "2026-12-01 12:43 UTC"
+    },
+    {
+     "name": "hlp_flow_liq_paper",
+     "description": "Hourly HLP inventory skew & whale liq-wall magnet sleeve (:48)",
+     "cron_expr": "48 * * * *",
+     "plane": "batch",
+     "readonly": true,
+     "enabled": true,
+     "status_reason": "active",
+     "state": "idle",
+     "last_started_at_utc": null,
+     "last_finished_at_utc": null,
+     "last_exit_code": null,
+     "last_duration_s": null,
+     "last_error": null,
+     "last_trigger": null,
+     "runs_ok": 0,
+     "runs_failed": 0,
+     "alerted_failed": false,
+     "last_failure_alert_utc": null,
+     "next_run_utc": "2026-12-01 12:48 UTC"
     }
    ],
    "planes": {
@@ -2814,7 +2866,7 @@
     "batch": {
      "started_at_utc": "<UTC>",
      "heartbeat_utc": "<UTC>",
-     "jobs_count": 33,
+     "jobs_count": 34,
      "build_sha": "golden",
      "flock_skips_total": 0
     }
@@ -3524,6 +3576,27 @@
      "next_run_utc": "2026-12-01 12:43 UTC"
     },
     {
+     "name": "hlp_flow_liq_paper",
+     "description": "Hourly HLP inventory skew & whale liq-wall magnet sleeve (:48)",
+     "cron_expr": "48 * * * *",
+     "plane": "batch",
+     "readonly": true,
+     "enabled": true,
+     "status_reason": "active",
+     "state": "idle",
+     "last_started_at_utc": null,
+     "last_finished_at_utc": null,
+     "last_exit_code": null,
+     "last_duration_s": null,
+     "last_error": null,
+     "last_trigger": null,
+     "runs_ok": 0,
+     "runs_failed": 0,
+     "alerted_failed": false,
+     "last_failure_alert_utc": null,
+     "next_run_utc": "2026-12-01 12:48 UTC"
+    },
+    {
      "name": "testnet_executor",
      "description": "Hyperliquid Testnet ALO Rebalance Executor (4h :10, opt-in)",
      "cron_expr": "10 */4 * * *",
@@ -3724,7 +3797,7 @@
     "batch": {
      "started_at_utc": "<UTC>",
      "heartbeat_utc": "<UTC>",
-     "jobs_count": 33,
+     "jobs_count": 34,
      "build_sha": "golden",
      "flock_skips_total": 0
     }
