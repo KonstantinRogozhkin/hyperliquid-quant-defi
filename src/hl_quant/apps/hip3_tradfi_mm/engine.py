@@ -14,6 +14,7 @@ from hl_quant.apps.hip3_tradfi_mm.config import HL_INFO_URL, Hip3TradfiMmConfig
 from hl_quant.common.degradation import note_degraded
 from hl_quant.common.io import read_json_safe, write_json_atomic
 from hl_quant.common.num import as_float
+from hl_quant.domain.instruments import classify_ny_tradfi_session
 
 _NY_TZ = ZoneInfo("America/New_York")
 HOURS_PER_YEAR = 8_760.0
@@ -24,16 +25,23 @@ def _utc_label(ts_ms: int) -> str:
 
 
 def classify_ny_session(ts_ms: int) -> str:
-    """Classify timestamp into US equity market session."""
-    dt = datetime.fromtimestamp(ts_ms / 1000.0, tz=_NY_TZ)
-    if dt.weekday() >= 5:
+    """Classify timestamp into US equity market session via canonical domain calendar."""
+    raw = str(classify_ny_tradfi_session(ts_ms) or "").upper()
+    if "WEEKEND" in raw:
         return "WEEKEND"
-    mins = dt.hour * 60 + dt.minute
-    if 570 <= mins < 960:  # 09:30 - 16:00 ET
+    if "REGULAR" in raw:
         return "US_REGULAR"
-    if 240 <= mins < 570:  # 04:00 - 09:30 ET
+    if "PRE" in raw:
         return "US_PREMARKET"
+    if "MAINT" in raw:
+        return "US_MAINTENANCE"
     return "US_AFTERHOURS"
+
+
+def _is_friday_pre_weekend_flatten(ts_ms: int) -> bool:
+    dt = datetime.fromtimestamp(ts_ms / 1000.0, tz=_NY_TZ)
+    mins = dt.hour * 60 + dt.minute
+    return dt.weekday() == 4 and 1170 <= mins < 1195  # 19:30 - 19:55 ET Friday
 
 
 def compute_microprice_skew(book: dict[str, Any]) -> tuple[float, float, float]:
@@ -81,7 +89,17 @@ def _fetch_hip3_snapshots(
                 day_ntl = as_float(ctx.get("dayNtlVlm"), 0.0)
                 if mark_px <= 0.0 or day_ntl < 100_000.0:
                     continue
-                out.append({"symbol": name, "dex": dex, "mark_px": mark_px, "day_ntl_vlm": day_ntl, "book": None})
+                oracle_px = as_float(ctx.get("oraclePx"), mark_px)
+                funding_apr = as_float(ctx.get("funding"), 0.0) * HOURS_PER_YEAR * 100.0
+                out.append({
+                    "symbol": name,
+                    "dex": dex,
+                    "mark_px": mark_px,
+                    "oracle_px": oracle_px if oracle_px > 0.0 else mark_px,
+                    "funding_apr_pct": funding_apr,
+                    "day_ntl_vlm": day_ntl,
+                    "book": None,
+                })
         except Exception as exc:
             note_degraded(__name__, f"hip3_fetch.{dex}", exc)
             continue
@@ -188,9 +206,21 @@ def run_hip3_tradfi_mm_paper_tick(
         qty = as_float(pos.get("qty"), 0.0)
         prev_px = as_float(pos.get("mark_px"), mark_px)
         pnl = qty * (mark_px - prev_px)
-        cash += pnl
-        cum_inv += pnl
+        fund_apr = as_float(snap.get("funding_apr_pct"), 0.0)
+        fund_pnl = -qty * mark_px * (fund_apr / 100.0) * (dt_hours / HOURS_PER_YEAR) if dt_hours > 0.0 else 0.0
+        cash += pnl + fund_pnl
+        cum_inv += pnl + fund_pnl
         pos["mark_px"] = round(mark_px, 6)
+
+    # Reduce-only flatten US equity inventory ahead of Friday weekend freeze
+    if positions and (_is_friday_pre_weekend_flatten(ts_ms) or session == "WEEKEND"):
+        for pos in positions.values():
+            qty = as_float(pos.get("qty"), 0.0)
+            px = as_float(pos.get("mark_px"), 0.0)
+            fee = abs(qty) * px * (eff_cfg.maker_fee_bps / 1e4)
+            cash -= fee
+            cum_costs += fee
+        positions = {}
 
     equity = cash
     hwm = max(as_float(state.get("hwm_equity_usd"), eff_cfg.starting_capital_usd), equity)
@@ -226,8 +256,10 @@ def run_hip3_tradfi_mm_paper_tick(
             ref_px = mid if mid > 0.0 else mark_px
             eff_spread_bps = max(eff_cfg.target_edge_bps * spread_mult, book_spread_bps)
             half_spread = 0.5 * eff_spread_bps
-            # Skip toxic one-sided books (adverse-selection guard)
-            if abs(imb) > 0.70:
+            # Skip toxic one-sided books or wide oracle dislocations (adverse-selection guard)
+            oracle_px = as_float(snap.get("oracle_px"), mark_px)
+            basis_bps = abs((mark_px - oracle_px) / max(oracle_px, 1e-12) * 1e4) if oracle_px > 0.0 else 0.0
+            if abs(imb) > 0.70 or basis_bps > eff_cfg.max_oracle_basis_bps:
                 continue
             cur_pos = positions.get(sym) or {"qty": 0.0, "mark_px": round(ref_px, 6)}
             cur_qty = as_float(cur_pos.get("qty"), 0.0)

@@ -12,7 +12,6 @@ DEFAULT_CLUSTERS: dict[str, tuple[str, ...]] = {
         "xyz:NVDA",
         "xyz:MU",
         "xyz:SKHX",
-        "xyz:SOXL",
         "xyz:SNDK",
         "xyz:DRAM",
         "xyz:SMSN",
@@ -29,13 +28,16 @@ DEFAULT_CLUSTERS: dict[str, tuple[str, ...]] = {
         "xyz:PLTR",
         "xyz:NBIS",
     ),
-    "macro": (
+    "indices": (
         "xyz:SP500",
+        "xyz:XYZ100",
+        "xyz:EWY",
+    ),
+    "commodities": (
         "xyz:GOLD",
         "xyz:SILVER",
         "xyz:BRENTOIL",
         "xyz:NATGAS",
-        "xyz:EWY",
     ),
     "crypto_proxy": (
         "xyz:CRCL",
@@ -59,6 +61,8 @@ class Hip3EquityRvConfig:
     maker_fee_bps: float = 0.30
     slippage_bps: float = 2.5
     max_dd_stop_pct: float = 6.0
+    earnings_max_1h_ret_pct: float = 8.0
+    earnings_max_24h_ret_pct: float = 15.0
     tier0_idle_apr_pct: float = 4.5
     min_tick_interval_ms: int = 300_000
     strategy_id: str = STRATEGY_ID

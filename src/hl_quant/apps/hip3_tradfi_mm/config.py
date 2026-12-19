@@ -22,6 +22,7 @@ class Hip3TradfiMmConfig:
     us_offhours_spread_mult: float = 1.8
     adverse_selection_half_spread_mult: float = 0.45
     inventory_skew_bps: float = 6.0
+    max_oracle_basis_bps: float = 35.0
     tier0_idle_apr_pct: float = 4.5
     max_symbols: int = 8
     min_tick_interval_ms: int = 300_000
