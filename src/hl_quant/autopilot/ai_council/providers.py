@@ -39,7 +39,7 @@ _MODEL_COST_TIERS: tuple[tuple[str, tuple[float, float]], ...] = (
     ("opus", (15.0, 75.0)),
 )
 _ANTHROPIC_V5_RE = re.compile(r"-(?:5(?:$|-))")
-_TEMPERATURE_UNSUPPORTED_OPENAI_PREFIXES: tuple[str, ...] = ("gpt-5.5", "gpt-5.6", "o1", "o3", "o4")
+_TEMPERATURE_UNSUPPORTED_OPENAI_PREFIXES: tuple[str, ...] = ("gpt-5.5", "gpt-5.6", "gpt-6", "o1", "o3", "o4")
 
 _JSON_BLOCK_RE = re.compile(r"```(?:json)?\s*(\{[\s\S]*\})\s*```", re.IGNORECASE)
 
@@ -152,6 +152,29 @@ def _is_temperature_rejection(resp: Any) -> bool:
     return getattr(resp, "status_code", 0) == 400 and "temperature" in str(getattr(resp, "text", "") or "").lower()
 
 
+def uses_openai_responses_api(model: str) -> bool:
+    """Return True for OpenAI model families that require ``/v1/responses`` for function tools."""
+    low = model.strip().lower()
+    return low.startswith("gpt-6") or "-codex" in low or low.endswith("-pro") or "-pro-" in low
+
+
+def _is_responses_api_redirect(resp: Any) -> bool:
+    status = getattr(resp, "status_code", 0)
+    return status in (400, 404) and "v1/responses" in str(getattr(resp, "text", "") or "").lower()
+
+
+def _openai_responses_tool_schemas() -> list[dict[str, Any]]:
+    return [
+        {
+            "type": "function",
+            "name": t["function"]["name"],
+            "description": t["function"]["description"],
+            "parameters": t["function"]["parameters"],
+        }
+        for t in _openai_tool_schemas()
+    ]
+
+
 def _tool_map(toolset: QuantToolset) -> dict[str, Callable[..., dict[str, Any]]]:
     return {fn.__name__: fn for fn in toolset.as_tool_functions()}
 
@@ -241,7 +264,106 @@ class _BaseHttpLLMClient:
 
 
 class OpenAIClient(_BaseHttpLLMClient):
-    """OpenAI Chat Completions client with tool calling."""
+    """OpenAI Chat Completions and Responses API client with multi-turn tool calling."""
+
+    def _generate_via_responses(
+        self,
+        *,
+        system_prompt: str,
+        user_prompt: str,
+        toolset: QuantToolset,
+        max_rounds: int = MAX_TOOL_ROUNDS,
+    ) -> LLMCallResult:
+        t0 = time.monotonic()
+        fn_map = _tool_map(toolset)
+        tools = _openai_responses_tool_schemas()
+        tool_records: list[ToolCallRecord] = []
+        in_tok = 0
+        out_tok = 0
+        content = ""
+        prev_id: str | None = None
+        next_input: list[dict[str, Any]] = [{"role": "user", "content": user_prompt}]
+        try:
+            send_temp = supports_temperature(self.provider, self.model)
+            with make_client(timeout=self._timeout_s, retries=0) as client:
+                for _ in range(max_rounds):
+                    payload: dict[str, Any] = {
+                        "model": self.model,
+                        "instructions": system_prompt,
+                        "input": next_input,
+                        "tools": tools,
+                    }
+                    if prev_id:
+                        payload["previous_response_id"] = prev_id
+                    if send_temp:
+                        payload["temperature"] = 0.1
+                    resp = client.post(
+                        "https://api.openai.com/v1/responses",
+                        headers={"Authorization": f"Bearer {self._api_key}", "Content-Type": "application/json"},
+                        json=payload,
+                    )
+                    if send_temp and _is_temperature_rejection(resp):
+                        send_temp = False
+                        payload.pop("temperature", None)
+                        resp = client.post(
+                            "https://api.openai.com/v1/responses",
+                            headers={"Authorization": f"Bearer {self._api_key}", "Content-Type": "application/json"},
+                            json=payload,
+                        )
+                    resp.raise_for_status()
+                    data = resp.json()
+                    usage = data.get("usage") or {}
+                    in_tok += int(usage.get("input_tokens") or 0)
+                    out_tok += int(usage.get("output_tokens") or 0)
+                    output_items = data.get("output") or []
+                    fcs = [item for item in output_items if isinstance(item, dict) and item.get("type") == "function_call"]
+                    if not fcs:
+                        texts = [
+                            str(part.get("text") or "")
+                            for item in output_items
+                            if isinstance(item, dict) and item.get("type") == "message"
+                            for part in (item.get("content") or [])
+                            if isinstance(part, dict) and part.get("type") == "output_text"
+                        ]
+                        content = "\n".join(texts).strip() or str(data.get("output_text") or "")
+                        break
+                    prev_id = str(data.get("id") or "")
+                    next_input = []
+                    for fc in fcs:
+                        name = str(fc.get("name") or "")
+                        args = extract_json_object(str(fc.get("arguments") or "{}"))
+                        res, rec = self._run_tool(fn_map, name, args)
+                        tool_records.append(rec)
+                        next_input.append(
+                            {
+                                "type": "function_call_output",
+                                "call_id": str(fc.get("call_id") or ""),
+                                "output": json.dumps(res),
+                            }
+                        )
+        except Exception as exc:  # noqa: BLE001 - provider errors are captured for fail-safe hold
+            return LLMCallResult(
+                provider=self.provider,
+                model=self.model,
+                content="",
+                tool_calls=tool_records,
+                latency_ms=int((time.monotonic() - t0) * 1000),
+                input_tokens=in_tok,
+                output_tokens=out_tok,
+                estimated_cost_usd=_estimate_cost_usd(self.provider, in_tok, out_tok, model=self.model),
+                error=type(exc).__name__,
+            )
+        return LLMCallResult(
+            provider=self.provider,
+            model=self.model,
+            content=content,
+            parsed_json=extract_json_object(content),
+            tool_calls=tool_records,
+            latency_ms=int((time.monotonic() - t0) * 1000),
+            input_tokens=in_tok,
+            output_tokens=out_tok,
+            estimated_cost_usd=_estimate_cost_usd(self.provider, in_tok, out_tok, model=self.model),
+        )
 
     def generate_with_tools(
         self,
@@ -251,6 +373,13 @@ class OpenAIClient(_BaseHttpLLMClient):
         toolset: QuantToolset,
         max_rounds: int = MAX_TOOL_ROUNDS,
     ) -> LLMCallResult:
+        if uses_openai_responses_api(self.model):
+            return self._generate_via_responses(
+                system_prompt=system_prompt,
+                user_prompt=user_prompt,
+                toolset=toolset,
+                max_rounds=max_rounds,
+            )
         t0 = time.monotonic()
         fn_map = _tool_map(toolset)
         tools = _openai_tool_schemas()
@@ -265,7 +394,7 @@ class OpenAIClient(_BaseHttpLLMClient):
         try:
             send_temp = supports_temperature(self.provider, self.model)
             with make_client(timeout=self._timeout_s, retries=0) as client:
-                for _ in range(max_rounds):
+                for round_idx in range(max_rounds):
                     payload: dict[str, Any] = {"model": self.model, "messages": messages, "tools": tools}
                     if send_temp:
                         payload["temperature"] = 0.1
@@ -274,6 +403,13 @@ class OpenAIClient(_BaseHttpLLMClient):
                         headers={"Authorization": f"Bearer {self._api_key}", "Content-Type": "application/json"},
                         json=payload,
                     )
+                    if round_idx == 0 and _is_responses_api_redirect(resp):
+                        return self._generate_via_responses(
+                            system_prompt=system_prompt,
+                            user_prompt=user_prompt,
+                            toolset=toolset,
+                            max_rounds=max_rounds,
+                        )
                     if send_temp and _is_temperature_rejection(resp):
                         send_temp = False
                         payload.pop("temperature", None)
@@ -282,6 +418,13 @@ class OpenAIClient(_BaseHttpLLMClient):
                             headers={"Authorization": f"Bearer {self._api_key}", "Content-Type": "application/json"},
                             json=payload,
                         )
+                        if round_idx == 0 and _is_responses_api_redirect(resp):
+                            return self._generate_via_responses(
+                                system_prompt=system_prompt,
+                                user_prompt=user_prompt,
+                                toolset=toolset,
+                                max_rounds=max_rounds,
+                            )
                     resp.raise_for_status()
                     data = resp.json()
                     usage = data.get("usage") or {}

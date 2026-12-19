@@ -78,7 +78,7 @@ def _extract_json(text: str) -> dict[str, Any]:
 
 
 _ANTHROPIC_V5_RE = re.compile(r"-(?:5(?:$|-))")
-_TEMP_UNSUPPORTED_OPENAI_PREFIXES: tuple[str, ...] = ("gpt-5.5", "gpt-5.6", "o1", "o3", "o4")
+_TEMP_UNSUPPORTED_OPENAI_PREFIXES: tuple[str, ...] = ("gpt-5.5", "gpt-5.6", "gpt-6", "o1", "o3", "o4")
 _DEFAULT_MODELS: dict[str, str] = {
     "gemini": "gemini-2.5-pro",
     "claude": "claude-sonnet-4-6",
@@ -191,16 +191,36 @@ def _make_live_policy(
         try:
             if provider == "gpt":
                 model = model_override or os.environ.get("HL_AI_COUNCIL_GPT_MODEL", _DEFAULT_MODELS["gpt"]).strip() or _DEFAULT_MODELS["gpt"]
-                payload: dict[str, Any] = {"model": model, "messages": [{"role": "user", "content": prompt}]}
-                if supports_temperature(provider, model):
-                    payload["temperature"] = 0.1
-                data = _http_post_json(
-                    "https://api.openai.com/v1/chat/completions",
-                    {"Authorization": f"Bearer {api_key}"},
-                    payload,
-                    timeout=timeout,
-                )
-                text = str(((data.get("choices") or [{}])[0].get("message") or {}).get("content") or "")
+                low_m = model.lower()
+                if "-codex" in low_m or low_m.endswith("-pro") or "-pro-" in low_m:
+                    r_payload: dict[str, Any] = {"model": model, "input": prompt}
+                    if supports_temperature(provider, model):
+                        r_payload["temperature"] = 0.1
+                    data = _http_post_json(
+                        "https://api.openai.com/v1/responses",
+                        {"Authorization": f"Bearer {api_key}"},
+                        r_payload,
+                        timeout=timeout,
+                    )
+                    texts = [
+                        str(part.get("text") or "")
+                        for item in (data.get("output") or [])
+                        if isinstance(item, dict) and item.get("type") == "message"
+                        for part in (item.get("content") or [])
+                        if isinstance(part, dict) and part.get("type") == "output_text"
+                    ]
+                    text = "\n".join(texts).strip() or str(data.get("output_text") or "")
+                else:
+                    payload: dict[str, Any] = {"model": model, "messages": [{"role": "user", "content": prompt}]}
+                    if supports_temperature(provider, model):
+                        payload["temperature"] = 0.1
+                    data = _http_post_json(
+                        "https://api.openai.com/v1/chat/completions",
+                        {"Authorization": f"Bearer {api_key}"},
+                        payload,
+                        timeout=timeout,
+                    )
+                    text = str(((data.get("choices") or [{}])[0].get("message") or {}).get("content") or "")
             elif provider == "claude":
                 model = model_override or os.environ.get("HL_AI_COUNCIL_CLAUDE_MODEL", _DEFAULT_MODELS["claude"]).strip() or _DEFAULT_MODELS["claude"]
                 payload = {"model": model, "max_tokens": 2048, "messages": [{"role": "user", "content": prompt}]}

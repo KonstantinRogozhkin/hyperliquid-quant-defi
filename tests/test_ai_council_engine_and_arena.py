@@ -358,3 +358,85 @@ def test_quant_alloc_bench_unconstrained_mode_allows_free_weights(monkeypatch: p
     )
     assert report["unconstrained"] is True
     assert report["overall"]["llm_free_test"]["track_a"]["hold_rate"] == 0.0
+
+
+def test_openai_responses_api_routing_and_tool_loop(monkeypatch: pytest.MonkeyPatch) -> None:
+    from hl_quant.autopilot.ai_council import providers as prov_mod
+
+    assert prov_mod.supports_temperature("gpt", "gpt-6.3-astra") is False
+    assert prov_mod.uses_openai_responses_api("gpt-6.3-astra") is True
+    assert prov_mod.uses_openai_responses_api("gpt-5.3-codex") is True
+    assert prov_mod.uses_openai_responses_api("gpt-5.5-pro") is True
+    assert prov_mod.uses_openai_responses_api("gpt-5.4") is False
+
+    calls_seen: list[tuple[str, dict]] = []
+    pkt = _packet()
+    hold_w = {s.sleeve_id: s.current_weight for s in pkt.sleeves}
+
+    class _FakeResp:
+        def __init__(self, payload: dict) -> None:
+            self._payload = payload
+            self.status_code = 200
+            self.text = json.dumps(payload)
+
+        def raise_for_status(self) -> None:
+            return None
+
+        def json(self) -> dict:
+            return self._payload
+
+    class _FakeHttpClient:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def post(self, url: str, headers: dict, json: dict) -> _FakeResp:  # noqa: A002
+            calls_seen.append((url, json))
+            if len(calls_seen) == 1:
+                return _FakeResp(
+                    {
+                        "id": "resp_1",
+                        "usage": {"input_tokens": 120, "output_tokens": 25},
+                        "output": [
+                            {
+                                "type": "function_call",
+                                "name": "simulate_allocation",
+                                "call_id": "call_1",
+                                "arguments": '{"candidate_weights": ' + __import__("json").dumps(hold_w) + "}",
+                            }
+                        ],
+                    }
+                )
+            final_json = __import__("json").dumps({"action": "HOLD", "target_weights": hold_w, "confidence": 0.9})
+            return _FakeResp(
+                {
+                    "id": "resp_2",
+                    "usage": {"input_tokens": 180, "output_tokens": 40},
+                    "output": [
+                        {
+                            "type": "message",
+                            "content": [{"type": "output_text", "text": final_json}],
+                        }
+                    ],
+                }
+            )
+
+    monkeypatch.setattr(prov_mod, "make_client", lambda **kw: _FakeHttpClient())
+    cli = prov_mod.OpenAIClient("gpt", "gpt-6.3-astra", "fake-key")
+    res = cli.generate_with_tools(
+        system_prompt="sys",
+        user_prompt="usr",
+        toolset=QuantToolset(pkt),
+    )
+    assert res.error is None
+    assert len(calls_seen) == 2
+    assert calls_seen[0][0] == "https://api.openai.com/v1/responses"
+    assert "temperature" not in calls_seen[0][1]
+    assert calls_seen[1][1]["previous_response_id"] == "resp_1"
+    assert calls_seen[1][1]["input"][0]["type"] == "function_call_output"
+    assert [t.name for t in res.tool_calls] == ["simulate_allocation"]
+    assert res.input_tokens == 300
+    assert res.output_tokens == 65
+    assert res.parsed_json["action"] == "HOLD"
