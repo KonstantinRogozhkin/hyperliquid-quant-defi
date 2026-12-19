@@ -5,6 +5,7 @@ export const REPO_BASE_URL = "https://github.com/KonstantinRogozhkin/hyperliquid
 export type ChangelogCategory = "yield" | "architecture" | "ui" | "safety";
 
 export type ChangelogEraId =
+  | "ai-arena-v3"
   | "alpha-pool-live"
   | "v2-waves"
   | "v2-engine"
@@ -112,10 +113,10 @@ export interface ChangelogHeroMetrics {
 }
 
 export const CHANGELOG_HERO_METRICS: ChangelogHeroMetrics = {
-  activeSleeves: 14,
+  activeSleeves: 19,
   venues: 17,
   invariants: 12,
-  automatedTests: 4871, // 4,607 backend + 264 frontend
+  automatedTests: 5053, // 4,779 backend + 274 frontend
 };
 
 export interface ChangelogEraMeta {
@@ -149,6 +150,19 @@ export const CHANGELOG_CATEGORIES: Array<{
 ];
 
 export const CHANGELOG_ERAS: ChangelogEraMeta[] = [
+  {
+    id: "ai-arena-v3",
+    range: { en: "Dec 18, 2026", ru: "18 дек 2026" },
+    label: {
+      en: "AI Arena, 95-Model Pool & 2× Return Expansion",
+      ru: "AI Арена, пул из 95 моделей и путь к 2× доходности",
+    },
+    subtitle: {
+      en: "Portfolio V2 live, Portfolio V3 with 2× yield loops, 5 new strategy lines & 3-lab AI selection",
+      ru: "Портфель V2 в работе, план V3 с удвоением доходности, 5 новых стратегий и отбор ИИ-лидеров",
+    },
+    accent: "violet",
+  },
   {
     id: "alpha-pool-live",
     range: { en: "Dec 09–17, 2026", ru: "9–17 дек 2026" },
@@ -470,16 +484,252 @@ export const DAILY_VELOCITY: DailyVelocityPoint[] = [
       ru: "Нейтральный фонд V1, единый мультипортфель и защита сделок за 15 секунд",
     },
   },
+  {
+    date: "2026-12-18",
+    shortLabel: "18 Dec",
+    prs: 34,
+    devWaves: 0,
+    era: "ai-arena-v3",
+    note: {
+      en: "Portfolio V2 live, 95-model strategy pool, 5 new income lines & 3-lab AI Arena",
+      ru: "Портфель V2 в работе, 95 стратегий в пуле, 5 новых линий дохода и AI Арена",
+    },
+  },
 ];
 
 export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
+  {
+    id: "daily-2026-12-18",
+    era: "ai-arena-v3",
+    date: "2026-12-18",
+    versionTag: "2026-12-18 · 34 PRs",
+    categories: ["yield", "architecture", "ui", "safety"],
+    isFeatured: true,
+    title: {
+      en: "Portfolio V2 live, 95-model strategy pool, 5 new income lines & 3-lab AI Arena",
+      ru: "Портфель V2 в работе, 95 стратегий в пуле, 5 новых линий дохода и AI Арена трёх лабораторий",
+    },
+    summary: {
+      en: "The live demo fund moved from V1 to Portfolio V2—putting 25% into the expanded Strategy Alpha Pool while keeping 45% in the Yield Stack and 15% in reserve—and prepared Portfolio V3 with 2× fixed-rate loops (15.2%–18.8% annualized) plus five new market-neutral strategy lines entering 14-day testing (14 → 19 total strategies). The Strategy Pool scaled from 7 to 95 independent models with 74% internal netting and 6-hour rebalancing, while the new AI Arena (/ai-arena) tests three leading AI labs side by side against formula portfolios under strict safety and double-cost filters.",
+      ru: "Живой демофонд перешёл с V1 на портфель V2—направив 25% капитала в расширенный пул стратегий при 45% в доходном резерве и 15% в базовом кэше—и подготовил портфель V3 с удвоенными фиксированными циклами (15,2%–18,8% годовых) и пятью новыми нейтральными стратегиями на 14-дневной проверке (всего 14 → 19 стратегий). Пул независимых моделей вырос с 7 до 95 с 74% взаимозачётом сделок и 6-часовым пересмотром, а новая «AI Арена» (/ai-arena) сравнивает решения трёх ИИ-лабораторий с формулами под строгим контролем риска и двойных издержек.",
+    },
+    highlights: [
+      {
+        category: "yield",
+        en: "The demo fund switched to Portfolio V2 (45% Yield Stack, 25% Strategy Alpha Pool, 15% Tier-0 reserve, 10% cross-exchange arbitrage, 5% fixed-rate locks) after clearing concentration caps and tightening single-coin exposure to ≤ 1.88% of fund capital; Portfolio V3 is also ready for forward evaluation with 5% cash reserve, up to 15% return overlay, and 2× fixed-rate yield loops (15.2%–18.8% annualized with a 36% safety buffer).",
+        ru: "Демофонд переведён на портфель V2 (45% доходный резерв, 25% пул стратегий, 15% базовый резерв, 10% межбиржевой арбитраж, 5% фиксированные ставки) при лимите на любую отдельную монету ниже 1,88% капитала; параллельно готов план V3 с долей кэша 5%, надстройкой доходности до 15% и 2× фиксированными циклами под 15,2%–18,8% годовых с 36% запасом прочности.",
+      },
+      {
+        category: "yield",
+        en: "Five new market-neutral income lines entered 14-day live quarantine (growing active strategies 14 → 19 and scheduled checks 36 → 42): two-sided Options Volatility, Traditional-Market Liquidity (across all 8 partner venues), Equity & Real-World Asset Relative Value, Cross-Exchange Basis across 9 exchanges, and Crowding Fade—each guarded by hard 5%–6% drawdown stops.",
+        ru: "Пять новых рыночно-нейтральных линий дохода вышли на 14-дневное живое испытание (число стратегий выросло с 14 до 19, а регулярных задач контроля — с 36 до 42): двусторонняя волатильность опционов, маркетмейкинг на традиционных активах по 8 площадкам, относительная стоимость акций, межбиржевой базис на 9 биржах и торговля против перегретого толпового позиционирования — каждая с жёстким стопом 5%–6%.",
+      },
+      {
+        category: "yield",
+        en: "Lifting a 30-day statistical ceiling to a full year and replacing 19 models tied to illiquid coins allowed the Strategy Alpha Pool to scale from 7 to 95 independent strategies across 37+ liquid coins; slowing rebalancing from 1 hour to 6 hours delivered 74% internal position netting and raised backtested risk-adjusted performance from 6.50 to 9.05 (540d Binance) and from 9.39 to 12.42 (208d Hyperliquid, max drawdown -1.1%).",
+        ru: "Снятие 30-дневного потолка накопления статистики до полного года и замена 19 моделей на неликвидных монетах позволили вырастить пул с 7 до 95 независимых стратегий на 37+ ликвидных монетах; переход с часового на 6-часовой пересмотр дал 74% взаимозачёта сделок и поднял отдачу на риск в испытаниях с 6,50 до 9,05 (540 дней Binance) и с 9,39 до 12,42 (208 дней Hyperliquid при просадке не глубже -1,1%).",
+      },
+      {
+        category: "ui",
+        en: "Launched the dedicated AI Arena page (/ai-arena) and the 3-lab benchmark suite comparing 12 virtual portfolios: four formula baselines, top single AI models (GPT-6.3, Gemini 4 Neon, Gemini 4 Helium, Claude Opus 5.5), a consensus blend, a 3-stage AI Council (Proposer → Auditor → CIO Judge), and an offline Auto-Champion selector that promotes a winner only after 14+ days of zero limit violations and positive excess return under 2× cost stress—beating the top formula on 30 real fund days (+0.99% vs +0.64%) while keeping live keys completely isolated from the web cabinet.",
+        ru: "Запущена отдельная страница «AI Арена» (/ai-arena) и независимый полигон сравнения 12 виртуальных портфелей: четыре формульных эталона, ведущие модели трёх лабораторий (GPT-6.3, Gemini 4 Neon, Gemini 4 Helium, Claude Opus 5.5), медианный консенсус, трёхступенчатый Совет ИИ (Инициатор → Аудитор → Главный судья) и авто-отбор чемпиона. В испытаниях на 30 реальных днях лидеры ИИ обошли лучшую формулу (+0,99% против +0,64% при 0% нарушений лимитов), а авто-чемпион допускается только после 14+ дней чистой работы при двойных издержках, не имея прямого доступа к боевому фонду.",
+      },
+      {
+        category: "safety",
+        en: "Yield Stack reporting now mirrors real-world holdings instead of theoretical hourly best rates—locking fixed-rate bond yields at purchase, pricing real 0.05%–0.25% transfer and swap fees, and requiring 14-day payback on any switch—while a new safety-gate shadow audit tracks 24-hour outcomes of blocked trades so leadership can verify with real data whether blacklists and liquidity filters saved money or held back profitable entries.",
+        ru: "Учёт доходного резерва теперь отражает реально удерживаемые инструменты вместо теоретических лучших ставок часа: фиксирует доходность облигаций при покупке, учитывает реальные комиссии за переходы и мосты (0,05%–0,25%) и требует окупаемости перекладки за 14 дней. Одновременно запущен теневой аудит защитных фильтров: через 24 часа система проверяет, уберегли ли блокировки и фильтры ликвидности от убытка или задержали выгодные сделки.",
+      },
+      {
+        category: "architecture",
+        en: "Activity Log now shows live Testnet market-maker orders, fixed-weight sleeves recover cleanly toward target weights after drawdowns, four carry engines share unified entry rules, two large legacy strategy engines were split into clean modular components verified identical across more than 26\u202F000 simulated scenarios, and automated checks grew from 4\u202F871 to 5\u202F053.",
+        ru: "Лента операций теперь видит живые заявки тестового маркетмейкера, стратегии с фиксированной долей корректно возвращаются к целевому весу после просадки, все четыре межбиржевые стратегии переведены на единые правила входа, два крупных модуля разбиты на аккуратные блоки с побайтово идентичным поведением на 26\u202F000+ проверках, а общее число автотестов выросло с 4\u202F871 до 5\u202F053.",
+      },
+    ],
+    impacts: [
+      { label: { en: "Alpha pool models", ru: "Моделей в пуле" }, value: "7 → 95", tone: "ok" },
+      { label: { en: "Active strategies", ru: "Стратегий в работе" }, value: "14 → 19", tone: "violet" },
+      { label: { en: "30d AI vs formula", ru: "ИИ против формул (30д)" }, value: "+0.99% vs +0.64%", tone: "info" },
+      { label: { en: "Automated checks", ru: "Автопроверки" }, value: "4\u202F871 → 5\u202F053", tone: "warn" },
+    ],
+    visuals: [
+      {
+        kind: "comparison",
+        title: {
+          en: "Broader strategy lineup, higher risk-adjusted return & AI benchmark lead",
+          ru: "Шире линейка стратегий, выше отдача на риск и отрыв ИИ-моделей",
+        },
+        subtitle: {
+          en: "Measured gains across strategy pool scale, active books, 30-day real-data evaluation and verification depth on Dec 18.",
+          ru: "Подтверждённые сдвиги по размеру пула моделей, числу стратегий, 30-дневным реальным испытаниям и охвату автопроверок за 18 декабря.",
+        },
+        rows: [
+          {
+            label: { en: "Independent models in Strategy Pool", ru: "Независимых моделей в пуле стратегий" },
+            beforeLabel: "7",
+            afterLabel: "95",
+            beforePct: 7,
+            afterPct: 100,
+            deltaLabel: { en: "+88 models", ru: "+88 моделей" },
+            tone: "ok",
+          },
+          {
+            label: { en: "Active fund strategy lines", ru: "Активных стратегий в системе" },
+            beforeLabel: "14",
+            afterLabel: "19",
+            beforePct: 74,
+            afterPct: 100,
+            deltaLabel: { en: "+5 strategies", ru: "+5 стратегий" },
+            tone: "violet",
+          },
+          {
+            label: { en: "Strategy Pool risk-adjusted score (540d / 208d)", ru: "Отдача на риск в пуле (540д / 208д)" },
+            beforeLabel: "6.50 / 9.39",
+            afterLabel: "9.05 / 12.42",
+            beforePct: 72,
+            afterPct: 100,
+            deltaLabel: { en: "+39% / +32%", ru: "+39% / +32%" },
+            tone: "ok",
+          },
+          {
+            label: { en: "30-day real-data net gain (AI vs top formula)", ru: "Чистый плюс за 30 реальных дней (ИИ к формуле)" },
+            beforeLabel: "+0.64%",
+            afterLabel: "+0.99%",
+            beforePct: 65,
+            afterPct: 100,
+            deltaLabel: { en: "0% violations", ru: "0% нарушений" },
+            tone: "info",
+          },
+          {
+            label: { en: "Automated verification coverage", ru: "Автоматические проверки надёжности" },
+            beforeLabel: "4\u202F871",
+            afterLabel: "5\u202F053",
+            beforePct: 96,
+            afterPct: 100,
+            deltaLabel: { en: "+182 checks", ru: "+182 проверки" },
+            tone: "warn",
+          },
+        ],
+      },
+      {
+        kind: "flow",
+        title: {
+          en: "How AI Arena tests three AI labs without putting live capital at risk",
+          ru: "Как AI Арена проверяет три ИИ-лаборатории без риска для реального капитала",
+        },
+        subtitle: {
+          en: "Every AI decision runs on anonymized market snapshots behind hard risk ceilings and a 14-day double-cost gate.",
+          ru: "Каждое решение ИИ принимается по обезличенным рыночным данным за жёсткими лимитами риска и 14-дневным фильтром двойных издержек.",
+        },
+        steps: [
+          {
+            label: { en: "Anonymized snapshot", ru: "Обезличенный снимок" },
+            value: { en: "0 key leaks", ru: "0 утечек" },
+            detail: { en: "Web cabinet & fund keys stay isolated", ru: "Ключи и личные данные изолированы" },
+            tone: "info",
+          },
+          {
+            label: { en: "3-Lab AI Council", ru: "Совет трёх лабораторий" },
+            value: { en: "GPT · Gemini · Claude", ru: "GPT · Gemini · Claude" },
+            detail: { en: "Proposer → Auditor → CIO Judge", ru: "Инициатор → Аудитор → Судья" },
+            tone: "violet",
+          },
+          {
+            label: { en: "14-day double-cost gate", ru: "14-дневный фильтр 2×" },
+            value: { en: "Drawdown ≤ 0.5%", ru: "Просадка ≤ 0,5%" },
+            detail: { en: "Zero limit breaches & 2× fee stress", ru: "Ноль нарушений при двойных комиссиях" },
+            tone: "warn",
+          },
+          {
+            label: { en: "Auto-Champion selector", ru: "Авто-отбор чемпиона" },
+            value: { en: "7-day cooldown", ru: "Пауза 7 дней" },
+            detail: { en: "Instant fallback if leader slips", ru: "Мгновенный откат при сбое лидера" },
+            tone: "ok",
+          },
+        ],
+      },
+      {
+        kind: "breakdown",
+        title: { en: "34 updates by business focus", ru: "34 обновления по направлениям" },
+        diffSummary: { en: "760 files updated", ru: "760 файлов обновлено" },
+        segments: [
+          {
+            category: "yield",
+            count: 25,
+            detail: {
+              en: "Portfolio V2/V3, 95-model pool, 5 new lines, Pendle 2× & AI Arena",
+              ru: "Портфели V2/V3, пул из 95 моделей, 5 новых линий, Pendle 2× и AI Арена",
+            },
+          },
+          {
+            category: "architecture",
+            count: 4,
+            detail: {
+              en: "3-lab AI routing, benchmark packaging & clean strategy engines",
+              ru: "Маршрутизация 3 ИИ-лабораторий, пакет полигона и модульные ядра",
+            },
+          },
+          {
+            category: "ui",
+            count: 3,
+            detail: {
+              en: "Dedicated /ai-arena page, daily strategy funnel & status badges",
+              ru: "Страница /ai-arena, дневная воронка стратегий и понятные статусы",
+            },
+          },
+          {
+            category: "safety",
+            count: 2,
+            detail: {
+              en: "Coin limit tightened to 7.5% & 24h shadow audit of blocked trades",
+              ru: "Лимит монеты снижен до 7,5% и теневой аудит заблокированных сделок",
+            },
+          },
+        ],
+      },
+    ],
+    prs: [
+      { number: 373, title: "feat(ai-arena): обновление моделей до v2.1 и мета-аллокатор ai_champion", date: "2026-12-18" },
+      { number: 372, title: "feat(quant-alloc-bench): v2.1 — 3 лаборатории (GPT-6.3 xhigh, Gemini 4 Neon/Helium, Claude 5.5), stress-издержки 2x и марковский Track B", date: "2026-12-18" },
+      { number: 371, title: "feat(ai-arena): отдельная страница /ai-arena с точными названиями моделей, графиком и разбором решений", date: "2026-12-18" },
+      { number: 370, title: "feat(quant-alloc-bench): релиз QuantAllocBench v2.0 — Exact LP Oracle, 8 режимов, Track C/R и агентный tool-use", date: "2026-12-18" },
+      { number: 369, title: "feat(ai-council): поддержка OpenAI /v1/responses API с многошаговым tool calling для gpt-6*, *-codex и *-pro", date: "2026-12-18" },
+      { number: 368, title: "feat(quant-alloc-bench): параллельный прогон моделей с прогрессом и режим --unconstrained", date: "2026-12-18" },
+      { number: 367, title: "feat(ai-council): поддержка множества моделей OpenAI и Anthropic, адаптация temperature и фикс схемы 3-Stage Council", date: "2026-12-18" },
+      { number: 366, title: "feat(basis,crowding): рукава cex_dex_basis_paper и crowding_fade_paper", date: "2026-12-18" },
+      { number: 365, title: "feat(hip3-equity-rv): рыночно-нейтральный рукав HIP-3 equity/RWA RV", date: "2026-12-18" },
+      { number: 364, title: "feat(hip3,options-vrp): алиасы тикеров HIP-3, все 8 DEX и Long Gamma в VRP", date: "2026-12-18" },
+      { number: 363, title: "feat(kaggle-bench): ноутбук kbench, бандлер датасета и заявка в фонд", date: "2026-12-18" },
+      { number: 362, title: "feat(ai-arena): внедрить AI Arena и автономный бенчмарк QuantAllocBench", date: "2026-12-18" },
+      { number: 361, title: "feat(yield): unblock live PT Loop 2x, 40% cash clamp, CEXxDEX gates, and Phase 2 overview API", date: "2026-12-18" },
+      { number: 360, title: "feat(alpha): add options_vrp_paper and hip3_tradfi_mm_paper sleeves (Phase 2)", date: "2026-12-18" },
+      { number: 359, title: "feat(portfolio): Portfolio V3 (fixed_v3), 5% cash floor, 15% Portable Alpha overlay", date: "2026-12-18" },
+      { number: 358, title: "feat(yield): upgrade PAP to 2.25x, optimize carry sleeves, add Pendle PT 2x loops", date: "2026-12-18" },
+      { number: 357, title: "feat(portfolio): switch live paper fund to Portfolio V2 (fixed_v2)", date: "2026-12-18" },
+      { number: 356, title: "fix(risk): устранить дедлок концентрации PAP, вывести из QUARANTINE и снизить лимит монеты до 0.075", date: "2026-12-18" },
+      { number: 355, title: "feat(alpha): расширить живой пул до 95 ортогональных альф (Helium Wave-2) и снизить churn ребаланса", date: "2026-12-18" },
+      { number: 354, title: "Песочница HL Neutral: исключить стартовый прогрев из разбивки H1/H2 и M1-M3", date: "2026-12-18" },
+      { number: 353, title: "feat(alpha): заменить 19 неликвидных моделей и расширить живой пул до 65 ортогональных альф (Helium)", date: "2026-12-18" },
+      { number: 352, title: "fix(autopilot): рукава фиксированного профиля не держатся на старом весе запретом роста при просадке", date: "2026-12-18" },
+      { number: 351, title: "feat(frontend): таблица дневной статистики конвейера стратегий и корректный UX для registry_pending_tick", date: "2026-12-18" },
+      { number: 350, title: "feat(promoted-alphas): расширить конвейер стратегий до 50 независимых некоррелированных альф", date: "2026-12-18" },
+      { number: 349, title: "feat(promoted-alphas): добавить 3 ортогональные кураторские альфы второго поколения (COMBO_7)", date: "2026-12-18" },
+      { number: 348, title: "Yield Stack: фиксация ставки PT, переоценка и издержки по типу инструмента", date: "2026-12-18" },
+      { number: 346, title: "Разнести hl_stat_arb_paper (3327 строк) по пакету apps/stat_arb + генератор split_monolith", date: "2026-12-18" },
+      { number: 347, title: "UI конвейера стратегий: бейдж «Закреплена», локализация новых направлений и 540д OOU", date: "2026-12-18" },
+      { number: 345, title: "Yield Stack: учёт по удерживаемому набору протоколов и платные перекладки", date: "2026-12-18" },
+      { number: 344, title: "Аудит safety-гейтов: shadow-исходы для cooldown/blacklist и порогов ликвидности", date: "2026-12-18" },
+      { number: 343, title: "Конвейер стратегий v2: снять дедлок 720ч, приоритет pinned-моделей и 4 кураторские альфы", date: "2026-12-18" },
+      { number: 342, title: "Общие гейты входа carry-сливов: alpha/carry/entry_gates.py и CarryEntryProfile", date: "2026-12-18" },
+      { number: 340, title: "Разнести hl_hip3_paper (2840 строк) по пакету apps/hip3", date: "2026-12-18" },
+      { number: 339, title: "Activity Log видит ордера живого MM; executor-side джобы закреплены за общим адресом", date: "2026-12-18" },
+    ],
+  },
   {
     id: "daily-2026-12-17",
     era: "alpha-pool-live",
     date: "2026-12-17",
     versionTag: "2026-12-17 · 38 PRs",
     categories: ["yield", "architecture", "ui", "safety"],
-    isFeatured: true,
     title: {
       en: "Market-neutral V1 fund, unified multi-portfolio engine and 15-second stop checks",
       ru: "Нейтральный фонд V1, единый мультипортфель и защита сделок за 15 секунд",
