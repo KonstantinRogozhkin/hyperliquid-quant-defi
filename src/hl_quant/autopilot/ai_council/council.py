@@ -111,10 +111,18 @@ def _compact_packet_json(packet: FundStatePacket) -> str:
     return json.dumps(data, separators=(",", ":"), ensure_ascii=True)
 
 
-def run_solo(packet: FundStatePacket, client: LLMClient, *, role_name: str = "solo") -> CouncilRunResult:
+def run_solo(
+    packet: FundStatePacket,
+    client: LLMClient,
+    *,
+    role_name: str = "solo",
+    extra_constraints_note: str = "",
+) -> CouncilRunResult:
     """Run a single LLM decision pass with ``QuantToolset`` and deterministic safety validation."""
     toolset = QuantToolset(packet)
-    prompt = f"FundStatePacket:\n{_compact_packet_json(packet)}\n\nAnalyze using tools and return strict DecisionOutput JSON."
+    note = extra_constraints_note.strip()
+    note_block = f"\n\n{note}" if note else ""
+    prompt = f"FundStatePacket:\n{_compact_packet_json(packet)}{note_block}\n\nAnalyze using tools and return strict DecisionOutput JSON."
     res = client.generate_with_tools(system_prompt=PROPOSER_SYSTEM_PROMPT, user_prompt=prompt, toolset=toolset)
     if res.error:
         dec = DecisionOutput(

@@ -1,0 +1,45 @@
+# Virtual 1-to-1 challenger against Autopilot · V3 (config/portfolios/autopilot.yaml).
+# Uses the exact same V3 risk limits, 5 sleeves, and 15% Portable Alpha Overlay, with
+# GPT-6.3 Astra (xhigh reasoning) allowed only +/-10pp bounded tilt around V3 base weights.
+# Competes directly against primary Autopilot via the Promotion Gate (no cohort).
+id: astra_v3_tilt
+name: "Astra · V3 Bounded Tilt (±10%)"
+runner: virtual
+enabled: true
+description: >
+  Virtual 1-to-1 challenger against Autopilot · V3: GPT-6.3 Astra (xhigh reasoning) with ±10pp
+  bounded tilt around V3 base weights (40% yield stack, 5% Tier-0, 15% CEX x DEX, 5% Micro-Alpha,
+  35% Promoted Alpha Pool), identical V3 risk limits, and up to 15% Portable Alpha Overlay.
+risk_profile: neutral
+limits:
+  xs_cap: 0.45
+  cta_cap: 0.02
+  coin_cap: 0.035
+  net_delta_cap: 0.03
+  freeze_loss: 0.003
+  defensive_loss: 0.006
+  defensive_drawdown: 0.02
+  sleeve_dd_scale: 2.5
+  override_config_caps: true
+  cta_below_reserve_exit: true
+  portable_alpha_overlay_cap: 0.15
+allocator:
+  type: ai_decision
+  name: astra_v3_tilt
+  params:
+    strategy_kind: solo
+    model_id: "gpt:gpt-6.3-astra@xhigh"
+    cadence_hours: 6.0
+    decision_ttl_hours: 18.0
+    bounded_tilt_max: 0.10
+    base_weights:
+      hyperevm_yield_stack: 0.40
+      tier0_lending_reserve: 0.05
+      cex_dex_paper: 0.15
+      micro_alpha_paper: 0.05
+      promoted_alpha_pool_paper: 0.35
+selection:
+  allowed:
+    - cex_dex_paper
+    - micro_alpha_paper
+    - promoted_alpha_pool_paper

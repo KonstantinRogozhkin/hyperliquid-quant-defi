@@ -22,12 +22,13 @@ to the Tier-0 reserve.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import math
 from typing import Any
 
 import numpy as np
 
+from hl_quant.autopilot.config import AutopilotConfig
 from hl_quant.autopilot.evidence_allocation import EvidencePolicy, _complete_daily_returns, evidence_target_weights
 from hl_quant.autopilot.expected_returns import _select_payback_return_series
 from hl_quant.autopilot.risk_budget import RESERVE, PaperRiskPolicy
@@ -302,6 +303,48 @@ class AiDecisionPolicy(PaperRiskPolicy):
     champion_max_drawdown_pct: float = 0.5
     selection: SleeveSelection = SleeveSelection()
 
+    def configure(self, cfg: AutopilotConfig) -> AutopilotConfig:
+        cfg = super().configure(cfg)
+        if not self.base_weights or self.bounded_tilt_max is None:
+            return cfg
+        from hl_quant.autopilot.risk_budget import MAX_ACTIVE_SLEEVE_WEIGHT
+
+        base_map = {key: float(weight) for key, weight in self.base_weights}
+        tilt = max(0.0, float(self.bounded_tilt_max))
+        fixed_caps = tuple(
+            (key, round(min(MAX_ACTIVE_SLEEVE_WEIGHT, max(0.0, weight + tilt)), 6))
+            for key, weight in self.base_weights
+            if key not in PASSIVE
+        )
+        ys_base = base_map.get("hyperevm_yield_stack", 0.0)
+        ys_cap = (
+            min(cfg.max_yield_stack_weight, min(1.0, ys_base + tilt))
+            if ys_base > 0.0
+            else cfg.max_yield_stack_weight
+        )
+        t0_floor = min(cfg.min_tier0_reserve_weight, base_map.get(RESERVE, cfg.min_tier0_reserve_weight))
+        lt_t0_floor = min(cfg.min_lookthrough_tier0_weight, base_map.get(RESERVE, cfg.min_lookthrough_tier0_weight))
+        return replace(
+            cfg,
+            fixed_sleeve_caps=fixed_caps,
+            max_yield_stack_weight=ys_cap,
+            min_tier0_reserve_weight=t0_floor,
+            min_lookthrough_tier0_weight=lt_t0_floor,
+            min_rebalance_interval_hours=(
+                min(cfg.min_rebalance_interval_hours, 2.0)
+                if self.portable_alpha_overlay_cap > 0.0
+                else cfg.min_rebalance_interval_hours
+            ),
+            max_rebalance_step_weight=(
+                max(cfg.max_rebalance_step_weight, 0.20)
+                if self.portable_alpha_overlay_cap > 0.0
+                else cfg.max_rebalance_step_weight
+            ),
+            target_weight_ewma_alpha=1.0,
+            max_rebalance_payback_days=0.0,
+            min_rebalance_gain_to_cost_ratio=0.0,
+        )
+
     def allocate(
         self,
         sleeves: dict[str, dict[str, Any]],
@@ -385,6 +428,12 @@ class AiDecisionPolicy(PaperRiskPolicy):
                 clean = {k: v / s_t for k, v in clean.items()}
 
         admitted, dropped = self.selection.apply(sleeves, clean, tier0_apr_pct=tier0_apr_pct)
+        for key in sorted(admitted):
+            if key in PASSIVE or admitted[key] <= 0.0:
+                continue
+            if (sleeves.get(key) or {}).get("active") is False:
+                admitted[key] = 0.0
+                dropped[key] = "inactive"
         if RESERVE in admitted or min_tier0_weight > 0.0:
             non_res = sum(v for k, v in admitted.items() if k != RESERVE)
             max_non_res = max(0.0, 1.0 - max(0.0, min_tier0_weight))
