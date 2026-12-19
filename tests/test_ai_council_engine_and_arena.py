@@ -177,6 +177,11 @@ def test_worker_tick_and_arena_view_payload(tmp_path: Path) -> None:
     assert payload is not None
     assert payload["episodes_recorded"] == 1
     assert len(payload["participants"]) == 10
+    by_id = {p["id"]: p for p in payload["participants"]}
+    assert by_id["arena_fixed_v2"]["model_label"] == "Fixed V2 (static)"
+    assert "→" in by_id["arena_council_3stage_6h"]["model_label"]
+    assert by_id["arena_llm_gpt"]["model_label"]
+    assert isinstance(by_id["arena_llm_gpt"]["recent_decisions"], list)
 
 
 def test_all_formula_baselines_return_valid_decisions() -> None:

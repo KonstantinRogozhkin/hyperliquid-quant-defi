@@ -3,7 +3,7 @@ import { fmtBps, fmtInt, fmtPct, fmtSignedUsd, fmtUsd, fx, signCls } from "../he
 import { useLang } from "../i18n";
 import type { AiArenaParticipant, AiArenaPayload } from "../types";
 
-export function AiArenaBoard({ arena }: { arena?: AiArenaPayload | null }) {
+export function AiArenaBoard({ arena, onOpenArena }: { arena?: AiArenaPayload | null; onOpenArena?: () => void }) {
   const { t } = useLang();
   const [selectedId, setSelectedId] = useState<string | null>(null);
 
@@ -31,6 +31,11 @@ export function AiArenaBoard({ arena }: { arena?: AiArenaPayload | null }) {
         <span className="muted">
           {t("API cost", "Затраты API")}: {fmtUsd(arena.total_api_cost_usd, 2)}
         </span>
+        {onOpenArena && (
+          <button type="button" className="btn btn-ghost btn-sm" onClick={onOpenArena} style={{ marginLeft: "auto" }}>
+            {t("Open full AI Arena →", "Открыть полную AI Арену →")}
+          </button>
+        )}
       </div>
 
       <p className="muted trial-board-note">
@@ -59,6 +64,7 @@ export function AiArenaBoard({ arena }: { arena?: AiArenaPayload | null }) {
           <thead>
             <tr>
               <th>{t("Participant", "Участник")}</th>
+              <th>{t("Model", "Модель")}</th>
               <th className="num">{t("Net APY", "Net APY")}</th>
               <th className="num">{t("Excess", "Сверх Tier-0")}</th>
               <th className="num">{t("vs Fixed V2", "к Fixed V2")}</th>
@@ -94,6 +100,11 @@ export function AiArenaBoard({ arena }: { arena?: AiArenaPayload | null }) {
                         · {t("safety", "лимиты")}: {fmtInt(p.safety_violations)}
                       </small>
                     )}
+                  </td>
+                  <td>
+                    <code style={{ fontSize: 11, whiteSpace: "nowrap" }}>
+                      {p.model_label || p.latest_decision?.stages?.map((s) => s.model).filter(Boolean).join(" → ") || p.model_id || p.allocator}
+                    </code>
                   </td>
                   <td className={`num ${signCls(p.apy_pct)}`}>{p.apy_pct === null ? "—" : fmtPct(p.apy_pct, 1, true)}</td>
                   <td className={`num ${signCls(p.excess_usd)}`}>{p.excess_usd === null ? "—" : fmtSignedUsd(p.excess_usd)}</td>

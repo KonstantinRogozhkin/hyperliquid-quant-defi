@@ -6,8 +6,10 @@ import json
 from pathlib import Path
 from typing import Any
 
+from hl_quant.autopilot.ai_council.providers import DEFAULT_MODELS, parse_model_spec
 from hl_quant.autopilot.portfolios.spec import PortfolioSpec
 from hl_quant.common.degradation import note_degraded
+from hl_quant.common.env import env_str
 from hl_quant.common.io import dict_or_empty, read_json_safe
 from hl_quant.common.num import opt_finite_float
 from hl_quant.common.portfolio_store import VIRTUAL_PREFIX, cohort_summary_path
@@ -15,17 +17,84 @@ from hl_quant.common.portfolio_store import VIRTUAL_PREFIX, cohort_summary_path
 AI_ARENA_COHORT = "ai_arena"
 BASELINE_ARM = "A"
 REVIEW_DAYS = 30
+_MAX_RECENT_DECISIONS = 12
+_MAX_TOOL_CALLS_PER_STAGE = 12
+
+_FORMULA_LABELS: dict[str, str] = {
+    "fixed": "Fixed V2 (static)",
+    "evidence": "Evidence Sharpe-tilt",
+    "max_sharpe": "Max Sharpe (tangency)",
+    "risk_parity": "Risk Parity (inv-vol)",
+}
+
+_PROVIDER_MODEL_ENV: dict[str, str] = {
+    "gemini": "HL_AI_COUNCIL_GEMINI_MODEL",
+    "claude": "HL_AI_COUNCIL_CLAUDE_MODEL",
+    "gpt": "HL_AI_COUNCIL_GPT_MODEL",
+}
+
+
+def _configured_model_for(model_id: str | None) -> str:
+    if not model_id:
+        return "LLM"
+    prov, explicit = parse_model_spec(model_id)
+    if explicit:
+        return explicit
+    env_name = _PROVIDER_MODEL_ENV.get(prov)
+    default_model = DEFAULT_MODELS.get(prov, prov)
+    if env_name:
+        return env_str(env_name, default_model) or default_model
+    return default_model
+
+
+def _resolve_model_label(
+    spec: PortfolioSpec,
+    latest_decision: dict[str, Any] | None,
+    solo_model_map: dict[str, str],
+) -> str:
+    if spec.allocator != "ai_decision":
+        return _FORMULA_LABELS.get(spec.allocator, spec.allocator)
+    kind = str(getattr(spec.policy, "strategy_kind", "solo") or "solo")
+    stages = (latest_decision or {}).get("stages") or []
+    stage_models = [str(st.get("model") or "").strip() for st in stages if isinstance(st, dict) and str(st.get("model") or "").strip()]
+    if kind == "solo":
+        if stage_models:
+            return stage_models[0]
+        return _configured_model_for(getattr(spec.policy, "model_id", None))
+    if kind == "council_3stage":
+        if stage_models:
+            return " → ".join(stage_models)
+        fallback_models = [solo_model_map.get(p) or _configured_model_for(p) for p in ("gemini", "claude", "gpt")]
+        return " → ".join(fallback_models)
+    if kind == "median":
+        if stage_models:
+            return f"Median ({', '.join(stage_models)})"
+        if solo_model_map:
+            ordered = [solo_model_map[k] for k in ("gemini", "claude", "gpt") if k in solo_model_map]
+            if ordered:
+                return f"Median ({', '.join(ordered)})"
+        return "Median Blend"
+    return kind
 
 
 def _read_audit_stats(data_root: Path, portfolio_id: str) -> dict[str, Any]:
     path = Path(data_root) / "hl_ai_council" / "decisions" / portfolio_id / "audit.jsonl"
     if not path.is_file():
-        return {"decisions": 0, "holds": 0, "fallbacks": 0, "safety_violations": 0, "api_cost_usd": 0.0}
+        return {
+            "decisions": 0,
+            "holds": 0,
+            "hold_rate_pct": None,
+            "fallbacks": 0,
+            "safety_violations": 0,
+            "api_cost_usd": 0.0,
+            "recent_decisions": [],
+        }
     decisions = 0
     holds = 0
     fallbacks = 0
     violations = 0
     cost = 0.0
+    parsed_docs: list[dict[str, Any]] = []
     for line in path.read_text(encoding="utf-8").splitlines()[-500:]:
         raw = line.strip()
         if not raw:
@@ -37,6 +106,7 @@ def _read_audit_stats(data_root: Path, portfolio_id: str) -> dict[str, Any]:
             continue
         if not isinstance(doc, dict):
             continue
+        parsed_docs.append(doc)
         decisions += 1
         if str(doc.get("action") or "") == "HOLD":
             holds += 1
@@ -45,6 +115,30 @@ def _read_audit_stats(data_root: Path, portfolio_id: str) -> dict[str, Any]:
         if not bool(doc.get("safety_passed", True)):
             violations += 1
         cost += float(opt_finite_float(doc.get("total_cost_usd")) or 0.0)
+
+    recent: list[dict[str, Any]] = []
+    for doc in reversed(parsed_docs[-_MAX_RECENT_DECISIONS:]):
+        dec_root = dict_or_empty(doc.get("decision"))
+        stages = [st for st in (doc.get("stages") or []) if isinstance(st, dict)]
+        models = [str(st.get("model") or "") for st in stages if str(st.get("model") or "").strip()]
+        tools_total = sum(len(st.get("tool_calls") or []) for st in stages)
+        recent.append(
+            {
+                "generated_at_ms": int(opt_finite_float(doc.get("generated_at_ms")) or 0) or None,
+                "action": str(doc.get("action") or "HOLD"),
+                "models": models,
+                "safety_passed": bool(doc.get("safety_passed", True)),
+                "fallback_reason": doc.get("fallback_reason"),
+                "expected_net_gain_bps_7d": opt_finite_float(dec_root.get("expected_net_gain_bps_7d")),
+                "estimated_rebalance_cost_bps": opt_finite_float(dec_root.get("estimated_rebalance_cost_bps")),
+                "total_latency_ms": int(opt_finite_float(doc.get("total_latency_ms")) or 0),
+                "total_tokens": int(opt_finite_float(doc.get("total_tokens")) or 0),
+                "total_cost_usd": round(float(opt_finite_float(doc.get("total_cost_usd")) or 0.0), 6),
+                "tool_calls_total": tools_total,
+                "rationale_summary": str(dec_root.get("rationale_summary") or "")[:240],
+            }
+        )
+
     return {
         "decisions": decisions,
         "holds": holds,
@@ -52,6 +146,7 @@ def _read_audit_stats(data_root: Path, portfolio_id: str) -> dict[str, Any]:
         "fallbacks": fallbacks,
         "safety_violations": violations,
         "api_cost_usd": round(cost, 4),
+        "recent_decisions": recent,
     }
 
 
@@ -70,6 +165,15 @@ def _sanitize_decision(doc: Any) -> dict[str, Any] | None:
         if not isinstance(st, dict):
             continue
         dec = dict_or_empty(st.get("decision"))
+        raw_tools = [tc for tc in (st.get("tool_calls") or []) if isinstance(tc, dict)]
+        tool_calls_out = [
+            {
+                "name": str(tc.get("name") or ""),
+                "arguments": dict_or_empty(tc.get("arguments")),
+                "result_summary": dict_or_empty(tc.get("result_summary")),
+            }
+            for tc in raw_tools[:_MAX_TOOL_CALLS_PER_STAGE]
+        ]
         stages_out.append(
             {
                 "stage": str(st.get("stage") or ""),
@@ -77,10 +181,21 @@ def _sanitize_decision(doc: Any) -> dict[str, Any] | None:
                 "model": str(st.get("model") or ""),
                 "action": str(dec.get("action") or "HOLD"),
                 "confidence": opt_finite_float(dec.get("confidence")),
+                "expected_net_gain_bps_7d": opt_finite_float(dec.get("expected_net_gain_bps_7d")),
+                "estimated_rebalance_cost_bps": opt_finite_float(dec.get("estimated_rebalance_cost_bps")),
+                "risk_flags": [str(f) for f in (dec.get("risk_flags") or [])][:8],
+                "target_weights": {
+                    str(k): round(float(v), 4)
+                    for k, v in dict_or_empty(dec.get("target_weights")).items()
+                    if opt_finite_float(v) is not None
+                },
                 "rationale_summary": str(dec.get("rationale_summary") or "")[:600],
                 "valid_constraints": bool(st.get("valid_constraints", True)),
                 "fallback_reason": st.get("fallback_reason"),
-                "tool_calls_count": len(st.get("tool_calls") or []),
+                "tool_calls_count": len(raw_tools),
+                "tool_calls": tool_calls_out,
+                "input_tokens": int(opt_finite_float(st.get("input_tokens")) or 0),
+                "output_tokens": int(opt_finite_float(st.get("output_tokens")) or 0),
                 "latency_ms": int(opt_finite_float(st.get("latency_ms")) or 0),
                 "estimated_cost_usd": round(float(opt_finite_float(st.get("estimated_cost_usd")) or 0.0), 6),
             }
@@ -115,7 +230,7 @@ def build_ai_arena_payload(
     portfolios: list[dict[str, Any]],
     specs: list[PortfolioSpec],
 ) -> dict[str, Any] | None:
-    """Build compact ``ai_arena`` leaderboard + 3-stage debate traces for ``/api/v1/portfolios``."""
+    """Build ``ai_arena`` leaderboard + full model names, tool traces, and recent decision history."""
     arena_specs = [s for s in specs if s.cohort == AI_ARENA_COHORT and not s.is_primary]
     if not arena_specs:
         return None
@@ -124,6 +239,22 @@ def build_ai_arena_payload(
     raw_profiles = dict_or_empty(summary_doc.get("profiles"))
     paired = dict_or_empty(summary_doc.get("paired"))
     by_row_id = {str(p.get("id") or ""): p for p in portfolios if isinstance(p, dict)}
+
+    # Pre-read decisions so median & council labels can reference actual executed solo models.
+    latest_by_id: dict[str, dict[str, Any] | None] = {}
+    solo_model_map: dict[str, str] = {}
+    for spec in arena_specs:
+        if spec.allocator == "ai_decision":
+            latest_doc = read_json_safe(Path(data_root) / "hl_ai_council" / "decisions" / spec.id / "latest.json")
+            sanitized = _sanitize_decision(latest_doc)
+            latest_by_id[spec.id] = sanitized
+            if getattr(spec.policy, "strategy_kind", "") == "solo":
+                mid = str(getattr(spec.policy, "model_id", "") or "")
+                st_models = [str(st.get("model") or "") for st in (sanitized or {}).get("stages") or [] if st.get("model")]
+                if mid:
+                    solo_model_map[mid] = st_models[0] if st_models else _configured_model_for(mid)
+        else:
+            latest_by_id[spec.id] = None
 
     participants: list[dict[str, Any]] = []
     total_api_cost = 0.0
@@ -140,8 +271,7 @@ def build_ai_arena_payload(
         ci = pair_test.get("simultaneous_ci95_usd")
         audit = _read_audit_stats(data_root, spec.id)
         total_api_cost += float(audit.get("api_cost_usd") or 0.0)
-        latest_doc = read_json_safe(Path(data_root) / "hl_ai_council" / "decisions" / spec.id / "latest.json")
-        latest_decision = _sanitize_decision(latest_doc) if spec.allocator == "ai_decision" else None
+        latest_decision = latest_by_id.get(spec.id)
         excess_usd = opt_finite_float(prof.get("excess_usd"))
         if excess_usd is not None and (leader_excess is None or excess_usd > leader_excess):
             leader_excess = excess_usd
@@ -151,14 +281,19 @@ def build_ai_arena_payload(
             round(excess_usd - base_excess, 2) if excess_usd is not None and base_excess is not None else None
         )
         promo = dict_or_empty(row.get("promotion"))
+        raw_model_id = getattr(spec.policy, "model_id", None) if spec.allocator == "ai_decision" else None
         participants.append(
             {
                 "id": spec.id,
                 "row_id": row_id,
                 "arm": arm,
                 "name": spec.name,
+                "description": spec.description,
                 "allocator": spec.allocator,
                 "strategy_kind": getattr(spec.policy, "strategy_kind", spec.allocator),
+                "model_id": str(raw_model_id) if raw_model_id else None,
+                "model_label": _resolve_model_label(spec, latest_decision, solo_model_map),
+                "cadence_hours": opt_finite_float(getattr(spec.policy, "cadence_hours", None)),
                 "is_baseline": arm == BASELINE_ARM,
                 "status": str(row.get("status") or ("enabled" if spec.enabled else "paused")),
                 "apy_pct": opt_finite_float(row.get("apy_pct")),
@@ -173,12 +308,14 @@ def build_ai_arena_payload(
                 else opt_finite_float(row.get("max_drawdown_pct")),
                 "double_cost_excess_usd": opt_finite_float(prof.get("double_cost_excess_usd")),
                 "hold_rate_pct": audit.get("hold_rate_pct"),
+                "decisions_count": int(audit.get("decisions") or 0),
                 "fallbacks": audit.get("fallbacks", 0),
                 "safety_violations": audit.get("safety_violations", 0),
                 "api_cost_usd": audit.get("api_cost_usd", 0.0),
                 "promotion_ready": bool(promo.get("ready", False)),
                 "promotion_days": int(opt_finite_float(promo.get("days")) or 0),
                 "latest_decision": latest_decision,
+                "recent_decisions": audit.get("recent_decisions", []),
             }
         )
 
