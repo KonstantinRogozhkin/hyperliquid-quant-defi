@@ -1,0 +1,20 @@
+{
+  "code_sha256": "224e01bab1da6176a016ba2bb83c927ca8ce02700adc0f4139ec4ef6fc4be03e",
+  "direction": "abs_resid_trade_activity_cpl",
+  "metrics": {
+    "btc_corr": -0.074,
+    "fwd_7d_sharpe": 3.912,
+    "novelty_deg": 53.7,
+    "oou_stressed_sharpe": 2.735,
+    "t0_lag1h_sharpe": 3.236,
+    "t0_stressed_sharpe": 3.296
+  },
+  "name": "absres_trades_cpl_504h_v1",
+  "pinned": true,
+  "promoted_at_utc": "2026-12-19T23:15:00Z",
+  "public_id": "hl_absres_trades_cpl_504_v1",
+  "stage_verified": "hl_90d_oou43_passed",
+  "status": "active",
+  "tier": "shadow",
+  "venue_mode": "hl_single_venue"
+}

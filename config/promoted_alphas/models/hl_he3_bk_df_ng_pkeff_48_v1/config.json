@@ -1,0 +1,22 @@
+{
+  "beta_hours": 336,
+  "deadband": 0.08,
+  "ema_alpha": 0.15,
+  "leg_a": [
+    "LINK",
+    "UNI",
+    "AAVE"
+  ],
+  "leg_b": [
+    "MON",
+    "XPL",
+    "STRK"
+  ],
+  "max_abs_u": 0.25,
+  "norm_hours": 336,
+  "pos_mode": "tanh",
+  "rebal_h": 48,
+  "scale": 0.9,
+  "sign": 1.0,
+  "smooth_hours": 12
+}

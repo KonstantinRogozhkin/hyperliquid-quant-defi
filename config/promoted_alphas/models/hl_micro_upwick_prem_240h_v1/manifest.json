@@ -1,0 +1,20 @@
+{
+  "code_sha256": "f75858105d82db1a6d9be5ac55d5f89e328caa78d6f903238404f009d66f1916",
+  "direction": "upwick_premium_rejection",
+  "metrics": {
+    "btc_corr": 0.006,
+    "fwd_7d_sharpe": 3.679,
+    "novelty_deg": 59.7,
+    "oou_stressed_sharpe": 4.168,
+    "t0_lag1h_sharpe": 3.585,
+    "t0_stressed_sharpe": 3.439
+  },
+  "name": "upwick_premium_rejection_240h_v1",
+  "pinned": true,
+  "promoted_at_utc": "2026-12-19T23:15:00Z",
+  "public_id": "hl_micro_upwick_prem_240h_v1",
+  "stage_verified": "hl_90d_oou43_passed",
+  "status": "active",
+  "tier": "shadow",
+  "venue_mode": "hl_single_venue"
+}

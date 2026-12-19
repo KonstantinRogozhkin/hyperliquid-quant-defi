@@ -1,0 +1,20 @@
+{
+  "code_sha256": "859c22d4a34ec5827f23bb88ea7be91c5bda6f4610c59f6fd230a13be4771719",
+  "direction": "eu_london_session_drift",
+  "metrics": {
+    "btc_corr": 0.011,
+    "fwd_7d_sharpe": 4.635,
+    "novelty_deg": 61.8,
+    "oou_stressed_sharpe": 3.848,
+    "t0_lag1h_sharpe": 2.573,
+    "t0_stressed_sharpe": 2.552
+  },
+  "name": "eu_london_session_drift_diff_504h_v1",
+  "pinned": true,
+  "promoted_at_utc": "2026-12-19T23:15:00Z",
+  "public_id": "hl_ortho_eu_drift_v1",
+  "stage_verified": "hl_90d_oou43_bybit85_passed",
+  "status": "active",
+  "tier": "shadow",
+  "venue_mode": "hl_single_venue"
+}

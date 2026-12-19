@@ -1,0 +1,20 @@
+{
+  "code_sha256": "a377539836875d80f00e52c9f9d58c57d72d34e326685d71a37e50b005e4259e",
+  "direction": "funding_clamp_breakout_decay",
+  "metrics": {
+    "btc_corr": 0.043,
+    "fwd_7d_sharpe": 2.333,
+    "novelty_deg": 55.3,
+    "oou_stressed_sharpe": 2.68,
+    "t0_lag1h_sharpe": 2.291,
+    "t0_stressed_sharpe": 2.057
+  },
+  "name": "clamp_brk_decay_336h_v1",
+  "pinned": true,
+  "promoted_at_utc": "2026-12-19T23:15:00Z",
+  "public_id": "hl_clamp_brk_decay_336_v1",
+  "stage_verified": "hl_90d_oou43_bybit85_passed",
+  "status": "active",
+  "tier": "shadow",
+  "venue_mode": "hl_single_venue"
+}

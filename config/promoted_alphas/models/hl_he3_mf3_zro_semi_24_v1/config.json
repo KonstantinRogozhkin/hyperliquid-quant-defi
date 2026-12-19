@@ -1,0 +1,21 @@
+{
+  "beta_hours": 336,
+  "deadband": 0.08,
+  "ema_alpha": 0.3,
+  "factors": [
+    "BTC",
+    "ETH",
+    "SOL"
+  ],
+  "leg_a": [
+    "ZRO"
+  ],
+  "max_abs_u": 0.48,
+  "norm_hours": 336,
+  "pos_mode": "sign",
+  "rebal_h": 24,
+  "ridge": 0.25,
+  "scale": 0.5,
+  "sign": -1.0,
+  "smooth_hours": 12
+}
