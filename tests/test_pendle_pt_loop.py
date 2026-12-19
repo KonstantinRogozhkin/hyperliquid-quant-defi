@@ -26,11 +26,11 @@ def test_pendle_pt_loop_2x_generates_lifted_fixed_lot() -> None:
     assert kwargs is not None
     assert kwargs["allocatable"] is True
     assert kwargs["rate_type"] == "Fixed (Pendle PT Loop)"
-    assert kwargs["perp_leverage"] == 2.0
-    assert kwargs["liq_buffer_pct"] == 35.9
+    assert kwargs["perp_leverage"] == 2.5
+    assert kwargs["liq_buffer_pct"] == 30.2
     assert kwargs["issuer_group"] == "axis"
-    # unlev = 12.87, borrow = 4.80 / 0.8975 = 5.348%, net = 12.87*2 - 5.348 - 0.30 = 20.09%
-    assert kwargs["net_deposit_apr_pct"] == pytest.approx(20.09, abs=0.05)
+    # unlev = 12.87, borrow = 4.80 / 0.8975 = 5.348%, net = 12.87*2.5 - 5.348*1.5 - 0.40 = 23.75%
+    assert kwargs["net_deposit_apr_pct"] == pytest.approx(23.75, abs=0.05)
 
     quote = parse_instrument_quote(kwargs, "axis")
     assert quote.fixed is True
@@ -163,7 +163,7 @@ def test_compute_yield_stack_strategies_includes_pt_loop_row() -> None:
     rows = build_hyperevm_yield_strategies(inp)
     names = [r.name for r in rows]
     assert "Pendle PT-sUSDx (Ethereum, 96d)" in names
-    assert "Pendle PT-sUSDx Loop 2x (Ethereum, 96d)" in names
-    loop_row = next(r for r in rows if "Loop 2x" in r.name)
+    assert "Pendle PT-sUSDx Loop 2.5x (Ethereum, 96d)" in names
+    loop_row = next(r for r in rows if "Loop 2.5x" in r.name)
     assert loop_row.allocatable is True
     assert loop_row.net_deposit_apr_pct > 18.0

@@ -182,7 +182,7 @@ class RiskConstraintsPacket(BaseModel):
     net_delta_cap: float = 0.03
     max_active_sleeve_weight: float = 0.40
     min_tier0_weight: float = 0.05
-    max_yield_stack_weight: float = 0.45
+    max_yield_stack_weight: float = 0.55
     max_step_per_rebal: float = 0.15
     quarantined_sleeves: list[str] = Field(default_factory=list)
 

@@ -236,17 +236,17 @@ def build_carry_sleeve_cmd(
             "--min-streak-spacing-hours",
             os.environ.get("HL_CEX_DEX_MIN_STREAK_SPACING_HOURS", "1.35"),
             "--underwater-roe-exit-gap-apr-pct",
-            os.environ.get("HL_CEX_DEX_UW_ROE_GAP_APR_PCT", "0.5"),
+            os.environ.get("HL_CEX_DEX_UW_ROE_GAP_APR_PCT", "2.5"),
             "--require-ewma-6h-spot-ratio",
-            os.environ.get("HL_CEX_DEX_REQUIRE_EWMA_6H_SPOT_RATIO", "0.70"),
+            os.environ.get("HL_CEX_DEX_REQUIRE_EWMA_6H_SPOT_RATIO", "0.55"),
         ]
-        cx_max_slots = os.environ.get("HL_CEX_DEX_MAX_SLOTS", "").strip()
+        cx_max_slots = os.environ.get("HL_CEX_DEX_MAX_SLOTS", "12").strip()
         if cx_max_slots:
             cmd.extend(["--max-slots", cx_max_slots])
-        cx_slot_usd = os.environ.get("HL_CEX_DEX_SLOT_NOTIONAL_USD", "15000").strip()
+        cx_slot_usd = os.environ.get("HL_CEX_DEX_SLOT_NOTIONAL_USD", "12000").strip()
         if cx_slot_usd:
             cmd.extend(["--slot-notional-usd", cx_slot_usd])
-        cx_per_leg_lev = os.environ.get("HL_CEX_DEX_PER_LEG_LEVERAGE", "").strip()
+        cx_per_leg_lev = os.environ.get("HL_CEX_DEX_PER_LEG_LEVERAGE", "3.0").strip()
         if cx_per_leg_lev:
             cmd.extend(["--per-leg-leverage", cx_per_leg_lev])
         if _env_flag("HL_CEX_DEX_STREAK_DECAY_HYSTERESIS", True):
@@ -825,7 +825,7 @@ def job_command_builders(py: str, param_defaults: Mapping[str, str]) -> SimpleNa
             ),
             *_env_toggle(
                 "HL_MICRO_ALPHA_POSITIVE_ONLY",
-                False,
+                True,
                 "--settlement-short-positive-funding-only",
                 "--allow-negative-funding-settlement",
             ),

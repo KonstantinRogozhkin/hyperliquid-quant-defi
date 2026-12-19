@@ -107,7 +107,7 @@ value_flags:
     env: "HL_AP_MAX_SINGLE_PROTOCOL_YIELD_STACK_WEIGHT"
     # 18% per issuer (credit-backed usdai stays at 5%): keeps issuer diversification tight while
     # allowing yield stack + PT 2x loops to reach target weight cleanly.
-    default: "0.18"
+    default: "0.20"
   min-lookthrough-tier0-weight:
     env: "HL_AP_MIN_LOOKTHROUGH_TIER0_WEIGHT"
     default: "0.05"

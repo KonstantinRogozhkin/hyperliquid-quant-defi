@@ -25,7 +25,7 @@ from hl_quant.common.http import make_client
 
 from hl_quant import hl_boros_fixed_funding as boros, hl_hyperevm_defi as evm
 from hl_quant.common.degradation import note_degraded
-from hl_quant.portfolio.pt_loop import build_pendle_pt_loop_row_kwargs
+from hl_quant.portfolio.pt_loop import build_limusd_loop_row_kwargs, build_pendle_pt_loop_row_kwargs
 
 DEFILLAMA_POOLS_URL = "https://yields.llama.fi/pools"
 DEFILLAMA_LEND_BORROW_URL = "https://yields.llama.fi/lendBorrow"
@@ -55,7 +55,7 @@ MIN_CROSS_CHAIN_VAULT_TVL_USD = 5_000_000.0
 MIN_PENDLE_PT_LIQUIDITY_USD = 2_000_000.0
 MIN_HYPEREVM_PENDLE_PT_LIQUIDITY_USD = 500_000.0
 MIN_PENDLE_PT_TTM_DAYS = 14.0
-MAX_PENDLE_PT_TTM_DAYS = 120.0
+MAX_PENDLE_PT_TTM_DAYS = 180.0
 _CHAIN_ID_NAMES: dict[int, str] = {
     1: "Ethereum",
     42161: "Arbitrum",
@@ -439,6 +439,9 @@ def build_hyperevm_yield_strategies(
                 liquidity_usd=round(inp.liminal_limusd_tvl_usd, 2),
             )
         )
+        llk = build_limusd_loop_row_kwargs(liminal_limusd_apy_pct=inp.liminal_limusd_apy_pct, limusd_borrow_apr_pct=inp.limusd_borrow_apr_pct, hlp_apr_pct=inp.hlp_apr_pct, liquidity_usd=inp.liminal_limusd_tvl_usd)
+        if llk is not None:
+            rows.append(YieldStackStrategyRow(**llk))
 
     # 4d. Wave-4 Vetted Cross-Chain Audited Delta-Neutral Stable Vaults (deducting 0.40% cross-chain friction)
     for v_name, v_group, v_chain, v_apy, v_tvl, v_risk in (
@@ -521,7 +524,7 @@ def build_hyperevm_yield_strategies(
         else:
             pt_net = round(max(0.0, pt_implied - pt_drag), 2)
             rows.append(YieldStackStrategyRow(name=f"Pendle {pt_sym} ({pt_chain}, {pt_days:.0f}d)", rate_type="Fixed (Pendle PT)", gross_stacked_apr_pct=round(pt_implied, 2), capital_efficiency_pct=100.0, net_deposit_apr_pct=pt_net, spread_vs_hlp_pct=round(pt_net - inp.hlp_apr_pct, 2), perp_leverage=1.0, liq_buffer_pct=100.0, key_risks=f"Фикс. ставка Pendle v2 до экспирации ({pt_days:.0f}д), ликв. ${pt_liq/1e6:.2f}M, MTM при раннем выходе", issuer_group=pt_group, chain=pt_chain, liquidity_usd=round(pt_liq, 2)))
-            lk = build_pendle_pt_loop_row_kwargs(pt_sym=pt_sym, pt_chain=pt_chain, pt_group=pt_group, pt_days=pt_days, pt_liq=pt_liq, pt_implied=pt_implied, pt_drag=pt_drag, hyperlend_usdc_apy_pct=inp.hyperlend_usdc_apy_pct, morpho_feusd_apy_pct=inp.morpho_feusd_apy_pct, hyperlend_usdc_utilization_pct=inp.hyperlend_usdc_utilization_pct, hlp_apr_pct=inp.hlp_apr_pct)
+            lk = build_pendle_pt_loop_row_kwargs(pt_sym=pt_sym, pt_chain=pt_chain, pt_group=pt_group, pt_days=pt_days, pt_liq=pt_liq, pt_implied=pt_implied, pt_drag=pt_drag, hyperlend_usdc_apy_pct=inp.hyperlend_usdc_apy_pct, morpho_feusd_apy_pct=inp.morpho_feusd_apy_pct, hyperlend_usdc_utilization_pct=inp.hyperlend_usdc_utilization_pct, hlp_apr_pct=inp.hlp_apr_pct, eth_fluid_lite_usdc_apy_pct=inp.eth_fluid_lite_usdc_apy_pct, arb_morpho_gtusdgp_apy_pct=inp.arb_morpho_gtusdgp_apy_pct)
             if lk is not None:
                 rows.append(YieldStackStrategyRow(**lk))
 
@@ -682,10 +685,7 @@ def parse_pendle_v2_pt_markets(
             "is_hype_lst": is_hype_lst,
         }
         prev = best_by_group.get(issuer_group)
-        if prev is None or (row["implied_apy_pct"], row["liquidity_usd"]) > (
-            prev["implied_apy_pct"],
-            prev["liquidity_usd"],
-        ):
+        if prev is None or (row["days_to_maturity"] >= 20.0 and row["liquidity_usd"] >= 2_000_000.0, row["implied_apy_pct"], row["liquidity_usd"]) > (prev["days_to_maturity"] >= 20.0 and prev["liquidity_usd"] >= 2_000_000.0, prev["implied_apy_pct"], prev["liquidity_usd"]):
             best_by_group[issuer_group] = row
     return sorted(best_by_group.values(), key=lambda r: (-r["net_deposit_apr_pct"], -r["liquidity_usd"]))
 
@@ -915,8 +915,8 @@ def fetch_hyperevm_yield_inputs(
                             liquid_khype_borrow_aprs.append(net_b)
                         else:
                             rejected_khype_borrow_aprs.append(net_b)
-                    if pid in limusd_borrow_pool_ids and net_b > 0.0:
-                        limusd_borrow_apr = max(limusd_borrow_apr, net_b)
+                    if pid in limusd_borrow_pool_ids and net_b > 0.0 and util_pct <= BORROW_POOL_MAX_UTILIZATION_PCT:
+                        limusd_borrow_apr = min(limusd_borrow_apr, net_b) if limusd_borrow_apr > 0.0 else net_b
                     if pid == hyperlend_usdc_pool_id and tot_sup > 0.0 and tot_bor >= 0.0:
                         hyperlend_usdc_util_pct = util_pct
     except Exception as exc:

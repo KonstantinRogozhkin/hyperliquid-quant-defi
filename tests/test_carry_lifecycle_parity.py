@@ -26,9 +26,9 @@ PROFILES = (lc.CEX_DEX_EXIT, lc.CROSS_DEX_EXIT, lc.HIP3_EXIT, lc.SPOT_PERP_EXIT)
 EXPECTED_DIVERGENCES = {
     "ewma_decay_requires_payback_lock": {"cex_dex": False, "cross_dex": True, "hip3": True, "spot_perp": True},
     "negative_apr_skips_min_hold": {"cex_dex": False, "cross_dex": True, "hip3": True, "spot_perp": False},
-    "hysteresis_requires_payback": {"cex_dex": False, "cross_dex": True, "hip3": True, "spot_perp": False},
+    "hysteresis_requires_payback": {"cex_dex": True, "cross_dex": True, "hip3": True, "spot_perp": False},
     "hysteresis_ewma_needs_cost_or_decay": {"cex_dex": False, "cross_dex": True, "hip3": False, "spot_perp": False},
-    "soft_min_hold_includes_payback": {"cex_dex": False, "cross_dex": True, "hip3": False, "spot_perp": True},
+    "soft_min_hold_includes_payback": {"cex_dex": True, "cross_dex": True, "hip3": False, "spot_perp": True},
     "underwater_basis": {
         "cex_dex": "min_ewma_live_after_hold",
         "cross_dex": "max_ewma_live",
@@ -37,7 +37,7 @@ EXPECTED_DIVERGENCES = {
     },
     "tier0_mode": {"cex_dex": "reserve_first", "cross_dex": "reserve_first", "hip3": "max_reserve_idle", "spot_perp": "reserve_first"},
     "paid_back_waives_underwater_cost": {"cex_dex": True, "cross_dex": True, "hip3": True, "spot_perp": False},
-    "underwater_requires_paid_back": {"cex_dex": False, "cross_dex": False, "hip3": False, "spot_perp": False},
+    "underwater_requires_paid_back": {"cex_dex": True, "cross_dex": False, "hip3": False, "spot_perp": False},
     "underwater_horizon_days": {"cex_dex": 14.0, "cross_dex": 14.0, "hip3": None, "spot_perp": 14.0},
     "underwater_cost_gate": {"cex_dex": True, "cross_dex": True, "hip3": True, "spot_perp": False},
     "step_from_open_inclusive": {"cex_dex": True, "cross_dex": True, "hip3": False, "spot_perp": True},

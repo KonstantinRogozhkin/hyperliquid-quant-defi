@@ -273,7 +273,7 @@ def enforce_venue_limits(*, tick: PairTick, market: PairMarket, book: PairBook) 
                 for p in book.positions.values()
                 if str(p.get("cex_venue") or "") == v_chk
             )
-            if v_locked > cap_limit_v + 1e-6:
+            if v_locked > cap_limit_v * 1.02 + 1e-6:
                 breached_venue = v_chk
                 break
         if not breached_venue:

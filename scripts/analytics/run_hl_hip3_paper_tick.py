@@ -44,7 +44,7 @@ def main(
     exit_cost_bleed_ratio: float = typer.Option(1.0, help="Minimum holding-loss / exit-cost ratio before soft/hysteresis exit"),
     max_median_oracle_div_bps: float = typer.Option(8.5, help="Reject pairs with rolling median oracle divergence above N bps"),
     oracle_div_allowlist: str = typer.Option("", help="Comma-separated base symbols exempt from median oracle divergence block"),
-    allowed_dexes: str = typer.Option("xyz,io", help="Comma-separated allowed HIP-3 builder DEXes (empty = all; default bans thin para)"),
+    allowed_dexes: str = typer.Option("xyz,io,para,flx,km,vntl,hyna,mkts", help="Comma-separated allowed HIP-3 builder DEXes (empty = all)"),
     min_clean_streak: int = typer.Option(3, help="Consecutive spaced clean ticks required before opening"),
     min_streak_spacing_hours: float = typer.Option(1.0, help="Minimum hours between clean-streak increments"),
     default_expected_half_life_hours: float = typer.Option(36.0, help="Cold-start AR(1) funding-spread half-life prior (hours)"),

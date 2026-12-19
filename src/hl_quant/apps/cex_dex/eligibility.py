@@ -129,7 +129,7 @@ def screen_spread(
     )
     cand_is_hourly_or_continuous = bool(cex_interval_h_cand <= 1.05 or v in ("kraken_futures", "deribit_usdc"))
     cand_cex_open_window_ok = (
-        (not tick.cfg.enforce_cex_settlement_clock) or cand_is_hourly_or_continuous or (hrs_to_cex_cand <= 3.75)
+        (not tick.cfg.enforce_cex_settlement_clock) or cand_is_hourly_or_continuous or (hrs_to_cex_cand <= 6.5)
     )
     if tick.cfg.require_funding_interval_match_on_squeeze:
         hl_apr_v = as_float(r.get("hl_apr_pct"), as_float(r.get("hl_funding_apr_pct")))
@@ -199,6 +199,17 @@ def screen_spread(
                     )
                     return None
     if (not cand_cex_open_window_ok) and (not calendar_squeeze_used):
+        record_gate_rejection(
+            tick.state,
+            ts_ms=tick.ts_ms,
+            symbol=coin,
+            venue=v,
+            apr_pct=apr_cand,
+            reason="timing_gate",
+            detail=f"hrs_to_cex_settlement={hrs_to_cex_cand:.2f}h",
+            direction=cand_dir,
+            short_hl=cand_short_hl,
+        )
         return None
     eff_ewma_floor = venue_entry_apr * max(0.5, min(1.0, float(tick.cfg.ewma_entry_gate_ratio)))
     venue_min_persist = tick.cfg.min_persistence_ticks_for(v)

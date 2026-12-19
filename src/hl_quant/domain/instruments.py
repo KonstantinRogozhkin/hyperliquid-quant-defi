@@ -142,7 +142,7 @@ KRX_EQUITY_BASES: frozenset[str] = frozenset(
     {"SKHX", "SKHY", "SMSN", "HYNIX", "SAMSUNG", "000660", "005930"}
 )
 
-PRE_IPO_BASES: frozenset[str] = frozenset({"SPCX", "ANT", "ANTH"})
+PRE_IPO_BASES: frozenset[str] = frozenset({"SPCX", "ANT", "ANTH", "OAI", "OPENAI"})
 
 COMMODITY_24X7_BASES: frozenset[str] = frozenset(
     {
