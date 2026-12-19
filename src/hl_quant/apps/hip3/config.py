@@ -97,12 +97,12 @@ class Hip3PaperConfig:
     max_leg_oi_share: float = 0.0  # > 0 caps leg notional at N * min(short_oi, long_oi) (0.025 in prod)
     min_oi_scaled_notional_usd: float = 500.0
     enable_underwater_roe_exit: bool = False  # Passive ALO exit when 12h EWMA ROE trails Tier-0
-    underwater_roe_min_hold_hours: float = 24.0
-    underwater_roe_gap_apr_pct: float = 3.0
-    underwater_roe_exit_cost_mult: float = 1.5
+    underwater_roe_min_hold_hours: float = 12.0
+    underwater_roe_gap_apr_pct: float = 0.5
+    underwater_roe_exit_cost_mult: float = 1.0
     underwater_roe_horizon_days: float = 14.0
-    underwater_roe_confirm_ticks: int = 3
-    underwater_off_hours_bypass_hours: float = 48.0
+    underwater_roe_confirm_ticks: int = 2
+    underwater_off_hours_bypass_hours: float = 24.0
     require_growth_mode: bool = False  # Live CLI sets True to only enter both_growth_mode == True pairs
     basis_mean_reversion_weight: float = 0.0  # Live CLI sets 0.25 to reward positive mark-capped basis in ranking
     idle_cash_lending_apr_pct: float | None = None  # None auto-resolves live Tier-0 APR via resolve_live_reserve_benchmark_apr

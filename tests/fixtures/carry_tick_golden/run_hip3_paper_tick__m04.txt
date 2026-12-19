@@ -247,7 +247,7 @@
         "ts_ms": 1700014500000
        }
       ],
-      "underwater_roe_streak": 0
+      "underwater_roe_streak": 1
      },
      "SKHX": {
       "_last_hyst_ms": 1700014500000,
@@ -355,7 +355,8 @@
         "t_plus_h": 13.0,
         "ts_ms": 1700014500000
        }
-      ]
+      ],
+      "underwater_roe_streak": 0
      },
      "TTWO": {
       "_last_hyst_ms": 1700014500000,
@@ -1131,7 +1132,7 @@
        "ts_ms": 1700014500000
       }
      ],
-     "underwater_roe_streak": 0
+     "underwater_roe_streak": 1
     },
     "SKHX": {
      "_last_hyst_ms": 1700014500000,
@@ -1239,7 +1240,8 @@
        "t_plus_h": 13.0,
        "ts_ms": 1700014500000
       }
-     ]
+     ],
+     "underwater_roe_streak": 0
     },
     "TTWO": {
      "_last_hyst_ms": 1700014500000,

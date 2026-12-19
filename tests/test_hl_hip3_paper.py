@@ -442,3 +442,103 @@ def test_hip3_refuses_entry_into_dislocated_mark_basis(tmp_path: Path):
 def test_active_protective_blocks_drop_expired_and_malformed():
     assert hp._active_protective_blocks({"EWY": 200, "MU": 50, "X": "bad"}, 100) == {"EWY": 200}
     assert hp._active_protective_blocks(None, 100) == {}
+
+
+def _seed_unpaid_hip3_state(
+    state_dir: Path,
+    *,
+    opened_ms: int,
+    ewma_12h_apr_pct: float = 25.0,
+    ewma_spread_apr_pct: float = -0.16,
+    underwater_roe_streak: int = 0,
+) -> None:
+    import json
+
+    state_dir.mkdir(parents=True, exist_ok=True)
+    state = {
+        "starting_capital_usd": 50_000.0,
+        "cash_usd": 45_000.0,
+        "equity_usd": 50_000.0,
+        "hwm_equity_usd": 50_000.0,
+        "last_tick_ms": opened_ms + 12 * 3_600_000,
+        "positions": {
+            "NVDA": {
+                "base_symbol": "NVDA",
+                "short_symbol": "xyz:NVDA",
+                "long_symbol": "io:NVDA",
+                "short_dex": "xyz",
+                "long_dex": "io",
+                "leg_notional_usd": 5_000.0,
+                "margin_usd": 5_000.0,
+                "short_entry_px": 140.0,
+                "long_entry_px": 140.0,
+                "short_mark_px": 140.0,
+                "long_mark_px": 140.0,
+                "entry_spread_apr_pct": 25.0,
+                "live_spread_apr_pct": ewma_spread_apr_pct,
+                "ewma_spread_apr_pct": ewma_spread_apr_pct,
+                "ewma_12h_apr_pct": ewma_12h_apr_pct,
+                "entry_cost_usd": 10.0,
+                "cum_funding_usd": 0.0,
+                "payback_achieved": False,
+                "opened_ms": opened_ms,
+                "hours_held": 12.0,
+                "underwater_roe_streak": underwater_roe_streak,
+                "est_rt_maker_fee_bps": 1.2,
+                "est_rt_taker_fee_bps": 3.6,
+            }
+        },
+        "clean_streaks": {},
+        "closed_pairs_count": 0,
+    }
+    (state_dir / "state.json").write_text(json.dumps(state), encoding="utf-8")
+
+
+def test_hip3_unpaid_underwater_roe_exits_after_hold_and_confirm(tmp_path: Path) -> None:
+    from datetime import datetime, timezone
+
+    # Regular US market hours (Wednesday 16:00 UTC / 11:00 ET)
+    t_open = int(datetime(2026, 12, 16, 4, 0, tzinfo=timezone.utc).timestamp() * 1000)
+    d = tmp_path / "hip3_unpaid_uw"
+    _seed_unpaid_hip3_state(d, opened_ms=t_open, ewma_12h_apr_pct=30.0, ewma_spread_apr_pct=-0.16)
+    cfg = hp.Hip3PaperConfig(
+        enable_underwater_roe_exit=True,
+        payback_funding_only=True,
+        reserve_benchmark_apr_pct=7.16,
+        defer_off_hours_soft_exits=True,
+    )
+    mkts = [_mkt("xyz", "NVDA", 140.0, 0.0, oracle=140.0), _mkt("io", "NVDA", 140.0, 0.16, oracle=140.0)]
+    book = lambda _sym: _tight_book(140.0)  # noqa: E731
+
+    r1 = hp.run_hip3_paper_tick(state_dir=d, cfg=cfg, now_ms=t_open + 13 * 3_600_000, markets=mkts, book_fetcher=book)
+    assert "NVDA" in r1["state"]["positions"]
+    assert r1["state"]["positions"]["NVDA"]["underwater_roe_streak"] == 1
+
+    r2 = hp.run_hip3_paper_tick(state_dir=d, cfg=cfg, now_ms=t_open + 14 * 3_600_000, markets=mkts, book_fetcher=book)
+    assert r2["state"]["positions"] == {}
+
+
+def test_hip3_off_hours_preserves_streak_and_bypasses_after_24h_above_minus_2(tmp_path: Path) -> None:
+    from datetime import datetime, timezone
+
+    # Saturday 15:00 UTC -> US_WEEKEND (off-hours)
+    t_open = int(datetime(2026, 12, 18, 15, 0, tzinfo=timezone.utc).timestamp() * 1000)
+    d = tmp_path / "hip3_offhours"
+    _seed_unpaid_hip3_state(d, opened_ms=t_open, ewma_12h_apr_pct=-0.16, ewma_spread_apr_pct=-0.16, underwater_roe_streak=1)
+    cfg = hp.Hip3PaperConfig(
+        enable_underwater_roe_exit=True,
+        payback_funding_only=True,
+        reserve_benchmark_apr_pct=7.16,
+        defer_off_hours_soft_exits=True,
+    )
+    mkts = [_mkt("xyz", "NVDA", 140.0, 0.0, oracle=140.0), _mkt("io", "NVDA", 140.0, 0.16, oracle=140.0)]
+    book = lambda _sym: _tight_book(140.0)  # noqa: E731
+
+    # At 18h held (< 24h bypass) during weekend: streak MUST be preserved (not wiped to 0!)
+    r_wait = hp.run_hip3_paper_tick(state_dir=d, cfg=cfg, now_ms=t_open + 18 * 3_600_000, markets=mkts, book_fetcher=book)
+    assert "NVDA" in r_wait["state"]["positions"]
+    assert r_wait["state"]["positions"]["NVDA"]["underwater_roe_streak"] == 1
+
+    # At 25h held (>= 24h bypass) during weekend: exits even though live_apr = -0.16% (> -2.0%)
+    r_exit = hp.run_hip3_paper_tick(state_dir=d, cfg=cfg, now_ms=t_open + 25 * 3_600_000, markets=mkts, book_fetcher=book)
+    assert r_exit["state"]["positions"] == {}
