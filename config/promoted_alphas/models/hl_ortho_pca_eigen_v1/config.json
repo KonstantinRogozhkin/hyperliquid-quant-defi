@@ -1,0 +1,8 @@
+{
+  "deadband": 0.08,
+  "ema_alpha": 0.1,
+  "max_w": 0.14,
+  "rebal_h": 48,
+  "sign": 1.0,
+  "target_gross": 0.9
+}

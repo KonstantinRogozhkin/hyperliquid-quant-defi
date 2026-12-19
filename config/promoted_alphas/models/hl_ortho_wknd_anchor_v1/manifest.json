@@ -1,0 +1,20 @@
+{
+  "code_sha256": "67bb24a51a870e8fc0d5052a04ad22457e4dc5ada97e6453c3553757b0cfd440",
+  "direction": "calendar_weekend_flow",
+  "metrics": {
+    "btc_corr": -0.102,
+    "fwd_7d_sharpe": 3.985,
+    "novelty_deg": 54.2,
+    "oou_stressed_sharpe": 1.62,
+    "t0_lag1h_sharpe": 1.627,
+    "t0_stressed_sharpe": 1.604
+  },
+  "name": "weekday_weekend_tradfi_anchor_504h_v1",
+  "pinned": true,
+  "promoted_at_utc": "2026-12-19T22:15:00Z",
+  "public_id": "hl_ortho_wknd_anchor_v1",
+  "stage_verified": "hl_90d_oou43_bybit85_passed",
+  "status": "active",
+  "tier": "shadow",
+  "venue_mode": "hl_single_venue"
+}

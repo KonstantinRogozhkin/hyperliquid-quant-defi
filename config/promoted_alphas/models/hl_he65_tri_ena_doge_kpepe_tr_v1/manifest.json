@@ -10,11 +10,11 @@
     "t0_stressed_sharpe": 0.974
   },
   "name": "tri_ena_doge_kpepe_trc504_v1",
-  "pinned": true,
+  "pinned": false,
   "promoted_at_utc": "2026-12-18T20:05:00Z",
   "public_id": "hl_he65_tri_ena_doge_kpepe_tr_v1",
   "stage_verified": "multi_era_833d_hl_oou_passed",
-  "status": "active",
+  "status": "retired",
   "tier": "shadow",
   "venue_mode": "hl_single_venue"
 }
