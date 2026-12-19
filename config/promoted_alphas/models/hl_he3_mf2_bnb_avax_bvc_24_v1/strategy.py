@@ -10,8 +10,8 @@ def generate_weights(view, config):
     """Wave-3 2F Ridge Residual MFB: [BNB,AVAX] vs [BTC,ETH], BVC signed orderflow (168h), zero-mean z-score."""
     C = view.hl_close.astype(float).where(view.hl_close.astype(float) > 0.0)
     O = view.hl_open.astype(float).where(view.hl_open.astype(float) > 0.0)
-    H = view.hl_high.astype(float).where(view.hl_high.astype(float) > 0.0)
-    L = view.hl_low.astype(float).where(view.hl_low.astype(float) > 0.0)
+    view.hl_high.astype(float).where(view.hl_high.astype(float) > 0.0)
+    view.hl_low.astype(float).where(view.hl_low.astype(float) > 0.0)
     ntl = view.hl_notional.astype(float).fillna(0.0).clip(lower=0.0)
     cols = list(C.columns)
     cidx = {c: i for i, c in enumerate(cols)}

@@ -11,8 +11,8 @@ def generate_weights(view, config):
     O = view.hl_open.astype(float).where(view.hl_open.astype(float) > 0.0)
     H = view.hl_high.astype(float).where(view.hl_high.astype(float) > 0.0)
     L = view.hl_low.astype(float).where(view.hl_low.astype(float) > 0.0)
-    ntl = view.hl_notional.astype(float).fillna(0.0).clip(lower=0.0)
-    rate = view.hl_rate_h.astype(float).fillna(0.0)
+    view.hl_notional.astype(float).fillna(0.0).clip(lower=0.0)
+    view.hl_rate_h.astype(float).fillna(0.0)
     cols = list(C.columns)
     cidx = {c: i for i, c in enumerate(cols)}
     T, N = len(C), len(cols)

@@ -3855,7 +3855,7 @@
       "venue_mode": "hl_single_venue"
     },
     {
-      "code_sha256": "fb7bf64bc40d06f2fd1baa9f14318e0173b73e271d707631f5c77f37e159a36e",
+      "code_sha256": "b4dcd5bcd2a5355a640097f2d68048ac864936381d638aeeec60cac1429fa49b",
       "direction": "w3_bask_defi_vs_interop",
       "metrics": {
         "btc_corr": -0.052,
@@ -3875,7 +3875,7 @@
       "venue_mode": "hl_single_venue"
     },
     {
-      "code_sha256": "d95bb2388865d742e167bc1d284ab934cccbf630e17a93ac8fed485353c67f50",
+      "code_sha256": "d77638585fecba87e7455ac38009d91ab38f1dda18e4224fbc3b85ef0660877e",
       "direction": "w3_tri_interop_defi_rspk",
       "metrics": {
         "btc_corr": -0.04,
@@ -3895,7 +3895,7 @@
       "venue_mode": "hl_single_venue"
     },
     {
-      "code_sha256": "a81a3e1bdc3b2b7f389dfad51246dc32de403488683680802f2da305394668f4",
+      "code_sha256": "4d6786177d13cf68c4463fd77a4f4d8f4484febe25304e4f9c9d92a42c598082",
       "direction": "w3_tri_payments_wick",
       "metrics": {
         "btc_corr": -0.033,
@@ -3915,7 +3915,7 @@
       "venue_mode": "hl_single_venue"
     },
     {
-      "code_sha256": "230ab2a8df990eba02e28e5edff6462a652d47bd50fbfbeae8521fc2be545e76",
+      "code_sha256": "ea02994244057120bc7d922076af90724cd5c5c42f9cba118d417cfb98e56339",
       "direction": "w3_bask_defi_vs_newgen",
       "metrics": {
         "btc_corr": -0.021,
@@ -3935,7 +3935,7 @@
       "venue_mode": "hl_single_venue"
     },
     {
-      "code_sha256": "609e6bde36c060c051015dcb404f717b9dd96cf2831d2f1fa00abf55e14332e0",
+      "code_sha256": "dacae8dd810ae6cc756788230beaa76230b8043196e79085810f5361c2e7db99",
       "direction": "w3_mfb2f_bnb_avax_bvc",
       "metrics": {
         "btc_corr": -0.104,
@@ -3955,7 +3955,7 @@
       "venue_mode": "hl_single_venue"
     },
     {
-      "code_sha256": "4e636078ba32e0ac177b3f2cd19bd2f1f940cad87d9bcabc8821c92e72bc324c",
+      "code_sha256": "251b956ffa16b346a89e5d1cd35b62c6c61692f1a13861540d96575b3907908c",
       "direction": "w3_bask_altl1_vs_oracle",
       "metrics": {
         "btc_corr": -0.031,
@@ -3975,7 +3975,7 @@
       "venue_mode": "hl_single_venue"
     },
     {
-      "code_sha256": "fbdee860772b06f917d1dff1ca2a5304c17bd3b7f57e12ea67741f6b65512953",
+      "code_sha256": "5f9359d43184de5e7717022a4c30235ce0da65784bb635db5cec17d939c562cd",
       "direction": "w3_bask_altl1_vs_newgen",
       "metrics": {
         "btc_corr": 0.066,
@@ -3995,7 +3995,7 @@
       "venue_mode": "hl_single_venue"
     },
     {
-      "code_sha256": "24399f912d1faa7b604ac3efeec2328fb83abf891f03817a710a2331c88d968f",
+      "code_sha256": "bc8f5b47257c1bb3c2a3fc8f285a27f6d748f0294e0b67db34b8bd9e229924f7",
       "direction": "w3_mfb3f_zro_semivol",
       "metrics": {
         "btc_corr": 0.025,
