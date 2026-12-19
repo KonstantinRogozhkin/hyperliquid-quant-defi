@@ -53,6 +53,17 @@ QUARANTINE = (
         "metamodel_paper",
     }
 )
+SHADOW_ORTHOGONAL_SLEEVE_FOLDERS = MappingProxyType(
+    {
+        "options_vrp_paper": "hl_options_vrp_paper",
+        "hip3_tradfi_mm_paper": "hl_hip3_tradfi_mm_paper",
+        "hip3_equity_rv_paper": "hl_hip3_equity_rv_paper",
+        "cex_dex_basis_paper": "hl_cex_dex_basis_paper",
+        "crowding_fade_paper": "hl_crowding_fade_paper",
+        "hlp_flow_liq_paper": "hl_hlp_flow_liq_paper",
+    }
+)
+SHADOW_ORTHOGONAL_SLEEVES = frozenset(SHADOW_ORTHOGONAL_SLEEVE_FOLDERS)
 RISK_ON = (*XS, *strategy_ids_by_engine("event", "listing"))
 MODES = ("normal", "freeze", "defensive")
 FREEZE_LOSS = 0.001
@@ -104,6 +115,10 @@ class PaperRiskPolicy:
     cta_below_reserve_exit: bool = False
     # Optional bounded Portable Alpha overlay cap on top of yield-bearing collateral (0 disables).
     portable_alpha_overlay_cap: float = 0.0
+
+    def quarantined_sleeves(self) -> frozenset[str]:
+        """Sleeves blocked by this risk policy (primary keeps full QUARANTINE)."""
+        return QUARANTINE
 
     def configure(self, cfg: AutopilotConfig) -> AutopilotConfig:
         override = self.override_config_caps
@@ -342,7 +357,7 @@ class AllocationBudget:
         if self.reserve_blocked and "hyperevm_yield_stack" in w:
             w["hyperevm_yield_stack"] = min(w["hyperevm_yield_stack"], held.get("hyperevm_yield_stack", 0.0))
         for key in w:
-            if key in QUARANTINE or (self.mode == "defensive" and key in RISK_ON):
+            if key in self.policy.quarantined_sleeves() or (self.mode == "defensive" and key in RISK_ON):
                 w[key] = 0.0
             elif self.mode != "normal" and key != RESERVE:
                 w[key] = min(w[key], held.get(key, 0.0))
@@ -558,7 +573,7 @@ def check_paper_book(
     changes: dict[str, float] = {}
     required: set[str] = set()
     missing_books: list[str] = []
-    for name, folder in telemetry_sleeve_folders().items():
+    for name, folder in {**telemetry_sleeve_folders(), **SHADOW_ORTHOGONAL_SLEEVE_FOLDERS}.items():
         base = as_float(baselines.get(name))
         size = as_float(alloc.get(name))
         if size <= 0:

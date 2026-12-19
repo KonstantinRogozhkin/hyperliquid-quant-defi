@@ -40,6 +40,7 @@ from hl_quant.autopilot.risk_budget import (
     QUARANTINE,
     RESERVE,
     SAFETY_CEILINGS,
+    SHADOW_ORTHOGONAL_SLEEVES,
     V1_TARGETS,
     FixedTargetPolicy,
     PaperRiskPolicy,
@@ -52,6 +53,7 @@ from hl_quant.autopilot.portfolios.allocators import (
     EvidencePortfolioPolicy,
     SleeveSelection,
     StatisticalPolicy,
+    VolTargetSharpePolicy,
 )
 
 RUNNERS = ("primary", "virtual")
@@ -128,16 +130,19 @@ class PortfolioSpec:
         return portfolio_store(data_root, self.id).root
 
 
-def _sleeve_weights(raw: Any, where: str, *, keep_order: bool = False) -> tuple[tuple[str, float], ...]:
+def _sleeve_weights(
+    raw: Any, where: str, *, keep_order: bool = False, allow_shadow: bool = False
+) -> tuple[tuple[str, float], ...]:
     """Sleeve weights of a file. Fixed targets keep the file's order: it is part of the fund's config hash."""
     if raw is None:
         return ()
     if not isinstance(raw, dict):
         raise PortfolioConfigError(f"{where}: expected a mapping of sleeve -> weight")
+    allowed_set = SLEEVES | SHADOW_ORTHOGONAL_SLEEVES if allow_shadow else SLEEVES
     out = []
     for key, value in raw.items():
         name = str(key)
-        if name not in SLEEVES:
+        if name not in allowed_set:
             raise PortfolioConfigError(f"{where}: unknown sleeve {name!r}")
         weight = float(value)
         if not 0.0 <= weight <= 1.0:
@@ -148,7 +153,7 @@ def _sleeve_weights(raw: Any, where: str, *, keep_order: bool = False) -> tuple[
     return tuple(out) if keep_order else tuple(sorted(out))
 
 
-def _selection(raw: Any, where: str) -> SleeveSelection:
+def _selection(raw: Any, where: str, *, allow_shadow: bool = False) -> SleeveSelection:
     raw = raw or {}
     if not isinstance(raw, dict):
         raise PortfolioConfigError(f"{where}: expected a mapping")
@@ -156,7 +161,8 @@ def _selection(raw: Any, where: str) -> SleeveSelection:
     if unknown:
         raise PortfolioConfigError(f"{where}: unknown keys {sorted(unknown)}")
     allowed = tuple(sorted(str(s) for s in raw.get("allowed") or ()))
-    bad = [s for s in allowed if s not in SLEEVES]
+    allowed_set = SLEEVES | SHADOW_ORTHOGONAL_SLEEVES if allow_shadow else SLEEVES
+    bad = [s for s in allowed if s not in allowed_set]
     if bad:
         raise PortfolioConfigError(f"{where}: unknown sleeves {bad}")
     min_sharpe = raw.get("min_sharpe")
@@ -222,8 +228,9 @@ def check_safety_ceilings(policy: PaperRiskPolicy, where: str, *, primary: bool)
         weights += list(policy.core)
     if isinstance(policy, AiDecisionPolicy):
         weights += list(policy.base_weights)
+    quarantined = policy.quarantined_sleeves() if policy is not None else QUARANTINE
     for key, weight in weights:
-        if key in QUARANTINE:
+        if key in quarantined:
             raise PortfolioConfigError(f"{where}: {key} is quarantined from the fund and cannot take weight")
         if key not in _PASSIVE and weight > MAX_ACTIVE_SLEEVE_WEIGHT:
             raise PortfolioConfigError(
@@ -259,7 +266,8 @@ def _build_policy(doc: dict[str, Any], where: str, *, primary: bool) -> tuple[st
     if not isinstance(params, dict):
         raise PortfolioConfigError(f"{where}: allocator.params must be a mapping")
     limits = _limits(doc, where, primary=primary)
-    selection = _selection(doc.get("selection"), f"{where}: selection")
+    allow_shadow_early = kind == "vol_target_sharpe" and not primary and bool(params.get("allow_shadow_sleeves", False))
+    selection = _selection(doc.get("selection"), f"{where}: selection", allow_shadow=allow_shadow_early)
     if kind == "model":
         # The Autopilot model's own targets: nothing to configure but the limits.
         if params or selection != SleeveSelection() or set(alloc) - {"type"}:
@@ -335,6 +343,28 @@ def _build_policy(doc: dict[str, Any], where: str, *, primary: bool) -> tuple[st
                 )
             ai_params["champion_max_drawdown_pct"] = float(raw_dd)
         return kind, AiDecisionPolicy(**limits, **ai_params, name=name, portfolio_id=str(doc["id"]), selection=selection)
+    if kind == "vol_target_sharpe":
+        allow_shadow = bool(params.get("allow_shadow_sleeves", False))
+        if primary and allow_shadow:
+            raise PortfolioConfigError(f"{where}: primary portfolio cannot enable allow_shadow_sleeves")
+        vts_params = _STAT_PARAMS | {
+            "target_ann_vol_pct",
+            "vol_floor_pct",
+            "min_vol_scale",
+            "sharpe_blend",
+            "reserve_floor",
+            "prior_weights",
+            "allow_shadow_sleeves",
+        }
+        unknown = set(params) - vts_params
+        if unknown:
+            raise PortfolioConfigError(f"{where}: unknown {kind} params {sorted(unknown)}")
+        vts = dict(params)
+        vts["core"] = _sleeve_weights(vts.get("core"), f"{where}: allocator.params.core", allow_shadow=allow_shadow)
+        vts["prior_weights"] = _sleeve_weights(
+            vts.get("prior_weights"), f"{where}: allocator.params.prior_weights", allow_shadow=allow_shadow
+        )
+        return kind, VolTargetSharpePolicy(**limits, **vts, name=name, method=kind, selection=selection)
     unknown = set(params) - _STAT_PARAMS
     if unknown:
         raise PortfolioConfigError(f"{where}: unknown {kind} params {sorted(unknown)}")

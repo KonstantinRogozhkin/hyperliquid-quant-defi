@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from hl_quant.common.io import dict_or_empty, read_json_safe, write_json_atomic
-from hl_quant.common.portfolio_store import portfolio_store
+from hl_quant.common.portfolio_store import portfolio_store; from hl_quant.portfolio.shadow_sleeve_exposures import read_shadow_sleeve_exposures
 
 EXTERNAL_NON_HL_PREFIXES = ("lighter:", "extended:", "paradex:", "dydx:")
 
@@ -392,7 +392,7 @@ def extract_sleeve_exposures_per_usd(
             net_per_usd["crisis_cta"] = cta_clean
 
     child_net, child_intra = _child_sleeve_exposures(data_root, include_hedges=include_hedges)
-    net_per_usd.update((sleeve, dict(coins)) for sleeve, coins in child_net.items())
+    net_per_usd.update((sleeve, dict(coins)) for sleeve, coins in child_net.items()); net_per_usd.update(read_shadow_sleeve_exposures(data_root, canon_coin=_canon_hl_coin, include_hedges=include_hedges))
     intra_per_usd = {sleeve: dict(coins) for sleeve, coins in child_intra.items()}
     return net_per_usd, intra_per_usd
 

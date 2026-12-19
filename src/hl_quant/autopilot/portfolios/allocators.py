@@ -31,10 +31,10 @@ import numpy as np
 from hl_quant.autopilot.config import AutopilotConfig
 from hl_quant.autopilot.evidence_allocation import EvidencePolicy, _complete_daily_returns, evidence_target_weights
 from hl_quant.autopilot.expected_returns import _select_payback_return_series
-from hl_quant.autopilot.risk_budget import RESERVE, PaperRiskPolicy
+from hl_quant.autopilot.risk_budget import QUARANTINE, RESERVE, SHADOW_ORTHOGONAL_SLEEVES, PaperRiskPolicy
 from hl_quant.portfolio.projection import ledoit_wolf_shrink_cov
 
-ALLOCATORS = ("model", "fixed", "evidence", "risk_parity", "max_sharpe", "ai_decision")
+ALLOCATORS = ("model", "fixed", "evidence", "risk_parity", "max_sharpe", "vol_target_sharpe", "ai_decision")
 # Reserves and the passive yield core are never filtered out by sleeve selection.
 PASSIVE = frozenset({"hyperevm_yield_stack", "hlp_savings_reserve", RESERVE, "uninvested_cash", "cash"})
 DAYS_PER_YEAR = 365.0
@@ -456,6 +456,128 @@ class AiDecisionPolicy(PaperRiskPolicy):
         }
 
 
+@dataclass(frozen=True)
+class VolTargetSharpePolicy(StatisticalPolicy):
+    """Dynamic vol-targeted shrunk-Sharpe + inverse-vol allocator for shadow V4 portfolios."""
+
+    method: str = "vol_target_sharpe"
+    target_ann_vol_pct: float = 6.0
+    vol_floor_pct: float = 2.0
+    min_vol_scale: float = 0.25
+    sharpe_blend: float = 0.50
+    reserve_floor: float = 0.05
+    prior_weights: tuple[tuple[str, float], ...] = ()
+    allow_shadow_sleeves: bool = False
+
+    def quarantined_sleeves(self) -> frozenset[str]:
+        return QUARANTINE - SHADOW_ORTHOGONAL_SLEEVES if self.allow_shadow_sleeves else QUARANTINE
+
+    def configure(self, cfg: AutopilotConfig) -> AutopilotConfig:
+        base_cfg = super().configure(cfg)
+        caps = tuple(sorted((name, float(self.max_sleeve_weight)) for name in (self.selection.allowed or ())))
+        core_ys = dict(self.core).get("hyperevm_yield_stack", 0.0)
+        return replace(
+            base_cfg,
+            fixed_sleeve_caps=caps,
+            max_yield_stack_weight=max(float(core_ys), float(base_cfg.max_yield_stack_weight)),
+            min_tier0_reserve_weight=min(float(base_cfg.min_tier0_reserve_weight), float(self.reserve_floor)),
+            min_lookthrough_tier0_weight=min(float(base_cfg.min_lookthrough_tier0_weight), float(self.reserve_floor)),
+            target_weight_ewma_alpha=0.5,
+            max_rebalance_payback_days=0.0,
+            min_rebalance_gain_to_cost_ratio=0.0,
+        )
+
+    def allocate(
+        self,
+        sleeves: dict[str, dict[str, Any]],
+        base: dict[str, float],
+        *,
+        tier0_apr_pct: float,
+        min_tier0_weight: float = 0.0,
+    ) -> tuple[dict[str, float], dict[str, Any]]:
+        out = {key: 0.0 for key in base}
+        for key, weight in self.core:
+            out[key] = max(0.0, float(weight))
+        priors = dict(self.prior_weights)
+        candidates: list[str] = []
+        dropped: dict[str, str] = {}
+        names = self.selection.allowed or tuple(k for k in base if k not in PASSIVE)
+        for name in sorted(set(names)):
+            if name in PASSIVE:
+                continue
+            info = sleeves.get(name) or {}
+            if not info.get("active"):
+                dropped[name] = "inactive"
+                continue
+            reason = self.selection.rejects(name, info, tier0_apr_pct=tier0_apr_pct)
+            if reason:
+                dropped[name] = reason
+                continue
+            candidates.append(name)
+
+        tracks = {name: daily_track(sleeves.get(name) or {})[-self.lookback_days :] for name in candidates}
+        estimated = [n for n in candidates if tracks[n].size >= self.min_history_days]
+        incubating = [n for n in candidates if n not in estimated]
+        inc_raw = {n: max(0.0, float(priors.get(n, self.incubation_weight))) for n in incubating}
+        inc_sum = sum(inc_raw.values())
+        inc_scale = min(1.0, self.active_budget / inc_sum) if inc_sum > 1e-12 else 0.0
+        for name, w in inc_raw.items():
+            out[name] = min(self.max_sleeve_weight, w * inc_scale)
+        inc_used = sum(out.get(n, 0.0) for n in incubating)
+
+        mature_budget = max(0.0, self.active_budget - inc_used)
+        vol_scale = 1.0
+        est_port_vol_pct = 0.0
+        raw_scores: dict[str, float] = {}
+        if estimated and mature_budget > 1e-12:
+            n = min(int(tracks[k].size) for k in estimated)
+            matrix = np.column_stack([tracks[k][-n:] for k in estimated])
+            vol = np.std(matrix, axis=0, ddof=1)
+            inv_vol = np.array([1.0 / max(float(v), 1e-6) for v in vol], dtype=float)
+            inv_vol_n = inv_vol / max(float(np.sum(inv_vol)), 1e-12)
+            excess = matrix - max(0.0, tier0_apr_pct) / 100.0 / DAYS_PER_YEAR
+            mu = np.mean(excess, axis=0) * (n / (n + max(0.0, self.mean_shrink_days)))
+            cov, _ = ledoit_wolf_shrink_cov(excess)
+            tang = np.array(_long_only_tangency(mu, cov), dtype=float)
+            tang_n = tang / max(float(np.sum(tang)), 1e-12) if float(np.sum(tang)) > 0.0 else inv_vol_n
+            blend = max(0.0, min(1.0, float(self.sharpe_blend)))
+            combined = blend * tang_n + (1.0 - blend) * inv_vol_n
+            raw_scores = {k: float(s) for k, s in zip(estimated, combined, strict=True)}
+            w_mat = _water_fill(raw_scores, mature_budget, self.max_sleeve_weight)
+            w_vec = np.array([w_mat.get(k, 0.0) for k in estimated], dtype=float)
+            ann_cov = cov * DAYS_PER_YEAR
+            est_var = float(w_vec @ ann_cov @ w_vec)
+            est_port_vol_pct = float(np.sqrt(max(est_var, 0.0)) * 100.0)
+            target_v = max(float(self.target_ann_vol_pct), 0.1)
+            floor_v = max(float(self.vol_floor_pct), 0.1)
+            vol_scale = max(float(self.min_vol_scale), min(1.0, target_v / max(est_port_vol_pct, floor_v)))
+            for name, weight in w_mat.items():
+                out[name] = weight * vol_scale
+
+        active = [k for k in out if k not in PASSIVE and k not in dict(self.core)]
+        eff_floor = max(0.0, min(float(min_tier0_weight), float(self.reserve_floor))) if self.reserve_floor > 0 else max(0.0, min_tier0_weight)
+        room = max(0.0, 1.0 - eff_floor - sum(w for k, w in self.core))
+        total = sum(out[k] for k in active)
+        scale = room / total if total > room + 1e-12 and total > 0 else 1.0
+        for key in active:
+            out[key] *= scale
+        out[RESERVE] = max(0.0, 1.0 - sum(v for k, v in out.items() if k != RESERVE))
+        record = {
+            "allocator": self.method,
+            "portfolio_allocator": self.name,
+            "tier0_apr_pct": round(tier0_apr_pct, 4),
+            "active_budget": self.active_budget,
+            "vol_scale": round(vol_scale, 4),
+            "est_port_vol_pct": round(est_port_vol_pct, 3),
+            "active_scale": round(scale, 6),
+            "incubating": sorted(incubating),
+            "dropped_by_selection": dropped,
+            "scores": {k: round(v, 6) for k, v in sorted(raw_scores.items())},
+            "weights": {k: round(v, 6) for k, v in sorted(out.items()) if v > 0},
+        }
+        return out, record
+
+
 def policy_label(policy: PaperRiskPolicy | None) -> str:
     """Short allocator id of a policy, for the comparison page."""
     if policy is None or type(policy) is PaperRiskPolicy:
@@ -476,6 +598,7 @@ __all__ = [
     "PASSIVE",
     "SleeveSelection",
     "StatisticalPolicy",
+    "VolTargetSharpePolicy",
     "daily_track",
     "policy_label",
     "track_stats",
