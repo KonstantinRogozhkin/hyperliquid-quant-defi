@@ -31,14 +31,14 @@ def default_promoted_alpha_pool_config(
     per_leg_margin_leverage: float = 4.0,
     min_oi_usd: float = 2_000_000.0,
     min_day_vol_usd: float = 2_000_000.0,
-    max_impact_spread_bps: float = 15.0,
+    max_impact_spread_bps: float = 10.0,
     min_active_coins: int = 8,
     max_single_coin_weight: float = 0.095,
     # Every 4h with twice the deadband: hourly rebalancing cost the pool $213 in its first 8 days
     # (about 19% a year of its capital) on 72% internally offsetting signals. The EMA only steps on a
     # rebalance, so 0.35 per hour becomes 1 - 0.65**4 per 4h: the same smoothing, fewer trades.
-    rebalance_interval_hours: float = 4.0,
-    weight_ema_alpha: float = 0.8215,
+    rebalance_interval_hours: float = 6.0,
+    weight_ema_alpha: float = 0.45,
     rebalance_deadband_frac: float = 0.06,
     use_maker_alo: bool = True,
     idle_cash_lending_apr_pct: float | None = None,
@@ -84,7 +84,7 @@ def default_promoted_alpha_pool_config(
         min_slippage_bps=1.5,
         use_maker_alo=use_maker_alo,
         btc_beta_neutralize=True,
-        enable_dvol_spike_guard=False,
+        enable_dvol_spike_guard=True,
         min_tick_interval_ms=600_000,
         max_tick_nav_jump_pct=8.0,
         dd_half_leverage_pct=10.0,

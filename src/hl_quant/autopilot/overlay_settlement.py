@@ -115,7 +115,7 @@ def _settle_overlay(
             cta_idle_collateral_share=pa_cta_idle_share,
             cta_gross_leverage=pa_cta_gross_lev,
             freed_hc_margin_usd=0.0,
-            cb_halted=ctx.cb_halted,
+            cb_halted=(ctx.cb_halted or (allocation.limits.budget_state.get("mode", "normal") != "normal")),
             cusum_budget_scales=allocation.breaches.cusum_budget_scales_tick,
             tier0_apr_pct=cta.tier0_apr_cta,
         )
