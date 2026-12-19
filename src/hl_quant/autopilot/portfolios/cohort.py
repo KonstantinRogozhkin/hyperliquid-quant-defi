@@ -41,6 +41,7 @@ from hl_quant.autopilot.portfolios.excess import (
 from hl_quant.autopilot.portfolios.spec import PortfolioSpec
 from hl_quant.autopilot.trial_inputs import economic_revision
 from hl_quant.autopilot.trial_view import COMPARISONS, REVIEW_DAYS
+from hl_quant.portfolio.shadow_sleeve_exposures import SHADOW_ORTHOGONAL_SLEEVE_FOLDERS
 from hl_quant.common.io import read_json_safe, write_json_atomic
 from hl_quant.common.num import as_float, as_int
 from hl_quant.common.portfolio_store import PortfolioStore, cohort_summary_path, portfolio_store
@@ -64,7 +65,7 @@ def cohort_arms(specs: Iterable[PortfolioSpec], cohort: str = TRIAL_COHORT) -> d
 def child_costs(data_root: Path) -> dict[str, float]:
     """Cumulative execution costs of every child book that reports them, by sleeve."""
     costs: dict[str, float] = {}
-    for name, folder in telemetry_sleeve_folders().items():
+    for name, folder in {**telemetry_sleeve_folders(), **SHADOW_ORTHOGONAL_SLEEVE_FOLDERS}.items():
         child = read_json_safe(Path(data_root) / folder / "state.json") or {}
         raw = child.get(SLEEVE_COSTS_KEY, child.get("cum_cost_usd")) if isinstance(child, dict) else None
         if raw is not None:
@@ -94,7 +95,7 @@ def update_cost_stress(previous: Mapping[str, Any], state: Mapping[str, Any], co
     overlay = state.get("portable_alpha_overlay_usd") or {}
     equities = state.get("last_sleeve_equities") or {}
     units = {}
-    for key in telemetry_sleeve_folders():
+    for key in (*telemetry_sleeve_folders(), *SHADOW_ORTHOGONAL_SLEEVE_FOLDERS):
         size = as_float(allocations.get(key)) + as_float(overlay.get(key))
         if size > 0:
             units[key] = size / max(1.0, as_float(equities.get(key)))

@@ -264,6 +264,12 @@ def sleeve_ticks_paths(data_root: Path) -> dict[str, Path]:
         "promoted_alpha_pool_paper": data_root / "hl_promoted_alpha_pool_paper" / "ticks.parquet",
         "metamodel_paper": data_root / "hl_metamodel" / "ticks.parquet",
         "mm_as_sleeve": _mm_as_dir(data_root) / "ticks.parquet",
+        "options_vrp_paper": data_root / "hl_options_vrp_paper" / "ticks.parquet",
+        "hip3_tradfi_mm_paper": data_root / "hl_hip3_tradfi_mm_paper" / "ticks.parquet",
+        "hip3_equity_rv_paper": data_root / "hl_hip3_equity_rv_paper" / "ticks.parquet",
+        "cex_dex_basis_paper": data_root / "hl_cex_dex_basis_paper" / "ticks.parquet",
+        "crowding_fade_paper": data_root / "hl_crowding_fade_paper" / "ticks.parquet",
+        "hlp_flow_liq_paper": data_root / "hl_hlp_flow_liq_paper" / "ticks.parquet",
     }
 
 
@@ -1015,6 +1021,43 @@ def collect_desk_sleeve_metrics(
         "metamodel_paper": mm_st,
         "mm_as_sleeve": mm_as_doc,
     }
+    for _sid, _folder, _venue in (
+        ("options_vrp_paper", "hl_options_vrp_paper", "Deribit + HL Perp"),
+        ("hip3_tradfi_mm_paper", "hl_hip3_tradfi_mm_paper", "HIP-3 TradFi MM"),
+        ("hip3_equity_rv_paper", "hl_hip3_equity_rv_paper", "HIP-3 Equity RV"),
+        ("cex_dex_basis_paper", "hl_cex_dex_basis_paper", "HL + 9 CEX"),
+        ("crowding_fade_paper", "hl_crowding_fade_paper", "HyperCore Perps"),
+        ("hlp_flow_liq_paper", "hl_hlp_flow_liq_paper", "HyperCore HLP/Liq"),
+    ):
+        _st_doc = read_json_safe(data_root / _folder / "state.json")
+        if not isinstance(_st_doc, dict) or not _st_doc.get("equity_usd"):
+            continue
+        _eq = as_float(_st_doc.get("equity_usd"))
+        _st_cap = as_float(_st_doc.get("starting_capital_usd"), 50_000.0)
+        _pos_obj = _st_doc.get("positions")
+        _pos_list = list(_pos_obj.values()) if isinstance(_pos_obj, dict) else (list(_pos_obj) if isinstance(_pos_obj, list) else [])
+        _gross_ntl = sum(
+            abs(as_float(p.get("signed_notional_usd"), as_float(p.get("notional_usd"))))
+            for p in _pos_list
+            if isinstance(p, dict)
+        )
+        _lev = round(_gross_ntl / max(_eq, 1.0), 4) if _eq > 0.0 else 0.0
+        _halted = bool(_st_doc.get("dd_stop_halted"))
+        _state_docs_by_sleeve[_sid] = _st_doc
+        out[_sid] = {
+            "active": not _halted,
+            "equity_usd": _eq,
+            "starting_capital_usd": _st_cap,
+            "leverage": _lev,
+            "deployed_frac": 0.0 if _halted else min(1.0, max(0.0, _lev)),
+            "positions_count": len(_pos_list),
+            "cum_costs_usd": as_float(_st_doc.get("cum_costs_usd")),
+            "cum_idle_yield_usd": as_float(_st_doc.get("cum_idle_yield_usd")),
+            "trailing_dd_pct": as_float(_st_doc.get("max_drawdown_pct")),
+            "returns": [],
+            "returns_dt_hours": [],
+            "venue": _venue,
+        }
     for s_name, t_path in _ticks_by_sleeve.items():
         if s_name not in out:
             continue

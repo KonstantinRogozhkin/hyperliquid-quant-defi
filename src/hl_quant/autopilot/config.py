@@ -47,6 +47,12 @@ SLEEVE_REBALANCE_COST_BPS: dict[str, float] = {
     "micro_alpha_paper": 2.0,
     "boros_paper": 3.0,
     "mm_as_sleeve": 1.5,
+    "options_vrp_paper": 3.0,
+    "hip3_tradfi_mm_paper": 0.5,
+    "hip3_equity_rv_paper": 1.5,
+    "cex_dex_basis_paper": 2.5,
+    "crowding_fade_paper": 2.0,
+    "hlp_flow_liq_paper": 2.0,
 }
 
 DEFAULT_BASE_WEIGHTS: dict[str, float] = {
@@ -90,6 +96,12 @@ SLEEVE_CATEGORY: dict[str, str] = {
     "hlp_savings_reserve": "HLP Reserve (<=20%)",
     "hyperevm_yield_stack": "HyperEVM Yield Stack",
     "crisis_cta": "Directional CTA",
+    "options_vrp_paper": "Options VRP (Vol Surface)",
+    "hip3_tradfi_mm_paper": "HIP-3 TradFi MM",
+    "hip3_equity_rv_paper": "HIP-3 Equity RV",
+    "cex_dex_basis_paper": "CEXxDEX Basis MR",
+    "crowding_fade_paper": "Crowding Fade",
+    "hlp_flow_liq_paper": "HLP Flow & Liq Magnet",
 }
 
 

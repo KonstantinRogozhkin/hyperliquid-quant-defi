@@ -1,0 +1,60 @@
+id: v4_ortho_2x
+name: "Shadow V4 · Orthogonal 2x (Vol-Target Sharpe)"
+runner: virtual
+enabled: true
+description: >
+  Shadow V4 challenger vs Autopilot · V3: V3 risk limits + 15% Portable Alpha Overlay,
+  35% HyperEVM Yield Stack core, 5% Tier-0 floor, and 60% dynamic vol-targeted Sharpe
+  allocation across V3 core + 6 orthogonal paper sleeves.
+risk_profile: neutral
+limits:
+  xs_cap: 0.45
+  cta_cap: 0.02
+  coin_cap: 0.035
+  net_delta_cap: 0.03
+  freeze_loss: 0.003
+  defensive_loss: 0.006
+  defensive_drawdown: 0.02
+  sleeve_dd_scale: 2.5
+  override_config_caps: true
+  cta_below_reserve_exit: true
+  portable_alpha_overlay_cap: 0.15
+allocator:
+  type: vol_target_sharpe
+  name: v4_ortho_2x
+  params:
+    allow_shadow_sleeves: true
+    core:
+      hyperevm_yield_stack: 0.35
+    reserve_floor: 0.05
+    active_budget: 0.60
+    max_sleeve_weight: 0.25
+    target_ann_vol_pct: 6.0
+    vol_floor_pct: 2.0
+    min_vol_scale: 0.25
+    sharpe_blend: 0.50
+    min_history_days: 7
+    lookback_days: 45
+    mean_shrink_days: 21
+    incubation_weight: 0.05
+    prior_weights:
+      promoted_alpha_pool_paper: 0.18
+      cex_dex_paper: 0.10
+      micro_alpha_paper: 0.05
+      options_vrp_paper: 0.06
+      hip3_equity_rv_paper: 0.06
+      cex_dex_basis_paper: 0.05
+      hlp_flow_liq_paper: 0.04
+      crowding_fade_paper: 0.03
+      hip3_tradfi_mm_paper: 0.03
+selection:
+  allowed:
+    - cex_dex_paper
+    - micro_alpha_paper
+    - promoted_alpha_pool_paper
+    - options_vrp_paper
+    - hip3_tradfi_mm_paper
+    - hip3_equity_rv_paper
+    - cex_dex_basis_paper
+    - crowding_fade_paper
+    - hlp_flow_liq_paper

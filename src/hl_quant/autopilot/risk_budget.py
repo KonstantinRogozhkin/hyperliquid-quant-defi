@@ -17,6 +17,7 @@ from hl_quant.domain.strategy_registry import strategy_ids_by_engine, telemetry_
 from hl_quant.common.num import as_float, as_int
 from hl_quant.hl_portfolio_netting import extract_sleeve_exposures_per_usd, risk_underlying
 from hl_quant.common.portfolio_store import portfolio_store
+from hl_quant.portfolio.shadow_sleeve_exposures import SHADOW_ORTHOGONAL_SLEEVE_FOLDERS
 
 DAY_MS = 86_400_000
 WATCH_PRICE_TTL_MS = 300_000
@@ -104,6 +105,10 @@ class PaperRiskPolicy:
     cta_below_reserve_exit: bool = False
     # Optional bounded Portable Alpha overlay cap on top of yield-bearing collateral (0 disables).
     portable_alpha_overlay_cap: float = 0.0
+
+    def quarantined_sleeves(self) -> frozenset[str]:
+        """Sleeves blocked by this risk policy (primary keeps full QUARANTINE)."""
+        return QUARANTINE
 
     def configure(self, cfg: AutopilotConfig) -> AutopilotConfig:
         override = self.override_config_caps
@@ -342,7 +347,7 @@ class AllocationBudget:
         if self.reserve_blocked and "hyperevm_yield_stack" in w:
             w["hyperevm_yield_stack"] = min(w["hyperevm_yield_stack"], held.get("hyperevm_yield_stack", 0.0))
         for key in w:
-            if key in QUARANTINE or (self.mode == "defensive" and key in RISK_ON):
+            if key in self.policy.quarantined_sleeves() or (self.mode == "defensive" and key in RISK_ON):
                 w[key] = 0.0
             elif self.mode != "normal" and key != RESERVE:
                 w[key] = min(w[key], held.get(key, 0.0))
@@ -558,7 +563,7 @@ def check_paper_book(
     changes: dict[str, float] = {}
     required: set[str] = set()
     missing_books: list[str] = []
-    for name, folder in telemetry_sleeve_folders().items():
+    for name, folder in {**telemetry_sleeve_folders(), **SHADOW_ORTHOGONAL_SLEEVE_FOLDERS}.items():
         base = as_float(baselines.get(name))
         size = as_float(alloc.get(name))
         if size <= 0:
