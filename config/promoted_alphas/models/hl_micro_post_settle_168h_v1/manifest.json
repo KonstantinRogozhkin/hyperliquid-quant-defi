@@ -1,0 +1,20 @@
+{
+  "code_sha256": "36f1680187e5636bc20692117fcb913844404056a7fde21adb50690c9edb579b",
+  "direction": "post_cex_settlement_drift",
+  "metrics": {
+    "btc_corr": -0.032,
+    "fwd_7d_sharpe": 2.708,
+    "novelty_deg": 61.6,
+    "oou_stressed_sharpe": 3.108,
+    "t0_lag1h_sharpe": 4.004,
+    "t0_stressed_sharpe": 4.005
+  },
+  "name": "post_cex_settlement_drift_168h_v1",
+  "pinned": true,
+  "promoted_at_utc": "2026-12-19T23:15:00Z",
+  "public_id": "hl_micro_post_settle_168h_v1",
+  "stage_verified": "hl_90d_oou43_bybit85_passed",
+  "status": "active",
+  "tier": "shadow",
+  "venue_mode": "hl_single_venue"
+}

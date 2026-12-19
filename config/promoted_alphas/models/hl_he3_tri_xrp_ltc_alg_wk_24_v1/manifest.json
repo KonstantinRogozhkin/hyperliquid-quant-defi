@@ -1,0 +1,20 @@
+{
+  "code_sha256": "4d6786177d13cf68c4463fd77a4f4d8f4484febe25304e4f9c9d92a42c598082",
+  "direction": "w3_tri_payments_wick",
+  "metrics": {
+    "btc_corr": -0.033,
+    "fwd_7d_sharpe": 5.465,
+    "novelty_deg": 67.2,
+    "oou_stressed_sharpe": 5.465,
+    "t0_lag1h_sharpe": 5.064,
+    "t0_stressed_sharpe": 5.317
+  },
+  "name": "hl_he3_tri_xrp_ltc_alg_wk_24_v1",
+  "pinned": true,
+  "promoted_at_utc": "2026-12-19T23:15:00Z",
+  "public_id": "hl_he3_tri_xrp_ltc_alg_wk_24_v1",
+  "stage_verified": "hl_90d_oou43_bybit85_passed",
+  "status": "active",
+  "tier": "shadow",
+  "venue_mode": "hl_single_venue"
+}

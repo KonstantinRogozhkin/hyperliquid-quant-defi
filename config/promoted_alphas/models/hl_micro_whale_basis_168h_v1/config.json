@@ -1,0 +1,6 @@
+{
+  "deadband": 0.16,
+  "ema_alpha": 0.012,
+  "rebal_hours": 24,
+  "window_hours": 168
+}

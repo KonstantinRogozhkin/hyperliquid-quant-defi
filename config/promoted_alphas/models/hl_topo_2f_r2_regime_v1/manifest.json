@@ -1,0 +1,20 @@
+{
+  "code_sha256": "5b375834b3e077c3e2ade76748f5a56f69364a97727d6770bcdf33b187541dfe",
+  "direction": "topo_2f_idio_r2_shift",
+  "metrics": {
+    "btc_corr": -0.065,
+    "fwd_7d_sharpe": 3.758,
+    "novelty_deg": 59.1,
+    "oou_stressed_sharpe": 2.664,
+    "t0_lag1h_sharpe": 6.255,
+    "t0_stressed_sharpe": 6.157
+  },
+  "name": "topo_2f_r2_regime_120_504_v1",
+  "pinned": true,
+  "promoted_at_utc": "2026-12-19T23:15:00Z",
+  "public_id": "hl_topo_2f_r2_regime_v1",
+  "stage_verified": "hl_90d_oou43_bybit85_passed",
+  "status": "active",
+  "tier": "shadow",
+  "venue_mode": "hl_single_venue"
+}

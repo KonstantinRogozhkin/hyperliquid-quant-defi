@@ -86,6 +86,26 @@ export const DIRECTION_LABELS: Record<string, { en: string; ru: string }> = {
   w2_pair_m6_lead_lag_spill: { en: "Pair Lead-Lag Spillover", ru: "Пара: lead-lag переток" },
   pca_eigen_residual_mr: { en: "XS Top-3 PCA Eigen Resid", ru: "XS резидуал топ-3 PCA" },
   calendar_weekend_flow: { en: "XS Weekday/Weekend Flow", ru: "XS будни/выходные поток" },
+  w3_bask_defi_vs_interop: { en: "Basket DeFi vs Interop (Amihud)", ru: "Корзина DeFi / Interop (Амихуд)" },
+  w3_tri_interop_defi_rspk: { en: "Butterfly ZRO / AAVE+UNI (RS/PK)", ru: "Бабочка ZRO / AAVE+UNI (RS/PK)" },
+  w3_tri_payments_wick: { en: "Butterfly XRP / LTC+ALGO (Wick)", ru: "Бабочка XRP / LTC+ALGO (Тени)" },
+  w3_bask_defi_vs_newgen: { en: "Basket DeFi vs NewGen (PK Eff)", ru: "Корзина DeFi / NewGen (PK эфф.)" },
+  w3_mfb2f_bnb_avax_bvc: { en: "2F MFB BNB+AVAX (BVC Flow)", ru: "2F MFB BNB+AVAX (поток BVC)" },
+  w3_bask_altl1_vs_oracle: { en: "Basket Alt-L1 vs Oracle (GK/CC)", ru: "Корзина Alt-L1 / Oracle (GK/CC)" },
+  w3_bask_altl1_vs_newgen: { en: "Basket Alt-L1 vs NewGen (Carry)", ru: "Корзина Alt-L1 / NewGen (кэрри)" },
+  w3_mfb3f_zro_semivol: { en: "3F MFB ZRO (Downside Semivol)", ru: "3F MFB ZRO (семивол. падения)" },
+  upwick_premium_rejection: { en: "XS Upper-Wick × Premium", ru: "XS верхние тени × премиум" },
+  whale_basis_absorption: { en: "XS Whale ATS × Basis", ru: "XS чек китов × базис" },
+  multi_horizon_trend_coherence: { en: "XS Multi-Horizon Coherence", ru: "XS когерентность трендов" },
+  post_cex_settlement_drift: { en: "XS Post-CEX-Settle Drift", ru: "XS дрейф после CEX-сеттлм." },
+  topo_2f_idio_r2_shift: { en: "XS 2F Idio R² Shift", ru: "XS сдвиг идио-R² (2F)" },
+  eu_london_session_drift: { en: "XS EU/London Session Drift", ru: "XS дрейф EU/Лондон сессии" },
+  abs_resid_trade_activity_cpl: { en: "XS Vol × Trade Activity", ru: "XS вол. × число сделок" },
+  topo_cross_asset_lag1_inflow: { en: "XS Lag-1 Graph Inflow", ru: "XS приток графа (лаг 1ч)" },
+  funding_clamp_breakout_decay: { en: "XS Funding Clamp Decay", ru: "XS затух. пробоя клэмпа" },
+  range_shock_granger_leadlag: { en: "XS Range→Shock Granger", ru: "XS Грейнджер диапазон→шок" },
+  donchian_breakout_exhaustion: { en: "XS Donchian Exhaustion", ru: "XS истощение Дончиана" },
+  return_sign_flip_runs: { en: "XS Sign-Flip Runs", ru: "XS плавность смены знака" },
 };
 
 export function directionLabel(dir: string, lang: "en" | "ru"): string {
@@ -111,6 +131,7 @@ export function oosStageRank(stageVerified: string): number {
     return 4;
   }
   if (stageVerified === "hl_90d_oou43_bybit85_passed") return 3;
+  if (stageVerified === "hl_90d_oou43_passed") return 3;
   if (stageVerified === "forward_14d_passed") return 3;
   if (stageVerified === "forward_7d_passed") return 2;
   if (stageVerified === "forward_1d_passed") return 1;
@@ -122,6 +143,7 @@ export function oosStageShort(stageVerified: string, lang: "en" | "ru"): string 
   if (stageVerified === "multi_era_540d_oou_passed") return lang === "ru" ? "540д OOU ✓" : "540d OOU ✓";
   if (stageVerified === "multi_era_540d_liq5m_passed") return lang === "ru" ? "540д LIQ5M ✓" : "540d LIQ5M ✓";
   if (stageVerified === "hl_90d_oou43_bybit85_passed") return lang === "ru" ? "90д HL+OOU+Bybit ✓" : "90d HL+OOU+Bybit ✓";
+  if (stageVerified === "hl_90d_oou43_passed") return lang === "ru" ? "90д HL+OOU ✓" : "90d HL+OOU ✓";
   if (stageVerified === "forward_14d_passed") return lang === "ru" ? "14 дней ✓" : "14d check ✓";
   if (stageVerified === "forward_7d_passed") return lang === "ru" ? "7 дней ✓" : "7d check ✓";
   if (stageVerified === "forward_1d_passed") return lang === "ru" ? "1 день ✓" : "1d check ✓";

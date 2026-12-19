@@ -1,0 +1,20 @@
+{
+  "code_sha256": "2864efd38a50656bcdae03a697fad9de07fe2ac91b8543b305cf77b5b11f375f",
+  "direction": "range_shock_granger_leadlag",
+  "metrics": {
+    "btc_corr": -0.086,
+    "fwd_7d_sharpe": 5.674,
+    "novelty_deg": 65.6,
+    "oou_stressed_sharpe": 1.641,
+    "t0_lag1h_sharpe": 2.09,
+    "t0_stressed_sharpe": 1.984
+  },
+  "name": "range_to_shock_granger_asym_504h_v1",
+  "pinned": true,
+  "promoted_at_utc": "2026-12-19T23:15:00Z",
+  "public_id": "hl_ortho_rng_ret_granger_v1",
+  "stage_verified": "hl_90d_oou43_bybit85_passed",
+  "status": "active",
+  "tier": "shadow",
+  "venue_mode": "hl_single_venue"
+}

@@ -1,0 +1,20 @@
+{
+  "code_sha256": "cdff4e01d281b7fc9c1931a05dca913c2a5792159f309e40c734439bc8a19e7a",
+  "direction": "multi_horizon_trend_coherence",
+  "metrics": {
+    "btc_corr": 0.029,
+    "fwd_7d_sharpe": 3.977,
+    "novelty_deg": 55.6,
+    "oou_stressed_sharpe": 2.934,
+    "t0_lag1h_sharpe": 3.133,
+    "t0_stressed_sharpe": 3.242
+  },
+  "name": "mhtc_coherence_72_504h_v1",
+  "pinned": true,
+  "promoted_at_utc": "2026-12-19T23:15:00Z",
+  "public_id": "hl_ortho_mhtc_coh_72_504_v1",
+  "stage_verified": "hl_90d_oou43_bybit85_passed",
+  "status": "active",
+  "tier": "shadow",
+  "venue_mode": "hl_single_venue"
+}
