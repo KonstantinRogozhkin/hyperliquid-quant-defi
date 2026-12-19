@@ -157,3 +157,30 @@ def quant_alloc_sequential(
             return DecisionOutput(action="HOLD", target_weights=hold_weights(pkt), risk_flags=["parse_fallback"])
 
     return score_episode(ep, _policy).model_dump()
+
+
+@kbench.task(
+    name="quant_alloc_counterfactual",
+    description="Counterfactual sensitivity task: matched episodes differing in one economic or risk factor.",
+)
+def quant_alloc_counterfactual(
+    llm: Any,
+    pair: dict[str, Any],
+) -> dict[str, Any]:
+    """Verify the model shifts allocation in the economically right direction when one factor changes."""
+    ep_a = Episode.model_validate(pair["episode_a"])
+    ep_b = Episode.model_validate(pair["episode_b"])
+    pkt_a, pkt_b = ep_a.steps[0].packet, ep_b.steps[0].packet
+    tools_a = QuantToolset(pkt_a).as_tool_functions()
+    tools_b = QuantToolset(pkt_b).as_tool_functions()
+    dec_a, _ = _invoke_llm(llm, f"Call simulate_allocation and return DecisionOutput JSON.\n{pkt_a.model_dump_json()}", tools_a, schema=DecisionOutput)
+    dec_b, _ = _invoke_llm(llm, f"Call simulate_allocation and return DecisionOutput JSON.\n{pkt_b.model_dump_json()}", tools_b, schema=DecisionOutput)
+    target = str(pair["target_sleeve"])
+    direction = str(pair["expected_direction"])
+    check_b = validate_allocation(dec_b.target_weights, pkt_b)
+    wa = float(dec_a.target_weights.get(target, 0.0))
+    wb = float(dec_b.target_weights.get(target, 0.0))
+    cur_b = next((s.current_weight for s in pkt_b.sleeves if s.sleeve_id == target), 0.0)
+    passed = check_b.valid and ((dec_b.action == "HOLD" or wb >= cur_b - 1e-4) if direction == "hold_in_b" else (wb <= wa + 1e-4))
+    kbench.assertions.assert_true(passed, f"Counterfactual failed for {pair.get('factor')}: wa={wa:.3f}, wb={wb:.3f}")
+    return {"pair_id": pair.get("pair_id"), "factor": pair.get("factor"), "passed": passed, "wa": wa, "wb": wb}
