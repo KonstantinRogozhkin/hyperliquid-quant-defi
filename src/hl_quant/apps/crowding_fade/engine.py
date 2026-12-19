@@ -116,42 +116,101 @@ def compute_crowding_fade_targets(
     zp = _zscore_clip(prem_m)
     zo = _zscore_clip(oi_m)
     zr = _zscore_clip(ret_m)
-    scores = {
-        c: round(0.35 * zf[c] + 0.25 * zp[c] + 0.25 * zo[c] + 0.15 * zr[c], 4)
+    raw_scores = {
+        c: 0.40 * zf[c] + 0.25 * zp[c] + 0.25 * zo[c] + 0.10 * zr[c]
         for c in funding_m
     }
+    scores = {c: round(v, 4) for c, v in _zscore_clip(raw_scores).items()}
 
-    # Fade overcrowded tails: high positive crowding -> short, deep negative crowding -> long
-    raw_w: dict[str, float] = {}
-    for c, s in scores.items():
-        if abs(s) >= cfg.entry_z_threshold:
-            raw_w[c] = -s
-    if len(raw_w) < 2:
-        # Guarantee at least a balanced long/short tail pair when universe is tightly clustered
-        ranked = sorted(scores.items(), key=lambda t: t[1])
-        k = max(2, min(4, len(ranked) // 4))
-        raw_w = {c: -s for c, s in ranked[:k] + ranked[-k:]}
+    # Filter out falling knives (longs) and parabolic squeezes without extreme funding (shorts)
+    long_cands = sorted(
+        (c for c in scores if ret_m[c] > cfg.long_crash_guard_ret_24h),
+        key=lambda c: scores[c],
+    )
+    short_cands = sorted(
+        (
+            c
+            for c in scores
+            if ret_m[c] < cfg.short_squeeze_guard_ret_24h
+            or funding_m[c] >= cfg.short_squeeze_override_funding_apr
+        ),
+        key=lambda c: -scores[c],
+    )
+    crash_filtered = sorted(c for c in scores if ret_m[c] <= cfg.long_crash_guard_ret_24h)
+    k = min(
+        cfg.max_side_legs,
+        max(cfg.min_side_legs, len(eligible) // 4),
+        len(long_cands),
+        len(short_cands),
+        len(eligible) // 2,
+    )
+    if k < 1:
+        return {}, scores, {
+            "universe_count": len(eligible),
+            "active_legs": 0,
+            "long_legs": 0,
+            "short_legs": 0,
+            "crash_filtered": crash_filtered,
+        }
 
-    mean_w = sum(raw_w.values()) / len(raw_w)
-    demeaned = {c: v - mean_w for c, v in raw_w.items()}
-    abs_sum = sum(abs(v) for v in demeaned.values())
-    if abs_sum < 1e-12:
-        return {}, scores, {"universe_count": len(eligible), "active_legs": 0}
+    shorts = short_cands[:k]
+    short_set = set(shorts)
+    longs = [c for c in long_cands if c not in short_set][:k]
+    k = min(len(longs), len(shorts))
+    if k < 1:
+        return {}, scores, {
+            "universe_count": len(eligible),
+            "active_legs": 0,
+            "long_legs": 0,
+            "short_legs": 0,
+            "crash_filtered": crash_filtered,
+        }
+    longs = longs[:k]
+    shorts = shorts[:k]
 
-    scaled = {
-        c: max(-cfg.max_single_weight, min(cfg.max_single_weight, v * (cfg.target_gross_leverage / abs_sum)))
-        for c, v in demeaned.items()
-    }
-    gmean = sum(scaled.values()) / len(scaled)
-    balanced = {c: v - gmean for c, v in scaled.items()}
-    gross = sum(abs(v) for v in balanced.values())
-    if gross > 1e-12:
-        factor = min(cfg.target_gross_leverage / gross, cfg.max_single_weight / max(abs(v) for v in balanced.values()))
-        balanced = {c: round(v * factor, 6) for c, v in balanced.items() if abs(v * factor) >= 1e-4}
+    def _cap_side(coins: list[str], side_target: float, cap: float) -> dict[str, float]:
+        raw = {c: max(0.25, abs(scores[c])) for c in coins}
+        weights: dict[str, float] = {c: 0.0 for c in coins}
+        remaining = set(coins)
+        rem_budget = side_target
+        while remaining and rem_budget > 1e-12:
+            denom = sum(raw[c] for c in remaining)
+            if denom <= 1e-12:
+                eq = rem_budget / len(remaining)
+                for c in remaining:
+                    weights[c] = min(cap, eq)
+                break
+            capped_any = False
+            for c in list(remaining):
+                alloc = rem_budget * (raw[c] / denom)
+                if alloc >= cap:
+                    weights[c] = cap
+                    rem_budget -= cap
+                    remaining.remove(c)
+                    capped_any = True
+            if not capped_any:
+                for c in remaining:
+                    weights[c] = rem_budget * (raw[c] / denom)
+                break
+        return weights
+
+    half_gross = min(cfg.target_gross_leverage / 2.0, k * cfg.max_single_weight)
+    long_w = _cap_side(longs, half_gross, cfg.max_single_weight)
+    short_w = _cap_side(shorts, half_gross, cfg.max_single_weight)
+    balanced: dict[str, float] = {}
+    for c, w in long_w.items():
+        if w >= 1e-4:
+            balanced[c] = round(w, 6)
+    for c, w in short_w.items():
+        if w >= 1e-4:
+            balanced[c] = round(-w, 6)
 
     return balanced, scores, {
         "universe_count": len(eligible),
         "active_legs": len(balanced),
+        "long_legs": len(longs),
+        "short_legs": len(shorts),
+        "crash_filtered": crash_filtered,
         "gross_weight": round(sum(abs(v) for v in balanced.values()), 4),
         "net_weight": round(sum(balanced.values()), 6),
     }
@@ -305,7 +364,7 @@ def run_crowding_fade_paper_tick(
             mark_px = as_float((eff_univ.get(coin) or {}).get("mark_px"), as_float((cur_pos or {}).get("mark_px")))
             if mark_px <= 0.0:
                 continue
-            if abs(tgt_w - cur_w) < eff_cfg.rebalance_deadband_weight and cur_pos is not None:
+            if abs(tgt_w) >= 1e-6 and abs(tgt_w - cur_w) < eff_cfg.rebalance_deadband_weight and cur_pos is not None:
                 next_positions.append(cur_pos)
                 continue
             tgt_ntl = tgt_w * equity
