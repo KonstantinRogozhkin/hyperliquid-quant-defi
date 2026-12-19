@@ -22,7 +22,7 @@
 - **Авторелиз при мерже в `main` (`release.yml`):**
   1. `gate`: проверяет, что `HEAD == main` (не деплоит устаревший SHA при серии мержей).
   2. `verify-typecheck` (pyright), `verify-unit` (`ruff`, `check-portfolio`, `pytest`) и `verify-frontend` (`tsc`, Vitest) идут на точном релизном `SHA` параллельно со сборкой образов.
-  3. `build-and-push`: собирает `hl-backend`, `hl-worker`, `hl-frontend` с `BUILD_SHA=$GITHUB_SHA`, прогоняет **pre-push container smoke tests** (`/healthz`, `/build-info.json`, `/api/v1/overview`, worker SDK & 42 jobs, standalone Nginx `/nginx-health`), ждёт успеха всех трёх `verify-*` и только после этого пушит immutable `:sha-<GITHUB_SHA>` + `:latest` в публичный GHCR (`ghcr.io`).
+  3. `build-and-push`: собирает `hl-backend`, `hl-worker`, `hl-frontend` с `BUILD_SHA=$GITHUB_SHA`, прогоняет **pre-push container smoke tests** (`/healthz`, `/build-info.json`, `/api/v1/overview`, worker SDK & 43 jobs, standalone Nginx `/nginx-health`), ждёт успеха всех трёх `verify-*` и только после этого пушит immutable `:sha-<GITHUB_SHA>` + `:latest` в публичный GHCR (`ghcr.io`).
   4. `deploy-dokploy` (при `vars.DOKPLOY_DEPLOY_ENABLED == 'true'`, `needs` включает все `verify-*` и `build-and-push`): вызывает `scripts/ops/deploy_dokploy.py`, обновляет `DEPLOY_SHA` через Dokploy API (`compose.update`), запускает `compose.deploy`, дожидается `status == done` и проверяет совпадение `sha` на живых `/build-info.json`, `/api/v1/build-info.json` и `worker_status.build_sha`.
 
 ---

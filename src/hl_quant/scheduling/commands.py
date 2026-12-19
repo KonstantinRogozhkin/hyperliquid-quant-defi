@@ -1034,6 +1034,18 @@ def job_command_builders(py: str, param_defaults: Mapping[str, str]) -> SimpleNa
             str(data_dir / "paper/hl_crowding_fade_paper"),
         ]
 
+    def _hlp_flow_liq_paper_cmd(root: Path, data_dir: Path, _tg: bool) -> list[str]:
+        return [
+            py,
+            str(root / "scripts/analytics/run_hl_hlp_flow_liq_paper_tick.py"),
+            "--state-dir",
+            str(data_dir / "paper/hl_hlp_flow_liq_paper"),
+            "--onchain-path",
+            str(data_dir / "analytics/hl_onchain_events/latest_snapshot.json"),
+            "--hlp-hedge-path",
+            str(data_dir / "analytics/hl_hlp_hedge/snapshot.json"),
+        ]
+
     def _ai_council_tick_cmd(root: Path, data_dir: Path, _tg: bool) -> list[str]:
         return [
             py,

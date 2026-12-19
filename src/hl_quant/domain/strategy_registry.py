@@ -730,6 +730,23 @@ STRATEGY_REGISTRY = StrategyRegistry(
                 fee_structure="Paper (1.5 bps maker fee + 2.0 bps slippage)",
             ),
         ),
+        StrategySpec(
+            id="hlp_flow_liq_paper",
+            engine="mm",
+            display_name="HLP Flow & Liq-Wall Magnet",
+            analytics_id="hlp_flow_liq_paper",
+            artifact_dir="hl_hlp_flow_liq_paper",
+            artifact_key="hlp_flow_liq_paper",
+            experimental=True,
+            mandate=StrategyMandate(
+                max_leverage="1.2x gross leverage cap (12% per coin)",
+                max_dd_pct="5.0% hard trailing DD stop",
+                venue_caps="Hyperliquid native perps (H5 HLP skew + H2 liq wall + H6 stress gate)",
+                redemption_window_en="T+1h rebalance / instant toxic-flow stand-down",
+                redemption_window_ru="T+1ч ребаланс / мгновенный выход при токсичном потоке",
+                fee_structure="Paper (1.5 bps maker fee + 2.0 bps slippage)",
+            ),
+        ),
     )
 )
 

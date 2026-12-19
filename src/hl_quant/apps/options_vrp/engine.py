@@ -83,12 +83,64 @@ def _select_atm_straddle(
     return None
 
 
-def _atm_iv_pct(quotes: list[OptionQuote], cfg: OptionsVrpConfig) -> float | None:
-    elig = [q for q in quotes if cfg.min_dte_days <= q.dte_days <= cfg.max_dte_days and q.underlying_price > 0]
+def _atm_iv_pct(
+    quotes: list[OptionQuote],
+    cfg: OptionsVrpConfig,
+    *,
+    min_dte_days: float | None = None,
+    max_dte_days: float | None = None,
+) -> float | None:
+    lo = cfg.min_dte_days if min_dte_days is None else min_dte_days
+    hi = cfg.max_dte_days if max_dte_days is None else max_dte_days
+    elig = [q for q in quotes if lo <= q.dte_days <= hi and q.underlying_price > 0]
     if not elig:
         return None
     atm = sorted(elig, key=lambda q: abs(q.strike - q.underlying_price))[:4]
     return round(sum(q.mark_iv_pct for q in atm) / len(atm), 2)
+
+
+def _select_calendar_spread(
+    quotes: list[OptionQuote],
+    cfg: OptionsVrpConfig,
+) -> dict[str, OptionQuote] | None:
+    """Pick a front-short (1-7 DTE) vs back-long (14-35 DTE) ATM calendar spread."""
+    fronts = [
+        q
+        for q in quotes
+        if cfg.min_dte_days <= q.dte_days <= cfg.max_dte_days
+        and q.open_interest >= cfg.min_open_interest
+        and q.underlying_price > 0.0
+        and ((q.bid_price_usd or 0.0) > 0.0 or q.mark_price_usd > 0.0)
+    ]
+    backs = [
+        q
+        for q in quotes
+        if cfg.calendar_back_min_dte_days <= q.dte_days <= cfg.calendar_back_max_dte_days
+        and q.open_interest >= cfg.min_open_interest
+        and q.underlying_price > 0.0
+        and ((q.ask_price_usd or 0.0) > 0.0 or q.mark_price_usd > 0.0)
+    ]
+    if not fronts or not backs:
+        return None
+    best_pair: dict[str, OptionQuote] | None = None
+    best_key: tuple[float, float, int] | None = None
+    for fq in fronts:
+        matching_backs = [bq for bq in backs if bq.option_type == fq.option_type and bq.expiry_ms > fq.expiry_ms]
+        if not matching_backs:
+            continue
+        bq = min(
+            matching_backs,
+            key=lambda q: (abs(q.strike - fq.strike), q.expiry_ms),
+        )
+        front_bid = fq.bid_price_usd or fq.mark_price_usd
+        back_ask = bq.ask_price_usd or bq.mark_price_usd
+        if back_ask <= front_bid:
+            continue
+        key = (abs(fq.strike - fq.underlying_price) + abs(bq.strike - fq.strike), fq.dte_days, bq.expiry_ms)
+        if best_key is None or key < best_key:
+            best_key = key
+            best_pair = {"short_front": fq, "long_back": bq}
+    return best_pair
 
 
 def _append_tick(ticks_path: Path, row: dict[str, Any]) -> None:
@@ -208,13 +260,15 @@ def run_options_vrp_paper_tick(
         cum_hedge_pnl += pnl
         h["mark_px"] = round(spot, 4)
 
-    # 3. Mark and expire option legs
+    # 3. Mark and expire option legs (with paired closeout for calendar_spread back legs)
+    expired_calendar_coins: set[str] = set()
     kept_positions: list[dict[str, Any]] = []
     option_mtm_usd = 0.0
     net_delta_by_coin: dict[str, float] = {}
     for pos in list(state.get("positions") or []):
         name = str(pos.get("instrument_name") or "")
         und = str(pos.get("underlying") or "").upper()
+        regime = str(pos.get("regime") or "short_vrp")
         qty = as_float(pos.get("qty"), 0.0)  # negative for short legs, positive for long wings
         strike = as_float(pos.get("strike"), 0.0)
         opt_t = str(pos.get("option_type") or "C")
@@ -227,6 +281,8 @@ def run_options_vrp_paper_tick(
             # Settlement cashflow: long receives intrinsic, short pays intrinsic
             cash += qty * intrinsic
             closed_cnt += 1
+            if regime == "calendar_spread" and qty < 0.0:
+                expired_calendar_coins.add(und)
             continue
 
         if q is not None:
@@ -243,6 +299,29 @@ def run_options_vrp_paper_tick(
         option_mtm_usd += qty * mark_usd
         net_delta_by_coin[und] = net_delta_by_coin.get(und, 0.0) + qty * delta
         kept_positions.append(pos)
+
+    if expired_calendar_coins:
+        remaining_after_cal_close: list[dict[str, Any]] = []
+        option_mtm_usd = 0.0
+        net_delta_by_coin = {}
+        for pos in kept_positions:
+            und = str(pos.get("underlying") or "").upper()
+            regime = str(pos.get("regime") or "short_vrp")
+            qty = as_float(pos.get("qty"), 0.0)
+            if regime == "calendar_spread" and qty > 0.0 and und in expired_calendar_coins:
+                name = str(pos.get("instrument_name") or "")
+                q = quote_by_name.get(name)
+                spot = q.underlying_price if q is not None else spot_by_coin.get(und, 0.0)
+                exit_px = (q.bid_price_usd or q.mark_price_usd) if q is not None else as_float(pos.get("mark_price_usd"), 0.0)
+                fee = abs(qty) * spot * (eff_cfg.option_fee_bps / 1e4)
+                cash += qty * exit_px - fee
+                cum_costs += fee
+                closed_cnt += 1
+                continue
+            option_mtm_usd += qty * as_float(pos.get("mark_price_usd"), 0.0)
+            net_delta_by_coin[und] = net_delta_by_coin.get(und, 0.0) + qty * as_float(pos.get("delta"), 0.0)
+            remaining_after_cal_close.append(pos)
+        kept_positions = remaining_after_cal_close
 
     equity = cash + option_mtm_usd
     hwm = max(as_float(state.get("hwm_equity_usd"), eff_cfg.starting_capital_usd), equity)
@@ -270,16 +349,24 @@ def run_options_vrp_paper_tick(
         option_mtm_usd = 0.0
         equity = cash
 
-    # 5. Open winged Iron Condors (Short VRP) or ATM straddles (Long Gamma) when gates pass
+    # 5. Open winged Iron Condors (Short VRP), ATM straddles (Long Gamma), or Calendar spreads
     vrp_snapshot: dict[str, Any] = {}
     max_per_coin_margin = (equity * eff_cfg.max_nav_margin_util) / max(1, len(eff_cfg.underlyings))
     max_per_coin_long_prem = (equity * eff_cfg.long_gamma_max_premium_nav_share) / max(1, len(eff_cfg.underlyings))
+    max_per_coin_cal_debit = (equity * eff_cfg.calendar_max_debit_nav_share) / max(1, len(eff_cfg.underlyings))
     for coin in eff_cfg.underlyings:
         u = coin.upper()
         iv_atm = _atm_iv_pct(quotes_map.get(u, []), eff_cfg)
+        back_iv_atm = _atm_iv_pct(
+            quotes_map.get(u, []),
+            eff_cfg,
+            min_dte_days=eff_cfg.calendar_back_min_dte_days,
+            max_dte_days=eff_cfg.calendar_back_max_dte_days,
+        )
         rv_3d = rv_by_coin.get(u)
         spread = round(iv_atm - rv_3d, 2) if (iv_atm is not None and rv_3d is not None) else None
         ratio = round(iv_atm / max(rv_3d, 0.1), 3) if (iv_atm is not None and rv_3d is not None) else None
+        term_spread = round(iv_atm - back_iv_atm, 2) if (iv_atm is not None and back_iv_atm is not None) else None
         gate_ok = (
             not halted
             and spread is not None
@@ -295,16 +382,27 @@ def run_options_vrp_paper_tick(
             and spread <= eff_cfg.long_gamma_max_vrp_spread_vol_pts
             and ratio <= eff_cfg.long_gamma_max_iv_rv_ratio
         )
+        calendar_gate_ok = (
+            not halted
+            and eff_cfg.enable_calendar_spread
+            and not gate_ok
+            and not long_gamma_gate_ok
+            and term_spread is not None
+            and term_spread >= eff_cfg.calendar_min_term_spread_vol_pts
+        )
         open_legs = [p for p in kept_positions if str(p.get("underlying") or "").upper() == u]
         has_open = bool(open_legs)
         active_regime = str(open_legs[0].get("regime") or "short_vrp") if has_open else "flat"
         vrp_snapshot[u] = {
             "iv_atm_pct": iv_atm,
+            "back_iv_atm_pct": back_iv_atm,
             "rv_3d_pct": rv_3d,
             "vrp_spread_pts": spread,
+            "term_spread_pts": term_spread,
             "iv_rv_ratio": ratio,
             "gate_ok": gate_ok,
             "long_gamma_gate_ok": long_gamma_gate_ok,
+            "calendar_gate_ok": calendar_gate_ok,
             "active_regime": active_regime,
         }
 
@@ -387,6 +485,44 @@ def run_options_vrp_paper_tick(
                 })
                 net_delta_by_coin[u] = net_delta_by_coin.get(u, 0.0) + qty_abs * oq.delta
             vrp_snapshot[u]["active_regime"] = "long_gamma"
+        elif calendar_gate_ok:
+            cal = _select_calendar_spread(quotes_map.get(u, []), eff_cfg)
+            if cal is None:
+                continue
+            fq = cal["short_front"]
+            bq = cal["long_back"]
+            front_bid = fq.bid_price_usd or fq.mark_price_usd
+            back_ask = bq.ask_price_usd or bq.mark_price_usd
+            net_debit = back_ask - front_bid
+            if net_debit <= 0.0:
+                continue
+            unit_risk = max(net_debit, 0.25 * back_ask)
+            qty_abs = round(max_per_coin_cal_debit / unit_risk, 4)
+            if qty_abs <= 0.0:
+                continue
+            for oq, q_leg, fill_px in ((fq, -qty_abs, front_bid), (bq, +qty_abs, back_ask)):
+                fee = abs(q_leg) * oq.underlying_price * (eff_cfg.option_fee_bps / 1e4)
+                cash += (-q_leg * fill_px) - fee
+                cum_costs += fee
+                if q_leg < 0.0:
+                    cum_premium += abs(q_leg) * fill_px
+                kept_positions.append({
+                    "coin": u,
+                    "regime": "calendar_spread",
+                    "instrument_name": oq.instrument_name,
+                    "underlying": u,
+                    "expiry_ms": oq.expiry_ms,
+                    "strike": oq.strike,
+                    "option_type": oq.option_type,
+                    "qty": q_leg,
+                    "entry_price_usd": round(fill_px, 4),
+                    "mark_price_usd": round(oq.mark_price_usd, 4),
+                    "net_pnl_usd": round(q_leg * (oq.mark_price_usd - fill_px), 4),
+                    "entry_iv_pct": oq.mark_iv_pct,
+                    "delta": oq.delta,
+                })
+                net_delta_by_coin[u] = net_delta_by_coin.get(u, 0.0) + q_leg * oq.delta
+            vrp_snapshot[u]["active_regime"] = "calendar_spread"
 
     # 6. Continuous delta hedging via simulated HL perps
     if not halted:

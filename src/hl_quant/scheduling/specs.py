@@ -794,6 +794,19 @@ def build_job_specs() -> list[JobSpec]:
             is_enabled=_default_enabled,
             has_required_credentials=_default_enabled,
         ),
+        JobSpec(
+            name="hlp_flow_liq_paper",
+            description="Hourly HLP inventory skew & whale liq-wall magnet sleeve (:48)",
+            cron_expr="48 * * * *",
+            minutes=(48,),
+            hours=None,
+            timeout_s=120,
+            readonly=True,
+            bootstrap_eligible=False,
+            build_command=cmds._hlp_flow_liq_paper_cmd,
+            is_enabled=_default_enabled,
+            has_required_credentials=_default_enabled,
+        ),
     ]
 
 

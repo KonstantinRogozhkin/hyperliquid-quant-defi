@@ -42,3 +42,44 @@ def test_cex_dex_basis_rejects_bad_quote_spike_above_max_bps(tmp_path: Path) -> 
     cex = {"bybit": {"SOL": {"mark_px": 200.0, "funding_apr_pct": 10.0, "day_vol_usd": 100e6, "oi_usd": 50e6}}}
     res = run_cex_dex_basis_paper_tick(None, state_dir=tmp_path / "b_bad", cfg=cfg, now_ms=t0, hl_quotes=hl, cex_quotes=cex)
     assert res["state"]["positions"] == []
+
+
+def test_cex_dex_basis_rejects_single_stale_venue_against_consensus(tmp_path: Path) -> None:
+    t0 = int(datetime(2026, 12, 18, 12, 0, tzinfo=timezone.utc).timestamp() * 1000)
+    cfg = CexDexBasisConfig(entry_basis_bps=20.0, max_venue_vs_median_bps=25.0)
+    hl = {"ETH": {"mark_px": 3000.0, "funding_apr_pct": 10.0, "day_vol_usd": 400e6, "oi_usd": 150e6}}
+    # Binance and Bybit agree with HL (3000); OKX is stale at 2985 (-50 bps deviation) -> rejected
+    cex = {
+        "binance": {"ETH": {"mark_px": 3000.0, "funding_apr_pct": 10.0, "day_vol_usd": 800e6, "oi_usd": 400e6}},
+        "bybit": {"ETH": {"mark_px": 3000.3, "funding_apr_pct": 10.0, "day_vol_usd": 600e6, "oi_usd": 300e6}},
+        "okx": {"ETH": {"mark_px": 2985.0, "funding_apr_pct": 10.0, "day_vol_usd": 500e6, "oi_usd": 250e6}},
+    }
+    res = run_cex_dex_basis_paper_tick(None, state_dir=tmp_path / "b_stale", cfg=cfg, now_ms=t0, hl_quotes=hl, cex_quotes=cex)
+    assert res["state"]["positions"] == []
+    assert res["state"]["basis_snapshot"]["consensus_rejected"] == 1
+
+
+def test_cex_dex_basis_funding_alignment_boost_and_headwind_rejection(tmp_path: Path) -> None:
+    t0 = int(datetime(2026, 12, 18, 12, 0, tzinfo=timezone.utc).timestamp() * 1000)
+    cfg = CexDexBasisConfig(max_slots=1, entry_basis_bps=20.0, min_aligned_funding_apr_pct=-150.0)
+    hl = {
+        # Basis 25 bps + favorable aligned funding (+120% APR) -> boosted above ETH
+        "SOL": {"mark_px": 200.50, "funding_apr_pct": 130.0, "day_vol_usd": 200e6, "oi_usd": 100e6},
+        # Basis 28 bps but neutral funding (0% diff) -> lower effective score than SOL
+        "ETH": {"mark_px": 3008.40, "funding_apr_pct": 10.0, "day_vol_usd": 400e6, "oi_usd": 150e6},
+        # Basis 40 bps but extreme adverse funding (-250% APR) -> rejected
+        "DOGE": {"mark_px": 0.4016, "funding_apr_pct": -240.0, "day_vol_usd": 150e6, "oi_usd": 80e6},
+    }
+    cex = {
+        "binance": {
+            "SOL": {"mark_px": 200.0, "funding_apr_pct": 10.0, "day_vol_usd": 500e6, "oi_usd": 300e6},
+            "ETH": {"mark_px": 3000.0, "funding_apr_pct": 10.0, "day_vol_usd": 900e6, "oi_usd": 500e6},
+            "DOGE": {"mark_px": 0.4000, "funding_apr_pct": 10.0, "day_vol_usd": 300e6, "oi_usd": 200e6},
+        }
+    }
+    res = run_cex_dex_basis_paper_tick(None, state_dir=tmp_path / "b_fund", cfg=cfg, now_ms=t0, hl_quotes=hl, cex_quotes=cex)
+    pos = res["state"]["positions"]
+    assert len(pos) == 1
+    assert pos[0]["coin"] == "SOL"
+    assert pos[0]["funding_boost_bps"] > 0.0
+    assert res["state"]["basis_snapshot"]["funding_rejected"] >= 1
