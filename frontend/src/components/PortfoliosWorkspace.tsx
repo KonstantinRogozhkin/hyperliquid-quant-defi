@@ -347,12 +347,11 @@ function exposureByCoin(rows: PortfolioCompareRow[]): CoinExposure[] {
 }
 
 export function PortfoliosWorkspace({
-  onOpenStrategy,
-  onOpenPortfolio,
+  onOpenStrategy, onOpenPortfolio, onOpenArena,
 }: {
   onOpenStrategy?: (id: string) => void;
-  /** Open a fund portfolio's own page (`/portfolio/<id>`) without a full page load. */
   onOpenPortfolio?: (id: string) => void;
+  onOpenArena?: () => void;
 }) {
   const { t, lang } = useLang();
   const [payload, setPayload] = useState<PortfolioComparePayload | null>(null);
@@ -875,7 +874,7 @@ export function PortfoliosWorkspace({
           )}
 
           {payload.trial && <AutopilotTrialBoard trial={payload.trial} />}
-          {payload.ai_arena && <AiArenaBoard arena={payload.ai_arena} />}
+          {payload.ai_arena && <AiArenaBoard arena={payload.ai_arena} onOpenArena={onOpenArena} />}
           {payload.trial && (
             <p className="muted pf-note">
               {t(

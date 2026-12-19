@@ -44,6 +44,8 @@ export function routeToPath(route: DeskRoute): string {
     case "portfolios":
       if (portfolioPageId(route)) return `/portfolio/${portfolioPageId(route)}`;
       return "/portfolio/compare";
+    case "ai_arena":
+      return "/ai-arena";
     case "portfolio":
       if (route.sub === "payback") return "/portfolio/fund/payback";
       if (route.sub === "pnl") return "/portfolio/fund/pnl";
@@ -90,6 +92,10 @@ export function pathToRoute(pathname: string): DeskRoute {
     case "/portfolios":
     case "/compare":
       return { workspace: "portfolios" };
+    case "/ai-arena":
+    case "/portfolio/ai-arena":
+    case "/arena":
+      return { workspace: "ai_arena" };
     case "/portfolio":
     case "/portfolio/fund":
     case "/fund":

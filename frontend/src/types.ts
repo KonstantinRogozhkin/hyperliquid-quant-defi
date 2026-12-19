@@ -3,6 +3,7 @@ export type WorkspaceId =
   | "wallet"
   | "portfolio"
   | "portfolios"
+  | "ai_arena"
   | "radar"
   | "strategies"
   | "pipeline"
@@ -2565,16 +2566,44 @@ export interface PortfolioDetailPayload {
   rebalances: PortfolioRebalanceRecord[];
 }
 
+export interface AiArenaToolCall {
+  name: string;
+  arguments: Record<string, unknown>;
+  result_summary: Record<string, unknown>;
+}
+
+export interface AiArenaRecentDecision {
+  generated_at_ms: number | null;
+  action: string;
+  models: string[];
+  safety_passed: boolean;
+  fallback_reason: string | null;
+  expected_net_gain_bps_7d: number | null;
+  estimated_rebalance_cost_bps: number | null;
+  total_latency_ms: number;
+  total_tokens: number;
+  total_cost_usd: number;
+  tool_calls_total: number;
+  rationale_summary: string;
+}
+
 export interface AiArenaStageTrace {
   stage: string;
   provider: string;
   model: string;
   action: string;
   confidence: number | null;
+  expected_net_gain_bps_7d?: number | null;
+  estimated_rebalance_cost_bps?: number | null;
+  risk_flags?: string[];
+  target_weights?: Record<string, number>;
   rationale_summary: string;
   valid_constraints: boolean;
   fallback_reason: string | null;
   tool_calls_count: number;
+  tool_calls?: AiArenaToolCall[];
+  input_tokens?: number;
+  output_tokens?: number;
   latency_ms: number;
   estimated_cost_usd: number;
 }
@@ -2603,8 +2632,12 @@ export interface AiArenaParticipant {
   row_id: string;
   arm: string;
   name: string;
+  description?: string;
   allocator: string;
   strategy_kind: string;
+  model_id?: string | null;
+  model_label?: string;
+  cadence_hours?: number | null;
   is_baseline: boolean;
   status: string;
   apy_pct: number | null;
@@ -2617,12 +2650,14 @@ export interface AiArenaParticipant {
   max_drawdown_pct: number | null;
   double_cost_excess_usd: number | null;
   hold_rate_pct: number | null;
+  decisions_count?: number;
   fallbacks: number;
   safety_violations: number;
   api_cost_usd: number;
   promotion_ready: boolean;
   promotion_days: number;
   latest_decision: AiArenaLatestDecision | null;
+  recent_decisions?: AiArenaRecentDecision[];
 }
 
 export interface AiArenaPayload {
