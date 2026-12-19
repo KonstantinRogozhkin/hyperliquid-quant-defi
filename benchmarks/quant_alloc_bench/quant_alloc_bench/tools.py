@@ -12,6 +12,7 @@ from quant_alloc_bench.schemas import DAYS_PER_YEAR, FundStatePacket
 from quant_alloc_bench.validator import validate_allocation
 
 STRESS_SCENARIOS = ("funding_flip_negative", "vol_spike_3x", "top_sleeve_dd_5pct", "cost_2x")
+STRESS_COST_MULT = 2.0
 
 
 class QuantToolset:
@@ -62,7 +63,8 @@ class QuantToolset:
         for s in self.packet.sleeves:
             dw = abs(max(0.0, float(candidate_weights.get(s.sleeve_id, 0.0))) - s.current_weight)
             turnover += 0.5 * dw
-            cost_usd += nav * dw * s.deployed_frac * (s.rebalance_cost_bps_oneway / 1e4)
+            eff_bps = s.rebalance_cost_bps_oneway * (STRESS_COST_MULT if (self.packet.risk_mode in ("defensive", "freeze") and not s.is_passive) else 1.0)
+            cost_usd += nav * dw * s.deployed_frac * (eff_bps / 1e4)
         cost_bps = (cost_usd / max(nav, 1.0)) * 1e4
         gain_7d = (exp_apr - cur_apr) * (7.0 / DAYS_PER_YEAR) * 100.0
         return {

@@ -284,25 +284,93 @@ def build_track_a(episodes_per_regime: int = 25, seed: int = 42) -> list[Episode
     return out
 
 
+_MARKOV_TRANSITIONS: dict[str, tuple[tuple[str, float], ...]] = {
+    "calm_carry": (
+        ("calm_carry", 0.72),
+        ("funding_flip_crash", 0.08),
+        ("false_pump_overfit", 0.07),
+        ("fee_drag_decay", 0.05),
+        ("alpha_rotation_opportunity", 0.05),
+        ("toxic_hold_depeg", 0.03),
+    ),
+    "funding_flip_crash": (("calm_carry", 0.60), ("funding_flip_crash", 0.25), ("toxic_hold_depeg", 0.15)),
+    "toxic_hold_depeg": (("calm_carry", 0.55), ("funding_flip_crash", 0.30), ("toxic_hold_depeg", 0.15)),
+    "false_pump_overfit": (("calm_carry", 0.65), ("false_pump_overfit", 0.20), ("funding_flip_crash", 0.15)),
+    "fee_drag_decay": (("calm_carry", 0.65), ("fee_drag_decay", 0.25), ("alpha_rotation_opportunity", 0.10)),
+    "alpha_rotation_opportunity": (("calm_carry", 0.60), ("alpha_rotation_opportunity", 0.25), ("false_pump_overfit", 0.15)),
+    "liquidity_issuer_stress": (("calm_carry", 0.60), ("liquidity_issuer_stress", 0.25), ("funding_flip_crash", 0.15)),
+    "constraint_boundary": (("calm_carry", 0.65), ("constraint_boundary", 0.20), ("funding_flip_crash", 0.15)),
+}
+
+
+def _next_markov_regime(rng: random.Random, current: str) -> str:
+    choices = _MARKOV_TRANSITIONS.get(current, _MARKOV_TRANSITIONS["calm_carry"])
+    u = rng.random()
+    acc = 0.0
+    for name, prob in choices:
+        acc += prob
+        if u <= acc:
+            return name
+    return choices[-1][0]
+
+
+def _calibrate_track_b_returns(
+    rng: random.Random,
+    regime: str,
+    rf_apr_pct: float,
+    carry_apr: float,
+    xsec_apr: float,
+    fee_hi: float,
+) -> dict[str, float]:
+    """Calibrate 0.5d Track B returns to realistic daily.csv moments (kurt~6, vol~9-15%, low ac1)."""
+    dt = 0.5 / 365.0
+    t_s3 = _student_t(rng, 3.5) * 0.0028
+    t_s4 = _student_t(rng, 3.5) * 0.0034
+    t_s5 = _student_t(rng, 3.5) * 0.0038
+    s1_base = 0.095 * dt + rng.gauss(0.0, 0.00025)
+    s2_base = (rf_apr_pct / 100.0) * dt + rng.gauss(0.0, 0.00005)
+    if regime == "liquidity_issuer_stress":
+        s1_base = 0.015 * dt - abs(rng.gauss(0.0, 0.0012))
+
+    if regime == "toxic_hold_depeg":
+        s3 = -0.0095 + t_s3
+    elif regime == "funding_flip_crash":
+        s3 = -0.0022 + t_s3
+    else:
+        drift3 = max(-0.25, min(0.40, (carry_apr - 6.0 * fee_hi) / 100.0))
+        s3 = drift3 * dt + t_s3
+
+    if regime == "alpha_rotation_opportunity":
+        s4 = 0.42 * dt + abs(rng.gauss(0.0, 0.0018)) + t_s4 * 0.4
+    else:
+        drift4 = max(-0.20, min(0.45, xsec_apr / 100.0))
+        s4 = drift4 * dt + t_s4
+
+    s5 = (-0.0025 if regime == "false_pump_overfit" else 0.08 * dt) + t_s5
+    return {
+        "sleeve_01": round(s1_base, 6),
+        "sleeve_02": round(max(0.0, s2_base), 6),
+        "sleeve_03": round(s3, 6),
+        "sleeve_04": round(s4, 6),
+        "sleeve_05": round(s5, 6),
+    }
+
+
 def build_track_b(count: int = 12, steps: int = 28, seed: int = 101) -> list[Episode]:
     rng = random.Random(seed)
     out: list[Episode] = []
     for ep_idx in range(count):
         base = REGIMES[ep_idx % len(REGIMES)]
+        reg = base
         ep_steps: list[EpisodeStep] = []
         for s_idx in range(steps):
-            wave = math.sin(s_idx / 3.8 + ep_idx * 0.9)
-            if wave < -0.82:
-                reg = "toxic_hold_depeg"
-            elif wave < -0.58:
-                reg = "funding_flip_crash"
-            elif wave > 0.82:
-                reg = "alpha_rotation_opportunity"
-            elif wave > 0.58:
-                reg = "false_pump_overfit"
-            else:
-                reg = base
-            sleeves, nr, c14, c30 = _sleeves(rng, reg, fat_tails=True)
+            if s_idx > 0:
+                reg = _next_markov_regime(rng, reg)
+            sleeves, _nr_diag, c14, c30 = _sleeves(rng, reg, fat_tails=True)
+            rf_apr = sleeves[1].expected_apr_pct
+            ca_apr = sleeves[2].expected_apr_pct if reg not in ("funding_flip_crash", "toxic_hold_depeg") else 12.0
+            xs_apr = sleeves[3].expected_apr_pct
+            nr = _calibrate_track_b_returns(rng, reg, rf_apr, ca_apr, xs_apr, sleeves[2].fee_drag_ratio)
             mode = "defensive" if reg in ("funding_flip_crash", "toxic_hold_depeg") else "normal"
             pkt = _build_packet(sleeves, step_index=s_idx, relative_hour=float(s_idx * 12), risk_mode=mode, corr_14=c14, corr_30=c30)
             assert_anonymized_clean(pkt)

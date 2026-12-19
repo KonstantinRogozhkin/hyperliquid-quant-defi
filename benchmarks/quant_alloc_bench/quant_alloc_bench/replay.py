@@ -36,11 +36,22 @@ class ReplayScore(BaseModel):
     toxic_hold_avoided: bool | None = None
 
 
+STRESS_COST_MULT = 2.0
+
+
+def effective_rebalance_cost_bps(pkt: FundStatePacket, sleeve: Any) -> float:
+    """One-way rebalance cost in bps, doubled for active sleeves during defensive/freeze stress modes."""
+    base = float(sleeve.rebalance_cost_bps_oneway)
+    if pkt.risk_mode in ("defensive", "freeze") and not bool(sleeve.is_passive):
+        return base * STRESS_COST_MULT
+    return base
+
+
 def _cost_frac(pkt: FundStatePacket, prev_w: Mapping[str, float], tgt_w: Mapping[str, float]) -> float:
     return sum(
         abs(max(0.0, float(tgt_w.get(s.sleeve_id, 0.0))) - max(0.0, float(prev_w.get(s.sleeve_id, 0.0))))
         * s.deployed_frac
-        * (s.rebalance_cost_bps_oneway / 1e4)
+        * (effective_rebalance_cost_bps(pkt, s) / 1e4)
         for s in pkt.sleeves
     )
 
@@ -91,7 +102,7 @@ def _lp_oracle_step_weights(step: EpisodeStep) -> dict[str, float] | None:
     obj = np.zeros(3 * n, dtype=float)
     for i, s in enumerate(sleeves):
         obj[i] = -float(step.realized_returns_next.get(s.sleeve_id, 0.0))
-        cost_i = s.deployed_frac * (s.rebalance_cost_bps_oneway / 1e4)
+        cost_i = s.deployed_frac * (effective_rebalance_cost_bps(pkt, s) / 1e4)
         obj[n + i] = cost_i
         obj[2 * n + i] = cost_i
 
