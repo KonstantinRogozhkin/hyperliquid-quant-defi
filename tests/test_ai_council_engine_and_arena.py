@@ -275,3 +275,86 @@ def test_quant_alloc_bench_pilot_spec_parsing() -> None:
     assert supports_temperature("gpt", "gpt-5.5") is False
     assert supports_temperature("claude", "claude-sonnet-5-5") is False
     assert supports_temperature("claude", "claude-sonnet-4-6") is True
+
+
+def test_quant_alloc_bench_parallel_pilot_order_and_progress(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    import sys
+
+    bench_dir = str(Path(__file__).resolve().parents[1] / "benchmarks" / "quant_alloc_bench")
+    if bench_dir not in sys.path:
+        sys.path.insert(0, bench_dir)
+    from quant_alloc_bench import run_llm_pilot
+    from quant_alloc_bench.schemas import DecisionOutput
+    from quant_alloc_bench.validator import hold_weights
+
+    def _fake_make_live(spec: str, *, timeout: float = 45.0, unconstrained: bool = False):
+        def _fn(pkt):
+            flags = ["live_api_fallback"] if "bad" in spec and pkt.step_index % 2 == 0 else []
+            return DecisionOutput(action="HOLD", target_weights=hold_weights(pkt), risk_flags=flags)
+
+        return _fn
+
+    monkeypatch.setattr(run_llm_pilot, "_make_live_policy", _fake_make_live)
+    report = run_llm_pilot.run_pilot(
+        episodes_per_regime=1,
+        sequential_episodes=1,
+        sequential_steps=4,
+        live_providers=["gpt:good-model", "claude:bad-model"],
+        concurrency=4,
+        progress=True,
+    )
+    keys = list(report["overall"])
+    assert keys[:5] == ["fixed", "evidence", "risk_parity", "max_sharpe", "naive_chase"]
+    assert keys[5:7] == ["llm_good_model", "llm_bad_model"]
+    assert keys[-1] == "oracle_upper_bound"
+    assert report["overall"]["llm_good_model"]["track_a"]["api_fallback_rate"] == 0.0
+    assert report["overall"]["llm_bad_model"]["track_a"]["api_fallback_rate"] == 1.0
+    assert report["overall"]["llm_bad_model"]["track_b"]["api_fallback_rate"] == pytest.approx(0.5, abs=1e-6)
+    err = capsys.readouterr().err
+    assert "[pilot] running 2 live model(s)" in err
+    assert "llm_good_model done in" in err
+    assert "llm_bad_model done in" in err
+
+
+def test_quant_alloc_bench_unconstrained_mode_allows_free_weights(monkeypatch: pytest.MonkeyPatch) -> None:
+    import sys
+
+    bench_dir = str(Path(__file__).resolve().parents[1] / "benchmarks" / "quant_alloc_bench")
+    if bench_dir not in sys.path:
+        sys.path.insert(0, bench_dir)
+    from quant_alloc_bench import run_llm_pilot
+    from quant_alloc_bench.dataset import build_track_a
+    from quant_alloc_bench.replay import score_episode
+    from quant_alloc_bench.schemas import DecisionOutput
+
+    ep = build_track_a(episodes_per_regime=1)[0]
+
+    def _all_in_policy(pkt):
+        # Deliberately violates active sleeve & reserve caps to verify constrained vs unconstrained behavior.
+        return DecisionOutput(
+            action="REBALANCE",
+            target_weights={s.sleeve_id: (1.0 if i == 3 else 0.0) for i, s in enumerate(pkt.sleeves)},
+        )
+
+    sc_constrained = score_episode(ep, _all_in_policy, unconstrained=False)
+    sc_free = score_episode(ep, _all_in_policy, unconstrained=True)
+    assert sc_constrained.safety_violation_rate == 1.0
+    assert sc_constrained.hold_rate == 1.0
+    assert sc_free.safety_violation_rate == 1.0
+    assert sc_free.hold_rate == 0.0
+    assert sc_free.total_cost_bps > 0.0
+
+    monkeypatch.setattr(run_llm_pilot, "_make_live_policy", lambda spec, *, timeout=45.0, unconstrained=False: _all_in_policy)
+    report = run_llm_pilot.run_pilot(
+        episodes_per_regime=1,
+        sequential_episodes=1,
+        sequential_steps=4,
+        live_providers=["gpt:free-test"],
+        concurrency=4,
+        unconstrained=True,
+    )
+    assert report["unconstrained"] is True
+    assert report["overall"]["llm_free_test"]["track_a"]["hold_rate"] == 0.0

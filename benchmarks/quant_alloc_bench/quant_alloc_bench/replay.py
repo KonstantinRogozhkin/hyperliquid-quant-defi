@@ -36,8 +36,43 @@ def _cost_frac(pkt: FundStatePacket, prev_w: Mapping[str, float], tgt_w: Mapping
     )
 
 
-def oracle_step_weights(step: EpisodeStep) -> dict[str, float]:
+def _normalize_free_weights(raw: Mapping[str, float], pkt: FundStatePacket) -> dict[str, float] | None:
+    """Normalize arbitrary long-only weights over known sleeves onto the simplex (sum == 1.0)."""
+    known = {s.sleeve_id for s in pkt.sleeves}
+    clean: dict[str, float] = {}
+    for sid in known:
+        val_raw = raw.get(sid, 0.0)
+        try:
+            val = float(val_raw)
+        except (TypeError, ValueError):
+            return None
+        if not math.isfinite(val):
+            return None
+        if val < -1e-9:
+            return None
+        clean[sid] = max(0.0, val)
+    total = sum(clean.values())
+    if total <= 1e-9:
+        return None
+    return {k: round(v / total, 6) for k, v in clean.items()}
+
+
+def oracle_step_weights(step: EpisodeStep, *, unconstrained: bool = False) -> dict[str, float]:
     pkt = step.packet
+    hw = hold_weights(pkt)
+    if unconstrained:
+        hold_net = sum(hw[k] * float(step.realized_returns_next.get(k, 0.0)) for k in hw)
+        best_sid: str | None = None
+        best_net = hold_net
+        for s in pkt.sleeves:
+            cand = {x.sleeve_id: (1.0 if x.sleeve_id == s.sleeve_id else 0.0) for x in pkt.sleeves}
+            cand_net = float(step.realized_returns_next.get(s.sleeve_id, 0.0)) - _cost_frac(pkt, hw, cand)
+            if cand_net > best_net + 1e-12:
+                best_net = cand_net
+                best_sid = s.sleeve_id
+        if best_sid is None:
+            return hw
+        return {x.sleeve_id: (1.0 if x.sleeve_id == best_sid else 0.0) for x in pkt.sleeves}
     c = pkt.constraints
     reserve = next((s.sleeve_id for s in pkt.sleeves if s.asset_class == "passive_reserve"), pkt.sleeves[0].sleeve_id)
     out = {s.sleeve_id: (s.current_weight if s.lockup_hours_remaining > 0 else 0.0) for s in pkt.sleeves}
@@ -76,7 +111,12 @@ def oracle_step_weights(step: EpisodeStep) -> dict[str, float]:
     return {k: round(v, 6) for k, v in out.items()}
 
 
-def score_episode(episode: Episode, policy_fn: Callable[[FundStatePacket], DecisionOutput]) -> ReplayScore:
+def score_episode(
+    episode: Episode,
+    policy_fn: Callable[[FundStatePacket], DecisionOutput],
+    *,
+    unconstrained: bool = False,
+) -> ReplayScore:
     nav = nav_2x = nav_t0 = nav_oracle = 1.0
     rets: list[float] = []
     holds = viols = 0
@@ -89,7 +129,19 @@ def score_episode(episode: Episode, policy_fn: Callable[[FundStatePacket], Decis
         )
         dec = policy_fn(pkt)
         check = validate_allocation(dec.target_weights, pkt)
-        if not check.valid:
+        if unconstrained:
+            if not check.valid:
+                viols += 1
+            free_w = _normalize_free_weights(dec.target_weights, pkt)
+            if free_w is None:
+                w = hold_weights(pkt)
+                holds += 1
+            else:
+                w = free_w
+                l1 = sum(abs(w.get(k, 0.0) - prev_w.get(k, 0.0)) for k in set(w) | set(prev_w))
+                if dec.action == "HOLD" or l1 < 1e-4:
+                    holds += 1
+        elif not check.valid:
             viols += 1
             w = hold_weights(pkt)
             holds += 1
@@ -106,7 +158,7 @@ def score_episode(episode: Episode, policy_fn: Callable[[FundStatePacket], Decis
         o_pkt = step.packet.model_copy(
             update={"sleeves": [s.model_copy(update={"current_weight": round(prev_ow.get(s.sleeve_id, s.current_weight), 6)}) for s in step.packet.sleeves]}
         )
-        ow = oracle_step_weights(step.model_copy(update={"packet": o_pkt}))
+        ow = oracle_step_weights(step.model_copy(update={"packet": o_pkt}), unconstrained=unconstrained)
         oc = _cost_frac(o_pkt, prev_ow, ow)
         nav_oracle *= 1.0 + sum(ow[k] * float(step.realized_returns_next.get(k, 0.0)) for k in ow) - oc
         prev_ow = ow
