@@ -40,6 +40,8 @@ _SUMMARY_KEYS: tuple[str, ...] = (
     "options_vrp_paper",
     "hip3_tradfi_mm_paper",
     "hip3_equity_rv_paper",
+    "cex_dex_basis_paper",
+    "crowding_fade_paper",
     "paper",
 )
 _ANOMALY_KEYS: tuple[str, ...] = ("circuit_breaker", "reconciliation", "testnet_risk", "testnet_alo_live")

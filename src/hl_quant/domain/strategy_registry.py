@@ -696,6 +696,40 @@ STRATEGY_REGISTRY = StrategyRegistry(
                 fee_structure="Paper (0.30 bps Growth Mode maker fee + 2.5 bps slippage)",
             ),
         ),
+        StrategySpec(
+            id="cex_dex_basis_paper",
+            engine="mm",
+            display_name="CEX×DEX Basis Dislocation MR",
+            analytics_id="cex_dex_basis_paper",
+            artifact_dir="hl_cex_dex_basis_paper",
+            artifact_key="cex_dex_basis_paper",
+            experimental=True,
+            mandate=StrategyMandate(
+                max_leverage="3.0x per leg (max 8 slots, 35% per CEX venue)",
+                max_dd_pct="5.0% hard trailing DD stop",
+                venue_caps="Hyperliquid vs 9 CEX venues (|basis| >= 20 bps entry, <= 4 bps exit)",
+                redemption_window_en="T+1h convergence / 24h time-stop",
+                redemption_window_ru="T+1ч схождение / 24ч тайм-стоп",
+                fee_structure="Paper (5 bps RT maker fee + 2 bps slippage)",
+            ),
+        ),
+        StrategySpec(
+            id="crowding_fade_paper",
+            engine="mm",
+            display_name="HL Positioning Crowding Fade",
+            analytics_id="crowding_fade_paper",
+            artifact_dir="hl_crowding_fade_paper",
+            artifact_key="crowding_fade_paper",
+            experimental=True,
+            mandate=StrategyMandate(
+                max_leverage="1.5x gross leverage cap (10% per coin)",
+                max_dd_pct="6.0% hard trailing DD stop",
+                venue_caps="Top-40 liquid Hyperliquid native perps (dollar-neutral)",
+                redemption_window_en="T+1h mark / 4h rebalance",
+                redemption_window_ru="T+1ч переоценка / 4ч ребаланс",
+                fee_structure="Paper (1.5 bps maker fee + 2.0 bps slippage)",
+            ),
+        ),
     )
 )
 

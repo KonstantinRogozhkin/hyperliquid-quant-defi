@@ -2463,6 +2463,42 @@
           "funding_apr_pct": 5.5
         }
       ]
+    },
+    "hl_cex_dex_basis_paper/state.json": {
+      "strategy_id": "cex_dex_basis_paper",
+      "starting_capital_usd": 50000.0,
+      "equity_usd": 50000.0,
+      "positions": [
+        {
+          "coin": "BTC",
+          "cex_venue": "binance",
+          "direction": "short_hl_long_cex",
+          "entry_basis_bps": 28.0,
+          "live_basis_bps": 12.0,
+          "notional_usd": 10000.0,
+          "hours_held": 2.0,
+          "opened_ms": 1797600000000,
+          "net_pnl_usd": 12.5
+        }
+      ]
+    },
+    "hl_crowding_fade_paper/state.json": {
+      "strategy_id": "crowding_fade_paper",
+      "starting_capital_usd": 50000.0,
+      "equity_usd": 50000.0,
+      "positions": [
+        {
+          "coin": "DOGE",
+          "side": "short",
+          "qty": -10000.0,
+          "entry_px": 0.25,
+          "mark_px": 0.245,
+          "notional_usd": 2450.0,
+          "signed_notional_usd": -2450.0,
+          "crowding_score": 1.85,
+          "net_pnl_usd": 50.0
+        }
+      ]
     }
   },
   "parquet": {
