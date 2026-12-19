@@ -2270,3 +2270,69 @@ def test_graduation_concentration_gate_allows_equal_split_for_n2_and_n3(
         assert "invalid_model_allocation" not in res["blocking_reasons"]
     else:
         assert "invalid_model_allocation" in res["blocking_reasons"]
+
+
+def test_prune_correlated_models_drops_twins_and_opposing_signals() -> None:
+    from hl_quant.portfolio.promoted_pool_allocation import prune_correlated_models
+
+    units = {
+        "m_best": {"BTC": 0.5, "ETH": -0.5},
+        "m_twin": {"BTC": 0.48, "ETH": -0.52},      # high positive cosine -> dropped
+        "m_anti": {"BTC": -0.49, "ETH": 0.51},      # high negative cosine -> dropped
+        "m_ortho": {"SOL": 0.5, "DOGE": -0.5},      # orthogonal -> kept
+        "m_corr_ret": {"AVAX": 0.5, "LINK": -0.5},  # high return corr with m_best -> dropped
+    }
+    tracker = {
+        "m_best": {"obs_count": 30, "live_tstat": 2.0, "live_sharpe": 2.5, "returns_history": [0.01 if i % 2 == 0 else -0.01 for i in range(30)]},
+        "m_corr_ret": {"obs_count": 30, "live_tstat": 1.0, "live_sharpe": 1.2, "returns_history": [0.01 if i % 2 == 0 else -0.01 for i in range(30)]},
+        "m_ortho": {"obs_count": 30, "live_tstat": 1.5, "live_sharpe": 1.8, "returns_history": [0.01 if i % 3 == 0 else -0.005 for i in range(30)]},
+    }
+    selected, stats = prune_correlated_models(
+        units, tracker, max_pair_return_corr=0.45, max_pair_signal_cosine=0.55, max_selected=16, min_corr_obs=24
+    )
+    assert selected == ["m_best", "m_ortho"]
+    assert stats["pruned_cosine"] == 2
+    assert stats["pruned_corr"] == 1
+
+
+def test_score_models_for_ensemble_shrinkage_after_warmup() -> None:
+    from hl_quant.portfolio.promoted_pool_allocation import score_models_for_ensemble
+
+    tracker = {
+        "warm_pos": {"effective_live_hours": 100.0, "obs_count": 30, "live_tstat": 1.5},
+        "warm_neg": {"effective_live_hours": 100.0, "obs_count": 30, "live_tstat": -1.2},
+        "cold": {"effective_live_hours": 12.0, "obs_count": 10, "live_tstat": -2.0},
+    }
+    scores = score_models_for_ensemble(["warm_pos", "warm_neg", "cold"], tracker, min_live_hours=72.0)
+    assert scores["warm_pos"] == pytest.approx(2.5)
+    assert scores["warm_neg"] == pytest.approx(0.25)
+    assert scores["cold"] == pytest.approx(1.0)
+
+
+def test_core_tstat_threshold_uses_effective_ensemble_size() -> None:
+    pol = pool.PromotedAlphaPolicy(max_active_models=95, max_ensemble_models=16)
+    thr = pool.core_tstat_threshold(pol)
+    assert 2.6 < thr < 2.85
+
+
+def test_graduation_reports_shadow_models_unisolated_separately() -> None:
+    models = [
+        {
+            "public_id": f"m{i}",
+            "status": "active",
+            "quarantined": False,
+            "capacity_excluded": False,
+            "active_signal": True,
+            "effective_tier": "shadow",
+            "ensemble_share": 0.25,
+        }
+        for i in range(4)
+    ]
+    res = pool.evaluate_promoted_pool_graduation(
+        {"integrity_errors": [], "policy": {"max_single_model_share": 0.25}, "models": models},
+        {"equity_usd": 52_000.0, "starting_capital_usd": 50_000.0, "positions_count": 6, "net_btc_beta": 0.02, "trailing_dd_pct": 0.5},
+        policy=pool.PromotedPoolGraduationPolicy(sandbox_min_models=2, min_active_models=2),
+    )
+    assert res["gate_results"]["concentration"] is False
+    assert "shadow_models_unisolated" in res["blocking_reasons"]
+    assert "invalid_model_allocation" not in res["blocking_reasons"]

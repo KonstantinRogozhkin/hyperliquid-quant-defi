@@ -110,6 +110,9 @@ class PromotedAlphaPolicy:
     """Governance thresholds for pool sizing, auto-quarantine, and live tier upgrades."""
 
     max_active_models: int = 25
+    max_ensemble_models: int = 25
+    max_pair_return_corr: float = 0.45
+    max_pair_signal_cosine: float = 0.55
     max_single_model_share: float = 0.25
     quarantine_min_hours_dd: int = 72
     quarantine_max_dd_pct: float = 6.0
@@ -160,6 +163,9 @@ class PromotedAlphaPolicy:
         )
         return cls(
             max_active_models=max(1, min(100, int(_f(raw.get("max_active_models"), defaults.max_active_models)))),
+            max_ensemble_models=max(1, min(100, int(_f(raw.get("max_ensemble_models"), defaults.max_ensemble_models)))),
+            max_pair_return_corr=max(0.10, min(1.0, _f(raw.get("max_pair_return_corr"), defaults.max_pair_return_corr))),
+            max_pair_signal_cosine=max(0.10, min(1.0, _f(raw.get("max_pair_signal_cosine"), defaults.max_pair_signal_cosine))),
             max_single_model_share=max(
                 0.05, min(1.0, _f(raw.get("max_single_model_share"), defaults.max_single_model_share))
             ),
@@ -768,7 +774,7 @@ def core_tstat_threshold(policy: PromotedAlphaPolicy) -> float:
     """Bonferroni one-sided threshold over max_active_models simultaneous trials (floor: core_min_tstat)."""
     from statistics import NormalDist
 
-    trials = max(1, int(policy.max_active_models))
+    trials = max(1, min(int(policy.max_active_models), int(policy.max_ensemble_models)))
     z = NormalDist().inv_cdf(1.0 - float(policy.live_promote_core_family_alpha) / trials)
     return round(max(float(policy.live_promote_core_min_tstat), z), 4)
 
@@ -998,77 +1004,12 @@ def _update_model_tracker_entry(
     }
 
 
-def _cap_and_normalize_shares(raw_shares: dict[str, float], *, max_share: float) -> dict[str, float]:
-    pos = {k: max(0.0, float(v)) for k, v in raw_shares.items() if float(v) > _EPS}
-    if not pos:
-        return {}
-    n = len(pos)
-    eff_cap = max(max_share, 1.0 / n + 1e-6) if n < int(math.ceil(1.0 / max(max_share, 1e-6))) else max_share
-    shares = {k: v / sum(pos.values()) for k, v in pos.items()}
-    for _ in range(10):
-        capped = {k: min(v, eff_cap) for k, v in shares.items()}
-        excess = 1.0 - sum(capped.values())
-        if excess <= 1e-9:
-            shares = capped
-            break
-        free = [k for k, v in capped.items() if v < eff_cap - 1e-9]
-        if not free:
-            total = sum(capped.values())
-            shares = {k: v / total for k, v in capped.items()} if total > _EPS else capped
-            break
-        free_sum = sum(capped[k] for k in free)
-        if free_sum <= _EPS:
-            add = excess / len(free)
-            for k in free:
-                capped[k] += add
-        else:
-            for k in free:
-                capped[k] += excess * (capped[k] / free_sum)
-        shares = capped
-    total = sum(shares.values())
-    return {k: v / total for k, v in shares.items()} if total > _EPS else {}
-
-
-def _cap_direction_shares(
-    shares: dict[str, float],
-    *,
-    directions: Mapping[str, str],
-    max_direction_share: float,
-    max_share: float,
-) -> dict[str, float]:
-    """Hold every signal family (direction) to ``max_direction_share`` of capital as well as every model
-    to ``max_share``. Both caps rise to an equal split when too few families or models exist to fill them.
-    Alternating projection; if it does not settle, the per-model caps alone are returned."""
-    if not shares or max_direction_share >= 1.0:
-        return shares
-    fam = {pid: str(directions.get(pid) or "unknown") for pid in shares}
-    n_fam = len(set(fam.values()))
-    dir_cap = max(max_direction_share, 1.0 / n_fam + 1e-6)
-    out = dict(shares)
-    for _ in range(50):
-        totals: dict[str, float] = {}
-        for pid, w in out.items():
-            totals[fam[pid]] = totals.get(fam[pid], 0.0) + w
-        over = {d for d, t in totals.items() if t > dir_cap + 1e-9}
-        if not over:
-            break
-        excess = sum(totals[d] - dir_cap for d in over)
-        free = [pid for pid in out if fam[pid] not in over]
-        free_sum = sum(out[pid] for pid in free)
-        if not free or free_sum <= _EPS:
-            return shares
-        for pid in out:
-            if fam[pid] in over:
-                out[pid] *= dir_cap / totals[fam[pid]]
-        for pid in free:
-            out[pid] += excess * out[pid] / free_sum
-        out = _cap_and_normalize_shares(out, max_share=max_share)
-    totals = {}
-    for pid, w in out.items():
-        totals[fam[pid]] = totals.get(fam[pid], 0.0) + w
-    if any(t > dir_cap + 1e-6 for t in totals.values()):
-        return shares
-    return out
+from hl_quant.portfolio.promoted_pool_allocation import (  # noqa: E402
+    cap_and_normalize_shares as _cap_and_normalize_shares,
+    cap_direction_shares as _cap_direction_shares,
+    prune_correlated_models,
+    score_models_for_ensemble,
+)
 
 
 def _persist_tracker(tracker_path: Path | None, tracker_models: Mapping[str, Any], *, now_ms: int) -> None:
@@ -1342,11 +1283,16 @@ def evaluate_promoted_alpha_pool_snapshot(
         pid for pid in raw_model_scores if effective_tier_by_model.get(pid) in ("sandbox", "core")
     ]
     shadow_isolated = len(graduated_signal_ids) >= grad_pol.sandbox_min_models
-    capital_scores = (
-        {pid: raw_model_scores[pid] for pid in graduated_signal_ids}
-        if shadow_isolated
-        else dict(raw_model_scores)
-    )
+    capital_pool_ids = graduated_signal_ids if shadow_isolated else list(raw_model_scores)
+    prio_map = {e.public_id: _f((e.metrics or {}).get("oou_stressed_sharpe"), 0.0) for e in registry.models}
+    if len(capital_pool_ids) > grad_pol.sandbox_min_models:
+        cands = {p: unit_weights_by_model[p] for p in capital_pool_ids if p in unit_weights_by_model}
+        pol = registry.policy
+        selected_ids, pruning_summary = prune_correlated_models(cands, tracker_models, max_pair_return_corr=pol.max_pair_return_corr, max_pair_signal_cosine=pol.max_pair_signal_cosine, max_selected=pol.max_ensemble_models, priority_scores=prio_map)
+    else:
+        selected_ids = list(capital_pool_ids)
+        pruning_summary = {"input_models": len(selected_ids), "selected_models": len(selected_ids), "pruned_corr": 0, "pruned_cosine": 0, "pruned_cap": 0}
+    capital_scores = score_models_for_ensemble(selected_ids, tracker_models)
     shares = _cap_direction_shares(
         _cap_and_normalize_shares(capital_scores, max_share=registry.policy.max_single_model_share),
         directions={entry.public_id: entry.direction for entry in registry.models},
@@ -1413,6 +1359,7 @@ def evaluate_promoted_alpha_pool_snapshot(
                 "retired_models": snap.retired_models,
                 "tier_counts": snap.tier_counts,
                 "internal_netting_pct": snap.internal_netting_pct,
+                "pruning_summary": pruning_summary,
                 "bars_used": snap.bars_used,
                 "coins_used": snap.coins_used,
                 "policy": asdict(registry.policy),
@@ -1582,6 +1529,7 @@ def evaluate_promoted_pool_graduation(
     share_limit = _opt_finite_float(policy_raw.get("max_single_model_share")) if isinstance(policy_raw, Mapping) else None
     max_share: float | None = None
     allocation_ok = True
+    only_shadow_unisolated = False
     if isinstance(models_raw, list) and len(models_raw) > 0:
         live_models = [
             m
@@ -1600,12 +1548,15 @@ def evaluate_promoted_pool_graduation(
             eff_lim = max(share_limit, 1.0 / n_alloc) if max(2, pol.sandbox_min_models) <= n_alloc <= 3 else share_limit
             # Accept exact 4-decimal serialized boundary (e.g. 1/3 -> 0.3333/0.3334, 1/6 -> 0.1667).
             at_or_below_limit = max_share <= (math.ceil(eff_lim * 1e4) / 1e4 + _EPS if n_alloc == 3 else eff_lim + 1e-6) or max_share == round(eff_lim, 4)
-            allocation_ok = (
+            shares_valid_except_shadow = (
                 len(valid_shares) == len(live_models)
                 and abs(sum(valid_shares) - 1.0) <= 0.00005 * len(valid_shares) + _EPS
                 and at_or_below_limit
-                and all(not v or r.get("effective_tier") in ("sandbox", "core") for r, v in zip(live_models, shares, strict=True))
             )
+            only_shadow_unisolated = shares_valid_except_shadow and not all(
+                not v or r.get("effective_tier") in ("sandbox", "core") for r, v in zip(live_models, shares, strict=True)
+            )
+            allocation_ok = shares_valid_except_shadow and not only_shadow_unisolated
         active_models = len(live_models)
         sandbox_or_core_models = sum(
             1 for m in live_models if str(m.get("effective_tier") or "shadow").lower() in ("sandbox", "core")
@@ -1759,7 +1710,12 @@ def evaluate_promoted_pool_graduation(
             f"{tier_label}_models:{models_at_tier}<{min_models_tier}" if models_at_tier < min_models_tier else None
         )
         if share_limit is not None:
-            gates["concentration"] = None if allocation_ok and max_share is not None else "invalid_model_allocation"
+            if allocation_ok and max_share is not None:
+                gates["concentration"] = None
+            elif only_shadow_unisolated:
+                gates["concentration"] = "shadow_models_unisolated"
+            else:
+                gates["concentration"] = "invalid_model_allocation"
         gates["positions"] = "no_open_positions" if positions_count <= 0 else None
         gates["equity"] = None
         if equity_usd is None or starting_capital_usd is None or starting_capital_usd <= 0.0:
