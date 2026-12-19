@@ -100,26 +100,32 @@ def compute_crowding_fade_targets(
         mark = as_float(ctx.get("mark_px"))
         ora = as_float(ctx.get("oracle_px"), mark)
         prev_px = as_float(ctx.get("prev_day_px"), mark)
-        vol = max(as_float(ctx.get("day_vol_usd")), 1.0)
         oi_usd = max(as_float(ctx.get("oi_usd")), 1.0)
 
         funding_m[coin] = as_float(ctx.get("funding_apr_pct"))
         prem_m[coin] = (mark - ora) / max(ora, 1e-12) * 1e4
         hist = oi_history.get(coin) or []
-        if len(hist) >= 4 and as_float(hist[0][1]) > 0.0:
+        if len(hist) >= 6 and as_float(hist[0][1]) > 0.0 and (as_float(hist[-1][0]) - as_float(hist[0][0])) >= 6 * 3_600_000:
             oi_m[coin] = (oi_usd / as_float(hist[0][1])) - 1.0
         else:
-            oi_m[coin] = math.log(oi_usd / vol)
+            oi_m[coin] = 0.0
         ret_m[coin] = (mark / max(prev_px, 1e-12)) - 1.0
 
+    has_oi_signal = any(abs(v) > 1e-12 for v in oi_m.values())
     zf = _zscore_clip(funding_m)
     zp = _zscore_clip(prem_m)
     zo = _zscore_clip(oi_m)
     zr = _zscore_clip(ret_m)
-    raw_scores = {
-        c: 0.40 * zf[c] + 0.25 * zp[c] + 0.25 * zo[c] + 0.10 * zr[c]
-        for c in funding_m
-    }
+    if has_oi_signal:
+        raw_scores = {
+            c: 0.40 * zf[c] + 0.25 * zp[c] + 0.25 * zo[c] + 0.10 * zr[c]
+            for c in funding_m
+        }
+    else:
+        raw_scores = {
+            c: 0.47 * zf[c] + 0.33 * zp[c] + 0.20 * zr[c]
+            for c in funding_m
+        }
     scores = {c: round(v, 4) for c, v in _zscore_clip(raw_scores).items()}
 
     # Filter out falling knives (longs) and parabolic squeezes without extreme funding (shorts)
@@ -303,7 +309,9 @@ def run_crowding_fade_paper_tick(
     last_rebal_ms = int(as_float(state.get("last_rebalance_ms"), 0.0))
 
     if dt_hours > 0.0 and equity > 0.0:
-        idle_earn = equity * (eff_cfg.tier0_idle_apr_pct / 100.0) * (dt_hours / HOURS_PER_YEAR)
+        prev_gross = sum(abs(as_float(p.get("signed_notional_usd"), as_float(p.get("notional_usd")))) for p in (state.get("positions") or []))
+        free_equity = max(0.0, equity - prev_gross / 3.0)
+        idle_earn = free_equity * (eff_cfg.tier0_idle_apr_pct / 100.0) * (dt_hours / HOURS_PER_YEAR)
         equity += idle_earn
         cum_idle += idle_earn
 

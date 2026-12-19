@@ -83,6 +83,57 @@ def _select_atm_straddle(
     return None
 
 
+def _rr25_skew_pct(quotes: list[OptionQuote], cfg: OptionsVrpConfig) -> float | None:
+    """Compute front 1-7 DTE 25-delta Risk Reversal (put IV - call IV) in vol pts."""
+    elig = [
+        q
+        for q in quotes
+        if cfg.min_dte_days <= q.dte_days <= cfg.max_dte_days and q.open_interest >= cfg.min_open_interest
+    ]
+    puts = [q for q in elig if q.option_type == "P" and q.delta < 0.0]
+    calls = [q for q in elig if q.option_type == "C" and q.delta > 0.0]
+    if not puts or not calls:
+        return None
+    p25 = min(puts, key=lambda q: abs(abs(q.delta) - 0.25))
+    c25 = min(calls, key=lambda q: abs(q.delta - 0.25))
+    return round(p25.mark_iv_pct - c25.mark_iv_pct, 2)
+
+
+def _select_skew_credit_spread(
+    quotes: list[OptionQuote],
+    cfg: OptionsVrpConfig,
+    *,
+    rr25: float,
+) -> dict[str, OptionQuote] | None:
+    """Pick a 25d/5d Bull Put (rr25 > 0) or Bear Call (rr25 < 0) credit spread."""
+    elig = [
+        q
+        for q in quotes
+        if cfg.min_dte_days <= q.dte_days <= cfg.max_dte_days
+        and q.open_interest >= cfg.min_open_interest
+        and q.underlying_price > 0.0
+    ]
+    for exp_ms in sorted({q.expiry_ms for q in elig}):
+        chain = [q for q in elig if q.expiry_ms == exp_ms]
+        if rr25 > 0.0:
+            shorts = sorted([q for q in chain if q.option_type == "P" and q.delta < 0.0], key=lambda q: abs(abs(q.delta) - 0.25))
+            if not shorts:
+                continue
+            sp = shorts[0]
+            wings = sorted([q for q in chain if q.option_type == "P" and q.strike < sp.strike], key=lambda q: abs(abs(q.delta) - cfg.wing_delta_target))
+            if wings:
+                return {"short_leg": sp, "long_leg": wings[0]}
+        else:
+            shorts = sorted([q for q in chain if q.option_type == "C" and q.delta > 0.0], key=lambda q: abs(q.delta - 0.25))
+            if not shorts:
+                continue
+            sc = shorts[0]
+            wings = sorted([q for q in chain if q.option_type == "C" and q.strike > sc.strike], key=lambda q: abs(q.delta - cfg.wing_delta_target))
+            if wings:
+                return {"short_leg": sc, "long_leg": wings[0]}
+    return None
+
+
 def _atm_iv_pct(
     quotes: list[OptionQuote],
     cfg: OptionsVrpConfig,
@@ -323,6 +374,53 @@ def run_options_vrp_paper_tick(
             remaining_after_cal_close.append(pos)
         kept_positions = remaining_after_cal_close
 
+    # 3b. Active TP / SL / gamma-pin exit lifecycle (55% credit TP, 0.50 DTE pin, 2x SL; long gamma +60%/-40%)
+    if kept_positions:
+        by_coin: dict[str, list[dict[str, Any]]] = {}
+        for pos in kept_positions:
+            by_coin.setdefault(str(pos.get("underlying") or "").upper(), []).append(pos)
+        close_coins: set[str] = set()
+        for und, legs in by_coin.items():
+            regime = str(legs[0].get("regime") or "short_vrp")
+            min_dte = min(max(0.0, (as_float(p.get("expiry_ms"), ts_ms) - ts_ms) / 86_400_000.0) for p in legs)
+            if regime in ("short_vrp", "skew_harvest"):
+                entry_credit = sum(-as_float(p.get("qty")) * as_float(p.get("entry_price_usd")) for p in legs)
+                cur_buyback = sum(-as_float(p.get("qty")) * as_float(p.get("mark_price_usd")) for p in legs)
+                if min_dte <= eff_cfg.short_gamma_pin_dte_days or (
+                    entry_credit > 0.0
+                    and (
+                        cur_buyback <= (1.0 - eff_cfg.short_credit_tp_frac) * entry_credit
+                        or cur_buyback >= (1.0 + eff_cfg.short_credit_sl_mult) * entry_credit
+                    )
+                ):
+                    close_coins.add(und)
+            elif regime == "long_gamma":
+                entry_debit = sum(as_float(p.get("qty")) * as_float(p.get("entry_price_usd")) for p in legs)
+                cur_val = sum(as_float(p.get("qty")) * as_float(p.get("mark_price_usd")) for p in legs)
+                if entry_debit > 0.0 and (
+                    cur_val >= (1.0 + eff_cfg.long_gamma_tp_frac) * entry_debit
+                    or cur_val <= (1.0 - eff_cfg.long_gamma_sl_frac) * entry_debit
+                ):
+                    close_coins.add(und)
+        if close_coins:
+            next_kept: list[dict[str, Any]] = []
+            option_mtm_usd = 0.0
+            net_delta_by_coin = {}
+            for pos in kept_positions:
+                und = str(pos.get("underlying") or "").upper()
+                qty = as_float(pos.get("qty"), 0.0)
+                if und in close_coins:
+                    px = as_float(pos.get("mark_price_usd"), 0.0)
+                    fee = abs(qty) * spot_by_coin.get(und, 0.0) * (eff_cfg.option_fee_bps / 1e4)
+                    cash += qty * px - fee
+                    cum_costs += fee
+                    closed_cnt += 1
+                    continue
+                option_mtm_usd += qty * as_float(pos.get("mark_price_usd"), 0.0)
+                net_delta_by_coin[und] = net_delta_by_coin.get(und, 0.0) + qty * as_float(pos.get("delta"), 0.0)
+                next_kept.append(pos)
+            kept_positions = next_kept
+
     equity = cash + option_mtm_usd
     hwm = max(as_float(state.get("hwm_equity_usd"), eff_cfg.starting_capital_usd), equity)
     dd_pct = max(0.0, (hwm - equity) / max(hwm, 1.0) * 100.0)
@@ -367,8 +465,11 @@ def run_options_vrp_paper_tick(
         spread = round(iv_atm - rv_3d, 2) if (iv_atm is not None and rv_3d is not None) else None
         ratio = round(iv_atm / max(rv_3d, 0.1), 3) if (iv_atm is not None and rv_3d is not None) else None
         term_spread = round(iv_atm - back_iv_atm, 2) if (iv_atm is not None and back_iv_atm is not None) else None
+        rr25 = _rr25_skew_pct(quotes_map.get(u, []), eff_cfg)
+        backwardation_blocked = term_spread is not None and term_spread > eff_cfg.backwardation_block_vol_pts
         gate_ok = (
             not halted
+            and not backwardation_blocked
             and spread is not None
             and ratio is not None
             and spread >= eff_cfg.min_vrp_spread_vol_pts
@@ -390,6 +491,16 @@ def run_options_vrp_paper_tick(
             and term_spread is not None
             and term_spread >= eff_cfg.calendar_min_term_spread_vol_pts
         )
+        skew_gate_ok = (
+            not halted
+            and eff_cfg.enable_skew_harvest
+            and not gate_ok
+            and not long_gamma_gate_ok
+            and not calendar_gate_ok
+            and rr25 is not None
+            and abs(rr25) >= eff_cfg.skew_min_rr25_vol_pts
+            and (term_spread is None or term_spread <= eff_cfg.skew_max_term_slope_vol_pts)
+        )
         open_legs = [p for p in kept_positions if str(p.get("underlying") or "").upper() == u]
         has_open = bool(open_legs)
         active_regime = str(open_legs[0].get("regime") or "short_vrp") if has_open else "flat"
@@ -399,10 +510,13 @@ def run_options_vrp_paper_tick(
             "rv_3d_pct": rv_3d,
             "vrp_spread_pts": spread,
             "term_spread_pts": term_spread,
+            "rr25_vol_pts": rr25,
             "iv_rv_ratio": ratio,
             "gate_ok": gate_ok,
             "long_gamma_gate_ok": long_gamma_gate_ok,
             "calendar_gate_ok": calendar_gate_ok,
+            "skew_gate_ok": skew_gate_ok,
+            "backwardation_blocked": backwardation_blocked,
             "active_regime": active_regime,
         }
 
@@ -523,6 +637,41 @@ def run_options_vrp_paper_tick(
                 })
                 net_delta_by_coin[u] = net_delta_by_coin.get(u, 0.0) + q_leg * oq.delta
             vrp_snapshot[u]["active_regime"] = "calendar_spread"
+        elif skew_gate_ok and rr25 is not None:
+            sk = _select_skew_credit_spread(quotes_map.get(u, []), eff_cfg, rr25=rr25)
+            if sk is None:
+                continue
+            sl_q, lg_q = sk["short_leg"], sk["long_leg"]
+            width = max(1.0, abs(sl_q.strike - lg_q.strike))
+            max_skew_margin = (equity * eff_cfg.skew_max_margin_nav_share) / max(1, len(eff_cfg.underlyings))
+            qty_abs = round(max_skew_margin / width, 4)
+            s_px = sl_q.bid_price_usd or sl_q.mark_price_usd
+            l_px = lg_q.ask_price_usd or lg_q.mark_price_usd
+            if qty_abs <= 0.0 or s_px <= l_px:
+                continue
+            for oq, q_leg, fill_px in ((sl_q, -qty_abs, s_px), (lg_q, +qty_abs, l_px)):
+                fee = abs(q_leg) * oq.underlying_price * (eff_cfg.option_fee_bps / 1e4)
+                cash += (-q_leg * fill_px) - fee
+                cum_costs += fee
+                if q_leg < 0.0:
+                    cum_premium += abs(q_leg) * fill_px
+                kept_positions.append({
+                    "coin": u,
+                    "regime": "skew_harvest",
+                    "instrument_name": oq.instrument_name,
+                    "underlying": u,
+                    "expiry_ms": oq.expiry_ms,
+                    "strike": oq.strike,
+                    "option_type": oq.option_type,
+                    "qty": q_leg,
+                    "entry_price_usd": round(fill_px, 4),
+                    "mark_price_usd": round(oq.mark_price_usd, 4),
+                    "net_pnl_usd": round(q_leg * (oq.mark_price_usd - fill_px), 4),
+                    "entry_iv_pct": oq.mark_iv_pct,
+                    "delta": oq.delta,
+                })
+                net_delta_by_coin[u] = net_delta_by_coin.get(u, 0.0) + q_leg * oq.delta
+            vrp_snapshot[u]["active_regime"] = "skew_harvest"
 
     # 6. Continuous delta hedging via simulated HL perps
     if not halted:

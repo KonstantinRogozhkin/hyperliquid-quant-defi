@@ -28,6 +28,17 @@ class OptionsVrpConfig:
     calendar_back_max_dte_days: float = 35.0
     calendar_min_term_spread_vol_pts: float = 12.0
     calendar_max_debit_nav_share: float = 0.04
+    enable_skew_harvest: bool = True
+    skew_min_rr25_vol_pts: float = 6.0
+    skew_max_term_slope_vol_pts: float = 4.0
+    skew_max_margin_nav_share: float = 0.15
+    short_credit_tp_frac: float = 0.55
+    short_credit_sl_mult: float = 2.0
+    short_gamma_pin_dte_days: float = 0.50
+    long_gamma_tp_frac: float = 0.60
+    long_gamma_sl_frac: float = 0.40
+    backwardation_block_vol_pts: float = 8.0
+    max_bid_ask_spread_ratio: float = 0.25
     short_delta_target: float = 0.22
     wing_delta_target: float = 0.05
     max_nav_margin_util: float = 0.50

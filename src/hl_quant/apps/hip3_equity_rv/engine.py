@@ -125,32 +125,50 @@ def compute_sector_neutral_targets(
     symbol_cluster: dict[str, str] = {}
 
     for cname, syms in eff_clusters.items():
+        ret6: dict[str, float] = {}
         ret24: dict[str, float] = {}
-        ret72: dict[str, float] = {}
+        basis_bps: dict[str, float] = {}
         fund: dict[str, float] = {}
+        vol_h: dict[str, float] = {}
         for sym in syms:
             ctx = market_ctx.get(sym)
             closes = closes_by_sym.get(sym) or []
             if not ctx:
                 continue
-            if as_float(ctx.get("mark_px")) <= 0.0 or as_float(ctx.get("day_vol_usd")) < cfg.min_day_vol_usd:
+            mark = as_float(ctx.get("mark_px"))
+            if mark <= 0.0 or as_float(ctx.get("day_vol_usd")) < cfg.min_day_vol_usd:
                 continue
             if len(closes) < 25 or closes[-1] <= 0.0 or closes[-25] <= 0.0:
                 continue
-            ret24[sym] = (closes[-1] / closes[-25]) - 1.0
-            lb = min(len(closes) - 1, 72)
-            ret72[sym] = (closes[-1] / closes[-1 - lb]) - 1.0 if closes[-1 - lb] > 0.0 else ret24[sym]
+            r24 = (closes[-1] / closes[-25]) - 1.0
+            h_rets = [
+                (closes[i] / closes[i - 1]) - 1.0
+                for i in range(max(1, len(closes) - 24), len(closes))
+                if closes[i - 1] > 0.0
+            ]
+            # Earnings/gap-shock guard: skip extreme single-bar or 24h drift names
+            if abs(r24) * 100.0 >= cfg.earnings_max_24h_ret_pct or (
+                h_rets and max(abs(r) for r in h_rets) * 100.0 >= cfg.earnings_max_1h_ret_pct
+            ):
+                continue
+            ora = as_float(ctx.get("oracle_px"), mark)
+            ret6[sym] = (closes[-1] / closes[-7]) - 1.0 if len(closes) >= 7 and closes[-7] > 0.0 else r24
+            ret24[sym] = r24
+            basis_bps[sym] = ((mark - ora) / max(ora, 1e-12)) * 1e4 if ora > 0.0 else 0.0
             fund[sym] = as_float(ctx.get("funding_apr_pct"))
+            mean_h = sum(h_rets) / max(1, len(h_rets))
+            vol_h[sym] = max(0.002, math.sqrt(sum((r - mean_h) ** 2 for r in h_rets) / max(1, len(h_rets))))
             symbol_cluster[sym] = cname
 
         if len(ret24) < cfg.min_cluster_active_symbols:
             cluster_meta[cname] = {"active": False, "symbols": len(ret24)}
             continue
 
+        z6 = _zscore_clip(ret6)
         z24 = _zscore_clip(ret24)
-        z72 = _zscore_clip(ret72)
+        zb = _zscore_clip(basis_bps)
         zf = _zscore_clip(fund)
-        scores = {s: -0.45 * z24[s] - 0.25 * z72[s] - 0.30 * zf[s] for s in ret24}
+        scores = {s: (-0.25 * z6[s] - 0.25 * z24[s] - 0.25 * zb[s] - 0.25 * zf[s]) / vol_h[s] for s in ret24}
         mean_s = sum(scores.values()) / len(scores)
         demeaned = {s: v - mean_s for s, v in scores.items()}
         abs_sum = sum(abs(v) for v in demeaned.values())
