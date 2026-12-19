@@ -556,7 +556,20 @@ def compute_xsec_target_weights(
                 "promoted_pool_integrity_errors": list(pool_snap.integrity_errors),
             }
         raw_w = dict(pool_snap.weights)
-        scores_by_coin = {c: round(float(v), 6) for c, v in pool_snap.weights.items()}
+        # Winsorized inverse-vol scaling + bounded adverse-funding haircut for the blended pool
+        pool_vols = [max(vols.get(c, 0.01), 0.004) for c in raw_w if abs(raw_w[c]) > 0.0]
+        if pool_vols:
+            med_vol = sorted(pool_vols)[len(pool_vols) // 2]
+            scaled_w: dict[str, float] = {}
+            for c, w in raw_w.items():
+                v_c = max(vols.get(c, med_vol), 0.004)
+                vol_mult = max(0.5, min(2.0, med_vol / v_c))
+                fund_apr = as_float((live_ctxs.get(c) or {}).get("funding_apr_pct"), 0.0)
+                adverse_apr = (w > 0.0 and fund_apr > 40.0 and fund_apr) or (w < 0.0 and fund_apr < -40.0 and abs(fund_apr)) or 0.0
+                fund_mult = max(0.5, 1.0 - min(0.5, (adverse_apr - 40.0) / 160.0)) if adverse_apr > 40.0 else 1.0
+                scaled_w[c] = w * vol_mult * fund_mult
+            raw_w = scaled_w
+        scores_by_coin = {c: round(float(v), 6) for c, v in raw_w.items()}
     elif cfg.use_rl_alpha_ensemble:
         rl_cfg = RLAlphaEnsembleConfig(
             target_gross=float(target_gross),

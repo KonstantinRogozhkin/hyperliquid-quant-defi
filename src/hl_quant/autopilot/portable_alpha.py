@@ -18,8 +18,9 @@ from hl_quant.autopilot.config import (
     PORTABLE_ALPHA_ELIGIBLE_SLEEVES,
     _PORTABLE_ALPHA_VOL_FLOOR_PCT,
 )
-from hl_quant.autopilot.caps import _extract_readiness_meta
+from hl_quant.autopilot.caps import _extract_readiness_meta, fixed_sleeve_cap
 from hl_quant.autopilot.expected_returns import estimate_sleeve_expected_apr_pct, estimate_sleeve_obs_days_and_vol_pct
+from hl_quant.autopilot.sleeve_quality import _sleeve_health_baseline_equity_usd
 
 
 def _compute_realized_portfolio_ann_vol_pct(
@@ -500,9 +501,11 @@ def compute_portable_alpha_overlay(
             continue
         dd_s = as_float(s_info.get("trailing_dd_pct"), 0.0)
         eq_s = as_float(s_info.get("equity_usd"), 1.0)
-        st_s = as_float(s_info.get("starting_capital_usd"), 1.0)
+        life_st_s = as_float(s_info.get("starting_capital_usd"), 1.0)
+        st_s = _sleeve_health_baseline_equity_usd(s_info, life_st_s)
         _rc_s, tier_lc_s, _has_rd_s = _extract_readiness_meta(s_info)
-        if dd_s >= cfg.sleeve_dd_warn_pct or (st_s > 0.0 and eq_s < st_s) or tier_lc_s == "observation":
+        is_fixed_approved = fixed_sleeve_cap(s_name, cfg) is not None
+        if dd_s >= cfg.sleeve_dd_warn_pct or (st_s > 0.0 and eq_s < st_s) or (tier_lc_s == "observation" and not is_fixed_approved):
             continue
         if cusum_budget_scales is not None and as_float(cusum_budget_scales.get(s_name), 1.0) < 0.75:
             continue
@@ -515,8 +518,8 @@ def compute_portable_alpha_overlay(
         if (
             obs_days_s < 1.0
             and (closed_cnt_s < 5 or as_float(s_info.get("epoch_start_equity_usd"), 0.0) > 0.0)
-            and st_s > 0.0
-            and eq_s < st_s * 0.99
+            and life_st_s > 0.0
+            and eq_s < life_st_s * 0.99
         ):
             continue
         if tier0_apr_pct is not None and (
@@ -530,7 +533,8 @@ def compute_portable_alpha_overlay(
                 cfg=cfg,
                 tier0_apr_pct=float(tier0_apr_pct),
             )
-            if est_s_apr < float(tier0_apr_pct) - 1e-6:
+            min_res_apr = min(float(tier0_apr_pct), as_float(s_info.get("reserve_apr_pct"), float(tier0_apr_pct)))
+            if est_s_apr < min_res_apr - 1e-6:
                 continue
         eligible_phys[s_name] = w_p
 
