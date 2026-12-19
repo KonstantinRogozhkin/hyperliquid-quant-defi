@@ -17,7 +17,12 @@ from hl_quant.autopilot.ai_council.packet import (
     build_fund_state_packet,
     record_episode_snapshot,
 )
-from hl_quant.autopilot.ai_council.providers import LLMClient, build_configured_clients
+from hl_quant.autopilot.ai_council.providers import (
+    LLMClient,
+    build_client_for_spec,
+    build_configured_clients,
+    parse_model_spec,
+)
 from hl_quant.autopilot.portfolios.allocators import AiDecisionPolicy
 from hl_quant.autopilot.portfolios.runner import frozen_inputs, read_tick_snapshot
 from hl_quant.autopilot.portfolios.spec import load_portfolio_specs
@@ -150,6 +155,11 @@ def run_ai_council_tick(
             results[spec.id] = {"status": "not_due"}
             continue
         client = eff_clients.get(policy.model_id)
+        if client is None and ":" in policy.model_id:
+            if clients is None:
+                client = build_client_for_spec(policy.model_id)
+            else:
+                client = eff_clients.get(parse_model_spec(policy.model_id)[0])
         if client is None:
             results[spec.id] = {"status": "provider_unconfigured", "model_id": policy.model_id}
             continue

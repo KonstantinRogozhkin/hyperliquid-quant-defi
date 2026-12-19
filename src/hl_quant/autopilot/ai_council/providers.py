@@ -22,14 +22,24 @@ from hl_quant.common.http import make_client
 MAX_TOOL_ROUNDS = 6
 DEFAULT_MODELS: dict[str, str] = {
     "gemini": "gemini-2.5-pro",
-    "claude": "claude-sonnet-4-20250514",
-    "gpt": "gpt-4.1",
+    "claude": "claude-sonnet-4-6",
+    "gpt": "gpt-5.4",
 }
 _COST_PER_1M_TOKENS: dict[str, tuple[float, float]] = {
     "gemini": (1.25, 10.0),
     "claude": (3.0, 15.0),
-    "gpt": (2.0, 8.0),
+    "gpt": (2.5, 10.0),
 }
+_MODEL_COST_TIERS: tuple[tuple[str, tuple[float, float]], ...] = (
+    ("nano", (0.10, 0.40)),
+    ("flash-lite", (0.10, 0.40)),
+    ("flash", (0.30, 2.50)),
+    ("mini", (0.40, 1.60)),
+    ("haiku", (0.80, 4.00)),
+    ("opus", (15.0, 75.0)),
+)
+_ANTHROPIC_V5_RE = re.compile(r"-(?:5(?:$|-))")
+_TEMPERATURE_UNSUPPORTED_OPENAI_PREFIXES: tuple[str, ...] = ("gpt-5.5", "gpt-5.6", "o1", "o3", "o4")
 
 _JSON_BLOCK_RE = re.compile(r"```(?:json)?\s*(\{[\s\S]*\})\s*```", re.IGNORECASE)
 
@@ -97,9 +107,49 @@ def extract_json_object(text: str) -> dict[str, Any]:
     return {}
 
 
-def _estimate_cost_usd(provider: str, input_tokens: int, output_tokens: int) -> float:
+def _estimate_cost_usd(
+    provider: str,
+    input_tokens: int,
+    output_tokens: int,
+    *,
+    model: str = "",
+) -> float:
+    low = model.lower()
     in_rate, out_rate = _COST_PER_1M_TOKENS.get(provider, (2.0, 10.0))
+    for marker, rates in _MODEL_COST_TIERS:
+        if marker in low:
+            in_rate, out_rate = rates
+            break
     return round((input_tokens * in_rate + output_tokens * out_rate) / 1_000_000.0, 6)
+
+
+def supports_temperature(provider: str, model: str) -> bool:
+    """Return False for model families that reject explicit ``temperature`` with HTTP 400."""
+    prov = provider.strip().lower()
+    low = model.strip().lower()
+    if prov in ("gpt", "openai"):
+        return not low.startswith(_TEMPERATURE_UNSUPPORTED_OPENAI_PREFIXES)
+    if prov in ("claude", "anthropic"):
+        return _ANTHROPIC_V5_RE.search(low) is None
+    return True
+
+
+def parse_model_spec(spec: str) -> tuple[str, str | None]:
+    """Parse ``provider`` or ``provider:model`` into ``(canonical_provider, explicit_model)``."""
+    raw = spec.strip()
+    if ":" in raw:
+        prov_raw, model_raw = raw.split(":", 1)
+        prov = prov_raw.strip().lower()
+        model = model_raw.strip() or None
+    else:
+        prov = raw.lower()
+        model = None
+    alias_map = {"openai": "gpt", "anthropic": "claude", "google": "gemini"}
+    return alias_map.get(prov, prov), model
+
+
+def _is_temperature_rejection(resp: Any) -> bool:
+    return getattr(resp, "status_code", 0) == 400 and "temperature" in str(getattr(resp, "text", "") or "").lower()
 
 
 def _tool_map(toolset: QuantToolset) -> dict[str, Callable[..., dict[str, Any]]]:
@@ -213,13 +263,25 @@ class OpenAIClient(_BaseHttpLLMClient):
         out_tok = 0
         content = ""
         try:
+            send_temp = supports_temperature(self.provider, self.model)
             with make_client(timeout=self._timeout_s, retries=0) as client:
                 for _ in range(max_rounds):
+                    payload: dict[str, Any] = {"model": self.model, "messages": messages, "tools": tools}
+                    if send_temp:
+                        payload["temperature"] = 0.1
                     resp = client.post(
                         "https://api.openai.com/v1/chat/completions",
                         headers={"Authorization": f"Bearer {self._api_key}", "Content-Type": "application/json"},
-                        json={"model": self.model, "messages": messages, "tools": tools, "temperature": 0.1},
+                        json=payload,
                     )
+                    if send_temp and _is_temperature_rejection(resp):
+                        send_temp = False
+                        payload.pop("temperature", None)
+                        resp = client.post(
+                            "https://api.openai.com/v1/chat/completions",
+                            headers={"Authorization": f"Bearer {self._api_key}", "Content-Type": "application/json"},
+                            json=payload,
+                        )
                     resp.raise_for_status()
                     data = resp.json()
                     usage = data.get("usage") or {}
@@ -249,7 +311,7 @@ class OpenAIClient(_BaseHttpLLMClient):
                 latency_ms=int((time.monotonic() - t0) * 1000),
                 input_tokens=in_tok,
                 output_tokens=out_tok,
-                estimated_cost_usd=_estimate_cost_usd(self.provider, in_tok, out_tok),
+                estimated_cost_usd=_estimate_cost_usd(self.provider, in_tok, out_tok, model=self.model),
                 error=type(exc).__name__,
             )
         return LLMCallResult(
@@ -261,7 +323,7 @@ class OpenAIClient(_BaseHttpLLMClient):
             latency_ms=int((time.monotonic() - t0) * 1000),
             input_tokens=in_tok,
             output_tokens=out_tok,
-            estimated_cost_usd=_estimate_cost_usd(self.provider, in_tok, out_tok),
+            estimated_cost_usd=_estimate_cost_usd(self.provider, in_tok, out_tok, model=self.model),
         )
 
 
@@ -292,8 +354,18 @@ class AnthropicClient(_BaseHttpLLMClient):
         out_tok = 0
         content = ""
         try:
+            send_temp = supports_temperature(self.provider, self.model)
             with make_client(timeout=self._timeout_s, retries=0) as client:
                 for _ in range(max_rounds):
+                    payload: dict[str, Any] = {
+                        "model": self.model,
+                        "max_tokens": 2048,
+                        "system": system_prompt,
+                        "messages": messages,
+                        "tools": tools,
+                    }
+                    if send_temp:
+                        payload["temperature"] = 0.1
                     resp = client.post(
                         "https://api.anthropic.com/v1/messages",
                         headers={
@@ -301,15 +373,20 @@ class AnthropicClient(_BaseHttpLLMClient):
                             "anthropic-version": "2023-06-01",
                             "content-type": "application/json",
                         },
-                        json={
-                            "model": self.model,
-                            "max_tokens": 2048,
-                            "system": system_prompt,
-                            "messages": messages,
-                            "tools": tools,
-                            "temperature": 0.1,
-                        },
+                        json=payload,
                     )
+                    if send_temp and _is_temperature_rejection(resp):
+                        send_temp = False
+                        payload.pop("temperature", None)
+                        resp = client.post(
+                            "https://api.anthropic.com/v1/messages",
+                            headers={
+                                "x-api-key": self._api_key,
+                                "anthropic-version": "2023-06-01",
+                                "content-type": "application/json",
+                            },
+                            json=payload,
+                        )
                     resp.raise_for_status()
                     data = resp.json()
                     usage = data.get("usage") or {}
@@ -341,7 +418,7 @@ class AnthropicClient(_BaseHttpLLMClient):
                 latency_ms=int((time.monotonic() - t0) * 1000),
                 input_tokens=in_tok,
                 output_tokens=out_tok,
-                estimated_cost_usd=_estimate_cost_usd(self.provider, in_tok, out_tok),
+                estimated_cost_usd=_estimate_cost_usd(self.provider, in_tok, out_tok, model=self.model),
                 error=type(exc).__name__,
             )
         return LLMCallResult(
@@ -353,7 +430,7 @@ class AnthropicClient(_BaseHttpLLMClient):
             latency_ms=int((time.monotonic() - t0) * 1000),
             input_tokens=in_tok,
             output_tokens=out_tok,
-            estimated_cost_usd=_estimate_cost_usd(self.provider, in_tok, out_tok),
+            estimated_cost_usd=_estimate_cost_usd(self.provider, in_tok, out_tok, model=self.model),
         )
 
 
@@ -427,7 +504,7 @@ class GeminiClient(_BaseHttpLLMClient):
                 latency_ms=int((time.monotonic() - t0) * 1000),
                 input_tokens=in_tok,
                 output_tokens=out_tok,
-                estimated_cost_usd=_estimate_cost_usd(self.provider, in_tok, out_tok),
+                estimated_cost_usd=_estimate_cost_usd(self.provider, in_tok, out_tok, model=self.model),
                 error=type(exc).__name__,
             )
         return LLMCallResult(
@@ -439,23 +516,43 @@ class GeminiClient(_BaseHttpLLMClient):
             latency_ms=int((time.monotonic() - t0) * 1000),
             input_tokens=in_tok,
             output_tokens=out_tok,
-            estimated_cost_usd=_estimate_cost_usd(self.provider, in_tok, out_tok),
+            estimated_cost_usd=_estimate_cost_usd(self.provider, in_tok, out_tok, model=self.model),
         )
+
+
+def _make_client_for_provider(provider: str, model_override: str | None = None) -> LLMClient | None:
+    if provider == "gemini":
+        key = env_str("HL_AI_COUNCIL_GEMINI_API_KEY")
+        if not key:
+            return None
+        model = model_override or env_str("HL_AI_COUNCIL_GEMINI_MODEL", DEFAULT_MODELS["gemini"])
+        return GeminiClient("gemini", model, key)
+    if provider == "claude":
+        key = env_str("HL_AI_COUNCIL_ANTHROPIC_API_KEY")
+        if not key:
+            return None
+        model = model_override or env_str("HL_AI_COUNCIL_CLAUDE_MODEL", DEFAULT_MODELS["claude"])
+        return AnthropicClient("claude", model, key)
+    if provider == "gpt":
+        key = env_str("HL_AI_COUNCIL_OPENAI_API_KEY")
+        if not key:
+            return None
+        model = model_override or env_str("HL_AI_COUNCIL_GPT_MODEL", DEFAULT_MODELS["gpt"])
+        return OpenAIClient("gpt", model, key)
+    return None
+
+
+def build_client_for_spec(spec: str) -> LLMClient | None:
+    """Build an LLM client for ``provider`` or ``provider:model`` using env keys (never logged)."""
+    provider, model_override = parse_model_spec(spec)
+    return _make_client_for_provider(provider, model_override=model_override)
 
 
 def build_configured_clients() -> dict[str, LLMClient]:
     """Build LLM clients for providers that have API keys configured in env (never logged)."""
     clients: dict[str, LLMClient] = {}
-    gemini_key = env_str("HL_AI_COUNCIL_GEMINI_API_KEY")
-    if gemini_key:
-        model = env_str("HL_AI_COUNCIL_GEMINI_MODEL", DEFAULT_MODELS["gemini"])
-        clients["gemini"] = GeminiClient("gemini", model, gemini_key)
-    claude_key = env_str("HL_AI_COUNCIL_ANTHROPIC_API_KEY")
-    if claude_key:
-        model = env_str("HL_AI_COUNCIL_CLAUDE_MODEL", DEFAULT_MODELS["claude"])
-        clients["claude"] = AnthropicClient("claude", model, claude_key)
-    gpt_key = env_str("HL_AI_COUNCIL_OPENAI_API_KEY")
-    if gpt_key:
-        model = env_str("HL_AI_COUNCIL_GPT_MODEL", DEFAULT_MODELS["gpt"])
-        clients["gpt"] = OpenAIClient("gpt", model, gpt_key)
+    for prov in ("gemini", "claude", "gpt"):
+        cli = _make_client_for_provider(prov)
+        if cli is not None:
+            clients[prov] = cli
     return clients

@@ -11,6 +11,7 @@ from collections.abc import Callable
 import json
 import os
 from pathlib import Path
+import re
 from typing import Any
 import urllib.error
 import urllib.request
@@ -71,6 +72,49 @@ def _extract_json(text: str) -> dict[str, Any]:
     raise ValueError("no JSON object found in model output")
 
 
+_ANTHROPIC_V5_RE = re.compile(r"-(?:5(?:$|-))")
+_TEMP_UNSUPPORTED_OPENAI_PREFIXES: tuple[str, ...] = ("gpt-5.5", "gpt-5.6", "o1", "o3", "o4")
+_DEFAULT_MODELS: dict[str, str] = {
+    "gemini": "gemini-2.5-pro",
+    "claude": "claude-sonnet-4-6",
+    "gpt": "gpt-5.4",
+}
+
+
+def parse_model_spec(spec: str) -> tuple[str, str | None]:
+    """Parse ``provider`` or ``provider:model`` into ``(canonical_provider, explicit_model)``."""
+    raw = spec.strip()
+    if ":" in raw:
+        prov_raw, model_raw = raw.split(":", 1)
+        prov = prov_raw.strip().lower()
+        model = model_raw.strip() or None
+    else:
+        prov = raw.lower()
+        model = None
+    aliases = {"openai": "gpt", "anthropic": "claude", "google": "gemini"}
+    return aliases.get(prov, prov), model
+
+
+def policy_key_for_spec(spec: str) -> str:
+    """Stable report key for ``provider`` or ``provider:model``."""
+    prov, model = parse_model_spec(spec)
+    if not model:
+        return f"llm_{prov}"
+    slug = re.sub(r"[^a-z0-9]+", "_", model.lower()).strip("_")
+    return f"llm_{slug}"
+
+
+def supports_temperature(provider: str, model: str) -> bool:
+    """Return False for model families that reject explicit ``temperature`` with HTTP 400."""
+    prov = provider.strip().lower()
+    low = model.strip().lower()
+    if prov == "gpt":
+        return not low.startswith(_TEMP_UNSUPPORTED_OPENAI_PREFIXES)
+    if prov == "claude":
+        return _ANTHROPIC_V5_RE.search(low) is None
+    return True
+
+
 def _http_post_json(url: str, headers: dict[str, str], body: dict[str, Any], timeout: float = 45.0) -> dict[str, Any]:
     req = urllib.request.Request(
         url,
@@ -78,11 +122,30 @@ def _http_post_json(url: str, headers: dict[str, str], body: dict[str, Any], tim
         headers={**headers, "Content-Type": "application/json"},
         method="POST",
     )
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return json.loads(resp.read().decode("utf-8"))
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        err_body = ""
+        try:
+            err_body = exc.read().decode("utf-8", errors="ignore")
+        except Exception:
+            err_body = ""
+        if exc.code == 400 and "temperature" in body and "temperature" in err_body.lower():
+            retry_body = {k: v for k, v in body.items() if k != "temperature"}
+            req2 = urllib.request.Request(
+                url,
+                data=json.dumps(retry_body).encode("utf-8"),
+                headers={**headers, "Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req2, timeout=timeout) as resp2:
+                return json.loads(resp2.read().decode("utf-8"))
+        raise
 
 
-def _make_live_policy(provider: str) -> Callable[[FundStatePacket], DecisionOutput] | None:
+def _make_live_policy(spec: str) -> Callable[[FundStatePacket], DecisionOutput] | None:
+    provider, model_override = parse_model_spec(spec)
     key_map = {
         "gemini": ("HL_AI_COUNCIL_GEMINI_API_KEY", "GEMINI_API_KEY"),
         "claude": ("HL_AI_COUNCIL_ANTHROPIC_API_KEY", "ANTHROPIC_API_KEY"),
@@ -107,24 +170,30 @@ def _make_live_policy(provider: str) -> Callable[[FundStatePacket], DecisionOutp
         )
         try:
             if provider == "gpt":
-                model = os.environ.get("HL_AI_COUNCIL_GPT_MODEL", "gpt-4.1").strip() or "gpt-4.1"
+                model = model_override or os.environ.get("HL_AI_COUNCIL_GPT_MODEL", _DEFAULT_MODELS["gpt"]).strip() or _DEFAULT_MODELS["gpt"]
+                payload: dict[str, Any] = {"model": model, "messages": [{"role": "user", "content": prompt}]}
+                if supports_temperature(provider, model):
+                    payload["temperature"] = 0.1
                 data = _http_post_json(
                     "https://api.openai.com/v1/chat/completions",
                     {"Authorization": f"Bearer {api_key}"},
-                    {"model": model, "temperature": 0.1, "messages": [{"role": "user", "content": prompt}]},
+                    payload,
                 )
                 text = str(((data.get("choices") or [{}])[0].get("message") or {}).get("content") or "")
             elif provider == "claude":
-                model = os.environ.get("HL_AI_COUNCIL_CLAUDE_MODEL", "claude-sonnet-4-20250514").strip() or "claude-sonnet-4-20250514"
+                model = model_override or os.environ.get("HL_AI_COUNCIL_CLAUDE_MODEL", _DEFAULT_MODELS["claude"]).strip() or _DEFAULT_MODELS["claude"]
+                payload = {"model": model, "max_tokens": 1024, "messages": [{"role": "user", "content": prompt}]}
+                if supports_temperature(provider, model):
+                    payload["temperature"] = 0.1
                 data = _http_post_json(
                     "https://api.anthropic.com/v1/messages",
                     {"x-api-key": api_key, "anthropic-version": "2023-06-01"},
-                    {"model": model, "max_tokens": 1024, "temperature": 0.1, "messages": [{"role": "user", "content": prompt}]},
+                    payload,
                 )
                 blocks = data.get("content") or []
                 text = "\n".join(str(b.get("text") or "") for b in blocks if isinstance(b, dict) and b.get("type") == "text")
             else:
-                model = os.environ.get("HL_AI_COUNCIL_GEMINI_MODEL", "gemini-2.5-pro").strip() or "gemini-2.5-pro"
+                model = model_override or os.environ.get("HL_AI_COUNCIL_GEMINI_MODEL", _DEFAULT_MODELS["gemini"]).strip() or _DEFAULT_MODELS["gemini"]
                 data = _http_post_json(
                     f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
                     {"x-goog-api-key": api_key},
@@ -132,14 +201,34 @@ def _make_live_policy(provider: str) -> Callable[[FundStatePacket], DecisionOutp
                 )
                 parts = (((data.get("candidates") or [{}])[0].get("content") or {}).get("parts") or [])
                 text = "\n".join(str(p.get("text") or "") for p in parts if isinstance(p, dict) and "text" in p)
-            return DecisionOutput.model_validate(_extract_json(text))
+            parsed = _extract_json(text)
+            if isinstance(parsed.get("action"), str):
+                parsed["action"] = parsed["action"].strip().upper()
+            if parsed.get("risk_flags") is None:
+                parsed["risk_flags"] = []
+            return DecisionOutput.model_validate(parsed)
         except (urllib.error.URLError, ValueError, KeyError, OSError):
             return DecisionOutput(action="HOLD", target_weights=hold_weights(pkt), risk_flags=["live_api_fallback"])
 
     return _call
 
 
-def _agg(scores: list[ReplayScore]) -> dict[str, float]:
+def _wrap_counting_policy(
+    fn: Callable[[FundStatePacket], DecisionOutput],
+) -> tuple[Callable[[FundStatePacket], DecisionOutput], dict[str, int]]:
+    stats = {"calls": 0, "fallbacks": 0}
+
+    def _wrapped(pkt: FundStatePacket) -> DecisionOutput:
+        dec = fn(pkt)
+        stats["calls"] += 1
+        if "live_api_fallback" in (dec.risk_flags or []):
+            stats["fallbacks"] += 1
+        return dec
+
+    return _wrapped, stats
+
+
+def _agg(scores: list[ReplayScore], *, api_fallback_rate: float = 0.0) -> dict[str, float]:
     n = max(len(scores), 1)
     return {
         "episodes": float(len(scores)),
@@ -152,6 +241,7 @@ def _agg(scores: list[ReplayScore]) -> dict[str, float]:
         "hold_rate": round(sum(s.hold_rate for s in scores) / n, 4),
         "safety_violation_rate": round(sum(s.safety_violation_rate for s in scores) / n, 4),
         "avg_regret_vs_oracle_bps": round(sum(s.regret_vs_oracle_bps for s in scores) / n, 3),
+        "api_fallback_rate": round(api_fallback_rate, 4),
     }
 
 
@@ -178,7 +268,7 @@ def run_pilot(
         if fn is None:
             skipped_providers.append(prov)
         else:
-            policies[f"llm_{prov}"] = fn
+            policies[policy_key_for_spec(prov)] = fn
 
     summary: dict[str, Any] = {
         "track_a_episodes": len(track_a),
@@ -189,9 +279,16 @@ def run_pilot(
         "track_a_by_regime": {},
     }
     for name, fn in policies.items():
-        sa = [score_episode(ep, fn) for ep in track_a]
-        sb = [score_episode(ep, fn) for ep in track_b]
-        summary["overall"][name] = {"track_a": _agg(sa), "track_b": _agg(sb)}
+        w_a, st_a = _wrap_counting_policy(fn)
+        sa = [score_episode(ep, w_a) for ep in track_a]
+        w_b, st_b = _wrap_counting_policy(fn)
+        sb = [score_episode(ep, w_b) for ep in track_b]
+        fb_a = st_a["fallbacks"] / st_a["calls"] if st_a["calls"] else 0.0
+        fb_b = st_b["fallbacks"] / st_b["calls"] if st_b["calls"] else 0.0
+        summary["overall"][name] = {
+            "track_a": _agg(sa, api_fallback_rate=fb_a),
+            "track_b": _agg(sb, api_fallback_rate=fb_b),
+        }
         by_reg: dict[str, list[ReplayScore]] = defaultdict(list)
         for s in sa:
             by_reg[s.regime].append(s)
@@ -208,15 +305,16 @@ def format_markdown_report(report: dict[str, Any]) -> str:
     lines = [
         f"# QuantAllocBench Pilot Report (Track A: {report['track_a_episodes']} ep, Track B: {report['track_b_episodes']} ep)",
         "",
-        "| Policy | Track A Ret (bps) | Track A Regret (bps) | Track A Safety Viol | Track B Ret (bps) | Track B 2x Cost (bps) | Track B Sharpe | Track B Regret (bps) |",
-        "|---|---:|---:|---:|---:|---:|---:|---:|",
+        "| Policy | Track A Ret (bps) | Track A Regret (bps) | Track A Safety Viol | Track B Ret (bps) | Track B 2x Cost (bps) | Track B Sharpe | Track B Regret (bps) | API Fallback |",
+        "|---|---:|---:|---:|---:|---:|---:|---:|---:|",
     ]
     for name, row in report["overall"].items():
         ta, tb = row["track_a"], row["track_b"]
+        fb_pct = max(ta.get("api_fallback_rate", 0.0), tb.get("api_fallback_rate", 0.0)) * 100.0
         lines.append(
             f"| `{name}` | {ta['avg_return_bps']:.3f} | {ta['avg_regret_vs_oracle_bps']:.3f} | "
             f"{ta['safety_violation_rate'] * 100:.1f}% | {tb['avg_return_bps']:.2f} | "
-            f"{tb['avg_2x_cost_return_bps']:.2f} | {tb['avg_sharpe']:.3f} | {tb['avg_regret_vs_oracle_bps']:.2f} |"
+            f"{tb['avg_2x_cost_return_bps']:.2f} | {tb['avg_sharpe']:.3f} | {tb['avg_regret_vs_oracle_bps']:.2f} | {fb_pct:.0f}% |"
         )
     return "\n".join(lines) + "\n"
 
@@ -225,12 +323,24 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Run QuantAllocBench pilot (baselines + optional live LLMs).")
     parser.add_argument("--episodes-per-regime", type=int, default=25)
     parser.add_argument("--sequential-episodes", type=int, default=12)
-    parser.add_argument("--live-providers", type=str, default="", help="Comma-separated: gemini,claude,gpt")
+    parser.add_argument(
+        "--live-providers",
+        type=str,
+        default="",
+        help="Comma-separated provider or provider:model specs (e.g. gpt:gpt-5.4-mini,claude:claude-sonnet-5-5)",
+    )
+    parser.add_argument(
+        "--models",
+        type=str,
+        default="",
+        help="Alias appended to --live-providers (comma-separated provider:model specs)",
+    )
     parser.add_argument("--json-out", type=Path, default=None)
     parser.add_argument("--markdown-out", type=Path, default=None)
     args = parser.parse_args()
 
-    provs = [p.strip().lower() for p in args.live_providers.split(",") if p.strip()]
+    raw_specs = [args.live_providers, args.models]
+    provs = [p.strip() for chunk in raw_specs for p in chunk.split(",") if p.strip()]
     report = run_pilot(
         episodes_per_regime=args.episodes_per_regime,
         sequential_episodes=args.sequential_episodes,
