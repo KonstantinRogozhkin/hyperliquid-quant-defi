@@ -139,7 +139,8 @@ def _execution_targets(
             ys_cur_sc = scoped.get("hyperevm_yield_stack", 0.0)
             ys_apr_sc, _ = _compute_yield_stack_blended_apr(eff_cfg, t0_info_sc, max(eff_ys_cap_sc, ys_cur_sc, 0.05))
             if (
-                eff_ys_cap_sc > ys_cur_sc + 1e-6
+                not ctx.reserve_blocked
+                and eff_ys_cap_sc > ys_cur_sc + 1e-6
                 and bool(t0_info_sc.get("yield_stack_healthy", False))
                 and ys_apr_sc > max(eff_cfg.yield_stack_min_apr_pct, allocation.cta.tier0_apr_cta)
             ):
@@ -151,7 +152,11 @@ def _execution_targets(
         t0_info_sc_p = sleeves.get("tier0_lending_reserve") or {}
         sc_caps = {
             "crisis_cta": max(0.0, float(eff_cfg.max_directional_weight)),
-            "hyperevm_yield_stack": _effective_yield_stack_cap(eff_cfg, t0_info_sc_p),
+            "hyperevm_yield_stack": (
+                max(0.0, float(eff_cfg.max_yield_stack_weight))
+                if ctx.reserve_blocked
+                else _effective_yield_stack_cap(eff_cfg, t0_info_sc_p)
+            ),
         }
         if breaches.promoted_pool_cap_breach:
             sc_caps["promoted_alpha_pool_paper"] = breaches.pap_grad_cap_tick

@@ -618,12 +618,19 @@ def check_paper_book(
     limits = AllocationBudget.from_book(
         policy, root, cta, budget["mode"], net / gross, xs_exposures, reserve_blocked=guard.blocked
     )
+    overlay_usd = sum(max(0.0, as_float(v)) for v in (state.get("portable_alpha_overlay_usd") or {}).values())
+    overlay_weight = overlay_usd / max(1.0, gross + change)
+    overlay_urgent = overlay_usd > 1.0 and (
+        policy.portable_alpha_overlay_cap <= 0.0
+        or budget["mode"] != "normal"
+        or overlay_weight > policy.portable_alpha_overlay_cap + 1e-4
+    )
     urgent = (
         not prior
         or (bool(last_guard) and guard.blocked != last_guard.get("blocked"))
         or budget["mode"] != prior.get("mode")
         or limits.needs_reduction(held)
-        or bool(state.get("portable_alpha_overlay_usd"))
+        or overlay_urgent
     )
     write_json_atomic(
         out_dir / "risk_watch.json",

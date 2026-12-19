@@ -268,12 +268,15 @@ def _describe_sleeves(
     _ys_ref_w = (
         yield_stack_weight if yield_stack_weight > 0.0 else _effective_yield_stack_cap(model.eff_cfg, _ys_t0_info)
     )
-    _ys_blended_apr, _ys_proto_weights = _compute_yield_stack_blended_apr(model.eff_cfg, _ys_t0_info, _ys_ref_w)
-    _ys_mix = allocation.book.ys_mix
-    if _ys_mix is not None and model.eff_cfg.hold_yield_stack_mix and yield_stack_weight > 0.0:
-        # Report what the stack actually holds and earns, not the target it would re-optimize to.
-        _ys_blended_apr = _ys_mix.apr_pct
-        _ys_proto_weights = {p: round(f * yield_stack_weight, 6) for p, f in _ys_mix.fractions.items() if f > 1e-9}
+    if ctx.reserve_blocked:
+        _ys_blended_apr, _ys_proto_weights = 0.0, {}
+    else:
+        _ys_blended_apr, _ys_proto_weights = _compute_yield_stack_blended_apr(model.eff_cfg, _ys_t0_info, _ys_ref_w)
+        _ys_mix = allocation.book.ys_mix
+        if _ys_mix is not None and model.eff_cfg.hold_yield_stack_mix and yield_stack_weight > 0.0:
+            # Report what the stack actually holds and earns, not the target it would re-optimize to.
+            _ys_blended_apr = _ys_mix.apr_pct
+            _ys_proto_weights = {p: round(f * yield_stack_weight, 6) for p, f in _ys_mix.fractions.items() if f > 1e-9}
     yield_stack_apr_pct = round(_ys_blended_apr, 2)
     cta_alloc_swept_usd = 0.0
     cta_alloc_cur = max(0.0, as_float(alloc_usd.get("crisis_cta")))
