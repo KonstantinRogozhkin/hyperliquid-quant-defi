@@ -31,6 +31,7 @@ from hl_quant.autopilot.portfolios.cohort import (
     write_ai_arena_summary,
     write_trial_summary,
 )
+from hl_quant.autopilot.portfolios.funding_study import FUNDING_ARMS, funding_report
 from hl_quant.autopilot.portfolios.spec import PORTFOLIOS_DIR, PortfolioSpec
 from hl_quant.autopilot.portfolios.v3_lab import ARMS, lab_report
 from hl_quant.autopilot.tick import run_autopilot_tick
@@ -134,6 +135,13 @@ def run_portfolio_ticks(
             write_json_atomic(data_root / PORTFOLIOS_DIR / "v3_lab.json", lab_report(data_root, now_ms))
         except Exception as exc:  # noqa: BLE001 - a missing research ledger must not interrupt other portfolios
             logger.warning("V3 lab summary failed: %s", safe_exc_summary(exc))
+    if all(pid in results for pid in FUNDING_ARMS):
+        try:
+            ready = all(results[pid].get("last_tick_ms") == now_ms for pid in FUNDING_ARMS)
+            report = funding_report(data_root, now_ms) if ready else {"as_of_ms": now_ms, "complete": False, "days": 0}
+            write_json_atomic(data_root / PORTFOLIOS_DIR / "funding_study.json", report)
+        except Exception as exc:  # noqa: BLE001 - independent research must never interrupt existing cohorts
+            logger.warning("Funding study failed: %s", safe_exc_summary(exc))
     if cohort_arms(todo):
         try:
             write_trial_summary(data_root, todo)
