@@ -64,10 +64,12 @@ def _window(ticks: pd.DataFrame, start: int, end: int) -> dict[str, Any]:
     }
 
 
-def compare_lab(ledgers: dict[str, pd.DataFrame], now_ms: int) -> dict[str, Any]:
+def compare_lab(
+    ledgers: dict[str, pd.DataFrame], now_ms: int, *, arms: tuple[str, ...] = ARMS
+) -> dict[str, Any]:
     """Only compare the most recent consecutive, fully observed days with identical endpoint marks."""
     report: dict[str, Any] = {"as_of_ms": now_ms, "days": 0, "windows": {}, "comparisons": {}}
-    frames = {k: _latest_epoch(ledgers[k][ledgers[k].tick_ms <= now_ms]) for k in ARMS}
+    frames = {k: _latest_epoch(ledgers[k][ledgers[k].tick_ms <= now_ms]) for k in arms}
     daily = {k: daily_excess(df) for k, df in frames.items()}
     days: list[int] = []
     day = now_ms // DAY_MS - 1
@@ -79,7 +81,7 @@ def compare_lab(ledgers: dict[str, pd.DataFrame], now_ms: int) -> dict[str, Any]
     if not days:
         return report
     days.reverse()
-    control = daily[CONTROL]
+    control = daily[arms[0]]
     report.update(days=len(days), first_day=day_iso(days[0]), last_day=day_iso(days[-1]))
     for n in sorted({1, 7, MIN_DAYS, len(days)}):
         if n <= len(days):
@@ -88,9 +90,9 @@ def compare_lab(ledgers: dict[str, pd.DataFrame], now_ms: int) -> dict[str, Any]
     if len(days) < MIN_DAYS:
         return report
     metrics = report["windows"][str(len(days))]
-    baseline = metrics[CONTROL]
+    baseline = metrics[arms[0]]
     deltas, passed = {}, {}
-    for k in ARMS[1:]:
+    for k in arms[1:]:
         row = metrics[k]
         delta = paired_delta_usd(daily[k], control, days)
         deltas[k] = delta

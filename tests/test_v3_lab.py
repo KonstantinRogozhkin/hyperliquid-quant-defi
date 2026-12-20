@@ -107,3 +107,35 @@ def test_trailing_transfer_reasons_reconcile_across_epochs():
     ticks.loc[5, "rebalance_cost_usd"] = np.nan
     assert transfer_costs(ticks, pd.DataFrame(), now)["1"]["physical_by_reason_usd"] is None
     assert transfer_costs(ticks, pd.DataFrame(), now + 2 * DAY_MS)["1"]["ticks"] == 0
+
+
+def test_funding_comparison_uses_matched_control_and_reserve(tmp_path):
+    from hl_quant.autopilot.portfolios.funding_study import FUNDING_ARMS, funding_report, public_study
+    from hl_quant.common.io import write_json_atomic
+    from hl_quant.common.portfolio_store import portfolio_store
+
+    now = 31 * DAY_MS
+    for i, pid in enumerate(FUNDING_ARMS):
+        store = portfolio_store(tmp_path, pid)
+        ticks = _ticks([0., 100., 105., 110., 115., 40.][i])
+        if not i:
+            ticks.loc[63, "net_equity_usd"] -= 150
+        write_json_atomic(store.state, {
+            "last_tick_ms": now, "net_equity_usd": 250_000, "sleeve_allocations_usd": {"xs_funding_vr_paper": 6250},
+            "portable_alpha_overlay_usd": {"xs_funding_vr_paper": 1250},
+        })
+        write_json_atomic(store.netting_snapshot, {"observed_at_ms": now, "net_delta_vector": {"VVV": -2500}})
+        ticks.to_parquet(store.ticks)
+    report = funding_report(tmp_path, now)
+    write_json_atomic(tmp_path / "hl_portfolios/funding_study.json", report)
+    doc = public_study(tmp_path)
+    assert doc and doc["days"] == 30
+    assert set(doc["comparisons"]) == set(FUNDING_ARMS[1:])
+    assert doc["comparisons"]["funding_vr7"]["evidence_sufficient"]
+    assert doc["current"]["funding_vr7"]["coin_net_pct"]["VVV"] == -1
+    assert doc["current"]["funding_vr7"]["effective_pct"]["xs_funding_vr_paper"] == 3
+    row = doc["windows"]["30"]["funding_vr7"]
+    assert row["delta_vs_control_usd"] > row["delta_vs_reserve_usd"] > 0
+    assert row["delta_after_double_costs_usd"] == pytest.approx(row["delta_vs_control_usd"] - 72)
+    assert row["delta_without_best_day_usd"] > 0
+    assert funding_report(tmp_path, now + 1)["complete"] is False
