@@ -116,7 +116,7 @@ export const CHANGELOG_HERO_METRICS: ChangelogHeroMetrics = {
   activeSleeves: 19,
   venues: 17,
   invariants: 12,
-  automatedTests: 5053, // 4,779 backend + 274 frontend
+  automatedTests: 5098, // 4,817 backend + 281 frontend
 };
 
 export interface ChangelogEraMeta {
@@ -152,14 +152,14 @@ export const CHANGELOG_CATEGORIES: Array<{
 export const CHANGELOG_ERAS: ChangelogEraMeta[] = [
   {
     id: "ai-arena-v3",
-    range: { en: "Dec 18, 2026", ru: "18 дек 2026" },
+    range: { en: "Dec 18–19, 2026", ru: "18–19 дек 2026" },
     label: {
-      en: "AI Arena, 95-Model Pool & 2× Return Expansion",
-      ru: "AI Арена, пул из 95 моделей и путь к 2× доходности",
+      en: "AI Arena and portfolio trials",
+      ru: "AI Арена и испытания портфелей",
     },
     subtitle: {
-      en: "Portfolio V2 live, Portfolio V3 with 2× yield loops, 5 new strategy lines & 3-lab AI selection",
-      ru: "Портфель V2 в работе, план V3 с удвоением доходности, 5 новых стратегий и отбор ИИ-лидеров",
+      en: "Model selection, reserve protection and virtual portfolios",
+      ru: "Отбор моделей, защита резерва и виртуальные портфели",
     },
     accent: "violet",
   },
@@ -495,16 +495,111 @@ export const DAILY_VELOCITY: DailyVelocityPoint[] = [
       ru: "Портфель V2 в работе, 95 стратегий в пуле, 5 новых линий дохода и AI Арена",
     },
   },
+  {
+    date: "2026-12-19",
+    shortLabel: "19 Dec",
+    prs: 16,
+    devWaves: 0,
+    era: "ai-arena-v3",
+    note: {
+      en: "Compare models by return, drawdown and status",
+      ru: "Сравнение моделей по доходности, просадке и статусу",
+    },
+  },
 ];
 
 export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
+  {
+    id: "daily-2026-12-19",
+    era: "ai-arena-v3",
+    date: "2026-12-19",
+    versionTag: "2026-12-19 · 16 PRs",
+    categories: ["ui", "yield", "safety", "architecture"],
+    isFeatured: true,
+    title: {
+      en: "Compare models by return, drawdown and status",
+      ru: "Сравнение моделей по доходности, просадке и статусу",
+    },
+    summary: {
+      en: "Open Strategy Pipeline and find Models in the Pool. Filter by trial stage, sort by drawdown and open a model to check its results. All 67 active models in the updated pool are under observation. Inclusion alone gives a model no share of the demo fund.",
+      ru: "В «Конвейере стратегий» откройте таблицу «Модели в пуле». Выберите этап проверки, отсортируйте строки по просадке и откройте карточку модели. Все 67 активных моделей обновлённого пула проходят наблюдение. Само попадание в список не даёт доли в демофонде.",
+    },
+    highlights: [
+      {
+        category: "ui",
+        en: "How It Works shows where the demo fund allocates capital. Try one of five scenarios to see how the safeguards respond without changing the fund.",
+        ru: "В разделе «Как всё работает» видно, куда демофонд направляет капитал. Выберите один из пяти сценариев и посмотрите, как сработает защита. Настройки фонда при этом сохраняются.",
+      },
+      {
+        category: "safety",
+        en: "When a reserve check briefly fails, Autopilot blocks new deposits and keeps the existing allocation. This avoids paying to exit and re-enter on a temporary data outage.",
+        ru: "При кратком сбое проверки резерва Автопилот приостанавливает новые вложения и сохраняет уже размещённые средства. Так демофонд избегает лишних расходов на выход и повторный вход.",
+      },
+      {
+        category: "yield",
+        en: "Two virtual portfolios, V4 and V5, test different ways to spread risk across strategies. V5 targets a 30% annual return. The trial has yet to show whether it can reach that target.",
+        ru: "Виртуальные портфели V4 и V5 проверяют разные способы распределить риск между стратегиями. Для V5 поставили цель в 30% годовых. Удастся ли её достичь, покажут результаты испытания.",
+      },
+      {
+        category: "architecture",
+        en: "Each allocation rule now gets its own set of inputs. This keeps the virtual Astra portfolio’s calculations separate when comparing it with the V3 demo fund.",
+        ru: "Каждый вариант распределения капитала теперь получает отдельный набор данных. При сравнении виртуального портфеля Astra с демофондом V3 их расчёты идут раздельно.",
+      },
+    ],
+    impacts: [
+      { label: { en: "Models under observation", ru: "Моделей под наблюдением" }, value: "67", tone: "info" },
+      { label: { en: "Scenarios in the guide", ru: "Сценариев в справке" }, value: "5", tone: "violet" },
+    ],
+    visuals: [
+      {
+        kind: "flow",
+        title: { en: "How the model pool changed", ru: "Как изменился состав пула" },
+        subtitle: {
+          en: "The review removed 66 models, including duplicates and those that performed poorly on fresh data. The next three rounds added 2, 20 and 16 models with less overlap.",
+          ru: "Из списка исключили 66 моделей, в том числе дубли и модели со слабыми результатами на новых данных. Затем в три этапа добавили 2, 20 и 16 моделей, чьи сигналы реже повторяют друг друга.",
+        },
+        steps: [
+          { label: { en: "Before review", ru: "До отбора" }, value: { en: "95 models", ru: "95 моделей" }, tone: "info" },
+          { label: { en: "Retained", ru: "Оставили" }, value: { en: "29 models", ru: "29 моделей" }, tone: "violet" },
+          { label: { en: "After 38 additions", ru: "После добавления 38 новых" }, value: { en: "67 models", ru: "67 моделей" }, tone: "ok" },
+        ],
+      },
+      {
+        kind: "breakdown",
+        title: { en: "What changed across the fund", ru: "Обновления по направлениям" },
+        segments: [
+          { category: "yield", count: 10, detail: { en: "Model selection and virtual portfolios", ru: "Отбор моделей и виртуальные портфели" } },
+          { category: "safety", count: 3, detail: { en: "Reserve checks and position exits", ru: "Проверка резерва и выход из позиций" } },
+          { category: "ui", count: 2, detail: { en: "Model table and interactive guide", ru: "Таблица моделей и интерактивная справка" } },
+          { category: "architecture", count: 1, detail: { en: "Separate inputs for portfolio trials", ru: "Раздельные данные для сравнения портфелей" } },
+        ],
+      },
+    ],
+    prs: [
+      { number: 391, title: "Добавить виртуальный портфель V5 и учесть разницу курсов USDT и USDC в оценке спреда", date: "2026-12-19" },
+      { number: 390, title: "Добавить 16 моделей с низкой взаимной корреляцией", date: "2026-12-19" },
+      { number: 389, title: "Отобрать 20 моделей с проверкой пересечения сигналов", date: "2026-12-19" },
+      { number: 388, title: "Пересмотреть 95 моделей, оставить 29 и добавить две новые", date: "2026-12-19" },
+      { number: 387, title: "Обновить правила входа и выхода четырёх экспериментальных стратегий", date: "2026-12-19" },
+      { number: 386, title: "Добавить виртуальный портфель V4 с учётом изменчивости доходности", date: "2026-12-19" },
+      { number: 385, title: "Уточнить стоимость заимствования и условия входа в межбиржевые сделки", date: "2026-12-19" },
+      { number: 384, title: "Учесть доход на залог пула и пересмотреть сроки действия заявок", date: "2026-12-19" },
+      { number: 383, title: "Добавить календарные спреды опционов и наблюдение за потоками HLP", date: "2026-12-19" },
+      { number: 382, title: "Исправить блокировку выхода из позиций HIP-3 с доходностью ниже резерва", date: "2026-12-19" },
+      { number: 381, title: "Учитывать сходство сигналов при выборе моделей", date: "2026-12-19" },
+      { number: 379, title: "Сбалансировать длинные и короткие позиции и ограничить риск резких падений", date: "2026-12-19" },
+      { number: 378, title: "Добавить интерактивную справку о работе фонда", date: "2026-12-19" },
+      { number: 377, title: "Разделить данные для виртуального портфеля Astra и других вариантов распределения", date: "2026-12-19" },
+      { number: 376, title: "Сохранять размещённые средства при кратком сбое проверки резерва", date: "2026-12-19" },
+      { number: 375, title: "Собрать модели в таблицу с поиском, сортировкой и подсказками", date: "2026-12-19" },
+    ],
+  },
   {
     id: "daily-2026-12-18",
     era: "ai-arena-v3",
     date: "2026-12-18",
     versionTag: "2026-12-18 · 34 PRs",
     categories: ["yield", "architecture", "ui", "safety"],
-    isFeatured: true,
     title: {
       en: "Portfolio V2 live, 95-model strategy pool, 5 new income lines & 3-lab AI Arena",
       ru: "Портфель V2 в работе, 95 стратегий в пуле, 5 новых линий дохода и AI Арена трёх лабораторий",
