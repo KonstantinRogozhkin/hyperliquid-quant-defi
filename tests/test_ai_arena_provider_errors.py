@@ -1,0 +1,111 @@
+"""AI Arena: provider errors keep their HTTP status, and a provider-error-only arm can't lead the board."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import httpx
+
+from hl_quant.autopilot.ai_council.arena_view import build_ai_arena_payload
+from hl_quant.autopilot.ai_council.providers import describe_provider_error
+from hl_quant.autopilot.portfolios import load_portfolio_specs
+from hl_quant.autopilot.portfolios.cohort import AI_ARENA_COHORT
+from hl_quant.common.io import write_json_atomic
+from hl_quant.common.portfolio_store import cohort_summary_path
+
+REPO_CONFIG = Path(__file__).resolve().parents[1] / "config"
+DAY_MS = 86_400_000
+DAY0 = 20_440  # arbitrary UTC day number
+
+
+def _status_error(status: int, body: object, *, url: str = "https://example.invalid/v1/x?key=SECRET") -> httpx.HTTPStatusError:
+    request = httpx.Request("POST", url)
+    content = body if isinstance(body, bytes) else json.dumps(body).encode()
+    response = httpx.Response(status, request=request, content=content)
+    return httpx.HTTPStatusError("boom SECRET", request=request, response=response)
+
+
+def test_describe_provider_error_keeps_status_and_code_only() -> None:
+    gemini = _status_error(429, {"error": {"code": 429, "message": "spend cap SECRET", "status": "RESOURCE_EXHAUSTED"}})
+    assert describe_provider_error(gemini) == "HTTPStatusError:429:RESOURCE_EXHAUSTED"
+
+    anthropic = _status_error(401, {"type": "error", "error": {"type": "authentication_error", "message": "bad key"}})
+    assert describe_provider_error(anthropic) == "HTTPStatusError:401:authentication_error"
+
+    openai = _status_error(429, {"error": {"code": "insufficient_quota", "type": "insufficient_quota", "message": "x"}})
+    assert describe_provider_error(openai) == "HTTPStatusError:429:insufficient_quota"
+
+    not_json = _status_error(503, b"<html>Service Unavailable</html>")
+    assert describe_provider_error(not_json) == "HTTPStatusError:503"
+
+    hostile = _status_error(400, {"error": {"status": "INVALID ARGUMENT <script>key=SECRET</script>"}})
+    label = describe_provider_error(hostile)
+    assert label.startswith("HTTPStatusError:400:")
+    assert "<" not in label and " " not in label and "=" not in label
+
+    assert describe_provider_error(TimeoutError()) == "TimeoutError"
+    for value in (gemini, anthropic, openai, not_json):
+        assert "SECRET" not in describe_provider_error(value)
+
+
+def _profile(excess_by_day: dict[int, float]) -> dict[str, object]:
+    days = sorted(excess_by_day)
+    return {
+        "excess_usd": round(sum(excess_by_day.values()), 4),
+        "double_cost_excess_usd": round(sum(excess_by_day.values()), 4),
+        "max_drawdown_pct": 0.1,
+        "daily_excess_usd": [excess_by_day[d] for d in days],
+        "daily_intervals": [[d * DAY_MS, (d + 1) * DAY_MS - 60_000] for d in days],
+    }
+
+
+def _write_audit(data_root: Path, portfolio_id: str, reasons: list[str | None]) -> None:
+    path = data_root / "hl_ai_council" / "decisions" / portfolio_id / "audit.jsonl"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lines = [
+        json.dumps({"action": "HOLD" if r else "REBALANCE", "fallback_reason": r, "safety_passed": True})
+        for r in reasons
+    ]
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def test_provider_error_only_arm_cannot_lead_and_window_is_common(tmp_path: Path) -> None:
+    specs = load_portfolio_specs(REPO_CONFIG)
+    profiles = {
+        # Baseline and most arms started on DAY0 and lost on that first day.
+        "A": _profile({DAY0: -170.0, DAY0 + 1: -90.0, DAY0 + 2: 60.0}),
+        "F": _profile({DAY0: -170.0, DAY0 + 1: -80.0, DAY0 + 2: 70.0}),
+        # Gemini Helium started a day later and never got an answer from its provider.
+        "K": _profile({DAY0 + 1: 230.0, DAY0 + 2: 95.0}),
+        # A late starter that does decide: it should win only on the days everyone shares.
+        "G": _profile({DAY0 + 1: 10.0, DAY0 + 2: 120.0}),
+    }
+    write_json_atomic(cohort_summary_path(tmp_path, AI_ARENA_COHORT), {"status": "collecting", "profiles": profiles})
+    _write_audit(tmp_path, "arena_llm_gemini_helium", ["provider_error:HTTPStatusError"] * 4)
+    _write_audit(tmp_path, "arena_llm_claude", [None, None])
+    _write_audit(tmp_path, "arena_llm_gpt", [None, "provider_error:HTTPStatusError:429:RESOURCE_EXHAUSTED"])
+
+    payload = build_ai_arena_payload(tmp_path, [], specs)
+    assert payload is not None
+    by_id = {p["id"]: p for p in payload["participants"]}
+
+    helium = by_id["arena_llm_gemini_helium"]
+    assert helium["excess_usd"] == 325.0  # still shown on the board...
+    assert helium["leader_eligible"] is False  # ...but it never allocated, so it can't lead
+    assert helium["leader_block_reason"] == "provider_errors_only"
+    assert helium["provider_errors"] == 4
+    assert helium["last_fallback_reason"] == "provider_error:HTTPStatusError"
+
+    gpt = by_id["arena_llm_gpt"]
+    assert gpt["leader_eligible"] is True
+    assert gpt["provider_errors"] == 1
+    assert gpt["last_fallback_reason"] == "provider_error:HTTPStatusError:429:RESOURCE_EXHAUSTED"
+
+    # Common window = DAY0+1..DAY0+2: G = 130, F = -10, A = -30.
+    assert payload["leader_id"] == "arena_llm_gpt"
+    assert payload["leader_score_usd"] == 130.0
+    assert payload["leader_window_days"] == 2
+
+    # An LLM arm with no recorded decisions at all is not a leader either.
+    assert by_id["arena_llm_gemini"]["leader_block_reason"] == "no_decisions"

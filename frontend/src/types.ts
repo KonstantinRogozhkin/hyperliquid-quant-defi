@@ -2658,6 +2658,13 @@ export interface AiArenaParticipant {
   hold_rate_pct: number | null;
   decisions_count?: number;
   fallbacks: number;
+  /** Decisions that fell back to HOLD because the LLM provider call failed. */
+  provider_errors?: number;
+  /** Latest fallback, e.g. `provider_error:HTTPStatusError:429:RESOURCE_EXHAUSTED`. */
+  last_fallback_reason?: string | null;
+  /** False when the arm can't lead the board (`provider_errors_only`, `no_decisions`, `collecting`). */
+  leader_eligible?: boolean;
+  leader_block_reason?: string | null;
   safety_violations: number;
   api_cost_usd: number;
   promotion_ready: boolean;
@@ -2673,6 +2680,9 @@ export interface AiArenaPayload {
   review_days: number;
   baseline_arm: string;
   leader_id: string | null;
+  /** Leader's excess over the days all eligible arms share (USD). */
+  leader_score_usd?: number | null;
+  leader_window_days?: number;
   total_api_cost_usd: number;
   episodes_recorded: number;
   participants: AiArenaParticipant[];
