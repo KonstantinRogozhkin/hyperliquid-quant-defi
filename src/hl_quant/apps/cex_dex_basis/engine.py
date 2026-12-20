@@ -301,7 +301,8 @@ def run_cex_dex_basis_paper_tick(
         if len(marks) >= eff_cfg.consensus_min_venues
     }
 
-    prev_pending = state.get("pending_signals") if isinstance(state.get("pending_signals"), dict) else {}
+    raw_pending = state.get("pending_signals")
+    prev_pending: dict[str, Any] = raw_pending if isinstance(raw_pending, dict) else {}
     new_pending: dict[str, dict[str, Any]] = {}
     candidates: list[dict[str, Any]] = []
     consensus_rejected = 0
@@ -341,8 +342,11 @@ def run_cex_dex_basis_paper_tick(
                     consensus_rejected += 1
                     continue
             pkey = f"{venue}:{coin}"
-            prev_info = prev_pending.get(pkey) if isinstance(prev_pending.get(pkey), dict) else None
-            streak = (int(as_float(prev_info.get("streak"), 0.0)) + 1) if (prev_info and prev_info.get("direction") == direction) else 1
+            prev_info = prev_pending.get(pkey)
+            if isinstance(prev_info, dict) and prev_info.get("direction") == direction:
+                streak = int(as_float(prev_info.get("streak"), 0.0)) + 1
+            else:
+                streak = 1
             new_pending[pkey] = {"direction": direction, "streak": streak}
             if abs(basis_bps) < eff_cfg.entry_basis_bps:
                 continue
