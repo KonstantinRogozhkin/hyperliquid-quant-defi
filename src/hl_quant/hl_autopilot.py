@@ -262,7 +262,6 @@ from hl_quant.autopilot.report import (
     format_autopilot_markdown as format_autopilot_markdown,
     format_autopilot_telegram_rich_html as format_autopilot_telegram_rich_html,
 )
-
 from hl_quant.autopilot.reserve_guard import (
     CASH as CASH,
     PEG_LIMIT_BPS as PEG_LIMIT_BPS,
@@ -270,6 +269,7 @@ from hl_quant.autopilot.reserve_guard import (
     QUOTE_FILE as QUOTE_FILE,
     SNAPSHOT_TTL_MS as SNAPSHOT_TTL_MS,
     ReserveGuard as ReserveGuard,
+    _peg_history as _peg_history,
     reserve_guard as reserve_guard,
     sample_peg as sample_peg,
 )

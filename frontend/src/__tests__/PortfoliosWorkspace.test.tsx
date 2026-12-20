@@ -46,7 +46,7 @@ const PAYLOAD: PortfolioComparePayload = {
   stale_after_hours: 26,
   summary: { portfolios: 3, running: 2, open_positions: 2, best_id: "xs_funding_vr_paper" },
   portfolios: [
-    row({ id: "autopilot", name: "Autopilot fund", group: "fund", equity_usd: 250_000, return_pct: -0.07, pnl_usd: -175 }),
+    row({ id: "autopilot", name: "Autopilot fund", group: "fund", equity_usd: 250_000, net_equity_usd: 249_825, return_pct: -0.07, pnl_usd: -175 }),
     row({
       id: "xs_funding_vr_paper",
       name: "Funding VR",
@@ -106,7 +106,7 @@ describe("PortfoliosWorkspace", () => {
     mockPortfolios(PAYLOAD);
     renderWs();
     const fund = await screen.findByTestId("portfolios-fund-table");
-    expect(within(fund).getByTestId("portfolio-row-autopilot")).toBeTruthy();
+    expect(within(fund).getByTestId("portfolio-row-autopilot")).toHaveTextContent(/249\s*825/);
     const books = screen.getByTestId("portfolios-books-table");
     expect(within(books).getByText("paused")).toBeTruthy();
     // Default sort is by return, best first; the sandbox keeps its own subgroup after the books.

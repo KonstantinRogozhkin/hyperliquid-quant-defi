@@ -233,12 +233,14 @@ def _run_autopilot_tick_locked(
         ledger=ledger,
         constraints=constraints,
     )
+    # Capture before the checkpoint replaces the previous tick's guard.
+    reserve_paused = ctx.pause_reserve_accrual
     _record_portfolio(ctx, allocation, rotation, closing)
     weighted_lev = _record_netting(market, ctx, allocation, closing)
     if guard:
         state["risk_telemetry"]["reserve_guard"] = {
             **guard.public(), "cash_usd": round(gross.alloc_usd.get("uninvested_cash", 0.0), 2)
         }
-    _append_tick_row(ctx, allocation, rotation, closing, weighted_lev)
+    _append_tick_row(ctx, allocation, rotation, closing, weighted_lev, reserve_paused=reserve_paused)
     write_json_atomic(state_path, state)
     return {"state": state}

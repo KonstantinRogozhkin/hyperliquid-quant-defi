@@ -634,6 +634,7 @@ class PortfolioCompareRowModel(_FlexibleModel):
     status: str
     last_update_ms: int | None
     equity_usd: float | None
+    net_equity_usd: float | None = None
     starting_capital_usd: float | None = None
     pnl_usd: float | None
     return_pct: float | None

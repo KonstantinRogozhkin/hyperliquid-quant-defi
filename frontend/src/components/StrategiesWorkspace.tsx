@@ -1,3 +1,4 @@
+import { PoolCounts } from "./PoolCounts";
 import { useMemo, useState } from "react";
 import {
   fmtBps,
@@ -748,9 +749,7 @@ export function StrategiesWorkspace({
                     </div>
                   </div>
                   <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
-                    <span className="badge badge-cyan">
-                      {t("Active", "Активно")}: {pool?.active_models ?? 0}/{pool?.total_models ?? 0}
-                    </span>
+                    <span className="badge badge-cyan"><PoolCounts pool={pool} /></span>
                     <span className="badge">
                       Shadow {tiers.shadow ?? 0} · Sandbox {tiers.sandbox ?? 0} · Core {tiers.core ?? 0}
                     </span>

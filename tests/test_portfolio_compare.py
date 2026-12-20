@@ -163,6 +163,7 @@ def test_portfolios_payload_lists_books_with_positions_curves_and_status(tmp_pat
     by_id = {p["id"]: p for p in body["portfolios"]}
 
     fund = by_id["autopilot"]
+    assert fund["net_equity_usd"] == 250_500.0
     assert fund["group"] == "fund" and fund["status"] == "running"
     # Zero-allocation sleeves are not "open positions".
     assert {p["label"] for p in fund["positions"]} == {"xs_funding_vr_paper", "crisis_cta"}

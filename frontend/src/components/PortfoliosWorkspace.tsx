@@ -2,12 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { apiJson } from "../apiClient";
 import { FETCH_TIMEOUT_MS, fmtInt, fmtPct, fmtPx, fmtSignedUsd, fmtUsd, fx, num, signCls } from "../helpers";
 import { useLang } from "../i18n";
-import type {
-  PortfolioCompareRow,
-  PortfolioComparePayload,
-  PortfolioLivePayload,
-  PortfolioPosition,
-} from "../types";
+import type { PortfolioCompareRow, PortfolioComparePayload, PortfolioLivePayload, PortfolioPosition } from "../types";
 import { startVisiblePolling } from "../visibilityPolling";
 import { AiArenaBoard } from "./AiArenaBoard";
 import { AutopilotTrialBoard } from "./AutopilotTrialBoard";
@@ -157,6 +152,7 @@ export function applyLive(rows: PortfolioCompareRow[], live: PortfolioLivePayloa
       ...row,
       pnl_basis: o.pnl_basis,
       equity_usd: o.equity_usd,
+      net_equity_usd: o.net_equity_usd,
       pnl_usd: o.pnl_usd,
       open_pnl_usd: o.open_pnl_usd,
       return_pct: o.return_pct,
@@ -215,6 +211,7 @@ export function liveStatus(live: PortfolioLivePayload | null, t: T): { cls: stri
 
 function sortValue(row: PortfolioCompareRow, key: SortKey): number | string | null {
   if (key === "name") return row.name.toLowerCase();
+  if (key === "equity_usd") return row.net_equity_usd ?? row.equity_usd;
   return num(row[key]);
 }
 
@@ -486,7 +483,7 @@ export function PortfoliosWorkspace({
     <tr>
       <th aria-label={t("On chart", "На графике")} />
       {th("name", "Portfolio", "Портфель")}
-      {th("equity_usd", "Equity", "Капитал")}
+      {variant === "fund" ? th("equity_usd", "Net equity", "Капитал нетто") : th("equity_usd", "Equity", "Капитал")}
       {th("pnl_usd", "P&L", "Результат")}
       {th("return_pct", "Return", "Доходность", t("After the fund's fee model", "С учётом модели комиссий фонда"))}
       {th("excess_vs_tier0_pct", "Over Tier-0", "Сверх Tier-0", t("Return above Tier-0 lending over the same days", "Доходность выше Tier-0 лендинга за те же дни"))}
@@ -558,7 +555,7 @@ export function PortfoliosWorkspace({
             </small>
           </div>
         </td>
-        <td className="num">{fmtUsd(r.equity_usd, 0)}</td>
+        <td className="num">{fmtUsd(r.net_equity_usd ?? r.equity_usd, 0)}</td>
         <td className={`num ${signCls(r.pnl_usd)}`}>{fmtSignedUsd(r.pnl_usd)}</td>
         <td className={`num ${signCls(r.return_pct)}`}>{fmtPct(r.return_pct)}</td>
         <td className={`num ${signCls(r.excess_vs_tier0_pct)}`}>{fmtPct(r.excess_vs_tier0_pct)}</td>
@@ -798,7 +795,7 @@ export function PortfoliosWorkspace({
               <div className="pf-detail-grid">
                 {(
                   [
-                    [t("Equity", "Капитал"), fmtUsd(focus.equity_usd, 0), ""],
+                    [focus.net_equity_usd == null ? t("Equity", "Капитал") : t("Net equity", "Капитал нетто"), fmtUsd(focus.net_equity_usd ?? focus.equity_usd, 0), ""],
                     [t("Starting capital", "Стартовый капитал"), fmtUsd(focus.starting_capital_usd, 0), ""],
                     [t("P&L", "Результат"), fmtSignedUsd(focus.pnl_usd), signCls(focus.pnl_usd)],
                     [t("Return (net)", "Доходность (нетто)"), fmtPct(focus.return_pct), signCls(focus.return_pct)],

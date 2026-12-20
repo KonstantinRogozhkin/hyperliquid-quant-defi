@@ -759,6 +759,7 @@ export interface PromotedAlphaPoolSummary {
   fund_policy_blocked?: boolean;
   policy?: {
     max_active_models?: number;
+    max_ensemble_models?: number;
     quarantine_min_hours_dd?: number;
     quarantine_min_hours_sharpe?: number;
     quarantine_max_dd_pct?: number;
@@ -772,6 +773,7 @@ export interface PromotedAlphaPoolSummary {
   registry_updated_at_utc?: string | null;
   total_models: number;
   active_models: number;
+  registry_active_models?: number;
   capital_eligible_models?: number;
   shadow_isolated_from_capital?: boolean;
   quarantined_models: number;
@@ -2424,6 +2426,7 @@ export interface PortfolioCompareRow {
   is_experimental: boolean;
   status: PortfolioStatus | string;
   last_update_ms: number | null;
+  net_equity_usd?: number | null;
   equity_usd: number | null;
   starting_capital_usd?: number | null;
   pnl_usd: number | null;
@@ -2494,6 +2497,7 @@ export interface PortfolioLivePosition {
 export interface PortfolioLiveRow {
   pnl_basis: PortfolioPnlBasis | string;
   delta_usd: number | null;
+  net_equity_usd?: number | null;
   equity_usd: number | null;
   pnl_usd: number | null;
   open_pnl_usd: number | null;
