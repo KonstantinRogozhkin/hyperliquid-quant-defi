@@ -47,6 +47,7 @@ class RebalancePlan:
     sig_meta: dict[str, Any]
     exec_planned_targets: dict[str, float] | None
     exec_valid_coins: list[str]
+    allow_selective_rotation: bool = False
 
 
 def schedule_rebalance(
@@ -107,6 +108,7 @@ def schedule_rebalance(
         sig_meta=sig_meta,
         exec_planned_targets=exec_planned_targets,
         exec_valid_coins=exec_valid_coins,
+        allow_selective_rotation=not (force_rebalance or exit_only or config_epoch_changed),
     )
 
 
@@ -128,6 +130,8 @@ def plan_targets(
     stops: StopDecisions,
     rebalance: RebalancePlan,
 ) -> None:
+    if stops.stopped_coins or stops.soft_trimmed_coins:
+        rebalance.allow_selective_rotation = False
     if cfg.use_promoted_alpha_pool and (not rebalance.rebal_due or valuation.dd_cur >= cfg.dd_halt_entries_pct):
         # The pool trades every rebalance_interval_hours, but admission requires a model tracker and
         # pool_summary.json no older than 3h and within 15 min of the latest tick, and the tracker

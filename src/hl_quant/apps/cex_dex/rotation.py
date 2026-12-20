@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import functools
+import math
 from dataclasses import dataclass
 from typing import Any
 
 from hl_quant.alpha.carry import lifecycle as lc
 from hl_quant.alpha.carry import entry_gates as eg
 from hl_quant.alpha.carry.cex_dex.spreads import (
+    _count_discrete_settlements,
     _hours_to_upcoming_cex_settlement,
     _rotation_excess_carry_usd,
     estimate_carry_half_life_hours,
@@ -34,6 +36,24 @@ class EntryEconomics:
     expected_hl_h: float
     hl_to_be_ratio: float
     projected_cost: float
+
+
+def _settling_spread_apr(r: dict[str, Any], signal: SpreadSignal, *, now_ms: int, horizon_h: float) -> float:
+    """Annualised signed coupons inside the same window that must cover the trade costs."""
+    if not math.isfinite(signal.cex_interval_h_cand) or signal.cex_interval_h_cand <= 0:
+        return 0.0
+    end_ms = now_ms + int(horizon_h * 3_600_000)
+    hl_count = _count_discrete_settlements(now_ms, end_ms, interval_hours=1.0, max_count=math.ceil(horizon_h))
+    cex_count = _count_discrete_settlements(
+        now_ms,
+        end_ms,
+        interval_hours=signal.cex_interval_h_cand,
+        anchor_ms=signal.next_cex_ms_cand,
+        max_count=math.ceil(horizon_h / signal.cex_interval_h_cand),
+    )
+    hl = float(r["hl_apr_pct"]) * hl_count
+    cex = float(r["cex_apr_pct"]) * cex_count * signal.cex_interval_h_cand
+    return (hl - cex if signal.cand_short_hl else cex - hl) / horizon_h
 
 
 def check_payback_and_rotate(
@@ -80,7 +100,7 @@ def check_payback_and_rotate(
         extra_bps=quote.extra_bm_div_cost_bps,
         credit_extra_bps=0.0 if both_legs_alo_entry else eg.CEX_DEX_ENTRY.credit_taker_extra_bps,
     )
-    est_payback_h, eff_spread_apr = eg.breakeven_hours(net_rt_bps, float(r["spread_apr_pct"]), disc)
+    est_payback_h, _ = eg.breakeven_hours(net_rt_bps, float(r["spread_apr_pct"]), disc)
     eff_max_pb = eg.payback_cap_hours(
         explicit_hours=tick.cfg.max_payback_hours,
         taker_hours=tick.cfg.max_payback_hours_taker,
@@ -152,26 +172,45 @@ def check_payback_and_rotate(
         explicit_half_life_hours=r.get("expected_half_life_hours"),
         entry_apr_pct=signal.venue_entry_apr,
     )
-    if tick.cfg.min_roe_excess_over_reserve_apr_pct > 0.0:
-        total_locked_capital_usd = 2.0 * (depth.eff_clip_usd / max(tick.cfg.per_leg_leverage, 1.0))
-        expected_net_roe_apr = compute_carry_net_roe_apr(
-            spread_apr_pct=eff_spread_apr if tick.cfg.stress_round_trip_mult > 1 else signal.apr_cand,
-            leg_notional_usd=depth.eff_clip_usd,
-            total_locked_capital_usd=total_locked_capital_usd,
-            rt_cost_bps=net_rt_bps * max(1.0, tick.cfg.stress_round_trip_mult),
-            amort_days=(
-                min(tick.cfg.roe_hurdle_amort_days, max(5.0, expected_hl_h / 24.0))
-                if tick.cfg.stress_round_trip_mult > 1
-                else tick.cfg.roe_hurdle_amort_days
-            ),
-        )
+    stress = max(1.0, tick.cfg.stress_round_trip_mult)
+    entry_bps = eff_one_way_fee_bps + quote.exec_slip_bps
+    # Both books and marks are already in USDC. Charge adverse FX-adjusted basis once,
+    # without treating a favourable peg or a transient basis as a guaranteed rebate.
+    adverse_bps = max(0.0, -quote.mark_basis) + quote.extra_bm_div_cost_bps
+    carry_apr = signal.apr_cand
+    horizon_h = max(1.0, tick.cfg.roe_hurdle_amort_days) * 24.0
+    hurdle_cost_bps = net_rt_bps
+    if stress > 1.0:
+        # The paper runner stresses new entries even with a zero extra ROE buffer.
+        # Legacy unstressed simulations retain their configured amortisation window.
+        horizon_h = min(horizon_h, expected_hl_h)
+        if eff_max_pb > 0.0:
+            horizon_h = min(horizon_h, eff_max_pb)
+        if tick.cfg.use_discrete_settlement_accrual:
+            carry_apr = min(carry_apr, _settling_spread_apr(r, signal, now_ms=tick.ts_ms, horizon_h=horizon_h))
+        if tick.cfg.use_ewma_entry_gate and signal.s_key in history.warmed_ewma_keys:
+            carry_apr = min(carry_apr, signal.ewma_apr)
+        ledger_rt_bps = entry_bps + tick.cfg.normal_exit_bps_for(signal.venue) + adverse_bps
+        hurdle_cost_bps = max(net_rt_bps, ledger_rt_bps) * stress
+
+    if stress > 1.0 or tick.cfg.min_roe_excess_over_reserve_apr_pct > 0.0:
+        # Compute in hours: a one-day amortisation floor overstates short-lived carry.
+        annual_carry = depth.eff_clip_usd * (carry_apr / 100.0) * (1.0 - disc if stress > 1.0 else 1.0)
+        annual_cost = cost_from_bps(depth.eff_clip_usd, hurdle_cost_bps) * lc.HOURS_PER_YEAR / horizon_h
+        expected_net_roe_apr = (annual_carry - annual_cost) / max(quote.pair_margin, 1e-9) * 100.0
         reserve_bench = reserve_benchmark_apr(
             benchmark_apr_pct=tick.cfg.reserve_benchmark_apr_pct,
             idle_cash_lending_apr_pct=tick.cfg.idle_cash_lending_apr_pct,
             data_root=tick.state_dir.parent,
         )
-        roe_hurdle_apr = reserve_bench + tick.cfg.min_roe_excess_over_reserve_apr_pct
-        if expected_net_roe_apr < roe_hurdle_apr:
+        roe_hurdle_apr = max(book.eff_idle_apr_pct, reserve_bench) + max(
+            0.0, tick.cfg.min_roe_excess_over_reserve_apr_pct
+        )
+        if not math.isfinite(expected_net_roe_apr) or expected_net_roe_apr <= roe_hurdle_apr:
+            comparison = "<=" if stress > 1.0 else "<"
+            detail = f"net_roe={expected_net_roe_apr:.2f}%{comparison}hurdle={roe_hurdle_apr:.2f}%"
+            if stress > 1.0:
+                detail += f",rt={hurdle_cost_bps:.2f}bps,horizon={horizon_h:.2f}h"
             record_gate_rejection(
                 tick.state,
                 ts_ms=tick.ts_ms,
@@ -179,7 +218,7 @@ def check_payback_and_rotate(
                 venue=signal.venue,
                 apr_pct=expected_net_roe_apr,
                 reason="roe_hurdle",
-                detail=f"net_roe={expected_net_roe_apr:.2f}%<hurdle={roe_hurdle_apr:.2f}%",
+                detail=detail,
                 direction=signal.cand_dir,
                 short_hl=signal.cand_short_hl,
                 l2_slip_bps=depth.l2_slip,
@@ -268,7 +307,7 @@ def check_payback_and_rotate(
                         )
                         return None
 
-    projected_cost = cost_from_bps(depth.eff_clip_usd, eff_one_way_fee_bps + quote.exec_slip_bps)
+    projected_cost = cost_from_bps(depth.eff_clip_usd, entry_bps)
     if not depth.need_switch and not tick.cfg.within_venue_budget(
         book.positions,
         signal.venue,
@@ -320,37 +359,43 @@ def check_payback_and_rotate(
         old_apr = as_float(worst_pos.get("live_spread_apr_pct"))
         new_apr = float(r["spread_apr_pct"])
         uplift_apr = new_apr - old_apr
-        old_annual_carry_usd = old_leg_ntl * (old_apr * (1.0 - disc) / 100.0)
-        released_margin = max(0.0, as_float(worst_pos.get("margin_locked_usd")) - quote.pair_margin)
-        new_annual_carry_usd = depth.eff_clip_usd * (new_apr * (1.0 - disc) / 100.0) + released_margin * (
-            max(0.0, book.eff_idle_apr_pct) / 100.0
+        # Compare both slots above idle on their own locked margins. A larger replacement
+        # consumes idle capital just as a smaller one releases it.
+        old_excess = _rotation_excess_carry_usd(
+            (worst_coin, worst_pos, worst_is_underwater), cfg=tick.cfg, disc=disc, idle_apr_frac=idle_apr_frac_sw
         )
-        net_annual_uplift_usd = new_annual_carry_usd - old_annual_carry_usd
-        switch_cost_usd = old_leg_ntl * (tick.cfg.one_way_total_bps_for(worst_v) / 1e4) + depth.eff_clip_usd * (
-            (eff_one_way_fee_bps + quote.exec_slip_bps + 2.0) / 1e4
+        new_excess = lc.rotation_excess_carry_usd(
+            notional_usd=depth.eff_clip_usd,
+            carry_apr_pct=carry_apr,
+            carry_discount=disc,
+            locked_capital_usd=quote.pair_margin,
+            idle_apr_frac=idle_apr_frac_sw,
+        )
+        net_annual_uplift_usd = new_excess - old_excess
+        est_worst_close_cost = as_float(
+            worst_pos.get("est_exit_cost_usd"), cost_from_bps(old_leg_ntl, tick.cfg.normal_exit_bps_for(worst_v))
+        )
+        # Retain the existing 2 bps switch allowance as a floor if estimated normal slippage is cheaper.
+        switch_floor = cost_from_bps(old_leg_ntl, tick.cfg.one_way_total_bps_for(worst_v)) + cost_from_bps(
+            depth.eff_clip_usd, entry_bps + 2.0
+        )
+        switch_cost_usd = max(
+            switch_floor,
+            stress * (est_worst_close_cost + projected_cost + cost_from_bps(depth.eff_clip_usd, adverse_bps)),
         )
         switch_be_h = lc.switch_payback_hours(
             switch_cost_usd=switch_cost_usd, net_annual_uplift_usd=net_annual_uplift_usd
         )
+        if not math.isfinite(switch_be_h) or switch_be_h >= min(tick.cfg.switch_max_payback_hours, horizon_h):
+            return None
         use_underwater_rot = bool(worst_is_underwater and quote.cand_streak_confirmed)
         if use_underwater_rot:
-            if (
-                uplift_apr <= 0.0
-                or new_apr <= budget.tier0_bench_rot
-                or net_annual_uplift_usd <= 0.0
-                or switch_be_h > tick.cfg.switch_max_payback_hours
-            ):
+            if uplift_apr <= 0.0 or new_apr <= budget.tier0_bench_rot:
                 return None
-        elif (
-            (not bool(worst_pos.get("payback_achieved")))
-            or uplift_apr < tick.cfg.switch_uplift_apr_pct
-            or net_annual_uplift_usd <= 0.0
-            or switch_be_h > tick.cfg.switch_max_payback_hours
-        ):
+        elif not worst_pos.get("payback_achieved") or uplift_apr < tick.cfg.switch_uplift_apr_pct:
             return None
         worst_cex_m = as_float(worst_pos.get("cex_margin_usd"))
         worst_locked_m = as_float(worst_pos.get("margin_locked_usd"))
-        est_worst_close_cost = old_leg_ntl * (tick.cfg.one_way_total_bps_for(worst_v) + 2.0) / 1e4
         proj_free_cash = book.free_cash + worst_locked_m - est_worst_close_cost
         proj_eq_live = proj_free_cash + sum(
             as_float(p.get("margin_locked_usd")) for k_p, p in book.positions.items() if k_p != worst_coin
@@ -367,7 +412,7 @@ def check_payback_and_rotate(
                 proj_eq_live - projected_cost,
                 replacing=worst_coin,
             )
-            or proj_free_cash - quote.pair_margin < budget.min_free_cash
+            or proj_free_cash - quote.pair_margin - projected_cost < budget.min_free_cash
             or proj_cex_locked_v + quote.leg_margin > proj_eq_live * tick.cfg.max_venue_share_for(signal.venue) * 0.995
         ):
             record_gate_rejection(

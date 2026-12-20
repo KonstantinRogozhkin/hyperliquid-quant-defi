@@ -2,9 +2,10 @@ from __future__ import annotations
 
 from typing import Any
 
-from hl_quant.alpha.xsec.config import XSecAlphaConfig
+from hl_quant.alpha.xsec.config import SelectivePAPConfig, XSecAlphaConfig
 from hl_quant.alpha.xsec.features import estimate_passive_alo_fill_probability
 from hl_quant.apps.xsec.factor_limits import enforce_final_targets
+from hl_quant.apps.xsec.pap_turnover import filter_minor_rotations
 from hl_quant.apps.xsec.rebalance import RebalancePlan
 from hl_quant.apps.xsec.valuation import Valuation
 from hl_quant.common.num import as_float
@@ -45,6 +46,8 @@ def build_intents(
             rebalance.exec_planned_targets = damped_targets
 
     enforce_final_targets(cfg, valuation, rebalance)
+    if rebalance.allow_selective_rotation and isinstance(cfg, SelectivePAPConfig):
+        filter_minor_rotations(cfg, ctxs, valuation, rebalance)
     intents: list[SleeveOrderIntent] = []
     if rebalance.exec_planned_targets is not None:
         for coin in rebalance.exec_valid_coins:

@@ -208,22 +208,12 @@ def close_pair(*, close_coin: str, reason: str, tick: PairTick, market: PairMark
             exit_fee_bps = tick.cfg.hl_taker_fee_bps + tick.cfg.cex_taker_fee_bps_for(cv) + tick.cfg.rebalance_drag_bps
             exit_cost = cost_from_bps(leg_ntl, (exit_fee_bps + 2.0))
         else:
-            dual_exit_floor = (
-                max(float(tick.cfg.min_dual_alo_legging_slip_bps), float(tick.cfg.maker_subslot_lvr_bps) + 0.35)
-                if tick.cfg.enable_realistic_alo_execution
-                else 0.0
-            )
-            exit_slip_bps = (
-                dual_exit_floor if (tick.cfg.hl_alo_active and tick.cfg.cex_alo_active) else max(1.0, dual_exit_floor)
-            )
-            exit_cost = cost_from_bps(leg_ntl, (tick.cfg.one_way_total_bps_for(cv) + exit_slip_bps))
+            exit_cost = cost_from_bps(leg_ntl, tick.cfg.normal_exit_bps_for(cv))
+    elif is_forced_liq:
+        exit_fee_bps = tick.cfg.hl_taker_fee_bps + tick.cfg.cex_taker_fee_bps_for(cv) + tick.cfg.rebalance_drag_bps
+        exit_cost = cost_from_bps(leg_ntl, exit_fee_bps + 2.0)
     else:
-        exit_fee_bps = (
-            (tick.cfg.hl_taker_fee_bps + tick.cfg.cex_taker_fee_bps_for(cv) + tick.cfg.rebalance_drag_bps)
-            if is_forced_liq
-            else tick.cfg.one_way_total_bps_for(cv)
-        )
-        exit_cost = cost_from_bps(leg_ntl, (exit_fee_bps + 2.0))
+        exit_cost = cost_from_bps(leg_ntl, tick.cfg.normal_exit_bps_for(cv))
     if reason == "split_margin_leg_liquidation":
         hl_def = max(0.0, -as_float(c_pos.get("hl_margin_usd")))
         cex_def = max(0.0, -as_float(c_pos.get("cex_margin_usd")))
