@@ -32,6 +32,7 @@ from hl_quant.autopilot.portfolios.cohort import (
     write_trial_summary,
 )
 from hl_quant.autopilot.portfolios.spec import PORTFOLIOS_DIR, PortfolioSpec
+from hl_quant.autopilot.portfolios.v3_lab import ARMS, lab_report
 from hl_quant.autopilot.tick import run_autopilot_tick
 from hl_quant.autopilot.tick_inputs import _read_tick_sleeves
 from hl_quant.autopilot.trial_inputs import freeze_inputs
@@ -128,6 +129,11 @@ def run_portfolio_ticks(
         data_root / PORTFOLIOS_DIR / "last_run.json",
         {"ts_ms": now_ms, "portfolios": results},
     )
+    if all(pid in results for pid in ARMS):
+        try:
+            write_json_atomic(data_root / PORTFOLIOS_DIR / "v3_lab.json", lab_report(data_root, now_ms))
+        except Exception as exc:  # noqa: BLE001 - a missing research ledger must not interrupt other portfolios
+            logger.warning("V3 lab summary failed: %s", safe_exc_summary(exc))
     if cohort_arms(todo):
         try:
             write_trial_summary(data_root, todo)

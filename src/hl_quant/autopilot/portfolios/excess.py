@@ -37,9 +37,8 @@ COST_COLUMNS = (
     "fund_mgmt_fee_usd",
     "fund_crystallized_fee_usd",
     "fund_cta_turnover_usd",
-    "overlay_rebal_cost_usd",
 )
-LEDGER_COLUMNS = ("tick_ms", "net_equity_usd", "tier0_lending_apr_pct", *COST_COLUMNS)
+LEDGER_COLUMNS = ("tick_ms", "net_equity_usd", "tier0_lending_apr_pct", *COST_COLUMNS, "overlay_rebal_cost_usd")
 YEAR_MS = 365 * DAY_MS
 # Seed of every bootstrap here: the same track always gets the same interval.
 SEED = 73
@@ -56,6 +55,11 @@ def clean_ledger(ticks: pd.DataFrame | None) -> pd.DataFrame:
         if col not in df:
             df[col] = 0.0
     costs = df[list(COST_COLUMNS)].fillna(0.0).clip(lower=0.0)
+    # GrossSettlement already folds the overlay into rebalance_cost_usd. Older / partial
+    # ledgers may only report the component. Charge at least that amount, never both.
+    costs["rebalance_cost_usd"] = np.maximum(
+        costs["rebalance_cost_usd"], df["overlay_rebal_cost_usd"].fillna(0.0)
+    )
     df[list(COST_COLUMNS)] = costs
     return df.reset_index(drop=True)
 
