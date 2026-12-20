@@ -52,7 +52,7 @@ class Hip3EquityRvConfig:
     """Risk-bounded configuration for dollar- and sector-neutral HIP-3 equity/RWA dispersion."""
 
     starting_capital_usd: float = 50_000.0
-    target_gross_leverage: float = 1.5
+    target_gross_leverage: float = 2.1
     max_single_weight: float = 0.15
     min_day_vol_usd: float = 1_000_000.0
     min_cluster_active_symbols: int = 3

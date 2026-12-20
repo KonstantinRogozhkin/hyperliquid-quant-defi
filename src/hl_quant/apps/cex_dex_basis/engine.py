@@ -135,6 +135,7 @@ def _init_state(cfg: CexDexBasisConfig, ts_ms: int) -> dict[str, Any]:
         "dd_stop_halted": False,
         "last_tick_ms": ts_ms,
         "observed_at_utc": _utc_label(ts_ms),
+        "pending_signals": {},
         "basis_snapshot": {},
     }
 
@@ -187,7 +188,23 @@ def run_cex_dex_basis_paper_tick(
 
     cost_one_way = ((eff_cfg.round_trip_fee_bps / 2.0) + (eff_cfg.slippage_bps / 2.0)) / 1e4
 
-    # 2. Mark open basis pairs & evaluate convergence / time-stop / stop-loss exits
+    # 1b. Cross-sectional USDT/USDC FX basis bias per venue (applied only with >= fx_bias_min_coins liquid pairs)
+    venue_fx_bias_bps: dict[str, float] = {}
+    if eff_cfg.use_fx_normalized_basis:
+        for venue, vmap in eff_cex.items():
+            raw_bases: list[float] = []
+            for coin, cq in vmap.items():
+                hq = eff_hl.get(coin)
+                if (
+                    hq
+                    and hq["oi_usd"] >= eff_cfg.min_hl_oi_usd
+                    and cq["day_vol_usd"] >= eff_cfg.min_cex_vol_usd
+                    and cq["mark_px"] > 0.0
+                ):
+                    raw_bases.append((hq["mark_px"] - cq["mark_px"]) / cq["mark_px"] * 1e4)
+            venue_fx_bias_bps[venue] = statistics.median(raw_bases) if len(raw_bases) >= eff_cfg.fx_bias_min_coins else 0.0
+
+    # 2. Mark open basis pairs & evaluate convergence / carry-extension / time-stop / stop-loss exits
     kept_positions: list[dict[str, Any]] = []
     for pos in list(state.get("positions") or []):
         coin = str(pos.get("coin") or "").upper()
@@ -198,20 +215,23 @@ def run_cex_dex_basis_paper_tick(
         entry_basis = as_float(pos.get("entry_basis_bps"))
         opened_ms = int(as_float(pos.get("opened_ms"), float(ts_ms)))
         hours_held = max(0.0, (ts_ms - opened_ms) / 3_600_000.0)
+        fx_bias = venue_fx_bias_bps.get(venue, 0.0)
 
         hq = eff_hl.get(coin)
         cq = (eff_cex.get(venue) or {}).get(coin)
         if hq and cq and cq["mark_px"] > 0.0:
             live_basis = (hq["mark_px"] - cq["mark_px"]) / cq["mark_px"] * 1e4
+            live_basis_fx = live_basis - fx_bias
             hl_apr = hq["funding_apr_pct"]
             cex_apr = cq["funding_apr_pct"]
         else:
             live_basis = prev_basis
+            live_basis_fx = as_float(pos.get("live_basis_fx_bps"), live_basis - fx_bias)
             hl_apr = as_float(pos.get("hl_apr_pct"))
             cex_apr = as_float(pos.get("cex_apr_pct"))
 
         sign = 1.0 if direction == "short_hl_long_cex" else -1.0
-        # Short HL / Long CEX profits when HL-CEX basis falls (prev_basis - live_basis > 0)
+        # Short HL / Long CEX profits when HL-CEX raw basis falls (prev_basis - live_basis > 0)
         d_basis_bps = sign * (prev_basis - live_basis)
         basis_pnl = ntl * (d_basis_bps / 1e4)
         fund_apr_diff = sign * (hl_apr - cex_apr)
@@ -223,9 +243,13 @@ def run_cex_dex_basis_paper_tick(
         net_pnl = as_float(pos.get("net_pnl_usd")) + basis_pnl + funding_pnl
 
         adverse_widen = sign * (live_basis - entry_basis)
+        carry_time_stop = hours_held >= eff_cfg.max_hold_hours or (
+            hours_held >= eff_cfg.base_max_hold_hours and fund_apr_diff < eff_cfg.carry_extend_min_apr_pct
+        )
         should_close = (
-            abs(live_basis) <= eff_cfg.exit_basis_bps
-            or hours_held >= eff_cfg.max_hold_hours
+            (abs(live_basis_fx) <= eff_cfg.exit_basis_bps and fund_apr_diff < eff_cfg.carry_extend_min_apr_pct)
+            or sign * live_basis_fx <= -eff_cfg.exit_basis_bps
+            or carry_time_stop
             or adverse_widen >= eff_cfg.stop_loss_widen_bps
         )
         if should_close:
@@ -242,6 +266,7 @@ def run_cex_dex_basis_paper_tick(
                 "cex_venue": venue,
                 "direction": direction,
                 "live_basis_bps": round(live_basis, 2),
+                "live_basis_fx_bps": round(live_basis_fx, 2),
                 "hl_apr_pct": round(hl_apr, 2),
                 "cex_apr_pct": round(cex_apr, 2),
                 "hours_held": round(hours_held, 2),
@@ -263,23 +288,30 @@ def run_cex_dex_basis_paper_tick(
             closed_cnt += 1
         kept_positions = []
 
-    # 4. Scan new basis dislocations across all venues (multi-venue consensus + funding alignment)
+    # 4. Scan new basis dislocations across all venues (FX-normalized basis + consensus + funding + persistence)
     cex_marks_by_coin: dict[str, list[float]] = {}
-    for vmap in eff_cex.values():
+    for venue, vmap in eff_cex.items():
+        fx_scale = 1.0 + venue_fx_bias_bps.get(venue, 0.0) / 1e4
         for coin, cq in vmap.items():
             if cq["mark_px"] > 0.0 and cq["day_vol_usd"] >= eff_cfg.min_cex_vol_usd:
-                cex_marks_by_coin.setdefault(coin, []).append(cq["mark_px"])
+                cex_marks_by_coin.setdefault(coin, []).append(cq["mark_px"] * fx_scale)
     median_cex_by_coin: dict[str, tuple[float, int]] = {
         coin: (statistics.median(marks), len(marks))
         for coin, marks in cex_marks_by_coin.items()
         if len(marks) >= eff_cfg.consensus_min_venues
     }
 
+    prev_pending = state.get("pending_signals") if isinstance(state.get("pending_signals"), dict) else {}
+    new_pending: dict[str, dict[str, Any]] = {}
     candidates: list[dict[str, Any]] = []
     consensus_rejected = 0
     funding_rejected = 0
+    persistence_pending = 0
+    persist_floor_bps = eff_cfg.entry_basis_bps * eff_cfg.persist_ratio
     held_coins = {str(p.get("coin") or "").upper() for p in kept_positions}
     for venue, vmap in eff_cex.items():
+        fx_bias = venue_fx_bias_bps.get(venue, 0.0)
+        fx_scale = 1.0 + fx_bias / 1e4
         for coin, cq in vmap.items():
             if coin in held_coins:
                 continue
@@ -288,15 +320,18 @@ def run_cex_dex_basis_paper_tick(
                 continue
             if cq["mark_px"] <= 0.0:
                 continue
-            basis_bps = (hq["mark_px"] - cq["mark_px"]) / cq["mark_px"] * 1e4
-            if abs(basis_bps) < eff_cfg.entry_basis_bps or abs(basis_bps) > eff_cfg.max_entry_basis_bps:
+            raw_basis_bps = (hq["mark_px"] - cq["mark_px"]) / cq["mark_px"] * 1e4
+            basis_bps = raw_basis_bps - fx_bias
+            if abs(basis_bps) < persist_floor_bps or abs(basis_bps) > eff_cfg.max_entry_basis_bps:
                 continue
+            direction = "short_hl_long_cex" if basis_bps > 0.0 else "long_hl_short_cex"
             consensus_basis_bps: float | None = None
             consensus_venues = 1
             if eff_cfg.require_multi_venue_consensus and coin in median_cex_by_coin:
                 median_px, n_venues = median_cex_by_coin[coin]
                 consensus_venues = n_venues
-                venue_dev_bps = abs(cq["mark_px"] - median_px) / median_px * 1e4
+                adj_cex_px = cq["mark_px"] * fx_scale
+                venue_dev_bps = abs(adj_cex_px - median_px) / median_px * 1e4
                 consensus_basis_bps = (hq["mark_px"] - median_px) / median_px * 1e4
                 if (
                     venue_dev_bps > eff_cfg.max_venue_vs_median_bps
@@ -305,7 +340,12 @@ def run_cex_dex_basis_paper_tick(
                 ):
                     consensus_rejected += 1
                     continue
-            direction = "short_hl_long_cex" if basis_bps > 0.0 else "long_hl_short_cex"
+            pkey = f"{venue}:{coin}"
+            prev_info = prev_pending.get(pkey) if isinstance(prev_pending.get(pkey), dict) else None
+            streak = (int(as_float(prev_info.get("streak"), 0.0)) + 1) if (prev_info and prev_info.get("direction") == direction) else 1
+            new_pending[pkey] = {"direction": direction, "streak": streak}
+            if abs(basis_bps) < eff_cfg.entry_basis_bps:
+                continue
             sign = 1.0 if direction == "short_hl_long_cex" else -1.0
             aligned_funding_apr = sign * (hq["funding_apr_pct"] - cq["funding_apr_pct"])
             if aligned_funding_apr < eff_cfg.min_aligned_funding_apr_pct:
@@ -317,12 +357,16 @@ def run_cex_dex_basis_paper_tick(
             if effective_score_bps < eff_cfg.entry_basis_bps:
                 funding_rejected += 1
                 continue
+            if eff_cfg.min_persist_ticks > 1 and streak < eff_cfg.min_persist_ticks:
+                persistence_pending += 1
+                continue
             candidates.append(
                 {
                     "coin": coin,
                     "cex_venue": venue,
                     "direction": direction,
                     "basis_bps": basis_bps,
+                    "raw_basis_bps": raw_basis_bps,
                     "effective_score_bps": effective_score_bps,
                     "aligned_funding_apr_pct": aligned_funding_apr,
                     "funding_boost_bps": funding_boost_bps,
@@ -360,8 +404,9 @@ def run_cex_dex_basis_paper_tick(
                     "coin": cand["coin"],
                     "cex_venue": cand["cex_venue"],
                     "direction": cand["direction"],
-                    "entry_basis_bps": round(cand["basis_bps"], 2),
-                    "live_basis_bps": round(cand["basis_bps"], 2),
+                    "entry_basis_bps": round(cand["raw_basis_bps"], 2),
+                    "live_basis_bps": round(cand["raw_basis_bps"], 2),
+                    "live_basis_fx_bps": round(cand["basis_bps"], 2),
                     "hl_apr_pct": round(cand["hl_apr_pct"], 2),
                     "cex_apr_pct": round(cand["cex_apr_pct"], 2),
                     "aligned_funding_apr_pct": round(cand["aligned_funding_apr_pct"], 2),
@@ -399,12 +444,15 @@ def run_cex_dex_basis_paper_tick(
         "dd_stop_halted": halted,
         "last_tick_ms": ts_ms,
         "observed_at_utc": _utc_label(ts_ms),
+        "pending_signals": new_pending,
         "basis_snapshot": {
             "venues_active": len(eff_cex),
             "hl_symbols": len(eff_hl),
             "candidates_found": len(candidates),
             "consensus_rejected": consensus_rejected,
             "funding_rejected": funding_rejected,
+            "persistence_pending": persistence_pending,
+            "fx_bias_bps_by_venue": {v: round(b, 2) for v, b in sorted(venue_fx_bias_bps.items())},
             "top_basis_bps": round(abs(candidates[0]["basis_bps"]), 2) if candidates else 0.0,
             "top_score_bps": round(candidates[0]["effective_score_bps"], 2) if candidates else 0.0,
         },

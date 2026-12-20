@@ -221,7 +221,7 @@ value_flags:
     default: "0.15"
   portable-alpha-target-port-vol-pct:
     env: "HL_AP_PORTABLE_ALPHA_TARGET_VOL_PCT"
-    default: "7.5"
+    default: "9.5"
   portable-alpha-dd-brake-start-pct:
     env: "HL_AP_PORTABLE_ALPHA_DD_START_PCT"
     default: "2.0"
@@ -233,7 +233,7 @@ value_flags:
     default: "8.0"
   portable-alpha-zero-netting-margin-cap:
     env: "HL_AP_PORTABLE_ALPHA_ZERO_NET_CAP"
-    default: "0.45"
+    default: "0.55"
   portable-alpha-rebal-deadband-pct:
     env: "HL_AP_PORTABLE_ALPHA_REBAL_DEADBAND_PCT"
     default: "1.5"

@@ -16,7 +16,7 @@ class Hip3TradfiMmConfig:
     allowed_dexes: tuple[str, ...] = ("xyz", "io", "para")
     target_edge_bps: float = 12.0
     maker_fee_bps: float = 0.30  # matches config/strategies/mm_hip3.yaml
-    max_gross_leverage: float = 2.0
+    max_gross_leverage: float = 2.6
     max_single_symbol_weight: float = 0.25
     max_dd_stop_pct: float = 10.0
     us_offhours_spread_mult: float = 1.8
