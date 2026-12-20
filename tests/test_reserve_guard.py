@@ -257,3 +257,45 @@ def test_fixed_v3_yield_stack_principal_is_preserved_when_reserve_guard_blocks(t
     assert s4["cum_rebalance_cost_usd"] == pytest.approx(s0["cum_rebalance_cost_usd"], abs=1e-6)
     assert s4["yield_stack_apr_pct"] > 0.0
     assert s4["sleeve_allocations_usd"][STACK] > ys_usd_0
+
+    import pandas as pd
+
+    ticks = pd.read_parquet(tmp_path / "hl_autopilot/ticks.parquet")
+    assert ticks["reserve_guard_reason"].tolist() == ["ok", "peg_unavailable", "peg_deviation", "ok", "ok"]
+    assert ticks["reserve_accrual_paused"].tolist() == [False, True, True, True, False]
+    assert ticks["yield_stack_pnl_usd"].iloc[1:4].eq(0).all()
+    assert ticks["yield_stack_pnl_usd"].iloc[-1] > 0
+
+
+def test_quote_refresh_during_tick_preserves_as_of_alerts_and_ttl(tmp_path, monkeypatch):
+    healthy(tmp_path, T)
+    quotes = iter([1.000628, 1.01, 1.0, 1.0])
+    monkeypatch.setattr(guard, "fetch_stable_peg_usdt0_per_usdc", lambda *a, **kw: (next(quotes), 1, "pool"))
+    with httpx.Client() as client:
+        for i in range(1, 5):
+            guard.sample_peg(tmp_path, client, T + i * 60_000)
+    # The sampler moved on while the tick was reading its inputs.
+    prior = guard.reserve_guard(tmp_path, T + 120_000 - 2_856)
+    assert prior.observed_ms == T + 60_000 and prior.deviation_bps == pytest.approx(6.28)
+    assert not prior.blocked
+    assert guard.reserve_guard(tmp_path, T + 120_000).reason == "peg_deviation"
+    assert guard.reserve_guard(tmp_path, T + 180_000).reason == "confirm_recovery"
+    assert not guard.reserve_guard(tmp_path, T + 240_000).blocked
+    assert guard.reserve_guard(tmp_path, T - 1).blocked
+    doc = read_json_safe(tmp_path / guard.QUOTE_FILE)
+    assert all("history" not in row for row in doc["history"])
+    doc["observed_ms"] = T + 20 * 60_000
+    write_json_atomic(tmp_path / guard.QUOTE_FILE, doc)
+    assert guard.reserve_guard(tmp_path, T + 10 * 60_000).reason == "peg_unavailable"
+
+
+def test_completed_rpc_timestamp_and_duplicate_cannot_clear_depeg(tmp_path, monkeypatch):
+    healthy(tmp_path, T)
+    samples = iter([0.99, 1.0])
+    monkeypatch.setattr(guard, "fetch_stable_peg_usdt0_per_usdc", lambda *a, **kw: (next(samples), 1, "pool"))
+    with httpx.Client() as client:
+        monkeypatch.setattr(guard.time, "time", lambda: (T + 60_000) / 1000)
+        guard.sample_peg(tmp_path, client)
+        guard.sample_peg(tmp_path, client)
+    assert guard.reserve_guard(tmp_path, T + 59_999).observed_ms == T
+    assert guard.reserve_guard(tmp_path, T + 60_000).reason == "peg_deviation"

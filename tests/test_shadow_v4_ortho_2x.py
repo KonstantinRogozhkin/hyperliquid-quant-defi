@@ -79,3 +79,32 @@ def test_vol_target_sharpe_cold_start_priors_and_mature_allocation() -> None:
     assert w["tier0_lending_reserve"] >= 0.05 - 1e-6
     assert sum(w.values()) == pytest.approx(1.0, abs=1e-6)
     assert rec["allocator"] == "vol_target_sharpe"
+
+
+@pytest.mark.parametrize("blend", [0.0, 0.5, 1.0])
+def test_vol_floor_applies_before_scoring_flat_and_low_vol_sleeves(blend: float) -> None:
+    policy = VolTargetSharpePolicy(sharpe_blend=blend, vol_floor_pct=2, active_budget=0.4, max_sleeve_weight=0.4)
+    sleeves = {
+        "cex_dex_paper": {"active": True, "full_returns": [0.001] * 8, "full_returns_dt_hours": [24] * 8},
+        "micro_alpha_paper": {"active": True, "full_returns": [0.0005, 0.0015] * 4, "full_returns_dt_hours": [24] * 8},
+    }
+    w, rec = policy.allocate(sleeves, dict.fromkeys(sleeves, 0.0), tier0_apr_pct=7.16)
+    assert w["micro_alpha_paper"] == pytest.approx(0.2)
+    assert w["cex_dex_paper"] == pytest.approx(0.2)
+    assert rec["observed_sleeve_vol_pct"]["cex_dex_paper"] == 0
+    assert 0 < rec["observed_sleeve_vol_pct"]["micro_alpha_paper"] < rec["vol_floor_pct"]
+
+
+@pytest.mark.parametrize("portfolio", ["v4_ortho_2x", "v5_target_30"])
+def test_shadow_mature_scores_keep_risk_differentiation_and_caps(portfolio: str) -> None:
+    policy = next(s.policy for s in load_portfolio_specs(Path("config")) if s.id == portfolio)
+    assert isinstance(policy, VolTargetSharpePolicy)
+    pap = "promoted_alpha_pool_paper"
+    sleeves = {k: {"active": True} for k in policy.selection.allowed}
+    for k, amplitude in (("cex_dex_paper", 0), ("micro_alpha_paper", 0.00001), (pap, 0.01)):
+        sleeves[k].update(full_returns=[amplitude, -amplitude] * 5, full_returns_dt_hours=[24] * 10)
+    w, rec = policy.allocate(sleeves, dict.fromkeys(sleeves, 0.0), tier0_apr_pct=7.16, min_tier0_weight=0.05)
+    assert pap not in rec["incubating"]
+    assert 0.005 < w[pap] < w["micro_alpha_paper"] <= policy.max_sleeve_weight
+    assert w["tier0_lending_reserve"] >= policy.reserve_floor - 1e-9
+    assert sum(w.values()) == pytest.approx(1)

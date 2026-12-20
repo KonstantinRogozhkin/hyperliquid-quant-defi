@@ -994,6 +994,7 @@ def _update_model_tracker_entry(
         "live_sharpe": live_sharpe,
         "live_tstat": tstat,
         "live_effective_hours": round(eff_live_hours, 2),
+        "obs_count": obs_count,
         "live_btc_corr": live_btc_corr,
         "last_tick_ms": int(now_ms),
         "last_weights": {c: round(float(v), 6) for c, v in new_weights.items() if abs(float(v)) > 1e-6},
@@ -1005,10 +1006,9 @@ def _update_model_tracker_entry(
 
 
 from hl_quant.portfolio.promoted_pool_allocation import (  # noqa: E402
-    cap_and_normalize_shares as _cap_and_normalize_shares,
-    cap_direction_shares as _cap_direction_shares,
-    prune_correlated_models,
-    score_models_for_ensemble,
+    cap_and_normalize_shares as _cap_and_normalize_shares,  # noqa: F401 - compatibility export
+    cap_direction_shares as _cap_direction_shares,  # noqa: F401 - compatibility export
+    select_ensemble,
 )
 
 
@@ -1060,6 +1060,8 @@ def _build_model_summary(
         "active_signal": bool(active_signal and not is_quar),
         "ensemble_share": 0.0,
         "live_hours": _f(rec.get("live_hours"), 0.0),
+        "live_effective_hours": rec.get("live_effective_hours"),
+        "obs_count": rec.get("obs_count"),
         "live_total_return_pct": _f(rec.get("live_total_return_pct"), 0.0),
         "live_max_dd_pct": _f(rec.get("live_max_dd_pct"), 0.0),
         "live_sharpe": rec.get("live_sharpe"),
@@ -1284,20 +1286,11 @@ def evaluate_promoted_alpha_pool_snapshot(
     ]
     shadow_isolated = len(graduated_signal_ids) >= grad_pol.sandbox_min_models
     capital_pool_ids = graduated_signal_ids if shadow_isolated else list(raw_model_scores)
-    prio_map = {e.public_id: _f((e.metrics or {}).get("oou_stressed_sharpe"), 0.0) for e in registry.models}
-    if len(capital_pool_ids) > grad_pol.sandbox_min_models:
-        cands = {p: unit_weights_by_model[p] for p in capital_pool_ids if p in unit_weights_by_model}
-        pol = registry.policy
-        selected_ids, pruning_summary = prune_correlated_models(cands, tracker_models, max_pair_return_corr=pol.max_pair_return_corr, max_pair_signal_cosine=pol.max_pair_signal_cosine, max_selected=pol.max_ensemble_models, priority_scores=prio_map)
-    else:
-        selected_ids = list(capital_pool_ids)
-        pruning_summary = {"input_models": len(selected_ids), "selected_models": len(selected_ids), "pruned_corr": 0, "pruned_cosine": 0, "pruned_cap": 0}
-    capital_scores = score_models_for_ensemble(selected_ids, tracker_models)
-    shares = _cap_direction_shares(
-        _cap_and_normalize_shares(capital_scores, max_share=registry.policy.max_single_model_share),
-        directions={entry.public_id: entry.direction for entry in registry.models},
-        max_direction_share=registry.policy.max_direction_share,
-        max_share=registry.policy.max_single_model_share,
+    shares, pruning_summary = select_ensemble(
+        {pid: unit_weights_by_model[pid] for pid in capital_pool_ids}, tracker_models, registry.policy,
+        directions={e.public_id: e.direction for e in registry.models},
+        priority_scores={e.public_id: _f(e.metrics.get("oou_stressed_sharpe")) for e in registry.models},
+        prune=len(capital_pool_ids) > grad_pol.sandbox_min_models,
     )
     blended: dict[str, float] = {}
     for pid, share in shares.items():
@@ -1990,6 +1983,7 @@ def build_promoted_alphas_view(
             sleeve_total_return_pct = round((eq_v / start_v - 1.0) * 100.0, 4)
 
     reg = load_promoted_alpha_registry(registry_dir)
+    registry_active = sum(m.status == "active" for m in reg.models)
 
     prior_by_id: dict[str, Mapping[str, Any]] = {}
     rows = summary_raw.get("models")
@@ -2050,6 +2044,7 @@ def build_promoted_alphas_view(
         return {
             **summary,
             "source": "live_pool_summary",
+            "registry_active_models": registry_active,
             "sleeve_equity_usd": sleeve_equity_usd,
             "sleeve_total_return_pct": sleeve_total_return_pct,
             "graduation": grad,
@@ -2118,6 +2113,7 @@ def build_promoted_alphas_view(
         "registry_updated_at_utc": reg.updated_at_utc,
         "total_models": len(reg.models),
         "active_models": active_live,
+        "registry_active_models": registry_active,
         "capital_eligible_models": capital_eligible,
         "shadow_isolated_from_capital": bool(summary.get("shadow_isolated_from_capital")) if summary else False,
         "quarantined_models": quarantined,

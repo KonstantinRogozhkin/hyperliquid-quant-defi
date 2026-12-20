@@ -445,11 +445,21 @@ def _append_tick_row(
     rotation: RebalanceProposal,
     closing: AccountClose,
     weighted_lev: float,
+    *,
+    reserve_paused: bool,
 ) -> None:
     """Append the matching row before the checkpoint is atomically published."""
     gross = closing.gross
     fees = closing.fees
     book = allocation.book
+    guard = dict_or_empty(ctx.state["risk_telemetry"].get("reserve_guard"))
+    reserve_fields = {
+        "reserve_guard_reason": guard.get("reason"),
+        "reserve_peg_observed_ms": guard.get("observed_ms"),
+        "reserve_accrual_paused": reserve_paused,
+        "yield_stack_apr_pct": closing.summary.yield_stack_apr_pct,
+        "yield_stack_pnl_usd": round(book.sleeve_tick_pnl.get("hyperevm_yield_stack", 0.0), 6),
+    } if guard else {}
     # Both the journal and the checkpoint remain private until the fund commit.
     _append_parquet(
         ctx.ticks_path,
@@ -480,6 +490,7 @@ def _append_tick_row(
                 "fund_fee_coverage_complete": not book.nav_guard_triggered and not book.incomplete_fee_sleeves,
                 "overlay_rebal_cost_usd": round(closing.ledger.tick_overlay_rebal_cost, 4),
                 "tier0_lending_apr_pct": round(allocation.cta.tier0_apr_cta, 4),
+                **reserve_fields,
                 "nav_guard_triggered": book.nav_guard_triggered,
                 "build_sha": ctx.state["build_sha"],
                 "config_hash": ctx.state["config_hash"],

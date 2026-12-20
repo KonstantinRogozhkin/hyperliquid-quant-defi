@@ -4,7 +4,10 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 import math
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from hl_quant.hl_promoted_alpha_pool import PromotedAlphaPolicy
 
 _EPS = 1e-12
 
@@ -69,7 +72,7 @@ def prune_correlated_models(
     min_corr_obs: int = 24,
     priority_scores: Mapping[str, float] | None = None,
 ) -> tuple[list[str], dict[str, int]]:
-    """Greedily pick up to ``max_selected`` orthogonal models, dropping correlated twins."""
+    """Keep the first eligible models. Count only mutually eligible overflow as cap-pruned."""
     ids = list(unit_weights_by_model.keys())
     if not ids:
         return [], {"input_models": 0, "selected_models": 0, "pruned_corr": 0, "pruned_cosine": 0, "pruned_cap": 0}
@@ -100,12 +103,8 @@ def prune_correlated_models(
     selected: list[str] = []
     pruned_corr = 0
     pruned_cosine = 0
-    pruned_cap = 0
 
     for pid in ranked:
-        if len(selected) >= cap:
-            pruned_cap += 1
-            continue
         w_cand = unit_weights_by_model[pid]
         r_cand = rets_by_id[pid]
         rejected_reason: str | None = None
@@ -124,10 +123,14 @@ def prune_correlated_models(
         elif rejected_reason == "cosine":
             pruned_cosine += 1
         else:
+            # Continue the same greedy ordering beyond the cap for diagnostics.
+            # Twins of an overflow model would still be rejected with a larger cap.
             selected.append(pid)
 
     if not selected:
         selected = [ranked[0]]
+    pruned_cap = max(0, len(selected) - cap)
+    selected = selected[:cap]
     return selected, {
         "input_models": len(ids),
         "selected_models": len(selected),
@@ -149,7 +152,7 @@ def score_models_for_ensemble(
     for pid in selected_ids:
         rec = tracker_models.get(pid) if isinstance(tracker_models, Mapping) else None
         if isinstance(rec, Mapping):
-            hrs = _opt_float(rec.get("effective_live_hours"))
+            hrs = _opt_float(rec.get("live_effective_hours", rec.get("effective_live_hours")))
             if hrs is None:
                 hrs = _opt_float(rec.get("live_hours")) or 0.0
             obs = int(_opt_float(rec.get("obs_count")) or 0)
@@ -231,3 +234,33 @@ def cap_direction_shares(
     if any(t > dir_cap + 1e-6 for t in totals.values()):
         return shares
     return out
+
+
+def select_ensemble(
+    candidates: Mapping[str, Mapping[str, float]],
+    tracker: Mapping[str, Any],
+    policy: PromotedAlphaPolicy,
+    *,
+    directions: Mapping[str, str],
+    priority_scores: Mapping[str, float],
+    prune: bool,
+) -> tuple[dict[str, float], dict[str, int]]:
+    """Apply the correlation filters before weighting the selected models and capping families."""
+    if prune:
+        selected, summary = prune_correlated_models(
+            candidates, tracker, max_pair_return_corr=policy.max_pair_return_corr,
+            max_pair_signal_cosine=policy.max_pair_signal_cosine,
+            max_selected=policy.max_ensemble_models, priority_scores=priority_scores,
+        )
+    else:
+        selected = list(candidates)[:policy.max_ensemble_models]
+        summary = {
+            "input_models": len(candidates), "selected_models": len(selected),
+            "pruned_corr": 0, "pruned_cosine": 0, "pruned_cap": len(candidates) - len(selected),
+        }
+    scores = score_models_for_ensemble(selected, tracker)
+    shares = cap_direction_shares(
+        cap_and_normalize_shares(scores, max_share=policy.max_single_model_share),
+        directions=directions, max_direction_share=policy.max_direction_share, max_share=policy.max_single_model_share,
+    )
+    return shares, summary

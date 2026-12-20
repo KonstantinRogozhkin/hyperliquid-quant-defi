@@ -4585,6 +4585,7 @@
     "live_promote_sandbox_min_hours": 168,
     "live_promote_sandbox_min_sharpe": 0.5,
     "max_active_models": 67,
+    "max_ensemble_models": 40,
     "max_single_model_share": 0.25,
     "per_model_timeout_seconds": 15.0,
     "quarantine_max_abs_btc_corr": 0.28,

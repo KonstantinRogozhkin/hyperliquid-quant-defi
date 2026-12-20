@@ -530,15 +530,24 @@ class VolTargetSharpePolicy(StatisticalPolicy):
         vol_scale = 1.0
         est_port_vol_pct = 0.0
         raw_scores: dict[str, float] = {}
+        observed_vol_pct: dict[str, float] = {}
         if estimated and mature_budget > 1e-12:
             n = min(int(tracks[k].size) for k in estimated)
             matrix = np.column_stack([tracks[k][-n:] for k in estimated])
             vol = np.std(matrix, axis=0, ddof=1)
-            inv_vol = np.array([1.0 / max(float(v), 1e-6) for v in vol], dtype=float)
+            observed_vol_pct = {k: round(float(v) * math.sqrt(DAYS_PER_YEAR) * 100, 4)
+                                for k, v in zip(estimated, vol, strict=True)}
+            # A nearly flat carry track must not absorb the entire inverse-vol budget.
+            # Use the configured annual risk floor in daily units in both score legs.
+            floor_v = max(float(self.vol_floor_pct), 0.1)
+            daily_floor = floor_v / 100.0 / math.sqrt(DAYS_PER_YEAR)
+            inv_vol = 1.0 / np.maximum(vol, daily_floor)
             inv_vol_n = inv_vol / max(float(np.sum(inv_vol)), 1e-12)
             excess = matrix - max(0.0, tier0_apr_pct) / 100.0 / DAYS_PER_YEAR
             mu = np.mean(excess, axis=0) * (n / (n + max(0.0, self.mean_shrink_days)))
             cov, _ = ledoit_wolf_shrink_cov(excess)
+            # Add diagonal risk only, retaining correlations' cross terms and PSD.
+            cov += np.diag(np.maximum(0.0, daily_floor**2 - np.diag(cov)))
             tang = np.array(_long_only_tangency(mu, cov), dtype=float)
             tang_n = tang / max(float(np.sum(tang)), 1e-12) if float(np.sum(tang)) > 0.0 else inv_vol_n
             blend = max(0.0, min(1.0, float(self.sharpe_blend)))
@@ -550,7 +559,6 @@ class VolTargetSharpePolicy(StatisticalPolicy):
             est_var = float(w_vec @ ann_cov @ w_vec)
             est_port_vol_pct = float(np.sqrt(max(est_var, 0.0)) * 100.0)
             target_v = max(float(self.target_ann_vol_pct), 0.1)
-            floor_v = max(float(self.vol_floor_pct), 0.1)
             vol_scale = max(float(self.min_vol_scale), min(1.0, target_v / max(est_port_vol_pct, floor_v)))
             for name, weight in w_mat.items():
                 out[name] = weight * vol_scale
@@ -574,6 +582,8 @@ class VolTargetSharpePolicy(StatisticalPolicy):
             "incubating": sorted(incubating),
             "dropped_by_selection": dropped,
             "scores": {k: round(v, 6) for k, v in sorted(raw_scores.items())},
+            "observed_sleeve_vol_pct": observed_vol_pct,
+            "vol_floor_pct": max(float(self.vol_floor_pct), 0.1),
             "weights": {k: round(v, 6) for k, v in sorted(out.items()) if v > 0},
         }
         return out, record

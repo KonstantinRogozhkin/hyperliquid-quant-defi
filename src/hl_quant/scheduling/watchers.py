@@ -27,7 +27,7 @@ class WatchersMixin(SchedulerBase):
                 started = time.monotonic()
                 try:
                     if allocator.is_enabled()[0]:
-                        sample_peg(self.paper_dir, client, int(time.time() * 1000))
+                        sample_peg(self.paper_dir, client)
                 except Exception as exc:
                     print(f"[hl-worker] reserve quote failed ({type(exc).__name__})", file=sys.stderr, flush=True)
                 self._stop_event.wait(max(1.0, 60.0 - (time.monotonic() - started)))

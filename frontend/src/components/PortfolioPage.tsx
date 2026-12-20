@@ -543,7 +543,7 @@ export function PortfolioPage({
           <div className="kpi-label">{t("Return (net)", "Доходность (нетто)")}</div>
           <div className={`kpi-value ${signCls(row.return_pct)}`}>{fmtPct(row.return_pct)}</div>
           <div className="kpi-sub">
-            {fmtSignedUsd(row.pnl_usd)} · {fmtUsd(row.equity_usd, 0)}
+            {fmtSignedUsd(row.pnl_usd)} · {fmtUsd(row.net_equity_usd ?? row.equity_usd, 0)}
           </div>
         </div>
         <div className="card">

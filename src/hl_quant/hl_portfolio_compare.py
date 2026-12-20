@@ -20,6 +20,7 @@ from typing import Any
 import pandas as pd
 import yaml
 
+from hl_quant.portfolio.compare_equity import cumulative_pnl
 from hl_quant.autopilot.ai_council.arena_view import build_ai_arena_payload
 from hl_quant.autopilot.trial_view import trial_scoreboard
 from hl_quant.common.io import dict_or_empty, read_json_safe, write_json_atomic
@@ -433,14 +434,10 @@ def build_portfolio_compare_payload(
             ret_all = opt_finite_float(gross_ret.get("all_time"))
         equity = opt_finite_float(row.get("equity_usd"))
         start_cap = opt_finite_float((state or {}).get("starting_capital_usd")) if pid != "crisis_cta" else None
-        pnl = None
-        pnl_equity = equity
+        net_equity = None
         if pid == "autopilot" or own is not None:
-            pnl_equity = opt_finite_float((state or {}).get("net_equity_usd")) or equity
-        if pnl_equity is not None and start_cap is not None and start_cap > 0.0:
-            pnl = pnl_equity - start_cap
-        elif equity is not None and ret_all is not None and ret_all > -100.0:
-            pnl = equity - equity / (1.0 + ret_all / 100.0)
+            net_equity = opt_finite_float((state or {}).get("net_equity_usd"))
+        pnl = cumulative_pnl(equity, net_equity, start_cap, ret_all)
         if pid == "crisis_cta":
             cta_pnl = opt_finite_float(dict_or_empty((ap_state or {}).get("cta_state")).get("cum_pnl_usd"))
             pnl = cta_pnl if cta_pnl is not None else pnl
@@ -475,6 +472,7 @@ def build_portfolio_compare_payload(
                 "status": status,
                 "last_update_ms": last_update,
                 "equity_usd": _round(equity),
+                "net_equity_usd": _round(net_equity),
                 "pnl_usd": _round(pnl),
                 "starting_capital_usd": _round(start_cap),
                 "return_pct": _round(ret_all, 4),

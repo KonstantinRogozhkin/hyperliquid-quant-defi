@@ -2045,7 +2045,13 @@ def test_tracker_evidence_accumulates_past_720h_without_core_deadlock() -> None:
         runtime_error=None,
     )
     assert len(updated["ret_hist"]) == n_obs + 1
+    assert updated["obs_count"] == n_obs + 1
     assert updated["live_effective_hours"] > 720.0
+    from hl_quant.portfolio.promoted_pool_allocation import score_models_for_ensemble
+
+    assert score_models_for_ensemble(["m"], {"m": updated})["m"] > 1
+    pending = {**updated, "live_effective_hours": 12}
+    assert score_models_for_ensemble(["m"], {"m": pending})["m"] == 1
     assert updated["live_tstat"] is not None
     assert updated["live_tstat"] >= pool.core_tstat_threshold(pol)
     assert updated["effective_tier"] == "core"
@@ -2114,6 +2120,7 @@ def test_promoted_alpha_pool_default_lookback_and_curated_registry_contract() ->
     assert len(active) == 67
     assert all(m.pinned for m in active)
     assert reg.policy.max_active_models == 67
+    assert reg.policy.max_ensemble_models == 40
     dir_counts: dict[str, int] = {}
     for m in active:
         dir_counts[m.direction] = dir_counts.get(m.direction, 0) + 1
@@ -2338,3 +2345,14 @@ def test_graduation_reports_shadow_models_unisolated_separately() -> None:
     assert res["gate_results"]["concentration"] is False
     assert "shadow_models_unisolated" in res["blocking_reasons"]
     assert "invalid_model_allocation" not in res["blocking_reasons"]
+
+
+def test_cap_counts_only_orthogonal_overflow() -> None:
+    from hl_quant.portfolio.promoted_pool_allocation import prune_correlated_models
+
+    units = {"a": {"BTC": 1}, "b": {"BTC": -1}, "c": {"ETH": 1}, "d": {"ETH": 1}, "e": {"SOL": 1}}
+    kept, stats = prune_correlated_models(units, {}, max_selected=1)
+    expanded, _ = prune_correlated_models(units, {}, max_selected=5)
+    assert kept == expanded[:1] == ["a"]
+    assert stats["pruned_cosine"] == 2
+    assert stats["pruned_cap"] == len(expanded) - len(kept) == 2
