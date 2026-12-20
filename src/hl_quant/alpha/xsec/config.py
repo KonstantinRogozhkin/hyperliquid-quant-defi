@@ -159,6 +159,13 @@ class XSecAlphaConfig:
         return self.maker_fee_bps if self.use_maker_alo else self.taker_fee_bps
 
 
+@dataclass(frozen=True, slots=True)
+class SelectivePAPConfig(XSecAlphaConfig):
+    """Isolate the paper experiment without changing existing config hashes."""
+
+    minor_rotation_edge_cost_ratio: float = 1.0
+
+
 def default_rl_alpha_ensemble_config() -> XSecAlphaConfig:
     """Live-calibrated config upgrading ``xsec_alpha_paper`` to the 4-champion neutral alpha ensemble."""
     return XSecAlphaConfig(
