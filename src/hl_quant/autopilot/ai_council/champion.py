@@ -213,6 +213,8 @@ def _evaluate_candidate(
         return None, True
     if not bool(doc.get("safety_passed", False)):
         return None, True
+    if str(doc.get("fallback_reason") or "").startswith("provider_error"):
+        return None, True  # its weights are a provider-error HOLD, not the arm's own decision
     valid_until = as_int(doc.get("valid_until_ms"), 0)
     if now_ms > 0 and valid_until <= now_ms:
         return None, True
