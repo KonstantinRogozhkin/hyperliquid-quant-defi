@@ -79,3 +79,31 @@ def test_beating_a_losing_control_is_insufficient_if_below_tier0_or_higher_delta
     assert report["comparisons"][ARMS[1]]["excess_vs_tier0_usd"] < 0
     assert not report["comparisons"][ARMS[2]]["risk_no_worse"]
     assert not any(m["evidence_sufficient"] for m in report["comparisons"].values())
+
+
+def test_trailing_transfer_reasons_reconcile_across_epochs():
+    from hl_quant.autopilot.portfolios.v3_lab import transfer_costs
+
+    ticks = _ticks(5).iloc[:6].copy()
+    ticks.loc[2:, "config_hash"] = "updated"
+    ticks.loc[3:, "config_hash"] = "risk"
+    transfers = pd.DataFrame(
+        {
+            "tick_ms": ticks.tick_ms,
+            "reason": ["", "", "", "paper_risk_budget", "", ""],
+            "trigger_reason": ["", "", "regime_shift", "regime_shift", "drift_band_breach", "regime_shift"],
+        }
+    )
+    now = int(ticks.tick_ms.iloc[-1])
+    costs = transfer_costs(ticks, pd.concat([transfers, transfers]), now)
+    day = costs["1"]
+    assert day["ticks"] == 4
+    assert day["physical_by_reason_usd"] == pytest.approx(
+        dict(config_transition=0.3, protective=0.3, drift=0.3, regime_shift=0.3, unclassified=0)
+    )
+    week = costs["7"]
+    assert week["physical_by_reason_usd"]["unclassified"] == pytest.approx(0.6)
+    assert sum(week["physical_by_reason_usd"].values()) + week["overlay_usd"] == pytest.approx(3.0)
+    ticks.loc[5, "rebalance_cost_usd"] = np.nan
+    assert transfer_costs(ticks, pd.DataFrame(), now)["1"]["physical_by_reason_usd"] is None
+    assert transfer_costs(ticks, pd.DataFrame(), now + 2 * DAY_MS)["1"]["ticks"] == 0

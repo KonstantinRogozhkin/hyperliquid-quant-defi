@@ -19,7 +19,7 @@ from hl_quant.autopilot.portfolios.excess import (
     score_excess,
 )
 from hl_quant.autopilot.risk_budget import DAY_MS
-from hl_quant.common.portfolio_store import portfolio_store
+from hl_quant.common.portfolio_store import PRIMARY_ID, portfolio_store
 
 CONTROL = "lab_v3_control"
 ARMS = (CONTROL, "lab_v3_half_overlay", "lab_v3_funding_vr")
@@ -119,5 +119,62 @@ def compare_lab(ledgers: dict[str, pd.DataFrame], now_ms: int) -> dict[str, Any]
     return report
 
 
+def transfer_costs(ticks: pd.DataFrame, transfers: pd.DataFrame, now_ms: int) -> dict[str, Any]:
+    """Trailing costs across epochs. Attribute the ledger charge once, even if transfer rows repeat."""
+    frame = ticks[ticks.tick_ms <= now_ms].sort_values("tick_ms", kind="stable").drop_duplicates("tick_ms", keep="last")
+    frame = frame.reindex(columns=["tick_ms", "config_hash", "rebalance_cost_usd", "overlay_rebal_cost_usd"])
+    previous = frame.config_hash.shift()
+    changed = previous.notna() & frame.config_hash.notna() & previous.ne(frame.config_hash)
+    labels: dict[int, str] = {}
+    if {"tick_ms", "reason", "trigger_reason"} <= set(transfers):
+        for row in transfers.dropna(subset=["tick_ms"]).drop_duplicates("tick_ms", keep="last").to_dict("records"):
+            trigger = str(row["trigger_reason"])
+            if trigger == "hard_limit_breach" or str(row["reason"]) in {"paper_risk_budget", "hard_limit_breach"}:
+                labels[int(row["tick_ms"])] = "protective"
+            elif trigger == "regime_shift":
+                labels[int(row["tick_ms"])] = "regime_shift"
+            elif trigger == "drift_band_breach":
+                labels[int(row["tick_ms"])] = "drift"
+    # A config transition is an observed coincidence, not proof of the cause of a transfer.
+    reason = frame.tick_ms.map(labels).astype("string").fillna("unclassified")
+    reason = reason.mask(changed & reason.ne("protective"), "config_transition")
+    physical = frame.rebalance_cost_usd - frame.overlay_rebal_cost_usd
+    out = {}
+    for days in (1, 7, 30):
+        take = frame.tick_ms > now_ms - days * DAY_MS
+        values = physical[take]
+        overlay = frame.overlay_rebal_cost_usd[take]
+        valid = bool(
+            len(values)
+            and np.isfinite(values).all()
+            and (values >= 0).all()
+            and np.isfinite(overlay).all()
+            and (overlay >= 0).all()
+        )
+        out[str(days)] = {
+            "ticks": int(take.sum()),
+            "first_ms": int(frame.tick_ms[take].iloc[0]) if take.any() else None,
+            "last_ms": int(frame.tick_ms[take].iloc[-1]) if take.any() else None,
+            "overlay_usd": float(overlay.sum()) if valid else None,
+            "physical_by_reason_usd": {
+                k: float(values[reason[take] == k].sum())
+                for k in ("config_transition", "protective", "regime_shift", "drift", "unclassified")
+            }
+            if valid
+            else None,
+        }
+    return out
+
+
 def lab_report(data_root: Path, now_ms: int) -> dict[str, Any]:
-    return compare_lab({pid: pd.read_parquet(portfolio_store(data_root, pid).ticks) for pid in ARMS}, now_ms)
+    ledgers = {pid: pd.read_parquet(portfolio_store(data_root, pid).ticks) for pid in ARMS}
+    report = compare_lab(ledgers, now_ms)
+    primary = portfolio_store(data_root).ticks
+    if primary.exists():
+        ledgers[PRIMARY_ID] = pd.read_parquet(primary)
+    report["trailing_transfers"] = {}
+    for pid, ticks in ledgers.items():
+        path = portfolio_store(data_root, pid).rebalances
+        transfers = pd.read_parquet(path) if path.exists() else pd.DataFrame()
+        report["trailing_transfers"][pid] = transfer_costs(ticks, transfers, now_ms)
+    return report
