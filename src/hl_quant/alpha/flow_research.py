@@ -57,7 +57,8 @@ def _bars(frame: pd.DataFrame, fields: list[str]) -> pd.DataFrame:
     if frame.duplicated(["ts_ms"]).any():
         raise ValueError("duplicate coin/venue bar")
     data = frame.set_index("ts_ms")[fields].sort_index().astype(float)
-    valid = np.isfinite(data).all(axis=1) & (data >= 0).all(axis=1) & (data.close > 0)
+    values = data.to_numpy(dtype=float)
+    valid = np.isfinite(values).all(axis=1) & (values >= 0).all(axis=1) & (data.close.to_numpy(dtype=float) > 0)
     return data.loc[valid]
 
 
