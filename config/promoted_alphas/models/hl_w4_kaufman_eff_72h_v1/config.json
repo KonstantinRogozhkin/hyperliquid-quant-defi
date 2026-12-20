@@ -1,0 +1,13 @@
+{
+  "deadband": 0.08,
+  "ema_alpha": 0.12,
+  "max_w": 0.18,
+  "min_assets": 8,
+  "q_frac": 0.25,
+  "q_mode": "hard",
+  "rebal_h": 24,
+  "sign": -1.0,
+  "target_gross": 0.92,
+  "vol_pow": 0.0,
+  "window_hours": 72
+}

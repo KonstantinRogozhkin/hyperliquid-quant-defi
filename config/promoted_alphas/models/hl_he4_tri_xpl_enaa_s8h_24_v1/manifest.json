@@ -1,0 +1,20 @@
+{
+  "code_sha256": "965e79cfe9ea3e01fa78a5ebcdc693b1cd371d7350322b8e02e0b2582280bfb7",
+  "direction": "w4_tri_xpl_enaaave_s8h",
+  "metrics": {
+    "btc_corr": -0.026,
+    "fwd_7d_sharpe": 4.595,
+    "novelty_deg": 75.5,
+    "oou_stressed_sharpe": 4.595,
+    "t0_lag1h_sharpe": 4.68,
+    "t0_stressed_sharpe": 4.595
+  },
+  "name": "hl_he4_tri_xpl_enaa_s8h_24_v1",
+  "pinned": true,
+  "promoted_at_utc": "2026-12-20T00:15:00Z",
+  "public_id": "hl_he4_tri_xpl_enaa_s8h_24_v1",
+  "stage_verified": "hl_90d_bybit85_passed",
+  "status": "active",
+  "tier": "shadow",
+  "venue_mode": "hl_single_venue"
+}

@@ -1,0 +1,20 @@
+{
+  "code_sha256": "ee4f5bb035f70437bd1da2a1b1dba24273192fcedc0216522d58d6ab5d985647",
+  "direction": "w4_bask_meme_enauni_hcl",
+  "metrics": {
+    "btc_corr": -0.015,
+    "fwd_7d_sharpe": 5.83,
+    "novelty_deg": 75.5,
+    "oou_stressed_sharpe": 5.83,
+    "t0_lag1h_sharpe": 5.989,
+    "t0_stressed_sharpe": 5.83
+  },
+  "name": "hl_he4_bk_dgkp_enun_hcl_24_v1",
+  "pinned": true,
+  "promoted_at_utc": "2026-12-20T00:15:00Z",
+  "public_id": "hl_he4_bk_dgkp_enun_hcl_24_v1",
+  "stage_verified": "hl_90d_bybit85_passed",
+  "status": "active",
+  "tier": "shadow",
+  "venue_mode": "hl_single_venue"
+}

@@ -1,0 +1,20 @@
+{
+  "code_sha256": "6736aff01653823ae8ba7540e8ce87cb8a36d8ea1ef619235b0ea566d889e253",
+  "direction": "w4_kaufman_resid_eff",
+  "metrics": {
+    "btc_corr": -0.034,
+    "fwd_7d_sharpe": 4.705,
+    "novelty_deg": 75.5,
+    "oou_stressed_sharpe": 4.705,
+    "t0_lag1h_sharpe": 5.376,
+    "t0_stressed_sharpe": 5.405
+  },
+  "name": "hl_w4_kaufman_eff_72h_v1",
+  "pinned": true,
+  "promoted_at_utc": "2026-12-20T00:15:00Z",
+  "public_id": "hl_w4_kaufman_eff_72h_v1",
+  "stage_verified": "hl_90d_oou43_bybit85_passed",
+  "status": "active",
+  "tier": "shadow",
+  "venue_mode": "hl_single_venue"
+}

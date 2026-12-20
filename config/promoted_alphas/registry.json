@@ -1,5 +1,5 @@
 {
-  "last_replenished_date_utc": "2026-12-19",
+  "last_replenished_date_utc": "2026-12-20",
   "models": [
     {
       "code_sha256": "58b8e48138a5ac402f96069e59b3b761b857361594b777b0fc119824d536f01a",
@@ -4253,6 +4253,326 @@
       "status": "active",
       "tier": "shadow",
       "venue_mode": "hl_single_venue"
+    },
+    {
+      "code_sha256": "f9569a790fe49fa08f1d5c66059952463095469f9e5d5f336b1968023ed9b47f",
+      "direction": "w4_bask_enauni_hypesui_idvr",
+      "metrics": {
+        "btc_corr": -0.05,
+        "fwd_7d_sharpe": 5.156,
+        "novelty_deg": 75.5,
+        "oou_stressed_sharpe": 5.156,
+        "t0_lag1h_sharpe": 5.269,
+        "t0_stressed_sharpe": 5.156
+      },
+      "name": "hl_he4_bk_enun_hysu_idvr_48_v1",
+      "pinned": true,
+      "promoted_at_utc": "2026-12-20T00:15:00Z",
+      "public_id": "hl_he4_bk_enun_hysu_idvr_48_v1",
+      "stage_verified": "hl_90d_bybit85_passed",
+      "status": "active",
+      "tier": "shadow",
+      "venue_mode": "hl_single_venue"
+    },
+    {
+      "code_sha256": "6ec1277beba89c9dcb21e63eee303ebb974743eae5b9e09460b215904925e344",
+      "direction": "w4_tri_wld_monxpl_rsvov",
+      "metrics": {
+        "btc_corr": -0.007,
+        "fwd_7d_sharpe": 5.177,
+        "novelty_deg": 75.5,
+        "oou_stressed_sharpe": 5.177,
+        "t0_lag1h_sharpe": 5.256,
+        "t0_stressed_sharpe": 5.177
+      },
+      "name": "hl_he4_tri_wld_mnxp_rsv_24_v1",
+      "pinned": true,
+      "promoted_at_utc": "2026-12-20T00:15:00Z",
+      "public_id": "hl_he4_tri_wld_mnxp_rsv_24_v1",
+      "stage_verified": "hl_90d_bybit85_passed",
+      "status": "active",
+      "tier": "shadow",
+      "venue_mode": "hl_single_venue"
+    },
+    {
+      "code_sha256": "ee4f5bb035f70437bd1da2a1b1dba24273192fcedc0216522d58d6ab5d985647",
+      "direction": "w4_bask_meme_enauni_hcl",
+      "metrics": {
+        "btc_corr": -0.015,
+        "fwd_7d_sharpe": 5.83,
+        "novelty_deg": 75.5,
+        "oou_stressed_sharpe": 5.83,
+        "t0_lag1h_sharpe": 5.989,
+        "t0_stressed_sharpe": 5.83
+      },
+      "name": "hl_he4_bk_dgkp_enun_hcl_24_v1",
+      "pinned": true,
+      "promoted_at_utc": "2026-12-20T00:15:00Z",
+      "public_id": "hl_he4_bk_dgkp_enun_hcl_24_v1",
+      "stage_verified": "hl_90d_bybit85_passed",
+      "status": "active",
+      "tier": "shadow",
+      "venue_mode": "hl_single_venue"
+    },
+    {
+      "code_sha256": "965e79cfe9ea3e01fa78a5ebcdc693b1cd371d7350322b8e02e0b2582280bfb7",
+      "direction": "w4_tri_xpl_enaaave_s8h",
+      "metrics": {
+        "btc_corr": -0.026,
+        "fwd_7d_sharpe": 4.595,
+        "novelty_deg": 75.5,
+        "oou_stressed_sharpe": 4.595,
+        "t0_lag1h_sharpe": 4.68,
+        "t0_stressed_sharpe": 4.595
+      },
+      "name": "hl_he4_tri_xpl_enaa_s8h_24_v1",
+      "pinned": true,
+      "promoted_at_utc": "2026-12-20T00:15:00Z",
+      "public_id": "hl_he4_tri_xpl_enaa_s8h_24_v1",
+      "stage_verified": "hl_90d_bybit85_passed",
+      "status": "active",
+      "tier": "shadow",
+      "venue_mode": "hl_single_venue"
+    },
+    {
+      "code_sha256": "e7febe7c8e525c6732895e01a15ccf0d2f76dc015abe73ac4b2d6a94552459a4",
+      "direction": "w4_tri_hype_solavax_euas",
+      "metrics": {
+        "btc_corr": 0.019,
+        "fwd_7d_sharpe": 4.397,
+        "novelty_deg": 75.5,
+        "oou_stressed_sharpe": 4.397,
+        "t0_lag1h_sharpe": 4.859,
+        "t0_stressed_sharpe": 4.397
+      },
+      "name": "hl_he4_tri_hyp_soav_eua_48_v1",
+      "pinned": true,
+      "promoted_at_utc": "2026-12-20T00:15:00Z",
+      "public_id": "hl_he4_tri_hyp_soav_eua_48_v1",
+      "stage_verified": "hl_90d_bybit85_passed",
+      "status": "active",
+      "tier": "shadow",
+      "venue_mode": "hl_single_venue"
+    },
+    {
+      "code_sha256": "5fddaa9bb21ee21b894b36bbfae8230e5b5790fdf36f284d8a5cb6fdb2f88224",
+      "direction": "w4_bask_pow_monxpl_bowley",
+      "metrics": {
+        "btc_corr": 0.041,
+        "fwd_7d_sharpe": 4.493,
+        "novelty_deg": 75.5,
+        "oou_stressed_sharpe": 4.493,
+        "t0_lag1h_sharpe": 4.242,
+        "t0_stressed_sharpe": 4.493
+      },
+      "name": "hl_he4_bk_xmze_mnxp_bwl_24_v1",
+      "pinned": true,
+      "promoted_at_utc": "2026-12-20T00:15:00Z",
+      "public_id": "hl_he4_bk_xmze_mnxp_bwl_24_v1",
+      "stage_verified": "hl_90d_bybit85_passed",
+      "status": "active",
+      "tier": "shadow",
+      "venue_mode": "hl_single_venue"
+    },
+    {
+      "code_sha256": "f987e1eaf62ae56bfe9a10c7046838e7f9e58bb36b2ad9a47982271ef3d9f0d4",
+      "direction": "w4_tri_xmr_aavelink_euus",
+      "metrics": {
+        "btc_corr": -0.021,
+        "fwd_7d_sharpe": 3.746,
+        "novelty_deg": 75.5,
+        "oou_stressed_sharpe": 3.746,
+        "t0_lag1h_sharpe": 4.123,
+        "t0_stressed_sharpe": 3.746
+      },
+      "name": "hl_he4_tri_xmr_aaln_euu_48_v1",
+      "pinned": true,
+      "promoted_at_utc": "2026-12-20T00:15:00Z",
+      "public_id": "hl_he4_tri_xmr_aaln_euu_48_v1",
+      "stage_verified": "hl_90d_bybit85_passed",
+      "status": "active",
+      "tier": "shadow",
+      "venue_mode": "hl_single_venue"
+    },
+    {
+      "code_sha256": "9004281d19b8a55311f1162e535dfc1ce3fc1b32b588ce8598615f4c07cd1c5a",
+      "direction": "w4_bask_monstrk_hypesui_cmf",
+      "metrics": {
+        "btc_corr": 0.003,
+        "fwd_7d_sharpe": 3.533,
+        "novelty_deg": 75.5,
+        "oou_stressed_sharpe": 3.533,
+        "t0_lag1h_sharpe": 3.407,
+        "t0_stressed_sharpe": 3.533
+      },
+      "name": "hl_he4_bk_mnst_hysu_cmfx_24_v1",
+      "pinned": true,
+      "promoted_at_utc": "2026-12-20T00:15:00Z",
+      "public_id": "hl_he4_bk_mnst_hysu_cmfx_24_v1",
+      "stage_verified": "hl_90d_bybit85_passed",
+      "status": "active",
+      "tier": "shadow",
+      "venue_mode": "hl_single_venue"
+    },
+    {
+      "code_sha256": "f6a708750b834257853c8f088297246af1110e7e5ffa6a8bd16aacca51d17f22",
+      "direction": "w4_mfb2f_enauni_vwap",
+      "metrics": {
+        "btc_corr": -0.032,
+        "fwd_7d_sharpe": 3.418,
+        "novelty_deg": 75.5,
+        "oou_stressed_sharpe": 3.418,
+        "t0_lag1h_sharpe": 3.52,
+        "t0_stressed_sharpe": 3.418
+      },
+      "name": "hl_he4_mf2_enun_vwap_24_v1",
+      "pinned": true,
+      "promoted_at_utc": "2026-12-20T00:15:00Z",
+      "public_id": "hl_he4_mf2_enun_vwap_24_v1",
+      "stage_verified": "hl_90d_bybit85_passed",
+      "status": "active",
+      "tier": "shadow",
+      "venue_mode": "hl_single_venue"
+    },
+    {
+      "code_sha256": "7205a1c2f29af13359440880a91530fc25a40c0bb7cc38d957782a9c5ded1963",
+      "direction": "w4_mfb3f_suinear_whalecv",
+      "metrics": {
+        "btc_corr": -0.01,
+        "fwd_7d_sharpe": 3.569,
+        "novelty_deg": 75.5,
+        "oou_stressed_sharpe": 3.569,
+        "t0_lag1h_sharpe": 3.547,
+        "t0_stressed_sharpe": 3.569
+      },
+      "name": "hl_he4_mf3_sune_whcv_24_v1",
+      "pinned": true,
+      "promoted_at_utc": "2026-12-20T00:15:00Z",
+      "public_id": "hl_he4_mf3_sune_whcv_24_v1",
+      "stage_verified": "hl_90d_bybit85_passed",
+      "status": "active",
+      "tier": "shadow",
+      "venue_mode": "hl_single_venue"
+    },
+    {
+      "code_sha256": "3a4fa72fb3aad2f8501740d5d9f729692a94e449990a83e84e82078eb585c71b",
+      "direction": "w4_dprem_wick_asym",
+      "metrics": {
+        "btc_corr": 0.075,
+        "fwd_7d_sharpe": 4.946,
+        "novelty_deg": 75.5,
+        "oou_stressed_sharpe": 4.946,
+        "t0_lag1h_sharpe": 4.452,
+        "t0_stressed_sharpe": 4.629
+      },
+      "name": "hl_w4_dprem_wickasym_504_v1",
+      "pinned": true,
+      "promoted_at_utc": "2026-12-20T00:15:00Z",
+      "public_id": "hl_w4_dprem_wickasym_504_v1",
+      "stage_verified": "hl_90d_oou43_passed",
+      "status": "active",
+      "tier": "shadow",
+      "venue_mode": "hl_single_venue"
+    },
+    {
+      "code_sha256": "3b1058956061a23011eb147d7ad3de9377e16ad920210e168f11775ab433c76e",
+      "direction": "w4_drate_candle_body",
+      "metrics": {
+        "btc_corr": -0.008,
+        "fwd_7d_sharpe": 1.954,
+        "novelty_deg": 75.5,
+        "oou_stressed_sharpe": 1.954,
+        "t0_lag1h_sharpe": 4.033,
+        "t0_stressed_sharpe": 4.094
+      },
+      "name": "hl_w4_drate_body_336_v1",
+      "pinned": true,
+      "promoted_at_utc": "2026-12-20T00:15:00Z",
+      "public_id": "hl_w4_drate_body_336_v1",
+      "stage_verified": "hl_90d_oou43_passed",
+      "status": "active",
+      "tier": "shadow",
+      "venue_mode": "hl_single_venue"
+    },
+    {
+      "code_sha256": "9cc1f763a9d9159e2b23c598471e92e4f12d1498e193114d59271c4b4270d747",
+      "direction": "w4_dprem_lag1_body",
+      "metrics": {
+        "btc_corr": 0.047,
+        "fwd_7d_sharpe": 1.648,
+        "novelty_deg": 75.5,
+        "oou_stressed_sharpe": 1.648,
+        "t0_lag1h_sharpe": 3.388,
+        "t0_stressed_sharpe": 3.507
+      },
+      "name": "hl_w4_dpreml1_body_504_v1",
+      "pinned": true,
+      "promoted_at_utc": "2026-12-20T00:15:00Z",
+      "public_id": "hl_w4_dpreml1_body_504_v1",
+      "stage_verified": "hl_90d_oou43_passed",
+      "status": "active",
+      "tier": "shadow",
+      "venue_mode": "hl_single_venue"
+    },
+    {
+      "code_sha256": "f7f1088ec8e5c4659d2dddfd4a3f9c4083b20e36f0c5d7d19ad97421cd63d909",
+      "direction": "w4_dprem_lag1_range",
+      "metrics": {
+        "btc_corr": -0.009,
+        "fwd_7d_sharpe": 4.503,
+        "novelty_deg": 75.5,
+        "oou_stressed_sharpe": 4.503,
+        "t0_lag1h_sharpe": 3.075,
+        "t0_stressed_sharpe": 3.205
+      },
+      "name": "hl_w4_dpreml1_rng_336_v1",
+      "pinned": true,
+      "promoted_at_utc": "2026-12-20T00:15:00Z",
+      "public_id": "hl_w4_dpreml1_rng_336_v1",
+      "stage_verified": "hl_90d_oou43_passed",
+      "status": "active",
+      "tier": "shadow",
+      "venue_mode": "hl_single_venue"
+    },
+    {
+      "code_sha256": "6736aff01653823ae8ba7540e8ce87cb8a36d8ea1ef619235b0ea566d889e253",
+      "direction": "w4_kaufman_resid_eff",
+      "metrics": {
+        "btc_corr": -0.034,
+        "fwd_7d_sharpe": 4.705,
+        "novelty_deg": 75.5,
+        "oou_stressed_sharpe": 4.705,
+        "t0_lag1h_sharpe": 5.376,
+        "t0_stressed_sharpe": 5.405
+      },
+      "name": "hl_w4_kaufman_eff_72h_v1",
+      "pinned": true,
+      "promoted_at_utc": "2026-12-20T00:15:00Z",
+      "public_id": "hl_w4_kaufman_eff_72h_v1",
+      "stage_verified": "hl_90d_oou43_bybit85_passed",
+      "status": "active",
+      "tier": "shadow",
+      "venue_mode": "hl_single_venue"
+    },
+    {
+      "code_sha256": "b142ff8a4ba8b76c296f282c230a4193c69bfad51e9b6cdb9ba230ec5133e77b",
+      "direction": "w4_funding_return_elast",
+      "metrics": {
+        "btc_corr": -0.051,
+        "fwd_7d_sharpe": 2.316,
+        "novelty_deg": 75.5,
+        "oou_stressed_sharpe": 2.316,
+        "t0_lag1h_sharpe": 5.388,
+        "t0_stressed_sharpe": 5.336
+      },
+      "name": "hl_w4_fund_elast_6h_240h_v1",
+      "pinned": true,
+      "promoted_at_utc": "2026-12-20T00:15:00Z",
+      "public_id": "hl_w4_fund_elast_6h_240h_v1",
+      "stage_verified": "hl_90d_oou43_bybit85_passed",
+      "status": "active",
+      "tier": "shadow",
+      "venue_mode": "hl_single_venue"
     }
   ],
   "policy": {
@@ -4264,7 +4584,7 @@
     "live_promote_sandbox_max_dd_pct": 5.0,
     "live_promote_sandbox_min_hours": 168,
     "live_promote_sandbox_min_sharpe": 0.5,
-    "max_active_models": 51,
+    "max_active_models": 67,
     "max_single_model_share": 0.25,
     "per_model_timeout_seconds": 15.0,
     "quarantine_max_abs_btc_corr": 0.28,
@@ -4275,5 +4595,5 @@
     "total_eval_budget_seconds": 180.0
   },
   "schema": "hl_promoted_alpha_registry_v1",
-  "updated_at_utc": "2026-12-19T23:15:00Z"
+  "updated_at_utc": "2026-12-20T00:15:00Z"
 }

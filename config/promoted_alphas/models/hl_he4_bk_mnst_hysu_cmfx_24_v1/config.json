@@ -1,0 +1,20 @@
+{
+  "beta_hours": 336,
+  "deadband": 0.08,
+  "ema_alpha": 0.2,
+  "leg_a": [
+    "MON",
+    "STRK"
+  ],
+  "leg_b": [
+    "HYPE",
+    "SUI"
+  ],
+  "max_abs_u": 0.3,
+  "norm_hours": 336,
+  "pos_mode": "tanh",
+  "rebal_h": 24,
+  "scale": 0.8,
+  "sign": 1.0,
+  "smooth_hours": 12
+}
