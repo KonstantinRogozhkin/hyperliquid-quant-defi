@@ -15,7 +15,7 @@ class HlpFlowLiqConfig:
     """Risk-bounded configuration for dollar-neutral HLP inventory + liq-wall alpha."""
 
     starting_capital_usd: float = 50_000.0
-    target_gross_leverage: float = 1.2
+    target_gross_leverage: float = 1.6
     max_single_weight: float = 0.12
     min_day_vol_usd: float = 10_000_000.0
     min_oi_usd: float = 8_000_000.0

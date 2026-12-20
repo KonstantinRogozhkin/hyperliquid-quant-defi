@@ -479,6 +479,12 @@ PORTABLE_ALPHA_ELIGIBLE_SLEEVES: tuple[str, ...] = (
     "promoted_alpha_pool_paper",
     "cex_dex_paper",
     "micro_alpha_paper",
+    "options_vrp_paper",
+    "hip3_equity_rv_paper",
+    "hip3_tradfi_mm_paper",
+    "cex_dex_basis_paper",
+    "crowding_fade_paper",
+    "hlp_flow_liq_paper",
 )
 
 
@@ -493,6 +499,12 @@ _PORTABLE_ALPHA_VOL_FLOOR_PCT: dict[str, float] = {
     "micro_alpha_paper": 4.0,
     "crisis_cta": 12.0,
     "cex_dex_paper": 1.8,
+    "options_vrp_paper": 5.5,
+    "hip3_equity_rv_paper": 6.5,
+    "hip3_tradfi_mm_paper": 5.5,
+    "cex_dex_basis_paper": 3.5,
+    "crowding_fade_paper": 7.5,
+    "hlp_flow_liq_paper": 6.0,
     "hyperevm_yield_stack": 1.2,
     "hlp_savings_reserve": 2.5,
 }

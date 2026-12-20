@@ -129,7 +129,9 @@ class PaperRiskPolicy:
             sleeve_dd_stop_pct=cfg.sleeve_dd_stop_pct * self.sleeve_dd_scale,
             # An overlay stays disabled unless the portfolio policy explicitly grants a bounded cap.
             enable_portable_alpha_overlay=pa_enabled,
-            max_portable_alpha_overlay_weight=min(cfg.max_portable_alpha_overlay_weight, pa_cap) if pa_enabled else 0.0,
+            max_portable_alpha_overlay_weight=(
+                (pa_cap if override else min(cfg.max_portable_alpha_overlay_weight, pa_cap)) if pa_enabled else 0.0
+            ),
             portable_alpha_rebal_deadband_pct=cfg.portable_alpha_rebal_deadband_pct if pa_enabled else 0.0,
         )
 

@@ -1,0 +1,60 @@
+id: v5_target_30
+name: "Shadow V5 · Target 30% APR (Vol-Target Sharpe)"
+runner: virtual
+enabled: true
+description: >
+  Shadow V5 challenger targeting ~30% net APR inside existing SAFETY_CEILINGS:
+  25% HyperEVM Yield Stack core, 3% Tier-0 floor, 72% active Vol-Target Sharpe
+  allocation across 9 live + orthogonal sleeves, and 25% Portable Alpha Overlay.
+risk_profile: neutral
+limits:
+  xs_cap: 0.45
+  cta_cap: 0.02
+  coin_cap: 0.035
+  net_delta_cap: 0.03
+  freeze_loss: 0.004
+  defensive_loss: 0.008
+  defensive_drawdown: 0.025
+  sleeve_dd_scale: 3.0
+  override_config_caps: true
+  cta_below_reserve_exit: true
+  portable_alpha_overlay_cap: 0.25
+allocator:
+  type: vol_target_sharpe
+  name: v5_target_30
+  params:
+    allow_shadow_sleeves: true
+    core:
+      hyperevm_yield_stack: 0.25
+    reserve_floor: 0.03
+    active_budget: 0.72
+    max_sleeve_weight: 0.30
+    target_ann_vol_pct: 9.5
+    vol_floor_pct: 2.0
+    min_vol_scale: 0.25
+    sharpe_blend: 0.50
+    min_history_days: 7
+    lookback_days: 45
+    mean_shrink_days: 21
+    incubation_weight: 0.05
+    prior_weights:
+      promoted_alpha_pool_paper: 0.28
+      cex_dex_paper: 0.08
+      micro_alpha_paper: 0.08
+      hip3_tradfi_mm_paper: 0.07
+      hip3_equity_rv_paper: 0.07
+      options_vrp_paper: 0.05
+      cex_dex_basis_paper: 0.04
+      hlp_flow_liq_paper: 0.03
+      crowding_fade_paper: 0.02
+selection:
+  allowed:
+    - cex_dex_paper
+    - micro_alpha_paper
+    - promoted_alpha_pool_paper
+    - options_vrp_paper
+    - hip3_tradfi_mm_paper
+    - hip3_equity_rv_paper
+    - cex_dex_basis_paper
+    - crowding_fade_paper
+    - hlp_flow_liq_paper

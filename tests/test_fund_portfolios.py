@@ -88,8 +88,8 @@ def test_repo_portfolios_load_with_the_live_fund_as_primary() -> None:
     for f in dc_fields(PaperRiskPolicy):
         assert getattr(astra.policy, f.name) == getattr(primary.policy, f.name), f.name
     for spec in specs.values():
-        if spec.cohort is not None or spec.is_primary or spec.id in {"astra_v3_tilt", "v4_ortho_2x"}:
-            continue  # forward-trial arms, live V3 primary, and V3 challenger keep their own configured limits
+        if spec.cohort is not None or spec.is_primary or spec.id in {"astra_v3_tilt", "v4_ortho_2x", "v5_target_30"}:
+            continue  # forward-trial arms, live V3 primary, and V3/V4/V5 challengers keep their own configured limits
         # Virtual benchmark portfolios of the market-neutral fund keep profile N's limits.
         assert spec.policy is not None
         assert spec.policy.net_delta_cap == NEUTRAL.net_delta_cap
@@ -481,3 +481,39 @@ def test_portfolio_detail_route_serves_every_fund_portfolio(tmp_path: Path, monk
         assert client.get(f"/api/v1/portfolios/{missing}").status_code == 404, missing
     # The live overlay route keeps its own path.
     assert client.get("/api/v1/portfolios/live").status_code == 200
+
+
+def test_v5_target_30_respects_safety_ceilings_and_unlocks_overlay_and_ortho_collateral() -> None:
+    """Shadow V5 stays within SAFETY_CEILINGS, unlocks 25% overlay with override_config_caps, and includes 6 ortho sleeves."""
+    from hl_quant.autopilot.config import PORTABLE_ALPHA_ELIGIBLE_SLEEVES, AutopilotConfig
+    from hl_quant.autopilot.risk_budget import SAFETY_CEILINGS, PaperRiskPolicy
+    from hl_quant.hl_capital_efficiency import CEX_MARGIN_SLEEVES, HYPERCORE_MARGIN_SLEEVES
+
+    specs = {s.id: s for s in load_portfolio_specs(REPO_CONFIG)}
+    v5 = specs["v5_target_30"]
+    assert v5.enabled and not v5.is_primary and v5.policy is not None
+    assert v5.policy.portable_alpha_overlay_cap == pytest.approx(0.25)
+    assert v5.policy.portable_alpha_overlay_cap <= SAFETY_CEILINGS["portable_alpha_overlay_cap"]
+    assert v5.policy.freeze_loss <= SAFETY_CEILINGS["freeze_loss"]
+    assert v5.policy.defensive_loss <= SAFETY_CEILINGS["defensive_loss"]
+    assert v5.policy.defensive_drawdown <= SAFETY_CEILINGS["defensive_drawdown"]
+    assert v5.policy.sleeve_dd_scale <= SAFETY_CEILINGS["sleeve_dd_scale"]
+
+    base_cfg = AutopilotConfig(max_portable_alpha_overlay_weight=0.15)
+    unlocked = v5.policy.configure(base_cfg)
+    assert unlocked.enable_portable_alpha_overlay is True
+    assert unlocked.max_portable_alpha_overlay_weight == pytest.approx(0.25)
+
+    tight = PaperRiskPolicy(portable_alpha_overlay_cap=0.25, override_config_caps=False).configure(base_cfg)
+    assert tight.max_portable_alpha_overlay_weight == pytest.approx(0.15)
+
+    ortho = {
+        "options_vrp_paper",
+        "hip3_equity_rv_paper",
+        "hip3_tradfi_mm_paper",
+        "cex_dex_basis_paper",
+        "crowding_fade_paper",
+        "hlp_flow_liq_paper",
+    }
+    assert ortho.issubset(set(PORTABLE_ALPHA_ELIGIBLE_SLEEVES))
+    assert ortho.issubset(HYPERCORE_MARGIN_SLEEVES | CEX_MARGIN_SLEEVES)
