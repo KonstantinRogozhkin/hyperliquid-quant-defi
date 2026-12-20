@@ -1,0 +1,20 @@
+{
+  "code_sha256": "f7f1088ec8e5c4659d2dddfd4a3f9c4083b20e36f0c5d7d19ad97421cd63d909",
+  "direction": "w4_dprem_lag1_range",
+  "metrics": {
+    "btc_corr": -0.009,
+    "fwd_7d_sharpe": 4.503,
+    "novelty_deg": 75.5,
+    "oou_stressed_sharpe": 4.503,
+    "t0_lag1h_sharpe": 3.075,
+    "t0_stressed_sharpe": 3.205
+  },
+  "name": "hl_w4_dpreml1_rng_336_v1",
+  "pinned": true,
+  "promoted_at_utc": "2026-12-20T00:15:00Z",
+  "public_id": "hl_w4_dpreml1_rng_336_v1",
+  "stage_verified": "hl_90d_oou43_passed",
+  "status": "active",
+  "tier": "shadow",
+  "venue_mode": "hl_single_venue"
+}

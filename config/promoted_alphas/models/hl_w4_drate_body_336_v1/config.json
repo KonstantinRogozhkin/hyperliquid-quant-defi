@@ -1,0 +1,11 @@
+{
+  "deadband": 0.15,
+  "ema_alpha": 0.012,
+  "max_w": 0.18,
+  "qonly": false,
+  "rebal_h": 24,
+  "sign": 1.0,
+  "target_gross": 0.98,
+  "vol_pow": 0.15,
+  "window_hours": 336
+}

@@ -2111,13 +2111,13 @@ def test_promoted_alpha_pool_default_lookback_and_curated_registry_contract() ->
     reg = pool.load_promoted_alpha_registry()
     assert reg.integrity_errors == ()
     active = [m for m in reg.models if m.status == "active"]
-    assert len(active) == 51
+    assert len(active) == 67
     assert all(m.pinned for m in active)
-    assert reg.policy.max_active_models == 51
+    assert reg.policy.max_active_models == 67
     dir_counts: dict[str, int] = {}
     for m in active:
         dir_counts[m.direction] = dir_counts.get(m.direction, 0) + 1
-    assert len(dir_counts) >= 45
+    assert len(dir_counts) >= 60
     # Every direction stays well under the 30% direction cap (<= 2 / 51 = 3.9%) so no model is down-weighted
     assert max(dir_counts.values()) <= 2
     live_26 = {
@@ -2158,7 +2158,7 @@ def test_promoted_alpha_pool_95_models_execute_and_are_strictly_causal() -> None
 
     reg = pool.load_promoted_alpha_registry()
     active = [m for m in reg.models if m.status == "active"]
-    assert len(active) == 51
+    assert len(active) == 67
 
     live_24 = (
         "AAVE", "ADA", "ALGO", "AVAX", "BNB", "BTC", "DOGE", "ENA", "ETH", "HYPE",
@@ -2198,12 +2198,12 @@ def test_promoted_alpha_pool_95_models_execute_and_are_strictly_causal() -> None
         )
     )
     elapsed = time.monotonic() - t0
-    assert len(results) == 51
+    assert len(results) == 67
     errors = [(m.public_id, r.error) for m, r in zip(active, results, strict=True) if r.error]
     deferred = [(m.public_id, r.deferred) for m, r in zip(active, results, strict=True) if r.deferred]
     assert errors == [], f"Unexpected sandbox errors: {errors}"
     assert deferred == [], f"Unexpected deferred models: {deferred}"
-    assert elapsed < 120.0, f"51-model dispatch too slow ({elapsed:.1f}s vs 180s budget)"
+    assert elapsed < 120.0, f"67-model dispatch too slow ({elapsed:.1f}s vs 180s budget)"
 
     active_firing = 0
     for m, r in zip(active, results, strict=True):
@@ -2212,8 +2212,8 @@ def test_promoted_alpha_pool_95_models_execute_and_are_strictly_causal() -> None
             assert all(np.isfinite(w) for w in r.weights.values()), m.public_id
             assert abs(sum(r.weights.values())) < 1e-6, m.public_id
             assert abs(sum(abs(w) for w in r.weights.values()) - 1.0) < 1e-5, m.public_id
-    # On 672h market, at least 43 of the 51 models fire active signals simultaneously
-    assert active_firing >= 43, f"Too few models fired active weights: {active_firing}/51"
+    # On 672h market, at least 55 of the 67 models fire active signals simultaneously
+    assert active_firing >= 55, f"Too few models fired active weights: {active_firing}/67"
 
 
 def test_promoted_alpha_pool_default_coin_cap_is_095_pct_nav_safe() -> None:

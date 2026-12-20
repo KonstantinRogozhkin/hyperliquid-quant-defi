@@ -106,6 +106,22 @@ export const DIRECTION_LABELS: Record<string, { en: string; ru: string }> = {
   range_shock_granger_leadlag: { en: "XS Range→Shock Granger", ru: "XS Грейнджер диапазон→шок" },
   donchian_breakout_exhaustion: { en: "XS Donchian Exhaustion", ru: "XS истощение Дончиана" },
   return_sign_flip_runs: { en: "XS Sign-Flip Runs", ru: "XS плавность смены знака" },
+  w4_bask_enauni_hypesui_idvr: { en: "Basket ENA+UNI / HYPE+SUI (IdioVR)", ru: "Корзина ENA+UNI / HYPE+SUI (IdioVR)" },
+  w4_tri_wld_monxpl_rsvov: { en: "Butterfly WLD / MON+XPL (RS VoV)", ru: "Бабочка WLD / MON+XPL (RS VoV)" },
+  w4_bask_meme_enauni_hcl: { en: "Basket Meme / ENA+UNI (H-C/C-L)", ru: "Корзина Meme / ENA+UNI (H-C/C-L)" },
+  w4_tri_xpl_enaaave_s8h: { en: "Butterfly XPL / ENA+AAVE (8h Settle)", ru: "Бабочка XPL / ENA+AAVE (8ч сеттлм.)" },
+  w4_tri_hype_solavax_euas: { en: "Butterfly HYPE / SOL+AVAX (EU-AS)", ru: "Бабочка HYPE / SOL+AVAX (EU-AS)" },
+  w4_bask_pow_monxpl_bowley: { en: "Basket PoW / MON+XPL (Bowley)", ru: "Корзина PoW / MON+XPL (Bowley)" },
+  w4_tri_xmr_aavelink_euus: { en: "Butterfly XMR / AAVE+LINK (EU-US)", ru: "Бабочка XMR / AAVE+LINK (EU-US)" },
+  w4_bask_monstrk_hypesui_cmf: { en: "Basket MON+STRK / HYPE+SUI (CMF)", ru: "Корзина MON+STRK / HYPE+SUI (CMF)" },
+  w4_mfb2f_enauni_vwap: { en: "2F MFB ENA+UNI (VWAP Anchor)", ru: "2F MFB ENA+UNI (якорь VWAP)" },
+  w4_mfb3f_suinear_whalecv: { en: "3F MFB SUI+NEAR (Whale CV)", ru: "3F MFB SUI+NEAR (CV китов)" },
+  w4_dprem_wick_asym: { en: "XS ΔPremium × Wick Asymmetry", ru: "XS Δпремиум × асимметрия теней" },
+  w4_drate_candle_body: { en: "XS ΔFunding × Candle Body", ru: "XS Δфандинг × тело свечи" },
+  w4_dprem_lag1_body: { en: "XS Lag-1 ΔPremium × Body", ru: "XS лаг-1 Δпремиум × тело свечи" },
+  w4_dprem_lag1_range: { en: "XS Lag-1 ΔPremium × Range", ru: "XS лаг-1 Δпремиум × диапазон" },
+  w4_kaufman_resid_eff: { en: "XS Kaufman Resid Efficiency", ru: "XS эффективность пути Кауфмана" },
+  w4_funding_return_elast: { en: "XS 6h Funding-Return Elast.", ru: "XS 6ч эластичность фандинг-доходн." },
 };
 
 export function directionLabel(dir: string, lang: "en" | "ru"): string {
@@ -131,6 +147,7 @@ export function oosStageRank(stageVerified: string): number {
     return 4;
   }
   if (stageVerified === "hl_90d_oou43_bybit85_passed") return 3;
+  if (stageVerified === "hl_90d_bybit85_passed") return 3;
   if (stageVerified === "hl_90d_oou43_passed") return 3;
   if (stageVerified === "forward_14d_passed") return 3;
   if (stageVerified === "forward_7d_passed") return 2;
@@ -143,6 +160,7 @@ export function oosStageShort(stageVerified: string, lang: "en" | "ru"): string 
   if (stageVerified === "multi_era_540d_oou_passed") return lang === "ru" ? "540д OOU ✓" : "540d OOU ✓";
   if (stageVerified === "multi_era_540d_liq5m_passed") return lang === "ru" ? "540д LIQ5M ✓" : "540d LIQ5M ✓";
   if (stageVerified === "hl_90d_oou43_bybit85_passed") return lang === "ru" ? "90д HL+OOU+Bybit ✓" : "90d HL+OOU+Bybit ✓";
+  if (stageVerified === "hl_90d_bybit85_passed") return lang === "ru" ? "90д HL+Bybit ✓" : "90d HL+Bybit ✓";
   if (stageVerified === "hl_90d_oou43_passed") return lang === "ru" ? "90д HL+OOU ✓" : "90d HL+OOU ✓";
   if (stageVerified === "forward_14d_passed") return lang === "ru" ? "14 дней ✓" : "14d check ✓";
   if (stageVerified === "forward_7d_passed") return lang === "ru" ? "7 дней ✓" : "7d check ✓";

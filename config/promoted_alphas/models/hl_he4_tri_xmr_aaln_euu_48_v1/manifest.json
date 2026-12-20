@@ -1,0 +1,20 @@
+{
+  "code_sha256": "f987e1eaf62ae56bfe9a10c7046838e7f9e58bb36b2ad9a47982271ef3d9f0d4",
+  "direction": "w4_tri_xmr_aavelink_euus",
+  "metrics": {
+    "btc_corr": -0.021,
+    "fwd_7d_sharpe": 3.746,
+    "novelty_deg": 75.5,
+    "oou_stressed_sharpe": 3.746,
+    "t0_lag1h_sharpe": 4.123,
+    "t0_stressed_sharpe": 3.746
+  },
+  "name": "hl_he4_tri_xmr_aaln_euu_48_v1",
+  "pinned": true,
+  "promoted_at_utc": "2026-12-20T00:15:00Z",
+  "public_id": "hl_he4_tri_xmr_aaln_euu_48_v1",
+  "stage_verified": "hl_90d_bybit85_passed",
+  "status": "active",
+  "tier": "shadow",
+  "venue_mode": "hl_single_venue"
+}

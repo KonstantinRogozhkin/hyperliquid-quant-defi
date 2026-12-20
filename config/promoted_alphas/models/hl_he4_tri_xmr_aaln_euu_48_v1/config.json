@@ -1,0 +1,19 @@
+{
+  "beta_hours": 336,
+  "deadband": 0.08,
+  "ema_alpha": 0.3,
+  "leg_a": [
+    "XMR"
+  ],
+  "leg_b": [
+    "AAVE",
+    "LINK"
+  ],
+  "max_abs_u": 0.48,
+  "norm_hours": 336,
+  "pos_mode": "sign",
+  "rebal_h": 48,
+  "scale": 0.48,
+  "sign": 1.0,
+  "smooth_hours": 12
+}

@@ -1,0 +1,22 @@
+{
+  "beta_hours": 336,
+  "deadband": 0.08,
+  "ema_alpha": 0.2,
+  "factors": [
+    "BTC",
+    "ETH",
+    "XRP"
+  ],
+  "leg_a": [
+    "SUI",
+    "NEAR"
+  ],
+  "max_abs_u": 0.28,
+  "norm_hours": 336,
+  "pos_mode": "tanh",
+  "rebal_h": 24,
+  "ridge": 0.25,
+  "scale": 0.84,
+  "sign": -1.0,
+  "smooth_hours": 12
+}

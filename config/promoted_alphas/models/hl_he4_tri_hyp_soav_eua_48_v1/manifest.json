@@ -1,0 +1,20 @@
+{
+  "code_sha256": "e7febe7c8e525c6732895e01a15ccf0d2f76dc015abe73ac4b2d6a94552459a4",
+  "direction": "w4_tri_hype_solavax_euas",
+  "metrics": {
+    "btc_corr": 0.019,
+    "fwd_7d_sharpe": 4.397,
+    "novelty_deg": 75.5,
+    "oou_stressed_sharpe": 4.397,
+    "t0_lag1h_sharpe": 4.859,
+    "t0_stressed_sharpe": 4.397
+  },
+  "name": "hl_he4_tri_hyp_soav_eua_48_v1",
+  "pinned": true,
+  "promoted_at_utc": "2026-12-20T00:15:00Z",
+  "public_id": "hl_he4_tri_hyp_soav_eua_48_v1",
+  "stage_verified": "hl_90d_bybit85_passed",
+  "status": "active",
+  "tier": "shadow",
+  "venue_mode": "hl_single_venue"
+}

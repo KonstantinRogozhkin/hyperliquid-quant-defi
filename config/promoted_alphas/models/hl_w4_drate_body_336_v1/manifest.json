@@ -1,0 +1,20 @@
+{
+  "code_sha256": "3b1058956061a23011eb147d7ad3de9377e16ad920210e168f11775ab433c76e",
+  "direction": "w4_drate_candle_body",
+  "metrics": {
+    "btc_corr": -0.008,
+    "fwd_7d_sharpe": 1.954,
+    "novelty_deg": 75.5,
+    "oou_stressed_sharpe": 1.954,
+    "t0_lag1h_sharpe": 4.033,
+    "t0_stressed_sharpe": 4.094
+  },
+  "name": "hl_w4_drate_body_336_v1",
+  "pinned": true,
+  "promoted_at_utc": "2026-12-20T00:15:00Z",
+  "public_id": "hl_w4_drate_body_336_v1",
+  "stage_verified": "hl_90d_oou43_passed",
+  "status": "active",
+  "tier": "shadow",
+  "venue_mode": "hl_single_venue"
+}
