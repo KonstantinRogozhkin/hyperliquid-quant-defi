@@ -57,6 +57,66 @@ def _append_audit(path: Path, record: dict[str, Any]) -> None:
         fh.write(json.dumps(record, ensure_ascii=True, separators=(",", ":")) + "\n")
 
 
+def _packet_summary(packet: Any) -> dict[str, Any]:
+    sleeve_apr_7d: dict[str, float] = {}
+    sleeve_dd: dict[str, float] = {}
+    for s in getattr(packet, "sleeves", ()) or ():
+        w7 = (getattr(s, "windows", {}) or {}).get("7d")
+        if w7 is not None:
+            sleeve_apr_7d[s.sleeve_id] = round(float(getattr(w7, "apr_pct", 0.0)), 3)
+            sleeve_dd[s.sleeve_id] = round(float(getattr(w7, "current_dd_pct", 0.0)), 3)
+    return {
+        "risk_mode": str(getattr(packet, "risk_mode", "normal")),
+        "current_drawdown_pct": round(float(getattr(packet, "current_drawdown_pct", 0.0)), 4),
+        "sleeve_apr_7d": sleeve_apr_7d,
+        "sleeve_dd": sleeve_dd,
+    }
+
+
+def _should_skip_calm_tick(
+    prev_doc: Any,
+    packet: Any,
+    *,
+    now_ms: int,
+    max_silent_hours: float = 24.0,
+) -> bool:
+    """Return True when a valid recent decision can be extended at zero API cost during calm markets."""
+    if not isinstance(prev_doc, dict):
+        return False
+    if not bool(prev_doc.get("safety_passed", False)) or prev_doc.get("fallback_reason"):
+        return False
+    prev_ms = as_int(prev_doc.get("generated_at_ms"), 0)
+    if prev_ms <= 0 or (now_ms - prev_ms) >= int(round(max_silent_hours * 3_600_000.0)):
+        return False
+    if str(getattr(packet, "risk_mode", "normal")) != "normal":
+        return False
+    vrp = getattr(getattr(packet, "cross_structure", None), "btc_dvol_vrp_pct", None)
+    if vrp is not None and float(vrp) < 0.0:
+        return False
+    if float(getattr(packet, "current_drawdown_pct", 0.0)) >= 0.5:
+        return False
+    prev_sum = prev_doc.get("packet_summary")
+    if not isinstance(prev_sum, dict) or prev_sum.get("risk_mode") != "normal":
+        return False
+    cur_sum = _packet_summary(packet)
+    prev_aprs = prev_sum.get("sleeve_apr_7d") or {}
+    prev_dds = prev_sum.get("sleeve_dd") or {}
+    for sid, apr in cur_sum["sleeve_apr_7d"].items():
+        if sid in prev_aprs and abs(apr - float(prev_aprs[sid])) > 5.0:
+            return False
+    for sid, dd in cur_sum["sleeve_dd"].items():
+        if sid in prev_dds and (dd - float(prev_dds[sid])) > 0.5:
+            return False
+    return True
+
+
+def _extend_decision_ttl(data_root: Path, portfolio_id: str, policy: AiDecisionPolicy, prev_doc: dict[str, Any], *, now_ms: int) -> dict[str, Any]:
+    ttl_ms = int(round(max(1.0, policy.decision_ttl_hours) * 3_600_000.0))
+    doc = {**prev_doc, "valid_until_ms": int(now_ms + ttl_ms), "extended_at_ms": int(now_ms)}
+    write_json_atomic(_decision_path(data_root, portfolio_id), doc)
+    return doc
+
+
 def _write_decision(
     data_root: Path,
     portfolio_id: str,
@@ -64,6 +124,7 @@ def _write_decision(
     result: CouncilRunResult,
     *,
     now_ms: int,
+    packet_summary: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     ttl_ms = int(round(max(1.0, policy.decision_ttl_hours) * 3_600_000.0))
     doc: dict[str, Any] = {
@@ -84,6 +145,8 @@ def _write_decision(
         "safety_passed": result.safety_passed,
         "fallback_reason": result.fallback_reason,
     }
+    if packet_summary is not None:
+        doc["packet_summary"] = packet_summary
     write_json_atomic(_decision_path(data_root, portfolio_id), doc)
     _append_audit(_audit_path(data_root, portfolio_id), doc)
     return doc
@@ -210,6 +273,8 @@ def run_ai_council_tick(
 
     with frozen_inputs(data_root, dict(market)) as frozen:
         sleeves = _read_tick_sleeves(frozen, cfg)
+        btc_dvol_val = market.get("btc_dvol") if isinstance(market, dict) else None
+        closes_map_val = market.get("closes_map") if isinstance(market, dict) else None
         spec_packets: dict[str, Any] = {}
         for spec in specs:
             policy = spec.policy
@@ -226,6 +291,8 @@ def run_ai_council_tick(
                 ts_ms=snap_ts_ms,
                 allowed_sleeves=allowed,
                 netting_snapshot=netting_snap if isinstance(netting_snap, dict) else None,
+                btc_dvol=btc_dvol_val,
+                daily_closes=closes_map_val,
             )
         canonical_spec = next(
             (s for s in specs if s.cohort == AI_ARENA_COHORT and s.id in spec_packets),
@@ -242,6 +309,8 @@ def run_ai_council_tick(
                 ts_ms=snap_ts_ms,
                 allowed_sleeves=None,
                 netting_snapshot=netting_snap if isinstance(netting_snap, dict) else None,
+                btc_dvol=btc_dvol_val,
+                daily_closes=closes_map_val,
             )
     episode_path = record_episode_snapshot(data_root, episode_packet, ts_ms=snap_ts_ms)
 
@@ -257,7 +326,9 @@ def run_ai_council_tick(
         write_json_atomic(Path(data_root) / COUNCIL_DIR / "last_run.json", out)
         return out
 
+    event_driven = env_bool("HL_AI_COUNCIL_EVENT_DRIVEN", False)
     solo_cache_by_cohort: dict[str | None, dict[str, CouncilRunResult]] = {}
+    solo_model_trace_by_cohort: dict[str | None, dict[str, tuple[Any, Any]]] = {}
     results: dict[str, Any] = {}
     injected = clients is not None
 
@@ -269,11 +340,17 @@ def run_ai_council_tick(
         if not _is_due(data_root, spec.id, policy.cadence_hours, ts_ms, force):
             results[spec.id] = {"status": "not_due"}
             continue
+        pkt = spec_packets[spec.id]
+        if event_driven and not force:
+            prev_doc = read_json_safe(_decision_path(data_root, spec.id))
+            if isinstance(prev_doc, dict) and _should_skip_calm_tick(prev_doc, pkt, now_ms=ts_ms):
+                _extend_decision_ttl(data_root, spec.id, policy, prev_doc, now_ms=ts_ms)
+                results[spec.id] = {"status": "event_gate_extended", "cost_usd": 0.0}
+                continue
         client = _resolve_client(policy.model_id, eff_clients, injected=injected)
         if client is None:
             results[spec.id] = {"status": "provider_unconfigured", "model_id": policy.model_id}
             continue
-        pkt = spec_packets[spec.id]
         run_res = run_solo(
             pkt,
             client,
@@ -281,7 +358,9 @@ def run_ai_council_tick(
             extra_constraints_note=_bounded_tilt_note(policy),
         )
         solo_cache_by_cohort.setdefault(spec.cohort, {})[spec.id] = run_res
-        _write_decision(data_root, spec.id, policy, run_res, now_ms=ts_ms)
+        if run_res.stages and run_res.safety_passed and not run_res.fallback_reason:
+            solo_model_trace_by_cohort.setdefault(spec.cohort, {})[policy.model_id] = (pkt, run_res.stages[0])
+        _write_decision(data_root, spec.id, policy, run_res, now_ms=ts_ms, packet_summary=_packet_summary(pkt))
         results[spec.id] = {
             "status": "ok",
             "action": run_res.final_decision.action,
@@ -302,6 +381,12 @@ def run_ai_council_tick(
             results[spec.id] = {"status": "not_due"}
             continue
         pkt = spec_packets[spec.id]
+        if event_driven and not force:
+            prev_doc = read_json_safe(_decision_path(data_root, spec.id))
+            if isinstance(prev_doc, dict) and _should_skip_calm_tick(prev_doc, pkt, now_ms=ts_ms):
+                _extend_decision_ttl(data_root, spec.id, policy, prev_doc, now_ms=ts_ms)
+                results[spec.id] = {"status": "event_gate_extended", "cost_usd": 0.0}
+                continue
         if policy.strategy_kind == "median":
             cohort_solos = solo_cache_by_cohort.setdefault(spec.cohort, {})
             if not cohort_solos:
@@ -317,8 +402,27 @@ def run_ai_council_tick(
                 if cli is None:
                     cli = ordered_providers[idx % len(ordered_providers)]
                 stage_clients.append(cli)
-            run_res = run_three_stage_council(pkt, stage_clients[0], stage_clients[1], stage_clients[2])
-        _write_decision(data_root, spec.id, policy, run_res, now_ms=ts_ms)
+            cached_prop = None
+            if policy.stage_models:
+                pair = solo_model_trace_by_cohort.get(spec.cohort, {}).get(policy.stage_models[0])
+                if pair is not None:
+                    solo_pkt, solo_trace = pair
+                    same_ids = [s.sleeve_id for s in solo_pkt.sleeves] == [s.sleeve_id for s in pkt.sleeves]
+                    same_w = same_ids and all(
+                        abs(a.current_weight - b.current_weight) <= 1e-3
+                        for a, b in zip(solo_pkt.sleeves, pkt.sleeves, strict=True)
+                    )
+                    if same_w:
+                        cached_prop = solo_trace
+            run_res = run_three_stage_council(
+                pkt,
+                stage_clients[0],
+                stage_clients[1],
+                stage_clients[2],
+                cached_proposal=cached_prop,
+                fallback_clients=ordered_providers,
+            )
+        _write_decision(data_root, spec.id, policy, run_res, now_ms=ts_ms, packet_summary=_packet_summary(pkt))
         results[spec.id] = {
             "status": "ok",
             "action": run_res.final_decision.action,

@@ -315,6 +315,19 @@ export function AiArenaWorkspace({
                                   {t("blocked", "блок")}
                                 </span>
                               )}
+                              {p.last_fallback_reason?.startsWith("provider_error") && (
+                                <span
+                                  className="badge badge-err"
+                                  style={{ marginLeft: 4 }}
+                                  title={p.last_fallback_reason}
+                                >
+                                  {p.last_fallback_reason.includes(":402")
+                                    ? t("API 402", "API 402")
+                                    : p.last_fallback_reason.includes(":429")
+                                      ? t("API 429", "API 429")
+                                      : t("API err", "API err")}
+                                </span>
+                              )}
                             </>
                           ) : (
                             <span className="muted">—</span>

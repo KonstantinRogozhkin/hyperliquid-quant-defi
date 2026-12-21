@@ -1,0 +1,311 @@
+"""Regression tests for AI Arena P0/P1 fixes and zero-cost Gemini CLI OAuth client."""
+
+from __future__ import annotations
+
+import json
+import math
+from pathlib import Path
+import subprocess
+from typing import Any
+
+import pytest
+import yaml
+
+from hl_quant.autopilot.ai_council import champion, council, gemini_cli, packet, providers, worker
+from hl_quant.autopilot.ai_council.providers import LLMCallResult
+from hl_quant.autopilot.ai_council.tools import QuantToolset
+from hl_quant.autopilot.ai_council.validator import hold_weights
+from hl_quant.autopilot.config import AutopilotConfig
+from hl_quant.autopilot.portfolios.allocators import AiDecisionPolicy
+from hl_quant.autopilot.portfolios.spec import load_portfolio_specs
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+REPO_CONFIG = REPO_ROOT / "config"
+
+
+def _synthetic_btc_closes(days: int = 30, daily_vol_pct: float = 2.0) -> list[float]:
+    px = 90_000.0
+    out = [px]
+    step = daily_vol_pct / 100.0
+    for i in range(days):
+        px *= math.exp(step if i % 2 == 0 else -step)
+        out.append(px)
+    return out
+
+
+def _sample_packet() -> packet.FundStatePacket:
+    sleeves = {
+        "hyperevm_yield_stack": {"active": True},
+        "tier0_lending_reserve": {"active": True, "apr_pct": 7.06},
+        "cex_dex_paper": {"active": True, "expected_net_apr_pct": 11.1, "deployed_frac": 0.9},
+        "micro_alpha_paper": {"active": True, "expected_net_apr_pct": 10.9, "deployed_frac": 0.5},
+        "promoted_alpha_pool_paper": {
+            "active": True,
+            "equity_usd": 49_700.0,
+            "starting_capital_usd": 50_000.0,
+            "active_models": 48,
+            "pool_tick_metrics": {"integrity_ok": True, "active_models": 48, "live_hours": 120.0},
+        },
+    }
+    state = {
+        "net_equity_usd": 250_000.0,
+        "yield_stack_apr_pct": 17.05,
+        "actual_weights": {
+            "hyperevm_yield_stack": 0.45,
+            "tier0_lending_reserve": 0.15,
+            "cex_dex_paper": 0.15,
+            "micro_alpha_paper": 0.05,
+            "promoted_alpha_pool_paper": 0.20,
+        },
+    }
+    return packet.build_fund_state_packet(
+        sleeves=sleeves,
+        state=state,
+        cfg=AutopilotConfig(max_yield_stack_weight=0.55),
+        ts_ms=1_800_000_000_000,
+        btc_dvol=30.0,
+        daily_closes={"BTC": _synthetic_btc_closes()},
+    )
+
+
+def test_packet_exposes_yield_stack_apr_graduation_stage_and_dvol_vrp() -> None:
+    pkt = _sample_packet()
+    by_id = {s.sleeve_id: s for s in pkt.sleeves}
+    assert by_id["hyperevm_yield_stack"].expected_apr_pct == pytest.approx(17.05)
+    assert by_id["tier0_lending_reserve"].expected_apr_pct == pytest.approx(7.06)
+    assert by_id["promoted_alpha_pool_paper"].graduation_stage == "shadow"
+    assert pkt.cross_structure.btc_dvol_vrp_pct is not None
+    assert pkt.cross_structure.btc_dvol_vrp_pct < 0.0
+
+
+def test_packet_yield_stack_apr_falls_back_to_blended_rates() -> None:
+    sleeves = {
+        "hyperevm_yield_stack": {"active": True},
+        "tier0_lending_reserve": {
+            "active": True,
+            "apr_pct": 7.0,
+            "yield_stack_apr_pct": 16.0,
+            "yield_stack_protocol_aprs": {"kinetiq_vk": 18.0, "felix_feusd": 14.0},
+            "yield_stack_issuer_shares": {"kinetiq": 0.5, "felix": 0.5},
+        },
+    }
+    pkt = packet.build_fund_state_packet(
+        sleeves=sleeves,
+        state={"net_equity_usd": 250_000.0, "actual_weights": {"hyperevm_yield_stack": 0.45, "tier0_lending_reserve": 0.55}},
+        cfg=AutopilotConfig(max_yield_stack_weight=0.55),
+        ts_ms=1_800_000_000_000,
+    )
+    by_id = {s.sleeve_id: s for s in pkt.sleeves}
+    assert by_id["hyperevm_yield_stack"].expected_apr_pct > 0.0
+    assert pkt.cross_structure.yield_stack_rates == {"kinetiq_vk": 18.0, "felix_feusd": 14.0}
+    assert pkt.cross_structure.yield_stack_issuers == {"kinetiq": 0.5, "felix": 0.5}
+
+
+def test_gemini_cli_env_scrubbing_and_model_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("GEMINI_API_KEY", "secret-gem")
+    monkeypatch.setenv("GOOGLE_API_KEY", "secret-goog")
+    monkeypatch.setenv("HL_TESTNET_PRIVATE_KEY", "0xdeadbeef")
+    monkeypatch.setenv("HL_AI_COUNCIL_GEMINI_API_KEY", "secret-council")
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "bot123:abc")
+    monkeypatch.setenv("SAFE_KEEP_VAR", "ok")
+
+    clean = gemini_cli.build_scrubbed_gemini_cli_env()
+    for leaked in ("GEMINI_API_KEY", "GOOGLE_API_KEY", "HL_TESTNET_PRIVATE_KEY", "HL_AI_COUNCIL_GEMINI_API_KEY", "TELEGRAM_BOT_TOKEN"):
+        assert leaked not in clean
+    assert clean["NO_BROWSER"] == "true"
+    assert clean["SAFE_KEEP_VAR"] == "ok"
+
+    calls: list[list[str]] = []
+    pkt = _sample_packet()
+    hold_w = hold_weights(pkt)
+
+    def fake_run(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        calls.append(list(argv))
+        assert kwargs["shell"] is False
+        assert kwargs["env"]["NO_BROWSER"] == "true"
+        assert "GEMINI_API_KEY" not in kwargs["env"]
+        if "-m" in argv:
+            return subprocess.CompletedProcess(argv, 1, "", "Model not found: gemini-4-neon")
+        payload = {
+            "response": json.dumps(
+                {
+                    "action": "HOLD",
+                    "target_weights": hold_w,
+                    "confidence": 0.8,
+                    "rationale_summary": "All constraints healthy.",
+                    "risk_flags": [],
+                }
+            ),
+            "stats": {"models": {"gemini-2.5-pro": {"tokens": {"prompt": 120, "candidates": 45, "thoughts": 15}}}},
+        }
+        return subprocess.CompletedProcess(argv, 0, json.dumps(payload), "")
+
+    monkeypatch.setattr(gemini_cli.subprocess, "run", fake_run)
+    cli = gemini_cli.GeminiCliClient("gemini-4-neon", cli_bin="/usr/local/bin/gemini")
+    res = cli.generate_with_tools(
+        system_prompt="sys",
+        user_prompt="usr",
+        toolset=QuantToolset(pkt),
+    )
+    assert len(calls) == 2
+    assert "-m" in calls[0] and "-m" not in calls[1]
+    assert res.error is None
+    assert res.estimated_cost_usd == 0.0
+    assert res.input_tokens == 120
+    assert res.output_tokens == 60
+    assert res.parsed_json["action"] == "HOLD"
+    assert len(res.tool_calls) == 4
+
+
+def test_gemini_backend_selection(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("GEMINI_CLI_HOME", str(tmp_path))
+    monkeypatch.setenv("HL_AI_COUNCIL_GEMINI_API_KEY", "dummy-api-key")
+    monkeypatch.setattr(gemini_cli, "resolve_gemini_cli_bin", lambda: "/usr/local/bin/gemini")
+
+    # auto without oauth_creds.json -> HTTP API client
+    monkeypatch.setenv("HL_AI_COUNCIL_GEMINI_BACKEND", "auto")
+    auto_no_creds = providers.build_client_for_spec("gemini:gemini-4-neon")
+    assert isinstance(auto_no_creds, providers.GeminiClient)
+
+    # auto with oauth_creds.json -> GeminiCliClient
+    creds_dir = tmp_path / ".gemini"
+    creds_dir.mkdir()
+    (creds_dir / "oauth_creds.json").write_text('{"access_token":"tok","refresh_token":"ref"}', encoding="utf-8")
+    auto_with_creds = providers.build_client_for_spec("gemini:gemini-4-neon")
+    assert isinstance(auto_with_creds, gemini_cli.GeminiCliClient)
+
+    # api explicitly forces HTTP client even with oauth_creds.json
+    monkeypatch.setenv("HL_AI_COUNCIL_GEMINI_BACKEND", "api")
+    api_forced = providers.build_client_for_spec("gemini:gemini-4-neon")
+    assert isinstance(api_forced, providers.GeminiClient)
+
+    # cli explicitly forces CLI client
+    monkeypatch.setenv("HL_AI_COUNCIL_GEMINI_BACKEND", "cli")
+    cli_forced = providers.build_client_for_spec("gemini:gemini-4-neon")
+    assert isinstance(cli_forced, gemini_cli.GeminiCliClient)
+
+
+class _SeqClient:
+    def __init__(self, provider: str, model: str, results: list[LLMCallResult]) -> None:
+        self.provider = provider
+        self.model = model
+        self._results = list(results)
+        self.calls = 0
+
+    def generate_with_tools(self, *, system_prompt: str, user_prompt: str, toolset: QuantToolset, max_rounds: int = 12) -> LLMCallResult:
+        del system_prompt, user_prompt, toolset, max_rounds
+        self.calls += 1
+        return self._results.pop(0) if len(self._results) > 1 else self._results[0]
+
+
+def test_council_self_repair_stage1_reuse_and_provider_fallback() -> None:
+    pkt = _sample_packet()
+    hold_w = hold_weights(pkt)
+    bad_step_w = dict(hold_w)
+    bad_step_w["hyperevm_yield_stack"] = 0.20
+    bad_step_w["tier0_lending_reserve"] = 0.40  # 25pp step > 15pp limit
+    good_w = dict(hold_w)
+    good_w["hyperevm_yield_stack"] = 0.40
+    good_w["tier0_lending_reserve"] = 0.20
+
+    repair_cli = _SeqClient(
+        "gpt",
+        "gpt-test",
+        [
+            LLMCallResult(provider="gpt", model="gpt-test", content="", parsed_json={"action": "REBALANCE", "target_weights": bad_step_w, "confidence": 0.7}),
+            LLMCallResult(provider="gpt", model="gpt-test", content="", parsed_json={"action": "REBALANCE", "target_weights": good_w, "confidence": 0.75}),
+        ],
+    )
+    solo = council.run_solo(pkt, repair_cli, role_name="gpt")
+    assert repair_cli.calls == 2
+    assert solo.safety_passed is True
+    assert solo.fallback_reason is None
+    assert "self_repaired" in solo.final_decision.risk_flags
+
+    # Stage 1 cached proposal reuse + fallback client when auditor returns 402
+    proposer = _SeqClient("gpt", "gpt-test", [])
+    bad_auditor = _SeqClient("gemini", "gemini-test", [LLMCallResult(provider="gemini", model="gemini-test", content="", error="HTTPStatusError:402:RESOURCE_EXHAUSTED")])
+    backup = _SeqClient("claude", "claude-test", [LLMCallResult(provider="claude", model="claude-test", content="", parsed_json={"action": "HOLD", "target_weights": hold_w, "confidence": 0.8})])
+    judge = _SeqClient("claude", "claude-test", [LLMCallResult(provider="claude", model="claude-test", content="", parsed_json={"action": "HOLD", "target_weights": hold_w, "confidence": 0.9})])
+
+    res = council.run_three_stage_council(
+        pkt,
+        proposer,
+        bad_auditor,
+        judge,
+        cached_proposal=solo.stages[0],
+        fallback_clients=[bad_auditor, backup],
+    )
+    assert proposer.calls == 0
+    assert res.stages[0].estimated_cost_usd == 0.0
+    assert res.stages[1].provider == "claude"
+    assert res.safety_passed is True
+
+
+def test_champion_ignores_soft_step_violation_but_blocks_critical_violation(tmp_path: Path) -> None:
+    audit_soft = tmp_path / "hl_ai_council" / "decisions" / "soft_arm" / "audit.jsonl"
+    audit_soft.parent.mkdir(parents=True)
+    audit_soft.write_text(
+        json.dumps({"safety_passed": False, "fallback_reason": "safety_violation:step_limit_exceeded:tier0:0.20>0.15"}) + "\n",
+        encoding="utf-8",
+    )
+    assert champion._count_safety_violations(tmp_path, "soft_arm") == 0
+
+    audit_crit = tmp_path / "hl_ai_council" / "decisions" / "crit_arm" / "audit.jsonl"
+    audit_crit.parent.mkdir(parents=True)
+    audit_crit.write_text(
+        json.dumps({"safety_passed": False, "fallback_reason": "safety_violation:quarantined_sleeve_nonzero:stat_arb:0.10"}) + "\n",
+        encoding="utf-8",
+    )
+    assert champion._count_safety_violations(tmp_path, "crit_arm") == 1
+
+
+def test_worker_event_driven_calm_gate() -> None:
+    pkt = _sample_packet()
+    now_ms = 1_800_000_000_000
+    prev = {
+        "safety_passed": True,
+        "fallback_reason": None,
+        "generated_at_ms": now_ms - 6 * 3_600_000,
+        "packet_summary": worker._packet_summary(pkt),
+    }
+    # Negative btc_dvol_vrp_pct must NOT skip
+    assert worker._should_skip_calm_tick(prev, pkt, now_ms=now_ms) is False
+
+    calm_pkt = pkt.model_copy(
+        update={
+            "cross_structure": pkt.cross_structure.model_copy(update={"btc_dvol_vrp_pct": 5.0}),
+        }
+    )
+    prev["packet_summary"] = worker._packet_summary(calm_pkt)
+    assert worker._should_skip_calm_tick(prev, calm_pkt, now_ms=now_ms) is True
+    # Older than 24h forces refresh
+    prev_old = {**prev, "generated_at_ms": now_ms - 25 * 3_600_000}
+    assert worker._should_skip_calm_tick(prev_old, calm_pkt, now_ms=now_ms) is False
+
+
+def test_docker_gemini_cli_privilege_isolation() -> None:
+    compose = yaml.safe_load((REPO_ROOT / "docker-compose.dokploy.yml").read_text(encoding="utf-8"))
+    worker_svc = compose["services"]["worker"]
+    backend_svc = compose["services"]["backend"]
+    market_svc = compose["services"]["market-data"]
+
+    assert "hl-gemini-auth:/home/appuser/.gemini:rw" in worker_svc["volumes"]
+    assert "HL_AI_COUNCIL_GEMINI_BACKEND" in worker_svc["environment"]
+    assert "HL_AI_COUNCIL_EVENT_DRIVEN" in worker_svc["environment"]
+    assert not any("hl-gemini-auth" in str(v) for v in backend_svc.get("volumes", []))
+    assert not any("hl-gemini-auth" in str(v) for v in market_svc.get("volumes", []))
+    assert "hl-gemini-auth" in compose["volumes"]
+
+    df_text = (REPO_ROOT / "docker" / "backend.Dockerfile").read_text(encoding="utf-8")
+    backend_stage = df_text.partition("FROM base AS backend")[2].partition("FROM base AS worker")[0]
+    worker_stage = df_text.partition("FROM base AS worker")[2]
+    assert "gemini-cli" not in backend_stage
+    assert "COPY --from=gemini-cli" in worker_stage
+    assert "USER appuser" in worker_stage
+
+
+def test_ai_arena_specs_still_load_cleanly() -> None:
+    specs = load_portfolio_specs(REPO_CONFIG)
+    ai_specs = [s for s in specs if isinstance(s.policy, AiDecisionPolicy)]
+    assert len(ai_specs) >= 8

@@ -87,6 +87,35 @@ def _base_weights(policy: AiDecisionPolicy) -> dict[str, float]:
     return {"tier0_lending_reserve": 1.0}
 
 
+CRITICAL_SAFETY_VIOLATION_TOKENS: tuple[str, ...] = (
+    "quarantined_sleeve",
+    "active_sleeve_above_cap",
+    "xs_cap_exceeded",
+    "cta_cap_exceeded",
+    "coin_cap_exceeded",
+    "net_delta_cap_exceeded",
+    "min_tier0_violated",
+    "max_yield_stack_exceeded",
+    "lockup_violation",
+    "freeze_mode_risk_increase",
+    "defensive_mode_risk_increase",
+)
+
+SOFT_SAFETY_VIOLATION_TOKENS: tuple[str, ...] = (
+    "step_limit_exceeded",
+    "weights_sum_out_of_bounds",
+)
+
+
+def _is_soft_only_safety_violation(fallback_reason: Any) -> bool:
+    reason = str(fallback_reason or "").strip().lower()
+    if not reason:
+        return False
+    if any(tok in reason for tok in CRITICAL_SAFETY_VIOLATION_TOKENS):
+        return False
+    return any(tok in reason for tok in SOFT_SAFETY_VIOLATION_TOKENS)
+
+
 def _count_safety_violations(data_root: Path, portfolio_id: str) -> int:
     path = _audit_path(data_root, portfolio_id)
     if not path.is_file():
@@ -102,6 +131,8 @@ def _count_safety_violations(data_root: Path, portfolio_id: str) -> int:
             note_degraded(__name__, "read_champion_audit_line", exc)
             continue
         if isinstance(doc, dict) and not bool(doc.get("safety_passed", True)):
+            if _is_soft_only_safety_violation(doc.get("fallback_reason")):
+                continue
             violations += 1
     return violations
 

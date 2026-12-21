@@ -14,6 +14,7 @@ from typing import Any, Literal
 import numpy as np
 from pydantic import BaseModel, ConfigDict, Field
 
+from hl_quant.autopilot.caps import _evaluate_promoted_pool_for_autopilot
 from hl_quant.autopilot.config import SLEEVE_REBALANCE_COST_BPS, AutopilotConfig
 from hl_quant.autopilot.evidence_allocation import _complete_daily_returns
 from hl_quant.autopilot.expected_returns import _select_payback_return_series
@@ -25,9 +26,11 @@ from hl_quant.autopilot.risk_budget import (
     XS,
     PaperRiskPolicy,
 )
+from hl_quant.autopilot.yield_stack import _compute_yield_stack_blended_apr
 from hl_quant.common.io import write_json_atomic
 from hl_quant.common.num import as_float, as_int
 from hl_quant.domain.strategy_registry import STRATEGY_REGISTRY
+from hl_quant.portfolio.dvol_vrp_filter import evaluate_dvol_vrp_scale
 from hl_quant.portfolio.projection import ledoit_wolf_shrink_cov
 
 PACKET_VERSION = "1.0"
@@ -149,6 +152,7 @@ class SleeveStateRow(BaseModel):
     gross_leverage: float = 0.0
     expected_apr_pct: float = 0.0
     readiness_tier: str = "ready"
+    graduation_stage: str | None = None
     quarantined: bool = False
     is_xs_cluster: bool = False
     is_passive: bool = False
@@ -171,6 +175,7 @@ class CrossSleeveStructure(BaseModel):
     yield_stack_issuers: dict[str, float] = Field(default_factory=dict)
     tier0_apr_pct: float = 4.5
     yield_stack_rates: dict[str, float] = Field(default_factory=dict)
+    btc_dvol_vrp_pct: float | None = None
 
 
 class RiskConstraintsPacket(BaseModel):
@@ -332,6 +337,8 @@ def build_fund_state_packet(
     relative_hour: float = 0.0,
     netting_snapshot: Mapping[str, Any] | None = None,
     allowed_sleeves: Sequence[str] | None = None,
+    btc_dvol: float | None = None,
+    daily_closes: Mapping[str, Sequence[float]] | None = None,
 ) -> FundStatePacket:
     """Build a deterministic, offline ``FundStatePacket`` from frozen tick inputs."""
     tier0_info = sleeves.get(RESERVE) or {}
@@ -340,6 +347,14 @@ def build_fund_state_packet(
     actual_w = state.get("actual_weights") or {}
     target_w = state.get("target_weights") or {}
     alloc_usd = state.get("sleeve_allocations_usd") or {}
+    ys_info_pre = sleeves.get("hyperevm_yield_stack") or {}
+    ys_apr_state = as_float(state.get("yield_stack_apr_pct"), 0.0)
+    if ys_apr_state > 0.0:
+        ys_apr = ys_apr_state
+    else:
+        ys_w_ref = max(as_float(actual_w.get("hyperevm_yield_stack"), 0.0), float(cfg.max_yield_stack_weight), 0.10)
+        ys_blended, _ = _compute_yield_stack_blended_apr(cfg, dict(tier0_info), ys_w_ref)
+        ys_apr = ys_blended if ys_blended > 0.0 else as_float(ys_info_pre.get("apr_pct"), 0.0)
     last_rebal_ms = as_int(state.get("last_rebalance_ms"), 0)
     hours_since_rebal = max(0.0, (ts_ms - last_rebal_ms) / 3_600_000.0) if ts_ms > 0 and last_rebal_ms > 0 else 0.0
 
@@ -389,6 +404,15 @@ def build_fund_state_packet(
         )
         if name == RESERVE:
             expected_apr = tier0_apr
+        elif name == "hyperevm_yield_stack" and ys_apr > 0.0:
+            expected_apr = ys_apr
+        grad_stage: str | None = None
+        if name == "promoted_alpha_pool_paper" and (
+            isinstance(info.get("pool_tick_metrics"), Mapping)
+            or isinstance(info.get("graduation"), Mapping)
+            or "active_models" in info
+        ):
+            grad_stage = str(_evaluate_promoted_pool_for_autopilot(dict(info), cfg).get("stage") or "") or None
         lockup_h = max(0.0, as_float(info.get("lockup_hours_remaining")))
         if name == "hlp_savings_reserve" and lockup_h <= 0.0:
             lockup_h = max(0.0, as_float(state.get("hlp_lockup_hours_remaining")))
@@ -424,6 +448,7 @@ def build_fund_state_packet(
                 gross_leverage=round(max(0.0, as_float(info.get("gross_leverage", info.get("leverage")))), 4),
                 expected_apr_pct=round(max(-100.0, min(200.0, expected_apr)), 4),
                 readiness_tier=str(info.get("readiness_tier") or "ready"),
+                graduation_stage=grad_stage,
                 quarantined=name in QUARANTINE,
                 is_xs_cluster=name in XS,
                 is_passive=name in passive_set,
@@ -441,18 +466,20 @@ def build_fund_state_packet(
     top_net, top_gross = _coin_exposures_from_netting(netting_snapshot)
 
     ys_info = sleeves.get("hyperevm_yield_stack") or {}
-    ys_rates_raw = ys_info.get("yield_stack_protocol_aprs") or {}
+    ys_rates_raw = ys_info.get("yield_stack_protocol_aprs") or tier0_info.get("yield_stack_protocol_aprs") or {}
     ys_rates = (
         {str(k): round(as_float(v), 4) for k, v in ys_rates_raw.items()}
         if isinstance(ys_rates_raw, Mapping)
         else {}
     )
-    ys_issuers_raw = ys_info.get("issuer_shares") or {}
+    ys_issuers_raw = ys_info.get("issuer_shares") or tier0_info.get("yield_stack_issuer_shares") or {}
     ys_issuers = (
         {str(k): round(as_float(v), 4) for k, v in ys_issuers_raw.items()}
         if isinstance(ys_issuers_raw, Mapping)
         else {}
     )
+    vrp_diag = evaluate_dvol_vrp_scale(btc_dvol=btc_dvol, daily_closes=daily_closes)
+    btc_dvol_vrp_pct = vrp_diag["vrp_pct"] if vrp_diag["vrp_pct"] is not None else None
 
     eff_xs = float(policy.xs_cap) if policy is not None else float(SAFETY_CEILINGS["xs_cap"])
     eff_cta = float(policy.cta_cap) if policy is not None else float(SAFETY_CEILINGS["cta_cap"])
@@ -479,6 +506,7 @@ def build_fund_state_packet(
             yield_stack_issuers=ys_issuers,
             tier0_apr_pct=round(tier0_apr, 4),
             yield_stack_rates=ys_rates,
+            btc_dvol_vrp_pct=btc_dvol_vrp_pct,
         ),
         constraints=RiskConstraintsPacket(
             xs_cap=min(eff_xs, float(SAFETY_CEILINGS["xs_cap"])),

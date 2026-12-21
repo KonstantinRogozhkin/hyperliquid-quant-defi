@@ -302,4 +302,32 @@ describe("AiArenaWorkspace", () => {
     fireEvent.click(screen.getByTestId("ai-arena-row-arena_fixed_v2"));
     expect(screen.getByTestId("ai-arena-inspector-empty")).toBeTruthy();
   });
+
+  it("shows API 402 badge when a provider returns HTTP 402", async () => {
+    const baseArena = MOCK_PAYLOAD.ai_arena;
+    if (!baseArena) throw new Error("missing ai_arena fixture");
+    const withError = {
+      ...MOCK_PAYLOAD,
+      ai_arena: {
+        ...baseArena,
+        participants: baseArena.participants.map((p) =>
+          p.id === "arena_llm_gpt"
+            ? { ...p, last_fallback_reason: "provider_error:HTTPStatusError:402:RESOURCE_EXHAUSTED" }
+            : p,
+        ),
+      },
+    };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue({ ok: true, status: 200, json: async () => withError }),
+    );
+
+    render(
+      <LangProvider>
+        <AiArenaWorkspace />
+      </LangProvider>,
+    );
+
+    await waitFor(() => expect(screen.getByText("API 402")).toBeTruthy());
+  });
 });
