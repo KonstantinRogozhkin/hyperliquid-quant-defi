@@ -5,9 +5,7 @@ capital (the Autopilot fund, its CTA sleeve, the paper strategy books, the Testn
 status, headline results, the daily equity curve and the open positions, plus the Tier-0 lending and
 BTC buy-and-hold reference curves and the forward-trial scoreboard (its arms: ``config/portfolios/trial_*``).
 
-Everything is projected from artifacts other endpoints already expose (the analytics snapshot,
-``state.json`` files, the forward-trial summary ``hl_portfolios/forward_trial.json``); position rows are reduced to a fixed set of scalar
-fields so per-position timelines and ledger internals never leave the backend.
+Position rows expose only summary fields. Study reports are produced by the virtual portfolio worker.
 """
 
 from __future__ import annotations
@@ -20,6 +18,7 @@ from typing import Any
 import pandas as pd
 import yaml
 
+from hl_quant.portfolio.compare_equity import cumulative_pnl
 from hl_quant.autopilot.ai_council.arena_view import build_ai_arena_payload
 from hl_quant.autopilot.trial_view import trial_scoreboard
 from hl_quant.common.io import dict_or_empty, read_json_safe, write_json_atomic
@@ -28,6 +27,7 @@ from hl_quant.common.portfolio_store import VIRTUAL_PREFIX, cohort_summary_path,
 from hl_quant.domain.positions import PositionSnapshot, read_positions, snapshot_rows
 from hl_quant.domain.share_history import FUND_MGMT_FEE_PCT, FUND_PERF_FEE_PCT, calculate_share_history
 from hl_quant.domain.strategy_registry import STRATEGY_REGISTRY
+from hl_quant.autopilot.portfolios.funding_study import public_study
 from hl_quant.autopilot.portfolios.promotion import LEDGER_COLUMNS, promotion_field
 from hl_quant.autopilot.portfolios.spec import PortfolioConfigError, PortfolioSpec, load_portfolio_specs
 from hl_quant.hl_analytics_risk import _with_inception_anchor, compute_series_performance
@@ -433,14 +433,10 @@ def build_portfolio_compare_payload(
             ret_all = opt_finite_float(gross_ret.get("all_time"))
         equity = opt_finite_float(row.get("equity_usd"))
         start_cap = opt_finite_float((state or {}).get("starting_capital_usd")) if pid != "crisis_cta" else None
-        pnl = None
-        pnl_equity = equity
+        net_equity = None
         if pid == "autopilot" or own is not None:
-            pnl_equity = opt_finite_float((state or {}).get("net_equity_usd")) or equity
-        if pnl_equity is not None and start_cap is not None and start_cap > 0.0:
-            pnl = pnl_equity - start_cap
-        elif equity is not None and ret_all is not None and ret_all > -100.0:
-            pnl = equity - equity / (1.0 + ret_all / 100.0)
+            net_equity = opt_finite_float((state or {}).get("net_equity_usd"))
+        pnl = cumulative_pnl(equity, net_equity, start_cap, ret_all)
         if pid == "crisis_cta":
             cta_pnl = opt_finite_float(dict_or_empty((ap_state or {}).get("cta_state")).get("cum_pnl_usd"))
             pnl = cta_pnl if cta_pnl is not None else pnl
@@ -475,6 +471,7 @@ def build_portfolio_compare_payload(
                 "status": status,
                 "last_update_ms": last_update,
                 "equity_usd": _round(equity),
+                "net_equity_usd": _round(net_equity),
                 "pnl_usd": _round(pnl),
                 "starting_capital_usd": _round(start_cap),
                 "return_pct": _round(ret_all, 4),
@@ -542,6 +539,7 @@ def build_portfolio_compare_payload(
         "portfolios": portfolios,
         "benchmarks": benchmarks,
         "trial": trial,
+        **({"funding_study": study} if (study := public_study(data_root)) else {}),
         "ai_arena": build_ai_arena_payload(data_root, portfolios, specs),
         "gaps": ["curves_are_daily"],
     }

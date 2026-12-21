@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import math
 from pathlib import Path
+import time
 from typing import Any
 
 import httpx
@@ -39,7 +40,7 @@ class ReserveGuard:
         }
 
 
-def sample_peg(root: Path, client: httpx.Client, now_ms: int) -> None:
+def sample_peg(root: Path, client: httpx.Client, now_ms: int | None = None) -> None:
     """A failed RPC must never turn into a new observation at par."""
     path = root / QUOTE_FILE
     price, _, source = fetch_stable_peg_usdt0_per_usdc(client, include_dislocated=True)
@@ -48,7 +49,22 @@ def sample_peg(root: Path, client: httpx.Client, now_ms: int) -> None:
         if not path.exists():
             write_json_atomic(path, {"observed_ms": 0})
         return
+    # Timestamp the completed observation, not the RPC start. A portfolio may still be
+    # processing the preceding tick when the independent minute sampler publishes.
+    if now_ms is None:
+        now_ms = int(time.time() * 1000)
     previous = read_json_safe(path) or {}
+    previous_ms = as_int(previous.get("observed_ms"))
+    if previous_ms > now_ms:
+        return
+    if previous_ms == now_ms and abs((price - 1) * 10_000) <= PEG_LIMIT_BPS:
+        # A duplicate cannot clear an alert or confirm recovery twice.
+        return
+    # Keep flat samples in the same atomic file copied by freeze_inputs. Never nest
+    # histories or recompute a recovery flag from a different pair of observations.
+    history = _peg_history(previous)
+    if 0 < previous_ms < now_ms:
+        history.append({k: previous.get(k) for k in ("observed_ms", "deviation_bps", "confirm_recovery")})
     deviation = round((price - 1) * 10_000, 4)
     prior_bad = abs(as_float(previous.get("deviation_bps"))) > PEG_LIMIT_BPS
     write_json_atomic(
@@ -57,14 +73,29 @@ def sample_peg(root: Path, client: httpx.Client, now_ms: int) -> None:
             "observed_ms": now_ms,
             "deviation_bps": deviation,
             "confirm_recovery": prior_bad and abs(deviation) <= PEG_LIMIT_BPS,
+            "history": history[-6:],
         },
     )
+
+
+def _peg_history(quote: dict[str, Any]) -> list[dict[str, Any]]:
+    rows = quote.get("history")
+    return [row for row in rows[-6:] if isinstance(row, dict)] if isinstance(rows, list) else []
 
 
 def reserve_guard(root: Path, now_ms: int) -> ReserveGuard:
     """Use the worker's minute quote and separate, slower protocol health signals."""
     quote = read_json_safe(root / QUOTE_FILE) or {}
     stamp = as_int(quote.get("observed_ms"))
+    if stamp > now_ms:
+        # Select by time only. An unhealthy as-of quote must never be skipped in
+        # favour of a healthy older one. The original TTL and all gates apply below.
+        quote = max(
+            (row for row in _peg_history(quote) if 0 < as_int(row.get("observed_ms")) <= now_ms),
+            key=lambda row: as_int(row["observed_ms"]),
+            default=quote,
+        )
+        stamp = as_int(quote.get("observed_ms"))
     deviation = as_float(quote.get("deviation_bps"), math.nan)
     if not math.isfinite(deviation) or stamp <= 0 or not 0 <= now_ms - stamp <= PEG_TTL_MS:
         return ReserveGuard("peg_unavailable", stamp, None)

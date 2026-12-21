@@ -359,6 +359,19 @@ class CexDexPaperConfig:
     def one_way_total_bps_for(self, venue: str) -> float:
         return self.one_way_hl_bps + self.one_way_cex_bps_for(venue) + self.rebalance_drag_bps
 
+    def normal_exit_bps_for(self, venue: str) -> float:
+        """All-in two-leg cost of a normal close, shared by admission, marking and settlement."""
+        if not self.use_alo_maker_active:
+            return self.one_way_total_bps_for(venue) + 2.0
+        slip = (
+            max(float(self.min_dual_alo_legging_slip_bps), float(self.maker_subslot_lvr_bps) + 0.35)
+            if self.enable_realistic_alo_execution
+            else 0.0
+        )
+        if not (self.hl_alo_active and self.cex_alo_active):
+            slip = max(1.0, slip)
+        return self.one_way_total_bps_for(venue) + slip
+
     @property
     def one_way_total_bps(self) -> float:
         return self.one_way_hl_bps + self.one_way_cex_bps + self.rebalance_drag_bps

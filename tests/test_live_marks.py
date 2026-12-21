@@ -191,7 +191,9 @@ def test_live_overlay_revalues_xs_and_cta_books_and_estimates_the_fund(tmp_path:
         tmp_path / "hl_live_marks" / "snapshot.json",
         _snapshot(now, books={"HYPE": (62.0, now - 100)}, mids={"SOL": 145.0, "BTC": 49_000.0}),
     )
-    out = build_live_overlay(tmp_path, _base_payload(now), now_ms=now)
+    base = _base_payload(now)
+    base["portfolios"][0].update(equity_usd=251_500.0, net_equity_usd=250_500.0)
+    out = build_live_overlay(tmp_path, base, now_ms=now)
     assert out["marks"]["live"] is True
     vr = out["portfolios"]["xs_funding_vr_paper"]
     # HYPE +10 * (62 - 60) = +20, SOL -6 * (145 - 150) = +30.
@@ -206,6 +208,9 @@ def test_live_overlay_revalues_xs_and_cta_books_and_estimates_the_fund(tmp_path:
     assert "cex_dex_paper" not in out["portfolios"]
     fund = out["portfolios"]["autopilot"]
     assert fund["pnl_basis"] == "estimate"
+    assert fund["net_equity_usd"] == 250_620.0
+    assert fund["equity_usd"] == 251_620.0
+    assert fund["return_pct"] == pytest.approx(0.248)
     assert fund["delta_usd"] == pytest.approx(20_400.0 * 50.0 / 51_000.0 + 100.0, abs=0.01)
 
 

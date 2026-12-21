@@ -193,3 +193,93 @@ def test_cex_dex_soft_persistence_starter_hardening_thin_venues_basis_and_stop_g
     assert "ONDO" not in r4["state"]["positions"]
     close_tr = [t for t in r4["trades_this_tick"] if t["action"] == "CLOSE"][0]
     assert close_tr["reason"] == "basis_stop_guard"
+
+
+def _stress_tick(
+    root: Path,
+    spreads: dict[str, float],
+    *,
+    hour: int = 0,
+    fx: float = 1.0,
+    cex_apr: float = 5.0,
+    **overrides,
+):
+    cfg = cxdp.CexDexPaperConfig(
+        **{
+            "stress_round_trip_mult": 1.25,
+            "use_maker_fees": True,
+            "min_persistence_ticks": 1,
+            "use_ewma_entry_gate": False,
+            "funding_mean_reversion_discount": 0.0,
+            "min_half_life_to_breakeven_ratio": 0.0,
+            "max_payback_hours": 36.0,
+            "per_leg_leverage": 2.0,
+            "reserve_benchmark_apr_pct": 10.0,
+            "idle_cash_lending_apr_pct": 10.0,
+            **overrides,
+        }
+    )
+    return cxdp.run_cex_dex_paper_tick(
+        state_dir=root,
+        cfg=cfg,
+        now_ms=1_796_600_000_000 + hour * 3_600_000,
+        hl_quotes={coin: _q("hyperliquid", coin, coin, 100.0, apr + cex_apr) for coin, apr in spreads.items()},
+        cex_quotes_by_venue={"okx": {coin: _q("okx", coin, f"{coin}-USDT-SWAP", 100.0, cex_apr) for coin in spreads}},
+        usdt_usdc_fx=fx,
+        book_fetcher=lambda *_: _deep_book(100.0),
+    )
+
+
+def test_cex_dex_stress_checks_both_margins_and_actual_horizon(tmp_path: Path) -> None:
+    # Dual ALO costs (1.5 + 2 + 1) * 2 * 1.25 = 11.25 bps stressed, or 27.375% over 36h.
+    # At 2x the two margins total $8k. The 35% pair earns 7.625% net, below 10% idle.
+    run = _stress_tick(tmp_path / "base", {"BTC": 35, "ETH": 40})
+    assert set(run["state"]["positions"]) == {"ETH"}
+    assert run["state"]["positions"]["ETH"]["margin_locked_usd"] == 8000.0
+    assert run["state"]["cum_costs_usd"] == 3.6  # Only the actual opening fee is booked.
+    rejection = run["state"]["recent_gate_rejections"][0]
+    assert rejection["symbol"] == "BTC"
+    assert rejection["reason"] == "roe_hurdle"
+    assert "rt=11.25bps,horizon=36.00h" in rejection["detail"]
+    short = _stress_tick(tmp_path / "short", {"ETH": 40}, default_expected_half_life_hours=18.0)
+    assert "horizon=18.00h" in short["state"]["recent_gate_rejections"][0]["detail"]
+    assert not short["state"]["positions"]
+
+
+def test_cex_dex_stress_charges_adverse_fx_and_slip_without_double_counting(tmp_path: Path) -> None:
+    # 2 bps adverse USDT basis raises the 36h break-even spread from 37.375% to 43.458%.
+    fx = _stress_tick(tmp_path / "fx", {"ETH": 40, "BTC": 44}, fx=0.9998)
+    assert set(fx["state"]["positions"]) == {"BTC"}
+    assert "rt=13.75bps" in fx["state"]["recent_gate_rejections"][0]["detail"]
+    # One taker hedge: entry slip 0.5 bps, normal exit slip 1 bp, fees 7.5 bps each way.
+    single = _stress_tick(tmp_path / "single", {"ETH": 60}, use_maker_fees=False)
+    assert not single["state"]["positions"]
+    assert "rt=20.62bps" in single["state"]["recent_gate_rejections"][0]["detail"]
+
+
+def test_cex_dex_stress_switch_charges_extra_margin_and_keeps_protective_exit(tmp_path: Path) -> None:
+    config = {"max_slots": 1, "switch_uplift_apr_pct": 5.0}
+    opened = _stress_tick(tmp_path, {"BTC": 100}, slot_notional_usd=2000, **config)
+    assert opened["state"]["positions"]["BTC"]["margin_locked_usd"] == 2000.0
+    # Moving $2k -> $8k consumes ~$600/year of idle income. The resulting ~$2k/year uplift
+    # cannot pay the $6.10 switch floor within 24h, although both pairs pay on their own.
+    _stress_tick(tmp_path, {"BTC": 30}, hour=16, **config)
+    held = _stress_tick(tmp_path, {"BTC": 30, "ETH": 40}, hour=32, **config)
+    assert held["state"]["positions"]["BTC"]["payback_achieved"]
+    assert not held["trades_this_tick"]
+    switched = _stress_tick(tmp_path, {"BTC": 30, "ETH": 65}, hour=33, **config)
+    assert set(switched["state"]["positions"]) == {"ETH"}
+    assert [t["action"] for t in switched["trades_this_tick"]] == ["CLOSE", "OPEN"]
+    stopped = _stress_tick(tmp_path, {"ETH": -100}, hour=34, **config)
+    assert not stopped["state"]["positions"]
+    assert stopped["trades_this_tick"][0]["action"] == "CLOSE"
+
+
+def test_cex_dex_stress_does_not_credit_an_unsettled_cex_coupon(tmp_path: Path) -> None:
+    # Short OKX at 180%, long HL at zero. A 6h horizon after settlement contains no OKX coupon.
+    config = {"cex_apr": 180.0, "default_expected_half_life_hours": 6.0, "use_discrete_settlement_accrual": True}
+    after = _stress_tick(tmp_path / "after", {"BTC": -180}, hour=1, **config)
+    assert not after["state"]["positions"]
+    assert after["state"]["recent_gate_rejections"][0]["reason"] == "roe_hurdle"
+    before = _stress_tick(tmp_path / "before", {"BTC": -180}, hour=0, **config)
+    assert "BTC" in before["state"]["positions"]

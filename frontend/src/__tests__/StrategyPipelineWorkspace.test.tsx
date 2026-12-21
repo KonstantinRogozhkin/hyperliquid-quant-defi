@@ -536,10 +536,13 @@ it("renders calm pending-tick notice for registry_pending_tick and red alert for
   const pendingPool = makePoolSummary({
     integrity_errors: ["registry_pending_tick"],
     policy: { max_active_models: 50 },
+    registry_active_models: 3,
+    capital_eligible_models: 1,
   });
   const { rerender } = render(
     <LangProvider><StrategyPipelineWorkspace data={makeOverview(pendingPool)} proMode={false} /></LangProvider>,
   );
+  expect(screen.getByText(/Active in registry 3 \/ 3 · With signal 2 · In ensemble 1/)).toBeTruthy();
   expect(screen.getByTestId("pipeline-pending-tick-notice")).toHaveTextContent("registry_pending_tick");
   expect(screen.queryByTestId("pipeline-integrity-alert")).toBeNull();
   expect(screen.getByTestId("pipeline-stage-ci_airlock")).toHaveTextContent("Pending tick");

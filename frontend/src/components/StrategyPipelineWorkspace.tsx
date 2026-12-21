@@ -1,3 +1,4 @@
+import { PoolCounts } from "./PoolCounts";
 import { useMemo, useState } from "react";
 import { fmtInt, fmtPct, fmtSignedUsd, fmtUsd, fx, num, signCls } from "../helpers";
 import { buildReadinessRows } from "../pipelineReadiness";
@@ -62,6 +63,7 @@ export function StrategyPipelineWorkspace({
   const models = pool?.models ?? [];
   const fund = data?.payback?.strategies?.find((row) => row.strategy_id === "autopilot");
   const capacity = pool?.policy?.max_active_models ?? 25;
+  const trials = Math.min(capacity, pool?.policy?.max_ensemble_models ?? capacity);
   const risk = pool?.policy;
   const evidence = pool?.evidence_thresholds ?? null;
   const calibration = pool?.calibration ?? null;
@@ -78,12 +80,10 @@ export function StrategyPipelineWorkspace({
 
   const counts = useMemo(() => {
     let waiting = 0;
-    let retired = 0;
     let shadow = 0;
     let sandbox = 0;
     let core = 0;
     let quarantined = 0;
-    let activeSignals = 0;
     let firstDayMeasured = 0;
     let firstDayLosses = 0;
     let oos1d = 0;
@@ -93,7 +93,6 @@ export function StrategyPipelineWorkspace({
 
     for (const m of models) {
       if (m.status === "retired") {
-        retired += 1;
         continue;
       }
       if (m.capacity_excluded) {
@@ -108,7 +107,6 @@ export function StrategyPipelineWorkspace({
         shadow += 1;
       }
       if (m.active_signal) {
-        activeSignals += 1;
         const day = num(m.forward_1d_return_pct);
         if (day != null) {
           firstDayMeasured += 1;
@@ -124,9 +122,8 @@ export function StrategyPipelineWorkspace({
 
     return {
       waiting,
-      retired: pool?.retired_models ?? retired,
       total: pool?.total_models ?? models.length,
-      active: pool?.active_models ?? activeSignals,
+      retired: pool?.retired_models ?? models.filter((m) => m.status === "retired").length,
       firstDayMeasured,
       firstDayLosses,
       shadow,
@@ -391,8 +388,8 @@ export function StrategyPipelineWorkspace({
           {
             labelEn: `Core Models (${fx(modelCoreHours, 0, "h")}+)`,
             labelRu: `Модели с историей ${fx(modelCoreHours / 24, 0)}+ дней`,
-            ruleEn: `At least ${fmtInt(coreReq?.min_models ?? 3)} models with live t ≥${fx(evidence?.core_min_tstat ?? 2.9, 1)} (corrected for ${fmtInt(capacity)} models tested at once)`,
-            ruleRu: `Минимум ${fmtInt(coreReq?.min_models ?? 3)} модели с t ≥${fx(evidence?.core_min_tstat ?? 2.9, 1)} (с поправкой на ${fmtInt(capacity)} моделей одновременно)`,
+            ruleEn: `At least ${fmtInt(coreReq?.min_models ?? 3)} models with live t ≥${fx(evidence?.core_min_tstat ?? 2.9, 1)} (corrected for ${fmtInt(trials)} models tested at once)`,
+            ruleRu: `Минимум ${fmtInt(coreReq?.min_models ?? 3)} модели с t ≥${fx(evidence?.core_min_tstat ?? 2.9, 1)} (с поправкой на ${fmtInt(trials)} моделей одновременно)`,
             liveValue: `${fmtInt(grad?.core_active_models ?? 0)} / ${fmtInt(coreReq?.min_models ?? 3)}`,
             state: (grad?.core_active_models ?? 0) >= (coreReq?.min_models ?? 3) ? "pass" : "pending",
           },
@@ -438,6 +435,7 @@ export function StrategyPipelineWorkspace({
     ];
   }, [
     capacity,
+    trials,
     risk,
     counts,
     coreCap,
@@ -500,10 +498,7 @@ export function StrategyPipelineWorkspace({
                 <span className="pipe-live-dot" aria-hidden="true" />
                 {stageLabel} ({capPct > 0 ? `≤${fx(capPct, 0, "%")}` : "0%"})
               </span>
-              <span className="pipe-quiet-count">
-                {fmtInt(counts.active)} {t("of", "из")} {fmtInt(counts.total)}{" "}
-                {t("models active", "моделей в работе")}
-              </span>
+              <span className="pipe-quiet-count"><PoolCounts pool={pool} /></span>
             </div>
 
             <h2 className="pipe-clean-title">

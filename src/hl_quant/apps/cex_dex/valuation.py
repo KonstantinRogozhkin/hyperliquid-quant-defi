@@ -257,18 +257,7 @@ def mark_pairs(
         )
         leg_ntl_cur = 0.5 * (pos["hl_notional_usd"] + pos["cex_notional_usd"])
         update_position_excursion(pos, notional_usd=leg_ntl_cur, pnl_usd=pos["net_pnl_usd"])
-        use_alo_now = tick.cfg.use_alo_maker_active
-        dual_alo_slip_floor = (
-            max(float(tick.cfg.min_dual_alo_legging_slip_bps), float(tick.cfg.maker_subslot_lvr_bps) + 0.35)
-            if tick.cfg.enable_realistic_alo_execution
-            else 0.0
-        )
-        est_exit_slip_bps = (
-            dual_alo_slip_floor
-            if (tick.cfg.hl_alo_active and tick.cfg.cex_alo_active)
-            else (max(1.0, dual_alo_slip_floor) if use_alo_now else 2.0)
-        )
-        est_exit_c = leg_ntl_cur * (tick.cfg.one_way_total_bps_for(v) + est_exit_slip_bps) / 1e4
+        est_exit_c = leg_ntl_cur * tick.cfg.normal_exit_bps_for(v) / 1e4
         pos["est_exit_cost_usd"] = round(est_exit_c, 4)
         pos["payback_achieved"] = bool(
             (pos["cum_funding_usd"] + pos["cum_basis_mtm_usd"]) >= (as_float(pos.get("cum_cost_usd")) + est_exit_c)

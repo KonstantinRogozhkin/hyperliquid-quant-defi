@@ -20,6 +20,7 @@ from typing import Any
 import httpx
 
 from hl_quant import hl_xsec_alpha_paper as xsec
+from hl_quant.alpha.xsec.config import SelectivePAPConfig
 
 STRATEGY_ID = "promoted_alpha_pool_paper"
 
@@ -34,9 +35,6 @@ def default_promoted_alpha_pool_config(
     max_impact_spread_bps: float = 10.0,
     min_active_coins: int = 8,
     max_single_coin_weight: float = 0.095,
-    # Every 4h with twice the deadband: hourly rebalancing cost the pool $213 in its first 8 days
-    # (about 19% a year of its capital) on 72% internally offsetting signals. The EMA only steps on a
-    # rebalance, so 0.35 per hour becomes 1 - 0.65**4 per 4h: the same smoothing, fewer trades.
     rebalance_interval_hours: float = 6.0,
     weight_ema_alpha: float = 0.45,
     rebalance_deadband_frac: float = 0.06,
@@ -45,6 +43,7 @@ def default_promoted_alpha_pool_config(
     margin_buffer_share: float = 0.05,
     per_coin_stop_loss_bps: float = 1200.0,
     registry_dir: str | None = None,
+    selective_rotations: bool = False,
     blacklisted_coins: tuple[str, ...] | None = None,
 ) -> xsec.XSecAlphaConfig:
     """Return the default configuration for ``promoted_alpha_pool_paper``."""
@@ -53,7 +52,8 @@ def default_promoted_alpha_pool_config(
         if blacklisted_coins is None
         else tuple(blacklisted_coins)
     )
-    return xsec.XSecAlphaConfig(
+    config_type = SelectivePAPConfig if selective_rotations else xsec.XSecAlphaConfig
+    return config_type(
         starting_capital_usd=starting_capital_usd,
         target_gross_leverage=target_gross_leverage,
         max_gross_leverage=2.75,

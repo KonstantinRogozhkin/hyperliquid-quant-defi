@@ -19,6 +19,8 @@ BASELINE_ARM = "A"
 REVIEW_DAYS = 30
 _MAX_RECENT_DECISIONS = 12
 _MAX_TOOL_CALLS_PER_STAGE = 12
+_DAY_MS = 86_400_000
+PROVIDER_ERROR_PREFIX = "provider_error"
 
 _FORMULA_LABELS: dict[str, str] = {
     "fixed": "Fixed V2 (static)",
@@ -95,6 +97,8 @@ def _read_audit_stats(data_root: Path, portfolio_id: str) -> dict[str, Any]:
             "holds": 0,
             "hold_rate_pct": None,
             "fallbacks": 0,
+            "provider_errors": 0,
+            "last_fallback_reason": None,
             "safety_violations": 0,
             "api_cost_usd": 0.0,
             "recent_decisions": [],
@@ -102,6 +106,7 @@ def _read_audit_stats(data_root: Path, portfolio_id: str) -> dict[str, Any]:
     decisions = 0
     holds = 0
     fallbacks = 0
+    provider_errors = 0
     violations = 0
     cost = 0.0
     parsed_docs: list[dict[str, Any]] = []
@@ -122,6 +127,8 @@ def _read_audit_stats(data_root: Path, portfolio_id: str) -> dict[str, Any]:
             holds += 1
         if doc.get("fallback_reason"):
             fallbacks += 1
+            if str(doc.get("fallback_reason")).startswith(PROVIDER_ERROR_PREFIX):
+                provider_errors += 1
         if not bool(doc.get("safety_passed", True)):
             violations += 1
         cost += float(opt_finite_float(doc.get("total_cost_usd")) or 0.0)
@@ -154,6 +161,8 @@ def _read_audit_stats(data_root: Path, portfolio_id: str) -> dict[str, Any]:
         "holds": holds,
         "hold_rate_pct": round(holds / decisions * 100.0, 1) if decisions > 0 else None,
         "fallbacks": fallbacks,
+        "provider_errors": provider_errors,
+        "last_fallback_reason": (parsed_docs[-1].get("fallback_reason") or None) if parsed_docs else None,
         "safety_violations": violations,
         "api_cost_usd": round(cost, 4),
         "recent_decisions": recent,
@@ -236,6 +245,61 @@ def _sanitize_decision(doc: Any) -> dict[str, Any] | None:
     }
 
 
+def _leader_block_reason(spec: PortfolioSpec, audit: dict[str, Any], daily: dict[int, float] | None) -> str | None:
+    """Why an arm cannot be the arena leader, or ``None`` when it can.
+
+    An LLM arm whose every recorded decision is a provider-error HOLD never allocated anything itself:
+    its result is just the weights it happened to start with, so it must not lead the board.
+    """
+    if spec.allocator == "ai_decision" and getattr(spec.policy, "strategy_kind", "") != "champion":
+        decisions = int(audit.get("decisions") or 0)
+        if decisions <= 0:
+            return "no_decisions"
+        if int(audit.get("provider_errors") or 0) >= decisions:
+            return "provider_errors_only"
+    if daily is not None and not daily:
+        return "collecting"
+    return None
+
+
+def _daily_excess_by_day(prof: dict[str, Any]) -> dict[int, float] | None:
+    """Covered daily excess (USD) keyed by UTC day number, or ``None`` when the profile has no daily data."""
+    values = prof.get("daily_excess_usd")
+    intervals = prof.get("daily_intervals")
+    if not isinstance(values, list) or not isinstance(intervals, list) or len(values) != len(intervals):
+        return None
+    out: dict[int, float] = {}
+    for val, interval in zip(values, intervals, strict=True):
+        v = opt_finite_float(val)
+        if v is None or not isinstance(interval, list | tuple) or len(interval) != 2:
+            continue
+        close_ms = opt_finite_float(interval[1])
+        if close_ms is None:
+            continue
+        out[int(close_ms // _DAY_MS)] = v
+    return out
+
+
+def _pick_leader(
+    candidates: list[tuple[str, float | None, dict[int, float] | None]],
+) -> tuple[str | None, float | None, int]:
+    """Pick the leader on the days every eligible arm has in common, so a late starter can't win by
+    skipping an early losing day. Falls back to total excess when any arm lacks daily data."""
+    if not candidates:
+        return None, None, 0
+    if all(daily for _id, _ex, daily in candidates):
+        common = set.intersection(*(set(daily) for _id, _ex, daily in candidates if daily))
+        if common:
+            scored = [(pid, sum(daily[d] for d in common)) for pid, _ex, daily in candidates if daily]
+            pid, score = max(scored, key=lambda t: t[1])
+            return pid, round(score, 2), len(common)
+    totals = [(pid, ex) for pid, ex, _daily in candidates if ex is not None]
+    if not totals:
+        return None, None, 0
+    pid, score = max(totals, key=lambda t: t[1])
+    return pid, round(score, 2), 0
+
+
 def build_ai_arena_payload(
     data_root: Path,
     portfolios: list[dict[str, Any]],
@@ -274,8 +338,7 @@ def build_ai_arena_payload(
 
     participants: list[dict[str, Any]] = []
     total_api_cost = 0.0
-    leader_id: str | None = None
-    leader_excess: float | None = None
+    leader_candidates: list[tuple[str, float | None, dict[int, float] | None]] = []
 
     for spec in sorted(arena_specs, key=lambda s: str(s.arm or s.id)):
         row_id = VIRTUAL_PREFIX + spec.id
@@ -289,9 +352,10 @@ def build_ai_arena_payload(
         total_api_cost += float(audit.get("api_cost_usd") or 0.0)
         latest_decision = latest_by_id.get(spec.id)
         excess_usd = opt_finite_float(prof.get("excess_usd"))
-        if excess_usd is not None and (leader_excess is None or excess_usd > leader_excess):
-            leader_excess = excess_usd
-            leader_id = spec.id
+        daily_by_day = _daily_excess_by_day(prof)
+        block_reason = _leader_block_reason(spec, audit, daily_by_day)
+        if block_reason is None and excess_usd is not None:
+            leader_candidates.append((spec.id, excess_usd, daily_by_day))
         base_excess = opt_finite_float(dict_or_empty(raw_profiles.get(BASELINE_ARM)).get("excess_usd"))
         delta_vs_base = (
             round(excess_usd - base_excess, 2) if excess_usd is not None and base_excess is not None else None
@@ -326,6 +390,10 @@ def build_ai_arena_payload(
                 "hold_rate_pct": audit.get("hold_rate_pct"),
                 "decisions_count": int(audit.get("decisions") or 0),
                 "fallbacks": audit.get("fallbacks", 0),
+                "provider_errors": audit.get("provider_errors", 0),
+                "last_fallback_reason": audit.get("last_fallback_reason"),
+                "leader_eligible": block_reason is None,
+                "leader_block_reason": block_reason,
                 "safety_violations": audit.get("safety_violations", 0),
                 "api_cost_usd": audit.get("api_cost_usd", 0.0),
                 "promotion_ready": bool(promo.get("ready", False)),
@@ -335,6 +403,7 @@ def build_ai_arena_payload(
             }
         )
 
+    leader_id, leader_score_usd, leader_window_days = _pick_leader(leader_candidates)
     return {
         "cohort": AI_ARENA_COHORT,
         "status": str(summary_doc.get("status") or "collecting"),
@@ -342,6 +411,8 @@ def build_ai_arena_payload(
         "review_days": REVIEW_DAYS,
         "baseline_arm": BASELINE_ARM,
         "leader_id": leader_id,
+        "leader_score_usd": leader_score_usd,
+        "leader_window_days": leader_window_days,
         "total_api_cost_usd": round(total_api_cost, 4),
         "episodes_recorded": _count_episodes(data_root),
         "participants": participants,

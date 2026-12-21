@@ -2010,6 +2010,17 @@
               "title": "Name",
               "type": "string"
             },
+            "net_equity_usd": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Net Equity Usd"
+            },
             "net_exposure_usd": {
               "anyOf": [
                 {
@@ -7559,6 +7570,17 @@
             "name": {
               "title": "Name",
               "type": "string"
+            },
+            "net_equity_usd": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Net Equity Usd"
             },
             "net_exposure_usd": {
               "anyOf": [

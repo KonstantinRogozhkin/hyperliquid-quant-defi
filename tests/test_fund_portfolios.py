@@ -21,6 +21,7 @@ from hl_quant.autopilot.portfolios.allocators import (
     StatisticalPolicy,
     track_stats,
 )
+from hl_quant.autopilot.portfolios.funding_study import FUNDING_ARMS, public_study
 from hl_quant.autopilot.portfolios.spec import PortfolioConfigError, parse_portfolio, primary_policy
 from hl_quant.autopilot.portfolios.summary import fund_portfolios_summary
 from hl_quant.metrics import render_prometheus_metrics
@@ -88,6 +89,24 @@ def test_repo_portfolios_load_with_the_live_fund_as_primary() -> None:
     for f in dc_fields(PaperRiskPolicy):
         assert getattr(astra.policy, f.name) == getattr(primary.policy, f.name), f.name
     for spec in specs.values():
+        if spec.id in FUNDING_ARMS:
+            assert spec.enabled and not spec.is_primary and spec.cohort is None and spec.capital_usd == 250_000
+            assert isinstance(spec.policy, FixedTargetPolicy)
+            for f in dc_fields(PaperRiskPolicy):
+                assert getattr(spec.policy, f.name) == getattr(primary.policy, f.name)
+            continue
+        if spec.id in {"lab_v3_control", "lab_v3_half_overlay", "lab_v3_funding_vr"}:
+            assert spec.enabled and not spec.is_primary and isinstance(spec.policy, FixedTargetPolicy)
+            for f in dc_fields(PaperRiskPolicy):
+                expected = getattr(primary.policy, f.name)
+                if spec.id == "lab_v3_half_overlay" and f.name == "portable_alpha_overlay_cap":
+                    expected /= 2
+                assert getattr(spec.policy, f.name) == expected, f.name
+            targets = primary.policy.target_map()
+            if spec.id == "lab_v3_funding_vr":
+                targets.update(promoted_alpha_pool_paper=0.30, xs_funding_vr_paper=0.025, tier0_lending_reserve=0.075)
+            assert spec.policy.target_map() == targets
+            continue
         if spec.cohort is not None or spec.is_primary or spec.id in {"astra_v3_tilt", "v4_ortho_2x", "v5_target_30"}:
             continue  # forward-trial arms, live V3 primary, and V3/V4/V5 challengers keep their own configured limits
         # Virtual benchmark portfolios of the market-neutral fund keep profile N's limits.
@@ -517,3 +536,61 @@ def test_v5_target_30_respects_safety_ceilings_and_unlocks_overlay_and_ortho_col
     }
     assert ortho.issubset(set(PORTABLE_ALPHA_ELIGIBLE_SLEEVES))
     assert ortho.issubset(HYPERCORE_MARGIN_SLEEVES | CEX_MARGIN_SLEEVES)
+
+
+def test_v3_lab_uses_the_same_snapshot_but_separate_paper_ledgers(tmp_path: Path) -> None:
+    root = tmp_path / "paper"
+    _seed(root)
+    specs = [s for s in load_portfolio_specs(REPO_CONFIG) if s.id.startswith("lab_v3_")]
+    out = run_portfolio_ticks(root, AutopilotConfig(), MARKET, specs, now_ms=T0)
+    assert set(out) == {"lab_v3_control", "lab_v3_half_overlay", "lab_v3_funding_vr"}
+    assert all(r["status"] == "ok" for r in out.values()), out
+    assert not (root / "hl_autopilot").exists()
+    for spec in specs:
+        ticks = pd.read_parquet(spec.state_dir(root) / "ticks.parquet")
+        assert ticks.tick_ms.tolist() == [T0]
+
+
+@pytest.mark.parametrize("total,overlay,expected", [(10., 3., 10.), (3., 3., 3.), (None, 3., 3.), (10., None, 10.)])
+def test_overlay_is_included_once_in_daily_and_whole_track_cost_stress(total, overlay, expected) -> None:
+    from hl_quant.autopilot.portfolios.excess import daily_excess, track_totals
+
+    ticks = pd.DataFrame({
+        "tick_ms": [T0 + i * 3_600_000 for i in range(49)],
+        "net_equity_usd": 1000.,
+        "rebalance_cost_usd": [0.] * 24 + [total] + [0.] * 24,
+        "overlay_rebal_cost_usd": [0.] * 24 + [overlay] + [0.] * 24,
+    })
+    assert daily_excess(ticks)[T0 // DAY_MS + 1]["cost"] == pytest.approx(expected / 1000.)
+    assert track_totals(ticks, 1000.)["fund_costs_usd"] == expected
+
+
+def test_funding_study_isolated_and_public(tmp_path: Path) -> None:
+    root = tmp_path / "paper"
+    _seed(root)
+    specs = {s.id: s for s in load_portfolio_specs(REPO_CONFIG) if s.id in FUNDING_ARMS}
+    assert set(specs) == set(FUNDING_ARMS)
+    for pid, (vr, shock, pool, reserve) in zip(FUNDING_ARMS, [
+        (0, 0, .35, .05), (.025, 0, .325, .05), (.05, 0, .30, .05),
+        (.07, 0, .28, .05), (.05, .02, .28, .05), (0, 0, .28, .12),
+    ], strict=True):
+        policy = specs[pid].policy
+        assert isinstance(policy, FixedTargetPolicy)
+        weights = policy.target_map()
+        assert sum(weights.values()) == pytest.approx(1)
+        assert [weights.get(k, 0) for k in (
+            "xs_funding_vr_paper", "xs_funding_shock_paper", "promoted_alpha_pool_paper", "tier0_lending_reserve",
+            "hyperevm_yield_stack", "cex_dex_paper", "micro_alpha_paper"
+        )] == [vr, shock, pool, reserve, .40, .15, .05]
+    out = run_portfolio_ticks(root, AutopilotConfig(), MARKET, list(specs.values()), now_ms=T0)
+    assert all(r["status"] == "ok" for r in out.values()), out
+    assert not (root / "hl_autopilot").exists()
+    assert not (root / "hl_portfolios/v3_lab.json").exists()
+    report = public_study(root)
+    assert report and report["complete"] and report["days"] == 0 and set(report["current"]) == set(specs)
+    assert not report["comparisons"]
+    payload = build_portfolio_compare_payload(root, analytics={}, portfolio_specs=list(specs.values()))
+    assert payload["funding_study"] == report
+    assert report["current"]["funding_control"]["net_equity_usd"] > 240_000
+    write_json_atomic(root / "hl_portfolios/funding_study.json", {"error": "private", "days": 1, "current": {"foo": 1}})
+    assert public_study(root) == {"days": 1, "current": {}, "min_days": 30}

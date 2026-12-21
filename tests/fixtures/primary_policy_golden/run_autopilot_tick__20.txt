@@ -1070,8 +1070,13 @@
     "pre_rebalance_max_drift_pct": "float64",
     "rebalance_cost_usd": "float64",
     "rebalanced": "bool",
+    "reserve_accrual_paused": "object",
+    "reserve_guard_reason": "str",
+    "reserve_peg_observed_ms": "float64",
     "tick_ms": "int64",
-    "tier0_lending_apr_pct": "float64"
+    "tier0_lending_apr_pct": "float64",
+    "yield_stack_apr_pct": "float64",
+    "yield_stack_pnl_usd": "float64"
    },
    "rows": [
     [
@@ -1096,6 +1101,11 @@
      false,
      "dev",
      "e6acad092942",
+     null,
+     null,
+     null,
+     null,
+     null,
      null,
      null,
      null,
@@ -1128,7 +1138,12 @@
      0.0,
      0.0,
      0.0,
-     false
+     false,
+     "peg_unavailable",
+     0.0,
+     true,
+     0.0,
+     0.0
     ]
    ]
   },

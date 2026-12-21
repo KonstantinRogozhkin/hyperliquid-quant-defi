@@ -1,0 +1,26 @@
+id: lab_v3_funding_vr
+name: "V3 Lab · Funding VR"
+runner: virtual
+enabled: true
+description: Reduce PAP by 5 points. Put 2.5 points in Funding VR and 2.5 in the reserve.
+limits:
+  xs_cap: 0.45
+  cta_cap: 0.02
+  coin_cap: 0.035
+  net_delta_cap: 0.03
+  freeze_loss: 0.003
+  defensive_loss: 0.006
+  defensive_drawdown: 0.02
+  sleeve_dd_scale: 2.5
+  override_config_caps: true
+  cta_below_reserve_exit: true
+  portable_alpha_overlay_cap: 0.15
+allocator:
+  type: fixed
+  targets:
+    hyperevm_yield_stack: 0.40
+    tier0_lending_reserve: 0.075
+    cex_dex_paper: 0.15
+    micro_alpha_paper: 0.05
+    promoted_alpha_pool_paper: 0.30
+    xs_funding_vr_paper: 0.025

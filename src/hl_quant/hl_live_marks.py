@@ -30,6 +30,7 @@ from typing import Any
 
 from hl_quant.common.io import dict_or_empty, read_json_safe
 from hl_quant.common.num import opt_finite_float
+from hl_quant.portfolio.compare_equity import marked_return
 from hl_quant.domain.positions import PositionSnapshot, read_positions, snapshot_rows
 from hl_quant.domain.strategy_registry import STRATEGY_REGISTRY
 
@@ -275,17 +276,16 @@ def _apply_delta(
     pnl = opt_finite_float(base.get("pnl_usd"))
     open_pnl = opt_finite_float(base.get("open_pnl_usd"))
     ret = opt_finite_float(base.get("return_pct"))
-    live_ret = ret
-    if basis != "tick" and equity is not None and equity > 0.0 and ret is not None:
-        live_ret = ((1.0 + ret / 100.0) * (equity + delta) / equity - 1.0) * 100.0
+    net = opt_finite_float(base.get("net_equity_usd"))
     moved = basis != "tick"
     return {
         "pnl_basis": basis,
+        "net_equity_usd": _round(net + delta) if moved and net is not None else _round(net),
         "delta_usd": _round(delta if moved else 0.0),
         "equity_usd": _round(equity + delta) if (moved and equity is not None) else _round(equity),
         "pnl_usd": _round(pnl + delta) if (moved and pnl is not None) else _round(pnl),
         "open_pnl_usd": _round(open_pnl + delta) if (moved and open_pnl is not None) else _round(open_pnl),
-        "return_pct": _round(live_ret, 4),
+        "return_pct": _round(marked_return(equity, net, ret, delta if moved else 0.0), 4),
         "live_positions": live_n,
         "stale_positions": stale_n,
         "positions": positions,

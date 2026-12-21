@@ -12,6 +12,7 @@ import re
 import time
 from typing import Any, Protocol
 
+import httpx
 from pydantic import BaseModel, ConfigDict, Field
 
 from hl_quant.autopilot.ai_council.tools import QuantToolset
@@ -42,6 +43,38 @@ _ANTHROPIC_V5_RE = re.compile(r"-(?:5(?:$|-))")
 _TEMPERATURE_UNSUPPORTED_OPENAI_PREFIXES: tuple[str, ...] = ("gpt-5.5", "gpt-5.6", "gpt-6", "o1", "o3", "o4")
 
 _JSON_BLOCK_RE = re.compile(r"```(?:json)?\s*(\{[\s\S]*\})\s*```", re.IGNORECASE)
+
+
+_SAFE_ERROR_TOKEN_RE = re.compile(r"[^A-Za-z0-9_.-]")
+
+
+def _safe_error_token(raw: Any) -> str:
+    """Keep only a short identifier-like token (never free-form provider messages)."""
+    return _SAFE_ERROR_TOKEN_RE.sub("", str(raw or ""))[:48]
+
+
+def describe_provider_error(exc: BaseException) -> str:
+    """Return a log-safe provider error label such as ``HTTPStatusError:429:RESOURCE_EXHAUSTED``.
+
+    Only the exception class, the HTTP status code and the provider's machine-readable error code
+    (Google ``error.status``, OpenAI ``error.code``/``error.type``, Anthropic ``error.type``) are kept.
+    Human-readable messages, URLs and request bodies are dropped so API keys can never leak.
+    """
+    name = type(exc).__name__
+    if not isinstance(exc, httpx.HTTPStatusError):
+        return name
+    status = getattr(exc.response, "status_code", 0)
+    label = f"{name}:{int(status)}" if status else name
+    code = ""
+    try:
+        body = exc.response.json()
+    except Exception:  # noqa: BLE001 - non-JSON error bodies only lose the optional code
+        body = None
+    err = body.get("error") if isinstance(body, dict) else None
+    if isinstance(err, dict):
+        code = _safe_error_token(err.get("status") or err.get("code") or err.get("type"))
+    return f"{label}:{code}" if code and not code.isdigit() else label
+
 
 
 class ToolCallRecord(BaseModel):
@@ -372,7 +405,7 @@ class OpenAIClient(_BaseHttpLLMClient):
                 input_tokens=in_tok,
                 output_tokens=out_tok,
                 estimated_cost_usd=_estimate_cost_usd(self.provider, in_tok, out_tok, model=self.model),
-                error=type(exc).__name__,
+                error=describe_provider_error(exc),
             )
         return LLMCallResult(
             provider=self.provider,
@@ -476,7 +509,7 @@ class OpenAIClient(_BaseHttpLLMClient):
                 input_tokens=in_tok,
                 output_tokens=out_tok,
                 estimated_cost_usd=_estimate_cost_usd(self.provider, in_tok, out_tok, model=self.model),
-                error=type(exc).__name__,
+                error=describe_provider_error(exc),
             )
         return LLMCallResult(
             provider=self.provider,
@@ -583,7 +616,7 @@ class AnthropicClient(_BaseHttpLLMClient):
                 input_tokens=in_tok,
                 output_tokens=out_tok,
                 estimated_cost_usd=_estimate_cost_usd(self.provider, in_tok, out_tok, model=self.model),
-                error=type(exc).__name__,
+                error=describe_provider_error(exc),
             )
         return LLMCallResult(
             provider=self.provider,
@@ -683,7 +716,7 @@ class GeminiClient(_BaseHttpLLMClient):
                 input_tokens=in_tok,
                 output_tokens=out_tok,
                 estimated_cost_usd=_estimate_cost_usd(self.provider, in_tok, out_tok, model=self.model),
-                error=type(exc).__name__,
+                error=describe_provider_error(exc),
             )
         return LLMCallResult(
             provider=self.provider,
