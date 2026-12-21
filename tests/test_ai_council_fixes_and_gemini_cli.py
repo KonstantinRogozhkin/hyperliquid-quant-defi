@@ -436,6 +436,47 @@ def test_portfolio_compare_marks_disabled_metamodel_paused(tmp_path: Path) -> No
     assert mm["status"] == "paused"
 
 
+def test_anonymize_preserves_dvol_vrp_and_corr_matrix_avoids_shrinkage_collapse() -> None:
+    import numpy as np
+
+    pkt = _sample_packet()
+    assert pkt.cross_structure.btc_dvol_vrp_pct is not None
+    anon, _ = packet.anonymize_packet(pkt)
+    assert anon.cross_structure.btc_dvol_vrp_pct == pytest.approx(pkt.cross_structure.btc_dvol_vrp_pct)
+    packet.assert_anonymized_clean(anon)
+
+    # Low-vol sleeve (0.5% ann) vs high-vol sleeve (30% ann) with real negative correlation
+    rng = np.arange(16, dtype=float)
+    base = np.sin(rng * 0.9)
+    tracks = {
+        "low_vol": base * 0.00025,
+        "high_vol": -base * 0.015,
+        "constant": np.zeros(16, dtype=float),
+    }
+    corr, n_eff = packet._corr_matrix(tracks, 30)
+    assert corr["low_vol"]["high_vol"] < -0.4
+    assert corr["low_vol"]["high_vol"] == pytest.approx(corr["high_vol"]["low_vol"])
+    assert corr["low_vol"]["constant"] == 0.0
+    assert corr["constant"]["constant"] == 1.0
+    assert 1.0 <= n_eff <= 3.0
+
+
+def test_simulate_allocation_reports_30d_yield_stack_payback() -> None:
+    pkt = _sample_packet()
+    toolset = QuantToolset(pkt)
+    cur = hold_weights(pkt)
+    cand = dict(cur)
+    cand["hyperevm_yield_stack"] = cur["hyperevm_yield_stack"] + 0.10
+    cand["tier0_lending_reserve"] = cur["tier0_lending_reserve"] - 0.10
+    sim = toolset.simulate_allocation(cand)
+    assert "gross_gain_bps_30d" in sim
+    assert "expected_net_gain_bps_30d" in sim
+    assert "double_cost_net_gain_bps_30d" in sim
+    assert sim["gross_gain_bps_30d"] > sim["gross_gain_bps_7d"]
+    assert sim["expected_net_gain_bps_30d"] > 0.0
+    assert sim["payback_days"] is not None and sim["payback_days"] < 14.0
+
+
 def test_ai_arena_specs_still_load_cleanly() -> None:
     specs = load_portfolio_specs(REPO_CONFIG)
     ai_specs = [s for s in specs if isinstance(s.policy, AiDecisionPolicy)]
