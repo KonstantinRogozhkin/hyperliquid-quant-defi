@@ -65,8 +65,10 @@ def test_ceilings_are_read_only_and_the_repo_fund_sits_within_them() -> None:
     with pytest.raises(TypeError):
         SAFETY_CEILINGS["coin_cap"] = 1.0  # type: ignore[index]
     policy = primary_policy(REPO_CONFIG)
+    assert policy.portable_alpha_overlay_cap == 0.0  # 0 is the tightest setting: no overlay
     for key, ceiling in SAFETY_CEILINGS.items():
-        assert 0.0 < getattr(policy, key) <= ceiling, key
+        if key != "portable_alpha_overlay_cap":
+            assert 0.0 < getattr(policy, key) <= ceiling, key
 
 
 @pytest.mark.parametrize("key", sorted(SAFETY_CEILINGS))

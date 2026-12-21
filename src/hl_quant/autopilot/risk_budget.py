@@ -424,6 +424,29 @@ class AllocationBudget:
             w[key] *= 1.0 - cut
         return False
 
+    def overlay_scale(self, held: dict[str, float], overlay: dict[str, float]) -> float:
+        """Largest share of the unfunded overlay that keeps the book's coin, net delta and XS limits.
+
+        The overlay adds the same legs as the physical weight, so ``limit`` alone would let it carry the
+        book past every cap. One common factor keeps each basket whole and never touches physical weights.
+        """
+        base = coin_weights(held, self.exposures)
+        extra = coin_weights(overlay, self.exposures)
+        limits = [(base.get(coin, 0.0), leg, self.policy.coin_cap * self.nav_ratio) for coin, leg in extra.items()]
+        if self.policy.net_delta_cap > 0.0:
+            limits.append((sum(base.values()), sum(extra.values()), self.policy.net_delta_cap * self.nav_ratio))
+        limits.append(
+            (sum(held.get(k, 0.0) for k in XS), sum(overlay.get(k, 0.0) for k in XS), self.policy.xs_cap)
+        )
+        scale = 1.0
+        for have, add, cap in limits:
+            if abs(add) <= 1e-12 or abs(have + add) <= cap + 1e-10:
+                continue
+            # Room on the side the overlay pushes to; none when the physical book already uses it up.
+            room = cap - have if add > 0 else cap + have
+            scale = min(scale, max(0.0, 0.99 * room / abs(add)))
+        return scale
+
     def net_delta(self, weights: dict[str, float]) -> float:
         """Signed net delta of the book as a share of NAV."""
         return sum(coin_weights(weights, self.exposures).values())

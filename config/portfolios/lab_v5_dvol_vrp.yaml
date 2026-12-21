@@ -18,7 +18,7 @@ limits:
   sleeve_dd_scale: 3.0
   override_config_caps: true
   cta_below_reserve_exit: true
-  portable_alpha_overlay_cap: 0.25
+  portable_alpha_overlay_cap: 0
 allocator:
   type: vol_target_sharpe
   name: lab_v5_dvol_vrp
