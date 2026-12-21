@@ -575,8 +575,8 @@
       "released_total_weight": 0.0
      },
      "emergency_breach_triggers": [],
-     "est_rebalance_cost_before_netting_usd": 2.7573,
-     "est_rebalance_cost_usd": 44.8614,
+     "est_rebalance_cost_before_netting_usd": 5.5147,
+     "est_rebalance_cost_usd": 47.5354,
      "expected_7d_yield_uplift_usd": 57.1087,
      "expected_apr_breakdown": {
       "crisis_cta": {
@@ -775,9 +775,9 @@
      "rebalance_flow_matched_internal_volume_usd": 627.68,
      "rebalance_flow_netted_notional_usd": 1255.36,
      "rebalance_flow_netting_efficiency_pct": 3.02,
-     "rebalance_flow_netting_fee_savings_usd": 0.0834,
+     "rebalance_flow_netting_fee_savings_usd": 0.1668,
      "rebalance_l1_deadband_pct": 10.0,
-     "rebalance_payback_days_est": 5.5,
+     "rebalance_payback_days_est": 5.83,
      "rebalance_payback_ok": false,
      "rebalance_reason": "",
      "rebalance_skip_reason": "cooldown_active",
@@ -1520,8 +1520,8 @@
      "released_total_weight": 0.0
     },
     "emergency_breach_triggers": [],
-    "est_rebalance_cost_before_netting_usd": 2.7573,
-    "est_rebalance_cost_usd": 44.8614,
+    "est_rebalance_cost_before_netting_usd": 5.5147,
+    "est_rebalance_cost_usd": 47.5354,
     "expected_7d_yield_uplift_usd": 57.1087,
     "expected_apr_breakdown": {
      "crisis_cta": {
@@ -1720,9 +1720,9 @@
     "rebalance_flow_matched_internal_volume_usd": 627.68,
     "rebalance_flow_netted_notional_usd": 1255.36,
     "rebalance_flow_netting_efficiency_pct": 3.02,
-    "rebalance_flow_netting_fee_savings_usd": 0.0834,
+    "rebalance_flow_netting_fee_savings_usd": 0.1668,
     "rebalance_l1_deadband_pct": 10.0,
-    "rebalance_payback_days_est": 5.5,
+    "rebalance_payback_days_est": 5.83,
     "rebalance_payback_ok": false,
     "rebalance_reason": "",
     "rebalance_skip_reason": "cooldown_active",

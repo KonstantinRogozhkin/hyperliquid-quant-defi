@@ -9,14 +9,20 @@ quote. A Pendle PT lot is a zero-coupon bond: it is priced ``(1 + y)^-tau`` at t
 yield ``y`` and the time to maturity ``tau``, so holding it to maturity earns exactly the yield locked
 at entry, a move in the market yield shows as mark-to-market, and an early exit realizes that mark.
 At maturity the lot redeems at par into cash (Tier-0) without an exit cost.
+
+A PT loop lot is ``L`` units of that PT against ``L - 1`` units of floating debt. It is marked from its two
+parts, the PT's own yield and the borrow rate, never from the net loop APR: a dearer borrow is a cost, not a
+bond gain. The parts stay quoted when the loop itself is blocked, re-levered or too short to open anew.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 import re
 from typing import Any
+
+from hl_quant.portfolio.pt_loop import PT_LOOP_FRICTION_PCT
 
 HOURS_PER_YEAR = 8760.0
 MS_PER_DAY = 86_400_000
@@ -24,11 +30,16 @@ MS_PER_YEAR = 365.0 * MS_PER_DAY
 # Venues the fund already holds collateral on: no bridge is needed to enter or leave them.
 HOME_CHAINS = frozenset({"", "hyperevm", "hyperliquid", "hypercore"})
 _PT_DAYS_RE = re.compile(r",?\s*(\d+(?:\.\d+)?)d\)")
+_PT_LOOP_RE = re.compile(r"\s+Loop\s+(\d+(?:\.\d+)?)x")
 
 
 @dataclass(frozen=True, slots=True)
 class InstrumentQuote:
-    """One allocatable Yield Stack row: the instrument, its issuer group and its current net APR."""
+    """One Yield Stack row: the instrument, its issuer group and its current net APR.
+
+    ``borrow_apr_pct`` is the loan rate behind a PT loop. ``tradable`` is False for a blocked loop: it still
+    marks a held loop, but no new lot is opened in it.
+    """
 
     instrument_id: str
     group: str
@@ -36,6 +47,21 @@ class InstrumentQuote:
     fixed: bool
     chain: str
     days_to_maturity: float | None
+    borrow_apr_pct: float | None = None
+    tradable: bool = True
+
+
+def split_pt_loop(instrument_id: str) -> tuple[str, float]:
+    """``(plain PT id, leverage)`` of an instrument id; leverage 1.0 when it is not a PT loop."""
+    m = _PT_LOOP_RE.search(instrument_id) if instrument_id.startswith("Pendle PT-") else None
+    if m is None:
+        return instrument_id, 1.0
+    return instrument_id[: m.start()] + instrument_id[m.end():], max(1.0, float(m.group(1)))
+
+
+def pt_loop_apr_pct(pt_yield_pct: float, borrow_apr_pct: float, leverage: float) -> float:
+    """Net APR of a PT loop on its own capital."""
+    return leverage * pt_yield_pct - (leverage - 1.0) * borrow_apr_pct - PT_LOOP_FRICTION_PCT
 
 
 def parse_instrument_quote(row: Mapping[str, Any], group: str) -> InstrumentQuote:
@@ -47,7 +73,9 @@ def parse_instrument_quote(row: Mapping[str, Any], group: str) -> InstrumentQuot
     """
     name = str(row.get("name") or "").strip()
     rate_type = str(row.get("rate_type") or "").strip().lower()
-    fixed = rate_type.startswith("fixed (pendle pt") and "perp" not in name.lower()
+    blocked = row.get("allocatable") is False or rate_type.startswith("blocked")
+    is_loop = split_pt_loop(name)[1] > 1.0
+    fixed = (rate_type.startswith("fixed (pendle pt") or (blocked and is_loop)) and "perp" not in name.lower()
     days: float | None = None
     instrument_id = name
     if fixed:
@@ -59,6 +87,10 @@ def parse_instrument_quote(row: Mapping[str, Any], group: str) -> InstrumentQuot
         apr = float(row.get("net_deposit_apr_pct") or 0.0)
     except (TypeError, ValueError):
         apr = 0.0
+    try:
+        borrow = float(row.get("borrow_apr_pct") or 0.0) if is_loop else 0.0
+    except (TypeError, ValueError):
+        borrow = 0.0
     return InstrumentQuote(
         instrument_id=instrument_id,
         group=group,
@@ -66,7 +98,15 @@ def parse_instrument_quote(row: Mapping[str, Any], group: str) -> InstrumentQuot
         fixed=fixed and days is not None,
         chain=str(row.get("chain") or "").strip(),
         days_to_maturity=days,
+        borrow_apr_pct=borrow if borrow > 0.0 else None,
+        tradable=not blocked,
     )
+
+
+def mark_only_quotes(rows: Iterable[Any]) -> list[InstrumentQuote]:
+    """Blocked PT loops: closed to new money, but their borrow rate still marks a held loop on the same PT."""
+    quotes = (parse_instrument_quote(r, str(r.get("issuer_group") or "")) for r in rows if isinstance(r, Mapping))
+    return [q for q in quotes if not q.tradable and q.borrow_apr_pct is not None]
 
 
 @dataclass(frozen=True, slots=True)
@@ -141,8 +181,49 @@ def pt_price(yield_pct: float, years: float) -> float:
 
 
 def _best_quote(quotes: Mapping[str, InstrumentQuote], group: str) -> InstrumentQuote | None:
-    cands = [q for q in quotes.values() if q.group == group]
+    cands = [q for q in quotes.values() if q.group == group and q.tradable]
     return min(cands, key=lambda q: (-q.apr_pct, q.instrument_id)) if cands else None
+
+
+def _loop_market(quotes: Mapping[str, InstrumentQuote], instrument_id: str) -> tuple[float | None, float | None]:
+    """Current ``(PT yield, borrow APR)`` behind a PT loop, from the plain PT and any loop on it."""
+    base, _ = split_pt_loop(instrument_id)
+    loops = [q for k, q in quotes.items() if q.borrow_apr_pct is not None and split_pt_loop(k)[0] == base]
+    loop = min(loops, key=lambda q: (q.instrument_id != instrument_id, q.instrument_id)) if loops else None
+    borrow = loop.borrow_apr_pct if loop else None
+    if base in quotes:
+        return quotes[base].apr_pct, borrow
+    if loop is None or borrow is None:
+        return None, borrow
+    lev = split_pt_loop(loop.instrument_id)[1]
+    return (loop.apr_pct + PT_LOOP_FRICTION_PCT + (lev - 1.0) * borrow) / lev, borrow
+
+
+def _mark_loop(
+    lot: dict[str, Any], quotes: Mapping[str, InstrumentQuote], *, tau_prev: float, tau_now: float, hours: float
+) -> float | None:
+    """Re-mark a held PT loop in place and return its return over the tick; ``None`` when it cannot be split.
+
+    A part whose quote is gone keeps its last value. A lot from before the split starts from the current parts,
+    so correcting its mark books no gain or loss.
+    """
+    inst = str(lot.get("instrument") or "")
+    lev = split_pt_loop(inst)[1]
+    y_quote, b_quote = _loop_market(quotes, inst)
+    y_prev = lot.get("pt_yield_pct")
+    b_prev = lot.get("borrow_apr_pct")
+    y_now = y_quote if y_quote is not None else y_prev
+    b_now = b_quote if b_quote is not None else b_prev
+    if y_now is None or b_now is None:
+        return None
+    y_prev = float(y_now if y_prev is None else y_prev)
+    b_prev = float(b_now if b_prev is None else b_prev)
+    pt_ret = pt_price(float(y_now), tau_now) / pt_price(y_prev, tau_prev) - 1.0
+    carry_cost = ((lev - 1.0) * b_prev + PT_LOOP_FRICTION_PCT) / 100.0 / HOURS_PER_YEAR * hours
+    lot["pt_yield_pct"] = round(float(y_now), 4)
+    lot["borrow_apr_pct"] = round(float(b_now), 4)
+    lot["mark_apr_pct"] = round(pt_loop_apr_pct(float(y_now), float(b_now), lev), 4)
+    return lev * pt_ret - carry_cost
 
 
 def _new_lot(group: str, quotes: Mapping[str, InstrumentQuote], fallback_apr: float, now_ms: int) -> dict[str, Any]:
@@ -152,8 +233,13 @@ def _new_lot(group: str, quotes: Mapping[str, InstrumentQuote], fallback_apr: fl
         return {"instrument": "", "fixed": False, "chain": "", "maturity_ms": None,
                 "entry_apr_pct": round(fallback_apr, 4), "mark_apr_pct": round(fallback_apr, 4)}
     maturity = int(now_ms + q.days_to_maturity * MS_PER_DAY) if q.fixed and q.days_to_maturity else None
-    return {"instrument": q.instrument_id, "fixed": bool(maturity), "chain": q.chain, "maturity_ms": maturity,
-            "entry_apr_pct": round(q.apr_pct, 4), "mark_apr_pct": round(q.apr_pct, 4)}
+    lot = {"instrument": q.instrument_id, "fixed": bool(maturity), "chain": q.chain, "maturity_ms": maturity,
+           "entry_apr_pct": round(q.apr_pct, 4), "mark_apr_pct": round(q.apr_pct, 4)}
+    if maturity and split_pt_loop(q.instrument_id)[1] > 1.0:
+        pt_yield, borrow = _loop_market(quotes, q.instrument_id)
+        if pt_yield is not None and borrow is not None:
+            lot |= {"pt_yield_pct": round(pt_yield, 4), "borrow_apr_pct": round(borrow, 4)}
+    return lot
 
 
 def target_mix(
@@ -223,12 +309,20 @@ def resolve_held_mix(
             mark_now = q_map[inst].apr_pct
         elif not inst and p in protocol_aprs:
             mark_now = float(protocol_aprs[p])
+        elif not lot.get("fixed") and p in protocol_aprs:
+            # A floating rate is not locked: without its own quote it earns no more than the issuer pays now.
+            mark_now = min(mark_prev, float(protocol_aprs[p]))
         else:
-            mark_now = mark_prev  # quote gone: hold the last mark
+            mark_now = mark_prev  # a PT keeps the yield it was bought at until it is quoted again
         maturity = lot.get("maturity_ms")
         if lot.get("fixed") and maturity:
             tau_prev = (int(maturity) - (prev_ms or now_ms)) / MS_PER_YEAR
             tau_now = (int(maturity) - now_ms) / MS_PER_YEAR
+            if split_pt_loop(inst)[1] > 1.0:
+                loop_ret = _mark_loop(lot, q_map, tau_prev=tau_prev, tau_now=tau_now, hours=hours)
+                if loop_ret is not None:
+                    rets[p], lots[p] = loop_ret, lot
+                    continue
             rets[p] = pt_price(mark_now, tau_now) / pt_price(mark_prev, tau_prev) - 1.0
         else:
             rets[p] = mark_now / 100.0 / HOURS_PER_YEAR * hours

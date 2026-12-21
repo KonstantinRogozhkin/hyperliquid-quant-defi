@@ -774,7 +774,7 @@ def test_p1_4_autopilot_tick_payback_gate_blocks_young_noisy_and_allows_mature(t
             min_rebalance_interval_hours=24.0,
             rebalance_deadband_pct=3.0,
             target_weight_ewma_alpha=1.0,
-            rebalance_cost_bps=5.0,  # standard realistic HL reallocation cost
+            rebalance_cost_bps=1.0,  # on 1.5x gross notional; keeps the gate between the two APR estimates
             max_rebalance_payback_days=2.8,
             min_rebalance_gain_to_cost_ratio=2.0,
             max_hlp_reserve_weight=0.0,

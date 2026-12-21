@@ -70,7 +70,7 @@ def _price_execution(
             ctx.prev_gross
             * w
             * (
-                max(costs.min_deployed, min(1.0, as_float((ctx.sleeves.get(k) or {}).get("deployed_frac"), 1.0)))
+                costs.traded_notional_per_usd(k, w, 0.0)
                 if ctx.cfg.scale_bootstrap_by_deployed_frac
                 else 1.0
             )
@@ -85,13 +85,8 @@ def _price_execution(
     else:
         # HLP/lending transfers and undeployed flat-sleeve cash carry 0 bps trading fee;
         # CTA turnover is already charged separately via cta_cost_ret.
-        raw_rebal_cost = 0.5 * sum(
-            allocation.holdings.gross_before_rebal
-            * abs(eff_target_weights[k] - limits.actual_weights.get(k, 0.0))
-            * costs.deployed(k, eff_target_weights[k], limits.actual_weights.get(k, 0.0))
-            * (costs.bps(k) / 1e4)
-            for k in eff_target_weights
-            if k not in costs.reserves
+        raw_rebal_cost = costs.trading_cost_usd(
+            eff_target_weights, limits.actual_weights, allocation.holdings.gross_before_rebal
         )
         try:
             eff_target_alloc = {k: allocation.holdings.gross_before_rebal * w for k, w in eff_target_weights.items()}
@@ -455,10 +450,9 @@ def _book_residuals(
             dust_exit_cost_usd = 0.0
             for dk, dv_f in dust_keys:
                 if dk not in costs.reserves:
-                    dep_d = max(
-                        costs.min_deployed, min(1.0, as_float((ctx.sleeves.get(dk) or {}).get("deployed_frac"), 1.0))
+                    exit_cost_d = round(
+                        dv_f * costs.traded_notional_per_usd(dk, 0.0, 1.0) * (costs.bps(dk) / 1e4), 4
                     )
-                    exit_cost_d = round(dv_f * dep_d * (costs.bps(dk) / 1e4), 4)
                 elif dk == "hyperevm_yield_stack":
                     exit_cost_d = round(costs.yield_stack_leg_cost_usd(dv_f), 4)
                 else:
