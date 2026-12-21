@@ -469,6 +469,9 @@ class VolTargetSharpePolicy(StatisticalPolicy):
     reserve_floor: float = 0.05
     prior_weights: tuple[tuple[str, float], ...] = ()
     allow_shadow_sleeves: bool = False
+    max_rebalance_payback_days: float = 0.0
+    min_rebalance_gain_to_cost_ratio: float = 0.0
+    enable_regime_shift_guard: bool = False
 
     def quarantined_sleeves(self) -> frozenset[str]:
         return QUARANTINE - SHADOW_ORTHOGONAL_SLEEVES if self.allow_shadow_sleeves else QUARANTINE
@@ -490,8 +493,9 @@ class VolTargetSharpePolicy(StatisticalPolicy):
             min_tier0_reserve_weight=min(float(base_cfg.min_tier0_reserve_weight), float(self.reserve_floor)),
             min_lookthrough_tier0_weight=min(float(base_cfg.min_lookthrough_tier0_weight), float(self.reserve_floor)),
             target_weight_ewma_alpha=0.5,
-            max_rebalance_payback_days=0.0,
-            min_rebalance_gain_to_cost_ratio=0.0,
+            max_rebalance_payback_days=float(self.max_rebalance_payback_days),
+            min_rebalance_gain_to_cost_ratio=float(self.min_rebalance_gain_to_cost_ratio),
+            enable_regime_shift_guard=bool(self.enable_regime_shift_guard),
         )
 
     def allocate(

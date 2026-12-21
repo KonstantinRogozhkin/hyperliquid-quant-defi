@@ -355,6 +355,9 @@ def _build_policy(doc: dict[str, Any], where: str, *, primary: bool) -> tuple[st
             "reserve_floor",
             "prior_weights",
             "allow_shadow_sleeves",
+            "max_rebalance_payback_days",
+            "min_rebalance_gain_to_cost_ratio",
+            "enable_regime_shift_guard",
         }
         unknown = set(params) - vts_params
         if unknown:
