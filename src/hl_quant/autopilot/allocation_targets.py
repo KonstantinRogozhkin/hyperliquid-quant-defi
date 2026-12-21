@@ -126,7 +126,7 @@ def _model_targets(
         tier0_apr = as_float(
             (ctx.sleeves.get("tier0_lending_reserve") or {}).get("apr_pct"), cfg.default_tier0_lending_apr_pct
         )
-        from hl_quant.autopilot.portfolios.allocators import AiDecisionPolicy
+        from hl_quant.autopilot.portfolios.allocators import AiDecisionPolicy, VolTargetSharpePolicy
 
         if isinstance(ctx.risk_policy, AiDecisionPolicy):
             prev_w = state.get("actual_weights") if isinstance(state.get("actual_weights"), dict) else None
@@ -138,6 +138,15 @@ def _model_targets(
                 data_root=ctx.data_root,
                 now_ms=ctx.ts_ms,
                 current_weights=prev_w,
+            )
+        elif isinstance(ctx.risk_policy, VolTargetSharpePolicy):
+            target_weights, evidence_allocation = allocate(
+                ctx.sleeves,
+                target_weights,
+                tier0_apr_pct=tier0_apr,
+                min_tier0_weight=eff_cfg.min_tier0_reserve_weight,
+                btc_dvol=cta.eff_btc_dvol,
+                daily_closes=market.closes_map,
             )
         else:
             target_weights, evidence_allocation = allocate(

@@ -22,6 +22,7 @@ to the Tier-0 reserve.
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 import math
 from typing import Any
@@ -32,6 +33,7 @@ from hl_quant.autopilot.config import AutopilotConfig
 from hl_quant.autopilot.evidence_allocation import EvidencePolicy, _complete_daily_returns, evidence_target_weights
 from hl_quant.autopilot.expected_returns import _select_payback_return_series
 from hl_quant.autopilot.risk_budget import QUARANTINE, RESERVE, PaperRiskPolicy
+from hl_quant.portfolio.dvol_vrp_filter import evaluate_dvol_vrp_scale
 from hl_quant.portfolio.projection import ledoit_wolf_shrink_cov
 from hl_quant.portfolio.shadow_sleeve_exposures import SHADOW_ORTHOGONAL_SLEEVES
 
@@ -472,6 +474,9 @@ class VolTargetSharpePolicy(StatisticalPolicy):
     max_rebalance_payback_days: float = 0.0
     min_rebalance_gain_to_cost_ratio: float = 0.0
     enable_regime_shift_guard: bool = False
+    enable_dvol_vrp_filter: bool = False
+    dvol_vrp_threshold_pct: float = 0.0
+    dvol_vrp_negative_scale: float = 0.50
 
     def quarantined_sleeves(self) -> frozenset[str]:
         return QUARANTINE - SHADOW_ORTHOGONAL_SLEEVES if self.allow_shadow_sleeves else QUARANTINE
@@ -486,6 +491,25 @@ class VolTargetSharpePolicy(StatisticalPolicy):
             )
         )
         core_ys = dict(self.core).get("hyperevm_yield_stack", 0.0)
+        pa_align = self.override_config_caps and self.portable_alpha_overlay_cap > 0.0
+        pa_vol_target = (
+            max(float(base_cfg.portable_alpha_target_port_vol_pct), float(self.target_ann_vol_pct))
+            if pa_align
+            else float(base_cfg.portable_alpha_target_port_vol_pct)
+        )
+        pa_single_cap = (
+            max(
+                float(base_cfg.portable_alpha_max_single_sleeve_weight),
+                min(0.12, round(float(self.portable_alpha_overlay_cap) * 0.5, 4)),
+            )
+            if pa_align
+            else float(base_cfg.portable_alpha_max_single_sleeve_weight)
+        )
+        pa_zero_net_cap = (
+            max(float(base_cfg.portable_alpha_zero_netting_margin_cap), 0.55)
+            if (pa_align and self.portable_alpha_overlay_cap >= 0.20)
+            else float(base_cfg.portable_alpha_zero_netting_margin_cap)
+        )
         return replace(
             base_cfg,
             fixed_sleeve_caps=caps,
@@ -496,6 +520,9 @@ class VolTargetSharpePolicy(StatisticalPolicy):
             max_rebalance_payback_days=float(self.max_rebalance_payback_days),
             min_rebalance_gain_to_cost_ratio=float(self.min_rebalance_gain_to_cost_ratio),
             enable_regime_shift_guard=bool(self.enable_regime_shift_guard),
+            portable_alpha_target_port_vol_pct=pa_vol_target,
+            portable_alpha_max_single_sleeve_weight=pa_single_cap,
+            portable_alpha_zero_netting_margin_cap=pa_zero_net_cap,
         )
 
     def allocate(
@@ -505,6 +532,8 @@ class VolTargetSharpePolicy(StatisticalPolicy):
         *,
         tier0_apr_pct: float,
         min_tier0_weight: float = 0.0,
+        btc_dvol: float | None = None,
+        daily_closes: Mapping[str, Sequence[float]] | None = None,
     ) -> tuple[dict[str, float], dict[str, Any]]:
         out = {key: 0.0 for key in base}
         for key, weight in self.core:
@@ -592,6 +621,18 @@ class VolTargetSharpePolicy(StatisticalPolicy):
         scale = room / total if total > room + 1e-12 and total > 0 else 1.0
         for key in active:
             out[key] *= scale
+        vrp_diag: dict[str, Any] | None = None
+        if self.enable_dvol_vrp_filter:
+            vrp_diag = evaluate_dvol_vrp_scale(
+                btc_dvol=btc_dvol,
+                daily_closes=daily_closes,
+                vrp_threshold_pct=self.dvol_vrp_threshold_pct,
+                negative_vrp_scale=self.dvol_vrp_negative_scale,
+            )
+            vrp_scale = float(vrp_diag["scale"])
+            if vrp_scale < 1.0:
+                for key in active:
+                    out[key] *= vrp_scale
         out[RESERVE] = max(0.0, 1.0 - sum(v for k, v in out.items() if k != RESERVE))
         record = {
             "allocator": self.method,
@@ -608,6 +649,8 @@ class VolTargetSharpePolicy(StatisticalPolicy):
             "vol_floor_pct": max(float(self.vol_floor_pct), 0.1),
             "weights": {k: round(v, 6) for k, v in sorted(out.items()) if v > 0},
         }
+        if vrp_diag is not None:
+            record["dvol_vrp_filter"] = vrp_diag
         return out, record
 
 

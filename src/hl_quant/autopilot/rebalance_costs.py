@@ -33,6 +33,21 @@ class RebalanceCosts:
             return min(self.cfg.rebalance_cost_bps, SLEEVE_REBALANCE_COST_BPS.get(k_name, self.cfg.rebalance_cost_bps))
         return self.cfg.rebalance_cost_bps
 
+    def effective_flow_bps(self, tgt_w: dict[str, float], act_w: dict[str, float]) -> float:
+        """Turnover-weighted ALO maker bps for flow netting when per-sleeve maker costs are enabled."""
+        if not self.cfg.use_sleeve_maker_rebalance_costs:
+            return float(self.cfg.rebalance_cost_bps)
+        num = 0.0
+        den = 0.0
+        for k_name in set(tgt_w) | set(act_w):
+            if k_name in self.reserves:
+                continue
+            dw = abs(as_float(tgt_w.get(k_name), 0.0) - as_float(act_w.get(k_name), 0.0))
+            if dw > 1e-9:
+                num += dw * self.bps(k_name)
+                den += dw
+        return round(num / den, 4) if den > 1e-9 else float(self.cfg.rebalance_cost_bps)
+
     reserves = ("uninvested_cash", "tier0_lending_reserve", "hlp_savings_reserve", "hyperevm_yield_stack", "crisis_cta")
 
     def yield_stack_leg_cost_usd(self, amount_usd: float) -> float:
