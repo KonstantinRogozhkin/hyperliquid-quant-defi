@@ -91,7 +91,7 @@ CANDIDATE_SPECS: tuple[CandidateSpec, ...] = (
 
 def _venue_volume_z(
     venue_df: pd.DataFrame,
-    all_days: pd.DatetimeIndex,
+    all_days: pd.Index,
     coins: Sequence[str],
     *,
     venue: str,
@@ -113,7 +113,7 @@ def _venue_volume_z(
     )
     min_quote = 1e7 if venue == "upbit" else 1e4
     pv = pv.where(pq >= min_quote)
-    lv = np.log(pv.where(pv > 0.0))
+    lv = pd.DataFrame(np.log(pv.where(pv > 0.0)), index=all_days, columns=list(coins), dtype=float)
     mu = lv.rolling(window, min_periods=min_periods).mean().shift(1)
     sd = lv.rolling(window, min_periods=min_periods).std().shift(1).replace(0.0, np.nan)
     return ((lv - mu) / sd).clip(-4.0, 4.0)
