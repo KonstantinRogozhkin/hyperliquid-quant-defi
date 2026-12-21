@@ -1,10 +1,11 @@
-"""Gemini CLI OAuth client for AI Council (zero API key cost, explicit argv, scrubbed env)."""
+"""Google Antigravity CLI (``agy``) OAuth client for AI Council (zero API key cost, explicit argv, scrubbed env)."""
 
 from __future__ import annotations
 
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
@@ -21,7 +22,19 @@ from hl_quant.autopilot.ai_council.tools import QuantToolset
 from hl_quant.autopilot.ai_council.validator import hold_weights
 from hl_quant.common.env import env_str
 
-DEFAULT_GEMINI_CLI_BIN = "gemini"
+DEFAULT_GEMINI_CLI_BIN = "agy"
+
+_AGY_EFFORT_LEVELS: frozenset[str] = frozenset({"low", "medium", "high", "xhigh"})
+_AGY_MODEL_ALIASES: dict[str, str] = {
+    "gemini-4-helium": "gemini-helium",
+}
+_AGY_EFFORT_SUFFIXED_BASES: frozenset[str] = frozenset({
+    "gemini-4-neon",
+    "gemini-helium",
+    "gemini-4-carbon",
+    "gemini-4-hydrogen",
+})
+_SAFE_STATUS_RE = re.compile(r"[^A-Za-z0-9_-]")
 
 _SCRUBBED_ENV_PREFIXES: tuple[str, ...] = (
     "GEMINI_API_KEY",
@@ -47,22 +60,50 @@ _MODEL_NOT_FOUND_MARKERS: tuple[str, ...] = (
 
 
 def gemini_cli_oauth_creds_path() -> Path:
-    """Return the path where Gemini CLI stores OAuth credentials."""
+    """Return the primary path where Antigravity CLI stores OAuth credentials."""
     home = env_str("GEMINI_CLI_HOME") or str(Path.home())
-    return Path(home) / ".gemini" / "oauth_creds.json"
+    return Path(home) / ".gemini" / "jetski-standalone-oauth-token"
 
 
-def has_gemini_cli_oauth_creds() -> bool:
-    """Return True when a non-empty OAuth credentials file is present."""
-    path = gemini_cli_oauth_creds_path()
+def _is_nonempty_file(path: Path, min_bytes: int = 20) -> bool:
     try:
-        return path.is_file() and path.stat().st_size > 20
+        return path.is_file() and path.stat().st_size > min_bytes
     except OSError:
         return False
 
 
+def has_gemini_cli_oauth_creds() -> bool:
+    """Return True when valid Antigravity CLI (``agy``) OAuth credentials are present.
+
+    Ignores stale ``oauth_creds.json`` left behind by the retired legacy ``@google/gemini-cli``.
+    """
+    home = env_str("GEMINI_CLI_HOME") or str(Path.home())
+    gemini_dir = Path(home) / ".gemini"
+    if _is_nonempty_file(gemini_dir / "jetski-standalone-oauth-token") or _is_nonempty_file(
+        gemini_dir / "antigravity-cli" / "jetski_state.pbtxt"
+    ):
+        return True
+    cli_bin = resolve_gemini_cli_bin()
+    if not cli_bin or not Path(cli_bin).is_file():
+        return False
+    try:
+        proc = subprocess.run(
+            [cli_bin, "login", "--status"],
+            env=build_scrubbed_gemini_cli_env(),
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=5.0,
+            shell=False,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return proc.returncode == 0
+
+
 def resolve_gemini_cli_bin() -> str | None:
-    """Resolve the Gemini CLI binary from ``HL_AI_COUNCIL_GEMINI_CLI_BIN`` or ``PATH``."""
+    """Resolve the CLI binary from ``HL_AI_COUNCIL_GEMINI_CLI_BIN`` or ``PATH``."""
     override = env_str("HL_AI_COUNCIL_GEMINI_CLI_BIN").strip()
     if override:
         if Path(override).is_file() and os.access(override, os.X_OK):
@@ -78,8 +119,27 @@ def build_scrubbed_gemini_cli_env() -> dict[str, str]:
         if key.startswith(_SCRUBBED_ENV_PREFIXES):
             continue
         clean[key] = value
+    home_override = env_str("GEMINI_CLI_HOME").strip()
+    if home_override:
+        clean["HOME"] = home_override
     clean["NO_BROWSER"] = "true"
     return clean
+
+
+def normalize_agy_model(model: str | None, reasoning_effort: str | None) -> tuple[str | None, str | None]:
+    """Map AI Council model specs (e.g. ``gemini-4-helium`` + ``high``) to exact ``agy`` slugs."""
+    effort = (reasoning_effort or "").strip().lower() or None
+    if effort not in _AGY_EFFORT_LEVELS:
+        effort = None
+    raw = (model or "").strip()
+    if not raw:
+        return None, effort
+    low = raw.lower()
+    base = _AGY_MODEL_ALIASES.get(low, low)
+    if base in _AGY_EFFORT_SUFFIXED_BASES:
+        eff = effort or "high"
+        return f"{base}-{eff}", eff
+    return raw, effort
 
 
 def _precompute_toolset_records(toolset: QuantToolset) -> tuple[dict[str, Any], list[ToolCallRecord]]:
@@ -119,8 +179,16 @@ def _precompute_toolset_records(toolset: QuantToolset) -> tuple[dict[str, Any], 
     return outputs, records
 
 
-def _extract_cli_tokens(stats: Any) -> tuple[int, int]:
-    """Sum input and output tokens across ``stats.models`` in Gemini CLI JSON output."""
+def _extract_cli_tokens(envelope: Any) -> tuple[int, int]:
+    """Extract input and output tokens from ``agy`` ``usage`` or legacy ``stats.models`` JSON."""
+    if not isinstance(envelope, dict):
+        return 0, 0
+    usage = envelope.get("usage")
+    if isinstance(usage, dict):
+        in_tok = int(usage.get("input_tokens") or 0)
+        out_tok = int(usage.get("output_tokens") or 0) + int(usage.get("thinking_tokens") or 0)
+        return in_tok, out_tok
+    stats = envelope.get("stats")
     if not isinstance(stats, dict):
         return 0, 0
     models = stats.get("models")
@@ -145,7 +213,7 @@ def _looks_like_model_not_found(stderr: str, stdout: str) -> bool:
 
 
 class GeminiCliClient:
-    """Invoke the local ``gemini`` CLI using OAuth credentials with zero API key billing."""
+    """Invoke the local ``agy`` CLI using OAuth credentials with zero API key billing."""
 
     def __init__(
         self,
@@ -163,11 +231,29 @@ class GeminiCliClient:
         self._reasoning_effort = reasoning_effort
         self._allow_default_model_fallback = bool(allow_default_model_fallback)
 
-    def _run_once(self, prompt: str, *, model: str | None, cwd: str, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
+    def _run_once(
+        self,
+        prompt: str,
+        *,
+        model: str | None,
+        effort: str | None,
+        cwd: str,
+        env: dict[str, str],
+    ) -> subprocess.CompletedProcess[str]:
         argv = [self._cli_bin]
         if model:
-            argv.extend(["-m", model])
-        argv.extend(["-o", "json", "-p", prompt])
+            argv.extend(["--model", model])
+        if effort:
+            argv.extend(["--effort", effort])
+        argv.extend([
+            "--output-format",
+            "json",
+            "--disable-slash-commands",
+            "--print-timeout",
+            f"{int(max(10, self._timeout_s))}s",
+            "-p",
+            prompt,
+        ])
         return subprocess.run(
             argv,
             cwd=cwd,
@@ -199,18 +285,22 @@ class GeminiCliClient:
             "Use the precomputed metrics above directly and return ONLY the requested JSON object."
         )
         env = build_scrubbed_gemini_cli_env()
-        used_model = self.model or None
+        used_model, used_effort = normalize_agy_model(self.model or None, self._reasoning_effort)
         try:
-            with tempfile.TemporaryDirectory(prefix="hl_gemini_cli_") as tmp_dir:
-                proc = self._run_once(prompt, model=used_model, cwd=tmp_dir, env=env)
+            with tempfile.TemporaryDirectory(prefix="hl_agy_cli_") as tmp_dir:
+                proc = self._run_once(prompt, model=used_model, effort=used_effort, cwd=tmp_dir, env=env)
+                first_env = extract_json_object((proc.stdout or "").strip())
+                first_status = str(first_env.get("status") or "").upper()
+                failed = proc.returncode != 0 or (bool(first_status) and first_status != "SUCCESS")
                 if (
-                    proc.returncode != 0
+                    failed
                     and used_model is not None
                     and self._allow_default_model_fallback
                     and _looks_like_model_not_found(proc.stderr or "", proc.stdout or "")
                 ):
                     used_model = None
-                    proc = self._run_once(prompt, model=None, cwd=tmp_dir, env=env)
+                    used_effort = None
+                    proc = self._run_once(prompt, model=None, effort=None, cwd=tmp_dir, env=env)
         except Exception as exc:  # noqa: BLE001 - capture CLI failure safely as HOLD fallback
             return LLMCallResult(
                 provider=self.provider,
@@ -226,7 +316,7 @@ class GeminiCliClient:
         if proc.returncode != 0:
             return LLMCallResult(
                 provider=self.provider,
-                model=used_model or "gemini-cli-default",
+                model=used_model or "agy-cli-default",
                 content="",
                 tool_calls=tool_records,
                 latency_ms=latency_ms,
@@ -239,13 +329,25 @@ class GeminiCliClient:
         in_tok = 0
         out_tok = 0
         envelope = extract_json_object(raw_stdout)
+        status = str(envelope.get("status") or "").upper()
+        if status and status != "SUCCESS":
+            safe_status = _SAFE_STATUS_RE.sub("", status)[:32] or "ERROR"
+            return LLMCallResult(
+                provider=self.provider,
+                model=used_model or "agy-cli-default",
+                content="",
+                tool_calls=tool_records,
+                latency_ms=latency_ms,
+                estimated_cost_usd=0.0,
+                error=f"GeminiCliError:status_{safe_status}",
+            )
         if "response" in envelope and isinstance(envelope.get("response"), str):
             content = str(envelope["response"]).strip()
-            in_tok, out_tok = _extract_cli_tokens(envelope.get("stats"))
+            in_tok, out_tok = _extract_cli_tokens(envelope)
         parsed = extract_json_object(content)
         return LLMCallResult(
             provider=self.provider,
-            model=used_model or "gemini-cli-default",
+            model=used_model or "agy-cli-default",
             content=content,
             parsed_json=parsed,
             tool_calls=tool_records,
@@ -262,5 +364,6 @@ __all__ = [
     "build_scrubbed_gemini_cli_env",
     "gemini_cli_oauth_creds_path",
     "has_gemini_cli_oauth_creds",
+    "normalize_agy_model",
     "resolve_gemini_cli_bin",
 ]

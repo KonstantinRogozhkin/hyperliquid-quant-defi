@@ -2,9 +2,29 @@
 
 FROM ghcr.io/astral-sh/uv:0.9.2 AS uv-bin
 
-FROM node:22-slim AS gemini-cli
-RUN npm install -g --no-audit --no-fund @google/gemini-cli@0.74.1 \
-    && npm cache clean --force
+FROM python:3.11-slim AS agy-cli
+ARG TARGETARCH=amd64
+RUN python -c "\
+import hashlib, os, tarfile, urllib.request; \
+arch = os.environ.get('TARGETARCH', 'amd64'); \
+assets = { \
+    'amd64': ('https://storage.googleapis.com/antigravity-public/antigravity-cli/1.6.1-5833254750781440/linux-x64/cli_linux_x64.tar.gz', '30b9f46b8d3574f6b264ea4599d98ef026e32b46e0bcb1605221d8e2796968adf7ab5e5fafefde73719bca5fc3cc481fdc2716061d0463c76961533e3ebcf2c0'), \
+    'arm64': ('https://storage.googleapis.com/antigravity-public/antigravity-cli/1.6.1-5833254750781440/linux-arm/cli_linux_arm64.tar.gz', '285b61051acd1d6ff45caf837e7ec8c967fd19ebaae3f9f497f1e1518d90c7eed0cff59a5d210d59f52488655868e405f4fef4cd3d9c9908cd7288edf75cd474'), \
+}; \
+assert arch in assets, f'unsupported arch: {arch}'; \
+url, expected = assets[arch]; \
+tmp = '/tmp/agy.tar.gz'; \
+urllib.request.urlretrieve(url, tmp); \
+digest = hashlib.sha512(open(tmp, 'rb').read()).hexdigest(); \
+assert digest == expected, f'sha512 mismatch: {digest}'; \
+tf = tarfile.open(tmp, 'r:gz'); \
+member = next(m for m in tf.getmembers() if m.isfile() and os.path.basename(m.name) == 'antigravity'); \
+src = tf.extractfile(member); \
+assert src is not None; \
+open('/usr/local/bin/agy', 'wb').write(src.read()); \
+tf.close(); \
+os.chmod('/usr/local/bin/agy', 0o755); \
+os.remove(tmp)"
 
 FROM python:3.11-slim AS base
 
@@ -58,9 +78,10 @@ FROM base AS worker
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --locked --no-install-project --no-dev --extra testnet
 
-COPY --from=gemini-cli /usr/local/bin/node /usr/local/bin/gemini /usr/local/bin/
-COPY --from=gemini-cli /usr/local/lib/node_modules/@google /usr/local/lib/node_modules/@google
-RUN mkdir -p /home/appuser/.gemini && chown -R appuser:appuser /home/appuser/.gemini
+COPY --from=agy-cli /usr/local/bin/agy /usr/local/bin/agy
+RUN mkdir -p /home/appuser/.gemini \
+    && chown -R appuser:appuser /home/appuser/.gemini \
+    && /usr/local/bin/agy --version
 
 COPY --chown=appuser:appuser config ./config
 COPY --chown=appuser:appuser scripts ./scripts

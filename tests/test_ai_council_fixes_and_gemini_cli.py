@@ -115,6 +115,10 @@ def test_gemini_cli_env_scrubbing_and_model_fallback(monkeypatch: pytest.MonkeyP
     assert clean["NO_BROWSER"] == "true"
     assert clean["SAFE_KEEP_VAR"] == "ok"
 
+    assert gemini_cli.normalize_agy_model("gemini-4-helium", "high") == ("gemini-helium-high", "high")
+    assert gemini_cli.normalize_agy_model("gemini-4-neon", None) == ("gemini-4-neon-high", "high")
+    assert gemini_cli.normalize_agy_model("custom-model", "low") == ("custom-model", "low")
+
     calls: list[list[str]] = []
     pkt = _sample_packet()
     hold_w = hold_weights(pkt)
@@ -124,9 +128,14 @@ def test_gemini_cli_env_scrubbing_and_model_fallback(monkeypatch: pytest.MonkeyP
         assert kwargs["shell"] is False
         assert kwargs["env"]["NO_BROWSER"] == "true"
         assert "GEMINI_API_KEY" not in kwargs["env"]
-        if "-m" in argv:
-            return subprocess.CompletedProcess(argv, 1, "", "Model not found: gemini-4-neon")
+        assert "--output-format" in argv and "json" in argv
+        assert "--disable-slash-commands" in argv
+        assert "--print-timeout" in argv
+        assert "-p" in argv
+        if "--model" in argv:
+            return subprocess.CompletedProcess(argv, 1, "", "Model not found: gemini-4-neon-high")
         payload = {
+            "status": "SUCCESS",
             "response": json.dumps(
                 {
                     "action": "HOLD",
@@ -136,19 +145,21 @@ def test_gemini_cli_env_scrubbing_and_model_fallback(monkeypatch: pytest.MonkeyP
                     "risk_flags": [],
                 }
             ),
-            "stats": {"models": {"gemini-2.5-pro": {"tokens": {"prompt": 120, "candidates": 45, "thoughts": 15}}}},
+            "usage": {"input_tokens": 120, "output_tokens": 45, "thinking_tokens": 15},
         }
         return subprocess.CompletedProcess(argv, 0, json.dumps(payload), "")
 
     monkeypatch.setattr(gemini_cli.subprocess, "run", fake_run)
-    cli = gemini_cli.GeminiCliClient("gemini-4-neon", cli_bin="/usr/local/bin/gemini")
+    cli = gemini_cli.GeminiCliClient("gemini-4-neon", cli_bin="/usr/local/bin/agy", reasoning_effort="high")
     res = cli.generate_with_tools(
         system_prompt="sys",
         user_prompt="usr",
         toolset=QuantToolset(pkt),
     )
     assert len(calls) == 2
-    assert "-m" in calls[0] and "-m" not in calls[1]
+    assert "--model" in calls[0] and "gemini-4-neon-high" in calls[0]
+    assert "--effort" in calls[0] and "high" in calls[0]
+    assert "--model" not in calls[1]
     assert res.error is None
     assert res.estimated_cost_usd == 0.0
     assert res.input_tokens == 120
@@ -156,25 +167,48 @@ def test_gemini_cli_env_scrubbing_and_model_fallback(monkeypatch: pytest.MonkeyP
     assert res.parsed_json["action"] == "HOLD"
     assert len(res.tool_calls) == 4
 
+    def fake_error_status(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        del kwargs
+        return subprocess.CompletedProcess(
+            argv,
+            0,
+            json.dumps({"status": "ERROR", "error": "quota exhausted"}),
+            "",
+        )
+
+    monkeypatch.setattr(gemini_cli.subprocess, "run", fake_error_status)
+    err_res = cli.generate_with_tools(
+        system_prompt="sys",
+        user_prompt="usr",
+        toolset=QuantToolset(pkt),
+    )
+    assert err_res.error == "GeminiCliError:status_ERROR"
+    assert err_res.estimated_cost_usd == 0.0
+
 
 def test_gemini_backend_selection(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("GEMINI_CLI_HOME", str(tmp_path))
     monkeypatch.setenv("HL_AI_COUNCIL_GEMINI_API_KEY", "dummy-api-key")
-    monkeypatch.setattr(gemini_cli, "resolve_gemini_cli_bin", lambda: "/usr/local/bin/gemini")
+    monkeypatch.setattr(gemini_cli, "resolve_gemini_cli_bin", lambda: "/usr/local/bin/agy")
 
-    # auto without oauth_creds.json -> HTTP API client
+    # auto without creds -> HTTP API client
     monkeypatch.setenv("HL_AI_COUNCIL_GEMINI_BACKEND", "auto")
     auto_no_creds = providers.build_client_for_spec("gemini:gemini-4-neon")
     assert isinstance(auto_no_creds, providers.GeminiClient)
 
-    # auto with oauth_creds.json -> GeminiCliClient
+    # stale legacy oauth_creds.json must NOT activate agy CLI
     creds_dir = tmp_path / ".gemini"
     creds_dir.mkdir()
-    (creds_dir / "oauth_creds.json").write_text('{"access_token":"tok","refresh_token":"ref"}', encoding="utf-8")
+    (creds_dir / "oauth_creds.json").write_text('{"access_token":"old","refresh_token":"old"}', encoding="utf-8")
+    auto_legacy_only = providers.build_client_for_spec("gemini:gemini-4-neon")
+    assert isinstance(auto_legacy_only, providers.GeminiClient)
+
+    # auto with jetski-standalone-oauth-token -> GeminiCliClient
+    (creds_dir / "jetski-standalone-oauth-token").write_text('{"access_token":"tok","refresh_token":"ref"}', encoding="utf-8")
     auto_with_creds = providers.build_client_for_spec("gemini:gemini-4-neon")
     assert isinstance(auto_with_creds, gemini_cli.GeminiCliClient)
 
-    # api explicitly forces HTTP client even with oauth_creds.json
+    # api explicitly forces HTTP client even with oauth token
     monkeypatch.setenv("HL_AI_COUNCIL_GEMINI_BACKEND", "api")
     api_forced = providers.build_client_for_spec("gemini:gemini-4-neon")
     assert isinstance(api_forced, providers.GeminiClient)
@@ -300,8 +334,9 @@ def test_docker_gemini_cli_privilege_isolation() -> None:
     df_text = (REPO_ROOT / "docker" / "backend.Dockerfile").read_text(encoding="utf-8")
     backend_stage = df_text.partition("FROM base AS backend")[2].partition("FROM base AS worker")[0]
     worker_stage = df_text.partition("FROM base AS worker")[2]
-    assert "gemini-cli" not in backend_stage
-    assert "COPY --from=gemini-cli" in worker_stage
+    assert "agy-cli" not in backend_stage
+    assert "node:22" not in df_text
+    assert "COPY --from=agy-cli" in worker_stage
     assert "USER appuser" in worker_stage
 
 
