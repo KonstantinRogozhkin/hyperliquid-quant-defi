@@ -56,6 +56,10 @@ CRYPTO_PROXY_TICKERS: tuple[str, ...] = (
     "CRCL",
 )
 
+CRYPTO_ETF_TICKERS: tuple[str, ...] = ("IBIT", "FBTC", "ETHA")
+MACRO_ETF_TICKERS: tuple[str, ...] = ("SPY", "QQQ")
+CRYPTO_AND_MACRO_ETF_TICKERS: tuple[str, ...] = CRYPTO_ETF_TICKERS + MACRO_ETF_TICKERS
+
 DEFAULT_HIP3_US_EQUITIES: tuple[str, ...] = (
     "NVDA",
     "GOOGL",
@@ -545,6 +549,37 @@ def _build_snapshot(
             "n_tickers": int(last_row["n_tickers"]),
         }
 
+    etf_gex: dict[str, Any] = {
+        "crypto_etf_gex_z": None,
+        "crypto_etf_gex_ema3": None,
+        "macro_etf_gex_z": None,
+        "macro_etf_gex_ema3": None,
+        "by_etf": {},
+    }
+    for key_prefix, tk_group in (
+        ("crypto_etf", CRYPTO_ETF_TICKERS),
+        ("macro_etf", MACRO_ETF_TICKERS),
+    ):
+        ep = compute_cp_gex_series(greek_df, as_of_utc=pd.Timestamp(now), lag_days=1, tickers=tk_group)
+        ev = ep.dropna(subset=["cp_gex_z"])
+        if not ev.empty:
+            row = ev.iloc[-1]
+            etf_gex[f"{key_prefix}_gex_z"] = round(float(row["cp_gex_z"]), 4)
+            etf_gex[f"{key_prefix}_gex_ema3"] = round(float(row["cp_gex_ema3"]), 4)
+    by_etf: dict[str, dict[str, Any]] = {}
+    for etf in CRYPTO_AND_MACRO_ETF_TICKERS:
+        ep = compute_cp_gex_series(greek_df, as_of_utc=pd.Timestamp(now), lag_days=1, tickers=(etf,))
+        ev = ep.dropna(subset=["cp_gex_z"])
+        if not ev.empty:
+            last_dt = ev.index[-1]
+            row = ev.iloc[-1]
+            by_etf[etf] = {
+                "as_of_date": last_dt.strftime("%Y-%m-%d"),
+                "gex_z": round(float(row["cp_gex_z"]), 4),
+                "gex_ema3": round(float(row["cp_gex_ema3"]), 4),
+            }
+    etf_gex["by_etf"] = by_etf
+
     return {
         "schema": UW_FEED_SCHEMA,
         "status": status,
@@ -555,6 +590,7 @@ def _build_snapshot(
         "vintage_files_written": int(vintage_files_written),
         "vintage_audit": vintage_audit if vintage_audit is not None else {},
         "crypto_proxy_gex": gex_summary,
+        "etf_gex": etf_gex,
         "by_ticker": by_ticker,
     }
 
@@ -621,7 +657,8 @@ def run_uw_feed_sync(
                 return endpoint_fetcher(path, params)
             return _uw_get_json(client, path, token=token, params=params)
 
-        for tk in proxy_tickers:
+        greek_tickers = list(dict.fromkeys([*proxy_tickers, *CRYPTO_AND_MACRO_ETF_TICKERS]))
+        for tk in greek_tickers:
             tf = "1y" if existing_greek_counts.get(tk, 0) < 150 else "3m"
             try:
                 payload = _fetch(f"/stock/{tk}/greek-exposure", {"timeframe": tf})
@@ -915,6 +952,7 @@ def build_uw_feed_view(
             "tickers_fetched": 0,
             "errors_count": 0,
             "crypto_proxy_gex": None,
+            "etf_gex": None,
             "vintage_audit": {},
             "active_earnings_blackouts": [],
             "hard_to_borrow_tickers": [],
@@ -975,6 +1013,7 @@ def build_uw_feed_view(
         "tickers_fetched": int(as_float(raw.get("tickers_fetched"), 0.0)),
         "errors_count": int(as_float(raw.get("errors_count"), 0.0)),
         "crypto_proxy_gex": raw.get("crypto_proxy_gex") if isinstance(raw.get("crypto_proxy_gex"), dict) else None,
+        "etf_gex": raw.get("etf_gex") if isinstance(raw.get("etf_gex"), dict) else None,
         "vintage_audit": v_audit,
         "active_earnings_blackouts": active_blackouts,
         "hard_to_borrow_tickers": htb[:10],

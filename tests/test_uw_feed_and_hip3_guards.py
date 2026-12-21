@@ -14,6 +14,7 @@ from hl_quant.alpha.forward_paper.tracker import run_forward_paper_tick
 from hl_quant.alpha.forward_paper.uw_gex_signal import compute_uw_gex_beta_tilt_weights
 from hl_quant.alpha.forward_paper.venues import MarketSnapshot
 from hl_quant.data.uw_feed import (
+    CRYPTO_AND_MACRO_ETF_TICKERS,
     CRYPTO_PROXY_TICKERS,
     audit_uw_vintage_revisions,
     build_uw_feed_view,
@@ -398,3 +399,97 @@ def test_uw_feed_view_and_overview_api(tmp_path: Path) -> None:
     body = resp.json()
     assert body["uw_feed_summary"]["status"] == "ok"
     assert body["uw_feed_summary"]["crypto_proxy_gex"]["cp_gex_z"] == 0.42
+
+
+def test_uw_feed_fetches_crypto_and_macro_etfs_without_polluting_proxy_gex(tmp_path: Path) -> None:
+    now = datetime(2026, 12, 21, 21, 45, tzinfo=timezone.utc)
+    all_tks = (*CRYPTO_PROXY_TICKERS, *CRYPTO_AND_MACRO_ETF_TICKERS)
+    rng = np.random.default_rng(19)
+    idx = pd.date_range("2026-07-01", periods=160, freq="D", tz="UTC")
+    greek_rows: dict[str, list[dict]] = {}
+    for tk in all_tks:
+        is_etf = tk in CRYPTO_AND_MACRO_ETF_TICKERS
+        rows = []
+        for i, d in enumerate(idx):
+            val = float(1_000_000.0 + 100_000.0 * rng.standard_normal())
+            if i >= 150:
+                val += -3_500_000.0 if is_etf else 3_500_000.0
+            rows.append(
+                {
+                    "date": d.strftime("%Y-%m-%d"),
+                    "call_gamma": val,
+                    "put_gamma": -0.1 * val,
+                    "call_delta": 1.0,
+                    "put_delta": -1.0,
+                    "call_charm": 0.0,
+                    "put_charm": 0.0,
+                    "call_vanna": 0.0,
+                    "put_vanna": 0.0,
+                }
+            )
+        greek_rows[tk] = rows
+
+    requested_greek: list[str] = []
+    requested_earnings: list[str] = []
+
+    def _mock_fetch(path: str, _params: dict | None):
+        if path.endswith("/greek-exposure"):
+            tk = path.split("/")[2]
+            requested_greek.append(tk)
+            return {"data": greek_rows.get(tk, [])}
+        if path.startswith("/earnings/"):
+            requested_earnings.append(path.split("/")[2])
+            return {"data": []}
+        return {"data": []}
+
+    snap = run_uw_feed_sync(tmp_path, now_utc=now, max_tickers=12, endpoint_fetcher=_mock_fetch, environ={"UW_API_KEY": "secret-etf-test-token"})
+    assert set(requested_greek) == set(all_tks)
+    assert len(requested_greek) == 15
+    # ETFs must NOT be polled on /earnings/
+    for etf in CRYPTO_AND_MACRO_ETF_TICKERS:
+        assert etf not in requested_earnings
+    assert snap["crypto_proxy_gex"]["cp_gex_z"] > 0.0
+    assert snap["etf_gex"]["crypto_etf_gex_z"] < 0.0
+    assert snap["etf_gex"]["macro_etf_gex_z"] < 0.0
+    assert set(snap["etf_gex"]["by_etf"].keys()) == set(CRYPTO_AND_MACRO_ETF_TICKERS)
+
+
+def test_doctor_uw_vintage_integrity_check_and_anomaly(tmp_path: Path) -> None:
+    import json
+    from hl_quant.diagnostics.reconciliation import build_doctor_diagnostics_payload
+
+    # 1. No hl_uw_feed/snapshot.json -> check omitted (keeps 10 legacy baseline checks intact).
+    doc_empty = build_doctor_diagnostics_payload(tmp_path)
+    assert doc_empty["summary"]["total_checks"] == 10
+    assert all(c["check_id"] != "uw_vintage_integrity" for c in doc_empty["checks"])
+
+    # 2. Clean snapshot with 0.0% revision rate -> OK check, no anomaly.
+    uw_dir = tmp_path / "hl_uw_feed"
+    uw_dir.mkdir(parents=True)
+    snap_ok = {
+        "schema": "hl_uw_feed_v1",
+        "status": "ok",
+        "updated_at_utc": "2026-12-21T21:45:34Z",
+        "vintage_audit": {
+            "greek_exposure": {"vintage_days": 5, "matched_rows": 500, "changed_rows": 0, "revision_rate_pct": 0.0, "max_abs_diff": 0.0},
+            "borrow": {"vintage_days": 5, "matched_rows": 1500, "changed_rows": 0, "revision_rate_pct": 0.0, "max_abs_diff": 0.0},
+        },
+        "by_ticker": {},
+    }
+    (uw_dir / "snapshot.json").write_text(json.dumps(snap_ok), encoding="utf-8")
+    doc_ok = build_doctor_diagnostics_payload(tmp_path)
+    chk_ok = next(c for c in doc_ok["checks"] if c["check_id"] == "uw_vintage_integrity")
+    assert chk_ok["status"] == "OK"
+    assert not any(a.get("id") == "uw_vintage_integrity" for a in doc_ok["active_anomalies"])
+
+    # 3. Vendor revision > 0.5% -> WARN check AND warning anomaly surfaced.
+    snap_warn = dict(snap_ok)
+    snap_warn["vintage_audit"] = {
+        "greek_exposure": {"vintage_days": 5, "matched_rows": 500, "changed_rows": 12, "revision_rate_pct": 2.4, "max_abs_diff": 12345.0},
+        "borrow": {"vintage_days": 5, "matched_rows": 1500, "changed_rows": 0, "revision_rate_pct": 0.0, "max_abs_diff": 0.0},
+    }
+    (uw_dir / "snapshot.json").write_text(json.dumps(snap_warn), encoding="utf-8")
+    doc_warn = build_doctor_diagnostics_payload(tmp_path)
+    chk_warn = next(c for c in doc_warn["checks"] if c["check_id"] == "uw_vintage_integrity")
+    assert chk_warn["status"] == "WARN"
+    assert any(a.get("id") == "uw_vintage_integrity" for a in doc_warn["active_anomalies"])

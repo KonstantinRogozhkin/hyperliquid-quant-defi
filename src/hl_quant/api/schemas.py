@@ -517,6 +517,7 @@ class UwFeedSummaryModel(_FlexibleModel):
     tickers_fetched: int = 0
     errors_count: int = 0
     crypto_proxy_gex: dict[str, Any] | None = None
+    etf_gex: dict[str, Any] | None = None
     vintage_audit: dict[str, dict[str, Any]] = Field(default_factory=dict)
     active_earnings_blackouts: list[dict[str, Any]] = Field(default_factory=list)
     hard_to_borrow_tickers: list[dict[str, Any]] = Field(default_factory=list)

@@ -3822,6 +3822,18 @@
               "title": "Errors Count",
               "type": "integer"
             },
+            "etf_gex": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Etf Gex"
+            },
             "hard_to_borrow_tickers": {
               "items": {
                 "additionalProperties": true,
@@ -9724,6 +9736,18 @@
               "default": 0,
               "title": "Errors Count",
               "type": "integer"
+            },
+            "etf_gex": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Etf Gex"
             },
             "hard_to_borrow_tickers": {
               "items": {
