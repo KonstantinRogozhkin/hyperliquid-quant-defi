@@ -7,7 +7,7 @@
   <a href="docs/DEPLOYMENT_DOKPLOY.md"><b>Docker &amp; Dokploy CI/CD Guide</b></a> ·
   <a href="docs/reports/2026-11-26/hl_defi_trader_portfolio_brief.md"><b>Portfolio &amp; Case Studies (EN + RU)</b></a> ·
   <a href="docs/reports/2026-11-26/hl_trading_tear_sheet.md"><b>Executive Tear-Sheet</b></a> ·
-  <a href=".agents/skills/"><b>Workspace Agent Skills (4)</b></a>
+  <a href=".agents/skills/"><b>Workspace Agent Skills (5)</b></a>
 </p>
 
 ---
@@ -107,7 +107,7 @@ For production Dokploy setup with GHCR immutable `:sha-<commit>` images, Grafana
 
 Copy `.env.example` to `.env` for optional Testnet/Telegram keys. Production runs all **43 UTC jobs** inside the single `worker` container (`hl_quant.scheduler`); for local macOS cron setups, 7 lock-aware wrappers (`hl_quant.ops_lock`) can be installed via `zsh scripts/ops/install_all_hl_crons.sh` and cleanly cut over to Dokploy via `scripts/ops/cutover_local_crons_to_dokploy.py`.
 
-Coding agents (Antigravity, Claude Code, Codex, Gemini CLI) automatically discover **4 specialized project skills** in **[`.agents/skills/`](.agents/skills/)**:
+Coding agents (Antigravity, Claude Code, Codex, Gemini CLI) automatically discover **5 specialized project skills** in **[`.agents/skills/`](.agents/skills/)**:
 
 | Skill | Purpose |
 |---|---|
@@ -115,6 +115,7 @@ Coding agents (Antigravity, Claude Code, Codex, Gemini CLI) automatically discov
 | [`hl-carry-hip3-and-boros`](.agents/skills/hl-carry-hip3-and-boros/SKILL.md) | Operate & extend `Spot+Perp`, `5-DEX`, `CEX×DEX`, `Stat-Arb`, `HIP-3` split-margin, `Pendle Boros` TTM locks, logit `[0,1]` outcome MM, and `Autopilot` / `Payback` |
 | [`hl-live-desk-and-observability`](.agents/skills/hl-live-desk-and-observability/SKILL.md) | Extend FastAPI SLA-gated routes, OpenMetrics gauges, Grafana dashboards, and the 4-Workspace React/TS SPA (`Simple/PRO`, `Real/Demo`, `SIWE`, `Sandbox`) |
 | [`hl-pr-release-and-dokploy`](.agents/skills/hl-pr-release-and-dokploy/SKILL.md) | Execute protected-`main` PR workflows (isolated worktrees, CI gates), sync `docs/wiki/` to GitHub Wiki, and deploy/rollback immutable `:sha-*` stacks on Dokploy |
+| [`hl-alpha-research-protocol`](.agents/skills/hl-alpha-research-protocol/SKILL.md) | Run broad-spectrum alpha discovery and candidate refinement with anti-loop budgets, 3-stage screening, and disk hygiene |
 
 ---
 
@@ -122,7 +123,7 @@ Coding agents (Antigravity, Claude Code, Codex, Gemini CLI) automatically discov
 
 - `src/hl_quant/` — reusable modules (MM v3, pure-NumPy `hl_lob_tkan.py`, Testnet `ALO` executor + `STP` + `surveillance_meta`, BTC-deconfounded attribution, `Autopilot` + `Capital & Payback`, 13 paper sleeves including `Spot+Perp`, `5-DEX`, `CEX×DEX`, `Stat-Arb`, `HIP-3`, `Pendle Boros`, `Micro-Alpha`, 5 `xs_*` market-neutral sleeves & `listing_short_paper`, `HyperEVM` + `HLP` delta-hedge, OpenMetrics `metrics.py`, 43-route FastAPI `api/` with optional Bearer `/metrics`, and 43-job `scheduler.py`).
 - `frontend/` — **React + Vite + TypeScript Live Desk SPA** (`Overview`, `Autopilot Fund`, `My Wallet` SIWE, **17-Venue Market Radar**, `Strategy Catalog & Guide`, `Analytics`, `Testnet & R&D`, `What's New` `/whats-new` timeline, `Activity Log`, `Read-Only API`, `System`, EN/RU i18n, `⌘K` palette, Vitest suite).
-- `.agents/skills/`, `AGENTS.md` & [`SECURITY.md`](SECURITY.md) — workspace agent rules, security review policy, and 4 progressive-disclosure domain runbooks.
+- `.agents/skills/`, `AGENTS.md` & [`SECURITY.md`](SECURITY.md) — workspace agent rules, security review policy, and 5 progressive-disclosure domain runbooks.
 - `docker/`, `docs/grafana/` & `docker-compose*.yml` — multi-stage `backend`/`worker`/`frontend` containers, Prometheus alert rules, and generated 30-panel Grafana dashboard.
 - `scripts/analytics/` & `scripts/ops/` — thin CLI entrypoints, lock-aware cron wrappers, Grafana builder, data backup rotation, Wiki publisher, and Dokploy SHA deployer.
 - `tests/` — **automated unit, invariant, security & integration tests**, enforced alongside `frontend` on GitHub Actions.
