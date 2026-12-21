@@ -116,7 +116,7 @@ export const CHANGELOG_HERO_METRICS: ChangelogHeroMetrics = {
   activeSleeves: 20,
   venues: 17,
   invariants: 12,
-  automatedTests: 5098, // 4,817 backend + 281 frontend
+  automatedTests: 5150, // 4,869 backend + 281 frontend
 };
 
 export interface ChangelogEraMeta {
@@ -152,14 +152,14 @@ export const CHANGELOG_CATEGORIES: Array<{
 export const CHANGELOG_ERAS: ChangelogEraMeta[] = [
   {
     id: "ai-arena-v3",
-    range: { en: "Dec 18–19, 2026", ru: "18–19 дек 2026" },
+    range: { en: "Dec 18–20, 2026", ru: "18–20 дек 2026" },
     label: {
       en: "AI Arena, Clean Strategy Waves & 30% Target Portfolios",
       ru: "AI Арена, волны чистых стратегий и портфели к 30% годовых",
     },
     subtitle: {
-      en: "Portfolio V2 live, Shadow V4/V5 toward 30% APR, 67 orthogonal models, 6 new lines & /wiki guide",
-      ru: "Портфель V2 в работе, теневые V4/V5 к 30% годовых, 67 независимых моделей, 6 новых линий и гид /wiki",
+      en: "Portfolio V2 live, Shadow V4/V5, 67 clean models (40-leader pool), 9 isolated V3 test portfolios & /wiki guide",
+      ru: "Портфель V2 в работе, теневые V4/V5, 67 чистых моделей (лимит 40), 9 тестовых портфелей V3 и гид /wiki",
     },
     accent: "violet",
   },
@@ -506,16 +506,210 @@ export const DAILY_VELOCITY: DailyVelocityPoint[] = [
       ru: "Теневой V5 (цель 30%), 67 чистых моделей (45,1% годовых), стоп суете на $100\u202Fk и гид /wiki",
     },
   },
+  {
+    date: "2026-12-20",
+    shortLabel: "20 Dec",
+    prs: 4,
+    devWaves: 0,
+    era: "ai-arena-v3",
+    note: {
+      en: "9 isolated V3 test portfolios, 40-leader pool (+6.51% net), cost hurdle & fair AI Arena",
+      ru: "9 тестовых портфелей V3, расширение пула до 40 лидеров (+6,51% чистыми), фильтр сделок и честная Арена",
+    },
+  },
 ];
 
 export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
+  {
+    id: "daily-2026-12-20",
+    era: "ai-arena-v3",
+    date: "2026-12-20",
+    versionTag: "2026-12-20 · 4 PRs",
+    categories: ["yield", "safety", "ui", "architecture"],
+    isFeatured: true,
+    title: {
+      en: "9 isolated V3 portfolio trials, 40-leader Strategy Pool, stricter trade filter & fair AI Arena",
+      ru: "9 тестовых портфелей V3, пул из 40 лидеров, строгий фильтр сделок и честная AI Арена",
+    },
+    summary: {
+      en: "Expanded the active Strategy Pool allocation limit from 25 to 40 top models (out of 67), lifting 30-day after-fee returns from +5.80% to +6.51% while cutting maximum drawdown nearly in half (1.93% → 1.12%). Cross-exchange trades now require clearing full two-sided costs and Yield Stack returns, Yield Stack quote protection prevents false pauses, AI Arena rankings compare active models strictly on shared days, and 9 isolated V3 test portfolios (including six $250\u202Fk Funding and Reserve variants) began a 30-day comparison without risking main fund capital.",
+      ru: "Лимит работающих моделей в пуле стратегий расширен с 25 до 40 лидеров (из 67 проверенных), что в 30-дневном тесте после комиссий повысило чистую доходность с +5,80% до +6,51% и почти вдвое снизило максимальную просадку (1,93% → 1,12%). Межбиржевые сделки теперь открываются только при окупаемости обеих комиссий сверх дохода резерва, защита котировок резерва убирает ложные паузы, рейтинг AI Арены учитывает только реальные решения на общих днях, а 9 изолированных тестовых портфелей V3 (включая шесть портфелей по $250\u202Fk для проверки долей ставок и резерва) начали 30-дневное сравнение без риска для основного фонда.",
+    },
+    highlights: [
+      {
+        category: "yield",
+        en: "Expanded the Strategy Pool selection cap from 25 to 40 models (from 67 active strategies) with confirmed-history weighting and diversification checks: in a 30-day test across 26 assets after fees, net return rose from +5.80% to +6.51% (+14.14% → +18.58% at standardized exposure) while maximum drawdown dropped from 1.93% to 1.12%.",
+        ru: "Лимит отбора в пул стратегий увеличен с 25 до 40 моделей (из 67 активных) с учётом подтверждённых часов и проверки разнообразия: в 30-дневном тесте по 26 активам после всех комиссий чистая доходность выросла с +5,80% до +6,51% (при нормированной нагрузке с +14,14% до +18,58%), а просадка сократилась с 1,93% до 1,12%.",
+      },
+      {
+        category: "yield",
+        en: "Launched 9 isolated paper portfolios sharing identical live market snapshots for 30+ day evaluation without altering core fund rules: 6 Funding & Reserve studies ($250\u202Fk each testing 2.5%–7% Funding allocations and a 12% cash reserve) plus 3 V3 Cost Lab portfolios separating protective transfers, regime shifts, and routine drift—and removed a double-counted overlay fee in stress tests.",
+        ru: "Запущены 9 изолированных тестовых портфелей на единых рыночных снимках для проверки на горизонте 30+ дней без риска для основного фонда: 6 портфелей по $250\u202Fk для сравнения долей Funding (2,5%–7%) и 12% резерва, а также 3 варианта лаборатории расходов V3 с разделением затрат на защитные переводы, смену режима и плановую подстройку — плюс убран двойной учёт комиссии в стресс-тестах.",
+      },
+      {
+        category: "safety",
+        en: "Cross-exchange trades now enforce a strict profitability hurdle before opening or rotating—projected gain after both exchange fees and price slippage must beat Yield Stack returns on the locked margin (already rejecting a low-margin entry at 7.22% vs. the 11.16% hurdle). Separately, tests of slower 12-hour rebalancing and 6 public market-flow ideas failed validation, protecting capital from unproven trades.",
+        ru: "Межбиржевые сделки теперь проходят строгий порог окупаемости перед открытием и заменой: чистая выгода после комиссий обеих бирж и сдвига цены должна превышать доходность резерва на занятый залог (новый фильтр уже отсёк слабый вход с прогнозом 7,22% при требовании 11,16%). Также отсеяны переход на 12-часовой цикл и 6 новых рыночных гипотез, не доказавших прибыль после комиссий.",
+      },
+      {
+        category: "safety",
+        en: "Yield Stack quote protection now keeps the 6 most recent verified rate snapshots and selects the latest valid quote at cycle start—preventing false pauses while preserving the 300-second freshness rule, 0.5% deviation stop, and full pause-reason logging—while V4/V5 allocations enforce a 2% minimum volatility floor for steadier sizing.",
+        ru: "Защита доходного резерва теперь сохраняет 6 последних подтверждённых оценок курса и берёт актуальную на момент расчёта — это убирает ложные остановки начислений при сохранении 300-секундного окна свежести, порога отклонения 0,5% и полной записи причин паузы; для портфелей V4/V5 добавлен нижний порог колебаний 2% для более ровных долей.",
+      },
+      {
+        category: "ui",
+        en: "AI Arena leaderboard and champion selection now require real model decisions compared across shared trading days—preventing models that missed losing days or stalled on external service outages from taking first place—while portfolio comparisons and pipeline screens clearly present net-of-fees fund capital and separate active, signaling, and allocated models.",
+        ru: "На AI Арене лидером и чемпионом теперь могут стать только модели с реальными решениями, оценённые на общих для всех днях, чтобы пропуск убыточных дней или сбой внешнего сервиса не давали незаслуженного лидерства; в отчётах по портфелям выделен чистый капитал после комиссий, а на экране конвейера разделены активные модели, сигналы и участники пула.",
+      },
+    ],
+    impacts: [
+      { label: { en: "Pool model cap", ru: "Лимит моделей пула" }, value: "25 → 40", tone: "info" },
+      { label: { en: "30d net return", ru: "Чистая доходность 30д" }, value: "+5.80% → +6.51%", tone: "ok" },
+      { label: { en: "30d max drawdown", ru: "Макс. просадка 30д" }, value: "1.93% → 1.12%", tone: "ok" },
+      { label: { en: "V3 isolated trials", ru: "Тест-портфели V3" }, value: { en: "9 ($250\u202Fk ea.)", ru: "9 (по $250\u202Fk)" }, tone: "violet" },
+      { label: { en: "Automated checks", ru: "Автопроверки" }, value: "5\u202F098 → 5\u202F150", tone: "warn" },
+    ],
+    visuals: [
+      {
+        kind: "comparison",
+        title: {
+          en: "Higher 30-day net return, nearly halved drawdown & expanded V3 testing",
+          ru: "Выше чистая доходность за 30 дней, вдвое ниже просадка и масштабный тест V3",
+        },
+        subtitle: {
+          en: "Measured 30-day Strategy Pool results after lifting the selection cap from 25 to 40, plus 9 isolated V3 trials and expanded verification.",
+          ru: "Подтверждённые итоги пула стратегий за 30 дней после роста лимита отбора с 25 до 40, плюс 9 изолированных портфелей V3 и рост автопроверок.",
+        },
+        rows: [
+          {
+            label: { en: "Active Strategy Pool allocation cap", ru: "Лимит отобранных моделей в пуле" },
+            beforeLabel: "25",
+            afterLabel: "40",
+            beforePct: 63,
+            afterPct: 100,
+            deltaLabel: { en: "+60% breadth", ru: "+60% ширины" },
+            tone: "info",
+          },
+          {
+            label: { en: "30-day pool return after fees", ru: "Чистая доходность пула за 30 дней" },
+            beforeLabel: "+5.80%",
+            afterLabel: "+6.51%",
+            beforePct: 89,
+            afterPct: 100,
+            deltaLabel: { en: "+0.71 pts net", ru: "+0,71 п.п. чистыми" },
+            tone: "ok",
+          },
+          {
+            label: { en: "30-day maximum drawdown (risk)", ru: "Максимальная просадка за 30 дней" },
+            beforeLabel: "1.93%",
+            afterLabel: "1.12%",
+            beforePct: 100,
+            afterPct: 58,
+            deltaLabel: { en: "-42% drawdown", ru: "-42% просадки" },
+            tone: "ok",
+          },
+          {
+            label: { en: "V3 portfolio configurations compared live", ru: "Вариантов V3 в параллельной проверке" },
+            beforeLabel: "1",
+            afterLabel: "10",
+            beforePct: 10,
+            afterPct: 100,
+            deltaLabel: { en: "+9 isolated trials", ru: "+9 тест-портфелей" },
+            tone: "violet",
+          },
+          {
+            label: { en: "Automated verification coverage", ru: "Автоматические проверки надёжности" },
+            beforeLabel: "5\u202F098",
+            afterLabel: "5\u202F150",
+            beforePct: 99,
+            afterPct: 100,
+            deltaLabel: { en: "+52 checks", ru: "+52 проверки" },
+            tone: "warn",
+          },
+        ],
+      },
+      {
+        kind: "flow",
+        title: {
+          en: "How new safeguards filter trades and evaluate V3 improvements safely",
+          ru: "Как новые защитные фильтры отсекают слабые сделки и проверяют улучшения V3",
+        },
+        subtitle: {
+          en: "Four checks guard income continuity, verify every cross-exchange trade against reserve yield, keep AI rankings fair, and run 9 parallel V3 trials.",
+          ru: "Четыре рубежа защищают начисления резерва, проверяют выгоду сделок сверх резерва, обеспечивают честный рейтинг ИИ и тестируют 9 вариантов V3.",
+        },
+        steps: [
+          {
+            label: { en: "Reserve quote guard", ru: "Защита курса резерва" },
+            value: { en: "6 snapshots · net", ru: "6 снимков · чисто" },
+            detail: { en: "Avoids false pauses & reports true capital after fees", ru: "Убирает ложные паузы и считает итог после комиссий" },
+            tone: "info",
+          },
+          {
+            label: { en: "Trade cost hurdle", ru: "Порог окупаемости" },
+            value: { en: "Beat reserve yield", ru: "Выше резерва" },
+            detail: { en: "Requires net profit above fees & margin yield (skipped 7.2% vs 11.2%)", ru: "Отсекает слабые входы (пропустил 7,2% при пороге 11,2%)" },
+            tone: "warn",
+          },
+          {
+            label: { en: "Fair AI & idea vetting", ru: "Честный отбор идей" },
+            value: { en: "Shared days · 40 cap", ru: "Общие дни · 40 мод." },
+            detail: { en: "Ranks active AIs fairly & rejects unproven market flows", ru: "Сравнивает ИИ по общим дням и отсекает слабые гипотезы" },
+            tone: "violet",
+          },
+          {
+            label: { en: "9 V3 trial portfolios", ru: "9 тест-портфелей V3" },
+            value: { en: "30+ day proof", ru: "Проверка 30+ дней" },
+            detail: { en: "Tests 3 cost setups & 6 funding/reserve mixes risk-free", ru: "Сверяет 3 схемы затрат и 6 долей резерва без риска" },
+            tone: "ok",
+          },
+        ],
+      },
+      {
+        kind: "breakdown",
+        title: { en: "4 updates by business focus", ru: "4 обновления по направлениям" },
+        diffSummary: { en: "75 files updated", ru: "75 файлов обновлено" },
+        segments: [
+          {
+            category: "yield",
+            count: 2,
+            detail: {
+              en: "9 isolated V3 test portfolios (Funding, Reserve & Cost Lab) plus 40-leader Strategy Pool expansion",
+              ru: "9 изолированных тест-портфелей V3 (ставки, резерв и расходы) и расширение пула до 40 лидеров",
+            },
+          },
+          {
+            category: "safety",
+            count: 1,
+            detail: {
+              en: "Cross-exchange margin-yield hurdle, Yield Stack quote guard & rejection of unproven ideas",
+              ru: "Порог окупаемости межбиржевых сделок, защита курса резерва и отсев слабых гипотез",
+            },
+          },
+          {
+            category: "ui",
+            count: 1,
+            detail: {
+              en: "Fair AI Arena leader rules, net-of-fees fund capital & clear pipeline model counts",
+              ru: "Честный рейтинг AI Арены, чистый капитал после комиссий и раздельный учёт моделей в конвейере",
+            },
+          },
+        ],
+      },
+    ],
+    prs: [
+      { number: 397, title: "Сравнить шесть вариантов весов Funding на отдельных бумажных портфелях V3", date: "2026-12-20" },
+      { number: 396, title: "fix(ai-arena): HTTP-код ошибок провайдера и честный лидер Арены", date: "2026-12-20" },
+      { number: 395, title: "Сократить издержки CEX × DEX и запустить сравнение V3 и исследование шести альф", date: "2026-12-20" },
+      { number: 394, title: "Исправить начисления Yield Stack, веса V4/V5 и отбор моделей PAP", date: "2026-12-20" },
+    ],
+  },
   {
     id: "daily-2026-12-19",
     era: "ai-arena-v3",
     date: "2026-12-19",
     versionTag: "2026-12-19 · 16 PRs",
     categories: ["yield", "safety", "ui", "architecture"],
-    isFeatured: true,
     title: {
       en: "Shadow V5 (30% target), 67 clean pool strategies, Yield Stack protection & /wiki guide",
       ru: "Теневой портфель V5 (цель 30%), 67 чистых стратегий в пуле, защита резерва и гид /wiki",
