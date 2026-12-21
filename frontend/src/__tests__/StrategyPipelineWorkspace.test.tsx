@@ -802,3 +802,60 @@ it("shows portal tooltips on headers/status and reveals PRO columns when proMode
   await user.hover(quarBadge);
   expect(await screen.findByRole("tooltip")).toHaveTextContent("live_max_dd_breach(-6.4%)");
 });
+
+it("renders isolated forward-paper C3 OOS tracker with 0% capital badge", () => {
+  render(<LangProvider><StrategyPipelineWorkspace data={null} proMode={false} /></LangProvider>);
+  const section = screen.getByRole("region", { name: /Forward Paper OOS Tracker|Бумажный форвард-трекер OOS/i });
+  expect(within(section).getByText(/0% capital · outside PAP|0% капитала · вне реестра PAP/i)).toBeInTheDocument();
+  expect(within(section).getByTestId("forward-paper-C3_4v_comp_48h")).toBeInTheDocument();
+  expect(within(section).getByTestId("forward-paper-C3_cbkrup_48h")).toBeInTheDocument();
+  expect(within(section).getAllByText(/Awaiting first worker tick|Ожидает первого тика/i)).toHaveLength(2);
+});
+
+it("displays live isolated forward-paper metrics without affecting PAP roster", () => {
+  const ov = makeOverview();
+  ov.forward_paper_summary = {
+    schema: "hl_forward_paper_v1",
+    updated_at_utc: "2026-12-21T16:50:00Z",
+    isolated_from_capital: true,
+    capital_weight_pct: 0,
+    venue_health: { coinbase: { status: "ok", coins_ok: 20 }, upbit: { status: "degraded", coins_ok: 3 } },
+    candidates: [
+      {
+        candidate_id: "C3_4v_comp_48h",
+        label_en: "4-Venue Spot Surge (CB+KR+UP+BF · 48h)",
+        label_ru: "Спот-всплеск 4 бирж (CB+KR+UP+BF · 48ч)",
+        venues: ["coinbase", "kraken", "upbit", "bitfinex"],
+        rebalance_hours: 48,
+        status: "tracking",
+        capital_weight_pct: 0,
+        isolated_from_capital: true,
+        initial_capital_usd: 25000,
+        nav_usd: 25450,
+        maker_nav_usd: 25520,
+        net_return_pct: 1.8,
+        maker_return_pct: 2.08,
+        fee_drag_pct: 0.12,
+        funding_pnl_usd: 15,
+        ann_sharpe: 1.42,
+        max_dd_pct: 0.9,
+        corr_with_pap: 0.11,
+        live_hours: 96,
+        rebalance_cycles: 2,
+        target_cycles: 15,
+        active_positions: 12,
+        gross_exposure_pct: 79.5,
+        last_rebalance_utc: "2026-12-21T12:50:00Z",
+        next_rebalance_utc: "2026-12-23T12:50:00Z",
+        gate_ready: false,
+      },
+    ],
+  };
+  render(<LangProvider><StrategyPipelineWorkspace data={ov} proMode={false} /></LangProvider>);
+  const card = screen.getByTestId("forward-paper-C3_4v_comp_48h");
+  expect(within(card).getByText("Tracking live")).toBeInTheDocument();
+  expect(within(card).getByText(/2\/15/)).toBeInTheDocument();
+  expect(within(card).getByText("1.42")).toBeInTheDocument();
+  expect(within(card).getByText("0.11")).toBeInTheDocument();
+  expect(within(card).getByText(/\$25\s*450/)).toBeInTheDocument();
+});

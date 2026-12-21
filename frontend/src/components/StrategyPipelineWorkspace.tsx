@@ -7,6 +7,7 @@ import { splitIntegrityErrors } from "../pipelineDailyStats";
 import { FundGoal } from "./FundPace";
 import { PipelineDailyStatsTable } from "./PipelineDailyStatsTable";
 import { PipelineIntegrityNotice } from "./PipelineIntegrityNotice";
+import { PipelineForwardPaperCard } from "./PipelineForwardPaperCard";
 import { PipelineModelTable } from "./PipelineModelTable";
 import { useLang } from "../i18n";
 import type { OverviewPayload, WorkspaceId } from "../types";
@@ -836,10 +837,8 @@ export function StrategyPipelineWorkspace({
         )}
       </section>
 
-      {/* 2.5 Daily Pipeline Cohort Statistics Table */}
+      <PipelineForwardPaperCard summary={data?.forward_paper_summary ?? null} />
       <PipelineDailyStatsTable models={models} selectedDate={selectedDate} onSelectDate={setSelectedDate} />
-
-      {/* 3. Sortable Models Table with Filters, Tooltips & On-Click Passport */}
       <PipelineModelTable
         models={models}
         counts={counts}

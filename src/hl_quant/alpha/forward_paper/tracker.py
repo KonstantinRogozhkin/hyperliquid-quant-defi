@@ -1,0 +1,365 @@
+"""Isolated 4h forward-paper tracker for C3 multi-venue 48h candidates (0% capital)."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from datetime import datetime, timedelta, timezone
+import logging
+import math
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pandas as pd
+
+from hl_quant.alpha.forward_paper.c3_signal import CANDIDATE_SPECS, CandidateSpec, compute_c3_target_weights
+from hl_quant.alpha.forward_paper.venues import MarketSnapshot, fetch_market_snapshot
+from hl_quant.common.io import read_json_safe, write_json_atomic
+
+logger = logging.getLogger("hl_quant.alpha.forward_paper.tracker")
+
+FORWARD_PAPER_SCHEMA = "hl_forward_paper_v1"
+PAPER_DIR_NAME = "hl_forward_paper"
+STATE_FILE_NAME = "state.json"
+TICKS_FILE_NAME = "ticks.parquet"
+VENUE_CACHE_NAME = "venue_cache.parquet"
+
+
+def _iso_utc(dt: datetime) -> str:
+    return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _compute_metrics_from_ticks(ticks: pd.DataFrame, candidate_id: str, pap_ticks_path: Path) -> dict[str, Any]:
+    if ticks.empty:
+        return {"ann_sharpe": None, "max_dd_pct": 0.0, "corr_with_pap": None}
+    sub = ticks[ticks["candidate_id"] == candidate_id].sort_values("ts_ms")
+    if sub.empty:
+        return {"ann_sharpe": None, "max_dd_pct": 0.0, "corr_with_pap": None}
+    nav = sub["nav_usd"].astype(float).to_numpy()
+    peak = np.maximum.accumulate(nav)
+    dd = np.where(peak > 0.0, (peak - nav) / peak * 100.0, 0.0)
+    max_dd = round(float(np.max(dd)), 4) if len(dd) else 0.0
+
+    # Daily equity series for Sharpe and correlation with live PAP paper ticks.
+    dts = pd.to_datetime(sub["ts_ms"], unit="ms", utc=True).dt.floor("D")
+    daily_nav = pd.Series(nav, index=dts).groupby(level=0).last().sort_index()
+    daily_ret = daily_nav.pct_change().dropna()
+    sharpe: float | None = None
+    if len(daily_ret) >= 5:
+        sd = float(daily_ret.std(ddof=1))
+        if sd > 1e-12:
+            sharpe = round(float((daily_ret.mean() / sd) * math.sqrt(365.0)), 3)
+
+    corr_pap: float | None = None
+    if len(daily_ret) >= 5 and pap_ticks_path.is_file():
+        try:
+            pap_df = pd.read_parquet(pap_ticks_path)
+            if not pap_df.empty and "ts_ms" in pap_df.columns:
+                eq_col = "net_equity_usd" if "net_equity_usd" in pap_df.columns else "equity_usd"
+                if eq_col in pap_df.columns:
+                    p_dts = pd.to_datetime(pap_df["ts_ms"], unit="ms", utc=True).dt.floor("D")
+                    p_daily = pd.Series(pap_df[eq_col].astype(float).to_numpy(), index=p_dts).groupby(level=0).last().sort_index()
+                    p_ret = p_daily.pct_change().dropna()
+                    aligned = pd.concat([daily_ret.rename("c"), p_ret.rename("p")], axis=1).dropna()
+                    if len(aligned) >= 5 and aligned["c"].std() > 1e-12 and aligned["p"].std() > 1e-12:
+                        corr_pap = round(float(aligned["c"].corr(aligned["p"])), 4)
+        except Exception as exc:
+            logger.debug("PAP correlation skipped for %s: %s", candidate_id, exc)
+    return {"ann_sharpe": sharpe, "max_dd_pct": max_dd, "corr_with_pap": corr_pap}
+
+
+def _pending_candidate_doc(spec: CandidateSpec) -> dict[str, Any]:
+    return {
+        "candidate_id": spec.candidate_id,
+        "label_en": spec.label_en,
+        "label_ru": spec.label_ru,
+        "venues": list(spec.venues),
+        "rebalance_hours": spec.rebalance_hours,
+        "status": "pending",
+        "capital_weight_pct": 0.0,
+        "isolated_from_capital": True,
+        "initial_capital_usd": spec.initial_capital_usd,
+        "nav_usd": spec.initial_capital_usd,
+        "maker_nav_usd": spec.initial_capital_usd,
+        "net_return_pct": 0.0,
+        "maker_return_pct": 0.0,
+        "fee_drag_pct": 0.0,
+        "funding_pnl_usd": 0.0,
+        "ann_sharpe": None,
+        "max_dd_pct": 0.0,
+        "corr_with_pap": None,
+        "live_hours": 0.0,
+        "rebalance_cycles": 0,
+        "target_cycles": spec.target_cycles,
+        "active_positions": 0,
+        "gross_exposure_pct": 0.0,
+        "last_rebalance_utc": None,
+        "next_rebalance_utc": None,
+        "positions": {},
+        "last_marks": {},
+        "fees_paid_usd": 0.0,
+        "maker_fees_paid_usd": 0.0,
+        "first_tick_ms": None,
+        "last_tick_ms": None,
+        "last_rebalance_ms": None,
+        "gate_ready": False,
+    }
+
+
+def _evaluate_gate(doc: dict[str, Any]) -> bool:
+    cycles = int(doc.get("rebalance_cycles") or 0)
+    target = int(doc.get("target_cycles") or 15)
+    sharpe = doc.get("ann_sharpe")
+    corr = doc.get("corr_with_pap")
+    return bool(
+        cycles >= target
+        and sharpe is not None
+        and float(sharpe) > 1.0
+        and corr is not None
+        and abs(float(corr)) < 0.20
+    )
+
+
+def _step_candidate(
+    spec: CandidateSpec,
+    prev: dict[str, Any],
+    snapshot: MarketSnapshot,
+    *,
+    now: datetime,
+    now_ms: int,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    doc = {**_pending_candidate_doc(spec), **prev}
+    positions: dict[str, float] = {str(k): float(v) for k, v in (doc.get("positions") or {}).items()}
+    last_marks: dict[str, float] = {str(k): float(v) for k, v in (doc.get("last_marks") or {}).items()}
+    nav = float(doc.get("nav_usd") or spec.initial_capital_usd)
+    maker_nav = float(doc.get("maker_nav_usd") or spec.initial_capital_usd)
+    funding_pnl_cum = float(doc.get("funding_pnl_usd") or 0.0)
+    fees_cum = float(doc.get("fees_paid_usd") or 0.0)
+    maker_fees_cum = float(doc.get("maker_fees_paid_usd") or 0.0)
+    last_tick_ms = doc.get("last_tick_ms")
+    dt_hours = max(0.0, (now_ms - int(last_tick_ms)) / 3_600_000.0) if last_tick_ms is not None else 0.0
+
+    # Mark-to-market existing positions and accrue hourly funding over elapsed interval.
+    price_pnl = 0.0
+    funding_pnl = 0.0
+    for coin, qty in positions.items():
+        px_now = snapshot.marks.get(coin)
+        px_prev = last_marks.get(coin)
+        if px_now is None or px_now <= 0.0:
+            continue
+        if px_prev is not None and px_prev > 0.0:
+            price_pnl += qty * (px_now - px_prev)
+        if dt_hours > 0.0:
+            fr_h = snapshot.funding_hourly.get(coin, 0.0)
+            # Positive funding: longs pay, shorts receive.
+            funding_pnl += -qty * px_now * fr_h * dt_hours
+
+    nav += price_pnl + funding_pnl
+    maker_nav += price_pnl + funding_pnl
+    funding_pnl_cum += funding_pnl
+
+    # Update mark reference for all visible symbols.
+    updated_marks = {**last_marks, **{k: v for k, v in snapshot.marks.items() if v > 0.0}}
+
+    # Rebalance strictly on first tick or once >= rebalance_hours elapsed.
+    last_rebal_ms = doc.get("last_rebalance_ms")
+    due_rebal = last_rebal_ms is None or ((now_ms - int(last_rebal_ms)) / 3_600_000.0) >= float(spec.rebalance_hours) - 0.05
+    rebalanced = False
+    turnover_usd = 0.0
+    if due_rebal:
+        target_weights = compute_c3_target_weights(
+            snapshot.venue_daily,
+            snapshot.perp_daily,
+            venues=spec.venues,
+            as_of_utc=pd.Timestamp(now),
+            min_coins=spec.min_coins,
+            gross_target=spec.gross_target,
+            max_weight=spec.max_weight,
+        )
+        if target_weights:
+            all_coins = set(positions) | set(target_weights)
+            new_positions: dict[str, float] = {}
+            for coin in sorted(all_coins):
+                px = updated_marks.get(coin, 0.0)
+                if px <= 0.0:
+                    if coin in positions:
+                        new_positions[coin] = positions[coin]
+                    continue
+                old_qty = positions.get(coin, 0.0)
+                tgt_notional = nav * float(target_weights.get(coin, 0.0))
+                new_qty = tgt_notional / px
+                turnover_usd += abs(new_qty - old_qty) * px
+                if abs(new_qty * px) > 1e-3:
+                    new_positions[coin] = round(new_qty, 8)
+            taker_fee = turnover_usd * (spec.taker_fee_bps / 10_000.0)
+            maker_fee = turnover_usd * (spec.maker_fee_bps / 10_000.0)
+            nav -= taker_fee
+            maker_nav -= maker_fee
+            fees_cum += taker_fee
+            maker_fees_cum += maker_fee
+            positions = new_positions
+            last_rebal_ms = now_ms
+            doc["rebalance_cycles"] = int(doc.get("rebalance_cycles") or 0) + 1
+            doc["last_rebalance_utc"] = _iso_utc(now)
+            doc["next_rebalance_utc"] = _iso_utc(now + timedelta(hours=spec.rebalance_hours))
+            rebalanced = True
+
+    gross_usd = sum(abs(q) * updated_marks.get(c, 0.0) for c, q in positions.items())
+    first_tick_ms = int(doc["first_tick_ms"]) if doc.get("first_tick_ms") is not None else now_ms
+    live_hours = round(max(0.0, (now_ms - first_tick_ms) / 3_600_000.0), 2)
+    init_cap = spec.initial_capital_usd
+    doc.update(
+        {
+            "positions": positions,
+            "last_marks": updated_marks,
+            "nav_usd": round(nav, 4),
+            "maker_nav_usd": round(maker_nav, 4),
+            "net_return_pct": round((nav / init_cap - 1.0) * 100.0, 4),
+            "maker_return_pct": round((maker_nav / init_cap - 1.0) * 100.0, 4),
+            "fee_drag_pct": round((fees_cum / init_cap) * 100.0, 4),
+            "funding_pnl_usd": round(funding_pnl_cum, 4),
+            "fees_paid_usd": round(fees_cum, 4),
+            "maker_fees_paid_usd": round(maker_fees_cum, 4),
+            "active_positions": len(positions),
+            "gross_exposure_pct": round((gross_usd / nav) * 100.0, 2) if nav > 0.0 else 0.0,
+            "first_tick_ms": first_tick_ms,
+            "last_tick_ms": now_ms,
+            "last_rebalance_ms": last_rebal_ms,
+            "live_hours": live_hours,
+            "status": "tracking" if int(doc.get("rebalance_cycles") or 0) > 0 else "pending",
+        }
+    )
+    tick_row = {
+        "ts_ms": now_ms,
+        "observed_at_utc": _iso_utc(now),
+        "candidate_id": spec.candidate_id,
+        "nav_usd": round(nav, 4),
+        "maker_nav_usd": round(maker_nav, 4),
+        "price_pnl_usd": round(price_pnl, 4),
+        "funding_pnl_usd": round(funding_pnl, 4),
+        "turnover_usd": round(turnover_usd, 4),
+        "gross_exposure_pct": doc["gross_exposure_pct"],
+        "active_positions": doc["active_positions"],
+        "rebalanced": bool(rebalanced),
+    }
+    return doc, tick_row
+
+
+def run_forward_paper_tick(
+    data_root: Path,
+    *,
+    now_utc: datetime,
+    fetcher: Callable[[Path, datetime], MarketSnapshot] | None = None,
+) -> dict[str, Any]:
+    """Run one 4h isolated forward-paper OOS tick and persist ``state.json`` + ``ticks.parquet``."""
+    now = now_utc.astimezone(timezone.utc)
+    now_ms = int(now.timestamp() * 1000.0)
+    out_dir = data_root / PAPER_DIR_NAME
+    out_dir.mkdir(parents=True, exist_ok=True)
+    state_path = out_dir / STATE_FILE_NAME
+    ticks_path = out_dir / TICKS_FILE_NAME
+    cache_path = out_dir / VENUE_CACHE_NAME
+    pap_ticks_path = data_root / "hl_promoted_alpha_pool_paper" / "ticks.parquet"
+
+    snapshot = fetcher(cache_path, now) if fetcher is not None else fetch_market_snapshot(cache_path, now_utc=now)
+    prev_state = read_json_safe(state_path) if state_path.is_file() else None
+    prev_map = {
+        str(c.get("candidate_id")): c
+        for c in ((prev_state or {}).get("candidates") or [])
+        if isinstance(c, dict) and c.get("candidate_id")
+    }
+
+    prev_ticks = pd.DataFrame()
+    if ticks_path.is_file():
+        try:
+            prev_ticks = pd.read_parquet(ticks_path)
+        except Exception as exc:
+            logger.warning("Failed reading existing forward-paper ticks %s: %s", ticks_path, exc)
+
+    new_docs: list[dict[str, Any]] = []
+    new_rows: list[dict[str, Any]] = []
+    for spec in CANDIDATE_SPECS:
+        doc, row = _step_candidate(spec, prev_map.get(spec.candidate_id, {}), snapshot, now=now, now_ms=now_ms)
+        new_docs.append(doc)
+        new_rows.append(row)
+
+    all_ticks = pd.concat([prev_ticks, pd.DataFrame(new_rows)], ignore_index=True) if not prev_ticks.empty else pd.DataFrame(new_rows)
+    all_ticks = all_ticks.drop_duplicates(subset=["ts_ms", "candidate_id"], keep="last").sort_values(["ts_ms", "candidate_id"]).reset_index(drop=True)
+    all_ticks.to_parquet(ticks_path, index=False)
+
+    for doc in new_docs:
+        stats = _compute_metrics_from_ticks(all_ticks, doc["candidate_id"], pap_ticks_path)
+        doc.update(stats)
+        doc["gate_ready"] = _evaluate_gate(doc)
+        if doc["gate_ready"]:
+            doc["status"] = "gate_ready"
+
+    state = {
+        "schema": FORWARD_PAPER_SCHEMA,
+        "updated_at_utc": _iso_utc(now),
+        "isolated_from_capital": True,
+        "capital_weight_pct": 0.0,
+        "venue_health": snapshot.venue_health,
+        "candidates": new_docs,
+    }
+    write_json_atomic(state_path, state)
+    return state
+
+
+def build_forward_paper_view(data_root: Path) -> dict[str, Any]:
+    """Read-only API projection for ``/api/v1/overview`` (never mutates files or touches capital)."""
+    state_path = data_root / PAPER_DIR_NAME / STATE_FILE_NAME
+    raw = read_json_safe(state_path) if state_path.is_file() else None
+    if not isinstance(raw, dict) or not isinstance(raw.get("candidates"), list):
+        return {
+            "schema": FORWARD_PAPER_SCHEMA,
+            "updated_at_utc": None,
+            "isolated_from_capital": True,
+            "capital_weight_pct": 0.0,
+            "venue_health": {},
+            "candidates": [_public_candidate_row(_pending_candidate_doc(s)) for s in CANDIDATE_SPECS],
+        }
+    return {
+        "schema": str(raw.get("schema") or FORWARD_PAPER_SCHEMA),
+        "updated_at_utc": raw.get("updated_at_utc"),
+        "isolated_from_capital": True,
+        "capital_weight_pct": 0.0,
+        "venue_health": raw.get("venue_health") if isinstance(raw.get("venue_health"), dict) else {},
+        "candidates": [_public_candidate_row(c) for c in raw["candidates"] if isinstance(c, dict)],
+    }
+
+
+def _public_candidate_row(doc: dict[str, Any]) -> dict[str, Any]:
+    """Strip internal raw position/mark dicts before returning over ``/api/v1/overview``."""
+    keys = (
+        "candidate_id",
+        "label_en",
+        "label_ru",
+        "venues",
+        "rebalance_hours",
+        "status",
+        "capital_weight_pct",
+        "isolated_from_capital",
+        "initial_capital_usd",
+        "nav_usd",
+        "maker_nav_usd",
+        "net_return_pct",
+        "maker_return_pct",
+        "fee_drag_pct",
+        "funding_pnl_usd",
+        "ann_sharpe",
+        "max_dd_pct",
+        "corr_with_pap",
+        "live_hours",
+        "rebalance_cycles",
+        "target_cycles",
+        "active_positions",
+        "gross_exposure_pct",
+        "last_rebalance_utc",
+        "next_rebalance_utc",
+        "gate_ready",
+    )
+    out = {k: doc.get(k) for k in keys}
+    out["capital_weight_pct"] = 0.0
+    out["isolated_from_capital"] = True
+    return out

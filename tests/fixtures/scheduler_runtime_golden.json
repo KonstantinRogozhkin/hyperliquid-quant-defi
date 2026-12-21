@@ -991,6 +991,27 @@
      "alerted_failed": false,
      "last_failure_alert_utc": null,
      "next_run_utc": "2026-12-01 12:48 UTC"
+    },
+    {
+     "name": "forward_paper_tracker",
+     "description": "4h isolated forward-paper OOS tracker for C3 multi-venue 48h candidates (0% capital)",
+     "cron_expr": "50 */4 * * *",
+     "plane": "batch",
+     "readonly": true,
+     "enabled": true,
+     "status_reason": "active",
+     "state": "ok",
+     "last_started_at_utc": "<UTC>",
+     "last_finished_at_utc": "<UTC>",
+     "last_exit_code": 0,
+     "last_duration_s": "<NUM>",
+     "last_error": null,
+     "last_trigger": "cron",
+     "runs_ok": 3,
+     "runs_failed": 0,
+     "alerted_failed": false,
+     "last_failure_alert_utc": null,
+     "next_run_utc": "2026-12-01 12:50 UTC"
     }
    ]
   },
@@ -1360,6 +1381,10 @@
    ],
    [
     "frontier_persistence",
+    "2026-12-01 12:50"
+   ],
+   [
+    "forward_paper_tracker",
     "2026-12-01 12:50"
    ],
    [
@@ -1798,7 +1823,8 @@
    "hip3_equity_rv_paper": 0,
    "cex_dex_basis_paper": 0,
    "crowding_fade_paper": 0,
-   "hlp_flow_liq_paper": 0
+   "hlp_flow_liq_paper": 0,
+   "forward_paper_tracker": 0
   },
   "busy_upstream_outcomes": {
    "autopilot_allocator": {
@@ -1939,7 +1965,8 @@
    "hip3_equity_rv_paper",
    "cex_dex_basis_paper",
    "crowding_fade_paper",
-   "hlp_flow_liq_paper"
+   "hlp_flow_liq_paper",
+   "forward_paper_tracker"
   ],
   "merged_status": {
    "service": "hl-worker",
@@ -2853,6 +2880,27 @@
      "alerted_failed": false,
      "last_failure_alert_utc": null,
      "next_run_utc": "2026-12-01 12:48 UTC"
+    },
+    {
+     "name": "forward_paper_tracker",
+     "description": "4h isolated forward-paper OOS tracker for C3 multi-venue 48h candidates (0% capital)",
+     "cron_expr": "50 */4 * * *",
+     "plane": "batch",
+     "readonly": true,
+     "enabled": true,
+     "status_reason": "active",
+     "state": "idle",
+     "last_started_at_utc": null,
+     "last_finished_at_utc": null,
+     "last_exit_code": null,
+     "last_duration_s": null,
+     "last_error": null,
+     "last_trigger": null,
+     "runs_ok": 0,
+     "runs_failed": 0,
+     "alerted_failed": false,
+     "last_failure_alert_utc": null,
+     "next_run_utc": "2026-12-01 12:50 UTC"
     }
    ],
    "planes": {
@@ -2866,7 +2914,7 @@
     "batch": {
      "started_at_utc": "<UTC>",
      "heartbeat_utc": "<UTC>",
-     "jobs_count": 34,
+     "jobs_count": 35,
      "build_sha": "golden",
      "flock_skips_total": 0
     }
@@ -3597,6 +3645,27 @@
      "next_run_utc": "2026-12-01 12:48 UTC"
     },
     {
+     "name": "forward_paper_tracker",
+     "description": "4h isolated forward-paper OOS tracker for C3 multi-venue 48h candidates (0% capital)",
+     "cron_expr": "50 */4 * * *",
+     "plane": "batch",
+     "readonly": true,
+     "enabled": true,
+     "status_reason": "active",
+     "state": "idle",
+     "last_started_at_utc": null,
+     "last_finished_at_utc": null,
+     "last_exit_code": null,
+     "last_duration_s": null,
+     "last_error": null,
+     "last_trigger": null,
+     "runs_ok": 0,
+     "runs_failed": 0,
+     "alerted_failed": false,
+     "last_failure_alert_utc": null,
+     "next_run_utc": "2026-12-01 12:50 UTC"
+    },
+    {
      "name": "testnet_executor",
      "description": "Hyperliquid Testnet ALO Rebalance Executor (4h :10, opt-in)",
      "cron_expr": "10 */4 * * *",
@@ -3797,7 +3866,7 @@
     "batch": {
      "started_at_utc": "<UTC>",
      "heartbeat_utc": "<UTC>",
-     "jobs_count": 34,
+     "jobs_count": 35,
      "build_sha": "golden",
      "flock_skips_total": 0
     }

@@ -1,0 +1,196 @@
+import { fmtInt, fmtPct, fmtSignedUsd, fmtUsd, fx, signCls } from "../helpers";
+import { useLang } from "../i18n";
+import type { ForwardPaperCandidate, ForwardPaperSummary } from "../types";
+
+const DEFAULT_CANDIDATES: ForwardPaperCandidate[] = [
+  {
+    candidate_id: "C3_4v_comp_48h",
+    label_en: "4-Venue Spot Surge (CB+KR+UP+BF · 48h)",
+    label_ru: "Спот-всплеск 4 бирж (CB+KR+UP+BF · 48ч)",
+    venues: ["coinbase", "kraken", "upbit", "bitfinex"],
+    rebalance_hours: 48,
+    status: "pending",
+    capital_weight_pct: 0,
+    isolated_from_capital: true,
+    initial_capital_usd: 25000,
+    nav_usd: 25000,
+    maker_nav_usd: 25000,
+    net_return_pct: 0,
+    maker_return_pct: 0,
+    fee_drag_pct: 0,
+    funding_pnl_usd: 0,
+    ann_sharpe: null,
+    max_dd_pct: 0,
+    corr_with_pap: null,
+    live_hours: 0,
+    rebalance_cycles: 0,
+    target_cycles: 15,
+    active_positions: 0,
+    gross_exposure_pct: 0,
+    last_rebalance_utc: null,
+    next_rebalance_utc: null,
+    gate_ready: false,
+  },
+  {
+    candidate_id: "C3_cbkrup_48h",
+    label_en: "3-Venue Spot Surge (CB+KR+UP · 48h)",
+    label_ru: "Спот-всплеск 3 бирж (CB+KR+UP · 48ч)",
+    venues: ["coinbase", "kraken", "upbit"],
+    rebalance_hours: 48,
+    status: "pending",
+    capital_weight_pct: 0,
+    isolated_from_capital: true,
+    initial_capital_usd: 25000,
+    nav_usd: 25000,
+    maker_nav_usd: 25000,
+    net_return_pct: 0,
+    maker_return_pct: 0,
+    fee_drag_pct: 0,
+    funding_pnl_usd: 0,
+    ann_sharpe: null,
+    max_dd_pct: 0,
+    corr_with_pap: null,
+    live_hours: 0,
+    rebalance_cycles: 0,
+    target_cycles: 15,
+    active_positions: 0,
+    gross_exposure_pct: 0,
+    last_rebalance_utc: null,
+    next_rebalance_utc: null,
+    gate_ready: false,
+  },
+];
+
+function venueTag(v: string): string {
+  switch (v) {
+    case "coinbase":
+      return "CB";
+    case "kraken":
+      return "KR";
+    case "upbit":
+      return "UP";
+    case "bitfinex":
+      return "BF";
+    default:
+      return v.toUpperCase().slice(0, 3);
+  }
+}
+
+export function PipelineForwardPaperCard({
+  summary,
+}: {
+  summary: ForwardPaperSummary | null;
+}) {
+  const { lang, t } = useLang();
+  const candidates = summary?.candidates?.length ? summary.candidates : DEFAULT_CANDIDATES;
+  const venueHealth = summary?.venue_health ?? {};
+
+  return (
+    <section
+      className="panel"
+      aria-labelledby="pipe-forward-paper-title"
+      style={{ marginTop: 12 }}
+    >
+      <div className="panel-head" style={{ display: "flex", justifyContent: "space-between", gap: 12, flexWrap: "wrap", alignItems: "center" }}>
+        <div>
+          <h2 id="pipe-forward-paper-title" style={{ margin: 0, fontSize: 15 }}>
+            {t("Forward Paper OOS Tracker (Isolated)", "Бумажный форвард-трекер OOS (изолирован)")}
+          </h2>
+          <p className="muted" style={{ margin: "4px 0 0", fontSize: 12 }}>
+            {t(
+              "Live 48h multi-venue tracking outside PAP registry. Graduation gate: 30–60d (15+ cycles), OOS Sharpe > 1.0, |r| with PAP < 0.20.",
+              "Живой 48ч трекер на данных 4 бирж вне реестра PAP. Ворота допуска: 30–60д (15+ циклов), OOS Sharpe > 1.0, |r| с PAP < 0.20.",
+            )}
+          </p>
+        </div>
+        <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+          <span className="pill" style={{ fontSize: 11 }}>
+            {t("0% capital · outside PAP", "0% капитала · вне реестра PAP")}
+          </span>
+          {Object.entries(venueHealth).map(([venue, info]) => {
+            const st = String(info?.status ?? "unknown");
+            return (
+              <span
+                key={venue}
+                className="pill"
+                style={{ fontSize: 11, opacity: st === "ok" ? 1 : 0.7 }}
+                title={`${venue}: ${st}`}
+              >
+                {venueTag(venue)} · {st}
+              </span>
+            );
+          })}
+        </div>
+      </div>
+
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(300px, 1fr))", gap: 10, marginTop: 10 }}>
+        {candidates.map((c) => {
+          const title = lang === "ru" ? (c.label_ru || c.candidate_id) : (c.label_en || c.candidate_id);
+          const statusLabel =
+            c.status === "gate_ready"
+              ? t("Gate ready", "Готов к воротам")
+              : c.status === "tracking"
+                ? t("Tracking live", "Идёт наблюдение")
+                : t("Awaiting first worker tick", "Ожидает первого тика воркера");
+          const netCls = signCls(c.net_return_pct);
+          return (
+            <div
+              key={c.candidate_id}
+              data-testid={`forward-paper-${c.candidate_id}`}
+              style={{
+                border: "1px solid var(--border)",
+                borderRadius: 10,
+                padding: 12,
+                background: "var(--surface-2, rgba(255,255,255,0.02))",
+              }}
+            >
+              <div style={{ display: "flex", justifyContent: "space-between", gap: 8, alignItems: "baseline" }}>
+                <strong style={{ fontSize: 13 }}>{title}</strong>
+                <span className="muted" style={{ fontSize: 11 }}>{statusLabel}</span>
+              </div>
+              <div className="muted" style={{ fontSize: 11, marginTop: 2 }}>
+                <code>{c.candidate_id}</code> · {c.venues.map(venueTag).join(" + ")} · {t("cycle", "цикл")} {fmtInt(c.rebalance_cycles)}/{fmtInt(c.target_cycles)}
+              </div>
+
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: 8, marginTop: 10, fontSize: 12 }}>
+                <div>
+                  <div className="muted" style={{ fontSize: 10 }}>{t("Net (5 bps)", "Net (5 б.п.)")}</div>
+                  <div className={netCls} style={{ fontWeight: 600 }}>{fmtPct(c.net_return_pct)}</div>
+                </div>
+                <div>
+                  <div className="muted" style={{ fontSize: 10 }}>{t("Maker ref (1.5 bps)", "Maker ref (1.5 б.п.)")}</div>
+                  <div className={signCls(c.maker_return_pct)}>{fmtPct(c.maker_return_pct)}</div>
+                </div>
+                <div>
+                  <div className="muted" style={{ fontSize: 10 }}>{t("MaxDD", "Макс. просадка")}</div>
+                  <div>{fmtPct(c.max_dd_pct)}</div>
+                </div>
+                <div>
+                  <div className="muted" style={{ fontSize: 10 }}>{t("OOS Sharpe", "OOS Sharpe")}</div>
+                  <div>{c.ann_sharpe == null ? "—" : fx(c.ann_sharpe, 2)}</div>
+                </div>
+                <div>
+                  <div className="muted" style={{ fontSize: 10 }}>{t("r vs PAP", "r к PAP")}</div>
+                  <div>{c.corr_with_pap == null ? "—" : fx(c.corr_with_pap, 2)}</div>
+                </div>
+                <div>
+                  <div className="muted" style={{ fontSize: 10 }}>{t("Gross / Pos", "Экспозиция / поз.")}</div>
+                  <div>{fmtPct(c.gross_exposure_pct)} · {fmtInt(c.active_positions)}</div>
+                </div>
+              </div>
+
+              <div className="muted" style={{ fontSize: 11, marginTop: 8, display: "flex", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
+                <span>
+                  {t("Paper NAV", "Бумажный NAV")}: {fmtUsd(c.nav_usd)} ({t("funding", "фандинг")} {fmtSignedUsd(c.funding_pnl_usd)})
+                </span>
+                <span>
+                  {c.next_rebalance_utc ? `${t("Next 48h", "След. 48ч")}: ${c.next_rebalance_utc.slice(5, 16).replace("T", " ")} UTC` : t("0% capital risk", "0% риска капитала")}
+                </span>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </section>
+  );
+}
