@@ -255,6 +255,7 @@ ARTIFACT_FILES: dict[str, str] = dict(
         artifact_file_entry("hlp_flow_liq_paper"),
         ("carry_risk_monitor", "hl_carry_risk_monitor/latest.json"),
         ("fund_portfolios", "hl_portfolios/last_run.json"),
+        ("forward_paper", "hl_forward_paper/state.json"),
     ]
 )
 
@@ -472,6 +473,7 @@ ARTIFACT_SLA_MINUTES: dict[str, int] = {
     # Hourly after the fund tick (:40) with a :55 catch-up; two missed hours is stale.
     "fund_portfolios": 150,
     "ai_council_tick": 420,
+    "forward_paper": 360,
 }
 
 ARTIFACT_TO_JOB_NAME: dict[str, str] = {
@@ -494,6 +496,7 @@ ARTIFACT_TO_JOB_NAME: dict[str, str] = {
     "carry_risk_monitor": "carry_risk_monitor",
     "fund_portfolios": "fund_portfolios",
     "ai_council_tick": "ai_council_tick",
+    "forward_paper": "forward_paper_tracker",
 }
 
 _TESTNET_ARTIFACT_KEYS: frozenset[str] = frozenset(

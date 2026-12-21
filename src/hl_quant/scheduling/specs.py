@@ -807,6 +807,19 @@ def build_job_specs() -> list[JobSpec]:
             is_enabled=_default_enabled,
             has_required_credentials=_default_enabled,
         ),
+        JobSpec(
+            name="forward_paper_tracker",
+            description="4h isolated forward-paper OOS tracker for C3 multi-venue 48h candidates (0% capital)",
+            cron_expr="50 */4 * * *",
+            minutes=(50,),
+            hours=(0, 4, 8, 12, 16, 20),
+            timeout_s=180,
+            readonly=True,
+            bootstrap_eligible=False,
+            build_command=cmds._forward_paper_tracker_cmd,
+            is_enabled=_default_enabled,
+            has_required_credentials=_default_enabled,
+        ),
     ]
 
 

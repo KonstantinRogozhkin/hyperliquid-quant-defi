@@ -37,6 +37,7 @@ _SUMMARY_KEYS: tuple[str, ...] = (
     "listing_short_paper",
     "promoted_alpha_pool_paper",
     "promoted_alpha_pool_summary",
+    "forward_paper_summary",
     "options_vrp_paper",
     "hip3_tradfi_mm_paper",
     "hip3_equity_rv_paper",

@@ -466,6 +466,48 @@ class PaybackResponse(_FlexibleModel):
     go_live_gate: PaybackGoLiveGateModel | None = None
 
 
+class ForwardPaperCandidateModel(_FlexibleModel):
+    """One isolated 48h forward-paper OOS candidate (0% capital, outside PAP registry)."""
+
+    candidate_id: str
+    label_en: str | None = None
+    label_ru: str | None = None
+    venues: list[str] = Field(default_factory=list)
+    rebalance_hours: int = 48
+    status: str = "pending"
+    capital_weight_pct: float = 0.0
+    isolated_from_capital: bool = True
+    initial_capital_usd: float = 25_000.0
+    nav_usd: float = 25_000.0
+    maker_nav_usd: float = 25_000.0
+    net_return_pct: float = 0.0
+    maker_return_pct: float = 0.0
+    fee_drag_pct: float = 0.0
+    funding_pnl_usd: float = 0.0
+    ann_sharpe: float | None = None
+    max_dd_pct: float = 0.0
+    corr_with_pap: float | None = None
+    live_hours: float = 0.0
+    rebalance_cycles: int = 0
+    target_cycles: int = 15
+    active_positions: int = 0
+    gross_exposure_pct: float = 0.0
+    last_rebalance_utc: str | None = None
+    next_rebalance_utc: str | None = None
+    gate_ready: bool = False
+
+
+class ForwardPaperSummaryModel(_FlexibleModel):
+    """Read-only summary of isolated forward-paper OOS candidates shown on Strategy Pipeline."""
+
+    schema_name: str | None = Field(default=None, alias="schema")
+    updated_at_utc: str | None = None
+    isolated_from_capital: bool = True
+    capital_weight_pct: float = 0.0
+    venue_health: dict[str, dict[str, Any]] = Field(default_factory=dict)
+    candidates: list[ForwardPaperCandidateModel] = Field(default_factory=list)
+
+
 class OverviewResponse(_FlexibleModel):
     """``/api/v1/overview`` (``OverviewPayload``): the full desk snapshot.
 
@@ -486,6 +528,7 @@ class OverviewResponse(_FlexibleModel):
     autopilot_watch: dict[str, Any] | None = None
     autopilot_trial: dict[str, Any] | None = None
     fund_portfolios: FundPortfoliosSummaryModel | None = None
+    forward_paper_summary: ForwardPaperSummaryModel | None = None
     payback: PaybackResponse | None = None
     circuit_breaker: dict[str, Any] | None = None
     reconciliation: dict[str, Any] | None = None

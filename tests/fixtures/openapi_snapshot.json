@@ -1074,6 +1074,239 @@
           "title": "DoctorSummaryModel",
           "type": "object"
         },
+        "ForwardPaperCandidateModel": {
+          "additionalProperties": true,
+          "description": "One isolated 48h forward-paper OOS candidate (0% capital, outside PAP registry).",
+          "properties": {
+            "active_positions": {
+              "default": 0,
+              "title": "Active Positions",
+              "type": "integer"
+            },
+            "ann_sharpe": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Ann Sharpe"
+            },
+            "candidate_id": {
+              "title": "Candidate Id",
+              "type": "string"
+            },
+            "capital_weight_pct": {
+              "default": 0.0,
+              "title": "Capital Weight Pct",
+              "type": "number"
+            },
+            "corr_with_pap": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Corr With Pap"
+            },
+            "fee_drag_pct": {
+              "default": 0.0,
+              "title": "Fee Drag Pct",
+              "type": "number"
+            },
+            "funding_pnl_usd": {
+              "default": 0.0,
+              "title": "Funding Pnl Usd",
+              "type": "number"
+            },
+            "gate_ready": {
+              "default": false,
+              "title": "Gate Ready",
+              "type": "boolean"
+            },
+            "gross_exposure_pct": {
+              "default": 0.0,
+              "title": "Gross Exposure Pct",
+              "type": "number"
+            },
+            "initial_capital_usd": {
+              "default": 25000.0,
+              "title": "Initial Capital Usd",
+              "type": "number"
+            },
+            "isolated_from_capital": {
+              "default": true,
+              "title": "Isolated From Capital",
+              "type": "boolean"
+            },
+            "label_en": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Label En"
+            },
+            "label_ru": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Label Ru"
+            },
+            "last_rebalance_utc": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Last Rebalance Utc"
+            },
+            "live_hours": {
+              "default": 0.0,
+              "title": "Live Hours",
+              "type": "number"
+            },
+            "maker_nav_usd": {
+              "default": 25000.0,
+              "title": "Maker Nav Usd",
+              "type": "number"
+            },
+            "maker_return_pct": {
+              "default": 0.0,
+              "title": "Maker Return Pct",
+              "type": "number"
+            },
+            "max_dd_pct": {
+              "default": 0.0,
+              "title": "Max Dd Pct",
+              "type": "number"
+            },
+            "nav_usd": {
+              "default": 25000.0,
+              "title": "Nav Usd",
+              "type": "number"
+            },
+            "net_return_pct": {
+              "default": 0.0,
+              "title": "Net Return Pct",
+              "type": "number"
+            },
+            "next_rebalance_utc": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Next Rebalance Utc"
+            },
+            "rebalance_cycles": {
+              "default": 0,
+              "title": "Rebalance Cycles",
+              "type": "integer"
+            },
+            "rebalance_hours": {
+              "default": 48,
+              "title": "Rebalance Hours",
+              "type": "integer"
+            },
+            "status": {
+              "default": "pending",
+              "title": "Status",
+              "type": "string"
+            },
+            "target_cycles": {
+              "default": 15,
+              "title": "Target Cycles",
+              "type": "integer"
+            },
+            "venues": {
+              "items": {
+                "type": "string"
+              },
+              "title": "Venues",
+              "type": "array"
+            }
+          },
+          "required": [
+            "candidate_id"
+          ],
+          "title": "ForwardPaperCandidateModel",
+          "type": "object"
+        },
+        "ForwardPaperSummaryModel": {
+          "additionalProperties": true,
+          "description": "Read-only summary of isolated forward-paper OOS candidates shown on Strategy Pipeline.",
+          "properties": {
+            "candidates": {
+              "items": {
+                "$ref": "#/components/schemas/ForwardPaperCandidateModel"
+              },
+              "title": "Candidates",
+              "type": "array"
+            },
+            "capital_weight_pct": {
+              "default": 0.0,
+              "title": "Capital Weight Pct",
+              "type": "number"
+            },
+            "isolated_from_capital": {
+              "default": true,
+              "title": "Isolated From Capital",
+              "type": "boolean"
+            },
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Schema"
+            },
+            "updated_at_utc": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Updated At Utc"
+            },
+            "venue_health": {
+              "additionalProperties": {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              "title": "Venue Health",
+              "type": "object"
+            }
+          },
+          "title": "ForwardPaperSummaryModel",
+          "type": "object"
+        },
         "FundPortfolioHealthModel": {
           "additionalProperties": true,
           "description": "One virtual fund portfolio of the last portfolio run (``hl_portfolios/last_run.json`` + its state).",
@@ -1455,6 +1688,16 @@
                 }
               ],
               "title": "Circuit Breaker"
+            },
+            "forward_paper_summary": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/ForwardPaperSummaryModel"
+                },
+                {
+                  "type": "null"
+                }
+              ]
             },
             "fund_portfolios": {
               "anyOf": [
@@ -6635,6 +6878,239 @@
           "title": "DoctorSummaryModel",
           "type": "object"
         },
+        "ForwardPaperCandidateModel": {
+          "additionalProperties": true,
+          "description": "One isolated 48h forward-paper OOS candidate (0% capital, outside PAP registry).",
+          "properties": {
+            "active_positions": {
+              "default": 0,
+              "title": "Active Positions",
+              "type": "integer"
+            },
+            "ann_sharpe": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Ann Sharpe"
+            },
+            "candidate_id": {
+              "title": "Candidate Id",
+              "type": "string"
+            },
+            "capital_weight_pct": {
+              "default": 0.0,
+              "title": "Capital Weight Pct",
+              "type": "number"
+            },
+            "corr_with_pap": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Corr With Pap"
+            },
+            "fee_drag_pct": {
+              "default": 0.0,
+              "title": "Fee Drag Pct",
+              "type": "number"
+            },
+            "funding_pnl_usd": {
+              "default": 0.0,
+              "title": "Funding Pnl Usd",
+              "type": "number"
+            },
+            "gate_ready": {
+              "default": false,
+              "title": "Gate Ready",
+              "type": "boolean"
+            },
+            "gross_exposure_pct": {
+              "default": 0.0,
+              "title": "Gross Exposure Pct",
+              "type": "number"
+            },
+            "initial_capital_usd": {
+              "default": 25000.0,
+              "title": "Initial Capital Usd",
+              "type": "number"
+            },
+            "isolated_from_capital": {
+              "default": true,
+              "title": "Isolated From Capital",
+              "type": "boolean"
+            },
+            "label_en": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Label En"
+            },
+            "label_ru": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Label Ru"
+            },
+            "last_rebalance_utc": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Last Rebalance Utc"
+            },
+            "live_hours": {
+              "default": 0.0,
+              "title": "Live Hours",
+              "type": "number"
+            },
+            "maker_nav_usd": {
+              "default": 25000.0,
+              "title": "Maker Nav Usd",
+              "type": "number"
+            },
+            "maker_return_pct": {
+              "default": 0.0,
+              "title": "Maker Return Pct",
+              "type": "number"
+            },
+            "max_dd_pct": {
+              "default": 0.0,
+              "title": "Max Dd Pct",
+              "type": "number"
+            },
+            "nav_usd": {
+              "default": 25000.0,
+              "title": "Nav Usd",
+              "type": "number"
+            },
+            "net_return_pct": {
+              "default": 0.0,
+              "title": "Net Return Pct",
+              "type": "number"
+            },
+            "next_rebalance_utc": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Next Rebalance Utc"
+            },
+            "rebalance_cycles": {
+              "default": 0,
+              "title": "Rebalance Cycles",
+              "type": "integer"
+            },
+            "rebalance_hours": {
+              "default": 48,
+              "title": "Rebalance Hours",
+              "type": "integer"
+            },
+            "status": {
+              "default": "pending",
+              "title": "Status",
+              "type": "string"
+            },
+            "target_cycles": {
+              "default": 15,
+              "title": "Target Cycles",
+              "type": "integer"
+            },
+            "venues": {
+              "items": {
+                "type": "string"
+              },
+              "title": "Venues",
+              "type": "array"
+            }
+          },
+          "required": [
+            "candidate_id"
+          ],
+          "title": "ForwardPaperCandidateModel",
+          "type": "object"
+        },
+        "ForwardPaperSummaryModel": {
+          "additionalProperties": true,
+          "description": "Read-only summary of isolated forward-paper OOS candidates shown on Strategy Pipeline.",
+          "properties": {
+            "candidates": {
+              "items": {
+                "$ref": "#/components/schemas/ForwardPaperCandidateModel"
+              },
+              "title": "Candidates",
+              "type": "array"
+            },
+            "capital_weight_pct": {
+              "default": 0.0,
+              "title": "Capital Weight Pct",
+              "type": "number"
+            },
+            "isolated_from_capital": {
+              "default": true,
+              "title": "Isolated From Capital",
+              "type": "boolean"
+            },
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Schema"
+            },
+            "updated_at_utc": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Updated At Utc"
+            },
+            "venue_health": {
+              "additionalProperties": {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              "title": "Venue Health",
+              "type": "object"
+            }
+          },
+          "title": "ForwardPaperSummaryModel",
+          "type": "object"
+        },
         "FundPortfolioHealthModel": {
           "additionalProperties": true,
           "description": "One virtual fund portfolio of the last portfolio run (``hl_portfolios/last_run.json`` + its state).",
@@ -7016,6 +7492,16 @@
                 }
               ],
               "title": "Circuit Breaker"
+            },
+            "forward_paper_summary": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/ForwardPaperSummaryModel"
+                },
+                {
+                  "type": "null"
+                }
+              ]
             },
             "fund_portfolios": {
               "anyOf": [

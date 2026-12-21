@@ -625,6 +625,7 @@ export interface OverviewPayload {
   listing_short_paper?: AlphaPaperState | null;
   promoted_alpha_pool_paper?: AlphaPaperState | null;
   promoted_alpha_pool_summary?: PromotedAlphaPoolSummary | null;
+  forward_paper_summary?: ForwardPaperSummary | null;
   hlp_hedge?: Record<string, unknown> | null;
   hlp_metrics?: Record<string, unknown> | null;
   system_health_flags?: SystemHealthFlags | null;
@@ -2697,4 +2698,42 @@ export interface PortfolioComparePayload {
   trial: AutopilotTrial | null;
   ai_arena?: AiArenaPayload | null;
   gaps: string[];
+}
+
+export interface ForwardPaperCandidate {
+  candidate_id: string;
+  label_en?: string | null;
+  label_ru?: string | null;
+  venues: string[];
+  rebalance_hours: number;
+  status: string;
+  capital_weight_pct: number;
+  isolated_from_capital: boolean;
+  initial_capital_usd: number;
+  nav_usd: number;
+  maker_nav_usd: number;
+  net_return_pct: number;
+  maker_return_pct: number;
+  fee_drag_pct: number;
+  funding_pnl_usd: number;
+  ann_sharpe?: number | null;
+  max_dd_pct: number;
+  corr_with_pap?: number | null;
+  live_hours: number;
+  rebalance_cycles: number;
+  target_cycles: number;
+  active_positions: number;
+  gross_exposure_pct: number;
+  last_rebalance_utc?: string | null;
+  next_rebalance_utc?: string | null;
+  gate_ready: boolean;
+}
+
+export interface ForwardPaperSummary {
+  schema?: string | null;
+  updated_at_utc?: string | null;
+  isolated_from_capital: boolean;
+  capital_weight_pct: number;
+  venue_health: Record<string, { status?: string; coins_ok?: number; coins_err?: number; last_error?: string | null }>;
+  candidates: ForwardPaperCandidate[];
 }

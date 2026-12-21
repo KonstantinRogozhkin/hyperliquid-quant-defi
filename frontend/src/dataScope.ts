@@ -35,6 +35,7 @@ export const PIPELINE_OVERVIEW_INCLUDE = [
   "payback",
   "promoted_alpha_pool_summary",
   "promoted_alpha_pool_paper",
+  "forward_paper_summary",
 ] as const;
 
 export type OverviewScope = "home" | "pipeline" | "full";
