@@ -6,11 +6,12 @@ without failing the tick if one external exchange is temporarily unavailable.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 import logging
 from pathlib import Path
+import time
 from typing import Any
 
 import pandas as pd
@@ -144,12 +145,33 @@ def _fetch_upbit_coin(client: Any, coin: str, count: int) -> list[dict[str, Any]
     return out
 
 
-def _fetch_bitfinex_coin(client: Any, coin: str, start_ms: int, end_ms: int, limit: int) -> list[dict[str, Any]]:
+def _retry_after_seconds(resp: Any, default: float = 2.0) -> float:
+    raw = (getattr(resp, "headers", None) or {}).get("Retry-After")
+    if raw is None:
+        return default
+    try:
+        val = float(str(raw).strip())
+    except (TypeError, ValueError):
+        return default
+    return min(5.0, max(0.5, val))
+
+
+def _fetch_bitfinex_coin(
+    client: Any,
+    coin: str,
+    start_ms: int,
+    end_ms: int,
+    limit: int,
+    *,
+    retry_sleep: Callable[[float], None] = time.sleep,
+) -> list[dict[str, Any]]:
     sym = f"t{coin}USD" if len(coin) <= 3 else f"t{coin}:USD"
-    resp = client.get(
-        f"https://api-pub.bitfinex.com/v2/candles/trade:1D:{sym}/hist",
-        params={"start": start_ms, "end": end_ms, "limit": max(1, min(100, limit)), "sort": 1},
-    )
+    url = f"https://api-pub.bitfinex.com/v2/candles/trade:1D:{sym}/hist"
+    params = {"start": start_ms, "end": end_ms, "limit": max(1, min(100, limit)), "sort": 1}
+    resp = client.get(url, params=params)
+    if resp.status_code == 429:
+        retry_sleep(_retry_after_seconds(resp))
+        resp = client.get(url, params=params)
     if resp.status_code in (400, 404):
         return []
     resp.raise_for_status()
@@ -173,6 +195,7 @@ def fetch_market_snapshot(
     cold_lookback_days: int = 60,
     warm_lookback_days: int = 7,
     timeout_s: float = 12.0,
+    bitfinex_delay_s: float = 0.25,
 ) -> MarketSnapshot:
     """Fetch HL contexts/daily candles + 4 external spot venues with incremental parquet cache."""
     now = now_utc.astimezone(timezone.utc)
@@ -207,7 +230,7 @@ def fetch_market_snapshot(
             ok_coins = 0
             err_coins = 0
             last_err: str | None = None
-            for coin in coins:
+            for idx, coin in enumerate(coins):
                 try:
                     if venue == "coinbase":
                         rows = _fetch_coinbase_coin(client, coin, start_iso, end_iso)
@@ -216,13 +239,16 @@ def fetch_market_snapshot(
                     elif venue == "upbit":
                         rows = _fetch_upbit_coin(client, coin, lookback_days + 2)
                     else:
+                        if idx > 0 and bitfinex_delay_s > 0.0:
+                            time.sleep(bitfinex_delay_s)
                         rows = _fetch_bitfinex_coin(client, coin, start_ms, end_ms, lookback_days + 5)
                     if rows:
                         new_rows.extend(rows)
                         ok_coins += 1
                 except Exception as exc:
                     err_coins += 1
-                    last_err = type(exc).__name__
+                    status_code = getattr(getattr(exc, "response", None), "status_code", None)
+                    last_err = f"{type(exc).__name__}({status_code})" if status_code is not None else type(exc).__name__
             status = "ok" if ok_coins >= 5 else ("degraded" if ok_coins > 0 else "down")
             venue_health[venue] = {"status": status, "coins_ok": ok_coins, "coins_err": err_coins, "last_error": last_err}
 

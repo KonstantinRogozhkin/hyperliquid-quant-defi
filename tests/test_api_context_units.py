@@ -254,6 +254,8 @@ def test_strip_overview_internal_bloat_drops_ring_buffers_only() -> None:
     doc = {
         "hip3_paper_ticks": [1],
         "spot_perp_paper_ticks": [2],
+        "autopilot_ticks": [{"tick_ms": 1}],
+        "autopilot_equity_curve": [{"tick_ms": 1, "net_equity_usd": 1000.0}],
         "stat_arb_paper": {
             "equity_usd": 1.0,
             "spread_history_by_key": {"x": [1]},
@@ -263,7 +265,8 @@ def test_strip_overview_internal_bloat_drops_ring_buffers_only() -> None:
         "untouched": {"spread_history_by_key": 1},
     }
     out = strip_overview_internal_bloat(doc)
-    assert "hip3_paper_ticks" not in out and "spot_perp_paper_ticks" not in out
+    assert "hip3_paper_ticks" not in out and "spot_perp_paper_ticks" not in out and "autopilot_ticks" not in out
+    assert out["autopilot_equity_curve"] == [{"tick_ms": 1, "net_equity_usd": 1000.0}]
     assert out["stat_arb_paper"] == {"equity_usd": 1.0, "positions": {"P": {"qty": 1}, "Q": {"qty": 2}}}
     assert out["mm_session"] == {"summaries": {"BTC": {"fills": 3}}, "other": 1}
     assert out["untouched"] == {"spread_history_by_key": 1}

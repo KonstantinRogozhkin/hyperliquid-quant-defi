@@ -477,6 +477,125 @@ def test_simulate_allocation_reports_30d_yield_stack_payback() -> None:
     assert sim["payback_days"] is not None and sim["payback_days"] < 14.0
 
 
+def test_three_stage_council_asymmetry_gate_allows_core_yield_stack_and_blocks_tactical_or_piggyback() -> None:
+    class _StaticLLM:
+        def __init__(self, weights: dict[str, float]) -> None:
+            self.provider = "mock"
+            self.model = "mock-1"
+            self._weights = weights
+
+        def generate_with_tools(
+            self,
+            *,
+            system_prompt: str,
+            user_prompt: str,
+            toolset: QuantToolset,
+            max_rounds: int = 4,
+        ) -> LLMCallResult:
+            dec = {
+                "action": "REBALANCE",
+                "target_weights": self._weights,
+                "expected_net_gain_bps_7d": 10.0,
+                "estimated_rebalance_cost_bps": 1.0,
+                "confidence": 0.8,
+                "rationale_summary": "test allocation",
+                "risk_flags": [],
+            }
+            return LLMCallResult(
+                provider=self.provider,
+                model=self.model,
+                content=json.dumps(dec),
+                parsed_json=dec,
+            )
+
+    def _make_pkt(*, ys_apr: float, ys_cost_bps: float = 15.0) -> packet.FundStatePacket:
+        sleeves = {
+            "hyperevm_yield_stack": {"active": True},
+            "tier0_lending_reserve": {"active": True, "apr_pct": 5.0},
+            "cex_dex_paper": {"active": True, "expected_net_apr_pct": 8.0, "deployed_frac": 0.9},
+            "micro_alpha_paper": {"active": True, "expected_net_apr_pct": 6.0, "deployed_frac": 0.9},
+        }
+        state = {
+            "net_equity_usd": 250_000.0,
+            "yield_stack_apr_pct": ys_apr,
+            "actual_weights": {
+                "hyperevm_yield_stack": 0.25,
+                "tier0_lending_reserve": 0.55,
+                "cex_dex_paper": 0.10,
+                "micro_alpha_paper": 0.10,
+            },
+        }
+        pkt = packet.build_fund_state_packet(
+            sleeves=sleeves,
+            state=state,
+            cfg=AutopilotConfig(max_yield_stack_weight=0.55),
+            ts_ms=1_800_000_000_000,
+            btc_dvol=30.0,
+            daily_closes={"BTC": _synthetic_btc_closes()},
+        )
+        new_sleeves = [
+            s.model_copy(update={"rebalance_cost_bps_oneway": ys_cost_bps})
+            if s.sleeve_id == "hyperevm_yield_stack"
+            else (
+                s.model_copy(update={"rebalance_cost_bps_oneway": 10.0})
+                if s.sleeve_id == "cex_dex_paper"
+                else s
+            )
+            for s in pkt.sleeves
+        ]
+        new_constraints = pkt.constraints.model_copy(update={"max_step_change": 0.25})
+        return pkt.model_copy(update={"sleeves": new_sleeves, "constraints": new_constraints})
+
+    # 1) Core hyperevm_yield_stack entry: +10% shift from tier0 (5% APR) into YS (20% APR) at 15 bps one-way cost
+    #    gross_7d ~ 2.88 bps < 2.5 * 1.5 = 3.75 bps, but net_30d ~ 10.83 bps >= 3.75 bps and payback ~ 3.65d <= 14d -> ALLOW
+    pkt_ok = _make_pkt(ys_apr=20.0, ys_cost_bps=15.0)
+    w_ok = {
+        "hyperevm_yield_stack": 0.35,
+        "tier0_lending_reserve": 0.45,
+        "cex_dex_paper": 0.10,
+        "micro_alpha_paper": 0.10,
+    }
+    sim_ok = QuantToolset(pkt_ok).simulate_allocation(w_ok)
+    assert sim_ok["gross_gain_bps_7d"] < 2.5 * sim_ok["rebalance_cost_bps"]
+    assert sim_ok["expected_net_gain_bps_30d"] >= 2.5 * sim_ok["rebalance_cost_bps"]
+    assert sim_ok["payback_days"] is not None and sim_ok["payback_days"] <= 14.0
+    llm_ok = _StaticLLM(w_ok)
+    res_ok = council.run_three_stage_council(pkt_ok, llm_ok, llm_ok, llm_ok)
+    assert res_ok.final_decision.action == "REBALANCE"
+    assert res_ok.fallback_reason is None
+
+    # 2) Pure tactical rotation failing 7d 2.5x rule -> STILL BLOCKED
+    w_tac = {
+        "hyperevm_yield_stack": 0.25,
+        "tier0_lending_reserve": 0.45,
+        "cex_dex_paper": 0.20,
+        "micro_alpha_paper": 0.10,
+    }
+    llm_tac = _StaticLLM(w_tac)
+    res_tac = council.run_three_stage_council(pkt_ok, llm_tac, llm_tac, llm_tac)
+    assert res_tac.final_decision.action == "HOLD"
+    assert res_tac.fallback_reason == "asymmetry_rule_hold"
+
+    # 3) Piggyback rotation: tiny +1% YS bump alongside a large 9% tactical shift (delta_ys < 0.5 * turnover) -> BLOCKED
+    w_piggy = {
+        "hyperevm_yield_stack": 0.26,
+        "tier0_lending_reserve": 0.45,
+        "cex_dex_paper": 0.19,
+        "micro_alpha_paper": 0.10,
+    }
+    llm_piggy = _StaticLLM(w_piggy)
+    res_piggy = council.run_three_stage_council(pkt_ok, llm_piggy, llm_piggy, llm_piggy)
+    assert res_piggy.final_decision.action == "HOLD"
+    assert res_piggy.fallback_reason == "asymmetry_rule_hold"
+
+    # 4) Core YS entry with payback_days > 14 -> BLOCKED
+    pkt_slow = _make_pkt(ys_apr=10.0, ys_cost_bps=25.0)
+    llm_slow = _StaticLLM(w_ok)
+    res_slow = council.run_three_stage_council(pkt_slow, llm_slow, llm_slow, llm_slow)
+    assert res_slow.final_decision.action == "HOLD"
+    assert res_slow.fallback_reason == "asymmetry_rule_hold"
+
+
 def test_ai_arena_specs_still_load_cleanly() -> None:
     specs = load_portfolio_specs(REPO_CONFIG)
     ai_specs = [s for s in specs if isinstance(s.policy, AiDecisionPolicy)]

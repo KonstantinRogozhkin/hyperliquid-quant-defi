@@ -41,7 +41,7 @@ _OVERVIEW_INTERNAL_HISTORY_KEYS = frozenset(
         "gate_hourly_buckets",
     }
 )
-_OVERVIEW_TOP_LEVEL_UNUSED_TICKS = ("hip3_paper_ticks", "spot_perp_paper_ticks")
+_OVERVIEW_TOP_LEVEL_UNUSED_TICKS = ("hip3_paper_ticks", "spot_perp_paper_ticks", "autopilot_ticks")
 _OVERVIEW_MM_SUMMARY_HEAVY_KEYS = frozenset(
     {
         "quote_lifetimes_ms",
