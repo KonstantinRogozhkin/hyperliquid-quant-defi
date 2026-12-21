@@ -71,6 +71,7 @@ class CandidateSpec:
     maker_fee_bps: float = 1.5
     initial_capital_usd: float = 25_000.0
     target_cycles: int = 15
+    signal_kind: str = "c3_spot_surge"
 
 
 CANDIDATE_SPECS: tuple[CandidateSpec, ...] = (
@@ -85,6 +86,21 @@ CANDIDATE_SPECS: tuple[CandidateSpec, ...] = (
         label_en="3-Venue Spot Surge (CB+KR+UP · 48h)",
         label_ru="Спот-всплеск 3 бирж (CB+KR+UP · 48ч)",
         venues=C3_CBKRUP_VENUES,
+    ),
+    CandidateSpec(
+        candidate_id="UW_gex_beta_tilt_24h",
+        label_en="UW Crypto-Proxy GEX Beta Tilt (24h · 50% Gross)",
+        label_ru="UW GEX Beta-Тилт крипто-прокси (24ч · 50% gross)",
+        venues=("unusual_whales", "hyperliquid"),
+        rebalance_hours=24,
+        gross_target=0.50,
+        max_weight=0.10,
+        min_coins=10,
+        taker_fee_bps=5.0,
+        maker_fee_bps=1.5,
+        initial_capital_usd=25_000.0,
+        target_cycles=30,
+        signal_kind="uw_gex_beta_tilt",
     ),
 )
 

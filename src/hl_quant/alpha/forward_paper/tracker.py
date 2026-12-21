@@ -13,8 +13,10 @@ import numpy as np
 import pandas as pd
 
 from hl_quant.alpha.forward_paper.c3_signal import CANDIDATE_SPECS, CandidateSpec, compute_c3_target_weights
+from hl_quant.alpha.forward_paper.uw_gex_signal import compute_uw_gex_beta_tilt_weights
 from hl_quant.alpha.forward_paper.venues import MarketSnapshot, fetch_market_snapshot
 from hl_quant.common.io import read_json_safe, write_json_atomic
+from hl_quant.data.uw_feed import UW_FEED_DIR_NAME
 
 logger = logging.getLogger("hl_quant.alpha.forward_paper.tracker")
 
@@ -127,6 +129,7 @@ def _step_candidate(
     *,
     now: datetime,
     now_ms: int,
+    uw_greek_df: pd.DataFrame | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     doc = {**_pending_candidate_doc(spec), **prev}
     positions: dict[str, float] = {str(k): float(v) for k, v in (doc.get("positions") or {}).items()}
@@ -167,15 +170,25 @@ def _step_candidate(
     rebalanced = False
     turnover_usd = 0.0
     if due_rebal:
-        target_weights = compute_c3_target_weights(
-            snapshot.venue_daily,
-            snapshot.perp_daily,
-            venues=spec.venues,
-            as_of_utc=pd.Timestamp(now),
-            min_coins=spec.min_coins,
-            gross_target=spec.gross_target,
-            max_weight=spec.max_weight,
-        )
+        if spec.signal_kind == "uw_gex_beta_tilt":
+            target_weights = compute_uw_gex_beta_tilt_weights(
+                snapshot.perp_daily,
+                uw_greek_df if uw_greek_df is not None else pd.DataFrame(),
+                as_of_utc=pd.Timestamp(now),
+                min_coins=spec.min_coins,
+                gross_target=spec.gross_target,
+                max_weight=spec.max_weight,
+            )
+        else:
+            target_weights = compute_c3_target_weights(
+                snapshot.venue_daily,
+                snapshot.perp_daily,
+                venues=spec.venues,
+                as_of_utc=pd.Timestamp(now),
+                min_coins=spec.min_coins,
+                gross_target=spec.gross_target,
+                max_weight=spec.max_weight,
+            )
         if target_weights:
             all_coins = set(positions) | set(target_weights)
             new_positions: dict[str, float] = {}
@@ -262,6 +275,24 @@ def run_forward_paper_tick(
     pap_ticks_path = data_root / "hl_promoted_alpha_pool_paper" / "ticks.parquet"
 
     snapshot = fetcher(cache_path, now) if fetcher is not None else fetch_market_snapshot(cache_path, now_utc=now)
+    uw_greek_path = data_root / UW_FEED_DIR_NAME / "greek_exposure.parquet"
+    uw_greek_df = pd.DataFrame()
+    uw_health: dict[str, Any] = {"status": "missing", "rows": 0, "latest_date": None}
+    if uw_greek_path.is_file():
+        try:
+            uw_greek_df = pd.read_parquet(uw_greek_path)
+            if not uw_greek_df.empty and "date" in uw_greek_df.columns:
+                latest_d = str(uw_greek_df["date"].max())[:10]
+                age_days = (now.date() - pd.Timestamp(latest_d).date()).days
+                uw_health = {
+                    "status": "ok" if age_days <= 4 else "stale",
+                    "rows": int(len(uw_greek_df)),
+                    "latest_date": latest_d,
+                }
+        except Exception as exc:
+            logger.warning("Failed reading UW greek_exposure %s: %s", uw_greek_path, exc)
+            uw_health = {"status": "error", "rows": 0, "latest_date": None}
+    venue_health = {**snapshot.venue_health, "unusual_whales": uw_health}
     prev_state = read_json_safe(state_path) if state_path.is_file() else None
     prev_map = {
         str(c.get("candidate_id")): c
@@ -279,7 +310,14 @@ def run_forward_paper_tick(
     new_docs: list[dict[str, Any]] = []
     new_rows: list[dict[str, Any]] = []
     for spec in CANDIDATE_SPECS:
-        doc, row = _step_candidate(spec, prev_map.get(spec.candidate_id, {}), snapshot, now=now, now_ms=now_ms)
+        doc, row = _step_candidate(
+            spec,
+            prev_map.get(spec.candidate_id, {}),
+            snapshot,
+            now=now,
+            now_ms=now_ms,
+            uw_greek_df=uw_greek_df,
+        )
         new_docs.append(doc)
         new_rows.append(row)
 
@@ -299,7 +337,7 @@ def run_forward_paper_tick(
         "updated_at_utc": _iso_utc(now),
         "isolated_from_capital": True,
         "capital_weight_pct": 0.0,
-        "venue_health": snapshot.venue_health,
+        "venue_health": venue_health,
         "candidates": new_docs,
     }
     write_json_atomic(state_path, state)

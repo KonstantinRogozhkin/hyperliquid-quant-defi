@@ -19,6 +19,7 @@ from hl_quant.common.env import (
     env_bool_strict,
     micro_alpha_adaptive_l2_clip,
     spot_perp_allow_baseline_carry,
+    uw_max_tickers,
     xs_meta_include_promoted_pool,
     xsec_use_rl_ensemble,
 )
@@ -1060,6 +1061,16 @@ def job_command_builders(py: str, param_defaults: Mapping[str, str]) -> SimpleNa
             str(root / "scripts/analytics/run_hl_forward_paper_tick.py"),
             "--data-root",
             str(data_dir / "paper"),
+        ]
+
+    def _uw_feed_daily_cmd(root: Path, data_dir: Path, _tg: bool) -> list[str]:
+        return [
+            py,
+            str(root / "scripts/analytics/run_hl_uw_feed.py"),
+            "--data-root",
+            str(data_dir / "paper"),
+            "--max-tickers",
+            str(uw_max_tickers()),
         ]
 
     def _risk_probe_cmd(root: Path, data_dir: Path, _tg: bool) -> list[str]:

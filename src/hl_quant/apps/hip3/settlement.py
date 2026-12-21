@@ -162,7 +162,14 @@ def settle_tick(tk: Hip3Tick) -> dict[str, Any]:
     }
     from hl_quant.diagnostics.telemetry.recording import stamp_strategy_tick_artifacts
 
-    stamp_strategy_tick_artifacts(state, trade_rows, cfg=admission.config if admission else cfg, ts_ms=ts_ms, tick_rows=[tick_row])
+    eff_cfg = admission.config if admission else cfg
+    stamp_strategy_tick_artifacts(
+        state,
+        trade_rows,
+        cfg=eff_cfg.to_dict() if hasattr(eff_cfg, "to_dict") else eff_cfg,
+        ts_ms=ts_ms,
+        tick_rows=[tick_row],
+    )
     # Append Parquet ledgers BEFORE committing state.json so a mid-write SIGTERM/error retries cleanly.
     commit_paper_tick(state_dir, state, ticks=[tick_row], trades=trade_rows)
 

@@ -29,6 +29,7 @@ keys, and kill-switch / circuit-breaker / capital-loss / stop-watch flags.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 import math
 import os
@@ -152,6 +153,10 @@ REGISTRY: tuple[EnvVar, ...] = (
     EnvVar("HL_MM_MIN_BOOK_SPREAD_BPS", "float", "", "MM minimum book spread in bps; unset -> caller default."),
     EnvVar("HL_ORDER_LEDGER_MAX_MB", "float", "", "Order-ledger rotation size in MB (wins over the next one)."),
     EnvVar("HL_LEDGER_MAX_DB_MB", "float", "", "Fallback order-ledger rotation size in MB."),
+    EnvVar("UW_API_KEY", "str", "", "Unusual Whales REST API token for daily uw_feed_daily sync."),
+    EnvVar("UNUSUAL_WHALES_API_TOKEN", "str", "", "Fallback Unusual Whales REST API token env var."),
+    EnvVar("HL_UW_FEED_ENABLED", "bool", "true", "Enable daily Unusual Whales REST sync job when token is set."),
+    EnvVar("HL_UW_MAX_TICKERS", "int", "40", "Max US equity tickers synced daily by uw_feed_daily."),
     EnvVar(
         "HL_ENABLE_TESTNET_EXECUTION",
         "bool",
@@ -264,3 +269,24 @@ def testnet_execution_enabled() -> bool:
 def ai_council_enabled() -> bool:
     """``HL_AI_COUNCIL_ENABLED``: enable async AI Council LLM decision worker job (default off)."""
     return env_bool("HL_AI_COUNCIL_ENABLED", False)
+
+
+def uw_api_key(environ: Mapping[str, str] | None = None) -> str:
+    """``UW_API_KEY`` (fallback ``UNUSUAL_WHALES_API_TOKEN``): Unusual Whales REST token."""
+    env = os.environ if environ is None else environ
+    key = str(env.get("UW_API_KEY") or "").strip()
+    return key or str(env.get("UNUSUAL_WHALES_API_TOKEN") or "").strip()
+
+
+def uw_feed_enabled() -> bool:
+    """``HL_UW_FEED_ENABLED``: enable daily Unusual Whales REST sync job (default on when key set)."""
+    return env_bool("HL_UW_FEED_ENABLED", True)
+
+
+def uw_max_tickers() -> int:
+    """``HL_UW_MAX_TICKERS``: cap on US equity tickers synced daily by ``uw_feed_daily``."""
+    raw = str(os.environ.get("HL_UW_MAX_TICKERS") or "40").strip()
+    try:
+        return max(10, int(raw))
+    except ValueError:
+        return 40

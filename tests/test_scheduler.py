@@ -53,7 +53,7 @@ def test_settlement_bootstrap_uses_parquet_footer_only(tmp_path: Path, monkeypat
 
 def test_job_schedule_matching(tmp_path: Path):
     jobs = {j.name: j for j in build_job_specs()}
-    assert len(jobs) == 44
+    assert len(jobs) == 45
     assert jobs["promoted_alpha_pool_paper"].should_run_at(datetime(2026, 11, 26, 14, 12, tzinfo=timezone.utc))
     assert not jobs["promoted_alpha_pool_paper"].should_run_at(datetime(2026, 11, 26, 14, 13, tzinfo=timezone.utc))
     pool_cmd = jobs["promoted_alpha_pool_paper"].build_command(Path("/app"), tmp_path, False)

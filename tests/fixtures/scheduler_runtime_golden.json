@@ -1012,6 +1012,27 @@
      "alerted_failed": false,
      "last_failure_alert_utc": null,
      "next_run_utc": "2026-12-01 12:50 UTC"
+    },
+    {
+     "name": "uw_feed_daily",
+     "description": "Daily Unusual Whales REST feed (greek_exposure/borrow/earnings + immutable vintage, 21:45 UTC)",
+     "cron_expr": "45 21 * * *",
+     "plane": "batch",
+     "readonly": true,
+     "enabled": false,
+     "status_reason": "disabled (missing UW_API_KEY)",
+     "state": "disabled",
+     "last_started_at_utc": "<UTC>",
+     "last_finished_at_utc": "<UTC>",
+     "last_exit_code": 0,
+     "last_duration_s": "<NUM>",
+     "last_error": null,
+     "last_trigger": "cron",
+     "runs_ok": 3,
+     "runs_failed": 0,
+     "alerted_failed": false,
+     "last_failure_alert_utc": null,
+     "next_run_utc": "2026-12-01 21:45 UTC"
     }
    ]
   },
@@ -1824,7 +1845,8 @@
    "cex_dex_basis_paper": 0,
    "crowding_fade_paper": 0,
    "hlp_flow_liq_paper": 0,
-   "forward_paper_tracker": 0
+   "forward_paper_tracker": 0,
+   "uw_feed_daily": 0
   },
   "busy_upstream_outcomes": {
    "autopilot_allocator": {
@@ -1966,7 +1988,8 @@
    "cex_dex_basis_paper",
    "crowding_fade_paper",
    "hlp_flow_liq_paper",
-   "forward_paper_tracker"
+   "forward_paper_tracker",
+   "uw_feed_daily"
   ],
   "merged_status": {
    "service": "hl-worker",
@@ -2901,6 +2924,27 @@
      "alerted_failed": false,
      "last_failure_alert_utc": null,
      "next_run_utc": "2026-12-01 12:50 UTC"
+    },
+    {
+     "name": "uw_feed_daily",
+     "description": "Daily Unusual Whales REST feed (greek_exposure/borrow/earnings + immutable vintage, 21:45 UTC)",
+     "cron_expr": "45 21 * * *",
+     "plane": "batch",
+     "readonly": true,
+     "enabled": false,
+     "status_reason": "disabled (missing UW_API_KEY)",
+     "state": "disabled",
+     "last_started_at_utc": null,
+     "last_finished_at_utc": null,
+     "last_exit_code": null,
+     "last_duration_s": null,
+     "last_error": null,
+     "last_trigger": null,
+     "runs_ok": 0,
+     "runs_failed": 0,
+     "alerted_failed": false,
+     "last_failure_alert_utc": null,
+     "next_run_utc": "2026-12-01 21:45 UTC"
     }
    ],
    "planes": {
@@ -2914,7 +2958,7 @@
     "batch": {
      "started_at_utc": "<UTC>",
      "heartbeat_utc": "<UTC>",
-     "jobs_count": 35,
+     "jobs_count": 36,
      "build_sha": "golden",
      "flock_skips_total": 0
     }
@@ -3666,6 +3710,27 @@
      "next_run_utc": "2026-12-01 12:50 UTC"
     },
     {
+     "name": "uw_feed_daily",
+     "description": "Daily Unusual Whales REST feed (greek_exposure/borrow/earnings + immutable vintage, 21:45 UTC)",
+     "cron_expr": "45 21 * * *",
+     "plane": "batch",
+     "readonly": true,
+     "enabled": false,
+     "status_reason": "disabled (missing UW_API_KEY)",
+     "state": "disabled",
+     "last_started_at_utc": null,
+     "last_finished_at_utc": null,
+     "last_exit_code": null,
+     "last_duration_s": null,
+     "last_error": null,
+     "last_trigger": null,
+     "runs_ok": 0,
+     "runs_failed": 0,
+     "alerted_failed": false,
+     "last_failure_alert_utc": null,
+     "next_run_utc": "2026-12-01 21:45 UTC"
+    },
+    {
      "name": "testnet_executor",
      "description": "Hyperliquid Testnet ALO Rebalance Executor (4h :10, opt-in)",
      "cron_expr": "10 */4 * * *",
@@ -3866,7 +3931,7 @@
     "batch": {
      "started_at_utc": "<UTC>",
      "heartbeat_utc": "<UTC>",
-     "jobs_count": 35,
+     "jobs_count": 36,
      "build_sha": "golden",
      "flock_skips_total": 0
     }

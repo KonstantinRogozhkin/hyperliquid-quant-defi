@@ -150,7 +150,10 @@ def test_forward_paper_tick_48h_cycle_mtm_and_isolation(tmp_path: Path) -> None:
     body = resp.json()
     assert body["forward_paper_summary"]["isolated_from_capital"] is True
     assert body["forward_paper_summary"]["capital_weight_pct"] == 0.0
-    assert len(body["forward_paper_summary"]["candidates"]) == 2
+    assert len(body["forward_paper_summary"]["candidates"]) == 3
+    gex_pub = next(c for c in body["forward_paper_summary"]["candidates"] if c["candidate_id"] == "UW_gex_beta_tilt_24h")
+    assert gex_pub["status"] == "pending"
+    assert gex_pub["capital_weight_pct"] == 0.0
 
     reg = json.loads(Path("config/promoted_alphas/registry.json").read_text(encoding="utf-8"))
     assert reg["policy"]["max_active_models"] == 67

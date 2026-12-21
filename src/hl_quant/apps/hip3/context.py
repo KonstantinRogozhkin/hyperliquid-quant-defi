@@ -86,6 +86,7 @@ class Hip3Tick:
     ranked_opps: list[hip3.Hip3CrossBuilderOpp] = field(default_factory=list)
     reentry_pending: Any = None
     used_margin: Any = None
+    uw_snapshot: dict[str, Any] | None = None
 
 
 @dataclass(slots=True)

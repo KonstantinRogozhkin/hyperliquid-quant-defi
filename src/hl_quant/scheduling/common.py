@@ -11,12 +11,16 @@ ROOT_DIR = Path(__file__).resolve().parents[3]
 
 
 _WORKER_BOT_TOKEN_RE = re.compile(r"bot\d+:[A-Za-z0-9_-]{20,}")
+_WORKER_BEARER_TOKEN_RE = re.compile(r"Bearer\s+[A-Za-z0-9._\-]{16,}", re.IGNORECASE)
+_WORKER_UW_KEY_RE = re.compile(r"(UW_API_KEY|UNUSUAL_WHALES_API_TOKEN)=\S+")
 _WORKER_HEX64_RE = re.compile(r"(?<![0-9a-fA-F])(?:0x)?[0-9a-fA-F]{64}(?![0-9a-fA-F])")
 _WORKER_EVM40_RE = re.compile(r"\b0x[0-9a-fA-F]{40}\b")
 
 
 def _redact_worker_error(raw: str) -> str:
     s = _WORKER_BOT_TOKEN_RE.sub("bot[REDACTED]", raw)
+    s = _WORKER_BEARER_TOKEN_RE.sub("Bearer [REDACTED]", s)
+    s = _WORKER_UW_KEY_RE.sub(r"\1=[REDACTED]", s)
     s = _WORKER_HEX64_RE.sub("0x[REDACTED_KEY]", s)
     s = _WORKER_EVM40_RE.sub(lambda m: f"{m.group(0)[:6]}...{m.group(0)[-4:]}", s)
     return s

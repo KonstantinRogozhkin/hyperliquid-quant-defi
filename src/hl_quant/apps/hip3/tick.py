@@ -23,6 +23,7 @@ from hl_quant.apps.hip3.valuation import apply_nav_guard, mark_positions
 from hl_quant.common.http import make_client
 from hl_quant.common.num import as_float, as_int
 from hl_quant.hl_payback import accrue_idle_cash_reserve_yield
+from hl_quant.data.uw_feed import load_uw_snapshot
 
 
 # Module-level default (one frozen instance, as the former inline default argument).
@@ -246,6 +247,12 @@ def run_hip3_paper_tick(
             trade_rows=trade_rows,
             ts_ms=ts_ms,
         )
+        if cfg.enable_uw_earnings_blackout or cfg.enable_uw_borrow_filter:
+            tk.uw_snapshot = load_uw_snapshot(
+                eff_hip3_data_root,
+                now_ms=ts_ms,
+                max_age_hours=cfg.uw_snapshot_max_age_hours,
+            )
         mark_positions(tk)
         apply_nav_guard(tk)
         evaluate_exits(tk)

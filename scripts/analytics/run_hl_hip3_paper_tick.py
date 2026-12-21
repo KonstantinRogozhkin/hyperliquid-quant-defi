@@ -162,7 +162,7 @@ def main(
         enable_concave_child_slicing=enable_concave_child_slicing,
         margin_buffer_share=margin_buffer_share,
         min_streak_spacing_hours=max(0.0, float(min_streak_spacing_hours)),
-        min_tick_interval_ms=1_200_000,
+        min_tick_interval_ms=1_200_000, enable_uw_earnings_blackout=True, enable_uw_borrow_filter=True,
     )
     with make_client(timeout=25.0, retries=2) as client:
         res = hp.run_hip3_paper_tick(
