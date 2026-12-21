@@ -57,3 +57,63 @@ def test_hip3_tradfi_mm_quotes_in_regular_session_and_skips_weekend(tmp_path: Pa
     res_wk = run_hip3_tradfi_mm_paper_tick(None, state_dir=tmp_path / "mm", cfg=cfg, now_ms=wk_ms, market_snapshots=snaps)
     assert res_wk["state"]["ny_session"] == "WEEKEND"
     assert res_wk["state"]["cum_spread_pnl_usd"] == st["cum_spread_pnl_usd"]
+
+
+def test_hip3_tradfi_mm_uw_earnings_blackout_skips_and_flattens(tmp_path: Path) -> None:
+    import json
+
+    reg_ms = int(datetime(2026, 12, 16, 15, 0, tzinfo=timezone.utc).timestamp() * 1000)
+    snaps = [
+        {"symbol": "xyz:NVDA", "dex": "xyz", "mark_px": 140.0, "day_ntl_vlm": 5_000_000.0, "book": _book(139.9, 140.1, 12.0, 8.0)},
+        {"symbol": "xyz:MU", "dex": "xyz", "mark_px": 100.0, "day_ntl_vlm": 4_000_000.0, "book": _book(99.9, 100.1, 12.0, 8.0)},
+    ]
+    cfg = Hip3TradfiMmConfig(starting_capital_usd=50_000.0)
+    d = tmp_path / "hl_hip3_tradfi_mm_paper"
+
+    # Tick 1: opens NVDA and MU without blackout
+    res1 = run_hip3_tradfi_mm_paper_tick(None, state_dir=d, cfg=cfg, now_ms=reg_ms, market_snapshots=snaps)
+    assert "xyz:NVDA" in res1["state"]["positions"]
+    assert "xyz:MU" in res1["state"]["positions"]
+    costs_before = res1["state"]["cum_costs_usd"]
+
+    # Tick 2: NVDA enters [-2d, +1d] earnings blackout -> flattened immediately & not quoted
+    uw_snap = {
+        "updated_at_ms": reg_ms + 600_000,
+        "by_ticker": {"NVDA": {"earnings_dates": ["2026-12-17"]}},
+    }
+    res2 = run_hip3_tradfi_mm_paper_tick(
+        None,
+        state_dir=d,
+        cfg=cfg,
+        now_ms=reg_ms + 600_000,
+        market_snapshots=snaps,
+        uw_snapshot=uw_snap,
+    )
+    assert res2["state"]["uw_earnings_blackouts"] == ["xyz:NVDA"]
+    assert "xyz:NVDA" not in res2["state"]["positions"]
+    assert "xyz:MU" in res2["state"]["positions"]
+    assert res2["state"]["cum_costs_usd"] > costs_before
+
+    # Disk auto-discovery from state_dir.parent/hl_uw_feed/snapshot.json
+    feed_dir = tmp_path / "hl_uw_feed"
+    feed_dir.mkdir(parents=True, exist_ok=True)
+    (feed_dir / "snapshot.json").write_text(json.dumps(uw_snap), encoding="utf-8")
+    d_auto = tmp_path / "hl_hip3_tradfi_mm_paper_auto"
+    res_auto = run_hip3_tradfi_mm_paper_tick(None, state_dir=d_auto, cfg=cfg, now_ms=reg_ms, market_snapshots=snaps)
+    assert res_auto["state"]["uw_earnings_blackouts"] == ["xyz:NVDA"]
+    assert "xyz:NVDA" not in res_auto["state"]["positions"]
+    assert "xyz:MU" in res_auto["state"]["positions"]
+
+    # Feature flag off bypasses guard
+    cfg_off = Hip3TradfiMmConfig(starting_capital_usd=50_000.0, enable_uw_earnings_blackout=False)
+    d_off = tmp_path / "hl_hip3_tradfi_mm_paper_off"
+    res_off = run_hip3_tradfi_mm_paper_tick(
+        None,
+        state_dir=d_off,
+        cfg=cfg_off,
+        now_ms=reg_ms,
+        market_snapshots=snaps,
+        uw_snapshot=uw_snap,
+    )
+    assert res_off["state"]["uw_earnings_blackouts"] == []
+    assert "xyz:NVDA" in res_off["state"]["positions"]

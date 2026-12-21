@@ -14,10 +14,15 @@ from hl_quant.apps.hip3_tradfi_mm.config import HL_INFO_URL, Hip3TradfiMmConfig
 from hl_quant.common.degradation import note_degraded
 from hl_quant.common.io import read_json_safe, write_json_atomic
 from hl_quant.common.num import as_float
+from hl_quant.data.uw_feed import check_earnings_blackout, load_uw_snapshot
 from hl_quant.domain.instruments import classify_ny_tradfi_session
 
 _NY_TZ = ZoneInfo("America/New_York")
 HOURS_PER_YEAR = 8_760.0
+
+
+def _base_symbol(sym: str) -> str:
+    return str(sym or "").split(":", 1)[-1].strip().upper()
 
 
 def _utc_label(ts_ms: int) -> str:
@@ -150,6 +155,7 @@ def _init_state(cfg: Hip3TradfiMmConfig, ts_ms: int) -> dict[str, Any]:
         "dd_stop_halted": False,
         "last_tick_ms": ts_ms,
         "observed_at_utc": _utc_label(ts_ms),
+        "uw_earnings_blackouts": [],
     }
 
 
@@ -160,6 +166,7 @@ def run_hip3_tradfi_mm_paper_tick(
     cfg: Hip3TradfiMmConfig | None = None,
     now_ms: int | None = None,
     market_snapshots: list[dict[str, Any]] | None = None,
+    uw_snapshot: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Run one idempotent HIP-3 TradFi equity perps maker-only MM paper tick."""
     eff_cfg = cfg or Hip3TradfiMmConfig()
@@ -180,6 +187,11 @@ def run_hip3_tradfi_mm_paper_tick(
 
     session = classify_ny_session(ts_ms)
     snaps = list(market_snapshots) if market_snapshots is not None else (_fetch_hip3_snapshots(client, eff_cfg) if client else [])
+    eff_uw: dict[str, Any] | None = (
+        uw_snapshot
+        if uw_snapshot is not None
+        else (load_uw_snapshot(state_dir.parent, now_ms=ts_ms) if eff_cfg.enable_uw_earnings_blackout else None)
+    )
 
     cash = as_float(state.get("cash_usd"), eff_cfg.starting_capital_usd)
     cum_spread = as_float(state.get("cum_spread_pnl_usd"), 0.0)
@@ -212,6 +224,19 @@ def run_hip3_tradfi_mm_paper_tick(
         cum_inv += pnl + fund_pnl
         pos["mark_px"] = round(mark_px, 6)
 
+    blackout_syms: set[str] = set()
+    if eff_cfg.enable_uw_earnings_blackout and isinstance(eff_uw, dict):
+        for sym in sorted(set(positions) | {str(s["symbol"]) for s in snaps if s.get("symbol")}):
+            blocked, _ = check_earnings_blackout(
+                eff_uw,
+                _base_symbol(sym),
+                ts_ms,
+                days_before=eff_cfg.uw_earnings_days_before,
+                days_after=eff_cfg.uw_earnings_days_after,
+            )
+            if blocked:
+                blackout_syms.add(sym)
+
     # Reduce-only flatten US equity inventory ahead of Friday weekend freeze
     if positions and (_is_friday_pre_weekend_flatten(ts_ms) or session == "WEEKEND"):
         for pos in positions.values():
@@ -221,6 +246,18 @@ def run_hip3_tradfi_mm_paper_tick(
             cash -= fee
             cum_costs += fee
         positions = {}
+
+    # Reduce-only flatten symbols entering proactive UW earnings blackout [-2d, +1d]
+    if positions and blackout_syms:
+        for sym in list(positions):
+            if sym not in blackout_syms:
+                continue
+            pos = positions.pop(sym)
+            qty = as_float(pos.get("qty"), 0.0)
+            px = as_float(pos.get("mark_px"), 0.0)
+            fee = abs(qty) * px * (eff_cfg.maker_fee_bps / 1e4)
+            cash -= fee
+            cum_costs += fee
 
     equity = cash
     hwm = max(as_float(state.get("hwm_equity_usd"), eff_cfg.starting_capital_usd), equity)
@@ -250,6 +287,8 @@ def run_hip3_tradfi_mm_paper_tick(
             sym = str(snap["symbol"])
             mark_px = as_float(snap.get("mark_px"), 0.0)
             if mark_px <= 0.0:
+                continue
+            if sym in blackout_syms:
                 continue
             book = snap.get("book") or {}
             mid, book_spread_bps, imb = compute_microprice_skew(book)
@@ -320,6 +359,7 @@ def run_hip3_tradfi_mm_paper_tick(
         "dd_stop_halted": halted,
         "last_tick_ms": ts_ms,
         "observed_at_utc": _utc_label(ts_ms),
+        "uw_earnings_blackouts": sorted(blackout_syms),
     }
     write_json_atomic(state_path, new_state)
     _append_tick(
