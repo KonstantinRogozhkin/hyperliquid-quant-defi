@@ -607,7 +607,7 @@ class VolTargetSharpePolicy(StatisticalPolicy):
             est_var = float(w_vec @ ann_cov @ w_vec)
             est_port_vol_pct = float(np.sqrt(max(est_var, 0.0)) * 100.0)
             target_v = max(float(self.target_ann_vol_pct), 0.1)
-            vol_scale = max(float(self.min_vol_scale), min(1.0, target_v / max(est_port_vol_pct, floor_v)))
+            vol_scale = max(float(self.min_vol_scale), min(1.0, target_v / max(est_port_vol_pct, 0.1)))
             for name, weight in w_mat.items():
                 out[name] = weight * vol_scale
 

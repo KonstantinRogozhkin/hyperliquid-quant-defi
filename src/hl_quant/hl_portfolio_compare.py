@@ -400,6 +400,8 @@ def build_portfolio_compare_payload(
     curves = {**dict_or_empty(analytics.get("curves")), **{pid: v["curve"] for pid, v in virtual.items()}}
     ap_state = read_json_safe(portfolio_store(data_root).state)
     ap_state = ap_state if isinstance(ap_state, dict) else None
+    mm_job = next((j for j in (dict_or_empty(read_json_safe(data_root / "hl_worker_status.json")).get("jobs") or []) if isinstance(j, dict) and j.get("name") == "metamodel_paper"), None)
+    mm_disabled = bool(mm_job and (mm_job.get("enabled") is False or str(mm_job.get("state") or "").strip().lower() == "disabled"))
     fund_weights = _fund_weights(ap_state)
     t0_summary = dict_or_empty(analytics.get("tier0_benchmark"))
     fallback_apr = opt_finite_float(t0_summary.get("avg_tier0_apr_pct")) or 0.0
@@ -455,9 +457,7 @@ def build_portfolio_compare_payload(
         if max_dd is None:
             max_dd = opt_finite_float(row.get("max_dd_gross_pct"))
         spec = own["spec"] if own else (primary if pid == "autopilot" else None)
-        status = _status(state, last_update, now)
-        if own is not None and not own["spec"].enabled:
-            status = "paused"
+        status = "paused" if ((own is not None and not own["spec"].enabled) or (pid == "metamodel" and mm_disabled)) else _status(state, last_update, now)
         portfolios.append(
             {
                 "id": pid,
