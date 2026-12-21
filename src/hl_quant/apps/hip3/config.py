@@ -140,10 +140,30 @@ class Hip3PaperConfig:
     # Calibrated oracle-div cap (never > 15.0 bps) for illiquid equity/commodity HIP-3 perps at >= 25% APR
     equity_carry_oracle_div_cap_bps: float = 15.0
     equity_carry_oracle_div_min_apr_pct: float = 25.0
+    # Opt-in Unusual Whales risk guards (default False keeps legacy config_hash & golden fixtures intact).
+    enable_uw_earnings_blackout: bool = False
+    uw_earnings_blackout_days_before: int = 2
+    uw_earnings_blackout_days_after: int = 1
+    enable_uw_borrow_filter: bool = False
+    uw_max_borrow_fee_pct: float = 15.0
+    uw_borrow_rank_penalty_mult: float = 0.5
+    uw_snapshot_max_age_hours: float = 96.0
 
     @property
     def use_alo_maker_active(self) -> bool:
         return bool(self.use_passive_alo and not self.use_taker_fees)
 
     def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        out = asdict(self)
+        if not (self.enable_uw_earnings_blackout or self.enable_uw_borrow_filter):
+            for k in (
+                "enable_uw_earnings_blackout",
+                "uw_earnings_blackout_days_before",
+                "uw_earnings_blackout_days_after",
+                "enable_uw_borrow_filter",
+                "uw_max_borrow_fee_pct",
+                "uw_borrow_rank_penalty_mult",
+                "uw_snapshot_max_age_hours",
+            ):
+                out.pop(k, None)
+        return out

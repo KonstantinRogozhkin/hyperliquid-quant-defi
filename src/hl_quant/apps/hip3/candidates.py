@@ -7,6 +7,7 @@ from hl_quant.apps.hip3.context import Flow, Hip3Candidate, Hip3Tick
 from hl_quant.apps.hip3.pricing import _effective_hip3_oracle_caps, _is_oracle_median_blocked
 from hl_quant.common.num import as_float
 from hl_quant.diagnostics.telemetry.recording import record_gate_rejection
+from hl_quant.data.uw_feed import check_earnings_blackout, get_borrow_fee_pct
 from hl_quant.persistence_clock import streak_count
 
 
@@ -109,6 +110,42 @@ def screen_candidate(tk: Hip3Tick, cand: Hip3Candidate, opp: hip3.Hip3CrossBuild
         )
         if not (allow_us_ovn or cand.allow_us_wknd):
             record_gate_rejection(state, ts_ms=ts_ms, symbol=opp.base_symbol, venue="hip3", apr_pct=opp.spread_apr_pct, reason="off_hours", detail="underlying_cash_closed", direction=cand.opp_dir)
+            return Flow.SKIP
+    if cfg.enable_uw_earnings_blackout and tk.uw_snapshot is not None:
+        blk, blk_detail = check_earnings_blackout(
+            tk.uw_snapshot,
+            opp.base_symbol,
+            ts_ms,
+            days_before=cfg.uw_earnings_blackout_days_before,
+            days_after=cfg.uw_earnings_blackout_days_after,
+        )
+        if blk:
+            gated_stats["skipped_earnings_blackout"] = gated_stats.get("skipped_earnings_blackout", 0) + 1
+            record_gate_rejection(
+                state,
+                ts_ms=ts_ms,
+                symbol=opp.base_symbol,
+                venue="hip3",
+                apr_pct=opp.spread_apr_pct,
+                reason="earnings_blackout",
+                detail=blk_detail or "earnings_window",
+                direction=cand.opp_dir,
+            )
+            return Flow.SKIP
+    if cfg.enable_uw_borrow_filter and tk.uw_snapshot is not None and cfg.uw_max_borrow_fee_pct > 0.0:
+        borrow_fee = get_borrow_fee_pct(tk.uw_snapshot, opp.base_symbol)
+        if borrow_fee is not None and borrow_fee >= cfg.uw_max_borrow_fee_pct and float(opp.long_apr_pct) < 0.0:
+            gated_stats["skipped_uw_borrow"] = gated_stats.get("skipped_uw_borrow", 0) + 1
+            record_gate_rejection(
+                state,
+                ts_ms=ts_ms,
+                symbol=opp.base_symbol,
+                venue="hip3",
+                apr_pct=opp.spread_apr_pct,
+                reason="uw_hard_to_borrow",
+                detail=f"borrow_fee={borrow_fee:.2f}%>={cfg.uw_max_borrow_fee_pct:.1f}%",
+                direction=cand.opp_dir,
+            )
             return Flow.SKIP
     eff_ora_cap_entry, eff_med_base_entry = _effective_hip3_oracle_caps(opp, cfg)
     if opp.oracle_risk_warning or opp.oracle_divergence_bps > eff_ora_cap_entry:

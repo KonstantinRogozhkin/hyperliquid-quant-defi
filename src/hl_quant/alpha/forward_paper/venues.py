@@ -188,7 +188,7 @@ def fetch_market_snapshot(
 
     lookback_days = warm_lookback_days if len(cached_df) >= 200 else cold_lookback_days
     start_dt = (now - timedelta(days=lookback_days)).replace(hour=0, minute=0, second=0, microsecond=0)
-    hl_start_dt = (now - timedelta(days=max(lookback_days, 55))).replace(hour=0, minute=0, second=0, microsecond=0)
+    hl_start_dt = (now - timedelta(days=max(lookback_days, 75))).replace(hour=0, minute=0, second=0, microsecond=0)
     start_ms = int(start_dt.timestamp() * 1000.0)
     hl_start_ms = int(hl_start_dt.timestamp() * 1000.0)
     end_ms = int(now.timestamp() * 1000.0)

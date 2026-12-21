@@ -15,6 +15,8 @@ from hl_quant.common.env import (
     ai_council_enabled,
     env_bool_strict,
     testnet_execution_enabled,
+    uw_api_key,
+    uw_feed_enabled,
     xs_meta_include_promoted_pool,
 )
 from hl_quant.common.config_loader import load_env_config, load_scheduler_param_defaults
@@ -178,6 +180,21 @@ def _testnet_attr_enabled() -> tuple[bool, str]:
 def _ai_council_enabled() -> tuple[bool, str]:
     if not ai_council_enabled():
         return False, "disabled (set HL_AI_COUNCIL_ENABLED=true to enable)"
+    return True, "active"
+
+
+def _uw_feed_creds() -> tuple[bool, str]:
+    if not uw_api_key():
+        return False, "disabled (missing UW_API_KEY)"
+    return True, "credentials_ok"
+
+
+def _uw_feed_enabled() -> tuple[bool, str]:
+    if not uw_feed_enabled():
+        return False, "disabled (HL_UW_FEED_ENABLED=false)"
+    ok, reason = _uw_feed_creds()
+    if not ok:
+        return False, reason
     return True, "active"
 
 
@@ -819,6 +836,20 @@ def build_job_specs() -> list[JobSpec]:
             build_command=cmds._forward_paper_tracker_cmd,
             is_enabled=_default_enabled,
             has_required_credentials=_default_enabled,
+        ),
+        JobSpec(
+            name="uw_feed_daily",
+            description="Daily Unusual Whales REST feed (greek_exposure/borrow/earnings + immutable vintage, 21:45 UTC)",
+            cron_expr="45 21 * * *",
+            minutes=(45,),
+            hours=(21,),
+            timeout_s=300,
+            readonly=True,
+            bootstrap_eligible=False,
+            build_command=cmds._uw_feed_daily_cmd,
+            is_enabled=_uw_feed_enabled,
+            has_required_credentials=_uw_feed_creds,
+            plane="batch",
         ),
     ]
 

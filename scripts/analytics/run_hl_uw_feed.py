@@ -1,0 +1,33 @@
+"""Thin CLI wrapper: run one daily Unusual Whales feed sync with immutable vintage archive."""
+
+from __future__ import annotations
+
+import argparse
+from datetime import datetime, timezone
+from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
+
+from hl_quant.data.uw_feed import run_uw_feed_sync  # noqa: E402
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--data-root", required=True, type=Path, help="Paper data root (e.g. data/paper)")
+    parser.add_argument("--max-tickers", type=int, default=40, help="Max US equity tickers to sync")
+    args = parser.parse_args()
+    snap = run_uw_feed_sync(
+        args.data_root,
+        now_utc=datetime.now(timezone.utc),
+        max_tickers=max(10, int(args.max_tickers)),
+    )
+    print(
+        f"uw_feed {snap.get('status')}: tickers={snap.get('tickers_fetched', 0)} "
+        f"errors={snap.get('errors_count', 0)} vintage_written={snap.get('vintage_files_written', 0)} "
+        f"at {snap.get('updated_at_utc')}"
+    )
+
+
+if __name__ == "__main__":
+    main()

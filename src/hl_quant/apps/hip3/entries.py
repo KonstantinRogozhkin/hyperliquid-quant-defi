@@ -10,6 +10,7 @@ from hl_quant.apps.hip3.context import Flow, Hip3Candidate, Hip3Tick
 from hl_quant.apps.hip3.pricing import _is_rfq_venue_market
 from hl_quant.apps.hip3.sizing import price_books, size_candidate
 from hl_quant.common.num import as_float
+from hl_quant.data.uw_feed import get_borrow_fee_pct
 
 
 def open_pair(tk: Hip3Tick, cand: Hip3Candidate, opp: hip3.Hip3CrossBuilderOpp) -> Flow:
@@ -132,6 +133,10 @@ def open_pair(tk: Hip3Tick, cand: Hip3Candidate, opp: hip3.Hip3CrossBuilderOpp) 
         "clean_streak": cand.eff_streak,
         "missing_quote_ticks": 0,
     }
+    if tk.uw_snapshot is not None:
+        entry_borrow = get_borrow_fee_pct(tk.uw_snapshot, opp.base_symbol)
+        if entry_borrow is not None:
+            positions[opp.base_symbol]["entry_uw_borrow_fee_pct"] = round(float(entry_borrow), 3)
     opened_symbols.append(opp.base_symbol)
     reentry_pending.discard(opp.base_symbol)
     trade_rows.append(
@@ -207,15 +212,21 @@ def allocate_pairs(tk: Hip3Tick) -> None:
     )
 
     tk.ranked_opps = opps
-    if cfg.basis_mean_reversion_weight > 0.0 and opps:
-        w_bmr = float(cfg.basis_mean_reversion_weight)
-        tk.ranked_opps = sorted(
-            opps,
-            key=lambda o: -(
-                float(o.spread_apr_pct)
-                + w_bmr * min(50.0, max(0.0, float(o.mark_basis_bps) - abs(float(o.oracle_divergence_bps))))
-            ),
-        )
+    if (cfg.basis_mean_reversion_weight > 0.0 or (cfg.enable_uw_borrow_filter and tk.uw_snapshot is not None and cfg.uw_borrow_rank_penalty_mult > 0.0)) and opps:
+        w_bmr = max(0.0, float(cfg.basis_mean_reversion_weight))
+        w_bor = max(0.0, float(cfg.uw_borrow_rank_penalty_mult)) if (cfg.enable_uw_borrow_filter and tk.uw_snapshot is not None) else 0.0
+
+        def _rank_key(o: hip3.Hip3CrossBuilderOpp) -> float:
+            score = float(o.spread_apr_pct)
+            if w_bmr > 0.0:
+                score += w_bmr * min(50.0, max(0.0, float(o.mark_basis_bps) - abs(float(o.oracle_divergence_bps))))
+            if w_bor > 0.0:
+                bf = get_borrow_fee_pct(tk.uw_snapshot, o.base_symbol)
+                if bf is not None and bf > 0.0:
+                    score -= w_bor * bf
+            return -score
+
+        tk.ranked_opps = sorted(opps, key=_rank_key)
 
     for opp in (tk.ranked_opps if (not exit_only and not nav_guard_triggered) else []):
         cand = Hip3Candidate()
