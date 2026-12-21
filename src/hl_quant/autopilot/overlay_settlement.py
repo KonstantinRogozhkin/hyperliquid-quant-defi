@@ -60,7 +60,8 @@ def _settle_overlay(
     prev_overlay_usd = book.prev_overlay_usd
     # Compute post-tick Portable Alpha Overlay BEFORE finalizing NAV & fee accounting so
     # entry, governor-driven resizing, and exit costs are priced and deducted from NAV and churn.
-    pre_ov_gross = max(sum(alloc_usd.values()), 1.0)
+    # Allocations carry 4 decimals; rounding drops the summation noise that differs between Python versions.
+    pre_ov_gross = max(round(sum(alloc_usd.values()), 4), 1.0)
     pa_cta_gross_lev = float(cta.cta_snap["gross_leverage"])
     pa_cta_idle_share = max(
         as_float(cta.cta_state.get("idle_collateral_swept_share"), 0.0),
