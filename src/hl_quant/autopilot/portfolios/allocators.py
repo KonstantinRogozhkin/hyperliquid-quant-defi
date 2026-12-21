@@ -475,7 +475,13 @@ class VolTargetSharpePolicy(StatisticalPolicy):
 
     def configure(self, cfg: AutopilotConfig) -> AutopilotConfig:
         base_cfg = super().configure(cfg)
-        caps = tuple(sorted((name, float(self.max_sleeve_weight)) for name in (self.selection.allowed or ())))
+        caps = tuple(
+            sorted(
+                (name, float(self.max_sleeve_weight))
+                for name in (self.selection.allowed or ())
+                if self.allow_shadow_sleeves or name != "promoted_alpha_pool_paper"
+            )
+        )
         core_ys = dict(self.core).get("hyperevm_yield_stack", 0.0)
         return replace(
             base_cfg,
@@ -503,6 +509,7 @@ class VolTargetSharpePolicy(StatisticalPolicy):
         candidates: list[str] = []
         dropped: dict[str, str] = {}
         names = self.selection.allowed or tuple(k for k in base if k not in PASSIVE)
+        pap_grad_cap: float | None = None
         for name in sorted(set(names)):
             if name in PASSIVE:
                 continue
@@ -510,6 +517,14 @@ class VolTargetSharpePolicy(StatisticalPolicy):
             if not info.get("active"):
                 dropped[name] = "inactive"
                 continue
+            if not self.allow_shadow_sleeves and name == "promoted_alpha_pool_paper":
+                from hl_quant.autopilot.caps import _evaluate_promoted_pool_for_autopilot
+
+                grad = _evaluate_promoted_pool_for_autopilot(info, self.configure(AutopilotConfig()))
+                pap_grad_cap = max(0.0, float(grad["cap_weight"]))
+                if pap_grad_cap <= 0.0:
+                    dropped[name] = "graduation_shadow"
+                    continue
             reason = self.selection.rejects(name, info, tier0_apr_pct=tier0_apr_pct)
             if reason:
                 dropped[name] = reason
@@ -562,6 +577,9 @@ class VolTargetSharpePolicy(StatisticalPolicy):
             vol_scale = max(float(self.min_vol_scale), min(1.0, target_v / max(est_port_vol_pct, floor_v)))
             for name, weight in w_mat.items():
                 out[name] = weight * vol_scale
+
+        if pap_grad_cap is not None and out.get("promoted_alpha_pool_paper", 0.0) > pap_grad_cap:
+            out["promoted_alpha_pool_paper"] = pap_grad_cap
 
         active = [k for k in out if k not in PASSIVE and k not in dict(self.core)]
         eff_floor = max(0.0, min(float(min_tier0_weight), float(self.reserve_floor))) if self.reserve_floor > 0 else max(0.0, min_tier0_weight)

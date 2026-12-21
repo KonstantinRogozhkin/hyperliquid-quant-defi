@@ -17,7 +17,7 @@
 - `frontend/`: 4-workspace React + Vite + TypeScript Live Desk SPA (`Simple/PRO`, `Real/Demo`, MetaMask `SIWE`, `Sandbox`).
 - `scripts/analytics/` & `scripts/ops/`: thin CLI entrypoints, lock-aware cron wrappers, Grafana builder (`build_grafana_dashboard.py`), and Dokploy deployer (`deploy_dokploy.py`).
 - `docs/wiki/`: 11-page mirror of the GitHub Wiki (sync via `zsh scripts/ops/publish_wiki.sh`).
-- `.agents/skills/`: 4 progressive-disclosure domain skills (`hl-mm-and-microstructure`, `hl-carry-hip3-and-boros`, `hl-live-desk-and-observability`, `hl-pr-release-and-dokploy`) — load the matching `SKILL.md` before modifying its domain.
+- `.agents/skills/`: 5 progressive-disclosure domain skills (`hl-mm-and-microstructure`, `hl-carry-hip3-and-boros`, `hl-live-desk-and-observability`, `hl-pr-release-and-dokploy`, `hl-alpha-research-protocol`) — load the matching `SKILL.md` before modifying its domain.
 - `data/`, `.env`, and `.neira/` are local-only and gitignored.
 
 ## Safety & Security

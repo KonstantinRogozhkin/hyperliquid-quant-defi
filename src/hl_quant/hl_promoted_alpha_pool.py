@@ -110,7 +110,7 @@ class PromotedAlphaPolicy:
     """Governance thresholds for pool sizing, auto-quarantine, and live tier upgrades."""
 
     max_active_models: int = 25
-    max_ensemble_models: int = 25
+    max_ensemble_models: int = 48
     max_pair_return_corr: float = 0.45
     max_pair_signal_cosine: float = 0.55
     max_single_model_share: float = 0.25

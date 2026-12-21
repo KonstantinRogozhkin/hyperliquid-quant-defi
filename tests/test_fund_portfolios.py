@@ -66,9 +66,9 @@ def test_repo_portfolios_load_with_the_live_fund_as_primary() -> None:
     specs = {s.id: s for s in load_portfolio_specs(REPO_CONFIG)}
     assert set(specs) >= {"autopilot", "evidence", "max_sharpe", "risk_parity"}
     primary = specs["autopilot"]
-    # The live fund's file is its policy: portfolio V3, fixed weights.
+    # The live fund's file is its policy: graduation-gated Vol-Target Sharpe (v4_live_graduated).
     assert primary.is_primary and primary.policy == primary_policy(REPO_CONFIG)
-    assert primary.allocator == "fixed" and primary.policy.name == "fixed_v3"
+    assert primary.allocator == "vol_target_sharpe" and primary.policy.name == "v4_live_graduated"
     assert primary.state_dir(Path("/d")) == Path("/d/hl_autopilot")
     assert isinstance(specs["evidence"].policy, EvidencePortfolioPolicy)
     assert isinstance(specs["max_sharpe"].policy, StatisticalPolicy) and specs["max_sharpe"].allocator == "max_sharpe"
@@ -102,7 +102,9 @@ def test_repo_portfolios_load_with_the_live_fund_as_primary() -> None:
                 if spec.id == "lab_v3_half_overlay" and f.name == "portable_alpha_overlay_cap":
                     expected /= 2
                 assert getattr(spec.policy, f.name) == expected, f.name
-            targets = primary.policy.target_map()
+            v3_ctrl = specs["lab_v3_control"].policy
+            assert isinstance(v3_ctrl, FixedTargetPolicy)
+            targets = v3_ctrl.target_map()
             if spec.id == "lab_v3_funding_vr":
                 targets.update(promoted_alpha_pool_paper=0.30, xs_funding_vr_paper=0.025, tier0_lending_reserve=0.075)
             assert spec.policy.target_map() == targets
@@ -536,6 +538,53 @@ def test_v5_target_30_respects_safety_ceilings_and_unlocks_overlay_and_ortho_col
     }
     assert ortho.issubset(set(PORTABLE_ALPHA_ELIGIBLE_SLEEVES))
     assert ortho.issubset(HYPERCORE_MARGIN_SLEEVES | CEX_MARGIN_SLEEVES)
+
+
+def test_primary_v4_live_graduated_blocks_shadow_pap_in_physical_and_overlay() -> None:
+    """Primary v4_live_graduated gives 0% physical and 0% overlay to shadow PAP while allocating proven sleeves."""
+    from hl_quant.autopilot.config import AutopilotConfig
+    from hl_quant.autopilot.portable_alpha import compute_portable_alpha_overlay
+    from hl_quant.autopilot.portfolios.allocators import VolTargetSharpePolicy
+
+    policy = primary_policy(REPO_CONFIG)
+    assert isinstance(policy, VolTargetSharpePolicy)
+    assert policy.allow_shadow_sleeves is False
+    cfg = policy.configure(AutopilotConfig())
+    assert "promoted_alpha_pool_paper" not in dict(cfg.fixed_sleeve_caps)
+
+    sleeves = {
+        "hyperevm_yield_stack": {"active": True},
+        "tier0_lending_reserve": {"active": True},
+        "cex_dex_paper": {"active": True, "equity_usd": 100_500.0, "starting_capital_usd": 100_000.0, "closed_pairs_count": 30},
+        "micro_alpha_paper": {"active": True, "equity_usd": 25_200.0, "starting_capital_usd": 25_000.0, "closed_trades_count": 20},
+        "spot_perp_paper": {"active": True, "equity_usd": 100_300.0, "starting_capital_usd": 100_000.0, "closed_pairs_count": 10},
+        "xs_funding_shock_paper": {"active": True, "equity_usd": 52_000.0, "starting_capital_usd": 50_000.0},
+        "xs_funding_vr_paper": {"active": True, "equity_usd": 51_500.0, "starting_capital_usd": 50_000.0},
+        "xs_clv_pressure_paper": {"active": True, "equity_usd": 50_500.0, "starting_capital_usd": 50_000.0},
+        "promoted_alpha_pool_paper": {
+            "active": True,
+            "equity_usd": 49_600.0,
+            "starting_capital_usd": 50_000.0,
+            "active_models": 55,
+            "pool_tick_metrics": {"integrity_ok": True, "active_models": 55, "live_hours": 120.0},
+        },
+    }
+    base = {k: 0.0 for k in sleeves}
+    weights, rec = policy.allocate(sleeves, base, tier0_apr_pct=4.5, min_tier0_weight=0.05)
+    assert weights.get("promoted_alpha_pool_paper", 0.0) == 0.0
+    assert rec["dropped_by_selection"].get("promoted_alpha_pool_paper") == "graduation_shadow"
+    assert weights["cex_dex_paper"] > 0.0
+
+    # Even if someone passes a nonzero PAP weight into Portable Alpha Overlay, shadow PAP is blocked.
+    alloc_usd = {k: v * 250_000.0 for k, v in {**weights, "promoted_alpha_pool_paper": 0.25}.items()}
+    ov = compute_portable_alpha_overlay(
+        alloc_usd,
+        sleeves,
+        portfolio_nav_usd=250_000.0,
+        cfg=cfg,
+        tier0_apr_pct=4.5,
+    )
+    assert (ov.get("overlay_weights") or {}).get("promoted_alpha_pool_paper", 0.0) == 0.0
 
 
 def test_v3_lab_uses_the_same_snapshot_but_separate_paper_ledgers(tmp_path: Path) -> None:
