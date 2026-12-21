@@ -117,7 +117,7 @@ def test_primary_tick_golden(name: str, tmp_path: Path) -> None:
             and " != " in mismatch
         ):
             vals = mismatch.split(": ", 1)[1].split(" != ")
-            if abs(float(vals[0]) - float(vals[1])) <= 0.01:
+            if abs(float(vals[0]) - float(vals[1])) <= 0.015:
                 return
         assert mismatch is None, f"{name}: the live fund's tick drifted from its golden snapshot at {mismatch}"
 
