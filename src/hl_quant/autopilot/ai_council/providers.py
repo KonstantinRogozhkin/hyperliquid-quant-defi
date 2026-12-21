@@ -738,6 +738,30 @@ def _make_client_for_provider(
     reasoning_effort: str | None = None,
 ) -> LLMClient | None:
     if provider == "gemini":
+        backend = env_str("HL_AI_COUNCIL_GEMINI_BACKEND", "auto").strip().lower()
+        cli_model_override = env_str("HL_AI_COUNCIL_GEMINI_CLI_MODEL", "").strip() or None
+        if backend in ("cli", "auto"):
+            from hl_quant.autopilot.ai_council.gemini_cli import (
+                GeminiCliClient,
+                has_gemini_cli_oauth_creds,
+                resolve_gemini_cli_bin,
+            )
+
+            cli_bin = resolve_gemini_cli_bin()
+            if cli_bin and (backend == "cli" or has_gemini_cli_oauth_creds()):
+                cli_model = (
+                    cli_model_override
+                    or model_override
+                    or env_str("HL_AI_COUNCIL_GEMINI_MODEL", DEFAULT_MODELS["gemini"])
+                )
+                return GeminiCliClient(
+                    model=cli_model,
+                    cli_bin=cli_bin,
+                    reasoning_effort=reasoning_effort,
+                    allow_default_model_fallback=(cli_model_override is None),
+                )
+            if backend == "cli":
+                return None
         key = env_str("HL_AI_COUNCIL_GEMINI_API_KEY")
         if not key:
             return None

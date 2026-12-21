@@ -2,6 +2,10 @@
 
 FROM ghcr.io/astral-sh/uv:0.9.2 AS uv-bin
 
+FROM node:22-slim AS gemini-cli
+RUN npm install -g --no-audit --no-fund @google/gemini-cli@0.74.1 \
+    && npm cache clean --force
+
 FROM python:3.11-slim AS base
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
@@ -53,6 +57,10 @@ FROM base AS worker
 
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --locked --no-install-project --no-dev --extra testnet
+
+COPY --from=gemini-cli /usr/local/bin/node /usr/local/bin/gemini /usr/local/bin/
+COPY --from=gemini-cli /usr/local/lib/node_modules/@google /usr/local/lib/node_modules/@google
+RUN mkdir -p /home/appuser/.gemini && chown -R appuser:appuser /home/appuser/.gemini
 
 COPY --chown=appuser:appuser config ./config
 COPY --chown=appuser:appuser scripts ./scripts

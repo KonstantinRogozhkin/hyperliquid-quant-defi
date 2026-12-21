@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 import json
 import statistics
 from typing import Any
@@ -9,7 +10,7 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from hl_quant.autopilot.ai_council.packet import FundStatePacket
-from hl_quant.autopilot.ai_council.providers import LLMClient, ToolCallRecord
+from hl_quant.autopilot.ai_council.providers import LLMCallResult, LLMClient, ToolCallRecord
 from hl_quant.autopilot.ai_council.tools import QuantToolset
 from hl_quant.autopilot.ai_council.validator import DecisionOutput, hold_weights, validate_allocation
 
@@ -111,12 +112,94 @@ def _compact_packet_json(packet: FundStatePacket) -> str:
     return json.dumps(data, separators=(",", ":"), ensure_ascii=True)
 
 
+def _call_with_fallback(
+    primary_client: LLMClient,
+    fallback_clients: Sequence[LLMClient] | None,
+    *,
+    system_prompt: str,
+    user_prompt: str,
+    toolset: QuantToolset,
+) -> LLMCallResult:
+    """Call primary client and fail over once to another provider on transport/quota errors."""
+    res = primary_client.generate_with_tools(
+        system_prompt=system_prompt,
+        user_prompt=user_prompt,
+        toolset=toolset,
+    )
+    if not res.error or not fallback_clients:
+        return res
+    for alt in fallback_clients:
+        if alt.provider == primary_client.provider:
+            continue
+        alt_res = alt.generate_with_tools(
+            system_prompt=system_prompt,
+            user_prompt=user_prompt,
+            toolset=toolset,
+        )
+        if not alt_res.error:
+            return alt_res
+        break
+    return res
+
+
+def _repair_once(
+    client: LLMClient,
+    packet: FundStatePacket,
+    toolset: QuantToolset,
+    *,
+    system_prompt: str,
+    bad_decision: DecisionOutput,
+    violations: list[str],
+    base_res: LLMCallResult,
+) -> tuple[LLMCallResult, DecisionOutput, str | None, bool]:
+    """Give the model one deterministic chance to fix constraint violations before falling back to HOLD."""
+    hold_w = hold_weights(packet)
+    repair_prompt = (
+        f"Your previous DecisionOutput JSON violated risk constraints: {json.dumps(violations)}.\n"
+        f"Previous target_weights: {json.dumps(bad_decision.target_weights, sort_keys=True)}\n"
+        f"Current weights (HOLD anchor): {json.dumps(hold_w, sort_keys=True)}\n"
+        f"Constraints: {packet.constraints.model_dump_json()}\n"
+        "Revise ONLY target_weights (and action/rationale) so EVERY constraint passes. "
+        f"Return ONLY valid JSON matching: {_DECISION_SCHEMA_SPEC}"
+    )
+    rep_res = client.generate_with_tools(
+        system_prompt=system_prompt,
+        user_prompt=repair_prompt,
+        toolset=toolset,
+    )
+    merged = LLMCallResult(
+        provider=rep_res.provider if not rep_res.error else base_res.provider,
+        model=rep_res.model if not rep_res.error else base_res.model,
+        content=rep_res.content or base_res.content,
+        parsed_json=rep_res.parsed_json or base_res.parsed_json,
+        tool_calls=[*base_res.tool_calls, *rep_res.tool_calls],
+        latency_ms=base_res.latency_ms + rep_res.latency_ms,
+        input_tokens=base_res.input_tokens + rep_res.input_tokens,
+        output_tokens=base_res.output_tokens + rep_res.output_tokens,
+        estimated_cost_usd=round(base_res.estimated_cost_usd + rep_res.estimated_cost_usd, 6),
+        error=rep_res.error,
+    )
+    if rep_res.error:
+        return merged, bad_decision, f"safety_violation:{violations[0]}", False
+    rep_dec, rep_fb = _parse_decision(rep_res.parsed_json, packet)
+    if rep_fb is not None:
+        return merged, bad_decision, f"safety_violation:{violations[0]}", False
+    rep_check = validate_allocation(rep_dec.target_weights, packet, check_step_limit=True)
+    if rep_check.valid:
+        flags = list(rep_dec.risk_flags)
+        if "self_repaired" not in flags:
+            flags.append("self_repaired")
+        return merged, rep_dec.model_copy(update={"risk_flags": flags}), None, True
+    return merged, bad_decision, f"safety_violation:{rep_check.violations[0]}", False
+
+
 def run_solo(
     packet: FundStatePacket,
     client: LLMClient,
     *,
     role_name: str = "solo",
     extra_constraints_note: str = "",
+    max_repair_attempts: int = 1,
 ) -> CouncilRunResult:
     """Run a single LLM decision pass with ``QuantToolset`` and deterministic safety validation."""
     toolset = QuantToolset(packet)
@@ -138,7 +221,25 @@ def run_solo(
         dec, fallback = _parse_decision(res.parsed_json, packet)
         check = validate_allocation(dec.target_weights, packet, check_step_limit=True)
         valid = check.valid
-        if not valid:
+        if not valid and max_repair_attempts > 0 and fallback is None:
+            res, dec, fallback, valid = _repair_once(
+                client,
+                packet,
+                toolset,
+                system_prompt=PROPOSER_SYSTEM_PROMPT,
+                bad_decision=dec,
+                violations=check.violations,
+                base_res=res,
+            )
+            if not valid:
+                dec = DecisionOutput(
+                    action="HOLD",
+                    target_weights=hold_weights(packet),
+                    confidence=0.0,
+                    rationale_summary=f"Safety validator rejected proposed weights ({check.violations[0]}); fell back to HOLD.",
+                    risk_flags=["safety_fallback", *check.violations[:3]],
+                )
+        elif not valid:
             fallback = f"safety_violation:{check.violations[0]}"
             dec = DecisionOutput(
                 action="HOLD",
@@ -240,42 +341,64 @@ def run_three_stage_council(
     proposer_client: LLMClient,
     auditor_client: LLMClient,
     judge_client: LLMClient,
+    *,
+    cached_proposal: StageTrace | None = None,
+    fallback_clients: Sequence[LLMClient] | None = None,
+    max_repair_attempts: int = 1,
 ) -> CouncilRunResult:
     """Run Stage 1 (Proposer) -> Stage 2 (Auditor) -> Stage 3 (CIO Judge) with hard safety gating."""
     toolset = QuantToolset(packet)
     pkt_json = _compact_packet_json(packet)
 
-    # Stage 1: Quant Proposer
-    p_res = proposer_client.generate_with_tools(
-        system_prompt=PROPOSER_SYSTEM_PROMPT,
-        user_prompt=f"FundStatePacket:\n{pkt_json}\n\nProduce Proposal_1 JSON.",
-        toolset=toolset,
-    )
-    p_dec, p_fb = _parse_decision(p_res.parsed_json, packet)
-    p_valid = validate_allocation(p_dec.target_weights, packet, check_step_limit=True).valid
-    stage1 = StageTrace(
-        stage="proposer",
-        provider=p_res.provider,
-        model=p_res.model,
-        decision=p_dec,
-        tool_calls=p_res.tool_calls,
-        latency_ms=p_res.latency_ms,
-        input_tokens=p_res.input_tokens,
-        output_tokens=p_res.output_tokens,
-        estimated_cost_usd=p_res.estimated_cost_usd,
-        valid_constraints=p_valid,
-        fallback_reason=p_fb or (f"provider_error:{p_res.error}" if p_res.error else None),
-    )
+    # Stage 1: Quant Proposer (reuse healthy cached solo proposal when supplied)
+    if cached_proposal is not None and cached_proposal.valid_constraints and not cached_proposal.fallback_reason:
+        p_dec = cached_proposal.decision
+        p_tool_calls = list(cached_proposal.tool_calls)
+        stage1 = cached_proposal.model_copy(
+            update={
+                "stage": "proposer",
+                "latency_ms": 0,
+                "input_tokens": 0,
+                "output_tokens": 0,
+                "estimated_cost_usd": 0.0,
+            }
+        )
+    else:
+        p_res = _call_with_fallback(
+            proposer_client,
+            fallback_clients,
+            system_prompt=PROPOSER_SYSTEM_PROMPT,
+            user_prompt=f"FundStatePacket:\n{pkt_json}\n\nProduce Proposal_1 JSON.",
+            toolset=toolset,
+        )
+        p_dec, p_fb = _parse_decision(p_res.parsed_json, packet)
+        p_tool_calls = list(p_res.tool_calls)
+        p_valid = validate_allocation(p_dec.target_weights, packet, check_step_limit=True).valid
+        stage1 = StageTrace(
+            stage="proposer",
+            provider=p_res.provider,
+            model=p_res.model,
+            decision=p_dec,
+            tool_calls=p_tool_calls,
+            latency_ms=p_res.latency_ms,
+            input_tokens=p_res.input_tokens,
+            output_tokens=p_res.output_tokens,
+            estimated_cost_usd=p_res.estimated_cost_usd,
+            valid_constraints=p_valid,
+            fallback_reason=p_fb or (f"provider_error:{p_res.error}" if p_res.error else None),
+        )
 
     # Stage 2: Quantitative Auditor / Devil's Advocate
     a_prompt = (
         f"FundStatePacket:\n{pkt_json}\n\n"
         f"Proposal_1:\n{p_dec.model_dump_json()}\n\n"
-        f"Proposal_1 Tool Calls:\n{json.dumps([t.model_dump() for t in p_res.tool_calls])}\n\n"
+        f"Proposal_1 Tool Calls:\n{json.dumps([t.model_dump() for t in p_tool_calls])}\n\n"
         "Audit Proposal_1 critically and produce Critique_2 JSON. "
         "target_weights must include every sleeve_id from FundStatePacket summing to 1.0."
     )
-    a_res = auditor_client.generate_with_tools(
+    a_res = _call_with_fallback(
+        auditor_client,
+        fallback_clients,
         system_prompt=AUDITOR_SYSTEM_PROMPT,
         user_prompt=a_prompt,
         toolset=toolset,
@@ -321,7 +444,9 @@ def run_three_stage_council(
         "Apply the asymmetry rule (expected_net_gain_bps_7d >= 2.5 * estimated_rebalance_cost_bps) and output final DecisionOutput JSON. "
         "target_weights must include every sleeve_id from FundStatePacket summing to 1.0."
     )
-    j_res = judge_client.generate_with_tools(
+    j_res = _call_with_fallback(
+        judge_client,
+        fallback_clients,
         system_prompt=JUDGE_SYSTEM_PROMPT,
         user_prompt=j_prompt,
         toolset=toolset,
@@ -331,7 +456,28 @@ def run_three_stage_council(
     safety_passed = j_check.valid
     final_fb = j_fb or (f"provider_error:{j_res.error}" if j_res.error else None)
 
-    if not safety_passed:
+    if not safety_passed and not j_res.error and max_repair_attempts > 0 and j_fb is None:
+        j_res, j_dec, rep_fb, safety_passed = _repair_once(
+            judge_client,
+            packet,
+            toolset,
+            system_prompt=JUDGE_SYSTEM_PROMPT,
+            bad_decision=j_dec,
+            violations=j_check.violations,
+            base_res=j_res,
+        )
+        if safety_passed:
+            final_fb = None
+        else:
+            final_fb = f"judge_{rep_fb}" if rep_fb else f"judge_safety_violation:{j_check.violations[0]}"
+            j_dec = DecisionOutput(
+                action="HOLD",
+                target_weights=opt_a,
+                confidence=0.0,
+                rationale_summary=f"Judge decision violated risk limit ({j_check.violations[0]}); fell back to HOLD.",
+                risk_flags=["judge_safety_fallback", *j_check.violations[:3]],
+            )
+    elif not safety_passed:
         final_fb = f"judge_safety_violation:{j_check.violations[0]}"
         j_dec = DecisionOutput(
             action="HOLD",

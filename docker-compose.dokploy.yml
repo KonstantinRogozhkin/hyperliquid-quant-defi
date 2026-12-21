@@ -80,6 +80,9 @@ services:
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       HL_AI_COUNCIL_ENABLED: ${HL_AI_COUNCIL_ENABLED:-false}
       HL_AI_COUNCIL_GEMINI_API_KEY: ${HL_AI_COUNCIL_GEMINI_API_KEY:-}
+      HL_AI_COUNCIL_GEMINI_BACKEND: ${HL_AI_COUNCIL_GEMINI_BACKEND:-auto}
+      HL_AI_COUNCIL_GEMINI_CLI_MODEL: ${HL_AI_COUNCIL_GEMINI_CLI_MODEL:-}
+      HL_AI_COUNCIL_EVENT_DRIVEN: ${HL_AI_COUNCIL_EVENT_DRIVEN:-true}
       HL_AI_COUNCIL_ANTHROPIC_API_KEY: ${HL_AI_COUNCIL_ANTHROPIC_API_KEY:-}
       HL_AI_COUNCIL_OPENAI_API_KEY: ${HL_AI_COUNCIL_OPENAI_API_KEY:-}
       HL_AI_COUNCIL_GEMINI_MODEL: ${HL_AI_COUNCIL_GEMINI_MODEL:-}
@@ -137,6 +140,7 @@ services:
       NUMEXPR_NUM_THREADS: "1"
     volumes:
       - hl-data:/app/data:rw
+      - hl-gemini-auth:/home/appuser/.gemini:rw
     stop_grace_period: 30s
     restart: unless-stopped
 
@@ -168,3 +172,4 @@ services:
 
 volumes:
   hl-data:
+  hl-gemini-auth:
