@@ -58,9 +58,12 @@ FROM base AS worker
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --locked --no-install-project --no-dev --extra testnet
 
-COPY --from=gemini-cli /usr/local/bin/node /usr/local/bin/gemini /usr/local/bin/
+COPY --from=gemini-cli /usr/local/bin/node /usr/local/bin/node
 COPY --from=gemini-cli /usr/local/lib/node_modules/@google /usr/local/lib/node_modules/@google
-RUN mkdir -p /home/appuser/.gemini && chown -R appuser:appuser /home/appuser/.gemini
+RUN ln -sf /usr/local/lib/node_modules/@google/gemini-cli/bundle/gemini.js /usr/local/bin/gemini \
+    && mkdir -p /home/appuser/.gemini \
+    && chown -R appuser:appuser /home/appuser/.gemini \
+    && gemini --version
 
 COPY --chown=appuser:appuser config ./config
 COPY --chown=appuser:appuser scripts ./scripts
