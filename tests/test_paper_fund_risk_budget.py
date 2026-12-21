@@ -740,16 +740,15 @@ V1_WEIGHTS = {
 
 
 def test_v1_is_the_live_policy_and_keeps_every_limit_of_n():
-    # Live fund file (config/portfolios/autopilot.yaml) switched to portfolio V3; V1 preset keeps N's limits.
+    # Live fund file (config/portfolios/autopilot.yaml) runs graduation-gated v4_live_graduated; V1 preset keeps N's limits.
+    from hl_quant.autopilot.portfolios.allocators import VolTargetSharpePolicy
+
     live = primary_policy()
-    assert isinstance(live, FixedTargetPolicy) and live.name == "fixed_v3"
-    assert live.target_map() == {
-        "hyperevm_yield_stack": 0.40,
-        RESERVE: 0.05,
-        "cex_dex_paper": 0.15,
-        "micro_alpha_paper": 0.05,
-        "promoted_alpha_pool_paper": 0.35,
-    }
+    assert isinstance(live, VolTargetSharpePolicy) and live.name == "v4_live_graduated"
+    assert dict(live.core) == {"hyperevm_yield_stack": 0.40}
+    assert live.reserve_floor == pytest.approx(0.05)
+    assert live.active_budget == pytest.approx(0.55)
+    assert live.allow_shadow_sleeves is False
     assert live.portable_alpha_overlay_cap == 0.15
     assert V1.portable_alpha_overlay_cap == 0.0
     assert isinstance(V1, FixedTargetPolicy) and V1.name == "fixed_v1"

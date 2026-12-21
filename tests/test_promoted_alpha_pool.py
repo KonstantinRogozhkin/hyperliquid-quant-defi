@@ -2120,7 +2120,7 @@ def test_promoted_alpha_pool_default_lookback_and_curated_registry_contract() ->
     assert len(active) == 67
     assert all(m.pinned for m in active)
     assert reg.policy.max_active_models == 67
-    assert reg.policy.max_ensemble_models == 40
+    assert reg.policy.max_ensemble_models == 48
     dir_counts: dict[str, int] = {}
     for m in active:
         dir_counts[m.direction] = dir_counts.get(m.direction, 0) + 1
@@ -2302,6 +2302,33 @@ def test_prune_correlated_models_drops_twins_and_opposing_signals() -> None:
     assert selected == ["m_best", "m_ortho"]
     assert stats["pruned_cosine"] == 2
     assert stats["pruned_corr"] == 1
+
+
+def test_prune_correlated_models_skips_short_noisy_return_corr_below_72_obs() -> None:
+    """Default min_corr_obs=72 skips noisy return correlation below 72h while keeping cosine twin pruning."""
+    from hl_quant.portfolio.promoted_pool_allocation import prune_correlated_models
+
+    units = {
+        "m_best": {"BTC": 0.5, "ETH": -0.5},
+        "m_twin": {"BTC": 0.49, "ETH": -0.51},
+        "m_short_corr": {"AVAX": 0.5, "LINK": -0.5},
+    }
+    short_tracker = {
+        "m_best": {"obs_count": 30, "live_tstat": 2.0, "live_sharpe": 2.5, "returns_history": [0.01 if i % 2 == 0 else -0.01 for i in range(30)]},
+        "m_short_corr": {"obs_count": 30, "live_tstat": 1.0, "live_sharpe": 1.2, "returns_history": [0.01 if i % 2 == 0 else -0.01 for i in range(30)]},
+    }
+    sel_short, st_short = prune_correlated_models(units, short_tracker, max_pair_return_corr=0.45, max_pair_signal_cosine=0.55, max_selected=16)
+    assert sel_short == ["m_best", "m_short_corr"]
+    assert st_short["pruned_cosine"] == 1
+    assert st_short["pruned_corr"] == 0
+
+    long_tracker = {
+        "m_best": {"obs_count": 80, "live_tstat": 2.0, "live_sharpe": 2.5, "returns_history": [0.01 if i % 2 == 0 else -0.01 for i in range(80)]},
+        "m_short_corr": {"obs_count": 80, "live_tstat": 1.0, "live_sharpe": 1.2, "returns_history": [0.01 if i % 2 == 0 else -0.01 for i in range(80)]},
+    }
+    sel_long, st_long = prune_correlated_models(units, long_tracker, max_pair_return_corr=0.45, max_pair_signal_cosine=0.55, max_selected=16)
+    assert sel_long == ["m_best"]
+    assert st_long["pruned_corr"] == 1
 
 
 def test_score_models_for_ensemble_shrinkage_after_warmup() -> None:

@@ -22,8 +22,9 @@ from pathlib import Path
 
 import pytest
 
+from hl_quant.autopilot.portfolios.allocators import SleeveSelection, VolTargetSharpePolicy
 from hl_quant.autopilot.portfolios.spec import primary_policy
-from hl_quant.autopilot.risk_budget import FixedTargetPolicy, PaperRiskPolicy
+from hl_quant.autopilot.risk_budget import PaperRiskPolicy
 from tests.invariants.test_autopilot_golden import INPUTS_DIR, first_mismatch, load_scenario, render_scenario
 
 REPO_CONFIG = Path(__file__).resolve().parents[2] / "config"
@@ -37,8 +38,8 @@ PRIMARY_SCENARIOS = (
     "run_autopilot_tick__22",
     "run_autopilot_tick__24",
 )
-# Live paper fund policy in config/portfolios/autopilot.yaml: portfolio V3 (low-cash 2x yield).
-REFERENCE_V3 = FixedTargetPolicy(
+# Live paper fund policy in config/portfolios/autopilot.yaml: graduation-gated V4 Live.
+REFERENCE_PRIMARY = VolTargetSharpePolicy(
     xs_cap=0.45,
     cta_cap=0.02,
     coin_cap=0.035,
@@ -50,14 +51,41 @@ REFERENCE_V3 = FixedTargetPolicy(
     net_delta_cap=0.03,
     cta_below_reserve_exit=True,
     portable_alpha_overlay_cap=0.15,
-    targets=(
-        ("hyperevm_yield_stack", 0.40),
-        ("tier0_lending_reserve", 0.05),
-        ("cex_dex_paper", 0.15),
-        ("micro_alpha_paper", 0.05),
-        ("promoted_alpha_pool_paper", 0.35),
+    name="v4_live_graduated",
+    method="vol_target_sharpe",
+    core=(("hyperevm_yield_stack", 0.40),),
+    active_budget=0.55,
+    max_sleeve_weight=0.25,
+    min_history_days=7,
+    lookback_days=45,
+    incubation_weight=0.05,
+    mean_shrink_days=21,
+    selection=SleeveSelection(
+        allowed=(
+            "cex_dex_paper",
+            "micro_alpha_paper",
+            "promoted_alpha_pool_paper",
+            "spot_perp_paper",
+            "xs_clv_pressure_paper",
+            "xs_funding_shock_paper",
+            "xs_funding_vr_paper",
+        )
     ),
-    name="fixed_v3",
+    target_ann_vol_pct=6.5,
+    vol_floor_pct=2.0,
+    min_vol_scale=0.25,
+    sharpe_blend=0.50,
+    reserve_floor=0.05,
+    prior_weights=(
+        ("cex_dex_paper", 0.20),
+        ("micro_alpha_paper", 0.08),
+        ("promoted_alpha_pool_paper", 0.05),
+        ("spot_perp_paper", 0.07),
+        ("xs_clv_pressure_paper", 0.05),
+        ("xs_funding_shock_paper", 0.08),
+        ("xs_funding_vr_paper", 0.07),
+    ),
+    allow_shadow_sleeves=False,
 )
 
 
@@ -67,10 +95,9 @@ def _render(name: str, root: Path, policy: PaperRiskPolicy) -> str:
 
 def test_yaml_policy_equals_the_reference_policy() -> None:
     policy = primary_policy(REPO_CONFIG)
-    assert type(policy) is FixedTargetPolicy
-    # Field by field, the targets' order included: vars() of the policy goes into the fund's config hash.
-    assert {f.name: getattr(policy, f.name) for f in fields(policy)} == vars(REFERENCE_V3)
-    assert policy == REFERENCE_V3
+    assert type(policy) is VolTargetSharpePolicy
+    assert {f.name: getattr(policy, f.name) for f in fields(policy)} == vars(REFERENCE_PRIMARY)
+    assert policy == REFERENCE_PRIMARY
 
 
 @pytest.mark.parametrize("name", PRIMARY_SCENARIOS)
@@ -89,18 +116,16 @@ def test_primary_tick_golden(name: str, tmp_path: Path) -> None:
 
 @pytest.mark.parametrize("name", PRIMARY_SCENARIOS)
 def test_yaml_policy_tick_is_bit_identical(name: str, tmp_path: Path) -> None:
-    assert _render(name, tmp_path / "a", primary_policy(REPO_CONFIG)) == _render(name, tmp_path / "b", REFERENCE_V3)
+    assert _render(name, tmp_path / "a", primary_policy(REPO_CONFIG)) == _render(name, tmp_path / "b", REFERENCE_PRIMARY)
 
 
 @pytest.mark.parametrize(
     "change",
-    [{"name": "fixed_v2"}, {"coin_cap": 0.01}, {"xs_cap": 0.10}, {"freeze_loss": 0.0001}, {"targets": "sorted"}],
+    [{"name": "fixed_v2"}, {"coin_cap": 0.01}, {"xs_cap": 0.10}, {"freeze_loss": 0.0001}, {"active_budget": 0.45}],
     ids=lambda c: next(iter(c)),
 )
 def test_golden_tells_policies_apart(change: dict, tmp_path: Path) -> None:
     """Control: a policy one field away from the live one must not reproduce its snapshot."""
-    if change.get("targets") == "sorted":
-        change = {"targets": tuple(sorted(REFERENCE_V3.targets))}
     name = PRIMARY_SCENARIOS[0]
-    other = _render(name, tmp_path / "x", replace(REFERENCE_V3, **change))
+    other = _render(name, tmp_path / "x", replace(REFERENCE_PRIMARY, **change))
     assert other != (GOLDEN_DIR / f"{name}.txt").read_text(encoding="utf-8")

@@ -69,7 +69,7 @@ def prune_correlated_models(
     max_pair_return_corr: float = 0.45,
     max_pair_signal_cosine: float = 0.55,
     max_selected: int = 16,
-    min_corr_obs: int = 24,
+    min_corr_obs: int = 72,
     priority_scores: Mapping[str, float] | None = None,
 ) -> tuple[list[str], dict[str, int]]:
     """Keep the first eligible models. Count only mutually eligible overflow as cap-pruned."""
