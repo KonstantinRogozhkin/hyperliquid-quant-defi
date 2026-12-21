@@ -369,7 +369,12 @@ def _record_netting(
                 marked_net=closing.fees.net_equity,
                 policy=ctx.risk_policy,
             )
-            final_weights = {key: usd / max(closing.fees.net_equity, 1.0) for key, usd in gross.alloc_usd.items()}
+            # The overlay holds the same coins as the physical weights, so it counts in the coin and net delta.
+            final_weights = {
+                key: (gross.alloc_usd.get(key, 0.0) + gross.pa_post_overlay_usd.get(key, 0.0))
+                / max(closing.fees.net_equity, 1.0)
+                for key in {*gross.alloc_usd, *gross.pa_post_overlay_usd}
+            }
             net_coins = coin_weights(final_weights, limits.budget.exposures)
             budget_state["max_coin_pct"] = round(100 * max(map(abs, net_coins.values()), default=0.0), 6)
             budget_state["forced_reduction"] = limits.budget_breach

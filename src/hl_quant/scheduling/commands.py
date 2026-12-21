@@ -1089,6 +1089,23 @@ def job_command_builders(py: str, param_defaults: Mapping[str, str]) -> SimpleNa
     return SimpleNamespace(**{name: fn for name, fn in locals().items() if name.startswith("_") and callable(fn)})
 
 
+def _xs_realistic_alo_fill_flag() -> str:
+    return "--realistic-alo-fill" if _env_flag("HL_XS_REALISTIC_ALO_FILL", True) else "--no-realistic-alo-fill"
+
+
+def xs_sleeve_exit_only_cmd(root: Path, data_dir: Path, sleeve: str) -> list[str]:
+    """Stops of one combiner book, with the combiner's own fill model so the config epoch stays the same."""
+    return [
+        sys.executable,
+        str(root / "scripts" / "analytics" / "run_hl_xs_sleeve_exit_only_tick.py"),
+        "--data-root",
+        str(data_dir / "paper"),
+        _xs_realistic_alo_fill_flag(),
+        "--sleeve",
+        sleeve,
+    ]
+
+
 def _xs_meta_combiner_cmd(root: Path, data_dir: Path, _tg: bool) -> list[str]:
     cmd = [
         sys.executable,
@@ -1100,10 +1117,7 @@ def _xs_meta_combiner_cmd(root: Path, data_dir: Path, _tg: bool) -> list[str]:
         cmd.append("--include-promoted-pool")
     else:
         cmd.append("--no-include-promoted-pool")
-    if _env_flag("HL_XS_REALISTIC_ALO_FILL", True):
-        cmd.append("--realistic-alo-fill")
-    else:
-        cmd.append("--no-realistic-alo-fill")
+    cmd.append(_xs_realistic_alo_fill_flag())
     # Research: a 4h-rebalance shadow of the funding core against its standalone baseline.
     if _env_flag("HL_XS_REBALANCE_SHADOWS", True):
         cmd.append("--rebalance-shadows")

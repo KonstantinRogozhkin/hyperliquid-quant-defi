@@ -184,6 +184,27 @@ def _settle_overlay(
                 pa_post_overlay_usd = dict(held_metrics["overlay_usd"])
                 pa_telemetry.update(held_metrics)
                 pa_telemetry["deadband_held"] = True
+        budget = allocation.limits.budget
+        if budget is not None and pa_post_overlay_usd:
+            overlay_scale = budget.overlay_scale(
+                {k_w: max(0.0, as_float(v_w)) / pre_ov_gross for k_w, v_w in alloc_usd.items()},
+                {k_w: as_float(v_w) / pre_ov_gross for k_w, v_w in pa_post_overlay_usd.items()},
+            )
+            if overlay_scale < 1.0:
+                limited_metrics = _evaluate_portable_alpha_overlay_metrics(
+                    alloc_usd,
+                    sleeves,
+                    overlay_usd={k_w: as_float(v_w) * overlay_scale for k_w, v_w in pa_post_overlay_usd.items()},
+                    portfolio_nav_usd=pre_ov_gross,
+                    cfg=eff_cfg,
+                    yield_collat_cfg=book.yield_collat_cfg,
+                    cta_idle_collateral_share=pa_cta_idle_share,
+                    cta_gross_leverage=pa_cta_gross_lev,
+                    freed_hc_margin_usd=0.0,
+                )
+                pa_post_overlay_usd = dict(limited_metrics["overlay_usd"])
+                pa_telemetry.update(limited_metrics)
+                pa_telemetry["risk_limit_mult"] = round(overlay_scale, 4)
     pa_telemetry["realized_port_vol_pct"] = realized_port_vol_pct
 
     overlay_rebal_cost_usd = 0.0

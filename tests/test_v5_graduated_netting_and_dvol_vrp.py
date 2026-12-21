@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 import json
 import math
 from pathlib import Path
@@ -48,7 +49,15 @@ def test_v5_graduated_limits_and_overlay_governors() -> None:
     assert policy.sleeve_dd_scale <= SAFETY_CEILINGS["sleeve_dd_scale"]
     assert "spot_perp_paper" not in policy.selection.allowed
 
-    cfg = policy.configure(AutopilotConfig(max_portable_alpha_overlay_weight=0.15))
+    # The live fund runs without the overlay.
+    live_cfg = policy.configure(AutopilotConfig(max_portable_alpha_overlay_weight=0.15))
+    assert live_cfg.enable_portable_alpha_overlay is False
+    assert live_cfg.max_portable_alpha_overlay_weight == 0.0
+
+    # The governors a non-zero cap would switch on.
+    cfg = replace(policy, portable_alpha_overlay_cap=0.25).configure(
+        AutopilotConfig(max_portable_alpha_overlay_weight=0.15)
+    )
     assert cfg.enable_portable_alpha_overlay is True
     assert cfg.max_portable_alpha_overlay_weight == pytest.approx(0.25)
     assert cfg.portable_alpha_target_port_vol_pct == pytest.approx(9.5)

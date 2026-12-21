@@ -252,3 +252,98 @@ def test_dokploy_turns_on_hourly_autopilot_live_stops_and_the_price_daemon() -> 
     assert not any(k in env for k in ("HL_PRIVATE_KEY", "HL_API_SECRET", "TELEGRAM_BOT_TOKEN", "HL_API_TOKEN"))
     assert not any("KEY" in k or "SECRET" in k or "TOKEN" in k for k in env)
     assert "secrets" not in md and "env_file" not in md
+
+
+def _combiner_worker(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, calls: list[list[str]]) -> WorkerScheduler:
+    """The production job set: the meta-combiner replaces every per-book XS job, the promoted pool included."""
+    monkeypatch.setenv("HL_USE_XS_META_COMBINER", "true")
+    monkeypatch.setenv("HL_XS_META_INCLUDE_PROMOTED_POOL", "true")
+
+    def runner(cmd: list[str], env: dict[str, str], timeout: float) -> int:
+        calls.append(list(cmd))
+        return 0
+
+    return WorkerScheduler(data_dir=tmp_path, runner=runner, telegram_enabled=False, dependency_wait_s={})
+
+
+def _write_breach(worker: WorkerScheduler, now_ms: int, subdirs: list[str]) -> None:
+    state = _state(last_tick_ms=now_ms - 30 * 60_000)
+    for pos in state["positions"].values():
+        pos["opened_ms"] = now_ms - 2 * HOUR_MS
+    for subdir in subdirs:
+        _write_state(worker.paper_dir, subdir, state)
+    snap = worker.paper_dir / "hl_live_marks" / "snapshot.json"
+    snap.parent.mkdir(parents=True, exist_ok=True)
+    snap.write_text(json.dumps(_snapshot_doc(now_ms, {"SOL": 195.0, "BTC": 100_000.0})), encoding="utf-8")
+
+
+def test_combiner_books_are_watched_without_jobs_of_their_own(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[list[str]] = []
+    worker = _combiner_worker(tmp_path, monkeypatch, calls)
+    names = {j.name for j in worker.jobs}
+    assert "xs_meta_combiner" in names and not names & set(LIVE_STOP_BOOKS)
+    # run_forever starts the watch thread on exactly this map.
+    assert set(worker.live_stop_jobs()) == set(LIVE_STOP_BOOKS)
+
+    now_ms = int(datetime(2027, 1, 5, 10, 35, tzinfo=timezone.utc).timestamp() * 1000)
+    _write_breach(worker, now_ms, ["hl_xs_funding_shock_paper", "hl_xs_funding_vr_paper", "hl_promoted_alpha_pool_paper"])
+    assert worker.check_live_stops_once(now_ms=now_ms) == ["xs_funding_shock_paper", "xs_funding_vr_paper"]
+    assert [c[-2:] for c in calls] == [
+        ["--sleeve", "xs_funding_shock_paper"],
+        ["--sleeve", "xs_funding_vr_paper"],
+    ]
+    # Never the batch itself: its exit-only would close every leg of the promoted pool.
+    assert all(Path(c[1]).name == "run_hl_xs_sleeve_exit_only_tick.py" and Path(c[1]).is_file() for c in calls)
+    batch = next(j for j in worker.jobs if j.name == "xs_meta_combiner").build_command(Path("/r"), Path("/d"), False)
+    assert "--realistic-alo-fill" in batch and all("--realistic-alo-fill" in c for c in calls)
+    assert worker._state["xs_meta_combiner"]["last_trigger"] == RUN_TRIGGER_LIVE_STOP
+    assert worker.check_live_stops_once(now_ms=now_ms + 60_000) == []
+
+
+def test_combiner_slot_and_run_state_guard_its_books(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[list[str]] = []
+    worker = _combiner_worker(tmp_path, monkeypatch, calls)
+    # 10 minutes before the :05 batch: the batch itself runs the stops.
+    soon_ms = int(datetime(2027, 1, 5, 10, 55, tzinfo=timezone.utc).timestamp() * 1000)
+    _write_breach(worker, soon_ms, ["hl_xs_funding_shock_paper"])
+    assert worker.check_live_stops_once(now_ms=soon_ms) == []
+
+    mid_ms = int(datetime(2027, 1, 5, 11, 35, tzinfo=timezone.utc).timestamp() * 1000)
+    _write_breach(worker, mid_ms, ["hl_xs_funding_shock_paper"])
+    with worker._job_locks["xs_meta_combiner"]:
+        assert worker.check_live_stops_once(now_ms=mid_ms) == []
+    assert calls == []
+    assert worker.check_live_stops_once(now_ms=mid_ms) == ["xs_funding_shock_paper"]
+
+
+def test_combiner_sleeve_exit_only_closes_the_stopped_leg_in_the_same_config_epoch(tmp_path: Path) -> None:
+    from dataclasses import asdict
+
+    from hl_quant import hl_xs_meta_combiner as xsmc
+    from hl_quant.apps.xsec.exit_only import run_sleeve_exit_only
+    from hl_quant.hl_diagnostics_doctor import compute_config_hash
+
+    sid = "xs_funding_shock_paper"
+    cfg = xsmc._build_sleeve_configs(None, realistic_alo_fill=True)[sid]
+    combiner_hash = compute_config_hash(asdict(cfg))
+    path = tmp_path / LIVE_STOP_BOOKS[sid] / "state.json"
+    ctxs = {"SOL": {"mark_px": 150.0, "impact_spread_bps": 2.0}, "BTC": {"mark_px": 100_000.0, "impact_spread_bps": 1.0}}
+    market: dict[str, Any] = {"candles_by_coin": {}, "funding_by_coin": {}}
+    state = _state()
+    state.update(config_hash=combiner_hash, starting_capital_usd=50_000.0, cash_usd=50_000.0)
+    _write_state(tmp_path, LIVE_STOP_BOOKS[sid], state)
+    other = tmp_path / "hl_xs_meta_combiner" / "state.json"
+
+    ctxs["SOL"]["mark_px"] = 195.0
+    res = run_sleeve_exit_only(
+        None, data_root=tmp_path, sleeve_id=sid, now_ms=NOW_MS, realistic_alo_fill=True, live_ctxs=ctxs, **market
+    )
+    assert res["skipped"] is False
+    after = json.loads(path.read_text(encoding="utf-8"))
+    assert "SOL" not in after["positions"]
+    assert set(after["positions"]) <= {"BTC"}  # nothing new is opened
+    assert after["config_hash"] == combiner_hash
+    assert not other.exists()  # the last full batch's telemetry is not overwritten
+
+    with pytest.raises(ValueError, match="promoted_alpha_pool_paper"):
+        run_sleeve_exit_only(None, data_root=tmp_path, sleeve_id="promoted_alpha_pool_paper")

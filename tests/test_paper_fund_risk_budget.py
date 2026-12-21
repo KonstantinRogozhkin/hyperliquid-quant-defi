@@ -749,7 +749,7 @@ def test_v1_is_the_live_policy_and_keeps_every_limit_of_n():
     assert live.reserve_floor == pytest.approx(0.05)
     assert live.active_budget == pytest.approx(0.55)
     assert live.allow_shadow_sleeves is False
-    assert live.portable_alpha_overlay_cap == 0.25
+    assert live.portable_alpha_overlay_cap == 0.0
     assert V1.portable_alpha_overlay_cap == 0.0
     assert isinstance(V1, FixedTargetPolicy) and V1.name == "fixed_v1"
     assert V1.target_map() == V1_WEIGHTS
@@ -1239,3 +1239,36 @@ def test_yield_stack_24h_anti_ping_pong_blocks_buy_then_sell_but_allows_reentry_
         market_snapshot=market, sleeve_snapshot=json.loads(json.dumps(sleeves)),
     )["state"]
     assert s_reenter["actual_weights"]["hyperevm_yield_stack"] == pytest.approx(0.40, abs=1e-3)
+
+
+def test_overlay_scale_counts_the_overlay_in_coin_net_delta_and_xs_limits():
+    policy = PaperRiskPolicy(xs_cap=0.55, coin_cap=0.035, net_delta_cap=0.03, override_config_caps=True)
+    exposures = {
+        "xs_funding_shock_paper": {"ONDO": -0.12, "BTC": 0.12},
+        "xs_funding_vr_paper": {"ONDO": -0.08, "ETH": 0.08},
+    }
+    budget = AllocationBudget(policy, exposures, "normal", 1)
+    held = {"xs_funding_shock_paper": 0.16, "xs_funding_vr_paper": 0.14, RESERVE: 0.70}
+    overlay = {"xs_funding_shock_paper": 0.12, "xs_funding_vr_paper": 0.12}
+    assert budget.limit(held, held) == pytest.approx(held)  # the funded book alone is inside every limit
+
+    scale = budget.overlay_scale(held, overlay)
+    assert 0.0 < scale < 1.0
+    both = {k: held.get(k, 0.0) + scale * overlay.get(k, 0.0) for k in held}
+    ondo = sum(both[k] * legs["ONDO"] for k, legs in exposures.items())
+    assert 0.99 * 0.035 - 1e-3 < abs(ondo) <= 0.035
+
+    # Inside the limits the overlay is left alone; an overlay leg that offsets the book is not cut.
+    assert budget.overlay_scale(held, {"xs_funding_shock_paper": 0.01}) == 1.0
+    offset = AllocationBudget(policy, {"cex_dex_paper": {"ONDO": 0.12, "BTC": -0.12}, **exposures}, "normal", 1)
+    assert offset.overlay_scale(held, {"cex_dex_paper": 0.10}) == 1.0
+    # No room left on the coin: no overlay at all.
+    full = {"xs_funding_shock_paper": 0.30, RESERVE: 0.70}
+    assert budget.overlay_scale(full, {"xs_funding_shock_paper": 0.05}) == 0.0
+    # The XS cluster cap covers funded and overlay weight together.
+    flat = AllocationBudget(policy, {}, "normal", 1)
+    assert flat.overlay_scale({"xs_funding_vr_paper": 0.50}, {"xs_funding_vr_paper": 0.10}) == pytest.approx(0.495)
+    # Net delta: many small same-sign legs, each inside the coin cap.
+    many = {"cex_dex_paper": {f"C{i}": 0.02 for i in range(10)}}
+    net = AllocationBudget(policy, many, "normal", 1)
+    assert net.overlay_scale({"cex_dex_paper": 0.10}, {"cex_dex_paper": 0.10}) == pytest.approx(0.495)

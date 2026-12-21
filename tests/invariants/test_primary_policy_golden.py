@@ -24,7 +24,7 @@ import pytest
 
 from hl_quant.autopilot.portfolios.allocators import SleeveSelection, VolTargetSharpePolicy
 from hl_quant.autopilot.portfolios.spec import primary_policy
-from hl_quant.autopilot.risk_budget import PaperRiskPolicy
+from hl_quant.autopilot.risk_budget import AllocationBudget, PaperRiskPolicy
 from tests.invariants.test_autopilot_golden import INPUTS_DIR, first_mismatch, load_scenario, render_scenario
 
 REPO_CONFIG = Path(__file__).resolve().parents[2] / "config"
@@ -50,7 +50,7 @@ REFERENCE_PRIMARY = VolTargetSharpePolicy(
     override_config_caps=True,
     net_delta_cap=0.03,
     cta_below_reserve_exit=True,
-    portable_alpha_overlay_cap=0.25,
+    portable_alpha_overlay_cap=0.0,
     name="v5_live_graduated",
     method="vol_target_sharpe",
     core=(("hyperevm_yield_stack", 0.40),),
@@ -137,3 +137,19 @@ def test_golden_tells_policies_apart(change: dict, tmp_path: Path) -> None:
     name = PRIMARY_SCENARIOS[0]
     other = _render(name, tmp_path / "x", replace(REFERENCE_PRIMARY, **change))
     assert other != (GOLDEN_DIR / f"{name}.txt").read_text(encoding="utf-8")
+
+
+def test_tick_cuts_the_overlay_to_the_share_the_risk_limits_leave(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A policy with an overlay books only the part ``overlay_scale`` allows, on top of an unchanged funded book."""
+    name = PRIMARY_SCENARIOS[0]
+    policy = replace(REFERENCE_PRIMARY, portable_alpha_overlay_cap=0.25)
+    full = json.loads(_render(name, tmp_path / "full", policy))["result"]["state"]
+    monkeypatch.setattr(AllocationBudget, "overlay_scale", lambda self, held, overlay: 0.5)
+    cut = json.loads(_render(name, tmp_path / "cut", policy))["result"]["state"]
+    assert full["portable_alpha_overlay_usd"]
+    assert cut["portable_alpha_overlay_usd"] == {
+        k: pytest.approx(v / 2) for k, v in full["portable_alpha_overlay_usd"].items()
+    }
+    assert cut["risk_telemetry"]["portable_alpha"]["risk_limit_mult"] == 0.5
+    assert "risk_limit_mult" not in full["risk_telemetry"]["portable_alpha"]
+    assert cut["sleeve_allocations_usd"] == full["sleeve_allocations_usd"]

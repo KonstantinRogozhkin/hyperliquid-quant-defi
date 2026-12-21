@@ -13,9 +13,9 @@ description: >
   5% Tier-0 reserve floor, 55% active Vol-Target Sharpe at 9.5% target vol focused on proven Curated
   Core XS sleeves (XS Funding Shock, XS Funding VR, XS CLV Pressure) plus CEX x DEX and Micro-Alpha,
   0% sub-Tier-0 Spot+Perp, graduation-gated Promoted Alpha Pool (0% in shadow, <=6% sandbox, <=15% core),
-  up to 25% Portable Alpha Overlay on graduated sleeves, and anti-churn 14d payback + non-protective
-  regime_shift_guard. All limits stay within SAFETY_CEILINGS.
-# Every limit of the fund, spelled out. Owner-approved profile F ceilings with bounded overlay.
+  no Portable Alpha Overlay (cap 0), and anti-churn 14d payback + non-protective regime_shift_guard.
+  All limits stay within SAFETY_CEILINGS.
+# Every limit of the fund, spelled out. Owner-approved profile F ceilings.
 limits:
   xs_cap: 0.55
   cta_cap: 0.02
@@ -27,7 +27,8 @@ limits:
   sleeve_dd_scale: 3.0
   override_config_caps: true
   cta_below_reserve_exit: true
-  portable_alpha_overlay_cap: 0.25
+  # Off: the unfunded overlay added up to 25% NAV of the same XS legs on top of the funded weights.
+  portable_alpha_overlay_cap: 0
 allocator:
   type: vol_target_sharpe
   name: v5_live_graduated

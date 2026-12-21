@@ -11,7 +11,8 @@ from typing import Any
 
 from hl_quant.common.run_triggers import RUN_TRIGGER_LIVE_STOP
 from hl_quant.scheduling.base import SchedulerBase
-from hl_quant.scheduling.specs import JobSpec
+from hl_quant.scheduling.commands import xs_sleeve_exit_only_cmd
+from hl_quant.scheduling.specs import _XS_INDIVIDUAL_JOB_NAMES, JobSpec
 
 
 class WatchersMixin(SchedulerBase):
@@ -63,13 +64,41 @@ class WatchersMixin(SchedulerBase):
 
         return replace(job, build_command=_cmd, retries=0)
 
+    @staticmethod
+    def _combiner_exit_only_job(combiner: JobSpec, book: str) -> JobSpec:
+        """The combiner job (its name and run lock) running the stops of one of its books only."""
+
+        def _cmd(root: Path, data_dir: Path, _tg: bool) -> list[str]:
+            return xs_sleeve_exit_only_cmd(root, data_dir, book)
+
+        return replace(combiner, build_command=_cmd, retries=0)
+
+    def live_stop_jobs(self) -> dict[str, tuple[JobSpec, JobSpec]]:
+        """Watched book -> (job whose cadence and run lock the book follows, its exit-only job).
+
+        With ``HL_USE_XS_META_COMBINER`` the books have no job of their own: ``xs_meta_combiner`` ticks
+        them all, so it stands in for each one.
+        """
+        from hl_quant.live_stop_watch import LIVE_STOP_BOOKS
+
+        jobs = {j.name: j for j in self.jobs}
+        out: dict[str, tuple[JobSpec, JobSpec]] = {}
+        combiner = jobs.get("xs_meta_combiner")
+        for book in LIVE_STOP_BOOKS:
+            own = jobs.get(book)
+            if own is not None:
+                out[book] = (own, self._exit_only_job(own))
+            elif combiner is not None and book in _XS_INDIVIDUAL_JOB_NAMES:
+                out[book] = (combiner, self._combiner_exit_only_job(combiner, book))
+        return out
+
     def check_live_stops_once(self, now_ms: int | None = None) -> list[str]:
         """One pass of the live stop watch; returns the books it started an exit-only tick for."""
         from hl_quant.hl_live_marks import load_live_marks
-        from hl_quant.live_stop_watch import LIVE_STOP_BOOKS, scan_books
+        from hl_quant.live_stop_watch import scan_books
 
         now = int(time.time() * 1000) if now_ms is None else int(now_ms)
-        jobs = {j.name: j for j in self.jobs if j.name in LIVE_STOP_BOOKS and j.is_enabled()[0]}
+        jobs = {book: pair for book, pair in self.live_stop_jobs().items() if pair[0].is_enabled()[0]}
         if not jobs:
             return []
         marks = load_live_marks(self.paper_dir, now_ms=now)
@@ -77,7 +106,7 @@ class WatchersMixin(SchedulerBase):
 
         def _next_slot_ms(name: str) -> int | None:
             try:
-                return int(jobs[name].next_run_utc(now_utc).timestamp() * 1000)
+                return int(jobs[name][0].next_run_utc(now_utc).timestamp() * 1000)
             except Exception:
                 return None
 
@@ -89,13 +118,13 @@ class WatchersMixin(SchedulerBase):
             job_names=list(jobs),
             next_slot_ms=_next_slot_ms,
             last_trigger_ms=self._live_stop_last_ms,
-            is_running=self._is_job_running,
+            is_running=lambda book: self._is_job_running(jobs[book][0].name),
         ):
             if self._stop_event.is_set():
                 break
             self._live_stop_last_ms[name] = now
             print(f"[hl-worker] live stop breach in {name}: {breach.summary()}; running exit-only tick", flush=True)
-            self.run_job(self._exit_only_job(jobs[name]), quiet=True, trigger=RUN_TRIGGER_LIVE_STOP)
+            self.run_job(jobs[name][1], quiet=True, trigger=RUN_TRIGGER_LIVE_STOP)
             started.append(name)
         return started
 

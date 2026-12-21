@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -548,7 +549,7 @@ def test_v5_target_30_respects_safety_ceilings_and_unlocks_overlay_and_ortho_col
 
 
 def test_primary_v5_live_graduated_blocks_shadow_pap_in_physical_and_overlay() -> None:
-    """Primary v5_live_graduated gives 0% physical and 0% overlay to shadow PAP while unlocking 25% overlay."""
+    """Primary v5_live_graduated gives 0% physical and 0% overlay to shadow PAP, even with a 25% overlay cap."""
     from hl_quant.autopilot.config import AutopilotConfig
     from hl_quant.autopilot.portable_alpha import compute_portable_alpha_overlay
     from hl_quant.autopilot.portfolios.allocators import VolTargetSharpePolicy
@@ -557,7 +558,8 @@ def test_primary_v5_live_graduated_blocks_shadow_pap_in_physical_and_overlay() -
     assert isinstance(policy, VolTargetSharpePolicy)
     assert policy.name == "v5_live_graduated"
     assert policy.allow_shadow_sleeves is False
-    cfg = policy.configure(AutopilotConfig())
+    assert policy.portable_alpha_overlay_cap == 0.0
+    cfg = replace(policy, portable_alpha_overlay_cap=0.25).configure(AutopilotConfig())
     assert "promoted_alpha_pool_paper" not in dict(cfg.fixed_sleeve_caps)
     assert cfg.max_portable_alpha_overlay_weight == pytest.approx(0.25)
     assert cfg.portable_alpha_target_port_vol_pct >= 9.5

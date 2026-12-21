@@ -74,7 +74,7 @@
     },
     "bootstrap_cost_usd": 0.0,
     "build_sha": "dev",
-    "config_hash": "45f0d79a1487",
+    "config_hash": "87b8ce88f211",
     "cta_marks_ts_ms": 1700003700000,
     "cta_state": {
      "assets": {
@@ -326,9 +326,7 @@
     "perf_fee_hurdle_tier0": false,
     "perf_fee_migrated_v2": true,
     "perf_fee_period": "2023-Q4",
-    "portable_alpha_overlay_usd": {
-     "cex_dex_paper": 12500.0
-    },
+    "portable_alpha_overlay_usd": {},
     "pre_perf_net_equity_usd": 250000.0,
     "rebalance_cost_reconciliation_adj_usd": 0.0,
     "rebalance_reasons": {},
@@ -476,43 +474,34 @@
      "point_delta_expected_daily_net_carry_usd": 0.0,
      "policy_floor_cold_start_payback_override": false,
      "portable_alpha": {
-      "active": true,
+      "active": false,
       "cum_overlay_net_pnl_usd": 0.0,
       "cum_overlay_opp_cost_usd": 0.0,
       "cum_overlay_rebal_cost_usd": 0.0,
-      "dd_brake_mult": 1.0,
-      "enabled": true,
-      "ex_ante_port_vol_pct": 0.27,
-      "governor_mult": 1.0,
+      "dd_brake_mult": 0.0,
+      "enabled": false,
+      "ex_ante_port_vol_pct": 0.18,
+      "governor_mult": 0.0,
       "liquid_tier0_share_pct": 10.0,
-      "mmr_guard_mult": 1.0,
-      "net_margin_util_pct": 0.0,
-      "net_stressed_mmr_x": 99.0,
-      "overlay_total_usd": 12500.0,
-      "overlay_total_weight_pct": 5.0,
-      "overlay_usd": {
-       "cex_dex_paper": 12500.0
-      },
-      "overlay_weights": {
-       "cex_dex_paper": 0.05
-      },
+      "mmr_guard_mult": 0.0,
+      "overlay_total_usd": 0,
+      "overlay_total_weight_pct": 0.0,
+      "overlay_usd": {},
+      "overlay_weights": {},
       "partition_check_sum_pct": 100.0,
-      "per_sleeve_overlay_margin_usd": {
-       "cex_dex_paper": 0.0
-      },
+      "per_sleeve_overlay_margin_usd": {},
       "portfolio_dd_pct": 0.0,
       "realized_port_vol_pct": null,
-      "reason": "full_target",
-      "recycled_hc_margin_usd": 0.0,
-      "target_port_vol_pct": 9.5,
+      "reason": "disabled",
+      "target_port_vol_pct": 4.5,
       "tick_overlay_exec_notional_usd": 0.0,
       "tick_overlay_net_pnl_usd": 0.0,
       "tick_overlay_opp_cost_usd": 0.0,
       "tick_overlay_rebal_cost_usd": 0.0,
-      "tick_overlay_turnover_usd": 12500.0,
-      "vol_governor_mult": 1.0,
-      "zero_netting_margin_mult": 1.0,
-      "zero_netting_margin_util_pct": 2.5,
+      "tick_overlay_turnover_usd": 0.0,
+      "vol_governor_mult": 0.0,
+      "zero_netting_margin_mult": 0.0,
+      "zero_netting_margin_util_pct": 0.0,
       "zero_netting_stressed_mmr_x": 99.0
      },
      "pre_rebalance_l1_drift_pct": 0.0,
@@ -978,7 +967,7 @@
      0.0,
      false,
      "dev",
-     "45f0d79a1487"
+     "87b8ce88f211"
     ]
    ]
   },
@@ -1753,7 +1742,7 @@
    },
    "bootstrap_cost_usd": 0.0,
    "build_sha": "dev",
-   "config_hash": "45f0d79a1487",
+   "config_hash": "87b8ce88f211",
    "cta_marks_ts_ms": 1700003700000,
    "cta_state": {
     "assets": {
@@ -2005,9 +1994,7 @@
    "perf_fee_hurdle_tier0": false,
    "perf_fee_migrated_v2": true,
    "perf_fee_period": "2023-Q4",
-   "portable_alpha_overlay_usd": {
-    "cex_dex_paper": 12500.0
-   },
+   "portable_alpha_overlay_usd": {},
    "pre_perf_net_equity_usd": 250000.0,
    "rebalance_cost_reconciliation_adj_usd": 0.0,
    "rebalance_reasons": {},
@@ -2155,43 +2142,34 @@
     "point_delta_expected_daily_net_carry_usd": 0.0,
     "policy_floor_cold_start_payback_override": false,
     "portable_alpha": {
-     "active": true,
+     "active": false,
      "cum_overlay_net_pnl_usd": 0.0,
      "cum_overlay_opp_cost_usd": 0.0,
      "cum_overlay_rebal_cost_usd": 0.0,
-     "dd_brake_mult": 1.0,
-     "enabled": true,
-     "ex_ante_port_vol_pct": 0.27,
-     "governor_mult": 1.0,
+     "dd_brake_mult": 0.0,
+     "enabled": false,
+     "ex_ante_port_vol_pct": 0.18,
+     "governor_mult": 0.0,
      "liquid_tier0_share_pct": 10.0,
-     "mmr_guard_mult": 1.0,
-     "net_margin_util_pct": 0.0,
-     "net_stressed_mmr_x": 99.0,
-     "overlay_total_usd": 12500.0,
-     "overlay_total_weight_pct": 5.0,
-     "overlay_usd": {
-      "cex_dex_paper": 12500.0
-     },
-     "overlay_weights": {
-      "cex_dex_paper": 0.05
-     },
+     "mmr_guard_mult": 0.0,
+     "overlay_total_usd": 0,
+     "overlay_total_weight_pct": 0.0,
+     "overlay_usd": {},
+     "overlay_weights": {},
      "partition_check_sum_pct": 100.0,
-     "per_sleeve_overlay_margin_usd": {
-      "cex_dex_paper": 0.0
-     },
+     "per_sleeve_overlay_margin_usd": {},
      "portfolio_dd_pct": 0.0,
      "realized_port_vol_pct": null,
-     "reason": "full_target",
-     "recycled_hc_margin_usd": 0.0,
-     "target_port_vol_pct": 9.5,
+     "reason": "disabled",
+     "target_port_vol_pct": 4.5,
      "tick_overlay_exec_notional_usd": 0.0,
      "tick_overlay_net_pnl_usd": 0.0,
      "tick_overlay_opp_cost_usd": 0.0,
      "tick_overlay_rebal_cost_usd": 0.0,
-     "tick_overlay_turnover_usd": 12500.0,
-     "vol_governor_mult": 1.0,
-     "zero_netting_margin_mult": 1.0,
-     "zero_netting_margin_util_pct": 2.5,
+     "tick_overlay_turnover_usd": 0.0,
+     "vol_governor_mult": 0.0,
+     "zero_netting_margin_mult": 0.0,
+     "zero_netting_margin_util_pct": 0.0,
      "zero_netting_stressed_mmr_x": 99.0
     },
     "pre_rebalance_l1_drift_pct": 0.0,
