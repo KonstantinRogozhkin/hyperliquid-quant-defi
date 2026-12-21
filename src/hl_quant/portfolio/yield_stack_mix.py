@@ -24,6 +24,48 @@ MS_PER_YEAR = 365.0 * MS_PER_DAY
 # Venues the fund already holds collateral on: no bridge is needed to enter or leave them.
 HOME_CHAINS = frozenset({"", "hyperevm", "hyperliquid", "hypercore"})
 _PT_DAYS_RE = re.compile(r",?\s*(\d+(?:\.\d+)?)d\)")
+_LOOP_RE = re.compile(r"\bloop\s+(\d+(?:\.\d+)?)x", re.IGNORECASE)
+
+
+def instrument_leverage(instrument: object) -> float:
+    """Collateral held per $1 of the stack's own money, from the ``Loop 2x`` part of an instrument name."""
+    m = _LOOP_RE.search(str(instrument or ""))
+    return max(1.0, float(m.group(1))) if m else 1.0
+
+
+def loop_depeg_scenarios(
+    fractions: Mapping[str, Any], lots: Mapping[str, Any], stack_usd: float
+) -> list[dict[str, Any]]:
+    """Loss of the Yield Stack's looped lots when the stable behind the collateral loses its peg.
+
+    A loop holds ``L`` dollars of collateral per dollar of its own money and owes the rest in another
+    stable, so a drop ``d`` of the collateral costs ``L * d`` of the lot, at most all of it.
+    """
+    loops: dict[str, tuple[float, float]] = {}
+    for issuer, frac in fractions.items():
+        leverage = instrument_leverage((lots.get(issuer) or {}).get("instrument"))
+        if leverage > 1.0 and float(frac or 0.0) > 0.0:
+            loops[str(issuer)] = (stack_usd * float(frac or 0.0), leverage)
+    if not loops:
+        return []
+    out = []
+    for drop in (0.05, 0.10):
+        losses = {issuer: usd * min(1.0, leverage * drop) for issuer, (usd, leverage) in loops.items()}
+        worst = max(losses, key=lambda issuer: losses[issuer])
+        out.append(
+            {
+                "scenario": f"pt_loop_depeg_neg{round(drop * 100)}",
+                "label": f"PT Loop Collateral Depeg (-{round(drop * 100)}%)",
+                "portfolio_pnl_usd": round(-sum(losses.values()), 2),
+                "loop_equity_usd": round(sum(usd for usd, _ in loops.values()), 2),
+                "loop_collateral_usd": round(sum(usd * leverage for usd, leverage in loops.values()), 2),
+                "largest_issuer": worst,
+                "largest_issuer_pnl_usd": round(-losses[worst], 2),
+                "notes": "All looped PT / LIMUSD lots lose the peg together while the borrowed stable holds; "
+                "largest_issuer_pnl_usd is the same drop for one issuer only",
+            }
+        )
+    return out
 
 
 @dataclass(frozen=True, slots=True)

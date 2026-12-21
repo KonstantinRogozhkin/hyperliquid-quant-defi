@@ -77,6 +77,8 @@ REFERENCE_PRIMARY = VolTargetSharpePolicy(
     reserve_floor=0.05,
     max_rebalance_payback_days=14.0,
     enable_regime_shift_guard=True,
+    enable_notional_rebalance_costs=True,
+    freeze_allows_carry_swaps=True,
     prior_weights=(
         ("cex_dex_paper", 0.10),
         ("micro_alpha_paper", 0.05),

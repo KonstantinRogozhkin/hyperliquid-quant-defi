@@ -48,6 +48,8 @@ allocator:
     incubation_weight: 0.05
     max_rebalance_payback_days: 14.0
     enable_regime_shift_guard: true
+    enable_notional_rebalance_costs: true
+    freeze_allows_carry_swaps: true
     prior_weights:
       xs_funding_shock_paper: 0.16
       xs_funding_vr_paper: 0.14

@@ -1,0 +1,53 @@
+id: v5_study_no_shock
+name: "V5 Study · No Funding Shock"
+runner: virtual
+enabled: true
+description: >
+  V5 without xs_funding_shock_paper. The other sleeves share its budget.
+risk_profile: neutral
+limits:
+  xs_cap: 0.55
+  cta_cap: 0.02
+  coin_cap: 0.035
+  net_delta_cap: 0.03
+  freeze_loss: 0.004
+  defensive_loss: 0.008
+  defensive_drawdown: 0.025
+  sleeve_dd_scale: 3.0
+  override_config_caps: true
+  cta_below_reserve_exit: true
+  portable_alpha_overlay_cap: 0
+allocator:
+  type: vol_target_sharpe
+  name: v5_study_no_shock
+  params:
+    core:
+      hyperevm_yield_stack: 0.40
+    reserve_floor: 0.05
+    active_budget: 0.55
+    max_sleeve_weight: 0.30
+    target_ann_vol_pct: 9.5
+    vol_floor_pct: 8.0
+    min_vol_scale: 0.25
+    sharpe_blend: 0.50
+    min_history_days: 7
+    lookback_days: 45
+    mean_shrink_days: 21
+    incubation_weight: 0.05
+    max_rebalance_payback_days: 14.0
+    enable_regime_shift_guard: true
+    enable_notional_rebalance_costs: true
+    freeze_allows_carry_swaps: true
+    prior_weights:
+      xs_funding_vr_paper: 0.14
+      xs_clv_pressure_paper: 0.10
+      cex_dex_paper: 0.10
+      micro_alpha_paper: 0.05
+      promoted_alpha_pool_paper: 0.00
+selection:
+  allowed:
+    - cex_dex_paper
+    - micro_alpha_paper
+    - promoted_alpha_pool_paper
+    - xs_clv_pressure_paper
+    - xs_funding_vr_paper

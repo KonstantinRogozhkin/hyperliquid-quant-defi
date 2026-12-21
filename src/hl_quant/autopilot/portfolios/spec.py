@@ -361,13 +361,16 @@ def _build_policy(doc: dict[str, Any], where: str, *, primary: bool) -> tuple[st
             "enable_dvol_vrp_filter",
             "dvol_vrp_threshold_pct",
             "dvol_vrp_negative_scale",
+            "enable_notional_rebalance_costs",
+            "freeze_allows_carry_swaps",
         }
         unknown = set(params) - vts_params
         if unknown:
             raise PortfolioConfigError(f"{where}: unknown {kind} params {sorted(unknown)}")
         vts = dict(params)
-        if "enable_dvol_vrp_filter" in vts and not isinstance(vts["enable_dvol_vrp_filter"], bool):
-            raise PortfolioConfigError(f"{where}: allocator.params.enable_dvol_vrp_filter must be true or false")
+        for flag in ("enable_dvol_vrp_filter", "enable_notional_rebalance_costs", "freeze_allows_carry_swaps"):
+            if flag in vts and not isinstance(vts[flag], bool):
+                raise PortfolioConfigError(f"{where}: allocator.params.{flag} must be true or false")
         if "dvol_vrp_threshold_pct" in vts:
             raw_thr = vts["dvol_vrp_threshold_pct"]
             if isinstance(raw_thr, bool) or not isinstance(raw_thr, (int, float)) or not math.isfinite(raw_thr):

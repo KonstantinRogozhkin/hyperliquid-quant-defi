@@ -38,6 +38,8 @@ allocator:
     incubation_weight: 0.05
     max_rebalance_payback_days: 14.0
     enable_regime_shift_guard: true
+    enable_notional_rebalance_costs: true
+    freeze_allows_carry_swaps: true
     enable_dvol_vrp_filter: true
     dvol_vrp_threshold_pct: 0.0
     dvol_vrp_negative_scale: 0.50

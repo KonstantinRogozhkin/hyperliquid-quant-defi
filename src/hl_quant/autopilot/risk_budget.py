@@ -110,6 +110,14 @@ class PaperRiskPolicy:
         """Sleeves blocked by this risk policy (primary keeps full QUARANTINE)."""
         return QUARANTINE
 
+    def freeze_swap_sleeves(self) -> frozenset[str]:
+        """Hedged carry sleeves that may take over capital a frozen fund pulls out of riskier ones."""
+        return frozenset()
+
+    def epoch_fields(self) -> dict[str, Any]:
+        """Policy fields that identify the fund's config epoch (an unset opt-in must not open a new one)."""
+        return dict(vars(self))
+
     def configure(self, cfg: AutopilotConfig) -> AutopilotConfig:
         override = self.override_config_caps
         pa_cap = max(0.0, float(self.portable_alpha_overlay_cap))
@@ -353,6 +361,8 @@ class AllocationBudget:
                 w[key] = 0.0
             elif self.mode != "normal" and key != RESERVE:
                 w[key] = min(w[key], held.get(key, 0.0))
+        if self.mode == "freeze":
+            self._swap_into_carry(w, proposed, held)
         if w.get("crisis_cta", 0.0) > self.policy.cta_cap:
             w["crisis_cta"] = 0.99 * self.policy.cta_cap
         total_xs = sum(w.get(key, 0.0) for key in XS)
@@ -391,6 +401,23 @@ class AllocationBudget:
         elif CASH in proposed or CASH in held:
             w[CASH] = 0.0
         return w
+
+    def _swap_into_carry(self, w: dict[str, float], proposed: dict[str, float], held: dict[str, float]) -> None:
+        """While frozen, give hedged carry only what this same rotation takes out of directional sleeves.
+
+        Total weight at risk never grows, and nothing moves out of the reserve.
+        """
+        want = {
+            key: proposed[key] - w[key]
+            for key in self.policy.freeze_swap_sleeves() & w.keys()
+            if proposed[key] > w[key] and key not in self.policy.quarantined_sleeves()
+        }
+        freed = sum(max(0.0, held.get(key, 0.0) - w.get(key, 0.0)) for key in (*RISK_ON, "crisis_cta"))
+        total = sum(want.values())
+        if total <= 1e-9 or freed <= 1e-9:
+            return
+        for key, extra in want.items():
+            w[key] += extra * min(1.0, freed / total)
 
     def _limit_worst_coin(self, w: dict[str, float], cap: float) -> bool:
         """Cut every basket on the coin with the largest net delta. True when nothing was over."""

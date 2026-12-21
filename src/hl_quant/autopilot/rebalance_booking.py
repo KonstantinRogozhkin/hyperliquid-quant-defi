@@ -85,14 +85,7 @@ def _price_execution(
     else:
         # HLP/lending transfers and undeployed flat-sleeve cash carry 0 bps trading fee;
         # CTA turnover is already charged separately via cta_cost_ret.
-        raw_rebal_cost = 0.5 * sum(
-            allocation.holdings.gross_before_rebal
-            * abs(eff_target_weights[k] - limits.actual_weights.get(k, 0.0))
-            * costs.deployed(k, eff_target_weights[k], limits.actual_weights.get(k, 0.0))
-            * (costs.bps(k) / 1e4)
-            for k in eff_target_weights
-            if k not in costs.reserves
-        )
+        raw_rebal_cost = costs.flow_cost_usd(eff_target_weights, limits.actual_weights)
         try:
             eff_target_alloc = {k: allocation.holdings.gross_before_rebal * w for k, w in eff_target_weights.items()}
             actual_flow_netting = compute_rebalance_flow_netting(

@@ -74,6 +74,32 @@ class RebalanceCosts:
             return dep_raw
         return max(self.min_deployed, dep_raw)
 
+    def traded_frac(self, k_name: str, tgt_v: float, act_v: float) -> float:
+        """Notional traded per $1 moved into or out of a sleeve.
+
+        Legacy: half of the margin share, which undercounts a sleeve that trades several dollars of legs
+        per dollar of margin. ``enable_notional_rebalance_costs`` counts the gross leverage in full: the
+        sleeve that shrinks and the one that grows each pay for their own fills.
+        """
+        dep = self.deployed(k_name, tgt_v, act_v)
+        if not self.cfg.enable_notional_rebalance_costs:
+            return 0.5 * dep
+        info = self.sleeves.get(k_name) or {}
+        # A flat sleeve holds no legs: its default leverage is not a position to trade.
+        flat = "deployed_frac" in info and as_float(info.get("deployed_frac")) <= 0.0
+        return dep if flat else max(dep, as_float(info.get("leverage"), 0.0))
+
+    def flow_cost_usd(self, tgt_w: dict[str, float], act_w: dict[str, float], only: set[str] | None = None) -> float:
+        """Trading fees of every non-reserve weight change before cross-sleeve netting."""
+        return sum(
+            self.gross_before_rebal
+            * abs(tgt_w.get(k, 0.0) - act_w.get(k, 0.0))
+            * self.traded_frac(k, tgt_w.get(k, 0.0), act_w.get(k, 0.0))
+            * (self.bps(k) / 1e4)
+            for k in (tgt_w if only is None else set(tgt_w) | set(act_w))
+            if k not in self.reserves and (only is None or k in only)
+        )
+
     def netting_savings(
         self,
         *,
@@ -100,15 +126,7 @@ class RebalanceCosts:
         part_raw = netting_doc.get("participating_sleeves")
         if isinstance(part_raw, list) and part_raw:
             part_set = {str(s) for s in part_raw}
-            part_cost_raw = 0.5 * sum(
-                self.gross_before_rebal
-                * abs(tgt_w.get(k, 0.0) - act_w.get(k, 0.0))
-                * self.deployed(k, tgt_w.get(k, 0.0), act_w.get(k, 0.0))
-                * (self.bps(k) / 1e4)
-                for k in set(tgt_w) | set(act_w)
-                if k in part_set and k not in self.reserves
-            )
-            part_cost_usd = min(naive_cost_usd, part_cost_raw)
+            part_cost_usd = min(naive_cost_usd, self.flow_cost_usd(tgt_w, act_w, part_set))
         else:
             part_cost_usd = naive_cost_usd
         return round(min(raw_savings, part_cost_usd * eff_frac), 4)
@@ -175,19 +193,7 @@ def _price_rotation(
         except Exception as exc:
             # Intentional broad catch: flow netting is an optional cost optimization; the un-netted plan stays in force.
             logger.warning("autopilot_rebalance_flow_netting_failed: %s", safe_exc_summary(exc))
-    est_naive_cost_usd = (
-        0.5
-        * sum(
-            gross_before_rebal
-            * abs(planned_exec_weights[k] - actual_weights.get(k, 0.0))
-            * costs.deployed(k, planned_exec_weights[k], actual_weights.get(k, 0.0))
-            * (costs.bps(k) / 1e4)
-            for k in planned_exec_weights
-            if k not in costs.reserves
-        )
-        if not is_initial
-        else 0.0
-    )
+    est_naive_cost_usd = costs.flow_cost_usd(planned_exec_weights, actual_weights) if not is_initial else 0.0
     est_flow_netting_savings_usd = costs.netting_savings(
         naive_cost_usd=est_naive_cost_usd,
         tgt_w=planned_exec_weights,

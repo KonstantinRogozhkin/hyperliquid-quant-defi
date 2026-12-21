@@ -1081,3 +1081,34 @@ def test_l2_inv08_leg_signs_unified_checks_and_paper_only_alo_drift(tmp_path: Pa
     assert checks["ALO_ASYMMETRIC_LEG_DRIFT"]["metric_value"] is None
     assert "paper-only" in checks["ALO_ASYMMETRIC_LEG_DRIFT"]["summary"].lower()
     assert math.isfinite(invs["INV-04"]["metric_value"])
+
+
+def test_pt_loop_depeg_scenarios_use_the_leverage_of_the_held_lots(tmp_path: Path) -> None:
+    state = {
+        "starting_capital_usd": 250_000.0,
+        "gross_equity_usd": 250_000.0,
+        "net_equity_usd": 250_000.0,
+        "last_tick_ms": 1_796_000_000_000,
+        "sleeve_allocations_usd": {"tier0_lending_reserve": 150_000.0, "hyperevm_yield_stack": 100_000.0},
+        "yield_stack_held_mix": {"axis": 0.45, "usdai": 0.15, "liminal": 0.40},
+        "yield_stack_held_lots": {
+            "axis": {"instrument": "Pendle PT-sUSDx Loop 2x (Ethereum)", "fixed": True},
+            "usdai": {"instrument": "Pendle PT-sUSDai Loop 2.5x (Arbitrum)", "fixed": True},
+            "liminal": {"instrument": "Liminal Basis (LIMUSD, Unlevered)", "fixed": False},
+        },
+    }
+    _write_json(tmp_path / "hl_autopilot" / "state.json", state)
+    by_sc = {s["scenario"]: s for s in build_risk_stress_payload(tmp_path, analytics=None)["scenarios"]}
+    # $45k at 2x and $15k at 2.5x: $127.5k of collateral against $60k of own money. The unlevered lot is out.
+    five, ten = by_sc["pt_loop_depeg_neg5"], by_sc["pt_loop_depeg_neg10"]
+    assert (five["loop_equity_usd"], five["loop_collateral_usd"]) == (60_000.0, 127_500.0)
+    assert five["portfolio_pnl_usd"] == pytest.approx(-6_375.0)
+    assert ten["portfolio_pnl_usd"] == pytest.approx(-12_750.0)
+    assert ten["portfolio_pnl_pct"] == pytest.approx(-5.1)
+    assert (ten["largest_issuer"], ten["largest_issuer_pnl_usd"]) == ("axis", -9_000.0)
+
+    # Nothing looped, nothing to report.
+    state["yield_stack_held_mix"] = {"liminal": 1.0}
+    _write_json(tmp_path / "hl_autopilot" / "state.json", state)
+    names = {s["scenario"] for s in build_risk_stress_payload(tmp_path, analytics=None)["scenarios"]}
+    assert not {n for n in names if n.startswith("pt_loop")}

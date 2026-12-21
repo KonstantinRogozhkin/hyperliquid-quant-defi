@@ -592,7 +592,26 @@ def compute_rebalance_expected_daily_carry_usd(
     ``cfg.enable_uncertainty_adjusted_payback`` is enabled, only non-reserve sleeves being
     INCREASED (``dw_k > 0``) are evaluated at their conservative lower-confidence-bound APR;
     decreasing/risk-reducing flows and Tier-0/reserve parking are never penalized.
+
+    With ``cfg.payback_mean_shrink_days`` an XS sleeve's point APR is its winsorized mean excess shrunk by
+    ``days / (days + N)``, the allocator's own view. The z-score lower bound of
+    ``robust_xs_expected_apr_pct`` pins a few weeks of any volatile track to the reserve rate, so the
+    gate would reject every rotation the allocator asks for once its cost is priced honestly.
     """
+    shrink_days = float(cfg.payback_mean_shrink_days)
+
+    def _point_apr(k_name: str) -> float:
+        if shrink_days > 0.0 and k_name in _XSEC_ALPHA_SLEEVES:
+            s_info = sleeves.get(k_name) or {}
+            raw_res_apr = as_float(s_info.get("reserve_apr_pct"), 0.0)
+            res_apr = raw_res_apr if raw_res_apr > 0.0 else tier0_apr_pct
+            robust = robust_xs_expected_apr_pct(k_name, *_select_payback_return_series(s_info), res_apr=res_apr, cfg=cfg)
+            if robust is not None:
+                days = robust[1]["days"]
+                mean_apr = max(_XS_ROBUST_APR_FLOOR_PCT, min(_XS_ROBUST_APR_CAP_PCT, robust[1]["mean_apr_pct"]))
+                return round(res_apr + days / (days + shrink_days) * (mean_apr - res_apr), 3)
+        return estimate_sleeve_expected_apr_pct(k_name, sleeves, cfg=cfg, tier0_apr_pct=tier0_apr_pct)
+
     if gross_equity_usd <= 0.0:
         return 0.0, {
             "enabled": bool(cfg.enable_uncertainty_adjusted_payback),
@@ -612,7 +631,7 @@ def compute_rebalance_expected_daily_carry_usd(
         dw = as_float(planned_weights.get(k), 0.0) - as_float(actual_weights.get(k), 0.0)
         if abs(dw) <= 1e-12:
             continue
-        point_apr = estimate_sleeve_expected_apr_pct(k, sleeves, cfg=cfg, tier0_apr_pct=tier0_apr_pct)
+        point_apr = _point_apr(k)
         point_delta_daily += gross_equity_usd * dw * (point_apr / 100.0) / 365.0
         if cfg.enable_uncertainty_adjusted_payback and dw > 1e-9 and k not in _PAYBACK_EXEMPT_RESERVE_SLEEVES:
             eff_apr, diag = compute_uncertainty_adjusted_apr_pct(

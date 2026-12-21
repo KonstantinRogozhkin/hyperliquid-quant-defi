@@ -33,6 +33,7 @@ from hl_quant.autopilot.config import AutopilotConfig
 from hl_quant.autopilot.evidence_allocation import EvidencePolicy, _complete_daily_returns, evidence_target_weights
 from hl_quant.autopilot.expected_returns import _select_payback_return_series
 from hl_quant.autopilot.risk_budget import QUARANTINE, RESERVE, PaperRiskPolicy
+from hl_quant.domain.strategy_registry import strategy_ids_by_engine
 from hl_quant.portfolio.dvol_vrp_filter import evaluate_dvol_vrp_scale
 from hl_quant.portfolio.projection import ledoit_wolf_shrink_cov
 from hl_quant.portfolio.shadow_sleeve_exposures import SHADOW_ORTHOGONAL_SLEEVES
@@ -477,9 +478,20 @@ class VolTargetSharpePolicy(StatisticalPolicy):
     enable_dvol_vrp_filter: bool = False
     dvol_vrp_threshold_pct: float = 0.0
     dvol_vrp_negative_scale: float = 0.50
+    # Price rotations on traded notional, and let the payback gate value XS sleeves at this allocator's
+    # own shrunk mean. One switch: honest costs against the z-score lower bound would block every XS entry.
+    enable_notional_rebalance_costs: bool = False
+    freeze_allows_carry_swaps: bool = False
 
     def quarantined_sleeves(self) -> frozenset[str]:
         return QUARANTINE - SHADOW_ORTHOGONAL_SLEEVES if self.allow_shadow_sleeves else QUARANTINE
+
+    def freeze_swap_sleeves(self) -> frozenset[str]:
+        return frozenset(strategy_ids_by_engine("carry")) if self.freeze_allows_carry_swaps else frozenset()
+
+    def epoch_fields(self) -> dict[str, Any]:
+        opt_in = ("enable_notional_rebalance_costs", "freeze_allows_carry_swaps")
+        return {k: v for k, v in vars(self).items() if v or k not in opt_in}
 
     def configure(self, cfg: AutopilotConfig) -> AutopilotConfig:
         base_cfg = super().configure(cfg)
@@ -520,6 +532,8 @@ class VolTargetSharpePolicy(StatisticalPolicy):
             max_rebalance_payback_days=float(self.max_rebalance_payback_days),
             min_rebalance_gain_to_cost_ratio=float(self.min_rebalance_gain_to_cost_ratio),
             enable_regime_shift_guard=bool(self.enable_regime_shift_guard),
+            enable_notional_rebalance_costs=bool(self.enable_notional_rebalance_costs),
+            payback_mean_shrink_days=float(self.mean_shrink_days) if self.enable_notional_rebalance_costs else 0.0,
             portable_alpha_target_port_vol_pct=pa_vol_target,
             portable_alpha_max_single_sleeve_weight=pa_single_cap,
             portable_alpha_zero_netting_margin_cap=pa_zero_net_cap,

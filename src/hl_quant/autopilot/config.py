@@ -214,6 +214,11 @@ class AutopilotConfig:
     rebalance_cooldown_jitter_minutes: float = 5.0  # Cron-jitter allowance (min) so e.g. 23.998h satisfies a 24h cooldown
     max_rebalance_payback_days: float = 0.0  # > 0 skips fee-charging non-breach rebalances if carry uplift payback > N days
     min_rebalance_gain_to_cost_ratio: float = 0.0  # > 0 requires expected carry gain >= N * rebalance cost
+    # Opt-in: price a rotation on the notional its sleeves trade, not on half of the moved margin.
+    enable_notional_rebalance_costs: bool = False
+    # > 0: the payback gate values XS sleeves at the allocator's own shrunk mean (days / (days + N)),
+    # not at the z-score lower bound, which stays at the Tier-0 rate for months of history.
+    payback_mean_shrink_days: float = 0.0
     enable_regime_shift_guard: bool = False  # Opt-in non-protective regime_shift payback & cooldown guard
     regime_shift_guard_max_payback_days: float = 14.0
     regime_shift_guard_cooldown_hours: float = 24.0
@@ -459,6 +464,10 @@ class AutopilotConfig:
                 "regime_shift_guard_min_cost_bps",
             ):
                 out.pop(key, None)
+        if not self.enable_notional_rebalance_costs:
+            out.pop("enable_notional_rebalance_costs", None)
+        if self.payback_mean_shrink_days <= 0.0:
+            out.pop("payback_mean_shrink_days", None)
         return out
 
     @classmethod

@@ -1272,3 +1272,72 @@ def test_overlay_scale_counts_the_overlay_in_coin_net_delta_and_xs_limits():
     many = {"cex_dex_paper": {f"C{i}": 0.02 for i in range(10)}}
     net = AllocationBudget(policy, many, "normal", 1)
     assert net.overlay_scale({"cex_dex_paper": 0.10}, {"cex_dex_paper": 0.10}) == pytest.approx(0.495)
+
+
+def test_frozen_fund_may_swap_directional_weight_into_hedged_carry():
+    from dataclasses import replace
+
+    live = primary_policy()
+    held = {"promoted_alpha_pool_paper": 0.20, "cex_dex_paper": 0.10, "hyperevm_yield_stack": 0.40, RESERVE: 0.30}
+    want = {
+        "promoted_alpha_pool_paper": 0.14, "cex_dex_paper": 0.25, "hyperevm_yield_stack": 0.45,
+        "xs_funding_vr_paper": 0.10, RESERVE: 0.06,
+    }
+    freeze = AllocationBudget(live, {}, "freeze", 1).limit(want, held)
+    # Carry grows by exactly what the pool gave up; XS and the stack do not grow; the reserve keeps the rest.
+    assert freeze["cex_dex_paper"] == pytest.approx(0.16)
+    assert freeze["promoted_alpha_pool_paper"] == pytest.approx(0.14)
+    assert freeze["xs_funding_vr_paper"] == 0.0 and freeze["hyperevm_yield_stack"] == pytest.approx(0.40)
+    assert freeze[RESERVE] == pytest.approx(0.30)
+    # Nothing given up, nothing swapped; and never in defensive mode or without the opt-in.
+    idle = {**want, "promoted_alpha_pool_paper": 0.20}
+    assert AllocationBudget(live, {}, "freeze", 1).limit(idle, held)["cex_dex_paper"] == pytest.approx(0.10)
+    assert AllocationBudget(live, {}, "defensive", 1).limit(want, held)["cex_dex_paper"] == pytest.approx(0.10)
+    off = replace(live, freeze_allows_carry_swaps=False)
+    assert AllocationBudget(off, {}, "freeze", 1).limit(want, held)["cex_dex_paper"] == pytest.approx(0.10)
+    assert not {"freeze_allows_carry_swaps", "enable_notional_rebalance_costs"} & set(PaperRiskPolicy().epoch_fields())
+
+
+def test_notional_costs_and_the_payback_estimate_switch_on_together():
+    from dataclasses import replace
+
+    from hl_quant.autopilot.expected_returns import compute_rebalance_expected_daily_carry_usd
+    from hl_quant.autopilot.rebalance_costs import RebalanceCosts
+
+    base = AutopilotConfig(
+        use_sleeve_maker_rebalance_costs=True, min_rebalance_cost_deployed_frac=0.25,
+        enable_robust_xs_expected_apr=True, enable_uncertainty_adjusted_payback=True,
+    )
+    live = primary_policy()
+    cfg = live.configure(base)
+    old = replace(live, enable_notional_rebalance_costs=False).configure(base)
+    assert (cfg.enable_notional_rebalance_costs, cfg.payback_mean_shrink_days) == (True, 21.0)
+    assert (old.enable_notional_rebalance_costs, old.payback_mean_shrink_days) == (False, 0.0)
+    assert not {"enable_notional_rebalance_costs", "payback_mean_shrink_days"} & set(old.to_dict())
+
+    key = "xs_funding_vr_paper"
+    noisy = [0.012, -0.007, 0.010, -0.005, 0.009, -0.006, 0.011, -0.004, 0.008, -0.006, 0.010, -0.005] * 2
+    sleeves = {
+        key: {
+            "deployed_frac": 0.45, "leverage": 1.35, "returns": noisy, "returns_dt_hours": [24.0] * len(noisy),
+            "equity_usd": 53_000.0, "starting_capital_usd": 50_000.0, "positions_count": 10,
+        },
+        "micro_alpha_paper": {"deployed_frac": 0.0, "leverage": 1.0},
+        RESERVE: {"apr_pct": 7.0},
+    }
+    tgt, act = {key: 0.10, RESERVE: 0.90}, {RESERVE: 1.0}
+    # $25k of capital trades 1.35x its size at 2.5 bps. The old formula charged half of the margin share.
+    assert RebalanceCosts(cfg, sleeves, 250_000.0).flow_cost_usd(tgt, act) == pytest.approx(25_000 * 1.35 * 2.5e-4)
+    assert RebalanceCosts(old, sleeves, 250_000.0).flow_cost_usd(tgt, act) == pytest.approx(25_000 * 0.225 * 2.5e-4)
+    # Closing a flat sleeve trades nothing, whatever its default leverage says.
+    flat = RebalanceCosts(replace(cfg, sweep_all_idle_cash=True), sleeves, 250_000.0)
+    assert flat.flow_cost_usd({"micro_alpha_paper": 0.0}, {"micro_alpha_paper": 0.05}) == 0.0
+
+    def uplift(c):
+        return compute_rebalance_expected_daily_carry_usd(act, tgt, sleeves, gross_equity_usd=250_000.0, cfg=c, tier0_apr_pct=7.0)[0]
+
+    assert uplift(old) == pytest.approx(0.0, abs=1e-6)  # the lower bound of a noisy winner is the reserve rate
+    assert uplift(cfg) > 0.0
+    sleeves[key]["returns"] = [-r for r in noisy]
+    sleeves[key]["equity_usd"] = 47_000.0
+    assert uplift(cfg) < 0.0  # a loser still cannot pay for its own entry
