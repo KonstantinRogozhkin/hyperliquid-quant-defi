@@ -256,6 +256,16 @@ export function PipelineForwardPaperCard({
                   : ""}
               </span>
             )}
+            {uwFeedSummary.etf_gex?.by_etf?.IBIT?.gex_z != null && (
+              <span className="muted">
+                IBIT GEX {fx(uwFeedSummary.etf_gex.by_etf.IBIT.gex_z, 2)}
+              </span>
+            )}
+            {uwFeedSummary.etf_gex?.by_etf?.SPY?.gex_z != null && (
+              <span className="muted">
+                SPY GEX {fx(uwFeedSummary.etf_gex.by_etf.SPY.gex_z, 2)}
+              </span>
+            )}
             {uwFeedSummary.vintage_audit?.greek_exposure && (
               <span className="muted">
                 {t("Vintage GEX", "Слепки GEX")}: {fmtInt(uwFeedSummary.vintage_audit.greek_exposure.vintage_days)}{t("d", "д")} ·{" "}

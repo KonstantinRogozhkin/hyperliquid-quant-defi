@@ -822,6 +822,14 @@ it("displays live isolated forward-paper metrics without affecting PAP roster", 
     tickers_fetched: 32,
     errors_count: 0,
     crypto_proxy_gex: { as_of_date: "2026-12-20", cp_gex_z: 0.42, cp_gex_ema3: 0.31, n_tickers: 10 },
+    etf_gex: {
+      crypto_etf_gex_z: -0.55,
+      macro_etf_gex_z: 0.18,
+      by_etf: {
+        IBIT: { as_of_date: "2026-12-20", gex_z: -0.62, gex_ema3: -0.41 },
+        SPY: { as_of_date: "2026-12-20", gex_z: 0.18, gex_ema3: 0.12 },
+      },
+    },
     vintage_audit: {
       greek_exposure: { vintage_days: 3, matched_rows: 300, changed_rows: 0, revision_rate_pct: 0, max_abs_diff: 0 },
       borrow: { vintage_days: 3, matched_rows: 900, changed_rows: 0, revision_rate_pct: 0, max_abs_diff: 0 },
@@ -902,6 +910,8 @@ it("displays live isolated forward-paper metrics without affecting PAP roster", 
   expect(within(gexCard).getByText(/Next 24h|След\. 24ч/)).toBeInTheDocument();
   const uwStrip = screen.getByTestId("uw-feed-guards-strip");
   expect(within(uwStrip).getByText(/cp_gex_z 0\.42/)).toBeInTheDocument();
+  expect(within(uwStrip).getByText(/IBIT GEX -0\.62/)).toBeInTheDocument();
+  expect(within(uwStrip).getByText(/SPY GEX 0\.18/)).toBeInTheDocument();
   expect(within(uwStrip).getByText(/NVDA/)).toBeInTheDocument();
   expect(within(uwStrip).getByText(/MSTR \+35%/)).toBeInTheDocument();
   expect(within(card).getByText("Tracking live")).toBeInTheDocument();

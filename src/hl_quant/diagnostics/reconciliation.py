@@ -824,6 +824,57 @@ def build_doctor_diagnostics_payload(
         mm_diag=mm_doc,
     )
 
+    # Conditional Unusual Whales immutable vintage integrity check (omitted when feed is absent
+    # so legacy golden snapshots with 10 baseline checks stay byte-identical).
+    uw_snap_path = data_root / "hl_uw_feed" / "snapshot.json"
+    if uw_snap_path.is_file():
+        from hl_quant.data.uw_feed import build_uw_feed_view
+
+        uw_view = build_uw_feed_view(data_root)
+        v_audit_raw = uw_view.get("vintage_audit")
+        v_audit: dict[str, Any] = v_audit_raw if isinstance(v_audit_raw, dict) else {}
+        rev_max_pct = 0.0
+        rev_datasets: list[str] = []
+        v_days_parts: list[str] = []
+        for ds_name, ds_stat in sorted(v_audit.items()):
+            if not isinstance(ds_stat, dict):
+                continue
+            r_pct = _f(ds_stat.get("revision_rate_pct"), 0.0)
+            v_days = int(_f(ds_stat.get("vintage_days"), 0.0))
+            v_days_parts.append(f"{ds_name}={v_days}d({r_pct:.2f}%)")
+            if r_pct > rev_max_pct:
+                rev_max_pct = r_pct
+            if r_pct > 0.5:
+                rev_datasets.append(ds_name)
+        uw_warn = bool(rev_datasets)
+        checks.append(
+            _make_check(
+                "uw_vintage_integrity",
+                category="data_quality",
+                status="WARN" if uw_warn else "OK",
+                summary=(
+                    f"UW vintage revision detected ({rev_max_pct:.2f}% > 0.5%) in {', '.join(rev_datasets)}"
+                    if uw_warn
+                    else f"UW vintage intact: {', '.join(v_days_parts) if v_days_parts else 'no archive rows yet'}"
+                ),
+                metric_value=round(rev_max_pct, 4),
+                threshold=0.5,
+                affected_strategies=["uw_feed_daily", "hip3_paper", "forward_paper_tracker"],
+                hint="Inspect hl_uw_feed/vintage/ diffs before relying on historical greek_exposure/borrow signals.",
+                evidence={"vintage_audit": v_audit, "revised_datasets": rev_datasets},
+            )
+        )
+        if uw_warn:
+            active_anomalies.append(
+                {
+                    "id": "uw_vintage_integrity",
+                    "severity": "warning",
+                    "category": "data_quality",
+                    "summary": f"Unusual Whales vendor revision rate {rev_max_pct:.2f}% exceeds 0.5% in {', '.join(rev_datasets)}",
+                    "affected_strategies": ["uw_feed_daily", "hip3_paper", "forward_paper_tracker"],
+                }
+            )
+
     # Health summaries consume the same checks and invariants but never display
     # the independent, full-history report of performance across deployments.
     deploy_epochs = None

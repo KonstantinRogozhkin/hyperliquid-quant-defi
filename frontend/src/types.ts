@@ -2759,6 +2759,13 @@ export interface UwFeedSummary {
     cp_gex_ema3?: number | null;
     n_tickers?: number;
   } | null;
+  etf_gex?: {
+    crypto_etf_gex_z?: number | null;
+    crypto_etf_gex_ema3?: number | null;
+    macro_etf_gex_z?: number | null;
+    macro_etf_gex_ema3?: number | null;
+    by_etf?: Record<string, { as_of_date?: string | null; gex_z?: number | null; gex_ema3?: number | null }>;
+  } | null;
   vintage_audit: Record<string, UwVintageAuditDataset>;
   active_earnings_blackouts: Array<{ ticker: string; report_date: string; offset_days: number }>;
   hard_to_borrow_tickers: Array<{ ticker: string; fee_rate_pct: number; borrow_date?: string | null }>;
