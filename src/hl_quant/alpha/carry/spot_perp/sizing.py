@@ -194,6 +194,30 @@ def _compute_khype_loop_sizing(
     return round(own_perp_ratio, 6), round(borrowed_ratio, 6), round(cap_lock_mult, 6)
 
 
+def check_lst_loop_safety(
+    *,
+    borrow_apr_pct: float,
+    spot_volume_24h_usd: float,
+    hyperevm_native_mint_available: bool = False,
+    max_borrow_apr_pct: float = 7.5,
+    min_spot_volume_24h_usd: float = 50_000.0,
+) -> tuple[bool, str]:
+    """Fail-closed liquidity and borrow-rate guard for ``kHYPE``/``stHYPE`` collateral loops.
+
+    Prevents routing into thin HyperCore LST spot books (e.g. ``@336`` KHYPE/USDC or
+    ``@297`` STHYPE/USDH) without native HyperEVM mint/stake access, and enforces the
+    empirical borrow-rate breakeven cap versus unlooped LST carry.
+    """
+    borrow = as_float(borrow_apr_pct, float("inf"))
+    if not math.isfinite(borrow) or borrow > float(max_borrow_apr_pct):
+        return False, "borrow_apr_above_breakeven"
+    if not hyperevm_native_mint_available:
+        vol = max(0.0, as_float(spot_volume_24h_usd, 0.0))
+        if vol < float(min_spot_volume_24h_usd):
+            return False, "thin_hypercore_lst_book_requires_hyperevm_mint"
+    return True, "ok"
+
+
 def _PerpMMR(max_leverage: object) -> float:
     """Hyperliquid maintenance margin fraction: ``1 / (2 * max_leverage)`` (e.g. 40x -> 1.25%, 3x -> 16.67%)."""
     try:

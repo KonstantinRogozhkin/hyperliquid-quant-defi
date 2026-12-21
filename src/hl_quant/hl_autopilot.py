@@ -430,3 +430,7 @@ from hl_quant.autopilot.tick_history import (
     _numeric_column as _numeric_column,
     _ordered_ticks as _ordered_ticks,
 )
+from hl_quant.autopilot.regime_shift_guard import (
+    RegimeShiftGateResult as RegimeShiftGateResult,
+    evaluate_non_protective_regime_shift_gate as evaluate_non_protective_regime_shift_gate,
+)
