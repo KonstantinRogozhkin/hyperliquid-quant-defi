@@ -358,11 +358,33 @@ def _build_policy(doc: dict[str, Any], where: str, *, primary: bool) -> tuple[st
             "max_rebalance_payback_days",
             "min_rebalance_gain_to_cost_ratio",
             "enable_regime_shift_guard",
+            "enable_dvol_vrp_filter",
+            "dvol_vrp_threshold_pct",
+            "dvol_vrp_negative_scale",
         }
         unknown = set(params) - vts_params
         if unknown:
             raise PortfolioConfigError(f"{where}: unknown {kind} params {sorted(unknown)}")
         vts = dict(params)
+        if "enable_dvol_vrp_filter" in vts and not isinstance(vts["enable_dvol_vrp_filter"], bool):
+            raise PortfolioConfigError(f"{where}: allocator.params.enable_dvol_vrp_filter must be true or false")
+        if "dvol_vrp_threshold_pct" in vts:
+            raw_thr = vts["dvol_vrp_threshold_pct"]
+            if isinstance(raw_thr, bool) or not isinstance(raw_thr, (int, float)) or not math.isfinite(raw_thr):
+                raise PortfolioConfigError(f"{where}: allocator.params.dvol_vrp_threshold_pct must be a finite number")
+            vts["dvol_vrp_threshold_pct"] = float(raw_thr)
+        if "dvol_vrp_negative_scale" in vts:
+            raw_sc = vts["dvol_vrp_negative_scale"]
+            if (
+                isinstance(raw_sc, bool)
+                or not isinstance(raw_sc, (int, float))
+                or not math.isfinite(raw_sc)
+                or not (0.0 <= float(raw_sc) <= 1.0)
+            ):
+                raise PortfolioConfigError(
+                    f"{where}: allocator.params.dvol_vrp_negative_scale must be a finite number in [0, 1]"
+                )
+            vts["dvol_vrp_negative_scale"] = float(raw_sc)
         vts["core"] = _sleeve_weights(vts.get("core"), f"{where}: allocator.params.core", allow_shadow=allow_shadow)
         vts["prior_weights"] = _sleeve_weights(
             vts.get("prior_weights"), f"{where}: allocator.params.prior_weights", allow_shadow=allow_shadow

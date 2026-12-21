@@ -66,16 +66,18 @@ def test_repo_portfolios_load_with_the_live_fund_as_primary() -> None:
     specs = {s.id: s for s in load_portfolio_specs(REPO_CONFIG)}
     assert set(specs) >= {"autopilot", "evidence", "max_sharpe", "risk_parity"}
     primary = specs["autopilot"]
-    # The live fund's file is its policy: graduation-gated Vol-Target Sharpe (v4_live_graduated).
+    # The live fund's file is its policy: graduation-gated Vol-Target Sharpe (v5_live_graduated).
     assert primary.is_primary and primary.policy == primary_policy(REPO_CONFIG)
-    assert primary.allocator == "vol_target_sharpe" and primary.policy.name == "v4_live_graduated"
+    assert primary.allocator == "vol_target_sharpe" and primary.policy.name == "v5_live_graduated"
     assert primary.state_dir(Path("/d")) == Path("/d/hl_autopilot")
     assert isinstance(specs["evidence"].policy, EvidencePortfolioPolicy)
     assert isinstance(specs["max_sharpe"].policy, StatisticalPolicy) and specs["max_sharpe"].allocator == "max_sharpe"
     assert specs["max_sharpe"].state_dir(Path("/d")) == Path("/d/hl_portfolios/max_sharpe")
     assert not specs["risk_parity"].enabled
-    # astra_v3_tilt is a 1-to-1 virtual challenger matching every limit of primary Autopilot · V3.
+    # astra_v3_tilt is a 1-to-1 virtual challenger matching every limit of frozen V3 control (lab_v3_control).
     astra = specs["astra_v3_tilt"]
+    v3_base = specs["lab_v3_control"].policy
+    assert v3_base is not None
     assert astra.enabled and not astra.is_primary and astra.cohort is None
     assert astra.allocator == "ai_decision"
     from dataclasses import fields as dc_fields
@@ -87,18 +89,23 @@ def test_repo_portfolios_load_with_the_live_fund_as_primary() -> None:
     assert astra.policy.bounded_tilt_max == pytest.approx(0.10)
     assert primary.policy is not None
     for f in dc_fields(PaperRiskPolicy):
-        assert getattr(astra.policy, f.name) == getattr(primary.policy, f.name), f.name
+        assert getattr(astra.policy, f.name) == getattr(v3_base, f.name), f.name
+    # lab_v5_dvol_vrp matches every limit of primary Autopilot · V5 Graduated.
+    lab_v5 = specs["lab_v5_dvol_vrp"]
+    assert lab_v5.enabled and not lab_v5.is_primary and lab_v5.policy is not None
+    for f in dc_fields(PaperRiskPolicy):
+        assert getattr(lab_v5.policy, f.name) == getattr(primary.policy, f.name), f.name
     for spec in specs.values():
         if spec.id in FUNDING_ARMS:
             assert spec.enabled and not spec.is_primary and spec.cohort is None and spec.capital_usd == 250_000
             assert isinstance(spec.policy, FixedTargetPolicy)
             for f in dc_fields(PaperRiskPolicy):
-                assert getattr(spec.policy, f.name) == getattr(primary.policy, f.name)
+                assert getattr(spec.policy, f.name) == getattr(v3_base, f.name)
             continue
         if spec.id in {"lab_v3_control", "lab_v3_half_overlay", "lab_v3_funding_vr"}:
             assert spec.enabled and not spec.is_primary and isinstance(spec.policy, FixedTargetPolicy)
             for f in dc_fields(PaperRiskPolicy):
-                expected = getattr(primary.policy, f.name)
+                expected = getattr(v3_base, f.name)
                 if spec.id == "lab_v3_half_overlay" and f.name == "portable_alpha_overlay_cap":
                     expected /= 2
                 assert getattr(spec.policy, f.name) == expected, f.name
@@ -109,8 +116,8 @@ def test_repo_portfolios_load_with_the_live_fund_as_primary() -> None:
                 targets.update(promoted_alpha_pool_paper=0.30, xs_funding_vr_paper=0.025, tier0_lending_reserve=0.075)
             assert spec.policy.target_map() == targets
             continue
-        if spec.cohort is not None or spec.is_primary or spec.id in {"astra_v3_tilt", "v4_ortho_2x", "v5_target_30"}:
-            continue  # forward-trial arms, live V3 primary, and V3/V4/V5 challengers keep their own configured limits
+        if spec.cohort is not None or spec.is_primary or spec.id in {"astra_v3_tilt", "v4_ortho_2x", "v5_target_30", "lab_v5_dvol_vrp"}:
+            continue  # forward-trial arms, live V5 primary, and V3/V4/V5 challengers keep their own configured limits
         # Virtual benchmark portfolios of the market-neutral fund keep profile N's limits.
         assert spec.policy is not None
         assert spec.policy.net_delta_cap == NEUTRAL.net_delta_cap
@@ -540,27 +547,31 @@ def test_v5_target_30_respects_safety_ceilings_and_unlocks_overlay_and_ortho_col
     assert ortho.issubset(HYPERCORE_MARGIN_SLEEVES | CEX_MARGIN_SLEEVES)
 
 
-def test_primary_v4_live_graduated_blocks_shadow_pap_in_physical_and_overlay() -> None:
-    """Primary v4_live_graduated gives 0% physical and 0% overlay to shadow PAP while allocating proven sleeves."""
+def test_primary_v5_live_graduated_blocks_shadow_pap_in_physical_and_overlay() -> None:
+    """Primary v5_live_graduated gives 0% physical and 0% overlay to shadow PAP while unlocking 25% overlay."""
     from hl_quant.autopilot.config import AutopilotConfig
     from hl_quant.autopilot.portable_alpha import compute_portable_alpha_overlay
     from hl_quant.autopilot.portfolios.allocators import VolTargetSharpePolicy
 
     policy = primary_policy(REPO_CONFIG)
     assert isinstance(policy, VolTargetSharpePolicy)
+    assert policy.name == "v5_live_graduated"
     assert policy.allow_shadow_sleeves is False
     cfg = policy.configure(AutopilotConfig())
     assert "promoted_alpha_pool_paper" not in dict(cfg.fixed_sleeve_caps)
+    assert cfg.max_portable_alpha_overlay_weight == pytest.approx(0.25)
+    assert cfg.portable_alpha_target_port_vol_pct >= 9.5
+    assert cfg.portable_alpha_max_single_sleeve_weight >= 0.12
+    assert cfg.portable_alpha_zero_netting_margin_cap >= 0.55
 
     sleeves = {
         "hyperevm_yield_stack": {"active": True},
         "tier0_lending_reserve": {"active": True},
-        "cex_dex_paper": {"active": True, "equity_usd": 100_500.0, "starting_capital_usd": 100_000.0, "closed_pairs_count": 30},
+        "cex_dex_paper": {"active": True, "equity_usd": 100_850.0, "starting_capital_usd": 100_000.0, "closed_pairs_count": 30},
         "micro_alpha_paper": {"active": True, "equity_usd": 25_200.0, "starting_capital_usd": 25_000.0, "closed_trades_count": 20},
-        "spot_perp_paper": {"active": True, "equity_usd": 100_300.0, "starting_capital_usd": 100_000.0, "closed_pairs_count": 10},
-        "xs_funding_shock_paper": {"active": True, "equity_usd": 52_000.0, "starting_capital_usd": 50_000.0},
-        "xs_funding_vr_paper": {"active": True, "equity_usd": 51_500.0, "starting_capital_usd": 50_000.0},
-        "xs_clv_pressure_paper": {"active": True, "equity_usd": 50_500.0, "starting_capital_usd": 50_000.0},
+        "xs_funding_shock_paper": {"active": True, "equity_usd": 55_000.0, "starting_capital_usd": 50_000.0},
+        "xs_funding_vr_paper": {"active": True, "equity_usd": 54_000.0, "starting_capital_usd": 50_000.0},
+        "xs_clv_pressure_paper": {"active": True, "equity_usd": 52_500.0, "starting_capital_usd": 50_000.0},
         "promoted_alpha_pool_paper": {
             "active": True,
             "equity_usd": 49_600.0,
@@ -572,7 +583,9 @@ def test_primary_v4_live_graduated_blocks_shadow_pap_in_physical_and_overlay() -
     base = {k: 0.0 for k in sleeves}
     weights, rec = policy.allocate(sleeves, base, tier0_apr_pct=4.5, min_tier0_weight=0.05)
     assert weights.get("promoted_alpha_pool_paper", 0.0) == 0.0
+    assert weights.get("spot_perp_paper", 0.0) == 0.0
     assert rec["dropped_by_selection"].get("promoted_alpha_pool_paper") == "graduation_shadow"
+    assert weights["xs_funding_shock_paper"] > 0.0
     assert weights["cex_dex_paper"] > 0.0
 
     # Even if someone passes a nonzero PAP weight into Portable Alpha Overlay, shadow PAP is blocked.

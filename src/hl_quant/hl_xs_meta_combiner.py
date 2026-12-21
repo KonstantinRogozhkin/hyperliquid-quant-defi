@@ -36,6 +36,7 @@ from hl_quant import hl_xsec_alpha_paper as xsec
 from hl_quant.hl_diagnostics_doctor import current_build_sha
 from hl_quant.instrument_registry import FactorStore
 from hl_quant.order_ledger import OrderEventType, OrderLedger, default_order_ledger_path, generate_cloid
+from hl_quant.portfolio.xs_netting import build_xs_combiner_target_vectors, compute_v5_core_pre_rounding_netting
 from hl_quant.common.io import write_json_atomic
 from hl_quant.common.num import opt_finite_float
 
@@ -571,57 +572,17 @@ def run_xs_meta_combiner_tick(
             else 0
         )
 
-        # Compute portfolio-level normalized target weights across all XS sleeves (D-A8)
-        # plus active funding-core weights (excluding quarantined negative-expectancy price-reversal sleeves).
-        total_xs_eq = 0.0
-        net_by_coin_usd: dict[str, float] = {}
-        core_xs_eq = 0.0
-        core_net_by_coin_usd: dict[str, float] = {}
-        for sid, _folder, _factory in active_specs:
-            st_s = committed_states.get(sid) or {}
-            eq_s = _f(st_s.get("equity_usd"), 0.0)
-            is_core_s = sid in ACTIVE_FUNDING_CORE_SLEEVES
-            if eq_s > 0.0:
-                total_xs_eq += eq_s
-                if is_core_s:
-                    core_xs_eq += eq_s
-            pos_map = st_s.get("positions")
-            if isinstance(pos_map, dict):
-                for coin_p, p_obj in pos_map.items():
-                    if not isinstance(p_obj, dict):
-                        continue
-                    cn = str(coin_p).strip()
-                    s_ntl = _f(p_obj.get("signed_notional_usd"), 0.0)
-                    if cn and abs(s_ntl) > 1e-6:
-                        net_by_coin_usd[cn] = net_by_coin_usd.get(cn, 0.0) + s_ntl
-                        if is_core_s:
-                            core_net_by_coin_usd[cn] = core_net_by_coin_usd.get(cn, 0.0) + s_ntl
-        if total_xs_eq <= 1.0:
-            total_xs_eq = sum(max(0.0, float(c.starting_capital_usd)) for c in cfgs.values())
-        if core_xs_eq <= 1.0:
-            core_xs_eq = sum(
-                max(0.0, float(c.starting_capital_usd))
-                for sid_c, c in cfgs.items()
-                if sid_c in ACTIVE_FUNDING_CORE_SLEEVES
-            )
-        combined_target_weights = (
-            {
-                cn: round(ntl / total_xs_eq, 6)
-                for cn, ntl in sorted(net_by_coin_usd.items())
-                if abs(ntl / total_xs_eq) > 1e-6
-            }
-            if total_xs_eq > 1.0
-            else {}
+        # Compute normalized target vectors across all XS sleeves, 2-sleeve funding core, and 3-sleeve V5 core.
+        target_vectors = build_xs_combiner_target_vectors(
+            active_specs,
+            committed_states,
+            cfgs,
+            funding_core_sleeves=ACTIVE_FUNDING_CORE_SLEEVES,
         )
-        active_core_target_weights = (
-            {
-                cn: round(ntl / core_xs_eq, 6)
-                for cn, ntl in sorted(core_net_by_coin_usd.items())
-                if abs(ntl / core_xs_eq) > 1e-6
-            }
-            if core_xs_eq > 1.0
-            else {}
-        )
+        combined_target_weights = target_vectors["combined_target_weights"]
+        active_core_target_weights = target_vectors["active_core_target_weights"]
+        v5_core_target_weights = target_vectors["v5_core_target_weights"]
+        v5_core_pre_rounding_netting = compute_v5_core_pre_rounding_netting(all_intents)
 
         # 5. Persist combined batch netting telemetry to data_root/hl_xs_meta_combiner/state.json
         prev_meta = _load_json(meta_state_path)
@@ -652,6 +613,8 @@ def run_xs_meta_combiner_tick(
             "sleeve_results": sleeve_results,
             "combined_target_weights": combined_target_weights,
             "active_core_target_weights": active_core_target_weights,
+            "v5_core_target_weights": v5_core_target_weights,
+            "v5_core_pre_rounding_netting": v5_core_pre_rounding_netting,
             "allocations": batch_res.get("allocations") or [],
             "factor_store_betas_count": len(shared_betas),
             "build_sha": current_build_sha(),
