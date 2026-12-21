@@ -11,9 +11,12 @@ Replicates the validated Track 1 signal (``1B_top22_beta_tilt_gex_g50``):
 
 from __future__ import annotations
 
+import math
+
 import numpy as np
 import pandas as pd
 
+from hl_quant.common.num import as_float
 from hl_quant.data.uw_feed import compute_cp_gex_series
 
 
@@ -50,10 +53,10 @@ def compute_uw_gex_beta_tilt_weights(
     )
     if gex_panel.empty or as_of_day not in gex_panel.index:
         return {}
-    s_val = gex_panel.loc[as_of_day, "cp_gex_ema3"]
-    if not np.isfinite(s_val):
+    s_val = as_float(gex_panel.loc[as_of_day, "cp_gex_ema3"], float("nan"))
+    if not math.isfinite(s_val):
         return {}
-    s_val_f = float(np.clip(s_val, -1.0, 1.0))
+    s_val_f = max(-1.0, min(1.0, s_val))
 
     # 2. Causal completed-day close matrix (< as_of_day strictly excludes in-progress bar).
     pdf = perp_daily.copy()

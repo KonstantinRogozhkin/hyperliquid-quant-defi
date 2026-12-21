@@ -31,7 +31,7 @@ from hl_quant.common.env import uw_api_key
 from hl_quant.common.http import make_client
 from hl_quant.common.io import read_json_safe, write_json_atomic
 from hl_quant.common.num import as_float
-from hl_quant.instrument_registry import (
+from hl_quant.domain.instruments import (
     COMMODITY_AND_PREIPO_24X7_BASES,
     CRYPTO_24X7_BASES,
     KRX_EQUITY_BASES,
