@@ -143,8 +143,25 @@ def test_live_fund_file_takes_no_risk_profile() -> None:
 # --- sleeve weights --------------------------------------------------------------------------------
 
 
-def test_fixed_target_above_the_sleeve_ceiling_is_rejected() -> None:
+def _fixed_primary_doc() -> dict:
     doc = _primary_doc()
+    doc.pop("selection", None)
+    doc["allocator"] = {
+        "type": "fixed",
+        "name": "fixed_v3",
+        "targets": {
+            "hyperevm_yield_stack": 0.40,
+            RESERVE: 0.05,
+            "cex_dex_paper": 0.15,
+            "micro_alpha_paper": 0.05,
+            "promoted_alpha_pool_paper": 0.35,
+        },
+    }
+    return doc
+
+
+def test_fixed_target_above_the_sleeve_ceiling_is_rejected() -> None:
+    doc = _fixed_primary_doc()
     targets = doc["allocator"]["targets"]
     targets["cex_dex_paper"] = MAX_ACTIVE_SLEEVE_WEIGHT + 0.05
     targets["hyperevm_yield_stack"] = 0.10  # stays within 100%
@@ -153,7 +170,7 @@ def test_fixed_target_above_the_sleeve_ceiling_is_rejected() -> None:
 
 
 def test_passive_sleeves_are_not_held_to_the_active_sleeve_ceiling() -> None:
-    doc = _primary_doc()
+    doc = _fixed_primary_doc()
     targets = doc["allocator"]["targets"]
     targets["promoted_alpha_pool_paper"] = 0.0
     targets["hyperevm_yield_stack"], targets[RESERVE] = 0.45, 0.35
@@ -162,7 +179,7 @@ def test_passive_sleeves_are_not_held_to_the_active_sleeve_ceiling() -> None:
 
 def test_quarantined_sleeve_cannot_take_weight() -> None:
     quarantined = sorted(QUARANTINE & spec_mod.SLEEVES)[0]
-    doc = _primary_doc()
+    doc = _fixed_primary_doc()
     doc["allocator"]["targets"][quarantined] = 0.01
     doc["allocator"]["targets"]["cex_dex_paper"] = 0.14
     with pytest.raises(PortfolioConfigError, match="quarantined"):
