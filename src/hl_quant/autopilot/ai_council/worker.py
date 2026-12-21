@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 import time
-from typing import Any
+from typing import Any, Literal
 
 from hl_quant.autopilot.ai_council.champion import (
     ChampionSelectionResult,
@@ -406,11 +406,14 @@ def run_ai_council_tick(
                     and isinstance(prev_solo.get("weights"), dict)
                     and prev_solo["weights"]
                 ):
+                    solo_action: Literal["HOLD", "REBALANCE"] = (
+                        "REBALANCE" if str(prev_solo.get("action") or "").upper() == "REBALANCE" else "HOLD"
+                    )
                     cohort_solos[solo_spec.id] = CouncilRunResult(
                         strategy_kind="solo",
                         packet_hash=str(prev_solo.get("packet_hash") or pkt.packet_hash),
                         final_decision=DecisionOutput(
-                            action=str(prev_solo.get("action") or "HOLD"),
+                            action=solo_action,
                             target_weights={str(k): float(v) for k, v in prev_solo["weights"].items()},
                             confidence=float((prev_solo.get("decision") or {}).get("confidence") or 0.5),
                         ),
