@@ -320,6 +320,8 @@ def _book_rebalance(
             )
         ):
             rebal_trigger_reason = "regime_shift"
+            if ctx.cfg.enable_regime_shift_guard:
+                ctx.state["last_regime_shift_ms"] = ts_ms
         else:
             rebal_trigger_reason = "drift_band_breach"
         _append_parquet(

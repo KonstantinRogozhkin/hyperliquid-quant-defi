@@ -132,3 +132,21 @@ def test_lst_loop_safety_enforces_borrow_cap_and_hyperevm_liquidity() -> None:
     )
     assert ok
     assert reason == "ok"
+
+
+def test_primary_autopilot_yaml_enables_anti_churn_payback_and_regime_shift_guard() -> None:
+    from hl_quant.autopilot.config import AutopilotConfig
+    from hl_quant.autopilot.portfolios.spec import primary_policy
+
+    policy = primary_policy()
+    configured = policy.configure(AutopilotConfig())
+    assert configured.max_rebalance_payback_days == pytest.approx(14.0)
+    assert configured.enable_regime_shift_guard is True
+    assert configured.regime_shift_guard_cooldown_hours == pytest.approx(24.0)
+    assert configured.regime_shift_guard_min_cost_bps == pytest.approx(8.0)
+
+    # Defaults for other AutopilotConfig callers remain unchanged (opt-in only).
+    default_cfg = AutopilotConfig()
+    assert default_cfg.enable_regime_shift_guard is False
+    assert default_cfg.max_rebalance_payback_days == 0.0
+    assert "enable_regime_shift_guard" not in default_cfg.to_dict()

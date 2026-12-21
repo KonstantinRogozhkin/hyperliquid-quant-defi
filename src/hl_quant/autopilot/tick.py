@@ -111,7 +111,7 @@ def _run_autopilot_tick_locked(
 
     if risk_policy:
         cfg = risk_policy.configure(cfg)
-    epoch_config = {**cfg.to_dict(), "paper_risk": vars(risk_policy)} if risk_policy else cfg
+    epoch_config = {**cfg.to_dict(), "paper_risk": vars(risk_policy)} if risk_policy else cfg.to_dict()
     state = _load_or_init_autopilot_state(directory / "state.json", cfg, offline=daily_closes is not None)
     _heal_legacy_single_period_perf_fee(state, ticks_path=ticks_path, state_path=state_path, cfg=cfg)
     _backfill_tick_history(state, cfg, data_root, ticks_path, rebal_path)

@@ -214,6 +214,10 @@ class AutopilotConfig:
     rebalance_cooldown_jitter_minutes: float = 5.0  # Cron-jitter allowance (min) so e.g. 23.998h satisfies a 24h cooldown
     max_rebalance_payback_days: float = 0.0  # > 0 skips fee-charging non-breach rebalances if carry uplift payback > N days
     min_rebalance_gain_to_cost_ratio: float = 0.0  # > 0 requires expected carry gain >= N * rebalance cost
+    enable_regime_shift_guard: bool = False  # Opt-in non-protective regime_shift payback & cooldown guard
+    regime_shift_guard_max_payback_days: float = 14.0
+    regime_shift_guard_cooldown_hours: float = 24.0
+    regime_shift_guard_min_cost_bps: float = 8.0
     enable_uncertainty_adjusted_payback: bool = False  # True in CLI: discounts young/noisy sleeve APR in payback gate
     payback_uncertainty_z: float = 1.0  # Z-score multiplier on conservative APR standard error for increased sleeves
     payback_min_eff_days: float = 14.0  # Effective observation-days denominator for reliability shrinkage
@@ -446,7 +450,16 @@ class AutopilotConfig:
     fixed_sleeve_caps: tuple[tuple[str, float], ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        out = asdict(self)
+        if not self.enable_regime_shift_guard:
+            for key in (
+                "enable_regime_shift_guard",
+                "regime_shift_guard_max_payback_days",
+                "regime_shift_guard_cooldown_hours",
+                "regime_shift_guard_min_cost_bps",
+            ):
+                out.pop(key, None)
+        return out
 
     @classmethod
     def from_dict(cls, raw: dict[str, Any]) -> AutopilotConfig:

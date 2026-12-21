@@ -12,7 +12,8 @@ description: >
   Live paper fund on graduation-gated Vol-Target Sharpe (V4 Live): 40% HyperEVM Yield Stack core,
   5% Tier-0 reserve floor, 55% dynamic allocation across proven live sleeves (CEX x DEX, Micro-Alpha,
   Spot+Perp, XS Funding Shock, XS Funding VR, XS CLV Pressure) plus graduation-gated Promoted Alpha
-  Pool (0% in shadow, <=6% sandbox, <=15% core), and up to 15% Portable Alpha Overlay on graduated sleeves.
+  Pool (0% in shadow, <=6% sandbox, <=15% core), up to 15% Portable Alpha Overlay on graduated sleeves,
+  and anti-churn 14d payback + non-protective regime_shift_guard.
 # Every limit of the fund, spelled out. Owner-approved higher risk budget with low idle cash and bounded overlay.
 limits:
   xs_cap: 0.45
@@ -43,6 +44,8 @@ allocator:
     lookback_days: 45
     mean_shrink_days: 21
     incubation_weight: 0.05
+    max_rebalance_payback_days: 14.0
+    enable_regime_shift_guard: true
     prior_weights:
       cex_dex_paper: 0.20
       micro_alpha_paper: 0.08

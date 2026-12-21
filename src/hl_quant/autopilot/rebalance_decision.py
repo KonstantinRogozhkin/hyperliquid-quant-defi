@@ -9,9 +9,11 @@ import pandas as pd
 
 from hl_quant.common.io import dict_or_empty
 from hl_quant.autopilot.allocation_limits import AllocationSnapshot
+from hl_quant.autopilot.config import logger
 from hl_quant.autopilot.expected_returns import estimate_sleeve_expected_apr_pct
 from hl_quant.autopilot.rebalance_costs import RebalanceCosts, RotationQuote
 from hl_quant.autopilot.rebalance_plan import PlannedTransfers, RebalanceBands
+from hl_quant.autopilot.regime_shift_guard import evaluate_non_protective_regime_shift_gate
 from hl_quant.autopilot.sleeve_quality import _sleeve_health_baseline_equity_usd
 from hl_quant.autopilot.tick_inputs import _ALPHA_SLEEVES, TickContext
 from hl_quant.common.num import as_float, as_int
@@ -201,9 +203,63 @@ def _decide_rebalance(
         (not ctx.cb_halted) and eff_rebal_cooldown_ok and quote.rebal_payback_ok and eff_deadband_triggered
     )
 
+    # Non-protective regime_shift payback & cooldown guard (never blocks protective or de-risk exits).
+    regime_shift_blocked_reason = ""
+    if (
+        ctx.cfg.enable_regime_shift_guard
+        and normal_rebal_due
+        and not is_initial
+        and not hard_breach
+        and not ctx.cb_halted
+        and not limits.budget_breach
+    ):
+        opt_jump = limits.optimizer_target_jump_pct
+        nav_drift = allocation.holdings.market_nav_drift_pct
+        is_regime_shift = (
+            opt_jump is not None
+            and opt_jump >= ctx.cfg.rebalance_deadband_pct
+            and (nav_drift is None or opt_jump > nav_drift * 1.25)
+        )
+        hours_since_flip: float | None = None
+        last_rs_ms = as_int(state.get("last_regime_shift_ms"), 0)
+        if last_rs_ms <= 0 and ctx.rebal_path.is_file():
+            try:
+                _rb_df_rs = pd.read_parquet(ctx.rebal_path)
+                if not _rb_df_rs.empty and "trigger_reason" in _rb_df_rs.columns:
+                    _rs_rows = _rb_df_rs[_rb_df_rs["trigger_reason"] == "regime_shift"]
+                    if not _rs_rows.empty:
+                        last_rs_ms = as_int(_rs_rows.iloc[-1].get("tick_ms"), 0)
+            except Exception as exc:
+                logger.debug("regime_shift history lookup skipped: %s", exc)
+        if last_rs_ms > 0 and ctx.ts_ms > 0:
+            hours_since_flip = max(0.0, (ctx.ts_ms - last_rs_ms) / 3_600_000.0)
+        est_turnover_usd = (
+            0.5
+            * sum(
+                abs(planned_exec_weights.get(k, 0.0) - actual_weights.get(k, 0.0))
+                for k in (set(planned_exec_weights) | set(actual_weights))
+            )
+            * max(0.0, as_float(allocation.holdings.gross_before_rebal, 0.0))
+        )
+        gate_res = evaluate_non_protective_regime_shift_gate(
+            trigger_reason="regime_shift" if is_regime_shift else "drift_band_breach",
+            est_cost_usd=quote.est_rebal_cost_usd,
+            turnover_usd=est_turnover_usd,
+            delta_expected_daily_net_carry_usd=quote.delta_expected_daily_net_carry_usd,
+            hours_since_last_regime_flip=hours_since_flip,
+            is_initial=is_initial,
+            cb_halted=ctx.cb_halted,
+            min_high_cost_bps=ctx.cfg.regime_shift_guard_min_cost_bps,
+            max_payback_days=ctx.cfg.regime_shift_guard_max_payback_days,
+            min_cooldown_hours=ctx.cfg.regime_shift_guard_cooldown_hours,
+        )
+        if not gate_res.allowed:
+            normal_rebal_due = False
+            regime_shift_blocked_reason = gate_res.reason
+
     # Priority 1: Decouple de-risking from blocked re-investment ("clamp deadlock" fix).
-    # When an active destination sleeve fails payback_hurdle_failed, unconditionally de-risk
-    # over-target underwater / bleeding / zero-capped donor sleeves into Central Treasury reserves.
+    # When an active destination sleeve fails payback_hurdle_failed (or regime_shift_guard), unconditionally
+    # de-risk over-target underwater / bleeding / zero-capped donor sleeves into Central Treasury reserves.
     derisk_blocked_payback_donors: set[str] = set()
     if (
         not is_initial
@@ -213,7 +269,7 @@ def _decide_rebalance(
         and not normal_rebal_due
         and eff_deadband_triggered
         and eff_rebal_cooldown_ok
-        and not quote.rebal_payback_ok
+        and (not quote.rebal_payback_ok or bool(regime_shift_blocked_reason))
     ):
         has_blocked_alpha_dest = any(
             planned_exec_weights.get(dk, 0.0) > actual_weights.get(dk, 0.0) + 0.005 for dk in _ALPHA_SLEEVES
@@ -277,6 +333,8 @@ def _decide_rebalance(
             rebalance_skip_reason = "cooldown_active"
         elif eff_deadband_triggered and eff_rebal_cooldown_ok and not quote.rebal_payback_ok and not hard_breach:
             rebalance_skip_reason = "payback_hurdle_failed"
+        elif regime_shift_blocked_reason:
+            rebalance_skip_reason = f"regime_shift_guard:{regime_shift_blocked_reason}"
     if rebalance_skip_reason:
         skip_counts_map = dict(state.get("rebalance_skip_counts") or {})
         skip_counts_map[rebalance_skip_reason] = as_int(skip_counts_map.get(rebalance_skip_reason), 0) + 1
