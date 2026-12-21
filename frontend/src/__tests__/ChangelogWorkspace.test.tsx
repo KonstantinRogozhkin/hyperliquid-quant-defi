@@ -103,6 +103,13 @@ describe("ChangelogWorkspace & Release Timeline", () => {
     ).toBeInTheDocument();
     expect(screen.getByTestId(`changelog-entry-${CHANGELOG_ENTRIES[0].id}`)).toBeInTheDocument();
 
+    const dec20 = screen.getByTestId("changelog-entry-daily-2026-12-20");
+    const study = within(dec20).getByTestId("changelog-vis-flow-daily-2026-12-20");
+    expect(within(study).getByText("Виртуальные средства")).toBeVisible();
+    expect(within(study).getByText("30-й день")).toBeVisible();
+    expect(within(study).getByText("60-й день")).toBeVisible();
+    expect(within(dec20).getByTestId("changelog-vis-breakdown-daily-2026-12-20")).toBeInTheDocument();
+
     // Dec 19 daily entry renders comparison, flow, and breakdown visualizations
     expect(screen.getByTestId("changelog-visuals-daily-2026-12-19")).toBeInTheDocument();
     expect(screen.getByTestId("changelog-vis-comparison-daily-2026-12-19")).toBeInTheDocument();

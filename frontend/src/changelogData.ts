@@ -116,7 +116,7 @@ export const CHANGELOG_HERO_METRICS: ChangelogHeroMetrics = {
   activeSleeves: 20,
   venues: 17,
   invariants: 12,
-  automatedTests: 5098, // 4,817 backend + 281 frontend
+  automatedTests: 5150, // 4,869 backend + 281 frontend
 };
 
 export interface ChangelogEraMeta {
@@ -152,14 +152,14 @@ export const CHANGELOG_CATEGORIES: Array<{
 export const CHANGELOG_ERAS: ChangelogEraMeta[] = [
   {
     id: "ai-arena-v3",
-    range: { en: "Dec 18–19, 2026", ru: "18–19 дек 2026" },
+    range: { en: "Dec 18–20, 2026", ru: "18–20 дек 2026" },
     label: {
-      en: "AI Arena, Clean Strategy Waves & 30% Target Portfolios",
-      ru: "AI Арена, волны чистых стратегий и портфели к 30% годовых",
+      en: "AI Arena and demo portfolios",
+      ru: "AI Арена и демопортфели",
     },
     subtitle: {
-      en: "Portfolio V2 live, Shadow V4/V5 toward 30% APR, 67 orthogonal models, 6 new lines & /wiki guide",
-      ru: "Портфель V2 в работе, теневые V4/V5 к 30% годовых, 67 независимых моделей, 6 новых линий и гид /wiki",
+      en: "Model selection, reserve allocation and returns after fees",
+      ru: "Отбор моделей, доля резерва и доходность после комиссий",
     },
     accent: "violet",
   },
@@ -506,16 +506,109 @@ export const DAILY_VELOCITY: DailyVelocityPoint[] = [
       ru: "Теневой V5 (цель 30%), 67 чистых моделей (45,1% годовых), стоп суете на $100\u202Fk и гид /wiki",
     },
   },
+  {
+    date: "2026-12-20",
+    shortLabel: "20 Dec",
+    prs: 4,
+    devWaves: 0,
+    era: "ai-arena-v3",
+    note: {
+      en: "Net equity, AI Arena rankings and six demo portfolios",
+      ru: "Капитал после комиссий, рейтинг AI Арены и шесть демопортфелей",
+    },
+  },
 ];
 
 export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
+  {
+    id: "daily-2026-12-20",
+    era: "ai-arena-v3",
+    date: "2026-12-20",
+    versionTag: "2026-12-20 · 4 PRs",
+    categories: ["ui", "yield", "safety", "architecture"],
+    isFeatured: true,
+    title: {
+      en: "Net equity and six demo portfolios",
+      ru: "Капитал после комиссий и шесть демопортфелей",
+    },
+    summary: {
+      en: "In the fund comparison, sort by “Net equity” to see how much each portfolio holds after estimated fees. In the strategy catalog, separate counts show how many models are active, how many have a signal and how many qualify for the combined strategy.",
+      ru: "В сравнении портфелей фонда выберите столбец «Капитал нетто», чтобы отсортировать портфели по сумме после расчётных комиссий. В каталоге стратегий теперь отдельно видно, сколько моделей активны в реестре, сколько подают сигнал и сколько допущены к общей стратегии.",
+    },
+    highlights: [
+      {
+        category: "yield",
+        en: "Six demo portfolios test different allocations to reserves and strategies that collect payments on perpetual futures. They use the same market data, place no orders and cannot change the fund’s allocation.",
+        ru: "В шести демопортфелях сравниваем, сколько средств оставить в резерве и сколько направить на стратегии, которые получают выплаты по бессрочным фьючерсам. Все варианты используют одни рыночные данные. Они не выставляют заявки и не меняют доли в фонде.",
+      },
+      {
+        category: "architecture",
+        en: "AI Arena ranks contenders over the days they have in common when that history is available. A model that only held its starting positions because its provider failed cannot take the lead.",
+        ru: "Если у участников AI Арены есть данные за одни и те же дни, лидер определяется по этим дням. Модель, которая из-за сбоев сервиса ни разу не приняла решение сама, не может занять первое место.",
+      },
+      {
+        category: "safety",
+        en: "The stress test for trading across two exchanges checks whether the expected income covers opening and closing both positions and beats the return on the same funds in reserve. The portfolio stress test also stops counting one fee twice.",
+        ru: "При проверке межбиржевой сделки в стрессовых условиях учитываем расходы на открытие и закрытие обеих позиций. Ожидаемый доход после затрат должен превышать доход от тех же средств в резерве. В стресс-тесте портфелей убрали двойной учёт одной комиссии.",
+      },
+    ],
+    impacts: [
+      { label: { en: "Demo portfolios in the trial", ru: "Демопортфелей в сравнении" }, value: "6", tone: "violet" },
+      { label: { en: "Target reserve share", ru: "Целевая доля резерва" }, value: "5%–12%", tone: "info" },
+    ],
+    visuals: [
+      {
+        kind: "flow",
+        title: { en: "How the six portfolios are compared", ru: "Как сравниваем шесть портфелей" },
+        subtitle: {
+          en: "Only full days with matching data count. The trial checks whether an advantage holds up without the best day and with twice the costs. There is no winner yet.",
+          ru: "Учитываем только полные сутки с данными по всем вариантам. Проверяем, сохраняется ли преимущество без лучшего дня и при двойных расходах. Победителя пока нет.",
+        },
+        steps: [
+          {
+            label: { en: "Starting balance per portfolio", ru: "На старте у каждого" },
+            value: "$250\u202F000",
+            detail: { en: "Virtual funds", ru: "Виртуальные средства" },
+            tone: "info",
+          },
+          {
+            label: { en: "Main assessment", ru: "Основная проверка" },
+            value: { en: "Day 30", ru: "30-й день" },
+            detail: { en: "Compare returns and drawdowns", ru: "Сравниваем доходность и просадку" },
+            tone: "violet",
+          },
+          {
+            label: { en: "If evidence is inconclusive", ru: "Если данных мало" },
+            value: { en: "Day 60", ru: "60-й день" },
+            detail: { en: "Repeat the assessment", ru: "Повторяем проверку" },
+            tone: "warn",
+          },
+        ],
+      },
+      {
+        kind: "breakdown",
+        title: { en: "Four updates by topic", ru: "Четыре изменения по направлениям" },
+        segments: [
+          { category: "ui", count: 1, detail: { en: "Net equity and model counts", ru: "Капитал нетто и счётчики моделей" } },
+          { category: "yield", count: 1, detail: { en: "Six ways to allocate demo funds", ru: "Шесть вариантов распределения средств" } },
+          { category: "architecture", count: 1, detail: { en: "AI Arena ranking rules", ru: "Правила выбора лидера AI Арены" } },
+          { category: "safety", count: 1, detail: { en: "Trading costs under stress", ru: "Расходы на сделки в стресс-тестах" } },
+        ],
+      },
+    ],
+    prs: [
+      { number: 397, title: "Сравнить доли Funding и резерва в шести независимых демопортфелях V3", date: "2026-12-20" },
+      { number: 396, title: "Учесть общие дни и сбои сервисов при выборе лидера AI Арены", date: "2026-12-20" },
+      { number: 395, title: "Уточнить расходы CEX × DEX, сравнить три варианта V3 и проверить шесть гипотез", date: "2026-12-20" },
+      { number: 394, title: "Исправить расчёты резерва и весов V4/V5, разделить статусы моделей и показать капитал нетто", date: "2026-12-20" },
+    ],
+  },
   {
     id: "daily-2026-12-19",
     era: "ai-arena-v3",
     date: "2026-12-19",
     versionTag: "2026-12-19 · 16 PRs",
     categories: ["yield", "safety", "ui", "architecture"],
-    isFeatured: true,
     title: {
       en: "Shadow V5 (30% target), 67 clean pool strategies, Yield Stack protection & /wiki guide",
       ru: "Теневой портфель V5 (цель 30%), 67 чистых стратегий в пуле, защита резерва и гид /wiki",
