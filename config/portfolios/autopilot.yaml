@@ -4,14 +4,15 @@
 # reverting it is a git revert. Every limit must be listed. Safety ceilings in code (SAFETY_CEILINGS,
 # MAX_ACTIVE_SLEEVE_WEIGHT in autopilot/risk_budget.py) cannot be exceeded: a value above one is rejected
 # and the fund does not tick until the file is fixed.
-# tests/invariants/test_primary_policy_golden.py pins the tick this file gives (portfolio V3, low-cash 2x).
+# tests/invariants/test_primary_policy_golden.py pins the tick this file gives (v4_live_graduated).
 id: autopilot
-name: "Autopilot · V3"
+name: "Autopilot · V4 Graduated"
 runner: primary
 description: >
-  Live paper fund on portfolio V3 (low-cash 2x yield): yield stack 40% (with conservative Pendle PT 2x loops),
-  Tier-0 reserve 5%, CEX x DEX 15%, Micro-Alpha 5%, Promoted Alpha Pool 35%, plus up to 15% Portable Alpha Overlay;
-  every other sleeve 0.
+  Live paper fund on graduation-gated Vol-Target Sharpe (V4 Live): 40% HyperEVM Yield Stack core,
+  5% Tier-0 reserve floor, 55% dynamic allocation across proven live sleeves (CEX x DEX, Micro-Alpha,
+  Spot+Perp, XS Funding Shock, XS Funding VR, XS CLV Pressure) plus graduation-gated Promoted Alpha
+  Pool (0% in shadow, <=6% sandbox, <=15% core), and up to 15% Portable Alpha Overlay on graduated sleeves.
 # Every limit of the fund, spelled out. Owner-approved higher risk budget with low idle cash and bounded overlay.
 limits:
   xs_cap: 0.45
@@ -26,13 +27,36 @@ limits:
   cta_below_reserve_exit: true
   portable_alpha_overlay_cap: 0.15
 allocator:
-  type: fixed
-  # Policy name, recorded in the tick journal and in the fund's config hash.
-  name: fixed_v3
-  # Portfolio V3, approved by the fund owner on 2026-12-18. The order is part of the config hash.
-  targets:
-    hyperevm_yield_stack: 0.40
-    tier0_lending_reserve: 0.05
-    cex_dex_paper: 0.15
-    micro_alpha_paper: 0.05
-    promoted_alpha_pool_paper: 0.35
+  type: vol_target_sharpe
+  name: v4_live_graduated
+  params:
+    core:
+      hyperevm_yield_stack: 0.40
+    reserve_floor: 0.05
+    active_budget: 0.55
+    max_sleeve_weight: 0.25
+    target_ann_vol_pct: 6.5
+    vol_floor_pct: 2.0
+    min_vol_scale: 0.25
+    sharpe_blend: 0.50
+    min_history_days: 7
+    lookback_days: 45
+    mean_shrink_days: 21
+    incubation_weight: 0.05
+    prior_weights:
+      cex_dex_paper: 0.20
+      micro_alpha_paper: 0.08
+      spot_perp_paper: 0.07
+      xs_funding_shock_paper: 0.08
+      xs_funding_vr_paper: 0.07
+      xs_clv_pressure_paper: 0.05
+      promoted_alpha_pool_paper: 0.05
+selection:
+  allowed:
+    - cex_dex_paper
+    - micro_alpha_paper
+    - spot_perp_paper
+    - xs_funding_shock_paper
+    - xs_funding_vr_paper
+    - xs_clv_pressure_paper
+    - promoted_alpha_pool_paper

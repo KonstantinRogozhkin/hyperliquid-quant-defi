@@ -505,6 +505,15 @@ def compute_portable_alpha_overlay(
         st_s = _sleeve_health_baseline_equity_usd(s_info, life_st_s)
         _rc_s, tier_lc_s, _has_rd_s = _extract_readiness_meta(s_info)
         is_fixed_approved = fixed_sleeve_cap(s_name, cfg) is not None
+        if s_name == "promoted_alpha_pool_paper" and (
+            isinstance(s_info.get("pool_tick_metrics"), dict)
+            or isinstance(s_info.get("graduation"), dict)
+            or "active_models" in s_info
+        ):
+            from hl_quant.autopilot.caps import _evaluate_promoted_pool_for_autopilot
+
+            if float(_evaluate_promoted_pool_for_autopilot(s_info, cfg)["cap_weight"]) <= 0.0:
+                continue
         if dd_s >= cfg.sleeve_dd_warn_pct or (st_s > 0.0 and eq_s < st_s) or (tier_lc_s == "observation" and not is_fixed_approved):
             continue
         if cusum_budget_scales is not None and as_float(cusum_budget_scales.get(s_name), 1.0) < 0.75:
